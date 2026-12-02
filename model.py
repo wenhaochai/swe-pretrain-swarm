@@ -8,9 +8,10 @@ Merges:
     IsoHomoCopyTikTok 32K + compile-away SurfaceEmbedding + training-only detached-head TF-MTP-2.
   - Group B: Cooldown-annealed dropout (`drop_emb`, `drop_mlp`, `drop_head`) applied outside compiled inner
     kernels (zero torch.compile recompilations when annealing dropout -> 0).
-  - Group D: Dynamic `eos_id` in `doc_boundaries` (fixing stock hardcoded 128001), cuBLAS SGEMM `d_rel_proj_w`
-    in `_InklingTritonAttn.backward`, fixed-K compiled `_BLOCK_AR`, and sr-55's verified ordered-`add_`
-    `message_attn_res_all` (#0c3e47b).
+  - Group D: Dynamic `eos_id` in `doc_boundaries` (fixing stock hardcoded 128001), fused in-tile relative-bias
+    Triton attention (`sr-72/d-inkling-attn@43e02d31`, eliminating dense `[N,H,rel_ext]` and cutting `sm_90`
+    `dkv` spill `1,592B -> 24B`), fused Triton Block AttnRes (`sr-71/d-inkling-attnres@9ec3e13f`), and sr-55's
+    verified ordered-`add_` `message_attn_res_all` (#0c3e47b).
 
 Spec 8.2 interface: load(out_dir, device) -> _M with tokenize / detokenize / token_offsets / bos_id / context / logits.
 Supports both single checkpoints and K-member ensembles (`models.json`) for seamless `[C][60m] -> [C][6h]` scaling.
@@ -186,76 +187,59 @@ def dynamic_sconv(
     return ((y + xf) * (1.0 / 3.0)).to(dt)
 
 
-# ----------------------------------------------------------------------- Triton attention (rel-pos bias + sinks + GQA)
+# ----------------------------------------- Fused in-tile rel-bias Triton attention (sr-72/d-inkling-attn@43e02d31)
 if _HAS_TRITON:
     @triton.jit
+    def _inkling_tile_bias(
+        r, P_ptr, m0, n0,
+        REL: tl.constexpr, DR: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr,
+    ):
+        # lag of (row mi, col ni) = m0 - n0 + mi - ni = base + (mi - ni + BN - 1)
+        base = m0 - n0 - (BN - 1)
+        lag = base + tl.arange(0, LAGW)
+        pm = (lag >= 0) & (lag < REL)
+        offs_c = tl.arange(0, DR)
+        pseg = tl.load(P_ptr + lag[None, :] * DR + offs_c[:, None], mask=pm[None, :], other=0.0)   # [DR, LAGW]
+        t = tl.dot(r, pseg.to(r.dtype))                                                            # [BM, LAGW] fp32
+        idx = tl.arange(0, BM)[:, None] - tl.arange(0, BN)[None, :] + (BN - 1)                    # [BM, BN]
+        return tl.gather(t, idx, axis=1), pseg, pm
+
+    @triton.jit
     def _inkling_attn_fwd_kernel(
-        Q_ptr, K_ptr, V_ptr, REL_ptr, SINKS_ptr,
-        DOC_START_ptr,
-        OUT_ptr, LSE_ptr,
-        stride_qn, stride_qh,
-        stride_kn, stride_kh,
-        stride_rn, stride_rh,
-        stride_sn,
-        N,
-        sm_scale,
-        H: tl.constexpr,
-        GQA_GROUPS: tl.constexpr,
-        HD: tl.constexpr,
-        REL_EXTENT: tl.constexpr,
-        WINDOW: tl.constexpr,
-        IS_SLIDING: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
+        Q, K, V, R, P, SINK, DS, KVLO, OUT, LSE,
+        sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale,
+        GQA: tl.constexpr, HD: tl.constexpr, DR: tl.constexpr, REL: tl.constexpr, WINDOW: tl.constexpr,
+        IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr,
     ):
         pid_m = tl.program_id(0)
         pid_h = tl.program_id(1)
-        kv_h = pid_h // GQA_GROUPS
-
-        offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+        kvh = pid_h // GQA
+        m0 = pid_m * BM
+        offs_m = m0 + tl.arange(0, BM)
         offs_d = tl.arange(0, HD)
         mask_m = offs_m < N
-
-        ds_m = tl.load(DOC_START_ptr + offs_m, mask=mask_m, other=N)
-        if IS_SLIDING:
-            row_min = tl.where(mask_m, tl.maximum(ds_m, offs_m - (WINDOW - 1)), N)
-            kv_start_tok = tl.min(row_min, axis=0)
-        else:
-            kv_start_tok = tl.min(ds_m, axis=0)
-        kv_end_tok = tl.minimum(N, (pid_m + 1) * BLOCK_M)
-        n_block_start = (kv_start_tok // BLOCK_N) * BLOCK_N
-
-        q_ptrs = Q_ptr + offs_m[:, None].to(tl.int64) * stride_qn + pid_h * stride_qh + offs_d[None, :]
-        q = tl.load(q_ptrs, mask=mask_m[:, None], other=0.0)
-
-        s_ptrs = SINKS_ptr + offs_m.to(tl.int64) * stride_sn + pid_h
-        m_i = tl.load(s_ptrs, mask=mask_m, other=0.0).to(tl.float32)
-        l_i = tl.full([BLOCK_M], 1.0, dtype=tl.float32)
-        acc = tl.zeros([BLOCK_M, HD], dtype=tl.float32)
-
-        q_min_idx = pid_m * BLOCK_M
-        for start_n in range(n_block_start, kv_end_tok, BLOCK_N):
-            offs_n = start_n + tl.arange(0, BLOCK_N)
-            mask_n = offs_n < kv_end_tok
-
-            k_ptrs = K_ptr + offs_n[:, None].to(tl.int64) * stride_kn + kv_h * stride_kh + offs_d[None, :]
-            v_ptrs = V_ptr + offs_n[:, None].to(tl.int64) * stride_kn + kv_h * stride_kh + offs_d[None, :]
-            k = tl.load(k_ptrs, mask=mask_n[:, None], other=0.0)
-            v = tl.load(v_ptrs, mask=mask_n[:, None], other=0.0)
-
+        ds_m = tl.load(DS + offs_m, mask=mask_m, other=N)
+        q = tl.load(Q + offs_m[:, None].to(tl.int64) * sqn + pid_h * sqh + offs_d[None, :], mask=mask_m[:, None], other=0.0)
+        r = tl.load(R + offs_m[:, None].to(tl.int64) * srn + pid_h * srh + tl.arange(0, DR)[None, :],
+                    mask=mask_m[:, None], other=0.0)
+        m_i = tl.load(SINK + offs_m.to(tl.int64) * ssn + pid_h, mask=mask_m, other=0.0).to(tl.float32)
+        l_i = tl.full([BM], 1.0, dtype=tl.float32)
+        acc = tl.zeros([BM, HD], dtype=tl.float32)
+        lo = tl.load(KVLO + pid_m)
+        hi = tl.minimum(N, m0 + BM)
+        for n0 in range(lo, hi, BN):
+            offs_n = n0 + tl.arange(0, BN)
+            mask_n = offs_n < hi
+            k = tl.load(K + offs_n[:, None].to(tl.int64) * skn + kvh * skh + offs_d[None, :], mask=mask_n[:, None], other=0.0)
+            v = tl.load(V + offs_n[:, None].to(tl.int64) * skn + kvh * skh + offs_d[None, :], mask=mask_n[:, None], other=0.0)
             qk = tl.dot(q, tl.trans(k)) * sm_scale
             dist = offs_m[:, None] - offs_n[None, :]
             valid = mask_m[:, None] & mask_n[None, :] & (offs_n[None, :] >= ds_m[:, None]) & (dist >= 0)
             if IS_SLIDING:
                 valid = valid & (dist < WINDOW)
-
-            if start_n + BLOCK_N > q_min_idx - REL_EXTENT + 1:
-                in_rel = valid & (dist < REL_EXTENT)
-                d_clamp = tl.minimum(tl.maximum(dist, 0), REL_EXTENT - 1)
-                r_ptrs = REL_ptr + offs_m[:, None].to(tl.int64) * stride_rn + pid_h * stride_rh + d_clamp
-                rel_b = tl.load(r_ptrs, mask=in_rel, other=0.0).to(tl.float32)
-                qk = qk + rel_b
-
+            if n0 + BN > m0 - REL + 1:
+                bias, _, _ = _inkling_tile_bias(r, P, m0, n0, REL, DR, BM, BN, LAGW)
+                qk = qk + tl.where(dist < REL, bias, 0.0)
             qk = tl.where(valid, qk, -float("inf"))
             m_ij = tl.maximum(m_i, tl.max(qk, 1))
             alpha = tl.exp(m_i - m_ij)
@@ -263,287 +247,218 @@ if _HAS_TRITON:
             l_i = l_i * alpha + tl.sum(p, 1)
             acc = acc * alpha[:, None] + tl.dot(p.to(v.dtype), v)
             m_i = m_ij
-
-        lse = m_i + tl.log(l_i)
-        out = acc / l_i[:, None]
-
-        out_ptrs = OUT_ptr + offs_m[:, None].to(tl.int64) * stride_qn + pid_h * stride_qh + offs_d[None, :]
-        lse_ptrs = LSE_ptr + offs_m.to(tl.int64) * stride_sn + pid_h
-        tl.store(out_ptrs, out.to(q.dtype), mask=mask_m[:, None])
-        tl.store(lse_ptrs, lse, mask=mask_m)
+        tl.store(OUT + offs_m[:, None].to(tl.int64) * sqn + pid_h * sqh + offs_d[None, :], (acc / l_i[:, None]).to(q.dtype),
+                 mask=mask_m[:, None])
+        tl.store(LSE + offs_m.to(tl.int64) * ssn + pid_h, m_i + tl.log(l_i), mask=mask_m)
 
     @triton.jit
-    def _inkling_attn_bwd_dq_drel_kernel(
-        Q_ptr, K_ptr, V_ptr, REL_ptr, DO_ptr, LSE_ptr, DELTA_ptr,
-        DOC_START_ptr,
-        DQ_ptr, DREL_ptr,
-        stride_qn, stride_qh,
-        stride_kn, stride_kh,
-        stride_rn, stride_rh,
-        stride_sn,
-        N,
-        sm_scale,
-        GQA_GROUPS: tl.constexpr,
-        HD: tl.constexpr,
-        REL_EXTENT: tl.constexpr,
-        WINDOW: tl.constexpr,
-        IS_SLIDING: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
+    def _inkling_attn_bwd_dq_kernel(
+        Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
+        sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale, n_slots,
+        GQA: tl.constexpr, HD: tl.constexpr, DR: tl.constexpr, REL: tl.constexpr, WINDOW: tl.constexpr,
+        IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr,
     ):
         pid_m = tl.program_id(0)
         pid_h = tl.program_id(1)
-        kv_h = pid_h // GQA_GROUPS
-
-        offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+        kvh = pid_h // GQA
+        m0 = pid_m * BM
+        offs_m = m0 + tl.arange(0, BM)
         offs_d = tl.arange(0, HD)
+        offs_c = tl.arange(0, DR)
         mask_m = offs_m < N
-
-        ds_m = tl.load(DOC_START_ptr + offs_m, mask=mask_m, other=N)
-        if IS_SLIDING:
-            row_min = tl.where(mask_m, tl.maximum(ds_m, offs_m - (WINDOW - 1)), N)
-            kv_start_tok = tl.min(row_min, axis=0)
-        else:
-            kv_start_tok = tl.min(ds_m, axis=0)
-        kv_end_tok = tl.minimum(N, (pid_m + 1) * BLOCK_M)
-        n_block_start = (kv_start_tok // BLOCK_N) * BLOCK_N
-
-        q_ptrs = Q_ptr + offs_m[:, None].to(tl.int64) * stride_qn + pid_h * stride_qh + offs_d[None, :]
-        do_ptrs = DO_ptr + offs_m[:, None].to(tl.int64) * stride_qn + pid_h * stride_qh + offs_d[None, :]
-        q = tl.load(q_ptrs, mask=mask_m[:, None], other=0.0)
-        do = tl.load(do_ptrs, mask=mask_m[:, None], other=0.0)
-
-        lse_m = tl.load(LSE_ptr + offs_m.to(tl.int64) * stride_sn + pid_h, mask=mask_m, other=0.0)
-        delta_m = tl.load(DELTA_ptr + offs_m.to(tl.int64) * stride_sn + pid_h, mask=mask_m, other=0.0)
-        dq_acc = tl.zeros([BLOCK_M, HD], dtype=tl.float32)
-
-        q_min_idx = pid_m * BLOCK_M
-        for start_n in range(n_block_start, kv_end_tok, BLOCK_N):
-            offs_n = start_n + tl.arange(0, BLOCK_N)
-            mask_n = offs_n < kv_end_tok
-
-            k_ptrs = K_ptr + offs_n[:, None].to(tl.int64) * stride_kn + kv_h * stride_kh + offs_d[None, :]
-            v_ptrs = V_ptr + offs_n[:, None].to(tl.int64) * stride_kn + kv_h * stride_kh + offs_d[None, :]
-            k = tl.load(k_ptrs, mask=mask_n[:, None], other=0.0)
-            v = tl.load(v_ptrs, mask=mask_n[:, None], other=0.0)
-
+        ds_m = tl.load(DS + offs_m, mask=mask_m, other=N)
+        q = tl.load(Q + offs_m[:, None].to(tl.int64) * sqn + pid_h * sqh + offs_d[None, :], mask=mask_m[:, None], other=0.0)
+        do = tl.load(DO + offs_m[:, None].to(tl.int64) * sqn + pid_h * sqh + offs_d[None, :], mask=mask_m[:, None], other=0.0)
+        r = tl.load(R + offs_m[:, None].to(tl.int64) * srn + pid_h * srh + offs_c[None, :], mask=mask_m[:, None], other=0.0)
+        lse = tl.load(LSE + offs_m.to(tl.int64) * ssn + pid_h, mask=mask_m, other=0.0)
+        delta = tl.load(DELTA + offs_m.to(tl.int64) * ssn + pid_h, mask=mask_m, other=0.0)
+        dq = tl.zeros([BM, HD], dtype=tl.float32)
+        dr = tl.zeros([BM, DR], dtype=tl.float32)
+        inv = tl.arange(0, BM)[:, None] + (BN - 1) - tl.arange(0, LAGW)[None, :]                 # [BM, LAGW]
+        inv_ok = (inv >= 0) & (inv < BN)
+        inv_c = tl.minimum(tl.maximum(inv, 0), BN - 1)
+        slot = (pid_m * tl.num_programs(1) + pid_h) % n_slots
+        lo = tl.load(KVLO + pid_m)
+        hi = tl.minimum(N, m0 + BM)
+        for n0 in range(lo, hi, BN):
+            offs_n = n0 + tl.arange(0, BN)
+            mask_n = offs_n < hi
+            k = tl.load(K + offs_n[:, None].to(tl.int64) * skn + kvh * skh + offs_d[None, :], mask=mask_n[:, None], other=0.0)
+            v = tl.load(V + offs_n[:, None].to(tl.int64) * skn + kvh * skh + offs_d[None, :], mask=mask_n[:, None], other=0.0)
             qk = tl.dot(q, tl.trans(k)) * sm_scale
             dist = offs_m[:, None] - offs_n[None, :]
             valid = mask_m[:, None] & mask_n[None, :] & (offs_n[None, :] >= ds_m[:, None]) & (dist >= 0)
             if IS_SLIDING:
                 valid = valid & (dist < WINDOW)
-
-            has_rel = start_n + BLOCK_N > q_min_idx - REL_EXTENT + 1
-            if has_rel:
-                in_rel = valid & (dist < REL_EXTENT)
-                d_clamp = tl.minimum(tl.maximum(dist, 0), REL_EXTENT - 1)
-                r_ptrs = REL_ptr + offs_m[:, None].to(tl.int64) * stride_rn + pid_h * stride_rh + d_clamp
-                rel_b = tl.load(r_ptrs, mask=in_rel, other=0.0).to(tl.float32)
-                qk = qk + rel_b
-
-            p = tl.where(valid, tl.exp(qk - lse_m[:, None]), 0.0)
             dp = tl.dot(do, tl.trans(v))
-            ds = p * (dp - delta_m[:, None])
-
-            if has_rel:
-                in_rel = valid & (dist < REL_EXTENT)
-                d_clamp = tl.minimum(tl.maximum(dist, 0), REL_EXTENT - 1)
-                dr_ptrs = DREL_ptr + offs_m[:, None].to(tl.int64) * stride_rn + pid_h * stride_rh + d_clamp
-                tl.store(dr_ptrs, ds, mask=in_rel)
-
-            dq_acc += tl.dot(ds.to(k.dtype), k)
-
-        dq_ptrs = DQ_ptr + offs_m[:, None].to(tl.int64) * stride_qn + pid_h * stride_qh + offs_d[None, :]
-        tl.store(dq_ptrs, (dq_acc * sm_scale).to(q.dtype), mask=mask_m[:, None])
+            if n0 + BN > m0 - REL + 1:
+                bias, pseg, pm = _inkling_tile_bias(r, P, m0, n0, REL, DR, BM, BN, LAGW)
+                qk = qk + tl.where(dist < REL, bias, 0.0)
+                p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
+                ds = p * (dp - delta[:, None])
+                dq += tl.dot(ds.to(k.dtype), k)
+                dsb = tl.where(dist < REL, ds, 0.0)
+                dt = tl.where(inv_ok & pm[None, :], tl.gather(dsb, inv_c, axis=1), 0.0)            # [BM, LAGW]
+                dtc = dt.to(r.dtype)
+                dr += tl.dot(dtc, tl.trans(pseg.to(r.dtype)))                                    # [BM, DR]
+                dpseg = tl.dot(tl.trans(r), dtc)                                                 # [DR, LAGW] fp32
+                lag = m0 - n0 - (BN - 1) + tl.arange(0, LAGW)
+                tl.atomic_add(DPS + slot * (REL * DR) + lag[None, :] * DR + offs_c[:, None], dpseg, mask=pm[None, :])
+            else:
+                p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
+                ds = p * (dp - delta[:, None])
+                dq += tl.dot(ds.to(k.dtype), k)
+        tl.store(DQ + offs_m[:, None].to(tl.int64) * sqn + pid_h * sqh + offs_d[None, :], (dq * sm_scale).to(q.dtype),
+                 mask=mask_m[:, None])
+        tl.store(DR_OUT + offs_m[:, None].to(tl.int64) * srn + pid_h * srh + offs_c[None, :], dr.to(r.dtype),
+                 mask=mask_m[:, None])
 
     @triton.jit
     def _inkling_attn_bwd_dkv_kernel(
-        Q_ptr, K_ptr, V_ptr, REL_ptr, DO_ptr, LSE_ptr, DELTA_ptr,
-        DOC_END_ptr,
-        DK_ptr, DV_ptr,
-        stride_qn, stride_qh,
-        stride_kn, stride_kh,
-        stride_rn, stride_rh,
-        stride_sn,
-        N,
-        sm_scale,
-        GQA_GROUPS: tl.constexpr,
-        HD: tl.constexpr,
-        REL_EXTENT: tl.constexpr,
-        WINDOW: tl.constexpr,
-        IS_SLIDING: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
+        Q, K, V, R, P, DO, LSE, DELTA, DE, QHI, DK, DV,
+        sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale,
+        GQA: tl.constexpr, HD: tl.constexpr, DR: tl.constexpr, REL: tl.constexpr, WINDOW: tl.constexpr,
+        IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr,
     ):
         pid_n = tl.program_id(0)
         pid_kv = tl.program_id(1)
-
-        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        n0 = pid_n * BN
+        offs_n = n0 + tl.arange(0, BN)
         offs_d = tl.arange(0, HD)
+        offs_c = tl.arange(0, DR)
         mask_n = offs_n < N
-
-        de_n = tl.load(DOC_END_ptr + offs_n, mask=mask_n, other=0)
-        if IS_SLIDING:
-            row_max = tl.where(mask_n, tl.minimum(de_n, offs_n + WINDOW), 0)
-            q_end_tok = tl.max(row_max, axis=0)
-        else:
-            q_end_tok = tl.max(de_n, axis=0)
-        q_end_tok = tl.minimum(N, q_end_tok)
-        m_block_start = pid_n * BLOCK_N
-
-        k_ptrs = K_ptr + offs_n[:, None].to(tl.int64) * stride_kn + pid_kv * stride_kh + offs_d[None, :]
-        v_ptrs = V_ptr + offs_n[:, None].to(tl.int64) * stride_kn + pid_kv * stride_kh + offs_d[None, :]
-        k = tl.load(k_ptrs, mask=mask_n[:, None], other=0.0)
-        v = tl.load(v_ptrs, mask=mask_n[:, None], other=0.0)
-
-        dk_acc = tl.zeros([BLOCK_N, HD], dtype=tl.float32)
-        dv_acc = tl.zeros([BLOCK_N, HD], dtype=tl.float32)
-
-        k_max_idx = (pid_n + 1) * BLOCK_N - 1
-        for start_m in range(m_block_start, q_end_tok, BLOCK_M):
-            offs_m = start_m + tl.arange(0, BLOCK_M)
-            mask_m = offs_m < q_end_tok
+        de_n = tl.load(DE + offs_n, mask=mask_n, other=0)
+        k = tl.load(K + offs_n[:, None].to(tl.int64) * skn + pid_kv * skh + offs_d[None, :], mask=mask_n[:, None], other=0.0)
+        v = tl.load(V + offs_n[:, None].to(tl.int64) * skn + pid_kv * skh + offs_d[None, :], mask=mask_n[:, None], other=0.0)
+        dk = tl.zeros([BN, HD], dtype=tl.float32)
+        dv = tl.zeros([BN, HD], dtype=tl.float32)
+        lo = (n0 // BM) * BM
+        hi = tl.load(QHI + pid_n)
+        for m0 in range(lo, hi, BM):
+            offs_m = m0 + tl.arange(0, BM)
+            mask_m = offs_m < hi
             dist = offs_m[:, None] - offs_n[None, :]
             valid = mask_m[:, None] & mask_n[None, :] & (offs_m[:, None] < de_n[None, :]) & (dist >= 0)
             if IS_SLIDING:
                 valid = valid & (dist < WINDOW)
-            has_rel = start_m < k_max_idx + REL_EXTENT
-
-            for g in range(0, GQA_GROUPS):
-                h = pid_kv * GQA_GROUPS + g
-                q_ptrs = Q_ptr + offs_m[:, None].to(tl.int64) * stride_qn + h * stride_qh + offs_d[None, :]
-                do_ptrs = DO_ptr + offs_m[:, None].to(tl.int64) * stride_qn + h * stride_qh + offs_d[None, :]
-                q = tl.load(q_ptrs, mask=mask_m[:, None], other=0.0)
-                do = tl.load(do_ptrs, mask=mask_m[:, None], other=0.0)
-                lse_m = tl.load(LSE_ptr + offs_m.to(tl.int64) * stride_sn + h, mask=mask_m, other=0.0)
-                delta_m = tl.load(DELTA_ptr + offs_m.to(tl.int64) * stride_sn + h, mask=mask_m, other=0.0)
-
+            band = n0 + BN > m0 - REL + 1
+            for g in range(0, GQA):   # rolled: static unrolling spills on sm_90
+                h = pid_kv * GQA + g
+                q = tl.load(Q + offs_m[:, None].to(tl.int64) * sqn + h * sqh + offs_d[None, :], mask=mask_m[:, None], other=0.0)
+                do = tl.load(DO + offs_m[:, None].to(tl.int64) * sqn + h * sqh + offs_d[None, :], mask=mask_m[:, None], other=0.0)
+                lse = tl.load(LSE + offs_m.to(tl.int64) * ssn + h, mask=mask_m, other=0.0)
+                delta = tl.load(DELTA + offs_m.to(tl.int64) * ssn + h, mask=mask_m, other=0.0)
                 qk = tl.dot(q, tl.trans(k)) * sm_scale
-                if has_rel:
-                    in_rel = valid & (dist < REL_EXTENT)
-                    d_clamp = tl.minimum(tl.maximum(dist, 0), REL_EXTENT - 1)
-                    r_ptrs = REL_ptr + offs_m[:, None].to(tl.int64) * stride_rn + h * stride_rh + d_clamp
-                    rel_b = tl.load(r_ptrs, mask=in_rel, other=0.0).to(tl.float32)
-                    qk = qk + rel_b
-
-                p = tl.where(valid, tl.exp(qk - lse_m[:, None]), 0.0)
+                if band:
+                    r = tl.load(R + offs_m[:, None].to(tl.int64) * srn + h * srh + offs_c[None, :], mask=mask_m[:, None], other=0.0)
+                    bias, _, _ = _inkling_tile_bias(r, P, m0, n0, REL, DR, BM, BN, LAGW)
+                    qk = qk + tl.where(dist < REL, bias, 0.0)
+                p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
                 dp = tl.dot(do, tl.trans(v))
-                ds = p * (dp - delta_m[:, None])
+                ds = p * (dp - delta[:, None])
+                dv += tl.dot(tl.trans(p.to(do.dtype)), do)
+                dk += tl.dot(tl.trans(ds.to(q.dtype)), q)
+        tl.store(DK + offs_n[:, None].to(tl.int64) * skn + pid_kv * skh + offs_d[None, :], (dk * sm_scale).to(k.dtype),
+                 mask=mask_n[:, None])
+        tl.store(DV + offs_n[:, None].to(tl.int64) * skn + pid_kv * skh + offs_d[None, :], dv.to(v.dtype), mask=mask_n[:, None])
 
-                dv_acc += tl.dot(tl.trans(p.to(do.dtype)), do)
-                dk_acc += tl.dot(tl.trans(ds.to(q.dtype)), q)
 
-        dk_ptrs = DK_ptr + offs_n[:, None].to(tl.int64) * stride_kn + pid_kv * stride_kh + offs_d[None, :]
-        dv_ptrs = DV_ptr + offs_n[:, None].to(tl.int64) * stride_kn + pid_kv * stride_kh + offs_d[None, :]
-        tl.store(dk_ptrs, (dk_acc * sm_scale).to(k.dtype), mask=mask_n[:, None])
-        tl.store(dv_ptrs, dv_acc.to(v.dtype), mask=mask_n[:, None])
+def _inkling_attn_block_bounds(doc_start, doc_end, N: int, is_sliding: bool, window: int, BM: int, BN: int):
+    """Precompute per-block KV start (`kv_lo`) and query end (`q_hi`) bounds on host/device."""
+    nb_m, nb_n = triton.cdiv(N, BM), triton.cdiv(N, BN)
+    idx = torch.arange(N, device=doc_start.device, dtype=torch.int64)
+    lo_tok = doc_start.long()
+    if is_sliding:
+        lo_tok = torch.maximum(lo_tok, idx - (window - 1))
+    lo_tok = F.pad(lo_tok, (0, nb_m * BM - N), value=N)
+    kv_lo = (lo_tok.view(nb_m, BM).amin(1) // BN * BN).to(torch.int32).contiguous()
+    hi_tok = doc_end.long()
+    if is_sliding:
+        hi_tok = torch.minimum(hi_tok, idx + window)
+    hi_tok = F.pad(hi_tok, (0, nb_n * BN - N), value=0)
+    q_hi = hi_tok.view(nb_n, BN).amax(1).clamp(max=N).to(torch.int32).contiguous()
+    return kv_lo, q_hi
 
 
 class _InklingTritonAttn(torch.autograd.Function):
-    """Fused Triton attention with GQA, per-document bounds, sliding/full masking, relative position bias, and sinks.
+    """Fused in-tile relative-bias Triton attention (Group D `sr-72/d-inkling-attn@43e02d31`).
 
-    Group D optimization: replaces `torch.einsum("nhd,nhr->dr", d_rel_logits, rel_states.float())` in backward
-    with a single zero-copy cuBLAS SGEMM `[rel_ext, N*H] @ [N*H, d_rel]`.
+    Computes relative lag bias in-tile via `tl.dot` + `tl.gather`, eliminating dense `[N, H, rel_ext]`
+    materialization (bf16 fwd/bwd + fp32 grad) and reducing `sm_90` `dkv` register spill `1,592B -> 24B`.
     """
+    FWD_TILE = (64, 64, 8, 2)
+    BWD_TILE = (32, 64, 8, 2)
+    N_SLOTS = 64
 
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int, rel_ext: int):
-        q = q.contiguous()
-        k = k.contiguous()
-        v = v.contiguous()
-        sinks_f = sinks.float().contiguous()
-        rel_logits = F.linear(rel_states.to(q.dtype), rel_proj_w.to(q.dtype)).contiguous()
-
         N, H, HD = q.shape
-        KV = k.shape[1]
-        gqa_groups = H // KV
-        sm_scale = HD ** -0.5
-
+        if N == 0:
+            ctx.empty = True
+            ctx.cfg = (rel_states.dtype, rel_proj_w.dtype, sinks.dtype, k.shape, v.shape, rel_states.shape, rel_proj_w.shape, sinks.shape)
+            return q.new_empty((0, H, HD))
+        ctx.empty = False
+        q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
+        r = rel_states.to(q.dtype).contiguous()
+        P = rel_proj_w.float().contiguous()
+        sinks_f = sinks.float().contiguous()
+        KV, DR = k.shape[1], r.shape[-1]
+        BM, BN, NW, NST = _InklingTritonAttn.FWD_TILE
+        kv_lo, _ = _inkling_attn_block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
         out = torch.empty_like(q)
         lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
-        BLOCK_M, BLOCK_N = 64, 64
-        grid = (triton.cdiv(N, BLOCK_M), H)
-        _inkling_attn_fwd_kernel[grid](
-            q, k, v, rel_logits, sinks_f,
-            doc_start,
-            out, lse,
-            q.stride(0), q.stride(1),
-            k.stride(0), k.stride(1),
-            rel_logits.stride(0), rel_logits.stride(1),
-            sinks_f.stride(0),
-            N,
-            sm_scale,
-            H=H, GQA_GROUPS=gqa_groups, HD=HD,
-            REL_EXTENT=rel_ext, WINDOW=window, IS_SLIDING=is_sliding,
-            BLOCK_M=BLOCK_M, BLOCK_N=BLOCK_N,
-            num_warps=8, num_stages=2,
+        _inkling_attn_fwd_kernel[(triton.cdiv(N, BM), H)](
+            q, k, v, r, P, sinks_f, doc_start, kv_lo, out, lse,
+            q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
+            N, HD ** -0.5,
+            GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding,
+            BM=BM, BN=BN, LAGW=triton.next_power_of_2(BM + BN),
+            num_warps=NW, num_stages=NST,
         )
-        del rel_logits
-        ctx.save_for_backward(q, k, v, rel_states, rel_proj_w, sinks_f, out, lse, doc_start, doc_end)
-        ctx.is_sliding = is_sliding
-        ctx.window = window
-        ctx.rel_ext = rel_ext
+        ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end)
+        ctx.cfg = (is_sliding, window, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype)
+        ctx.tile = _InklingTritonAttn.BWD_TILE
         return out
 
     @staticmethod
     def backward(ctx, dout):
-        q, k, v, rel_states, rel_proj_w, sinks_f, out, lse, doc_start, doc_end = ctx.saved_tensors
+        if ctx.empty:
+            r_dt, p_dt, s_dt, ks, vs, rs, ps, ss = ctx.cfg
+            return (
+                dout.new_empty(dout.shape), dout.new_empty(ks), dout.new_empty(vs),
+                dout.new_empty(rs, dtype=r_dt), dout.new_zeros(ps, dtype=p_dt), dout.new_empty(ss, dtype=s_dt),
+                None, None, None, None, None,
+            )
+        q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end = ctx.saved_tensors
+        is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype = ctx.cfg
         N, H, HD = q.shape
-        KV = k.shape[1]
-        gqa_groups = H // KV
-        sm_scale = HD ** -0.5
+        KV, DR = k.shape[1], r.shape[-1]
+        BM, BN, NW, NST = ctx.tile
+        kv_lo, q_hi = _inkling_attn_block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+        NS = _InklingTritonAttn.N_SLOTS
+        LAGW = triton.next_power_of_2(BM + BN)
         do = dout.to(q.dtype).contiguous()
-
-        delta = (do.float() * out.float()).sum(dim=-1).contiguous()
-        dsinks = (-torch.exp(sinks_f - lse) * delta).to(sinks_f.dtype)
-
-        rel_logits = F.linear(rel_states.to(q.dtype), rel_proj_w.to(q.dtype)).contiguous()
-        d_rel_logits = torch.zeros((N, H, ctx.rel_ext), dtype=torch.float32, device=q.device)
-        dq = torch.empty_like(q)
-        dk = torch.empty_like(k)
-        dv = torch.empty_like(v)
-
-        BLOCK_M, BLOCK_N = 64, 64
-        _inkling_attn_bwd_dq_drel_kernel[(triton.cdiv(N, BLOCK_M), H)](
-            q, k, v, rel_logits, do, lse, delta,
-            doc_start,
-            dq, d_rel_logits,
-            q.stride(0), q.stride(1),
-            k.stride(0), k.stride(1),
-            rel_logits.stride(0), rel_logits.stride(1),
-            lse.stride(0),
-            N,
-            sm_scale,
-            GQA_GROUPS=gqa_groups, HD=HD,
-            REL_EXTENT=ctx.rel_ext, WINDOW=ctx.window, IS_SLIDING=ctx.is_sliding,
-            BLOCK_M=BLOCK_M, BLOCK_N=BLOCK_N,
-            num_warps=8, num_stages=2,
+        delta = (do.float() * out.float()).sum(-1).contiguous()
+        dsinks = -torch.exp(sinks_f - lse) * delta
+        dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
+        dr = torch.empty_like(r)
+        dps = torch.zeros((NS, rel_ext, DR), dtype=torch.float32, device=q.device)
+        common = dict(
+            GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding,
+            BM=BM, BN=BN, LAGW=LAGW, num_warps=NW, num_stages=NST,
         )
-        BLOCK_M_DKV, BLOCK_N_DKV = 32, 64
-        _inkling_attn_bwd_dkv_kernel[(triton.cdiv(N, BLOCK_N_DKV), KV)](
-            q, k, v, rel_logits, do, lse, delta,
-            doc_end,
-            dk, dv,
-            q.stride(0), q.stride(1),
-            k.stride(0), k.stride(1),
-            rel_logits.stride(0), rel_logits.stride(1),
-            lse.stride(0),
-            N,
-            sm_scale,
-            GQA_GROUPS=gqa_groups, HD=HD,
-            REL_EXTENT=ctx.rel_ext, WINDOW=ctx.window, IS_SLIDING=ctx.is_sliding,
-            BLOCK_M=BLOCK_M_DKV, BLOCK_N=BLOCK_N_DKV,
-            num_warps=8, num_stages=2,
+        _inkling_attn_bwd_dq_kernel[(triton.cdiv(N, BM), H)](
+            q, k, v, r, P, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+            q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+            N, HD ** -0.5, NS, **common,
         )
-        del rel_logits
-        d_rel_states = (d_rel_logits @ rel_proj_w.float()).to(rel_states.dtype)
-        # Exact cuBLAS SGEMM replacing `torch.einsum("nhd,nhr->dr", ...)`: [rel_ext, N*H] @ [N*H, d_rel]
-        d_rel_proj_w = torch.mm(
-            d_rel_logits.reshape(-1, ctx.rel_ext).t(),
-            rel_states.float().reshape(-1, rel_states.shape[-1]),
-        ).to(rel_proj_w.dtype)
-        del d_rel_logits
-        return dq, dk, dv, d_rel_states, d_rel_proj_w, dsinks, None, None, None, None, None
+        _inkling_attn_bwd_dkv_kernel[(triton.cdiv(N, BN), KV)](
+            q, k, v, r, P, do, lse, delta, doc_end, q_hi, dk, dv,
+            q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+            N, HD ** -0.5, **common,
+        )
+        dP = dps.sum(0).to(p_dtype)
+        return dq, dk, dv, dr.to(r_dtype), dP, dsinks.to(s_dtype), None, None, None, None, None
 
 
 def inkling_attn_ref(
@@ -1218,7 +1133,7 @@ class Block(nn.Module):
                 self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
             )
 
-        if _HAS_TRITON and q.is_cuda:
+        if _HAS_TRITON and q.is_cuda and self.d_rel >= 16 and self.hd >= 16:
             attn_out = _InklingTritonAttn.apply(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,

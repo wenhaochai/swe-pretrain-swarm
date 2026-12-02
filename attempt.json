@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "4931ff95f166daef050136be4871ea9547adf1e207f6a4b9f42b382fedc0a718",
+  "submission_sha256": "3505a2e9a774591b14c5fcf72c2272263fc35bd609ea7346ec9487df801fcf07",
   "dev_bpb": null,
   "status": "staged_waiting_job2",
-  "budget_s": 3450,
+  "budget_s": 3395,
   "test_time_adaptation": false,
-  "notes": "[C][60m] Pure-static Inkling-2 Mini (12L-D1024-24v, 222.1M phys / 310.1M log, test_time_adaptation=false, ZERO ptr/copy-mixer/TTT). Upgraded with rank-0 CPU continuous-time EDM2 PowerEMATracker (pema_015 gamma=2.84, pema_020 gamma=1.94) + _retract_to_ref_norm (sph_pema15, sph_pema20, sph_all_rec retracted to last_snap Frobenius norm incl. embed.weight, OOS-gated on unseen-repo val_res1), and --pmi_rank 128 (cap hidden//4, active-row-masked row-norm-preserving install_pmi_init). Verified via exact telescoping unit test + 2-rank Gloo DDP + official nanotb.score --gpus 0 --stateless (all checks True)."
+  "notes": "[C][60m] Pure-static Inkling-2 Mini (12L-D1024-24v, 222.1M phys / 310.1M log, test_time_adaptation=false, ZERO ptr/copy-mixer/TTT). Integrated ALL Group D verified kernels: sr-72/d-inkling-attn@43e02d31 (fused in-tile relative-bias Triton attention, 18/18 sm_90 compiled, TRITON_INTERPRET<=5.53e-7), sr-71/d-inkling-attnres@9ec3e13f (fused Block AttnRes), sr-54/decoder-corpus@f4d73f6b (PyArrow PackedBytes decode). Added alpha=0.7 partial Frobenius-sphere retraction (sph07_all_rec, sph07_pema15, sph07_pema20) per sr-28 nanotb/193 and target_train_wall=3395s (budget.json omits seconds -> 9000s cap) to stay cleanly <=3600s. Verified via 18/18 sm_90 compile, TRITON_INTERPRET<=5.53e-7, 2-rank Gloo DDP + official nanotb.score --gpus 0 --stateless (all checks True)."
 }
