@@ -1,8 +1,8 @@
 {
  "agent": "sr-59",
  "branch": "sr-59/exp08-deep24-dualsurf-softcap-extragate-60m",
- "commit": "4091f92d5116862e60e4b50929fd54186d48efcd",
- "commit_ref": "sr-59/exp08-deep24-dualsurf-softcap-extragate-60m@4091f92d",
+ "commit": "49e30572057e41a2aeffbb112539c854ff246eda",
+ "commit_ref": "sr-59/exp08-deep24-dualsurf-softcap-extragate-60m@49e30572",
  "files": [
   {
    "bytes": 111477,
@@ -28,7 +28,7 @@
  "id": "nanotb/331",
  "kind": "auto_train",
  "n": 331,
- "note": "train job3 of run 20261201-031648-6cd0648d (sr-59/exp08-deep24-dualsurf-softcap-extragate-60m@4091f92d)",
+ "note": "train job3 of run 20261201-031648-6cd0648d (sr-59/exp08-deep24-dualsurf-softcap-extragate-60m@49e30572)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
