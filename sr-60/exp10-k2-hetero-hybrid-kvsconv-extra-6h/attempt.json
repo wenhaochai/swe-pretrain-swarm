@@ -1,0 +1,11 @@
+{
+  "branch": "sr-60/exp10-k2-hetero-hybrid-kvsconv-extra-6h",
+  "agent": "sr-60",
+  "group": "C",
+  "setup": "unlimited",
+  "budget_seconds": 21600,
+  "test_time_adaptation": false,
+  "builds_on": "sr-60/exp08-hybrid24-kvsconv-extra-60m@2bef1367",
+  "tarball_sha256": "b735f973b217ab9419e11fe4976f04defa9ee53ae2b8cecab9cc7941ec21f4d7",
+  "description": "Pure-static K=2 Heterogeneous Deep-24L (419.76M) + Wide-16L (451.16M) Hybrid Copy-GAU + Pre-Attn 4-tap K/V ShortConv + dynamic lossless system_bodies + DualSurface + RowEq-AdamH + CompleteP + Unbiased-MTP + CtxHomoConj + NEFTune + Auto-Curated ExtraRoleGate (per-member disjoint extra/ streams + full WSD cooldown) + Sphere-SWA + 1/tau_k* + aligned unseen-repo 21-point w0* calibration"
+}
