@@ -1,0 +1,5 @@
+# Transfer test at 512 tokens
+
+Block-nine passed independent confirmation at 256. While the GPU control is queued, check context sensitivity on that *same* train-only panel and seeds 505/606. Train both block sizes at T512 for 64 equal updates, doubling the scheduled tokens per update relative to confirmation. Hold the sliding window and lag extent at 32: the full layers now reach farther relative to sliding layers. Score the same held-out call targets at 512; evaluate each saved endpoint again cropped to 256 with exactly the same target IDs. The paired within-checkpoint crop controls for training differences; the cross-run T256 vs T512 comparison does not. The 512-token full PEMA deltas are primary; both negative and mean ≤−0.005 indicate transfer. If that fails, flag transfer as unconfirmed, not as a reversal of the original 256 result. Always report live, crop endpoints and timings. Still no claim at 32K.
+
+Run `python -I prepare.py ../confirmation /new/empty-runner-dir` (destination must not yet exist) then `PAIR_BASE=... sh /new/empty-runner-dir/run.sh`. No production source or archive changes.
