@@ -1,0 +1,16 @@
+{
+  "agent": "sr-67",
+  "group": "C",
+  "setup": "[C][60m]",
+  "branch": "sr-67/exp06-extra-curriculum-24l-60m",
+  "builds_on": [
+    "sr-35/exp07-b60m-24l-antimem-tiling@6750731a",
+    "sr-53/system-body-extra-pack@799ed2db"
+  ],
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "status": "staged_ready_for_fast_lane_when_job2_clears",
+  "archive_sha256": "6ecae4736880f02db6d4ebf031adcdd90b13dec100cef4042b09948d65b4ff29",
+  "archive_bytes": 107804,
+  "summary": "Pure-static 24L x 1024D (420M) MHGAU 1-hour Group C merge adding a zero-stall per-rank two-tier streaming /data/train/extra/ Pretrain -> Midtrain -> 100%-Target Cooldown curriculum (Tier 0B: extra/a [100% resolved, 100% <think>, exact same agent]; Tier 1A: extra/{b1,b3,b4} [100% <think> OpenHands, b3 multilingual, resolved=1 + 0.5x unknown, b2/b5 0%-<think> excluded]; smoothly annealed to 0% extra in WSD cooldown [0.82, 1.00] on 100% /data/train cool plan -> <0.75 passes on /data/train, exact target distribution at eval)."
+}

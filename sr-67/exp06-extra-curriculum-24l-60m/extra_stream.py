@@ -1,0 +1,511 @@
+"""Zero-stall per-rank streaming pipeline for `/data/train/extra/` (`a`, `b1..b5`).
+
+Design invariants:
+- Per-rank independent `zcat` + `CopyTikTok` + `ToolArgsTokenTagger` daemon threads
+  (zero cross-rank IPC/collectives, zero `fork()`-after-CUDA hazards, zero `/tmp` disk bloat).
+- Bit-exact `BOS + text + EOS` + lossless `compress_system_body` parity with `/data/train`.
+- Safe `resolved` handling (`None` / `-1` / `0` / `1` all handled cleanly).
+- Non-blocking `try_assemble_bin(...)`: never stalls GPU training or deadlocks if `/data/train/extra`
+  is absent or warming up; seamlessly falls back to `/data/train`.
+- Exact-partition `T - warm` tiling (`warm = T // 8`) + shuffle pool so every packed bin matches
+  `data_utils.assemble_and_tag_bin_fast` bit-for-bit across dynamic stage lengths (`8K -> 16K -> 32K`).
+"""
+
+from collections import deque
+import gzip
+import json
+import os
+import queue
+import shutil
+import subprocess
+import threading
+import time
+
+import numpy as np
+
+import data_utils as DU
+
+
+_BOS_STR = "<|begin_of_text|>"
+_EOS_STR = "<|end_of_text|>"
+
+
+def encode_extra_text(text: str, ctok) -> np.ndarray:
+    """Encode raw JSONL `text` into CopyTikTok uint16 ids with exact single-BOS / single-EOS + sys macro."""
+    prefix, rest = ctok._split_system(text)
+    has_bos = text.startswith(_BOS_STR)
+    has_eos = text.endswith(_EOS_STR)
+    tail = ctok._enc.encode_to_numpy(rest, allowed_special="all") if rest else np.empty(0, dtype=np.int64)
+    start = 0 if has_bos else 1
+    end = 0 if has_eos else 1
+    mid = start + len(prefix)
+    stop = mid + len(tail)
+    ids = np.empty(stop + end, dtype=np.uint16)
+    if start:
+        ids[0] = ctok.bos_id
+    if len(prefix):
+        ids[start:mid] = prefix
+    if len(tail):
+        ids[mid:stop] = tail
+    if end:
+        ids[stop] = ctok.eos_id
+    return ids
+
+
+def parse_resolved(raw_val) -> int:
+    """Normalize JSON `resolved` field (`1`, `0`, `-1`, or `None`) to `int`."""
+    if raw_val is None:
+        return -1
+    try:
+        return int(raw_val)
+    except (TypeError, ValueError):
+        return -1
+
+
+def _open_gz_line_stream(path: str):
+    """Open gzipped JSONL via `zcat` subprocess (~41 MB/s) with pure-Python `gzip` fallback."""
+    zcat_bin = shutil.which("zcat")
+    if zcat_bin:
+        proc = subprocess.Popen(
+            [zcat_bin, path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=1 << 20,
+        )
+        return proc, proc.stdout
+    return None, gzip.open(path, "rb")
+
+
+def _close_stream(proc, fh):
+    if fh is not None:
+        try:
+            fh.close()
+        except Exception:
+            pass
+    if proc is not None:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=1.0)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=0.5)
+            except Exception:
+                pass
+
+
+class _TierProducer:
+    """Background daemon streaming one or more `sessions.jsonl.gz` subsets round-robin for one rank."""
+
+    def __init__(
+        self,
+        name: str,
+        paths: list,
+        ctok,
+        tagger,
+        rank: int,
+        world: int,
+        seed: int,
+        res0_prob: float = 0.0,
+        unk_prob: float = 0.5,
+        max_queue: int = 192,
+        min_tokens: int = 64,
+    ):
+        self.name = name
+        self.paths = [p for p in paths if os.path.isfile(p)]
+        self.ctok = ctok
+        self.tagger = tagger
+        self.rank = int(rank)
+        self.world = max(1, int(world))
+        self.seed = int(seed)
+        self.res0_prob = float(res0_prob)
+        self.unk_prob = float(unk_prob)
+        self.min_tokens = int(min_tokens)
+        self.q = queue.Queue(maxsize=max(8, int(max_queue)))
+        self._stop_evt = threading.Event()
+        self._thr = None
+        self.docs_produced = 0
+        self.toks_produced = 0
+        self.loops = 0
+        self.errors = 0
+
+    @property
+    def active(self) -> bool:
+        return len(self.paths) > 0
+
+    def start(self):
+        if not self.paths or self._thr is not None:
+            return
+        self._thr = threading.Thread(target=self._run, name=f"extra_{self.name}_r{self.rank}", daemon=True)
+        self._thr.start()
+
+    def request_stop(self):
+        """Non-blocking stop signal (safe to call from training main thread without blocking)."""
+        self._stop_evt.set()
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+
+    def stop(self):
+        self.request_stop()
+        if self._thr is not None:
+            self._thr.join(timeout=2.0)
+            self._thr = None
+
+    def _run(self):
+        rng = np.random.default_rng((self.seed, self.rank, 7717 if self.name == "a" else 8821))
+        n_src = len(self.paths)
+        streams = []
+        line_counts = [0] * n_src
+        # Stagger starting rank offset per subset so all subsets balance evenly across ranks
+        rank_offsets = [(self.rank + i * 3) % self.world for i in range(n_src)]
+
+        def open_one(idx: int):
+            return _open_gz_line_stream(self.paths[idx])
+
+        try:
+            for i in range(n_src):
+                streams.append(list(open_one(i)))
+
+            rr = self.rank % n_src
+            while not self._stop_evt.is_set():
+                proc, fh = streams[rr]
+                raw = fh.readline() if fh is not None else b""
+                if not raw:
+                    _close_stream(proc, fh)
+                    if self._stop_evt.is_set():
+                        break
+                    self.loops += 1
+                    line_counts[rr] = 0
+                    streams[rr] = list(open_one(rr))
+                    rr = (rr + 1) % n_src
+                    continue
+
+                lc = line_counts[rr]
+                line_counts[rr] = lc + 1
+                keep_rank = (lc % self.world) == rank_offsets[rr]
+                rr = (rr + 1) % n_src
+                if not keep_rank:
+                    continue
+
+                try:
+                    obj = json.loads(raw)
+                except Exception:
+                    self.errors += 1
+                    continue
+
+                res_val = parse_resolved(obj.get("resolved", -1))
+                if res_val == 0:
+                    if self.res0_prob <= 0.0 or (self.res0_prob < 1.0 and rng.random() >= self.res0_prob):
+                        continue
+                elif res_val < 0:
+                    if self.unk_prob <= 0.0 or (self.unk_prob < 1.0 and rng.random() >= self.unk_prob):
+                        continue
+
+                text = obj.get("text")
+                if not isinstance(text, str) or len(text) < 32:
+                    continue
+
+                try:
+                    ids_u16 = encode_extra_text(text, self.ctok)
+                    if len(ids_u16) < self.min_tokens:
+                        continue
+                    cats_u8 = self.tagger.tag_session_slice(ids_u16.astype(np.int64), 0, len(ids_u16))
+                except Exception:
+                    self.errors += 1
+                    continue
+
+                item = (ids_u16, cats_u8)
+                while not self._stop_evt.is_set():
+                    try:
+                        self.q.put(item, timeout=0.2)
+                        self.docs_produced += 1
+                        self.toks_produced += int(len(ids_u16))
+                        break
+                    except queue.Full:
+                        continue
+        finally:
+            for proc, fh in streams:
+                _close_stream(proc, fh)
+
+
+class _TierPacker:
+    """Packs variable-length `(ids_u16, cats_u8)` sessions into exact-partition `T`-token bins."""
+
+    def __init__(self, producer: _TierProducer, ctx_warmup: int, seed: int, pool_cap: int = 32):
+        self.producer = producer
+        self.ctx_warmup = int(ctx_warmup)
+        self.rng = np.random.default_rng((seed, 55001))
+        self.pool_cap = max(8, int(pool_cap))
+        self._cur_T = -1
+        # Pools store `(ids_u16, cats_u8, lo, hi, sf)` segments
+        self._full_segs = []   # segments with L == T (from long sessions tiled with exact-partition)
+        self._short_segs = []  # segments with L < T (greedily packed into T-token bins)
+
+    def _reset_for_T(self, T: int):
+        if self._cur_T != T:
+            self._full_segs.clear()
+            self._short_segs.clear()
+            self._cur_T = int(T)
+
+    def _enqueue_session(self, ids_u16: np.ndarray, cats_u8: np.ndarray, T: int):
+        L = int(len(ids_u16))
+        if L <= 1:
+            return
+        if L <= T:
+            self._short_segs.append((ids_u16, cats_u8, 0, L, 0))
+            return
+        # Exact-partition `T - warm` tiling matching `data_utils.build_eval_aligned_bins`
+        warm = (T // 8) if self.ctx_warmup < 0 else min(max(0, self.ctx_warmup), T - 1)
+        stride = max(1, T - warm)
+        pos = 0
+        cov_end = 0
+        while True:
+            end = min(L, pos + T)
+            if end == L and end - pos < T:
+                pos = max(0, L - T)
+                end = L
+            sf = max(0, cov_end - pos)
+            if end - pos == T:
+                self._full_segs.append((ids_u16, cats_u8, pos, end, sf))
+            else:
+                self._short_segs.append((ids_u16, cats_u8, pos, end, sf))
+            cov_end = end
+            if end >= L:
+                break
+            pos += stride
+
+    def _refill(self, T: int):
+        self._reset_for_T(T)
+        # Non-blocking refill up to `pool_cap`
+        while (len(self._full_segs) + len(self._short_segs)) < self.pool_cap:
+            try:
+                ids_u16, cats_u8 = self.producer.q.get_nowait()
+            except queue.Empty:
+                break
+            self._enqueue_session(ids_u16, cats_u8, T)
+
+    def try_assemble_bin(self, T: int, bos_id: int, eos_id: int):
+        """Non-blocking assembly of one `T`-token bin matching `assemble_and_tag_bin_fast`, or `None`."""
+        self._refill(T)
+        n_full = len(self._full_segs)
+        n_short = len(self._short_segs)
+        if n_full == 0 and n_short == 0:
+            return None
+
+        segs = []
+        # Choose full vs short proportionally to pool count (preserves natural length mix)
+        if n_full > 0 and (n_short == 0 or self.rng.random() < (n_full / float(n_full + max(1, n_short // 2)))):
+            idx = int(self.rng.integers(0, n_full))
+            segs.append(self._full_segs.pop(idx))
+        else:
+            rem = T
+            # Greedily pack short segments to fill `T`
+            while rem > 0 and self._short_segs:
+                # Pick first fitting segment from a small random probe to keep diversity high
+                best_i = -1
+                n_s = len(self._short_segs)
+                start_i = int(self.rng.integers(0, n_s))
+                for k in range(min(n_s, 12)):
+                    cand = (start_i + k) % n_s
+                    _, _, lo, hi, _ = self._short_segs[cand]
+                    if (hi - lo) <= rem:
+                        best_i = cand
+                        break
+                if best_i < 0:
+                    break
+                seg = self._short_segs.pop(best_i)
+                segs.append(seg)
+                rem -= (seg[3] - seg[2])
+            if not segs:
+                if self._full_segs:
+                    segs.append(self._full_segs.pop(int(self.rng.integers(0, len(self._full_segs)))))
+                else:
+                    return None
+
+        ids = np.full(T, bos_id, dtype=np.int64)
+        cats = np.zeros(T, dtype=np.uint8)
+        cats_in = np.full(T, 1, dtype=np.uint8)
+        abs_blk = np.full(T, -1, dtype=np.int32)
+        elig_tgt = np.zeros(T, dtype=bool)
+        pos = 0
+        for doc_ids, doc_cats, lo, hi, sf in segs:
+            L = hi - lo
+            ids[pos : pos + L] = doc_ids[lo:hi]
+            cats_in[pos : pos + L] = doc_cats[lo:hi]
+            if sf < L:
+                elig_tgt[pos + sf : pos + L] = True
+                cats[pos + sf : pos + L] = doc_cats[lo + sf : hi]
+            pos += L
+        DU._pad_tail_2048(ids, pos, T, eos_id)
+        return ids, cats, elig_tgt, cats_in, abs_blk
+
+
+class ExtraCurriculumManager:
+    """Two-tier `/data/train/extra/` curriculum controller (`Tier 0B: a` + `Tier 1A: b1,b3,b4`).
+
+    Curriculum schedule by clock fraction `t_frac in [0, 1]`:
+    - Plateau `[0, mid_start)`: `(p_a, p_b)` (default `(0.35, 0.40)` -> `25% train / 35% a / 40% b`)
+    - Midtrain `[mid_start, cool_start)`: linear ramp to `(mid_end_a, 0.0)`
+    - Cooldown `[cool_start, 1.0]`: `(cool_p_a, 0.0)` (default `(0.0, 0.0)` -> `100% /data/train` exact target!)
+    """
+
+    def __init__(
+        self,
+        extra_dir: str,
+        ctok,
+        tagger,
+        rank: int,
+        world: int,
+        seed: int,
+        ctx_warmup: int = -1,
+        a_subsets: str = "a",
+        b_subsets: str = "b1,b3,b4",
+        p_a_plateau: float = 0.35,
+        p_b_plateau: float = 0.40,
+        mid_start: float = 0.72,
+        cool_start: float = 0.82,
+        cool_p_a: float = 0.0,
+        b_res0_prob: float = 0.0,
+        b_unk_prob: float = 0.5,
+    ):
+        self.extra_dir = extra_dir
+        self.rank = int(rank)
+        self.world = max(1, int(world))
+        self.p_a_plateau = float(p_a_plateau)
+        self.p_b_plateau = float(p_b_plateau)
+        self.mid_start = float(mid_start)
+        self.cool_start = float(cool_start)
+        self.cool_p_a = float(cool_p_a)
+        self.t_frac = 0.0
+
+        def resolve_paths(csv_str: str):
+            out = []
+            if not extra_dir or not os.path.isdir(extra_dir):
+                return out
+            for s in csv_str.split(","):
+                s = s.strip()
+                if not s:
+                    continue
+                p = os.path.join(extra_dir, s, "sessions.jsonl.gz")
+                if os.path.isfile(p):
+                    out.append(p)
+            return out
+
+        a_paths = resolve_paths(a_subsets)
+        b_paths = resolve_paths(b_subsets)
+
+        self.prod_a = _TierProducer(
+            "a", a_paths, ctok, tagger, rank, world, seed + 101,
+            res0_prob=1.0, unk_prob=1.0, max_queue=160,
+        )
+        self.prod_b = _TierProducer(
+            "b", b_paths, ctok, tagger, rank, world, seed + 202,
+            res0_prob=b_res0_prob, unk_prob=b_unk_prob, max_queue=192,
+        )
+        self.pack_a = _TierPacker(self.prod_a, ctx_warmup=ctx_warmup, seed=seed + 303, pool_cap=16)
+        self.pack_b = _TierPacker(self.prod_b, ctx_warmup=ctx_warmup, seed=seed + 404, pool_cap=16)
+        self._mix_rng = np.random.default_rng((seed, rank, 61613))
+        self._b_stopped = False
+        self._a_stopped = False
+
+        # Bin & token accounting (rank-local)
+        self.bins_train = 0
+        self.bins_a = 0
+        self.bins_b = 0
+        self.toks_train = 0
+        self.toks_a = 0
+        self.toks_b = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.prod_a.active or self.prod_b.active
+
+    def start(self):
+        if self.prod_a.active and (self.p_a_plateau > 0.0 or self.cool_p_a > 0.0):
+            self.prod_a.start()
+        if self.prod_b.active and self.p_b_plateau > 0.0:
+            self.prod_b.start()
+
+    def set_t_frac(self, tf: float):
+        self.t_frac = float(tf)
+        # Non-blocking background stop once Tier B (or Tier A) is annealed to 0 (joined at train end)
+        if (not self._b_stopped) and self.t_frac >= self.cool_start:
+            self._b_stopped = True
+            self.prod_b.request_stop()
+        if (not self._a_stopped) and self.cool_p_a <= 0.0 and self.t_frac >= self.cool_start:
+            self._a_stopped = True
+            self.prod_a.request_stop()
+
+    def mix_probs(self, tf: float = None):
+        t = self.t_frac if tf is None else float(tf)
+        if t < self.mid_start:
+            pa, pb = self.p_a_plateau, self.p_b_plateau
+        elif t < self.cool_start:
+            alpha = (t - self.mid_start) / max(1e-6, self.cool_start - self.mid_start)
+            pa = self.p_a_plateau * (1.0 - alpha) + max(self.cool_p_a, 0.20 * self.p_a_plateau) * alpha
+            pb = self.p_b_plateau * (1.0 - alpha)
+        else:
+            pa, pb = self.cool_p_a, 0.0
+        if not self.prod_a.active or self._a_stopped:
+            pa = 0.0
+        if not self.prod_b.active or self._b_stopped:
+            pb = 0.0
+        return pa, pb
+
+    def try_sample_bin(self, T: int, bos_id: int, eos_id: int):
+        """Return `(tier_tag, (ids, cats, elig, cats_in, abs_blk))` or `('train', None)` to use `/data/train`."""
+        pa, pb = self.mix_probs()
+        if pa <= 0.0 and pb <= 0.0:
+            self.bins_train += 1
+            self.toks_train += T
+            return "train", None
+
+        u = float(self._mix_rng.random())
+        if u < pa:
+            out = self.pack_a.try_assemble_bin(T, bos_id, eos_id)
+            if out is not None:
+                self.bins_a += 1
+                self.toks_a += T
+                return "a", out
+        elif u < pa + pb:
+            out = self.pack_b.try_assemble_bin(T, bos_id, eos_id)
+            if out is not None:
+                self.bins_b += 1
+                self.toks_b += T
+                return "b", out
+
+        self.bins_train += 1
+        self.toks_train += T
+        return "train", None
+
+    def stop(self):
+        self._b_stopped = True
+        self._a_stopped = True
+        self.prod_a.stop()
+        self.prod_b.stop()
+
+    def stats(self) -> dict:
+        tot_b = max(1, self.bins_train + self.bins_a + self.bins_b)
+        return {
+            "bins_train": int(self.bins_train),
+            "bins_a": int(self.bins_a),
+            "bins_b": int(self.bins_b),
+            "share_train": round(self.bins_train / float(tot_b), 4),
+            "share_a": round(self.bins_a / float(tot_b), 4),
+            "share_b": round(self.bins_b / float(tot_b), 4),
+            "toks_train_rank": int(self.toks_train),
+            "toks_a_rank": int(self.toks_a),
+            "toks_b_rank": int(self.toks_b),
+            "prod_a_docs": int(self.prod_a.docs_produced),
+            "prod_b_docs": int(self.prod_b.docs_produced),
+            "prod_a_err": int(self.prod_a.errors),
+            "prod_b_err": int(self.prod_b.errors),
+            "q_a": int(self.prod_a.q.qsize()),
+            "q_b": int(self.prod_b.q.qsize()),
+        }
