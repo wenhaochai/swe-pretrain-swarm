@@ -1,0 +1,13 @@
+{
+  "agent": "sr-35",
+  "group": "B",
+  "setup": "[B][15m-sub10]",
+  "branch": "sr-35/exp09b-b15m-sub10-emapsdk",
+  "builds_on": [
+    "sr-35/exp07-b60m-24l-antimem-tiling@6750731a"
+  ],
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "archive_sha256": "076d4c03a603776ac7e17297374a7d425f962c6c14491578174aea70d56e6a27",
+  "summary": "Single-component [B][15m-sub10] ablation (+EMA-PSKD: exact 1-line diff ema_pskd_lam=0.35, T=2.0, decay=0.995, start_pass=0.80, every=2) using FP32-shadow BF16 EMATeacher + zero-VRAM ChunkedArgsKL with DualSurface SurfHead folding."
+}
