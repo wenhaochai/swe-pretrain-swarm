@@ -1,0 +1,10 @@
+{
+  "sessions": 24,
+  "repos": 24,
+  "tokens": 1039211,
+  "utf8_bytes": 4228516,
+  "argument_bytes": 448164,
+  "argument_targets": 125346,
+  "roundtrip_passes": 24,
+  "offset_passes": 24
+}
