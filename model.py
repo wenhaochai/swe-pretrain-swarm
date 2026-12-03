@@ -1788,8 +1788,11 @@ class _M:
             return self.tok.decode(ids)
         return self.tok.decode([int(i) for i in ids], skip_special_tokens=False)
 
+    @torch.inference_mode(False)
     @torch.no_grad()
     def logits(self, ids: torch.Tensor):
+        if ids.is_inference():
+            ids = ids.clone()
         ids = ids.to(self.device, dtype=torch.long)
         B, T = ids.shape
         assert T <= self.context
@@ -1898,8 +1901,11 @@ class _EnsembleM:
             return self.tok.decode(ids)
         return self.tok.decode([int(i) for i in ids], skip_special_tokens=False)
 
+    @torch.inference_mode(False)
     @torch.no_grad()
     def logits(self, ids: torch.Tensor) -> torch.Tensor:
+        if ids.is_inference():
+            ids = ids.clone()
         ids = ids.to(self.device, dtype=torch.long)
         B, T = ids.shape
         assert T <= self.context
@@ -1976,6 +1982,7 @@ def _load_single_member(mcfg: dict, ckpt_path: str, tok, device, num_passes: int
     model.load_state_dict(sd, assign=True)
     model.prepare_bf16_eval()
     model.eval()
+    model.requires_grad_(False)
     return _M(model, tok, device, int(mcfg["seq_len"]), num_passes=num_passes)
 
 

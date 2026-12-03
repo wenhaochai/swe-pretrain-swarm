@@ -3,7 +3,7 @@
   "group": "B",
   "tag": "[B][2.4h]",
   "experiment": "exp18-b2h4-heterok2-inkling-fast16-wide12-s2-idtau",
-  "builds_on": "sr-38/exp17-c6h-heterok3-inkling-post-asym23-wsd78-ls-idtau@af1e75ba",
+  "builds_on": "sr-38/exp17-c6h-heterok3-inkling-post-asym23-wsd78-ls-idtau@b2570556",
   "co_builds_on": [
     "/opt/start/arch/inkling_2_mini",
     "sr-66/exp08-c6h-heterok3-softcap-pema-extra@dfc37d6d",
@@ -19,5 +19,5 @@
   "data": "100% README \u00a71.2 zero-hardcoding Group B Data Efficiency v5 (shared single-pass CopyTikTok V=32,768 + parallel retokenization/pretag + AsyncMetadataScanner + DSIR-13 /data/train/extra discovery computed once across both members, with per-member seed/curriculum diversity: M0 seed+0 p=0.25/0.15 w=2.20/1.10, M1 seed+202 p=0.22/0.14 w=2.10/1.15; 48-doc repo-disjoint calibration pool val_sel=24 + aux_cal=24 keeping unseen_val=24 untouched)",
   "optim_sched": "Sequential K=2 ShardedInklingMuonH (Polar Express, Amsel et al. 2025 arXiv:2505.16932; Liu et al. 2025 arXiv:2502.16982) with post-warmup budget_s alignment + dynamic unused-wall redistribution + collective-safe none->split->full VRAM probe + inter-member torch._dynamo.reset() / VRAM cleanup + Long Linear WSD (wsd_decay=0.78, stable_end=0.22, mom_cooldown=1, z_loss=0.0, ls_nonargs=0.25) + Horizon-scaled LR (Bjorck et al. 2024 arXiv:2409.19913) + EDM2 Power-EMA (Karras et al. 2024 arXiv:2312.02696) + Sphere-SWA + Per-Member Post-Softcap 2D_LP & id_inv_tau + Stage-11 Single-Pass Chunked 2-Fold OOF Hybrid Linear+PoE + Stage-12 Flat-EB ens_id_inv_tau",
   "target_train_wall": 8400.0,
-  "submission_sha256": "92bf32e018f42a069486e7f9b0031217098b5be8dd4360c7f684ca50fe861362"
+  "submission_sha256": "57a0c20e8f8f6178da8afcbe14a257585fa7744b3a8213021efcf7e72ce7193b"
 }
