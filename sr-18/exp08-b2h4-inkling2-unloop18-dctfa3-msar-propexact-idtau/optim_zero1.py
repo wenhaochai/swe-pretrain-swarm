@@ -202,18 +202,20 @@ class ShardedInklingMuonH:
         self.valid_mask_sh = {}
         self.has_padding = {}
         self.w_act_tot = {}
+        self.grp_act_dtype = {}
         self.g_tot_buf = {}
         self.g_sh_buf = {}
         self.padded_idx = {}
-        self._param_copy_dsts = []
-        self._param_copy_srcs = []
 
         def _canon(orig_i: int) -> torch.Tensor:
             p = self.muon_params[orig_i]
             return p.t() if self.is_transposed[orig_i] else p
 
+        write_by_dt = {}
         for key, idx in self.groups.items():
             d_out, d_in = key
+            b_act_dtype = torch.float32 if d_out <= 16 else self.act_dtype
+            self.grp_act_dtype[key] = b_act_dtype
             v_shape_2d = (1, d_in) if d_out < d_in else (d_out, 1)
             cnt = len(idx)
             per = (cnt + world - 1) // world if world > 1 else cnt
@@ -232,15 +234,21 @@ class ShardedInklingMuonH:
             self.valid_mask_sh[key] = torch.tensor(vm, dtype=torch.float32, device=dev).view(per, 1, 1)
 
             w_tot = torch.stack(
-                [_canon(p_idx[k]).detach().to(self.act_dtype) for k in range(tot)]
+                [_canon(p_idx[k]).detach().to(b_act_dtype) for k in range(tot)]
             ).contiguous()
             self.w_act_tot[key] = w_tot
             self.g_tot_buf[key] = torch.zeros((tot, d_out, d_in), dtype=torch.float32, device=dev)
             self.g_sh_buf[key] = torch.zeros((per, d_out, d_in), dtype=torch.float32, device=dev)
 
             for pos, oi in enumerate(idx):
-                self._param_copy_dsts.append(self.muon_params[oi].data)
-                self._param_copy_srcs.append(w_tot[pos].t() if self.is_transposed[oi] else w_tot[pos])
+                dst_v = self.muon_params[oi].data
+                src_v = w_tot[pos].t() if self.is_transposed[oi] else w_tot[pos]
+                dt_pair = (dst_v.dtype, src_v.dtype)
+                if dt_pair not in write_by_dt:
+                    write_by_dt[dt_pair] = ([], [])
+                write_by_dt[dt_pair][0].append(dst_v)
+                write_by_dt[dt_pair][1].append(src_v)
+        self._param_write_groups = list(write_by_dt.values())
 
         # 8x ZeRO-1 Sharded `lm_head` Global-Frobenius RowEq-AdamH + DualSurface
         self.head = model.lm_head.weight
@@ -358,12 +366,13 @@ class ShardedInklingMuonH:
         omb2 = torch.tensor(1.0 - self.b2, dtype=torch.float32, device=self.dev)
         for key in self.groups:
             d_out, d_in = key
+            b_act_dtype = self.grp_act_dtype[key]
             fn = _muon_shard_c_col if d_out < d_in else _muon_shard_c_row
             p_tmp = self.P_sh[key].clone()
             g_tmp = torch.zeros_like(self.g_sh_buf[key])
             b_tmp = torch.zeros_like(self.buf_sh[key])
             v_tmp = torch.zeros_like(self.v_bufs[key])
-            _ = fn(p_tmp, g_tmp, b_tmp, v_tmp, one, mom, zero, va, one, self.act_dtype)
+            _ = fn(p_tmp, g_tmp, b_tmp, v_tmp, one, mom, zero, va, one, b_act_dtype)
         h_tmp = self.head_sh.clone()
         gh_tmp = torch.zeros_like(self.g_head_sh)
         hm_tmp = torch.zeros_like(self.h_mu_sh)
@@ -375,8 +384,14 @@ class ShardedInklingMuonH:
         _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, self.act_dtype)
 
     @torch.no_grad()
+    def writeback_act_to_model(self):
+        for dsts, srcs in self._param_write_groups:
+            torch._foreach_copy_(dsts, srcs)
+
+    @torch.no_grad()
     def reset_from_model(self):
         for key in self.groups:
+            b_act_dtype = self.grp_act_dtype[key]
             per = self.P_sh[key].shape[0]
             p_idx = self.padded_idx[key]
             s0 = self.rank * per if self.world > 1 else 0
@@ -386,7 +401,7 @@ class ShardedInklingMuonH:
                 self.P_sh[key][k].copy_(src.float())
             for k, m_i in enumerate(p_idx):
                 src = self.muon_params[m_i].t() if self.is_transposed[m_i] else self.muon_params[m_i]
-                self.w_act_tot[key][k].copy_(src.to(self.act_dtype))
+                self.w_act_tot[key][k].copy_(src.to(b_act_dtype))
             self.buf_sh[key].zero_()
             self.v_bufs[key].zero_()
         self._recompute_head_row_eq()
@@ -755,22 +770,23 @@ class ShardedInklingMuonH:
         else:
             self.head_act_pad[:self.head_vocab].copy_(head_bf16_sh[:self.head_vocab])
 
-        # 7. Compiled PolarExpress True-Axis NorMuonH across canonical shape buckets + async BF16 `all_gather`
+        # 7. Compiled PolarExpress True-Axis NorMuonH across canonical shape buckets + async BF16/FP32 `all_gather`
         for key in self.groups:
             d_out, d_in = key
+            b_act_dtype = self.grp_act_dtype[key]
             fn = _muon_shard_c_col if d_out < d_in else _muon_shard_c_row
-            newP_bf16_sh = fn(
+            newP_act_sh = fn(
                 self.P_sh[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
-                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, self.act_dtype,
+                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, b_act_dtype,
             ).contiguous()
             if use_dist:
                 if is_gloo:
-                    dist.all_gather(list(self.w_act_tot[key].chunk(self.world, dim=0)), newP_bf16_sh)
+                    dist.all_gather(list(self.w_act_tot[key].chunk(self.world, dim=0)), newP_act_sh)
                 else:
-                    ag_srcs.append(newP_bf16_sh)
-                    ag_works.append(dist.all_gather_into_tensor(self.w_act_tot[key], newP_bf16_sh, async_op=True))
+                    ag_srcs.append(newP_act_sh)
+                    ag_works.append(dist.all_gather_into_tensor(self.w_act_tot[key], newP_act_sh, async_op=True))
             else:
-                self.w_act_tot[key].copy_(newP_bf16_sh)
+                self.w_act_tot[key].copy_(newP_act_sh)
 
         # 8. Overlap Window #2: DualSurface adjoint on `embed.grad` (if InSurface is active via standard embed) + 2-slice clip + fused Adam/AdamW
         if adam_work is not None:
@@ -790,6 +806,5 @@ class ShardedInklingMuonH:
             wk.wait()
         if self.head_surface_rows is not None:
             LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
-        if self._param_copy_dsts:
-            torch._foreach_copy_(self._param_copy_dsts, self._param_copy_srcs)
+        self.writeback_act_to_model()
         return stats

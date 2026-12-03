@@ -345,6 +345,7 @@ def _run_band_flash_bwd(
     )
 
 
+@torch.inference_mode(False)
 def _get_band_flash_spec(device: torch.device, H: int, KV: int, hd_val: int, hd_qk: int, use_window: bool):
     """One-time cached numerical self-verification (`fwd` + merged-`LSE` `bwd`) of FA3 -> ATen Flash2 -> ref."""
     if device.type != "cuda" or os.environ.get("TRITON_INTERPRET") == "1":
@@ -552,16 +553,16 @@ class _FourierSplitBandAttn(torch.autograd.Function):
             k_mid = torch.cat((k.index_select(0, mid_kv_idx), ke_step.index_select(0, mid_kv_idx)), dim=-1).contiguous()
             v_mid = F.pad(v.index_select(0, mid_kv_idx), (0, ED)).contiguous()
             if use_triton_cuda and (q.dtype in (torch.bfloat16, torch.float16)):
-                spec_kind, spec_iface, spec_hm = _get_band_flash_spec(q.device, H, KV, HD, HD_AUG, True)
-                if spec_kind in ("fa3", "aten"):
-                    try:
+                try:
+                    spec_kind, spec_iface, spec_hm = _get_band_flash_spec(q.device, H, KV, HD, HD_AUG, True)
+                    if spec_kind in ("fa3", "aten"):
                         out_mid_aug, lse_mid_raw, rng_mid, unused_mid = _run_band_flash_fwd(
                             spec_kind, spec_iface, q_mid, k_mid, v_mid, cu_mid, max_mid, win_left, sm_scale
                         )
                         lse_mid = lse_mid_raw.transpose(0, 1).float() if spec_hm else lse_mid_raw.float()
                         mid_kind, mid_lse_hm = spec_kind, spec_hm
-                    except Exception:
-                        mid_kind = "ref"
+                except Exception:
+                    mid_kind = "ref"
             if mid_kind == "ref":
                 out_mid_aug, lse_mid = _sliding_band_ref_fwd(q_mid, k_mid, v_mid, cu_mid, win_left, sm_scale)
 
@@ -587,16 +588,16 @@ class _FourierSplitBandAttn(torch.autograd.Function):
             k_far = k.index_select(0, far_kv_idx).contiguous()
             v_far = v.index_select(0, far_kv_idx).contiguous()
             if use_triton_cuda and (q.dtype in (torch.bfloat16, torch.float16)):
-                spec_kind, spec_iface, spec_hm = _get_band_flash_spec(q.device, H, KV, HD, HD, False)
-                if spec_kind in ("fa3", "aten"):
-                    try:
+                try:
+                    spec_kind, spec_iface, spec_hm = _get_band_flash_spec(q.device, H, KV, HD, HD, False)
+                    if spec_kind in ("fa3", "aten"):
                         out_far, lse_far_raw, rng_far, unused_far = _run_band_flash_fwd(
                             spec_kind, spec_iface, q_far, k_far, v_far, cu_far, max_far, -1, sm_scale
                         )
                         lse_far = lse_far_raw.transpose(0, 1).float() if spec_hm else lse_far_raw.float()
                         far_kind, far_lse_hm = spec_kind, spec_hm
-                    except Exception:
-                        far_kind = "ref"
+                except Exception:
+                    far_kind = "ref"
             if far_kind == "ref":
                 out_far, lse_far = _far_band_ref_fwd(q_far, k_far, v_far, cu_far, sm_scale)
 

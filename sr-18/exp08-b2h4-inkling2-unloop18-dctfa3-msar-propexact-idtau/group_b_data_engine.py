@@ -19,6 +19,7 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
@@ -37,9 +38,9 @@ _TH_OPEN = "<think>"
 _TH_CLOSE = "</think>"
 
 _RE_VER_TAIL = re.compile(r"__[0-9][0-9a-z._-]*$")
-# Generic top-level POSIX mount inside system prompt / tool calls (excludes standard OS dirs)
+# Generic root-anchored POSIX mount inside user/assistant turns & tool calls (excludes XML tags, URLs, & OS dirs)
 _RE_GENERIC_MOUNT = re.compile(
-    r"(/(?!(?:usr|bin|sbin|etc|lib|lib64|tmp|var|opt|dev|proc|sys|root|home|run)\b)[a-z][a-z0-9_-]{2,20})(?:/([A-Za-z0-9._-]+))?"
+    r"(?<![A-Za-z0-9_<./-])(/(?!(?:usr|bin|sbin|etc|lib|lib64|tmp|var|opt|dev|proc|sys|root|home|run)\b)[a-z][a-z0-9_-]{2,20})(?:/([A-Za-z0-9._-]+))?"
 )
 _RE_EXT_HINT = re.compile(r"\.([a-zA-Z0-9]{1,6})(?=[\s\"'`:),]|$)")
 _RE_OBS_HDR = re.compile(r"^([A-Z][A-Z0-9_]{3,24}:\n)")
@@ -80,9 +81,11 @@ def _score_3gram_ll(s: str, log_p: Sequence[float]) -> float:
 
 
 def _accum_assistant_dsir_3grams(txt: str, counts: np.ndarray) -> None:
-    """Accumulate assistant-turn byte 3-grams (capped to first 32 KB) for post-UST DSIR KL."""
-    lim = min(len(txt), 32768)
-    for t0, t1 in _iter_tag_bodies(txt, _ASST_HDR, _EOT, 0, lim):
+    """Accumulate assistant-turn byte 3-grams (capped to 32 KB after `</system>`) for post-UST DSIR KL."""
+    sp = _extract_system_span(txt)
+    bs = sp[1] if sp is not None else 0
+    lim = min(len(txt), bs + 32768)
+    for t0, t1 in _iter_tag_bodies(txt, _ASST_HDR, _EOT, bs, lim):
         _accum_3gram_bytes(txt[t0:t1].encode("utf-8", errors="ignore")[:4096], counts)
 
 
@@ -564,13 +567,14 @@ def discover_primary_profile(
         sp_sys = _extract_system_span(txt)
         if sp_sys is not None:
             sys_counter[txt[sp_sys[0]:sp_sys[1]]] += 1
+        prim_body_start = sp_sys[1] if sp_sys is not None else 0
 
         _accum_assistant_dsir_3grams(txt, dsir_counts)
 
         lang_raw = d.get("language")
         g_doc = _canon_stratum_token(str(lang_raw)) if (lang_raw and str(lang_raw).strip()) else ""
         if g_doc:
-            for me in _RE_EXT_HINT.finditer(txt[:16384]):
+            for me in _RE_EXT_HINT.finditer(txt[prim_body_start:prim_body_start + 16384]):
                 ext = me.group(1).lower()
                 if not ext.isdigit() and ext not in ("json", "md", "txt", "yml", "yaml", "toml", "xml", "lock"):
                     ext_stratum_cooc[ext][g_doc] += 1
@@ -647,7 +651,7 @@ def discover_primary_profile(
         for ms in _RE_EOF_SENTINEL.finditer(txt[-4096:]):
             eof_cnt[ms.group(1)] += 1
 
-        for mw in _RE_GENERIC_MOUNT.finditer(txt[:24576]):
+        for mw in _RE_GENERIC_MOUNT.finditer(txt[prim_body_start:prim_body_start + 24576]):
             root = mw.group(1)
             sub = mw.group(2) or ""
             ws_roots[root] += 1
@@ -991,9 +995,16 @@ def _apply_ust_rule(
         return (primary.finish_tool_name, {}, "")
     if kind == "exec":
         src_k = rule[1] if len(rule) > 1 else ""
+        dir_k = rule[2] if len(rule) > 2 else ""
         cmd_v = targs.get(src_k)
         if not isinstance(cmd_v, str) or not primary.bash_tool_name or not primary.bash_cmd_key:
             return None
+        if dir_k:
+            dv = targs.get(dir_k)
+            if isinstance(dv, str):
+                dv_s = dv.strip()
+                if dv_s and _looks_like_concrete_file_path(dv_s) and not cmd_v.lstrip().startswith("cd "):
+                    cmd_v = f"cd {shlex.quote(dv_s)} && {cmd_v}"
         return (primary.bash_tool_name, {primary.bash_cmd_key: cmd_v}, "")
     if not primary.editor_tool_name or not primary.ed_cmd_key or not primary.ed_path_key:
         return None
@@ -1170,13 +1181,14 @@ def discover_extra_subsets(
                 if not isinstance(txt, str) or len(txt) < 128:
                     continue
                 n_docs += 1
-                if len(sample_docs) < 20:
-                    sample_docs.append({"text": txt[:32768], "repo": d.get("repo"), "repo_key": d.get("repo_key")})
+                sp_sys = _extract_system_span(txt)
+                body_start = sp_sys[1] if sp_sys is not None else 0
+                if len(sample_docs) < 8:
+                    sample_docs.append({"text": txt[:body_start + 24576], "repo": d.get("repo"), "repo_key": d.get("repo_key")})
                 if d.get("resolved") in (0, 1, True, False):
                     n_has_res += 1
                 if _TH_OPEN in txt and _TH_CLOSE in txt:
                     n_think += 1
-                sp_sys = _extract_system_span(txt)
                 if sp_sys is not None and txt[sp_sys[0]:sp_sys[1]] in prim_sys_set:
                     sys_matches_primary += 1
 
@@ -1314,7 +1326,7 @@ def discover_extra_subsets(
                     for tok_s in doc_eofs:
                         eof_markers[tok_s] += 1
 
-                for mw in _RE_GENERIC_MOUNT.finditer(txt[:24576]):
+                for mw in _RE_GENERIC_MOUNT.finditer(txt[body_start:body_start + 24576]):
                     mount_roots[mw.group(1)] += 1
 
                 meta = d
@@ -1397,7 +1409,19 @@ def discover_extra_subsets(
                         best_ll = mean_ll
                         best_ek = k
                 if best_ek and best_ll >= -7.8:
-                    ust_rules[tname] = ["exec", best_ek]
+                    opt_dir_k = ""
+                    best_dir_cnt = 0
+                    for dk, dc in str_counts[tname].items():
+                        if (
+                            dk != best_ek
+                            and dc >= 2
+                            and path_counts[tname][dk] >= 0.80 * dc
+                            and nl_counts[tname][dk] == 0
+                            and dc > best_dir_cnt
+                        ):
+                            best_dir_cnt = dc
+                            opt_dir_k = dk
+                    ust_rules[tname] = ["exec", best_ek, opt_dir_k] if opt_dir_k else ["exec", best_ek]
                     bash_candidates[tname] += tot
                     continue
 
@@ -1679,14 +1703,17 @@ def normalize_extra_text(doc: dict, sig: ExtraSubsetSignature, primary: PrimaryP
         if sig.rewrite_mount_root:
             root_esc = re.escape(sig.rewrite_mount_root)
             txt = re.sub(rf"{root_esc}(?=[^A-Za-z0-9_-]|$)", target_ws, txt)
-        elif primary.ws_ver_suffix and primary.ws_ver_suffix not in txt[:8192]:
-            repo_raw = str(doc.get("repo") or doc.get("repo_key") or "").strip()
-            if repo_raw:
-                short = repo_raw.split("/")[-1]
-                if short and primary.ws_root:
-                    flat = f"{primary.ws_root}/{short}"
-                    if flat in txt:
-                        txt = txt.replace(flat, target_ws)
+        elif primary.ws_ver_suffix:
+            sp_post = _extract_system_span(txt)
+            bs_post = sp_post[1] if sp_post is not None else 0
+            if primary.ws_ver_suffix not in txt[bs_post:bs_post + 16384]:
+                repo_raw = str(doc.get("repo") or doc.get("repo_key") or "").strip()
+                if repo_raw:
+                    short = repo_raw.split("/")[-1]
+                    if short and primary.ws_root:
+                        flat = f"{primary.ws_root}/{short}"
+                        if flat in txt:
+                            txt = txt.replace(flat, target_ws)
 
     return txt
 

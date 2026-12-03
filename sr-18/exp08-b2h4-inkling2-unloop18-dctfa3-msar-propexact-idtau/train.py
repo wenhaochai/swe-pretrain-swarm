@@ -1,6 +1,6 @@
 """Group B (`sr-18/exp08`): Data-Efficient 1-Pass Inkling 2 Mini (`18L x 1024D`, `[B][2.4h]`) Trainer.
 
-Pure-static causal language model (`"test_time_adaptation": false`) trained strictly from scratch on `/data/train`
+Pure-static causal language model (stateless across calls and windows) trained strictly from scratch on `/data/train`
 (including `/data/train/extra` when present, strictly train-split-only):
   - 1-pass Inkling 2 Mini (`18L x 1024D`, `I=3072`, `H16/KV4`, `hd=64`, `loop_num_passes=1`, `canon_q=False`,
     `indep_head=False`, `SublayerScale(2.0, 0.5)`, `DenseVE-b3` at `[L0, L3, L6, L9, L12, L15]`,
@@ -9,9 +9,9 @@ Pure-static causal language model (`"test_time_adaptation": false`) trained stri
     `<eos>`-isolated `SmearGate`, `KP=8` In-Slot Boundary `MSAR-12`, SMEM `FusedDenseBF16CE`)
   - Compile-away 4-channel subword `DualSurface` + `RowEq(0.15)` (folded into `embed` & `lm_head` before save)
   - `SystemBodyMacro` BPE (`V=32,768`, `sys_macro_strip_bpe=0`) + Sqrt-Repo-Balanced `<tool_args>` `lse=0` Readout Prior
-  - `UST-13` zero-hardcoding `<think>`-resolved `extra/` discovery + `mask_unmapped_and_loop_cats(loop_k=3)` +
+  - `UST-14` zero-hardcoding `<think>`-resolved `extra/` discovery + `mask_unmapped_and_loop_cats(loop_k=3)` +
     primary-epoch (`>= 0.85`) gate + `PropExact(alpha=0.10)` `<tool_args>`-proportional window sampling
-  - `--wsd_decay 0.22` (`78%` peak-LR plateau) + re-origined `Power-EMA` (`pema_start=0.78`) + SWA tournament +
+  - `--wsd_decay 0.78` (`22%` peak-LR plateau + `78%` linear cooldown matching `[0.78, 1.00]` PEMA/SWA valley) +
     post-tournament `1/tau*` & 6-step exact convex-Newton `post_logit` `id_inv_tau[ids[t]]` calibration.
 """
 import atexit
@@ -28,7 +28,18 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 _rank_env_early = os.environ.get("RANK", os.environ.get("LOCAL_RANK", "0"))
-_jit_parent = "/dev/shm" if (os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK)) else "/tmp"
+def _has_usable_shm(min_free_bytes: int = 24 << 30) -> bool:
+    try:
+        return (
+            os.path.isdir("/dev/shm")
+            and os.access("/dev/shm", os.W_OK)
+            and shutil.disk_usage("/dev/shm").free >= min_free_bytes
+        )
+    except Exception:
+        return False
+
+
+_jit_parent = "/dev/shm" if _has_usable_shm() else "/tmp"
 _jit_root = f"{_jit_parent}/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_rank_env_early}"
 for _sub in ("", "tmp", "triton", "inductor", "torch_ext"):
     os.makedirs(os.path.join(_jit_root, _sub) if _sub else _jit_root, exist_ok=True)
@@ -48,6 +59,7 @@ atexit.register(_cleanup_jit_root, _jit_root)
 
 import argparse
 import collections
+import dataclasses
 from datetime import timedelta
 import hashlib
 import heapq
@@ -65,14 +77,16 @@ import warnings
 
 import numpy as np
 import torch
-import torch._dynamo
 import torch.distributed as dist
 import torch.nn.functional as F
 
-# KNOWN_FAILURES.md #7: raise Dynamo cache_size_limit & recompile_limit well above distinct Block AttnRes depth counts
-torch._dynamo.config.cache_size_limit = 64
-if hasattr(torch._dynamo.config, "recompile_limit"):
-    torch._dynamo.config.recompile_limit = 64
+if torch.cuda.is_available():
+    import torch._dynamo
+
+    # KNOWN_FAILURES.md #7: raise Dynamo cache_size_limit & recompile_limit well above distinct Block AttnRes depth counts
+    torch._dynamo.config.cache_size_limit = 64
+    if hasattr(torch._dynamo.config, "recompile_limit"):
+        torch._dynamo.config.recompile_limit = 64
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -203,14 +217,14 @@ def parse():
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
     ap.add_argument("--split_checkpoint_loop", type=int, default=0)
-    # Constant-N_loc 3-Stage Progressive Schedule + Fixed `wsd_decay=0.22` (`78%` Peak-LR Plateau) + MomCooldown
+    # Constant-N_loc 3-Stage Progressive Schedule + `wsd_decay=0.78` (`78%` Linear Cooldown into PEMA/SWA) + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage3_double_batch", type=int, default=0)
     ap.add_argument("--stage3_grad_accum", type=int, default=1)
     ap.add_argument("--stage1_end", type=float, default=0.16)
     ap.add_argument("--stage2_end", type=float, default=0.65)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.22)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
@@ -237,7 +251,7 @@ def parse():
     ap.add_argument("--extra_end_frac", type=float, default=0.76)
     ap.add_argument("--extra_min_primary_epochs", type=float, default=0.85)
     ap.add_argument("--extra_probe_lines", type=int, default=128)
-    ap.add_argument("--extra_timeout_s", type=float, default=55.0)
+    ap.add_argument("--extra_timeout_s", type=float, default=95.0)
     ap.add_argument("--extra_loop_k", type=int, default=3)
     ap.add_argument("--meta_timeout_s", type=float, default=95.0)
     # CustomTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`) + system_bodies macros (`strip_sys_bpe=0`)
@@ -260,7 +274,7 @@ def parse():
     ap.add_argument("--w_user", type=float, default=0.28)
     ap.add_argument("--w_sys", type=float, default=0.04)
     ap.add_argument("--w_tool", type=float, default=0.22)
-    ap.add_argument("--ls_nonargs", type=float, default=0.0)
+    ap.add_argument("--ls_nonargs", type=float, default=0.15)
     ap.add_argument("--args_prior_scale", type=float, default=0.25)
     ap.add_argument("--args_prior_repo_bal", type=int, default=1)
     ap.add_argument("--anneal_start", type=float, default=0.72)
@@ -2043,7 +2057,7 @@ sys.path.insert(0, here)
 import group_b_data_engine as gb
 
 meta_max = 256 if probe_lines <= 64 else 600
-probe_full = 32 if probe_lines <= 64 else 128
+probe_full = 32 if probe_lines <= 64 else 64
 probe_ex = 16 if probe_lines <= 64 else 24
 prof = gb.discover_primary_profile(train_dir, probe_full_docs=probe_full, meta_max_docs=meta_max)
 all_sigs = gb.discover_extra_subsets(extra_dir, prof, probe_docs=probe_ex, meta_scan_docs=probe_lines)
@@ -2516,6 +2530,8 @@ class StageLoader:
         self.pack_fn = pack_fn
 
         self._cur_ep = -1
+        self._rank_bins = None
+        self.prim_bins_consumed = 0
         self._load_epoch(int(start_ep))
         n_ep_steps = max(1, len(self._perm) // self.B)
         self.ep_step = min(n_ep_steps - 1, max(0, int(round(float(start_frac) * n_ep_steps))))
@@ -2562,6 +2578,9 @@ class StageLoader:
         )
         self._cur_ep = ep
         self.n_ep_steps = max(1, len(self._perm) // self.B)
+        n_full = self.n_ep_steps * self.B
+        perm_2d = self._perm[:n_full].reshape(self.n_ep_steps, self.B)
+        self._rank_bins = np.ascontiguousarray(perm_2d[:, self.lo : self.lo + self.bl].reshape(-1))
 
     def cursor_state(self, steps_consumed: int):
         ep = self._init_ep
@@ -2594,7 +2613,7 @@ class StageLoader:
             self._init_ep = self._cur_ep
             self._init_ep_step = self.ep_step
             self._started = True
-            self._thr = threading.Thread(target=self._run, daemon=False)
+            self._thr = threading.Thread(target=self._run, daemon=True)
             self._thr.start()
 
     def stop(self):
@@ -2610,7 +2629,7 @@ class StageLoader:
 
     def _run(self):
         ep = self._cur_ep
-        pos = self.ep_step
+        main_ptr = self.ep_step * self.bl
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
@@ -2629,13 +2648,8 @@ class StageLoader:
                     break
 
                 self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
                 p_ex = float(self.extra_prob_ref[0]) if (self.extra_prob_ref is not None and self.extra_streamer is not None) else 0.0
-                used_primary = False
+                prim_used = 0
                 for j in range(self.bl):
                     ex_pack = None
                     if p_ex > 0.0 and rng_ex.random() < p_ex:
@@ -2643,12 +2657,17 @@ class StageLoader:
                     if ex_pack is not None:
                         ids_1d, cats_1d, elig_1d = ex_pack
                     else:
-                        b_idx = int(self._perm[base + j])
+                        if main_ptr >= len(self._rank_bins):
+                            ep += 1
+                            main_ptr = 0
+                            self._load_epoch(ep)
+                        b_idx = int(self._rank_bins[main_ptr])
+                        main_ptr += 1
+                        prim_used += 1
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
                             offs=self.offs, canon_lut=self.canon_lut,
                         )
-                        used_primary = True
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
                     elig_2d[j] = elig_1d
@@ -2663,15 +2682,13 @@ class StageLoader:
                 sl["cat"].numpy()[:] = cat_tgt_flat
                 sl["val"].numpy()[:] = valid_flat
 
-                item = (slot_idx, cu_len, mx)
+                item = (slot_idx, cu_len, mx, prim_used)
                 while not self._stop_evt.is_set():
                     try:
                         self.q.put(item, timeout=0.1)
                         break
                     except queue.Full:
                         continue
-                if used_primary:
-                    pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -2687,7 +2704,8 @@ class StageLoader:
         item = self.q.get()
         if isinstance(item, BaseException):
             raise item
-        slot_idx, cu_len, mx = item
+        slot_idx, cu_len, mx, prim_used = item
+        self.prim_bins_consumed += int(prim_used)
         sl = self._slots[slot_idx]
         if device.type == "cuda":
             out = (
@@ -2821,7 +2839,9 @@ def clock_wsd_schedule(
         a_prog = min(1.0, max(0.0, (t_frac - anneal_start) / max(1e-6, 1.0 - anneal_start)))
         af = 1.0 - (1.0 - anneal_min) * a_prog
 
-    mom_cd_frac = cd_prog if mom_cooldown else 0.0
+    # Decouple Muon momentum cooldown to the final 25% of training independent of wsd_decay
+    tail_cd = min(1.0, max(0.0, (t_frac - 0.75) / 0.25))
+    mom_cd_frac = tail_cd if mom_cooldown else 0.0
     return lr, af, mom_cd_frac
 
 
@@ -3870,7 +3890,7 @@ def _run_main():
 
         # 0b. Launch Rank-0 runtime `extra/` structural discovery BEFORE CUDA init (100% overlapped with NCCL + preflight!)
         if rank_env == 0 and int(args.extra_enable) > 0:
-            ex_probe = 64 if smoke_mode else int(args.extra_probe_lines)
+            ex_probe = min(64, int(args.extra_probe_lines)) if smoke_mode else int(args.extra_probe_lines)
             _, train_dir_main = _resolve_data_paths(args.data)
             extra_disc = AsyncExtraDiscovery(
                 train_dir_main, probe_lines=ex_probe, timeout_s=float(args.extra_timeout_s)
@@ -4806,8 +4826,7 @@ def _run_main():
                         for p_dst, p_src in zip(opt.adam_params, a_snap):
                             p_dst.copy_(p_src.to(device=device))
                         opt.sync_fp32_to_model()
-                        if opt._param_copy_dsts:
-                            torch._foreach_copy_(opt._param_copy_dsts, opt._param_copy_srcs)
+                        opt.writeback_act_to_model()
                     n_rollbacks += 1
                     if rank == 0:
                         print(f"[warn] non-finite loss at step={step}; rolled back to step={rb_step} (#{n_rollbacks})", flush=True)
@@ -4847,8 +4866,7 @@ def _run_main():
                         max_windows=2,
                     )
                     model.train()
-                    if opt._param_copy_dsts:
-                        torch._foreach_copy_(opt._param_copy_dsts, opt._param_copy_srcs)
+                    opt.writeback_act_to_model()
                     tags_hit = []
                     if hit_frac_curve:
                         tags_hit.append("frac")
@@ -4943,7 +4961,14 @@ def _run_main():
                     last_sync_step = step
                     t_frac_next = elapsed_s / max(1e-3, m_budget_s)
                 if t_frac_next >= cur_end_frac:
-                    ep_next, frac_next = loader.cursor_state(stage_micro_steps)
+                    if loader.extra_streamer is not None:
+                        prim_b_t = torch.tensor([int(loader.prim_bins_consumed)], dtype=torch.int64, device=device)
+                        if use_ddp and world > 1:
+                            dist.all_reduce(prim_b_t, op=dist.ReduceOp.SUM)
+                        prim_steps_cur = int((int(prim_b_t.item()) + cur_B // 2) // max(1, cur_B))
+                        ep_next, frac_next = loader.cursor_state(prim_steps_cur)
+                    else:
+                        ep_next, frac_next = loader.cursor_state(stage_micro_steps)
                     stg_dt = max(1e-6, elapsed_s - stage_start_s)
                     stage_log.append({
                         "stage": cur_stage_idx + 1,
@@ -5030,7 +5055,9 @@ def _run_main():
                 max_windows=max_w_ev,
             )
             cands = [("raw_final", bpb_final)]
+            cand_specs = {}
             live_bak = None
+            alphas_try = (1.0,) if smoke_mode else (0.5, 0.75, 1.0)
             if opt.swa_count >= 2:
                 live_bak = opt.sync_swa_to_model(alpha=1.0, live_adam_backup=live_bak, sphere_reproject=False, source="swa")
                 bpb_plain_swa = eval_static_val_bpb(
@@ -5039,23 +5066,30 @@ def _run_main():
                     max_windows=max_w_ev,
                 )
                 cands.append(("plain_swa", bpb_plain_swa))
+                cand_specs["plain_swa"] = (1.0, False, "swa")
 
-                live_bak = opt.sync_swa_to_model(alpha=1.0, live_adam_backup=live_bak, sphere_reproject=True, source="swa")
-                bpb_norm_swa = eval_static_val_bpb(
-                    model, ctok, toks, cats_mmap, offs, val_curve_docs,
-                    fixed_N_loc=max_local_toks, device=device, rank=rank, world=world, use_ddp=use_ddp,
-                    max_windows=max_w_ev,
-                )
-                cands.append(("norm_swa", bpb_norm_swa))
+                for a_try in alphas_try:
+                    c_nm = "norm_swa" if a_try >= 1.0 else f"norm_swa_{int(round(a_try * 100))}"
+                    live_bak = opt.sync_swa_to_model(alpha=a_try, live_adam_backup=live_bak, sphere_reproject=True, source="swa")
+                    bpb_c = eval_static_val_bpb(
+                        model, ctok, toks, cats_mmap, offs, val_curve_docs,
+                        fixed_N_loc=max_local_toks, device=device, rank=rank, world=world, use_ddp=use_ddp,
+                        max_windows=max_w_ev,
+                    )
+                    cands.append((c_nm, bpb_c))
+                    cand_specs[c_nm] = (a_try, True, "swa")
 
             if opt.pema_count >= 2:
-                live_bak = opt.sync_swa_to_model(alpha=1.0, live_adam_backup=live_bak, sphere_reproject=True, source="pema")
-                bpb_norm_pema = eval_static_val_bpb(
-                    model, ctok, toks, cats_mmap, offs, val_curve_docs,
-                    fixed_N_loc=max_local_toks, device=device, rank=rank, world=world, use_ddp=use_ddp,
-                    max_windows=max_w_ev,
-                )
-                cands.append(("norm_pema", bpb_norm_pema))
+                for a_try in alphas_try:
+                    c_nm = "norm_pema" if a_try >= 1.0 else f"norm_pema_{int(round(a_try * 100))}"
+                    live_bak = opt.sync_swa_to_model(alpha=a_try, live_adam_backup=live_bak, sphere_reproject=True, source="pema")
+                    bpb_c = eval_static_val_bpb(
+                        model, ctok, toks, cats_mmap, offs, val_curve_docs,
+                        fixed_N_loc=max_local_toks, device=device, rank=rank, world=world, use_ddp=use_ddp,
+                        max_windows=max_w_ev,
+                    )
+                    cands.append((c_nm, bpb_c))
+                    cand_specs[c_nm] = (a_try, True, "pema")
 
             winner, best_bpb = "raw_final", bpb_final
             for c_name, c_bpb in cands[1:]:
@@ -5065,12 +5099,9 @@ def _run_main():
             if winner == "raw_final":
                 if live_bak is not None:
                     opt.restore_live_model(live_bak)
-            elif winner == "plain_swa":
-                opt.sync_swa_to_model(alpha=1.0, live_adam_backup=live_bak, sphere_reproject=False, source="swa")
-            elif winner == "norm_swa":
-                opt.sync_swa_to_model(alpha=1.0, live_adam_backup=live_bak, sphere_reproject=True, source="swa")
-            elif winner == "norm_pema":
-                opt.sync_swa_to_model(alpha=1.0, live_adam_backup=live_bak, sphere_reproject=True, source="pema")
+            else:
+                w_alpha, w_sphere, w_src = cand_specs[winner]
+                opt.sync_swa_to_model(alpha=w_alpha, live_adam_backup=live_bak, sphere_reproject=w_sphere, source=w_src)
 
             del live_bak
             cand_dict = {k: round(float(v), 6) for k, v in cands}
