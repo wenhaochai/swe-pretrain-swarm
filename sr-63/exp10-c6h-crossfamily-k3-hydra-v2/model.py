@@ -8,6 +8,7 @@ Group B (Data efficiency & anti-memorization, `sr-26/exp04-dualsurf-roweq-static
     (`diff = 0.0`) into `embed.weight` and `lm_head.weight` before checkpoint save (`0.000 s` scoring overhead).
 """
 import base64
+import contextlib
 import inspect
 import json
 import math
@@ -1967,6 +1968,34 @@ def compile_inkling_blocks(**kw):
     _INK_MSG_GATE = torch.compile(_msg_gate_fn, **kw)
     _HYDRA_HASH_READ = torch.compile(_hydra_hash_read, **kw)
     _INK_COMPILED = True
+
+
+@contextlib.contextmanager
+def uncompiled_blocks():
+    """Temporarily run Inkling & MHGAU block helpers eagerly during variable-length eval (`0` Inductor recompiles)."""
+    global _PRE, _POST
+    global _INK_SLIDE_PRE, _INK_FULL_PRE, _INK_ATTN_POST, _INK_MLP_POST, _INK_MLP_POST_NORMED, _INK_MSG_GATE, _HYDRA_HASH_READ
+    saved = (
+        _PRE, _POST,
+        _INK_SLIDE_PRE, _INK_FULL_PRE, _INK_ATTN_POST,
+        _INK_MLP_POST, _INK_MLP_POST_NORMED, _INK_MSG_GATE, _HYDRA_HASH_READ,
+    )
+    _PRE, _POST = gau_pre, gau_post
+    _INK_SLIDE_PRE = _sliding_attn_pre
+    _INK_FULL_PRE = _full_attn_pre
+    _INK_ATTN_POST = _attn_out_and_sconv
+    _INK_MLP_POST = _mlp_and_sconv
+    _INK_MLP_POST_NORMED = _mlp_and_sconv_normed
+    _INK_MSG_GATE = _msg_gate_fn
+    _HYDRA_HASH_READ = _hydra_hash_read
+    try:
+        yield
+    finally:
+        (
+            _PRE, _POST,
+            _INK_SLIDE_PRE, _INK_FULL_PRE, _INK_ATTN_POST,
+            _INK_MLP_POST, _INK_MLP_POST_NORMED, _INK_MSG_GATE, _HYDRA_HASH_READ,
+        ) = saved
 
 
 class InklingBlock(nn.Module):

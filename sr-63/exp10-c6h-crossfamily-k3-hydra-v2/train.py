@@ -2378,6 +2378,8 @@ def eval_docs_tool_args_bpb(
     device = model.embed.weight.device
     was_training = model.training
     model.eval()
+    _unc_cm = M.uncompiled_blocks()
+    _unc_cm.__enter__()
     try:
         is_inkling = isinstance(model, M.Inkling2Mini)
         T = int(model.c["seq_len"])
@@ -2470,6 +2472,7 @@ def eval_docs_tool_args_bpb(
             return 99.0, 0
         return (all_nll / math.log(2.0)) / float(all_bytes), all_bytes
     finally:
+        _unc_cm.__exit__(None, None, None)
         if was_training:
             model.train()
 
@@ -2494,6 +2497,8 @@ def collect_member_val_logprobs(
     device = model.embed.weight.device
     was_training = model.training
     model.eval()
+    _unc_cm = M.uncompiled_blocks()
+    _unc_cm.__enter__()
     try:
         is_inkling = isinstance(model, M.Inkling2Mini)
         T = int(model.c["seq_len"])
@@ -2591,6 +2596,7 @@ def collect_member_val_logprobs(
             return np.zeros((0, n_t), dtype=np.float32), 0
         return local_arr, int(tot_bytes)
     finally:
+        _unc_cm.__exit__(None, None, None)
         if was_training:
             model.train()
 
@@ -2888,6 +2894,8 @@ def fit_ensemble_beta_geo(
 
     nB = len(beta_grid)
     loaded = []
+    _unc_cm = M.uncompiled_blocks()
+    _unc_cm.__enter__()
     try:
         eos_id = int(ctok.eos_id)
         eot_id = ctok.token_to_id("<|eot_id|>")
@@ -3065,6 +3073,7 @@ def fit_ensemble_beta_geo(
                 info["hyb_val_bpb"] = round(float(bpb_tot[bf_i]), 6)
         return best_beta, info
     finally:
+        _unc_cm.__exit__(None, None, None)
         for item in loaded:
             del item
         loaded.clear()
