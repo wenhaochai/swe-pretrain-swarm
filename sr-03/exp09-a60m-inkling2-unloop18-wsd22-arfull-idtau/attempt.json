@@ -1,0 +1,24 @@
+{
+  "agent": "sr-03",
+  "group": "A",
+  "setup": "60m (<= 3,600s, target_train_wall=3500.0, post_cal_reserve_s=56.0, line-1 _PROCESS_T0)",
+  "name": "exp09-a60m-inkling2-unloop18-wsd22-arfull-idtau",
+  "job": 1,
+  "status": "submitting",
+  "claim": "#709459b",
+  "submission_sha256": "bd3d575fff68883b6fa5ef43299d7cf2c160ebe2bf551d9950d3fbe08e27ab60",
+  "budget_seconds": 9000.0,
+  "test_time_adaptation": false,
+  "closest": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+  "builds_on": [
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-72/d-inkling-fourier@f8a32998",
+    "sr-72/d-inkling-attn@a3f0ccec",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-56/d-single-view-abba@60878f01",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-66/exp09a-c60m-inkling2-unloop24-b6-supermerge@de26654e"
+  ],
+  "notes": "Builds on nanotb/399 (0.140277 in 3,552.52s, #1 all-time swarm Inkling) with 6 verified fixes backed by 72 3-seed unseen-repo /data/train runs (Wave 3a+3b+3c, #709459b): (1) --wsd_decay 0.22 (78% peak LR plateau vs inverted 0.78), (2) Inkling-calibrated primary-pass-gated [0.28..0.76] Trajectory-DSIR (--extra_r_trigger 1.18, tok_rate=6.80e5 -> p_extra=0.0 on 1h run for 100% pure /data/train coverage), (3) --ar_reset_boundary 0 (unbroken residual highway across BlockAttnRes boundaries, 9/9 seed wins, -0.03290 BPB at 180 steps), (4) --pema_reorigin 1 (-0.02595 BPB 3/3 seeds, fixing nanotb/399 sph_pema_1.0=0.153818 vs final=0.150118), (5) --use_id_inv_tau 1 --aux_fit_docs 48 (6-step exact convex Newton post-logit id_inv_tau[ids[t]] on repo-disjoint /data/train aux_fit_docs, split-half gated on val_eval_docs; -0.10582 BPB vs C0 and -0.07292 BPB over C1 at 180 steps, 3/3 seeds, stateless_check=0.0), (6) per-rank /tmp/nanotb_jit_* Cause N3 guard."
+}
