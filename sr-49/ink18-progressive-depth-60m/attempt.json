@@ -1,6 +1,6 @@
 {
   "status": "prepared_not_submitted",
-  "submission_sha256": "2de76083a69f5a5097417e0085126842c94fe3d5c5478bfb65f626a7ca8238fa",
+  "submission_sha256": "ddafb12c754c2703549b8566e777ef8039c482a74e9fd25433453a22ff4dd5c4",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "budget_seconds": 3600,
@@ -38,5 +38,7 @@
     ],
     "largest_single_trunk_gather_MiB": 672,
     "note": "Restore triggers the existing FP32 gather between steps; inspect the matched control before GPU dispatch."
-  }
+  },
+  "previous_unsubmitted_sha256": "2de76083a69f5a5097417e0085126842c94fe3d5c5478bfb65f626a7ca8238fa",
+  "preflight_recovery": "Removed two redundant function-local imports shadowing the module-level traceback. CPU-only synthetic preflight reproduces the original exception before all_reduce and verifies the patch reaches fallback on local/remote OOM flags. Identical recipe bytes except those two deletions; no GPU claim. If control fails, repair/rerun the full-depth control before comparing progression."
 }
