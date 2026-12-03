@@ -1483,7 +1483,8 @@ def build_eval_aligned_bins(
     argdense_k: int = 1,
     arg_blk_shift: int = 8,
     arg_win_mode: str = "argdense",
-    arg_prop_alpha: float = 0.15,
+    arg_prop_alpha: float = 0.02,
+    arg_prop_gamma: float = 2.0,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via Exact Disjoint Golden-Phase Partition Tiling (`golden_part_tile`)
     or 1-Window Rotating / O(1) Best-of-K Arg-Dense Eval-Aligned FFD (`one_win_per_sess`)."""
@@ -1564,8 +1565,9 @@ def build_eval_aligned_bins(
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
             k_arg = int(argdense_k)
             if arg_blk_cs is not None and arg_win_mode == "prop15" and n_win > 1:
-                # Exact proportional <tool_args> window sampling: p(w) ∝ n_args(w) + alpha * mean(n_args)
-                # Verified -0.0449 BPB (3/3 seeds, 8x lower std) vs greedy argdense_k=3 (#35f29c2, #4d9e2fe).
+                # Dual-stream power-sharpened <tool_args> window sampling:
+                #   w_i = c_i^gamma + alpha * mean(c^gamma) with Weyl QMC per-epoch resampling
+                # Verified -0.0540 BPB 4/4 seeds (S2_OOS -0.0681, 80.6% 6-ep coverage; #4f1a7f2).
                 n_cs = len(arg_blk_cs) - 1
                 cnts = []
                 segs = []
@@ -1585,21 +1587,30 @@ def build_eval_aligned_bins(
                     segs.append((s_idx, a_lo, a_hi, sf_c))
                     sum_cnt += cnt
                 if sum_cnt > 0:
-                    floor_w = max(0.0, float(arg_prop_alpha)) * (sum_cnt / float(n_win))
-                    tot_w = float(sum_cnt) + float(n_win) * floor_w
+                    gamma_p = max(0.0, float(arg_prop_gamma))
+                    if gamma_p == 1.0:
+                        w_raw = [float(c) for c in cnts]
+                    elif gamma_p == 2.0:
+                        w_raw = [float(c) * float(c) for c in cnts]
+                    else:
+                        w_raw = [float(c) ** gamma_p if c > 0 else 0.0 for c in cnts]
+                    sum_w = sum(w_raw)
+                    floor_w = max(0.0, float(arg_prop_alpha)) * (sum_w / float(n_win))
+                    tot_w = sum_w + float(n_win) * floor_w
                     hc = (
                         ((s_idx + 1) * 0x9E3779B97F4A7C15)
-                        ^ ((int(epoch) + 1) * 0xBF58476D1CE4E5B9)
                         ^ (hv * 0x2545F4914F6CDD1D)
                     ) & 0xFFFFFFFFFFFFFFFF
                     hc = ((hc ^ (hc >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
                     hc = ((hc ^ (hc >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
                     hc = hc ^ (hc >> 31)
-                    target = ((hc >> 11) * (1.0 / float(1 << 53))) * tot_w
+                    u0 = (hc >> 11) * (1.0 / float(1 << 53))
+                    u = (u0 + float(int(epoch)) * phi) % 1.0
+                    target = u * tot_w
                     acc = 0.0
                     chosen = segs[-1]
                     for w_c in range(n_win):
-                        acc += float(cnts[w_c]) + floor_w
+                        acc += w_raw[w_c] + floor_w
                         if acc >= target:
                             chosen = segs[w_c]
                             break
@@ -1732,7 +1743,8 @@ def pack_epoch_sharded_bins(
     arg_blk_cs: np.ndarray = None,
     argdense_k: int = 1,
     arg_win_mode: str = "argdense",
-    arg_prop_alpha: float = 0.15,
+    arg_prop_alpha: float = 0.02,
+    arg_prop_gamma: float = 2.0,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1748,6 +1760,7 @@ def pack_epoch_sharded_bins(
                 golden_part_tile=golden_part_tile,
                 arg_blk_cs=arg_blk_cs, argdense_k=argdense_k,
                 arg_win_mode=arg_win_mode, arg_prop_alpha=arg_prop_alpha,
+                arg_prop_gamma=arg_prop_gamma,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1763,6 +1776,7 @@ def pack_epoch_sharded_bins(
                         golden_part_tile=golden_part_tile,
                         arg_blk_cs=arg_blk_cs, argdense_k=argdense_k,
                         arg_win_mode=arg_win_mode, arg_prop_alpha=arg_prop_alpha,
+                        arg_prop_gamma=arg_prop_gamma,
                     )
                 )
             shard_bounds.append(len(all_bins))

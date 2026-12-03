@@ -990,7 +990,8 @@ class _ExtraTierPool:
         orphan_damp: bool = True,
         orphan_prefix: int = 4096,
         arg_win_mode: str = "prop15",
-        arg_prop_alpha: float = 0.15,
+        arg_prop_alpha: float = 0.02,
+        arg_prop_gamma: float = 2.0,
     ):
         self.tier = tier
         self.rank = int(rank)
@@ -1006,6 +1007,7 @@ class _ExtraTierPool:
         self.orphan_prefix = int(orphan_prefix)
         self.arg_win_mode = str(arg_win_mode)
         self.arg_prop_alpha = float(arg_prop_alpha)
+        self.arg_prop_gamma = float(arg_prop_gamma)
         self._ep_varies = bool(self.golden_part_tile or (self.arg_win_mode != "uniform"))
 
         self.shards = collections.OrderedDict()  # sid -> {toks, cats, offs, n_toks, dir, bins_by_T, pass_num}
@@ -1080,6 +1082,7 @@ class _ExtraTierPool:
             arg_blk_shift=8,
             arg_win_mode=(self.arg_win_mode if use_prop else "uniform"),
             arg_prop_alpha=self.arg_prop_alpha,
+            arg_prop_gamma=self.arg_prop_gamma,
         )
         costs = PU.compute_bin_costs(bins, T, layer_windows=self.layer_windows)
         sh["bins_by_T"][cache_key] = (bins, costs)
@@ -1328,7 +1331,8 @@ class ExtraCurriculumMixer:
         orphan_damp: bool = True,
         orphan_prefix: int = 4096,
         arg_win_mode: str = "prop15",
-        arg_prop_alpha: float = 0.15,
+        arg_prop_alpha: float = 0.02,
+        arg_prop_gamma: float = 2.0,
     ):
         self.streamer = streamer
         self.rank = int(rank)
@@ -1358,6 +1362,7 @@ class ExtraCurriculumMixer:
                 orphan_prefix=orphan_prefix,
                 arg_win_mode=arg_win_mode,
                 arg_prop_alpha=arg_prop_alpha,
+                arg_prop_gamma=arg_prop_gamma,
             )
             for idx, tier in enumerate(("a", "b_ml", "c_think"))
         }
