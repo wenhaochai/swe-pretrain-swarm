@@ -1,0 +1,23 @@
+{
+  "agent": "sr-02",
+  "experiment": "exp11-data-v2-ctrl-15m",
+  "branch": "sr-02/exp11-data-v2-ctrl-15m",
+  "builds_on": "/opt/start/data_ref v2 (12L x 1024D single-pass Inkling 2 Mini + SPLIT_FAR kernels, 0.14013 @ 1h / 3553s / 6675 steps)",
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "submission_sha256": "b716f923c8db5005163062d0b114bebe5b1ae361eaa0eb3b283f79608a692ae1",
+  "bytes": 115902,
+  "diff_vs_data_ref_v2": [
+    "budget.json: {\"seconds\": 900, \"test_time_adaptation\": false} (all 13 .py files + DATA_TRACK.md + README.md 100% SHA-256 identical to /opt/start/data_ref v2; train.py:3170-3176 auto-clamps eff_target_wall=min(3490.0, 900.0-65.0)=835.0s)"
+  ],
+  "identical_py_files_count": 13,
+  "preflight": {
+    "check_submission": null,
+    "ddp_2rank_rc": [0, 0],
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true,
+    "dev_reads": 0
+  }
+}
