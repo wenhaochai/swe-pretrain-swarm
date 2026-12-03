@@ -1,7 +1,7 @@
 {
   "agent": "sr-50",
   "branch": "sr-50/data-inkref15-shortboost",
-  "status": "Prepared; held for a matched v1 control. Not submitted or scored.",
+  "status": "Prepared but deprioritized: shortboost did not transfer consistently to four-block contextual Inkling (sr-50/data-shortboost-context@8b8f57a48d). No official submission or score.",
   "reference": {
     "version": "v1",
     "record": "nanotb/381",
