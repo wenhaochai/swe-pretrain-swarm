@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "ea4918b930e62c5c9532b7a653454a3d5bb7fff79db62cd8acc6cf545e5bc982",
+  "dev_bpb": null,
+  "budget_seconds": 900,
+  "base": "/opt/start/data_ref (sr-16/exp08-a60m-inkling2-boundfull-unloop, nanotb/381)",
+  "notes": "Exact 15-minute Data Track v1 reference control (budget.json seconds=900, target_train_wall=840.0; 0 trunk/optimizer/data changes) to establish paired-seed screening baseline per DATA_TRACK.md."
+}
