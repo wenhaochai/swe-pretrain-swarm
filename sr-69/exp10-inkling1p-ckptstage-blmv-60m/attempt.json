@@ -1,0 +1,18 @@
+{
+ "agent": "sr-69",
+ "slug": "exp10-inkling1p-ckptstage-blmv-60m",
+ "group": "A",
+ "tier": "60m",
+ "status": "ready",
+ "job": null,
+ "summary": "exp09 (1p 12L Inkling + Smear + samplerfix) + SPLIT_FAR attention (sr-65 kernel) + runtime per-stage/partial activation ckpt + sr-46 BoundaryLexMixV; time mode 3420 s; paired vs exp09 / nanotb/364 (0.14900)",
+ "builds_on": [
+  "sr-69/exp09-inkling1p-smear-samplerfix-60m@4b17893f",
+  "sr-46/inkling2-blexmixv-eq3349@43d068ad",
+  "sr-65/exp10-inkling2-d4k-macro-extra-60m@bfe9a16d"
+ ],
+ "paired_control": "sr-69 exp09 (job 0) / nanotb/364",
+ "submission_sha256": "3356186c957df4110fb36999ccbafee6874a4e0704c2ef240d42f775bb8d9883",
+ "test_time_adaptation": false,
+ "smoke": "ckpt variants bitwise-equal (CPU); 2-rank CPU smoke step 1 OK (full 2-step+save/load OK pre-SPLIT_FAR); scorer-path import OK; SPLIT_FAR GPU-only, wiring identical to sr-65 inkling_model.py"
+}
