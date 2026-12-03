@@ -5,11 +5,16 @@ from pathlib import Path
 import sys
 
 
-def check(path):
+def check(path,late=False):
     rows=Path(path).read_text().splitlines()
     final,=[json.loads(s.removeprefix('[state-fit] ')) for s in rows if s.startswith('[state-fit] ')]
     arms=[json.loads(s.removeprefix('[state-arm] ')) for s in rows if s.startswith('[state-arm] ')]
-    assert arms==final['arms'] and [a['pick'] for a in arms]==['mask','gather']
+    assert arms==final['arms'] and [a['pick'] for a in arms]==(['gather','gather-late'] if late else ['mask','gather'])
+    if late:
+        anchor=json.loads(Path(__file__).with_name('one_dot_state_fit_results.json').read_text())
+        assert final['stock']==anchor['stock'] and arms[0]==anchor['arms'][1]
+        for a,b in zip(arms[0]['states'],arms[1]['states'],strict=True):
+            assert all(a[k]==b[k] for k in ('kind','step','named','present','elements','missing'))
     stock=final['stock']; assert stock['treatment']=='stock' and not stock['mix_calls']
     assert stock['fit_nll']==[5.979236602783203,6.156036853790283,5.784152030944824]
     assert stock['held_train_bpb']==[8.572270057718585,8.115463982189018,8.301598313380318,7.807208650548643]
@@ -28,4 +33,6 @@ def check(path):
     return final
 
 
-if __name__=='__main__': print(json.dumps(check(sys.argv[1]),indent=1))
+if __name__=='__main__':
+    assert sys.argv[2:] in ([],['--late-query'])
+    print(json.dumps(check(sys.argv[1],late=bool(sys.argv[2:])),indent=1))

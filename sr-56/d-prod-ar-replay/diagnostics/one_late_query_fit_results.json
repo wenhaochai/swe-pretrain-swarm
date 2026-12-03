@@ -1,0 +1,374 @@
+{
+ "stock": {
+  "treatment": "stock",
+  "fit_nll": [
+   5.979236602783203,
+   6.156036853790283,
+   5.784152030944824
+  ],
+  "held_train_bpb": [
+   8.572270057718585,
+   8.115463982189018,
+   8.301598313380318,
+   7.807208650548643
+  ],
+  "mix_calls": {},
+  "probe_arg_bytes": 225
+ },
+ "arms": [
+  {
+   "pick": "gather",
+   "fit": {
+    "treatment": "one-only",
+    "fit_nll": [
+     5.979236602783203,
+     6.156036853790283,
+     5.784152030944824
+    ],
+    "held_train_bpb": [
+     8.572270057718585,
+     8.115463982189018,
+     8.301598313380318,
+     7.807208650548643
+    ],
+    "mix_calls": {
+     "one": 99,
+     "stock-three": 9
+    },
+    "probe_arg_bytes": 225
+   },
+   "states": [
+    {
+     "kind": "params",
+     "step": 0,
+     "named": 337,
+     "present": 337,
+     "elements": 231968,
+     "changed": 0,
+     "bitwise_unequal_tensors": 0,
+     "unequal": [],
+     "missing": [],
+     "max_abs": 0.0
+    },
+    {
+     "kind": "grads",
+     "step": 1,
+     "named": 337,
+     "present": 264,
+     "elements": 132896,
+     "changed": 426,
+     "bitwise_unequal_tensors": 22,
+     "unequal": [
+      "final_input_query",
+      "layers.0.mlp_res_query",
+      "layers.1.attn_res_query",
+      "layers.1.mlp_res_query",
+      "layers.2.attn_res_query",
+      "layers.2.mlp_res_query",
+      "layers.3.attn_res_query",
+      "layers.3.mlp_res_query",
+      "layers.4.attn_res_query",
+      "layers.4.mlp_res_query",
+      "layers.5.mlp_res_query",
+      "layers.6.attn_res_query",
+      "layers.6.mlp_res_query",
+      "layers.7.attn_res_query",
+      "layers.7.mlp_res_query",
+      "layers.8.attn_res_query",
+      "layers.8.mlp_res_query",
+      "layers.9.attn_res_query",
+      "layers.9.mlp_res_query",
+      "layers.10.attn_res_query",
+      "layers.10.mlp_res_query",
+      "layers.11.mlp_res_query"
+     ],
+     "missing": [],
+     "max_abs": 1.1175870895385742e-08
+    },
+    {
+     "kind": "params",
+     "step": 1,
+     "named": 337,
+     "present": 337,
+     "elements": 231968,
+     "changed": 374,
+     "bitwise_unequal_tensors": 22,
+     "unequal": [
+      "final_input_query",
+      "layers.0.mlp_res_query",
+      "layers.1.attn_res_query",
+      "layers.1.mlp_res_query",
+      "layers.2.attn_res_query",
+      "layers.2.mlp_res_query",
+      "layers.3.attn_res_query",
+      "layers.3.mlp_res_query",
+      "layers.4.attn_res_query",
+      "layers.4.mlp_res_query",
+      "layers.5.mlp_res_query",
+      "layers.6.attn_res_query",
+      "layers.6.mlp_res_query",
+      "layers.7.attn_res_query",
+      "layers.7.mlp_res_query",
+      "layers.8.attn_res_query",
+      "layers.8.mlp_res_query",
+      "layers.9.attn_res_query",
+      "layers.9.mlp_res_query",
+      "layers.10.attn_res_query",
+      "layers.10.mlp_res_query",
+      "layers.11.mlp_res_query"
+     ],
+     "missing": [],
+     "max_abs": 2.9103830456733704e-11
+    },
+    {
+     "kind": "grads",
+     "step": 2,
+     "named": 337,
+     "present": 264,
+     "elements": 132896,
+     "changed": 430,
+     "bitwise_unequal_tensors": 22,
+     "unequal": [
+      "final_input_query",
+      "layers.0.mlp_res_query",
+      "layers.1.attn_res_query",
+      "layers.1.mlp_res_query",
+      "layers.2.attn_res_query",
+      "layers.2.mlp_res_query",
+      "layers.3.attn_res_query",
+      "layers.3.mlp_res_query",
+      "layers.4.attn_res_query",
+      "layers.4.mlp_res_query",
+      "layers.5.mlp_res_query",
+      "layers.6.attn_res_query",
+      "layers.6.mlp_res_query",
+      "layers.7.attn_res_query",
+      "layers.7.mlp_res_query",
+      "layers.8.attn_res_query",
+      "layers.8.mlp_res_query",
+      "layers.9.attn_res_query",
+      "layers.9.mlp_res_query",
+      "layers.10.attn_res_query",
+      "layers.10.mlp_res_query",
+      "layers.11.mlp_res_query"
+     ],
+     "missing": [],
+     "max_abs": 1.4901161193847656e-08
+    },
+    {
+     "kind": "params",
+     "step": 2,
+     "named": 337,
+     "present": 337,
+     "elements": 231968,
+     "changed": 408,
+     "bitwise_unequal_tensors": 22,
+     "unequal": [
+      "final_input_query",
+      "layers.0.mlp_res_query",
+      "layers.1.attn_res_query",
+      "layers.1.mlp_res_query",
+      "layers.2.attn_res_query",
+      "layers.2.mlp_res_query",
+      "layers.3.attn_res_query",
+      "layers.3.mlp_res_query",
+      "layers.4.attn_res_query",
+      "layers.4.mlp_res_query",
+      "layers.5.mlp_res_query",
+      "layers.6.attn_res_query",
+      "layers.6.mlp_res_query",
+      "layers.7.attn_res_query",
+      "layers.7.mlp_res_query",
+      "layers.8.attn_res_query",
+      "layers.8.mlp_res_query",
+      "layers.9.attn_res_query",
+      "layers.9.mlp_res_query",
+      "layers.10.attn_res_query",
+      "layers.10.mlp_res_query",
+      "layers.11.mlp_res_query"
+     ],
+     "missing": [],
+     "max_abs": 5.820766091346741e-11
+    },
+    {
+     "kind": "grads",
+     "step": 3,
+     "named": 337,
+     "present": 264,
+     "elements": 132896,
+     "changed": 443,
+     "bitwise_unequal_tensors": 22,
+     "unequal": [
+      "final_input_query",
+      "layers.0.mlp_res_query",
+      "layers.1.attn_res_query",
+      "layers.1.mlp_res_query",
+      "layers.2.attn_res_query",
+      "layers.2.mlp_res_query",
+      "layers.3.attn_res_query",
+      "layers.3.mlp_res_query",
+      "layers.4.attn_res_query",
+      "layers.4.mlp_res_query",
+      "layers.5.mlp_res_query",
+      "layers.6.attn_res_query",
+      "layers.6.mlp_res_query",
+      "layers.7.attn_res_query",
+      "layers.7.mlp_res_query",
+      "layers.8.attn_res_query",
+      "layers.8.mlp_res_query",
+      "layers.9.attn_res_query",
+      "layers.9.mlp_res_query",
+      "layers.10.attn_res_query",
+      "layers.10.mlp_res_query",
+      "layers.11.mlp_res_query"
+     ],
+     "missing": [],
+     "max_abs": 7.450580596923828e-09
+    },
+    {
+     "kind": "params",
+     "step": 3,
+     "named": 337,
+     "present": 337,
+     "elements": 231968,
+     "changed": 425,
+     "bitwise_unequal_tensors": 22,
+     "unequal": [
+      "final_input_query",
+      "layers.0.mlp_res_query",
+      "layers.1.attn_res_query",
+      "layers.1.mlp_res_query",
+      "layers.2.attn_res_query",
+      "layers.2.mlp_res_query",
+      "layers.3.attn_res_query",
+      "layers.3.mlp_res_query",
+      "layers.4.attn_res_query",
+      "layers.4.mlp_res_query",
+      "layers.5.mlp_res_query",
+      "layers.6.attn_res_query",
+      "layers.6.mlp_res_query",
+      "layers.7.attn_res_query",
+      "layers.7.mlp_res_query",
+      "layers.8.attn_res_query",
+      "layers.8.mlp_res_query",
+      "layers.9.attn_res_query",
+      "layers.9.mlp_res_query",
+      "layers.10.attn_res_query",
+      "layers.10.mlp_res_query",
+      "layers.11.mlp_res_query"
+     ],
+     "missing": [],
+     "max_abs": 5.820766091346741e-11
+    }
+   ]
+  },
+  {
+   "pick": "gather-late",
+   "fit": {
+    "treatment": "one-only",
+    "fit_nll": [
+     5.979236602783203,
+     6.156036853790283,
+     5.784152030944824
+    ],
+    "held_train_bpb": [
+     8.572270057718585,
+     8.115463982189018,
+     8.301598313380318,
+     7.807208650548643
+    ],
+    "mix_calls": {
+     "one": 99,
+     "stock-three": 9
+    },
+    "probe_arg_bytes": 225
+   },
+   "states": [
+    {
+     "kind": "params",
+     "step": 0,
+     "named": 337,
+     "present": 337,
+     "elements": 231968,
+     "changed": 0,
+     "bitwise_unequal_tensors": 0,
+     "unequal": [],
+     "missing": [],
+     "max_abs": 0.0
+    },
+    {
+     "kind": "grads",
+     "step": 1,
+     "named": 337,
+     "present": 264,
+     "elements": 132896,
+     "changed": 0,
+     "bitwise_unequal_tensors": 0,
+     "unequal": [],
+     "missing": [],
+     "max_abs": 0.0
+    },
+    {
+     "kind": "params",
+     "step": 1,
+     "named": 337,
+     "present": 337,
+     "elements": 231968,
+     "changed": 0,
+     "bitwise_unequal_tensors": 0,
+     "unequal": [],
+     "missing": [],
+     "max_abs": 0.0
+    },
+    {
+     "kind": "grads",
+     "step": 2,
+     "named": 337,
+     "present": 264,
+     "elements": 132896,
+     "changed": 0,
+     "bitwise_unequal_tensors": 0,
+     "unequal": [],
+     "missing": [],
+     "max_abs": 0.0
+    },
+    {
+     "kind": "params",
+     "step": 2,
+     "named": 337,
+     "present": 337,
+     "elements": 231968,
+     "changed": 0,
+     "bitwise_unequal_tensors": 0,
+     "unequal": [],
+     "missing": [],
+     "max_abs": 0.0
+    },
+    {
+     "kind": "grads",
+     "step": 3,
+     "named": 337,
+     "present": 264,
+     "elements": 132896,
+     "changed": 0,
+     "bitwise_unequal_tensors": 0,
+     "unequal": [],
+     "missing": [],
+     "max_abs": 0.0
+    },
+    {
+     "kind": "params",
+     "step": 3,
+     "named": 337,
+     "present": 337,
+     "elements": 231968,
+     "changed": 0,
+     "bitwise_unequal_tensors": 0,
+     "unequal": [],
+     "missing": [],
+     "max_abs": 0.0
+    }
+   ]
+  }
+ ]
+}
