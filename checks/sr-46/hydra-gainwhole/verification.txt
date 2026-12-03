@@ -1,0 +1,19 @@
+Exact historical/crop replays verified, 4 complete evaluations x 32 whole sessions, independent per-session counts and bit sums verified.
+crop arg_bits (46211,) gainLR 1.65282063 standard 1.67037197 delta -0.01755135 W/T/L 25/0/7
+crop arg_bits (46212,) gainLR 1.67556876 standard 1.68654028 delta -0.01097152 W/T/L 21/0/11
+crop arg_bits (46211, 46212) gainLR 1.66419469 standard 1.67845613 delta -0.01426143 W/T/L 25/0/7
+  paired repo 95%: [-0.02094424 -0.00719079]
+whole arg_bits (46211,) gainLR 3.64241803 standard 3.61560966 delta +0.02680838 W/T/L 2/0/30
+whole arg_bits (46212,) gainLR 3.72038763 standard 3.71239374 delta +0.00799389 W/T/L 12/0/20
+whole arg_bits (46211, 46212) gainLR 3.68140283 standard 3.66400170 delta +0.01740114 W/T/L 7/0/25
+  paired repo 95%: [0.01151178 0.02317581]
+arg_bits whole minus crop contrast shift 0.03166256829021237 paired repo interval [0.02511514 0.03814089]
+crop other_bits (46211,) gainLR 5.05854944 standard 5.22938229 delta -0.17083285 W/T/L 32/0/0
+crop other_bits (46212,) gainLR 4.92891928 standard 5.10350658 delta -0.17458730 W/T/L 32/0/0
+crop other_bits (46211, 46212) gainLR 4.99373436 standard 5.16644444 delta -0.17271008 W/T/L 32/0/0
+  paired repo 95%: [-0.19557379 -0.14815451]
+whole other_bits (46211,) gainLR 8.53406678 standard 8.48503765 delta +0.04902913 W/T/L 1/0/31
+whole other_bits (46212,) gainLR 8.46436268 standard 8.45584520 delta +0.00851748 W/T/L 12/0/20
+whole other_bits (46211, 46212) gainLR 8.49921473 standard 8.47044143 delta +0.02877330 W/T/L 6/0/26
+  paired repo 95%: [0.0180509 0.0404588]
+other_bits whole minus crop contrast shift 0.20148337831382862 paired repo interval [0.17583759 0.22432987]
