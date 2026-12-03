@@ -3546,6 +3546,7 @@ def main():
             mk.load_state_dict(sd, assign=True)
             mk.prepare_bf16_eval()
             mk.eval()
+            mk.requires_grad_(False)
             loaded_models.append(mk)
 
         ens_cal_docs = val_sel_docs + aux_cal_docs

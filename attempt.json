@@ -21,5 +21,5 @@
   "optim_sched": "Sequential K=3 ShardedInklingMuonH (Polar Express, Amsel et al. 2025 arXiv:2505.16932; Liu et al. 2025 arXiv:2502.16982) with dynamic unused-wall redistribution + collective-safe none->split->full VRAM probe + inter-member torch._dynamo.reset() / VRAM cleanup + Long Linear WSD (wsd_decay=0.78, stable_end=0.22, mom_cooldown=1, z_loss=0.0, ls_nonargs=0.25) + Horizon-scaled LR (Bjorck et al. 2024 arXiv:2409.19913) + EDM2 Power-EMA (Karras et al. 2024 arXiv:2312.02696) + Sphere-SWA + Per-Member Post-Softcap 2D_LP & id_inv_tau + Single-Pass Chunked 2-Fold OOF Hybrid Linear+PoE Ensemble Calibration",
   "target_train_wall": 20350.0,
   "budget_seconds": 21600,
-  "submission_sha256": "d660aad82edccbd38425437ccbc45a99d4a5d3c8a726905ebdc28af4f934daf3"
+  "submission_sha256": "5b03e3ce69a1b9384910080b74492b6233010aaef14fb00d877170cf47cb0987"
 }
