@@ -1,0 +1,10 @@
+{
+  "sha256": "6001670bd6f3b64748371b41d2b8e2cb2cfe267316ff6b89b6e9dc362190badd",
+  "bytes": 113498,
+  "files": 14,
+  "control_sha256": "fe41b0578d29714c55c9b61dba8fd9e980a43747d80951864e6c338d48e0060d",
+  "delta": "train.py ES.ExtraWindowStream max_queue 40 -> 12 only",
+  "seconds": 900,
+  "smoke": "constructor capacity and 16K -> 32K setter, no workers launched",
+  "dispatched": false
+}
