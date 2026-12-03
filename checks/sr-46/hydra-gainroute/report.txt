@@ -1,0 +1,4 @@
+memory=False embedding_decay=0.0 steps=8 clipped_rest=4: flat layout, rates, moments, reset and gain increments verified
+memory=False embedding_decay=0.01 steps=8 clipped_rest=4: flat layout, rates, moments, reset and gain increments verified
+memory=True embedding_decay=0.0 steps=8 clipped_rest=4: flat layout, rates, moments, reset and gain increments verified
+memory=True embedding_decay=0.01 steps=8 clipped_rest=4: flat layout, rates, moments, reset and gain increments verified

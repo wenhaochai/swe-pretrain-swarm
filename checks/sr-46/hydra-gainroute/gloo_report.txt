@@ -1,0 +1,8 @@
+rank 0: 3 paired steps, equal non-gain parameters, synchronized gains verified
+rank 1: 3 paired steps, equal non-gain parameters, synchronized gains verified
+rank 2: 3 paired steps, equal non-gain parameters, synchronized gains verified
+rank 3: 3 paired steps, equal non-gain parameters, synchronized gains verified
+rank 4: 3 paired steps, equal non-gain parameters, synchronized gains verified
+rank 5: 3 paired steps, equal non-gain parameters, synchronized gains verified
+rank 6: 3 paired steps, equal non-gain parameters, synchronized gains verified
+rank 7: 3 paired steps, equal non-gain parameters, synchronized gains verified

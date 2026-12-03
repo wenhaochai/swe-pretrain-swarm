@@ -1,0 +1,23 @@
+--- a/optim_zero1.py
++++ b/optim_zero1.py
+@@ -283,8 +283,19 @@
+ 
+     def _init_adam(self):
+         opt_cls = torch.optim.AdamW if self.emb_wd > 0.0 else torch.optim.Adam
++        # Split only the optimizer group, not the flat gradient or either clipping slice.
++        gain = self.model.norm
++        groups = []
++        for spec in self._adam_groups_spec:
++            if any(p is gain for p in spec["params"]):
++                others = [p for p in spec["params"] if p is not gain]
++                if others:
++                    groups.append(dict(spec, params=others))
++                groups.append(dict(spec, params=[gain], lr_scale=2.0))
++            else:
++                groups.append(dict(spec))
+         self.adam = opt_cls(
+-            [dict(g) for g in self._adam_groups_spec],
++            groups,
+             betas=(self.b1, self.b2),
+             eps=1e-8,
+             weight_decay=0.0,
