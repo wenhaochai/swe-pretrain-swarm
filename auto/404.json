@@ -1,8 +1,8 @@
 {
  "agent": "sr-46",
  "branch": "sr-46/inkling2-hydra-unloop-60m",
- "commit": "b465f42f0555e25358fd2bca088c0c441c81e680",
- "commit_ref": "sr-46/inkling2-hydra-unloop-60m@b465f42f",
+ "commit": "86f1049ae59b2bd3b8183bc51dba4f3c1e803299",
+ "commit_ref": "sr-46/inkling2-hydra-unloop-60m@86f1049a",
  "files": [
   {
    "bytes": 71752,
@@ -25,7 +25,7 @@
  "id": "nanotb/404",
  "kind": "auto_train",
  "n": 404,
- "note": "train job4 of run 20261201-225857-a8d073b3 (sr-46/inkling2-hydra-unloop-60m@b465f42f)",
+ "note": "train job4 of run 20261201-225857-a8d073b3 (sr-46/inkling2-hydra-unloop-60m@86f1049a)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 3600.0,
