@@ -1,1 +1,129 @@
-{"claim":"#a4127a7","submission_sha256":null,"dev_bpb_tool_args":null,"notes":"CPU production grid transfer, not independent quality evidence."}
+{
+  "claim": "#a4127a7",
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "notes": "CPU production grid transfer, not independent quality evidence.",
+  "source": "ea9aa5e7",
+  "train_panel": {
+    "57": {
+      "panel": "replication",
+      "targets": 1351,
+      "bytes": 3822,
+      "arms": {
+        "continuous": {
+          "scale": 0.86572373,
+          "slope": -0.3761774,
+          "bpb": 2.18100247
+        },
+        "grid": {
+          "scale": 0.85,
+          "slope": 0.0,
+          "bpb": 2.19407187
+        },
+        "length": {
+          "scale": 0.85,
+          "slope": -0.38189839,
+          "bpb": 2.17985991
+        },
+        "shuffled": {
+          "scale": 0.85,
+          "slope": -0.01088657,
+          "bpb": 2.19423361
+        }
+      },
+      "grid_length_minus_continuous_bpb": -0.00114255
+    },
+    "163": {
+      "panel": "replication",
+      "targets": 1351,
+      "bytes": 3822,
+      "arms": {
+        "continuous": {
+          "scale": 0.88559063,
+          "slope": -0.42483371,
+          "bpb": 2.18808412
+        },
+        "grid": {
+          "scale": 0.9,
+          "slope": 0.0,
+          "bpb": 2.20469897
+        },
+        "length": {
+          "scale": 0.9,
+          "slope": -0.41934054,
+          "bpb": 2.18994123
+        },
+        "shuffled": {
+          "scale": 0.9,
+          "slope": -0.01649002,
+          "bpb": 2.20495614
+        }
+      },
+      "grid_length_minus_continuous_bpb": 0.00185711
+    },
+    "83": {
+      "panel": "independent",
+      "targets": 1411,
+      "bytes": 4020,
+      "arms": {
+        "continuous": {
+          "scale": 0.84829087,
+          "slope": -0.36578545,
+          "bpb": 2.39516892
+        },
+        "grid": {
+          "scale": 0.85,
+          "slope": 0.0,
+          "bpb": 2.40596557
+        },
+        "length": {
+          "scale": 0.85,
+          "slope": -0.36500212,
+          "bpb": 2.39564412
+        },
+        "shuffled": {
+          "scale": 0.85,
+          "slope": 0.04916692,
+          "bpb": 2.40589259
+        }
+      },
+      "grid_length_minus_continuous_bpb": 0.0004752
+    },
+    "149": {
+      "panel": "independent",
+      "targets": 1411,
+      "bytes": 4020,
+      "arms": {
+        "continuous": {
+          "scale": 0.88116664,
+          "slope": -0.36618787,
+          "bpb": 2.32972243
+        },
+        "grid": {
+          "scale": 0.9,
+          "slope": 0.0,
+          "bpb": 2.34869216
+        },
+        "length": {
+          "scale": 0.9,
+          "slope": -0.3572649,
+          "bpb": 2.33394481
+        },
+        "shuffled": {
+          "scale": 0.9,
+          "slope": 0.06350361,
+          "bpb": 2.34815876
+        }
+      },
+      "grid_length_minus_continuous_bpb": 0.00422238
+    }
+  },
+  "paired_wins": 8,
+  "required_wins": 8,
+  "mean_signed_delta_bpb": 0.001353035,
+  "mean_limit_bpb": 0.001,
+  "worst_signed_delta_bpb": 0.00422238,
+  "worst_limit_bpb": 0.005,
+  "continuous_scores_reproduced": true,
+  "decision": "Failed mean criterion; do not promote."
+}

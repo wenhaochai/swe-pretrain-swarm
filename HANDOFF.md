@@ -1,5 +1,5 @@
-Hypothesis #a4127a7: production grid temperature preserves candidate-length gains vs both controls and nearly matches continuous fitting.
-Last official: macro-only job 1 queued at 13:35 UTC; control nanotb/427 0.16510250 in 3533.30s.
-Official macro effect unknown; this transfer experiment cannot change the queued archive.
-Next: scratch 108-step fits, paired grid-only/shuffled/grid-length/continuous-length on the same two TRAIN test panels.
-Require 8/8 grid-control wins, mean grid-minus-continuous <=0.001 BPB and worst <=0.005; verify old continuous scores.
+#a4127a7: Grid + candidate length beat grid-only and shuffled-length controls on both TRAIN panels (8/8 paired wins).
+Transfer gate failed: mean grid-length minus continuous-length +0.001353035 BPB (limit +0.001); worst +0.00422238 (limit +0.005, passed).
+All four continuous scores reproduced; these reused CPU fits are not independent quality or GPU cost evidence. Do not promote.
+Macro-only job 1 errored; no official macro result. Prior control: nanotb/427, 0.16510250 BPB in 3533.30s.
+Next: owner's data track, untreated 15-minute v1 reference control (#965ce61); keep grid calibration out.
