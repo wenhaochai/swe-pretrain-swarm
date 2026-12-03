@@ -1,0 +1,4 @@
+# Marginal third window at 512 updates on v2
+Builds-on: sr-51/dataref-v2-window-512steps@f716c12fc and sr-51/dataref-three-windows@4cbe47e57.
+
+Issue 3e11ffc. Two new three-choice fits from scratch on the fixed disjoint TRAIN panel, 12 layers/D64, T256/B2, seeds 10/11, 512 updates/262144 tokens each. The only training change is adding the historical three-quarter-offset candidate, with earlier candidates preferred on ties. Validate the selector against its scalar oracle; verify fixture, comparator checkpoint and score-file digests. Use the completed two-choice checkpoints only as scoring comparators. Match per-seed tokenizer, sampled coverage and two-choice repo bit estimates before reporting; require both pooled three-minus-two BPB deltas strictly negative. Report conditional paired-repo bootstrap. Not another independent panel, official dev score or timing measurement; no official archive change.
