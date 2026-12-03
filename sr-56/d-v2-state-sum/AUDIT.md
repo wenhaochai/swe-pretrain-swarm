@@ -1,0 +1,7 @@
+# Reading a completed v2 run
+
+Save raw stdout from the same run namespace and job as the official collector record. From a trusted directory run `python -IB /path/to/audit_run.py LOG RECORD [OTHER_LOG OTHER_RECORD]`. Supply one record as JSON per path, not the entire index. The two arms deliberately print identical diagnostics: stdout alone cannot identify the payload. Use the judge receipt to pair logs with records, not a matching step count. The reader identifies the arm by all 15 member hashes, independent of collector tarball repacking. The expected sets have been checked against the verified treatment/control archives.
+
+The reader requires one final preflight line before one footer, the exact operator check counts, H100/world eight, and all official scorer checks. It verifies the three ordered stage shapes, the sum of steps against the record, and a common duration consistent with rounded cumulative end time, seconds/step and throughput for each stage. It reports official argument BPB and total seconds separately. A log with a missing footer is not a timing result; preserve the official result or failure independently.
+
+With both arms it reports three observed stock/batch ratios and flags a checkpoint-policy change instead of labeling it an isolated kernel speedup. Even when policies agree these are whole-trainer clocked stage means, not direct kernel timings or independent replicated estimates. `python -IB /path/to/test_audit_run.py` exercises the policies and malformed cases using synthetic rows. No native observations are bundled here.
