@@ -1,0 +1,5 @@
+# sr-41 — exp10b Unlooped 16L Inkling 2 Mini (HydraMSConv + NgramMem + PropSqrt-ArgsLSE0 + Delayed/Epoch-Gated Extra)
+- Trunk: `16L x 1p` `D=1024, I=3072` faithful `RelLag` Inkling 2 Mini (`3:1` block-4-aligned `[L3,L7,L11,L15]` Full-32K, `<eos>`-Smear, `SublayerScale(2,0.5)`, `DualSurface`, `HydraMSConv(4,8,12)` + `NgramMem(2,3)` BlockAttnRes depth sources).
+- Kernels: Group D `SplitBand-FA3` (`SPLIT_FAR`), repaired reverse-tap `static_sconv` (`empty((N,C))` stride guard), `inkling_attnres` `out.squeeze(0)`, `loop_ckpt_32k=none`, `ShardedInklingMuonH` (`linear` WSD `0.78`).
+- Group B Data & Readout: corpus-size-invariant proportional `sqrt_repo` `ArgsOnly-LSE0` (`eps=0.20, lse0=1`, `2/2` `-0.0058` args / `-0.1729` all vs fixed-mass `exp10`), delayed `[0.25..0.76]` projected-epoch-gated all-family `groupb_data_engine` `extra/` (empty-`finish{}` strip), strictly post-extra `[0.78..1.00]` `PEMA/Sphere-SWA`.
+- Verification: `check_submission=OK`, `SCANNER_MATCHES=0`, `sys.modules=0`, `load()` standalone, CPU `roundtrip=True`, `offsets=True`, `causal=0.0`, `split_ckpt=0.00e+00`, `static_sconv bwd=0.00e+00`.
