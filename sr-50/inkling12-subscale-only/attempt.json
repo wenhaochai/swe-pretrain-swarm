@@ -1,13 +1,13 @@
 {
   "submission_sha256": "275d6ef0a29bba628771c6afb8579a6884db07a214e67d1e39d9a3b5ce8b0af7",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": 9000,
-  "reached": null,
+  "dev_bpb_tool_args": 0.14735649348033059,
+  "total_seconds": 3494.3592164565343,
+  "budget_seconds": 9000.0,
+  "reached": false,
   "job": 1,
-  "status": "running",
+  "status": "completed",
   "claim": "00cb6c0",
-  "notes": "Accepted after job 0 completed. Verified queued 07:16 UTC, then running 07:19 UTC on 2026-12-03; not scored. Compare only to nanotb/364 (0.1490046798588285 in 3495.38736 s at 4578 steps).",
+  "notes": "Isolated gain-on trial. Single official run per recipe; keep gains on this trunk. Raw final selected.",
   "launch_receipt": {
     "kind": "call",
     "job": 1,
@@ -16,5 +16,30 @@
       "seconds": null
     }
   },
-  "predecessor": 0
+  "predecessor": 0,
+  "ok": true,
+  "dev_bpb": 0.14969346293020483,
+  "dev_bpb_reply": 0.2736212663991097,
+  "dev_bpb_tool_call": 0.1326712019888879,
+  "wall_seconds": 3575.3054189682007,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "error": null,
+  "mode": "speedrun",
+  "target": 0.1,
+  "budget_declared": false,
+  "test_time_adaptation": false,
+  "train_wall_seconds": 3445.6299789070617,
+  "score_seconds": 48.710734464460984,
+  "over_budget": false,
+  "killed": false,
+  "offsets_check": true,
+  "stateless_check": true,
+  "steps": 4567,
+  "record": "nanotb/426",
+  "delta_vs_364": {
+    "steps": -11,
+    "total_seconds": -1.0281427630688995,
+    "dev_bpb_tool_args": -0.0016481863784979234
+  }
 }
