@@ -698,7 +698,8 @@ def fit_copy_tokenizer(
 
 def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
     need = int(est_bytes * 2.6) + (4 << 30)  # room for merged.u16 + merged_cats.u8 + temporary shards
-    for base in ("/dev/shm", tempfile.gettempdir(), fallback_parent):
+    # Stage strictly on local /tmp (never /dev/shm) to avoid container /dev/shm SIGBUS/OOM
+    for base in (tempfile.gettempdir(), fallback_parent):
         try:
             if os.path.isdir(base) and os.access(base, os.W_OK):
                 if shutil.disk_usage(base).free > need:
@@ -2354,6 +2355,8 @@ class StageLoader:
         for s_i in range(self.RING_DEPTH):
             self.free_q.put(s_i)
         self.q = queue.Queue(maxsize=self.RING_DEPTH)
+        self._slot_cursors = [(self._init_ep, self._init_ep_step / float(max(1, n_ep_steps)))] * self.RING_DEPTH
+        self._last_cursor = None
         self._in_flight_slot = None
         self._stop_evt = threading.Event()
         self._started = False
@@ -2380,7 +2383,9 @@ class StageLoader:
         self.n_ep_steps = max(1, len(self._perm) // self.B)
 
     def cursor_state(self, steps_consumed: int):
-        """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial cursor."""
+        """Returns exact `(cur_ep, ep_frac)` reflecting actually consumed primary bins (0% skip under extra mixing)."""
+        if self._last_cursor is not None:
+            return self._last_cursor
         ep = self._init_ep
         pos = self._init_ep_step
         rem = int(steps_consumed)
@@ -2430,7 +2435,7 @@ class StageLoader:
 
     def _run(self):
         ep = self._cur_ep
-        pos = self.ep_step
+        cur_bin = self.ep_step * self.bl
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
@@ -2451,14 +2456,9 @@ class StageLoader:
                     break
 
                 self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
+                n_my = max(1, self.n_ep_steps * self.bl)
                 p_ex = self._extra_prob
                 ex_st = self._extra_streamer
-                used_train_any = False
                 for j in range(self.bl):
                     got_extra = False
                     if ex_st is not None and p_ex > 0.0 and rng_extra.random() < p_ex:
@@ -2468,12 +2468,19 @@ class StageLoader:
                             got_extra = True
                             self.extra_bins_drawn += 1
                     if not got_extra:
-                        b_idx = int(self._perm[base + j])
+                        if cur_bin >= n_my:
+                            ep += 1
+                            cur_bin = 0
+                            self._load_epoch(ep)
+                            n_my = max(1, self.n_ep_steps * self.bl)
+                        step_k = cur_bin // self.bl
+                        j_k = cur_bin % self.bl
+                        b_idx = int(self._perm[step_k * self.B + self.lo + j_k])
                         ids_1d, cats_1d, elig_1d, cats_in_1d, abs_blk_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
                             canon_lut=self.canon_lut, offs=self.offs,
                         )
-                        used_train_any = True
+                        cur_bin += 1
                         self.train_bins_drawn += 1
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
@@ -2497,6 +2504,7 @@ class StageLoader:
                 sl["val"].numpy()[:] = valid_flat
                 sl["cat_in"].numpy()[:] = cats_in_2d.reshape(-1)
                 sl["blk_tgt"].numpy()[:] = blk_tgt_flat
+                self._slot_cursors[slot_idx] = (ep, min(1.0, float(cur_bin) / float(max(1, n_my))))
 
                 item = (slot_idx, cu_len, mx)
                 while not self._stop_evt.is_set():
@@ -2505,8 +2513,6 @@ class StageLoader:
                         break
                     except queue.Full:
                         continue
-                if used_train_any:
-                    pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -2524,6 +2530,7 @@ class StageLoader:
         if isinstance(item, BaseException):
             raise item
         slot_idx, cu_len, mx = item
+        self._last_cursor = self._slot_cursors[slot_idx]
         sl = self._slots[slot_idx]
         if device.type == "cuda":
             out = (

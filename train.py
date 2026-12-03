@@ -174,13 +174,13 @@ def parse():
     ap.add_argument("--argdense_k", type=int, default=3)
     ap.add_argument("--argdense_prop_alpha", type=float, default=0.0)
     ap.add_argument("--main_window_jitter", type=int, default=1)
-    ap.add_argument("--main_tier_a_frac", type=float, default=0.72)
+    ap.add_argument("--main_tier_a_frac", type=float, default=0.52)
     ap.add_argument("--main_repo_alpha", type=float, default=0.25)
     ap.add_argument("--main_res0_rel", type=float, default=0.12)
     ap.add_argument("--main_dup_rel", type=float, default=0.35)
     ap.add_argument("--main_res1_dup_rel", type=float, default=0.90)
     ap.add_argument("--cool_one_win", type=int, default=1)
-    ap.add_argument("--cool_tier_a_frac", type=float, default=0.58)
+    ap.add_argument("--cool_tier_a_frac", type=float, default=0.48)
     ap.add_argument("--cool_repo_alpha", type=float, default=0.35)
     ap.add_argument("--cool_res0_rel", type=float, default=0.10)
     ap.add_argument("--cool_dup_rel", type=float, default=0.15)
@@ -1934,7 +1934,7 @@ def main():
         if bool(args.use_swa) and (step % max(1, int(args.swa_every)) == 0):
             if t_frac_sched >= float(args.pema_start_frac):
                 t_rel = max(
-                    1e-4,
+                    0.04,
                     (t_frac_sched - float(args.pema_start_frac)) / max(1e-3, 1.0 - float(args.pema_start_frac)),
                 )
                 opt.update_pema("pema_010", t_rel, 6.94)
@@ -2019,6 +2019,10 @@ def main():
 
         if (want_stage != cur_stage) or (want_cool != in_cool_phase):
             ep_cur, frac_cur = loader.cursor_state(stage_steps)
+            if use_ddp and world > 1:
+                cur_sync = [int(ep_cur), float(frac_cur)]
+                dist.broadcast_object_list(cur_sync, src=0)
+                ep_cur, frac_cur = int(cur_sync[0]), float(cur_sync[1])
             loader.stop()
             cur_stage = want_stage
             in_cool_phase = want_cool
