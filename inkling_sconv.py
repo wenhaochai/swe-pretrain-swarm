@@ -32,7 +32,7 @@ def dyn_sconv_fwd(x: torch.Tensor, dyn_w: torch.Tensor, static_w3: torch.Tensor,
 
 @dyn_sconv_fwd.register_fake
 def _(x, dyn_w, static_w3, same1, same2, same3, num_heads):
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr71::dyn_sconv_bwd", mutates_args=())
@@ -60,7 +60,11 @@ def dyn_sconv_bwd(gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, static
 
 @dyn_sconv_bwd.register_fake
 def _(gy, x, dyn_w, static_w3, same1, same2, same3, num_heads):
-    return torch.empty_like(x), torch.empty_like(dyn_w), torch.empty_like(static_w3)
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(dyn_w.shape, dtype=dyn_w.dtype, device=dyn_w.device),
+        torch.empty(static_w3.shape, dtype=static_w3.dtype, device=static_w3.device),
+    )
 
 
 def _setup(ctx, inputs, output):

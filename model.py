@@ -102,7 +102,13 @@ CONFIG = dict(
     mlp_res_scale=1.0,
     mlp_x0_scale=0.0,
     mlp_x0_learnable=False,
+    v_x0_scale=0.0,
+    v_x0_learnable=False,
+    ar_reset_boundary=True,
     full_attn_offset=5,
+    use_fourier=False,
+    fourier_near=64,
+    fourier_nfreq=32,
 )
 
 
@@ -1149,6 +1155,8 @@ _SLIDE_PRE = _sliding_attn_pre
 _FULL_PRE = _full_attn_pre
 _ATTN_POST = _attn_out_and_sconv
 _MLP_POST = _mlp_and_sconv
+_FOURIER_ATTN = None
+_FOURIER_PROJ = None
 
 
 def compile_blocks(**kw):
@@ -1173,6 +1181,9 @@ class Block(nn.Module):
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
+        self.use_fourier = bool(c.get("use_fourier", False))
+        self.fourier_near = int(c.get("fourier_near", 64))
+        self.fourier_nfreq = int(c.get("fourier_nfreq", 32))
         self.qk_clip = c["qk_l2_clip_threshold"]
         self.rel_clip = c["rel_l2_clip_threshold"]
         self.gate_cap = c["mlp_gate_softcap"]
@@ -1186,6 +1197,13 @@ class Block(nn.Module):
             self.mlp_x0_gate = nn.Parameter(torch.full((1,), self.mlp_x0_scale, dtype=torch.float32))
         else:
             self.register_parameter("mlp_x0_gate", None)
+        self.v_x0_scale = float(c.get("v_x0_scale", 0.0))
+        self.v_x0_learnable = bool(c.get("v_x0_learnable", False))
+        if self.v_x0_learnable:
+            self.v_x0_gate = nn.Parameter(torch.full((1,), self.v_x0_scale, dtype=torch.float32))
+        else:
+            self.register_parameter("v_x0_gate", None)
+        self.ar_reset_boundary = bool(c.get("ar_reset_boundary", True))
 
         if layer_idx > 0:
             if self.is_sliding:
@@ -1246,12 +1264,23 @@ class Block(nn.Module):
                 normed_blocks, hidden_states, self.attn_res_query, self.eps
             )
             if messages is None:
-                q_in = k_in = v_in = rms_norm_f32(h_in, self.input_layernorm, self.eps).to(dtype)
+                q_in = k_in = rms_norm_f32(h_in, self.input_layernorm, self.eps).to(dtype)
+                if x0 is not None and self.v_x0_gate is not None:
+                    v_in = rms_norm_f32(h_in.float() + self.v_x0_gate.float() * x0.float(), self.input_layernorm, self.eps).to(dtype)
+                elif x0 is not None and self.v_x0_scale != 0.0:
+                    v_in = rms_norm_f32(h_in.float() + self.v_x0_scale * x0.float(), self.input_layernorm, self.eps).to(dtype)
+                else:
+                    v_in = q_in
             else:
                 qm, km, vm, mm = messages
                 q_in = rms_norm_f32(self.q_msg_gate(h_in, qm), self.input_layernorm, self.eps).to(dtype)
                 k_in = rms_norm_f32(self.k_msg_gate(h_in, km), self.input_layernorm, self.eps).to(dtype)
-                v_in = rms_norm_f32(self.v_msg_gate(h_in, vm), self.input_layernorm, self.eps).to(dtype)
+                vh_m = self.v_msg_gate(h_in, vm)
+                if x0 is not None and self.v_x0_gate is not None:
+                    vh_m = vh_m.float() + self.v_x0_gate.float() * x0.float()
+                elif x0 is not None and self.v_x0_scale != 0.0:
+                    vh_m = vh_m.float() + self.v_x0_scale * x0.float()
+                v_in = rms_norm_f32(vh_m, self.input_layernorm, self.eps).to(dtype)
             q, k, v, rel_states, sinks = _SLIDE_PRE(
                 q_in, k_in, v_in,
                 self.q_proj.weight, self.q_scale,
@@ -1273,7 +1302,12 @@ class Block(nn.Module):
                 vh = self.v_msg_gate(vh, vm)
             q_in = rms_norm_f32(qh, self.q_input_layernorm, self.eps).to(dtype)
             k_in = rms_norm_f32(kh, self.k_input_layernorm, self.eps).to(dtype)
-            v_in = rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
+            if x0 is not None and self.v_x0_gate is not None:
+                v_in = rms_norm_f32(vh.float() + self.v_x0_gate.float() * x0.float(), self.v_input_layernorm, self.eps).to(dtype)
+            elif x0 is not None and self.v_x0_scale != 0.0:
+                v_in = rms_norm_f32(vh.float() + self.v_x0_scale * x0.float(), self.v_input_layernorm, self.eps).to(dtype)
+            else:
+                v_in = rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
             q, k, v, rel_states, sinks = _FULL_PRE(
                 q_in, k_in, v_in,
                 self.q_proj.weight, self.q_scale,
@@ -1284,16 +1318,7 @@ class Block(nn.Module):
                 self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
             )
 
-        if _HAS_TRITON and q.is_cuda:
-            attn_out = _InklingTritonAttn.apply(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
-                doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
-            )
-        else:
-            attn_out = inkling_attn_ref(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
-                cu_seqlens, self.is_sliding, self.window, self.rel_ext,
-            )
+        attn_out = self._run_attn(q, k, v, rel_states, sinks, doc_start, doc_end, cu_seqlens)
 
         a_f32 = _ATTN_POST(
             attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
@@ -1304,7 +1329,7 @@ class Block(nn.Module):
         if self.is_block_boundary:
             normed_br = unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
             mlp_blocks = [*normed_blocks, normed_br]
-            residual = a_f32
+            residual = a_f32 if self.ar_reset_boundary else (block_residual.float() + a_f32)
         else:
             normed_br = None
             mlp_blocks = normed_blocks
@@ -1326,6 +1351,40 @@ class Block(nn.Module):
         if self.mlp_res_scale != 1.0:
             m_f32 = m_f32 * self.mlp_res_scale
         return (residual + m_f32).to(dtype), normed_br
+
+    def _run_attn(self, q, k, v, rel_states, sinks, doc_start, doc_end, cu_seqlens):
+        if self.use_fourier:
+            if q.is_cuda:
+                if not (_HAS_TRITON and _FOURIER_ATTN is not None):
+                    raise RuntimeError("CUDA Fourier attention requires Triton + inkling_attn_fourier (refusing dense ref OOM)")
+                return _FOURIER_ATTN(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    near=self.fourier_near, nfreq=self.fourier_nfreq,
+                )
+            rp = (
+                _FOURIER_PROJ(
+                    self.rel_proj.weight, self.rel_ext, self.window, self.is_sliding,
+                    near=self.fourier_near, nfreq=self.fourier_nfreq,
+                )
+                if _FOURIER_PROJ is not None
+                else self.rel_proj.weight
+            )
+            return inkling_attn_ref(
+                q, k, v, rel_states, rp, sinks,
+                cu_seqlens, self.is_sliding, self.window, self.rel_ext,
+            )
+        if q.is_cuda:
+            if not _HAS_TRITON:
+                raise RuntimeError("CUDA Inkling attention requires Triton (refusing dense ref OOM)")
+            return _InklingTritonAttn.apply(
+                q, k, v, rel_states, self.rel_proj.weight, sinks,
+                doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+            )
+        return inkling_attn_ref(
+            q, k, v, rel_states, self.rel_proj.weight, sinks,
+            cu_seqlens, self.is_sliding, self.window, self.rel_ext,
+        )
 
 
 class Inkling2Mini(nn.Module):
@@ -1392,6 +1451,14 @@ class Inkling2Mini(nn.Module):
                 W[own[3], c2:D],
             ), dim=-1)
         return W.to(dtype) if dtype is not None else W
+
+    @torch.no_grad()
+    def precast_eval_bf16_(self):
+        """Precasts Linear weights (excluding FP32 `rel_proj` and `lm_head`) to bf16 for fast CUDA eval."""
+        for name, mod in self.named_modules():
+            if isinstance(mod, nn.Linear) and not name.endswith("rel_proj") and name != "lm_head":
+                if mod.weight.dtype != torch.bfloat16:
+                    mod.weight.data = mod.weight.data.to(torch.bfloat16)
 
     @torch.no_grad()
     def fold_surface_weights_(self):
@@ -1477,6 +1544,8 @@ class Inkling2Mini(nn.Module):
             blk.post_mlp_sconv.copy_(tn(blk.post_mlp_sconv.shape) * sconv_std)
             if blk.mlp_x0_gate is not None:
                 blk.mlp_x0_gate.fill_(float(blk.mlp_x0_scale))
+            if blk.v_x0_gate is not None:
+                blk.v_x0_gate.fill_(float(blk.v_x0_scale))
 
     def reset_parameters(self, seed: int = 1337):
         self.init_weights(seed=seed)
@@ -1674,6 +1743,12 @@ def patch_eval_kernels(split_far: bool = True):
         _af.patch(mod, split_far=split_far)
     except Exception:
         pass
+    try:
+        import inkling_attn_fourier as _afou
+        mod._FOURIER_ATTN = _afou.inkling_attn_fourier
+        mod._FOURIER_PROJ = _afou.projected_rel_proj
+    except Exception:
+        pass
     return mod
 
 
@@ -1695,7 +1770,7 @@ patch_eval_kernels()
 class _M:
     """Spec 8.2 pure static causal LM wrapper (zero cross-window or cross-session state)."""
 
-    def __init__(self, model: Inkling2Mini, tok, device: torch.device, context: int, num_passes=None):
+    def __init__(self, model: Inkling2Mini, tok, device: torch.device, context: int, num_passes=None, frozen_input_scale=None):
         self.model = model
         self.tok = tok
         self.device = torch.device(device)
@@ -1704,6 +1779,17 @@ class _M:
         self.context = int(context)
         self.num_passes = num_passes
         self._is_custom = isinstance(tok, CopyTikTok)
+        self._head_cast = None
+        self._head_cast_key = None
+        self._bias_cast = None
+        self._bias_cast_key = None
+        self.input_scale = None
+        if frozen_input_scale and frozen_input_scale.get("overrides"):
+            base_s = float(frozen_input_scale.get("base", 1.0))
+            tbl = torch.full((int(model.c["vocab"]),), base_s, dtype=torch.float32)
+            idx_v, val_v = zip(*frozen_input_scale["overrides"])
+            tbl[list(idx_v)] = torch.tensor(val_v, dtype=torch.float32)
+            self.input_scale = tbl.to(self.device)
 
     def eval(self):
         self.model.eval()
@@ -1729,10 +1815,29 @@ class _M:
         ids = ids.to(self.device, dtype=torch.long)
         B, T = ids.shape
         assert T <= self.context
+        ids_flat = ids.reshape(-1)
         cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
-        h = self.model.hidden(ids.reshape(-1), cu, mx, num_passes=self.num_passes)
-        W = self.model.effective_lm_head_weight(dtype=h.dtype)
-        b = self.model.head_bias.to(W.dtype) if self.model.head_bias is not None else None
+        h = self.model.hidden(ids_flat, cu, mx, num_passes=self.num_passes)
+        if self.input_scale is not None:
+            h = h * self.input_scale.index_select(0, ids_flat).to(h.dtype).unsqueeze(-1)
+        if self.model._head_surf_owners is not None:
+            W = self.model.effective_lm_head_weight(dtype=h.dtype)
+        else:
+            w = self.model.lm_head.weight
+            key = (w.data_ptr(), w._version, h.dtype)
+            if self._head_cast_key != key:
+                self._head_cast = w.to(h.dtype)
+                self._head_cast_key = key
+            W = self._head_cast
+        if self.model.head_bias is not None:
+            hb = self.model.head_bias
+            bkey = (hb.data_ptr(), hb._version, W.dtype)
+            if self._bias_cast_key != bkey:
+                self._bias_cast = hb.to(W.dtype)
+                self._bias_cast_key = bkey
+            b = self._bias_cast
+        else:
+            b = None
         return F.linear(h, W, b).view(B, T, -1)
 
 
@@ -1754,5 +1859,11 @@ def load(out_dir: str, device, num_passes=None):
         model = Inkling2Mini(cfg["model"])
     model.load_state_dict(sd, strict=True, assign=True)
     model.to(dev)
+    if dev.type == "cuda":
+        model.precast_eval_bf16_()
     model.eval()
-    return _M(model, tok, dev, int(cfg["model"]["seq_len"]), num_passes=num_passes)
+    return _M(
+        model, tok, dev, int(cfg["model"]["seq_len"]),
+        num_passes=num_passes,
+        frozen_input_scale=cfg.get("frozen_input_scale"),
+    )

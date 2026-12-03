@@ -8,7 +8,7 @@ from torch.utils.checkpoint import checkpoint as _torch_ckpt
 STATS = {"split_visits": 0}
 
 
-def _pre(M, blk, hidden_states, normed_blocks, messages, meta):
+def _pre(M, blk, hidden_states, normed_blocks, messages, meta, x0=None):
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
     dtype = hidden_states.dtype
     if blk.is_sliding:
@@ -16,12 +16,23 @@ def _pre(M, blk, hidden_states, normed_blocks, messages, meta):
             normed_blocks, hidden_states, blk.attn_res_query, blk.eps
         )
         if messages is None:
-            q_in = k_in = v_in = M.rms_norm_f32(h_in, blk.input_layernorm, blk.eps).to(dtype)
+            q_in = k_in = M.rms_norm_f32(h_in, blk.input_layernorm, blk.eps).to(dtype)
+            if x0 is not None and blk.v_x0_gate is not None:
+                v_in = M.rms_norm_f32(h_in.float() + blk.v_x0_gate.float() * x0.float(), blk.input_layernorm, blk.eps).to(dtype)
+            elif x0 is not None and blk.v_x0_scale != 0.0:
+                v_in = M.rms_norm_f32(h_in.float() + blk.v_x0_scale * x0.float(), blk.input_layernorm, blk.eps).to(dtype)
+            else:
+                v_in = q_in
         else:
             qm, km, vm, mm = messages
             q_in = M.rms_norm_f32(blk.q_msg_gate(h_in, qm), blk.input_layernorm, blk.eps).to(dtype)
             k_in = M.rms_norm_f32(blk.k_msg_gate(h_in, km), blk.input_layernorm, blk.eps).to(dtype)
-            v_in = M.rms_norm_f32(blk.v_msg_gate(h_in, vm), blk.input_layernorm, blk.eps).to(dtype)
+            vh_m = blk.v_msg_gate(h_in, vm)
+            if x0 is not None and blk.v_x0_gate is not None:
+                vh_m = vh_m.float() + blk.v_x0_gate.float() * x0.float()
+            elif x0 is not None and blk.v_x0_scale != 0.0:
+                vh_m = vh_m.float() + blk.v_x0_scale * x0.float()
+            v_in = M.rms_norm_f32(vh_m, blk.input_layernorm, blk.eps).to(dtype)
         q, k, v, rel_states, sinks = M._SLIDE_PRE(
             q_in, k_in, v_in,
             blk.q_proj.weight, blk.q_scale,
@@ -43,7 +54,12 @@ def _pre(M, blk, hidden_states, normed_blocks, messages, meta):
             vh = blk.v_msg_gate(vh, vm)
         q_in = M.rms_norm_f32(qh, blk.q_input_layernorm, blk.eps).to(dtype)
         k_in = M.rms_norm_f32(kh, blk.k_input_layernorm, blk.eps).to(dtype)
-        v_in = M.rms_norm_f32(vh, blk.v_input_layernorm, blk.eps).to(dtype)
+        if x0 is not None and blk.v_x0_gate is not None:
+            v_in = M.rms_norm_f32(vh.float() + blk.v_x0_gate.float() * x0.float(), blk.v_input_layernorm, blk.eps).to(dtype)
+        elif x0 is not None and blk.v_x0_scale != 0.0:
+            v_in = M.rms_norm_f32(vh.float() + blk.v_x0_scale * x0.float(), blk.v_input_layernorm, blk.eps).to(dtype)
+        else:
+            v_in = M.rms_norm_f32(vh, blk.v_input_layernorm, blk.eps).to(dtype)
         q, k, v, rel_states, sinks = M._FULL_PRE(
             q_in, k_in, v_in,
             blk.q_proj.weight, blk.q_scale,
@@ -58,6 +74,8 @@ def _pre(M, blk, hidden_states, normed_blocks, messages, meta):
 
 def _attn(M, blk, q, k, v, rel_states, sinks, meta):
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
+    if hasattr(blk, "_run_attn"):
+        return blk._run_attn(q, k, v, rel_states, sinks, doc_start, doc_end, cu_seqlens)
     if M._HAS_TRITON and q.is_cuda:
         return M._InklingTritonAttn.apply(
             q, k, v, rel_states, blk.rel_proj.weight, sinks,
@@ -80,7 +98,7 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta, 
     if blk.is_block_boundary:
         normed_br = M.unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
         mlp_blocks = [*normed_blocks, normed_br]
-        residual = a_f32
+        residual = a_f32 if blk.ar_reset_boundary else (block_residual.float() + a_f32)
     else:
         normed_br = None
         mlp_blocks = normed_blocks
@@ -105,7 +123,7 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta, 
 
 def split_block(M, blk, hidden_states, normed_blocks, messages, meta, x0=None):
     STATS["split_visits"] += 1
-    q, k, v, rel_states, sinks, q_in = _torch_ckpt(_pre, M, blk, hidden_states, normed_blocks, messages, meta,
+    q, k, v, rel_states, sinks, q_in = _torch_ckpt(_pre, M, blk, hidden_states, normed_blocks, messages, meta, x0,
                                                    use_reentrant=False)
     attn_out = _attn(M, blk, q, k, v, rel_states, sinks, meta)
     return _torch_ckpt(_post, M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta, x0,

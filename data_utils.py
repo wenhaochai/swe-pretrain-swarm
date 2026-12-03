@@ -498,6 +498,7 @@ def fit_copy_tokenizer(
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
     compress_system_body: bool = False,
+    strip_sys_bpe: bool = True,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -617,10 +618,11 @@ def fit_copy_tokenizer(
     chunks = []
     for s in texts:
         sc = s
-        for body in bodies:
-            hb = M.SYSTEM_HEADER + body
-            if hb in sc:
-                sc = sc.replace(hb, "\n")
+        if strip_sys_bpe:
+            for body in bodies:
+                hb = M.SYSTEM_HEADER + body
+                if hb in sc:
+                    sc = sc.replace(hb, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -1833,6 +1835,32 @@ class GoldenEpochResampler:
         return keep
 
 
+def build_arg_blk_ps(cats: np.ndarray, blk: int = 256) -> np.ndarray:
+    """Block-level prefix sum of `<tool_args>` tokens (`cat in {6, 7}`) for O(1) window density queries."""
+    n = int(len(cats))
+    blk = max(1, int(blk))
+    n_blk = (n + blk - 1) // blk
+    counts = np.zeros(n_blk, dtype=np.int64)
+    chunk_blks = max(1, (16 * 1024 * 1024) // blk)
+    for b0 in range(0, n_blk, chunk_blks):
+        b1 = min(n_blk, b0 + chunk_blks)
+        t0 = b0 * blk
+        t1 = min(n, b1 * blk)
+        sl = np.asarray(cats[t0:t1])
+        m = (sl == 6) | (sl == 7)
+        need = (b1 - b0) * blk
+        if len(m) < need:
+            mp = np.zeros(need, dtype=np.uint8)
+            mp[: len(m)] = m
+            counts[b0:b1] = mp.reshape(b1 - b0, blk).sum(axis=1, dtype=np.int64)
+        else:
+            counts[b0:b1] = m.reshape(b1 - b0, blk).sum(axis=1, dtype=np.int64)
+    ps = np.empty(n_blk + 1, dtype=np.int64)
+    ps[0] = 0
+    np.cumsum(counts, out=ps[1:])
+    return ps
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
@@ -1843,6 +1871,10 @@ def build_eval_aligned_bins(
     epoch: int = 0,
     window_jitter: bool = False,
     golden_part_tile: bool = False,
+    arg_blk_ps: np.ndarray = None,
+    argdense_k: int = 1,
+    arg_blk_shift: int = 8,
+    argdense_prop_alpha: float = 0.0,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via eval-aligned windows (`L=T, S=T//2`).
     When `one_win_per_sess=False` and `window_jitter=True`, shifts subsequent window boundaries
@@ -1850,6 +1882,11 @@ def build_eval_aligned_bins(
     full left context (`>= T//4`) and exact `T`-length final windows.
     When `golden_part_tile=True`, fills remaining `>= 2048`-token FFD bin gaps with deterministic
     prefixes of long sessions whose `w > 0` window was picked (eliminating dead bin padding).
+    When `one_win_per_sess=True` with `arg_blk_ps`:
+      - If `argdense_prop_alpha > 0`, uses exact micro-averaged proportional window sampling
+        `p(w) proportional to n_args(w) + alpha * mean(n_args)` over all `n_win` windows in O(n_win).
+      - Else if `argdense_k > 1`, selects the highest `<tool_args>`-density window among `k`
+        phase-rotated candidate windows in O(k) via prefix sums.
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
@@ -1859,6 +1896,12 @@ def build_eval_aligned_bins(
     full_bins = []
     short_segs = []
     long_prefix_cands = []
+    prop_alpha = float(argdense_prop_alpha)
+    use_prop = (arg_blk_ps is not None) and (prop_alpha > 0.0)
+    use_argdense = (arg_blk_ps is not None) and (not use_prop) and (int(argdense_k) > 1)
+    ps_max = (len(arg_blk_ps) - 1) if (use_prop or use_argdense) else 0
+    ak = int(argdense_k)
+    ash = int(arg_blk_shift)
     for s_idx in sess_indices:
         s_idx = int(s_idx)
         slo = int(offs[s_idx, 0])
@@ -1874,7 +1917,59 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            w = (int(epoch) + hv) % n_win
+            base = (int(epoch) + hv) % n_win
+            if use_prop and n_win > 1:
+                cnts = []
+                tot_c = 0
+                for w_c in range(n_win):
+                    if w_c == 0:
+                        c_lo, c_hi, c_sf = slo, slo + T, 0
+                    elif w_c == n_win - 1:
+                        c_lo, c_hi, c_sf = shi - T, shi, warm
+                    else:
+                        c_lo, c_hi, c_sf = slo + w_c * S, slo + w_c * S + T, warm
+                    b_hi = min(ps_max, c_hi >> ash)
+                    b_lo = min(ps_max, (c_lo + c_sf) >> ash)
+                    c_val = int(arg_blk_ps[b_hi]) - int(arg_blk_ps[b_lo])
+                    if c_val < 0:
+                        c_val = 0
+                    cnts.append(c_val)
+                    tot_c += c_val
+                if tot_c > 0:
+                    floor = prop_alpha * (float(tot_c) / float(n_win))
+                    tot_w = float(tot_c) + floor * float(n_win)
+                    # Low-discrepancy per-(session, epoch) draw in [0, 1) for stratified multi-epoch coverage
+                    u = ((hv * 0.6180339887498949 + float(epoch) * 0.3819660112501051) % 1.0) * tot_w
+                    acc = 0.0
+                    w = n_win - 1
+                    for w_c, c_val in enumerate(cnts):
+                        acc += float(c_val) + floor
+                        if u < acc:
+                            w = w_c
+                            break
+                else:
+                    w = base
+            elif use_argdense and n_win > 1:
+                k = min(ak, n_win)
+                step = max(1, n_win // k)
+                w = base
+                best_cnt = -1
+                for j in range(k):
+                    w_c = (base + j * step) % n_win
+                    if w_c == 0:
+                        c_lo, c_hi, c_sf = slo, slo + T, 0
+                    elif w_c == n_win - 1:
+                        c_lo, c_hi, c_sf = shi - T, shi, warm
+                    else:
+                        c_lo, c_hi, c_sf = slo + w_c * S, slo + w_c * S + T, warm
+                    b_hi = min(ps_max, c_hi >> ash)
+                    b_lo = min(ps_max, (c_lo + c_sf) >> ash)
+                    cnt = int(arg_blk_ps[b_hi]) - int(arg_blk_ps[b_lo])
+                    if cnt > best_cnt:
+                        best_cnt = cnt
+                        w = w_c
+            else:
+                w = base
             if w == 0:
                 full_bins.append([(s_idx, slo, slo + T, 0)])
             elif w == n_win - 1:
@@ -1994,6 +2089,10 @@ def pack_epoch_sharded_bins(
     layer_windows=None,
     window_jitter: bool = False,
     golden_part_tile: bool = False,
+    arg_blk_ps: np.ndarray = None,
+    argdense_k: int = 1,
+    arg_blk_shift: int = 8,
+    argdense_prop_alpha: float = 0.0,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -2005,6 +2104,8 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 window_jitter=window_jitter, golden_part_tile=golden_part_tile,
+                arg_blk_ps=arg_blk_ps, argdense_k=argdense_k, arg_blk_shift=arg_blk_shift,
+                argdense_prop_alpha=argdense_prop_alpha,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -2016,6 +2117,8 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         window_jitter=window_jitter, golden_part_tile=golden_part_tile,
+                        arg_blk_ps=arg_blk_ps, argdense_k=argdense_k, arg_blk_shift=arg_blk_shift,
+                        argdense_prop_alpha=argdense_prop_alpha,
                     )
                 )
             shard_bounds.append(len(all_bins))
