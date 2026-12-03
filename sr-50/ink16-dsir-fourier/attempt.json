@@ -1,0 +1,83 @@
+{
+  "branch": "sr-50/ink16-dsir-fourier",
+  "status": "prepared, not submitted",
+  "submission_sha256": "2440ac51d6d795bb1711b0d97eb841d0d6a77762de88b15799850009b8426d59",
+  "archive_bytes": 169555,
+  "archive_members_sha256": {
+    "atomic_tagger.py": "b9adfbab18b4bddd51df69a7a624a5b822c76e24252b491308701bf5183648f5",
+    "balanced.py": "08971a784c0fb5dd950b5884832febcb0de941920b983baee38b5ffaf0e8a76d",
+    "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+    "cuda_kernels.py": "63d6ced27485ca11c7edf454bbedc8c0d35a08399f02a369c6b601a770700a6c",
+    "dsir_extra.py": "76f6564735e8f6ab29ac3d22bffcc300c5e732b7ec7083294d97baecaeee2ca9",
+    "inkling_attn_fourier.py": "ea2d6da5a281c4538a61437d7831c3826545f3d0aa24c99e858c1a816354fe0c",
+    "inkling_attn_fused.py": "7a68fd6a3311e04184c6356b865a79acf0f65e9921e3e4f7dbb0d13549b2f8d9",
+    "inkling_attnres.py": "f7cb5d7e12a8f30ccb6e15dbe93081d3c1dc31be4d3876e0beb8580fa36c25e5",
+    "inkling_sconv.py": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+    "inkling_split_band_attn.py": "093ec133297a5c0843e53e13997dd4ea9d2a7532f24ebad758780574df51d00d",
+    "inkling_static_sconv.py": "0b218160f74a0f4b5c0647eecf9fb7e31eb8bf8113340d92e83000b0c6d50896",
+    "inkling_trunk.py": "12f9224450f0f68448abd51f61c072ce2323acd1b59a0f0e59e6ab20669d5f77",
+    "lexical.py": "28727d1eec4f4075f1ae5727006190a83d3d73fe96409af0300e7abe193a9472",
+    "model.py": "cad173458bfd479f52da7152b083ba3a81a5d2891d239045ffa2d1452db94f82",
+    "optim_zero1.py": "757e2d3763645b829ba7fd373892885934172771ee51694496847932b9471f67",
+    "short_decode.py": "1db39f5de1a0a2be5ec817a4a4bcb35f876dd487a079847e3b1ef2d6462911c3",
+    "source_bytes.py": "077f4bb858eb4a3d7102e4d3bcf8befedcb4f19b50ca48775f11a465d888b81a",
+    "train.py": "a8a33859152e460d9e2c4fc581ac504cf2d6c76424e12178661847eb2efc77f8",
+    "triton_kernels.py": "3244f643a4815c7a2e8edc32c6f0c61a518b94e73bd66a79b4fbc8ded1285945"
+  },
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "claim": "04136c9",
+  "notes": "Only the relative-attention implementation/parameterization changes on exact /415. Use its same 16-layer one-pass trainer, DSIR-uniform 60%→0 mix, system macro, fixed attention/MLP gains (2,0.5), four full visits, Sphere-SWA, PEMA and 3495 s training-wall target. The estimated mechanism is more optimizer steps per hour; the 960 mid-band taps project onto 32 modes, so equal-time quality is not guaranteed. No pointer/TTA. Synthetic CPU checks only; CUDA/FA3 path, 8-rank memory, throughput and ranked score unmeasured. No dev and no job launch.",
+  "parent": {
+    "id": "nanotb/415",
+    "branch": "sr-32/exp08a-b60m-ink16-dsir-sysmacro",
+    "commit": "e24b083e485676e40230a34a3a9dba3a7e742461",
+    "archive_sha256": "756f39e5a75cb80972d0d6394dc932674115f9d0dbd31d024f2d2d5835315512",
+    "ranked_bpb": 0.1427388915876088,
+    "total_s": 3563.2676523111295,
+    "steps": 5098
+  },
+  "donor": {
+    "id": "nanotb/399",
+    "branch": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull",
+    "commit": "7a152b26837ac858e6e9f74e571c8cbdfd560940",
+    "archive_sha256": "74ed244abf6ac5c9fb4849f700f546ac1c7ff29402f8537632d2d26d05ce620d",
+    "ranked_bpb": 0.14027737851090327,
+    "total_s": 3552.521161491284,
+    "steps": 5994,
+    "implementation": "inkling_attn_fourier.py, inkling_split_band_attn.py; sr-03 + group D sr-72/sr-48. Forward projection and per-pack cache reproduced at trunk dispatch."
+  },
+  "evidence": "/415 best exact-tap at 0.142739 in 3563.27s; /399 best Fourier at 0.140277 in 3552.52s; depths and data differ, this is not an estimate of causal kernel gain. Compare /415 directly and /399 as broader target.",
+  "coverage": "Index through /428, live refs and 5496 git-bug op blobs surveyed. sr-13/exp07 16L LexMixV Fourier spiked under different recipe; sr-32/exp08-b6h K=3 also changes depth mix, windows, prior and scheduler. Neither is the 16L one-pass /415 singleton with only /399 attention changed.",
+  "success": "Valid ranked tool_args BPB <0.1427388916 at <=3600 total s, ideally <0.1402773785. Inspect steps against 5098, post-startup ms/step, FA3 versus fallback, and scoring checks.",
+  "smoke": {
+    "cases": [
+      {
+        "extent": 1024,
+        "sliding": true,
+        "output_max_abs": 5.960464477539063e-08,
+        "grad_max_abs": 7.152557373046875e-07,
+        "versus_unprojected": 0.017867032438516617
+      },
+      {
+        "extent": 128,
+        "sliding": false,
+        "output_max_abs": 5.960464477539063e-08,
+        "grad_max_abs": 1.1920928955078125e-06,
+        "versus_unprojected": 0.011773084290325642
+      }
+    ],
+    "loss": 4.724245548248291,
+    "reload": 0.0,
+    "causal": 0.0,
+    "doc_isolation": 0.0,
+    "mid_grad_norms": [
+      0.00526901101693511,
+      0.004219955299049616,
+      0.0024799928069114685,
+      0.0025789032224565744
+    ]
+  },
+  "smoke_source": "tests/sr-50/ink16-dsir-fourier/cpu_smoke.py (not archived)"
+}
