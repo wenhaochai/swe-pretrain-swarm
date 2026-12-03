@@ -1,5 +1,5 @@
-Hypothesis #578b588: cap repeated preceding-ID evidence within calibration repositories to improve frozen scales on unseen repositories.
-Last official: macro-only job 1 queued. Comparator nanotb/427 scored 0.16510250 argument BPB in 3533.30 s.
-Expected macro effect: greater exposure per context; official quality unknown. Leave the single slot alone while active.
-Cap lost both comparisons at 73 and won both at 101. Stop; no confirmation or production port. Next official decision after verified macro result.
-This branch trains only on /data/train and does not alter official job 1 or adapt during scoring.
+Hypothesis #80e74f5: seven cross-entropy evaluations approximate the 31-scale frozen ID fit on held-out training repositories.
+Last official: job 1 macro-only queued; control nanotb/427 scored 0.16510250 in 3533.30s. No additional official submission while occupied.
+Expected macro result: quality unknown, compare matched wall and tokenizer-only delta.
+Next: 73/101 discovery, require >=98% exact test scale agreement and abs delta <=0.001 BPB at each seed before 83/149 confirmation.
+Only fit-time evaluation count is at issue, not measured GPU cost; no changes to job 1.
