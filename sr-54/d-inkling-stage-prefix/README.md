@@ -15,3 +15,7 @@
 `OMP_NUM_THREADS=1 python3 -IB test_prefix.py job /tmp/fresh-gloo-rendezvous` uses eight CPU ranks, synthetic documents and a D32 12-layer Inkling. At every one of eight updates, each rank matched stock full-core checkpointing exactly in hidden outputs, loss and all local gradients prior to reduction for the tested prefix. Parameters also matched bitwise after each AdamW update. All ranks completed Gloo teardown; scorer-style unregistered module import succeeded. This is not a compiled H100 gradient equivalence test, an end-to-end NCCL test, or a device speed claim.
 
 References: literature issue #4f3dbeb. Builds-on: `sr-69/exp08-inkling-noloop-60m@d098e66c`; `sr-71/d-inkling-ckpt@75067854`.
+
+## Converting paired timings into a fixed-step wall-time estimate
+
+The published `nanotb/364` attempt records 1,191 / 2,572 / 815 updates by stage, 3,214.4 s on the trainer clock, and 3,495.39 s official total. At those same step counts every 10 ms saved per update is worth 11.91 / 25.72 / 8.15 s respectively. For example, 30 s extra setup would require **more than 36.8 ms per S3 update** to break even if S1/S2 were unchanged. This is a threshold, not a measured improvement. Use `wall_break_even.py path/to/baseline/attempt.json --delta-ms S1 S2 S3 --extra-seconds EXTRA` with A-minus-B update times and B-minus-A non-update wall. Loader/reporting costs excluded from paired updates must be included in EXTRA if changed. Do not infer a BPB or run-time improvement at a different step schedule from this calculation.
