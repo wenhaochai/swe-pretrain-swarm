@@ -1,0 +1,96 @@
+{
+  "pairs": [
+    {
+      "a": 27640,
+      "b": 48035,
+      "common": 27640,
+      "union": 48035,
+      "shorter_coverage": 1.0,
+      "jaccard": 0.5754137607994171,
+      "source_token_jaccard": 0.575035523817981
+    },
+    {
+      "a": 27640,
+      "b": 44386,
+      "common": 25546,
+      "union": 46480,
+      "shorter_coverage": 0.9242402315484805,
+      "jaccard": 0.5496127366609295,
+      "source_token_jaccard": 0.5496184982480603
+    },
+    {
+      "a": 27640,
+      "b": 31921,
+      "common": 18366,
+      "union": 41195,
+      "shorter_coverage": 0.6644717800289436,
+      "jaccard": 0.44583080470930936,
+      "source_token_jaccard": 0.4466260615449219
+    },
+    {
+      "a": 48035,
+      "b": 44386,
+      "common": 44386,
+      "union": 48035,
+      "shorter_coverage": 1.0,
+      "jaccard": 0.9240345581346935,
+      "source_token_jaccard": 0.923053940082284
+    },
+    {
+      "a": 48035,
+      "b": 31921,
+      "common": 31921,
+      "union": 48035,
+      "shorter_coverage": 1.0,
+      "jaccard": 0.6645362756323514,
+      "source_token_jaccard": 0.6671809028316028
+    },
+    {
+      "a": 44386,
+      "b": 31921,
+      "common": 29496,
+      "union": 46811,
+      "shorter_coverage": 0.9240312020300115,
+      "jaccard": 0.6301083078763539,
+      "source_token_jaccard": 0.6331348253274366
+    }
+  ],
+  "one_fewer": [
+    {
+      "a": 27640,
+      "b": 27639,
+      "common": 15899,
+      "union": 39380,
+      "shorter_coverage": 0.5752378884909005,
+      "jaccard": 0.4037328593194515,
+      "source_token_jaccard": 0.40549596224172774
+    },
+    {
+      "a": 31921,
+      "b": 31920,
+      "common": 21213,
+      "union": 42628,
+      "shorter_coverage": 0.6645676691729323,
+      "jaccard": 0.49763066529041944,
+      "source_token_jaccard": 0.4996435943443405
+    },
+    {
+      "a": 44386,
+      "b": 44385,
+      "common": 41015,
+      "union": 47756,
+      "shorter_coverage": 0.924073448237017,
+      "jaccard": 0.8588449618896055,
+      "source_token_jaccard": 0.8575676447727991
+    },
+    {
+      "a": 48035,
+      "b": 48034,
+      "common": 48034,
+      "union": 48035,
+      "shorter_coverage": 1.0,
+      "jaccard": 0.9999791818465702,
+      "source_token_jaccard": 0.9999935217972084
+    }
+  ]
+}

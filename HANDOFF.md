@@ -1,5 +1,5 @@
-Retokenization calibration uses encode_batch; the actual NumPy-capable path uses a persistent pool of encode_to_numpy calls. Same 24 uniformly spaced train docs, 10 threads, 3,892,759 UTF-8 bytes, 898,640 identical token IDs in six runs.
-After warming each, measured batch/NumPy/NumPy/batch wall seconds 0.797/0.400/0.496/0.690; mean process CPU 0.264 vs 0.156 s. Uses historical train-only tokenizer; no retokenization write/merge or DDP.
-Native 135 s calibration formula applied to each elapsed observation projected 27,640/48,035/44,386/31,921 of 48,035 docs respectively. This is an input-dependent data selection effect, not merely a setup micro-optimization.
-Actual budgeted corpus preparation also decodes, writes and merges and may compete across ranks. No evidence that increasing retention saves training time or improves ranked BPB; do not substitute encoder timing in frozen control.
-Next eligible run is unchanged own v2 900 s baseline; byte-join remains separate. No archive, judge run, or dev access.
+Compute exact membership of native linspace/arange schedules at four prior local calibration counts; all six pairwise comparisons plus each count vs one fewer. Weight overlap by primary source-token offsets separately.
+Two same-path batch calibration projections (27,640 and 31,921) share 18,366 docs, only 66.45% of the smaller set; document Jaccard 0.44583, source-token-weighted 0.44663.
+At 27,640 vs 27,639, only 15,899 are common (57.52% smaller-set coverage); at 44,386 vs 44,385, 92.41%. Full corpus vs one fewer is nested. Retention counts alone do not describe corpus parity.
+Conditional on these document counts; not measured judge counts, consumed windows, fitted-token exposure, or a BPB effect. For control/treatment record both retained counts when available and distinguish end-to-end comparisons from fixed-example ablations.
+Do not change native schedule in the matched pair. Next eligible GPU run remains own v2 900 s baseline; no submission archive, training or dev data for this screen.
