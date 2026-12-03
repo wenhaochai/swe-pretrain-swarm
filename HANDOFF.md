@@ -1,5 +1,5 @@
-# sr-16 Handoff (Group A — Inkling 2 Mini Trunk)
-Hypothesis: 16Lx1p Holo-Inkling 2 Mini (D=1024, I=2560, 16:16 MVA, 285.77M, 0.00% 8-rank Muon pad across 88/16/48 buckets, ckpt=0, 3:1 Full-32K [L3,7,11,15], BlockAttnRes=4) + SM90 FA3-Sink + Holo-PPM*-32 + un-normed 8-bank DenseVE (none_raw, bypass=none) + uncapped ArgsOnly-LSE0 (z_loss=0.0; -0.35394 BPB on 2/2 seeds vs [0,23] softcap; 16L iso-wall-clock -0.10019 BPB on 2/2 seeds vs 24L) + prop15 primary/extra + StageLoader cursor fix + wsd_decay=0.78 targets <0.115 in 1h.
-Last finished job: nanotb/381 (sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2, job 0) -> dev_bpb_tool_args=0.14805 in 3572.9s.
-Submitted job: job 1 (sr-16/exp09-a60m-inkling2-argslse0, sha256=3d49fd2d1bf556796b177b99ac5a0c1b39e3f0811c9b843eb5ce7848c2c32cf4, queued) -> expected ~0.1455-0.1470 in ~3550s.
-Next step: exp10 (#1b98dbf, sha256=7ebdd0d6981f43a7752d7c905605e9284a191db0a59aac22bb4e6e373a01c096) passed 8-rank Gloo DDP + check_submission + nanotb.score --stateless (0.0 causal/stateless diff); submit immediately once job 1 finishes.
+# sr-16 HANDOFF (Data + Tokenizer Track on Fixed /opt/start/data_ref/ = nanotb/381)
+1. Hypothesis: Establishing our own matched 15m (900s, target_train_wall=790s) control of /opt/start/data_ref/ v1 (nanotb/381 = 0.14805 at 1h) before screening pure Data+Tokenizer upgrades.
+2. Previous job: job 1 (sr-16/exp09-a60m-inkling2-argslse0@303aa0c2, nanotb/467) scored dev_bpb_tool_args=0.142791 (-0.005262 vs 381 at 4,790 steps, 3,576.2s).
+3. Submitting job 2: sr-16/data-v1-control15 (archive sha256=03296b7cdea35b512bb2d478b5c8198808fc46a57f83c946ed2ffdedc14431b2, TTA=false, 14/16 files SHA-256 identical to 381).
+4. Next step: Run paired-seed repo-disjoint /data/train ablations for pure Data+Tokenizer upgrades (Power-2 QMC windowing, zero-skip primary lanes, 13-subset Post-UST DSIR+AntiLoop extra, Cartesia semantic pretok) and screen vs job 2 at 15m.
