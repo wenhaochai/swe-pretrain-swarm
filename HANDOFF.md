@@ -1,5 +1,5 @@
-Train-only 32K crop-choice screen on extra-data ranks 2/5, first 12 accepted sessions per discovered source/rank with native per-worker phase. Of 96 docs, 45 long eligible; 51 short docs untouched and excluded from counts.
-Compare native offset vs half-range modular shift, choosing larger valid cat6+7 count (tie native). Switched 21/45, 0 ties. Both arms 1,382,400 valid positions; argument targets 242,244→254,231 (+4.95%).
-Copy 212,524→224,324 (+11,800); synth 29,720→29,907 (+187). Two of eight rank/source strata lost synth. Alternate alone had fewer argument targets than native, so do not replace all offsets with the shift.
-One full-session label call suffices for both views; native crop/full label arrays matched at all native slices. Aggregate tag CPU 0.536/0.539 s; excludes counting, memory retention, read/encode, packing and async scheduling.
-Richer argument count is the selection objective, not a quality measurement. Hold GPU promotion until a held-repo quality check; own matched 900 s v2 baseline remains next. No new submission archive.
+Train-only replay of sr-50/data-v2-extra-crop-choice on the same 96 docs, including 45 long docs; every original rank/source aggregate reproduced. No independent sample.
+At each eligible cat7 target ask if the canonical bigram ending there occurred strictly earlier wholly within the actual 32K crop. Include visible warmup context but not warmup targets.
+Native: 205877 visible and 6647 outside-only. Chosen: 216473 visible and 7851 outside-only. Thus 10596 of 11800 net additional copy targets have an earlier canonical pair inside the window.
+Canonical-pair recurrence does not establish verbatim copying, model access via a particular head, ease of prediction, or improved held-repo quality. No label changes or quality score.
+Keep crop choice off the GPU queue; the own unchanged v2 15-minute control is next. No archive, dev reads or training.

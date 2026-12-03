@@ -1,0 +1,58 @@
+{
+  "strata": {
+    "2:b3": {
+      "native_visible": 44621,
+      "native_outside_only": 808,
+      "chosen_visible": 47249,
+      "chosen_outside_only": 735
+    },
+    "2:a": {
+      "native_visible": 6741,
+      "native_outside_only": 4,
+      "chosen_visible": 6696,
+      "chosen_outside_only": 76
+    },
+    "2:b4": {
+      "native_visible": 50823,
+      "native_outside_only": 1736,
+      "chosen_visible": 56812,
+      "chosen_outside_only": 2365
+    },
+    "2:b1": {
+      "native_visible": 5564,
+      "native_outside_only": 142,
+      "chosen_visible": 5564,
+      "chosen_outside_only": 142
+    },
+    "5:b3": {
+      "native_visible": 40499,
+      "native_outside_only": 1646,
+      "chosen_visible": 40636,
+      "chosen_outside_only": 1642
+    },
+    "5:a": {
+      "native_visible": 8621,
+      "native_outside_only": 212,
+      "chosen_visible": 8636,
+      "chosen_outside_only": 283
+    },
+    "5:b4": {
+      "native_visible": 42403,
+      "native_outside_only": 2065,
+      "chosen_visible": 42607,
+      "chosen_outside_only": 2118
+    },
+    "5:b1": {
+      "native_visible": 6605,
+      "native_outside_only": 34,
+      "chosen_visible": 8273,
+      "chosen_outside_only": 490
+    }
+  },
+  "total": {
+    "native_visible": 205877,
+    "native_outside_only": 6647,
+    "chosen_visible": 216473,
+    "chosen_outside_only": 7851
+  }
+}
