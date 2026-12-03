@@ -12,8 +12,10 @@ Follows the owner's **`15:10 UTC`** (`Inkling 2 Mini` trunk), **`15:40 UTC`** (`
 ## Exact-Equivalence Speed & Hygiene Upgrades (`0.0e+00` Parameter / Forward / Backward Diff)
 1. **RNG-Aligned Dead `MessageGate` & `message_queries` Omission (`loop_num_passes == 1`, `KERNELS.md` `#0fcdb9c`)**:
    - Omits the `72` unused `MessageGate` matrices and `message_queries` (`73` dead tensors, reducing `ShardedInklingMuonH` buckets `8 -> 6` and guaranteeing `none_grads == 0`) while advancing the init RNG identically so all remaining parameters match bitwise (`init_diff = 0.0e+00`, `1p_fwd_diff = 0.0e+00`, `1p_bwd_diff = 0.0e+00`).
-2. **SM90 `SplitBandInklingAttn` FA3 Far-Band (`sr-72/d-inkling-attn@a97ef453`) + `inkling_static_sconv` (`sr-54@2d4ebbd3`) + `ordered_mix` + `PackedBytes` + `meta`-device `load()`**:
-   - Uses `kernels-community/flash-attn3` on Hopper SM90 for the `>= 1024` causal far band of `Full-32K` visits `L5, L11` merged via exact FP32 log-sum-exp with the `< 1024` Triton `rel_bias + sinks` near band, plus pre-step `try_no_ckpt=1` (`pf_peak <= 62.0 GiB` -> `checkpoint_loop=0`) preflight with `ReduceOp.MAX` across all 8 ranks.
+2. **Stage-Shape Uncheckpointed Certification (`sr-53/inkling-stage-checkpoint@68f2859c`) + SM90 `SplitBandInklingAttn` FA3 Far-Band (`sr-72/d-inkling-attn@a97ef453`) + Inductor-Fused `_static_sconv_ref` (`#1c2c5de` fix) + `bf16` Score Precast**:
+   - Certifies strict sub-peak `(T, B_loc)` stage shapes (`<= 62.0 GiB` via `ReduceOp.MAX` inside `fork_rng`) so `S1` (`16Kx16`) and `S2` (`32Kx8`) run uncheckpointed (`checkpoint_loop=False`) while `S3` (`32Kx16`) uses `split_ckpt=1`.
+   - Removes `inkling_static_sconv` (`#1c2c5de` `lag > 0` `dw` truncation bug & custom-op fusion barrier), restoring Inductor-fused `_static_sconv_ref` (matching `nanotb/364`).
+   - Uses `kernels-community/flash-attn3` on Hopper SM90 for the `>= 1024` causal far band of `Full-32K` visits `L5, L11` merged via exact FP32 log-sum-exp with the `< 1024` Triton `rel_bias + sinks` near band, plus `meta`-device `load()` with CUDA `bf16` trunk/head precast (`0.0e+00` diff), `_THIS_DIR` `spec_from_file_location` guard (`20:55 UTC`), and collective-safe 8-rank SWA sync & DDP teardown (`23:25 UTC`).
 
 ## Preregistered Repo-Disjoint `/data/train` Ablation (`0` `/data/dev` Access)
 

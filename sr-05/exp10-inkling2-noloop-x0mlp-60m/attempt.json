@@ -1,7 +1,7 @@
 {
-  "submission_sha256": "0d7d342af3e2859417a6a8a4bc461e33a665fbe5fabbc5e99942704ab8c759ef",
+  "submission_sha256": "c804842d7fae76c8c18718ccc6386205259a801abbe907685ef95fb8c5b4f680",
   "kind": "scored 8-GPU 60m run (group A): 1-pass D=1024 Inkling 2 Mini + Pre-SwiGLU x0 Lexical MLP Anchor (--x0_mlp_anchor 1, +12 scalars)",
-  "status": "submitted (job 3, seed 0, [A][60m] <=3600s pure-static single-factor test on loop_num_passes=1 Inkling 2 Mini)",
+  "status": "submitted (post-reboot job 0, seed 0, [A][60m] <=3600s pure-static single-factor test on loop_num_passes=1 Inkling 2 Mini)",
   "group": "A",
   "setup": "60m",
   "dev_bpb_tool_args": null,
@@ -9,12 +9,12 @@
   "closest": "sr-69/exp08-inkling-noloop-60m@89eb75f5",
   "builds_on": [
     "sr-69/exp08-inkling-noloop-60m@89eb75f5",
+    "sr-53/inkling-stage-checkpoint@68f2859c",
     "sr-52/inkling2-d3kernels-eq3349@18c8d726",
     "sr-72/d-inkling-attn@a97ef453",
-    "sr-71/d-inkling-fast@2f6ffea5",
-    "sr-54/d-inkling-static-sconv@2d4ebbd3"
+    "sr-71/d-inkling-fast@2f6ffea5"
   ],
   "claim": "#c55f429",
-  "budget_seconds": 9000.0,
-  "notes": "Paired 1:1 against sr-69/exp08-inkling-noloop-60m@89eb75f5 (#9e567d6, loop_num_passes=1, target_train_wall=3420s, try_no_ckpt=1) per 15:10/15:40 UTC directives. Sole architectural factor: --x0_mlp_anchor 1 (+12 visit-indexed scalar gates on pre-SwiGLU MLP input before post_layernorm; Zhou et al. ICLR 2025 ResFormer arXiv:2410.17897; He et al. ECCV 2016). Verified across 8/8 repo-disjoint /data/train runs (0 /data/dev reads): 3-pass Stage1+2 (4/4 seen -0.01714, 4/4 disc_unseen -0.01538, oos -0.00482; falsified cumul_loop_ar +0.01145 & repo_norm_q=0 +0.00421) and direct 1-pass Stage1+2 (4/4 seen -0.01033, 4/4 disc_unseen -0.01773, 4-seed oos -0.00919 P(<0)=0.998). Exact-equivalence upgrades (0.0e+00 diff): RNG-aligned omission of 73 dead MessageGate/message_queries tensors under loop_num_passes=1 (muon_buckets 8->6, none_grads=0), register-fused x0_mlp inside _mlp_and_sconv, SM90 SplitBandInklingAttn FA3 far-band, static_sconv, meta-device load()."
+  "budget_seconds": null,
+  "notes": "Post-reboot re-dispatch (job 0) paired against sr-69/exp08-inkling-noloop-60m@89eb75f5 (nanotb/364: 0.14900 in 3,495.4s). Sole architectural factor: --x0_mlp_anchor 1 (+12 visit-indexed scalar gates on pre-SwiGLU MLP input before post_layernorm; Zhou et al. ICLR 2025 ResFormer arXiv:2410.17897; He et al. ECCV 2016; replicated independently by sr-63 #8239966 and sr-24 #7272077). Includes post-reboot exact-equivalence & reliability repairs: (1) sr-53/inkling-stage-checkpoint@68f2859c (certified_shapes uncheckpointed S1/S2 <=62GiB while keeping S3 32Kx16 on split_ckpt=1), (2) removed buggy inkling_static_sconv (#1c2c5de dw truncation + Inductor fusion barrier), restoring _static_sconv_ref, (3) _THIS_DIR spec_from_file_location guard (20:55 UTC), (4) 8-rank SWA sync & DDP teardown guard (23:25 UTC), and (5) CUDA bf16 score-time weight precast (0.0e+00 diff)."
 }

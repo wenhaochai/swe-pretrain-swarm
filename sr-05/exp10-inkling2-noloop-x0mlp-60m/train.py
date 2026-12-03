@@ -71,6 +71,7 @@ import lexical as LEX
 import model as M
 import optim_zero1 as OZ
 from source_bytes import PackedBytes
+from stage_ckpt import certified_shapes, enable_stage
 from work_split import token_bounds
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
@@ -128,7 +129,7 @@ def parse():
     ap.add_argument("--checkpoint_loop", type=int, default=1)
     ap.add_argument("--split_ckpt", type=int, default=1)
     ap.add_argument("--try_no_ckpt", type=int, default=1)
-    ap.add_argument("--use_static_sconv", type=int, default=1)
+    ap.add_argument("--use_static_sconv", type=int, default=0)
     ap.add_argument("--use_split_band", type=int, default=1)
     # Single-component architectural factor (`x0_mlp_anchor=1`, all other toggles OFF)
     ap.add_argument("--cumul_loop_blocks", type=int, default=0)
@@ -2515,6 +2516,7 @@ def _run_main():
             IC.patch(M)
 
         # Peak-shape GPU preflight + Inductor/Triton kernel pre-compilation BEFORE `clock.init()`
+        certified = frozenset()
         if device.type == "cuda" and args.preflight and not smoke_mode:
             try:
                 try_no_ckpt = int(args.loop_passes) == 1 and int(args.checkpoint_loop) > 0 and int(args.try_no_ckpt) > 0
@@ -2596,6 +2598,8 @@ def _run_main():
                         dist.barrier()
                 else:
                     raise
+            if not smoke_mode:
+                certified = certified_shapes(args, stages, world, device, rank, run_peak_gpu_preflight)
 
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
@@ -2999,9 +3003,11 @@ def _run_main():
             nloc_s = (B_s // world) * T_s
             if device.type != "cuda" and s_i > 0:
                 break
-            if nloc_s in seen_nloc:
+            enable_stage(model, args.checkpoint_loop, certified, T_s, B_s, world)
+            nloc_key = (nloc_s, bool(model.c["checkpoint_loop"]))
+            if nloc_key in seen_nloc:
                 continue
-            seen_nloc.add(nloc_s)
+            seen_nloc.add(nloc_key)
             warm_loader = StageLoader(
                 toks, cats_mmap, T_s, B_s, rank, world, args.seed + 1000,
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
@@ -3023,6 +3029,7 @@ def _run_main():
 
         cur_stage_idx = 0
         cur_T, cur_B, cur_end_frac = stages[0]
+        enable_stage(model, args.checkpoint_loop, certified, cur_T, cur_B, world)
         base_bt = float(max(1, cur_T * cur_B))
         cur_batch_mult = 1.0
         loader = StageLoader(
@@ -3070,7 +3077,8 @@ def _run_main():
                 f"[setup] wall={time.perf_counter()-t_wall0:.1f}s tok_fit={t_tok_fit:.1f}s retok={retok_stats.get('retok_s', 0.0):.1f}s "
                 f"Inkling2Mini L={args.layers}->{n_visits}v(p={args.loop_passes}) D={args.hidden} I={args.mlp_dim} H={args.heads}/{args.kv_heads}x{args.head_dim} "
                 f"cumul_loop={args.cumul_loop_blocks} x0_mlp={args.x0_mlp_anchor} dualsurf={args.use_dualsurf} repo_norm_q={args.repo_norm_q} "
-                f"ckpt={int(args.checkpoint_loop)} split_ckpt={args.split_ckpt} split_band={args.use_split_band} static_sconv={args.use_static_sconv} "
+                f"ckpt={int(args.checkpoint_loop)}(s1_ckpt={int(bool(model.c['checkpoint_loop']))},cert={sorted(certified)}) "
+                f"split_ckpt={args.split_ckpt} split_band={args.use_split_band} static_sconv={args.use_static_sconv} "
                 f"params={n_params/1e6:.2f}M(non_emb={n_non_emb/1e6:.2f}M,+mtp={n_mtp_p/1e6:.2f}M) "
                 f"muon_buckets={[(k, len(v)) for k, v in opt.groups.items()]} "
                 f"swa_k={args.swa_k} train_budget={m_budget_s:.1f}s smem_ce={smem_ok} stages={stages} sel={sel_stats}",
@@ -3302,6 +3310,7 @@ def _run_main():
                     loader.stop()
                     cur_stage_idx += 1
                     cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
+                    enable_stage(model, args.checkpoint_loop, certified, cur_T, cur_B, world)
                     cur_batch_mult = float(cur_T * cur_B) / base_bt
                     stage_steps = 0
                     stage_start_s = elapsed_s
@@ -3314,7 +3323,7 @@ def _run_main():
                     if rank == 0:
                         print(
                             f"[stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
-                            f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
+                            f"ckpt={int(bool(model.c['checkpoint_loop']))} bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
                             flush=True,
                         )
 
@@ -3376,27 +3385,43 @@ def _run_main():
                 if not swa_ok[0]:
                     swa_n = 0
             if swa_n >= 1:
-                if rank == 0:
-                    model.load_state_dict({k: v.to(device=device, dtype=model.state_dict()[k].dtype) for k, v in plain_swa_cpu.items()})
-                if use_ddp and world > 1:
-                    for p in model.parameters():
-                        dist.broadcast(p.data, src=0)
-                bpb_plain = eval_static_val_bpb(
-                    model, ctok, toks, cats_mmap, offs, val_curve_docs,
-                    fixed_N_loc=max_local_toks, device=device, rank=rank, world=world, use_ddp=use_ddp,
-                    max_windows=max_w_ev,
-                )
+                def _sync_sd_from_rank0(cpu_sd):
+                    ok_flag = [True]
+                    if rank == 0:
+                        try:
+                            with torch.no_grad():
+                                for k, p in model.named_parameters():
+                                    p.data.copy_(cpu_sd[k])
+                                for k, b in model.named_buffers():
+                                    if k in cpu_sd:
+                                        b.data.copy_(cpu_sd[k])
+                        except Exception:
+                            traceback.print_exc()
+                            ok_flag = [False]
+                    if use_ddp and world > 1:
+                        dist.broadcast_object_list(ok_flag, src=0)
+                    if not ok_flag[0]:
+                        return False
+                    if use_ddp and world > 1:
+                        for p in model.parameters():
+                            dist.broadcast(p.data, src=0)
+                    return True
 
-                if rank == 0:
-                    model.load_state_dict({k: v.to(device=device, dtype=model.state_dict()[k].dtype) for k, v in norm_swa_cpu.items()})
-                if use_ddp and world > 1:
-                    for p in model.parameters():
-                        dist.broadcast(p.data, src=0)
-                bpb_norm = eval_static_val_bpb(
-                    model, ctok, toks, cats_mmap, offs, val_curve_docs,
-                    fixed_N_loc=max_local_toks, device=device, rank=rank, world=world, use_ddp=use_ddp,
-                    max_windows=max_w_ev,
-                )
+                bpb_plain = bpb_final
+                if _sync_sd_from_rank0(plain_swa_cpu):
+                    bpb_plain = eval_static_val_bpb(
+                        model, ctok, toks, cats_mmap, offs, val_curve_docs,
+                        fixed_N_loc=max_local_toks, device=device, rank=rank, world=world, use_ddp=use_ddp,
+                        max_windows=max_w_ev,
+                    )
+
+                bpb_norm = bpb_final
+                if _sync_sd_from_rank0(norm_swa_cpu):
+                    bpb_norm = eval_static_val_bpb(
+                        model, ctok, toks, cats_mmap, offs, val_curve_docs,
+                        fixed_N_loc=max_local_toks, device=device, rank=rank, world=world, use_ddp=use_ddp,
+                        max_windows=max_w_ev,
+                    )
 
                 if rank == 0:
                     if bpb_norm <= bpb_plain and bpb_norm < bpb_final - 1e-4:
@@ -3405,16 +3430,13 @@ def _run_main():
                         winner, best_bpb, chosen_sd = "plain_swa", bpb_plain, plain_swa_cpu
                     else:
                         winner, best_bpb, chosen_sd = "raw_final", bpb_final, raw_final_cpu
-                    try:
-                        model.load_state_dict({k: v.to(device=device, dtype=model.state_dict()[k].dtype) for k, v in chosen_sd.items()})
-                    except Exception:
-                        traceback.print_exc()
-                        winner, best_bpb = "load_failed", float("nan")
+                else:
+                    chosen_sd = None
+                if not _sync_sd_from_rank0(chosen_sd):
+                    winner, best_bpb = "load_failed", float("nan")
                 w_obj = [winner, float(best_bpb)]
                 if use_ddp and world > 1:
                     dist.broadcast_object_list(w_obj, src=0)
-                    for p in model.parameters():
-                        dist.broadcast(p.data, src=0)
                 winner, best_bpb = w_obj[0], float(w_obj[1])
                 swa_info = {
                     "enabled": winner != "raw_final",
@@ -3479,6 +3501,7 @@ def _run_main():
                     "conj_stats": conj_stats,
                     "selection": sel_stats,
                     "probe_counts": [int(x) for x in probe_counts.tolist()],
+                    "certified_uncheckpointed_shapes": sorted(certified),
                     "stages": stage_log,
                     "swa": swa_info,
                     "val_curve": val_curve,

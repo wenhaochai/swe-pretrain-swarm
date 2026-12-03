@@ -22,6 +22,11 @@ import json
 import math
 import os
 import re
+import sys
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR and _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 import numpy as np
 import torch
@@ -30,7 +35,6 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt
 
 import inkling_sconv as _SCONV_MOD
-import inkling_static_sconv as _STATIC_SCONV_MOD
 import lexical as LEX
 from ordered_mix import message_attn_res_all
 
@@ -50,7 +54,7 @@ except Exception:
     inkling_split_band_attn = None
     _HAS_TRITON = False
 
-_USE_STATIC_SCONV = True
+_USE_STATIC_SCONV = False
 
 BOS_ID, EOS_ID = 2, 3
 
@@ -104,7 +108,7 @@ CONFIG = dict(
     eps=1e-6,
     seq_len=32768,
     checkpoint_loop=True,
-    use_static_sconv=True,
+    use_static_sconv=False,
     use_split_band=True,
     cumul_loop_blocks=0,
     emb_drop=0.0,
@@ -492,8 +496,6 @@ def _static_sconv_ref(x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, sa
 
 
 def static_sconv(x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor):
-    if _USE_STATIC_SCONV:
-        return _STATIC_SCONV_MOD.static_sconv(x, w3, same1, same2, same3)
     return _static_sconv_ref(x, w3, same1, same2, same3)
 
 
@@ -1335,7 +1337,10 @@ class _M:
         self._is_custom = isinstance(tok, CopyTikTok)
         self._head_bf16 = None
         if self.device.type == "cuda" and model.head_surface_rows is None:
-            self._head_bf16 = model.lm_head.weight.detach().to(device=self.device, dtype=torch.bfloat16).contiguous()
+            if model.lm_head.weight.dtype == torch.bfloat16:
+                self._head_bf16 = model.lm_head.weight
+            else:
+                self._head_bf16 = model.lm_head.weight.detach().to(device=self.device, dtype=torch.bfloat16).contiguous()
 
     def eval(self):
         self.model.eval()
@@ -1372,6 +1377,23 @@ class _M:
         return F.linear(h, W).view(B, T, -1)
 
 
+_CUDA_BF16_LINEAR_SUFFIXES = (
+    ".q_proj.weight",
+    ".k_proj.weight",
+    ".v_proj.weight",
+    ".sink_proj.weight",
+    ".rel_linear.weight",
+    ".o_proj.weight",
+    ".gate_proj.weight",
+    ".up_proj.weight",
+    ".down_proj.weight",
+)
+
+
+def _is_bf16_precast_key(k: str) -> bool:
+    return k == "lm_head.weight" or k.endswith(_CUDA_BF16_LINEAR_SUFFIXES)
+
+
 def load(out_dir: str, device, num_passes=None):
     dev = torch.device(device)
     with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
@@ -1393,7 +1415,14 @@ def load(out_dir: str, device, num_passes=None):
         if isinstance(sd, dict) and "model" in sd and isinstance(sd["model"], dict):
             sd = sd["model"]
         if dev.type == "cuda":
-            sd = {k: (v.to(device=dev, non_blocking=True) if torch.is_tensor(v) else v) for k, v in sd.items()}
+            sd = {
+                k: (
+                    v.to(device=dev, dtype=torch.bfloat16 if _is_bf16_precast_key(k) else v.dtype, non_blocking=True).contiguous()
+                    if torch.is_tensor(v)
+                    else v
+                )
+                for k, v in sd.items()
+            }
         model.load_state_dict(sd, strict=True, assign=True)
         if dev.type != "cuda":
             model.to(dev)
