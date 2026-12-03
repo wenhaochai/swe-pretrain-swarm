@@ -1,1 +1,123 @@
-{"claim":"9ff9544","status":"prepared","official":false}
+{
+  "claim": "9ff9544",
+  "status": "closed_negative",
+  "official": false,
+  "observations": [
+    {
+      "panel": 0,
+      "pair": 0,
+      "order": [
+        "stock",
+        "shared"
+      ],
+      "stock_s": 1.692288398000528,
+      "shared_s": 4.313335602004372,
+      "tokens": 1759645,
+      "direct": 61,
+      "ratio": 2.548818278906044
+    },
+    {
+      "panel": 0,
+      "pair": 1,
+      "order": [
+        "shared",
+        "stock"
+      ],
+      "stock_s": 1.7852615100055118,
+      "shared_s": 3.2995693100019707,
+      "tokens": 1759645,
+      "direct": 59,
+      "ratio": 1.8482274397949596
+    },
+    {
+      "panel": 0,
+      "pair": 2,
+      "order": [
+        "stock",
+        "shared"
+      ],
+      "stock_s": 2.519935535005061,
+      "shared_s": 3.7902224710051087,
+      "tokens": 1759645,
+      "direct": 38,
+      "ratio": 1.504095012889882
+    },
+    {
+      "panel": 0,
+      "pair": 3,
+      "order": [
+        "shared",
+        "stock"
+      ],
+      "stock_s": 1.3975831190036843,
+      "shared_s": 3.90108634900389,
+      "tokens": 1759645,
+      "direct": 59,
+      "ratio": 2.7913090076423615
+    },
+    {
+      "panel": 0,
+      "median_ratio": 2.1985228593505015,
+      "wins": 0,
+      "passed": false
+    },
+    {
+      "panel": 1,
+      "pair": 0,
+      "order": [
+        "shared",
+        "stock"
+      ],
+      "stock_s": 3.5952753859965014,
+      "shared_s": 6.204518571998051,
+      "tokens": 4726746,
+      "direct": 64,
+      "ratio": 1.7257422327548204
+    },
+    {
+      "panel": 1,
+      "pair": 1,
+      "order": [
+        "stock",
+        "shared"
+      ],
+      "stock_s": 3.79126903800352,
+      "shared_s": 4.199591527001758,
+      "tokens": 4726746,
+      "direct": 64,
+      "ratio": 1.1077007421275646
+    },
+    {
+      "panel": 1,
+      "pair": 2,
+      "order": [
+        "shared",
+        "stock"
+      ],
+      "stock_s": 3.4061626519978745,
+      "shared_s": 4.306930961000035,
+      "tokens": 4726746,
+      "direct": 64,
+      "ratio": 1.2644525235674864
+    },
+    {
+      "panel": 1,
+      "pair": 3,
+      "order": [
+        "stock",
+        "shared"
+      ],
+      "stock_s": 2.6887116479992983,
+      "shared_s": 6.1052455460012425,
+      "tokens": 4726746,
+      "direct": 64,
+      "ratio": 2.270695539458174
+    },
+    {
+      "panel": 1,
+      "median_ratio": 1.4950973781611534,
+      "wins": 0,
+      "passed": false
+    }
+  ]
+}
