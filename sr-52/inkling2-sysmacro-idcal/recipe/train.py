@@ -22,6 +22,7 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 import argparse
 import collections
 from datetime import timedelta
+from types import SimpleNamespace
 import hashlib
 import heapq
 import json
@@ -56,7 +57,8 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
         sys.path.append(_p)
 
 from nanotb import clock
-from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
+from nanotb.appl import decode_offsets
+from nanotb.score import assistant_spans, model_output_mask, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
 import model as M
 import optim_zero1 as OZ
@@ -1996,9 +1998,24 @@ ID_GRID = tuple(i / 20 for i in range(10, 41))
 HEAD_TILE = 128
 
 
+def labels_agree(ctok, session, sf, end, arg_rel):
+    # The optimizer tagger is deliberately permissive. Fail closed for fit:
+    # verify selected shifted positions against the public scorer's strict mask.
+    # Parse the whole session, not a window truncated inside a call/think block.
+    ids = session.tolist()
+    text = ctok.decode(ids)
+    offsets = decode_offsets(SimpleNamespace(detokenize=ctok.decode), ids, text)
+    if offsets is None:
+        return False
+    spans = tool_args_spans(text, tool_call_spans(text, assistant_spans(text)))
+    expected = np.flatnonzero(model_output_mask(text, offsets[sf:end], spans)) + sf
+    return np.array_equal(arg_rel, expected)
+
+
 class InputIdFit:
     """One fixed-size sum/count packet per rank, independent of target count."""
     def __init__(self, vocab, device):
+        self.docs = torch.zeros((), dtype=torch.int64, device=device)
         self.packet = torch.zeros(len(ID_GRID) + 1, vocab, dtype=torch.float64, device=device)
 
     @torch.no_grad()
@@ -2018,10 +2035,11 @@ class InputIdFit:
     def finish(self, distributed):
         if distributed:
             dist.all_reduce(self.packet)
+            dist.all_reduce(self.docs)
         losses, counts = self.packet[:-1], self.packet[-1]
         n = int(counts.sum().item())
-        info = dict(targets=n, seen_ids=int(counts.count_nonzero()), global_scale=1.0, changed_ids=0)
-        if n < 256 or not torch.isfinite(losses).all():
+        info = dict(verified_docs=int(self.docs), targets=n, seen_ids=int(counts.count_nonzero()), global_scale=1.0, changed_ids=0)
+        if info["verified_docs"] < 4 or n < 256 or not torch.isfinite(losses).all():
             return None, info
         total = losses.sum(1)
         base = int(total.argmin())
@@ -2073,7 +2091,7 @@ def eval_static_val_bpb(
             w_len = end - pos
             sf = max(1, prev_end - pos)
             if sf < w_len:
-                all_windows.append((w_len, int(lo + pos), int(lo + end), sf))
+                all_windows.append((w_len, int(lo + pos), int(lo + end), sf, hi))
             if end >= L:
                 break
             prev_end = end
@@ -2087,11 +2105,18 @@ def eval_static_val_bpb(
     tot_bytes = 0
     W_bf16 = mdl.lm_head.weight.to(torch.bfloat16 if device.type == "cuda" else torch.float32)
 
-    for w_len, a_lo, a_hi, sf in local_windows:
+    for w_len, a_lo, a_hi, sf, doc_end in local_windows:
         cats = cats_mmap[a_lo + sf:a_hi]
         arg_rel = np.flatnonzero((cats == 6) | (cats == 7)) + sf
         if not len(arg_rel):
             continue
+        if id_fit is not None:
+            assert max_windows == 1  # first window only, so a_lo is session start
+            if doc_end - a_lo > max(65536, 2 * T_w):
+                continue  # bound full-session CPU decoding and offsets for mask validation
+            if not labels_agree(ctok, toks[a_lo:doc_end], sf, w_len, arg_rel):
+                continue
+            id_fit.docs += 1
         pad_np.fill(bos_id)
         pad_np[:w_len] = toks[a_lo:a_hi]
         _pad_tail_2048(pad_np, w_len, eval_len, eos_id)
