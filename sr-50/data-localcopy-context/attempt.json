@@ -1,0 +1,50 @@
+{
+  "branch": "sr-50/data-localcopy-context",
+  "status": "incomplete at fixed wall limit; one of two pairs completed; no directional conclusion",
+  "preregistration": "a4fb0650646cab188d127ebe669b7522b7c28d94",
+  "frozen_runner": "3e5c1e1e12374f2820ceb1fb1ec9c201535335ef",
+  "protocol": "tests/sr-50/data-localcopy-context/PROTOCOL.md",
+  "results": "tests/sr-50/data-localcopy-context/results.json",
+  "results_sha256": "5b5e6625e3cdeb10c363998e0ad9860e337907b1ee696db2ff47f253887a16cb",
+  "verifier": "tests/sr-50/data-localcopy-context/verify.py",
+  "wall_limit_seconds": 900,
+  "last_saved_elapsed_seconds": 889.908,
+  "last_saved_stage": "train 64733 localcopy",
+  "compute_threads": 2,
+  "interop_threads": 1,
+  "invocations": 1,
+  "failed_support_gates": [],
+  "complete_pairs": 1,
+  "planned_pairs": 2,
+  "arms": {
+    "64732": {
+      "control": {
+        "last_recorded_updates": 192,
+        "final_scores_saved": true
+      },
+      "localcopy": {
+        "last_recorded_updates": 192,
+        "final_scores_saved": true
+      }
+    },
+    "64733": {
+      "control": {
+        "last_recorded_updates": 192,
+        "final_scores_saved": true
+      },
+      "localcopy": {
+        "last_recorded_updates": 0,
+        "final_scores_saved": false
+      }
+    }
+  },
+  "direction": null,
+  "mean_pooled_delta_arg_bpb": null,
+  "mean_equal_repo_delta_bpb": null,
+  "mean_stratified_delta_bpb": null,
+  "dev_bpb": null,
+  "job": null,
+  "attribution": "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2a5 (native /381); sr-50 control 41685ad2ab, allocation and exact literal-byte method 403a44a0c2 and its ancestors, contextual CPU predictor/probes 8b8f57a48d, onset exclusion runner f10b149965. New loss-only exact local-copy hypothesis, not piece-width/onset/warmup.",
+  "independent_audit": "sr-50/data-copy-distance-audit@0d77025e6f (independent exposure/alignment replay; not used for fitting or changing decisions).",
+  "notes": "Original checkpoint copied byte-for-byte. Last persisted update counts are lower bounds; treatment progress was saved every 16 updates. No second treatment score, no mean or direction; retained completed raw outputs are not a substitute. No retry, dev, judge, GPU, sync, saved model or production archive. Repository overlap checks use named canonical keys, not proof of semantic deduplication. Held literal bytes are exact under the archived qualifying-capture / last-piece tail-attribution convention, not all raw span bytes in the corpus."
+}

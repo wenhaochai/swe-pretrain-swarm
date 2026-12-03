@@ -1,5 +1,5 @@
-Argument onset at fixed synth/copy mass: stopped before fitting under preregistration f3e452f159; no BPB, macro, onset/continuation effect or direction was estimated.
-Fresh train-only repos: 128 training and 32 held after excluding 2,056 keys; held windows had 15,209 argument targets, 54,685 attributed literal bytes and 139 onsets in 31 repos, but only 7 synth vs 132 copy (minimum 8 per role).
-Training seeds 62472/62473 had 3/4 synth vs 70/72 copy onset exposures; both failed the same gate despite 73/76 distinct starts. Fixed-weight feasibility checks preserved role and total mass within 5.03e−8 relative error.
-Whole-session audit: 4,885 train and 1,461 of 1,462 held raw captures mapped to native starts, all with a straddling first and last boundary; one held capture had no piece ending in it. No relabel, resampling or fit.
-Frozen runner f10b149965 and aggregates/verifier in tests/sr-50/data-argonset-context/; /381 and harness attribution in sr-50/data-argonset-context/attempt.json. CPU wall 90.325s/900s; no dev, judge, sync, weights or production edits.
+The T128 /381 local-copy screen ended incomplete at the 900 s cap: one of two pairs finished. No two-seed pooled, equal-repo or subgroup direction; no restart.
+Fresh /data/train split: 128 train and 32 held repos after excluding 2,216 keys, zero measured overlaps. All 256 held windows: 3,845 valid argument targets / 14,156 attributed literal bytes (28 bearing repos).
+Disjoint target/byte cells: local copy 620/2,167; no visible exact match 2,483/9,088; synth 742/2,901. Both training gates passed; maximum relative copy/total mass error 8.62e−8 or less.
+Raw-ID, nonoverlapping bigram from the same visible row/document: t−64 ≤ earlier start ≤ t−3. No local match does not prove the native full-session canonical antecedent was distant. No new input signal.
+Prereg a4fb065064; runner 3e5c1e1e12. Last save 889.908 s: seed 64732 both arms scored; 64733 control scored, treatment initialized, no final score. See tests/sr-50/data-localcopy-context/results.json and sr-50/data-localcopy-context/attempt.json for evidence and attribution.
