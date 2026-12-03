@@ -1,0 +1,66 @@
+
+
+
+{
+  "rows": [
+    {
+      "worker": 0,
+      "total_s": 1.7846831590068177,
+      "stage_s": {
+        "retrieve": 1.1068182959861588,
+        "encode": 0.3296458500190056,
+        "tag": 0.3459889040168491,
+        "other": 0.0022301089848042466
+      },
+      "docs_read": 38,
+      "docs_kept": 18,
+      "args": 60168
+    },
+    {
+      "worker": 1,
+      "total_s": 1.9939063159981743,
+      "stage_s": {
+        "retrieve": 1.0966825309951673,
+        "encode": 0.324392363007064,
+        "tag": 0.5704351630192832,
+        "other": 0.0023962589766597375
+      },
+      "docs_read": 28,
+      "docs_kept": 19,
+      "args": 67692
+    },
+    {
+      "worker": 1,
+      "total_s": 1.6972399330043118,
+      "stage_s": {
+        "retrieve": 0.6957953320015804,
+        "encode": 0.31461444300657604,
+        "tag": 0.6846860319928965,
+        "other": 0.0021441260032588616
+      },
+      "docs_read": 28,
+      "docs_kept": 19,
+      "args": 67692
+    },
+    {
+      "worker": 0,
+      "total_s": 1.2077567800006364,
+      "stage_s": {
+        "retrieve": 0.5556403639857308,
+        "encode": 0.11641131000214955,
+        "tag": 0.5336288069811417,
+        "other": 0.002076299031614326
+      },
+      "docs_read": 38,
+      "docs_kept": 18,
+      "args": 60168
+    }
+  ],
+  "pooled_wall_share": {
+    "retrieve": 0.5169285508978162,
+    "encode": 0.16234756843285006,
+    "tag": 0.31940022107290217,
+    "other": 0.0013236595964316177
+  },
+  "scope": "Serialized rank-zero CPU workers, in-memory sink, fixed prefixes replayed. No concurrent training, backpressure, startup tokenizer cost, or H100 step-time measurement."
+}
