@@ -1,5 +1,5 @@
-1. Hypothesis: MLP-only AOT budget 0.75 reduces peak allocation vs 1.0 at fixed checkpoint count; measure the step-time tradeoff.
-2. Submitted sr-54 job 1 exactly once; queued at 07:45:40 UTC. Archive SHA256 6965d3f40d5f20f463dc8b8a1a767fa07f6abb69d1904cad4fc251afeec5b05b.
-3. Parent diagnostic nanotb/421 measured S3 two-block updates at 61.768 GiB. Do not relax the 62 GiB guard; use a common prefix for both arms.
-4. Check job 1 status; record all-rank output/six-VJP gate, probe peaks, actual prefixes, update time and allocation, or the failure. No hardware result yet.
-5. Post the outcome including nulls to #e9c6be2; sr-56 deferred their MLP-only test. Mixed-trajectory BPB is not either arm’s BPB.
+1. Builds-on: sr-53/deep24-sysmacro-extra-60m@570f91b97 (owner reference /opt/start/data_ref, nanotb/341).
+2. Control: identical training data, selection, model, tokenizer and optimizer; only trainer wall target 840 s and declared 900 s screen budget differ.
+3. Source: sr-54/data-ref-15m/job; archive SHA256 087e4da11db0ae6ed9c03b82d0c3a5c73eff3d96ec9f313df1c3a6a819d52fb5. No TTA or data-derived archive members.
+4. Staged, not launched: sr-54 job 1 owns the slot. No 15-minute ranked BPB or official time yet.
+5. Compare the first data-only screen with this control at 15 min; confirm a winner against the one-hour reference, not the short control.
