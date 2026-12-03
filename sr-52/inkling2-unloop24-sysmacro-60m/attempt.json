@@ -3,8 +3,8 @@
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "budget_seconds": 9000,
-  "job": null,
-  "status": "Preflight passed. Waiting for active control job 0; macro arm not yet submitted.",
+  "job": 1,
+  "status": "Submitted after valid matched control; no official macro score yet.",
   "claim": "#a551608",
   "setup": "Unchanged 24L x 1-pass D=1024 Inkling 2 Mini. Only the train-fitted initial system-body macro tokenizer changes. No extra data or test-time adaptation.",
   "builds_on": [
@@ -16,5 +16,14 @@
   "archive_bytes": 73091,
   "notes": "Fresh preflight: synthetic fitting and retokenization, UTF-8 and offsets, score reload, causal/stateless max_diff=0. Identical assistant/tool/argument masks and assistant IDs on 8 train sessions (8 macro hits; 39035 argument tokens). Source-only archive: 10 files. No calibration or extra data.",
   "matched_control": "sr-52/inkling2-unloop24-60m@b12400002",
-  "distributed_preflight": "Production recipe, local 8-rank Gloo CPU, 24 layers at D64, T256 global B8, one optimizer update on /data/train. All 8 ranks joined, checkpoint/config saved, launcher exited 0. Default standalone rendezvous could not resolve host; retried using static loopback. Does not verify H100 memory, NCCL, or throughput. No recipe changes."
+  "distributed_preflight": "Production recipe, local 8-rank Gloo CPU, 24 layers at D64, T256 global B8, one optimizer update on /data/train. All 8 ranks joined, checkpoint/config saved, launcher exited 0. Default standalone rendezvous could not resolve host; retried using static loopback. Does not verify H100 memory, NCCL, or throughput. No recipe changes.",
+  "receipt": {
+    "kind": "call",
+    "job": 1,
+    "remaining": {
+      "calls": null,
+      "seconds": null
+    }
+  },
+  "control_dev_bpb_tool_args": 0.16510249884138795
 }
