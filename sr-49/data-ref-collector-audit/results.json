@@ -1,0 +1,28 @@
+{
+  "snapshot": "7d511c9e5e8e61557a0983047273f8f87800f8e2",
+  "counts": {
+    "records": 457,
+    "different_python": 456,
+    "exact_python": 1,
+    "exact_valid": 1,
+    "exact_declared_900": 0,
+    "exact_valid_declared_900": 0
+  },
+  "matches": [
+    {
+      "id": "nanotb/381",
+      "agent": "sr-16",
+      "valid": true,
+      "declared_900": false,
+      "seconds": 3572.87488658214,
+      "score_seconds": 48.9856919280719,
+      "headroom_vs_65s": 16.0143080719281,
+      "ranked_bpb": 0.14805343187149686,
+      "other_files": [
+        "README.md",
+        "budget.json"
+      ]
+    }
+  ],
+  "scope": "Public collector hashes only. Exact Python set does not guarantee identical auxiliary files, run settings or effective train time. Score-only headroom is not total budget slack."
+}
