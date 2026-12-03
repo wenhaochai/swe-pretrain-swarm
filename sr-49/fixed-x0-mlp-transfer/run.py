@@ -21,12 +21,13 @@ def select(n):
     return fresh
 
 
-def anchored(model,arm,start):
+def anchored(model,arm,start,*,stop_gradient=False):
     attention,mlp=BASE_GAINS(model,arm,start)
     weights=[id(blk.post_mlp_sconv) for blk in model.layers]; state=[]
     def capture(blk,args):
         assert not state
-        state.extend([args[0].float(),0])  # first block sees the normalized current-token embedding
+        x0=args[0].float()  # first block sees the normalized current-token embedding
+        state.extend([x0.detach() if stop_gradient else x0,0])
     model.layers[0].register_forward_pre_hook(capture)
     def apply(x,*args):
         x0,i=state
