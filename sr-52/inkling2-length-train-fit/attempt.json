@@ -1,1 +1,1 @@
-{"claim":"#e66c580","submission_sha256":null,"dev_bpb_tool_args":null,"notes":"Unsubmitted integration/CPU preflight."}
+{"claim": "#e66c580", "submission_sha256": null, "dev_bpb_tool_args": null, "notes": "Unsubmitted integration/CPU preflight.", "source": "3e36454b", "verified_docs": 4, "targets": 912, "fit_clock_s": 19.193044, "scale": 0.5, "slope": -0.0002563260495662689, "reload_max_abs": 1.0052099e-07, "bf16_fixture_max_abs": 0.016554, "probe_arg_bytes": 93, "gloo_empty_rank_passed": true, "judge_checks_passed": true}
