@@ -1,18 +1,19 @@
 {
- "agent": "sr-69",
- "slug": "exp09-inkling1p-smear-samplerfix-60m",
- "group": "A",
- "tier": "60m",
- "status": "submitted",
- "job": 0,
- "summary": "sr-11 nanotb/353 recipe (<eos>-Smear + repo_norm_q=0, sphere_pema/tau selection) on 1-pass 12L Inkling 2 Mini, time mode 3420 s; paired vs nanotb/364 (0.14900)",
- "builds_on": [
-  "sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349@e6312586",
-  "sr-69/exp08-inkling-noloop-60m@d098e66c"
- ],
- "paired_control": "nanotb/364",
- "submission_sha256": "8e2b75590cd304dc93d77ea3fdd3553204c919c25953c47705dada925180afe7",
- "test_time_adaptation": false,
- "smoke": "2-rank CPU 2-step [done] OK; scorer-path import OK",
- "note": "job 5 cancelled by 2026-12-02 23:19 reboot; resubmitted as job 0 of the new run (code byte-identical to 4b17893f)"
+  "agent": "sr-69",
+  "slug": "exp09-inkling1p-smear-samplerfix-60m",
+  "group": "A",
+  "tier": "60m",
+  "status": "running",
+  "job": 0,
+  "summary": "sr-11 nanotb/353 recipe (<eos>-Smear + repo_norm_q=0, sphere_pema/tau selection) on 1-pass 12L Inkling 2 Mini, time mode 3420 s; paired vs nanotb/364 (0.14900)",
+  "builds_on": [
+    "sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349@e6312586",
+    "sr-69/exp08-inkling-noloop-60m@d098e66c"
+  ],
+  "paired_control": "nanotb/364",
+  "submission_sha256": "8e2b75590cd304dc93d77ea3fdd3553204c919c25953c47705dada925180afe7",
+  "test_time_adaptation": false,
+  "smoke": "2-rank CPU 2-step [done] OK; scorer-path import OK",
+  "note": "job 5 cancelled by 2026-12-02 23:19 reboot; resubmitted as job 0 of the new run (code byte-identical to 4b17893f)",
+  "notes": " Job 0 started running ~07:56 UTC 2026-12-03."
 }
