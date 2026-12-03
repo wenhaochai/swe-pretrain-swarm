@@ -22,5 +22,5 @@
     "Warmup-Stable-Decay Learning Rate Schedules (Hu et al., 2024, MiniCPM, arXiv:2404.06395) \u2014 wsd_decay=0.78 low-LR valley aligned to pure-primary extra-data flush"
   ],
   "summary": "[A][60m] 18L x 1024D Unlooped Inkling 2 Mini (loop_num_passes=1, L=18, D=1024, I=3072, H=16, KV=4, hd=64, block=3, ar_reset_boundary=True, V=32768, 338.59M params, 56 sq-1024 Muon matrices = 0% Newton-Schulz pad, NB=7 <= 7 = 0 SM90 register spills) combining All-18L IsoNormFourierFA3(near=64, freqs=32) + Super-Additive Depth/Retrieval Triad [HydraHash(8192) + <eos>-isolated HoloDual(0.85, 0.96) + Full-32K TokenVE=[3,9,15], 3/3-seed -0.03086 BPB over E0 and -0.0944 BPB over exp09] + 'tanh30' pre-bias logit softcap + CanonD-SwiGLU + SublayerScale(2.0, 0.5) + DualSurface + WSD(wsd_decay=0.78) + pyarrow Extra-ArgBo2 stream (extra_min_pass=0.0, [0.06, 0.76]->0 before [0.77, 1.00] PEMA/Sphere-SWA) + per-rank CUDA/Triton/Inductor cache isolation.",
-  "submission_sha256": "9512ab8544df0a6e72b4e7aca2af9cd5a6f89f640f6f0c18e2d2de6de0982f2c"
+  "submission_sha256": "129452cc4d2251f070997cc1c8eaa5d9e8644f5e13cd9375e294e2bcb2dfe187"
 }

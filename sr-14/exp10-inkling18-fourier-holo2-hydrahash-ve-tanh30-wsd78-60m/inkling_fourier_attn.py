@@ -56,6 +56,7 @@ def build_isonorm_fourier_basis(window: int, near_ext: int, nfreq: int, device=N
     return b_iso, omega_f, gamma_f
 
 
+@torch.inference_mode(False)
 def _pick_fa3_aug_hd(hd_raw: int, win_left: int):
     """Return smallest FA3-supported `hd_aug >= hd_raw` verified for `window_size_left = win_left` fwd+bwd, else `None`."""
     iface = _get_fa3_iface()
@@ -469,6 +470,7 @@ class IsoNormFourierFA3(torch.autograd.Function):
 _VERIFIED_CFGS = {}
 
 
+@torch.inference_mode(False)
 def verify_fourier_fa3_sm90(window: int, near_ext: int, nfreq: int, device: torch.device) -> bool:
     """Strict pre-clock GPU numerical equivalence test of `IsoNormFourierFA3` vs `SplitBandInklingAttn(P_eff)`."""
     if triton is None or device.type != "cuda" or int(near_ext) <= 0 or int(nfreq) <= 0 or int(near_ext) >= int(window):
@@ -482,70 +484,71 @@ def verify_fourier_fa3_sm90(window: int, near_ext: int, nfreq: int, device: torc
         _VERIFIED_CFGS[key] = False
         return False
     try:
-        gen = torch.Generator(device=device).manual_seed(20261202)
-        lens = [32, 320, 1280]
-        N = sum(lens)
-        H, KV, HD, DR = 16, 4, 64, 16
-        ds_list, de_list = [], []
-        cur = 0
-        for L in lens:
-            ds_list.extend([cur] * L)
-            de_list.extend([cur + L] * L)
-            cur += L
-        doc_start = torch.tensor(ds_list, dtype=torch.int32, device=device)
-        doc_end = torch.tensor(de_list, dtype=torch.int32, device=device)
-        doc_start._sr48_pack = {}
-        b_iso, omega_f, gamma_f = build_isonorm_fourier_basis(window, near_ext, nfreq, device=device)
+        with torch.enable_grad():
+            gen = torch.Generator(device=device).manual_seed(20261202)
+            lens = [32, 320, 1280]
+            N = sum(lens)
+            H, KV, HD, DR = 16, 4, 64, 16
+            ds_list, de_list = [], []
+            cur = 0
+            for L in lens:
+                ds_list.extend([cur] * L)
+                de_list.extend([cur + L] * L)
+                cur += L
+            doc_start = torch.tensor(ds_list, dtype=torch.int32, device=device)
+            doc_end = torch.tensor(de_list, dtype=torch.int32, device=device)
+            doc_start._sr48_pack = {}
+            b_iso, omega_f, gamma_f = build_isonorm_fourier_basis(window, near_ext, nfreq, device=device)
 
-        q0 = torch.randn((N, H, HD), generator=gen, device=device, dtype=torch.bfloat16)
-        k0 = torch.randn((N, KV, HD), generator=gen, device=device, dtype=torch.bfloat16)
-        v0 = torch.randn((N, KV, HD), generator=gen, device=device, dtype=torch.bfloat16)
-        r0 = torch.randn((N, H, DR), generator=gen, device=device, dtype=torch.bfloat16)
-        P0 = torch.randn((near_ext + nfreq, DR), generator=gen, device=device, dtype=torch.float32) * (DR ** -0.5)
-        s0 = torch.randn((N, H), generator=gen, device=device, dtype=torch.float32)
-        go = torch.randn((N, H, HD), generator=gen, device=device, dtype=torch.bfloat16)
+            q0 = torch.randn((N, H, HD), generator=gen, device=device, dtype=torch.bfloat16)
+            k0 = torch.randn((N, KV, HD), generator=gen, device=device, dtype=torch.bfloat16)
+            v0 = torch.randn((N, KV, HD), generator=gen, device=device, dtype=torch.bfloat16)
+            r0 = torch.randn((N, H, DR), generator=gen, device=device, dtype=torch.bfloat16)
+            P0 = torch.randn((near_ext + nfreq, DR), generator=gen, device=device, dtype=torch.float32) * (DR ** -0.5)
+            s0 = torch.randn((N, H), generator=gen, device=device, dtype=torch.float32)
+            go = torch.randn((N, H, HD), generator=gen, device=device, dtype=torch.bfloat16)
 
-        for is_sliding in (True, False):
-            q1 = q0.clone().requires_grad_(True)
-            k1 = k0.clone().requires_grad_(True)
-            v1 = v0.clone().requires_grad_(True)
-            r1 = r0.clone().requires_grad_(True)
-            P1 = P0.clone().requires_grad_(True)
-            s1 = s0.clone().requires_grad_(True)
-            o1 = IsoNormFourierFA3.apply(
-                q1, k1, v1, r1, P1, omega_f, gamma_f, s1, doc_start, doc_end,
-                is_sliding, window, near_ext, nfreq, hd_aug,
-            )
-            (o1.float() * go.float()).sum().backward()
+            for is_sliding in (True, False):
+                q1 = q0.clone().requires_grad_(True)
+                k1 = k0.clone().requires_grad_(True)
+                v1 = v0.clone().requires_grad_(True)
+                r1 = r0.clone().requires_grad_(True)
+                P1 = P0.clone().requires_grad_(True)
+                s1 = s0.clone().requires_grad_(True)
+                o1 = IsoNormFourierFA3.apply(
+                    q1, k1, v1, r1, P1, omega_f, gamma_f, s1, doc_start, doc_end,
+                    is_sliding, window, near_ext, nfreq, hd_aug,
+                )
+                (o1.float() * go.float()).sum().backward()
 
-            q2 = q0.clone().requires_grad_(True)
-            k2 = k0.clone().requires_grad_(True)
-            v2 = v0.clone().requires_grad_(True)
-            r2 = r0.clone().requires_grad_(True)
-            P2 = P0.clone().requires_grad_(True)
-            s2 = s0.clone().requires_grad_(True)
-            P_eff = torch.cat((P2[:near_ext], b_iso @ P2[near_ext:]), dim=0)
-            o2 = SplitBandInklingAttn.apply(
-                q2, k2, v2, r2, P_eff, s2, doc_start, doc_end, is_sliding, window, window
-            )
-            (o2.float() * go.float()).sum().backward()
+                q2 = q0.clone().requires_grad_(True)
+                k2 = k0.clone().requires_grad_(True)
+                v2 = v0.clone().requires_grad_(True)
+                r2 = r0.clone().requires_grad_(True)
+                P2 = P0.clone().requires_grad_(True)
+                s2 = s0.clone().requires_grad_(True)
+                P_eff = torch.cat((P2[:near_ext], b_iso @ P2[near_ext:]), dim=0)
+                o2 = SplitBandInklingAttn.apply(
+                    q2, k2, v2, r2, P_eff, s2, doc_start, doc_end, is_sliding, window, window
+                )
+                (o2.float() * go.float()).sum().backward()
 
-            o_rel = float((o1.float() - o2.float()).norm() / o2.float().norm().clamp(min=1e-8))
-            if o_rel >= 1.5e-2:
-                _VERIFIED_CFGS[key] = False
-                return False
-            for g_a, g_b in (
-                (q1.grad, q2.grad),
-                (k1.grad, k2.grad),
-                (v1.grad, v2.grad),
-                (r1.grad, r2.grad),
-                (P1.grad, P2.grad),
-                (s1.grad, s2.grad),
-            ):
-                rel = float((g_a.float() - g_b.float()).norm() / g_b.float().norm().clamp(min=1e-8))
-                if rel >= 2.5e-2:
+                o_rel = float((o1.float() - o2.float()).norm() / o2.float().norm().clamp(min=1e-8))
+                if o_rel >= 1.5e-2:
                     _VERIFIED_CFGS[key] = False
                     return False
+                for g_a, g_b in (
+                    (q1.grad, q2.grad),
+                    (k1.grad, k2.grad),
+                    (v1.grad, v2.grad),
+                    (r1.grad, r2.grad),
+                    (P1.grad, P2.grad),
+                    (s1.grad, s2.grad),
+                ):
+                    rel = float((g_a.float() - g_b.float()).norm() / g_b.float().norm().clamp(min=1e-8))
+                    if rel >= 2.5e-2:
+                        _VERIFIED_CFGS[key] = False
+                        return False
         _VERIFIED_CFGS[key] = True
         return True
     except Exception:

@@ -17,6 +17,7 @@ except Exception:
 _FA3_IFACE = None
 
 
+@torch.inference_mode(False)
 def _get_fa3_iface():
     """Load cached SM90 Hopper WGMMA FlashAttention-3 (`kernels-community/flash-attn3` v1) with 1ms CUDA fwd+bwd probe."""
     global _FA3_IFACE

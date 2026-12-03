@@ -2357,6 +2357,7 @@ class StageLoader:
         self.orphan_damp = bool(orphan_damp)
         self.orphan_prefix = int(orphan_prefix)
 
+        self._local_ep_cache = {}
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
         n_ep_steps = max(1, len(self._perm) // self.B)
@@ -2389,23 +2390,36 @@ class StageLoader:
         if autostart:
             self.start()
 
-    def _load_epoch(self, ep: int):
-        if ep == self._cur_ep:
-            return
+    def _get_epoch_data(self, ep: int):
+        ep = int(ep)
+        if ep in self._local_ep_cache:
+            return self._local_ep_cache[ep]
         key = (self.T, ep)
         if key in self.epoch_cache:
             bins, shard_bounds, bin_costs = self.epoch_cache[key]
         else:
             bins, shard_bounds, bin_costs = self.pack_fn(self.T, ep)
             self.epoch_cache[key] = (bins, shard_bounds, bin_costs)
+        perm = build_serpentine_workmatched_perm(
+            shard_bounds, bin_costs, self.B, self.bl, self.work_match_block, self.data_seed, ep
+        )
+        n_ep_steps = max(1, len(perm) // self.B)
+        for old_ep in [k for k in self._local_ep_cache if k < ep - 1]:
+            self._local_ep_cache.pop(old_ep, None)
+        out = (bins, shard_bounds, bin_costs, perm, n_ep_steps)
+        self._local_ep_cache[ep] = out
+        return out
+
+    def _load_epoch(self, ep: int):
+        if ep == self._cur_ep:
+            return
+        bins, shard_bounds, bin_costs, perm, n_ep_steps = self._get_epoch_data(ep)
         self.bins = bins
         self.shard_bounds = shard_bounds
         self.bin_costs = bin_costs
-        self._perm = build_serpentine_workmatched_perm(
-            shard_bounds, bin_costs, self.B, self.bl, self.work_match_block, self.data_seed, ep
-        )
-        self._cur_ep = ep
-        self.n_ep_steps = max(1, len(self._perm) // self.B)
+        self._perm = perm
+        self._cur_ep = int(ep)
+        self.n_ep_steps = n_ep_steps
 
     def cursor_state(self, steps_consumed: int):
         """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial cursor."""
@@ -2454,8 +2468,8 @@ class StageLoader:
             self._thr = None
 
     def _run(self):
-        ep = self._cur_ep
-        pos = self.ep_step
+        lane_ep = [int(self._cur_ep)] * self.bl
+        lane_pos = [int(self.ep_step)] * self.bl
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
@@ -2472,12 +2486,6 @@ class StageLoader:
                 if slot_idx is None:
                     break
 
-                self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
                 for j in range(self.bl):
                     w_extra = None
                     if self.extra_stream is not None and self.extra_stream.should_use_extra():
@@ -2485,9 +2493,17 @@ class StageLoader:
                     if w_extra is not None:
                         ids_1d, cats_1d, elig_1d = w_extra
                     else:
-                        b_idx = int(self._perm[base + j])
+                        l_ep = lane_ep[j]
+                        bins_ep, _, _, perm_ep, n_st_ep = self._get_epoch_data(l_ep)
+                        if lane_pos[j] >= n_st_ep:
+                            l_ep += 1
+                            lane_ep[j] = l_ep
+                            lane_pos[j] = 0
+                            bins_ep, _, _, perm_ep, n_st_ep = self._get_epoch_data(l_ep)
+                        b_idx = int(perm_ep[lane_pos[j] * self.B + self.lo + j])
+                        lane_pos[j] += 1
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
+                            self.toks, self.cats_mmap, bins_ep[b_idx], T, self.bos_id, self.eos_id,
                             orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
                         )
                     ids_2d[j] = ids_1d
@@ -2514,7 +2530,6 @@ class StageLoader:
                         break
                     except queue.Full:
                         continue
-                pos += 1
         except BaseException as exc:
             self.q.put(exc)
 

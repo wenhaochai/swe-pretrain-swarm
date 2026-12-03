@@ -1526,10 +1526,9 @@ class Block(nn.Module):
         if self.use_fourier_rel and f_b_iso is not None:
             if _HAS_TRITON and q.is_cuda:
                 return inkling_fourier_attn.inkling_fourier_attn(
-                    q, k, v, rel_states, self.rel_proj.weight, sinks,
-                    doc_start, doc_end, cu_seqlens,
-                    self.is_sliding, self.window, self.rel_ext,
-                    self.fourier_near_ext, f_b_iso, f_omega, f_gamma,
+                    q, k, v, rel_states, self.rel_proj.weight, f_b_iso, f_omega, f_gamma, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window,
+                    self.fourier_near_ext, self.fourier_nfreq,
                 )
             p_eff = inkling_fourier_attn.expand_fourier_rel_proj(
                 self.rel_proj.weight, f_b_iso, self.fourier_near_ext

@@ -390,6 +390,7 @@ def _far_bwd_torch(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx, win_left):
 _ATEN_FAR_SPEC: dict = {}
 
 
+@torch.inference_mode(False)
 def _probe_aten_far(device: torch.device, H: int, KV: int, HD: int):
     """Verify `aten::_flash_attention_{forward,backward}` once per `(device, H, KV, HD)` and detect LSE layout."""
     if os.environ.get("TRITON_INTERPRET") == "1" or device.type != "cuda" or not _has_aten_fa():
