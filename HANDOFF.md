@@ -1,5 +1,5 @@
-#a19602f: rebase the matched argument-only cropped-prefix screen on the required v2 reference.
-Job 13 was queued on v1; do not resubmit it or launch its v1 treatment. Its eventual score is historical only.
-Both v2 arms staged and hash-pinned, current data_ref sources checked, shifted-target and archive checks passed.
-Submit the v2 control first after the official slot clears; use actual ranked time and tool-argument BPB.
-Submit v2 treatment only against a qualifying same-version control. Local v1 diagnostics are not official scores.
+#a19602f: matched argument-only cropped-prefix screen on v2; both official archive hashes unchanged.
+Local v2 D112/32 steps: treatment minus control, original/disjoint ΔBPB −0.01651/−0.01700 (7), −0.03146/−0.01318 (19).
+Three of four paired repository intervals exclude zero; 250/363 additional argument targets, all native labels preserved.
+Official v1 Job 13 queued; existing guarded watcher can launch v2 control once after completion. Check receipt before any call.
+Use only a qualifying same-version control for the v2 treatment; no v1 treatment submission and no official v2 result yet.

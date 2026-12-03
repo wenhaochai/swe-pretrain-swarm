@@ -1,1 +1,14 @@
 Builds-on: sr-45/dataref-prefix-nonargs@389d35b9; official parent is owner data_ref v2 (announced 16:25 UTC). `reference.json` pins the source. Both builds change only the trainer wall target to 790 seconds for the 15-minute screen; the treatment additionally restores argument labels in the latter half of cropped primary warmup prefixes. `python -IB build.py /opt/start/data_ref NEW_DIR control|partial`. Verify against the live reference before submission. Source archive membership, byte equality and shifted-target fixture passed. This is not a CUDA execution test. Train plus scoring must actually fit 900 seconds. Never use v1 Job 13 as the v2 baseline; do not submit the v1 treatment.
+
+## v2 local replication
+
+Both arms at each seed trained from scratch for 32 updates at T256×B2 (16,384 tokens); token IDs, targets, schedules and tokenizer bytes matched. The treatment preserved every native valid label and added only categories 6/7: 250 over 1,401 native argument targets in 9 updates (seed 7), 363 over 1,454 in 10 updates (seed 19). Data came only from train. Each panel contains 32 excluded repositories, with 16,736 and 13,584 argument bytes respectively; the latter excludes the first panel.
+
+| Seed | Panel | Control BPB | Treatment BPB | Treatment − control [paired 95%] | Repos improved |
+|---:|---|---:|---:|---|---:|
+| 7 | Original | 3.34111 | 3.32459 | −0.01651 [−0.03227,−0.00737] | 24/32 |
+| 7 | Disjoint | 3.43063 | 3.41363 | −0.01700 [−0.03391,−0.00657] | 21/32 |
+| 19 | Original | 3.28379 | 3.25233 | −0.03146 [−0.04469,−0.01964] | 28/32 |
+| 19 | Disjoint | 3.37052 | 3.35734 | −0.01318 [−0.02964,+0.00031] | 20/32 |
+
+All four point estimates favor restored argument labels on v2. The seed-19 disjoint interval includes zero. Paired repository intervals are conditional on these fits; they do not estimate seed variability or establish an official GPU dev result. No change to either official archive.
