@@ -1,5 +1,5 @@
 """CPU train-only audit. Run python -IB panel.py /new/scratch [baseline|compare]."""
-import collections, hashlib, json, os, sys
+import collections, hashlib, json, sys
 from pathlib import Path
 import numpy as np
 import torch
@@ -86,7 +86,7 @@ def audit(docs):
     return dict(indices=manifest,calls=calls,groups={k:v.round(6).tolist() for k,v in groups.items()})
 
 if __name__=='__main__':
-    result=dict(cols=['targets','attributed_raw_bytes','piece_bytes','one_byte_pieces','control_mass','mass'],vocab=tok.vocab_size,tokenizer_sha=hashlib.sha256(cache.read_bytes()).hexdigest(),panels=[audit(primary(p)) for p in indices]+[audit(extra(tr.ES.auto_discover_subsets('/data/train')))]); 
+    result=dict(cols=['targets','attributed_raw_bytes','piece_bytes','one_byte_pieces','control_mass','mass'],vocab=tok.vocab_size,tokenizer_sha=hashlib.sha256(cache.read_bytes()).hexdigest(),panels=[audit(primary(p)) for p in indices]+[audit(extra(tr.ES.auto_discover_subsets('/data/train')))])
     if mode=='compare':
         base_report=json.loads((Path(__file__).parent/'baseline.json').read_text())
         assert result['tokenizer_sha']==base_report['tokenizer_sha']
