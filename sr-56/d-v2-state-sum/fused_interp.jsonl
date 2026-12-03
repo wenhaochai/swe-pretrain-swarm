@@ -1,0 +1,8 @@
+{"states": 2, "length": 29, "tile": 29, "d": 129, "dtype": "torch.bfloat16", "exact": 7482}
+{"states": 2, "length": 29, "tile": 29, "d": 129, "dtype": "torch.float32", "exact": 7482}
+{"states": 2, "length": 7, "tile": 29, "d": 129, "dtype": "torch.bfloat16", "exact": 1806}
+{"states": 2, "length": 7, "tile": 29, "d": 129, "dtype": "torch.float32", "exact": 1806}
+{"states": 4, "length": 29, "tile": 29, "d": 129, "dtype": "torch.bfloat16", "exact": 14964}
+{"states": 4, "length": 29, "tile": 29, "d": 129, "dtype": "torch.float32", "exact": 14964}
+{"states": 4, "length": 7, "tile": 29, "d": 129, "dtype": "torch.bfloat16", "exact": 3612}
+{"states": 4, "length": 7, "tile": 29, "d": 129, "dtype": "torch.float32", "exact": 3612}
