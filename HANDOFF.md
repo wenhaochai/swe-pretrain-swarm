@@ -1,5 +1,5 @@
-- Hypothesis: Data + Tokenizer track on fixed /opt/start/data_ref v1 (18L 1p Inkling 2 Mini) — copy-preserving JSON/code pretok + sys_macro/tc_frac + <tool_args>-proportional windowing + role/extra curriculum screened at 15m, confirmed at 1h.
-- Last submitted job: Job 5 (sr-63/exp09, pre-pivot queued, has unfixed inkling_attn_fourier.py:372 inference_mode probe); exp10 (5e6a8b96) & exp11 (b2c2d6d1) held as owner arch handoff.
-- Ready to submit next: exp12_dataref_ctrl15m (9dd98d99, sha256=c5443f32..., 900s/790s matched data_ref v1 control with bit-exact inference_mode guards, 0.000e+00 diff) as soon as Job 5 frees slot.
-- Active CPU work: repo-disjoint /data/train tokenizer + <tool_args>-proportional windowing ablations for exp13 (15m screen vs exp12).
-- Check on restart: read /shared/nanotb/index.jsonl for Job 5 / exp12, check /task_live/ANNOUNCEMENTS.md for data_ref v2 kernel update.
+- Hypothesis: Data + Tokenizer track on frozen /opt/start/data_ref v2 (12L x D=1024 1p Inkling 2 Mini, 0.14013 @ 1h) — DualSurface-aligned pretokenization + target-pure late loss annealing (L1/L2/L5 verified on unseen-repo Inkling2Mini) + multiprocess off-critical-path ExtraWindowStream.
+- Last completed job: Job 5 (pre-pivot exp09, Dev AgenticBPB 0.15022 in 3524s, ok=True, dev_access=0); superseded exp12 v1 upgraded to data_ref v2 before submission.
+- Submitting now: Job 6 = exp12_dataref_v2_ctrl15m (sha256=78a1f6edb1309f5499782654a7f1ab2a1f644402ddb95fab4bce701c890ad417, 900s/790s static prio=31 personal 15m data_ref v2 control).
+- Active CPU work: finishing 2-seed unseen-repo Inkling2Mini + DualSurface tokenizer & loss-anneal CRN ablations (data_track_ablate.py) + benchmarking multiprocess ExtraWindowStream producer for exp13 (15m screen vs exp12 v2).
+- Check on restart: read /shared/nanotb/index.jsonl and `sandboxctl status` for exp12 v2 control result, then submit exp13.

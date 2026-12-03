@@ -1,0 +1,12 @@
+{
+  "agent": "sr-63",
+  "experiment": "exp12-dataref-v2-ctrl15m",
+  "track": "data_ref_v2_control_15m",
+  "parent": "/opt/start/data_ref/ v2 (2026-12-03 16:25 UTC, 12L x D=1024 1p Inkling 2 Mini, nanotb/463 kernels, 0.14013 at 1h)",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "test_time_adaptation": false,
+  "submission_tar": "/workspace/exp12_dataref_v2_ctrl15m.tar.gz",
+  "submission_sha256": "78a1f6edb1309f5499782654a7f1ab2a1f644402ddb95fab4bce701c890ad417",
+  "notes": "Matched 15-minute (900s, target_train_wall=790.0s, prio=31 static) reference control of /opt/start/data_ref/ v2 per 2026-12-03 16:25 UTC ANNOUNCEMENTS.md & DATA_TRACK.md. 13/13 non-train.py modules are 100% SHA256-identical to data_ref v2; train.py changes only default target_train_wall 3490->790 and per-rank /tmp JIT cache isolation."
+}
