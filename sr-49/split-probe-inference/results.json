@@ -1,0 +1,104 @@
+{
+  "source": "be06e96a6:sr-49/ink12-exact-split-stage/recipe/inkling_attn_fused.py",
+  "torch": "2.10.0+cu128",
+  "cases": {
+    "original": {
+      "grad_match": {
+        "enabled": true,
+        "op_inference_flags": [
+          false,
+          false
+        ],
+        "log": "[split-band] first eligible call ('cpu', 0, 1, 1, 4, 4, 32): enabled=True"
+      },
+      "grad_mismatch": {
+        "enabled": false,
+        "op_inference_flags": [
+          false,
+          false
+        ],
+        "log": "[split-band] first eligible call ('cpu', 0, 1, 1, 4, 4, 32): enabled=False"
+      },
+      "no_grad_match": {
+        "enabled": true,
+        "op_inference_flags": [
+          false,
+          false
+        ],
+        "log": "[split-band] first eligible call ('cpu', 0, 1, 1, 4, 4, 32): enabled=True"
+      },
+      "no_grad_mismatch": {
+        "enabled": false,
+        "op_inference_flags": [
+          false,
+          false
+        ],
+        "log": "[split-band] first eligible call ('cpu', 0, 1, 1, 4, 4, 32): enabled=False"
+      },
+      "inference_match": {
+        "enabled": false,
+        "op_inference_flags": [
+          true
+        ],
+        "log": "[split-band] probe exception: RuntimeError: element 0 of tensors does not require grad and does not have a grad_fn\n[split-band] first eligible call ('cpu', 0, 1, 1, 4, 4, 32): enabled=False"
+      },
+      "inference_mismatch": {
+        "enabled": false,
+        "op_inference_flags": [
+          true
+        ],
+        "log": "[split-band] probe exception: RuntimeError: element 0 of tensors does not require grad and does not have a grad_fn\n[split-band] first eligible call ('cpu', 0, 1, 1, 4, 4, 32): enabled=False"
+      }
+    },
+    "candidate": {
+      "grad_match": {
+        "enabled": true,
+        "op_inference_flags": [
+          false,
+          false
+        ],
+        "log": "[split-band] first eligible call ('cpu', 0, 1, 1, 4, 4, 32): enabled=True"
+      },
+      "grad_mismatch": {
+        "enabled": false,
+        "op_inference_flags": [
+          false,
+          false
+        ],
+        "log": "[split-band] first eligible call ('cpu', 0, 1, 1, 4, 4, 32): enabled=False"
+      },
+      "no_grad_match": {
+        "enabled": true,
+        "op_inference_flags": [
+          false,
+          false
+        ],
+        "log": "[split-band] first eligible call ('cpu', 0, 1, 1, 4, 4, 32): enabled=True"
+      },
+      "no_grad_mismatch": {
+        "enabled": false,
+        "op_inference_flags": [
+          false,
+          false
+        ],
+        "log": "[split-band] first eligible call ('cpu', 0, 1, 1, 4, 4, 32): enabled=False"
+      },
+      "inference_match": {
+        "enabled": true,
+        "op_inference_flags": [
+          false,
+          false
+        ],
+        "log": "[split-band] first eligible call ('cpu', 0, 1, 1, 4, 4, 32): enabled=True"
+      },
+      "inference_mismatch": {
+        "enabled": false,
+        "op_inference_flags": [
+          false,
+          false
+        ],
+        "log": "[split-band] first eligible call ('cpu', 0, 1, 1, 4, 4, 32): enabled=False"
+      }
+    }
+  }
+}

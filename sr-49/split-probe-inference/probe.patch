@@ -1,0 +1,11 @@
+--- a/inkling_attn_fused.py
++++ b/inkling_attn_fused.py
+@@ -536,7 +536,7 @@
+         _SPLIT_BAND_OK[key] = False
+         return False
+     try:
+-        with torch.enable_grad():
++        with torch.inference_mode(False), torch.enable_grad():
+             g = torch.Generator(device="cpu").manual_seed(20261202)
+             N = 2816
+             dt = torch.bfloat16 if device.type == "cuda" else torch.float32
