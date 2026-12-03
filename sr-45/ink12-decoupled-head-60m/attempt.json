@@ -2,10 +2,10 @@
   "name": "sr-45/ink12-decoupled-head-60m",
   "group": "A",
   "setup": "60m",
-  "status": "submitted",
+  "status": "completed",
   "job": 11,
-  "dev_bpb_tool_args": null,
-  "dev_bpb": null,
+  "dev_bpb_tool_args": 0.14898058700442027,
+  "dev_bpb": 0.15123974267933282,
   "submission_sha256": "d3759312a2c7406588776eb615dfcf5f1747f5a4287da9db9efb97a27fb7c8ec",
   "claim": "1f3b767",
   "builds_on": "sr-69/exp08-inkling-noloop-60m@89eb75f5",
@@ -197,5 +197,13 @@
         "positions": 768
       }
     }
-  }
+  },
+  "steps": 4581,
+  "train_wall_seconds": 3448.963306181133,
+  "score_seconds": 48.6010321136564,
+  "total_seconds": 3497.58396061277,
+  "offsets_check": true,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "stateless_check": true
 }
