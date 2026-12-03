@@ -1,0 +1,12 @@
+Initial panel, 108 steps. BPB is summed held-out tool-argument NLL in bits per target byte. Delta = two_bin - global; negative favors confidence conditioning. Same held-out repositories for both seeds.
+
+
+
+
+seed=42
+cal_baseline=0.90 gap=1.78881 low_high=[0.85, 0.95] test_n=1411 test_bytes=4020 global=2.3574336 two_bin=2.3473491 delta=-0.0100845
+
+
+
+seed=137
+cal_baseline=0.85 gap=1.51714 low_high=[0.8, 0.9] test_n=1411 test_bytes=4020 global=2.3705408 two_bin=2.3573882 delta=-0.0131525
