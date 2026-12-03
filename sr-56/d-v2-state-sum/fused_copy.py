@@ -12,7 +12,9 @@ def _sum_store(X, Y, length, D:tl.constexpr, TILE:tl.constexpr, STATES:tl.conste
         a=tl.load(p,mask,other=0.)
         b=tl.load(p+TILE*D,mask,other=0.)
         c=tl.load(p+2*TILE*D,mask,other=0.)
-        tl.store(Y[s]+ix,(a+b)+c,mask)
+        total=(a+b)+c
+        # Stock sum has a positive-zero identity. Preserve negative values that round to -0 in BF16.
+        tl.store(Y[s]+ix,tl.where(total==0.,0.,total),mask)
 
 
 def run(x,ys,length):

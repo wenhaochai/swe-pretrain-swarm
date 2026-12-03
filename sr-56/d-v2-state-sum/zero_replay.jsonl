@@ -1,0 +1,8 @@
+{"device": "cpu", "states": 2, "length": 11, "dtype": "torch.float32", "checked": 286, "three_addend_mismatches": 22, "candidate_mismatches": 0}
+{"device": "cpu", "states": 2, "length": 11, "dtype": "torch.bfloat16", "checked": 286, "three_addend_mismatches": 22, "candidate_mismatches": 0}
+{"device": "cpu", "states": 2, "length": 7, "dtype": "torch.float32", "checked": 182, "three_addend_mismatches": 14, "candidate_mismatches": 0}
+{"device": "cpu", "states": 2, "length": 7, "dtype": "torch.bfloat16", "checked": 182, "three_addend_mismatches": 14, "candidate_mismatches": 0}
+{"device": "cpu", "states": 4, "length": 11, "dtype": "torch.float32", "checked": 572, "three_addend_mismatches": 44, "candidate_mismatches": 0}
+{"device": "cpu", "states": 4, "length": 11, "dtype": "torch.bfloat16", "checked": 572, "three_addend_mismatches": 44, "candidate_mismatches": 0}
+{"device": "cpu", "states": 4, "length": 7, "dtype": "torch.float32", "checked": 364, "three_addend_mismatches": 28, "candidate_mismatches": 0}
+{"device": "cpu", "states": 4, "length": 7, "dtype": "torch.bfloat16", "checked": 364, "three_addend_mismatches": 28, "candidate_mismatches": 0}
