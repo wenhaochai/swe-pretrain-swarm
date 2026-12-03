@@ -392,7 +392,7 @@ def block_attn_res(normed_blocks: list, partial: torch.Tensor, query: torch.Tens
         return block_attn_res_ref(normed_blocks, partial, query, eps)
     out = _BlockAttnRes.apply(query, partial, eps, *normed_blocks)
     if query.ndim == 1:
-        return out[0]
+        return out.squeeze(0)
     return out.unbind(0)
 
 

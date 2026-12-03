@@ -34,7 +34,7 @@ exec python3 -m torch.distributed.run --nproc_per_node="${NPROC}" --master_addr=
   --attn_mode fourier \
   --fourier_near 64 \
   --fourier_nfreq 32 \
-  --use_xsa_full 1 \
+  --use_xsa_full 0 \
   --use_sublayer_scale 1 \
   --attn_scale_init 2.0 \
   --mlp_scale_init 0.5 \
@@ -65,10 +65,10 @@ exec python3 -m torch.distributed.run --nproc_per_node="${NPROC}" --master_addr=
   --extra_oh_norm 1 \
   --extra_max_toks_per_sub 240000000 \
   --extra_flush_toks 20000000 \
-  --extra_frac_s2 0.58 \
+  --extra_frac_s2 0.52 \
   --extra_frac_s3 0.20 \
   --extra_frac_s4 0.00 \
-  --extra_phase2_frac 0.04 \
+  --extra_phase2_frac 0.22 \
   --extra_phase3_frac 0.58 \
   --extra_phase4_frac 0.75 \
   --surface_emb 1 \
