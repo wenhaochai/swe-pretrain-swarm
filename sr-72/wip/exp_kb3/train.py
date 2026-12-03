@@ -23,7 +23,8 @@ HYB = "v3:BIAS_MODE='hyb'"
 T3264 = "v3:DQ_TILE=(32,64,8,2);DP_MODE=0"
 BTILE = "base:BIAS_MODE='tile'"
 E2E = ["base", "baseb", "v3", HYB, T3264, BTILE]
-OPS = "|".join(["base", BTILE, "v3", HYB, T3264, "v3:DQ_TILE=(64,64,8,2)", "v3:MASK_SPLIT=0", "v3:NOBIAS=1"])
+OPS = "|".join(["base", BTILE, "v3", HYB, T3264, "v3:BIAS_MODE='hyb';DQ_TILE=(32,64,8,2)", "v3:DQ_TILE=(64,64,8,2)",
+                 "v3:MASK_SPLIT=0", "v3:NOBIAS=1"])
 JOBS = {
     0: [("e2e_mixed", "bench_ref.py", {"KB_DOCS": "mixed", "KB_CKPT": "none", "KB_VARIANTS": "|".join(E2E)})],
     1: [("e2e_stage1", "bench_ref.py", {"KB_DOCS": "mixed", "KB_CKPT": "none", "KB_SEQ": "16384", "KB_NWIN": "2",
