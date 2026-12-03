@@ -12,3 +12,12 @@ Seed 7: training matched 96 steps, 49,152 tokens, 13 schedule samples and the co
 | Disjoint | 3.06600 | 3.08807 | +0.02207 [+0.00981,+0.03756] | 8/32 |
 
 Giving the farther horizon more of the same total coefficient worsened argument BPB on both panels for this seed. Keep the native allocation in the timed payload. This is not an official score or evidence across training seeds.
+
+Seed 19: the same training and panel checks passed, including exact reproduction of both native BPBs.
+
+| Excluded train panel | Native | Swap | Swap minus native [paired repo-bootstrap 95%] | Repos favoring swap |
+|---|---:|---:|---:|---:|
+| Original | 3.00356 | 2.99496 | −0.00860 [−0.02153,+0.00466] | 20/32 |
+| Disjoint | 3.12100 | 3.10719 | −0.01380 [−0.02381,−0.00230] | 22/32 |
+
+Both point estimates reversed direction relative to seed 7. The seed-19 disjoint interval excludes zero in favor of the swap, whereas both seed-7 intervals favored native. No repeatable benefit across fits: retain the native coefficients in the official comparison.
