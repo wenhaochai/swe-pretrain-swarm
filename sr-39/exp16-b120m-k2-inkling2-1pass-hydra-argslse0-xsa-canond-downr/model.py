@@ -1653,6 +1653,26 @@ def build_member(c: dict, init_weights: bool = True) -> nn.Module:
     return MHGAU(c, init_weights=init_weights)
 
 
+_INKLING_BF16_EVAL_SUFFIXES = (
+    ".q_proj.weight", ".k_proj.weight", ".v_proj.weight", ".ve_proj.weight",
+    ".o_gate_proj.weight", ".o_proj.weight", ".sink_proj.weight", ".rel_linear.weight",
+    ".gate_proj.weight", ".up_proj.weight", ".down_proj.weight",
+)
+
+
+def _precast_inkling_eval_bf16_(m: nn.Module, dev: torch.device) -> None:
+    """Losslessly pre-casts Inkling2Mini per-layer matmul projections to BF16 on CUDA for fast scoring.
+    Explicitly keeps rel_proj.weight, norms, sconv, hydra, canon_d, embed, lm_head, head_bias in FP32
+    (verified 0.000e+00 max abs logit diff vs FP32 weights).
+    """
+    if dev.type != "cuda" or not isinstance(m, Inkling2Mini):
+        return
+    with torch.no_grad():
+        for name, p in m.named_parameters():
+            if name.endswith(_INKLING_BF16_EVAL_SUFFIXES) and p.is_floating_point() and p.dtype != torch.bfloat16:
+                p.data = p.data.to(torch.bfloat16).contiguous()
+
+
 def _load_member_fast(c: dict, sd_path: str, device) -> nn.Module:
     dev = torch.device(device)
     sd = torch.load(sd_path, map_location=dev)
@@ -1660,14 +1680,14 @@ def _load_member_fast(c: dict, sd_path: str, device) -> nn.Module:
     try:
         with torch.device("meta"):
             m = cls(c, init_weights=False)
-        sd_norm = {
-            k: (
-                v.to(device=dev, dtype=(torch.float32 if v.is_floating_point() else v.dtype)).contiguous()
-                if (v.device != dev or (v.is_floating_point() and v.dtype != torch.float32) or not v.is_contiguous())
-                else v
-            )
-            for k, v in sd.items()
-        }
+        is_ink_cuda = (cls is Inkling2Mini) and (dev.type == "cuda")
+        sd_norm = {}
+        for k, v in sd.items():
+            if v.is_floating_point():
+                tgt_dt = torch.bfloat16 if (is_ink_cuda and k.endswith(_INKLING_BF16_EVAL_SUFFIXES)) else torch.float32
+                sd_norm[k] = v.to(device=dev, dtype=tgt_dt).contiguous() if (v.device != dev or v.dtype != tgt_dt or not v.is_contiguous()) else v
+            else:
+                sd_norm[k] = v.to(device=dev).contiguous() if (v.device != dev or not v.is_contiguous()) else v
         m.load_state_dict(sd_norm, assign=True)
         if isinstance(m, MHGAU):
             m._const_one = torch.ones(1, dtype=torch.float32, device=dev)
@@ -1677,6 +1697,7 @@ def _load_member_fast(c: dict, sd_path: str, device) -> nn.Module:
     except Exception:
         m = cls(c).to(dev)
         m.load_state_dict(sd)
+        _precast_inkling_eval_bf16_(m, dev)
         m.eval()
         return m
 

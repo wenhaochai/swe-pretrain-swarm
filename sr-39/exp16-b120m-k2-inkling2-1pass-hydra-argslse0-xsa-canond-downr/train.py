@@ -6,12 +6,23 @@
 """
 import os
 
-# Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
+# Compliance Fix #5 + RECENT_FAILURES N2 (nanotb/394): Hard-override per-PID/per-rank /tmp JIT + TMPDIR
+# BEFORE `import tempfile, torch` so Inductor cpp_builder never hits fuse-overlayfs EPERM on header_CxxBuild.
+import tempfile as _tempfile_early
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
+try:
+    for _sub in ("", "tmp", "triton", "inductor", "torch_ext"):
+        os.makedirs(os.path.join(_jit_root, _sub) if _sub else _jit_root, mode=0o755, exist_ok=True)
+    os.environ["TMPDIR"] = f"{_jit_root}/tmp"
+    _tempfile_early.tempdir = f"{_jit_root}/tmp"
+    os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+except OSError:
+    os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
+    os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
+    os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -129,6 +140,9 @@ def parse():
     ap.add_argument("--use_canon_d", type=int, default=1)
     ap.add_argument("--use_xsa_full", type=int, default=1)
     ap.add_argument("--use_q_sconv", type=int, default=0)
+    ap.add_argument("--use_fourier_fa3", type=int, default=1)
+    ap.add_argument("--fourier_near", type=int, default=64)
+    ap.add_argument("--fourier_nfreq", type=int, default=32)
     ap.add_argument("--ckpt_above_nloc_18l", type=int, default=32768)
     ap.add_argument("--unet_skips", type=int, default=1)
     ap.add_argument("--global_shift_nope", type=int, default=1)
@@ -164,14 +178,17 @@ def parse():
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD (pure fraction, zero split-fitted constants)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--argdense_k", type=int, default=3)
+    ap.add_argument("--argdense_block", type=int, default=256)
     ap.add_argument("--exact_part_tile", type=int, default=0)
     ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
-    ap.add_argument("--res0_rel", type=float, default=0.16)
+    ap.add_argument("--res0_rel", type=float, default=0.12)
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--fix_sampler_inversion", type=int, default=1)
+    ap.add_argument("--extra_admit_thinkwrap", type=int, default=1)
     ap.add_argument("--meta_timeout_s", type=float, default=280.0)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
@@ -2205,6 +2222,31 @@ class GoldenEpochResampler:
         return keep
 
 
+def build_arg_block_prefix(cats_mmap: np.ndarray, block: int = 256) -> np.ndarray:
+    """Single-pass vectorized O(N) block-level prefix sum of scored `<tool_args>` tokens (`cat in {6,7}`)."""
+    blk = max(1, int(block))
+    n = int(len(cats_mmap))
+    nb = (n + blk - 1) // blk
+    b_counts = np.zeros(nb, dtype=np.int32)
+    chunk_blks = 16384  # 16384 * 256 = 4M uint8 bytes (~4 MiB scratch)
+    for b0 in range(0, nb, chunk_blks):
+        b1 = min(nb, b0 + chunk_blks)
+        t0 = b0 * blk
+        t1 = min(n, b1 * blk)
+        sl = np.asarray(cats_mmap[t0:t1], dtype=np.uint8) & 0x0F
+        is_a = (sl == 6) | (sl == 7)
+        need = (b1 - b0) * blk
+        if len(is_a) < need:
+            buf = np.zeros(need, dtype=np.uint8)
+            buf[: len(is_a)] = is_a
+            b_counts[b0:b1] = buf.reshape(b1 - b0, blk).sum(axis=1, dtype=np.int32)
+        else:
+            b_counts[b0:b1] = is_a.reshape(b1 - b0, blk).sum(axis=1, dtype=np.int32)
+    pf = np.zeros(nb + 1, dtype=np.int32)
+    np.cumsum(b_counts, out=pf[1:])
+    return pf
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
@@ -2214,8 +2256,11 @@ def build_eval_aligned_bins(
     ctx_warmup: int = 8192,
     epoch: int = 0,
     exact_part_tile: bool = False,
+    arg_block_prefix: np.ndarray = None,
+    arg_block_size: int = 256,
+    argdense_k: int = 1,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD or Exact-Partition Tiling."""
+    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (with optional O(1) argdense_k) or Exact-Partition Tiling."""
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
@@ -2237,7 +2282,30 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            w = (int(epoch) + hv) % n_win
+            if int(argdense_k) > 1 and arg_block_prefix is not None and n_win > 1:
+                k_eff = min(int(argdense_k), n_win)
+                blk_sz = max(1, int(arg_block_size))
+                pf_max = len(arg_block_prefix) - 1
+                best_w = -1
+                best_cnt = -1
+                for j in range(k_eff):
+                    wj = ((hv * 2654435761 + (int(epoch) * k_eff + j) * 1013904223) & 0x7FFFFFFF) % n_win
+                    if wj == 0:
+                        glo, ghi, sf_j = slo, slo + T, 0
+                    elif wj == n_win - 1:
+                        glo, ghi, sf_j = shi - T, shi, warm
+                    else:
+                        glo = slo + wj * S
+                        ghi, sf_j = glo + T, warm
+                    b0 = min(pf_max, max(0, (glo + sf_j) // blk_sz))
+                    b1 = min(pf_max, max(b0, (ghi + blk_sz - 1) // blk_sz))
+                    cnt = int(arg_block_prefix[b1] - arg_block_prefix[b0])
+                    if cnt > best_cnt:
+                        best_cnt = cnt
+                        best_w = wj
+                w = best_w
+            else:
+                w = (int(epoch) + hv) % n_win
             if w == 0:
                 full_bins.append([(s_idx, slo, slo + T, 0)])
             elif w == n_win - 1:
@@ -2351,6 +2419,9 @@ def pack_epoch_sharded_bins(
     epoch: int,
     layer_windows=None,
     exact_part_tile: bool = False,
+    arg_block_prefix: np.ndarray = None,
+    arg_block_size: int = 256,
+    argdense_k: int = 1,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -2362,6 +2433,9 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 exact_part_tile=exact_part_tile,
+                arg_block_prefix=arg_block_prefix,
+                arg_block_size=arg_block_size,
+                argdense_k=argdense_k,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -2373,6 +2447,9 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         exact_part_tile=exact_part_tile,
+                        arg_block_prefix=arg_block_prefix,
+                        arg_block_size=arg_block_size,
+                        argdense_k=argdense_k,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -3268,8 +3345,10 @@ def _run_main():
                             dsir_avail, dsir_tw, dsir_diag = ES.discover_extra_sources_dsir(
                                 extra_root,
                                 train_dir,
+                                max_probe_docs=16,
+                                probe_stride=2,
                                 res0_extra_rel=float(args.extra_res0_rel),
-                                admit_thinkwrap_same_harness=True,
+                                admit_thinkwrap_same_harness=bool(args.extra_admit_thinkwrap),
                                 primary_texts=prim_dsir_texts if prim_dsir_texts else None,
                             )
                             extra_discovered = (dsir_avail, sorted(dsir_tw))
@@ -3358,6 +3437,18 @@ def _run_main():
         )
         if rank == 0 and groupb_stats.get("enabled"):
             print(f"[group_b] {groupb_stats}", flush=True)
+
+        arg_block_prefix = None
+        if int(args.argdense_k) > 1 and bool(args.one_win_per_sess) and not bool(args.exact_part_tile):
+            t_abp = time.perf_counter()
+            arg_block_prefix = build_arg_block_prefix(cats_mmap, block=int(args.argdense_block))
+            if rank == 0:
+                print(
+                    f"[group_b] arg_block_prefix built ({time.perf_counter() - t_abp:.2f}s, "
+                    f"blk={int(args.argdense_block)}, k={int(args.argdense_k)}, "
+                    f"arg_toks={int(arg_block_prefix[-1]):,})",
+                    flush=True,
+                )
 
         resampler = GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed + 777, force_one_per_repo=not bool(args.fix_sampler_inversion))
         # Effective primary corpus token mass (resolved-weighted, excluding holdout) for runtime epoch-gated +extra/ mixing
@@ -3836,6 +3927,9 @@ def _run_main():
                     epoch=ep,
                     layer_windows=m_layer_windows,
                     exact_part_tile=bool(args.exact_part_tile),
+                    arg_block_prefix=arg_block_prefix,
+                    arg_block_size=int(args.argdense_block),
+                    argdense_k=int(args.argdense_k),
                 )
 
             epoch_cache = {}
@@ -3879,6 +3973,9 @@ def _run_main():
                     use_canon_d=bool(args.use_canon_d),
                     use_xsa_full=bool(args.use_xsa_full),
                     use_q_sconv=bool(args.use_q_sconv),
+                    use_fourier_fa3=bool(args.use_fourier_fa3),
+                    fourier_near=int(args.fourier_near),
+                    fourier_nfreq=int(args.fourier_nfreq),
                     ckpt_above_nloc=(
                         int(args.ckpt_above_nloc_18l)
                         if (m_layers <= 18 and m_hidden <= 1024 and int(spec.get("loop_num_passes", 1)) == 1)

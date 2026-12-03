@@ -26,11 +26,13 @@ try:
     import triton.language as tl
     import inkling_split_band_attn as _ISBA
     import inkling_attn_fused as _IAF
+    import inkling_attn_fourier as _IAFOUR
     import inkling_attnres as _IAR
     _HAS_TRITON = True
 except ImportError:
     _ISBA = None
     _IAF = None
+    _IAFOUR = None
     _IAR = None
     _HAS_TRITON = False
 
@@ -80,6 +82,9 @@ INKLING_CONFIG = dict(
     attn_out_scale_init=2.0,
     mlp_out_scale_init=0.5,
     emb_drop=0.0,
+    use_fourier_fa3=False,
+    fourier_near=64,
+    fourier_nfreq=32,
 )
 
 
@@ -568,6 +573,9 @@ class Block(nn.Module):
         self.use_q_sconv = bool(c.get("use_q_sconv", False))
         self.use_canon_d = bool(c.get("use_canon_d", False))
         self.use_xsa_full = bool(c.get("use_xsa_full", False))
+        self.use_fourier_fa3 = bool(c.get("use_fourier_fa3", False))
+        self.fourier_near = int(c.get("fourier_near", 64))
+        self.fourier_nfreq = int(c.get("fourier_nfreq", 32))
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
@@ -758,8 +766,46 @@ def _block_pre(
     return q_in, q, k, v, rel_states, sinks
 
 
+_DCT_BASIS_CACHE = {}
+
+
+def _projected_rel_proj(P: torch.Tensor, rel_ext: int, window: int, is_sliding: bool, near: int = 64, nfreq: int = 32) -> torch.Tensor:
+    """Pure-PyTorch exact match to `inkling_attn_fourier.projected_rel_proj` for CPU/reference parity."""
+    L = (min(window, rel_ext) if is_sliding else rel_ext) - near
+    if L <= 0:
+        return P
+    F_ = min(nfreq, L)
+    key = (L, F_, str(P.device))
+    if key not in _DCT_BASIS_CACHE:
+        w = (math.pi / float(L)) * torch.arange(F_, dtype=torch.float64, device=P.device)
+        l = torch.arange(L, dtype=torch.float64, device=P.device) + 0.5
+        B = torch.cos(l[:, None] * w[None, :])
+        Bp = torch.linalg.pinv(B)
+        _DCT_BASIS_CACHE[key] = (B.float(), Bp.float())
+    B, Bp = _DCT_BASIS_CACHE[key]
+    Pm = B @ (Bp @ P[near : near + L].float())
+    return torch.cat([P[:near].float(), Pm, P[near + L :].float()], dim=0).to(P.dtype)
+
+
 def _block_attn(blk: Block, q, k, v, rel_states, sinks, doc_start, doc_end, cu_seqlens, bounds_sl, bounds_fl):
-    if _HAS_TRITON and _ISBA is not None and (q.is_cuda or os.environ.get("TRITON_INTERPRET") == "1"):
+    if blk.use_fourier_fa3:
+        if _HAS_TRITON and _IAFOUR is not None and q.is_cuda:
+            _IAFOUR.FourierCfg.NEAR = blk.fourier_near
+            _IAFOUR.FourierCfg.NFREQ = blk.fourier_nfreq
+            out = _IAFOUR.inkling_attn_fourier(
+                q, k, v, rel_states, blk.rel_proj.weight, sinks,
+                doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
+            )
+        else:
+            P_eff = _projected_rel_proj(
+                blk.rel_proj.weight, blk.rel_ext, blk.window, blk.is_sliding,
+                near=blk.fourier_near, nfreq=blk.fourier_nfreq,
+            )
+            out = inkling_attn_ref(
+                q, k, v, rel_states, P_eff, sinks,
+                cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
+            )
+    elif _HAS_TRITON and _ISBA is not None and (q.is_cuda or os.environ.get("TRITON_INTERPRET") == "1"):
         out = _ISBA.inkling_split_band_attn(
             q, k, v, rel_states, blk.rel_proj.weight, sinks,
             doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
@@ -768,7 +814,6 @@ def _block_attn(blk: Block, q, k, v, rel_states, sinks, doc_start, doc_end, cu_s
         out = _IAF.inkling_attn_fused(
             q, k, v, rel_states, blk.rel_proj.weight, sinks,
             doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
-            bounds_sl if blk.is_sliding else bounds_fl,
         )
     else:
         out = inkling_attn_ref(
@@ -1162,13 +1207,8 @@ class Inkling2Mini(nn.Module):
             cu_seqlens, n_toks, self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
         )
         doc_start._sr48_pack = {}
-        if _HAS_TRITON and _ISBA is None and _IAF is not None and ids_flat.is_cuda:
-            bounds_sl, bounds_fl = _IAF.precompute_attn_bounds(
-                doc_start, doc_end, n_toks, int(self.c["sliding_window_size"]), torch.is_grad_enabled()
-            )
-        else:
-            bounds_sl = None
-            bounds_fl = None
+        bounds_sl = None
+        bounds_fl = None
         meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, bounds_fl)
 
         x_emb = self.embed_tokens(ids_flat)
