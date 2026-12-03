@@ -239,8 +239,8 @@ def parse():
     ap.add_argument("--w_args_synth", type=float, default=1.24)
     ap.add_argument("--w_args_copy", type=float, default=0.96)
     ap.add_argument("--w_copy_src", type=float, default=0.42)
-    ap.add_argument("--w_tc_shell", type=float, default=0.36)
-    ap.add_argument("--w_reply", type=float, default=0.28)
+    ap.add_argument("--w_tc_shell", type=float, default=1.00)
+    ap.add_argument("--w_reply", type=float, default=1.00)
     ap.add_argument("--w_think", type=float, default=0.20)
     ap.add_argument("--w_user", type=float, default=0.28)
     ap.add_argument("--w_sys", type=float, default=0.04)
@@ -248,6 +248,8 @@ def parse():
     ap.add_argument("--anneal_start", type=float, default=0.60)
     ap.add_argument("--anneal_min", type=float, default=0.05)
     ap.add_argument("--anneal_min_src", type=float, default=0.15)
+    ap.add_argument("--align_scored_bpb", type=int, default=1,
+                    help="1=Exact-AgenticBPB alignment: keep scored reply(4)+tc_shell(5) un-annealed at w_reply/w_tc_shell and align val/temp/MTP/QMC masks to cats 4..7 (sr-68@81b0d9a3)")
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
@@ -1423,7 +1425,7 @@ def probe_corpus_adaptation(cats_mmap: np.ndarray, offs: np.ndarray, args):
             w_tc_shell = args.w_args
         if counts[4] > 0:
             w_reply = args.w_args
-        if args_cnt == 0:
+        if args_cnt == 0 and (not bool(int(getattr(args, "align_scored_bpb", 0))) or int(counts[4] + counts[5]) == 0):
             anneal_min = 1.0
     return counts, w_tc_shell, w_reply, anneal_min
 
@@ -1567,8 +1569,8 @@ def pick_unseen_holdout_docs(
     return sorted(int(x) for x in picked)
 
 
-def build_args_blk_csum(cats_mmap: np.ndarray, blk_stride: int = 256) -> np.ndarray:
-    """Computes O(1)-query cumulative `<tool_args>` (`cat in {6,7}`) counts at `blk_stride`-token resolution."""
+def build_args_blk_csum(cats_mmap: np.ndarray, blk_stride: int = 256, align_scored: bool = False) -> np.ndarray:
+    """Computes O(1)-query cumulative scored-token (`cat in {4..7}` if `align_scored` else `{6,7}`) counts at `blk_stride`-token resolution."""
     n = len(cats_mmap)
     n_blk = (n + blk_stride - 1) // blk_stride
     blk_cnt = np.zeros(n_blk, dtype=np.int32)
@@ -1578,7 +1580,7 @@ def build_args_blk_csum(cats_mmap: np.ndarray, blk_stride: int = 256) -> np.ndar
         t0 = b0 * blk_stride
         t1 = min(n, b1 * blk_stride)
         sl = cats_mmap[t0:t1]
-        is_a = (sl == 6) | (sl == 7)
+        is_a = ((sl >= 4) & (sl <= 7)) if align_scored else ((sl == 6) | (sl == 7))
         rem = (b1 - b0) * blk_stride - len(is_a)
         if rem > 0:
             is_a_pad = np.zeros((b1 - b0) * blk_stride, dtype=np.uint8)
@@ -1597,9 +1599,10 @@ def compute_session_quality_mult(
     offs: np.ndarray,
     loop_downweight: float = 0.25,
     zero_args_weight: float = 0.05,
+    align_scored: bool = False,
 ) -> tuple:
     """Runtime dataset-agnostic quality multipliers from `toks` + `cats_mmap`:
-    - Sessions with zero `<tool_args>` (`cat in {6,7}`) receive `zero_args_weight`.
+    - Sessions with zero scored tokens (`cat in {4..7}` if `align_scored` else `{6,7}`) receive `zero_args_weight`.
     - Looping/stuck sessions (`>= 3` identical repeated `<tool_call>` arg spans) receive `loop_downweight`.
     """
     N = len(offs)
@@ -1618,11 +1621,14 @@ def compute_session_quality_mult(
                 n_zero += 1
             continue
         c_sl = cats_mmap[slo:shi]
-        is_a = (c_sl == 6) | (c_sl == 7)
-        if not np.any(is_a):
+        is_scored = ((c_sl >= 4) & (c_sl <= 7)) if align_scored else ((c_sl == 6) | (c_sl == 7))
+        if not np.any(is_scored):
             if do_zero:
                 mult[i] = float(zero_args_weight)
                 n_zero += 1
+            continue
+        is_a = (c_sl == 6) | (c_sl == 7)
+        if not np.any(is_a):
             continue
         if do_loop:
             # Find contiguous `<tool_args>` spans; downweight if identical span repeats >= 3 times
@@ -3178,7 +3184,8 @@ def _run_main():
         cats_mmap, pretag_s = pretag_corpus_parallel(
             toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp
         )
-        args_blk_csum = build_args_blk_csum(cats_mmap, blk_stride=256) if float(args.args_win_alpha) > 0.0 else None
+        align_scored = bool(int(args.align_scored_bpb))
+        args_blk_csum = build_args_blk_csum(cats_mmap, blk_stride=256, align_scored=align_scored) if float(args.args_win_alpha) > 0.0 else None
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
         # 4. Join overlapped metadata scan + Within-Repo PPS (pure fraction) + Unseen Holdout Split
@@ -3190,6 +3197,7 @@ def _run_main():
                     toks, cats_mmap, offs,
                     loop_downweight=float(args.loop_downweight),
                     zero_args_weight=float(args.zero_args_weight),
+                    align_scored=align_scored,
                 )
                 if meta_scanner is not None:
                     raw_meta, meta_s, meta_err = meta_scanner.join()
@@ -3401,12 +3409,17 @@ def _run_main():
             CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size)] = None
 
         # Shared 9-Category LUTs (`0:tool_dead, 1:sys, 2:user, 3:think_dead, 4:reply, 5:tc_shell, 6:args_synth, 7:args_copy, 8:copy_src`)
+        # Exact-AgenticBPB alignment (`sr-68/data-v2-c2-exactbpb-mpextra@81b0d9a3`): keep scored reply(4)+tc_shell(5) un-annealed.
         w_dead_lut = torch.tensor(
             [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_ctx_lut = torch.tensor(
-            [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0],
+            [0.0, args.w_sys, args.w_user, 0.0, 0.0 if align_scored else w_reply, 0.0 if align_scored else w_tc_shell, 0.0, 0.0, 0.0],
+            dtype=torch.float32, device=device,
+        )
+        w_scored_asst_lut = torch.tensor(
+            [0.0, 0.0, 0.0, 0.0, w_reply if align_scored else 0.0, w_tc_shell if align_scored else 0.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_src_lut = torch.tensor(
@@ -3422,7 +3435,7 @@ def _run_main():
             dtype=torch.float32, device=device,
         )
         mtp_cat_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 1.00 if align_scored else 0.0, 1.00 if align_scored else 0.50, 1.00, 1.00, 0.0],
             dtype=torch.float32, device=device,
         )
         # Context-only HomoConj (cat 6/7 <tool_args> stay 100% Bayes-calibrated; credits sr-26 #ec98d22)
@@ -3590,7 +3603,7 @@ def _run_main():
                         if L >= 2:
                             score_from = max(1, prev - pos)
                             tgt_cats = cats_np[score_from:]
-                            elig_rel = np.flatnonzero((tgt_cats == 6) | (tgt_cats == 7))
+                            elig_rel = np.flatnonzero(((tgt_cats >= 4) & (tgt_cats <= 7)) if align_scored else ((tgt_cats == 6) | (tgt_cats == 7)))
                             if len(elig_rel) > 0:
                                 ids_t, cu_t, mx_w = _prep_eval_window(
                                     ids_np, eval_len, ctok.bos_id, ctok.eos_id, device
@@ -3683,7 +3696,7 @@ def _run_main():
                         if L >= 2:
                             score_from = max(1, prev - pos)
                             tgt_cats = cats_np[score_from:]
-                            elig_rel = np.flatnonzero((tgt_cats == 6) | (tgt_cats == 7))
+                            elig_rel = np.flatnonzero(((tgt_cats >= 4) & (tgt_cats <= 7)) if align_scored else ((tgt_cats == 6) | (tgt_cats == 7)))
                             if len(elig_rel) > 0:
                                 ids_t, cu_t, mx_w = _prep_eval_window(
                                     ids_np, eval_len, ctok.bos_id, ctok.eos_id, device
@@ -4005,11 +4018,12 @@ def _run_main():
                     af_dead * w_dead_lut
                     + af_cur * w_ctx_lut
                     + af_src * w_src_lut
+                    + w_scored_asst_lut
                     + w6_cur * w_synth_lut
                     + w7_cur * w_copy_lut
                 )
                 w_tot = w_lut_cur.index_select(0, cat_idx) * pw
-                a_mask = ((cat_tgt == 6) | (cat_tgt == 7)).to(torch.float32) * vf
+                a_mask = (((cat_tgt >= 4) & (cat_tgt <= 7)) if align_scored else ((cat_tgt == 6) | (cat_tgt == 7))).to(torch.float32) * vf
 
                 if beta_conj_cur > 0.0:
                     raw_phi = phi_lut_gpu.index_select(0, tgt)
