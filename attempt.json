@@ -5,7 +5,7 @@
   "track": "data_ref_v1",
   "setup": "15m",
   "seed": 1337,
-  "status": "submitting",
+  "status": "submitted",
   "test_time_adaptation": false,
   "closest": "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
   "parent_commits": [
@@ -22,5 +22,6 @@
     "steps": 4932
   },
   "hypothesis": "[B][15m][DataTrack-v1-Control] Unmodified /opt/start/data_ref v1 (nanotb/381, sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2: 18L x 1024D single-pass Inkling 2 Mini trunk, K/V short conv, relative-lag bias, Block AttnRes, Group D fused kernels, ShardedInklingMuonH) run at --target_train_wall 790.0 (~873s <= 900s total wall time, seed=1337) to establish sr-18 paired 15-minute Data Track baseline per /opt/start/data_ref/DATA_TRACK.md.",
-  "notes": "All 14 trunk/kernel/optimizer/helper files + budget.json are byte-for-byte sha256-identical to /opt/start/data_ref (nanotb/381). Only train.py sets --target_train_wall=790.0 and per-rank /tmp TMPDIR/Inductor/Triton cache hardening (N4). Verified check_submission=None, 2-rank loopback Gloo DDP, isolated python3 -I causal=0.0/stateless=0.0, and nanotb.score.worker."
+  "notes": "All 14 trunk/kernel/optimizer/helper files + budget.json are byte-for-byte sha256-identical to /opt/start/data_ref (nanotb/381). Only train.py sets --target_train_wall=790.0 and per-rank /tmp TMPDIR/Inductor/Triton cache hardening (N4). Verified check_submission=None, 2-rank loopback Gloo DDP, isolated python3 -I causal=0.0/stateless=0.0, and nanotb.score.worker.",
+  "job": 1
 }

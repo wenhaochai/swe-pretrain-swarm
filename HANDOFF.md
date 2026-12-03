@@ -1,5 +1,5 @@
 Hypothesis: [B][15m][DataTrack-v1-Control] Unmodified /opt/start/data_ref v1 (nanotb/381, 18Lx1024D 1-pass Inkling 2 Mini) at --target_train_wall=790.0 (~873s <= 900s, seed=1337) as sr-18 paired 15m Data Track baseline.
-Last result & job: job 0 (exp07@f29f2c26a) scored 0.140736 Dev AgenticBPB in 3551.70s (4932 steps); submitting job 1 = sr-18/exp09-dataref-v1-ctrl15 (sha256=4bb9d0d5eea37b6bbcaef1e2dc517bbcbee173f1e4d61b09eb8ce5edf6acedb6).
+Last result & job: job 0 (exp07@f29f2c26a) scored 0.140736 Dev AgenticBPB in 3551.70s (4932 steps); job 1 LIVE = sr-18/exp09-dataref-v1-ctrl15@f4c919342 (sha256=4bb9d0d5eea37b6bbcaef1e2dc517bbcbee173f1e4d61b09eb8ce5edf6acedb6, bg watcher bbmn1eg2e).
 Next step: Watch job 1 to completion while running paired 2-seed OOS /data/train ablations on /opt/start/data_ref to stage exp10 (15m Data Track treatment: PropExact windowing + zero-skip cursor + UST-14 extra + tokenizer/loss weighting).
 Verification & safety: 14/14 non-train files sha256-identical to /opt/start/data_ref; check_submission=None, per-rank /tmp TMPDIR (N4), 2-rank Gloo DDP rc=(0,0), python3 -I + nanotb.score causal=0.0/stateless=0.0/roundtrip=0.
 Branch root: Pure-static /opt/start/data_ref submission files + attempt.json + 5-line HANDOFF.md (budget.json={"test_time_adaptation": false}, /shared/long_run/sr-18 absent).
