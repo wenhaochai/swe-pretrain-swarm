@@ -7,11 +7,11 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from one_history_actual import ar,torch,patch,probe,_ar1_history_bwd
 
 
-def treatment(state_tiles):
+def treatment(state_tiles,partial_mode=0):
     original=ar._BlockAttnRes1Fn
     class Kernel:
         def __getitem__(self,grid):
-            return lambda *a,**kw: _ar1_history_bwd[grid](*a,STATE_TILES=state_tiles,**kw)
+            return lambda *a,**kw: _ar1_history_bwd[grid](*a,STATE_TILES=state_tiles,PARTIAL_MODE=partial_mode,**kw)
     class Tiled(original):
         @staticmethod
         def backward(ctx,dy):

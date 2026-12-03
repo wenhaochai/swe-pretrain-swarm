@@ -20,13 +20,15 @@ def _ar1_history_bwd(
     BLOCK_D: tl.constexpr,
     ROWS_PER_CTA: tl.constexpr,
     STATE_TILES: tl.constexpr = False,
+    PARTIAL_MODE: tl.constexpr = 0,
 ):
     pid = tl.program_id(0)
     offs_d = tl.arange(0, BLOCK_D)
     mask_d = offs_d < D
     inv_d = 1.0 / D
 
-    q_scaled = tl.load(Q_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32) * scale
+    q_raw = tl.load(Q_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+    q_scaled = q_raw * scale
     dq_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
     if FUSE_LN:
         ln_w = tl.load(W_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
@@ -228,7 +230,13 @@ def _ar1_history_bwd(
 
             if not STATE_TILES: dq_acc += dq_row * scale
             dvp = pp * dm + dlp * q_scaled
-            c_p = tl.sum(dvp * vp, axis=0) * inv_d
+            if PARTIAL_MODE == 2:
+                sp = _ordered_dot(vp, q_raw, BLOCK_D)
+                c_p = (pp * gp + dlp * sp * scale) / D
+            elif PARTIAL_MODE == 1:
+                c_p = _ordered_dot(dvp, vp, BLOCK_D) * inv_d
+            else:
+                c_p = tl.sum(dvp * vp, axis=0) * inv_d
             dp = rstd_p * (dvp - c_p * vp)
             tl.store(DP_ptr + row * stride_dpn + offs_d, dp, mask=mask_d)
 

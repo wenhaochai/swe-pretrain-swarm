@@ -14,7 +14,10 @@ if __name__=='__main__':
         d=1024; bd=_pick_block_d(d); rows=_rows_per_cta(32768,bd,depth,1)
         variants=[(_ar1_bwd_kernel,{}),(_ar1_history_bwd,dict(STATE_TILES=False))]
         if '--state-tiles' in sys.argv: variants.append((_ar1_history_bwd,dict(STATE_TILES=True)))
+        if '--partial' in sys.argv:
+            variants.extend((_ar1_history_bwd,dict(STATE_TILES=True,PARTIAL_MODE=m)) for m in (1,2))
         for fn,extra in variants:
+            if fn is _ar1_history_bwd: extra.setdefault('PARTIAL_MODE',0)
             const=dict(D=d,NB=depth,FUSE_LN=False,BLOCK_D=bd,ROWS_PER_CTA=rows,**extra)
             sig={n:('constexpr' if n in const else '*fp32' if n.endswith('_ptr') else 'fp32' if n=='scale' else 'i32') for n in fn.arg_names}
             for n in ['P_ptr','DP_ptr',*[f'{p}{i}_ptr' for i in range(12) for p in ('B','DB')]]: sig[n]='*bf16'

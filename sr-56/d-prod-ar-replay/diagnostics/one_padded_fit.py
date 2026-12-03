@@ -19,7 +19,9 @@ if __name__=='__main__':
             from one_query_actual import treatment as tile_treatment
             assert '--ordered-dot' in sys.argv and '--history-bwd' not in sys.argv
             treatment='single-query-row-first-tiles'
-            with tile_treatment(True): row=m.measure('one-only')
+            partial=2 if '--partial' in sys.argv else 0
+            if partial: treatment+='-factored-partial'
+            with tile_treatment(True,partial): row=m.measure('one-only')
         elif '--history-bwd' in sys.argv:
             from one_history_kernel import _ar1_history_bwd
             assert '--ordered-dot' in sys.argv
