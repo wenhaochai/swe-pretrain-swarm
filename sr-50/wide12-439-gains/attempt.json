@@ -57,6 +57,7 @@
     "checks/check_smoke.py and smoke2.json",
     "checks/smoke8.json: 8-rank Gloo, two tiny real trainer updates, clean torchrun exit, strict reload and four scorer checks"
   ],
-  "limitations": "CPU FP32 reference, reduced shapes/corpus/steps, only two disjoint train clips for scorer; DSIR inactive, no internal validation bytes or calibrated checkpoint selection. No CUDA, NCCL, Inductor/FA3 timing, full-scale memory, dev access, paired wide12 quality test, or score. Conditional GPU warmup may pick different S3 mode; record mode, peak memory, steps and clock for any authorized comparison.",
-  "next": "Defer. Recheck public and private owner status first; ideally run separately approved train-only paired equal-step exact-tap comparison. If later explicitly authorized, compare to /439 on ranked tool args in <=3600s with all checks; do not preempt earlier jobs."
+  "limitations": "CPU FP32 reference, reduced shapes/corpus/steps, only two disjoint train clips for scorer; DSIR inactive, no internal validation bytes or calibrated checkpoint selection. No CUDA, NCCL, Inductor/FA3 timing, full-scale memory, dev access, production-width paired quality test, or official candidate score. Conditional GPU warmup may pick different S3 mode; record mode, peak memory, steps and clock for any authorized comparison.",
+  "paired_quality_followup": "sr-50/wide12-439-gain-transfer@94ce2d17c810a74fd6f8f19a225a98bcccce8cf3, claim 2914a68: exact parent/candidate sources at D48/T128, two seeds, 64 updates per arm. Gain minus parent -0.014618/+0.015382 bits per raw argument byte; both panel means did not improve. Gate missed. Not production-width evidence.",
+  "next": "Hold without a GPU launch; the paired follow-up gives no reason to promote. If later authorized, compare only to /439 on ranked tool args within 3600s with all checks. Do not preempt existing queue."
 }
