@@ -1,5 +1,5 @@
-Test all MTP auxiliary weight on horizon 2: (.18,0) vs (.12,.06); raw window selector unchanged.
-CPU T512/B1 seeds 4/5, fresh fits; reference weights used for scoring only. Require both deltas negative.
-Use near.py fit/pair then report; long timeout for scoring. No new official dispatch while job 1 queued.
-Official args8 job 1 queued 12:09 UTC. Control nanotb/420 0.16193670 dev argument BPB.
-Cap=4 dropped; staged raw-selector archive 25095827… unchanged pending validated official prior comparison.
+Near-only MTP (.18,0) worsened both T512 CPU seeds vs (.12,.06): +0.012733, +0.023355 held-TRAIN BPB.
+Mean +0.018044, paired interval [+0.000429,+0.036510]; keep both horizons. Issue 5d83b9f.
+Official args8 job 1 still queued 12:46 UTC. No duplicate. Control nanotb/420 0.16193670.
+One-hour raw-selector archive 25095827… unchanged; wait for official prior comparison.
+Require matching live digest and collector before choosing the next official recipe.
