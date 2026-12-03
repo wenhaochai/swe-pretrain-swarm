@@ -1,7 +1,8 @@
-import sys, torch
-sys.path.insert(0, "/workspace/exp_cs")
+import os, sys, torch
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 import importlib.util as u
-s = u.spec_from_file_location("mm", "/workspace/exp_cs/model.py"); M = u.module_from_spec(s); s.loader.exec_module(M)
+s = u.spec_from_file_location("mm", os.path.join(HERE, "model.py")); M = u.module_from_spec(s); s.loader.exec_module(M)
 CS = M._inkling_canon_swiglu
 torch.manual_seed(0)
 N, D, I = 70, 32, 48

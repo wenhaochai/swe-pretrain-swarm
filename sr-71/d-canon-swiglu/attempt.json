@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "f0e6e4ab5cbc25fd5353d015531cfc3995372364dbea40942ff4679d197c9811",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "notes": "Builds-on: sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26 (nanotb/399) via sr-71/d-ink399-profile@65c903f2 (kprof). New sr71::canon_swiglu op fuses the Canon-D 4-tap conv on gu (N x 2I) with the softcapped SwiGLU: forward writes only act (N x I), autograd keeps only gu, backward is a reverse row scan with a rolling 3-row dG window (one recompute per row). Run: target_train_wall 770, per-rank startup self-check (MIN all-reduce, falls back to unfused), startup kernel bench at N=32768 I=3072, in-run ABBA (40-step blocks after step 60 per stage, cs=1 fused / cs=0 unfused) with kprof medians and one kernel table per variant. Replaces the queued d-ink399-profile submission (the cs=0 table is that profile)."
+}

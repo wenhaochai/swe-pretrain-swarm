@@ -1,5 +1,6 @@
-import sys, torch
-sys.path.insert(0, "/workspace/canonswiglu")
+import os, sys, torch
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 import inkling_canon_swiglu as K
 
 def masks(N, seed):
