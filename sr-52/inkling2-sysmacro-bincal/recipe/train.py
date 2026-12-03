@@ -168,6 +168,7 @@ def parse():
     ap.add_argument("--swa_k", type=int, default=8)
     ap.add_argument("--swa_start", type=float, default=0.80)
     ap.add_argument("--holdout_docs", type=int, default=48)
+    ap.add_argument("--calibration", choices=("two_bin", "static", "none"), default="two_bin")
     ap.add_argument("--post_reserve_s", type=float, default=10.0)
     ap.add_argument("--target_train_wall", type=float, default=3420.0)
     ap.add_argument("--max_steps", type=int, default=0)   # 0 = clock-governed 1-hour run (total wall + score <= 3600 s)
@@ -508,6 +509,7 @@ def fit_copy_tokenizer(
     slice_toks: int = 4096,
     max_mb: float = 48.0,
     tc_frac: float = 0.10,
+    candidate_ids=None,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer strictly on `--data/train`."""
     from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, trainers
@@ -527,6 +529,9 @@ def fit_copy_tokenizer(
     else:
         cand_idxs = list(avail)
         rng.shuffle(cand_idxs)
+
+    if candidate_ids is not None:
+        candidate_ids.update(cand_idxs)  # Superset of BPE slices and system-body candidates.
 
     texts = []
     overflow = []
@@ -1996,6 +2001,53 @@ def select_cal_scale(stats):
     return CAL_SCALES[int(np.argmin(stats[:-1]))]
 
 
+BIN_GRID = tuple(i / 20 for i in range(10, 41))
+
+
+class BinFit:
+    """Keep only one gap and 31 scalar losses per target, never stash logits."""
+    def __init__(self):
+        self.gaps = []
+        self.losses = []
+
+    def add(self, rows, target):
+        self.gaps.append(M.top_two_gap(rows))
+        self.losses.append(torch.stack([
+            F.cross_entropy(rows * scale, target, reduction="none") for scale in BIN_GRID
+        ], dim=1))
+
+    def finish(self, device, distributed):
+        gaps = torch.cat(self.gaps) if self.gaps else torch.empty(0, device=device)
+        local = gaps.cpu().numpy()
+        parts = [local]
+        if distributed:
+            parts = [None] * dist.get_world_size()
+            dist.all_gather_object(parts, local)
+        all_gaps = np.concatenate(parts)
+        n = len(all_gaps)
+        info = dict(params=[0.0, 1.0, 1.0], targets=n, global_scale=1.0)
+        if n < 256 or not np.isfinite(all_gaps).all():
+            return info
+        # torch.median's lower middle, not interpolation or the per-rank median.
+        k = (n - 1) // 2
+        threshold = float(np.partition(all_gaps, k)[k])
+        stats = torch.zeros(2, len(BIN_GRID), dtype=torch.float64, device=device)
+        if self.losses:
+            losses = torch.cat(self.losses)
+            high = gaps > threshold
+            for i, mask in enumerate((~high, high)):
+                stats[i] = losses[mask].sum(dim=0, dtype=torch.float64)
+        if distributed:
+            dist.all_reduce(stats)
+        bins = stats.cpu().numpy()
+        if np.isfinite(bins).all():
+            total = bins.sum(axis=0)
+            chosen = (bins + (256 / n) * total).argmin(axis=1)
+            info.update(params=[threshold, BIN_GRID[chosen[0]], BIN_GRID[chosen[1]]],
+                        global_scale=BIN_GRID[total.argmin()], high_targets=int((all_gaps > threshold).sum()))
+        return info
+
+
 @torch.no_grad()
 def eval_static_val_bpb(
     mdl: M.Inkling2Mini,
@@ -2011,6 +2063,7 @@ def eval_static_val_bpb(
     use_ddp: bool,
     max_windows: int = 2,
     cal_stats=None,
+    bin_fit=None,
 ) -> float:
     """Evaluates unseen-repo `dev_bpb_tool_args` proxy at constant `fixed_N_loc` (zero `torch.compile` recompilations!)."""
     if not doc_ids_eval:
@@ -2064,18 +2117,23 @@ def eval_static_val_bpb(
         pred_idx = torch.from_numpy(arg_rel - 1).to(device=device, dtype=torch.long)
         tgt_np = np.asarray(toks[a_lo + arg_rel], dtype=np.int64)
         tgt_t = torch.from_numpy(tgt_np).to(device=device, dtype=torch.long)
-        if cal_stats is None:
+        if cal_stats is None and bin_fit is None:
             h_arg = h.index_select(0, pred_idx)
             logits_arg = F.linear(h_arg, W_bf16).float()
             tot_nll += float(F.cross_entropy(logits_arg, tgt_t, reduction="sum").item())
         else:
             for idx, target in zip(pred_idx.split(128), tgt_t.split(128)):
                 z = F.linear(h.index_select(0, idx), W_bf16).float()
+                if bin_fit is not None:
+                    bin_fit.add(z, target)
+                    continue
                 for k, scale in enumerate(CAL_SCALES):
                     cal_stats[k] += F.cross_entropy(z * scale, target, reduction="sum")
                 cal_stats[-1] += len(target)
         tot_bytes += int(pb_lens[tgt_np].sum())
 
+    if bin_fit is not None:
+        return 0.0
     if cal_stats is not None:
         if use_ddp and world > 1:
             dist.all_reduce(cal_stats)
@@ -2324,6 +2382,7 @@ def _run_main():
         # 2. Fit IsoHomoCopyTikTok BPE (`V=32,768`) strictly on `--data/train`
         t_tok0 = time.perf_counter()
         tok_fit_err = None
+        tok_candidates = set()
         if rank == 0:
             try:
                 os.makedirs(args.out, exist_ok=True)
@@ -2336,6 +2395,7 @@ def _run_main():
                     slice_toks=args.tok_fit_slice_toks,
                     max_mb=args.tok_fit_max_mb,
                     tc_frac=args.tok_fit_tc_frac,
+                    candidate_ids=tok_candidates,
                 )
                 ctok.save(tok_out_tmp)
             except Exception as exc:
@@ -2389,9 +2449,20 @@ def _run_main():
                     dup_rel=args.dup_rel,
                 )
                 val_doc_ids = list(holdout_docs)
+                # Require known singleton keys across the full source (not just retokenized
+                # sessions), and no overlap with either tokenizer sampling or LM optimization.
+                bin_pool = []
+                if raw_meta is not None:
+                    keys = raw_meta[1]
+                    counts = collections.Counter(keys)
+                    for d in holdout_docs:
+                        src = int(doc_indices[d])
+                        if (d >= 64  # exclude probe_corpus_adaptation
+                            and keys[src] and counts[keys[src]] == 1 and src not in tok_candidates):
+                            bin_pool.append(d)
                 plan_pkg = (
                     sess_hashes, shard_of, n_prompts, eff_shards,
-                    holdout_docs, val_doc_ids, p_inc, repo_ids, sel_stats, meta_s, meta_err,
+                    holdout_docs, val_doc_ids, p_inc, repo_ids, sel_stats, meta_s, meta_err, bin_pool,
                 )
             except Exception as exc:
                 traceback.print_exc()
@@ -2405,7 +2476,7 @@ def _run_main():
                 plan_pkg = (
                     sess_hashes, shard_of, 1, 1,
                     holdout_docs, val_doc_ids, p_inc, repo_ids,
-                    {"fallback": True}, 0.0, f"plan_fallback:{exc!r}",
+                    {"fallback": True}, 0.0, f"plan_fallback:{exc!r}", [],
                 )
         else:
             plan_pkg = None
@@ -2416,7 +2487,7 @@ def _run_main():
             plan_pkg = obj_list[0]
         (
             sess_hashes, shard_of, n_prompts, eff_shards,
-            holdout_docs, val_doc_ids, p_inc, repo_ids, sel_stats, meta_s, meta_err,
+            holdout_docs, val_doc_ids, p_inc, repo_ids, sel_stats, meta_s, meta_err, bin_pool,
         ) = plan_pkg
         holdout_set = set(holdout_docs)
 
@@ -3172,20 +3243,30 @@ def _run_main():
 
         # Fit only on reserved train sessions unused for checkpoint selection.
         # Singleton repository IDs keep calibration separated from optimizer batches.
-        repo_counts = np.bincount(repo_ids)
-        candidates = [d for d in val_doc_ids if d not in val_curve_docs and repo_counts[repo_ids[d]] == 1]
+        candidates = [d for d in bin_pool if d not in val_curve_docs]
         cal_docs = _filter_docs_with_args(candidates, cats_mmap, offs, T_final, max(1, T_final // 2), max_windows=1)[:16]
-        cal_info = {"docs": len(cal_docs), "inverse_temp": 1.0, "targets": 0}
-        if len(cal_docs) >= 4 and swa_info["winner"] != "load_failed":
-            stats = torch.zeros(len(CAL_SCALES) + 1, dtype=torch.float64, device=device)
-            eval_static_val_bpb(model, ctok, toks, cats_mmap, offs, cal_docs,
-                                max_local_toks, device, rank, world, use_ddp, max_windows=1, cal_stats=stats)
-            sums = stats.cpu().numpy()
-            scale = select_cal_scale(sums)
-            if scale != 1.0:
-                with torch.no_grad():
-                    model.lm_head.weight.mul_(scale)
-            cal_info.update(inverse_temp=scale, targets=int(sums[-1]))
+        cal_info = dict(mode=args.calibration, docs=len(cal_docs), targets=0, fit_clock_s=0.0)
+        if go and len(cal_docs) >= 4 and swa_info["winner"] != "load_failed" and args.calibration != "none":
+            before = clock.total()
+            clock.start()
+            if args.calibration == "two_bin":
+                fit = BinFit()
+                eval_static_val_bpb(model, ctok, toks, cats_mmap, offs, cal_docs,
+                                    max_local_toks, device, rank, world, use_ddp, max_windows=1, bin_fit=fit)
+                cal_info.update(fit.finish(device, use_ddp))
+                mcfg["frozen_bins"] = cal_info["params"]
+            else:
+                stats = torch.zeros(len(CAL_SCALES) + 1, dtype=torch.float64, device=device)
+                eval_static_val_bpb(model, ctok, toks, cats_mmap, offs, cal_docs,
+                                    max_local_toks, device, rank, world, use_ddp, max_windows=1, cal_stats=stats)
+                sums = stats.cpu().numpy()
+                scale = select_cal_scale(sums)
+                if scale != 1.0:
+                    with torch.no_grad():
+                        model.lm_head.weight.mul_(scale)
+                cal_info.update(inverse_temp=scale, targets=int(sums[-1]))
+            clock.stop()
+            cal_info["fit_clock_s"] = round(clock.total() - before, 6)
         if rank == 0:
             print(f"[static calibration] {cal_info}", flush=True)
 

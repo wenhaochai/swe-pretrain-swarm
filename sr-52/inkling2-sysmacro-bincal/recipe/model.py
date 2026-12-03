@@ -1532,6 +1532,25 @@ class Inkling2Mini(nn.Module):
 # ==============================================================================
 # Spec 8.2 Inference Wrapper & Checkpoint Loader
 # ==============================================================================
+def top_two_gap(rows):
+    # Subtract in FP32 even for BF16 score head output (same boundary as fit).
+    top = rows.topk(2, dim=-1).values.float()
+    return top[:, 0] - top[:, 1]
+
+
+def apply_frozen_bins_(rows, params):
+    # rows is fresh contiguous head output, never a parameter or hidden state.
+    # Cap backend topk workspace as well as explicit temporaries at a tile.
+    threshold, low, high = params
+    if low == high:
+        return rows if low == 1.0 else rows.mul_(low)
+    for tile in rows.split(256):
+        gap = top_two_gap(tile)
+        scale = torch.where(gap > threshold, high, low).float()
+        tile.mul_(scale[:, None])
+    return rows
+
+
 class _M:
     """Spec 8.2 pure static causal LM wrapper (zero cross-window or cross-session state)."""
 
@@ -1544,6 +1563,7 @@ class _M:
         self.context = int(context)
         self.num_passes = num_passes
         self._is_custom = isinstance(tok, CopyTikTok)
+        self.frozen_bins = tuple(model.c.get("frozen_bins", (0., 1., 1.)))
         self._head_cast = None
         self._head_cast_key = None
 
@@ -1582,7 +1602,7 @@ class _M:
                 self._head_cast = w.to(h.dtype)
                 self._head_cast_key = key
             W = self._head_cast
-        return F.linear(h, W).view(B, T, -1)
+        return apply_frozen_bins_(F.linear(h, W), self.frozen_bins).view(B, T, -1)
 
 
 def load(out_dir: str, device, num_passes=None):
