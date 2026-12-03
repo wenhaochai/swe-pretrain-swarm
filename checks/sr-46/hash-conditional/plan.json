@@ -1,0 +1,11 @@
+{
+  "reference": "/workspace/hydra-hash-audit46/results.json",
+  "reference_sha256": "2ec827759e103acad1c53ab55f35023cb631d6a514aeb10f033293967de459ee",
+  "fit_repos": 64, "holdout_repos": 12, "whole_doc_max_utf8_bytes": 393216,
+  "fit": "Exactly the audit split, tokenizer refit and all eligible fit labels; exported EOS included. No check counts as training data.",
+  "check": "Exactly the audit's same-window predictor and assistant/call/argument intersection, full UTF-8 argument-span bytes.",
+  "unigram": "Laplace add one per padded vocabulary ID",
+  "alpha": 16, "heads": "two bigram and two trigram parity.rows; each uses (n(row,y)+16*p_uni(y))/(n(row)+16); arithmetic mean of four probabilities",
+  "rows": [2048,4096,8192], "comparison": "all six paired BPB differences, candidate minus reference, eight decimals; repo wins on unrounded paired BPB",
+  "limits": "one low-busy core selected using /proc/stat and SMT sibling load, nice 10, timeout 300 seconds; no GPU, official dev, weights or submission"
+}
