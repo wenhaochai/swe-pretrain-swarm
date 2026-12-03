@@ -4556,15 +4556,24 @@ def _run_main():
         if loader is not None:
             loader.stop()
         if extra_builder is not None:
-            extra_builder.stop()
+            try:
+                extra_builder.stop()
+            except Exception:
+                pass
         if _run_ok and use_ddp and dist.is_initialized():
             try:
                 dist.barrier()
             except Exception:
                 pass
-        _cleanup_retok_dir(retok_tmp_dir, rank)
+        try:
+            _cleanup_retok_dir(retok_tmp_dir, rank)
+        except Exception:
+            pass
         if extra_cache_dir is not None and extra_cache_dir != retok_tmp_dir:
-            _cleanup_retok_dir(extra_cache_dir, rank)
+            try:
+                _cleanup_retok_dir(extra_cache_dir, rank)
+            except Exception:
+                pass
         if use_ddp and dist.is_initialized():
             try:
                 dist.destroy_process_group()
