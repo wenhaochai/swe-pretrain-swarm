@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "47a6e5ee6a8cb6c8e3a4b5d28175178aa7b199df1e75476cbf02334b04836beb",
+  "dev_bpb": null,
+  "status": "prepared, not submitted",
+  "notes": "Matched to sr-55/dataref-v2-control15@8c6edb80; selected-row MTP gather, same balanced timing and per-rank equality checks as #b8241d5. CPU interpreter parity only; no native result."
+}

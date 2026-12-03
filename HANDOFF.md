@@ -1,5 +1,5 @@
-Prepared, not submitted: own 15-minute control on the owner data_ref v2 release.
-Stock 12-layer single-pass Inkling; only Python edit is the 790 s training target.
-900 s total budget; adaptation disabled. No tokenizer, data, optimizer or scorer change.
-Verified archive members against the mounted v2 Python sources, normalizing only the wall target.
-Job 2 is the v1 control; do not submit a second job while active. No v2 score yet.
+Prepared, not submitted: selected-row MTP gather on owner data_ref v2.
+Matched 900 s control sr-55/dataref-v2-control15@8c6edb80, 790 s train target.
+CPU interpreter: 32 gathers and three-step adapter/AdamW comparisons byte-identical.
+H100 equality and per-stage equal-token step timing pending; no throughput or quality result.
+Run the v2 control before this treatment; never queue two jobs.
