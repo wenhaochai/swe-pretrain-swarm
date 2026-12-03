@@ -19,6 +19,7 @@ def _ar1_history_bwd(
     FUSE_LN: tl.constexpr,
     BLOCK_D: tl.constexpr,
     ROWS_PER_CTA: tl.constexpr,
+    STATE_TILES: tl.constexpr = False,
 ):
     pid = tl.program_id(0)
     offs_d = tl.arange(0, BLOCK_D)
@@ -30,6 +31,21 @@ def _ar1_history_bwd(
     if FUSE_LN:
         ln_w = tl.load(W_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
         dw_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
+
+    if STATE_TILES:
+        tl.static_assert(ROWS_PER_CTA == 8)
+        if NB > 0: a0 = tl.full((BLOCK_D,), 0., tl.float32)
+        if NB > 1: a1 = tl.full((BLOCK_D,), 0., tl.float32)
+        if NB > 2: a2 = tl.full((BLOCK_D,), 0., tl.float32)
+        if NB > 3: a3 = tl.full((BLOCK_D,), 0., tl.float32)
+        if NB > 4: a4 = tl.full((BLOCK_D,), 0., tl.float32)
+        if NB > 5: a5 = tl.full((BLOCK_D,), 0., tl.float32)
+        if NB > 6: a6 = tl.full((BLOCK_D,), 0., tl.float32)
+        if NB > 7: a7 = tl.full((BLOCK_D,), 0., tl.float32)
+        if NB > 8: a8 = tl.full((BLOCK_D,), 0., tl.float32)
+        if NB > 9: a9 = tl.full((BLOCK_D,), 0., tl.float32)
+        if NB > 10: a10 = tl.full((BLOCK_D,), 0., tl.float32)
+        if NB > 11: a11 = tl.full((BLOCK_D,), 0., tl.float32)
 
     row0 = pid.to(tl.int64) * ROWS_PER_CTA
     for r in range(ROWS_PER_CTA):
@@ -146,51 +162,90 @@ def _ar1_history_bwd(
             g_bar = tl.sum(terms, axis=0)
 
             dlp = pp * (gp - g_bar)
-            dq_row = dlp * vp
+            if STATE_TILES: dq_acc += dlp * vp
+            else: dq_row = dlp * vp
             db_off = row * stride_dbn + offs_d
             if NB > 0:
-                dl0 = pr0 * (g0 - g_bar); dq_row += dl0 * b0
+                dl0 = pr0 * (g0 - g_bar)
+                if STATE_TILES: a0 += dl0 * b0
+                else: dq_row += dl0 * b0
                 tl.store(DB0_ptr + db_off, pr0 * dm + dl0 * q_scaled, mask=mask_d)
             if NB > 1:
-                dl1 = pr1 * (g1 - g_bar); dq_row += dl1 * b1
+                dl1 = pr1 * (g1 - g_bar)
+                if STATE_TILES: a1 += dl1 * b1
+                else: dq_row += dl1 * b1
                 tl.store(DB1_ptr + db_off, pr1 * dm + dl1 * q_scaled, mask=mask_d)
             if NB > 2:
-                dl2 = pr2 * (g2 - g_bar); dq_row += dl2 * b2
+                dl2 = pr2 * (g2 - g_bar)
+                if STATE_TILES: a2 += dl2 * b2
+                else: dq_row += dl2 * b2
                 tl.store(DB2_ptr + db_off, pr2 * dm + dl2 * q_scaled, mask=mask_d)
             if NB > 3:
-                dl3 = pr3 * (g3 - g_bar); dq_row += dl3 * b3
+                dl3 = pr3 * (g3 - g_bar)
+                if STATE_TILES: a3 += dl3 * b3
+                else: dq_row += dl3 * b3
                 tl.store(DB3_ptr + db_off, pr3 * dm + dl3 * q_scaled, mask=mask_d)
             if NB > 4:
-                dl4 = pr4 * (g4 - g_bar); dq_row += dl4 * b4
+                dl4 = pr4 * (g4 - g_bar)
+                if STATE_TILES: a4 += dl4 * b4
+                else: dq_row += dl4 * b4
                 tl.store(DB4_ptr + db_off, pr4 * dm + dl4 * q_scaled, mask=mask_d)
             if NB > 5:
-                dl5 = pr5 * (g5 - g_bar); dq_row += dl5 * b5
+                dl5 = pr5 * (g5 - g_bar)
+                if STATE_TILES: a5 += dl5 * b5
+                else: dq_row += dl5 * b5
                 tl.store(DB5_ptr + db_off, pr5 * dm + dl5 * q_scaled, mask=mask_d)
             if NB > 6:
-                dl6 = pr6 * (g6 - g_bar); dq_row += dl6 * b6
+                dl6 = pr6 * (g6 - g_bar)
+                if STATE_TILES: a6 += dl6 * b6
+                else: dq_row += dl6 * b6
                 tl.store(DB6_ptr + db_off, pr6 * dm + dl6 * q_scaled, mask=mask_d)
             if NB > 7:
-                dl7 = pr7 * (g7 - g_bar); dq_row += dl7 * b7
+                dl7 = pr7 * (g7 - g_bar)
+                if STATE_TILES: a7 += dl7 * b7
+                else: dq_row += dl7 * b7
                 tl.store(DB7_ptr + db_off, pr7 * dm + dl7 * q_scaled, mask=mask_d)
             if NB > 8:
-                dl8 = pr8 * (g8 - g_bar); dq_row += dl8 * b8
+                dl8 = pr8 * (g8 - g_bar)
+                if STATE_TILES: a8 += dl8 * b8
+                else: dq_row += dl8 * b8
                 tl.store(DB8_ptr + db_off, pr8 * dm + dl8 * q_scaled, mask=mask_d)
             if NB > 9:
-                dl9 = pr9 * (g9 - g_bar); dq_row += dl9 * b9
+                dl9 = pr9 * (g9 - g_bar)
+                if STATE_TILES: a9 += dl9 * b9
+                else: dq_row += dl9 * b9
                 tl.store(DB9_ptr + db_off, pr9 * dm + dl9 * q_scaled, mask=mask_d)
             if NB > 10:
-                dl10 = pr10 * (g10 - g_bar); dq_row += dl10 * b10
+                dl10 = pr10 * (g10 - g_bar)
+                if STATE_TILES: a10 += dl10 * b10
+                else: dq_row += dl10 * b10
                 tl.store(DB10_ptr + db_off, pr10 * dm + dl10 * q_scaled, mask=mask_d)
             if NB > 11:
-                dl11 = pr11 * (g11 - g_bar); dq_row += dl11 * b11
+                dl11 = pr11 * (g11 - g_bar)
+                if STATE_TILES: a11 += dl11 * b11
+                else: dq_row += dl11 * b11
                 tl.store(DB11_ptr + db_off, pr11 * dm + dl11 * q_scaled, mask=mask_d)
 
-            dq_acc += dq_row * scale
+            if not STATE_TILES: dq_acc += dq_row * scale
             dvp = pp * dm + dlp * q_scaled
             c_p = tl.sum(dvp * vp, axis=0) * inv_d
             dp = rstd_p * (dvp - c_p * vp)
             tl.store(DP_ptr + row * stride_dpn + offs_d, dp, mask=mask_d)
 
+    if STATE_TILES:
+        if NB > 0: dq_acc += a0
+        if NB > 1: dq_acc += a1
+        if NB > 2: dq_acc += a2
+        if NB > 3: dq_acc += a3
+        if NB > 4: dq_acc += a4
+        if NB > 5: dq_acc += a5
+        if NB > 6: dq_acc += a6
+        if NB > 7: dq_acc += a7
+        if NB > 8: dq_acc += a8
+        if NB > 9: dq_acc += a9
+        if NB > 10: dq_acc += a10
+        if NB > 11: dq_acc += a11
+        dq_acc *= scale
     tl.store(DQ_PART_ptr + pid.to(tl.int64) * D + offs_d, dq_acc, mask=mask_d)
     if FUSE_LN:
         tl.store(DW_PART_ptr + pid.to(tl.int64) * D + offs_d, dw_acc, mask=mask_d)

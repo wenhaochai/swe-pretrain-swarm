@@ -15,7 +15,12 @@ if __name__=='__main__':
         from one_padded_vjp import OrderedDot
         kernel=OrderedDot(); treatment='single-query-ordered-dot'
     with patch.object(m.f.ar,'_ar1_fwd_kernel',kernel):
-        if '--history-bwd' in sys.argv:
+        if '--query-tiles' in sys.argv:
+            from one_query_actual import treatment as tile_treatment
+            assert '--ordered-dot' in sys.argv and '--history-bwd' not in sys.argv
+            treatment='single-query-row-first-tiles'
+            with tile_treatment(True): row=m.measure('one-only')
+        elif '--history-bwd' in sys.argv:
             from one_history_kernel import _ar1_history_bwd
             assert '--ordered-dot' in sys.argv
             treatment='single-query-ordered-history-bwd'
