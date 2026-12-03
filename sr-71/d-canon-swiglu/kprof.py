@@ -19,7 +19,7 @@ import torch
 _STEPS = collections.defaultdict(list)   # stage -> [(start event, end event, host start)]
 _LINES = []
 _NOTES = []   # printed last, so they survive the judge's ~9 KB train.log tail
-_ROWS = 25
+_ROWS = 16   # ~2 KB per table: both S2 tables + medians + notes fit in the tail
 TITLE = "step profile"
 _DONE = set()
 _CATS = (
@@ -123,7 +123,7 @@ def _summarize(prof, stage, own_lines):
     _LINES.append("[kprof]   by category: " + "; ".join(f"{c} {ms:.1f} ms ({100 * ms / max(tot, 1e-9):.0f}%)"
                                                      for c, ms in cats.most_common()))
     for e in ev[:_ROWS]:
-        _LINES.append(f"[kprof]   {_dev_us(e) / 1e3:8.2f} ms {e.count:5d}x  {e.key[:100]}")
+        _LINES.append(f"[kprof] {_dev_us(e) / 1e3:7.2f} ms {e.count:4d}x {e.key[:72]}")
 
 
 def report():

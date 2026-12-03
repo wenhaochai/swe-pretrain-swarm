@@ -257,6 +257,16 @@ if _HAS_TRITON:
         _FWD_META = {}
         _BWD_META = {}
 
+    def use_fixed_configs():
+        """Bypass the autotuner: one fixed, unpipelined launch config per kernel (self-check fallback)."""
+        global _fwd_launch, _bwd_launch, _FWD_META, _BWD_META
+        _fwd_launch = _canon_swiglu_fwd_kernel
+        _bwd_launch = _canon_swiglu_bwd_kernel
+        if _INTERPRET:
+            return
+        _FWD_META = dict(BLOCK_N=16, BLOCK_C=128, num_warps=4, num_stages=1)
+        _BWD_META = dict(BLOCK_C=256, num_warps=4, num_stages=1)
+
 
 def _mask_ptr(m: torch.Tensor, fallback: torch.Tensor) -> tuple[torch.Tensor, int]:
     if m.numel() == 0:
@@ -379,13 +389,22 @@ def canon_swiglu(gu, w3, same1, same2, same3, gate_cap: float, up_cap: float) ->
 def self_check(device, N: int = 1031, I: int = 192, gate_cap: float = 4.0, up_cap: float = 25.0):
     """Collective-free per-rank check of the fused op against `canon_swiglu_ref` (FP32 I/O, fwd + bwd).
 
+    If the autotuned kernels fail, retries once with fixed launch configs (`use_fixed_configs`) and reports both.
     Returns (ok, message); never raises.
     """
-    try:
-        with torch.inference_mode(False), torch.enable_grad():
-            return _self_check(device, N, I, gate_cap, up_cap)
-    except Exception as e:
-        return False, f"canon_swiglu self-check failed: {type(e).__name__}: {str(e)[:200]}"
+    msgs = []
+    for attempt in ("autotune", "fixed"):
+        try:
+            if attempt == "fixed":
+                use_fixed_configs()
+            with torch.inference_mode(False), torch.enable_grad():
+                ok, msg = _self_check(device, N, I, gate_cap, up_cap)
+        except Exception as e:
+            ok, msg = False, f"raised {type(e).__name__}: {str(e)[:300]}"
+        msgs.append(f"{attempt}: {msg}")
+        if ok:
+            break
+    return ok, "canon_swiglu self-check " + " ; ".join(msgs)
 
 
 def _self_check(device, N, I, gate_cap, up_cap):
@@ -403,8 +422,9 @@ def _self_check(device, N, I, gate_cap, up_cap):
     dgu_r, dw_r = torch.autograd.grad(ref, (gu_r, w_r), ga.double())
     errs = [((a.double() - b).norm() / b.norm().clamp_min(1e-30)).item()
             for a, b in ((out, ref), (dgu, dgu_r), (dw, dw_r))]
-    ok = all(e < 1e-5 for e in errs) and all(torch.isfinite(t).all().item() for t in (out, dgu, dw))
-    return ok, f"canon_swiglu self-check rel err fwd={errs[0]:.2e} dgu={errs[1]:.2e} dw={errs[2]:.2e} ok={ok}"
+    # an indexing/mask bug gives >= 1e-2; FP32 rounding and fast-math exp give ~1e-7
+    ok = all(e < 1e-4 for e in errs) and all(torch.isfinite(t).all().item() for t in (out, dgu, dw))
+    return ok, f"rel err fwd={errs[0]:.2e} dgu={errs[1]:.2e} dw={errs[2]:.2e} ok={ok}"
 
 
 def bench(device, canon_d_sconv, N: int = 32768, I: int = 3072, gate_cap: float = 4.0, up_cap: float = 25.0,

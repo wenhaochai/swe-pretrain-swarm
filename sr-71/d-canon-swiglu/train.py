@@ -3440,8 +3440,21 @@ def _run_main():
         if world > 1:
             dist.all_reduce(cs_flag, op=dist.ReduceOp.MIN)
         M.USE_CANON_SWIGLU = bool(int(cs_flag.item()))
+        cs_msgs = [cs_msg]
+        if world > 1:
+            try:
+                cs_msgs = [None] * world
+                dist.all_gather_object(cs_msgs, cs_msg)
+            except Exception as e:
+                cs_msgs = [cs_msg, f"(gather failed: {type(e).__name__})"]
+        if rank == 0:
+            by_msg = {}
+            for r_i, m_i in enumerate(cs_msgs):
+                by_msg.setdefault(str(m_i), []).append(r_i)
+            for m_i, ranks in by_msg.items():
+                KP.note(f"[canon_swiglu] ranks {ranks}: {m_i}")
         cs_ab = M.USE_CANON_SWIGLU and device.type == "cuda" and args.cs_abba > 0
-        if device.type == "cuda" and M.USE_CANON_SWIGLU and args.cs_bench:
+        if device.type == "cuda" and M._inkling_canon_swiglu._HAS_TRITON and args.cs_bench:   # also when the check failed: diagnostics
             cs_extra = {}
             try:   # sr-66/sr-67 fused Canon-D + SwiGLU (sr-67/wip, inkling_canond_swiglu.py): timed for comparison only
                 import inkling_canond_swiglu as CDS67
@@ -3450,6 +3463,8 @@ def _run_main():
                 )
             except Exception as e:
                 print(f"[canon_swiglu] sr67 import failed: {type(e).__name__}: {e}", flush=True)
+                if rank == 0:
+                    KP.note(f"[canon_swiglu] sr67 import failed: {type(e).__name__}: {str(e)[:150]}")
             cs_bench_msg = M._inkling_canon_swiglu.bench(
                 device, M.canon_d_sconv, I=int(M.CONFIG["inter"]), extra=cs_extra
             )
@@ -3458,7 +3473,7 @@ def _run_main():
         if rank == 0:
             print(f"[canon_swiglu] {cs_msg} | all-rank enabled={M.USE_CANON_SWIGLU} abba={cs_ab}", flush=True)
             print(f"[canon_swiglu] {cs_bench_msg}", flush=True)
-            KP.note(f"[canon_swiglu] {cs_msg} | all-rank enabled={M.USE_CANON_SWIGLU} abba={cs_ab}")
+            KP.note(f"[canon_swiglu] all-rank enabled={M.USE_CANON_SWIGLU} abba={cs_ab}")
             KP.note(f"[canon_swiglu] {cs_bench_msg}")
 
         if args.compile and device.type == "cuda":
