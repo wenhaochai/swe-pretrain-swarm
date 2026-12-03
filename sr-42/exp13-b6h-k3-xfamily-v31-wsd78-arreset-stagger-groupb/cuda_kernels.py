@@ -551,6 +551,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         )
 
 
+@torch.inference_mode(False)
 def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device, softcap_mode: int = 0) -> bool:
     """Strict pre-clock numerical equivalence self-test on GPU against exact FP32 HomoConj-CE (modes 0..3)."""
     sc_req = int(softcap_mode)

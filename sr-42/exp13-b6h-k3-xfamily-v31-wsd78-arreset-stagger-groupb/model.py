@@ -29,6 +29,7 @@ import inkling_ckpt as _inkling_ckpt
 from inkling_dyn_sconv import dyn_sconv_triton
 from inkling_hydra_msconv import hydra_msconv
 from inkling_static_sconv import static_sconv_triton, canon_sconv_triton
+from inkling_canond_swiglu import canond_swiglu_packed
 from inkling_attn_fourier import projected_rel_proj as _projected_rel_proj
 import lexical as LEX
 from short_decode import decode as _short_decode
@@ -432,6 +433,7 @@ class _EnsureContigGrad(torch.autograd.Function):
         return dout if dout.is_contiguous() else dout.contiguous()
 
 
+@torch.inference_mode(False)
 def get_fa3_caps(H: int = 16, KV: int = 16, hd: int = 64):
     key = (H, KV, hd)
     if key in _FA3_CAPS:
@@ -1839,7 +1841,8 @@ class MessageGate(nn.Module):
         self.message_gate_proj = nn.Linear(gate_rank, hidden, bias=False)
 
     def forward(self, h: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
-        return _MSG_GATE(
+        fn = _MSG_GATE if (self.training and torch.is_grad_enabled()) else _msg_gate_fn
+        return fn(
             h, m, self.down_proj.weight, self.forget_gate_proj.weight, self.message_gate_proj.weight, self.eps
         )
 
@@ -2003,18 +2006,19 @@ def _mlp_normed_and_sconv(
     if canon_d_w is not None:
         gu = _GateUpCat.apply(h, wg.to(act_dt), wu.to(act_dt))
         cd_w = canon_d_w if canon_d_gain == 1.0 else (canon_d_w * canon_d_gain)
-        gu = canon_sconv_triton(gu, cd_w, doc_start)
-        gate_t, up_t = gu.split((wg.size(0), wu.size(0)), dim=1)
-        gate = gate_t.float()
-        up = up_t.float()
+        I_mlp = wg.size(0)
+        act = canond_swiglu_packed(
+            gu, cd_w[:, :, :I_mlp], cd_w[:, :, I_mlp:], doc_start, float(gate_cap), float(up_cap)
+        )
     elif pack_mlp_fwd:
         gate_t, up_t = _GateUp.apply(h, wg.to(act_dt), wu.to(act_dt))
         gate = gate_t.float()
         up = up_t.float()
+        act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(act_dt)
     else:
         gate = F.linear(h, wg.to(act_dt)).float()
         up = F.linear(h, wu.to(act_dt)).float()
-    act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(act_dt)
+        act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(act_dt)
     out = F.linear(act, wd.to(act_dt))
     return static_sconv_triton(out, pm_sconv_w, doc_start).float()
 
@@ -2059,7 +2063,8 @@ class HydraMSConvSource(nn.Module):
 
     def forward(self, x0: torch.Tensor, doc_start: torch.Tensor, act_dt: torch.dtype) -> torch.Tensor:
         cat_f32 = hydra_msconv(x0, self.taps24, doc_start)
-        return _HYDRA_POST(cat_f32, self.proj.weight, self.eps, act_dt)
+        fn = _HYDRA_POST if (self.training and torch.is_grad_enabled()) else _hydra_post_fn
+        return fn(cat_f32, self.proj.weight, self.eps, act_dt)
 
 
 _SLIDE_PRE = _sliding_attn_pre
@@ -2191,7 +2196,7 @@ class InklingBlock(nn.Module):
             self.register_parameter("post_mlp_scale", None)
 
         if bool(c.get("use_x0_mlp_anchor", False)):
-            self.x0_mlp_gate = nn.Parameter(torch.zeros(1))
+            self.x0_mlp_gate = nn.Parameter(torch.full((1,), float(c.get("x0_mlp_init", 0.08))))
         else:
             self.register_parameter("x0_mlp_gate", None)
 
@@ -2219,6 +2224,7 @@ class InklingBlock(nn.Module):
         doc_start, doc_end, log_scale, cu_seqlens = meta
         dtype = hidden_states.dtype
         w_ve = self.w_ve.weight if self.w_ve is not None else None
+        use_compiled = self.training and torch.is_grad_enabled()
         if self.is_sliding:
             if messages is None or self.q_msg_gate is None:
                 q_in = k_in = v_in = _BLOCK_AR_LN(
@@ -2232,7 +2238,8 @@ class InklingBlock(nn.Module):
                 q_in = rms_norm_f32(self.q_msg_gate(h_in, qm), self.input_layernorm, self.eps).to(dtype)
                 k_in = rms_norm_f32(self.k_msg_gate(h_in, km), self.input_layernorm, self.eps).to(dtype)
                 v_in = rms_norm_f32(self.v_msg_gate(h_in, vm), self.input_layernorm, self.eps).to(dtype)
-            q, k, v, rel_states, sinks = _SLIDE_PRE(
+            fn_slide = _SLIDE_PRE if use_compiled else _sliding_attn_pre
+            q, k, v, rel_states, sinks = fn_slide(
                 q_in, k_in, v_in,
                 self.q_proj.weight, self.q_canon, self.q_scale,
                 self.k_proj.weight, self.k_sconv,
@@ -2262,7 +2269,8 @@ class InklingBlock(nn.Module):
                 q_in = rms_norm_f32(qh, self.q_input_layernorm, self.eps).to(dtype)
                 k_in = rms_norm_f32(kh, self.k_input_layernorm, self.eps).to(dtype)
                 v_in = rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
-            q, k, v, rel_states, sinks = _FULL_PRE(
+            fn_full = _FULL_PRE if use_compiled else _full_attn_pre
+            q, k, v, rel_states, sinks = fn_full(
                 q_in, k_in, v_in,
                 self.q_proj.weight, self.q_canon, self.q_scale,
                 self.k_proj.weight, self.k_sconv_static, self.k_sconv_proj.weight,
@@ -2274,7 +2282,8 @@ class InklingBlock(nn.Module):
                 self.q_canon_gain,
             )
         if ve is not None and ve_gate is not None:
-            v = _APPLY_VE(v, v_in, ve, ve_gate)
+            fn_ve = _APPLY_VE if use_compiled else _apply_ve_fn
+            v = fn_ve(v, v_in, ve, ve_gate)
         return q, k, v, rel_states, sinks, q_in
 
     def _forward_attn(self, q, k, v, rel_states, sinks, meta):
@@ -2304,7 +2313,9 @@ class InklingBlock(nn.Module):
         doc_start, doc_end, log_scale, cu_seqlens = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
-        a_f32 = _ATTN_POST(
+        use_compiled = self.training and torch.is_grad_enabled()
+        fn_attn_post = _ATTN_POST if use_compiled else _attn_out_and_sconv
+        a_f32 = fn_attn_post(
             attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
             self.post_attn_sconv, doc_start,
         )
@@ -2325,7 +2336,8 @@ class InklingBlock(nn.Module):
             )
             if self.x0_mlp_gate is not None and x0 is not None:
                 mlp_h = (mlp_h.float() + self.x0_mlp_gate.float() * x0.float()).to(dtype)
-            m_f32 = _MLP_POST_NORMED(
+            fn_mlp_normed = _MLP_POST_NORMED if use_compiled else _mlp_normed_and_sconv
+            m_f32 = fn_mlp_normed(
                 mlp_h,
                 self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
                 self.canon_d, self.post_mlp_sconv, doc_start,
@@ -2336,7 +2348,8 @@ class InklingBlock(nn.Module):
             m_in = self.mlp_msg_gate(m_in, messages[3])
             if self.x0_mlp_gate is not None and x0 is not None:
                 m_in = m_in + self.x0_mlp_gate.float() * x0.float()
-            m_f32 = _MLP_POST(
+            fn_mlp_post = _MLP_POST if use_compiled else _mlp_and_sconv
+            m_f32 = fn_mlp_post(
                 m_in, self.post_attention_layernorm,
                 self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
                 self.canon_d, self.post_mlp_sconv, doc_start,
@@ -2513,7 +2526,7 @@ class Inkling2Mini(nn.Module):
                 blk.post_attn_scale.fill_(a_sub_init)
                 blk.post_mlp_scale.fill_(m_sub_init)
             if blk.x0_mlp_gate is not None:
-                blk.x0_mlp_gate.zero_()
+                blk.x0_mlp_gate.fill_(float(self.c.get("x0_mlp_init", 0.08)))
             if blk.q_canon is not None:
                 blk.q_canon.zero_()
             if blk.canon_d is not None:
