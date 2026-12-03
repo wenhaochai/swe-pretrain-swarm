@@ -12,3 +12,7 @@ Both arms at each seed trained from scratch for 32 updates at T256×B2 (16,384 t
 | 19 | Disjoint | 3.37052 | 3.35734 | −0.01318 [−0.02964,+0.00031] | 20/32 |
 
 All four point estimates favor restored argument labels on v2. The seed-19 disjoint interval includes zero. Paired repository intervals are conditional on these fits; they do not estimate seed variability or establish an official GPU dev result. No change to either official archive.
+
+## Preflight and installed-scorer check
+
+`TMPDIR` outside `/workspace/.claude-code/tmp` was required for `preflight.py` subprocess execution. On a train-only fixture, both staged directories passed `files`, `budget_json`, `budget_stop`, `lint`, `paths`, `nanotb_api`, `model_import`, two-rank CPU `train` (2 clocked steps, exited 0) and `grad_modes` (`max_diff=0.0`, `finite=True`). `preflight.py`'s `score` check failed with `TypeError: run() got an unexpected keyword argument 'stateless'` because `/task/nanotb/score.py` in this container predates that keyword. `check_installed_score.py` separately ran the installed scorer (outside `inference_mode` during `load_model`, then `inference_mode` on `logits` and replay) and passed roundtrip, offsets, causal, finiteness and exact replay for both arms. Neither archive changed.

@@ -1,5 +1,5 @@
-#a19602f: matched argument-only cropped-prefix screen on v2; both official archive hashes unchanged.
-Local v2 D112/32 steps: treatment minus control, original/disjoint ΔBPB −0.01651/−0.01700 (7), −0.03146/−0.01318 (19).
-Three of four paired repository intervals exclude zero; 250/363 additional argument targets, all native labels preserved.
-Official v1 Job 13 queued; existing guarded watcher can launch v2 control once after completion. Check receipt before any call.
-Use only a qualifying same-version control for the v2 treatment; no v1 treatment submission and no official v2 result yet.
+Hypothesis (#a19602f): argument-only labels in the latter half of cropped v2 warmup prefixes lower tool-argument BPB.
+Next tarball: /workspace/sr45-staged/dataref-v2-prefix.gaydo1/control.tar.gz sha256=d257f6cda729ce03b5468a924078c328fa7790453baa14ecac67301821dbedef.
+Staged treatment: /workspace/sr45-staged/dataref-v2-prefix.gaydo1/partial.tar.gz sha256=18695b99ecfbeea08c34413e14f48067cbf1d6f0a786d7570ba572f46ecbd843.
+Expected: qualifying <=900 s v2 baseline (~848 s, ~0.216 BPB per nanotb/489); local v2 deltas −0.0165/−0.0170 and −0.0315/−0.0132.
+Next step: wait for queued v1 Job 13 to finish, submit v2 control once, then submit partial.tar.gz against that control.
