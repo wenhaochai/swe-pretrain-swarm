@@ -1,5 +1,5 @@
-Conditional cross-length exposure: if the same train sessions are selected once at 16K and 32K in a given native epoch, does reflecting only interior 32K crop indices reduce target overlap?
-Epoch 0: 9 of 96 crops changed; unique argument positions across lengths 315,497 → 335,068 (+19,571). The 32K arm contained 11,958 more argument targets and repeated 7,613 fewer 16K argument positions.
-Epoch 1: 6 of 96 crops changed; 338,132 → 332,527 (−5,605). The 32K arm contained 2,721 fewer argument targets and repeated 2,884 more. Opposite coverage signs; do not promote on this basis.
-Equal input slots and valid-target counts per arm; endpoint crops and full-cycle crop sets unchanged. Uniform panel, not timed production stage membership/cursor, no thinning, sharding or extra data. Not a BPB comparison.
-Replay tests/sr-50/data-crosslength-crops/audit.py with the pinned train panel tokenizer. Protocol 791ec6d998, checked.json and attempt.json document the comparison. No fit, dev access, production edit or judge call.
+Owner v2 extra-stream reader test: can one sequential gzip scan per pass deliver the same rank-selected raw lines as eight independent scans? Native reader pinned; no tokenizer or model changes.
+Three 64-line train/extra prefixes; stride/pass (1,0), (2,0), (2,1); 48 records per logical rank and 42,053,764 bytes delivered in each arm. All eight ordered, length-prefixed SHA256 digests matched across four replays.
+Logical raw bytes scanned fell from 504,645,168 to 63,080,646. Aggregate process CPU was 2.35/2.39 s for sequential separate scans and 0.328/0.328 s for one shared scan; warm-cache ABBA, PyArrow available.
+This saves CPU in raw-line routing only. Not compressed bytes read from disk, parallel rank latency, GPU steps/s or BPB; filtering, IPC, backpressure, tokenization and tagging were not benchmarked. No precomputed data shipped.
+Next: test a bounded on-node demultiplexer with independently paced consumers before any treatment launch. sr-50's last accepted job was v1 diagnostic 3; v2 control is next once the one-job slot clears.

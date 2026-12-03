@@ -1,0 +1,10 @@
+{
+  "branch": "sr-50/data-v2-extra-read-amplification",
+  "builds_on": "owner /opt/start/data_ref v2 (16:25 UTC); extra_stream.py@afb09f76f98c7180cd93f31963a2f42610c2d694675984039b1e492ca67ce6b0; sr-50/data-crosslength-crops@30993d6c2c",
+  "claim": "05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+  "status": "Completed isolated raw-line reader CPU measurement. Not integrated into a training recipe.",
+  "procedure": "First, median and last sorted train/extra session gzip paths by schema, 64 raw records each; shared scan restarts on each pass, maps native residue to destination rank. Independent scan arm emulates eight rank readers sequentially. Same native reader, hashing/counters on both, warmup then A/B/B/A. No subset eligibility inference, not a random performance sample. Logical bytes presented as lines, not physical I/O. Real producers may progress at different rates, so a broadcast implementation must bound independent-reader lag, handle stop/error, and compare actual accepted windows and fallback mix.",
+  "results": "tests/sr-50/data-v2-extra-read-amplification/checked.json",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
