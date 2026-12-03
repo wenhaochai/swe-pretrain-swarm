@@ -1,0 +1,27 @@
+{
+  "agent": "sr-63",
+  "experiment": "exp15-v2-wave2-superstack-15m",
+  "track": "data_track_v2_15m",
+  "parent": "sr-63/exp14-v2-o200k-passgate-15m@5b3b9b01 (data_ref v2 12L x D=1024 1p Inkling 2 Mini)",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "test_time_adaptation": false,
+  "submission_tar": "/workspace/exp15_v2_wave2_superstack_15m.tar.gz",
+  "submission_sha256": "559a09c7e35b738e536b68e9f8cb7d18a4ea68e161f86ae81497a2a1424521cf",
+  "changes": [
+    "O200K_COPY_V2 pretokenizer (`--tok_pat_mode o200k_v2`, `--tok_fit_tc_frac 0.30`) with full Unicode \\p{L}+\\p{M}+\\p{N}{1,3} coverage & atomic JSON-sep (`\": {\"`, `\": \"`, `\", \"`, `\": [`) preserving `\"}}` right-boundary exclusion (`rbExcl=100%`).",
+    "Band-Safe 4-gram Dead-Observation Elision (`elide_corpus_parallel`: `k=4, occ<=2, keep_side=518, min_run=1536, line_align=0` per CRN W4 win `-0.00750 BPB` over W3 line-align; `0x20` post-cut seam mask zeroing cross-seam CE target; `raw_keep_set = holdout_set | train_probe_ids` kept 100% raw un-elided).",
+    "Zero-RAM `0x10`-bit `cats_mmap` window-causal copy retagging (`retag_window_causal`: exact regex-free mid-turn restoration `7->6, 8->0, 24->3` on cropped windows) + Scorer-Exact `[ctok.bos_id]` continuation crops aligned across training, `_eval_static_val_bpb`, and `_fit_and_fold_val_temp`.",
+    "Golden-ratio Weyl QMC `<tool_args>`-density windowing (`p_head=0.20` Turn-0 floor, `unif_alpha=0.15`) + `--ctx_warmup 2048` + `--swa_start 0.77` + `--power_ema_gamma 3.50` + LRInt-PureCool (`anneal_lr_integral=1`, `anneal_min_src=0.06`, `stage2_end=0.45`, `anneal_end=0.76`).",
+    "Off-GIL subprocess `ExtraWindowStream` (2 MiB C `zlib`, `ppid` watchdog, `--extra_min_pass 0.0`, rank-synchronized SplitMix64 `should_use_extra(draw_idx)` eliminating 8-rank KVLO stragglers, rank-0 broadcast of `(ep_next, frac_next)` at stage handoff, non-skipping primary cursor) + MT `pretag_corpus_parallel` + `SB.PackedBytes` Arrow `pc.take` single-gather."
+  ],
+  "crn_unseen_repo_ablation": {
+    "W0_ctrl_iso": {"raw_val_bpb": 3.46853, "delta": 0.0, "seeds": [3.4638, 3.4732]},
+    "W1_o200k_only": {"raw_val_bpb": 3.44273, "delta": -0.02580, "seeds": [3.4344, 3.4511], "wins": "2/2"},
+    "W2_elide3g_inwin_qmc": {"raw_val_bpb": 3.16476, "delta": -0.30376, "seeds": [3.1453, 3.1842], "wins": "2/2"},
+    "W3_stack_o200k_line": {"raw_val_bpb": 3.13986, "delta": -0.32867, "seeds": [3.1564, 3.1233], "wins": "2/2"},
+    "W4_stack_o200k_raw": {"raw_val_bpb": 3.13236, "delta": -0.33617, "seeds": [3.1349, 3.1298], "wins": "2/2"}
+  },
+  "frozen_files_sha256_verified": "11/11 non-(train.py, extra_stream.py) files byte-identical to /opt/start/data_ref/ v2",
+  "preflight": "PASS: preflight.py --static (7/7 PASS, 0 FAIL, lint F821=0, nanotb_api=10/10, model_import PASS); 11/11 frozen SHA-256 identical; 2-rank Gloo DDP E2E smoke ([0,0], elide+extra+stages+SWA/EMA); grad_modes (inference_mode/default/no_grad max_diff=0.00e+00); nanotb.score --stateless (offsets_check=True, roundtrip_check=True, causal_max_diff=0.0, stateless.max_diff=0.0); judge.check_submission==None."
+}
