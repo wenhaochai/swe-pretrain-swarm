@@ -30,6 +30,14 @@ def manifest(stock):
 def positive(x):return type(x) in (int,float) and math.isfinite(x) and x>0
 
 
+def wall_parts(n):
+    total,train,score=(n[k] for k in ('total_seconds','train_wall_seconds','score_seconds'))
+    need(all(positive(v) for v in (total,train,score)), 'invalid official wall interval')
+    gap=total-train-score
+    need(gap>=-1e-6, 'official subintervals exceed total')
+    return dict(train_wall_s=train,score_wall_s=score,train_score_gap_s=gap,score_fraction=score/total)
+
+
 def audit(text,record):
     arms=[s for s in (False,True) if manifest(s)==record['files_sha256']];need(len(arms)==1,'not a staged v2 payload');stock=arms[0]
     n=record['numbers'];need(all(n.get(k) is True for k in ('ok','roundtrip_check','causal_check','offsets_check','stateless_check')) and n.get('test_time_adaptation') is False,'official scorer checks')
@@ -43,12 +51,12 @@ def audit(text,record):
         # Intersect intervals for the same unrounded stage duration: cumulative time,
         # mean time/step and rounded throughput must all agree.
         tokens=steps*math.prod(shape);lo=max(end-prev-.0100001,steps*(sec-.0000050001),tokens/(rate+.500001));hi=min(end-prev+.0100001,steps*(sec+.0000050001),tokens/(rate-.500001));need(lo<=hi,'inconsistent stage arithmetic');prev=end
-    need(sum(r['steps'] for r in rows)==n['steps'],'official step count');return dict(id=record['id'],arm='stock' if stock else 'batch',policy=policy,ckpt=int(c),split_ckpt=int(s),peak_preflight_gib=float(peak),device=f['device'],steps=n['steps'],official_seconds=n['total_seconds'],argument_bpb=n['dev_bpb_tool_args'],stages=rows)
+    need(sum(r['steps'] for r in rows)==n['steps'],'official step count');return dict(id=record['id'],arm='stock' if stock else 'batch',policy=policy,ckpt=int(c),split_ckpt=int(s),peak_preflight_gib=float(peak),device=f['device'],steps=n['steps'],official_seconds=n['total_seconds'],wall=wall_parts(n),argument_bpb=n['dev_bpb_tool_args'],stages=rows)
 
 
 def compare(a,b):
     need({a['arm'],b['arm']}=={'stock','batch'} and a['device']==b['device'],'not matched devices or arms');stock,batch=(a,b) if a['arm']=='stock' else (b,a)
-    same=stock['policy']==batch['policy'];return dict(same_checkpoint_policy=same,observed_stock_over_batch=[s['step_s']/b['step_s'] for s,b in zip(stock['stages'],batch['stages'],strict=True)],interpretation='within-policy stage means' if same else 'different workloads; not an isolated reduction timing')
+    same=stock['policy']==batch['policy'];delta={k:batch['wall'][k]-stock['wall'][k] for k in ('train_wall_s','score_wall_s','train_score_gap_s')};return dict(batch_minus_stock_seconds=dict(total=batch['official_seconds']-stock['official_seconds'],**delta),same_checkpoint_policy=same,observed_stock_over_batch=[s['step_s']/b['step_s'] for s,b in zip(stock['stages'],batch['stages'],strict=True)],interpretation='within-policy stage means' if same else 'different workloads; not an isolated reduction timing')
 
 
 if __name__=='__main__':
