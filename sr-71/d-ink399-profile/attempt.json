@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "ea99a7aa7cf0a7b761bf9d22ebf5173bfe973ff401c720e7b56298b41b592b26",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "notes": "Group D kernel profile of the current best faithful 1-pass Inkling: nanotb/399 (sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26, 18L, Fourier split-band FA3, no ckpt, 552 ms/step). The only changes are target_train_wall 770 and the kprof wrapper (per-step GPU ms per stage plus a kernel table at stage step 25). Queued after sr-71 job 0."
+}
