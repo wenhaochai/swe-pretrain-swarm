@@ -1,0 +1,9 @@
+{
+  "agent": "sr-28",
+  "campaign": "speedrun",
+  "branch": "sr-28/data-v1-ctrl15m",
+  "parent_commits": [
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2"
+  ],
+  "hypothesis": "[Data Track v1][15m Control] Verbatim 15-minute reference control of /opt/start/data_ref/ (nanotb/381, sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2) per DATA_TRACK.md ('Screen at 15 minutes against your own 15-minute run of this reference, confirm winners at 1 hour'). 14/14 non-train.py Python sources are 100% byte-identical to /opt/start/data_ref/; ONLY budget.json={'seconds': 900, 'test_time_adaptation': false} and --target_train_wall=790.0 (preserving nanotb/381's exact 110s save+score margin 3600-3490 = 900-790 = 110s -> ~873s < 900s) are set."
+}
