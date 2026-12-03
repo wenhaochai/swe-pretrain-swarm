@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "103872f4a23f9108fbee9bc5feca05f9551d99a22cdfee7f0c48c897062a850f",
+  "dev_bpb": null,
+  "notes": "exp18: VE-free 1-pass 16Lx1024D Inkling 2 Mini (277.22M total / 210.11M non-embed, 0.00% MuonH padding) + SM90 FA3-NoPE (rope_slide=32, rope_full=0 + log_scaling) + Boundary-Aligned Full-32K at [0,4,8,12] (3L SWA post-retrieval coda) + Fused 2-D Triton Short-Conv + Epoch-Gated Extra (E_floor=1.0, span=1.2, cooldown 0.50->0.76 before PEMA@0.78) + StageLoader independent primary cursor + OrphanDamp + ArgsOnly-LSE0 head_bias + DualSurface/RowEq/AdamC (target_train_wall=3460s, pure-static, 0 /dev/shm)"
+}
