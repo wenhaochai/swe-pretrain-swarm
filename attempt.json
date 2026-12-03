@@ -3,7 +3,7 @@
   "group": "B",
   "tag": "[B][6h]",
   "experiment": "exp17-c6h-heterok3-inkling-post-asym23-wsd78-ls-idtau",
-  "builds_on": "sr-38/exp15-groupb-inkling16l-dct-msar-canond-ls-idtau-2h4@44ad7b5d",
+  "builds_on": "sr-38/exp15-groupb-inkling16l-dct-msar-canond-ls-idtau-2h4@10f99c8b",
   "co_builds_on": [
     "/opt/start/arch/inkling_2_mini",
     "sr-66/exp08-c6h-heterok3-softcap-pema-extra@dfc37d6d",
@@ -17,8 +17,9 @@
   "pure_static": true,
   "test_time_adaptation": false,
   "model": "K=3 Pure-Static Heterogeneous Inkling 2 Mini Ensemble: M0 fast16_d1024_b4 (16L x 1024D, inter=3072, H=16, KV=4, blk=4, full@[3,7,11,15], DenseVE-b4, 284.52M, 0.00% WS=8 pad) + M1 deep24_d1024_b6 (24L x 1024D, inter=2816, H=16, KV=4, blk=6, full@[5,11,17,23], DenseVE-b3, 373.67M, 1.41% WS=8 pad) + M2 wide12_d1536_b3 (12L x 1536D, inter=4608, H=24, KV=4, blk=3, full@[2,5,8,11], DenseVE-b3, 461.75M); all 3 members carry BoundaryMSAR12, Canon-D SwiGLU (Su 2025), Orthonormal DCT-II Split-Band FA3, SublayerScale(2.0, 0.5), SmearGate, DualSurface (folded), ArgsOnly-LSE0(8.0) head_bias, SM90-fused post_asym23 asymmetric logit softcap, exact post-softcap 2D_LP + causal Empirical-Bayes id_inv_tau[ids[t]], and BF16 eval precast excluding rel_proj; blended via 2-fold OOF Hybrid Linear + PoE (weights, beta_geo, tau_ens)",
-  "data": "100% README §1.2 zero-hardcoding Group B Data Efficiency v5 (shared single-pass CopyTikTok V=32,768 + parallel retokenization/pretag + AsyncMetadataScanner + DSIR-13 /data/train/extra discovery computed once across all 3 members, with per-member seed/curriculum diversity: M0 seed+0 p=0.25/0.15 w=2.20/1.10, M1 seed+101 p=0.28/0.16 w=2.30/1.05, M2 seed+202 p=0.22/0.14 w=2.10/1.15; 48-doc repo-disjoint calibration pool val_sel=24 + aux_cal=24 keeping unseen_val=24 untouched)",
+  "data": "100% README \u00a71.2 zero-hardcoding Group B Data Efficiency v5 (shared single-pass CopyTikTok V=32,768 + parallel retokenization/pretag + AsyncMetadataScanner + DSIR-13 /data/train/extra discovery computed once across all 3 members, with per-member seed/curriculum diversity: M0 seed+0 p=0.25/0.15 w=2.20/1.10, M1 seed+101 p=0.28/0.16 w=2.30/1.05, M2 seed+202 p=0.22/0.14 w=2.10/1.15; 48-doc repo-disjoint calibration pool val_sel=24 + aux_cal=24 keeping unseen_val=24 untouched)",
   "optim_sched": "Sequential K=3 ShardedInklingMuonH (Polar Express, Amsel et al. 2025 arXiv:2505.16932; Liu et al. 2025 arXiv:2502.16982) with dynamic unused-wall redistribution + collective-safe none->split->full VRAM probe + inter-member torch._dynamo.reset() / VRAM cleanup + Long Linear WSD (wsd_decay=0.78, stable_end=0.22, mom_cooldown=1, z_loss=0.0, ls_nonargs=0.25) + Horizon-scaled LR (Bjorck et al. 2024 arXiv:2409.19913) + EDM2 Power-EMA (Karras et al. 2024 arXiv:2312.02696) + Sphere-SWA + Per-Member Post-Softcap 2D_LP & id_inv_tau + Single-Pass Chunked 2-Fold OOF Hybrid Linear+PoE Ensemble Calibration",
   "target_train_wall": 20350.0,
-  "budget_seconds": 21600
+  "budget_seconds": 21600,
+  "submission_sha256": "d660aad82edccbd38425437ccbc45a99d4a5d3c8a726905ebdc28af4f934daf3"
 }
