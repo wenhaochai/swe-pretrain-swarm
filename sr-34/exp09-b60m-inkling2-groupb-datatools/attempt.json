@@ -3,7 +3,22 @@
   "group": "B",
   "setup": "60m",
   "name": "exp09-b60m-inkling2-groupb-datatools",
-  "status": "queued (job 5, paired against nanotb/378 = 0.15438)",
+  "status": "completed (job 5: dev_bpb_tool_args=0.154023 vs paired control nanotb/378=0.15438, delta=-0.00036)",
+  "result": {
+    "ok": true,
+    "dev_bpb_tool_args": 0.15402297854375435,
+    "dev_bpb": 0.15636311405652578,
+    "dev_bpb_tool_call": 0.1385202382942703,
+    "dev_bpb_reply": 0.2862652703216626,
+    "steps": 3632,
+    "train_wall_seconds": 3498.856226148084,
+    "score_seconds": 62.906098818872124,
+    "total_seconds": 3561.775601295987,
+    "causal_check": true,
+    "stateless_check": true,
+    "roundtrip_check": true,
+    "dev_access": 0
+  },
   "budget_seconds": 3600,
   "test_time_adaptation": false,
   "builds_on": [

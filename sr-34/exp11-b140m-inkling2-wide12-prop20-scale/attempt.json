@@ -1,0 +1,35 @@
+{
+  "agent": "sr-34",
+  "group": "B",
+  "setup": "2.4h",
+  "name": "exp11-b140m-inkling2-wide12-prop20-scale",
+  "status": "submitted (job 6, fast-lane <= 9000s, paired against #1 Inkling nanotb/447 = 0.137631)",
+  "budget_seconds": 9000,
+  "target_train_wall": 8460.0,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull@99623e55"
+  ],
+  "summary": "[B][2.4h] Pure Group B data-efficiency and multi-epoch scaling over #1 Inkling trunk (Wide-12L x D=1536, nanotb/447 = 0.137631): (1) 2.4h fast-lane compute scaling (target_train_wall=8460.0s <= 9000s, zero /shared/long_run lock, width-scaled est_tok_rate keeping eff_one_win=True, 2x ExtraDSIRPool reservoir 2400 docs / 4096 bins per rank, retok_max_s=240s); (2) Golden-Ratio Stratified <tool_args>-proportional (prop20: gamma=2.0, alpha=0.02) CDF window sampling in bulk_rotate.py (1.2009x <tool_args> yield, ESS=0.796 on /data/train >32K sessions, uniform fallback for zero-args sessions); (3) Verified regularization & head-marginal controls (kept ArgsOnly-LSE0(8.0) after Job 5 showed learnable H5_learn_m2_w85 was only -0.00036 BPB at 1h; kept head_dropout=0.03, wd_emb=0.04, z_loss=0).",
+  "verification": {
+    "prop_window_unit_tests": "PASS (arg_yield > 1.3, zero-arg uniform freq 0.140..0.146 vs 1/7, odd-T fallback OK)",
+    "ddp_8rank_smoke_teardown": "PASS (all 8 ranks exit 0 via destroy_process_group, [prop_win] logged in config.json)",
+    "spec_8_2_isolated_importlib": {
+      "causal_diff": 0.0,
+      "stateless_diff": 0.0,
+      "rel_proj_fp32_guard_bf16_test": "PASS (6/6 params)",
+      "tokenizer_roundtrip": true
+    },
+    "static_compliance": {
+      "dev_hits": 0,
+      "forbidden_hits": 0,
+      "sys_modules_in_model_py": 0,
+      "archive_bytes": 137782
+    }
+  },
+  "paired_control": "nanotb/447 (sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull, 0.137631 in 3461.6s train + 53.6s score)",
+  "submission_sha256": "5c8c947bc2adf8f67be035fc8a453a169f6f196b0dd836f41c3d0aa5a9187d01",
+  "submission_bytes": 137782,
+  "job": 6,
+  "commit_submitted": "sr-34/exp11-b140m-inkling2-wide12-prop20-scale@bf228f9d"
+}
