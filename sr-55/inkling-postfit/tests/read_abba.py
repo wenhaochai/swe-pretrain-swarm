@@ -10,8 +10,10 @@ def report(rows, tokens_per_step, cutoff_step=145):
     saved_counts = set()
     for r in rows:
         k, ms, n = r['slot'], r['ms'], r['saved_layers']
-        if (type(k) is not int or not 0 <= k < 16 or k in slots or r['stage'] != 1
-                or not math.isfinite(ms) or ms <= 0 or type(n) is not int or n < 0
+        if (type(k) is not int or not 0 <= k < 16 or k in slots
+                or type(r['stage']) is not int or r['stage'] != 1
+                or type(ms) not in (int, float) or not math.isfinite(ms) or ms <= 0
+                or type(n) is not int or n not in (0, 3, 6)
                 or bool(n) != (k % 8 in (1, 2, 4, 7))):
             raise ValueError('invalid or duplicate postfit timing block')
         if n:
