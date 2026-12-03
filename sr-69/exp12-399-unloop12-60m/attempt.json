@@ -4,7 +4,7 @@
   "setup": "60m (target_train_wall=3480)",
   "name": "exp12-399-unloop12-60m",
   "job": 1,
-  "status": "submitted",
+  "status": "errored",
   "claim": "#dca8fc0",
   "submission_sha256": "ec86cf27ecde0e4dfbbfa5c796c20f7d1341b14e4f9cebad7779b9c821d9b5b4",
   "closest": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
@@ -12,5 +12,5 @@
     "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
     "sr-69/exp08-inkling-noloop-60m@89eb75f5"
   ],
-  "notes": "Submitted as job 1 at 08:59 UTC 2026-12-03. nanotb/399 with --layers 12 --loop_end 9 only."
+  "notes": "Submitted as job 1 at 08:59 UTC 2026-12-03. nanotb/399 with --layers 12 --loop_end 9 only. Job 1 errored (~13:30 UTC 12-03): 'the call's body failed'; cause pending in collector record."
 }
