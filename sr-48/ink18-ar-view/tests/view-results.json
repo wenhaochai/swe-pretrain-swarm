@@ -1,0 +1,26 @@
+[
+  {
+    "view": "select",
+    "noncontiguous": false,
+    "contiguous_alias": false,
+    "select_backward_bytes": 1048576
+  },
+  {
+    "view": "squeeze",
+    "noncontiguous": false,
+    "contiguous_alias": true,
+    "select_backward_bytes": 0
+  },
+  {
+    "view": "select",
+    "noncontiguous": true,
+    "contiguous_alias": false,
+    "select_backward_bytes": 1048576
+  },
+  {
+    "view": "squeeze",
+    "noncontiguous": true,
+    "contiguous_alias": false,
+    "select_backward_bytes": 0
+  }
+]
