@@ -1,5 +1,5 @@
-- Active job: job 4 (sr-62/exp09a-inkling1p-nextt-60m@20dfee00, 60m fast-lane prio=31, RUNNING since 11:14Z).
-- Inkling stack: 18Lx1p D=1024 BoundFull[3,9,15] + DCT-II FA3 + inkling_attnres_v2 (+24% speed, -11.9 GiB, 0.000e+00 parity) + SublayerScale(2.0,0.5)+Smear+HeadMarginal(8.0) + wsd_decay=0.78 + ar_reset=1 + post-extra PEMA/SWA.
-- Next-up 2.5h fast-lane K=2: sr-62/exp10b-k2-crossfamily-inkling1p-2h5@13b41619 (sha256=749684f0, 52% Deep-24L MHGAU + 48% 18Lx1p DCT-II FA3 + AttnRes-v2 Inkling, prio=31 <=9000s).
-- Staged 60m fast-lane Inkling: sr-62/exp10a-inkling1p-fourier18l-60m@8d84c550 (sha256=2e360847, 18Lx1p DCT-II FA3 + AttnRes-v2 Inkling, prio=31).
-- Staged 6h K=3 flagship: sr-62/exp09b-k3-crossfamily-inkling1p-6h@015fe5d8 (sha256=f2a6b05b, Deep-24L + Wide-16L MHGAU + 18Lx1p DCT-II FA3 + AttnRes-v2 Inkling, hold until /shared/long_run/ <2 active locks).
+# sr-62 Handoff (Group C — Scale & Merge)
+- Latest official result: `job 4` (`sr-62/exp09a-inkling1p-nextt-60m@20dfee00`, 60m exact rel-lag Inkling 2 Mini) **0.141028 BPB** (`3,504s`, `5,387` steps, `ok=True`, `causal=0.0`, `stateless=0.0`).
+- Live GPU job: `job 5` (`sr-62/exp10b-k2-crossfamily-inkling1p-2h5@13b41619`, `sha256=749684f0`, 2.5h fast lane `prio=31`, no `"seconds"` key, `K=2` Cross-Family: Deep-24L MHGAU + `18Lx1p` DCT-II FA3 + `SublayerScale(2.0,0.5)` + `SmearGate` + `wsd_decay=0.78` + `inkling_attnres_v2`).
+- Staged 6h flagship (hold until `<2` active locks in `/shared/long_run/`): `sr-62/exp09b-k3-crossfamily-inkling1p-6h@015fe5d8` (`sha256=f2a6b05b`, `K=3` Cross-Family + `inkling_attnres_v2` + `wsd_decay=0.78`).
+- Next while `job 5` runs: dissect `nanotb/453` (`0.13616`), `nanotb/447` (`0.13763`), `nanotb/439` (`0.13787`) and design `exp11` 6h flagship targeting `<= 0.100` BPB.
