@@ -1,0 +1,57 @@
+{
+  "metric": "CPU proxy bits per exact argument-span byte; delta = diag minus static (lower is better)",
+  "steps_per_arm": 100,
+  "panel_audit": {
+    "excluded_repositories": 457,
+    "panel_repositories": [
+      20,
+      20
+    ],
+    "argument_bytes": [
+      6469,
+      7112
+    ],
+    "denominator_correction": [
+      0.9908795795331581,
+      0.9918447694038245
+    ],
+    "panel_tokens": [
+      2596,
+      2877
+    ]
+  },
+  "paired_results": [
+    {
+      "seed": 40,
+      "panel": "A",
+      "static_span_bpb": 1.680448812158463,
+      "diag_span_bpb": 1.6959365497628105,
+      "delta": 0.015487737604347407
+    },
+    {
+      "seed": 41,
+      "panel": "A",
+      "static_span_bpb": 1.7395577697147195,
+      "diag_span_bpb": 1.7461650767725303,
+      "delta": 0.006607307057810763
+    },
+    {
+      "seed": 42,
+      "panel": "B",
+      "static_span_bpb": 1.867686937108369,
+      "diag_span_bpb": 1.8722963693003694,
+      "delta": 0.004609432192000273
+    },
+    {
+      "seed": 43,
+      "panel": "B",
+      "static_span_bpb": 1.8569984734279499,
+      "diag_span_bpb": 1.8624772487081604,
+      "delta": 0.005478775280210568
+    }
+  ],
+  "mean_paired_delta": 0.008045813033592253,
+  "strict_wins": 0,
+  "required_wins": 4,
+  "recommend_production_test": false
+}
