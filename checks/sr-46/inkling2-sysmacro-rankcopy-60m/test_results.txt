@@ -1,0 +1,2 @@
+PASS: 128 oracle cases, real wrappers, identical sparse reference logits, max dense probability error 1.01e-07.
+PASS local CPU scorer: {'sessions': 2, 'bytes_tool_args': 72, 'tta_mode': 'within_window'} causal/stateless max diffs 0.0 0.0
