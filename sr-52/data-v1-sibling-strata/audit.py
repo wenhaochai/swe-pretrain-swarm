@@ -16,7 +16,7 @@ candidate=importlib.util.module_from_spec(candidate_spec); candidate_spec.loader
 
 def fixture():
     n=48; end=np.cumsum(np.arange(n)+60); off=np.column_stack((np.r_[0,end[:-1]],end)); ph=np.arange(n)//2; hold={3,4}; rv=np.resize([-1,0,1,1,0,1],n); names=[str(i//3) for i in range(n)]; repos=[str(i%5) for i in range(n)]
-    for meta,frac,identical in [(None,.75,True),((rv,repos,['']*n),.75,True),((rv*0,repos,names),.75,True),((rv,repos,names),1.,True),((rv,repos,names),.75,False)]:
+    for meta,frac,identical in [(None,.75,True),((rv,repos,['']*n),.75,True),((rv*0,repos,names),.75,True),((rv,repos,names),1.,True),((rv,repos,names),.75,True),((rv,repos,names),.30,False)]:
         p,q=[impl.compute_selection_plan(off,meta,ph,hold,128,True,frac,.5,.16,.22)[0] for impl in (r,candidate)]
         assert not q[list(hold)].any() and np.isfinite(q).all() and (q>=0).all() and (q<=1).all()
         if identical: assert np.array_equal(q,p)
