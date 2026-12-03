@@ -2350,18 +2350,19 @@ def clock_wsd_schedule(
     sde_ramp_steps: int = 32,
     decay_shape: str = "1-sqrt",
 ):
-    """Continuous clock-fraction WSD (`stable_end = 1 - wsd_decay`) with configurable
+    """Continuous clock-fraction WSD (`stable_end = wsd_decay`, decaying over final `1 - wsd_decay`) with configurable
     `1-sqrt` (Hagele et al., NeurIPS 2024), `air` (Affine Inverse-square-Root, arXiv 2610.40362,
     alpha = K/8), `linear`, or `cosine` decay + smooth SDE critical-batch compensation +
     target annealing + MomCooldown + cd_prog for beta2 ramp.
     """
     warm = min(1.0, float(step) / max(1, warmup_steps))
-    stable_end = max(0.0, 1.0 - wsd_decay)
+    stable_end = max(0.0, min(0.99, float(wsd_decay)))
+    decay_dur = max(1e-6, 1.0 - stable_end)
     if t_frac <= stable_end:
         wsd_f = 1.0
         cd_prog = 0.0
     else:
-        cd_prog = min(1.0, max(0.0, (t_frac - stable_end) / max(1e-6, wsd_decay)))
+        cd_prog = min(1.0, max(0.0, (t_frac - stable_end) / decay_dur))
         if decay_shape == "1-sqrt":
             dec_mult = 1.0 - math.sqrt(cd_prog)
         elif decay_shape == "air":

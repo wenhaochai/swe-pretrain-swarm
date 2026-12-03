@@ -28,6 +28,7 @@ if _MODEL_DIR not in _sys.path:
     _sys.path.insert(0, _MODEL_DIR)
 
 import docmeta as _docmeta_mod
+import inkling_attn_fourier as _attn_fourier_mod
 import inkling_attn_fused as _attn_fused_mod
 import inkling_attnres as _attnres_mod
 import inkling_canond_swiglu as _canond_swiglu_mod
@@ -69,6 +70,10 @@ CONFIG = dict(
     sliding_window_size=1024,
     d_rel=16,
     rel_extent=1024,
+    fourier_rel_near=64,
+    fourier_rel_freqs=32,
+    use_xsa_full=True,
+    mlp_down_radius_scale=0.4082482904638631,
     log_scaling_n_floor=8192,
     log_scaling_alpha=0.1,
     qk_l2_clip_threshold=16.0,
@@ -909,6 +914,9 @@ class Block(nn.Module):
             (layer_idx % int(c.get("full_attn_every", 6))) != int(c.get("full_attn_offset", 5))
         )
         self.use_split_band_attn = bool(c.get("use_split_band_attn", True))
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 0))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 32))
+        self.use_xsa_full = bool(c.get("use_xsa_full", False)) and (not self.is_sliding)
         self.is_loop_layer = (int(c["loop_num_passes"]) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
@@ -1104,16 +1112,39 @@ class Block(nn.Module):
 
     def forward_attn(self, q, k, v, rel_states, sinks, meta):
         doc_start, doc_end, _, _, _, _, cu_seqlens, _, _ = meta
+        f_near = int(self.fourier_rel_near)
+        f_freqs = int(self.fourier_rel_freqs)
+        use_fourier = (f_near > 0) and (f_near < int(self.rel_ext)) and (f_freqs > 0)
         if q.is_cuda:
-            _attn_fused_mod.InklingAttnFused.SPLIT_FAR = bool(self.use_split_band_attn)
-            return _attn_fused_mod.inkling_attn_fused(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
-                doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+            if use_fourier:
+                attn_out = _attn_fourier_mod.inkling_attn_fourier(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    f_near, f_freqs,
+                )
+            else:
+                _attn_fused_mod.InklingAttnFused.SPLIT_FAR = bool(self.use_split_band_attn)
+                attn_out = _attn_fused_mod.inkling_attn_fused(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                )
+        else:
+            w_rel = (
+                _attn_fourier_mod.projected_rel_proj(self.rel_proj.weight, f_near, f_freqs)
+                if use_fourier
+                else self.rel_proj.weight
             )
-        return inkling_attn_ref(
-            q, k, v, rel_states, self.rel_proj.weight, sinks,
-            cu_seqlens, self.is_sliding, self.window, self.rel_ext,
-        )
+            attn_out = inkling_attn_ref(
+                q, k, v, rel_states, w_rel, sinks,
+                cu_seqlens, self.is_sliding, self.window, self.rel_ext,
+            )
+        if self.use_xsa_full:
+            v_rep = v.repeat_interleave(self.H // self.KV, dim=1).float()
+            ao_f = attn_out.float()
+            v_n2 = v_rep.pow(2).sum(dim=-1, keepdim=True).clamp_min(1e-6)
+            dot = (ao_f * v_rep).sum(dim=-1, keepdim=True) / v_n2
+            attn_out = (ao_f - dot * v_rep).to(attn_out.dtype)
+        return attn_out
 
     def forward_post(self, attn_out, q_in, hidden_states, normed_blocks: list[torch.Tensor], messages, meta):
         doc_start, _, _, same1, same2, same3, _, _, _ = meta
@@ -1409,10 +1440,13 @@ class Inkling2Mini(nn.Module):
         if self.message_queries is not None:
             self.message_queries.zero_()
 
+        down_r_scale = float(self.c.get("mlp_down_radius_scale", 1.0))
         for blk in self.layers:
             for m in blk.modules():
                 if isinstance(m, nn.Linear) and (m is not blk.ve_proj):
                     m.weight.copy_(tn(m.weight.shape) / math.sqrt(m.weight.shape[1]))
+            if down_r_scale != 1.0:
+                blk.down_proj.weight.mul_(down_r_scale)
             if blk.attn_res_query is not None:
                 blk.attn_res_query.zero_()
             blk.mlp_res_query.zero_()
@@ -1529,6 +1563,7 @@ class Inkling2Mini(nn.Module):
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
             cu_seqlens, N, int(self.c["log_scaling_n_floor"]), float(self.c["log_scaling_alpha"])
         )
+        doc_start._split_band_pack = {}
         sl_bounds = fl_bounds = None
         meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, sl_bounds, fl_bounds)
 

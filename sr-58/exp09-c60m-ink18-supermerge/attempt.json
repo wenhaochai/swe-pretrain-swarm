@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "09233bfd0483ec2b70e9ca8c572d361e9932bdee4b18cd7cee0a101be650f749",
+  "submission_sha256": "6062c00c935f4057898a1af235f08d41f4b9cc33cfb15af08ba64eb3bd382224",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
@@ -7,8 +7,10 @@
   "target_total_seconds": 3505.0,
   "reached": false,
   "status": "staged",
-  "closest": "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
+  "closest": "sr-03/exp08@7a152b26",
   "builds_on": [
+    "sr-03/exp08@7a152b26",
+    "sr-60/exp16@c1a575cd9",
     "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
     "sr-16/exp08-a60m-inkling2-boundfull-unloop",
     "sr-66/exp09b-c6h-inkling2-unloop-hetero3-supermerge",
@@ -16,7 +18,7 @@
     "sr-56/d-single-view-abba",
     "sr-68/exp09-c-xfamily-mhgau-inkling-hydra@adc70f77"
   ],
-  "new": "[C][60m] Pure-Static Unlooped 18Lx1024D Inkling 2 Mini Super-Merge (310.79M total / 243.69M non-embed): SM90 FA3 SPLIT_FAR=True + _BOUNDS_CACHE (sr-72) + zero-copy out.squeeze(0) BlockAttnRes (sr-56) + stride-safe SM90 static_sconv + contiguous @register_fake parity (sr-54/sr-66/sr-68) + Zero-Extra-VRAM Fused SM90 Triton Canon-D + Softcap-SwiGLU (PACKED=True, 0B spills, -54 GEMMs/step, CUDA eval _w_gu_bf16 precast) + Boundary-Aligned BlockAttnRes (blk_sz=3 -> [0,3,6,9,12,15]) + Full-32K ([3,9,15]) & BoundaryLexMixV ([3,6,9,12,15,17]) + Pass-Gated UST-13 extra/ curriculum (start_frac=0.25, min_pass=0.65, pre-warm @0.55, p=0.32, cool=0.76) + unckpt 66 GiB probe + Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0) + DualSurface + PEMA3/Sphere-SWA.",
-  "notes": "Packed sha256=09233bfd0483ec2b70e9ca8c572d361e9932bdee4b18cd7cee0a101be650f749 (130,066 bytes, pure code + budget.json). Staged while Job 4 (exp07_6h_k2_c) is queued. Verified py_compile, banned/dev/sys.modules audit, BlockAttnRes blk_sz=3 boundary alignment ([0,3,6,9,12,15] matching Full-32K [3,9,15]), pass-gated UST-13 schedule, 2-rank Gloo DDP smoke test, isolated python3 -I spec_from_file_location scorer, 2-rank NANOTB_TEST_RANK0_FAIL=1 exit, and nanotb.judge.check_submission==None.",
+  "new": "[C][60m] Pure-Static Unlooped 18Lx1024D Inkling 2 Mini Super-Merge v2 (310.79M total / 243.69M non-embed): All-18L Orthonormal DCT-II Split-Band FA3 (near=64, freqs=32, sr-03/exp08@7a152b26, ~530-550 ms/step) + Fixed Clock-WSD (stable_end=wsd_decay=0.78, fixing 0.22 bug) + Full-Attn XSA ([3,9,15]) + mlp_down_radius_scale=1/sqrt(6) (sr-60/exp16 v2) + Zero-Extra-VRAM Fused SM90 Triton Canon-D+Softcap-SwiGLU (PACKED=True) + Zero-Copy squeeze(0) BlockAttnRes (blk_sz=3 -> [0,3,6,9,12,15]) + Aligned BoundaryLexMixV ([3,6,9,12,15,17]) + Pass-Gated UST-13 extra/ (start=0.25, min_pass=0.65, non-skipping main_ptr) + Cause N3 forced TMPDIR/JIT isolation.",
+  "notes": "Packed sha256=6062c00c935f4057898a1af235f08d41f4b9cc33cfb15af08ba64eb3bd382224 (145,595 bytes, 16 .py + budget.json). Staged while Job 4 (exp07_6h_k2_c) is queued. Verified py_compile, banned/dev/sys.modules/_sr48_pack audit, DCT-II Fourier-FA3 2/3-band fwd+bwd parity (<=3.24e-5), Clock-WSD stable_end=0.78 exact, 2-rank Gloo DDP --max_steps 0 smoke test (N2+N3+Fourier+XSA, exit 0), isolated python3 -I spec_from_file_location scorer (stateless=0.00, causal=0.00, batch=1.31e-6), and nanotb.judge.check_submission==None.",
   "job": null
 }

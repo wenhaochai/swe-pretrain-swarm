@@ -26,12 +26,21 @@ Core stack:
        + Multi-Horizon `Sphere-SWA` / `PEMA` + static `1/tau*` fold + `meta`-device zero-alloc BF16-precast `load()`.
 """
 import os
+import tempfile
 
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_jit_root = f"/tmp/nanotb_jit_{os.getpid()}_r{_local_rank_env}"
+_jit_tmp = f"{_jit_root}/tmp"
+for _d in (_jit_root, _jit_tmp, f"{_jit_root}/triton", f"{_jit_root}/inductor", f"{_jit_root}/torch_ext"):
+    os.makedirs(_d, mode=0o755, exist_ok=True)
+# Cause N3 guard (nanotb/394): force '=' (NOT setdefault) off container overlay before import torch
+os.environ["TMPDIR"] = _jit_tmp
+os.environ["TEMP"] = _jit_tmp
+os.environ["TMP"] = _jit_tmp
+tempfile.tempdir = _jit_tmp
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -112,6 +121,10 @@ def parse():
     ap.add_argument("--hydra_embed_dim", type=int, default=128)
     ap.add_argument("--hydra_canon_ids", type=int, default=1)
     ap.add_argument("--use_split_band_attn", type=int, default=1)
+    ap.add_argument("--fourier_rel_near", type=int, default=64)
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32)
+    ap.add_argument("--use_xsa_full", type=int, default=1)
+    ap.add_argument("--mlp_down_radius_scale", type=float, default=1.0 / math.sqrt(6.0))
     ap.add_argument("--use_blexmixv", type=int, default=1)
     ap.add_argument("--blex_every", type=int, default=3)
     ap.add_argument("--blex_gate_dim", type=int, default=32)
@@ -1007,6 +1020,10 @@ def main():
         "hydra_embed_dim": int(args.hydra_embed_dim),
         "hydra_canon_ids": bool(args.hydra_canon_ids),
         "use_split_band_attn": bool(args.use_split_band_attn),
+        "fourier_rel_near": int(args.fourier_rel_near),
+        "fourier_rel_freqs": int(args.fourier_rel_freqs),
+        "use_xsa_full": bool(args.use_xsa_full),
+        "mlp_down_radius_scale": float(args.mlp_down_radius_scale),
         "use_blexmixv": bool(args.use_blexmixv),
         "blex_every": int(args.blex_every),
         "blex_gate_dim": int(args.blex_gate_dim),
@@ -1091,7 +1108,9 @@ def main():
             f"full_layers={full_idxs} blex_layers={blex_idxs} blk_sz={args.n_layers_per_attn_res_block} "
             f"indep_head={bool(args.indep_head)} subscale={bool(args.sublayer_scale)}({args.attn_scale_init:.1f},{args.mlp_scale_init:.1f}) "
             f"smear={bool(args.use_smear)} blexmixv={bool(args.use_blexmixv)} q_canon={bool(args.use_q_canon)} mlp_canon={bool(args.use_mlp_canon)} canon_d={bool(args.use_canon_d)} "
-            f"hydra={bool(args.use_hydra_mem)} split_band={bool(args.use_split_band_attn)} args_bias={use_args_head_bias}",
+            f"hydra={bool(args.use_hydra_mem)} split_band={bool(args.use_split_band_attn)} "
+            f"fourier={args.fourier_rel_near}/{args.fourier_rel_freqs} xsa_full={bool(args.use_xsa_full)} "
+            f"down_r={float(args.mlp_down_radius_scale):.3f} args_bias={use_args_head_bias}",
             flush=True,
         )
 
