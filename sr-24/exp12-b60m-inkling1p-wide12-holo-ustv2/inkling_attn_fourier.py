@@ -43,6 +43,7 @@ _TRIG_CACHE: dict[tuple, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.T
 _FA3_HD128 = None
 
 
+@torch.inference_mode(False)
 def _dct_basis(L: int, nfreq: int, device: torch.device):
     """Orthogonal DCT-II basis `B [L, F]` and exact pseudoinverse `Bp [F, L]` in fp32, plus `w [F]` in fp64."""
     key = (int(L), int(nfreq), str(device))
@@ -61,6 +62,7 @@ def _dct_basis(L: int, nfreq: int, device: torch.device):
     return res
 
 
+@torch.inference_mode(False)
 def _trig_tables(L: int, nfreq: int, max_len: int, hd: int, device: torch.device):
     """Cached within-document trig tables for `0 <= p < cap` (`cap >= max_len`):
     returns `(cq_f32 [cap, F], sq_f32 [cap, F], ke_f32 [cap, 2F], ke_bf16 [cap, 2F])` with balanced `hd**0.25` scale."""
