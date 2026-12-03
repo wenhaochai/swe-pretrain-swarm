@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "4c7428b1b9ba78c8dd1f48de0030aa21003d2bdab273d46ae2ba80f7664e5174",
+  "submission_sha256": "09233bfd0483ec2b70e9ca8c572d361e9932bdee4b18cd7cee0a101be650f749",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
@@ -16,7 +16,7 @@
     "sr-56/d-single-view-abba",
     "sr-68/exp09-c-xfamily-mhgau-inkling-hydra@adc70f77"
   ],
-  "new": "[C][60m] Pure-Static Unlooped 18Lx1024D Inkling 2 Mini Super-Merge (310.79M total / 243.69M non-embed): SM90 FA3 SPLIT_FAR=True + _BOUNDS_CACHE (sr-72) + zero-copy out.squeeze(0) BlockAttnRes (sr-56) + stride-safe SM90 static_sconv + contiguous @register_fake parity (sr-54/sr-66/sr-68) + Zero-Extra-VRAM Fused SM90 Triton Canon-D + Softcap-SwiGLU (PACKED=True, 0B spills, -54 GEMMs/step, CUDA eval _w_gu_bf16 precast) + Boundary-Aligned Full-32K ([3,9,15]) & BoundaryLexMixV ([3,6,9,12,15,17]) + Epoch-Gated UST-13 extra/ curriculum (start_frac=0.18, p=0.40, cool=0.76) + unckpt 66 GiB probe + Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0) + DualSurface + PEMA3/Sphere-SWA.",
-  "notes": "Packed sha256=4c7428b1b9ba78c8dd1f48de0030aa21003d2bdab273d46ae2ba80f7664e5174 (129,916 bytes, pure code + budget.json). Staged while Job 4 (exp07_6h_k2_c) is queued. Verified py_compile, banned/dev/sys.modules audit, 2-rank Gloo DDP smoke test, isolated python3 -I spec_from_file_location scorer (roundtrip/offsets/finite/stateless=0/causal=0/batch=1.9e-6), 2-rank NANOTB_TEST_RANK0_FAIL=1 hang-free exit, and nanotb.judge.check_submission==None.",
+  "new": "[C][60m] Pure-Static Unlooped 18Lx1024D Inkling 2 Mini Super-Merge (310.79M total / 243.69M non-embed): SM90 FA3 SPLIT_FAR=True + _BOUNDS_CACHE (sr-72) + zero-copy out.squeeze(0) BlockAttnRes (sr-56) + stride-safe SM90 static_sconv + contiguous @register_fake parity (sr-54/sr-66/sr-68) + Zero-Extra-VRAM Fused SM90 Triton Canon-D + Softcap-SwiGLU (PACKED=True, 0B spills, -54 GEMMs/step, CUDA eval _w_gu_bf16 precast) + Boundary-Aligned BlockAttnRes (blk_sz=3 -> [0,3,6,9,12,15]) + Full-32K ([3,9,15]) & BoundaryLexMixV ([3,6,9,12,15,17]) + Pass-Gated UST-13 extra/ curriculum (start_frac=0.25, min_pass=0.65, pre-warm @0.55, p=0.32, cool=0.76) + unckpt 66 GiB probe + Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0) + DualSurface + PEMA3/Sphere-SWA.",
+  "notes": "Packed sha256=09233bfd0483ec2b70e9ca8c572d361e9932bdee4b18cd7cee0a101be650f749 (130,066 bytes, pure code + budget.json). Staged while Job 4 (exp07_6h_k2_c) is queued. Verified py_compile, banned/dev/sys.modules audit, BlockAttnRes blk_sz=3 boundary alignment ([0,3,6,9,12,15] matching Full-32K [3,9,15]), pass-gated UST-13 schedule, 2-rank Gloo DDP smoke test, isolated python3 -I spec_from_file_location scorer, 2-rank NANOTB_TEST_RANK0_FAIL=1 exit, and nanotb.judge.check_submission==None.",
   "job": null
 }

@@ -2271,6 +2271,7 @@ class USTExtraCurriculumAdapter:
         engine: ExtraStreamEngine,
         p_plateau: float = 0.46,
         start_frac: float = 0.0,
+        min_primary_pass: float = 0.0,
         mid_start: float = 0.58,
         cool_start: float = 0.78,
         cool_p: float = 0.0,
@@ -2281,12 +2282,14 @@ class USTExtraCurriculumAdapter:
         self.engine = engine
         self.p_plateau = max(0.0, min(0.95, float(p_plateau)))
         self.start_frac = max(0.0, float(start_frac))
+        self.min_primary_pass = max(0.0, float(min_primary_pass))
         self.mid_start = max(self.start_frac, float(mid_start))
         self.cool_start = max(self.mid_start + 1e-4, float(cool_start))
         self.cool_p = max(0.0, min(0.95, float(cool_p)))
         self.extra_role_gate = bool(extra_role_gate)
         self.enabled = bool(len(engine.specs) > 0 and (self.p_plateau > 0.0 or self.cool_p > 0.0))
         self._t_frac = 0.0
+        self._pass_est = 0.0
         self._mix_rng = np.random.default_rng((int(seed), 77113, int(rank)))
         self.toks_train = 0
         self.toks_extra = 0
@@ -2297,7 +2300,7 @@ class USTExtraCurriculumAdapter:
         if not self.enabled:
             return 0.0
         tf = self._t_frac
-        if tf < self.start_frac:
+        if tf < self.start_frac or self._pass_est < self.min_primary_pass:
             return 0.0
         if tf >= self.cool_start:
             return self.cool_p
@@ -2307,10 +2310,17 @@ class USTExtraCurriculumAdapter:
         p_mid_end = max(self.cool_p, 0.25 * self.p_plateau)
         return self.p_plateau + (p_mid_end - self.p_plateau) * min(1.0, max(0.0, prog))
 
-    def set_t_frac(self, t_frac: float) -> None:
+    def set_t_frac(self, t_frac: float, pass_est: Optional[float] = None) -> None:
         self._t_frac = float(t_frac)
-        p_now = self.current_p()
-        self.engine.set_paused(p_now <= 0.0)
+        if pass_est is not None:
+            self._pass_est = float(pass_est)
+        want_active = (
+            self.enabled
+            and not (self._t_frac >= self.cool_start and self.cool_p <= 0.0)
+            and (self._t_frac >= max(0.0, self.start_frac - 0.05))
+            and (self._pass_est >= max(0.0, self.min_primary_pass - 0.10))
+        )
+        self.engine.set_paused(not want_active)
 
     def start(self) -> None:
         if self.enabled:

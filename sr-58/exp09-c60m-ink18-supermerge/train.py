@@ -86,7 +86,7 @@ def parse():
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
     ap.add_argument("--sconv_kernel_size", type=int, default=4)
-    ap.add_argument("--n_layers_per_attn_res_block", type=int, default=6)
+    ap.add_argument("--n_layers_per_attn_res_block", type=int, default=3)
     ap.add_argument("--full_attn_every", type=int, default=6)
     ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--loop_start", type=int, default=6)
@@ -154,8 +154,9 @@ def parse():
     # Group B (`UST-13`): Zero-Hardcoding Universal Schema Transducer Streaming `/data/train/extra/` -> 100%-Target Cooldown
     ap.add_argument("--extra_enable", type=int, default=1)
     ap.add_argument("--extra_dir", type=str, default="", help="Defaults to <train_dir>/extra if empty")
-    ap.add_argument("--extra_start_frac", type=float, default=0.18)
-    ap.add_argument("--extra_p", type=float, default=0.40)
+    ap.add_argument("--extra_start_frac", type=float, default=0.25)
+    ap.add_argument("--extra_min_pass", type=float, default=0.65)
+    ap.add_argument("--extra_p", type=float, default=0.32)
     ap.add_argument("--extra_mid_start", type=float, default=0.58)
     ap.add_argument("--extra_cool_start", type=float, default=0.76)
     ap.add_argument("--extra_cool_p", type=float, default=0.0)
@@ -920,6 +921,7 @@ def main():
                     engine=extra_eng,
                     p_plateau=float(args.extra_p),
                     start_frac=float(args.extra_start_frac),
+                    min_primary_pass=float(args.extra_min_pass),
                     mid_start=float(args.extra_mid_start),
                     cool_start=float(args.extra_cool_start),
                     cool_p=cool_p_eff,
@@ -932,7 +934,8 @@ def main():
                     sub_summ = [f"{sp.name}:{sp.family}(w={sp.sampling_weight:.2f})" for sp in ust_specs]
                     print(
                         f"[extra:UST-13] started §1.2 universal schema transduction from {extra_dir} | "
-                        f"kept={len(ust_specs)} ({disc_info.get('probe_s', 0.0):.2f}s) start={args.extra_start_frac:.2f} p={args.extra_p:.2f} "
+                        f"kept={len(ust_specs)} ({disc_info.get('probe_s', 0.0):.2f}s) start={args.extra_start_frac:.2f} "
+                        f"min_pass={args.extra_min_pass:.2f} p={args.extra_p:.2f} "
                         f"mid={args.extra_mid_start:.2f} cool={args.extra_cool_start:.2f} cool_p={cool_p_eff:.2f} | "
                         f"role_gate=[args={args.extra_args_scale:.2f},src={args.extra_src_scale:.2f},"
                         f"sty={args.extra_style_scale:.2f},ctx={args.extra_ctx_scale:.2f},sys={args.extra_sys_scale:.2f}] | "
@@ -1754,10 +1757,10 @@ def main():
         )
         adam_lr_cur = lr_cur * adam_lr_ratio
         if extra_mgr is not None:
-            extra_mgr.set_t_frac(t_frac_sched)
+            pass_est = sync_tr_toks / float(est_toks_per_ep_main)
+            extra_mgr.set_t_frac(t_frac_sched, pass_est=pass_est)
             if in_cool_phase and max(float(args.extra_cool_p), float(args.extra_cool_p_a)) <= 0.0:
                 cool_pure_train_tokens += cur_B * cur_T * cur_grad_accum
-            pass_est = sync_tr_toks / float(est_toks_per_ep_main)
         else:
             pass_est = float(total_tokens) / float(est_toks_per_ep_main)
 
