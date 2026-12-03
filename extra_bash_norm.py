@@ -1357,10 +1357,39 @@ class ExtraShardStreamer:
             pos += 1
             rem -= 1
             take = min(dlen, rem)
-            # Random crop start if doc > rem, otherwise start from 0 (exact eval alignment!)
+            # Eval-aligned prop15 arg-dense window selection for long extra/ mega-sessions (Group B #6a0f1be)
             if dlen > rem and pos == 1:
-                max_off = max(0, dlen - rem)
-                off = int(rng.integers(0, max_off + 1)) if max_off > 0 and rng.random() < 0.35 else 0
+                S_w = max(1, rem // 2)
+                n_win = (dlen - rem + S_w - 1) // S_w + 1
+                if n_win > 1:
+                    if n_win <= 12:
+                        cand_w = list(range(n_win))
+                    else:
+                        cand_w = [int(x) for x in rng.choice(n_win, size=6, replace=False)]
+                    cand_offs = []
+                    cand_cnts = []
+                    tot_c = 0
+                    for w_c in cand_w:
+                        if w_c == 0:
+                            c_off, c_sf = 0, 0
+                        elif w_c == n_win - 1:
+                            c_off, c_sf = dlen - rem, min(warm_max, rem // 4)
+                        else:
+                            c_off, c_sf = w_c * S_w, min(warm_max, rem // 4)
+                        sl = h.cats[lo + c_off + c_sf : lo + c_off + rem : 16]
+                        c_val = int(np.count_nonzero((sl == 6) | (sl == 7) | (sl == 16) | (sl == 17)))
+                        cand_offs.append(c_off)
+                        cand_cnts.append(c_val)
+                        tot_c += c_val
+                    if tot_c > 0:
+                        fl = 0.15 * (float(tot_c) / float(len(cand_cnts)))
+                        ws = np.asarray([float(c) + fl for c in cand_cnts], dtype=np.float64)
+                        ws /= ws.sum()
+                        off = cand_offs[int(rng.choice(len(cand_offs), p=ws))]
+                    else:
+                        off = cand_offs[int(rng.integers(0, len(cand_offs)))]
+                else:
+                    off = 0
             else:
                 off = 0
             s_lo = lo + off
