@@ -1,18 +1,20 @@
-"""Group B (`sr-25`) Pure-Static Data-Efficiency + `12L x 1280D` 1-Pass `Inkling 2 Mini` + `BoundaryLexMixV` Trainer (`[B][60m]`):
-- Trunk: `Inkling 2 Mini` (`12L x 1280D, inter=3840, 20Q/4KV hd=64, block=2, loop_num_passes=1, smear=1`, `0` dead MessageGate params)
-  + `BoundaryLexMixV` (`8` active layers `[1,2,3,5,7,8,9,11]`, pre-smear `x0` V-mix before `v_sconv`, `32` `(256,1280)` Muon matrices = `0%` ZeRO-1 pad)
-- Kernels: Group D 6-module SM90 stack (`inkling_attn_fused` `SPLIT_FAR=True` + step-cached bounds, `inkling_attnres`, `inkling_static_sconv`,
-  `inkling_sconv`, `FusedDenseBF16CE` 396-CTA SMEM CE + async `lm_head` RS, `ShardedInklingMuonH` PolarExpress ZeRO-1)
-- Group B Tricks Ported to 1-Pass Inkling (`ANNOUNCEMENTS.md 17:00 & 20:55 UTC` + `INKLING.md 20:52 UTC`):
-  1. `IsoHomoCopy` `V=32,768` lossless BPE + cross-corpus `sys_body_macros=6` + `<eos>`-isolated `Smear` + `repo_norm_q=0` (`one_win_per_sess=1, ctx_warmup=1024`)
-  2. Persistent-generator 8-rank fractional-skip `RankExtraPool` + per-sequence intra-batch `extra/` mixing (`p_extra(t): 0.58 -> 0.0` over `[0.60, 0.80]`)
-  3. Bilateral `DualSurface` (`embed` + `lm_head` + `RowEq-AdamH`) + `LexSym` (`indep_head=0`) + `orphan_damp` + `HomoConj` + detached `TF-MTP-{2,3}` + `AdamC`
-  4. Post-extra (`t >= 0.80`) Split-Half OOS `Sphere-SWA` & `PEMA` gate + Split-A -> Split-B OOS folded `1/tau*`
-"""
 import os
 import time as _early_time
 
 _T0_PROCESS = _early_time.perf_counter()
+
+"""Group B (`sr-25`) Pure-Static Data-Efficiency + `18L x 1024D` 1-Pass `Inkling 2 Mini` + `UST-13` Trainer (`[B][60m]`):
+- Trunk: `Inkling 2 Mini` (`18L x 1024D, inter=3072, 16Q/4KV hd=64, block=3, off=3 [L3,L9,L15], loop_num_passes=1, SublayerScale(2.0,0.5), indep_head=1`)
+  + `BoundaryLexMixV` (`12` active layers, pre-smear `x0` V-mix before `v_sconv`) + saddle-free post-`embed_norm` `<eos>`-isolated `SmearGate`
+- Kernels: Group D 6-module SM90 stack (`inkling_attn_fused` `SPLIT_FAR=True` + step-cached bounds, `inkling_attnres`, `inkling_static_sconv`,
+  `inkling_sconv`, `FusedDenseBF16CE` 396-CTA SMEM CE + async `lm_head` RS, `ShardedInklingMuonH` PolarExpress ZeRO-1)
+  + WGMMA packed `QKVRS`/`MLP` + paired KV `static_sconv`
+- Group B Data & Loss Stack:
+  1. `IsoHomoCopy` `V=32,768` lossless BPE + cross-corpus `sys_body_macros=6` + `<eos>`-isolated `Smear` + `one_win_per_sess=1, ctx_warmup=1024`
+  2. `UST-13` dynamic `extra/` discovery + 8-rank `RankExtraPool` (`4 MiB` PyArrow chunked gzip + single-member `stride` EOF-thinning + primary prompt dedup + `<tool_call>` `k >= 3` anti-loop mask + pass-gated `p_extra: [0.14,0.22]->0.38->[0.58,0.78]->0.0`)
+  3. Bilateral `DualSurface` + frozen `Sqrt-Repo-Balanced ArgsOnly-LSE0` (`z_loss=1e-4`) + `orphan_damp` + `HomoConj` + detached `TF-MTP-{2,3}` + `AdamC`
+  4. Post-extra (`t >= 0.80`) Split-Half OOS `Sphere-SWA` & `PEMA` gate + Split-A -> Split-B OOS folded `1/tau*`
+"""
 
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
@@ -70,37 +72,39 @@ def parse_args():
     ap.add_argument("--mode", default="dev")
     ap.add_argument("--seed", type=int, default=1337)
     ap.add_argument("--seed_offset", type=int, default=0)
-    # De-Conflicted 1-Pass `Inkling 2 Mini` Trunk (`12L x 1280D, block=2, loop_num_passes=1`)
+    # Unified `#1+#2` 1-Pass `Inkling 2 Mini` Trunk (`18L x 1024D, block=3, off=3, SublayerScale(2.0,0.5), indep_head=1`)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--batch", type=int, default=8)
-    ap.add_argument("--layers", type=int, default=12)
-    ap.add_argument("--hidden", type=int, default=1280)
-    ap.add_argument("--inter", type=int, default=3840)
-    ap.add_argument("--heads", type=int, default=20)
+    ap.add_argument("--layers", type=int, default=18)
+    ap.add_argument("--hidden", type=int, default=1024)
+    ap.add_argument("--inter", type=int, default=3072)
+    ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=4)
     ap.add_argument("--head_dim", type=int, default=64)
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
     ap.add_argument("--sliding_window_size", type=int, default=1024)
+    ap.add_argument("--full_attn_every", type=int, default=6)
+    ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--loop_num_passes", type=int, default=1)
-    ap.add_argument("--loop_start", type=int, default=2)
-    ap.add_argument("--loop_end", type=int, default=10)
-    ap.add_argument("--n_layers_per_attn_res_block", type=int, default=2)
+    ap.add_argument("--loop_start", type=int, default=6)
+    ap.add_argument("--loop_end", type=int, default=18)
+    ap.add_argument("--n_layers_per_attn_res_block", type=int, default=3)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
     ap.add_argument("--use_smear", type=int, default=1)
     ap.add_argument("--use_blexmixv", type=int, default=1)
     ap.add_argument("--ve_gate_init_bias", type=float, default=-1.5)
     ap.add_argument("--use_canon_d", type=int, default=0)
-    ap.add_argument("--head_bias_mode", choices=("none", "fixed_lse0", "learn_lse0"), default="learn_lse0")
+    ap.add_argument("--head_bias_mode", choices=("none", "fixed_lse0", "learn_lse0"), default="fixed_lse0")
     ap.add_argument("--head_bias_alpha", type=float, default=1.0)
     ap.add_argument("--head_bias_temp", type=float, default=1.0)
     ap.add_argument("--head_bias_repo_sqrt", type=int, default=1)
     ap.add_argument("--use_xsa_full", type=int, default=0)
-    ap.add_argument("--sublayer_scale", type=int, default=0)
+    ap.add_argument("--sublayer_scale", type=int, default=1)
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
     ap.add_argument("--mlp_down_radius_scale", type=float, default=1.0)
-    ap.add_argument("--indep_head", type=int, default=0)
+    ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
     # Schedule & Optimizer (`MuonH` + `linear` WSD + schedule-coupled `AdamC`)
     ap.add_argument("--lr_mult", type=float, default=0.88)
@@ -153,18 +157,21 @@ def parse_args():
     ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
     ap.add_argument("--ctx_only_conj", type=int, default=1)
-    ap.add_argument("--z_loss", type=float, default=2e-4)
+    ap.add_argument("--z_loss", type=float, default=1e-4)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--unbiased_mtp", type=int, default=1)
-    # Group B Persistent `ExtraStream` + Per-Seq Intra-Batch Mix + `DualSurface`
+    # Group B Persistent `ExtraStream` (`UST-13` + `stride` EOF-thinning) + Pass-Gated Mix + `DualSurface`
     ap.add_argument("--extra_stream", type=int, default=1)
-    ap.add_argument("--extra_p_max", type=float, default=0.45)
+    ap.add_argument("--extra_p_max", type=float, default=0.38)
+    ap.add_argument("--extra_ramp_start", type=float, default=0.14)
+    ap.add_argument("--extra_ramp_end", type=float, default=0.22)
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
     ap.add_argument("--extra_anneal_end", type=float, default=0.78)
     ap.add_argument("--extra_reservoir", type=int, default=768)
-    ap.add_argument("--est_tok_per_s", type=float, default=500000.0)
+    ap.add_argument("--extra_stride_offset", type=int, default=0)
+    ap.add_argument("--est_tok_per_s", type=float, default=430000.0)
     ap.add_argument("--use_pdlw", type=int, default=0)
     ap.add_argument("--pdlw_tc_scale", type=float, default=0.30)
     ap.add_argument("--pdlw_synth_near", type=float, default=0.72)
@@ -228,7 +235,7 @@ def main():
     # Launch Rank-0 C++ Arrow/streaming metadata scan BEFORE `dist.init_process_group` to overlap with NCCL + compile
     train_dir = (
         args.data
-        if (os.path.isfile(os.path.join(args.data, "tokens.bin")) and not os.path.isdir(os.path.join(args.data, "train")))
+        if os.path.isfile(os.path.join(args.data, "tokens.bin"))
         else os.path.join(args.data, "train")
     )
     meta_scanner = None
@@ -520,6 +527,14 @@ def main():
         holdout_set = set(holdout_docs)
 
         if bool(extra_cfg.get("enabled", False)):
+            local_pfps = sorted(ES.build_primary_prompt_fps(toks, offs, ctok, max_head_toks=4096, rank=rank, world=world))
+            if use_ddp:
+                gathered_pfps = [None] * world
+                dist.all_gather_object(gathered_pfps, local_pfps)
+                primary_prompt_fps = {fp for sub in gathered_pfps if sub for fp in sub}
+            else:
+                primary_prompt_fps = set(local_pfps)
+            sel_stats["primary_prompt_fps"] = int(len(primary_prompt_fps))
             extra_pool = ES.RankExtraPool(
                 extra_cfg["sources"], ctok, tagger,
                 holdout_repo_keys=set(holdout_repo_keys),
@@ -527,6 +542,8 @@ def main():
                 rank=rank, world=world, seed=args.seed,
                 max_docs=(64 if smoke_mode else int(args.extra_reservoir)),
                 use_pdlw=bool(args.use_pdlw),
+                primary_prompt_fps=primary_prompt_fps,
+                stride_offset=int(args.extra_stride_offset),
             )
 
         # Pre-encode window-sharded `val_unseen` & `train_seen` probes once before `clock.init()`
@@ -605,8 +622,10 @@ def main():
             CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size)] = None
         pema_gammas = tuple(float(x.strip()) for x in args.pema_gammas.split(",") if x.strip())
 
+        full_every = max(1, int(args.full_attn_every))
+        full_offset = int(args.full_attn_offset) % full_every
         layer_windows = [
-            (-1 if ((l_i + 1) % 6 == 0) else int(args.sliding_window_size))
+            (-1 if ((l_i % full_every) == full_offset) else int(args.sliding_window_size))
             for l_i in range(int(args.layers))
         ]
         resampler = PL.GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed + 777)
@@ -642,6 +661,8 @@ def main():
             d_rel=int(args.d_rel),
             rel_extent=int(args.rel_extent),
             sliding_window_size=int(args.sliding_window_size),
+            full_attn_every=int(args.full_attn_every),
+            full_attn_offset=int(args.full_attn_offset),
             loop_num_passes=int(args.loop_num_passes),
             loop_start=int(args.loop_start),
             loop_end=int(args.loop_end),
@@ -880,7 +901,7 @@ def main():
             out_sd = {}
             for k_s, v_s in mdl.state_dict().items():
                 t_s = v_s.detach()
-                if dev.type == "cuda" and t_s.is_floating_point() and t_s.ndim == 2:
+                if dev.type == "cuda" and t_s.is_floating_point() and t_s.ndim == 2 and not k_s.endswith("rel_proj.weight"):
                     out_sd[k_s] = t_s.to(dtype=torch.bfloat16).cpu()
                 elif t_s.is_floating_point():
                     out_sd[k_s] = t_s.to(dtype=torch.float32).cpu()
@@ -976,7 +997,12 @@ def main():
 
             total_loss = loss_main
             if mtp_active:
-                W_det = opt.head_act.detach()
+                if ce_ws.W_surf_buf is not None and surf_owners_head is not None:
+                    W_det = ce_ws.W_surf_buf.detach()
+                    mtp_surf_owners = None
+                else:
+                    W_det = opt.head_act.detach()
+                    mtp_surf_owners = surf_owners_head
                 emb_raw = model.embed.weight.detach()
                 emb_det = (
                     lexical.compose_vocab(emb_raw, model._surface_rows, variant=model._surface_variant)
@@ -993,7 +1019,7 @@ def main():
                         z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
                         w_stats[1], None, 8.0, mtp_ws, None, None, None,
                         None, 0.0, False,
-                        0.0, None, surf_owners_head,
+                        0.0, None, mtp_surf_owners,
                         1.0, False, True, bias_act, None,
                     )
                     total_loss = total_loss + lam2_cur * loss2
@@ -1008,7 +1034,7 @@ def main():
                         z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
                         w_stats[2], None, 8.0, mtp_ws, None, None, None,
                         None, 0.0, False,
-                        0.0, None, surf_owners_head,
+                        0.0, None, mtp_surf_owners,
                         1.0, False, True, bias_act, None,
                     )
                     total_loss = total_loss + lam3_cur * loss3
@@ -1045,9 +1071,11 @@ def main():
 
             return loss_main, st, cpe_mult, valid
 
-        # 8. Unclocked kernel/allocator warmup (`init_sd` freed immediately after reset)
+        # 8. Unclocked kernel/allocator warmup (`init_sd` freed immediately after reset) + collective 68 GiB HBM seatbelt
         init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+        if device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(device)
         for s_i, (T_s, B_s, _) in enumerate(stages):
             if device.type != "cuda" and s_i > 0:
                 break
@@ -1063,6 +1091,19 @@ def main():
             for _ in range(n_warm):
                 b_warm = warm_loader.next(device)
                 run_step(b_warm, 0.0, 0.0, 1.0, 0.0, t_frac_cur=warm_tf)
+            if device.type == "cuda" and not bool(model.c.get("checkpoint_loop", False)):
+                torch.cuda.synchronize(device)
+                loc_hi = 1 if int(torch.cuda.max_memory_allocated(device)) > (68 << 30) else 0
+                if use_ddp:
+                    hi_t = torch.tensor([loc_hi], dtype=torch.int64, device=device)
+                    dist.all_reduce(hi_t, op=dist.ReduceOp.MAX)
+                    loc_hi = int(hi_t.item())
+                if loc_hi > 0:
+                    model.c["checkpoint_loop"] = True
+                    mcfg["checkpoint_loop"] = True
+                    torch.cuda.empty_cache()
+                    b_warm = warm_loader.next(device)
+                    run_step(b_warm, 0.0, 0.0, 1.0, 0.0, t_frac_cur=warm_tf)
             warm_loader.stop()
 
         model.load_state_dict(init_sd)
@@ -1148,6 +1189,8 @@ def main():
                 tf_est, p_extra_peak,
                 anneal_start=float(args.extra_anneal_start),
                 anneal_end=float(args.extra_anneal_end),
+                ramp_start=float(args.extra_ramp_start),
+                ramp_end=float(args.extra_ramp_end),
             )
 
         active_loader = PL.StageLoader(

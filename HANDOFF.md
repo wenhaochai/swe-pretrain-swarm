@@ -1,0 +1,5 @@
+Hypothesis: Unifying 18Lx1024D 1-pass Inkling2Mini (block=3, off=3 [L3,L9,L15], SublayerScale(2.0,0.5), indep_head=1, BoundaryLexMixV-12, saddle-free SmearGate) with UST-13 (13 genuine-<think> extra/ subsets, prompt-dedup, k>=3 anti-loop, stride EOF-thinning, pass-gated ramp/anneal) and frozen ArgsOnly-LSE0 beats 0.1480 under 60m.
+Last submitted job: job 6 (queued) — sr-25/exp10-b60m-inkling1x-12l1280-pdlw-ctrl@de78e685 (1-pass 12Lx1280D Inkling2Mini baseline, expected ~0.151-0.153 Dev AgenticBPB in <=3600s).
+Staged next [B][60m]: exp12 (/workspace/exp12_groupb_inkling1x_18l1024_boundfull_ust13_60m.tar.gz, sha256=e4affb93..., branch sr-25/exp12-b60m-inkling1x-18l1024-boundfull-ust13) — passed N1-N6, 8-rank rc=[0]*8, nanotb.score --stateless, check_submission.
+Next build in progress: exp13 ([B][2h30m] K=2 heterogeneous 1-pass Inkling2Mini ensemble: 18Lx1024D off=3 + 12Lx1280D off=3, shared 32K SystemBodyMacro vocab + UST-13 + Split-Half OOS Hybrid Linear/PoE fusion, <=8580s).
+Next action on GPU unlock: wait on job 6 completion, record Dev AgenticBPB, and immediately submit exp12 as job 7 (maintaining <=1 queued/running job).

@@ -461,7 +461,7 @@ class SourceDecoder:
 
 
 _RE_REPO_PATH_STR = re.compile(
-    r"(?:/(?:workspace|testbed|repo|app|src|code|work|projects?|home/[^/\s\"']+)/)([A-Za-z0-9][A-Za-z0-9_.\-]{1,63})(?:/|\b)"
+    r"(?:/(?!(?:tmp|var|usr|bin|etc|opt|lib|lib64|dev|proc|sys|run|sbin|root|venv|conda)(?=/))(?:home/[^/\s\"']+|[a-z][a-z0-9_-]{1,23})/)([A-Za-z0-9][A-Za-z0-9_.\-]{1,63})(?:/|\b)"
 )
 
 
@@ -1035,12 +1035,15 @@ class ToolArgsTokenTagger:
                 if q >= c_start:
                     full_cat[c_start:q + 1] = 1
 
-        arg_pos = np.flatnonzero(full_cat[:n_ids] == 6)
+        w_lo = max(0, min(int(c_lo), n_ids))
+        w_hi = max(w_lo, min(int(c_hi), n_ids))
+        w_len = w_hi - w_lo
+        arg_pos = np.flatnonzero(full_cat[w_lo:w_hi] == 6)
         arg_pos = arg_pos[arg_pos >= 1]
-        if len(arg_pos) > 0 and n_ids >= 2:
-            ids64 = np.asarray(ids_no_eos, dtype=np.int64)
+        if len(arg_pos) > 0 and w_len >= 2:
+            ids64 = np.asarray(ids_no_eos[w_lo:w_hi], dtype=np.int64)
             canon_ids = self.canon_lut[ids64]
-            bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
+            bg_canon = (canon_ids[:-1] << 24) | canon_ids[1:]
             i_arg = arg_pos - 1
 
             arg_keys = bg_canon[i_arg]
@@ -1055,21 +1058,21 @@ class ToolArgsTokenTagger:
             q_c = np.flatnonzero(hit_c)
             u_c = idx_c[q_c]
 
-            first_q = np.full(U, n_ids + 1, dtype=np.int64)
+            first_q = np.full(U, w_len + 1, dtype=np.int64)
             if len(q_c) > 0:
                 np.minimum.at(first_q, u_c, q_c)
 
             is_copy = first_q[inv_arg] < i_arg
-            full_cat[arg_pos[is_copy]] = 7
+            full_cat[w_lo + arg_pos[is_copy]] = 7
 
             occ_u = np.bincount(u_c, minlength=U)
             rare_u = occ_u <= 24
-            src_tok_mask = np.zeros(n_ids, dtype=bool)
+            src_tok_mask = np.zeros(w_len, dtype=bool)
             if len(q_c) > 0:
                 valid_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
                 src_tok_mask[valid_qc] = True
                 src_tok_mask[valid_qc + 1] = True
-            cat_slice = full_cat[:n_ids]
+            cat_slice = full_cat[w_lo:w_hi]
             cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
 
         return full_cat[c_lo:c_hi].copy()

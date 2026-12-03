@@ -19,6 +19,7 @@ Strict compliance invariants (`README.md §1.2`):
 import collections
 import concurrent.futures
 import gzip
+import hashlib
 import io
 import json
 import math
@@ -108,6 +109,72 @@ def _extract_sys_body(text: str) -> str:
     if b1 <= b0:
         return ""
     return text[b0:b1]
+
+
+_USER_OPEN_STR = "<|start_header_id|>user<|end_header_id|>"
+
+
+def _extract_first_user_fp(text: str) -> int:
+    """Computes a whitespace-normalized 64-bit fingerprint of the first `<|start_header_id|>user` turn (`0` if absent)."""
+    u0 = text.find(_USER_OPEN_STR, 0, 49152)
+    if u0 < 0:
+        return 0
+    b0 = u0 + len(_USER_OPEN_STR)
+    b1 = text.find(_EOT_TAG_STR, b0, b0 + 16384)
+    sub = text[b0:b1] if b1 > b0 else text[b0 : b0 + 4096]
+    norm = " ".join(sub[:4096].split())
+    if len(norm) < 24:
+        return 0
+    h = int.from_bytes(hashlib.blake2b(norm.encode("utf-8", errors="ignore"), digest_size=8).digest(), "little")
+    return h if h != 0 else 1
+
+
+def build_primary_prompt_fps(
+    toks,
+    offs: np.ndarray,
+    ctok_or_dec,
+    max_head_toks: int = 4096,
+    rank: int = 0,
+    world: int = 1,
+) -> set:
+    """Extracts 64-bit first-user-prompt fingerprints across primary `/data/train` docs (`~1.0s` 8-rank sharded in-RAM)."""
+    fps = set()
+    n_docs = int(len(offs))
+    if n_docs == 0:
+        return fps
+    step = max(1, int(world))
+    if hasattr(ctok_or_dec, "pb") and hasattr(ctok_or_dec, "token_to_id"):
+        pb_no_sys = list(ctok_or_dec.pb)
+        for sys_tid in getattr(ctok_or_dec, "system_bodies", {}).values():
+            if 0 <= int(sys_tid) < len(pb_no_sys):
+                pb_no_sys[int(sys_tid)] = b""
+        eot_tid = ctok_or_dec.token_to_id(_EOT_TAG_STR)
+        eot_i = int(eot_tid) if eot_tid is not None else -1
+        for i in range(int(rank), n_docs, step):
+            slo, shi = int(offs[i, 0]), int(offs[i, 1])
+            if shi - slo <= 6:
+                continue
+            sl = np.asarray(toks[slo : min(shi, slo + int(max_head_toks))])
+            if eot_i >= 0:
+                eots = np.flatnonzero(sl == eot_i)
+                if len(eots) >= 2:
+                    sl = sl[: int(eots[1]) + 1]
+            txt = b"".join(map(pb_no_sys.__getitem__, sl.tolist())).decode("utf-8", errors="replace")
+            if txt:
+                fp = _extract_first_user_fp(txt)
+                if fp:
+                    fps.add(fp)
+        return fps
+    for i in range(int(rank), n_docs, step):
+        slo, shi = int(offs[i, 0]), int(offs[i, 1])
+        if shi - slo <= 8:
+            continue
+        txt = ctok_or_dec.decode_body(toks, slo, min(shi, slo + int(max_head_toks)))[0]
+        if txt:
+            fp = _extract_first_user_fp(txt)
+            if fp:
+                fps.add(fp)
+    return fps
 
 
 def _is_path_val(v) -> bool:
@@ -1184,10 +1251,11 @@ def discover_extra_corpora(
         txt = src_dec.decode_body(src_toks, slo, head_end)[0]
         if not txt:
             continue
-        tail_txt = src_dec.decode_body(src_toks, max(head_end, shi - 2048), shi)[0] if shi > head_end else ""
+        tail_txt = src_dec.decode_body(src_toks, max(head_end, shi - 6144), shi)[0] if shi > head_end else ""
         tc_probe_pri = (txt + "\n" + tail_txt) if tail_txt else txt
+        role_doc_pri = (txt + _EOT_TAG_STR + tail_txt) if tail_txt else txt
         pri_valid_docs += 1
-        pri_docs_for_roles.append(txt)
+        pri_docs_for_roles.append(role_doc_pri)
         if _ASST_THINK_RE.search(txt) is not None:
             pri_think_hits += 1
         sb = _extract_sys_body(txt)
@@ -1292,8 +1360,10 @@ def discover_extra_corpora(
                         res_field_hits = max(res_field_hits, 1)
                     if "<|start_header_id|>" in txt and "<tool_call>" in txt and '"arguments"' in txt:
                         valid_hits += 1
-                        if len(probed_docs) < 20:
-                            probed_docs.append(txt[:49152])
+                        if len(probed_docs) < 24:
+                            probed_docs.append(
+                                txt if len(txt) <= 98304 else (txt[:57344] + _EOT_TAG_STR + txt[-40960:])
+                            )
                     if _ASST_THINK_RE.search(txt) is not None:
                         think_hits += 1
                     sb = _extract_sys_body(txt)
@@ -1434,7 +1504,9 @@ def discover_extra_corpora(
             s_non_emp = int(s_rprof.get("non_empty_calls", 0))
             matched_roles = [r for r in sorted(s_ops.keys()) if r in pri_role_ops]
             mapped_calls = sum(int(s_ops[r]["n_calls"]) for r in matched_roles)
-            if s_non_emp >= 12 and len(matched_roles) >= 2 and mapped_calls >= 0.90 * s_non_emp:
+            # `OffPolicyToolMask` (`cat = 10` -> `0.0` weight) masks any residual unmapped search `<tool_call>` spans
+            # while keeping `<tool_response>` context intact, unlocking full `UST-13` SWE trajectory coverage.
+            if s_non_emp >= 12 and len(matched_roles) >= 2 and mapped_calls >= 0.72 * s_non_emp:
                 rules = []
                 for r in matched_roles:
                     sp_r = s_ops[r]
@@ -1578,9 +1650,15 @@ def discover_extra_corpora(
         slot_rel = max(1, min(max_ctrl_slots, int(slot_rel)))
         ctrl_id = int(base_vocab + slot_rel) if (agent_bos_ctrl and n_ctrl_bos > 0) else int(bos_id)
 
+        try:
+            gz_bytes = int(os.path.getsize(cand["gz_path"]))
+        except OSError:
+            gz_bytes = 0
+
         sources.append({
             "name": cand["name"],
             "gz_path": cand["gz_path"],
+            "gz_bytes": gz_bytes,
             "tier": int(tier),
             "weight": float(weight),
             "compat": round(float(compat), 4),
@@ -1636,10 +1714,18 @@ def compute_extra_p_schedule(
     p_peak: float,
     anneal_start: float = 0.58,
     anneal_end: float = 0.78,
+    ramp_start: float = 0.0,
+    ramp_end: float = 0.0,
 ) -> float:
-    """Cosine anneals `p_extra` from `p_peak` down to `0.0` over `[anneal_start, anneal_end]`."""
+    """Pass-gated warmup ramp `[ramp_start, ramp_end]` + cosine anneal `[anneal_start, anneal_end] -> 0.0`."""
     if p_peak <= 0.0 or t_frac >= anneal_end:
         return 0.0
+    if ramp_end > ramp_start:
+        if t_frac <= ramp_start:
+            return 0.0
+        if t_frac < ramp_end:
+            r_prog = min(1.0, max(0.0, (t_frac - ramp_start) / max(1e-6, ramp_end - ramp_start)))
+            return float(p_peak) * 0.5 * (1.0 - math.cos(math.pi * r_prog))
     if t_frac <= anneal_start:
         return float(p_peak)
     prog = min(1.0, max(0.0, (t_frac - anneal_start) / max(1e-6, anneal_end - anneal_start)))
@@ -1671,12 +1757,21 @@ def _iter_gzip_lines_from_offset(gz_path: str, start_offset: int, stop_evt: thre
     (when `start_offset == 0`) or C `gzip -dc` / multi-member `zlib` fallback."""
     if start_offset == 0 and _HAS_PA:
         try:
-            with io.BufferedReader(_pa.input_stream(gz_path, compression="gzip"), buffer_size=1 << 20) as bf:
+            with _pa.input_stream(gz_path, compression="gzip") as st:
+                carry = b""
                 while not stop_evt.is_set():
-                    ln = bf.readline()
-                    if not ln:
+                    chunk = st.read(4 << 20)
+                    if not chunk:
+                        if carry:
+                            yield carry
                         break
-                    yield ln
+                    buf = carry + chunk
+                    parts = buf.split(b"\n")
+                    carry = parts.pop()
+                    for p in parts:
+                        if stop_evt.is_set():
+                            break
+                        yield p + b"\n"
             return
         except Exception:
             pass
@@ -1846,11 +1941,15 @@ class RankExtraPool:
         max_docs: int = 448,
         overlap_keep_prob: float = 0.25,
         use_pdlw: bool = False,
+        primary_prompt_fps: set = None,
+        stride_offset: int = 0,
     ):
         self.sources = list(sources)
         self.ctok = ctok
         self.tagger = tagger
         self.use_pdlw = bool(use_pdlw)
+        self.primary_prompt_fps = set(primary_prompt_fps) if primary_prompt_fps else set()
+        self.stride_offset = int(stride_offset)
         self.holdout_repo_keys = (
             {str(r) for r in holdout_repo_keys if r}
             | {canon_repo_key(r) for r in holdout_repo_keys if r}
@@ -1975,11 +2074,11 @@ class RankExtraPool:
         open_streams = {}
         short_rx_cache = {}
 
-        def _open_shard_stream(src_d: dict, off0: int):
+        def _open_shard_stream(src_d: dict, off0: int, pass_idx: int = 0):
             holder = [None]
             self._proc_holders.append(holder)
             gen = _iter_gzip_lines_from_offset(src_d["gz_path"], int(off0), self._stop_evt, holder)
-            return [gen, holder, 0]
+            return [gen, holder, 0, int(pass_idx)]
 
         try:
             while not self._stop_evt.is_set():
@@ -1989,11 +2088,17 @@ class RankExtraPool:
                 s_key = (sname, int(start_off))
                 st_entry = open_streams.get(s_key)
                 if st_entry is None:
-                    st_entry = _open_shard_stream(src, start_off)
+                    st_entry = _open_shard_stream(src, start_off, 0)
                     open_streams[s_key] = st_entry
 
                 req_res1 = bool(src.get("require_res1", True))
                 single_member = len(src.get("member_offsets") or [0]) <= 1
+                sorted_single = single_member and (float(src.get("lang_ent", 1.0)) < 0.60)
+                if sorted_single:
+                    gz_b = max(0, int(src.get("gz_bytes", 0)))
+                    stride = max(3, min(8, int(round(float(gz_b) / float(80 << 20))))) if gz_b > 0 else 4
+                else:
+                    stride = 1
                 alias_pairs = self._alias_pairs.get(sname, ())
                 role_rt = self._role_rts.get(sname)
                 const_root_rx = self._const_root_rxs.get(sname)
@@ -2011,7 +2116,7 @@ class RankExtraPool:
                             gen.close()
                         except Exception:
                             pass
-                        st_entry = _open_shard_stream(src, 0)
+                        st_entry = _open_shard_stream(src, 0, st_entry[3] + 1)
                         open_streams[s_key] = st_entry
                         break
 
@@ -2019,6 +2124,8 @@ class RankExtraPool:
                     st_entry[2] = raw_line_idx + 1
 
                     if single_member and self.world > 1 and ((raw_line_idx % self.world) != self.rank):
+                        continue
+                    if stride > 1 and (((raw_line_idx // self.world) % stride) != ((st_entry[3] + self.stride_offset) % stride)):
                         continue
 
                     n_b = len(ln)
@@ -2064,6 +2171,10 @@ class RankExtraPool:
                     txt = obj.get("text")
                     if not isinstance(txt, str) or len(txt) < 128:
                         continue
+                    if self.primary_prompt_fps:
+                        ufp = _extract_first_user_fp(txt)
+                        if ufp and ufp in self.primary_prompt_fps:
+                            continue
 
                     txt = normalize_extra_session_text(
                         txt,
@@ -2085,42 +2196,48 @@ class RankExtraPool:
                     cats_u8 = np.zeros(n_body + 1, dtype=np.uint8)
                     c_body = self.tagger.tag_session_slice(body_u16, 0, n_body)
 
-                    # `EmptyArgsMask` + `OffPolicyToolMask` (`cat = 10` -> `0.0` weight): masks zero-arg `<tool_call>` stubs
-                    # and any rare unmapped tool calls on transduced subsets while preserving real post-submit review loops.
+                    # `EmptyArgsMask` + `OffPolicyToolMask` + verbatim `<tool_call>` anti-loop `k >= 3` (`cat = 10` -> `0.0` weight):
+                    # masks zero-arg stubs, unmapped search `<tool_call>` spans, and stuck >=3x verbatim repeat loops while preserving `<tool_response>` context.
                     eot_id = self.tagger.eot_id
                     tgt_pats = self._tgt_tool_pats.get(sname, ())
-                    if mask_empty or tgt_pats:
-                        tc_m = (c_body == 5) | (c_body == 6) | (c_body == 7)
-                        if tc_m.any():
-                            padded = np.empty(n_body + 2, dtype=bool)
-                            padded[0] = False
-                            padded[1:-1] = tc_m
-                            padded[-1] = False
-                            edges = np.flatnonzero(padded[1:] != padded[:-1])
-                            pb = self.tagger.pb
-                            for r_i in range(0, len(edges), 2):
-                                r_lo = int(edges[r_i])
-                                r_hi = int(edges[r_i + 1])
-                                should_mask = False
-                                if mask_empty and (r_hi - r_lo <= 96):
-                                    raw_tc = b"".join(map(pb.__getitem__, body_u16[r_lo:r_hi].tolist()))
-                                    if _EMPTY_ARGS_BYTES_RE.search(raw_tc) is not None:
-                                        should_mask = True
-                                    elif tgt_pats and not any(tp in raw_tc for tp in tgt_pats):
-                                        should_mask = True
-                                elif tgt_pats:
-                                    head_hi = min(r_hi, r_lo + 48)
-                                    raw_tc_head = b"".join(map(pb.__getitem__, body_u16[r_lo:head_hi].tolist()))
-                                    if not any(tp in raw_tc_head for tp in tgt_pats):
-                                        should_mask = True
-                                if should_mask:
-                                    c_body[r_lo:r_hi] = 10
-                                    if eot_id is not None:
-                                        tail_hi = min(n_body, r_hi + 4)
-                                        for k_t in range(r_hi, tail_hi):
-                                            if int(body_u16[k_t]) == int(eot_id):
-                                                c_body[r_hi:k_t + 1] = 10
-                                                break
+                    tc_m = (c_body == 5) | (c_body == 6) | (c_body == 7)
+                    if tc_m.any():
+                        padded = np.empty(n_body + 2, dtype=bool)
+                        padded[0] = False
+                        padded[1:-1] = tc_m
+                        padded[-1] = False
+                        edges = np.flatnonzero(padded[1:] != padded[:-1])
+                        pb = self.tagger.pb
+                        tc_rep_cnt = {}
+                        for r_i in range(0, len(edges), 2):
+                            r_lo = int(edges[r_i])
+                            r_hi = int(edges[r_i + 1])
+                            should_mask = False
+                            span_len = r_hi - r_lo
+                            if span_len <= 256:
+                                raw_tc = b"".join(map(pb.__getitem__, body_u16[r_lo:r_hi].tolist()))
+                                tc_key = zlib.crc32(raw_tc) ^ (len(raw_tc) << 32)
+                            else:
+                                raw_tc_head = b"".join(map(pb.__getitem__, body_u16[r_lo : r_lo + 96].tolist()))
+                                raw_tc_tail = b"".join(map(pb.__getitem__, body_u16[r_hi - 64 : r_hi].tolist()))
+                                raw_tc = raw_tc_head
+                                tc_key = zlib.crc32(raw_tc_head) ^ (zlib.crc32(raw_tc_tail) << 32) ^ (span_len << 48)
+                            rep_n = tc_rep_cnt.get(tc_key, 0) + 1
+                            tc_rep_cnt[tc_key] = rep_n
+                            if rep_n >= 3:
+                                should_mask = True
+                            elif mask_empty and span_len <= 96 and _EMPTY_ARGS_BYTES_RE.search(raw_tc) is not None:
+                                should_mask = True
+                            elif tgt_pats and not any(tp in raw_tc for tp in tgt_pats):
+                                should_mask = True
+                            if should_mask:
+                                c_body[r_lo:r_hi] = 10
+                                if eot_id is not None:
+                                    tail_hi = min(n_body, r_hi + 4)
+                                    for k_t in range(r_hi, tail_hi):
+                                        if int(body_u16[k_t]) == int(eot_id):
+                                            c_body[r_hi : k_t + 1] = 10
+                                            break
 
                     c_body[c_body == 1] = 10
                     if self.use_pdlw:
