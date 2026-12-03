@@ -1,0 +1,257 @@
+{
+  "script_sha": "ab68668e9ea7915012cc3d0532739b4d2789e8cfc4d2da961f224256f05fa845",
+  "run_sha": "fe71f9587bac59e89e16310c970f083267ad95fcb5dde77f2e6f3f3bd489154b",
+  "sizes": [
+    4093,
+    4091,
+    4079,
+    4073
+  ],
+  "units": "one count per held-out arg prediction per head; repeated optimizer lookups retained",
+  "runs": {
+    "46111": {
+      "unigram": [
+        {
+          "train_distinct_keys": 64,
+          "train_visited_rows": 64,
+          "held_exact": 9027,
+          "held_row_only": 0,
+          "held_empty": 32
+        },
+        {
+          "train_distinct_keys": 64,
+          "train_visited_rows": 64,
+          "held_exact": 9027,
+          "held_row_only": 0,
+          "held_empty": 32
+        },
+        {
+          "train_distinct_keys": 64,
+          "train_visited_rows": 64,
+          "held_exact": 9027,
+          "held_row_only": 0,
+          "held_empty": 32
+        },
+        {
+          "train_distinct_keys": 64,
+          "train_visited_rows": 64,
+          "held_exact": 9027,
+          "held_row_only": 0,
+          "held_empty": 32
+        }
+      ],
+      "near": [
+        {
+          "train_distinct_keys": 524,
+          "train_visited_rows": 450,
+          "held_exact": 8419,
+          "held_row_only": 130,
+          "held_empty": 510
+        },
+        {
+          "train_distinct_keys": 524,
+          "train_visited_rows": 396,
+          "held_exact": 8419,
+          "held_row_only": 322,
+          "held_empty": 318
+        },
+        {
+          "train_distinct_keys": 524,
+          "train_visited_rows": 501,
+          "held_exact": 8419,
+          "held_row_only": 75,
+          "held_empty": 565
+        },
+        {
+          "train_distinct_keys": 524,
+          "train_visited_rows": 496,
+          "held_exact": 8419,
+          "held_row_only": 65,
+          "held_empty": 575
+        }
+      ],
+      "far": [
+        {
+          "train_distinct_keys": 64,
+          "train_visited_rows": 64,
+          "held_exact": 9027,
+          "held_row_only": 0,
+          "held_empty": 32
+        },
+        {
+          "train_distinct_keys": 64,
+          "train_visited_rows": 64,
+          "held_exact": 9027,
+          "held_row_only": 0,
+          "held_empty": 32
+        },
+        {
+          "train_distinct_keys": 626,
+          "train_visited_rows": 614,
+          "held_exact": 8382,
+          "held_row_only": 43,
+          "held_empty": 634
+        },
+        {
+          "train_distinct_keys": 626,
+          "train_visited_rows": 605,
+          "held_exact": 8382,
+          "held_row_only": 20,
+          "held_empty": 657
+        }
+      ],
+      "full": [
+        {
+          "train_distinct_keys": 524,
+          "train_visited_rows": 450,
+          "held_exact": 8419,
+          "held_row_only": 130,
+          "held_empty": 510
+        },
+        {
+          "train_distinct_keys": 524,
+          "train_visited_rows": 396,
+          "held_exact": 8419,
+          "held_row_only": 322,
+          "held_empty": 318
+        },
+        {
+          "train_distinct_keys": 1126,
+          "train_visited_rows": 999,
+          "held_exact": 6975,
+          "held_row_only": 418,
+          "held_empty": 1666
+        },
+        {
+          "train_distinct_keys": 1126,
+          "train_visited_rows": 961,
+          "held_exact": 6975,
+          "held_row_only": 514,
+          "held_empty": 1570
+        }
+      ]
+    },
+    "46112": {
+      "unigram": [
+        {
+          "train_distinct_keys": 63,
+          "train_visited_rows": 63,
+          "held_exact": 9031,
+          "held_row_only": 0,
+          "held_empty": 28
+        },
+        {
+          "train_distinct_keys": 63,
+          "train_visited_rows": 63,
+          "held_exact": 9031,
+          "held_row_only": 0,
+          "held_empty": 28
+        },
+        {
+          "train_distinct_keys": 63,
+          "train_visited_rows": 63,
+          "held_exact": 9031,
+          "held_row_only": 0,
+          "held_empty": 28
+        },
+        {
+          "train_distinct_keys": 63,
+          "train_visited_rows": 63,
+          "held_exact": 9031,
+          "held_row_only": 0,
+          "held_empty": 28
+        }
+      ],
+      "near": [
+        {
+          "train_distinct_keys": 540,
+          "train_visited_rows": 456,
+          "held_exact": 8464,
+          "held_row_only": 116,
+          "held_empty": 479
+        },
+        {
+          "train_distinct_keys": 540,
+          "train_visited_rows": 403,
+          "held_exact": 8464,
+          "held_row_only": 323,
+          "held_empty": 272
+        },
+        {
+          "train_distinct_keys": 540,
+          "train_visited_rows": 512,
+          "held_exact": 8464,
+          "held_row_only": 49,
+          "held_empty": 546
+        },
+        {
+          "train_distinct_keys": 540,
+          "train_visited_rows": 516,
+          "held_exact": 8464,
+          "held_row_only": 55,
+          "held_empty": 540
+        }
+      ],
+      "far": [
+        {
+          "train_distinct_keys": 63,
+          "train_visited_rows": 63,
+          "held_exact": 9031,
+          "held_row_only": 0,
+          "held_empty": 28
+        },
+        {
+          "train_distinct_keys": 63,
+          "train_visited_rows": 63,
+          "held_exact": 9031,
+          "held_row_only": 0,
+          "held_empty": 28
+        },
+        {
+          "train_distinct_keys": 650,
+          "train_visited_rows": 633,
+          "held_exact": 8527,
+          "held_row_only": 24,
+          "held_empty": 508
+        },
+        {
+          "train_distinct_keys": 650,
+          "train_visited_rows": 625,
+          "held_exact": 8527,
+          "held_row_only": 18,
+          "held_empty": 514
+        }
+      ],
+      "full": [
+        {
+          "train_distinct_keys": 540,
+          "train_visited_rows": 456,
+          "held_exact": 8464,
+          "held_row_only": 116,
+          "held_empty": 479
+        },
+        {
+          "train_distinct_keys": 540,
+          "train_visited_rows": 403,
+          "held_exact": 8464,
+          "held_row_only": 323,
+          "held_empty": 272
+        },
+        {
+          "train_distinct_keys": 1161,
+          "train_visited_rows": 1017,
+          "held_exact": 7007,
+          "held_row_only": 440,
+          "held_empty": 1612
+        },
+        {
+          "train_distinct_keys": 1161,
+          "train_visited_rows": 982,
+          "held_exact": 7007,
+          "held_row_only": 470,
+          "held_empty": 1582
+        }
+      ]
+    }
+  }
+}
