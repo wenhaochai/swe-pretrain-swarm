@@ -1,0 +1,8 @@
+{"N": 47, "dtype": "torch.float32", "interpreter": false, "output_dpacked_dtaps": [0.0, 0.0, 0.0]}
+{"N": 47, "dtype": "torch.bfloat16", "interpreter": false, "output_dpacked_dtaps": [0.0, 0.0, 0.0]}
+{"N": 129, "dtype": "torch.float32", "interpreter": false, "output_dpacked_dtaps": [0.0, 0.0, 0.0]}
+{"N": 129, "dtype": "torch.bfloat16", "interpreter": false, "output_dpacked_dtaps": [0.0, 0.0, 0.0]}
+{"N": 47, "dtype": "torch.float32", "interpreter": true, "output_dpacked_dtaps": [0.0, 0.0, 0.0]}
+{"N": 47, "dtype": "torch.bfloat16", "interpreter": true, "output_dpacked_dtaps": [0.0, 0.0, 0.0]}
+{"N": 129, "dtype": "torch.float32", "interpreter": true, "output_dpacked_dtaps": [0.0, 0.0, 0.0]}
+{"N": 129, "dtype": "torch.bfloat16", "interpreter": true, "output_dpacked_dtaps": [0.0, 0.0, 0.0]}
