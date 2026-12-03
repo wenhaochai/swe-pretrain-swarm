@@ -74,7 +74,7 @@
   ],
   "superseded_unlaunched_sha256": "efc9a60fea71e188f6a6f7d25d4058f4eafc6d7b7471e06b516d0784fd14377d",
   "timing_schedule": "176 updates, all 16 measured blocks finish at or before update 136; auxiliary cutoff is 145.",
-  "status": "queued",
+  "status": "errored",
   "revised_payload_smoke": {
     "sha256": "97ec6d1e5657ef8cd8b080ae11229cb0d7a4204b3909ef19168073158d6228d2",
     "device": "cpu",
@@ -93,5 +93,19 @@
     "abba_blocks": 0
   },
   "job": 1,
-  "status_observed_utc": "2026-12-03T07:19:58Z"
+  "status_observed_utc": "2026-12-03T13:37:56Z",
+  "service_receipt": {
+    "kind": "status",
+    "job": 1,
+    "state": "errored",
+    "failure": {
+      "code": "call_error",
+      "message": "the call's body failed: the run's record says why"
+    },
+    "remaining": {
+      "calls": null,
+      "seconds": null
+    }
+  },
+  "diagnosis": "No matching detailed collector entry found by campaign run ID or archive SHA. No verified phase, cause, admission, updates, block timings or score. Owner moved swarm to data track; no retry."
 }
