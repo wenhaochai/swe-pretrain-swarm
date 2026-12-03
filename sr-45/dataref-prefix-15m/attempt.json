@@ -1,0 +1,23 @@
+{
+  "reference": "nanotb/381",
+  "target_train_wall": 790,
+  "screen_seconds": 900,
+  "arms": {
+    "control": {
+      "submission_sha256": "cac3b4f8d687145d671bfc7145173c535aba7f9e8de776ef9e874062ac916dff",
+      "bytes": 112594,
+      "job": null,
+      "dev_bpb": null,
+      "dev_bpb_tool_args": null,
+      "status": "staged"
+    },
+    "partial": {
+      "submission_sha256": "d6153e401e935e542053ac7bdabeb3bcd248a52ff4e31cf590d247e2b579fef7",
+      "bytes": 112721,
+      "job": null,
+      "dev_bpb": null,
+      "dev_bpb_tool_args": null,
+      "status": "staged"
+    }
+  }
+}

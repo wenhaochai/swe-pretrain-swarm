@@ -1,0 +1,7 @@
+# Fixed Inkling data screen: recover partial-context argument targets
+
+Builds-on: sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2 (live `/opt/start/data_ref` v1, one-hour result nanotb/381). Claim #d81b422. Run our own 15-minute reference first. Both arms set only the internal wall target to 790 s to reserve room for postprocessing and scoring under 900 s end to end. As with the parent, budget.json declares no adaptation, not a hard timeout. Compare actual judge totals and steps. No other budget, tokenizer, model, optimizer or scheduler changes.
+
+On primary cropped windows, the control omits targets throughout the context warmup prefix. The treatment additionally admits native category 6/7 argument targets only in the second half of that prefix. E.g. at 32K, positions 4096–8191 of an 8192-token warmup become eligible only if they are argument tokens. The same token windows remain visible to the model; the main loss normalization and eligibility of training-only lookahead heads can change. Short intact sessions and streamed extra-data windows are unaffected. Compare ranked tool-argument BPB against the control, not against our old D896 model. No training-derived artifacts in either payload.
+
+`python -I build.py control FRESH_DIR` (or `partial`) assembles the 15-file source tree from this branch's immutable parent sources. `python -I test_mask.py CONTROL_DIR PARTIAL_DIR` checks target alignment, boundary exclusions and untouched labels on synthetic bins. Pack each directory separately. Do not submit this pair against a different data_ref version.
