@@ -1,0 +1,76 @@
+{
+  "id": "nanotb/489",
+  "source": {
+    "run": "20261201-031925-57900c47",
+    "key": "job9",
+    "job": 9,
+    "grant": "train",
+    "digest": "sha256:e707ec79fc5501ce6ace5856f9a29280254782cdb81c3eee73b84a7c5f5035fd",
+    "agent_kind": "claude"
+  },
+  "commit": "044d816fafb133c1568964b1e279d424d55ba4ab",
+  "verified_record_blobs": 16,
+  "identical_reference_files": [
+    "cuda_kernels.py",
+    "eval_utils.py",
+    "extra_stream.py",
+    "inkling_attn_fused.py",
+    "inkling_ckpt.py",
+    "lexical.py",
+    "optim_zero1.py",
+    "source_bytes.py"
+  ],
+  "differences": {
+    "budget.json": {
+      "reference": {
+        "test_time_adaptation": false
+      },
+      "control": {
+        "seconds": 900,
+        "test_time_adaptation": false
+      }
+    },
+    "inkling_attnres_v2.py": {
+      "changed_function_trees": [
+        "_BlockAttnRes1Fn.forward",
+        "_BlockAttnResNQFn.forward",
+        "_TritonRMSNormFn.forward"
+      ]
+    },
+    "inkling_sconv.py": {
+      "changed_function_trees": [
+        "_setup"
+      ]
+    },
+    "inkling_static_sconv.py": {
+      "changed_function_trees": [
+        "_setup_ds",
+        "_setup_same"
+      ]
+    },
+    "model.py": {
+      "changed_function_trees": [
+        "_M._get_head_weight"
+      ]
+    },
+    "train.py": {
+      "reference_default_wall": 3490.0,
+      "control_default_wall": 790.0
+    }
+  },
+  "identical_attnres_kernel_trees": [
+    "_ar1_bwd_kernel",
+    "_ar1_fwd_kernel",
+    "_ar_nq_bwd_kernel",
+    "_ar_nq_fwd_kernel",
+    "_rms_norm_bwd_kernel",
+    "_rms_norm_fwd_kernel"
+  ],
+  "steps": 1315,
+  "argument_bpb": 0.21611224803414603,
+  "total_s": 848.1458239185158,
+  "train_wall_s": 805.5583886799868,
+  "score_wall_s": 42.57372950250283,
+  "train_score_gap_s": 0.01370573602616787,
+  "score_fraction": 0.05019623784245977
+}
