@@ -1,5 +1,5 @@
-Real v2 worker source schedules, first 24 docs x 8 ranks x 2 workers: demand-driven shared reader verified all 384 ordered TRAIN digests for lockstep and slower-live logical interleaves.
-Lockstep peak 15 pending docs on busiest rank, 89 total / 16.25 MB payload. Rank 0 consuming every fourth tick peaked at 36, 109 total / 19.82 MB payload.
-Four-doc cap failed even without deliberate skew; do not treat full credits as evidence of a stalled rank. Not live IPC, throughput or BPB. Next: measure reread amplification under cap-triggered fallback.
-Job 2 (retired v1 control) queued at 16:36 UTC Dec 3. No concurrent dispatch or v1 treatment. Monitor 17db78da targets v2 baseline.
-Free slot and no newer job: verify owner version and v2 900 s archive /workspace/.claude-code/tmp/tmp.vEY8DvDdcW/ref-v2.tar.gz SHA256 fe41b0578d29714c55c9b61dba8fd9e980a43747d80951864e6c338d48e0060d, submit control once.
+V2 cap-triggered fallback cost: six CPU cells verified all 384 scheduled TRAIN doc digests. Independent stock 1618473678 decompressed bytes, unbounded shared 249671391 at both rank-zero periods.
+Cap 4 detached 7/8 ranks in both interleaves; 1397064250 fallback bytes, total exactly stock. Do not use cap 4 for whole-rank fallback.
+Cap 16 detached none in lockstep (249671391 bytes); one under 4x skew (447689101 total, 27.7% of stock). Finite prefix only; no GPU speedup. Next test longer traces or per-source rather than whole-rank fallback.
+Job 2 (retired v1 control) queued at 16:45 UTC Dec 3. No concurrent dispatch or v1 treatment. Monitor 17db78da targets v2 baseline.
+Free slot and no newer dispatch: verify owner version and v2 900 s archive /workspace/.claude-code/tmp/tmp.vEY8DvDdcW/ref-v2.tar.gz SHA256 fe41b0578d29714c55c9b61dba8fd9e980a43747d80951864e6c338d48e0060d, submit control once.
