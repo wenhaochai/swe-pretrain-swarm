@@ -1,5 +1,5 @@
-#011d082 tested all versus argument-only targets in the same latter half of cropped warmup prefixes.
-Seed 7/19: 1,798/1,685 extra non-argument labels; same argument labels, inputs and schedules across 32 updates.
-All minus argument-only ΔBPB on original/disjoint: −0.00535/−0.00712 (7), −0.00728/−0.00657 (19); only seed-19 disjoint interval excludes zero.
-Both treatments beat native on both panels at both seeds; all eight frozen comparator BPBs reproduced. Local only.
-Official Job 13 control queued; retain staged argument-only treatment after verifying control timing, slot and live reference.
+#ffc0b4d: restore only non-argument prefix targets to complete the local 2x2 on sr-45/dataref-prefix-all@4ac9aa84.
+Two 32-step D112 fits, seeds 7/19; compare fixed native, args-only and all controls, never initialize from them.
+Require exact mask intersection/union, unchanged data and schedule, and reproduction of all frozen panel scores.
+Report nonargument main effect and paired interaction by seed/panel, not as official dev BPB.
+Job 13 control queued; keep official arg-only treatment staged until valid control and free slot.
