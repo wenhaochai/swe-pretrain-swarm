@@ -253,6 +253,9 @@ def parse():
     ap.add_argument("--extra_data", type=int, default=1)
     ap.add_argument("--extra_sources", type=str, default="auto")
     ap.add_argument("--extra_p_max", type=float, default=0.50)
+    ap.add_argument("--extra_epoch_gate", type=int, default=1)
+    ap.add_argument("--extra_epoch_lo", type=float, default=1.0)
+    ap.add_argument("--extra_epoch_hi", type=float, default=2.2)
     ap.add_argument("--extra_res0_rel", type=float, default=0.16)
     ap.add_argument("--extra_anneal_start", type=float, default=0.56)
     ap.add_argument("--extra_anneal_end", type=float, default=0.76)
@@ -3315,6 +3318,15 @@ def _run_main():
             print(f"[group_b] {groupb_stats}", flush=True)
 
         resampler = GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed + 777, force_one_per_repo=not bool(args.fix_sampler_inversion))
+        # Effective primary corpus token mass (resolved-weighted, excluding holdout) for runtime epoch-gated +extra/ mixing
+        _tr_mask_eff = np.ones(len(offs), dtype=bool)
+        if holdout_set:
+            for _hi in holdout_set:
+                if 0 <= _hi < len(offs):
+                    _tr_mask_eff[_hi] = False
+        _doc_lens_eff = (offs[:, 1] - offs[:, 0]).astype(np.float64)
+        prim_eff_toks = float(np.sum(_doc_lens_eff[_tr_mask_eff] * np.asarray(p_inc, dtype=np.float64)[_tr_mask_eff]))
+        prim_eff_toks = max(1.0, prim_eff_toks)
 
 
         # 5. Build 3-Stage Native-32K Critical-Batch + Progressive Context schedule
@@ -4344,8 +4356,11 @@ def _run_main():
             if rank == 0:
                 try:
                     n_ex0 = ES.count_ready_shards(extra_dir) if extra_dir else 0
+                    # When extra_epoch_gate=1 (non-smoke), start at p_extra=0 until step 16 measures steady-state tok/s
+                    # so <1.0-epoch runs never dilute fresh in-domain primary tokens (nanotb/377, 378).
+                    _p_max0 = 0.0 if (bool(args.extra_epoch_gate) and not smoke_mode) else float(args.extra_p_max)
                     p_ex0 = ES.compute_p_extra(
-                        0.0, n_ex0, float(args.extra_p_max),
+                        0.0, n_ex0, _p_max0,
                         float(args.extra_anneal_start), float(args.extra_anneal_end), extra_ramp_eff,
                     ) if extra_dir else 0.0
                     ctrl_t[0] = float(clock.total())
@@ -4441,6 +4456,9 @@ def _run_main():
             pema6_acc = None
             pema_last_t = 0.0
             pema_n = 0
+            extra_gate_logged = False
+            extra_gate_t0 = None
+            extra_gate_tok0 = 0.0
             curve_milestones = [0.25, 0.50, 0.75] if (not smoke_mode and bool(val_doc_ids) and not bool(args.mem_gap_probe)) else []
             _tok_ms_list = (
                 [100_000_000, 200_000_000, 300_000_000, 400_000_000, 500_000_000, 600_000_000, 750_000_000, 900_000_000]
@@ -4526,10 +4544,42 @@ def _run_main():
                             el_r0 = float(clock.total()) - member_clock0
                             n_ex_r0 = ES.count_ready_shards(extra_dir) if extra_dir else 0
                             tf_r0 = (step / float(max(1, m_max_steps))) if m_max_steps > 0 else (el_r0 / max(1.0, m_budget_s))
-                            p_ex_r0 = ES.compute_p_extra(
-                                tf_r0, n_ex_r0, float(args.extra_p_max),
-                                float(args.extra_anneal_start), float(args.extra_anneal_end), extra_ramp_eff,
-                            ) if extra_dir else 0.0
+                            if extra_dir:
+                                p_max_eff = float(args.extra_p_max)
+                                if bool(args.extra_epoch_gate) and not smoke_mode:
+                                    if step == 4 and extra_gate_t0 is None:
+                                        extra_gate_t0 = el_r0
+                                        extra_gate_tok0 = float(total_tokens)
+                                    if step < 16 or el_r0 <= 1.0:
+                                        p_max_eff = 0.0
+                                    else:
+                                        if m_max_steps > 0:
+                                            proj_tot_toks = float(total_tokens) * (float(m_max_steps) / float(max(1, step)))
+                                        else:
+                                            if extra_gate_t0 is not None and (el_r0 - extra_gate_t0) >= 0.5 and float(total_tokens) > extra_gate_tok0:
+                                                steady_tps = (float(total_tokens) - extra_gate_tok0) / (el_r0 - extra_gate_t0)
+                                            else:
+                                                steady_tps = float(total_tokens) / max(1e-3, el_r0)
+                                            proj_tot_toks = float(total_tokens) + steady_tps * max(0.0, float(m_budget_s) - el_r0)
+                                        e_proj = proj_tot_toks / max(1.0, prim_eff_toks)
+                                        e_lo = float(args.extra_epoch_lo)
+                                        e_span = max(0.1, float(args.extra_epoch_hi) - e_lo)
+                                        epoch_gate = max(0.0, min(1.0, (e_proj - e_lo) / e_span))
+                                        p_max_eff = float(args.extra_p_max) * epoch_gate
+                                        if not extra_gate_logged:
+                                            extra_gate_logged = True
+                                            print(
+                                                f"[extra_gate m{m_idx}] step={step} proj_toks={proj_tot_toks/1e9:.2f}B "
+                                                f"prim_eff={prim_eff_toks/1e9:.2f}B E_proj={e_proj:.2f} "
+                                                f"gate={epoch_gate:.2f} p_max_eff={p_max_eff:.3f}",
+                                                flush=True,
+                                            )
+                                p_ex_r0 = ES.compute_p_extra(
+                                    tf_r0, n_ex_r0, p_max_eff,
+                                    float(args.extra_anneal_start), float(args.extra_anneal_end), extra_ramp_eff,
+                                )
+                            else:
+                                p_ex_r0 = 0.0
                             ctrl_t[0] = el_r0
                             ctrl_t[1] = float(n_ex_r0)
                             ctrl_t[2] = float(p_ex_r0)
