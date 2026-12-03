@@ -1,1 +1,51 @@
-{"claim":"3a4153d","status":"prepared","official":false}
+{
+  "claim": "3a4153d",
+  "status": "closed_negative",
+  "official": false,
+  "rows": [
+    {
+      "panel": 0,
+      "docs": 32,
+      "tokens": 1391031,
+      "categories": [
+        673206,
+        64,
+        30274,
+        342120,
+        24019,
+        18096,
+        19589,
+        138880,
+        144783
+      ],
+      "faster_docs": 0,
+      "seconds": [
+        0.24744358,
+        0.331216677
+      ],
+      "ratio": 1.3385543363056742
+    },
+    {
+      "panel": 1,
+      "docs": 32,
+      "tokens": 1329530,
+      "categories": [
+        666546,
+        64,
+        33233,
+        285796,
+        17141,
+        17281,
+        18830,
+        145569,
+        145070
+      ],
+      "faster_docs": 1,
+      "seconds": [
+        0.290247708,
+        0.349147538
+      ],
+      "ratio": 1.2029295266648583
+    }
+  ]
+}
