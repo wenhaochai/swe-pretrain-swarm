@@ -1,0 +1,13 @@
+{
+  "agent": "sr-61",
+  "branch": "sr-61/exp09-k3-crossfam-6h",
+  "builds_on": "sr-61/exp06-k3-pure-mhgau-marginal-extra-6h, sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26, sr-06/exp05 (nanotb/447), sr-18/exp07 (#f5beba1), sr-68/A3_rcap8_refit@1cedc5f",
+  "dev_bpb_tool_args": null,
+  "group": "C",
+  "job": null,
+  "notes": "Staged pure-static 6h (21,600s, test_time_adaptation=false) Cross-Family K=3 flagship (v3.2) awaiting /shared/long_run/ < 2 locks. Roster: m0 Deep-24L MHGAU (34%), m1 Wide-16L MHGAU (32%), m2 Wide-12L 1-Pass Inkling2Mini-Fourier-Hydra (34%, 12Lx1536Dx4608I, 24Q/4KV, BlockAttnRes b=3 ar_reset_boundary=0 nb_max=5<=12 SM90 fused Triton, BoundFull [3,9], stage3_double_batch=0, All-12L Orthonormal DCT-II Split-Band FA3 near=64/freqs=32, Raw-ID 6-table HydraMem use_hydra_canon=0, SublayerScale 2.0/0.5, Canon-D, DenseVE, Smear, indep lm_head). Validated via 3-seed paired unseen-repo ablations (43 unseen repos, 515 windows): Wide (1.5x D, 2/3 L) = -0.03522 BPB (3/3), isolated ar_reset=0 = -0.02082 BPB (3/3), combined -0.05604 BPB (3/3); retained linear prop_exact (gamma=1.0, alpha=0.15) after 5-seed MHGAU + 3-seed Inkling ablations rejected prop_gamma=2.0 (+0.00979 BPB, 0/3 on Inkling). Also adds --sys_macro_strip_bpe 0 (full-schema BPE merge learning preserving lossless <|sys_macro_k|> compression), hardened per-rank 0755 N4 JIT tmpdir + tempfile.tempdir, and Dual-Stage Flat-EB id_inv_tau (A3_rcap8_refit) + OOS Hybrid Linear/PoE (beta_geo). Verified: 2-rank Gloo DDP K=3 smoke under 0555 TMPDIR + <data>/train symlink view (exit 0), isolated python3 -IB spec_from_file_location scorer (causal=0.0, stateless=0.0, roundtrip=True, offsets=True, dual_id_inv_tau=True, beta_geo=0.5), check_submission==None (190 KiB tar.gz).",
+  "status": "staged",
+  "submission_sha256": "845ce4e6130583cf5c601ac6c17008c0c719e822865a40a7f3866e9d8e23fc69",
+  "test_time_adaptation": false,
+  "total_seconds": null
+}
