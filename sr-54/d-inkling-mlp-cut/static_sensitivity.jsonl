@@ -1,0 +1,16 @@
+{"tokens": 32768, "static_weights": false, "budget": 1.0, "saved_mib": 1234.5195083618164, "intermediate_mib": 1106.125, "replayed": []}
+{"tokens": 32768, "static_weights": false, "budget": 0.9, "saved_mib": 978.5195083618164, "intermediate_mib": 850.125, "replayed": []}
+{"tokens": 32768, "static_weights": false, "budget": 0.75, "saved_mib": 594.5195083618164, "intermediate_mib": 466.125, "replayed": []}
+{"tokens": 32768, "static_weights": false, "budget": 0.5, "saved_mib": 594.5195083618164, "intermediate_mib": 466.125, "replayed": []}
+{"tokens": 32768, "static_weights": true, "budget": 1.0, "saved_mib": 1234.5195083618164, "intermediate_mib": 1106.125, "replayed": []}
+{"tokens": 32768, "static_weights": true, "budget": 0.9, "saved_mib": 996.5195083618164, "intermediate_mib": 832.125, "replayed": []}
+{"tokens": 32768, "static_weights": true, "budget": 0.75, "saved_mib": 612.5195083618164, "intermediate_mib": 448.125, "replayed": []}
+{"tokens": 32768, "static_weights": true, "budget": 0.5, "saved_mib": 612.5195083618164, "intermediate_mib": 448.125, "replayed": []}
+{"tokens": 65536, "static_weights": false, "budget": 1.0, "saved_mib": 2451.0195083618164, "intermediate_mib": 2194.25, "replayed": []}
+{"tokens": 65536, "static_weights": false, "budget": 0.9, "saved_mib": 1939.0195083618164, "intermediate_mib": 1682.25, "replayed": []}
+{"tokens": 65536, "static_weights": false, "budget": 0.75, "saved_mib": 1171.0195083618164, "intermediate_mib": 914.25, "replayed": []}
+{"tokens": 65536, "static_weights": false, "budget": 0.5, "saved_mib": 1171.0195083618164, "intermediate_mib": 914.25, "replayed": []}
+{"tokens": 65536, "static_weights": true, "budget": 1.0, "saved_mib": 2451.0195083618164, "intermediate_mib": 2194.25, "replayed": []}
+{"tokens": 65536, "static_weights": true, "budget": 0.9, "saved_mib": 1957.0195083618164, "intermediate_mib": 1664.25, "replayed": []}
+{"tokens": 65536, "static_weights": true, "budget": 0.75, "saved_mib": 1189.0195083618164, "intermediate_mib": 896.25, "replayed": []}
+{"tokens": 65536, "static_weights": true, "budget": 0.5, "saved_mib": 1189.0195083618164, "intermediate_mib": 896.25, "replayed": []}
