@@ -79,5 +79,6 @@
       0.0025789032224565744
     ]
   },
+  "external_benchmark_453": "sr-43 job 8, archive 4fcad8754c3cc707670413554c9dd5bed3a814d34bce1fbee4341cc7a0887556: 11/11 official member digests match submissions/sr-43/exp16_inkling_fourier_xsa_autoextra_b60m_clean at e3a4d55cd8ee642e26963ff885a6d7841da4d7d7 although index branch/commit are null. 12 layers, two full-attention visits, trainable gains, different optimizer and extra-data mix. Official tool-args BPB 0.13615759765888424, 9630 updates, 3471.571862777695 s total. Not an isolated speed or quality comparator; actual attention backend not reported.",
   "smoke_source": "tests/sr-50/ink16-dsir-fourier/cpu_smoke.py (not archived)"
 }
