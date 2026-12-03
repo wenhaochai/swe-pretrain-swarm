@@ -1,0 +1,28 @@
+{
+  "separate_eos_fixture_joins_checked": 2,
+  "source_sessions": 48035,
+  "source_start_bos": 48035,
+  "source_end_eos": 48035,
+  "fixture_sessions": 64,
+  "fixture_arg_bytes": 1160920,
+  "vocab": 1024,
+  "epochs": 4,
+  "stages": {
+    "16384": {
+      "bins": 256,
+      "multi_session_bins": 0,
+      "session_joins": 0,
+      "eligible": 4160081,
+      "argument_targets": 502926,
+      "padding": 7116
+    },
+    "32768": {
+      "bins": 256,
+      "multi_session_bins": 0,
+      "session_joins": 0,
+      "eligible": 7862317,
+      "argument_targets": 909549,
+      "padding": 506624
+    }
+  }
+}
