@@ -1,0 +1,6 @@
+{"mode": "A", "n": 17, "d": 65, "depth": 3, "nq": 3, "partial": "bf16", "elements": 7930, "max_abs": 0}
+{"mode": "A", "n": 17, "d": 65, "depth": 6, "nq": 1, "partial": "fp32", "elements": 8905, "max_abs": 0}
+{"mode": "B", "n": 17, "d": 65, "depth": 3, "nq": 3, "partial": "bf16", "elements": 7930, "max_abs": 0}
+{"mode": "B", "n": 17, "d": 65, "depth": 6, "nq": 1, "partial": "fp32", "elements": 8905, "max_abs": 0}
+{"mode": "AB", "n": 17, "d": 65, "depth": 3, "nq": 3, "partial": "bf16", "elements": 7930, "max_abs": 0}
+{"mode": "AB", "n": 17, "d": 65, "depth": 6, "nq": 1, "partial": "fp32", "elements": 8905, "max_abs": 0}
