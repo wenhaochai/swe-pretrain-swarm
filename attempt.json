@@ -1,16 +1,16 @@
 {
-  "submission_sha256": "e09fdd971d90060b5f9568a0f153bbf9982c53d2e80122d7ce5a13a1594a3a1a",
+  "submission_sha256": "7a0bd11605cb4d6c8f6047b768381e2e3a15989f2d353ae0d12b0cd9bfd2e2c6",
   "job_id": null,
-  "budget_seconds": 3600,
+  "budget_seconds": 9000,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "staged_verified_18l_splitband_hyb_ckpt0_epochgate_awaiting_slot",
+  "status": "staged_verified_fastqueue_k2_crossfamily_18l_hyb_ckpt0_awaiting_slot",
   "builds_on": [
-    "sr-57/exp10-inkling2-unloop24-nextt-60m@ff63c8cb",
-    "sr-57/exp09-inkling2-unloop24-supermerge-60m@2890bec1",
+    "sr-57/exp11-cross-family-inkling-mhgau@0093f467",
+    "sr-57/exp10-inkling2-unloop24-nextt-60m@197beec2",
     "sr-42/d-inkling-splitband-hyb",
     "sr-16/exp08-a60m-inkling2-boundfull-unloop@af9c74d1",
     "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950"
   ],
-  "notes": "Group C [C][60m fast-queue, NO budget.json] exp10 (Upgraded 18L x 1p Inkling2Mini Super-Merge): Combines (1) SM90 FA3 far-band + zero-atomic BIAS_MODE=hyb SplitBand attention (fixed model.py Triton import + 11-arg signature, offline SM90 cubin 0 spills), (2) 18L x 1p uncheckpointed ckpt=0 via vram_guard (<=64 GiB with automatic partial split_ckpt fallback) + q_canon=0 (~490-530 ms/step), (3) SqrtRepo-ArgsLSE0 (--head_marginal_repo_sqrt 1, symmetric 1/sqrt(repo_count) weighting), (4) 0.85..1.85 projected-primary-epoch gate on +extra/ stream (--extra_epoch_gate 1) preventing <1-epoch primary starvation, plus F3 Unbroken Residual Highway, Canon-D g=3.0, HydraMSConvSource {4,8,12}, all-18L LexMixV, Block AttnRes-v2, linear WSD (0.80), and 32Kx8 S3. Verified: 2-rank Gloo DDP smoke, isolated python3 -I -B scorer load()+logits() (stateless=0.0, causal=0.0, _HAS_INKLING_TRITON=True), check_submission=None, 0 banned/dev hits."
+  "notes": "Group C [C][2h23m fast-queue <=9000s, NO budget.json] exp11 (Upgraded K=2 Cross-Family Ensemble): (m0, 50% wall ~71m) 18L x 1p Inkling2Mini with SM90 FA3 far-band + zero-atomic BIAS_MODE=hyb SplitBand attention (fixed Triton import + 11-arg signature, offline SM90 cubin 0 spills), uncheckpointed ckpt=0 via vram_guard (<=64 GiB with automatic partial split_ckpt fallback), q_canon=0, F3 Unbroken Residual Highway + Canon-D g=3.0 + HydraMSConvSource {4,8,12} + all-18L LexMixV + Block AttnRes-v2 (~490-530 ms/step -> ~7,000+ steps / 1.8B+ tok in 71m) + (m1, 50% wall ~71m) 24L Deep24-MHGAU (457.4M). Both members share V=32,768 CopyTikTok + DualSurface + SqrtRepo-ArgsLSE0 (--head_marginal_repo_sqrt 1) + 0.85..1.85 projected-primary-epoch-gated +extra/ stream (--extra_epoch_gate 1) + linear WSD (0.80) + 32Kx8 S3, combined via Split-A/Split-B calibrated _EnsembleM. Verified: 2-rank Gloo DDP K=2 smoke, isolated python3 -I -B scorer load()+logits() (cls=_EnsembleM, _HAS_INKLING_TRITON=True, stateless=0.0, causal=0.0), check_submission=None, 0 banned/dev hits."
 }
