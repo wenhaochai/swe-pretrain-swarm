@@ -407,3 +407,343 @@ def calibrate_ensemble_weights(
     if rank == 0:
         print(f"[ensemble-cal] {report}", flush=True)
     return weights, best_temps, best_beta_geom, report
+
+
+def _accum_newton_id_stats_(
+    logits_f32: torch.Tensor,
+    x_in: torch.Tensor,
+    tgt: torch.Tensor,
+    beta0: float,
+    g_buf: torch.Tensor,
+    h_buf: torch.Tensor,
+    chunk_rows: int = 2048,
+) -> float:
+    """Accumulate 1-step Newton gradient/Hessian sufficient stats per input token ID in FP64.
+    Strictly causal: `x_in[t]` scales logits predicting `tgt[t]`. Returns total Hessian sum.
+    """
+    n_rows = int(logits_f32.shape[0])
+    h_sum_val = 0.0
+    for s0 in range(0, n_rows, chunk_rows):
+        s1 = min(n_rows, s0 + chunk_rows)
+        lg = logits_f32[s0:s1]
+        xi = x_in[s0:s1]
+        yt = tgt[s0:s1]
+        z = lg * float(beta0) if beta0 != 1.0 else lg
+        p = torch.softmax(z, dim=-1)
+        Ez = (p * lg).sum(dim=-1)
+        Ez2 = (p * lg * lg).sum(dim=-1)
+        var = (Ez2 - Ez * Ez).clamp_min(1e-12)
+        zt = lg.gather(1, yt.unsqueeze(1)).squeeze(1)
+        g_tok = (Ez - zt).double()
+        h_tok = var.double()
+        g_buf.index_add_(0, xi, g_tok)
+        h_buf.index_add_(0, xi, h_tok)
+        h_sum_val += float(h_tok.sum().item())
+    return h_sum_val
+
+
+def _solve_flat_eb_id_inv_tau(
+    g_sum: torch.Tensor,
+    h_sum: torch.Tensor,
+    h_tot: float,
+    n_tok: float,
+    beta0: float,
+    prior_n: float,
+) -> torch.Tensor:
+    """Flat-EB shrunk per-input-ID inverse temperature around prior `beta0`."""
+    mean_h = float(h_tot) / max(1.0, float(n_tok))
+    prior_h = max(1e-12, float(prior_n) * mean_h)
+    delta = (-g_sum / (h_sum + prior_h)).clamp(-0.35, 0.35)
+    return (float(beta0) + delta).clamp(0.55, 1.80).float().contiguous()
+
+
+def _mix_chunked_logprobs(
+    q_logits_list,
+    x_in: torch.Tensor,
+    weights,
+    temps,
+    beta_geom: float,
+    member_id_inv_tau=None,
+) -> torch.Tensor:
+    """Exact match to `model._M.logits` mixture log-probs for a `[N, V]` slice."""
+    n_m = len(q_logits_list)
+    lp_arith = None
+    lp_geom = None
+    for m_idx in range(n_m):
+        lg = q_logits_list[m_idx]
+        m_it = member_id_inv_tau[m_idx] if member_id_inv_tau is not None else None
+        if m_it is not None:
+            z_m = lg * m_it.index_select(0, x_in).unsqueeze(-1)
+        else:
+            inv_t = 1.0 / float(temps[m_idx])
+            z_m = lg * inv_t if inv_t != 1.0 else lg
+        lp_m = F.log_softmax(z_m, dim=-1)
+        w_m = float(weights[m_idx])
+        lw = math.log(max(1e-12, w_m))
+        if lp_arith is None:
+            lp_arith = lp_m + lw
+            lp_geom = lp_m * w_m
+        else:
+            lp_arith = torch.logaddexp(lp_arith, lp_m + lw)
+            lp_geom = lp_geom + lp_m * w_m
+    if beta_geom <= 1e-6:
+        return lp_arith
+    if beta_geom >= 1.0 - 1e-6:
+        return F.log_softmax(lp_geom, dim=-1)
+    return F.log_softmax(lp_arith * (1.0 - beta_geom) + lp_geom * beta_geom, dim=-1)
+
+
+def calibrate_dual_id_inv_tau(
+    runner,
+    ctok,
+    toks_np,
+    cats_np,
+    offs,
+    val_doc_ids,
+    ens_weights,
+    ens_temps,
+    ens_beta_geom: float,
+    rank: int,
+    world: int,
+    repo_ids=None,
+    prior_n: float = 64.0,
+    min_fold_gain: float = 1e-4,
+    min_full_gain: float = 2e-4,
+    smoke_mode: bool = False,
+):
+    """Split-half repo-disjoint OOS-gated Dual-Stage Flat-EB per-input-ID inverse temperature (`id_inv_tau[x_t]`).
+
+    Pure-static `[V]` FP32 buffers (strictly causal: `x_t` scales logits predicting `x_{t+1}`; zero runtime state).
+    Independently OOS-gates Stage 1 (per-member `member_id_inv_tau` prior to mixing) and Stage 2 (post-ensemble
+    `ens_id_inv_tau` after mixing) across strictly disjoint repo folds so neither stage can ever regress OOS BPB.
+    Uses compact `[2, V]` FP64 sufficient-statistic `all_reduce` (~512 KB) across ranks (zero `[N, V]` gathering).
+    """
+    t0 = time.perf_counter()
+    device = runner.device
+    n_m = len(runner.models)
+    V = int(runner.model.lm_head.weight.shape[0])
+    use_dist = world > 1 and dist.is_initialized()
+    T_win = runner.context
+    stride = max(1, T_win // 2)
+    filt_val = _filter_docs_with_args(val_doc_ids, cats_np, offs, T_win, stride, max_windows=2)
+    eval_docs = list(filt_val)[: (4 if smoke_mode else 24)]
+    if len(eval_docs) < 2 or n_m < 1:
+        return None, None, {"enabled": False, "reason": "too_few_docs", "val_docs": len(eval_docs)}
+
+    # Deterministic balanced repo-disjoint 2-fold assignment (identical across all ranks)
+    doc_fold = {}
+    if repo_ids is not None:
+        by_repo = {}
+        for d in eval_docs:
+            r_id = int(repo_ids[d]) if d < len(repo_ids) else int(d)
+            by_repo.setdefault(r_id, []).append(d)
+        if len(by_repo) >= 2:
+            fold_counts = [0, 0]
+            for r_id in sorted(by_repo.keys()):
+                f_idx = 0 if fold_counts[0] <= fold_counts[1] else 1
+                for d in by_repo[r_id]:
+                    doc_fold[d] = f_idx
+                fold_counts[f_idx] += len(by_repo[r_id])
+    if len(doc_fold) != len(eval_docs):
+        for i, d in enumerate(eval_docs):
+            doc_fold[d] = i % 2
+
+    my_docs = eval_docs[rank::world]
+    inv_ln2 = 1.0 / math.log(2.0)
+
+    def _iter_arg_slices():
+        for doc in my_docs:
+            fold = doc_fold[doc]
+            lo, hi = int(offs[doc, 0]), int(offs[doc, 1])
+            nw = 0
+            for w_lo, w_hi, sc_start in _iter_doc_windows(lo, hi, T_win, stride):
+                if nw >= 2:
+                    break
+                if w_hi - w_lo < 4:
+                    continue
+                tags = np.asarray(cats_np[w_lo + 1 : w_hi], dtype=np.uint8) & 0x0F
+                mask_np = (tags == 6) | (tags == 7)
+                if sc_start > 0:
+                    mask_np[: max(0, sc_start - 1)] = False
+                qi = np.flatnonzero(mask_np)
+                if len(qi) == 0:
+                    nw += 1
+                    continue
+                ids = torch.from_numpy(np.asarray(toks_np[w_lo:w_hi], dtype=np.int64)).to(device)
+                pos = torch.from_numpy(qi).to(device=device, dtype=torch.long)
+                x_in = ids.index_select(0, pos)
+                tgt = ids.index_select(0, pos + 1)
+                b_cnt = int(ctok.pb_lens[tgt.detach().cpu().numpy()].sum())
+                yield fold, ids, pos, x_in, tgt, b_cnt
+                nw += 1
+
+    # Pass 1A: Per-member 1-step Newton sufficient stats `(g_sum, h_sum)` around `beta0 = 1/ens_temps[m]`
+    g1 = torch.zeros((n_m, 2, V), dtype=torch.float64, device=device)
+    h1 = torch.zeros((n_m, 2, V), dtype=torch.float64, device=device)
+    h1_tot = torch.zeros((n_m, 2), dtype=torch.float64, device=device)
+    fold_toks = torch.zeros(2, dtype=torch.float64, device=device)
+    fold_bytes = torch.zeros(2, dtype=torch.float64, device=device)
+
+    with torch.no_grad():
+        for fold, ids, pos, x_in, tgt, b_cnt in _iter_arg_slices():
+            fold_toks[fold] += float(x_in.numel())
+            fold_bytes[fold] += float(b_cnt)
+            for m_idx in range(n_m):
+                out_m = runner._run_one_seq(m_idx, ids)
+                q_lg = out_m.index_select(0, pos).float()
+                del out_m
+                beta0 = 1.0 / float(ens_temps[m_idx])
+                h1_tot[m_idx, fold] += _accum_newton_id_stats_(
+                    q_lg, x_in, tgt, beta0, g1[m_idx, fold], h1[m_idx, fold]
+                )
+                del q_lg
+
+    if use_dist:
+        dist.all_reduce(g1, op=dist.ReduceOp.SUM)
+        dist.all_reduce(h1, op=dist.ReduceOp.SUM)
+        dist.all_reduce(h1_tot, op=dist.ReduceOp.SUM)
+        dist.all_reduce(fold_toks, op=dist.ReduceOp.SUM)
+        dist.all_reduce(fold_bytes, op=dist.ReduceOp.SUM)
+
+    b0_f = float(fold_bytes[0].item())
+    b1_f = float(fold_bytes[1].item())
+    b_all = b0_f + b1_f
+    if b0_f <= 0.0 or b1_f <= 0.0:
+        return None, None, {"enabled": False, "reason": "empty_fold", "val_docs": len(eval_docs)}
+
+    t0_f = float(fold_toks[0].item())
+    t1_f = float(fold_toks[1].item())
+    t_all = t0_f + t1_f
+
+    m_beta_f0, m_beta_f1, m_beta_full = [], [], []
+    for m_idx in range(n_m):
+        beta0 = 1.0 / float(ens_temps[m_idx])
+        m_beta_f0.append(_solve_flat_eb_id_inv_tau(g1[m_idx, 0], h1[m_idx, 0], float(h1_tot[m_idx, 0].item()), t0_f, beta0, prior_n))
+        m_beta_f1.append(_solve_flat_eb_id_inv_tau(g1[m_idx, 1], h1[m_idx, 1], float(h1_tot[m_idx, 1].item()), t1_f, beta0, prior_n))
+        m_beta_full.append(
+            _solve_flat_eb_id_inv_tau(
+                g1[m_idx, 0] + g1[m_idx, 1],
+                h1[m_idx, 0] + h1[m_idx, 1],
+                float((h1_tot[m_idx, 0] + h1_tot[m_idx, 1]).item()),
+                t_all,
+                beta0,
+                prior_n,
+            )
+        )
+
+    # Pass 1B: Split-half OOS evaluation of Stage 1 + simultaneous Stage 2 Newton stats (both scalar & Stage-1 bases)
+    nll_s0 = torch.zeros(2, dtype=torch.float64, device=device)
+    nll_s1_oos = torch.zeros(2, dtype=torch.float64, device=device)
+    g2_s0 = torch.zeros((2, V), dtype=torch.float64, device=device)
+    h2_s0 = torch.zeros((2, V), dtype=torch.float64, device=device)
+    h2_tot_s0 = torch.zeros(2, dtype=torch.float64, device=device)
+    g2_s1 = torch.zeros((2, V), dtype=torch.float64, device=device)
+    h2_s1 = torch.zeros((2, V), dtype=torch.float64, device=device)
+    h2_tot_s1 = torch.zeros(2, dtype=torch.float64, device=device)
+
+    with torch.no_grad():
+        for fold, ids, pos, x_in, tgt, _ in _iter_arg_slices():
+            q_list = []
+            for m_idx in range(n_m):
+                out_m = runner._run_one_seq(m_idx, ids)
+                q_list.append(out_m.index_select(0, pos).float())
+                del out_m
+            oos_m_beta = m_beta_f1 if fold == 0 else m_beta_f0
+            n_rows = int(x_in.numel())
+            for s0 in range(0, n_rows, 2048):
+                s1 = min(n_rows, s0 + 2048)
+                qc = [q[s0:s1] for q in q_list]
+                xc = x_in[s0:s1]
+                yc = tgt[s0:s1]
+                lp_sc = _mix_chunked_logprobs(qc, xc, ens_weights, ens_temps, ens_beta_geom, member_id_inv_tau=None)
+                nll_s0[fold] += float((-lp_sc.gather(1, yc.unsqueeze(1)).squeeze(1)).double().sum().item())
+                h2_tot_s0[fold] += _accum_newton_id_stats_(lp_sc, xc, yc, 1.0, g2_s0[fold], h2_s0[fold], chunk_rows=2048)
+                del lp_sc
+
+                lp_oos = _mix_chunked_logprobs(qc, xc, ens_weights, ens_temps, ens_beta_geom, member_id_inv_tau=oos_m_beta)
+                nll_s1_oos[fold] += float((-lp_oos.gather(1, yc.unsqueeze(1)).squeeze(1)).double().sum().item())
+                del lp_oos
+
+                lp_full = _mix_chunked_logprobs(qc, xc, ens_weights, ens_temps, ens_beta_geom, member_id_inv_tau=m_beta_full)
+                h2_tot_s1[fold] += _accum_newton_id_stats_(lp_full, xc, yc, 1.0, g2_s1[fold], h2_s1[fold], chunk_rows=2048)
+                del lp_full
+            del q_list
+
+    if use_dist:
+        for t_red in (nll_s0, nll_s1_oos, g2_s0, h2_s0, h2_tot_s0, g2_s1, h2_s1, h2_tot_s1):
+            dist.all_reduce(t_red, op=dist.ReduceOp.SUM)
+
+    s1_gain_f0 = float((nll_s0[0] - nll_s1_oos[0]).item()) / b0_f * inv_ln2
+    s1_gain_f1 = float((nll_s0[1] - nll_s1_oos[1]).item()) / b1_f * inv_ln2
+    s1_gain_all = float((nll_s0.sum() - nll_s1_oos.sum()).item()) / b_all * inv_ln2
+    accept_s1 = (min(s1_gain_f0, s1_gain_f1) >= float(min_fold_gain)) and (s1_gain_all >= float(min_full_gain))
+
+    active_m_beta = m_beta_full if accept_s1 else None
+    g2_act, h2_act, h2_tot_act = (g2_s1, h2_s1, h2_tot_s1) if accept_s1 else (g2_s0, h2_s0, h2_tot_s0)
+
+    ens_beta_f0 = _solve_flat_eb_id_inv_tau(g2_act[0], h2_act[0], float(h2_tot_act[0].item()), t0_f, 1.0, prior_n)
+    ens_beta_f1 = _solve_flat_eb_id_inv_tau(g2_act[1], h2_act[1], float(h2_tot_act[1].item()), t1_f, 1.0, prior_n)
+    ens_beta_full = _solve_flat_eb_id_inv_tau(
+        g2_act[0] + g2_act[1],
+        h2_act[0] + h2_act[1],
+        float((h2_tot_act[0] + h2_tot_act[1]).item()),
+        t_all,
+        1.0,
+        prior_n,
+    )
+
+    # Pass 2: Split-half OOS evaluation of Stage 2 (`ens_id_inv_tau`) on top of accepted Stage 1 (or scalar base)
+    nll_s2_base = torch.zeros(2, dtype=torch.float64, device=device)
+    nll_s2_oos = torch.zeros(2, dtype=torch.float64, device=device)
+    with torch.no_grad():
+        for fold, ids, pos, x_in, tgt, _ in _iter_arg_slices():
+            q_list = []
+            for m_idx in range(n_m):
+                out_m = runner._run_one_seq(m_idx, ids)
+                q_list.append(out_m.index_select(0, pos).float())
+                del out_m
+            oos_ens_b = ens_beta_f1 if fold == 0 else ens_beta_f0
+            n_rows = int(x_in.numel())
+            for s0 in range(0, n_rows, 2048):
+                s1 = min(n_rows, s0 + 2048)
+                qc = [q[s0:s1] for q in q_list]
+                xc = x_in[s0:s1]
+                yc = tgt[s0:s1]
+                lp_base = _mix_chunked_logprobs(qc, xc, ens_weights, ens_temps, ens_beta_geom, member_id_inv_tau=active_m_beta)
+                nll_s2_base[fold] += float((-lp_base.gather(1, yc.unsqueeze(1)).squeeze(1)).double().sum().item())
+                lp_s2 = F.log_softmax(lp_base * oos_ens_b.index_select(0, xc).unsqueeze(-1), dim=-1)
+                nll_s2_oos[fold] += float((-lp_s2.gather(1, yc.unsqueeze(1)).squeeze(1)).double().sum().item())
+                del lp_base, lp_s2
+            del q_list
+
+    if use_dist:
+        dist.all_reduce(nll_s2_base, op=dist.ReduceOp.SUM)
+        dist.all_reduce(nll_s2_oos, op=dist.ReduceOp.SUM)
+
+    s2_gain_f0 = float((nll_s2_base[0] - nll_s2_oos[0]).item()) / b0_f * inv_ln2
+    s2_gain_f1 = float((nll_s2_base[1] - nll_s2_oos[1]).item()) / b1_f * inv_ln2
+    s2_gain_all = float((nll_s2_base.sum() - nll_s2_oos.sum()).item()) / b_all * inv_ln2
+    accept_s2 = (min(s2_gain_f0, s2_gain_f1) >= float(min_fold_gain)) and (s2_gain_all >= float(min_full_gain))
+
+    out_member = [b.detach().cpu().float().contiguous() for b in m_beta_full] if accept_s1 else None
+    out_ens = ens_beta_full.detach().cpu().float().contiguous() if accept_s2 else None
+
+    report = {
+        "enabled": bool(accept_s1 or accept_s2),
+        "prior_n": float(prior_n),
+        "val_docs": len(eval_docs),
+        "fold_bytes": [int(b0_f), int(b1_f)],
+        "stage1_accept": bool(accept_s1),
+        "stage1_oos_gain_f0": round(s1_gain_f0, 6),
+        "stage1_oos_gain_f1": round(s1_gain_f1, 6),
+        "stage1_oos_gain_all": round(s1_gain_all, 6),
+        "stage2_accept": bool(accept_s2),
+        "stage2_oos_gain_f0": round(s2_gain_f0, 6),
+        "stage2_oos_gain_f1": round(s2_gain_f1, 6),
+        "stage2_oos_gain_all": round(s2_gain_all, 6),
+        "cal_s": round(time.perf_counter() - t0, 2),
+    }
+    if rank == 0:
+        print(f"[id-inv-tau] {report}", flush=True)
+    return out_member, out_ens, report
+

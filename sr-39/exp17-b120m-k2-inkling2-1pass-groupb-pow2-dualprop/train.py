@@ -140,7 +140,7 @@ def parse():
     ap.add_argument("--hydra_ngrams", type=str, default="2,3")
     ap.add_argument("--hydra_canon", type=int, default=1)
     ap.add_argument("--use_canon_d", type=int, default=1)
-    ap.add_argument("--use_xsa_full", type=int, default=1)
+    ap.add_argument("--use_xsa_full", type=int, default=0)
     ap.add_argument("--use_q_sconv", type=int, default=0)
     ap.add_argument("--use_fourier_fa3", type=int, default=1)
     ap.add_argument("--fourier_near", type=int, default=64)
@@ -171,7 +171,7 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.22)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
@@ -274,38 +274,40 @@ def parse():
     ap.add_argument("--train_repo_frac", type=float, default=1.0)
     ap.add_argument("--sub10_proxy", type=int, default=0)
     ap.add_argument("--cal_head_temp", type=int, default=1)
-    # Zero-idle runtime-auto-curated `/data/train/extra/` streaming + pure in-domain WSD cooldown annealing (`p_extra -> 0.00` by `0.76`)
+    ap.add_argument("--cal_id_inv_tau", type=int, default=1)
+    ap.add_argument("--cal_id_prior_n", type=float, default=64.0)
+    # Zero-idle runtime-auto-curated `/data/train/extra/` streaming + pure in-domain WSD cooldown annealing (`p_extra -> 0.00` by `0.76`/`0.82`)
     ap.add_argument("--extra_data", type=int, default=1)
     ap.add_argument("--extra_sources", type=str, default="auto")
-    ap.add_argument("--extra_p_max", type=float, default=0.50)
-    ap.add_argument("--extra_epoch_gate", type=int, default=1)
+    ap.add_argument("--extra_p_max", type=float, default=0.42)
+    ap.add_argument("--extra_epoch_gate", type=int, default=0)
     ap.add_argument("--extra_epoch_lo", type=float, default=1.0)
     ap.add_argument("--extra_epoch_hi", type=float, default=2.2)
     ap.add_argument("--extra_res0_rel", type=float, default=0.16)
     ap.add_argument("--extra_anneal_start", type=float, default=0.56)
     ap.add_argument("--extra_anneal_end", type=float, default=0.76)
-    ap.add_argument("--m1_extra_anneal_start", type=float, default=-1.0)
-    ap.add_argument("--m1_extra_anneal_end", type=float, default=-1.0)
-    ap.add_argument("--m1_pema_start", type=float, default=-1.0)
+    ap.add_argument("--m1_extra_anneal_start", type=float, default=0.62)
+    ap.add_argument("--m1_extra_anneal_end", type=float, default=0.82)
+    ap.add_argument("--m1_pema_start", type=float, default=0.83)
     ap.add_argument("--extra_ramp_shards", type=int, default=8)
     ap.add_argument("--extra_max_toks_b", type=float, default=5.0)
-    ap.add_argument("--extra_shard_toks_m", type=float, default=24.0)
+    ap.add_argument("--extra_shard_toks_m", type=float, default=16.0)
     # Lossless train-only macro tokens: 0=off, 1=system_bodies (sr-53), 2=+frequent bracketed scaffold specials
     ap.add_argument("--macro_tok", type=int, default=2)
     ap.add_argument("--mem_gap_probe", type=int, default=1)
     ap.add_argument("--ensemble", type=int, default=2)
     ap.add_argument("--m1_arch", type=str, default="inkling2_mini")
-    ap.add_argument("--m1_layers", type=int, default=18)
+    ap.add_argument("--m1_layers", type=int, default=12)
     ap.add_argument("--m1_hidden", type=int, default=1280)
-    ap.add_argument("--m1_mlp_dim", type=int, default=3072)
+    ap.add_argument("--m1_mlp_dim", type=int, default=3840)
     ap.add_argument("--m1_heads", type=int, default=20)
-    ap.add_argument("--m1_kv_heads", type=int, default=4)
+    ap.add_argument("--m1_kv_heads", type=int, default=5)
     ap.add_argument("--m1_head_dim", type=int, default=64)
     ap.add_argument("--m1_loop_passes", type=int, default=1)
-    ap.add_argument("--m1_loop_start", type=int, default=3)
-    ap.add_argument("--m1_loop_end", type=int, default=15)
-    ap.add_argument("--m1_attn_res_block", type=int, default=3)
-    ap.add_argument("--m1_window_schedule", type=str, default="1024,4096,-1,2048,8192,-1")
+    ap.add_argument("--m1_loop_start", type=int, default=0)
+    ap.add_argument("--m1_loop_end", type=int, default=12)
+    ap.add_argument("--m1_attn_res_block", type=int, default=6)
+    ap.add_argument("--m1_window_schedule", type=str, default="1024,2048,4096,2048,8192,-1")
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.50)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
@@ -5331,6 +5333,8 @@ def _run_main():
         ens_temps = [1.0] * n_ens
         ens_beta_geom = 0.0
         ens_info = {"enabled": False}
+        id_inv_tau_file = ""
+        id_inv_tau_info = {"enabled": False}
 
         if n_ens >= 2 and bool(val_doc_ids):
             if rank == 0:
@@ -5351,6 +5355,33 @@ def _run_main():
                 runner, ctok, toks, cats_mmap, offs, val_doc_ids,
                 rank=rank, world=world, smoke_mode=smoke_mode,
             )
+            if bool(args.cal_id_inv_tau):
+                cal_m_it, cal_e_it, id_inv_tau_info = EU.calibrate_dual_id_inv_tau(
+                    runner, ctok, toks, cats_mmap, offs, val_doc_ids,
+                    ens_weights=ens_weights,
+                    ens_temps=ens_temps,
+                    ens_beta_geom=ens_beta_geom,
+                    rank=rank,
+                    world=world,
+                    repo_ids=repo_ids,
+                    prior_n=float(args.cal_id_prior_n),
+                    smoke_mode=smoke_mode,
+                )
+                if cal_m_it is not None or cal_e_it is not None:
+                    id_inv_tau_file = "id_inv_tau.pt"
+                    if rank == 0:
+                        try:
+                            torch.save(
+                                {
+                                    "member_id_inv_tau": cal_m_it,
+                                    "ens_id_inv_tau": cal_e_it,
+                                    "prior_n": float(args.cal_id_prior_n),
+                                },
+                                os.path.join(args.out, id_inv_tau_file),
+                            )
+                        except BaseException:
+                            traceback.print_exc()
+                            id_inv_tau_file = ""
             del runner, models_inf
             if device.type == "cuda":
                 torch.cuda.empty_cache()
@@ -5382,6 +5413,7 @@ def _run_main():
                         "probe_counts": [int(x) for x in probe_counts.tolist()],
                         "members": [mr["summary"] for mr in member_results],
                         "ensemble_cal": ens_info,
+                        "id_inv_tau_cal": id_inv_tau_info,
                     },
                 }
                 if n_ens >= 2:
@@ -5397,6 +5429,8 @@ def _run_main():
                             for mr in member_results
                         ],
                     }
+                    if id_inv_tau_file:
+                        cfg_out["ensemble"]["id_inv_tau_file"] = id_inv_tau_file
                 with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
                     json.dump(cfg_out, f, indent=2)
                 tot_steps = sum(mr["summary"]["steps"] for mr in member_results)

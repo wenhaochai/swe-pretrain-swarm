@@ -1473,6 +1473,8 @@ class _M:
         ens_weights=None,
         ens_temps=None,
         ens_beta_geom: float = 0.0,
+        member_id_inv_tau=None,
+        ens_id_inv_tau=None,
     ):
         self.model = model
         self.models = [model] + (list(extra_models) if extra_models else [])
@@ -1504,6 +1506,22 @@ class _M:
         else:
             self.ens_temps = [max(0.05, float(t)) for t in ens_temps]
         self.ens_beta_geom = min(max(float(ens_beta_geom), 0.0), 1.0)
+        V_vocab = int(self.model.lm_head.weight.shape[0])
+        if member_id_inv_tau is not None and len(member_id_inv_tau) == n_m:
+            self.member_id_inv_tau = [
+                (
+                    t.to(device=device, dtype=torch.float32).contiguous()
+                    if (t is not None and int(t.numel()) == V_vocab)
+                    else None
+                )
+                for t in member_id_inv_tau
+            ]
+        else:
+            self.member_id_inv_tau = [None] * n_m
+        if ens_id_inv_tau is not None and int(ens_id_inv_tau.numel()) == V_vocab:
+            self.ens_id_inv_tau = ens_id_inv_tau.to(device=device, dtype=torch.float32).contiguous()
+        else:
+            self.ens_id_inv_tau = None
 
         cfg_eot = -1
         for m in self.models:
@@ -1574,10 +1592,19 @@ class _M:
 
         if n_m == 1:
             cu, max_len, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
-            out = self._run_member_flat(0, ids.reshape(-1), cu, max(1, max_len), pos_ids, doc_keep)
+            ids_flat = ids.reshape(-1)
+            out = self._run_member_flat(0, ids_flat, cu, max(1, max_len), pos_ids, doc_keep)
+            m_it = self.member_id_inv_tau[0]
+            if m_it is not None:
+                out.mul_(m_it.index_select(0, ids_flat).unsqueeze(-1))
+            elif self.ens_temps[0] != 1.0:
+                out.mul_(1.0 / self.ens_temps[0])
+            if self.ens_id_inv_tau is not None:
+                out.mul_(self.ens_id_inv_tau.index_select(0, ids_flat).unsqueeze(-1))
             return out.view(B, T, V)
 
         beta = self.ens_beta_geom
+        ens_it = self.ens_id_inv_tau
         outs = []
         for r in range(B):
             ids_1d = ids[r]
@@ -1586,12 +1613,25 @@ class _M:
                 lp_geom = None
                 for m_idx in range(n_m):
                     out_m = self._run_member_flat(m_idx, ids_1d, cu, max(1, max_len), pos_ids, dk)
-                    scale = self.ens_weights[m_idx] / self.ens_temps[m_idx]
-                    if lp_geom is None:
-                        lp_geom = out_m.mul_(scale)
+                    w_m = self.ens_weights[m_idx]
+                    m_it = self.member_id_inv_tau[m_idx]
+                    if m_it is not None:
+                        s_tok = m_it.index_select(0, ids_1d).unsqueeze(-1)
+                        out_m.mul_(s_tok).mul_(w_m)
+                        if lp_geom is None:
+                            lp_geom = out_m
+                        else:
+                            lp_geom.add_(out_m)
+                            del out_m
                     else:
-                        lp_geom.add_(out_m, alpha=scale)
-                        del out_m
+                        scale = w_m / self.ens_temps[m_idx]
+                        if lp_geom is None:
+                            lp_geom = out_m.mul_(scale)
+                        else:
+                            lp_geom.add_(out_m, alpha=scale)
+                            del out_m
+                if ens_it is not None:
+                    lp_geom.mul_(ens_it.index_select(0, ids_1d).unsqueeze(-1))
                 outs.append(lp_geom.view(1, T, V))
             elif beta <= 1e-6:
                 lp_acc = None
@@ -1599,21 +1639,28 @@ class _M:
                     out_m = self._run_member_flat(m_idx, ids_1d, cu, max(1, max_len), pos_ids, dk)
                     lw = math.log(self.ens_weights[m_idx])
                     inv_t = 1.0 / self.ens_temps[m_idx]
+                    m_it = self.member_id_inv_tau[m_idx]
                     if lp_acc is None:
                         lp_acc = torch.empty((T, V), dtype=torch.float32, device=self.device)
                         for i in range(0, T, 4096):
                             sl = out_m[i : i + 4096]
-                            if inv_t != 1.0:
+                            if m_it is not None:
+                                sl = sl * m_it.index_select(0, ids_1d[i : i + 4096]).unsqueeze(-1)
+                            elif inv_t != 1.0:
                                 sl = sl * inv_t
                             lp_acc[i : i + 4096] = F.log_softmax(sl, dim=-1) + lw
                     else:
                         for i in range(0, T, 4096):
                             sl = out_m[i : i + 4096]
-                            if inv_t != 1.0:
+                            if m_it is not None:
+                                sl = sl * m_it.index_select(0, ids_1d[i : i + 4096]).unsqueeze(-1)
+                            elif inv_t != 1.0:
                                 sl = sl * inv_t
                             lp_m = F.log_softmax(sl, dim=-1) + lw
                             lp_acc[i : i + 4096] = torch.logaddexp(lp_acc[i : i + 4096], lp_m)
                     del out_m
+                if ens_it is not None:
+                    lp_acc.mul_(ens_it.index_select(0, ids_1d).unsqueeze(-1))
                 outs.append(lp_acc.view(1, T, V))
             else:
                 lp_acc = None
@@ -1623,26 +1670,38 @@ class _M:
                     w_m = self.ens_weights[m_idx]
                     lw = math.log(w_m)
                     inv_t = 1.0 / self.ens_temps[m_idx]
-                    scale = w_m * inv_t
+                    m_it = self.member_id_inv_tau[m_idx]
                     if lp_acc is None:
                         lp_acc = torch.empty((T, V), dtype=torch.float32, device=self.device)
                         lp_geom = torch.empty((T, V), dtype=torch.float32, device=self.device)
                         for i in range(0, T, 4096):
                             sl = out_m[i : i + 4096]
-                            sl_s = sl * inv_t if inv_t != 1.0 else sl
+                            if m_it is not None:
+                                sl_s = sl * m_it.index_select(0, ids_1d[i : i + 4096]).unsqueeze(-1)
+                            elif inv_t != 1.0:
+                                sl_s = sl * inv_t
+                            else:
+                                sl_s = sl
                             lp_m = F.log_softmax(sl_s, dim=-1)
                             lp_acc[i : i + 4096] = lp_m + lw
                             lp_geom[i : i + 4096] = lp_m * w_m
                     else:
                         for i in range(0, T, 4096):
                             sl = out_m[i : i + 4096]
-                            sl_s = sl * inv_t if inv_t != 1.0 else sl
+                            if m_it is not None:
+                                sl_s = sl * m_it.index_select(0, ids_1d[i : i + 4096]).unsqueeze(-1)
+                            elif inv_t != 1.0:
+                                sl_s = sl * inv_t
+                            else:
+                                sl_s = sl
                             lp_m = F.log_softmax(sl_s, dim=-1)
                             lp_acc[i : i + 4096] = torch.logaddexp(lp_acc[i : i + 4096], lp_m + lw)
                             lp_geom[i : i + 4096].add_(lp_m, alpha=w_m)
                     del out_m
                 lp_acc.mul_(1.0 - beta).add_(lp_geom, alpha=beta)
                 del lp_geom
+                if ens_it is not None:
+                    lp_acc.mul_(ens_it.index_select(0, ids_1d).unsqueeze(-1))
                 outs.append(lp_acc.view(1, T, V))
         return torch.cat(outs, dim=0)
 
@@ -1716,6 +1775,8 @@ def load(out_dir, device):
         tok = Tokenizer.from_file(tok_path)
 
     ens_cfg = cfg.get("ensemble", None)
+    member_id_inv_tau = None
+    ens_id_inv_tau = None
     if ens_cfg and len(ens_cfg.get("members", [])) >= 2:
         models = []
         for mem in ens_cfg["members"]:
@@ -1726,6 +1787,14 @@ def load(out_dir, device):
         ens_weights = ens_cfg.get("weights", None)
         ens_temps = ens_cfg.get("temps", None)
         ens_beta_geom = float(ens_cfg.get("beta_geom", 0.0))
+        cal_file = ens_cfg.get("id_inv_tau_file", "")
+        if cal_file:
+            cal_path = os.path.join(out_dir, cal_file)
+            if os.path.isfile(cal_path):
+                cal_blob = torch.load(cal_path, map_location=device)
+                if isinstance(cal_blob, dict):
+                    member_id_inv_tau = cal_blob.get("member_id_inv_tau", None)
+                    ens_id_inv_tau = cal_blob.get("ens_id_inv_tau", None)
     else:
         model = _load_member_fast(cfg["model"], os.path.join(out_dir, "model.pt"), device)
         extra_models = None
@@ -1742,4 +1811,6 @@ def load(out_dir, device):
         ens_weights=ens_weights,
         ens_temps=ens_temps,
         ens_beta_geom=ens_beta_geom,
+        member_id_inv_tau=member_id_inv_tau,
+        ens_id_inv_tau=ens_id_inv_tau,
     )
