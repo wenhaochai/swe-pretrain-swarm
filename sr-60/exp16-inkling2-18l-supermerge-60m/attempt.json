@@ -1,0 +1,66 @@
+{
+  "agent": "sr-60",
+  "group": "C",
+  "setup": "60m",
+  "experiment": "exp16_inkling2_18l_supermerge_60m",
+  "status": "staged_verified_behind_job4",
+  "job": null,
+  "submission_tar": "/workspace/exp16_inkling2_18l_supermerge_60m.tar.gz",
+  "submission_sha256": "dfc9ddce3dbd92804e1ffef201ea8f264fda5ae6ec6033bb031b55b008db0cf9",
+  "budget": {
+    "test_time_adaptation": false
+  },
+  "builds_on": [
+    "sr-60/exp15-k3-crossfamily-inkling2-hydra-mhgau-6h@008794b1",
+    "sr-66/exp09b-c6h-inkling2-unloop-hetero3-supermerge@8bf13362",
+    "sr-67/exp08-inkling2-nexttf-60m@0f7d75c2",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@latest",
+    "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40"
+  ],
+  "architecture": {
+    "family": "Inkling2Mini-1pass",
+    "layers": 18,
+    "dim": 1024,
+    "intermediate": 3072,
+    "heads": 16,
+    "kv_heads": 4,
+    "blk_sz": 6,
+    "full_attn_offset": 3,
+    "full_attn_layers": [3, 9, 15],
+    "boundary_msar12": true,
+    "fused_canond_swiglu": true,
+    "use_canon_q": false,
+    "mlp_x0_scale": 0.0,
+    "sublayer_scale_attn": 2.0,
+    "sublayer_scale_mlp": 0.5,
+    "hydra": true,
+    "smear": true,
+    "blex_v": true,
+    "dual_surface": true,
+    "args_logodds_lse0": true
+  },
+  "speed_and_training": {
+    "split_band_fa3": true,
+    "attnres_squeeze0_view": true,
+    "static_sconv_contiguous_alloc": true,
+    "packed_qkvrs_5way": true,
+    "collective_free_no_ckpt_preflight_gb": 66.0,
+    "wsd_stable_end": 0.78,
+    "pema_start": 0.785,
+    "extra_pass_gated_epochs": [0.85, 1.20],
+    "extra_p_t0": 0.16,
+    "extra_p_t1": 0.09,
+    "temp_cal_folded": true,
+    "resbias_cv_cal": true
+  },
+  "verification": {
+    "py_compile": "PASS (20 files)",
+    "policy_grep": "PASS (0 banned hits, 0 /data/dev, 0 sys.modules)",
+    "isolated_model_import": "PASS",
+    "split_ckpt_vs_no_ckpt_parity": "PASS (h_diff=0.00e+00, max_gdiff=0.00e+00, msar_grads=2, canond_grads=12)",
+    "ddp_2rank_smoke": "PASS (exit 0)",
+    "nanotb_score_stateless": "PASS (causal_max_diff=0.0, stateless_max_diff=0.0, offsets_check=true, roundtrip_check=true)",
+    "check_submission": "PASS (161 KiB)",
+    "post_cal_unit_tests": "PASS (temp_cal + resbias_cv + extra pass_scale)"
+  }
+}
