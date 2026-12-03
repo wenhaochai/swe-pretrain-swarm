@@ -3,9 +3,9 @@
 Faithful full-width Inkling 2 Mini (`/opt/start/arch/inkling_2_mini`, Apache-2.0) unlooped to `18` unique physical layers
 (`loop_num_passes = 1`, `3` Block-AttnRes blocks of `6`, `15` sliding-1024 + `3` boundary-aligned full-32K layers at `[L3, L9, L15]`)
 on `/data/train` (and dynamic `/data/train/extra/` via 2-tier Trajectory-DSIR when present):
-  - Group-D exact-equivalence SM90 kernel stack (`inkling_split_band_attn` Hopper WGMMA FlashAttention `SPLIT_FAR` +
-    per-step `_sr48_pack` metadata reuse, `inkling_static_sconv`, `inkling_sconv`, `inkling_attnres_v2` fused RMSNorm,
-    adaptive `68 GiB` uncheckpointed preflight guard, and CUDA BF16 precast `load()`)
+  - Group-D exact-equivalence SM90 kernel stack (`inkling_attn_fourier` `near=64, freqs=32` + Hopper FA3 `SPLIT_FAR` +
+    per-step `_split_band_pack` metadata reuse, `inkling_static_sconv`, `inkling_sconv`, `inkling_attnres`,
+    compiled `_MLP_POST` RMSNorm fusion, adaptive `68 GiB` uncheckpointed preflight guard, and CUDA BF16 precast `load()`)
   - Multi-seed-validated `exp08` trunk + readout stack:
     * Boundary-aligned `Full-32K` at `[L3, L9, L15]` (`full_attn_offset=3`)
     * Boundary `MSAR-12` at `[L0, L6, L12]` (`+36.9K` params, `<eos>`-isolated 12-tap block-source mixer)
@@ -133,6 +133,8 @@ def parse():
     ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
+    ap.add_argument("--fourier_rel_near", type=int, default=64)
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--sconv_kernel", type=int, default=4)
     ap.add_argument("--loop_passes", type=int, default=1)
     ap.add_argument("--loop_start", type=int, default=0)
@@ -2624,6 +2626,8 @@ def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len:
         full_attn_offset=int(args.full_attn_offset),
         d_rel=d_rel,
         rel_extent=int(args.rel_extent),
+        fourier_rel_near=int(args.fourier_rel_near),
+        fourier_rel_freqs=int(args.fourier_rel_freqs),
         qk_l2_clip_threshold=round(2.0 * math.sqrt(hd), 6),
         rel_l2_clip_threshold=round(2.0 * math.sqrt(d_rel), 6),
         sconv_kernel_size=int(args.sconv_kernel),
@@ -3481,7 +3485,7 @@ def _run_main():
                 if smoke_mode:
                     est_budget_toks = max(est_budget_toks, primary_eff_toks * 3.5)
             else:
-                est_tok_per_s = 460_000.0 / float(max(1, int(args.loop_passes)))
+                est_tok_per_s = 475_000.0 / float(max(1, int(args.loop_passes)))
                 est_budget_toks = m_budget_s * est_tok_per_s
             extra_sched = DSIR.compute_extra_schedule(
                 primary_eff_toks, est_budget_toks,

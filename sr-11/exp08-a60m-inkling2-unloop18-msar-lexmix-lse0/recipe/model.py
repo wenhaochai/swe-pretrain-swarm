@@ -4,7 +4,7 @@ Group A (`sr-11/exp08-a60m-inkling2-unloop18-msar-lexmix-lse0`):
   Faithful full-width Inkling 2 Mini (`/opt/start/arch/inkling_2_mini`, Apache-2.0) unlooped to `18` unique physical
   layers (`loop_num_passes = 1`, `3` Block-AttnRes blocks of `6`, `15` sliding-1024 + `3` boundary-aligned full-32K
   layers at `[L3, L9, L15]`), integrated with Group D's exact-equivalence H100 kernel stack
-  (`SplitBandInklingAttn` `SPLIT_FAR`, `inkling_static_sconv`, `inkling_sconv`, `inkling_attnres_v2`), plus:
+  (`inkling_attn_fourier` `near=64, freqs=32` + Hopper FA3 `SPLIT_FAR`, `inkling_static_sconv`, `inkling_sconv`, `inkling_attnres`), plus:
     1. Boundary `MSAR-12` at `[L0, L6, L12]` (`<eos>`-isolated 12-tap block-source mixer)
     2. `Full-32K`-only `BoundaryLexMixV` at `[L3, L9, L15]` (zero-init lexical V residual pre-`v_conv`)
     3. Per-layer `SublayerScale(attn=2.0, mlp=0.5)` + `<eos>`-isolated post-`embed_norm` `Smear`
@@ -51,7 +51,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt
 
-import inkling_attnres_v2 as IAR
+import inkling_attn_fourier as IAF
+import inkling_attnres as IAR
 import inkling_canond_swiglu as ICS
 import inkling_hydra_msconv as IHM
 import inkling_msar12 as IMS
@@ -96,6 +97,8 @@ CONFIG = dict(
     full_attn_offset=3,
     d_rel=16,
     rel_extent=1024,
+    fourier_rel_near=64,
+    fourier_rel_freqs=32,
     log_scaling_n_floor=8192,
     log_scaling_alpha=0.1,
     qk_l2_clip_threshold=16.0,     # 2 * sqrt(head_dim=64)
@@ -426,8 +429,12 @@ def unweighted_rms_norm_f32(x: torch.Tensor, eps: float) -> torch.Tensor:
     return F.rms_norm(x.float(), (x.shape[-1],), eps=eps)
 
 
-rms_norm_bf16 = IAR.rms_norm_bf16
-unweighted_rms_norm_bf16 = IAR.unweighted_rms_norm_bf16
+def rms_norm_bf16(x: torch.Tensor, w: torch.Tensor, eps: float, out_dtype: torch.dtype) -> torch.Tensor:
+    return rms_norm_f32(x, w, eps).to(out_dtype)
+
+
+def unweighted_rms_norm_bf16(x: torch.Tensor, eps: float, out_dtype: torch.dtype) -> torch.Tensor:
+    return unweighted_rms_norm_f32(x, eps).to(out_dtype)
 
 
 def l2_clip(x: torch.Tensor, threshold: float) -> torch.Tensor:
@@ -496,8 +503,10 @@ def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha:
     seg = torch.searchsorted(cu_seqlens[1:], idx, right=True)
     doc_start = cu_seqlens[seg].contiguous()
     doc_end = cu_seqlens[seg + 1].contiguous()
-    # Transient per-forward tile-bound & far-band cache on local `doc_start` (reused across all 24 visits in `hidden`).
-    doc_start._sr48_pack = {}
+    # Transient per-forward tile-bound & far-band cache on local `doc_start` (reused across all layers in `hidden`).
+    _pack: dict = {}
+    doc_start._split_band_pack = _pack
+    doc_start._sr48_pack = _pack
     doc_pos = idx - doc_start
     log_scale = 1.0 + alpha * torch.log(((doc_pos + 1).float() / float(n_floor)).clamp(min=1.0))
     same1 = (seg[1:] == seg[:-1]).float().unsqueeze(-1) if n_tokens > 1 else idx.new_zeros((0, 1), dtype=torch.float32)
@@ -560,7 +569,21 @@ def inkling_attn_ref(
 # Block Attention Residuals, Cross-Pass Message Gates & Inkling2Mini Trunk
 # ==============================================================================
 _BLOCK_AR = IAR.block_attn_res
-message_attn_res_all = IAR.message_attn_res_all
+
+
+def message_attn_res_all(prev_normed_blocks: list, prev_hidden: torch.Tensor, queries: torch.Tensor, eps: float):
+    p_norm = unweighted_rms_norm_f32(prev_hidden, eps)
+    states = [*prev_normed_blocks, p_norm]
+    D = p_norm.shape[-1]
+    L_loop, Q_num, _ = queries.shape
+    qf = queries.float().reshape(L_loop * Q_num, D) * (D ** -0.5)
+    scores = torch.stack([F.linear(s.float(), qf) for s in states], dim=-1)
+    probs = F.softmax(scores, dim=-1)
+    out = probs[:, :, 0:1] * states[0].float().unsqueeze(1)
+    for k in range(1, len(states)):
+        out = out + probs[:, :, k:k + 1] * states[k].float().unsqueeze(1)
+    out_dt = torch.bfloat16 if prev_hidden.is_cuda else prev_hidden.dtype
+    return out.to(out_dt).permute(1, 0, 2).reshape(L_loop, Q_num, -1, D)
 
 
 def _msg_gate_fn(
@@ -780,7 +803,8 @@ def _attn_out_and_sconv(
 
 
 def _mlp_and_sconv(
-    h_mlp: torch.Tensor,
+    mlp_in: torch.Tensor,
+    ln_w: torch.Tensor,
     wg: torch.Tensor,
     wu: torch.Tensor,
     wd: torch.Tensor,
@@ -793,8 +817,10 @@ def _mlp_and_sconv(
     canon_gain: float,
     gate_cap: float,
     up_cap: float,
+    eps: float,
 ):
-    dt = h_mlp.dtype
+    dt = torch.bfloat16 if mlp_in.is_cuda else torch.float32
+    h_mlp = rms_norm_f32(mlp_in, ln_w, eps).to(dt)
     I = wg.shape[0]
     w_gu = (
         w_gu_pre
@@ -883,6 +909,8 @@ class Block(nn.Module):
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 64))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 32))
         self.qk_clip = c["qk_l2_clip_threshold"]
         self.rel_clip = c["rel_l2_clip_threshold"]
         self.gate_cap = c["mlp_gate_softcap"]
@@ -1012,14 +1040,12 @@ class Block(nn.Module):
         dtype = hidden_states.dtype
         w_lex = self.lexmix_proj.weight if self.lexmix_proj is not None else None
         if self.is_sliding:
+            h_in = hidden_states if self.attn_res_query is None else _BLOCK_AR(
+                normed_blocks, hidden_states, self.attn_res_query, self.eps
+            )
             if messages is None:
-                q_in = k_in = v_in = IAR.block_attn_res_rms_norm(
-                    normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype
-                )
+                q_in = k_in = v_in = rms_norm_bf16(h_in, self.input_layernorm, self.eps, dtype)
             else:
-                h_in = hidden_states if self.attn_res_query is None else _BLOCK_AR(
-                    normed_blocks, hidden_states, self.attn_res_query, self.eps
-                )
                 qm, km, vm, mm = messages
                 q_in = rms_norm_bf16(self.q_msg_gate(h_in, qm), self.input_layernorm, self.eps, dtype)
                 k_in = rms_norm_bf16(self.k_msg_gate(h_in, km), self.input_layernorm, self.eps, dtype)
@@ -1038,26 +1064,18 @@ class Block(nn.Module):
                 self.H, self.KV, self.hd, self.d_rel, self.lex_gd, self.qk_clip, self.rel_clip, self.eps,
             )
         else:
-            if messages is None:
-                q_in, k_in, v_in = IAR.block_attn_res_rms_norm_3way(
-                    normed_blocks,
-                    hidden_states,
-                    self.attn_res_query,
-                    self.q_input_layernorm,
-                    self.k_input_layernorm,
-                    self.v_input_layernorm,
-                    self.eps,
-                    dtype,
-                )
+            if self.attn_res_query is None:
+                qh = kh = vh = hidden_states
             else:
-                if self.attn_res_query is None:
-                    qh = kh = vh = hidden_states
-                else:
-                    qh, kh, vh = _BLOCK_AR(normed_blocks, hidden_states, self.attn_res_query, self.eps)
+                qh, kh, vh = _BLOCK_AR(normed_blocks, hidden_states, self.attn_res_query, self.eps)
+            if messages is not None:
                 qm, km, vm, mm = messages
-                q_in = rms_norm_bf16(self.q_msg_gate(qh, qm), self.q_input_layernorm, self.eps, dtype)
-                k_in = rms_norm_bf16(self.k_msg_gate(kh, km), self.k_input_layernorm, self.eps, dtype)
-                v_in = rms_norm_bf16(self.v_msg_gate(vh, vm), self.v_input_layernorm, self.eps, dtype)
+                qh = self.q_msg_gate(qh, qm)
+                kh = self.k_msg_gate(kh, km)
+                vh = self.v_msg_gate(vh, vm)
+            q_in = rms_norm_bf16(qh, self.q_input_layernorm, self.eps, dtype)
+            k_in = rms_norm_bf16(kh, self.k_input_layernorm, self.eps, dtype)
+            v_in = rms_norm_bf16(vh, self.v_input_layernorm, self.eps, dtype)
             q, k, v, rel_states, sinks = _FULL_PRE(
                 q_in, k_in, v_in, x0_lex,
                 self.q_proj.weight, self.q_scale, self.q_canon,
@@ -1074,12 +1092,23 @@ class Block(nn.Module):
     def _attn(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, rel_states: torch.Tensor, sinks: torch.Tensor, meta):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, _ = meta
         if _HAS_TRITON and q.is_cuda:
+            if self.fourier_rel_near > 0:
+                return IAF.inkling_attn_fourier(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    self.fourier_rel_near, self.fourier_rel_freqs,
+                )
             return SBA.inkling_split_band_attn(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
             )
+        w_rel = (
+            IAF.projected_rel_proj(self.rel_proj.weight, self.fourier_rel_near, self.fourier_rel_freqs)
+            if self.fourier_rel_near > 0
+            else self.rel_proj.weight
+        )
         return inkling_attn_ref(
-            q, k, v, rel_states, self.rel_proj.weight, sinks,
+            q, k, v, rel_states, w_rel, sinks,
             cu_seqlens, self.is_sliding, self.window, self.rel_ext,
         )
 
@@ -1109,23 +1138,17 @@ class Block(nn.Module):
             mlp_blocks = normed_blocks
             residual = block_residual.float() + a_f32
 
-        act_dt = torch.bfloat16 if residual.is_cuda else torch.float32
-        if messages is None:
-            h_mlp = IAR.block_attn_res_rms_norm(
-                mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, act_dt
-            )
-        else:
-            m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
+        m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
+        if messages is not None:
             m_in = self.mlp_msg_gate(m_in, messages[3])
-            h_mlp = rms_norm_bf16(m_in, self.post_attention_layernorm, self.eps, act_dt)
 
         m_f32 = _MLP_POST(
-            h_mlp,
+            m_in, self.post_attention_layernorm,
             self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
             None if self.training else self._w_gu_bf16,
             self.canon_gate_w, self.canon_up_w,
             self.post_mlp_sconv, self.post_mlp_scale, doc_start,
-            self.canon_gain, self.gate_cap, self.up_cap,
+            self.canon_gain, self.gate_cap, self.up_cap, self.eps,
         )
         return (residual + m_f32).to(dtype), normed_br
 
@@ -1430,7 +1453,8 @@ class Inkling2Mini(nn.Module):
                 hidden_states = new_h
 
         out_dt = torch.bfloat16 if hidden_states.is_cuda else torch.float32
-        return IAR.block_attn_res_rms_norm(normed_blocks, hidden_states, self.final_input_query, self.norm, eps, out_dt)
+        h_final = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
+        return rms_norm_bf16(h_final, self.norm, eps, out_dt)
 
 
 # ==============================================================================
