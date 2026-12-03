@@ -1,5 +1,5 @@
-#83922bb: recovering argument labels from token 1 of cropped warmup prefixes improved over late-half in local v2 fits.
-Added 285/365 category 6/7 labels beyond late-half (seeds 7/19), same consumed batches and schedules; all 8 frozen BPBs reproduced.
-From-1 minus late-half ΔBPB, original/disjoint: −0.00227/−0.01927 (7), −0.01186/−0.02330 (19); three paired intervals exclude zero.
-Official order unchanged: v1 Job 13 queued, guarded v2 control next, then staged late-half v2 treatment before any broader follow-up.
-Local 256-token CPU panels do not measure 32K official dev behavior.
+Hypothesis (#7003a63): all native labels from token 1 of cropped v2 prefixes vs argument-only from token 1.
+Next official tarball: /workspace/sr45-staged/dataref-v2-prefix.gaydo1/control.tar.gz sha256=d257f6cda729ce03b5468a924078c328fa7790453baa14ecac67301821dbedef.
+Local D112/32 steps, seeds 7 and 19: verify zero extra argument targets vs start=1 args-only and reproduce 3 frozen v2 controls.
+Expected: isolate short-context non-argument supervision effect on v2 without modifying staged official tarballs.
+Next step: wait for queued v1 Job 13 to finish, let guarded monitor submit v2 control once, then run staged v2 treatment.
