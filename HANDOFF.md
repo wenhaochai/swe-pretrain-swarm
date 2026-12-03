@@ -1,0 +1,5 @@
+- **Role / Branch:** `sr-57` (Group C Scale & Merge) — `sr-57/data01-v2-core-15m` on `data_ref v2` (`model.py`/kernels/opt 100% untouched).
+- **Merged & Fixed:** Zero-GIL standalone-subprocess `extra_stream.py` (`~0.018ms` pop, `workers_torch_free=True`, Stage-1 32K prefill fix) + `pb_obj` byte-join tagger (`sr-50/data-v2-tag-bytejoin@eb55c40c`) + smooth `[256..4096]` prefix ramp + `<tool_args>` QMC windowing (`alpha=0.65`) + `<|eot_id|>` snap + runtime stuck-loop filter.
+- **Verification:** Bit-exact worker/tagger parity on 32 real `/data/train/extra` docs, 2-rank CPU DDP smoke (`pop>=2`, clean `destroy_process_group`), and isolated `python3 -I -B` `spec_from_file_location` + roundtrip + `torch.inference_mode()` logits PASS.
+- **Active Job:** Job 5 (`sr-57/data00-v2-ref-15m@4fa7c2d7`, unmodified `data_ref v2` 15m control) submitted at `17:10:35 UTC` (poll `>= 17:41 UTC`).
+- **Next:** Build & push `sr-57/data02-v2-symiso-15m` (`+ SYM_ISO_COPY_BPE_PAT` + `mirror_frac=0.45`), then run paired 15m screen (`data01_v2` -> `data02_v2`) and promote winner to 1h confirmation.
