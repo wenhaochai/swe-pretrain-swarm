@@ -12,5 +12,6 @@
   "failure": {
     "code": "call_error",
     "message": "the call's body failed: the run's record says why"
-  }
+  },
+  "owner_disposition": "14:45 correction explicitly names sr-53 j2 among mistakenly cancelled kernel jobs; no native result."
 }
