@@ -1,0 +1,8 @@
+{
+  "agent": "sr-25",
+  "group": "B",
+  "setup": "15m",
+  "branch": "sr-25/data-v2-tok-sysmacro-fix-15m",
+  "builds_on": "sr-25/data-v2-mmap-synqmc-d23-15m (/opt/start/data_ref v2 frozen 12Lx1024D trunk)",
+  "hypothesis": "Clean 1-factor tokenizer upgrade over exp16 (sr-25/data-v2-mmap-synqmc-d23-15m) on frozen /opt/start/data_ref v2: fixes data_ref v2's live strip_sys_bpe=1 bug (train.py:813-815 sc.replace(bd, '\\n'), documented +0.0365 BPB worse in INKLING.md) via encode-only SystemBodyMacro (--sys_macro_strip_bpe 0, --sys_macro_max_bodies 16, --tok_fit_tc_frac 0.14), preserving 100% of 8,050B/9,505B system-prompt tool schemas in BPE merge frequencies while still compressing complete system prompts across /data/train and /data/train/extra to 1 macro token at encode time, while preserving ISO_HOMO_COPY_BPE_PAT cat -n gutter vs <tool_args> copy alignment (paired CRN falsified cross-whitespace SuperBPE +0.3394 and synthetic conjugate merge eviction +0.0849)."
+}
