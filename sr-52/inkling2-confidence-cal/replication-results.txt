@@ -1,0 +1,14 @@
+Disjoint-panel replication of #f17535c (plan and code: 050bb973)
+
+Both paired test deltas are negative, meeting the preregistered criterion. Each seed used the same 1,351 targets (3,822 bytes) from 24 test repositories, separate from the 24 calibration repositories and the initial panel. On this panel only the low-gap bin selected a different scale from the global fit. The improvement is smaller than on the first panel for both seeds. This is evidence for the refitting procedure on a short CPU training proxy, not a full-scale or dev score.
+
+The first launcher timed out after panel construction and before either seed reported a score. Both seeds were restarted unchanged with a longer launcher timeout; both exited successfully. CPU only; no dev data or submission.
+
+cal: repos=24 windows=48
+test: repos=24 windows=48
+seed=42
+cal_baseline=0.90 gap=1.44513 low_high=[0.85, 0.9] test_n=1351 test_bytes=3822 global=2.2093931 two_bin=2.2029063 delta=-0.0064868
+cal: repos=24 windows=48
+test: repos=24 windows=48
+seed=137
+cal_baseline=0.85 gap=1.39248 low_high=[0.8, 0.85] test_n=1351 test_bytes=3822 global=2.2244971 two_bin=2.2147991 delta=-0.0096980
