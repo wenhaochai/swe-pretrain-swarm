@@ -185,6 +185,14 @@ def parse():
     ap.add_argument("--one_win_per_sess", type=int, default=1)
     ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--work_match_block", type=int, default=64)
+    ap.add_argument("--arg_win_gamma", type=float, default=0.0,
+                    help="Weyl QMC sf-aware <tool_args>-density window exponent (>0 enables QMC inverse-CDF; 0=uniform)")
+    ap.add_argument("--arg_win_alpha", type=float, default=0.02,
+                    help="Uniform floor fraction added to mean(cnt^gamma) in QMC window CDF")
+    ap.add_argument("--arg_win_stride_div", type=int, default=4,
+                    help="Candidate window grid stride divisor S = max(64, T // arg_win_stride_div)")
+    ap.add_argument("--bulk_rotate", type=int, default=0,
+                    help="1=disperse same-repo bins maximally within shards via Weyl phase + coprime epoch shard rotation")
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.16)
@@ -215,12 +223,14 @@ def parse():
                     help="1=enable compile-away 4-channel DualSurface lm_head (`SurfHead`)")
     ap.add_argument("--head_row_eq", type=float, default=0.15,
                     help="RowEq-AdamH radial restoring strength on token-private lm_head slice (0=off)")
-    # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
+    # IsoHomoCopyTikTok / Cartesia-o200k CamelCase Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
+    ap.add_argument("--tok_pat_mode", type=str, default="camel",
+                    help="Pretokenizer regex mode: 'camel' (pure-DFA o200k CamelCase/PascalCase + IsoHomoCopy) or 'homo'")
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
-    ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
+    ap.add_argument("--tok_fit_tc_frac", type=float, default=0.35)
     ap.add_argument("--retok_max_s", type=float, default=135.0)
     # 9-Category Transducer-Canonicalized Copy/Hindsight Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
     ap.add_argument("--w_args", type=float, default=1.00)
@@ -648,6 +658,17 @@ def _extract_repo_hash_str(s: str, user_start: int = 0) -> int:
     return _hash64_nonzero(c.most_common(1)[0][0].encode("utf-8"))
 
 
+# Pure-DFA Cartesia/o200k CamelCase + IsoHomoCopy regex (zero lookaround -> linear-time Rust DFA in tiktoken)
+ISO_CAMEL_COPY_BPE_PAT = (
+    r'[\r\n]+ *\p{N}{1,6}\t|'
+    r'(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*|'
+    r' ?(?:\\\\["\'\\])+[^\s\\\p{L}\p{N}"]*| ?(?:\\["\'\\])+[^\s\\\p{L}\p{N}"]*|\\u[0-9a-fA-F]{4}|'
+    r'(?:\'s|\'t|\'re|\'ve|\'m|\'ll|\'d)|'
+    r'[^\r\n\t"\p{L}\p{N}\\]?(?:[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+)|\p{N}{1,3}|'
+    r' ?[^\s\\\p{L}\p{N}]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
+)
+
+
 def fit_copy_tokenizer(
     src_toks,
     src_offs: np.ndarray,
@@ -655,18 +676,18 @@ def fit_copy_tokenizer(
     target_vocab: int,
     fit_docs: int,
     seed: int,
-    pat_str: str = M.ISO_HOMO_COPY_BPE_PAT,
+    pat_str: str = ISO_CAMEL_COPY_BPE_PAT,
     exclude_src_set=None,
     slice_toks: int = 4096,
     max_mb: float = 76.0,
-    tc_frac: float = 0.10,
+    tc_frac: float = 0.35,
     extra_gz_paths=None,
 ) -> M.CopyTikTok:
-    """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
+    """Fits a lossless IsoCamelCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
     Pass 1 accepts <=1 slice per unique path-extracted repo hash; rejected duplicates go into `overflow`
     so remaining budget up to `max_mb` fills with zero extra decoding. Samples 95% post-system contiguous
-    `slice_toks` slices (5% prefixes) plus up to `tc_frac` raw `<tool_call>` spans.
+    `slice_toks` slices (5% prefixes) plus round-robin repo-balanced `tc_frac` raw `<tool_call>` spans.
     """
     from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, trainers
 
@@ -679,7 +700,7 @@ def fit_copy_tokenizer(
     rng = np.random.default_rng(seed + 1337)
 
     raw_budget = int(max(4.0, float(max_mb)) * 1024 * 1024)
-    tc_budget = int(raw_budget * max(0.0, min(0.30, float(tc_frac))))
+    tc_budget = int(raw_budget * max(0.0, min(0.50, float(tc_frac))))
     sl_toks = max(512, int(slice_toks))
 
     cand_n = min(n_avail, max(n_fit, int(n_fit * 2)))
@@ -736,22 +757,29 @@ def fit_copy_tokenizer(
 
     tc_spans = []
     tc_bytes = 0
-    if tc_budget > 0:
-        for s in texts:
-            pos_tc = 0
-            while tc_bytes < tc_budget:
+    if tc_budget > 0 and texts:
+        # Round-robin across all repo-stratified slices so <tool_call>/<tool_args> merges cover full repo breadth.
+        cursors = [0] * len(texts)
+        active_ti = list(range(len(texts)))
+        while active_ti and tc_bytes < tc_budget:
+            nxt_ti = []
+            for ti in active_ti:
+                s = texts[ti]
+                pos_tc = cursors[ti]
                 p0 = s.find("<tool_call>", pos_tc)
                 if p0 < 0:
-                    break
+                    continue
                 p1 = s.find("</tool_call>", p0 + 11)
                 if p1 < 0:
-                    break
+                    continue
                 span = s[p0:p1 + 12]
                 tc_spans.append(span)
                 tc_bytes += len(span)
-                pos_tc = p1 + 12
-            if tc_bytes >= tc_budget:
-                break
+                cursors[ti] = p1 + 12
+                if tc_bytes >= tc_budget:
+                    break
+                nxt_ti.append(ti)
+            active_ti = nxt_ti
 
     specials = list(CANONICAL_SPECIALS)
     special_set = set(specials)
@@ -1303,6 +1331,51 @@ def pretag_corpus_parallel(
     return cats_mmap, round(time.perf_counter() - t0, 2)
 
 
+ARG_BLK_SHIFT = 6  # 64 tokens per block (`<=32`-token nearest-boundary quantization, `258 MB` int64 prefix for `2.07B` toks)
+
+
+def build_arg_block_prefix(
+    cats_mmap: np.ndarray, rank: int, world: int, use_ddp: bool, device: torch.device
+) -> np.ndarray:
+    """Builds 64-token block prefix sum of `<tool_args>` (`cats` 6 & 7, where `(c & 6) == 6`) across ranks."""
+    total_toks = int(len(cats_mmap))
+    blk = 1 << ARG_BLK_SHIFT
+    n_blk = (total_toks + blk - 1) >> ARG_BLK_SHIFT
+    if n_blk <= 0:
+        return np.zeros(1, dtype=np.int64)
+    bounds = np.linspace(0, n_blk, max(1, int(world)) + 1, dtype=np.int64)
+    b0, b1 = int(bounds[rank]), int(bounds[rank + 1])
+    loc_cnt = np.zeros(max(0, b1 - b0), dtype=np.uint8)
+    chunk_b = 262144  # 16.7M tokens = 16 MB temp slice
+    for c0 in range(b0, b1, chunk_b):
+        c1 = min(b1, c0 + chunk_b)
+        t0_i = c0 << ARG_BLK_SHIFT
+        t1_i = min(total_toks, c1 << ARG_BLK_SHIFT)
+        raw = np.asarray(cats_mmap[t0_i:t1_i], dtype=np.uint8)
+        rem = (c1 - c0) * blk - len(raw)
+        if rem > 0:
+            raw = np.pad(raw, (0, rem), mode="constant")
+        tc = torch.from_numpy(raw)
+        if device.type == "cuda":
+            tc = tc.to(device=device, non_blocking=False)
+        loc_cnt[c0 - b0 : c1 - b0] = ((tc.view(c1 - c0, blk) & 6) == 6).sum(dim=1, dtype=torch.uint8).cpu().numpy()
+    if use_ddp and world > 1:
+        max_loc = int(np.max(bounds[1:] - bounds[:-1]))
+        send_t = torch.zeros(max_loc, dtype=torch.uint8, device=device)
+        if b1 > b0:
+            send_t[: b1 - b0].copy_(torch.from_numpy(loc_cnt))
+        recv_list = [torch.empty(max_loc, dtype=torch.uint8, device=device) for _ in range(world)]
+        dist.all_gather(recv_list, send_t)
+        parts = [recv_list[r][: int(bounds[r + 1] - bounds[r])].cpu().numpy() for r in range(world)]
+        all_cnt = np.concatenate(parts) if parts else np.zeros(0, dtype=np.uint8)
+    else:
+        all_cnt = loc_cnt
+    ps = np.empty(len(all_cnt) + 1, dtype=np.int64)
+    ps[0] = 0
+    np.cumsum(all_cnt, dtype=np.int64, out=ps[1:])
+    return ps
+
+
 def load_source_tokens(split_dir: str):
     toks = np.memmap(os.path.join(split_dir, "tokens.bin"), dtype=np.uint32, mode="r")
     off = np.load(os.path.join(split_dir, "offsets.npy"))
@@ -1794,6 +1867,9 @@ class GoldenEpochResampler:
         return keep
 
 
+_WEYL_PHI = 0.6180339887498948482
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
@@ -1804,15 +1880,25 @@ def build_eval_aligned_bins(
     epoch: int = 0,
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
+    arg_blk_ps: np.ndarray = None,
+    arg_win_gamma: float = 0.0,
+    arg_win_alpha: float = 0.02,
+    arg_win_stride_div: int = 4,
+    cdf_cache: dict = None,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`).
-    When `win_jitter=True`, shifts `>T` window boundaries deterministically per-(session, epoch) to break
-    fixed `16,384`-stride boundary memorization across passes.
+    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD.
+    When `arg_blk_ps` is provided and `arg_win_gamma > 0`, selects each `>T` session's window via
+    `sf`-aware `<tool_args>`-density Weyl QMC inverse-CDF (`w = cnt^gamma + alpha * mean(cnt^gamma)`).
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
+    use_qmc = (arg_blk_ps is not None) and (float(arg_win_gamma) > 0.0) and (len(arg_blk_ps) > 1)
+    S_qmc = max(64, T // max(1, int(arg_win_stride_div)))
+    ps_max_idx = (len(arg_blk_ps) - 1) if arg_blk_ps is not None else 0
+    gam_f = float(arg_win_gamma)
+    alp_f = float(arg_win_alpha)
     full_bins = []
     short_segs = []
     ep_i = int(epoch)
@@ -1829,9 +1915,42 @@ def build_eval_aligned_bins(
             else:
                 short_segs.append((-n, s_idx, slo, shi, 0))
         elif one_win_per_sess:
-            n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            if win_jitter and ep_i >= 1 and (n - T) > 1:
+            if use_qmc:
+                cached = cdf_cache.get(s_idx) if cdf_cache is not None else None
+                if cached is not None:
+                    los, cdf = cached
+                else:
+                    los = list(range(0, n - T, S_qmc))
+                    if not los or los[-1] != (n - T):
+                        los.append(n - T)
+                    if len(los) == 1:
+                        cdf = None
+                    else:
+                        cnts = np.empty(len(los), dtype=np.float64)
+                        for k_i, lo_k in enumerate(los):
+                            sf_k = 0 if lo_k == 0 else min(warm, lo_k)
+                            ia = min(ps_max_idx, (slo + lo_k + sf_k + 32) >> ARG_BLK_SHIFT)
+                            ib = min(ps_max_idx, (slo + lo_k + T + 32) >> ARG_BLK_SHIFT)
+                            cnts[k_i] = float(max(0, int(arg_blk_ps[ib] - arg_blk_ps[ia])))
+                        if cnts.max() <= 0.0:
+                            cdf = None
+                        else:
+                            p_w = np.power(cnts, gam_f)
+                            w_c = p_w + alp_f * float(p_w.mean())
+                            cdf = np.cumsum(w_c)
+                            cdf /= cdf[-1]
+                    if cdf_cache is not None:
+                        cdf_cache[s_idx] = (los, cdf)
+                if cdf is None:
+                    lo = los[0] if len(los) == 1 else los[(ep_i + hv) % len(los)]
+                else:
+                    u = (((hv * _WEYL_PHI) % 1.0) + (ep_i + 1) * _WEYL_PHI) % 1.0
+                    idx_w = min(int(np.searchsorted(cdf, u, side="left")), len(los) - 1)
+                    lo = los[idx_w]
+                sf = 0 if lo == 0 else min(warm, lo)
+                full_bins.append([(s_idx, slo + lo, slo + lo + T, sf)])
+            elif win_jitter and ep_i >= 1 and (n - T) > 1:
                 z = (((hv + 1) * 0x9E3779B97F4A7C15) ^ ((ep_i + 1) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
                 z = ((z ^ (z >> 30)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
                 if (z & 3) == 0:
@@ -1841,6 +1960,7 @@ def build_eval_aligned_bins(
                 sf = 0 if lo == 0 else min(warm, lo)
                 full_bins.append([(s_idx, slo + lo, slo + lo + T, sf)])
             else:
+                n_win = (n - T + S - 1) // S + 1
                 w = (ep_i + hv) % n_win
                 if w == 0:
                     full_bins.append([(s_idx, slo, slo + T, 0)])
@@ -1969,6 +2089,11 @@ def pack_epoch_sharded_bins(
     layer_windows=None,
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
+    arg_blk_ps: np.ndarray = None,
+    arg_win_gamma: float = 0.0,
+    arg_win_alpha: float = 0.02,
+    arg_win_stride_div: int = 4,
+    cdf_cache: dict = None,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1980,6 +2105,9 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
+                arg_blk_ps=arg_blk_ps, arg_win_gamma=arg_win_gamma,
+                arg_win_alpha=arg_win_alpha, arg_win_stride_div=arg_win_stride_div,
+                cdf_cache=cdf_cache,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1991,6 +2119,9 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
+                        arg_blk_ps=arg_blk_ps, arg_win_gamma=arg_win_gamma,
+                        arg_win_alpha=arg_win_alpha, arg_win_stride_div=arg_win_stride_div,
+                        cdf_cache=cdf_cache,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2000,10 +2131,51 @@ def pack_epoch_sharded_bins(
     return all_bins, shard_bounds, compute_bin_costs(all_bins, T, layer_windows=layer_windows)
 
 
+def _disperse_shard_by_repo(lo_s: int, hi_s: int, bins, repo_ids: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Disperses same-repo bins maximally across `[lo_s, hi_s)` (`(u0 + m/k) % 1.0`) to prevent burst memorization."""
+    m_len = hi_s - lo_s
+    if m_len <= 2 or bins is None or repo_ids is None:
+        return lo_s + rng.permutation(m_len).astype(np.int64)
+    n_rep_arr = len(repo_ids)
+    by_repo = collections.defaultdict(list)
+    for b_i in range(lo_s, hi_s):
+        segs = bins[b_i]
+        s0 = int(segs[0][0]) if segs else -1
+        rk = int(repo_ids[s0]) if (0 <= s0 < n_rep_arr) else (-1 - b_i)
+        by_repo[rk].append(b_i)
+    out_bins = np.empty(m_len, dtype=np.int64)
+    out_keys = np.empty(m_len, dtype=np.float64)
+    pos = 0
+    for rk in sorted(by_repo.keys()):
+        grp = by_repo[rk]
+        k = len(grp)
+        u0 = float(rng.random())
+        if k == 1:
+            out_bins[pos] = grp[0]
+            out_keys[pos] = u0
+            pos += 1
+        else:
+            arr_g = np.array(grp, dtype=np.int64)
+            rng.shuffle(arr_g)
+            out_bins[pos : pos + k] = arr_g
+            out_keys[pos : pos + k] = (u0 + np.arange(k, dtype=np.float64) / float(k)) % 1.0
+            pos += k
+    return out_bins[np.argsort(out_keys, kind="mergesort")]
+
+
 def build_serpentine_workmatched_perm(
-    shard_bounds, bin_costs: np.ndarray, B: int, bl: int, work_match_block: int, seed: int, epoch: int
+    shard_bounds,
+    bin_costs: np.ndarray,
+    B: int,
+    bl: int,
+    work_match_block: int,
+    seed: int,
+    epoch: int,
+    bins=None,
+    repo_ids: np.ndarray = None,
+    bulk_rotate: bool = False,
 ) -> np.ndarray:
-    """Combines antithetic shard ordering with serpentine intra-GPU pairing + inter-GPU work-matching."""
+    """Combines antithetic shard ordering (+ optional repo bulk-rotation) with serpentine work-matching."""
     n_bins = int(shard_bounds[-1]) if shard_bounds else 0
     if n_bins == 0:
         return np.zeros(0, dtype=np.int64)
@@ -2014,10 +2186,25 @@ def build_serpentine_workmatched_perm(
         reps = (B + n_bins - 1) // n_bins
         return rng.permutation(np.tile(np.arange(n_bins, dtype=np.int64), reps)[:B])
 
+    n_sh = max(0, len(shard_bounds) - 1)
+    if bulk_rotate and n_sh > 1:
+        step_sh = 1
+        for cand_s in (7, 5, 3, 11, 13):
+            if math.gcd(cand_s, n_sh) == 1:
+                step_sh = cand_s
+                break
+        sh_indices = [((int(epoch) * step_sh + i) % n_sh) for i in range(n_sh)]
+    else:
+        sh_indices = list(range(n_sh))
+
     parts = []
-    for lo_s, hi_s in zip(shard_bounds[:-1], shard_bounds[1:]):
+    for sh_i in sh_indices:
+        lo_s, hi_s = int(shard_bounds[sh_i]), int(shard_bounds[sh_i + 1])
         if hi_s > lo_s:
-            parts.append(lo_s + rng.permutation(hi_s - lo_s).astype(np.int64))
+            if bulk_rotate:
+                parts.append(_disperse_shard_by_repo(lo_s, hi_s, bins, repo_ids, rng))
+            else:
+                parts.append(lo_s + rng.permutation(hi_s - lo_s).astype(np.int64))
     perm = np.concatenate(parts) if parts else rng.permutation(n_bins).astype(np.int64)
     pad_need = (B - (len(perm) % B)) % B
     if pad_need > 0:
@@ -2111,6 +2298,8 @@ class StageLoader:
         start_frac: float = 0.0,
         autostart: bool = True,
         extra_stream=None,
+        repo_ids: np.ndarray = None,
+        bulk_rotate: bool = False,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
@@ -2125,6 +2314,8 @@ class StageLoader:
         self.epoch_cache = epoch_cache
         self.pack_fn = pack_fn
         self.extra_stream = extra_stream
+        self.repo_ids = repo_ids
+        self.bulk_rotate = bool(bulk_rotate)
 
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
@@ -2171,7 +2362,8 @@ class StageLoader:
         self.shard_bounds = shard_bounds
         self.bin_costs = bin_costs
         self._perm = build_serpentine_workmatched_perm(
-            shard_bounds, bin_costs, self.B, self.bl, self.work_match_block, self.data_seed, ep
+            shard_bounds, bin_costs, self.B, self.bl, self.work_match_block, self.data_seed, ep,
+            bins=bins, repo_ids=self.repo_ids, bulk_rotate=self.bulk_rotate,
         )
         self._cur_ep = ep
         self.n_ep_steps = max(1, len(self._perm) // self.B)
@@ -2855,12 +3047,18 @@ def _run_main():
                         traceback.print_exc()
                         extra_disc_pre = None
                 extra_gz_p = list((extra_disc_pre or {}).get("paths", {}).values())
+                tok_pat_sel = (
+                    ISO_CAMEL_COPY_BPE_PAT
+                    if str(args.tok_pat_mode).strip().lower() == "camel"
+                    else M.ISO_HOMO_COPY_BPE_PAT
+                )
                 tok_out_tmp = os.path.join(args.out, "custom_tok.json")
                 ctok = fit_copy_tokenizer(
                     src_toks, src_offs, src_dec,
                     target_vocab=args.target_vocab,
                     fit_docs=args.tok_fit_docs,
                     seed=args.seed,
+                    pat_str=tok_pat_sel,
                     exclude_src_set=pre_hold_src,
                     slice_toks=args.tok_fit_slice_toks,
                     max_mb=args.tok_fit_max_mb,
@@ -2887,6 +3085,21 @@ def _run_main():
         cats_mmap, pretag_s = pretag_corpus_parallel(
             toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp
         )
+        t_argps0 = time.perf_counter()
+        arg_blk_ps = (
+            build_arg_block_prefix(cats_mmap, rank, world, use_ddp, device)
+            if float(args.arg_win_gamma) > 0.0
+            else None
+        )
+        argps_s = round(time.perf_counter() - t_argps0, 3)
+        if rank == 0 and arg_blk_ps is not None:
+            print(
+                f"[qmc_win] built 64-tok <tool_args> prefix blocks={len(arg_blk_ps)-1} "
+                f"total_arg_toks={int(arg_blk_ps[-1])} gamma={args.arg_win_gamma} "
+                f"alpha={args.arg_win_alpha} sdiv={args.arg_win_stride_div} "
+                f"bulk_rotate={int(args.bulk_rotate)} ({argps_s:.3f}s)",
+                flush=True,
+            )
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
         # 4. Join overlapped metadata scan + Within-Repo PPS (pure fraction) + Unseen Holdout Split
@@ -3490,11 +3703,14 @@ def _run_main():
             )
             phase_box = {"p2": (not use_two_phase)}
 
+            win_cdf_caches = {}
+
             def pack_fn(T_stage: int, ep: int):
                 cw = min(int(args.ctx_warmup), T_stage // 4)
                 use_p2 = phase_box["p2"]
                 res_cur = m_resampler_p2 if use_p2 else m_resampler_p1
                 ow_cur = bool(args.one_win_per_sess) if use_p2 else bool(args.p1_one_win)
+                cdf_c = win_cdf_caches.setdefault((int(T_stage), int(cw)), {})
                 return pack_epoch_sharded_bins(
                     offs, T_stage, shard_of, eff_shards, res_cur, sess_hashes,
                     one_win_per_sess=ow_cur,
@@ -3503,6 +3719,11 @@ def _run_main():
                     layer_windows=m_layer_windows,
                     win_jitter=bool(args.win_jitter),
                     adaptive_multi_win=bool(args.adaptive_multi_win),
+                    arg_blk_ps=arg_blk_ps,
+                    arg_win_gamma=float(args.arg_win_gamma),
+                    arg_win_alpha=float(args.arg_win_alpha),
+                    arg_win_stride_div=int(args.arg_win_stride_div),
+                    cdf_cache=cdf_c,
                 )
 
             epoch_cache = {}
@@ -3858,6 +4079,7 @@ def _run_main():
                 warm_loader = StageLoader(
                     toks, cats_mmap, T_s, B_s, rank, world, m_seed + 1000,
                     ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                    repo_ids=repo_ids, bulk_rotate=bool(args.bulk_rotate),
                 )
                 for _ in range(n_warm):
                     b_warm = warm_loader.next(device)
@@ -3897,6 +4119,9 @@ def _run_main():
                     require_think=bool(args.extra_require_think),
                     lang_sorted_stride=int(args.extra_stride),
                     n_workers=int(args.extra_workers),
+                    arg_win_gamma=float(args.arg_win_gamma),
+                    arg_win_alpha=float(args.arg_win_alpha),
+                    arg_win_stride_div=int(args.arg_win_stride_div),
                 )
                 if _es.start():
                     ex_p0 = 0.0 if float(args.extra_start_frac) > 0.0 else float(args.extra_p_max)
@@ -3915,6 +4140,7 @@ def _run_main():
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                 start_ep=0, start_frac=0.0,
                 extra_stream=extra_stream,
+                repo_ids=repo_ids, bulk_rotate=bool(args.bulk_rotate),
             )
             first_batch = loader.next(device)
 
@@ -4187,6 +4413,7 @@ def _run_main():
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                             start_ep=0, start_frac=0.0,
                             extra_stream=extra_stream,
+                            repo_ids=repo_ids, bulk_rotate=bool(args.bulk_rotate),
                         )
                         if rank == 0:
                             print(
@@ -4230,6 +4457,7 @@ def _run_main():
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                             start_ep=ep_next, start_frac=frac_next,
                             extra_stream=extra_stream,
+                            repo_ids=repo_ids, bulk_rotate=bool(args.bulk_rotate),
                         )
                         if rank == 0:
                             print(
