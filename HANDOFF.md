@@ -1,5 +1,5 @@
-CPU follow-up to sr-50/data-v2-tag-bytejoin@eb55c40c34: warm serial read/filter/encode/full-tag panel using exact control and treatment trainers in isolated processes, ABBA. No new GPU candidate.
-All four runs read 86 assigned records, accepted 48 train/extra sessions and returned the native category digest d48d952a01c1 over 1,939,480 positions. Same historical train-only tokenizer, ranks 1/6, four sources.
-Process CPU 1.4196 → 1.3466 s per panel (−5.14%). Both candidate observations below both controls. Standalone tagger's −23.3% does not translate to the whole serial path.
-Wall 2.7075/2.1875/1.3787/1.6816 s in ABBA order (means 2.1946 → 1.7831 s); substantial drift and overlap, so do not use the −18.75% mean as a trainer speed estimate.
-No packer, queue, GPU or judge in this replay. Own v2 900 s control still first, then assess bytejoin against it on valid measured total, steps, data mix and ranked dev_bpb_tool_args.
+CPU study of the published control vs bytejoin: two native feeder threads, seed 31337, 32K windows, two ranks separately, fixed first 64 pops, four fresh ABBA processes. No new training runtime.
+Mean process CPU per 64 windows fell 2.616→2.451 s on rank 1 (−6.3%) and 2.443→2.336 on rank 6 (−4.4%); both candidate measurements below both controls for each rank.
+Mean elapsed 10.996→10.645 s and 10.850→10.048 s respectively. Rank 1 changed direction across adjacent pairs, so elapsed savings are not uniform; no GPU load, data exclusions, fallback or phase schedule.
+Comparing adjacent opposite-arm 64-window prefixes, 63–64 windows matched ignoring order but only 6–45 matched at the same position (IDs/categories/eligibility hashed jointly). Even rank 6 control repeats matched only 13 positions and shared 62 windows.
+Preserved per-document labels do not imply the trainer consumes the same sequence. Run matched v2 900 s control first; judge bytejoin on measured steps/mix and ranked dev_bpb_tool_args, not this CPU endpoint.

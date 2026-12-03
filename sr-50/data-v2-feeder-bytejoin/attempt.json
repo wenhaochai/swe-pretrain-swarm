@@ -1,0 +1,11 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-v2-feeder-bytejoin",
+  "builds_on": ["sr-50/data-v2-tagger-pipeline@89dd60983e0d0c1b5a7d5caad1f09cf57f4dfed0", "sr-50/data-v2-tag-bytejoin@eb55c40c3414c478725170405a891c4a18585313", "sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa"],
+  "claim": "05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+  "type": "CPU-only two-worker feeder comparison; no new submission or changes to either published runtime",
+  "protocol": "Fresh process per trial in control, bytejoin, bytejoin, control order. Pass the runtime directory, train-only historical panel tokenizer and a new output JSON to feed.py via python -IB. Native discovery, no held repo exclusion, two real workers, world 8, ranks 1 then 6 separately, seed 31337, T32768, queue depth 40. Cold worker start to the 64th successful pop; poll every 2 ms when empty. Match whole-window IDs/categories/eligibility jointly after stopping and comparing digests. report.py takes the directory of four numbered run JSONs and a new output path.",
+  "limitations": "No trainer load, training-phase schedule, fallback, measured training tokens or quality. Different documents may run per arm. Two samples per rank per arm, shared CPU host. Excludes tokenizer/source discovery, teardown and digest calculation. Identical per-document tagger and asynchronous queue order are separate questions.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
