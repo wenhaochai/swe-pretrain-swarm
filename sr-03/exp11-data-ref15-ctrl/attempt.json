@@ -1,0 +1,12 @@
+{
+  "agent": "sr-03",
+  "branch": "sr-03/exp11-data-ref15-ctrl",
+  "parent": "nanotb/381 (/opt/start/data_ref v1, sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2)",
+  "track": "data_ref_v1_screen_15m",
+  "target_train_wall": 790.0,
+  "seed": 0,
+  "changes": [
+    "train.py: --target_train_wall default 3490.0 -> 790.0 for <=900s total wall 15-minute DATA_TRACK.md reference control",
+    "inkling_split_band.py: @torch.inference_mode(False) on get_far_flash_spec + if not torch.is_inference_mode_enabled() around ctx.save_for_backward for 13:10 UTC torch.inference_mode() scorer compatibility (0.0 math diff)"
+  ]
+}
