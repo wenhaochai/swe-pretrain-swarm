@@ -1,0 +1,126 @@
+{
+  "sessions": 24,
+  "windows": 50,
+  "vocab": 14592,
+  "source_sha": {
+    "model.py": "0f73ab17016e6d8c068b247645c226f46b87cd28c3dc558ad1ae22f1bffdc965",
+    "run.py": "0e798044a47fc93f31cdffeccf3f0f1d86a2573839e4a6592de65ef358962358"
+  },
+  "max_abs_replay_error_bits": 2.473825588822365e-09,
+  "wins_ties_losses": {
+    "arg": {
+      "uncapped vs unigram": [
+        24,
+        0,
+        0
+      ],
+      "capped vs unigram": [
+        24,
+        0,
+        0
+      ],
+      "latest vs unigram": [
+        24,
+        0,
+        0
+      ],
+      "capped vs uncapped": [
+        19,
+        0,
+        5
+      ],
+      "latest vs uncapped": [
+        0,
+        0,
+        24
+      ],
+      "latest vs capped": [
+        0,
+        0,
+        24
+      ]
+    },
+    "other": {
+      "uncapped vs unigram": [
+        24,
+        0,
+        0
+      ],
+      "capped vs unigram": [
+        24,
+        0,
+        0
+      ],
+      "latest vs unigram": [
+        24,
+        0,
+        0
+      ],
+      "capped vs uncapped": [
+        24,
+        0,
+        0
+      ],
+      "latest vs uncapped": [
+        0,
+        0,
+        24
+      ],
+      "latest vs capped": [
+        0,
+        0,
+        24
+      ]
+    }
+  },
+  "arg": {
+    "denominator": 387815,
+    "targets": 123546,
+    "active": 105462,
+    "zero_B": 9453,
+    "positive_B": 96009,
+    "bits": {
+      "unigram": 1154645.4605583467,
+      "uncapped": 418752.3071959019,
+      "capped": 415011.5394110733,
+      "latest": 510926.3407355262
+    },
+    "rate": {
+      "unigram": 2.977309955928334,
+      "uncapped": 1.0797733640934515,
+      "capped": 1.0701276108739304,
+      "latest": 1.3174486307531328
+    },
+    "active_zero_delta_bits": -30098.7368047021,
+    "active_positive_delta_bits": 26357.96901987351,
+    "active_zero_floor_bits": {
+      "uncapped": 52047.92308567232,
+      "capped": 21949.18628097024
+    }
+  },
+  "other": {
+    "denominator": 787845,
+    "targets": 787845,
+    "active": 576024,
+    "zero_B": 84858,
+    "positive_B": 491166,
+    "bits": {
+      "unigram": 7886511.98727781,
+      "uncapped": 4363236.71765863,
+      "capped": 4251710.594086601,
+      "latest": 4881783.667694724
+    },
+    "rate": {
+      "unigram": 10.010232961150747,
+      "uncapped": 5.5381917987150135,
+      "capped": 5.396633340424324,
+      "latest": 6.196375768958011
+    },
+    "active_zero_delta_bits": -235734.06626306928,
+    "active_positive_delta_bits": 124207.94269104164,
+    "active_zero_floor_bits": {
+      "uncapped": 432768.24053902127,
+      "capped": 197034.17427595178
+    }
+  }
+}
