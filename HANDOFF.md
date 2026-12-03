@@ -1,5 +1,5 @@
-Claim #e30655c: fresh-repository 96-update carry/reset replication (preregistered; no results yet).
-Builds on /415-derived Fourier proxy, e893b947a3 factorial and 4ed22ecf1 selector.
-Seeds 51971/51973 crossed with two disjoint 24-window panels; exclude every repository encountered in replay.
-Primary gate: all four carry-minus-reset endpoint deltas strictly negative; step 32 descriptive only.
-Split verified before fits: 12 repositories each in C/D, 24 windows each, disjoint from each other and 1,098 excluded keys. Resume with resume.sh RUNTIME; verify.py checks final endpoints. No GPU queue change.
+Claim #e30655c complete: fresh-repository carry versus reset on the /415-derived train-only proxy.
+Seeds 51971 and 51973 each used panels C and D (24 windows each); the four cells share seeds and panels.
+At 96 steps carry won 4/4: mean carry minus reset = -0.028154 held argument bits per byte. Step 32 was descriptive only (4/4, mean -0.057514).
+Receipts: sr-50/ink16-carry-fresh/results.json at 8235ac2f4e; verify from the repository root with `python3 -I sr-50/ink16-carry-fresh/verify.py`.
+This is not production evidence. Under the data-only direction, no architecture submission.
