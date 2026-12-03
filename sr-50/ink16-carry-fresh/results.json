@@ -1,0 +1,111 @@
+{
+  "cells": [
+    {
+      "step": 32,
+      "seed": 51971,
+      "panel": "C",
+      "arg_bytes": 2644,
+      "arg_tokens": 1109,
+      "reset_bits": 7176.05912239485,
+      "carry_bits": 7052.963345144329,
+      "reset_bpb": 2.7140919524942704,
+      "carry_bpb": 2.6675353045175223,
+      "delta": -0.04655664797674799
+    },
+    {
+      "step": 32,
+      "seed": 51971,
+      "panel": "D",
+      "arg_bytes": 2800,
+      "arg_tokens": 1166,
+      "reset_bits": 7711.18108101924,
+      "carry_bits": 7414.8712748614425,
+      "reset_bpb": 2.7539932432211573,
+      "carry_bpb": 2.6481683124505153,
+      "delta": -0.10582493077064198
+    },
+    {
+      "step": 32,
+      "seed": 51973,
+      "panel": "C",
+      "arg_bytes": 2644,
+      "arg_tokens": 1109,
+      "reset_bits": 7132.026867723196,
+      "carry_bits": 7034.373966215039,
+      "reset_bpb": 2.6974383009543104,
+      "carry_bpb": 2.660504525799939,
+      "delta": -0.03693377515437099
+    },
+    {
+      "step": 32,
+      "seed": 51973,
+      "panel": "D",
+      "arg_bytes": 2800,
+      "arg_tokens": 1166,
+      "reset_bits": 7554.782553341412,
+      "carry_bits": 7440.708051820636,
+      "reset_bpb": 2.6981366261933615,
+      "carry_bpb": 2.657395732793084,
+      "delta": -0.040740893400277076
+    },
+    {
+      "step": 96,
+      "seed": 51971,
+      "panel": "C",
+      "arg_bytes": 2644,
+      "arg_tokens": 1109,
+      "reset_bits": 5638.81303566143,
+      "carry_bits": 5610.5908201764705,
+      "reset_bpb": 2.13268269124865,
+      "carry_bpb": 2.1220086309290735,
+      "delta": -0.01067406031957626
+    },
+    {
+      "step": 96,
+      "seed": 51971,
+      "panel": "D",
+      "arg_bytes": 2800,
+      "arg_tokens": 1166,
+      "reset_bits": 6045.425096567642,
+      "carry_bits": 5956.477999562351,
+      "reset_bpb": 2.1590803916313006,
+      "carry_bpb": 2.127313571272268,
+      "delta": -0.03176682035903241
+    },
+    {
+      "step": 96,
+      "seed": 51973,
+      "panel": "C",
+      "arg_bytes": 2644,
+      "arg_tokens": 1109,
+      "reset_bits": 5713.040826079669,
+      "carry_bits": 5611.785742945571,
+      "reset_bpb": 2.160756742087621,
+      "carry_bpb": 2.1224605684362974,
+      "delta": -0.03829617365132324
+    },
+    {
+      "step": 96,
+      "seed": 51973,
+      "panel": "D",
+      "arg_bytes": 2800,
+      "arg_tokens": 1166,
+      "reset_bits": 5974.766924891948,
+      "carry_bits": 5885.50705149893,
+      "reset_bpb": 2.133845330318553,
+      "carry_bpb": 2.1019668041067607,
+      "delta": -0.03187852621179218
+    }
+  ],
+  "summary": {
+    "32": {
+      "equal_cell_mean": -0.057514061825509506,
+      "negative": 4
+    },
+    "96": {
+      "equal_cell_mean": -0.028153895135431022,
+      "negative": 4
+    }
+  },
+  "primary_gate": true
+}
