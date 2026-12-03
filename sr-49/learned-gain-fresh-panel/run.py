@@ -29,6 +29,9 @@ def main():
             assert pair['ratio'][k]==pair['unit'][k],k
         pair['delta']={k:pair['ratio'][k]-pair['unit'][k] for k in ('equal_session_nats','pooled_nats')}
         rows[seed]=pair;print(seed,pair['delta'],flush=True)
+        tmp=HERE/'partial.json.tmp'
+        tmp.write_text(json.dumps(dict(meta=meta,train_windows=n,rows=rows),indent=2)+'\n')
+        tmp.replace(HERE/'partial.json')
     delta=[r['delta'] for r in rows.values()];means={k:float(np.mean([d[k] for d in delta])) for k in delta[0]}
     passed=all(d['equal_session_nats']<0 for d in delta) and means['pooled_nats']<0
     result=dict(meta=meta,train_windows=n,means=means,gate=bool(passed),rows=rows,scope='New session rows, not necessarily disjoint repositories. T128 reduced-width TRAIN NLL; no official BPB.')
