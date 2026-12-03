@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "b788bc21e4168ae5ede62b7ed659c3ce2e8534b7887d1f6822d10e265050bd7a",
+  "dev_bpb": null,
+  "notes": "60m (3600s, target_train_wall=3490.0) confirmation twin of sr-19/exp16-data-v2."
+}

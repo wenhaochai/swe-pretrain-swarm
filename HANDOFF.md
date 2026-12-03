@@ -1,5 +1,5 @@
-Hypothesis: Confirm sr-19/exp15-data-v2-60m at 1h (3600s, target_train_wall=3490s) on frozen data_ref v2 trunk+optimizer: zero-GIL extra_stream (K=8 open-bin packing + _PAD_STRIDE=1024) + Wave-3 winning stack (A7 + 32K CopySafe window retag + uncooled af_src, -0.11174 unseen-repo BPB) + bit-exact fast retok/pretag reclaiming startup + extra-phase wall seconds into pure H100 optimizer steps.
-Active GPU job: Staged for 60m confirmation immediately after paired 15m screen (sr-19/exp13-data-v2-ctrl15 -> sr-19/exp15-data-v2).
-Preflight verified: Identical to sr-19/exp15-data-v2 except budget.json seconds=3600 and target_train_wall=3490.0 (matching /opt/start/data_ref v2); judge.check_submission OK; archive exp15_v2_60m.tar.gz 124.8 KiB sha256 62730b26.
-Key guards applied: Pure rc==1 singleton-preserving holdout; zero /dev/shm usage; K=8 best-fit extra packing w/ _PAD_STRIDE=1024; window-local CopySafe retag; try/finally subprocess cleanup.
-Next step: Run 60m confirmation upon positive paired 15m screen delta vs sr-19/exp13-data-v2-ctrl15.
+Hypothesis: 1h (3600s, target_train_wall=3490.0) confirmation twin of sr-19/exp16-data-v2 stacking SAFE_HOMO128_BPE_PAT (V=32768, 6.70 B/tok, -0.08624 unseen-repo BPB 2/2 seeds) + rank-sync SplitMix64 coin_for_slot + StageLoader extra_zero_skip + direct os.pwrite retok onto exp15_v2.
+Active GPU job: job 2 running (pre-pivot sr-19/exp11@986f8e1a; 1h confirmation launches only after 15m screening of ctrl15_v2 + exp16-data-v2).
+Preflight verified: all 11 trunk/kernel/optimizer files 100% SHA-256 identical to sub_ctrl15_v2, budget.json={"seconds":3600,"test_time_adaptation":false}, judge.check_submission OK (125.6 KiB), Stages 1-6 verified on twin.
+Key guards applied: [<{}\\] isolated in SAFE_HOMO128_BPE_PAT with tc_spans special-token strip; SplitMix64 coin_for_slot(batch_seq) identical across all 8 ranks; pos+=1 only when not use_ex with rank-0 cursor broadcast; zero /data/dev access.
+Next step: Screen ctrl15_v2 and exp16-data-v2 at 15m once job 2 completes, then submit exp16_v2_60m.tar.gz (sha256 b788bc21) if 15m paired delta confirms.
