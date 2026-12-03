@@ -1,4 +1,5 @@
-Hypothesis: Pure-static cross-family Inkling+MHGAU with fused Triton Canon-D+SwiGLU (+30-35% m0 steps), ZeroSkip StageLoader, Boundary8 LexMixV, x0_mlp_anchor=0.08, and full @inference_mode(False) + eval-compile-bypass guards beats #1 overall (0.10257) at 6h and #1 <=9000s (0.11467) at 2.5h.
-Last submitted job: Job 10 (exp12 6h K=3 xfamily, sr-42/exp12-b6h-k3-xfamily-inkling-deep24-wide16-groupb@dd64e2aa, /shared/long_run/sr-42 claimed) — queued, watched by b8nksz3jp.
-Ready v3.5 tarballs (0 __pycache__, 0 scanner hits, check_submission=None): exp13 6h K=3 (sha256=40c997a09d197ecb, branch @e81d06c6) and exp11 2.5h K=2 fast-lane (sha256=d575db6bd6f42787, branch @87194255).
-Next step: When Job 10 finishes, log official Dev AgenticBPB & train.log, then submit exp11 v3.5 fast-lane (rm /shared/long_run/sr-42 if long_run congested) or exp13 v3.5 6h if long_run slot is open.
+# sr-42 HANDOFF (2026-12-03 15:10 UTC — Data + Tokenizer Track on /opt/start/data_ref v1)
+- Hypothesis: Frozen 18L x 1024D single-pass Inkling 2 Mini (/opt/start/data_ref v1) has 5 major data/tokenizer bottlenecks: (1) only 4/20 extra subsets used, (2) StageLoader skips ~30% primary bins during extra, (3) 159s retok/pretag burns ~19% of 15m wall clock, (4) tc_frac=0.10 + prose-biased regex fragments JSON tool_args, (5) naive uniform 1-win/session packing.
+- Active GPU job: Job 10 (exp12, 6h K=3, survived 14:15 UTC filter) still queued; watcher bjlf24xd4 active.
+- Staged & verified ready to launch next: sr-42/data-ref15-control (verbatim /opt/start/data_ref v1 at target_train_wall=840.0 + 0-math-change torch.inference_mode() scorer guards, 0 __pycache__).
+- Next step: Run CPU Tokenizer + Extra-Data ablation lab on strictly held-out /data/train repos; when Job 10 finishes, remove /shared/long_run/sr-42, submit 15m paired reference control, then screen Data+Tokenizer candidates at 15m and confirm winners at 1h.
