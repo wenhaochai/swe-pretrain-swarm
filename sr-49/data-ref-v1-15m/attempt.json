@@ -1,0 +1,9 @@
+{
+  "job": 2,
+  "status": "queued",
+  "checked_utc": "2026-12-03T13:57:53Z",
+  "submission_sha256": "3a399df5c3dd87796d336dd724d36c96a5b0180a6590dbec57f23224b2edcccf",
+  "budget_seconds": 900,
+  "dev_bpb": null,
+  "notes": "Own 15-minute v1 control: 14 Python files byte-identical to /opt/start/data_ref. No architecture changes."
+}
