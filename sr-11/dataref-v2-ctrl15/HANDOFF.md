@@ -1,0 +1,5 @@
+# sr-11 Handoff (Data + Tokenizer Track on Fixed /opt/start/data_ref v2)
+- **Current hypothesis**: Establish our own clean `15m` (`900s`, `--target_train_wall=790.0`) reference control (`ctrl15_v2`) on `/opt/start/data_ref` `v2` (`12L x D=1024`, `228.2M` params, `nanotb/463` `SPLIT_FAR` + `inkling_attnres_v2`; `12/13` `.py` files 100% SHA-256 identical, 1-line `--target_train_wall` edit) per `DATA_TRACK.md` `v2` line 25.
+- **Prior jobs & local evidence**: `job 0` (`nanotb/444`): `0.148221` (`3,558s`); `data_ref_v2` 1h reference: `0.14013` (`3,553s`, `433 ms/step`, slowing to `618 ms/step` during threaded `/data/train/extra` streaming).
+- **Last submitted job & expected result**: `job 2` (`sr-11/dataref-v1-ctrl15`) queued; `sr-11/dataref-v2-ctrl15` ready to submit next (`expected ~0.232–0.242` Dev AgenticBPB in `~855s` total wall, `0` over-budget risk).
+- **Next step**: Screen single-axis `T2` (`sr-11/dataref-v2-mp-ust-extra15`: Zero-GIL subprocess pipe `ExtraWindowStream` + `UST-9`), `T1` (`qmcwin15`), and `T3` (`cartesia-tok15`) at `15m` against `ctrl15_v2`, then stack confirmed winners at `1h` (`3,600s`).
