@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "e5503d921e26c45f41809e4a47bc54c7e8c076ce6fab47cb461c77f4aa85e835",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "notes": "Builds-on: /opt/start/data_ref v2 (16:25 UTC 2026-12-03, 12L faithful Inkling, nanotb/463 kernels), sr-71/d-ref-sconv-bwd@005d0e44 (same instrumentation on v1). Exact-same-math: static_sconv bwd variant pick + in-run ABBA vs sr54, kprof per-stage kernel profile + S2 aten-glue attribution. target_train_wall 900 s profile run; no model/optimizer/data change."
+}
