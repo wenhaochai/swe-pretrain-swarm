@@ -35,16 +35,12 @@ struct __align__(16) U4BF16 {
 
 #if USE_SOFTCAP
 __device__ __forceinline__ float _softcap_fwd(float raw) {
-    float arg = -(raw + 5.0f) * (1.0f / 7.5f);
-    arg = fminf(fmaxf(arg, -80.0f), 80.0f);
-    return 23.0f / (1.0f + __expf(arg));
+    return 30.0f * tanhf(raw * (1.0f / 30.0f));
 }
 __device__ __forceinline__ void _softcap_fwd_deriv(float raw, float &c, float &dc) {
-    float arg = -(raw + 5.0f) * (1.0f / 7.5f);
-    arg = fminf(fmaxf(arg, -80.0f), 80.0f);
-    float s = 1.0f / (1.0f + __expf(arg));
-    c = 23.0f * s;
-    dc = (23.0f / 7.5f) * s * (1.0f - s);
+    float t = tanhf(raw * (1.0f / 30.0f));
+    c = 30.0f * t;
+    dc = 1.0f - t * t;
 }
 #endif
 
@@ -521,9 +517,9 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 ac = a_mask[i:i + m]
                 lf_raw = buf_c.float()
                 if use_sc:
-                    s_sc = torch.sigmoid(((lf_raw + 5.0) * (1.0 / 7.5)).clamp(-80.0, 80.0))
-                    lf = 23.0 * s_sc
-                    dc_sc = (23.0 / 7.5) * s_sc * (1.0 - s_sc)
+                    t_sc = torch.tanh(lf_raw * (1.0 / 30.0))
+                    lf = 30.0 * t_sc
+                    dc_sc = 1.0 - t_sc * t_sc
                 else:
                     lf = lf_raw
                     dc_sc = None
@@ -692,7 +688,7 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device, use_soft
         W2 = W.detach().float().clone().requires_grad_(True)
         hb2 = hb.detach().float().clone().requires_grad_(True) if use_hb else None
         logits2_raw = h2 @ W2.t() + (hb2.unsqueeze(0) if hb2 is not None else 0.0)
-        logits2 = 23.0 * torch.sigmoid(((logits2_raw + 5.0) * (1.0 / 7.5)).clamp(-80.0, 80.0)) if use_sc else logits2_raw
+        logits2 = 30.0 * torch.tanh(logits2_raw * (1.0 / 30.0)) if use_sc else logits2_raw
         lse2 = torch.logsumexp(logits2, dim=-1)
         logp2 = logits2 - lse2.unsqueeze(1)
         nll_t2 = F.nll_loss(logp2, tgt, reduction="none")

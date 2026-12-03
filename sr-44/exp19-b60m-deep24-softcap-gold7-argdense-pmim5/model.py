@@ -92,8 +92,8 @@ CONFIG = dict(
 
 
 def apply_logit_softcap_(x: torch.Tensor) -> torch.Tensor:
-    """In-place Hopper SM90 asymmetric sigmoid logit softcap: 23.0 * sigmoid((x + 5.0) / 7.5) in [0, 23]."""
-    x.add_(5.0).mul_(1.0 / 7.5).clamp_(-80.0, 80.0).sigmoid_().mul_(23.0)
+    """In-place Hopper SM90 symmetric unit-slope logit softcap: 30.0 * tanh(x / 30.0) in (-30, 30)."""
+    x.mul_(1.0 / 30.0).tanh_().mul_(30.0)
     return x
 
 

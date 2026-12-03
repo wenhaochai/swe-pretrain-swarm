@@ -2403,8 +2403,8 @@ def compute_pmi_head_bias(
     """Zero-hardcoding Bayes PMI tool-arg prior (`scale * (log P_arg(v) - log P_all(v))`)
     computed strictly on `train_doc_ids` (holdout excluded, never touches `/data/dev`).
     When `use_softcap=True`, centers the clipped zero-mean prior at the exact inflection point
-    `raw = -5.0` of `23 * sigmoid((raw + 5.0) / 7.5)` (`s(-5.0) = 11.5`, peak slope `ds/draw = 0.7667`,
-    symmetric headroom in `[0, 23]`); otherwise enforces `logsumexp(bias) == 0` (`ArgsLogOdds-LSE0`).
+    `raw = 0.0` of `30 * tanh(raw / 30)` (`c(0) = 0`, peak slope `dc/draw = 1.0`, symmetric
+    `[-30, +30]` headroom); otherwise enforces `logsumexp(bias) == 0` (`ArgsLogOdds-LSE0`).
     """
     V = int(vocab_size)
     c_all = np.zeros(V, dtype=np.int64)
@@ -2427,15 +2427,14 @@ def compute_pmi_head_bias(
     n_all = float(cnt_np[0].sum())
     n_arg = float(cnt_np[1].sum())
     if n_all <= 0.0 or n_arg <= 0.0:
-        fill_v = -5.0 if use_softcap else 0.0
-        return torch.full((V,), fill_v, dtype=torch.float32, device=device)
+        return torch.zeros((V,), dtype=torch.float32, device=device)
     eps_all = max(1e-6, 0.20 * (n_all / float(V)))
     eps_arg = max(1e-6, 0.20 * (n_arg / float(V)))
     p_all = (cnt_np[0] + eps_all) / (n_all + eps_all * float(V))
     p_arg = (cnt_np[1] + eps_arg) / (n_arg + eps_arg * float(V))
     pmi = float(scale) * (np.log(p_arg) - np.log(p_all))
     if use_softcap:
-        pmi = np.clip(pmi - float(pmi.mean()), -4.0, 4.0) - 5.0
+        pmi = np.clip(pmi - float(pmi.mean()), -4.0, 4.0)
     else:
         m = float(pmi.max())
         lse = m + math.log(float(np.exp(pmi - m).sum()))
