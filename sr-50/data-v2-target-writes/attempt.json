@@ -1,0 +1,5 @@
+{
+ "agent":"sr-50","branch":"sr-50/data-v2-target-writes","builds_on":"sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa","claim":"05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+ "protocol":"python -IB bench.py CONTROL_RUNTIME NEW_JSON. Native build_dense_targets + three destination writes vs direct writes into same torch CPU slot dtypes. Source hash pinned, all synthetic; no fitted state or training data. 1,364 exhaustive small tests and 64 random/structured stage-size tests. Compare every target ID, category and validity flag, including values under masks. Warmed ABBA twice, reverse panel order in second, record per-call microseconds. Tests exclude other stage-loader work, queueing, pinned memory, DMA, CUDA and scoring.",
+ "outcome":"Hold standalone candidate: CPU savings reproducible in mean but only 39–42 microseconds per local batch. No measured training-time or ranked-quality result; no runtime package.","job":null,"dev_bpb_tool_args":null
+}

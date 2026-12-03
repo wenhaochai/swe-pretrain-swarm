@@ -1,0 +1,108 @@
+{
+  "exhaustive_cases": 1364,
+  "stage_cases": 64,
+  "iterations_per_timing": 256,
+  "host_memory": "pageable CPU torch tensors",
+  "timings": {
+    "2x16384": [
+      {
+        "arm": "native",
+        "reverse": false,
+        "cpu_us": 109.449859375,
+        "wall_us": 1510.32816796875
+      },
+      {
+        "arm": "direct",
+        "reverse": false,
+        "cpu_us": 71.1563046875,
+        "wall_us": 460.43232421875
+      },
+      {
+        "arm": "direct",
+        "reverse": false,
+        "cpu_us": 68.953609375,
+        "wall_us": 760.1317265625
+      },
+      {
+        "arm": "native",
+        "reverse": false,
+        "cpu_us": 106.3623203125,
+        "wall_us": 1123.1013125
+      },
+      {
+        "arm": "native",
+        "reverse": true,
+        "cpu_us": 108.62194140625,
+        "wall_us": 810.8962421875
+      },
+      {
+        "arm": "direct",
+        "reverse": true,
+        "cpu_us": 70.79466796875,
+        "wall_us": 776.25081640625
+      },
+      {
+        "arm": "direct",
+        "reverse": true,
+        "cpu_us": 66.10515625,
+        "wall_us": 767.336984375
+      },
+      {
+        "arm": "native",
+        "reverse": true,
+        "cpu_us": 110.020109375,
+        "wall_us": 1185.01871484375
+      }
+    ],
+    "1x32768": [
+      {
+        "arm": "native",
+        "reverse": false,
+        "cpu_us": 113.656265625,
+        "wall_us": 1540.17480859375
+      },
+      {
+        "arm": "direct",
+        "reverse": false,
+        "cpu_us": 71.4669765625,
+        "wall_us": 804.5529453125
+      },
+      {
+        "arm": "direct",
+        "reverse": false,
+        "cpu_us": 71.99198828125,
+        "wall_us": 1141.32453125
+      },
+      {
+        "arm": "native",
+        "reverse": false,
+        "cpu_us": 108.13359375,
+        "wall_us": 773.6181484375
+      },
+      {
+        "arm": "native",
+        "reverse": true,
+        "cpu_us": 109.41219921875,
+        "wall_us": 796.282265625
+      },
+      {
+        "arm": "direct",
+        "reverse": true,
+        "cpu_us": 64.808453125,
+        "wall_us": 409.8876171875
+      },
+      {
+        "arm": "direct",
+        "reverse": true,
+        "cpu_us": 65.45639453125,
+        "wall_us": 749.76212890625
+      },
+      {
+        "arm": "native",
+        "reverse": true,
+        "cpu_us": 111.1563515625,
+        "wall_us": 821.67524609375
+      }
+    ]
+  }
+}

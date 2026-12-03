@@ -1,5 +1,5 @@
-Control: owner data_ref v2 (16:25 UTC); establish sr-50’s matched 15-minute baseline, no treatment.
-Root budget 900 s, TTA off; target_train_wall 835 s = 900 − 65; unchanged 28 s post reserve and elapsed setup come out of that target.
-Archive: sr-50/data-v2-control15/submission.tar.gz SHA-256 696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498.
-Checked: tests/sr-50/data-v2-control15/checked.json; frozen trunk identical, local imports/settings and CPU inference guards pass, no GPU execution.
-No v2 control job submitted; no result expected yet. Hold for separate authorization; only a valid measured train-through-score total ≤900 s establishes this baseline.
+v2 CPU data-loader screen: directly fill an existing target/category/valid slot from shifted per-row input instead of rolling three arrays then copying them. Preserve exact wraparound labels at masked final positions.
+1,364 exhaustive EOS/eligibility combinations for T=1..5 plus 64 synthetic local-stage batches (2x16384 and 1x32768). All dense arrays and dtypes matched native v2, including final positions, warmup and padded tails.
+Mean process CPU per local batch 108.6→69.3 µs at 16K, 110.6→68.4 µs at 32K (saves 39–42 µs). Two ABBA blocks of 256 calls, rotating 32 inputs and four CPU slots.
+Mean local elapsed savings 466/207 µs on shared host, unpinned tensors and no device transfer. No complete loader or optimizer step measured; allocation-copy savings do not establish time on the critical path.
+Hold standalone GPU arm: absolute savings too small to prioritize over matched v2 control and bytejoin. No archive or judge result; findings reproducible under tests/sr-50/data-v2-target-writes/.
