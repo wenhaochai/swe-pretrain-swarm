@@ -1,0 +1,358 @@
+{
+  "axes": {
+    "primary_only": {
+      "pairs": 24,
+      "mean_tv": 0.0,
+      "max_tv": 0.0,
+      "min_jaccard": 1.0
+    },
+    "extra_only": {
+      "pairs": 24,
+      "mean_tv": 0.06818181818181819,
+      "max_tv": 0.09090909090909091,
+      "min_jaccard": 1.0
+    }
+  },
+  "cells": {
+    "0,0": {
+      "weights": {
+        "a": 2,
+        "b1": 4,
+        "b3": 2,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "0,1": {
+      "weights": {
+        "a": 2,
+        "b1": 4,
+        "b3": 1,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "0,2": {
+      "weights": {
+        "a": 1,
+        "b1": 4,
+        "b3": 2,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "0,3": {
+      "weights": {
+        "a": 2,
+        "b1": 4,
+        "b3": 1,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "1,0": {
+      "weights": {
+        "a": 2,
+        "b1": 4,
+        "b3": 2,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "1,1": {
+      "weights": {
+        "a": 2,
+        "b1": 4,
+        "b3": 1,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "1,2": {
+      "weights": {
+        "a": 1,
+        "b1": 4,
+        "b3": 2,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "1,3": {
+      "weights": {
+        "a": 2,
+        "b1": 4,
+        "b3": 1,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "2,0": {
+      "weights": {
+        "a": 2,
+        "b1": 4,
+        "b3": 2,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "2,1": {
+      "weights": {
+        "a": 2,
+        "b1": 4,
+        "b3": 1,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "2,2": {
+      "weights": {
+        "a": 1,
+        "b1": 4,
+        "b3": 2,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "2,3": {
+      "weights": {
+        "a": 2,
+        "b1": 4,
+        "b3": 1,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "3,0": {
+      "weights": {
+        "a": 2,
+        "b1": 4,
+        "b3": 2,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "3,1": {
+      "weights": {
+        "a": 2,
+        "b1": 4,
+        "b3": 1,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "3,2": {
+      "weights": {
+        "a": 1,
+        "b1": 4,
+        "b3": 2,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    },
+    "3,3": {
+      "weights": {
+        "a": 2,
+        "b1": 4,
+        "b3": 1,
+        "b4": 4
+      },
+      "lang_sorted": [
+        "a",
+        "b1",
+        "b4"
+      ],
+      "strip_stub": [
+        "a"
+      ],
+      "filters": [
+        true,
+        true,
+        true
+      ]
+    }
+  },
+  "primary_rows": 192,
+  "extra_rows_per_source": 96,
+  "extra_sources_scanned": 20,
+  "scope": "Adjacent early file blocks, not independent random corpus samples. Normalized schedule weights only, not realized producer or GPU mixture."
+}
