@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "54982ec289cdc1d71187d5c92ac666250bbae729a5a535d5fe574235c2e87e82",
+  "status": "unsubmitted later follow-up",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "reached": null,
+  "notes": "MLP compilation budget 1/.75/.75/1. CPU operator exact; two-rank matched training and state-digest control passed. Native CUDA and judged dev not measured."
+}
