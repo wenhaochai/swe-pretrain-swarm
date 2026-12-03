@@ -15,11 +15,13 @@ class OrderedDot:
         return lambda *a,**kw: _ar1_padded_fwd[grid](*a,CHUNK_RSTD=True,ORDERED_DOT=True,**kw)
 
 
-def probe(depth, scales=(0.,.001,1.), ordered=False):
-    n,d=129,1024; gen=torch.Generator().manual_seed(5657+depth)
+def probe(depth, scales=(0.,.001,1.), ordered=False, *, n=129,seed=None,pool=None):
+    d=1024; gen=torch.Generator().manual_seed(5657+depth if seed is None else seed)
+    pool=n if pool is None else pool
+    assert 0<n<=pool
     def normal(shape): return torch.randn(shape,generator=gen)
-    def state(): return normal((n,d)).bfloat16().requires_grad_()
-    p=state(); bs=[state() for _ in range(depth)]; direction=normal((d,)); dy=normal((n,d))
+    def state(): return normal((pool,d))[:n].bfloat16().requires_grad_()
+    p=state(); bs=[state() for _ in range(depth)]; direction=normal((d,)); dy=normal((pool,d))[:n]
     for scale in scales:
         q=(direction*scale).requires_grad_()
         def evaluate(kind):
@@ -39,7 +41,8 @@ def probe(depth, scales=(0.,.001,1.), ordered=False):
                 stack.enter_context(patch.object(ar,'_ar1_fwd_kernel',OrderedDot()))
                 result=evaluate('ordered')
                 stats={k:errors(ref[k],result[k]) for k in ref}
-                print(json.dumps(dict(n=n,d=d,depth=depth,scale=scale,ordered=stats)),flush=True)
+                metadata={} if seed is None else dict(seed=seed,pool=pool)
+                print(json.dumps(dict(n=n,d=d,depth=depth,scale=scale,ordered=stats,**metadata)),flush=True)
                 continue
             orig=evaluate('original')
             stack.enter_context(patch.object(ar,'_ar1_fwd_kernel',_ar1_padded_fwd))
