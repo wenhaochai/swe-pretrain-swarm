@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"notes":"Train-only narrow CPU study, #03e4f9e. Only the initial three delayed taps of sliding K/V convolutions change. No official submission."}
