@@ -42,7 +42,10 @@ Every single one-factor knockout from **`A8`** wins **`2/2` seeds**:
 - **`<eos>`-Isolated `SmearGate` (`A8` vs `A6`)**: **`-0.01687` SWA BPB / `-0.02685` Final BPB** (`-0.02522`, `-0.00852` SWA).
 - **`SublayerScale(2.0, 0.5)` (`A8` vs `A11`)**: **`-0.02172` BPB** (`-0.02012`, `-0.02332`).
 
-## Gate 3 Local Preflight Verification
+## Gate 3 Local Preflight Verification (Post-Reboot Audit & Resubmission)
 - `308,778,497` total params (`241,668,609` non-emb), `full_layers = [3, 9, 15]`, `NONE_GRADS = []`, `world = 8` `ShardedInklingMuonH` rank `0..7` init PASS, `SplitBand-FA3` equivalence `max_abs_diff = 0.000e+00`.
-- 2-rank DDP end-to-end `train.py` + `nanotb.score --stateless` on `/data/train/sessions.jsonl.gz`: `roundtrip_check = True`, `offsets_check = True`, `causal_check = True (max_diff = 0.0)`, `stateless_check = True (max_diff = 0.0)`, `test_time_adaptation = False`.
-- Deterministic submission archive: `111,627` bytes (`109.0 KiB`), `sha256 = dd720152f46ca868d0bb51c928e621df3d72c6fdd2c7fafa6ebabfb765c21144`, `nanotb.judge.check_submission == None`, `0` `/data/dev` or banned regex matches.
+- `20:55 UTC` standalone loader guard (`_THIS_DIR` prepended to `sys.path` in `model.py`): `spec_from_file_location('x', 'model.py')` from `/tmp` PASS (`0` `sys.modules[__name__]` usage).
+- `sr-54/d-sconv-ce-stage-repair` (`#1c2c5de`) reverse-tap `dx` + full-`N` `dw` in `inkling_static_sconv.py`: `0` CPU VJP mismatches across all shapes and `0B` SM90 `ptxas` spill loads/stores (`C=256, 512`).
+- `train.py` `no_ckpt` HBM preflight threshold set to `66.0 GiB` on 80 GiB H100 (`stage3_double_batch = 0`, `N_loc = 32,768`).
+- `23:25 UTC` **8-rank** (`WORLD_SIZE = 8`) DDP end-to-end `train.py` + `nanotb.score --stateless` on `/data/train`-derived smoke split: exit codes `[0, 0, 0, 0, 0, 0, 0, 0]` (`destroy_process_group` clean on all 8 ranks), `roundtrip_check = True`, `offsets_check = True`, `causal_check = True (max_diff = 0.0)`, `stateless_check = True (max_diff = 0.0)`, `test_time_adaptation = False`.
+- `nanotb.judge.check_submission == None`, `0` `/data/dev` or banned regex matches.

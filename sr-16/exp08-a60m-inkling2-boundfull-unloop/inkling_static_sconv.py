@@ -166,7 +166,7 @@ if _HAS_TRITON:
                 mask=mc2, other=0.0,
             ).to(tl.float32) * inv_sqrt5
 
-            dx = gm + gm * w0[None, :]
+            dx = gm
             dw0 += tl.sum(gm * xm, axis=0)
 
             v1 = rows + 1 < N
@@ -180,7 +180,7 @@ if _HAS_TRITON:
                 s1 = tl.where(v1 & (rows >= ds1), 1.0, 0.0)
             else:
                 s1 = tl.load(S1_ptr + rows.to(tl.int64) * stride_s1, mask=v1, other=0.0).to(tl.float32)
-            dx = dx + (g1 * w1[None, :]) * s1[:, None]
+            term1 = (g1 * w1[None, :]) * s1[:, None]
             dw1 += tl.sum(g1 * (xm * s1[:, None]), axis=0)
 
             v2 = rows + 2 < N
@@ -194,7 +194,7 @@ if _HAS_TRITON:
                 s2 = tl.where(v2 & (rows >= ds2), 1.0, 0.0)
             else:
                 s2 = tl.load(S2_ptr + rows.to(tl.int64) * stride_s2, mask=v2, other=0.0).to(tl.float32)
-            dx = dx + (g2 * w2[None, :]) * s2[:, None]
+            term2 = (g2 * w2[None, :]) * s2[:, None]
             dw2 += tl.sum(g2 * (xm * s2[:, None]), axis=0)
 
             v3 = rows + 3 < N
@@ -208,9 +208,10 @@ if _HAS_TRITON:
                 s3 = tl.where(v3 & (rows >= ds3), 1.0, 0.0)
             else:
                 s3 = tl.load(S3_ptr + rows.to(tl.int64) * stride_s3, mask=v3, other=0.0).to(tl.float32)
-            dx = dx + (g3 * w3[None, :]) * s3[:, None]
+            term3 = (g3 * w3[None, :]) * s3[:, None]
             dw3 += tl.sum(g3 * (xm * s3[:, None]), axis=0)
 
+            dx = (((dx + term3) + term2) + term1) + gm * w0[None, :]
             tl.store(
                 DX_ptr + rows[:, None].to(tl.int64) * stride_dxn + cols[None, :],
                 dx.to(DX_ptr.dtype.element_ty),
@@ -252,15 +253,17 @@ def _cpu_bwd_same(
     xf = x.float()
     wf = w3.squeeze(1).float()
     g = gy.float() * _INV_SQRT5
-    dx = g + g * wf[0]
+    dx = g.clone()
     dw = torch.empty((4, C), dtype=torch.float32, device=x.device)
     dw[0] = (g * xf).sum(dim=0)
-    for lag, same in ((1, same1), (2, same2), (3, same3)):
+    for lag, same in ((3, same3), (2, same2), (1, same1)):
         if N > lag:
-            dx[:-lag] = dx[:-lag] + (g[lag:] * wf[lag]) * same
-            dw[lag] = (g[lag:] * (xf[:-lag] * same)).sum(dim=0)
+            dx[:-lag].add_((g[lag:] * wf[lag]) * same)
+            padded = torch.nn.functional.pad(xf[:-lag] * same, (0, 0, lag, 0))
+            dw[lag] = (g * padded).sum(dim=0)
         else:
             dw[lag].zero_()
+    dx = dx + g * wf[0]
     return dx.to(x.dtype), dw.view_as(w3).to(w3.dtype).contiguous()
 
 

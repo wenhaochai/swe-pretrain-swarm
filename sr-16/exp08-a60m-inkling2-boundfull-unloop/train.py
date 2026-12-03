@@ -1,7 +1,7 @@
-"""Scaled D=1024 Inkling 2 Mini (12L, 3x Looped Core = 24 Visits, 5:1 SWA-1024:Full, K/V ShortConv, RelLag, Block AttnRes)
-+ Group D SM90 Kernels (`inkling_attn_fused`, `inkling_attnres`, `inkling_sconv`, `inkling_ckpt`)
-+ `SystemBodyMacro` `IsoHomoCopyTikTok` + `DualSurface` + 396-CTA BF16 SMEM `HomoConj-CE` + `TF-MTP-{2,3}`
-+ ZeRO-1 `ShardedInklingMuonH` (`FBall` + `RowEq-AdamH` + `1msqrt` WSD + `Power-EMA` + `SWA` + `1/tau*`)
+"""Unlooped 18-Layer Inkling 2 Mini (D=1024, loop_num_passes=1, Boundary-Aligned 5:1 SplitBand-FA3 Full-32K at L3/L9/L15)
++ Group D SM90 Kernels (`inkling_attn_fused`, `inkling_split_band`, `inkling_attnres`, `inkling_sconv`, `inkling_static_sconv`, `inkling_ckpt`)
++ `SublayerScale(2.0, 0.5)` + `<eos>`-Isolated `SmearGate` + `SystemBodyMacro` `IsoHomoCopyTikTok` + `DualSurface`
++ 396-CTA BF16 SMEM `HomoConj-CE` + `TF-MTP-{2,3}` + ZeRO-1 `ShardedInklingMuonH` (`FBall` + `RowEq-AdamH` + WSD + `Power-EMA` + `SWA` + `1/tau*`)
 + Dataset-Agnostic Pass-Gated `/data/train/extra/` Streaming (`extra_stream.py`).
 """
 import os
@@ -2741,7 +2741,7 @@ def _run_main():
                 return oom_i, pk_i, dt_i
 
             pf_oom, pf_peak, pf_dt = _try_pf()
-            if (pf_oom or pf_peak > 58.0) and not bool(args.checkpoint_loop):
+            if (pf_oom or pf_peak > 66.0) and not bool(args.checkpoint_loop):
                 args.checkpoint_loop = 1
                 if rank == 0:
                     print(f"[preflight] no_ckpt high HBM (oom={pf_oom}, peak={pf_peak:.2f}GiB) -> split_ckpt", flush=True)
