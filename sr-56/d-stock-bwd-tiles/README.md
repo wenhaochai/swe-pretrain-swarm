@@ -11,3 +11,13 @@ Replicated the first update of the held seed-5657 probe. In block index 1 the in
 ## Timing design
 
 The new arm changes only `inkling_attnres.BWD_TILES` within backward: 128 to 32 input rows per program. At S2, D1024, three queries: FP32 query partials grow from 3 to 12 MiB per call, and the final reduction groups 1024 rather than 256 partials. State gradients do not cross group boundaries. The extra parallelism may or may not offset the larger reduction. Device preflight includes both tile lengths plus arbitrary output cotangents and nonzero queries at N=137. Require exact outputs and state gradients and query-gradient relative L2 ≤1e-5. Replay uses fixed S2 checkpoint policy, reset weights/optimizer/MTP/RNG, and four matched eleven-update blocks in stock/short/short/stock order. Exclude three warm-ups per block only for timing; report max-rank step time in both orders, peak allocated GiB, max matched loss and train-argument BPB gap. Abort before the fresh scored fit if the observed gap exceeds 0.005. No fused AttnRes or altered forward in this payload.
+
+## Local gates (not GPU measurements)
+
+| Check | Observed stock 16 vs short 4 |
+|---|---|
+| Staged `tile_preflight.check`, Triton interpreter, N137 D1024, four depth/query combinations | Output and state-gradient max abs **0**; worst query-gradient relative L2 **9.05e-8** (limit 1e-5). |
+| Same three-update D32 fit as the rejected fusion; 72 interpreted backwards per arm | All three training NLLs and all four held-TRAIN BPB readings identical; BPB **8.57227006 → 7.80720865**, 225 argument bytes. Max paired delta **0.0** (limit .005). |
+| Actual trainer, eight CPU/Gloo ranks, reduced shape, eager operator math | Four eleven-update loss sequences identical; every arm **5.66583652** TRAIN argument BPB over 1,530 bytes. Fresh two-update checkpoint reloaded through the private scorer import; Unicode roundtrip, prefix and repeated-call checks passed. |
+
+Reproduce the interpreted fit and masked-tail checks with `python3 -IB diagnostics/check_schedule.py ../d-prod-ar-replay fit` and `group` in place of `fit`. The CPU runs do not measure H100 timing or official dev quality. Judge archive: 12 source/config files from `job/`, 74,951 bytes; SHA-256 in `attempt.json`.
