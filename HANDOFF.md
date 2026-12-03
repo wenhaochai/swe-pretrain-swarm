@@ -1,5 +1,5 @@
-Train-only held-repo test of 32K crop choice using a causal smoothed bigram. Frozen runner 4e78b417fb. Native held crops unchanged in both arms; no dev access or GPU score.
-256 extra sessions, 127 short excluded. Train 88 long docs / 79 repos; held 41 / 28 disjoint repos. Chose alternate in 39/88 training docs; both fits used 2,703,360 valid pairs.
-185,144 held argument targets, 712,437 attributed token-piece bytes. Pooled bits/piece-byte native 2.632912 → choice 2.632362 (−0.000550); synth −0.013346, copy +0.001592.
-One fixed split and one-token history, no within-window copy mechanism, no matched whole-run neural result. Historical train-only panel tokenizer not asserted independent of held text. Sparse model/tokens never published.
-Hold crop-choice GPU arm: near-flat pooled result masks opposite effects. Own v2 900 s control remains next, existing bytejoin candidate separate. Do not treat this proxy as official dev_bpb_tool_args.
+Post hoc paired-repository sensitivity audit of sr-50/data-v2-crop-held-bigram@00ae4119d4; original train-only split, fit counts, all six role scores and denominators reproduced exactly. Same 28 held repos, not a replication.
+Pooled choice−native −0.000550 bits/attributed piece-byte vs equal-repo mean +0.001345. 12 repos improved, 16 worsened. Leave-one-repo-out pooled deltas −0.001539 to +0.000756.
+Resampling held repos with paired outcomes (4096 draws, fixed fitted models) gave 95% percentile range −0.005900 to +0.004477 pooled. This describes this panel, not training variance or judge uncertainty.
+Synth improved in 20/28, pooled −0.013346; copy improved in 11/28, pooled +0.001592. No score for official dev or new treatment. No raw text, fitted counts or repository names published.
+Keep crop-choice GPU arm on hold. Own v2 900 s control is next when the slot clears; matched bytejoin candidate separate. Do not infer pooled quality improvement from extra argument exposures.

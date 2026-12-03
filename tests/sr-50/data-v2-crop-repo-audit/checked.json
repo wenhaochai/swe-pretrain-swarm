@@ -1,0 +1,65 @@
+{
+  "original_fully_reproduced": true,
+  "train_stats": {
+    "records": 256,
+    "short": 127,
+    "switches": 39,
+    "train_repos": 79,
+    "held_repos": 28,
+    "train_docs": 88,
+    "held_docs": 41,
+    "held_arg": 185144
+  },
+  "seed": 64121,
+  "bootstrap_draws": 4096,
+  "roles": {
+    "all": {
+      "pooled": -0.0005496502423990476,
+      "macro": 0.0013447889152132966,
+      "improved": 12,
+      "worsened": 16,
+      "ties": 0,
+      "contributing": 28,
+      "leave_one_out": [
+        -0.0015388500298261628,
+        0.0007557950319677952
+      ],
+      "bootstrap_percentile_95": [
+        -0.005899911033944062,
+        0.004477438105873925
+      ]
+    },
+    "synth": {
+      "pooled": -0.013345961777563448,
+      "macro": -0.010790637496444353,
+      "improved": 20,
+      "worsened": 8,
+      "ties": 0,
+      "contributing": 28,
+      "leave_one_out": [
+        -0.01517641706393322,
+        -0.011787247654983147
+      ],
+      "bootstrap_percentile_95": [
+        -0.019548268476433872,
+        -0.007160042947786125
+      ]
+    },
+    "copy": {
+      "pooled": 0.0015923466429476323,
+      "macro": 0.0036257776437200184,
+      "improved": 11,
+      "worsened": 17,
+      "ties": 0,
+      "contributing": 28,
+      "leave_one_out": [
+        0.0005573546967434846,
+        0.0031964077848351106
+      ],
+      "bootstrap_percentile_95": [
+        -0.0042595643809608865,
+        0.007257616212361368
+      ]
+    }
+  }
+}

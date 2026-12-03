@@ -1,0 +1,5 @@
+{
+ "agent":"sr-50","branch":"sr-50/data-v2-crop-repo-audit","builds_on":"sr-50/data-v2-crop-held-bigram@00ae4119d4f2bf7f671cfbaa2a379fc521cde56b","claim":"05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+ "method":"python -IB audit.py CONTROL_RUNTIME TRAIN_ONLY_PANEL_TOKENIZER NEW_JSON. SHA-pin original replay and aggregate reference, capture offered held repository key and bit vectors only, assert exact original output equality, then compute paired choice-minus-native ratios at repository level. Paired multinomial cluster resampling uses seed 64121 and 4096 draws of 28 repos, percentile interval; equal-repo macro is the unweighted mean of within-repo ratios. No raw keys or fitted arrays shipped.",
+ "result":"Pooled near-flat sign does not survive all single-repo removals; equal-repo averaging reverses sign. Exploratory and conditional on this one fitted model pair and panel, not an independent split or dev result. Hold crop-choice GPU treatment.","job":null,"dev_bpb_tool_args":null
+}
