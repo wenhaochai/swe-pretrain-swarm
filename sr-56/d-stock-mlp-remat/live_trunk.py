@@ -1,0 +1,57 @@
+"""Measure unique live hook-visible forward saves across the whole reduced stock trunk."""
+import gc
+import hashlib
+import json
+import sys
+import weakref
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import scoped
+import torch
+from torch.autograd.graph import saved_tensors_hooks
+from torch.multiprocessing.reductions import StorageWeakRef
+
+M=scoped.p.model
+
+
+class Holder:
+    def __init__(self,t): self.tensor=t.detach()
+
+
+def run(budget,policy,n):
+    torch.manual_seed(5657); d=64
+    cfg=dict(M.CONFIG,loop_num_passes=1,hidden=d,inter=3*d,heads=4,kv_heads=2,head_dim=16,d_rel=8,
+             rel_extent=32,sliding_window_size=32,vocab=256,checkpoint_loop=policy!='off',split_checkpoint_loop=policy=='split')
+    net=M.Inkling2Mini(cfg); net.init_weights(5657)
+    ids=torch.randint(0,256,(n,)); cu=torch.tensor([0,n//2,n],dtype=torch.int32); dy=torch.randn(n,d)
+    key=lambda t: StorageWeakRef(t.untyped_storage())
+    skip={key(t) for t in (*net.parameters(),*net.buffers(),ids,cu)}
+    calls=[]; fn=scoped.scoped(budget,calls,'aot',M._mlp_and_sconv); saved=[]
+    def pack(t):
+        obj=Holder(t); saved.append(weakref.ref(obj)); return obj
+    with patch.object(M,'_MLP_POST',fn):
+        with saved_tensors_hooks(pack,lambda obj:obj.tensor): h=net.hidden(ids,cu,n//2)
+        gc.collect(); skip.add(key(h)); live={}
+        for ref in saved:
+            x=ref()
+            if x is not None:
+                k=key(x.tensor)
+                if k not in skip: live[k]=x.tensor.untyped_storage().nbytes()
+        h.backward(dy)
+    digest=hashlib.sha256(); digest.update(h.detach().float().numpy().tobytes()); ngrads=0
+    for name,p in net.named_parameters():
+        if p.grad is not None:
+            assert torch.isfinite(p.grad).all(); digest.update(name.encode()); digest.update(p.grad.contiguous().view(torch.uint8).numpy().tobytes()); ngrads+=1
+    assert calls and set(calls)=={budget}
+    return dict(n=n,d=d,budget=budget,policy=policy,live_hook_storage_bytes=sum(live.values()),storages=len(live),active_grads=ngrads,out_grad_hash=digest.hexdigest())
+
+
+if __name__=='__main__':
+    torch.set_num_threads(1); n=int(sys.argv[1]) if len(sys.argv)>1 else 128
+    for policy in ('off','split','whole'):
+        torch._dynamo.reset(); rows=[]
+        for b in (1.,.75):
+            row=run(b,policy,n); print(json.dumps(row),flush=True); rows.append(row)
+        assert rows[0]['out_grad_hash']==rows[1]['out_grad_hash']
