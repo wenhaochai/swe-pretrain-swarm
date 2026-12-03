@@ -7,6 +7,8 @@
   "kind": "official 8-GPU 1-hour run (group A, staged next after job 5): unlooped 24L x 1-pass D=1024 Inkling 2 Mini (24 untied visits, block=3, 0 MessageGates, --max_steps 0 --target_train_wall 3420)",
   "status": "Completed, valid. Slower learning at matched wall than 12-layer comparator nanotb/364.",
   "job": 0,
+  "leaderboard_id": "nanotb/427",
+  "run": "20261202-234305-6f75da5f",
   "setup": "[A][60m unlooped 24L]: strict 1-factor 24L x 1-pass (layers=24, loop_num_passes=1, loop_start=3, loop_end=21, attn_res_block=3, 389.28M total / 322.17M non-emb, 4 zero-padding 8-GPU Muon buckets, split_checkpoint_loop over layers[3:21] -> 24 attn calls/step) built directly on sr-52/inkling2-d3kernels-eq3349@18c8d726 with --max_steps 0 --target_train_wall 3420.0 (total train+score <= 3600 s)",
   "builds_on": [
     "sr-52/inkling2-d3kernels-eq3349@18c8d726",
