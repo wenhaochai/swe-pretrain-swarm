@@ -1,5 +1,5 @@
-Doubling normalized CE weights of argument tags 6/7 worsened both T512 seeds (+0.035968, +0.025112).
-Mean held-TRAIN delta +0.030540 [+0.000678,+0.058170]; retain original weights. Issue e030044.
-Official args8 job 1 queued 13:28 UTC. Control nanotb/420 0.16193670 dev argument BPB.
-Staged raw-selector archive 25095827… unchanged; no multiplier sweep or duplicate official call.
-Validate live digest and collector before choosing an official successor.
+Test cosine vs linear LR cooldown at identical onset, midpoint and endpoints; retain both MTP horizons and stock CE.
+TRAIN-only T512/B1 seeds 4/5 vs pinned raw-selector baselines. Require both pooled argument BPB deltas negative.
+Run cooldown.py fit/probe/pair/report; CPU inference-mode probes do not validate H100 kernels.
+Official args8 job 1 queued 13:29 UTC. Control nanotb/420 0.16193670. No duplicate call.
+Stage 25095827… unchanged; validate live digest + collector before choosing an official successor.
