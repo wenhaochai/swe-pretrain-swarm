@@ -1,1 +1,1 @@
-{"claim":"#6c784d8","submission_sha256":null,"dev_bpb_tool_args":null,"notes":"CPU confirmation of deterministic role-mean weighting."}
+{"claim":"#6c784d8","submission_sha256":null,"dev_bpb_tool_args":null,"notes":"CPU confirmation: 3/4 strict paired wins at 108 steps; missed four-win criterion. Retain ordinary weights.","source":"758f82dd","targets":1351,"bytes":3822,"train_panel_bpb":{"57":{"plain":2.22981408,"mean":2.23732807,"inverse":2.25624795},"163":{"plain":2.22818264,"mean":2.21794669,"inverse":2.24197620}}}
