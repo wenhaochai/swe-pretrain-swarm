@@ -1,0 +1,30 @@
+{
+  "raw_start": 6080,
+  "raw_count": 2048,
+  "skipped_seen_docs": 311,
+  "docs": 56,
+  "repos": 41,
+  "transitions": 835576,
+  "rows": [
+    {
+      "seed": 101,
+      "pooled": 0.013722333270874286,
+      "equal_repo": 0.010110321559044313,
+      "repos_favor_high": 35
+    },
+    {
+      "seed": 202,
+      "pooled": 0.008692213536407162,
+      "equal_repo": 0.00777581955426691,
+      "repos_favor_high": 34
+    },
+    {
+      "seed": 303,
+      "pooled": 0.014691627477145678,
+      "equal_repo": 0.010937700452844033,
+      "repos_favor_high": 38
+    }
+  ],
+  "gate": true,
+  "scope": "Low-extra minus high-extra held TRAIN bits/transition, using the same schedule-average donor draws. No GPU exposure measurement or official dev scoring."
+}
