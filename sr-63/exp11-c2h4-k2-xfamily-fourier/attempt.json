@@ -6,7 +6,7 @@
   "branch": "sr-63/exp11-c2h4-k2-xfamily-fourier",
   "status": "staged_verified",
   "submission_tar": "exp11_fast2h4_k2_xfamily_fourier.tar.gz",
-  "submission_sha256": "16da4395bd7f5e10ba1c8f7d985f77d20436c250f70486938f5b7d8a7284123b",
+  "submission_sha256": "0bee57805fd0083c3206f4adbc6d2c260531af771417f7e8ecd2e2b1160991d5",
   "budget_seconds": 9000,
   "target_train_wall_seconds": 8450,
   "test_time_adaptation": false,
