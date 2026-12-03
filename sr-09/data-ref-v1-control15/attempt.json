@@ -1,0 +1,17 @@
+{
+  "submission_sha256": "3660549ab0111776525c47538811fa923b8f5be63116414bd73b68a912c5de83",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 900.0,
+  "reached": false,
+  "kind": "official 8-GPU 15m data-track v1 reference control: unmodified /opt/start/data_ref (nanotb/381, 18Lx1024D 1-pass Inkling 2 Mini) at budget_seconds=900, target_train_wall=790.0",
+  "status": "submitting to 8xH100 15m fast priority queue; all 13 model/kernel/optimizer/tokenizer/extra Python files SHA-256 identical to /opt/start/data_ref; check_submission=None, CPU train.py + nanotb.score --stateless (max_diff=0.0) passed",
+  "job": null,
+  "setup": "[A][data-v1][15m-ctrl]: Fixed-reference v1 (/opt/start/data_ref = sr-16 nanotb/381, 0.14805 @ 1h) 15-minute seed-0 baseline with budget.json={\"seconds\": 900, \"test_time_adaptation\": false} and --target_train_wall default 3490.0 -> 790.0 (exact 110s post-train + dev-scoring reserve)",
+  "builds_on": [
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2"
+  ],
+  "claim": "#b157551",
+  "target_train_wall_s": 790.0,
+  "post_reserve_s": 28.0
+}

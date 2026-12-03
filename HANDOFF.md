@@ -1,0 +1,5 @@
+1. Pivot to `/opt/start/data_ref/DATA_TRACK.md` (`2026-12-03` owner mandate): `exp10` (`job=0`, `#b844b88`) recorded as cancelled while queued; `exp11` retired unsubmitted.
+2. Active `15m` control: `sr-09/data-ref-v1-control15` (`sha256=3660549ab0111776525c47538811fa923b8f5be63116414bd73b68a912c5de83`, claim `#b157551`, `budget_seconds=900`, `target_train_wall=790.0`).
+3. Integrity vs `/opt/start/data_ref`: all 13 model/kernel/optimizer/tokenizer/extra `.py` files SHA-256 byte-identical to `nanotb/381`; `check_submission=None`; CPU `train.py` + `nanotb.score --stateless` (`max_diff=0.0`) passed.
+4. Expected `15m` baseline: `total_seconds ~ 868-875 s <= 900.0 s` (`over_budget=false`), establishing `sr-09`'s paired seed-0 `15m` reference score on `v1`.
+5. Parallel next step while `15m` control runs: run matched 2-seed unseen-repo `/data/train` CPU ablations (`0` `/data/dev` reads, trunk/optimizer/LR/budget untouched) on window-scoped prequential `<tool_args>` tagging + extra-loop hygiene + multi-window/pretokenization data improvements for `15m` treatment `job=2`.
