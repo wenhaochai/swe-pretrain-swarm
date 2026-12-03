@@ -1,0 +1,146 @@
+
+
+
+{
+  "rows": [
+    {
+      "mode": "stock",
+      "workers": [
+        {
+          "worker": 0,
+          "total_s": 4.608040376995632,
+          "stage_s": {
+            "retrieve": 2.3094644760058145,
+            "encode": 1.0649901569922804,
+            "tag": 1.2296609750119387,
+            "other": 0.003924768985598348
+          },
+          "docs_read": 38,
+          "docs_kept": 18,
+          "args": 60168
+        },
+        {
+          "worker": 1,
+          "total_s": 5.408602192001126,
+          "stage_s": {
+            "retrieve": 2.2573612950000097,
+            "encode": 0.8372451349932817,
+            "tag": 2.311042657995131,
+            "other": 0.0029531040127039887
+          },
+          "docs_read": 28,
+          "docs_kept": 19,
+          "args": 67692
+        }
+      ],
+      "producer_s": 10.016642568996758,
+      "tag_s": 3.5407036330070696
+    },
+    {
+      "mode": "gather",
+      "workers": [
+        {
+          "worker": 0,
+          "total_s": 4.197088428001734,
+          "stage_s": {
+            "retrieve": 2.0217354419946787,
+            "encode": 0.9226218709954992,
+            "tag": 1.2501182640044135,
+            "other": 0.0026128510071430355
+          },
+          "docs_read": 38,
+          "docs_kept": 18,
+          "args": 60168
+        },
+        {
+          "worker": 1,
+          "total_s": 5.301793887003441,
+          "stage_s": {
+            "retrieve": 2.783280994015513,
+            "encode": 0.9240557109878864,
+            "tag": 1.5032674629765097,
+            "other": 0.09118971902353223
+          },
+          "docs_read": 28,
+          "docs_kept": 19,
+          "args": 67692
+        }
+      ],
+      "producer_s": 9.498882315005176,
+      "tag_s": 2.753385726980923
+    },
+    {
+      "mode": "gather",
+      "workers": [
+        {
+          "worker": 1,
+          "total_s": 6.60008196200215,
+          "stage_s": {
+            "retrieve": 4.308149628006504,
+            "encode": 1.0910639259964228,
+            "tag": 1.1974250430066604,
+            "other": 0.003443364992563147
+          },
+          "docs_read": 28,
+          "docs_kept": 19,
+          "args": 67692
+        },
+        {
+          "worker": 0,
+          "total_s": 4.397049642997445,
+          "stage_s": {
+            "retrieve": 2.2938944970082957,
+            "encode": 0.9359532840171596,
+            "tag": 1.164396926003974,
+            "other": 0.002804935968015343
+          },
+          "docs_read": 38,
+          "docs_kept": 18,
+          "args": 60168
+        }
+      ],
+      "producer_s": 10.997131604999595,
+      "tag_s": 2.3618219690106343
+    },
+    {
+      "mode": "stock",
+      "workers": [
+        {
+          "worker": 1,
+          "total_s": 6.005254552001134,
+          "stage_s": {
+            "retrieve": 2.7601342980196932,
+            "encode": 1.2487098279889324,
+            "tag": 1.9878914609944331,
+            "other": 0.008518964998074807
+          },
+          "docs_read": 28,
+          "docs_kept": 19,
+          "args": 67692
+        },
+        {
+          "worker": 0,
+          "total_s": 4.393354665997322,
+          "stage_s": {
+            "retrieve": 2.282835455996974,
+            "encode": 1.0000644520114292,
+            "tag": 1.107522219987004,
+            "other": 0.0029325380019145086
+          },
+          "docs_read": 38,
+          "docs_kept": 18,
+          "args": 60168
+        }
+      ],
+      "producer_s": 10.398609217998455,
+      "tag_s": 3.095413680981437
+    }
+  ],
+  "ratios": [
+    0.9483100000399196,
+    1.0575579266855404
+  ],
+  "table_setup_s": 0.0012064059992553666,
+  "gate": false,
+  "scope": "First 16 windows per rank-zero worker at T32768. Sum of two isolated worker elapsed times, not concurrent rank throughput, queue behavior, GPU speed or BPB. Validation, tokenizer fit and table setup outside timer."
+}
