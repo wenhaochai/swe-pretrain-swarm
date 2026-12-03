@@ -217,7 +217,8 @@ _BOUNDS_OWNER = (None, None, -1, -1)
 
 def _ensure_bounds_owner(doc_start, doc_end):
     global _BOUNDS_OWNER
-    ver_s, ver_e = doc_start._version, doc_end._version
+    ver_s = -1 if doc_start.is_inference() else doc_start._version
+    ver_e = -1 if doc_end.is_inference() else doc_end._version
     if not (
         _BOUNDS_OWNER[0] is doc_start
         and _BOUNDS_OWNER[1] is doc_end
