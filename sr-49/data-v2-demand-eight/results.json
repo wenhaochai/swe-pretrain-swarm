@@ -1,0 +1,106 @@
+
+
+
+{
+  "rows": [
+    {
+      "rank": 0,
+      "requests": 27,
+      "hits": 27,
+      "misses": 0,
+      "args": 106484,
+      "first_request_offset_s": 22.083,
+      "min_request_depth": 35,
+      "max_lateness_s": 0.20450504700420424,
+      "produced": 63
+    },
+    {
+      "rank": 1,
+      "requests": 32,
+      "hits": 32,
+      "misses": 0,
+      "args": 138002,
+      "first_request_offset_s": 16.454,
+      "min_request_depth": 35,
+      "max_lateness_s": 0.13510100300482009,
+      "produced": 68
+    },
+    {
+      "rank": 2,
+      "requests": 33,
+      "hits": 33,
+      "misses": 0,
+      "args": 146248,
+      "first_request_offset_s": 16.454,
+      "min_request_depth": 35,
+      "max_lateness_s": 0.09352821399806999,
+      "produced": 69
+    },
+    {
+      "rank": 3,
+      "requests": 39,
+      "hits": 39,
+      "misses": 0,
+      "args": 157729,
+      "first_request_offset_s": 18.619,
+      "min_request_depth": 35,
+      "max_lateness_s": 0.17492233599477913,
+      "produced": 75
+    },
+    {
+      "rank": 4,
+      "requests": 26,
+      "hits": 26,
+      "misses": 0,
+      "args": 109352,
+      "first_request_offset_s": 17.753,
+      "min_request_depth": 35,
+      "max_lateness_s": 0.18984451500000432,
+      "produced": 62
+    },
+    {
+      "rank": 5,
+      "requests": 21,
+      "hits": 21,
+      "misses": 0,
+      "args": 94154,
+      "first_request_offset_s": 21.217,
+      "min_request_depth": 36,
+      "max_lateness_s": 0.17651438599568792,
+      "produced": 57
+    },
+    {
+      "rank": 6,
+      "requests": 35,
+      "hits": 35,
+      "misses": 0,
+      "args": 123479,
+      "first_request_offset_s": 19.052,
+      "min_request_depth": 35,
+      "max_lateness_s": 0.16928505900432356,
+      "produced": 71
+    },
+    {
+      "rank": 7,
+      "requests": 26,
+      "hits": 26,
+      "misses": 0,
+      "args": 102189,
+      "first_request_offset_s": 17.32,
+      "min_request_depth": 36,
+      "max_lateness_s": 0.16619975899811834,
+      "produced": 63
+    }
+  ],
+  "totals": {
+    "requests": 239,
+    "hits": 239,
+    "misses": 0,
+    "args": 977637
+  },
+  "step_s": 0.433,
+  "member_s": 120.0,
+  "row_opportunities": 1424,
+  "expected_requests": 262.71863352143976,
+  "scope": "8 CPU rank processes, real producers/queues, deferred T32K launch, no initial stock T16K discard. One modeled row/rank every .433s, p from trusted v2 schedule refreshed each tick rather than trainer sync points. Independent stock rank RNGs, seed zero. No StageLoader ring, optimizer, exclusions, GPU workload or Dev BPB."
+}
