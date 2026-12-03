@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "b7134310a85ab1498734ebdd85476c013cc8cbdce721ea79b5ae2ee05eeddea7",
+  "dev_bpb": null,
+  "budget": {"test_time_adaptation": false},
+  "notes": "Group B pure-static Inkling 2 Mini K=2 heterogeneous ensemble (M0 Wide-12L D=1536 HoloDual NoReset + M1 Mid-16L D=1280 Reset) + SM90 single-pass AttnRes v2 + 3-level data-free lexical HierCal + Canon-D + BoundaryLexMixV + v8. Tarball 175KiB, check_submission=None, 8-rank Gloo E2E + official nanotb.score causal=0.0 verified."
+}
