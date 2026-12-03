@@ -44,13 +44,20 @@ _ASST_TURN_OPEN_RE = re.compile(
     r"(?:<\|start_header_id\|>assistant<\|end_header_id\|>|<\|im_start\|>assistant\b)"
 )
 _THINK_WRAP_RE = re.compile(
-    r"(<\|start_header_id\|>assistant<\|end_header_id\|>\n|<\|im_start\|>assistant\n)(?!\s*<think>)"
+    r"(<\|start_header_id\|>assistant<\|end_header_id\|>\n|<\|im_start\|>assistant\n)"
+    r"(?!\s*(?:<think>|<tool_call>))"
+    r"((?:(?!<\|eot_id\|>|<\|im_end\|>|<tool_call>|<think>).)+?)"
+    r"\n*(<tool_call>)",
+    re.DOTALL,
 )
 
 
 def _normalize_think_wrap(txt: str) -> str:
-    """Wrap assistant turns lacking `<think>` with empty `<think>\\n</think>\\n` to align schema."""
-    return _THINK_WRAP_RE.sub(r"\1<think>\n</think>\n", txt)
+    """Wrap pre-<tool_call> assistant reasoning prose in `<think>\\n...\\n</think>\\n` to match primary schema."""
+    return _THINK_WRAP_RE.sub(
+        lambda m: f"{m.group(1)}<think>\n{m.group(2).strip()}\n</think>\n{m.group(3)}",
+        txt,
+    )
 
 
 def _mask_empty_arg_runs(ids: np.ndarray, cats: np.ndarray, ctok) -> None:
@@ -645,7 +652,7 @@ class ExtraWindowStream:
                     txt = _strip_trailing_empty_args_turn(txt)
                 if do_think_wrap:
                     txt = _normalize_think_wrap(txt)
-                if self.require_think and "<think>" not in txt:
+                if req_think_raw and "<think>" not in txt:
                     continue
                 if self.require_tool_call and "<tool_call>" not in txt:
                     continue
