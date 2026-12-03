@@ -1,0 +1,14 @@
+{
+  "status": "staged ([Data v2][15m] off-process zero-GIL ExtraWindowStream + _pad_tail_2048 varlen fix + preflight-overlapped discovery + primary-cursor-preserving StageLoader + purity-weighted extra, ready for job 3 right after job 2 ctrl15)",
+  "group": "Data-v2",
+  "setup": "15m",
+  "submission_sha256": "2e7eb5a87ebaecd3fab7fdc898fe75b5d9a9e081a83520487101433b3c07302a",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-07/data-v2-ctrl15",
+  "builds_on": [
+    "sr-07/data-v2-ctrl15@42bfc9be",
+    "sr-28/data-v2-exp01-fast-extra-15m@5ec1eb40"
+  ],
+  "notes": "Paired seed=0 900s treatment vs sr-07/data-v2-ctrl15 with 11/11 trunk/optim/kernel files SHA256-identical to /opt/start/data_ref and bit-identical custom_tok.json. Moves /data/train/extra gzip+CopyTikTok+ToolArgsTokenTagger into a torch-free CPU subprocess with a /tmp SPSC memmap ring (4.7 32K win/s/rank, 295us pop, 0 GIL contention), fixes _pad_tail_2048 consecutive-<eos> cu_seqlens explosion, overlaps AsyncMetadataScanner + parallel auto_discover_subsets behind GPU preflight (-18.6s), pre-warms 32K extra windows during Stage 1, preserves 100% of primary Tier-A bins in StageLoader, and weights extra subsets by resolved byte share * elig_frac^2."
+}
