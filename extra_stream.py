@@ -551,15 +551,43 @@ class _WorkerTagger:
             is_copy = first_q[inv_arg] < i_arg
             full_cat[arg_pos[is_copy]] = 7
 
-            occ_u = np.bincount(u_c, minlength=U)
-            rare_u = occ_u <= 24
-            src_tok_mask = np.zeros(n_ids, dtype=bool)
-            if len(q_c) > 0:
-                valid_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
-                src_tok_mask[valid_qc] = True
-                src_tok_mask[valid_qc + 1] = True
             cat_slice = full_cat[:n_ids]
-            cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
+            is_arg_any = (cat_slice == 6) | (cat_slice == 7)
+            arg3_end = np.flatnonzero(is_arg_any[2:] & is_arg_any[1:-1]) + 2 if n_ids >= 3 else np.empty(0, dtype=np.int64)
+            if len(arg3_end) > 0:
+                tg_canon = (canon_ids[:-2] << 32) | (canon_ids[1:-1] << 16) | canon_ids[2:]
+                i3_arg = arg3_end - 2
+                u3_keys, inv3_arg = np.unique(tg_canon[i3_arg], return_inverse=True)
+                U3 = len(u3_keys)
+                last3_arg = np.full(U3, -1, dtype=np.int64)
+                np.maximum.at(last3_arg, inv3_arg, i3_arg)
+                idx3 = np.searchsorted(u3_keys, tg_canon)
+                hit3 = (idx3 < U3) & (u3_keys[np.minimum(idx3, U3 - 1)] == tg_canon)
+                q3 = np.flatnonzero(hit3)
+                if len(q3) > 0:
+                    uu3 = idx3[q3]
+                    rare3 = np.bincount(uu3, minlength=U3) <= 8
+                    vq3 = q3[(q3 < last3_arg[uu3]) & rare3[uu3]]
+                    if len(vq3) > 0:
+                        src_raw = np.zeros(n_ids, dtype=bool)
+                        src_raw[vq3] = True
+                        src_raw[vq3 + 1] = True
+                        src_raw[vq3 + 2] = True
+                        pad8 = np.empty(n_ids + 2, dtype=np.int8)
+                        pad8[0] = 0
+                        pad8[1:-1] = src_raw.view(np.int8)
+                        pad8[-1] = 0
+                        df8 = np.diff(pad8)
+                        rs8 = np.flatnonzero(df8 == 1)
+                        re8 = np.flatnonzero(df8 == -1)
+                        cs_b = np.empty(n_ids + 1, dtype=np.int64)
+                        cs_b[0] = 0
+                        np.cumsum(pb_lens[canon_ids], out=cs_b[1:])
+                        src_tok_mask = np.zeros(n_ids, dtype=bool)
+                        for a8, b8 in zip(rs8.tolist(), re8.tolist()):
+                            if (b8 - a8) >= 4 or (cs_b[b8] - cs_b[a8]) >= 14:
+                                src_tok_mask[a8:b8] = True
+                        cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
 
         return full_cat[c_lo:c_hi].copy()
 
@@ -630,15 +658,28 @@ def _retag_window_copy_fast(
         np.minimum.at(first_q, u_c, q_c)
     out[arg_pos[first_q[inv_arg] < i_arg]] = 7
     if np.any(is_8):
-        last_i_arg = np.full(U, -1, dtype=np.int64)
-        np.maximum.at(last_i_arg, inv_arg, i_arg)
-        occ_u = np.bincount(u_c, minlength=U)
-        rare_u = occ_u <= 24
         src_win = np.zeros(n_eff, dtype=bool)
-        if len(q_c) > 0:
-            v_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
-            src_win[v_qc] = True
-            src_win[v_qc + 1] = True
+        if n_eff >= 3:
+            is_arg_w = (out[:n_eff] == 6) | (out[:n_eff] == 7)
+            arg3_end = np.flatnonzero(is_arg_w[2:] & is_arg_w[1:-1]) + 2
+            if len(arg3_end) > 0:
+                tg_canon = (canon_ids[:-2] << 32) | (canon_ids[1:-1] << 16) | canon_ids[2:]
+                i3_arg = arg3_end - 2
+                u3_keys, inv3_arg = np.unique(tg_canon[i3_arg], return_inverse=True)
+                U3 = len(u3_keys)
+                last3_arg = np.full(U3, -1, dtype=np.int64)
+                np.maximum.at(last3_arg, inv3_arg, i3_arg)
+                idx3 = np.searchsorted(u3_keys, tg_canon)
+                hit3 = (idx3 < U3) & (u3_keys[np.minimum(idx3, U3 - 1)] == tg_canon)
+                q3 = np.flatnonzero(hit3)
+                if len(q3) > 0:
+                    uu3 = idx3[q3]
+                    rare3 = np.bincount(uu3, minlength=U3) <= 8
+                    vq3 = q3[(q3 < last3_arg[uu3]) & rare3[uu3]]
+                    if len(vq3) > 0:
+                        src_win[vq3] = True
+                        src_win[vq3 + 1] = True
+                        src_win[vq3 + 2] = True
         out[:n_eff][is_8 & (~src_win)] = 0
     return out
 
