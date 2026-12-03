@@ -1,0 +1,11 @@
+{
+  "branch": "sr-50/data-v2-extra-prefix-spool",
+  "builds_on": "sr-50/data-v2-extra-ipc@549d9f7780; sr-50/data-v2-extra-read-amplification@1b2a3bcc2f; owner data_ref v2",
+  "claim": "05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+  "status": "Completed finite CPU reader comparison; no training treatment. The small budget exacerbated CPU and elapsed cost, while full-fit CPU savings did not establish a consistent wall benefit.",
+  "procedure": "Same 3 file prefixes, pass/stride schedule, 64 raw lines per pass and native modulo as parent. Each of 8 worker processes consumes assigned records and hashes them. Budgets 0,1,8,8,1,0 MiB per rank at equal pace, then with rank 0 sleeping 20ms after each line. Single shared producer prebuilds frames up to a fixed byte cap, per-rank native suffix replay restarts from the relevant pass and skips prior line indices. Temp files per trial are unnamed tmpfs files and closed at end. After all workers ready, setup/materialization, logical reads/writes, delivery and worker exit enter wall; CPU is coordinator plus measured child processing. Process start and creation of empty file handles excluded. Non-production choices: small bounded records, warmed filesystem, full prefix scan despite smaller cap, no time overlap of spool creation with training, no filters/encode/tag, no DDP. Digest oracle predates this study. Results do not imply a sufficient production size or GPU improvement.",
+  "implementation_note": "First invocation stopped before first spool arm: os.memfd_create unavailable; no complete comparison or partial timing retained. Restarted complete schedule with stdlib TemporaryFile on /dev/shm, measured from creation of spool contents as before.",
+  "results": "tests/sr-50/data-v2-extra-prefix-spool/checked.json",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
