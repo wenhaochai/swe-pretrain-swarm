@@ -1,5 +1,5 @@
-Hypothesis: separate all-token training and argument scoring priors to avoid learning away the argument prior.
-Official job 0, one-pass Inkling control, queued at 06:18 UTC; expect official baseline only after scoring.
-The matched args8 official successor remains guarded; no official priority change.
-CPU: two new 384-step fits, fixed original rows, change only the additive prior during CE; check against pinned controls.
-On restart check job status and collector; inspect both comparison.json files, report even on failed replication.
+Separate train and eval priors passed the two-seed CPU gate on the reused held-TRAIN panel.
+384 steps: seed 2 −0.025107 BPB (28/48 repos), seed 3 −0.018589 (35/48); no dev result.
+Next research: freeze an independent repo panel before training and compare this exact rule, no tuning.
+Official one-pass Inkling control job 0 running at 06:40 UTC; baseline score pending.
+Keep the official args8 successor guarded until authenticated completion; do not substitute this CPU experiment.
