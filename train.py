@@ -5,13 +5,19 @@
 - Runtime-discovered `/data/train` + `extra/` `system_bodies` BPE + `DualSurface` + `ExtraRoleGate` + `Sphere-SWA`/`Sphere-PEMA` + `logit_scale` calibration.
 """
 import os
+import tempfile
 
-# Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
+# Cause N2 Compliance Fix: force `=` (not `setdefault`) per-rank /tmp TMPDIR & JIT caches BEFORE `import torch`/`triton`
+# (harness presets TMPDIR/TORCHINDUCTOR_CACHE_DIR on fuse-overlayfs, where Inductor cpp_builder hits PermissionError)
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_jit_root = f"/tmp/nanotb_jit_{os.getpid()}_r{_local_rank_env}"
+_tmp_dir = f"{_jit_root}/tmp"
+os.makedirs(_tmp_dir, exist_ok=True)
+os.environ["TMPDIR"] = _tmp_dir
+tempfile.tempdir = _tmp_dir
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -98,16 +104,19 @@ def parse():
     ap.add_argument("--lr_mult", type=float, default=0.86)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    # Unlooped 18L `D=1024` Inkling 2 Mini (`block=6`, `loop_num_passes=1`) + SM90 FA3/Zero-Atomic Stack + Group A/B Fixes
+    # Unlooped 18L `D=1024` Inkling 2 Mini (`block=3`, `full_attn_offset=3` [L3,L9,L15], `DCT-II Fourier-FA3` near=64/freqs=32)
     ap.add_argument("--inkling_layers", type=int, default=18)
     ap.add_argument("--inkling_inter", type=int, default=2560)
-    ap.add_argument("--inkling_block_size", type=int, default=6)
+    ap.add_argument("--inkling_block_size", type=int, default=3)
+    ap.add_argument("--inkling_full_attn_offset", type=int, default=3)
     ap.add_argument("--inkling_heads", type=int, default=16)
     ap.add_argument("--inkling_kv_heads", type=int, default=4)
     ap.add_argument("--inkling_head_dim", type=int, default=64)
     ap.add_argument("--inkling_window", type=int, default=1024)
     ap.add_argument("--inkling_d_rel", type=int, default=16)
     ap.add_argument("--inkling_rel_extent", type=int, default=1024)
+    ap.add_argument("--inkling_fourier_near", type=int, default=64)
+    ap.add_argument("--inkling_fourier_freqs", type=int, default=32)
     ap.add_argument("--inkling_loop_passes", type=int, default=1)
     ap.add_argument("--inkling_loop_start", type=int, default=6)
     ap.add_argument("--inkling_loop_end", type=int, default=12)
@@ -129,7 +138,8 @@ def parse():
     ap.add_argument("--inkling_hydra_drop", type=float, default=0.10)
     ap.add_argument("--inkling_asym23", type=int, default=1)
     ap.add_argument("--inkling_readout", type=str, default="tanh30_pre", choices=("tanh30_pre", "tanh30", "asym23", "linear_mb", "linear"))
-    ap.add_argument("--inkling_learn_mb", type=int, default=1)
+    ap.add_argument("--mhgau_readout", type=str, default="asym23", choices=("linear", "asym23", "tanh30_pre", "tanh30", "linear_mb"))
+    ap.add_argument("--inkling_learn_mb", type=int, default=0)
     ap.add_argument("--inkling_indep_head", type=int, default=1)
     ap.add_argument("--ensemble_mode", type=int, default=3, choices=(0, 2, 3))
     ap.add_argument("--ens_cal_reserve", type=float, default=45.0)
@@ -2456,8 +2466,8 @@ def calibrate_lm_head_temperature(
     model.eval()
     try:
         _is_ink = isinstance(model, M.Inkling2Mini)
-        _ink_has_ro = _is_ink and (str(getattr(model, "readout_mode", "linear")) != "linear")
-        if _ink_has_ro:
+        _has_ro = str(getattr(model, "readout_mode", "linear")) != "linear"
+        if _has_ro:
             model.logit_scale.fill_(1.0)
         device = model.embed.weight.device
         T = int(model.c["seq_len"])
@@ -2549,7 +2559,7 @@ def calibrate_lm_head_temperature(
         best_bpb = float(bpbs[best_i])
         applied = (best_bpb < base_bpb - 5e-5) and (abs(best_tau - 1.0) > 1e-4)
         if applied:
-            if _ink_has_ro:
+            if _has_ro:
                 model.logit_scale.fill_(1.0 / best_tau)
             else:
                 model.lm_head.weight.data.mul_(1.0 / best_tau)
@@ -3529,12 +3539,15 @@ def _run_main():
                     inter=int(args.inkling_inter),
                     layers=int(args.inkling_layers),
                     n_layers_per_attn_res_block=int(args.inkling_block_size),
+                    full_attn_offset=int(args.inkling_full_attn_offset),
                     heads=int(args.inkling_heads),
                     kv_heads=int(args.inkling_kv_heads),
                     head_dim=int(args.inkling_head_dim),
                     sliding_window_size=int(args.inkling_window),
                     d_rel=int(args.inkling_d_rel),
                     rel_extent=int(args.inkling_rel_extent),
+                    fourier_rel_near=int(args.inkling_fourier_near),
+                    fourier_rel_freqs=int(args.inkling_fourier_freqs),
                     loop_start=int(args.inkling_loop_start),
                     loop_end=int(args.inkling_loop_end),
                     loop_num_passes=int(args.inkling_loop_passes),
@@ -3605,6 +3618,8 @@ def _run_main():
                     kv_sconv_taps=int(args.kv_sconv_taps),
                     completep_alpha=float(args.completep_alpha),
                     completep_ref_layers=float(args.completep_ref_layers),
+                    readout_mode=str(args.mhgau_readout),
+                    learn_marginal_bias=bool(args.inkling_learn_mb),
                     emb_drop=float(args.emb_drop),
                     neftune_noise=float(args.neftune_noise),
                 )
@@ -3617,7 +3632,7 @@ def _run_main():
             #     (`cat % 10 in {6, 7, 9}`), Laplace-smoothed with `ref_mass = mass * V`, exact `logsumexp(b) == 0.0`.
             #   - `flat_mean0`: `exp09` baseline (`log(count_all + 1) - mean`).
             #   - `none`: zero bias.
-            softcap_mode = M.inkling_softcap_mode(model) if is_inkling else 0
+            softcap_mode = M.inkling_softcap_mode(model)
             hm_info = {"mode": str(args.head_marginal), "softcap_mode": int(softcap_mode)}
             if softcap_mode > 0:
                 mb_gpu = torch.zeros(ctok.vocab_size, dtype=torch.float32, device=device)
@@ -4006,7 +4021,7 @@ def _run_main():
                 if do_prof:
                     ev1.record()
 
-                mb_live = model.marginal_bias if (is_inkling and softcap_mode > 0) else None
+                mb_live = model.marginal_bias if softcap_mode > 0 else None
                 loss_main = CK.FusedDenseBF16CE.apply(
                     h, opt.head_act, tgt, w_tot, a_mask,
                     w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
@@ -4744,7 +4759,10 @@ def _run_main():
                             "inkling_subscale": bool(args.inkling_subscale) if is_inkling else False,
                             "inkling_smear": bool(args.inkling_smear) if is_inkling else False,
                             "inkling_asym23": bool(args.inkling_asym23) if is_inkling else False,
-                            "inkling_readout": (str(model.readout_mode) if is_inkling else "linear"),
+                            "inkling_readout": str(getattr(model, "readout_mode", "linear")),
+                            "inkling_full_attn_offset": int(args.inkling_full_attn_offset) if is_inkling else -1,
+                            "inkling_fourier_near": int(args.inkling_fourier_near) if is_inkling else 0,
+                            "inkling_fourier_freqs": int(args.inkling_fourier_freqs) if is_inkling else 0,
                             "inkling_indep_head": bool(args.inkling_indep_head) if is_inkling else False,
                             "inkling_ckpt_loop": bool(model.c.get("checkpoint_loop", False)) if is_inkling else False,
                             "inkling_split_ckpt": bool(M._inkling_ckpt.ENABLED) if is_inkling else False,

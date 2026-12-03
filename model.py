@@ -26,6 +26,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import inkling_ckpt as _inkling_ckpt
+from inkling_attn_fourier import projected_rel_proj as _projected_rel_proj
 from inkling_dyn_sconv import dyn_sconv_triton
 from inkling_hydra_msconv import hydra_msconv
 from inkling_static_sconv import static_sconv_triton, canon_sconv_triton
@@ -50,6 +51,7 @@ if _HAS_TRITON_PKG:
         message_attn_res_all as _fused_message_attn_res_all,
     )
     from inkling_split_band_attn import inkling_split_band_attn as split_band_attn
+    from inkling_attn_fourier import inkling_attn_fourier
     _HAS_INKLING_TRITON = True
 else:
     _ar_v2 = None
@@ -60,6 +62,7 @@ else:
     _fused_unweighted_rms_norm_bf16 = None
     _fused_message_attn_res_all = None
     split_band_attn = None
+    inkling_attn_fourier = None
     _HAS_INKLING_TRITON = False
 
 
@@ -1048,6 +1051,16 @@ class MHGAU(nn.Module):
         self.layers = nn.ModuleList([MHGAULayer(c, i) for i in range(c["layers"])])
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
+        self.readout_mode = str(self.c.get("readout_mode", "linear"))
+        self.learn_marginal_bias = bool(self.c.get("learn_marginal_bias", False)) and (
+            self.readout_mode in ("tanh30_pre", "linear_mb")
+        )
+        if self.readout_mode != "linear":
+            if self.learn_marginal_bias:
+                self.marginal_bias = nn.Parameter(torch.zeros(V, dtype=torch.float32))
+            else:
+                self.register_buffer("marginal_bias", torch.zeros(V, dtype=torch.float32), persistent=True)
+            self.register_buffer("logit_scale", torch.ones(1, dtype=torch.float32), persistent=True)
         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
         self.register_buffer("surface_rows", None, persistent=False)
@@ -1123,6 +1136,9 @@ class MHGAU(nn.Module):
         self.lm_head.weight.copy_(z / math.sqrt(D))
         self.emb_norm.fill_(1.0)
         self.norm.fill_(1.0)
+        if self.readout_mode != "linear":
+            self.marginal_bias.zero_()
+            self.logit_scale.fill_(1.0)
 
         for blk in self.layers:
             for lin in (blk.w_u, blk.w_v, blk.w_q, blk.w_k, blk.w_o, blk.w_ve):
@@ -1493,15 +1509,18 @@ INKLING_CONFIG = dict(
     kv_heads=4,
     head_dim=64,
     sliding_window_size=1024,
+    full_attn_offset=3,
     d_rel=16,
     rel_extent=1024,
+    fourier_rel_near=64,
+    fourier_rel_freqs=32,
     log_scaling_n_floor=8192,
     log_scaling_alpha=0.1,
     qk_l2_clip_threshold=16.0,
     rel_l2_clip_threshold=8.0,
     sconv_kernel_size=4,
     sconv_init_std=0.02,
-    n_layers_per_attn_res_block=6,
+    n_layers_per_attn_res_block=3,
     mlp_gate_softcap=4.0,
     mlp_up_softcap=25.0,
     loop_start=6,
@@ -1530,7 +1549,7 @@ INKLING_CONFIG = dict(
     hydra_drop=0.10,
     use_asym23=True,
     readout_mode="tanh30_pre",
-    learn_marginal_bias=True,
+    learn_marginal_bias=False,
     indep_head=True,
     ve_layers=[],
     ve_gate_dim=32,
@@ -2115,8 +2134,10 @@ class InklingBlock(nn.Module):
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         n_passes = int(c.get("loop_num_passes", 1))
         self.layer_idx = layer_idx
-        full_off = int(c.get("full_attn_offset", 5)) % 6
+        full_off = int(c.get("full_attn_offset", 3)) % 6
         self.is_sliding = (layer_idx % 6 != full_off)
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 0))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 0))
         self.is_loop_layer = (n_passes > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
         self.reset_boundary = bool(c.get("reset_boundary", True))
@@ -2278,13 +2299,29 @@ class InklingBlock(nn.Module):
 
     def _forward_attn(self, q, k, v, rel_states, sinks, meta):
         doc_start, doc_end, log_scale, cu_seqlens = meta
+        use_fourier = (
+            self.fourier_rel_near > 0
+            and self.fourier_rel_near < self.rel_ext
+            and self.fourier_rel_freqs > 0
+        )
         if _use_triton_kernels(q):
+            if use_fourier and inkling_attn_fourier is not None:
+                return inkling_attn_fourier(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    self.fourier_rel_near, self.fourier_rel_freqs,
+                )
             return split_band_attn(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
             )
+        w_rel = (
+            _projected_rel_proj(self.rel_proj.weight, self.fourier_rel_near, self.fourier_rel_freqs)
+            if use_fourier
+            else self.rel_proj.weight
+        )
         return inkling_attn_ref(
-            q, k, v, rel_states, self.rel_proj.weight, sinks,
+            q, k, v, rel_states, w_rel, sinks,
             cu_seqlens, self.is_sliding, self.window, self.rel_ext,
         )
 
@@ -2679,8 +2716,6 @@ class Inkling2Mini(nn.Module):
 
 def inkling_softcap_mode(model: nn.Module) -> int:
     """Returns compile-time `SOFTCAP_MODE` for `FusedDenseBF16CE`: 0=linear, 1=asym23, 2=tanh30, 3=linear_mb, 4=tanh30_pre."""
-    if not isinstance(model, Inkling2Mini):
-        return 0
     rm = str(getattr(model, "readout_mode", "asym23" if getattr(model, "use_asym23", False) else "linear"))
     if rm == "asym23":
         return 1
@@ -2694,9 +2729,7 @@ def inkling_softcap_mode(model: nn.Module) -> int:
 
 
 def apply_inkling_readout(model: nn.Module, raw_logits_f32: torch.Tensor) -> torch.Tensor:
-    """Applies `Inkling2Mini`'s readout (`tanh30_pre`/`tanh30`/`asym23`/`linear_mb` + `marginal_bias` + `logit_scale`); no-op for linear/MHGAU."""
-    if not isinstance(model, Inkling2Mini):
-        return raw_logits_f32
+    """Applies readout (`tanh30_pre`/`tanh30`/`asym23`/`linear_mb` + `marginal_bias` + `logit_scale`) for both `Inkling2Mini` and `MHGAU`."""
     rm = str(getattr(model, "readout_mode", "asym23" if getattr(model, "use_asym23", False) else "linear"))
     if rm == "linear":
         return raw_logits_f32
@@ -2827,7 +2860,7 @@ class _M:
                 torch.mm(h[i:j], W_t, out=out[i:j], out_dtype=torch.float32)
             else:
                 out[i:j] = (h[i:j] @ W_t).float()
-            if self._is_inkling and self.model.readout_mode != "linear":
+            if getattr(self.model, "readout_mode", "linear") != "linear":
                 out[i:j] = apply_inkling_readout(self.model, out[i:j])
         return out.view(B, T, -1)
 
