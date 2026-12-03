@@ -20,6 +20,9 @@ Core stack:
        OOS `val_sel` static `1/tau*` fold + OOS `beta_geo` Hybrid Simplex/PoE ensemble calibration.
 """
 import os
+import time
+
+_T0_PROCESS = time.perf_counter()
 
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
@@ -137,10 +140,10 @@ def parse():
     ap.add_argument("--extra_dir", type=str, default="", help="Defaults to <data>/extra if empty")
     ap.add_argument("--extra_a_subsets", type=str, default="auto")
     ap.add_argument("--extra_b_subsets", type=str, default="auto")
-    ap.add_argument("--extra_p_a", type=float, default=0.30)
-    ap.add_argument("--extra_p_b", type=float, default=0.22)
-    ap.add_argument("--extra_mid_start", type=float, default=0.62)
-    ap.add_argument("--extra_cool_start", type=float, default=0.80)
+    ap.add_argument("--extra_p_a", type=float, default=0.12)
+    ap.add_argument("--extra_p_b", type=float, default=0.06)
+    ap.add_argument("--extra_mid_start", type=float, default=0.50)
+    ap.add_argument("--extra_cool_start", type=float, default=0.74)
     ap.add_argument("--extra_cool_p_a", type=float, default=0.0)
     ap.add_argument("--extra_b_res0_prob", type=float, default=0.0)
     ap.add_argument("--extra_b_unk_prob", type=float, default=0.5)
@@ -886,7 +889,7 @@ def _lookup_embed_det(model: M.Inkling2Mini, ids_1d: torch.Tensor, emb_surf_owne
 
 
 def main():
-    t_wall0 = time.perf_counter()
+    t_wall0 = _T0_PROCESS
     args = parse()
     rank, world, local, device, use_ddp = _init_ddp()
 
@@ -910,6 +913,8 @@ def main():
 
     # ------------------------------------------------------------------ 1. Load source tokens + AsyncMetadataScanner
     t_setup0 = time.perf_counter()
+    if not os.path.isfile(os.path.join(args.data, "tokens.bin")) and os.path.isfile(os.path.join(args.data, "train", "tokens.bin")):
+        args.data = os.path.join(args.data, "train")
     src_toks, src_offs = DU.load_source_tokens(args.data)
     n_src_docs = len(src_offs)
     meta_scanner = None
