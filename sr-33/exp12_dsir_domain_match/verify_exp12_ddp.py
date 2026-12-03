@@ -187,12 +187,14 @@ def test_extra_pass_gate_and_optimizer():
                     dense_draws += 1
             assert dense_draws > 110, f"extra prop sampling at t_frac={tf} too few dense draws: {dense_draws}/200"
 
-    # WSD cooldown-fraction non-inversion check (`stable_end = 1 - wsd_decay = 0.78`)
+    # WSD 78% linear LR+momentum decay check (`stable_end = 1 - wsd_decay = 0.22`, matching nanotb/399 0.14028 & 415 0.14274)
     import train as T
-    lr_mid, _, mcd_mid = T.clock_wsd_schedule(step=500, t_frac=0.50, peak_lr=0.01)
-    lr_end, _, mcd_end = T.clock_wsd_schedule(step=500, t_frac=0.89, peak_lr=0.01)
-    assert abs(lr_mid - 0.01) < 1e-9 and mcd_mid == 0.0, f"WSD inverted! t=0.50 lr={lr_mid} mcd={mcd_mid}"
-    assert 0.004 < lr_end < 0.006 and abs(mcd_end - 0.5) < 0.02, f"WSD decay wrong! t=0.89 lr={lr_end} mcd={mcd_end}"
+    lr_early, _, mcd_early = T.clock_wsd_schedule(step=500, t_frac=0.15, peak_lr=0.01)
+    lr_mid, _, mcd_mid = T.clock_wsd_schedule(step=500, t_frac=0.61, peak_lr=0.01)
+    lr_end, _, mcd_end = T.clock_wsd_schedule(step=500, t_frac=0.95, peak_lr=0.01)
+    assert abs(lr_early - 0.01) < 1e-9 and mcd_early == 0.0, f"WSD early wrong! t=0.15 lr={lr_early} mcd={mcd_early}"
+    assert 0.0045 < lr_mid < 0.0056 and abs(mcd_mid - 0.5) < 0.02, f"WSD mid wrong! t=0.61 lr={lr_mid} mcd={mcd_mid}"
+    assert 0.0005 < lr_end < 0.0012 and mcd_end > 0.90, f"WSD end wrong! t=0.95 lr={lr_end} mcd={mcd_end}"
 
     # Optimizer accounting with frozen vs learnable lm_head.bias + BoundaryLexMixV ve_proj bucketing
     for learnable_hb in (False, True):
