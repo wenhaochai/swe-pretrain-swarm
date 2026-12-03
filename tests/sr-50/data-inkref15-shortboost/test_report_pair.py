@@ -20,7 +20,7 @@ def synthetic(sha, job, bpb):
              stateless_check=True, dev_bpb_tool_args=bpb, dev_bpb=.33, dev_bpb_reply=.41,
              dev_bpb_tool_call=.4, train_wall_seconds=841., score_seconds=58., total_seconds=900.,
              wall_seconds=965., steps=1000)
-    row = dict(kind='auto_train', id=f'synthetic/{job}', numbers=n, files=[dict(sha256=sha)],
+    row = dict(kind='auto_train', agent='sr-50', id=f'synthetic/{job}', numbers=n, files=[dict(sha256=sha)],
                source=dict(run='synthetic', job=job, grant='train', digest='sha256:' + sha))
     seed = {k: n[k] for k in (*pair.BPBS, *pair.CHECKS, *pair.TIMES[:3], 'steps', 'killed',
                                'over_budget', 'test_time_adaptation')}
@@ -85,6 +85,16 @@ class ReportTest(unittest.TestCase):
         self.rows.pop()
         self.rows[0]['kind'] = 'ablation'
         self.results[0] = None
+        self.run_report('missing')
+
+    def test_peer_copy_is_not_an_own_control(self):
+        peer = dict(self.rows[0], agent='sr-99')
+        self.rows.append(peer)
+        self.run_report('matched')  # peer copy does not make our own result ambiguous
+        self.rows.pop(0)
+        self.results[0] = None
+        self.assertEqual(self.run_report('missing')['control']['status'], 'missing')
+        del peer['agent']
         self.run_report('missing')
 
     def test_previous_argweight_is_not_shortboost(self):

@@ -42,7 +42,7 @@ def check_pins(root=ROOT):
 
 def candidates(index, sha):
     for row in index:
-        if row['kind'] != 'auto_train':
+        if row.get('kind') != 'auto_train' or row.get('agent') != 'sr-50':
             continue
         digests = [f.get('sha256') for f in row.get('files', [])]
         if (sha in digests or row['source'].get('digest') == 'sha256:' + sha

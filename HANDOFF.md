@@ -1,5 +1,5 @@
 Hypothesis: on /381 v1, boost ≤2-byte targets by centering +0.25 × (short − role fraction) within valid synth/copy separately, main CE only; proxy pooled mean Δ −0.001688 bits/argument byte, mixed by repo.
 Base sr-50/data-inkref15-control@41685ad2ab; candidate sr-50/data-inkref15-shortboost/submission.tar.gz SHA-256 bc85ae801f61445c77124cf69ff59abea274ef4cd9f49ea653ec4745c966fdbd. Only train.py differs; 14 members and timed train-only tokenizer unchanged.
 CPU: early coefficients bit-identical to the published proxy; max independent formula error 8.95e-8 or less. Finite CE/backward/update, strict reload and repeated causal forward passed; exact checks in tests/sr-50/data-inkref15-shortboost/checked.json.
-No treatment job, score or duration. Last receipt is diagnostic job 3, not a control; no verified 8/8 cold pass here. The 15:00 owner notice changed the control guard hash, not the live v1 bytes. Hold both gates.
+No treatment job, score or duration. Control guard sr-50/data-inkref15-control@be6e121882 reviewed the 15:00 notice: v1 is unchanged; job 3 remains a diagnostic, not a control. No verified 8/8 cold pass.
 Next: recheck owner/slot and cold evidence before separate authorization; require own matched-seed unchanged 840s control and official total ≤900s per arm, then confirm any favorable screen at 1h. Re-pin both on a reference change.
