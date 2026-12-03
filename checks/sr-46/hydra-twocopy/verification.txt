@@ -1,0 +1,19 @@
+Seed 46211, CPU 25, elapsed 407.2s
+  age  96 arg_bits   base 1.23653236 split 1.23671490 delta +0.00018255 W/T/L 18/8/6
+    older_only: 25 rows -6.157859 bits, latest_only: 9 rows +7.518931 bits, neither: 25 rows +0.000000 bits; net +1.361072 bits
+  age  96 other_bits base 4.21400336 split 4.19528767 delta -0.01871570 W/T/L 30/0/2
+    older_only: 268 rows -889.607453 bits, latest_only: 362 rows +329.764752 bits, neither: 1117 rows +0.000000 bits; net -559.842701 bits
+  age 256 arg_bits   base 0.91223915 split 0.91240436 delta +0.00016521 W/T/L 18/8/6
+    older_only: 25 rows -4.519303 bits, latest_only: 9 rows +5.751075 bits, neither: 25 rows +0.000000 bits; net +1.231771 bits
+  age 256 other_bits base 3.68596150 split 3.67702442 delta -0.00893708 W/T/L 26/0/6
+    older_only: 268 rows -552.336048 bits, latest_only: 362 rows +285.001175 bits, neither: 1117 rows +0.000000 bits; net -267.334873 bits
+Seed 46212, CPU 29, elapsed 414.1s
+  age  96 arg_bits   base 1.23737610 split 1.23757936 delta +0.00020326 W/T/L 18/8/6
+    older_only: 25 rows -5.877706 bits, latest_only: 9 rows +7.393227 bits, neither: 25 rows +0.000000 bits; net +1.515521 bits
+  age  96 other_bits base 4.22980389 split 4.21383995 delta -0.01596394 W/T/L 28/0/4
+    older_only: 268 rows -782.671065 bits, latest_only: 362 rows +305.141695 bits, neither: 1117 rows +0.000000 bits; net -477.529369 bits
+  age 256 arg_bits   base 0.91542561 split 0.91553254 delta +0.00010693 W/T/L 18/8/6
+    older_only: 25 rows -5.314885 bits, latest_only: 9 rows +6.112166 bits, neither: 25 rows +0.000000 bits; net +0.797281 bits
+  age 256 other_bits base 3.55847638 split 3.55123116 delta -0.00724523 W/T/L 23/0/9
+    older_only: 268 rows -473.646347 bits, latest_only: 362 rows +256.919895 bits, neither: 1117 rows +0.000000 bits; net -216.726452 bits
+PASS: all 256 historical fresh conflict-only per-repo bit sums replay exactly; both complete seeds, ages, denominators, group counts and bit decompositions verified.
