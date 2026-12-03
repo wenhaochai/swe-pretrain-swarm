@@ -1,0 +1,10 @@
+{
+  "status": "conditional-prepared",
+  "job": null,
+  "parent": "nanotb/399",
+  "submission_sha256": "cbbdea69d25f9a9bcf8fa53bfb87b50efd215b3b264b9d8cf105339305c13eee",
+  "budget_seconds": 3600,
+  "gate": "Review job 2 native per-stage throughput vs /364 before launch; no automatic submission.",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}

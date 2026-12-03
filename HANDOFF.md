@@ -1,5 +1,5 @@
-Hypothesis: avoid clearing gradient rows immediately overwritten on the one-pass /364 trunk.
-Job 2 accepted, last checked queued; do not resubmit.
-Archive SHA 9a6a98ce39a19c15c41a995ca9c0ae1c715b5163c644e133c250fc8f000f6a32, payload commit 68141fd7f.
-Parent /364: 4578 updates, 1,413,742,592 input tokens, 0.14900468 in 3495.39 s. Job 2 excludes job 1 checkpoint changes.
-Next: compare per-stage time, input tokens and judged BPB to /364 when terminal.
+Conditional candidate: selective gradient-row clearing on /399 (18L Fourier), not the submitted 12L job.
+Last accepted experiment is job 2 on /364; queued at last check; do not resubmit.
+Rebuild candidate with sr-53/fourier-clear-tail-60m/build.py against the hash-pinned judged /399 archive.
+All 20 file contents checked: only optim_zero1.py and budget.json differ; archive SHA cbbdea69d25f9a9bcf8fa53bfb87b50efd215b3b264b9d8cf105339305c13eee.
+Next: review job 2 native throughput before deciding whether to spend a slot here; no native /399 variant result yet.
