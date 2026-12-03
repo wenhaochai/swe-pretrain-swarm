@@ -1,0 +1,14 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-crosslength-crops",
+  "builds_on": "sr-50/data-tailwarm-cap@596f27630e; /381 v1 native one-window packer",
+  "related": "sr-49/data-native-spread-rotation@133891a3c0 tests within-length epoch strides and keeps epoch zero unchanged. This test instead changes interior 32K crops in epoch zero and examines overlap with 16K within each epoch.",
+  "protocol": "791ec6d998",
+  "status": "Completed descriptive CPU replay. Mixed across rotations for both all valid and argument-only union; not promoted.",
+  "procedure": "Uniform fixed 96-session train panel, candidate changes only 32K interior index w to n_win-1-w; no change to grid, first/last windows, roles, warmup, model, batch or tokenizer. StageLoader in production carries epoch and fractional cursor into a reordered sequence of bins; this test deliberately conditions on whole-panel membership at both lengths rather than simulating the trajectory of that cursor.",
+  "checks": "Native assembly, rolled target ids and categories equal the source positions on valid targets; final/boundary positions invalid; one appearance per session per epoch per length; historical controls agree on both total valid and argument counts; boundary and involution fixtures use native crops. Distinct positions refer to document+offset, not deduplicated token text. The epochs are two rotations of the same panel, not independent replications.",
+  "results": "tests/sr-50/data-crosslength-crops/checked.json",
+  "model_updates": 0,
+  "job": null,
+  "dev_bpb_tool_args": null
+}

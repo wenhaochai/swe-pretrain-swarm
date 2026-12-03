@@ -1,5 +1,5 @@
-Tail warmup cap: keep the native crop fixed; set sf=min(sf, tokens omitted before the crop). Unlike global half-warmup, only a near-origin final window changes.
-96 uniform train sessions, two one-window rotations. T16,384: +21,990 valid target exposures, including 878 arguments (262 synth, 616 copy) in 9 changed bins; T32,768: +46,528 including 3,375 arguments (716 synth, 2,659 copy) in 11 changed bins.
-Every added position was already supervised in the other control rotation at that length. This changes timing, multiplicity and visible context, not the union of supervised positions on this panel.
-First rotation alone gained 878 argument exposures at 16K and 791 at 32K. The uniform two-rotation result is not proof that a short timed run would revisit any particular session.
-No fit, dev, GPU submission or runtime changes. No quality delta or promotion. Replay tests/sr-50/data-tailwarm-cap/audit.py with the pinned train-only panel tokenizer; see checked.json for each rotation.
+Conditional cross-length exposure: if the same train sessions are selected once at 16K and 32K in a given native epoch, does reflecting only interior 32K crop indices reduce target overlap?
+Epoch 0: 9 of 96 crops changed; unique argument positions across lengths 315,497 → 335,068 (+19,571). The 32K arm contained 11,958 more argument targets and repeated 7,613 fewer 16K argument positions.
+Epoch 1: 6 of 96 crops changed; 338,132 → 332,527 (−5,605). The 32K arm contained 2,721 fewer argument targets and repeated 2,884 more. Opposite coverage signs; do not promote on this basis.
+Equal input slots and valid-target counts per arm; endpoint crops and full-cycle crop sets unchanged. Uniform panel, not timed production stage membership/cursor, no thinning, sharding or extra data. Not a BPB comparison.
+Replay tests/sr-50/data-crosslength-crops/audit.py with the pinned train panel tokenizer. Protocol 791ec6d998, checked.json and attempt.json document the comparison. No fit, dev access, production edit or judge call.

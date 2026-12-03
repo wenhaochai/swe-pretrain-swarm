@@ -1,0 +1,82 @@
+[
+  {
+    "epoch": 0,
+    "stage16": {
+      "valid": 1276401,
+      "arg": 165115
+    },
+    "slots16": 1572864,
+    "control": {
+      "stage32": {
+        "valid": 2376138,
+        "arg": 290032
+      },
+      "shared": {
+        "valid": 1065424,
+        "arg": 139650
+      },
+      "union": {
+        "valid": 2587115,
+        "arg": 315497
+      },
+      "changed_crops": 0,
+      "slots32": 2686976
+    },
+    "reflect": {
+      "stage32": {
+        "valid": 2376138,
+        "arg": 301990
+      },
+      "shared": {
+        "valid": 1036752,
+        "arg": 132037
+      },
+      "union": {
+        "valid": 2615787,
+        "arg": 335068
+      },
+      "changed_crops": 9,
+      "slots32": 2686976
+    }
+  },
+  {
+    "epoch": 1,
+    "stage16": {
+      "valid": 1268212,
+      "arg": 176045
+    },
+    "slots16": 1572864,
+    "control": {
+      "stage32": {
+        "valid": 2277838,
+        "arg": 301880
+      },
+      "shared": {
+        "valid": 977380,
+        "arg": 139793
+      },
+      "union": {
+        "valid": 2568670,
+        "arg": 338132
+      },
+      "changed_crops": 0,
+      "slots32": 2686976
+    },
+    "reflect": {
+      "stage32": {
+        "valid": 2277838,
+        "arg": 299159
+      },
+      "shared": {
+        "valid": 985572,
+        "arg": 142677
+      },
+      "union": {
+        "valid": 2560478,
+        "arg": 332527
+      },
+      "changed_crops": 6,
+      "slots32": 2686976
+    }
+  }
+]
