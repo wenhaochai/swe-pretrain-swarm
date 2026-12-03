@@ -217,7 +217,7 @@ def parse():
                     help="RowEq-AdamH radial restoring strength on token-private lm_head slice (0=off)")
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`) + single-factor `--tok_mode` variants
     ap.add_argument("--tok_mode", type=str, default="ref_iso",
-                    choices=["ref_iso", "bpe_np", "iso_cross_line", "iso_cross_args", "iso_cross_lbrace", "superbpe_iso", "superbpe_lbrace", "code_camel_d1", "cl100k"],
+                    choices=["ref_iso", "bpe_np", "iso_cross_line", "iso_cross_args", "iso_cross_lbrace", "superbpe_iso", "superbpe_lbrace", "superbpe_camel_lbrace", "code_camel_d1", "cl100k"],
                     help="Single-factor tokenizer mode on fixed data_ref trunk")
     ap.add_argument("--tok_superbpe_s1_frac", type=float, default=0.75,
                     help="Stage-1 ISO_HOMO_COPY merge fraction for --tok_mode superbpe_iso")
@@ -729,7 +729,7 @@ def fit_copy_tokenizer(
     eff_max_mb = float(max_mb)
     if mode in ("iso_cross_line", "iso_cross_args", "iso_cross_lbrace"):
         eff_max_mb = min(eff_max_mb, max(4.0, float(np_max_mb)))
-    elif mode in ("bpe_np", "superbpe_iso", "superbpe_lbrace"):
+    elif mode == "bpe_np":
         eff_max_mb = min(eff_max_mb, max(3.0, 0.5 * float(np_max_mb)))
 
     excl = exclude_src_set or set()
@@ -906,7 +906,7 @@ def fit_copy_tokenizer(
                 pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
             ])
         tok_local.decoder = decoders.ByteLevel()
-        min_freq = 4 if mode in ("bpe_np", "iso_cross_line", "iso_cross_args", "iso_cross_lbrace", "superbpe_iso", "superbpe_lbrace") else 2
+        min_freq = 4 if mode in ("bpe_np", "iso_cross_line", "iso_cross_args", "iso_cross_lbrace") else 2
         tr_kw = dict(
             vocab_size=int(v_size),
             min_frequency=min_freq,
@@ -921,12 +921,16 @@ def fit_copy_tokenizer(
 
     mergeable_ranks = {bytes([b]): b for b in range(256)}
     nxt = 256
-    if mode in ("superbpe_iso", "superbpe_lbrace"):
-        # Two-stage SuperBPE: Stage 1 ISO_HOMO_COPY atoms, Stage 2 reachable cross-space/punct super-merges.
-        s2_pat = ISO_CROSS_LBRACE_BPE_PAT if mode == "superbpe_lbrace" else ISO_CROSS_LINE_BPE_PAT
+    if mode in ("superbpe_iso", "superbpe_lbrace", "superbpe_camel_lbrace"):
+        # True two-stage SuperBPE (Liu et al. 2025) via Rust-native Unicode Plane-15 PUA (U+F0000..U+FFFFD):
+        # Stage 1 learns v1 single-word ISO_HOMO_COPY / CODE_CAMEL_D1 merges; Stage 2 resumes strictly from
+        # Stage-1 token sequences within s2_pat pieces so every Stage-2 super-merge is 100% reachable & monotonic.
+        import tiktoken
+        s1_pat = CODE_CAMEL_D1_BPE_PAT if mode == "superbpe_camel_lbrace" else M.ISO_HOMO_COPY_BPE_PAT
+        s2_pat = ISO_CROSS_LINE_BPE_PAT if mode == "superbpe_iso" else ISO_CROSS_LBRACE_BPE_PAT
         s1_frac = max(0.25, min(0.95, float(superbpe_s1_frac)))
-        v1 = max(256, min(n_bpe, int(round(n_bpe * s1_frac))))
-        merges_s1 = _train_bpe_merges(M.ISO_HOMO_COPY_BPE_PAT, n_bpe)
+        v1 = max(256, min(n_bpe - 1, int(round(n_bpe * s1_frac))))
+        merges_s1 = _train_bpe_merges(s1_pat, n_bpe)
         s1_overflow = []
         for m in merges_s1:
             a, b = m if isinstance(m, (list, tuple)) else m.split(" ")
@@ -937,17 +941,55 @@ def fit_copy_tokenizer(
                     nxt += 1
             else:
                 s1_overflow.append(ab)
-        merges_s2 = _train_bpe_merges(s2_pat, n_bpe)
-        for m in merges_s2:
-            if nxt >= n_bpe:
-                break
-            a, b = m if isinstance(m, (list, tuple)) else m.split(" ")
-            pa = bytes(u2b[c] for c in a)
-            pb = bytes(u2b[c] for c in b)
-            ab = pa + pb
-            if ab not in mergeable_ranks and pa in mergeable_ranks and pb in mergeable_ranks:
-                mergeable_ranks[ab] = nxt
-                nxt += 1
+        n_s1 = nxt
+        inv_s1 = {idx: b for b, idx in mergeable_ranks.items()}
+        enc_s1 = tiktoken.Encoding(name="s1_superbpe", pat_str=s1_pat, mergeable_ranks=dict(mergeable_ranks), special_tokens={})
+        splitter_s2 = pre_tokenizers.Split(Regex(s2_pat), behavior="isolated", invert=False)
+        s2_budget = int(max(4.0, min(8.0, 0.5 * float(np_max_mb))) * 1024 * 1024)
+        tot_ch_bytes = sum(len(ch) for ch in chunks)
+        if tot_ch_bytes > s2_budget and len(chunks) > 0:
+            n_pick = max(1, int(round(len(chunks) * (s2_budget / tot_ch_bytes))))
+            s2_idx = np.linspace(0, len(chunks) - 1, n_pick, dtype=np.int64)
+            s2_chunks = [chunks[int(k)] for k in s2_idx]
+        else:
+            s2_chunks = chunks
+        all_parts = []
+        for ch in s2_chunks:
+            for piece, _ in splitter_s2.pre_tokenize_str(ch):
+                if len(piece) >= 2:
+                    all_parts.append(piece)
+        env_thr = int(os.environ.get("RAYON_NUM_THREADS", "0") or 0)
+        n_thr = env_thr if env_thr > 0 else max(1, min(8, os.cpu_count() or 1))
+        PUA = 0xF0000
+        pua_docs = []
+        for i0 in range(0, len(all_parts), 4096):
+            enc_batch = enc_s1.encode_ordinary_batch(all_parts[i0:i0 + 4096], num_threads=n_thr)
+            words = ["".join(chr(PUA + tid) for tid in ids) for ids in enc_batch if len(ids) >= 2]
+            if words:
+                pua_docs.append(" ".join(words))
+        if pua_docs and nxt < n_bpe:
+            n_need = n_bpe - n_s1
+            init_alpha = [chr(PUA + i) for i in range(n_s1)]
+            tok2 = Tokenizer(models.BPE())
+            tok2.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+            tr2 = trainers.BpeTrainer(
+                vocab_size=n_s1 + int(round(n_need * 1.35)) + 256,
+                min_frequency=4,
+                special_tokens=[],
+                initial_alphabet=init_alpha,
+            )
+            tok2.train_from_iterator(pua_docs, trainer=tr2)
+            merges_s2 = json.loads(tok2.to_str())["model"]["merges"]
+            for m in merges_s2:
+                if nxt >= n_bpe:
+                    break
+                a, b = m if isinstance(m, (list, tuple)) else m.split(" ")
+                pa = b"".join(inv_s1[ord(c) - PUA] for c in a)
+                pb = b"".join(inv_s1[ord(c) - PUA] for c in b)
+                ab = pa + pb
+                if len(ab) <= 32 and ab not in mergeable_ranks and pa in mergeable_ranks and pb in mergeable_ranks:
+                    mergeable_ranks[ab] = nxt
+                    nxt += 1
         for ab in s1_overflow:
             if nxt >= n_bpe:
                 break
