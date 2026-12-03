@@ -1,0 +1,1 @@
+Ten-member archive diff verified; only model.py changes. Online parity: 29524 exhaustive rows plus three random/periodic rows up to 32K; all orders and evidence classes covered.
