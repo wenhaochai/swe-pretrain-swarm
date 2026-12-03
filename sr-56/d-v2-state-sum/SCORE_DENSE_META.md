@@ -1,0 +1,7 @@
+# Scorer metadata without compacting document starts
+
+The mounted CUDA attention path takes dense per-token start/end indices; the CPU attention fallback still consumes compact offsets. This standalone candidate explores computing the six outputs of `build_doc_meta` directly from scoring IDs. It is not installed in `hidden`, `_M.logits`, or the staged train payload.
+
+Forward inclusive maximum on start markers gives the last start; reverse inclusive minimum on end markers (shifted starts plus the final token) gives the **exclusive** end. Equality of token start indices at distance k is equivalent to equality of segment IDs. The log-scale expression stays in PyTorch with the same evaluation order. Adjacent EOS, forced batch starts and an EOS at the final token need no branch on tensor data. This replaces compact offsets and a search with two full-length scans; PyTorch's `cummax/min` also produce indices even though the candidate only uses values. Removing dynamic operations does not establish lower latency or memory.
+
+`python -IB check_score_dense_meta.py`: 72 synthetic CPU cases, 3,347,832 metadata elements bitwise equal across all six tensors, in no-grad and inference mode, including empty, strided, batched, very sparse/dense EOS, and 32,768-token shapes. Candidate dispatch had no `nonzero`, `searchsorted`, `item` or `_local_scalar_dense`. No native CUDA dispatch, full scorer integration, official score or timing. A native comparison should include ID-to-metadata setup on both sides and measure peak allocation, not just scan kernel time.
