@@ -61,6 +61,9 @@ CONFIG_INKLING = dict(
     fourier_near=64,
     fourier_nfreq=32,
     use_xsa_full=False,
+    use_sublayer_scale=False,
+    attn_scale_init=2.0,
+    mlp_scale_init=0.5,
 )
 
 
@@ -409,6 +412,7 @@ def _attn_out_and_sconv(
     wo_gate: torch.Tensor,
     wo: torch.Tensor,
     pa_sconv_w: torch.Tensor,
+    pa_scale: torch.Tensor,
     same1: torch.Tensor,
     same2: torch.Tensor,
     same3: torch.Tensor,
@@ -418,7 +422,10 @@ def _attn_out_and_sconv(
     gate = torch.sigmoid(F.linear(q_in, wo_gate.to(dt)).float())
     gated = (attn_out.reshape(N, -1).float() * gate).to(dt)
     proj = F.linear(gated, wo.to(dt))
-    return static_sconv(proj, pa_sconv_w, same1, same2, same3).float()
+    out = static_sconv(proj, pa_sconv_w, same1, same2, same3).float()
+    if pa_scale is not None:
+        out = out * pa_scale.float()
+    return out
 
 
 def _mlp_and_sconv(
@@ -428,6 +435,7 @@ def _mlp_and_sconv(
     wu: torch.Tensor,
     wd: torch.Tensor,
     pm_sconv_w: torch.Tensor,
+    pm_scale: torch.Tensor,
     same1: torch.Tensor,
     same2: torch.Tensor,
     same3: torch.Tensor,
@@ -441,7 +449,10 @@ def _mlp_and_sconv(
     up = F.linear(h, wu.to(act_dt)).float()
     act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(act_dt)
     out = F.linear(act, wd.to(act_dt))
-    return static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+    out = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+    if pm_scale is not None:
+        out = out * pm_scale.float()
+    return out
 
 
 _SLIDE_PRE = _sliding_attn_pre
@@ -595,7 +606,7 @@ def _blk_post_step(blk, attn_out, q_in, hidden_states: torch.Tensor, normed_bloc
     block_residual = hidden_states
     a_f32 = _ATTN_POST(
         attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
-        blk.post_attn_sconv, same1, same2, same3,
+        blk.post_attn_sconv, blk.post_attn_scale, same1, same2, same3,
     )
     if blk.is_block_boundary:
         normed_br = unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
@@ -612,7 +623,7 @@ def _blk_post_step(blk, attn_out, q_in, hidden_states: torch.Tensor, normed_bloc
     m_f32 = _MLP_POST(
         m_in, blk.post_attention_layernorm,
         blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
-        blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps, dtype,
+        blk.post_mlp_sconv, blk.post_mlp_scale, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps, dtype,
     )
     return (residual + m_f32).to(dtype), normed_br
 
@@ -704,6 +715,14 @@ class InklingBlock(nn.Module):
 
         self.post_attn_sconv = nn.Parameter(torch.zeros(sconv, 1, D))
         self.post_mlp_sconv = nn.Parameter(torch.zeros(sconv, 1, D))
+        self.attn_scale_init = float(c.get("attn_scale_init", 2.0))
+        self.mlp_scale_init = float(c.get("mlp_scale_init", 0.5))
+        if bool(c.get("use_sublayer_scale", False)):
+            self.post_attn_scale = nn.Parameter(torch.full((D,), self.attn_scale_init))
+            self.post_mlp_scale = nn.Parameter(torch.full((D,), self.mlp_scale_init))
+        else:
+            self.register_parameter("post_attn_scale", None)
+            self.register_parameter("post_mlp_scale", None)
 
         self.gate_proj = nn.Linear(D, I, bias=False)
         self.up_proj = nn.Linear(D, I, bias=False)
@@ -824,6 +843,10 @@ class Inkling2Mini(nn.Module):
             blk.rel_scale.fill_(1.0)
             blk.post_attn_sconv.copy_(tn(blk.post_attn_sconv.shape) * sconv_std)
             blk.post_mlp_sconv.copy_(tn(blk.post_mlp_sconv.shape) * sconv_std)
+            if blk.post_attn_scale is not None:
+                blk.post_attn_scale.fill_(blk.attn_scale_init)
+            if blk.post_mlp_scale is not None:
+                blk.post_mlp_scale.fill_(blk.mlp_scale_init)
 
         g_ve = torch.Generator(device="cpu").manual_seed(int(seed) + 77777)
         for blk in self.layers:

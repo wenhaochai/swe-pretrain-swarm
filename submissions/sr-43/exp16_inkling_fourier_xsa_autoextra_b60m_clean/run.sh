@@ -35,6 +35,9 @@ exec python3 -m torch.distributed.run --nproc_per_node="${NPROC}" --master_addr=
   --fourier_near 64 \
   --fourier_nfreq 32 \
   --use_xsa_full 1 \
+  --use_sublayer_scale 1 \
+  --attn_scale_init 2.0 \
+  --mlp_scale_init 0.5 \
   --lexmix_mode boundary8 \
   --lexmix_gate_dim 32 \
   --lexmix_gate_bias -1.5 \

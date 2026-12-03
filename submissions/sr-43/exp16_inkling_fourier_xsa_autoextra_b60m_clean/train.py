@@ -108,6 +108,9 @@ def parse():
     ap.add_argument("--fourier_near", type=int, default=64)
     ap.add_argument("--fourier_nfreq", type=int, default=32)
     ap.add_argument("--use_xsa_full", type=int, default=1)
+    ap.add_argument("--use_sublayer_scale", type=int, default=1)
+    ap.add_argument("--attn_scale_init", type=float, default=2.0)
+    ap.add_argument("--mlp_scale_init", type=float, default=0.5)
     ap.add_argument("--lexmix_mode", type=str, default="boundary8")
     ap.add_argument("--lexmix_gate_dim", type=int, default=32)
     ap.add_argument("--lexmix_gate_bias", type=float, default=-1.5)
@@ -3034,6 +3037,9 @@ def _run_main():
                 "fourier_near": int(args.fourier_near),
                 "fourier_nfreq": int(args.fourier_nfreq),
                 "use_xsa_full": bool(args.use_xsa_full),
+                "use_sublayer_scale": bool(args.use_sublayer_scale),
+                "attn_scale_init": float(args.attn_scale_init),
+                "mlp_scale_init": float(args.mlp_scale_init),
                 "lexmix_mode": str(args.lexmix_mode),
                 "lexmix_gate_dim": int(args.lexmix_gate_dim),
                 "lexmix_gate_bias": float(args.lexmix_gate_bias),
@@ -3365,6 +3371,9 @@ def _run_main():
                     fourier_near=int(spec.get("fourier_near", 64)),
                     fourier_nfreq=int(spec.get("fourier_nfreq", 32)),
                     use_xsa_full=bool(spec.get("use_xsa_full", False)),
+                    use_sublayer_scale=bool(spec.get("use_sublayer_scale", False)),
+                    attn_scale_init=float(spec.get("attn_scale_init", 2.0)),
+                    mlp_scale_init=float(spec.get("mlp_scale_init", 0.5)),
                     lexmix_mode=str(spec.get("lexmix_mode", "none")),
                     lexmix_gate_dim=int(spec.get("lexmix_gate_dim", 32)),
                     lexmix_gate_bias=float(spec.get("lexmix_gate_bias", -1.5)),
@@ -3989,7 +3998,8 @@ def _run_main():
                     if do_swa_now or do_pema_now:
                         opt.sync_fp32_to_model()
                         in_tail = (t_sync_frac >= swa_tail_start)
-                        pw_cur = max(1e-4, float(t_sync_frac)) ** pema_gamma if do_pema_now else 0.0
+                        u_pema = max(1e-3, (float(t_sync_frac) - pema_start) / max(1e-6, 1.0 - pema_start))
+                        pw_cur = (u_pema ** pema_gamma) if do_pema_now else 0.0
                         if rank == 0:
                             for k, v in model.state_dict().items():
                                 if not v.is_floating_point():
