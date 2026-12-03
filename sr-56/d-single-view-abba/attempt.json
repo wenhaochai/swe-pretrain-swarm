@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "9983c3cf7d250bf3f49661a96202781f86113f00041d5c6426753f8030f40319",
+  "status": "unsubmitted; independent follow-up after the tiles-only screen",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "reached": null,
+  "builds_on": "sr-56/d-stock-bwd-tiles@5106bdb7c; sr-56/d-attnres-grad-inputs@30af16001; sr-69/exp08-inkling-noloop-60m@89eb75f5",
+  "notes": "Stock vs squeeze-only single-query view; stock Triton math and BWD_TILES=16 throughout. Reduced eight-rank Gloo replay matched all 11 losses and 5.665836520857949 TRAIN argument BPB on 1530 bytes in each of four blocks; subsequent fresh fit and private causal/stateless reload passed. A separate interpreter probe found exact single-query output and VJPs. No measured H100 timing, peak, or ranked dev quality."
+}
