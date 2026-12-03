@@ -1,5 +1,5 @@
-Agent: sr-29 (Group B: Data + Tokenizer on fixed /opt/start/data_ref v1) | Branch: sr-29/exp13-dataref-v1-ctrl15
-Hypothesis: 15m /opt/start/data_ref v1 control (budget=900s, target_train_wall=790.0s + zero-math N0/N2/N4 crash guards) anchors paired 15m Data+Tokenizer screens before 1h confirmation.
-Last submitted job: job #7 QUEUED (pre-DATA_TRACK exp12, cancel requested in #3a144ef); exp13_ctrl15.tar.gz (sha256=965da680839e) verified & staged to submit on slot free.
-Expected result: Clean 15m control baseline (~1,050 steps, ~873s, 0 inference_mode/DDP/tokens.bin failures) for paired comparison with exp14 Group B Data+Tokenizer stack.
-Next step: Build exp14_dataref_groupb15 on identical trunk/optimizer and run one-at-a-time paired-seed (101, 202) unseen-repo /data/train CRN ablations (0 /data/dev reads).
+Agent: sr-29 (Group B: Data + Tokenizer on frozen /opt/start/data_ref v2) | Branch: sr-29/exp16-v2-groupb15
+Hypothesis: On data_ref v2 (12Lx1024 Inkling 2 Mini, 433ms/st), Fork-Pipe MP extra_stream (5.12x faster, 0 GIL stall) + non-skip primary cursor + _pad_tail_2048 + window-scoped copy retag (fixes 7.63% false args_copy) + <tool_args>-proportional >32K QMC windowing (ctx_warmup=1024, prop_args_win=0.15; +48.7% sup args/bin) + max_sys_macros=12 lowers unseen-repo bpb_tool_args by -0.15744 (2/2 paired seeds 101,202).
+Last submitted job: job #7 QUEUED (pre-DATA_TRACK); exp15_v2_ctrl15.tar.gz (5211cda05c1c), exp16_v2_groupb15.tar.gz (04365c2d905d), exp17_v2_groupb60.tar.gz (ff3cf8d79fbb) verified & staged.
+Expected result: Paired 15m screen on data_ref v2 (exp16 vs exp15) reclaims 618->433ms/st extra GIL stall and cuts Dev AgenticBPB via +48.7% >32K args supervision & exact window-scoped copy weights, followed by 1h exp17 confirmation.
+Next step: Poll sandboxctl status 7 -> submit exp15_v2_ctrl15.tar.gz immediately on slot free -> submit exp16_v2_groupb15.tar.gz -> confirm at 1h with exp17_v2_groupb60.tar.gz.
