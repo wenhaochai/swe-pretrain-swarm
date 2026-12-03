@@ -1,0 +1,19 @@
+Claim #acc2faa; trained jointly, no post-hoc calibration. Ordinary argument NLL per tagged byte on held-out training repositories (24 repos, 48 windows). Lower is better. CPU proxy, not dev; same 108 updates, initial losses, and targets per seed. Reject: sharper logits, lower seen BPB but worse held-out BPB for both. No GPU promotion.
+
+
+
+seed=42 arm=ScreenedNextTInkling bpb=2.2376364 targets=1351 bytes=3822
+params=873472 initial_loss=8.2378912 seen=0.8491708
+seed=42 arm=HiddenScale bpb=2.3595489 targets=1351 bytes=3822
+scale_mean=1.395876 scale_std=0.072314 direction_norm=1.660488
+params=873536 initial_loss=8.2378912 seen=0.7264243
+seed=42 delta_bpb=+0.1219125
+
+
+
+seed=137 arm=ScreenedNextTInkling bpb=2.2741924 targets=1351 bytes=3822
+params=873472 initial_loss=8.0642347 seen=0.9118330
+seed=137 arm=HiddenScale bpb=2.4048756 targets=1351 bytes=3822
+scale_mean=1.386479 scale_std=0.077853 direction_norm=1.638363
+params=873536 initial_loss=8.0642347 seen=0.8429173
+seed=137 delta_bpb=+0.1306832
