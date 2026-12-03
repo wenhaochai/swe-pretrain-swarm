@@ -2347,6 +2347,39 @@ def _pad_tail_2048_local(ids: np.ndarray, pos: int, T: int, eos_id: int):
             ids[pos + 2047:T:2048] = eos_id
 
 
+def _retag_window_antecedents_local_(
+    seg_ids: np.ndarray, seg_cats: np.ndarray, canon_lut: Optional[np.ndarray], start_pos: int = 0
+) -> int:
+    """Demote `cat == 7` (`args_copy`) -> `6` (`args_synth`) when its canonical 2-gram has no antecedent in `seg_ids[:p]`."""
+    n = len(seg_ids)
+    lo_chk = max(1, int(start_pos))
+    if canon_lut is None or n < 2 or lo_chk >= n:
+        return 0
+    c7 = np.flatnonzero(seg_cats[lo_chk:n] == 7)
+    if len(c7) == 0:
+        return 0
+    c7 = c7 + lo_chk
+    ids64 = np.asarray(seg_ids, dtype=np.int64)
+    c_ids = np.asarray(canon_lut[ids64], dtype=np.int64)
+    bg = (c_ids[:-1] << 24) | c_ids[1:]
+    i_arg = c7 - 1
+    arg_keys = bg[i_arg]
+    uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
+    U = len(uniq_keys)
+    idx_c = np.searchsorted(uniq_keys, bg)
+    hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg)
+    q_c = np.flatnonzero(hit_c)
+    u_c = idx_c[q_c]
+    first_q = np.full(U, n + 1, dtype=np.int64)
+    if len(q_c) > 0:
+        np.minimum.at(first_q, u_c, q_c)
+    no_ant = first_q[inv_arg] >= i_arg
+    flipped = int(no_ant.sum())
+    if flipped:
+        seg_cats[c7[no_ant]] = 6
+    return flipped
+
+
 # Native-Uniform + Aligned-Damped PDLW uint8 category remap LUTs (`0.000 ms` GPU overhead):
 #   Native-schema twins (b4, b3, b1, a): identity LUT (`1.0x` uniform `<tool_args>` weighting,
 #     matching sr-32 #401a646 1-flag paired ablation: `dsir_uniform` 0.17195 vs `dsir_pdlw` 0.17268).
@@ -2437,6 +2470,11 @@ class ExtraCorpusEngine:
         use_pdlw: bool = True,
         use_doc_density_filter: bool = True,
         task_dedup_cap: int = 2,
+        prefix_ramp: bool = True,
+        prefix_ramp_lo: int = 128,
+        prefix_ramp_hi: int = 4096,
+        prefix_ramp_min: float = 0.25,
+        retag_rot_win: bool = True,
     ):
         self.plan = plan
         self.ctok = ctok
@@ -2447,6 +2485,11 @@ class ExtraCorpusEngine:
         self.use_pdlw = bool(use_pdlw)
         self.use_doc_density_filter = bool(use_doc_density_filter)
         self.task_dedup_cap = max(0, int(task_dedup_cap))
+        self.prefix_ramp = bool(prefix_ramp)
+        self.prefix_ramp_lo = max(1, int(prefix_ramp_lo))
+        self.prefix_ramp_hi = max(self.prefix_ramp_lo + 1, int(prefix_ramp_hi))
+        self.prefix_ramp_min = float(prefix_ramp_min)
+        self.retag_rot_win = bool(retag_rot_win)
         self.excl_repos = {canon_repo_key(r) for r in excl_repos if r} if excl_repos else set()
         self.train_all_repos = {canon_repo_key(r) for r in train_all_repos if r} if train_all_repos else set()
         self.train_res0_only_repos = {canon_repo_key(r) for r in train_res0_only_repos if r} if train_res0_only_repos else set()
@@ -2615,7 +2658,7 @@ class ExtraCorpusEngine:
         cur_T = self._target_T
         ids_buf = np.full(cur_T, self.bos_id, dtype=np.int64)
         cats_buf = np.zeros(cur_T, dtype=np.uint8)
-        elig_buf = np.zeros(cur_T, dtype=bool)
+        elig_buf = np.zeros(cur_T, dtype=np.uint8)
         pos = 0
 
         while not self._stop_evt.is_set():
@@ -2629,7 +2672,7 @@ class ExtraCorpusEngine:
                 cur_T = tgt_T
                 ids_buf = np.full(cur_T, self.bos_id, dtype=np.int64)
                 cats_buf = np.zeros(cur_T, dtype=np.uint8)
-                elig_buf = np.zeros(cur_T, dtype=bool)
+                elig_buf = np.zeros(cur_T, dtype=np.uint8)
                 pos = 0
 
             # Pick subset with highest deficit (deterministic weighted interleaving)
@@ -2704,10 +2747,9 @@ class ExtraCorpusEngine:
             full_ids[1:1 + n_body] = body_ids
             full_ids[-1] = self.eos_id
 
-            full_cats = self.tagger.tag_session_slice(full_ids[:-1], 0, L_full)
-            if self.use_pdlw:
-                lut = _PDLW_LUT_ALIGNED if cur.is_schema_rewritten else _PDLW_LUT_NATIVE
-                full_cats = lut[np.minimum(full_cats, 15)]
+            full_cats_raw = self.tagger.tag_session_slice(full_ids[:-1], 0, L_full)
+            pdlw_lut = (_PDLW_LUT_ALIGNED if cur.is_schema_rewritten else _PDLW_LUT_NATIVE) if self.use_pdlw else None
+            full_cats = pdlw_lut[np.minimum(full_cats_raw, 15)] if pdlw_lut is not None else full_cats_raw
             doc_elig = None
             if cur.mask_empty_args and self._is_args_key_tok is not None and _RE_EMPTY_ARGS.search(txt) is not None:
                 pb = self._pb
@@ -2816,21 +2858,45 @@ class ExtraCorpusEngine:
                     self._emit_bin(cur_T, ids_buf, cats_buf, elig_buf, pos)
                     ids_buf = np.full(cur_T, self.bos_id, dtype=np.int64)
                     cats_buf = np.zeros(cur_T, dtype=np.uint8)
-                    elig_buf = np.zeros(cur_T, dtype=bool)
+                    elig_buf = np.zeros(cur_T, dtype=np.uint8)
                     pos = 0
                 ids_buf[pos:pos + L_seg] = full_ids[a_lo:a_hi]
-                if sf < L_seg:
-                    if doc_elig is None:
-                        elig_buf[pos + sf:pos + L_seg] = True
-                    else:
-                        elig_buf[pos + sf:pos + L_seg] = doc_elig[a_lo + sf:a_hi]
+                if sf == 0:
+                    elig_buf[pos:pos + L_seg] = 255
+                    if doc_elig is not None:
+                        elig_buf[pos:pos + L_seg][~doc_elig[a_lo:a_hi]] = 0
+                    cats_buf[pos:pos + L_seg] = full_cats[a_lo:a_hi]
+                elif self.prefix_ramp:
+                    r_lo = min(sf, max(2, (self.prefix_ramp_lo * cur_T) // 32768))
+                    r_hi = min(L_seg, max(r_lo + 1, (self.prefix_ramp_hi * cur_T) // 32768))
+                    if r_lo < L_seg:
+                        elig_buf[pos + r_lo:pos + L_seg] = 255
+                        span = r_hi - r_lo
+                        if span > 0:
+                            elig_buf[pos + r_lo:pos + r_hi] = np.rint(
+                                np.linspace(self.prefix_ramp_min * 255.0, 255.0, span)
+                            ).astype(np.uint8)
+                        if doc_elig is not None:
+                            elig_buf[pos + r_lo:pos + L_seg][~doc_elig[a_lo + r_lo:a_hi]] = 0
+                        c_seg = full_cats_raw[a_lo:a_hi].copy()
+                        if self.retag_rot_win:
+                            _retag_window_antecedents_local_(
+                                full_ids[a_lo:a_hi], c_seg, getattr(self.tagger, "canon_lut", None), start_pos=r_lo
+                            )
+                        if pdlw_lut is not None:
+                            c_seg = pdlw_lut[np.minimum(c_seg, 15)]
+                        cats_buf[pos + r_lo:pos + L_seg] = c_seg[r_lo:L_seg]
+                elif sf < L_seg:
+                    elig_buf[pos + sf:pos + L_seg] = 255
+                    if doc_elig is not None:
+                        elig_buf[pos + sf:pos + L_seg][~doc_elig[a_lo + sf:a_hi]] = 0
                     cats_buf[pos + sf:pos + L_seg] = full_cats[a_lo + sf:a_hi]
                 pos += L_seg
                 if pos >= cur_T - 256:
                     self._emit_bin(cur_T, ids_buf, cats_buf, elig_buf, pos)
                     ids_buf = np.full(cur_T, self.bos_id, dtype=np.int64)
                     cats_buf = np.zeros(cur_T, dtype=np.uint8)
-                    elig_buf = np.zeros(cur_T, dtype=bool)
+                    elig_buf = np.zeros(cur_T, dtype=np.uint8)
                     pos = 0
 
 

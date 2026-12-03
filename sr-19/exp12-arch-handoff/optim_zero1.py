@@ -154,6 +154,7 @@ class ShardedInklingMuonH:
         head_row_eq: float = 0.0,
         emb_wd: float = 0.01,
         head_bias_lr_scale: float = 0.15,
+        canon_d_lr_scale: float = 3.0,
     ):
         self.model = model
         self.rank, self.world = int(rank), int(world)
@@ -190,6 +191,7 @@ class ShardedInklingMuonH:
         self.valid_mask_sh = {}
         self.has_padding = {}
         self.w_act_tot = {}
+        self.bucket_dtype = {}
         self.g_tot_buf = {}
         self.g_sh_buf = {}
         self.padded_idx = {}
@@ -219,8 +221,10 @@ class ShardedInklingMuonH:
             vm = [1.0 if (s0 + k) < cnt else 0.0 for k in range(per)]
             self.valid_mask_sh[key] = torch.tensor(vm, dtype=torch.float32, device=dev).view(per, 1, 1)
 
+            b_dtype = torch.float32 if d_out <= 32 else self.act_dtype
+            self.bucket_dtype[key] = b_dtype
             w_tot = torch.stack(
-                [_canon(p_idx[k]).detach().to(self.act_dtype) for k in range(tot)]
+                [_canon(p_idx[k]).detach().to(b_dtype) for k in range(tot)]
             ).contiguous()
             self.w_act_tot[key] = w_tot
             self.g_tot_buf[key] = torch.zeros((tot, d_out, d_in), dtype=torch.float32, device=dev)
@@ -283,16 +287,28 @@ class ShardedInklingMuonH:
         hb_cand = getattr(model, "head_bias", None)
         self.hb_param = hb_cand if isinstance(hb_cand, torch.nn.Parameter) else None
         self.non_2d = [p for p in model.parameters() if p.ndim != 2 and p is not self.hb_param]
+        cd_ids = set()
+        for blk in model.layers:
+            for attr_cd in ("mlp_gate_sconv", "mlp_up_sconv", "gu_sconv"):
+                p_cd = getattr(blk, attr_cd, None)
+                if isinstance(p_cd, torch.nn.Parameter):
+                    cd_ids.add(id(p_cd))
+        other_non2d = [p for p in self.non_2d if id(p) not in cd_ids]
+        cd_params = [p for p in self.non_2d if id(p) in cd_ids]
         self._adam_groups_spec = [
             {"params": [self.emb], "lr": 0.0, "lr_scale": 1.0, "weight_decay": self.emb_wd},
-            {"params": self.non_2d, "lr": 0.0, "lr_scale": 1.0, "weight_decay": 0.0},
+            {"params": other_non2d, "lr": 0.0, "lr_scale": 1.0, "weight_decay": 0.0},
         ]
+        if cd_params:
+            self._adam_groups_spec.append(
+                {"params": cd_params, "lr": 0.0, "lr_scale": float(canon_d_lr_scale), "weight_decay": 0.0}
+            )
         if self.hb_param is not None:
             self._adam_groups_spec.append(
                 {"params": [self.hb_param], "lr": 0.0, "lr_scale": float(head_bias_lr_scale), "weight_decay": 0.0}
             )
 
-        self.adam_params = [self.emb] + self.non_2d + ([self.hb_param] if self.hb_param is not None else [])
+        self.adam_params = [self.emb] + other_non2d + cd_params + ([self.hb_param] if self.hb_param is not None else [])
         self.adam_flat_numel = sum(p.numel() for p in self.adam_params)
         self.adam_flat_buf = torch.zeros(self.adam_flat_numel, dtype=torch.float32, device=dev)
         self._adam_flat_views = []
@@ -351,7 +367,7 @@ class ShardedInklingMuonH:
             g_tmp = torch.zeros_like(self.g_sh_buf[key])
             b_tmp = torch.zeros_like(self.buf_sh[key])
             v_tmp = torch.zeros_like(self.v_bufs[key])
-            _ = fn(p_tmp, g_tmp, b_tmp, v_tmp, one, mom, zero, va, one, self.act_dtype)
+            _ = fn(p_tmp, g_tmp, b_tmp, v_tmp, one, mom, zero, va, one, self.bucket_dtype[key])
         h_tmp = self.head_sh.clone()
         gh_tmp = torch.zeros_like(self.g_head_sh)
         hm_tmp = torch.zeros_like(self.h_mu_sh)
@@ -374,7 +390,7 @@ class ShardedInklingMuonH:
                 self.P_sh[key][k].copy_(src.float())
             for k, m_i in enumerate(p_idx):
                 src = self.muon_params[m_i].t() if self.is_transposed[m_i] else self.muon_params[m_i]
-                self.w_act_tot[key][k].copy_(src.to(self.act_dtype))
+                self.w_act_tot[key][k].copy_(src.to(self.bucket_dtype[key]))
             self.buf_sh[key].zero_()
             self.v_bufs[key].zero_()
         self.head_act_pad.zero_()
@@ -736,7 +752,7 @@ class ShardedInklingMuonH:
             fn = _muon_shard_c_col if d_out < d_in else _muon_shard_c_row
             newP_bf16_sh = fn(
                 self.P_sh[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
-                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, self.act_dtype,
+                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, self.bucket_dtype[key],
             ).contiguous()
             if use_dist:
                 if is_gloo:
