@@ -39,7 +39,7 @@ fixture=importlib.util.module_from_spec(spec);spec.loader.exec_module(fixture)
 windows=fixture.windows
 
 
-def prepare_trials(select_docs=None):
+def prepare_trials(select_docs=None, tail_from=None):
     torch.set_num_threads(1); torch.set_num_interop_threads(1)
     src,offs=train.load_source_tokens('/data/train'); dec=train.SourceDecoder('/data/tokenizer/tokenizer.json')
     docs=np.random.default_rng(4912).choice(len(offs),96,replace=False) if select_docs is None else select_docs(len(offs))
@@ -59,16 +59,23 @@ def prepare_trials(select_docs=None):
         for step,idx in enumerate(draws):
             x,c,v,mask,lost=batch([data[i] for i in idx]);stream.update(x.numpy().tobytes());touched+=int(lost.sum());wt=torch.tensor([.12,.04,.28,.20,.28,.36,1.24,.96,.42])[c.long()]*v
             z=logits(m,x);nll=F.cross_entropy(z.reshape(-1,tok.vocab_size),x[:,1:].reshape(-1),reduction='none').reshape_as(c);loss=(wt*nll).sum()/wt.sum();assert torch.isfinite(loss);opt.zero_grad();loss.backward();torch.nn.utils.clip_grad_norm_(m.parameters(),1.);opt.param_groups[0]['lr']=.003*min(1.,(step+1)/5)*(.2+.8*(1+math.cos(math.pi*step/(STEPS-1)))/2);opt.param_groups[1]['lr']=opt.param_groups[0]['lr'];opt.step()
-        m.eval();by={}
+        m.eval();by={};tail_by={}
+        if tail_from is not None: assert 1 <= tail_from < T
         with torch.no_grad():
             for j in range(0,len(panel),4):
                 rs=panel[j:j+4];x,_,_,mask,_=batch(rs);z=logits(m,x);n=F.cross_entropy(z.reshape(-1,tok.vocab_size),x[:,1:].reshape(-1),reduction='none').reshape_as(mask)
                 for row,mk,ce in zip(rs,mask,n):
                     b=by.setdefault(row[-1],[0.,0]);b[0]+=float(ce[mk].double().sum());b[1]+=int(mk.sum())
+                    if tail_from is not None:
+                        # ce[j] predicts input position j+1 in this crop.
+                        selected=ce[tail_from-1:][mk[tail_from-1:]]
+                        if selected.numel():
+                            b=tail_by.setdefault(row[-1],[0.,0]);b[0]+=float(selected.double().sum());b[1]+=selected.numel()
         drift=max(float((getattr(b,name).detach()-init).abs().max()) for b in m.layers for name,init in [('a_gain',start[0]),('m_gain',start[1])])
         assert (drift>0)==(arm=='learned'); train.M._ATTN_POST,train.M._MLP_POST=ORIG_A,ORIG_M
         assert touched>0
-        return dict(gain_drift=drift,equal_session_nats=float(np.mean([n/k for n,k in by.values()])),pooled_nats=sum(n for n,k in by.values())/sum(k for n,k in by.values()),targets=sum(k for n,k in by.values()),sessions=len(by),affected_train_exposures=touched,initial=initial,stream=stream.hexdigest())
+        extra={} if tail_from is None else dict(tail_equal_session_nats=float(np.mean([n/k for n,k in tail_by.values()])),tail_pooled_nats=sum(n for n,k in tail_by.values())/sum(k for n,k in tail_by.values()),tail_targets=sum(k for n,k in tail_by.values()),tail_sessions=len(tail_by))
+        return dict(**extra,gain_drift=drift,equal_session_nats=float(np.mean([n/k for n,k in by.values()])),pooled_nats=sum(n for n,k in by.values())/sum(k for n,k in by.values()),targets=sum(k for n,k in by.values()),sessions=len(by),affected_train_exposures=touched,initial=initial,stream=stream.hexdigest())
     print('prepared train/panel windows',len(data),len(panel),flush=True)
     return trial,len(data)
 

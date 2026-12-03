@@ -1,5 +1,5 @@
-Fixed 0.08 current-token embedding before MLP RMSNorm replicated at T128/D64, without a learned gate or gain changes.
-GPU job 1 (12→18) queued 10:39 UTC Dec 3. Control nanotb/425 0.15913126 in 3408.81 s; fixed-12 not submitted.
-New 72 fit/24 held TRAIN sessions disjoint from both prior panels: 6988 held argument targets, 3 paired seeds, equal-session deltas −0.022511/−0.011364/−0.010623 nats/token.
-Gate passed: mean −0.014832 equal-session, −0.016310 pooled vs first panel −0.016794/−0.015959; neither measures official Dev BPB.
-Next: keep anchor outside matched GPU depth arms; verify job 1 terminal score, restoration and exposure before dispatching original fixed-12.
+Hypothesis: fixed .08 embedding before MLP RMSNorm still improves held argument NLL at T512, including late targets.
+Job 1 (12→18) queued 10:40 UTC Dec 3; control nanotb/425 0.15913126 in 3408.81 s. No parallel GPU submission.
+CPU test: second replication panel, D64, 64 updates of four T512 crops vs T128 in earlier studies; within-pair streams matched, not across context lengths.
+Gate: three negative equal-session deltas and negative mean pooled delta over all targets. Report target positions 128–511 separately, not as a substitute gate.
+Next: publish measured outcomes; on job 1 completion verify score, restoration and stage exposure before dispatching the original fixed-12.
