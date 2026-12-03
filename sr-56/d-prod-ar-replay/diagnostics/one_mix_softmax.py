@@ -18,20 +18,26 @@ def capture(fn):
     return y,events
 
 
-def normal(e,width,kind):
+def denominator(e,width,kind):
     if kind=='stock':
-        # Stock reduces the valid columns followed by zero padding in one tile.
-        den=np.pad(e,((0,0),(0,width-e.shape[1]))).sum(axis=1,keepdims=True)
-        return e/den
-    # Alternate starts from the partial, adds histories in order, then multiplies by reciprocal.
+        return np.pad(e,((0,0),(0,width-e.shape[1]))).sum(axis=1,keepdims=True)
+    assert kind=='alt'
     den=e[:,-1:].copy()
     for i in range(e.shape[1]-1): den+=e[:,i:i+1]
-    return e*(np.float32(1.)/den)
+    return den
+
+
+def normal(e,width,kind,division=None):
+    den=denominator(e,width,kind)
+    return e/den if (division or kind)=='stock' else e*(np.float32(1.)/den)
 
 
 def run(mode):
-    assert mode in ('stock-exp','stock-normal'); alt=f.ar.block_attn_res
+    modes={'stock-exp':('stock','alt','alt'),'stock-normal':('alt','stock','stock'),
+           'stock-sum':('alt','stock','alt'),'stock-div':('alt','alt','stock')}
+    source,order,division=modes[mode]; alt=f.ar.block_attn_res
     stats=dict(calls=0,exp_diff=0,prob_diff=0)
+    if mode in ('stock-sum','stock-div'): stats.update(den_diff=0,hybrid_prob_diff_vs_stock=0)
     def crossed(bs,p,q,eps):
         with f.torch.no_grad():
             n,d=p.shape; k=len(bs)+1; s=Capture(); a=Capture()
@@ -39,7 +45,11 @@ def run(mode):
             sr,sp=s.saved[2:4]; ar,ap=a.saved[3:5]; width=sp.shape[1]; sp=sp[:,:k]
             se=np.concatenate(st,axis=0)[:n,:k]; ae=np.asarray(at).reshape(n,k); ae=np.concatenate((ae[:,1:],ae[:,:1]),axis=1)
             assert f.torch.equal(sr,ar) and np.array_equal(normal(se,width,'stock'),sp.numpy()) and np.array_equal(normal(ae,width,'alt'),ap.numpy())
-            prob=f.torch.from_numpy(normal(se,width,'alt') if mode=='stock-exp' else normal(ae,width,'stock'))
+            prob=f.torch.from_numpy(normal(se if source=='stock' else ae,width,order,division))
+            if 'den_diff' in stats:
+                assert np.array_equal(se,ae)
+                stats['den_diff']+=int(not np.array_equal(denominator(ae,width,'stock'),denominator(ae,width,'alt')))
+                stats['hybrid_prob_diff_vs_stock']+=int(not f.torch.equal(prob,sp))
             def mix(pr):
                 out=(p.float()*ar[:,None])*pr[:,-1:]
                 for j,b in enumerate(bs): out+=b.float()*pr[:,j:j+1]

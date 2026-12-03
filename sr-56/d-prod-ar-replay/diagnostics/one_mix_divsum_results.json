@@ -1,0 +1,54 @@
+[
+  {
+    "treatment": "stock-sum",
+    "fit_nll": [
+      5.979236602783203,
+      6.156235694885254,
+      5.785224914550781
+    ],
+    "held_train_bpb": [
+      8.572270057718585,
+      8.115463982189018,
+      8.303462831568401,
+      7.818403195442607
+    ],
+    "mix_calls": {
+      "one": 99,
+      "stock-three": 9
+    },
+    "probe_arg_bytes": 225,
+    "sites": {
+      "calls": 99,
+      "exp_diff": 0,
+      "prob_diff": 66,
+      "den_diff": 52,
+      "hybrid_prob_diff_vs_stock": 66
+    }
+  },
+  {
+    "treatment": "stock-div",
+    "fit_nll": [
+      5.979236602783203,
+      6.156060695648193,
+      5.791694164276123
+    ],
+    "held_train_bpb": [
+      8.572270057718585,
+      8.115463982189018,
+      8.310444623975481,
+      7.816920836463352
+    ],
+    "mix_calls": {
+      "one": 99,
+      "stock-three": 9
+    },
+    "probe_arg_bytes": 225,
+    "sites": {
+      "calls": 99,
+      "exp_diff": 0,
+      "prob_diff": 66,
+      "den_diff": 52,
+      "hybrid_prob_diff_vs_stock": 52
+    }
+  }
+]
