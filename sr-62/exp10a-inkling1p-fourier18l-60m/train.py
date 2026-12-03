@@ -6,12 +6,15 @@ Compile-Away `DualSurface`, `RowEq-AdamH` (`logit_softcap=0`), `CtxHomoConj`, `U
 """
 import os
 
-# Compliance Fix #5: Forced per-PID/rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
+# Compliance Fix #5: Forced per-PID/rank isolated /tmp JIT & TMPDIR caches BEFORE `import torch` / `triton` (survives 0o000 outer TMPDIR & GPFS lock races)
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
+os.environ["TMPDIR"] = f"{_jit_root}/tmp"
 os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
 os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+for _jit_d in (os.environ["TMPDIR"], os.environ["TRITON_CACHE_DIR"], os.environ["TORCHINDUCTOR_CACHE_DIR"], os.environ["TORCH_EXTENSIONS_DIR"]):
+    os.makedirs(_jit_d, exist_ok=True)
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -2516,7 +2519,10 @@ def calibrate_k2_ensemble_val(lp_a: np.ndarray, lp_b: np.ndarray, total_bytes: i
     if lp_a is None or lp_b is None or total_bytes <= 0 or lp_a.shape != lp_b.shape:
         return {
             "w_a": 0.5, "w_b": 0.5, "tau_a": 1.0, "tau_b": 1.0,
+            "logit_scale_a": 1.0, "logit_scale_b": 1.0,
+            "weights": [0.5, 0.5], "taus": [1.0, 1.0], "logit_scales": [1.0, 1.0],
             "mix_bpb": 99.0, "solo_a_bpb": 99.0, "solo_b_bpb": 99.0,
+            "solo_bpbs": [99.0, 99.0], "solo_raw_bpbs": [99.0, 99.0],
             "solo_a_raw_bpb": 99.0, "solo_b_raw_bpb": 99.0,
             "delta_vs_best_solo": 0.0, "val_bytes": int(total_bytes),
         }

@@ -5,7 +5,7 @@
   "lane": "60m-fast",
   "budget_seconds": 3600,
   "submission_tar": "/workspace/exp10a_60m_inkling1p_fourier18l.tar.gz",
-  "submission_sha256": "ffde9ad65d86457ef08418927713e1449841e691269cfa5773f7837fe73856c4",
+  "submission_sha256": "d606c560cf2d1dc4b73b2b4074be5bb154517c5d732af68e6cd30fab57213274",
   "builds_on": [
     "sr-62/exp09a-inkling1p-nextt-60m@20dfee00",
     "sr-72/wip@27c96634",
