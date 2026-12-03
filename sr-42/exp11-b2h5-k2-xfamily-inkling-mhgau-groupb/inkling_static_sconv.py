@@ -486,7 +486,7 @@ def canon_sconv_ds_fwd_op(x: torch.Tensor, w3: torch.Tensor, doc_start: torch.Te
 
 @canon_sconv_ds_fwd_op.register_fake
 def _(x, w3, doc_start):
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr54::canon_sconv_ds_bwd", mutates_args=())
@@ -524,7 +524,10 @@ def canon_sconv_ds_bwd_op(
 
 @canon_sconv_ds_bwd_op.register_fake
 def _(gy, x, w3, doc_start):
-    return torch.empty_like(x), torch.empty_like(w3).contiguous()
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(w3.shape, dtype=w3.dtype, device=w3.device),
+    )
 
 
 def _setup_canon_ds(ctx, inputs, output):
