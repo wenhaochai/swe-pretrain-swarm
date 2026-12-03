@@ -1,0 +1,19 @@
+{
+  "digest": "06adb7082dba0da9afe83f5e491f18ee698291fbfab05a14d9dfe6fdb6ab5961",
+  "previous": {
+    "kind": "status",
+    "job": 1,
+    "state": "errored",
+    "failure": {
+      "code": "call_error",
+      "message": "the call's body failed: the run's record says why"
+    },
+    "remaining": {
+      "calls": null,
+      "seconds": null
+    }
+  },
+  "returncode": 0,
+  "stdout": "{\"kind\":\"call\",\"job\":2,\"remaining\":{\"calls\":null,\"seconds\":null}}\n",
+  "stderr": ""
+}
