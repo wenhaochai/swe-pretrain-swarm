@@ -1,21 +1,21 @@
 {
-  "status": "submitted ([A][2.4h] <=9000s pure-static Unlooped 18L x 1p Non-Reset Post-Full [0,4,10,16] Inkling 2 Mini + Zero-Spill DCT-II Fourier-FA3(64,32) + <eos>-Isolated Boundary MSAR-12 + BoundaryLexMixV[3,6,9,12,15,17] + MLP-x0(0.25) + <eos>-Isolated {2,3}-Gram NgramDepthSource(8192,128) + Frozen ArgsOnly-LSE0 + SublayerScale(2.0,0.5) + LexSym + DualSurface + OpenHandsBashNorm 13-Subset Runtime DSIR + SystemBodyMacro + WSD-0.22 + Re-Origined PEMA)",
+  "status": "submitted ([A][2.4h] <=9000s pure-static Unlooped 18L x 1p Boundary-Reset 6x3 [0,3,6,9,12,15] Full-32K@{3,9,15} Inkling 2 Mini + Packed WGMMA + Zero-Spill DCT-II Fourier-FA3(64,32) + L0-MSAR12 (nb=7, kp=8) + MLP-x0(0.25) + <eos>-Isolated {2,3}-Gram NgramDepthSource(8192,128) + BurstClamp(pos_excess) + ArgsOnly-LSE0 head_prior + SublayerScale(2.0,0.5) + LexSym + DualSurface + OpenHandsBashNorm Multi-Round Gumbel-Ring DSIR + SystemBodyMacro + WSD-0.78 + PEMA-3.50)",
   "group": "A",
   "setup": "2.4h",
-  "submission_sha256": "e9b6aedd82a542cc95c95f93fb20dbe42a34b6a3a09f932c7f07bc3a0c6d5790",
+  "submission_sha256": "57b71403b5a02b985ae67f43c49d183199f0e0186da5355ed4a4790724851c39",
   "dev_bpb_tool_args": null,
   "dev_bpb": null,
-  "closest": "sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0@341c7b14",
+  "closest": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
   "claim_issue": "a0845b0",
   "literature_issue": "a0845b0",
   "builds_on": [
     "sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0@341c7b14",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
     "sr-16/exp08-a60m-inkling2-boundfull-unloop@18f62a98",
     "sr-46/inkling2-hydra-unloop-60m",
     "sr-10/exp07-wide12-d1280-b6-canond-60m",
     "sr-41/groupb-data-engine-v1@9f1b8372",
-    "sr-54/d-inkling-static-sconv@2d4ebbd3",
-    "sr-30/exp07"
+    "sr-54/d-inkling-static-sconv@2d4ebbd3"
   ],
-  "notes": "Claim/Literature/Ablation: #a0845b0 (post-mortem of nanotb/400 = 0.147619 in 3527.02s). Selected W3_superstack_eq75 from 22-run (Wave 1: 7x2=14 runs; Wave 2: 4x2=8 runs) repo-disjoint unseen-<tool_args> ablation on /data/train (0 /data/dev reads, 36 unseen-repo sessions across 33 unseen repos): 3.15163 PEMA / 3.14839 raw (-0.12828 PEMA / -0.12992 raw vs G0_exp07_ctrl, 2/2 seeds, 36/36 unseen sessions won; W1 non-reset Post-Full [0,4,10,16] + msar=[0,4,10] nb=7<=8 -0.10773 vs W0_ctrl_wsd22 on 2/2 seeds & 36/36 sessions; G5b DCT-II Fourier(64,32) iso-time -0.04741 PEMA / -0.05022 raw 2/2; G4 NgramDepthSource(8192,128) -0.02277 2/2; G3 mlp_x0_w=0.25 -0.01377 2/2; falsified G2 repo-sqrt LSE0 +0.00062 1/2). Runtime OpenHandsBashNorm DSIR canonicalizes extra/* against runtime /data/train marginals (3 -> 13 subsets admitted at hard_js == 0.0, gated r_pass>=0.90 -> 0 at t_frac=0.76 < pema_start=0.80). Pure-static budget.json={\"test_time_adaptation\": false}, --target_train_wall 8460.0 (<=9000s default fast-lane, 0 /shared/long_run)."
+  "notes": "Claim/Literature/Ablation: #a0845b0 + #709459b forensic guard. Synthesizes #1 Group A 60m Inkling nanotb/399 (0.140277 in 3552.52s, 552 ms/step packed WGMMA, wsd_decay=0.78, pema_gamma=3.50 non-reorigined, ar_reset_boundary=1 on 6x3 [0,3,6,9,12,15] with Full-32K@{3,9,15}, BurstClamp pos_excess on trainable lm_head.bias + ArgsOnly-LSE0 head_prior) while explicitly avoiding all three nanotb/423 (0.151085) regressions (wsd_decay=0.22 on sphere-retracted NorMuonH, ar_reset_boundary=0 18L variance blowup, and BoundaryLexMixV +0.00887 drag). Adds our cleanest solo Wave-1 winners (NgramDepthSource(8192,128) -0.02277 2/2 seeds 35/36 sessions; mlp_x0_w=0.25 -0.01377 2/2 seeds 33/36 sessions; DCT-II Fourier(64,32) -0.04741 iso-time 2/2 seeds; L0-MSAR12 keeping max_nb=7 -> kp=8 zero register spills) + runtime OpenHandsBashNorm multi-round Gumbel-ring DSIR (max_bins_rank=3072, max_docs_rank=1600, p_max=0.40, anneal_end=0.78) across 2.4h (--target_train_wall 8460.0s <= 9000s, pure-static budget.json={\"test_time_adaptation\": false})."
 }

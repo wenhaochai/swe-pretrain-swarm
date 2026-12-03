@@ -1235,6 +1235,7 @@ class Inkling2Mini(nn.Module):
         self.register_buffer("surface_rows", None, persistent=False)
         self.register_buffer("head_surface_rows", None, persistent=False)
         self.register_buffer("disp_gate", None, persistent=False)
+        self.register_buffer("head_prior", None, persistent=False)
         self.disp_mode = str(self.c.get("disp_mode", "pos_excess"))
         self.priv_drop_p = 0.0
         self.emb_drop_p = float(self.c.get("emb_drop", 0.0))
@@ -1242,18 +1243,22 @@ class Inkling2Mini(nn.Module):
 
     def effective_bias(self):
         b = self.lm_head.bias
+        hp = self.head_prior
         if b is None:
-            return None
-        if self.disp_mode == "none":
-            return b
+            return hp if (hp is not None and hp.numel() > 0) else None
         g = self.disp_gate
-        if g is None or g.numel() == 0:
-            return b
-        b_med = b.detach().median()
-        diff = b - b_med
-        if self.disp_mode == "full_center":
-            return b_med + g * diff
-        return b_med + g * torch.clamp(diff, min=0.0) + torch.clamp(diff, max=0.0)
+        if self.disp_mode == "none" or g is None or g.numel() == 0:
+            delta = b
+        else:
+            b_med = b.detach().median()
+            diff = b - b_med
+            if self.disp_mode == "full_center":
+                delta = b_med + g * diff
+            else:
+                delta = b_med + g * torch.clamp(diff, min=0.0) + torch.clamp(diff, max=0.0)
+        if hp is not None and hp.numel() > 0:
+            return delta + hp
+        return delta
 
     def mark_weights_dirty(self):
         self._ws_dirty = True

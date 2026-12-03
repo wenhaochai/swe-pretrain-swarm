@@ -97,10 +97,10 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
-    ap.add_argument("--lr_mult", type=float, default=0.86)
+    ap.add_argument("--lr_mult", type=float, default=0.90)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    # Pure-Static `D=1024` Unlooped 18-Layer Inkling 2 Mini (`W3_superstack_eq75`: Post-Full No-Reset AttnRes + DCT-II Fourier + BoundaryLexMixV + MLP-x0 + Ngram0)
+    # Pure-Static `D=1024` Unlooped 18-Layer Inkling 2 Mini (Boundary-Reset 6x3 Full-32K @ {3,9,15} + DCT-II Fourier + MLP-x0 + Ngram0 + L0-MSAR12)
     ap.add_argument("--layers", type=int, default=18)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--mlp_dim", type=int, default=3072)
@@ -117,10 +117,10 @@ def parse():
     ap.add_argument("--loop_start", type=int, default=3)
     ap.add_argument("--loop_end", type=int, default=15)
     ap.add_argument("--attn_res_block", type=int, default=3)
-    ap.add_argument("--ar_reset_boundary", type=int, default=0)
-    ap.add_argument("--boundary_layers", type=str, default="0,4,10,16")
-    ap.add_argument("--msar_layers", type=str, default="0,4,10")
-    ap.add_argument("--lexmix_layers", type=str, default="3,6,9,12,15,17")
+    ap.add_argument("--ar_reset_boundary", type=int, default=1)
+    ap.add_argument("--boundary_layers", type=str, default="0,3,6,9,12,15")
+    ap.add_argument("--msar_layers", type=str, default="0")
+    ap.add_argument("--lexmix_layers", type=str, default="")
     ap.add_argument("--lexmix_gate_dim", type=int, default=32)
     ap.add_argument("--lexmix_gate_bias_init", type=float, default=-1.5)
     ap.add_argument("--mlp_x0_anchor_init", type=float, default=0.25)
@@ -135,13 +135,13 @@ def parse():
     ap.add_argument("--mlp_out_scale_init", type=float, default=0.5)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
-    # Constant-32K/GPU 2-Stage Progressive Context (`(16384,16)->(32768,8)`) + SDE Step/Beta2 + Clock-WSD-0.22 + MomCooldown
+    # Constant-32K/GPU 2-Stage Progressive Context (`(16384,16)->(32768,8)`) + SDE Step/Beta2 + Clock-WSD-0.78 + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage1_end", type=float, default=0.12)
-    ap.add_argument("--stage2_end", type=float, default=0.78)
+    ap.add_argument("--stage2_end", type=float, default=0.68)
     ap.add_argument("--stage3_double_batch", type=int, default=0)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.22)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
@@ -182,7 +182,7 @@ def parse():
     ap.add_argument("--w_user", type=float, default=0.28)
     ap.add_argument("--w_sys", type=float, default=0.04)
     ap.add_argument("--w_tool", type=float, default=0.11)
-    ap.add_argument("--anneal_start", type=float, default=0.72)
+    ap.add_argument("--anneal_start", type=float, default=0.68)
     ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
@@ -197,22 +197,22 @@ def parse():
     ap.add_argument("--use_head_bias", type=int, default=1)
     ap.add_argument("--head_bias_init", type=str, default="args_lse0")
     ap.add_argument("--head_bias_prior_mpt", type=float, default=8.0)
-    ap.add_argument("--head_bias_wd", type=float, default=0.0)
-    ap.add_argument("--head_bias_lr_scale", type=float, default=0.0)
-    ap.add_argument("--disp_mode", type=str, default="none")
+    ap.add_argument("--head_bias_wd", type=float, default=0.02)
+    ap.add_argument("--head_bias_lr_scale", type=float, default=1.0)
+    ap.add_argument("--disp_mode", type=str, default="pos_excess")
     ap.add_argument("--disp_d0", type=float, default=2.0)
     ap.add_argument("--disp_kappa", type=float, default=3.0)
     ap.add_argument("--use_extra_dsir", type=int, default=1)
     ap.add_argument("--extra_hard_js_max", type=float, default=0.30)
     ap.add_argument("--extra_soft_js_max", type=float, default=0.68)
-    ap.add_argument("--extra_max_docs_rank", type=int, default=1200)
-    ap.add_argument("--extra_max_bins_rank", type=int, default=2048)
+    ap.add_argument("--extra_max_docs_rank", type=int, default=1600)
+    ap.add_argument("--extra_max_bins_rank", type=int, default=3072)
     ap.add_argument("--extra_boot_docs", type=int, default=64)
     ap.add_argument("--extra_r_trigger", type=float, default=0.90)
     ap.add_argument("--extra_r_tau", type=float, default=0.75)
-    ap.add_argument("--extra_p_max", type=float, default=0.36)
+    ap.add_argument("--extra_p_max", type=float, default=0.40)
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.76)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.78)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--wd_emb", type=float, default=0.04)
     ap.add_argument("--head_dropout", type=float, default=0.03)
@@ -228,11 +228,11 @@ def parse():
     ap.add_argument("--pema_enable", type=int, default=1)
     ap.add_argument("--pema_start", type=float, default=0.80)
     ap.add_argument("--pema_every", type=int, default=4)
-    ap.add_argument("--pema_gamma", type=float, default=1.94)
+    ap.add_argument("--pema_gamma", type=float, default=3.50)
     ap.add_argument("--temp_cal", type=int, default=1)
     ap.add_argument("--val_docs", type=int, default=32)
     ap.add_argument("--seen_eval_docs", type=int, default=8)
-    ap.add_argument("--eval_milestones", type=str, default="4345,10000")
+    ap.add_argument("--eval_milestones", type=str, default="5994,10500")
     ap.add_argument("--eval_wall_milestones", type=str, default="3420")
     ap.add_argument("--target_train_wall", type=float, default=8460.0)
     ap.add_argument("--max_steps", type=int, default=0)
@@ -3534,8 +3534,7 @@ def _run_main():
                 rank=rank, world=world, device=device, use_ddp=use_ddp,
                 mpt=float(args.head_bias_prior_mpt),
             )
-            with torch.no_grad():
-                model.lm_head.bias.data.copy_(b_lse0.to(dtype=model.lm_head.bias.dtype))
+            model.head_prior = b_lse0.to(device=device, dtype=torch.float32)
             bias_stats["frozen"] = bool(float(args.head_bias_lr_scale) <= 0.0)
             disp_stats["head_bias_prior"] = bias_stats
         if model.lm_head.bias is not None and float(args.head_bias_lr_scale) <= 0.0:
@@ -3874,8 +3873,7 @@ def _run_main():
             if args.swa_enable and do_swa_snap and lr_cur > 0.0 and t_frac_cur >= float(args.swa_start):
                 opt.swa_update()
             if args.pema_enable and do_pema_snap and lr_cur > 0.0 and t_frac_cur >= float(args.pema_start):
-                u_pema = max(0.04, min(1.0, (t_frac_cur - float(args.pema_start)) / max(1e-3, 1.0 - float(args.pema_start))))
-                opt.pema_update(u_pema, gamma=float(args.pema_gamma))
+                opt.pema_update(t_frac_cur, gamma=float(args.pema_gamma))
 
             if mtp_active:
                 if mtp_work is not None:
@@ -4120,8 +4118,7 @@ def _run_main():
                         rank=rank, world=world, device=device, use_ddp=use_ddp,
                         mpt=float(args.head_bias_prior_mpt),
                     )
-                    with torch.no_grad():
-                        model.lm_head.bias.data.copy_(b_lse0.to(dtype=model.lm_head.bias.dtype))
+                    model.head_prior = b_lse0.to(device=device, dtype=torch.float32)
                     bias_stats["frozen"] = bool(float(args.head_bias_lr_scale) <= 0.0)
                     disp_stats["head_bias_prior"] = bias_stats
                 if use_disp_clamp:
@@ -4379,8 +4376,7 @@ def _run_main():
                 if args.swa_enable and opt.swa_count == 0 and lr_cur > 0.0:
                     opt.swa_update()
                 if args.pema_enable and opt.pema_count == 0 and lr_cur > 0.0:
-                    u_pema0 = max(0.04, min(1.0, (t_frac_sched - float(args.pema_start)) / max(1e-3, 1.0 - float(args.pema_start))))
-                    opt.pema_update(u_pema0, gamma=float(args.pema_gamma))
+                    opt.pema_update(t_frac_sched, gamma=float(args.pema_gamma))
                 opt.sync_fp32_to_model()
                 t_swa0 = time.perf_counter()
                 tau_grid = [round(0.88 + 0.02 * k, 4) for k in range(21)] if args.temp_cal else None
@@ -4722,10 +4718,14 @@ def _run_main():
         if model.head_surface_rows is not None and model.head_surface_rows.numel() > 0:
             LEX.fold_surface_rows_(model.lm_head.weight.data, model.head_surface_rows)
             model.head_surface_rows = None
-        if model.lm_head.bias is not None and model.disp_gate is not None and model.disp_gate.numel() > 0:
+        if model.lm_head.bias is not None and (
+            (model.disp_gate is not None and model.disp_gate.numel() > 0)
+            or (model.head_prior is not None and model.head_prior.numel() > 0)
+        ):
             with torch.no_grad():
                 model.lm_head.bias.data.copy_(model.effective_bias().detach())
             model.disp_gate = None
+            model.head_prior = None
         if abs(selected_tau - 1.0) > 1e-6:
             inv_tau = 1.0 / float(selected_tau)
             with torch.no_grad():
