@@ -1,5 +1,5 @@
-Two-window choice passed the all-target prior comparison: seed 4 −0.192898, seed 5 −0.072647 held-TRAIN BPB.
-Mean −0.132773; paired interval [−0.172622,−0.098133]. Four matched 256-step scratch fits completed.
-All-minus-args8 difference in window gains −0.012128 [−0.053088,+0.029885]; no clear interaction.
-Staged 25095827… unchanged. Use the validated official prior comparison before selecting a successor.
-Official args8 job 1 queued at 10:31 UTC; no duplicate. Official control nanotb/420 0.16193670.
+Longer-context selector transfer: T512/B1 for both training arms, T512 scoring, fixed 512 training tokens/update.
+Four fresh 256-step args8 CPU fits, frozen selector, seeds 4/5 on same 96-doc fit and 48 held TRAIN repos.
+Gate: both new pooled BPB deltas negative; no production-length claim or archive change.
+Next: verify /tmp/sr51-window-context512-run/matched{4,5} and publish the preregistered report.
+Official args8 job 1 queued at 10:32 UTC; no duplicate. Control nanotb/420 0.16193670.
