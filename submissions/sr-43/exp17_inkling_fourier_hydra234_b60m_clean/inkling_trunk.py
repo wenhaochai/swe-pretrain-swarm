@@ -44,6 +44,7 @@ CONFIG_INKLING = dict(
     sconv_kernel_size=4,
     sconv_init_std=0.02,
     n_layers_per_attn_res_block=3,
+    ar_reset_boundary=True,
     mlp_gate_softcap=4.0,
     mlp_up_softcap=25.0,
     loop_gate_rank=32,
@@ -615,7 +616,7 @@ def _blk_post_step(blk, attn_out, q_in, hidden_states: torch.Tensor, normed_bloc
     if blk.is_block_boundary:
         normed_br = unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
         mlp_blocks = [*normed_blocks, normed_br]
-        residual = a_f32
+        residual = a_f32 if getattr(blk, "ar_reset_boundary", True) else (block_residual.float() + a_f32)
     else:
         normed_br = None
         mlp_blocks = normed_blocks
@@ -653,6 +654,7 @@ class InklingBlock(nn.Module):
         self.is_sliding = (layer_idx % 6 != _fao)
         self.is_loop_layer = (int(c.get("loop_num_passes", 3)) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
+        self.ar_reset_boundary = bool(c.get("ar_reset_boundary", True))
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext

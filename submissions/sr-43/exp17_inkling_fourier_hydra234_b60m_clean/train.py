@@ -111,6 +111,7 @@ def parse():
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
     ap.add_argument("--full_attn_offset", type=int, default=5)
+    ap.add_argument("--ar_reset_boundary", type=int, default=0)
     ap.add_argument("--use_hydra_out", type=int, default=1)
     ap.add_argument("--hydra_dim", type=int, default=64)
     ap.add_argument("--hydra_gate_init", type=float, default=0.25)
@@ -148,15 +149,15 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.78)
+    ap.add_argument("--wsd_decay", type=float, default=0.22)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
-    # Within-Repo PPS (`sr37`) or Target-Matched Stratified Anti-Repetition Sampling (`tmsars`) + ArgDense Bo3 Windowing
+    # Within-Repo PPS (`sr37`) or Target-Matched Stratified Anti-Repetition Sampling (`tmsars`) + Proportional ArgDense Windowing
     ap.add_argument("--sampler_mode", type=str, default="tmsars", choices=["tmsars", "sr37"])
-    ap.add_argument("--win_mode", type=str, default="argdense", choices=["auto", "sr37", "adaptive_jitter", "golden_part", "argdense"])
+    ap.add_argument("--win_mode", type=str, default="prop_argdense", choices=["auto", "sr37", "adaptive_jitter", "golden_part", "argdense", "prop_argdense"])
     ap.add_argument("--argdense_k", type=int, default=3)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
@@ -1946,6 +1947,38 @@ def build_eval_aligned_bins(
                 full_bins.append([(s_idx, slo, shi, 0)])
             else:
                 short_segs.append((-n, s_idx, slo, shi, 0))
+        elif win_mode == "prop_argdense":
+            max_lo = n - T
+            hv = (int(sess_hashes[s_idx]) & 0xFFFFFFFF) if sess_hashes is not None else ((s_idx * 2654435761) & 0xFFFFFFFF)
+            warm_ad = min(max(0, int(ctx_warmup)), T // 4)
+            h_mix1 = ((hv ^ ((int(epoch) * 2246822519 + 3266489917) & 0xFFFFFFFF)) * 2654435761) & 0xFFFFFFFF
+            if arg_blk_psum is not None and n_psum > 0 and max_lo > 0:
+                cands = np.arange(0, max_lo + 1, 256, dtype=np.int64)
+                if int(cands[-1]) < max_lo:
+                    cands = np.append(cands, max_lo)
+                sf_arr = np.where(cands == 0, 0, np.minimum(cands, warm_ad))
+                b_a = np.minimum(n_psum, (slo + cands + sf_arr) >> 8)
+                b_b = np.minimum(n_psum, (slo + cands + T) >> 8)
+                n_args = (arg_blk_psum[b_b] - arg_blk_psum[b_a]).astype(np.float64)
+                mean_a = float(n_args.mean())
+                if mean_a > 0.0:
+                    w = n_args + 0.15 * mean_a
+                    cdf = np.cumsum(w)
+                    u = (float(h_mix1) / 4294967296.0) * float(cdf[-1])
+                    pick_i = min(len(cands) - 1, int(np.searchsorted(cdf, u, side="right")))
+                else:
+                    pick_i = int((h_mix1 * len(cands)) >> 32)
+                base_lo = int(cands[pick_i])
+                jit_hi = min(255, max_lo - base_lo)
+                if jit_hi > 0:
+                    h_mix2 = ((h_mix1 ^ 0x9E3779B9) * 2246822519) & 0xFFFFFFFF
+                    lo = base_lo + int((h_mix2 * (jit_hi + 1)) >> 32)
+                else:
+                    lo = base_lo
+            else:
+                lo = int((h_mix1 * (max_lo + 1)) >> 32)
+            sf = 0 if lo == 0 else min(lo, warm_ad)
+            full_bins.append([(s_idx, slo + lo, slo + lo + T, sf)])
         elif win_mode == "argdense":
             max_lo = n - T
             hv = (int(sess_hashes[s_idx]) & 0xFFFFFFFF) if sess_hashes is not None else ((s_idx * 2654435761) & 0xFFFFFFFF)
@@ -2536,7 +2569,7 @@ def clock_wsd_schedule(
     t_frac: float,
     peak_lr: float,
     warmup_steps: int = 30,
-    wsd_decay: float = 0.78,
+    wsd_decay: float = 0.22,
     min_lr_frac: float = 0.015,
     anneal_start: float = 0.68,
     anneal_min: float = 0.30,
@@ -2715,9 +2748,9 @@ def _run_main():
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
         # 4. Join overlapped metadata scan + Selection Plan (`tmsars` or `sr37`) + Unseen Holdout Split
-        eff_win_mode = ("argdense" if args.sampler_mode == "tmsars" else "sr37") if args.win_mode == "auto" else args.win_mode
-        eff_ctx_warmup = int(args.tmsars_ctx_warmup) if eff_win_mode in ("adaptive_jitter", "golden_part", "argdense") else int(args.ctx_warmup)
-        arg_blk_psum = build_arg_block_psum(cats_mmap, block=256) if eff_win_mode == "argdense" else None
+        eff_win_mode = ("prop_argdense" if args.sampler_mode == "tmsars" else "sr37") if args.win_mode == "auto" else args.win_mode
+        eff_ctx_warmup = int(args.tmsars_ctx_warmup) if eff_win_mode in ("adaptive_jitter", "golden_part", "argdense", "prop_argdense") else int(args.ctx_warmup)
+        arg_blk_psum = build_arg_block_psum(cats_mmap, block=256) if eff_win_mode in ("argdense", "prop_argdense") else None
         force_one_per_repo = (args.sampler_mode == "sr37")
 
         if rank == 0:
@@ -3127,6 +3160,7 @@ def _run_main():
                 "attn_scale_init": float(args.attn_scale_init),
                 "mlp_scale_init": float(args.mlp_scale_init),
                 "full_attn_offset": int(args.full_attn_offset),
+                "ar_reset_boundary": bool(args.ar_reset_boundary),
                 "use_hydra_out": bool(args.use_hydra_out),
                 "hydra_dim": int(args.hydra_dim),
                 "hydra_gate_init": float(args.hydra_gate_init),
@@ -3167,6 +3201,7 @@ def _run_main():
                     "attn_scale_init": float(args.attn_scale_init),
                     "mlp_scale_init": float(args.mlp_scale_init),
                     "full_attn_offset": int(args.full_attn_offset),
+                    "ar_reset_boundary": bool(args.ar_reset_boundary),
                     "use_hydra_out": bool(args.use_hydra_out),
                     "hydra_dim": int(args.hydra_dim),
                     "hydra_gate_init": float(args.hydra_gate_init),
@@ -3500,6 +3535,7 @@ def _run_main():
                     attn_scale_init=float(spec.get("attn_scale_init", 2.0)),
                     mlp_scale_init=float(spec.get("mlp_scale_init", 0.5)),
                     full_attn_offset=int(spec.get("full_attn_offset", 5)),
+                    ar_reset_boundary=bool(spec.get("ar_reset_boundary", False)),
                     use_hydra_out=bool(spec.get("use_hydra_out", False)),
                     hydra_dim=int(spec.get("hydra_dim", 64)),
                     hydra_gate_init=float(spec.get("hydra_gate_init", 0.25)),
