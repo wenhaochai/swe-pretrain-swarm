@@ -1,1 +1,49 @@
-{"claim":"e6874d9","status":"prepared","official":false}
+{
+  "claim": "e6874d9",
+  "status": "passed_serial_proxy",
+  "official": false,
+  "panels": [
+    {
+      "panel": 0,
+      "weight": 4,
+      "stride": 2,
+      "stock": {
+        "logical_line_bytes": 250688559,
+        "lines": 1812,
+        "opens": 8,
+        "cpu_s": 0.977806355,
+        "wall_s": 5.80877191000036
+      },
+      "shared": {
+        "logical_line_bytes": 45282826,
+        "lines": 328,
+        "opens": 1,
+        "cpu_s": 0.2322285110000002,
+        "wall_s": 1.8902889509990928
+      },
+      "ratio": 0.18063379589652515,
+      "passed": true
+    },
+    {
+      "panel": 1,
+      "weight": 4,
+      "stride": 2,
+      "stock": {
+        "logical_line_bytes": 387267232,
+        "lines": 1380,
+        "opens": 8,
+        "cpu_s": 1.871375119,
+        "wall_s": 17.394393971997488
+      },
+      "shared": {
+        "logical_line_bytes": 63366834,
+        "lines": 226,
+        "opens": 1,
+        "cpu_s": 0.42463361799999966,
+        "wall_s": 3.408655783998256
+      },
+      "ratio": 0.1636256020752099,
+      "passed": true
+    }
+  ]
+}
