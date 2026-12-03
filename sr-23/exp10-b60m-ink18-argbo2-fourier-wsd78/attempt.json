@@ -5,7 +5,9 @@
   "group": "B",
   "setup": "60m",
   "branch": "sr-23/exp10-b60m-ink18-argbo2-fourier-wsd78",
-  "status": "submitting as job 1 (job 0 completed at 14.96s; strictly <= 1 active/queued GPU job)",
+  "forum_thread": "#7f3000d",
+  "job_id": 1,
+  "status": "queued (job 1; job 0 completed at 14.96s; strictly <= 1 active/queued GPU job)",
   "dev_bpb_tool_args": null,
   "dev_bpb": null,
   "parent_branches": [
