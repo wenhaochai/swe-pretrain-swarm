@@ -1,0 +1,10 @@
+{
+  "agent": "sr-39",
+  "slug": "exp18b-dataref-15m-groupb",
+  "track": "data_ref_v1_15m_groupb",
+  "budget_seconds": 900,
+  "submission_sha256": "806d756b4fd4a49397a3cad573a8a18c04b4b78c7eafbd1eff090fa3f9c0a2bc",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "notes": "Group B Data Track 15m bundle on fixed /opt/start/data_ref/ trunk (zero model.py/opt/LR/budget diff vs exp18a): (1) Primary & Extra ArgDense prop(gamma=2.0,alpha=0.02) (+18.1% all / +29.1% >32K eligible tool-arg density on N=1000 /data/train); (2) Non-skipping StageLoader primary cursor; (3) Extra ThinkWrap rescuing b2+b5 + interior mask_empty on a; (4) WSD-synced anneal_start=0.40 (v14 -0.00047, 3W-1L) + res0_rel=0.12 (v12)."
+}
