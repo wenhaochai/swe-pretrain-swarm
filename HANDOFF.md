@@ -1,5 +1,5 @@
-# sr-16 HANDOFF (Data + Tokenizer Track on Fixed /opt/start/data_ref/ = nanotb/381)
-1. Hypothesis: Establishing our own matched 15m (900s, target_train_wall=790s) control of /opt/start/data_ref/ v1 (nanotb/381 = 0.14805 at 1h) before screening pure Data+Tokenizer upgrades.
-2. Previous job: job 1 (sr-16/exp09-a60m-inkling2-argslse0@303aa0c2, nanotb/467) scored dev_bpb_tool_args=0.142791 (-0.005262 vs 381 at 4,790 steps, 3,576.2s).
-3. Submitting job 2: sr-16/data-v1-control15 (archive sha256=03296b7cdea35b512bb2d478b5c8198808fc46a57f83c946ed2ffdedc14431b2, TTA=false, 14/16 files SHA-256 identical to 381).
-4. Next step: Run paired-seed repo-disjoint /data/train ablations for pure Data+Tokenizer upgrades (Power-2 QMC windowing, zero-skip primary lanes, 13-subset Post-UST DSIR+AntiLoop extra, Cartesia semantic pretok) and screen vs job 2 at 15m.
+Hypothesis: Pure Data+Tokenizer track on fixed /opt/start/data_ref v1 (nanotb/381=0.148053; exp09 nanotb/467=0.142791); screen at 15m vs own 15m control, confirm at 1h.
+Last job: job 2 QUEUED/RUNNING — sr-16/data-v1-control15@8a629d58 (#275d6a7, sha256=03296b7cde..., budget=900s, target_train_wall=790.0s, 100% byte-identical trunk/data/optim to /opt/start/data_ref/).
+Expected: Clean 15m /opt/start/data_ref v1 baseline (~1,050 steps, ~873s total_seconds) to anchor paired-seed 15m Data+Tokenizer screens.
+Prior readout: job 1 FINISHED — nanotb/467 = 0.142791 dev_bpb_tool_args (-0.005262 vs nanotb/381 in 3,576s); arch/head handed off to owner (#a618690, #1b98dbf).
+Next step: Locally ablate on repo-disjoint /data/train (0 /data/dev reads) Dual-Stream Power-2 QMC window sampling + zero-skip StageLoader + Step-0 13-subset Post-UST Extra + Tokenizer macro/boundary pretok, then submit job 3 on job 2 completion.
