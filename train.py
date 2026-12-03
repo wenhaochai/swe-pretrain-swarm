@@ -106,8 +106,8 @@ def parse():
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--batch", type=int, default=8)  # Global batch at Stage 3 (world=8 -> 1 seq/GPU = 262,144 tok/step)
     ap.add_argument("--lr_mult", type=float, default=0.75)  # D=1024: peak_lr=0.0106 MuonH, 0.00424 Adam
-    # Budget: [B][2.4h] fast-lane <= 9000s (~8450s train + ~52s score + ~498s headroom; default 2.5h slot, no LONG_CAP wait)
-    ap.add_argument("--train_budget_s", type=float, default=8450.0)
+    # Budget: [B][6h] K=3 pure-static 1p DCT-FA3 Inkling ensemble (20700s train + ~180s score + ~720s headroom <= 21600s)
+    ap.add_argument("--train_budget_s", type=float, default=20700.0)
     ap.add_argument("--retok_max_s", type=float, default=95.0)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2400)
@@ -166,10 +166,10 @@ def parse():
     ap.add_argument("--turncrop_off_frac", type=float, default=0.80)
     ap.add_argument("--ctx_reg_floor", type=int, default=0)
     ap.add_argument("--late_batch_ramp_frac", type=float, default=1.01)
-    ap.add_argument("--k_members", type=int, default=1)
+    ap.add_argument("--k_members", type=int, default=3)
     ap.add_argument("--bag_drop_frac", type=float, default=0.08)
-    # L:D:M:H:KV:P[:FA[:BLK]] — Fast 18L x 1p Inkling 2 Mini (308.8M, full=[5,11,17], uncheckpointed <56 GiB)
-    ap.add_argument("--member_specs", type=str, default="18:1024:3072:16:4:1:6:3")
+    # L:D:M:H:KV:P[:FA[:BLK]] — Heterogeneous K=3 1p DCT-FA3 Inkling 2 Mini (all D=1024 16Q/4KV, ckpt=0 <56 GiB)
+    ap.add_argument("--member_specs", type=str, default="18:1024:3072:16:4:1:6:3,24:1024:2560:16:4:1:6:4,16:1024:3584:16:4:1:4:2")
     ap.add_argument("--head_bias_mode", type=str, default="learn_lse0", choices=["none", "fixed_lse0", "learn_lse0"])
     ap.add_argument("--head_bias_mass", type=float, default=4.0)  # Proportional eps = 1/(1+4) = 0.20 sqrt_repo ArgsOnly-LSE0 (#0c5d9ed)
     ap.add_argument("--head_bias_lr_scale", type=float, default=0.15)  # Suite 4A: optimal with args_only_hb=1
@@ -584,6 +584,110 @@ def eval_ens_weights_ddp(
                     mode = "unif_lin_fallback"
                 c_w0, c_bg, c_ap = cands[chosen_ci]
                 return [float(c_w0), round(1.0 - float(c_w0), 6)], float(c_bg), float(c_ap), float(all_bpb[chosen_ci]), float(all_bpb[unif_ci]), mode
+
+    elif k_m == 3:
+        w3_grid = (
+            (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0),
+            (0.40, 0.35, 0.25), (0.40, 0.25, 0.35),
+            (0.35, 0.40, 0.25), (0.25, 0.40, 0.35),
+            (0.35, 0.25, 0.40), (0.25, 0.35, 0.40),
+            (0.38, 0.38, 0.24), (0.38, 0.24, 0.38), (0.24, 0.38, 0.38),
+            (0.46, 0.27, 0.27), (0.27, 0.46, 0.27), (0.27, 0.27, 0.46),
+        )
+        bg_pos_grid = (0.25, 0.35, 0.45, 0.55, 0.70, 1.0)
+        ap_grid = (1.00, 1.03, 1.06)
+        cands, cand_map = [], {}
+        for wi, wv in enumerate(w3_grid):
+            cand_map[(wi, 0.0, 1.00)] = len(cands)
+            cands.append((wv, 0.0, 1.00))
+            for ap in ap_grid:
+                for bg in bg_pos_grid:
+                    cand_map[(wi, bg, ap)] = len(cands)
+                    cands.append((wv, bg, ap))
+        n_cand = len(cands)
+        docs_sorted = sorted(eval_docs, key=lambda d: len(d["ids"]))
+        fit_wins, fit_bytes = _build_eval_windows(docs_sorted[0::2], seq_len)
+        ver_wins, ver_bytes = _build_eval_windows(docs_sorted[1::2], seq_len)
+        if fit_bytes > 0.0 and ver_bytes > 0.0:
+            tagged_wins = (
+                [(d, lo, hi, sf, 0) for (d, lo, hi, sf) in fit_wins]
+                + [(d, lo, hi, sf, 1) for (d, lo, hi, sf) in ver_wins]
+            )
+            acc = torch.zeros(2 * n_cand + 2, dtype=torch.float64, device=device)
+            if rank == 0:
+                acc[2 * n_cand] = fit_bytes
+                acc[2 * n_cand + 1] = ver_bytes
+            chunk = 4096
+            with M.uncompiled_blocks():
+                for doc, lo, hi, sf, fold_id in tagged_wins[rank::world]:
+                    ids_np = doc["ids"]
+                    a_mask = doc["a_mask"]
+                    ids_2d = torch.from_numpy(ids_np[lo:hi].astype(np.int64)).unsqueeze(0).to(device)
+                    T_w = hi - lo
+                    sel_np = a_mask[lo:hi][sf:T_w]
+                    if not np.any(sel_np):
+                        continue
+                    sel_t = torch.from_numpy(sel_np).to(device=device, dtype=torch.bool)
+                    y_sel = ids_2d[0, sf:T_w][sel_t]
+                    n_sel = int(y_sel.numel())
+                    if n_sel == 0:
+                        continue
+                    lg_all = [wrappers[k].logits(ids_2d)[0][sf - 1:T_w - 1][sel_t] for k in range(3)]
+                    base_off = fold_id * n_cand
+                    for s in range(0, n_sel, chunk):
+                        e = min(n_sel, s + chunk)
+                        lp0 = F.log_softmax(lg_all[0][s:e].float(), dim=-1)
+                        lp1 = F.log_softmax(lg_all[1][s:e].float(), dim=-1)
+                        lp2 = F.log_softmax(lg_all[2][s:e].float(), dim=-1)
+                        y_c = y_sel[s:e].unsqueeze(1)
+                        lp0_y = lp0.gather(1, y_c).squeeze(1).double()
+                        lp1_y = lp1.gather(1, y_c).squeeze(1).double()
+                        lp2_y = lp2.gather(1, y_c).squeeze(1).double()
+                        buf_base = torch.empty_like(lp0)
+                        buf_ap = torch.empty_like(lp0)
+                        for wi, (w0, w1, w2) in enumerate(w3_grid):
+                            lp_lin_y = torch.logaddexp(
+                                torch.logaddexp(lp0_y + math.log(w0), lp1_y + math.log(w1)),
+                                lp2_y + math.log(w2),
+                            )
+                            acc[base_off + cand_map[(wi, 0.0, 1.00)]] += (-lp_lin_y.sum() / ln2)
+                            torch.mul(lp0, w0, out=buf_base)
+                            buf_base.add_(lp1, alpha=w1)
+                            buf_base.add_(lp2, alpha=w2)
+                            lp_base_y = w0 * lp0_y + w1 * lp1_y + w2 * lp2_y
+                            for ap in ap_grid:
+                                if abs(ap - 1.0) <= 1e-8:
+                                    lse_poe = torch.logsumexp(buf_base, dim=-1).double()
+                                    lp_poe_y = lp_base_y - lse_poe
+                                else:
+                                    torch.mul(buf_base, ap, out=buf_ap)
+                                    lse_poe = torch.logsumexp(buf_ap, dim=-1).double()
+                                    lp_poe_y = ap * lp_base_y - lse_poe
+                                for bg in bg_pos_grid:
+                                    ci = cand_map[(wi, bg, ap)]
+                                    lp_c = lp_poe_y if bg >= 1.0 - 1e-7 else torch.logaddexp(
+                                        lp_lin_y + math.log(1.0 - bg), lp_poe_y + math.log(bg)
+                                    )
+                                    acc[base_off + ci] += (-lp_c.sum() / ln2)
+            if use_ddp:
+                dist.all_reduce(acc, op=dist.ReduceOp.SUM)
+            v = acc.cpu().tolist()
+            tot_fit, tot_ver = v[2 * n_cand], v[2 * n_cand + 1]
+            tot_all = tot_fit + tot_ver
+            if tot_fit > 0.0 and tot_ver > 0.0:
+                fit_bpb = [v[i] / tot_fit for i in range(n_cand)]
+                ver_bpb = [v[n_cand + i] / tot_ver for i in range(n_cand)]
+                all_bpb = [(v[i] + v[n_cand + i]) / tot_all for i in range(n_cand)]
+                unif_ci = cand_map[(0, 0.0, 1.00)]
+                best_fit_ci = int(min(range(n_cand), key=lambda i: fit_bpb[i]))
+                if (fit_bpb[unif_ci] - fit_bpb[best_fit_ci]) >= 1e-4 and (ver_bpb[unif_ci] - ver_bpb[best_fit_ci]) >= 1e-4:
+                    chosen_ci = best_fit_ci
+                    mode = f"oos_k3_grid(fit_d={fit_bpb[best_fit_ci]-fit_bpb[unif_ci]:+.5f},ver_d={ver_bpb[best_fit_ci]-ver_bpb[unif_ci]:+.5f})"
+                else:
+                    chosen_ci = unif_ci
+                    mode = "unif_lin_fallback"
+                c_wv, c_bg, c_ap = cands[chosen_ci]
+                return [round(float(x), 6) for x in c_wv], float(c_bg), float(c_ap), float(all_bpb[chosen_ci]), float(all_bpb[unif_ci]), mode
 
     return [1.0 / k_m] * k_m, 0.0, 1.0, 0.0, 0.0, "uniform"
 
