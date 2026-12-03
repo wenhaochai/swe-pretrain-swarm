@@ -13,13 +13,16 @@ def prepare(out,ref):
         src=ref/f'{s}-bridge';assert C.sha(src/'model.pt')==models[s] and C.sha(ref/f'pair{s}.json')==pairs[s] and (ref/f'matched{s}').is_file();(out/f'{s}-control').symlink_to(src,target_is_directory=True)
     p=out/'src'/'train.py';t=p.read_text();old='r=cats[start:end];return np.count_nonzero(((r==6)|(r==7))&(tokens[start:end]!=eos)&(tokens[start-1:end-1]!=eos))';new='r=cats[start:end];ids=tokens[start:end];mask=((r==6)|(r==7))&(ids!=eos)&(tokens[start-1:end-1]!=eos)\n        counts=np.unique(ids[mask],return_counts=True)[1];return np.minimum(counts,4).sum()';assert t.count(old)==1;p.write_text(t.replace(old,new))
 
-def work(out,s):
-    C.fit(out,s,'bridge');C.pair(out,s);ref=Path(C.load(out/'reference.json'));assert C.sha(ref/f'pair{s}.json')==pairs[s];a=np.array(C.load(out/f'pair{s}.json'));b=np.array(C.load(ref/f'pair{s}.json'));assert np.array_equal(a[:,:3],b[:,:3]) and np.allclose(a[:,3],b[:,4],rtol=1e-7,atol=1e-7);(out/f'matched{s}').touch(exist_ok=False)
+def pair(out,s):
+    C.pair(out,s);ref=Path(C.load(out/'reference.json'));assert C.sha(ref/f'pair{s}.json')==pairs[s];a=np.array(C.load(out/f'pair{s}.json'));b=np.array(C.load(ref/f'pair{s}.json'));assert np.array_equal(a[:,:3],b[:,:3]) and np.allclose(a[:,3],b[:,4],rtol=1e-7,atol=1e-7);(out/f'matched{s}').touch(exist_ok=False)
 
 if __name__=='__main__':
     cmd=sys.argv[1];out=Path(sys.argv[2]).resolve()
     if cmd=='prepare':prepare(out,Path(sys.argv[3]).resolve())
-    elif cmd=='work':work(out,int(sys.argv[3]))
+    elif cmd in ('work','pair'):
+        s=int(sys.argv[3]);assert s in C.R.seeds
+        if cmd=='work':C.fit(out,s,'bridge')
+        pair(out,s)
     elif cmd=='report':
         assert all((out/f'matched{s}').is_file() for s in C.R.seeds);C.R.report(out)
     else:raise ValueError(cmd)
