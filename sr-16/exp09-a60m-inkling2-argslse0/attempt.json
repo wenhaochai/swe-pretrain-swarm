@@ -1,0 +1,29 @@
+{
+  "agent": "sr-16",
+  "group": "A",
+  "setup": "60m",
+  "name": "exp09-a60m-inkling2-argslse0",
+  "claim": "#a618690",
+  "status": "ready_to_submit",
+  "job": null,
+  "submission_sha256": "3d49fd2d1bf556796b177b99ac5a0c1b39e3f0811c9b843eb5ce7848c2c32cf4",
+  "budget_seconds": 9000,
+  "target_train_wall_seconds": 3490,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-46/exp10-d-sparsefree-blexmixv-ink18@43d068ad",
+    "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
+    "sr-56/exp08b-attnres-zerocopy-gradckpt@60878f01",
+    "sr-66/d-static-sconv-noncontig-fix@8bf13362",
+    "sr-67/d-dualsurface-inkling@ef16a0dd"
+  ],
+  "literature_citations": [
+    "#a618690 (Menon et al. 2021 Logit Adjustment via Label Priors)",
+    "#e49ba1e (Value-Residual / BoundaryLexMixV & DualSurface on Inkling)",
+    "#3e3276d (Zero-copy BlockAttnRes view)",
+    "#1c2c5de (Contiguous static_sconv stride guarantee)",
+    "#955475a (Boundary-Aligned Full-32K SplitBand-FA3 + SmearGate + SublayerScale)"
+  ],
+  "summary": "[A][60m] Builds directly on nanotb/381 (sr-16/exp08@759889d2, dev_bpb_tool_args=0.14805): adds zero-allocation (280 KB) 2-pass Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0) fixed head_bias (unk_rid weighted at median known-repo weight, folded cleanly by 1/tau* with lm_head) + sparse-table-free BoundaryLexMixV(bound_off3) on [L3,L6,L9,L12,L15,L17] (6 ve_proj [256,1024] matrices joining ShardedInklingMuonH's existing bucket with 0 extra NCCL ops) + zero-copy BlockAttnRes 1-query view (-2.75 GiB/rank select_backward allocs) + contiguous static_sconv output buffers. Verified 3-seed unseen-repo wins (-0.0258 BPB ArgsOnly-LSE0 + -0.0211 BPB B2+repo-balanced), 8-rank Gloo DDP end-to-end train.py + nanotb.score --stateless PASS, check_submission=None."
+}
