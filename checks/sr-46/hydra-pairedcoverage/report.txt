@@ -1,0 +1,7 @@
+crop targets/byte 0.39583066888348895 gainLR-standard bits/arg target -0.036029126432633375
+whole targets/byte 0.46635011153008654 gainLR-standard bits/arg target 0.037313457518006146
+mean contributions (repo byte weights, argument targets/byte, within-repo bits/arg-target contrast): -0.001021789 -0.000157413 +0.032841770 sum +0.031662568
+put crop loss contrast under whole weights AND whole target densities: -0.021317618
+crop per-repo negative / positive argument contrasts 25 7
+whole per-repo negative / positive argument contrasts 7 25
+repo signs crop -> whole (gain wins both, win to loss, loss to win, loses both): 6 19 1 6
