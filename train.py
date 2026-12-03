@@ -78,25 +78,32 @@ def parse():
     ap.add_argument("--loop_end", type=int, default=15)
     ap.add_argument("--loop_passes", type=int, default=1)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
-    ap.add_argument("--checkpoint_loop", type=int, default=1)
+    ap.add_argument("--checkpoint_loop", type=int, default=0)
+    ap.add_argument("--no_ckpt_max_gib", type=float, default=66.0)
     ap.add_argument("--use_split_ckpt", type=int, default=1)
     ap.add_argument("--split_far", type=int, default=1)
+    ap.add_argument("--full_attn_offset", type=int, default=5)
     ap.add_argument("--indep_head_init", type=int, default=1)
     ap.add_argument("--use_smear", type=int, default=0)
-    ap.add_argument("--head_marginal", type=str, default="mix",
+    ap.add_argument("--attn_res_scale", type=float, default=1.0)
+    ap.add_argument("--mlp_res_scale", type=float, default=1.0)
+    ap.add_argument("--mlp_x0_scale", type=float, default=0.25)
+    ap.add_argument("--mlp_x0_learnable", type=int, default=1)
+    ap.add_argument("--head_marginal", type=str, default="args_only",
                     choices=["none", "loss_weighted", "args_only", "mix"])
     ap.add_argument("--head_marginal_alpha", type=float, default=0.85)
-    ap.add_argument("--head_marginal_eps", type=float, default=0.20)
+    ap.add_argument("--head_marginal_eps", type=float, default=0.1111111111111111)
     ap.add_argument("--head_marginal_mass", type=float, default=8.0)
+    ap.add_argument("--head_marginal_repo_bal", type=int, default=1)
     # Optimizer & WSD schedule
-    ap.add_argument("--lr_mult", type=float, default=0.90)
+    ap.add_argument("--lr_mult", type=float, default=1.00)
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage3_double", type=int, default=0)
     ap.add_argument("--stage1_end", type=float, default=0.12)
     ap.add_argument("--stage2_end", type=float, default=0.55)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.76)
-    ap.add_argument("--decay_shape", type=str, default="1-sqrt", choices=["1-sqrt", "linear", "cosine", "air"])
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
+    ap.add_argument("--decay_shape", type=str, default="linear", choices=["1-sqrt", "linear", "cosine", "air"])
     ap.add_argument("--air_alpha_frac", type=float, default=0.125)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
@@ -112,6 +119,8 @@ def parse():
     ap.add_argument("--extra_families", type=str, default="all",
                     choices=["none", "native", "native+bash", "native+bash_raw", "bash_only", "all"])
     ap.add_argument("--extra_p_max", type=float, default=0.36)
+    ap.add_argument("--extra_min_pass", type=float, default=1.00)
+    ap.add_argument("--extra_pass_ramp", type=float, default=0.30)
     ap.add_argument("--extra_ramp_in", type=float, default=0.03)
     ap.add_argument("--extra_anneal_start", type=float, default=0.55)
     ap.add_argument("--extra_anneal_end", type=float, default=0.76)
@@ -134,8 +143,8 @@ def parse():
     ap.add_argument("--z_loss_coeff", type=float, default=2e-4)
     ap.add_argument("--neftune_eta", type=float, default=0.0)
     ap.add_argument("--noncopy_tok_drop", type=float, default=0.0)
-    ap.add_argument("--emb_drop", type=float, default=0.04)
-    ap.add_argument("--head_drop", type=float, default=0.04)
+    ap.add_argument("--emb_drop", type=float, default=0.0)
+    ap.add_argument("--head_drop", type=float, default=0.0)
     ap.add_argument("--drop_min_frac", type=float, default=0.0)
     ap.add_argument("--sub10_proxy", type=int, default=0)
     ap.add_argument("--reg_anneal_start", type=float, default=0.55)
@@ -464,6 +473,8 @@ def compute_head_marginal_bias(
     prior_mass: float = 8.0,
     max_docs: int = 4096,
     seed: int = 0,
+    repos_arr=None,
+    repo_bal: bool = False,
 ) -> np.ndarray:
     """Computes corpus-size-invariant LSE=0 smoothed log-marginal prior over non-holdout `/data/train` (`< 0.2s`).
     For `mode == 'mix'`: `q = (1 - eps) * ((1 - alpha) * p_lw + alpha * p_ao) + eps / V`, shifted to `logsumexp == 0`.
@@ -477,12 +488,22 @@ def compute_head_marginal_bias(
         pick = np.sort(rng.choice(len(cand), size=max_docs, replace=False))
         cand = [cand[int(j)] for j in pick]
 
+    if repo_bal and repos_arr is not None:
+        from collections import Counter
+        rc = Counter(str(repos_arr[i]) for i in cand if repos_arr[i])
+        doc_weights = [
+            (1.0 / math.sqrt(max(1, rc.get(str(repos_arr[i]), 1)))) if repos_arr[i] else 1.0
+            for i in cand
+        ]
+    else:
+        doc_weights = [1.0] * len(cand)
+
     need_lw = mode in ("loss_weighted", "mix")
     need_ao = mode in ("args_only", "mix")
     counts_lw = np.zeros(V, dtype=np.float64) if need_lw else None
     counts_ao = np.zeros(V, dtype=np.float64) if need_ao else None
     w_lut = np.asarray(cat_weights, dtype=np.float64)
-    for s_idx in cand:
+    for s_idx, dw in zip(cand, doc_weights):
         slo = int(offs[s_idx, 0])
         shi = int(offs[s_idx, 1])
         ids_s = np.asarray(toks[slo:shi], dtype=np.int64)
@@ -494,11 +515,11 @@ def compute_head_marginal_bias(
         if need_ao:
             m_ao = valid & ((ct == 6) | (ct == 7))
             if np.any(m_ao):
-                counts_ao += np.bincount(tgt[m_ao], minlength=V)
+                counts_ao += dw * np.bincount(tgt[m_ao], minlength=V)
         if need_lw:
             t_v = tgt[valid]
             c_v = np.clip(ct[valid], 0, len(w_lut) - 1)
-            w_v = w_lut[c_v]
+            w_v = w_lut[c_v] * dw
             m_pos = w_v > 0.0
             if np.any(m_pos):
                 counts_lw += np.bincount(t_v[m_pos], weights=w_v[m_pos], minlength=V)
@@ -897,6 +918,11 @@ def main():
         checkpoint_loop=bool(args.checkpoint_loop),
         indep_head_init=bool(args.indep_head_init),
         use_smear=bool(args.use_smear),
+        attn_res_scale=float(args.attn_res_scale),
+        mlp_res_scale=float(args.mlp_res_scale),
+        mlp_x0_scale=float(args.mlp_x0_scale),
+        mlp_x0_learnable=bool(args.mlp_x0_learnable),
+        full_attn_offset=int(args.full_attn_offset),
         use_head_bias=(args.head_marginal != "none"),
         eps=1e-6,
     )
@@ -924,6 +950,8 @@ def main():
                 alpha=float(args.head_marginal_alpha),
                 eps=float(args.head_marginal_eps),
                 prior_mass=float(args.head_marginal_mass), seed=args.seed,
+                repos_arr=(meta[1] if meta is not None else None),
+                repo_bal=bool(args.head_marginal_repo_bal),
             )
             model.head_bias.copy_(torch.from_numpy(hb_np).to(device=device, dtype=torch.float32))
             print(
@@ -972,6 +1000,8 @@ def main():
             f"[model] VE-Free Inkling 2 Mini {args.layers}L (loop [{args.loop_start}:{args.loop_end}]x{args.loop_passes} "
             f"= {len(layer_windows)} visits) x {args.hidden}D (inter={args.mlp_dim}) V={V} "
             f"phys={n_params / 1e6:.2f}M logical_non_emb={p_counts['logical_non_embed_activations'] / 1e6:.2f}M "
+            f"attn_s={args.attn_res_scale:.2f} mlp_s={args.mlp_res_scale:.2f} "
+            f"mlp_x0={args.mlp_x0_scale:.2f}(learn={int(bool(args.mlp_x0_learnable))}) "
             f"windows={layer_windows[:6]}...",
             flush=True,
         )
@@ -1142,11 +1172,18 @@ def main():
     in_cool_phase = False
     cur_T, cur_B, cur_batch_mult = stages[cur_stage]
 
-    # Zero-Idle Runtime Extra-Data Discovery + Multi-Rank Streamer
+    # Zero-Idle Runtime Extra-Data Discovery + Multi-Rank Streamer (lazy when extra_min_pass > 0)
     extra_streamer = None
     extra_subsets_meta = []
+    extra_started = False
     extra_root = os.path.join(train_dir, "extra")
-    if args.extra_families != "none" and args.extra_p_max > 0.0 and os.path.isdir(extra_root):
+    extra_eligible = (args.extra_families != "none") and (args.extra_p_max > 0.0) and os.path.isdir(extra_root)
+
+    def _maybe_start_extra_streamer(reason: str = "setup"):
+        nonlocal extra_streamer, extra_subsets_meta, extra_started
+        if extra_started or (not extra_eligible):
+            return
+        extra_started = True
         t_ex0 = time.perf_counter()
         target_prof = None
         if rank == 0:
@@ -1201,13 +1238,22 @@ def main():
             ]
             if rank == 0:
                 print(
-                    f"[extra] discovered {len(kept_subs)} subsets in {time.perf_counter() - t_ex0:.2f}s "
+                    f"[extra] started ({reason}) {len(kept_subs)} subsets in {time.perf_counter() - t_ex0:.2f}s "
                     f"(families={args.extra_families}, p_max={args.extra_p_max:.2f}, "
-                    f"anneal={args.extra_anneal_start:.2f}->{args.extra_anneal_end:.2f}, "
+                    f"min_pass={args.extra_min_pass:.2f}, anneal={args.extra_anneal_start:.2f}->{args.extra_anneal_end:.2f}, "
                     f"hold_blocked_set={len(hold_repos_canon)}): "
                     + ", ".join(f"{s.name}({s.family[:4]}:w={s.weight:.2f})" for s in kept_subs),
                     flush=True,
                 )
+
+    if extra_eligible and float(args.extra_min_pass) <= 0.0:
+        _maybe_start_extra_streamer(reason="setup")
+    elif extra_eligible and rank == 0:
+        print(
+            f"[extra] pass-gated lazy mode: deferred until primary pass_est >= {max(0.0, float(args.extra_min_pass) - 0.10):.2f} "
+            f"(ramp {float(args.extra_min_pass):.2f}+{float(args.extra_pass_ramp):.2f}, zero <1-epoch dilution)",
+            flush=True,
+        )
 
     def make_loader(T_req, B_req, cool: bool, start_ep=0, start_frac=0.0, extra_prob: float = 0.0):
         return DU.StageLoader(
@@ -1408,13 +1454,66 @@ def main():
 
         return loss_main.detach()
 
-    # ------------------------------------------------------------------ 7. Unclocked Compile Warmup + Eval Warmup + Clean State Reset
+    # ------------------------------------------------------------------ 7. Unclocked Compile Warmup + S3 HBM Preflight + Clean State Reset
     init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+    s3_preflight_peak_gib = 0.0
 
     first_batch = loader.next(device)
     if device.type == "cuda":
         opt.warmup_compiled_helpers()
+        # Collective-free worst-case Stage-3 (1 x fixed_N_loc) HBM preflight when checkpoint_loop=False;
+        # auto-falls back to split_ckpt=1 if any rank OOMs or exceeds no_ckpt_max_gib (zero NCCL hang risk).
+        if not bool(model.c["checkpoint_loop"]):
+            ids_p = first_batch[0]
+            tgt_p = first_batch[5]
+            N_p = int(ids_p.numel())
+            cu_p = torch.tensor([0, N_p], dtype=torch.int32, device=device)
+            w_p = torch.ones((N_p,), dtype=torch.float32, device=device)
+            z_p = torch.zeros((N_p,), dtype=torch.float32, device=device)
+            ws_p = torch.tensor(float(N_p), dtype=torch.float32, device=device)
+            opt.zero_grads()
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
+            oom_local = 0
+            peak_local = 0.0
+            try:
+                h_p = model.hidden(ids_p, cu_p, N_p)
+                loss_p = CK.FusedDenseBF16CE.apply(
+                    h_p, opt.head_act, tgt_p, w_p, z_p,
+                    ws_p, None, 1.0, ce_ws, None, None, None,
+                    None, 0.0, True, float(args.z_loss_coeff), None, head_surf_owners,
+                    model.head_bias,
+                )
+                loss_p.backward()
+                torch.cuda.synchronize()
+                peak_local = float(torch.cuda.max_memory_allocated(device)) / float(1024 ** 3)
+                del h_p, loss_p
+            except torch.cuda.OutOfMemoryError:
+                oom_local = 1
+                peak_local = 999.0
+            opt.zero_grads()
+            del cu_p, w_p, z_p, ws_p
+            torch.cuda.empty_cache()
+            chk_t = torch.tensor([float(oom_local), float(peak_local)], dtype=torch.float32, device=device)
+            if use_ddp and world > 1:
+                dist.all_reduce(chk_t, op=dist.ReduceOp.MAX)
+            s3_preflight_peak_gib = float(chk_t[1].item())
+            if float(chk_t[0].item()) > 0.5 or s3_preflight_peak_gib > float(args.no_ckpt_max_gib):
+                model.c["checkpoint_loop"] = True
+                if rank == 0:
+                    print(
+                        f"[preflight] no_ckpt FALLBACK -> split_ckpt=1 "
+                        f"(S3 peak={s3_preflight_peak_gib:.2f} GiB > {float(args.no_ckpt_max_gib):.1f} GiB or OOM={int(chk_t[0].item())})",
+                        flush=True,
+                    )
+            else:
+                if rank == 0:
+                    print(
+                        f"[preflight] no_ckpt PASS: S3 (1x{N_p}) peak={s3_preflight_peak_gib:.2f} GiB "
+                        f"<= {float(args.no_ckpt_max_gib):.1f} GiB (0 activation-checkpoint replays!)",
+                        flush=True,
+                    )
         run_step(first_batch, 1e-6, 1e-6, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
         # Warm up constant-`eval_len` eval forward graph once outside clock so step-time gap/SWA eval has 0 compile stall
         eval_len_w = max(int(args.seq_len), int(fixed_N_loc))
@@ -1561,11 +1660,32 @@ def main():
             else min(1.0, elapsed_s / max(1.0, budget_s))
         )
 
+        pass_est_sync = float(total_tokens) / float(est_toks_per_ep_main)
+        if (
+            extra_eligible
+            and (not extra_started)
+            and float(args.extra_min_pass) > 0.0
+            and (not in_cool_phase)
+            and (t_frac_now < float(args.extra_anneal_end))
+            and (pass_est_sync >= max(0.0, float(args.extra_min_pass) - 0.10))
+        ):
+            _maybe_start_extra_streamer(reason=f"step={step},pass={pass_est_sync:.2f}")
+            if extra_streamer is not None:
+                loader._extra_streamer = extra_streamer
+
         if extra_streamer is not None:
-            p_ex_cur = EBN.compute_extra_mix_prob(
+            p_ex_sched = EBN.compute_extra_mix_prob(
                 t_frac_now, p_max=float(args.extra_p_max), ramp_in_end=float(args.extra_ramp_in),
                 anneal_start=float(args.extra_anneal_start), anneal_end=float(args.extra_anneal_end),
             )
+            if float(args.extra_min_pass) > 0.0:
+                pass_gate = max(
+                    0.0,
+                    min(1.0, (pass_est_sync - float(args.extra_min_pass)) / max(1e-3, float(args.extra_pass_ramp))),
+                )
+            else:
+                pass_gate = 1.0
+            p_ex_cur = p_ex_sched * pass_gate
             loader.set_extra_prob(0.0 if in_cool_phase else p_ex_cur)
             if t_frac_now >= float(args.extra_anneal_end):
                 extra_streamer.stop()
@@ -1574,7 +1694,7 @@ def main():
                 if rank == 0 and (step == 2 or step % max(1, int(args.extra_sync_every) * 4) == 0):
                     ns, nd, nt = extra_streamer.stats_summary()
                     print(
-                        f"[extra] step={step} tf={t_frac_now:.3f} p_extra={p_ex_cur:.3f} "
+                        f"[extra] step={step} tf={t_frac_now:.3f} pass={pass_est_sync:.2f} p_extra={p_ex_cur:.3f} "
                         f"slabs={ns} docs={nd:,} toks={nt/1e6:.1f}M "
                         f"dup_skip_r0={extra_streamer.total_local_dup_skipped} "
                         f"bins_drawn(ex/tr)={loader.extra_bins_drawn}/{loader.train_bins_drawn}",
@@ -1768,6 +1888,9 @@ def main():
         )
         final_gap = final_unseen["args_bpb"] - final_seen["args_bpb"]
         if rank == 0:
+            if any(b.mlp_x0_gate is not None for b in model.layers):
+                gx = [round(float(b.mlp_x0_gate.item()), 3) for b in model.layers if b.mlp_x0_gate is not None]
+                print(f"[mlpx0] learned_gates min={min(gx):.3f} mean={sum(gx)/len(gx):.3f} max={max(gx):.3f} vals={gx}", flush=True)
             print(
                 f"[final_gap] winner={best_name} tau={best_tau:.3f} | seen={final_seen['args_bpb']:.5f} "
                 f"unseen={final_unseen['args_bpb']:.5f} gap={final_gap:+.5f} "
@@ -1811,6 +1934,8 @@ def main():
             "final_gap": round(final_gap, 6) if math.isfinite(final_gap) else None,
             "gap_curve": gap_curve,
             "sub10_fast_active": bool(sub10_fast_repos is not None),
+            "no_ckpt_active": (not bool(model.c["checkpoint_loop"])),
+            "s3_preflight_peak_gib": round(float(s3_preflight_peak_gib), 3),
             "extra_subsets": extra_subsets_meta,
             "extra_slabs_stats": (extra_streamer.stats_summary() if extra_streamer is not None else (0, 0, 0)),
             "args": vars(args),

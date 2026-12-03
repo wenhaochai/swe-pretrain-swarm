@@ -98,6 +98,11 @@ CONFIG = dict(
     emb_drop=0.0,
     use_smear=False,
     use_head_bias=False,
+    attn_res_scale=1.0,
+    mlp_res_scale=1.0,
+    mlp_x0_scale=0.0,
+    mlp_x0_learnable=False,
+    full_attn_offset=5,
 )
 
 
@@ -1162,7 +1167,7 @@ class Block(nn.Module):
         D, H, KV, hd, I = c["hidden"], c["heads"], c["kv_heads"], c["head_dim"], c["inter"]
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         self.layer_idx = layer_idx
-        self.is_sliding = ((layer_idx + 1) % 6 != 0)
+        self.is_sliding = ((layer_idx % 6) != (int(c.get("full_attn_offset", 5)) % 6))
         self.is_loop_layer = (c["loop_num_passes"] > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
@@ -1173,6 +1178,14 @@ class Block(nn.Module):
         self.gate_cap = c["mlp_gate_softcap"]
         self.up_cap = c["mlp_up_softcap"]
         self.eps = c["eps"]
+        self.attn_res_scale = float(c.get("attn_res_scale", 1.0))
+        self.mlp_res_scale = float(c.get("mlp_res_scale", 1.0))
+        self.mlp_x0_scale = float(c.get("mlp_x0_scale", 0.0))
+        self.mlp_x0_learnable = bool(c.get("mlp_x0_learnable", False))
+        if self.mlp_x0_learnable:
+            self.mlp_x0_gate = nn.Parameter(torch.full((1,), self.mlp_x0_scale, dtype=torch.float32))
+        else:
+            self.register_parameter("mlp_x0_gate", None)
 
         if layer_idx > 0:
             if self.is_sliding:
@@ -1223,7 +1236,7 @@ class Block(nn.Module):
             self.v_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
             self.mlp_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
 
-    def forward(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta):
+    def forward(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, x0=None):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
@@ -1286,6 +1299,8 @@ class Block(nn.Module):
             attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
             self.post_attn_sconv, same1, same2, same3,
         )
+        if self.attn_res_scale != 1.0:
+            a_f32 = a_f32 * self.attn_res_scale
         if self.is_block_boundary:
             normed_br = unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
             mlp_blocks = [*normed_blocks, normed_br]
@@ -1298,11 +1313,18 @@ class Block(nn.Module):
         m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
         if messages is not None:
             m_in = self.mlp_msg_gate(m_in, messages[3])
+        if x0 is not None:
+            if self.mlp_x0_gate is not None:
+                m_in = m_in + self.mlp_x0_gate.float() * x0.float()
+            elif self.mlp_x0_scale != 0.0:
+                m_in = m_in + self.mlp_x0_scale * x0.float()
         m_f32 = _MLP_POST(
             m_in, self.post_attention_layernorm,
             self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
             self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps,
         )
+        if self.mlp_res_scale != 1.0:
+            m_f32 = m_f32 * self.mlp_res_scale
         return (residual + m_f32).to(dtype), normed_br
 
 
@@ -1453,6 +1475,8 @@ class Inkling2Mini(nn.Module):
             blk.rel_scale.fill_(1.0)
             blk.post_attn_sconv.copy_(tn(blk.post_attn_sconv.shape) * sconv_std)
             blk.post_mlp_sconv.copy_(tn(blk.post_mlp_sconv.shape) * sconv_std)
+            if blk.mlp_x0_gate is not None:
+                blk.mlp_x0_gate.fill_(float(blk.mlp_x0_scale))
 
     def reset_parameters(self, seed: int = 1337):
         self.init_weights(seed=seed)
@@ -1554,12 +1578,13 @@ class Inkling2Mini(nn.Module):
             g_sm = 0.20 * torch.sigmoid((h_f @ self.smear_proj.float()).unsqueeze(-1) + self.smear_bias.float())
             prev_h = F.pad(h_f[:-1] * same1, (0, 0, 1, 0))
             hidden_states = ((1.0 - g_sm) * h_f + g_sm * prev_h).to(hidden_states.dtype)
+        x0 = hidden_states
         normed_blocks: list = []
 
         loop_start, loop_end = self.c["loop_start"], self.c["loop_end"]
 
         for blk in self.layers[:loop_start]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1571,9 +1596,9 @@ class Inkling2Mini(nn.Module):
 
         for blk in self.layers[loop_start:loop_end]:
             if use_ckpt:
-                new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
+                new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, x0, use_reentrant=False)
             else:
-                new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1587,15 +1612,15 @@ class Inkling2Mini(nn.Module):
             for li, blk in enumerate(self.layers[loop_start:loop_end]):
                 msgs_i = all_msgs[li].unbind(0)
                 if use_ckpt:
-                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, use_reentrant=False)
+                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, x0, use_reentrant=False)
                 else:
-                    new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta)
+                    new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta, x0)
                 if nbr is not None:
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
 
         for blk in self.layers[loop_end:]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h

@@ -69,12 +69,14 @@ def _attn(M, blk, q, k, v, rel_states, sinks, meta):
     )
 
 
-def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
+def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta, x0=None):
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
     dtype = hidden_states.dtype
     block_residual = hidden_states
     a_f32 = M._ATTN_POST(attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
                          blk.post_attn_sconv, same1, same2, same3)
+    if blk.attn_res_scale != 1.0:
+        a_f32 = a_f32 * blk.attn_res_scale
     if blk.is_block_boundary:
         normed_br = M.unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
         mlp_blocks = [*normed_blocks, normed_br]
@@ -86,20 +88,27 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
     m_in = M._BLOCK_AR(mlp_blocks, residual, blk.mlp_res_query, blk.eps)
     if messages is not None:
         m_in = blk.mlp_msg_gate(m_in, messages[3])
+    if x0 is not None:
+        if blk.mlp_x0_gate is not None:
+            m_in = m_in + blk.mlp_x0_gate.float() * x0.float()
+        elif blk.mlp_x0_scale != 0.0:
+            m_in = m_in + blk.mlp_x0_scale * x0.float()
     m_f32 = M._MLP_POST(
         m_in, blk.post_attention_layernorm,
         blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
         blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps,
     )
+    if blk.mlp_res_scale != 1.0:
+        m_f32 = m_f32 * blk.mlp_res_scale
     return (residual + m_f32).to(dtype), normed_br
 
 
-def split_block(M, blk, hidden_states, normed_blocks, messages, meta):
+def split_block(M, blk, hidden_states, normed_blocks, messages, meta, x0=None):
     STATS["split_visits"] += 1
     q, k, v, rel_states, sinks, q_in = _torch_ckpt(_pre, M, blk, hidden_states, normed_blocks, messages, meta,
                                                    use_reentrant=False)
     attn_out = _attn(M, blk, q, k, v, rel_states, sinks, meta)
-    return _torch_ckpt(_post, M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta,
+    return _torch_ckpt(_post, M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta, x0,
                        use_reentrant=False)
 
 

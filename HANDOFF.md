@@ -1,0 +1,5 @@
+# sr-35/exp15-b60m-inkling2-linear-nockpt-reposqrt (Group B, 60m)
+- **Trunk**: Pure-static causal 1-pass `Inkling 2 Mini` (`18L x 1024D`, `308.6M`, `full_attn_offset=5`, `SPLIT_FAR=1`, `no_ckpt` with collective-free S3 `<=66 GiB` HBM preflight, `sr-54`/`sr-56`/`sr-66` kernel fixes).
+- **Group B Upgrades**: `RepoSqrt ArgsOnly-LSE0` `head_bias` (`eps=1/9`, `repo_bal=1`, `-0.00960` 2/2 seeds) + learnable `mlp_x0_anchor=0.25` (`-0.01784` 2/2 seeds) + zero-hardcoding runtime lazy pass-gated `extra/` (`--extra_min_pass 1.00`, 0% `<1`-pass dilution).
+- **Fixes vs `exp11` (`nanotb/382`, `0.18030`)**: Fixed `1-sqrt`+`0.76` LR collapse -> `linear` WSD (`wsd_decay=0.78`, `lr_mult=1.00`, `+75%` effective LR integral), `no_ckpt` (`+28%` steps), `emb_drop=head_drop=0.0` for `<1`-epoch regime.
+- **Compliance**: `budget.json={"test_time_adaptation": false}`, `0` copy/pointer/TTA modules, `0` `/data/dev` reads, `judge.check_submission == None`, `python3 -I` isolated load+logits & stateless/causal parity verified (`max_diff=0.0`).
