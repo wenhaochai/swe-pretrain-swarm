@@ -305,6 +305,63 @@ class GoldenEpochResampler:
         return keep
 
 
+def _splitmix64_u01(k0: int, k1: int) -> float:
+    """Deterministic SplitMix64 hash -> IEEE-754 uniform float in [0.0, 1.0)."""
+    z = (((int(k0) & 0xFFFFFFFFFFFFFFFF) * 0x9E3779B97F4A7C15)
+         ^ (((int(k1) + 1) & 0xFFFFFFFFFFFFFFFF) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    z = (z ^ (z >> 31)) & 0xFFFFFFFFFFFFFFFF
+    return (z >> 11) * (1.0 / (1 << 53))
+
+
+def _sample_prop_window(scores: list, prop_alpha: float, u01: float) -> int:
+    """Exact micro-averaged proportional window sampler:
+    p(w) proportional to n_args(w) + prop_alpha * mean(n_args).
+    Matches exact micro-averaged `dev_bpb_tool_args` objective without best-of-K mode collapse.
+    Falls back cleanly to uniform if all windows have 0 <tool_args> tokens.
+    """
+    n_win = len(scores)
+    if n_win <= 1:
+        return 0
+    tot = sum(scores)
+    if tot <= 0:
+        return min(n_win - 1, int(u01 * n_win))
+    mean_sc = tot / float(n_win)
+    floor = max(0.0, float(prop_alpha)) * mean_sc
+    tot_w = tot + floor * n_win
+    target = u01 * tot_w
+    acc = 0.0
+    for wc, sc in enumerate(scores):
+        acc += sc + floor
+        if target < acc:
+            return wc
+    return n_win - 1
+
+
+def build_block_arg_cs(cats_mmap: np.ndarray, block: int = 256) -> np.ndarray:
+    """Build block-level int64 prefix sum of `<tool_args>` tokens `(cats == 6) | (cats == 7)`
+    in streaming 16M-token chunks (~2s and ~48 MB for 1.5B tokens; deterministic across all ranks).
+    """
+    n = int(len(cats_mmap))
+    b = max(1, int(block))
+    nb = n // b
+    has_tail = (nb * b) < n
+    counts = np.zeros(nb + (1 if has_tail else 0), dtype=np.int32)
+    chunk_blks = 65536
+    for b0 in range(0, nb, chunk_blks):
+        b1 = min(nb, b0 + chunk_blks)
+        sl = cats_mmap[b0 * b:b1 * b].reshape(b1 - b0, b)
+        counts[b0:b1] = ((sl == 6) | (sl == 7)).sum(axis=1, dtype=np.int32)
+    if has_tail:
+        tail = cats_mmap[nb * b:]
+        counts[nb] = int(((tail == 6) | (tail == 7)).sum())
+    cs = np.empty(len(counts) + 1, dtype=np.int64)
+    cs[0] = 0
+    np.cumsum(counts, dtype=np.int64, out=cs[1:])
+    return cs
+
+
 def build_eval_aligned_bins_golden(
     offs: np.ndarray,
     T: int,
@@ -314,9 +371,13 @@ def build_eval_aligned_bins_golden(
     ctx_warmup: int = 8192,
     epoch: int = 0,
     golden_part_tile: bool = True,
+    arg_blk_cs: np.ndarray = None,
+    arg_blk: int = 256,
+    prop_alpha: float = -1.0,
 ):
-    """Eval-aligned `one_win_per_sess` rotating FFD bin packer with configurable warmup up to `T // 2`
-    and optional `GoldenPartTile` Weyl low-discrepancy prefix gap filling.
+    """Eval-aligned `one_win_per_sess` rotating FFD bin packer with configurable warmup up to `T // 2`,
+    optional exact micro-averaged proportional window sampling (`prop_alpha >= 0` with `arg_blk_cs`:
+    `p(w) ~ n_args(w) + prop_alpha * mean(n_args)`), and optional `GoldenPartTile` Weyl gap filling.
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
@@ -324,6 +385,9 @@ def build_eval_aligned_bins_golden(
     # Allow warmup up to exact eval continuation boundary `S = T // 2` (fixes base_inkling's T//4 cap)
     warm = min(max(0, int(ctx_warmup)), S)
     min_gap = max(256, int(T) // 16)
+    use_prop = (arg_blk_cs is not None) and (float(prop_alpha) >= 0.0) and (len(arg_blk_cs) > 1)
+    blk = max(1, int(arg_blk))
+    n_blks = (len(arg_blk_cs) - 1) if use_prop else 0
 
     full_bins = []
     short_segs = []
@@ -345,7 +409,21 @@ def build_eval_aligned_bins_golden(
                 short_segs.append((-n, s_idx, slo, shi, 0))
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
-            w = (int(epoch) + hv) % n_win
+            if use_prop and n_win > 1:
+                scs = []
+                for wc in range(n_win):
+                    if wc == 0:
+                        c_lo, c_hi, c_sf = slo, slo + T, 0
+                    elif wc == n_win - 1:
+                        c_lo, c_hi, c_sf = shi - T, shi, warm
+                    else:
+                        c_lo, c_hi, c_sf = slo + wc * S, slo + wc * S + T, warm
+                    b_lo = min(n_blks, (c_lo + c_sf) // blk)
+                    b_hi = min(n_blks, (c_hi + blk - 1) // blk)
+                    scs.append(max(0, int(arg_blk_cs[b_hi] - arg_blk_cs[b_lo])))
+                w = _sample_prop_window(scs, float(prop_alpha), _splitmix64_u01(hv, epoch))
+            else:
+                w = (int(epoch) + hv) % n_win
             if w == 0:
                 full_bins.append([(s_idx, slo, slo + T, 0)])
             elif w == n_win - 1:
@@ -634,6 +712,7 @@ class ExtraShardPool:
         ctx_warmup: int = 8192,
         canon_lut: np.ndarray = None,
         argdense_k: int = 1,
+        prop_alpha: float = 0.15,
         pass_gate_full: float = 0.0,
         pass_gate_width: float = 0.15,
     ):
@@ -651,6 +730,7 @@ class ExtraShardPool:
         self.ctx_warmup = int(ctx_warmup)
         self.canon_lut = canon_lut
         self.argdense_k = max(1, int(argdense_k))
+        self.prop_alpha = float(prop_alpha)
         self.pass_gate_full = max(0.0, float(pass_gate_full))
         self.pass_gate_start = max(0.0, self.pass_gate_full - max(0.01, float(pass_gate_width))) if self.pass_gate_full > 0.0 else 0.0
 
@@ -711,7 +791,7 @@ class ExtraShardPool:
                 rng_s = np.random.default_rng((self.seed, tier, int(m.get("shard_idx", 0)), self.rank))
                 rng_s.shuffle(my_docs)
                 arg_cs = None
-                if self.argdense_k > 1:
+                if self.argdense_k > 1 or self.prop_alpha >= 0.0:
                     arg_cs = np.empty(n_toks + 1, dtype=np.int32)
                     arg_cs[0] = 0
                     np.cumsum((cats_mm == 6) | (cats_mm == 7), dtype=np.int32, out=arg_cs[1:])
@@ -843,7 +923,24 @@ class ExtraShardPool:
                 n_win = (n - T + S - 1) // S + 1
                 w = p_idx % n_win
                 arg_cs = entry.get("arg_cs")
-                if k_eff > 1 and n_win > 1 and arg_cs is not None:
+                if self.prop_alpha >= 0.0 and n_win > 1 and arg_cs is not None:
+                    # Exact micro-averaged proportional window sampling across body + cooldown:
+                    # p(w) ~ n_args(w) + prop_alpha * mean(n_args).
+                    scs = []
+                    for wc in range(n_win):
+                        if wc == 0:
+                            c_lo, c_hi, c_sf = slo, slo + T, 0
+                        elif wc == n_win - 1:
+                            c_lo, c_hi, c_sf = shi - T, shi, warm
+                        else:
+                            c_lo, c_hi, c_sf = slo + wc * S, slo + wc * S + T, warm
+                        scs.append(max(0, int(arg_cs[c_hi]) - int(arg_cs[c_lo + c_sf])))
+                    u01 = _splitmix64_u01(
+                        (int(d_idx) ^ (int(entry["n_toks"]) << 20)),
+                        int(p_idx) * 1009 + self.rank * 31 + self.seed,
+                    )
+                    w = _sample_prop_window(scs, self.prop_alpha, u01)
+                elif k_eff > 1 and n_win > 1 and arg_cs is not None:
                     best_w = w
                     best_sc = -1
                     stride_w = max(1, n_win // min(k_eff, n_win))

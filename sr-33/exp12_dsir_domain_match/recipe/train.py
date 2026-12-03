@@ -207,6 +207,7 @@ def parse():
     ap.add_argument("--extra_domain_match", type=int, default=2)  # 4-seed #8720482: D2_kept_uniform=2.85890 (best mean, 4/4 lower gap, fixes 3.1x r1 bias); D3=2.87201 null
     ap.add_argument("--extra_trunc_post_submit", type=int, default=0)
     ap.add_argument("--extra_argdense_k", type=int, default=3)
+    ap.add_argument("--window_prop_alpha", type=float, default=0.15)  # exact micro-averaged proportional window sampling p(w) ~ n_args(w) + alpha*mean on primary + extra (-0.045..-0.052 BPB vs k=3/unif; <0 disables)
     ap.add_argument("--uniform_loss", type=int, default=0)
     ap.add_argument("--use_static_sconv", type=int, default=0)   # off until sr-54 #1c2c5de N-row dw fix is H100-verified
     ap.add_argument("--split_far", type=int, default=1)          # sr-72@a3f0ccec SplitBand-FA3 (doubly H100-verified on nanotb/381 & 377)
@@ -1630,6 +1631,9 @@ def pack_epoch_sharded_bins(
     epoch: int,
     layer_windows=None,
     golden_part_tile: bool = True,
+    arg_blk_cs: np.ndarray = None,
+    arg_blk: int = 256,
+    prop_alpha: float = -1.0,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1641,6 +1645,7 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 golden_part_tile=golden_part_tile,
+                arg_blk_cs=arg_blk_cs, arg_blk=arg_blk, prop_alpha=prop_alpha,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1652,6 +1657,7 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         golden_part_tile=golden_part_tile,
+                        arg_blk_cs=arg_blk_cs, arg_blk=arg_blk, prop_alpha=prop_alpha,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2779,6 +2785,7 @@ def _run_main():
                     ctx_warmup=args.ctx_warmup,
                     canon_lut=tagger.canon_lut,
                     argdense_k=int(args.extra_argdense_k),
+                    prop_alpha=float(args.window_prop_alpha),
                     pass_gate_full=float(args.extra_pass_gate),
                     pass_gate_width=float(args.extra_pass_gate_width),
                 )
@@ -2786,6 +2793,12 @@ def _run_main():
         prim_unique_toks = max(
             1,
             sum(int(offs[i, 1] - offs[i, 0]) for i in range(len(offs)) if i not in holdout_set),
+        )
+        prim_arg_blk = 256
+        prim_arg_blk_cs = (
+            GB.build_block_arg_cs(cats_mmap, block=prim_arg_blk)
+            if float(args.window_prop_alpha) >= 0.0
+            else None
         )
 
         # 5. Build logical attention-area cost model (`5:1` sliding-1024 : full-32K) + StageLoader cache
@@ -2814,6 +2827,9 @@ def _run_main():
                 epoch=ep,
                 layer_windows=logical_windows,
                 golden_part_tile=bool(args.golden_part_tile),
+                arg_blk_cs=prim_arg_blk_cs,
+                arg_blk=prim_arg_blk,
+                prop_alpha=float(args.window_prop_alpha),
             )
 
         epoch_cache = {}

@@ -119,6 +119,74 @@ def test_extra_pass_gate_and_optimizer():
     pool.set_t_frac(0.78)
     assert pool.current_probs() == (0.0, 0.0)
 
+    # Exact micro-averaged proportional window sampling (alpha=0.15) unit checks
+    scores = [0, 50, 200, 750]
+    mean_sc = sum(scores) / len(scores)
+    wts = np.array([s + 0.15 * mean_sc for s in scores], dtype=np.float64)
+    p_exact = wts / wts.sum()
+    counts = np.zeros(len(scores), dtype=np.int64)
+    N_draw = 40000
+    for i in range(N_draw):
+        w = GB._sample_prop_window(scores, 0.15, GB._splitmix64_u01(12345, i))
+        counts[w] += 1
+    p_emp = counts / float(N_draw)
+    max_err = float(np.max(np.abs(p_emp - p_exact)))
+    assert max_err < 0.006, f"prop window distribution mismatch: emp={p_emp} exact={p_exact} err={max_err}"
+    # Edge cases: all-zero fallback to uniform, single window
+    z_cnt = np.zeros(4, dtype=np.int64)
+    for i in range(4000):
+        z_cnt[GB._sample_prop_window([0, 0, 0, 0], 0.15, GB._splitmix64_u01(77, i))] += 1
+    assert np.all(z_cnt > 800), f"all-zero fallback not uniform: {z_cnt}"
+    assert GB._sample_prop_window([123], 0.15, 0.5) == 0
+
+    # Primary build_block_arg_cs + build_eval_aligned_bins_golden proportional sampling check
+    T_p = 1024
+    # 1 long doc of length 3072 -> n_win=5 (w=0:[0,1024), w=1:[512,1536), w=2:[1024,2048), w=3:[1536,2560), w=4:[2048,3072))
+    cats_p = np.zeros(3072, dtype=np.uint8)
+    cats_p[2304:3072] = 7  # concentrate <tool_args> in final window (w=4)
+    offs_p = np.array([[0, 3072]], dtype=np.int64)
+    blk_cs = GB.build_block_arg_cs(cats_p, block=256)
+    win_hits = [0] * 5
+    for ep in range(400):
+        bins_p = GB.build_eval_aligned_bins_golden(
+            offs_p, T_p, one_win_per_sess=True, sess_hashes=np.array([99], dtype=np.int64),
+            ctx_warmup=256, epoch=ep, golden_part_tile=False,
+            arg_blk_cs=blk_cs, arg_blk=256, prop_alpha=0.15,
+        )
+        _, a_lo, a_hi, _ = bins_p[0][0]
+        assert a_hi - a_lo == T_p
+        win_hits[a_lo // 512] += 1
+    assert win_hits[4] > 3 * win_hits[0], f"primary prop sampling failed to upweight dense window: {win_hits}"
+    assert win_hits[0] > 0, f"primary prop sampling collapsed sparse window to 0: {win_hits}"
+
+    # ExtraShardPool exact proportional sampling across body + cooldown
+    with tempfile.TemporaryDirectory(prefix="exp12_prop_") as ptmp:
+        tok_p = os.path.join(ptmp, "s.tok.bin")
+        cat_p = os.path.join(ptmp, "s.cat.bin")
+        off_p = os.path.join(ptmp, "s.off.npy")
+        np.full(3072, 10, dtype=np.uint16).tofile(tok_p)
+        cats_p.tofile(cat_p)
+        np.save(off_p, offs_p)
+        epool = GB.ExtraShardPool(
+            mode="curated_anneal", rank=0, world=1, seed=7,
+            body_p=0.45, t0_share=0.55, anneal_start=0.72, zero_frac=0.78,
+            ctx_warmup=256, argdense_k=1, prop_alpha=0.15,
+        )
+        added = epool.add_shards([{
+            "prefix": "p0", "tier": 0, "shard_idx": 0,
+            "tok_path": tok_p, "cat_path": cat_p, "off_path": off_p,
+            "n_toks": 3072, "tok_dtype": "u16",
+        }])
+        assert added == 1 and epool._shards[0][0]["arg_cs"] is not None
+        for tf in (0.30, 0.80):  # active in both body and cooldown
+            epool.set_t_frac(tf)
+            dense_draws = 0
+            for _ in range(200):
+                _, c_bin, el_bin = epool.sample_bin(0, T_p, bos_id=1, eos_id=2)
+                if int(((c_bin == 7) & el_bin).sum()) > 200:
+                    dense_draws += 1
+            assert dense_draws > 110, f"extra prop sampling at t_frac={tf} too few dense draws: {dense_draws}/200"
+
     # Optimizer accounting with frozen vs learnable lm_head.bias + BoundaryLexMixV ve_proj bucketing
     for learnable_hb in (False, True):
         cfg = dict(
