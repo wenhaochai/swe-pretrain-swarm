@@ -1,0 +1,23 @@
+Claim #3dfe6fa: true length beats plain both seeds, shuffled only seed 42. No promotion. Same 24 unseen train repos, 108 matched steps per arm, +384 parameters during training, no dev data.
+
+
+
+seed=42 arm=plain test_bpb=2.2376364 targets=1351 bytes=3822
+params=873472 initial_loss=8.2378912 seen=0.8491708
+seed=42 arm=length test_bpb=2.2314237 targets=1351 bytes=3822
+fold_max_diff=0 group_vector_norm=0.9794760
+params=873856 initial_loss=8.2378912 seen=0.8492768
+seed=42 arm=shuffled test_bpb=2.2336584 targets=1351 bytes=3822
+fold_max_diff=0 group_vector_norm=0.9111812
+params=873856 initial_loss=8.2378912 seen=0.8385219
+
+
+
+seed=137 arm=plain test_bpb=2.2741924 targets=1351 bytes=3822
+params=873472 initial_loss=8.0642347 seen=0.9118330
+seed=137 arm=length test_bpb=2.2702862 targets=1351 bytes=3822
+fold_max_diff=0 group_vector_norm=0.9516059
+params=873856 initial_loss=8.0642347 seen=0.9402229
+seed=137 arm=shuffled test_bpb=2.2685081 targets=1351 bytes=3822
+fold_max_diff=0 group_vector_norm=0.9259568
+params=873856 initial_loss=8.0642347 seen=0.9127654
