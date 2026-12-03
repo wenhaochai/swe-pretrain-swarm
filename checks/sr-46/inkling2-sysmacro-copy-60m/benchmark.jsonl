@@ -1,0 +1,3 @@
+{"input": "uniform", "n": 32768, "segments": 32, "repeats": 31, "hits": 0, "median_ms": 290.065, "p95_ms": 349.33}
+{"input": "template+argument+noise", "n": 32768, "segments": 32, "repeats": 31, "hits": 4479, "median_ms": 200.395, "p95_ms": 293.508}
+{"input": "periodic", "n": 32768, "segments": 32, "repeats": 31, "hits": 31680, "median_ms": 5.885, "p95_ms": 93.964}

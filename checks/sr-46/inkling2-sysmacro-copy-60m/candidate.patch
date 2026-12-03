@@ -1,0 +1,64 @@
+--- a/budget.json
++++ b/budget.json
+@@ -1,4 +1,4 @@
+ {
+   "seconds": 3600,
+-  "test_time_adaptation": false
++  "test_time_adaptation": true
+ }
+--- a/model.py
++++ b/model.py
+@@ -1447,6 +1447,44 @@
+ # ==============================================================================
+ # Spec 8.2 Inference Wrapper & Checkpoint Loader
+ # ==============================================================================
++def _copy_candidates(row, eos):
++    """Most recent observed successor of the longest exact suffix in this segment."""
++    ids = np.asarray(row, dtype=np.int64)
++    out = np.full(len(ids), -1, dtype=np.int64)
++    seg = np.cumsum(ids == eos, dtype=np.int64)
++    for k in (2, 4, 8):  # longer matches overwrite shorter ones
++        end = np.arange(k - 1, len(ids))
++        start = end - k + 1
++        end = end[(seg[end] == seg[start]) & (ids[start] != eos)]
++        if len(end) < 2:
++            continue
++        cols = [ids[end - j] for j in range(k)] + [seg[end]]
++        # Within each exact key, sort by time. Only its previous member is visible.
++        perm = np.lexsort((end, *cols))
++        a, b = perm[:-1], perm[1:]
++        same = np.ones(len(a), dtype=bool)
++        for col in cols:
++            same &= col[a] == col[b]
++        out[end[b[same]]] = ids[end[a[same]] + 1]
++    return out
++
++
++def _copy_mix_(logits, ids, eos):
++    """Modify only fresh FP32 head output. No lookup state survives this call."""
++    for b, row in enumerate(ids.detach().cpu().numpy()):
++        cand = _copy_candidates(row, eos)
++        hits = np.flatnonzero(cand >= 0)
++        for i in range(0, len(hits), 128):
++            ix = hits[i:i + 128]
++            ii = torch.as_tensor(ix, device=logits.device)
++            cc = torch.as_tensor(cand[ix], device=logits.device)
++            # Add (.2/.8)*Z to the unnormalized candidate mass. Softmax then
++            # gives .8*p + .2*one_hot(cc), without a second [B,T,V] tensor.
++            lse = logits[b].index_select(0, ii).logsumexp(-1)
++            logits[b, ii, cc] = torch.logaddexp(logits[b, ii, cc], lse + math.log(.2 / .8))
++    return logits
++
++
+ class _M:
+     """Spec 8.2 pure static causal LM wrapper (zero cross-window or cross-session state)."""
+ 
+@@ -1515,7 +1553,7 @@
+                 torch.mm(h[i:j], W_t, out=out[i:j], out_dtype=torch.float32)
+             else:
+                 out[i:j] = (h[i:j] @ W_t).float()
+-        return out.view(B, T, -1)
++        return _copy_mix_(out.view(B, T, -1), ids, self.eos_id)
+ 
+ 
+ def load(out_dir: str, device):

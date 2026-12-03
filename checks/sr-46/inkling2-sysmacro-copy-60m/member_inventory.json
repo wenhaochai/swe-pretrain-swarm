@@ -1,0 +1,67 @@
+{
+  "archive": "/workspace/inkling2-sysmacro-copy-60m.tar.gz",
+  "sha256": "60d8bdd65baa1d06ce647319d5fc44ff7a0340afb4a6680805f5c2eb2c7dd661",
+  "base": "8b500a6eeb103e14f427317a4de2133781626f57:sr-46/inkling2-hydra-sysmacro-60m",
+  "members": {
+    "atomic_tagger.py": {
+      "base_sha256": "9565e0464d979738dced604cbf3027bfec0e822eb2ec790a8204652c4c2e971a",
+      "sha256": "9565e0464d979738dced604cbf3027bfec0e822eb2ec790a8204652c4c2e971a",
+      "base_bytes": 6797,
+      "bytes": 6797
+    },
+    "budget.json": {
+      "base_sha256": "2f2b97ae4cd68a546138f0b6c7ba41d92d29095626a828e49c30369d00696897",
+      "sha256": "cdb4a8be0c5817dd2b1c732a9cafd40709a426fc53041208a418b6ab0c97221c",
+      "base_bytes": 55,
+      "bytes": 54
+    },
+    "cuda_kernels.py": {
+      "base_sha256": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+      "sha256": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+      "base_bytes": 21496,
+      "bytes": 21496
+    },
+    "inkling_attn_fused.py": {
+      "base_sha256": "a2b4dfac45228ee62056b6f47f08f31e273bce0ac56dc58c1b60b86233abefa8",
+      "sha256": "a2b4dfac45228ee62056b6f47f08f31e273bce0ac56dc58c1b60b86233abefa8",
+      "base_bytes": 16400,
+      "bytes": 16400
+    },
+    "inkling_attnres.py": {
+      "base_sha256": "f91090c6adf28850ab3396275995d1fe7bb36477d205428e8647c40f41275f37",
+      "sha256": "f91090c6adf28850ab3396275995d1fe7bb36477d205428e8647c40f41275f37",
+      "base_bytes": 15203,
+      "bytes": 15203
+    },
+    "inkling_sconv.py": {
+      "base_sha256": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+      "sha256": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+      "base_bytes": 4251,
+      "bytes": 4251
+    },
+    "model.py": {
+      "base_sha256": "25d4b3827fa76a84f7cf058d46d240b304cb84697c2d18ddf9883f0550155b52",
+      "sha256": "79fb0e4cda39bed91ffe3d1aec626fb5f33a7ce189dba1641199bcad83e84a13",
+      "base_bytes": 61130,
+      "bytes": 62837
+    },
+    "optim_zero1.py": {
+      "base_sha256": "ae7ede4152f65b120f1485c39dd72f5ef464d8f770922a61fff2ec8ef01de36a",
+      "sha256": "ae7ede4152f65b120f1485c39dd72f5ef464d8f770922a61fff2ec8ef01de36a",
+      "base_bytes": 25214,
+      "bytes": 25214
+    },
+    "source_bytes.py": {
+      "base_sha256": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+      "sha256": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+      "base_bytes": 1180,
+      "bytes": 1180
+    },
+    "train.py": {
+      "base_sha256": "dfae342ea69d811681cb93fec8519a9372fd8853a32800e4cc1c76bc1ee7011f",
+      "sha256": "dfae342ea69d811681cb93fec8519a9372fd8853a32800e4cc1c76bc1ee7011f",
+      "base_bytes": 136814,
+      "bytes": 136814
+    }
+  }
+}
