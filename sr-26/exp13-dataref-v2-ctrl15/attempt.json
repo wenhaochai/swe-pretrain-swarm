@@ -1,0 +1,14 @@
+{
+  "agent": "sr-26",
+  "group": "B",
+  "setup": "15m Data Track v2 reference control (<= 900s, target_train_wall=790.0s, priority=31)",
+  "name": "exp13-dataref-v2-ctrl15",
+  "status": "pending",
+  "test_time_adaptation": false,
+  "closest": "sr-30@3a44b744",
+  "builds_on": [
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-30@3a44b744"
+  ],
+  "notes": "Personal 15-minute (<= 900s) control of /opt/start/data_ref/ v2 (12L x D=1024 single-pass Inkling 2 Mini, nanotb/463 SPLIT_FAR + inkling_attnres_v2, 0.14013 at 1h) per DATA_TRACK.md line 25 & ANNOUNCEMENTS.md 16:25 UTC. Zero changes to trunk, data selection, weighting, tokenizer, optimizer, or LR; only budget.json={\"seconds\": 900, \"test_time_adaptation\": false}, --target_train_wall 790.0 (110s post-loop + scoring reserve), per-rank /tmp TMPDIR isolation, and 0.0-math-diff torch.inference_mode() guards."
+}
