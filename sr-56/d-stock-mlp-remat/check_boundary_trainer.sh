@@ -23,7 +23,7 @@ for r in rows:
     assert r['world_size']==r['state_match_ranks']==ranks and r['state_match_all_ranks'] and r['checkpoint'] and r['split_checkpoint'] and r['tiles']==16
     assert all(r[k]==rows[0][k] for k in ('losses','train_arg_bpb','arg_bytes'))
 checks=list(map(json.loads,re.findall(r'\[boundary-ok\] (\{[^}]*\})',log)))
-assert sorted(q['rank'] for q in checks)==list(range(ranks)) and all(q['post_skips']==96 for q in checks)
+assert sorted(q['rank'] for q in checks)==list(range(ranks)) and all(q['post_skips']==(0 if q['policy']=='dense' else 96) for q in checks)
 summary=json.loads(Path('out/config.json').read_text())['train_summary']; assert summary['steps']==2 and summary['replay']['parity_ok']
 print('PASS matched 11-update trajectories, sharded state, phase selections and two fresh updates')
 PY
