@@ -9,7 +9,10 @@ import inkling_direct3 as d3
 
 torch.set_num_threads(1)
 torch.manual_seed(563)
-for n,d,k in [(13,67,0),(16,128,1),(19,1024,2),(13,1024,4)]:
+# A CTA covers 32 rows. Exercise multiple groups, including a one-row tail,
+# so indexing and reduction of the per-group parameter partials are tested.
+for n,d,k in [(13,67,0),(16,128,1),(19,1024,2),(13,1024,4),
+              (32,128,1),(33,128,2),(64,1024,2),(65,1024,4)]:
     for mixed in (False,True):
         make=lambda shape,dt: torch.randn(shape).to(dt).requires_grad_()
         dt=torch.bfloat16 if mixed else torch.float32
