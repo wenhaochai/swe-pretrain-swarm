@@ -6,13 +6,23 @@ Unlooped `18L x 1-pass` `D=1024` `Inkling 2 Mini` (`~242.1M` unique physical non
 + Compile-Away `DualSurface` + `RowEq-AdamH` + Post-Extra `Power-EMA`/`Sphere-SWA` OOS Gate (`0.78+`) + Folded `1/tau*`.
 """
 import os
+import time as _time_init
+_T_PROC_START = _time_init.perf_counter()
 
-# Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
+# Compliance Fix #5 + N2 (`nanotb/394`): Force per-rank isolated tmpfs (/dev/shm) JIT & TMPDIR BEFORE `import tempfile, torch`
+# (using `=`, NOT `setdefault`, because container harness presets TMPDIR/TORCHINDUCTOR_CACHE_DIR on fuse-overlayfs/GPFS -> EPERM)
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_jit_base = "/dev/shm" if (os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK | os.X_OK)) else "/tmp"
+_jit_root = f"{_jit_base}/nanotb_jit_{os.getpid()}_r{_local_rank_env}"
+_jit_tmp = f"{_jit_root}/tmp"
+for _d in (_jit_root, _jit_tmp, f"{_jit_root}/triton", f"{_jit_root}/inductor", f"{_jit_root}/torch_ext"):
+    os.makedirs(_d, mode=0o755, exist_ok=True)
+os.environ["TMPDIR"] = _jit_tmp
+os.environ["TEMP"] = _jit_tmp
+os.environ["TMP"] = _jit_tmp
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -28,7 +38,11 @@ import re
 import shutil
 import subprocess
 import sys
+import atexit
 import tempfile
+tempfile.tempdir = _jit_tmp
+_jit_owner_pid = os.getpid()
+atexit.register(lambda: shutil.rmtree(_jit_root, ignore_errors=True) if os.getpid() == _jit_owner_pid else None)
 import threading
 import time
 import traceback
@@ -52,6 +66,7 @@ from atomic_tagger import AtomicThinkMixin
 from bpe_buffer import worker_encoder
 import cuda_kernels as CK
 import extra_stream as ES
+import head_cal as HC
 import inkling_ckpt
 import lexical as LEX
 import model as M
@@ -168,9 +183,10 @@ def parse():
     ap.add_argument("--w_user", type=float, default=0.25)
     ap.add_argument("--w_sys", type=float, default=0.25)
     ap.add_argument("--w_tool", type=float, default=0.35)
-    ap.add_argument("--anneal_start", type=float, default=0.70)
-    ap.add_argument("--anneal_min", type=float, default=0.55)
+    ap.add_argument("--anneal_start", type=float, default=0.60)
+    ap.add_argument("--anneal_min", type=float, default=0.25)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
+    ap.add_argument("--ls_nonargs", type=float, default=0.10)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
@@ -2555,7 +2571,7 @@ def calibrate_head_inv_tau_unseen(
 
 
 @torch.no_grad()
-def calibrate_head_resbias_cv_unseen(
+def calibrate_head_map_cv_unseen(
     model: M.Inkling2Mini,
     ctok: M.CopyTikTok,
     toks: np.ndarray,
@@ -2565,31 +2581,19 @@ def calibrate_head_resbias_cv_unseen(
     rank: int,
     world: int,
     pad_len: int = 0,
+    min_total_bytes: int = 2048,
 ):
-    """2-fold repo-disjoint CV Empirical-Bayes post-hoc residual `head_bias` calibration.
+    """Single-pass hidden collection + 2-fold repo-disjoint CV Round-18 `J8` exact convex MAP `(beta*, db*)`.
 
-    Computes `<tool_args>` observed vs expected counts `(O_i, E_i)` on two strictly repo-disjoint
-    halves of `eval_docs` (each doc in `eval_docs` is a distinct held-out singleton repo), selects
-    `(alpha*, lam*)` minimizing exact 2-fold CV `<tool_args>` BPB over candidate Empirical-Bayes
-    steps `delta_b_i = alpha * ln[(O_i + lam) / (E_i + lam)]` (zero-mean centered, clamped to [-4, 4]),
-    and if CV strictly improves over identity by >= 5e-5 BPB, refits on all `eval_docs` and returns
-    `db_full` to be folded directly into `model.head_bias` (`0.000s` inference overhead, pure static).
+    Replaces the 3-pass `inv_tau` + 1-step EB pipeline with ONE backbone forward pass over `eval_docs`,
+    caching `<tool_args>` hidden states `(H_A, Y_A)` / `(H_B, Y_B)` (~5 MiB/rank) and solving exact
+    globally convex MAP `min_{beta, db} sum CE(beta*z + db, y) + mu/2 * ||db||^2` across `mu_grid`
+    via zero-autograd DDP bit-exact preconditioned L-BFGS (`0.000s` inference overhead, pure static).
     """
-    t0 = time.perf_counter()
     docs_list = list(eval_docs)
     if len(docs_list) < 4 or model.head_bias is None:
-        return None, {"active": False, "reason": "too_few_docs_or_no_bias", "n_docs": len(docs_list)}
+        return 1.0, None, {"active_tau": False, "active_db": False, "reason": "too_few_docs_or_no_bias", "n_docs": len(docs_list)}
 
-    cands = (
-        (0.0, 0.0),    # 0: identity (inv_tau only)
-        (0.50, 1.0),   # 1: Round-17 H2 winner (-0.03500 vs inv_tau, 3/3)
-        (0.50, 5.0),   # 2: Round-17 H3 conservative (-0.01767, 3/3)
-        (0.35, 5.0),   # 3: Round-17 H4 damped (-0.01304, 3/3)
-        (0.50, 15.0),  # 4: Round-17 H5 strong shrinkage (-0.00946, 3/3)
-        (0.75, 2.0),   # 5: stronger step for denser 48-repo eval
-    )
-    K = len(cands)
-    V = int(ctok.vocab_size)
     device = model.embed.weight.device
     was_training = model.training
     model.eval()
@@ -2604,20 +2608,17 @@ def calibrate_head_resbias_cv_unseen(
             W = LEX.compose_vocab(model.lm_head.weight, model.head_surface_rows)
         else:
             W = model.lm_head.weight
-        use_fp32_mm = (device.type == "cuda")
-        W_bf16_t = W.to(torch.bfloat16).t() if use_fp32_mm else None
-        W_fp32_t = None if use_fp32_mm else W.float().t()
-        hb_fp32 = model.head_bias.float()
+        hb = model.head_bias
 
-        # Assign folds strictly disjoint across docs/repos, balanced across DDP ranks
         my_items = []
         for idx, doc in enumerate(docs_list):
             if (idx % world) == rank:
                 fold = ((idx // world) % 2) if (len(docs_list) >= 2 * world) else (idx % 2)
                 my_items.append((fold, doc))
 
-        # Pass 1: accumulate (O_A, E_A) and (O_B, E_B) in FP64 on `<tool_args>` positions
-        OE = torch.zeros((4, V), dtype=torch.float64, device=device)
+        h_parts = [[], []]
+        y_parts = [[], []]
+        b_counts = [0, 0]
         for fold, doc in my_items:
             slo, shi = int(offs[doc, 0]), int(offs[doc, 1])
             has_eos = (shi > slo) and (int(toks[shi - 1]) == eos_id)
@@ -2625,8 +2626,6 @@ def calibrate_head_resbias_cv_unseen(
             n = shi_ne - slo
             if n < 2:
                 continue
-            row_O = 0 if fold == 0 else 2
-            row_E = 1 if fold == 0 else 3
             lo, prev_hi = 0, 0
             while True:
                 hi = min(n, lo + T)
@@ -2638,119 +2637,39 @@ def calibrate_head_resbias_cv_unseen(
                     q_pos_np = np.flatnonzero(arg_mask) + (score_from - 1)
                     ids, h = _eval_hidden_fixed_len(model, ids_np, eos_id, T_pad, device)
                     q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
-                    tgt = ids.index_select(0, q_ix + 1)
-                    for c0 in range(0, len(q_ix), 512):
-                        qc = q_ix[c0 : c0 + 512]
-                        tc = tgt[c0 : c0 + 512]
-                        hq = h.index_select(0, qc)
-                        if use_fp32_mm:
-                            logits = torch.mm(hq.to(torch.bfloat16), W_bf16_t, out_dtype=torch.float32)
-                        else:
-                            logits = hq.float() @ W_fp32_t
-                        logits.add_(hb_fp32)
-                        probs = torch.softmax(logits, dim=-1)
-                        OE[row_E].add_(probs.sum(dim=0, dtype=torch.float64))
-                        OE[row_O].scatter_add_(0, tc, torch.ones_like(tc, dtype=torch.float64))
+                    hq = h.index_select(0, q_ix).detach()
+                    tgt = ids.index_select(0, q_ix + 1).detach()
+                    h_parts[fold].append(hq.to(torch.bfloat16) if device.type == "cuda" else hq.float())
+                    y_parts[fold].append(tgt)
+                    b_counts[fold] += int(pb_lens[ids_np[q_pos_np + 1]].sum())
                 if hi >= n:
                     break
                 prev_hi = hi
                 lo += S
 
-        if world > 1 and dist.is_initialized():
-            dist.all_reduce(OE, op=dist.ReduceOp.SUM)
-            dist.broadcast(OE, src=0)
+        H_A = torch.cat(h_parts[0], dim=0) if h_parts[0] else None
+        Y_A = torch.cat(y_parts[0], dim=0) if y_parts[0] else None
+        H_B = torch.cat(h_parts[1], dim=0) if h_parts[1] else None
+        Y_B = torch.cat(y_parts[1], dim=0) if y_parts[1] else None
+        del h_parts, y_parts
 
-        O_A, E_A, O_B, E_B = OE[0], OE[1], OE[2], OE[3]
-        if float(O_A.sum().item()) < 64.0 or float(O_B.sum().item()) < 64.0:
-            return None, {"active": False, "reason": "too_few_arg_toks", "nA": int(O_A.sum().item()), "nB": int(O_B.sum().item())}
-
-        def _make_db(O_v, E_v, alpha, lam):
-            if alpha <= 0.0:
-                return None
-            db = float(alpha) * torch.log((O_v + float(lam)) / (E_v + float(lam)))
-            db = db - db.mean()
-            return db.clamp(-4.0, 4.0).to(dtype=torch.float32)
-
-        db_A = [_make_db(O_A, E_A, a, l) for (a, l) in cands]
-        db_B = [_make_db(O_B, E_B, a, l) for (a, l) in cands]
-
-        # Pass 2: exact 2-fold repo-disjoint CV scoring across all K candidates in one pass
-        tot_nlls = [0.0] * K
-        tot_bytes = 0
-        for fold, doc in my_items:
-            slo, shi = int(offs[doc, 0]), int(offs[doc, 1])
-            has_eos = (shi > slo) and (int(toks[shi - 1]) == eos_id)
-            shi_ne = shi - int(has_eos)
-            n = shi_ne - slo
-            if n < 2:
-                continue
-            dbs = db_B if fold == 0 else db_A
-            lo, prev_hi = 0, 0
-            while True:
-                hi = min(n, lo + T)
-                ids_np = np.asarray(toks[slo + lo : slo + hi], dtype=np.int64)
-                cats_np = np.asarray(cats[slo + lo : slo + hi], dtype=np.uint8)
-                score_from = max(1, prev_hi - lo)
-                arg_mask = (cats_np[score_from:] == 6) | (cats_np[score_from:] == 7)
-                if np.any(arg_mask):
-                    q_pos_np = np.flatnonzero(arg_mask) + (score_from - 1)
-                    ids, h = _eval_hidden_fixed_len(model, ids_np, eos_id, T_pad, device)
-                    q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
-                    tgt = ids.index_select(0, q_ix + 1)
-                    for c0 in range(0, len(q_ix), 512):
-                        qc = q_ix[c0 : c0 + 512]
-                        tc = tgt[c0 : c0 + 512]
-                        hq = h.index_select(0, qc)
-                        if use_fp32_mm:
-                            logits = torch.mm(hq.to(torch.bfloat16), W_bf16_t, out_dtype=torch.float32)
-                        else:
-                            logits = hq.float() @ W_fp32_t
-                        logits.add_(hb_fp32)
-                        logit_t = logits.gather(1, tc[:, None])[:, 0]
-                        tot_nlls[0] += float((torch.logsumexp(logits, dim=-1) - logit_t).sum().item())
-                        for k_i in range(1, K):
-                            dbk = dbs[k_i]
-                            nll_k = torch.logsumexp(logits + dbk, dim=-1) - (logit_t + dbk.index_select(0, tc))
-                            tot_nlls[k_i] += float(nll_k.sum().item())
-                    tot_bytes += int(pb_lens[ids_np[q_pos_np + 1]].sum())
-                if hi >= n:
-                    break
-                prev_hi = hi
-                lo += S
-
-        stats = torch.tensor(tot_nlls + [float(tot_bytes)], dtype=torch.float64, device=device)
-        if world > 1 and dist.is_initialized():
-            dist.all_reduce(stats, op=dist.ReduceOp.SUM)
-            dist.broadcast(stats, src=0)
-        all_bytes = int(round(float(stats[-1].item())))
-        if all_bytes <= 0:
-            return None, {"active": False, "reason": "zero_bytes"}
-        scale_bpb = 1.0 / (math.log(2.0) * float(all_bytes))
-        cv_bpbs = [float(stats[k_i].item()) * scale_bpb for k_i in range(K)]
-        base_cv = cv_bpbs[0]
-        best_k = min(range(K), key=lambda k_i: cv_bpbs[k_i])
-        cand_map = {f"a{a:.2f}_l{l:.0f}": round(cv_bpbs[k_i], 6) for k_i, (a, l) in enumerate(cands)}
-        info = {
-            "active": False,
-            "n_docs": len(docs_list),
-            "bytes": all_bytes,
-            "base_cv_bpb": round(base_cv, 6),
-            "best_cv_bpb": round(cv_bpbs[best_k], 6),
-            "delta_cv_bpb": round(cv_bpbs[best_k] - base_cv, 6),
-            "chosen": {"alpha": cands[best_k][0], "lam": cands[best_k][1]},
-            "cv_cands": cand_map,
-            "eval_s": round(time.perf_counter() - t0, 2),
-        }
-        if all_bytes >= 2048 and best_k > 0 and cv_bpbs[best_k] < base_cv - 5e-5:
-            a_star, l_star = cands[best_k]
-            db_full = _make_db(O_A + O_B, E_A + E_B, a_star, l_star)
-            if world > 1 and dist.is_initialized():
-                dist.broadcast(db_full, src=0)
-            info["active"] = True
-            info["db_std"] = round(float(db_full.std().item()), 4)
-            info["db_max_abs"] = round(float(db_full.abs().max().item()), 4)
-            return db_full, info
-        return None, info
+        beta_full, db_full, info = HC.calibrate_head_map_cv(
+            H_A, Y_A, b_counts[0],
+            H_B, Y_B, b_counts[1],
+            W, hb,
+            mu_grid=(None, 1.0, 2.0, 5.0, 15.0, 50.0),
+            beta_bounds=(0.50, 1.50),
+            min_gain_tau=2e-5,
+            min_gain_db=5e-5,
+            min_total_bytes=int(min_total_bytes),
+            max_iter=25,
+            chunk_size=512,
+            max_logit_cache_bytes=512 * 1024 * 1024,
+        )
+        info["n_docs"] = len(docs_list)
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+        return beta_full, db_full, info
     finally:
         if was_training:
             model.train()
@@ -3135,7 +3054,7 @@ def _rank0_pre_cuda_fused_setup(args, train_dir, tok_src_path, src_toks, src_off
 
 def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
     """Pre-CUDA 64-worker forked fused setup on rank 0 while ranks 1..7 sleep at 0% CPU."""
-    train_dir = os.path.join(args.data, "train")
+    train_dir = args.data if os.path.isfile(os.path.join(args.data, "tokens.bin")) else os.path.join(args.data, "train")
     tok_src_path = M.resolve_tokenizer_path(
         os.path.join(args.data, "tokenizer", "tokenizer.json"),
         os.path.join(args.data, "tokenizer.json"),
@@ -3213,7 +3132,7 @@ def _cleanup_retok_dir(path: str, rank: int):
 
 
 def _run_main():
-    t_wall0 = time.perf_counter()
+    t_wall0 = _T_PROC_START
     t_start_epoch = time.time()
     args = parse()
     use_ddp = "RANK" in os.environ
@@ -3789,6 +3708,7 @@ def _run_main():
         head_works = []
         anneal_min_dead = 1.0 if anneal_min >= 0.999 else 0.25
         anneal_min_src = 1.0 if anneal_min >= 0.999 else 0.50
+        ls_nonargs_eff = 0.0 if anneal_min >= 0.999 else max(0.0, float(args.ls_nonargs))
 
 
         def compute_aux_schedules(t_frac: float, af_cur: float):
@@ -3917,7 +3837,7 @@ def _run_main():
             loss_main = CK.FusedDenseBF16CE.apply(
                 h, opt.head_act, tgt, w_tot, a_mask,
                 w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
-                conj_tgt, beta_conj_cur, True, hb_bf16, hb_grad,
+                conj_tgt, beta_conj_cur, True, hb_bf16, hb_grad, ls_nonargs_eff,
             )
 
             total_loss = loss_main
@@ -4093,7 +4013,7 @@ def _run_main():
         milestone_steps = {int(x.strip()) for x in args.eval_milestones.split(",") if x.strip()}
         if smoke_small and args.max_steps > 0:
             milestone_steps = {max(1, int(args.max_steps) // 2)}
-        post_cal_reserve_s = 12.0 if (args.swa_enable or args.pema_enable or args.temp_cal or args.resbias_cal) else 0.5
+        post_cal_reserve_s = 16.0 if (args.swa_enable or args.pema_enable or args.temp_cal or args.resbias_cal) else 0.5
         step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
         if rank == 0:
             print(
@@ -4329,7 +4249,27 @@ def _run_main():
                     del live_bak
 
                 best_inv_tau = 1.0
-                if args.temp_cal and len(val_eval_docs) > 0 and val_b > 0:
+                resbias_info = {"active_tau": False, "active_db": False}
+                if args.resbias_cal and model.head_bias is not None and len(val_eval_docs) >= 4 and val_b > 0:
+                    # Single-pass Round-18 J8 exact convex MAP `(beta*, db*)` with 2-fold repo-disjoint CV
+                    beta_full, db_full, resbias_info = calibrate_head_map_cv_unseen(
+                        model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world, pad_len=max_local_toks
+                    )
+                    if resbias_info.get("active_tau", False):
+                        best_inv_tau = float(beta_full)
+                        model.lm_head.weight.data.mul_(best_inv_tau)
+                        model.head_bias.data.mul_(best_inv_tau)
+                        if db_full is not None and resbias_info.get("active_db", False):
+                            model.head_bias.data.add_(db_full.to(device=model.head_bias.device, dtype=model.head_bias.dtype))
+                            cand_scores["map_cv"] = resbias_info["best_cv_bpb"]
+                            best_bpb = float(resbias_info["best_cv_bpb"])
+                        else:
+                            cand_scores[f"inv_tau:{best_inv_tau:.4f}"] = resbias_info["tau_cv_bpb"]
+                            best_bpb = float(resbias_info["tau_cv_bpb"])
+                        model._ws_dirty = True
+                    if rank == 0:
+                        print(f"[map_cal] {resbias_info}", flush=True)
+                elif args.temp_cal and len(val_eval_docs) > 0 and val_b > 0:
                     inv_tau_star, _, bpb_tau, _ = calibrate_head_inv_tau_unseen(
                         model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world, pad_len=max_local_toks
                     )
@@ -4341,19 +4281,6 @@ def _run_main():
                             model.head_bias.data.mul_(best_inv_tau)
                         model._ws_dirty = True
                         best_bpb = bpb_tau
-
-                resbias_info = {"active": False}
-                if args.resbias_cal and model.head_bias is not None and len(val_eval_docs) >= 4 and val_b > 0:
-                    db_full, resbias_info = calibrate_head_resbias_cv_unseen(
-                        model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world, pad_len=max_local_toks
-                    )
-                    if db_full is not None and resbias_info.get("active", False):
-                        model.head_bias.data.add_(db_full.to(device=model.head_bias.device, dtype=model.head_bias.dtype))
-                        model._ws_dirty = True
-                        cand_scores["resbias_cv"] = resbias_info["best_cv_bpb"]
-                        best_bpb = float(resbias_info["best_cv_bpb"])
-                    if rank == 0:
-                        print(f"[resbias_cal] {resbias_info}", flush=True)
 
                 seen_fin, seen_b_fin = eval_docs_tool_args_bpb(
                     model, ctok, toks, cats_mmap, offs, seen_eval_docs, rank, world, pad_len=max_local_toks
@@ -4619,6 +4546,8 @@ def _run_main():
                         "pema_gamma": float(args.pema_gamma),
                         "pema_every": int(args.pema_every),
                         "temp_cal": bool(args.temp_cal),
+                        "resbias_cal": bool(args.resbias_cal),
+                        "ls_nonargs": float(ls_nonargs_eff),
                         "extra_subsets": extra_subsets,
                         "extra_oh_norm": bool(args.extra_oh_norm),
                         "extra_allow_single_tool": bool(args.extra_allow_single_tool),

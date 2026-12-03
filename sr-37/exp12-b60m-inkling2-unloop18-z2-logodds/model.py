@@ -1294,6 +1294,27 @@ class _M:
         return out.view(B, T, -1)
 
 
+_EVAL_BF16_LINEAR_NAMES = frozenset((
+    "q_proj", "k_proj", "v_proj", "o_gate_proj", "o_proj",
+    "sink_proj", "rel_linear", "gate_proj", "up_proj", "down_proj",
+))
+
+
+def precast_eval_bf16_(model: nn.Module) -> int:
+    """In-place BF16 precast of eval-only BF16 Linear projections on CUDA (excludes FP32 rel_proj/sconv/lm_head)."""
+    n = 0
+    with torch.no_grad():
+        for name, mod in model.named_modules():
+            leaf = name.rsplit(".", 1)[-1]
+            if isinstance(mod, nn.Linear) and leaf in _EVAL_BF16_LINEAR_NAMES:
+                if mod.weight.dtype != torch.bfloat16:
+                    mod.weight.data = mod.weight.data.to(torch.bfloat16)
+                    n += 1
+                if mod.bias is not None and mod.bias.dtype != torch.bfloat16:
+                    mod.bias.data = mod.bias.data.to(torch.bfloat16)
+    return n
+
+
 def load(out_dir: str, device, num_passes=None):
     dev = torch.device(device)
     with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
@@ -1313,6 +1334,8 @@ def load(out_dir: str, device, num_passes=None):
         sd = torch.load(ckpt_path, map_location=dev, weights_only=True)
         model.load_state_dict(sd, strict=True)
     model.eval()
+    if dev.type == "cuda":
+        precast_eval_bf16_(model)
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
         tok = CopyTikTok.load(custom_path)

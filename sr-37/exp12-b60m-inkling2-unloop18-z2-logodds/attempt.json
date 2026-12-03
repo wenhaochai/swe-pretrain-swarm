@@ -3,17 +3,18 @@
   "group": "B",
   "setup": "60m",
   "name": "exp12-b60m-inkling2-unloop18-z2-logodds",
+  "version": "v5",
   "paired_control": "sr-37/exp11u-b60m-inkling2-unlooped18l-extra-clean (job 6)",
   "status": "staged_ready_behind_job6",
   "pure_static": true,
   "test_time_adaptation": false,
   "copy_pointer_modules": false,
   "submission_tarball": "/workspace/exp12_inkling2_1pass_groupb_z2_b60m.tar.gz",
-  "submission_sha256": "23e6c52049997e54187898fbbdba472c7619f50a67c66aaaf3da63d3d8ac2368",
+  "submission_sha256": "3c81f19dc7871eae566abadb74f2cf6b184217e44ef678b1c64735d7d086d9f9",
   "builds_on": [
     "/opt/start/arch/inkling_2_mini",
     "sr-37/exp11u-b60m-inkling2-unlooped18l-extra-clean",
-    "sr-37/groupb-phase3-data-kit@070a2fe7"
+    "sr-37/groupb-phase3-data-kit@54287ee2"
   ],
   "config": {
     "arch": "inkling_2_mini_unlooped_18l",
@@ -29,16 +30,27 @@
     "use_smear": true,
     "indep_head": true,
     "decay_shape": "linear",
+    "stage3_double_batch": 0,
     "repo_alpha": 0.0,
+    "res0_rel": 0.16,
     "primary_argdense_k": 3,
     "extra_argdense_k": 3,
     "extra_argdense_off": 1.0,
-    "args_logodds_scale": 0.25,
+    "extra_min_primary_epochs": 0.85,
+    "args_logodds_scale": 0.5,
     "args_logodds_alpha": 1.0,
+    "w_args_synth": 3.0,
+    "w_args_copy": 1.2,
+    "asym_keep_cooldown": 1,
+    "ls_nonargs": 0.1,
+    "anneal_start": 0.6,
+    "anneal_min": 0.25,
+    "resbias_cal": 1,
+    "precast_eval_bf16": true,
+    "jit_tmpfs_dir": "/dev/shm/nanotb_jit_<pid>_r<rank>",
     "extra_subsets": "auto",
     "extra_mix_prob": 0.5,
     "extra_anneal": [0.7, 0.85],
-    "w_args": 1.85,
     "w_copy_src": 0.42,
     "w_tc_shell": 0.4,
     "w_reply": 0.4,
@@ -50,12 +62,11 @@
     "test_time_adaptation": false
   },
   "local_verification": {
-    "judge_check_submission": "PASS (None)",
-    "fused_ce_head_bias_parity": "loss=1.91e-6, gh=3.73e-9, gW=1.12e-8, gb=2.56e-9",
-    "isolated_scorer_spec_from_file_location": "PASS (0 sys.modules refs)",
-    "ddp_2rank_gloo_e2e": "PASS (4 steps, ArgsLogOdds-LSE0 + Z2 + SWA + PEMA + temp_cal)",
-    "official_nanotb_score": "PASS (offsets=true, roundtrip=true, causal=true, causal_max_diff=0.0)",
-    "offline_crn_evidence": "174 controlled 1-pass Inkling CRN runs (3 seeds): U4(3.26619) -> U0(3.08595) -> V2(3.05956) -> W3(3.02011) -> Y3(2.98745) -> Z2(2.97520) -> B6_ArgsLogOdds25(2.96610, -0.00909 3/3, all 4 metrics improved)"
+    "judge_check_submission": "PASS (None, 129.3 KiB, 18 files, 0 copy/pointer/TTA)",
+    "precast_eval_bf16_parity": "PASS (180 linears cast, FP32 rel_proj/sconv/gates/lm_head preserved, max_diff=0.000e+00)",
+    "ddp_2rank_wallclock_e2e": "PASS (--max_steps 0 --target_train_wall 85, rcs=[0,0], af=0.28, ls_nonargs=0.10, resbias_cal=True, /dev/shm 0 leaks)",
+    "official_nanotb_score": "PASS (offsets=true, roundtrip=true, causal_max_diff=0.00e+00)",
+    "offline_crn_evidence": "400+ exact-CRN 1-pass Inkling runs (3 seeds): Phase-3 data kit + asym 3.00/1.20 + ArgsLogOdds50 + ls_nonargs=0.10 + K2(0.60,0.25) + J8 MAP CV (-0.05260 MAP BPB 3/3 vs G1)"
   },
-  "summary": "[B][60m] Pure-static Unlooped 18Lx1024D Inkling 2 Mini paired A/B upgrade over exp11u (job 6): adds Group B Phase-3 174-run CRN winners — Z2 intra-session best-of-3 arg-dense packing through 100% of training (primary_argdense_k=3, extra_argdense_k=3, extra_argdense_off=1.0), train-only ArgsLogOdds-LSE0 learnable lm_head bias (scale=0.25, wd=0.0, folded 1/tau*, exact FusedDenseBF16CE parity 3.7e-9), SWEET_W48 category loss weights, repo_alpha=0.00, and zero-hardcoding Gold-7 auto ExtraStream v6."
+  "summary": "[B][60m] Pure-static Unlooped 18Lx1024D Inkling 2 Mini v5 upgrade over exp11u (job 6): adds non-args-only label smoothing (ls_nonargs=0.10) + K2 non-args annealing (0.60->0.25) + asym synth/copy weights (3.00/1.20) + ArgsLogOdds-LSE0 (scale=0.50) + J8 MAP post-training head calibration + Z2 K=3 packing + precast_eval_bf16_() + /dev/shm N2 JIT isolation."
 }

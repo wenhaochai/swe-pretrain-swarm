@@ -337,7 +337,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         ctx, h, W_bf16, tgt, w, a_mask, w_mean, w_work, min_denom: float,
         ws: DenseBF16CEWorkspace, g_head_sh, head_works_list, args_stats_out,
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
-        head_bias_bf16=None, head_bias_grad=None,
+        head_bias_bf16=None, head_bias_grad=None, ls_nonargs: float = 0.0,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
@@ -432,6 +432,65 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 else:
                     ws.gW_fp32.add_(torch.mm(buf_c.t(), hc).float())
 
+        ls_val = float(ls_nonargs)
+        if ls_val > 0.0 and N > 0:
+            we_raw = w.float() * (1.0 - a_mask.float()).clamp(min=0.0) * ls_val
+            we = we_raw * inv_w
+            W_bar = W_bf16.float().mean(dim=0)
+            hb_f = head_bias_bf16.float() if head_bias_bf16 is not None else None
+            b_bar = hb_f.mean() if hb_f is not None else None
+            h_bar_acc = torch.zeros((D,), device=h.device, dtype=torch.float32) if compute_wgrad else None
+            for i in range(0, N, chunk):
+                m = min(chunk, N - i)
+                hc_f = h[i:i + m].float()
+                we_c = we[i:i + m]
+                we_raw_c = we_raw[i:i + m]
+                tc = tgt[i:i + m]
+                if b_conj_val > 0.0 and conj_tgt is not None:
+                    ct_c = conj_tgt[i:i + m]
+                    has_c = (ct_c >= 0) & (ct_c < V) & (ct_c != tc)
+                    ct_safe = ct_c.clamp(min=0, max=V - 1)
+                    b_c = torch.where(has_c, b_conj_val, 0.0)
+                    one_m_b = 1.0 - b_c
+                    w_eff = (
+                        one_m_b[:, None] * W_bf16.index_select(0, tc).float()
+                        + b_c[:, None] * W_bf16.index_select(0, ct_safe).float()
+                        - W_bar
+                    )
+                    ay = we_c * one_m_b
+                    ac = we_c * b_c
+                    if hb_f is not None:
+                        b_eff = (
+                            one_m_b * hb_f.index_select(0, tc)
+                            + b_c * hb_f.index_select(0, ct_safe)
+                            - b_bar
+                        )
+                else:
+                    w_eff = W_bf16.index_select(0, tc).float() - W_bar
+                    ay = we_c
+                    ac = None
+                    ct_safe = None
+                    if hb_f is not None:
+                        b_eff = hb_f.index_select(0, tc) - b_bar
+                z_eff = (hc_f * w_eff).sum(dim=-1)
+                if hb_f is not None:
+                    z_eff = z_eff + b_eff
+                loss = loss + (we_raw_c * z_eff).sum()
+                gh[i:i + m].add_((we_c[:, None] * w_eff).to(gh.dtype))
+                if compute_wgrad:
+                    ws.gW_fp32.index_add_(0, tc, ay[:, None] * hc_f)
+                    if ac is not None:
+                        ws.gW_fp32.index_add_(0, ct_safe, ac[:, None] * hc_f)
+                    h_bar_acc = h_bar_acc + (we_c[:, None] * hc_f).sum(dim=0)
+                    if head_bias_grad is not None:
+                        head_bias_grad.scatter_add_(0, tc, ay)
+                        if ac is not None:
+                            head_bias_grad.scatter_add_(0, ct_safe, ac)
+            if compute_wgrad:
+                ws.gW_fp32.sub_(h_bar_acc[None, :] / float(V))
+                if head_bias_grad is not None:
+                    head_bias_grad.sub_(we.sum() / float(V))
+
         if compute_wgrad:
             if ws.surf_rows is not None:
                 LEX.scatter_surface_grad_(ws.gW_fp32, ws.surf_rows, ws.surf_tmp)
@@ -463,7 +522,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
             gh * go.to(gh.dtype),
             None, None, None, None, None, None, None,
             None, None, None, None, None, None, None,
-            None, None,
+            None, None, None,
         )
 
 
@@ -486,18 +545,21 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
     w_mean = w.sum()
     ws = DenseBF16CEWorkspace(512, vocab, hidden, device, world=1)
 
-    for beta_conj in (0.0, 0.10):
+    hb = torch.randn((vocab,), generator=gen, device=device, dtype=torch.bfloat16) * 0.2
+    for beta_conj, ls_na in ((0.0, 0.0), (0.10, 0.0), (0.0, 0.05), (0.10, 0.05)):
         h1 = h.detach().clone().requires_grad_(True)
+        hb_grad1 = torch.zeros((vocab,), device=device, dtype=torch.float32)
         stats = [torch.zeros((), device=device), torch.zeros((), device=device)]
         loss1 = FusedDenseBF16CE.apply(
             h1, W, tgt, w, a_mask, w_mean, None, 1.0, ws, None, None, stats,
-            conj if beta_conj > 0.0 else None, beta_conj, True,
+            conj if beta_conj > 0.0 else None, beta_conj, True, hb, hb_grad1, ls_na,
         )
         loss1.backward()
 
         h2 = h.detach().float().clone().requires_grad_(True)
         W2 = W.detach().float().clone().requires_grad_(True)
-        logits2 = h2 @ W2.t()
+        hb2 = hb.detach().float().clone().requires_grad_(True)
+        logits2 = h2 @ W2.t() + hb2
         logp2 = F.log_softmax(logits2, dim=-1)
         nll_t2 = F.nll_loss(logp2, tgt, reduction="none")
         if beta_conj > 0.0:
@@ -506,6 +568,10 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
             nll2 = torch.where(has_c, (1.0 - beta_conj) * nll_t2 + beta_conj * nll_c2, nll_t2)
         else:
             nll2 = nll_t2
+        if ls_na > 0.0:
+            eps_m = (1.0 - a_mask).clamp(min=0.0) * ls_na
+            unif_nll2 = -logp2.mean(dim=-1)
+            nll2 = (1.0 - eps_m) * nll2 + eps_m * unif_nll2
         loss2 = (nll2 * w).sum() / w_mean.clamp(min=1.0)
         loss2.backward()
 
@@ -513,6 +579,7 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
         a_err = abs(float(stats[0].item()) - float((nll_t2 * a_mask).sum().item()))
         gh_rel = float((h1.grad.float() - h2.grad).norm() / h2.grad.norm().clamp(min=1e-8))
         gw_rel = float((ws.gW_fp32 - W2.grad).norm() / W2.grad.norm().clamp(min=1e-8))
-        if not (l_err < 1e-2 and a_err < 2e-1 and gh_rel < 2e-2 and gw_rel < 2e-2):
+        gb_rel = float((hb_grad1 - hb2.grad).norm() / hb2.grad.norm().clamp(min=1e-8))
+        if not (l_err < 1e-2 and a_err < 2e-1 and gh_rel < 2e-2 and gw_rel < 2e-2 and gb_rel < 2e-2):
             return False
     return True
