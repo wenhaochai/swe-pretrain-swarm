@@ -1,0 +1,3 @@
+{"depth": 6, "nq": 1, "partial": "torch.float32", "output": 4257, "rstd": 33, "probs": 264, "same_bits": true}
+{"depth": 6, "nq": 1, "partial": "torch.bfloat16", "output": 4257, "rstd": 33, "probs": 264, "same_bits": true}
+{"depth": 5, "nq": 3, "partial": "torch.bfloat16", "output": 12771, "rstd": 33, "probs": 1056, "same_bits": true}

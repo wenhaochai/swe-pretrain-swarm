@@ -1,0 +1,15 @@
+{"signature": [1, 1, "bf16"], "calls": 2, "guard": false, "sass": "2ea554e9c4132959a857672fc48f1272d24b00f0ecb890ff94881bbcc953e0dd", "registers": 32, "matches": "stock"}
+{"signature": [1, 1, "fp32"], "calls": 3, "guard": false, "sass": "313b3020c5a1d63bf032f3140b94cac857aec4aae1c64f8029df331c93ff8e39", "registers": 32, "matches": "stock"}
+{"signature": [1, 3, "bf16"], "calls": 1, "guard": false, "sass": "bc558e031bffcb8f70ba40adaf4a7d5cf35dc931f6272e5c0ecb7c8e39554ea8", "registers": 40, "matches": "stock"}
+{"signature": [2, 1, "bf16"], "calls": 3, "guard": false, "sass": "83504b5b5bb8859cb4d120eac90d638f8a954c178eabe51eedd26e1388221c5a", "registers": 96, "matches": "stock"}
+{"signature": [2, 1, "fp32"], "calls": 3, "guard": false, "sass": "b3f704ea21a4a6cb8b0dc7d58ff9b5f51f635fefb8f6739c47a624d0eb1837bf", "registers": 96, "matches": "stock"}
+{"signature": [3, 1, "bf16"], "calls": 2, "guard": false, "sass": "991eb464f4c25dfefec51a3a3aa8f06baae2f8dbdd564cccff4e66bf72b419b6", "registers": 96, "matches": "stock"}
+{"signature": [3, 1, "fp32"], "calls": 3, "guard": false, "sass": "6974f613ab0f44ed708e1b25422c9fda3be95e39bd64c09d2dc7572b807b3671", "registers": 96, "matches": "stock"}
+{"signature": [3, 3, "bf16"], "calls": 1, "guard": false, "sass": "2a9230bb9e295b17a405a44ac0cb5d8c576759b5925b20485a8e568523143c36", "registers": 64, "matches": "stock"}
+{"signature": [4, 1, "bf16"], "calls": 3, "guard": false, "sass": "d800ce5349fac985bbdc71dca23d255c70415be88dbc64ebb579ab6187ef7c4f", "registers": 40, "matches": "stock"}
+{"signature": [4, 1, "fp32"], "calls": 3, "guard": false, "sass": "309d85c1467c2ce1543eb2b48727fcabb8561f1dec23dfe42c23d4985530ef10", "registers": 40, "matches": "stock"}
+{"signature": [5, 1, "bf16"], "calls": 2, "guard": false, "sass": "76d4e945808d38dbc470d6dd4847df888f59e2bae26d5a0eebe35a6f503c1f51", "registers": 43, "matches": "stock"}
+{"signature": [5, 1, "fp32"], "calls": 3, "guard": false, "sass": "cfdf95d42ac7615ad76ae170e6b586dad5d38ef4e6b4ca70742d1f89e94614b4", "registers": 44, "matches": "stock"}
+{"signature": [5, 3, "bf16"], "calls": 1, "guard": false, "sass": "c0a5fd65f25796ddb34469faa7176a5fcc2b1060ffaacbe5b2da4ceec6e3957c", "registers": 56, "matches": "stock"}
+{"signature": [6, 1, "bf16"], "calls": 3, "guard": true, "sass": "001dcc5f837e870b90a344b217e82881e4e523fdfb98741da987e3f22c0c4dbc", "registers": 44, "matches": "B"}
+{"signature": [6, 1, "fp32"], "calls": 3, "guard": true, "sass": "fdd485a80a8510118137d658e6a6267c21741c098c53e56ac5511bdb2664eb47", "registers": 54, "matches": "B"}
