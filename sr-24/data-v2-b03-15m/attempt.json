@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "b9a8174dd7d237505d9908f72c985d09e8511ed787c6812fb3d8fff505e0fbfc",
+  "dev_bpb": null,
+  "notes": "sr-24/data-v2-b03-15m: 1-factor CopyTikTok pretokenizer treatment on data_ref v2 — Underscore- & Space-Isolated Identifier Pretokenization ([ _]?\\p{L}+ vs [^\\r\\n\\t\"\\p{L}\\p{N}\\\\]?\\p{L}+; -0.04744 BPB 2/2 seeds on unseen /data/train repos)."
+}
