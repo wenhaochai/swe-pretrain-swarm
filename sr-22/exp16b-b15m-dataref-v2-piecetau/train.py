@@ -3343,44 +3343,70 @@ def _run_main():
                 if was_train:
                     mdl.train()
 
-        def _build_structural_piece_classes() -> np.ndarray:
-            """Runtime-adaptive 6-class structural + train-frequency piece partition (0 hardcoded IDs)."""
+        def _build_piece_class_partitions() -> tuple[np.ndarray, np.ndarray]:
+            """Runtime-adaptive K=6 structural & K=10 <tool_args>-enrichment piece partitions from train_doc_ids (0 hardcoded IDs)."""
             V = int(ctok.vocab_size)
-            counts = np.zeros(V, dtype=np.int64)
+            tot_cnt = np.zeros(V, dtype=np.int64)
+            arg_cnt = np.zeros(V, dtype=np.int64)
             if len(train_doc_ids) > 0:
-                stride_d = max(1, len(train_doc_ids) // 2048)
+                stride_d = max(1, len(train_doc_ids) // 1024)
                 for di in train_doc_ids[::stride_d]:
                     d_lo, d_hi = int(offs[di, 0]), int(offs[di, 1])
                     if d_hi > d_lo:
-                        seg = np.asarray(toks[d_lo : min(d_hi, d_lo + 8192)], dtype=np.int64)
-                        valid = seg[(seg >= 0) & (seg < V)]
-                        if len(valid) > 0:
-                            counts += np.bincount(valid, minlength=V)
-            nz = counts[counts > 0]
+                        seg = np.asarray(toks[d_lo : min(d_hi, d_lo + 32768)], dtype=np.int64)
+                        c_seg = np.asarray(cats_mmap[d_lo : min(d_hi, d_lo + 32768)], dtype=np.uint8)
+                        valid_m = (seg >= 0) & (seg < V)
+                        if np.any(valid_m):
+                            tot_cnt += np.bincount(seg[valid_m], minlength=V)
+                            arg_m = valid_m & ((c_seg == 6) | (c_seg == 7) | (c_seg == 9) | (c_seg == 10))
+                            if np.any(arg_m):
+                                arg_cnt += np.bincount(seg[arg_m], minlength=V)
+            nz = tot_cnt[tot_cnt > 0]
+            q30 = float(np.quantile(nz, 0.30)) if len(nz) else 10.0
             q33 = float(np.quantile(nz, 0.33)) if len(nz) else 10.0
             q75 = float(np.quantile(nz, 0.75)) if len(nz) else 100.0
+            base_rate = float(arg_cnt.sum()) / max(1.0, float(tot_cnt.sum()))
+            arg_enrich = (arg_cnt.astype(np.float64) + 2.0 * base_rate) / (tot_cnt.astype(np.float64) + 2.0)
             special_ids = (
                 set(int(x) for x in ctok.special_tokens.values())
                 | set(int(x) for x in getattr(ctok, "system_bodies", {}).values())
                 | {int(ctok.bos_id), int(ctok.eos_id)}
             )
-            cls = np.zeros(V, dtype=np.int64)
+            cls6 = np.zeros(V, dtype=np.int64)
+            cls10 = np.zeros(V, dtype=np.int64)
             for v in range(V):
                 b = ctok.pb[v]
                 if v in special_ids:
-                    cls[v] = 0  # special & macro tokens
+                    cls6[v] = 0
+                    cls10[v] = 0
                 elif len(b) <= 1:
-                    cls[v] = 1  # single-byte fallback / ASCII char
+                    cls6[v] = 1
+                    cls10[v] = 1
                 else:
                     has_ws_nl = (b[0] in (9, 10, 13, 32)) or (b"\n" in b)
                     is_punct = all((c < 48 or (58 <= c <= 64) or (91 <= c <= 96) or c >= 123) for c in b)
+                    is_digits = all((48 <= c <= 57) for c in b)
+                    hi_arg = (base_rate > 1e-6) and (arg_enrich[v] >= 1.25 * base_rate)
                     if is_punct:
-                        cls[v] = 2  # JSON / syntax / path punctuation
+                        cls6[v] = 2
+                        cls10[v] = 2 if hi_arg else 3
                     elif has_ws_nl:
-                        cls[v] = 3 if counts[v] >= q75 else 4  # freq vs mid/rare whitespace-prefixed subword
+                        cls6[v] = 3 if tot_cnt[v] >= q75 else 4
+                        if is_digits:
+                            cls10[v] = 4
+                        elif tot_cnt[v] >= q75:
+                            cls10[v] = 5 if hi_arg else 6
+                        else:
+                            cls10[v] = 7
                     else:
-                        cls[v] = 5 if counts[v] < q33 else 4  # rare continuation vs mid/freq continuation
-            return cls
+                        cls6[v] = 5 if tot_cnt[v] < q33 else 4
+                        if is_digits:
+                            cls10[v] = 4
+                        elif tot_cnt[v] < q30:
+                            cls10[v] = 9
+                        else:
+                            cls10[v] = 8
+            return cls6, cls10
 
         @torch.no_grad()
         def _fit_and_fold_val_temp(mdl, doc_ids_eval, arm_name: str):
@@ -3485,11 +3511,20 @@ def _run_main():
                 scalar_gain = bpb_raw - bpb_scalar
                 inv_t0 = (1.0 / best_t) if (scalar_gain > 5e-5 and abs(best_t - 1.0) > 1e-6) else 1.0
 
-                # FoldedPieceTau-6: globally strictly convex Newton-Raphson with 4-fold repo-disjoint OOF L2 selection
-                K_cls = 6
-                cls_np = _build_structural_piece_classes()
-                cls_gpu = torch.from_numpy(cls_np).to(device=device, dtype=torch.long)
-                E_cls = F.one_hot(cls_gpu, num_classes=K_cls).to(dtype=torch.float32)  # [V, 6]
+                # FoldedPieceTau-{6,10}: globally strictly convex Newton-Raphson with 4-fold repo-disjoint OOF selection
+                if rank == 0:
+                    cls6_np, cls10_np = _build_piece_class_partitions()
+                    cls_pair_gpu = torch.stack(
+                        [torch.from_numpy(cls6_np), torch.from_numpy(cls10_np)], dim=0
+                    ).to(device=device, dtype=torch.long)
+                else:
+                    cls_pair_gpu = torch.empty((2, int(ctok.vocab_size)), dtype=torch.long, device=device)
+                if use_ddp and world > 1:
+                    dist.broadcast(cls_pair_gpu, src=0)
+                cls6_gpu = cls_pair_gpu[0]
+                cls10_gpu = cls_pair_gpu[1]
+                E_cls6 = F.one_hot(cls6_gpu, num_classes=6).to(dtype=torch.float32)    # [V, 6]
+                E_cls10 = F.one_hot(cls10_gpu, num_classes=10).to(dtype=torch.float32)  # [V, 10]
 
                 if h_chunks:
                     h_loc = torch.cat(h_chunks, dim=0)
@@ -3519,12 +3554,14 @@ def _run_main():
                             z_loc_fp32[j0:j1] = (h_loc[j0:j1] @ W_t_init).float()
                         del W_t_init
 
-                def _eval_alpha_subset(alpha_cpu: torch.Tensor, mask_loc: torch.Tensor) -> tuple[float, float, float, float, float, float]:
+                def _eval_alpha_subset(
+                    alpha_cpu: torch.Tensor, mask_loc: torch.Tensor, cur_cls_gpu: torch.Tensor
+                ) -> tuple[float, float, float, float, float, float]:
                     """Return (all_nll, all_b, syn_nll, syn_b, cpy_nll, cpy_b) across all DDP ranks."""
                     acc = torch.zeros(6, dtype=torch.float64, device=device)
                     idx_m = torch.nonzero(mask_loc, as_tuple=False).squeeze(-1)
                     if idx_m.numel() > 0:
-                        scale_v = alpha_cpu.to(device=device, dtype=torch.float32)[cls_gpu]  # [V]
+                        scale_v = alpha_cpu.to(device=device, dtype=torch.float32)[cur_cls_gpu]  # [V]
                         W_scaled_t = (
                             None
                             if z_loc_fp32 is not None
@@ -3554,19 +3591,26 @@ def _run_main():
                         dist.all_reduce(acc, op=dist.ReduceOp.SUM)
                     return tuple(float(acc[q].item()) for q in range(6))
 
-                def _solve_newton_subset(mask_loc: torch.Tensor, lam: float, n_iter: int = 6) -> torch.Tensor:
+                def _solve_newton_subset(
+                    mask_loc: torch.Tensor,
+                    lam: float,
+                    K_cur: int,
+                    cur_cls_gpu: torch.Tensor,
+                    cur_E_cls: torch.Tensor,
+                    n_iter: int = 6,
+                ) -> torch.Tensor:
                     """Exact second-order damped Newton-Raphson on strictly convex NLL(alpha) + 0.5*lam*||alpha - inv_t0||^2."""
-                    alpha = torch.full((K_cls,), float(inv_t0), dtype=torch.float64)
+                    alpha = torch.full((K_cur,), float(inv_t0), dtype=torch.float64)
                     idx_m = torch.nonzero(mask_loc, as_tuple=False).squeeze(-1)
                     W_t = W_cal_src.t().contiguous() if (idx_m.numel() > 0 and z_loc_fp32 is None) else None
                     for _ in range(n_iter):
                         # Fixed iteration count across all ranks guarantees 100% collective lockstep
-                        pack = torch.zeros(1 + K_cls + K_cls * K_cls, dtype=torch.float64, device=device)
+                        pack = torch.zeros(1 + K_cur + K_cur * K_cur, dtype=torch.float64, device=device)
                         if idx_m.numel() > 0:
                             a_dev = alpha.to(device=device, dtype=torch.float32)
-                            scale_v = a_dev[cls_gpu]  # [V]
-                            g_acc = torch.zeros(K_cls, dtype=torch.float64, device=device)
-                            H_acc = torch.zeros((K_cls, K_cls), dtype=torch.float64, device=device)
+                            scale_v = a_dev[cur_cls_gpu]  # [V]
+                            g_acc = torch.zeros(K_cur, dtype=torch.float64, device=device)
+                            H_acc = torch.zeros((K_cur, K_cur), dtype=torch.float64, device=device)
                             b_sum_loc = torch.zeros((), dtype=torch.float64, device=device)
                             for j0 in range(0, int(idx_m.numel()), 2048):
                                 sl = idx_m[j0 : j0 + 2048]
@@ -3575,17 +3619,17 @@ def _run_main():
                                 b_sum_loc += b_loc.index_select(0, sl).sum()
                                 probs = torch.softmax(z * scale_v.unsqueeze(0), dim=-1)
                                 pz = probs * z
-                                m_mat = (pz @ E_cls).double()                   # [C, 6]
-                                s_vec = ((pz * z) @ E_cls).double().sum(dim=0)  # [6]
+                                m_mat = (pz @ cur_E_cls).double()                   # [C, K_cur]
+                                s_vec = ((pz * z) @ cur_E_cls).double().sum(dim=0)  # [K_cur]
                                 z_y = z.gather(1, yy.unsqueeze(1)).squeeze(1).double()
-                                y_cls = cls_gpu.index_select(0, yy)
-                                tgt_vec = torch.zeros(K_cls, dtype=torch.float64, device=device)
+                                y_cls = cur_cls_gpu.index_select(0, yy)
+                                tgt_vec = torch.zeros(K_cur, dtype=torch.float64, device=device)
                                 tgt_vec.scatter_add_(0, y_cls, z_y)
                                 g_acc += m_mat.sum(dim=0) - tgt_vec
                                 H_acc += torch.diag(s_vec) - (m_mat.t() @ m_mat)
                             pack[0] = b_sum_loc
-                            pack[1 : 1 + K_cls] = g_acc
-                            pack[1 + K_cls :] = H_acc.reshape(-1)
+                            pack[1 : 1 + K_cur] = g_acc
+                            pack[1 + K_cur :] = H_acc.reshape(-1)
                         if use_ddp and world > 1:
                             dist.all_reduce(pack, op=dist.ReduceOp.SUM)
                         b_tot_sub = float(pack[0].item())
@@ -3593,9 +3637,9 @@ def _run_main():
                             break
                         inv_d = 1.0 / (b_tot_sub * math.log(2.0))
                         pack_cpu = pack.cpu()
-                        g_J = inv_d * pack_cpu[1 : 1 + K_cls] + lam * (alpha - float(inv_t0))
-                        H_S = pack_cpu[1 + K_cls :].reshape(K_cls, K_cls)
-                        H_J = inv_d * (0.5 * (H_S + H_S.t())) + (lam + 1e-6) * torch.eye(K_cls, dtype=torch.float64)
+                        g_J = inv_d * pack_cpu[1 : 1 + K_cur] + lam * (alpha - float(inv_t0))
+                        H_S = pack_cpu[1 + K_cur :].reshape(K_cur, K_cur)
+                        H_J = inv_d * (0.5 * (H_S + H_S.t())) + (lam + 1e-6) * torch.eye(K_cur, dtype=torch.float64)
                         evals, evecs = torch.linalg.eigh(H_J)
                         step = evecs @ ((evecs.t() @ g_J) / evals.clamp_min(1e-6))
                         max_st = float(step.abs().max().item())
@@ -3605,8 +3649,10 @@ def _run_main():
                     return alpha
 
                 piece_accepted = False
+                best_kind = 0  # 0=scalar, 6=piecetau6, 10=piecetau10
                 best_lam = None
-                alpha_star = torch.full((K_cls,), float(inv_t0), dtype=torch.float64)
+                alpha_star = torch.full((6,), float(inv_t0), dtype=torch.float64)
+                cls_star_gpu = cls6_gpu
                 oof_gain_piece = 0.0
                 oof_bpb_best = bpb_scalar
                 oof_syn_best = 0.0
@@ -3623,7 +3669,9 @@ def _run_main():
                 if all_folds_nonempty:
                     ln2 = math.log(2.0)
                     full_mask = torch.ones_like(f_loc, dtype=torch.bool)
-                    s_all_nll, s_all_b, s_syn_nll, s_syn_b, s_cpy_nll, s_cpy_b = _eval_alpha_subset(alpha_star, full_mask)
+                    s_all_nll, s_all_b, s_syn_nll, s_syn_b, s_cpy_nll, s_cpy_b = _eval_alpha_subset(
+                        alpha_star, full_mask, cls6_gpu
+                    )
                     oof_bpb_sc = s_all_nll / (s_all_b * ln2) if s_all_b > 0 else 99.0
                     oof_syn_sc = s_syn_nll / (s_syn_b * ln2) if s_syn_b > 0 else 99.0
                     oof_cpy_sc = s_cpy_nll / (s_cpy_b * ln2) if s_cpy_b > 0 else 99.0
@@ -3631,46 +3679,55 @@ def _run_main():
                     oof_syn_best = oof_syn_sc
                     oof_cpy_best = oof_cpy_sc
 
-                    for lam in (0.002, 0.01, 0.05, 0.25, 1.00):
-                        tot_oof = [0.0] * 6
-                        for f_i in range(4):
-                            m_tr = f_loc != f_i
-                            m_va = f_loc == f_i
-                            a_f = _solve_newton_subset(m_tr, lam)
-                            vals_va = _eval_alpha_subset(a_f, m_va)
-                            for q in range(6):
-                                tot_oof[q] += vals_va[q]
-                        cand_all = tot_oof[0] / (tot_oof[1] * ln2) if tot_oof[1] > 0 else 99.0
-                        cand_syn = tot_oof[2] / (tot_oof[3] * ln2) if tot_oof[3] > 0 else oof_syn_sc
-                        cand_cpy = tot_oof[4] / (tot_oof[5] * ln2) if tot_oof[5] > 0 else oof_cpy_sc
-                        # Dual safety gate: improve overall OOF by > 5e-5 AND never regress syn or cpy OOF by > 5e-4
-                        if (
-                            cand_all < oof_bpb_best - 5e-5
-                            and cand_syn <= oof_syn_sc + 5e-4
-                            and cand_cpy <= oof_cpy_sc + 5e-4
-                        ):
-                            oof_bpb_best = cand_all
-                            oof_syn_best = cand_syn
-                            oof_cpy_best = cand_cpy
-                            best_lam = lam
+                    for K_cur, cur_cls_gpu, cur_E_cls, min_improv in (
+                        (6, cls6_gpu, E_cls6, 5e-5),
+                        (10, cls10_gpu, E_cls10, 1e-4),
+                    ):
+                        for lam in (0.002, 0.008, 0.03, 0.12, 0.50):
+                            tot_oof = [0.0] * 6
+                            for f_i in range(4):
+                                m_tr = f_loc != f_i
+                                m_va = f_loc == f_i
+                                a_f = _solve_newton_subset(m_tr, lam, K_cur, cur_cls_gpu, cur_E_cls)
+                                vals_va = _eval_alpha_subset(a_f, m_va, cur_cls_gpu)
+                                for q in range(6):
+                                    tot_oof[q] += vals_va[q]
+                            cand_all = tot_oof[0] / (tot_oof[1] * ln2) if tot_oof[1] > 0 else 99.0
+                            cand_syn = tot_oof[2] / (tot_oof[3] * ln2) if tot_oof[3] > 0 else oof_syn_sc
+                            cand_cpy = tot_oof[4] / (tot_oof[5] * ln2) if tot_oof[5] > 0 else oof_cpy_sc
+                            # Dual safety gate: beat incumbent OOF by > min_improv AND never regress syn or cpy OOF by > 5e-4
+                            if (
+                                cand_all < oof_bpb_best - min_improv
+                                and cand_syn <= oof_syn_sc + 5e-4
+                                and cand_cpy <= oof_cpy_sc + 5e-4
+                            ):
+                                oof_bpb_best = cand_all
+                                oof_syn_best = cand_syn
+                                oof_cpy_best = cand_cpy
+                                best_kind = K_cur
+                                best_lam = lam
 
                     # Sync rank-0 decision before full-set solve so all DDP ranks take the identical branch
                     if use_ddp and world > 1:
                         dec_vec = torch.tensor(
-                            [1.0 if best_lam is not None else 0.0, float(best_lam or 0.0), float(oof_bpb_best)],
+                            [float(best_kind), float(best_lam or 0.0), float(oof_bpb_best)],
                             dtype=torch.float64,
                             device=device,
                         )
                         dist.broadcast(dec_vec, src=0)
-                        best_lam = float(dec_vec[1].item()) if dec_vec[0].item() > 0.5 else None
+                        best_kind = int(round(float(dec_vec[0].item())))
+                        best_lam = float(dec_vec[1].item()) if best_kind in (6, 10) else None
                         oof_bpb_best = float(dec_vec[2].item())
 
-                    if best_lam is not None:
-                        alpha_star = _solve_newton_subset(full_mask, best_lam)
+                    if best_kind in (6, 10) and best_lam is not None:
+                        sel_cls_gpu = cls10_gpu if best_kind == 10 else cls6_gpu
+                        sel_E_cls = E_cls10 if best_kind == 10 else E_cls6
+                        alpha_star = _solve_newton_subset(full_mask, best_lam, best_kind, sel_cls_gpu, sel_E_cls)
                         if use_ddp and world > 1:
                             a_sync = alpha_star.to(device=device, dtype=torch.float64)
                             dist.broadcast(a_sync, src=0)
                             alpha_star = a_sync.cpu()
+                        cls_star_gpu = sel_cls_gpu
                         piece_accepted = True
                         oof_gain_piece = oof_bpb_sc - oof_bpb_best
 
@@ -3683,7 +3740,7 @@ def _run_main():
                     mdl.head_surface_rows = None
 
                 if piece_accepted:
-                    scale_row = alpha_star.to(device=device, dtype=torch.float32)[cls_gpu].unsqueeze(1)
+                    scale_row = alpha_star.to(device=device, dtype=torch.float32)[cls_star_gpu].unsqueeze(1)
                     mdl.lm_head.weight.copy_((mdl.lm_head.weight.float() * scale_row).to(mdl.lm_head.weight.dtype))
                     mdl.mark_weights_dirty()
                     folded = True
@@ -3697,9 +3754,10 @@ def _run_main():
 
                 gain = bpb_raw - bpb_cal
                 alpha_list = [round(float(x), 4) for x in alpha_star.tolist()]
+                mode_name = f"piecetau{best_kind}" if piece_accepted else "scalar"
                 info = {
                     "enabled": folded,
-                    "mode": "piecetau6" if piece_accepted else "scalar",
+                    "mode": mode_name,
                     "T": round(best_t if folded else 1.0, 4),
                     "T_best": round(best_t, 4),
                     "lam": best_lam,

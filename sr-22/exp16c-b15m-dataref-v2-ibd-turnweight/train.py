@@ -83,7 +83,7 @@ ARGS_B = re.compile(
     rb'<tool_call>\s*\{[^}]*"arguments"\s*:\s*(\{.*?\})\s*\}\s*</tool_call>',
     re.DOTALL,
 )
-EXIT_B = re.compile(rb"\[Command finished with exit code (-?\d+)\]")
+EXIT_B = re.compile(rb"\[(?:Command finished|The command completed) with exit code (-?\d+)")
 REPO_RE = re.compile(
     r"(?:^|\s|[\"'(/`])(?:testbed/)?([A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+(?:-\d+)?)",
     re.MULTILINE,
@@ -238,7 +238,7 @@ def parse():
     ap.add_argument("--w_user", type=float, default=0.28)
     ap.add_argument("--w_sys", type=float, default=0.04)
     ap.add_argument("--w_tool", type=float, default=0.11)
-    ap.add_argument("--ibd_fail_mult", type=float, default=0.28)
+    ap.add_argument("--ibd_fail_mult", type=float, default=0.20)
     ap.add_argument("--anneal_start", type=float, default=0.60)
     ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
@@ -1130,7 +1130,7 @@ class ToolArgsTokenTagger:
         full_cat = np.zeros(full_len, dtype=np.uint8)
         ibd_fail_mask = np.zeros(full_len, dtype=bool)
         has_any_ibd = False
-        seen_tc_bytes: set[bytes] = set()
+        prev_tc_bytes = None
         pb = self.pb
         pb_lens = self.pb_lens
         eh = self.eh_id
@@ -1193,8 +1193,8 @@ class ToolArgsTokenTagger:
                         is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
                         body_cat[is_arg] = 6
 
-                        # IBD-TurnWeight: check immediate next turn for hard tool failure / non-zero exit + session dup call
-                        nonzero_exit = False
+                        # StrictSyntaxIBD: 100%-precision broken <tool_args> detection (excludes exit_code==1 bug-repro & non-consec pytest re-runs!)
+                        bad_exit = False
                         hard_err = False
                         if u_turn + 1 < n_sh:
                             p_nx = int(sh_positions[u_turn + 1])
@@ -1214,22 +1214,23 @@ class ToolArgsTokenTagger:
                                     if tr_pos >= 0:
                                         tr_after = head_b[tr_pos + 15 :]
                                         tr_strip = tr_after.lstrip(b" \t\r\n")
-                                        hard_err = (
-                                            tr_strip.startswith(b"ERROR:")
-                                            or tr_strip.startswith(b"Error:")
-                                            or (b"Traceback (most recent call last):" in tr_after)
-                                            or (b"SyntaxError:" in tr_after)
-                                        )
-                                        tail_b = b"".join(pb[int(t)] for t in ids_no_eos[max(nx_start, nx_end - 64) : nx_end])
+                                        tail_b = b"".join(pb[int(t)] for t in ids_no_eos[max(nx_start, nx_end - 160) : nx_end])
                                         m_ex = EXIT_B.search(tail_b)
-                                        nonzero_exit = bool(m_ex and int(m_ex.group(1)) != 0)
+                                        bad_exit = bool(m_ex and int(m_ex.group(1)) not in (0, 1))
+                                        tool_err = tr_strip.startswith(b"ERROR:")
+                                        syn_err = (not tr_strip.startswith(b"Here's the result")) and (
+                                            (b"SyntaxError:" in tail_b)
+                                            or (b"IndentationError:" in tail_b)
+                                            or (b"TabError:" in tail_b)
+                                        )
+                                        hard_err = tool_err or syn_err
 
                         fail_arg_spans = []
                         for tc_s, tc_e in tc_spans:
                             raw_tc = b_raw[tc_s:tc_e]
-                            is_dup = raw_tc in seen_tc_bytes
-                            seen_tc_bytes.add(raw_tc)
-                            if nonzero_exit or hard_err or is_dup:
+                            consec_dup = (len(raw_tc) >= 24) and (raw_tc == prev_tc_bytes)
+                            prev_tc_bytes = raw_tc
+                            if bad_exit or hard_err or consec_dup:
                                 for as_i, ae_i in arg_spans:
                                     if tc_s <= as_i and ae_i <= tc_e:
                                         fail_arg_spans.append((as_i, ae_i))
