@@ -1,0 +1,58 @@
+{
+  "16384": {
+    "bins": 192,
+    "baseline_targets": 2544613,
+    "baseline_args": 341160,
+    "added_targets": 21990,
+    "changed_bins": 9,
+    "added_synth": 262,
+    "added_copy": 616,
+    "by_epoch": [
+      {
+        "changed_bins": 7,
+        "added_targets": 18451,
+        "added_synth": 262,
+        "added_copy": 616
+      },
+      {
+        "changed_bins": 2,
+        "added_targets": 3539,
+        "added_synth": 0,
+        "added_copy": 0
+      }
+    ],
+    "changed_sessions": 9,
+    "added_unique_positions": 21990,
+    "not_in_either_control_epoch": 0,
+    "added_unique_args": 878,
+    "args_not_in_either_control_epoch": 0
+  },
+  "32768": {
+    "bins": 164,
+    "baseline_targets": 4653976,
+    "baseline_args": 591912,
+    "added_targets": 46528,
+    "changed_bins": 11,
+    "added_synth": 716,
+    "added_copy": 2659,
+    "by_epoch": [
+      {
+        "changed_bins": 3,
+        "added_targets": 11509,
+        "added_synth": 187,
+        "added_copy": 604
+      },
+      {
+        "changed_bins": 8,
+        "added_targets": 35019,
+        "added_synth": 529,
+        "added_copy": 2055
+      }
+    ],
+    "changed_sessions": 11,
+    "added_unique_positions": 46528,
+    "not_in_either_control_epoch": 0,
+    "added_unique_args": 3375,
+    "args_not_in_either_control_epoch": 0
+  }
+}

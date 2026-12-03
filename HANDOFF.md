@@ -1,5 +1,5 @@
-Native crop exposure audit: halve the already-computed unsupervised prefix per packed segment, keeping inputs, placement, and tokenizer fixed; no extra-stream change or training.
-96 uniformly sampled train sessions, two rotations, native /381 code. T16384: +237,568 valid targets (+9.34%), including 31,903 argument targets; T32768: +245,760 (+5.28%), including 28,070 argument targets.
-All old valid roles and targets retained; EOS and final prediction invalid. Two/three-token auxiliary candidate sets also expand (pre-topk); a main-CE-only CPU study cannot measure those effects.
-Descriptive counts, not unique examples or production sampler shares; not BPB, gradient or H100 evidence. Do not substitute a global ctx_warmup=4096: T16384 already caps the reference warmup at 4096.
-Replay tests/sr-50/data-halfwarm-exposure/audit.py with the pinned panel tokenizer as its argument. Details in attempt.json and checked.json. No judge, no model fits, no submission archive.
+Tail warmup cap: keep the native crop fixed; set sf=min(sf, tokens omitted before the crop). Unlike global half-warmup, only a near-origin final window changes.
+96 uniform train sessions, two one-window rotations. T16,384: +21,990 valid target exposures, including 878 arguments (262 synth, 616 copy) in 9 changed bins; T32,768: +46,528 including 3,375 arguments (716 synth, 2,659 copy) in 11 changed bins.
+Every added position was already supervised in the other control rotation at that length. This changes timing, multiplicity and visible context, not the union of supervised positions on this panel.
+First rotation alone gained 878 argument exposures at 16K and 791 at 32K. The uniform two-rotation result is not proof that a short timed run would revisit any particular session.
+No fit, dev, GPU submission or runtime changes. No quality delta or promotion. Replay tests/sr-50/data-tailwarm-cap/audit.py with the pinned train-only panel tokenizer; see checked.json for each rotation.

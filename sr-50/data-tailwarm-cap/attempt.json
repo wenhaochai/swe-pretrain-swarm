@@ -1,0 +1,12 @@
+{
+  "branch": "sr-50/data-tailwarm-cap",
+  "builds_on": "sr-50/data-halfwarm-exposure@4cad19223c; frozen single-pass v1 /381",
+  "status": "Completed train-only exposure audit; zero newly covered positions over the two rotations at either length. Not a GPU candidate on coverage grounds.",
+  "change": "After native one-window packing, cap sf by crop start relative to its own document; no change to ids, layout, train targets on old valid slots or EOS guards. Native fixed-grid tail can start less than warm tokens from document origin. This is a data hypothesis, not a correctness fix to the deliberate warmup policy.",
+  "verification": "Same pinned 96-session panel, tokenizer, epoch 0/1 and native hashes as the parent. Check baseline bin and valid-target counts against parent, validate exact-fit and four near-origin synthetic cases, compare native dense targets and categories, map shifted valid/added targets to absolute positions within original train documents and take union separately at each T.",
+  "interpretation": "For a fixed-grid tail starting before warm <= T/4, the doc has exactly two windows; the other rotation is the head. Its supervised prefix covers newly exposed slots from the tail. The context and multiplicity can still differ. An actual short run may not consume both rotations. No extra-data, sharding, thinning, gradients, optimizer steps, auxiliary-loss evaluation or scoring.",
+  "results": "tests/sr-50/data-tailwarm-cap/checked.json",
+  "model_updates": 0,
+  "job": null,
+  "dev_bpb_tool_args": null
+}
