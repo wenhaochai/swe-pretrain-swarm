@@ -1,0 +1,3 @@
+aligned visible top1 64 of 64 mean visible p 0.9590799642494201 mean peak p 0.9590799642494201
+row-shift visible top1 0 of 64 mean visible p 1.390845040974845e-06 mean peak p 0.9590799642494201
+column-shift visible top1 0 of 64 mean visible p 3.881139445782386e-05 mean peak p 0.0012511438246619617

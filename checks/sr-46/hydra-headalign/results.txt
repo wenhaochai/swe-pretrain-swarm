@@ -1,0 +1,12 @@
+32 46211 aligned top1 visible 0.40771  mean p(visible) 0.00906789  visible-target bits 7.11914
+32 46211 rotated top1 visible 0.00000  mean p(visible) 0.00046857  visible-target bits 11.76726
+32 46212 aligned top1 visible 0.37646  mean p(visible) 0.00880896  visible-target bits 7.18107
+32 46212 rotated top1 visible 0.00000  mean p(visible) 0.00047557  visible-target bits 11.76009
+128 46211 aligned top1 visible 1.00000  mean p(visible) 0.17389328  visible-target bits 2.74383
+128 46211 rotated top1 visible 0.00000  mean p(visible) 0.00038749  visible-target bits 12.03610
+128 46212 aligned top1 visible 1.00000  mean p(visible) 0.17395962  visible-target bits 2.76192
+128 46212 rotated top1 visible 0.00000  mean p(visible) 0.00041186  visible-target bits 11.96429
+512 46211 aligned top1 visible 1.00000  mean p(visible) 0.98947004  visible-target bits 0.01532
+512 46211 rotated top1 visible 0.00000  mean p(visible) 0.00000538  visible-target bits 18.58942
+512 46212 aligned top1 visible 1.00000  mean p(visible) 0.98933333  visible-target bits 0.01552
+512 46212 rotated top1 visible 0.00000  mean p(visible) 0.00000550  visible-target bits 18.50828
