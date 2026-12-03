@@ -2208,18 +2208,30 @@ def _run_main():
                 if try_no_ckpt:
                     args.checkpoint_loop = 0
                 while True:
-                    pf_oom = 0
+                    pf_oom = pf_fatal = 0
                     pf_peak = 0.0
                     try:
                         pf_peak, _ = run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
                     except torch.cuda.OutOfMemoryError:
                         traceback.print_exc()
                         pf_oom = 1
+                    except Exception:
+                        if not args.paired_replay:
+                            raise
+                        traceback.print_exc()
+                        pf_fatal = 1
                     if use_ddp:
-                        oom_t = torch.tensor([float(pf_oom), float(pf_peak)], device=device, dtype=torch.float32)
+                        oom_t = torch.tensor([float(pf_oom), float(pf_peak), float(pf_fatal)], device=device, dtype=torch.float32)
                         dist.all_reduce(oom_t, op=dist.ReduceOp.MAX)
                         pf_oom = int(oom_t[0].item() > 0.5)
                         pf_peak = float(oom_t[1].item())
+                        pf_fatal = int(oom_t[2].item() > 0.5)
+                    if pf_fatal:
+                        raise RuntimeError("paired S2 preflight failed on at least one rank; see rank traceback")
+                    if args.paired_replay and try_no_ckpt and (pf_oom or pf_peak > 62.0):
+                        # Every replay includes stock/no-ckpt: falling back here would
+                        # only retry the rejected shape later with optimizer state live.
+                        raise RuntimeError(f"paired replay requires no-ckpt S2 headroom; all-rank max {pf_peak:.2f} GiB, oom={pf_oom}")
                     if try_no_ckpt and (pf_oom or pf_peak > 62.0):   # sr-69: 18 GiB margin for optimizer/MTP/SWA state
                         try_no_ckpt = False
                         args.checkpoint_loop = 1
@@ -2263,6 +2275,9 @@ def _run_main():
                     if use_ddp:
                         dist.barrier()
             except Exception as pf_exc:
+                if args.paired_replay:
+                    # A fallback would no longer benchmark the requested implementation.
+                    raise
                 args.checkpoint_loop = 1   # sr-69: memory never verified on this path -> keep checkpointing
                 if args.compile and "Compiler" in repr(pf_exc):
                     if rank == 0:

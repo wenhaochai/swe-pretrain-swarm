@@ -1,8 +1,10 @@
 {
-  "submission_sha256": "83426ffcf54262ad7388919c07c22345aa39dc66487329f511fc73fe3dfe8afc",
+  "submission_sha256": "4108c896ca7636c157cbded7fecba0ec4e64963888d6d836e81c4c02eda1c4b0",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "budget_seconds": 9000,
   "reached": null,
-  "status": "prepared; behind D512 H100 timing job 0"
+  "status": "prepared; behind D512 H100 timing job 0",
+  "builds_on": "sr-69/exp08-inkling-noloop-60m@89eb75f5; sr-56/d-prod-ar-replay@dfe72c9fb",
+  "notes": "Abort before replay if the no-checkpoint S2 preflight fails; do not retry an unsafe or differently compiled arm. Eight local Gloo ranks, eager control: all 12 blocks matched over eleven updates, train-argument BPB 5.66583652 on 1530 bytes. Not GPU timing or dev quality."
 }
