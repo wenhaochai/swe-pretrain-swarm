@@ -41,6 +41,7 @@ def report(net, data):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--seed', type=int, required=True)
+    p.add_argument('--confirm', action='store_true')
     args = p.parse_args()
-    data = S.build_windows(replication_panel=True)
+    data = S.build_windows(replication_panel=not args.confirm, independent_panel=args.confirm)
     S.run_arm(S.ARMS_12L[0]._replace(steps=108), args.seed, data, after_train=report)
