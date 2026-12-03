@@ -1,0 +1,86 @@
+{
+  "101": {
+    "learned_unit": {
+      "gain_drift": 0.07056951522827148,
+      "equal_session_nats": 5.568238851791509,
+      "pooled_nats": 5.71539423751203,
+      "targets": 7469,
+      "sessions": 24,
+      "affected_train_exposures": 13823,
+      "initial": "d74387a837b76c77814db7edcaf5d8e27f82e3710eb4ca435e1aaf0c3bd5a977",
+      "stream": "ab1ca17530350d1771f96635cf026b3ff6ec60a644133ff8fbee93d6b961b2a9"
+    },
+    "contrasts": {
+      "equal_session_nats": {
+        "learning_at_unit": 0.0013881162843354389,
+        "learning_at_ratio": -0.0022399113406166293,
+        "ratio_at_fixed": 0.0021803304573273508,
+        "ratio_at_learned": -0.0014476971676247175,
+        "interaction": -0.003628027624952068
+      },
+      "pooled_nats": {
+        "learning_at_unit": 0.0012798224441032957,
+        "learning_at_ratio": -0.0024291576256763037,
+        "ratio_at_fixed": -0.0022042406587488017,
+        "ratio_at_learned": -0.005913220728528401,
+        "interaction": -0.0037089800697795994
+      }
+    }
+  },
+  "202": {
+    "learned_unit": {
+      "gain_drift": 0.060816168785095215,
+      "equal_session_nats": 5.626910925065697,
+      "pooled_nats": 5.787515336625933,
+      "targets": 7469,
+      "sessions": 24,
+      "affected_train_exposures": 12142,
+      "initial": "3f4c92387b6e3ea8ddc74d6b605799a60771bdc77913d5334c4b5d44e4014f64",
+      "stream": "2f767cabbde018a8d0d4947176393818e8934c8ee4d15df2d85d289a842d5fd8"
+    },
+    "contrasts": {
+      "equal_session_nats": {
+        "learning_at_unit": -0.0019534671153209615,
+        "learning_at_ratio": 7.849530881287592e-06,
+        "ratio_at_fixed": -0.01063140841490906,
+        "ratio_at_learned": -0.008670091768706811,
+        "interaction": 0.001961316646202249
+      },
+      "pooled_nats": {
+        "learning_at_unit": -0.001927708685477647,
+        "learning_at_ratio": -8.144814604360562e-05,
+        "ratio_at_fixed": -0.01351043864813306,
+        "ratio_at_learned": -0.01166417810869902,
+        "interaction": 0.0018462605394340414
+      }
+    }
+  },
+  "303": {
+    "learned_unit": {
+      "gain_drift": 0.06126081943511963,
+      "equal_session_nats": 5.613790670263655,
+      "pooled_nats": 5.772322865757901,
+      "targets": 7469,
+      "sessions": 24,
+      "affected_train_exposures": 13102,
+      "initial": "42f0f99aee9ee59855c668aef6618d1e02639b99315aabeb1b6518f18fe3f3b4",
+      "stream": "f949bfb319ae6844f5ac8054cc025f9e1c4c2a66e7f0893096388702bc0c5269"
+    },
+    "contrasts": {
+      "equal_session_nats": {
+        "learning_at_unit": 0.0009165412464477996,
+        "learning_at_ratio": -0.0009906586593286804,
+        "ratio_at_fixed": -0.00022760854311076884,
+        "ratio_at_learned": -0.0021348084488872487,
+        "interaction": -0.00190719990577648
+      },
+      "pooled_nats": {
+        "learning_at_unit": 0.0006042705400668424,
+        "learning_at_ratio": -0.0010844921841091093,
+        "ratio_at_fixed": -0.0055432982238032835,
+        "ratio_at_learned": -0.007232060947979235,
+        "interaction": -0.0016887627241759517
+      }
+    }
+  }
+}
