@@ -114,6 +114,9 @@ def parse():
     ap.add_argument("--attn_sublayer_scale", type=float, default=2.0)
     ap.add_argument("--mlp_sublayer_scale", type=float, default=0.5)
     ap.add_argument("--use_boundary_msar", type=int, default=1)
+    ap.add_argument("--attn_fourier", type=int, default=1)
+    ap.add_argument("--fourier_near", type=int, default=64)
+    ap.add_argument("--fourier_nfreq", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
     ap.add_argument("--num_members", type=int, default=3)
     ap.add_argument("--member_specs", type=str, default="inkling18_1024,inkling16_1024,deep24_mhgau")
@@ -159,7 +162,7 @@ def parse():
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--stage3_double", type=int, default=0)
     ap.add_argument("--warmup_steps", type=int, default=40)
-    ap.add_argument("--wsd_decay", type=float, default=0.78)
+    ap.add_argument("--wsd_decay", type=float, default=0.22)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
@@ -171,6 +174,7 @@ def parse():
     ap.add_argument("--sub10", type=int, default=0)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--window_prop_alpha", type=float, default=0.15)
     ap.add_argument("--ctx_warmup", type=int, default=128)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
@@ -179,7 +183,7 @@ def parse():
     ap.add_argument("--fix_sampler_inversion", type=int, default=1)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
-    ap.add_argument("--res0_rel", type=float, default=0.16)
+    ap.add_argument("--res0_rel", type=float, default=0.12)
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--meta_timeout_s", type=float, default=280.0)
     ap.add_argument("--eval_sink_bos", type=int, default=1)
@@ -200,7 +204,7 @@ def parse():
     ap.add_argument("--extra_p_max", type=float, default=0.55)
     ap.add_argument("--extra_min_prim_epochs", type=float, default=1.25)
     ap.add_argument("--extra_cool_start", type=float, default=0.56)
-    ap.add_argument("--extra_cool_end", type=float, default=0.75)
+    ap.add_argument("--extra_cool_end", type=float, default=0.76)
     ap.add_argument("--extra_max_js", type=float, default=0.15)
     ap.add_argument("--extra_temp", type=float, default=0.04)
     ap.add_argument("--extra_max_scan_s", type=float, default=135.0)
@@ -242,6 +246,7 @@ def parse():
     ap.add_argument("--z_loss", type=float, default=2e-4)
     ap.add_argument("--args_prior_alpha", type=float, default=0.75)
     ap.add_argument("--args_prior_mpt", type=float, default=8.0)
+    ap.add_argument("--args_prior_repo_sqrt", type=int, default=1)
     ap.add_argument("--args_prior_smooth", type=float, default=64.0)
     ap.add_argument("--ema_enable", type=int, default=1)
     ap.add_argument("--ema_start", type=float, default=0.85)
@@ -1815,6 +1820,32 @@ class GoldenEpochResampler:
         return keep
 
 
+def build_arg_block_prefix(cats_arr: np.ndarray, block: int = 256) -> np.ndarray:
+    """Chunked block-256 `<tool_args>` prefix sum (`< 8 MB` peak workspace) for `O(1)` proportional window scoring."""
+    n_tot = int(len(cats_arr))
+    n_blk = (n_tot + block - 1) // block
+    cs = np.zeros(n_blk + 1, dtype=np.int64)
+    if n_tot == 0:
+        return cs
+    chunk_blks = 16384
+    chunk_toks = chunk_blks * block
+    for b0 in range(0, n_blk, chunk_blks):
+        lo = b0 * block
+        hi = min(n_tot, lo + chunk_toks)
+        c_sub = np.asarray(cats_arr[lo:hi], dtype=np.uint8)
+        m_sub = ((c_sub == 6) | (c_sub == 7) | (c_sub == 11) | (c_sub == 12))
+        rem = len(m_sub) % block
+        if rem != 0:
+            m_pad = np.zeros(len(m_sub) + (block - rem), dtype=np.uint8)
+            m_pad[:len(m_sub)] = m_sub
+        else:
+            m_pad = m_sub.view(np.uint8)
+        blk_cnt = m_pad.reshape(-1, block).sum(axis=1, dtype=np.int64)
+        cs[b0 + 1:b0 + 1 + len(blk_cnt)] = blk_cnt
+    np.cumsum(cs, out=cs)
+    return cs
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
@@ -1824,16 +1855,22 @@ def build_eval_aligned_bins(
     ctx_warmup: int = 8192,
     epoch: int = 0,
     eval_sink_bos: bool = True,
+    arg_block_cs: np.ndarray = None,
+    window_prop_alpha: float = -1.0,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD.
-    When `eval_sink_bos=True`, rotated continuation windows (`w >= 1`) take `L_rot = T - 1` source tokens
-    with `stride S = (T - 1) // 2` so prepending `[bos_id]` at `pos=0` matches `nanotb.bpb.plan` exactly.
+    When `window_prop_alpha >= 0` and `arg_block_cs` is provided, candidate windows `w` on `>T` sessions
+    are sampled via Golden-Ratio QMC proportional to `n_args(w) + window_prop_alpha * mean_args(sess)`.
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
     L_rot = max(2, T - 1) if eval_sink_bos else T
     S = max(1, L_rot // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
+    use_prop = (arg_block_cs is not None) and (float(window_prop_alpha) >= 0.0)
+    max_arg_blk = (len(arg_block_cs) - 1) if use_prop else 0
+    alpha_p = float(window_prop_alpha)
+    phi_ep = (int(epoch) * 0.6180339887498949) % 1.0
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1851,7 +1888,38 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - L_rot + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            w = (int(epoch) + hv) % n_win
+            if use_prop and n_win >= 2:
+                cs_w = []
+                c_tot = 0.0
+                for u_w in range(n_win):
+                    if u_w == 0:
+                        a_sc, b_sc = slo, slo + T
+                    elif u_w == n_win - 1:
+                        a_sc, b_sc = shi - L_rot + warm, shi
+                    else:
+                        lo_u = slo + u_w * S
+                        a_sc, b_sc = lo_u + warm, lo_u + L_rot
+                    bi_a = min(max_arg_blk, max(0, (a_sc + 128) >> 8))
+                    bi_b = min(max_arg_blk, max(bi_a, (b_sc + 128) >> 8))
+                    c_u = float(max(0, int(arg_block_cs[bi_b] - arg_block_cs[bi_a])))
+                    cs_w.append(c_u)
+                    c_tot += c_u
+                if c_tot > 0.0:
+                    floor_w = alpha_p * (c_tot / float(n_win))
+                    denom_w = c_tot + float(n_win) * floor_w
+                    u_qmc = ((((hv * 2654435761) & 0xFFFFFFFF) / 4294967296.0) + phi_ep) % 1.0
+                    thresh = u_qmc * denom_w
+                    acc_w = 0.0
+                    w = n_win - 1
+                    for u_w, c_u in enumerate(cs_w):
+                        acc_w += c_u + floor_w
+                        if acc_w > thresh:
+                            w = u_w
+                            break
+                else:
+                    w = (int(epoch) + hv) % n_win
+            else:
+                w = (int(epoch) + hv) % n_win
             if w == 0:
                 full_bins.append([(s_idx, slo, slo + T, 0)])
             elif w == n_win - 1:
@@ -1943,6 +2011,8 @@ def pack_epoch_sharded_bins(
     epoch: int,
     eval_sink_bos: bool = True,
     layer_windows=None,
+    arg_block_cs: np.ndarray = None,
+    window_prop_alpha: float = -1.0,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1954,6 +2024,7 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 eval_sink_bos=eval_sink_bos,
+                arg_block_cs=arg_block_cs, window_prop_alpha=window_prop_alpha,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1965,6 +2036,7 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         eval_sink_bos=eval_sink_bos,
+                        arg_block_cs=arg_block_cs, window_prop_alpha=window_prop_alpha,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2674,7 +2746,7 @@ def clock_wsd_schedule(
     t_frac: float,
     peak_lr: float,
     warmup_steps: int = 30,
-    wsd_decay: float = 0.78,
+    wsd_decay: float = 0.22,
     min_lr_frac: float = 0.015,
     anneal_start: float = 0.68,
     anneal_min: float = 0.30,
@@ -4648,6 +4720,8 @@ def _run_main():
         ens_cal_info = {"enabled": is_ensemble, "applied": False}
         shared_args_prior_buf = None
         shared_ex_arrays = None
+        win_prop_eff = float(args.window_prop_alpha)
+        prim_arg_cs = build_arg_block_prefix(cats_mmap) if win_prop_eff >= 0.0 else None
         global_clock_go = True
         total_steps_grand = 0
         total_tokens_grand = 0
@@ -4751,6 +4825,8 @@ def _run_main():
                     epoch=ep,
                     eval_sink_bos=bool(args.eval_sink_bos),
                     layer_windows=layer_windows,
+                    arg_block_cs=prim_arg_cs,
+                    window_prop_alpha=win_prop_eff,
                 )
 
             epoch_cache = {}
@@ -4760,6 +4836,23 @@ def _run_main():
 
             # 6. Build Member Architecture (`Inkling2Mini` 1-Pass or `MHGAU` Hybrid)
             if is_inkling:
+                want_fourier = bool(args.attn_fourier)
+                f_near = int(args.fourier_near)
+                f_nfreq = int(args.fourier_nfreq)
+                if want_fourier and device.type == "cuda":
+                    from inkling_attn_fourier import configure_verified_fourier_attn
+                    ok_f, f_info = configure_verified_fourier_attn(
+                        device, H=m_heads, KV=m_kv_heads, HD=m_head_dim, DR=int(args.d_rel),
+                        near=f_near, nfreq=f_nfreq, rel_ext=int(mspec.get("rel_extent", args.rel_extent)),
+                        window=int(mspec["sliding_window_size"]),
+                    )
+                    if use_ddp and world > 1:
+                        ok_t = torch.tensor([1 if ok_f else 0], device=device, dtype=torch.int32)
+                        dist.all_reduce(ok_t, op=dist.ReduceOp.MIN)
+                        ok_f = bool(ok_t.item() == 1)
+                    want_fourier = ok_f
+                    if rank == 0:
+                        print(f"[inkling_fourier_gate {m_name}] enabled={want_fourier} info={f_info}", flush=True)
                 mcfg = dict(
                     M.INKLING_CONFIG,
                     arch="inkling_2_mini",
@@ -4790,6 +4883,9 @@ def _run_main():
                     attn_sublayer_scale=float(args.attn_sublayer_scale),
                     mlp_sublayer_scale=float(args.mlp_sublayer_scale),
                     use_boundary_msar=bool(args.use_boundary_msar),
+                    attn_fourier=bool(want_fourier),
+                    fourier_near=f_near,
+                    fourier_nfreq=f_nfreq,
                 )
                 model = M.Inkling2Mini(mcfg).to(device)
                 model.reset_parameters(m_seed)
@@ -4797,16 +4893,17 @@ def _run_main():
                     tot_gib = torch.cuda.get_device_properties(device).total_memory / float(1 << 30)
                     if tot_gib <= 66.0 and m_layers >= 22:
                         model._force_ckpt_loop = True
-                    try:
-                        from inkling_attn_fused import configure_verified_inkling_attn
-                        ink_attn_info = configure_verified_inkling_attn(
-                            device, H=m_heads, KV=m_kv_heads, HD=m_head_dim, DR=int(args.d_rel)
-                        )
-                        if rank == 0:
-                            print(f"[inkling_attn_gate {m_name}] {ink_attn_info}", flush=True)
-                    except Exception as ex_ink_gate:
-                        if rank == 0:
-                            print(f"[inkling_attn_gate {m_name}] fallback={ex_ink_gate}", flush=True)
+                    if not want_fourier:
+                        try:
+                            from inkling_attn_fused import configure_verified_inkling_attn
+                            ink_attn_info = configure_verified_inkling_attn(
+                                device, H=m_heads, KV=m_kv_heads, HD=m_head_dim, DR=int(args.d_rel)
+                            )
+                            if rank == 0:
+                                print(f"[inkling_attn_gate {m_name}] {ink_attn_info}", flush=True)
+                        except Exception as ex_ink_gate:
+                            if rank == 0:
+                                print(f"[inkling_attn_gate {m_name}] fallback={ex_ink_gate}", flush=True)
                 if args.compile and device.type == "cuda":
                     model.compile_blocks()
                 fa3_glob = fa3_win = bool(M.TK._HAS_TRITON)
@@ -5252,7 +5349,7 @@ def _run_main():
 
             extra_epoch_cache = {}
 
-            def _make_extra_pack_fn(ex_offs_arr: np.ndarray, seed_base: int = m_seed):
+            def _make_extra_pack_fn(ex_offs_arr: np.ndarray, seed_base: int = m_seed, ex_arg_cs: np.ndarray = None):
                 ex_sh = np.arange(len(ex_offs_arr), dtype=np.uint64) * np.uint64(2654435761)
 
                 def _ex_pack(T_stage: int, ex_ep: int):
@@ -5264,6 +5361,8 @@ def _run_main():
                         one_win_per_sess=bool(args.one_win_per_sess),
                         sess_hashes=ex_sh, ctx_warmup=cw, epoch=ex_ep,
                         eval_sink_bos=bool(args.eval_sink_bos),
+                        arg_block_cs=ex_arg_cs,
+                        window_prop_alpha=win_prop_eff,
                     )
                     if not all_b:
                         all_b = [[(-1, 0, min(T_stage, int(ex_offs_arr[-1, 1]) if len(ex_offs_arr) else T_stage), 0)]]
@@ -5299,8 +5398,8 @@ def _run_main():
             cur_extra_p_max = float(args.extra_p_max)
             extra_bundle = None
             if shared_ex_arrays is not None:
-                ex_toks_mm, ex_cats_mm, ex_offs_arr, _ = shared_ex_arrays
-                est_dt0 = 0.80 if is_inkling else 0.24
+                ex_toks_mm, ex_cats_mm, ex_offs_arr, _, ex_arg_cs = shared_ex_arrays
+                est_dt0 = 0.52 if is_inkling else 0.24
                 bt0 = float(stages[0][0] * stages[0][1])
                 cur_extra_p_max = _eff_extra_p_max(0.0, est_dt0, 0.0, bt0)
                 dt_ex0 = (
@@ -5314,7 +5413,7 @@ def _run_main():
                     "cats": ex_cats_mm,
                     "offs": ex_offs_arr,
                     "cache": extra_epoch_cache,
-                    "pack_fn": _make_extra_pack_fn(ex_offs_arr, m_seed),
+                    "pack_fn": _make_extra_pack_fn(ex_offs_arr, m_seed, ex_arg_cs),
                     "start_ep": 0,
                     "start_frac": 0.0,
                     "mix_step_init": 0,
@@ -5390,10 +5489,26 @@ def _run_main():
                         t_pr0 = time.perf_counter()
                         V_pr = int(ctok.vocab_size)
                         eos_pr = int(ctok.eos_id)
-                        cnt_loc = np.zeros(V_pr, dtype=np.int64)
+                        cnt_loc = np.zeros(V_pr, dtype=np.float64)
                         n_docs_tot = len(offs)
                         tr_docs_pr = [d_p for d_p in range(n_docs_tot) if d_p not in train_excl_set]
                         max_pr_docs = len(tr_docs_pr) if device.type == "cuda" else min(len(tr_docs_pr), 256)
+                        use_repo_sqrt = bool(args.args_prior_repo_sqrt)
+                        doc_pr_w = None
+                        if use_repo_sqrt and len(tr_docs_pr) > 0:
+                            cur_rids = getattr(resampler_box[0], "repo_ids", repo_ids)
+                            max_rid = int(np.max(cur_rids)) if (cur_rids is not None and len(cur_rids) > 0) else -1
+                            repo_tok_sum = np.zeros(max(0, max_rid + 1), dtype=np.float64)
+                            if max_rid >= 0:
+                                for d_p in tr_docs_pr:
+                                    r_i = int(cur_rids[d_p])
+                                    if r_i >= 0:
+                                        repo_tok_sum[r_i] += max(0, int(offs[d_p, 1]) - int(offs[d_p, 0]))
+                            doc_pr_w = np.ones(n_docs_tot, dtype=np.float64)
+                            for d_p in tr_docs_pr:
+                                r_i = int(cur_rids[d_p]) if (cur_rids is not None and d_p < len(cur_rids)) else -1
+                                denom_r = repo_tok_sum[r_i] if (r_i >= 0 and r_i < len(repo_tok_sum)) else float(max(1, int(offs[d_p, 1]) - int(offs[d_p, 0])))
+                                doc_pr_w[d_p] = 1.0 / math.sqrt(max(1.0, float(denom_r)))
                         if max_pr_docs > 0:
                             stride_pr = max(1, len(tr_docs_pr) // max_pr_docs)
                             sub_pr = tr_docs_pr if stride_pr == 1 else tr_docs_pr[::stride_pr][:max_pr_docs]
@@ -5410,7 +5525,8 @@ def _run_main():
                                     if eos_pr >= 0:
                                         t_sp = t_sp[t_sp != eos_pr]
                                     if len(t_sp) > 0:
-                                        cnt_loc += np.bincount(t_sp, minlength=V_pr)[:V_pr]
+                                        w_dp = float(doc_pr_w[d_p]) if doc_pr_w is not None else 1.0
+                                        cnt_loc += w_dp * np.bincount(t_sp, minlength=V_pr)[:V_pr]
                         cnt_t = torch.from_numpy(cnt_loc).to(device=device, dtype=torch.float64)
                         if use_ddp and world > 1:
                             dist.all_reduce(cnt_t, op=dist.ReduceOp.SUM)
@@ -5424,8 +5540,8 @@ def _run_main():
                             shared_args_prior_buf = log_p
                             if rank == 0:
                                 print(
-                                    f"[args_lse0_prior] alpha={al_pr:.2f} mpt={mpt_pr:.1f} docs={max_pr_docs:,} "
-                                    f"args_toks={int(tot_pr):,} min={float(log_p.min()):.2f} "
+                                    f"[args_lse0_prior] alpha={al_pr:.2f} mpt={mpt_pr:.1f} repo_sqrt={int(use_repo_sqrt)} "
+                                    f"docs={max_pr_docs:,} eff_mass={tot_pr:.2f} min={float(log_p.min()):.2f} "
                                     f"max={float(log_p.max()):.2f} dt={time.perf_counter()-t_pr0:.3f}s",
                                     flush=True,
                                 )
@@ -5699,8 +5815,9 @@ def _run_main():
                                 os.path.join(extra_out_dir, "extra_cats.u8"), dtype=np.uint8, mode="r", shape=(ex_n_toks,)
                             )
                             ex_offs_arr = np.load(os.path.join(extra_out_dir, "extra_offs.npy"))
-                            shared_ex_arrays = (ex_toks_mm, ex_cats_mm, ex_offs_arr, ex_meta)
-                            ex_pack_fn = _make_extra_pack_fn(ex_offs_arr, m_seed)
+                            ex_arg_cs = build_arg_block_prefix(ex_cats_mm) if win_prop_eff >= 0.0 else None
+                            shared_ex_arrays = (ex_toks_mm, ex_cats_mm, ex_offs_arr, ex_meta, ex_arg_cs)
+                            ex_pack_fn = _make_extra_pack_fn(ex_offs_arr, m_seed, ex_arg_cs)
                             t0_ex = (
                                 (step / float(max(1, args.max_steps)))
                                 if args.max_steps > 0

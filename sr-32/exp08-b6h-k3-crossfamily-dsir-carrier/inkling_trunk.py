@@ -41,6 +41,8 @@ from inkling_attnres import (
     unweighted_rms_norm_bf16 as _triton_unweighted_rms_norm_bf16,
 )
 
+from inkling_attn_fourier import inkling_attn_fourier, projected_rel_proj
+
 try:
     import triton  # noqa: F401
     from inkling_attn_fused import inkling_attn_fused, precompute_attn_bounds
@@ -97,6 +99,9 @@ INKLING_CONFIG = dict(
     use_x0_mlp=False,
     use_boundary_msar=True,
     msar_bstride=0,
+    attn_fourier=True,
+    fourier_near=64,
+    fourier_nfreq=32,
 )
 
 
@@ -496,6 +501,9 @@ class InklingBlock(nn.Module):
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
+        self.attn_fourier = bool(c.get("attn_fourier", True))
+        self.fourier_near = int(c.get("fourier_near", 64))
+        self.fourier_nfreq = int(c.get("fourier_nfreq", 32))
         self.qk_clip = float(c.get("qk_l2_clip_threshold", 2.0 * math.sqrt(hd)))
         self.rel_clip = float(c.get("rel_l2_clip_threshold", 2.0 * math.sqrt(d_rel)))
         self.gate_cap = float(c["mlp_gate_softcap"])
@@ -639,15 +647,30 @@ def _ckpt_pre(blk: InklingBlock, hidden_states: torch.Tensor, normed_blocks: lis
 def _ckpt_attn(blk: InklingBlock, q, k, v, rel_states, sinks, meta):
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, bounds_fl, split_meta, _x0_norm = meta
     if _use_triton_kernels(q):
-        out = inkling_attn_fused(
-            q, k, v, rel_states, blk.rel_proj.weight, sinks,
-            doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
-            bounds_sl if blk.is_sliding else bounds_fl,
-            split_meta=None if blk.is_sliding else split_meta,
-        )
+        if blk.attn_fourier:
+            out = inkling_attn_fourier(
+                q, k, v, rel_states, blk.rel_proj.weight, sinks,
+                doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
+                near=blk.fourier_near, nfreq=blk.fourier_nfreq,
+            )
+        else:
+            out = inkling_attn_fused(
+                q, k, v, rel_states, blk.rel_proj.weight, sinks,
+                doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
+                bounds_sl if blk.is_sliding else bounds_fl,
+                split_meta=None if blk.is_sliding else split_meta,
+            )
     else:
+        rel_w = (
+            projected_rel_proj(
+                blk.rel_proj.weight, blk.rel_ext, blk.window, blk.is_sliding,
+                near=blk.fourier_near, nfreq=blk.fourier_nfreq,
+            )
+            if blk.attn_fourier
+            else blk.rel_proj.weight
+        )
         out = inkling_attn_ref(
-            q, k, v, rel_states, blk.rel_proj.weight, sinks,
+            q, k, v, rel_states, rel_w, sinks,
             cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
         )
     if blk.use_xsa:

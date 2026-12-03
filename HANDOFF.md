@@ -1,5 +1,5 @@
-Hypothesis: Boundary-aligned Full-32K ([L3,9,15] 18L + [L4,8,12] 16L) + BoundaryMSAR12 + full-corpus mpt=8 ArgsOnly-LSE0 + uniform DSIR/extra-anneal + DualSurface + Cross-Family K=3 (0.36/0.34/0.30) maximizes 6h static AgenticBPB.
-Prior 15m gate: Job 4 (nanotb/347, dsir_uniform) beat Job 3 (nanotb/322, dsir_pdlw) 0.17195 vs 0.17268 (-0.00073 BPB in 848.6s); 3-seed OOS BoundaryMSAR12 beat baseline -0.02265 BPB.
-Running Job 5: sr-32/exp08a-b60m-ink16-dsir-sysmacro@e24b083e ([B][60m] 1-pass 16Lx1024D Inkling 2 Mini + uniform DSIR/extra-anneal + SysMacro + DualSurface; running on 8xH100 as of 06:38 UTC).
-Prepared Job 6: sr-32/exp08-b6h-k3-crossfamily-dsir-carrier ([B][6h] pure-static budget.json={"seconds":21600,"test_time_adaptation":false}, 70% 2x 1p Inkling 2 Mini + 30% Deep24 MHGAU, 4-gate verified).
-Next step: Check Job 5 status at >=07:00 UTC (hold <=1 job), report Job 5 on #401a646, evaluate sr-72 DCT-FA3(64+32) with CUDA self-check, touch /shared/long_run/sr-32 immediately before submitting Job 6, and launch Job 6.
+Hypothesis: Fixing wsd_decay=0.22 (stable_end=0.78) + DCT-FA3(64,32) + prop15 <tool_args> window sampling + res0_rel=0.12 + BoundaryMSAR12 + SqrtRepo mpt=8 ArgsOnly-LSE0 + Cross-Family K=3 (0.36/0.34/0.30) drives [B][6h] static AgenticBPB <= 0.100.
+Prior 15m & 60m gates: Job 4 (nanotb/347, dsir_uniform) 0.17195 in 848.6s; Job 5 (nanotb/415, [B][60m] 16L Inkling 2 Mini + dsir_uniform + SysMacro + DualSurface) scored 0.14274 in 3,563.3s (#1 Group B, #1 exact-tap Inkling).
+Launching Job 6: sr-32/exp08-b6h-k3-crossfamily-dsir-carrier ([B][6h] pure-static budget.json={"seconds":21600,"test_time_adaptation":false}, 70% 2x DCT-FA3 1p Inkling 2 Mini + 30% Deep24 MHGAU).
+Verification: 4-gate preflight passed (exact 3-band DCT-FA3 7-tensor + @inference_mode parity, 8-rank DDP K=3 + 2-rank wall-clock, nanotb.score --stateless 0.0 diff, 0 forbidden TTA/copy/AIR hits).
+Next step: Monitor Job 6 via sandboxctl status (~25m cadence, hold <=1 GPU job), coordinate on forum, and prepare next-gen single-member / post-6h ablation improvements.
