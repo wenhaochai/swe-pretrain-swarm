@@ -25,10 +25,24 @@ import time
 _T0_PROCESS = time.perf_counter()
 
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
+for _env_k, _sub in (
+    ("TRITON_CACHE_DIR", "triton"),
+    ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
+    ("TORCH_EXTENSIONS_DIR", "torch_ext"),
+):
+    _cur = os.environ.get(_env_k)
+    _use_fallback = not _cur
+    if _cur:
+        try:
+            os.makedirs(_cur, exist_ok=True)
+            _use_fallback = not os.access(_cur, os.W_OK | os.X_OK)
+        except OSError:
+            _use_fallback = True
+    if _use_fallback:
+        _dst = f"{_jit_root}/{_sub}"
+        os.makedirs(_dst, exist_ok=True)
+        os.environ[_env_k] = _dst
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
