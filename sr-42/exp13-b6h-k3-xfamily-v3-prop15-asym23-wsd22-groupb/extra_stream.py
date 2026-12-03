@@ -837,10 +837,11 @@ class _TierProducer:
 class _TierPacker:
     """Packs variable-length `(ids_u16, cats_u8)` sessions into exact-partition `T`-token bins."""
 
-    def __init__(self, producer: _TierProducer, seed: int, pool_cap: int = 24):
+    def __init__(self, producer: _TierProducer, seed: int, pool_cap: int = 24, prop_alpha: float = -1.0):
         self.producer = producer
         self.rng = np.random.default_rng((seed, 55001))
         self.pool_cap = max(8, int(pool_cap))
+        self.prop_alpha = float(prop_alpha)
         self._cur_T = -1
         self._full_segs = []
         self._short_segs = []
@@ -860,6 +861,47 @@ class _TierPacker:
                 self._full_segs.append((ids_u16, cats_u8, 0, L, 0))
             else:
                 self._short_segs.append((ids_u16, cats_u8, 0, L, 0))
+            return
+        if self.prop_alpha >= 0.0:
+            # Exact micro-averaged proportional arg-dense window sampling (`p(w) ~ n_args(w) + prop_alpha * mean(n_args)`):
+            # matches eval stride S=T//2 and eliminates boilerplate prefix waste without best-of-K mode collapse.
+            S = max(1, T // 2)
+            warm = min(8192, S)
+            n_win = (L - T + S - 1) // S + 1
+            if n_win <= 1:
+                self._full_segs.append((ids_u16, cats_u8, 0, T, 0))
+                return
+            arg_mask = ((cats_u8 == 6) | (cats_u8 == 7)).astype(np.int32, copy=False)
+            arg_cs = np.empty(L + 1, dtype=np.int64)
+            arg_cs[0] = 0
+            np.cumsum(arg_mask, dtype=np.int64, out=arg_cs[1:])
+            cands = []
+            scs = []
+            for wc in range(n_win):
+                if wc == 0:
+                    c_lo, c_hi, c_sf = 0, T, 0
+                elif wc == n_win - 1:
+                    c_lo, c_hi, c_sf = L - T, L, warm
+                else:
+                    c_lo, c_hi, c_sf = wc * S, wc * S + T, warm
+                cands.append((c_lo, c_hi, c_sf))
+                scs.append(max(0, int(arg_cs[c_hi] - arg_cs[c_lo + c_sf])))
+            tot = sum(scs)
+            u01 = float(self.rng.random())
+            if tot <= 0:
+                w = min(n_win - 1, int(u01 * n_win))
+            else:
+                floor = self.prop_alpha * (tot / float(n_win))
+                target = u01 * (tot + floor * n_win)
+                acc = 0.0
+                w = n_win - 1
+                for wc, sc in enumerate(scs):
+                    acc += sc + floor
+                    if target < acc:
+                        w = wc
+                        break
+            c_lo, c_hi, c_sf = cands[w]
+            self._full_segs.append((ids_u16, cats_u8, c_lo, c_hi, c_sf))
             return
         warm = min(4096, T // 8)
         stride = max(1, T - warm)
@@ -977,6 +1019,7 @@ class ExtraCurriculumManager:
         t0_unk_prob: float = 0.25,
         include_norm_twins: bool = True,
         pre_curated=None,
+        prop_alpha: float = 0.15,
     ):
         self.split_dir = split_dir
         self.ctok = ctok
@@ -999,6 +1042,7 @@ class ExtraCurriculumManager:
         self.t0_res0_prob = float(t0_res0_prob)
         self.t0_unk_prob = float(t0_unk_prob)
         self.include_norm_twins = bool(include_norm_twins)
+        self.prop_alpha = float(prop_alpha)
         self.t_frac = 0.0
         self.epoch_gate = 1.0
         self.last_e_proj = 0.0
@@ -1067,7 +1111,7 @@ class ExtraCurriculumManager:
                     res0_prob=self.t0_res0_prob, unk_prob=self.t0_unk_prob,
                     max_queue=160,
                 )
-                self.pack_t0 = _TierPacker(p0, seed=self.seed + 303, pool_cap=24)
+                self.pack_t0 = _TierPacker(p0, seed=self.seed + 303, pool_cap=24, prop_alpha=self.prop_alpha)
                 self.prod_t0 = p0
                 p0.start()
             if t1_specs and self.p_t1_plateau > 0.0:
@@ -1080,7 +1124,7 @@ class ExtraCurriculumManager:
                     res0_prob=0.0, unk_prob=0.25,
                     max_queue=128,
                 )
-                self.pack_t1 = _TierPacker(p1, seed=self.seed + 404, pool_cap=20)
+                self.pack_t1 = _TierPacker(p1, seed=self.seed + 404, pool_cap=20, prop_alpha=self.prop_alpha)
                 self.prod_t1 = p1
                 p1.start()
         except Exception as exc:
