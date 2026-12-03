@@ -2715,6 +2715,8 @@ def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, 
     mcfg_pf = dict(
         M.CONFIG,
         vocab=V_pf,
+        bos_id=min(int(M.CONFIG["bos_id"]), max(0, V_pf - 2)),
+        eos_id=min(int(M.CONFIG["eos_id"]), max(1, V_pf - 1)),
         layers=int(args.layers),
         hidden=int(args.hidden),
         inter=int(args.mlp_dim),
