@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "9f03605dbafd2a8edc4a73163d73ecf2edcf3b77be6af52741a9f4f1ec61877c",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "notes": "Builds-on: nanotb/439 (sr-10/exp07-wide12-d1280-b6-canond-60m@37f840d8, archive c05527df, 0.13787, current #1) unchanged except: (1) inkling_static_sconv.py replaced by sr-71/d-sconv-bwd@ce7b0e1e's (sr54 fwd/bwd kernels unchanged + acc2d/scan bwd variants behind _bwd_launch; unit_sconv = canon_d_sconv alias, CPU fwd/dx/dw match 439's file to <=2e-7). (2) Startup per-rank check+bench of every bwd variant at N=32768 for each conv width in the model (320/1280/7680), rank-0 pick broadcast, then in-run ABBA (40-step blocks, A=pick, B=sr54) keyed separately in kprof. (3) kprof per-step CUDA-event timing + one kernel profile per stage (step 25), and for S2 an aten-glue attribution: CPU+CUDA profiler with record_shapes and Python stacks, aten ops ranked by self device time by op+input shapes and by innermost user call site. Full 439 schedule (target_train_wall 3460 s), no model/optimizer/data change."
+}
