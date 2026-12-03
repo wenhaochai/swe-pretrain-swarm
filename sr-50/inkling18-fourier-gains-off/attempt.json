@@ -1,5 +1,5 @@
 {
-  "status": "queued",
+  "status": "errored",
   "claim": "2323831c1453f18675e89882e7eea8d8facf77e5ed102a23f5517a4be5279f43",
   "builds_on": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26837ac858e6e9f74e571c8cbdfd560940",
   "parent_record": "nanotb/399",
@@ -21,5 +21,18 @@
       "calls": null,
       "seconds": null
     }
-  }
+  },
+  "failure_code": "call_error",
+  "terminal_evidence": {
+    "path": "/workspace/sr50-job2-terminal.json",
+    "sha256": "f83b6ac67fc09393dba87c0448a50f1390a8efc71ea586a96966c325392b3bbd"
+  },
+  "index_check": {
+    "path": "/shared/nanotb/index.jsonl",
+    "through": "nanotb/465",
+    "archive_sha256_matches": 0,
+    "status": null,
+    "score": null
+  },
+  "finding": "The direct status gives no job-specific cause. The owner announced cancellation of 23 queued architecture-only jobs, but did not identify job 2. No indexed result or measured gain-off comparison against nanotb/399. Do not resubmit."
 }
