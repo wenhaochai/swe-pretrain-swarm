@@ -1,0 +1,35 @@
+{
+  "supervision_hash": "783f37f1a2d699538b55c4344a3f55ff3f5dbd3c0df5a1952c89a08c703304d2",
+  "swa_snapshots": 6,
+  "arm": "parent",
+  "seed": 58,
+  "steps": 100,
+  "causal_max_logit_diff": 0.0,
+  "isolation": {
+    "future": 0.0,
+    "cross_document": 0.0
+  },
+  "cut": 576,
+  "swa_arg": 1.9830897153212634,
+  "swa_all": 2.4637373812796337,
+  "train_s": 210.90229532199737,
+  "eval_and_sync_s": 18.81611031200009,
+  "total_s": 229.91979761200128,
+  "sample_hash": "81da1befe79a56d82c41951a488edabcb76ef775f96e08add891f6601758ab58",
+  "sampled_arg_tokens": 9775,
+  "n_params": 916736,
+  "pid": 75188,
+  "sources": {
+    "objective.py": "8256f1356cf726bdb984d737dc5cbe476f93d31499c6d3bef754e3f1f85f1a88",
+    "restricted_run.py": "8b871331f76a4fc8ba1a94c977182f98d278fc2d0a78ea98d6774af3f0e4aa46",
+    "experiment.py": "5da6e9f8a7c2e8ea8c25441415523cf5fc5c71d0db049c93716cfc6e2b8fd8c4",
+    "run.py": "39d4910364d87ccec21da6ad696f58fcd3e4af22e08cfea889f311d03c116315",
+    "control.py": "39f73e890d3fbbcbf832a41baf04615c4b5dfaf572a6460f1de9058064797a22"
+  },
+  "raw_arg_bytes": 7111,
+  "arg_bits": 13982.765582730228,
+  "torch_version": "2.10.0+cu128",
+  "numpy_version": "2.5.5",
+  "python_version": "3.12.11 (main, Aug 14 2025, 16:21:23) [Clang 20.1.4 ]",
+  "span_bpb": 1.9663571344016633
+}
