@@ -30,6 +30,7 @@ def run(budget,policy,n,site='mlp',d=64):
     key=lambda t: StorageWeakRef(t.untyped_storage())
     skip={key(t) for t in (*net.parameters(),*net.buffers(),ids,cu)}
     bindings={'mlp':('_MLP_POST',M._mlp_and_sconv),'attn_post':('_ATTN_POST',M._attn_out_and_sconv)}
+    bindings['slide_pre']=('_SLIDE_PRE',M._sliding_attn_pre)
     budgets=dict(zip(('mlp','attn_post'),budget,strict=True)) if site=='joint' else {site:budget}
     calls={k:[] for k in budgets}; saved=[]
     def pack(t):
@@ -59,7 +60,7 @@ if __name__=='__main__':
     site=sys.argv[2] if len(sys.argv)>2 else 'mlp'
     for policy in ('off','split','whole'):
         torch._dynamo.reset(); rows=[]
-        arms=((1.,1.),(.75,1.),(1.,.875),(.75,.875)) if site=='joint' else (1., .875 if site=='attn_post' else .75)
+        arms=((1.,1.),(.75,1.),(1.,.875),(.75,.875)) if site=='joint' else (1., .875 if site in ('attn_post','slide_pre') else .75)
         for b in arms:
             row=run(b,policy,n,site); row['site']=site; print(json.dumps(row),flush=True); rows.append(row)
         assert len({r['out_grad_hash'] for r in rows})==1
