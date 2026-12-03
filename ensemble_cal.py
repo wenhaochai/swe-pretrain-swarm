@@ -352,12 +352,28 @@ def fit_3stage_oof_calibration(
 
     # ------------------------------------------------------------------
     # Stage 3: Streaming 2-fold repo-disjoint OOF `id_inv_tau` + `eb_resbias`
+    # with rank-invariant per-repo effective count capping (`rcap = 8.0`)
+    # and strict both-fold OOF consistency gating.
     # ------------------------------------------------------------------
     cal_tensors = {}
     s3_info = {"enabled": bool(enable_stage3), "id_inv_tau_accepted": False, "eb_resbias_accepted": False}
     if enable_stage3 and use_oos and b0 > 0.0 and b1 > 0.0:
-        # Pass A: accumulate per-fold sufficient stats for `id_inv_tau` (exact 1st/2nd deriv of NLL wrt alpha at 1.0)
-        # and `eb_resbias` (empirical - expected counts per target token).
+        # Group calibration docs by (repo, fold) so every repo executes on a single rank
+        # and per-repo effective count capping (`rcap = 8.0`) is bit-exact across 1..N ranks.
+        rcap = 8.0
+        repo_groups = []
+        repo_to_gi = {}
+        for d, fld in zip(val_eval_docs, folds):
+            rkey = (doc_repos[d] if d < len(doc_repos) and doc_repos[d] else f"__doc_{d}", int(fld))
+            gi = repo_to_gi.get(rkey)
+            if gi is None:
+                gi = len(repo_groups)
+                repo_to_gi[rkey] = gi
+                repo_groups.append((rkey[1], [d]))
+            else:
+                repo_groups[gi][1].append(d)
+
+        # Pass A: accumulate per-repo capped sufficient stats for `id_inv_tau` and `eb_resbias`.
         id_grad = torch.zeros((2, V), device=device, dtype=torch.float64)
         id_hess = torch.zeros((2, V), device=device, dtype=torch.float64)
         id_cnt = torch.zeros((2, V), device=device, dtype=torch.float64)
@@ -365,33 +381,51 @@ def fit_3stage_oof_calibration(
         eb_exp = torch.zeros((2, V), device=device, dtype=torch.float64)
         s3_base_nll = torch.zeros((2,), device=device, dtype=torch.float64)
 
-        for idx, (d, fld) in enumerate(zip(val_eval_docs, folds)):
-            if (idx % world) != rank:
+        r_g = torch.zeros((V,), device=device, dtype=torch.float64)
+        r_h = torch.zeros((V,), device=device, dtype=torch.float64)
+        r_c = torch.zeros((V,), device=device, dtype=torch.float64)
+        r_emp = torch.zeros((V,), device=device, dtype=torch.float64)
+        r_exp = torch.zeros((V,), device=device, dtype=torch.float64)
+
+        for gi, (fld, r_docs) in enumerate(repo_groups):
+            if (gi % world) != rank:
                 continue
-            for arr, q_pos_np in _iter_doc_windows(d, toks, cats_mmap, offs, ctx, eos_id):
-                q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
-                ids_t = torch.from_numpy(arr).to(device=device, dtype=torch.long).unsqueeze(0)
-                x_prev = ids_t[0].index_select(0, q_ix).clamp(0, V - 1)
-                y_sel = ids_t[0].index_select(0, q_ix + 1).clamp(0, V - 1)
+            r_g.zero_(); r_h.zero_(); r_c.zero_(); r_emp.zero_(); r_exp.zero_()
+            for d in r_docs:
+                for arr, q_pos_np in _iter_doc_windows(d, toks, cats_mmap, offs, ctx, eos_id):
+                    q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
+                    ids_t = torch.from_numpy(arr).to(device=device, dtype=torch.long).unsqueeze(0)
+                    x_prev = ids_t[0].index_select(0, q_ix).clamp(0, V - 1)
+                    y_sel = ids_t[0].index_select(0, q_ix + 1).clamp(0, V - 1)
 
-                lp = _blend_selected_rows(loaded, ids_t, q_ix, w_best, it_best, best_beta_geo)  # [M, V]
-                p = lp.exp()
-                lp_y = lp.gather(1, y_sel.unsqueeze(1)).squeeze(1)
-                s3_base_nll[fld] += float((-lp_y.sum()).item())
+                    lp = _blend_selected_rows(loaded, ids_t, q_ix, w_best, it_best, best_beta_geo)  # [M, V]
+                    p = lp.exp()
+                    lp_y = lp.gather(1, y_sel.unsqueeze(1)).squeeze(1)
+                    s3_base_nll[fld] += float((-lp_y.sum()).item())
 
-                # Per-input-token temperature Newton stats: d/da (-a*lp_y + logsumexp(a*lp))|_{a=1}
-                #   grad = E_p[lp] - lp_y ;  hess = Var_p[lp] = E_p[lp^2] - (E_p[lp])^2
-                ep1 = (p * lp).sum(dim=-1)
-                ep2 = (p * (lp * lp)).sum(dim=-1)
-                g_row = (ep1 - lp_y).to(torch.float64)
-                h_row = (ep2 - ep1 * ep1).clamp_min(0.0).to(torch.float64)
-                id_grad[fld].index_add_(0, x_prev, g_row)
-                id_hess[fld].index_add_(0, x_prev, h_row)
-                id_cnt[fld].index_add_(0, x_prev, torch.ones_like(g_row))
+                    ep1 = (p * lp).sum(dim=-1)
+                    ep2 = (p * (lp * lp)).sum(dim=-1)
+                    g_row = (ep1 - lp_y).to(torch.float64)
+                    h_row = (ep2 - ep1 * ep1).clamp_min(0.0).to(torch.float64)
+                    ones_row = torch.ones_like(g_row)
+                    r_g.index_add_(0, x_prev, g_row)
+                    r_h.index_add_(0, x_prev, h_row)
+                    r_c.index_add_(0, x_prev, ones_row)
 
-                eb_emp[fld].index_add_(0, y_sel, torch.ones_like(g_row))
-                eb_exp[fld].add_(p.sum(dim=0).to(torch.float64))
-                del lp, p
+                    r_emp.index_add_(0, y_sel, ones_row)
+                    r_exp.add_(p.sum(dim=0).to(torch.float64))
+                    del lp, p
+
+            # Per-(repo, token) effective count cap (`rcap = 8.0`) prevents single-repo dominance.
+            sc_id = (rcap / r_c.clamp_min(1e-12)).clamp_max(1.0)
+            id_grad[fld].add_(r_g * sc_id)
+            id_hess[fld].add_(r_h * sc_id)
+            id_cnt[fld].add_(r_c * sc_id)
+            sc_eb = (rcap / torch.maximum(r_emp, r_exp).clamp_min(1e-12)).clamp_max(1.0)
+            eb_emp[fld].add_(r_emp * sc_eb)
+            eb_exp[fld].add_(r_exp * sc_eb)
+
+        del r_g, r_h, r_c, r_emp, r_exp
 
         if use_dist:
             for t_red in (id_grad, id_hess, id_cnt, eb_emp, eb_exp, s3_base_nll):
@@ -415,44 +449,48 @@ def fit_3stage_oof_calibration(
         eb_f0 = _fit_eb_bias(eb_emp[0], eb_exp[0])
         eb_f1 = _fit_eb_bias(eb_emp[1], eb_exp[1])
 
-        # Pass B: exact 2-fold OOF evaluation of [tau_only, eb_only, tau+eb]
-        oof_nll_s3 = torch.zeros((3,), device=device, dtype=torch.float64)
-        for idx, (d, fld) in enumerate(zip(val_eval_docs, folds)):
-            if (idx % world) != rank:
+        # Pass B: exact 2-fold OOF evaluation of [tau_only, eb_only, tau+eb] tracked per fold
+        oof_nll_s3 = torch.zeros((2, 3), device=device, dtype=torch.float64)
+        for gi, (fld, r_docs) in enumerate(repo_groups):
+            if (gi % world) != rank:
                 continue
             tau_eval = tau_f0 if fld == 1 else tau_f1
             eb_eval = eb_f0 if fld == 1 else eb_f1
-            for arr, q_pos_np in _iter_doc_windows(d, toks, cats_mmap, offs, ctx, eos_id):
-                q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
-                ids_t = torch.from_numpy(arr).to(device=device, dtype=torch.long).unsqueeze(0)
-                x_prev = ids_t[0].index_select(0, q_ix).clamp(0, V - 1)
-                y_sel = ids_t[0].index_select(0, q_ix + 1).clamp(0, V - 1)
+            for d in r_docs:
+                for arr, q_pos_np in _iter_doc_windows(d, toks, cats_mmap, offs, ctx, eos_id):
+                    q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
+                    ids_t = torch.from_numpy(arr).to(device=device, dtype=torch.long).unsqueeze(0)
+                    x_prev = ids_t[0].index_select(0, q_ix).clamp(0, V - 1)
+                    y_sel = ids_t[0].index_select(0, q_ix + 1).clamp(0, V - 1)
 
-                lp = _blend_selected_rows(loaded, ids_t, q_ix, w_best, it_best, best_beta_geo)
-                t_row = tau_eval.index_select(0, x_prev).unsqueeze(-1)
-                lp_tau = lp * t_row
-                nll_tau = F.cross_entropy(lp_tau, y_sel, reduction="sum")
-                nll_eb = F.cross_entropy(lp + eb_eval.unsqueeze(0), y_sel, reduction="sum")
-                nll_both = F.cross_entropy(lp_tau + eb_eval.unsqueeze(0), y_sel, reduction="sum")
-                oof_nll_s3[0] += float(nll_tau.item())
-                oof_nll_s3[1] += float(nll_eb.item())
-                oof_nll_s3[2] += float(nll_both.item())
-                del lp, lp_tau
+                    lp = _blend_selected_rows(loaded, ids_t, q_ix, w_best, it_best, best_beta_geo)
+                    t_row = tau_eval.index_select(0, x_prev).unsqueeze(-1)
+                    lp_tau = lp * t_row
+                    nll_tau = F.cross_entropy(lp_tau, y_sel, reduction="sum")
+                    nll_eb = F.cross_entropy(lp + eb_eval.unsqueeze(0), y_sel, reduction="sum")
+                    nll_both = F.cross_entropy(lp_tau + eb_eval.unsqueeze(0), y_sel, reduction="sum")
+                    oof_nll_s3[fld, 0] += float(nll_tau.item())
+                    oof_nll_s3[fld, 1] += float(nll_eb.item())
+                    oof_nll_s3[fld, 2] += float(nll_both.item())
+                    del lp, lp_tau
 
         if use_dist:
             dist.all_reduce(oof_nll_s3, op=dist.ReduceOp.SUM)
 
-        base_bpb_s3 = float((s3_base_nll.sum().item()) / (tot_b * ln2))
-        bpb_tau = float(oof_nll_s3[0].item() / (tot_b * ln2))
-        bpb_eb = float(oof_nll_s3[1].item() / (tot_b * ln2))
-        bpb_both = float(oof_nll_s3[2].item() / (tot_b * ln2))
+        base_f0 = float(s3_base_nll[0].item())
+        base_f1 = float(s3_base_nll[1].item())
+        base_bpb_s3 = float((base_f0 + base_f1) / (tot_b * ln2))
+        bpb_tau = float(oof_nll_s3[:, 0].sum().item() / (tot_b * ln2))
+        bpb_eb = float(oof_nll_s3[:, 1].sum().item() / (tot_b * ln2))
+        bpb_both = float(oof_nll_s3[:, 2].sum().item() / (tot_b * ln2))
         cands = [
-            ("none", base_bpb_s3, False, False),
-            ("id_tau", bpb_tau, True, False),
-            ("eb_bias", bpb_eb, False, True),
-            ("both", bpb_both, True, True),
+            ("none", base_bpb_s3, False, False, True),
+            ("id_tau", bpb_tau, True, False, bool(oof_nll_s3[0, 0].item() < base_f0 and oof_nll_s3[1, 0].item() < base_f1)),
+            ("eb_bias", bpb_eb, False, True, bool(oof_nll_s3[0, 1].item() < base_f0 and oof_nll_s3[1, 1].item() < base_f1)),
+            ("both", bpb_both, True, True, bool(oof_nll_s3[0, 2].item() < base_f0 and oof_nll_s3[1, 2].item() < base_f1)),
         ]
-        best_name, best_s3_bpb, use_tau, use_eb = min(cands, key=lambda x: x[1])
+        elig_cands = [c for c in cands if c[4]]
+        best_name, best_s3_bpb, use_tau, use_eb, _ = min(elig_cands, key=lambda x: x[1])
         s3_gain = base_bpb_s3 - best_s3_bpb
         if s3_gain >= 1e-4 and best_name != "none":
             if use_tau:
@@ -465,6 +503,7 @@ def fit_3stage_oof_calibration(
             use_eb = False
         s3_info = {
             "enabled": True,
+            "rcap": rcap,
             "base_bpb": round(base_bpb_s3, 6),
             "oof_tau_bpb": round(bpb_tau, 6),
             "oof_eb_bpb": round(bpb_eb, 6),
