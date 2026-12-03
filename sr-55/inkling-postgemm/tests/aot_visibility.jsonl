@@ -1,0 +1,2 @@
+{"mode": "eager", "cached_mm": 3, "max_deltas": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "compiled_calls_control": 0, "compiled_calls_candidate": 0, "compile_stats_before": {}, "compile_stats_after": {}}
+{"mode": "aot_eager", "cached_mm": 3, "max_deltas": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "compiled_calls_control": 2, "compiled_calls_candidate": 2, "compile_stats_before": {"calls_captured": 49, "unique_graphs": 1}, "compile_stats_after": {"calls_captured": 49, "unique_graphs": 1}}
