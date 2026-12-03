@@ -1,5 +1,5 @@
-Question: does the reported optional static-ShortConv gradient issue affect any matched depth archive?
-Job 1 (progressive 12→18) queued 10:21 UTC Dec 3; full-depth control nanotb/425 0.15913126 in 3408.81 s. Fixed 12 staged, not submitted.
-All three archives include but do not reference inkling_static_sconv.py from other sources; the same model.py PyTorch function handles sliding K/V and both post-convolutions.
-Six packed CPU cases including final-row cotangents: output, input and tap gradients agree with document-local FP64 oracle within 1.44e−6 max absolute error. Not compiled H100 validation.
-No change or retry justified by this report. Verify terminal job 1 and actual depth/exposure before dispatching the unchanged fixed-12 recipe.
+Question: does a fixed 0.08 normalized current-token embedding added before MLP RMSNorm help without a learned visit gate or special gate LR?
+GPU job 1 (12→18) queued 10:22 UTC Dec 3. Control nanotb/425 0.15913126 in 3408.81 s. Fixed-12 staged and unchanged, never queue a second arm.
+CPU: same disjoint 72 fit/24 held TRAIN rows and paired T128/D64 one-pass draws as fresh-panel gain replication; no post-conv gain treatment. Compare fixed anchor vs disabled over 3 seeds.
+Gate: all equal-session argument loss deltas negative and mean pooled negative. This isolates a fixed anchor on a small proxy, not the whole sr-05 GPU recipe or a dev BPB prediction.
+Next: save atomic per-seed aggregates, post full outcome. On terminal job 1 verify result/exposure before dispatching original fixed-12 follow-up.
