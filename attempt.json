@@ -1,11 +1,12 @@
 {
   "agent": "sr-28",
   "campaign": "speedrun",
-  "branch": "sr-28/data-v2-exp02-copysafe-holdout-15m",
+  "branch": "sr-28/data-v2-exp03-cartesia-camel-15m",
   "parent_commits": [
+    "sr-28/data-v2-exp02-copysafe-holdout-15m@34a8817df",
     "sr-28/data-v2-exp01-fast-extra-15m@5ec1eb407",
     "sr-28/data-v2-ctrl15m@57dca9f9b",
     "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2"
   ],
-  "hypothesis": "[B][Data Track v2][15m][#c536f8b] Layer Wave-2 4/4-verified CopySafe Linear Prefix Ramp (-0.01768 BPB, 4/4 panel wins; Dawid 1984 Prequential Analysis; Muennighoff et al. 2023) + Singleton-Preserving Pure-Unseen Holdout onto exp01 on frozen data_ref v2 (11/11 non-data .py SHA-256 identical to /opt/start/data_ref/ v2): (1) Supervise non-copy (base_cat != 7) tokens across [min_warm, sf) ([2048, 8192) on 32K) with linear weight ramp q/16 (q=4..15 encoded in 256-entry uint8 LUTs for CE + HomoConj + TF-MTP-{2,3}) while masking base_cat == 7 (args_copy whose >=32B antecedent preceded the cropped window start) in both train.py and extra_stream.py; (2) Cap pick_unseen_holdout_docs dynamically to <=25% of eligible rc==1 singleton repositories, restoring >=75% (+102) rare singleton resolved==1 repos to always_list training and eliminating rc==2 seen-repo leakage in val_doc_ids."
+  "hypothesis": "[B][Data Track v2][15m][#c536f8b] Layer Wave-2 4/4-verified Cartesia CamelCase/Acronym Sub-Identifier Pretokenization (CARTESIA_CAMEL_COPY_BPE_PAT) + Cleaned tc_spans (per_doc <= 4 cap + special-token stripping before BpeTrainer) onto exp02 on frozen data_ref v2 (11/11 non-data .py SHA-256 identical to /opt/start/data_ref/ v2; zero model.py edits since CopyTikTok & _LiteCopyTikTok serialize pat_str in custom_tok.json): (1) Splits unseen repo-specific CamelCase/acronym compounds into reusable morphological pieces while preserving 100% of cat -n gutter absorption + RFC-8259 JSON escape isomorphism (-0.03502 BPB stacked with CopySafe in Wave-2, 4/4 panel wins); (2) Accelerates rank-0 BpeTrainer fitting 1.71x (18.10s -> 10.59s at 8 MiB) by bounding max pre-token length and eliminates redundant <tool_call>/</tool_call> sub-fragment frequencies in tc_spans."
 }

@@ -648,6 +648,22 @@ def _extract_repo_hash_str(s: str, user_start: int = 0) -> int:
     return _hash64_nonzero(c.most_common(1)[0][0].encode("utf-8"))
 
 
+# Cartesia / o200k CamelCase + acronym sub-identifier pretokenization grafted onto ISO_HOMO_COPY_BPE_PAT:
+# preserves 100% of `cat -n` gutter absorption + RFC-8259 JSON escape isolation while splitting
+# unseen repo-specific CamelCase/acronym identifiers into reusable morphological pieces (`CopyTikTok`
+# and `extra_stream._LiteCopyTikTok` both persist and load `pat_str` via `custom_tok.json`).
+CARTESIA_CAMEL_COPY_BPE_PAT = (
+    r'[\r\n]+ *\p{N}{1,6}\t|'
+    r'(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*|'
+    r' ?(?:\\\\["\'\\])+[^\s\\\p{L}\p{N}"]*| ?(?:\\["\'\\])+[^\s\\\p{L}\p{N}"]*|\\u[0-9a-fA-F]{4}|'
+    r'(?i:\'s|\'t|\'re|\'ve|\'m|\'ll|\'d)|'
+    r'[^\r\n\t"\p{L}\p{N}\\]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|'
+    r'[^\r\n\t"\p{L}\p{N}\\]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|'
+    r'\p{N}{1,3}|'
+    r' ?[^\s\\\p{L}\p{N}]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
+)
+
+
 def fit_copy_tokenizer(
     src_toks,
     src_offs: np.ndarray,
@@ -655,7 +671,7 @@ def fit_copy_tokenizer(
     target_vocab: int,
     fit_docs: int,
     seed: int,
-    pat_str: str = M.ISO_HOMO_COPY_BPE_PAT,
+    pat_str: str = CARTESIA_CAMEL_COPY_BPE_PAT,
     exclude_src_set=None,
     slice_toks: int = 4096,
     max_mb: float = 76.0,
@@ -739,7 +755,8 @@ def fit_copy_tokenizer(
     if tc_budget > 0:
         for s in texts:
             pos_tc = 0
-            while tc_bytes < tc_budget:
+            per_doc = 0
+            while tc_bytes < tc_budget and per_doc < 4:
                 p0 = s.find("<tool_call>", pos_tc)
                 if p0 < 0:
                     break
@@ -749,6 +766,7 @@ def fit_copy_tokenizer(
                 span = s[p0:p1 + 12]
                 tc_spans.append(span)
                 tc_bytes += len(span)
+                per_doc += 1
                 pos_tc = p1 + 12
             if tc_bytes >= tc_budget:
                 break
@@ -819,7 +837,11 @@ def fit_copy_tokenizer(
         for j in range(0, len(sc), 4096):
             chunks.append(sc[j:j + 4096])
     for span in tc_spans:
-        chunks.append(span)
+        sc_tc = span
+        for st in specials:
+            if st in sc_tc:
+                sc_tc = sc_tc.replace(st, "\n")
+        chunks.append(sc_tc)
 
     n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())
