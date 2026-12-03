@@ -1,0 +1,7 @@
+# Three-way gradient assembly: not bitwise interchangeable
+
+The fused `block_attn_res_rms_norm_3way` returns `y[0], y[1], y[2]`; the generic NQ path already uses `y.unbind(0)`. When all three lanes contribute, replacing three selects by one unbind could reduce traffic *before* the custom NQ backward. At N32768/D1024 a single three-lane BF16 cotangent is 192 MiB. That is a tensor size, not a measured peak or saving. The older single-query view ABBA job tests a different operation.
+
+`python -IB check_lanes.py /path/to/d-prod-ar-replay` traces the CPU autograd assembly, excluding the forward. With three used lanes, stock dispatched three `select_backward` and two adds; unbind dispatched one stack. With only one used lane, stock dispatched one `select_backward`; unbind constructed two missing zero lanes and stacked. These are ATen dispatch counts, not native launch counts.
+
+**Do not promote the plain unbind on this evidence.** With two or three used lanes, summing the separate select gradients turns incoming `-0` into `+0`; stacking preserves `-0`. With just one used lane both preserve its sign. Two D65 interpreted fused NQ calls tested mixed random, negative-zero and positive-zero incoming gradients. At both depths the wrapper outputs and every returned input gradient matched bit-for-bit in this fixture, but 1,089 bits-of-sign differed in the incoming cotangent per call. Ordinary tensor equality misses the difference. There is no demonstrated post-update difference, H100 timing or quality change. Keep the staged archives unchanged.

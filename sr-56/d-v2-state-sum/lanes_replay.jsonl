@@ -1,0 +1,8 @@
+{"scope": "assembly", "used": 1, "unbind": false, "negative_zeros": 63, "ops": {"aten.select_backward.default": 1}}
+{"scope": "assembly", "used": 1, "unbind": true, "negative_zeros": 63, "ops": {"aten.zeros.default": 2, "aten.expand.default": 2, "aten.stack.default": 1}}
+{"scope": "assembly", "used": 2, "unbind": false, "negative_zeros": 0, "ops": {"aten.select_backward.default": 2, "aten.add.Tensor": 1}}
+{"scope": "assembly", "used": 2, "unbind": true, "negative_zeros": 126, "ops": {"aten.zeros.default": 1, "aten.expand.default": 1, "aten.stack.default": 1}}
+{"scope": "assembly", "used": 3, "unbind": false, "negative_zeros": 0, "ops": {"aten.select_backward.default": 3, "aten.add.Tensor": 2}}
+{"scope": "assembly", "used": 3, "unbind": true, "negative_zeros": 189, "ops": {"aten.stack.default": 1}}
+{"scope": "nq", "depth": 1, "output_bit_diffs": [0, 0, 0], "incoming_bit_diffs": 1089, "returned_grad_bit_diffs": [0, 0, 0, 0, 0, 0]}
+{"scope": "nq", "depth": 3, "output_bit_diffs": [0, 0, 0], "incoming_bit_diffs": 1089, "returned_grad_bit_diffs": [0, 0, 0, 0, 0, 0, 0, 0]}
