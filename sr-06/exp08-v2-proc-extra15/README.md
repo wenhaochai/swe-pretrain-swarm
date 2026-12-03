@@ -1,0 +1,5 @@
+# sr-06/exp08-v2-proc-extra15: Zero-GIL Off-Process `/data/train/extra` Streaming on `data_ref v2`
+
+Single-axis 15-minute Data Track candidate paired 1:1 against `sr-06/exp07-dataref-v2-ctrl15` (`13/14` files 100% SHA-256 identical; only `extra_stream.py` modified):
+- Replaces in-process `ExtraWindowStream` Python producer threads (which contend on the training rank's Python GIL during `t_frac 0.25-0.76`, slowing steps from `~433 ms` to `~618 ms` per `DATA_TRACK.md`) with `exec`-safe pure-CPU `subprocess.Popen` binary-pipe workers (`0` CUDA/torch imports, `CUDA_VISIBLE_DEVICES=""`, `PR_SET_PDEATHSIG(SIGTERM)`, stdin config + `<IIIII` binary stdout packets).
+- Verified 100.0000% bit-exact `(ids, cats, elig)` across `393,216` real `/data/train/extra` tokens, deadlock-free `16384 -> 32768` stage transition under backpressure, `0` orphan workers, `3.67x` higher 32K window throughput (`2.0 -> 7.3` wins/s/rank), and `1.75x` faster 2-rank DDP preflight (`35.3s` vs `61.6s`) with 16-digit identical `bpb_tool_args`.
