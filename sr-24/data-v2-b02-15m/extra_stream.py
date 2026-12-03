@@ -45,7 +45,7 @@ except Exception:
 
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
-_PAD_STRIDE = 2048
+_PAD_STRIDE = 1024
 _GOLDEN = 0.6180339887498949
 _BEST_FIT_BINS = 8
 _HEADER_BYTES = 4096
@@ -79,9 +79,11 @@ def canon_repo_key(s: str) -> str:
 
 def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
     if pos < T:
-        ids[pos:T] = eos_id
-        for p in range(pos + _PAD_STRIDE - 1, T, _PAD_STRIDE):
-            ids[p] = eos_id
+        if pos > 0 and ids[pos - 1] != eos_id:
+            ids[pos] = eos_id
+            pos += 1
+        if pos + _PAD_STRIDE < T:
+            ids[pos + _PAD_STRIDE - 1 : T : _PAD_STRIDE] = eos_id
 
 
 def _open_gz_lines(path: str):
