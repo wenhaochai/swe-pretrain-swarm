@@ -25,10 +25,12 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt
 
 import docmeta
+import inkling_attn_fourier
 import inkling_attn_fused
 import inkling_attnres
 import inkling_canon_mlp
 import inkling_sconv
+import inkling_split_band_attn
 import inkling_static_sconv
 import lexical
 import ordered_mix
@@ -71,6 +73,8 @@ CONFIG = dict(
     sliding_window_size=1024,
     d_rel=16,
     rel_extent=1024,
+    fourier_rel_near=64,
+    fourier_rel_freqs=32,
     log_scaling_n_floor=8192,
     log_scaling_alpha=0.1,
     qk_l2_clip_threshold=16.0,
@@ -707,27 +711,38 @@ def _sliding_attn_pre(
     return q, k, v, rel_states, sinks
 
 
+def _projected_rel_proj(w_rel: torch.Tensor, near_win: int, nfreq: int) -> torch.Tensor:
+    """Exact DCT-II projection of `w_rel[near_win:rel_ext]` onto `nfreq` orthonormal modes (matches `inkling_attn_fourier`)."""
+    rel_ext = int(w_rel.shape[0])
+    near_win = int(near_win)
+    nfreq = int(nfreq)
+    if nfreq <= 0 or near_win >= rel_ext:
+        return w_rel
+    L_mid = rel_ext - near_win
+    B_dct = inkling_attn_fourier._get_dct_basis(L_mid, nfreq, w_rel.device)
+    w_mid_proj = (B_dct.t() @ (B_dct @ w_rel[near_win:].float())).to(w_rel.dtype)
+    return torch.cat((w_rel[:near_win], w_mid_proj), dim=0)
+
+
 def _apply_blexmixv(
     v_raw: torch.Tensor,
     v_in: torch.Tensor,
-    x0: torch.Tensor,
-    wve: torch.Tensor,
+    ve_l: torch.Tensor,
     ve_gate_1d: torch.Tensor,
     ve_bias_1d: torch.Tensor,
     KV: int,
     hd: int,
 ) -> torch.Tensor:
-    """`BoundaryLexMixV` (`nanotb/351` `-0.00565` BPB): pre-`v_sconv` head-gated blend with `x0` value embedding."""
+    """`BoundaryLexMixV` (`nanotb/351` `-0.00565` BPB): pre-`v_sconv` head-gated blend with batch-hoisted `ve_l` (`[N, KV, hd]`)."""
     N = v_in.shape[0]
     dt = v_in.dtype
-    ve = F.linear(x0, wve.to(dt)).view(N, KV, hd)
     gate_d = min(32, int(v_in.shape[1]))
     sig = torch.sigmoid(
         F.linear(v_in[:, :gate_d].float(), ve_gate_1d.view(KV, gate_d).float(), ve_bias_1d.float())
     ).unsqueeze(-1)
     v_mix = (
         (2.0 * (1.0 - sig)) * v_raw.view(N, KV, hd).float()
-        + (2.0 * sig) * ve.float()
+        + (2.0 * sig) * ve_l.float()
     ).to(dt)
     return v_mix.reshape(N, KV * hd)
 
@@ -736,14 +751,13 @@ def _sliding_attn_pre_ve(
     q_in: torch.Tensor,
     k_in: torch.Tensor,
     v_in: torch.Tensor,
-    x0: torch.Tensor,
+    ve_l: torch.Tensor,
     wq: torch.Tensor,
     q_scale: torch.Tensor,
     wk: torch.Tensor,
     k_sconv_w: torch.Tensor,
     wv: torch.Tensor,
     v_sconv_w: torch.Tensor,
-    wve: torch.Tensor,
     ve_gate_1d: torch.Tensor,
     ve_bias_1d: torch.Tensor,
     wsink: torch.Tensor,
@@ -771,7 +785,7 @@ def _sliding_attn_pre_ve(
         q = scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip)
         k_raw = all_out[:, dq : dq + dkv]
         v_raw = all_out[:, dq + dkv : dq + 2 * dkv]
-        v_mix = _apply_blexmixv(v_raw, v_in, x0, wve, ve_gate_1d, ve_bias_1d, KV, hd)
+        v_mix = _apply_blexmixv(v_raw, v_in, ve_l, ve_gate_1d, ve_bias_1d, KV, hd)
         kv_conv = static_sconv(
             torch.cat((k_raw, v_mix), dim=-1),
             torch.cat((k_sconv_w, v_sconv_w), dim=-1),
@@ -792,7 +806,7 @@ def _sliding_attn_pre_ve(
     k = l2_clip(k_conv, qk_clip)
 
     v_raw = F.linear(v_in, wv.to(dt))
-    v_mix = _apply_blexmixv(v_raw, v_in, x0, wve, ve_gate_1d, ve_bias_1d, KV, hd)
+    v_mix = _apply_blexmixv(v_raw, v_in, ve_l, ve_gate_1d, ve_bias_1d, KV, hd)
     v_conv = static_sconv(v_mix, v_sconv_w, same1, same2, same3).view(N, KV, hd)
     v = unweighted_rms_norm_f32(v_conv, eps).to(dt)
 
@@ -855,7 +869,7 @@ def _full_attn_pre_ve(
     q_in: torch.Tensor,
     k_in: torch.Tensor,
     v_in: torch.Tensor,
-    x0: torch.Tensor,
+    ve_l: torch.Tensor,
     wq: torch.Tensor,
     q_scale: torch.Tensor,
     wk: torch.Tensor,
@@ -864,7 +878,6 @@ def _full_attn_pre_ve(
     wv: torch.Tensor,
     v_static_w: torch.Tensor,
     v_wproj: torch.Tensor,
-    wve: torch.Tensor,
     ve_gate_1d: torch.Tensor,
     ve_bias_1d: torch.Tensor,
     wsink: torch.Tensor,
@@ -895,7 +908,7 @@ def _full_attn_pre_ve(
     k = l2_clip(k_conv, qk_clip)
 
     v_raw = F.linear(v_in, wv.to(dt))
-    v_mix = _apply_blexmixv(v_raw, v_in, x0, wve, ve_gate_1d, ve_bias_1d, KV, hd)
+    v_mix = _apply_blexmixv(v_raw, v_in, ve_l, ve_gate_1d, ve_bias_1d, KV, hd)
     v_conv = dynamic_sconv(v_mix, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
     v = unweighted_rms_norm_f32(v_conv, eps).to(dt)
 
@@ -1047,6 +1060,8 @@ class Block(nn.Module):
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 64))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 32))
         self.qk_clip = c["qk_l2_clip_threshold"]
         self.rel_clip = c["rel_l2_clip_threshold"]
         self.gate_cap = c["mlp_gate_softcap"]
@@ -1123,8 +1138,8 @@ class Block(nn.Module):
             self.v_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
             self.mlp_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
 
-    def forward(self, hidden_states: torch.Tensor, normed_blocks: list[torch.Tensor], messages, meta, x0=None):
-        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, step_bounds = meta
+    def forward(self, hidden_states: torch.Tensor, normed_blocks: list[torch.Tensor], messages, meta, ve_l=None):
+        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
 
@@ -1139,13 +1154,13 @@ class Block(nn.Module):
                 q_in = rms_norm_f32(self.q_msg_gate(h_in, qm), self.input_layernorm, self.eps).to(dtype)
                 k_in = rms_norm_f32(self.k_msg_gate(h_in, km), self.input_layernorm, self.eps).to(dtype)
                 v_in = rms_norm_f32(self.v_msg_gate(h_in, vm), self.input_layernorm, self.eps).to(dtype)
-            if self.has_blexmixv and x0 is not None:
+            if self.has_blexmixv and ve_l is not None:
                 q, k, v, rel_states, sinks = _SLIDE_PRE_VE(
-                    q_in, k_in, v_in, x0,
+                    q_in, k_in, v_in, ve_l,
                     self.q_proj.weight, self.q_scale,
                     self.k_proj.weight, self.k_sconv,
                     self.v_proj.weight, self.v_sconv,
-                    self.ve_proj.weight, self.ve_gate_1d, self.ve_bias_1d,
+                    self.ve_gate_1d, self.ve_bias_1d,
                     self.sink_proj.weight, self.rel_linear.weight, self.rel_scale,
                     same1, same2, same3,
                     self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
@@ -1173,13 +1188,13 @@ class Block(nn.Module):
             q_in = rms_norm_f32(qh, self.q_input_layernorm, self.eps).to(dtype)
             k_in = rms_norm_f32(kh, self.k_input_layernorm, self.eps).to(dtype)
             v_in = rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
-            if self.has_blexmixv and x0 is not None:
+            if self.has_blexmixv and ve_l is not None:
                 q, k, v, rel_states, sinks = _FULL_PRE_VE(
-                    q_in, k_in, v_in, x0,
+                    q_in, k_in, v_in, ve_l,
                     self.q_proj.weight, self.q_scale,
                     self.k_proj.weight, self.k_sconv_static, self.k_sconv_proj.weight,
                     self.v_proj.weight, self.v_sconv_static, self.v_sconv_proj.weight,
-                    self.ve_proj.weight, self.ve_gate_1d, self.ve_bias_1d,
+                    self.ve_gate_1d, self.ve_bias_1d,
                     self.sink_proj.weight, self.rel_linear.weight, self.rel_scale,
                     log_scale, same1, same2, same3,
                     self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
@@ -1195,16 +1210,25 @@ class Block(nn.Module):
                     self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
                 )
 
-        if inkling_attn_fused._HAS_TRITON and q.is_cuda:
-            layer_bounds = (step_bounds[0] if self.is_sliding else step_bounds[1]) if step_bounds is not None else None
-            attn_out = inkling_attn_fused.inkling_attn_fused(
+        if q.is_cuda and self.fourier_rel_freqs > 0 and inkling_attn_fourier._HAS_TRITON:
+            attn_out = inkling_attn_fourier.inkling_attn_fourier(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
-                bounds=layer_bounds,
+                near_win=self.fourier_rel_near, nfreq=self.fourier_rel_freqs,
+            )
+        elif q.is_cuda and inkling_split_band_attn is not None and inkling_attn_fourier._HAS_TRITON:
+            attn_out = inkling_split_band_attn.inkling_split_band_attn(
+                q, k, v, rel_states, self.rel_proj.weight, sinks,
+                doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
             )
         else:
+            w_rel_eff = (
+                _projected_rel_proj(self.rel_proj.weight, self.fourier_rel_near, self.fourier_rel_freqs)
+                if self.fourier_rel_freqs > 0
+                else self.rel_proj.weight
+            )
             attn_out = inkling_attn_ref(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
+                q, k, v, rel_states, w_rel_eff, sinks,
                 cu_seqlens, self.is_sliding, self.window, self.rel_ext,
             )
 
@@ -1280,7 +1304,14 @@ class Inkling2Mini(nn.Module):
             self.register_parameter("smear_proj", None)
             self.register_parameter("smear_bias", None)
         self.layers = nn.ModuleList([Block(self.c, i) for i in range(self.c["layers"])])
-        self.num_ve = sum(1 for blk in self.layers if blk.has_blexmixv)
+        self._ve_indices = []
+        for li, blk in enumerate(self.layers):
+            if blk.has_blexmixv and blk.ve_proj is not None:
+                blk._ve_slot = len(self._ve_indices)
+                self._ve_indices.append(li)
+            else:
+                blk._ve_slot = -1
+        self.num_ve = len(self._ve_indices)
         if int(self.c["loop_num_passes"]) > 1:
             num_loop = self.c["loop_end"] - self.c["loop_start"]
             self.message_queries = nn.Parameter(torch.zeros(num_loop, 4, D))
@@ -1504,23 +1535,18 @@ class Inkling2Mini(nn.Module):
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
             cu_seqlens, N, self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
         )
-        if inkling_attn_fused._HAS_TRITON and ids.is_cuda:
-            step_bounds = inkling_attn_fused.precompute_step_bounds(
-                doc_start,
-                doc_end,
-                N,
-                self.c["sliding_window_size"],
-                self.c["rel_extent"],
-                cu_seqlens=cu_seqlens,
-                need_bwd=torch.is_grad_enabled(),
-            )
-        else:
-            step_bounds = None
-        meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, step_bounds)
+        doc_start._split_band_pack = {}
+        meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens)
 
         raw = self.embed_tokens(ids)
         x_norm = rms_norm_f32(raw, self.embed_norm, eps).to(act_dt)
-        x0 = x_norm if self.use_blexmixv else None
+        if self.use_blexmixv and self._ve_indices:
+            w_ve_cat = torch.cat([self.layers[i].ve_proj.weight.to(act_dt) for i in self._ve_indices], dim=0)
+            ve_cat = F.linear(x_norm, w_ve_cat).view(
+                N, len(self._ve_indices), int(self.c["kv_heads"]), int(self.c["head_dim"])
+            )
+        else:
+            ve_cat = None
         if self.use_smear and self.smear_proj is not None and N > 1:
             g_sm = 0.20 * torch.sigmoid(
                 F.linear(x_norm, self.smear_proj.unsqueeze(0).to(act_dt)).float() + self.smear_bias.float()
@@ -1534,7 +1560,8 @@ class Inkling2Mini(nn.Module):
         loop_start, loop_end = self.c["loop_start"], self.c["loop_end"]
 
         for blk in self.layers[:loop_start]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0)
+            ve_l = ve_cat[:, blk._ve_slot] if (ve_cat is not None and blk._ve_slot >= 0) else None
+            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_l)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1545,10 +1572,11 @@ class Inkling2Mini(nn.Module):
         use_ckpt = torch.is_grad_enabled() and bool(self.c.get("checkpoint_loop", False))
 
         for blk in self.layers[loop_start:loop_end]:
+            ve_l = ve_cat[:, blk._ve_slot] if (ve_cat is not None and blk._ve_slot >= 0) else None
             if use_ckpt:
-                new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, x0, use_reentrant=False)
+                new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, ve_l, use_reentrant=False)
             else:
-                new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0)
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_l)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1561,16 +1589,18 @@ class Inkling2Mini(nn.Module):
             all_msgs = message_attn_res_all(prev_blocks, prev_hidden, self.message_queries, eps)
             for li, blk in enumerate(self.layers[loop_start:loop_end]):
                 msgs_i = all_msgs[li].unbind(0)
+                ve_l = ve_cat[:, blk._ve_slot] if (ve_cat is not None and blk._ve_slot >= 0) else None
                 if use_ckpt:
-                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, x0, use_reentrant=False)
+                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, ve_l, use_reentrant=False)
                 else:
-                    new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta, x0)
+                    new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta, ve_l)
                 if nbr is not None:
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
 
         for blk in self.layers[loop_end:]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0)
+            ve_l = ve_cat[:, blk._ve_slot] if (ve_cat is not None and blk._ve_slot >= 0) else None
+            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_l)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1642,9 +1672,16 @@ class _M:
         cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
         h = self.model.hidden(ids.reshape(-1), cu, mx, num_passes=self.num_passes)
         W = self._W_head if self._W_head.dtype == h.dtype else self._W_head.to(h.dtype)
+        Wt = W.t()
+        use_mm_f32 = (h.is_cuda and h.dtype in (torch.bfloat16, torch.float16))
         out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
         for i in range(0, B * T, 4096):
-            lc = (h[i : i + 4096] @ W.t()).float()
+            hi = h[i : i + 4096]
+            lc = (
+                torch._C._VariableFunctions.mm(hi, Wt, out_dtype=torch.float32)
+                if use_mm_f32
+                else (hi @ Wt).float()
+            )
             if self._b_head is not None:
                 lc.add_(self._b_head)
             out[i : i + 4096] = lc
@@ -1657,13 +1694,13 @@ def _load_inkling_ckpt(ckpt_path: str, m_cfg: dict, device) -> Inkling2Mini:
         dev.type == "cuda"
         or os.environ.get("NANOTB_CPU_BF16_TEST", "0") == "1"
     )
-    sd = torch.load(ckpt_path, map_location=dev)
+    sd = torch.load(ckpt_path, map_location=dev, weights_only=True)
     for k, v in list(sd.items()):
         if torch.is_tensor(v):
             if v.ndim == 2 and not k.endswith("rel_proj.weight"):
-                sd[k] = v.to(device=dev, dtype=(torch.bfloat16 if use_bf16 else torch.float32))
+                sd[k] = v.to(device=dev, dtype=(torch.bfloat16 if use_bf16 else torch.float32)).contiguous()
             else:
-                sd[k] = v.to(device=dev, dtype=torch.float32)
+                sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
     with torch.device("meta"):
         net = Inkling2Mini(m_cfg, skip_init=True)
     net.load_state_dict(sd, assign=True)

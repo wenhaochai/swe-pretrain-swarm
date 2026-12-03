@@ -1551,7 +1551,7 @@ def discover_extra_corpora(
                 alias_map = {}
 
         if role_trans is None:
-            # Reject mixed harnesses that carry substantial unmapped off-policy tools (e.g. `grep`/`glob`)
+            # Reject mixed harnesses that carry substantial unmapped off-policy tools
             if (eff_exact_overlap < 0.05 and alias_cov < 0.25) or (direct_cov < 0.80):
                 rejected.append((cand["name"], "incompatible_tools", round(direct_cov, 3)))
                 continue

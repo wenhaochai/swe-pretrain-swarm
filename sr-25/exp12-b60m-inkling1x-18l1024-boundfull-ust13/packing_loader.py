@@ -430,6 +430,31 @@ class GoldenEpochResampler:
         return keep
 
 
+def build_arg_block_prefix_sum(cats_mmap: np.ndarray, block_size: int = 256) -> np.ndarray:
+    """Builds a compact O(1)-query prefix sum of `<tool_args>` token counts per `block_size`-token block."""
+    n_tok = int(len(cats_mmap))
+    bs = max(1, int(block_size))
+    n_blk = (n_tok + bs - 1) // bs
+    psum = np.zeros(n_blk + 1, dtype=np.int32)
+    if n_tok <= 0:
+        return psum
+    chunk_blks = 65536  # 16M tokens per chunk (~16 MB transient RAM)
+    chunk_toks = chunk_blks * bs
+    b_pos = 0
+    for lo in range(0, n_tok, chunk_toks):
+        hi = min(n_tok, lo + chunk_toks)
+        sl = np.asarray(cats_mmap[lo:hi], dtype=np.uint8)
+        is_arg = ((sl == 6) | (sl == 7) | (sl == 9) | (sl == 12) | (sl == 13)).astype(np.uint8)
+        rem = len(is_arg) % bs
+        if rem != 0:
+            is_arg = np.pad(is_arg, (0, bs - rem), mode="constant")
+        cnts = is_arg.reshape(-1, bs).sum(axis=1, dtype=np.int32)
+        psum[b_pos + 1:b_pos + 1 + len(cnts)] = cnts
+        b_pos += len(cnts)
+    np.cumsum(psum, out=psum)
+    return psum
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
@@ -440,6 +465,8 @@ def build_eval_aligned_bins(
     epoch: int = 0,
     golden_part_tile: bool = False,
     interior_sink_bos: bool = False,
+    argdense_k: int = 1,
+    arg_blk_psum: np.ndarray = None,
 ):
     if sess_indices is None:
         sess_indices = range(len(offs))
@@ -502,7 +529,30 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T_int + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            w = (int(epoch) + hv) % n_win
+            base_w = (int(epoch) + hv) % n_win
+            k_eff = min(max(1, int(argdense_k)), n_win) if arg_blk_psum is not None else 1
+            if k_eff <= 1:
+                w = base_w
+            else:
+                best_w = base_w
+                best_sc = -1
+                psum_max = len(arg_blk_psum) - 1
+                for c_i in range(k_eff):
+                    w_c = (base_w + (c_i * n_win) // k_eff) % n_win
+                    if w_c == 0:
+                        c_lo, c_hi = slo, slo + T
+                    elif w_c == n_win - 1:
+                        c_lo, c_hi = shi - T_int, shi
+                    else:
+                        lo_c = min(w_c * S, n - T_int)
+                        c_lo, c_hi = slo + lo_c, slo + lo_c + T_int
+                    b0 = max(0, c_lo >> 8)
+                    b1 = min(psum_max, (c_hi + 255) >> 8)
+                    sc = int(arg_blk_psum[b1] - arg_blk_psum[b0])
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_w = w_c
+                w = best_w
             if w == 0:
                 full_bins.append([(s_idx, slo, slo + T, 0, 0)])
             elif w == n_win - 1:
@@ -594,6 +644,8 @@ def pack_epoch_sharded_bins(
     layer_windows=None,
     golden_part_tile: bool = False,
     interior_sink_bos: bool = False,
+    argdense_k: int = 1,
+    arg_blk_psum: np.ndarray = None,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -605,6 +657,7 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 golden_part_tile=golden_part_tile, interior_sink_bos=interior_sink_bos,
+                argdense_k=argdense_k, arg_blk_psum=arg_blk_psum,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -616,6 +669,7 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         golden_part_tile=golden_part_tile, interior_sink_bos=interior_sink_bos,
+                        argdense_k=argdense_k, arg_blk_psum=arg_blk_psum,
                     )
                 )
             shard_bounds.append(len(all_bins))

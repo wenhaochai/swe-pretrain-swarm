@@ -3,24 +3,30 @@ import time as _early_time
 
 _T0_PROCESS = _early_time.perf_counter()
 
-"""Group B (`sr-25`) Pure-Static Data-Efficiency + `18L x 1024D` 1-Pass `Inkling 2 Mini` + `UST-13` Trainer (`[B][60m]`):
+"""Group B (`sr-25`) Pure-Static Data-Efficiency + `18L x 1024D` 1-Pass `Inkling 2 Mini` + `DCT-II Split-Band FA3` + `UST-13` Trainer (`[B][60m]`):
 - Trunk: `Inkling 2 Mini` (`18L x 1024D, inter=3072, 16Q/4KV hd=64, block=3, off=3 [L3,L9,L15], loop_num_passes=1, SublayerScale(2.0,0.5), indep_head=1`)
-  + `BoundaryLexMixV` (`12` active layers, pre-smear `x0` V-mix before `v_sconv`) + saddle-free post-`embed_norm` `<eos>`-isolated `SmearGate`
-- Kernels: Group D 6-module SM90 stack (`inkling_attn_fused` `SPLIT_FAR=True` + step-cached bounds, `inkling_attnres`, `inkling_static_sconv`,
-  `inkling_sconv`, `FusedDenseBF16CE` 396-CTA SMEM CE + async `lm_head` RS, `ShardedInklingMuonH` PolarExpress ZeRO-1)
-  + WGMMA packed `QKVRS`/`MLP` + paired KV `static_sconv`
+  + `BoundaryLexMixV` (`12` active layers, batch-hoisted `ve_cat` WGMMA GEMM) + saddle-free post-`embed_norm` `<eos>`-isolated `SmearGate`
+- Kernels: Group D SM90 stack (`inkling_attn_fourier` + `inkling_split_band_attn` orthonormal DCT-II Split-Band FA3 `near=64, freqs=32`,
+  `inkling_attnres`, `inkling_static_sconv`, `inkling_sconv`, `FusedDenseBF16CE` 396-CTA SMEM CE + non-`<tool_args>` LS + async `lm_head` RS,
+  `ShardedInklingMuonH` PolarExpress ZeRO-1) + WGMMA packed `QKVRS`/`MLP` + paired KV `static_sconv`
 - Group B Data & Loss Stack:
-  1. `IsoHomoCopy` `V=32,768` lossless BPE + cross-corpus `sys_body_macros=6` + `<eos>`-isolated `Smear` + `one_win_per_sess=1, ctx_warmup=1024`
+  1. `IsoHomoCopy` `V=32,768` lossless BPE + cross-corpus `sys_body_macros=6` + `one_win_per_sess=1, golden_part_tile=0, argdense_k=3, ctx_warmup=1024`
   2. `UST-13` dynamic `extra/` discovery + 8-rank `RankExtraPool` (`4 MiB` PyArrow chunked gzip + single-member `stride` EOF-thinning + primary prompt dedup + `<tool_call>` `k >= 3` anti-loop mask + pass-gated `p_extra: [0.14,0.22]->0.38->[0.58,0.78]->0.0`)
-  3. Bilateral `DualSurface` + frozen `Sqrt-Repo-Balanced ArgsOnly-LSE0` (`z_loss=1e-4`) + `orphan_damp` + `HomoConj` + detached `TF-MTP-{2,3}` + `AdamC`
-  4. Post-extra (`t >= 0.80`) Split-Half OOS `Sphere-SWA` & `PEMA` gate + Split-A -> Split-B OOS folded `1/tau*`
+  3. Bilateral `DualSurface` + frozen `Sqrt-Repo-Balanced ArgsOnly-LSE0` (`z_loss=0.0`) + `ls_nonargs=0.04` + `orphan_damp` + `HomoConj` + detached `TF-MTP-{2,3}` + `AdamC`
+  4. Post-extra (`t >= 0.80`) Split-Half OOS `Sphere-SWA` & `PEMA` gate + 2-fold repo-disjoint CV `J8` MAP / `1/tau*` head calibration
 """
 
+import tempfile as _early_tempfile
+
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
+for _sub in ("tmp", "triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_jit_root}/{_sub}", mode=0o755, exist_ok=True)
+os.environ["TMPDIR"] = f"{_jit_root}/tmp"
+_early_tempfile.tempdir = os.environ["TMPDIR"]
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -83,6 +89,8 @@ def parse_args():
     ap.add_argument("--head_dim", type=int, default=64)
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
+    ap.add_argument("--fourier_rel_near", type=int, default=64)
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--sliding_window_size", type=int, default=1024)
     ap.add_argument("--full_attn_every", type=int, default=6)
     ap.add_argument("--full_attn_offset", type=int, default=3)
@@ -117,8 +125,8 @@ def parse_args():
     ap.add_argument("--stage3_double", type=int, default=0)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
-    ap.add_argument("--stage1_end", type=float, default=0.20)
-    ap.add_argument("--stage2_end", type=float, default=0.70)
+    ap.add_argument("--stage1_end", type=float, default=0.12)
+    ap.add_argument("--stage2_end", type=float, default=0.68)
     ap.add_argument("--swa_mid_start", type=float, default=0.80)
     ap.add_argument("--swa_late_start", type=float, default=0.88)
     ap.add_argument("--swa_every", type=int, default=4)
@@ -133,16 +141,17 @@ def parse_args():
     ap.add_argument("--fit_tc_frac", type=float, default=0.10)
     ap.add_argument("--sys_body_macros", type=int, default=6)
     ap.add_argument("--retok_max_s", type=float, default=120.0)
-    ap.add_argument("--tier_a_frac", type=float, default=0.75)
+    ap.add_argument("--tier_a_frac", type=float, default=0.80)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
-    ap.add_argument("--res0_rel", type=float, default=0.16)
+    ap.add_argument("--res0_rel", type=float, default=0.12)
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--golden_part_tile", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=128)
+    ap.add_argument("--golden_part_tile", type=int, default=0)
+    ap.add_argument("--argdense_k", type=int, default=3)
+    ap.add_argument("--ctx_warmup", type=int, default=1024)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--work_match_block", type=int, default=64)
-    # Category Weights + Context-Only `HomoConj` + Detached `TF-MTP-{2,3}`
+    # Category Weights + Context-Only `HomoConj` + Non-`<tool_args>` LS + Detached `TF-MTP-{2,3}`
     ap.add_argument("--w_args", type=float, default=1.00)
     ap.add_argument("--w_args_synth", type=float, default=1.24)
     ap.add_argument("--w_args_copy", type=float, default=0.96)
@@ -157,7 +166,8 @@ def parse_args():
     ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
     ap.add_argument("--ctx_only_conj", type=int, default=1)
-    ap.add_argument("--z_loss", type=float, default=1e-4)
+    ap.add_argument("--z_loss", type=float, default=0.0)
+    ap.add_argument("--ls_nonargs", type=float, default=0.04)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
@@ -171,14 +181,14 @@ def parse_args():
     ap.add_argument("--extra_anneal_end", type=float, default=0.78)
     ap.add_argument("--extra_reservoir", type=int, default=768)
     ap.add_argument("--extra_stride_offset", type=int, default=0)
-    ap.add_argument("--est_tok_per_s", type=float, default=430000.0)
+    ap.add_argument("--est_tok_per_s", type=float, default=475000.0)
     ap.add_argument("--use_pdlw", type=int, default=0)
     ap.add_argument("--pdlw_tc_scale", type=float, default=0.30)
     ap.add_argument("--pdlw_synth_near", type=float, default=0.72)
     ap.add_argument("--pdlw_synth_far", type=float, default=0.35)
-    ap.add_argument("--use_res1_cooldown", type=int, default=0)
-    ap.add_argument("--res1_cd_start", type=float, default=0.72)
-    ap.add_argument("--cd_res0_rel", type=float, default=0.04)
+    ap.add_argument("--use_res1_cooldown", type=int, default=1)
+    ap.add_argument("--res1_cd_start", type=float, default=0.78)
+    ap.add_argument("--cd_res0_rel", type=float, default=0.08)
     ap.add_argument("--cd_tier_a_frac", type=float, default=0.85)
     ap.add_argument("--agent_bos_ctrl", type=int, default=0)
     ap.add_argument("--n_ctrl_bos", type=int, default=0)
@@ -629,6 +639,11 @@ def main():
             for l_i in range(int(args.layers))
         ]
         resampler = PL.GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed + 777)
+        arg_blk_psum = (
+            PL.build_arg_block_prefix_sum(cats_mmap)
+            if (int(args.argdense_k) > 1 and bool(args.one_win_per_sess) and not bool(args.golden_part_tile))
+            else None
+        )
 
         def pack_fn(T_stage: int, ep: int):
             cw = min(int(args.ctx_warmup), T_stage // 4)
@@ -637,6 +652,7 @@ def main():
                 one_win_per_sess=bool(args.one_win_per_sess), ctx_warmup=cw, epoch=ep,
                 layer_windows=layer_windows, golden_part_tile=bool(args.golden_part_tile),
                 interior_sink_bos=bool(args.interior_sink_bos),
+                argdense_k=int(args.argdense_k), arg_blk_psum=arg_blk_psum,
             )
 
         epoch_cache = {}
@@ -660,6 +676,8 @@ def main():
             head_dim=int(args.head_dim),
             d_rel=int(args.d_rel),
             rel_extent=int(args.rel_extent),
+            fourier_rel_near=int(args.fourier_rel_near),
+            fourier_rel_freqs=int(args.fourier_rel_freqs),
             sliding_window_size=int(args.sliding_window_size),
             full_attn_every=int(args.full_attn_every),
             full_attn_offset=int(args.full_attn_offset),
@@ -992,7 +1010,7 @@ def main():
                 w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
                 conj_tgt, beta_conj_cur, True,
                 float(args.z_loss), None, surf_owners_head,
-                1.0, False, True, bias_act, gb_buf,
+                1.0, False, True, bias_act, gb_buf, float(args.ls_nonargs),
             )
 
             total_loss = loss_main
@@ -1142,8 +1160,9 @@ def main():
             print(
                 f"[setup] wall={setup_s}s arch=Inkling2Mini({args.layers}Lx{args.hidden}D,inter={args.inter},"
                 f"{args.heads}Q/{args.kv_heads}KV,block={args.n_layers_per_attn_res_block},passes={args.loop_num_passes},"
-                f"blexmixv={model.num_ve},canond={bool(args.use_canon_d)},hb={args.head_bias_mode}[{hb_active_vocab}],"
-                f"xsa={bool(args.use_xsa_full)},subsc={bool(args.sublayer_scale)}) "
+                f"dct={args.fourier_rel_near}/{args.fourier_rel_freqs},blexmixv={model.num_ve},"
+                f"canond={bool(args.use_canon_d)},hb={args.head_bias_mode}[{hb_active_vocab}],"
+                f"ls_na={args.ls_nonargs},argk={args.argdense_k},subsc={bool(args.sublayer_scale)}) "
                 f"params={pc['total_params'] / 1e6:.1f}M(non_emb={pc['non_embed_params'] / 1e6:.1f}M,muon={len(opt.muon_params)}) "
                 f"sub10={sub10_active} fit={fit_s}s retok={retok_stats['retok_s']}s pretag={pretag_s}s "
                 f"meta={round(meta_s, 2)}s docs={len(offs)} toks={total_toks:,} vocab={ctok.vocab_size}+{n_ctrl_eff} "
@@ -1474,7 +1493,11 @@ def main():
                 cfg_out = {
                     "model": mcfg,
                     "group_b": {
-                        "arch": "inkling_2_mini_1pass_blexmixv_argslse0_ust",
+                        "arch": "inkling_2_mini_1pass_dctfa3_blexmixv_argslse0_ust",
+                        "fourier_rel_near": int(args.fourier_rel_near),
+                        "fourier_rel_freqs": int(args.fourier_rel_freqs),
+                        "argdense_k": int(args.argdense_k),
+                        "ls_nonargs": round(float(args.ls_nonargs), 4),
                         "use_blexmixv": bool(args.use_blexmixv),
                         "num_ve": int(model.num_ve),
                         "head_bias_mode": str(args.head_bias_mode),
@@ -1522,7 +1545,7 @@ def main():
                     json.dump(cfg_out, f, indent=2)
 
                 loaded_chk = M.load(args.out, device)
-                rt_txt = '<|system|>\nTest<|eot_id|>\n<|assistant|>\n<tool_call>{"name":"bash","arguments":{"cmd":"ls"}}</tool_call>'
+                rt_txt = '<|system|>\nTest<|eot_id|>\n<|assistant|>\n<tool_call>{"k":"v"}</tool_call>'
                 assert loaded_chk.detokenize(loaded_chk.tokenize(rt_txt)) == rt_txt, "Roundtrip check failed on M.load"
                 causal_diff, stateless_diff = EU.verify_loaded_causality_and_stateless(
                     loaded_chk, device, min(T_final, 512 if device.type == "cuda" else 256)

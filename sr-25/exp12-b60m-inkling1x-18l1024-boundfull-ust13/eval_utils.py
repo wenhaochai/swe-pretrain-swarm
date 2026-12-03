@@ -294,7 +294,7 @@ def calibrate_folded_head_temp(
     min_gain_bpb: float = 1e-4,
     split_bytes: tuple = None,
 ):
-    """Single-pass zero-inference-cost `lm_head` temperature calibration with Split-A -> Split-B OOS verification."""
+    """Single-pass 2-fold repo-disjoint CV `lm_head` calibration (`J8` MAP `(1/tau*, db*)` gated vs `1/tau*` & `1.0`)."""
     if not windows or total_bytes <= 0.0:
         return 1.0, float("nan"), float("nan"), False
     taus = (
@@ -307,49 +307,142 @@ def calibrate_folded_head_temp(
     was_training = model.training
     model.eval()
     ln2 = math.log(2.0)
+    V = int(model.c["vocab"])
     tot_bits = torch.zeros((2, len(taus)), dtype=torch.float64, device=device)
+    cnt_fold = torch.zeros((2, V), dtype=torch.float64, device=device)
+    exp_fold = torch.zeros((2, V), dtype=torch.float64, device=device)
+    cached_sel = []
     try:
         w_wrap = M._M(model, ctok, device, seq_len)
         for w_i in range(rank, len(windows), world):
             w_tup = windows[w_i]
             win_ids_np, sf, sel_rel_np = w_tup[:3]
             d_fold = int(w_tup[3]) if len(w_tup) > 3 else 0
+            f_idx = d_fold & 1
             ids_2d = torch.from_numpy(win_ids_np).unsqueeze(0).to(device=device, dtype=torch.long)
             logits = w_wrap.logits(ids_2d)[0]
             sel_rel = torch.from_numpy(sel_rel_np).to(device=device, dtype=torch.long)
             logits_sel = logits.index_select(0, sel_rel + (sf - 1)).float()
             tgt_sel = ids_2d[0].index_select(0, sel_rel + sf)
-            row_f = tot_bits[d_fold & 1]
+            row_f = tot_bits[f_idx]
             for k_t, inv_t in enumerate(inv_taus):
                 l_scaled = logits_sel if k_t == idx_100 else (logits_sel * inv_t)
                 nll_b = F.cross_entropy(l_scaled, tgt_sel, reduction="sum") / ln2
                 row_f[k_t] += float(nll_b.double().item())
+            if logits_sel.shape[0] > 0 and logits_sel.shape[1] == V:
+                probs_1 = F.softmax(logits_sel, dim=-1)
+                exp_fold[f_idx].add_(probs_1.sum(dim=0, dtype=torch.float64))
+                cnt_fold[f_idx].scatter_add_(
+                    0, tgt_sel, torch.ones_like(tgt_sel, dtype=torch.float64)
+                )
+                cached_sel.append((
+                    logits_sel.to(dtype=torch.bfloat16).cpu(),
+                    tgt_sel.cpu(),
+                    f_idx,
+                ))
         if use_ddp and world > 1:
             dist.all_reduce(tot_bits, op=dist.ReduceOp.SUM)
+            dist.all_reduce(cnt_fold, op=dist.ReduceOp.SUM)
+            dist.all_reduce(exp_fold, op=dist.ReduceOp.SUM)
+
+        bits_np = tot_bits.cpu().numpy()
+        bpbs_tot = ((bits_np[0] + bits_np[1]) / float(total_bytes)).tolist()
+        base_bpb = float(bpbs_tot[idx_100])
+        has_two_folds = (
+            split_bytes is not None
+            and float(split_bytes[0]) > 0.0
+            and float(split_bytes[1]) > 0.0
+        )
+        if has_two_folds:
+            b0, b1 = float(split_bytes[0]), float(split_bytes[1])
+            bpbs_a = (bits_np[0] / b0).tolist()
+            bpbs_b = (bits_np[1] / b1).tolist()
+            best_i_a = int(np.argmin(bpbs_a))
+            best_i_b = int(np.argmin(bpbs_b))
+            oos_gain_b = float(bpbs_b[idx_100] - bpbs_b[best_i_a])
+            oos_gain_a = float(bpbs_a[idx_100] - bpbs_a[best_i_b])
+            best_i = int(np.argmin(bpbs_tot)) if (oos_gain_b >= 5e-5 and oos_gain_a >= 5e-5) else best_i_a
+            best_tau = float(taus[best_i])
+            best_bpb = float(bpbs_tot[best_i])
+            temp_applied = bool(
+                oos_gain_b >= 5e-5
+                and (base_bpb - best_bpb) >= float(min_gain_bpb)
+                and abs(best_tau - 1.0) >= 0.015
+            )
+            temp_cv_bits = float(bits_np[1, best_i_a] + bits_np[0, best_i_b])
+            temp_cv_bpb = temp_cv_bits / float(total_bytes)
+
+            # 2-fold repo-disjoint CV `J8` MAP Dirichlet-shrinkage bias calibration `(1/tau*, db*)`,
+            # strictly gated against BOTH uncalibrated `tau=1.0` and scalar `1/tau*` on BOTH folds.
+            inv_t_a = float(inv_taus[best_i_a]) if temp_applied else 1.0
+            inv_t_b = float(inv_taus[best_i_b]) if temp_applied else 1.0
+            inv_t_full = float(1.0 / best_tau) if temp_applied else 1.0
+            map_grid = (
+                (256.0, 0.25), (256.0, 0.50),
+                (128.0, 0.25), (128.0, 0.50),
+                (64.0, 0.25), (64.0, 0.50),
+            )
+            dbs_f0 = []  # fit on fold 0 -> eval OOS on fold 1
+            dbs_f1 = []  # fit on fold 1 -> eval OOS on fold 0
+            for prior_s, eta in map_grid:
+                db0 = eta * torch.log((cnt_fold[0] + prior_s) / (exp_fold[0] + prior_s))
+                db0 = (db0 - db0.mean()).to(dtype=torch.float32)
+                db1 = eta * torch.log((cnt_fold[1] + prior_s) / (exp_fold[1] + prior_s))
+                db1 = (db1 - db1.mean()).to(dtype=torch.float32)
+                dbs_f0.append(db0)
+                dbs_f1.append(db1)
+            map_oos_bits = torch.zeros((2, len(map_grid)), dtype=torch.float64, device=device)
+            for l_cpu, t_cpu, f_idx in cached_sel:
+                l_gpu = l_cpu.to(device=device, dtype=torch.float32)
+                t_gpu = t_cpu.to(device=device, dtype=torch.long)
+                if f_idx == 1:
+                    l_base = l_gpu * inv_t_a
+                    for m_i, db0 in enumerate(dbs_f0):
+                        nll_m = F.cross_entropy(l_base + db0, t_gpu, reduction="sum") / ln2
+                        map_oos_bits[1, m_i] += float(nll_m.double().item())
+                else:
+                    l_base = l_gpu * inv_t_b
+                    for m_i, db1 in enumerate(dbs_f1):
+                        nll_m = F.cross_entropy(l_base + db1, t_gpu, reduction="sum") / ln2
+                        map_oos_bits[0, m_i] += float(nll_m.double().item())
+            if use_ddp and world > 1:
+                dist.all_reduce(map_oos_bits, op=dist.ReduceOp.SUM)
+            map_np = map_oos_bits.cpu().numpy()
+            cv_bpbs_map = ((map_np[0] + map_np[1]) / float(total_bytes)).tolist()
+            best_m = int(np.argmin(cv_bpbs_map))
+            map_cv_bpb = float(cv_bpbs_map[best_m])
+            ref_f0_bpb = min(float(bpbs_a[idx_100]), float(bits_np[0, best_i_b] / b0))
+            ref_f1_bpb = min(float(bpbs_b[idx_100]), float(bits_np[1, best_i_a] / b1))
+            gain_f0 = ref_f0_bpb - float(map_np[0, best_m] / b0)
+            gain_f1 = ref_f1_bpb - float(map_np[1, best_m] / b1)
+            ref_cv_bpb = min(base_bpb, temp_cv_bpb)
+            if gain_f0 >= 5e-5 and gain_f1 >= 5e-5 and (ref_cv_bpb - map_cv_bpb) >= 2e-4:
+                prior_s, eta = map_grid[best_m]
+                cnt_tot = cnt_fold[0] + cnt_fold[1]
+                exp_tot = exp_fold[0] + exp_fold[1]
+                db_full = eta * torch.log((cnt_tot + 2.0 * prior_s) / (exp_tot + 2.0 * prior_s))
+                db_full = (db_full - db_full.mean()).to(device=device, dtype=torch.float32)
+                if inv_t_full != 1.0:
+                    model.lm_head.weight.mul_(inv_t_full)
+                hb = getattr(model, "head_bias", None)
+                if hb is not None:
+                    hb.data.mul_(inv_t_full).add_(db_full.to(dtype=hb.dtype))
+                else:
+                    model.register_buffer("head_bias", db_full, persistent=True)
+                model.mark_weights_dirty()
+                eff_tau = float(1.0 / inv_t_full)
+                return eff_tau, base_bpb, map_cv_bpb, True
+            applied = temp_applied
+        else:
+            best_i = int(np.argmin(bpbs_tot))
+            best_tau = float(taus[best_i])
+            best_bpb = float(bpbs_tot[best_i])
+            applied = bool((base_bpb - best_bpb) >= float(min_gain_bpb) and abs(best_tau - 1.0) >= 0.015)
     finally:
+        del cached_sel
         if was_training:
             model.train()
 
-    bits_np = tot_bits.cpu().numpy()
-    bpbs_tot = ((bits_np[0] + bits_np[1]) / float(total_bytes)).tolist()
-    base_bpb = float(bpbs_tot[idx_100])
-    if split_bytes is not None and float(split_bytes[0]) > 0.0 and float(split_bytes[1]) > 0.0:
-        bpbs_a = (bits_np[0] / float(split_bytes[0])).tolist()
-        bpbs_b = (bits_np[1] / float(split_bytes[1])).tolist()
-        best_i = int(np.argmin(bpbs_a))
-        oos_gain_b = float(bpbs_b[idx_100] - bpbs_b[best_i])
-        best_tau = float(taus[best_i])
-        best_bpb = float(bpbs_tot[best_i])
-        applied = bool(
-            oos_gain_b >= 5e-5
-            and (base_bpb - best_bpb) >= float(min_gain_bpb)
-            and abs(best_tau - 1.0) >= 0.015
-        )
-    else:
-        best_i = int(np.argmin(bpbs_tot))
-        best_tau = float(taus[best_i])
-        best_bpb = float(bpbs_tot[best_i])
-        applied = bool((base_bpb - best_bpb) >= float(min_gain_bpb) and abs(best_tau - 1.0) >= 0.015)
     if applied:
         model.lm_head.weight.mul_(1.0 / best_tau)
         if getattr(model, "head_bias", None) is not None:
