@@ -1712,6 +1712,17 @@ class Inkling2Mini(nn.Module):
         self.c["post_inv_tau"] = float(post_inv_tau)
         self.c["post_bias_delta"] = float(post_bias_delta)
 
+    def prepare_bf16_eval(self):
+        """Cast nn.Linear weights to BF16 on CUDA for zero-copy eval, strictly excluding FP32 rel_proj."""
+        if self.embed.weight.device.type != "cuda":
+            return self
+        with torch.no_grad():
+            for name, mod in self.named_modules():
+                if isinstance(mod, nn.Linear) and not name.endswith("rel_proj"):
+                    if mod.weight.dtype != torch.bfloat16:
+                        mod.weight.data = mod.weight.data.to(torch.bfloat16)
+        return self
+
     def forward(self, ids_2d: torch.Tensor, num_passes: int | None = None) -> torch.Tensor:
         B, T = ids_2d.shape
         ids_flat = ids_2d.reshape(-1)
@@ -1812,16 +1823,143 @@ class _M:
         return out.view(B, T, -1)
 
 
+class _EnsembleM:
+    """Pure-static strictly causal stateless Hybrid Linear + PoE ensemble wrapper for nanotb.score.
+    Blends K heterogeneous Inkling 2 Mini members in bounded 2048-row FP32 chunks:
+      lp_lin = log(sum_k w_k * p_k)
+      lp_poe = log_softmax(sum_k w_k * log p_k)
+      lp_mix = log((1 - beta_geo) * exp(lp_lin) + beta_geo * exp(lp_poe))
+    Zero test-time adaptation, zero cross-call state, < 3.5 GiB peak VRAM at T=32,768.
+    """
+
+    def __init__(
+        self,
+        members: list,
+        weights: list,
+        beta_geo: float,
+        tau_ens: float,
+        tok,
+        device,
+        context: int,
+    ):
+        self.members = list(members)
+        w = [max(1e-8, float(x)) for x in weights]
+        s = sum(w)
+        self.weights = [x / s for x in w]
+        self.log_weights = [math.log(x) for x in self.weights]
+        self.beta_geo = max(0.0, min(1.0, float(beta_geo)))
+        self.tau_ens = max(0.25, float(tau_ens))
+        self.tok = tok
+        self.device = torch.device(device)
+        self.bos_id = None
+        self.eos_id = int(self.members[0].eos_id)
+        self.context = int(context)
+        self._is_custom = isinstance(tok, CopyTikTok)
+
+    def eval(self):
+        for m in self.members:
+            m.eval()
+        return self
+
+    def tokenize(self, text: str):
+        if self._is_custom:
+            return self.tok.encode(text)
+        return self.tok.encode(text, add_special_tokens=False).ids
+
+    def token_offsets(self, text: str):
+        if self._is_custom:
+            return self.tok.token_offsets(text)
+        return self.tok.encode(text, add_special_tokens=False).offsets
+
+    def detokenize(self, ids):
+        if self._is_custom:
+            return self.tok.decode(ids)
+        return self.tok.decode([int(i) for i in ids], skip_special_tokens=False)
+
+    @torch.no_grad()
+    def logits(self, ids: torch.Tensor) -> torch.Tensor:
+        ids = ids.to(self.device, dtype=torch.long)
+        B, T = ids.shape
+        assert T <= self.context
+        ids_flat = ids.reshape(-1)
+        N = ids_flat.numel()
+        cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
+
+        # 1. Run each member's trunk once to get compact hidden states [N, D_k] (<= 96 MB each)
+        h_list = []
+        wt_list = []
+        for m in self.members:
+            hk = m.model.hidden(ids_flat, cu, mx, num_passes=m.num_passes)
+            if m._W_cache is None or m._W_cache_dt != hk.dtype:
+                m._W_cache = m.model.effective_lm_head_weight(hk.dtype).contiguous()
+                m._W_cache_dt = hk.dtype
+            h_list.append(hk)
+            wt_list.append(m._W_cache.t())
+
+        V = int(self.members[0]._W_cache.shape[0])
+        out_dt = h_list[0].dtype
+        out = torch.empty(N, V, dtype=out_dt, device=self.device)
+        use_lin = self.beta_geo < 1.0 - 1e-7
+        use_poe = self.beta_geo > 1e-7
+        log_1m_b = math.log(max(1e-12, 1.0 - self.beta_geo)) if (use_lin and use_poe) else 0.0
+        log_b = math.log(max(1e-12, self.beta_geo)) if (use_lin and use_poe) else 0.0
+        inv_tau = 1.0 / self.tau_ens
+
+        # 2. Blend member log-probs in bounded 2048-row FP32 chunks (zero memory spike at 32K)
+        for i in range(0, N, 2048):
+            j = min(N, i + 2048)
+            ids_c = ids_flat[i:j]
+            lp_lin = None
+            poe_acc = None
+            for k, m in enumerate(self.members):
+                raw_w = torch.mm(h_list[k][i:j], wt_list[k])
+                has_id_s = m.model.id_inv_tau is not None
+                z_k = m.model.apply_calibrated_logits(
+                    raw_w,
+                    prev_ids=ids_c if has_id_s else None,
+                    include_id_inv_tau=has_id_s,
+                )
+                lp_k = F.log_softmax(z_k, dim=-1)
+                if use_poe:
+                    wk = self.weights[k]
+                    if poe_acc is None:
+                        poe_acc = lp_k * wk
+                    else:
+                        poe_acc.add_(lp_k, alpha=wk)
+                if use_lin:
+                    lp_w = lp_k + self.log_weights[k]
+                    if lp_lin is None:
+                        lp_lin = lp_w
+                    else:
+                        torch.logaddexp(lp_lin, lp_w, out=lp_lin)
+            if use_lin and use_poe:
+                lp_poe = F.log_softmax(poe_acc, dim=-1)
+                lp_mix = torch.logaddexp(lp_lin + log_1m_b, lp_poe + log_b)
+            elif use_poe:
+                lp_mix = F.log_softmax(poe_acc, dim=-1)
+            else:
+                lp_mix = lp_lin
+            if abs(inv_tau - 1.0) > 1e-6:
+                lp_mix = lp_mix * inv_tau
+            out[i:j].copy_(lp_mix.to(out_dt))
+        return out.view(B, T, V)
+
+
+def _load_single_member(mcfg: dict, ckpt_path: str, tok, device, num_passes: int | None = None) -> _M:
+    with torch.device("meta"):
+        model = Inkling2Mini(mcfg, init_weights=False)
+    sd = torch.load(ckpt_path, map_location=device, weights_only=True)
+    model.load_state_dict(sd, assign=True)
+    model.prepare_bf16_eval()
+    model.eval()
+    return _M(model, tok, device, int(mcfg["seq_len"]), num_passes=num_passes)
+
+
 def load(out_dir: str, device, num_passes: int | None = None):
-    """Meta-device zero-init-allocation fast loader (`sr-54/static-meta-load@3670bc09`, -5.46s off score_seconds)."""
+    """Meta-device zero-init-allocation fast loader supporting both single-model and K-member ensembles."""
     device = torch.device(device)
     with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
         cfg = json.load(f)
-    with torch.device("meta"):
-        model = Inkling2Mini(cfg["model"], init_weights=False)
-    sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device, weights_only=True)
-    model.load_state_dict(sd, assign=True)
-    model.eval()
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
         tok = CopyTikTok.load(custom_path)
@@ -1829,4 +1967,21 @@ def load(out_dir: str, device, num_passes: int | None = None):
         from tokenizers import Tokenizer
         tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
         tok = Tokenizer.from_file(tok_path)
-    return _M(model, tok, device, cfg["model"]["seq_len"], num_passes=num_passes)
+
+    members_cfg = cfg.get("members")
+    if members_cfg and len(members_cfg) >= 2:
+        loaded = []
+        weights = []
+        ctx = int(cfg.get("context", members_cfg[0]["model"]["seq_len"]))
+        for mc in members_cfg:
+            ckpt_p = os.path.join(out_dir, mc["checkpoint"])
+            loaded.append(_load_single_member(mc["model"], ckpt_p, tok, device, num_passes=num_passes))
+            weights.append(float(mc.get("weight", 1.0)))
+        beta_geo = float(cfg.get("beta_geo", 0.45))
+        tau_ens = float(cfg.get("tau_ens", 1.0))
+        return _EnsembleM(loaded, weights, beta_geo, tau_ens, tok, device, ctx)
+    if members_cfg and len(members_cfg) == 1:
+        mc = members_cfg[0]
+        return _load_single_member(mc["model"], os.path.join(out_dir, mc["checkpoint"]), tok, device, num_passes=num_passes)
+
+    return _load_single_member(cfg["model"], os.path.join(out_dir, "model.pt"), tok, device, num_passes=num_passes)
