@@ -4,8 +4,9 @@
   "dev_bpb_tool_args": null,
   "job": 0,
   "budget_seconds": 9000,
-  "notes": "Post-reboot job 0 submitted. Internal train wall target 3465s, no seconds key in budget.json (judge default 9000s). Scorer spec import passed. No official score yet.",
+  "notes": "Post-reboot job 0 submitted. Internal train wall target 3465s, no seconds key in budget.json (judge default 9000s). Scorer spec import passed. No official score yet. Judge reported running at 06:16 UTC; start time not reported.",
   "claim": "#8883518",
   "total_seconds": null,
-  "reached": null
+  "reached": null,
+  "status": "running"
 }
