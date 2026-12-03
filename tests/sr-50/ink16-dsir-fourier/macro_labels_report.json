@@ -1,0 +1,38 @@
+{
+  "vocab": 1024,
+  "system_macros": 1,
+  "tokenizer_sha256": "4a96071e050624a239ec32033aefa921ffada9c6386a789b72e6cd8ac6a2ecbe",
+  "scope": "Preflight tokenizer, whole disjoint train rows only. Both demotion settings tested; before extra normalization/rewrite, packing or sampling. Not dev BPB.",
+  "groups": {
+    "primary": {
+      "sessions": 16,
+      "tokens": 1331567,
+      "macro_tokens": 16,
+      "macro_sessions": 16,
+      "macro_in_args": 0,
+      "argument_bytes": 275740,
+      "arg_tokens": 139778,
+      "empty_spans": 0,
+      "base_extra": 0,
+      "base_missing": 0,
+      "demote_extra": 0,
+      "demote_missing": 0,
+      "demoted_arg_tokens": 0
+    },
+    "extra_a": {
+      "sessions": 16,
+      "tokens": 812481,
+      "macro_tokens": 0,
+      "macro_sessions": 0,
+      "macro_in_args": 0,
+      "argument_bytes": 153182,
+      "arg_tokens": 73984,
+      "empty_spans": 16,
+      "base_extra": 0,
+      "base_missing": 0,
+      "demote_extra": 0,
+      "demote_missing": 0,
+      "demoted_arg_tokens": 16
+    }
+  }
+}
