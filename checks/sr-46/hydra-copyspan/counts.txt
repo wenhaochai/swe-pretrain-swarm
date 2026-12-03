@@ -1,0 +1,6 @@
+1024 arg targets, active, hits, rotated hits: 39800 22172 16864 68 coverage/precision: 0.55709 0.7606 order: [count, hits, rotated] {'0': [17628, 0, 0], '2': [6699, 3838, 32], '4': [5429, 4062, 27], '8': [10044, 8964, 9]}
+32768 arg targets, active, hits, rotated hits: 39800 31905 24702 60 coverage/precision: 0.80163 0.77424 order: [count, hits, rotated] {'0': [7895, 0, 0], '2': [6904, 3729, 24], '4': [6602, 4787, 24], '8': [18399, 16186, 12]}
+arg short miss -> long hit, short hit -> long miss: [7998, 160] net gains/losses/ties (sessions): 12 0 0
+1024 other targets, active, hits, rotated hits: 391369 195515 133482 1152 coverage/precision: 0.49957 0.68272 order: [count, hits, rotated] {'0': [195854, 0, 0], '2': [78746, 41244, 637], '4': [55023, 39348, 299], '8': [61746, 52890, 216]}
+32768 other targets, active, hits, rotated hits: 391369 280682 188724 969 coverage/precision: 0.71718 0.67238 order: [count, hits, rotated] {'0': [110687, 0, 0], '2': [99772, 46271, 433], '4': [74961, 50973, 289], '8': [105949, 91480, 247]}
+other short miss -> long hit, short hit -> long miss: [56471, 1229] net gains/losses/ties (sessions): 12 0 0

@@ -1,0 +1,19 @@
+original active arg/other and correct arg/other: 724 6596 616 5225
+46211 original 96 ordered minus raw arg BPB / repo wins, other BPT / repo wins: -0.5946402 14 -1.5076554 14
+46211 original 96 ordered minus rotated arg BPB / repo wins, other BPT / repo wins: -0.6531619 14 -1.6592804 14
+46211 original 256 ordered minus raw arg BPB / repo wins, other BPT / repo wins: -0.5336570 14 -1.1151150 14
+46211 original 256 ordered minus rotated arg BPB / repo wins, other BPT / repo wins: -0.5919998 14 -1.2692010 14
+transfer active arg/other and correct arg/other: 1264 16171 1085 13069
+46211 transfer 96 ordered minus raw arg BPB / repo wins, other BPT / repo wins: -0.4948017 30 -1.6589837 32
+46211 transfer 96 ordered minus rotated arg BPB / repo wins, other BPT / repo wins: -0.5454875 30 -1.8221311 32
+46211 transfer 256 ordered minus raw arg BPB / repo wins, other BPT / repo wins: -0.4571265 29 -1.1652518 32
+46211 transfer 256 ordered minus rotated arg BPB / repo wins, other BPT / repo wins: -0.5078717 30 -1.3292281 32
+46212 original 96 ordered minus raw arg BPB / repo wins, other BPT / repo wins: -0.5901621 14 -1.3583353 14
+46212 original 96 ordered minus rotated arg BPB / repo wins, other BPT / repo wins: -0.6485483 14 -1.5092898 14
+46212 original 256 ordered minus raw arg BPB / repo wins, other BPT / repo wins: -0.5072983 14 -0.9906502 14
+46212 original 256 ordered minus rotated arg BPB / repo wins, other BPT / repo wins: -0.5656924 14 -1.1446650 14
+46212 transfer 96 ordered minus raw arg BPB / repo wins, other BPT / repo wins: -0.5009187 30 -1.4797250 32
+46212 transfer 96 ordered minus rotated arg BPB / repo wins, other BPT / repo wins: -0.5512695 30 -1.6431720 32
+46212 transfer 256 ordered minus raw arg BPB / repo wins, other BPT / repo wins: -0.4523065 29 -1.0511873 32
+46212 transfer 256 ordered minus rotated arg BPB / repo wins, other BPT / repo wins: -0.5028880 30 -1.2161344 32
+368 archived neural bit sums replayed exactly.
