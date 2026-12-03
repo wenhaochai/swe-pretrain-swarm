@@ -1,5 +1,5 @@
-Hypothesis #911af3f: adjacent-lag smoothing of the initial relative bias projection helps more than smoothing shuffled lags or leaving the projection alone.
+Hypothesis #80741a8: the shuffled-lag control's apparent gain generalizes to another ordering and fresh model seeds, not just the discovery panel.
 Last official: sr-52 job 0, matched 24-layer one-pass Inkling control, still queued; no dev result.
 Expected result: matched-wall depth comparison with the scored 12-layer control; direction unknown.
-Completed #911af3f: ordered smoothing lost to both controls at seed 42 and beat both at 137; no promotion. Shuffled vs plain is exploratory only.
-After a valid job 0 result, submit the already staged macro-only arm once; do not mix this initialization into that comparison.
+Next: study.py --replicate at seeds 73/101; on the other training-repo panel require both fixed permutations (5217 and 5218) to beat plain at both seeds.
+After a valid job 0 result, submit the already staged macro-only arm once; do not mix either initialization into that comparison.

@@ -10,11 +10,12 @@ import torch
 from torch.nn import functional as F
 
 
-def run(seed, only):
+def run(seed, only, replicate=False):
     base = S.ScreenedNextTInkling
-    data = S.build_windows(replication_panel=True)
+    data = S.build_windows(replication_panel=not replicate, independent_panel=replicate)
+    arms = ('plain', 'shuffled', 'shuffled_alt') if replicate else ('plain', 'ordered', 'shuffled')
     try:
-        for arm in ('plain', 'ordered', 'shuffled'):
+        for arm in arms:
             if only and only != arm:
                 continue
 
@@ -26,8 +27,9 @@ def run(seed, only):
                     for block in self.base.layers:
                         w = block.rel_proj.weight
                         order = torch.arange(len(w))
-                        if arm == 'shuffled':
-                            order[1:] = 1 + torch.randperm(len(w)-1, generator=torch.Generator().manual_seed(5217))
+                        if arm in ('shuffled', 'shuffled_alt'):
+                            perm_seed = 5217 if arm == 'shuffled' else 5218
+                            order[1:] = 1 + torch.randperm(len(w)-1, generator=torch.Generator().manual_seed(perm_seed))
                         if arm != 'plain':
                             before = w.clone()
                             rows = before[order]
@@ -53,6 +55,9 @@ def run(seed, only):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--seed', required=True, type=int)
-    parser.add_argument('--only', choices=('plain','ordered','shuffled'))
+    parser.add_argument('--replicate', action='store_true')
+    parser.add_argument('--only', choices=('plain','ordered','shuffled','shuffled_alt'))
     args = parser.parse_args()
-    run(args.seed, args.only)
+    if args.only == ('ordered' if args.replicate else 'shuffled_alt'):
+        parser.error('requested arm is absent from the selected experiment')
+    run(args.seed, args.only, args.replicate)
