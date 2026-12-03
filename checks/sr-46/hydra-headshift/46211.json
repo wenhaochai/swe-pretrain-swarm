@@ -1,0 +1,110 @@
+{
+  "seed": 46211,
+  "cpu": 34,
+  "runner": "6883a8facd4cc0bd54d84de8a07277bf8eea59428e6a6ad00f866296bba145ca",
+  "archive": "5a06e6dc8735cf797e33abd095e7bc4b7632d163429a4f5ee795ef97fc998b65",
+  "denominators": {
+    "transfer": [
+      7962,
+      3002,
+      29702
+    ],
+    "original": [
+      3924,
+      1562,
+      12746
+    ]
+  },
+  "runs": {
+    "0": {
+      "aligned": {
+        "transfer": {
+          "arg_bits": 34817.053885997164,
+          "other_bits": 344152.5348076825
+        },
+        "original": {
+          "arg_bits": 18091.458958585623,
+          "other_bits": 147744.61498185145
+        }
+      },
+      "shift": {
+        "transfer": {
+          "arg_bits": 35469.49507247525,
+          "other_bits": 347892.2890953392
+        },
+        "original": {
+          "arg_bits": 18443.089067522553,
+          "other_bits": 149091.11790134528
+        }
+      }
+    },
+    "32": {
+      "aligned": {
+        "transfer": {
+          "arg_bits": 23060.388380154753,
+          "other_bits": 271935.5119481201
+        },
+        "original": {
+          "arg_bits": 12468.31235294816,
+          "other_bits": 116495.80491299396
+        }
+      },
+      "shift": {
+        "transfer": {
+          "arg_bits": 24007.14042341641,
+          "other_bits": 271251.70104202506
+        },
+        "original": {
+          "arg_bits": 12787.173507501157,
+          "other_bits": 115975.62365380386
+        }
+      }
+    },
+    "96": {
+      "aligned": {
+        "transfer": {
+          "arg_bits": 15111.698322111788,
+          "other_bits": 195480.83001525488
+        },
+        "original": {
+          "arg_bits": 8379.025783891551,
+          "other_bits": 85020.99543206695
+        }
+      },
+      "shift": {
+        "transfer": {
+          "arg_bits": 15082.60956486018,
+          "other_bits": 196239.76231787482
+        },
+        "original": {
+          "arg_bits": 8266.99483209722,
+          "other_bits": 85388.36866705646
+        }
+      }
+    },
+    "256": {
+      "aligned": {
+        "transfer": {
+          "arg_bits": 12335.543483828642,
+          "other_bits": 160448.75622031267
+        },
+        "original": {
+          "arg_bits": 6955.675115364215,
+          "other_bits": 71853.33192605003
+        }
+      },
+      "shift": {
+        "transfer": {
+          "arg_bits": 12445.332345740479,
+          "other_bits": 161515.035024993
+        },
+        "original": {
+          "arg_bits": 6928.7520607633505,
+          "other_bits": 72268.96554553967
+        }
+      }
+    }
+  },
+  "seconds": 1341.801552701043,
+  "dev_events": 0
+}
