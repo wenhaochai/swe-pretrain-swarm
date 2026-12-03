@@ -52,3 +52,12 @@ First-call delta −0.01597 (repeat event −0.00117, conditional nonrepeat iden
 | Disjoint transfer (13,584 bytes) | −0.03664 | +0.01061 | +0.04725 [+0.01504, +0.08187] |
 
 D112 independent scored 2.98544 and 3.07661 BPB vs aligned 2.96099 and 3.06600. Its simple head-effect intervals were [+0.00152,+0.04689] and [−0.01486,+0.03767]; at D128 both favored independence. The head change was less favorable at D112 on both panels, but this is one seed and the width treatment includes the inherited LR scaling. These held-out training-repo intervals neither measure seed variation nor establish a production interaction. Leave the staged D896 width run aligned; do not merge treatments based on the wide-head result.
+
+**Second seed for the 2×2 head/width comparison.** Completed the missing D112/I336 independent fit at seed 19 (block 3, native width-scaled LR, 96 updates / 49,152 tokens). Both pairs passed the width schedule checks, and the D112 arms matched in config, tokenizer, data summaries and logged schedule. Both panels and all previously recorded comparator scores reproduced.
+
+| Seed-19 panel | Independent − aligned at D128 | Independent − aligned at D112 | D112 effect − D128 effect, paired repo-bootstrap 95% |
+|---|---:|---:|---:|
+| Original (32 repos, 16,736 bytes) | −0.00818 | −0.01995 | −0.01177 [−0.05305, +0.02852] |
+| Disjoint transfer (32 repos, 13,584 bytes) | −0.00798 | −0.01719 | −0.00921 [−0.04049, +0.01717] |
+
+The independent D112 scored 2.98361 / 3.10381 against aligned 3.00356 / 3.12100. Unlike seed 7, narrowing did not weaken the head effect in either point estimate. Neither seed-19 interaction interval excludes zero. Across both seeds and panels the wide head effect favors independence in point estimates; the narrow head effect changes sign with seed. No reproducible direction for the width interaction and no reason to combine the staged treatments. These intervals describe repositories conditional on fitted models, not variation over seeds or official scores.
