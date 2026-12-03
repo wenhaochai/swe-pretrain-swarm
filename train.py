@@ -90,6 +90,9 @@ def parse():
     ap.add_argument("--use_boundary_ve", type=int, default=0)
     ap.add_argument("--use_lexmix_v", type=int, default=0)
     ap.add_argument("--lexmix_gate_init", type=float, default=-1.5)
+    ap.add_argument("--holo_mode", type=str, default="s0_only", choices=["none", "both", "s0_only"])  # <eos>-HoloDual(0.85,0.96) in s0_only (3/3 vs ctrl & vs both)
+    ap.add_argument("--use_full_tok_ve", type=int, default=1)  # Full-Attn-layer gated TokenVE (3/3 super-additive w/ HoloDual: -0.03594 db)
+    ap.add_argument("--tok_ve_gate_bias", type=float, default=-1.5)
     ap.add_argument("--use_smear", type=int, default=1)  # Verified -0.00543 BPB on A5 (2/2 seeds, -0.02003 cum)
     # Pure-static <eos>-isolated Hydra N-gram Embedding Source (NextTransformer Hydra: 6/6 wins across 1/2/3 ep!)
     ap.add_argument("--use_hydra_ngram", type=int, default=1)
@@ -364,6 +367,9 @@ def _build_model_cfg(args, ctok: M.CopyTikTok, eot_id: int, spec: dict = None, m
         use_boundary_ve=bool(int(args.use_boundary_ve)),
         use_lexmix_v=bool(int(args.use_lexmix_v)),
         lexmix_gate_init=float(args.lexmix_gate_init),
+        holo_mode=str(args.holo_mode),
+        use_full_tok_ve=bool(int(args.use_full_tok_ve)),
+        tok_ve_gate_bias=float(args.tok_ve_gate_bias),
         use_smear=bool(int(args.use_smear)),
         use_hydra_ngram=bool(int(args.use_hydra_ngram)),
         hydra_ngram_orders=[int(x.strip()) for x in str(args.hydra_ngram_orders).split(",") if x.strip()],
@@ -1371,7 +1377,8 @@ def train_member(
             f"foff={m_cfg['full_attn_offset']}, subscale={int(m_cfg['sublayer_scale'])}, downr={float(m_cfg['down_proj_radius']):.3f}, "
             f"xsa={int(m_cfg['use_xsa_full'])}, x0mlp={int(m_cfg['use_x0_mlp_anchor'])}({m_cfg['x0_mlp_mode']}), "
             f"canond={int(m_cfg['use_canon_d'])}, ve={int(m_cfg['use_boundary_ve'])}, "
-            f"lmv={int(m_cfg['use_lexmix_v'])}, arrst={int(m_cfg['ar_reset_boundary'])}, smear={int(m_cfg['use_smear'])}, "
+            f"lmv={int(m_cfg['use_lexmix_v'])}, holo={m_cfg['holo_mode']}, ftve={int(m_cfg['use_full_tok_ve'])}, "
+            f"arrst={int(m_cfg['ar_reset_boundary'])}, smear={int(m_cfg['use_smear'])}, "
             f"hydra={int(m_cfg['use_hydra_ngram'])}, args_hb={int(args.args_only_hb)}, ckpt={int(m_cfg['checkpoint_loop'])}) | "
             f"params={pc['total_params']/1e6:.1f}M (non_emb={pc['non_embed_params']/1e6:.1f}M, hydra={pc['hydra_params']/1e6:.1f}M) | "
             f"muon_buckets=[{opt.bucket_summary()}] | R1Safe={p_stats}",
@@ -2235,7 +2242,7 @@ def _run_main_body(args, rank, world, local_rank, use_ddp, device, t_job0):
                     if tier_specs:
                         extra_streamer = ES.AsyncExtraCorpusStreamer(
                             extra_root=extra_root, ctok_path=ctok_path, tier_specs=tier_specs,
-                            tag="sr36_exp16", data_root=data_train,
+                            tag="sr36_exp17", data_root=data_train,
                             include_shell_only=bool(int(args.extra_include_shell_only)),
                             include_think_wrap=bool(int(args.extra_include_think_wrap)),
                         )

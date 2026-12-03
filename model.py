@@ -37,6 +37,11 @@ except Exception:
     IAF = None
 
 try:
+    import inkling_holo_ema as IHE
+except Exception:
+    IHE = None
+
+try:
     import triton  # noqa: F401
     _HAS_TRITON = True
 except Exception:
@@ -108,6 +113,9 @@ CONFIG = dict(
     use_boundary_ve=False,
     use_lexmix_v=False,
     lexmix_gate_init=-1.5,
+    holo_mode="none",
+    use_full_tok_ve=False,
+    tok_ve_gate_bias=-1.5,
     use_smear=False,
     smear_alpha=0.20,
     smear_bias_init=-2.0,
@@ -869,7 +877,7 @@ def uncompiled_blocks():
 
 
 class Block(nn.Module):
-    def __init__(self, c: dict, layer_idx: int, has_ve: bool = False):
+    def __init__(self, c: dict, layer_idx: int, has_ve: bool = False, has_tok_ve: bool = False):
         super().__init__()
         D = int(c["hidden"])
         H = int(c["heads"])
@@ -911,6 +919,15 @@ class Block(nn.Module):
         self.use_lexmix_v = bool(c.get("use_lexmix_v", False))
         self.lexmix_gate_init = float(c.get("lexmix_gate_init", -1.5))
         self.has_ve = bool(has_ve)
+        self.has_tok_ve = bool(has_tok_ve)
+        self.tok_ve_gate_bias_init = float(c.get("tok_ve_gate_bias", -1.5))
+        if self.has_tok_ve:
+            self.tok_ve_gate = nn.Linear(D, KV, bias=False)
+            self.tok_ve_gate.weight._force_adam = True
+            self.tok_ve_gate_bias = nn.Parameter(torch.full((KV,), self.tok_ve_gate_bias_init))
+        else:
+            self.tok_ve_gate = None
+            self.register_parameter("tok_ve_gate_bias", None)
 
         if layer_idx > 0:
             if self.is_sliding:
@@ -984,7 +1001,7 @@ class Block(nn.Module):
             self.v_msg_gate = MessageGate(D, rank, self.eps)
             self.mlp_msg_gate = MessageGate(D, rank, self.eps)
 
-    def _pre(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, x0_norm: torch.Tensor = None):
+    def _pre(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, x0_norm: torch.Tensor = None, tok_ve: torch.Tensor = None):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
         dtype = hidden_states.dtype
         if self.ve_proj is not None and x0_norm is not None:
@@ -1048,6 +1065,13 @@ class Block(nn.Module):
                 self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.key_rmsnorm, self.eps,
                 ve_add, ve_scale,
             )
+        if tok_ve is not None and self.tok_ve_gate is not None:
+            g_tve = (
+                2.0 * torch.sigmoid(
+                    F.linear(q_in, self.tok_ve_gate.weight.to(dtype)).float() + self.tok_ve_gate_bias.float()
+                )
+            ).unsqueeze(-1)
+            v = (v.float() + g_tve * tok_ve.float().view(-1, self.KV, self.hd)).to(dtype)
         return q, k, v, rel_states, sinks, q_in
 
     def _attn(
@@ -1166,18 +1190,18 @@ class Block(nn.Module):
                 )
         return (residual + m_f32).to(dtype), normed_br
 
-    def forward_split_ckpt(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, x0_norm: torch.Tensor = None):
+    def forward_split_ckpt(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, x0_norm: torch.Tensor = None, tok_ve: torch.Tensor = None):
         """Split checkpointing (`sr-71`): checkpoint `_pre` and `_post`, never replay `_attn` (`24` attn fwds vs `42`)."""
         q, k, v, rel_states, sinks, q_in = grad_ckpt(
-            self._pre, hidden_states, normed_blocks, messages, meta, x0_norm, use_reentrant=False
+            self._pre, hidden_states, normed_blocks, messages, meta, x0_norm, tok_ve, use_reentrant=False
         )
         attn_out = self._attn(q, k, v, rel_states, sinks, meta)
         return grad_ckpt(
             self._post, attn_out, q_in, hidden_states, normed_blocks, messages, meta, x0_norm, use_reentrant=False
         )
 
-    def forward(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, x0_norm: torch.Tensor = None):
-        q, k, v, rel_states, sinks, q_in = self._pre(hidden_states, normed_blocks, messages, meta, x0_norm)
+    def forward(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, x0_norm: torch.Tensor = None, tok_ve: torch.Tensor = None):
+        q, k, v, rel_states, sinks, q_in = self._pre(hidden_states, normed_blocks, messages, meta, x0_norm, tok_ve)
         attn_out = self._attn(q, k, v, rel_states, sinks, meta)
         return self._post(attn_out, q_in, hidden_states, normed_blocks, messages, meta, x0_norm)
 
@@ -1342,6 +1366,18 @@ class Inkling2Mini(nn.Module):
         else:
             self.hydra_ngram = None
 
+        self.holo_mode = str(self.c.get("holo_mode", "none")).strip().lower()
+        if self.holo_mode in ("both", "s0_only"):
+            self.holo_projs = nn.ModuleList([nn.Linear(D, D, bias=False) for _ in range(2)])
+            if self.holo_mode == "both":
+                self.holo_gate = nn.Parameter(torch.zeros(D))
+            else:
+                self.register_parameter("holo_gate", None)
+        else:
+            self.holo_mode = "none"
+            self.holo_projs = None
+            self.register_parameter("holo_gate", None)
+
         use_bve = bool(self.c.get("use_boundary_ve", False))
         use_lmv = bool(self.c.get("use_lexmix_v", False))
         ve_set = set()
@@ -1358,7 +1394,23 @@ class Inkling2Mini(nn.Module):
                 ve_set = s_bnd
             else:
                 ve_set = s_both
-        self.layers = nn.ModuleList([Block(self.c, i, has_ve=(i in ve_set)) for i in range(L)])
+        self.use_full_tok_ve = bool(self.c.get("use_full_tok_ve", False))
+        fe_tve = max(1, int(self.c.get("full_attn_every", 6)))
+        fo_tve = int(self.c.get("full_attn_offset", 5))
+        tok_ve_set = {
+            i for i in range(L) if ((i + 1) % fe_tve) == ((fo_tve + 1) % fe_tve)
+        } if self.use_full_tok_ve else set()
+        self._tok_ve_layers = tuple(sorted(tok_ve_set))
+        if self._tok_ve_layers:
+            tve_dim = int(self.c["kv_heads"]) * int(self.c["head_dim"])
+            self.tok_ve_embeds = nn.ModuleDict(
+                {str(li): nn.Embedding(V, tve_dim) for li in self._tok_ve_layers}
+            )
+        else:
+            self.tok_ve_embeds = None
+        self.layers = nn.ModuleList(
+            [Block(self.c, i, has_ve=(i in ve_set), has_tok_ve=(i in tok_ve_set)) for i in range(L)]
+        )
         self._need_x0_norm = bool(use_bve or use_lmv or self.c.get("use_x0_mlp_anchor", False))
         if n_passes > 1 and num_loop > 0:
             self.message_queries = nn.Parameter(torch.zeros(num_loop, 4, D))
@@ -1437,6 +1489,16 @@ class Inkling2Mini(nn.Module):
             self.smear_bias.fill_(self.smear_bias_init)
         if self.hydra_ngram is not None:
             self.hydra_ngram.reset_parameters(int(seed))
+        if self.holo_projs is not None:
+            if self.holo_gate is not None:
+                self.holo_gate.zero_()
+            n_h = max(1, len(self.holo_projs))
+            for hk, hm in enumerate(self.holo_projs):
+                g_h = torch.Generator(device=dev).manual_seed(int(seed) + 9091 + hk)
+                hm.weight.copy_(tn(hm.weight.shape, gen=g_h) / math.sqrt(float(n_h) * hm.weight.shape[1]))
+        if self.tok_ve_embeds is not None:
+            for emb_ve in self.tok_ve_embeds.values():
+                emb_ve.weight.zero_()
 
         for blk in self.layers:
             for m in blk.modules():
@@ -1476,6 +1538,9 @@ class Inkling2Mini(nn.Module):
                 blk.x0_mlp_gate.zero_()
             if blk.mlp_gu_sconv is not None:
                 blk.mlp_gu_sconv.zero_()
+            if blk.tok_ve_gate is not None:
+                blk.tok_ve_gate.weight.zero_()
+                blk.tok_ve_gate_bias.fill_(blk.tok_ve_gate_bias_init)
         self._ws_dirty = True
 
     def init_weights(self, seed: int = 1337):
@@ -1558,15 +1623,40 @@ class Inkling2Mini(nn.Module):
                 prev_h = torch.zeros_like(hidden_states, dtype=torch.float32)
             hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(dt)
 
+        hp = None
+        if self.holo_projs is not None and IHE is not None:
+            hb = IHE.holo_ema_dual(hidden_states, doc_start, doc_end, cu_seqlens)
+            w_holo = torch.cat([hm.weight.to(hb.dtype) for hm in self.holo_projs], dim=1)
+            hp = F.linear(hb, w_holo).float()
+            if self.holo_mode == "both" and self.holo_gate is not None:
+                hidden_states = (hidden_states.float() + self.holo_gate.float() * hp).to(dt)
+
         x0_norm = IAR2.unweighted_rms_norm_bf16(hidden_states, eps, dt) if self._need_x0_norm else None
         normed_blocks: list = []
         if self.hydra_ngram is not None:
-            normed_blocks.append(self.hydra_ngram(ids, same1, same2, dt))
+            u_mem = self.hydra_ngram(ids, same1, same2, dt)
+            if hp is not None:
+                u_hp = hp * (hp.pow(2).mean(dim=-1, keepdim=True) + eps).rsqrt()
+                comb = u_mem.float() + u_hp
+                comb = comb * (comb.pow(2).mean(dim=-1, keepdim=True) + eps).rsqrt()
+                normed_blocks.append(comb.to(dt))
+            else:
+                normed_blocks.append(u_mem)
+        elif hp is not None:
+            u_hp = hp * (hp.pow(2).mean(dim=-1, keepdim=True) + eps).rsqrt()
+            normed_blocks.append(u_hp.to(dt))
+
+        tok_ve_map = (
+            {li: self.tok_ve_embeds[str(li)](ids) for li in self._tok_ve_layers}
+            if self.tok_ve_embeds is not None
+            else None
+        )
         loop_start = int(self.c["loop_start"])
         loop_end = int(self.c["loop_end"])
 
         for blk in self.layers[:loop_start]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0_norm)
+            tve = tok_ve_map.get(blk.layer_idx) if tok_ve_map is not None else None
+            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0_norm, tve)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1577,10 +1667,11 @@ class Inkling2Mini(nn.Module):
         use_ckpt = torch.is_grad_enabled() and bool(self.c.get("checkpoint_loop", True))
 
         for blk in self.layers[loop_start:loop_end]:
+            tve = tok_ve_map.get(blk.layer_idx) if tok_ve_map is not None else None
             if use_ckpt:
-                new_h, nbr = blk.forward_split_ckpt(hidden_states, normed_blocks, None, meta, x0_norm)
+                new_h, nbr = blk.forward_split_ckpt(hidden_states, normed_blocks, None, meta, x0_norm, tve)
             else:
-                new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0_norm)
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0_norm, tve)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1593,16 +1684,18 @@ class Inkling2Mini(nn.Module):
             all_msgs = message_attn_res_all(prev_blocks, prev_hidden, self.message_queries, eps, dt)
             for li, blk in enumerate(self.layers[loop_start:loop_end]):
                 msgs_i = all_msgs[li].unbind(0)
+                tve = tok_ve_map.get(blk.layer_idx) if tok_ve_map is not None else None
                 if use_ckpt:
-                    new_h, nbr = blk.forward_split_ckpt(hidden_states, normed_blocks, msgs_i, meta, x0_norm)
+                    new_h, nbr = blk.forward_split_ckpt(hidden_states, normed_blocks, msgs_i, meta, x0_norm, tve)
                 else:
-                    new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta, x0_norm)
+                    new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta, x0_norm, tve)
                 if nbr is not None:
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
 
         for blk in self.layers[loop_end:]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0_norm)
+            tve = tok_ve_map.get(blk.layer_idx) if tok_ve_map is not None else None
+            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0_norm, tve)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1798,6 +1891,9 @@ _BF16_PRECAST_SUFFIXES = (
     ".gate_proj.weight",
     ".up_proj.weight",
     ".down_proj.weight",
+    "holo_projs.0.weight",
+    "holo_projs.1.weight",
+    ".tok_ve_gate.weight",
 )
 
 

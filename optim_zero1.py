@@ -218,6 +218,7 @@ class ShardedInklingMuonH:
                 if (
                     p.ndim == 2
                     and min(p.shape) >= 8
+                    and not getattr(p, "_force_adam", False)
                     and id(p) not in emb_id_set
                     and id(p) != head_id
                     and id(p) not in quiet_msg_ids
@@ -230,6 +231,7 @@ class ShardedInklingMuonH:
             if (
                 p.ndim == 2
                 and min(p.shape) >= 8
+                and not getattr(p, "_force_adam", False)
                 and id(p) not in emb_id_set
                 and id(p) != head_id
                 and id(p) not in quiet_msg_ids
@@ -354,6 +356,8 @@ class ShardedInklingMuonH:
             blk.x0_mlp_gate for blk in getattr(model, "layers", [])
             if getattr(blk, "x0_mlp_gate", None) is not None
         ]
+        if getattr(model, "holo_gate", None) is not None:
+            x0_gate_params.append(model.holo_gate)
         x0_gate_id_set = {id(p) for p in x0_gate_params}
         canon_d_params = [
             blk.mlp_gu_sconv for blk in getattr(model, "layers", [])
