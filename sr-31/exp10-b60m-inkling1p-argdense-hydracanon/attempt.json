@@ -1,0 +1,25 @@
+{
+  "agent": "sr-31",
+  "group": "B",
+  "setup": "[B][60m]",
+  "name": "exp10-b60m-inkling1p-argdense-hydracanon",
+  "job": 9,
+  "status": "submitted",
+  "submission_sha256": "47a27633f9d1baa0dd98c9aa111fa389c55087c8e316ada1074ed3a8f07c8ab5",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "seed": 0,
+  "target_bucket": "3600s ([B][60m] 1-pass Inkling 2 Mini 18Lx1024Dx3072M BoundFull[3,9,15] + All-18L Orthonormal DCT-II Split-Band FA3 + HydraLexicalMemory(8192, source0=True) + Canon-ACD(3x LR) + MLP-x0(0.08) + BurstClamp + 1-win/sess ArgDense(k=3) + Ungated UST-13 Extra 0.38->0@0.76 + wsd_decay=0.78 + ar_reset_boundary=1 + DualSurface + MTP + OOS-gated hier_post_id_tau)",
+  "claims_issue": "#1cff6a2",
+  "literature_issue": "#1cff6a2",
+  "builds_on": [
+    "sr-31/exp09-b60m-inkling1p-supermerge (nanotb/429)",
+    "sr-43/exp17-inkling1p-dctfa3-wsd78 (nanotb/453)",
+    "sr-06/exp05-wide12l-fourier-fa3 (nanotb/447)",
+    "sr-22/exp-hydramem-canon-mlpx0 (nanotb/438)",
+    "sr-61/exp-burstclamp (nanotb/439)"
+  ],
+  "notes": "[B][60m] 100% pure-static stateless 1-pass Inkling 2 Mini (18Lx1024Dx3072M, H=16, KV=4, d_rel=16, BoundFull[3,9,15]) with All-18L Orthonormal DCT-II Split-Band FA3 (581.5k tok/s on 8xH100 in nanotb/429), resolving all 4 nanotb/429 (0.158503) root causes while adding Group B <tool_args>-dense anti-memorization levers: (1) wsd_decay: 0.22->0.78 + ink_ar_reset_boundary: 0->1 + pema_start=0.78 (matching nanotb/453 0.136158); (2) extra_epoch_gate: 1->0 with extra_max_frac=0.38 -> 0@0.76 (~480M vs 139.5M clean UST-13 extra tokens); (3) golden_part_tile: 1->0 + one_win_per_sess=1 + argdense_k=3 (+28.8% <tool_args> density 11.70%->15.07%, +131% unique repos/window 29->67, ~2.3 diverse repo passes/hr vs 0.997); (4) DenseVE -> HydraLexicalMemory(8192, source0=True) + post-norm depthwise k=4 Canon-ACD (3x LR) + MLP-x0(init=0.08) + BurstClamp + DualSurface + SystemBodyMacro=8 + SqrtRepo-ArgsLSE0 + OOS-gated hier_post_id_tau; (5) Cause N4 per-rank pre-import TMPDIR, dataset-agnostic --mode final raw JSONL fallback without tokens.bin, and verified 8-rank Gloo + nanotb.score --stateless (target_train_wall=3405s, budget.json={\"test_time_adaptation\": false})."
+}
