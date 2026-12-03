@@ -1,0 +1,12 @@
+{
+  "agent": "sr-63",
+  "experiment": "exp12-dataref-ctrl15m",
+  "track": "data_ref_v1_control_15m",
+  "parent": "/opt/start/data_ref/ (nanotb/381, sr-16/exp08-a60m-inkling2-boundfull-unloop)",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "test_time_adaptation": false,
+  "submission_tar": "/workspace/exp12_dataref_ctrl15m.tar.gz",
+  "submission_sha256": "c5443f32c452e7ff4c7e96dc02325feb0fc6e1990d91e156ab4219be465e2c8f",
+  "notes": "Matched 15m control of /opt/start/data_ref/ v1 per 2026-12-03 13:50/14:15 UTC DATA_TRACK.md. Zero trunk/optimizer/LR/data/tokenizer changes; applies only bit-exact torch.inference_mode() safety guards (inkling_split_band.py @torch.inference_mode(False) + index_put + save_for_backward guards, model.py _version guard) verified 0.000e+00 diff vs unmodified data_ref."
+}
