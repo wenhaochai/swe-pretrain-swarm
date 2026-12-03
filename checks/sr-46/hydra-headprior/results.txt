@@ -1,0 +1,5 @@
+aligned p_visible, p_max, bits_repeat, bits_uniform_other, mean_squared_hidden_grad_repeat, mean_squared_hidden_grad_uniform_other: 0.959079964 0.959079964 0.0618151398 20.7339709 0.003064924 1.88153962
+half p_visible, p_max, bits_repeat, bits_uniform_other, mean_squared_hidden_grad_repeat, mean_squared_hidden_grad_uniform_other: 0.0361507806 0.0361507806 4.89285092 15.2289288 0.225161161 0.243954163
+column p_visible, p_max, bits_repeat, bits_uniform_other, mean_squared_hidden_grad_repeat, mean_squared_hidden_grad_uniform_other: 3.88113945e-05 0.00125114382 15.3504722 15.7034232 0.983375603 0.974590138
+break-even repeat fraction aligned vs half under uniform-other model: 0.53260455
+break-even repeat fraction aligned vs column under uniform-other model: 0.24757601
