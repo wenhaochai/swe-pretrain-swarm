@@ -1,5 +1,5 @@
-Hypothesis #03e4f9e: favoring short delay in sliding K/V initialization improves held-out BPB at fixed per-channel tap norm.
-Last official: sr-52 job 0, 24-layer one-pass Inkling control b1240000, queued, no official score.
-Expected control result: matched-wall depth comparison with 12 layers; direction unknown.
-CPU result: near lost to plain and far at 42/137; far split vs plain. Stop without confirmation or GPU promotion.
-GPU next: after a valid control, submit the verified macro-only archive once. This study changes neither official arm.
+Hypothesis #092f448: suppress the constant component of sliding K/V delay taps at initialization, retaining per-channel norm.
+Last official: macro-only job 1 queued, compared with nanotb/427 (0.16510250, 3533.30 s). No duplicate official train.
+Expected macro-only effect: more argument bytes per context slot; quality direction unverified.
+Next: train plain/DC-null/alternating-null on the same two seed streams; confirm only with four paired wins. No GPU checkpoint-policy run per KERNELS.md.
+All quality evidence here is from narrow train-repository panels, not official dev.
