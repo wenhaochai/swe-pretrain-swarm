@@ -2006,6 +2006,7 @@ class StageLoader:
         self.ep_step = min(n_ep_steps - 1, max(0, int(round(float(start_frac) * n_ep_steps))))
         self._init_ep = self._cur_ep
         self._init_ep_step = self.ep_step
+        self._consumed_cursor = (self._cur_ep, float(self.ep_step) / float(max(1, n_ep_steps)))
 
         self._pin = torch.cuda.is_available()
         self._slots = []
@@ -2051,31 +2052,8 @@ class StageLoader:
         self.n_ep_steps = max(1, len(self._perm) // self.B)
 
     def cursor_state(self, steps_consumed: int):
-        """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial cursor."""
-        ep = self._init_ep
-        pos = self._init_ep_step
-        rem = int(steps_consumed)
-        while rem > 0:
-            key = (self.T, ep)
-            if key not in self.epoch_cache:
-                self.epoch_cache[key] = self.pack_fn(self.T, ep)
-            n_b = len(self.epoch_cache[key][0])
-            n_pad = ((max(self.B, n_b) + self.B - 1) // self.B) * self.B
-            n_st = max(1, n_pad // self.B)
-            avail = n_st - pos
-            if rem < avail:
-                pos += rem
-                return ep, pos / float(n_st)
-            rem -= avail
-            ep += 1
-            pos = 0
-        key = (self.T, ep)
-        if key not in self.epoch_cache:
-            self.epoch_cache[key] = self.pack_fn(self.T, ep)
-        n_b = len(self.epoch_cache[key][0])
-        n_pad = ((max(self.B, n_b) + self.B - 1) // self.B) * self.B
-        n_st = max(1, n_pad // self.B)
-        return ep, pos / float(n_st)
+        """Returns exact primary `(cur_ep, ep_frac)` actually consumed (zero extra-mixing skip)."""
+        return self._consumed_cursor
 
     def start(self):
         if not self._started:
@@ -2098,7 +2076,7 @@ class StageLoader:
 
     def _run(self):
         ep = self._cur_ep
-        pos = self.ep_step
+        prim_slot = self.ep_step * self.bl
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
@@ -2116,11 +2094,6 @@ class StageLoader:
                     break
 
                 self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
                 ep_probs = self.extra_pool.mix_probs() if self.extra_pool is not None else (1.0, 0.0, 0.0, 0.0)
                 ep_pt, ep_pa, ep_pb = ep_probs[0], ep_probs[1], ep_probs[2]
                 for j in range(self.bl):
@@ -2141,7 +2114,15 @@ class StageLoader:
                     if ex_bin is not None:
                         ids_1d, cats_1d, elig_1d = ex_bin
                     else:
-                        b_idx = int(self._perm[base + j])
+                        n_ep_slots = max(1, self.n_ep_steps * self.bl)
+                        if prim_slot >= n_ep_slots:
+                            ep += 1
+                            prim_slot = 0
+                            self._load_epoch(ep)
+                        p_step = prim_slot // self.bl
+                        p_j = prim_slot % self.bl
+                        b_idx = int(self._perm[p_step * self.B + self.lo + p_j])
+                        prim_slot += 1
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
                             orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
@@ -2163,14 +2144,14 @@ class StageLoader:
                 sl["cat"].numpy()[:] = cat_tgt_flat
                 sl["val"].numpy()[:] = valid_flat
 
-                item = (slot_idx, cu_len, mx)
+                c_frac = float(prim_slot) / float(max(1, self.n_ep_steps * self.bl))
+                item = (slot_idx, cu_len, mx, ep, c_frac)
                 while not self._stop_evt.is_set():
                     try:
                         self.q.put(item, timeout=0.2)
                         break
                     except queue.Full:
                         continue
-                pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -2187,7 +2168,8 @@ class StageLoader:
         item = self.q.get()
         if isinstance(item, BaseException):
             raise item
-        slot_idx, cu_len, mx = item
+        slot_idx, cu_len, mx, c_ep, c_frac = item
+        self._consumed_cursor = (int(c_ep), float(c_frac))
         sl = self._slots[slot_idx]
         if device.type == "cuda":
             out = (
@@ -3930,6 +3912,7 @@ def _run_main():
                 batch_or_list, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
                 t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None,
                 do_swa_snap: bool = False, do_pema_snap: bool = False,
+                collective_free: bool = False,
             ):
                 micro_batches = batch_or_list if isinstance(batch_or_list, list) else [batch_or_list]
                 ga = max(1, len(micro_batches))
@@ -4007,7 +3990,7 @@ def _run_main():
                     w_stats = torch.stack([w_tot.sum(), w2_sum, w3_sum])
                     w_work = (
                         dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True)
-                        if (use_ddp and world > 1)
+                        if (use_ddp and world > 1 and not collective_free)
                         else None
                     )
 
@@ -4032,7 +4015,10 @@ def _run_main():
 
                     loss_main = CK.FusedDenseBF16CE.apply(
                         h, opt.head_act, tgt, w_tot, a_mask,
-                        w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
+                        w_stats[0], w_work, 1.0, ce_ws,
+                        (None if collective_free else opt.g_head_sh),
+                        (None if collective_free else head_works),
+                        args_stats_out,
                         conj_tgt, beta_conj_cur, True, float(args.z_loss), model.head_bias,
                         (mb_idx > 0), (mb_idx == ga - 1), inv_ga,
                     )
@@ -4078,6 +4064,9 @@ def _run_main():
 
                     total_loss.backward()
                     loss_sum = loss_sum + loss_main.detach()
+
+                if collective_free:
+                    return loss_sum, None
 
                 if do_prof:
                     ev3.record()
@@ -4144,12 +4133,56 @@ def _run_main():
                 return loss_sum, st
 
             # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s, ga_s)` shapes
-            #    + DDP-synchronized `checkpoint_loop=0` peak-HBM preflight guard (`<= 62 GiB` on 80 GiB H100)
+            #    + Collective-free DDP-synchronized `checkpoint_loop=0` worst-case Stage-3 HBM probe (`<= 62 GiB` on 80 GiB H100)
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
-            if device.type == "cuda":
+            if is_inkling and device.type == "cuda" and (not bool(model.c.get("checkpoint_loop", True))):
+                torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats(device)
-            oom_hit_local = 0
+                oom_hit_local = 0
+                T_p, B_p, _, _ = stages[-1]
+                probe_loader = StageLoader(
+                    toks, cats_mmap, T_p, B_p, rank, world, m_seed + 1000,
+                    ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                    orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
+                )
+                try:
+                    mb_probe = [probe_loader.next(device)]
+                    run_step(mb_probe, 0.0, 0.0, 1.0, 0.0, t_frac_cur=0.80, collective_free=True)
+                    torch.cuda.synchronize(device)
+                except RuntimeError as exc_w:
+                    if "out of memory" in str(exc_w).lower():
+                        oom_hit_local = 1
+                    else:
+                        raise
+                finally:
+                    probe_loader.stop()
+                    opt.zero_grads()
+                    if mtp_flat_buf is not None:
+                        mtp_flat_buf.zero_()
+                peak_gib_loc = float(torch.cuda.max_memory_allocated(device)) / (1024.0 ** 3)
+                torch.cuda.empty_cache()
+                guard_t = torch.tensor(
+                    [float(oom_hit_local), peak_gib_loc], dtype=torch.float32, device=device
+                )
+                if use_ddp and world > 1:
+                    dist.all_reduce(guard_t, op=dist.ReduceOp.MAX)
+                if float(guard_t[0].item()) > 0.5 or float(guard_t[1].item()) > 62.0:
+                    model.c["checkpoint_loop"] = True
+                    model.c["split_ckpt"] = True
+                    if rank == 0:
+                        print(
+                            f"[m{m_idx}:{m_name}][ckpt_guard] worst-case T={T_p} peak_hbm={float(guard_t[1].item()):.1f}GiB "
+                            f"(oom={int(guard_t[0].item())}) > 62.0GiB -> enabled split_ckpt=True!",
+                            flush=True,
+                        )
+                elif rank == 0:
+                    print(
+                        f"[m{m_idx}:{m_name}][ckpt_guard] checkpoint_loop=False verified at worst-case T={T_p} "
+                        f"peak_hbm={float(guard_t[1].item()):.1f}GiB <= 62.0GiB!",
+                        flush=True,
+                    )
+
             for s_i, (T_s, B_s, _, ga_s) in enumerate(stages):
                 if device.type != "cuda" and s_i > 0:
                     break
@@ -4164,51 +4197,8 @@ def _run_main():
                     for _ in range(n_warm):
                         mb_warm = [warm_loader.next(device) for _ in range(max(1, int(ga_s)))]
                         run_step(mb_warm, 0.0, 0.0, 1.0, 0.0, t_frac_cur=warm_tf)
-                except RuntimeError as exc_w:
-                    if "out of memory" in str(exc_w).lower() and is_inkling and (not bool(model.c.get("checkpoint_loop", True))):
-                        oom_hit_local = 1
-                        opt.zero_grads()
-                        if device.type == "cuda":
-                            torch.cuda.empty_cache()
-                        break
-                    raise
                 finally:
                     warm_loader.stop()
-
-            if is_inkling and device.type == "cuda" and (not bool(model.c.get("checkpoint_loop", True))):
-                peak_gib_loc = float(torch.cuda.max_memory_allocated(device)) / (1024.0 ** 3)
-                guard_t = torch.tensor(
-                    [float(oom_hit_local), peak_gib_loc], dtype=torch.float32, device=device
-                )
-                if use_ddp and world > 1:
-                    dist.all_reduce(guard_t, op=dist.ReduceOp.MAX)
-                if float(guard_t[0].item()) > 0.5 or float(guard_t[1].item()) > 62.0:
-                    model.c["checkpoint_loop"] = True
-                    model.c["split_ckpt"] = True
-                    torch.cuda.empty_cache()
-                    torch.cuda.reset_peak_memory_stats(device)
-                    if rank == 0:
-                        print(
-                            f"[m{m_idx}:{m_name}][ckpt_guard] peak_hbm={float(guard_t[1].item()):.1f}GiB "
-                            f"(oom={int(guard_t[0].item())}) > 62.0GiB -> enabled split_ckpt=True!",
-                            flush=True,
-                        )
-                    T_w0, B_w0, _, ga_w0 = stages[-1]
-                    warm_loader2 = StageLoader(
-                        toks, cats_mmap, T_w0, B_w0, rank, world, m_seed + 1000,
-                        ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
-                        orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
-                    )
-                    try:
-                        mb_warm2 = [warm_loader2.next(device) for _ in range(max(1, int(ga_w0)))]
-                        run_step(mb_warm2, 0.0, 0.0, 1.0, 0.0, t_frac_cur=0.80)
-                    finally:
-                        warm_loader2.stop()
-                elif rank == 0:
-                    print(
-                        f"[m{m_idx}:{m_name}][ckpt_guard] checkpoint_loop=False verified at peak_hbm={float(guard_t[1].item()):.1f}GiB <= 62.0GiB!",
-                        flush=True,
-                    )
 
             model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
             del init_sd
@@ -4549,6 +4539,11 @@ def _run_main():
                         t_frac_next = elapsed_s / max(1.0, step_budget_s)
                     if t_frac_next >= cur_end_frac:
                         ep_next, frac_next = loader.cursor_state(stage_steps * cur_ga)
+                        if use_ddp and world > 1:
+                            cur_sync_t = torch.tensor([float(ep_next), float(frac_next)], dtype=torch.float64, device=device)
+                            dist.broadcast(cur_sync_t, src=0)
+                            ep_next = int(round(float(cur_sync_t[0].item())))
+                            frac_next = float(cur_sync_t[1].item())
                         stg_dt = max(1e-6, elapsed_s - stage_start_s)
                         stage_log.append({
                             "stage": cur_stage_idx + 1,
@@ -4624,7 +4619,7 @@ def _run_main():
                                     print(f"[meta_hotswap] kept_intrinsic meta_s={meta_s:.1f}s err={meta_err}", flush=True)
 
                         if extra_pool is not None:
-                            extra_pool.set_frac(t_frac_next)
+                            extra_pool.set_frac(t_frac_next, extra_scale=extra_gate)
                             extra_pool.poll_ready()
                         cur_stage_idx += 1
                         cur_T, cur_B, cur_end_frac, cur_ga = stages[cur_stage_idx]

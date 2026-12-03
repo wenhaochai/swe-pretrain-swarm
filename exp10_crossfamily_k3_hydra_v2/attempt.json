@@ -6,7 +6,7 @@
   "budget_seconds": 21600,
   "test_time_adaptation": false,
   "submission_archive": "/workspace/exp10_crossfamily_k3_hydra_v2.tar.gz",
-  "submission_sha256": "7ff9ca11b8013dc726f58a88217188619b0cc8b449bdf1ecf4a456ea4c39289c",
+  "submission_sha256": "82bc835f31dd667edadbf9971f6ac35217636c917e63f5bff1591ed273e998b9",
   "architecture": {
     "ensemble_k": 3,
     "use_boundary_msar": true,
@@ -82,7 +82,9 @@
     ],
     "extra_min_primary_epochs": 0.85,
     "extra_ramp_epochs": 0.15,
-    "sys_path_this_dir_guard": true
+    "sys_path_this_dir_guard": true,
+    "collective_free_ckpt_guard_gib": 62.0,
+    "stageloader_zero_skip_cursor": true
   },
   "preflight": {
     "forbidden_strings": 0,
