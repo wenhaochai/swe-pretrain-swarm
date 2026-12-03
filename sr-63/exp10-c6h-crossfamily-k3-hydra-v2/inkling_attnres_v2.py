@@ -1200,7 +1200,7 @@ def patch_inkling_attnres_v2(mod, compile_mlp_normed: bool = True, compile_kw: d
         if self.is_block_boundary:
             normed_br = unweighted_rms_norm_bf16(block_residual, self.eps, dtype)
             mlp_blocks = [*normed_blocks, normed_br]
-            residual = a_f32
+            residual = a_f32 if getattr(self, "ar_reset_boundary", True) else (block_residual.float() + a_f32)
         else:
             normed_br = None
             mlp_blocks = normed_blocks

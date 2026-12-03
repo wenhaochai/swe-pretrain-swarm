@@ -207,6 +207,7 @@ def parse():
     ap.add_argument("--hydra_dim", type=int, default=160)
     ap.add_argument("--hydra_prime_offset", type=int, default=0)
     ap.add_argument("--use_boundary_msar", type=int, default=1)
+    ap.add_argument("--ar_reset_boundary", type=int, default=0)
     ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--fourier_rel_near", type=int, default=64)
     ap.add_argument("--fourier_rel_freqs", type=int, default=32)
@@ -291,6 +292,7 @@ DEFAULT_K2_MEMBERS = [
         "hydra_dim": 160,
         "hydra_prime_offset": 0,
         "use_boundary_msar": 1,
+        "ar_reset_boundary": 0,
         "indep_head": 1,
         "sublayer_scale": 1,
         "emb_wd": 0.01,
@@ -333,6 +335,7 @@ DEFAULT_K2_MEMBERS = [
         "hydra_dim": 160,
         "hydra_prime_offset": 4,
         "use_boundary_msar": 1,
+        "ar_reset_boundary": 0,
         "indep_head": 1,
         "sublayer_scale": 1,
         "emb_wd": 0.01,
@@ -3935,6 +3938,7 @@ def _run_main():
                     hydra_dim=int(m_spec.get("hydra_dim", args.hydra_dim)),
                     hydra_prime_offset=int(m_spec.get("hydra_prime_offset", args.hydra_prime_offset)),
                     use_boundary_msar=bool(int(m_spec.get("use_boundary_msar", args.use_boundary_msar))),
+                    ar_reset_boundary=bool(int(m_spec.get("ar_reset_boundary", args.ar_reset_boundary))),
                     full_attn_offset=int(m_spec.get("full_attn_offset", args.full_attn_offset)),
                     fourier_rel_near=int(m_spec.get("fourier_rel_near", args.fourier_rel_near)),
                     fourier_rel_freqs=int(m_spec.get("fourier_rel_freqs", args.fourier_rel_freqs)),

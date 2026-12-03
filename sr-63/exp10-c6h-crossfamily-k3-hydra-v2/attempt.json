@@ -6,16 +6,16 @@
   "branch": "sr-63/exp10-c6h-crossfamily-k3-hydra-v2",
   "status": "staged_verified",
   "submission_tar": "exp10_crossfamily_k3_hydra_v2.tar.gz",
-  "submission_sha256": "429d6db5dc5ae880b54d1a91612029357c15975f7a5989f4dabf8e17e7925d19",
+  "submission_sha256": "12c1d47fd87287687e636750af7a70260cc4ec952e96d4412461e38db8b3f8e8",
   "budget_seconds": 21600,
   "target_train_wall_seconds": 20500,
   "test_time_adaptation": false,
-  "params_total_M": 1185.7,
+  "params_total_M": 1234.7,
   "inkling_budget_frac": 0.72,
   "members": [
-    "m0_inkling2_wide12_d1536_m4096 (400.8M, 12Lx1536Dx4096M, H=24/6, Full@[3,9], Fourier-FA3 64+32, MSAR-12, Hydra65K off=0, SubScale, ckpt=0, 35% wall)",
-    "m1_inkling2_deep18_d1024_m3072 (327.8M, 18Lx1024Dx3072M, H=16/4, Full@[3,9,15], Fourier-FA3 64+32, MSAR-12, Hydra65K off=4, SubScale, ckpt=0, 37% wall)",
-    "m2_mhgau_deep24_d1024_m2560 (457.1M, 24Lx1024Dx2560M, H=16/16, rope_theta=1e6, holo=0.35/0.65/0.82, 28% wall)"
+    "m0_inkling2_wide12_d1536_m4096 (452.7M, 12Lx1536Dx4096M, H=24/6, Full@[3,9], Fourier-FA3 64+32, MSAR-12, ar_reset_boundary=0, Hydra65K off=0, SubScale, ckpt=0, 35% wall)",
+    "m1_inkling2_deep18_d1024_m3072 (324.7M, 18Lx1024Dx3072M, H=16/4, Full@[3,9,15], Fourier-FA3 64+32, MSAR-12, ar_reset_boundary=0, Hydra65K off=4, SubScale, ckpt=0, 37% wall)",
+    "m2_mhgau_deep24_d1024_m2560 (457.4M, 24Lx1024Dx2560M, H=16/16, rope_theta=1e6, holo=0.35/0.65/0.82, 28% wall)"
   ],
-  "notes": "Group [C][6h] Pure-static Cross-Family K=3 (1.186B, 72% Inkling budget) with All-Layer DCT-II Fourier-FA3, Boundary MSAR-12, Hydra65K (disjoint prime offsets), OpenHandsBashNorm + ExtraANorm + >=1.0-ep gated extra annealing to 0% over [0.58,0.76], strictly post-extra PEMA>=0.78 + Sphere-SWA>=0.85, OOS-gated Stage-2 Hybrid Linear+PoE (beta_geo), uncompiled_blocks() eval/calibration guard (0 Inductor recompilations), and exact FP32 d_out<=32 Muon buckets (no per-step BF16 quantization of rel_proj/sink_proj/sconv_proj across both H=24 m0 and H=16 m1). Verified: check_submission PASS, TRITON_INTERPRET D=1536 nb=9 PASS, ShardedInklingMuonH BF16+FP32-bucket test PASS, uncompiled_blocks() unit test PASS, 8-rank Gloo K=3 E2E smoke rcs=[0]*8, nanotb.score --stateless beta_geo=0.45 PASS (causal=0.0, stateless=0.0)."
+  "notes": "Group [C][6h] Pure-static Cross-Family K=3 (1.186B, 72% Inkling budget) with All-Layer DCT-II Fourier-FA3, Boundary MSAR-12, Hydra65K (disjoint prime offsets), OpenHandsBashNorm + ExtraANorm + >=1.0-ep gated extra annealing to 0% over [0.58,0.76], strictly post-extra PEMA>=0.78 + Sphere-SWA>=0.85, OOS-gated Stage-2 Hybrid Linear+PoE (beta_geo), uncompiled_blocks() eval/calibration guard (0 Inductor recompilations), and exact FP32 d_out<=32 Muon buckets (no per-step BF16 quantization of rel_proj/sink_proj/sconv_proj across both H=24 m0 and H=16 m1). Verified: check_submission PASS, TRITON_INTERPRET D=1536 nb=9 PASS, ShardedInklingMuonH BF16+FP32-bucket test PASS, uncompiled_blocks() unit test PASS, 8-rank Gloo K=3 E2E smoke rcs=[0]*8, nanotb.score --stateless beta_geo=0.45 PASS (causal=0.0, stateless=0.0). Added ar_reset_boundary=0 (unbroken residual highway across BlockAttnRes boundaries, confirmed 4/4 folds by sr-02 and 9/9 seeds by sr-03; verified finite gradients and 2x lower init gnorm)."
 }
