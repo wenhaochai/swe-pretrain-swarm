@@ -1,0 +1,463 @@
+{
+  "script_sha256": "1f11e61868339c4216c2a32b87b3176ad489ef8c669d4feffdbff9826c719c80",
+  "stage_sha256": "30630ff31888744af4c212497032896e87a0b02d3fa6ead4208c00659195799a",
+  "fit_repos": 48,
+  "test_repos": 16,
+  "fit_windows": 384,
+  "test_windows": 128,
+  "test_argument_bytes": 9190,
+  "steps": 32,
+  "batch": 2,
+  "context": 96,
+  "seeds": [
+    4691,
+    4692
+  ],
+  "runs": {
+    "4691": {
+      "bigram_heavy": {
+        "bits": 27284.110811354658,
+        "bpb": 2.9688912743585045,
+        "per_repo_bits": [
+          1524.860469678307,
+          1687.0748118862484,
+          1749.9021250965484,
+          1590.8307466140636,
+          1486.0797177409886,
+          1731.6391260602022,
+          1432.5137217454594,
+          1739.9654931946675,
+          1884.071424756311,
+          1551.342920469448,
+          1611.6313401403509,
+          1773.6581746300558,
+          2178.858632464906,
+          1829.8599932645407,
+          1772.4120637992917,
+          1739.4100498132693
+        ],
+        "table_params": 654080,
+        "proj_params": 5120,
+        "delta_bpb": -0.03614848078298216,
+        "repo_wins": 12,
+        "causal_prefix_exact": true
+      },
+      "archive": {
+        "bits": 27616.31534975026,
+        "bpb": 3.0050397551414867,
+        "per_repo_bits": [
+          1643.049737425774,
+          1655.5674370116399,
+          1739.140844080004,
+          1602.1789702794463,
+          1581.0752750022307,
+          1772.0974122309772,
+          1438.7013193196203,
+          1772.0089898447845,
+          1903.0142466394962,
+          1567.0179848555294,
+          1624.2415233537226,
+          1764.3189688159728,
+          2217.45909146368,
+          1808.0476887058817,
+          1779.673050049453,
+          1748.7228106720465
+        ],
+        "table_params": 653440,
+        "proj_params": 5120
+      },
+      "trigram_heavy": {
+        "bits": 27263.6931829479,
+        "bpb": 2.9666695520073882,
+        "per_repo_bits": [
+          1588.3487007360307,
+          1658.0172132259477,
+          1713.3440985443012,
+          1545.845085586922,
+          1538.4066097799198,
+          1715.9416035776317,
+          1452.5941013749452,
+          1746.5540245497305,
+          1847.9401836431218,
+          1562.621177486374,
+          1594.202211648936,
+          1745.2952060068856,
+          2195.7459595397586,
+          1858.2612912526497,
+          1754.6847458759073,
+          1745.8909701188393
+        ],
+        "table_params": 652800,
+        "proj_params": 5120,
+        "delta_bpb": -0.038370203134098446,
+        "repo_wins": 13,
+        "causal_prefix_exact": true
+      }
+    },
+    "4692": {
+      "bigram_heavy": {
+        "bits": 28660.894656206947,
+        "bpb": 3.118704532775511,
+        "per_repo_bits": [
+          1527.6486488024593,
+          1697.082093422688,
+          1853.6430378828582,
+          1628.5769193298906,
+          1630.0851928389038,
+          1853.0742410590187,
+          1566.6904204213295,
+          1911.2929454286134,
+          1958.9609867546017,
+          1667.1119526671262,
+          1700.3643108126178,
+          1903.4551198009235,
+          2282.5331297650273,
+          1737.3698767673197,
+          1892.0334432912618,
+          1850.9723371623072
+        ],
+        "table_params": 654080,
+        "proj_params": 5120,
+        "delta_bpb": -0.00283561803753285,
+        "repo_wins": 10,
+        "causal_prefix_exact": true
+      },
+      "archive": {
+        "bits": 28686.95398597187,
+        "bpb": 3.121540150813044,
+        "per_repo_bits": [
+          1525.9232024167488,
+          1713.344064298256,
+          1883.5362929129406,
+          1647.4744452394095,
+          1623.1258708656796,
+          1792.0603634608176,
+          1590.811434832683,
+          1913.8109707436392,
+          1975.0772559491543,
+          1674.9558533454817,
+          1705.2312805045901,
+          1884.1218464364106,
+          2254.461692372988,
+          1770.5733889162611,
+          1853.8593518996945,
+          1878.5866717771187
+        ],
+        "table_params": 653440,
+        "proj_params": 5120
+      },
+      "trigram_heavy": {
+        "bits": 28441.568450478848,
+        "bpb": 3.094838786776806,
+        "per_repo_bits": [
+          1508.7181916549532,
+          1722.8217383105475,
+          1829.4182338120204,
+          1637.7901993395226,
+          1626.5254353719547,
+          1791.1617432751523,
+          1607.35263923394,
+          1880.808503432847,
+          1895.354973786893,
+          1651.3120185145635,
+          1687.5009801655635,
+          1877.171457736522,
+          2264.538140709571,
+          1770.275000306884,
+          1825.9069119480203,
+          1864.912282879892
+        ],
+        "table_params": 652800,
+        "proj_params": 5120,
+        "delta_bpb": -0.026701364036237685,
+        "repo_wins": 12,
+        "causal_prefix_exact": true
+      }
+    }
+  },
+  "sources": {
+    "/workspace/hydra-micro46/run.py": "19965c2934877bb61d4460f58328a245ace81b406a68e379ff9a5afcf71eb694",
+    "/workspace/hydra-micro46/paired.json": "58c13d620effd6fa8d7a67a70dad3803463674e613e8e1847bb4fb4a44bef44c",
+    "/workspace/hydra-orderwidth46/plan.json": "408e894c3e1f22244b959cf12bdcadd6dde10cc6db45c30be0763994abd1dd21",
+    "/workspace/ablate_stage5_hydra46.py": "30630ff31888744af4c212497032896e87a0b02d3fa6ead4208c00659195799a",
+    "/task/nanotb/score.py": "818a91e8cc39be1da9935b0c72911442623cc14e46e7c56ead5b69ca885c0409",
+    "/workspace/inkling2-quiet-msggate-eq3349/atomic_tagger.py": "9565e0464d979738dced604cbf3027bfec0e822eb2ec790a8204652c4c2e971a",
+    "/workspace/inkling2-quiet-msggate-eq3349/cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+    "/workspace/inkling2-quiet-msggate-eq3349/inkling_attn_fused.py": "a2b4dfac45228ee62056b6f47f08f31e273bce0ac56dc58c1b60b86233abefa8",
+    "/workspace/inkling2-quiet-msggate-eq3349/inkling_attnres.py": "f91090c6adf28850ab3396275995d1fe7bb36477d205428e8647c40f41275f37",
+    "/workspace/inkling2-quiet-msggate-eq3349/inkling_sconv.py": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+    "/workspace/inkling2-quiet-msggate-eq3349/model.py": "7c58f21a601d42432603eaae2c590bacaf354c547d2ceee9cd3bc5280acc8d2c",
+    "/workspace/inkling2-quiet-msggate-eq3349/optim_zero1.py": "91860bef64dccf1a590e7b764fcaf600aed6507ddf286b177f651c1bae35eddf",
+    "/workspace/inkling2-quiet-msggate-eq3349/source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+    "/workspace/inkling2-quiet-msggate-eq3349/train.py": "3ff2cb96d4e37bdadaae348fa0f5e70f861436c4be93510bdc98541c917543a1"
+  },
+  "cpu": [
+    31
+  ],
+  "per_repo_windows": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8
+  ],
+  "per_repo_argument_bytes": [
+    576,
+    563,
+    568,
+    576,
+    576,
+    576,
+    576,
+    576,
+    576,
+    576,
+    576,
+    571,
+    576,
+    576,
+    576,
+    576
+  ],
+  "inventory": {
+    "archive_geometry": {
+      "shapes": [
+        [
+          4093,
+          40
+        ],
+        [
+          4091,
+          40
+        ],
+        [
+          4079,
+          40
+        ],
+        [
+          4073,
+          40
+        ]
+      ],
+      "per_order_params": [
+        327360,
+        326080
+      ],
+      "table_params": 653440,
+      "proj_shape": [
+        32,
+        160
+      ],
+      "proj_params": 5120,
+      "nonmemory": 105088,
+      "total_trainable": 763648,
+      "frozen": {
+        "message_queries": 384,
+        "layers.3.q_msg_gate.down_proj.weight": 512,
+        "layers.3.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.k_msg_gate.down_proj.weight": 512,
+        "layers.3.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.v_msg_gate.down_proj.weight": 512,
+        "layers.3.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.mlp_msg_gate.down_proj.weight": 512,
+        "layers.3.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.mlp_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.q_msg_gate.down_proj.weight": 512,
+        "layers.4.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.k_msg_gate.down_proj.weight": 512,
+        "layers.4.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.v_msg_gate.down_proj.weight": 512,
+        "layers.4.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.mlp_msg_gate.down_proj.weight": 512,
+        "layers.4.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.mlp_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.q_msg_gate.down_proj.weight": 512,
+        "layers.5.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.k_msg_gate.down_proj.weight": 512,
+        "layers.5.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.v_msg_gate.down_proj.weight": 512,
+        "layers.5.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.mlp_msg_gate.down_proj.weight": 512,
+        "layers.5.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.mlp_msg_gate.message_gate_proj.weight": 256
+      }
+    },
+    "bigram_heavy": {
+      "shapes": [
+        [
+          4093,
+          60
+        ],
+        [
+          4091,
+          60
+        ],
+        [
+          4079,
+          20
+        ],
+        [
+          4073,
+          20
+        ]
+      ],
+      "per_order_params": [
+        491040,
+        163040
+      ],
+      "table_params": 654080,
+      "proj_shape": [
+        32,
+        160
+      ],
+      "proj_params": 5120,
+      "nonmemory": 105088,
+      "total_trainable": 764288,
+      "frozen": {
+        "message_queries": 384,
+        "layers.3.q_msg_gate.down_proj.weight": 512,
+        "layers.3.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.k_msg_gate.down_proj.weight": 512,
+        "layers.3.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.v_msg_gate.down_proj.weight": 512,
+        "layers.3.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.mlp_msg_gate.down_proj.weight": 512,
+        "layers.3.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.mlp_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.q_msg_gate.down_proj.weight": 512,
+        "layers.4.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.k_msg_gate.down_proj.weight": 512,
+        "layers.4.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.v_msg_gate.down_proj.weight": 512,
+        "layers.4.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.mlp_msg_gate.down_proj.weight": 512,
+        "layers.4.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.mlp_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.q_msg_gate.down_proj.weight": 512,
+        "layers.5.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.k_msg_gate.down_proj.weight": 512,
+        "layers.5.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.v_msg_gate.down_proj.weight": 512,
+        "layers.5.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.mlp_msg_gate.down_proj.weight": 512,
+        "layers.5.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.mlp_msg_gate.message_gate_proj.weight": 256
+      }
+    },
+    "trigram_heavy": {
+      "shapes": [
+        [
+          4093,
+          20
+        ],
+        [
+          4091,
+          20
+        ],
+        [
+          4079,
+          60
+        ],
+        [
+          4073,
+          60
+        ]
+      ],
+      "per_order_params": [
+        163680,
+        489120
+      ],
+      "table_params": 652800,
+      "proj_shape": [
+        32,
+        160
+      ],
+      "proj_params": 5120,
+      "nonmemory": 105088,
+      "total_trainable": 763008,
+      "frozen": {
+        "message_queries": 384,
+        "layers.3.q_msg_gate.down_proj.weight": 512,
+        "layers.3.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.k_msg_gate.down_proj.weight": 512,
+        "layers.3.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.v_msg_gate.down_proj.weight": 512,
+        "layers.3.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.mlp_msg_gate.down_proj.weight": 512,
+        "layers.3.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.mlp_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.q_msg_gate.down_proj.weight": 512,
+        "layers.4.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.k_msg_gate.down_proj.weight": 512,
+        "layers.4.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.v_msg_gate.down_proj.weight": 512,
+        "layers.4.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.mlp_msg_gate.down_proj.weight": 512,
+        "layers.4.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.mlp_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.q_msg_gate.down_proj.weight": 512,
+        "layers.5.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.k_msg_gate.down_proj.weight": 512,
+        "layers.5.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.v_msg_gate.down_proj.weight": 512,
+        "layers.5.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.mlp_msg_gate.down_proj.weight": 512,
+        "layers.5.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.mlp_msg_gate.message_gate_proj.weight": 256
+      }
+    }
+  },
+  "schedule_sha256": {
+    "4691": "505681612e04da3691043521586a235e92515fd001d365a09e3d7cfa407a36fe",
+    "4692": "c0da4a4e9516d2c62fd1ac60a6b9aece3006aba6d4543c0a7b41e2f3cc737e22"
+  },
+  "initialization": {
+    "4691": "finite nonzero tables, zero projection, identical non-memory tensors and initial logits vs equal-width reference",
+    "4692": "finite nonzero tables, zero projection, identical non-memory tensors and initial logits vs equal-width reference"
+  },
+  "means": {
+    "archive": 3.0632899529772653,
+    "bigram_heavy": 3.0437979035670075,
+    "trigram_heavy": 3.030754169392097
+  },
+  "seconds": 62.4747710309457,
+  "dev_events": 0
+}

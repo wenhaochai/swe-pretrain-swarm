@@ -1,0 +1,39 @@
+{
+  "harness_sha256": "19965c2934877bb61d4460f58328a245ace81b406a68e379ff9a5afcf71eb694",
+  "baseline_archive_sha256": "58c13d620effd6fa8d7a67a70dad3803463674e613e8e1847bb4fb4a44bef44c",
+  "heads": [
+    2,
+    2,
+    3,
+    3
+  ],
+  "arms": {
+    "bigram_heavy": [
+      60,
+      60,
+      20,
+      20
+    ],
+    "trigram_heavy": [
+      20,
+      20,
+      60,
+      60
+    ]
+  },
+  "baseline": [
+    40,
+    40,
+    40,
+    40
+  ],
+  "motivation": "Different recurrence of bigrams and trigrams may favor allocating channels differently; neither direction is selected by oracle labels.",
+  "seeds": [
+    4691,
+    4692
+  ],
+  "schedule": "Inherited six-layer run.py, 32 updates per arm and seed",
+  "primary": "Argument bits divided by argument bytes, compare each new arm minus archive per seed and average across paired seeds; lower is better.",
+  "secondary": "Per-repo paired bit totals and win counts. No selection or tuning; exploratory only; require new held-out repos for promotion.",
+  "bound": "One CPU, wall timeout 360s, save at each completed cell."
+}
