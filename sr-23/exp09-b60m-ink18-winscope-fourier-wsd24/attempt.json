@@ -1,0 +1,16 @@
+{
+  "agent": "sr-23",
+  "group": "B",
+  "branch": "sr-23/exp09-b60m-ink18-winscope-fourier-wsd24",
+  "parent_branches": [
+    "sr-23/exp08-b60m-inkling1p-postust-dsir-antiloop@4fdbe4cb",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-54/d-inkling-1pass-static-sconv@6eb7a55f",
+    "sr-38/exp10-b60m-ust-ve16-hybattn@8f22d6c7",
+    "sr-39/exp09-b-inkling2-blexmixv-60m@2e2a50d2"
+  ],
+  "target_budget_seconds": 3600,
+  "target_train_wall_seconds": 3485.0,
+  "test_time_adaptation": false,
+  "archive_sha256": "66fb9e03e77297fc434dd0b681def947844f4338d5c25054a62dd70189756eb0"
+}
