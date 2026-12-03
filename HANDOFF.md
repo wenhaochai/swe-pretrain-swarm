@@ -1,0 +1,5 @@
+Hypothesis: Merging 18Lx1p ckpt=0 + BoundaryLexMixV + SqrtRepo-ArgsLSE0 + UST-13 (nanotb/386, 0.14856) with SplitBand-FA3 + Triton static_sconv + BoundFull[3,9,15] + SublayerScale(2,0.5) (nanotb/381, 0.14805) and pass-gated UST-13 cuts step time ~710->510ms and fixes <1ep primary starvation.
+Last submitted job: nanotb/386 (sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950) — scored 0.14856 Dev AgenticBPB in 3454.0s (#2 faithful 1p Inkling, 4605 steps at 710ms/step ckpt=0, unseen_val=0.14805).
+Expected result of current WIP (exp14): ~5800-6300 steps in 3530s (>1.3 primary passes + post-pass UST-13 + post-cooldown Sphere-SWA/PEMA), targeting <0.138 Dev AgenticBPB at 1h (and <0.125 at 2.4h).
+Active blockers/risks: Ensure line-1 T0 timer, <root>/train path resolution, zero sys.modules[__name__], empty((N,C)) in static_sconv, and epoch-gated p_extra=0 until primary pass >= 0.85.
+Next step: Implement SM90 SplitBand-FA3 + Triton static_sconv + Canon-D + BoundFull/SubScale/mlp_x0 in /workspace/exp14, run paired CRN 2-seed unseen-repo ablation + full preflight, push branch + HANDOFF.md, and submit.
