@@ -1,5 +1,5 @@
-Hypothesis #70839a3: measure stock v2 baseline before comparing any data changes.
-Last official job 2: v1 control, queued at v2 promotion, no score; requested release only if still unstarted.
-Next run prepared, not submitted: live v2 12L Python unchanged except 790s target; 900s judge budget.
-Expected result: valid 15m v2 baseline; not comparable to v1, and no score forecast.
-Next: verify slot terminal and v2 parity, submit this control once and record actual receipt.
+Hypothesis #8760394: increasing repeat-attempt exposure within outcomes improves matched v2 argument BPB.
+Last official job 2: obsolete v1 control still queued; the required own v2 control has not launched.
+Treatment: v2 control 790s/900s, identical except compute_selection_plan; official effect unknown.
+Next local checks: 12L cost-aware TRAIN plan audit and two-rank CPU train/save/reload on exact archive.
+Dispatch order: v2 stock control first; conditional on valid comparable result, v2 treatment second.
