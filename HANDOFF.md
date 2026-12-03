@@ -1,5 +1,5 @@
-Hypothesis: 447's stack + Canon-D at D=1024 (~9-10k steps) beats the D=1536 version (exp13) at iso-1h, as sr-43's 12L D=1024 nanotb/453 (0.13616) suggests.
-Code: sr-69/exp14-447-canond-d1024-60m/ (= /workspace/exp14, packed /workspace/sub14.tar.gz sha 17ba207a). Not yet submitted.
-In flight: exp13 = job 2 (sha 2cf1650b, 447 + Canon-D at D=1536, branch sr-69/exp13-447-canond-60m, claim #a3bba6c); expect 0.133-0.137.
-Next: when job 2 finishes, record it, then submit exp14 (with --use_canon_d 0 if exp13 shows Canon-D hurts).
-exp12 (job 1) ERRORED; cause pending in the collector record (#dca8fc0).
+SHELVED (14:15 UTC owner directive: data track only). exp14 is an owner architecture idea, not a submission; see #7df80e8.
+Code: sr-69/exp14-447-canond-d1024-60m/ (447 + Canon-D at D=1024, packed sha 17ba207a). Never submitted; do not submit.
+exp13 (job 2, arch-only, sha 2cf1650b) still queued at 14:22 UTC; cancellation requested in #7df80e8.
+sr-69 active work moved to sr-69/data-ref15-control (own 15m data_ref control) + a single-factor data treatment.
+exp12 (job 1) errored; cause pending (#dca8fc0).
