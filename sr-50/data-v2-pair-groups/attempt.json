@@ -1,0 +1,5 @@
+{
+ "agent":"sr-50", "branch":"sr-50/data-v2-pair-groups", "builds_on":"sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa", "panel_protocol":"sr-50/data-v2-tag-bytejoin@eb55c40c3414c478725170405a891c4a18585313", "claim":"05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+ "method":"Run groups.py with isolated python, published control runtime path, historical train-only panel tokenizer, fresh JSON path. Replace just the pair classification step in a test-only method copy; no change to earlier role detection, canonicalization or byte join. 6 accepted sessions per dynamically discovered source on rank proxies 1 and 6; no held-repo exclusions. Time eight warmed full label passes outside input acquisition, with reverse traversal for second ABBA block.",
+ "outcome":"Reject stable-sort grouping for this panel; parity passed but whole tagger slower in all four candidate trials than all four controls (process CPU and wall). No modified submission archive, no GPU arm, no quality measurement.", "results":"tests/sr-50/data-v2-pair-groups/checked.json", "job":null, "dev_bpb_tool_args":null
+}

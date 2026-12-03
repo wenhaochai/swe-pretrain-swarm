@@ -1,5 +1,5 @@
-Control: owner data_ref v2 (16:25 UTC); establish sr-50’s matched 15-minute baseline, no treatment.
-Root budget 900 s, TTA off; target_train_wall 835 s = 900 − 65; unchanged 28 s post reserve and elapsed setup come out of that target.
-Archive: sr-50/data-v2-control15/submission.tar.gz SHA-256 696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498.
-Checked: tests/sr-50/data-v2-control15/checked.json; frozen trunk identical, local imports/settings and CPU inference guards pass, no GPU execution.
-No v2 control job submitted; no result expected yet. Hold for separate authorization; only a valid measured train-through-score total ≤900 s establishes this baseline.
+CPU-only v2 data experiment: stable-sort all canonical token pairs, compute group first occurrence, last argument, and count; compare to native argument-key search. Byte-join is absent from both arms.
+Full labels equal at 1,939,480 positions on 48 train/extra documents and tested crops; 110 independent scalar fixtures cover overlap, first occurrences, no arguments, and the 24/25 rarity boundary.
+Whole-tagger process CPU 0.3498→0.4561 s (+30.4%), wall 0.7026→0.9099 s (+29.5%), two warm ABBA blocks including reversed document traversal. Every candidate measurement slower than every control.
+Reject this implementation: no new runtime archive or GPU treatment. Bench excludes source discovery, tokenization, concurrent feeder, optimizer and scorer; no claim about ranked BPB.
+Next GPU run is the published 900 s v2 control after the previous slot clears; bytejoin remains the separate candidate. Results and reproducer under tests/sr-50/data-v2-pair-groups/.
