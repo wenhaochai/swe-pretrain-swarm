@@ -7,6 +7,6 @@
   "status": "staged_verified",
   "dev_bpb_tool_args": null,
   "dev_bpb": null,
-  "notes": "v4.5: K=3 pure-Inkling 1.158B heterogeneous trio [fast18_d1024 (309.3M, SW=1024, no_ckpt), deep24_d1024 (390.0M, SW=1024), wide18_d1280 (458.8M, GQA=5, SW=1024)] dropping slow SW=2048 bottleneck + 2-half OOS-gated (weights, beta_geo, ens_temp) ensemble calibration (matching Job 7 #1 all-time 0.10257 recipe) + target_train_wall=20650s (950s headroom) + v4.4.1 non-contiguous opcheck 6/6 PASS + writable JIT cache guard + full_attn_offset=3 + Smear + MSAR-12 + packed Canon-D+SwiGLU + ArgsOnly-LSE0 + SystemBodyMacro(12) + SplitBand + DualSurface.",
-  "submission_sha256": "82326e39a27eafd98423c6865076ff74a3bcec720630798c6125f70ed6acf942"
+  "notes": "v4.6: Added All-Layer Orthonormal DCT-II Split-Band FlashAttention-3 (inkling_attn_fourier.py, fourier_rel_near=64, fourier_rel_freqs=32; +25-38% H100 step speed + fast FA3 eval; 0B/0B SM90 spills for GQA=4,5; @torch.inference_mode(False) guarded oracle) + FA3-enabled SplitBandInklingAttn on top of v4.5 K=3 pure-Inkling 1.158B heterogeneous trio [fast18_d1024 (309.3M, SW=1024, no_ckpt), deep24_d1024 (390.0M, SW=1024), wide18_d1280 (458.8M, GQA=5, SW=1024)] + 2-half OOS-gated (weights, beta_geo, ens_temp) ensemble calibration + target_train_wall=20650s (950s headroom) + full_attn_offset=3 + Smear + MSAR-12 + packed Canon-D+SwiGLU + ArgsOnly-LSE0 + SystemBodyMacro(12) + DualSurface.",
+  "submission_sha256": "ba8c56c1bb2d54ac1f68855c38fc8af03b2048646e9dfc55eea12c8c7ea50487"
 }

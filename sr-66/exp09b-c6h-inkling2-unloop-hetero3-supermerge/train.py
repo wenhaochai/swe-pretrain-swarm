@@ -98,6 +98,8 @@ def parse():
     ap.add_argument("--sliding_window_size", type=int, default=1024)
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
+    ap.add_argument("--fourier_rel_near", type=int, default=64)
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--sconv_kernel_size", type=int, default=4)
     ap.add_argument("--n_layers_per_attn_res_block", type=int, default=6)
     ap.add_argument("--full_attn_every", type=int, default=6)
@@ -1461,6 +1463,8 @@ def main():
             "sliding_window_size": int(args.sliding_window_size),
             "d_rel": int(args.d_rel),
             "rel_extent": int(args.rel_extent),
+            "fourier_rel_near": int(args.fourier_rel_near),
+            "fourier_rel_freqs": int(args.fourier_rel_freqs),
             "log_scaling_n_floor": 8192,
             "log_scaling_alpha": 0.1,
             "qk_l2_clip_threshold": 16.0,
@@ -1517,6 +1521,7 @@ def main():
                 f"[model] Pure-Static Inkling2Mini {args.layers}L(loop={args.loop_start}..{args.loop_end}x{args.loop_num_passes}) "
                 f"x {args.hidden}D (inter={args.inter}) V={V} total={n_params / 1e6:.2f}M "
                 f"non_emb={pcounts['non_embed_params'] / 1e6:.2f}M logical={pcounts['logical_non_embed_activations'] / 1e6:.2f}M "
+                f"fourier=({args.fourier_rel_near},{args.fourier_rel_freqs}) "
                 f"indep_head={bool(args.indep_head)} emb_sqrtD={bool(args.emb_sqrtD)} pve6={bool(args.use_pve6)}",
                 flush=True,
             )
@@ -2515,6 +2520,7 @@ def main():
         rem_frac = sum(float(s.get("budget_frac", 1.0)) for s in member_specs[m_idx:])
         m_res = _train_member(m_idx, spec, rem_frac, m_args)
         member_results.append(m_res)
+        M._fourier_attn_mod.clear_scratch()
         gc.collect()
         if device.type == "cuda":
             torch.cuda.empty_cache()

@@ -22,6 +22,7 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as _torch_ckpt
 
 import docmeta as _docmeta_mod
+import inkling_attn_fourier as _fourier_attn_mod
 import inkling_attnres as _attnres_mod
 import inkling_canond_swiglu as _canond_swiglu_mod
 import inkling_msar12 as _msar12_mod
@@ -64,6 +65,8 @@ CONFIG = dict(
     sliding_window_size=1024,
     d_rel=16,
     rel_extent=1024,
+    fourier_rel_near=0,
+    fourier_rel_freqs=32,
     log_scaling_n_floor=8192,
     log_scaling_alpha=0.1,
     qk_l2_clip_threshold=16.0,
@@ -463,10 +466,14 @@ def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha:
         z_i = torch.zeros(0, dtype=torch.int32, device=cu_seqlens.device)
         z_f = torch.zeros(0, dtype=torch.float32, device=cu_seqlens.device)
         z_s = torch.zeros((0, 1), dtype=torch.float32, device=cu_seqlens.device)
-        z_i._sr48_pack = {}
+        pack = {}
+        z_i._sr48_pack = pack
+        z_i._split_band_pack = pack
         return z_i, z_i, z_f, z_s, z_s, z_s
     out = _docmeta_mod.build_doc_meta(cu_seqlens, n_tokens, n_floor, alpha)
-    out[0]._sr48_pack = {}
+    pack = {}
+    out[0]._sr48_pack = pack
+    out[0]._split_band_pack = pack
     return out
 
 
@@ -860,6 +867,8 @@ class Block(nn.Module):
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 0))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 32))
         self.qk_clip = c["qk_l2_clip_threshold"]
         self.rel_clip = c["rel_l2_clip_threshold"]
         self.gate_cap = c["mlp_gate_softcap"]
@@ -1024,13 +1033,32 @@ class Block(nn.Module):
 
     def forward_attn(self, q, k, v, rel_states, sinks, meta):
         doc_start, doc_end, _, _, _, _, cu_seqlens, _, _ = meta
+        use_fourier = (
+            self.fourier_rel_near > 0
+            and self.fourier_rel_near < self.rel_ext
+            and self.fourier_rel_freqs > 0
+            and (self.rel_ext - self.fourier_rel_near) > self.fourier_rel_freqs
+        )
         if q.is_cuda or os.environ.get("TRITON_INTERPRET") == "1":
+            if use_fourier:
+                return _fourier_attn_mod.inkling_attn_fourier(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    self.fourier_rel_near, self.fourier_rel_freqs,
+                )
             return _split_attn_mod.inkling_split_band_attn(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
             )
+        w_rel = (
+            _fourier_attn_mod.projected_rel_proj(
+                self.rel_proj.weight, self.fourier_rel_near, self.fourier_rel_freqs
+            )
+            if use_fourier
+            else self.rel_proj.weight
+        )
         return inkling_attn_ref(
-            q, k, v, rel_states, self.rel_proj.weight, sinks,
+            q, k, v, rel_states, w_rel, sinks,
             cu_seqlens, self.is_sliding, self.window, self.rel_ext,
         )
 
