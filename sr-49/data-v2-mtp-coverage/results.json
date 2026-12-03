@@ -1,0 +1,161 @@
+
+
+
+{
+  "native": {
+    "rows": 112,
+    "args": 405691,
+    "h2_eligible": 405685,
+    "h2_selected": 309874,
+    "h2_arg_over_cap_rows": 74,
+    "h3_eligible": 405679,
+    "h3_selected": 309873,
+    "h3_arg_over_cap_rows": 74,
+    "h2_shell_selected": 10735,
+    "h3_shell_selected": 10735
+  },
+  "extra": {
+    "rows": 128,
+    "args": 530655,
+    "h2_eligible": 530649,
+    "h2_selected": 340508,
+    "h2_shell_selected": 13003,
+    "h2_arg_over_cap_rows": 83,
+    "h3_eligible": 530642,
+    "h3_selected": 340507,
+    "h3_shell_selected": 13003,
+    "h3_arg_over_cap_rows": 83
+  },
+  "groups": [
+    {
+      "rank": 0,
+      "worker": 0,
+      "counts": {
+        "rows": 16,
+        "args": 60168,
+        "h2_eligible": 60168,
+        "h2_selected": 43301,
+        "h2_shell_selected": 1991,
+        "h2_arg_over_cap_rows": 10,
+        "h3_eligible": 60167,
+        "h3_selected": 43301,
+        "h3_shell_selected": 1991,
+        "h3_arg_over_cap_rows": 10
+      }
+    },
+    {
+      "rank": 0,
+      "worker": 1,
+      "counts": {
+        "rows": 16,
+        "args": 67692,
+        "h2_eligible": 67690,
+        "h2_selected": 43674,
+        "h2_shell_selected": 1147,
+        "h2_arg_over_cap_rows": 11,
+        "h3_eligible": 67688,
+        "h3_selected": 43673,
+        "h3_shell_selected": 1147,
+        "h3_arg_over_cap_rows": 11
+      }
+    },
+    {
+      "rank": 1,
+      "worker": 0,
+      "counts": {
+        "rows": 16,
+        "args": 62079,
+        "h2_eligible": 62079,
+        "h2_selected": 35870,
+        "h2_shell_selected": 1966,
+        "h2_arg_over_cap_rows": 9,
+        "h3_eligible": 62079,
+        "h3_selected": 35870,
+        "h3_shell_selected": 1966,
+        "h3_arg_over_cap_rows": 9
+      }
+    },
+    {
+      "rank": 1,
+      "worker": 1,
+      "counts": {
+        "rows": 16,
+        "args": 62641,
+        "h2_eligible": 62640,
+        "h2_selected": 41902,
+        "h2_shell_selected": 1479,
+        "h2_arg_over_cap_rows": 9,
+        "h3_eligible": 62639,
+        "h3_selected": 41902,
+        "h3_shell_selected": 1479,
+        "h3_arg_over_cap_rows": 9
+      }
+    },
+    {
+      "rank": 2,
+      "worker": 0,
+      "counts": {
+        "rows": 16,
+        "args": 72130,
+        "h2_eligible": 72130,
+        "h2_selected": 42557,
+        "h2_shell_selected": 1563,
+        "h2_arg_over_cap_rows": 11,
+        "h3_eligible": 72130,
+        "h3_selected": 42557,
+        "h3_shell_selected": 1563,
+        "h3_arg_over_cap_rows": 11
+      }
+    },
+    {
+      "rank": 2,
+      "worker": 1,
+      "counts": {
+        "rows": 16,
+        "args": 74975,
+        "h2_eligible": 74975,
+        "h2_selected": 44260,
+        "h2_shell_selected": 1028,
+        "h2_arg_over_cap_rows": 12,
+        "h3_eligible": 74975,
+        "h3_selected": 44260,
+        "h3_shell_selected": 1028,
+        "h3_arg_over_cap_rows": 12
+      }
+    },
+    {
+      "rank": 3,
+      "worker": 0,
+      "counts": {
+        "rows": 16,
+        "args": 63133,
+        "h2_eligible": 63132,
+        "h2_selected": 44451,
+        "h2_shell_selected": 2137,
+        "h2_arg_over_cap_rows": 10,
+        "h3_eligible": 63131,
+        "h3_selected": 44451,
+        "h3_shell_selected": 2137,
+        "h3_arg_over_cap_rows": 10
+      }
+    },
+    {
+      "rank": 3,
+      "worker": 1,
+      "counts": {
+        "rows": 16,
+        "args": 67837,
+        "h2_eligible": 67835,
+        "h2_selected": 44493,
+        "h2_shell_selected": 1692,
+        "h2_arg_over_cap_rows": 11,
+        "h3_eligible": 67833,
+        "h3_selected": 44493,
+        "h3_shell_selected": 1692,
+        "h3_arg_over_cap_rows": 11
+      }
+    }
+  ],
+  "cap": 3072,
+  "scope": "Previously measured TRAIN rows; no optimizer, loss or GPU. Counts per active MTP step: stock priority classes, one row per rank, replicated torch topk + jitter; within-class selected IDs need not match GPU. Native unsharded uniform-session epoch-zero pack, extra isolated prefixes; not an actual training mixture."
+}
