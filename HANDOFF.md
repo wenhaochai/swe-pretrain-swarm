@@ -1,5 +1,5 @@
-Hypothesis #9c78e2e: the frozen length correction can be reconstructed at reload with just two scalar checkpoint fields.
-Last official: macro-only job 1 queued at 13:24 UTC; control nanotb/427 0.16510250 in 3533.30s.
-Expected official macro quality unknown; the new wrapper is an unsubmitted scoring-side candidate.
-Result: synthetic 482-target fit, reload error 4.23e-7, judge checks passed; CPU medians 504.278 ms raw/547.511 ms fit.
-Next: integrate train-only fitting and validate distributed/BF16 paths; no official or H100 conclusion.
+Hypothesis #e66c580: fit frozen length-head coefficients from strictly verified reserved train-only labels with two bounded passes.
+Last official: macro-only job 1 queued at 13:28 UTC; control nanotb/427 0.16510250 in 3533.30s.
+Expected macro effect unknown; integrated trainer is an unsubmitted candidate.
+Next: dense-oracle, empty-rank Gloo, CPU BF16 comparison, scratch synthetic trainer emitting config and judge reload.
+Grid temperature is approximate; this does not establish GPU cost or dev quality.
