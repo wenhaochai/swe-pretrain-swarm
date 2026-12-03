@@ -986,9 +986,11 @@ class _ExtraTierPool:
         layer_windows,
         seed: int,
         holdout_repos: set,
-        golden_part_tile: bool = True,
+        golden_part_tile: bool = False,
         orphan_damp: bool = True,
         orphan_prefix: int = 4096,
+        arg_win_mode: str = "prop15",
+        arg_prop_alpha: float = 0.15,
     ):
         self.tier = tier
         self.rank = int(rank)
@@ -1002,6 +1004,9 @@ class _ExtraTierPool:
         self.golden_part_tile = bool(golden_part_tile)
         self.orphan_damp = bool(orphan_damp)
         self.orphan_prefix = int(orphan_prefix)
+        self.arg_win_mode = str(arg_win_mode)
+        self.arg_prop_alpha = float(arg_prop_alpha)
+        self._ep_varies = bool(self.golden_part_tile or (self.arg_win_mode != "uniform"))
 
         self.shards = collections.OrderedDict()  # sid -> {toks, cats, offs, n_toks, dir, bins_by_T, pass_num}
         self._dir_to_sid = {}
@@ -1048,7 +1053,7 @@ class _ExtraTierPool:
         return sl
 
     def _pack_shard_for_T(self, sh: dict, T: int, ep: int = 0):
-        cache_key = (T, int(ep) if self.golden_part_tile else 0)
+        cache_key = (T, int(ep) if self._ep_varies else 0)
         if cache_key in sh["bins_by_T"]:
             return sh["bins_by_T"][cache_key]
         offs = sh["offs"]
@@ -1057,13 +1062,24 @@ class _ExtraTierPool:
             sh["bins_by_T"][cache_key] = ([], np.zeros(0, dtype=np.float64))
             return sh["bins_by_T"][cache_key]
         s_idx = np.arange(n, dtype=np.int64)
+        use_prop = (not self.golden_part_tile) and (self.arg_win_mode != "uniform")
+        arg_blk_cs = None
+        if use_prop:
+            arg_blk_cs = sh.get("arg_blk_cs")
+            if arg_blk_cs is None:
+                arg_blk_cs = PU.build_arg_cumsum(sh["cats"], block=256)
+                sh["arg_blk_cs"] = arg_blk_cs
         bins = PU.build_eval_aligned_bins(
             offs, T, s_idx,
-            one_win_per_sess=False,
+            one_win_per_sess=use_prop,
             sess_hashes=None,
             ctx_warmup=min(self.ctx_warmup, T // 4),
-            epoch=int(ep),
+            epoch=int(ep) + 31 * int(sh.get("sid", 0)),
             golden_part_tile=self.golden_part_tile,
+            arg_blk_cs=arg_blk_cs,
+            arg_blk_shift=8,
+            arg_win_mode=(self.arg_win_mode if use_prop else "uniform"),
+            arg_prop_alpha=self.arg_prop_alpha,
         )
         costs = PU.compute_bin_costs(bins, T, layer_windows=self.layer_windows)
         sh["bins_by_T"][cache_key] = (bins, costs)
@@ -1084,8 +1100,9 @@ class _ExtraTierPool:
             [0, len(bins)], costs, B, bl, 32, self.seed + sid * 131 + tier_off, ep
         )
         n_steps = len(perm) // B
+        ep_tag = ep if self._ep_varies else 0
         for st in range(n_steps):
-            self._fresh_q.append((sid, ep if self.golden_part_tile else 0, perm[st * B:(st + 1) * B]))
+            self._fresh_q.append((sid, ep_tag, perm[st * B:(st + 1) * B]))
 
     def mount_shard(self, shard_dir: str, active_T: int = None, active_B: int = None) -> bool:
         if shard_dir in self._dir_to_sid:
@@ -1116,17 +1133,19 @@ class _ExtraTierPool:
             return False
 
         n_toks = int(np.sum(offs[:, 1] - offs[:, 0]))
+        sid = self._next_sid
+        self._next_sid += 1
         sh = {
+            "sid": sid,
             "toks": toks,
             "cats": cats,
             "offs": offs,
             "n_toks": n_toks,
             "dir": shard_dir,
             "bins_by_T": {},
+            "arg_blk_cs": None,
             "pass_num": 0,
         }
-        sid = self._next_sid
-        self._next_sid += 1
         self.shards[sid] = sh
         self._dir_to_sid[shard_dir] = sid
         self.total_tokens += n_toks
@@ -1181,6 +1200,7 @@ class _ExtraTierPool:
                             pass
                     sh[arr_k] = None
                 sh["bins_by_T"].clear()
+                sh["arg_blk_cs"] = None
             except Exception:
                 pass
         if self._fresh_q:
@@ -1304,9 +1324,11 @@ class ExtraCurriculumMixer:
         poll_every: int = 20,
         max_live_shards: int = 0,
         stop_streamer_on_anneal: bool = True,
-        golden_part_tile: bool = True,
+        golden_part_tile: bool = False,
         orphan_damp: bool = True,
         orphan_prefix: int = 4096,
+        arg_win_mode: str = "prop15",
+        arg_prop_alpha: float = 0.15,
     ):
         self.streamer = streamer
         self.rank = int(rank)
@@ -1334,6 +1356,8 @@ class ExtraCurriculumMixer:
                 golden_part_tile=golden_part_tile,
                 orphan_damp=orphan_damp,
                 orphan_prefix=orphan_prefix,
+                arg_win_mode=arg_win_mode,
+                arg_prop_alpha=arg_prop_alpha,
             )
             for idx, tier in enumerate(("a", "b_ml", "c_think"))
         }

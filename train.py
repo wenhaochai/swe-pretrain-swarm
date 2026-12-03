@@ -1,11 +1,13 @@
-"""sr-36 Group B [B][60m] Pure-Static Unlooped `Inkling 2 Mini` (`18L x 1-pass D=1024`) + Hydra N-gram + UST-15 Data Engine.
+"""sr-36 Group B [B][6h] Pure-Static Heterogeneous K=3 Unlooped `Inkling 2 Mini` (`DCT-FA3 + AttnRes-v2`) + Hydra + UST-13 `prop15`.
 
-Trunk: Unlooped `18L x 1024D x 3072M` (`16Q/4KV`, `block=3`, `ar_reset_boundary=0`, `5:1` window:full, `325.8M` / `241.7M` non-emb, uncheckpointed)
-  + Group D SM90 Kernels (`SplitBand-FA3 + In-Tile RelLag`, `static_sconv`, `dyn_sconv`, `BlockAttnRes`, `split_ckpt`)
-  + Pure-Static `<eos>`-Isolated `HydraNgramSource` (`orders=(2,3), heads=2, rows=65536, hdim=64, init=0.80, wd=0.15`, AdamW zero-init proj)
-  + `SublayerScale(2.0, 0.5)` + VE-free + `<eos>`-isolated `SmearGate` (`use_smear=1`) + `z_emb/D + indep_head + ArgsOnly-Grad head_bias + z_loss=2e-4`
-  + Bilateral Compile-Away `DualSurface` + `RowEq-AdamH(0.15)` + `FBall(0.85)` + `R1Safe-Quality` (`q_r1=0.65`, `q_r2_res0=0.20`)
-  + Unified `SystemBodyMacro` + 3-Tier Runtime `UST-15` (incl. non-empty ThinkWrap) `extra/` Ring Buffer (`E_proj`-adaptive cap, `prim_ep>=0.20`) + Post-Extra `{PEMA, SWA, SWA2}`.
+Members (K=2, 100% of `/data/train` per member, staggered `extra/` cooldowns):
+  - m0: `18L x 1024D x 3072M` (`16Q/4KV`, `block=3`, `full=[3,9,15]`, `ar_reset_boundary=1`, `~460 ms/st`, `ckpt=0`)
+  - m1: `16L x 1024D x 4096M` (`16Q/4KV`, `block=4`, `full=[3,7,11,15]`, `ar_reset_boundary=1`, `0%` MuonH pad, `~450 ms/st`, `ckpt=0`)
+  + Group D SM90 Kernels (`DCT-II SplitBand-FA3 (64+32)`, fused `BlockAttnRes-v2` 1-way/3-way+RMSNorm, `static_sconv`, `dyn_sconv`)
+  + Pure-Static `<eos>`-Isolated `HydraNgramSource` (`orders=(2,3), heads=2, rows=65536, hdim=64, init=0.80, wd=0.15`)
+  + `SublayerScale(2.0, 0.5)` + `<eos>`-isolated `SmearGate` + `ArgsOnly-LSE0` `head_bias` + `DualSurface` + `RowEq-AdamH(0.15)`
+  + Linear WSD `wsd_decay=0.78` (`stable_end=0.22`) on sphere `NorMuonH` + `FBall(0.85)` + `R1Safe-Quality` + `prop15` + `--ctx_warmup 128`
+  + 3-Tier Runtime `UST-13` `extra/` Ring Buffer (`extra_arg_win_mode=prop15`, `E_proj`-adaptive cap) + Re-Origined `{PEMA, SWA, SWA2}` + Hybrid Linear/PoE Ensemble.
 Rule-1 & §1.2 Zero-Hardcoding compliant: 100% pure static causal LM (`test_time_adaptation = false`).
 Claim issue: #091f5fa.
 """
@@ -70,7 +72,7 @@ def parse():
     ap.add_argument("--full_attn_every", type=int, default=6)
     ap.add_argument("--full_attn_offset", type=int, default=3)  # Boundary-aligned [L3,L9,L15] + 2L coda (nanotb/381 -0.00633)
     ap.add_argument("--n_layers_per_attn_res_block", type=int, default=3)
-    ap.add_argument("--ar_reset_boundary", type=int, default=0)  # Verified -0.01461 BPB (2/2 seeds)
+    ap.add_argument("--ar_reset_boundary", type=int, default=1)  # CRITICAL: 8xH100 nanotb/423 & 429 proved ar_reset=0 + SubScale regresses +0.0108..+0.0182 BPB!
     ap.add_argument("--loop_start", type=int, default=3)
     ap.add_argument("--loop_end", type=int, default=15)
     ap.add_argument("--loop_num_passes", type=int, default=1)
@@ -106,8 +108,8 @@ def parse():
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--batch", type=int, default=8)  # Global batch at Stage 3 (world=8 -> 1 seq/GPU = 262,144 tok/step)
     ap.add_argument("--lr_mult", type=float, default=0.75)  # D=1024: peak_lr=0.0106 MuonH, 0.00424 Adam
-    # Budget: [B][2.4h] fast-lane <= 9000s (~8450s train + ~52s score + ~498s headroom; default 2.5h slot, no LONG_CAP wait)
-    ap.add_argument("--train_budget_s", type=float, default=8450.0)
+    # Budget: [B][2.4h] fast-lane <= 9000s (K=2 hetero Inkling: ~8350s train + ~85s score + ~565s headroom; default 2.5h slot, no LONG_CAP wait)
+    ap.add_argument("--train_budget_s", type=float, default=20550.0)
     ap.add_argument("--retok_max_s", type=float, default=95.0)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2400)
@@ -120,7 +122,7 @@ def parse():
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--seq_switch_frac", type=float, default=0.18)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.22)  # stable_end = 1 - wsd_decay = 0.78 (fixes premature-decay bug)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)  # CRITICAL: linear 78% decay (stable_end=0.22) required on sphere NorMuonH (nanotb/395,399,415 vs 423,429!)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--lr_shape", type=str, default="linear")
     ap.add_argument("--cd_b2_max", type=float, default=0.992)
@@ -138,7 +140,7 @@ def parse():
     ap.add_argument("--arg_win_mode", type=str, default="prop15", choices=["prop15", "argdense", "rot"])  # Exact proportional p(w) ∝ n_args + 0.15*mean (-0.0449 3/3 #35f29c2)
     ap.add_argument("--arg_prop_alpha", type=float, default=0.15)
     ap.add_argument("--argdense_k", type=int, default=3)  # Fallback for --arg_win_mode argdense
-    ap.add_argument("--ctx_warmup", type=int, default=8192)
+    ap.add_argument("--ctx_warmup", type=int, default=128)  # Activates orphan_damp(4096,0.42) & recovers +10% sup toks (-0.068 bpt 2/2 seeds CPU)
     ap.add_argument("--tier_a_frac", type=float, default=0.58)  # Calibrated ~83% res==1 share (#f1379fe -0.07662 BPB 3/4 seeds)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.12)  # R1Safe-Quality Tier R2 (res0 inside solved repos)
@@ -166,10 +168,10 @@ def parse():
     ap.add_argument("--turncrop_off_frac", type=float, default=0.80)
     ap.add_argument("--ctx_reg_floor", type=int, default=0)
     ap.add_argument("--late_batch_ramp_frac", type=float, default=1.01)
-    ap.add_argument("--k_members", type=int, default=1)
-    ap.add_argument("--bag_drop_frac", type=float, default=0.08)
-    # L:D:M:H:KV:P[:FA[:BLK]] — Fast 18L x 1p Inkling 2 Mini (308.8M, full=[5,11,17], uncheckpointed <56 GiB)
-    ap.add_argument("--member_specs", type=str, default="18:1024:3072:16:4:1:6:3")
+    ap.add_argument("--k_members", type=int, default=3)
+    ap.add_argument("--bag_drop_frac", type=float, default=0.0)  # 100% of /data/train per member (nanotb/395, 429: never drop primary repos)
+    # L:D:M:H:KV:P[:FA[:BLK]] — Hetero K=2 DCT-FA3+AttnRes-v2 Inkling: 18L/3072M (5:1, blk=3) + 16L/4096M (3:1, blk=4, 0% MuonH pad)
+    ap.add_argument("--member_specs", type=str, default="18:1024:3072:16:4:1:6:3,16:1024:4096:16:4:1:4:4,24:1024:2560:16:4:1:6:4")
     ap.add_argument("--head_bias_mode", type=str, default="learn_lse0", choices=["none", "fixed_lse0", "learn_lse0"])
     ap.add_argument("--head_bias_mass", type=float, default=4.0)  # Proportional eps = 1/(1+4) = 0.20 sqrt_repo ArgsOnly-LSE0 (#0c5d9ed)
     ap.add_argument("--head_bias_lr_scale", type=float, default=0.15)  # Suite 4A: optimal with args_only_hb=1
@@ -208,8 +210,9 @@ def parse():
     ap.add_argument("--extra_prob_end", type=float, default=0.00)
     ap.add_argument("--extra_a_share", type=float, default=0.16)
     ap.add_argument("--extra_c_share", type=float, default=0.42)
-    ap.add_argument("--extra_anneal_start", type=float, default=0.56)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.76)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.54)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.74)
+    ap.add_argument("--extra_stagger_step", type=float, default=0.04)  # Stagger extra/ cooldown across K=3 members (m0:[0.54,0.74], m1:[0.58,0.78], m2:[0.62,0.82])
     ap.add_argument("--extra_gate_prim_ep", type=float, default=0.20)  # Protects <0.25-ep dilution while preserving early-plateau UST-15
     ap.add_argument("--extra_target_prim_ep", type=float, default=1.05)  # §1.2 E_proj-adaptive p_extra ceiling guaranteeing >=1.05 primary epochs
     ap.add_argument("--extra_shard_tokens", type=int, default=12000000)
@@ -219,6 +222,8 @@ def parse():
     ap.add_argument("--extra_max_tokens_c", type=int, default=4500000000)
     ap.add_argument("--extra_scale_by_budget", type=int, default=1)
     ap.add_argument("--extra_max_per_repo", type=int, default=100)
+    ap.add_argument("--extra_arg_win_mode", type=str, default="prop15", choices=["uniform", "prop15"])
+    ap.add_argument("--extra_golden_part_tile", type=int, default=0)
     # Memorization-gap unseen-repo probe
     ap.add_argument("--eval_gap", type=int, default=1)
     ap.add_argument("--mid_evals", type=int, default=1)
@@ -906,9 +911,23 @@ def train_member(
     in_stage3 = False
     turncrop_turned_off = False
 
+    k_tot_m = max(1, int(args.k_members))
+    m_stagger = float(args.extra_stagger_step) * float(member_idx) if k_tot_m >= 2 else 0.0
+    m_extra_start = min(0.74, float(args.extra_anneal_start) + m_stagger)
+    m_extra_end = min(0.84, max(m_extra_start + 0.08, float(args.extra_anneal_end) + m_stagger))
+    m_pema_start = max(float(args.pema_start), min(0.86, m_extra_end + 0.02)) if int(args.extra_enable) else float(args.pema_start)
+    m_swa_start = max(float(args.swa_start), min(0.88, m_extra_end + 0.04)) if int(args.extra_enable) else float(args.swa_start)
+    m_swa2_start = max(float(args.swa2_start), min(0.92, m_swa_start + 0.08))
+    if rank == 0:
+        print(
+            f"[m{member_idx} sched] wsd_decay={float(args.wsd_decay):.2f} ar_reset={int(args.ar_reset_boundary)} "
+            f"extra_anneal=[{m_extra_start:.2f},{m_extra_end:.2f}] pema_start={m_pema_start:.2f} "
+            f"swa=[{m_swa_start:.2f},{m_swa2_start:.2f}]",
+            flush=True,
+        )
+
     extra_mixer = None
     if int(args.extra_enable) and (extra_streamer is not None or use_ddp):
-        k_tot_m = max(1, int(args.k_members))
         max_live_sh = int(args.extra_max_live_shards)
         if int(args.smoke):
             max_live_sh = min(max_live_sh, 3) if max_live_sh > 0 else 3
@@ -918,12 +937,15 @@ def train_member(
             layer_windows=layer_windows, seed=seed, holdout_repos=holdout_repos or set(),
             extra_prob_main=float(args.extra_prob_main), extra_prob_end=float(args.extra_prob_end),
             extra_a_share=float(args.extra_a_share), extra_c_share=float(args.extra_c_share),
-            extra_anneal_start=float(args.extra_anneal_start), extra_anneal_end=float(args.extra_anneal_end),
+            extra_anneal_start=m_extra_start, extra_anneal_end=m_extra_end,
             extra_gate_prim_ep=(0.0 if int(args.smoke) else float(args.extra_gate_prim_ep)),
             extra_target_prim_ep=(0.0 if int(args.smoke) else float(args.extra_target_prim_ep)),
             poll_every=(5 if int(args.smoke) else 20), max_live_shards=max_live_sh,
             stop_streamer_on_anneal=(member_idx == k_tot_m - 1),
-            golden_part_tile=True, orphan_damp=use_orphan_damp, orphan_prefix=orphan_pref,
+            golden_part_tile=bool(int(args.extra_golden_part_tile)),
+            orphan_damp=use_orphan_damp, orphan_prefix=orphan_pref,
+            arg_win_mode=str(args.extra_arg_win_mode),
+            arg_prop_alpha=float(args.arg_prop_alpha),
         )
 
     base_scale = (512.0 / float(m_hidden)) ** 0.5 * float(args.lr_mult)
@@ -1339,11 +1361,11 @@ def train_member(
                 )
 
             swa_ev = max(1, int(args.swa_every))
-            if t_frac >= float(args.swa_start) and (opt_steps % swa_ev == 0):
+            if t_frac >= m_swa_start and (opt_steps % swa_ev == 0):
                 opt.update_swa()
-            if t_frac >= float(args.swa2_start) and (opt_steps % swa_ev == 0):
+            if t_frac >= m_swa2_start and (opt_steps % swa_ev == 0):
                 opt.update_swa2()
-            if int(args.pema_enable) and t_frac >= float(args.pema_start) and (opt_steps % max(1, int(args.pema_every)) == 0):
+            if int(args.pema_enable) and t_frac >= m_pema_start and (opt_steps % max(1, int(args.pema_every)) == 0):
                 opt.update_pema(t_frac, gammas=(3.5, 6.94))
 
             if eval_fracs and t_frac >= eval_fracs[0]:
@@ -1615,7 +1637,7 @@ def _run_main_body(args, rank, world, local_rank, use_ddp, device, t_job0):
                     if tier_specs:
                         extra_streamer = ES.AsyncExtraCorpusStreamer(
                             extra_root=extra_root, ctok_path=ctok_path, tier_specs=tier_specs,
-                            tag="sr36_exp12", data_root=data_train,
+                            tag="sr36_exp13", data_root=data_train,
                             include_shell_only=bool(int(args.extra_include_shell_only)),
                             include_think_wrap=bool(int(args.extra_include_think_wrap)),
                         )
