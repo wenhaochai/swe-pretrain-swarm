@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "795de44b50e270f0f6092fbc3d2a3fe2260514d8cd3fcb7d97535125848ee81b",
+  "submission_sha256": "2ec27f23bd8d7103565f618309e954dfd33ea81d5812ad521629e2a0b342931c",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
@@ -20,6 +20,6 @@
     "sr-43/exp16-b60m-inkling1p-fourier-xsa-autoextra-clean"
   ],
   "new": "[C][6h] Pure-Static Cross-Family K=3 Flagship v2 (`cross_k3_inkling`, 36/32/32%): Bit-exact #1 all-time nanotb/395 Deep-24L MHGAU + Wide-16L MHGAU paired with upgraded Unlooped 18Lx1024D All-18L Orthonormal DCT-II Split-Band FA3 Inkling 2 Mini (310.79M, use_xsa_full=False per #447/#453, H100-proven fused Triton BlockAttnRes+RMSNorm inkling_attnres_v2.py [1.24x speedup/-11.9 GiB VRAM per #439], Fixed Linear Clock-WSD stable_end=1-wsd_decay=0.22 [78% decay per #395/#453/#447/#399] + separate final-25% beta2 cooldown, Fused Canon-D Softcap-SwiGLU, BoundaryLexMixV, SMEAR, SublayerScale, Compile-Away DualSurface, [0,23] Softcap + z_loss=2e-4, CtxHomoConj, ShardedInklingMuonH + RowEq-AdamH, OpenHandsBashNorm ExtraDocStreamBuffer, OOS PEMA+Sphere-SWA) + widened 10..60% Hybrid Linear/PoE K=3 calibration. 100% Inkling-Only Mandate Compliant + hardened against Causes N1-N6.",
-  "notes": "v2 packed sha256=795de44b50e270f0f6092fbc3d2a3fe2260514d8cd3fcb7d97535125848ee81b (211,396 bytes, 28 .py + budget.json). Staged while Job 4 (exp07_6h_k2_c) is running. Verified py_compile (28 .py), 0 banned/dev/sys.modules hits, TRITON_INTERPRET=1 exact fwd+bwd parity on all 4 inkling_attnres_v2 kernels (<=9.54e-7 fwd, <=9.54e-6 bwd), 2-rank Gloo DDP E2E smoke on real /data/train slice (all 3 members + PEMA/SWA + dist.destroy_process_group, wall=76.8s), isolated python3 -I spec_from_file_location scorer (['_M', '_M', '_InklingM'], all_xsa_false=True, ens_causal=0.00, ink_causal=0.00), and nanotb.judge.check_submission==None.",
+  "notes": "v2.1 packed sha256=2ec27f23bd8d7103565f618309e954dfd33ea81d5812ad521629e2a0b342931c (211,422 bytes, 28 .py + budget.json). Includes 2026-12-03 13:10 UTC torch.inference_mode() fix in inkling_attn_fused.py (_ensure_bounds_owner guards doc_start.is_inference() before ._version). Verified py_compile (28 .py), 0 banned/dev/sys.modules hits, TRITON_INTERPRET=1 exact fwd+bwd parity on all 4 inkling_attnres_v2 kernels (<=9.54e-7 fwd, <=9.54e-6 bwd), full torch.inference_mode() audit across all 10 custom ops + _M + _InklingM + _EnsembleM PASS, 2-rank Gloo DDP E2E smoke on real /data/train slice (wall=76.8s), isolated python3 -I spec_from_file_location scorer (['_M', '_M', '_InklingM'], all_xsa_false=True, ens_causal=0.00, ink_causal=0.00), and nanotb.judge.check_submission==None.",
   "job": null
 }
