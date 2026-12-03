@@ -511,11 +511,11 @@ def msg_gate_bwd(
 @msg_gate_bwd.register_fake
 def _(dy, h, m, cat_hm, rstd_h, rstd_m, g, w_down, w_forget, w_msg):
     return (
-        torch.empty_like(h),
-        torch.empty_like(m),
-        torch.empty_like(w_down),
-        torch.empty_like(w_forget),
-        torch.empty_like(w_msg),
+        torch.empty(h.shape, dtype=h.dtype, device=h.device),
+        torch.empty(m.shape, dtype=m.dtype, device=m.device),
+        torch.empty(w_down.shape, dtype=w_down.dtype, device=w_down.device),
+        torch.empty(w_forget.shape, dtype=w_forget.dtype, device=w_forget.device),
+        torch.empty(w_msg.shape, dtype=w_msg.dtype, device=w_msg.device),
     )
 
 
@@ -754,8 +754,12 @@ def msg_gate_ln_bwd(
 @msg_gate_ln_bwd.register_fake
 def _(dout, h, m, cat_hm, rstd_h, rstd_m, g, rstd_y, w_down, w_forget, w_msg, ln_w):
     return (
-        torch.empty_like(h), torch.empty_like(m),
-        torch.empty_like(w_down), torch.empty_like(w_forget), torch.empty_like(w_msg), torch.empty_like(ln_w),
+        torch.empty(h.shape, dtype=h.dtype, device=h.device),
+        torch.empty(m.shape, dtype=m.dtype, device=m.device),
+        torch.empty(w_down.shape, dtype=w_down.dtype, device=w_down.device),
+        torch.empty(w_forget.shape, dtype=w_forget.dtype, device=w_forget.device),
+        torch.empty(w_msg.shape, dtype=w_msg.dtype, device=w_msg.device),
+        torch.empty(ln_w.shape, dtype=ln_w.dtype, device=ln_w.device),
     )
 
 
@@ -977,12 +981,15 @@ def _(
     rstd_h, rstd_qm, rstd_km, rstd_vm, gq, gk, gv, rstd_yq, rstd_yk, rstd_yv,
     wq_d, wq_f, wq_m, wk_d, wk_f, wk_m, wv_d, wv_f, wv_m, ln_w,
 ):
-    return (
-        torch.empty_like(h_in), torch.empty_like(qm), torch.empty_like(km), torch.empty_like(vm),
-        torch.empty_like(wq_d), torch.empty_like(wq_f), torch.empty_like(wq_m),
-        torch.empty_like(wk_d), torch.empty_like(wk_f), torch.empty_like(wk_m),
-        torch.empty_like(wv_d), torch.empty_like(wv_f), torch.empty_like(wv_m),
-        torch.empty_like(ln_w),
+    return tuple(
+        torch.empty(t.shape, dtype=t.dtype, device=t.device)
+        for t in (
+            h_in, qm, km, vm,
+            wq_d, wq_f, wq_m,
+            wk_d, wk_f, wk_m,
+            wv_d, wv_f, wv_m,
+            ln_w,
+        )
     )
 
 

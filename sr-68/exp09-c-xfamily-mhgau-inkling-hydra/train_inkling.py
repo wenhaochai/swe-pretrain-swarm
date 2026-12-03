@@ -3691,10 +3691,11 @@ def _run_main(argv=None):
             if int(args.wd_emb_anneal) == 2:
                 wd_emb_scale_cur = max(0.05, float(ratio))
             elif int(args.wd_emb_anneal) == 1:
+                stable_end_wd = max(0.0, 1.0 - float(args.wsd_decay))
                 wd_emb_scale_cur = (
                     1.0
-                    if t_frac_sched <= args.wsd_decay
-                    else max(0.05, 1.0 - (t_frac_sched - args.wsd_decay) / max(1e-6, 1.0 - args.wsd_decay))
+                    if t_frac_sched <= stable_end_wd
+                    else max(0.05, 1.0 - (t_frac_sched - stable_end_wd) / max(1e-6, float(args.wsd_decay)))
                 )
             else:
                 wd_emb_scale_cur = 1.0
