@@ -1,0 +1,484 @@
+[
+ {
+  "n": 129,
+  "d": 1024,
+  "depth": 2,
+  "scale": 1.0,
+  "joint": {
+   "query": {
+    "changed": 2649,
+    "count": 3072,
+    "max_abs": 3.814697265625e-06,
+    "rel_l2": 2.1300138541846536e-07
+   },
+   "partial": {
+    "changed": 13,
+    "count": 132096,
+    "max_abs": 0.015625,
+    "rel_l2": 5.253259587334469e-05
+   },
+   "history0": {
+    "changed": 16,
+    "count": 132096,
+    "max_abs": 0.00390625,
+    "rel_l2": 1.5887675544945523e-05
+   },
+   "history1": {
+    "changed": 16,
+    "count": 132096,
+    "max_abs": 0.001953125,
+    "rel_l2": 7.9361625466845e-06
+   }
+  },
+  "lanes": [
+   {
+    "lane": 0,
+    "ordered": {
+     "query": {
+      "changed": 891,
+      "count": 1024,
+      "max_abs": 3.814697265625e-06,
+      "rel_l2": 2.1873771061109437e-07
+     },
+     "partial": {
+      "changed": 19,
+      "count": 132096,
+      "max_abs": 0.00390625,
+      "rel_l2": 2.637739453348331e-05
+     },
+     "history0": {
+      "changed": 9,
+      "count": 132096,
+      "max_abs": 0.001953125,
+      "rel_l2": 1.412357778463047e-05
+     },
+     "history1": {
+      "changed": 12,
+      "count": 132096,
+      "max_abs": 0.001953125,
+      "rel_l2": 1.2951650205650367e-05
+     }
+    },
+    "repaired_one": {
+     "query": {
+      "changed": 0,
+      "count": 1024,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "partial": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history0": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history1": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     }
+    }
+   },
+   {
+    "lane": 1,
+    "ordered": {
+     "query": {
+      "changed": 863,
+      "count": 1024,
+      "max_abs": 3.814697265625e-06,
+      "rel_l2": 2.0518113785783498e-07
+     },
+     "partial": {
+      "changed": 12,
+      "count": 132096,
+      "max_abs": 0.001953125,
+      "rel_l2": 1.1051411092921626e-05
+     },
+     "history0": {
+      "changed": 10,
+      "count": 132096,
+      "max_abs": 0.00390625,
+      "rel_l2": 2.428752304695081e-05
+     },
+     "history1": {
+      "changed": 20,
+      "count": 132096,
+      "max_abs": 0.00390625,
+      "rel_l2": 2.7564927222556435e-05
+     }
+    },
+    "repaired_one": {
+     "query": {
+      "changed": 0,
+      "count": 1024,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "partial": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history0": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history1": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     }
+    }
+   },
+   {
+    "lane": 2,
+    "ordered": {
+     "query": {
+      "changed": 895,
+      "count": 1024,
+      "max_abs": 3.337860107421875e-06,
+      "rel_l2": 2.165826487043887e-07
+     },
+     "partial": {
+      "changed": 11,
+      "count": 132096,
+      "max_abs": 0.0001220703125,
+      "rel_l2": 1.2483609452829114e-06
+     },
+     "history0": {
+      "changed": 11,
+      "count": 132096,
+      "max_abs": 0.0009765625,
+      "rel_l2": 6.9246207203832455e-06
+     },
+     "history1": {
+      "changed": 12,
+      "count": 132096,
+      "max_abs": 0.001953125,
+      "rel_l2": 1.5858749975450337e-05
+     }
+    },
+    "repaired_one": {
+     "query": {
+      "changed": 0,
+      "count": 1024,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "partial": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history0": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history1": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     }
+    }
+   }
+  ]
+ },
+ {
+  "n": 129,
+  "d": 1024,
+  "depth": 4,
+  "scale": 1.0,
+  "joint": {
+   "query": {
+    "changed": 2658,
+    "count": 3072,
+    "max_abs": 3.814697265625e-06,
+    "rel_l2": 2.1479360157172778e-07
+   },
+   "partial": {
+    "changed": 12,
+    "count": 132096,
+    "max_abs": 0.001953125,
+    "rel_l2": 1.2997436897421721e-05
+   },
+   "history0": {
+    "changed": 12,
+    "count": 132096,
+    "max_abs": 0.001953125,
+    "rel_l2": 1.2182842510810588e-05
+   },
+   "history1": {
+    "changed": 11,
+    "count": 132096,
+    "max_abs": 0.001953125,
+    "rel_l2": 1.0438823665026575e-05
+   },
+   "history2": {
+    "changed": 14,
+    "count": 132096,
+    "max_abs": 0.001953125,
+    "rel_l2": 1.1107078535133041e-05
+   },
+   "history3": {
+    "changed": 11,
+    "count": 132096,
+    "max_abs": 0.0078125,
+    "rel_l2": 3.717244908330031e-05
+   }
+  },
+  "lanes": [
+   {
+    "lane": 0,
+    "ordered": {
+     "query": {
+      "changed": 893,
+      "count": 1024,
+      "max_abs": 3.814697265625e-06,
+      "rel_l2": 2.2937733490380197e-07
+     },
+     "partial": {
+      "changed": 16,
+      "count": 132096,
+      "max_abs": 0.000244140625,
+      "rel_l2": 2.9127875222911825e-06
+     },
+     "history0": {
+      "changed": 7,
+      "count": 132096,
+      "max_abs": 0.0009765625,
+      "rel_l2": 1.3375199159781914e-05
+     },
+     "history1": {
+      "changed": 11,
+      "count": 132096,
+      "max_abs": 0.001953125,
+      "rel_l2": 1.7797066902858205e-05
+     },
+     "history2": {
+      "changed": 10,
+      "count": 132096,
+      "max_abs": 0.0001220703125,
+      "rel_l2": 1.0850053513422608e-06
+     },
+     "history3": {
+      "changed": 7,
+      "count": 132096,
+      "max_abs": 0.00048828125,
+      "rel_l2": 4.088620244147023e-06
+     }
+    },
+    "repaired_one": {
+     "query": {
+      "changed": 0,
+      "count": 1024,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "partial": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history0": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history1": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history2": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history3": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     }
+    }
+   },
+   {
+    "lane": 1,
+    "ordered": {
+     "query": {
+      "changed": 864,
+      "count": 1024,
+      "max_abs": 3.337860107421875e-06,
+      "rel_l2": 2.067021682705672e-07
+     },
+     "partial": {
+      "changed": 14,
+      "count": 132096,
+      "max_abs": 0.0001220703125,
+      "rel_l2": 1.0618073247314896e-06
+     },
+     "history0": {
+      "changed": 6,
+      "count": 132096,
+      "max_abs": 0.0009765625,
+      "rel_l2": 1.0092438969877549e-05
+     },
+     "history1": {
+      "changed": 14,
+      "count": 132096,
+      "max_abs": 0.0001220703125,
+      "rel_l2": 1.2866731822214206e-06
+     },
+     "history2": {
+      "changed": 15,
+      "count": 132096,
+      "max_abs": 0.0009765625,
+      "rel_l2": 8.799447641649749e-06
+     },
+     "history3": {
+      "changed": 10,
+      "count": 132096,
+      "max_abs": 0.000244140625,
+      "rel_l2": 2.117271833412815e-06
+     }
+    },
+    "repaired_one": {
+     "query": {
+      "changed": 0,
+      "count": 1024,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "partial": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history0": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history1": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history2": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history3": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     }
+    }
+   },
+   {
+    "lane": 2,
+    "ordered": {
+     "query": {
+      "changed": 901,
+      "count": 1024,
+      "max_abs": 3.814697265625e-06,
+      "rel_l2": 2.091736917009257e-07
+     },
+     "partial": {
+      "changed": 7,
+      "count": 132096,
+      "max_abs": 6.103515625e-05,
+      "rel_l2": 5.681243919752887e-07
+     },
+     "history0": {
+      "changed": 12,
+      "count": 132096,
+      "max_abs": 0.001953125,
+      "rel_l2": 2.0451410819077864e-05
+     },
+     "history1": {
+      "changed": 14,
+      "count": 132096,
+      "max_abs": 0.001953125,
+      "rel_l2": 1.9717364921234548e-05
+     },
+     "history2": {
+      "changed": 9,
+      "count": 132096,
+      "max_abs": 0.000244140625,
+      "rel_l2": 2.179601779062068e-06
+     },
+     "history3": {
+      "changed": 10,
+      "count": 132096,
+      "max_abs": 0.0009765625,
+      "rel_l2": 1.0612171536195092e-05
+     }
+    },
+    "repaired_one": {
+     "query": {
+      "changed": 0,
+      "count": 1024,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "partial": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history0": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history1": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history2": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     },
+     "history3": {
+      "changed": 0,
+      "count": 132096,
+      "max_abs": 0.0,
+      "rel_l2": 0.0
+     }
+    }
+   }
+  ]
+ }
+]
