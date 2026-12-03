@@ -1,7 +1,6 @@
-"""Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW U-GAU
+"""Inkling 2 Mini (1-pass unlooped) + Fourier-FA3 + Block AttnRes + SublayerScale + Boundary8 LexMix
 + `IsoHomoCopyTikTok` + 396-CTA Branchless BF16 SMEM `HomoConj-CE` + Sync-Free `TF-MTP-{2,3}`
-+ Zero-Padding 2-Bucket ZeRO-1 `ShardedSplitMuonH` + Horizon-b2 SDE Critical-Batch
-+ DualSurface + RowEq-AdamH + GoldenPartTile + Geodesic-Integral-Matched AIR + AdamC (`sr-43/exp10`).
++ ZeRO-1 `ShardedInklingMuonH` + DualSurface + RowEq-AdamH + GoldenPartTile + WSD + AdamC (`sr-43/exp16`).
 """
 import os
 
@@ -97,7 +96,7 @@ def parse():
     ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,8192,2048,-1,1024,2048,4096,8192,-1,1024,2048,4096,8192,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--layers", type=int, default=12)
-    ap.add_argument("--arch", type=str, default="inkling_2_mini", choices=["inkling_2_mini", "mhgau"])
+    ap.add_argument("--arch", type=str, default="inkling_2_mini", choices=["inkling_2_mini"])
     ap.add_argument("--num_passes", type=int, default=1)
     ap.add_argument("--core_start", type=int, default=3)
     ap.add_argument("--core_end", type=int, default=9)
@@ -250,7 +249,7 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--m2_arch", type=str, default="inkling_2_mini", choices=["inkling_2_mini", "mhgau"])
+    ap.add_argument("--m2_arch", type=str, default="inkling_2_mini", choices=["inkling_2_mini"])
     ap.add_argument("--m2_layers", type=int, default=12)
     ap.add_argument("--m2_hidden", type=int, default=1024)
     ap.add_argument("--m2_mlp_dim", type=int, default=3072)
@@ -2968,7 +2967,7 @@ def _run_main():
         has_conj_vocab = (n_conj_pairs > 0) and (args.beta_conj_max > 0.0)
         anneal_min_dead = 1.0 if anneal_min >= 0.999 else 0.25
         anneal_min_src = 1.0 if anneal_min >= 0.999 else 0.50
-        use_direct_leaf = (device.type == "cuda") or (M.TK._TRITON_CPU and M.TK._HAS_TRITON)
+        use_direct_leaf = (device.type == "cuda")
 
         if rank == 0:
             os.makedirs(args.out, exist_ok=True)
@@ -3002,7 +3001,7 @@ def _run_main():
                 flush=True,
             )
 
-        # Build member specifications (`1` single model, `2` diverse MHGAU ensemble, `3` cross-family MHGAU + Inkling2Mini ensemble)
+        # Build member specifications (`1` single Inkling2Mini model, or multi-member Inkling2Mini ensemble)
         n_ens = max(1, min(3, int(args.ensemble)))
         if n_ens == 1:
             ens_fracs = [1.0]
@@ -3056,13 +3055,29 @@ def _run_main():
             member_specs.append(
                 {
                     "idx": 1,
-                    "arch": "mhgau",
+                    "arch": "inkling_2_mini",
                     "layers": int(args.m1_layers),
                     "hidden": int(args.m1_hidden) if int(args.m1_hidden) > 0 else int(args.hidden),
                     "mlp_dim": int(args.m1_mlp_dim),
                     "heads": int(args.m1_heads) if int(args.m1_heads) > 0 else int(args.heads),
                     "kv_heads": int(args.m1_kv_heads) if int(args.m1_kv_heads) > 0 else int(args.kv_heads),
                     "head_dim": int(args.m1_head_dim) if int(args.m1_head_dim) > 0 else int(args.head_dim),
+                    "num_passes": int(args.num_passes),
+                    "core_start": int(args.core_start),
+                    "core_end": int(args.core_end),
+                    "attn_res_block": int(args.attn_res_block),
+                    "checkpoint_loop": bool(args.checkpoint_loop),
+                    "sliding_window": int(args.sliding_window),
+                    "attn_mode": str(args.attn_mode),
+                    "fourier_near": int(args.fourier_near),
+                    "fourier_nfreq": int(args.fourier_nfreq),
+                    "use_xsa_full": bool(args.use_xsa_full),
+                    "use_sublayer_scale": bool(args.use_sublayer_scale),
+                    "attn_scale_init": float(args.attn_scale_init),
+                    "mlp_scale_init": float(args.mlp_scale_init),
+                    "lexmix_mode": str(args.lexmix_mode),
+                    "lexmix_gate_dim": int(args.lexmix_gate_dim),
+                    "lexmix_gate_bias": float(args.lexmix_gate_bias),
                     "window_schedule": m1_ws,
                     "seed": int(args.seed) + int(args.m1_seed_delta),
                     "lr_mult": float(args.m1_lr_mult) if float(args.m1_lr_mult) > 0.0 else float(args.lr_mult),
@@ -3226,8 +3241,8 @@ def _run_main():
         def train_one_member(spec: dict):
             nonlocal loader
             m_idx = spec["idx"]
-            m_arch = str(spec.get("arch", "mhgau"))
-            is_inkling = (m_arch == "inkling_2_mini")
+            m_arch = "inkling_2_mini"
+            is_inkling = True
             m_layers = spec["layers"]
             m_hidden = spec["hidden"]
             m_mlp_dim = spec["mlp_dim"]
@@ -3384,46 +3399,7 @@ def _run_main():
                 model = IT.Inkling2Mini(mcfg).to(device)
                 model.reset_parameters(m_seed)
             else:
-                mcfg = dict(
-                    M.CONFIG,
-                    arch="mhgau",
-                    vocab=ctok.vocab_size,
-                    bos_id=ctok.bos_id,
-                    eos_id=ctok.eos_id,
-                    eot_id=eot_id,
-                    layers=m_layers,
-                    hidden=m_hidden,
-                    mlp_dim=m_mlp_dim,
-                    heads=m_heads,
-                    kv_heads=m_kv_heads,
-                    gate_groups=args.gate_groups,
-                    head_dim=m_head_dim,
-                    rope_dim=args.rope_dim,
-                    seq_len=T_final,
-                    short_window=args.short_window,
-                    window_pattern=args.window_pattern,
-                    window_schedule=m_win_sched,
-                    rope_theta=args.rope_theta,
-                    unet_skips=bool(args.unet_skips),
-                    global_shift_nope=bool(args.global_shift_nope),
-                    diag_beta_low=args.diag_beta_low,
-                    diag_beta_high=args.diag_beta_high,
-                    use_ctw_isocopy=bool(args.use_ctw_isocopy),
-                    use_holo=bool(args.use_holo),
-                    use_lexmix_v=bool(args.use_lexmix_v),
-                    use_ssmax=bool(args.use_ssmax),
-                    use_ptr_sink=bool(args.use_ptr_sink),
-                    use_recency=bool(args.use_recency),
-                    use_lexsym_init=bool(args.use_lexsym_init),
-                    s_iso_init=float(args.s_iso_init),
-                    ctw0_diag_init=float(args.ctw0_diag_init),
-                    ctw0_bias_init=float(args.ctw0_bias_init),
-                    holo_gammas=holo_gammas,
-                    atom_init=float(args.atom_init),
-                    emb_drop=float(args.emb_drop),
-                )
-                model = M.MHGAU(mcfg).to(device)
-                model.reset_parameters(m_seed)
+                raise ValueError(f"Unsupported arch={m_arch!r}; only inkling_2_mini is supported.")
             surf_rows_head = None
             if bool(args.surface_emb) or bool(args.use_surf_head):
                 import lexical
@@ -3505,14 +3481,7 @@ def _run_main():
                 )
                 rope_cos, rope_sin = None, None
             else:
-                opt = OZ.ShardedSplitMuonH(
-                    model, rank=rank, world=world,
-                    horizon_b2=bool(args.horizon_b2),
-                    mom_warm_steps=200,
-                    emb_wd=float(args.emb_wd),
-                    head_row_eq=float(args.head_row_eq),
-                )
-                rope_cos, rope_sin = M.rope_tables(T_final, args.rope_dim, args.rope_theta, device)
+                raise ValueError(f"Unsupported arch={m_arch!r}; only inkling_2_mini is supported.")
             if args.compile and device.type == "cuda":
                 opt.warmup_compiled_helpers()
 
@@ -3855,7 +3824,7 @@ def _run_main():
                     f"params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
                     f"drop=(emb={args.emb_drop},head={args.head_drop}) emb_wd={args.emb_wd} swa_k={args.swa_k} "
                     f"budget={m_budget_s:.1f}s hard_wall={hard_wall_s:.1f}s FA3=(glob={fa3_glob},win={fa3_win}) "
-                    f"triton_trunk={M.TK._HAS_TRITON} smem_ce={smem_ok} stages={[(t, b, e) for (t, b, e) in stages]}",
+                    f"inkling_fa3={(fa3_glob, fa3_win)} smem_ce={smem_ok} stages={[(t, b, e) for (t, b, e) in stages]}",
                     flush=True,
                 )
 
@@ -4582,7 +4551,7 @@ def _run_main():
                     "retok_s": round(retok_stats["retok_s"], 2),
                     "pretag_s": round(pretag_s, 2),
                     "meta_s": round(meta_s, 2),
-                    "triton_trunk": bool(M.TK._HAS_TRITON),
+                    "inkling_trunk": True,
                     "conj_stats": conj_stats,
                     "selection": sel_stats,
                     "probe_counts": [int(x) for x in probe_counts.tolist()],
