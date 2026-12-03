@@ -260,10 +260,11 @@ class AsyncMetadataScanner:
         return self._proc.poll() is not None
 
     def _find_source(self):
-        for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
-            p = os.path.join(self.split_dir, fn)
-            if os.path.isfile(p):
-                return p
+        for base in (self.split_dir, os.path.join(self.split_dir, "train")):
+            for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
+                p = os.path.join(base, fn)
+                if os.path.isfile(p):
+                    return p
         return None
 
     def join(self):
@@ -1231,6 +1232,10 @@ def pretag_corpus_parallel(
 
 
 def load_source_tokens(split_dir: str):
+    if not os.path.isfile(os.path.join(split_dir, "tokens.bin")) and os.path.isfile(
+        os.path.join(split_dir, "train", "tokens.bin")
+    ):
+        split_dir = os.path.join(split_dir, "train")
     toks = np.memmap(os.path.join(split_dir, "tokens.bin"), dtype=np.uint32, mode="r")
     off = np.load(os.path.join(split_dir, "offsets.npy"))
     return toks, off

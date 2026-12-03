@@ -876,16 +876,21 @@ def main():
 
     # ------------------------------------------------------------------ 1. Load source tokens + AsyncMetadataScanner
     t_setup0 = time.perf_counter()
-    src_toks, src_offs = DU.load_source_tokens(args.data)
+    _train_sub = os.path.join(args.data, "train")
+    train_dir = _train_sub if os.path.isfile(os.path.join(_train_sub, "tokens.bin")) else args.data
+    src_toks, src_offs = DU.load_source_tokens(train_dir)
     n_src_docs = len(src_offs)
     meta_scanner = None
     if rank == 0:
-        meta_scanner = DU.AsyncMetadataScanner(args.data, expected_n=n_src_docs, timeout_s=args.meta_timeout_s)
+        meta_scanner = DU.AsyncMetadataScanner(train_dir, expected_n=n_src_docs, timeout_s=args.meta_timeout_s)
 
     _data_abs = os.path.abspath(args.data)
+    _train_abs = os.path.abspath(train_dir)
     src_tok_path = M.resolve_tokenizer_path(
-        os.path.join(_data_abs, "tokenizer.json"),
         os.path.join(_data_abs, "tokenizer", "tokenizer.json"),
+        os.path.join(_data_abs, "tokenizer.json"),
+        os.path.join(_train_abs, "tokenizer.json"),
+        os.path.join(os.path.dirname(_train_abs), "tokenizer", "tokenizer.json"),
         os.path.join(os.path.dirname(_data_abs), "tokenizer", "tokenizer.json"),
     )
     src_dec = DU.SourceDecoder(src_tok_path)
@@ -1136,11 +1141,17 @@ def main():
 
     if bool(args.extra_enable):
         data_real = os.path.realpath(args.data)
+        train_real = os.path.realpath(train_dir)
         if args.extra_dir:
             extra_dir = args.extra_dir
         else:
             extra_dir = ""
-            for cand_ex in (os.path.join(data_real, "extra"), os.path.join(data_real, "train", "extra")):
+            for cand_ex in (
+                os.path.join(train_dir, "extra"),
+                os.path.join(train_real, "extra"),
+                os.path.join(data_real, "extra"),
+                os.path.join(data_real, "train", "extra"),
+            ):
                 if os.path.isdir(cand_ex):
                     extra_dir = cand_ex
                     break
@@ -1176,7 +1187,7 @@ def main():
                     traceback.print_exc()
             # Collective-safe all-rank parallel DDP discovery (`~1.2 s` on 8 ranks across all subsets)
             disc_info = ES.discover_extra_subsets(
-                data_real,
+                train_real,
                 extra_dir,
                 prim_sample_texts=sample_txts,
                 prim_has_res1=has_r1,
