@@ -1,0 +1,28 @@
+{
+  "agent": "sr-31",
+  "campaign": "speedrun",
+  "track": "Group B: Data Efficiency",
+  "experiment": "exp13c-dataref-v2-treat15m",
+  "control_ref": "sr-31/exp13-dataref-v2-ctrl15m@0702207b",
+  "base": "/opt/start/data_ref (v2: 12L x D=1024 Inkling 2 Mini single-pass, 228.2M params; 12/12 trunk/kernel/opt/lexical/budget files SHA-256 identical)",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "test_time_adaptation": false,
+  "local_ablation": {
+    "model": "Real Inkling2Mini + DualSurface unseen-repo <tool_args> BPB (2 seeds: 42, 137)",
+    "round1_qmc_copysafe": {
+      "seed_42": {"A0_ref": 1.90782, "A1_qmc_copysafe": 1.82170, "delta_bpb": -0.08612},
+      "seed_137": {"A0_ref": 1.92457, "A1_qmc_copysafe": 1.85171, "delta_bpb": -0.07286},
+      "mean_delta_bpb": -0.07949,
+      "wins": "2/2"
+    },
+    "round2_transduce_k8pack": {
+      "seed_42": {"B0_exp13b": 1.66477, "B1_copysafe_ramp_rejected": 1.66326, "B2_trans_k8_accepted": 1.65148, "B3_nosysstrip_rejected": 1.65845},
+      "seed_137": {"B0_exp13b": 1.69123, "B1_copysafe_ramp_rejected": 1.69651, "B2_trans_k8_accepted": 1.66820, "B3_nosysstrip_rejected": 1.74001},
+      "mean_delta_vs_exp13b": -0.01816,
+      "single_factor_delta_B2_minus_B1": -0.02004,
+      "wins": "2/2"
+    }
+  },
+  "description": "15m data_ref v2 data-efficiency treatment: (1) Zero-GIL /dev/shm SPSC ExtraWindowStream + rank-sync SplitMix64 should_use_extra + _PAD_STRIDE=1024 (0 FA3 far-field dummy pad tokens); (2) Preflight-overlapped AsyncMetadataScanner + 4-thread auto_discover_subsets + bit-exact 2.07x retok & 6.2x pretag + lean singleton holdout (holdout_docs=64, post_reserve_s=18.0); (3) 2/2-seed validated dataset-agnostic dynamic schema transduction + K=8 Best-Fit <T extra packing + Weyl QMC <tool_args> windowing + CopySafe W=2048."
+}
