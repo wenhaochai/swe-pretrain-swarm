@@ -1,5 +1,5 @@
-Question: does the two-window training-holdout BPB proxy lose target coverage mainly through window truncation or membership differences from official spans?
-GPU job 1 (12→18) queued at 09:20 UTC Dec 3. Matched full-depth control nanotb/425 tool-argument BPB 0.15913126 in 3408.81 s.
-CPU audit: 48 deterministic native TRAIN sessions, excluded from fitting along with the rest of their 128-session panel. Official decode_offsets and masks vs production tagger and two windows; no model logits.
-Result: 181,925 included official argument targets, zero in-window membership mismatches. 65,640 of 247,565 targets (26.51%) fall after the two-window limit, across 20/48 sessions. Not the job-specific panel or a BPB estimate.
-Next: verify terminal job 1 before dispatching original fixed-12. If testing more representative holdout windows, compare at fixed window count instead of changing tagger or making validation more expensive.
+Hypothesis: sampling a later holdout window by tagged argument bytes will lower exhaustive-loss estimation error versus uniform tail-window sampling.
+Job 1 (progressive 12→18) queued 09:33 UTC Dec 3; matched control nanotb/425 tool-argument BPB 0.15913126 in 3408.81 s. No second dispatch.
+Use same 48 held TRAIN sessions as c035b2882, smoothed unigram fitted on 64 disjoint sessions. First window fixed; evaluate one drawn nonempty tail window, estimate total loss by inverse inclusion probability over a known full-byte denominator.
+Report exact sampling RMSE under independent per-session draws and first-two signed error vs exhaustive panel; compare evaluated window counts. No neural likelihood, wall time or transfer claim.
+Next: record aggregate results; never change matched depth archives. Verify terminal job 1 before submitting the original fixed-12 follow-up.
