@@ -1,5 +1,5 @@
-Hypothesis: frozen top-two-gap bins may beat one global inverse temperature on the full sysmacro model; quality untested.
-Source: sr-52/inkling2-sysmacro-bincal@af105deb, full recipe in sr-52/inkling2-sysmacro-bincal/recipe (two_bin/static/none).
-CPU evidence: dense distributed fit oracle, narrow 24L train/score reload and component timing; prereg #189d404, result #170c009.
-Last submission on this branch: none; no pending job or expected GPU score. Parent owns control and primary macro.
-Next: keep parked. If primary results warrant it, measure incremental fit/score cost on target hardware before a matched run.
+Hypothesis: a frozen scale keyed by the current input ID can improve over global calibration without scanning scoring logits (#87df2fd).
+Recipe: sr-52/inkling2-sysmacro-idcal@6162d622; train-only, clocked 31-point fit, 64 global pseudo-targets, pre-head scale, no adaptation.
+CPU result #72b7eca (prereg #ce57235): Gloo/dense agreement; real train smoke took identity, synthetic fit/reload passed; BF16 pre/post are not identical.
+Last submission on this branch: none. No GPU, dev access, timing guarantee, or production quality result.
+Decision: parked. The next official job remains plain macro; do not bundle calibration.

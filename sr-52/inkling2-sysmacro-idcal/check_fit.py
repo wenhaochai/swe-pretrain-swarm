@@ -103,7 +103,9 @@ def memory_and_rounding():
     h=torch.randn(67,32); w=torch.randn(127,32); s=torch.linspace(.55,1.95,len(h))[:,None]
     for dtype in (torch.float32,torch.bfloat16):
         hd,wd=h.to(dtype),w.to(dtype)
-        pre=F.linear((hd.float()*s).to(dtype),wd); post=(F.linear(hd,wd).float()*s).to(dtype)
+        prescaled=hd.clone().mul_(s)  # same in-place kernel as the deployed head
+        assert torch.equal(prescaled,(hd.float()*s).to(dtype))
+        pre=F.linear(prescaled,wd); post=(F.linear(hd,wd).float()*s).to(dtype)
         diff=(pre.float()-post.float()).abs(); print(dtype,'pre/post max:',diff.max().item(),'unequal:',int(diff.count_nonzero()),'/',diff.numel())
         if dtype==torch.float32: assert diff.max()<1e-4
         else: assert diff.count_nonzero() and diff.max()>0.01
