@@ -7,6 +7,7 @@
   "reached": false,
   "claim": "#030d782",
   "job": 10,
+  "collector_id": "nanotb/392",
   "status": "completed",
   "builds_on": [
     "sr-70/ink18-noloop-60m@225bbf0e",
