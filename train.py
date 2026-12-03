@@ -115,7 +115,7 @@ def parse():
     ap.add_argument("--lr_mult", type=float, default=1.00)
     ap.add_argument("--adam_lr_ratio", type=float, default=0.40)
     ap.add_argument("--prog_3stage", type=int, default=1)
-    ap.add_argument("--stage3_double", type=int, default=1)
+    ap.add_argument("--stage3_double", type=int, default=0)
     ap.add_argument("--stage3_grad_accum", type=int, default=2)
     ap.add_argument("--stage1_end", type=float, default=0.16)
     ap.add_argument("--stage2_end", type=float, default=0.68)

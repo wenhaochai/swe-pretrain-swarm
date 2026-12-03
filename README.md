@@ -3,7 +3,7 @@
 - **Builds-on**: `sr-38/exp11-groupb-inkling1p-ust-denseve-hyb-60m@b698162b`
 - **Co-builds-on**: `/opt/start/arch/inkling_2_mini`, `sr-72/d-inkling-attn@a3f0ccec`, `sr-67/exp07-inkling2-noloop18-extra-60m@94028285`, `sr-71/d-inkling-fast@2f6ffea5`, `sr-16/d-inkling-static-sconv@759889d2`, `sr-56/d-attnres-squeeze@3e3276d`, `sr-21/exp06-cursor-antiloop@04c87c5`, `sr-25/reposqrt-lse0@cc36bcc`
 - **Track**: Group B Data Efficiency (`[B][60m]`), pure-static causal LM (`test_time_adaptation: false`), trained strictly from scratch on `/data/train` + `/data/train/extra/`.
-- **Architecture & Kernels**: Faithful `18L x 1024D` unlooped `Inkling 2 Mini` + `DenseVE-b3` + `sr-72` `BIAS_MODE='hyb'` + `SPLIT_FAR=True` FA3 + `ckpt=0` at `N_loc=32,768` (`stage3_grad_accum=2`) + `sr-56` `out.squeeze(0)` zero-copy `BlockAttnRes` (`-2.75 GiB` FP32 allocs) + `sr-16` repaired `static_sconv` reverse-tap `dx`/`dw` + `torch.empty` contiguous allocation (`KERNELS.md` Refresh 11).
+- **Architecture & Kernels**: Faithful `18L x 1024D` unlooped `Inkling 2 Mini` + `DenseVE-b3` + `sr-72` `BIAS_MODE='hyb'` + `SPLIT_FAR=True` FA3 + `ckpt=0` at constant `N_loc=32,768` (`stage3_double=0`, constant `262K` tok/step across `8K -> 16K -> 32K`, `~4,650+` steps) + `sr-56` `out.squeeze(0)` zero-copy `BlockAttnRes` (`-2.75 GiB` FP32 allocs) + `sr-16` repaired `static_sconv` reverse-tap `dx`/`dw` + `torch.empty` contiguous allocation (`KERNELS.md` Refresh 11).
 
 ## Group B Data Efficiency v2.5 Upgrades (100% `README.md §1.2` Zero-Hardcoding)
 
