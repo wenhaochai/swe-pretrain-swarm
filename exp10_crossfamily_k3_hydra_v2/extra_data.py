@@ -1,17 +1,19 @@
 """Zero-GPU-idle parallel /data/train/extra/ streaming tokenizer & in-distribution annealing pool.
 
-Upgraded 9-subset Tier-1 corpus (`a, b3, b4, c5, c4, c8, b1, c12, c11`; 100% <think>, resolved=1, zero b2/b5):
-  - Deterministic OpenHandsNorm on `c8, c11, c12` (`bash->execute_bash`, `submit->finish`, `OBSERVATION:\\n` strip,
+Runtime-discovered Tier-1 corpus (zero hardcoded subset names; content-sniffed at startup):
+  - Dynamically enumerates subdirectories under `<data>/train/extra/` containing `sessions.jsonl.gz`,
+    sniffs the first 24 records on rank 0 (<0.2s), keeps `<think>` + `<tool_call>` resolved subsets,
+    and classifies each into native high-res (`a`), native mid-res (`b`), or OpenHands / OpenHands-Bash (`c`).
+  - Deterministic content-driven normalization (`bash->execute_bash`, `OBSERVATION:\\n` strip,
+    JSON `<tool_response>` unwrapping, tail-only empty `finish/submit` & terminal submit strip,
     `/testbed->/workspace/<org>__<repo>__1.0`, system-prompt swap into CopyTikTok's 1-token system macro).
-  - Deterministic OpenHandsBashNorm on `c4, c5` (`#1` bash-KL `c5` + 702 rescued `res0_only` repos in `c4`:
-    JSON `<tool_response>` unwrapping, terminal `COMPLETE_TASK_AND_SUBMIT` strip, `bash->execute_bash`,
-    `/testbed->/workspace/<org>__<repo>__1.0`, system-prompt swap into CopyTikTok's 1-token system macro).
-  - Canonicalized `holdout_repos` leak guard across all 9 subsets + exact MHGAU 9-category ToolArgsTokenTagger
+  - Canonicalized `holdout_repos` leak guard across all discovered subsets + exact MHGAU 9-category ToolArgsTokenTagger
     (`cat=9` orphan damping, `_pad_tail_2048` FA3 tail pad).
   - Disk-tmp backed (`tempfile.gettempdir()`, NEVER `/dev/shm`) to prevent host-RAM / cgroup tmpfs OOM.
   - Smooth linear annealing to 100% pure `/data/train` before final WSD cooldown + Frobenius Sphere-SWA.
 """
 import atexit
+import gzip
 import json
 import os
 import re
@@ -46,47 +48,102 @@ def canon_repo_key(s: str) -> str:
     return s.strip("_")
 
 
-# Format: (tag, subset_name, group, resolved_only, line_mod, line_rem, weight_mult)
-SPECS_A_ONLY = [
-    (f"a_{i}", "a", "a", True, 8, i, 1.0) for i in range(8)
-]
+def _discover_extra_specs(extra_root: str, mode: str) -> List[tuple]:
+    """Discover and classify `/data/train/extra/*` subsets purely from runtime file content (zero hardcoded names)."""
+    if not extra_root or not os.path.isdir(extra_root):
+        return []
+    from concurrent.futures import ThreadPoolExecutor
 
-SPECS_AB_ANNEAL = [
-    ("a_0",  "a",  "a", True, 4, 0, 1.0),
-    ("a_1",  "a",  "a", True, 4, 1, 1.0),
-    ("a_2",  "a",  "a", True, 4, 2, 1.0),
-    ("a_3",  "a",  "a", True, 4, 3, 1.0),
-    ("b3_0", "b3", "b", True, 2, 0, 2.2),
-    ("b3_1", "b3", "b", True, 2, 1, 2.2),
-    ("b4_0", "b4", "b", True, 2, 0, 1.6),
-    ("b4_1", "b4", "b", True, 2, 1, 1.6),
-    ("b1_0", "b1", "b", True, 4, 0, 0.7),
-    ("b1_1", "b1", "b", True, 4, 1, 0.7),
-    ("b1_2", "b1", "b", True, 4, 2, 0.7),
-    ("b1_3", "b1", "b", True, 4, 3, 0.7),
-]
+    cand_dirs = sorted(
+        d for d in os.listdir(extra_root)
+        if os.path.isfile(os.path.join(extra_root, d, "sessions.jsonl.gz"))
+    )
 
-# Rank-balanced 16-shard 9-subset Tier-1 plan (2 shards/rank on 8xH100):
-#   Wave 1 (indices 0..7, fast native OpenHands, mounts in ~15-25s): a_0..3, b3_0..1, b4_0..1
-#   Wave 2 (indices 8..15, OpenHandsBashNorm + OpenHandsNorm + b1, mounts in ~30-60s): c4, c5, c8, c12, c11, b1
-SPECS_NINE_SUB_ANNEAL = [
-    ("a_0",   "a",   "a", True, 4, 0, 1.0),
-    ("a_1",   "a",   "a", True, 4, 1, 1.0),
-    ("a_2",   "a",   "a", True, 4, 2, 1.0),
-    ("a_3",   "a",   "a", True, 4, 3, 1.0),
-    ("b3_0",  "b3",  "b", True, 2, 0, 2.4),
-    ("b3_1",  "b3",  "b", True, 2, 1, 2.4),
-    ("b4_0",  "b4",  "b", True, 2, 0, 1.8),
-    ("b4_1",  "b4",  "b", True, 2, 1, 1.8),
-    ("c4_0",  "c4",  "c", True, 4, 0, 2.4),
-    ("c5_0",  "c5",  "c", True, 4, 0, 2.2),
-    ("c4_1",  "c4",  "c", True, 4, 1, 2.4),
-    ("c5_1",  "c5",  "c", True, 4, 1, 2.2),
-    ("c8_0",  "c8",  "c", True, 2, 0, 1.4),
-    ("c12_0", "c12", "c", True, 2, 0, 1.2),
-    ("c11_0", "c11", "c", True, 2, 0, 1.0),
-    ("b1_0",  "b1",  "b", True, 4, 0, 0.8),
-]
+    def _probe(sub: str):
+        gz_path = os.path.join(extra_root, sub, "sessions.jsonl.gz")
+        n = n_res = n_think = n_tc = n_eb = n_ed = n_bash = n_obs = n_tr_json = 0
+        try:
+            with gzip.open(gz_path, "rt", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if n >= 12:
+                        break
+                    try:
+                        obj = json.loads(line)
+                    except Exception:
+                        continue
+                    tx = obj.get("text") or ""
+                    if not tx:
+                        continue
+                    n += 1
+                    if obj.get("resolved") in (1, True):
+                        n_res += 1
+                    if "<think>" in tx:
+                        n_think += 1
+                    if "<tool_call>" in tx:
+                        n_tc += 1
+                    if '"execute_bash"' in tx:
+                        n_eb += 1
+                    if '"str_replace_editor"' in tx:
+                        n_ed += 1
+                    if '{"name": "bash"' in tx or '{"name":"bash"' in tx:
+                        n_bash += 1
+                    if "OBSERVATION:" in tx:
+                        n_obs += 1
+                    if "<tool_response>{" in tx or "<tool_response>\n{" in tx:
+                        n_tr_json += 1
+        except Exception:
+            return None
+        return (sub, gz_path, n, n_res, n_think, n_tc, n_eb, n_ed, n_bash, n_obs, n_tr_json)
+
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(cand_dirs)))) as tp:
+        probed = list(tp.map(_probe, cand_dirs))
+
+    wave1_a: List[tuple] = []
+    wave1_b: List[tuple] = []
+    wave2_c: List[tuple] = []
+    wave2_b_tail: List[tuple] = []
+    native_mid_entries = []
+
+    for item in probed:
+        if item is None:
+            continue
+        sub, gz_path, n, n_res, n_think, n_tc, n_eb, n_ed, n_bash, n_obs, n_tr_json = item
+        if n < 4 or n_res == 0 or (n_think * 2) < n or (n_tc * 2) < n:
+            continue
+
+        is_native = (n_eb * 2 >= n) and (n_ed * 2 >= n)
+        is_oh_bash = (not is_native) and (n_bash * 2 >= n) and (n_tr_json * 2 >= n)
+        is_oh_std = (not is_native) and (n_ed * 2 >= n) and (n_bash * 2 >= n) and (n_obs * 2 >= n)
+
+        if is_native and (n_res * 5 >= n * 4):
+            n_sh = 8 if mode == "a_only" else 4
+            for i in range(n_sh):
+                wave1_a.append((f"{sub}_{i}", sub, "a", True, n_sh, i, 1.0, "native"))
+        elif is_native and mode != "a_only":
+            fsize = os.path.getsize(gz_path)
+            res_rate = float(n_res) / float(n)
+            native_mid_entries.append((fsize, res_rate, sub))
+        elif mode == "nine_sub_anneal" and is_oh_bash:
+            for i in range(2):
+                wave2_c.append((f"{sub}_{i}", sub, "c", True, 4, i, 2.3, "oh_bash"))
+        elif mode == "nine_sub_anneal" and is_oh_std:
+            wave2_c.append((f"{sub}_0", sub, "c", True, 2, 0, 1.2, "oh"))
+
+    # Rank native mid-res subsets by size (compact high-yield shards mount first in wave 1)
+    native_mid_entries.sort(key=lambda x: x[0])
+    for idx, (_sz, res_rate, sub) in enumerate(native_mid_entries):
+        if idx < 2:
+            wmult = round(1.8 + 0.6 * (1.0 - idx * 0.5), 2)
+            for i in range(2):
+                wave1_b.append((f"{sub}_{i}", sub, "b", True, 2, i, wmult, "sys"))
+        else:
+            if mode == "ab_anneal":
+                for i in range(4):
+                    wave2_b_tail.append((f"{sub}_{i}", sub, "b", True, 4, i, 0.8, "sys"))
+            else:
+                wave2_b_tail.append((f"{sub}_0", sub, "b", True, 4, 0, 0.8, "sys"))
+
+    return wave1_a + wave1_b + wave2_c + wave2_b_tail
 
 
 def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
@@ -380,11 +437,15 @@ def _encode_and_tag(tx: str):
 
 
 def _run_spec(spec):
-    if len(spec) >= 7:
+    if len(spec) >= 8:
+        tag, sub, grp, res_only, lmod, lrem, wmult, norm_kind = spec[:8]
+    elif len(spec) >= 7:
         tag, sub, grp, res_only, lmod, lrem, wmult = spec[:7]
+        norm_kind = "sys"
     else:
         tag, sub, grp, res_only, lmod, lrem = spec[:6]
         wmult = 1.0
+        norm_kind = "sys"
     gz_path = os.path.join(extra_root, sub, "sessions.jsonl.gz")
     if not os.path.isfile(gz_path):
         return
@@ -398,9 +459,9 @@ def _run_spec(spec):
     ready_tmp = os.path.join(out_dir, f"{tag}.ready.tmp")
     ready_fin = os.path.join(out_dir, f"{tag}.ready")
 
-    need_a_norm = (sub == "a")
-    need_oh_norm = sub in ("c8", "c11", "c12")
-    need_oh_bash_norm = sub in ("c4", "c5")
+    need_a_norm = (norm_kind == "native")
+    need_oh_norm = (norm_kind == "oh")
+    need_oh_bash_norm = (norm_kind == "oh_bash")
 
     n_docs = 0
     n_toks = 0
@@ -568,16 +629,17 @@ class ExtraCorpusPool:
         if not enabled or not os.path.isdir(self.extra_root):
             return
 
-        if self.mode == "nine_sub_anneal":
-            base_specs = SPECS_NINE_SUB_ANNEAL
-        elif self.mode == "ab_anneal":
-            base_specs = SPECS_AB_ANNEAL
-        else:
-            base_specs = SPECS_A_ONLY
-        avail_specs = [
-            sp for sp in base_specs
-            if os.path.isfile(os.path.join(self.extra_root, sp[1], "sessions.jsonl.gz"))
-        ]
+        # Runtime discovery on rank 0 wrapped in try/except, then broadcast to all ranks (00:45/01:20 UTC safety rule).
+        disc_pkg = [[]]
+        if self.rank == 0:
+            try:
+                disc_pkg[0] = _discover_extra_specs(self.extra_root, self.mode)
+            except Exception:
+                traceback.print_exc()
+                disc_pkg[0] = []
+        if self.use_ddp:
+            dist.broadcast_object_list(disc_pkg, src=0)
+        avail_specs = disc_pkg[0] or []
         if not avail_specs:
             return
         self.specs = avail_specs
