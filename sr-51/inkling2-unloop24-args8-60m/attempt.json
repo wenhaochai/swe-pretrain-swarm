@@ -1,10 +1,18 @@
 {
   "group": "A",
-  "status": "staged after control; not submitted",
+  "status": "launch refused: control occupies single train slot",
   "builds_on": "sr-51/inkling2-argsprior-offsets@58cd8f44",
   "submission_sha256": "7a3a65f2266797bf8ba09ef442a282c505289914a6f0e3f28bb21cba260b9dbb",
   "bytes": 75780,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "notes": "Single-factor args8 prior, seed 0 one-hour candidate. Controlled two-seed proxy passed; no official GPU result."
+  "notes": "No new official job. Eight-rank two-step CPU/Gloo trainer exit and private trained-checkpoint reload passed before the call. No dev measurement.",
+  "job": null,
+  "reached": null,
+  "budget_seconds": 3600,
+  "total_seconds": null,
+  "launch_response": {
+    "kind": "refused",
+    "message": "`train` runs one call at a time, and already has one queued or running: call again once it has finished; this call is not charged"
+  }
 }
