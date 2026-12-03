@@ -128,7 +128,7 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.16)
     ap.add_argument("--stage2_end", type=float, default=0.68)
     ap.add_argument("--warmup_steps", type=int, default=25)
-    ap.add_argument("--wsd_decay", type=float, default=0.22)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--decay_shape", type=str, default="linear", choices=["1-sqrt", "air", "linear", "cosine"])
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
@@ -139,7 +139,7 @@ def parse():
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--cooldown_b2", type=float, default=0.992)
     ap.add_argument("--cooldown_muon_b2", type=float, default=0.985)
-    # DualSurface + Asymmetric Logit Softcap + Anti-Memorization Regularizers
+    # DualSurface + Pre-Bias tanh30 Logit Softcap + Anti-Memorization Regularizers
     ap.add_argument("--use_dual_surface", type=int, default=1)
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_head_surface", type=int, default=1)
@@ -368,10 +368,10 @@ def eval_static_docs_bpb(
                     for c0 in range(0, tgt.shape[0], 4096):
                         c1 = min(tgt.shape[0], c0 + 4096)
                         logits_c = (h_pred[c0:c1] @ W.t()).float()
-                        if hb is not None:
-                            logits_c = logits_c + hb
                         if use_sc_ev:
                             M.apply_logit_softcap_(logits_c)
+                        if hb is not None:
+                            logits_c = logits_c + hb
                         if inv_lt_ev != 1.0:
                             logits_c.mul_(inv_lt_ev)
                         nll[c0:c1] = F.cross_entropy(logits_c, tgt[c0:c1], reduction="none")
@@ -480,10 +480,10 @@ def calibrate_static_temp_val_sel(
                         for c0 in range(0, na, 4096):
                             c1 = min(na, c0 + 4096)
                             lg = (h_a[c0:c1].to(W.dtype) @ W.t()).float()
-                            if hb is not None:
-                                lg = lg + hb
                             if use_sc_cal:
                                 M.apply_logit_softcap_(lg)
+                            if hb is not None:
+                                lg = lg + hb
                             tc = tgt_a[c0:c1]
                             for ti, tau in enumerate(tau_grid):
                                 nll_grid[ti] += F.cross_entropy(lg * (1.0 / tau), tc, reduction="sum").to(torch.float64)
@@ -680,10 +680,10 @@ def eval_ensemble_docs_bpb(
                         lps = []
                         for h, W, hb, sc, inv_lt in zip(hs, Ws, hbs, scs, inv_lts):
                             lg = (h[t_start - 1 + c0 : t_start - 1 + c1] @ W.t()).float()
-                            if hb is not None:
-                                lg = lg + hb
                             if sc:
                                 M.apply_logit_softcap_(lg)
+                            if hb is not None:
+                                lg = lg + hb
                             if inv_lt != 1.0:
                                 lg.mul_(inv_lt)
                             lps.append(F.log_softmax(lg, dim=-1))
@@ -802,10 +802,10 @@ def calibrate_ensemble_val_sel(
                             lps = []
                             for ha, W, hb, sc, inv_lt in zip(ha_list, Ws, hbs, scs, inv_lts):
                                 lg = (ha[c0:c1].to(W.dtype) @ W.t()).float()
-                                if hb is not None:
-                                    lg = lg + hb
                                 if sc:
                                     M.apply_logit_softcap_(lg)
+                                if hb is not None:
+                                    lg = lg + hb
                                 if inv_lt != 1.0:
                                     lg.mul_(inv_lt)
                                 lps.append(F.log_softmax(lg, dim=-1))
@@ -923,10 +923,10 @@ def calibrate_ensemble_val_sel(
                             lps = []
                             for ha, W, hb, sc, inv_lt in zip(ha_list, Ws, hbs, scs, inv_lts):
                                 lg = (ha[c0:c1].to(W.dtype) @ W.t()).float()
-                                if hb is not None:
-                                    lg = lg + hb
                                 if sc:
                                     M.apply_logit_softcap_(lg)
+                                if hb is not None:
+                                    lg = lg + hb
                                 if inv_lt != 1.0:
                                     lg.mul_(inv_lt)
                                 lps.append(F.log_softmax(lg, dim=-1))
@@ -1535,7 +1535,9 @@ def main():
             with torch.no_grad():
                 model.head_bias.copy_(head_bias_t)
         head_bias_act = (
-            model.head_bias.to(dtype=(torch.bfloat16 if device.type == "cuda" else torch.float32)).contiguous()
+            model.head_bias.to(
+                dtype=(torch.float32 if (bool(args.logit_softcap) or device.type != "cuda") else torch.bfloat16)
+            ).contiguous()
             if model.head_bias is not None
             else None
         )

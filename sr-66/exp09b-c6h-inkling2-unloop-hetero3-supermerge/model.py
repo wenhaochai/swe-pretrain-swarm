@@ -1486,8 +1486,13 @@ class Inkling2Mini(nn.Module):
         h = self.hidden(ids_2d.reshape(-1), cu, mx, num_passes=num_passes)
         W = self.effective_lm_head_weight(h.dtype)
         logits = (h @ W.t()).float()
+        if bool(self.c.get("logit_softcap", False)):
+            apply_logit_softcap_(logits)
         if self.head_bias is not None:
             logits = logits + self.head_bias.float()
+        lt = float(self.c.get("logit_temp", 1.0))
+        if lt != 1.0:
+            logits.mul_(1.0 / max(1e-3, lt))
         return logits.view(B, T, -1)
 
 
@@ -1497,8 +1502,8 @@ MHGAU = Inkling2Mini
 
 # --------------------------------------------------------------------------------------------- Spec 8.2 Eval Wrapper
 def apply_logit_softcap_(x: torch.Tensor) -> torch.Tensor:
-    """In-place asymmetric sigmoid logit softcap `[0, 23]`: `23 * sigmoid((x + 5) / 7.5)`."""
-    x.add_(5.0).mul_(1.0 / 7.5).clamp_(-80.0, 80.0).sigmoid_().mul_(23.0)
+    """In-place pre-bias symmetric tanh logit softcap `[-30, +30]`: `30 * tanh(x / 30)` (official Inkling-2-Mini)."""
+    x.mul_(1.0 / 30.0).tanh_().mul_(30.0)
     return x
 
 
@@ -1554,10 +1559,10 @@ class _M:
         out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
         for i in range(0, B * T, 4096):
             lg = (h[i : i + 4096] @ W.t()).float()
-            if hb is not None:
-                lg = lg + hb
             if self._use_softcap:
                 apply_logit_softcap_(lg)
+            if hb is not None:
+                lg = lg + hb
             if self._inv_logit_temp != 1.0:
                 lg.mul_(self._inv_logit_temp)
             out[i : i + 4096] = lg
@@ -1662,10 +1667,10 @@ class _EnsembleM:
             lps = []
             for hk, Wk, hbk, sck, inv_ltk in zip(hs, Ws, hbs, scs, inv_lts):
                 lg = (hk[i:j] @ Wk.t()).float()
-                if hbk is not None:
-                    lg = lg + hbk
                 if sck:
                     apply_logit_softcap_(lg)
+                if hbk is not None:
+                    lg = lg + hbk
                 if inv_ltk != 1.0:
                     lg.mul_(inv_ltk)
                 lps.append(F.log_softmax(lg, dim=-1))
