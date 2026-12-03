@@ -1,0 +1,152 @@
+
+
+
+{
+  "rows": [
+    {
+      "rank": 2,
+      "worker": 0,
+      "first": "stock",
+      "stock": {
+        "worker": 0,
+        "total_s": 1.1892557800019858,
+        "thread_cpu_s": 0.5245586160000002,
+        "stage_s": {
+          "retrieve": 0.8157881360093597,
+          "encode": 0.23530455199215794,
+          "tag": 0.13534471499588108,
+          "other": 0.0028183770045870915
+        },
+        "docs_read": 34,
+        "docs_kept": 18,
+        "args": 72130
+      },
+      "gather": {
+        "worker": 0,
+        "total_s": 0.9869410350001999,
+        "thread_cpu_s": 0.45724460399999955,
+        "stage_s": {
+          "retrieve": 0.39829931799613405,
+          "encode": 0.31355067199183395,
+          "tag": 0.2727017489960417,
+          "other": 0.002389296016190201
+        },
+        "docs_read": 34,
+        "docs_kept": 18,
+        "args": 72130
+      }
+    },
+    {
+      "rank": 2,
+      "worker": 1,
+      "first": "gather",
+      "gather": {
+        "worker": 1,
+        "total_s": 1.4808512170056929,
+        "thread_cpu_s": 0.758637513,
+        "stage_s": {
+          "retrieve": 0.7860803260045941,
+          "encode": 0.21448842901736498,
+          "tag": 0.47780027700355276,
+          "other": 0.002482184980181046
+        },
+        "docs_read": 31,
+        "docs_kept": 20,
+        "args": 74975
+      },
+      "stock": {
+        "worker": 1,
+        "total_s": 1.6934405700012576,
+        "thread_cpu_s": 0.7891292849999978,
+        "stage_s": {
+          "retrieve": 0.9403270939801587,
+          "encode": 0.2572710059903329,
+          "tag": 0.4935150790188345,
+          "other": 0.002327391011931468
+        },
+        "docs_read": 31,
+        "docs_kept": 20,
+        "args": 74975
+      }
+    },
+    {
+      "rank": 3,
+      "worker": 1,
+      "first": "stock",
+      "stock": {
+        "worker": 1,
+        "total_s": 1.5023705979983788,
+        "thread_cpu_s": 0.7181829919999991,
+        "stage_s": {
+          "retrieve": 0.5912730379932327,
+          "encode": 0.3467334189772373,
+          "tag": 0.5617576289951103,
+          "other": 0.0026065120327984914
+        },
+        "docs_read": 23,
+        "docs_kept": 19,
+        "args": 67837
+      },
+      "gather": {
+        "worker": 1,
+        "total_s": 1.3214484389973222,
+        "thread_cpu_s": 0.6415617199999986,
+        "stage_s": {
+          "retrieve": 0.6244359650008846,
+          "encode": 0.24086574699322227,
+          "tag": 0.4535137429847964,
+          "other": 0.002632984018418938
+        },
+        "docs_read": 23,
+        "docs_kept": 19,
+        "args": 67837
+      }
+    },
+    {
+      "rank": 3,
+      "worker": 0,
+      "first": "gather",
+      "gather": {
+        "worker": 0,
+        "total_s": 1.0792008749995148,
+        "thread_cpu_s": 0.5544473130000007,
+        "stage_s": {
+          "retrieve": 0.579149402990879,
+          "encode": 0.285866635000275,
+          "tag": 0.21176519197615562,
+          "other": 0.0024196450322051533
+        },
+        "docs_read": 40,
+        "docs_kept": 19,
+        "args": 63133
+      },
+      "stock": {
+        "worker": 0,
+        "total_s": 1.1690143340019858,
+        "thread_cpu_s": 0.5500767859999982,
+        "stage_s": {
+          "retrieve": 0.6399933400098234,
+          "encode": 0.1801448919941322,
+          "tag": 0.34657200698711677,
+          "other": 0.002304095010913443
+        },
+        "docs_read": 40,
+        "docs_kept": 19,
+        "args": 63133
+      }
+    }
+  ],
+  "totals": {
+    "stock": {
+      "total_s": 5.554081282003608,
+      "thread_cpu_s": 2.5819476789999953
+    },
+    "gather": {
+      "total_s": 4.86844156600273,
+      "thread_cpu_s": 2.411891149999999
+    }
+  },
+  "wins": 4,
+  "gate": true,
+  "scope": "Serial CPU workers on fresh rank 2/3 prefixes, exact packed arrays. Thread CPU excludes other threads. No GPU, backpressure, or dev score."
+}
