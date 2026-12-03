@@ -1,0 +1,3 @@
+{"boundary_cases": 56, "exact_offsets": 113896, "retained_nonzero_per_nonempty": 1, "removed_max_and_scalar_per_nonempty": 1}
+{"inference": false, "batch": 2, "exact_logits": 4352, "unchanged_prefix_logits": 3072, "exact_token_bits": 33}
+{"inference": true, "batch": 2, "exact_logits": 4352, "unchanged_prefix_logits": 3072, "exact_token_bits": 33}
