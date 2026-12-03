@@ -33,8 +33,8 @@ def verify():
     print('compact-extent output/gradient parity for both ranges passed',flush=True)
 
 
-def run(seed):
-    verify(); data=S.build_windows(replication_panel=True); scores={}
+def run(seed, *, independent_panel=False):
+    verify(); data=S.build_windows(replication_panel=not independent_panel,independent_panel=independent_panel); scores={}
     for mode in ('stock','bias','short'):
         def wrapped(*args): return apply(mode,*args)
         def report(net,data):
