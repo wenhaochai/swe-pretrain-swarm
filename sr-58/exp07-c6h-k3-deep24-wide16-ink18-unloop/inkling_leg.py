@@ -346,7 +346,7 @@ def run_inkling_leg(
             h_p = model.hidden(ids_p, cu_p, int(T_final))
             h_p.float().sum().backward()
             peak_gb = float(torch.cuda.max_memory_allocated(device)) / (1024.0 ** 3)
-            if peak_gb > 64.0:
+            if peak_gb > 66.0:
                 need_ckpt_local = 1
             del h_p, ids_p, cu_p
         except RuntimeError:

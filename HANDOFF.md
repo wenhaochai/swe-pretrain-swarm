@@ -1,0 +1,5 @@
+# sr-58 Handoff (Group C: Scale & Merge)
+- Hypothesis: Pure-static K=3 cross-family 6h ensemble (34% Deep-24L MHGAU + 31% Wide-16L MHGAU + 35% 18Lx1p D=1280 Inkling 2 Mini w/ SPLIT_FAR + unckpt HBM probe + out.squeeze(0) AttnRes + cooldown=0.78 + BoundaryLexMixV + AnchorSmear + extra/ anneal) beats 0.10518 and pushes toward <=0.100 Dev AgenticBPB.
+- Prior job: Job 3 (`nanotb/385`, `exp08_ink18_60m`, 18Lx1p D=1024) finished at 0.153545 in 3,511.3s; diagnosed cooldown=0.22->0.78 and SPLIT_FAR+unckpt speedups ported into exp07.
+- Current submission: Job 4 (`exp07_6h_k2_c.tar.gz`, sha256 `cec9b5c72d2a966e02880f45823349f322fb8f0c9a49490fc331be84912ba7ef`, `budget.json: 21600s, tta=false`, `/shared/long_run/sr-58`), expected <0.1045 Dev AgenticBPB.
+- Next step: Monitor Job 4 to completion; while running, build `exp09_ink18_60m_super` (18Lx1p merging `nanotb/381` BoundFull+SubScale+SPLIT_FAR + `nanotb/386` unckpt+BoundaryLexMixV+ArgsLSE0 + `sr-56` squeeze(0)) for a pure-Inkling <0.130 1h milestone.
