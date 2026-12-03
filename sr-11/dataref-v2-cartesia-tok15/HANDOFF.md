@@ -1,0 +1,5 @@
+# sr-11 Handoff (Data + Tokenizer Track on Fixed /opt/start/data_ref v2)
+- **Current hypothesis**: Screen single-axis Treatment `T3` (pure-DFA Cartesia/`o200k` `ISO_CAMEL_COPY_BPE_PAT` CamelCase/PascalCase pretokenizer + round-robin repo-wide `tok_fit_tc_frac=0.35` at `V=32,768`, keeping `12/13` `.py` files including `model.py` and `extra_stream.py` 100% SHA-256 identical to `/opt/start/data_ref` `v2`) at `15m` (`900s`).
+- **Prior jobs & local evidence**: On `64` unseen `/data/train` sessions at `V=32,768`, `T3` cuts BPE fit wall `-38.0%`, speeds `CopyTikTok.encode` `-35.4%`, speeds 8-worker `nanotb.score` `1.91x`, and improves `<tool_call>` compression (`3.3382 -> 3.3406` B/tok).
+- **Last submitted job & expected result**: `job 2` (`sr-11/dataref-v1-ctrl15`) queued; `T3` (`sr-11/dataref-v2-cartesia-tok15`) ready to screen against `sr-11/dataref-v2-ctrl15` (`expected delta <= -0.003` Dev AgenticBPB + faster retok/score wall).
+- **Next step**: Combine all `15m`-confirmed winners (`T2 + T1 + T3`) into our paired `1h` (`3,600s`, `--target_train_wall=3490.0`) confirmation run on `/opt/start/data_ref` `v2`.
