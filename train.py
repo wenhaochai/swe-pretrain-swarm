@@ -97,8 +97,9 @@ def parse():
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
     ap.add_argument("--mlp_down_radius_scale", type=float, default=0.408248290463863)
-    ap.add_argument("--head_bias_mode", type=str, default="learn_lse0", choices=["none", "fixed_lse0", "learn_lse0"])
-    ap.add_argument("--head_bias_alpha", type=float, default=0.5)
+    ap.add_argument("--head_bias_mode", type=str, default="fixed_lse0", choices=["none", "fixed_lse0", "learn_lse0"])
+    ap.add_argument("--head_bias_alpha", type=float, default=8.0,
+                    help="Scale-invariant mpt (mass-per-token) smoothing for RepoSqrt ArgsOnly-LSE0: p=(mpt*emp + 1/V)/(mpt+1)")
     ap.add_argument("--use_xsa_full", type=int, default=1)
     ap.add_argument("--ngram_inject", type=str, default="none", choices=["none", "source"])
     ap.add_argument("--ngram_canon", type=int, default=1)
@@ -987,8 +988,8 @@ def main():
 
     if model.head_bias is not None:
         def _compute_args_lse0():
-            alpha_b = max(1e-6, float(args.head_bias_alpha))
-            counts = np.full(V, alpha_b, dtype=np.float64)
+            mpt = max(1e-3, float(args.head_bias_alpha))
+            counts = np.zeros(V, dtype=np.float64)
             repo_cnt = {}
             if repo_ids_main is not None and len(repo_ids_main) == len(offs):
                 for i_doc in range(len(offs)):
@@ -1017,7 +1018,14 @@ def main():
                                 w_doc /= math.sqrt(rc)
                         counts += w_doc * np.bincount(t_sl, minlength=V)
                         n_used += int(t_sl.size)
-            probs = counts / counts.sum()
+            tot_raw = float(counts.sum())
+            if tot_raw <= 0.0:
+                probs = np.full(V, 1.0 / float(V), dtype=np.float64)
+            else:
+                # Corpus-size-invariant smoothing: p_i = (mpt * emp_i + 1/V) / (mpt + 1)
+                # Guarantees safe -log(mpt+1) = -2.20 nats floor on unseen tokens at any corpus scale.
+                alpha_eff = tot_raw / (float(V) * mpt)
+                probs = (counts + alpha_eff) / (tot_raw + float(V) * alpha_eff)
             lp = np.log(probs).astype(np.float32)  # exact logsumexp(lp) == 0.0 (zero step-0 Z-loss!)
             return lp, n_used
 
