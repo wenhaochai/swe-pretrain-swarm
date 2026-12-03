@@ -620,6 +620,7 @@ class ExtraCorpusPool:
         self._group_weights: Dict[str, np.ndarray] = {}
         self._cached_probs: Tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
         self._cur_frac: float = 0.0
+        self._extra_scale: float = 1.0
         self._procs: List[subprocess.Popen] = []
         self.out_dir: Optional[str] = None
         self.specs = []
@@ -734,11 +735,23 @@ class ExtraCorpusPool:
         if not has_c:
             pc = 0.0
         s = pt + pa + pb + pc
-        self._cached_probs = (pt / s, pa / s, pb / s, pc / s) if s > 0.0 else (1.0, 0.0, 0.0, 0.0)
+        if s > 0.0:
+            pt, pa, pb, pc = pt / s, pa / s, pb / s, pc / s
+            sc = self._extra_scale
+            if sc < 0.999999:
+                pa *= sc
+                pb *= sc
+                pc *= sc
+                pt = max(0.0, 1.0 - (pa + pb + pc))
+            self._cached_probs = (pt, pa, pb, pc)
+        else:
+            self._cached_probs = (1.0, 0.0, 0.0, 0.0)
 
-    def set_frac(self, frac: float):
+    def set_frac(self, frac: float, extra_scale: Optional[float] = None):
         with self._lock:
             self._cur_frac = float(frac)
+            if extra_scale is not None:
+                self._extra_scale = max(0.0, min(1.0, float(extra_scale)))
             self._recompute_probs_locked()
 
     def mix_probs(self) -> Tuple[float, float, float, float]:

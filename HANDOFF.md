@@ -1,0 +1,5 @@
+Hypothesis: Porting our Group C HydraFixed+MSAR12+noQ+MuonH+WSD stack onto 1-pass Inkling 2 Mini with corpus-size-invariant <1-epoch +extra/ gating (extra_min_primary_epochs=0.85, stage3_double_batch=0 for 1h) beats 0.14805 at 1h and reaches <=0.098 in 6h K=3 (72% Inkling).
+Last submitted job: Job 4 (exp08 18L 1-pass Inkling 60m, prio=31, queued) — expected 0.145-0.147 Dev AgenticBPB + H100 ms/step & peak HBM baseline for split_ckpt calibration.
+Staged & 8-rank Gloo + nanotb.score --stateless verified: exp09_inkling_hydra_v2 (1h, sha256=e949cee5...) and exp10_crossfamily_k3_hydra_v2 (6h K=3, sha256=7ff9ca11...).
+Local OOS validation: confirmed sr-72 DCT-II mid-band rel-lag projection is iso-quality at equal steps (D1_dct_n4_f4: +0.00254 cal / -0.00339 raw vs stock) and beats clean-DCT init under NorMuonH (+0.02094).
+Next step: On Job 4 readout + sr-72 H100 job 0 Fourier timing, fold d-inkling-fourier into exp09/exp10 if faster, submit upgraded 1h exp09 (or 6h K=3 exp10 once /shared/long_run/ < 2 locks).

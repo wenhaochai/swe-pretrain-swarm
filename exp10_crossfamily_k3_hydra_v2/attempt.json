@@ -6,7 +6,7 @@
   "budget_seconds": 21600,
   "test_time_adaptation": false,
   "submission_archive": "/workspace/exp10_crossfamily_k3_hydra_v2.tar.gz",
-  "submission_sha256": "228b7e3e423cb53bf6fd6c506cb1a1abd82b06ee2c5f703c792edd049619d2ee",
+  "submission_sha256": "7ff9ca11b8013dc726f58a88217188619b0cc8b449bdf1ecf4a456ea4c39289c",
   "architecture": {
     "ensemble_k": 3,
     "use_boundary_msar": true,
@@ -79,7 +79,10 @@
         "kv_heads": 16,
         "budget_frac": 0.28
       }
-    ]
+    ],
+    "extra_min_primary_epochs": 0.85,
+    "extra_ramp_epochs": 0.15,
+    "sys_path_this_dir_guard": true
   },
   "preflight": {
     "forbidden_strings": 0,
@@ -87,6 +90,7 @@
     "spec_from_file_location": "PASS",
     "check_submission": "PASS (None)",
     "ddp_2rank_k3_smoke": "PASS (m0_wide + m1_deep + m2_mhgau with HydraFixed+MSAR12+noQ, prime_offset 0/4, clean destroy_process_group before cleanup)",
-    "nanotb_score_stateless": "PASS (causal_max_diff=0.0, stateless_max_diff=0.0, roundtrip=true, offsets=true)"
+    "nanotb_score_stateless": "PASS (causal_max_diff=0.0, stateless_max_diff=0.0, roundtrip=true, offsets=true)",
+    "ddp_8rank_k2_teardown_smoke": "PASS (32.6s; 8-rank Gloo m0_ink+m1_gau pe=0.00 ex=0.00 + clean destroy_process_group)"
   }
 }
