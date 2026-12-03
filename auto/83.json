@@ -1,0 +1,50 @@
+{
+ "agent": "sr-44",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
+ "files": [
+  {
+   "bytes": 79986,
+   "path": "nanotb/auto/submissions/cd7bb5d38060ab6daa1b85f706a74e3eb5049132fcb7db4aed1d5213d90e13d8.tar.gz",
+   "sha256": "cd7bb5d38060ab6daa1b85f706a74e3eb5049132fcb7db4aed1d5213d90e13d8"
+  }
+ ],
+ "files_sha256": {
+  "copy_engine.py": "b3325e7ec61c632f444cdf2c4fe5ba7006163badf43e00b3ea6b0a7eb55a5860",
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "model.py": "a53b88102d5d379b0bac38e2d5c3e919f849e7750ecdc0e221f3c54bdb7f26cc",
+  "optim_zero1.py": "799770dd35e43557b459e24efa793aeca621275da7e2ba05a1170afb77a46b5f",
+  "pointer.py": "ecffd1f354dd5d2570a82dde270e09ff2bf2f3daaef5c21524912cdc3d48715e",
+  "train.py": "5cacffbaabf66c68a41abdb5dace94e590b73520f99dbe2b5e75ed92e2096137",
+  "ttt_kv.py": "aa9dfb734789ef130ec5928410ad8d6c6ede0d23cdb7c0605cfd3c9a58206074"
+ },
+ "id": "nanotb/83",
+ "kind": "auto_train",
+ "n": 83,
+ "note": "train job1 of run 20261201-012758-adbcd7ae",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: train.py exited with code 1 after 102.79 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "total_seconds": null,
+  "train_wall_seconds": 102.79141767299734,
+  "wall_seconds": 102.80249571800232
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:cd7bb5d38060ab6daa1b85f706a74e3eb5049132fcb7db4aed1d5213d90e13d8",
+  "grant": "train",
+  "job": 1,
+  "key": "job1",
+  "run": "20261201-012758-adbcd7ae"
+ },
+ "time": "2026-12-01T06:26:59Z"
+}

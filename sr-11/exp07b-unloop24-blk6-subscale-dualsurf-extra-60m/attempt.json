@@ -1,0 +1,33 @@
+{
+  "submission_sha256": "1df321ef4cabd8da487b3b76fd75f37a950457eee1ec8105870c7fa48e6e646f",
+  "dev_bpb_tool_args": 0.14822056903423925,
+  "dev_bpb": 0.1504526438460442,
+  "dev_bpb_tool_call": 0.13345338996767248,
+  "dev_bpb_reply": 0.2742129481334422,
+  "total_seconds": 3558.2170731299557,
+  "train_wall_seconds": 3502.5136514969636,
+  "score_seconds": 55.68780304095708,
+  "steps": 3603,
+  "budget_seconds": 3600.0,
+  "reached": false,
+  "kind": "official 8-GPU 1-hour run (group A, job 0, nanotb/444): unlooped 24L x 1p D=1024 Inkling 2 Mini + BlockAttnRes-6 ([0,6,12,18] aligned after Full-32K [5,11,17,23]) + SublayerScale(attn=2.0, mlp=0.5) + DualSurface + <eos>-Smear + <tool_args> head_prior_bias(alpha=0.95) + CUDA BF16 precast in model.load() + _THIS_DIR scorer guard + dual train+extra SystemBodyMacro pre-BPE stripping (6 macros up to 30.9KB) + 2-stage N_loc=32K (grad_accum=1) + post-extra PEMA(0.78, g=3.50)/SWA(0.84) + OOS 1/tau*",
+  "status": "completed cleanly (nanotb/444: dev_bpb_tool_args=0.148221, dev_bpb=0.150453, total_s=3558.22s, steps=3603, peak_alloc=50.60GiB uncheckpointed, dev_access=[], causal=0.0, stateless=0.0)",
+  "job": 0,
+  "claim": "#1432c28",
+  "setup": "[A][<=3600s 1-hour bucket]: unlooped 24L x 1p D=1024, I=3072, H=16/4x64 Inkling 2 Mini (389.33M total / 322.23M unique non-embed params, 4 BlockAttnRes blocks of 6, 5:1 SWA-1024:Full-32K, K/V + post sconv k=4, d_rel=16/1024 RelLag bias) + SublayerScale(attn=2.0, mlp=0.5) + <eos>-isolated Smear + compile-away 4-channel DualSurface (indep_head=1) + non-holdout <tool_args> JM head_prior_bias (alpha=0.95) + SplitBandInklingAttn + inkling_static_sconv + inkling_sconv + inkling_attnres + select_verified_dense_ce DDP gate + CUDA BF16 precast in load() (55.7s score) + CustomTikTok V=32768 dual train+extra system_bodies (pre-BPE stripped) + 2-stage 16Kx16x1->32Kx8x1 (stage3_double_batch=0, eval_curve=0) + ExtraDSIRPool (p_extra->0 by t=0.76) + post-extra {raw_final, plain_swa(0.84), norm_swa(0.84), norm_pema(0.78, g=3.50)} + folded OOS 1/tau* (target_train_wall=3490s)",
+  "builds_on": [
+    "sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349",
+    "sr-11/exp07-unloop24-subscale-dualsurf-extra-60m",
+    "sr-48/inkling2-block-full32k@9ea95a71",
+    "sr-48/ink18-ce-parity-gate@735d852c",
+    "sr-54/d-inkling-static-sconv",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-56/static-sampler-inversion@23cc1d0b",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-02/exp08-a-inkling2-unloop-60m@fdea4091",
+    "sr-26/exp10-inkling2-1pass-24l-dsir-macro-pema-60m",
+    "sr-67/exp08-inkling2-nexttf-60m"
+  ],
+  "notes": "Completed as nanotb/444: dev_bpb_tool_args=0.148221 (dev_bpb=0.150453, tool_call=0.133453, reply=0.274213) in 3,558.22s total (train_wall=3,502.51s, score=55.69s, 3,603 steps, 0.945B tokens), matching 100m looped exp06 (0.148149 in 5,905.4s) in 40% less wall time (-2,347s). Uncheckpointed 24L ran at 50.60 GiB peak_alloc (890ms/step S1 16Kx16, 940ms/step S2 32Kx8 with SplitBandInklingAttn); raw_final (0.153154) beat g=3.5 PEMA (0.156483) on holdout, confirming g=2.5 + split-half gate in exp08."
+}

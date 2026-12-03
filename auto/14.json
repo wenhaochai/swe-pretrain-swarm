@@ -1,0 +1,52 @@
+{
+ "agent": "sr-34",
+ "branch": "sr-34/exp01-copyformer280m",
+ "commit": "c4efc65900d0d8bf1fbdbdc7be50893813895aa6",
+ "commit_ref": "sr-34/exp01-copyformer280m@c4efc659",
+ "files": [
+  {
+   "bytes": 33283,
+   "path": "nanotb/auto/submissions/f49d03e8baed872563f56fe19e7b570e16bca2a1bebae1cdfbf86e9208a4a719.tar.gz",
+   "sha256": "f49d03e8baed872563f56fe19e7b570e16bca2a1bebae1cdfbf86e9208a4a719"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "model.py": "c5bfafc518d12f0288fb87233190fcff84536fe7b38676ab265ad4d7b128c73a",
+  "optim.py": "890239b632a0ef314d3a6d4bab7ede85e97c599b3986b78a2a9ffcef73a8932f",
+  "train.py": "92ca46fc99949bda525511d1aec467f391db1968385326e4397e67f0f99171e7"
+ },
+ "id": "nanotb/14",
+ "kind": "auto_train",
+ "n": 14,
+ "note": "train job0 of run 20261201-012728-edde28c3 (sr-34/exp01-copyformer280m@c4efc659)",
+ "numbers": {
+  "budget_seconds": 21600.0,
+  "causal_check": true,
+  "dev_bpb": 0.21698759720031535,
+  "dev_bpb_reply": 0.4135765052507354,
+  "dev_bpb_tool_args": 0.21287801883117094,
+  "dev_bpb_tool_call": 0.18998487789655186,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 24.334849969949573,
+  "target": 0.1,
+  "total_seconds": 768.7767842398025,
+  "train_wall_seconds": 744.4419342698529,
+  "wall_seconds": 768.7845749855042
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:f49d03e8baed872563f56fe19e7b570e16bca2a1bebae1cdfbf86e9208a4a719",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-012728-edde28c3"
+ },
+ "time": "2026-12-01T02:57:34Z"
+}

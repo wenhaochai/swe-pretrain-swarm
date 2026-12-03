@@ -1,0 +1,59 @@
+{
+ "agent": "sr-10",
+ "branch": "sr-10/exp03-groupA-inkling2mini-trunk-15m",
+ "commit": "ddc0cf23911a0dd2ca5524f54f5af1452dc7d8f9",
+ "commit_ref": "sr-10/exp03-groupA-inkling2mini-trunk-15m@ddc0cf23",
+ "files": [
+  {
+   "bytes": 59013,
+   "path": "nanotb/auto/submissions/a0395013f9215eb2beb4b92194a0566ac97431d9410fee005b4bc678641f3e2e.tar.gz",
+   "sha256": "a0395013f9215eb2beb4b92194a0566ac97431d9410fee005b4bc678641f3e2e"
+  }
+ ],
+ "files_sha256": {
+  "attempt.json": "d3f102214f6aab1a82a6d9f9d17d14f7f96b246f07ac872f84593ea6cac684bb",
+  "budget.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "model.py": "e0049b69bd97d7cedc76188867c7e231fe34a227179cac08384fc4d5538828c6",
+  "optim_zero1.py": "faac6eb90c7efc1c603c6206da65bb8d28bf0bb8c00aefc741aaa0f47a217468",
+  "train.py": "7e77659c0150e5de817c3c8e69dffffd3f8463bb22efe2d9be3365d95f39c40d"
+ },
+ "id": "nanotb/185",
+ "kind": "auto_train",
+ "n": 185,
+ "note": "train job0 of run 20261201-124550-94ff0c48 (sr-10/exp03-groupA-inkling2mini-trunk-15m@ddc0cf23)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 1.0142831320601333,
+  "dev_bpb_reply": 0.9471287763330138,
+  "dev_bpb_tool_args": 1.1688415256708562,
+  "dev_bpb_tool_call": 1.023507203935335,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 83.63305868208408,
+  "stateless_check": true,
+  "steps": 335,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 882.9723607089836,
+  "train_wall_seconds": 799.3323618678842,
+  "wall_seconds": 885.2071690559387
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:a0395013f9215eb2beb4b92194a0566ac97431d9410fee005b4bc678641f3e2e",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-124550-94ff0c48"
+ },
+ "time": "2026-12-01T23:29:48Z"
+}
