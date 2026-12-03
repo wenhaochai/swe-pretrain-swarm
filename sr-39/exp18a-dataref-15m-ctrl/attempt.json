@@ -1,0 +1,10 @@
+{
+  "agent": "sr-39",
+  "slug": "exp18a-dataref-15m-ctrl",
+  "track": "data_ref_v1_15m_control",
+  "budget_seconds": 900,
+  "submission_sha256": "8e081a1d1287f1a3093696f30f1ca336de97e292a7be110262a76551555fc4dd",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "notes": "Own 15m (900s) unmodified-data reference control on /opt/start/data_ref/ (sr-16 nanotb/381) with ONLY torch.inference_mode() scorer-safety fix (b8484a3) and per-rank JIT cache dir isolation."
+}
