@@ -1,0 +1,123 @@
+{
+ "n": 39,
+ "d": 32,
+ "depth": 4,
+ "tiles": 5,
+ "scale": 0.1767766952966369,
+ "query": {
+  "per-tile": {
+   "changed": 19,
+   "count": 32,
+   "max_abs": 7.450580596923828e-09,
+   "rel_l2": 6.0066781770729e-08
+  },
+  "after-sum": {
+   "changed": 0,
+   "count": 32,
+   "max_abs": 0.0,
+   "rel_l2": 0.0
+  }
+ },
+ "nonquery": {
+  "per-tile": {
+   "out": {
+    "changed": 0,
+    "count": 1248,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   },
+   "r": {
+    "changed": 0,
+    "count": 39,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   },
+   "pr": {
+    "changed": 0,
+    "count": 195,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   },
+   "partial": {
+    "changed": 0,
+    "count": 1248,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   },
+   "history0": {
+    "changed": 0,
+    "count": 1248,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   },
+   "history1": {
+    "changed": 0,
+    "count": 1248,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   },
+   "history2": {
+    "changed": 0,
+    "count": 1248,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   },
+   "history3": {
+    "changed": 0,
+    "count": 1248,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   }
+  },
+  "after-sum": {
+   "out": {
+    "changed": 0,
+    "count": 1248,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   },
+   "r": {
+    "changed": 0,
+    "count": 39,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   },
+   "pr": {
+    "changed": 0,
+    "count": 195,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   },
+   "partial": {
+    "changed": 0,
+    "count": 1248,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   },
+   "history0": {
+    "changed": 0,
+    "count": 1248,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   },
+   "history1": {
+    "changed": 0,
+    "count": 1248,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   },
+   "history2": {
+    "changed": 0,
+    "count": 1248,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   },
+   "history3": {
+    "changed": 0,
+    "count": 1248,
+    "max_abs": 0.0,
+    "rel_l2": 0.0
+   }
+  }
+ }
+}
