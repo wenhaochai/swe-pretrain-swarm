@@ -1,0 +1,104 @@
+--- /opt/start/data_ref/train.py	2026-12-02 19:35:16.526233700 -0500
++++ /workspace/exp_ref/train.py	2026-12-03 09:07:38.040745180 -0500
+@@ -50,6 +50,9 @@
+ import cuda_kernels as CK
+ import lexical as LEX
+ import model as M
++import kprof as KP  # sr-71 group D: per-step GPU timing + one kernel profile per stage, printed last
++KP.TITLE = "data_ref v1 (nanotb/381 18L 1-pass Inkling): kernel + aten-glue profile, in-run ABBA of picked static_sconv bwd (sb=1) vs sr54 (sb=0)"
++KP.GLUE = "S2"
+ import optim_zero1 as OZ
+ import eval_utils as PS
+ import source_bytes as SB
+@@ -102,6 +105,9 @@
+ def parse():
+     ap = argparse.ArgumentParser()
+     ap.add_argument("--data", required=True)
++    ap.add_argument("--sb_select", type=int, default=1)   # sr-71: startup static_sconv bwd variant bench + pick
++    ap.add_argument("--sb_abba", type=int, default=40)   # sr-71: in-run ABBA of the picked sconv bwd vs sr54 (0 = off)
++    ap.add_argument("--sb_bench_n", type=int, default=32768)
+     ap.add_argument("--out", required=True)
+     ap.add_argument("--seed", type=int, default=0)
+     ap.add_argument("--seed_offset", type=int, default=0)
+@@ -307,7 +313,7 @@
+     ap.add_argument("--m1_seed_delta", type=int, default=1337)
+     ap.add_argument("--m1_frac", type=float, default=0.48)
+     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
+-    ap.add_argument("--target_train_wall", type=float, default=3490.0)
++    ap.add_argument("--target_train_wall", type=float, default=900.0)   # sr-71: short profile run (data_ref: 3490 s)
+     ap.add_argument("--max_steps", type=int, default=0)
+     ap.add_argument("--compile", type=int, default=1)
+     ap.add_argument("--log_every", type=int, default=50)
+@@ -3564,6 +3570,32 @@
+                 LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+             smem_ok = CK.verify_dense_bf16_ce(ctok.vocab_size, m_hidden, device) if args.smem_ce else False
+ 
++            # sr-71: static_sconv backward variants (inkling_static_sconv.select_bwd_impl): per-rank check + bench at
++            # every conv width in the model, rank 0's pick is broadcast, then an in-run ABBA against the sr54 kernel.
++            SB = inkling_static_sconv
++            sb_ab = False
++            sb_pick = {}
++            if device.type == "cuda" and SB is not None and SB._HAS_TRITON and args.sb_select:
++                sb_Cs = sorted({int(p.shape[2]) for p in model.parameters() if p.dim() == 3 and p.shape[:2] == (4, 1)})
++                sb_choice, sb_lines = SB.select_bwd_impl(device, sb_Cs, N=int(args.sb_bench_n))
++                if world > 1:
++                    try:
++                        obj = [sb_choice]
++                        dist.broadcast_object_list(obj, src=0)
++                        sb_choice = obj[0]
++                    except Exception as e:
++                        sb_choice = {}
++                        sb_lines.append(f"[sconv_bwd] broadcast failed: {type(e).__name__}")
++                SB.BWD_IMPL = dict(sb_choice)
++                sb_pick = dict(sb_choice)
++                torch.cuda.empty_cache()
++                sb_ab = args.sb_abba > 0 and any(v != "sr54" for v in sb_choice.values())
++                if rank == 0:
++                    for ln in sb_lines:
++                        print(ln, flush=True)
++                        KP.note(ln)
++                    KP.note(f"[sconv_bwd] rank-0 pick {sb_choice} abba={sb_ab}")
++
+             base_scale = (512.0 / m_hidden) ** 0.5 * m_lr_mult
+             peak_lr = 0.02 * base_scale
+             peak_adam_lr = 0.008 * base_scale
+@@ -4041,12 +4073,22 @@
+                 )
+                 fball_s_prev = fball_s_cur
+ 
++                # sr-71 in-run ABBA: picked sconv bwd for stage_steps < 60, then blocks of sb_abba steps A B B A ...
++                # (A = picked variants, B = sr54 kernel); kprof keys each arm separately. The profiled step is step
++                # 25 of each stage (A arm); S2's also attributes aten kernels to ops, shapes and call sites.
++                sb_on = True
++                if sb_ab and stage_steps >= 60:
++                    sb_on = ((stage_steps - 60) // int(args.sb_abba)) % 4 in (0, 3)
++                if sb_ab:
++                    SB.BWD_IMPL = sb_pick if sb_on else {}
++                sb_tag = f" sb={int(bool(SB.BWD_IMPL))}" if sb_ab else ""
+                 prof_tag = f"stage=S{cur_stage_idx+1} T={cur_T} B={cur_B}" if stage_steps == 25 else None
+-                loss, st = run_step(
+-                    batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
+-                    t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
+-                    step_idx=step, fball_radius_scale=fball_s_cur,
+-                )
++                with KP.step(f"S{cur_stage_idx+1} T={cur_T} B={cur_B}{sb_tag}", prof_tag, rank):
++                    loss, st = run_step(
++                        batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
++                        t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
++                        step_idx=step, fball_radius_scale=fball_s_cur,
++                    )
+ 
+                 go = clock.stop()
+ 
+@@ -4604,7 +4646,10 @@
+ 
+ 
+ def main():
+-    _run_main()
++    try:
++        _run_main()
++    finally:
++        KP.report()
+ 
+ 
+ if __name__ == "__main__":

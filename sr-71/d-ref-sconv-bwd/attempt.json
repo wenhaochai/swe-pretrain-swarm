@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "6f88f05fe02fd97b5656b27f1988dc9e8108bdd6145c0513389b3ebd171439e9",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "notes": "Builds-on: /opt/start/data_ref v1 (sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2, nanotb/381), sr-71/d-sconv-bwd@ce7b0e1e. Exact-same-math speed work (14:45 UTC directive): static_sconv bwd variant pick + in-run ABBA vs sr54 (40-step blocks), kprof per-stage kernel profile + S2 aten-glue attribution. target_train_wall 900 s profile run; no model/optimizer/data change."
+}
