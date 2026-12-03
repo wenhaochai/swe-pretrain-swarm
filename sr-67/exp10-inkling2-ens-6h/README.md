@@ -19,11 +19,11 @@ Group C (`sr-67`) **6-hour (`budget.json = {"seconds": 21600, "test_time_adaptat
   - **`m0_18L_1024D`** (`@0.30` wall, `~310M` params, `NB=3`, `full=[5,11,17]`): balanced standard depth/width.
   - **`m1_24L_1024D`** (`@0.34` wall, `~391M` params, `NB=4`, `full=[5,11,17,23]`): deep global reasoning.
   - **`m2_18L_1280D`** (`@0.36` wall, `~461M` params, `H=20, KV=5, I=3584, NB=3`, `full=[5,11,17]`): wide high-capacity trunk.
-- **Per-Member Post-Training**: 13-candidate SWA/PEMA/BEMA selection on `val_sel`, `fold_surface_weights_()`, static temperature sweep `[0.80..1.35]`, 2-fold repo-disjoint CV Empirical-Bayes residual `head_bias`, BF16-ready `member_{k}.pt` save.
+- **Per-Member Post-Training (Wave 7 `C10_all3_cap`)**: 13-candidate SWA/PEMA/BEMA selection on `val_sel`, `fold_surface_weights_()`, single-pass 2D `alpha * (W@h) + beta * head_bias` calibration folded into weights (`0.000s` overhead), 2-fold repo-disjoint CV Empirical-Bayes residual `head_bias` folded into `head_bias`, 2-fold repo-disjoint CV repo-capped prev-id static temperature table `id_inv_tau[x_t]` (`repo_cap=4.0`, strictly causal/stateless; Wave 7 K=3 OOS unseen-repo gain **`-0.02185` BPB (`2/2`)** over ResBias-only and **`-0.03124` BPB** with post-mix `tau_ens`), BF16-ready `member_{k}.pt` save.
 - **Joint Ensemble Calibration & Pure-Static Inference (`_MEns`)**:
   - 2-fold repo-disjoint CV convex-EM simplex weight fit (`fit_ensemble_weights_cv`) with shrinkage grid `[0.0, 0.25, 0.5, 0.75, 1.0]` toward uniform `1/K` (strictly falls back to `1/K` unless CV improves by `>= 5e-5` BPB).
-  - Joint temperature sweep `tau_ens in {0.94, 0.97, 1.00, 1.03, 1.06}` on `val_sel_docs`.
-  - `_MEns.logits()` runs each member's `.hidden()` once and accumulates exact FP32 probability-space log-mixture via `torch.logaddexp` in `4096`-row chunks (`~0.5 GiB` peak scratch VRAM, `<8 GiB` total eval VRAM on H100).
+  - Single-pass joint temperature sweep `tau_ens in {0.86, 0.90, 0.94, 0.97, 1.00, 1.03, 1.06, 1.10}` on `val_sel_docs`.
+  - `_MEns.logits()` runs each member's `.hidden()` once and accumulates exact FP32 probability-space log-mixture (applying each member's folded `head_bias` and `id_inv_tau[x_t]`) via `torch.logaddexp` in `4096`-row chunks (`~0.5 GiB` peak scratch VRAM, `<8 GiB` total eval VRAM on H100).
 
 ## Pre-Submission Verification
 

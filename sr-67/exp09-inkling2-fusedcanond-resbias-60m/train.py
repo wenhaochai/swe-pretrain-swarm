@@ -129,6 +129,9 @@ def parse():
     ap.add_argument("--head_bias_alpha", type=float, default=1.0, help="Args-vs-all blend for head_bias (Wave 2: 1.0 ao_s111 beats 0.85 mix85_s20 2/2 on tool_args)")
     ap.add_argument("--head_bias_eps", type=float, default=-1.0, help="Uniform proportional smoothing eps for head_bias (<0 uses ao_s111 1/(mpt+1))")
     ap.add_argument("--head_resbias_cv", type=int, default=1, help="2-fold repo-disjoint CV Empirical-Bayes residual head_bias calibration (sr-37 Round-17)")
+    ap.add_argument("--temp_cal_2d", type=int, default=1, help="2D (alpha*W@h + beta*head_bias) static readout calibration folded into lm_head/head_bias (Wave 7)")
+    ap.add_argument("--id_inv_tau_cv", type=int, default=1, help="2-fold repo-disjoint CV repo-capped prev-id static temperature table id_inv_tau[prev_id] (Wave 7: -0.0214 BPB 6/6)")
+    ap.add_argument("--id_inv_tau_cap", type=float, default=4.0, help="Per-repo (doc, prev_id) evidence cap for id_inv_tau calibration")
     # Optimizer & Linear WSD schedule (matching 10:00 UTC owner confirmation & sr-69 equal-steps winner)
     ap.add_argument("--lr_mult", type=float, default=1.00)
     ap.add_argument("--adam_lr_ratio", type=float, default=0.40)
@@ -361,7 +364,7 @@ def eval_static_docs_bpb(
                 if t_start < L:
                     h_pred = h[t_start - 1 : L - 1]
                     tgt = ids_flat[t_start:L]
-                    cat_t = torch.from_numpy(w_cats[t_start:L]).to(device=device, dtype=torch.uint8)
+                    cat_t = torch.from_numpy(w_cats[t_start:L] & 0x0F).to(device=device, dtype=torch.uint8)
                     inp_prev = ids_flat[t_start - 1 : L - 1]
                     valid = (inp_prev != eos_id) & (tgt != eos_id)
                     nll = torch.empty(tgt.shape[0], dtype=torch.float32, device=device)
@@ -370,11 +373,19 @@ def eval_static_docs_bpb(
                         if (model.head_bias is not None and bool(model.head_bias.any().item()))
                         else None
                     )
+                    s_t = getattr(model, "id_inv_tau", None)
+                    id_sc = (
+                        s_t.detach().float().contiguous()
+                        if (s_t is not None and bool((s_t.float() - 1.0).abs().max().item() > 1e-6))
+                        else None
+                    )
                     for c0 in range(0, tgt.shape[0], 4096):
                         c1 = min(tgt.shape[0], c0 + 4096)
                         logits_c = (h_pred[c0:c1] @ W.t()).float()
                         if b_add is not None:
                             logits_c.add_(b_add)
+                        if id_sc is not None:
+                            logits_c.mul_(id_sc.index_select(0, inp_prev[c0:c1]).unsqueeze(-1))
                         nll[c0:c1] = F.cross_entropy(logits_c, tgt[c0:c1], reduction="none")
                     b_lens = pb_lens_gpu.index_select(0, tgt).to(torch.float64)
                     nll64 = nll.to(torch.float64)
@@ -422,7 +433,7 @@ def eval_static_docs_bpb(
 
 
 @torch.no_grad()
-def calibrate_static_temp_val_sel(
+def calibrate_static_2d_lp_val_sel(
     model: M.Inkling2Mini,
     doc_slices,
     pb_lens_gpu: torch.Tensor,
@@ -432,10 +443,14 @@ def calibrate_static_temp_val_sel(
     rank: int,
     world: int,
     use_ddp: bool,
+    use_2d: bool = True,
 ):
-    """Single-pass unseen-repo (`val_sel`) `<tool_args>` static temperature calibration folded into `lm_head.weight`."""
-    tau_grid = [0.80, 0.85, 0.90, 0.93, 0.96, 0.98, 1.00, 1.02, 1.04, 1.07, 1.10, 1.15, 1.20, 1.25, 1.30, 1.35]
-    n_t = len(tau_grid)
+    """Single-pass unseen-repo (`val_sel`) 2D (`alpha * (W@h) + beta * head_bias`) static calibration.
+
+    Strictly generalizes 1D temperature (`beta_rel=1.00`); folds `(alpha*, beta*)` into `lm_head.weight`
+    and `head_bias` with `0.000s` inference overhead.
+    """
+    alphas = (0.76, 0.82, 0.88, 0.93, 0.97, 1.00, 1.04, 1.09, 1.15, 1.22)
     was_train = model.training
     model.eval()
     W = model.effective_lm_head_weight(torch.bfloat16 if device.type == "cuda" else torch.float32).contiguous()
@@ -444,8 +459,10 @@ def calibrate_static_temp_val_sel(
         if (model.head_bias is not None and bool(model.head_bias.any().item()))
         else None
     )
+    betas_rel = (0.0, 0.45, 0.70, 0.85, 1.00, 1.15, 1.35, 1.65) if (use_2d and b_add is not None) else (1.00,)
+    n_a, n_b = len(alphas), len(betas_rel)
     S = max(1, seq_len // 2)
-    nll_grid = torch.zeros(n_t, dtype=torch.float64, device=device)
+    nll_grid = torch.zeros((n_a, n_b), dtype=torch.float64, device=device)
     tot_bytes = torch.zeros(1, dtype=torch.float64, device=device)
 
     for j in range(rank, len(doc_slices), max(1, world)):
@@ -462,7 +479,7 @@ def calibrate_static_temp_val_sel(
             T_w = len(w_toks)
             if T_w >= 2:
                 ids_t = torch.from_numpy(w_toks).to(device=device, dtype=torch.long)
-                cats_t = torch.from_numpy(w_cats).to(device=device, dtype=torch.long)
+                cats_t = torch.from_numpy(w_cats & 0x0F).to(device=device, dtype=torch.long)
                 cu, mx = M.doc_boundaries(ids_t.unsqueeze(0), eos_id=eos_id)
                 h = model.hidden(ids_t, cu, max(1, mx))
                 lo_pos = max(1, prev - start)
@@ -477,14 +494,19 @@ def calibrate_static_temp_val_sel(
                         tgt_a = tgt_all.index_select(0, idx_a)
                         tot_bytes[0] += pb_lens_gpu.index_select(0, tgt_a).to(torch.float64).sum()
                         na = tgt_a.numel()
-                        for c0 in range(0, na, 4096):
-                            c1 = min(na, c0 + 4096)
-                            lg = (h_a[c0:c1].to(W.dtype) @ W.t()).float()
-                            if b_add is not None:
-                                lg.add_(b_add)
+                        for c0 in range(0, na, 1024):
+                            c1 = min(na, c0 + 1024)
+                            base_lg = (h_a[c0:c1].to(W.dtype) @ W.t()).float()
                             tc = tgt_a[c0:c1]
-                            for ti, tau in enumerate(tau_grid):
-                                nll_grid[ti] += F.cross_entropy(lg * (1.0 / tau), tc, reduction="sum").to(torch.float64)
+                            for ai, a in enumerate(alphas):
+                                ab = base_lg * float(a)
+                                if b_add is None:
+                                    nll_grid[ai, 0] += F.cross_entropy(ab, tc, reduction="sum").to(torch.float64)
+                                else:
+                                    for bi, br in enumerate(betas_rel):
+                                        beta = float(a) * float(br)
+                                        lg_ab = ab if beta == 0.0 else (ab + b_add * beta)
+                                        nll_grid[ai, bi] += F.cross_entropy(lg_ab, tc, reduction="sum").to(torch.float64)
             prev = end
             if end >= L_doc:
                 break
@@ -493,19 +515,27 @@ def calibrate_static_temp_val_sel(
     if use_ddp and world > 1:
         dist.all_reduce(nll_grid, op=dist.ReduceOp.SUM)
         dist.all_reduce(tot_bytes, op=dist.ReduceOp.SUM)
+        dist.broadcast(nll_grid, src=0)
+        dist.broadcast(tot_bytes, src=0)
     if was_train:
         model.train()
 
     tb = float(tot_bytes[0].item())
     if tb <= 0.0:
-        return 1.0, float("nan"), float("nan")
+        return 1.0, 1.0, float("nan"), float("nan")
     inv_ln2 = 1.0 / math.log(2.0)
-    bpbs = [float(x) * inv_ln2 / tb for x in nll_grid.cpu().tolist()]
-    bpb_1 = bpbs[tau_grid.index(1.00)]
-    best_i = int(np.argmin(bpbs))
-    if bpbs[best_i] < bpb_1 - 1e-5:
-        return float(tau_grid[best_i]), float(bpbs[best_i]), float(bpb_1)
-    return 1.0, float(bpb_1), float(bpb_1)
+    bpbs = (nll_grid.cpu().numpy() * inv_ln2) / tb
+    ai_1 = alphas.index(1.00)
+    bi_1 = betas_rel.index(1.00)
+    bpb_1 = float(bpbs[ai_1, bi_1])
+    flat_i = int(np.argmin(bpbs))
+    best_ai, best_bi = divmod(flat_i, n_b)
+    best_bpb = float(bpbs[best_ai, best_bi])
+    if best_bpb < bpb_1 - 1e-5:
+        a_star = float(alphas[best_ai])
+        b_star = a_star * float(betas_rel[best_bi])
+        return a_star, b_star, best_bpb, bpb_1
+    return 1.0, 1.0, bpb_1, bpb_1
 
 
 @torch.no_grad()
@@ -708,6 +738,238 @@ def calibrate_head_resbias_cv_unseen(
             info["db_std"] = round(float(db_full.std().item()), 4)
             info["db_max_abs"] = round(float(db_full.abs().max().item()), 4)
             return db_full, info
+        return None, info
+    finally:
+        if was_train:
+            model.train()
+
+
+@torch.no_grad()
+def calibrate_id_inv_tau_cv_unseen(
+    model: M.Inkling2Mini,
+    doc_slices,
+    pb_lens_gpu: torch.Tensor,
+    seq_len: int,
+    eos_id: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    repo_cap: float = 4.0,
+):
+    """2-fold repo-disjoint CV repo-capped Empirical-Bayes prev-id temperature scaling (`id_inv_tau[prev_id]`).
+
+    100% static, strictly causal (`prev_id = x_t`), strictly stateless (frozen `[V]` fp32 table).
+    Wave 7 strictly unseen-repo ablation: `-0.02141 BPB` (6/6 single) & `-0.02185 BPB` (2/2 K=3 ens) over ResBias.
+    """
+    t0 = time.perf_counter()
+    n_docs = len(doc_slices)
+    if n_docs < 4:
+        return None, {"active": False, "reason": "too_few_docs", "n_docs": n_docs}
+
+    cands = (
+        (0.0, 1.0, 1.0, 1.0),
+        (0.5, 16.0, 0.65, 1.50),
+        (0.5, 32.0, 0.65, 1.50),
+        (0.5, 64.0, 0.65, 1.50),
+        (0.8, 32.0, 0.60, 1.65),
+        (0.8, 64.0, 0.60, 1.65),
+        (1.0, 64.0, 0.55, 1.75),
+        (1.0, 128.0, 0.55, 1.75),
+    )
+    K = len(cands)
+    V = int(model.lm_head.weight.shape[0])
+    was_train = model.training
+    model.eval()
+    try:
+        W = model.effective_lm_head_weight(torch.bfloat16 if device.type == "cuda" else torch.float32).contiguous()
+        b_add = (
+            model.head_bias.detach().float().view(1, -1)
+            if (model.head_bias is not None and bool(model.head_bias.any().item()))
+            else None
+        )
+        S = max(1, seq_len // 2)
+        my_items = []
+        w_eff = max(1, world)
+        for idx in range(n_docs):
+            if (idx % w_eff) == rank:
+                fold = ((idx // w_eff) % 2) if (n_docs >= 2 * w_eff) else (idx % 2)
+                my_items.append((fold, doc_slices[idx]))
+
+        # Pass 1: accumulate per-doc/repo capped FP64 (G_A, H_A) and (G_B, H_B) on <tool_args>
+        GH = torch.zeros((4, V), dtype=torch.float64, device=device)
+        tok_counts = torch.zeros(2, dtype=torch.float64, device=device)
+        for fold, (d_toks, d_cats) in my_items:
+            L_doc = len(d_toks)
+            if L_doc < 2:
+                continue
+            row_G = 0 if fold == 0 else 2
+            row_H = 1 if fold == 0 else 3
+            cnt_doc = torch.zeros(V, dtype=torch.float64, device=device)
+            g_doc = torch.zeros(V, dtype=torch.float64, device=device)
+            h_doc = torch.zeros(V, dtype=torch.float64, device=device)
+            prev = 0
+            start = 0
+            while True:
+                end = min(L_doc, start + seq_len)
+                w_toks = d_toks[start:end]
+                w_cats = d_cats[start:end]
+                T_w = len(w_toks)
+                if T_w >= 2:
+                    ids_t = torch.from_numpy(w_toks).to(device=device, dtype=torch.long)
+                    cats_t = torch.from_numpy(w_cats & 0x0F).to(device=device, dtype=torch.long)
+                    cu, mx = M.doc_boundaries(ids_t.unsqueeze(0), eos_id=eos_id)
+                    h = model.hidden(ids_t, cu, max(1, mx))
+                    lo_pos = max(1, prev - start)
+                    if lo_pos < T_w:
+                        tgt_all = ids_t[lo_pos:T_w]
+                        cat_all = cats_t[lo_pos:T_w]
+                        inp_prev = ids_t[lo_pos - 1 : T_w - 1]
+                        valid_m = (inp_prev != eos_id) & (tgt_all != eos_id)
+                        idx_a = torch.nonzero(valid_m & ((cat_all == 6) | (cat_all == 7)), as_tuple=False).squeeze(-1)
+                        if idx_a.numel() > 0:
+                            h_a = h[lo_pos - 1 : T_w - 1].index_select(0, idx_a)
+                            tgt_a = tgt_all.index_select(0, idx_a)
+                            inp_a = inp_prev.index_select(0, idx_a)
+                            na = tgt_a.numel()
+                            tok_counts[fold] += float(na)
+                            for c0 in range(0, na, 1024):
+                                c1 = min(na, c0 + 1024)
+                                lg = (h_a[c0:c1].to(W.dtype) @ W.t()).float()
+                                if b_add is not None:
+                                    lg.add_(b_add)
+                                tc = tgt_a[c0:c1]
+                                pc = inp_a[c0:c1]
+                                p = torch.softmax(lg, dim=-1)
+                                mu = (p * lg).sum(dim=-1)
+                                var = (p * (lg - mu.unsqueeze(-1)).pow(2)).sum(dim=-1).clamp_min(0.0)
+                                zy = lg.gather(1, tc[:, None])[:, 0]
+                                cnt_doc.scatter_add_(0, pc, torch.ones_like(pc, dtype=torch.float64))
+                                g_doc.scatter_add_(0, pc, (mu - zy).to(torch.float64))
+                                h_doc.scatter_add_(0, pc, var.to(torch.float64))
+                prev = end
+                if end >= L_doc:
+                    break
+                start += S
+            if repo_cap > 0.0:
+                sc_doc = torch.where(
+                    cnt_doc > 0.0,
+                    torch.clamp(float(repo_cap) / cnt_doc.clamp_min(1.0), max=1.0),
+                    torch.zeros_like(cnt_doc),
+                )
+                GH[row_G].add_(g_doc * sc_doc)
+                GH[row_H].add_(h_doc * sc_doc)
+            else:
+                GH[row_G].add_(g_doc)
+                GH[row_H].add_(h_doc)
+
+        if use_ddp and world > 1:
+            dist.all_reduce(GH, op=dist.ReduceOp.SUM)
+            dist.all_reduce(tok_counts, op=dist.ReduceOp.SUM)
+            dist.broadcast(GH, src=0)
+            dist.broadcast(tok_counts, src=0)
+
+        if float(tok_counts[0].item()) < 64.0 or float(tok_counts[1].item()) < 64.0:
+            return None, {
+                "active": False,
+                "reason": "too_few_arg_toks",
+                "nA": int(tok_counts[0].item()),
+                "nB": int(tok_counts[1].item()),
+            }
+
+        G_A, H_A, G_B, H_B = GH[0], GH[1], GH[2], GH[3]
+
+        def _make_s(G_v, H_v, eta, lam, lo, hi):
+            if eta <= 0.0:
+                return None
+            s = 1.0 - float(eta) * (G_v / (H_v + float(lam)))
+            return s.clamp(float(lo), float(hi)).to(dtype=torch.float32)
+
+        s_A = [_make_s(G_A, H_A, *c) for c in cands]
+        s_B = [_make_s(G_B, H_B, *c) for c in cands]
+
+        # Pass 2: exact 2-fold repo-disjoint CV across all K candidates
+        tot_nlls = torch.zeros(K, dtype=torch.float64, device=device)
+        tot_bytes = torch.zeros(1, dtype=torch.float64, device=device)
+        for fold, (d_toks, d_cats) in my_items:
+            L_doc = len(d_toks)
+            if L_doc < 2:
+                continue
+            ss = s_B if fold == 0 else s_A
+            prev = 0
+            start = 0
+            while True:
+                end = min(L_doc, start + seq_len)
+                w_toks = d_toks[start:end]
+                w_cats = d_cats[start:end]
+                T_w = len(w_toks)
+                if T_w >= 2:
+                    ids_t = torch.from_numpy(w_toks).to(device=device, dtype=torch.long)
+                    cats_t = torch.from_numpy(w_cats & 0x0F).to(device=device, dtype=torch.long)
+                    cu, mx = M.doc_boundaries(ids_t.unsqueeze(0), eos_id=eos_id)
+                    h = model.hidden(ids_t, cu, max(1, mx))
+                    lo_pos = max(1, prev - start)
+                    if lo_pos < T_w:
+                        tgt_all = ids_t[lo_pos:T_w]
+                        cat_all = cats_t[lo_pos:T_w]
+                        inp_prev = ids_t[lo_pos - 1 : T_w - 1]
+                        valid_m = (inp_prev != eos_id) & (tgt_all != eos_id)
+                        idx_a = torch.nonzero(valid_m & ((cat_all == 6) | (cat_all == 7)), as_tuple=False).squeeze(-1)
+                        if idx_a.numel() > 0:
+                            h_a = h[lo_pos - 1 : T_w - 1].index_select(0, idx_a)
+                            tgt_a = tgt_all.index_select(0, idx_a)
+                            inp_a = inp_prev.index_select(0, idx_a)
+                            tot_bytes[0] += pb_lens_gpu.index_select(0, tgt_a).to(torch.float64).sum()
+                            na = tgt_a.numel()
+                            for c0 in range(0, na, 1024):
+                                c1 = min(na, c0 + 1024)
+                                lg = (h_a[c0:c1].to(W.dtype) @ W.t()).float()
+                                if b_add is not None:
+                                    lg.add_(b_add)
+                                tc = tgt_a[c0:c1]
+                                pc = inp_a[c0:c1]
+                                tot_nlls[0] += F.cross_entropy(lg, tc, reduction="sum").to(torch.float64)
+                                for k_i in range(1, K):
+                                    sk = ss[k_i].index_select(0, pc).unsqueeze(-1)
+                                    tot_nlls[k_i] += F.cross_entropy(lg * sk, tc, reduction="sum").to(torch.float64)
+                prev = end
+                if end >= L_doc:
+                    break
+                start += S
+
+        stats = torch.cat((tot_nlls, tot_bytes), dim=0)
+        if use_ddp and world > 1:
+            dist.all_reduce(stats, op=dist.ReduceOp.SUM)
+            dist.broadcast(stats, src=0)
+        all_bytes = int(round(float(stats[-1].item())))
+        if all_bytes <= 0:
+            return None, {"active": False, "reason": "zero_bytes"}
+        scale_bpb = 1.0 / (math.log(2.0) * float(all_bytes))
+        cv_bpbs = [float(stats[k_i].item()) * scale_bpb for k_i in range(K)]
+        base_cv = cv_bpbs[0]
+        best_k = min(range(K), key=lambda k_i: cv_bpbs[k_i])
+        cand_map = {f"e{c[0]:.1f}_l{c[1]:.0f}": round(cv_bpbs[k_i], 6) for k_i, c in enumerate(cands)}
+        info = {
+            "active": False,
+            "n_docs": n_docs,
+            "repo_cap": float(repo_cap),
+            "bytes": all_bytes,
+            "base_cv_bpb": round(base_cv, 6),
+            "best_cv_bpb": round(cv_bpbs[best_k], 6),
+            "delta_cv_bpb": round(cv_bpbs[best_k] - base_cv, 6),
+            "chosen": {"eta": cands[best_k][0], "lam": cands[best_k][1], "lo": cands[best_k][2], "hi": cands[best_k][3]},
+            "cv_cands": cand_map,
+            "eval_s": round(time.perf_counter() - t0, 2),
+        }
+        if all_bytes >= 2048 and best_k > 0 and cv_bpbs[best_k] < base_cv - 5e-5:
+            s_full = _make_s(G_A + G_B, H_A + H_B, *cands[best_k])
+            if use_ddp and world > 1:
+                dist.broadcast(s_full, src=0)
+            info["active"] = True
+            info["s_min"] = round(float(s_full.min().item()), 4)
+            info["s_max"] = round(float(s_full.max().item()), 4)
+            info["s_std"] = round(float(s_full.std().item()), 4)
+            return s_full, info
         return None, info
     finally:
         if was_train:
@@ -2227,25 +2489,27 @@ def main():
     # Fold DualSurface bit-exactly before static temperature calibration & checkpoint save (`0.000s` eval overhead)
     model.fold_surface_weights_()
 
-    best_tau = 1.0
+    best_alpha, best_beta = 1.0, 1.0
     temp_cal_val_bpb = float("nan")
     temp_cal_base_bpb = float("nan")
     if len(val_sel_docs) > 0:
-        best_tau, temp_cal_val_bpb, temp_cal_base_bpb = calibrate_static_temp_val_sel(
-            model, val_sel_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp
+        best_alpha, best_beta, temp_cal_val_bpb, temp_cal_base_bpb = calibrate_static_2d_lp_val_sel(
+            model, val_sel_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp,
+            use_2d=bool(args.temp_cal_2d),
         )
-        if best_tau != 1.0:
+        if best_alpha != 1.0 or best_beta != 1.0:
             with torch.no_grad():
-                model.lm_head.weight.mul_(1.0 / best_tau)
+                model.lm_head.weight.mul_(best_alpha)
                 if model.head_bias is not None and bool(model.head_bias.any().item()):
-                    model.head_bias.mul_(1.0 / best_tau)
+                    model.head_bias.mul_(best_beta)
         if rank == 0:
             print(
-                f"[temp_cal] tau*={best_tau:.3f} folded into lm_head.weight | "
+                f"[temp_cal_2d] alpha*={best_alpha:.3f} beta*={best_beta:.3f} folded into lm_head/head_bias | "
                 f"val_sel={temp_cal_base_bpb:.5f} -> {temp_cal_val_bpb:.5f} "
                 f"(delta={temp_cal_val_bpb - temp_cal_base_bpb:+.5f})",
                 flush=True,
             )
+    best_tau = 1.0 / max(1e-6, best_alpha)
 
     resbias_cv_info = {"active": False, "reason": "disabled"}
     if bool(args.head_resbias_cv) and len(val_sel_docs) >= 4:
@@ -2264,6 +2528,24 @@ def main():
                 f"base_cv={resbias_cv_info.get('base_cv_bpb')} best_cv={resbias_cv_info.get('best_cv_bpb')} "
                 f"delta={resbias_cv_info.get('delta_cv_bpb')} chosen={resbias_cv_info.get('chosen')} "
                 f"({resbias_cv_info.get('eval_s', 0)}s)",
+                flush=True,
+            )
+
+    id_inv_tau_cv_info = {"active": False, "reason": "disabled"}
+    if bool(args.id_inv_tau_cv) and len(val_sel_docs) >= 4:
+        s_full, id_inv_tau_cv_info = calibrate_id_inv_tau_cv_unseen(
+            model, val_sel_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp,
+            repo_cap=float(args.id_inv_tau_cap),
+        )
+        if s_full is not None:
+            model.set_id_inv_tau(s_full)
+        if rank == 0:
+            print(
+                f"[id_inv_tau_cv] active={id_inv_tau_cv_info.get('active')} "
+                f"base_cv={id_inv_tau_cv_info.get('base_cv_bpb')} best_cv={id_inv_tau_cv_info.get('best_cv_bpb')} "
+                f"delta={id_inv_tau_cv_info.get('delta_cv_bpb')} chosen={id_inv_tau_cv_info.get('chosen')} "
+                f"range=[{id_inv_tau_cv_info.get('s_min', 1.0)},{id_inv_tau_cv_info.get('s_max', 1.0)}] "
+                f"({id_inv_tau_cv_info.get('eval_s', 0)}s)",
                 flush=True,
             )
 
@@ -2301,7 +2583,9 @@ def main():
             "dual_surface_folded": bool(use_in_surf or use_head_surf),
             "winner_swa": best_name,
             "static_temp_folded": float(best_tau),
+            "static_2d_lp_folded": {"alpha": float(best_alpha), "beta": float(best_beta)},
             "head_resbias_cv": resbias_cv_info,
+            "id_inv_tau_cv": id_inv_tau_cv_info,
         }
         with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
             json.dump(cfg_out, f, indent=2)
@@ -2318,7 +2602,9 @@ def main():
             "holdout_repo_overlap": int(repo_overlap),
             "winner_swa": best_name,
             "static_temp_folded": float(best_tau),
+            "static_2d_lp_folded": {"alpha": float(best_alpha), "beta": float(best_beta)},
             "head_resbias_cv": resbias_cv_info,
+            "id_inv_tau_cv": id_inv_tau_cv_info,
             "val_sel_results": swa_results,
             "final_seen": final_seen,
             "final_unseen": final_unseen,

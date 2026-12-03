@@ -1350,6 +1350,7 @@ class Inkling2Mini(nn.Module):
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
         self.register_buffer("head_bias", torch.zeros(V, dtype=torch.float32))
+        self.register_buffer("id_inv_tau", torch.ones(V, dtype=torch.float32))
 
         self._emb_surf_owners = None
         self._head_surf_owners = None
@@ -1422,6 +1423,15 @@ class Inkling2Mini(nn.Module):
             b = torch.as_tensor(bias_1d, dtype=torch.float32, device=self.head_bias.device).reshape(-1)
             assert b.numel() == self.head_bias.numel()
             self.head_bias.copy_(b)
+
+    @torch.no_grad()
+    def set_id_inv_tau(self, inv_tau_1d):
+        if inv_tau_1d is None:
+            self.id_inv_tau.fill_(1.0)
+        else:
+            s = torch.as_tensor(inv_tau_1d, dtype=torch.float32, device=self.id_inv_tau.device).reshape(-1)
+            assert s.numel() == self.id_inv_tau.numel()
+            self.id_inv_tau.copy_(s)
 
     @torch.no_grad()
     def set_hydra_id_map(self, canon_map_1d):
@@ -1759,12 +1769,15 @@ class Inkling2Mini(nn.Module):
 
     def forward(self, ids_2d: torch.Tensor, num_passes: int | None = None) -> torch.Tensor:
         B, T = ids_2d.shape
+        ids_flat = ids_2d.reshape(-1)
         cu, mx = doc_boundaries(ids_2d, eos_id=int(self.c.get("eos_id", EOS_ID)))
-        h = self.hidden(ids_2d.reshape(-1), cu, mx, num_passes=num_passes)
+        h = self.hidden(ids_flat, cu, mx, num_passes=num_passes)
         W = self.effective_lm_head_weight(h.dtype)
         logits = (h @ W.t()).float()
         if self.head_bias is not None and bool(self.head_bias.any().item()):
             logits = logits + self.head_bias.float().unsqueeze(0)
+        if (not self.training) and (self.id_inv_tau is not None):
+            logits = logits * self.id_inv_tau.float().index_select(0, ids_flat).unsqueeze(-1)
         return logits.view(B, T, -1)
 
 
@@ -1820,6 +1833,7 @@ class _M:
         self._W_cache = None
         self._W_cache_dt = None
         self._b_cache = None
+        self._id_inv_tau_cache = None
 
     def eval(self):
         self.model.eval()
@@ -1845,8 +1859,9 @@ class _M:
         ids = ids.to(self.device, dtype=torch.long)
         B, T = ids.shape
         assert T <= self.context
+        ids_flat = ids.reshape(-1)
         cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
-        h = self.model.hidden(ids.reshape(-1), cu, mx, num_passes=self.num_passes)
+        h = self.model.hidden(ids_flat, cu, mx, num_passes=self.num_passes)
         if self._W_cache is None or self._W_cache_dt != h.dtype:
             self._W_cache = self.model.effective_lm_head_weight(h.dtype).contiguous()
             self._W_cache_dt = h.dtype
@@ -1857,13 +1872,23 @@ class _M:
                 if (b is not None and bool(b.any().item()))
                 else False
             )
+        if self._id_inv_tau_cache is None:
+            s_t = getattr(self.model, "id_inv_tau", None)
+            self._id_inv_tau_cache = (
+                s_t.detach().float().contiguous()
+                if (s_t is not None and bool((s_t.float() - 1.0).abs().max().item() > 1e-6))
+                else False
+            )
         W = self._W_cache
         b_add = self._b_cache if self._b_cache is not False else None
+        id_sc = self._id_inv_tau_cache if self._id_inv_tau_cache is not False else None
         out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
         for i in range(0, B * T, 4096):
             chunk = (h[i : i + 4096] @ W.t()).float()
             if b_add is not None:
                 chunk.add_(b_add)
+            if id_sc is not None:
+                chunk.mul_(id_sc.index_select(0, ids_flat[i : i + 4096]).unsqueeze(-1))
             out[i : i + 4096] = chunk
         return out.view(B, T, -1)
 
@@ -1894,6 +1919,7 @@ class _MEns:
         self._W_cache = [None] * len(models)
         self._W_cache_dt = [None] * len(models)
         self._b_cache = [None] * len(models)
+        self._id_inv_tau_cache = [None] * len(models)
 
     def eval(self):
         for m in self.models:
@@ -1934,17 +1960,28 @@ class _MEns:
                     if (b is not None and bool(b.any().item()))
                     else False
                 )
+            if self._id_inv_tau_cache[k] is None:
+                s_t = getattr(m, "id_inv_tau", None)
+                self._id_inv_tau_cache[k] = (
+                    s_t.detach().float().contiguous()
+                    if (s_t is not None and bool((s_t.float() - 1.0).abs().max().item() > 1e-6))
+                    else False
+                )
         V = int(self._W_cache[0].shape[0])
         inv_tau = 1.0 / self.tau_ens if (self.tau_ens != 1.0 and self.tau_ens > 0.0) else 1.0
         out = torch.empty(B * T, V, dtype=torch.float32, device=self.device)
         for i in range(0, B * T, 4096):
             acc = None
+            ids_c = ids_flat[i : i + 4096]
             for k, h in enumerate(hs):
                 W = self._W_cache[k]
                 b_add = self._b_cache[k] if self._b_cache[k] is not False else None
+                id_sc = self._id_inv_tau_cache[k] if self._id_inv_tau_cache[k] is not False else None
                 lg = (h[i : i + 4096] @ W.t()).float()
                 if b_add is not None:
                     lg.add_(b_add)
+                if id_sc is not None:
+                    lg.mul_(id_sc.index_select(0, ids_c).unsqueeze(-1))
                 if inv_tau != 1.0:
                     lg.mul_(inv_tau)
                 lp = F.log_softmax(lg, dim=-1)
@@ -1958,6 +1995,8 @@ def _load_single_member_meta(model_cfg: dict, pt_path: str, device: torch.device
     with torch.device("meta"):
         model = Inkling2Mini(model_cfg, init_weights=False)
     sd = torch.load(pt_path, map_location=device, weights_only=True)
+    if "id_inv_tau" not in sd:
+        sd["id_inv_tau"] = torch.ones(int(model_cfg["vocab"]), dtype=torch.float32, device=device)
     model.load_state_dict(sd, assign=True)
     model.eval()
     if device.type == "cuda":
