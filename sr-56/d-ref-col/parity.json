@@ -1,0 +1,63 @@
+{
+  "rows": [
+    {
+      "depth": 0,
+      "nq": 1,
+      "w": 2,
+      "compared": 35840,
+      "max_abs": 0
+    },
+    {
+      "depth": 1,
+      "nq": 3,
+      "w": 8,
+      "compared": 90112,
+      "max_abs": 0
+    },
+    {
+      "depth": 3,
+      "nq": 1,
+      "w": 4,
+      "compared": 88064,
+      "max_abs": 0
+    },
+    {
+      "depth": 4,
+      "nq": 3,
+      "w": 32,
+      "compared": 142336,
+      "max_abs": 0
+    },
+    {
+      "depth": 6,
+      "nq": 1,
+      "w": 8,
+      "compared": 140288,
+      "max_abs": 0
+    },
+    {
+      "depth": 3,
+      "nq": 3,
+      "w": 16,
+      "compared": 124928,
+      "max_abs": 0
+    },
+    {
+      "depth": 5,
+      "nq": 3,
+      "w": 32,
+      "compared": 159744,
+      "max_abs": 0
+    },
+    {
+      "depth": 6,
+      "nq": 3,
+      "w": 32,
+      "compared": 177152,
+      "max_abs": 0
+    }
+  ],
+  "n": 17,
+  "d": 1024,
+  "notes": "BF16 RNE interpreter. Initial sweep timed out after five rows; depth 6 nq=3 verified in isolation. Inference-mode outputs also matched."
+}
