@@ -12,7 +12,7 @@ spec=importlib.util.spec_from_file_location('shared',HERE.parent/'data-v2-shared
 
 def stream(info,r):return m.es.ExtraWindowStream('/data/train',SimpleNamespace(bos_id=0,eos_id=1),None,rank=r,world=m.WORLD,discovered_info=info)
 
-def plans(info):
+def plans(info,horizon=24):
     seq={};expected={};sizes=defaultdict(Counter)
     for r in range(m.WORLD):
         s=stream(info,r);buckets={}
@@ -20,7 +20,7 @@ def plans(info):
             w,subs=args;buckets[w]=subs;return SimpleNamespace(start=lambda:None)
         with patch.object(m.es.threading,'Thread',capture):assert s.start()
         for w,subs in buckets.items():
-            seq[r,w]=[subs[(r+w+i)%len(subs)] for i in range(24)];its={sub:s._iter_subset_docs(sub) for sub in set(subs)};expected[r,w]=[]
+            seq[r,w]=[subs[(r+w+i)%len(subs)] for i in range(horizon)];its={sub:s._iter_subset_docs(sub) for sub in set(subs)};expected[r,w]=[]
             for sub in seq[r,w]:
                 sizes[sub][r]+=1;expected[r,w].append(hashlib.sha256(next(its[sub]).encode()).digest())
     return seq,expected,sizes

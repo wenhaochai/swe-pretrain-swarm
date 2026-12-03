@@ -1,0 +1,57 @@
+{
+  "stock_bytes": 3634857709,
+  "rows": [
+    {
+      "whole": {
+        "period": 1,
+        "cap": 16,
+        "detached": 2,
+        "discarded": 32,
+        "peak": 16,
+        "verified": 768,
+        "total_bytes": 1401680574,
+        "fallback_bytes": 857181826
+      },
+      "source": {
+        "period": 1,
+        "cap": 16,
+        "detached": 2,
+        "discarded": 10,
+        "peak": 16,
+        "verified": 768,
+        "total_bytes": 765002557,
+        "fallback_bytes": 220503809
+      },
+      "period": 1,
+      "source_fraction_of_stock": 0.2104628621653701,
+      "passed": true
+    },
+    {
+      "whole": {
+        "period": 4,
+        "cap": 16,
+        "detached": 2,
+        "discarded": 32,
+        "peak": 16,
+        "verified": 768,
+        "total_bytes": 1401680574,
+        "fallback_bytes": 857181826
+      },
+      "source": {
+        "period": 4,
+        "cap": 16,
+        "detached": 5,
+        "discarded": 30,
+        "peak": 16,
+        "verified": 768,
+        "total_bytes": 1093447908,
+        "fallback_bytes": 548949160
+      },
+      "period": 4,
+      "source_fraction_of_stock": 0.30082275443481465,
+      "passed": true
+    }
+  ],
+  "gate": true,
+  "scope": "Nested finite TRAIN prefix; simulated demand with actual line iteration. Counts decompressed bytes, not disk IO, trainer speed, or BPB."
+}
