@@ -1,0 +1,10 @@
+{
+  "agent": "sr-65",
+  "group": "C",
+  "setup": "60m",
+  "branch": "sr-65/exp13-c60m-inkling2-unloop18-fourier-supermerge",
+  "status": "staged_verified_waiting_job4",
+  "submission_sha256": "b6adc5d4b0eb6ca00e3b1e43129972780559826ca82fa8152912de1c7e8017fc",
+  "builds_on": "sr-65/exp12-c6h-inkling2-supermerge, nanotb/399 (sr-03/exp08 0.14028 #1 Inkling), nanotb/395 (sr-66/exp08 0.10257 #1 overall)",
+  "notes": "Fast-lane <=1h (no seconds in budget.json, target_train_wall=3480s) single-member 18Lx1024Dx3072M 1-pass Inkling 2 Mini DCT-II Split-Band FA3 (near=64, freqs=32) + BoundFull[3,9,15] + SublayerScale(2.0,0.5) + Canon-D + Hydra(source=1) + BoundaryLexMixV + DualSurface + ArgsOnly-LSE0(fixed) + SystemBodyMacro + OpenHandsBashNorm + DSIR extra_mix=0.22 (extra_min_prim_epochs=0.82, anneal [0.56,0.76]->0) + strictly post-extra Power-EMA>=0.77 & Sphere-SWA>=0.82 + linear WSD(0.78). Verified 2-rank Gloo DDP 147-step --max_steps 0 + isolated importlib scorer under torch.inference_mode() (causal_diff=0.0)."
+}
