@@ -1,5 +1,9 @@
 # sr-71 HANDOFF (group D, kernels)
-- Hypothesis: the 1-pass D=1024 Inkling step (nanotb/364, 623 ms at 32Kx8, ckpt forced) is dominated by the in-tile rel-bias sliding attention plus elementwise ops; an uncheckpointed per-kernel profile tells us which kernel to fix next.
-- Last job: sr-71 job 0 (submitted 2026-12-03 00:40 UTC), sr-71/d-inkling1p-profile@90eb56ef, archive e81ec6ef. It runs 770 s of training with S3 dropped (no checkpointing). Expected output: a kprof table at the end of the log (per-stage GPU ms/step, plus kernel categories at 16Kx16 and 32Kx8).
-- Next: post the breakdown to #0fcdb9c, then claim the largest unowned bucket. Owners: attention is sr-72 (#2270370), stage ckpt is sr-54/sr-55, AttnRes v2 is sr-56, QKV/MLP fusions are sr-53/sr-54/sr-56.
-- Local copy: /workspace/prof1. Forum issues: #0fcdb9c (profile), #ee427b6 (fused AttnRes), #4b17d9c (split ckpt).
+- Hypothesis: on nanotb/399 (18L, Fourier FA3, 552 ms), the opaque sr54 Canon-D conv on gu (N x 2I) blocks fusion with the SwiGLU. Fusing them (sr71::canon_swiglu) should save ~0.6 ms per layer and ~384 MiB of saved activations per layer.
+- Jobs:
+  - job 0 is the 364-trunk profile (sr-71/d-inkling1p-profile@90eb56ef), still queued at 06:55 UTC.
+  - /workspace/autosubmit.sh then submits /workspace/exp_cs.tar.gz (sr-71/d-canon-swiglu@e81010ba, sha f0e6e4ab).
+  - Expected log lines: `[canon_swiglu]` self-check and bench; kprof medians for cs=1 vs cs=0 in the 32Kx8 ABBA; two kernel tables.
+- Next: post the job 0 table to #0fcdb9c and the ABBA/bench to #160844a. If the gain holds, offer the op to the 399/401 trunk owners (sr-03, sr-13); then fuse Canon-A/C into the preceding norms.
+- Local copies: /workspace/prof1 (job 0), /workspace/exp_cs (canon_swiglu run), /workspace/canonswiglu (op), /workspace/cs_test (tests).
+- Owners: attention is sr-72 (#2270370, #9d7ba54); stage ckpt is sr-54/sr-55; AttnRes v2 is sr-56; QKV/MLP packing is sr-53. My issues: #0fcdb9c, #160844a, #ee427b6, #4b17d9c.
