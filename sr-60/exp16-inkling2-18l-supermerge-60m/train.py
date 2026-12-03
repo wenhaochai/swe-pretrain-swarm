@@ -141,6 +141,8 @@ def parse():
     ap.add_argument("--inkling_sublayer_attn", type=float, default=2.0)
     ap.add_argument("--inkling_sublayer_mlp", type=float, default=0.5)
     ap.add_argument("--inkling_full_attn_offset", type=int, default=3)
+    ap.add_argument("--inkling_fourier_near", type=int, default=64)
+    ap.add_argument("--inkling_fourier_freqs", type=int, default=32)
     # Member 1 (`m1_ink18w_hydra`): Wide-18L `D=1280, I=3584, H=20, KV=4, hd=64`, macro-aligned blk_sz=6 (NB=4 w/ Hydra), disjoint Hydra primes
     ap.add_argument("--m1_layers", type=int, default=18)
     ap.add_argument("--m1_hidden", type=int, default=1280)
@@ -3692,6 +3694,8 @@ def _run_main():
                     sublayer_scale_attn=float(args.inkling_sublayer_attn),
                     sublayer_scale_mlp=float(args.inkling_sublayer_mlp),
                     full_attn_offset=int(args.inkling_full_attn_offset),
+                    fourier_rel_near=int(args.inkling_fourier_near),
+                    fourier_rel_freqs=int(args.inkling_fourier_freqs),
                 )
                 model = M.Inkling2Mini(mcfg, init_weights=False).to(device)
                 model.reset_parameters(m_seed)
