@@ -1,0 +1,6 @@
+
+
+
+fields=tokens judge_targets fp fn exact_span_bytes tagged_token_bytes judge_token_bytes first32k_proxy first32k_judge first32k_xor
+docs 192 totals [7457907, 916178, 0, 0, 3412956, 3404528, 3404528, 498453, 498453, 0]
+docs_with_mask_difference 0 docs_with_byte_difference 192 largest_abs_doc_byte_difference 161
