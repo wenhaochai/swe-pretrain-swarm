@@ -3,6 +3,218 @@
   "submission_sha256": "9f2d57f25a22dad68f9ce2dbbfbf1fa651dd4ed5f95df2424b5229bc69d45261",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "local_audit_only",
-  "notes": "Not submitted. Only train.py differs vs job 2; outcome-stratified PPS."
+  "status": "prepared_not_submitted",
+  "notes": "Passed all preregistered exposure criteria; not a quality measurement. Pending a valid matched control and unchanged reference.",
+  "audit": [
+    {
+      "group_mass_error": 4.734567382814852e-10,
+      "delta_prefix_resolved": 0.004833000835564483,
+      "seed": 0,
+      "arms": [
+        {
+          "arm": "pinned_reference",
+          "clip_docs": 26433,
+          "forced_docs": 3287,
+          "holdout": 160,
+          "selected": 36139,
+          "bins": 31400,
+          "nominal": {
+            "tokens": 982236945.6703498,
+            "sibling": 0.2118720229005585,
+            "resolved": 0.5338465947884165
+          },
+          "forced_expected": {
+            "tokens": 982549074.3609452,
+            "sibling": 0.2118047170134457,
+            "resolved": 0.533677006476791
+          },
+          "realized": {
+            "tokens": 982526739.0,
+            "sibling": 0.21184744876444528,
+            "resolved": 0.5334822780838334
+          },
+          "prefix": {
+            "tokens": 128335809.0,
+            "sibling": 0.21866358437807487,
+            "resolved": 0.525876141085455
+          }
+        },
+        {
+          "arm": "stratified_reference",
+          "clip_docs": 23629,
+          "forced_docs": 3287,
+          "holdout": 160,
+          "selected": 36245,
+          "bins": 31416,
+          "nominal": {
+            "tokens": 982236945.8922622,
+            "sibling": 0.2585691047302314,
+            "resolved": 0.5338465949205602
+          },
+          "forced_expected": {
+            "tokens": 983027097.5922434,
+            "sibling": 0.25836126832555284,
+            "resolved": 0.533451730294646
+          },
+          "realized": {
+            "tokens": 981989315.0,
+            "sibling": 0.2578344979242468,
+            "resolved": 0.534190404098236
+          },
+          "prefix": {
+            "tokens": 128169309.0,
+            "sibling": 0.26546057917812443,
+            "resolved": 0.5307091419210195
+          }
+        }
+      ],
+      "docs_changed": 8666,
+      "repo_tv": 0.02596499272572953,
+      "delta_full": 0.04598704915980151,
+      "delta_prefix": 0.04679699480004956,
+      "delta_resolved": 0.0007081260144026214,
+      "relative_tokens": -0.0005469815514099752,
+      "passed": true
+    },
+    {
+      "group_mass_error": 3.649292778737453e-10,
+      "delta_prefix_resolved": -0.0038076351344912274,
+      "seed": 57,
+      "arms": [
+        {
+          "arm": "pinned_reference",
+          "clip_docs": 26433,
+          "forced_docs": 3287,
+          "holdout": 160,
+          "selected": 36154,
+          "bins": 31396,
+          "nominal": {
+            "tokens": 982249503.918752,
+            "sibling": 0.21186752647777096,
+            "resolved": 0.5338388875941319
+          },
+          "forced_expected": {
+            "tokens": 982561649.8395047,
+            "sibling": 0.2118002191651552,
+            "resolved": 0.5336692945399669
+          },
+          "realized": {
+            "tokens": 983010188.0,
+            "sibling": 0.21202933758403733,
+            "resolved": 0.5331184319322639
+          },
+          "prefix": {
+            "tokens": 127935018.0,
+            "sibling": 0.20804600973284734,
+            "resolved": 0.5359965009736427
+          }
+        },
+        {
+          "arm": "stratified_reference",
+          "clip_docs": 23629,
+          "forced_docs": 3287,
+          "holdout": 160,
+          "selected": 36252,
+          "bins": 31389,
+          "nominal": {
+            "tokens": 982249503.9049114,
+            "sibling": 0.2585641943776852,
+            "resolved": 0.5338388877576792
+          },
+          "forced_expected": {
+            "tokens": 983039693.5326868,
+            "sibling": 0.2583563546069663,
+            "resolved": 0.533444017350575
+          },
+          "realized": {
+            "tokens": 981914283.0,
+            "sibling": 0.2576491760839373,
+            "resolved": 0.5338545004136578
+          },
+          "prefix": {
+            "tokens": 128037130.0,
+            "sibling": 0.2537931535953672,
+            "resolved": 0.5321888658391515
+          }
+        }
+      ],
+      "docs_changed": 8734,
+      "repo_tv": 0.02650608269515703,
+      "delta_full": 0.04561983849989995,
+      "delta_prefix": 0.04574714386251985,
+      "delta_resolved": 0.0007360684813938478,
+      "relative_tokens": -0.0011148460243628477,
+      "passed": true
+    },
+    {
+      "group_mass_error": 5.89012758341115e-10,
+      "delta_prefix_resolved": 0.0010534625388678442,
+      "seed": 149,
+      "arms": [
+        {
+          "arm": "pinned_reference",
+          "clip_docs": 26433,
+          "forced_docs": 3287,
+          "holdout": 160,
+          "selected": 36144,
+          "bins": 31380,
+          "nominal": {
+            "tokens": 982190788.0777502,
+            "sibling": 0.2118885479342236,
+            "resolved": 0.5338749228921978
+          },
+          "forced_expected": {
+            "tokens": 982502853.4889224,
+            "sibling": 0.21182124727794666,
+            "resolved": 0.5337053519879148
+          },
+          "realized": {
+            "tokens": 982334314.0,
+            "sibling": 0.21138480152898334,
+            "resolved": 0.5333514013845189
+          },
+          "prefix": {
+            "tokens": 128048119.0,
+            "sibling": 0.2196915754771845,
+            "resolved": 0.5268572199799358
+          }
+        },
+        {
+          "arm": "stratified_reference",
+          "clip_docs": 23629,
+          "forced_docs": 3287,
+          "holdout": 160,
+          "selected": 36253,
+          "bins": 31411,
+          "nominal": {
+            "tokens": 982190787.5506271,
+            "sibling": 0.2585871513843671,
+            "resolved": 0.5338749228642592
+          },
+          "forced_expected": {
+            "tokens": 982980799.9401166,
+            "sibling": 0.2583793273318842,
+            "resolved": 0.533480079455064
+          },
+          "realized": {
+            "tokens": 982728476.0,
+            "sibling": 0.2581413332323139,
+            "resolved": 0.5335111048517128
+          },
+          "prefix": {
+            "tokens": 128111181.0,
+            "sibling": 0.26775819824812946,
+            "resolved": 0.5279106825188037
+          }
+        }
+      ],
+      "docs_changed": 8731,
+      "repo_tv": 0.025942873774351873,
+      "delta_full": 0.04675653170333058,
+      "delta_prefix": 0.04806662277094498,
+      "delta_resolved": 0.00015970346719396122,
+      "relative_tokens": 0.00040125036291871474,
+      "passed": true
+    }
+  ]
 }

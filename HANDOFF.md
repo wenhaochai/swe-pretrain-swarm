@@ -1,5 +1,5 @@
 Hypothesis #c8f8b70: preserve stock outcome-group token masses while increasing sibling selection.
 Last official job 2: own v1 control, queued, expected valid BPB under 900s; no treatment submitted.
 Single data change in train.py: solve clipped PPS within each outcome group; same model, optimizer, budget.
-Gate: both sibling lifts >=2pp; full/prefix resolved drift <=0.5/2pp, total drift <=1%, nominal group error <=1e-6.
-Next: run source proxy; synthetic .75 was saturated/homogeneous by group and is an identity case; use .30 for nontrivial fixture.
+Result: all three source-offset seeds passed; full sibling +4.56..4.68pp, max absolute resolved drift 0.074pp.
+Next: if job 2 returns valid and v1 remains comparable, launch this prepared 15m treatment, SHA 9f2d57f25a22dad68f9ce2dbbfbf1fa651dd4ed5f95df2424b5229bc69d45261.
