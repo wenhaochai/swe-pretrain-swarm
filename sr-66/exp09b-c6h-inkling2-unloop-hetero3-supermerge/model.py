@@ -23,6 +23,7 @@ from torch.utils.checkpoint import checkpoint as _torch_ckpt
 
 import docmeta as _docmeta_mod
 import inkling_attnres as _attnres_mod
+import inkling_canond_swiglu as _canond_swiglu_mod
 import inkling_msar12 as _msar12_mod
 import inkling_sconv as _sconv_mod
 import inkling_split_band_attn as _split_attn_mod
@@ -83,6 +84,7 @@ CONFIG = dict(
     attn_scale_init=2.0,
     mlp_scale_init=0.5,
     use_boundary_msar=False,
+    use_canon_d=False,
     indep_head=True,
     emb_sqrtD=False,
     use_pve6=False,
@@ -768,11 +770,21 @@ def _mlp_and_sconv(
     eps: float,
     act_dt: torch.dtype = torch.bfloat16,
     pm_scale: torch.Tensor | None = None,
+    canond_wg: torch.Tensor | None = None,
+    canond_wu: torch.Tensor | None = None,
+    doc_start: torch.Tensor | None = None,
 ):
     h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(act_dt)
-    gate = F.linear(h, wg.to(act_dt)).float()
-    up = F.linear(h, wu.to(act_dt)).float()
-    act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(act_dt)
+    gate_raw = F.linear(h, wg.to(act_dt))
+    up_raw = F.linear(h, wu.to(act_dt))
+    if canond_wg is not None and canond_wu is not None and doc_start is not None:
+        act = _canond_swiglu_mod.canond_swiglu(
+            gate_raw, up_raw, canond_wg, canond_wu, doc_start, gate_cap, up_cap
+        )
+    else:
+        gate = gate_raw.float()
+        up = up_raw.float()
+        act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(act_dt)
     out = F.linear(act, wd.to(act_dt))
     res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
     return res * pm_scale.float() if pm_scale is not None else res
@@ -867,6 +879,14 @@ class Block(nn.Module):
         self.gate_proj = nn.Linear(D, I, bias=False)
         self.up_proj = nn.Linear(D, I, bias=False)
         self.down_proj = nn.Linear(I, D, bias=False)
+        self.use_canon_d = bool(c.get("use_canon_d", False))
+        if self.use_canon_d:
+            assert int(sconv) == 4, f"Fused Canon-D requires sconv_kernel_size=4, got {sconv}"
+            self.mlp_gate_sconv = nn.Parameter(torch.zeros(sconv, 1, I))
+            self.mlp_up_sconv = nn.Parameter(torch.zeros(sconv, 1, I))
+        else:
+            self.register_parameter("mlp_gate_sconv", None)
+            self.register_parameter("mlp_up_sconv", None)
 
         if self.is_loop_layer:
             self.q_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
@@ -999,6 +1019,9 @@ class Block(nn.Module):
             m_in, self.post_attention_layernorm,
             self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
             self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype, pm_sc,
+            self.mlp_gate_sconv if self.use_canon_d else None,
+            self.mlp_up_sconv if self.use_canon_d else None,
+            doc_start if self.use_canon_d else None,
         )
         return (residual + m_f32).to(dtype), normed_br, normed_br_msar
 
@@ -1210,6 +1233,9 @@ class Inkling2Mini(nn.Module):
                 blk.msar_w12.zero_()
                 for r in range(1, blk.msar_w12.shape[0]):
                     blk.msar_w12[r].fill_(0.5 ** r)
+            if blk.use_canon_d:
+                blk.mlp_gate_sconv.zero_()
+                blk.mlp_up_sconv.zero_()
             if blk.has_pve:
                 blk.ve_embed.weight.zero_()
                 blk.ve_gates.zero_()
