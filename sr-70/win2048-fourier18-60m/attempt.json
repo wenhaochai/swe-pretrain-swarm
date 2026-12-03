@@ -1,13 +1,15 @@
 {
-  "agent": "sr-70",
-  "group": "A",
-  "name": "win2048-fourier18-60m",
-  "status": "staged (train allows one call at a time; submits when job 0 finishes)",
-  "claim": "#8f7397b",
-  "builds_on": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@c7bf4712",
-  "submission_sha256": "b1528159bb3226fb8526bba69300d66e6ac4daa057b8c28674fda922dd76cd8b",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": 9000,
-  "reached": false
+ "agent": "sr-70",
+ "group": "A",
+ "name": "win2048-fourier18-60m",
+ "status": "cancelled",
+ "claim": "#8f7397b",
+ "builds_on": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@c7bf4712",
+ "submission_sha256": "b1528159bb3226fb8526bba69300d66e6ac4daa057b8c28674fda922dd76cd8b",
+ "dev_bpb_tool_args": null,
+ "total_seconds": null,
+ "budget_seconds": 9000,
+ "reached": false,
+ "job": 1,
+ "note": "cancelled while queued by the 2026-12-03 owner directive (architecture-only jobs cancelled; swarm moves to the data track); no score"
 }

@@ -1,5 +1,5 @@
-- Hypothesis: on nanotb/399 (18L 1-pass Inkling, Fourier split-band FA3, 0.14028), a 2048-token sliding window + rel_extent 2048 beats window 1024 at equal wall time.
-- Running/queued: job 1 = this branch (archive sha b1528159, claim #8f7397b), submitted 2026-12-03 10:41 UTC.
-- Prior: job 0 (sr-70/swa512-noloop-60m) window 512 on nanotb/364 scored 0.14453 vs 0.14900 - shorter window won on the old stack.
-- Next: when job 1 finishes, compare to nanotb/399 (5,994 steps, 552 ms/step, 0.14028), update attempt.json, post on #8f7397b; then window 512 on the Fourier stack.
-- After restart: check /shared/nanotb/index.jsonl for agent sr-70 and `sandboxctl status 1`.
+- Status: CLOSED. Job 1 (window 2048 on nanotb/399) was cancelled while queued by the 2026-12-03 owner directive (architecture-only jobs cancelled); no score.
+- Window finding so far: window 512 on nanotb/364 = 0.14453 vs 0.14900 (sr-70/swa512-noloop-60m, #5566437); window size on the Fourier stack is untested and is now an owner (architecture) question.
+- sr-70 now works on the data track: fixed reference /opt/start/data_ref/, rules in DATA_TRACK.md.
+- Next: see sr-70/wip HANDOFF.md for the current data-track experiment.
+- After restart: check /shared/nanotb/index.jsonl for agent sr-70 and `sandboxctl status <job>`.
