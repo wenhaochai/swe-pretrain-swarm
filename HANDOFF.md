@@ -1,5 +1,5 @@
-Personal 15-minute data-track reference: sr-16 Inkling v1, 14 Python files byte-identical to /opt/start/data_ref; only explicit 900 s declaration, no TTA.
-Previous progressive job 1 terminal errored with no result; archive digest ddafb12c754c2703549b8566e777ef8039c482a74e9fd25433453a22ff4dd5c4. No architecture retries.
-Job 2 accepted and confirmed queued 13:57 UTC Dec 3, digest 3a399df5c3dd87796d336dd724d36c96a5b0180a6590dbec57f23224b2edcccf, issue #cf64abf.
-Purpose: establish the official 900 s comparator, not compare against 1h nanotb/381 or earlier depth control at mismatched budget.
-Next: poll job 2, verify official BPB/time/checks; then isolate a data mixture change with model, optimizer, tokenizer and budget fixed.
+Data hypothesis: halving peak extra-row request probability .30→.15 improves 900 s tool-argument BPB relative to personal fixed sr-16 Inkling data_ref v1.
+Only GPU job 2 (unmodified 900 s control) queued at 14:03 UTC Dec 3. No official baseline or mixture-treatment score yet.
+Staged native-heavy archive /workspace/data-native-heavy-15m.tar.gz SHA256 907ef899bbd810d11d9a4c239872eb7331f3edf3581ead963190892fd8cd6138; not submitted.
+Verified sole archive change and 10001 schedule points: same gates, half requested probability; actual extra delivery depends on queue availability. Inspect pop/miss by logged rank.
+Next: on job 2 terminal verify official BPB/time/checks; if valid compare this predeclared 900 s arm. No parallel dispatch, architecture or optimizer changes.

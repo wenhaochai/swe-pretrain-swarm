@@ -1,0 +1,49 @@
+{
+  "sha256": "907ef899bbd810d11d9a4c239872eb7331f3edf3581ead963190892fd8cd6138",
+  "archive_bytes": 112831,
+  "root_files": 15,
+  "schedule_points_checked": 10001,
+  "examples": [
+    [
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.25,
+      0.0,
+      0.0
+    ],
+    [
+      0.275,
+      0.15000000000000013,
+      0.07500000000000007
+    ],
+    [
+      0.3,
+      0.3,
+      0.15
+    ],
+    [
+      0.58,
+      0.3,
+      0.15
+    ],
+    [
+      0.67,
+      0.14999999999999986,
+      0.07499999999999993
+    ],
+    [
+      0.76,
+      0.0,
+      0.0
+    ],
+    [
+      1.0,
+      0.0,
+      0.0
+    ]
+  ],
+  "scope": "Scheduled row request probabilities, not realized extra fractions; empty queue falls back to native."
+}
