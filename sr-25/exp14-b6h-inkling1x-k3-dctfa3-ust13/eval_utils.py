@@ -114,8 +114,9 @@ def encode_eval_windows(
     smoke_mode: bool = False,
     eval_sink_bos: bool = True,
     return_split_bytes: bool = False,
+    doc_repo_ids: list = None,
 ):
-    """Pre-encodes `/data/train` holdout sessions into longest-first `(win_ids_i64, sf, sel_idx_i64, doc_fold)` windows.
+    """Pre-encodes `/data/train` holdout sessions into longest-first `(win_ids_i64, sf, sel_idx_i64, doc_fold, repo_id)` windows.
 
     Sharding by window index after sorting longest-first prevents NCCL collective imbalance (`KNOWN_FAILURES` #2).
     When `eval_sink_bos=True`, matches `/task/nanotb/bpb.py` (`M.bos_id != None`) bit-for-bit (`L = seq_len - 1`,
@@ -128,7 +129,8 @@ def encode_eval_windows(
     S = max(1, L // 2)
     bos_id = int(ctok.bos_id)
     doc_ord = 0
-    for text in texts:
+    repo_fold_map = {}
+    for t_idx, text in enumerate(texts):
         if not text:
             continue
         if smoke_mode and len(text) > max(seq_len * 24, 24000):
@@ -143,7 +145,12 @@ def encode_eval_windows(
         a_bytes = span_bytes(text, a_spans)
         if a_bytes <= 0 or not offs_list:
             continue
-        doc_fold = int(doc_ord & 1)
+        if doc_repo_ids is not None and t_idx < len(doc_repo_ids):
+            r_id = int(doc_repo_ids[t_idx])
+            doc_fold = repo_fold_map.setdefault(r_id, len(repo_fold_map) & 1)
+        else:
+            r_id = int(doc_ord)
+            doc_fold = int(doc_ord & 1)
         doc_ord += 1
         offs_np = np.asarray(offs_list, dtype=np.int64)
         a_mask = model_output_mask(text, offs_np, a_spans)
@@ -170,7 +177,7 @@ def encode_eval_windows(
                 win_mask = a_mask[lo:hi]
             if len(win_ids) > sf and bool(win_mask[sf:].any()):
                 sel_rel = np.flatnonzero(win_mask[sf:len(win_ids)]).astype(np.int64)
-                windows.append((win_ids, int(sf), sel_rel, doc_fold))
+                windows.append((win_ids, int(sf), sel_rel, int(doc_fold), int(r_id)))
             if hi == n_tok:
                 break
             prev = hi
@@ -280,6 +287,88 @@ def eval_windows_wrapper_bpb(
     return tot_bpb
 
 
+def _build_fold_repo_x_counts(windows: list) -> tuple:
+    """Counts per-`(repo_id, x_id)` occurrences within each disjoint fold across all holdout windows."""
+    counts = ({}, {})
+    for w_i, w_tup in enumerate(windows):
+        win_ids_np, sf, sel_rel_np = w_tup[:3]
+        if len(sel_rel_np) == 0:
+            continue
+        f_idx = (int(w_tup[3]) if len(w_tup) > 3 else 0) & 1
+        r_id = int(w_tup[4]) if len(w_tup) > 4 else int(w_i)
+        cf = counts[f_idx]
+        x_np = win_ids_np[sel_rel_np + (sf - 1)]
+        vals, cnts = np.unique(x_np, return_counts=True)
+        for tok_id, c in zip(vals.tolist(), cnts.tolist()):
+            k_rx = (r_id, int(tok_id))
+            cf[k_rx] = cf.get(k_rx, 0) + int(c)
+    return counts
+
+
+def _obs_weights_np(fold_counts_f: dict, r_id: int, x_np: np.ndarray, rcap: float = 8.0) -> np.ndarray:
+    """Caps effective observation count per `(repo_id, x_id)` at `rcap` (`GROUP_B.md` `#4f1a7f2` / `#1cedc5f`)."""
+    w_np = np.ones(len(x_np), dtype=np.float32)
+    rc = float(rcap)
+    for tok_id in np.unique(x_np).tolist():
+        c = fold_counts_f.get((r_id, int(tok_id)), 1)
+        if c > rc:
+            w_np[x_np == tok_id] = rc / float(c)
+    return w_np
+
+
+@torch.no_grad()
+def _accum_newton_id_stats_(
+    z_f32: torch.Tensor,
+    x_in: torch.Tensor,
+    tgt: torch.Tensor,
+    w_obs: torch.Tensor,
+    g_buf: torch.Tensor,
+    h_buf: torch.Tensor,
+    chunk: int = 1024,
+) -> tuple:
+    """Exact 1-step Newton-Raphson gradient & Hessian of `NLL(beta * z)` at `beta = 1.0` per input token `x_in`."""
+    n = int(z_f32.shape[0])
+    V = int(g_buf.shape[0])
+    tok_tot = 0.0
+    h_tot = 0.0
+    for i in range(0, n, chunk):
+        z = z_f32[i : i + chunk].float()
+        xi = x_in[i : i + chunk].clamp(0, V - 1)
+        yi = tgt[i : i + chunk]
+        wi = w_obs[i : i + chunk].to(torch.float64)
+        p = F.softmax(z, dim=-1)
+        ez = (p * z).sum(dim=-1)
+        z_diff = z - ez.unsqueeze(-1)
+        var = (p * z_diff * z_diff).sum(dim=-1)
+        zy = z.gather(1, yi.unsqueeze(1)).squeeze(1)
+        g = (ez - zy).to(torch.float64) * wi
+        h = var.clamp_min(0.0).to(torch.float64) * wi
+        g_buf.scatter_add_(0, xi, g)
+        h_buf.scatter_add_(0, xi, h)
+        tok_tot += float(wi.sum().item())
+        h_tot += float(h.sum().item())
+    return tok_tot, h_tot
+
+
+@torch.no_grad()
+def _solve_eb_id_inv_tau(
+    g_buf: torch.Tensor,
+    h_buf: torch.Tensor,
+    tok_tot: float,
+    h_tot: float,
+    beta0: float = 1.0,
+    prior_n: float = 64.0,
+    beta_min: float = 0.55,
+    beta_max: float = 1.55,
+) -> torch.Tensor:
+    """Empirical-Bayes shrinkage of per-input-token inverse temperature toward `beta0 = 1.0`."""
+    mean_h = h_tot / max(1.0, tok_tot)
+    prior_h = max(1e-6, float(prior_n) * mean_h)
+    step = g_buf / (h_buf + prior_h)
+    beta = torch.clamp(float(beta0) - step, min=float(beta_min), max=float(beta_max))
+    return beta.to(torch.float32)
+
+
 @torch.no_grad()
 def calibrate_folded_head_temp(
     model: M.Inkling2Mini,
@@ -293,8 +382,10 @@ def calibrate_folded_head_temp(
     use_ddp: bool,
     min_gain_bpb: float = 1e-4,
     split_bytes: tuple = None,
+    rcap: float = 8.0,
+    prior_n: float = 64.0,
 ):
-    """Single-pass 2-fold repo-disjoint CV `lm_head` calibration (`J8` MAP `(1/tau*, db*)` gated vs `1/tau*` & `1.0`)."""
+    """Single-pass 2-fold repo-disjoint CV `lm_head` calibration (`J8` MAP `(1/tau*, db*)` + Flat-EB `id_inv_tau[x_t]`)."""
     if not windows or total_bytes <= 0.0:
         return 1.0, float("nan"), float("nan"), False
     taus = (
@@ -308,6 +399,7 @@ def calibrate_folded_head_temp(
     model.eval()
     ln2 = math.log(2.0)
     V = int(model.c["vocab"])
+    fold_rx_counts = _build_fold_repo_x_counts(windows)
     tot_bits = torch.zeros((2, len(taus)), dtype=torch.float64, device=device)
     cnt_fold = torch.zeros((2, V), dtype=torch.float64, device=device)
     exp_fold = torch.zeros((2, V), dtype=torch.float64, device=device)
@@ -318,11 +410,14 @@ def calibrate_folded_head_temp(
             w_tup = windows[w_i]
             win_ids_np, sf, sel_rel_np = w_tup[:3]
             d_fold = int(w_tup[3]) if len(w_tup) > 3 else 0
+            r_id = int(w_tup[4]) if len(w_tup) > 4 else int(w_i)
             f_idx = d_fold & 1
             ids_2d = torch.from_numpy(win_ids_np).unsqueeze(0).to(device=device, dtype=torch.long)
             logits = w_wrap.logits(ids_2d)[0]
             sel_rel = torch.from_numpy(sel_rel_np).to(device=device, dtype=torch.long)
-            logits_sel = logits.index_select(0, sel_rel + (sf - 1)).float()
+            q_idx = sel_rel + (sf - 1)
+            logits_sel = logits.index_select(0, q_idx).float()
+            xin_sel = ids_2d[0].index_select(0, q_idx)
             tgt_sel = ids_2d[0].index_select(0, sel_rel + sf)
             row_f = tot_bits[f_idx]
             for k_t, inv_t in enumerate(inv_taus):
@@ -335,9 +430,13 @@ def calibrate_folded_head_temp(
                 cnt_fold[f_idx].scatter_add_(
                     0, tgt_sel, torch.ones_like(tgt_sel, dtype=torch.float64)
                 )
+                x_np = win_ids_np[sel_rel_np + (sf - 1)]
+                w_np = _obs_weights_np(fold_rx_counts[f_idx], r_id, x_np, rcap=rcap)
                 cached_sel.append((
                     logits_sel.to(dtype=torch.bfloat16).cpu(),
                     tgt_sel.cpu(),
+                    xin_sel.cpu(),
+                    torch.from_numpy(w_np),
                     f_idx,
                 ))
         if use_ddp and world > 1:
@@ -372,7 +471,7 @@ def calibrate_folded_head_temp(
             temp_cv_bits = float(bits_np[1, best_i_a] + bits_np[0, best_i_b])
             temp_cv_bpb = temp_cv_bits / float(total_bytes)
 
-            # 2-fold repo-disjoint CV `J8` MAP Dirichlet-shrinkage bias calibration `(1/tau*, db*)`,
+            # Step A: 2-fold repo-disjoint CV `J8` MAP Dirichlet-shrinkage bias calibration `(1/tau*, db*)`,
             # strictly gated against BOTH uncalibrated `tau=1.0` and scalar `1/tau*` on BOTH folds.
             inv_t_a = float(inv_taus[best_i_a]) if temp_applied else 1.0
             inv_t_b = float(inv_taus[best_i_b]) if temp_applied else 1.0
@@ -392,7 +491,7 @@ def calibrate_folded_head_temp(
                 dbs_f0.append(db0)
                 dbs_f1.append(db1)
             map_oos_bits = torch.zeros((2, len(map_grid)), dtype=torch.float64, device=device)
-            for l_cpu, t_cpu, f_idx in cached_sel:
+            for l_cpu, t_cpu, _x_cpu, _w_cpu, f_idx in cached_sel:
                 l_gpu = l_cpu.to(device=device, dtype=torch.float32)
                 t_gpu = t_cpu.to(device=device, dtype=torch.long)
                 if f_idx == 1:
@@ -429,10 +528,111 @@ def calibrate_folded_head_temp(
                     hb.data.mul_(inv_t_full).add_(db_full.to(dtype=hb.dtype))
                 else:
                     model.register_buffer("head_bias", db_full, persistent=True)
+                    model.c["head_bias_mode"] = "fixed_lse0"
                 model.mark_weights_dirty()
+                fit0_inv, fit0_db = inv_t_a, dbs_f0[best_m]
+                fit1_inv, fit1_db = inv_t_b, dbs_f1[best_m]
+                full_inv, full_db = inv_t_full, db_full
                 eff_tau = float(1.0 / inv_t_full)
-                return eff_tau, base_bpb, map_cv_bpb, True
-            applied = temp_applied
+                cur_bpb = map_cv_bpb
+                any_applied = True
+            elif temp_applied:
+                model.lm_head.weight.mul_(1.0 / best_tau)
+                if getattr(model, "head_bias", None) is not None:
+                    model.head_bias.mul_(1.0 / best_tau)
+                model.mark_weights_dirty()
+                fit0_inv, fit0_db = inv_t_a, None
+                fit1_inv, fit1_db = inv_t_b, None
+                full_inv, full_db = float(1.0 / best_tau), None
+                eff_tau = best_tau
+                cur_bpb = best_bpb
+                any_applied = True
+            else:
+                fit0_inv, fit0_db = 1.0, None
+                fit1_inv, fit1_db = 1.0, None
+                full_inv, full_db = 1.0, None
+                eff_tau = 1.0
+                cur_bpb = base_bpb
+                any_applied = False
+
+            # Step B: Stage-1 2-fold repo-disjoint OOS-gated Flat-EB `id_inv_tau[x_t]` (`rcap=8.0, prior_n=64.0`)
+            g1_all = torch.zeros((3, V), dtype=torch.float64, device=device)
+            h1_all = torch.zeros((3, V), dtype=torch.float64, device=device)
+            m1_all = torch.zeros((3, 2), dtype=torch.float64, device=device)
+            for l_cpu, t_cpu, x_cpu, w_cpu, f_idx in cached_sel:
+                l_gpu = l_cpu.to(device=device, dtype=torch.float32)
+                t_gpu = t_cpu.to(device=device, dtype=torch.long)
+                x_gpu = x_cpu.to(device=device, dtype=torch.long)
+                w_gpu = w_cpu.to(device=device, dtype=torch.float32)
+                if f_idx == 0:
+                    z_f = l_gpu * fit0_inv if fit0_inv != 1.0 else l_gpu
+                    if fit0_db is not None:
+                        z_f = z_f + fit0_db
+                    tt_f, ht_f = _accum_newton_id_stats_(z_f, x_gpu, t_gpu, w_gpu, g1_all[0], h1_all[0])
+                    m1_all[0, 0] += tt_f
+                    m1_all[0, 1] += ht_f
+                else:
+                    z_f = l_gpu * fit1_inv if fit1_inv != 1.0 else l_gpu
+                    if fit1_db is not None:
+                        z_f = z_f + fit1_db
+                    tt_f, ht_f = _accum_newton_id_stats_(z_f, x_gpu, t_gpu, w_gpu, g1_all[1], h1_all[1])
+                    m1_all[1, 0] += tt_f
+                    m1_all[1, 1] += ht_f
+                z_full = l_gpu * full_inv if full_inv != 1.0 else l_gpu
+                if full_db is not None:
+                    z_full = z_full + full_db
+                tt_tot, ht_tot = _accum_newton_id_stats_(z_full, x_gpu, t_gpu, w_gpu, g1_all[2], h1_all[2])
+                m1_all[2, 0] += tt_tot
+                m1_all[2, 1] += ht_tot
+            if use_ddp and world > 1:
+                dist.all_reduce(g1_all, op=dist.ReduceOp.SUM)
+                dist.all_reduce(h1_all, op=dist.ReduceOp.SUM)
+                dist.all_reduce(m1_all, op=dist.ReduceOp.SUM)
+
+            tau1_f0 = _solve_eb_id_inv_tau(
+                g1_all[0], h1_all[0], float(m1_all[0, 0].item()), float(m1_all[0, 1].item()),
+                beta0=1.0, prior_n=prior_n, beta_min=0.55, beta_max=1.55,
+            )
+            tau1_f1 = _solve_eb_id_inv_tau(
+                g1_all[1], h1_all[1], float(m1_all[1, 0].item()), float(m1_all[1, 1].item()),
+                beta0=1.0, prior_n=prior_n, beta_min=0.55, beta_max=1.55,
+            )
+            tau1_full = _solve_eb_id_inv_tau(
+                g1_all[2], h1_all[2], float(m1_all[2, 0].item()), float(m1_all[2, 1].item()),
+                beta0=1.0, prior_n=prior_n, beta_min=0.55, beta_max=1.55,
+            )
+
+            s1_bits = torch.zeros((2, 2), dtype=torch.float64, device=device)
+            for l_cpu, t_cpu, x_cpu, _w_cpu, f_idx in cached_sel:
+                l_gpu = l_cpu.to(device=device, dtype=torch.float32)
+                t_gpu = t_cpu.to(device=device, dtype=torch.long)
+                x_gpu = x_cpu.to(device=device, dtype=torch.long).clamp(0, V - 1)
+                if f_idx == 0:
+                    z_oof = l_gpu * fit1_inv if fit1_inv != 1.0 else l_gpu
+                    if fit1_db is not None:
+                        z_oof = z_oof + fit1_db
+                    t_oof = tau1_f1.index_select(0, x_gpu).unsqueeze(-1)
+                else:
+                    z_oof = l_gpu * fit0_inv if fit0_inv != 1.0 else l_gpu
+                    if fit0_db is not None:
+                        z_oof = z_oof + fit0_db
+                    t_oof = tau1_f0.index_select(0, x_gpu).unsqueeze(-1)
+                nll_pre = F.cross_entropy(z_oof, t_gpu, reduction="sum") / ln2
+                nll_s1 = F.cross_entropy(z_oof * t_oof, t_gpu, reduction="sum") / ln2
+                s1_bits[f_idx, 0] += float(nll_pre.double().item())
+                s1_bits[f_idx, 1] += float(nll_s1.double().item())
+            if use_ddp and world > 1:
+                dist.all_reduce(s1_bits, op=dist.ReduceOp.SUM)
+
+            s1_np = s1_bits.cpu().numpy()
+            s1_g0 = float((s1_np[0, 0] - s1_np[0, 1]) / b0)
+            s1_g1 = float((s1_np[1, 0] - s1_np[1, 1]) / b1)
+            s1_gt = float(((s1_np[0, 0] + s1_np[1, 0]) - (s1_np[0, 1] + s1_np[1, 1])) / float(total_bytes))
+            if s1_g0 >= 1.0e-4 and s1_g1 >= 1.0e-4 and s1_gt >= 2.0e-4:
+                model.set_id_inv_tau_(tau1_full)
+                cur_bpb = float(cur_bpb - s1_gt)
+                any_applied = True
+            return eff_tau, base_bpb, cur_bpb, any_applied
         else:
             best_i = int(np.argmin(bpbs_tot))
             best_tau = float(taus[best_i])
@@ -588,8 +788,10 @@ def calibrate_ensemble_2fold_oos(
     step: float = 0.05,
     beta_grid: tuple = (0.0, 0.05, 0.10, 0.16, 0.22, 0.30),
     min_gain_bpb: float = 5e-5,
+    rcap: float = 8.0,
+    prior_n: float = 64.0,
 ) -> dict:
-    """2-fold session/repo-disjoint out-of-sample calibration of `(weights, beta_geo)` on `val_unseen`."""
+    """2-fold repo-disjoint OOS calibration of `(weights, beta_geo)` + Stage-2 Flat-EB `ens_id_inv_tau[x_t]`."""
     k = len(member_lp_shards)
     assert k >= 1
     if k == 1 or not windows:
@@ -600,29 +802,44 @@ def calibrate_ensemble_2fold_oos(
             "oos_bpb": float("nan"),
             "full_bpb": float("nan"),
             "member_bpbs": [],
+            "ens_id_inv_tau": None,
+            "s2_report": {"accepted": False},
         }
 
     b0, b1 = float(split_bytes[0]), float(split_bytes[1])
     tot_bytes = max(1e-9, b0 + b1)
     ln2 = math.log(2.0)
+    fold_rx_counts = _build_fold_repo_x_counts(windows)
 
     tgt_chunks = []
+    xin_chunks = []
+    wobs_chunks = []
     fold_chunks = []
     for w_i in range(rank, len(windows), world):
         w_tup = windows[w_i]
         win_ids_np, sf, sel_rel_np = w_tup[:3]
         d_fold = int(w_tup[3]) if len(w_tup) > 3 else 0
+        r_id = int(w_tup[4]) if len(w_tup) > 4 else int(w_i)
+        f_idx = d_fold & 1
         if len(sel_rel_np) == 0:
             continue
         t_np = win_ids_np[sel_rel_np + sf].astype(np.int64, copy=False)
+        x_np = win_ids_np[sel_rel_np + (sf - 1)].astype(np.int64, copy=False)
+        w_np = _obs_weights_np(fold_rx_counts[f_idx], r_id, x_np, rcap=rcap)
         tgt_chunks.append(torch.from_numpy(t_np))
-        fold_chunks.append(torch.full((len(t_np),), d_fold & 1, dtype=torch.long))
+        xin_chunks.append(torch.from_numpy(x_np))
+        wobs_chunks.append(torch.from_numpy(w_np))
+        fold_chunks.append(torch.full((len(t_np),), f_idx, dtype=torch.long))
 
     if tgt_chunks:
         tgts_cpu = torch.cat(tgt_chunks, dim=0)
+        xins_cpu = torch.cat(xin_chunks, dim=0)
+        wobs_cpu = torch.cat(wobs_chunks, dim=0)
         folds_cpu = torch.cat(fold_chunks, dim=0)
     else:
         tgts_cpu = torch.empty((0,), dtype=torch.long)
+        xins_cpu = torch.empty((0,), dtype=torch.long)
+        wobs_cpu = torch.empty((0,), dtype=torch.float32)
         folds_cpu = torch.empty((0,), dtype=torch.long)
 
     n_loc = int(tgts_cpu.numel())
@@ -715,11 +932,15 @@ def calibrate_ensemble_2fold_oos(
             b_final = float(betas[bi_final])
             final_ci = combos.index((wi_final, bi_final))
             full_bpb = float((grid_np[0, final_ci] + grid_np[1, final_ci]) / tot_bytes)
+            fit0_w, fit0_b = list(w_grid[wi0]), float(betas[bi0])
+            fit1_w, fit1_b = list(w_grid[wi1]), float(betas[bi1])
         else:
             w_final = list(unif_w)
             b_final = 0.0
             oos_bpb = unif_bpb
             full_bpb = unif_bpb
+            fit0_w, fit0_b = list(unif_w), 0.0
+            fit1_w, fit1_b = list(unif_w), 0.0
     else:
         best_ci = int(np.argmin(grid_np[0] + grid_np[1]))
         full_bpb = float((grid_np[0, best_ci] + grid_np[1, best_ci]) / tot_bytes)
@@ -732,6 +953,124 @@ def calibrate_ensemble_2fold_oos(
             b_final = 0.0
             full_bpb = unif_bpb
         oos_bpb = full_bpb
+        fit0_w, fit0_b = list(w_final), float(b_final)
+        fit1_w, fit1_b = list(w_final), float(b_final)
+
+    ens_id_inv_tau = None
+    s2_report = {"accepted": False}
+    V = int(member_lp_shards[0].shape[1]) if (member_lp_shards and member_lp_shards[0].ndim == 2) else 0
+    if has_two_folds and V > 0:
+        def _prep_wb(w_lst, b_val):
+            wt = torch.tensor(w_lst, dtype=torch.float32, device=device).view(k, 1, 1)
+            lwt = torch.log(wt.clamp(min=1e-12))
+            return lwt, wt, float(b_val)
+
+        def _fuse_z(lp_k_f32, wb_tup):
+            lwt, wt, b_v = wb_tup
+            lp_lin = torch.logsumexp(lp_k_f32 + lwt, dim=0)
+            if b_v > 0.0:
+                return (1.0 - b_v) * lp_lin + b_v * (lp_k_f32 * wt).sum(dim=0)
+            return lp_lin
+
+        wb0 = _prep_wb(fit0_w, fit0_b)
+        wb1 = _prep_wb(fit1_w, fit1_b)
+        wbf = _prep_wb(w_final, b_final)
+        g2_all = torch.zeros((3, V), dtype=torch.float64, device=device)
+        h2_all = torch.zeros((3, V), dtype=torch.float64, device=device)
+        m2_all = torch.zeros((3, 2), dtype=torch.float64, device=device)
+        tok_blk = 1024
+        for s in range(0, n_loc, tok_blk):
+            e = min(n_loc, s + tok_blk)
+            t_b = tgts_cpu[s:e].to(device=device, dtype=torch.long)
+            x_b = xins_cpu[s:e].to(device=device, dtype=torch.long)
+            w_b = wobs_cpu[s:e].to(device=device, dtype=torch.float32)
+            f_b = folds_cpu[s:e].to(device=device, dtype=torch.long)
+            m0 = (f_b == 0)
+            m1 = ~m0
+            lp_k = torch.stack(
+                [sh[s:e].to(device=device, dtype=torch.float32) for sh in member_lp_shards],
+                dim=0,
+            )
+            if m0.any():
+                z0 = _fuse_z(lp_k[:, m0], wb0)
+                tt0, ht0 = _accum_newton_id_stats_(z0, x_b[m0], t_b[m0], w_b[m0], g2_all[0], h2_all[0])
+                m2_all[0, 0] += tt0
+                m2_all[0, 1] += ht0
+            if m1.any():
+                z1 = _fuse_z(lp_k[:, m1], wb1)
+                tt1, ht1 = _accum_newton_id_stats_(z1, x_b[m1], t_b[m1], w_b[m1], g2_all[1], h2_all[1])
+                m2_all[1, 0] += tt1
+                m2_all[1, 1] += ht1
+            zf = _fuse_z(lp_k, wbf)
+            ttf, htf = _accum_newton_id_stats_(zf, x_b, t_b, w_b, g2_all[2], h2_all[2])
+            m2_all[2, 0] += ttf
+            m2_all[2, 1] += htf
+        if use_ddp and world > 1:
+            dist.all_reduce(g2_all, op=dist.ReduceOp.SUM)
+            dist.all_reduce(h2_all, op=dist.ReduceOp.SUM)
+            dist.all_reduce(m2_all, op=dist.ReduceOp.SUM)
+
+        tau2_f0 = _solve_eb_id_inv_tau(
+            g2_all[0], h2_all[0], float(m2_all[0, 0].item()), float(m2_all[0, 1].item()),
+            beta0=1.0, prior_n=prior_n, beta_min=0.55, beta_max=1.55,
+        )
+        tau2_f1 = _solve_eb_id_inv_tau(
+            g2_all[1], h2_all[1], float(m2_all[1, 0].item()), float(m2_all[1, 1].item()),
+            beta0=1.0, prior_n=prior_n, beta_min=0.55, beta_max=1.55,
+        )
+        tau2_full = _solve_eb_id_inv_tau(
+            g2_all[2], h2_all[2], float(m2_all[2, 0].item()), float(m2_all[2, 1].item()),
+            beta0=1.0, prior_n=prior_n, beta_min=0.55, beta_max=1.55,
+        )
+
+        s2_bits = torch.zeros((2, 2), dtype=torch.float64, device=device)
+        full_s2_bits = torch.zeros(1, dtype=torch.float64, device=device)
+        for s in range(0, n_loc, tok_blk):
+            e = min(n_loc, s + tok_blk)
+            t_b = tgts_cpu[s:e].to(device=device, dtype=torch.long)
+            x_b = xins_cpu[s:e].to(device=device, dtype=torch.long).clamp(0, V - 1)
+            f_b = folds_cpu[s:e].to(device=device, dtype=torch.long)
+            m0 = (f_b == 0)
+            m1 = ~m0
+            lp_k = torch.stack(
+                [sh[s:e].to(device=device, dtype=torch.float32) for sh in member_lp_shards],
+                dim=0,
+            )
+            if m0.any():
+                z_oof0 = _fuse_z(lp_k[:, m0], wb1)
+                t_oof0 = tau2_f1.index_select(0, x_b[m0]).unsqueeze(-1)
+                s2_bits[0, 0] += float((F.cross_entropy(z_oof0, t_b[m0], reduction="sum") / ln2).double().item())
+                s2_bits[0, 1] += float((F.cross_entropy(z_oof0 * t_oof0, t_b[m0], reduction="sum") / ln2).double().item())
+            if m1.any():
+                z_oof1 = _fuse_z(lp_k[:, m1], wb0)
+                t_oof1 = tau2_f0.index_select(0, x_b[m1]).unsqueeze(-1)
+                s2_bits[1, 0] += float((F.cross_entropy(z_oof1, t_b[m1], reduction="sum") / ln2).double().item())
+                s2_bits[1, 1] += float((F.cross_entropy(z_oof1 * t_oof1, t_b[m1], reduction="sum") / ln2).double().item())
+            zf = _fuse_z(lp_k, wbf)
+            tf = tau2_full.index_select(0, x_b).unsqueeze(-1)
+            full_s2_bits[0] += float((F.cross_entropy(zf * tf, t_b, reduction="sum") / ln2).double().item())
+        if use_ddp and world > 1:
+            dist.all_reduce(s2_bits, op=dist.ReduceOp.SUM)
+            dist.all_reduce(full_s2_bits, op=dist.ReduceOp.SUM)
+
+        s2_np = s2_bits.cpu().numpy()
+        s2_g0 = float((s2_np[0, 0] - s2_np[0, 1]) / b0)
+        s2_g1 = float((s2_np[1, 0] - s2_np[1, 1]) / b1)
+        s2_gt = float(((s2_np[0, 0] + s2_np[1, 0]) - (s2_np[0, 1] + s2_np[1, 1])) / tot_bytes)
+        full_s2_bpb = float(full_s2_bits[0].item() / tot_bytes)
+        acc2 = (s2_g0 >= 1.0e-4) and (s2_g1 >= 1.0e-4) and (s2_gt >= 2.0e-4) and (full_s2_bpb < full_bpb)
+        s2_report = {
+            "accepted": bool(acc2),
+            "oof_gain": round(s2_gt, 6),
+            "fold0_gain": round(s2_g0, 6),
+            "fold1_gain": round(s2_g1, 6),
+            "tau_min": round(float(tau2_full.min().item()), 4),
+            "tau_max": round(float(tau2_full.max().item()), 4),
+        }
+        if acc2:
+            ens_id_inv_tau = tau2_full.detach().cpu()
+            oos_bpb = float(oos_bpb - s2_gt)
+            full_bpb = float(full_s2_bpb)
 
     return {
         "weights": [round(float(x), 6) for x in w_final],
@@ -740,4 +1079,6 @@ def calibrate_ensemble_2fold_oos(
         "oos_bpb": round(float(oos_bpb), 6),
         "full_bpb": round(float(full_bpb), 6),
         "member_bpbs": member_bpbs,
+        "ens_id_inv_tau": ens_id_inv_tau,
+        "s2_report": s2_report,
     }
