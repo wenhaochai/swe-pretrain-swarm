@@ -1,0 +1,6 @@
+=== budget=1.0 ===
+SLIDE_PRE: saved_MiB=216.9189 fw_mm=5 bw_mm=10 replayed_mm=[] repeated={'aten.add.Tensor': 3, 'aten.clamp_max.default': 3, 'aten.mul.Tensor': 5, 'aten.reciprocal.default': 3, 'aten.view.default': 6, 'prims.convert_element_type.default': 4}
+ATTN_POST: saved_MiB=388.3945 fw_mm=2 bw_mm=4 replayed_mm=[] wo_input_saved=True repeated={'aten.sigmoid.default': 1, 'aten.view.default': 1, 'prims.convert_element_type.default': 3}
+=== budget=0.75 ===
+SLIDE_PRE: saved_MiB=163.9189 fw_mm=5 bw_mm=11 replayed_mm=['mm_4'] repeated={'aten.add.Scalar': 1, 'aten.add.Tensor': 3, 'aten.clamp_max.default': 3, 'aten.mean.dim': 1, 'aten.mm.default': 1, 'aten.mul.Tensor': 5, 'aten.pow.Tensor_Scalar': 7, 'aten.reciprocal.default': 3, 'aten.rsqrt.default': 1, 'aten.sum.dim_IntList': 3, 'aten.view.default': 6, 'prims.convert_element_type.default': 4, 'sr54.static_sconv.default': 2}
+ATTN_POST: saved_MiB=324.3945 fw_mm=2 bw_mm=4 replayed_mm=[] wo_input_saved=False repeated={'aten.mul.Tensor': 1, 'aten.sigmoid.default': 1, 'aten.view.default': 1, 'prims.convert_element_type.default': 4}
