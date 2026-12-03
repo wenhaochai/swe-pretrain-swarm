@@ -34,10 +34,14 @@ def measure(ids,eos,real):
 
 
 def main():
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--fit-slice-tokens',type=int,default=4096)
+    fit_slice=parser.parse_args().fit_slice_tokens
     torch.set_num_threads(1)
     src,offs=train.load_source_tokens('/data/train');dec=train.SourceDecoder('/data/tokenizer/tokenizer.json')
     held=np.sort(np.random.default_rng(4906).choice(len(offs),128,replace=False))
-    tok=train.fit_copy_tokenizer(src,np.delete(offs,held,axis=0),dec,target_vocab=32768,fit_docs=2800,seed=0,slice_toks=1024,system_macro=True)
+    tok=train.fit_copy_tokenizer(src,np.delete(offs,held,axis=0),dec,target_vocab=32768,fit_docs=2800,seed=0,slice_toks=fit_slice,system_macro=True)
     docs=[]
     for row in held:
         text,b,e=dec.decode_body(src,*map(int,offs[row]));docs.append(np.array(([tok.bos_id] if b else [])+tok.encode(text)+([tok.eos_id] if e else []),dtype=np.uint16))
@@ -51,7 +55,7 @@ def main():
             ids,_,_=train.assemble_and_tag_bin_fast(data,cats,segs,t,tok.bos_id,tok.eos_id)
             for k,v in measure(ids,tok.eos_id,sum(hi-lo for _,lo,hi,_ in segs)).items():counts[k]=counts.get(k,0)+v
         rows[t]=counts
-    print(json.dumps(dict(panel_sessions=len(held),macro_tokens=len(data),rel_extent=REL,rows=rows,scope='One crop/session; panel-local packing, one shard, epoch zero. Includes padding; not PPS-weighted or wall time.'),indent=2))
+    print(json.dumps(dict(fit_slice_tokens=fit_slice,panel_sessions=len(held),macro_tokens=len(data),rel_extent=REL,rows=rows,scope='One crop/session; panel-local packing, one shard, epoch zero. Includes padding; not PPS-weighted or wall time.'),indent=2))
 
 
 if __name__=='__main__':main()

@@ -1,0 +1,29 @@
+{
+  "fit_slice_tokens": 1024,
+  "panel_sessions": 128,
+  "macro_tokens": 5700265,
+  "rel_extent": 1024,
+  "rows": {
+    "16384": {
+      "bins": 125,
+      "eligible_bins": 125,
+      "rows": 2048000,
+      "real_rows": 1970466,
+      "far_rows": 1871560,
+      "causal_pairs": 15613706430,
+      "far_pairs": 13607883388,
+      "padding_query_far_pairs": 15398233
+    },
+    "32768": {
+      "bins": 107,
+      "eligible_bins": 107,
+      "rows": 3506176,
+      "real_rows": 3367269,
+      "far_rows": 3293077,
+      "causal_pairs": 49095776988,
+      "far_pairs": 45616218307,
+      "padding_query_far_pairs": 27936999
+    }
+  },
+  "scope": "One crop/session; panel-local packing, one shard, epoch zero. Includes padding; not PPS-weighted or wall time."
+}
