@@ -177,8 +177,14 @@ class ShardedInklingMuonH:
             else torch.float32
         )
 
-        # All 2D matrices inside `model.layers` in deterministic module order; transpose tall `r > c` into `(c, r)`
-        self.muon_params = [p for blk in model.layers for _, p in blk.named_parameters() if p.ndim == 2]
+        # All 2D matrices inside `model.layers` (+ optional `hydra_mem.proj.weight`); transpose tall `r > c` into `(c, r)`
+        hydra_mod = getattr(model, "hydra_mem", None)
+        hydra_proj_params = [hydra_mod.proj.weight] if hydra_mod is not None else []
+        hydra_emb_params = [t.weight for t in hydra_mod.tables] if hydra_mod is not None else []
+        self.muon_params = (
+            [p for blk in model.layers for _, p in blk.named_parameters() if p.ndim == 2]
+            + hydra_proj_params
+        )
         self.is_transposed = [bool(p.shape[0] > p.shape[1]) for p in self.muon_params]
 
         self.groups = {}
@@ -274,14 +280,15 @@ class ShardedInklingMuonH:
         self._sched_cpu = torch.zeros(8, dtype=torch.float32, pin_memory=pin_sched)
         self._sched_gpu = torch.zeros(8, dtype=torch.float32, device=dev)
 
-        # Embed + all non-2D trunk parameters (1D norms/L2-clip scales + 1D/3D AttnRes/message queries + 3D short-convs)
+        # Embed (+ optional `hydra_mem` prime tables) + all non-2D trunk parameters
         self.emb = model.embed.weight
+        self.emb_params = [self.emb] + hydra_emb_params
         self.non_2d = [p for p in model.parameters() if p.ndim != 2]
         self._adam_groups_spec = [
-            {"params": [self.emb] + self.non_2d, "lr": 0.0, "lr_scale": 1.0},
+            {"params": self.emb_params + self.non_2d, "lr": 0.0, "lr_scale": 1.0},
         ]
 
-        self.adam_params = [self.emb] + self.non_2d
+        self.adam_params = self.emb_params + self.non_2d
         self.adam_flat_numel = sum(p.numel() for p in self.adam_params)
         self.adam_flat_buf = torch.zeros(self.adam_flat_numel, dtype=torch.float32, device=dev)
         self._adam_flat_views = []
@@ -292,7 +299,7 @@ class ShardedInklingMuonH:
             self._adam_flat_views.append(fv)
             p.grad = fv
             off += n
-        emb_n = self.emb.numel()
+        emb_n = sum(p.numel() for p in self.emb_params)
         self._adam_clip_slices = [self.adam_flat_buf[:emb_n], self.adam_flat_buf[emb_n:]]
 
         n_all = sum(p.numel() for p in model.parameters())
