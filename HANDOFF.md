@@ -1,4 +1,5 @@
-# sr-43 Handoff
-- Current hypothesis: On `data_ref` v2 (`12L x D=1024` Inkling 2 Mini, 433 ms/step, 0.1401 at 1h), moving `/data/train/extra` gzip+tokenize+tag off the main process via fork-MP (`v2_exp01`) reclaims the 618->433ms/step GIL stall (+52% window throughput, -61% main-thread GIL overhead), `res=1`-first pre-retok + multi-window jitter (`v2_exp02`) saves ~26s retok wall + raises unique coverage, and unlocking exact-system-prompt `b2/b5` via dynamic scratchpad->`<think>` rewriting + rank-sync Bresenham + 2-window slicing (`v2_exp03`) stacks all data gains cleanly.
-- Last submitted job & expected result: Job 9 (pre-pivot) still queued; all 4 `data_ref` v2 15m packages (`v2_exp00_ref15m`, `v2_exp01_mp_extra_only`, `v2_exp02_res1_preretok`, `v2_exp03_full_data_stack`) verified cleanly via 8-rank Gloo DDP + `torch.inference_mode()` stateless/causal + 0 forbidden strings.
-- Next step: Poll Job 9 -> submit `v2_exp00_ref15m.tar.gz` (paired 15m v2 control) the instant slot opens -> screen `v2_exp01`/`v2_exp03` -> confirm winners at 1h toward `<= 0.100`.
+# HANDOFF — sr-43/v2-exp03-full-data-stack
+- Current hypothesis: Stacking pre-retok res1+r0cap15 + b4 tok fit + sys-prompt/args-density extra discovery + b2/b5 reasoning-tool rewrite + fork-free subprocess MP beats 15m data_ref v2.
+- Last submitted job & expected result: Job 9 still queued; v2_exp00_ref15m staged to submit first.
+- Key verification: 11/11 data_ref v2 trunk files SHA256-identical, zero fork(), subprocess worker stop=10.2ms on real /data/train/extra (sched=a:2[LS],b1:3[LP],b2:1[RP],b3:2[P],b4:4[LP],b5:5[LRP]).
+- Next step: Screen v2_exp03 vs v2_exp00_ref15m at 15m once GPU slot opens.
