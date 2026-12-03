@@ -1,0 +1,47 @@
+
+
+
+{
+  "rows": [
+    {
+      "epoch": 0,
+      "bins": 105,
+      "steps": 14,
+      "at_ceiling": 10,
+      "native_mean_rank_max": 0.20194354885080384,
+      "any_substitution_ratio_bound": 1.0791936615795448,
+      "independent_plateau_ratio_bound": 1.0746283045848706
+    },
+    {
+      "epoch": 1,
+      "bins": 105,
+      "steps": 14,
+      "at_ceiling": 11,
+      "native_mean_rank_max": 0.20669258186327558,
+      "any_substitution_ratio_bound": 1.0543977725375195,
+      "independent_plateau_ratio_bound": 1.0512618492022987
+    },
+    {
+      "epoch": 2,
+      "bins": 105,
+      "steps": 14,
+      "at_ceiling": 11,
+      "native_mean_rank_max": 0.20538257510356955,
+      "any_substitution_ratio_bound": 1.0611231152728833,
+      "independent_plateau_ratio_bound": 1.057599489312401
+    },
+    {
+      "epoch": 3,
+      "bins": 105,
+      "steps": 14,
+      "at_ceiling": 11,
+      "native_mean_rank_max": 0.20517463771448954,
+      "any_substitution_ratio_bound": 1.0621985267981096,
+      "independent_plateau_ratio_bound": 1.058612905503267
+    }
+  ],
+  "ceiling": 0.21793619791666666,
+  "p": 0.3,
+  "prob_any": 0.94235199,
+  "scope": "Fresh 128 native TRAIN sessions excluding previous sample IDs, four crop epochs of same sessions; one shard, no resampling. Native permutation uses stock bin costs, measured maxima use actual EOS. Unsplit T is largest possible stock area (each per-layer segment area is superadditive). Upper bounds on ratio of mean per-step maximum areas, not on individual step latency or official performance. Plateau expectation assumes independent p per rank; unconditional bound needs no draws or delivery assumption."
+}
