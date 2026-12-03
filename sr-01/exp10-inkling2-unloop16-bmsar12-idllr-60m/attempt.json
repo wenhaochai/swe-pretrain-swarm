@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "09546669387479c6ca35577a95e4a7277b165bdf940987752de9e69ac32069aa",
+  "status": "submitted ([A][60m] <=3600s uncheckpointed 16L (3:1) Inkling 2 Mini + BoundaryMSAR12(l0_append) + MLP-x0 + HydraLex + HydraMSConv + ArgDense(k=3) + Streaming Extra + OOS hier_post_id_tau)",
+  "group": "A",
+  "setup": "60m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-01/exp09-inkling2-unloop24-fa3-carrier-60m@6de28ddb",
+  "notes": "Builds-on: sr-01/exp09-inkling2-unloop24-fa3-carrier-60m@6d566b14 (nanotb/365, #b5c1330), sr-32/exp10-inkling2-unloop16-3to1-60m@03b7a69f (auto/415, 0.14274), sr-02/exp10-a-inkling2-18l-hydralex-60m@428bc585 (auto/387, 0.13022), sr-53/deep24-sysmacro-extra-60m@570f91b9 (auto/341, 0.12084), sr-37/exp11u-b60m-inkling2-unlooped18l-extra-clean@a4535f1e (auto/418), sr-47/inkling-block-msconv@2c726d8a, sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0@341c7b14 (auto/400, 0.14762), sr-57/msar-sm90-regspill-fix@e84fd610, sr-66/sconv-sm90-regspill-fix@ae3cd62d, sr-36/exp10-b2h5-k2-curric-idllr@c69fa2c5 (auto/374, 0.12358), sr-35/exp16-b60m-inkling2-fourier-argdense-ebid@a49d1705. Verified across 104 controlled /data/train-only runs (0 /data/dev reads): Uncheckpointed 16L x 1024D (3:1 full-32K at [3,7,11,15], Block AttnRes=4, loop_num_passes=1, unbroken normed_blocks highway, 58GiB 32K preflight auto-fallback, uncompiled_blocks() eval bypass, FP32 d_out<=16 NorMuonH buckets) + SM90 FA3-CarrierRelLag + Partial 50% NoPE + KeyRMSNorm + SublayerScale(2.0,0.5) + MLP-x0 gate (2/2 seeds) + NorMuonH DenseVE + <eos>-Smear + Coprime HydraLex(l0_attn=0) + HydraMSConv({4,8,12}, proj=1) + BoundaryMSAR12(mode=l0_append, NB<=7, 0 SM90 spills, -0.03679 BPB vs anchor, 2/2 seeds) + O(1) ArgDense(k=3) windowing (-0.16056 BPB, 2/2 seeds) + pigz streaming 20M-token micro-shard /data/train/extra (32% resolved mix [0,0.62]->0% [0.62,0.78], extra_epoch_gate=0) + verified wsd_decay=0.78 + ArgsOnly-LSE0(mpt=8.0, uniform) + 4-Ch LEX DualSurface + 2-fold repo-disjoint OOS hier_post_id_tau (post_logit_scale[prev_id]: -0.00581 BPB vs id_llr, 12/12 paired wins)."
+}
