@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run against a trusted checkout of sr-56/d-mlp-remat-abba@0f3cf4b13 (experiment directory).
 set -euo pipefail
-parent=$(realpath "$1"); here=$(cd -- "$(dirname -- "$0")" && pwd -P)
+parent=$(realpath "$1"); here=$(dirname -- "$(realpath "$0")")
 scratch=$(mktemp -d /tmp/sr56-boundary.XXXXXXXX); trap 'rm -rf -- "$scratch"' EXIT
 cd "$scratch"; mkdir out tmp
 export CUDA_VISIBLE_DEVICES='' GLOO_SOCKET_IFNAME=lo OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NANOTB_MODE=speedrun
