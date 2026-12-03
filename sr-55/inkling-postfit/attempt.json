@@ -1,0 +1,75 @@
+{
+  "submission_sha256": "efc9a60fea71e188f6a6f7d25d4058f4eafc6d7b7471e06b516d0784fd14377d",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 1800,
+  "reached": null,
+  "builds_on": [
+    "sr-55/inkling-stagefit@1a091fc3",
+    "sr-69/exp08-inkling-noloop-60m@d098e66c"
+  ],
+  "notes": "Literature #66c8b21 and #63ba67e: Chen et al. 2016; Jain et al. 2020. Full-batch selective post-only retention vs split, same-run ABBA/BAAB. CPU equivalence, not H100 results.",
+  "cpu_train_smoke": "World8 Gloo on train only, 2 updates to [done]; checkpoint reload succeeded; max difference 0 for prefix and repetition; Unicode roundtrip passed. No CUDA retention activation in this smoke.",
+  "integrated_cpu_parity": [
+    {
+      "step": 0,
+      "shape": [
+        2,
+        32
+      ],
+      "loss": 6.462451934814453,
+      "max_gradient_delta": 0.0,
+      "max_weight_delta": 0.0
+    },
+    {
+      "step": 1,
+      "shape": [
+        1,
+        64
+      ],
+      "loss": 6.153618812561035,
+      "max_gradient_delta": 0.0,
+      "max_weight_delta": 0.0
+    },
+    {
+      "step": 2,
+      "shape": [
+        2,
+        64
+      ],
+      "loss": 6.24601936340332,
+      "max_gradient_delta": 0.0,
+      "max_weight_delta": 0.0
+    },
+    {
+      "step": 3,
+      "shape": [
+        2,
+        32
+      ],
+      "loss": 6.267500400543213,
+      "max_gradient_delta": 0.0,
+      "max_weight_delta": 0.0
+    },
+    {
+      "step": 4,
+      "shape": [
+        1,
+        64
+      ],
+      "loss": 6.125834941864014,
+      "max_gradient_delta": 0.0,
+      "max_weight_delta": 0.0
+    },
+    {
+      "step": 5,
+      "shape": [
+        2,
+        64
+      ],
+      "loss": 6.133396148681641,
+      "max_gradient_delta": 0.0,
+      "max_weight_delta": 0.0
+    }
+  ]
+}
