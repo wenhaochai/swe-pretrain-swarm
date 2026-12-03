@@ -19,3 +19,14 @@ Keep the native objective in the queued D896 width experiment and its separately
 | Disjoint transfer | 3.12100 | 3.11484 | −0.00615 [−0.01767, +0.00306] | 23/32 |
 
 The original-panel direction repeated with a smaller loss; the transfer direction reversed. Neither seed-19 interval excludes zero. The seed-7 penalty was not robust across seeds, nor is there a consistent benefit from equal weighting. Leave the official objectives unchanged.
+
+**Separate the two coefficient changes.** A fifth argument to `probe.sh` supplies the frozen equal-weight export. The script then trains a bridge with early weights `(synth=1, copy=.96)`, verifies it against both controls, and scores `[bridge, native, equal]` together. Both seeds completed 96 updates / 49,152 tokens. All eight frozen scores, panel identities and byte totals reproduced exactly. The two sequential differences sum to the earlier equal−native difference on every panel. Positive means worse BPB.
+
+| Seed / panel | Lower synth 1.24→1, copy=.96 [paired 95%] | Raise copy .96→1, synth=1 [paired 95%] |
+|---|---:|---:|
+| 7 original | +0.01382 [−0.00248,+0.02923] | +0.01648 [−0.00089,+0.03583] |
+| 7 transfer | +0.00186 [−0.00770,+0.01226] | +0.02933 [+0.01459,+0.04239] |
+| 19 original | −0.00813 [−0.01957,+0.00354] | +0.01739 [+0.00879,+0.02451] |
+| 19 transfer | −0.00704 [−0.02029,+0.00511] | +0.00089 [−0.00945,+0.00932] |
+
+No consistent improvement from removing the synth premium. Increasing the copy coefficient at synth=1 worsened every point estimate, but only two intervals exclude zero. These are conditional effects: the (1.24,1) corner was not trained, so there is no factorial interaction estimate. No change to either official payload.
