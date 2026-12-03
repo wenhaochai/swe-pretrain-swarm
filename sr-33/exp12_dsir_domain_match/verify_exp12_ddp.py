@@ -196,6 +196,55 @@ def test_extra_pass_gate_and_optimizer():
     assert 0.0045 < lr_mid < 0.0056 and abs(mcd_mid - 0.5) < 0.02, f"WSD mid wrong! t=0.61 lr={lr_mid} mcd={mcd_mid}"
     assert 0.0005 < lr_end < 0.0012 and mcd_end > 0.90, f"WSD end wrong! t=0.95 lr={lr_end} mcd={mcd_end}"
 
+    # Group B StageLoader primary cursor-skip fix (#fba50d8, #45d917c):
+    # Verify that extra/ draws NEVER skip primary bins on a rank (100% consecutive primary coverage).
+    T_sl, B_sl, world_sl, n_bins_sl = 32, 2, 1, 16
+    toks_sl = np.empty(n_bins_sl * T_sl, dtype=np.int32)
+    for bi in range(n_bins_sl):
+        toks_sl[bi * T_sl: (bi + 1) * T_sl] = 100 + bi  # unique tag token per primary bin
+    cats_sl = np.full(n_bins_sl * T_sl, 7, dtype=np.uint8)
+    bins_sl = [[(bi, bi * T_sl, (bi + 1) * T_sl, 0)] for bi in range(n_bins_sl)]
+    sbounds_sl = [0, n_bins_sl]
+    costs_sl = np.ones(n_bins_sl, dtype=np.float64)
+    ep_cache_sl = {(T_sl, 0): (bins_sl, sbounds_sl, costs_sl)}
+
+    class _DummyExtraPool:
+        def current_probs(self):
+            return (0.45, 0.0)
+        def sample_bin(self, tier, T_b, bos_id, eos_id):
+            return (
+                np.full(T_b, 999, dtype=np.int64),
+                np.full(T_b, 7, dtype=np.uint8),
+                np.ones(T_b, dtype=bool),
+            )
+
+    sl_dev = torch.device("cpu")
+    loader_sl = T.StageLoader(
+        toks_sl, cats_sl, T=T_sl, B=B_sl, rank=0, world=world_sl, data_seed=77,
+        bos_id=1, eos_id=2, work_match_block=4, epoch_cache=ep_cache_sl,
+        pack_fn=lambda T_, ep_: (bins_sl, sbounds_sl, costs_sl),
+        extra_pool=_DummyExtraPool(),
+    )
+    expected_order = [100 + int(b) for b in loader_sl._perm]
+    seen_prim_tags = []
+    seen_extra = 0
+    for _ in range(25):  # 50 bins drawn (~55% primary -> ~27 primary bins, wraps >1 epoch cleanly)
+        ids_b, _, _, _, _, _ = loader_sl.next(sl_dev)
+        ids_2d = ids_b.view(B_sl, T_sl).numpy()
+        for r in range(B_sl):
+            tag = int(ids_2d[r, 0])
+            if tag == 999:
+                seen_extra += 1
+            else:
+                seen_prim_tags.append(tag)
+    loader_sl.stop()
+    assert seen_extra >= 10 and len(seen_prim_tags) >= len(expected_order), (
+        f"StageLoader test mix bad: prim={len(seen_prim_tags)} extra={seen_extra}"
+    )
+    assert seen_prim_tags[:len(expected_order)] == expected_order, (
+        f"StageLoader skipped primary bins! got {seen_prim_tags[:len(expected_order)]} vs {expected_order}"
+    )
+
     # Optimizer accounting with frozen vs learnable lm_head.bias + BoundaryLexMixV ve_proj bucketing
     for learnable_hb in (False, True):
         cfg = dict(

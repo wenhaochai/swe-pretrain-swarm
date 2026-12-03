@@ -1785,6 +1785,8 @@ class StageLoader:
         self.ep_step = min(n_ep_steps - 1, max(0, int(round(float(start_frac) * n_ep_steps))))
         self._init_ep = self._cur_ep
         self._init_ep_step = self.ep_step
+        self._prim_bins_consumed = 0
+        self._extra_bins_consumed = 0
 
         self._pin = torch.cuda.is_available()
         self._slots = []
@@ -1875,6 +1877,7 @@ class StageLoader:
     def _run(self):
         ep = self._cur_ep
         pos = self.ep_step
+        prim_j = 0
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
@@ -1891,21 +1894,30 @@ class StageLoader:
                 if slot_idx is None:
                     break
 
-                self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
+                # Group B StageLoader primary cursor-skip fix (#fba50d8, #45d917c):
+                # Advance (ep, pos, prim_j) ONLY when a primary bin is actually drawn so extra/ never skips primary bins.
                 p_t0, p_t1 = self.extra_pool.current_probs() if self.extra_pool is not None else (0.0, 0.0)
                 for j in range(self.bl):
                     u_ex = float(self._extra_rng.random()) if (p_t0 > 0.0 or p_t1 > 0.0) else 1.0
                     if u_ex < p_t0:
                         ids_1d, cats_1d, elig_1d = self.extra_pool.sample_bin(0, T, self.bos_id, self.eos_id)
+                        self._extra_bins_consumed += 1
                     elif u_ex < p_t0 + p_t1:
                         ids_1d, cats_1d, elig_1d = self.extra_pool.sample_bin(1, T, self.bos_id, self.eos_id)
+                        self._extra_bins_consumed += 1
                     else:
-                        b_idx = int(self._perm[base + j])
+                        self._load_epoch(ep)
+                        if pos >= self.n_ep_steps:
+                            ep += 1
+                            pos = 0
+                            prim_j = 0
+                            self._load_epoch(ep)
+                        b_idx = int(self._perm[pos * self.B + self.lo + prim_j])
+                        prim_j += 1
+                        if prim_j >= self.bl:
+                            prim_j = 0
+                            pos += 1
+                        self._prim_bins_consumed += 1
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
                             canon_lut=self.canon_lut,
@@ -1931,7 +1943,6 @@ class StageLoader:
                         break
                     except queue.Full:
                         continue
-                pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
