@@ -1,5 +1,5 @@
-Train-only held-repo test of 32K crop choice using a causal smoothed bigram. Frozen runner 4e78b417fb. Native held crops unchanged in both arms; no dev access or GPU score.
-256 extra sessions, 127 short excluded. Train 88 long docs / 79 repos; held 41 / 28 disjoint repos. Chose alternate in 39/88 training docs; both fits used 2,703,360 valid pairs.
-185,144 held argument targets, 712,437 attributed token-piece bytes. Pooled bits/piece-byte native 2.632912 → choice 2.632362 (−0.000550); synth −0.013346, copy +0.001592.
-One fixed split and one-token history, no within-window copy mechanism, no matched whole-run neural result. Historical train-only panel tokenizer not asserted independent of held text. Sparse model/tokens never published.
-Hold crop-choice GPU arm: near-flat pooled result masks opposite effects. Own v2 900 s control remains next, existing bytejoin candidate separate. Do not treat this proxy as official dev_bpb_tool_args.
+Replay the original smoothed bigram screen exactly, then sample rank proxies 1/6 excluding all 107 original fit/eval repos and 256 original text hashes. Fixed 32 accepted/source and unchanged gates; no backfill.
+Of 256 accepted, 85 removed for original repos, 79 short. Train 72 long docs / 68 repos, 37 alternate crops; held 20 docs / 19 other repos. Both fits used 2,211,840 next-token pairs.
+On 85,528 identical held argument targets / 327,811 piece bytes, native 2.628708 vs choice 2.628022 bits/piece-byte. Choice minus native: pooled -0.000686, synth -0.014682, copy +0.001821.
+All three directions repeat on unseen repositories, but pooled change is small, historical tokenizer not repo-held-out, and the one-token estimator neither models long-range copy nor measures raw judge BPB.
+Hold crop-choice GPU arm; own 900 s v2 control remains next. No fitted tables, tokenizer, raw data, submission archive or dev access.

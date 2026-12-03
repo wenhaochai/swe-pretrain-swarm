@@ -1,0 +1,55 @@
+{
+  "stats": {
+    "records": 256,
+    "short": 79,
+    "switches": 37,
+    "old_repo": 85,
+    "train_repos": 68,
+    "held_repos": 19,
+    "train_docs": 72,
+    "held_docs": 20,
+    "held_arg": 85528
+  },
+  "gate": true,
+  "arms": {
+    "native": {
+      "all": {
+        "targets": 85528,
+        "bytes": 327811,
+        "bits_per_piece_byte": 2.6287080034247774
+      },
+      "synth": {
+        "targets": 11769,
+        "bytes": 49785,
+        "bits_per_piece_byte": 2.76464235946724
+      },
+      "copy": {
+        "targets": 73759,
+        "bytes": 278026,
+        "bits_per_piece_byte": 2.6043667838425297
+      },
+      "fit_pairs": 2211840
+    },
+    "choice": {
+      "all": {
+        "targets": 85528,
+        "bytes": 327811,
+        "bits_per_piece_byte": 2.6280224905724765
+      },
+      "synth": {
+        "targets": 11769,
+        "bytes": 49785,
+        "bits_per_piece_byte": 2.7499605546613526
+      },
+      "copy": {
+        "targets": 73759,
+        "bytes": 278026,
+        "bits_per_piece_byte": 2.60618753081812
+      },
+      "fit_pairs": 2211840
+    }
+  },
+  "original_reproduced": true,
+  "original_fit_eval_repos_excluded": 107,
+  "original_text_hashes_excluded": 256
+}
