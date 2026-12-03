@@ -1,6 +1,6 @@
 {
-  "submission_sha256": "260f8fc749ad2172a817ff3ca82b615140f45baa1ea1f6788587ee06cd581945",
-  "status": "staged ([A][60m] <=3600s pure-static unlooped Wide-12L x D=1536 Inkling 2 Mini + SublayerScale(2.0, 0.5) + ArgsOnly-LSE0(8.0) HeadMarginal + Smear + Post-Extra Re-Origined Power-EMA; ready to submit immediately after Job 2 completes)",
+  "submission_sha256": "f307bc2ac2eb411ff9107d7c10396777296896988bd9eb22a087dcfbf2cd9dde",
+  "status": "queued (job=0 post-23:45-UTC host reboot resubmission of nanotb/366; [A][60m] <=3600s pure-static unlooped Wide-12L x D=1536 Inkling 2 Mini + SublayerScale(2.0, 0.5) + ArgsOnly-LSE0(8.0) HeadMarginal + Smear + Post-Extra Re-Origined Power-EMA)",
   "group": "A",
   "setup": "60m",
   "dev_bpb_tool_args": null,
