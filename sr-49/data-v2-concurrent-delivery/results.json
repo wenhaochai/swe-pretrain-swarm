@@ -1,0 +1,34 @@
+{
+  "rows": [
+    {
+      "shared": false,
+      "seconds": 4.1850124490010785,
+      "peak_buffer": null,
+      "verified": 384
+    },
+    {
+      "shared": true,
+      "seconds": 7.194128112998442,
+      "peak_buffer": 15,
+      "verified": 384
+    },
+    {
+      "shared": true,
+      "seconds": 7.508038656000281,
+      "peak_buffer": 15,
+      "verified": 384
+    },
+    {
+      "shared": false,
+      "seconds": 3.8974761869976646,
+      "peak_buffer": null,
+      "verified": 384
+    }
+  ],
+  "ratios": [
+    1.7190219146697185,
+    1.9263847412455735
+  ],
+  "gate": false,
+  "scope": "CPU release-to-final-digest receipt, warm prefix, no discovery/process launch, tokenizer, packing or GPU work in timer. Includes text transfer for shared arm. No trainer speed or BPB claim."
+}
