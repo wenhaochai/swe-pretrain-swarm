@@ -1,4 +1,4 @@
 Hypothesis: Pure-static cross-family Inkling+MHGAU with fused Triton Canon-D+SwiGLU (+30-35% m0 steps), ZeroSkip StageLoader, Boundary8 LexMixV, x0_mlp_anchor=0.08, and full @inference_mode(False) + eval-compile-bypass guards beats #1 overall (0.10257) at 6h and #1 <=9000s (0.11467) at 2.5h.
 Last submitted job: Job 10 (exp12 6h K=3 xfamily, sr-42/exp12-b6h-k3-xfamily-inkling-deep24-wide16-groupb@dd64e2aa, /shared/long_run/sr-42 claimed) — queued, watched by b8nksz3jp.
-Ready v3.5 tarballs (0 __pycache__, 0 scanner hits, check_submission=None): exp13 6h K=3 (sha256=40c997a09d197ecb, branch @55b78516) and exp11 2.5h K=2 fast-lane (sha256=d575db6bd6f42787, branch @55b78516).
+Ready v3.5 tarballs (0 __pycache__, 0 scanner hits, check_submission=None): exp13 6h K=3 (sha256=40c997a09d197ecb, branch @e81d06c6) and exp11 2.5h K=2 fast-lane (sha256=d575db6bd6f42787, branch @87194255).
 Next step: When Job 10 finishes, log official Dev AgenticBPB & train.log, then submit exp11 v3.5 fast-lane (rm /shared/long_run/sr-42 if long_run congested) or exp13 v3.5 6h if long_run slot is open.
