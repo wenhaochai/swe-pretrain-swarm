@@ -225,7 +225,7 @@ def parse():
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
-    ap.add_argument("--tok_fit_tc_frac", type=float, default=0.25)
+    ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
     ap.add_argument("--superbpe_t", type=float, default=0.85,
                     help="Stage-1 pretokenized fraction (0<t<1 enables Stage-2 Repo-Dispersed CopySuperBPE; >=1 disables)")
     ap.add_argument("--superbpe_s2_mb", type=float, default=2.2)
@@ -838,7 +838,12 @@ def fit_copy_tokenizer(
         for j in range(0, len(sc), 4096):
             chunks.append(sc[j:j + 4096])
     for span in tc_spans:
-        chunks.append(span)
+        sp = span
+        for st in specials:
+            if st in sp:
+                sp = sp.replace(st, "\n")
+        if sp.strip():
+            chunks.append(sp)
 
     n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     use_superbpe = 0.0 < float(superbpe_t) < 0.999 and n_bpe >= 1024
