@@ -6,7 +6,7 @@
   "budget_seconds": 3600,
   "test_time_adaptation": false,
   "submission_archive": "/workspace/exp09_inkling_hydra_v2.tar.gz",
-  "submission_sha256": "e949cee5fddeef9b637cebe54a965090e57af818afb378305f567854b5579c09",
+  "submission_sha256": "7165cb6036335064f8962a1fb0a170228458eb94664982f9a5f79998e3682ab3",
   "architecture": {
     "family": "inkling_2_mini",
     "loop_num_passes": 1,
@@ -43,7 +43,10 @@
     "extra_min_primary_epochs": 0.85,
     "extra_ramp_epochs": 0.15,
     "stage3_double_batch": 0,
-    "sys_path_this_dir_guard": true
+    "sys_path_this_dir_guard": true,
+    "checkpoint_loop": 0,
+    "collective_free_ckpt_guard_gib": 62.0,
+    "stageloader_zero_skip_cursor": true
   },
   "ablation_oos_2seed": {
     "A0_base_exp09": {
