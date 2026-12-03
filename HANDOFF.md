@@ -1,5 +1,5 @@
-Hypothesis #8b0676d: additional primary argument windows beat extra siblings on new TRAIN repositories.
-Last official job 2: stock 15m v1 control queued; expect valid matched score, no result yet.
-Exclude both earlier panels, fit fresh tokenizer, then compare stock/alternate/sibling at seeds 307/431.
-Result: alternate minus sibling +0.00824/+0.01486 BPB; both beat stock twice, but alternate superiority failed.
-Next: park alternate superiority claim; keep prepared #c8f8b70 isolated for valid matched control.
+Hypothesis #078decb: reducing cropped-window warmup improves scratch held-out TRAIN argument BPB.
+Last official: v1 control job 2 queued, expected baseline only; v2 stock next after slot release.
+Change only training eligibility (24 vs 12) on identical noninitial T96 crops, 108 steps, seeds 353/467.
+Require lower argument BPB on both seeds with identical evaluation bytes; no GPU speed claim.
+Next: record paired deltas and compare against exposure-only #ebba945; no official change.

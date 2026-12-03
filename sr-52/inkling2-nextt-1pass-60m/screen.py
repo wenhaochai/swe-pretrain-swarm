@@ -609,7 +609,7 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict, after_train=None):
         ids_2d = np.stack([train_wins[i][0] for i in idxs], axis=0)
         cats_2d = np.stack([train_wins[i][1] for i in idxs], axis=0)
         elig_2d = np.ones_like(cats_2d, dtype=bool)
-        elig_2d[:, :16] = False
+        elig_2d[:, :payload.get("train_warmup", 16)] = False
         tgt_flat, cat_tgt_flat, valid_flat = TR.build_dense_targets(ids_2d, cats_2d, elig_2d, payload["eos_id"])
         w_np = w_lut[cat_tgt_flat] * valid_flat.astype(np.float32)
         if 'weight_rule' in payload:
@@ -641,7 +641,7 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict, after_train=None):
     return step0_loss, seen_bpb, unseen_bpb, n_params
 
 
-def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, independent_panel=False, replication_panel=False):
+def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, independent_panel=False, replication_panel=False, noninitial_only=False):
     train_dir = "/data/train"
     assert os.path.abspath(train_dir) == "/data/train"
     tok_src_path = M.resolve_tokenizer_path(
@@ -716,7 +716,7 @@ def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, indepe
             for p_end in arg_pos[::max(1, len(arg_pos) // 3)]:
                 hi = min(len(ids), int(p_end) + 8)
                 lo = hi - T
-                if lo < 0 or any(abs(lo - u) < T // 2 for u in used_starts):
+                if lo < int(noninitial_only) or any(abs(lo - u) < T // 2 for u in used_starts):
                     continue
                 w_ids = ids[lo:hi].copy()
                 w_cats = cats[lo:hi].copy()
