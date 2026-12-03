@@ -41,3 +41,9 @@ Combination retains **92.8%** of additive single-factor gains (`-0.21477` vs `-0
 
 - `check_submission`: `None` (clean, `<= 64 MiB`, `0` banned/dev references).
 - 2-rank Gloo DDP smoke test (`train.py` -> `model.load()`): verified `[head_bias]` broadcast/scaling (`std=1.1281, range=[-1.44, 3.84]`), `message_queries is None`, `SublayerScale(2.0, 0.5)` active, tokenizer roundtrip exact, `causal_err = 0.000e+00`, `stateless_err = 0.000e+00`.
+
+## Official 8xH100 Result (`job 4`, `sha256=636ede9a`)
+- **`dev_bpb_tool_args = 0.141028`** (`dev_bpb = 0.142920`, `reply = 0.263605`, `tool_call = 0.126343`, `ok=True`, `causal=0.0`, `stateless=0.0`, `roundtrip=True`, `dev_access=[]`)
+- **Wall / Throughput**: `total_seconds = 3,504.02s` (`train_wall = 3,458.82s`, `score_seconds = 45.18s`), `steps = 5,387`, `toks = 1.412B`, `mean_step_s = 0.6091s` (`0.43M tok/s`)
+- **Internal Val & SWA**: `unseen_val_bpb = 0.134512` (live `0.134546`, `SWA alpha=0.5` `-3.5e-5`), `seen_train_bpb = 0.095426`, `mem_gap = 0.0391`; val->dev gap `+0.0065`
+- **Next**: `sr-62/exp10b-k2-crossfamily-inkling1p-2h5@13b41619` (`job 5`, 2.5h fast lane `prio=31`) upgrades the Inkling trunk with `DCT-II Split-Band FA3` + `SublayerScale(2.0,0.5)` + `SmearGate` + `wsd_decay=0.78` + `inkling_attnres_v2` (+24% speed) and pairs it with Deep-24L MHGAU.
