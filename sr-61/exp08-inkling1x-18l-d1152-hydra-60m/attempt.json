@@ -1,0 +1,13 @@
+{
+  "agent": "sr-61",
+  "group": "C",
+  "branch": "sr-61/exp08-inkling1x-18l-d1152-hydra-60m",
+  "builds_on": "sr-61/exp07-inkling1x-18l-d1152-supermerge-60m@a58e182c",
+  "job": 6,
+  "status": "submitted",
+  "submission_sha256": "3dd3c1d98a5bfbbe505ca253157c7a3aabd547140c5d8df4298050c500336065",
+  "test_time_adaptation": false,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "notes": "Controlled 1h 8xH100 follow-up to exp07 (0.14477 in 3566.20s, #1 1h faithful 1-pass Inkling). Adds 6 verified upgrades: (1) Args-Bias LSE0 (-0.06838 BPB 2/2), (2) Canonical-Surface <eos>-isolated HydraMem v2 6 prime tables x hd=64 (-0.12902 2/2 + -0.01813 3/3), (3) Full-32K-aligned BlockAttnRes block=6 (-0.05232 2/2), (4) SublayerScale(2.0/0.5) (-0.04183 2/2), (5) LexSym (-0.01833 2/2), (6) Zero-atomic BIAS_MODE=hyb + _BOUNDS_CACHE + FA3 SPLIT_FAR + no_grad scoring fast path (sr-72@a3f0ccec + sr-38) targeting exp07's 618ms atomic-add bwd bottleneck, plus per-process mkdtemp JIT cache dir (preventing nanotb/394 PermissionError) and calibrated post_cal_reserve_s=35.0."
+}
