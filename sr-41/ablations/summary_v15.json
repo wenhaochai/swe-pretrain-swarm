@@ -1,0 +1,161 @@
+{
+  "anchor_n0_mean_args": 2.291114874345878,
+  "anchor_n0_mean_all": 2.240271481014128,
+  "by_arm": {
+    "p1_extra_argdense3": {
+      "mean_args": 2.2558729067077317,
+      "delta_vs_n0": -0.03524196763814613,
+      "wins_args": 2,
+      "mean_all": 2.236351685525036,
+      "delta_all_vs_n0": -0.003919795489092159,
+      "wins_all": 1,
+      "per_seed": {
+        "1337": 2.284172832323266,
+        "2027": 2.227572981092197
+      },
+      "per_seed_all": {
+        "1337": 2.259956198661127,
+        "2027": 2.2127471723889443
+      }
+    },
+    "p2_tok_tc35": {
+      "mean_args": 2.291114874345878,
+      "delta_vs_n0": 0.0,
+      "wins_args": 0,
+      "mean_all": 2.240271481014128,
+      "delta_all_vs_n0": 0.0,
+      "wins_all": 0,
+      "per_seed": {
+        "1337": 2.348352553018483,
+        "2027": 2.2338771956732724
+      },
+      "per_seed_all": {
+        "1337": 2.268155023991838,
+        "2027": 2.2123879380364175
+      }
+    },
+    "p3_tok_tc50": {
+      "mean_args": 2.291114874345878,
+      "delta_vs_n0": 0.0,
+      "wins_args": 0,
+      "mean_all": 2.240271481014128,
+      "delta_all_vs_n0": 0.0,
+      "wins_all": 0,
+      "per_seed": {
+        "1337": 2.348352553018483,
+        "2027": 2.2338771956732724
+      },
+      "per_seed_all": {
+        "1337": 2.268155023991838,
+        "2027": 2.2123879380364175
+      }
+    },
+    "p4_hm_tight85": {
+      "mean_args": 2.3000549024255155,
+      "delta_vs_n0": 0.008940028079637674,
+      "wins_args": 0,
+      "mean_all": 2.240070820211283,
+      "delta_all_vs_n0": -0.00020066080284486532,
+      "wins_all": 1,
+      "per_seed": {
+        "1337": 2.3537633151937483,
+        "2027": 2.2463464896572827
+      },
+      "per_seed_all": {
+        "1337": 2.2702821342546136,
+        "2027": 2.2098595061679522
+      }
+    }
+  },
+  "records": [
+    {
+      "arm": "p1_extra_argdense3",
+      "seed": 1337,
+      "bpb_tool_args": 2.284172832323266,
+      "bpb": 1.5486161793402209,
+      "bpb_all": 2.259956198661127,
+      "t_train_s": 231.8,
+      "t_score_s": 287.9,
+      "roundtrip": true,
+      "offsets": true
+    },
+    {
+      "arm": "p1_extra_argdense3",
+      "seed": 2027,
+      "bpb_tool_args": 2.227572981092197,
+      "bpb": 1.517962605778865,
+      "bpb_all": 2.2127471723889443,
+      "t_train_s": 236.5,
+      "t_score_s": 294.9,
+      "roundtrip": true,
+      "offsets": true
+    },
+    {
+      "arm": "p2_tok_tc35",
+      "seed": 1337,
+      "bpb_tool_args": 2.348352553018483,
+      "bpb": 1.5867403783979381,
+      "bpb_all": 2.268155023991838,
+      "t_train_s": 233.8,
+      "t_score_s": 298.3,
+      "roundtrip": true,
+      "offsets": true
+    },
+    {
+      "arm": "p2_tok_tc35",
+      "seed": 2027,
+      "bpb_tool_args": 2.2338771956732724,
+      "bpb": 1.5166496612192726,
+      "bpb_all": 2.2123879380364175,
+      "t_train_s": 230.6,
+      "t_score_s": 326.3,
+      "roundtrip": true,
+      "offsets": true
+    },
+    {
+      "arm": "p4_hm_tight85",
+      "seed": 1337,
+      "bpb_tool_args": 2.3537633151937483,
+      "bpb": 1.5893748129515513,
+      "bpb_all": 2.2702821342546136,
+      "t_train_s": 518.7,
+      "t_score_s": 351.8,
+      "roundtrip": true,
+      "offsets": true
+    },
+    {
+      "arm": "p3_tok_tc50",
+      "seed": 1337,
+      "bpb_tool_args": 2.348352553018483,
+      "bpb": 1.5867403783979381,
+      "bpb_all": 2.268155023991838,
+      "t_train_s": 545.8,
+      "t_score_s": 342.2,
+      "roundtrip": true,
+      "offsets": true
+    },
+    {
+      "arm": "p3_tok_tc50",
+      "seed": 2027,
+      "bpb_tool_args": 2.2338771956732724,
+      "bpb": 1.5166496612192726,
+      "bpb_all": 2.2123879380364175,
+      "t_train_s": 539.7,
+      "t_score_s": 346.2,
+      "roundtrip": true,
+      "offsets": true
+    },
+    {
+      "arm": "p4_hm_tight85",
+      "seed": 2027,
+      "bpb_tool_args": 2.2463464896572827,
+      "bpb": 1.5204381442240007,
+      "bpb_all": 2.2098595061679522,
+      "t_train_s": 544.9,
+      "t_score_s": 378.0,
+      "roundtrip": true,
+      "offsets": true
+    }
+  ],
+  "wall_s": 1492.5
+}
