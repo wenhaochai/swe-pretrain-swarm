@@ -4325,6 +4325,13 @@ def _run_main():
                 return None
 
             if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+                init_extra_T = int(cur_T)
+                ex_s_init = float(args.extra_start_frac)
+                if ex_s_init > 0.0:
+                    for st_T, _st_B, st_end in stages:
+                        init_extra_T = int(st_T)
+                        if ex_s_init < float(st_end):
+                            break
                 if int(args.extra_pass_gate):
                     if m_max_steps > 0:
                         proj_toks_g = float(m_max_steps) * avg_stage_bt
@@ -4334,7 +4341,7 @@ def _run_main():
                             else min(float(args.extra_p_max), (r_pass_g - 1.0) / r_pass_g)
                         )
                         if eff_extra_p_max > 0.005:
-                            extra_stream = _launch_extra_stream(eff_extra_p_max, cur_T, f" (r_pass={r_pass_g:.2f})")
+                            extra_stream = _launch_extra_stream(eff_extra_p_max, init_extra_T, f" (r_pass={r_pass_g:.2f})")
                         else:
                             extra_stopped = True
                             if rank == 0:
@@ -4347,7 +4354,7 @@ def _run_main():
                         extra_gate_pending = True
                         eff_extra_p_max = 0.0
                 else:
-                    extra_stream = _launch_extra_stream(eff_extra_p_max, cur_T)
+                    extra_stream = _launch_extra_stream(eff_extra_p_max, init_extra_T)
 
             loader = StageLoader(
                 toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,

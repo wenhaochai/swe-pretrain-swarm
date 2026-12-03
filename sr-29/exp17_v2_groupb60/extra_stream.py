@@ -456,10 +456,19 @@ class ExtraWindowStream:
         self.wins_missed = 0
         self._threads = []
         self._procs = []
-        self._mp_pipes = []
         self._mp_stop = None
         self._mp_target_T = None
         self._mp_stats = None
+        self._shm_max_T = max(65536, int(self._target_T))
+        self._shm_lock = None
+        self._shm_ids = None
+        self._shm_cats = None
+        self._shm_elig = None
+        self._shm_slot_T = None
+        self._shm_meta = None
+        self._shm_ids_np = None
+        self._shm_cats_np = None
+        self._shm_elig_np = None
 
     def schedule_summary(self) -> str:
         if not self._subset_weights:
@@ -474,6 +483,11 @@ class ExtraWindowStream:
             parts.append(f"{sub}:{w}{('[' + flags + ']') if flags else ''}")
         return ",".join(parts)
 
+    def queue_depth(self) -> int:
+        if self._shm_meta is not None:
+            return int(self._shm_meta[2])
+        return len(self._win_q)
+
     def start(self) -> bool:
         if not self.enabled or self._threads or self._procs:
             return self.enabled
@@ -484,30 +498,39 @@ class ExtraWindowStream:
         if self.use_mp:
             try:
                 ctx = _mp.get_context("fork")
+                Q = self._max_queue
+                M = self._shm_max_T
+                eb_len = (M + 7) // 8
                 self._mp_stop = ctx.Event()
                 self._mp_target_T = ctx.Value("i", int(self._target_T), lock=False)
                 self._mp_stats = ctx.Array("q", 3 * self._n_workers, lock=False)
-                per_w_cap = max(6, self._max_queue // max(1, self._n_workers))
+                self._shm_lock = ctx.Lock()
+                self._shm_ids = ctx.RawArray("H" if self._mp_u16 else "i", Q * M)
+                self._shm_cats = ctx.RawArray("B", Q * M)
+                self._shm_elig = ctx.RawArray("B", Q * eb_len)
+                self._shm_slot_T = ctx.RawArray("i", Q)
+                self._shm_meta = ctx.RawArray("i", 3)  # [head, tail, count]
+                id_dt = np.uint16 if self._mp_u16 else np.int32
+                self._shm_ids_np = np.frombuffer(self._shm_ids, dtype=id_dt).reshape(Q, M)
+                self._shm_cats_np = np.frombuffer(self._shm_cats, dtype=np.uint8).reshape(Q, M)
+                self._shm_elig_np = np.frombuffer(self._shm_elig, dtype=np.uint8).reshape(Q, eb_len)
                 for wid, sched in enumerate(buckets):
                     if not sched:
                         continue
-                    r_conn, w_conn = ctx.Pipe(duplex=False)
-                    mp_sem = ctx.Semaphore(per_w_cap)
                     p = ctx.Process(
                         target=self._mp_worker_entry,
-                        args=(wid, sched, r_conn, w_conn, mp_sem),
+                        args=(wid, sched),
                         name=f"extra_mp_r{self.rank}_w{wid}",
                         daemon=True,
                     )
                     p.start()
-                    w_conn.close()
                     self._procs.append(p)
-                    self._mp_pipes.append((r_conn, mp_sem))
                 return True
             except Exception:
                 self.use_mp = False
                 self._procs = []
-                self._mp_pipes = []
+                self._shm_lock = None
+                self._shm_meta = None
         for wid, sched in enumerate(buckets):
             if not sched:
                 continue
@@ -521,42 +544,14 @@ class ExtraWindowStream:
             self._threads.append(t)
         return True
 
-    def _mp_worker_entry(self, wid: int, sched: list, r_conn, w_conn, mp_sem) -> None:
+    def _mp_worker_entry(self, wid: int, sched: list) -> None:
         try:
             os.environ["OMP_NUM_THREADS"] = "1"
-            r_conn.close()
-            self._producer_loop(wid, sched, w_conn=w_conn, mp_sem=mp_sem)
+            self._producer_loop(wid, sched, use_shm=True)
         except BaseException:
             pass
         finally:
-            try:
-                w_conn.close()
-            except Exception:
-                pass
             os._exit(0)
-
-    def _drain_mp_pipes_locked(self) -> None:
-        for r_conn, mp_sem in self._mp_pipes:
-            while len(self._win_q) < self._win_q.maxlen:
-                try:
-                    if not r_conn.poll(0):
-                        break
-                    buf = r_conn.recv_bytes()
-                except (EOFError, OSError):
-                    break
-                try:
-                    mp_sem.release()
-                except ValueError:
-                    pass
-                T_p, item_b = struct.unpack_from("<II", buf, 0)
-                off1 = 8 + T_p * item_b
-                off2 = off1 + T_p
-                dt = np.uint16 if item_b == 2 else np.int32
-                w_ids = np.frombuffer(buf, dtype=dt, count=T_p, offset=8).astype(np.int64)
-                w_cats = np.frombuffer(buf, dtype=np.uint8, count=T_p, offset=off1).copy()
-                w_elig = np.unpackbits(np.frombuffer(buf, dtype=np.uint8, offset=off2), count=T_p).astype(bool)
-                if T_p == self._target_T:
-                    self._win_q.append((w_ids, w_cats, w_elig))
 
     def set_prob(self, p: float) -> None:
         self._p_extra = max(0.0, min(1.0, float(p)))
@@ -567,6 +562,14 @@ class ExtraWindowStream:
             self._target_T = T
             if self._mp_target_T is not None:
                 self._mp_target_T.value = T
+            if self._shm_lock is not None and self._shm_meta is not None:
+                if self._shm_lock.acquire(timeout=0.1):
+                    try:
+                        self._shm_meta[0] = 0
+                        self._shm_meta[1] = 0
+                        self._shm_meta[2] = 0
+                    finally:
+                        self._shm_lock.release()
             with self._lock:
                 self._win_q.clear()
 
@@ -580,9 +583,28 @@ class ExtraWindowStream:
 
     def try_pop_window(self, T: int):
         """Strictly non-blocking pop of a `(ids_1d, cats_1d, elig_1d)` window of exact length `T`."""
+        if self._shm_lock is not None and self._shm_meta is not None:
+            Q = self._max_queue
+            if self._shm_lock.acquire(timeout=0.02):
+                try:
+                    while int(self._shm_meta[2]) > 0:
+                        hd = int(self._shm_meta[0])
+                        cnt = int(self._shm_meta[2])
+                        s_T = int(self._shm_slot_T[hd])
+                        self._shm_meta[0] = (hd + 1) % Q
+                        self._shm_meta[2] = cnt - 1
+                        if s_T == T:
+                            w_ids = self._shm_ids_np[hd, :T].astype(np.int64)
+                            w_cats = self._shm_cats_np[hd, :T].copy()
+                            nb = (T + 7) // 8
+                            w_elig = np.unpackbits(self._shm_elig_np[hd, :nb], count=T).astype(bool)
+                            self.wins_popped += 1
+                            return (w_ids, w_cats, w_elig)
+                finally:
+                    self._shm_lock.release()
+            self.wins_missed += 1
+            return None
         with self._lock:
-            if self._mp_pipes:
-                self._drain_mp_pipes_locked()
             while self._win_q:
                 w = self._win_q.popleft()
                 if len(w[0]) == T:
@@ -596,14 +618,8 @@ class ExtraWindowStream:
         self._stop_evt.set()
         if self._mp_stop is not None:
             self._mp_stop.set()
-        for r_conn, _ in self._mp_pipes:
-            try:
-                r_conn.close()
-            except Exception:
-                pass
-        self._mp_pipes = []
         for p in self._procs:
-            p.join(timeout=0.5)
+            p.join(timeout=1.0)
             if p.is_alive():
                 try:
                     p.terminate()
@@ -611,6 +627,7 @@ class ExtraWindowStream:
                     pass
                 p.join(timeout=0.5)
         self._procs = []
+        self._shm_lock = None
         for t in self._threads:
             t.join(timeout=2.0)
         self._threads = []
@@ -712,8 +729,8 @@ class ExtraWindowStream:
                 yield txt
             pass_idx += 1
 
-    def _producer_loop(self, wid: int, sched: list, w_conn=None, mp_sem=None) -> None:
-        is_mp = (w_conn is not None and self._mp_stop is not None)
+    def _producer_loop(self, wid: int, sched: list, use_shm: bool = False) -> None:
+        is_mp = bool(use_shm and self._mp_stop is not None and self._shm_lock is not None)
         stop_check = self._mp_stop.is_set if is_mp else self._stop_evt.is_set
         uniq_subs = sorted(set(sched))
         iters = {sub: self._iter_subset_docs(sub, wid=wid if is_mp else -1) for sub in uniq_subs}
@@ -724,6 +741,8 @@ class ExtraWindowStream:
         pack_pos = 0
         pack_T = 0
         doc_seq = wid * 1000003
+        Q = self._max_queue
+        M = self._shm_max_T
 
         def _reset_pack(T: int):
             nonlocal pack_ids, pack_cats, pack_elig, pack_pos, pack_T
@@ -735,18 +754,37 @@ class ExtraWindowStream:
 
         def _emit_window(ids_1d, cats_1d, elig_1d):
             if is_mp:
-                while not stop_check():
-                    if mp_sem.acquire(timeout=0.05):
-                        break
-                if stop_check():
-                    return
                 T_w = len(ids_1d)
-                item_b = 2 if self._mp_u16 else 4
+                if T_w > M:
+                    return
                 dt = np.uint16 if self._mp_u16 else np.int32
-                hdr = struct.pack("<II", T_w, item_b)
-                payload = hdr + ids_1d.astype(dt, copy=False).tobytes() + cats_1d.tobytes() + np.packbits(elig_1d).tobytes()
-                w_conn.send_bytes(payload)
-                self._mp_stats[wid * 3 + 2] += 1
+                ids_cast = ids_1d.astype(dt, copy=False)
+                eb = np.packbits(elig_1d)
+                nb = len(eb)
+                while not stop_check():
+                    if int(self._mp_target_T.value) != T_w:
+                        return
+                    placed = False
+                    if self._shm_lock.acquire(timeout=0.05):
+                        try:
+                            if int(self._mp_target_T.value) != T_w:
+                                return
+                            cnt = int(self._shm_meta[2])
+                            if cnt < Q:
+                                tl = int(self._shm_meta[1])
+                                self._shm_ids_np[tl, :T_w] = ids_cast
+                                self._shm_cats_np[tl, :T_w] = cats_1d
+                                self._shm_elig_np[tl, :nb] = eb
+                                self._shm_slot_T[tl] = T_w
+                                self._shm_meta[1] = (tl + 1) % Q
+                                self._shm_meta[2] = cnt + 1
+                                self._mp_stats[wid * 3 + 2] += 1
+                                placed = True
+                        finally:
+                            self._shm_lock.release()
+                    if placed:
+                        return
+                    time.sleep(0.02)
             else:
                 with self._lock:
                     self._win_q.append((ids_1d, cats_1d, elig_1d))

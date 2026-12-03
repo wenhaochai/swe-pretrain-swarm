@@ -3,8 +3,8 @@
 Paired 15-minute (`budget.json = {"seconds": 900, "test_time_adaptation": false}`, `--target_train_wall=790.0`) Group B Data + Tokenizer stack on frozen `/opt/start/data_ref` **v2** (`12L x D=1024` faithful single-pass Inkling 2 Mini; all 13 trunk/kernel/optimizer/eval files byte-identical to `exp15_v2_ctrl15`).
 
 ## Verified Data & Streaming Upgrades (`train.py`, `extra_stream.py` only)
-1. **Out-of-Process Zero-GIL `/data/train/extra/` Streaming (`--extra_mp 1`) + Non-Skipping Primary Cursor (`--non_skip_extra 1`) + Tail/Cleaner Fixes**:
-   - Forked OS worker processes (`Pipe(duplex=False)` + `Semaphore` + `100 KB` raw `uint16+uint8+packbits` `send_bytes` + `os._exit(0)`) remove 100% of Python `gzip`/JSON/BPE/tagging GIL contention from `train.py` (reclaiming the `433 -> 618 ms/step` stall noted in `DATA_TRACK.md` v2).
+1. **Out-of-Process Zero-GIL Shared-Memory `/data/train/extra/` Ring Buffer (`--extra_mp 1`, `init_extra_T=32768`) + Non-Skipping Primary Cursor (`--non_skip_extra 1`) + Tail/Cleaner Fixes**:
+   - Forked OS worker processes (`ctx.RawArray` shared-memory `40`-slot ring buffer + `ctx.Lock` + `os._exit(0)`, bypassing the `8 KiB` container `F_GETPIPE_SZ` limit) remove 100% of Python `gzip`/JSON/BPE/tagging GIL contention from `train.py` (prefills `40/40` `32K` windows in `6.5s` while `p=0`, pops at `0.18 ms/win` with `miss=0`, reclaiming the `433 -> 618 ms/step` stall noted in `DATA_TRACK.md` v2).
    - Independent per-lane primary `/data/train` cursor (`--non_skip_extra 1`) ensures injecting `extra/` windows drops `0` primary bins.
    - `_pad_tail_2048` reduces padded `extra/` `cu_seqlens` segments from `3,197 -> 3`; multi-turn `_strip_trailing_empty_args_turn` and `_truncate_verbatim_tc_loops` clean synthetic retry artifacts.
 2. **Window-Scoped Copy Retagging (`--win_scoped_copy 1`) + `<tool_args>`-Proportional `>32K` Windowing (`--ctx_warmup 1024 --prop_args_win 0.15`)**:
