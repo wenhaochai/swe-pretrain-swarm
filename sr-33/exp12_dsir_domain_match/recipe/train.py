@@ -174,7 +174,7 @@ def parse():
     ap.add_argument("--extra_mask_empty_args", type=int, default=1)
     ap.add_argument("--extra_r2_keep", type=float, default=0.45)
     ap.add_argument("--extra_lang_match", type=int, default=0)
-    ap.add_argument("--extra_domain_match", type=int, default=1)
+    ap.add_argument("--extra_domain_match", type=int, default=2)  # 4-seed #8720482: D2_kept_uniform=2.85890 (best mean, 4/4 lower gap, fixes 3.1x r1 bias); D3=2.87201 null
     ap.add_argument("--extra_trunc_post_submit", type=int, default=0)
     ap.add_argument("--extra_argdense_k", type=int, default=1)
     ap.add_argument("--uniform_loss", type=int, default=0)

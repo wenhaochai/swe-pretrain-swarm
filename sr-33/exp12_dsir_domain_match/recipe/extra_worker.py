@@ -1709,7 +1709,7 @@ def main():
     ap.add_argument("--lang_match", type=int, default=0)
     ap.add_argument("--trunc_empty_sentinel", type=int, default=0)
     ap.add_argument("--primary_profile_json", type=str, default="")
-    ap.add_argument("--domain_match", type=int, default=1)
+    ap.add_argument("--domain_match", type=int, default=2)
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)

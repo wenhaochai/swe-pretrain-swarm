@@ -948,7 +948,7 @@ def start_extra_worker(
         "--mask_empty_args", str(int(bool(args.extra_mask_empty_args))),
         "--lang_match", str(int(bool(getattr(args, "extra_lang_match", 0)))),
         "--trunc_empty_sentinel", str(int(bool(getattr(args, "extra_trunc_post_submit", 0)))),
-        "--domain_match", str(int(getattr(args, "extra_domain_match", 1))),
+        "--domain_match", str(int(getattr(args, "extra_domain_match", 2))),
         "--excl_nonsub10", "0",
     ]
     if hold_repos_file:
@@ -959,7 +959,7 @@ def start_extra_worker(
         cmd.extend(["--primary_profile_json", primary_profile_file])
     print(
         f"[extra_worker] spawning mode={mode} root={extra_root} t0={t0_subs} t1={t1_subs} "
-        f"norm_v3={int(bool(args.extra_norm_v3))} dom_match={int(getattr(args, 'extra_domain_match', 1))} "
+        f"norm_v3={int(bool(args.extra_norm_v3))} dom_match={int(getattr(args, 'extra_domain_match', 2))} "
         f"r2_keep={args.extra_r2_keep} dir={extra_dir}",
         flush=True,
     )
