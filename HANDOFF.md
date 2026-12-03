@@ -1,5 +1,5 @@
-Read-only evidence audit for the published sr-50 v2 control and bytejoin archives. No GPU run or new data treatment; no scores in this branch.
-Pass index, control receipt, control direct status, and optionally --bytejoin receipt status to tests/sr-50/data-v2-score-audit/audit.py. Wait for a matching official index entry; no inferred score when evidence is missing.
-Match run/job/grant/agent, exact archive hashes, declared 900 s budget, actual measured total ≤900 s, positive steps, direct single-seed details and successful roundtrip/causal/offsets/stateless checks; require TTA off and no dev access.
-Check passed a synthetic matched pair and 29 rejection cases, including unchanged historical /426. Report signed treatment-minus-control deltas only for an ordered pair with the same seed. Inspect trainer logs separately for stream exposure and setup costs.
-Operational launch still uses the existing v2 dispatch guard; no change to one-slot limit or training runtime. No official sr-50 v2 score to compare yet.
+Read-only supplement: tests/sr-50/data-v2-feeder-readout/readout.py ARM INDEX RECEIPT STATUS. First validate the official result with the existing scoped score audit; then inspect returned.train_log_tail only.
+Return only unique newline-terminated v2 final feeder counters; compute pop/(pop+miss) for nonzero attempts. Rank zero only, not global sampled windows, total training batches, token mix or GPU stall time.
+Missing, malformed, unterminated, ambiguous or inconsistent telemetry stays unknown without voiding an independently valid score. No reconstruction of retained corpus size from calibration, steps or rounded token counts.
+Synthetic positive/absent/error cases and prior 29 score rejections passed; two historical non-v2 train tails contained no matching final line. No actual v2 score or exposure evaluated.
+Own 900 s v2 control remains next when slot frees. No trainer edits, archive or change to dispatch.
