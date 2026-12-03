@@ -31,6 +31,12 @@ def partition(joint, args, **kw):
 
 
 if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--opaque', action='store_true')
+    if parser.parse_args().opaque:
+        import inkling_static_sconv
+        M.static_sconv = inkling_static_sconv.static_sconv
     d, i = 1024, 3072
     for n in (32768, 65536):
         shapes = [(n,d),(i,d),(i,d),(d,i),(4,1,d),(d,)] + [(n-k,1) for k in (1,2,3)]
