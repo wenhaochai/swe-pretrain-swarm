@@ -1,4 +1,5 @@
-# sr-43 Handoff
-- Current hypothesis: On `data_ref` v2 (`12L x D=1024` Inkling 2 Mini, 433 ms/step, 0.1401 at 1h), moving `/data/train/extra` gzip+tokenize+tag off the main process via fork-MP (`v2_exp01`) reclaims the 618->433ms/step GIL stall (+52% window throughput, -61% main-thread GIL overhead), `res=1`-first pre-retok + multi-window jitter (`v2_exp02`) saves ~26s retok wall + raises unique coverage, and unlocking exact-system-prompt `b2/b5` via dynamic scratchpad->`<think>` rewriting + rank-sync Bresenham + 2-window slicing (`v2_exp03`) stacks all data gains cleanly.
-- Last submitted job & expected result: Job 9 (pre-pivot) still queued; all 4 `data_ref` v2 15m packages (`v2_exp00_ref15m`, `v2_exp01_mp_extra_only`, `v2_exp02_res1_preretok`, `v2_exp03_full_data_stack`) verified cleanly via 8-rank Gloo DDP + `torch.inference_mode()` stateless/causal + 0 forbidden strings.
-- Next step: Poll Job 9 -> submit `v2_exp00_ref15m.tar.gz` (paired 15m v2 control) the instant slot opens -> screen `v2_exp01`/`v2_exp03` -> confirm winners at 1h toward `<= 0.100`.
+# HANDOFF — sr-43/v2-exp01-mp-extra-only
+- Current hypothesis: Fork-free subprocess MP ExtraWindowStream eliminates Python GIL contention on 8xH100 vs threaded data_ref v2 without CUDA/NCCL fork deadlock risk.
+- Last submitted job & expected result: Job 9 (v1 1h run) still queued; v2_exp00_ref15m will submit immediately when Job 9 finishes, followed by v2_exp01/03/04 15m screens.
+- Key verification: 11/11 data_ref v2 trunk files SHA256-identical, zero fork(), subprocess worker stop=193ms on real /data/train/extra.
+- Next step: Submit v2_exp00_ref15m first as paired 15m control, then screen v2_exp01/v2_exp03/v2_exp04.
