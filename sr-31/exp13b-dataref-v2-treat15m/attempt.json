@@ -1,0 +1,18 @@
+{
+  "agent": "sr-31",
+  "campaign": "speedrun",
+  "track": "Group B: Data Efficiency",
+  "experiment": "exp13b-dataref-v2-treat15m",
+  "control_ref": "sr-31/exp13-dataref-v2-ctrl15m@0702207b",
+  "base": "/opt/start/data_ref (v2: 12L x D=1024 Inkling 2 Mini single-pass, 228.2M params; 12/12 trunk/kernel/opt/lexical files SHA-256 identical)",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "test_time_adaptation": false,
+  "local_ablation": {
+    "model": "Real Inkling2Mini + DualSurface unseen-repo <tool_args> BPB",
+    "seed_42": {"A0_ref": 1.90782, "A1_qmc_ramp": 1.82170, "delta_bpb": -0.08612},
+    "seed_137": {"A0_ref": 1.92457, "A1_qmc_ramp": 1.85171, "delta_bpb": -0.07286},
+    "mean_delta_bpb": -0.07949
+  },
+  "description": "15m data_ref v2 data-efficiency treatment: (1) Zero-GIL /dev/shm SPSC no-torch ExtraWindowStream (3 workers, 48 slots prefilled at T=32768 from t=0, _pad_tail_2048); (2) SHA-256 bit-exact 2.07x retok + ~6.2x multi-subprocess/pc.take pretag reclaiming pre-clock.init() wall time; (3) 2/2-seed validated (-0.07949 BPB) Weyl QMC <tool_args>-density >T windowing + CopySafe W=2048 [2048, sf) cats==6 restoration + non-skipping StageLoader."
+}
