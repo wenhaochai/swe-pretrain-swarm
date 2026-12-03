@@ -1496,6 +1496,12 @@ MHGAU = Inkling2Mini
 
 
 # --------------------------------------------------------------------------------------------- Spec 8.2 Eval Wrapper
+def apply_logit_softcap_(x: torch.Tensor) -> torch.Tensor:
+    """In-place asymmetric sigmoid logit softcap `[0, 23]`: `23 * sigmoid((x + 5) / 7.5)`."""
+    x.add_(5.0).mul_(1.0 / 7.5).clamp_(-80.0, 80.0).sigmoid_().mul_(23.0)
+    return x
+
+
 class _M:
     """Pure static causal model wrapper for nanotb.score (strictly stateless, zero TTA)."""
 
@@ -1509,6 +1515,8 @@ class _M:
         self._W_cache = None
         self._W_cache_dt = None
         self._hb_cache = None
+        self._use_softcap = bool(model.c.get("logit_softcap", False))
+        self._inv_logit_temp = 1.0 / max(1e-3, float(model.c.get("logit_temp", 1.0)))
 
     def eval(self):
         self.model.eval()
@@ -1548,6 +1556,10 @@ class _M:
             lg = (h[i : i + 4096] @ W.t()).float()
             if hb is not None:
                 lg = lg + hb
+            if self._use_softcap:
+                apply_logit_softcap_(lg)
+            if self._inv_logit_temp != 1.0:
+                lg.mul_(self._inv_logit_temp)
             out[i : i + 4096] = lg
         return out.view(B, T, -1)
 
@@ -1617,6 +1629,8 @@ class _EnsembleM:
         hs = []
         Ws = []
         hbs = []
+        scs = []
+        inv_lts = []
         ws = []
         for k, w in active:
             mk = self.models[k]
@@ -1633,6 +1647,8 @@ class _EnsembleM:
             hs.append(hk)
             Ws.append(self._W_caches[k])
             hbs.append(self._hb_caches[k])
+            scs.append(bool(mk.c.get("logit_softcap", False)))
+            inv_lts.append(1.0 / max(1e-3, float(mk.c.get("logit_temp", 1.0))))
             ws.append(w)
 
         V = Ws[0].shape[0]
@@ -1643,13 +1659,16 @@ class _EnsembleM:
         chunk = 2048
         for i in range(0, N, chunk):
             j = min(N, i + chunk)
-            lps = [
-                F.log_softmax(
-                    ((hk[i:j] @ Wk.t()).float() + hbk) if hbk is not None else (hk[i:j] @ Wk.t()).float(),
-                    dim=-1,
-                )
-                for hk, Wk, hbk in zip(hs, Ws, hbs)
-            ]
+            lps = []
+            for hk, Wk, hbk, sck, inv_ltk in zip(hs, Ws, hbs, scs, inv_lts):
+                lg = (hk[i:j] @ Wk.t()).float()
+                if hbk is not None:
+                    lg = lg + hbk
+                if sck:
+                    apply_logit_softcap_(lg)
+                if inv_ltk != 1.0:
+                    lg.mul_(inv_ltk)
+                lps.append(F.log_softmax(lg, dim=-1))
             if len(lps) == 1:
                 out[i:j] = lps[0] * inv_t
                 continue

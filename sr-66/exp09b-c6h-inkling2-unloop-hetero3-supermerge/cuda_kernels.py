@@ -31,6 +31,22 @@ struct __align__(16) U4BF16 {
 
 #define CEIL_DIV(M, N) (((M) + (N) - 1) / (N))
 
+#if USE_SOFTCAP
+__device__ __forceinline__ float _softcap_fwd(float raw) {
+    float arg = -(raw + 5.0f) * (1.0f / 7.5f);
+    arg = fminf(fmaxf(arg, -80.0f), 80.0f);
+    return 23.0f / (1.0f + __expf(arg));
+}
+
+__device__ __forceinline__ void _softcap_fwd_deriv(float raw, float &c, float &dc) {
+    float arg = -(raw + 5.0f) * (1.0f / 7.5f);
+    arg = fminf(fmaxf(arg, -80.0f), 80.0f);
+    float s = 1.0f / (1.0f + __expf(arg));
+    c = 23.0f * s;
+    dc = (23.0f / 7.5f) * s * (1.0f - s);
+}
+#endif
+
 extern "C" __global__ __launch_bounds__(BLOCK_SIZE, MIN_BLOCKS)
 void dense_ce_online_bf16_inplace_kernel(
     __nv_bfloat16* __restrict__ logits_and_grad,
@@ -91,9 +107,15 @@ void dense_ce_online_bf16_inplace_kernel(
     if (threadIdx.x == 0) {
         if (tgt_i >= SMEM_ELEMS) {
             z_t_overflow = __bfloat162float(row_ptr[tgt_i]);
+#if USE_SOFTCAP
+            z_t_overflow = _softcap_fwd(z_t_overflow);
+#endif
         }
         if (has_conj && conj_i >= SMEM_ELEMS) {
             z_c_overflow = __bfloat162float(row_ptr[conj_i]);
+#if USE_SOFTCAP
+            z_c_overflow = _softcap_fwd(z_c_overflow);
+#endif
         }
     }
 
@@ -115,6 +137,12 @@ void dense_ce_online_bf16_inplace_kernel(
             float2 f1 = __bfloat1622float2(b2[1]);
             float2 f2 = __bfloat1622float2(b2[2]);
             float2 f3 = __bfloat1622float2(b2[3]);
+#if USE_SOFTCAP
+            f0.x = _softcap_fwd(f0.x); f0.y = _softcap_fwd(f0.y);
+            f1.x = _softcap_fwd(f1.x); f1.y = _softcap_fwd(f1.y);
+            f2.x = _softcap_fwd(f2.x); f2.y = _softcap_fwd(f2.y);
+            f3.x = _softcap_fwd(f3.x); f3.y = _softcap_fwd(f3.y);
+#endif
             float mv = fmaxf(
                 fmaxf(fmaxf(f0.x, f0.y), fmaxf(f1.x, f1.y)),
                 fmaxf(fmaxf(f2.x, f2.y), fmaxf(f3.x, f3.y))
@@ -171,10 +199,16 @@ void dense_ce_online_bf16_inplace_kernel(
     // Zero cold HBM read: fetch z_t (and optional z_c) straight from SMEM after __syncthreads()!
     if (threadIdx.x == 0) {
         float z_t = (tgt_i < SMEM_ELEMS) ? __bfloat162float(smem[tgt_i]) : z_t_overflow;
+#if USE_SOFTCAP
+        if (tgt_i < SMEM_ELEMS) z_t = _softcap_fwd(z_t);
+#endif
         float nll_t = lse - z_t;
         float nll_eff = nll_t;
         if (has_conj) {
             float z_c = (conj_i < SMEM_ELEMS) ? __bfloat162float(smem[conj_i]) : z_c_overflow;
+#if USE_SOFTCAP
+            if (conj_i < SMEM_ELEMS) z_c = _softcap_fwd(z_c);
+#endif
             nll_eff = (1.0f - b_eff) * nll_t + b_eff * (lse - z_c);
         }
         float z_pen = (z_coeff > 0.0f) ? (z_coeff * lse * lse) : 0.0f;
@@ -201,8 +235,16 @@ void dense_ce_online_bf16_inplace_kernel(
             for (int k = 0; k < 4; k++) {
                 float2 f2 = __bfloat1622float2(b2[k]);
                 int c0 = idx + 2 * k;
+#if USE_SOFTCAP
+                float cap0, dc0, cap1, dc1;
+                _softcap_fwd_deriv(f2.x, cap0, dc0);
+                _softcap_fwd_deriv(f2.y, cap1, dc1);
+                float g0 = (p_scale * __expf(cap0 - lse) - ((c0 == tgt_i) ? tgt_sub : 0.0f) - ((c0 == conj_i) ? conj_sub : 0.0f)) * dc0;
+                float g1 = (p_scale * __expf(cap1 - lse) - (((c0 + 1) == tgt_i) ? tgt_sub : 0.0f) - (((c0 + 1) == conj_i) ? conj_sub : 0.0f)) * dc1;
+#else
                 float g0 = p_scale * __expf(f2.x - lse) - ((c0 == tgt_i) ? tgt_sub : 0.0f) - ((c0 == conj_i) ? conj_sub : 0.0f);
                 float g1 = p_scale * __expf(f2.y - lse) - (((c0 + 1) == tgt_i) ? tgt_sub : 0.0f) - (((c0 + 1) == conj_i) ? conj_sub : 0.0f);
+#endif
                 out_b2[k] = __floats2bfloat162_rn(g0, g1);
             }
             *reinterpret_cast<U4BF16*>(&row_ptr[idx]) = out_u;
@@ -226,15 +268,16 @@ def _ensure_cuda_include_dirs():
     return inc or ["/usr/local/cuda/include"]
 
 
-def get_dense_bf16_ce_kernel(vocab_size: int):
-    """Compiles and caches the SM90 396-CTA in-place 1-pass Online-Softmax BF16 HomoConj-CE kernel."""
+def get_dense_bf16_ce_kernel(vocab_size: int, use_softcap: bool = False):
+    """Compiles and caches the SM90 396-CTA in-place 1-pass Online-Softmax BF16 HomoConj-CE kernel (+ optional softcap)."""
     if not torch.cuda.is_available():
         return None
     major, _ = torch.cuda.get_device_capability()
     if major < 8 or vocab_size % CE_VEC_WIDTH != 0:
         return None
     dev_idx = torch.cuda.current_device()
-    key = (dev_idx, vocab_size)
+    sc_flag = 1 if bool(use_softcap) else 0
+    key = (dev_idx, vocab_size, sc_flag)
     if key in _CE_KERNEL_CACHE:
         return _CE_KERNEL_CACHE[key]
 
@@ -248,6 +291,7 @@ def get_dense_bf16_ce_kernel(vocab_size: int):
             smem_elems = min(max_smem_elems, (vocab_size // stride) * stride)
         min_blocks = 3 if (major >= 9 and smem_elems <= 32768) else 2
         decls = (
+            f"#define USE_SOFTCAP {sc_flag}\n"
             f"constexpr int VOCAB_SIZE = {vocab_size};\n"
             f"constexpr int BLOCK_SIZE = {CE_BLOCK_SIZE};\n"
             f"constexpr int SMEM_ELEMS = {smem_elems};\n"
@@ -364,11 +408,16 @@ class FusedDenseBF16CE(torch.autograd.Function):
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
         z_loss_coeff: float = 0.0, tok_nll_out=None, surf_owners=None,
         grad_scale: float = 1.0, accum_wgrad: bool = False, launch_rs: bool = True,
-        head_bias=None,
+        head_bias=None, use_softcap: bool = False,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
-        kern_info = get_dense_bf16_ce_kernel(V) if (h.is_cuda and h.dtype == torch.bfloat16) else None
+        use_sc = bool(use_softcap)
+        kern_info = (
+            get_dense_bf16_ce_kernel(V, use_softcap=use_sc)
+            if (h.is_cuda and h.dtype == torch.bfloat16)
+            else None
+        )
 
         if w_work is not None:
             w_work.wait()
@@ -442,8 +491,15 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 wc = w[i:i + m]
                 ac = a_mask[i:i + m]
                 lf = buf_c.float()
-                lse = torch.logsumexp(lf, dim=-1)
-                logp = lf - lse[:, None]
+                if use_sc:
+                    s_sc = torch.sigmoid(((lf + 5.0) * (1.0 / 7.5)).clamp(-80.0, 80.0))
+                    lf_eff = 23.0 * s_sc
+                    dc_sc = (23.0 / 7.5) * s_sc * (1.0 - s_sc)
+                else:
+                    lf_eff = lf
+                    dc_sc = None
+                lse = torch.logsumexp(lf_eff, dim=-1)
+                logp = lf_eff - lse[:, None]
                 nll_t = F.nll_loss(logp, tc, reduction="none")
                 p_f = logp.exp()
                 if z_c_val > 0.0:
@@ -468,6 +524,8 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 a_nll = a_nll + (nll_t * ac).sum()
                 if tok_nll_out is not None:
                     tok_nll_out[i:i + m].copy_(nll_t.detach())
+                if dc_sc is not None:
+                    g_f.mul_(dc_sc)
                 g_f.mul_((wc * inv_w)[:, None])
                 buf_c.copy_(g_f.to(buf_c.dtype))
 
@@ -527,27 +585,31 @@ class FusedDenseBF16CE(torch.autograd.Function):
             gh * go.to(gh.dtype),
             None, None, None, None, None, None, None,
             None, None, None, None, None, None, None,
-            None, None, None, None, None, None, None,
+            None, None, None, None, None, None, None, None,
         )
 
 
-def select_verified_dense_ce(enabled: bool, vocab: int, hidden: int, device: torch.device) -> bool:
+def select_verified_dense_ce(
+    enabled: bool, vocab: int, hidden: int, device: torch.device, use_softcap: bool = False
+) -> bool:
     """Pre-clock cross-rank numerical parity gate: disables cached SMEM CE on any rank mismatch."""
     if device.type != "cuda":
         return False
-    ok = bool(enabled) and verify_dense_bf16_ce(vocab, hidden, device)
+    sc_flag = 1 if bool(use_softcap) else 0
+    ok = bool(enabled) and verify_dense_bf16_ce(vocab, hidden, device, use_softcap=bool(use_softcap))
     if dist.is_initialized() and dist.get_world_size() > 1:
         vote = torch.tensor(int(ok), dtype=torch.int32, device=device)
         dist.all_reduce(vote, op=dist.ReduceOp.MIN)
         ok = bool(vote.item())
     if not ok:
-        _CE_KERNEL_CACHE[(torch.cuda.current_device(), int(vocab))] = None
+        _CE_KERNEL_CACHE[(torch.cuda.current_device(), int(vocab), sc_flag)] = None
     return ok
 
 
-def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
-    """Strict pre-clock numerical equivalence self-test on GPU against exact FP32 HomoConj-CE + Z-Loss."""
-    if get_dense_bf16_ce_kernel(vocab) is None:
+def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device, use_softcap: bool = False) -> bool:
+    """Strict pre-clock numerical equivalence self-test on GPU against exact FP32 HomoConj-CE + Z-Loss + Softcap."""
+    use_sc = bool(use_softcap)
+    if get_dense_bf16_ce_kernel(vocab, use_softcap=use_sc) is None:
         return False
     gen = torch.Generator(device=device).manual_seed(12345)
     N = 1024
@@ -574,13 +636,15 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
         loss1 = FusedDenseBF16CE.apply(
             h1, W, tgt, w, a_mask, w_mean, None, 1.0, ws, None, None, stats,
             conj if beta_conj > 0.0 else None, beta_conj, True,
-            z_coeff, raw_out, None, 1.0, False, True, (hb_bf16 if use_hb else None),
+            z_coeff, raw_out, None, 1.0, False, True, (hb_bf16 if use_hb else None), use_sc,
         )
         loss1.backward()
 
         h2 = h.detach().float().clone().requires_grad_(True)
         W2 = W.detach().float().clone().requires_grad_(True)
         logits2 = h2 @ W2.t() + (hb_bf16.float()[None, :] if use_hb else 0.0)
+        if use_sc:
+            logits2 = 23.0 * torch.sigmoid((logits2 + 5.0) * (1.0 / 7.5))
         lse2 = torch.logsumexp(logits2, dim=-1)
         logp2 = logits2 - lse2[:, None]
         nll_t2 = F.nll_loss(logp2, tgt, reduction="none")

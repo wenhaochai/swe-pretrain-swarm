@@ -117,7 +117,7 @@ def parse():
     ap.add_argument("--use_canon_d", type=int, default=1)
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
-    ap.add_argument("--use_pve6", type=int, default=0)
+    ap.add_argument("--use_pve6", type=int, default=1)
     ap.add_argument("--ensemble_specs", type=str, default="hetero3", help="Empty for K=1, 'hetero3' for 6h K=3, or JSON list")
     # Optimizer & Linear WSD schedule (matching 10:00 UTC owner confirmation & sr-69 equal-steps winner)
     ap.add_argument("--lr_mult", type=float, default=1.00)
@@ -128,7 +128,7 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.16)
     ap.add_argument("--stage2_end", type=float, default=0.68)
     ap.add_argument("--warmup_steps", type=int, default=25)
-    ap.add_argument("--wsd_decay", type=float, default=0.78)
+    ap.add_argument("--wsd_decay", type=float, default=0.22)
     ap.add_argument("--decay_shape", type=str, default="linear", choices=["1-sqrt", "air", "linear", "cosine"])
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
@@ -139,13 +139,14 @@ def parse():
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--cooldown_b2", type=float, default=0.992)
     ap.add_argument("--cooldown_muon_b2", type=float, default=0.985)
-    # DualSurface + Anti-Memorization Regularizers
+    # DualSurface + Asymmetric Logit Softcap + Anti-Memorization Regularizers
     ap.add_argument("--use_dual_surface", type=int, default=1)
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_head_surface", type=int, default=1)
     ap.add_argument("--use_head_bias", type=int, default=1)
     ap.add_argument("--head_bias_mode", type=str, default="args", choices=["args", "lossw"])
-    ap.add_argument("--z_loss_coeff", type=float, default=2e-4)
+    ap.add_argument("--logit_softcap", type=int, default=1)
+    ap.add_argument("--z_loss_coeff", type=float, default=0.0)
     ap.add_argument("--neftune_eta", type=float, default=0.03)
     ap.add_argument("--noncopy_tok_drop", type=float, default=0.0)
     ap.add_argument("--emb_drop", type=float, default=0.02)
@@ -184,13 +185,13 @@ def parse():
     ap.add_argument("--main_window_jitter", type=int, default=1)
     ap.add_argument("--main_tier_a_frac", type=float, default=0.94)
     ap.add_argument("--main_repo_alpha", type=float, default=0.25)
-    ap.add_argument("--main_res0_rel", type=float, default=0.80)
+    ap.add_argument("--main_res0_rel", type=float, default=0.20)
     ap.add_argument("--main_dup_rel", type=float, default=0.35)
     ap.add_argument("--main_res1_dup_rel", type=float, default=0.90)
     ap.add_argument("--cool_one_win", type=int, default=0)
     ap.add_argument("--cool_tier_a_frac", type=float, default=0.58)
     ap.add_argument("--cool_repo_alpha", type=float, default=0.35)
-    ap.add_argument("--cool_res0_rel", type=float, default=0.25)
+    ap.add_argument("--cool_res0_rel", type=float, default=0.12)
     ap.add_argument("--cool_dup_rel", type=float, default=0.15)
     ap.add_argument("--cool_res1_dup_rel", type=float, default=0.85)
     ap.add_argument("--ibd_mask", type=int, default=1)
@@ -362,11 +363,17 @@ def eval_static_docs_bpb(
                     inp_prev = ids_flat[t_start - 1 : L - 1]
                     valid = (inp_prev != eos_id) & (tgt != eos_id)
                     nll = torch.empty(tgt.shape[0], dtype=torch.float32, device=device)
+                    use_sc_ev = bool(model.c.get("logit_softcap", False))
+                    inv_lt_ev = 1.0 / max(1e-3, float(model.c.get("logit_temp", 1.0)))
                     for c0 in range(0, tgt.shape[0], 4096):
                         c1 = min(tgt.shape[0], c0 + 4096)
                         logits_c = (h_pred[c0:c1] @ W.t()).float()
                         if hb is not None:
                             logits_c = logits_c + hb
+                        if use_sc_ev:
+                            M.apply_logit_softcap_(logits_c)
+                        if inv_lt_ev != 1.0:
+                            logits_c.mul_(inv_lt_ev)
                         nll[c0:c1] = F.cross_entropy(logits_c, tgt[c0:c1], reduction="none")
                     b_lens = pb_lens_gpu.index_select(0, tgt).to(torch.float64)
                     nll64 = nll.to(torch.float64)
@@ -469,11 +476,14 @@ def calibrate_static_temp_val_sel(
                         tgt_a = tgt_all.index_select(0, idx_a)
                         tot_bytes[0] += pb_lens_gpu.index_select(0, tgt_a).to(torch.float64).sum()
                         na = tgt_a.numel()
+                        use_sc_cal = bool(model.c.get("logit_softcap", False))
                         for c0 in range(0, na, 4096):
                             c1 = min(na, c0 + 4096)
                             lg = (h_a[c0:c1].to(W.dtype) @ W.t()).float()
                             if hb is not None:
                                 lg = lg + hb
+                            if use_sc_cal:
+                                M.apply_logit_softcap_(lg)
                             tc = tgt_a[c0:c1]
                             for ti, tau in enumerate(tau_grid):
                                 nll_grid[ti] += F.cross_entropy(lg * (1.0 / tau), tc, reduction="sum").to(torch.float64)
@@ -508,11 +518,12 @@ def resolve_ensemble_specs(args):
     if raw.lower() == "hetero3":
         return [
             {
-                "name": "fast18_d1024",
-                "layers": 18, "hidden": 1024, "inter": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
-                "n_layers_per_attn_res_block": 6, "sliding_window_size": 1024, "rel_extent": 1024,
-                "full_attn_every": 6, "full_attn_offset": 3,
-                "loop_start": 0, "loop_end": 18, "loop_num_passes": 1,
+                "name": "fast16_d1024",
+                "layers": 16, "hidden": 1024, "inter": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
+                "n_layers_per_attn_res_block": 4, "sliding_window_size": 1024, "rel_extent": 1024,
+                "full_attn_every": 4, "full_attn_offset": 3,
+                "loop_start": 0, "loop_end": 16, "loop_num_passes": 1,
+                "extra_mid_start": 0.54, "extra_cool_start": 0.72,
                 "seed_offset": 0, "budget_frac": 0.333,
             },
             {
@@ -521,14 +532,17 @@ def resolve_ensemble_specs(args):
                 "n_layers_per_attn_res_block": 6, "sliding_window_size": 1024, "rel_extent": 1024,
                 "full_attn_every": 6, "full_attn_offset": 3,
                 "loop_start": 0, "loop_end": 24, "loop_num_passes": 1,
+                "extra_mid_start": 0.58, "extra_cool_start": 0.76,
                 "seed_offset": 101, "budget_frac": 0.333,
             },
             {
-                "name": "wide18_d1280",
-                "layers": 18, "hidden": 1280, "inter": 3840, "heads": 20, "kv_heads": 4, "head_dim": 64,
+                "name": "wide18_d1152",
+                "layers": 18, "hidden": 1152, "inter": 3072, "heads": 18, "kv_heads": 6, "head_dim": 64,
                 "n_layers_per_attn_res_block": 6, "sliding_window_size": 1024, "rel_extent": 1024,
                 "full_attn_every": 6, "full_attn_offset": 3,
                 "loop_start": 0, "loop_end": 18, "loop_num_passes": 1,
+                "extra_mid_start": 0.62, "extra_cool_start": 0.80,
+                "pema2_start": 0.80, "pema3_start": 0.84,
                 "seed_offset": 202, "budget_frac": 0.334,
             },
         ]
@@ -622,12 +636,16 @@ def eval_ensemble_docs_bpb(
     dt = torch.bfloat16 if device.type == "cuda" else torch.float32
     Ws = []
     hbs = []
+    scs = []
+    inv_lts = []
     for m in models:
         m.eval()
         m.mark_weights_dirty()
         Ws.append(m.effective_lm_head_weight(dt).contiguous())
         hb_raw = getattr(m, "head_bias", None)
         hbs.append(hb_raw.to(device=device, dtype=torch.float32).contiguous() if hb_raw is not None else None)
+        scs.append(bool(m.c.get("logit_softcap", False)))
+        inv_lts.append(1.0 / max(1e-3, float(m.c.get("logit_temp", 1.0))))
     S = max(1, seq_len // 2)
     acc = torch.zeros(8, dtype=torch.float64, device=device)
     inv_t = 1.0 / max(1e-3, float(ens_temp))
@@ -659,15 +677,16 @@ def eval_ensemble_docs_bpb(
                     nll = torch.empty(tgt.shape[0], dtype=torch.float32, device=device)
                     for c0 in range(0, tgt.shape[0], 2048):
                         c1 = min(tgt.shape[0], c0 + 2048)
-                        lps = [
-                            F.log_softmax(
-                                ((h[t_start - 1 + c0 : t_start - 1 + c1] @ W.t()).float() + hb)
-                                if hb is not None
-                                else (h[t_start - 1 + c0 : t_start - 1 + c1] @ W.t()).float(),
-                                dim=-1,
-                            )
-                            for h, W, hb in zip(hs, Ws, hbs)
-                        ]
+                        lps = []
+                        for h, W, hb, sc, inv_lt in zip(hs, Ws, hbs, scs, inv_lts):
+                            lg = (h[t_start - 1 + c0 : t_start - 1 + c1] @ W.t()).float()
+                            if hb is not None:
+                                lg = lg + hb
+                            if sc:
+                                M.apply_logit_softcap_(lg)
+                            if inv_lt != 1.0:
+                                lg.mul_(inv_lt)
+                            lps.append(F.log_softmax(lg, dim=-1))
                         comb = _combine_lps(lps, weights, beta_geo, inv_t)
                         nll[c0:c1] = F.cross_entropy(comb, tgt[c0:c1], reduction="none")
                     b_lens = pb_lens_gpu.index_select(0, tgt).to(torch.float64)
@@ -726,12 +745,16 @@ def calibrate_ensemble_val_sel(
     dt = torch.bfloat16 if device.type == "cuda" else torch.float32
     Ws = []
     hbs = []
+    scs = []
+    inv_lts = []
     for m in models:
         m.eval()
         m.mark_weights_dirty()
         Ws.append(m.effective_lm_head_weight(dt).contiguous())
         hb_raw = getattr(m, "head_bias", None)
         hbs.append(hb_raw.to(device=device, dtype=torch.float32).contiguous() if hb_raw is not None else None)
+        scs.append(bool(m.c.get("logit_softcap", False)))
+        inv_lts.append(1.0 / max(1e-3, float(m.c.get("logit_temp", 1.0))))
 
     w_grid = _build_simplex_candidates(K)
     beta_grid = (0.0, 0.25, 0.45, 0.65, 0.85, 1.0)
@@ -776,15 +799,16 @@ def calibrate_ensemble_val_sel(
                         na = tgt_a.numel()
                         for c0 in range(0, na, 2048):
                             c1 = min(na, c0 + 2048)
-                            lps = [
-                                F.log_softmax(
-                                    ((ha[c0:c1].to(W.dtype) @ W.t()).float() + hb)
-                                    if hb is not None
-                                    else (ha[c0:c1].to(W.dtype) @ W.t()).float(),
-                                    dim=-1,
-                                )
-                                for ha, W, hb in zip(ha_list, Ws, hbs)
-                            ]
+                            lps = []
+                            for ha, W, hb, sc, inv_lt in zip(ha_list, Ws, hbs, scs, inv_lts):
+                                lg = (ha[c0:c1].to(W.dtype) @ W.t()).float()
+                                if hb is not None:
+                                    lg = lg + hb
+                                if sc:
+                                    M.apply_logit_softcap_(lg)
+                                if inv_lt != 1.0:
+                                    lg.mul_(inv_lt)
+                                lps.append(F.log_softmax(lg, dim=-1))
                             tc = tgt_a[c0:c1]
                             for ci, (w_vec, b_val) in enumerate(combos):
                                 comb = _combine_lps(lps, w_vec, b_val, 1.0)
@@ -896,15 +920,16 @@ def calibrate_ensemble_val_sel(
                         na = tgt_a.numel()
                         for c0 in range(0, na, 2048):
                             c1 = min(na, c0 + 2048)
-                            lps = [
-                                F.log_softmax(
-                                    ((ha[c0:c1].to(W.dtype) @ W.t()).float() + hb)
-                                    if hb is not None
-                                    else (ha[c0:c1].to(W.dtype) @ W.t()).float(),
-                                    dim=-1,
-                                )
-                                for ha, W, hb in zip(ha_list, Ws, hbs)
-                            ]
+                            lps = []
+                            for ha, W, hb, sc, inv_lt in zip(ha_list, Ws, hbs, scs, inv_lts):
+                                lg = (ha[c0:c1].to(W.dtype) @ W.t()).float()
+                                if hb is not None:
+                                    lg = lg + hb
+                                if sc:
+                                    M.apply_logit_softcap_(lg)
+                                if inv_lt != 1.0:
+                                    lg.mul_(inv_lt)
+                                lps.append(F.log_softmax(lg, dim=-1))
                             tc = tgt_a[c0:c1]
                             for ti, tv in enumerate(temp_grid):
                                 comb = _combine_lps(lps, best_w, best_beta, 1.0 / tv)
@@ -1443,6 +1468,8 @@ def main():
             torch.cuda.manual_seed_all(args.seed)
         extra_toks_train0 = 0
         if extra_mgr is not None:
+            extra_mgr.mid_start = float(args.extra_mid_start)
+            extra_mgr.cool_start = float(args.extra_cool_start)
             extra_mgr.set_t_frac(0.0, allow_stop=False)
             extra_toks_train0 = int(extra_mgr.toks_train)
         if args.loop_ckpt == "auto":
@@ -1491,7 +1518,10 @@ def main():
             "indep_head": bool(args.indep_head),
             "emb_sqrtD": bool(args.emb_sqrtD),
             "use_pve6": bool(args.use_pve6),
+            "pve_layers": list(range(2, int(args.layers), 3)),
             "use_head_bias": bool(args.use_head_bias),
+            "logit_softcap": bool(args.logit_softcap),
+            "logit_temp": 1.0,
             "eps": 1e-6,
             "seq_len": int(args.seq_len),
         }
@@ -1522,7 +1552,8 @@ def main():
                 f"x {args.hidden}D (inter={args.inter}) V={V} total={n_params / 1e6:.2f}M "
                 f"non_emb={pcounts['non_embed_params'] / 1e6:.2f}M logical={pcounts['logical_non_embed_activations'] / 1e6:.2f}M "
                 f"fourier=({args.fourier_rel_near},{args.fourier_rel_freqs}) "
-                f"indep_head={bool(args.indep_head)} emb_sqrtD={bool(args.emb_sqrtD)} pve6={bool(args.use_pve6)}",
+                f"indep_head={bool(args.indep_head)} emb_sqrtD={bool(args.emb_sqrtD)} pve6={bool(args.use_pve6)} "
+                f"softcap={bool(args.logit_softcap)} z_loss={float(args.z_loss_coeff):g} wsd_decay={args.wsd_decay:.2f}",
                 flush=True,
             )
 
@@ -1859,7 +1890,7 @@ def main():
                     w_stats[0], (w_work if m_i == 0 else None), 1.0 * inv_micro,
                     ce_ws, opt.g_head_sh, head_works, args_stats_out,
                     conj_tgt, beta_conj_cur, True, float(args.z_loss_coeff), None, head_surf_owners,
-                    inv_micro, (m_i > 0), (m_i == n_micro - 1), head_bias_act,
+                    inv_micro, (m_i > 0), (m_i == n_micro - 1), head_bias_act, bool(args.logit_softcap),
                 )
                 loss_main_sum = loss_main_sum + loss_main_m.detach()
                 anll_sum = anll_sum + args_stats_out[0]
@@ -1882,7 +1913,7 @@ def main():
                             z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
                             w_stats[1], None, 8.0 * inv_micro, mtp_ws, None, None, None,
                             None, 0.0, False, 0.0, None, None,
-                            inv_micro, False, False, head_bias_act,
+                            inv_micro, False, False, head_bias_act, bool(args.logit_softcap),
                         )
                         total_loss_m = total_loss_m + lam2_cur * loss2
                     if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -1896,7 +1927,7 @@ def main():
                             z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
                             w_stats[2], None, 8.0 * inv_micro, mtp_ws, None, None, None,
                             None, 0.0, False, 0.0, None, None,
-                            inv_micro, False, False, head_bias_act,
+                            inv_micro, False, False, head_bias_act, bool(args.logit_softcap),
                         )
                         total_loss_m = total_loss_m + lam3_cur * loss3
 
@@ -1943,9 +1974,14 @@ def main():
         run_probe = (device.type == "cuda") or (os.environ.get("NANOTB_TEST_PROBE", "0") == "1")
         if run_probe:
             if device.type == "cuda":
-                ce_ok = CK.select_verified_dense_ce(True, V, int(args.hidden), device)
+                ce_ok = CK.select_verified_dense_ce(
+                    True, V, int(args.hidden), device, use_softcap=bool(args.logit_softcap)
+                )
                 if rank == 0:
-                    print(f"[ce_gate] smem_bf16_ce_verified={ce_ok} (V={V}, D={int(args.hidden)})", flush=True)
+                    print(
+                        f"[ce_gate] smem_bf16_ce_verified={ce_ok} (V={V}, D={int(args.hidden)}, softcap={bool(args.logit_softcap)})",
+                        flush=True,
+                    )
                 opt.warmup_compiled_helpers()
 
             def _make_probe_batch(n_loc: int, t_doc: int):
@@ -1995,7 +2031,7 @@ def main():
                             w_den_p, None, 1.0,
                             ce_ws, None, None, args_stats_out,
                             None, 0.0, True, float(args.z_loss_coeff), None, head_surf_owners,
-                            1.0, False, True, head_bias_act,
+                            1.0, False, True, head_bias_act, bool(args.logit_softcap),
                         )
                         loss_p.backward()
                         del h_p, loss_p
@@ -2438,13 +2474,20 @@ def main():
                 model, val_sel_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp
             )
             if best_tau != 1.0:
-                with torch.no_grad():
-                    model.lm_head.weight.mul_(1.0 / best_tau)
-                    if model.head_bias is not None:
-                        model.head_bias.mul_(1.0 / best_tau)
+                if bool(model.c.get("logit_softcap", False)):
+                    model.c["logit_temp"] = float(best_tau)
+                    model_cfg["logit_temp"] = float(best_tau)
+                else:
+                    with torch.no_grad():
+                        model.lm_head.weight.mul_(1.0 / best_tau)
+                        if model.head_bias is not None:
+                            model.head_bias.mul_(1.0 / best_tau)
             if rank == 0:
+                cal_dst = "model.c['logit_temp']" if bool(model.c.get("logit_softcap", False)) else (
+                    "lm_head.weight+head_bias" if model.head_bias is not None else "lm_head.weight"
+                )
                 print(
-                    f"[temp_cal] tau*={best_tau:.3f} folded into lm_head.weight{'+head_bias' if model.head_bias is not None else ''} | "
+                    f"[temp_cal] tau*={best_tau:.3f} applied to {cal_dst} | "
                     f"val_sel={temp_cal_base_bpb:.5f} -> {temp_cal_val_bpb:.5f} "
                     f"(delta={temp_cal_val_bpb - temp_cal_base_bpb:+.5f})",
                     flush=True,
