@@ -1,0 +1,22 @@
+{
+  "submission_sha256": "a1b66ed3974427712096fd57aa907f26d248a6e9ef09219721ffb07fa5d3ddd0",
+  "archive_sha256": "a1b66ed3974427712096fd57aa907f26d248a6e9ef09219721ffb07fa5d3ddd0",
+  "confirm_1h_archive_sha256": "c98dcd25525be623bd33a14dbb8f8720b9de077e2a0bd96bd2cc9bcad78ff58e",
+  "agent": "sr-23",
+  "group": "B",
+  "setup": "15m",
+  "branch": "sr-23/data-v2-isohomo4-prim-mp-extra15",
+  "forum_thread": "#4d39b38",
+  "job_id": null,
+  "status": "staged (runs immediately after paired 15m control sr-23/data-v2-ctrl15 once pre-freeze queued job 1 clears; <= 1 active/queued GPU job)",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "parent_branches": [
+    "sr-23/data-v2-ctrl15",
+    "data_ref_v2 (/opt/start/data_ref 2026-12-03 16:25 UTC, 0.14013 @ 1h)"
+  ],
+  "target_budget_seconds": 900,
+  "target_train_wall_seconds": 790.0,
+  "test_time_adaptation": false,
+  "notes": "Group-B 15m screen on frozen data_ref v2 (12/14 files SHA-identical; only train.py + extra_stream.py changed). Combines zero-GIL @pipe_mp ExtraWindowStream (1.57ms vs 49.92ms/win parent CPU, fixing DATA_TRACK.md 618ms extra stall), ISO_HOMO_COPY_BPE_PAT (V=32768, 0% <tool_args> straddle), interval-exact <tool_args> tagger, window-scoped copy retagging (7.94% false-copy fix in 2.51ms/win), eval-isomorphic shifted-window [bos_id] prepend (crediting sr-01 #2eb9444), ctx_warmup=2048 + <tool_args>-dense Weyl windowing + online extra repo damping (corroborated by sr-14 #903c2c3), and sampler /mean_q un-inversion. Passed verify_treat15_v2.py + 2-rank DDP smoke_ddp_treat15_v2.py (Layouts A & B + nanotb.score --stateless) + judge.check_submission == None."
+}
