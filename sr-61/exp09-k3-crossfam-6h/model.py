@@ -231,7 +231,7 @@ class _CrossFamEnsemble:
         W = m.lm_head.weight
         if getattr(m, "head_surface_rows", None) is not None and m.head_surface_rows.numel() > 0:
             return LEX.compose_vocab(W, m.head_surface_rows).to(dtype).t().contiguous()
-        key = (W.data_ptr(), W._version, dtype, W.device)
+        key = (W.data_ptr(), -1 if W.is_inference() else int(W._version), dtype, W.device)
         if self._w_t_caches[m_idx] is None or self._w_t_keys[m_idx] != key:
             self._w_t_caches[m_idx] = W.detach().to(dtype).t().contiguous()
             self._w_t_keys[m_idx] = key

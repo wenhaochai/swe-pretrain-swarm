@@ -241,22 +241,23 @@ def _fa3_iface():
                 mod = get_kernel("kernels-community/flash-attn3", version=1)
             iface = mod.flash_attn_interface
             if torch.cuda.is_available():
-                dev = torch.device("cuda", torch.cuda.current_device())
-                tq = torch.zeros((16, 4, 64), dtype=torch.bfloat16, device=dev)
-                tk = torch.zeros((16, 2, 64), dtype=torch.bfloat16, device=dev)
-                tv = torch.zeros((16, 2, 64), dtype=torch.bfloat16, device=dev)
-                tcu = torch.tensor([0, 16], dtype=torch.int32, device=dev)
-                to, tlse = iface._flash_attn_forward(
-                    tq, tk, tv, None, None, None, None, tcu, tcu, None, None, None, 16, 16,
-                    None, None, None, None, None, None, None, None, None, 64 ** -0.5,
-                    causal=True, window_size_left=-1, window_size_right=0, attention_chunk=0, softcap=0.0,
-                    num_splits=1, pack_gqa=None, sm_margin=0,
-                )[:2]
-                tdq, tdk, tdv = torch.empty_like(tq), torch.empty_like(tk), torch.empty_like(tv)
-                iface._flash_attn_backward(
-                    torch.zeros_like(to), tq, tk, tv, to, tlse, tcu, tcu, None, None, 16, 16,
-                    tdq, tdk, tdv, 64 ** -0.5, True, -1, 0, 0.0, False, 0,
-                )
+                with torch.inference_mode(False), torch.enable_grad():
+                    dev = torch.device("cuda", torch.cuda.current_device())
+                    tq = torch.zeros((16, 4, 64), dtype=torch.bfloat16, device=dev)
+                    tk = torch.zeros((16, 2, 64), dtype=torch.bfloat16, device=dev)
+                    tv = torch.zeros((16, 2, 64), dtype=torch.bfloat16, device=dev)
+                    tcu = torch.tensor([0, 16], dtype=torch.int32, device=dev)
+                    to, tlse = iface._flash_attn_forward(
+                        tq, tk, tv, None, None, None, None, tcu, tcu, None, None, None, 16, 16,
+                        None, None, None, None, None, None, None, None, None, 64 ** -0.5,
+                        causal=True, window_size_left=-1, window_size_right=0, attention_chunk=0, softcap=0.0,
+                        num_splits=1, pack_gqa=None, sm_margin=0,
+                    )[:2]
+                    tdq, tdk, tdv = torch.empty_like(tq), torch.empty_like(tk), torch.empty_like(tv)
+                    iface._flash_attn_backward(
+                        torch.zeros_like(to), tq, tk, tv, to, tlse, tcu, tcu, None, None, 16, 16,
+                        tdq, tdk, tdv, 64 ** -0.5, True, -1, 0, 0.0, False, 0,
+                    )
             _FA3 = iface
         except Exception:  # noqa: BLE001
             _FA3 = False
@@ -273,7 +274,8 @@ _BOUNDS_OWNER = (None, None, -1, -1)
 
 def _ensure_bounds_owner(doc_start, doc_end):
     global _BOUNDS_OWNER
-    ver_s, ver_e = doc_start._version, doc_end._version
+    ver_s = -1 if doc_start.is_inference() else int(doc_start._version)
+    ver_e = -1 if doc_end.is_inference() else int(doc_end._version)
     if not (_BOUNDS_OWNER[0] is doc_start and _BOUNDS_OWNER[1] is doc_end
             and _BOUNDS_OWNER[2] == ver_s and _BOUNDS_OWNER[3] == ver_e):
         _BOUNDS_CACHE.clear()

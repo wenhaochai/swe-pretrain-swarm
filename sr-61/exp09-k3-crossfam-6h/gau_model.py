@@ -108,7 +108,7 @@ def get_fa3_caps(H: int = 16, KV: int = 16, hd: int = 64):
         sig = inspect.signature(mod.flash_attn_varlen_func)
         has_win_arg = "window_size" in sig.parameters
         dev = torch.device("cuda", torch.cuda.current_device())
-        with torch.enable_grad():
+        with torch.inference_mode(False), torch.enable_grad():
             qp = torch.randn(128, H, hd, device=dev, dtype=torch.bfloat16, requires_grad=True)
             kp = torch.randn(128, KV, hd, device=dev, dtype=torch.bfloat16, requires_grad=True)
             vp = torch.randn(128, KV, hd, device=dev, dtype=torch.bfloat16, requires_grad=True)

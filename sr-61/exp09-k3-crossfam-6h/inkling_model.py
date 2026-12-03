@@ -1599,7 +1599,7 @@ class _M:
         if self.model.head_surface_rows is not None and self.model.head_surface_rows.numel() > 0:
             W_comp = LEX.compose_vocab(W, self.model.head_surface_rows)
             return W_comp.to(dtype).t().contiguous()
-        key = (W.data_ptr(), W._version, dtype, W.device)
+        key = (W.data_ptr(), -1 if W.is_inference() else int(W._version), dtype, W.device)
         if self._w_t_cache is None or self._w_t_key != key:
             self._w_t_cache = W.detach().to(dtype).t().contiguous()
             self._w_t_key = key

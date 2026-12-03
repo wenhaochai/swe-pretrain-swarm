@@ -36,11 +36,12 @@ def _dct_basis(L, F, device):
         w = np.pi * np.arange(F) / L
         B = np.cos(np.outer(np.arange(L) + 0.5, w))
         Bp = np.linalg.pinv(B)
-        _BASIS[key] = (
-            torch.tensor(B, dtype=torch.float32, device=device),
-            torch.tensor(Bp, dtype=torch.float32, device=device),
-            torch.tensor(w, dtype=torch.float64, device=device),
-        )
+        with torch.inference_mode(False):
+            _BASIS[key] = (
+                torch.tensor(B, dtype=torch.float32, device=device),
+                torch.tensor(Bp, dtype=torch.float32, device=device),
+                torch.tensor(w, dtype=torch.float64, device=device),
+            )
     return _BASIS[key]
 
 
