@@ -1,0 +1,22 @@
+{
+  "source": "sr-46/inkling2-hydra-sysmacro-60m@8b500a6e",
+  "model_sha256": "25d4b3827fa76a84f7cf058d46d240b304cb84697c2d18ddf9883f0550155b52",
+  "setting": "two rank CPU/Gloo, train-only runtime fixture, --ngram_rows 6144",
+  "layers": 6,
+  "hidden": 64,
+  "ngram_dim": 160,
+  "fixture_steps": 4,
+  "dev_reads_observed": 0,
+  "positive_arg_train_loss": true,
+  "scoring": {
+    "sessions": 2,
+    "bytes_tool_args": 189,
+    "causal_check": true,
+    "stateless_check": true,
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "test_time_adaptation": false
+  },
+  "max_causal_diff": 0,
+  "max_stateless_diff": 0
+}
