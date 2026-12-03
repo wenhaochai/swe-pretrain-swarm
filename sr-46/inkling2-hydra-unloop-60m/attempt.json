@@ -1,5 +1,13 @@
 {
   "submission_sha256": "71b686e0943c04ad04ca7898aba661a639cbb780875f8743a89025cfe4942c73",
   "dev_bpb": null,
-  "notes": "H2a only: hashed 2/3-gram depth source, 4096-row ceiling and 160-wide total projection input. Train-only held-out repo panels at two seeds each: 4/4 vs matched H0; 3/4 vs embed injection. No Canon/MSAR/TTA. H100 execution not measured; awaiting slot."
+  "notes": "H2a baseline. Seq 4 two-element NCCL all-reduce timeout. Confirmed parent preflight success path raises NameError on rank 0 before this reduction; repair and eight-rank reproduction at sr-46/inkling2-hydra-preflightfix-60m@4d70de41. No dev score.",
+  "job": 4,
+  "status": "failed_before_scoring",
+  "train_seconds": 340.8030306829605,
+  "score_seconds": null,
+  "total_seconds": null,
+  "ok": false,
+  "killed": false,
+  "over_budget": false
 }
