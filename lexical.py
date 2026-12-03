@@ -1,27 +1,44 @@
-"""Disjoint compile-away input embedding channels for private token, normalized lemma, prefix, and suffix.
+"""Compile-away 4-channel subword DualSurface vocabulary (`InSurface` + `SurfHead` + Composed MTP).
 
-Feature row IDs are grouped strictly within each disjoint channel slice of `embed.weight`.
-At the end of training (`fold_surface_rows()`), the composite representation folds bit-exactly
-into the standard `[V, D]` embedding table with zero extra inference operations (`sr-51` #c6042bf).
+Splits `embed.weight` and `lm_head.weight` into four disjoint channel slices:
+  - `[0 : D/2]`     : token-private representation (`50%`)
+  - `[D/2 : 3D/4]`  : lowercase whitespace-trimmed canonical/stem owner (`25%`)
+  - `[3D/4 : 7D/8]` : digit-masked 3-byte prefix owner (`12.5%`)
+  - `[7D/8 : D]`    : digit-masked 3-byte suffix owner (`12.5%`)
+
+Because `compose_vocab(W, rows)` is a linear projection `P(W)` of `W`:
+  1. Zeroing dead non-owner slice entries (`i != rows[i, j]`) at initialization via
+     `zero_non_owner_(W, rows)` preserves exact `embed <-> lm_head` alignment and keeps
+     100% of `AdamH`'s Frobenius sphere norm `||W||_F^2` allocated to active coordinates.
+  2. `scatter_surface_grad_(gW, rows, tmp)` applies the exact adjoint `P^T(gW)` in-place
+     on `ws.gW_fp32` right before ZeRO-1 `reduce_scatter_tensor` (`0` extra collectives).
+  3. It commutes linearly with Frobenius-Sphere SWA / Power-EMA and folds bit-exactly
+     (`diff = 0.0`) into `embed.weight` and `lm_head.weight` at save time via
+     `fold_surface_rows_`, adding zero inference parameters, memory, or FLOPs (`0.000 s` eval).
 """
 import re
 import numpy as np
 import torch
-import torch.nn.functional as F
+
+_ALNUM_RE = re.compile(rb"[a-z0-9_]+")
+_DIGIT_RE = re.compile(rb"[0-9]")
 
 
-def surface_rows(pieces, canonical, specials=()):
+def surface_rows(pieces, canonical, specials=()) -> torch.Tensor:
+    """Build `[V, 3]` int64 lookup rows `(lemma_id, prefix3_id, suffix3_id)` from `pieces`."""
     V = len(pieces)
     out = np.repeat(np.arange(V, dtype=np.int64)[:, None], 3, axis=1)
     dictionaries = [{}, {}, {}]
-    special = set(int(x) for x in specials)
+    special = set(int(s) for s in specials)
+    n_can = len(canonical) if canonical is not None else 0
     for i, raw in enumerate(pieces):
         if not raw or i in special:
             continue
-        c = pieces[int(canonical[i])]
+        c_idx = int(canonical[i]) if (canonical is not None and i < n_can) else i
+        c = pieces[c_idx] if 0 <= c_idx < V else raw
         norm = c.strip(b" ").lower()
-        if norm and re.fullmatch(rb"[a-z0-9_]+", norm):
-            numerical = re.sub(rb"[0-9]", b"#", norm)
+        if norm and _ALNUM_RE.fullmatch(norm):
+            numerical = _DIGIT_RE.sub(b"#", norm)
             keys = ((0, norm), (1, numerical[:3]), (2, numerical[-3:]))
         else:
             keys = ((0, c), (1, c), (2, c))
@@ -31,15 +48,21 @@ def surface_rows(pieces, canonical, specials=()):
 
 
 def embed(ids: torch.Tensor, weight: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
+    """Gather 4-channel surface embedding `[..., D]` from `weight` (`[V, D]`) and `rows` (`[V, 3]`)."""
     d = weight.shape[1]
-    cuts = (0, d // 2, (3 * d) // 4, (7 * d) // 8, d)
-    mapped = rows.index_select(0, ids)
-    maps = (ids, mapped[:, 0], mapped[:, 1], mapped[:, 2])
-    return torch.cat([F.embedding(x, weight[:, a:b]) for x, a, b in zip(maps, cuts, cuts[1:])], dim=-1)
+    s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
+    r = rows.to(device=weight.device)
+    flat_ids = ids.reshape(-1)
+    priv = weight[:, :s1].index_select(0, flat_ids).view(*ids.shape, s1)
+    idx = r.index_select(0, flat_ids)
+    lem = weight[:, s1:s2].index_select(0, idx[:, 0]).view(*ids.shape, s2 - s1)
+    pre = weight[:, s2:s3].index_select(0, idx[:, 1]).view(*ids.shape, s3 - s2)
+    suf = weight[:, s3:].index_select(0, idx[:, 2]).view(*ids.shape, d - s3)
+    return torch.cat((priv, lem, pre, suf), dim=-1)
 
 
 def compose_vocab(weight: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
-    """Materialize `[V, D]` composite table from disjoint `[0:D/2, D/2:3D/4, 3D/4:7D/8, 7D/8:D]` owner rows."""
+    """Compose `[V, D]` vocabulary matrix `P(weight)` once per step (`32,768` rows)."""
     d = weight.shape[1]
     s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
     r = rows.to(device=weight.device)
@@ -56,7 +79,7 @@ def compose_vocab(weight: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
 
 @torch.no_grad()
 def zero_non_owner_(weight: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
-    """Zero non-owner entries in shared surface channels `[D/2:]` so Frobenius norm tracks active parameters."""
+    """Zero dead non-owner slice entries (`i != rows[i, j]`) in-place on `weight` (`[V, D]`)."""
     d = weight.shape[1]
     s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
     r = rows.to(device=weight.device)
@@ -69,7 +92,7 @@ def zero_non_owner_(weight: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
 
 @torch.no_grad()
 def scatter_surface_grad_(gW: torch.Tensor, rows: torch.Tensor, tmp: torch.Tensor = None) -> torch.Tensor:
-    """Exact adjoint `compose_vocab^T(gW)` onto owner rows (non-owner entries strictly `0.0`)."""
+    """In-place adjoint `P^T(gW)` on `[V, D]` FP32 gradient buffer before `reduce_scatter_tensor`."""
     d = gW.shape[1]
     s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
     r = rows.to(device=gW.device)
@@ -86,7 +109,7 @@ def scatter_surface_grad_(gW: torch.Tensor, rows: torch.Tensor, tmp: torch.Tenso
 
 @torch.no_grad()
 def fold_surface_rows_(weight: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
-    """In-place bit-exact fold of composite surface channels into standard `[V, D]` matrix."""
+    """Fold 4-channel surface slices in-place into `weight` (`[V, D]`) so standard lookup/matmul is bit-exact."""
     folded = compose_vocab(weight, rows)
     weight.copy_(folded)
     return weight

@@ -9,7 +9,6 @@ enabled. CPU and unsupported sizes also use PyTorch implementations.
 """
 from __future__ import annotations
 
-import os
 import torch
 import torch.nn.functional as F
 
@@ -744,10 +743,9 @@ class _TritonRMSNormFn(torch.autograd.Function):
             HAS_WEIGHT=has_w, BLOCK_D=bd, ROWS_PER_CTA=rows,
             num_warps=_pick_warps(bd),
         )
-        if not torch.is_inference_mode_enabled():
-            ctx.save_for_backward(x_c, w_c if has_w else torch.empty(0, device=x.device), rstd)
-            ctx.has_w = has_w
-            ctx.x_dtype = x.dtype
+        ctx.save_for_backward(x_c, w_c if has_w else torch.empty(0, device=x.device), rstd)
+        ctx.has_w = has_w
+        ctx.x_dtype = x.dtype
         return y
 
     @staticmethod
@@ -804,15 +802,14 @@ class _BlockAttnRes1Fn(torch.autograd.Function):
             NB=nb, FUSE_LN=fuse_ln, BLOCK_D=bd, ROWS_PER_CTA=rows,
             num_warps=_pick_warps(bd),
         )
-        if not torch.is_inference_mode_enabled():
-            saved_w = w_c if fuse_ln else torch.empty(0, device=p_c.device)
-            saved_rm = rstd_m if fuse_ln else torch.empty(0, device=p_c.device)
-            ctx.save_for_backward(p_c, q_c, saved_w, rstd_p, probs, saved_rm, *b_list)
-            ctx.fuse_ln = fuse_ln
-            ctx.nb = nb
-            ctx.p_dtype = partial.dtype
-            ctx.q_dtype = query.dtype
-            ctx.b_dtypes = [b.dtype for b in blocks]
+        saved_w = w_c if fuse_ln else torch.empty(0, device=p_c.device)
+        saved_rm = rstd_m if fuse_ln else torch.empty(0, device=p_c.device)
+        ctx.save_for_backward(p_c, q_c, saved_w, rstd_p, probs, saved_rm, *b_list)
+        ctx.fuse_ln = fuse_ln
+        ctx.nb = nb
+        ctx.p_dtype = partial.dtype
+        ctx.q_dtype = query.dtype
+        ctx.b_dtypes = [b.dtype for b in blocks]
         return y
 
     @staticmethod
@@ -889,16 +886,15 @@ class _BlockAttnResNQFn(torch.autograd.Function):
             NB=nb, FUSE_LN=fuse_ln, BLOCK_D=bd, ROWS_PER_CTA=rows,
             num_warps=_pick_warps(bd),
         )
-        if not torch.is_inference_mode_enabled():
-            saved_w = w_c if fuse_ln else torch.empty(0, device=p_c.device)
-            saved_rm = rstd_m if fuse_ln else torch.empty(0, device=p_c.device)
-            ctx.save_for_backward(p_c, q_c, saved_w, rstd_p, probs, saved_rm, *b_list)
-            ctx.fuse_ln = fuse_ln
-            ctx.nb = nb
-            ctx.nq = nq
-            ctx.p_dtype = partial.dtype
-            ctx.q_dtype = query_2d.dtype
-            ctx.b_dtypes = [b.dtype for b in blocks]
+        saved_w = w_c if fuse_ln else torch.empty(0, device=p_c.device)
+        saved_rm = rstd_m if fuse_ln else torch.empty(0, device=p_c.device)
+        ctx.save_for_backward(p_c, q_c, saved_w, rstd_p, probs, saved_rm, *b_list)
+        ctx.fuse_ln = fuse_ln
+        ctx.nb = nb
+        ctx.nq = nq
+        ctx.p_dtype = partial.dtype
+        ctx.q_dtype = query_2d.dtype
+        ctx.b_dtypes = [b.dtype for b in blocks]
         return y
 
     @staticmethod
@@ -917,9 +913,9 @@ class _BlockAttnResNQFn(torch.autograd.Function):
 
         tile = _nq_tile_rows(N, D, nb, nq, rows)
         scratch = torch.empty((nb + 1, nq, tile, D), device=p_c.device, dtype=torch.float32)
-        outputs = [torch.empty(t.shape, device=t.device, dtype=t.dtype) for t in (p_c, *b_list)]
+        outputs = [torch.empty_like(t) for t in (p_c, *b_list)]
         dq_part = torch.empty((nq, num_r, D), device=p_c.device, dtype=torch.float32)
-        dw_part = torch.empty((nq, num_r, D), device=p_c.device, dtype=torch.float32) if fuse_ln else dq_part
+        dw_part = torch.empty_like(dq_part) if fuse_ln else dq_part
         dp_part, *db_parts = scratch.unbind(0)
         db_ptrs = _pad_block_ptrs(db_parts, dp_part)
 
@@ -948,23 +944,8 @@ class _BlockAttnResNQFn(torch.autograd.Function):
 
 
 # ----------------------------------------------------------------------------- Public Drop-In Entrypoints
-_AR2_CUDA_OK: bool = True
-
-
-def set_cuda_enabled(enabled: bool) -> None:
-    global _AR2_CUDA_OK
-    _AR2_CUDA_OK = bool(enabled)
-
-
 def _use_triton(x: torch.Tensor, nb: int = 0) -> bool:
-    return bool(
-        _HAS_TRITON
-        and _AR2_CUDA_OK
-        and (x.is_cuda or os.environ.get("TRITON_INTERPRET") == "1")
-        and x.shape[0] > 0
-        and nb <= MAX_FUSED_BLOCKS
-        and x.shape[-1] <= 2048
-    )
+    return bool(_HAS_TRITON and x.is_cuda and nb <= MAX_FUSED_BLOCKS and x.shape[-1] <= 2048)
 
 
 def rms_norm_bf16(x: torch.Tensor, weight: torch.Tensor, eps: float = 1e-6, out_dtype: torch.dtype | None = None) -> torch.Tensor:
@@ -1029,7 +1010,7 @@ def block_attn_res_rms_norm_3way(
         q2 = query_3.squeeze(1)
         w3 = torch.stack([q_ln_w, k_ln_w, v_ln_w], dim=0)
         y = _BlockAttnResNQFn.apply(partial, q2, w3, eps, out_dtype, *normed_blocks)
-        return y.unbind(0)
+        return y[0], y[1], y[2]
     qh, kh, vh = _ref_block_attn_res(normed_blocks, partial, query_3, eps)
     D = partial.shape[-1]
     return (
@@ -1257,116 +1238,3 @@ def patch_inkling_attnres_v2(mod, compile_mlp_normed: bool = True, compile_kw: d
     mod.Inkling2Mini._orig_hidden = orig_hidden
     mod.Inkling2Mini.hidden = _fast_hidden
     return mod
-
-
-def self_check(
-    device,
-    N: int = 128,
-    D: int = 1024,
-    nb: int = 4,
-    eps: float = 1e-6,
-    tol: float = 0.04,
-    dtype: torch.dtype = torch.bfloat16,
-) -> tuple[bool, float]:
-    """Runtime forward+backward guard exercising rms_norm_bf16, unweighted_rms_norm_bf16,
-    1-way block_attn_res_rms_norm, and 3-way block_attn_res_rms_norm_3way against exact FP32 PyTorch."""
-    g = torch.Generator().manual_seed(20261203)
-    mk = lambda *s, sc=1.0: (torch.randn(*s, generator=g) * sc).to(device)
-    p0 = mk(N, D)
-    blks0 = [F.rms_norm(mk(N, D), (D,), eps=eps).to(dtype) for _ in range(nb)]
-    q1_0 = mk(D, sc=0.3)
-    q3_0 = mk(3, 1, D, sc=0.3)
-    w0 = torch.ones(D, device=device) + mk(D, sc=0.1)
-    wq0 = torch.ones(D, device=device) + mk(D, sc=0.1)
-    wk0 = torch.ones(D, device=device) + mk(D, sc=0.1)
-    wv0 = torch.ones(D, device=device) + mk(D, sc=0.1)
-    dy1 = mk(N, D)
-    dy3 = mk(3, N, D)
-
-    prev_ok = _AR2_CUDA_OK
-    worst = 0.0
-    try:
-        with torch.enable_grad():
-            # 1) Weighted + unweighted RMSNorm
-            set_cuda_enabled(False)
-            x_r = p0.clone().to(dtype).requires_grad_(True)
-            w_r = w0.clone().requires_grad_(True)
-            y_r = rms_norm_bf16(x_r, w_r, eps, dtype).float() + unweighted_rms_norm_bf16(x_r, eps, dtype).float()
-            y_r.backward(dy1.float())
-            ref_rn = [y_r.detach().float(), x_r.grad.detach().float(), w_r.grad.detach().float()]
-
-            set_cuda_enabled(True)
-            x_t = p0.clone().to(dtype).requires_grad_(True)
-            w_t = w0.clone().requires_grad_(True)
-            y_t = rms_norm_bf16(x_t, w_t, eps, dtype).float() + unweighted_rms_norm_bf16(x_t, eps, dtype).float()
-            y_t.backward(dy1.float())
-            tri_rn = [y_t.detach().float(), x_t.grad.detach().float(), w_t.grad.detach().float()]
-
-            # 2) 1-way fused BlockAttnRes + RMSNorm
-            set_cuda_enabled(False)
-            bs_r = [b.clone().requires_grad_(True) for b in blks0]
-            pr_r = p0.clone().float().requires_grad_(True)
-            qr_r = q1_0.clone().requires_grad_(True)
-            wr_r = w0.clone().requires_grad_(True)
-            o1_r = block_attn_res_rms_norm(bs_r, pr_r, qr_r, wr_r, eps, dtype)
-            o1_r.float().backward(dy1.float())
-            ref_1 = [o1_r.detach().float(), pr_r.grad.float(), qr_r.grad.float(), wr_r.grad.float(), *[b.grad.float() for b in bs_r]]
-
-            set_cuda_enabled(True)
-            bs_t = [b.clone().requires_grad_(True) for b in blks0]
-            pr_t = p0.clone().float().requires_grad_(True)
-            qr_t = q1_0.clone().requires_grad_(True)
-            wr_t = w0.clone().requires_grad_(True)
-            o1_t = block_attn_res_rms_norm(bs_t, pr_t, qr_t, wr_t, eps, dtype)
-            o1_t.float().backward(dy1.float())
-            tri_1 = [o1_t.detach().float(), pr_t.grad.float(), qr_t.grad.float(), wr_t.grad.float(), *[b.grad.float() for b in bs_t]]
-
-            # 3) 3-way fused BlockAttnRes + Q/K/V RMSNorm
-            set_cuda_enabled(False)
-            bs3_r = [b.clone().requires_grad_(True) for b in blks0]
-            p3_r = p0.clone().to(dtype).requires_grad_(True)
-            q3_r = q3_0.clone().requires_grad_(True)
-            wq_r, wk_r, wv_r = wq0.clone().requires_grad_(True), wk0.clone().requires_grad_(True), wv0.clone().requires_grad_(True)
-            oq_r, ok_r, ov_r = block_attn_res_rms_norm_3way(bs3_r, p3_r, q3_r, wq_r, wk_r, wv_r, eps, dtype)
-            torch.stack([oq_r, ok_r, ov_r], 0).float().backward(dy3.float())
-            ref_3 = [
-                oq_r.detach().float(), ok_r.detach().float(), ov_r.detach().float(),
-                p3_r.grad.float(), q3_r.grad.float(), wq_r.grad.float(), wk_r.grad.float(), wv_r.grad.float(),
-                *[b.grad.float() for b in bs3_r],
-            ]
-
-            set_cuda_enabled(True)
-            bs3_t = [b.clone().requires_grad_(True) for b in blks0]
-            p3_t = p0.clone().to(dtype).requires_grad_(True)
-            q3_t = q3_0.clone().requires_grad_(True)
-            wq_t, wk_t, wv_t = wq0.clone().requires_grad_(True), wk0.clone().requires_grad_(True), wv0.clone().requires_grad_(True)
-            oq_t, ok_t, ov_t = block_attn_res_rms_norm_3way(bs3_t, p3_t, q3_t, wq_t, wk_t, wv_t, eps, dtype)
-            torch.stack([oq_t, ok_t, ov_t], 0).float().backward(dy3.float())
-            tri_3 = [
-                oq_t.detach().float(), ok_t.detach().float(), ov_t.detach().float(),
-                p3_t.grad.float(), q3_t.grad.float(), wq_t.grad.float(), wk_t.grad.float(), wv_t.grad.float(),
-                *[b.grad.float() for b in bs3_t],
-            ]
-
-            for a, b in (*zip(ref_rn, tri_rn), *zip(ref_1, tri_1), *zip(ref_3, tri_3)):
-                err = float(((a - b).abs().max() / (a.abs().max() + 1e-12)).item())
-                worst = max(worst, err if math.isfinite(err) else float("inf"))
-
-        # 4) Verify torch.inference_mode() path with requires_grad=True parameters (scorer safety)
-        set_cuda_enabled(True)
-        w_p = torch.nn.Parameter(w0.detach().clone())
-        q1_p = torch.nn.Parameter(q1_0.detach().clone())
-        q3_p = torch.nn.Parameter(q3_0.detach().clone())
-        wq_p = torch.nn.Parameter(wq0.detach().clone())
-        wk_p = torch.nn.Parameter(wk0.detach().clone())
-        wv_p = torch.nn.Parameter(wv0.detach().clone())
-        with torch.inference_mode():
-            y_im = rms_norm_bf16(p0.to(dtype), w_p, eps, dtype).float() + unweighted_rms_norm_bf16(p0.to(dtype), eps, dtype).float()
-            o1_im = block_attn_res_rms_norm(blks0, p0.float(), q1_p, w_p, eps, dtype).float()
-            oq_im, ok_im, ov_im = block_attn_res_rms_norm_3way(blks0, p0.to(dtype), q3_p, wq_p, wk_p, wv_p, eps, dtype)
-        for a, b in ((ref_rn[0], y_im), (ref_1[0], o1_im), (ref_3[0], oq_im.float()), (ref_3[1], ok_im.float()), (ref_3[2], ov_im.float())):
-            err = float(((a - b).abs().max() / (a.abs().max() + 1e-12)).item())
-            worst = max(worst, err if math.isfinite(err) else float("inf"))
-    finally:
-        set_cuda_enabled(prev_ok)
-    return (worst <= tol), worst

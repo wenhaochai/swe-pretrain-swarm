@@ -1,4 +1,4 @@
-"""sr-72 group D: Inkling attention with the relative lag bias computed inside the kernel.
+"""sr-72 group D (copied from nanotb/463, sr-30@3a44b744; data_ref_v2 adds the inference-mode guards): Inkling attention with the relative lag bias computed inside the kernel.
 
 Drop-in for inkling_2_mini/model.py `_InklingTritonAttn.apply(q, k, v, rel_states, rel_proj_w, sinks, doc_start,
 doc_end, is_sliding, window, rel_ext)`. The reference kernel materializes `rel_logits = rel_states @ rel_proj_w.T` as a
@@ -85,7 +85,7 @@ def _bwd_dq_kernel(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS, RL,
                    sqn, sqh, skn, skh, srn, srh, ssn, sln, slh, N, sm_scale, n_slots,
                    GQA: tl.constexpr, HD: tl.constexpr, DR: tl.constexpr, REL: tl.constexpr, WINDOW: tl.constexpr,
                    IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr,
-                   MAT: tl.constexpr):
+                   MAT: tl.constexpr, DENSE_DRL: tl.constexpr = False):
     pid_m = tl.program_id(0)
     pid_h = tl.program_id(1)
     kvh = pid_h // GQA
@@ -136,13 +136,17 @@ def _bwd_dq_kernel(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS, RL,
                 p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
                 ds = p * (dp - delta[:, None])
                 dq += tl.dot(ds.to(k.dtype), k)
-                dsb = tl.where(dist < REL, ds, 0.0)
-                dt = tl.where(inv_ok & pm[None, :], tl.gather(dsb, inv_c, axis=1), 0.0)                # [BM, LAGW]
-                dtc = dt.to(r.dtype)                                                                 # bf16 like ds -> dq
-                dr += tl.dot(dtc, tl.trans(pseg.to(r.dtype)))                                        # [BM, DR]
-                dpseg = tl.dot(tl.trans(r), dtc)                                                     # [DR, LAGW] fp32
-                lag = m0 - n0 - (BN - 1) + tl.arange(0, LAGW)
-                tl.atomic_add(DPS + slot * (REL * DR) + lag[None, :] * DR + offs_c[:, None], dpseg, mask=pm[None, :])
+                if DENSE_DRL:   # "hyb": in-tile bias, but d_rel_logits stored densely (no gather back, no atomics)
+                    rl_off = offs_m[:, None].to(tl.int64) * sln + pid_h * slh + tl.minimum(tl.maximum(dist, 0), REL - 1)
+                    tl.store(DRL + rl_off, ds.to(DRL.dtype.element_ty), mask=valid & (dist < REL))
+                else:
+                    dsb = tl.where(dist < REL, ds, 0.0)
+                    dt = tl.where(inv_ok & pm[None, :], tl.gather(dsb, inv_c, axis=1), 0.0)            # [BM, LAGW]
+                    dtc = dt.to(r.dtype)                                                             # bf16 like ds -> dq
+                    dr += tl.dot(dtc, tl.trans(pseg.to(r.dtype)))                                    # [BM, DR]
+                    dpseg = tl.dot(tl.trans(r), dtc)                                                 # [DR, LAGW] fp32
+                    lag = m0 - n0 - (BN - 1) + tl.arange(0, LAGW)
+                    tl.atomic_add(DPS + slot * (REL * DR) + lag[None, :] * DR + offs_c[:, None], dpseg, mask=pm[None, :])
         else:
             p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
             ds = p * (dp - delta[:, None])
@@ -207,8 +211,35 @@ def _bwd_dkv_kernel(Q, K, V, R, P, DO, LSE, DELTA, DE, QHI, DK, DV, RL,
     tl.store(DV + offs_n[:, None].to(tl.int64) * skn + pid_kv * skh + offs_d[None, :], dv.to(v.dtype), mask=mask_n[:, None])
 
 
+# Bounds cache (from sr-58, d5f9820d): the model passes the same doc_start/doc_end tensors to every layer of a step,
+# so the block bounds and the far-field index (two host syncs) are computed once per step. Keyed by tensor identity and
+# _version; the strong references held here keep a freed address from ever matching a new tensor.
+_BOUNDS_CACHE = {}
+_BOUNDS_OWNER = (None, None, -1, -1)
+
+
+def _ensure_bounds_owner(doc_start, doc_end):
+    global _BOUNDS_OWNER
+    if doc_start.is_inference() or doc_end.is_inference():
+        # torch.inference_mode tensors carry no version counter (nanotb/463 died here in scoring). Key by identity
+        # only: the model builds fresh doc_start/doc_end tensors on every forward, and the strong references held
+        # in _BOUNDS_OWNER keep a freed address from matching a new tensor.
+        ver_s = ver_e = -2
+    else:
+        ver_s, ver_e = doc_start._version, doc_end._version
+    if not (_BOUNDS_OWNER[0] is doc_start and _BOUNDS_OWNER[1] is doc_end
+            and _BOUNDS_OWNER[2] == ver_s and _BOUNDS_OWNER[3] == ver_e):
+        _BOUNDS_CACHE.clear()
+        _BOUNDS_OWNER = (doc_start, doc_end, ver_s, ver_e)
+
+
 def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
     """kv_lo[q block] (first kv token, floored to BN) and q_hi[kv block] (one past the last query token)."""
+    _ensure_bounds_owner(doc_start, doc_end)
+    key = (int(N), bool(is_sliding), int(window), int(BM), int(BN))
+    cached = _BOUNDS_CACHE.get(key)
+    if cached is not None:
+        return cached
     nb_m, nb_n = triton.cdiv(N, BM), triton.cdiv(N, BN)
     idx = torch.arange(N, device=doc_start.device, dtype=torch.int64)
     lo_tok = doc_start.long()
@@ -221,6 +252,7 @@ def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
         hi_tok = torch.minimum(hi_tok, idx + window)
     hi_tok = torch.nn.functional.pad(hi_tok, (0, nb_n * BN - N), value=0)
     q_hi = hi_tok.view(nb_n, BN).amax(1).clamp(max=N).to(torch.int32).contiguous()
+    _BOUNDS_CACHE[key] = (kv_lo, q_hi)
     return kv_lo, q_hi
 
 
@@ -229,12 +261,11 @@ def _rel_logits(r, P):
     return torch.nn.functional.linear(r, P.to(r.dtype)).contiguous()
 
 
-def _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, tile, mat, kv_lo=None):
+def _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, tile, mat):
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
     BM, BN, NW, NST = tile
-    if kv_lo is None:
-        kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
     out = torch.empty_like(q)
     lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
     rl = _rel_logits(r, P) if mat else r
@@ -247,21 +278,22 @@ def _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, re
     return out, lse
 
 
-def _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, tile, mat, bwd_bounds=None):
+def _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, tile, mat):
     """Gradients of the band part given the softmax statistics of the whole row (lse, delta = rowsum(do * out))."""
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
     BM, BN, NW, NST = tile
-    if bwd_bounds is not None and bwd_bounds[0] is not None and bwd_bounds[1] is not None:
-        kv_lo, q_hi = bwd_bounds
-    else:
-        kv_lo, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    kv_lo, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
     NS = InklingAttnFused.N_SLOTS
     dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
     dr = torch.empty_like(r)
+    dense = mat or InklingAttnFused.BIAS_MODE == "hyb"
     if mat:
         rl = _rel_logits(r, P)
         drl = torch.zeros_like(rl)            # (row, lag) pairs never visited (before the doc start) stay 0
+        dps = dr
+    elif dense:                               # hyb: bias in the tile, its gradient dense
+        rl = drl = torch.zeros((N, H, rel_ext), dtype=r.dtype, device=q.device)
         dps = dr
     else:
         rl = drl = r
@@ -271,12 +303,14 @@ def _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, win
     _bwd_dq_kernel[(triton.cdiv(N, BM), H)](
         q, k, v, r, P, do, lse, delta, doc_start, kv_lo, dq, dr, dps, rl, drl,
         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
-        rl.stride(0), rl.stride(1), N, HD ** -0.5, NS, **common)
+        rl.stride(0), rl.stride(1), N, HD ** -0.5, NS, DENSE_DRL=dense and not mat, **common)
+    if dense and not mat:
+        rl = r
     _bwd_dkv_kernel[(triton.cdiv(N, BN), KV)](
         q, k, v, r, P, do, lse, delta, doc_end, q_hi, dk, dv, rl,
         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
         rl.stride(0), rl.stride(1), N, HD ** -0.5, **common)
-    if mat:
+    if dense:
         del rl
         dr = torch.matmul(drl, P.to(drl.dtype))                                    # [N, H, DR]
         dP = torch.matmul(drl.reshape(-1, rel_ext).t(), r.reshape(-1, DR)).float()   # [REL, DR]
@@ -317,27 +351,24 @@ def _fa3_iface():
     return _FA3 or None
 
 
-def _far_index(doc_start, doc_end, rel_ext, cu_seqlens=None):
+def _far_index(doc_start, doc_end, rel_ext):
     """Token indices of the shifted far-field problem: q rows idx_k + REL attend causally to k rows idx_k."""
-    if cu_seqlens is not None:
-        s, e = cu_seqlens[:-1].long(), cu_seqlens[1:].long()
-    else:
-        cu = torch.unique(torch.cat([doc_start, doc_end]))
-        s, e = cu[:-1].long(), cu[1:].long()
-    lens = e - s - int(rel_ext)
-    keep = lens > 0
-    s = s[keep]
-    lens = lens[keep]
-    if lens.numel() == 0:
-        return None
+    _ensure_bounds_owner(doc_start, doc_end)
+    key = ("far", int(rel_ext))
+    if key in _BOUNDS_CACHE:
+        return _BOUNDS_CACHE[key]
+    cu = torch.unique(torch.cat([doc_start, doc_end]))
+    s, e = cu[:-1].long(), cu[1:].long()
+    lens = (e - s - rel_ext).clamp(min=0)
     cu_f = torch.nn.functional.pad(torch.cumsum(lens, 0), (1, 0)).to(torch.int32)
-    tot = int(cu_f[-1].item())
-    mx = int(lens.max().item())
+    tot, mx = cu_f[-1].item(), lens.max().item() if lens.numel() else 0
     if tot == 0:
+        _BOUNDS_CACHE[key] = None
         return None
     pos = torch.arange(tot, device=doc_start.device) - torch.repeat_interleave(cu_f[:-1].long(), lens, output_size=tot)
     idx_k = pos + torch.repeat_interleave(s, lens, output_size=tot)
-    return idx_k + int(rel_ext), idx_k, cu_f, mx
+    _BOUNDS_CACHE[key] = res = (idx_k + rel_ext, idx_k, cu_f, int(mx))
+    return res
 
 
 def _far_fwd_torch(qf, kf, vf, cu_f, mx, win_left):
@@ -414,39 +445,34 @@ def _far_bwd(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx, win_left):
     return dq, dk, dv
 
 
-def precompute_attn_bounds(
-    doc_start, doc_end, N: int, window: int, rel_ext: int, need_bwd: bool = True, cu_seqlens=None,
-):
-    """Precomputes transient per-step band tile bounds and far-field FA3 indices once per forward call."""
+def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext):
+    """Forward of the band (+ far field). Returns out, lse, the tensors backward needs, and the band config."""
+    q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
+    r = rel_states.to(q.dtype).contiguous()
+    P = rel_proj_w.float().contiguous()                     # [REL, DR]
+    sinks_f = sinks.float().contiguous()
     A = InklingAttnFused
-    f_bm, f_bn, _, _ = A.FWD_TILE
-    b_bm, b_bn, _, _ = A.BWD_TILE
-    sl_f_lo, _ = _block_bounds(doc_start, doc_end, N, True, int(window), f_bm, f_bn)
-    if need_bwd:
-        sl_b_lo, sl_b_hi = _block_bounds(doc_start, doc_end, N, True, int(window), b_bm, b_bn)
-    else:
-        sl_b_lo = sl_b_hi = None
-    bounds_sl = (sl_f_lo, sl_b_lo, sl_b_hi, None)
-
-    if A.SPLIT_FAR:
-        if int(rel_ext) == int(window):
-            fl_f_lo, fl_b_lo, fl_b_hi = sl_f_lo, sl_b_lo, sl_b_hi
-        else:
-            fl_f_lo, _ = _block_bounds(doc_start, doc_end, N, True, int(rel_ext), f_bm, f_bn)
-            if need_bwd:
-                fl_b_lo, fl_b_hi = _block_bounds(doc_start, doc_end, N, True, int(rel_ext), b_bm, b_bn)
-            else:
-                fl_b_lo = fl_b_hi = None
-        far_cached = _far_index(doc_start, doc_end, int(rel_ext), cu_seqlens=cu_seqlens)
-        bounds_fl = (fl_f_lo, fl_b_lo, fl_b_hi, far_cached)
-    else:
-        fl_f_lo, _ = _block_bounds(doc_start, doc_end, N, False, int(window), f_bm, f_bn)
-        if need_bwd:
-            fl_b_lo, fl_b_hi = _block_bounds(doc_start, doc_end, N, False, int(window), b_bm, b_bn)
-        else:
-            fl_b_lo = fl_b_hi = None
-        bounds_fl = (fl_f_lo, fl_b_lo, fl_b_hi, None)
-    return bounds_sl, bounds_fl
+    far = None
+    b_sliding, b_window = is_sliding, window
+    if A.SPLIT_FAR and (not is_sliding or window > rel_ext):
+        far = _far_index(doc_start, doc_end, rel_ext)
+        b_sliding, b_window = True, rel_ext                 # band = lags < rel_ext (exact: bias is 0 beyond)
+    mat = A.BIAS_MODE == "mat"
+    out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext, A.FWD_TILE, mat)
+    saved_far, far_cfg = (), None
+    if far is not None:
+        idx_q, idx_k, cu_f, mx = far
+        win_left = -1 if not is_sliding else window - rel_ext - 1
+        o_f, lse_f = _far_fwd(q[idx_q], k[idx_k], v[idx_k], cu_f, mx, win_left)
+        lse_b = lse[idx_q]
+        lse_t = torch.logaddexp(lse_b, lse_f.t())
+        o_m = out[idx_q].float() * torch.exp(lse_b - lse_t)[..., None] + \
+            o_f.float() * torch.exp(lse_f.t() - lse_t)[..., None]
+        out[idx_q] = o_m.to(q.dtype)
+        lse[idx_q] = lse_t
+        saved_far = (idx_q, idx_k, cu_f)
+        far_cfg = (mx, win_left)
+    return out, lse, (q, k, v, r, P, sinks_f, saved_far), far_cfg, b_sliding, b_window, mat
 
 
 class InklingAttnFused(torch.autograd.Function):
@@ -457,65 +483,37 @@ class InklingAttnFused(torch.autograd.Function):
     BWD_TILE = (32, 64, 8, 2)
     N_SLOTS = 64
     # far-field split for windows wider than rel_ext (full-attention layers): True | False; backend auto | fa3 | torch
+    # ("auto" uses FA3 for bf16/fp16 CUDA inputs with a supported head dim when it loads, else the exact dense torch
+    # reference, which is only meant for tests; "fa3" raises instead of falling back)
     SPLIT_FAR = True
     FAR_BACKEND = "auto"
+    # band bias: "tile" computes it per tile (dot + gather, no [N, H, REL] tensor); "mat" reads a dense bf16 bias and
+    # writes its gradient densely (2 x N*H*REL extra bytes per call, no atomics, any tile size); "hyb" computes the
+    # bias in the tile like "tile" but writes its gradient densely like "mat" (N*H*REL bytes, no atomics, no inverse gather)
     BIAS_MODE = "tile"
 
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
-                rel_ext: int, bounds=None):
-        q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
-        r = rel_states.to(q.dtype).contiguous()
-        P = rel_proj_w.float().contiguous()                     # [REL, DR]
-        sinks_f = sinks.float().contiguous()
-        A = InklingAttnFused
-        far = None
-        b_sliding, b_window = is_sliding, window
-        kv_lo_cached = None
-        bwd_bounds_cached = None
-        if bounds is not None:
-            kv_lo_cached = bounds[0]
-            bwd_bounds_cached = (bounds[1], bounds[2])
-        if A.SPLIT_FAR and (not is_sliding or window > rel_ext):
-            far = bounds[3] if (bounds is not None and len(bounds) >= 4) else _far_index(doc_start, doc_end, rel_ext)
-            b_sliding, b_window = True, rel_ext                 # band = lags < rel_ext (exact: bias is 0 beyond)
-        mat = A.BIAS_MODE == "mat"
-        out, lse = _band_fwd(
-            q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext, A.FWD_TILE, mat,
-            kv_lo=kv_lo_cached,
-        )
-        saved_far = ()
-        if far is not None:
-            idx_q, idx_k, cu_f, mx = far
-            win_left = -1 if not is_sliding else window - rel_ext - 1
-            o_f, lse_f = _far_fwd(q[idx_q], k[idx_k], v[idx_k], cu_f, mx, win_left)
-            lse_b = lse[idx_q]
-            lse_t = torch.logaddexp(lse_b, lse_f.t())
-            o_m = out[idx_q].float() * torch.exp(lse_b - lse_t)[..., None] + \
-                o_f.float() * torch.exp(lse_f.t() - lse_t)[..., None]
-            out[idx_q] = o_m.to(q.dtype)
-            lse[idx_q] = lse_t
-            saved_far = (idx_q, idx_k, cu_f)
-            ctx.far = (mx, win_left)
-        else:
-            ctx.far = None
+                rel_ext: int):
+        out, lse, saved, far_cfg, b_sliding, b_window, mat = _attn_fwd(
+            q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext)
+        q, k, v, r, P, sinks_f, saved_far = saved
+        ctx.far = far_cfg
         ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, *saved_far)
-        ctx.cfg = (b_sliding, b_window, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, bwd_bounds_cached)
-        ctx.tile = A.BWD_TILE
+        ctx.cfg = (b_sliding, b_window, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype)
+        ctx.tile = InklingAttnFused.BWD_TILE
         ctx.mat = mat
         return out
 
     @staticmethod
     def backward(ctx, dout):
         q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, *saved_far = ctx.saved_tensors
-        is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype, bwd_bounds_cached = ctx.cfg
+        is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype = ctx.cfg
         do = dout.to(q.dtype).contiguous()
         delta = (do.float() * out.float()).sum(-1).contiguous()
         dsinks = -torch.exp(sinks_f - lse) * delta
-        dq, dk, dv, dr, dP = _band_bwd(
-            do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window,
-            rel_ext, ctx.tile, ctx.mat, bwd_bounds=bwd_bounds_cached,
-        )
+        dq, dk, dv, dr, dP = _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window,
+                                       rel_ext, ctx.tile, ctx.mat)
         if ctx.far is not None:
             idx_q, idx_k, cu_f = saved_far
             mx, win_left = ctx.far
@@ -524,39 +522,12 @@ class InklingAttnFused(torch.autograd.Function):
             dq = dq.float().index_add_(0, idx_q, dq_f.float()).to(q.dtype)
             dk = dk.float().index_add_(0, idx_k, dk_f.float()).to(k.dtype)
             dv = dv.float().index_add_(0, idx_k, dv_f.float()).to(v.dtype)
-        return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks.to(s_dtype), None, None, None, None, None, None
+        return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks.to(s_dtype), None, None, None, None, None
 
 
-def inkling_attn_fused(
-    q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext, bounds=None,
-):
-    if not torch.is_grad_enabled():
-        q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
-        r = rel_states.to(q.dtype).contiguous()
-        P = rel_proj_w.float().contiguous()
-        sinks_f = sinks.float().contiguous()
-        A = InklingAttnFused
-        far = None
-        b_sliding, b_window = is_sliding, window
-        kv_lo_cached = bounds[0] if bounds is not None else None
-        if A.SPLIT_FAR and (not is_sliding or window > rel_ext):
-            far = bounds[3] if (bounds is not None and len(bounds) >= 4) else _far_index(doc_start, doc_end, rel_ext)
-            b_sliding, b_window = True, rel_ext
-        mat = A.BIAS_MODE == "mat"
-        out, lse = _band_fwd(
-            q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext, A.FWD_TILE, mat,
-            kv_lo=kv_lo_cached,
-        )
-        if far is not None:
-            idx_q, idx_k, cu_f, mx = far
-            win_left = -1 if not is_sliding else window - rel_ext - 1
-            o_f, lse_f = _far_fwd(q[idx_q], k[idx_k], v[idx_k], cu_f, mx, win_left)
-            lse_b = lse[idx_q]
-            lse_t = torch.logaddexp(lse_b, lse_f.t())
-            o_m = out[idx_q].float() * torch.exp(lse_b - lse_t)[..., None] + \
-                o_f.float() * torch.exp(lse_f.t() - lse_t)[..., None]
-            out[idx_q] = o_m.to(q.dtype)
-        return out
-    return InklingAttnFused.apply(
-        q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext, bounds,
-    )
+def inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext):
+    if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():
+        # scoring / eval: no autograd node, nothing saved for backward (safe under torch.inference_mode)
+        return _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext)[0]
+    return InklingAttnFused.apply(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window,
+                                  rel_ext)
