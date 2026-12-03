@@ -147,7 +147,7 @@ def parse():
         choices=["auto", "none", "pre_only", "split_half", "split_all", "split_mid"],
     )
     ap.add_argument("--ink_boundary_lexmix", type=int, default=1)
-    ap.add_argument("--ink_reset_boundary", type=int, default=0)
+    ap.add_argument("--ink_reset_boundary", type=int, default=1)
     ap.add_argument("--ink_use_xsa_full", type=int, default=0)
     ap.add_argument("--ink_use_canon_d", type=int, default=1)
     ap.add_argument("--ink_use_hydra", type=int, default=1)
