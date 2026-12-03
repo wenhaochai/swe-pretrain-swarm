@@ -1,0 +1,5 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Research only; not queued. Pinned nanotb/381 AttnRes, unchanged BWD_TILES=16. Compare selecting one FP32 depth column by row-wise gather versus masked reduction. Do not infer throughput from assembly resource reports."
+}
