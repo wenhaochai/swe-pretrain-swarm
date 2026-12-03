@@ -3,8 +3,8 @@
   "budget_seconds": 21600,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "notes": "[C][6h] Flagship K=3 Cross-Family Pure-Static Ensemble (wall_fracs=0.33,0.33,0.34, target_train_wall=21150s): Deep-Narrow MHGAU (24L D=1024, rope_theta=1e6, extra 0.42/0.14) + Wide-Shallow MHGAU (16L D=1280, rope_theta=5e5, extra 0.28/0.32) + Wide-12L 1-Pass Inkling 2 Mini (12L D=1280, SublayerScale(2.0,0.5), <eos>-SmearGate, SplitBand-FA3, ckpt=0, extra 0.25/0.10; Wave-7 falsified BoundaryLexMixV on top of SmearGate: +0.01255 worse 1/4 seeds). All 3 use HeadMarginal(8.0), DualSurface, MuonH+WSD, extra -> 100% /data/train cooldown, post-extra SWA, joint (w,tau) + 2-fold OOS-gated Hybrid Linear/PoE (beta_geo) calibration on val_docs=48, meta-device load + bit-exact BF16 Inkling precast. Pure-static, 0 TTA, 0 /data/dev reads.",
+  "notes": "[C][6h] Flagship K=3 Cross-Family Pure-Static Ensemble (wall_fracs=0.33,0.33,0.34, target_train_wall=21150s): Deep-Narrow MHGAU (24L D=1024, rope_theta=1e6, extra 0.42/0.14) + Wide-Shallow MHGAU (16L D=1280, rope_theta=5e5, extra 0.36/0.18) + Wide-12L 1-Pass Inkling 2 Mini (12L D=1280, SublayerScale(2.0,0.5), <eos>-SmearGate, SplitBand-FA3, ckpt=0, extra 0.25/0.05; Wave-7 falsified BoundaryLexMixV on top of SmearGate: +0.01255 worse 1/4 seeds). All 3 use HeadMarginal(8.0), DualSurface, MuonH+WSD, extra -> 100% /data/train cooldown, post-extra SWA, joint (w,tau) + 2-fold OOS-gated Hybrid Linear/PoE (beta_geo) calibration on val_docs=48, meta-device load + bit-exact BF16 Inkling precast. Pure-static, 0 TTA, 0 /data/dev reads.",
   "slug": "exp09b-k3-crossfamily-inkling1p-6h",
   "status": "ready",
-  "submission_sha256": "360a9d8629927810c52c0da668069fd78306b9b15da1d672891870e59f8e6deb"
+  "submission_sha256": "10febec0cae8749b107451e89e84a108188cdad777213bc4bd05b6e64334c487"
 }
