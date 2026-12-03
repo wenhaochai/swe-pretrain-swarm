@@ -1,0 +1,28 @@
+{
+  "seed": 101,
+  "arm": "progressive",
+  "initial": "e7eee1b8d7c6acac98dea9aff5934347bbafcc256dcbb59f810bfa0812cf9c2c",
+  "first110": "9a863f5cf539484f0ff4e89403209423c22bbb9297cb02d0fc3d6ab6f521b4c1",
+  "stream": "1364c93c7d5fefe4c4ca54309c098adbeb1a67d5e6c3c3a7466dfd43c8f1b057",
+  "panel": "e2095b18643e1f8c3bb6b83e1d34793a95ad8dd3bdcf37cfbda3c727100d6865",
+  "visits": 1980,
+  "global_visits": 330,
+  "steps": 122,
+  "tokens": 93696,
+  "cpu_wall_seconds": 59.14762455900018,
+  "unique": 625,
+  "eligible_targets": 92962,
+  "arg_targets": 22823,
+  "loss": {
+    "1": 8.49720287322998,
+    "36": 5.482601165771484,
+    "37": 4.2505316734313965,
+    "122": 2.8501505851745605
+  },
+  "bpb": {
+    "equal_repo": 2.1757412800933755,
+    "pooled_byte": 2.2657181802671693
+  },
+  "causal_check": true,
+  "stateless_check": true
+}
