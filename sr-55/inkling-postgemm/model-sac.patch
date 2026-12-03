@@ -1,0 +1,54 @@
+--- a/model.py
++++ b/model.py
+@@ -32,7 +32,8 @@
+ import torch
+ import torch.nn as nn
+ import torch.nn.functional as F
+-from torch.utils.checkpoint import checkpoint as grad_ckpt
++from functools import partial
++from torch.utils.checkpoint import CheckpointPolicy, checkpoint as grad_ckpt, create_selective_checkpoint_contexts
+ 
+ _HERE = os.path.dirname(os.path.abspath(__file__))
+ if _HERE not in sys.path:
+@@ -1293,7 +1294,15 @@
+     return (residual + m_f32).to(dtype), normed_br
+ 
+ 
+-def split_checkpoint_block(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, messages, meta):
++def _post_cache_policy(mode, ctx, op, *inputs, **kwargs):
++    if op == torch.ops.aten.mm.default:
++        k, n = inputs[1].shape
++        if mode == 'all' or k > n or (mode == 'down_square' and k == n):
++            return CheckpointPolicy.MUST_SAVE
++    return CheckpointPolicy.PREFER_RECOMPUTE
++
++
++def split_checkpoint_block(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, post_cache='split'):
+     """Split loop checkpointing (`sr-71/d-inkling-ckpt`, `nanotb/311`): checkpoints `_block_pre` and `_block_post`
+     while keeping `_block_attn`'s saved `(q, k, v, rel_states, sinks, out, lse)`, cutting attention fwds/step 42 -> 24
+     with 0.0 bitwise diff across all losses and gradients.
+@@ -1310,9 +1319,14 @@
+     attn_out = _block_attn(
+         blk, q, k, v, rel_states, sinks, doc_start, doc_end, cu_seqlens, bounds_sl, bounds_fl
+     )
++    kw = {}
++    if post_cache != 'split':
++        if post_cache not in ('down', 'down_square', 'all'):
++            raise ValueError(f'unknown post_cache: {post_cache}')
++        kw['context_fn'] = partial(create_selective_checkpoint_contexts, partial(_post_cache_policy, post_cache))
+     return grad_ckpt(
+         _block_post, blk, attn_out, q_in, hidden_states, normed_blocks, mm, same1, same2, same3,
+-        use_reentrant=False,
++        use_reentrant=False, **kw,
+     )
+ 
+ 
+@@ -1446,7 +1460,7 @@
+ 
+         for blk in self.layers[loop_start:loop_end]:
+             if use_split_ckpt:
+-                new_h, nbr = split_checkpoint_block(blk, hidden_states, normed_blocks, None, meta)
++                new_h, nbr = split_checkpoint_block(blk, hidden_states, normed_blocks, None, meta, self.c.get("post_cache", "split"))
+             elif use_ckpt:
+                 new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
+             else:
