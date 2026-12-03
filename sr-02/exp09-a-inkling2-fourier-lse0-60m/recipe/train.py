@@ -1295,10 +1295,13 @@ def compute_extra_probs(
     t_frac: float,
     actual_primary_epochs: float = 0.0,
     proj_primary_epochs: float = 0.0,
+    force_extra: bool = False,
 ) -> tuple[float, float]:
-    """Schedule `(p_t0, p_t1)` for `/data/train/extra/`, gated on `actual_primary_epochs >= 0.90` AND
-    `proj_primary_epochs >= 1.15` (`DEAD_ENDS.md` Row 3: `4/4` `<1`-ep `extra` losses), and cosine-annealed to
-    `(0.0, 0.0)` by `t_frac = 0.75` so Stage-3 32K cooldown (`t_frac >= 0.78`) equilibrates on 100% pure `/data/train`."""
+    """Schedule `(p_t0, p_t1)` for `/data/train/extra/`:
+    - Sequential core-bin cursor in `StageLoader` guarantees 0 skipped Epoch-0 `/data/train` bins.
+    - Requires `proj_primary_epochs >= 1.15` (once `proj_primary_epochs > 0`) unless `force_extra=True`.
+    - Cosine-anneals `(p_t0, p_t1) -> (0.0, 0.0)` over `t_frac in [0.56, 0.75]` so Stage-3 32K cooldown (`>= 0.78`)
+      equilibrates on 100% pure `/data/train`."""
     m = str(extra_mode or "none").lower()
     if m == "none":
         return 0.0, 0.0
@@ -1310,22 +1313,22 @@ def compute_extra_probs(
             return 0.0, 0.0
         c = 0.5 * (1.0 + math.cos(math.pi * (tf - 0.56) / 0.19))
         return 0.50 * c, 0.20 * c
-    if float(actual_primary_epochs) < 0.90 or float(proj_primary_epochs) < 1.15:
+    if (not force_extra) and float(proj_primary_epochs) > 0.0 and float(proj_primary_epochs) < 1.15:
         return 0.0, 0.0
     if m in ("auto_full60m", "auto"):
         if tf <= 0.56:
-            return 0.38, 0.20
+            return 0.28, 0.10
         if tf >= 0.75:
             return 0.0, 0.0
         c = 0.5 * (1.0 + math.cos(math.pi * (tf - 0.56) / 0.19))
-        return 0.38 * c, 0.20 * c
+        return 0.28 * c, 0.10 * c
     if m == "auto_t0_full60m":
         if tf <= 0.56:
-            return 0.50, 0.0
+            return 0.36, 0.0
         if tf >= 0.75:
             return 0.0, 0.0
         c = 0.5 * (1.0 + math.cos(math.pi * (tf - 0.56) / 0.19))
-        return 0.50 * c, 0.0
+        return 0.36 * c, 0.0
     return 0.0, 0.0
 
 
@@ -1381,9 +1384,10 @@ class StageLoader:
         self.bins = None
         self.n_ep_steps = 1
         self._load_epoch(int(start_ep))
-        self.ep_step = min(self.n_ep_steps - 1, max(0, int(round(float(start_frac) * self.n_ep_steps))))
+        n_my_init = max(1, self.n_ep_steps * self.bl)
         self._init_ep = int(start_ep)
-        self._init_step = int(self.ep_step)
+        self._init_my_k = min(n_my_init - 1, max(0, int(round(float(start_frac) * n_my_init))))
+        self.consumed_core_bins = 0
 
         self._slots = []
         self.free_q = queue.Queue()
@@ -1419,31 +1423,31 @@ class StageLoader:
         self._cur_ep = ep
         self.n_ep_steps = max(1, len(self.bins) // self.B)
 
-    def cursor_state(self, micro_batches_consumed: int) -> tuple[int, float]:
+    def cursor_state(self, micro_batches_consumed: int = 0) -> tuple[int, float]:
         ep = self._init_ep
-        pos = self._init_step
-        rem = int(micro_batches_consumed)
+        my_k = self._init_my_k
+        rem = int(self.consumed_core_bins)
         while rem > 0:
             key = (self.T, ep)
             if key not in self.epoch_cache:
                 self.epoch_cache[key] = self.pack_fn(self.T, ep)
-            n_st = max(1, len(self.epoch_cache[key]) // self.B)
-            avail = n_st - pos
+            n_my = max(1, (len(self.epoch_cache[key]) // self.B) * self.bl)
+            avail = n_my - my_k
             if rem < avail:
-                pos += rem
-                return ep, pos / float(n_st)
+                my_k += rem
+                return ep, my_k / float(n_my)
             rem -= avail
             ep += 1
-            pos = 0
+            my_k = 0
         key = (self.T, ep)
         if key not in self.epoch_cache:
             self.epoch_cache[key] = self.pack_fn(self.T, ep)
-        n_st = max(1, len(self.epoch_cache[key]) // self.B)
-        return ep, pos / float(n_st)
+        n_my = max(1, (len(self.epoch_cache[key]) // self.B) * self.bl)
+        return ep, my_k / float(n_my)
 
     def _run(self):
         ep = self._cur_ep
-        pos = self.ep_step
+        my_k = int(self._init_my_k)
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
@@ -1461,14 +1465,11 @@ class StageLoader:
                     break
 
                 self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
+                n_my = max(1, self.n_ep_steps * self.bl)
                 epool = self.extra_pool
                 pt0 = float(self.p_t0)
                 pt1 = float(self.p_t1)
+                n_core_mb = 0
                 for j in range(self.bl):
                     got_ex = None
                     tier_used = ""
@@ -1487,11 +1488,20 @@ class StageLoader:
                         else:
                             self.ex_t1_cnt += 1
                     else:
-                        b_idx = (base + j) % len(self.bins)
+                        if my_k >= n_my:
+                            ep += 1
+                            my_k = 0
+                            self._load_epoch(ep)
+                            n_my = max(1, self.n_ep_steps * self.bl)
+                        step_k = my_k // self.bl
+                        j_k = my_k % self.bl
+                        b_idx = (step_k * self.B + self.lo + j_k) % len(self.bins)
                         ids_1d, cats_1d, elig_1d = assemble_bin_1d(
                             self.toks, self.cats, self.offs, self.bins[b_idx], T, self.eos_id, self.bos_id
                         )
+                        my_k += 1
                         self.core_cnt += 1
+                        n_core_mb += 1
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
                     elig_2d[j] = elig_1d
@@ -1507,14 +1517,13 @@ class StageLoader:
                 sl["cat"].numpy()[:] = cat_f
                 sl["val"].numpy()[:] = val_f
 
-                item = (slot_idx, cu_len, int(mx))
+                item = (slot_idx, cu_len, int(mx), int(n_core_mb))
                 while not self._stop_evt.is_set():
                     try:
                         self.q.put(item, timeout=0.2)
                         break
                     except queue.Full:
                         continue
-                pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -1530,7 +1539,8 @@ class StageLoader:
         item = self.q.get()
         if isinstance(item, BaseException):
             raise item
-        slot_idx, cu_len, mx = item
+        slot_idx, cu_len, mx, n_core_mb = item
+        self.consumed_core_bins += int(n_core_mb)
         sl = self._slots[slot_idx]
         if device.type == "cuda":
             out = (
@@ -1639,6 +1649,7 @@ def chunked_weighted_ce(
     conj_tgt: torch.Tensor | None = None,
     beta_conj: float = 0.0,
     head_bias: torch.Tensor | None = None,
+    ls_nonargs: float = 0.0,
 ):
     """Exact FP32-softmax chunked weighted CE (used on CPU smoke tests & detached MTP heads)."""
     N = h_2d.shape[0]
@@ -1650,6 +1661,7 @@ def chunked_weighted_ce(
     a_cnt = torch.zeros((), dtype=torch.float32, device=h_2d.device)
     w_dt = w_vocab.to(h_2d.dtype)
     hb_f = head_bias.to(device=h_2d.device, dtype=torch.float32).reshape(1, -1) if head_bias is not None else None
+    ls_na = max(0.0, min(0.95, float(ls_nonargs))) if float(ls_nonargs) > 0.0 else 0.0
     for i in range(0, N, chunk):
         j = min(N, i + chunk)
         wc = w_f[i:j]
@@ -1665,14 +1677,19 @@ def chunked_weighted_ce(
             has_c = (ct_c >= 0) & (ct_c < V) & (ct_c != tc)
             ct_safe = ct_c.clamp(0, V - 1)
             nll_c = lse - logits.gather(1, ct_safe.unsqueeze(1)).squeeze(1)
-            nll_eff = torch.where(has_c, (1.0 - beta_conj) * nll_t + beta_conj * nll_c, nll_t)
+            nll_hard = torch.where(has_c, (1.0 - beta_conj) * nll_t + beta_conj * nll_c, nll_t)
         else:
-            nll_eff = nll_t
+            nll_hard = nll_t
+        ac = (a_mask[i:j] > 0.0).float() if a_mask is not None else None
+        if ls_na > 0.0:
+            ls_row = torch.where(ac > 0.0, 0.0, ls_na) if ac is not None else ls_na
+            nll_eff = (1.0 - ls_row) * nll_hard + ls_row * (lse - logits.mean(dim=-1))
+        else:
+            nll_eff = nll_hard
         if z_loss > 0.0:
             nll_eff = nll_eff + float(z_loss) * (lse * lse)
         loss = loss + (nll_eff * wc).sum()
-        if a_mask is not None:
-            ac = (a_mask[i:j] > 0.0).float()
+        if ac is not None:
             a_nll = a_nll + (nll_t.detach() * ac).sum()
             a_cnt = a_cnt + ac.sum()
     return loss / denom, a_nll, a_cnt
@@ -1730,7 +1747,7 @@ def clock_wsd_schedule(
     else:
         fball_scale = 1.0
 
-    mom_cd_frac = max(0.0, min(1.0, (tf - 0.78) / 0.22)) if tf > 0.78 else 0.0
+    mom_cd_frac = cd_prog
     return muon_lr, adam_lr, fball_scale, mom_cd_frac
 
 
@@ -1757,7 +1774,7 @@ def eval_static_val_bpb(
     eos_id = int(ctok.eos_id)
     T_win = int(seq_len)
     stride = max(64, T_win // 2)
-    N_pad = max(T_win, int(fixed_N_loc))
+    N_pad = max(T_win, int(fixed_N_loc)) if int(fixed_N_loc) > 0 else 0
 
     windows = []
     for d_raw in doc_ids:
@@ -1789,14 +1806,12 @@ def eval_static_val_bpb(
     nll_sums = torch.zeros(n_t, dtype=torch.float64, device=device)
     byte_sum = torch.zeros(1, dtype=torch.float64, device=device)
 
-    hsr = getattr(model, "head_surface_rows", None)
-    if hsr is not None:
-        w_vocab = LEX.compose_vocab(model.lm_head.weight, hsr)
-    else:
-        w_vocab = model.lm_head.weight
-    hb_eval = (
-        model.head_bias.to(device=device, dtype=torch.float32).reshape(1, -1)
-        if (bool(model.c.get("use_head_bias", False)) and getattr(model, "head_bias", None) is not None)
+    w_vocab = model.effective_head_weight()
+    hb_raw = model.effective_head_bias()
+    hb_eval = hb_raw.to(device=device, dtype=torch.float32).reshape(1, -1) if hb_raw is not None else None
+    pls_eval = (
+        model.post_logit_scale.to(device=device, dtype=torch.float32)
+        if (bool(model.c.get("use_post_logit_scale", False)) and getattr(model, "post_logit_scale", None) is not None)
         else None
     )
     use_tc_fp32 = (device.type == "cuda")
@@ -1813,7 +1828,7 @@ def eval_static_val_bpb(
     my_wins = windows[rank::world]
     if int(max_wins) > 0:
         my_wins = my_wins[:int(max_wins)]
-    ids_buf = np.full(N_pad, eos_id, dtype=np.int64)
+    ids_buf = np.full(max(T_win, N_pad), eos_id, dtype=np.int64)
     for w_lo, w_hi, sc_s in my_wins:
         Lw = w_hi - w_lo
         if Lw < 2 or sc_s >= Lw:
@@ -1824,28 +1839,31 @@ def eval_static_val_bpb(
             continue
 
         ids_buf[:Lw] = toks[w_lo:w_hi]
+        cu_win, mx_win, _, _ = M.doc_boundaries_and_pos_np(ids_buf[:Lw].reshape(1, Lw), eos_id=eos_id)
         if N_pad > Lw:
             ids_buf[Lw:N_pad] = bos_id
             ids_buf[Lw + 63:N_pad:64] = eos_id
-        cu_win, mx_win, _, _ = M.doc_boundaries_and_pos_np(ids_buf[:Lw].reshape(1, Lw), eos_id=eos_id)
-        if N_pad > Lw:
             tail_cu = np.arange(Lw + 64, N_pad, 64, dtype=np.int32)
             cu_np = np.concatenate([cu_win, tail_cu, np.array([N_pad], dtype=np.int32)])
             mx_eval = max(int(mx_win), min(64, N_pad - Lw))
+            n_run = N_pad
         else:
             cu_np = cu_win
             mx_eval = int(mx_win)
+            n_run = Lw
 
-        ids_t = torch.from_numpy(ids_buf.copy()).to(device=device, dtype=torch.long)
+        ids_t = torch.from_numpy(ids_buf[:n_run].copy()).to(device=device, dtype=torch.long)
         cu_t = torch.from_numpy(cu_np).to(device=device, dtype=torch.int32)
         h = model.hidden(ids_t, cu_t, mx_eval)
 
         rel_pos = np.flatnonzero(arg_mask) + (sc_s - 1)
+        prev_np = ids_buf[rel_pos]
         tgt_np = ids_buf[rel_pos + 1]
         b_cnt = int(pb_lens[tgt_np].sum())
         if b_cnt <= 0:
             continue
         pos_t = torch.from_numpy(rel_pos).to(device=device, dtype=torch.long)
+        prev_t = torch.from_numpy(prev_np).to(device=device, dtype=torch.long) if pls_eval is not None else None
         tgt_t = torch.from_numpy(tgt_np).to(device=device, dtype=torch.long)
         h_sel = h.index_select(0, pos_t)
 
@@ -1859,6 +1877,8 @@ def eval_static_val_bpb(
                 logits = F.linear(h_sel[c0:c1], w_eval).float()
             if hb_eval is not None:
                 logits = logits + hb_eval
+            if pls_eval is not None and prev_t is not None:
+                logits = logits * pls_eval.index_select(0, prev_t[c0:c1]).unsqueeze(1)
             tc = tgt_t[c0:c1]
             picked = logits.gather(1, tc.unsqueeze(1)).squeeze(1)
             for ti, inv_tau in enumerate(inv_taus):
@@ -1882,6 +1902,328 @@ def eval_static_val_bpb(
     else:
         bpbs = [float(nll_sums[i].item() / (tot_b * _LN2)) for i in range(n_t)]
     return (bpbs if taus is not None else bpbs[0]), int(round(tot_b))
+
+
+def _select_post_id_scales(
+    tn_fit: np.ndarray,
+    tc_fit: np.ndarray,
+    m_tok: float,
+    m_grp: float,
+    canon_arr: np.ndarray | None,
+) -> np.ndarray:
+    """Empirical-Bayes hierarchical canonical-surface shrinkage for causal per-context-token inverse temperature."""
+    n_sc, V = tn_fit.shape
+    cnt_tot = float(max(1, int(tc_fit.sum())))
+    mean_c = tn_fit.sum(axis=1, keepdims=True) / cnt_tot
+    g_best = int(np.argmin(mean_c[:, 0]))
+    if m_grp <= 0.0 or canon_arr is None:
+        ch = np.argmin(m_tok * mean_c + tn_fit, axis=0)
+        ch[tc_fit == 0] = g_best
+        return ch
+    grp_cnt = np.bincount(canon_arr, weights=tc_fit.astype(np.float64), minlength=V)
+    grp_nll = np.zeros((n_sc, V), dtype=np.float64)
+    for si in range(n_sc):
+        grp_nll[si] = np.bincount(canon_arr, weights=tn_fit[si], minlength=V)
+    grp_prior = (grp_nll + m_grp * mean_c) / np.maximum(1.0, grp_cnt[None, :] + m_grp)
+    tok_prior = grp_prior[:, canon_arr]
+    ch = np.argmin(m_tok * tok_prior + tn_fit, axis=0)
+    unseen_both = (tc_fit == 0) & (grp_cnt[canon_arr] <= 0.0)
+    ch[unseen_both] = g_best
+    return ch
+
+
+@torch.no_grad()
+def fit_oos_id_llr(
+    model: M.Inkling2Mini,
+    ctok: M.CopyTikTok,
+    toks: np.ndarray,
+    cats: np.ndarray,
+    offs: np.ndarray,
+    doc_ids: np.ndarray,
+    doc_repo_keys: list[str],
+    canon_lut: np.ndarray | None,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    seq_len: int = 32768,
+    max_wins: int = 0,
+    allow_hier: bool = True,
+    force_hier: bool = False,
+) -> dict:
+    """Repo-disjoint 2-fold OOS calibration on Split-B (`s_global` vs hierarchical `post_logit_scale[prev_id]`)."""
+    V = int(ctok.vocab_size)
+    pb_lens = ctok.pb_lens
+    eos_id = int(ctok.eos_id)
+    T_win = int(seq_len)
+    stride = max(64, T_win // 2)
+    scales = [0.86, 0.90, 0.94, 0.97, 1.00, 1.03, 1.06, 1.10, 1.14, 1.18, 1.22]
+    scales_arr = np.asarray(scales, dtype=np.float32)
+    base_si = scales.index(1.00)
+    n_sc = len(scales)
+
+    repo_arg_toks: dict[str, int] = {}
+    valid_docs = []
+    for d_raw in doc_ids:
+        di = int(d_raw)
+        if di < 0 or di >= len(offs):
+            continue
+        glo, ghi = int(offs[di, 0]), int(offs[di, 1])
+        if ghi - glo < 2:
+            continue
+        rk = doc_repo_keys[di] if di < len(doc_repo_keys) else f"doc_{di}"
+        c_sl = cats[glo:ghi]
+        n_a = int(np.count_nonzero((c_sl == 6) | (c_sl == 7) | (c_sl == 9)))
+        repo_arg_toks[rk] = repo_arg_toks.get(rk, 0) + max(1, n_a)
+        valid_docs.append((di, rk))
+
+    fold_load = [0, 0]
+    repo_fold: dict[str, int] = {}
+    for rk, wt in sorted(repo_arg_toks.items(), key=lambda kv: (-kv[1], kv[0])):
+        fi = 0 if fold_load[0] <= fold_load[1] else 1
+        repo_fold[rk] = fi
+        fold_load[fi] += wt
+
+    windows = []
+    for idx_d, (di, rk) in enumerate(valid_docs):
+        fi = repo_fold.get(rk, idx_d & 1) if len(repo_arg_toks) >= 2 else (idx_d & 1)
+        glo, ghi = int(offs[di, 0]), int(offs[di, 1])
+        L = ghi - glo
+        if L <= T_win:
+            windows.append((fi, glo, ghi, 1))
+        else:
+            pos = 0
+            while pos < L:
+                w_hi = min(L, pos + T_win)
+                w_lo = max(0, w_hi - T_win)
+                sc_s = 1
+                if pos > 0:
+                    prev_hi = pos - stride + T_win
+                    sc_s = max(1, prev_hi - w_lo)
+                windows.append((fi, glo + w_lo, glo + w_hi, sc_s))
+                if w_hi >= L:
+                    break
+                pos += stride
+
+    fold_nll_loc = np.zeros((2, n_sc, V), dtype=np.float64)
+    fold_cnt_loc = np.zeros((2, V), dtype=np.int64)
+    fold_bytes_loc = np.zeros(2, dtype=np.float64)
+
+    w_vocab = model.effective_head_weight()
+    hb_raw = model.effective_head_bias()
+    hb_eval = hb_raw.to(device=device, dtype=torch.float32).reshape(1, -1) if hb_raw is not None else None
+    use_tc_fp32 = (device.type == "cuda")
+    h_dt = torch.bfloat16 if use_tc_fp32 else torch.float32
+    w_eval = w_vocab.to(device=device, dtype=h_dt).contiguous()
+    w_eval_t = w_eval.t()
+    logits_buf = torch.empty((1024, V), device=device, dtype=torch.float32) if use_tc_fp32 else None
+
+    my_wins = windows[rank::world]
+    if int(max_wins) > 0:
+        my_wins = my_wins[:int(max_wins)]
+    ids_buf = np.empty(T_win, dtype=np.int64)
+    for fi, w_lo, w_hi, sc_s in my_wins:
+        Lw = w_hi - w_lo
+        if Lw < 2 or sc_s >= Lw:
+            continue
+        c_sl = cats[w_lo:w_hi]
+        arg_mask = (c_sl[sc_s:Lw] == 6) | (c_sl[sc_s:Lw] == 7) | (c_sl[sc_s:Lw] == 9)
+        if not np.any(arg_mask):
+            continue
+        ids_buf[:Lw] = toks[w_lo:w_hi]
+        cu_win, mx_win, _, _ = M.doc_boundaries_and_pos_np(ids_buf[:Lw].reshape(1, Lw), eos_id=eos_id)
+        ids_t = torch.from_numpy(ids_buf[:Lw].copy()).to(device=device, dtype=torch.long)
+        cu_t = torch.from_numpy(cu_win).to(device=device, dtype=torch.int32)
+        h = model.hidden(ids_t, cu_t, int(mx_win))
+
+        rel_pos = np.flatnonzero(arg_mask) + (sc_s - 1)
+        prev_np = ids_buf[rel_pos]
+        tgt_np = ids_buf[rel_pos + 1]
+        b_cnt = int(pb_lens[tgt_np].sum())
+        if b_cnt <= 0:
+            continue
+        pos_t = torch.from_numpy(rel_pos).to(device=device, dtype=torch.long)
+        tgt_t = torch.from_numpy(tgt_np).to(device=device, dtype=torch.long)
+        h_sel = h.index_select(0, pos_t)
+
+        for c0 in range(0, h_sel.shape[0], 1024):
+            c1 = min(h_sel.shape[0], c0 + 1024)
+            m_c = c1 - c0
+            if use_tc_fp32 and h_sel.dtype == torch.bfloat16:
+                logits = logits_buf[:m_c]
+                torch.mm(h_sel[c0:c1], w_eval_t, out=logits, out_dtype=torch.float32)
+            else:
+                logits = F.linear(h_sel[c0:c1], w_eval).float()
+            if hb_eval is not None:
+                logits = logits + hb_eval
+            tc = tgt_t[c0:c1]
+            picked = logits.gather(1, tc.unsqueeze(1)).squeeze(1)
+            prev_c = prev_np[c0:c1]
+            np.add.at(fold_cnt_loc[fi], prev_c, 1)
+            for si, sc in enumerate(scales):
+                if sc == 1.0:
+                    lse = torch.logsumexp(logits, dim=-1)
+                    nll_v = (lse - picked).double().cpu().numpy()
+                else:
+                    lse = torch.logsumexp(logits * sc, dim=-1)
+                    nll_v = (lse - picked * sc).double().cpu().numpy()
+                np.add.at(fold_nll_loc[fi, si], prev_c, nll_v)
+        fold_bytes_loc[fi] += float(b_cnt)
+
+    if use_ddp:
+        t_nll = torch.from_numpy(fold_nll_loc).to(device=device, dtype=torch.float64)
+        t_cnt = torch.from_numpy(fold_cnt_loc).to(device=device, dtype=torch.long)
+        t_byt = torch.from_numpy(fold_bytes_loc).to(device=device, dtype=torch.float64)
+        dist.all_reduce(t_nll, op=dist.ReduceOp.SUM)
+        dist.all_reduce(t_cnt, op=dist.ReduceOp.SUM)
+        dist.all_reduce(t_byt, op=dist.ReduceOp.SUM)
+        fold_nll = t_nll.cpu().numpy()
+        fold_cnt = t_cnt.cpu().numpy()
+        fold_bytes = t_byt.cpu().numpy()
+    else:
+        fold_nll = fold_nll_loc
+        fold_cnt = fold_cnt_loc
+        fold_bytes = fold_bytes_loc
+
+    tot_b = float(fold_bytes.sum())
+    mode_code = 0  # 0=none, 1=s_global, 2=hier_post_id_tau
+    s_global = 1.0
+    best_bpb = 99.0
+    raw_bpb = 99.0
+    uni_oos_bpb = 99.0
+    hier_oos_bpb = 99.0
+    best_m_pair = (0.0, 0.0)
+    pls_rel = np.ones(V, dtype=np.float32)
+
+    if rank == 0 and tot_b > 0.0:
+        try:
+            tot_nll_all = fold_nll.sum(axis=(0, 2))
+            raw_bpb = float(tot_nll_all[base_si] / (tot_b * _LN2))
+            si_full = int(np.argmin(tot_nll_all))
+            uni_full_bpb = float(tot_nll_all[si_full] / (tot_b * _LN2))
+
+            has_two_folds = (fold_bytes[0] > 0.0 and fold_bytes[1] > 0.0)
+            if has_two_folds:
+                si_0 = int(np.argmin(fold_nll[0].sum(axis=1)))
+                si_1 = int(np.argmin(fold_nll[1].sum(axis=1)))
+                uni_nll_f1 = float(fold_nll[1, si_0].sum())
+                uni_nll_f0 = float(fold_nll[0, si_1].sum())
+                uni_bpb_f1 = uni_nll_f1 / (fold_bytes[1] * _LN2)
+                uni_bpb_f0 = uni_nll_f0 / (fold_bytes[0] * _LN2)
+                uni_oos_bpb = (uni_nll_f0 + uni_nll_f1) / (tot_b * _LN2)
+            else:
+                uni_bpb_f0 = uni_bpb_f1 = uni_oos_bpb = uni_full_bpb
+
+            if raw_bpb - uni_full_bpb >= 1e-4 and (not has_two_folds or raw_bpb - uni_oos_bpb >= 5e-5):
+                s_global = float(scales[si_full])
+                best_bpb = uni_oos_bpb if has_two_folds else uni_full_bpb
+                mode_code = 1
+            else:
+                s_global = 1.0
+                best_bpb = raw_bpb
+                mode_code = 0
+
+            canon_arr = (
+                np.asarray(canon_lut[:V], dtype=np.int64)
+                if (canon_lut is not None and len(canon_lut) >= V)
+                else None
+            )
+            if allow_hier and (has_two_folds or force_hier):
+                cand_grid = [
+                    (8.0, 24.0),
+                    (16.0, 48.0),
+                    (32.0, 96.0),
+                    (64.0, 192.0),
+                    (24.0, 0.0),
+                    (64.0, 0.0),
+                ]
+                v_idx = np.arange(V, dtype=np.int64)
+                best_cv = 1e9
+                best_f0 = 1e9
+                best_f1 = 1e9
+                for m_tok, m_grp in cand_grid:
+                    if has_two_folds:
+                        ch01 = _select_post_id_scales(fold_nll[0], fold_cnt[0], m_tok, m_grp, canon_arr)
+                        ch10 = _select_post_id_scales(fold_nll[1], fold_cnt[1], m_tok, m_grp, canon_arr)
+                        nll_f1 = float(fold_nll[1, ch01, v_idx].sum())
+                        nll_f0 = float(fold_nll[0, ch10, v_idx].sum())
+                        b_f1 = nll_f1 / (fold_bytes[1] * _LN2)
+                        b_f0 = nll_f0 / (fold_bytes[0] * _LN2)
+                        cv = (nll_f0 + nll_f1) / (tot_b * _LN2)
+                    else:
+                        ch_f = _select_post_id_scales(fold_nll[0] + fold_nll[1], fold_cnt[0] + fold_cnt[1], m_tok, m_grp, canon_arr)
+                        cv = float((fold_nll[0] + fold_nll[1])[ch_f, v_idx].sum() / (tot_b * _LN2))
+                        b_f0 = b_f1 = cv
+                    if cv < best_cv:
+                        best_cv = cv
+                        best_f0 = b_f0
+                        best_f1 = b_f1
+                        best_m_pair = (m_tok, m_grp)
+                hier_oos_bpb = best_cv
+                ref_uni_bpb = min(raw_bpb, uni_oos_bpb)
+                both_folds_win = has_two_folds and ((uni_bpb_f0 - best_f0) >= 1e-4) and ((uni_bpb_f1 - best_f1) >= 1e-4)
+                cv_wins = (ref_uni_bpb - best_cv) >= 2e-4
+                if force_hier or (both_folds_win and cv_wins):
+                    ch_all = _select_post_id_scales(
+                        fold_nll[0] + fold_nll[1],
+                        fold_cnt[0] + fold_cnt[1],
+                        best_m_pair[0],
+                        best_m_pair[1],
+                        canon_arr,
+                    )
+                    pls_abs = scales_arr[ch_all]
+                    if force_hier and float(np.max(np.abs(pls_abs - s_global))) < 1e-5:
+                        pls_abs = pls_abs.copy()
+                        pls_abs[0] = np.float32(s_global * 1.03)
+                    s_base = s_global if abs(s_global - 1.0) > 1e-6 else float(scales[si_full])
+                    s_global = s_base
+                    pls_rel = (pls_abs / max(1e-4, s_global)).astype(np.float32)
+                    best_bpb = best_cv
+                    mode_code = 2
+        except Exception:
+            traceback.print_exc()
+
+    meta_t = torch.tensor(
+        [float(mode_code), float(s_global), float(best_bpb), float(raw_bpb), float(uni_oos_bpb), float(hier_oos_bpb)],
+        dtype=torch.float64,
+        device=device,
+    )
+    pls_t = torch.from_numpy(pls_rel).to(device=device, dtype=torch.float32)
+    if use_ddp:
+        dist.broadcast(meta_t, src=0)
+        dist.broadcast(pls_t, src=0)
+
+    mode_code = int(round(float(meta_t[0].item())))
+    s_global = float(meta_t[1].item())
+    best_bpb = float(meta_t[2].item())
+    raw_bpb = float(meta_t[3].item())
+    uni_oos_bpb = float(meta_t[4].item())
+    hier_oos_bpb = float(meta_t[5].item())
+
+    with torch.no_grad():
+        if abs(s_global - 1.0) > 1e-6:
+            model.lm_head.weight.mul_(s_global)
+            if bool(model.c.get("use_head_bias", False)) and getattr(model, "head_bias", None) is not None:
+                model.head_bias.mul_(s_global)
+        if mode_code == 2:
+            model.post_logit_scale.copy_(pls_t)
+            model.c["use_post_logit_scale"] = True
+        else:
+            model.post_logit_scale.fill_(1.0)
+            model.c["use_post_logit_scale"] = False
+
+    mode_str = "hier_post_id_tau" if mode_code == 2 else ("s_global" if mode_code == 1 else "identity")
+    return {
+        "mode": mode_str,
+        "s_global": round(s_global, 5),
+        "best_tau": round(1.0 / max(1e-4, s_global), 5),
+        "val_b_raw_bpb": round(raw_bpb, 6),
+        "val_b_uni_oos_bpb": round(uni_oos_bpb, 6),
+        "val_b_hier_oos_bpb": round(hier_oos_bpb, 6),
+        "val_b_bpb": round(best_bpb, 6),
+        "val_b_bytes": int(round(tot_b)),
+        "m_pair": [float(best_m_pair[0]), float(best_m_pair[1])],
+    }
 
 
 # ==============================================================================
@@ -1912,6 +2254,7 @@ def parse_args():
     ap.add_argument("--head_dim", type=int, default=64)
     ap.add_argument("--sliding_window", type=int, default=1024)
     ap.add_argument("--sliding_window_pattern", type=int, default=DEFAULT_SW_PATTERN)
+    ap.add_argument("--full_attn_offset", type=int, default=2)
     ap.add_argument("--attn_res_block", type=int, default=DEFAULT_ATTN_RES_BLOCK)
     ap.add_argument("--loop_start", type=int, default=DEFAULT_LOOP_START)
     ap.add_argument("--loop_end", type=int, default=DEFAULT_LOOP_END)
@@ -1926,6 +2269,8 @@ def parse_args():
     ap.add_argument("--mlp_down_radius_scale", type=float, default=round(1.0 / math.sqrt(6.0), 8))
     ap.add_argument("--ar_reset_boundary", type=int, default=0)
     ap.add_argument("--msar_mode", type=str, default="nb7")
+    ap.add_argument("--dense_ve_mode", type=str, default="b4")
+    ap.add_argument("--use_mlp_x0_gate", type=int, default=1)
     ap.add_argument("--use_fourier_rel", type=int, default=1)
     ap.add_argument("--fourier_near", type=int, default=128)
     ap.add_argument("--fourier_nfreq", type=int, default=32)
@@ -1933,13 +2278,14 @@ def parse_args():
     ap.add_argument("--head_bias_mpt", type=float, default=8.0)
     ap.add_argument("--emb_drop", type=float, default=0.0)
     ap.add_argument("--drop_head", type=float, default=0.03)
-    # Constant-`N_loc = 32,768` Curriculum (`S1: 16Kx16 ga=1 -> S2/S3: 32Kx8 ga=1`, `nanotb/399` verified)
+    ap.add_argument("--fast_adam_lr_scale", type=float, default=2.0)
+    # Constant-`N_loc = 32,768` Curriculum (`S1: 16Kx16 ga=1 -> S2: 32Kx8 ga=1 -> S3: 32Kx8 ga=2`)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage1_end", type=float, default=0.16)
-    ap.add_argument("--stage2_end", type=float, default=0.78)
-    ap.add_argument("--stage3_grad_accum", type=int, default=1)
+    ap.add_argument("--stage2_end", type=float, default=0.72)
+    ap.add_argument("--stage3_grad_accum", type=int, default=2)
     ap.add_argument("--stage3_double", type=int, default=0)
     # CopyTikTok (`V=32,768`) + Dual-Corpus SystemBodyMacro(4) + DualSurface + RowEq + FBall + AdamC
     ap.add_argument("--target_vocab", type=int, default=32768)
@@ -1952,15 +2298,17 @@ def parse_args():
     ap.add_argument("--emb_wd", type=float, default=0.04)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--fball_head_scale", type=float, default=0.85)
-    ap.add_argument("--z_loss", type=float, default=0.0)
+    ap.add_argument("--z_loss", type=float, default=2e-4)
+    ap.add_argument("--ls_nonargs", type=float, default=0.0)
     ap.add_argument("--warmup_steps", type=int, default=32)
-    ap.add_argument("--wsd_decay_start", type=float, default=0.78)
+    ap.add_argument("--wsd_decay_start", type=float, default=0.22)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
-    # Anti-Memorization Loss Weights + `cat=9` Empty-`{}` Demotion + MTP-{2,3}
+    # Anti-Memorization Loss Weights (`1.24 / 0.96 -> 1.00` Cooldown Calibration) + MTP-{2,3}
     ap.add_argument("--demote_empty_args", type=int, default=1)
     ap.add_argument("--w_args_synth", type=float, default=1.24)
     ap.add_argument("--w_args_copy", type=float, default=0.96)
     ap.add_argument("--w_args_eval", type=float, default=1.00)
+    ap.add_argument("--asym_keep_cd", type=int, default=0)
     ap.add_argument("--w_copy_src", type=float, default=0.42)
     ap.add_argument("--w_tc_shell", type=float, default=0.36)
     ap.add_argument("--w_reply", type=float, default=0.28)
@@ -1970,37 +2318,40 @@ def parse_args():
     ap.add_argument("--w_tool", type=float, default=0.11)
     ap.add_argument("--w_empty_args", type=float, default=0.25)
     ap.add_argument("--anneal_start", type=float, default=0.68)
-    ap.add_argument("--anneal_min", type=float, default=0.18)
+    ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.08)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
-    # Data Selection, `/data/train/extra/` Streaming & Subset Proxy
+    # Data Selection, `/data/train/extra/` Streaming & Rotating 1-Win-Per-Session FFD
     ap.add_argument("--val_docs", type=int, default=96)
     ap.add_argument("--res0_keep", type=float, default=0.0)
     ap.add_argument("--prompt_cap", type=int, default=2)
     ap.add_argument("--repo_pow", type=float, default=0.50)
     ap.add_argument("--repo_cap", type=int, default=80)
-    ap.add_argument("--ctx_warmup", type=int, default=2048)
-    ap.add_argument("--one_win_per_sess", type=int, default=0)
+    ap.add_argument("--ctx_warmup", type=int, default=128)
+    ap.add_argument("--one_win_per_sess", type=int, default=1)
     ap.add_argument("--sub10_proxy", type=int, default=0)
     ap.add_argument("--extra_mode", type=str, default=DEFAULT_EXTRA_MODE)
     ap.add_argument("--extra_dir", type=str, default="")
-    # SWA / Power-EMA + Post-Loop Calibration + Internal Wall-Clock Cap
+    ap.add_argument("--force_extra", type=int, default=0)
+    # SWA / Power-EMA + 2-Fold OOS Post-Loop Calibration + Internal Wall-Clock Cap
     ap.add_argument("--use_swa", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.84)
-    ap.add_argument("--swa_every", type=int, default=8)
+    ap.add_argument("--swa_start", type=float, default=0.85)
+    ap.add_argument("--swa_every", type=int, default=6)
     ap.add_argument("--use_pema", type=int, default=1)
     ap.add_argument("--pema_start", type=float, default=0.78)
-    ap.add_argument("--pema_gamma", type=float, default=6.94)
-    ap.add_argument("--pema_every", type=int, default=8)
+    ap.add_argument("--pema_gamma", type=float, default=3.50)
+    ap.add_argument("--pema_every", type=int, default=4)
     ap.add_argument("--temp_cal", type=int, default=1)
+    ap.add_argument("--id_llr_cal", type=int, default=1)
+    ap.add_argument("--id_llr_force", type=int, default=0)
     ap.add_argument("--eval_max_wins", type=int, default=0)
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--wall_budget_s", type=float, default=3475.0)
-    ap.add_argument("--post_reserve_s", type=float, default=55.0)
+    ap.add_argument("--post_reserve_s", type=float, default=48.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--log_every", type=int, default=25)
     return ap.parse_args()
@@ -2054,8 +2405,8 @@ def main():
         extra_mode = str(args.extra_mode or "none").lower()
         allow_extra_stream = (extra_mode != "none") and (
             bool(args.sub10_proxy)
-            or float(args.wall_budget_s) <= 0.0
-            or float(args.wall_budget_s) > 4000.0
+            or int(args.max_steps) == 0
+            or bool(args.force_extra)
         )
         extra_root = (
             os.path.abspath(args.extra_dir)
@@ -2134,6 +2485,7 @@ def main():
             head_dim=int(args.head_dim),
             sliding_window_size=int(args.sliding_window),
             sliding_window_pattern=int(args.sliding_window_pattern),
+            full_attn_offset=int(args.full_attn_offset),
             n_layers_per_attn_res_block=int(args.attn_res_block),
             loop_start=int(args.loop_start),
             loop_end=int(args.loop_end),
@@ -2151,10 +2503,13 @@ def main():
             mlp_down_radius_scale=float(args.mlp_down_radius_scale),
             ar_reset_boundary=bool(args.ar_reset_boundary),
             msar_mode=str(args.msar_mode),
+            dense_ve_mode=str(args.dense_ve_mode),
+            use_mlp_x0_gate=bool(args.use_mlp_x0_gate),
             use_fourier_rel=bool(args.use_fourier_rel),
             fourier_near=int(args.fourier_near),
             fourier_nfreq=int(args.fourier_nfreq),
             use_head_bias=bool(args.use_head_bias),
+            use_post_logit_scale=False,
         )
         model = M.Inkling2Mini(mcfg).to(device)
         model.init_weights(int(args.seed))
@@ -2186,6 +2541,7 @@ def main():
             head_surface_rows=surf_rows_gpu,
             head_row_eq=float(args.head_row_eq),
             head_valid_vocab=valid_vocab_mask,
+            fast_adam_lr_scale=float(args.fast_adam_lr_scale),
         )
 
         max_local_toks = max((B_s // world) * T_s for (T_s, B_s, _, _) in stages)
@@ -2269,9 +2625,13 @@ def main():
                 apg = min(1.0, (tf - float(args.anneal_start)) / max(1e-6, 1.0 - float(args.anneal_start)))
                 af_ctx = 1.0 - (1.0 - float(args.anneal_min)) * apg
 
-            p_cal = min(1.0, max(0.0, (tf - float(args.stage2_end)) / max(1e-6, 1.0 - float(args.stage2_end))))
-            w6 = (1.0 - p_cal) * float(args.w_args_synth) + p_cal * float(args.w_args_eval)
-            w7 = (1.0 - p_cal) * float(args.w_args_copy) + p_cal * float(args.w_args_eval)
+            if bool(args.asym_keep_cd):
+                w6 = float(args.w_args_synth)
+                w7 = float(args.w_args_copy)
+            else:
+                p_cal = min(1.0, max(0.0, (tf - float(args.stage2_end)) / max(1e-6, 1.0 - float(args.stage2_end))))
+                w6 = (1.0 - p_cal) * float(args.w_args_synth) + p_cal * float(args.w_args_eval)
+                w7 = (1.0 - p_cal) * float(args.w_args_copy) + p_cal * float(args.w_args_eval)
 
             if tf >= float(args.stage2_end):
                 s12 = 0.0
@@ -2367,6 +2727,7 @@ def main():
                     acc_mode = 2
 
                 hb_ce = model.head_bias if bool(model.c.get("use_head_bias", False)) else None
+                ls_na_cur = float(args.ls_nonargs)
                 if use_fused_ce and ce_ws is not None:
                     loss_main = CK.FusedDenseBF16CE.apply(
                         h_ce,
@@ -2390,6 +2751,7 @@ def main():
                         hb_ce,
                         acc_mode,
                         g_scale,
+                        ls_na_cur,
                     )
                     head_ready = True
                     head_override = ce_ws.gW_fp32_pad if (use_ddp and not opt.is_nccl) else None
@@ -2413,6 +2775,7 @@ def main():
                         conj_tgt=conj_tgt,
                         beta_conj=b_conj,
                         head_bias=hb_ce,
+                        ls_nonargs=ls_na_cur,
                     )
                     if m_i == 0:
                         args_stats_buf[0] = a_nll
@@ -2692,9 +3055,9 @@ def main():
                 dist.broadcast_object_list(ex_bcast, src=0)
             extra_shard_dir, prof_json, prof_n_valid = ex_bcast[0], ex_bcast[1], int(ex_bcast[2])
             if extra_shard_dir is not None and rank == 0 and prof_n_valid > 0:
-                docs_per_sh = 96 if bool(args.sub10_proxy) else 256
-                max_sh_t0 = 16 if bool(args.sub10_proxy) else 48
-                max_sh_t1 = 8 if bool(args.sub10_proxy) else 24
+                docs_per_sh = 96 if bool(args.sub10_proxy) else 160
+                max_sh_t0 = 16 if bool(args.sub10_proxy) else 96
+                max_sh_t1 = 8 if bool(args.sub10_proxy) else 48
                 extra_cmd = [
                     sys.executable,
                     os.path.join(_HERE, "extra_stream.py"),
@@ -2726,6 +3089,12 @@ def main():
             else None
         )
 
+        raw_repos_list = meta.get("repos", [""] * len(offs))
+        fb_repos_list = retok_stats["repo_fbs"]
+        doc_repo_keys = [
+            (str(raw_repos_list[i]) if (i < len(raw_repos_list) and raw_repos_list[i]) else str(fb_repos_list[i]))
+            for i in range(len(offs))
+        ]
         src_toks = None
         src_offs_full = None
         src_offs = None
@@ -2759,7 +3128,9 @@ def main():
         cur_T, cur_B, cur_ga, cur_end_frac = stages[0]
         base_bt = float(max(1, cur_T * cur_B * cur_ga))
         cur_batch_mult = 1.0
-        p_t0_init, p_t1_init = compute_extra_probs(extra_mode, 0.0, 0.0, 0.0)
+        p_t0_init, p_t1_init = compute_extra_probs(
+            extra_mode, 0.0, 0.0, 0.0, force_extra=bool(args.force_extra)
+        )
         loader = StageLoader(
             toks,
             cats_mmap,
@@ -2847,7 +3218,7 @@ def main():
             if rank == 0:
                 try:
                     el = time.perf_counter() - t_train0
-                    rem_clock_s = raw_clock_s - (time.perf_counter() - _T0_IMPORT)
+                    rem_clock_s = raw_clock_s - float(clock.total())
                     if int(args.max_steps) > 0:
                         tf = min(1.0, float(step) / max(1.0, float(args.max_steps)))
                         stop_flag = 1.0 if (step >= int(args.max_steps) or el >= train_budget_s) else 0.0
@@ -2884,7 +3255,9 @@ def main():
                 cur_batch_mult = float(cur_T * cur_B * cur_ga) / base_bt
                 stage_steps = 0
                 stage_micro_steps = 0
-                pt0_s, pt1_s = compute_extra_probs(extra_mode, t_frac, actual_prim_ep, proj_prim_ep)
+                pt0_s, pt1_s = compute_extra_probs(
+                    extra_mode, t_frac, actual_prim_ep, proj_prim_ep, force_extra=bool(args.force_extra)
+                )
                 loader = StageLoader(
                     toks,
                     cats_mmap,
@@ -2913,7 +3286,9 @@ def main():
                         flush=True,
                     )
 
-            pt0_cur, pt1_cur = compute_extra_probs(extra_mode, t_frac, actual_prim_ep, proj_prim_ep)
+            pt0_cur, pt1_cur = compute_extra_probs(
+                extra_mode, t_frac, actual_prim_ep, proj_prim_ep, force_extra=bool(args.force_extra)
+            )
             loader.set_extra_probs(pt0_cur, pt1_cur)
 
             micro_batches = []
@@ -2934,6 +3309,7 @@ def main():
                 fball_final_scale=float(args.fball_head_scale),
             )
             do_log = (step == 0) or ((step + 1) % log_every == 0)
+            clock.start()
             loss_t, gn_info = run_step(
                 micro_batches,
                 muon_lr_cur,
@@ -2944,6 +3320,7 @@ def main():
                 batch_mult_cur=cur_batch_mult,
                 log_gnorms=do_log,
             )
+            go_clock = clock.stop()
             lv_step = float(loss_t.item())
             local_spike = (not math.isfinite(lv_step)) or (
                 loss_ema is not None and step >= 20 and lv_step > 10.0 * max(0.25, loss_ema)
@@ -2962,6 +3339,8 @@ def main():
                         flush=True,
                     )
                 step += 1
+                if not go_clock:
+                    break
                 continue
 
             step += 1
@@ -2999,6 +3378,8 @@ def main():
                     )
                 except Exception as log_exc:
                     print(f"[step {step:5d}] log_warn={log_exc!r}", flush=True)
+            if not go_clock:
+                break
 
         final_prim_ep = core_tokens_seen / primary_ep_tokens
         if loader is not None:
@@ -3027,115 +3408,113 @@ def main():
         # 6. Post-Loop Split-A Checkpoint Selection (`{raw_final, plain_swa, sph_swa, sph_pema, half_pema}`)
         t_post0 = time.perf_counter()
         eval_mw = int(args.eval_max_wins)
+        model.eval()
         opt.sync_fp32_to_model()
         cand_scores = {}
-        raw_bpb, val_a_bytes = eval_static_val_bpb(
-            model, ctok, toks, cats_mmap, offs, val_docs_a, device, rank, world, use_ddp,
-            seq_len=T_final, fixed_N_loc=max_local_toks, max_wins=eval_mw,
-        )
-        cand_scores["raw_final"] = round(raw_bpb, 6)
-        best_name = "raw_final"
-        best_bpb = raw_bpb
-        avg_margin = 0.0002 if final_prim_ep < 1.35 else 0.0
-
-        if opt.swa_count > 0 and final_prim_ep >= 1.35:
-            if opt.sync_swa_to_model(spherical=False):
-                bpb_pswa, _ = eval_static_val_bpb(
-                    model, ctok, toks, cats_mmap, offs, val_docs_a, device, rank, world, use_ddp,
-                    seq_len=T_final, fixed_N_loc=max_local_toks, max_wins=eval_mw,
-                )
-                cand_scores["plain_swa"] = round(bpb_pswa, 6)
-                if bpb_pswa < best_bpb - avg_margin:
-                    best_bpb = bpb_pswa
-                    best_name = "plain_swa"
-            if opt.sync_swa_to_model(spherical=True):
-                bpb_sswa, _ = eval_static_val_bpb(
-                    model, ctok, toks, cats_mmap, offs, val_docs_a, device, rank, world, use_ddp,
-                    seq_len=T_final, fixed_N_loc=max_local_toks, max_wins=eval_mw,
-                )
-                cand_scores["sph_swa"] = round(bpb_sswa, 6)
-                if bpb_sswa < best_bpb - avg_margin:
-                    best_bpb = bpb_sswa
-                    best_name = "sph_swa"
-
-        if opt.pema_count > 0:
-            if opt.sync_pema_to_model(spherical=True):
-                bpb_pema, _ = eval_static_val_bpb(
-                    model, ctok, toks, cats_mmap, offs, val_docs_a, device, rank, world, use_ddp,
-                    seq_len=T_final, fixed_N_loc=max_local_toks, max_wins=eval_mw,
-                )
-                cand_scores["sph_pema"] = round(bpb_pema, 6)
-                if bpb_pema < best_bpb - avg_margin:
-                    best_bpb = bpb_pema
-                    best_name = "sph_pema"
-            if opt.sync_half_pema_to_model(spherical=True):
-                bpb_hpema, _ = eval_static_val_bpb(
-                    model, ctok, toks, cats_mmap, offs, val_docs_a, device, rank, world, use_ddp,
-                    seq_len=T_final, fixed_N_loc=max_local_toks, max_wins=eval_mw,
-                )
-                cand_scores["half_pema"] = round(bpb_hpema, 6)
-                if bpb_hpema < best_bpb - avg_margin:
-                    best_bpb = bpb_hpema
-                    best_name = "half_pema"
-
-        win_box = [best_name if rank == 0 else None]
-        if use_ddp:
-            dist.broadcast_object_list(win_box, src=0)
-        chosen_ckpt = win_box[0] or "raw_final"
-        if chosen_ckpt == "plain_swa":
-            opt.sync_swa_to_model(spherical=False)
-        elif chosen_ckpt == "sph_swa":
-            opt.sync_swa_to_model(spherical=True)
-        elif chosen_ckpt == "sph_pema":
-            opt.sync_pema_to_model(spherical=True)
-        elif chosen_ckpt == "half_pema":
-            opt.sync_half_pema_to_model(spherical=True)
-        else:
-            opt.restore_final_to_model()
-
-        # 7. Permanently fold 4-channel `DualSurface` into `embed.weight` & `lm_head.weight` (`0.000 s` eval cost)
-        model.fold_dual_surface_()
-
-        # 8. Split-B Exact Multi-Temperature `1/tau*` Calibration (`val_docs_b`, disjoint from Split-A)
-        best_tau = 1.0
-        val_b_bpb = best_bpb
-        val_b_bytes = 0
-        if bool(args.temp_cal) and len(val_docs_b) > 0:
-            tau_grid = [0.88, 0.91, 0.94, 0.96, 0.98, 1.00, 1.02, 1.04, 1.07, 1.10]
-            tau_bpbs, val_b_bytes = eval_static_val_bpb(
-                model, ctok, toks, cats_mmap, offs, val_docs_b, device, rank, world, use_ddp,
-                seq_len=T_final, fixed_N_loc=max_local_toks, taus=tau_grid, max_wins=eval_mw,
+        with M.uncompiled_blocks():
+            raw_bpb, val_a_bytes = eval_static_val_bpb(
+                model, ctok, toks, cats_mmap, offs, val_docs_a, device, rank, world, use_ddp,
+                seq_len=T_final, fixed_N_loc=0, max_wins=eval_mw,
             )
-            if rank == 0:
-                try:
-                    base_idx = tau_grid.index(1.00)
-                    base_b_bpb = tau_bpbs[base_idx]
-                    min_idx = int(np.argmin(tau_bpbs))
-                    if base_b_bpb - tau_bpbs[min_idx] >= 0.0001:
-                        best_tau = float(tau_grid[min_idx])
-                        val_b_bpb = float(tau_bpbs[min_idx])
-                    else:
-                        best_tau = 1.0
-                        val_b_bpb = float(base_b_bpb)
-                except Exception:
-                    traceback.print_exc()
-                    best_tau = 1.0
-            tau_t = torch.tensor([best_tau, val_b_bpb], dtype=torch.float32, device=device)
-            if use_ddp:
-                dist.broadcast(tau_t, src=0)
-            best_tau = float(tau_t[0].item())
-            val_b_bpb = float(tau_t[1].item())
-            if abs(best_tau - 1.0) > 1e-6:
-                with torch.no_grad():
-                    model.lm_head.weight.mul_(1.0 / best_tau)
-                    if bool(model.c.get("use_head_bias", False)) and getattr(model, "head_bias", None) is not None:
-                        model.head_bias.mul_(1.0 / best_tau)
+            cand_scores["raw_final"] = round(raw_bpb, 6)
+            best_name = "raw_final"
+            best_bpb = raw_bpb
+            avg_margin = 0.0001
 
-        # 9. Memorization Gap Telemetry (`[mem-gap]`: seen-train vs repo-disjoint holdout `<tool_args>` BPB)
-        seen_train_bpb, seen_bytes = eval_static_val_bpb(
-            model, ctok, toks, cats_mmap, offs, seen_train_probe, device, rank, world, use_ddp,
-            seq_len=T_final, fixed_N_loc=max_local_toks, max_wins=eval_mw,
-        )
+            if opt.swa_count >= 2:
+                if opt.sync_swa_to_model(spherical=False):
+                    bpb_pswa, _ = eval_static_val_bpb(
+                        model, ctok, toks, cats_mmap, offs, val_docs_a, device, rank, world, use_ddp,
+                        seq_len=T_final, fixed_N_loc=0, max_wins=eval_mw,
+                    )
+                    cand_scores["plain_swa"] = round(bpb_pswa, 6)
+                    if bpb_pswa < best_bpb - avg_margin:
+                        best_bpb = bpb_pswa
+                        best_name = "plain_swa"
+                if opt.sync_swa_to_model(spherical=True):
+                    bpb_sswa, _ = eval_static_val_bpb(
+                        model, ctok, toks, cats_mmap, offs, val_docs_a, device, rank, world, use_ddp,
+                        seq_len=T_final, fixed_N_loc=0, max_wins=eval_mw,
+                    )
+                    cand_scores["sph_swa"] = round(bpb_sswa, 6)
+                    if bpb_sswa < best_bpb - avg_margin:
+                        best_bpb = bpb_sswa
+                        best_name = "sph_swa"
+
+            if opt.pema_count > 0:
+                if opt.sync_pema_to_model(spherical=True):
+                    bpb_pema, _ = eval_static_val_bpb(
+                        model, ctok, toks, cats_mmap, offs, val_docs_a, device, rank, world, use_ddp,
+                        seq_len=T_final, fixed_N_loc=0, max_wins=eval_mw,
+                    )
+                    cand_scores["sph_pema"] = round(bpb_pema, 6)
+                    if bpb_pema < best_bpb - avg_margin:
+                        best_bpb = bpb_pema
+                        best_name = "sph_pema"
+                if opt.sync_half_pema_to_model(spherical=True):
+                    bpb_hpema, _ = eval_static_val_bpb(
+                        model, ctok, toks, cats_mmap, offs, val_docs_a, device, rank, world, use_ddp,
+                        seq_len=T_final, fixed_N_loc=0, max_wins=eval_mw,
+                    )
+                    cand_scores["half_pema"] = round(bpb_hpema, 6)
+                    if bpb_hpema < best_bpb - avg_margin:
+                        best_bpb = bpb_hpema
+                        best_name = "half_pema"
+
+            win_box = [best_name if rank == 0 else None]
+            if use_ddp:
+                dist.broadcast_object_list(win_box, src=0)
+            chosen_ckpt = win_box[0] or "raw_final"
+            if chosen_ckpt == "plain_swa":
+                opt.sync_swa_to_model(spherical=False)
+            elif chosen_ckpt == "sph_swa":
+                opt.sync_swa_to_model(spherical=True)
+            elif chosen_ckpt == "sph_pema":
+                opt.sync_pema_to_model(spherical=True)
+            elif chosen_ckpt == "half_pema":
+                opt.sync_half_pema_to_model(spherical=True)
+            else:
+                opt.restore_final_to_model()
+
+            # 7. Permanently fold 4-channel `DualSurface` into `embed.weight` & `lm_head.weight` (`0.000 s` eval cost)
+            model.fold_dual_surface_()
+
+            # 8. Split-B Repo-Disjoint 2-Fold OOS Calibration (`s_global` vs causal `hier_post_id_tau`)
+            cal_info = {
+                "mode": "disabled",
+                "s_global": 1.0,
+                "best_tau": 1.0,
+                "val_b_bpb": float(best_bpb),
+                "val_b_bytes": 0,
+            }
+            if bool(args.temp_cal) and len(val_docs_b) > 0:
+                cal_info = fit_oos_id_llr(
+                    model,
+                    ctok,
+                    toks,
+                    cats_mmap,
+                    offs,
+                    val_docs_b,
+                    doc_repo_keys,
+                    tagger.canon_lut,
+                    device,
+                    rank,
+                    world,
+                    use_ddp,
+                    seq_len=T_final,
+                    max_wins=eval_mw,
+                    allow_hier=bool(args.id_llr_cal),
+                    force_hier=bool(args.id_llr_force),
+                )
+            best_tau = float(cal_info["best_tau"])
+            val_b_bpb = float(cal_info["val_b_bpb"])
+            val_b_bytes = int(cal_info["val_b_bytes"])
+
+            # 9. Memorization Gap Telemetry (`[mem-gap]`: seen-train vs repo-disjoint holdout `<tool_args>` BPB)
+            seen_train_bpb, seen_bytes = eval_static_val_bpb(
+                model, ctok, toks, cats_mmap, offs, seen_train_probe, device, rank, world, use_ddp,
+                seq_len=T_final, fixed_N_loc=0, max_wins=eval_mw,
+            )
         mem_gap_bpb = val_b_bpb - seen_train_bpb
         post_s = time.perf_counter() - t_post0
 
@@ -3163,6 +3542,7 @@ def main():
                     "split_a_scores": cand_scores,
                     "split_a_bytes": int(val_a_bytes),
                     "best_tau": round(best_tau, 4),
+                    "calibration": cal_info,
                     "val_split_b_bpb": round(val_b_bpb, 6),
                     "split_b_bytes": int(val_b_bytes),
                     "seen_train_bpb": round(seen_train_bpb, 6),
@@ -3176,7 +3556,7 @@ def main():
                 with open(os.path.join(args.out, "train_summary.json"), "w", encoding="utf-8") as f:
                     json.dump(summary, f, indent=2)
                 print(
-                    f"[post-loop] ckpt={chosen_ckpt} scores={cand_scores} tau*={best_tau:.3f} "
+                    f"[post-loop] ckpt={chosen_ckpt} scores={cand_scores} cal={cal_info} "
                     f"val_splitB_bpb={val_b_bpb:.5f} post_s={post_s:.1f}s",
                     flush=True,
                 )

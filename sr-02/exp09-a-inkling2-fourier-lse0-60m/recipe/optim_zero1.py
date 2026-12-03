@@ -206,6 +206,7 @@ class ShardedInklingMuonH:
         head_surface_rows: torch.Tensor | None = None,
         head_row_eq: float = 0.15,
         head_valid_vocab: torch.Tensor | None = None,
+        fast_adam_lr_scale: float = 2.0,
     ):
         self.model = model
         self.ws = max(1, int(world_size))
@@ -229,6 +230,7 @@ class ShardedInklingMuonH:
         self.horizon_b2 = bool(horizon_b2)
         self.emb_wd = float(emb_wd)
         self.adam_lr_peak = max(1e-8, float(adam_lr))
+        self.fast_adam_lr_scale = float(fast_adam_lr_scale)
 
         self.step_num = 0
         self.cum_b1 = 1.0
@@ -343,7 +345,16 @@ class ShardedInklingMuonH:
 
         # 3. Zero-copy flat `adam_flat_buf` for `embed.weight` + non-2D params (`norms`, `sconv`, `scales`, `queries`)
         self.emb = model.embed.weight
-        self.non_2d = [p for p in model.parameters() if p.ndim != 2]
+        _fast_suffixes = ("msar_w12", "ve_gate_bias", "mlp_x0_gate", "canon_d_w")
+        self.slow_non_2d = []
+        self.fast_non_2d = []
+        for n, p in model.named_parameters():
+            if p.ndim != 2:
+                if n.endswith(_fast_suffixes):
+                    self.fast_non_2d.append(p)
+                else:
+                    self.slow_non_2d.append(p)
+        self.non_2d = [*self.slow_non_2d, *self.fast_non_2d]
         self.replicated_params = [self.emb, *self.non_2d]
         self.adam_flat_numel = sum(p.numel() for p in self.replicated_params)
         self.adam_flat_buf = torch.zeros(self.adam_flat_numel, dtype=torch.float32, device=self.dev)
@@ -382,8 +393,13 @@ class ShardedInklingMuonH:
         self._healthy_step = -1
 
     def _init_adam(self):
+        groups = [{"params": [self.emb], "lr_scale": 1.0}]
+        if self.slow_non_2d:
+            groups.append({"params": self.slow_non_2d, "lr_scale": 1.0})
+        if self.fast_non_2d:
+            groups.append({"params": self.fast_non_2d, "lr_scale": self.fast_adam_lr_scale})
         self.adam = torch.optim.Adam(
-            self.replicated_params,
+            groups,
             lr=0.0,
             betas=(self.adam_b1, self.adam_b2),
             eps=self.adam_eps,
@@ -669,7 +685,7 @@ class ShardedInklingMuonH:
             wd_c = self.emb_wd * min(1.0, float(adam_lr) / self.adam_lr_peak)
             self.emb.mul_(max(0.0, 1.0 - float(adam_lr) * wd_c))
         for grp in self.adam.param_groups:
-            grp["lr"] = float(adam_lr)
+            grp["lr"] = float(adam_lr) * float(grp.get("lr_scale", 1.0))
             grp["betas"] = (self.adam_b1, b2_head_eff)
         self.adam.step()
 
