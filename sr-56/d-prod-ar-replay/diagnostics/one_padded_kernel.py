@@ -15,6 +15,7 @@ def _ar1_padded_fwd(
     FUSE_LN: tl.constexpr,
     BLOCK_D: tl.constexpr,
     ROWS_PER_CTA: tl.constexpr,
+    CHUNK_RSTD: tl.constexpr = False,
 ):
     pid = tl.program_id(0)
     offs_d = tl.arange(0, BLOCK_D)
@@ -30,7 +31,15 @@ def _ar1_padded_fwd(
         row = row0 + r
         if row < N:
             p_raw = tl.load(P_ptr + row * stride_pn + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-            rstd_p = tl.rsqrt(tl.sum(p_raw * p_raw, axis=0) * inv_d + eps)
+            if CHUNK_RSTD:
+                ss = 0.
+                for d0 in range(0, D, 64):
+                    col = d0 + tl.arange(0, 64)
+                    part = tl.load(P_ptr + row * stride_pn + col, mask=col < D, other=0.).to(tl.float32)
+                    ss += tl.sum(part * part, axis=0)
+                rstd_p = tl.rsqrt(ss * inv_d + eps)
+            else:
+                rstd_p = tl.rsqrt(tl.sum(p_raw * p_raw, axis=0) * inv_d + eps)
             tl.store(RSTD_P_ptr + row, rstd_p)
             vp = p_raw * rstd_p
             lp = tl.sum(vp * q, axis=0)
