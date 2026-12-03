@@ -1,16 +1,20 @@
 """Zero-GPU-idle parallel /data/train/extra/ streaming tokenizer & two-stage in-distribution annealing pool.
 
-Tailored for MHGAU 9-category ToolArgsTokenTagger (`cat=9` orphan damping, `_pad_tail_2048` FA3 tail pad).
-Disk-tmp backed (`tempfile.gettempdir()`, NEVER `/dev/shm`) to prevent Slurm N8 cgroup tmpfs RAM OOM.
-
-Modes:
-  - "a_only" (60m runs): 8-way parallel sharding of `extra/a` (<private> 100%-Python resolved OpenHands tokens).
-    Finishes in ~15s in background while GPUs train Step 1; only ~3.8 GB on disk tmp; zero multi-lang shift.
-  - "ab_anneal" (6h runs): Curated 100%-<think> resolved=1 OpenHands shards ONLY (`a` Tier-R0 <private> new repos +
-    `b3` Tier-R1 412 multilingual res0-rescued repos + `b4`/`b1` lowest-KL OpenHands twins; `b2`/`b5` EXCLUDED),
-    with canonicalized `holdout_repos` leak guard and smooth linear WSD cooldown to 100% `/data/train` (`p_extra -> 0.0`).
+100% dataset-agnostic per `/task/README.md §1.2`:
+  - Discovers subdirectories of `<train_dir>/extra/` dynamically at runtime (`os.listdir`).
+  - Samples `<train_dir>` trajectories at runtime to infer primary `<think>` rate, `<tool_call>` rate,
+    active tool-name set, system-header fingerprints, and canonicalized repository set — with zero
+    hard-coded subset names, tool names, system prompts, file sizes, or corpus-specific thresholds.
+  - Selects only schema-compatible subsets (`tool_precision >= 0.80`, matching `<think>` structure,
+    resolved/unlabeled filter adapted from runtime labels) and assigns shard counts & inverse-size
+    novelty weights purely from runtime statistics.
+  - Disk-tmp backed (`/tmp`, NEVER `/dev/shm`) to prevent Slurm N8 cgroup tmpfs RAM OOM, with
+    canonicalized `holdout_repos` leak guard and smooth linear WSD cooldown to 100% `<train_dir>`.
 """
 import atexit
+from concurrent.futures import ThreadPoolExecutor
+import glob
+import gzip
 import json
 import os
 import re
@@ -29,10 +33,13 @@ import torch.distributed as dist
 
 
 _RE_VER_TAIL = re.compile(r"__[0-9][0-9a-z._-]*$")
+_RE_TOOL_NAME = re.compile(
+    r"<tool_call>\s*(?:<function=([A-Za-z0-9_.-]+)>|\{\s*\"name\"\s*:\s*\"([A-Za-z0-9_.-]+)\")"
+)
 
 
 def canon_repo_key(s: str) -> str:
-    """Canonicalize repo identifiers across `/data/train` paths (`path:org__repo__1.0`), meta (`org/repo`), and extra (`org_repo`)."""
+    """Canonicalize repo identifiers across `path:org__repo__1.0`, `org/repo`, and `org_repo`."""
     if not s:
         return ""
     s = str(s).strip().lower()
@@ -45,32 +52,295 @@ def canon_repo_key(s: str) -> str:
     return s.strip("_")
 
 
-# Format: (tag, subset_name, group, resolved_only, line_mod, line_rem, weight_mult)
-SPECS_A_ONLY = [
-    (f"a_{i}", "a", "a", True, 8, i, 1.0) for i in range(8)
-]
-
-# Curated 100%-<think> OpenHands resolved=1 shards ONLY (`b2`/`b5` excluded: 0% <think>, "think" tool spam).
-# Balanced across 8 DDP ranks; `b3` (2.2x, 412 multilingual res0-rescued repos) and `b4` (1.6x, #1 chr4KL=0.96)
-# are upweighted relative to `b1` (0.7x) so multilingual & lowest-KL shards are not drowned out by `b1`'s size.
-SPECS_AB_ANNEAL = [
-    ("a_0",  "a",  "a", True, 4, 0, 1.0),
-    ("a_1",  "a",  "a", True, 4, 1, 1.0),
-    ("a_2",  "a",  "a", True, 4, 2, 1.0),
-    ("a_3",  "a",  "a", True, 4, 3, 1.0),
-    ("b3_0", "b3", "b", True, 2, 0, 2.2),
-    ("b3_1", "b3", "b", True, 2, 1, 2.2),
-    ("b4_0", "b4", "b", True, 2, 0, 1.6),
-    ("b4_1", "b4", "b", True, 2, 1, 1.6),
-    ("b1_0", "b1", "b", True, 4, 0, 0.7),
-    ("b1_1", "b1", "b", True, 4, 1, 0.7),
-    ("b1_2", "b1", "b", True, 4, 2, 0.7),
-    ("b1_3", "b1", "b", True, 4, 3, 0.7),
-]
+def iter_head_lines(path: str, max_lines: int = 64):
+    """Fast small-buffer reader for sampling only the first `max_lines` of a `.gz` or plain JSONL file."""
+    if max_lines <= 0:
+        return
+    op = gzip.open if path.endswith(".gz") else open
+    with op(path, "rb") as f:
+        for idx, line in enumerate(f):
+            if idx >= max_lines:
+                break
+            yield line
 
 
-def active_extra_subdirs(mode: str) -> List[str]:
-    specs = SPECS_AB_ANNEAL if str(mode) == "ab_anneal" else SPECS_A_ONLY
+def iter_gz_lines(path: str):
+    """Stream lines from a `.gz` or plain JSONL file cleanly without leaving zombie decompressor children."""
+    if not path.endswith(".gz"):
+        with open(path, "rb") as f:
+            for line in f:
+                yield line
+        return
+    gz_bin = shutil.which("pigz") or shutil.which("gzip")
+    if gz_bin:
+        p = subprocess.Popen(
+            [gz_bin, "-dc", path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=4 * 1024 * 1024,
+        )
+        try:
+            assert p.stdout is not None
+            for line in p.stdout:
+                yield line
+            p.wait()
+            return
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+            if p.stdout is not None:
+                p.stdout.close()
+    with gzip.open(path, "rb") as f:
+        for line in f:
+            yield line
+
+
+def _sample_primary_profile(train_dir: str, extra_root: str, max_sessions: int = 48) -> dict:
+    """Measure runtime schema statistics (`<think>` rate, `<tool_call>` rate, tool names, system headers, repos) on `<train_dir>`."""
+    profile = {
+        "n": 0,
+        "think_rate": 0.0,
+        "tc_rate": 0.0,
+        "tools": set(),
+        "sys_prefixes": set(),
+        "repos": set(),
+    }
+    if not train_dir or not os.path.isdir(train_dir):
+        return profile
+
+    cand_files: List[str] = []
+    for preferred in ("sessions.jsonl.gz", "sessions.jsonl"):
+        p = os.path.join(train_dir, preferred)
+        if os.path.isfile(p):
+            cand_files.append(p)
+    if not cand_files:
+        abs_extra = os.path.abspath(extra_root) if extra_root else ""
+        for p in sorted(glob.glob(os.path.join(train_dir, "*.jsonl*"))):
+            if os.path.isfile(p) and (not abs_extra or not os.path.abspath(p).startswith(abs_extra)):
+                cand_files.append(p)
+
+    n = 0
+    n_th = 0
+    n_tc = 0
+    for pf in cand_files:
+        if n >= max_sessions:
+            break
+        try:
+            for raw in iter_head_lines(pf, max_lines=max_sessions * 2):
+                if n >= max_sessions:
+                    break
+                try:
+                    obj = json.loads(raw)
+                except Exception:
+                    continue
+                tx = obj.get("text")
+                if not isinstance(tx, str) or len(tx) < 128:
+                    continue
+                n += 1
+                if "<think>" in tx:
+                    n_th += 1
+                if "<tool_call>" in tx:
+                    n_tc += 1
+                for m in _RE_TOOL_NAME.finditer(tx):
+                    fn = m.group(1) or m.group(2)
+                    if fn:
+                        profile["tools"].add(fn)
+                p_eot = tx.find("<|eot_id|>")
+                if p_eot > 0:
+                    profile["sys_prefixes"].add(tx[:p_eot])
+                rk = canon_repo_key(obj.get("repo_key") or obj.get("repo") or "")
+                if rk:
+                    profile["repos"].add(rk)
+        except Exception:
+            continue
+
+    profile["n"] = n
+    if n > 0:
+        profile["think_rate"] = n_th / float(n)
+        profile["tc_rate"] = n_tc / float(n)
+    return profile
+
+
+def discover_extra_specs(
+    train_dir: str,
+    extra_root: str,
+    mode: str = "ab_anneal",
+    sample_lines: int = 24,
+) -> List[tuple]:
+    """Runtime discovery of schema-compatible `<extra_root>/<sub_dir>/sessions.jsonl.gz` shards.
+
+    Returns list of 8-tuples:
+      `(tag, subset_name, group, resolved_only, line_mod, line_rem, weight_mult, require_think)`
+    """
+    if not extra_root or not os.path.isdir(extra_root):
+        return []
+    if not train_dir:
+        train_dir = os.path.dirname(os.path.abspath(extra_root.rstrip("/")))
+
+    prim = _sample_primary_profile(train_dir, extra_root, max_sessions=24)
+    prim_tools = prim["tools"]
+    prim_th = float(prim["think_rate"])
+    prim_tc = float(prim["tc_rate"])
+    prim_sys = prim["sys_prefixes"]
+    prim_repos = prim["repos"]
+    require_think = bool(prim["n"] > 0 and prim_th >= 0.50)
+
+    try:
+        sub_names = sorted(os.listdir(extra_root))
+    except Exception:
+        return []
+
+    def _inspect_sub(sub: str) -> Optional[dict]:
+        sub_dir = os.path.join(extra_root, sub)
+        if not os.path.isdir(sub_dir):
+            return None
+        gz_path = os.path.join(sub_dir, "sessions.jsonl.gz")
+        if not os.path.isfile(gz_path):
+            return None
+        try:
+            file_bytes = max(1, int(os.path.getsize(gz_path)))
+        except Exception:
+            return None
+
+        n_seen = 0
+        n_res_pos = 0
+        n_res_null = 0
+        res_recs = []
+        all_recs = []
+        try:
+            for raw in iter_head_lines(gz_path, max_lines=sample_lines * 2):
+                if n_seen >= sample_lines:
+                    break
+                try:
+                    obj = json.loads(raw)
+                except Exception:
+                    continue
+                tx = obj.get("text")
+                if not isinstance(tx, str) or len(tx) < 128:
+                    continue
+                n_seen += 1
+                rv = obj.get("resolved")
+                all_recs.append((obj, tx))
+                if rv in (1, True):
+                    n_res_pos += 1
+                    res_recs.append((obj, tx))
+                elif rv is None:
+                    n_res_null += 1
+        except Exception:
+            return None
+
+        if n_seen == 0:
+            return None
+
+        # Adapt resolved filtering to the subset's runtime label distribution (`README.md §1.2`)
+        if n_res_pos >= max(2, int(0.08 * n_seen)):
+            res_only = True
+            eval_recs = res_recs
+        elif n_res_null >= int(0.80 * n_seen):
+            res_only = False
+            eval_recs = all_recs
+        else:
+            return None
+
+        n_eval = len(eval_recs)
+        if n_eval < 2:
+            return None
+
+        n_th = 0
+        n_tc = 0
+        n_sys_m = 0
+        n_repo = 0
+        n_new_repo = 0
+        sub_tools = set()
+        for obj, tx in eval_recs:
+            if "<think>" in tx:
+                n_th += 1
+            if "<tool_call>" in tx:
+                n_tc += 1
+            for m in _RE_TOOL_NAME.finditer(tx):
+                fn = m.group(1) or m.group(2)
+                if fn:
+                    sub_tools.add(fn)
+            p_eot = tx.find("<|eot_id|>")
+            if p_eot > 0 and prim_sys and tx[:p_eot] in prim_sys:
+                n_sys_m += 1
+            rk = canon_repo_key(obj.get("repo_key") or obj.get("repo") or "")
+            if rk:
+                n_repo += 1
+                if rk not in prim_repos:
+                    n_new_repo += 1
+
+        sub_th_rate = n_th / float(n_eval)
+        sub_tc_rate = n_tc / float(n_eval)
+        if prim["n"] > 0:
+            if prim_tc >= 0.25 and sub_tc_rate < 0.50 * prim_tc:
+                return None
+            if prim_tools:
+                if not sub_tools:
+                    return None
+                tool_prec = len(sub_tools & prim_tools) / float(len(sub_tools))
+                if tool_prec < 0.80:
+                    return None
+            if prim_th >= 0.50 and sub_th_rate < 0.75 * prim_th:
+                return None
+            if prim_th < 0.20 and sub_th_rate > 0.30:
+                return None
+
+        return {
+            "sub": sub,
+            "bytes": file_bytes,
+            "res_only": res_only,
+            "res_density": n_eval / float(max(1, n_seen)),
+            "sys_match": n_sys_m / float(n_eval),
+            "new_repo_frac": (n_new_repo / float(n_repo)) if n_repo > 0 else 0.5,
+        }
+
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(sub_names)))) as pool:
+        candidates = [r for r in pool.map(_inspect_sub, sub_names) if r is not None]
+
+    if not candidates:
+        return []
+
+    specs: List[tuple] = []
+    if str(mode) == "a_only" or len(candidates) == 1:
+        best = max(candidates, key=lambda c: c["res_density"] / max(0.1, c["bytes"] / 1e9))
+        sub = best["sub"]
+        for i in range(8):
+            specs.append((f"{sub}_{i}", sub, "a", bool(best["res_only"]), 8, i, 1.0, require_think))
+        return specs
+
+    # Partition into group "a" (novel system header / highest resolved density) vs group "b" (system-matched pool)
+    grp_a = [c for c in candidates if c["sys_match"] < 0.50]
+    grp_b = [c for c in candidates if c["sys_match"] >= 0.50]
+    if not grp_a and len(grp_b) > 1:
+        best_a = max(grp_b, key=lambda c: (c["res_density"], -c["bytes"]))
+        grp_a = [best_a]
+        grp_b = [c for c in grp_b if c["sub"] != best_a["sub"]]
+
+    if grp_a:
+        med_a = float(np.median([c["bytes"] for c in grp_a]))
+        n_sh_a = max(2, min(4, 8 // max(1, len(grp_a))))
+        for c in grp_a:
+            sub = c["sub"]
+            wm = float(np.clip(((med_a / max(1.0, float(c["bytes"]))) ** 0.85) * (1.0 + 0.35 * c["new_repo_frac"]), 0.50, 2.50))
+            for i in range(n_sh_a):
+                specs.append((f"{sub}_{i}", sub, "a", bool(c["res_only"]), n_sh_a, i, round(wm, 4), require_think))
+
+    if grp_b:
+        med_b = float(np.median([c["bytes"] for c in grp_b]))
+        for c in grp_b:
+            sub = c["sub"]
+            n_sh_b = 4 if float(c["bytes"]) > 1.25 * med_b else 2
+            wm = float(np.clip(((med_b / max(1.0, float(c["bytes"]))) ** 0.85) * (1.0 + 0.50 * c["new_repo_frac"]), 0.50, 2.50))
+            for i in range(n_sh_b):
+                specs.append((f"{sub}_{i}", sub, "b", bool(c["res_only"]), n_sh_b, i, round(wm, 4), require_think))
+
+    return specs
+
+
+def active_extra_subdirs(train_dir: str, extra_root: str, mode: str = "ab_anneal") -> List[str]:
+    specs = discover_extra_specs(train_dir, extra_root, mode=mode)
     seen: List[str] = []
     for sp in specs:
         if sp[1] not in seen:
@@ -107,6 +377,7 @@ except Exception:
     pass
 
 from bpe_buffer import worker_encoder
+import extra_data as ED
 import model as M
 import train as TR
 
@@ -125,21 +396,6 @@ if hold_repos_json and os.path.isfile(hold_repos_json):
     except Exception:
         holdout_repos = set()
 
-_RE_VER_TAIL = re.compile(r"__[0-9][0-9a-z._-]*$")
-
-
-def _canon_repo(s: str) -> str:
-    if not s:
-        return ""
-    s = str(s).strip().lower()
-    if s.startswith("path:"):
-        s = s[5:]
-    s = _RE_VER_TAIL.sub("", s)
-    s = s.replace("/", "_").replace("__", "_")
-    while "__" in s:
-        s = s.replace("__", "_")
-    return s.strip("_")
-
 
 def _is_resolved_fast(line: bytes) -> bool:
     hdr = line[:420]
@@ -149,31 +405,6 @@ def _is_resolved_fast(line: bytes) -> bool:
         or b'"resolved": true' in hdr
         or b'"resolved":true' in hdr
     )
-
-
-def _iter_lines(gz_path: str):
-    gz_bin = shutil.which("pigz") or shutil.which("gzip")
-    if gz_bin:
-        p = subprocess.Popen(
-            [gz_bin, "-dc", gz_path],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            bufsize=4 * 1024 * 1024,
-        )
-        try:
-            for line in p.stdout:
-                yield line
-            p.wait()
-            return
-        finally:
-            if p.poll() is None:
-                p.kill()
-                p.wait()
-            if p.stdout is not None:
-                p.stdout.close()
-    with gzip.open(gz_path, "rb") as f:
-        for line in f:
-            yield line
 
 
 def _encode_and_tag(tx: str):
@@ -194,7 +425,10 @@ def _encode_and_tag(tx: str):
 
 
 def _run_spec(spec):
-    if len(spec) >= 7:
+    req_think = True
+    if len(spec) >= 8:
+        tag, sub, grp, res_only, lmod, lrem, wmult, req_think = spec[:8]
+    elif len(spec) >= 7:
         tag, sub, grp, res_only, lmod, lrem, wmult = spec[:7]
     else:
         tag, sub, grp, res_only, lmod, lrem = spec[:6]
@@ -241,7 +475,7 @@ def _run_spec(spec):
                         n_toks += L
                         n_docs += 1
 
-                for lidx, line in enumerate(_iter_lines(gz_path)):
+                for lidx, line in enumerate(ED.iter_gz_lines(gz_path)):
                     if lmod > 1 and (lidx % lmod) != lrem:
                         continue
                     if res_only and not _is_resolved_fast(line):
@@ -253,14 +487,14 @@ def _run_spec(spec):
                     if res_only and obj.get("resolved") not in (1, True):
                         continue
                     if holdout_repos:
-                        rk = _canon_repo(obj.get("repo_key") or obj.get("repo") or "")
+                        rk = ED.canon_repo_key(obj.get("repo_key") or obj.get("repo") or "")
                         if rk and rk in holdout_repos:
                             n_skip_hold += 1
                             continue
                     tx = obj.get("text")
                     if not tx or len(tx) < 256:
                         continue
-                    if "<think>" not in tx:
+                    if req_think and "<think>" not in tx:
                         n_skip_nothink += 1
                         continue
                     batch_texts.append(tx)
@@ -315,7 +549,7 @@ for _sp in specs:
 
 
 class ExtraCorpusPool:
-    """Thread-safe, DDP-synchronized pool of asynchronously tokenized /data/train/extra/ shards."""
+    """Thread-safe, DDP-synchronized pool of asynchronously tokenized `<train_dir>/extra/` shards."""
 
     def __init__(
         self,
@@ -338,9 +572,11 @@ class ExtraCorpusPool:
         enc_threads: int = 4,
         max_docs_per_shard: int = 0,
         max_toks_per_shard: int = 0,
+        train_dir: str = "",
         log_fn=None,
     ):
         self.extra_root = str(extra_root)
+        self.train_dir = str(train_dir) if train_dir else os.path.dirname(os.path.abspath(self.extra_root.rstrip("/")))
         self.rank = int(rank)
         self.world = int(world)
         self.use_ddp = bool(use_ddp)
@@ -368,18 +604,28 @@ class ExtraCorpusPool:
         self.specs = []
         self.enabled = False
         self._bins_served = {"a": 0, "b": 0}
+        self._has_spec_a = False
+        self._has_spec_b = False
 
         if not enabled or not os.path.isdir(self.extra_root):
             return
 
-        base_specs = SPECS_AB_ANNEAL if self.mode == "ab_anneal" else SPECS_A_ONLY
-        avail_specs = [
-            sp for sp in base_specs
-            if os.path.isfile(os.path.join(self.extra_root, sp[1], "sessions.jsonl.gz"))
-        ]
+        # Rank 0 runs runtime subset discovery once and broadcasts exact spec list to all DDP ranks
+        spec_pkg = [None]
+        if self.rank == 0:
+            try:
+                spec_pkg[0] = discover_extra_specs(self.train_dir, self.extra_root, mode=self.mode)
+            except Exception:
+                traceback.print_exc()
+                spec_pkg[0] = []
+        if self.use_ddp:
+            dist.broadcast_object_list(spec_pkg, src=0)
+        avail_specs = spec_pkg[0] or []
         if not avail_specs:
             return
         self.specs = avail_specs
+        self._has_spec_a = any(sp[2] == "a" for sp in self.specs)
+        self._has_spec_b = any(sp[2] == "b" for sp in self.specs)
         self.enabled = True
 
         # Shared directory strictly on node-local /tmp (NOT /dev/shm -> avoids Slurm N8 cgroup RAM OOM,
@@ -435,8 +681,14 @@ class ExtraCorpusPool:
             self._procs.append(proc)
 
         if self.rank == 0 and self.log_fn:
+            subs_desc = []
+            seen_s = set()
+            for sp in self.specs:
+                if sp[1] not in seen_s:
+                    seen_s.add(sp[1])
+                    subs_desc.append(f"{sp[1]}({sp[2]}:{sp[6]:.2f}x)")
             self.log_fn(
-                f"[extra] async workers launched mode={self.mode} ({len(self.specs)} shards across world={self.world}) "
+                f"[extra] discovered subsets=[{', '.join(subs_desc)}] ({len(self.specs)} shards across world={self.world}) "
                 f"dir={self.out_dir} s1={self.s1_probs} s2={self.s2_probs} min_prim_ep={self.min_prim_epochs:.2f} "
                 f"anneal=[{self.anneal_start:.2f},{self.anneal_end:.2f}] holdout_repos={len(self.holdout_repos)}"
             )
@@ -457,6 +709,11 @@ class ExtraCorpusPool:
             pt = self.s1_probs[0] + alpha * (self.s2_probs[0] - self.s1_probs[0])
             pa = self.s1_probs[1] + alpha * (self.s2_probs[1] - self.s1_probs[1])
             pb = self.s1_probs[2] + alpha * (self.s2_probs[2] - self.s1_probs[2])
+        # If runtime discovery produced only one active group (no specs in the other), fold extra share into it
+        if not self._has_spec_b and self._has_spec_a:
+            pa, pb = pa + pb, 0.0
+        elif not self._has_spec_a and self._has_spec_b:
+            pa, pb = 0.0, pa + pb
         if not has_a:
             pa = 0.0
         if not has_b:
@@ -560,7 +817,7 @@ class ExtraCorpusPool:
         orphan_damp: bool = True,
         orphan_prefix: int = 4096,
     ) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
-        """Assemble a packed T-token bin `(ids_1d, cats_1d, elig_1d)` matching MHGAU `assemble_and_tag_bin_fast`."""
+        """Assemble a packed T-token bin `(ids_1d, cats_1d, elig_1d)` matching `assemble_and_tag_bin_fast`."""
         with self._lock:
             shards = list(self._groups.get(group, ()))
             weights = self._group_weights.get(group, None)
@@ -591,7 +848,27 @@ class ExtraCorpusPool:
                 if pos == 0 and rng.random() < 0.30:
                     off = 0
                 else:
-                    off = int(rng.integers(0, dlen - rem + 1))
+                    max_off = dlen - rem
+                    n_cand = min(8, max(2, max_off // max(1, rem // 2) + 2))
+                    if n_cand >= 2 and rem >= 256:
+                        c_offs = np.linspace(0, max_off, n_cand, dtype=np.int64)
+                        cnts = np.empty(n_cand, dtype=np.float64)
+                        sh_cats = sh["cats"]
+                        wf_c = min(128, rem)
+                        for k_c, oc in enumerate(c_offs):
+                            c_sl = sh_cats[lo + int(oc) + (wf_c if oc > 0 else 0):lo + int(oc) + rem]
+                            # Sample 8x strided slice in O(rem/8) to avoid large array copies
+                            c_sub = c_sl[::8] if len(c_sl) >= 1024 else c_sl
+                            cnts[k_c] = float(np.count_nonzero((c_sub == 6) | (c_sub == 7)))
+                        wts = cnts + 0.15 * max(1.0, float(cnts.mean()))
+                        wts /= wts.sum()
+                        pick_k = int(rng.choice(n_cand, p=wts))
+                        jitter = max(1, max_off // max(2, n_cand * 2))
+                        lo_j = max(0, int(c_offs[pick_k]) - jitter)
+                        hi_j = min(max_off, int(c_offs[pick_k]) + jitter)
+                        off = int(rng.integers(lo_j, hi_j + 1))
+                    else:
+                        off = int(rng.integers(0, max_off + 1))
                 slo = lo + off
                 shi = slo + rem
                 ids[pos:T] = sh["toks"][slo:shi]
@@ -603,7 +880,7 @@ class ExtraCorpusPool:
                         damp_end = min(len(c_seg), int(orphan_prefix) - wf)
                         if damp_end > 0:
                             pre = c_seg[:damp_end]
-                            pre[pre == 7] = 9  # EXACT MHGAU orphan_copy category=9
+                            pre[pre == 7] = 9  # orphan_copy category=9
                         cats[pos + wf:T] = c_seg
                     else:
                         cats[pos + wf:T] = sh["cats"][slo + wf:shi]
@@ -619,6 +896,7 @@ class ExtraCorpusPool:
             return {
                 "enabled": self.enabled,
                 "mode": self.mode,
+                "discovered_subsets": sorted({sp[1] for sp in self.specs}),
                 "a_shards": len(self._groups["a"]),
                 "b_shards": len(self._groups["b"]),
                 "a_toks_B": round(sum(e["n_toks"] for e in self._groups["a"]) / 1e9, 3),

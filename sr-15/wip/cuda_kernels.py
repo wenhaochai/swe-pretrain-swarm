@@ -20,6 +20,7 @@ import lexical as LEX
 
 CE_BLOCK_SIZE = 256
 CE_VEC_WIDTH = 8
+_ASYM_SC_ZERO = 23.0 / (1.0 + float(__import__("math").exp(-5.0 / 7.5)))
 _CE_KERNEL_CACHE = {}
 _CE_FORCE_FALLBACK = False
 
@@ -34,13 +35,53 @@ struct __align__(16) U4BF16 {
 
 #define CEIL_DIV(M, N) (((M) + (N) - 1) / (N))
 
+constexpr float ASYM_SC_SCALE = 23.0f;
+constexpr float ASYM_SC_SHIFT = 5.0f;
+constexpr float ASYM_SC_INV_TEMP = 1.0f / 7.5f;
+constexpr float ASYM_SC_DERIV_SCALE = 23.0f / 7.5f;
+constexpr float ASYM_SC_ZERO = 15.19779109954834f;
+
+__device__ __forceinline__ float apply_sc1(float u) {
+    if (HAS_ASYM_SOFTCAP) {
+        float s = 1.0f / (1.0f + __expf(-(u + ASYM_SC_SHIFT) * ASYM_SC_INV_TEMP));
+        return ASYM_SC_SCALE * s - ASYM_SC_ZERO;
+    }
+    return u;
+}
+
 __device__ __forceinline__ float2 read_pair(__nv_bfloat162 z, const float* head_bias, int c) {
     float2 f = __bfloat1622float2(z);
     if (HAS_HEAD_BIAS) {
         f.x += head_bias[c];
         f.y += head_bias[c + 1];
     }
+    if (HAS_ASYM_SOFTCAP) {
+        f.x = apply_sc1(f.x);
+        f.y = apply_sc1(f.y);
+    }
     return f;
+}
+
+__device__ __forceinline__ void read_pair_val_deriv(
+    __nv_bfloat162 z, const float* head_bias, int c, float2& val, float2& deriv
+) {
+    float2 u = __bfloat1622float2(z);
+    if (HAS_HEAD_BIAS) {
+        u.x += head_bias[c];
+        u.y += head_bias[c + 1];
+    }
+    if (HAS_ASYM_SOFTCAP) {
+        float sx = 1.0f / (1.0f + __expf(-(u.x + ASYM_SC_SHIFT) * ASYM_SC_INV_TEMP));
+        float sy = 1.0f / (1.0f + __expf(-(u.y + ASYM_SC_SHIFT) * ASYM_SC_INV_TEMP));
+        val.x = ASYM_SC_SCALE * sx - ASYM_SC_ZERO;
+        val.y = ASYM_SC_SCALE * sy - ASYM_SC_ZERO;
+        deriv.x = ASYM_SC_DERIV_SCALE * sx * (1.0f - sx);
+        deriv.y = ASYM_SC_DERIV_SCALE * sy * (1.0f - sy);
+    } else {
+        val = u;
+        deriv.x = 1.0f;
+        deriv.y = 1.0f;
+    }
 }
 
 extern "C" __global__ __launch_bounds__(BLOCK_SIZE, MIN_BLOCKS)
@@ -178,6 +219,7 @@ void dense_ce_online_bf16_inplace_kernel(
         if (HAS_HEAD_BIAS) {
             z_t += head_bias[tgt_i];
         }
+        z_t = apply_sc1(z_t);
         float nll_t = lse - z_t;
         float nll_eff = nll_t;
         if (has_conj) {
@@ -185,6 +227,7 @@ void dense_ce_online_bf16_inplace_kernel(
             if (HAS_HEAD_BIAS) {
                 z_c += head_bias[conj_i];
             }
+            z_c = apply_sc1(z_c);
             nll_eff = (1.0f - b_eff) * nll_t + b_eff * (lse - z_c);
         }
         w_losses[row] = w_i * nll_eff;
@@ -207,9 +250,10 @@ void dense_ce_online_bf16_inplace_kernel(
             #pragma unroll
             for (int k = 0; k < 4; k++) {
                 int c0 = idx + 2 * k;
-                float2 f2 = read_pair(b2[k], head_bias, c0);
-                float g0 = scale * __expf(f2.x - lse) - ((c0 == tgt_i) ? tgt_sub : 0.0f) - ((c0 == conj_i) ? conj_sub : 0.0f);
-                float g1 = scale * __expf(f2.y - lse) - (((c0 + 1) == tgt_i) ? tgt_sub : 0.0f) - (((c0 + 1) == conj_i) ? conj_sub : 0.0f);
+                float2 f2, d2;
+                read_pair_val_deriv(b2[k], head_bias, c0, f2, d2);
+                float g0 = (scale * __expf(f2.x - lse) - ((c0 == tgt_i) ? tgt_sub : 0.0f) - ((c0 == conj_i) ? conj_sub : 0.0f)) * d2.x;
+                float g1 = (scale * __expf(f2.y - lse) - (((c0 + 1) == tgt_i) ? tgt_sub : 0.0f) - (((c0 + 1) == conj_i) ? conj_sub : 0.0f)) * d2.y;
                 out_b2[k] = __floats2bfloat162_rn(g0, g1);
             }
             *reinterpret_cast<U4BF16*>(&row_ptr[idx]) = out_u;
@@ -233,8 +277,8 @@ def _ensure_cuda_include_dirs():
     return inc or ["/usr/local/cuda/include"]
 
 
-def get_dense_bf16_ce_kernel(vocab_size: int, has_head_bias: bool = False):
-    """Compiles and caches the SM90 396-CTA in-place 1-pass Online-Softmax BF16+FP32-Prior HomoConj-CE kernel."""
+def get_dense_bf16_ce_kernel(vocab_size: int, has_head_bias: bool = False, has_asym_softcap: bool = False):
+    """Compiles and caches the SM90 396-CTA in-place 1-pass Online-Softmax BF16+FP32-Prior+AsymSoftcap HomoConj-CE kernel."""
     if _CE_FORCE_FALLBACK or not torch.cuda.is_available():
         return None
     major, _ = torch.cuda.get_device_capability()
@@ -242,7 +286,8 @@ def get_dense_bf16_ce_kernel(vocab_size: int, has_head_bias: bool = False):
         return None
     dev_idx = torch.cuda.current_device()
     hb_flag = bool(has_head_bias)
-    key = (dev_idx, vocab_size, hb_flag)
+    sc_flag = bool(has_asym_softcap)
+    key = (dev_idx, vocab_size, hb_flag, sc_flag)
     if key in _CE_KERNEL_CACHE:
         return _CE_KERNEL_CACHE[key]
 
@@ -257,6 +302,7 @@ def get_dense_bf16_ce_kernel(vocab_size: int, has_head_bias: bool = False):
         min_blocks = 3 if (major >= 9 and smem_elems <= 32768) else 2
         decls = (
             f"constexpr bool HAS_HEAD_BIAS = {1 if hb_flag else 0};\n"
+            f"constexpr bool HAS_ASYM_SOFTCAP = {1 if sc_flag else 0};\n"
             f"constexpr int VOCAB_SIZE = {vocab_size};\n"
             f"constexpr int BLOCK_SIZE = {CE_BLOCK_SIZE};\n"
             f"constexpr int SMEM_ELEMS = {smem_elems};\n"
@@ -286,6 +332,7 @@ class DenseBF16CEWorkspace:
     def __init__(
         self, chunk: int, vocab: int, hidden: int, device: torch.device,
         world: int = 1, alloc_wgrad: bool = True, surf_rows=None, head_bias=None,
+        use_asym_softcap: bool = False,
     ):
         self.chunk = int(chunk)
         self.vocab = int(vocab)
@@ -295,6 +342,7 @@ class DenseBF16CEWorkspace:
         self.head_per_rank = (self.vocab + self.world - 1) // self.world
         self.vocab_pad = self.head_per_rank * self.world
         self.alloc_wgrad = bool(alloc_wgrad)
+        self.use_asym_softcap = bool(use_asym_softcap)
         act_dt = torch.bfloat16 if device.type == "cuda" else torch.float32
         self.buf_bf16 = torch.empty((chunk, vocab), dtype=act_dt, device=device)
         self.w_losses = torch.empty((chunk,), dtype=torch.float32, device=device)
@@ -357,9 +405,12 @@ class DenseBF16CEWorkspace:
             assert head_bias.numel() == self.vocab, f"head_bias numel {head_bias.numel()} != vocab {self.vocab}"
             self.head_bias_f32 = head_bias.detach().to(device=self.device, dtype=torch.float32).contiguous()
 
+    def set_asym_softcap(self, enabled: bool):
+        self.use_asym_softcap = bool(enabled)
+
 
 class FusedDenseBF16CE(torch.autograd.Function):
-    """Streaming In-Place BF16+FP32-Prior 396-CTA 100%-SMEM 1-Pass Online-Softmax HomoConj-CE -> Async `reduce_scatter`."""
+    """Streaming In-Place BF16+FP32-Prior+AsymSoftcap 396-CTA 100%-SMEM 1-Pass Online-Softmax HomoConj-CE -> Async `reduce_scatter`."""
 
     @staticmethod
     def forward(
@@ -371,8 +422,9 @@ class FusedDenseBF16CE(torch.autograd.Function):
         V, D = W_bf16.shape
         N = h.shape[0]
         has_hb = ws.head_bias_f32 is not None
+        use_sc = bool(getattr(ws, "use_asym_softcap", False))
         kern_info = (
-            get_dense_bf16_ce_kernel(V, has_head_bias=has_hb)
+            get_dense_bf16_ce_kernel(V, has_head_bias=has_hb, has_asym_softcap=use_sc)
             if (h.is_cuda and h.dtype == torch.bfloat16)
             else None
         )
@@ -427,9 +479,15 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 tc = tgt[i:i + m]
                 wc = w[i:i + m]
                 ac = a_mask[i:i + m]
-                lf = buf_c.float()
+                uf = buf_c.float()
                 if has_hb:
-                    lf = lf + ws.head_bias_f32.unsqueeze(0)
+                    uf = uf + ws.head_bias_f32.unsqueeze(0)
+                if use_sc:
+                    sf = torch.sigmoid((uf + 5.0) * (1.0 / 7.5))
+                    lf = 23.0 * sf - _ASYM_SC_ZERO
+                else:
+                    sf = None
+                    lf = uf
                 logp = F.log_softmax(lf, dim=-1)
                 nll_t = F.nll_loss(logp, tc, reduction="none")
                 g_f = logp.exp()
@@ -447,6 +505,8 @@ class FusedDenseBF16CE(torch.autograd.Function):
                     g_f.scatter_add_(1, tc[:, None], torch.full((m, 1), -1.0, device=lf.device, dtype=torch.float32))
                 loss = loss + (nll_eff * wc).sum()
                 a_nll = a_nll + (nll_t * ac).sum()
+                if sf is not None:
+                    g_f.mul_((23.0 / 7.5) * sf * (1.0 - sf))
                 g_f.mul_((wc * inv_w)[:, None])
                 buf_c.copy_(g_f.to(buf_c.dtype))
 
@@ -507,7 +567,11 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
     global _CE_FORCE_FALLBACK
     local_ok = 1
     try:
-        if get_dense_bf16_ce_kernel(vocab, False) is None or get_dense_bf16_ce_kernel(vocab, True) is None:
+        if any(
+            get_dense_bf16_ce_kernel(vocab, hb_f, sc_f) is None
+            for hb_f in (False, True)
+            for sc_f in (False, True)
+        ):
             local_ok = 0
         else:
             gen = torch.Generator(device=device).manual_seed(12345)
@@ -527,39 +591,45 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
             w_mean = w.sum()
             ws = DenseBF16CEWorkspace(512, vocab, hidden, device, world=1)
 
-            for use_hb in (False, True):
-                ws.set_head_bias(hb_test if use_hb else None)
-                for beta_conj in (0.0, 0.10):
-                    h1 = h.detach().clone().requires_grad_(True)
-                    stats = [torch.zeros((), device=device), torch.zeros((), device=device)]
-                    loss1 = FusedDenseBF16CE.apply(
-                        h1, W, tgt, w, a_mask, w_mean, None, 1.0, ws, None, None, stats,
-                        conj if beta_conj > 0.0 else None, beta_conj, True,
-                    )
-                    loss1.backward()
+            for use_sc in (False, True):
+                ws.set_asym_softcap(use_sc)
+                for use_hb in (False, True):
+                    ws.set_head_bias(hb_test if use_hb else None)
+                    for beta_conj in (0.0, 0.10):
+                        h1 = h.detach().clone().requires_grad_(True)
+                        stats = [torch.zeros((), device=device), torch.zeros((), device=device)]
+                        loss1 = FusedDenseBF16CE.apply(
+                            h1, W, tgt, w, a_mask, w_mean, None, 1.0, ws, None, None, stats,
+                            conj if beta_conj > 0.0 else None, beta_conj, True,
+                        )
+                        loss1.backward()
 
-                    h2 = h.detach().float().clone().requires_grad_(True)
-                    W2 = W.detach().float().clone().requires_grad_(True)
-                    logits2 = h2 @ W2.t()
-                    if use_hb:
-                        logits2 = logits2 + hb_test.unsqueeze(0)
-                    logp2 = F.log_softmax(logits2, dim=-1)
-                    nll_t2 = F.nll_loss(logp2, tgt, reduction="none")
-                    if beta_conj > 0.0:
-                        has_c = (conj >= 0) & (conj < vocab) & (conj != tgt)
-                        nll_c2 = F.nll_loss(logp2, conj.clamp(min=0, max=vocab - 1), reduction="none")
-                        nll2 = torch.where(has_c, (1.0 - beta_conj) * nll_t2 + beta_conj * nll_c2, nll_t2)
-                    else:
-                        nll2 = nll_t2
-                    loss2 = (nll2 * w).sum() / w_mean.clamp(min=1.0)
-                    loss2.backward()
+                        h2 = h.detach().float().clone().requires_grad_(True)
+                        W2 = W.detach().float().clone().requires_grad_(True)
+                        logits2 = h2 @ W2.t()
+                        if use_hb:
+                            logits2 = logits2 + hb_test.unsqueeze(0)
+                        if use_sc:
+                            logits2 = 23.0 * torch.sigmoid((logits2 + 5.0) * (1.0 / 7.5)) - _ASYM_SC_ZERO
+                        logp2 = F.log_softmax(logits2, dim=-1)
+                        nll_t2 = F.nll_loss(logp2, tgt, reduction="none")
+                        if beta_conj > 0.0:
+                            has_c = (conj >= 0) & (conj < vocab) & (conj != tgt)
+                            nll_c2 = F.nll_loss(logp2, conj.clamp(min=0, max=vocab - 1), reduction="none")
+                            nll2 = torch.where(has_c, (1.0 - beta_conj) * nll_t2 + beta_conj * nll_c2, nll_t2)
+                        else:
+                            nll2 = nll_t2
+                        loss2 = (nll2 * w).sum() / w_mean.clamp(min=1.0)
+                        loss2.backward()
 
-                    l_err = abs(float(loss1.item()) - float(loss2.item()))
-                    a_err = abs(float(stats[0].item()) - float((nll_t2 * a_mask).sum().item()))
-                    gh_rel = float((h1.grad.float() - h2.grad).norm() / h2.grad.norm().clamp(min=1e-8))
-                    gw_rel = float((ws.gW_fp32 - W2.grad).norm() / W2.grad.norm().clamp(min=1e-8))
-                    if not (l_err < 1.5e-2 and a_err < 2.5e-1 and gh_rel < 2e-2 and gw_rel < 2e-2):
-                        local_ok = 0
+                        l_err = abs(float(loss1.item()) - float(loss2.item()))
+                        a_err = abs(float(stats[0].item()) - float((nll_t2 * a_mask).sum().item()))
+                        gh_rel = float((h1.grad.float() - h2.grad).norm() / h2.grad.norm().clamp(min=1e-8))
+                        gw_rel = float((ws.gW_fp32 - W2.grad).norm() / W2.grad.norm().clamp(min=1e-8))
+                        if not (l_err < 1.5e-2 and a_err < 2.5e-1 and gh_rel < 2e-2 and gw_rel < 2e-2):
+                            local_ok = 0
+                            break
+                    if not local_ok:
                         break
                 if not local_ok:
                     break

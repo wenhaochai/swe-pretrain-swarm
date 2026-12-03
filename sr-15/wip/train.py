@@ -1,19 +1,20 @@
-"""Group A (`sr-15/exp11`): Unlooped Wide-16L `FA3SinkAttn` + `Carrier-RoPE` + `Hydra-Src0` + `x0_ve` + `AtomBridge` + `MSAR-12` + `Canon-D@3.0x` + `<tool_args>` `lse=0` Prior Trainer.
+"""Group A (`sr-15/exp11`): Unlooped 16L `FA3SinkAttn` + `SublayerScale(2.0, 0.5)` + `asym_prebias` Softcap + `prop_exact` + `2:1` GQA + `Hydra-Src0` + `x0_ve` + `AtomBridge` + `MSAR-12` + `Canon-D@3.0x` + `<tool_args>` `lse=0` Prior Trainer.
 
 Faithful scaled unlooped Inkling 2 Mini (`/opt/start/arch/inkling_2_mini`, Apache-2.0) on `/data/train` + `/data/train/extra/` ONLY with:
   - Native Hopper SM90 `FA3SinkAttn` (`inkling_fa3_attn.py`): exact single-pass FlashAttention-3 composition with
     Inkling's per-token `sinks` (`v_sink = 0`) + orthogonal `head_dim` split (`[0:32]` `<eos>`-isolated `Carrier-RoPE`
     on SWA-1024 / `NoPE` on Full-32K; `[32:64]` `100% NoPE` + `(2-gram, 3-gram)` `AtomBridge` induction prior + `x0_ve`).
-  - Unseen-repo CRN validated incremental stack (`R3 + R4 + R5`, `4` paired seeds, zero `/data/dev` reads):
-    1. `<eos>`-isolated `{2, 3}`-gram `HydraLexicalMemory` as `BlockAttnRes` Depth Source 0 (`--use_hydra_mem 1`, `-0.01620` BPB `4/4` seeds)
+  - Unseen-repo CRN validated incremental stack (`R3 + R4 + R5 + R6 + R6C`, `4` paired seeds, zero `/data/dev` reads):
+    1. `<eos>`-isolated `{2, 3}`-gram `HydraLexicalMemory` as `BlockAttnRes` Depth Source 0 (`--use_hydra_mem 1`, `4/4` seeds)
     2. Boundary `MSAR-12` (`--use_boundary_msar 1`) + `Canon-D@3.0x` (`--use_canon_d 1 --canon_d_lr_scale 3.0`)
-    3. `<tool_args>` `lse=0` Laplace log-marginal `head_bias` (`--use_args_lse0_prior 1 --args_prior_mpt 8.0`)
-       computed strictly on repo-disjoint native `/data/train` docs with SM90 `HAS_HEAD_BIAS` FP32 `read_pair` in 64 KiB BF16 SMEM CE
-    4. Post-tournament unseen-repo convex `inv_tau` readout calibration (`--calibrate_inv_tau 1`)
-  - Zero-padding 8-GPU `ShardedInklingMuonH` geometry (`L=16, loop_passes=1, D=1280, inter=3840, H=20/KV=4x64, full_attn_every=4, block=4`:
-    `0.0%` bucket padding across all canonical 2D buckets, `4` global `Full-32K` retrieval layers `L3,L7,L11,L15`)
-  - Pre-CUDA 64-worker forked fused setup + `system_bodies` macros + `--repo_norm_q 0` + `>=0.85`-primary-epoch-gated `ExtraCorpusPool` (`ab_anneal` `[0.58, 0.76]`)
-  - Constant-`N_loc` (`32,768`) 2-Stage schedule (`16Kx16x1 -> 32Kx8x1`, `--stage3_double_batch 0`) + Linear WSD (`0.22`) + Re-origined Post-Extra PEMA / Sphere-SWA tournament
+    3. `SublayerScale(2.0, 0.5)` (`--use_sublayer_scale 1`, `4/4` seeds `-0.01455` cal BPB) + `asym_prebias` Asymmetric Sigmoid
+       Logit Softcap (`23 * sigmoid((u + 5) / 7.5) - sc0` on `u = z + head_bias`, fused into SM90 `FusedDenseBF16CE`, `4/4` seeds `-0.01737` cal BPB)
+    4. `<tool_args>`-proportional `prop_exact` multi-window session sampling (`--win_prop_exact 1 --win_prop_alpha 0.15`, `4/4` seeds `-0.4207` vs uniform; `-0.0654` cal BPB full stack vs `R6_0_ctrl`)
+    5. `<tool_args>` `lse=0` Laplace log-marginal `head_bias` (`--use_args_lse0_prior 1 --args_prior_mpt 8.0`) + `head_out_scale` convex `inv_tau` calibration
+  - Zero-padding, zero-power-of-2-waste 8-GPU `ShardedInklingMuonH` geometry (`L=16, loop_passes=1, D=1024, inter=3072, H=16/KV=8x64, full_attn_every=4, block=4`:
+    `0.0%` bucket padding across all canonical layer 2D buckets, `2:1` GQA, `block_d=1024` `100%` Triton lane utilization, `<= 1.3x` plain-TF step time)
+  - Pre-CUDA 64-worker forked fused setup + `sessions.jsonl.gz` raw fallback + `system_bodies` macros + `--repo_norm_q 0` + `>=0.85`-primary-epoch-gated `ExtraCorpusPool` (`ab_anneal` `[0.58, 0.76]`)
+  - Constant-`N_loc` (`32,768`) 2-Stage schedule (`16Kx16x1 -> 32Kx8x1`, `--stage3_double_batch 0`) + Linear WSD (`0.78`) + Re-origined Post-Extra PEMA / Sphere-SWA tournament
   - Zero external lookup bonuses, zero test-time adaptation, and strict train-split-only data access.
 """
 import os
@@ -119,12 +120,12 @@ def parse():
     ap.add_argument("--lr_mult", type=float, default=1.00)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    # Unlooped Wide-16L (`3:1` Hybrid, `4` Full-32K, `D=1280`, `0.0%` 8-GPU Muon bucket padding) Inkling 2 Mini
+    # Unlooped 16L (`3:1` Hybrid, `4` Full-32K, `D=1024, KV=8` `2:1` GQA, `0.0%` 8-GPU Muon bucket padding) Inkling 2 Mini
     ap.add_argument("--layers", type=int, default=16)
-    ap.add_argument("--hidden", type=int, default=1280)
-    ap.add_argument("--mlp_dim", type=int, default=3840)
-    ap.add_argument("--heads", type=int, default=20)
-    ap.add_argument("--kv_heads", type=int, default=4)
+    ap.add_argument("--hidden", type=int, default=1024)
+    ap.add_argument("--mlp_dim", type=int, default=3072)
+    ap.add_argument("--heads", type=int, default=16)
+    ap.add_argument("--kv_heads", type=int, default=8)
     ap.add_argument("--head_dim", type=int, default=64)
     ap.add_argument("--sliding_window", type=int, default=1024)
     ap.add_argument("--d_rel", type=int, default=16)
@@ -150,6 +151,10 @@ def parse():
     ap.add_argument("--canon_d_lr_scale", type=float, default=3.0)
     ap.add_argument("--attn_o_radius_scale", type=float, default=1.0)
     ap.add_argument("--mlp_down_radius_scale", type=float, default=1.0)
+    ap.add_argument("--use_sublayer_scale", type=int, default=1)
+    ap.add_argument("--attn_scale_init", type=float, default=2.0)
+    ap.add_argument("--mlp_scale_init", type=float, default=0.5)
+    ap.add_argument("--logit_softcap_mode", type=str, default="asym_prebias", choices=["none", "asym_prebias"])
     ap.add_argument("--use_hydra_mem", type=int, default=1)
     ap.add_argument("--hydra_rows", type=int, default=8192)
     ap.add_argument("--hydra_head_dim", type=int, default=64)
@@ -170,15 +175,17 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.22)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
-    # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD (pure fraction, zero split-fitted constants)
+    # Within-Repo PPS + Golden-Ratio Antithetic `prop_exact` 1-Win FFD (pure fraction, zero split-fitted constants)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--win_prop_exact", type=int, default=1)
+    ap.add_argument("--win_prop_alpha", type=float, default=0.15)
     ap.add_argument("--ctx_warmup", type=int, default=128)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
@@ -216,10 +223,10 @@ def parse():
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
-    # Leak-Guarded `/data/train/extra/` Pool (`>=0.85`-primary-epoch gated + `ab_anneal` `[0.58, 0.76]` strictly before WSD `0.78`)
+    # Leak-Guarded `/data/train/extra/` Pool (`>=0.85`-primary-epoch gated + `ab_anneal` `[0.58, 0.76]`, `42%` extra share)
     ap.add_argument("--use_extra", type=int, default=1)
     ap.add_argument("--extra_mode", type=str, default="ab_anneal")
-    ap.add_argument("--extra_s1", type=str, default="0.65,0.13,0.22")
+    ap.add_argument("--extra_s1", type=str, default="0.58,0.16,0.26")
     ap.add_argument("--extra_s2", type=str, default="1.00,0.00,0.00")
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
     ap.add_argument("--extra_anneal_end", type=float, default=0.76)
@@ -713,17 +720,12 @@ def fit_copy_tokenizer(
                             counts_sys[body] += 1
         if extra_root and os.path.isdir(extra_root):
             eot_lit = "<|eot_id|>"
-            seen_extra_sub = set()
-            for sp in ED.SPECS_AB_ANNEAL:
-                sub = sp[1]
-                if sub in seen_extra_sub:
-                    continue
-                seen_extra_sub.add(sub)
+            for sub in ED.active_extra_subdirs("", extra_root, mode="ab_anneal"):
                 gz_p = os.path.join(extra_root, sub, "sessions.jsonl.gz")
                 if not os.path.isfile(gz_p):
                     continue
                 try:
-                    for l_i, line in enumerate(ED._iter_lines(gz_p)):
+                    for l_i, line in enumerate(ED.iter_head_lines(gz_p, max_lines=48)):
                         if l_i >= 48:
                             break
                         obj = json.loads(line)
@@ -1213,10 +1215,106 @@ def pretag_corpus_parallel(
     return cats_mmap, round(time.perf_counter() - t0, 2)
 
 
-def load_source_tokens(split_dir: str):
-    toks = np.memmap(os.path.join(split_dir, "tokens.bin"), dtype=np.uint32, mode="r")
-    off = np.load(os.path.join(split_dir, "offsets.npy"))
-    return toks, off
+def load_source_tokens(split_dir: str, tok_src_path: str = "", max_docs: int = 0):
+    bin_path = os.path.join(split_dir, "tokens.bin")
+    off_path = os.path.join(split_dir, "offsets.npy")
+    if os.path.isfile(bin_path) and os.path.isfile(off_path):
+        toks = np.memmap(bin_path, dtype=np.uint32, mode="r")
+        off = np.load(off_path)
+        if max_docs > 0 and len(off) > max_docs:
+            off = off[:max_docs]
+        return toks, off, None
+
+    # Dataset-agnostic raw JSONL(.gz) fallback when pre-tokenized `tokens.bin` is absent (`nanotb/379, 407, 430`)
+    raw_cands = [
+        os.path.join(split_dir, nm)
+        for nm in ("sessions.jsonl.gz", "sessions.jsonl", "traces.jsonl.gz", "traces.jsonl", "train.jsonl.gz", "train.jsonl")
+        if os.path.isfile(os.path.join(split_dir, nm))
+    ]
+    if not raw_cands:
+        for nm in sorted(os.listdir(split_dir)):
+            if nm.endswith((".jsonl.gz", ".jsonl")):
+                raw_cands.append(os.path.join(split_dir, nm))
+    if not raw_cands:
+        raise FileNotFoundError(f"Neither tokens.bin/offsets.npy nor *.jsonl(.gz) found in {split_dir}")
+    if not tok_src_path or not os.path.isfile(tok_src_path):
+        raise FileNotFoundError(f"Tokenizer required to stream raw JSONL split {split_dir}: {tok_src_path!r}")
+
+    from tokenizers import Tokenizer
+    tk = Tokenizer.from_file(tok_src_path)
+    bos_t = tk.token_to_id("<|begin_of_text|>")
+    eos_t = tk.token_to_id("<|end_of_text|>")
+    bos_id = int(bos_t) if bos_t is not None else int(M.BOS_ID)
+    eos_id = int(eos_t) if eos_t is not None else int(M.EOS_ID)
+
+    fb_dir = tempfile.mkdtemp(prefix=f"nanotb_srcfb_{os.getpid()}_")
+    fb_bin = os.path.join(fb_dir, "tokens.bin")
+    offs_list = []
+    cur_tok = 0
+
+    def _flush_batch(f_out, batch_txts):
+        nonlocal cur_tok
+        encs = tk.encode_batch(batch_txts, add_special_tokens=False)
+        parts = []
+        for enc in encs:
+            ids = enc.ids
+            need_bos = (not ids) or (ids[0] != bos_id)
+            need_eos = (not ids) or (ids[-1] != eos_id)
+            n_i = len(ids) + int(need_bos) + int(need_eos)
+            arr = np.empty(n_i, dtype=np.uint32)
+            p = 0
+            if need_bos:
+                arr[0] = bos_id
+                p = 1
+            if ids:
+                arr[p:p + len(ids)] = ids
+                p += len(ids)
+            if need_eos:
+                arr[p] = eos_id
+            offs_list.append((cur_tok, cur_tok + n_i))
+            cur_tok += n_i
+            parts.append(arr)
+        if parts:
+            f_out.write(np.concatenate(parts).tobytes())
+
+    try:
+        batch_txts = []
+        with open(fb_bin, "wb") as f_out:
+            for rp in raw_cands:
+                line_iter = ED.iter_gz_lines(rp) if rp.endswith(".gz") else open(rp, "rb")
+                try:
+                    for raw_line in line_iter:
+                        if not raw_line or not raw_line.strip():
+                            continue
+                        try:
+                            obj = json.loads(raw_line)
+                        except Exception:
+                            continue
+                        txt = obj.get("text") if isinstance(obj, dict) else None
+                        if not isinstance(txt, str) or not txt:
+                            continue
+                        batch_txts.append(txt)
+                        if len(batch_txts) >= 256:
+                            _flush_batch(f_out, batch_txts)
+                            batch_txts.clear()
+                        if max_docs > 0 and (len(offs_list) + len(batch_txts)) >= max_docs:
+                            break
+                finally:
+                    if hasattr(line_iter, "close"):
+                        line_iter.close()
+                if max_docs > 0 and (len(offs_list) + len(batch_txts)) >= max_docs:
+                    break
+            if batch_txts:
+                _flush_batch(f_out, batch_txts)
+                batch_txts.clear()
+        if cur_tok == 0 or not offs_list:
+            raise RuntimeError(f"No valid text records decoded from {raw_cands}")
+        off = np.asarray(offs_list, dtype=np.int64)
+        toks = np.memmap(fb_bin, dtype=np.uint32, mode="r", shape=(cur_tok,))
+        return toks, off, fb_dir
+    except BaseException:
+        shutil.rmtree(fb_dir, ignore_errors=True)
+        raise
 
 
 def probe_corpus_adaptation(cats_mmap: np.ndarray, offs: np.ndarray, args):
@@ -1537,11 +1635,18 @@ def build_eval_aligned_bins(
     sess_hashes: np.ndarray = None,
     ctx_warmup: int = 8192,
     epoch: int = 0,
+    cats_mmap: np.ndarray = None,
+    arg_blk_cs: np.ndarray = None,
+    win_prop_exact: bool = True,
+    win_prop_alpha: float = 0.15,
 ):
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
+    alpha_p = max(0.0, float(win_prop_alpha))
+    inv_2p48 = 1.0 / float(1 << 48)
+    n_b_max = (len(arg_blk_cs) - 1) if arg_blk_cs is not None else 0
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1558,8 +1663,37 @@ def build_eval_aligned_bins(
                 short_segs.append((-n, s_idx, slo, shi, 0))
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
-            hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            w = (int(epoch) + hv) % n_win
+            if win_prop_exact and n_win > 1 and (arg_blk_cs is not None or cats_mmap is not None):
+                cnts = np.empty(n_win, dtype=np.float64)
+                if T >= 512 and arg_blk_cs is not None:
+                    for w_i in range(n_win):
+                        lo_w = 0 if w_i == 0 else ((n - T) if w_i == n_win - 1 else (w_i * S))
+                        sf_w = 1 if w_i == 0 else max(1, warm)
+                        b0 = min(n_b_max, (slo + lo_w + sf_w) >> 7)
+                        b1 = min(n_b_max, (slo + lo_w + T + 64) >> 7)
+                        cnts[w_i] = float(max(0, int(arg_blk_cs[b1]) - int(arg_blk_cs[b0])))
+                else:
+                    c_doc = cats_mmap[slo:shi]
+                    is_arg = ((c_doc == 6) | (c_doc == 7)).astype(np.int32)
+                    cs = np.empty(n + 1, dtype=np.int32)
+                    cs[0] = 0
+                    np.cumsum(is_arg, out=cs[1:])
+                    for w_i in range(n_win):
+                        lo_w = 0 if w_i == 0 else ((n - T) if w_i == n_win - 1 else (w_i * S))
+                        sf_w = 1 if w_i == 0 else max(1, warm)
+                        cnts[w_i] = float(max(0, int(cs[lo_w + T]) - int(cs[lo_w + sf_w])))
+                wts = cnts + alpha_p * max(1.0, float(cnts.mean()))
+                cdf = np.cumsum(wts)
+                hv48 = (
+                    (int(sess_hashes[s_idx]) & 0xFFFFFFFFFFFF)
+                    if sess_hashes is not None
+                    else ((s_idx * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFF)
+                )
+                u = (float(hv48) * inv_2p48 + float(epoch) * GoldenEpochResampler.PHI) % 1.0
+                w = int(min(n_win - 1, np.searchsorted(cdf, u * float(cdf[-1]), side="right")))
+            else:
+                hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+                w = (int(epoch) + hv) % n_win
             if w == 0:
                 full_bins.append([(s_idx, slo, slo + T, 0)])
             elif w == n_win - 1:
@@ -1647,6 +1781,10 @@ def pack_epoch_sharded_bins(
     ctx_warmup: int,
     epoch: int,
     layer_windows=None,
+    cats_mmap: np.ndarray = None,
+    arg_blk_cs: np.ndarray = None,
+    win_prop_exact: bool = True,
+    win_prop_alpha: float = 0.15,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1657,6 +1795,8 @@ def pack_epoch_sharded_bins(
             all_bins = build_eval_aligned_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                cats_mmap=cats_mmap, arg_blk_cs=arg_blk_cs,
+                win_prop_exact=win_prop_exact, win_prop_alpha=win_prop_alpha,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1667,6 +1807,8 @@ def pack_epoch_sharded_bins(
                     build_eval_aligned_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                        cats_mmap=cats_mmap, arg_blk_cs=arg_blk_cs,
+                        win_prop_exact=win_prop_exact, win_prop_alpha=win_prop_alpha,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2225,6 +2367,9 @@ def eval_static_val_bpb(
     W_bf16 = W_eval.to(torch.bfloat16 if device.type == "cuda" else torch.float32)
     hb_eval = getattr(mdl, "head_bias", None)
     hb_f32 = hb_eval.float() if hb_eval is not None else None
+    sc_mode = str(mdl.c.get("logit_softcap_mode", "none"))
+    hos = getattr(mdl, "head_out_scale", None)
+    out_sc = float(hos.item()) if hos is not None else 1.0
 
     for w_len, a_lo, a_hi, arg_rel in local_windows:
         pad_np.fill(bos_id)
@@ -2238,9 +2383,7 @@ def eval_static_val_bpb(
         tgt_np = np.asarray(toks[a_lo + arg_rel], dtype=np.int64)
         tgt_t = torch.from_numpy(tgt_np).to(device=device, dtype=torch.long)
         h_arg = h.index_select(0, pred_idx)
-        logits_arg = F.linear(h_arg, W_bf16).float()
-        if hb_f32 is not None:
-            logits_arg.add_(hb_f32)
+        logits_arg = M.apply_logit_head(F.linear(h_arg, W_bf16), hb_f32, sc_mode, out_sc)
         tot_nll += float(F.cross_entropy(logits_arg, tgt_t, reduction="sum").item())
         tot_bytes += int(pb_lens[tgt_np].sum())
 
@@ -2311,9 +2454,15 @@ def calibrate_head_inv_tau_unseen(
     tot_bytes = 0
 
     pad_np = np.empty(eval_len, dtype=np.int64)
-    W_bf16 = mdl.lm_head.weight.to(torch.bfloat16 if device.type == "cuda" else torch.float32)
+    W_eval = (
+        LEX.compose_vocab(mdl.lm_head.weight, mdl.head_surface_rows)
+        if getattr(mdl, "head_surface_rows", None) is not None
+        else mdl.lm_head.weight
+    )
+    W_bf16 = W_eval.to(torch.bfloat16 if device.type == "cuda" else torch.float32)
     hb_eval = getattr(mdl, "head_bias", None)
     hb_f32 = hb_eval.float() if hb_eval is not None else None
+    sc_mode = str(mdl.c.get("logit_softcap_mode", "none"))
 
     for w_len, a_lo, a_hi, arg_rel in local_windows:
         pad_np.fill(bos_id)
@@ -2327,9 +2476,7 @@ def calibrate_head_inv_tau_unseen(
         tgt_np = np.asarray(toks[a_lo + arg_rel], dtype=np.int64)
         tgt_t = torch.from_numpy(tgt_np).to(device=device, dtype=torch.long)
         h_arg = h.index_select(0, pred_idx)
-        z_base = F.linear(h_arg, W_bf16).float()
-        if hb_f32 is not None:
-            z_base.add_(hb_f32)
+        z_base = M.apply_logit_head(F.linear(h_arg, W_bf16), hb_f32, sc_mode, 1.0)
         z_tgt = z_base.gather(1, tgt_t[:, None]).squeeze(1)
         for k_i, tau in enumerate(raw_grid):
             lse_k = torch.logsumexp(z_base * tau, dim=-1)
@@ -2357,9 +2504,14 @@ def calibrate_head_inv_tau_unseen(
     best_bpb = float(bpbs[best_i])
     applied = False
     if best_tau != 1.0 and best_bpb < uncal_bpb - 1.5e-4:
-        mdl.lm_head.weight.mul_(best_tau)
-        if hb_eval is not None:
-            hb_eval.mul_(best_tau)
+        if sc_mode == "none":
+            mdl.lm_head.weight.mul_(best_tau)
+            if hb_eval is not None:
+                hb_eval.mul_(best_tau)
+            if getattr(mdl, "head_out_scale", None) is not None:
+                mdl.head_out_scale.fill_(1.0)
+        else:
+            mdl.head_out_scale.fill_(best_tau)
         applied = True
     else:
         best_tau = 1.0
@@ -2539,8 +2691,6 @@ def run_pre_cuda_fused_setup(args, rank: int, t_start_epoch: float):
         os.path.join(data_root, "tokenizer.json"),
         os.path.join(train_dir, "tokenizer.json"),
     )
-    src_toks, src_offs = load_source_tokens(train_dir)
-    src_dec = SourceDecoder(tok_src_path)
     ready_flag = os.path.join(args.out, "_setup_ready.json")
 
     if rank == 0:
@@ -2552,7 +2702,12 @@ def run_pre_cuda_fused_setup(args, rank: int, t_start_epoch: float):
                 pass
         meta_scanner = None
         tmp_dir = None
+        src_fb_dir = None
+        src_toks = None
         try:
+            max_fb_docs = max(96, args.max_steps * args.batch * 10) if (0 < args.max_steps <= 16 and args.seq_len < 8192) else 0
+            src_toks, src_offs, src_fb_dir = load_source_tokens(train_dir, tok_src_path=tok_src_path, max_docs=max_fb_docs)
+            src_dec = SourceDecoder(tok_src_path)
             meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
 
             t_tok0 = time.perf_counter()
@@ -2659,6 +2814,30 @@ def run_pre_cuda_fused_setup(args, rank: int, t_start_epoch: float):
             np.save(os.path.join(tmp_dir, "prompt_hashes.npy"), prompt_hashes)
             np.save(os.path.join(tmp_dir, "sess_hashes.npy"), sess_hashes)
 
+            # Shared `O(1)` 128-token `<tool_args>` block prefix sum (`arg_blk128_cs.i64`, ~128 MB shared across 8 ranks)
+            n_blk = (int(total_toks) + 127) // 128
+            blk_cs = np.zeros(n_blk + 1, dtype=np.int64)
+            if total_toks > 0:
+                cats_r0 = np.memmap(os.path.join(tmp_dir, "merged_cats.u8"), dtype=np.uint8, mode="r", shape=(total_toks,))
+                blk_step = 1 << 19  # 524,288 blocks = 64M tokens per streaming chunk
+                running = 0
+                for b0 in range(0, n_blk, blk_step):
+                    b1 = min(n_blk, b0 + blk_step)
+                    t0_c = b0 * 128
+                    t1_c = min(int(total_toks), b1 * 128)
+                    raw_c = np.asarray(cats_r0[t0_c:t1_c], dtype=np.uint8)
+                    rem_c = (b1 - b0) * 128 - len(raw_c)
+                    if rem_c > 0:
+                        raw_c = np.pad(raw_c, (0, rem_c), constant_values=0)
+                    cnt_b = ((raw_c.reshape(b1 - b0, 128) == 6) | (raw_c.reshape(b1 - b0, 128) == 7)).sum(axis=1, dtype=np.int64)
+                    np.cumsum(cnt_b, out=blk_cs[b0 + 1:b1 + 1])
+                    if running != 0:
+                        blk_cs[b0 + 1:b1 + 1] += running
+                    running = int(blk_cs[b1])
+                del cats_r0
+            blk_cs.tofile(os.path.join(tmp_dir, "arg_blk128_cs.i64"))
+            del blk_cs
+
             retok_s = round(time.perf_counter() - t_retok0, 2)
             ready_info = {
                 "ts": time.time(),
@@ -2692,6 +2871,10 @@ def run_pre_cuda_fused_setup(args, rank: int, t_start_epoch: float):
             except Exception:
                 pass
             raise
+        finally:
+            del src_toks
+            if src_fb_dir is not None:
+                shutil.rmtree(src_fb_dir, ignore_errors=True)
     else:
         meta_scanner = None
         repo_fb_list = None
@@ -2724,9 +2907,12 @@ def run_pre_cuda_fused_setup(args, rank: int, t_start_epoch: float):
 
     toks = np.memmap(os.path.join(tmp_dir, "merged.u16"), dtype=np.uint16, mode="r", shape=(total_toks,))
     cats_mmap = np.memmap(os.path.join(tmp_dir, "merged_cats.u8"), dtype=np.uint8, mode="r", shape=(total_toks,))
+    n_blk_all = (int(total_toks) + 127) // 128
+    arg_blk_cs = np.memmap(os.path.join(tmp_dir, "arg_blk128_cs.i64"), dtype=np.int64, mode="r", shape=(n_blk_all + 1,))
+    n_src_docs = int(ready_info["n_total_docs"])
     return (
-        tok_src_path, src_toks, src_offs, ctok, tagger,
-        toks, cats_mmap, offs, doc_indices, prompt_hashes, sess_hashes,
+        tok_src_path, n_src_docs, ctok, tagger,
+        toks, cats_mmap, arg_blk_cs, offs, doc_indices, prompt_hashes, sess_hashes,
         repo_fb_list, meta_scanner, tmp_dir, ready_info, ready_flag,
     )
 
@@ -2771,6 +2957,10 @@ def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len:
         use_canon_ac=bool(args.use_canon_ac),
         attn_o_radius_scale=float(args.attn_o_radius_scale),
         mlp_down_radius_scale=float(args.mlp_down_radius_scale),
+        use_sublayer_scale=bool(args.use_sublayer_scale),
+        attn_scale_init=float(args.attn_scale_init),
+        mlp_scale_init=float(args.mlp_scale_init),
+        logit_softcap_mode=str(args.logit_softcap_mode),
         use_hydra_mem=bool(args.use_hydra_mem),
         hydra_rows=int(args.hydra_rows),
         hydra_head_dim=int(args.hydra_head_dim),
@@ -2831,6 +3021,7 @@ def run_peak_gpu_preflight(args, max_local_toks: int, T_final: int, device: torc
     ce_ws_pf = CK.DenseBF16CEWorkspace(
         chunk=ce_chunk_pf, vocab=V_pf, hidden=int(args.hidden), device=device, world=1, alloc_wgrad=True,
         head_bias=pf_model.head_bias,
+        use_asym_softcap=(str(args.logit_softcap_mode) == "asym_prebias"),
     )
     if surf_pf is not None and bool(args.use_surf_head):
         ce_ws_pf.set_surface_rows(surf_pf)
@@ -2867,14 +3058,17 @@ def _run_main():
     use_ddp = world_env > 1
 
     retok_tmp_dir = None
+    arg_blk_cs = None
+    cats_mmap = None
+    toks = None
     loader = None
     meta_scanner = None
     extra_pool = None
     try:
         # 0. Pre-CUDA 64-worker forked fused setup BEFORE touching CUDA or initializing process group
         (
-            tok_src_path, src_toks, src_offs, ctok, tagger,
-            toks, cats_mmap, offs, doc_indices, prompt_hashes, sess_hashes,
+            tok_src_path, n_src_docs, ctok, tagger,
+            toks, cats_mmap, arg_blk_cs, offs, doc_indices, prompt_hashes, sess_hashes,
             repo_fb_list, meta_scanner, retok_tmp_dir, ready_info, ready_flag,
         ) = run_pre_cuda_fused_setup(args, rank_env, t_start_epoch)
         t_tok_fit = float(ready_info["tok_fit_s"])
@@ -2993,18 +3187,8 @@ def _run_main():
                 if args.compile and "Compiler" in repr(pf_exc):
                     if rank == 0:
                         print(f"[warn] Inductor C++ compiler unavailable ({pf_exc}); falling back to eager+Triton", flush=True)
-                    M._SLIDE_PRE = M._sliding_attn_pre
-                    M._FULL_PRE = M._full_attn_pre
-                    M._SLIDE_PRE_FA3 = M._sliding_attn_pre_fa3
-                    M._FULL_PRE_FA3 = M._full_attn_pre_fa3
-                    M._HYDRA_MEM = M._hydra_mem_fn
-                    M._ATTN_POST = M._attn_out_and_sconv
-                    M._MLP_POST = M._mlp_and_sconv
-                    M._MLP_POST_NORMED = M._mlp_and_sconv_prenormed
-                    M._MSG_GATE = M._msg_gate_fn
-                    OZ._muon_shard_c_row = OZ._muon_shard_step_row
-                    OZ._adamh_sh1_c = OZ._adamh_sharded_part1
-                    OZ._adamh_sh2_c = OZ._adamh_sharded_part2
+                    M.uncompile_blocks()
+                    OZ.uncompile_optim_helpers()
                     args.compile = 0
                     pf_oom, pf_peak = _run_pf_synced()
                     if pf_oom:
@@ -3018,7 +3202,7 @@ def _run_main():
         if rank == 0:
             try:
                 raw_meta, meta_s, meta_err = meta_scanner.join() if meta_scanner is not None else (None, 0.0, "no_scanner")
-                if raw_meta is not None and len(doc_indices) != len(src_offs):
+                if raw_meta is not None and len(doc_indices) != n_src_docs:
                     res_full, repos_full, insts_full = raw_meta
                     idx_np = np.asarray(doc_indices, dtype=np.int64)
                     meta = (res_full[idx_np], [repos_full[int(i)] for i in idx_np], [insts_full[int(i)] for i in idx_np])
@@ -3144,6 +3328,7 @@ def _run_main():
             enc_threads=2 if smoke_mode else 4,
             max_docs_per_shard=extra_max_docs,
             max_toks_per_shard=extra_max_toks,
+            train_dir=train_dir_resolved,
             log_fn=(lambda s: print(s, flush=True)) if rank == 0 else None,
         )
 
@@ -3170,6 +3355,10 @@ def _run_main():
                 ctx_warmup=cw,
                 epoch=ep,
                 layer_windows=logical_windows,
+                cats_mmap=cats_mmap,
+                arg_blk_cs=arg_blk_cs,
+                win_prop_exact=bool(args.win_prop_exact),
+                win_prop_alpha=float(args.win_prop_alpha),
             )
 
         epoch_cache = {}
@@ -3281,6 +3470,7 @@ def _run_main():
             mtp_ws = CK.DenseBF16CEWorkspace(
                 chunk=mtp_cap, vocab=ctok.vocab_size, hidden=int(args.hidden), device=device, world=1, alloc_wgrad=False,
                 head_bias=model.head_bias,
+                use_asym_softcap=(str(args.logit_softcap_mode) == "asym_prebias"),
             )
             mtp_zero_amask = torch.zeros(mtp_cap, dtype=torch.float32, device=device)
         else:
@@ -3291,6 +3481,7 @@ def _run_main():
         ce_ws = CK.DenseBF16CEWorkspace(
             chunk=ce_chunk_eff, vocab=ctok.vocab_size, hidden=int(args.hidden), device=device, world=world,
             head_bias=model.head_bias,
+            use_asym_softcap=(str(args.logit_softcap_mode) == "asym_prebias"),
         )
         if model.head_surface_rows is not None:
             ce_ws.set_surface_rows(model.head_surface_rows)
@@ -3592,6 +3783,8 @@ def _run_main():
                 f"indep_head={int(bool(args.indep_head_init))} msar12={int(bool(args.use_boundary_msar))} "
                 f"canon=({int(bool(args.use_canon_d))},{int(bool(args.use_canon_ac))},lr={args.canon_d_lr_scale}) "
                 f"sub_r=({args.attn_o_radius_scale},{args.mlp_down_radius_scale}) "
+                f"subscale=({int(bool(args.use_sublayer_scale))}:{args.attn_scale_init},{args.mlp_scale_init}) "
+                f"softcap={args.logit_softcap_mode} prop_win=({int(bool(args.win_prop_exact))},{args.win_prop_alpha}) "
                 f"hydra={int(bool(args.use_hydra_mem))} args_lse0={int(bool(args.use_args_lse0_prior))} ckpt={int(bool(args.checkpoint_loop))} "
                 f"params={p_counts['total_params']/1e6:.2f}M(non_emb={p_counts['non_embed_params']/1e6:.2f}M,"
                 f"logical={p_counts['logical_non_embed_activations']/1e6:.2f}M,+mtp={n_mtp_p/1e6:.2f}M) "
@@ -3905,6 +4098,8 @@ def _run_main():
         if mtp_mod is not None:
             del mtp_mod, mtp_opt, mtp_flat_buf, mtp_flat_views, mtp_zero_amask
         if device.type == "cuda":
+            if args.compile:
+                M.uncompile_blocks()
             torch.cuda.empty_cache()
 
         model.eval()
@@ -3954,6 +4149,13 @@ def _run_main():
                     max_windows=max_w_ev,
                 )
                 cands.append(("norm_pema", bpb_norm_pema))
+                live_bak = opt.sync_swa_to_model(alpha=0.75, live_adam_backup=live_bak, sphere_reproject=True, source="pema")
+                bpb_norm_pema_075 = eval_static_val_bpb(
+                    model, ctok, toks, cats_mmap, offs, val_curve_docs,
+                    fixed_N_loc=max_local_toks, device=device, rank=rank, world=world, use_ddp=use_ddp,
+                    max_windows=max_w_ev,
+                )
+                cands.append(("norm_pema_075", bpb_norm_pema_075))
 
             winner, best_bpb = "raw_final", bpb_final
             for c_name, c_bpb in cands[1:]:
@@ -3969,6 +4171,8 @@ def _run_main():
                 opt.sync_swa_to_model(alpha=1.0, live_adam_backup=live_bak, sphere_reproject=True, source="swa")
             elif winner == "norm_pema":
                 opt.sync_swa_to_model(alpha=1.0, live_adam_backup=live_bak, sphere_reproject=True, source="pema")
+            elif winner == "norm_pema_075":
+                opt.sync_swa_to_model(alpha=0.75, live_adam_backup=live_bak, sphere_reproject=True, source="pema")
 
             del live_bak
             cand_dict = {k: round(float(v), 6) for k, v in cands}
@@ -4102,6 +4306,9 @@ def _run_main():
                 meta_scanner.cleanup_tmp()
             except Exception:
                 pass
+        arg_blk_cs = None
+        cats_mmap = None
+        toks = None
         _cleanup_retok_dir(retok_tmp_dir, rank_env)
         if use_ddp and dist.is_initialized():
             try:

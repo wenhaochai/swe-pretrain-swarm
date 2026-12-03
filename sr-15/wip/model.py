@@ -1,14 +1,10 @@
-"""Unlooped Wide-16L (`3:1` Hybrid, `4` Full-32K, `D=1280`) Inkling 2 Mini + `FA3SinkAttn` + `Hydra-Src0` + `x0_ve` + `AtomBridge` + `MSAR-12` + `Canon-D` + `<tool_args>` `lse=0` Prior.
+"""Unlooped 16L (`3:1` Hybrid, `4` Full-32K, `D=1024`, `2:1` GQA `H=16, KV=8`) Inkling 2 Mini + `FA3SinkAttn` + `SublayerScale` + `AsymPreBias` Softcap + `Hydra-Src0` + `x0_ve` + `AtomBridge` + `MSAR-12` + `Canon-D` + `<tool_args>` `lse=0` Prior.
 
-Group A (`sr-15/exp11-a60m-inkling2-wide16-fa3carrier-hydrasrc0-ve-msar12-canond-argslse0`):
-  Scaled 1-pass Inkling 2 Mini (`/opt/start/arch/inkling_2_mini`, Apache-2.0) integrated with 4-seed unseen-repo CRN winners (`R3 + R4 + R5`):
-    1. Native SM90 `FA3SinkAttn` (`fa3_carrier`): exact single-pass FlashAttention-3 composition with per-token `sinks` (`v_sink=0`),
-       `<eos>`-isolated `Carrier-RoPE` on `[0:32]` SWA-1024 / `NoPE` on Full-32K, `x0_ve` (`-0.01350` BPB, `4/4` seeds), and `(2,3)`-gram
-       `AtomBridge` induction prior (`R5B_fa3_stack_2x`: `-0.13625` BPB across `4/4` seeds at H100 wall-matched steps).
-    2. `<eos>`-isolated `{2, 3}`-gram `HydraLexicalMemory` as `BlockAttnRes` Depth Source 0 (`R5_5_hydra_src0`, `-0.01620` BPB, `4/4` seeds),
-       Boundary `MSAR-12` (`-0.01944` BPB, `4/4` seeds), and `Canon-D@3.0x` (`-0.01310` + `-0.00495` BPB, `4/4` seeds).
-    3. Static `<tool_args>` `lse=0` Laplace log-marginal `head_bias` (`-0.03358` BPB, `4/4` seeds) with 4,096-row tiled FP32 readout
-       and CUDA `eval()` BF16 projection precasting (`precast_eval_bf16_()`).
+Group A (`sr-15/exp11-a60m-inkling2-16l-fa3carrier-kv8-subscale-asymsc-hydrasrc0-ve-prop`):
+  Scaled 1-pass Inkling 2 Mini (`/opt/start/arch/inkling_2_mini`, Apache-2.0) integrated with 4-seed unseen-repo CRN winners (`R3 + R4 + R5 + R6 + R6C`):
+    1. Native SM90 `FA3SinkAttn` (`fa3_carrier`, single Hopper `_flash_attn_forward` at `HD=64`) at `16L x 1024D x 3072, H=16, KV=8` (`2:1` GQA, `0.0%` 8-GPU ZeRO-1 MuonH bucket padding, `<= 1.3x` plain-TF step time target) + `SublayerScale(2.0, 0.5)` (`-0.01455` BPB `4/4` seeds in `R6C_1`, `-0.00164` BPB in `nanotb/426`).
+    2. `<eos>`-isolated `Carrier-RoPE` on `[0:32]` SWA-1024 / `NoPE` on Full-32K, `x0_ve` (`-0.01350` BPB, `4/4` seeds), `(2,3)`-gram `AtomBridge` induction prior, `{2, 3}`-gram `HydraLexicalMemory` Depth Source 0 (`-0.01620` BPB, `4/4` seeds), Boundary `MSAR-12` (`-0.01944` BPB, `4/4` seeds), and `Canon-D@3.0x` (`-0.01310` + `-0.00495` BPB, `4/4` seeds).
+    3. Static `<tool_args>` `lse=0` Laplace log-marginal `head_bias` + fused `asym_prebias` logit softcap (`23 * sigmoid((u + 5) / 7.5) - sc0` on `u = z + head_bias`; `-0.04664` raw / `-0.01576` cal `4/4` seeds in `R6_4b`, `-0.02077` cal `4/4` seeds on top of `prop_exact` in `R6C_4`) + scalar `head_out_scale` (`inv_tau`).
 """
 import base64
 import json
@@ -117,6 +113,7 @@ CONFIG = dict(
     attn_scale_init=2.0,
     mlp_scale_init=0.5,
     use_xsa_full=False,
+    logit_softcap_mode="none",
 )
 
 SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
@@ -464,6 +461,33 @@ def scaled_l2_clip(x: torch.Tensor, scale: torch.Tensor, threshold: float) -> to
 
 def softcap(x: torch.Tensor, cap: float) -> torch.Tensor:
     return torch.tanh(x / cap) * cap
+
+
+_ASYM_SC_ZERO = 23.0 / (1.0 + math.exp(-5.0 / 7.5))
+
+
+def apply_logit_head(raw_logits: torch.Tensor, head_bias=None, mode: str = "none", out_scale=None) -> torch.Tensor:
+    """Apply optional logit softcap + `head_bias` + scalar post-softcap `out_scale` (`inv_tau`)."""
+    z = raw_logits.float()
+    if mode == "asym_prebias":
+        if head_bias is not None:
+            z = z + head_bias.float()
+        z = 23.0 * torch.sigmoid((z + 5.0) * (1.0 / 7.5)) - _ASYM_SC_ZERO
+    elif mode == "asym_postbias":
+        z = 23.0 * torch.sigmoid((z + 5.0) * (1.0 / 7.5)) - _ASYM_SC_ZERO
+        if head_bias is not None:
+            z = z + head_bias.float()
+    elif mode == "tanh30_postbias":
+        z = 30.0 * torch.tanh(z * (1.0 / 30.0))
+        if head_bias is not None:
+            z = z + head_bias.float()
+    elif head_bias is not None:
+        z = z + head_bias.float()
+    if out_scale is not None:
+        sc = float(out_scale.item()) if torch.is_tensor(out_scale) else float(out_scale)
+        if sc != 1.0:
+            z = z * sc
+    return z
 
 
 def doc_boundaries(ids_2d: torch.Tensor, eos_id: int = EOS_ID):
@@ -1580,6 +1604,20 @@ def compile_blocks(**kw):
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
 
 
+def uncompile_blocks():
+    """Restore eager pre/post/Hydra functions before eval/calibration or on Inductor fallback (`sr-63@c1423291` guard)."""
+    global _SLIDE_PRE, _FULL_PRE, _SLIDE_PRE_FA3, _FULL_PRE_FA3, _HYDRA_MEM, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE
+    _SLIDE_PRE = _sliding_attn_pre
+    _FULL_PRE = _full_attn_pre
+    _SLIDE_PRE_FA3 = _sliding_attn_pre_fa3
+    _FULL_PRE_FA3 = _full_attn_pre_fa3
+    _HYDRA_MEM = _hydra_mem_fn
+    _ATTN_POST = _attn_out_and_sconv
+    _MLP_POST = _mlp_and_sconv
+    _MLP_POST_NORMED = _mlp_and_sconv_prenormed
+    _MSG_GATE = _msg_gate_fn
+
+
 class HydraLexicalMemory(nn.Module):
     """`<eos>`-isolated hashed `{2, 3}`-gram input memory (`NextTransformer Hydra`) as BlockAttnRes Depth Source 0."""
 
@@ -1978,6 +2016,7 @@ class Inkling2Mini(nn.Module):
             self.register_buffer("head_bias", torch.zeros(self.c["vocab"], dtype=torch.float32))
         else:
             self.head_bias = None
+        self.register_buffer("head_out_scale", torch.ones((), dtype=torch.float32))
 
     def train(self, mode: bool = True):
         if mode:
@@ -2044,6 +2083,7 @@ class Inkling2Mini(nn.Module):
         self.lm_head.weight.copy_(z_head / math.sqrt(D))
         if self.head_bias is not None:
             self.head_bias.zero_()
+        self.head_out_scale.fill_(1.0)
 
         self.embed_norm.fill_(1.0)
         if self.use_smear:
@@ -2302,6 +2342,8 @@ class _M:
         self._is_custom = isinstance(tok, CopyTikTok)
         self._head_cast = None
         self._head_cast_key = None
+        self._out_scale = 1.0
+        self._hos_ver = -1
 
     def eval(self):
         self.model.eval()
@@ -2342,16 +2384,22 @@ class _M:
                 self._head_cast_key = key
             W = self._head_cast
         hb = getattr(self.model, "head_bias", None)
+        sc_mode = str(self.model.c.get("logit_softcap_mode", "none"))
+        hos = getattr(self.model, "head_out_scale", None)
+        if hos is not None and self._hos_ver != hos._version:
+            self._out_scale = float(hos.detach().cpu().item())
+            self._hos_ver = hos._version
+        out_sc = self._out_scale
         V = W.shape[0]
-        if hb is None:
+        if hb is None and sc_mode == "none" and out_sc == 1.0:
             return F.linear(h, W).view(B, T, V)
         N = B * T
-        hb_f32 = hb.float()
+        hb_f32 = hb.float() if hb is not None else None
         out = torch.empty((N, V), device=h.device, dtype=torch.float32)
         tile = 4096
         for s in range(0, N, tile):
             e = min(N, s + tile)
-            out[s:e] = F.linear(h[s:e], W).float().add_(hb_f32)
+            out[s:e] = apply_logit_head(F.linear(h[s:e], W), hb_f32, sc_mode, out_sc)
         return out.view(B, T, V)
 
 
@@ -2370,6 +2418,8 @@ def load(out_dir: str, device, num_passes=None):
     with torch.device("meta"):
         model = Inkling2Mini(cfg["model"])
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=dev, weights_only=True)
+    if "head_out_scale" not in sd:
+        sd["head_out_scale"] = torch.ones((), device=dev, dtype=torch.float32)
     for k, v in list(sd.items()):
         if torch.is_tensor(v) and (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous()):
             sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
