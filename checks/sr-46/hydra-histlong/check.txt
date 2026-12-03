@@ -1,0 +1,2 @@
+Normalized dense exhaustive oracle plus directed prefixes passed: 13556 target queries.
+Aggregate replay, counts, losses, decomposition and floor identities passed.
