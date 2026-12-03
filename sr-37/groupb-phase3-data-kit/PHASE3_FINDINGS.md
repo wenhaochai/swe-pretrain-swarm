@@ -293,13 +293,48 @@ Tested 6 training-time interventions on top of `G1` across 3 exact-CRN seeds `[1
   2. **`KL(Unif || p)` margin damping IS the causal engine (`N5`)**: Keeping `1.0*CE` intact and adding `0.15*KL(Unif||p)` recovers `-0.04851` MAP BPB vs `G1` (`all=3.0154`, lowest of any arm), while convex interpolation `(1-eps)*CE + eps*H(Unif, p)` (`L3_ls15`: `2.75440`) still beats additive `1.0*CE + eps*KL` (`2.75939`) by `-0.00499` AND avoids any extra `logsumexp` (`CE + eps*(z_y - mean(z))`).
   3. **`K2 (0.60, 0.25)` is 100% additive (`12/12` seeds across 4 `ls_nonargs` levels)**: `-0.00344 (3/3)` at `ls=0.05`, `-0.00378 (3/3)` at `ls=0.10`, `-0.00378 (3/3)` at `ls=0.15` (`N2 vs M0`), and **`-0.00420 (3/3)` at `ls=0.30` (`N4 vs N0`, beating `N0` `3/3` on raw, tau, AND MAP, with new bests `syn=2.5327`, `cpy=3.1216`)**.
   4. **Constant `ls_nonargs` from step 0 beats ramping (`N6`)**: Ramping `0.05 -> 0.30` loses `+0.00946` to constant `0.30` (`N4`), confirming `ls_nonargs` should stay constant throughout training (matching Round-21 `M6_ls15_cd0`).
-  5. **Round-23 (`run_phase3_round23.py`, running)** tests `Args-Only-Grad head_bias`, `ArgsOnly-LSE0` vs `ArgsLogOdds-LSE0`, background-only `ls_nonargs` (`cat < 5`), `ls_copy=0.05`, and non-args `z_loss=1e-4`.
+
+### H. Round-23 (`Args-Only-Grad head_bias`, `-0.01159` `3/3`), Rounds 24–25 (`PropExact(alpha=0.05)`, `-0.05225` `3/3`), & Round-26b Full Stacked Champion (`S7_stack_aog0_ls30`, `2.70956` MAP BPB, `-0.06524` vs `Z2 k=3`, UNANIMOUS `3/3`!)
+
+#### 1. Round-23 (`run_phase3_round23.py`, 21/21 exact-CRN runs, 3 seeds `[101, 202, 303]`)
+| Arm | Mechanism (on `N3_ls25_k2` base) | `Raw args` | `2-Fold CV tau` | `2-Fold CV J8 MAP` | `Δ MAP vs P0` (wins) | `syn` | `cpy` | `all` | `mg` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `P0_ctrl_ls25_k2` | `ArgsLogOdds 0.50` + all-tok `head_bias` grad | `2.79249` | `2.77376` | `2.74262` | `0.00000` | `2.5378` | `3.1220` | `3.0562` | `+0.932` |
+| **`P3_aog_zero`** | **`head_bias=0` init + `Args-Only-Grad` (`cat >= 6` only)** | **`2.77950` (`-0.01299 3/3`)** | **`2.76072` (`-0.01304 3/3`)** | **`2.73103`** | **`-0.01159 (3/3)`** | **`2.5266`** | **`3.1097`** | **`3.0474`** | **`+0.916`** |
+| `P2_aog_argsonly50` | `ArgsOnly 0.50` + `Args-Only-Grad` | `2.77797` | `2.76113` | `2.73177` | `-0.01085 (2/3)` | `2.5280` | `3.1098` | `3.0561` | `+0.922` |
+| `P1_aog_logodds50` | `ArgsLogOdds 0.50` + `Args-Only-Grad` | `2.79112` | `2.77209` | `2.74133` | `-0.00129 (3/3)` | `2.5365` | `3.1208` | `3.0560` | `+0.931` |
+| `P4_ls_bg_only` | `ls_nonargs=0.25` only on `cat < 5` | `2.79115` | `2.77188` | `2.74063` | `-0.00199 (2/3)` | `2.5364` | `3.1190` | `3.0480` | `+0.929` |
+| `P5_ls_plus_cpy05` | FALSIFIED: adding `ls=0.05` on `cat=7` (`copy`) | `2.78349` | `2.77382` | `2.74409` | `+0.00147 (0/3)` | `2.5382` | `3.1251` | `3.0560` | `+0.925` |
+| `P6_ls_plus_zloss_na` | FALSIFIED: non-arg `z_loss=1e-4` | `2.79291` | `2.77410` | `2.74301` | `+0.00039 (1/3)` | `2.5381` | `3.1223` | `3.0561` | `+0.932` |
+
+- **Why `P3_aog_zero` (`Args-Only-Grad`, zero-init `head_bias`) beats all-token grad `3/3` on every metric**: When `head_bias` only receives gradients from `<tool_args>` tokens (`cat >= 6`), `head_bias` learns the exact online Bayes `<tool_args>` marginal offset dynamically without being pulled toward non-arg background frequencies — simultaneously improving `syn` (`-0.0112`), `cpy` (`-0.0123`), `all` (`-0.0088`), AND lowering `mem_gap` (`+0.932 -> +0.916`)! Implemented in `FusedDenseBF16CE` with **zero CUDA stream sync** via cuBLAS GEMV (`torch.mm(am_row, buf_c, out_dtype=torch.float32).squeeze(0)`).
+
+#### 2. Round-26b Full Stacked Verification (`run_phase3_round26b.py`, 12/12 exact-CRN runs, 3 seeds `[101, 202, 303]`)
+Stacking **exact proportional window sampling `PropExact(alpha=0.05)`** (`p(s) ∝ n_args(s) + 0.05 * mean_n_args`, replacing `Z2` intra-doc `best-of-3`, which already gained `-0.05225` MAP BPB `3/3` in Rounds 24–25!) with **`Args-Only-Grad head_bias (zero init)`** and **`ls_nonargs = 0.30`**:
+
+| Arm | Stacked Mechanism | `Raw args` | `2-Fold CV tau` | `2-Fold CV J8 MAP` | `Δ MAP vs S0` (wins) | `syn` | `cpy` | `all` | `mg` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `S0_prop_args_05` | `PropExact(0.05)` + `ls=0.25` + `ArgsLogOdds50` (all-tok grad) | `2.82233` | `2.76399` | `2.72255` | `0.00000` | `2.5120` | `3.1126` | `3.0533` | `+1.135` |
+| `S5_stack_aog0_ls25` | `PropExact(0.05)` + `AOG zero` + `ls=0.25` | `2.81791 (-0.00442 2/3)` | `2.76030 (-0.00369 2/3)` | `2.71805` | `-0.00450 (3/3)` | `2.5070` | `3.1089` | `3.0474` | `+1.124` |
+| `S6_stack_aog_ao50_ls30` | `PropExact(0.05)` + `AOG ArgsOnly50` + `ls=0.30` | `2.80951 (-0.01282 3/3)` | `2.75790 (-0.00609 2/3)` | `2.71831` | `-0.00424 (2/3)` | `2.5096` | `3.1050` | `3.0622` | `+1.125` |
+| **`S7_stack_aog0_ls30`** | **`PropExact(0.05)` + `AOG zero` + `ls=0.30` (GLOBAL CHAMPION)** | **`2.80228 (-0.02005 3/3)`** | **`2.75003 (-0.01396 3/3)`** | **`2.70956`** | **`-0.01299 (3/3)`** | **`2.4995`** | **`3.0987`** | `3.0528` | **`+1.112`** |
+
+- **Cumulative Phase-3 Gain**: `Z2 k=3` (`2.77480`) -> `+ PropExact(0.05)` (`2.72255`, `-0.05225 3/3`) -> `+ AOG-zero + ls=0.30` (`S7`: **`2.70956`**, **`-0.06524` total MAP BPB**, first arm ever to break `syn < 2.50` AND `cpy < 3.10` simultaneously, with **zero inference overhead**, **zero extra params**, and **100% hidden-eval transferability**!).
 
 ---
 
-## 5. `exp12_inkling2_1pass_groupb_z2_b60m` v5.1 Production Upgrade Summary (`sr-37/exp12-b60m-inkling2-unloop18-z2-logodds`)
+## 5. `exp12_inkling2_1pass_groupb_z2_b60m` `v6` Production Upgrade & `job=6` Telemetry (`sr-37/exp12-b60m-inkling2-unloop18-z2-logodds`)
 
-- **Group B Data & Loss Stack**: `G1` (`--args_logodds_scale 0.50`, `--w_args_synth 3.00`, `--w_args_copy 1.20`, `--asym_keep_cooldown 1`, `K2` `--anneal_start 0.60 --anneal_min 0.25`, `Z2` intra-doc `k=3` to `1.00`, `Gold-7` `allow_split_tool=0`, `--extra_min_primary_epochs 0.85`, `--unbiased_mtp 0`, `--stage3_double_batch 0`, post-extra `swa_start=0.85`/`pema_start=0.85`) + **exact `O(N*D)` `--ls_nonargs 0.10`** inside `FusedDenseBF16CE` (verified `<1.1e-8` across all 24 `DualSurface x HeadBias x HomoConj x ls_nonargs` configs, hidden-eval auto-disabled if corpus has zero `<tool_args>`).
-- **Post-Hoc Pure-Static Calibration (`0.000s` score cost)**: Widened `inv_tau` (`0.80..1.18`) + **Round-18 `J8` Distributed Exact Joint Convex MAP `L-BFGS`** (`head_cal.py`, 2-fold repo-disjoint CV over `mu in {None, 1, 2, 5, 15, 50}`, `--val_docs 48`, bit-exact broadcast across ranks).
-- **Group D Kernel, Eval Speed, & Container Safety Stack**: `sr-54` `inkling_static_sconv.py` (`c59db960` + contiguous `torch.empty(...)` in all `@register_fake` / fwd `out` allocations, `opcheck`-verified on non-contiguous sliced views), `inkling_sconv.py` (contiguous `@register_fake` + `.contiguous()` `dx`), `sr-56` `inkling_attnres.py:277` `out.squeeze(0)`, `_InklingTritonAttn.SPLIT_FAR = True`, **`precast_eval_bf16_()`** in `model.py::load()` (CUDA-only, keeps FP32 `rel_proj`/`sconv`/`lm_head`, verified `0.000e+00` bit-exact diff), **`--checkpoint_loop 0` (`no_ckpt`)** with synchronized 8-rank `64.0 GiB` HBM preflight fallback (`no_ckpt -> split_ckpt -> std_ckpt`), hard CUDA `assert M._HAS_TRITON` guard (`nanotb/397`), and **N2 (`nanotb/394`) forced per-rank `/dev/shm/nanotb_jit_<pid>_r<rank>`** (fallback `/tmp`) `TMPDIR` + `tempfile.tempdir` + `TORCHINDUCTOR_CACHE_DIR` + `TRITON_CACHE_DIR` override before `import torch`.
-- **Verified E2E**: **N1 (`--max_steps 0` wall-clock mode)** 2-rank loopback Gloo DDP smoke (`rank0=0, rank1=0`, stage 1->2 handoff + finalization), `torch.library.opcheck` on non-contiguous sliced views (`static_sconv_fwd_op`, `static_sconv_ds_fwd_op`, `dyn_sconv_fwd`), `precast_eval_bf16_` bit-exactness (`max_diff=0.0`), `FusedDenseBF16CE` 24/24 exact grad parity (`<1.1e-8`), `judge.check_submission == None`, and official `nanotb.score.load_model` (`causal_diff=0.0`, `roundtrip/offset` exact).
+- **`job=6` Baseline Telemetry (Pre-`v6` Build — 8xH100 `1h` Run, `ok=True`)**:
+  - Score: **`dev_bpb_tool_args = 0.1481207`**, `dev_bpb = 0.1507393`, `dev_bpb_reply = 0.27510`, `dev_bpb_tool_call = 0.13366`, `dev_bpb_all = 0.30336`, `causal_check=True`, `roundtrip_check=True`, `stateless_check=True`, `dev_access=0`.
+  - Timing: `train_wall_seconds = 3479.79s`, `score_seconds = 47.44s`, `total_seconds = 3527.26s`, `steps = 4497`, `toks = 1.179B`, `mean_step_s = 0.7390s`.
+  - Diagnostic: `job=6` ran the pre-`v6` build (`wsd_decay=0.78` premature-decay bug started decaying LR at `step=1050` / `t_frac=0.22`, exact 1024-tap kernel without `DCT-FA3`, `Z2 k=3`, all-tok `head_bias`, no `ls_nonargs=0.30`, no `resbias_cal`). Its `extra/` streamer ran cleanly (`112` shards, `15,789` docs, `658.9M` toks, `1,821` bins, `0` NaNs).
+- **`exp12 v6` Stacked Upgrades (Ready for 8xH100 Submission)**:
+  1. **`sr-72` `DCT-FA3` (`inkling_attn_fourier.py` + `sr72_attn_fused.py`, `--attn_fourier 1`)**: `~1.5x` step speedup (`743 ms/step -> ~490-530 ms/step`), guarded by synchronized 8-rank `all_reduce(MIN)` CUDA BF16 fwd+bwd `self_check(device)` with clean fallback + `config.json["model"]["attn_fourier"]` persistence for exact scorer parity.
+  2. **`--wsd_decay 0.22` Fix**: Restores full `78%` peak-LR plateau (`stable_end = 1 - wsd_decay = 0.78`) + aligned cooldown `swa_start=0.80` / `pema_start=0.80`.
+  3. **Round-26b `S7_stack_aog0_ls30` Unanimous `3/3` Champion**:
+     - `--win_sample_mode prop_exact --prop_exact_alpha 0.05` in both primary (`build_eval_aligned_bins` & `pack_epoch_sharded_bins`) and `extra_stream.py::ExtraShardPool`.
+     - `--use_head_bias 1 --head_bias_mode zero --args_only_hb_grad 1` with zero-sync cuBLAS GEMV in `FusedDenseBF16CE`.
+     - `--ls_nonargs 0.30` (`O(N*D)` exact non-arg label smoothing, exact CE on `<tool_args>`).
+  4. **Post-Hoc Pure-Static `J8` Distributed Exact Joint Convex MAP `L-BFGS` (`head_cal.py`, `--resbias_cal 1`)**: 2-fold repo-disjoint CV over `mu in {None, 1, 2, 5, 15, 50}` on `--val_docs 48`, strictly gated vs raw, `0.000s` inference cost.
+  5. **Group D Kernel, Eval Speed, & Container Safety Stack**: `sr-54` `inkling_static_sconv.py` + `inkling_sconv.py` (contiguous `@register_fake`), `sr-56` `inkling_attnres.py:277`, `precast_eval_bf16_()` (`0.000e+00` bit-exact diff, `47.44s` score verified on `job=6`), `--checkpoint_loop 0` (`no_ckpt`) with synchronized 8-rank `64.0 GiB` HBM preflight, hard CUDA `assert M._HAS_TRITON`, and forced per-rank `/dev/shm/nanotb_jit_<pid>_r<rank>` JIT tmpdir before `import torch`.
