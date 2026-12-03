@@ -1,1 +1,63 @@
-{"claim":"2db19e3","status":"prepared","official":false}
+{
+  "claim": "2db19e3",
+  "status": "passed_real_ipc_proxy",
+  "official": false,
+  "panels": [
+    {
+      "panel": 0,
+      "sent": [
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        2
+      ],
+      "reason": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "direct": 58,
+      "line_bytes": 90034365,
+      "stock_bytes": 250688559,
+      "tokens": 1759645,
+      "passed": true
+    },
+    {
+      "panel": 1,
+      "sent": [
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8
+      ],
+      "reason": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "direct": 64,
+      "line_bytes": 63366834,
+      "stock_bytes": 387267232,
+      "tokens": 4726746,
+      "passed": true
+    }
+  ]
+}
