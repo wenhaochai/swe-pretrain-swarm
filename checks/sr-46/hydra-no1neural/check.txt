@@ -1,0 +1,19 @@
+Seed 46211 on CPU 25 (642.4s). Deltas no1 minus full; W/T/L favors lower bits.
+96 arg_bits full/no1 1.2005699/1.2447214; delta bits +329.19346, rate +0.0441515; 5/0/27
+  targets 2791, changed_p 1566, changed_p_gt_1em12 1542, hist_full 1581, hist_no1 1124, cap_full 526, cap_no1 133, cap_full_only 393, cap_no1_only 0
+96 other_bits full/no1 4.0207965/4.2190148; delta bits +5929.30320, rate +0.1982183; 0/0/32
+  targets 29913, changed_p 20968, changed_p_gt_1em12 19696, hist_full 22642, hist_no1 16990, cap_full 12426, cap_no1 7022, cap_full_only 5404, cap_no1_only 0
+256 arg_bits full/no1 0.8841683/0.9142435; delta bits +224.24098, rate +0.0300752; 8/0/24
+  targets 2791, changed_p 1566, changed_p_gt_1em12 1542, hist_full 1581, hist_no1 1124, cap_full 526, cap_no1 133, cap_full_only 393, cap_no1_only 0
+256 other_bits full/no1 3.5745248/3.6909464; delta bits +3482.51875, rate +0.1164216; 0/0/32
+  targets 29913, changed_p 20938, changed_p_gt_1em12 19696, hist_full 22642, hist_no1 16990, cap_full 12426, cap_no1 7022, cap_full_only 5404, cap_no1_only 0
+Seed 46212 on CPU 29 (680.0s). Deltas no1 minus full; W/T/L favors lower bits.
+96 arg_bits full/no1 1.1981522/1.2456964; delta bits +354.48960, rate +0.0475442; 5/0/27
+  targets 2791, changed_p 1565, changed_p_gt_1em12 1542, hist_full 1581, hist_no1 1124, cap_full 526, cap_no1 133, cap_full_only 393, cap_no1_only 0
+96 other_bits full/no1 4.0357907/4.2340359; delta bits +5930.10785, rate +0.1982452; 0/0/32
+  targets 29913, changed_p 20952, changed_p_gt_1em12 19696, hist_full 22642, hist_no1 16990, cap_full 12426, cap_no1 7022, cap_full_only 5404, cap_no1_only 0
+256 arg_bits full/no1 0.8831984/0.9173784; delta bits +254.84667, rate +0.0341801; 7/0/25
+  targets 2791, changed_p 1566, changed_p_gt_1em12 1542, hist_full 1581, hist_no1 1124, cap_full 526, cap_no1 133, cap_full_only 393, cap_no1_only 0
+256 other_bits full/no1 3.4896745/3.5622148; delta bits +2169.89536, rate +0.0725402; 2/0/30
+  targets 29913, changed_p 20950, changed_p_gt_1em12 19696, hist_full 22642, hist_no1 16990, cap_full 12426, cap_no1 7022, cap_full_only 5404, cap_no1_only 0
+PASS: 256 exact full cap80 per-repo sums; matched denominators, activation nesting and historical activations.
