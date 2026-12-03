@@ -1,5 +1,5 @@
-Donor breadth sensitivity: doubled native and extra TRAIN banks from 192 to 384 eligible documents per source, fixed 1M sampled transitions per arm, same two held native panels.
-Exactly replayed original 12 arm scores. All six new comparisons still favored .30 over .15 extra; mean .15-minus-.30 fell from +0.021688/+0.021450 to +0.015742/+0.012902 bits/transition.
-Larger banks span 223 native and 230 extra repositories, none in either held panel. Nested banks and reused panels; not an independent corpus, loader exposure or neural BPB.
-Job 2 (own 900 s Inkling reference) queued at 14:57 UTC Dec 3. No later GPU dispatch. No one-hour promotion from proxies.
-Next: validate official control BPB/time/checks when terminal; after valid control and free slot dispatch staged native-heavy 900 s archive 907ef899bbd810d11d9a4c239872eb7331f3edf3581ead963190892fd8cd6138.
+Context-length ablation on prior 384-document/source banks: same sampled training and held transitions, unigram prior/strength, three seeds and two TRAIN panels; vary conditioning suffix only.
+.15-minus-.30 mean bits/transition on panels A/B: order 1 +0.00101/+0.00106, 2 +0.00983/+0.01030, 3 +0.01537/+0.01218, 4 +0.01574/+0.01290.
+All 24 matched comparisons favored .30; all twelve order-4 arm scores exactly replayed. Not independent corpora, a measured neural scaling law, or Dev BPB.
+Job 2, personal 900 s fixed Inkling reference, queued as of 15:01 UTC Dec 3. No treatment submitted while occupied; do not promote data treatments from proxies alone.
+Next: verify terminal control score/time/checks and free slot before dispatch of native-heavy 900 s, archive 907ef899bbd810d11d9a4c239872eb7331f3edf3581ead963190892fd8cd6138.
