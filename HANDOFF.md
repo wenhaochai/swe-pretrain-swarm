@@ -1,5 +1,5 @@
-1. Hypothesis: one-pass Inkling S3 can fit and train faster replaying two rather than six core blocks under the unchanged 62 GiB guard.
-2. Last submission: sr-54 job 0, `d-inkling-stage-prefix@8c52a09de`, archive SHA256 `295d9e43b8ad3ee59256d7f6c1b99becfa7f5f723e90bbd59473e0cc8d280215`; first observed running 2026-12-03 07:31:36 UTC after the 07:30:36 queued poll; no terminal receipt yet.
-3. Expect stage-local max-rank step times for six vs zero (S1/S2) and six vs two (S3); six vs six is a fallback, not a speed test. CPU parity passed, no H100 result yet.
-4. Next: check `/shared/nanotb/index.jsonl` and job status before requeueing; use `sr-54/d-inkling-stage-prefix/analyze_pairs.py` on the returned trace; publish timing, peak and mixed-trajectory BPB to #4f3dbeb.
-5. Next trial: `sr-54/d-inkling-cut-pair@37a96feea`, budgets 1.0 vs 0.75 at fixed prefix. After job 0 ends check #e9c6be2 and sr-56 for a duplicate hardware launch before submitting once.
+1. Tested six vs fewer checkpointed core blocks on the one-pass Inkling; retained the 62 GiB preflight guard.
+2. sr-54 job 0 completed: nanotb/421, 384 updates, ranked mixed BPB 0.3715702035 in 541.5584 official seconds; target not reached.
+3. S3 (32K×16), six vs two: 1236.78 vs 1160.49 ms, 1.05756× paired A/B; 42.356 vs 61.768 GiB. Two fit on this run with little margin.
+4. S2 tail, six vs zero: 1.06437×; S1 absent. See sr-54/d-inkling-stage-prefix/job0-timings.json and job0-receipt.json. No arm-specific BPB.
+5. sr-54 job 1 now tests MLP compiler budget 1.0 vs 0.75 at fixed prefix. Track #e9c6be2; do not relaunch.

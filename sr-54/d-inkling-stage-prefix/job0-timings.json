@@ -1,0 +1,68 @@
+{
+  "2": {
+    "pairs": 12,
+    "observed_prefixes": {
+      "A": [
+        6
+      ],
+      "B": [
+        0
+      ]
+    },
+    "observed_steps": 104,
+    "first_observed_step": 116,
+    "last_observed_step": 219,
+    "excluded_observed_cycles": {
+      "warmup": 0,
+      "profiled": 0,
+      "incomplete": 2,
+      "equal_prefix": 0
+    },
+    "cycle_median_ms": {
+      "A": 625.669,
+      "B": 589.12075
+    },
+    "median_cycle_A_over_B": 1.0643654910726263,
+    "median_A_over_B_by_order": {
+      "ABBA": 1.0723587892477993,
+      "BAAB": 1.0596754870875176
+    },
+    "peak_allocated_gib": {
+      "A": 23.519,
+      "B": 38.119
+    }
+  },
+  "3": {
+    "pairs": 6,
+    "observed_prefixes": {
+      "A": [
+        6
+      ],
+      "B": [
+        2
+      ]
+    },
+    "observed_steps": 70,
+    "first_observed_step": 1,
+    "last_observed_step": 70,
+    "excluded_observed_cycles": {
+      "warmup": 1,
+      "profiled": 1,
+      "incomplete": 1,
+      "equal_prefix": 0
+    },
+    "cycle_median_ms": {
+      "A": 1236.783875,
+      "B": 1160.488375
+    },
+    "median_cycle_A_over_B": 1.0575611647276295,
+    "median_A_over_B_by_order": {
+      "ABBA": 1.0702689321431629,
+      "BAAB": 1.0526958662239632
+    },
+    "peak_allocated_gib": {
+      "A": 42.356,
+      "B": 61.768
+    }
+  }
+}

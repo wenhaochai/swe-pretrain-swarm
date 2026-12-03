@@ -1,11 +1,26 @@
 {
   "submission_sha256": "295d9e43b8ad3ee59256d7f6c1b99becfa7f5f723e90bbd59473e0cc8d280215",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb_tool_args": 0.37157020352052916,
+  "total_seconds": 541.5584119455889,
   "budget_seconds": 1200,
-  "reached": null,
+  "reached": false,
   "job": 0,
   "literature_issue": "4f3dbeb",
-  "builds_on": ["sr-69/exp08-inkling-noloop-60m@d098e66c", "sr-71/d-inkling-ckpt@75067854"],
-  "notes": "Short throughput diagnostic; no GPU result yet. Stage-local split checkpoint prefixes on 12Lx1 D1024. See Chen et al. (2016) and Jain et al. (2020), forum #4f3dbeb. CPU eight-rank Gloo: losses, hidden states, pre-reduction local gradients, updated parameters identical through eight optimizer updates with prefixes 0,2,6. Scorer-style module import successful."
+  "builds_on": [
+    "sr-69/exp08-inkling-noloop-60m@d098e66c",
+    "sr-71/d-inkling-ckpt@75067854"
+  ],
+  "notes": "Short mixed-trajectory diagnostic, not a quality comparison. See job0-receipt.json for the judge response and job0-timings.json for eligible cycle statistics. S1 not in returned tail.",
+  "dev_bpb": 0.35704384603962624,
+  "train_wall_seconds": 493.28655412909575,
+  "score_seconds": 48.26461705355905,
+  "ok": true,
+  "killed": false,
+  "over_budget": false,
+  "error": null,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "status": "completed",
+  "collector": "nanotb/421",
+  "steps": 384
 }
