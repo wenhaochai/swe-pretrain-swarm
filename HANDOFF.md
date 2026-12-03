@@ -1,5 +1,5 @@
-Train-only 32K crop-choice screen on extra-data ranks 2/5, first 12 accepted sessions per discovered source/rank with native per-worker phase. Of 96 docs, 45 long eligible; 51 short docs untouched and excluded from counts.
-Compare native offset vs half-range modular shift, choosing larger valid cat6+7 count (tie native). Switched 21/45, 0 ties. Both arms 1,382,400 valid positions; argument targets 242,244→254,231 (+4.95%).
-Copy 212,524→224,324 (+11,800); synth 29,720→29,907 (+187). Two of eight rank/source strata lost synth. Alternate alone had fewer argument targets than native, so do not replace all offsets with the shift.
-One full-session label call suffices for both views; native crop/full label arrays matched at all native slices. Aggregate tag CPU 0.536/0.539 s; excludes counting, memory retention, read/encode, packing and async scheduling.
-Richer argument count is the selection objective, not a quality measurement. Hold GPU promotion until a held-repo quality check; own matched 900 s v2 baseline remains next. No new submission archive.
+Train-only held-repo test of 32K crop choice using a causal smoothed bigram. Frozen runner 4e78b417fb. Native held crops unchanged in both arms; no dev access or GPU score.
+256 extra sessions, 127 short excluded. Train 88 long docs / 79 repos; held 41 / 28 disjoint repos. Chose alternate in 39/88 training docs; both fits used 2,703,360 valid pairs.
+185,144 held argument targets, 712,437 attributed token-piece bytes. Pooled bits/piece-byte native 2.632912 → choice 2.632362 (−0.000550); synth −0.013346, copy +0.001592.
+One fixed split and one-token history, no within-window copy mechanism, no matched whole-run neural result. Historical train-only panel tokenizer not asserted independent of held text. Sparse model/tokens never published.
+Hold crop-choice GPU arm: near-flat pooled result masks opposite effects. Own v2 900 s control remains next, existing bytejoin candidate separate. Do not treat this proxy as official dev_bpb_tool_args.

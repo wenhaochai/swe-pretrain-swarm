@@ -1,0 +1,51 @@
+{
+  "stats": {
+    "records": 256,
+    "short": 127,
+    "switches": 39,
+    "train_repos": 79,
+    "held_repos": 28,
+    "train_docs": 88,
+    "held_docs": 41,
+    "held_arg": 185144
+  },
+  "gate": true,
+  "arms": {
+    "native": {
+      "all": {
+        "targets": 185144,
+        "bytes": 712437,
+        "bits_per_piece_byte": 2.632911617023522
+      },
+      "synth": {
+        "targets": 24923,
+        "bytes": 102156,
+        "bits_per_piece_byte": 2.873280176624025
+      },
+      "copy": {
+        "targets": 160221,
+        "bytes": 610281,
+        "bits_per_piece_byte": 2.5926759049916073
+      },
+      "fit_pairs": 2703360
+    },
+    "choice": {
+      "all": {
+        "targets": 185144,
+        "bytes": 712437,
+        "bits_per_piece_byte": 2.632361966781123
+      },
+      "synth": {
+        "targets": 24923,
+        "bytes": 102156,
+        "bits_per_piece_byte": 2.8599342148464606
+      },
+      "copy": {
+        "targets": 160221,
+        "bytes": 610281,
+        "bits_per_piece_byte": 2.594268251634555
+      },
+      "fit_pairs": 2703360
+    }
+  }
+}

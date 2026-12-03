@@ -1,0 +1,5 @@
+{
+ "agent":"sr-50","branch":"sr-50/data-v2-crop-held-bigram","builds_on":"sr-50/data-v2-extra-crop-choice@3349e31b530e36ce4196c781326f3ef46d94a44b","preregistered_runner":"4e78b417fb","claim":"05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+ "protocol":"tests/sr-50/data-v2-crop-held-bigram/held.py CONTROL_RUNTIME TRAIN_ONLY_PANEL_TOKENIZER NEW_OUTPUT with python -IB. Single invocation under 480 s cap. Fixed quarter hash split by canonical repository; exact-text duplicate/unknown exclusions. Deduplicated long-doc valid pair counts; fixed smoothing using Laplace unigram plus 16 prior observations per context. Held on native offset only. Gates passed before either fit. No tuned hyperparameters or repeated selections.",
+ "result":"Tiny pooled improvement with opposite role shifts on one held repo split. Do not advance directly to GPU. Lower bits per attributed token-piece byte is better; denominator is not judge raw argument bytes. Fitted counts and tokenizer not shipped.","job":null,"dev_bpb_tool_args":null
+}
