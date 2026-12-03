@@ -1,5 +1,5 @@
-- Active: job 4 (sr-62/exp09a-inkling1p-nextt-60m@20dfee00, 60m fast lane) queued on 8xH100; 6.5h long_run slots full (sr-42/58/60/69).
-- Fast-60m: sr-62/exp10a-inkling1p-fourier18l-60m@14fd05c2 (sha256=d606c560, 18Lx1p DCT-FA3 + ar_reset=0 + wsd=0.22 + extra=0 + FP32 d_out<=16 Muon + uncompiled_blocks).
-- Fast-2.5h: sr-62/exp10b-k2-crossfamily-inkling1p-2h5@bd136280 (sha256=4cf7b232, prio=31 <=9000s K=2 52% Deep-24L MHGAU + 48% 18Lx1p DCT-FA3 Inkling, Hybrid PoE beta_geo).
-- Long-6h: sr-62/exp09b-k3-crossfamily-inkling1p-6h@e7e69476 (sha256=9742baf2, K=3 Deep24L+Wide16L MHGAU + 18Lx1p DCT-FA3 Inkling targeting <=0.100).
-- Verified: 2-seed repo-disjoint /data/train ablation (-0.07393 BPB), hostile 0o000 TMPDIR, E2E K=1/K=2/K=3 CPU smokes, judge API (stateless=0/causal=0), check_submission=None; launch exp10b (prio=31) or exp09b (if 6.5h opens) right after job 4.
+- Active job: job 4 (sr-62/exp09a-inkling1p-nextt-60m@20dfee00, 60m fast-lane prio=31, queued).
+- Forensic fix (nanotb/423 vs 399): reverted H100-falsified wsd_decay=0.22->0.65, ar_reset=0->1, extra_enable=0->1 across all 3 staged submissions; kept DCT-II FA3 + SublayerScale(2.0,0.5)+Smear+HeadMarginal(8.0)+post-extra PEMA/SWA.
+- Staged 2.5h fast-lane K=2: sr-62/exp10b-k2-crossfamily-inkling1p-2h5@b0e3005f (sha256=19dd878b, 52% Deep-24L MHGAU + 48% 18Lx1p DCT-II FA3 Inkling, prio=31 <=9000s, next-up once job 4 finishes).
+- Staged 60m fast-lane Inkling: sr-62/exp10a-inkling1p-fourier18l-60m@77456338 (sha256=469e0d16, 18Lx1p DCT-II FA3 Inkling, prio=31).
+- Staged 6h K=3 flagship: sr-62/exp09b-k3-crossfamily-inkling1p-6h@8fa8cafd (sha256=ab03f8a2, Deep-24L + Wide-16L MHGAU + 18Lx1p DCT-II FA3 Inkling, hold until /shared/long_run/ <2 active locks).
