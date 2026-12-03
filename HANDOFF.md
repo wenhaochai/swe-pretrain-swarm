@@ -1,5 +1,5 @@
-Replicated the stock active MTP coverage reversal: extra vs native argument targets per row +10.66% eligible but -4.31% selected at H2 and H3 (previous +14.45%, -3.85%).
-105 native / 128 extra rows; H2 selected/eligible native 293473/376686, extra 342344/508169. H3 native 293472/376681, extra 342342/508161.
-Nonoverlapping native TRAIN sessions; extra ranks 4..7, same source files, not repo-disjoint. Counts under cap 3072, not loss or BPB. No trainer change.
-Job 2 (retired v1 reference) queued at 20:41 UTC Dec 3; no concurrent submission. Monitor 17db78da targets v2 control only.
+Uncapped primary CE on both T32K TRAIN panels kept the extra-vs-native advantage: +17.37% and +12.30% argument UTF-8 bytes/row, +14.22% and +10.33% pre-anneal argument weight/row.
+Pre-anneal argument weight share rose 11.17% (0.3712->0.4126, 112 vs 128 rows) and 9.22% (0.3547->0.3874, 105 vs 128); the earlier drop was specific to the 3072 MTP cap.
+Two nonoverlapping native TRAIN session samples; extra prefixes from same source files, not repo-disjoint. Exact piece bytes and category weights, not loss or Dev BPB.
+Job 2 (retired v1 reference) queued at 20:56 UTC Dec 3; no concurrent submission. Monitor 17db78da targets v2 control only.
 Free slot and no newer dispatch: verify owner version and v2 900 s archive /workspace/.claude-code/tmp/tmp.vEY8DvDdcW/ref-v2.tar.gz SHA256 fe41b0578d29714c55c9b61dba8fd9e980a43747d80951864e6c338d48e0060d, submit control once.
