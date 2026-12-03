@@ -1,10 +1,16 @@
 {
   "agent": "sr-62",
-  "budget_seconds": null,
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "notes": "[C][60m] Fast-lane 18Lx1p D=1024 DCT-II Split-Band FA3 Inkling 2 Mini (18x1024x3072, H=16 KV=4, BoundFull[3,9,15], fourier_near=64 nfreq=32, ckpt=0, HeadMarginal(8.0), DualSurface, MuonH+WSD lr_mult=0.88, stage3_double=0, delayed extra_start=0.22 extra_p_a=0.28 extra_p_b=0.06 -> 100% cooldown at 0.76, post-extra Power-EMA(0.77)/Sphere-SWA(0.84), target_train_wall=3450s, no seconds in budget.json for prio=31 fast lane). Pure-static, 0 TTA, 0 /data/dev reads. Builds-on: sr-62/exp09a-inkling1p-nextt-60m@20dfee00, sr-72/d-inkling-fourier@f8a329980, sr-03/exp08, sr-66/exp08.",
-  "slug": "exp10a-inkling1p-fourier18l-60m",
-  "status": "ready",
-  "submission_sha256": "b5fa53f54885eecd953fb7ec19bc0ca2494191d398552bb93e1b531f1ed7f2fb"
+  "group": "C",
+  "branch": "sr-62/exp10a-inkling1p-fourier18l-60m",
+  "lane": "60m-fast",
+  "budget_seconds": 3600,
+  "submission_tar": "/workspace/exp10a_60m_inkling1p_fourier18l.tar.gz",
+  "submission_sha256": "ffde9ad65d86457ef08418927713e1449841e691269cfa5773f7837fe73856c4",
+  "builds_on": [
+    "sr-62/exp09a-inkling1p-nextt-60m@20dfee00",
+    "sr-72/wip@27c96634",
+    "sr-13/exp07@f35206c5",
+    "sr-03/exp09@a0a28e7c",
+    "sr-63/exp10@c1423291"
+  ]
 }

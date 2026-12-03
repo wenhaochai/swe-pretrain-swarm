@@ -36,8 +36,11 @@ def _dct_basis(L, F, device):
         w = np.pi * np.arange(F) / L
         B = np.cos(np.outer(np.arange(L) + 0.5, w))
         Bp = np.linalg.pinv(B)
-        _BASIS[key] = (torch.tensor(B, dtype=torch.float32, device=device),
-                       torch.tensor(Bp, dtype=torch.float32, device=device), torch.tensor(w, dtype=torch.float64))
+        _BASIS[key] = (
+            torch.tensor(B, dtype=torch.float32, device=device),
+            torch.tensor(Bp, dtype=torch.float32, device=device),
+            torch.tensor(w, dtype=torch.float64, device=device),
+        )
     return _BASIS[key]
 
 
@@ -55,8 +58,26 @@ def projected_rel_proj(P, rel_ext, window, is_sliding, near=None, nfreq=None):
 
 def _angles(pos, w, offset):
     """cos/sin of w * (pos + offset), computed in fp64 and reduced mod 2 pi: [T, F] fp32 each."""
-    th = torch.remainder((pos.double() + offset)[:, None] * w.to(pos.device)[None, :], 2 * math.pi)
+    th = torch.remainder((pos.double() + offset)[:, None] * w[None, :], 2 * math.pi)
     return torch.cos(th).float(), torch.sin(th).float()
+
+
+def _cached_mid_trig(idx_q, idx_k, near: int, L: int, F_: int, w, kv_heads: int, dtype: torch.dtype):
+    """Cache (cq, sq, k_e) inside _F._BOUNDS_CACHE (auto-invalidated per microstep on doc_bounds change)."""
+    cache = _F._BOUNDS_CACHE
+    tkey = ("fourier_trig", int(near), int(L), int(F_), int(kv_heads), dtype)
+    cached = cache.get(tkey)
+    if cached is not None:
+        return cached
+    cq, sq = _angles(idx_q - near, w, 0.5)
+    ck, sk = _angles(idx_k, w, 0.0)
+    k_e = torch.cat([ck, sk], -1)
+    if dtype != torch.float32:
+        k_e = k_e.to(dtype)
+    k_e = k_e[:, None].expand(-1, kv_heads, -1)
+    out = (cq, sq, k_e)
+    cache[tkey] = out
+    return out
 
 
 class _NearMidFar(torch.autograd.Function):
@@ -150,15 +171,46 @@ def inkling_attn_fourier(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_
         B, Bp, w = _dct_basis(L, F_, q.device)
         C = Bp @ rel_proj_w[near:near + L].float()                    # [F, d_rel]
         a = torch.nn.functional.linear(rel_states[idx_q].float(), C) * HD ** 0.5   # [T, H, F], / scale
-        cq, sq = _angles(idx_q - near, w, 0.5)
-        ck, sk = _angles(idx_k, w, 0.0)
+        cq, sq, k_e = _cached_mid_trig(idx_q, idx_k, near, L, F_, w, k.shape[1], q.dtype)
         q_e = torch.cat([a * cq[:, None], a * sq[:, None]], -1)
-        k_e = torch.cat([ck, sk], -1)[:, None].expand(-1, k.shape[1], -1)
         if q.dtype != torch.float32:
-            q_e, k_e = q_e.to(q.dtype), k_e.to(q.dtype)
+            q_e = q_e.to(q.dtype)
     if not is_sliding or window > rel_ext:
         far = _F._far_index(doc_start, doc_end, rel_ext)
         if far is not None:
             far = (*far, -1 if not is_sliding else window - rel_ext - 1)
     return _NearMidFar.apply(q, k, v, q_e, k_e, rel_states, rel_proj_w[:near], sinks, doc_start, doc_end,
                              is_sliding, window, rel_ext, near, mid, far)
+
+
+def self_check(device, N=8192, H=16, KV=4, HD=64, rel_ext=1024, sliding_window=1024, tol=0.08, dtype=torch.bfloat16):
+    """Runtime guard (sr-72): near+DCT vs exact Triton kernel on projected profile, output + all 6 grads."""
+    g = torch.Generator().manual_seed(1234)
+    cu = torch.tensor([0, N * 3 // 16, N * 9 // 16, N], dtype=torch.int32, device=device)
+    idx = torch.arange(N, dtype=torch.int32, device=device)
+    seg = torch.searchsorted(cu[1:], idx, right=True)
+    ds, de = cu[seg].contiguous(), cu[seg + 1].contiguous()
+    mk = lambda *s, sc=1.0: (torch.randn(*s, generator=g) * sc).to(device)
+    q, k, v = mk(N, H, HD, sc=0.7), mk(N, KV, HD, sc=0.7), mk(N, KV, HD)
+    rs, rp, sk, do = mk(N, H, 16, sc=0.5), mk(rel_ext, 16, sc=0.5), mk(N, H), mk(N, H, HD)
+    worst = 0.0
+    try:
+        for sliding, window in ((True, min(sliding_window, N)), (False, N)):
+            outs = []
+            for name in ("exact", "fourier"):
+                ins = [t.clone().to(dtype).requires_grad_() for t in (q, k, v, rs)]
+                ins += [rp.clone().requires_grad_(), sk.clone().requires_grad_()]
+                if name == "exact":
+                    Pp = projected_rel_proj(ins[4], rel_ext, window, sliding)
+                    o = _F.inkling_attn_fused(*ins[:4], Pp, ins[5], ds, de, sliding, window, rel_ext)
+                else:
+                    o = inkling_attn_fourier(*ins, ds, de, sliding, window, rel_ext)
+                o.float().backward(do)
+                outs.append([o.detach().float()] + [t.grad.float() for t in ins])
+            for a, b in zip(*outs):
+                err = ((a - b).abs().max() / (a.abs().max() + 1e-12)).item()
+                worst = max(worst, err if math.isfinite(err) else float("inf"))
+    finally:
+        _F._BOUNDS_CACHE.clear()
+        _F._BOUNDS_OWNER = (None, None, -1, -1)
+    return worst <= tol, worst
