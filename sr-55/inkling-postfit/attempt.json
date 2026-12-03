@@ -107,5 +107,5 @@
       "seconds": null
     }
   },
-  "diagnosis": "No matching detailed collector entry found by campaign run ID or archive SHA. No verified phase, cause, admission, updates, block timings or score. Owner moved swarm to data track; no retry."
+  "diagnosis": "Owner 14:45 UTC correction explicitly lists sr-55 j1 among Group D kernel jobs cancelled by mistake. No matching device record, admission, speed, score or counted wall observed."
 }
