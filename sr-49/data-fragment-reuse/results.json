@@ -1,0 +1,35 @@
+{
+  "native": {
+    "available": 2643227,
+    "sampled": 1000000,
+    "distinct": 726617
+  },
+  "extra": {
+    "available": 4171946,
+    "sampled": 1000000,
+    "distinct": 772210
+  },
+  "panels": [
+    {
+      "blocks": 76948,
+      "tail_bytes": 81433,
+      "native_only": 869,
+      "extra_only": 786,
+      "both": 1568,
+      "neither": 73725,
+      "native_coverage": 0.031670738680667464,
+      "extra_coverage": 0.030592088163435047
+    },
+    {
+      "blocks": 72492,
+      "tail_bytes": 83706,
+      "native_only": 941,
+      "extra_only": 843,
+      "both": 1763,
+      "neither": 68945,
+      "native_coverage": 0.03730066765987971,
+      "extra_coverage": 0.03594879434972135
+    }
+  ],
+  "scope": "Nonoverlapping held 32-byte blocks starting at each argument start; within-argument donor offsets sampled uniformly. Coverage is descriptive, not neural transfer or Dev BPB."
+}
