@@ -1,5 +1,5 @@
-Test lower-allocation direct two-window scans, no corpus index; isolate zero-copy view from reusable buffers.
-Seed 6 matched 64-step CPU fit checks real plans; two-thread synthetic cases check workspace separation.
-Time end-to-end pair of 16k/32k plans for direct/view/scratch in six balanced orders, including allocation.
-Next: verify /tmp/sr51-scratch-scan-v1/result.json and publish all arms, even if no speed gain.
-Official args8 job 1 queued at 10:08 UTC; no duplicate call. Control nanotb/420 0.16193670.
+Use the frozen two-window rule on zero-copy ndarray views; neither index nor scratch buffers won.
+16k+32k planner medians (wall/thread CPU ms): direct 9.943/9.817, views 6.708/6.681, scratch 7.673/7.647.
+All 18 measured plan pairs matched; 64-step scratch fit also matched direct plans; this is not a dev score.
+Next: integrate the view-only selector in a clean candidate, test default-off parity and reload before promotion.
+Official args8 job 1 queued at 10:12 UTC; no duplicate. Control nanotb/420 0.16193670.
