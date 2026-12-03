@@ -1,0 +1,10 @@
+{
+  "status": "prepared",
+  "job": null,
+  "parent_job": 3,
+  "parent": "nanotb/381",
+  "budget_seconds": 900,
+  "extra_p_max": 0.15,
+  "submission_sha256": "1ffa8edb118eb972ba1988e71b5ccd6e7f99dccfca0005a5f8866ba729eed2e8",
+  "dev_bpb_tool_args": null
+}
