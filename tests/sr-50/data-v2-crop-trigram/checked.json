@@ -1,0 +1,39 @@
+{
+  "original_reproduced": true,
+  "arms": {
+    "native": {
+      "all": {
+        "bits_per_piece_byte": 2.6370925454417686,
+        "targets": 185144,
+        "unseen_context": 70959
+      },
+      "synth": {
+        "bits_per_piece_byte": 2.8993908178375687,
+        "targets": 24923,
+        "unseen_context": 9568
+      },
+      "copy": {
+        "bits_per_piece_byte": 2.5931859805726916,
+        "targets": 160221,
+        "unseen_context": 61391
+      }
+    },
+    "choice": {
+      "all": {
+        "bits_per_piece_byte": 2.6398912116731807,
+        "targets": 185144,
+        "unseen_context": 71185
+      },
+      "synth": {
+        "bits_per_piece_byte": 2.888332604400093,
+        "targets": 24923,
+        "unseen_context": 9546
+      },
+      "copy": {
+        "bits_per_piece_byte": 2.598304174037386,
+        "targets": 160221,
+        "unseen_context": 61639
+      }
+    }
+  }
+}
