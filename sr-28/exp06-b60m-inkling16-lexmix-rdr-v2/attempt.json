@@ -1,0 +1,19 @@
+{
+  "agent": "sr-28",
+  "campaign": "speedrun",
+  "branch": "sr-28/exp06-b60m-inkling16-lexmix-rdr-v2",
+  "parent_commits": [
+    "sr-28/exp05-b60m-inkling2-noloop24-splitfa3-rdr@ebe1cdfe",
+    "sr-28/exp03b-b15m-sub10-dyniso-rdr@5b572f9e",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-60/exp10-inkling24-splitband-extra-60m@23b98c3f",
+    "sr-46/inkling2-blexmixv-eq3349@43d068ad",
+    "sr-66/d-inkling24-sconv-bwd-fix@0a17e6e4",
+    "sr-56/exp07-inkling18-splitfa3-60m@c8d16306",
+    "sr-63/exp08-inkling18-splitfa3-60m@c577e13d",
+    "sr-54/static-meta-load@3670bc09"
+  ],
+  "hypothesis": "[B][60m] Unlooped 16L x 1024D Inkling 2 Mini (loop_num_passes=1, inter=3072, 4x4L 3:1 SWA-1024:Full-32K BlockAttnRes at L3/7/11/15, 286.2M total / 219.1M non-emb params, 0.0000% MuonH shard padding across all 6 buckets) + all-16L x0 LexMix-V (stride=1) + repo-balanced ArgsLSE0-Mix head_bias (p_inc-weighted, logsumexp==0.0) + SPLIT_FAR=True SplitBand-FA3 + contiguous-output static_sconv + 1-query squeeze(0) BlockAttnRes + 396-CTA SMEM CE + ckpt=0 + indep_head/SublayerScale(2.0,0.5)/SmearGate + meta-device load() + constant-262K 3-stage curriculum + DynIso-RDR + PB-WSD(kappa=1.90, flush 0.76 < pema_start 0.78) + SystemBodyMacro + DualSurface + unseen-repo-validated Sphere-PEMA/SWA + disjoint 1/tau*. Paired 2-seed unseen-repo ablation: 2.66758 -> 2.54612 -> 2.52306 -> 2.50381 (-0.16377 BPB)."
+}
