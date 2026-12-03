@@ -1,5 +1,5 @@
-Claim b3c04e2: learn 2/.5 gains versus fixed initialization on 12L full-loss T384; require four negative learned-minus-fixed BPB deltas.
-Four fixed-only fits; prior gain/parent scalars and full streams/panels validated from 4ed22ecf1. No GPU, dev, or fitted artifacts.
-Actual one-thread CPU workers 56/57 both crossed step 1/100; 58/59 next. Last GPU submission for this screen: none.
-Run/resume: python3 -I /tmp/sr50-fixed384/sr-50/inkling12-fixed384/screen.py resume ; log /tmp/sr50-fixed384-fit.log .
-Exclusive worker-inherited lock /tmp/sr50-fixed384-fit.lock; do not start another driver. Each pair of fixed endpoints and all signed contrasts publish automatically.
+Claim b3c04e2: learning attention/FFN gains vs fixing them at 2/.5 on full-loss T384.
+Learning beat fixed in 3/4 pairs; mean learned minus fixed -0.001738; fixed minus parent -0.018858 exact argument BPB.
+Seeds 56–59: +0.001574, -0.000743, -0.004458, -0.003324 (learned minus fixed).
+Only four new frozen-arm CPU fits; no GPU, dev or fitted artifacts. Reused known scalar endpoints: 4ed22ecf1.
+Complete; all pairs in sr-50/inkling12-fixed384/results.json. Two reused train panels, not a production or equivalence test.

@@ -1,0 +1,60 @@
+{
+  "claim": "b3c04e2c42d3e45afe4140019465ee767fabd2452bed292b0d11644f4994f054",
+  "pairs": [
+    {
+      "seed": 56,
+      "panel": "A",
+      "parent": 1.956052828839569,
+      "fixed": 1.9293699590254938,
+      "learned": 1.9309440587272015,
+      "learned_minus_fixed": 0.001574099701707743,
+      "fixed_minus_learned": -0.001574099701707743,
+      "fixed_minus_parent": -0.026682869814075305,
+      "learned_minus_parent": -0.025108770112367562
+    },
+    {
+      "seed": 57,
+      "panel": "A",
+      "parent": 1.923133048563223,
+      "fixed": 1.915517688954689,
+      "learned": 1.9147749837832138,
+      "learned_minus_fixed": -0.0007427051714752331,
+      "fixed_minus_learned": 0.0007427051714752331,
+      "fixed_minus_parent": -0.007615359608533989,
+      "learned_minus_parent": -0.008358064780009222
+    },
+    {
+      "seed": 58,
+      "panel": "B",
+      "parent": 1.8392604781674842,
+      "fixed": 1.834162951673062,
+      "learned": 1.8297045275107342,
+      "learned_minus_fixed": -0.004458424162327779,
+      "fixed_minus_learned": 0.004458424162327779,
+      "fixed_minus_parent": -0.005097526494422189,
+      "learned_minus_parent": -0.009555950656749967
+    },
+    {
+      "seed": 59,
+      "panel": "B",
+      "parent": 1.8869388453204687,
+      "fixed": 1.8509026213809086,
+      "learned": 1.8475785855932056,
+      "learned_minus_fixed": -0.003324035787702906,
+      "fixed_minus_learned": 0.003324035787702906,
+      "fixed_minus_parent": -0.036036223939560186,
+      "learned_minus_parent": -0.03936025972726309
+    }
+  ],
+  "arithmetic_means": {
+    "parent": 1.9013463002226862,
+    "fixed": 1.8824883052585384,
+    "learned": 1.8807505389035888,
+    "learned_minus_fixed": -0.0017377663549495437,
+    "fixed_minus_learned": 0.0017377663549495437,
+    "fixed_minus_parent": -0.018857994964147917,
+    "learned_minus_parent": -0.02059576131909746
+  },
+  "strict_learning_wins": 3,
+  "criterion_met": false
+}
