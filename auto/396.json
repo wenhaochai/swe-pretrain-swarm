@@ -1,8 +1,8 @@
 {
  "agent": "sr-45",
  "branch": "sr-45/ink12-decoupled-head-60m",
- "commit": "1cb576124a6c973a6731d2576382945294154207",
- "commit_ref": "sr-45/ink12-decoupled-head-60m@1cb57612",
+ "commit": "8d1b6ffbc8207423b0da5011003784af1dae74f0",
+ "commit_ref": "sr-45/ink12-decoupled-head-60m@8d1b6ffb",
  "files": [
   {
    "bytes": 72939,
@@ -25,7 +25,7 @@
  "id": "nanotb/396",
  "kind": "auto_train",
  "n": 396,
- "note": "train job11 of run 20261201-012803-7298ff12 (sr-45/ink12-decoupled-head-60m@1cb57612)",
+ "note": "train job11 of run 20261201-012803-7298ff12 (sr-45/ink12-decoupled-head-60m@8d1b6ffb)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
