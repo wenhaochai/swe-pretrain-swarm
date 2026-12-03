@@ -1,6 +1,6 @@
 {
   "agent": "sr-53",
-  "status": "queued",
+  "status": "errored",
   "job": 2,
   "parent": "nanotb/364",
   "parent_sha256": "6389e8b49c48ff0c8e3242fe3e91c804e22b39c355d1c710abe823050e285c16",
@@ -8,5 +8,9 @@
   "budget_seconds": 3600,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
-  "payload_commit": "68141fd7f"
+  "payload_commit": "68141fd7f",
+  "failure": {
+    "code": "call_error",
+    "message": "the call's body failed: the run's record says why"
+  }
 }
