@@ -1,6 +1,5 @@
 """Equal-task matched sibling mixture on two seeds; never read evaluation data from the judge."""
 from collections import defaultdict
-import gzip
 import json
 from pathlib import Path
 import sys
@@ -14,13 +13,10 @@ def fixture():
     rng=np.random.default_rng(5231)
     toks,off=TR.load_source_tokens('/data/train'); med=float(np.median(off[:,1]-off[:,0]))
     groups=defaultdict(list)
-    # A bounded contiguous metadata slice is a CPU research fixture, not a production filter.
-    with gzip.open('/data/train/sessions.jsonl.gz','rb') as f:
-        for i,line in enumerate(f):
-            if i>=8192: break
-            left,sep,_=line.partition(b', "text":'); d=json.loads(left+b'}' if sep else line)
-            repo=d.get('repo_key') or d.get('repo'); task=d.get('instance_id'); resolved=d.get('resolved')
-            if repo and task and resolved in (0,1): groups[repo,task].append((i,resolved))
+    meta,_,err=TR.AsyncMetadataScanner('/data/train',len(off),timeout_s=900.).join()
+    assert meta is not None,err
+    for i,(resolved,repo,task) in enumerate(zip(*meta)):
+        if repo and task and resolved in (0,1): groups[repo,task].append((i,int(resolved)))
     byrepo=defaultdict(list)
     for (repo,_),g in groups.items():
         primary=max(g,key=lambda x:(x[1],-abs(int(off[x[0],1]-off[x[0],0])-med),-x[0]))
