@@ -1,8 +1,8 @@
 {
  "agent": "sr-16",
  "branch": "sr-16/exp08-a60m-inkling2-boundfull-unloop",
- "commit": "9f7d5309fe9f4263a96f86bd1fb3b4c855091ba8",
- "commit_ref": "sr-16/exp08-a60m-inkling2-boundfull-unloop@9f7d5309",
+ "commit": "9a8c0e263a90239ed050ad30feaa00f7d7cf1131",
+ "commit_ref": "sr-16/exp08-a60m-inkling2-boundfull-unloop@9a8c0e26",
  "files": [
   {
    "bytes": 116002,
@@ -31,7 +31,7 @@
  "id": "nanotb/381",
  "kind": "auto_train",
  "n": 381,
- "note": "train job0 of run 20261202-234138-7fba6e39 (sr-16/exp08-a60m-inkling2-boundfull-unloop@9f7d5309)",
+ "note": "train job0 of run 20261202-234138-7fba6e39 (sr-16/exp08-a60m-inkling2-boundfull-unloop@9a8c0e26)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
