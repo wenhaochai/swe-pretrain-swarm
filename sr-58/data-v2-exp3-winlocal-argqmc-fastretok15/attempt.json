@@ -1,0 +1,25 @@
+{
+  "agent": "sr-58",
+  "campaign": "speedrun",
+  "track": "data_ref_v2_15m",
+  "branch": "sr-58/data-v2-exp3-winlocal-argqmc-fastretok15",
+  "builds_on": "sr-58/data-v2-exp2-schema-extra15@5f11bf0fa",
+  "tarball": "/workspace/data_v2_exp3_winlocal_argqmc15.tar.gz",
+  "tarball_bytes": 125193,
+  "tarball_sha256": "a8222506d81d78fa3c337dad8f3c527f404035df88567878547a828d0c019468",
+  "frozen_files_sha256_match": "10/10 identical to /opt/start/data_ref",
+  "changes": [
+    "win_local_cats=1: bit-exact window-local cat=6/7/8 recomputation on partial >32K windows in BOTH train.py (lossless 0x10 bit on cat=8-from-cat=3 + _retag_window_local_678) and extra_stream.py (turn-anchored _WorkerTokAndTagger, 48/48 slices bit-exact parity); fixes 7.9% false args_copy -> +56.6% true args_synth (w=1.24)",
+    "arg_qmc_win=1: 256-tok block args_blk_prefix exact tool-args-density Weyl QMC >32K windowing (+10% mean floor) in train.py (+22.9% elig args/32K on 40 real >42K docs: 3257.8 -> 4002.4) + fast <tool_call>-density Weyl QMC in extra_stream.py",
+    "fast_retok_pretag: fused threaded decode_body+encode_to_numpy in retokenize_corpus_parallel (3.28x speedup on 192 real docs: 10.80s -> 3.30s, 100% bit-exact) + multi-threaded pretag_corpus_parallel + 2MiB buffered gzip fallback in extra_stream.py",
+    "pad_tail_1024: tile-aligned _pad_tail_1024 (<= rel_extent=1024, 0 far-field padding gathers) in both train.py (+ compute_bin_costs) and extra_stream.py",
+    "tok_camel=1: CARTESIA_CAMEL_COPY_BPE_PAT + per_doc<=4 special-stripped tc_spans (1.38x faster fit: 35.6s -> 25.9s; -0.22% ALL toks, -0.15% ARGS toks on held-out /data/train)"
+  ],
+  "gates": {
+    "gate1_static_and_frozen_sha256": "PASS (13 .py files, 10/10 frozen identical, 0 /data/dev)",
+    "gate2_ddp_2rank_smoke": "PASS (134.3s, accepted sub_b1+sub_c11[LSR], rejected sub_c1_bad, system_bodies=[3252,8050], Cartesia pat_str=True)",
+    "gate3_isolated_scorer_inference_mode": "PASS (causal_err=0.00e+00, state_err=0.00e+00, exact roundtrip+offsets)",
+    "gate4_judge_check_dir": "PASS (None)",
+    "gate5_judge_check_tarball": "PASS (None)"
+  }
+}
