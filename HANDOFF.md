@@ -1,5 +1,5 @@
-Hypothesis #09783a7: frozen candidate-length calibration also beats both controls on a different TRAIN panel.
-Last official: macro-only job 1 queued at 13:09 UTC; nanotb/427 control 0.16510250 in 3533.30s.
-Expected macro effect unknown; neither official recipe includes candidate-length calibration.
-Result: true candidate length beat temperature and shuffled length at 83/149 (4/4 new wins); fresh slopes both negative.
-Next: production fit/reload/parity and scoring-cost tests, not an official change while macro job is queued.
+Hypothesis #28880fb: group per-row probability mass by output length to fit the frozen bias exactly at fixed temperature.
+Last official: macro-only job 1 queued at 13:12 UTC; nanotb/427 control 0.16510250 in 3533.30s.
+Macro quality unknown; this is an unsubmitted fitter component, not yet judge-reload integration.
+Next: two scratch CPU fits with dense/chunked comparisons at seeds 83/149; report retained storage and CPU timings.
+Require slope error <=1e-6 and BPB error <=1e-7; repeated panel is numerical parity, not new quality evidence.
