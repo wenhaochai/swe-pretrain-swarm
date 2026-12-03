@@ -1,5 +1,5 @@
-Hypothesis: the 12-layer attention/FFN gain advantage persists with 384-token training and scoring windows; prior 96-token study 00cb6c0.
-Builds-on: sr-50/inkling12-subscale-only@c217c8289 versus sr-69/exp08-inkling-noloop-60m@d098e66c; CPU harness fae827c3c.
-Claim c3e135c: fixed seeds 56–59, 100 matched updates, two fresh train-only panels, four strict wins required.
-No GPU job for this branch; no dev, production archive, or parent branch changes.
-Recovery: seeds 56–57 complete; seed 58 interrupted before endpoint. Run resume.py on saved /tmp/sr50-ctx384-out windows; validate and publish all four via publish.py.
+Claim 0f03989: matched T96 control of the T384 package (c3e135c, 6391a4a8d); CPU only, no GPU launcher or dev data.
+Verified BOS + positions 289–383 preserves every target and raw UTF-8 denominator (train/A/B 74925/6586/7111); position-1 BOS predictions 2/1/0.
+Preregistered seeds 56–59, four strictly negative short gain-minus-parent deltas required; T384 minus T96 contrasts exploratory (long 56/57 known).
+100 B2 updates, matched windows/arguments, 19,000 vs 76,600 real targets; context-loss exposure and compute are not matched.
+Recovery: python3 -I sr-50/inkling12-gains-matched-t96/finish.py waits for long results, validates cached endpoints, fits missing arms sequentially, publishes once to this branch and claim.

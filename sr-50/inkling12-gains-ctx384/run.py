@@ -414,12 +414,21 @@ def run_arm_seed(arm_name: str, cfg_extra: dict, seed: int, ctok, pb_lens, w_tra
     # Test trained SWA weights: change future within document 2 and all of document 1.
     with torch.no_grad():
         x = torch.from_numpy(np.concatenate([w_train[0][0], w_train[1][0]])); cu = torch.tensor([0,seq_len,2*seq_len],dtype=torch.int32)
-        z = x.clone(); cut=seq_len+211; z[:seq_len]=(z[:seq_len]+1)%V; z[cut:]=(z[cut:]+1)%V
-        ref=m.hidden(x,cu,seq_len)[seq_len:cut].float(); alt=m.hidden(z,cu,seq_len)[seq_len:cut].float()
-        diff=float(((ref-alt) @ m.lm_head.weight.float().T).abs().max()); assert diff <= 1e-3,diff
+        cut = seq_len + min(211, seq_len // 2)
+        assert seq_len < cut < len(x) == 2 * seq_len
+        ref = m.hidden(x, cu, seq_len)[seq_len:cut].float()
+        diffs = {}
+        for kind, region in [('future', slice(cut, None)), ('cross_document', slice(None, seq_len))]:
+            z = x.clone()
+            z[region] = (x[region] + 1) % V
+            assert torch.all(z[region] != x[region]) and torch.equal(z[seq_len:cut], x[seq_len:cut])
+            alt = m.hidden(z, cu, seq_len)[seq_len:cut].float()
+            diffs[kind] = float(((ref-alt) @ m.lm_head.weight.float().T).abs().max())
+            assert diffs[kind] <= 1e-3, (kind, diffs[kind])
+        diff = max(diffs.values())
     arg, all_bpb = eval_tool_args_bpb(m, w_eval, pb_lens, prior, capped)
     assert math.isfinite(arg) and math.isfinite(all_bpb)
-    return dict(arm=arm_name, seed=seed, steps=steps, causal_max_logit_diff=diff, swa_arg=arg, swa_all=all_bpb,
+    return dict(arm=arm_name, seed=seed, steps=steps, causal_max_logit_diff=diff, isolation=diffs, cut=cut, swa_arg=arg, swa_all=all_bpb,
                 train_s=train_s, eval_and_sync_s=time.perf_counter()-eval0,
                 total_s=time.perf_counter()-t0, sample_hash=sample_hash.hexdigest(), sampled_arg_tokens=sampled_args, n_params=sum(p.numel() for p in m.parameters()))
 
