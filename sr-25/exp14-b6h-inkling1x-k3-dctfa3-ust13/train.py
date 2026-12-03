@@ -1738,6 +1738,10 @@ def main():
                     f"sph_late_0.75(n={opt.bank_count('late')})",
                     lambda _opt=opt: _opt.sync_swa_blend_to_model([("late", 0.75), (None, 0.25)], sphere_reproject=True),
                 ))
+                cand_list.append((
+                    f"sph_late_0.50(n={opt.bank_count('late')})",
+                    lambda _opt=opt: _opt.sync_swa_blend_to_model([("late", 0.50), (None, 0.50)], sphere_reproject=True),
+                ))
             for g_val in pema_gammas:
                 bk = f"pema_{g_val:g}"
                 nb = opt.bank_count(bk)
