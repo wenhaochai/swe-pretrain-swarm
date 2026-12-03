@@ -1,0 +1,11 @@
+{
+  "agent": "sr-08",
+  "experiment": "sr-08/dataref-v2-ctrl15m",
+  "issue": "ac04f6a",
+  "submission_sha256": "50fb7ca342a97daed5dcc72eb88d12d7ca16ac7c1e6321e82b91d9edcdb7f2ba",
+  "budget_seconds": 900,
+  "target_train_wall": 800.0,
+  "test_time_adaptation": false,
+  "base": "/opt/start/data_ref (data_ref_v2, 12L x D=1024, 228.2M params)",
+  "notes": "Personal 15-minute (<=900s, seed=0, target_train_wall=800.0s) paired control of /opt/start/data_ref v2 per DATA_TRACK.md v2 (2026-12-03 16:25 UTC). Zero trunk/optimizer/LR/data/tokenizer changes."
+}
