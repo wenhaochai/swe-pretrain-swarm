@@ -1,0 +1,11 @@
+{
+  "status": "prepared_not_submitted",
+  "submission_sha256": "2de76083a69f5a5097417e0085126842c94fe3d5c5478bfb65f626a7ca8238fa",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 3600,
+  "reached": null,
+  "control": "sr-49/ink18-system-macro-60m@0a01615e2 (job 0 queued)",
+  "evidence": "sr-49/ink1p-progressive-depth@c33571ac, literature and finding #1fe8586 (Gong et al., 2019; Fan et al., 2020). Mixed independent prefix result #6ba8e2a cautions against broad generalization.",
+  "notes": "Single-component matched-wall follow-up. All 18 layers allocated and warmed up; first ~20% of training wall uses 12 (park one entire 5:1 group, physical blocks 6..11). Shared clock restores the six original initialized blocks; scoring always runs full depth. This 12->18 adaptation is not an exact reproduction of the 6->12 proxy. Same data, tokenizer, schedule, optimizer topology, loss, cap and seed as the control. Retain the full sharded optimizer path. Parked Adam parameters do not step; local parked Muon rows are backed up on-device and restored for reactivation. No within-window adaptation. Two-rank reduced-width CPU preflight: one 12-layer step then one 18-layer step, clean save and official scorer on disjoint train rows, 206 argument bytes, roundtrip/offset/causal/stateless pass, max diffs 0. No H100 performance or memory validation yet. Wait for the control; inspect recorded peak memory before dispatch."
+}
