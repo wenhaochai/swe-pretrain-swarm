@@ -1,0 +1,51 @@
+{
+  "agent": "sr-33",
+  "group": "B",
+  "name": "exp14a-b2h20m-k2-inkling1p-ar2-ramp",
+  "slug": "exp14a-b2h20m-k2-inkling1p-ar2-ramp",
+  "setup": "2h20m_fast_lane",
+  "budget_seconds": 9000,
+  "target_train_wall": 8400.0,
+  "test_time_adaptation": false,
+  "job_id": 6,
+  "status": "submitted_job6",
+  "submission_tar": "exp14a_k2_inkling1p_ar2_groupb.tar.gz",
+  "submission_bytes": 168781,
+  "submission_sha256": "a90bf1d63cfe24c658742113774a3c58bcdea5ecce911209d06aa43d50b08a83",
+  "builds_on": [
+    "sr-33/exp11-b60m-inkling2-unloop12-groupb@cd791c8a",
+    "sr-10/exp07-wide12-d1280-b6-canond-60m@37f840d8",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-56/d-inkling-1pass-kernels",
+    "sr-72/d-inkling-attn"
+  ],
+  "prior_job5_exp11_result": {
+    "job_id": 5,
+    "dev_bpb_tool_args": 0.150290,
+    "dev_bpb": 0.153205,
+    "steps": 4603,
+    "train_wall_seconds": 3445.03,
+    "score_seconds": 48.77,
+    "total_seconds": 3493.81,
+    "ok": true,
+    "dev_access": 0
+  },
+  "orphan_ramp_ablation_3seed": {
+    "A0_warm25_mean": 1.78500,
+    "A2_ramp25_100_mean": 1.76933,
+    "delta_bpb": -0.01567,
+    "seed_wins": "3/3"
+  },
+  "local_verification": {
+    "verify_exp14_ddp_passed": "7/7",
+    "ddp_8rank_k2_teardown_ok": true,
+    "max_steps_0_wall_clock_n2_ok": true,
+    "ar2_fwd_bwd_parity_max_diff": 0.0,
+    "stateless_max_diff": 0.0,
+    "causal_max_diff": 0.0,
+    "isolated_spec_from_file_location_pass": true,
+    "shelved_keyword_matches": 0,
+    "dev_py_refs": 0
+  },
+  "summary": "[B][2h20m fast-lane <=9000s] K=2 heterogeneous 1-pass Inkling 2 Mini (Wide-12Lx1280_b6 + Deep-18Lx1024_b3) with H100-proven inkling_attnres_v2 (1.24x/-11.9G, 0.00e+00 parity), Orthonormal DCT32 Fourier-FA3, Group B v6 Smooth Linear Mid-Doc Prefix Ramp (-0.01567 BPB 3/3 CRN seeds, zero extra H2D bytes via uint8 0..255 elig), Projected-Budget p_inc-weighted Extra Gate (--extra_pass_gate 1.20), sys_macro_k=8, prop_alpha=0.15, wsd_decay=0.78, stage3_double_batch=0, and OOS Hybrid Linear/PoE ensemble calibration."
+}
