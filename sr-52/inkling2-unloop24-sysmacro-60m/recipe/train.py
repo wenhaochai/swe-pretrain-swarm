@@ -2868,6 +2868,7 @@ def _run_main():
             next_curve_frac = curve_milestones[curve_next_i] if curve_next_i < len(curve_milestones) else 2.0
             near_boundary = (
                 step <= 4
+                or (args.max_steps == 0 and stage_steps == 1)
                 or (step % 8 == 0)
                 or (not go)
                 or (cur_stage_idx + 1 < len(stages) and abs(t_frac_sched - cur_end_frac) < 0.025)
