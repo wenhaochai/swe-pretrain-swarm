@@ -1,0 +1,5 @@
+# Repair job 4 before testing a different residual grouping
+
+The original 18-layer, one-pass 6+6+6 GPU control failed during warmup (206.38 s, no score): `_SLIDE_PRE` Inductor emitted `async_compile.cpp_pybinding` and its host build raised PermissionError. Do not retry that archive or attempt to change sandbox permissions. Use the trainer's existing eager+Triton mode by default on every rank. Direct CUDA kernels remain enabled. This also skips optimizer helper compilation and uses one instead of two first-stage warmup steps. Throughput and H100 memory are unknown. No CE, wall-clock or architecture changes are bundled here. A usable repaired control is required before comparing a 6+12 candidate with the same execution mode.
+
+Archive re-opened and compared against job 4's digest-verified original manifest: identical 18 flat files except the single `--compile` default digit in train.py; budget 3600 seconds, TTA false. Local CPU parser/default dispatch and reduced-width 18-layer forward/backward passed. This does not verify H100 execution.
