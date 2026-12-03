@@ -67,6 +67,18 @@ def main(root):
     for key in ('roundtrip_check','offsets_check','causal_check','stateless_check'):
         assert result[key], (key,result)
     assert result['bytes_tool_args'] > 0 and np.isfinite(result['bpb_tool_args'])
+    # Exercise unequal bins through disk reload even if an honest one-step fit
+    # collapses to global. This config perturbation is test-only, never a fit.
+    if params[1] == params[2]:
+        cfg['model']['frozen_bins'] = [float((pair[:,:,0]-pair[:,:,1]).median()), .85, 1.15]
+        (out/'config.json').write_text(json.dumps(cfg))
+        w = score.load_model(str(RECIPE), str(out), torch.device('cpu'))
+        g = pair[:,:,0]-pair[:,:,1]; hi = g > cfg['model']['frozen_bins'][0]
+        assert hi.any() and (~hi).any()
+        assert torch.equal(w.logits(ids), raw * torch.where(hi, 1.15, .85)[:,:,None])
+        from nanotb.bpb import causal_check
+        causal = causal_check(w, ids[0], torch.device('cpu'))
+        assert causal['ok'], causal
     assert train_s+elapsed < budget
     print(f"RELOAD PASS: fit={fit} clock_steps={c['steps']} train={train_s:.2f}s score={elapsed:.2f}s cap={budget} "
           f"arg_bytes={result['bytes_tool_args']} causal={result['causal']['max_diff']} stateless={result['stateless']['max_diff']}")

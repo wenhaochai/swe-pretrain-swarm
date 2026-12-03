@@ -1,0 +1,22 @@
+{
+  "status": "Parked optional CPU-preflighted follow-up, not submitted",
+  "job": null,
+  "dev_bpb": null,
+  "submission_sha256": "49e3baf7af9d5349cc7e893c9068f4a441e2497384df39f8f786673c90c034ef",
+  "archive_bytes": 75056,
+  "archive_contents": "9 Python source files plus budget.json; no checkpoint, tokenizer, fitted values, rows, or tests",
+  "builds_on": [
+    "sr-52/inkling2-sysmacro-staticcal@baba62e5",
+    "sr-52/inkling2-confidence-cal@1a003003"
+  ],
+  "preregistration": "#189d404",
+  "result": "#170c009",
+  "modes": "--calibration two_bin (default); static uses parent nine-scale folded head; none skips calibration. Both fits use the stricter reserved pool. Identity for insufficient evidence.",
+  "fit": "After checkpoint selection, use first windows of up to 16 remaining held-out train sessions from known full-source singleton repos; exclude tokenizer candidates and loss-weight probe. At least four sessions and 256 shifted argument targets. Lower pooled median top-two gap; strict > for high; scales [0.50,2.00] step 0.05, bin NLL plus pooled NLL normalized to 256 pseudo-targets. Learn inside clock in train.py; no score-time labels, fitting, or adaptation.",
+  "budget": "Inherited 3420s train-wall target, no seconds override, default judge train+score cap 9000s; NOT a demonstrated <=3600s result. Calibration/score overhead counts.",
+  "cpu_oracles": "Dense FP64: 540 targets/one empty rank and 1588 targets/uneven ranks, differing bin scales both times. Exact chosen threshold/three scales, strict tie and suffix invariance, BF16/FP32, zero/sparse/nonfinite fallbacks.",
+  "cpu_train_score": "24 layers, D32/T256, one optimizer update on synthetic train repos. Four calibration docs/912 targets; global=low=high=0.5. Unaltered saved model reloaded via judge, roundtrip/offsets passed, causal/stateless max_diff 0, 93 argument bytes. First full-depth trial: 89.30s train + 10.70s score < 9000s; fit accounted as separate 5.087s clock step. Earlier invalid smoke-only 6-layer geometry aborted before training.",
+  "cpu_cost": "4 threads, shared Xeon Platinum 8380; incremental scoring only, 2048x32768 BF16: two-bin 1403.7ms vs identity 0.00026ms; 70.9MiB process-peak RSS increase, not a peak GPU memory bound. Naive CPU-only linear extrapolation: 22.46s for 32768 rows. Fit-only 128x32768 FP32 (excludes trunk, head projection, final aggregation): 2901.2ms vs 993.6ms static. No GPU benchmark.",
+  "limitations": "The equal-bin smoke is not evidence of improved predictions. Earlier two-panel victories were tiny CPU proxies. Score has no second 32KxV allocation/softmax; 256-row topk + in-place multiply on fresh logits, but unequal bins impose ~6GiB minimum extra logit traffic per full BF16 window and multiple launches. BF16 score rounding is absent from FP32 grid loss. No full-dimension wall/VRAM, NCCL, dev, hidden transfer, or official budget result. Require matched GPU cost before promoting, coordinated by parent.",
+  "repeat_reload": "Second unchanged 24L recipe smoke: 54.89s train subprocess + 7.60s judge score, causal/stateless max diff 0, same selected scales. Reloaded fitted logits exactly matched independent rescaling of raw logits; additional unequal synthetic config activated both branches, matched dense reference exactly and passed future perturbation."
+}
