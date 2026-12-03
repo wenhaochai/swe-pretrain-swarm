@@ -39,3 +39,12 @@ No consistent improvement from removing the synth premium. Increasing the copy c
 | Disjoint transfer | +0.03011 [+0.01764,+0.04316] | +0.02933 [+0.01459,+0.04239] | +0.00078 [−0.01773,+0.02078] |
 
 Raising the copy weight alone from the native recipe worsened both panels at this seed. There is no clear evidence that the effect depends on the synth premium; intervals including zero do not prove additivity. Seed 19 still lacks this fourth arm. Keep both official payloads unchanged.
+
+**Complete 2×2, seed 19.** Trained the fourth arm from scratch with the same 96 updates / 49,152 tokens. All six earlier BPBs and both panel hashes reproduced exactly. Positive means raising the early copy coefficient from .96 to 1 increases argument loss.
+
+| Panel | Copy change at synth=1.24 [95%] | Copy change at synth=1 [95%] | Difference [95%] |
+|---|---:|---:|---:|
+| Original | +0.00199 [−0.00710,+0.01085] | +0.01739 [+0.00879,+0.02451] | −0.01540 [−0.02910,−0.00149] |
+| Disjoint transfer | +0.00460 [−0.01056,+0.01775] | +0.00089 [−0.00945,+0.00932] | +0.00371 [−0.01569,+0.02299] |
+
+Under the native synth weight the direction repeats seed 7, but not the ~0.030 penalty: neither seed-19 simple-effect interval excludes zero. The original-panel interaction at seed 19 is negative, unlike seed 7, and does not transfer. Across the two synth levels, seeds and panels all eight copy increases are positive point estimates, not eight independent replications. Keep the native .96 copy weight, close this local factorial, and do not change either official payload.
