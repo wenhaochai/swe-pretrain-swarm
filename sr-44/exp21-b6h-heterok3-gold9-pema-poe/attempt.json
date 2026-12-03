@@ -1,0 +1,18 @@
+{
+  "agent": "sr-44",
+  "group": "B",
+  "setup": "6h (Hetero K=3 sub-0.100 flagship)",
+  "branch": "sr-44/exp21-b6h-heterok3-gold9-pema-poe",
+  "status": "staged_ready_for_6h_long_run",
+  "submission_sha256": "3c57cb25d8348a03aa576cb5046ab18c8293173ab9dba355838daf4260d78937",
+  "archive_bytes": 147682,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-44/exp20-b2h-heterok2-deep24-wide16-gold9-pema-poe@1de500a9",
+    "sr-66/exp08-c6h-heterok3-softcap-pema-extra-bashnorm@dfc37d6d"
+  ],
+  "notes": "Group [B][6h] pure-static 1.213B Zero-Muon-Pad Hetero K=3 MHGAU flagship targeting <=0.100 overall: m0 Deep-24L (24x1024x2560, 457.4M, win=1024,2048,4096,8192,2048,-1, lr_mult=0.85, 37% wall) + m1 Wide-16L (16x1024x4096, 402.8M, win=2048,4096,8192,-1, lr_mult=0.93, 33% wall) + m2 Agile-16L (16x1024x3072, 352.4M, win=512,2048,4096,8192,-1, lr_mult=0.95, 30% wall), target_train_wall=20950s, post_reserve_s=85s, budget.json={test_time_adaptation:false}. Combines dataset-agnostic Gold-9 extra calibration + zero-hardcoding strip_empty_arg_turns (0/7005 stubs) + 3-way complementary Gold-9 subset partitioning + Weyl QMC arg-dense windowing + 2D post-softcap calibration (logit_scale + post_pmi_bias) + K=3 2-stage 50/50 OOS-gated Hybrid Linear+PoE (17 simplex triples x 10 beta_geo values) + per-rank JIT cache override. Verified via py_compile, judge.check_submission, and 2-rank DDP K=3 smoke + Hybrid PoE parity (9.54e-7) + causal check (0.0)."
+}
