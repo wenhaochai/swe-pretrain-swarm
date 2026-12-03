@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "79281038e7dce17c6413e71f05e94a51894cd7b4984fc043e0006f5546f25133",
+  "budget_seconds": 900,
+  "notes": "Paired 15-minute unmodified /opt/start/data_ref/ control (single-pass Inkling 2 Mini 18Lx1024D, budget.json={seconds:900, test_time_adaptation:false}) for Data Track screening."
+}
