@@ -1,0 +1,128 @@
+
+
+
+{
+  "rows": [
+    {
+      "rank": 0,
+      "T": 16384,
+      "worker": 0,
+      "docs_read": 37,
+      "docs_kept": 17,
+      "positions": 262144,
+      "eligible": 226905,
+      "valid": 226903,
+      "args": 30341,
+      "args_per_position": 0.11574172973632812,
+      "args_per_valid": 0.1337179323323182,
+      "min_window": 0.0,
+      "max_window": 0.28729248046875
+    },
+    {
+      "rank": 0,
+      "T": 16384,
+      "worker": 1,
+      "docs_read": 23,
+      "docs_kept": 17,
+      "positions": 262144,
+      "eligible": 219908,
+      "valid": 219902,
+      "args": 35401,
+      "args_per_position": 0.13504409790039062,
+      "args_per_valid": 0.16098534801866285,
+      "min_window": 0.00128173828125,
+      "max_window": 0.35809326171875
+    },
+    {
+      "rank": 1,
+      "T": 16384,
+      "worker": 0,
+      "docs_read": 22,
+      "docs_kept": 17,
+      "positions": 262144,
+      "eligible": 229376,
+      "valid": 229376,
+      "args": 34365,
+      "args_per_position": 0.13109207153320312,
+      "args_per_valid": 0.14981951032366073,
+      "min_window": 0.00579833984375,
+      "max_window": 0.35382080078125
+    },
+    {
+      "rank": 1,
+      "T": 16384,
+      "worker": 1,
+      "docs_read": 38,
+      "docs_kept": 18,
+      "positions": 262144,
+      "eligible": 220245,
+      "valid": 220235,
+      "args": 29539,
+      "args_per_position": 0.11268234252929688,
+      "args_per_valid": 0.13412491202579063,
+      "min_window": 0.0391845703125,
+      "max_window": 0.244140625
+    },
+    {
+      "rank": 0,
+      "T": 32768,
+      "worker": 0,
+      "docs_read": 38,
+      "docs_kept": 18,
+      "positions": 524288,
+      "eligible": 457886,
+      "valid": 457874,
+      "args": 60168,
+      "args_per_position": 0.1147613525390625,
+      "args_per_valid": 0.13140733040094,
+      "min_window": 0.027191162109375,
+      "max_window": 0.26025390625
+    },
+    {
+      "rank": 0,
+      "T": 32768,
+      "worker": 1,
+      "docs_read": 28,
+      "docs_kept": 19,
+      "positions": 524288,
+      "eligible": 451175,
+      "valid": 451159,
+      "args": 67692,
+      "args_per_position": 0.12911224365234375,
+      "args_per_valid": 0.15004022971945588,
+      "min_window": 0.00555419921875,
+      "max_window": 0.2462158203125
+    },
+    {
+      "rank": 1,
+      "T": 32768,
+      "worker": 0,
+      "docs_read": 22,
+      "docs_kept": 17,
+      "positions": 524288,
+      "eligible": 456054,
+      "valid": 456046,
+      "args": 62079,
+      "args_per_position": 0.11840629577636719,
+      "args_per_valid": 0.1361244260447411,
+      "min_window": 0.006683349609375,
+      "max_window": 0.345458984375
+    },
+    {
+      "rank": 1,
+      "T": 32768,
+      "worker": 1,
+      "docs_read": 39,
+      "docs_kept": 19,
+      "positions": 524288,
+      "eligible": 426363,
+      "valid": 426345,
+      "args": 62641,
+      "args_per_position": 0.11947822570800781,
+      "args_per_valid": 0.14692561188708675,
+      "min_window": 0.030242919921875,
+      "max_window": 0.25225830078125
+    }
+  ],
+  "scope": "First 16 extra windows per isolated worker and length, ranks 0/1 of 8, seed-0 TRAIN BPE, no held repo exclusions. Valid means EOS/eligibility mask before category weights. Equal window counts are not realized loader exposure or BPB."
+}
