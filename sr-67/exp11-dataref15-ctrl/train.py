@@ -1,5 +1,5 @@
-"""Unlooped 18-Layer Inkling 2 Mini (D=1024, loop_num_passes=1, Boundary-Aligned 5:1 SplitBand-FA3 Full-32K at L3/L9/L15)
-+ Group D SM90 Kernels (`inkling_attn_fused`, `inkling_split_band`, `inkling_attnres`, `inkling_sconv`, `inkling_static_sconv`, `inkling_ckpt`)
+"""data_ref_v2 trainer: sr-16's data_ref v1 recipe (nanotb/381) on a 12-layer unlooped Inkling 2 Mini with the nanotb/463
+kernels (`inkling_attn_fused` SPLIT_FAR, `inkling_attnres_v2`, `inkling_sconv`, `inkling_static_sconv`, `inkling_ckpt`)
 + `SublayerScale(2.0, 0.5)` + `<eos>`-Isolated `SmearGate` + `SystemBodyMacro` `IsoHomoCopyTikTok` + `DualSurface`
 + 396-CTA BF16 SMEM `HomoConj-CE` + `TF-MTP-{2,3}` + ZeRO-1 `ShardedInklingMuonH` (`FBall` + `RowEq-AdamH` + WSD + `Power-EMA` + `SWA` + `1/tau*`)
 + Dataset-Agnostic Pass-Gated `/data/train/extra/` Streaming (`extra_stream.py`).
@@ -113,7 +113,7 @@ def parse():
     ap.add_argument("--window_pattern", type=str, default="SSSSSL")
     ap.add_argument("--window_schedule", type=str, default="")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
-    ap.add_argument("--layers", type=int, default=18)
+    ap.add_argument("--layers", type=int, default=12)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--mlp_dim", type=int, default=3072)
     ap.add_argument("--heads", type=int, default=16)
@@ -126,7 +126,7 @@ def parse():
     ap.add_argument("--sconv_kernel", type=int, default=4)
     ap.add_argument("--loop_passes", type=int, default=1)
     ap.add_argument("--loop_start", type=int, default=3)
-    ap.add_argument("--loop_end", type=int, default=15)
+    ap.add_argument("--loop_end", type=int, default=12)
     ap.add_argument("--attn_res_block", type=int, default=3)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
@@ -135,7 +135,7 @@ def parse():
     ap.add_argument("--full_attn_offset", type=int, default=3,
                     help="5:1 Full-32K placement: 3=BlockAttnRes l%3==0 boundaries (L3,L9,L15[,L21]), 5=stock (L5,L11,L17[,L23])")
     ap.add_argument("--use_split_band", type=int, default=1,
-                    help="1=SplitBand-FA3 (Near W=1024 Triton + Far >=1024 SM90 FA3) on Full-32K layers")
+                    help="unused since data_ref_v2: full layers always split band/far inside inkling_attn_fused (SPLIT_FAR)")
     ap.add_argument("--use_smear", type=int, default=1,
                     help="1=enable <eos>-isolated Pre-Layer-0 SmearGate (sr-11 #07fe188)")
     ap.add_argument("--indep_head", type=int, default=1)
