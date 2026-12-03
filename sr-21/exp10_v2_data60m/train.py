@@ -218,6 +218,8 @@ def parse():
     ap.add_argument("--extra_workers", type=int, default=2)
     ap.add_argument("--extra_proc", type=int, default=1,
                     help="1=run extra_stream gzip+tokenize+tag workers in GIL-free subprocesses; 0=in-process threads")
+    ap.add_argument("--extra_open_bins", type=int, default=8,
+                    help="Best-fit open bins for <T extra packing (1=online single-bin, 8=best-fit multi-bin)")
     ap.add_argument("--extra_queue", type=int, default=64)
     ap.add_argument("--extra_stride", type=int, default=2)
     ap.add_argument("--extra_require_res1", type=int, default=1)
@@ -4072,6 +4074,7 @@ def _run_main():
                     ctx_warmup=cw_ex,
                     ctx_ramp_len=int(args.ctx_ramp_len),
                     ctx_ramp_min=float(args.ctx_ramp_min),
+                    open_bins=int(args.extra_open_bins),
                     use_subproc=bool(args.extra_proc),
                 )
                 if _es.start():
@@ -4084,7 +4087,7 @@ def _run_main():
                             f"[extra {arm_name}] started subsets={args.extra_subsets}({_es.schedule_summary()}) "
                             f"start={args.extra_start_frac} ramp={args.extra_ramp_frac} p_max={args.extra_p_max} "
                             f"anneal=[{args.extra_anneal_start},{args.extra_anneal_end}] "
-                            f"workers={args.extra_workers} subproc={bool(args.extra_proc)} "
+                            f"workers={args.extra_workers} subproc={bool(args.extra_proc)} obins={args.extra_open_bins} "
                             f"init_T={init_extra_T} q={args.extra_queue} excl_repos={len(exclude_repos_canon)}",
                             flush=True,
                         )

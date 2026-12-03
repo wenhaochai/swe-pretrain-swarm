@@ -75,9 +75,11 @@ def canon_repo_key(s: str) -> str:
 
 def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
     if pos < T:
-        ids[pos:T] = eos_id
-        for p in range(pos + _PAD_STRIDE - 1, T, _PAD_STRIDE):
-            ids[p] = eos_id
+        if pos > 0 and ids[pos - 1] != eos_id:
+            ids[pos] = eos_id
+            pos += 1
+        if pos + _PAD_STRIDE < T:
+            ids[pos + _PAD_STRIDE - 1 : T : _PAD_STRIDE] = eos_id
 
 
 def _open_gz_lines(path: str):
@@ -602,6 +604,7 @@ class _WindowProducerCore:
         ctx_warmup: int,
         ctx_ramp_len: int,
         ctx_ramp_min: float,
+        open_bins: int = 1,
     ):
         self.ctok = ctok
         self.tagger = tagger
@@ -622,6 +625,7 @@ class _WindowProducerCore:
         self.ctx_warmup = int(ctx_warmup)
         self.ctx_ramp_len = int(ctx_ramp_len)
         self.ctx_ramp_min = float(ctx_ramp_min)
+        self.open_bins = max(1, int(open_bins))
         self.docs_read = 0
         self.docs_kept = 0
 
@@ -704,22 +708,24 @@ class _WindowProducerCore:
         uniq_subs = sorted(set(sched))
         iters = {sub: self._iter_subset_docs(sub, lambda: get_ctrl_fn()[0]) for sub in uniq_subs}
         sched_pos = (self.rank + wid) % len(sched)
-        pack_ids = None
-        pack_cats = None
-        pack_elig = None
-        pack_mult = None
-        pack_pos = 0
+        open_list = []
         pack_T = 0
         pack_gen = -1
         doc_seq = wid * 1000003
+        max_open = self.open_bins
 
-        def _reset_pack(T: int, gen_id: int):
-            nonlocal pack_ids, pack_cats, pack_elig, pack_mult, pack_pos, pack_T, pack_gen
-            pack_ids = np.full(T, self.bos_id, dtype=np.int64)
-            pack_cats = np.zeros(T, dtype=np.uint8)
-            pack_elig = np.zeros(T, dtype=bool)
-            pack_mult = np.zeros(T, dtype=np.float32)
-            pack_pos = 0
+        def _new_bin(T: int):
+            return [
+                np.full(T, self.bos_id, dtype=np.int64),
+                np.zeros(T, dtype=np.uint8),
+                np.zeros(T, dtype=bool),
+                np.zeros(T, dtype=np.float32),
+                0,
+            ]
+
+        def _reset_all(T: int, gen_id: int):
+            nonlocal open_list, pack_T, pack_gen
+            open_list = []
             pack_T = T
             pack_gen = gen_id
 
@@ -731,8 +737,8 @@ class _WindowProducerCore:
                 time.sleep(0.02)
                 continue
             T = int(T)
-            if pack_ids is None or pack_T != T or pack_gen != gen_id:
-                _reset_pack(T, gen_id)
+            if pack_T != T or pack_gen != gen_id:
+                _reset_all(T, gen_id)
 
             sub = sched[sched_pos]
             sched_pos = (sched_pos + 1) % len(sched)
@@ -747,7 +753,7 @@ class _WindowProducerCore:
             if int(T2) != T or gen2 != gen_id:
                 T = int(T2)
                 gen_id = gen2
-                _reset_pack(T, gen_id)
+                _reset_all(T, gen_id)
 
             ids = self._encode_one(txt)
             L = len(ids)
@@ -790,19 +796,36 @@ class _WindowProducerCore:
                 emit_fn(w_ids, w_cats, w_elig, w_mult, T, gen_id)
             else:
                 cats = self._tag_doc_slice(ids, 0, L)
-                if pack_pos + L > T and pack_pos > 0:
-                    _pad_tail_2048(pack_ids, pack_pos, T, self.eos_id)
-                    emit_fn(pack_ids, pack_cats, pack_elig, pack_mult, T, gen_id)
-                    _reset_pack(T, gen_id)
-                pack_ids[pack_pos : pack_pos + L] = ids
-                pack_cats[pack_pos : pack_pos + L] = cats
-                pack_elig[pack_pos : pack_pos + L] = True
-                pack_mult[pack_pos : pack_pos + L] = 1.0
-                pack_pos += L
-                if pack_pos >= T - 256:
-                    _pad_tail_2048(pack_ids, pack_pos, T, self.eos_id)
-                    emit_fn(pack_ids, pack_cats, pack_elig, pack_mult, T, gen_id)
-                    _reset_pack(T, gen_id)
+                best_i = -1
+                best_after = -1
+                for bi, b in enumerate(open_list):
+                    after = b[4] + L
+                    if after <= T and after > best_after:
+                        best_after = after
+                        best_i = bi
+                if best_i < 0:
+                    if len(open_list) < max_open:
+                        open_list.append(_new_bin(T))
+                        best_i = len(open_list) - 1
+                    else:
+                        flush_i = max(range(len(open_list)), key=lambda k: open_list[k][4])
+                        fb = open_list[flush_i]
+                        if fb[4] > 0:
+                            _pad_tail_2048(fb[0], fb[4], T, self.eos_id)
+                            emit_fn(fb[0], fb[1], fb[2], fb[3], T, gen_id)
+                        open_list[flush_i] = _new_bin(T)
+                        best_i = flush_i
+                tb = open_list[best_i]
+                p0 = tb[4]
+                tb[0][p0 : p0 + L] = ids
+                tb[1][p0 : p0 + L] = cats
+                tb[2][p0 : p0 + L] = True
+                tb[3][p0 : p0 + L] = 1.0
+                tb[4] = p0 + L
+                if tb[4] >= T - 256:
+                    _pad_tail_2048(tb[0], tb[4], T, self.eos_id)
+                    emit_fn(tb[0], tb[1], tb[2], tb[3], T, gen_id)
+                    open_list.pop(best_i)
 
 
 def _read_exact_into(raw_stream, buf: bytearray) -> bool:
@@ -846,6 +869,7 @@ class ExtraWindowStream:
         ctx_warmup: int = 2048,
         ctx_ramp_len: int = 0,
         ctx_ramp_min: float = 0.25,
+        open_bins: int = 1,
         use_subproc: bool = True,
     ):
         self.train_dir = train_dir
@@ -867,6 +891,7 @@ class ExtraWindowStream:
         self.ctx_warmup = int(ctx_warmup)
         self.ctx_ramp_len = int(ctx_ramp_len)
         self.ctx_ramp_min = float(ctx_ramp_min)
+        self.open_bins = max(1, int(open_bins))
 
         can_subproc = (
             bool(use_subproc)
@@ -1008,6 +1033,7 @@ class ExtraWindowStream:
                     "ctx_warmup": self.ctx_warmup,
                     "ctx_ramp_len": self.ctx_ramp_len,
                     "ctx_ramp_min": self.ctx_ramp_min,
+                    "open_bins": self.open_bins,
                     "tok_state": {
                         "pat_str": self.ctok.pat_str,
                         "mergeable_ranks": self.ctok.mergeable_ranks,
@@ -1236,6 +1262,7 @@ class ExtraWindowStream:
             ctx_warmup=self.ctx_warmup,
             ctx_ramp_len=self.ctx_ramp_len,
             ctx_ramp_min=self.ctx_ramp_min,
+            open_bins=self.open_bins,
         )
         prev_r = 0
         prev_k = 0
@@ -1307,6 +1334,7 @@ def _subproc_worker_entry(state_path: str, wid: int) -> None:
             ctx_warmup=st["ctx_warmup"],
             ctx_ramp_len=st["ctx_ramp_len"],
             ctx_ramp_min=st["ctx_ramp_min"],
+            open_bins=st.get("open_bins", 1),
         )
 
         last_ctrl = [0, 32768, 0]
