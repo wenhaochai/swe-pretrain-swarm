@@ -1,0 +1,7 @@
+# Read the existing single-step CUDA event snapshots
+
+The unchanged /381 trainer already emits `[prof_cuda_events m0 stage=S…]` once, on rank zero at the **25th step within each stage**, if that step is reached. `python -IB profile_detail.py STOCK_STDOUT STOCK_AUTO SHORT_STDOUT SHORT_AUTO` verifies the same hashes, stage means, operator gate and official scorer checks as `compare.py`, then associates these lines with the corresponding stage. No new instrumentation is needed in either archive. Two of the stages have identical shape: matching on the shape alone is insufficient.
+
+Print both arms' rounded milliseconds for forward trunk, CE/MTP, backward, optimizer and total, and their stock-minus-short differences. The forward interval includes preparation before `model.hidden`; the backward interval covers `total_loss.backward()`, not just AttnRes. The observations are current-stream CUDA events on one rank; they are not a distribution, cannot establish isolated kernel time, and do not replace the full-stage clock means or official BPB/time. If a stage ends before step 25 there is no observation. If a required line is missing, truncated, duplicated, reordered or inconsistent with the rounded sum, this optional comparison fails rather than guessing; the basic full-stage comparison remains available independently.
+
+`python -IB test_profile_detail.py` checked a synthetic backward-component difference, omission of a 24-step stage, and eight malformed records. No native observations are available for these two archives yet.
