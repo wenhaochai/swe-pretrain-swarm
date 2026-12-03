@@ -6,7 +6,7 @@
   "track": "60m",
   "setup": "60m",
   "job": 3,
-  "status": "queued (job=3)",
+  "status": "completed",
   "budget_json": {
     "test_time_adaptation": false
   },
@@ -23,6 +23,30 @@
     "sr-53/deep24-sysmacro-extra-60m@570f91b9",
     "sr-54/static-scan-900@1ee5adca"
   ],
-  "architecture": "Pure-Static Faithful Looped 12Lx3-pass=24-visit Inkling 2 Mini (D=1024, I=3072, H=16/4, 5:1 SWA-1024:full-32K, 1024-tap RelLag preserved, Block AttnRes, VE-free + <eos>-isolated Bigram Smear +1025p) + Group D SM90 Kernels (sr-72 InklingAttnFused + sr-71 InklingAttnRes + sr71::dyn_sconv + sr-54 inkling_static_sconv + sr-71 split_ckpt_loop) + ShardedSplitMuonH/AdamH + linear WSD + SystemBodyMacro + SourceDecoder PackedBytes + repo_norm_q=0 + §1.2 auto-discovered 7-subset extra/ (p=0.35, anneal 0.50->0.78, empty-args cat-10 mask) + 4-slot Frobenius-Sphere SWA/PEMA",
-  "summary": "[C][60m] Faithful D=1024 12Lx3-pass=24-visit Inkling 2 Mini (preserving 1024-tap RelLag + <eos>-isolated Bigram Smear, VE-free) accelerated by Group D 5-module SM90 kernel stack (InklingAttnFused, InklingAttnRes, dyn_sconv, static_sconv, split_ckpt_loop) + norm-preserving MuonH/AdamH + linear WSD + SystemBodyMacro + PackedBytes SourceDecoder + repo_norm_q=0 + §1.2 auto-discovered extra/ stream + 4-slot Sphere SWA/PEMA (target_train_wall=3390s)."
+  "architecture": "Pure-Static Faithful Looped 12Lx3-pass=24-visit Inkling 2 Mini (D=1024, I=3072, H=16/4, 5:1 SWA-1024:full-32K, 1024-tap RelLag preserved, Block AttnRes, VE-free + <eos>-isolated Bigram Smear +1025p) + Group D SM90 Kernels (sr-72 InklingAttnFused + sr-71 InklingAttnRes + sr71::dyn_sconv + sr-54 inkling_static_sconv + sr-71 split_ckpt_loop) + ShardedSplitMuonH/AdamH + linear WSD + SystemBodyMacro + SourceDecoder PackedBytes + repo_norm_q=0 + \u00a71.2 auto-discovered 7-subset extra/ (p=0.35, anneal 0.50->0.78, empty-args cat-10 mask) + 4-slot Frobenius-Sphere SWA/PEMA",
+  "summary": "[C][60m] Faithful D=1024 12Lx3-pass=24-visit Inkling 2 Mini (preserving 1024-tap RelLag + <eos>-isolated Bigram Smear, VE-free) accelerated by Group D 5-module SM90 kernel stack (InklingAttnFused, InklingAttnRes, dyn_sconv, static_sconv, split_ckpt_loop) + norm-preserving MuonH/AdamH + linear WSD + SystemBodyMacro + PackedBytes SourceDecoder + repo_norm_q=0 + \u00a71.2 auto-discovered extra/ stream + 4-slot Sphere SWA/PEMA (target_train_wall=3390s).",
+  "record": "nanotb/377",
+  "dev_bpb_tool_args": 0.1913,
+  "dev_bpb_tool_args_exact": 0.19129556015506194,
+  "total_seconds": 3539.0,
+  "train_wall_seconds": 3390.0,
+  "score_seconds": 149.0,
+  "steps": 2695,
+  "h100_8gpu_step_ms": 1226.3,
+  "split_far_h100_speedup": {
+    "measured_ms_per_step_24v_d1024": 1226.3,
+    "baseline_ms_per_step_24v_d1024_nanotb353_362": 1458.4,
+    "delta_ms": -232.1,
+    "speedup_factor": 1.189,
+    "note": "First 8xH100 measurement of sr-72 SPLIT_FAR=True on 12L-3p (24v) D=1024 faithful Inkling; ~1.19x step speedup (-232 ms/step) with zero parity loss."
+  },
+  "forensic_diagnosis": [
+    "Ruled out kernel/surface bugs: SPLIT_FAR fwd+bwd exact (<=6.56e-5), FusedDenseBF16CE scatters surface grads before reduce, emb_sqrtD=False + indep_head=True.",
+    "1. extra_mix=0.35 from step 1 replaced ~31% (~0.22B) of tokens with extra/ while /data/train saw only 0.487B tokens (0.30 epochs) vs sr-26/362 0.610B of 100% /data/train.",
+    "2. Permissive data curation & wasted warmup masking: res0_rel=0.75 (vs 0.16-0.18), tier_a_frac=0.92 (vs 0.78), one_win_per_sess=0 (vs 1), ctx_warmup=4096 (wasting 12.5-25% tokens vs 128), repo_alpha=0.25 (vs 0.50).",
+    "3. anneal_min=0.40 (vs 0.15) kept 2.67x higher loss weight on non-tool_args tokens during WSD cooldown.",
+    "4. neftune_eta=0.06 + wd_emb=0.03 (vs 0.0 + 0.0) in under-1-epoch regime.",
+    "5. Unsharded plain BF16 NS5 optim_muonh.py (no NorMuonH v_buf, no horizon_b2, single Adam clip, 35-64ms opt) vs 8x ZeRO-1 PolarExpress True-Axis NorMuonH ShardedInklingMuonH (~10-15ms opt).",
+    "6. 3p looped (2695 steps @ 1226ms) vs 1p unlooped (~4600-5000 steps @ ~620-680ms)."
+  ]
 }
