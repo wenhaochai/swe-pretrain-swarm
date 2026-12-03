@@ -1,0 +1,2 @@
+Default 12x1024 wrapper, V=32768: identical half logits at all 2097152 cells; head Frobenius norms aligned / half-head / half-gain 178.2879180908203 89.14395904541016 178.2879180908203
+Half-head / half-gain gradient norm ratios: before RMS, head, gain 1.0 2.0 0.5
