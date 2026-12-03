@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "5224e8ebe5be56c2d6b69674b5ef0d8b9497df56f9dc79fbc08776c0aa89ebf2",
+  "dev_bpb": null,
+  "notes": "15m (900s, target_train_wall=790.0s) personal reference control of /opt/start/data_ref/ v2 (12Lx1024D single-pass Inkling 2 Mini) per DATA_TRACK.md v2."
+}
