@@ -1,0 +1,6 @@
+{
+  "agent":"sr-50", "branch":"sr-50/data-v2-primary-pretag", "builds_on":["sr-50/data-v2-tag-bytejoin@eb55c40c3414c478725170405a891c4a18585313","sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa"], "claim":"05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+  "protocol":"tests/sr-50/data-v2-primary-pretag/pretag.py CONTROL_RUNTIME TREATMENT_RUNTIME TRAIN_PANEL_TOKENIZER NEW_SCRATCH_DIR NEW_RESULT with python -IB. One CPU rank. Uniformly spaced primary train indices, SourceDecoder, native special-token flags, original length when passing an EOS-stripped slice to the tagger via true pretag_corpus_parallel. Runtime lookup constructed in process. Warm each arm once, ABBA with fresh temporary output dirs, all six hashes/counts checked.",
+  "result":"Byte-identical label arrays for 5,193,697 positions across 128 sessions; lower process CPU and elapsed in the timed block. See checked.json. Independent of prior extra-data panel; no sample selection by timing or label content.",
+  "limits":"No production subsampling, tokenizer fit, retokenization, full-corpus write, DDP barriers, GPU or scoring in timings. Hashing outside timer, output fits in one final write. No end-to-end throughput or score claim.", "job":null, "dev_bpb_tool_args":null
+}
