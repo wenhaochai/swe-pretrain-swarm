@@ -1,0 +1,10 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-onset-packing-audit",
+  "builds_on": "sr-50/data-inkref15-control@be6e121882; sr-16 nanotb/381",
+  "kind": "synthetic native-packing label check",
+  "status": "Four warmup aliases and four no-warmup negative controls passed. No dataset frequency or model quality estimate.",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "submission_sha256": null
+}
