@@ -1,0 +1,30 @@
+{
+  "branch": "sr-50/data-inkref15-argweight",
+  "claim": "5ba879a6fc3b476857998b7f3de4fffaaa1db4ad41fdb2c801f0a38b92f7c3b5",
+  "status": "Prepared, held; no submission or official quality comparison.",
+  "reference": {
+    "version": "v1",
+    "record": "nanotb/381",
+    "branch": "sr-16/exp08-a60m-inkling2-boundfull-unloop",
+    "commit": "759889d2a5ba71a1225e9af7d788429cc8720e3a",
+    "archive": "/shared/nanotb/auto/submissions/3dbd727047700dba4a3d6907a31dd7101101b1b943505c4e0159ad0a7730774c.tar.gz",
+    "archive_bytes": 116002,
+    "archive_sha256": "3dbd727047700dba4a3d6907a31dd7101101b1b943505c4e0159ad0a7730774c",
+    "official_record": "auto/381.json",
+    "official_record_sha256": "3c2895423c3231b123885cf8f92a2c15e2bbc672f912ae454c2f7c33ed1fd57a",
+    "live_dir": "/opt/start/data_ref",
+    "track_sha256": "5e5cdd48622f092ec8d7e6164b6d28d8cc7eb265ec8d69b1b7a60c41b7b2cf74"
+  },
+  "control": "sr-50/data-inkref15-control@897f666c34c5da96f91949d9c1635c36590a2019",
+  "control_sha256": "df0856bf0032130def87f1b193d83304b8fd3e3df757b732b196382360d57149",
+  "preregistration": "93ff2a1512",
+  "target_train_wall_seconds": 840,
+  "archive_bytes": 112094,
+  "submission_sha256": "b64d8922ab3db96baf71d3d3de47640f72ed00f0485dd39894b58ab923fda5ae",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "notes": "Main CE only: redistribute mass from <=2-byte target pieces to wider pieces inside each valid native argument subtype. No metadata, token edits, sampling or inference changes. Exposure/mechanism tests passed; BPB impact and device overhead unknown. See HANDOFF.md and tests/sr-50/data-inkref15-argweight.",
+  "repin": "On announced or observed owner reference change retire both v1 arms; verify new sources, rebuild matched pair, smoke, and measure a fresh control. Do not pool versions."
+}

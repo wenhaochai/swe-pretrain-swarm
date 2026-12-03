@@ -1,0 +1,18 @@
+{
+  "changed_targets": 24,
+  "synth": 12,
+  "copy": 12,
+  "weighted_main_loss": 6.184175968170166,
+  "early_middle_late": true,
+  "missing_pure_invalid": true,
+  "updated_head": true,
+  "strict_reload": true,
+  "roundtrip": true,
+  "repeated_logits_exact": true,
+  "causal_prefix": true,
+  "changed_members": [
+    "train.py"
+  ],
+  "archive_sha256": "b64d8922ab3db96baf71d3d3de47640f72ed00f0485dd39894b58ab923fda5ae",
+  "member_count": 15
+}

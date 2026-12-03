@@ -36,6 +36,21 @@ def extra(info):
         docs=stream._iter_subset_docs(sub)
         for i in range(12): yield f'{sub}:{i}',next(docs)
 
+short_lut=torch.from_numpy(tok.pb_lens<=2)
+max_rel=0.
+
+def adjusted(ti,ci,valid,before):
+    global max_rel
+    w=torch.from_numpy(before.astype(np.float32))
+    out=tr.redistribute_arg_weight(w,torch.from_numpy(ti),torch.from_numpy(ci),torch.from_numpy(valid),short_lut).numpy()
+    other=~valid | ((ci!=6)&(ci!=7))
+    assert np.array_equal(out[other],w.numpy()[other]) and np.all(out[~other]>0)
+    for mask in [valid,valid&(ci==6),valid&(ci==7)]:
+        old=w.numpy()[mask].sum(dtype=np.float64)
+        rel=abs(out[mask].sum(dtype=np.float64)-old)/max(1.,old)
+        max_rel=max(rel,max_rel); assert rel<=2e-6
+    return out.astype(np.float64)
+
 def audit(docs):
     groups = collections.defaultdict(lambda: np.zeros(6))
     calls = collections.Counter()
@@ -71,4 +86,15 @@ def audit(docs):
     return dict(indices=manifest,calls=calls,groups={k:v.round(6).tolist() for k,v in groups.items()})
 
 if __name__=='__main__':
-    result=dict(cols=['targets','attributed_raw_bytes','piece_bytes','one_byte_pieces','control_mass','mass'],vocab=tok.vocab_size,tokenizer_sha=hashlib.sha256(cache.read_bytes()).hexdigest(),panels=[audit(primary(p)) for p in indices]+[audit(extra(tr.ES.auto_discover_subsets('/data/train')))]); print(json.dumps(result,indent=2))
+    result=dict(cols=['targets','attributed_raw_bytes','piece_bytes','one_byte_pieces','control_mass','mass'],vocab=tok.vocab_size,tokenizer_sha=hashlib.sha256(cache.read_bytes()).hexdigest(),panels=[audit(primary(p)) for p in indices]+[audit(extra(tr.ES.auto_discover_subsets('/data/train')))]); 
+    if mode=='compare':
+        base_report=json.loads((Path(__file__).parent/'baseline.json').read_text())
+        assert result['tokenizer_sha']==base_report['tokenizer_sha']
+        for a,b in zip(result['panels'],base_report['panels'],strict=True):
+            assert a['indices']==b['indices'] and a['calls']==b['calls']
+            for k,v in a['groups'].items(): assert v[:-1]==b['groups'][k][:-1]
+            for role in ('synth','copy'):
+                lo,hi=(np.array(a['groups'][f'{w}/{role}']) for w in ('width<=2','width>2'))
+                share=lo/(lo+hi); assert share[1]<share[5]<share[4]
+        result['max_batch_mass_relative_error']=max_rel
+    print(json.dumps(result,indent=2))
