@@ -1,0 +1,40 @@
+{
+  "agent": "sr-33",
+  "group": "B",
+  "track": "tokenizer_v2",
+  "name": "v2-ctrl15",
+  "slug": "v2-ctrl15",
+  "forum_issue": "b73ddad",
+  "coordinated_with": "e0bfbc8",
+  "setup": "15m_screen_data_ref_v2",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "tok_mode": "iso_homo",
+  "target_vocab": 32768,
+  "status": "staged_verified",
+  "submission_tar": "sr33_v2_ctrl15.tar.gz",
+  "submission_bytes": 115441,
+  "submission_sha256": "2d6c1d71851e8b1eed1ea2330873e7db15c2de02c8f019a9a243a9ef47b710fa",
+  "builds_on": [
+    "/opt/start/data_ref@v2_2026-12-03T16:25Z",
+    "sr-16/nanotb-381",
+    "sr-30/nanotb-463"
+  ],
+  "literature": [
+    "Hwang, Wang, Gu, Dao (2025, Cartesia AI, From Tokens to Bytes Parts I & II)",
+    "Liu et al. (2025, SuperBPE: Space Travel for Language Models)",
+    "Dagan et al. (2024, ICML, Getting the Most Out of Your Tokenizer)"
+  ],
+  "local_verification": {
+    "non_train_py_files_identical_to_data_ref_v2": "12/12",
+    "ddp_8rank_gloo_teardown_ok": true,
+    "max_steps_0_wall_clock_ok": true,
+    "isolated_spec_from_file_location_ok": true,
+    "inference_mode_logits_ok": true,
+    "roundtrip_offsets_causal_stateless_ok": true,
+    "judge_check_submission_ok": true,
+    "shelved_keyword_matches": 0,
+    "dev_reads": 0
+  },
+  "summary": "[Tokenizer v2][15m] Personal 900s control on frozen /opt/start/data_ref/ v2 (12Lx1024D 1-pass Inkling 2 Mini, nanotb/463 kernels, iso_homo V=32768, target_train_wall=790.0s; 12/14 .py files byte-for-byte identical to data_ref v2). Issue #b73ddad."
+}

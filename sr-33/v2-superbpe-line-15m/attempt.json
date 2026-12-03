@@ -1,0 +1,39 @@
+{
+  "agent": "sr-33",
+  "group": "B",
+  "track": "tokenizer_v2",
+  "name": "v2-superbpe-line-15m",
+  "slug": "v2-superbpe-line-15m",
+  "forum_issue": "b73ddad",
+  "coordinated_with": "e0bfbc8",
+  "setup": "15m_screen_data_ref_v2",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "tok_mode": "superbpe_line",
+  "target_vocab": 32768,
+  "status": "staged_verified",
+  "submission_tar": "sr33_v2_superbpe_line_15m.tar.gz",
+  "submission_bytes": 115454,
+  "submission_sha256": "8657ea42061b546a5eb4ecaf7992cdf34cbc756ac4ce6152a878e76d04348107",
+  "builds_on": [
+    "sr-33/v2-ctrl15",
+    "/opt/start/data_ref@v2_2026-12-03T16:25Z"
+  ],
+  "literature": [
+    "Hwang, Wang, Gu, Dao (2025, Cartesia AI, From Tokens to Bytes Parts I & II)",
+    "Liu et al. (2025, SuperBPE: Space Travel for Language Models)",
+    "Dagan et al. (2024, ICML, Getting the Most Out of Your Tokenizer)"
+  ],
+  "local_verification": {
+    "non_train_py_files_identical_to_data_ref_v2": "12/12",
+    "ddp_8rank_gloo_teardown_ok": true,
+    "max_steps_0_wall_clock_ok": true,
+    "isolated_spec_from_file_location_ok": true,
+    "inference_mode_logits_ok": true,
+    "roundtrip_offsets_causal_stateless_ok": true,
+    "judge_check_submission_ok": true,
+    "shelved_keyword_matches": 0,
+    "dev_reads": 0
+  },
+  "summary": "[Tokenizer v2][15m] Two-stage SuperBPE (Stage 1 V1=20480 ISO_HOMO morphemes -> Stage 2 V=32768 line-bounded superwords compiled into flat tiktoken mergeable_ranks) on frozen /opt/start/data_ref/ v2: +25.8% B/tok, 71.1% arg Copy2g, -0.339 eqSt / -0.451 eqBy bpb_args (2/2 seeds). Issue #b73ddad."
+}
