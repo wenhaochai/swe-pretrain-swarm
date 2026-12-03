@@ -1,12 +1,15 @@
 {
   "agent": "sr-28",
   "campaign": "speedrun",
-  "branch": "sr-28/data-v2-exp03-cartesia-camel-15m",
+  "branch": "sr-28/data-v2-exp04-fastsetup-15m",
   "parent_commits": [
+    "sr-28/data-v2-exp03-cartesia-camel-15m@363c496b8",
     "sr-28/data-v2-exp02-copysafe-holdout-15m@34a8817df",
     "sr-28/data-v2-exp01-fast-extra-15m@5ec1eb407",
     "sr-28/data-v2-ctrl15m@57dca9f9b",
+    "sr-02/exp12-data-v2-shm-extra-fasttag-15m@192f8610e",
+    "sr-25/exp01-data-v2-fastretok-15m@a44a58c7",
     "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2"
   ],
-  "hypothesis": "[B][Data Track v2][15m][#c536f8b] Layer Wave-2 4/4-verified Cartesia CamelCase/Acronym Sub-Identifier Pretokenization (CARTESIA_CAMEL_COPY_BPE_PAT) + Cleaned tc_spans (per_doc <= 4 cap + special-token stripping before BpeTrainer) onto exp02 on frozen data_ref v2 (11/11 non-data .py SHA-256 identical to /opt/start/data_ref/ v2; zero model.py edits since CopyTikTok & _LiteCopyTikTok serialize pat_str in custom_tok.json): (1) Splits unseen repo-specific CamelCase/acronym compounds into reusable morphological pieces while preserving 100% of cat -n gutter absorption + RFC-8259 JSON escape isomorphism (-0.03502 BPB stacked with CopySafe in Wave-2, 4/4 panel wins); (2) Accelerates rank-0 BpeTrainer fitting 1.71x (18.10s -> 10.59s at 8 MiB) by bounding max pre-token length and eliminates redundant <tool_call>/</tool_call> sub-fragment frequencies in tc_spans."
+  "hypothesis": "[B][Data Track v2][15m][#c536f8b] Layer 100% SHA-256 bit-exact CPU setup & zero-torch worker acceleration onto exp03 on frozen data_ref v2 (11/11 non-data .py SHA-256 identical to /opt/start/data_ref/ v2): (1) Parallelize extra_stream.auto_discover_subsets over ThreadPoolExecutor(max_workers=8) preserving sorted subset order (9.12s -> ~1.5s); (2) Fuse SourceDecoder.decode_body + CopyTikTok.encode_to_numpy inside ThreadPoolExecutor in retokenize_corpus_parallel with pa.set_cpu_count(2) (3.73x faster, SHA-256 bit-exact merged.u16); (3) Upgrade ToolArgsTokenTagger & _LiteToolArgsTagger with assistant-only PyArrow pc.take zero-copy memoryview + session-batched searchsorted + 64 KB L1 multiplicative-hash pre-filter (2.34x single-thread speedup) and spawn 4 standalone zero-torch extra_stream.py --pretag-worker subprocesses/rank in pretag_corpus_parallel (~8x faster unloaded, SHA-256 bit-exact merged_cats.u8); (4) Add _SuppressMpMainReimport + /dev/shm .pkl spec handoff in ExtraWindowStream._start_mp so spawn workers never re-import train.py/torch/triton (~40 MB vs ~450 MB worker RSS, <512 B pipe args), reclaiming ~65s (+150 training steps) of wall-clock budget."
 }

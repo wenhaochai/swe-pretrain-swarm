@@ -971,55 +971,75 @@ def retokenize_corpus_parallel(
         else np.arange(n_total, dtype=np.int64)
     )
 
+    try:
+        import pyarrow as _pa_rt
+        _pa_rt.set_cpu_count(2)
+    except Exception:
+        pass
+
     bounds = np.linspace(0, len(doc_indices), world + 1, dtype=np.int64)
     my_docs = doc_indices[bounds[rank]:bounds[rank + 1]]
     shard_path = os.path.join(tmp_dir, f"shard_{rank}.u16")
     my_lens = []
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
-    bs_enc = 64
+    bs_enc = 128
     use_enc_np = hasattr(getattr(ctok, "_enc", None), "encode_to_numpy")
-    enc_pool = None
-    if use_enc_np:
-        from concurrent.futures import ThreadPoolExecutor
-        enc_pool = ThreadPoolExecutor(max_workers=threads_per_rank)
-        def _enc_one_np(s: str):
-            return ctok.encode_to_numpy(s)
+    enc_pool = ThreadPoolExecutor(max_workers=threads_per_rank)
+
+    def _dec_enc_one_np(doc_idx: int):
+        idx = int(doc_idx)
+        s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
+        ids = ctok.encode_to_numpy(s)
+        n_ids = len(ids)
+        n_i = n_ids + int(hb) + int(he)
+        arr = np.empty(n_i, dtype=np.uint16)
+        pos = 0
+        if hb:
+            arr[0] = bos_id
+            pos = 1
+        if n_ids > 0:
+            arr[pos:pos + n_ids] = ids
+            pos += n_ids
+        if he:
+            arr[pos] = eos_id
+        return arr
+
+    def _dec_only(doc_idx: int):
+        idx = int(doc_idx)
+        return src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
 
     try:
         with open(shard_path, "wb") as f_sh:
             for i0 in range(0, len(my_docs), bs_enc):
                 batch_idx = my_docs[i0:i0 + bs_enc]
-                texts = []
-                flags = []
-                for idx in batch_idx:
-                    s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
-                    texts.append(s)
-                    flags.append((hb, he))
                 if use_enc_np:
-                    enc_list = list(enc_pool.map(_enc_one_np, texts))
+                    parts = list(enc_pool.map(_dec_enc_one_np, batch_idx))
+                    for arr in parts:
+                        my_lens.append(len(arr))
                 else:
+                    dec_res = list(enc_pool.map(_dec_only, batch_idx))
+                    texts = [x[0] for x in dec_res]
                     enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
-                parts = []
-                for ids, (hb, he) in zip(enc_list, flags):
-                    n_ids = len(ids)
-                    n_i = n_ids + int(hb) + int(he)
-                    arr = np.empty(n_i, dtype=np.uint16)
-                    pos = 0
-                    if hb:
-                        arr[0] = bos_id
-                        pos = 1
-                    if n_ids > 0:
-                        arr[pos:pos + n_ids] = ids
-                        pos += n_ids
-                    if he:
-                        arr[pos] = eos_id
-                    parts.append(arr)
-                    my_lens.append(n_i)
+                    parts = []
+                    for ids, (_, hb, he) in zip(enc_list, dec_res):
+                        n_ids = len(ids)
+                        n_i = n_ids + int(hb) + int(he)
+                        arr = np.empty(n_i, dtype=np.uint16)
+                        pos = 0
+                        if hb:
+                            arr[0] = bos_id
+                            pos = 1
+                        if n_ids > 0:
+                            arr[pos:pos + n_ids] = ids
+                            pos += n_ids
+                        if he:
+                            arr[pos] = eos_id
+                        parts.append(arr)
+                        my_lens.append(n_i)
                 if parts:
                     f_sh.write(np.concatenate(parts).tobytes())
     finally:
-        if enc_pool is not None:
-            enc_pool.shutdown(wait=True)
+        enc_pool.shutdown(wait=True)
 
     if use_ddp:
         all_lens = [None] * world
@@ -1080,6 +1100,10 @@ def retokenize_corpus_parallel(
 
 
 # --------- exact 9-category escape-aware prequential + hindsight copy-source tagger (`merged_cats.u8`)
+_TAG_HASH_MUL32 = np.uint32(0x9E3779B1)
+_TAG_HASH_SHIFT32 = np.uint32(16)
+
+
 class ToolArgsTokenTagger:
     """Exact byte-level + escape-aware 2-gram 9-category classifier operating on CopyTikTok uint16 slices.
 
@@ -1108,6 +1132,7 @@ class ToolArgsTokenTagger:
         self.phi_arr = phi_train
         self.bij_lut = bij_lut
         self.canon_lut = canon_lut
+        self.canon_lut32 = np.asarray(canon_lut, dtype=np.uint32)
         self.conj_stats = conj_stats
         self.enabled = (
             self.sh_id is not None
@@ -1115,6 +1140,20 @@ class ToolArgsTokenTagger:
             and self.eot_id is not None
             and len(self.asst_ids) >= 1
         )
+        self._pa = None
+        self._pc = None
+        self._pa_table = None
+        try:
+            import pyarrow as _pa_mod
+            import pyarrow.compute as _pc_mod
+            _pa_mod.set_cpu_count(2)
+            self._pa = _pa_mod
+            self._pc = _pc_mod
+            self._pa_table = SB.PackedBytes(self.pb).table
+        except Exception:
+            self._pa = None
+            self._pc = None
+            self._pa_table = None
 
     @staticmethod
     def _match_role(ids, p: int, role_ids, eh_id: int) -> bool:
@@ -1138,9 +1177,9 @@ class ToolArgsTokenTagger:
             return np.full(out_len, 6, dtype=np.uint8)
 
         sh_positions = np.flatnonzero(ids_no_eos == self.sh_id)
-        eots = np.flatnonzero(ids_no_eos == self.eot_id)
         if len(sh_positions) == 0:
             return np.full(out_len, 6, dtype=np.uint8)
+        eots = np.flatnonzero(ids_no_eos == self.eot_id)
 
         full_len = max(n_ids, c_hi)
         full_cat = np.zeros(full_len, dtype=np.uint8)
@@ -1148,90 +1187,115 @@ class ToolArgsTokenTagger:
         pb_lens = self.pb_lens
         eh = self.eh_id
         eot_ptr = 0
+        n_eots = len(eots)
+        asst_ids, user_ids, sys_ids = self.asst_ids, self.user_ids, self.sys_ids
+        la, lu, ls = len(asst_ids), len(user_ids), len(sys_ids)
+        a0 = asst_ids[0] if la else -1
+        u0 = user_ids[0] if lu else -1
+        s0 = sys_ids[0] if ls else -1
 
-        for p in sh_positions:
-            p = int(p)
-            if p >= n_ids:
-                break
-            if self._match_role(ids_no_eos, p, self.asst_ids, eh):
-                c_start = p + 2 + len(self.asst_ids)
-                while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
-                    eot_ptr += 1
-                if eot_ptr < len(eots):
-                    q = int(eots[eot_ptr])
-                    has_eot = True
-                else:
-                    q = n_ids - 1
-                    has_eot = False
-                if c_start > q:
-                    continue
+        asst_turns = []
+        for p in sh_positions.tolist():
+            if p + 2 >= n_ids:
+                continue
+            t1 = int(ids_no_eos[p + 1])
+            if la == 1 and t1 == a0 and int(ids_no_eos[p + 2]) == eh:
+                role, c_start = 1, p + 3
+            elif lu == 1 and t1 == u0 and int(ids_no_eos[p + 2]) == eh:
+                role, c_start = 2, p + 3
+            elif ls == 1 and t1 == s0 and int(ids_no_eos[p + 2]) == eh:
+                role, c_start = 3, p + 3
+            elif self._match_role(ids_no_eos, p, asst_ids, eh):
+                role, c_start = 1, p + 2 + la
+            elif self._match_role(ids_no_eos, p, user_ids, eh):
+                role, c_start = 2, p + 2 + lu
+            elif self._match_role(ids_no_eos, p, sys_ids, eh):
+                role, c_start = 3, p + 2 + ls
+            else:
+                continue
 
+            while eot_ptr < n_eots and eots[eot_ptr] < c_start:
+                eot_ptr += 1
+            if eot_ptr < n_eots:
+                q, has_eot = int(eots[eot_ptr]), True
+            else:
+                q, has_eot = n_ids - 1, False
+            if c_start > q:
+                continue
+            if role == 2:
+                full_cat[c_start:q + 1] = 2
+            elif role == 3:
+                full_cat[c_start:q + 1] = 1
+            else:
+                full_cat[c_start:q + 1] = 4
                 body_end = q if has_eot else (q + 1)
-                turn_len = q - c_start + 1
-                loc_cat = np.full(turn_len, 4, dtype=np.uint8)
-
                 if body_end > c_start:
-                    body_ids = ids_no_eos[c_start:body_end]
-                    b_raw = b"".join(pb[int(t)] for t in body_ids)
-                    lens = pb_lens[body_ids]
-                    ends = np.cumsum(lens, dtype=np.int64)
-                    last_b = ends - 1
-                    valid_tok = lens > 0
+                    asst_turns.append((c_start, body_end))
 
-                    pos = 0
-                    if b_raw.startswith(b"\n"):
-                        pos = 1
-                    if b_raw.startswith(b"<think>", pos):
-                        mt = THINK_B.match(b_raw, pos)
-                        pos = mt.end() if mt else len(b_raw)
+        if asst_turns:
+            asst_chunks = [ids_no_eos[cs:be] for cs, be in asst_turns]
+            asst_toks = np.ascontiguousarray(np.concatenate(asst_chunks), dtype=np.uint32)
+            n_at = len(asst_toks)
+            vals_keep = None
+            if self._pa_table is not None:
+                keys = self._pa.Array.from_buffers(self._pa.uint32(), n_at, [None, self._pa.py_buffer(asst_toks)])
+                vals_keep = self._pc.take(self._pa_table, keys, boundscheck=False)
+                _, v_offs, v_data = vals_keep.buffers()
+                total_b = int(np.frombuffer(v_offs, dtype=np.int64, count=n_at + 1)[-1])
+                raw_mv = memoryview(v_data)[:total_b] if (v_data is not None and total_b > 0) else memoryview(b"")
+            else:
+                raw_bytes_fb = b"".join(pb[int(t)] for t in asst_toks)
+                raw_mv = memoryview(raw_bytes_fb)
 
-                    body_cat = loc_cat[:len(body_ids)]
-                    is_think = valid_tok & (last_b < pos)
-                    body_cat[is_think] = 3
+            at_lens = pb_lens[asst_toks]
+            at_ends = np.cumsum(at_lens, dtype=np.int64)
+            at_last_b = at_ends - 1
+            at_valid = at_lens > 0
+            at_cat = np.full(n_at, 4, dtype=np.uint8)
 
-                    tc_spans = [(m.start(), m.end()) for m in TOOL_B.finditer(b_raw, pos)]
-                    arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]
-                    is_sc = valid_tok & (last_b >= pos)
-                    if tc_spans:
-                        ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
-                        te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
-                        jt = np.searchsorted(ts_arr, last_b, side="right") - 1
-                        is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
-                        body_cat[is_tc] = 5
-                    if arg_spans:
-                        s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
-                        e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
-                        j = np.searchsorted(s_arr, last_b, side="right") - 1
-                        is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
-                        body_cat[is_arg] = 6
+            think_sp, tc_sp, arg_sp = [], [], []
+            t_cur = 0
+            for cs, be in asst_turns:
+                t_end = t_cur + (be - cs)
+                b0 = int(at_ends[t_cur - 1]) if t_cur > 0 else 0
+                b1 = int(at_ends[t_end - 1])
+                if b1 > b0:
+                    mv_turn = raw_mv[b0:b1]
+                    pos = 1 if mv_turn[0] == 10 else 0
+                    if b1 - b0 - pos >= 7 and mv_turn[pos:pos + 7] == b"<think>":
+                        mt = THINK_B.match(mv_turn, pos)
+                        pos = mt.end() if mt else (b1 - b0)
+                    if pos > 0:
+                        think_sp.append((t_cur, t_end, b0, b0 + pos))
+                    for m in TOOL_B.finditer(mv_turn, pos):
+                        tc_sp.append((t_cur, t_end, b0 + m.start(), b0 + m.end()))
+                    for m in ARGS_B.finditer(mv_turn, pos):
+                        arg_sp.append((t_cur, t_end, b0 + m.start(1), b0 + m.end(1)))
+                t_cur = t_end
 
-                full_cat[c_start:q + 1] = loc_cat
+            for spans, cv in ((think_sp, 3), (tc_sp, 5), (arg_sp, 6)):
+                if spans:
+                    sp = np.asarray(spans, dtype=np.int64)
+                    lo = np.maximum(sp[:, 0], np.searchsorted(at_last_b, sp[:, 2], side="left"))
+                    hi = np.minimum(sp[:, 1], np.searchsorted(at_last_b, sp[:, 3], side="left"))
+                    for a, b in zip(lo.tolist(), hi.tolist()):
+                        if b > a:
+                            at_cat[a:b] = cv
+            if not np.all(at_valid):
+                at_cat[~at_valid] = 4
 
-            elif self._match_role(ids_no_eos, p, self.user_ids, eh):
-                c_start = p + 2 + len(self.user_ids)
-                while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
-                    eot_ptr += 1
-                q = int(eots[eot_ptr]) if eot_ptr < len(eots) else (n_ids - 1)
-                if q >= c_start:
-                    full_cat[c_start:q + 1] = 2
-
-            elif self._match_role(ids_no_eos, p, self.sys_ids, eh):
-                c_start = p + 2 + len(self.sys_ids)
-                while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
-                    eot_ptr += 1
-                q = int(eots[eot_ptr]) if eot_ptr < len(eots) else (n_ids - 1)
-                if q >= c_start:
-                    full_cat[c_start:q + 1] = 1
+            t_cur = 0
+            for cs, be in asst_turns:
+                t_end = t_cur + (be - cs)
+                full_cat[cs:be] = at_cat[t_cur:t_end]
+                t_cur = t_end
 
         # Collision-free transducer-canonicalized prequential split (6 vs 7) + hindsight copy-source tag (8):
-        # `canon_lut` maps single/double-escaped JSON tokens -> raw AND `cat -n` gutters (`\n    43\t`) -> `\n`,
-        # matching `<tool_args>` lines copied from `cat -n` `<tool_response>` outputs in ONE exact `searchsorted` pass.
         arg_pos = np.flatnonzero(full_cat[:n_ids] == 6)
         arg_pos = arg_pos[arg_pos >= 1]
         if len(arg_pos) > 0 and n_ids >= 2:
-            ids64 = np.asarray(ids_no_eos, dtype=np.int64)
-            canon_ids = self.canon_lut[ids64]
-            bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
+            canon_ids = self.canon_lut32[ids_no_eos]
+            bg_canon = (canon_ids[:-1] << np.uint32(16)) | canon_ids[1:]
             i_arg = arg_pos - 1
 
             arg_keys = bg_canon[i_arg]
@@ -1241,10 +1305,14 @@ class ToolArgsTokenTagger:
             last_i_arg = np.full(U, -1, dtype=np.int64)
             np.maximum.at(last_i_arg, inv_arg, i_arg)
 
-            idx_c = np.searchsorted(uniq_keys, bg_canon)
-            hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
-            q_c = np.flatnonzero(hit_c)
-            u_c = idx_c[q_c]
+            present = np.zeros(65536, dtype=bool)
+            present[(uniq_keys * _TAG_HASH_MUL32) >> _TAG_HASH_SHIFT32] = True
+            cand_q = np.flatnonzero(present[(bg_canon * _TAG_HASH_MUL32) >> _TAG_HASH_SHIFT32])
+            cand_bg = bg_canon[cand_q]
+            idx_sub = np.searchsorted(uniq_keys, cand_bg)
+            hit_sub = (idx_sub < U) & (uniq_keys[np.minimum(idx_sub, U - 1)] == cand_bg)
+            q_c = cand_q[hit_sub]
+            u_c = idx_sub[hit_sub]
 
             first_q = np.full(U, n_ids + 1, dtype=np.int64)
             if len(q_c) > 0:
@@ -1283,6 +1351,7 @@ def pretag_corpus_parallel(
     total_toks = int(len(toks))
     n_docs = len(offs)
     cats_path = os.path.join(tmp_dir, "merged_cats.u8")
+    merged_path = os.path.join(tmp_dir, "merged.u16")
     if rank == 0:
         with open(cats_path, "wb") as f_c:
             f_c.truncate(total_toks)
@@ -1292,32 +1361,57 @@ def pretag_corpus_parallel(
     bounds = np.linspace(0, n_docs, world + 1, dtype=np.int64)
     d0, d1 = int(bounds[rank]), int(bounds[rank + 1])
     if d1 > d0 and total_toks > 0:
-        fd_out = os.open(cats_path, os.O_WRONLY)
-        try:
-            buf_parts = []
-            buf_start = int(offs[d0, 0])
-            buf_bytes = 0
-            for s_idx in range(d0, d1):
-                slo, shi = int(offs[s_idx, 0]), int(offs[s_idx, 1])
-                L = shi - slo
-                if L <= 0:
-                    continue
-                has_eos = int(toks[shi - 1]) == eos_id
-                ids_no_eos = np.asarray(toks[slo:shi - int(has_eos)], dtype=np.int64)
-                c_arr = tagger.tag_session_slice(ids_no_eos, 0, L)
-                buf_parts.append(c_arr)
-                buf_bytes += L
-                if buf_bytes >= (8 << 20):
+        n_tag_procs = min(4, max(1, (os.cpu_count() or 16) // max(1, 2 * world)))
+        used_mp = False
+        if (
+            ES is not None
+            and hasattr(ES, "run_pretag_workers")
+            and n_tag_procs > 1
+            and (d1 - d0) >= 4
+            and os.path.isfile(merged_path)
+        ):
+            try:
+                ES.run_pretag_workers(
+                    merged_path,
+                    total_toks,
+                    offs[d0:d1],
+                    cats_path,
+                    int(eos_id),
+                    ES.make_tagger_spec(tagger),
+                    n_workers=n_tag_procs,
+                )
+                used_mp = True
+            except Exception:
+                traceback.print_exc()
+                used_mp = False
+
+        if not used_mp:
+            fd_out = os.open(cats_path, os.O_WRONLY)
+            try:
+                buf_parts = []
+                buf_start = int(offs[d0, 0])
+                buf_bytes = 0
+                for s_idx in range(d0, d1):
+                    slo, shi = int(offs[s_idx, 0]), int(offs[s_idx, 1])
+                    L = shi - slo
+                    if L <= 0:
+                        continue
+                    has_eos = int(toks[shi - 1]) == eos_id
+                    ids_no_eos = np.asarray(toks[slo:shi - int(has_eos)], dtype=np.int64)
+                    c_arr = tagger.tag_session_slice(ids_no_eos, 0, L)
+                    buf_parts.append(c_arr)
+                    buf_bytes += L
+                    if buf_bytes >= (8 << 20):
+                        raw_b = np.concatenate(buf_parts).tobytes()
+                        os.pwrite(fd_out, raw_b, buf_start)
+                        buf_start += len(raw_b)
+                        buf_parts.clear()
+                        buf_bytes = 0
+                if buf_parts:
                     raw_b = np.concatenate(buf_parts).tobytes()
                     os.pwrite(fd_out, raw_b, buf_start)
-                    buf_start += len(raw_b)
-                    buf_parts.clear()
-                    buf_bytes = 0
-            if buf_parts:
-                raw_b = np.concatenate(buf_parts).tobytes()
-                os.pwrite(fd_out, raw_b, buf_start)
-        finally:
-            os.close(fd_out)
+            finally:
+                os.close(fd_out)
 
     if use_ddp:
         dist.barrier()

@@ -18,6 +18,7 @@ Design invariants (strictly compliant with README.md §1.1 & §1.2 and DATA_TRAC
 """
 import atexit
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import io
 import json
@@ -25,7 +26,11 @@ import multiprocessing as mp
 from multiprocessing import resource_tracker as _mp_rt
 from multiprocessing import shared_memory as _mp_shm
 import os
+import pickle
 import re
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 
@@ -33,10 +38,17 @@ import numpy as np
 
 try:
     import pyarrow as _pa
+    import pyarrow.compute as _pc
+    import source_bytes as _SB
     _HAS_PA = True
 except Exception:
     _pa = None
+    _pc = None
+    _SB = None
     _HAS_PA = False
+
+_HASH_MUL32 = np.uint32(0x9E3779B1)
+_HASH_SHIFT32 = np.uint32(16)
 
 _SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
 _THINK_B = re.compile(rb"<think>.*?</think>", re.DOTALL)
@@ -223,11 +235,12 @@ def auto_discover_subsets(
     info["require_think"] = bool(prim_think_rate >= 0.50)
     info["require_tool_call"] = bool(prim_tc_rate >= 0.50)
 
-    cands = []
-    for sub in sorted(os.listdir(extra_dir)):
+    sub_names = sorted(os.listdir(extra_dir))
+
+    def _probe_one_sub(sub: str):
         sub_dir = os.path.join(extra_dir, sub)
         if not os.path.isdir(sub_dir):
-            continue
+            return None
         gz_path = None
         for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
             p = os.path.join(sub_dir, fn)
@@ -235,10 +248,10 @@ def auto_discover_subsets(
                 gz_path = p
                 break
         if gz_path is None:
-            continue
+            return None
         lines = _sample_gz_lines(gz_path, subset_sample_lines)
         if not lines:
-            continue
+            return None
         n_tot = 0
         n_elig = 0
         n_think = 0
@@ -274,16 +287,16 @@ def auto_discover_subsets(
                 tc_tot += len(tcs)
                 tc_match += sum(1 for t in tcs if (not prim_tools or t in prim_tools))
         if n_tot == 0 or n_elig == 0:
-            continue
+            return None
         think_r = n_think / n_elig
         tc_doc_r = n_tc_docs / n_elig
         tm_r = tc_match / max(1, tc_tot) if tc_tot > 0 else (0.0 if prim_tools else 1.0)
         if info["require_think"] and think_r < 0.50 * prim_think_rate:
-            continue
+            return None
         if info["require_tool_call"] and tc_doc_r < 0.50 * prim_tc_rate:
-            continue
+            return None
         if prim_tools and tm_r < 0.80:
-            continue
+            return None
         emp_r = n_empty / max(1, n_tc_docs)
         strip_stub = bool(emp_r > prim_empty_rate + 0.25)
         adj_same = (
@@ -294,14 +307,23 @@ def auto_discover_subsets(
         lang_sorted = bool(adj_same >= 0.60)
         sz = float(max(1, os.path.getsize(gz_path)))
         elig_frac = n_elig / n_tot
-        cands.append({
+        return {
             "sub": sub,
             "gz": gz_path,
             "sz": sz,
             "elig_frac": elig_frac,
             "strip_stub": strip_stub,
             "lang_sorted": lang_sorted,
-        })
+        }
+
+    if len(sub_names) > 1:
+        disc_pool = ThreadPoolExecutor(max_workers=min(8, len(sub_names)))
+        try:
+            cands = [c for c in disc_pool.map(_probe_one_sub, sub_names) if c is not None]
+        finally:
+            disc_pool.shutdown(wait=True)
+    else:
+        cands = [c for c in (_probe_one_sub(s) for s in sub_names) if c is not None]
 
     if not cands:
         return info
@@ -395,7 +417,15 @@ class _LiteToolArgsTagger:
         self.user_ids = spec["user_ids"]
         self.sys_ids = spec["sys_ids"]
         self.canon_lut = spec["canon_lut"]
+        self.canon_lut32 = np.asarray(self.canon_lut, dtype=np.uint32)
         self.enabled = bool(spec["enabled"])
+        self._pa_table = None
+        if _HAS_PA and _pc is not None and _SB is not None:
+            try:
+                _pa.set_cpu_count(2)
+                self._pa_table = _SB.PackedBytes(self.pb).table
+            except Exception:
+                self._pa_table = None
 
     @staticmethod
     def _match_role(ids, p: int, role_ids, eh_id: int) -> bool:
@@ -419,9 +449,9 @@ class _LiteToolArgsTagger:
             return np.full(out_len, 6, dtype=np.uint8)
 
         sh_positions = np.flatnonzero(ids_no_eos == self.sh_id)
-        eots = np.flatnonzero(ids_no_eos == self.eot_id)
         if len(sh_positions) == 0:
             return np.full(out_len, 6, dtype=np.uint8)
+        eots = np.flatnonzero(ids_no_eos == self.eot_id)
 
         full_len = max(n_ids, c_hi)
         full_cat = np.zeros(full_len, dtype=np.uint8)
@@ -429,87 +459,114 @@ class _LiteToolArgsTagger:
         pb_lens = self.pb_lens
         eh = self.eh_id
         eot_ptr = 0
+        n_eots = len(eots)
+        asst_ids, user_ids, sys_ids = self.asst_ids, self.user_ids, self.sys_ids
+        la, lu, ls = len(asst_ids), len(user_ids), len(sys_ids)
+        a0 = asst_ids[0] if la else -1
+        u0 = user_ids[0] if lu else -1
+        s0 = sys_ids[0] if ls else -1
 
-        for p in sh_positions:
-            p = int(p)
-            if p >= n_ids:
-                break
-            if self._match_role(ids_no_eos, p, self.asst_ids, eh):
-                c_start = p + 2 + len(self.asst_ids)
-                while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
-                    eot_ptr += 1
-                if eot_ptr < len(eots):
-                    q = int(eots[eot_ptr])
-                    has_eot = True
-                else:
-                    q = n_ids - 1
-                    has_eot = False
-                if c_start > q:
-                    continue
+        asst_turns = []
+        for p in sh_positions.tolist():
+            if p + 2 >= n_ids:
+                continue
+            t1 = int(ids_no_eos[p + 1])
+            if la == 1 and t1 == a0 and int(ids_no_eos[p + 2]) == eh:
+                role, c_start = 1, p + 3
+            elif lu == 1 and t1 == u0 and int(ids_no_eos[p + 2]) == eh:
+                role, c_start = 2, p + 3
+            elif ls == 1 and t1 == s0 and int(ids_no_eos[p + 2]) == eh:
+                role, c_start = 3, p + 3
+            elif self._match_role(ids_no_eos, p, asst_ids, eh):
+                role, c_start = 1, p + 2 + la
+            elif self._match_role(ids_no_eos, p, user_ids, eh):
+                role, c_start = 2, p + 2 + lu
+            elif self._match_role(ids_no_eos, p, sys_ids, eh):
+                role, c_start = 3, p + 2 + ls
+            else:
+                continue
 
+            while eot_ptr < n_eots and eots[eot_ptr] < c_start:
+                eot_ptr += 1
+            if eot_ptr < n_eots:
+                q, has_eot = int(eots[eot_ptr]), True
+            else:
+                q, has_eot = n_ids - 1, False
+            if c_start > q:
+                continue
+            if role == 2:
+                full_cat[c_start : q + 1] = 2
+            elif role == 3:
+                full_cat[c_start : q + 1] = 1
+            else:
+                full_cat[c_start : q + 1] = 4
                 body_end = q if has_eot else (q + 1)
-                turn_len = q - c_start + 1
-                loc_cat = np.full(turn_len, 4, dtype=np.uint8)
-
                 if body_end > c_start:
-                    body_ids = ids_no_eos[c_start:body_end]
-                    b_raw = b"".join(pb[int(t)] for t in body_ids)
-                    lens = pb_lens[body_ids]
-                    ends = np.cumsum(lens, dtype=np.int64)
-                    last_b = ends - 1
-                    valid_tok = lens > 0
+                    asst_turns.append((c_start, body_end))
 
-                    pos = 0
-                    if b_raw.startswith(b"\n"):
-                        pos = 1
-                    if b_raw.startswith(b"<think>", pos):
-                        mt = _THINK_B.match(b_raw, pos)
-                        pos = mt.end() if mt else len(b_raw)
+        if asst_turns:
+            asst_chunks = [ids_no_eos[cs:be] for cs, be in asst_turns]
+            asst_toks = np.ascontiguousarray(np.concatenate(asst_chunks), dtype=np.uint32)
+            n_at = len(asst_toks)
+            vals_keep = None
+            if self._pa_table is not None:
+                keys = _pa.Array.from_buffers(_pa.uint32(), n_at, [None, _pa.py_buffer(asst_toks)])
+                vals_keep = _pc.take(self._pa_table, keys, boundscheck=False)
+                _, v_offs, v_data = vals_keep.buffers()
+                total_b = int(np.frombuffer(v_offs, dtype=np.int64, count=n_at + 1)[-1])
+                raw_mv = memoryview(v_data)[:total_b] if (v_data is not None and total_b > 0) else memoryview(b"")
+            else:
+                raw_bytes_fb = b"".join(pb[int(t)] for t in asst_toks)
+                raw_mv = memoryview(raw_bytes_fb)
 
-                    body_cat = loc_cat[: len(body_ids)]
-                    is_think = valid_tok & (last_b < pos)
-                    body_cat[is_think] = 3
+            at_lens = pb_lens[asst_toks]
+            at_ends = np.cumsum(at_lens, dtype=np.int64)
+            at_last_b = at_ends - 1
+            at_valid = at_lens > 0
+            at_cat = np.full(n_at, 4, dtype=np.uint8)
 
-                    tc_spans = [(m.start(), m.end()) for m in _TOOL_B.finditer(b_raw, pos)]
-                    arg_spans = [(m.start(1), m.end(1)) for m in _ARGS_B.finditer(b_raw, pos)]
-                    is_sc = valid_tok & (last_b >= pos)
-                    if tc_spans:
-                        ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
-                        te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
-                        jt = np.searchsorted(ts_arr, last_b, side="right") - 1
-                        is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
-                        body_cat[is_tc] = 5
-                    if arg_spans:
-                        s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
-                        e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
-                        j = np.searchsorted(s_arr, last_b, side="right") - 1
-                        is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
-                        body_cat[is_arg] = 6
+            think_sp, tc_sp, arg_sp = [], [], []
+            t_cur = 0
+            for cs, be in asst_turns:
+                t_end = t_cur + (be - cs)
+                b0 = int(at_ends[t_cur - 1]) if t_cur > 0 else 0
+                b1 = int(at_ends[t_end - 1])
+                if b1 > b0:
+                    mv_turn = raw_mv[b0:b1]
+                    pos = 1 if mv_turn[0] == 10 else 0
+                    if b1 - b0 - pos >= 7 and mv_turn[pos : pos + 7] == b"<think>":
+                        mt = _THINK_B.match(mv_turn, pos)
+                        pos = mt.end() if mt else (b1 - b0)
+                    if pos > 0:
+                        think_sp.append((t_cur, t_end, b0, b0 + pos))
+                    for m in _TOOL_B.finditer(mv_turn, pos):
+                        tc_sp.append((t_cur, t_end, b0 + m.start(), b0 + m.end()))
+                    for m in _ARGS_B.finditer(mv_turn, pos):
+                        arg_sp.append((t_cur, t_end, b0 + m.start(1), b0 + m.end(1)))
+                t_cur = t_end
 
-                full_cat[c_start : q + 1] = loc_cat
+            for spans, cv in ((think_sp, 3), (tc_sp, 5), (arg_sp, 6)):
+                if spans:
+                    sp = np.asarray(spans, dtype=np.int64)
+                    lo = np.maximum(sp[:, 0], np.searchsorted(at_last_b, sp[:, 2], side="left"))
+                    hi = np.minimum(sp[:, 1], np.searchsorted(at_last_b, sp[:, 3], side="left"))
+                    for a, b in zip(lo.tolist(), hi.tolist()):
+                        if b > a:
+                            at_cat[a:b] = cv
+            if not np.all(at_valid):
+                at_cat[~at_valid] = 4
 
-            elif self._match_role(ids_no_eos, p, self.user_ids, eh):
-                c_start = p + 2 + len(self.user_ids)
-                while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
-                    eot_ptr += 1
-                q = int(eots[eot_ptr]) if eot_ptr < len(eots) else (n_ids - 1)
-                if q >= c_start:
-                    full_cat[c_start : q + 1] = 2
-
-            elif self._match_role(ids_no_eos, p, self.sys_ids, eh):
-                c_start = p + 2 + len(self.sys_ids)
-                while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
-                    eot_ptr += 1
-                q = int(eots[eot_ptr]) if eot_ptr < len(eots) else (n_ids - 1)
-                if q >= c_start:
-                    full_cat[c_start : q + 1] = 1
+            t_cur = 0
+            for cs, be in asst_turns:
+                t_end = t_cur + (be - cs)
+                full_cat[cs:be] = at_cat[t_cur:t_end]
+                t_cur = t_end
 
         arg_pos = np.flatnonzero(full_cat[:n_ids] == 6)
         arg_pos = arg_pos[arg_pos >= 1]
         if len(arg_pos) > 0 and n_ids >= 2:
-            ids64 = np.asarray(ids_no_eos, dtype=np.int64)
-            canon_ids = self.canon_lut[ids64]
-            bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
+            canon_ids = self.canon_lut32[ids_no_eos]
+            bg_canon = (canon_ids[:-1] << np.uint32(16)) | canon_ids[1:]
             i_arg = arg_pos - 1
 
             arg_keys = bg_canon[i_arg]
@@ -519,10 +576,14 @@ class _LiteToolArgsTagger:
             last_i_arg = np.full(U, -1, dtype=np.int64)
             np.maximum.at(last_i_arg, inv_arg, i_arg)
 
-            idx_c = np.searchsorted(uniq_keys, bg_canon)
-            hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
-            q_c = np.flatnonzero(hit_c)
-            u_c = idx_c[q_c]
+            present = np.zeros(65536, dtype=bool)
+            present[(uniq_keys * _HASH_MUL32) >> _HASH_SHIFT32] = True
+            cand_q = np.flatnonzero(present[(bg_canon * _HASH_MUL32) >> _HASH_SHIFT32])
+            cand_bg = bg_canon[cand_q]
+            idx_sub = np.searchsorted(uniq_keys, cand_bg)
+            hit_sub = (idx_sub < U) & (uniq_keys[np.minimum(idx_sub, U - 1)] == cand_bg)
+            q_c = cand_q[hit_sub]
+            u_c = idx_sub[hit_sub]
 
             first_q = np.full(U, n_ids + 1, dtype=np.int64)
             if len(q_c) > 0:
@@ -544,6 +605,189 @@ class _LiteToolArgsTagger:
         return full_cat[c_lo:c_hi].copy()
 
 
+def make_tagger_spec(tagger) -> dict:
+    return {
+        "pb": list(tagger.pb),
+        "pb_lens": np.asarray(tagger.pb_lens, dtype=np.int64),
+        "sh_id": tagger.sh_id,
+        "eh_id": tagger.eh_id,
+        "eot_id": tagger.eot_id,
+        "asst_ids": list(tagger.asst_ids),
+        "user_ids": list(tagger.user_ids),
+        "sys_ids": list(tagger.sys_ids),
+        "canon_lut": np.asarray(tagger.canon_lut, dtype=np.int64),
+        "enabled": bool(tagger.enabled),
+    }
+
+
+class _SuppressMpMainReimport:
+    """Prevents CPython `multiprocessing.spawn` from re-executing `__main__` (`train.py` -> `torch`/`triton`)
+    inside pure-CPU `extra_stream` workers, eliminating GPFS `torch`/`triton` import storms and ~400 MB/worker RSS."""
+
+    def __enter__(self):
+        self._main = sys.modules.get("__main__")
+        self._had_file = hasattr(self._main, "__file__") if self._main is not None else False
+        self._old_file = getattr(self._main, "__file__", None) if self._had_file else None
+        self._had_spec = hasattr(self._main, "__spec__") if self._main is not None else False
+        self._old_spec = getattr(self._main, "__spec__", None) if self._had_spec else None
+        self._mod_dir = os.path.dirname(os.path.abspath(__file__))
+        self._prev_path = list(sys.path)
+        if not sys.path or sys.path[0] != self._mod_dir:
+            if self._mod_dir in sys.path:
+                sys.path.remove(self._mod_dir)
+            sys.path.insert(0, self._mod_dir)
+        if self._main is not None:
+            if self._had_file:
+                self._main.__file__ = None
+            if self._had_spec:
+                self._main.__spec__ = None
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._main is not None:
+            if self._had_file:
+                self._main.__file__ = self._old_file
+            if self._had_spec:
+                self._main.__spec__ = self._old_spec
+        sys.path[:] = self._prev_path
+        return False
+
+
+def _pretag_shard_worker(spec_path: str, wid: int) -> None:
+    """Zero-torch OS worker tagging a disjoint `sub_offs` slice directly into `merged_cats.u8`."""
+    os.environ["OMP_NUM_THREADS"] = "1"
+    if _HAS_PA:
+        try:
+            _pa.set_cpu_count(1)
+            _pa.set_io_thread_count(1)
+        except Exception:
+            pass
+    with open(spec_path, "rb") as f_sp:
+        payload = pickle.load(f_sp)
+    toks_path = payload["toks_path"]
+    total_toks = int(payload["total_toks"])
+    cats_path = payload["cats_path"]
+    eos_id = int(payload["eos_id"])
+    tag_spec = payload["tag_spec"]
+    sub_offs = payload["slices"][int(wid)]
+    if len(sub_offs) == 0 or total_toks <= 0:
+        return
+    toks = np.memmap(toks_path, dtype=np.uint16, mode="r", shape=(total_toks,))
+    tagger = _LiteToolArgsTagger(tag_spec)
+    fd_out = os.open(cats_path, os.O_WRONLY)
+    try:
+        buf_parts = []
+        buf_start = int(sub_offs[0, 0])
+        buf_bytes = 0
+        for k in range(len(sub_offs)):
+            slo = int(sub_offs[k, 0])
+            shi = int(sub_offs[k, 1])
+            L = shi - slo
+            if L <= 0:
+                continue
+            has_eos = int(toks[shi - 1]) == eos_id
+            ids_no_eos = np.asarray(toks[slo : shi - int(has_eos)], dtype=np.int64)
+            c_arr = tagger.tag_session_slice(ids_no_eos, 0, L)
+            buf_parts.append(c_arr)
+            buf_bytes += L
+            if buf_bytes >= (8 << 20):
+                raw_b = np.concatenate(buf_parts).tobytes()
+                os.pwrite(fd_out, raw_b, buf_start)
+                buf_start += len(raw_b)
+                buf_parts.clear()
+                buf_bytes = 0
+        if buf_parts:
+            raw_b = np.concatenate(buf_parts).tobytes()
+            os.pwrite(fd_out, raw_b, buf_start)
+    finally:
+        os.close(fd_out)
+
+
+def run_pretag_workers(
+    toks_path: str,
+    total_toks: int,
+    rank_offs: np.ndarray,
+    cats_path: str,
+    eos_id: int,
+    tag_spec: dict,
+    n_workers: int,
+) -> None:
+    """Spawns `n_workers` standalone zero-torch `extra_stream.py --pretag-worker` subprocesses (zero `__main__`/`torch`
+    re-import, zero `resource_tracker`, zero pipe payload) to tag `rank_offs` directly into `cats_path`."""
+    n_docs = len(rank_offs)
+    if n_docs == 0 or total_toks <= 0:
+        return
+    nw = max(1, min(int(n_workers), n_docs))
+    w_bounds = np.linspace(0, n_docs, nw + 1, dtype=np.int64)
+    slices = []
+    for wid in range(nw):
+        w0, w1 = int(w_bounds[wid]), int(w_bounds[wid + 1])
+        if w1 > w0:
+            slices.append(np.ascontiguousarray(rank_offs[w0:w1], dtype=np.int64))
+    if not slices:
+        return
+
+    fd_sp, spec_path = tempfile.mkstemp(
+        prefix="nanotb_ptag_", suffix=".pkl", dir=os.path.dirname(os.path.abspath(cats_path))
+    )
+    os.close(fd_sp)
+    procs = []
+    try:
+        with open(spec_path, "wb") as f_sp:
+            pickle.dump(
+                {
+                    "toks_path": toks_path,
+                    "total_toks": int(total_toks),
+                    "cats_path": cats_path,
+                    "eos_id": int(eos_id),
+                    "tag_spec": tag_spec,
+                    "slices": slices,
+                },
+                f_sp,
+                protocol=pickle.HIGHEST_PROTOCOL,
+            )
+        script_path = os.path.abspath(__file__)
+        mod_dir = os.path.dirname(script_path)
+        child_env = os.environ.copy()
+        child_env["OMP_NUM_THREADS"] = "1"
+        child_env["MKL_NUM_THREADS"] = "1"
+        child_env["OPENBLAS_NUM_THREADS"] = "1"
+        prev_pp = child_env.get("PYTHONPATH", "")
+        child_env["PYTHONPATH"] = f"{mod_dir}:{prev_pp}" if prev_pp else mod_dir
+        for wid in range(len(slices)):
+            p = subprocess.Popen(
+                [sys.executable, "-s", script_path, "--pretag-worker", spec_path, str(wid)],
+                env=child_env,
+            )
+            procs.append(p)
+        rcs = [p.wait() for p in procs]
+        bad = [rc for rc in rcs if rc != 0]
+        if bad:
+            raise RuntimeError(f"_pretag_shard_worker failed with exitcodes={bad}")
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+        for p in procs:
+            if p.poll() is None:
+                try:
+                    p.wait(timeout=1.0)
+                except Exception:
+                    try:
+                        p.kill()
+                        p.wait(timeout=1.0)
+                    except Exception:
+                        pass
+        try:
+            if os.path.exists(spec_path):
+                os.unlink(spec_path)
+        except OSError:
+            pass
+
+
 def _shm_views(buf, n_slots: int, max_T: int):
     b_ids = n_slots * max_T * 8
     b_cats = n_slots * max_T
@@ -557,9 +801,7 @@ def _shm_views(buf, n_slots: int, max_T: int):
 def _mp_worker_entry(
     wid: int,
     sched: list,
-    cfg: dict,
-    tok_spec: dict,
-    tag_spec: dict,
+    spec_path: str,
     shm_name: str,
     n_slots: int,
     max_T: int,
@@ -574,8 +816,19 @@ def _mp_worker_entry(
 ) -> None:
     """Standalone zero-torch OS worker process writing packed windows into `SharedMemory`."""
     os.environ["OMP_NUM_THREADS"] = "1"
+    if _HAS_PA:
+        try:
+            _pa.set_cpu_count(1)
+            _pa.set_io_thread_count(1)
+        except Exception:
+            pass
     shm = None
     try:
+        with open(spec_path, "rb") as f_sp:
+            sp_bundle = pickle.load(f_sp)
+        cfg = sp_bundle["cfg"]
+        tok_spec = sp_bundle["tok_spec"]
+        tag_spec = sp_bundle["tag_spec"]
         try:
             shm = _mp_shm.SharedMemory(name=shm_name, create=False, track=False)
         except TypeError:
@@ -901,6 +1154,7 @@ class ExtraWindowStream:
         )
         self._mp_active = False
         self._procs = []
+        self._spec_path = None
         self._shm = None
         self._shm_ids = None
         self._shm_cats = None
@@ -958,6 +1212,7 @@ class ExtraWindowStream:
         ctx = mp.get_context("spawn")
         total_bytes = self._n_slots * self._max_T * 10
         shm = _mp_shm.SharedMemory(create=True, size=total_bytes)
+        spec_path = None
         try:
             shm_ids, shm_cats, shm_elig, _ = _shm_views(shm.buf, self._n_slots, self._max_T)
             meta_lock = ctx.Lock()
@@ -977,18 +1232,7 @@ class ExtraWindowStream:
                 "eos_id": self.eos_id,
                 "header_ids": list(self.ctok._header_ids),
             }
-            tag_spec = {
-                "pb": list(self.tagger.pb),
-                "pb_lens": np.asarray(self.tagger.pb_lens, dtype=np.int64),
-                "sh_id": self.tagger.sh_id,
-                "eh_id": self.tagger.eh_id,
-                "eot_id": self.tagger.eot_id,
-                "asst_ids": list(self.tagger.asst_ids),
-                "user_ids": list(self.tagger.user_ids),
-                "sys_ids": list(self.tagger.sys_ids),
-                "canon_lut": np.asarray(self.tagger.canon_lut, dtype=np.int64),
-                "enabled": bool(self.tagger.enabled),
-            }
+            tag_spec = make_tagger_spec(self.tagger)
             cfg = {
                 "bos_id": self.bos_id,
                 "eos_id": self.eos_id,
@@ -1004,37 +1248,47 @@ class ExtraWindowStream:
                 "exclude_repos": set(self.exclude_repos),
             }
 
+            sp_dir = "/dev/shm" if (os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK)) else None
+            fd_sp, spec_path = tempfile.mkstemp(prefix=f"nanotb_xstr_r{self.rank}_", suffix=".pkl", dir=sp_dir)
+            os.close(fd_sp)
+            with open(spec_path, "wb") as f_sp:
+                pickle.dump(
+                    {"cfg": cfg, "tok_spec": tok_spec, "tag_spec": tag_spec},
+                    f_sp,
+                    protocol=pickle.HIGHEST_PROTOCOL,
+                )
+
             parent_pid = os.getpid()
             procs = []
-            for wid, sched in enumerate(buckets):
-                if not sched:
-                    continue
-                p = ctx.Process(
-                    target=_mp_worker_entry,
-                    args=(
-                        wid,
-                        sched,
-                        cfg,
-                        tok_spec,
-                        tag_spec,
-                        shm.name,
-                        self._n_slots,
-                        self._max_T,
-                        parent_pid,
-                        meta_lock,
-                        free_stack,
-                        free_top,
-                        ready_ring,
-                        r_tail,
-                        r_count,
-                        ctrl,
-                    ),
-                    name=f"extra_mp_r{self.rank}_w{wid}",
-                    daemon=True,
-                )
-                p.start()
-                procs.append(p)
+            with _SuppressMpMainReimport():
+                for wid, sched in enumerate(buckets):
+                    if not sched:
+                        continue
+                    p = ctx.Process(
+                        target=_mp_worker_entry,
+                        args=(
+                            wid,
+                            sched,
+                            spec_path,
+                            shm.name,
+                            self._n_slots,
+                            self._max_T,
+                            parent_pid,
+                            meta_lock,
+                            free_stack,
+                            free_top,
+                            ready_ring,
+                            r_tail,
+                            r_count,
+                            ctrl,
+                        ),
+                        name=f"extra_mp_r{self.rank}_w{wid}",
+                        daemon=True,
+                    )
+                    p.start()
+                    procs.append(p)
 
+            self._spec_path = spec_path
             self._shm = shm
             self._shm_ids = shm_ids
             self._shm_cats = shm_cats
@@ -1059,6 +1313,11 @@ class ExtraWindowStream:
                     p.terminate()
                     p.join(timeout=0.5)
                 except Exception:
+                    pass
+            if spec_path and os.path.exists(spec_path):
+                try:
+                    os.unlink(spec_path)
+                except OSError:
                     pass
             try:
                 shm.close()
@@ -1193,6 +1452,7 @@ class ExtraWindowStream:
                 pass
         self._procs = []
         with self._pop_lock:
+            self._mp_active = False
             if self._ctrl is not None:
                 try:
                     self._docs_read_local = int(self._ctrl[3])
@@ -1201,6 +1461,12 @@ class ExtraWindowStream:
                 except Exception:
                     pass
                 self._ctrl = None
+            self._meta_lock = None
+            self._free_stack = None
+            self._free_top = None
+            self._ready_ring = None
+            self._r_tail = None
+            self._r_count = None
             self._shm_ids = None
             self._shm_cats = None
             self._shm_elig = None
@@ -1215,7 +1481,14 @@ class ExtraWindowStream:
                     shm_ref.unlink()
                 except Exception:
                     pass
-            self._mp_active = False
+            if getattr(self, "_spec_path", None):
+                sp_ref = self._spec_path
+                self._spec_path = None
+                try:
+                    if os.path.exists(sp_ref):
+                        os.unlink(sp_ref)
+                except OSError:
+                    pass
 
         self._stop_evt.set()
         for t in self._threads:
@@ -1378,3 +1651,10 @@ class ExtraWindowStream:
                         _reset_pack(T)
         except BaseException:
             return
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--pretag-worker":
+        _pretag_shard_worker(sys.argv[2], int(sys.argv[3]))
+        raise SystemExit(0)
+
