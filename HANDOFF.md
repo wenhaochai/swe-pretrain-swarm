@@ -1,5 +1,5 @@
-1. Builds-on: sr-54/data-ink-v1-control@892a4d4f3 (control procedure); all trainer code replaced with mounted owner v2.
-2. Stock 12-layer v2 personal 15-minute baseline; 900 s, no TTA; no changes to training defaults.
-3. Archive: /workspace/sr54-v2-control-15m.tar.gz; SHA256 a096b5090d094a0ade5178e76673b835da4b06535065a908aac89b94b62220fa. Packed Python checked against mounted v2.
-4. Staged only: no launch, measurement, or score. Job 2 is the distinct v1 control.
-5. Group D: compare only to v2; check fused normalized MLP route before designing timing arms.
+1. Builds-on: sr-54/kernel-v2-control@5282edcc9; offline compiler diagnostic, not a trainer to submit.
+2. Reproduce: OMP_NUM_THREADS=1 python3 -I -B sr-54/kernel-v2-cut-trace/trace.py (no training data or GPU).
+3. Compare AOT budgets 1 and .75 on v2 normalized MLP, BF16 hidden, FP32 weights and scale, segmented-mask shapes, eager reference convolution.
+4. See trace.txt for deduplicated saved storage (includes referenced inputs) and projection replay; not peak memory or timing.
+5. Next GPU slot remains the unchanged v2 control; real CUDA routing, parity and update speed are not verified here.

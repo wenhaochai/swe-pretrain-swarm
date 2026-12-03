@@ -1,0 +1,8 @@
+N 32768 budget 1.0
+saved MiB 1170.3945083618164 forward/backward mm 3 6 replayed []
+N 32768 budget 0.75
+saved MiB 530.3945083618164 forward/backward mm 3 6 replayed []
+N 65536 budget 1.0
+saved MiB 2322.7695083618164 forward/backward mm 3 6 replayed []
+N 65536 budget 0.75
+saved MiB 1042.7695083618164 forward/backward mm 3 6 replayed []
