@@ -614,6 +614,9 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict, after_train=None):
         W_act = opt.head_act.detach().float().requires_grad_(True)
         logits = F.linear(h, W_act)
         loss = (F.cross_entropy(logits, torch.from_numpy(tgt_flat), reduction="none") * torch.from_numpy(w_np)).sum() / w_sum
+        if 'loss_scale' in payload:
+            assert w_sum == payload['role_mass'][step-1]
+            loss = loss * float(payload['loss_scale'][step-1])
         if step == 1:
             step0_loss = float(loss.item())
         loss.backward()
