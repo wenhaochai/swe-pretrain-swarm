@@ -1,5 +1,5 @@
-Hypothesis #81ed1a6: center sliding lag logits so their common mode does not compete with the learned sink.
+Hypothesis #854fcf4: removing the period-two sliding lag mode beats an equally sized period-four projection and stock on fresh repositories.
 Last official: job 1 macro-only queued; matched control nanotb/427 scored 0.16510250 in 3533.30s.
-Expected official macro effect: quality direction unknown. Do not duplicate job 1.
-Centered lag scores won only 1/4 comparisons. Both rerun seeds finished; stop without confirmation or GPU promotion.
-Require both paired wins at both seeds; no changes to full-attention layers or official recipes.
+Expected macro quality unknown; leave occupied slot alone.
+Next: train independent-panel seeds 83/149, 108 steps per arm; require four paired wins before considering promotion.
+Projection geometry checks and narrow train-panel BPB do not establish H100 speed or official quality.
