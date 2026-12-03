@@ -1,0 +1,5 @@
+# Looser SwiGLU gate softcap, 8 vs 4
+
+Change only the saved MLP gate cap of qualified 6+12. At preactivation g the factor is C*tanh(g/C)*sigmoid(g), with C=8 instead of 4. This increases the magnitude and changes the derivative for strong features. Initial weights, up cap 25, residual groups and stock attention stay unchanged. No extra parameters, production operations, inference state, or data-dependent constants. Diagnostic: on every MLP input of the first stock batch at initialization, compare the intermediate activations for both caps with identical inputs and weights; report aggregate relative RMS change. Probe is outside timed updates and does not modify batch or optimizer state.
+
+Preregistered paired T256/D96, seeds 707/808, 64 matched MuonH updates per arm on the established train-only repo panel. Primary: full PEMA argument BPB, cap8 minus stock. Exact comparator endpoints required; both deltas negative and arithmetic mean ≤−0.005 needed for previously unused repository confirmation. Otherwise shelve. Live BPB, update timing and activation diagnostics are secondary. No GPU promotion based on discovery alone.
