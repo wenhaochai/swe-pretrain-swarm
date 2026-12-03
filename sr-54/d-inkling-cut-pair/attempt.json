@@ -2,8 +2,8 @@
   "submission_sha256": "6965d3f40d5f20f463dc8b8a1a767fa07f6abb69d1904cad4fc251afeec5b05b",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "job": null,
-  "status": "staged",
+  "job": 1,
+  "status": "queued",
   "budget_seconds": 1200,
-  "notes": "Slot held by job 0. Direct AOT budget 1.0 vs 0.75 inside one-pass Inkling MLP only, with same checkpoint prefix per stage; all-rank VJP gate, matched-prefix peak probes and ABBA+BAAB update timing. No GPU result."
+  "notes": "Accepted once. Queued at 07:45:40 UTC. Direct AOT budget 1.0 vs 0.75, same checkpoint prefix per stage; no H100 result yet."
 }
