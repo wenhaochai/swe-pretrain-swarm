@@ -58,7 +58,7 @@ _RE_VER_SUFFIX_B = re.compile(rb"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
 _WS_COLLAPSE_RE = re.compile(r"\s+")
 
-_PAD_STRIDE = 2048
+_PAD_STRIDE = 64
 _GOLDEN = 0.6180339887498949
 _FRAME_MAGIC = 0x5857494E  # 'XWIN'
 _HDR_STRUCT = struct.Struct("<IIIIIIIII")  # magic, T, docs_read, docs_kept, ust_docs, ws_docs, antiloop_docs, dedup_drop, nonmodal_docs
@@ -135,13 +135,16 @@ def extract_user_prompt_crc32(text: str) -> int:
 
 
 def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
-    """Exact sparse 2048-token tail padding matching `train.py:_pad_tail_2048` (`ids` pre-filled with `bos_id`)."""
+    """Tile-aligned 64-token `<eos>` tail padding matching `train.py:_pad_tail_2048` (`ids` pre-filled with `bos_id`)."""
     if pos < T:
         if pos > 0 and ids[pos - 1] != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos + _PAD_STRIDE - 1 < T:
-            ids[pos + (_PAD_STRIDE - 1) : T : _PAD_STRIDE] = eos_id
+        if pos < T:
+            first = ((pos // _PAD_STRIDE) + 1) * _PAD_STRIDE - 1
+            if first < T:
+                ids[first:T:_PAD_STRIDE] = eos_id
+            ids[T - 1] = eos_id
 
 
 def _open_gz_line_stream(path: str):
@@ -979,7 +982,7 @@ def auto_discover_subsets(
     primary_sample_lines: int = 32,
     subset_sample_lines: int = 40,
     min_ust_cov: float = 0.85,
-    min_nat_rate: float = 0.0,
+    min_nat_rate: float = 0.85,
 ) -> dict:
     """Dataset-agnostic runtime statistical profiling + UST-v2 induction (`README.md §1.2`)."""
     extra_dir = os.path.join(train_dir, "extra") if train_dir else ""
@@ -1844,7 +1847,8 @@ class ExtraWindowStream:
         self.antiloop_trunc = bool(antiloop_trunc)
         self.arg_win_gamma = float(arg_win_gamma)
         self.r2_prob = float(r2_prob)
-        self._rng = np.random.default_rng((self.seed, self.rank, 424242))
+        # Rank-synchronized coin flip keeps all DDP ranks KVLO-aligned on extra vs primary microbatches
+        self._rng = np.random.default_rng((self.seed, 424242))
 
         disc = discovered_info if isinstance(discovered_info, dict) else auto_discover_subsets(self.train_dir)
         self._disc = disc

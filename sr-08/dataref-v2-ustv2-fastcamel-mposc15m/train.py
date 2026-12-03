@@ -95,14 +95,15 @@ ARGS_B = re.compile(
     rb'<tool_call>\s*\{[^}]*"arguments"\s*:\s*(\{.*?\})\s*\}\s*</tool_call>',
     re.DOTALL,
 )
-# Zero-lookaround DFA-friendly ASCII CamelCase + JSON-escape homomorphic BPE pretokenizer:
-# 2.15x faster BPE fit & +17.4% faster tiktoken encode_batch than ISO_HOMO_COPY_BPE_PAT, +16 conjugate pairs.
+# Zero-lookaround DFA-friendly Unicode CamelCase + atomic JSON key-value separator + HomoConj BPE pretokenizer:
+# Preserves `cat -n` gutters, `\p{N}{1,3}` multi-digit spans, Unicode `\p{Lo}` roundtrip, and `"}}"` right-boundary exclusion.
 FAST_CAMEL_PAT = (
     r'[\r\n]+ *\p{N}{1,6}\t|'
+    r'\"[:,] (?:\{\"|[\"\{\[])|'
     r'(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*|'
     r' ?(?:\\\\["\'\\])+[^\s\\\p{L}\p{N}"]*| ?(?:\\["\'\\])+[^\s\\\p{L}\p{N}"]*|\\u[0-9a-fA-F]{4}|'
     r'(?:\'s|\'t|\'re|\'ve|\'m|\'ll|\'d)|'
-    r'[^\r\n\t"\p{L}\p{N}\\]?(?:[\p{Lu}\p{Lt}]*[\p{Ll}]+|[\p{Lu}\p{Lt}]+|\p{L}+)|\p{N}|'
+    r'[^\r\n\t"\p{L}\p{N}\\]?(?:[\p{Lu}\p{Lt}]*[\p{Ll}]+|[\p{Lu}\p{Lt}]+|\p{L}+)|\p{N}{1,3}|'
     r' ?[^\s\\\p{L}\p{N}]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
 )
 REPO_RE = re.compile(
@@ -256,7 +257,7 @@ def parse():
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=44.0)
-    ap.add_argument("--tok_fit_tc_frac", type=float, default=0.25)
+    ap.add_argument("--tok_fit_tc_frac", type=float, default=0.30)
     ap.add_argument("--retok_max_s", type=float, default=135.0)
     # 9-Category Transducer-Canonicalized Copy/Hindsight Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
     ap.add_argument("--w_args", type=float, default=1.00)
@@ -2338,8 +2339,11 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
         if pos > 0 and ids[pos - 1] != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos + 2048 < T:
-            ids[pos + 2047:T:2048] = eos_id
+        if pos < T:
+            first = ((pos // 64) + 1) * 64 - 1
+            if first < T:
+                ids[first:T:64] = eos_id
+            ids[T - 1] = eos_id
 
 
 def assemble_and_tag_bin_fast(
@@ -4712,11 +4716,13 @@ def _run_main():
                             extra_stream.set_target_T(cur_T)
                         if not (did_phase2_switch and same_shape):
                             loader.stop()
+                            s_ep_init = ep_next if same_shape else 0
+                            s_fr_init = frac_next if same_shape else 0.0
                             loader = StageLoader(
                                 toks, cats_mmap, cur_T, cur_B, rank, world,
                                 (m_seed + 2000) if phase_box["p2"] else (m_seed + 1000),
                                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
-                                start_ep=ep_next, start_frac=frac_next,
+                                start_ep=s_ep_init, start_frac=s_fr_init,
                                 extra_stream=extra_stream,
                                 repo_ids=repo_ids, bulk_rotate=bool(args.bulk_rotate),
                                 offs=offs, canon_lut=tagger.canon_lut,
