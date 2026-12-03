@@ -145,8 +145,8 @@ def parse():
                     help=">0 enables All-18L Orthonormal DCT-II Split-Band FA3 (near=64 exact Triton + mid/far SM90 FA3)")
     ap.add_argument("--fourier_rel_freqs", type=int, default=32,
                     help="Number of orthonormal DCT-II modes on [near, rel_ext) for Fourier-FA3 (32 -> hd_aug=128)")
-    ap.add_argument("--ar_reset_boundary", type=int, default=0,
-                    help="0=keep block_residual across BlockAttnRes boundaries (-0.041 BPB 3/3 seeds); 1=stock reset")
+    ap.add_argument("--ar_reset_boundary", type=int, default=1,
+                    help="1=stock BlockAttnRes reset at boundaries (verified -0.0557 BPB 3/3 vs 0 on normed_br + -11ms/step)")
     ap.add_argument("--use_smear", type=int, default=1,
                     help="1=enable <eos>-isolated Pre-Layer-0 SmearGate (sr-11 #07fe188)")
     ap.add_argument("--indep_head", type=int, default=1)
@@ -177,8 +177,8 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.12)
     ap.add_argument("--stage2_end", type=float, default=0.65)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.22,
-                    help="Tail cooldown fraction (stable_end = 1.0 - wsd_decay; 0.22 -> decay from t=0.78)")
+    ap.add_argument("--wsd_decay", type=float, default=0.65,
+                    help="Tail cooldown fraction (stable_end = 1.0 - wsd_decay; 0.65 -> decay from t=0.35; verified 3/3 on ShardedInklingMuonH)")
     ap.add_argument("--wsd_shape", type=str, default="linear",
                     help="WSD decay curve: 'linear' (verified on #381 0.14805) or '1msqrt'")
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
