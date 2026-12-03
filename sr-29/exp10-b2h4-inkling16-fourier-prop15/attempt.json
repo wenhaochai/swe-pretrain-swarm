@@ -1,0 +1,16 @@
+{
+  "submission_sha256": "3e4b24b37e3f770e31c26272e6fc860c5bbfaf1d8fb3a6575d71e215b1abb16f",
+  "dev_bpb": null,
+  "status": "ready for job #7 (staged behind job #6; [B][2.4h] All-16L DCT-II Fourier-FA3 BoundFull 1-Pass 16Lx1024D Inkling2Mini + prop_exact(0.15) + 128+128-shard 13-sub UST+DSIR + 78% linear WSD)",
+  "target_bucket": "9000s",
+  "builds_on": [
+    "sr-29/exp09-b2h4-inkling16-coda-datav25@5a0870cd",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-32/exp08a-b60m-ink16-dsir-sysmacro@e24b083e",
+    "sr-72/wip@27c96634",
+    "sr-63/exp10-c6h-crossfamily-k3-hydra-v2@c1423291"
+  ],
+  "architecture": "1-Pass 16Lx1024D Inkling 2 Mini (loop_num_passes=1, ckpt=0, All-16L Orthonormal DCT-II Fourier-FA3 near=64 freqs=32 w/ carrier cache + rank-synced parity check, BoundFull full_layers=(3,7,11,15), BlockAttnRes b=4 ar_reset_boundary=1, BoundaryLexMixV on 8 layers (1,3,5,7,9,11,13,15), mixed FP32(r<=16)/BF16(r>16) ShardedInklingMuonH w/ 0.0000% WS=8 pad, SublayerScale(2.0,0.5), <eos>-SmearGate, 4-ch DualSurface, ToolCallMTPAdapter, Proportional Sqrt-Repo ArgsOnly-LSE0, CopyTikTok 32K + 98KB SystemBodyMacro(16), TTA=false)",
+  "new": "[B][2.4h] Unifies nanotb/399 (0.14028 DCT-FA3 + wsd_decay_start=0.22 78% linear LR/mom cooldown + ar_reset_boundary=1, avoiding nanotb/423 +10.81 mBPB regression) and nanotb/415 (0.14274 16L BoundFull[3,7,11,15] + constant 32Kx8 ckpt=0) at ~402.9 ms/step (~20,500 steps / 5.37B tokens in 8,500s prio=31 fast lane) + FP32 r<=16 (rel_proj/sink_proj) MuonH bucket + Group B Data v3 (exact O(1) prefix-sum prop_exact alpha=0.15 <tool_args> window sampling w/ epoch-jittered stride grids in both train.py and extra_stream.py, 128+128-shard 13-sub zero-hardcoding UST+DSIR auto_groupb ramping up to 0.52 at >=5.5 epochs and annealing to 0.0 at t_frac=0.75, post-0.78 PEMA/Sphere-SWA + 1/tau*).",
+  "notes": "2-seed unseen-repo CPU CRN ablation (exp09 -> exp10, matched seeds & exact unseen <tool_args> bytes): Split A (tau=1.000, 512B): seed=42 3.12994->2.92488 (-205.06 mBPB iso, -46.05 mBPB eq), seed=137 3.12844->3.05514 (-73.31 mBPB iso), mean -139.18 mBPB (2/2 seeds); Split B (tau*-cal, 1316B/541B): seed=42 2.76320->2.76139 (-1.81 mBPB), seed=137 3.63291->3.42022 (-212.69 mBPB), mean -107.25 mBPB (2/2 seeds). Literature: Ahmed et al. 1974 (DCT-II), Dao 2024 (FlashAttention-3), Muennighoff et al. 2023 (Data-Constrained LMs, NeurIPS), Xie et al. 2023 (DSIR, NeurIPS), Hu et al. 2024 (WSD, MiniCPM), Izmailov et al. 2018 / Karras et al. 2024 (SWA / Power-EMA). 8-rank Gloo DDP --max_steps 0 wall-clock teardown exit=0, unregistered spec_from_file_location import OK, 8-rank nanotb.score --stateless max_diff=0.0, check_submission=None."
+}
