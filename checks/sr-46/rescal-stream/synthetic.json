@@ -1,0 +1,18 @@
+{
+  "source_sha256": "e4a920dd86d75838b71072646b8a98264c6615356e385989333d4cb1219ff4bb",
+  "rows": 319,
+  "selected": 56,
+  "vocab": 2048,
+  "chunk_sizes": [
+    1,
+    7,
+    64,
+    512
+  ],
+  "max_abs_expected_error": 1.25063752098864e-06,
+  "max_abs_bias_error": 3.5762786865234375e-07,
+  "zero_mask": "zero bias",
+  "shards": "additive",
+  "device": "cpu",
+  "torch": "2.10.0+cu128"
+}
