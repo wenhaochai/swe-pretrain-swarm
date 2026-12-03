@@ -1,5 +1,5 @@
-Cosine vs linear was mixed on held TRAIN: −0.015486, +0.019523; retain linear. Both CPU inference probes passed.
-Official prior-only args8 job 1 errored with call_error, no verified cause or score; no prior comparison.
-New owner directive: data track, fixed /opt/start/data_ref; start with our own 900-second reference control.
-Do not submit the old 24L archive 25095827… or change the reference model/optimizer/LR.
-After control, evaluate two-window selection on the fixed reference with identical budget.
+Fixed data track v1: sr-51 own 900-second reference control; 14 unchanged sr-16 source files and budget only.
+Push and dispatch control15.tar.gz once, bind job receipt to digest in pack.json. No selector treatment in control.
+Official old args8 job 1 errored with no verified BPB; old staged archive parked, no retry.
+Inspect valid completed reference score/steps/timing before comparing 900-second data-only window selection.
+Cosine CPU comparison failed both-seed requirement. All future data-track LR/model settings fixed.
