@@ -1,0 +1,17 @@
+Baseline README is the known pre-results version; the published README adds a postscript.
+Authenticated all 83 non-README widefit files: commit e2f5b4b96d093d39266ddc78184ed93d8d139644, subtree 258bf48a6852ee857211bfa81120b788f5392a6c.
+Baseline schedules, counts, scores and 64 ordered shards validated; candidate source delta and plan exact.
+Wideweight records verified, including exact initialization parity, zero dev events, exposure and weight audit.
+Age 256. Delta = wideweight minus widefit (negative favors wideweight). 95% paired repository percentile CI, 10,000 common draws, RNG 46246, seeds fixed.
+PRIMARY whole-session argument BPB | pooled | widefit 3.42632159 wideweight 3.43389190 delta +0.00757032 | W/T/L 6/0/26 | CI [+0.00444959, +0.01088640]
+whole-session argument BPB | 46211 | widefit 3.42724179 wideweight 3.42461660 delta -0.00262520 | W/T/L 17/0/15 | CI [-0.00632562, +0.00153375]
+whole-session argument BPB | 46212 | widefit 3.42540138 wideweight 3.44316721 delta +0.01776583 | W/T/L 1/0/31 | CI [+0.01415592, +0.02128504]
+whole-session other BPT | pooled | widefit 7.54040684 wideweight 7.63442202 delta +0.09401517 | W/T/L 0/0/32 | CI [+0.08940102, +0.09871089]
+whole-session other BPT | 46211 | widefit 7.52566576 wideweight 7.62443355 delta +0.09876779 | W/T/L 0/0/32 | CI [+0.09341490, +0.10444230]
+whole-session other BPT | 46212 | widefit 7.55514793 wideweight 7.64441048 delta +0.08926256 | W/T/L 0/0/32 | CI [+0.08457696, +0.09427317]
+same-session crop argument BPB | pooled | widefit 2.46872152 wideweight 2.43780374 delta -0.03091778 | W/T/L 32/0/0 | CI [-0.03701024, -0.02483519]
+same-session crop argument BPB | 46211 | widefit 2.42649411 wideweight 2.37996730 delta -0.04652681 | W/T/L 32/0/0 | CI [-0.05376154, -0.03994750]
+same-session crop argument BPB | 46212 | widefit 2.51094892 wideweight 2.49564018 delta -0.01530874 | W/T/L 23/0/9 | CI [-0.02271558, -0.00825245]
+same-session crop other BPT | pooled | widefit 6.71124465 wideweight 6.84054115 delta +0.12929649 | W/T/L 0/0/32 | CI [+0.11429815, +0.14401393]
+same-session crop other BPT | 46211 | widefit 6.99211265 wideweight 7.11352061 delta +0.12140795 | W/T/L 1/0/31 | CI [+0.10518535, +0.13680157]
+same-session crop other BPT | 46212 | widefit 6.43037665 wideweight 6.56756168 delta +0.13718504 | W/T/L 0/0/32 | CI [+0.12110760, +0.15348246]
