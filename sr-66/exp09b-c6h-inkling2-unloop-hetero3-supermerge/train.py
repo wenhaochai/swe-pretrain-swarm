@@ -243,7 +243,7 @@ def parse():
     ap.add_argument("--gap_eval_fracs", type=str, default="0.50,0.90")
     # Kernels & Wall-Clock Controller
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--target_train_wall", type=float, default=20750.0)
+    ap.add_argument("--target_train_wall", type=float, default=20650.0)
     ap.add_argument("--post_reserve_s", type=float, default=80.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -506,24 +506,27 @@ def resolve_ensemble_specs(args):
     if raw.lower() == "hetero3":
         return [
             {
-                "name": "deep24_b6",
+                "name": "fast18_d1024",
+                "layers": 18, "hidden": 1024, "inter": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
+                "n_layers_per_attn_res_block": 6, "sliding_window_size": 1024, "rel_extent": 1024,
+                "full_attn_every": 6, "full_attn_offset": 3,
+                "loop_start": 0, "loop_end": 18, "loop_num_passes": 1,
+                "seed_offset": 0, "budget_frac": 0.333,
+            },
+            {
+                "name": "deep24_d1024",
                 "layers": 24, "hidden": 1024, "inter": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
                 "n_layers_per_attn_res_block": 6, "sliding_window_size": 1024, "rel_extent": 1024,
+                "full_attn_every": 6, "full_attn_offset": 3,
                 "loop_start": 0, "loop_end": 24, "loop_num_passes": 1,
-                "seed_offset": 0, "budget_frac": 0.333,
+                "seed_offset": 101, "budget_frac": 0.333,
             },
             {
                 "name": "wide18_d1280",
                 "layers": 18, "hidden": 1280, "inter": 3840, "heads": 20, "kv_heads": 4, "head_dim": 64,
                 "n_layers_per_attn_res_block": 6, "sliding_window_size": 1024, "rel_extent": 1024,
+                "full_attn_every": 6, "full_attn_offset": 3,
                 "loop_start": 0, "loop_end": 18, "loop_num_passes": 1,
-                "seed_offset": 101, "budget_frac": 0.333,
-            },
-            {
-                "name": "widewin24_sw2048",
-                "layers": 24, "hidden": 1024, "inter": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
-                "n_layers_per_attn_res_block": 6, "sliding_window_size": 2048, "rel_extent": 1024,
-                "loop_start": 0, "loop_end": 24, "loop_num_passes": 1,
                 "seed_offset": 202, "budget_frac": 0.334,
             },
         ]
@@ -729,19 +732,22 @@ def calibrate_ensemble_val_sel(
         hbs.append(hb_raw.to(device=device, dtype=torch.float32).contiguous() if hb_raw is not None else None)
 
     w_grid = _build_simplex_candidates(K)
-    beta_grid = (0.0, 0.25, 0.50, 0.75, 1.0)
+    beta_grid = (0.0, 0.25, 0.45, 0.65, 0.85, 1.0)
     combos = [(w, b) for w in w_grid for b in beta_grid]
     n_c = len(combos)
-    nll_grid = torch.zeros(n_c, dtype=torch.float64, device=device)
-    tot_bytes = torch.zeros(1, dtype=torch.float64, device=device)
+    nll_grid_fit = torch.zeros(n_c, dtype=torch.float64, device=device)
+    nll_grid_ver = torch.zeros(n_c, dtype=torch.float64, device=device)
+    tot_bytes = torch.zeros(2, dtype=torch.float64, device=device)
     S = max(1, seq_len // 2)
 
-    # Pass 1: joint (weights, beta_geo) search at ens_temp=1.0
+    # Pass 1: joint (weights, beta_geo) search at ens_temp=1.0 with 2-half OOS gating (even=fit, odd=ver)
     for j in range(rank, len(doc_slices), max(1, world)):
         d_toks, d_cats = doc_slices[j]
         L_doc = len(d_toks)
         if L_doc < 2:
             continue
+        is_ver = (j % 2 == 1)
+        nll_dst = nll_grid_ver if is_ver else nll_grid_fit
         prev = 0
         start = 0
         while True:
@@ -764,7 +770,7 @@ def calibrate_ensemble_val_sel(
                     if idx_a.numel() > 0:
                         ha_list = [h[lo_pos - 1 : T_w - 1].index_select(0, idx_a) for h in hs]
                         tgt_a = tgt_all.index_select(0, idx_a)
-                        tot_bytes[0] += pb_lens_gpu.index_select(0, tgt_a).to(torch.float64).sum()
+                        tot_bytes[1 if is_ver else 0] += pb_lens_gpu.index_select(0, tgt_a).to(torch.float64).sum()
                         na = tgt_a.numel()
                         for c0 in range(0, na, 2048):
                             c1 = min(na, c0 + 2048)
@@ -780,49 +786,89 @@ def calibrate_ensemble_val_sel(
                             tc = tgt_a[c0:c1]
                             for ci, (w_vec, b_val) in enumerate(combos):
                                 comb = _combine_lps(lps, w_vec, b_val, 1.0)
-                                nll_grid[ci] += F.cross_entropy(comb, tc, reduction="sum").to(torch.float64)
+                                nll_dst[ci] += F.cross_entropy(comb, tc, reduction="sum").to(torch.float64)
             prev = end
             if end >= L_doc:
                 break
             start += S
 
     if use_ddp and world > 1:
-        dist.all_reduce(nll_grid, op=dist.ReduceOp.SUM)
+        dist.all_reduce(nll_grid_fit, op=dist.ReduceOp.SUM)
+        dist.all_reduce(nll_grid_ver, op=dist.ReduceOp.SUM)
         dist.all_reduce(tot_bytes, op=dist.ReduceOp.SUM)
 
-    tb = float(tot_bytes[0].item())
+    tb_fit = float(tot_bytes[0].item())
+    tb_ver = float(tot_bytes[1].item())
+    tb = tb_fit + tb_ver
     if tb <= 0.0:
         return [1.0 / K] * K, 0.0, 1.0, float("nan"), {}
 
     inv_ln2 = 1.0 / math.log(2.0)
-    bpbs = [float(x) * inv_ln2 / tb for x in nll_grid.cpu().tolist()]
-    best_ci = int(np.argmin(bpbs))
+    nll_all = (nll_grid_fit + nll_grid_ver).cpu().tolist()
+    bpbs = [float(x) * inv_ln2 / tb for x in nll_all]
+    u_vec = [1.0 / K] * K
+
+    def _find_idx(wv, bv):
+        for ci, (cw, cb) in enumerate(combos):
+            if abs(cb - bv) < 1e-6 and max(abs(a - b) for a, b in zip(cw, wv)) < 1e-4:
+                return ci
+        return 0
+
+    unif_idxs = [_find_idx(u_vec, bv) for bv in beta_grid]
+    unif_b0_ci = unif_idxs[0]
+
+    # 2-half OOS gating (matching job 7 #1 recipe): accept beta_geo then non-uniform weights only if OOS verify improves
+    diag = {"fit_bytes": int(round(tb_fit)), "ver_bytes": int(round(tb_ver))}
+    if tb_fit > 0.0 and tb_ver > 0.0:
+        fit_bpbs = [float(x) * inv_ln2 / tb_fit for x in nll_grid_fit.cpu().tolist()]
+        ver_bpbs = [float(x) * inv_ln2 / tb_ver for x in nll_grid_ver.cpu().tolist()]
+        best_u_ci = min(unif_idxs, key=lambda ci: fit_bpbs[ci])
+        if ver_bpbs[best_u_ci] < ver_bpbs[unif_b0_ci] - 1e-5:
+            acc_ci = best_u_ci
+            diag["beta_oos_accepted"] = True
+        else:
+            acc_ci = unif_b0_ci
+            diag["beta_oos_accepted"] = False
+        cand_ci = int(np.argmin(fit_bpbs))
+        if cand_ci != acc_ci and ver_bpbs[cand_ci] < ver_bpbs[acc_ci] - 1e-4:
+            best_ci = cand_ci
+            diag["weights_oos_accepted"] = True
+        else:
+            best_ci = acc_ci
+            diag["weights_oos_accepted"] = False
+        diag["cand_w"] = [round(x, 4) for x in combos[cand_ci][0]]
+        diag["cand_beta"] = combos[cand_ci][1]
+        diag["ver_base_bpb"] = round(ver_bpbs[unif_b0_ci], 6)
+        diag["ver_sel_bpb"] = round(ver_bpbs[best_ci], 6)
+    else:
+        best_ci = int(np.argmin(bpbs))
+        diag["oos_gated"] = False
     best_w, best_beta = combos[best_ci]
     best_bpb = bpbs[best_ci]
 
     # Record per-member single-corner val_sel BPBs + uniform linear/PoE for diagnostics
-    diag = {}
     for k in range(K):
         e = [1.0 if i == k else 0.0 for i in range(K)]
         for ci, (wv, bv) in enumerate(combos):
             if bv == 0.0 and max(abs(a - b) for a, b in zip(wv, e)) < 1e-4:
                 diag[f"member_{k}"] = round(bpbs[ci], 6)
                 break
-    u_vec = [1.0 / K] * K
-    for bv in (0.0, 0.5, 1.0):
+    for bv in (0.0, 0.45, 1.0):
         for ci, (wv, bvv) in enumerate(combos):
             if abs(bvv - bv) < 1e-6 and max(abs(a - b) for a, b in zip(wv, u_vec)) < 1e-4:
                 diag[f"unif_beta{bv:.2f}"] = round(bpbs[ci], 6)
                 break
 
-    # Pass 2: ens_temp refinement on winning (best_w, best_beta)
+    # Pass 2: ens_temp refinement on winning (best_w, best_beta) with 2-half OOS gate
     temp_grid = (0.94, 0.97, 1.00, 1.03, 1.06)
-    nll_t = torch.zeros(len(temp_grid), dtype=torch.float64, device=device)
+    nll_t_fit = torch.zeros(len(temp_grid), dtype=torch.float64, device=device)
+    nll_t_ver = torch.zeros(len(temp_grid), dtype=torch.float64, device=device)
     for j in range(rank, len(doc_slices), max(1, world)):
         d_toks, d_cats = doc_slices[j]
         L_doc = len(d_toks)
         if L_doc < 2:
             continue
+        nll_t_dst = nll_t_ver if (j % 2 == 1) else nll_t_fit
         prev = 0
         start = 0
         while True:
@@ -860,23 +906,35 @@ def calibrate_ensemble_val_sel(
                             tc = tgt_a[c0:c1]
                             for ti, tv in enumerate(temp_grid):
                                 comb = _combine_lps(lps, best_w, best_beta, 1.0 / tv)
-                                nll_t[ti] += F.cross_entropy(comb, tc, reduction="sum").to(torch.float64)
+                                nll_t_dst[ti] += F.cross_entropy(comb, tc, reduction="sum").to(torch.float64)
             prev = end
             if end >= L_doc:
                 break
             start += S
 
     if use_ddp and world > 1:
-        dist.all_reduce(nll_t, op=dist.ReduceOp.SUM)
-    t_bpbs = [float(x) * inv_ln2 / tb for x in nll_t.cpu().tolist()]
+        dist.all_reduce(nll_t_fit, op=dist.ReduceOp.SUM)
+        dist.all_reduce(nll_t_ver, op=dist.ReduceOp.SUM)
+    t_bpbs = [float(x) * inv_ln2 / tb for x in (nll_t_fit + nll_t_ver).cpu().tolist()]
     t1_idx = temp_grid.index(1.00)
-    best_ti = int(np.argmin(t_bpbs))
-    if t_bpbs[best_ti] < t_bpbs[t1_idx] - 1e-5:
-        best_temp = float(temp_grid[best_ti])
-        best_bpb = float(t_bpbs[best_ti])
+    if tb_fit > 0.0 and tb_ver > 0.0:
+        tf_bpbs = [float(x) * inv_ln2 / tb_fit for x in nll_t_fit.cpu().tolist()]
+        tv_bpbs = [float(x) * inv_ln2 / tb_ver for x in nll_t_ver.cpu().tolist()]
+        best_ti = int(np.argmin(tf_bpbs))
+        if tv_bpbs[best_ti] < tv_bpbs[t1_idx] - 1e-5:
+            best_temp = float(temp_grid[best_ti])
+            best_bpb = float(t_bpbs[best_ti])
+        else:
+            best_temp = 1.0
+            best_bpb = float(t_bpbs[t1_idx])
     else:
-        best_temp = 1.0
-        best_bpb = float(t_bpbs[t1_idx])
+        best_ti = int(np.argmin(t_bpbs))
+        if t_bpbs[best_ti] < t_bpbs[t1_idx] - 1e-5:
+            best_temp = float(temp_grid[best_ti])
+            best_bpb = float(t_bpbs[best_ti])
+        else:
+            best_temp = 1.0
+            best_bpb = float(t_bpbs[t1_idx])
 
     return list(best_w), float(best_beta), best_temp, best_bpb, diag
 

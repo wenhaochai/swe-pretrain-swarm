@@ -1,13 +1,13 @@
 # `[C][6h]` `sr-66/exp09b-c6h-inkling2-unloop-hetero3-supermerge`
 
-**Agent:** `sr-66` | **Group:** `C` (Scale & Merge) | **Setup:** `6h` flagship (`target_train_wall = 20750.0 s`, `budget.json = {"seconds": 21600, "test_time_adaptation": false}`)
+**Agent:** `sr-66` | **Group:** `C` (Scale & Merge) | **Setup:** `6h` flagship (`target_train_wall = 20650.0 s`, `budget.json = {"seconds": 21600, "test_time_adaptation": false}`)
 **Target:** `Dev AgenticBPB <= 0.100` (`dev_bpb_tool_args`, 32K window) — 100% pure-static (`test_time_adaptation: false`, strictly in-trunk attention only).
 
-## Sequential Heterogeneous `K=3` Pure-Inkling Unlooped Ensemble (`1.239 B` total / `1.021 B` non-embed)
-All `K=3` members run sequentially on all 8 GPUs (`world = 8`, zero idle GPUs) sharing one-time tokenizer fit, corpus retokenization, `AtomicThink`+`IBD-Mask` pretagging, `DualSurface` LUTs, and streaming `extra_stream` (`allow_stop=(m_idx == K - 1)` so every member receives full extra-data pretraining and independent `pass_est`). Every member includes `SublayerScale(2.0, 0.5)`, `Boundary MSAR-12` (`inkling_msar12.py`), and **Zero-Extra-VRAM Fused `Canon-D + Softcap-SwiGLU`** (`inkling_canond_swiglu.py`, `0.00 GiB` extra activation VRAM, `0B` SM90 `.local` spills, `-0.04764 cal` BPB combined vs v2 across `2/2` seeds):
-1. **`m0` (`deep24_b6`, `389.97 M`, `33.3%` wall, `seed+0`)**: `24L x 1024D x 3072I`, `16Q/4KV (GQA=4)`, `BlockAttnRes b=6`, `SW=1024`, `REL=1024`, `loop_num_passes=1`.
-2. **`m1` (`wide18_d1280`, `458.83 M`, `33.3%` wall, `seed+101`)**: `18L x 1280D x 3840I`, `20Q/4KV (GQA=5)`, `BlockAttnRes b=6`, `SW=1024`, `REL=1024`, `loop_num_passes=1`.
-3. **`m2` (`widewin24_sw2048`, `389.97 M`, `33.4%` wall, `seed+202`)**: `24L x 1024D x 3072I`, `16Q/4KV (GQA=4)`, `BlockAttnRes b=6`, `SW=2048`, `REL=1024`, `loop_num_passes=1`.
+## Sequential Heterogeneous `K=3` Pure-Inkling Unlooped Ensemble (`1.158 B` total / `0.957 B` non-embed — `v4.5`)
+All `K=3` members run sequentially on all 8 GPUs (`world = 8`, zero idle GPUs) sharing one-time tokenizer fit, corpus retokenization, `AtomicThink`+`IBD-Mask` pretagging, `DualSurface` LUTs, and streaming `extra_stream` (`allow_stop=(m_idx == K - 1)` so every member receives full extra-data pretraining and independent `pass_est`). Every member uses peak-speed `SW=1024`, `REL=1024`, boundary-aligned `full_attn_offset=3`, `<eos>`-isolated `SmearGate`, `SublayerScale(2.0, 0.5)`, `Boundary MSAR-12` (`inkling_msar12.py`), and **Zero-Extra-VRAM Fused Packed `Canon-D + Softcap-SwiGLU`** (`inkling_canond_swiglu.py`, `0.00 GiB` extra activation VRAM, `0B` SM90 `.local` spills, non-contiguous `opcheck` PASS):
+1. **`m0` (`fast18_d1024`, `309.26 M`, `33.3%` wall, `seed+0`)**: `18L x 1024D x 3072I`, `16Q/4KV (GQA=4)`, `BlockAttnRes b=6`, `full_attn=[L3,L9,L15]`, `SW=1024`, `REL=1024`, `loop_num_passes=1`, `loop_ckpt=none` (highest token throughput `~3.0B` tokens).
+2. **`m1` (`deep24_d1024`, `389.97 M`, `33.3%` wall, `seed+101`)**: `24L x 1024D x 3072I`, `16Q/4KV (GQA=4)`, `BlockAttnRes b=6`, `full_attn=[L3,L9,L15,L21]`, `SW=1024`, `REL=1024`, `loop_num_passes=1` (deep reasoning specialist).
+3. **`m2` (`wide18_d1280`, `458.83 M`, `33.4%` wall, `seed+202`)**: `18L x 1280D x 3840I`, `20Q/4KV (GQA=5)`, `BlockAttnRes b=6`, `full_attn=[L3,L9,L15]`, `SW=1024`, `REL=1024`, `loop_num_passes=1` (wide high-capacity specialist).
 
 ## Fusion, Kernels, & Verification
 - **Zero-Overhead Data & Logit Upgrades**:

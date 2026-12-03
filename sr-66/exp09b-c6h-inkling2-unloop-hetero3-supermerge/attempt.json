@@ -7,6 +7,6 @@
   "status": "staged_verified",
   "dev_bpb_tool_args": null,
   "dev_bpb": null,
-  "notes": "v4.4.1: + @register_fake contiguous stride parity across all 6 custom ops (non-contiguous torch.library.opcheck 6/6 PASS) + writable per-pid/rank JIT cache dir guard (prevents Inductor header_CxxBuild PermissionError) + v4.4 Boundary-Aligned Full-32K full_attn_offset=3 ([L3,L9,L15,L21] on 24L / [L3,L9,L15] on 18L) + <eos>-isolated SmearGate (--use_smear 1, +1,025 params) + no_ckpt<=66GiB preflight + v4.3 2-way packed gate+up WGMMA & canond_swiglu_packed (72 fewer GEMMs/step/24L, 0B SM90 spills, 0 graph breaks, eval _w_gu_bf16) + v4.2 AttnRes out.squeeze(0) + N3/N4 guards + calibrated 6h extra (p_a=0.22, p_b=0.14, mid=0.58, cool=0.75) + v4.1 WGMMA packing + paired KV static_sconv + ArgsOnly-LSE0 head_bias + Boundary MSAR-12 + SystemBodyMacro(12) + SplitBand + DualSurface + Hybrid Simplex/PoE beta_geo + ens_temp calibration + E2E nanotb.score --stateless PASS.",
-  "submission_sha256": "9c0b7db13d0daf6ed086b48bffb2fa3320382765281c377fefd47449c9323cd7"
+  "notes": "v4.5: K=3 pure-Inkling 1.158B heterogeneous trio [fast18_d1024 (309.3M, SW=1024, no_ckpt), deep24_d1024 (390.0M, SW=1024), wide18_d1280 (458.8M, GQA=5, SW=1024)] dropping slow SW=2048 bottleneck + 2-half OOS-gated (weights, beta_geo, ens_temp) ensemble calibration (matching Job 7 #1 all-time 0.10257 recipe) + target_train_wall=20650s (950s headroom) + v4.4.1 non-contiguous opcheck 6/6 PASS + writable JIT cache guard + full_attn_offset=3 + Smear + MSAR-12 + packed Canon-D+SwiGLU + ArgsOnly-LSE0 + SystemBodyMacro(12) + SplitBand + DualSurface.",
+  "submission_sha256": "82326e39a27eafd98423c6865076ff74a3bcec720630798c6125f70ed6acf942"
 }
