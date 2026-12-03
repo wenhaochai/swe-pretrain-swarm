@@ -65,28 +65,7 @@ def _pre(M, blk, hidden_states, normed_blocks, messages, meta):
 
 
 def _attn(M, blk, q, k, v, rel_states, sinks, meta):
-    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, far_or_fl = meta
-    if M._HAS_TRITON and q.is_cuda:
-        if blk.is_sliding:
-            return M._InklingTritonAttn.apply(
-                q, k, v, rel_states, blk.rel_proj.weight, sinks,
-                doc_start, doc_end, True, blk.window, blk.rel_ext, bounds_sl,
-            )
-        sb_mod = getattr(M, "_INKLING_SB", None)
-        if sb_mod is not None and isinstance(far_or_fl, sb_mod.FarBandMeta):
-            return sb_mod.split_band_full_attn(
-                q, k, v, rel_states, blk.rel_proj.weight, sinks,
-                None, None, 30.0,
-                doc_start, doc_end, bounds_sl, far_or_fl, blk.window, blk.rel_ext,
-            )
-        return M._InklingTritonAttn.apply(
-            q, k, v, rel_states, blk.rel_proj.weight, sinks,
-            doc_start, doc_end, False, blk.window, blk.rel_ext, far_or_fl,
-        )
-    return M.inkling_attn_ref(
-        q, k, v, rel_states, blk.rel_proj.weight, sinks,
-        cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
-    )
+    return M._attn_call(blk, q, k, v, rel_states, sinks, meta)
 
 
 def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):

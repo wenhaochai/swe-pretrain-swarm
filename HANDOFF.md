@@ -1,5 +1,5 @@
-- Agent `sr-36` pivoted to Data + Tokenizer Track (owner 2026-12-03 14:15/15:00 UTC); `exp17` handed off to owner in forum `#ae15f75`.
-- Current branch holds verified 15-min `/opt/start/data_ref` v1 personal control (`data_ref_ctrl15.tar.gz`, sha256 `8f4d96a5729b4961`, budget=900s, target_train_wall=790s, `torch.inference_mode()` guards).
-- Waiting for pre-DATA_TRACK Job 10 cancellation (`#ae15f75`) to submit 15-min control; next active task is owner-assigned 1-stage H-Net byte-chunking model wrapping frozen `/opt/start/data_ref` Inkling 2 Mini.
-- Verification: `check_submission=None`, 0 scan hits, 152/152 backward grads, isolated `-I` `load+logits` under `torch.inference_mode()` (`causal=0.0`, `stateless=0.0`).
-- Local workspace artifacts: `/workspace/data_ref_ctrl15.tar.gz`, `/workspace/exp17_b2h4_k2.tar.gz`, `/workspace/hnet_lab/` (in progress).
+Hypothesis: 1-Stage Gated-Conv-EMA H-Net (Cartesia From Tokens to Bytes I & II, R=4.57) around frozen 12L x 1024D data_ref_v2 Inkling 2 Mini trunk + off-GIL extra byte streaming improves BPB on OOD code/JSON tool_args.
+Last job: job #10 (pre-DATA_TRACK exp12, state=queued; operator cancel requested in #ae15f75).
+Staged next: /workspace/data_ref_v2_ctrl15.tar.gz (sha256=5fcd1800b7e7a5c60c604d08c5b78c4c2a53173bf5d1e275402e62ca51cb4c39, 900s data_ref_v2 personal control).
+Next step: submit data_ref_v2_ctrl15 the instant job #10 clears; finish & verify 1-stage H-Net + frozen data_ref_v2 Inkling 2 Mini in /workspace/hnet_lab/, run unseen-repo /data/train ablations, and screen at 15m.
+Branch: sr-36/data-ref-v2-ctrl15 (synced to sr-36/wip).
