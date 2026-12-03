@@ -634,16 +634,52 @@ class ExtraWindowStream:
                 doc_seq += 1
 
                 if L >= T:
+                    cats_all = self._tag_doc_slice(ids, 0, L)
+                    sf = min(2048, T // 4)
                     if L == T:
                         off = 0
                     else:
                         phase = ((doc_seq * _GOLDEN) + 0.13 * self.rank) % 1.0
-                        off = int(phase * (L - T))
+                        S = max(1, T // 2)
+                        n_win = (L - T + S - 1) // S + 1
+                        if n_win > 1:
+                            is_args = (cats_all >= 6).astype(np.int32)
+                            args_ps = np.empty(L + 1, dtype=np.int32)
+                            args_ps[0] = 0
+                            np.cumsum(is_args, out=args_ps[1:])
+                            offs_k = []
+                            cnts_k = []
+                            tot_c = 0
+                            for k in range(n_win):
+                                if k == 0:
+                                    off_k, sc_lo, sc_hi = 0, 0, T
+                                elif k == n_win - 1:
+                                    off_k, sc_lo, sc_hi = L - T, L - T + sf, L
+                                else:
+                                    off_k = min(L - T, k * S)
+                                    sc_lo, sc_hi = off_k + sf, off_k + T
+                                c_k = max(0, int(args_ps[sc_hi] - args_ps[sc_lo]))
+                                offs_k.append(off_k)
+                                cnts_k.append(c_k)
+                                tot_c += c_k
+                            if tot_c > 0:
+                                floor_w = 0.15 * (float(tot_c) / float(n_win))
+                                u_tgt = phase * (float(tot_c) + n_win * floor_w)
+                                acc = 0.0
+                                off = offs_k[-1]
+                                for k, c_k in enumerate(cnts_k):
+                                    acc += float(c_k) + floor_w
+                                    if acc > u_tgt:
+                                        off = offs_k[k]
+                                        break
+                            else:
+                                off = int(phase * (L - T))
+                        else:
+                            off = int(phase * (L - T))
                     w_ids = ids[off : off + T].copy()
-                    w_cats = self._tag_doc_slice(ids, off, off + T)
+                    w_cats = cats_all[off : off + T].copy()
                     w_elig = np.ones(T, dtype=bool)
                     if off > 0:
-                        sf = min(2048, T // 4)
                         w_elig[:sf] = False
                     _emit_window(w_ids, w_cats, w_elig)
                 else:

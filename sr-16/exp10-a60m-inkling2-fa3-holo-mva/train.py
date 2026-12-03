@@ -120,7 +120,7 @@ def parse():
     ap.add_argument("--window_schedule", type=str, default="")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
     ap.add_argument("--rope_theta_local", type=float, default=10000.0)
-    ap.add_argument("--layers", type=int, default=24)
+    ap.add_argument("--layers", type=int, default=16)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--mlp_dim", type=int, default=2560)
     ap.add_argument("--heads", type=int, default=16)
@@ -132,17 +132,17 @@ def parse():
     ap.add_argument("--rel_extent", type=int, default=1024)
     ap.add_argument("--sconv_kernel", type=int, default=4)
     ap.add_argument("--loop_passes", type=int, default=1)
-    ap.add_argument("--loop_start", type=int, default=3)
-    ap.add_argument("--loop_end", type=int, default=15)
-    ap.add_argument("--attn_res_block", type=int, default=3)
+    ap.add_argument("--loop_start", type=int, default=4)
+    ap.add_argument("--loop_end", type=int, default=12)
+    ap.add_argument("--attn_res_block", type=int, default=4)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
     ap.add_argument("--split_checkpoint_loop", type=int, default=0)
     ap.add_argument("--packed_swiglu", type=int, default=1,
                     help="1=checkpoint only softcap-SwiGLU activations (~15 GiB HBM saved, 0 attn recompute)")
-    ap.add_argument("--full_attn_every", type=int, default=6)
+    ap.add_argument("--full_attn_every", type=int, default=4)
     ap.add_argument("--full_attn_offset", type=int, default=3,
-                    help="5:1 Full-32K placement: 3=BlockAttnRes l%3==0 boundaries (L3,L9,L15,L21), 5=stock (L5,L11,L17,L23)")
+                    help="3:1 Full-32K placement at end of each 4-layer BlockAttnRes block: [L3, L7, L11, L15]")
     ap.add_argument("--use_split_band", type=int, default=1,
                     help="1=SplitBand-FA3 (Near W=1024 Triton + Far >=1024 SM90 FA3) on RelLag Full-32K layers")
     ap.add_argument("--use_holo_mva", type=int, default=1,
@@ -162,8 +162,8 @@ def parse():
     ap.add_argument("--n_ve_banks", type=int, default=8)
     ap.add_argument("--ve_gate_dim", type=int, default=32)
     ap.add_argument("--ve_bias_init", type=float, default=-1.5)
-    ap.add_argument("--use_logit_softcap", type=int, default=1,
-                    help="1=enable [0, 23] asymmetric logit softcap 23*sigmoid((raw+5)/7.5) in SMEM CE & eval")
+    ap.add_argument("--use_logit_softcap", type=int, default=0,
+                    help="1=enable [0, 23] asymmetric logit softcap; 0=uncapped raw logits + z_loss (required with sphere-retracted AdamH + ArgsOnly-LSE0)")
     ap.add_argument("--use_smear", type=int, default=1,
                     help="1=enable <eos>-isolated Pre-Layer-0 SmearGate (sr-11 #07fe188)")
     ap.add_argument("--indep_head", type=int, default=1)
@@ -208,8 +208,8 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.12)
     ap.add_argument("--stage2_end", type=float, default=0.65)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.22,
-                    help="Fraction of wall budget spent in WSD cooldown (0.22 -> stable_end = 0.78)")
+    ap.add_argument("--wsd_decay", type=float, default=0.78,
+                    help="Fraction of wall budget spent in WSD linear cooldown (0.78 -> stable_end = 0.22; critical on sphere-retracted NorMuonH)")
     ap.add_argument("--wsd_shape", type=str, default="linear",
                     help="WSD decay curve: 'linear' (10:00 UTC owner directive default) or '1msqrt'")
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
@@ -2366,6 +2366,7 @@ class StageLoader:
         self.ep_step = min(n_ep_steps - 1, max(0, int(round(float(start_frac) * n_ep_steps))))
         self._init_ep = self._cur_ep
         self._init_ep_step = self.ep_step
+        self.prim_bins_consumed = 0
 
         self._pin = torch.cuda.is_available()
         self._slots = []
@@ -2409,33 +2410,36 @@ class StageLoader:
         )
         self._cur_ep = ep
         self.n_ep_steps = max(1, len(self._perm) // self.B)
+        self.n_ep_bins = self.n_ep_steps * self.bl
 
-    def cursor_state(self, steps_consumed: int):
-        """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial cursor."""
+    def cursor_state(self, steps_consumed=None):
+        """Computes exact `(cur_ep, ep_frac)` from actual primary bins consumed (preserving unread bins during extra_stream)."""
         ep = self._init_ep
-        pos = self._init_ep_step
-        rem = int(steps_consumed)
-        while rem > 0:
+        b_pos = self._init_ep_step * self.bl
+        rem_bins = self.prim_bins_consumed if steps_consumed is None else int(steps_consumed) * self.bl
+        while rem_bins > 0:
             key = (self.T, ep)
             if key not in self.epoch_cache:
                 self.epoch_cache[key] = self.pack_fn(self.T, ep)
             n_b = len(self.epoch_cache[key][0])
             n_pad = ((max(self.B, n_b) + self.B - 1) // self.B) * self.B
             n_st = max(1, n_pad // self.B)
-            avail = n_st - pos
-            if rem < avail:
-                pos += rem
-                return ep, pos / float(n_st)
-            rem -= avail
+            n_eb = n_st * self.bl
+            avail = n_eb - b_pos
+            if rem_bins < avail:
+                b_pos += rem_bins
+                return ep, b_pos / float(n_eb)
+            rem_bins -= avail
             ep += 1
-            pos = 0
+            b_pos = 0
         key = (self.T, ep)
         if key not in self.epoch_cache:
             self.epoch_cache[key] = self.pack_fn(self.T, ep)
         n_b = len(self.epoch_cache[key][0])
         n_pad = ((max(self.B, n_b) + self.B - 1) // self.B) * self.B
         n_st = max(1, n_pad // self.B)
-        return ep, pos / float(n_st)
+        n_eb = n_st * self.bl
+        return ep, b_pos / float(n_eb)
 
     def start(self):
         if not self._started:
@@ -2458,7 +2462,7 @@ class StageLoader:
 
     def _run(self):
         ep = self._cur_ep
-        pos = self.ep_step
+        b_pos = self.ep_step * self.bl
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
@@ -2476,11 +2480,7 @@ class StageLoader:
                     break
 
                 self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
+                n_prim = 0
                 for j in range(self.bl):
                     w_extra = None
                     if self.extra_stream is not None and self.extra_stream.should_use_extra():
@@ -2488,7 +2488,15 @@ class StageLoader:
                     if w_extra is not None:
                         ids_1d, cats_1d, elig_1d = w_extra
                     else:
-                        b_idx = int(self._perm[base + j])
+                        if b_pos >= self.n_ep_bins:
+                            ep += 1
+                            b_pos = 0
+                            self._load_epoch(ep)
+                        step_row = b_pos // self.bl
+                        lane = b_pos % self.bl
+                        b_idx = int(self._perm[step_row * self.B + self.lo + lane])
+                        b_pos += 1
+                        n_prim += 1
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
                         )
@@ -2509,14 +2517,13 @@ class StageLoader:
                 sl["cat"].numpy()[:] = cat_tgt_flat
                 sl["val"].numpy()[:] = valid_flat
 
-                item = (slot_idx, cu_len, mx)
+                item = (slot_idx, cu_len, mx, n_prim)
                 while not self._stop_evt.is_set():
                     try:
                         self.q.put(item, timeout=0.2)
                         break
                     except queue.Full:
                         continue
-                pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -2533,7 +2540,8 @@ class StageLoader:
         item = self.q.get()
         if isinstance(item, BaseException):
             raise item
-        slot_idx, cu_len, mx = item
+        slot_idx, cu_len, mx, n_prim = item
+        self.prim_bins_consumed += int(n_prim)
         sl = self._slots[slot_idx]
         if device.type == "cuda":
             out = (
@@ -4564,7 +4572,12 @@ def _run_main():
                         last_sync_step = step
                         t_frac_next = elapsed_s / max(1.0, m_budget_s)
                     if t_frac_next >= cur_end_frac:
-                        ep_next, frac_next = loader.cursor_state(stage_steps)
+                        ep_next, frac_next = loader.cursor_state()
+                        if use_ddp:
+                            cur_sync = torch.tensor([float(ep_next), float(frac_next)], dtype=torch.float64, device=device)
+                            dist.broadcast(cur_sync, src=0)
+                            ep_next = int(round(float(cur_sync[0].item())))
+                            frac_next = float(cur_sync[1].item())
                         stg_dt = max(1e-6, elapsed_s - stage_start_s)
                         stage_log.append({
                             "stage": cur_stage_idx + 1,

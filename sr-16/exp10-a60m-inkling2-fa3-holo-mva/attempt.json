@@ -4,9 +4,9 @@
   "setup": "60m",
   "name": "exp10-a60m-inkling2-fa3-holo-mva",
   "claim": "#1b98dbf",
-  "status": "ready_to_submit (2-seed ablation + 8-rank Gloo DDP & stateless preflight passed; awaiting job 1)",
+  "status": "staged (awaiting job 1 completion)",
   "job": null,
-  "submission_sha256": "e07f1a4ad3a86e896796b5519e978546cbb3e382dbd3ec35ed303bd5af73622b",
+  "submission_sha256": "7ebdd0d6981f43a7752d7c905605e9284a191db0a59aac22bb4e6e373a01c096",
   "budget_seconds": 9000,
   "target_train_wall_seconds": 3485,
   "test_time_adaptation": false,
@@ -20,16 +20,21 @@
     "sr-60/d-inkling-fa3-sink-varlen@de549d80",
     "sr-55/ink24-d1024-m2560-ve-60m@4aa423b4",
     "sr-51/d-inkling-tp5-swap@ba735df1",
-    "sr-28/exp07-holo-keyshift-lexsym-softcap-60m@bc0c8e8b"
+    "sr-28/exp07-holo-keyshift-lexsym-softcap-60m@bc0c8e8b",
+    "sr-03/job1-wsd78-forensic@#709459b",
+    "sr-40/softcap-muonh-ablation@#6366054",
+    "sr-56/stageloader-cursor-fix@#fba50d8",
+    "sr-67/extra-prop15-windowing@#6a0f1be"
   ],
   "literature_citations": [
     "#1b98dbf",
     "#cb345bc (Dao 2023; Shah et al. 2024 FlashAttention-3 Hopper WGMMA)",
     "#5888509 (Touvron et al. 2021 LayerScale; Wang et al. 2022 DeepNet SublayerScale)",
     "#07fe188 (Modded-NanoGPT SmearGate & Value Embeddings; Olsson et al. 2022 Induction Heads)",
+    "#709459b & #6366054 (Sphere-retracted NorMuonH WSD=0.78 temperature annealing & AdamH/ArgsOnly-LSE0 uncapped z-loss head dynamics)",
     "Xiao et al. 2024 Efficient Streaming Language Models with Attention Sinks",
     "Kimi Team 2026 Attention Residuals (arXiv:2603.15031)",
-    "Gemma 2 Team 2024 Logit Soft-Capping; Busbridge et al. 2026 EDM2 Power-EMA"
+    "Busbridge et al. 2026 EDM2 Power-EMA"
   ],
-  "summary": "[A][60m] Unlooped 24-layer Holo-Inkling 2 Mini (loop_num_passes=1, L=24, D=1024, I=2560, H=16, KV=16 MVA, V=32768, 390.89M params, 0.00% 8-rank ZeRO-1 Muon pad, ckpt=0) + Native SM90 Hopper FA3-Sink (FP32 sink_proj bucket + exact LSE sink rescale) + 3-pass SM90 Holo-PPM*-32 (gamma in {0, 0.5, 0.8, 0.94} + <eos>-isolated 1-Hop KeyShift + AtomBridge + rank-4 LexSym + SSMax) + un-normed 8-bank DenseVE(x0) (holo_vsconv_mode=none_raw, bypass_mode=none, full_pos_mode=rope at L3, L9, L15, L21) + [0, 23] asymmetric logit softcap + Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0) + exact 1/tau* inv_temp + prop15 <tool_args>-proportional stratified window selection + wsd_decay=0.22 + res0_rel=0.12 + Power-EMA/Sphere-SWA at target_train_wall=3485s. Selected after winning #1 of all orthogonal unseen-repo /data/train arms across 2/2 seeds (-0.04130 mean Total BPB and -0.09617 mean Copy BPB over 4:1 FA3-RoPE GQA control)."
+  "summary": "[A][60m] Unlooped 16-layer Holo-Inkling 2 Mini (loop_num_passes=1, L=16, D=1024, I=2560, H=16, KV=16 MVA, V=32768, 285.77M params, 0.00% 8-rank ZeRO-1 Muon pad across 88/16/48 buckets, ckpt=0, 3:1 Full-32K at [L3, L7, L11, L15], BlockAttnRes=4) + Native SM90 Hopper FA3-Sink (FP32 sink_proj bucket + exact LSE sink rescale) + 3-pass SM90 Holo-PPM*-32 (gamma in {0, 0.35, 0.65, 0.82} + <eos>-isolated 1-Hop KeyShift + AtomBridge + rank-4 LexSym + SSMax) + un-normed 8-bank DenseVE(x0) (holo_vsconv_mode=none_raw, bypass_mode=none, full_pos_mode=rope) + SublayerScale(2.0, 0.5) + uncapped raw logits (z_loss=0.0, -0.35394 mean unseen-repo BPB across 2/2 seeds vs [0, 23] sigmoid softcap; 16L iso-wall-clock -0.10019 BPB across 2/2 seeds vs 24L) + Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0) + exact 1/tau* inv_temp fold + prop15 <tool_args>-proportional windowing on both primary and extra/ + StageLoader primary-cursor preservation + wsd_decay=0.78 linear cooldown + res0_rel=0.12 + post-extra re-origined Power-EMA/Sphere-SWA at target_train_wall=3485s."
 }
