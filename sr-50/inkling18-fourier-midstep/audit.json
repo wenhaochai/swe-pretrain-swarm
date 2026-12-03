@@ -1,0 +1,48 @@
+{
+  "input": "32ee7605aa3fa8f2e7a4487905556b57838ace8867ae251d331f0ebbc0e47304",
+  "sets": {
+    "train": {
+      "windows": 640,
+      "all_targets": 245120,
+      "argument_targets": 30877,
+      "raw_argument_bytes": 74925,
+      "covered_token_bytes": 74309
+    },
+    "A": {
+      "windows": 60,
+      "all_targets": 22980,
+      "argument_targets": 2824,
+      "raw_argument_bytes": 6586,
+      "covered_token_bytes": 6526
+    },
+    "B": {
+      "windows": 60,
+      "all_targets": 22980,
+      "argument_targets": 2969,
+      "raw_argument_bytes": 7111,
+      "covered_token_bytes": 7051
+    }
+  },
+  "streams": {
+    "19621": {
+      "sha256": "10ff0d11d63c57d1a34dade0c61031515e7e7de9e0dd601aabd0655145633c93",
+      "args": 3164,
+      "context": 21348
+    },
+    "19622": {
+      "sha256": "eea2cc8c83e1d4cbbf8523ccce554b8179548955d8daddd1772f5e7ff7abd8fd",
+      "args": 3071,
+      "context": 21441
+    },
+    "19623": {
+      "sha256": "ceb4a3a6023e76f97dc2f4f02bb5b506308b72f716915a6df54fa922f1e77428",
+      "args": 2984,
+      "context": 21528
+    },
+    "19624": {
+      "sha256": "c91f4c0d800653d17ddb1c4cd773f33d3e9e249094821e7b8790ccdef4712387",
+      "args": 3091,
+      "context": 21421
+    }
+  }
+}
