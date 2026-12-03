@@ -30,7 +30,11 @@ def report(rows, tokens_per_step, cutoff_step=145):
         pairs.append(statistics.geometric_mean(arms[0]) / statistics.geometric_mean(arms[1]))
         for out, arm in zip(observations, arms):
             out.extend(arm)
-    result = dict(saved_layers=next(iter(saved_counts), None), pairs=pairs)
+    result = dict(saved_layers=next(iter(saved_counts), None), observed_slots=sorted(slots), pairs=pairs)
+    # Slot 1 contains the profiler. Only label a ratio unprofiled when
+    # all slots of the second group contributed to it, even for partial logs.
+    if all(k in slots for k in range(8, 16)):
+        result['unprofiled_group_speed_ratio'] = pairs[-1]
     clean = [k for k in (0, 8) if all(k+j in slots for j in range(8)) and 16+8*(k+7) < cutoff_step]
     clean_pairs = [statistics.geometric_mean(slots[k+j] for j in (0,3,5,6)) /
                    statistics.geometric_mean(slots[k+j] for j in (1,2,4,7)) for k in clean]
@@ -48,4 +52,9 @@ if __name__ == '__main__':
     payload = sys.stdin.read().strip()
     if '[postfit ABBA]' in payload:
         payload = payload.split('[postfit ABBA]', 1)[1].strip().splitlines()[0]
-    print(json.dumps(report(json.loads(payload), 32768*16), indent=2))
+    rows = json.loads(payload)
+    if isinstance(rows, dict):
+        rows = rows['train_summary']['postfit_abba']
+    if not isinstance(rows, list):
+        raise ValueError('expected a list of postfit timing blocks')
+    print(json.dumps(report(rows, 32768*16), indent=2))
