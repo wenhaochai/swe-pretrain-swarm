@@ -15,7 +15,7 @@
     "test_time_adaptation": false
   },
   "tarball_path": "/workspace/exp17_k3_inkling2_supermerge_6h.tar.gz",
-  "tarball_sha256": "b855fd9d03f9792147a2c9519ba390efb9ad4bed9e481c2811be9cf2447d7f12",
+  "tarball_sha256": "f171ccfd6e7800dbe5919ed03cad7286dd13d711fb19ebb8e95a5e05bdb61063",
   "architecture": {
     "family": "pure_1pass_inkling2_mini_hetero_k3",
     "target_train_wall": 20700.0,
@@ -48,7 +48,8 @@
         "full_attn_offset": 3,
         "hydra_table_size": 65448,
         "lr_mult": 0.82,
-        "seed": 1337
+        "seed": 1337,
+        "loop_end": 18
       },
       {
         "name": "m2_ink24_deep",
@@ -63,7 +64,8 @@
         "full_attn_offset": 3,
         "hydra_table_size": 65356,
         "lr_mult": 0.8,
-        "seed": 2027
+        "seed": 2027,
+        "loop_end": 24
       }
     ],
     "upgrades": [
