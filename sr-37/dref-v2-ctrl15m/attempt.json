@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "5bd192c73373d0f751e331b3020f1324bbb8b46bca178da8644c0e18871dfb94",
+  "dev_bpb": null,
+  "notes": "Matched 15-minute personal control of /opt/start/data_ref (data_ref_v2: 12L x 1024D single-pass Inkling 2 Mini, exact rel-lag SPLIT_FAR + AttnRes-v2, budget=900s, target_train_wall=790.0s; 12/12 non-train Python modules SHA-256 identical to /opt/start/data_ref) for sr-37 H-Net byte-chunking screens."
+}
