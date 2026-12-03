@@ -193,9 +193,14 @@ def discover_extra_sources_dsir(
     dsir_temp: float = 0.18,
     dsir_drop_margin: float = 0.35,
     max_subset_dup_tc: float = 0.10,
-    admit_thinkwrap_same_harness: bool = False,
+    admit_thinkwrap_same_harness: bool = True,
+    primary_texts: Optional[List[str]] = None,
 ) -> Tuple[List[Tuple[str, int, float]], Dict[str, dict]]:
     """Zero-hardcoding runtime discovery & Tool-Args 2-gram DSIR ranking of `<extra_root>/<sub>/sessions.jsonl.gz`.
+
+    Samples primary reference docs UNIFORMLY across the full primary corpus (via `primary_texts` or random-access
+    `<primary_dir>/tokens.bin` + `offsets.npy` + `../tokenizer.json`), avoiding head-only language bias when
+    `sessions.jsonl.gz` is language-sorted (Python-first / MultiLang-second).
 
     Returns `(chosen_sources, diagnostics_by_sub)` where each entry in `chosen_sources` is
     `(sub_name, res_mode, weight)` matching `extra_streamer.discover_extra_sources_auto()`.
@@ -203,8 +208,64 @@ def discover_extra_sources_dsir(
     if not extra_root or not os.path.isdir(extra_root):
         return [], {}
 
-    prim_gz = os.path.join(str(primary_dir), "sessions.jsonl.gz")
-    prim_docs = _sample_jsonl_gz_strided(prim_gz, max_docs=max(64, max_probe_docs), stride=max(5, probe_stride))
+    prim_docs = []
+    if primary_texts:
+        prim_docs = [{"text": t} for t in primary_texts if isinstance(t, str) and t]
+    if not prim_docs:
+        try:
+            _tb = os.path.join(str(primary_dir), "tokens.bin")
+            _ob = os.path.join(str(primary_dir), "offsets.npy")
+            _parent = os.path.dirname(os.path.abspath(str(primary_dir)))
+            _tj = ""
+            for _cand in (
+                os.path.join(_parent, "tokenizer", "tokenizer.json"),
+                os.path.join(_parent, "tokenizer.json"),
+                os.path.join(str(primary_dir), "tokenizer.json"),
+            ):
+                if os.path.isfile(_cand):
+                    _tj = _cand
+                    break
+            if os.path.isfile(_tb) and os.path.isfile(_ob) and _tj:
+                _offs = np.load(_ob, mmap_mode="r")
+                _toks = np.memmap(_tb, dtype=np.uint32, mode="r")
+                with open(_tj, "r", encoding="utf-8") as _f:
+                    _raw_t = json.load(_f)
+                _bs = list(range(ord("!"), ord("~") + 1)) + list(range(ord("¡"), ord("¬") + 1)) + list(range(ord("®"), ord("ÿ") + 1))
+                _cs = _bs[:]
+                _n_u = 0
+                for _b in range(256):
+                    if _b not in _bs:
+                        _bs.append(_b)
+                        _cs.append(256 + _n_u)
+                        _n_u += 1
+                _u2b = {chr(_c): _b for _b, _c in zip(_bs, _cs)}
+                _vocab = _raw_t.get("model", {}).get("vocab", {})
+                _added = _raw_t.get("added_tokens", [])
+                _max_id = max(max(_vocab.values(), default=0), max((int(a["id"]) for a in _added), default=0))
+                _pb = [b""] * (_max_id + 1)
+                for _k, _v in _vocab.items():
+                    try:
+                        _pb[int(_v)] = bytes(_u2b[_ch] for _ch in _k)
+                    except KeyError:
+                        _pb[int(_v)] = _k.encode("utf-8")
+                for _a in _added:
+                    _pb[int(_a["id"])] = _a["content"].encode("utf-8")
+                _n_docs = len(_offs)
+                if _n_docs > 0:
+                    _k_samp = min(max(96, max_probe_docs), _n_docs)
+                    for _idx in np.linspace(0, _n_docs - 1, _k_samp, dtype=np.int64):
+                        _s0, _s1 = int(_offs[int(_idx), 0]), int(_offs[int(_idx), 1])
+                        _s1 = min(_s1, _s0 + 16384)
+                        if _s1 > _s0:
+                            _ids = _toks[_s0:_s1].tolist()
+                            _txt = b"".join(_pb[_i] for _i in _ids if 0 <= _i < len(_pb)).decode("utf-8", "replace")
+                            if _txt:
+                                prim_docs.append({"text": _txt})
+        except Exception:
+            prim_docs = []
+    if not prim_docs:
+        prim_gz = os.path.join(str(primary_dir), "sessions.jsonl.gz")
+        prim_docs = _sample_jsonl_gz_strided(prim_gz, max_docs=max(64, max_probe_docs), stride=max(5, probe_stride))
     prim_tools = set()
     prim_sys_prefixes = set()
     prim_ref_counts = np.zeros(DSIR_HASH_B, dtype=np.float64)
