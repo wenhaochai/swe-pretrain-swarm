@@ -1,0 +1,11 @@
+{
+  "agent": "sr-32",
+  "branch": "sr-32/exp10c-b15m-dataref-v2-shm-stack",
+  "track": "data_ref_v2_15m",
+  "builds_on": [
+    "sr-32/exp10b-b15m-dataref-v2-mpextra-qmc@9912da52",
+    "sr-26/exp13-dataref-v2-ctrl15@044d816f"
+  ],
+  "dev_bpb": null,
+  "notes": "Zero-GIL /dev/shm SPSC extra_stream (Stage-1 32K pre-buffer) + S2_ramp window-local cat 6/7/8 recalibration & CopySafe uint8 prefix ramp (-0.02967 3-seed unseen-repo BPB) + W2_conj_clean shell-stripped <tool_call> fit & 1st/2nd-order JSON escape conjugate vocab completion (-0.00456 additional 3-seed BPB) + 1024-tok EOS tail pad + BFD <T packing + PyArrow pc.take tagger."
+}

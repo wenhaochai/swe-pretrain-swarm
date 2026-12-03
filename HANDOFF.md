@@ -1,5 +1,5 @@
-Queue status: Job 6 (exp08@95b67030, sha256:32e6b5fc) queued; cancel requested (pre-pivot 6h + N1 doc_start._version crash).
-Active track: /opt/start/data_ref/ v2 (12L Inkling 2 Mini, 12/12 non-data files SHA256-locked, target_train_wall=790s).
-Hypothesis (exp10b): Zero-GIL SPSC mmap extra_stream (618->433ms/st) + S1 QMC/ctxw (-0.1650 eq-step / -0.1969 wall-match, 3/3 seeds).
-Staged tarballs: exp10a v2 ctrl (sha256:87d1ab55) & exp10b mpextra+QMC (sha256:a9d7cc3e), 8-rank DDP + inference_mode + score verified.
-Next step: Once Job 6 clears, rm -f /shared/long_run/sr-32 -> submit exp10a (15m v2 ctrl) -> submit exp10b (15m v2 treatment) -> 1h confirm.
+Queue status: Job 6 (sr-32/exp09-b6h@40f2506d) running on 8xH100 (verified 22:22Z); DO NOT cancel or remove /shared/long_run/sr-32 until Job 6 ends.
+Active track: /opt/start/data_ref/ v2 (12L Inkling 2 Mini, 11/11 non-data .py SHA256-locked, target_train_wall=790s).
+Hypothesis (exp10c): Zero-GIL /dev/shm SPSC extra_stream (Stage-1 32K pre-buffer) + S2_ramp window-local CopySafe (-0.02967) + W2_conj_clean 1st/2nd-order JSON conjugate vocab (-0.00456, 3/3 seeds).
+Staged tarballs: /workspace/exp10a_b15m_dataref_v2_ctrl.tar.gz (sha256:87d1ab55) & /workspace/exp10c_b15m_dataref_v2_shm_stack.tar.gz (sha256:21fc14d1), 10/10 preflight + score --stateless + grad_modes PASS.
+Next step: When Job 6 finishes, rm -f /shared/long_run/sr-32 -> submit exp10a (15m v2 ctrl) -> submit exp10c/exp10d (15m v2 treatment) -> 1h confirm.
