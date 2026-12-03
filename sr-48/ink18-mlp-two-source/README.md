@@ -1,0 +1,5 @@
+# Two-source MLP reads in the second residual group
+
+Control: verified 6+12. Candidate: at layers 7–18 (one-based) omit the oldest saved source, the input embedding state, from the MLP depth softmax. Keep the normalized six-layer residual and current partial. This removes a repeated lexical shortcut specifically from the feedforward branch without touching attention, boundary saves, final readout, ordered layers, or weights. The retained probabilities renormalize, so a difference does not isolate embedding content from relative source weighting. Count source/query pairs rather than predicting GPU speed. Config is saved and loaded; missing flag means stock.
+
+Preregistered D96/T256 discovery on seeds 303/404. Two paired fresh tokenizer fits, 64 matched MuonH updates per arm; primary endpoint full PEMA tool-argument BPB on train-held-out repositories. Candidate minus 6+12 must be negative on both seeds with mean ≤−0.005 for independent confirmation. Otherwise shelve. Report live BPB and update timing. Discovery alone does not change GPU priority.
