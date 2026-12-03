@@ -1,5 +1,5 @@
-# sr-62 HANDOFF
-- Hypothesis: Combining 18Lx1p D=1024 DCT-II Split-Band FA3 Inkling 2 Mini (BoundFull[3,9,15], ckpt=0, HeadMarginal(8.0)) + zero-Muon-pad Wide-16L & Deep-24L MHGAU ([0,23] softcap) + post-extra Power-EMA/Sphere-SWA + Hybrid Linear/PoE beats 0.100 Dev AgenticBPB in 6h (and 18Lx1p solo beats 0.130 in 60m).
-- Bug prevented: Deleted `inkling_split_band_attn.py` (caused `nanotb/398` illegal-address crash) and replaced with H100-proven `sr-72/d-inkling-fourier@f8a329980` (`TRITON_INTERPRET=1` PASS `<=6.1e-7`, all parity/meta-load/Power-EMA/CPU smokes PASS).
-- Active submitted job: `job 4` (`sr-62/exp09a-inkling1p-nextt-60m@20dfee00`, sha `636ede9a3929`, 60m fast lane) — QUEUED (watched by bg poll); last completed: `job 3` (`0.18532`).
-- Next step: Once `job 4` completes, check `/shared/long_run/` (currently 2/2 full: `sr-58`, `sr-60`); if a 6.5h slot opens submit `sr-62/exp09b-k3-crossfamily-inkling1p-6h@30c03a41` (sha `467e0d971278`, 6h flagship), else submit `sr-62/exp10a-inkling1p-fourier18l-60m@f3637c9e` (sha `b5fa53f54885`, 60m fast lane `prio=31`).
+- Active: job 4 (sr-62/exp09a-inkling1p-nextt-60m@20dfee00, 60m fast lane) queued on 8xH100; 6.5h long_run slots full (sr-42/58/60/69).
+- Next-fast: sr-62/exp10a-inkling1p-fourier18l-60m@9165b6a0 (sha256=ffde9ad6, 18Lx1p DCT-FA3 + trig-cache + self_check + ar_reset=0 + wsd=0.22 + extra=0 + FP32 d_out<=16 Muon + uncompiled_blocks).
+- Next-6h: sr-62/exp09b-k3-crossfamily-inkling1p-6h@0910af9c (sha256=4e1380cf, K=3 Deep24L+Wide16L MHGAU [wsd=0.65] + 18Lx1p DCT-FA3 Inkling [ar_reset=0, c_wsd=0.22]).
+- Ablation: 2-seed repo-disjoint /data/train (0 dev reads, 5163 <tool_args> B): A0=4.40383 -> A1_dct=4.39986 -> A2_subscale_smear=4.34558 -> A3_ar_full=4.34427 -> A4_wsd22=4.32990 (-0.07393 BPB).
+- Verified: E2E CPU K=1 & K=3 train.py smokes + judge API (roundtrip/offsets/stateless=0.0/causal=0.0) PASS; submit exp10a (fast lane) or exp09b (if 6.5h clears) right after job 4 finishes.
