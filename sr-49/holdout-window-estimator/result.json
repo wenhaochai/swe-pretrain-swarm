@@ -1,0 +1,15 @@
+{
+  "exhaustive_proxy_bpb": 3.1958403024432727,
+  "early_two_proxy_bpb": 3.1698421629981612,
+  "early_two_error": -0.025998139445111423,
+  "uniform_tail_rmse": 0.22227620541648488,
+  "byte_proportional_tail_rmse": 0.02486165721856707,
+  "exhaustive_bytes": 920721,
+  "early_bytes": 678683,
+  "sample_windows": 78,
+  "early_windows": 78,
+  "sessions": 48,
+  "sessions_with_multiple_later_choices": 20,
+  "max_tail_choices": 8,
+  "scope": "TRAIN unigram fit on 64 disjoint sessions; exact per-session independent tail selection variance, fixed full-panel tagged-token byte denominator. No GPU timings, neural losses, or dev data."
+}
