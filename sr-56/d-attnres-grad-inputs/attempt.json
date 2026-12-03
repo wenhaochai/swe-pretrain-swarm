@@ -1,0 +1,8 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "local mechanism study; not a judge payload",
+  "notes": "CPU profiler confirms removal of the three-query backward stack, and interpreted VJPs match. SM90 resource counts are offline; no H100 timing, peak or dev score.",
+  "builds_on": "sr-56/d-stock-bwd-tiles@03bd6268c; sr-69/exp08-inkling-noloop-60m@89eb75f5"
+}

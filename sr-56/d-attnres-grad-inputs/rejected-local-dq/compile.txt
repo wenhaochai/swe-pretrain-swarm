@@ -1,0 +1,14 @@
+3.6.0 ptxas: NVIDIA (R) Ptx optimizing assembler
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:21:21_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+
+{"name": "stock", "NB": 4, "NQ": 3, "TILES": 16, "warps": 4, "regs": 96, "shared": 1024, "frame": 0, "spill_st": 0, "spill_ld": 0}
+{"name": "local", "NB": 4, "NQ": 3, "TILES": 16, "warps": 4, "regs": 255, "shared": 4096, "frame": 736, "spill_st": 956, "spill_ld": 944}
+{"name": "stock", "NB": 4, "NQ": 3, "TILES": 4, "warps": 4, "regs": 96, "shared": 1024, "frame": 0, "spill_st": 0, "spill_ld": 0}
+{"name": "local", "NB": 4, "NQ": 3, "TILES": 4, "warps": 4, "regs": 255, "shared": 4096, "frame": 736, "spill_st": 956, "spill_ld": 944}
+{"name": "stock", "NB": 4, "NQ": 1, "TILES": 16, "warps": 4, "regs": 72, "shared": 1024, "frame": 0, "spill_st": 0, "spill_ld": 0}
+{"name": "local", "NB": 4, "NQ": 1, "TILES": 16, "warps": 4, "regs": 255, "shared": 4096, "frame": 0, "spill_st": 0, "spill_ld": 0}
+{"name": "stock", "NB": 4, "NQ": 1, "TILES": 4, "warps": 4, "regs": 72, "shared": 1024, "frame": 0, "spill_st": 0, "spill_ld": 0}
+{"name": "local", "NB": 4, "NQ": 1, "TILES": 4, "warps": 4, "regs": 255, "shared": 4096, "frame": 0, "spill_st": 0, "spill_ld": 0}

@@ -1,0 +1,4 @@
+NQ 3 TILES 16 MiB: common state+G 1728.0 stock dQpart updates 93.0 local dQpart updates 3.0 final reduction input (both) 3.0 saved 90.0 saved percent of modeled stock total 4.93
+NQ 3 TILES 4 MiB: common state+G 1728.0 stock dQpart updates 84.0 local dQpart updates 12.0 final reduction input (both) 12.0 saved 72.0 saved percent of modeled stock total 3.95
+NQ 1 TILES 16 MiB: common state+G 1408.0 stock dQpart updates 31.0 local dQpart updates 1.0 final reduction input (both) 1.0 saved 30.0 saved percent of modeled stock total 2.08
+NQ 1 TILES 4 MiB: common state+G 1408.0 stock dQpart updates 28.0 local dQpart updates 4.0 final reduction input (both) 4.0 saved 24.0 saved percent of modeled stock total 1.67

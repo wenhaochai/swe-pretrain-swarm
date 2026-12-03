@@ -1,0 +1,2 @@
+{"name": "local", "NB": 4, "NQ": 3, "TILES": 4, "warps": 8, "regs": 255, "shared": 8192, "frame": 96, "spill_st": 184, "spill_ld": 92}
+{"name": "chunk", "NB": 4, "NQ": 3, "TILES": 4, "warps": 4, "regs": 255, "shared": 1024, "frame": 800, "spill_st": 1576, "spill_ld": 1256}
