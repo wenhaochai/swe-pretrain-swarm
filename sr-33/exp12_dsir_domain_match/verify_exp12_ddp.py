@@ -352,6 +352,74 @@ def test_8rank_ddp_and_scorer_isolation():
             f"stateless={stateless_err:.1e} causal={causal_err:.1e} tau_fold={fold_err:.1e}"
         )
 
+        # Test 6 (RECENT_FAILURES N2): exercise exact `--max_steps 0` wall-clock production branch (2 ranks)
+        out_dir2 = os.path.join(tmp, "out_wall")
+        os.makedirs(out_dir2, exist_ok=True)
+        port2 = find_free_port()
+        cmd2 = [
+            sys.executable, "-m", "torch.distributed.run",
+            "--nnodes=1", "--nproc_per_node=2",
+            "--rdzv_backend=static",
+            "--master_addr=127.0.0.1",
+            f"--master_port={port2}",
+            os.path.join(RECIPE_DIR, "train.py"),
+            "--data", data_dir,
+            "--out", out_dir2,
+            "--target_train_wall", "22",
+            "--post_reserve_s", "2",
+            "--max_steps", "0",
+            "--target_vocab", "512",
+            "--hidden", "64",
+            "--mlp_dim", "128",
+            "--layers", "6",
+            "--loop_start", "0",
+            "--loop_end", "6",
+            "--loop_passes", "1",
+            "--attn_res_block", "3",
+            "--heads", "4",
+            "--kv_heads", "2",
+            "--head_dim", "16",
+            "--d_rel", "8",
+            "--rel_extent", "8",
+            "--fourier_rel_near", "4",
+            "--fourier_rel_freqs", "2",
+            "--sliding_window", "16",
+            "--full_attn_every", "6",
+            "--full_attn_offset", "3",
+            "--sublayer_scale", "1",
+            "--use_smear", "1",
+            "--use_blexmixv", "1",
+            "--blex_every", "3",
+            "--blex_gate_dim", "16",
+            "--blex_gate_bias", "-4.0",
+            "--emb_sqrtD", "0",
+            "--indep_head", "1",
+            "--head_bias_mode", "sqrt_repo_frozen",
+            "--seq_len", "64",
+            "--prog_3stage", "0",
+            "--batch", "4",
+            "--stage3_double_batch", "0",
+            "--extra_mode", "off",
+            "--compile", "0",
+            "--preflight", "0",
+            "--swa_k", "2",
+            "--temp_cal", "1",
+            "--holdout_docs", "12",
+        ]
+        res2 = subprocess.run(cmd2, capture_output=True, text=True, timeout=120, env=env)
+        if res2.returncode != 0:
+            print("WALL STDOUT:\n", res2.stdout[-3000:])
+            print("WALL STDERR:\n", res2.stderr[-3000:])
+            raise RuntimeError(f"2-rank max_steps=0 wall-clock preflight failed with rc={res2.returncode}")
+        cfg2 = json.load(open(os.path.join(out_dir2, "config.json")))
+        ts2 = cfg2["train_summary"]
+        assert ts2["steps"] >= 1, f"Expected >=1 step in wall-clock mode, got {ts2['steps']}"
+        assert os.path.exists(os.path.join(out_dir2, "model.pt"))
+        print(
+            f"[PASS] 6. 2-rank Gloo DDP `--max_steps 0` wall-clock branch (RECENT_FAILURES N2): "
+            f"steps={ts2['steps']} wall_s={ts2['wall_s']}"
+        )
+
 
 if __name__ == "__main__":
     test_shelved_and_dev_hygiene()

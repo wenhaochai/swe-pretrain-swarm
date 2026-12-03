@@ -125,7 +125,7 @@ CONFIG = dict(
     use_blexmixv=False,
     blex_every=3,
     blex_gate_dim=32,
-    blex_gate_bias=-1.5,
+    blex_gate_bias=-4.0,
     emb_sqrtD=False,
     indep_head=False,
     use_head_bias=False,
@@ -903,6 +903,7 @@ def inkling_attn_ref(
     rel_ext: int,
 ) -> torch.Tensor:
     """Exact differentiable FP32 PyTorch reference matching `modeling_inkling2_loop.eager_attention_forward`."""
+    assert not q.is_cuda, "Refusing dense O(N^2) inkling_attn_ref fallback on CUDA (RECENT_FAILURES N1b)!"
     N, H, hd = q.shape
     if N == 0:
         return q.new_empty((0, H, hd))

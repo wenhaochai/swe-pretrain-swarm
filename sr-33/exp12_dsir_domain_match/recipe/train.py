@@ -11,14 +11,23 @@ Builds on `sr-69/exp08-inkling-noloop-60m` (`nanotb/364`, `0.14900`) + `sr-33` G
   - Pure-static causal LM (zero external lookup add-ons or test-time adaptation).
 """
 import os
+import tempfile
+import time
 
-# Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid shared-FS lock races
+_T0_IMPORT = time.perf_counter()
+
+# RECENT_FAILURES N3 (nanotb/394): force `=` (NOT setdefault) BEFORE `import torch`/`triton` so
+# container overlay TMPDIR/TORCHINDUCTOR_CACHE_DIR cannot trigger fuse-overlayfs EPERM in cpp_builder.
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
-os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+_jit_root = f"/tmp/nanotb_jit_{os.getpid()}_r{_local_rank_env}"
+for _jit_sub in ("tmp", "triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+os.environ["TMPDIR"] = f"{_jit_root}/tmp"
+tempfile.tempdir = f"{_jit_root}/tmp"
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 
 import argparse
 import collections
@@ -32,9 +41,7 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
-import time
 import traceback
 import warnings
 
@@ -131,7 +138,7 @@ def parse():
     ap.add_argument("--use_blexmixv", type=int, default=1)       # BoundaryLexMixV (nanotb/351 -0.00565, 52/52 wins, nanotb/386)
     ap.add_argument("--blex_every", type=int, default=3)
     ap.add_argument("--blex_gate_dim", type=int, default=32)
-    ap.add_argument("--blex_gate_bias", type=float, default=-1.5)
+    ap.add_argument("--blex_gate_bias", type=float, default=-4.0)  # DEAD_ENDS nanotb/401 stability guard (boundary-only, quiet init)
     ap.add_argument("--emb_sqrtD", type=int, default=0)          # fix #33e57c7 RMS^2 < eps embed init
     ap.add_argument("--indep_head", type=int, default=1)         # independent lm_head init (nanotb/381, #33e57c7)
     ap.add_argument(
@@ -231,8 +238,8 @@ def parse():
     ap.add_argument("--swa_k", type=int, default=16)
     ap.add_argument("--swa_start", type=float, default=0.80)
     ap.add_argument("--holdout_docs", type=int, default=64)
-    ap.add_argument("--post_reserve_s", type=float, default=25.0)
-    ap.add_argument("--target_train_wall", type=float, default=3420.0)
+    ap.add_argument("--post_reserve_s", type=float, default=60.0)
+    ap.add_argument("--target_train_wall", type=float, default=8200.0)   # 2.4h fast-lane multi-epoch (~14.5K st, ~2.5 prim ep, <=9000s hard cap)
     ap.add_argument("--max_steps", type=int, default=0)   # 0 = clock-governed 1-hour run (total wall + score <= 3600 s)
     ap.add_argument("--step_wall_cap", type=float, default=8400.0)   # sr-69: step mode stops here (judge kills at 9000 s)
     ap.add_argument("--compile", type=int, default=1)
@@ -2381,7 +2388,7 @@ def run_peak_gpu_preflight(args, max_local_toks: int, T_final: int, device: torc
 
 
 def _run_main():
-    t_wall0 = time.perf_counter()
+    t_wall0 = _T0_IMPORT
     args = parse()
     use_ddp = int(os.environ.get("WORLD_SIZE", "1")) > 1
     if use_ddp:
@@ -2440,6 +2447,10 @@ def _run_main():
         min_local_toks = min((B_s // world) * T_s for (T_s, B_s, _) in stages)
         no_ckpt_max_n_loc = max_local_toks if not bool(args.checkpoint_loop) else 0
 
+        if device.type == "cuda":
+            assert M._HAS_TRITON, "RECENT_FAILURES N1b: _HAS_TRITON must be True on CUDA!"
+            if 0 < int(args.fourier_rel_near) < int(args.rel_extent) and int(args.fourier_rel_freqs) > 0:
+                assert M.inkling_attn_fourier is not None, "RECENT_FAILURES N1b: inkling_attn_fourier missing on CUDA!"
         if not args.smem_ce and device.type == "cuda":
             CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), int(args.target_vocab))] = None
         if hasattr(M, "inkling_attn_fused") and M.inkling_attn_fused is not None:
