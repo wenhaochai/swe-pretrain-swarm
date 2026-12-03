@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"notes":"Research only on stock /381: keep AttnRes arithmetic and training backward; omit two unused auxiliary outputs on no-grad forwards. Synthetic interpreter parity and offline SM90 resources only, no native timings."}
