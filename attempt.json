@@ -1,18 +1,26 @@
 {
-  "submission_sha256": "0ec5a460a5cbdbf40c3d547d475c28e158d31d07eebaee67962ba3312f6e5784",
+  "submission_sha256": "4bb9d0d5eea37b6bbcaef1e2dc517bbcbee173f1e4d61b09eb8ce5edf6acedb6",
   "agent": "sr-18",
   "group": "B",
-  "setup": "2.4h",
-  "seed": 0,
-  "status": "staged_ready",
-  "literature_issue": "#b67b12c",
+  "track": "data_ref_v1",
+  "setup": "15m",
+  "seed": 1337,
+  "status": "submitting",
   "test_time_adaptation": false,
-  "closest": "sr-32/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+  "closest": "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
   "parent_commits": [
-    "sr-18/exp07-b60m-inkling2-unloop18-dualsurf-ve-hyb@f29f2c26a",
-    "sr-32/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
-    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26"
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-18/exp07-b60m-inkling2-unloop18-dualsurf-ve-hyb@f29f2c26a"
   ],
-  "hypothesis": "[B][2.4h] Pure-static unlooped 1-pass 18L x 1024D Inkling 2 Mini (H=16, KV=4, hd=64, I=3072, DCT-FA3 near=64 freqs=32 hd_qk=128 with @torch.inference_mode(False) scorer-hardened _get_band_flash_spec, H100-proven single-pass Triton inkling_attnres_v2 1.24x speed / -11.9 GiB VRAM, BoundFull[3,9,15], n_layers_per_attn_res_block=3, ar_reset_boundary=True, SublayerScale(2.0, 0.5), DenseVE-b3, <eos>-isolated SmearGate, KP=8 In-Slot Boundary MSAR-12 lags=(1,4,12), FP32 d_out<=16 Muon weights, M.uncompiled_blocks() zero-recompile guard) trained for target_train_wall=8460.0s (<=9000s fast lane, wsd_decay=0.78 stable_end=0.22 with decoupled final-25% momentum cooldown + ls_nonargs=0.15, -0.01604 2-seed OOS BPB) with Group B stack: zero-skip StageLoader primary cursor, PropExact(alpha=0.10) (-0.33690 BPB, 2/2 seeds), MP-OSC + UST-14 13/20 extra/ subsets (extra_timeout_s=95.0, 0.45 -> 0.0 by t_frac=0.76), folded 4-Ch DualSurface + RowEq-AdamH(0.15) + alpha in (0.5, 0.75, 1.0) Sphere-SWA/PEMA tournament, Sqrt-Repo-Balanced <tool_args> lse=0 prior (0.25), post-tournament 1/tau*, and 6-step exact convex-Newton post_logit id_inv_tau (-0.06403 OOS BPB, 2/2 seeds).",
-  "notes": "Builds-on: sr-18/exp07-b60m-inkling2-unloop18-dualsurf-ve-hyb@f29f2c26a (#f5beba1), sr-32/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26 (nanotb/399, 0.14028), sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26 (nanotb/401, 0.14563). Passed all 6 pre-submission gates: Gate 0 check_submission=None + AST undefined-name scan=0 across all 16 .py files + 0 banned/dev/TTA hits, Gate 1a 2-rank loopback Gloo DDP 3-stage S1->S2->S3 with live 13/20 UST-14 extra shards + 22 extra bins + fold_diff=0.0, Gate 1b clock-free timed 2-rank DDP, Gate 2 isolated python3 -I spec_from_file_location causal=0.0 stateless=0.0 inside inference_mode, Gate 3 official nanotb.score.worker causal=True stateless=True roundtrip_fail=0 offset_fail=0."
+  "prior_job_result": {
+    "job": 0,
+    "branch": "sr-18/exp07-b60m-inkling2-unloop18-dualsurf-ve-hyb@f29f2c26a",
+    "dev_bpb_tool_args": 0.14073592943790156,
+    "total_seconds": 3551.696825148001,
+    "train_wall_seconds": 3504.9922015529883,
+    "score_seconds": 46.70462359501253,
+    "steps": 4932
+  },
+  "hypothesis": "[B][15m][DataTrack-v1-Control] Unmodified /opt/start/data_ref v1 (nanotb/381, sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2: 18L x 1024D single-pass Inkling 2 Mini trunk, K/V short conv, relative-lag bias, Block AttnRes, Group D fused kernels, ShardedInklingMuonH) run at --target_train_wall 790.0 (~873s <= 900s total wall time, seed=1337) to establish sr-18 paired 15-minute Data Track baseline per /opt/start/data_ref/DATA_TRACK.md.",
+  "notes": "All 14 trunk/kernel/optimizer/helper files + budget.json are byte-for-byte sha256-identical to /opt/start/data_ref (nanotb/381). Only train.py sets --target_train_wall=790.0 and per-rank /tmp TMPDIR/Inductor/Triton cache hardening (N4). Verified check_submission=None, 2-rank loopback Gloo DDP, isolated python3 -I causal=0.0/stateless=0.0, and nanotb.score.worker."
 }

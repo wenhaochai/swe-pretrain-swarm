@@ -1,5 +1,21 @@
-"""Fused Block Attention Residual (Inkling 2 `Inkling2LoopBlockAttentionResidual`) for CUDA via Triton."""
-import os
+"""Fused Block Attention Residual (Inkling 2 `Inkling2LoopBlockAttentionResidual`) for CUDA via Triton.
+
+Drop-in replacement for `model._block_attn_res_impl(normed_blocks, partial, query, eps)`:
+
+    import inkling_attnres, model as M
+    M._BLOCK_AR = inkling_attnres.block_attn_res        # before building / compiling the trainer
+
+Semantics (identical to the reference, FP32 math):
+    states = [*normed_blocks, rms_norm(partial)]                       # K = len(normed_blocks) + 1
+    s[n, q, k] = <states[k][n], query[q]> * D**-0.5
+    out[q][n]  = sum_k softmax_k(s[n, q, :]) * states[k][n]            # FP32
+Query of shape [D] returns one [N, D] FP32 tensor; query [Q, 1, D] returns a Q-tuple of [N, D] FP32 tensors.
+
+Forward reads each state twice (scores, then the weighted sum) and saves only the partial's rstd [N] and the
+depth probabilities [N, Q, K]; the eager reference materializes several FP32 [N, D] copies per state and saves
+them for backward. Backward reads the states and the output grads twice and writes one grad per state; the query
+grad is reduced from per-program partial sums (deterministic, no atomics).
+"""
 import torch
 
 import triton
@@ -8,11 +24,13 @@ import triton.language as tl
 
 @triton.jit
 def _col(m, cols, j):
+    """Column j of a [BLOCK_N, W] tile as [BLOCK_N]."""
     return tl.sum(tl.where(cols[None, :] == j, m, 0.0), axis=1)
 
 
 @triton.jit
 def _pick(T, k):
+    """T[k] for a runtime k over a tuple of same-dtype addresses (a scalar select; keeps the depth loop rolled)."""
     base = T[0]
     for j in tl.static_range(1, len(T)):
         base = tl.where(k == j, T[j], base)
@@ -26,12 +44,14 @@ def _ar_fwd_kernel(
     D: tl.constexpr, NB: tl.constexpr, NQ: tl.constexpr, KP: tl.constexpr, W: tl.constexpr,
     BLOCK_N: tl.constexpr, BLOCK_D: tl.constexpr,
 ):
+    # Score / probability tiles are [BLOCK_N, W] with column q * KP + k (state k = NB is the normed partial).
     pid = tl.program_id(0)
     rows = pid * BLOCK_N + tl.arange(0, BLOCK_N)
     rmask = rows < N
     rbase = rows.to(tl.int64) * D
     cw = tl.arange(0, W)
 
+    # Pass A: sum of squares and raw <partial, q>, then <state_k, q> for every completed block.
     sc = tl.zeros([BLOCK_N, W], tl.float32)
     ss = tl.zeros([BLOCK_N], tl.float32)
     for d0 in range(0, D, BLOCK_D):
@@ -67,6 +87,7 @@ def _ar_fwd_kernel(
     tl.store(Rstd + rows, r, mask=rmask)
     tl.store(Probs + rows.to(tl.int64)[:, None] * W + cw[None, :], pr, mask=rmask[:, None])
 
+    # Pass B: probability-weighted sum over depth (up to 3 queries share each state load).
     for d0 in range(0, D, BLOCK_D):
         cols = d0 + tl.arange(0, BLOCK_D)
         cmask = cols < D
@@ -96,6 +117,7 @@ def _ar_bwd_kernel(
     D: tl.constexpr, NB: tl.constexpr, NQ: tl.constexpr, KP: tl.constexpr, W: tl.constexpr,
     BLOCK_N: tl.constexpr, BLOCK_D: tl.constexpr, TILES: tl.constexpr,
 ):
+    # Each program walks TILES row tiles and accumulates its query-grad partial sums in its own dQpart row.
     pid = tl.program_id(0)
     cw = tl.arange(0, W)
     kcol = cw % KP
@@ -107,6 +129,7 @@ def _ar_bwd_kernel(
         r = tl.load(Rstd + rows, mask=rmask, other=0.0)
         pr = tl.load(Probs + rows.to(tl.int64)[:, None] * W + cw[None, :], mask=rmask[:, None], other=0.0)
 
+        # Pass A: dprob = <g_q, state_k>; sp = raw <q, normed partial> (for the RMSNorm backward).
         dp = tl.zeros([BLOCK_N, W], tl.float32)
         sp = tl.zeros([BLOCK_N, W], tl.float32)
         for d0 in range(0, D, BLOCK_D):
@@ -139,8 +162,10 @@ def _ar_bwd_kernel(
             tq = tl.sum(tl.where(seg[None, :], pr * dp, 0.0), axis=1)
             t += tl.where(seg[None, :], tq[:, None], 0.0)
         ds = pr * (dp - t)
+        # mean(d_pnorm * pnorm) = sum_q (p_qK <g_q, pnorm> + ds_qK <q_q, pnorm> * scale) / D
         c = tl.sum(tl.where(kcol[None, :] == NB, pr * dp + ds * sp * scale, 0.0), axis=1) / D
 
+        # Pass B: state grads sum_q (p_qk g_q + ds_qk q_q * scale); partial grad via RMSNorm backward; query grads.
         for d0 in range(0, D, BLOCK_D):
             cols = d0 + tl.arange(0, BLOCK_D)
             cmask = cols < D
@@ -153,6 +178,7 @@ def _ar_bwd_kernel(
                 g2 = tl.load(gptr + 2 * N * D, mask=m2, other=0.0).to(tl.float32)
                 q1 = tl.load(Qw + D + cols, mask=cmask, other=0.0).to(tl.float32) * scale
                 q2 = tl.load(Qw + 2 * D + cols, mask=cmask, other=0.0).to(tl.float32) * scale
+            # normed partial (state NB)
             x = tl.load(P + rbase[:, None] + cols[None, :], mask=m2, other=0.0).to(tl.float32) * r[:, None]
             ds0 = _col(ds, cw, NB)
             dx = _col(pr, cw, NB)[:, None] * g0 + ds0[:, None] * q0[None, :]
@@ -166,6 +192,7 @@ def _ar_bwd_kernel(
                 dq2 = tl.sum(ds2[:, None] * x, axis=0)
             dx = r[:, None] * (dx - x * c[:, None])
             tl.store(dP + rbase[:, None] + cols[None, :], dx.to(dP.dtype.element_ty), mask=m2)
+            # completed blocks
             for k in range(NB):
                 x = tl.load(_pick(S, k) + rbase[:, None] + cols[None, :], mask=m2, other=0.0).to(tl.float32)
                 ds0 = _col(ds, cw, k)
@@ -190,6 +217,8 @@ def _ar_bwd_kernel(
                 tl.store(dqptr + 2 * D, dq2, mask=cmask)
 
 
+# (BLOCK_N, BLOCK_D, num_warps) per kernel; small row tiles keep registers low (no spills on sm_90 up to 8 blocks
+# and 3 queries, checked with offline_compile.py). The backward walks BWD_TILES row tiles per program.
 FWD_CFG = (8, 64, 4)
 BWD_CFG = (8, 64, 4)
 BWD_TILES = 16
@@ -239,17 +268,17 @@ class _BlockAttnRes(torch.autograd.Function):
         return (dq, d_partial, None, *d_blocks)
 
 
-def block_attn_res(normed_blocks, partial: torch.Tensor, query: torch.Tensor, eps: float):
-    """Fused `_block_attn_res_impl`: falls back to FP32 reference on CPU (unless `TRITON_INTERPRET=1`) or mixed dtypes."""
-    if (not partial.is_cuda and os.environ.get("TRITON_INTERPRET") != "1") or len({b.dtype for b in normed_blocks}) > 1:
+def block_attn_res(normed_blocks: list[torch.Tensor], partial: torch.Tensor, query: torch.Tensor, eps: float):
+    """Fused `_block_attn_res_impl`: same arguments, same FP32 outputs ([N, D], or a Q-tuple for query [Q, 1, D])."""
+    if not partial.is_cuda or len({b.dtype for b in normed_blocks}) > 1:
         return block_attn_res_ref(normed_blocks, partial, query, eps)
     out = _BlockAttnRes.apply(query, partial, eps, *normed_blocks)
     if query.ndim == 1:
-        return out.squeeze(0)
+        return out[0]
     return out.unbind(0)
 
 
-def block_attn_res_ref(normed_blocks, partial: torch.Tensor, query: torch.Tensor, eps: float):
+def block_attn_res_ref(normed_blocks: list[torch.Tensor], partial: torch.Tensor, query: torch.Tensor, eps: float):
     """Verbatim copy of `/opt/start/arch/inkling_2_mini/model.py::_block_attn_res_impl` (equivalence reference)."""
     import torch.nn.functional as F
     p_norm = F.rms_norm(partial.float(), (partial.shape[-1],), eps=eps)
