@@ -1,1 +1,56 @@
-{"submission_sha256":"fe1941216b0ec1a0b62576845981b545556e6d70bed75895c1c6e77c65607201","dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":9000,"reached":null,"status":"queued","job":0,"status_observed_utc":"2026-12-03T00:02:28Z"}
+{
+  "submission_sha256": "fe1941216b0ec1a0b62576845981b545556e6d70bed75895c1c6e77c65607201",
+  "dev_bpb_tool_args": 3.14669403801627,
+  "total_seconds": 155.018701110268,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "status": "completed",
+  "job": 0,
+  "status_observed_utc": "2026-12-03T07:03:36Z",
+  "dev_bpb": 2.7437767138576956,
+  "train_wall_seconds": 106.01163270696998,
+  "score_seconds": 48.999411112163216,
+  "budget_declared": false,
+  "collector": "nanotb/417",
+  "scorer_checks": {
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true
+  },
+  "abba_summary": {
+    "world": 8,
+    "passes": 1,
+    "checkpoint_loop": true,
+    "op_error": [
+      2.86102294921875e-06,
+      0.03163367882370949
+    ],
+    "batch": 16,
+    "seq_len": 32768,
+    "order": [
+      "stock",
+      "fused",
+      "fused",
+      "stock"
+    ],
+    "max_abs_matched_train_loss_delta": 0.00220489501953125,
+    "all_8_busy": true,
+    "arms": {
+      "stock": {
+        "n": 12,
+        "median_ms": 868.6102809151635,
+        "tokens_s": 603594.0530747722,
+        "peak_gib": 44.47511577606201
+      },
+      "fused": {
+        "n": 12,
+        "median_ms": 723.6251594731584,
+        "tokens_s": 724529.8109613995,
+        "peak_gib": 32.60009479522705
+      }
+    }
+  },
+  "per_block_medians_ms": null,
+  "notes": "Returned train log has step 8 only per block plus pooled medians. No full abba.json in status; not an order-resolved speed or fused-only dev result."
+}
