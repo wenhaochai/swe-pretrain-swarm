@@ -1,0 +1,296 @@
+{
+  "fit": {
+    "counts": {
+      "arg_present": {
+        "windows": 180,
+        "arg_tokens": 9785,
+        "arg_bytes": 11994,
+        "nonarg_tokens": 1548
+      },
+      "arg_absent": {
+        "windows": 180,
+        "arg_tokens": 0,
+        "arg_bytes": 0,
+        "nonarg_tokens": 11340
+      },
+      "total": {
+        "windows": 360,
+        "arg_tokens": 9785,
+        "arg_bytes": 11994,
+        "nonarg_tokens": 12888
+      }
+    },
+    "docs": 90,
+    "repos": 70,
+    "selection_sha256": "d97957786ed1f67f212ca2d99e9ebd38d522b1a1c308ff20f446b931981c4ec1"
+  },
+  "check": {
+    "counts": {
+      "arg_present": {
+        "windows": 96,
+        "arg_tokens": 4630,
+        "arg_bytes": 5743,
+        "nonarg_tokens": 1418
+      },
+      "arg_absent": {
+        "windows": 96,
+        "arg_tokens": 0,
+        "arg_bytes": 0,
+        "nonarg_tokens": 6048
+      },
+      "total": {
+        "windows": 192,
+        "arg_tokens": 4630,
+        "arg_bytes": 5743,
+        "nonarg_tokens": 7466
+      }
+    },
+    "docs": 6,
+    "repos": 6,
+    "selection_sha256": "888ced1f328f1b35d8725508fb93cbc536b749123c1549bb66d61c72e656d1f7"
+  },
+  "prior_fit": {
+    "tokens": 12517766,
+    "arg_tokens": 1370262,
+    "arg_bytes": 1713279,
+    "bias_sha256": "49dca581d07c929cf9a273c3534c65feccbed994fef56dfd5616fd4b73d61f2e"
+  },
+  "check_indices": [
+    4,
+    2,
+    9,
+    0,
+    6,
+    11
+  ],
+  "models": {
+    "4601-main_only": {
+      "scores": {
+        "arg_present": {
+          "raw": {
+            "arg_bits": 23942.725301406896,
+            "nonarg_bits": 6755.452499971547,
+            "all_bits": 30698.177801378446,
+            "nonarg_bits_per_token": 4.76407087445102,
+            "arg_bits_per_literal_byte": 4.169027564235921
+          },
+          "prior": {
+            "arg_bits": 23270.791825502398,
+            "nonarg_bits": 8239.700188905568,
+            "all_bits": 31510.492014407962,
+            "nonarg_bits_per_token": 5.810789978071628,
+            "arg_bits_per_literal_byte": 4.0520271331189965
+          },
+          "residual": {
+            "arg_bits": 23184.546670081167,
+            "nonarg_bits": 7268.845485156561,
+            "all_bits": 30453.39215523773,
+            "nonarg_bits_per_token": 5.126125165836785,
+            "arg_bits_per_literal_byte": 4.0370096935540944
+          }
+        },
+        "arg_absent": {
+          "raw": {
+            "arg_bits": 0.0,
+            "nonarg_bits": 30396.16782389952,
+            "all_bits": 30396.16782389952,
+            "nonarg_bits_per_token": 5.025821399454285,
+            "arg_bits_per_literal_byte": null
+          },
+          "prior": {
+            "arg_bits": 0.0,
+            "nonarg_bits": 31651.837545096263,
+            "all_bits": 31651.837545096263,
+            "nonarg_bits_per_token": 5.233438747535758,
+            "arg_bits_per_literal_byte": null
+          },
+          "residual": {
+            "arg_bits": 0.0,
+            "nonarg_bits": 30799.79995521584,
+            "all_bits": 30799.79995521584,
+            "nonarg_bits_per_token": 5.0925595164047355,
+            "arg_bits_per_literal_byte": null
+          }
+        },
+        "total": {
+          "raw": {
+            "arg_bits": 23942.725301406896,
+            "nonarg_bits": 37151.620323871066,
+            "all_bits": 61094.34562527796,
+            "nonarg_bits_per_token": 4.976107731565907,
+            "arg_bits_per_literal_byte": 4.169027564235921
+          },
+          "prior": {
+            "arg_bits": 23270.791825502398,
+            "nonarg_bits": 39891.537734001824,
+            "all_bits": 63162.329559504215,
+            "nonarg_bits_per_token": 5.343093722743347,
+            "arg_bits_per_literal_byte": 4.0520271331189965
+          },
+          "residual": {
+            "arg_bits": 23184.546670081167,
+            "nonarg_bits": 38068.64544037239,
+            "all_bits": 61253.192110453565,
+            "nonarg_bits_per_token": 5.098934562064344,
+            "arg_bits_per_literal_byte": 4.0370096935540944
+          }
+        }
+      },
+      "deltas": {
+        "prior_minus_raw": {
+          "arg_bits_per_literal_byte": -0.11700043111692437,
+          "nonarg_bits_per_token": 0.36698599117743935,
+          "arg_bits": -671.9334759044978,
+          "nonarg_bits": 2739.917410130758
+        },
+        "residual_minus_raw": {
+          "arg_bits_per_literal_byte": -0.13201787068182647,
+          "nonarg_bits_per_token": 0.12282683049843701,
+          "arg_bits": -758.1786313257289,
+          "nonarg_bits": 917.0251165013251
+        },
+        "residual_minus_prior": {
+          "arg_bits_per_literal_byte": -0.01501743956490209,
+          "nonarg_bits_per_token": -0.24415916067900234,
+          "arg_bits": -86.24515542123117,
+          "nonarg_bits": -1822.892293629433
+        }
+      },
+      "max_reconstruction_error_bits": 1.0913936421275139e-11,
+      "max_prefix_error": 0.0,
+      "fit_counts": {
+        "observed_total": 9785,
+        "expected_total": 9785.0
+      },
+      "checkpoint_sha256": "92b914cb5e3943248161493d87184cbde2daf6a295330bd4d95b8ccbab4b39b8"
+    },
+    "4602-main_only": {
+      "scores": {
+        "arg_present": {
+          "raw": {
+            "arg_bits": 23968.202328937376,
+            "nonarg_bits": 7339.5315017639605,
+            "all_bits": 31307.73383070133,
+            "nonarg_bits_per_token": 5.175974260764429,
+            "arg_bits_per_literal_byte": 4.17346375220919
+          },
+          "prior": {
+            "arg_bits": 23335.329337460546,
+            "nonarg_bits": 8860.705724325746,
+            "all_bits": 32196.035061786293,
+            "nonarg_bits_per_token": 6.248734643389102,
+            "arg_bits_per_literal_byte": 4.063264728793409
+          },
+          "residual": {
+            "arg_bits": 23327.661283044807,
+            "nonarg_bits": 7810.9743807849045,
+            "all_bits": 31138.635663829707,
+            "nonarg_bits_per_token": 5.5084445562658,
+            "arg_bits_per_literal_byte": 4.061929528651368
+          }
+        },
+        "arg_absent": {
+          "raw": {
+            "arg_bits": 0.0,
+            "nonarg_bits": 30777.744911076083,
+            "all_bits": 30777.744911076083,
+            "nonarg_bits_per_token": 5.088912849053585,
+            "arg_bits_per_literal_byte": null
+          },
+          "prior": {
+            "arg_bits": 0.0,
+            "nonarg_bits": 32104.978657676107,
+            "all_bits": 32104.978657676107,
+            "nonarg_bits_per_token": 5.3083628732930075,
+            "arg_bits_per_literal_byte": null
+          },
+          "residual": {
+            "arg_bits": 0.0,
+            "nonarg_bits": 31293.98493986566,
+            "all_bits": 31293.98493986566,
+            "nonarg_bits_per_token": 5.174269996670909,
+            "arg_bits_per_literal_byte": null
+          }
+        },
+        "total": {
+          "raw": {
+            "arg_bits": 23968.202328937376,
+            "nonarg_bits": 38117.276412840045,
+            "all_bits": 62085.478741777406,
+            "nonarg_bits_per_token": 5.105448220310748,
+            "arg_bits_per_literal_byte": 4.17346375220919
+          },
+          "prior": {
+            "arg_bits": 23335.329337460546,
+            "nonarg_bits": 40965.684382001855,
+            "all_bits": 64301.01371946239,
+            "nonarg_bits_per_token": 5.486965494508687,
+            "arg_bits_per_literal_byte": 4.063264728793409
+          },
+          "residual": {
+            "arg_bits": 23327.661283044807,
+            "nonarg_bits": 39104.95932065057,
+            "all_bits": 62432.62060369536,
+            "nonarg_bits_per_token": 5.237738992854348,
+            "arg_bits_per_literal_byte": 4.061929528651368
+          }
+        }
+      },
+      "deltas": {
+        "prior_minus_raw": {
+          "arg_bits_per_literal_byte": -0.11019902341578103,
+          "nonarg_bits_per_token": 0.3815172741979387,
+          "arg_bits": -632.8729914768301,
+          "nonarg_bits": 2848.40796916181
+        },
+        "residual_minus_raw": {
+          "arg_bits_per_literal_byte": -0.11153422355782183,
+          "nonarg_bits_per_token": 0.1322907725436,
+          "arg_bits": -640.541045892569,
+          "nonarg_bits": 987.682907810522
+        },
+        "residual_minus_prior": {
+          "arg_bits_per_literal_byte": -0.0013352001420408044,
+          "nonarg_bits_per_token": -0.24922650165433868,
+          "arg_bits": -7.6680544157388795,
+          "nonarg_bits": -1860.7250613512879
+        }
+      },
+      "max_reconstruction_error_bits": 1.4551915228366852e-11,
+      "max_prefix_error": 0.0,
+      "fit_counts": {
+        "observed_total": 9785,
+        "expected_total": 9785.0
+      },
+      "checkpoint_sha256": "9ef5a0c0ff5cf6012a0d5a1818f6bb2cdaba0275e3c33d55eb83098df85a63a2"
+    }
+  },
+  "window_cap_per_stratum_per_doc": {
+    "fit": 2,
+    "check": 16
+  },
+  "reference_hashes": {
+    "compare_sha256": "411b8dc7cdf70b867c35ec0255a2956fd700e4bb22c5a10ec67282077e446816",
+    "judge_sha256": {
+      "score.py": "818a91e8cc39be1da9935b0c72911442623cc14e46e7c56ead5b69ca885c0409",
+      "bpb.py": "59a3976ed22f5df8839bb932986cf31724342754b158f6a76f1bca0679fb6c10"
+    },
+    "vocab_sha256": "9dfd76664f4b618441f3e3648ce8637a3616e9c9429ce2543757ed32770d53c9",
+    "main_fit": {
+      "rows": 90,
+      "repos": 70,
+      "bytes": 16828041,
+      "ordered_hash": "ffd5d8440e820c9af35a3e286443654ca19f0a5ee13b84f34d324344b6cbfe37"
+    },
+    "main_eval": {
+      "rows": 12,
+      "repos": 12,
+      "bytes": 1479260,
+      "ordered_hash": "43574fdf890a66c8207e5cf7eae3c84f7017bc76bfb39ed8407787dc1e6f8561"
+    }
+  },
+  "torch": "2.10.0+cu128",
+  "numpy": "2.5.5",
+  "seconds": 98.70134039199911,
+  "script_sha256": "d1947abcb2f8e0d9afd021199b1c78c9906d841d8cfc75d7f651bbe6b5dcbf8c"
+}
