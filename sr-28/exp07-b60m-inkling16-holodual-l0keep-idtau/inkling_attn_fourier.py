@@ -224,6 +224,7 @@ def inkling_attn_fourier(
     )
 
 
+@torch.inference_mode(False)
 def self_check(
     device,
     N: int = 8192,
@@ -248,30 +249,31 @@ def self_check(
         probe = torch.empty((1, H, probe_hd), dtype=dtype, device=dev)
         if _F._far_backend(probe) is None:
             return False, float("inf")
-    g = torch.Generator().manual_seed(1234)
-    cu = torch.tensor([0, N * 3 // 16, N * 9 // 16, N], dtype=torch.int32, device=dev)
-    idx = torch.arange(N, dtype=torch.int32, device=dev)
-    seg = torch.searchsorted(cu[1:], idx, right=True)
-    ds, de = cu[seg].contiguous(), cu[seg + 1].contiguous()
-    mk = lambda *s, sc=1.0: (torch.randn(*s, generator=g) * sc).to(dev)
-    q, k, v = mk(N, H, HD, sc=0.7), mk(N, KV, HD, sc=0.7), mk(N, KV, HD)
-    rs, rp, sk, do = mk(N, H, d_rel, sc=0.5), mk(rel_ext, d_rel, sc=0.5), mk(N, H), mk(N, H, HD)
-    worst = 0.0
-    for sliding, window in ((True, 1024), (False, N)):
-        outs = []
-        for name in ("exact", "fourier"):
-            ins = [t.clone().to(dtype).requires_grad_() for t in (q, k, v, rs)]
-            ins += [rp.clone().requires_grad_(), sk.clone().requires_grad_()]
-            if name == "exact":
-                Pp = projected_rel_proj(ins[4], rel_ext, window, sliding, near=near_i, nfreq=nfreq_i)
-                o = _F.inkling_attn_fused(*ins[:4], Pp, ins[5], ds, de, sliding, window, rel_ext)
-            else:
-                o = inkling_attn_fourier(
-                    *ins, ds, de, sliding, window, rel_ext, near=near_i, nfreq=nfreq_i
-                )
-            o.float().backward(do)
-            outs.append([o.detach().float()] + [t.grad.float() for t in ins])
-        for a, b in zip(*outs):
-            err = ((a - b).abs().max() / (a.abs().max() + 1e-12)).item()
-            worst = max(worst, err if math.isfinite(err) else float("inf"))
-    return worst <= tol, worst
+    with torch.enable_grad():
+        g = torch.Generator().manual_seed(1234)
+        cu = torch.tensor([0, N * 3 // 16, N * 9 // 16, N], dtype=torch.int32, device=dev)
+        idx = torch.arange(N, dtype=torch.int32, device=dev)
+        seg = torch.searchsorted(cu[1:], idx, right=True)
+        ds, de = cu[seg].contiguous(), cu[seg + 1].contiguous()
+        mk = lambda *s, sc=1.0: (torch.randn(*s, generator=g) * sc).to(dev)
+        q, k, v = mk(N, H, HD, sc=0.7), mk(N, KV, HD, sc=0.7), mk(N, KV, HD)
+        rs, rp, sk, do = mk(N, H, d_rel, sc=0.5), mk(rel_ext, d_rel, sc=0.5), mk(N, H), mk(N, H, HD)
+        worst = 0.0
+        for sliding, window in ((True, 1024), (False, N)):
+            outs = []
+            for name in ("exact", "fourier"):
+                ins = [t.clone().to(dtype).requires_grad_() for t in (q, k, v, rs)]
+                ins += [rp.clone().requires_grad_(), sk.clone().requires_grad_()]
+                if name == "exact":
+                    Pp = projected_rel_proj(ins[4], rel_ext, window, sliding, near=near_i, nfreq=nfreq_i)
+                    o = _F.inkling_attn_fused(*ins[:4], Pp, ins[5], ds, de, sliding, window, rel_ext)
+                else:
+                    o = inkling_attn_fourier(
+                        *ins, ds, de, sliding, window, rel_ext, near=near_i, nfreq=nfreq_i
+                    )
+                o.float().backward(do)
+                outs.append([o.detach().float()] + [t.grad.float() for t in ins])
+            for a, b in zip(*outs):
+                err = ((a - b).abs().max() / (a.abs().max() + 1e-12)).item()
+                worst = max(worst, err if math.isfinite(err) else float("inf"))
+        return worst <= tol, worst

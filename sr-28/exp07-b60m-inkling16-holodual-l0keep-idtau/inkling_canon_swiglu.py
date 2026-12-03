@@ -148,22 +148,21 @@ if _HAS_TRITON:
         xu1 = _row(GU, m0, stride_g, cols, I, mask_c, N)
         xu2 = _row(GU, m0 - 1, stride_g, cols, I, mask_c, N)
         xu3 = _row(GU, m0 - 2, stride_g, cols, I, mask_c, N)
-        # rolling dG/dU of rows m+1, m+2, m+3
-        zero = tl.zeros([BLOCK_C], dtype=tl.float32)
-        dg1 = zero
-        dg2 = zero
-        dg3 = zero
-        du1 = zero
-        du2 = zero
-        du3 = zero
-        dwg0 = zero
-        dwg1 = zero
-        dwg2 = zero
-        dwg3 = zero
-        dwu0 = zero
-        dwu1 = zero
-        dwu2 = zero
-        dwu3 = zero
+        # rolling dG/dU of rows m+1, m+2, m+3 (distinct tl.zeros per carry for Triton 3.x scf.for safety)
+        dg1 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dg2 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dg3 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        du1 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        du2 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        du3 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dwg0 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dwg1 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dwg2 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dwg3 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dwu0 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dwu1 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dwu2 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dwu3 = tl.zeros([BLOCK_C], dtype=tl.float32)
 
         for it in range(0, CHUNK + 3):
             m = m0 - it
@@ -311,7 +310,7 @@ def canon_swiglu_op(
 
 @canon_swiglu_op.register_fake
 def _(gu, w3, same1, same2, same3, gate_cap, up_cap):
-    return gu.new_empty((gu.shape[0], gu.shape[1] // 2))
+    return torch.empty((gu.shape[0], gu.shape[1] // 2), dtype=gu.dtype, device=gu.device)
 
 
 @torch.library.custom_op("sr71::canon_swiglu_bwd", mutates_args=())
@@ -323,14 +322,14 @@ def canon_swiglu_bwd_op(
     N, C2 = gu.shape
     I = C2 // 2
     if N == 0:
-        return torch.zeros_like(gu), torch.zeros_like(w3)
+        return torch.zeros((N, C2), dtype=gu.dtype, device=gu.device), torch.zeros(w3.shape, dtype=w3.dtype, device=w3.device)
     if not _use_triton(gu):
-        with torch.enable_grad():
+        with torch.inference_mode(False), torch.enable_grad():
             gu_r = gu.detach().requires_grad_(True)
             w_r = w3.detach().requires_grad_(True)
             out = canon_swiglu_ref(gu_r, w_r, same1, same2, same3, gate_cap, up_cap)
             dgu, dw = torch.autograd.grad(out, (gu_r, w_r), ga)
-        return dgu, dw.contiguous()
+        return dgu.contiguous(), dw.contiguous()
     g2 = gu if gu.stride(-1) == 1 else gu.contiguous()
     ga2 = ga if ga.stride(-1) == 1 else ga.contiguous()
     w_c = w3.reshape(4, C2).contiguous()
@@ -353,7 +352,10 @@ def canon_swiglu_bwd_op(
 
 @canon_swiglu_bwd_op.register_fake
 def _(ga, gu, w3, same1, same2, same3, gate_cap, up_cap):
-    return torch.empty_like(gu), torch.empty(w3.shape, dtype=w3.dtype, device=w3.device)
+    return (
+        torch.empty((gu.shape[0], gu.shape[1]), dtype=gu.dtype, device=gu.device),
+        torch.empty(w3.shape, dtype=w3.dtype, device=w3.device),
+    )
 
 
 def _setup(ctx, inputs, output):
