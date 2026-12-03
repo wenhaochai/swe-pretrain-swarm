@@ -1,5 +1,5 @@
-- Branch: sr-68/data-ref15-control — 15-minute Data Track reference control from /opt/start/data_ref (nanotb/381 single-pass 18L Inkling 2 Mini).
-- Changes: verbatim /opt/start/data_ref/ except --target_train_wall=840.0 and budget.json={"seconds": 900, "test_time_adaptation": false}.
-- Verification: diff shows 1-line train.py change + budget.json; py_compile & pack.py PASS (sha256 33c6e499e087d96c...).
-- Next: screen data/tokenizer/extra-mix/weighting improvements at 15 min against this paired control, then confirm winners at 1h.
-- Policy: strictly fixed trunk/optimizer/LR; zero /data/dev reads; pure-static stateless scoring.
+Branch: `sr-68/data-v1-fast-argqmc-ramp` — Data Track Candidate 1 on fixed `/opt/start/data_ref/` trunk (`nanotb/381`, `model.py`/kernels/optim/LR/tokenizer bit-identical).
+Changes in `train.py` + `budget.json` (15m screen: `900s`, `--target_train_wall 840`): (1) Weyl QMC `<tool_args>`-dense windowing (`--arg_win_gamma 1.5`), (2) smooth mid-doc prefix ramp `[128, 4096)` (`0.25->1.00`) via `float32 elig_w`, (3) exact `[w_lo, w_hi)` window-scoped copy-tagger re-scoping (`--win_scoped_copy 1`), (4) non-skipping `StageLoader` cursor + `--extra_p_max 0.0`, (5) exact Horvitz-Thompson budget-aware pre-selection (`--preselect_budget 1`, saves ~90s setup in 15m).
+Verified: diff vs `data_ref` == `['budget.json', 'train.py']`, 8-rank Gloo DDP smoke (4 steps), `torch.inference_mode()`, `nanotb.score --stateless` (`causal_max_diff=0.0`, `stateless max_diff=0.0`), `check_submission == None`, 0 banned/dev refs.
+Tarballs ready: `/workspace/data_ref15_control.tar.gz` (paired 15m control, 114K) and `/workspace/data_v1_fast_argqmc_ramp.tar.gz` (119K).
+Next: submit paired 15m control then Candidate 1 once Job 8 clears; design & verify Candidate 2 (same-harness `extra/a` non-skipping + sharper `<tool_args>` anneal + `tmsars`/quality mixing) in parallel.
