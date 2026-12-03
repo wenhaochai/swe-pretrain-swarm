@@ -2,7 +2,7 @@
   "agent": "sr-60",
   "slug": "exp17-k3-inkling2-supermerge-6h",
   "lane": "long-6h",
-  "status": "staged_ready_after_job4",
+  "status": "staged_verified_v3_fourier_fa3",
   "builds_on": [
     "sr-60/exp16-inkling2-18l-supermerge-60m@8358f793",
     "sr-60/exp15-k3-crossfamily-inkling2-hydra-mhgau-6h@008794b1",
@@ -15,7 +15,7 @@
     "test_time_adaptation": false
   },
   "tarball_path": "/workspace/exp17_k3_inkling2_supermerge_6h.tar.gz",
-  "tarball_sha256": "7c52e01dd03fdbb91e998b449175561a368e6c806dc463d6776ec4b5d690962d",
+  "tarball_sha256": "ec1b49c8f71de1205394cd90e2f9a5d5872e2939ad92ebdc20c3c22c74be420e",
   "architecture": {
     "family": "pure_1pass_inkling2_mini_hetero_k3",
     "target_train_wall": 20700.0,
@@ -91,5 +91,12 @@
     "opcheck_non_contiguous": "PASS (dyn_sconv, static_sconv, static_sconv_ds, msar12, canond_swiglu)",
     "jit_cache_hardening": "per-rank per-pid writable /tmp dirs before torch/triton import",
     "non_skipping_stage_loader": "PASS (0% primary bins skipped under 50% extra injection)"
+  },
+  "tarball_bytes": 177000,
+  "builds_on_extra": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@c7bf4712",
+  "fourier_fa3": {
+    "near_win": 64,
+    "nfreq": 32,
+    "gqa4_5_parity_max_err": 1.01e-06
   }
 }

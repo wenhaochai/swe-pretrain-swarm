@@ -30,6 +30,7 @@ import inkling_static_sconv as _inkling_static_sconv
 import inkling_ckpt as _inkling_ckpt
 import inkling_msar12 as _inkling_msar12
 import inkling_canond_swiglu as _inkling_canond_swiglu
+from inkling_attn_fourier import projected_rel_proj as _projected_rel_proj
 import lexical as LEX
 from short_decode import decode as _short_decode
 import triton_kernels as TK
@@ -38,12 +39,14 @@ try:
     import triton  # noqa: F401
     from inkling_attn_fused import inkling_attn_fused, precompute_attn_bounds
     from inkling_split_band_attn import inkling_split_band_attn
+    from inkling_attn_fourier import inkling_attn_fourier
     from inkling_attnres import block_attn_res as _fused_block_attn_res
     _HAS_INKLING_TRITON = True
 except ImportError:
     inkling_attn_fused = None
     precompute_attn_bounds = None
     inkling_split_band_attn = None
+    inkling_attn_fourier = None
     _fused_block_attn_res = None
     _HAS_INKLING_TRITON = False
 
@@ -1464,6 +1467,8 @@ INKLING_CONFIG = dict(
     sliding_window_size=1024,
     d_rel=16,
     rel_extent=1024,
+    fourier_rel_near=64,
+    fourier_rel_freqs=32,
     log_scaling_n_floor=8192,
     log_scaling_alpha=0.1,
     qk_l2_clip_threshold=16.0,
@@ -1944,6 +1949,37 @@ def _apply_xsa_full(out: torch.Tensor, v: torch.Tensor, blk) -> torch.Tensor:
     return (ao_f - dot * v_rep).to(out.dtype)
 
 
+def _inkling_attn_dispatch(blk, q, k, v, rel_states, sinks, meta):
+    """Single source of truth for Inkling attention across direct and split-checkpointed visits."""
+    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, bounds_fl = meta
+    f_near = int(getattr(blk, "fourier_rel_near", 0))
+    f_freqs = int(getattr(blk, "fourier_rel_freqs", 32))
+    use_fourier = (f_near > 0) and (f_near < int(blk.rel_ext)) and (f_freqs > 0)
+    if _use_triton_kernels(q):
+        if use_fourier and inkling_attn_fourier is not None:
+            attn_out = inkling_attn_fourier(
+                q, k, v, rel_states, blk.rel_proj.weight, sinks,
+                doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
+                f_near, f_freqs,
+            )
+        else:
+            attn_out = inkling_split_band_attn(
+                q, k, v, rel_states, blk.rel_proj.weight, sinks,
+                doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
+            )
+    else:
+        w_rel = (
+            _projected_rel_proj(blk.rel_proj.weight, f_near, f_freqs)
+            if use_fourier
+            else blk.rel_proj.weight
+        )
+        attn_out = inkling_attn_ref(
+            q, k, v, rel_states, w_rel, sinks,
+            cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
+        )
+    return _apply_xsa_full(attn_out, v, blk)
+
+
 def _attn_out_and_sconv(
     attn_out: torch.Tensor,
     q_in: torch.Tensor,
@@ -2051,6 +2087,8 @@ class InklingBlock(nn.Module):
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 0))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 32))
         self.qk_clip = c["qk_l2_clip_threshold"]
         self.rel_clip = c["rel_l2_clip_threshold"]
         self.gate_cap = c["mlp_gate_softcap"]
@@ -2199,17 +2237,7 @@ class InklingBlock(nn.Module):
         if ve is not None and ve_gate is not None:
             v = _APPLY_VE(v, v_in, ve, ve_gate)
 
-        if _use_triton_kernels(q):
-            attn_out = inkling_split_band_attn(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
-                doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
-            )
-        else:
-            attn_out = inkling_attn_ref(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
-                cu_seqlens, self.is_sliding, self.window, self.rel_ext,
-            )
-        attn_out = _apply_xsa_full(attn_out, v, self)
+        attn_out = _inkling_attn_dispatch(self, q, k, v, rel_states, sinks, meta)
 
         a_f32 = _ATTN_POST(
             attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
@@ -2466,6 +2494,7 @@ class Inkling2Mini(nn.Module):
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
             cu_seqlens, n_toks, int(self.c["log_scaling_n_floor"]), float(self.c["log_scaling_alpha"])
         )
+        doc_start._split_band_pack = {}
         bounds_sl = None
         bounds_fl = None
         meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, bounds_fl)
