@@ -1,5 +1,5 @@
-Hypothesis #03e4f9e: favoring short delay in sliding K/V initialization improves held-out BPB at fixed per-channel tap norm.
-Last official: sr-52 job 0, 24-layer one-pass Inkling control b1240000, queued, no official score.
-Expected control result: matched-wall depth comparison with 12 layers; direction unknown.
-CPU result: near lost to plain and far at 42/137; far split vs plain. Stop without confirmation or GPU promotion.
-GPU next: after a valid control, submit the verified macro-only archive once. This study changes neither official arm.
+Hypothesis #a70878a: balancing argument counts within four-update groups improves Inkling transfer without changing sampled windows.
+Last official: job 0, 24-layer one-pass Inkling b1240000, still queued and unscored.
+Expected control result: matched-wall depth comparison against 12 layers; direction unknown.
+CPU next: require count-balanced training to beat both plain and shuffled labels at seeds 42/137 on held-out training repos.
+GPU next: after valid control result submit the unchanged verified macro-only archive once; no rebatching in that arm.

@@ -599,7 +599,8 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict, after_train=None):
     step0_loss = None
 
     for step in range(1, steps + 1):
-        idxs = rng.integers(0, len(train_wins), size=B)
+        idxs = (payload['batch_schedule'][step-1] if 'batch_schedule' in payload
+                else rng.integers(0, len(train_wins), size=B))
         ids_2d = np.stack([train_wins[i][0] for i in idxs], axis=0)
         cats_2d = np.stack([train_wins[i][1] for i in idxs], axis=0)
         elig_2d = np.ones_like(cats_2d, dtype=bool)
