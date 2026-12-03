@@ -1,0 +1,56 @@
+{
+  "docs": 48,
+  "positions": 1939480,
+  "category_sha256": "d48d952a01c141fe3d4986bdb7ee9b3ba24e106f83f727bd4568d1fc0dbab415",
+  "distinct_colliding_pairs": 64,
+  "runs": [
+    {
+      "arm": "control",
+      "reverse": false,
+      "cpu": 0.37782277600000036,
+      "wall": 1.5936384850065224
+    },
+    {
+      "arm": "prefilter",
+      "reverse": false,
+      "cpu": 0.38283703499999966,
+      "wall": 1.3018367110053077
+    },
+    {
+      "arm": "prefilter",
+      "reverse": false,
+      "cpu": 0.3672358530000004,
+      "wall": 1.3043474400037667
+    },
+    {
+      "arm": "control",
+      "reverse": false,
+      "cpu": 0.35690836199999953,
+      "wall": 1.2043312740133842
+    },
+    {
+      "arm": "control",
+      "reverse": true,
+      "cpu": 0.3650998640000003,
+      "wall": 1.3950179660023423
+    },
+    {
+      "arm": "prefilter",
+      "reverse": true,
+      "cpu": 0.3719780219999995,
+      "wall": 1.5842397730011726
+    },
+    {
+      "arm": "prefilter",
+      "reverse": true,
+      "cpu": 0.3875873410000006,
+      "wall": 1.4252130899985787
+    },
+    {
+      "arm": "control",
+      "reverse": true,
+      "cpu": 0.3692345120000011,
+      "wall": 1.4731109129934339
+    }
+  ]
+}
