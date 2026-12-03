@@ -34,4 +34,7 @@ if __name__=='__main__':
     report = pairs.summarize(tail)[3]
     assert (report['first_observed_step'], report['last_observed_step'], report['pairs']) == (29,45,1)
     assert report['excluded_observed_cycles'] == dict(warmup=0, profiled=0, incomplete=2, equal_prefix=0)
+    assert report['observed_prefixes'] == {'A':[6], 'B':[2]}
+    assert trace(384, fallback=True)[3]['observed_prefixes'] == {'A':[6], 'B':[6]}
+    assert pairs.summarize(tail.splitlines()[0])[3]['observed_prefixes'] == {'A':[], 'B':[2]}
     print('Stage ends 95/314/384. Eligible complete cycles 9/25/6; S3 first at update 330, second at 346. Six-vs-six fallback excluded.')

@@ -39,7 +39,9 @@ def summarize(text, profiled_step=20):
             ratios = [mean(r[2] for r in half if r[0]=='A') / mean(r[2] for r in half if r[0]=='B') for half in (window[:4],window[4:])]
             pairs.append((avgs, ratios, [max(r[3] for r in window if r[0]==a) for a in 'AB']))
         n = len(pairs)
-        coverage = {'pairs': n, 'observed_steps': len(obs), 'first_observed_step': min(obs),
+        prefixes_seen = {a: sorted({r[1] for r in obs.values() if r[0] == a}) for a in 'AB'}
+        coverage = {'pairs': n, 'observed_prefixes': prefixes_seen,
+                    'observed_steps': len(obs), 'first_observed_step': min(obs),
                     'last_observed_step': max(obs), 'excluded_observed_cycles': excluded}
         if not n:
             out[stg] = {**coverage,'note':'no distinct, complete unprofiled comparison'}; continue
