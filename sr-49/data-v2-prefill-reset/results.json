@@ -1,0 +1,110 @@
+
+
+
+{
+  "rows": [
+    {
+      "rank": 0,
+      "direct": false,
+      "first": {
+        "wall_s": 5.398428498010617,
+        "process_cpu_s": 1.1662102119999993,
+        "queued": 37,
+        "payload_bytes": 6062080,
+        "read": 66,
+        "kept": 39,
+        "produced": 37
+      },
+      "ready": {
+        "wall_s": 11.205031278004753,
+        "process_cpu_s": 2.5203487449999997,
+        "queued": 37,
+        "payload_bytes": 12124160,
+        "read": 140,
+        "kept": 79,
+        "produced": 74
+      },
+      "discard_windows": 37,
+      "discard_arg_targets": 74844,
+      "ready_arg_targets": 155375
+    },
+    {
+      "rank": 0,
+      "direct": true,
+      "first": {
+        "wall_s": 5.797774547012523,
+        "process_cpu_s": 1.291205069,
+        "queued": 37,
+        "payload_bytes": 12124160,
+        "read": 72,
+        "kept": 43,
+        "produced": 37
+      },
+      "ready": {
+        "wall_s": 5.797774547012523,
+        "process_cpu_s": 1.291205069,
+        "queued": 37,
+        "payload_bytes": 12124160,
+        "read": 72,
+        "kept": 43,
+        "produced": 37
+      },
+      "discard_windows": 0,
+      "discard_arg_targets": 0,
+      "ready_arg_targets": 149683
+    },
+    {
+      "rank": 1,
+      "direct": true,
+      "first": {
+        "wall_s": 6.719328851992032,
+        "process_cpu_s": 1.5029572019999975,
+        "queued": 37,
+        "payload_bytes": 12124160,
+        "read": 84,
+        "kept": 41,
+        "produced": 37
+      },
+      "ready": {
+        "wall_s": 6.719328851992032,
+        "process_cpu_s": 1.5029572019999975,
+        "queued": 37,
+        "payload_bytes": 12124160,
+        "read": 84,
+        "kept": 41,
+        "produced": 37
+      },
+      "discard_windows": 0,
+      "discard_arg_targets": 0,
+      "ready_arg_targets": 157144
+    },
+    {
+      "rank": 1,
+      "direct": false,
+      "first": {
+        "wall_s": 6.3976902490103384,
+        "process_cpu_s": 1.4921413809999997,
+        "queued": 37,
+        "payload_bytes": 6062080,
+        "read": 83,
+        "kept": 40,
+        "produced": 37
+      },
+      "ready": {
+        "wall_s": 12.19637342900387,
+        "process_cpu_s": 2.8744551460000025,
+        "queued": 37,
+        "payload_bytes": 12124160,
+        "read": 175,
+        "kept": 82,
+        "produced": 74
+      },
+      "discard_windows": 37,
+      "discard_arg_targets": 85228,
+      "ready_arg_targets": 156466
+    }
+  ],
+  "stage1_end": 0.12,
+  "extra_start": 0.25,
+  "scope": "Two concurrent stock workers per rank, no trainer or exclusion list. Saturate queue before switch; timings to ready queue include startup and synchronized handoff, not training latency. Direct T32K starts on earlier docs, so not equivalent training data."
+}
