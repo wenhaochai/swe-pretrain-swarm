@@ -1,5 +1,5 @@
-Hypothesis #8d35d18: per-rank subprocess ExtraWindowStream eliminates GIL contention; check sparse_2048 vs stock_eos against /463 kernel bounds.
+Hypothesis #8d35d18: per-rank subprocess ExtraWindowStream + sparse_2048 tail pad removes GIL stalls and cu_seqlens fragmentation.
 Last official job 2: obsolete v1 control still queued; stock v2 control (#70839a3) dispatches first once slot clears.
-Parity result: stock_eos subproc is 32/32 bit-exact across all arrays; sparse_2048 cuts cu_seqlens 17222->10 (1722.2x) with 32/32 active target/mask parity (masked pad tgt differs on 9 padded windows).
-Current step: run exact /463 _block_bounds+_far_index tile audit and 8-rank ABBA StageLoader+GIL benchmark (n_workers=2, p_extra=0.30, T=32768).
-Next: record ABBA + kernel-tile findings on #8d35d18, check tokenizer audit completion, and monitor job 2 for stock v2 dispatch.
+Audit result: subproc_stockpad has 32/32 literal parity, cuts max_loader_next_ms 4/4 (21-29ms->7-11ms, 0 misses), wins 3/4 CPU ABBA pairs (median 0.882x, fails 4/4 gate under host load 35-83).
+Critical /463 kernel finding: sparse_2048 cuts cu_seqlens 17222->10 (32/32 active tgt/mask, 23/32 raw tgt) but ADDS +1859 fwd band tiles/layer and +4797 FA3 tokens/full-layer on padded windows.
+Next: reject sparse_2048 for v2 GPU kernels; park subproc_stockpad behind official stock v2 (#70839a3), #8760394, and #1a461cb; begin next clean v2 data hypothesis.
