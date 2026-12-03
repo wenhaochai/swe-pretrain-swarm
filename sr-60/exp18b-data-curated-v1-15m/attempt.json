@@ -1,0 +1,10 @@
+{
+  "agent": "sr-60",
+  "slug": "exp18b-data-curated-v1-15m",
+  "lane": "fast-15m",
+  "data_ref_version": "v2",
+  "builds_on": "sr-60/exp18a-dataref-v2-ctrl-15m@3dcb2632",
+  "submission_sha256": "07f40848fcf477940700dcbc9563b523a38f1050765807845a3a7c624e6caef3",
+  "dev_bpb": null,
+  "notes": "Data+Tokenizer Curated v1 on frozen data_ref v2 (15m, seed 0): macro_tok=2 + full-window tc_frac=0.25 (-2.8% toks, V=32768), QMC <tool_args>-importance windowing (+13.6% arg toks/step) + p1_one_win=1 + P2 epoch shift, uint8 smooth [128,4096) prefix ramp, window-scoped copy tagging + empty-args demotion, uninvert_sampler=1 + R1Safe-Quality, non-skipping StageLoader + pass-gated extra/ (est_ep>=0.85, zero Python-thread GIL stall on 15m)."
+}
