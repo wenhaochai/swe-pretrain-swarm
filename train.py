@@ -66,10 +66,10 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
-    # VE-Free D=1024 Inkling 2 Mini trunk architecture (18L unlooped 5:1 + Group D 5-kernel SM90 stack)
+    # VE-Free D=1024 Inkling 2 Mini trunk architecture (16L unlooped block=4 BoundFull[3,7,11,15] 0%-pad + DCT-FA3)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    ap.add_argument("--layers", type=int, default=18)
+    ap.add_argument("--layers", type=int, default=16)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--mlp_dim", type=int, default=3072)
     ap.add_argument("--heads", type=int, default=16)
@@ -79,16 +79,20 @@ def parse():
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
     ap.add_argument("--sconv_kernel", type=int, default=4)
-    ap.add_argument("--attn_res_block", type=int, default=3)
-    ap.add_argument("--loop_start", type=int, default=3)
-    ap.add_argument("--loop_end", type=int, default=15)
+    ap.add_argument("--attn_res_block", type=int, default=4)
+    ap.add_argument("--loop_start", type=int, default=4)
+    ap.add_argument("--loop_end", type=int, default=12)
     ap.add_argument("--loop_passes", type=int, default=1)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
     ap.add_argument("--no_ckpt_max_gib", type=float, default=66.0)
     ap.add_argument("--use_split_ckpt", type=int, default=1)
     ap.add_argument("--split_far", type=int, default=1)
+    ap.add_argument("--full_attn_period", type=int, default=4)
     ap.add_argument("--full_attn_offset", type=int, default=3)
+    ap.add_argument("--use_lexmix_v", type=int, default=0)
+    ap.add_argument("--ve_every", type=int, default=3)
+    ap.add_argument("--ve_bias_init", type=float, default=-3.0)
     ap.add_argument("--use_fourier", type=int, default=1)
     ap.add_argument("--fourier_near", type=int, default=64)
     ap.add_argument("--fourier_nfreq", type=int, default=32)
@@ -133,14 +137,14 @@ def parse():
     # Group B: Zero-Hardcoding Extra Data + OpenHandsBashNorm + OpenHandsNorm + EmptyArgsMask
     ap.add_argument("--extra_families", type=str, default="all",
                     choices=["none", "native", "native+bash", "native+bash_raw", "bash_only", "all"])
-    ap.add_argument("--extra_p_max", type=float, default=0.48)
+    ap.add_argument("--extra_p_max", type=float, default=0.52)
     ap.add_argument("--extra_min_pass", type=float, default=0.0)
     ap.add_argument("--extra_pass_ramp", type=float, default=0.15)
-    ap.add_argument("--extra_ramp_in", type=float, default=0.06)
-    ap.add_argument("--extra_anneal_start", type=float, default=0.58)
+    ap.add_argument("--extra_ramp_in", type=float, default=0.04)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.62)
     ap.add_argument("--extra_anneal_end", type=float, default=0.78)
     ap.add_argument("--extra_slab_toks", type=int, default=2_500_000)
-    ap.add_argument("--extra_max_toks", type=int, default=900_000_000)
+    ap.add_argument("--extra_max_toks", type=int, default=1_800_000_000)
     ap.add_argument("--extra_r2_py_stride", type=int, default=6)
     ap.add_argument("--extra_sync_every", type=int, default=48)
     ap.add_argument("--extra_role_gate", type=int, default=1)
@@ -234,8 +238,8 @@ def parse():
     # Kernels & Wall-Clock Controller
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--target_train_wall", type=float, default=3465.0)
-    ap.add_argument("--post_reserve_s", type=float, default=45.0)
+    ap.add_argument("--target_train_wall", type=float, default=8400.0)
+    ap.add_argument("--post_reserve_s", type=float, default=60.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -1223,7 +1227,11 @@ def main():
         v_x0_scale=float(args.v_x0_scale),
         v_x0_learnable=bool(args.v_x0_learnable),
         ar_reset_boundary=bool(args.ar_reset_boundary),
+        full_attn_period=int(args.full_attn_period),
         full_attn_offset=int(args.full_attn_offset),
+        use_lexmix_v=bool(args.use_lexmix_v),
+        ve_every=int(args.ve_every),
+        ve_bias_init=float(args.ve_bias_init),
         use_fourier=bool(args.use_fourier),
         fourier_near=int(args.fourier_near),
         fourier_nfreq=int(args.fourier_nfreq),

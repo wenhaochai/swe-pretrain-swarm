@@ -69,6 +69,8 @@ def _pre(M, blk, hidden_states, normed_blocks, messages, meta, x0=None):
             log_scale, same1, same2, same3,
             blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
         )
+    if getattr(blk, "has_ve", False) and x0 is not None:
+        v = blk._apply_lexmix_v(v, q_in, x0)
     return q, k, v, rel_states, sinks, q_in
 
 

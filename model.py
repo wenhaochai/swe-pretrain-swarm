@@ -106,7 +106,11 @@ CONFIG = dict(
     v_x0_scale=0.0,
     v_x0_learnable=False,
     ar_reset_boundary=True,
+    full_attn_period=6,
     full_attn_offset=5,
+    use_lexmix_v=False,
+    ve_every=3,
+    ve_bias_init=-3.0,
     use_fourier=False,
     fourier_near=64,
     fourier_nfreq=32,
@@ -1176,9 +1180,13 @@ class Block(nn.Module):
         D, H, KV, hd, I = c["hidden"], c["heads"], c["kv_heads"], c["head_dim"], c["inter"]
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         self.layer_idx = layer_idx
-        self.is_sliding = ((layer_idx % 6) != (int(c.get("full_attn_offset", 5)) % 6))
+        per = max(1, int(c.get("full_attn_period", 6)))
+        self.is_sliding = ((layer_idx % per) != (int(c.get("full_attn_offset", per - 1)) % per))
         self.is_loop_layer = (c["loop_num_passes"] > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
+        ve_every = max(1, int(c.get("ve_every", 3)))
+        self.has_ve = bool(c.get("use_lexmix_v", False)) and ((layer_idx + 1) % ve_every == 0)
+        self.ve_bias_init = float(c.get("ve_bias_init", -3.0))
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
@@ -1255,6 +1263,14 @@ class Block(nn.Module):
         self.gate_proj = nn.Linear(D, I, bias=False)
         self.up_proj = nn.Linear(D, I, bias=False)
         self.down_proj = nn.Linear(I, D, bias=False)
+        if self.has_ve:
+            self.ve_proj = nn.Linear(D, KV * hd, bias=False)
+            self.ve_gate_w = nn.Parameter(torch.zeros(1, KV, D))
+            self.ve_gate_b = nn.Parameter(torch.full((KV,), self.ve_bias_init))
+        else:
+            self.ve_proj = None
+            self.register_parameter("ve_gate_w", None)
+            self.register_parameter("ve_gate_b", None)
 
         if self.is_loop_layer:
             self.q_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
@@ -1326,6 +1342,9 @@ class Block(nn.Module):
                 self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
             )
 
+        if self.has_ve and x0 is not None:
+            v = self._apply_lexmix_v(v, q_in, x0)
+
         attn_out = self._run_attn(q, k, v, rel_states, sinks, doc_start, doc_end, cu_seqlens)
 
         a_f32 = _ATTN_POST(
@@ -1363,6 +1382,18 @@ class Block(nn.Module):
         elif self.mlp_res_scale != 1.0:
             m_f32 = m_f32 * self.mlp_res_scale
         return (residual + m_f32).to(dtype), normed_br
+
+    def _apply_lexmix_v(self, v: torch.Tensor, q_in: torch.Tensor, x0):
+        """BoundaryLexMixV: token-local gated RMS-normed lexical residual injection into V (`sr-31 #1cff6a2`)."""
+        if (not self.has_ve) or (x0 is None):
+            return v
+        dtype = v.dtype
+        ve_h = F.linear(x0.to(dtype), self.ve_proj.weight.to(dtype)).view(v.shape[0], self.KV, self.hd)
+        ve_h = unweighted_rms_norm_f32(ve_h, self.eps)
+        g_ve = torch.sigmoid(
+            F.linear(q_in.float(), self.ve_gate_w[0].float(), self.ve_gate_b.float())
+        ).unsqueeze(-1)
+        return unweighted_rms_norm_f32(((1.0 - g_ve) * v.float() + g_ve * ve_h).to(dtype), self.eps).to(dtype)
 
     def _run_attn(self, q, k, v, rel_states, sinks, doc_start, doc_end, cu_seqlens):
         if self.use_fourier:
@@ -1561,6 +1592,9 @@ class Inkling2Mini(nn.Module):
                 blk.mlp_x0_gate.fill_(float(blk.mlp_x0_scale))
             if blk.v_x0_gate is not None:
                 blk.v_x0_gate.fill_(float(blk.v_x0_scale))
+            if blk.ve_gate_w is not None:
+                blk.ve_gate_w.zero_()
+                blk.ve_gate_b.fill_(float(blk.ve_bias_init))
 
     def reset_parameters(self, seed: int = 1337):
         self.init_weights(seed=seed)
