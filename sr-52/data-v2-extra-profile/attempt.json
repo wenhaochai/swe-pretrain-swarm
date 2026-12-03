@@ -1,1 +1,50 @@
-{"claim":"8b2be2f","status":"prepared","official":false}
+{
+  "claim": "8b2be2f",
+  "status": "no_majority_phase",
+  "official": false,
+  "phase_order": [
+    "read_filter",
+    "encode",
+    "tag"
+  ],
+  "panels": [
+    {
+      "rank": 0,
+      "docs": 32,
+      "owned_rows_read": 58,
+      "long": 24,
+      "short_skip": 0,
+      "encoded": 1517619,
+      "tagged": 930133,
+      "seconds": [
+        0.5019050290211453,
+        0.243269654980395,
+        0.27503716800856637
+      ],
+      "fractions": [
+        0.4919615744830351,
+        0.2384501361174003,
+        0.2695882893995646
+      ]
+    },
+    {
+      "rank": 3,
+      "docs": 32,
+      "owned_rows_read": 52,
+      "long": 18,
+      "short_skip": 0,
+      "encoded": 1439540,
+      "tagged": 902885,
+      "seconds": [
+        0.510606605988869,
+        0.25734643002215307,
+        0.2804455250152387
+      ],
+      "fractions": [
+        0.48703482146049903,
+        0.2454662182769888,
+        0.2674989602625122
+      ]
+    }
+  ]
+}
