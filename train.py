@@ -188,6 +188,8 @@ def parse():
     ap.add_argument("--adaptive_multi_win", type=int, default=0)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--win_qmc", type=int, default=1,
+                    help="1=target-aligned Synthesis+Copy+Antecedent Weyl QMC >T window selection with 20% Turn-0 guard")
     ap.add_argument("--ctx_warmup", type=int, default=2048)
     ap.add_argument("--win_scoped_copy", type=int, default=1)
     ap.add_argument("--work_match_block", type=int, default=64)
@@ -1800,6 +1802,32 @@ class GoldenEpochResampler:
         return keep
 
 
+def build_qmc_utility_cs64(cats_mmap: np.ndarray) -> np.ndarray:
+    """Builds exact 64-token-block cumulative utility prefix sum (`int64`, ~18 MB for 150M tokens)."""
+    n = int(len(cats_mmap))
+    n_blk = (n + 63) >> 6
+    cs = np.zeros(n_blk + 1, dtype=np.int64)
+    if n <= 0:
+        return cs
+    u_lut = np.array([0, 0, 0, 0, 0, 0, 250, 60, 20], dtype=np.int32)
+    blk_sz = 1 << 20
+    b_pos = 0
+    acc = 0
+    for i0 in range(0, n, blk_sz):
+        sl = np.asarray(cats_mmap[i0 : min(n, i0 + blk_sz)], dtype=np.uint8)
+        u_sl = u_lut[np.minimum(sl, 8)]
+        rem = len(u_sl) & 63
+        if rem:
+            u_sl = np.pad(u_sl, (0, 64 - rem))
+        bsums = u_sl.reshape(-1, 64).sum(axis=1, dtype=np.int64)
+        nb = len(bsums)
+        c_part = np.cumsum(bsums, dtype=np.int64) + acc
+        cs[b_pos + 1 : b_pos + 1 + nb] = c_part
+        acc = int(c_part[-1])
+        b_pos += nb
+    return cs
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
@@ -1810,15 +1838,20 @@ def build_eval_aligned_bins(
     epoch: int = 0,
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
+    win_qmc: bool = False,
+    qmc_cs64: np.ndarray = None,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`).
-    When `win_jitter=True`, shifts `>T` window boundaries deterministically per-(session, epoch) to break
-    fixed `16,384`-stride boundary memorization across passes.
+    When `win_qmc=True`, selects `>T` windows via Target-Aligned Synthesis+Copy+Antecedent Golden-Ratio Weyl QMC
+    with a 20% Turn-0 (`lo=0`) anchor floor.
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
+    q_step = max(256, T // 8)
+    floor_u = max(50, (T >> 10) * 50)
+    n_cs = len(qmc_cs64) - 1 if qmc_cs64 is not None else 0
     full_bins = []
     short_segs = []
     ep_i = int(epoch)
@@ -1837,7 +1870,34 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            if win_jitter and ep_i >= 1 and (n - T) > 1:
+            if win_qmc and qmc_cs64 is not None and n_cs > 0:
+                z0 = (((hv + 1) * 0x9E3779B97F4A7C15) ^ ((ep_i + 1) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
+                z0 = ((z0 ^ (z0 >> 30)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+                if (z0 % 1000) < 200:
+                    lo = 0
+                else:
+                    cands = np.arange(0, n - T, q_step, dtype=np.int64)
+                    if len(cands) == 0 or int(cands[-1]) != (n - T):
+                        cands = np.append(cands, np.int64(n - T))
+                    sf_c = np.where(cands == 0, 0, np.minimum(warm, cands))
+                    b0 = np.clip((slo + cands) >> 6, 0, n_cs)
+                    bm = np.clip((slo + cands + sf_c) >> 6, 0, n_cs)
+                    b1 = np.clip((slo + cands + T) >> 6, 0, n_cs)
+                    sup_u = qmc_cs64[b1] - qmc_cs64[bm]
+                    warm_u = (qmc_cs64[bm] - qmc_cs64[b0]) >> 2
+                    wts = np.maximum(floor_u, floor_u + sup_u + warm_u)
+                    cdf = np.cumsum(wts, dtype=np.int64)
+                    u0 = ((hv * 2654435761) & 0xFFFFFFFF) / 4294967296.0
+                    u_qmc = (u0 + (ep_i + 1) * 0.6180339887498949) % 1.0
+                    ki = min(len(cands) - 1, int(np.searchsorted(cdf, int(u_qmc * float(cdf[-1])), side="right")))
+                    lo = int(cands[ki])
+                    if ep_i >= 1 and lo > 0 and (n - T) > 8:
+                        jit_r = max(1, min(q_step // 4, 1024))
+                        dj = int((z0 >> 16) % (2 * jit_r + 1)) - jit_r
+                        lo = max(1, min(n - T, lo + dj))
+                sf = 0 if lo == 0 else min(warm, lo)
+                full_bins.append([(s_idx, slo + lo, slo + lo + T, sf)])
+            elif win_jitter and ep_i >= 1 and (n - T) > 1:
                 z = (((hv + 1) * 0x9E3779B97F4A7C15) ^ ((ep_i + 1) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
                 z = ((z ^ (z >> 30)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
                 if (z & 3) == 0:
@@ -1975,6 +2035,8 @@ def pack_epoch_sharded_bins(
     layer_windows=None,
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
+    win_qmc: bool = False,
+    qmc_cs64: np.ndarray = None,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1986,6 +2048,7 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
+                win_qmc=win_qmc, qmc_cs64=qmc_cs64,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1997,6 +2060,7 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
+                        win_qmc=win_qmc, qmc_cs64=qmc_cs64,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2065,32 +2129,48 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
 
 
 def retag_window_copy_fast(ids_seg: np.ndarray, cats_seg: np.ndarray, eos_id: int, canon_lut: np.ndarray) -> np.ndarray:
-    """Recomputes `args_synth (6)` vs `args_copy (7)` strictly within the visible window slice `[0..L)`,
-    eliminating out-of-window `[slo..a_lo)` false `args_copy` discounts in shifted `>T` windows.
+    """Recomputes `args_synth (6)`, `args_copy (7)`, and `copy_src (8)` strictly within `[0..L)`,
+    eliminating out-of-window false `args_copy` discounts and phantom `copy_src` antecedents on `>T` slices.
     """
     L = len(ids_seg)
     n_eff = L - 1 if (L > 0 and int(ids_seg[L - 1]) == eos_id) else L
     out = cats_seg.copy()
     is_7 = out[:n_eff] == 7
-    if not np.any(is_7):
+    is_8 = out[:n_eff] == 8
+    if not np.any(is_7) and not np.any(is_8):
         return out
     out[:n_eff][is_7] = 6
     arg_pos = np.flatnonzero(out[:n_eff] == 6)
     arg_pos = arg_pos[arg_pos >= 1]
-    if len(arg_pos) > 0 and n_eff >= 2:
-        canon_ids = canon_lut[ids_seg[:n_eff]]
-        bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
-        i_arg = arg_pos - 1
-        arg_keys = bg_canon[i_arg]
-        uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
-        U = len(uniq_keys)
-        idx_c = np.searchsorted(uniq_keys, bg_canon)
-        hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
-        q_c = np.flatnonzero(hit_c)
-        first_q = np.full(U, n_eff + 1, dtype=np.int64)
+    if len(arg_pos) == 0 or n_eff < 2:
+        if np.any(is_8):
+            out[:n_eff][is_8] = 0
+        return out
+    canon_ids = canon_lut[ids_seg[:n_eff]]
+    bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
+    i_arg = arg_pos - 1
+    arg_keys = bg_canon[i_arg]
+    uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
+    U = len(uniq_keys)
+    idx_c = np.searchsorted(uniq_keys, bg_canon)
+    hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
+    q_c = np.flatnonzero(hit_c)
+    u_c = idx_c[q_c]
+    first_q = np.full(U, n_eff + 1, dtype=np.int64)
+    if len(q_c) > 0:
+        np.minimum.at(first_q, u_c, q_c)
+    out[arg_pos[first_q[inv_arg] < i_arg]] = 7
+    if np.any(is_8):
+        last_i_arg = np.full(U, -1, dtype=np.int64)
+        np.maximum.at(last_i_arg, inv_arg, i_arg)
+        occ_u = np.bincount(u_c, minlength=U)
+        rare_u = occ_u <= 24
+        src_win = np.zeros(n_eff, dtype=bool)
         if len(q_c) > 0:
-            np.minimum.at(first_q, idx_c[q_c], q_c)
-        out[arg_pos[first_q[inv_arg] < i_arg]] = 7
+            v_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
+            src_win[v_qc] = True
+            src_win[v_qc + 1] = True
+        out[:n_eff][is_8 & (~src_win)] = 0
     return out
 
 
@@ -2104,7 +2184,7 @@ def assemble_and_tag_bin_fast(
     offs: np.ndarray = None,
     canon_lut: np.ndarray = None,
 ):
-    """Zero-regex O(memcpy) bin assembly with optional exact window-scoped `args_copy` retagging on shifted slices."""
+    """Zero-regex O(memcpy) bin assembly with exact window-scoped `6/7/8` retagging on truncated `>T` slices."""
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
@@ -2114,7 +2194,9 @@ def assemble_and_tag_bin_fast(
         ids[pos:pos + L] = toks[a_lo:a_hi]
         if sf < L and s_idx >= 0:
             elig_tgt[pos + sf:pos + L] = True
-            if offs is not None and canon_lut is not None and a_lo > int(offs[s_idx, 0]):
+            if offs is not None and canon_lut is not None and (
+                a_lo > int(offs[s_idx, 0]) or a_hi < int(offs[s_idx, 1])
+            ):
                 c_full = retag_window_copy_fast(ids[pos:pos + L], cats_mmap[a_lo:a_hi], eos_id, canon_lut)
                 cats[pos + sf:pos + L] = c_full[sf:L]
             else:
@@ -2960,6 +3042,7 @@ def _run_main():
         cats_mmap, pretag_s = pretag_corpus_parallel(
             toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp
         )
+        qmc_cs64 = build_qmc_utility_cs64(cats_mmap) if int(args.win_qmc) else None
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
         # 4. Join overlapped metadata scan + Within-Repo PPS (pure fraction) + Unseen Holdout Split
@@ -3433,7 +3516,7 @@ def _run_main():
                 T_w = int(mdl.c["seq_len"])
                 eval_len = max(T_w, max_local_toks)
                 stride = max(1, T_w // 2)
-                max_wins = 1 if smoke_mode else 2
+                max_wins = 1 if smoke_mode else 8
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
                 local_docs = sorted_docs[rank::world]
                 W = mdl.lm_head.weight
@@ -3576,6 +3659,8 @@ def _run_main():
                     layer_windows=m_layer_windows,
                     win_jitter=bool(args.win_jitter),
                     adaptive_multi_win=bool(args.adaptive_multi_win),
+                    win_qmc=bool(args.win_qmc),
+                    qmc_cs64=qmc_cs64,
                 )
 
             epoch_cache = {}

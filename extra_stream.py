@@ -596,6 +596,99 @@ def _tag_doc_slice(tagger, ids: np.ndarray, lo: int, hi: int, eos_id: int) -> np
     return out
 
 
+def _retag_window_copy_fast(
+    ids_seg: np.ndarray, cats_seg: np.ndarray, eos_id: int, canon_lut: np.ndarray
+) -> np.ndarray:
+    """Recomputes `6/7/8` strictly inside `[0..L)` for truncated `>T` extra-stream windows."""
+    L = len(ids_seg)
+    n_eff = L - 1 if (L > 0 and int(ids_seg[L - 1]) == eos_id) else L
+    out = cats_seg.copy()
+    is_7 = out[:n_eff] == 7
+    is_8 = out[:n_eff] == 8
+    if not np.any(is_7) and not np.any(is_8):
+        return out
+    out[:n_eff][is_7] = 6
+    arg_pos = np.flatnonzero(out[:n_eff] == 6)
+    arg_pos = arg_pos[arg_pos >= 1]
+    if len(arg_pos) == 0 or n_eff < 2:
+        if np.any(is_8):
+            out[:n_eff][is_8] = 0
+        return out
+    ids64 = ids_seg[:n_eff].astype(np.int64, copy=False)
+    canon_ids = canon_lut[ids64]
+    bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
+    i_arg = arg_pos - 1
+    arg_keys = bg_canon[i_arg]
+    uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
+    U = len(uniq_keys)
+    idx_c = np.searchsorted(uniq_keys, bg_canon)
+    hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
+    q_c = np.flatnonzero(hit_c)
+    u_c = idx_c[q_c]
+    first_q = np.full(U, n_eff + 1, dtype=np.int64)
+    if len(q_c) > 0:
+        np.minimum.at(first_q, u_c, q_c)
+    out[arg_pos[first_q[inv_arg] < i_arg]] = 7
+    if np.any(is_8):
+        last_i_arg = np.full(U, -1, dtype=np.int64)
+        np.maximum.at(last_i_arg, inv_arg, i_arg)
+        occ_u = np.bincount(u_c, minlength=U)
+        rare_u = occ_u <= 24
+        src_win = np.zeros(n_eff, dtype=bool)
+        if len(q_c) > 0:
+            v_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
+            src_win[v_qc] = True
+            src_win[v_qc + 1] = True
+        out[:n_eff][is_8 & (~src_win)] = 0
+    return out
+
+
+_QMC_U_LUT = np.array([0, 0, 0, 0, 0, 0, 250, 60, 20], dtype=np.int32)
+
+
+def _select_qmc_offset(full_cats: np.ndarray, L: int, T: int, doc_seq: int, rank: int, wid: int) -> int:
+    """Target-aligned Synthesis+Copy+Antecedent Weyl QMC offset with 20% Turn-0 (`off=0`) guard."""
+    if L <= T:
+        return 0
+    z0 = (((doc_seq + 1) * 0x9E3779B97F4A7C15) ^ ((rank * 17 + wid + 1) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
+    z0 = ((z0 ^ (z0 >> 30)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    if (z0 % 1000) < 200:
+        return 0
+    n_b = len(full_cats)
+    if n_b < 64:
+        return int(((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0 * (L - T))
+    u_arr = _QMC_U_LUT[np.minimum(full_cats, 8)]
+    rem = n_b & 63
+    if rem:
+        u_arr = np.pad(u_arr, (0, 64 - rem))
+    cs64 = np.empty((len(u_arr) >> 6) + 1, dtype=np.int64)
+    cs64[0] = 0
+    np.cumsum(u_arr.reshape(-1, 64).sum(axis=1, dtype=np.int64), out=cs64[1:])
+    n_cs = len(cs64) - 1
+    q_step = max(256, T // 8)
+    warm = min(2048, T // 4)
+    floor_u = max(50, (T >> 10) * 50)
+    cands = np.arange(0, L - T, q_step, dtype=np.int64)
+    if len(cands) == 0 or int(cands[-1]) != (L - T):
+        cands = np.append(cands, np.int64(L - T))
+    sf_c = np.where(cands == 0, 0, np.minimum(warm, cands))
+    b0 = np.clip(cands >> 6, 0, n_cs)
+    bm = np.clip((cands + sf_c) >> 6, 0, n_cs)
+    b1 = np.clip((cands + T) >> 6, 0, n_cs)
+    sup_u = cs64[b1] - cs64[bm]
+    warm_u = (cs64[bm] - cs64[b0]) >> 2
+    wts = np.maximum(floor_u, floor_u + sup_u + warm_u)
+    cdf = np.cumsum(wts, dtype=np.int64)
+    u_qmc = ((doc_seq * _GOLDEN) + 0.13 * rank + 0.07 * wid) % 1.0
+    ki = min(len(cands) - 1, int(np.searchsorted(cdf, int(u_qmc * float(cdf[-1])), side="right")))
+    lo = int(cands[ki])
+    if lo > 0 and (L - T) > 8:
+        jit_r = max(1, min(q_step // 4, 1024))
+        dj = int((z0 >> 16) % (2 * jit_r + 1)) - jit_r
+        lo = max(1, min(L - T, lo + dj))
+    return lo
+
+
 def _run_outproc_worker(cfg_path: str) -> None:
     with open(cfg_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
@@ -739,11 +832,18 @@ def _run_outproc_worker(cfg_path: str) -> None:
             if L >= T:
                 if L == T:
                     off = 0
+                    w_ids = ids[:T].astype(np.int32, copy=True)
+                    w_cats = _tag_doc_slice(tagger, ids, 0, T, eos_id)
                 else:
-                    phase = ((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0
-                    off = int(phase * (L - T))
-                w_ids = ids[off : off + T].astype(np.int32, copy=True)
-                w_cats = _tag_doc_slice(tagger, ids, off, off + T, eos_id)
+                    n_body = L - 1 if (L > 0 and int(ids[-1]) == eos_id) else L
+                    full_cats = tagger.tag_session_slice(ids[:n_body], 0, n_body) if n_body > 0 else np.zeros(0, dtype=np.uint8)
+                    off = _select_qmc_offset(full_cats, L, T, doc_seq, rank, wid)
+                    w_ids = ids[off : off + T].astype(np.int32, copy=True)
+                    w_cats = np.zeros(T, dtype=np.uint8)
+                    c_hi = min(off + T, n_body)
+                    if c_hi > off:
+                        w_cats[: c_hi - off] = full_cats[off:c_hi]
+                    w_cats = _retag_window_copy_fast(w_ids, w_cats, eos_id, canon_lut)
                 w_elig = np.ones(T, dtype=np.uint8)
                 if off > 0:
                     sf = min(2048, T // 4)
