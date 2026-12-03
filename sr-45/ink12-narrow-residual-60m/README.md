@@ -46,3 +46,12 @@ The official question is whether the narrower model trains enough extra tokens i
 | 19 | 3.27865 | 3.27051 | −0.00814 [−0.02063,+0.00131] | 25/32 |
 
 Both pooled point estimates favor disabling the auxiliary losses, but neither interval excludes zero. They measure repository variation conditional on each fit, not training-seed variation. This is one short-context train-only panel; the production token cap, sparsity of tool targets and number of steps per hour differ. No H100 timing measurement or change to the original staged width comparison.
+
+**Does the equal-update width penalty persist at 96 updates?** Seed 7, block 3, aligned heads, native width-scaled LR, same train fixture. Fit D128/I384 from scratch; compare with frozen D112/I336. Both raw-final exports passed `checks/verify_native_width.py`: 96 updates, 49,152 tokens, matching geometry except width/FFN, tokenizer bytes, selection/probe summaries and 13 samples of the width-scaled schedule. Original and disjoint transfer panel hashes and frozen D112 scores reproduced.
+
+| Panel (32 repos each) | D128 | D112 | D112 − D128, paired repo-bootstrap 95% | Repos favoring D112 |
+|---|---:|---:|---:|---:|
+| Original (16,736 bytes) | 2.96764 | 2.96099 | −0.00665 [−0.02546, +0.01240] | 18 |
+| Transfer (13,584 bytes) | 3.07170 | 3.06600 | −0.00570 [−0.02517, +0.01318] | 20 |
+
+The +0.02187 original-panel narrowing penalty at 48 updates was not seen at this seed’s separately scheduled 96-update endpoint. Neither 96-step interval establishes a winner. These are local tool-argument BPBs on held-out training repos, not a within-trajectory crossover, training-seed uncertainty or H100 throughput measurement. Keep the staged D896 width run unchanged.
