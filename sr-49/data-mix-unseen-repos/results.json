@@ -1,0 +1,41 @@
+{
+  "excluded_old_repos": 56,
+  "held_repos": 56,
+  "transitions": 1466874,
+  "rows": [
+    {
+      "seed": 101,
+      "pooled": 0.00022367140465089793,
+      "equal_repo": -0.0010906898233678547
+    },
+    {
+      "seed": 202,
+      "pooled": -0.00025575993669717305,
+      "equal_repo": -0.0016571826808743715
+    },
+    {
+      "seed": 303,
+      "pooled": 0.0009873088589533985,
+      "equal_repo": -0.0008650758925536943
+    },
+    {
+      "seed": 404,
+      "pooled": 0.0009443781139096306,
+      "equal_repo": -0.0008375153809628069
+    },
+    {
+      "seed": 505,
+      "pooled": 0.0007880005683506991,
+      "equal_repo": -0.0008467448862037776
+    }
+  ],
+  "aggregate": {
+    "pooled": 0.0005375198018334907,
+    "equal_repo": -0.0010594417327925009,
+    "improved": 36,
+    "loo_min": 0.0002003689789698729,
+    "loo_max": 0.0007362165205336358
+  },
+  "gate": false,
+  "scope": "New held TRAIN repos, same fitted models. Internal argument-byte transitions, not official Dev BPB."
+}
