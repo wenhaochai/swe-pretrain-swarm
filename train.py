@@ -2295,6 +2295,7 @@ class StageLoader:
     def _run(self):
         lane_ep = [self._cur_ep] * self.bl
         lane_pos = [self.ep_step] * self.bl
+        mb_seq = (self._cur_ep * 1000003 + self.ep_step) * self.bl
         prim_bins_scheduled = 0
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
@@ -2313,8 +2314,10 @@ class StageLoader:
                     break
 
                 for j in range(self.bl):
+                    cur_mb_seq = mb_seq
+                    mb_seq += 1
                     w_extra = None
-                    if self.extra_stream is not None and self.extra_stream.should_use_extra():
+                    if self.extra_stream is not None and self.extra_stream.should_use_extra(cur_mb_seq):
                         w_extra = self.extra_stream.try_pop_window(T)
                     if w_extra is not None:
                         ids_1d, cats_1d, elig_1d = w_extra

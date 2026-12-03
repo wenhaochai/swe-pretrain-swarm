@@ -854,7 +854,7 @@ class ExtraWindowStream:
         self._max_T = max(int(target_T), int(max_window_T) if int(max_window_T) > 0 else int(target_T))
         self._cap = max(16, int(max_queue))
         self._lock = threading.Lock()
-        self._rng = np.random.default_rng(self.seed + 7919 * (self.rank + 1))
+        self._rng = np.random.default_rng(self.seed + 7919)
 
         self.wins_popped = 0
         self.wins_missed = 0
@@ -1004,12 +1004,18 @@ class ExtraWindowStream:
                 for rg in self._rings:
                     rg["ctrl"][2] = T
 
-    def should_use_extra(self) -> bool:
+    def should_use_extra(self, seq_idx=None) -> bool:
         p = self._p_extra
         if not self.enabled or p <= 0.0:
             return False
         if p >= 1.0:
             return True
+        if seq_idx is not None:
+            z = (int(seq_idx) + int(self.seed) * 0x9E3779B97F4A7C15 + 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+            z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+            z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+            z = (z ^ (z >> 31)) & 0xFFFFFFFFFFFFFFFF
+            return (float(z >> 11) * (1.0 / float(1 << 53))) < p
         return float(self._rng.random()) < p
 
     def try_pop_window(self, T: int):
