@@ -1,5 +1,5 @@
-Hypothesis #20ff4a0: same-resolution sibling sampling improvement repeats on an entirely different repo panel.
-Last official: job 2, 15m stock v1 reference, queued; no score yet; expected valid within 900s.
-Use next 64/32 repo split, new tokenizer and model fits; reserve all 96 discovery repos. Seeds 83/149.
-Result: mean change -0.024487 BPB; both seeds improved, and both equal-repo comparisons had the same sign.
-Next: await valid matched control; recheck reference and prepared sr-52/data-v1-sibling-strata archive before official comparison.
+Hypothesis #ba3bd8c: same-task sibling gains exceed a different argument window from the primary.
+Last official job 2: 15m stock reference queued; expected valid control, no score yet.
+Three matched arms on the TRAIN replication panel, two new seeds, change only incremental draws.
+Require sibling minus alternate negative both seeds and mean <= -0.005; not an official test.
+Next: run scratch screen; reserve next official slot for staged treatment once control is valid.
