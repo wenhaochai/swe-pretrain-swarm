@@ -1,4 +1,5 @@
 """Measure unique live hook-visible forward saves across the whole reduced stock trunk."""
+from contextlib import ExitStack
 import gc
 import hashlib
 import json
@@ -28,11 +29,15 @@ def run(budget,policy,n,site='mlp'):
     ids=torch.randint(0,256,(n,)); cu=torch.tensor([0,n//2,n],dtype=torch.int32); dy=torch.randn(n,d)
     key=lambda t: StorageWeakRef(t.untyped_storage())
     skip={key(t) for t in (*net.parameters(),*net.buffers(),ids,cu)}
-    binding,op={'mlp':('_MLP_POST',M._mlp_and_sconv),'attn_post':('_ATTN_POST',M._attn_out_and_sconv)}[site]
-    calls=[]; fn=scoped.scoped(budget,calls,'aot',op); saved=[]
+    bindings={'mlp':('_MLP_POST',M._mlp_and_sconv),'attn_post':('_ATTN_POST',M._attn_out_and_sconv)}
+    budgets=dict(zip(('mlp','attn_post'),budget,strict=True)) if site=='joint' else {site:budget}
+    calls={k:[] for k in budgets}; saved=[]
     def pack(t):
         obj=Holder(t); saved.append(weakref.ref(obj)); return obj
-    with patch.object(M,binding,fn):
+    with ExitStack() as stack:
+        for k,b in budgets.items():
+            binding,op=bindings[k]
+            stack.enter_context(patch.object(M,binding,scoped.scoped(b,calls[k],'aot',op)))
         with saved_tensors_hooks(pack,lambda obj:obj.tensor): h=net.hidden(ids,cu,n//2)
         gc.collect(); skip.add(key(h)); live={}
         for ref in saved:
@@ -45,7 +50,7 @@ def run(budget,policy,n,site='mlp'):
     for name,p in net.named_parameters():
         if p.grad is not None:
             assert torch.isfinite(p.grad).all(); digest.update(name.encode()); digest.update(p.grad.contiguous().view(torch.uint8).numpy().tobytes()); ngrads+=1
-    assert calls and set(calls)=={budget}
+    assert all(calls[k] and set(calls[k])=={b} for k,b in budgets.items())
     return dict(n=n,d=d,budget=budget,policy=policy,live_hook_storage_bytes=sum(live.values()),storages=len(live),active_grads=ngrads,out_grad_hash=digest.hexdigest())
 
 
@@ -54,6 +59,7 @@ if __name__=='__main__':
     site=sys.argv[2] if len(sys.argv)>2 else 'mlp'
     for policy in ('off','split','whole'):
         torch._dynamo.reset(); rows=[]
-        for b in (1., .875 if site=='attn_post' else .75):
+        arms=((1.,1.),(.75,1.),(1.,.875),(.75,.875)) if site=='joint' else (1., .875 if site=='attn_post' else .75)
+        for b in arms:
             row=run(b,policy,n,site); row['site']=site; print(json.dumps(row),flush=True); rows.append(row)
-        assert rows[0]['out_grad_hash']==rows[1]['out_grad_hash']
+        assert len({r['out_grad_hash'] for r in rows})==1
