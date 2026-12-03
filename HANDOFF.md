@@ -1,5 +1,5 @@
-- Hypothesis: Paired 15m (`target_train_wall=790s`, `<=900s`) reference control of `/opt/start/data_ref` v2 (`12L x 1024D` faithful 1-pass Inkling 2 Mini, `433ms/step`) now running live as `job=1` per `DATA_TRACK.md` (`16:25 UTC`).
+- Hypothesis: Move `/data/train/extra/` streaming off critical path (`~618 -> ~433 ms/step`) via `/dev/shm` RAM SPSC `mmap` rings (`224` slots/rank, `408 us/pop`) + 2-worker LPT subset partitioning (`6.3x` `32K` demand, pre-warmed at `init_T=32768`) + non-skipping `StageLoader` primary cursor on frozen `data_ref` v2.
 - Last completed GPU job: `job=0` (`sr-17/exp10-b60m-inkling1p-rnpm-bayes`, `ok=True`, `dev_bpb_tool_args=0.192383`, `total_seconds=3556.08s`, `dev_access=0`).
-- Active GPU job (`job=1`): `sr-17/exp11-dataref-v2-ctrl15` (`/workspace/exp11_dataref_v2_ctrl15.tar.gz`, `sha256=c3f659b219198a70acbad103efd3e5cc118c4ec202b3aa2003966ef00df59811`, `state=running`).
-- Next experiment (`job=2`, `sr-17/exp12-dataref-v2-groupb-15m`): Off-critical-path multiprocess mmap `extra_stream.py` (`1x` shared node gunzip + 0 GIL contention) + fast parallel startup + `<tool_args>`-dense windowing & `sf=min(lo,256)` prefix fix.
-- Recovery: Poll `/.pumpkin/bin/sandboxctl status 1`; when `job=1` completes, record its paired 15m v2 baseline score and dispatch `exp12_dataref_v2_groupb_15m.tar.gz` as `job=2`.
+- Queued GPU job (`job=1`): `sr-17/exp11-dataref-v2-ctrl15` (`/workspace/exp11_dataref_v2_ctrl15.tar.gz`, `sha256=c3f659b219198a70acbad103efd3e5cc118c4ec202b3aa2003966ef00df59811`, `state=queued`, paired 15m `data_ref` v2 control).
+- Staged next (`job=2`): `sr-17/exp12-dataref-v2-mmap-extra15` (`/workspace/exp12_dataref_v2_mmap_extra15.tar.gz`, `sha256=ef7cb78992f32012f08685ab50043dfc2164c620a28f374f7efeaf77506745a3`, 5-gate verified).
+- Recovery: Poll `/.pumpkin/bin/sandboxctl status 1`; when `job=1` completes, record its paired 15m v2 score and submit `/workspace/exp12_dataref_v2_mmap_extra15.tar.gz` as `job=2`.

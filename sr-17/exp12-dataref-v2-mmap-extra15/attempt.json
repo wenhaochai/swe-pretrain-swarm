@@ -1,0 +1,9 @@
+{
+  "agent": "sr-17",
+  "branch": "sr-17/exp12-dataref-v2-mmap-extra15",
+  "submission_sha256": "ef7cb78992f32012f08685ab50043dfc2164c620a28f374f7efeaf77506745a3",
+  "dev_bpb": null,
+  "status": "staged_next",
+  "notes": "[B][15m] Paired 15-minute (target_train_wall=790s) Group-B screen on frozen /opt/start/data_ref v2 (Builds-on: sr-17/exp11-dataref-v2-ctrl15@d0af5919e; 12/12 trunk/kernel/optim files SHA256-identical to data_ref v2). Moves /data/train/extra/ streaming 100% off the critical path via /dev/shm RAM SPSC mmap ring buffers (224 slots/rank, 408 us/pop vs 16.4 ms GPFS / ~185 ms GIL stall) + 2-worker LPT subset partitioning (3.67 32K windows/s/rank = 6.3x GPU demand at p=0.30, pre-warmed at init_T=32768 before kernel warmup) + non-skipping StageLoader primary cursor + bit-exact startup acceleration. Passed all 5 pre-submission gates (8-rank Gloo DDP [0]*8, zero /dev/shm leaks, Spec 8.2 inference_mode causal+stateless, nanotb.score --stateless, check_submission).",
+  "job": null
+}

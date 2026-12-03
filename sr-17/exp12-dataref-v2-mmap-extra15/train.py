@@ -5,16 +5,47 @@ kernels (`inkling_attn_fused` SPLIT_FAR, `inkling_attnres_v2`, `inkling_sconv`, 
 + Dataset-Agnostic Pass-Gated `/data/train/extra/` Streaming (`extra_stream.py`).
 """
 import os
+import shutil
 
-# Compliance Fix #5 + Cause N4: Per-rank isolated /tmp TMPDIR & JIT caches BEFORE `import tempfile, torch, triton`
+# Compliance Fix #5 + Cause N4: Per-rank isolated RAM-backed /dev/shm (fallback /tmp) TMPDIR & JIT caches
+# BEFORE `import tempfile, torch, triton, tokenizers`, plus cgroup-aware RAYON_NUM_THREADS to prevent
+# 80-thread spin-barrier thrashing during Rust BPE `train_from_iterator`.
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
+_jit_parent = "/tmp"
+try:
+    if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK) and shutil.disk_usage("/dev/shm").free > (16 << 30):
+        _jit_parent = "/dev/shm"
+except Exception:
+    pass
+_jit_root = f"{_jit_parent}/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
 os.makedirs(f"{_jit_root}/tmp", mode=0o755, exist_ok=True)
 os.environ["TMPDIR"] = f"{_jit_root}/tmp"
 os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
 os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+if "RAYON_NUM_THREADS" not in os.environ:
+    _eff_cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
+    try:
+        if os.path.isfile("/sys/fs/cgroup/cpu.max"):
+            with open("/sys/fs/cgroup/cpu.max", "r", encoding="utf-8") as _fc:
+                _parts = _fc.read().strip().split()
+                if len(_parts) >= 2 and _parts[0] != "max":
+                    _q, _p = int(_parts[0]), max(1, int(_parts[1]))
+                    if _q > 0:
+                        _eff_cpus = min(_eff_cpus, max(1, _q // _p))
+        elif os.path.isfile("/sys/fs/cgroup/cpu/cpu.cfs_quota_us") and os.path.isfile("/sys/fs/cgroup/cpu/cpu.cfs_period_us"):
+            with open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "r", encoding="utf-8") as _fq:
+                _q = int(_fq.read().strip())
+            with open("/sys/fs/cgroup/cpu/cpu.cfs_period_us", "r", encoding="utf-8") as _fp:
+                _p = max(1, int(_fp.read().strip()))
+            if _q > 0:
+                _eff_cpus = min(_eff_cpus, max(1, _q // _p))
+    except Exception:
+        pass
+    _r_cap = 16 if _local_rank_env == "0" else 8
+    os.environ["RAYON_NUM_THREADS"] = str(max(4, min(_r_cap, _eff_cpus)))
 
 import argparse
 import collections
@@ -26,7 +57,6 @@ import json
 import math
 import queue
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -784,6 +814,8 @@ def fit_copy_tokenizer(
                     sys_counts[body] += 1
                     if len(sys_sample_texts) < 4:
                         sys_sample_texts.append(pref + "<|eot_id|>\nhello")
+    if callable(extra_gz_paths):
+        extra_gz_paths = extra_gz_paths()
     if extra_gz_paths and ES is not None:
         eot_s = "<|eot_id|>"
         hdr_s = M.SYSTEM_HEADER
@@ -1153,7 +1185,7 @@ class ToolArgsTokenTagger:
 
                 if body_end > c_start:
                     body_ids = ids_no_eos[c_start:body_end]
-                    b_raw = b"".join(pb[int(t)] for t in body_ids)
+                    b_raw = b"".join(map(pb.__getitem__, body_ids.tolist()))
                     lens = pb_lens[body_ids]
                     ends = np.cumsum(lens, dtype=np.int64)
                     last_b = ends - 1
@@ -1273,21 +1305,34 @@ def pretag_corpus_parallel(
     bounds = np.linspace(0, n_docs, world + 1, dtype=np.int64)
     d0, d1 = int(bounds[rank]), int(bounds[rank + 1])
     if d1 > d0 and total_toks > 0:
+        n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
+        n_thr = max(1, min(4, n_cpu // max(1, world)))
+
+        def _tag_one_doc(s_idx: int):
+            slo, shi = int(offs[s_idx, 0]), int(offs[s_idx, 1])
+            L = shi - slo
+            if L <= 0:
+                return None
+            has_eos = int(toks[shi - 1]) == eos_id
+            ids_no_eos = np.asarray(toks[slo : shi - int(has_eos)], dtype=np.int64)
+            return tagger.tag_session_slice(ids_no_eos, 0, L)
+
         fd_out = os.open(cats_path, os.O_WRONLY)
+        tag_pool = ThreadPoolExecutor(max_workers=n_thr) if n_thr > 1 else None
         try:
             buf_parts = []
             buf_start = int(offs[d0, 0])
             buf_bytes = 0
-            for s_idx in range(d0, d1):
-                slo, shi = int(offs[s_idx, 0]), int(offs[s_idx, 1])
-                L = shi - slo
-                if L <= 0:
+            it_res = (
+                tag_pool.map(_tag_one_doc, range(d0, d1), chunksize=16)
+                if tag_pool is not None
+                else map(_tag_one_doc, range(d0, d1))
+            )
+            for c_arr in it_res:
+                if c_arr is None:
                     continue
-                has_eos = int(toks[shi - 1]) == eos_id
-                ids_no_eos = np.asarray(toks[slo:shi - int(has_eos)], dtype=np.int64)
-                c_arr = tagger.tag_session_slice(ids_no_eos, 0, L)
                 buf_parts.append(c_arr)
-                buf_bytes += L
+                buf_bytes += len(c_arr)
                 if buf_bytes >= (8 << 20):
                     raw_b = np.concatenate(buf_parts).tobytes()
                     os.pwrite(fd_out, raw_b, buf_start)
@@ -1298,6 +1343,8 @@ def pretag_corpus_parallel(
                 raw_b = np.concatenate(buf_parts).tobytes()
                 os.pwrite(fd_out, raw_b, buf_start)
         finally:
+            if tag_pool is not None:
+                tag_pool.shutdown(wait=True)
             os.close(fd_out)
 
     if use_ddp:
@@ -2135,6 +2182,8 @@ class StageLoader:
         self.ep_step = min(n_ep_steps - 1, max(0, int(round(float(start_frac) * n_ep_steps))))
         self._init_ep = self._cur_ep
         self._init_ep_step = self.ep_step
+        _init_cur = (self._init_ep, float(self.ep_step) / float(n_ep_steps))
+        self._consumed_cursor = _init_cur
 
         self._pin = torch.cuda.is_available()
         self._slots = []
@@ -2148,6 +2197,7 @@ class StageLoader:
                 "cat": torch.empty(self.N_loc, dtype=torch.uint8, pin_memory=self._pin),
                 "val": torch.empty(self.N_loc, dtype=torch.bool, pin_memory=self._pin),
                 "evt": torch.cuda.Event() if self._pin else None,
+                "after_cursor": _init_cur,
             })
 
         self.free_q = queue.Queue(maxsize=self.RING_DEPTH)
@@ -2206,6 +2256,10 @@ class StageLoader:
         n_st = max(1, n_pad // self.B)
         return ep, pos / float(n_st)
 
+    def consumed_cursor(self):
+        """Exact `(cur_ep, ep_frac)` of the primary `/data/train` stream after the last consumed batch."""
+        return self._consumed_cursor
+
     def start(self):
         if not self._started:
             self._init_ep = self._cur_ep
@@ -2227,7 +2281,7 @@ class StageLoader:
 
     def _run(self):
         ep = self._cur_ep
-        pos = self.ep_step
+        prim_idx = self.ep_step * self.bl
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
@@ -2245,11 +2299,7 @@ class StageLoader:
                     break
 
                 self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
+                n_prim_ep = max(1, self.n_ep_steps * self.bl)
                 for j in range(self.bl):
                     w_extra = None
                     if self.extra_stream is not None and self.extra_stream.should_use_extra():
@@ -2257,15 +2307,28 @@ class StageLoader:
                     if w_extra is not None:
                         ids_1d, cats_1d, elig_1d = w_extra
                     else:
-                        b_idx = int(self._perm[base + j])
+                        if prim_idx >= n_prim_ep:
+                            ep += 1
+                            prim_idx = 0
+                            self._load_epoch(ep)
+                            n_prim_ep = max(1, self.n_ep_steps * self.bl)
+                        step_pos = prim_idx // self.bl
+                        sub_j = prim_idx % self.bl
+                        b_idx = int(self._perm[step_pos * self.B + self.lo + sub_j])
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
                         )
+                        prim_idx += 1
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
                     elig_2d[j] = elig_1d
                 tgt_flat, cat_tgt_flat, valid_flat = build_dense_targets(ids_2d, cats_2d, elig_2d, self.eos_id)
                 cu_np, mx, pos_np, dk_np = M.doc_boundaries_and_pos_np(ids_2d, eos_id=self.eos_id)
+
+                if prim_idx >= n_prim_ep:
+                    after_cur = (ep + 1, 0.0)
+                else:
+                    after_cur = (ep, float(prim_idx) / float(n_prim_ep))
 
                 # Pure NumPy writes into pre-pinned CPU slot — ZERO CUDA API calls in bg thread!
                 sl = self._slots[slot_idx]
@@ -2277,6 +2340,7 @@ class StageLoader:
                 sl["tgt"].numpy()[:] = tgt_flat
                 sl["cat"].numpy()[:] = cat_tgt_flat
                 sl["val"].numpy()[:] = valid_flat
+                sl["after_cursor"] = after_cur
 
                 item = (slot_idx, cu_len, mx)
                 while not self._stop_evt.is_set():
@@ -2285,7 +2349,6 @@ class StageLoader:
                         break
                     except queue.Full:
                         continue
-                pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -2304,6 +2367,7 @@ class StageLoader:
             raise item
         slot_idx, cu_len, mx = item
         sl = self._slots[slot_idx]
+        self._consumed_cursor = sl["after_cursor"]
         if device.type == "cuda":
             out = (
                 sl["ids"].to(device, non_blocking=True),
@@ -2849,15 +2913,24 @@ def _run_main():
         extra_disc_pre = None
         tok_err_bcast = [None]
         if rank == 0:
+            _disc_pool = None
             try:
                 os.makedirs(args.out, exist_ok=True)
+                _disc_fut = None
                 if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
-                    try:
-                        extra_disc_pre = ES.auto_discover_subsets(train_dir)
-                    except Exception:
-                        traceback.print_exc()
-                        extra_disc_pre = None
-                extra_gz_p = list((extra_disc_pre or {}).get("paths", {}).values())
+                    _disc_pool = ThreadPoolExecutor(max_workers=1)
+                    _disc_fut = _disc_pool.submit(ES.auto_discover_subsets, train_dir)
+
+                def _resolve_extra_gz():
+                    nonlocal extra_disc_pre
+                    if _disc_fut is not None:
+                        try:
+                            extra_disc_pre = _disc_fut.result()
+                        except Exception:
+                            traceback.print_exc()
+                            extra_disc_pre = None
+                    return list((extra_disc_pre or {}).get("paths", {}).values())
+
                 tok_out_tmp = os.path.join(args.out, "custom_tok.json")
                 ctok = fit_copy_tokenizer(
                     src_toks, src_offs, src_dec,
@@ -2868,12 +2941,15 @@ def _run_main():
                     slice_toks=args.tok_fit_slice_toks,
                     max_mb=args.tok_fit_max_mb,
                     tc_frac=args.tok_fit_tc_frac,
-                    extra_gz_paths=extra_gz_p,
+                    extra_gz_paths=_resolve_extra_gz,
                 )
                 ctok.save(tok_out_tmp)
             except BaseException as exc:
                 traceback.print_exc()
                 tok_err_bcast = [repr(exc)]
+            finally:
+                if _disc_pool is not None:
+                    _disc_pool.shutdown(wait=True)
         if use_ddp:
             dist.broadcast_object_list(tok_err_bcast, src=0)
         if tok_err_bcast[0] is not None:
@@ -3845,6 +3921,48 @@ def _run_main():
                     )
                 return loss_main, st
 
+            # Pre-warm detached `/dev/shm` SPSC `ExtraWindowStream` BEFORE kernel warmup directly at the stage `T`
+            # active at `extra_start_frac` (`32768`), so all `224` slots/rank fill off-critical-path with zero Stage-1 wipe.
+            extra_stream = None
+            extra_stopped = False
+            max_stage_T = max(int(T_s) for T_s, _, _ in stages)
+            extra_init_T = int(stages[-1][0])
+            for _T_st, _, _end_st in stages:
+                if float(args.extra_start_frac) < float(_end_st):
+                    extra_init_T = int(_T_st)
+                    break
+            if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+                _es = ES.ExtraWindowStream(
+                    train_dir=train_dir,
+                    ctok=ctok,
+                    tagger=tagger,
+                    rank=rank,
+                    world=world,
+                    seed=m_seed + 31337,
+                    subsets=str(args.extra_subsets),
+                    discovered_info=extra_disc_info,
+                    exclude_repos_canon=exclude_repos_canon,
+                    max_queue=224,
+                    target_T=extra_init_T,
+                    max_T=max_stage_T,
+                    require_res1=bool(args.extra_require_res1),
+                    require_think=bool(args.extra_require_think),
+                    lang_sorted_stride=int(args.extra_stride),
+                    n_workers=int(args.extra_workers),
+                )
+                if _es.start():
+                    ex_p0 = 0.0 if float(args.extra_start_frac) > 0.0 else float(args.extra_p_max)
+                    _es.set_prob(ex_p0)
+                    extra_stream = _es
+                    if rank == 0:
+                        print(
+                            f"[extra {arm_name}] pre-warming /dev/shm SPSC subsets={args.extra_subsets}({_es.schedule_summary()}) "
+                            f"init_T={extra_init_T} slots=224 start={args.extra_start_frac} ramp={args.extra_ramp_frac} "
+                            f"p_max={args.extra_p_max} anneal=[{args.extra_anneal_start},{args.extra_anneal_end}] "
+                            f"workers={args.extra_workers} excl_repos={len(exclude_repos_canon)}",
+                            flush=True,
+                        )
+
             # Unclocked kernel/allocator warmup across distinct per-rank token shapes (`N_s = (B_s // world) * T_s`)
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
@@ -3881,38 +3999,6 @@ def _run_main():
             cur_T, cur_B, cur_end_frac = stages[0]
             base_bt = float(max(1, cur_T * cur_B))
             cur_batch_mult = 1.0
-            extra_stream = None
-            extra_stopped = False
-            if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
-                _es = ES.ExtraWindowStream(
-                    train_dir=train_dir,
-                    ctok=ctok,
-                    tagger=tagger,
-                    rank=rank,
-                    world=world,
-                    seed=m_seed + 31337,
-                    subsets=str(args.extra_subsets),
-                    discovered_info=extra_disc_info,
-                    exclude_repos_canon=exclude_repos_canon,
-                    max_queue=40,
-                    target_T=cur_T,
-                    require_res1=bool(args.extra_require_res1),
-                    require_think=bool(args.extra_require_think),
-                    lang_sorted_stride=int(args.extra_stride),
-                    n_workers=int(args.extra_workers),
-                )
-                if _es.start():
-                    ex_p0 = 0.0 if float(args.extra_start_frac) > 0.0 else float(args.extra_p_max)
-                    _es.set_prob(ex_p0)
-                    extra_stream = _es
-                    if rank == 0:
-                        print(
-                            f"[extra {arm_name}] started subsets={args.extra_subsets}({_es.schedule_summary()}) "
-                            f"start={args.extra_start_frac} ramp={args.extra_ramp_frac} p_max={args.extra_p_max} "
-                            f"anneal=[{args.extra_anneal_start},{args.extra_anneal_end}] "
-                            f"workers={args.extra_workers} excl_repos={len(exclude_repos_canon)}",
-                            flush=True,
-                        )
             loader = StageLoader(
                 toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
@@ -4208,7 +4294,12 @@ def _run_main():
                         last_sync_step = step
                         t_frac_next = elapsed_s / max(1.0, m_budget_s)
                     if t_frac_next >= cur_end_frac:
-                        ep_next, frac_next = loader.cursor_state(stage_steps)
+                        ep_next, frac_next = loader.consumed_cursor()
+                        if use_ddp:
+                            cur_sync_t = torch.tensor([float(ep_next), float(frac_next)], dtype=torch.float64, device=device)
+                            dist.broadcast(cur_sync_t, src=0)
+                            ep_next = int(round(float(cur_sync_t[0].item())))
+                            frac_next = float(cur_sync_t[1].item())
                         stg_dt = max(1e-6, elapsed_s - stage_start_s)
                         stage_log.append({
                             "stage": cur_stage_idx + 1,
@@ -4226,7 +4317,9 @@ def _run_main():
                         cur_batch_mult = float(cur_T * cur_B) / base_bt
                         stage_steps = 0
                         stage_start_s = elapsed_s
-                        if extra_stream is not None and not extra_stopped:
+                        if extra_stream is not None and not extra_stopped and (
+                            t_frac_next >= float(args.extra_start_frac) - 0.02 or cur_T == extra_init_T
+                        ):
                             extra_stream.set_target_T(cur_T)
                         loader = StageLoader(
                             toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
@@ -4588,6 +4681,11 @@ def _run_main():
     finally:
         if loader is not None:
             loader.stop()
+        if ES is not None and hasattr(ES, "cleanup_all"):
+            try:
+                ES.cleanup_all()
+            except Exception:
+                pass
         if device.type == "cuda":
             try:
                 torch.cuda.synchronize()
