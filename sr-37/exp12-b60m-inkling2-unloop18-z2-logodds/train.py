@@ -141,7 +141,7 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.78)
+    ap.add_argument("--wsd_decay", type=float, default=0.22)
     ap.add_argument("--decay_shape", type=str, default="linear", choices=("linear", "1-sqrt", "air"))
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
@@ -166,6 +166,7 @@ def parse():
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE + Runtime SystemBodyMacro (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--sys_body_macro", type=int, default=1)
+    ap.add_argument("--sys_macro_strip_bpe", type=int, default=0)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
@@ -201,10 +202,10 @@ def parse():
     ap.add_argument("--conj_end", type=float, default=0.92)
     ap.add_argument("--unbiased_mtp", type=int, default=0)
     ap.add_argument("--swa_enable", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.85)
+    ap.add_argument("--swa_start", type=float, default=0.80)
     ap.add_argument("--swa_every", type=int, default=8)
     ap.add_argument("--pema_enable", type=int, default=1)
-    ap.add_argument("--pema_start", type=float, default=0.85)
+    ap.add_argument("--pema_start", type=float, default=0.80)
     ap.add_argument("--pema_gamma", type=float, default=3.50)
     ap.add_argument("--pema_every", type=int, default=4)
     ap.add_argument("--temp_cal", type=int, default=1)
@@ -225,8 +226,8 @@ def parse():
     ap.add_argument("--extra_repo_pps_cap", type=int, default=8)
     ap.add_argument("--extra_mix_prob", type=float, default=0.50)
     ap.add_argument("--extra_min_primary_epochs", type=float, default=0.85)
-    ap.add_argument("--extra_anneal_start", type=float, default=0.70)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.85)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.62)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.78)
     ap.add_argument("--extra_only_res1", type=int, default=1)
     ap.add_argument("--extra_require_think", type=int, default=1)
     ap.add_argument("--extra_py_stride", type=int, default=2)
@@ -655,6 +656,7 @@ def fit_copy_tokenizer(
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
     use_sys_macro: bool = True,
+    strip_sys_macro_bpe: bool = False,
     extra_root: str = "",
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
@@ -793,7 +795,7 @@ def fit_copy_tokenizer(
     chunks = []
     for s in texts:
         sc = s
-        if sys_body_set:
+        if strip_sys_macro_bpe and sys_body_set:
             start_sh = sc.find(M.SYSTEM_HEADER)
             if 0 <= start_sh <= 64:
                 b_cand = _extract_sys_body_candidate(sc)
@@ -2273,7 +2275,7 @@ def clock_wsd_schedule(
     t_frac: float,
     peak_lr: float,
     warmup_steps: int = 30,
-    wsd_decay: float = 0.78,
+    wsd_decay: float = 0.22,
     min_lr_frac: float = 0.015,
     anneal_start: float = 0.68,
     anneal_min: float = 0.30,
@@ -2925,6 +2927,7 @@ def _rank0_pre_cuda_fused_setup(args, train_dir, tok_src_path, src_toks, src_off
             max_mb=args.tok_fit_max_mb,
             tc_frac=args.tok_fit_tc_frac,
             use_sys_macro=bool(args.sys_body_macro),
+            strip_sys_macro_bpe=bool(args.sys_macro_strip_bpe),
             extra_root=pre_extra_root if (bool(args.sys_body_macro) and float(args.extra_mix_prob) > 0.0) else "",
         )
         ctok.save(os.path.join(args.out, "custom_tok.json"))
@@ -3465,6 +3468,8 @@ def _run_main():
                 epoch_cache[(T_s, 0)] = pack_fn(T_s, 0)
 
         # 6. Build Scaled D=1024 Inkling 2 Mini + All 4 Group D SM90 Kernels + DualSurface + ShardedInklingMuonH
+        if device.type == "cuda" and (not M._HAS_TRITON):
+            raise RuntimeError("Inkling Triton kernels failed to load on CUDA (_HAS_TRITON=False); aborting before dense fallback OOM.")
         _orig_grad_ckpt = M.grad_ckpt
         inkling_ckpt.patch(M)
         split_ckpt_active = True

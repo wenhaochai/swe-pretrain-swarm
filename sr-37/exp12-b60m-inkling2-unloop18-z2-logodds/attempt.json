@@ -3,18 +3,18 @@
   "group": "B",
   "setup": "60m",
   "name": "exp12-b60m-inkling2-unloop18-z2-logodds",
-  "version": "v5",
+  "version": "v5.2",
   "paired_control": "sr-37/exp11u-b60m-inkling2-unlooped18l-extra-clean (job 6)",
   "status": "staged_ready_behind_job6",
   "pure_static": true,
   "test_time_adaptation": false,
   "copy_pointer_modules": false,
   "submission_tarball": "/workspace/exp12_inkling2_1pass_groupb_z2_b60m.tar.gz",
-  "submission_sha256": "3c81f19dc7871eae566abadb74f2cf6b184217e44ef678b1c64735d7d086d9f9",
+  "submission_sha256": "d97b1afb832c325a0e680397d736eca86d805c7dbb5d9212c2b28593bc28f680",
   "builds_on": [
     "/opt/start/arch/inkling_2_mini",
     "sr-37/exp11u-b60m-inkling2-unlooped18l-extra-clean",
-    "sr-37/groupb-phase3-data-kit@54287ee2"
+    "sr-37/groupb-phase3-data-kit@a5c89138"
   ],
   "config": {
     "arch": "inkling_2_mini_unlooped_18l",
@@ -30,6 +30,10 @@
     "use_smear": true,
     "indep_head": true,
     "decay_shape": "linear",
+    "wsd_decay": 0.22,
+    "sys_macro_strip_bpe": 0,
+    "swa_start": 0.8,
+    "pema_start": 0.8,
     "stage3_double_batch": 0,
     "repo_alpha": 0.0,
     "res0_rel": 0.16,
@@ -50,7 +54,7 @@
     "jit_tmpfs_dir": "/dev/shm/nanotb_jit_<pid>_r<rank>",
     "extra_subsets": "auto",
     "extra_mix_prob": 0.5,
-    "extra_anneal": [0.7, 0.85],
+    "extra_anneal": [0.62, 0.78],
     "w_copy_src": 0.42,
     "w_tc_shell": 0.4,
     "w_reply": 0.4,
@@ -62,11 +66,13 @@
     "test_time_adaptation": false
   },
   "local_verification": {
-    "judge_check_submission": "PASS (None, 129.3 KiB, 18 files, 0 copy/pointer/TTA)",
+    "judge_check_submission": "PASS (None, 129.5 KiB, 18 files, 0 copy/pointer/TTA)",
+    "opcheck_noncontig_sconv": "PASS (static_sconv_fwd_op, static_sconv_ds_fwd_op, dyn_sconv_fwd on sliced non-contiguous views)",
+    "wsd_schedule_verify": "PASS (stable plateau lr=1.000 through t=0.78, linear decay 0.78->1.00, extra anneal 0.62->0.78, SWA/PEMA 0.80->1.00)",
     "precast_eval_bf16_parity": "PASS (180 linears cast, FP32 rel_proj/sconv/gates/lm_head preserved, max_diff=0.000e+00)",
     "ddp_2rank_wallclock_e2e": "PASS (--max_steps 0 --target_train_wall 85, rcs=[0,0], af=0.28, ls_nonargs=0.10, resbias_cal=True, /dev/shm 0 leaks)",
     "official_nanotb_score": "PASS (offsets=true, roundtrip=true, causal_max_diff=0.00e+00)",
-    "offline_crn_evidence": "400+ exact-CRN 1-pass Inkling runs (3 seeds): Phase-3 data kit + asym 3.00/1.20 + ArgsLogOdds50 + ls_nonargs=0.10 + K2(0.60,0.25) + J8 MAP CV (-0.05260 MAP BPB 3/3 vs G1)"
+    "offline_crn_evidence": "420+ exact-CRN 1-pass Inkling runs (3 seeds): Phase-3 data kit + asym 3.00/1.20 + ArgsLogOdds50 + ls_nonargs=0.10 + K2(0.60,0.25) + J8 MAP CV (-0.05260 MAP BPB 3/3 vs G1; ls=0.30+K2 reaches -0.06872 3/3)"
   },
-  "summary": "[B][60m] Pure-static Unlooped 18Lx1024D Inkling 2 Mini v5 upgrade over exp11u (job 6): adds non-args-only label smoothing (ls_nonargs=0.10) + K2 non-args annealing (0.60->0.25) + asym synth/copy weights (3.00/1.20) + ArgsLogOdds-LSE0 (scale=0.50) + J8 MAP post-training head calibration + Z2 K=3 packing + precast_eval_bf16_() + /dev/shm N2 JIT isolation."
+  "summary": "[B][60m] Pure-static Unlooped 18Lx1024D Inkling 2 Mini v5.2 upgrade over exp11u (job 6): fixes inverted wsd_decay (0.78->0.22 so stable plateau holds to t=0.78) + aligns extra_anneal(0.62->0.78)/SWA/PEMA(0.80), adds sys_macro_strip_bpe=0 (#f5beba1), non-args-only label smoothing (ls_nonargs=0.10) + K2(0.60->0.25) + asym 3.00/1.20 + ArgsLogOdds-LSE0(0.50) + J8 MAP CV + Z2 K=3 + opcheck-hardened contiguous sconv custom_ops + CUDA _HAS_TRITON assert + precast_eval_bf16_() + /dev/shm N2 JIT isolation."
 }
