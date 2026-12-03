@@ -256,11 +256,11 @@ class ShardedInklingMuonH:
         self.valid_mask_sh = {}
         self.has_padding = {}
         self.w_act_tot = {}
+        self.bucket_act_dtype = {}
         self.g_tot_buf = {}
         self.g_sh_buf = {}
         self.padded_idx = {}
-        self._param_copy_dsts = []
-        self._param_copy_srcs = []
+        self._param_copy_groups = {}
 
         def _canon(orig_i: int) -> torch.Tensor:
             p = self.muon_params[orig_i]
@@ -285,16 +285,24 @@ class ShardedInklingMuonH:
             vm = [1.0 if (s0 + k) < cnt else 0.0 for k in range(per)]
             self.valid_mask_sh[key] = torch.tensor(vm, dtype=torch.float32, device=dev).view(per, 1, 1)
 
+            # Exact FP32 ZeRO-1 all-gather & writeback for skinny `min(d_out, d_in) <= 16` buckets
+            # (`rel_proj.weight`, `sink_proj.weight`, `*_sconv_proj.weight`) to prevent BF16 quantization drift.
+            b_dt = torch.float32 if min(d_out, d_in) <= 16 else self.act_dtype
+            self.bucket_act_dtype[key] = b_dt
             w_tot = torch.stack(
-                [_canon(p_idx[k]).detach().to(self.act_dtype) for k in range(tot)]
+                [_canon(p_idx[k]).detach().to(b_dt) for k in range(tot)]
             ).contiguous()
             self.w_act_tot[key] = w_tot
             self.g_tot_buf[key] = torch.zeros((tot, d_out, d_in), dtype=torch.float32, device=dev)
             self.g_sh_buf[key] = torch.zeros((per, d_out, d_in), dtype=torch.float32, device=dev)
 
             for pos, oi in enumerate(idx):
-                self._param_copy_dsts.append(self.muon_params[oi].data)
-                self._param_copy_srcs.append(w_tot[pos].t() if self.is_transposed[oi] else w_tot[pos])
+                dst_t = self.muon_params[oi].data
+                src_t = w_tot[pos].t() if self.is_transposed[oi] else w_tot[pos]
+                dt_pair = (dst_t.dtype, src_t.dtype)
+                grp_pair = self._param_copy_groups.setdefault(dt_pair, ([], []))
+                grp_pair[0].append(dst_t)
+                grp_pair[1].append(src_t)
 
         # 8x ZeRO-1 Sharded `lm_head` Global-Frobenius RowEq-AdamH + Bilateral DualSurface
         self.head = model.lm_head.weight
@@ -491,7 +499,7 @@ class ShardedInklingMuonH:
             g_tmp = torch.zeros_like(self.g_sh_buf[key])
             b_tmp = torch.zeros_like(self.buf_sh[key])
             v_tmp = torch.zeros_like(self.v_bufs[key])
-            _ = fn(p_tmp, g_tmp, b_tmp, v_tmp, one, mom, zero, va, one, one, self.act_dtype)
+            _ = fn(p_tmp, g_tmp, b_tmp, v_tmp, one, mom, zero, va, one, one, self.bucket_act_dtype[key])
         h_tmp = self.head_sh.clone()
         gh_tmp = torch.zeros_like(self.g_head_sh)
         hm_tmp = torch.zeros_like(self.h_mu_sh)
@@ -514,7 +522,7 @@ class ShardedInklingMuonH:
                 self.P_sh[key][k].copy_(src.float())
             for k, m_i in enumerate(p_idx):
                 src = self.muon_params[m_i].t() if self.is_transposed[m_i] else self.muon_params[m_i]
-                self.w_act_tot[key][k].copy_(src.to(self.act_dtype))
+                self.w_act_tot[key][k].copy_(src.to(self.bucket_act_dtype[key]))
             self.buf_sh[key].zero_()
             self.v_bufs[key].zero_()
         self.head_act_pad.zero_()
@@ -914,19 +922,20 @@ class ShardedInklingMuonH:
         else:
             self.head_act_pad[:self.head_vocab].copy_(head_bf16_sh[:self.head_vocab])
 
-        # 7. Canonical PolarExpress True-Axis NorMuonH buckets + async BF16 `all_gather_into_tensor`
+        # 7. Canonical PolarExpress True-Axis NorMuonH buckets + async BF16/FP32 `all_gather_into_tensor`
         for key in self.groups:
             d_out, d_in = key
             fn = _muon_shard_c_col if d_out < d_in else _muon_shard_c_row
-            newP_bf16_sh = fn(
+            b_dt = self.bucket_act_dtype[key]
+            newP_act_sh = fn(
                 self.P_sh[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
-                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, r_mult_t, self.act_dtype,
+                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, r_mult_t, b_dt,
             ).contiguous()
             if use_dist:
-                ag_srcs.append(newP_bf16_sh)
-                ag_works.append(dist.all_gather_into_tensor(self.w_act_tot[key], newP_bf16_sh, async_op=True))
+                ag_srcs.append(newP_act_sh)
+                ag_works.append(dist.all_gather_into_tensor(self.w_act_tot[key], newP_act_sh, async_op=True))
             else:
-                self.w_act_tot[key].copy_(newP_bf16_sh)
+                self.w_act_tot[key].copy_(newP_act_sh)
 
         # 8. OVERLAP WINDOW #2: Zero-copy 2-slice `(emb, oned)` clip + fused Adam overlapped with `ag_works`
         if adam_work is not None:
@@ -948,8 +957,9 @@ class ShardedInklingMuonH:
             wk.wait()
         if self.head_surface_rows is not None:
             LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
-        if self._param_copy_dsts:
-            torch._foreach_copy_(self._param_copy_dsts, self._param_copy_srcs)
+        for dsts, srcs in self._param_copy_groups.values():
+            if dsts:
+                torch._foreach_copy_(dsts, srcs)
         return stats
 
 

@@ -992,6 +992,7 @@ class _ExtraTierPool:
         arg_win_mode: str = "prop15",
         arg_prop_alpha: float = 0.02,
         arg_prop_gamma: float = 2.0,
+        extra_arg_bo2: bool = False,
     ):
         self.tier = tier
         self.rank = int(rank)
@@ -1008,7 +1009,8 @@ class _ExtraTierPool:
         self.arg_win_mode = str(arg_win_mode)
         self.arg_prop_alpha = float(arg_prop_alpha)
         self.arg_prop_gamma = float(arg_prop_gamma)
-        self._ep_varies = bool(self.golden_part_tile or (self.arg_win_mode != "uniform"))
+        self.extra_arg_bo2 = bool(extra_arg_bo2)
+        self._ep_varies = bool(self.golden_part_tile or (self.arg_win_mode != "uniform") or self.extra_arg_bo2)
 
         self.shards = collections.OrderedDict()  # sid -> {toks, cats, offs, n_toks, dir, bins_by_T, pass_num}
         self._dir_to_sid = {}
@@ -1066,7 +1068,7 @@ class _ExtraTierPool:
         s_idx = np.arange(n, dtype=np.int64)
         use_prop = (not self.golden_part_tile) and (self.arg_win_mode != "uniform")
         arg_blk_cs = None
-        if use_prop:
+        if use_prop or self.extra_arg_bo2:
             arg_blk_cs = sh.get("arg_blk_cs")
             if arg_blk_cs is None:
                 arg_blk_cs = PU.build_arg_cumsum(sh["cats"], block=256)
@@ -1084,6 +1086,31 @@ class _ExtraTierPool:
             arg_prop_alpha=self.arg_prop_alpha,
             arg_prop_gamma=self.arg_prop_gamma,
         )
+        if self.extra_arg_bo2 and arg_blk_cs is not None and len(bins) >= 2 * max(4, self.world):
+            # Cross-Window Tournament-2 (Best-of-2 with loser discard, credit @sr-23 #7f3000d):
+            # Surplus `/extra/` shards pair bins randomly and keep the higher supervised `<tool_args>` bin,
+            # smoothly raising `<tool_args>` density without hard truncation (CDF -> F(x)^2).
+            n_cs = len(arg_blk_cs) - 1
+            n_b = len(bins)
+            arg_cnts = np.empty(n_b, dtype=np.int64)
+            for bi, bsegs in enumerate(bins):
+                tot_a = 0
+                for _si, a_lo, a_hi, sf in bsegs:
+                    b_lo = min(n_cs, (a_lo + sf) >> 8)
+                    b_hi = min(n_cs, a_hi >> 8)
+                    if b_hi > b_lo:
+                        tot_a += int(arg_blk_cs[b_hi] - arg_blk_cs[b_lo])
+                arg_cnts[bi] = tot_a
+            if int(arg_cnts.max()) > int(arg_cnts.min()) and int(arg_cnts.sum()) > 0:
+                rng_bo2 = np.random.default_rng((self.seed, int(sh.get("sid", 0)), int(ep), 20261203))
+                perm_b = rng_bo2.permutation(n_b)
+                n_pairs = n_b // 2
+                winners = []
+                for pi in range(n_pairs):
+                    i0 = int(perm_b[2 * pi])
+                    i1 = int(perm_b[2 * pi + 1])
+                    winners.append(bins[i0] if arg_cnts[i0] >= arg_cnts[i1] else bins[i1])
+                bins = winners
         costs = PU.compute_bin_costs(bins, T, layer_windows=self.layer_windows)
         sh["bins_by_T"][cache_key] = (bins, costs)
         return bins, costs
@@ -1333,6 +1360,7 @@ class ExtraCurriculumMixer:
         arg_win_mode: str = "prop15",
         arg_prop_alpha: float = 0.02,
         arg_prop_gamma: float = 2.0,
+        extra_arg_bo2: bool = False,
     ):
         self.streamer = streamer
         self.rank = int(rank)
@@ -1363,6 +1391,7 @@ class ExtraCurriculumMixer:
                 arg_win_mode=arg_win_mode,
                 arg_prop_alpha=arg_prop_alpha,
                 arg_prop_gamma=arg_prop_gamma,
+                extra_arg_bo2=extra_arg_bo2,
             )
             for idx, tier in enumerate(("a", "b_ml", "c_think"))
         }

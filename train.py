@@ -183,6 +183,8 @@ def parse():
     ap.add_argument("--head_bias_lr_scale", type=float, default=0.15)  # Suite 4A: optimal with args_only_hb=1
     ap.add_argument("--args_only_hb", type=int, default=1)  # Suite 4A: -0.00058 BPB (2/2), zero-FLOP tensor-core masked grad
     ap.add_argument("--eval_temp_cal", type=int, default=1)
+    ap.add_argument("--eval_delta_b", type=int, default=1)  # 2-fold repo-disjoint CV-gated logit bias folded into head_bias (0 eval cost, 15/15 wins)
+    ap.add_argument("--delta_b_min_gain", type=float, default=2e-4)
     ap.add_argument("--eval_hier_tau", type=int, default=1)
     ap.add_argument("--hier_tau_min_gain", type=float, default=2e-4)
     ap.add_argument("--hier_tau_rcap", type=float, default=8.0)  # Per-(repo, x_id) effective observation cap (4W-0L #4f1a7f2)
@@ -232,6 +234,7 @@ def parse():
     ap.add_argument("--extra_scale_by_budget", type=int, default=1)
     ap.add_argument("--extra_max_per_repo", type=int, default=100)
     ap.add_argument("--extra_arg_win_mode", type=str, default="prop15", choices=["uniform", "prop15"])
+    ap.add_argument("--extra_arg_bo2", type=int, default=1)  # Cross-Window Tournament-2 (Best-of-2 loser discard on surplus /extra/ shards)
     ap.add_argument("--extra_golden_part_tile", type=int, default=0)
     # Memorization-gap unseen-repo probe
     ap.add_argument("--eval_gap", type=int, default=1)
@@ -548,11 +551,13 @@ def _split_eval_docs_repo_disjoint(eval_docs: list, seq_len: int):
 def eval_temp_and_hier_post_id_tau_ddp(
     model: M.Inkling2Mini, eval_docs: list, ctok: M.CopyTikTok, seq_len: int,
     device: torch.device, rank: int, world: int, use_ddp: bool,
+    enable_db: bool = True, min_db_gain: float = 2e-4,
     enable_hier: bool = True, min_hier_gain: float = 2e-4, rcap: float = 8.0,
     taus=(0.86, 0.88, 0.90, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1.00, 1.01, 1.02, 1.03, 1.04, 1.05, 1.06, 1.08, 1.10, 1.12, 1.15),
+    db_lam_grid=(16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0),
     m0_grid=(32.0, 64.0, 128.0, 256.0, 512.0, 1024.0),
 ):
-    """Single-pass trunk hidden extraction -> scalar `tau` grid + 2-fold repo-disjoint CV-gated 3-level EB row-wise `post_id_tau[x_t]`."""
+    """Single-pass trunk hidden extraction -> scalar `tau` grid + 2-fold repo-disjoint CV-gated `delta_b[V]` (folded into `head_bias`, 0 eval cost) + 3-level EB `post_id_tau[x_t]`."""
     model.eval()
     wrapper = M._M([model], [1.0], ctok, device, seq_len)
     ln2 = math.log(2.0)
@@ -566,16 +571,17 @@ def eval_temp_and_hier_post_id_tau_ddp(
     fold_wins, fold_bytes = _split_eval_docs_repo_disjoint(eval_docs, seq_len)
     tot_bytes = fold_bytes[0] + fold_bytes[1]
     if tot_bytes <= 0.0:
-        return 1.0, 0.0, 0.0, None, {"status": "empty"}
+        return 1.0, 0.0, 0.0, None, None, {"status": "empty", "delta_b": {"status": "empty"}}
 
     tagged = [(d, lo, hi, sf, 0, gk) for (d, lo, hi, sf, gk) in fold_wins[0]] + [
         (d, lo, hi, sf, 1, gk) for (d, lo, hi, sf, gk) in fold_wins[1]
     ]
 
-    # Deterministic CPU per-(repo, x_id) effective observation counts (0 extra all_reduce, bit-exact across ranks)
+    # Deterministic CPU per-(repo, tok) effective observation counts (0 extra all_reduce, bit-exact across ranks)
     rcap_f = float(rcap)
     repo_x_cnt = {}
-    if enable_hier and rcap_f > 0.0:
+    repo_y_cnt = {}
+    if (enable_hier or enable_db) and rcap_f > 0.0:
         for doc, lo, hi, sf, _fid, gk in tagged:
             ids_np = doc["ids"]
             a_mask = doc["a_mask"]
@@ -583,19 +589,30 @@ def eval_temp_and_hier_post_id_tau_ddp(
             sel_np = a_mask[lo:hi][sf:T_w]
             if not np.any(sel_np):
                 continue
-            xs_np = ids_np[lo + sf - 1:hi - 1][sel_np]
-            cmap = repo_x_cnt.get(gk)
-            if cmap is None:
-                cmap = {}
-                repo_x_cnt[gk] = cmap
-            u_toks, u_cnts = np.unique(xs_np, return_counts=True)
-            for tv, tc in zip(u_toks.tolist(), u_cnts.tolist()):
-                cmap[tv] = cmap.get(tv, 0) + tc
+            if enable_hier:
+                xs_np = ids_np[lo + sf - 1:hi - 1][sel_np]
+                cmap = repo_x_cnt.get(gk)
+                if cmap is None:
+                    cmap = {}
+                    repo_x_cnt[gk] = cmap
+                u_toks, u_cnts = np.unique(xs_np, return_counts=True)
+                for tv, tc in zip(u_toks.tolist(), u_cnts.tolist()):
+                    cmap[tv] = cmap.get(tv, 0) + tc
+            if enable_db:
+                ys_np = ids_np[lo + sf:hi][sel_np]
+                ymap = repo_y_cnt.get(gk)
+                if ymap is None:
+                    ymap = {}
+                    repo_y_cnt[gk] = ymap
+                u_toks, u_cnts = np.unique(ys_np, return_counts=True)
+                for tv, tc in zip(u_toks.tolist(), u_cnts.tolist()):
+                    ymap[tv] = ymap.get(tv, 0) + tc
 
     f_h = [[], []]
     f_x = [[], []]
     f_y = [[], []]
     f_w = [[], []]
+    f_wy = [[], []]
     with M.uncompiled_blocks():
         for doc, lo, hi, sf, fid, gk in tagged[rank::world]:
             ids_np = doc["ids"]
@@ -620,6 +637,11 @@ def eval_temp_and_hier_post_id_tau_ddp(
                     xs_np = ids_np[lo + sf - 1:hi - 1][sel_np]
                     w_np = np.fromiter((min(1.0, rcap_f / max(1, cmap[int(t)])) for t in xs_np), dtype=np.float32, count=len(xs_np))
                     f_w[fid].append(torch.from_numpy(w_np).to(device=device))
+                if enable_db and rcap_f > 0.0:
+                    ymap = repo_y_cnt[gk]
+                    ys_np = ids_np[lo + sf:hi][sel_np]
+                    wy_np = np.fromiter((min(1.0, rcap_f / max(1, ymap[int(t)])) for t in ys_np), dtype=np.float32, count=len(ys_np))
+                    f_wy[fid].append(torch.from_numpy(wy_np).to(device=device))
 
     h_cat = [torch.cat(f_h[f], dim=0) if f_h[f] else torch.empty((0, D), dtype=h_dt, device=device) for f in (0, 1)]
     x_cat = [torch.cat(f_x[f], dim=0) if f_x[f] else torch.empty((0,), dtype=torch.long, device=device) for f in (0, 1)]
@@ -628,7 +650,11 @@ def eval_temp_and_hier_post_id_tau_ddp(
         (torch.cat(f_w[f], dim=0) if f_w[f] else torch.empty((0,), dtype=torch.float32, device=device))
         for f in (0, 1)
     ] if (enable_hier and rcap_f > 0.0) else None
-    del f_h, f_x, f_y, f_w
+    wy_cat = [
+        (torch.cat(f_wy[f], dim=0) if f_wy[f] else torch.empty((0,), dtype=torch.float32, device=device))
+        for f in (0, 1)
+    ] if (enable_db and rcap_f > 0.0) else None
+    del f_h, f_x, f_y, f_w, f_wy
 
     chunk = 2048
     n_t = len(taus)
@@ -656,10 +682,119 @@ def eval_temp_and_hier_post_id_tau_ddp(
     use_scalar = bool(abs(tau_best - 1.0) > 1e-6 and (bpb_tau < bpb_t1 - 1e-5))
     s0 = (1.0 / tau_best) if use_scalar else 1.0
 
+    # Stage 2: Strictly 2-fold repo-disjoint CV-gated `delta_b[V]` (exact diagonal Newton on output bias,
+    # folded directly into `model.head_bias` -> 0 eval cost, 0 extra state-dict keys; requires cap == 0.0).
+    delta_b = None
+    db_t = None
+    db_info = {"status": "disabled"}
+    if enable_db and abs(cap) < 1e-9 and hb is not None and fold_bytes[0] > 0.0 and fold_bytes[1] > 0.0:
+        gh_b = torch.zeros((2, 2, V), dtype=torch.float64, device=device)
+        base_db_nll = torch.zeros(2, dtype=torch.float64, device=device)
+        for f in (0, 1):
+            nf = int(h_cat[f].shape[0])
+            for i in range(0, nf, chunk):
+                j = min(nf, i + chunk)
+                sz = j - i
+                zc = z_buf[:sz]
+                wrapper._proj_chunk(h_cat[f][i:j], W_t, zc, cap=cap, bias_f32=hb)
+                if abs(s0 - 1.0) > 1e-7:
+                    zc.mul_(s0)
+                yc = y_cat[f][i:j]
+                base_db_nll[f] += (F.cross_entropy(zc, yc, reduction="sum") / ln2).double()
+                p = F.softmax(zc, dim=-1)
+                if wy_cat is not None:
+                    wyc = wy_cat[f][i:j]
+                    wc2 = wyc.unsqueeze(1)
+                    gh_b[f, 0].add_((p * wc2).sum(dim=0, dtype=torch.float64))
+                    gh_b[f, 0].scatter_add_(0, yc, -wyc.double())
+                    gh_b[f, 1].add_((p * (1.0 - p) * wc2).sum(dim=0, dtype=torch.float64))
+                else:
+                    gh_b[f, 0].add_(p.sum(dim=0, dtype=torch.float64))
+                    gh_b[f, 0].scatter_add_(0, yc, torch.full((sz,), -1.0, dtype=torch.float64, device=device))
+                    gh_b[f, 1].add_((p * (1.0 - p)).sum(dim=0, dtype=torch.float64))
+        if use_ddp:
+            dist.all_reduce(gh_b, op=dist.ReduceOp.SUM)
+            dist.all_reduce(base_db_nll, op=dist.ReduceOp.SUM)
+
+        gh_b_np = gh_b.cpu().numpy()
+        bdb_f = base_db_nll.cpu().tolist()
+        bdb_bpb_f = [bdb_f[0] / fold_bytes[0], bdb_f[1] / fold_bytes[1]]
+        bdb_bpb_all = (bdb_f[0] + bdb_f[1]) / tot_bytes
+
+        db_eval = [[], []]
+        for lam_b in db_lam_grid:
+            lb = float(lam_b)
+            d_f1 = np.clip(-gh_b_np[1, 0] / (gh_b_np[1, 1] + lb), -0.8, 0.8)
+            d_f1 -= float(d_f1.mean())
+            d_f0 = np.clip(-gh_b_np[0, 0] / (gh_b_np[0, 1] + lb), -0.8, 0.8)
+            d_f0 -= float(d_f0.mean())
+            db_eval[0].append(torch.from_numpy(d_f1.astype(np.float32)).to(device=device))
+            db_eval[1].append(torch.from_numpy(d_f0.astype(np.float32)).to(device=device))
+
+        n_db = len(db_lam_grid)
+        cand_db_nll = torch.zeros((n_db, 2), dtype=torch.float64, device=device)
+        for f in (0, 1):
+            nf = int(h_cat[f].shape[0])
+            for i in range(0, nf, chunk):
+                j = min(nf, i + chunk)
+                sz = j - i
+                zc = z_buf[:sz]
+                wrapper._proj_chunk(h_cat[f][i:j], W_t, zc, cap=cap, bias_f32=hb)
+                if abs(s0 - 1.0) > 1e-7:
+                    zc.mul_(s0)
+                yc = y_cat[f][i:j]
+                for ci in range(n_db):
+                    cand_db_nll[ci, f] += (F.cross_entropy(zc + db_eval[f][ci], yc, reduction="sum") / ln2).double()
+        if use_ddp:
+            dist.all_reduce(cand_db_nll, op=dist.ReduceOp.SUM)
+        cdb = cand_db_nll.cpu().tolist()
+
+        best_di = -1
+        best_db_cv = bdb_bpb_all
+        best_db_f = (bdb_bpb_f[0], bdb_bpb_f[1])
+        for ci in range(n_db):
+            bf0 = cdb[ci][0] / fold_bytes[0]
+            bf1 = cdb[ci][1] / fold_bytes[1]
+            b_all = (cdb[ci][0] + cdb[ci][1]) / tot_bytes
+            if (bf0 < bdb_bpb_f[0] - 5e-5) and (bf1 < bdb_bpb_f[1] - 5e-5) and (b_all < best_db_cv):
+                best_db_cv = b_all
+                best_di = ci
+                best_db_f = (bf0, bf1)
+
+        db_gain = bdb_bpb_all - best_db_cv
+        if best_di >= 0 and db_gain >= float(min_db_gain):
+            lam_star = float(db_lam_grid[best_di])
+            db_full = np.clip(
+                -(gh_b_np[0, 0] + gh_b_np[1, 0]) / (gh_b_np[0, 1] + gh_b_np[1, 1] + lam_star),
+                -0.8, 0.8,
+            )
+            db_full -= float(db_full.mean())
+            delta_b = torch.from_numpy(db_full.astype(np.float32))
+            db_t = delta_b.to(device=device)
+            db_info = {
+                "status": "accepted",
+                "lam_b": lam_star,
+                "base_cv_bpb": round(bdb_bpb_all, 5),
+                "db_cv_bpb": round(best_db_cv, 5),
+                "cv_gain": round(db_gain, 5),
+                "f0_gain": round(bdb_bpb_f[0] - best_db_f[0], 5),
+                "f1_gain": round(bdb_bpb_f[1] - best_db_f[1], 5),
+                "db_min": round(float(db_full.min()), 4),
+                "db_max": round(float(db_full.max()), 4),
+                "db_std": round(float(db_full.std()), 4),
+            }
+        else:
+            db_info = {
+                "status": "rejected",
+                "base_cv_bpb": round(bdb_bpb_all, 5),
+                "best_cv_bpb": round(best_db_cv, 5),
+                "cv_gain": round(db_gain, 5),
+            }
+
     hier_info = {"status": "disabled"}
     post_scale = None
     if enable_hier and fold_bytes[0] > 0.0 and fold_bytes[1] > 0.0:
-        # Exact 1D scalar temperature Newton (g, H) per input token x_t at z_s = s0 * z_raw (with per-(repo,x_id) rcap)
+        # Exact 1D scalar temperature Newton (g, H) per input token x_t at z_s = s0 * z_raw (+ delta_b) (with per-(repo,x_id) rcap)
         gh = torch.zeros((2, 2, V), dtype=torch.float64, device=device)
         base_nll = torch.zeros(2, dtype=torch.float64, device=device)
         tok_cnt = torch.zeros(2, dtype=torch.float64, device=device)
@@ -672,6 +807,8 @@ def eval_temp_and_hier_post_id_tau_ddp(
                 wrapper._proj_chunk(h_cat[f][i:j], W_t, zc, cap=cap, bias_f32=hb)
                 if abs(s0 - 1.0) > 1e-7:
                     zc.mul_(s0)
+                if db_t is not None:
+                    zc.add_(db_t)
                 xc = x_cat[f][i:j]
                 yc = y_cat[f][i:j]
                 base_nll[f] += (F.cross_entropy(zc, yc, reduction="sum") / ln2).double()
@@ -720,6 +857,8 @@ def eval_temp_and_hier_post_id_tau_ddp(
                 wrapper._proj_chunk(h_cat[f][i:j], W_t, zc, cap=cap, bias_f32=hb)
                 if abs(s0 - 1.0) > 1e-7:
                     zc.mul_(s0)
+                if db_t is not None:
+                    zc.add_(db_t)
                 xc = x_cat[f][i:j]
                 yc = y_cat[f][i:j]
                 for ci in range(n_c):
@@ -769,8 +908,9 @@ def eval_temp_and_hier_post_id_tau_ddp(
                 "cv_gain": round(cv_gain, 5),
             }
 
-    del h_cat, x_cat, y_cat, w_cat, z_buf
-    return tau_best, bpb_tau, bpb_t1, post_scale, hier_info
+    hier_info["delta_b"] = db_info
+    del h_cat, x_cat, y_cat, w_cat, wy_cat, z_buf
+    return tau_best, bpb_tau, bpb_t1, delta_b, post_scale, hier_info
 
 
 @torch.no_grad()
@@ -779,8 +919,9 @@ def eval_temp_grid_ddp(
     device: torch.device, rank: int, world: int, use_ddp: bool,
     taus=(0.86, 0.88, 0.90, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1.00, 1.01, 1.02, 1.03, 1.04, 1.05, 1.06, 1.08, 1.10, 1.12, 1.15),
 ):
-    tau_best, bpb_tau, bpb_t1, _, _ = eval_temp_and_hier_post_id_tau_ddp(
-        model, eval_docs, ctok, seq_len, device, rank, world, use_ddp, enable_hier=False, taus=taus,
+    tau_best, bpb_tau, bpb_t1, _, _, _ = eval_temp_and_hier_post_id_tau_ddp(
+        model, eval_docs, ctok, seq_len, device, rank, world, use_ddp,
+        enable_db=False, enable_hier=False, taus=taus,
     )
     return tau_best, bpb_tau, bpb_t1
 
@@ -1361,6 +1502,7 @@ def train_member(
             arg_win_mode=str(args.extra_arg_win_mode),
             arg_prop_alpha=float(args.arg_prop_alpha),
             arg_prop_gamma=float(args.arg_prop_gamma),
+            extra_arg_bo2=bool(int(args.extra_arg_bo2)),
         )
 
     base_scale = (512.0 / float(m_hidden)) ** 0.5 * float(args.lr_mult)
@@ -1882,10 +2024,12 @@ def train_member(
 
     cal_tau = 1.0
     cal_bpb = float(best_u["bpb"])
-    hier_info = {"status": "disabled"}
+    hier_info = {"status": "disabled", "delta_b": {"status": "disabled"}}
     if int(args.eval_temp_cal) and eval_unseen_docs:
-        tau_best, bpb_tau, bpb_t1, post_scale, hier_info = eval_temp_and_hier_post_id_tau_ddp(
+        tau_best, bpb_tau, bpb_t1, delta_b, post_scale, hier_info = eval_temp_and_hier_post_id_tau_ddp(
             model, eval_unseen_docs, ctok, T3, device, rank, world, use_ddp,
+            enable_db=bool(int(args.eval_delta_b)),
+            min_db_gain=float(args.delta_b_min_gain),
             enable_hier=bool(int(args.eval_hier_tau)),
             min_hier_gain=float(args.hier_tau_min_gain),
             rcap=float(args.hier_tau_rcap),
@@ -1895,6 +2039,7 @@ def train_member(
                 bool(abs(tau_best - 1.0) > 1e-6 and (bpb_tau < bpb_t1 - 1e-5)),
                 float(tau_best),
                 float(bpb_tau),
+                delta_b.cpu() if delta_b is not None else None,
                 post_scale.cpu() if post_scale is not None else None,
                 hier_info,
             )
@@ -1902,7 +2047,7 @@ def train_member(
         ]
         if use_ddp:
             dist.broadcast_object_list(cal_box, src=0)
-        do_fold, tau_best, bpb_tau, post_scale_b, hier_info = cal_box[0]
+        do_fold, tau_best, bpb_tau, delta_b_b, post_scale_b, hier_info = cal_box[0]
         if do_fold:
             with torch.no_grad():
                 model.lm_head.weight.copy_((model.lm_head.weight.float() * (1.0 / tau_best)).to(model.lm_head.weight.dtype))
@@ -1910,6 +2055,14 @@ def train_member(
                     model.head_bias.copy_((model.head_bias.float() * (1.0 / tau_best)).to(model.head_bias.dtype))
                 model.mark_weights_dirty()
             cal_tau, cal_bpb = float(tau_best), float(bpb_tau)
+        if delta_b_b is not None and getattr(model, "head_bias", None) is not None:
+            with torch.no_grad():
+                db_dev = delta_b_b.to(device=model.head_bias.device, dtype=torch.float32)
+                model.head_bias.copy_((model.head_bias.float() + db_dev).to(model.head_bias.dtype))
+                model.mark_weights_dirty()
+            db_inf = hier_info.get("delta_b") if isinstance(hier_info, dict) else None
+            if isinstance(db_inf, dict) and "db_cv_bpb" in db_inf:
+                cal_bpb = float(db_inf["db_cv_bpb"])
         if post_scale_b is not None:
             model.set_post_id_tau_(post_scale_b)
             if isinstance(hier_info, dict) and "hier_cv_bpb" in hier_info:
@@ -1922,6 +2075,13 @@ def train_member(
     post_u["hier_tau"] = hier_info
     if rank == 0:
         ex_str = f" | extra: {extra_mixer.summary_str()}" if extra_mixer is not None else ""
+        db_inf = hier_info.get("delta_b", {}) if isinstance(hier_info, dict) else {}
+        db_str = (
+            f" | db=ACC(lam={db_inf['lam_b']:.0f}, cv={db_inf['db_cv_bpb']:.5f}, d=-{db_inf['cv_gain']:.5f}, "
+            f"f0=-{db_inf['f0_gain']:.5f}, f1=-{db_inf['f1_gain']:.5f})"
+            if db_inf.get("status") == "accepted"
+            else f" | db={db_inf.get('status', 'off')}"
+        )
         h_str = (
             f" | hier_tau=ACC(m0={hier_info['m0_tok']:.0f}, cv={hier_info['hier_cv_bpb']:.5f}, d=-{hier_info['cv_gain']:.5f}, "
             f"f0=-{hier_info['f0_gain']:.5f}, f1=-{hier_info['f1_gain']:.5f})"
@@ -1932,7 +2092,7 @@ def train_member(
             f"[m{member_idx}] DONE Inkling2Mini ({m_cfg['layers']}L x {m_cfg['hidden']}D x {m_cfg['mlp_dim']}M, p={m_cfg['loop_num_passes']}) "
             f"{tokens_seen/1e9:.3f}B tok in {train_wall:.1f}s (steps={opt_steps}, {1000.0*train_wall/max(1,opt_steps):.1f} ms/step) | "
             f"final={pre_u['bpb']:.5f} swa_cands={swa_cands} -> best={best_name} ({best_u['bpb']:.5f}) "
-            f"tau={cal_tau:.3f}->{cal_bpb:.5f}{h_str} | seen={best_s['bpb']:.5f} gap={best_u['bpb'] - best_s['bpb']:+.5f}{ex_str}",
+            f"tau={cal_tau:.3f}->{cal_bpb:.5f}{db_str}{h_str} | seen={best_s['bpb']:.5f} gap={best_u['bpb'] - best_s['bpb']:+.5f}{ex_str}",
             flush=True,
         )
 
@@ -2075,7 +2235,7 @@ def _run_main_body(args, rank, world, local_rank, use_ddp, device, t_job0):
                     if tier_specs:
                         extra_streamer = ES.AsyncExtraCorpusStreamer(
                             extra_root=extra_root, ctok_path=ctok_path, tier_specs=tier_specs,
-                            tag="sr36_exp15", data_root=data_train,
+                            tag="sr36_exp16", data_root=data_train,
                             include_shell_only=bool(int(args.extra_include_shell_only)),
                             include_think_wrap=bool(int(args.extra_include_think_wrap)),
                         )
