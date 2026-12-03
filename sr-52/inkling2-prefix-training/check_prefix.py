@@ -10,8 +10,8 @@ import torch
 from torch.nn import functional as F
 
 
-def run(seed):
-    data = S.build_windows(T=192, replication_panel=True)
+def run(seed, confirm):
+    data = S.build_windows(T=192, replication_panel=not confirm, independent_panel=confirm)
     dense = S.TR.build_dense_targets
     def supervised(ids, cats, eligible, eos):
         if ids.shape[1] == 96:
@@ -43,4 +43,6 @@ def run(seed):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--seed', type=int, required=True)
-    run(p.parse_args().seed)
+    p.add_argument('--confirm', action='store_true')
+    args = p.parse_args()
+    run(args.seed, args.confirm)
