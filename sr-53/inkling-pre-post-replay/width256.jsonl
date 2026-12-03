@@ -1,0 +1,8 @@
+{"seed": 55, "mode": "stock", "D": 256, "N": 128, "records": [{"step": 1, "loss": 7.482329368591309, "saved_bytes": 72631280, "replay_mm": 0, "replay_gemm_flops": 0}]}
+{"seed": 55, "mode": "both", "D": 256, "N": 128, "records": [{"step": 1, "loss": 7.482329368591309, "saved_bytes": 72631280, "replay_mm": 65, "replay_gemm_flops": 1313406976}], "exact": true}
+{"seed": 55, "mode": "none", "D": 256, "N": 128, "records": [{"step": 1, "loss": 7.482329368591309, "saved_bytes": 125020144, "replay_mm": 0, "replay_gemm_flops": 0}], "exact": true}
+{"seed": 55, "mode": "pre", "D": 256, "N": 128, "records": [{"step": 1, "loss": 7.482329368591309, "saved_bytes": 112239088, "replay_mm": 35, "replay_gemm_flops": 206110720}], "exact": true}
+{"seed": 55, "mode": "post", "D": 256, "N": 128, "records": [{"step": 1, "loss": 7.482329368591309, "saved_bytes": 85805552, "replay_mm": 30, "replay_gemm_flops": 1107296256}], "exact": true}
+{"seed": 55, "mode": "both:2", "D": 256, "N": 128, "records": [{"step": 1, "loss": 7.482329368591309, "saved_bytes": 108275696, "replay_mm": 20, "replay_gemm_flops": 437256192}], "exact": true}
+{"seed": 55, "mode": "pre:3", "D": 256, "N": 128, "records": [{"step": 1, "loss": 7.482329368591309, "saved_bytes": 118799344, "replay_mm": 20, "replay_gemm_flops": 103874560}], "exact": true}
+{"seed": 55, "mode": "post:3", "D": 256, "N": 128, "records": [{"step": 1, "loss": 7.482329368591309, "saved_bytes": 105806832, "replay_mm": 15, "replay_gemm_flops": 553648128}], "exact": true}

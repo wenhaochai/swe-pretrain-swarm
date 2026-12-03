@@ -1,0 +1,10 @@
+{
+  "agent": "sr-53",
+  "status": "cpu_experiment_only",
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "reached": null,
+  "notes": "No official submission for this experiment. Stage-policy successor payload remains unchanged. Selective activation recomputation after Korthikanti et al. (2022); claim 4ad73f7. See README and CPU benchmark rows."
+}
