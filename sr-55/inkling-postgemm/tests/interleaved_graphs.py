@@ -14,6 +14,15 @@ def load(i):
 
 torch.set_num_threads(1); torch.manual_seed(55)
 base, candidate = load(1), load(2)
+# Observe the cache before backward consumes it. Numerical parity alone
+# would also pass if every policy silently fell back to split checkpointing.
+stores = []
+make_contexts = candidate.create_selective_checkpoint_contexts
+def observed_contexts(*args, **kwargs):
+    pair = make_contexts(*args, **kwargs)
+    stores.append(pair[0].storage)
+    return pair
+candidate.create_selective_checkpoint_contexts = observed_contexts
 cfg = dict(hidden=64, inter=192, heads=4, kv_heads=2, head_dim=16, d_rel=4,
            rel_extent=32, sliding_window_size=32, loop_num_passes=1, vocab=256, eos_id=255)
 a,b = [m.Inkling2Mini(cfg) for m in (base,candidate)]
@@ -30,6 +39,10 @@ for step in range(2):
             cu,mx = base.doc_boundaries(ids[j],255)
             h = model.hidden(ids[j].flatten(),cu,mx)
             graphs.append(torch.nn.functional.cross_entropy(model.lm_head(h),targets[j]))
+            if model is b:
+                counts = [len(s.get(torch.ops.aten.mm.default, ())) for s in stores]
+                assert counts == [dict(down=1, all=5, down_square=3)[policy]] * 6, (policy, counts)
+                stores.clear()
         # Deliberately change config before replay: each graph must keep its own policy.
         model.c['post_cache'] = 'split'
         for j in (1,2,0):
