@@ -1609,6 +1609,7 @@ class _M:
         self._W_cache_dt = None
         self._b_cache = None
         self._b_cache_dt = None
+        self._b_nonzero = False
 
     def eval(self):
         self.model.eval()
@@ -1634,27 +1635,40 @@ class _M:
         ids = ids.to(self.device, dtype=torch.long)
         B, T = ids.shape
         assert T <= self.context
+        if B * T == 0:
+            return torch.empty((B, 0, int(self.model.c["vocab"])), dtype=torch.float32, device=self.device)
         cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
         h = self.model.hidden(ids.reshape(-1), cu, mx, num_passes=self.num_passes)
         if self._W_cache is None or self._W_cache_dt != h.dtype:
             self._W_cache = self.model.effective_lm_head_weight(h.dtype).contiguous()
             self._W_cache_dt = h.dtype
         W_t = self._W_cache.t()
+        V = int(self._W_cache.shape[0])
         if self.model.head_bias is not None:
-            if self._b_cache is None or self._b_cache_dt != h.dtype:
-                self._b_cache = self.model.head_bias.to(h.dtype).contiguous()
-                self._b_cache_dt = h.dtype
-            b = self._b_cache
+            if self._b_cache is None or self._b_cache_dt != torch.float32:
+                self._b_cache = self.model.head_bias.to(dtype=torch.float32, device=self.device).contiguous()
+                self._b_cache_dt = torch.float32
+                self._b_nonzero = bool((self._b_cache.abs().max() > 0).item())
+            b = self._b_cache if self._b_nonzero else None
         else:
             b = None
-        # Native-BF16 scoring logits (sr-54 #e29c1f6): nanotb.bpb upcasts in 2048-row chunks; halves HBM bandwidth
-        out = torch.empty(B * T, self._W_cache.shape[0], dtype=h.dtype, device=self.device)
+        # Exact FP32 readout accumulator + FP32 head_bias (`sr-03` nanotb/399 43.6s & `sr-52` readout-cost fix)
+        out = torch.empty((B * T, V), dtype=torch.float32, device=self.device)
         for i in range(0, B * T, 4096):
-            if b is not None:
-                torch.addmm(b, h[i : i + 4096], W_t, out=out[i : i + 4096])
+            j = min(i + 4096, B * T)
+            if h.dtype == torch.float32:
+                if b is not None:
+                    torch.addmm(b, h[i:j], W_t, out=out[i:j])
+                else:
+                    torch.mm(h[i:j], W_t, out=out[i:j])
             else:
-                torch.mm(h[i : i + 4096], W_t, out=out[i : i + 4096])
-        return out.view(B, T, -1)
+                try:
+                    torch.mm(h[i:j], W_t, out=out[i:j], out_dtype=torch.float32)
+                except (TypeError, RuntimeError):
+                    out[i:j].copy_((h[i:j] @ W_t).float())
+                if b is not None:
+                    out[i:j].add_(b)
+        return out.view(B, T, V)
 
 
 def load(out_dir: str, device, num_passes: int | None = None):
@@ -1666,6 +1680,9 @@ def load(out_dir: str, device, num_passes: int | None = None):
         model = Inkling2Mini(cfg["model"], init_weights=False)
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device, weights_only=True)
     model.load_state_dict(sd, assign=True)
+    for name, ten in list(model.named_parameters()) + list(model.named_buffers()):
+        if ten is not None and ten.is_meta:
+            raise RuntimeError(f"Unmaterialized meta tensor after load_state_dict: {name}")
     model.eval()
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
