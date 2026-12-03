@@ -11,5 +11,9 @@
   "init_evidence": "Historical checkpoints and literal initial weight hashes are unavailable: match by pinned constructor/recipe/seed and independent state reconstruction. Historical causal check was combined; new SWA models test future and cross-document perturbations separately.",
   "fit_source_commit": "1fbe534e2e08c795fd899214784b2afb2f4e35de",
   "preflight_commit": "be91ec0abe",
-  "runtime_lock_test": "Second resume returned Another fixed384 run holds the exclusive lock; no duplicate worker."
+  "runtime_lock_test": "Second resume returned Another fixed384 run holds the exclusive lock; no duplicate worker.",
+  "related_studies": {
+    "sr-50/inkling2-subscale-unloop24-ve-60m#8883518": "T96 prior freeze-both minus learned across seeds 8\u201311: +.00461, -.01307, +.00384, +.00105. Different depth/context and stream; not a duplicate.",
+    "sr-49/residual-gain-decomposition@2d727aa25": "Related 6L/T128/B4/64-step test, three other seeds, held-train argument NLL (not exact span BPB), different optimizer. Results posted after our preregistration; learned beats fixed on 2/3 equal-session nats, 3/3 pooled nats. Neither an equivalent study nor a comparator for the present four pairs."
+  }
 }
