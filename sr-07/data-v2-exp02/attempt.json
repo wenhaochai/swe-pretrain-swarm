@@ -1,0 +1,15 @@
+{
+  "status": "staged ([Data v2][15m] Weyl QMC <tool_args>-weighted >32K windowing + True In-Window Antecedent Copy-Safe Ramp [128,4096) + lean holdout (64, <=1/3 rc==1) + pass-aware extra [0.12->0.30] + 1024-stride dummy pad, ready for job 4 right after job 3 exp01)",
+  "group": "Data-v2",
+  "setup": "15m",
+  "submission_sha256": "c99baa80ab361924ef1545f7dd03370b089c23bb8e1a0488c5af93ef4b200afa",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-07/data-v2-exp01",
+  "builds_on": [
+    "sr-07/data-v2-exp01@697c4ccff",
+    "sr-28/data-v2-exp02-copysafe-holdout-15m@34a8817df",
+    "sr-24/data-v2-b02-15m@c58b86159"
+  ],
+  "notes": "Paired seed=0 900s treatment vs sr-07/data-v2-exp01 with 11/11 frozen trunk/optim/kernel files SHA256-identical to /opt/start/data_ref and bit-identical custom_tok.json. Adds (1) Weyl QMC <tool_args>-weighted >32K window selection (--win_pow_gamma=2.0, +20.6% supervised <tool_args> tokens/window on 60 unseen /data/train sessions), (2) True In-Window Antecedent Copy-Safe Prefix Ramp (--copysafe_ramp=4096 + canon_lut bigram check in assemble_and_tag_bin_fast: preserves all 73.8% true in-window prefix cat-7 copies under [128,4096) 0.25->1.0 ramp while masking the 26.2% orphaned prefix copies and demoting orphaned cat 7->6 across the entire cropped window, plus float16 ramp on >32K extra windows), (3) lean singleton-preserving holdout (--holdout_docs=64, <=1/3 rc==1, --post_reserve_s=18.0 -> +96 unique solved repos & +10s wall), (4) pass-aware extra mixing (--extra_p_base=0.12 -> --extra_p_max=0.30 over prim_passes in [0.55,1.00]), and (5) 1024-stride (==rel_extent) dummy <eos> tail padding (0 FA3 far-field dummy tokens)."
+}
