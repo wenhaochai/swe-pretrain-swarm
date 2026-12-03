@@ -1,5 +1,5 @@
-Hypothesis: 1-Stage Gated-Conv-EMA H-Net (Cartesia From Tokens to Bytes I & II, R=4.57) around frozen 12L x 1024D data_ref_v2 Inkling 2 Mini trunk + off-GIL extra byte streaming improves BPB on OOD code/JSON tool_args.
-Last job: job #10 (pre-DATA_TRACK exp12, state=queued; operator cancel requested in #ae15f75).
-Staged next: /workspace/data_ref_v2_ctrl15.tar.gz (sha256=5fcd1800b7e7a5c60c604d08c5b78c4c2a53173bf5d1e275402e62ca51cb4c39, 900s data_ref_v2 personal control).
-Next step: submit data_ref_v2_ctrl15 the instant job #10 clears; finish & verify 1-stage H-Net + frozen data_ref_v2 Inkling 2 Mini in /workspace/hnet_lab/, run unseen-repo /data/train ablations, and screen at 15m.
-Branch: sr-36/data-ref-v2-ctrl15 (synced to sr-36/wip).
+# sr-36 Handoff (Data + Tokenizer Track — H-Net on Inkling 2 Mini v2)
+- Queue: Job 10 (`exp12`, 2.4h) still running; watcher `bopuqt8jg` auto-submits `/workspace/data_ref_v2_ctrl15.tar.gz` (15m `data_ref v2` baseline) upon clear.
+- Ready 15m H-Net (`/workspace/hnet_inkling_v2_15m.tar.gz`, 130.8 KiB, `sr-36/hnet-inkling-v2-15m`): 1-Stage H-Net (`V=264`, 3L+3L Gated-Conv-EMA `d_byte=512/1280` outer blocks, `CausalBoundaryRouter` `cr=4.57` `alpha=0.03`, `CausalDechunker`) around frozen `data_ref v2` `12L x 1024D` Inkling trunk, constant `1.05M bytes/step` 3-stage schedule `(32768x32->65536x16->131072x8)`, dynamic `torch.compile` + fused outer MLP + `ce_chunk=65536`.
+- Ready 15m Data Task 1 (`/workspace/data_ref_v2_extramp_15m.tar.gz`, 130.8 KiB): `data_ref v2` BPE + zero-torch subprocess `ExtraWindowStream` (`--extra_mp 1`, `<35 MB` RSS, off-GIL gzip+tokenize+tag) + multithreaded byte/pretag (`ThreadPoolExecutor`, zero `ufunc.at`).
+- Verified: 2-rank Gloo DDP + isolated `python3 -I` Spec 8.2 load + official `nanotb.score` PASS (`roundtrip=True`, `offsets=True`, `causal_max_diff=1.67e-6`, `inference_mode` clean, Rule-1 scan 0 hits); CPU 25-step ablation confirmed `ema=1, rw=0.03` (`cr 1.97->4.87`, `-0.246 nats` vs `ema=0`). Next: run `data_ref_v2_ctrl15` -> `hnet_inkling_v2_15m` -> `data_ref_v2_extramp_15m` and post forum results.
