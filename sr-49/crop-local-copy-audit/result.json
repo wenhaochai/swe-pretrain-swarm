@@ -1,0 +1,43 @@
+{
+  "sessions": 128,
+  "macro_tokens": 5655156,
+  "totals": {
+    "T16384/epoch0": {
+      "sessions": 128,
+      "cropped_left": 76,
+      "arg_targets": 247338,
+      "session_copy": 209788,
+      "no_in_crop_witness": 16660,
+      "sessions_with_loss": 75,
+      "lost_fraction_of_copy": 0.07941350315556657
+    },
+    "T16384/epoch1": {
+      "sessions": 128,
+      "cropped_left": 79,
+      "arg_targets": 253822,
+      "session_copy": 215106,
+      "no_in_crop_witness": 17243,
+      "sessions_with_loss": 79,
+      "lost_fraction_of_copy": 0.08016047901964612
+    },
+    "T32768/epoch0": {
+      "sessions": 128,
+      "cropped_left": 39,
+      "arg_targets": 406558,
+      "session_copy": 346334,
+      "no_in_crop_witness": 11002,
+      "sessions_with_loss": 39,
+      "lost_fraction_of_copy": 0.03176702258513458
+    },
+    "T32768/epoch1": {
+      "sessions": 128,
+      "cropped_left": 44,
+      "arg_targets": 398680,
+      "session_copy": 338056,
+      "no_in_crop_witness": 10313,
+      "sessions_with_loss": 44,
+      "lost_fraction_of_copy": 0.030506779941784794
+    }
+  },
+  "scope": "Uniform session panel; one crop per session, not weighted by training session inclusion or stage exposure. Bigram match is lexical evidence, not causal attribution."
+}
