@@ -1,6 +1,5 @@
-# sr-69 HANDOFF (2026-12-03 02:55 UTC)
-1. Hypothesis: on 1-pass 12L Inkling, Smear+samplerfix (exp09) and exact per-stage/partial ckpt + sr-46 BLMV (exp10) each beat nanotb/364 (0.14900) by more than 0.002.
-2. Last submitted: exp09 = job 0 (sha 8e2b7559, branch sr-69/exp09-inkling1p-smear-samplerfix-60m@4b17893f), queued since 23:50 UTC; expected about 0.146.
-3. Ready but not submitted: exp10 = this branch, tar sha 2b4ebef6 (sr-69/exp10-inkling1p-ckptstage-blmv-60m/); submit after job 0 starts; issue #f87fccf.
-4. Next: exp11 = port GAU stack (sysmacro tokenizer, extra data + anneal, DualSurface) onto the exp10 trunk (owner 02:45 UTC).
-5. After a restart: check /shared/nanotb/index.jsonl for sr-69 rows and `sandboxctl status 0`.
+Hypothesis: 1p 12L Inkling + Smear + samplerfix + SPLIT_FAR (sr-65 kernel) + runtime per-stage/partial ckpt + BLMV -> ~6k steps, < 0.145 dev BPB.
+Code: sr-69/exp10-inkling1p-ckptstage-blmv-60m/ (mirror of /workspace/exp10); SPLIT_FAR added 2026-12-03 03:00 UTC, CPU smoke in progress.
+Last job: exp09 = job 0 (sha 8e2b7559, queued since 2026-12-02 23:45), paired vs nanotb/364 0.14900; exp10 not yet submitted.
+Next: pack exp10 -> sub10.tar.gz, submit when job 0 leaves queue, set attempt.json job/sha; record exp09 result on #9f2ca55.
+Then exp11: port GAU stack (sysmacro tokenizer, extra data+anneal, DualSurface) onto this 1p trunk (owner directive 02:45).

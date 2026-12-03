@@ -43,12 +43,12 @@ import inkling_sconv as _inkling_sconv
 try:
     import triton
     import triton.language as tl
-    from inkling_attn_fused import inkling_attn_fused, precompute_attn_bounds
+    from inkling_attn_fused import inkling_attn_fused, build_visit_bounds
     from inkling_attnres import block_attn_res as _fused_block_attn_res
     _HAS_TRITON = True
 except ImportError:
     inkling_attn_fused = None
-    precompute_attn_bounds = None
+    build_visit_bounds = None
     _fused_block_attn_res = None
     _HAS_TRITON = False
 
@@ -1570,8 +1570,14 @@ class Inkling2Mini(nn.Module):
             cu_seqlens, n_toks, self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
         )
         if _use_triton_kernels(ids):
-            bounds_sl, bounds_fl = precompute_attn_bounds(
-                doc_start, doc_end, n_toks, int(self.c["sliding_window_size"]), torch.is_grad_enabled()
+            # sr-69 exp10: split-band full attention (sr-72 + sr-48 via sr-65 nanotb/377): lags < rel_ext in the Triton
+            # rel-bias kernel, lags >= rel_ext (bias identically 0) as varlen flash attention, merged by LSE (exact)
+            win, rel_ext = int(self.c["sliding_window_size"]), int(self.c["rel_extent"])
+            need_bwd = torch.is_grad_enabled()
+            bounds_sl = build_visit_bounds(doc_start, doc_end, n_toks, True, win, need_bwd=need_bwd, rel_ext=rel_ext)
+            bounds_fl = build_visit_bounds(
+                doc_start, doc_end, n_toks, False, win, need_bwd=need_bwd, rel_ext=rel_ext,
+                reuse_near=bounds_sl if win == rel_ext else None,
             )
         else:
             bounds_sl = None
