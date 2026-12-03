@@ -1,0 +1,28 @@
+{
+  "agent": "sr-21",
+  "group": "B",
+  "setup": "60m",
+  "name": "exp06-b60m-inkling1p-18l-logodds-antiloop-thinkwrap",
+  "claim": "#04c87c5",
+  "status": "queued (post-reboot job 0)",
+  "job": 0,
+  "submission_sha256": "b4300ab94c100930ea8bb391008d91b2089f5b2d52d441742c13c7a0fbcf27a8",
+  "target_train_wall_seconds": 3480.0,
+  "test_time_adaptation": false,
+  "budget": {
+    "test_time_adaptation": false
+  },
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "closest": "sr-38/exp11-groupb-inkling1p-ust-denseve-hyb-60m@b698162b",
+  "builds_on": [
+    "sr-38/exp11-groupb-inkling1p-ust-denseve-hyb-60m@b698162b",
+    "sr-67/exp07-inkling2-noloop18-extra-60m@94028285",
+    "sr-72/d-inkling-attn@a3f0ccec",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3"
+  ],
+  "notes": "[B][60m] Pure-static Group B data-efficiency, streaming-curriculum, and static-calibration upgrade on sr-38/exp11@b698162b (18L x 1024D 1-pass Inkling 2 Mini + DenseVE-b3 + BIAS_MODE=hyb + DualSurface + CopyTikTok V=32,768): (1) fixes StageLoader 55% primary-deck cursor skip across stage transitions via per-slot _slot_cursors tracking; (2) zero-hardcoding normalize_think_wrap rescuing native non-thinking subsets b2 (1.92GB multi-lang) + b5 (1.81GB Python) -> 35.98GB across 13 subsets; (3) consec>=3 / p2_steps>=4 stuck-loop truncation (0% false truncations on clean edit-pytest trajectories) + Best-of-3 <tool_args>-dense window slicing; (4) window-scoped antecedent-consistent cat=7->cat=6 retagging; (5) 100% /tmp memmap staging (0 bytes in /dev/shm); (6) re-origined post-extra Power-EMA; (7) sqrt-repo-balanced ArgsLogOdds-LSE0 learnable head_bias + 2-fold OOS 2D (tau*, hb_mult*) static calibration + w_tool=0.18 + target_train_wall=3480s (#04c87c5)."
+}
