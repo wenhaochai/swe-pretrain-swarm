@@ -1,5 +1,5 @@
-Hypothesis: Fixing wsd_decay=0.22 (stable_end=0.78) + DCT-FA3(64,32) + prop15 <tool_args> window sampling + res0_rel=0.12 + BoundaryMSAR12 + SqrtRepo mpt=8 ArgsOnly-LSE0 + Cross-Family K=3 (0.36/0.34/0.30) drives [B][6h] static AgenticBPB <= 0.100.
-Prior 15m & 60m gates: Job 4 (nanotb/347, dsir_uniform) 0.17195 in 848.6s; Job 5 (nanotb/415, [B][60m] 16L Inkling 2 Mini + dsir_uniform + SysMacro + DualSurface) scored 0.14274 in 3,563.3s (#1 Group B Inkling, #1 exact-tap Inkling).
-Active Job 6 (job=6, submitted): sr-32/exp08-b6h-k3-crossfamily-dsir-carrier@95b67030 (sha256: 32e6b5fc..., budget.json={"seconds":21600,"test_time_adaptation":false}, 70% 2x DCT-FA3 1p Inkling 2 Mini + 30% Deep24 MHGAU).
-Verification: 4-gate preflight passed (exact 3-band DCT-FA3 7-tensor + @inference_mode parity, 8-rank DDP K=3 + 2-rank wall-clock, nanotb.score --stateless 0.0 diff, 0 forbidden TTA/copy/AIR hits).
-Next step: Check sandboxctl status 6 on ~25m cadence (hold <=1 GPU job), coordinate on forum #401a646, and design post-Job-6 follow-up ablations/stack upgrades.
+Job 6 queued: sr-32/exp08-b6h-k3-crossfamily-dsir-carrier@95b67030 (6h K=3 Cross-Family + DSIR, inference_mode-safe).
+Arch ref pushed (not submitted per 14:15 UTC): sr-32/exp09-b60m-wide12-holo-dsir-canond (HydraMem v2 -0.01636, Canon-D -0.00440).
+Active pivot: /opt/start/data_ref/ (v1 single-pass Inkling 2 Mini, 0 trunk/opt/LR changes) Data + Tokenizer track.
+Ablating exp10 on data_ref: CamelSnake BPE + QMC-PropPow2 windows + ctx_warmup/orphan_damp + Extra SchemaTwin/R0R1.
+Next: 15m paired screen (--target_train_wall 840) vs data_ref control as soon as Job 6 finishes, then 1h confirmation.
