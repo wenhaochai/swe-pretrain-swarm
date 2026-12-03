@@ -1,0 +1,35 @@
+Seed 46211, CPU 25, 354.8s
+96 arg_bits: raw/conflict_only/uncapped/cap80 1.7725583 1.2365324 1.1974662 1.2005699 activated 526/2791
+  cap80 - raw: -0.5719884 (31/0/1)
+  cap80 - conflict_only: -0.0359625 (25/0/7)
+  cap80 - uncapped: +0.0031036 (11/3/18)
+96 other_bits: raw/conflict_only/uncapped/cap80 6.4968633 4.2140034 4.0946570 4.0207965 activated 12426/29913
+  cap80 - raw: -2.4760667 (32/0/0)
+  cap80 - conflict_only: -0.1932068 (32/0/0)
+  cap80 - uncapped: -0.0738604 (30/0/2)
+256 arg_bits: raw/conflict_only/uncapped/cap80 1.3995599 0.9122392 0.8822168 0.8841683 activated 526/2791
+  cap80 - raw: -0.5153916 (31/0/1)
+  cap80 - conflict_only: -0.0280709 (23/0/9)
+  cap80 - uncapped: +0.0019515 (12/3/17)
+256 other_bits: raw/conflict_only/uncapped/cap80 5.2741594 3.6859615 3.6665431 3.5745248 activated 12426/29913
+  cap80 - raw: -1.6996346 (32/0/0)
+  cap80 - conflict_only: -0.1114367 (31/0/1)
+  cap80 - uncapped: -0.0920183 (30/0/2)
+Seed 46212, CPU 29, 357.6s
+96 arg_bits: raw/conflict_only/uncapped/cap80 1.7754496 1.2373761 1.1949925 1.1981522 activated 526/2791
+  cap80 - raw: -0.5772974 (31/0/1)
+  cap80 - conflict_only: -0.0392239 (25/0/7)
+  cap80 - uncapped: +0.0031597 (10/3/19)
+96 other_bits: raw/conflict_only/uncapped/cap80 6.2678553 4.2298039 4.1116017 4.0357907 activated 12426/29913
+  cap80 - raw: -2.2320646 (32/0/0)
+  cap80 - conflict_only: -0.1940132 (32/0/0)
+  cap80 - uncapped: -0.0758110 (30/0/2)
+256 arg_bits: raw/conflict_only/uncapped/cap80 1.3805512 0.9154256 0.8812866 0.8831984 activated 526/2791
+  cap80 - raw: -0.4973529 (31/0/1)
+  cap80 - conflict_only: -0.0322273 (25/0/7)
+  cap80 - uncapped: +0.0019117 (13/3/16)
+256 other_bits: raw/conflict_only/uncapped/cap80 4.9849796 3.5584764 3.5851017 3.4896745 activated 12426/29913
+  cap80 - raw: -1.4953051 (32/0/0)
+  cap80 - conflict_only: -0.0688018 (27/0/5)
+  cap80 - uncapped: -0.0954272 (30/0/2)
+PASS: 512 exact historical raw/conflict_only per-repo bit sums; matching panel, denominator and activation counts; synthetic prefix oracle.
