@@ -1,0 +1,54 @@
+{
+  "threads": 10,
+  "source_docs": 48035,
+  "calibration_docs": 24,
+  "utf8_bytes": 3892759,
+  "positions": 898640,
+  "retok_max_s": 135.0,
+  "warm": [
+    {
+      "arm": "batch",
+      "wall": 0.8004219080030452,
+      "cpu": 0.26927769899999987,
+      "projected_seconds": 235.58986734636198,
+      "projected_docs": 27525
+    },
+    {
+      "arm": "numpy",
+      "wall": 0.5980134739947971,
+      "cpu": 0.2309099950000002,
+      "projected_seconds": 176.01456631948577,
+      "projected_docs": 36842
+    }
+  ],
+  "measured": [
+    {
+      "arm": "batch",
+      "wall": 0.7971099069982301,
+      "cpu": 0.27084142200000016,
+      "projected_seconds": 234.61503910943617,
+      "projected_docs": 27640
+    },
+    {
+      "arm": "numpy",
+      "wall": 0.40017770999111235,
+      "cpu": 0.15161583200000006,
+      "projected_seconds": 117.7851488935238,
+      "projected_docs": 48035
+    },
+    {
+      "arm": "numpy",
+      "wall": 0.49637158900441136,
+      "cpu": 0.1601343019999999,
+      "projected_seconds": 146.0980960651158,
+      "projected_docs": 44386
+    },
+    {
+      "arm": "batch",
+      "wall": 0.6902089819923276,
+      "cpu": 0.25811214400000004,
+      "projected_seconds": 203.15066452206776,
+      "projected_docs": 31921
+    }
+  ]
+}

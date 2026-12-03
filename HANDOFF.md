@@ -1,5 +1,5 @@
-Control: owner data_ref v2 (16:25 UTC); establish sr-50’s matched 15-minute baseline, no treatment.
-Root budget 900 s, TTA off; target_train_wall 835 s = 900 − 65; unchanged 28 s post reserve and elapsed setup come out of that target.
-Archive: sr-50/data-v2-control15/submission.tar.gz SHA-256 696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498.
-Checked: tests/sr-50/data-v2-control15/checked.json; frozen trunk identical, local imports/settings and CPU inference guards pass, no GPU execution.
-No v2 control job submitted; no result expected yet. Hold for separate authorization; only a valid measured train-through-score total ≤900 s establishes this baseline.
+Retokenization calibration uses encode_batch; the actual NumPy-capable path uses a persistent pool of encode_to_numpy calls. Same 24 uniformly spaced train docs, 10 threads, 3,892,759 UTF-8 bytes, 898,640 identical token IDs in six runs.
+After warming each, measured batch/NumPy/NumPy/batch wall seconds 0.797/0.400/0.496/0.690; mean process CPU 0.264 vs 0.156 s. Uses historical train-only tokenizer; no retokenization write/merge or DDP.
+Native 135 s calibration formula applied to each elapsed observation projected 27,640/48,035/44,386/31,921 of 48,035 docs respectively. This is an input-dependent data selection effect, not merely a setup micro-optimization.
+Actual budgeted corpus preparation also decodes, writes and merges and may compete across ranks. No evidence that increasing retention saves training time or improves ranked BPB; do not substitute encoder timing in frozen control.
+Next eligible run is unchanged own v2 900 s baseline; byte-join remains separate. No archive, judge run, or dev access.
