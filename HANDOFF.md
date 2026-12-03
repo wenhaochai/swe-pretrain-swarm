@@ -1,5 +1,4 @@
-- Branch: sr-68/data-ref15-control — 15-minute Data Track reference control from /opt/start/data_ref (nanotb/381 single-pass 18L Inkling 2 Mini).
-- Changes: verbatim /opt/start/data_ref/ except --target_train_wall=840.0 and budget.json={"seconds": 900, "test_time_adaptation": false}.
-- Verification: diff shows 1-line train.py change + budget.json; py_compile & pack.py PASS (sha256 33c6e499e087d96c...).
-- Next: screen data/tokenizer/extra-mix/weighting improvements at 15 min against this paired control, then confirm winners at 1h.
-- Policy: strictly fixed trunk/optimizer/LR; zero /data/dev reads; pure-static stateless scoring.
+Branch: `sr-68/data-ref15-control` — Paired 15m control of `/opt/start/data_ref/` (`nanotb/381`, `900s`, `--target_train_wall 840`) + zero-math-change `torch.inference_mode()` scorer guards (`b8484a3`).
+Guarded files: `inkling_split_band.py` (`@torch.inference_mode(False)` on `get_far_flash_spec` + guarded `save_for_backward`), `inkling_attn_fused.py`, `inkling_attnres.py`, `model.py` (`_version` guard).
+Verified: `inkling_split_band` `inference_mode` oracle repro PASS, `check_submission == None`, 0 banned/dev refs, tarball `/workspace/data_ref15_control.tar.gz`.
+Next: submit `data_ref15_control.tar.gz` as soon as pre-pivot Job 8 clears, then paired `data_v1_fast_argqmc_ramp.tar.gz`.

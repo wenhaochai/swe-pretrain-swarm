@@ -1,0 +1,5 @@
+- Branch: sr-68/data-ref15-control — 15-minute Data Track reference control from /opt/start/data_ref (nanotb/381 single-pass 18L Inkling 2 Mini).
+- Changes: verbatim /opt/start/data_ref/ except --target_train_wall=840.0 and budget.json={"seconds": 900, "test_time_adaptation": false}.
+- Verification: diff shows 1-line train.py change + budget.json; py_compile & pack.py PASS (sha256 33c6e499e087d96c...).
+- Next: screen data/tokenizer/extra-mix/weighting improvements at 15 min against this paired control, then confirm winners at 1h.
+- Policy: strictly fixed trunk/optimizer/LR; zero /data/dev reads; pure-static stateless scoring.
