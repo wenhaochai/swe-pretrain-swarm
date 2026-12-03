@@ -1,0 +1,15 @@
+{
+  "agent": "sr-26",
+  "group": "B",
+  "setup": "15m Data Track v2 treatment screen S_D2_D3b_D6 (<= 900s, target_train_wall=790.0s, priority=31)",
+  "name": "exp14-dataref-v2-treat15",
+  "status": "pending",
+  "test_time_adaptation": false,
+  "closest": "sr-26/exp13-dataref-v2-ctrl15@044d816f",
+  "builds_on": [
+    "sr-26/exp13-dataref-v2-ctrl15@044d816f",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-30@3a44b744"
+  ],
+  "notes": "15m Data Track v2 treatment S_D2_D3b_D6 vs our 15m data_ref v2 baseline Job 9 (sr-26/exp13-dataref-v2-ctrl15@044d816f: Dev AgenticBPB=0.216112, dev_bpb=0.215313, steps=1315, total_seconds=848.15s). Zero diff on frozen model.py, optim_zero1.py, LR/WSD, budget, and all kernels. Enables strictly verified 2/2-seed unseen-repo CRN winners (-0.56042 mean AgenticBPB across seeds {1337,2027}, 0 /data/dev reads): (D2 --win_local_cats 1) exact window-local cat 6/7/8 copy-vs-synthesis recalibration via vectorized O(M log M) span_ref (Olsson et al. 2022; DIGEST_01 §1/§7); (D3b --arg_qmc_win 1) <tool_args>-density golden-ratio Weyl QMC window selection in one_win_per_sess (Weyl 1916; Niederreiter 1992; Xie et al. 2023); (D6 --extra_off_gil 1) lock-free /dev/shm Lamport SPSC ring subprocesses (Lamport 1977) + C zlib chunked gzip + pyarrow-free workers (0.119ms/pop, reclaiming the 436ms->580ms/step Python GIL stall measured in Job 9 steps 400-954)."
+}
