@@ -1,0 +1,9 @@
+# V2 no-grad three-query forward (not in either train archive)
+
+The mounted scorer's `nanotb/bpb.py::token_bits` and v2 `model.py::logits` use `torch.no_grad()`. A candidate gated exclusively by `is_inference_mode_enabled()` would support inference-mode callers but would miss ordinary scoring. Gate at the public three-query wrapper **before** `autograd.Function.apply`: testing grad mode inside its custom forward would also see grad disabled during training.
+
+`score_only.py` builds a separate temporary v2 module from the pinned source. In no-grad or inference mode, the existing Triton-eligible fused three-query operation at history depths 1 and 3 computes Y with the same expression but does not allocate or store partial reciprocal RMS, probabilities, or mixed reciprocal RMS. Grad-enabled invocations, stock backward and other depths stay on the original path. Other no-grad users (such as trainer validation) may also take this branch; this is not a scorer identity check. No checkpoint, state or data changes.
+
+For N local rows, the removed FP32 array sizes are N + 3N(nb+1) + 3N elements at each targeted layer: 104N bytes combined for L3 and L9, or 3.25 MiB cumulatively at N32768. This is not a peak-HBM reduction, actual DRAM traffic or a measured time saving.
+
+`python -IB check_score_only.py /path/to/d-prod-ar-replay` forces Triton dispatch under the CPU interpreter, checking both modes, grad-enabled VJP and a non-target fallback. Width-1024 L3/L9 and D65 depth-two fallback matched stock bit patterns across 152,136 inference output and gradient elements in total. The output-only kernel ran exactly once per targeted depth in no-grad and once in inference mode, never in the grad-enabled VJP. This is operator evidence, not full scorer parity or H100 timing. Keep the staged backward treatment first.
