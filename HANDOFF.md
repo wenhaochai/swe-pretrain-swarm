@@ -1,5 +1,5 @@
 - Active: job 4 (sr-62/exp09a-inkling1p-nextt-60m@20dfee00, 60m fast lane) queued on 8xH100; 6.5h long_run slots full (sr-42/58/60/69).
-- Next-fast: sr-62/exp10a-inkling1p-fourier18l-60m@9165b6a0 (sha256=ffde9ad6, 18Lx1p DCT-FA3 + trig-cache + self_check + ar_reset=0 + wsd=0.22 + extra=0 + FP32 d_out<=16 Muon + uncompiled_blocks).
-- Next-6h: sr-62/exp09b-k3-crossfamily-inkling1p-6h@0910af9c (sha256=4e1380cf, K=3 Deep24L+Wide16L MHGAU [wsd=0.65] + 18Lx1p DCT-FA3 Inkling [ar_reset=0, c_wsd=0.22]).
-- Ablation: 2-seed repo-disjoint /data/train (0 dev reads, 5163 <tool_args> B): A0=4.40383 -> A1_dct=4.39986 -> A2_subscale_smear=4.34558 -> A3_ar_full=4.34427 -> A4_wsd22=4.32990 (-0.07393 BPB).
-- Verified: E2E CPU K=1 & K=3 train.py smokes + judge API (roundtrip/offsets/stateless=0.0/causal=0.0) PASS; submit exp10a (fast lane) or exp09b (if 6.5h clears) right after job 4 finishes.
+- Fast-60m: sr-62/exp10a-inkling1p-fourier18l-60m@14fd05c2 (sha256=d606c560, 18Lx1p DCT-FA3 + ar_reset=0 + wsd=0.22 + extra=0 + FP32 d_out<=16 Muon + uncompiled_blocks).
+- Fast-2.5h: sr-62/exp10b-k2-crossfamily-inkling1p-2h5@bd136280 (sha256=4cf7b232, prio=31 <=9000s K=2 52% Deep-24L MHGAU + 48% 18Lx1p DCT-FA3 Inkling, Hybrid PoE beta_geo).
+- Long-6h: sr-62/exp09b-k3-crossfamily-inkling1p-6h@e7e69476 (sha256=9742baf2, K=3 Deep24L+Wide16L MHGAU + 18Lx1p DCT-FA3 Inkling targeting <=0.100).
+- Verified: 2-seed repo-disjoint /data/train ablation (-0.07393 BPB), hostile 0o000 TMPDIR, E2E K=1/K=2/K=3 CPU smokes, judge API (stateless=0/causal=0), check_submission=None; launch exp10b (prio=31) or exp09b (if 6.5h opens) right after job 4.
