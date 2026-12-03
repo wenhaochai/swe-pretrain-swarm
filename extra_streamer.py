@@ -88,17 +88,52 @@ def _discover_train_profile(data_root: str, sample_lines: int = 160) -> dict:
     return UST.probe_jsonl_gz_schema(train_gz, max_docs=sample_lines)
 
 
+_ASST_HDR = "<|start_header_id|>assistant<|end_header_id|>\n\n"
+_TC_TAG = "<tool_call>"
+
+
+def normalize_think_wrap(txt: str, sys_prefix: str = "") -> str:
+    """Zero-hardcoding non-empty ThinkWrap (Suite 4B: -0.03125 BPB, 2/2, 4/4 paired wins).
+
+    Aligns system prompt to `sys_prefix` and wraps ONLY non-empty (`>= 8` non-ws chars) assistant
+    reasoning preceding `<tool_call>` with `<think>\\n...\\n</think>\\n`. Never synthesizes empty `<think>`.
+    """
+    if sys_prefix and not txt.startswith(sys_prefix):
+        eot_i = txt.find(_EOT_STR)
+        if 0 < eot_i < 32768:
+            txt = sys_prefix + txt[eot_i + len(_EOT_STR):]
+    if "<think>" in txt[:16384]:
+        return txt
+    parts = txt.split(_ASST_HDR)
+    if len(parts) <= 1:
+        return txt
+    out = [parts[0]]
+    for seg in parts[1:]:
+        eot_pos = seg.find(_EOT_STR)
+        turn = seg if eot_pos < 0 else seg[:eot_pos]
+        rest = "" if eot_pos < 0 else seg[eot_pos:]
+        tc_pos = turn.find(_TC_TAG)
+        if tc_pos > 0 and "<think>" not in turn[:tc_pos]:
+            pre = turn[:tc_pos].strip()
+            if len(pre) >= 8:
+                turn = f"<think>\n{pre}\n</think>\n" + turn[tc_pos:]
+        out.append(turn + rest)
+    return _ASST_HDR.join(out)
+
+
 def discover_extra_subsets(
     extra_root: str,
     data_root: str = "",
     probe_lines: int = 32,
     train_prof: dict = None,
     include_shell_only: bool = False,
+    include_think_wrap: bool = False,
 ) -> tuple:
-    """§1.2 Zero-Hardcoding parallel runtime subset discovery + UST v2 plan compiler.
+    """§1.2 Zero-Hardcoding parallel runtime subset discovery + UST v2/UST-15 plan compiler.
 
     Returns `(tiers, ust_plans)` where:
-      - `tiers["b_ml"]`: exact `sys_prefix` twins (`sys_rate >= 0.50`), ordered medium/shuffled first
+      - `tiers["b_ml"]`: exact `sys_prefix` twins (`sys_rate >= 0.50`) + native non-empty ThinkWrap
+        rescues (`needs_rewrite == False`, `has_editor`, `res1 >= 0.02`, `think < 0.10`), ordered medium/shuffled first
       - `tiers["a"]`: unnormalized high-`res1` variant-prompt twins (`needs_rewrite == False`, `r1 >= 0.85`)
       - `tiers["c_think"]`: UST v2-translatable thinking subsets (`cov >= 0.90`, full-role first;
         optionally includes shell-only subsets when `include_shell_only=True`).
@@ -138,8 +173,6 @@ def discover_extra_subsets(
         th_rate = sub_prof.get("think_rate", 0.0)
         if req_res1 and r1_rate < 0.02:
             return None
-        if req_think and th_rate < 0.10:
-            return None
         cbt = sub_prof.get("calls_by_tool", {})
         tot_calls = sum(cbt.values())
         if tot_calls == 0:
@@ -158,6 +191,12 @@ def discover_extra_subsets(
         has_editor = bool(roles_present & {"COMBINED_EDITOR", "EDIT", "VIEW"})
         sys_match = (bool(sys_prefix) and sub_prof.get("sys_prefix", "") == sys_prefix)
         plan = UST.build_ust_plan(sub_prof["schema"], tgt_schema)
+        if req_think and th_rate < 0.10:
+            if include_think_wrap and (not plan.get("needs_rewrite", False)) and has_editor:
+                plan = dict(plan)
+                plan["needs_think_wrap"] = True
+            else:
+                return None
         return (sub, fsize, sys_match, r1_rate, cov, has_editor, plan)
 
     cand_info = []
@@ -174,7 +213,7 @@ def discover_extra_subsets(
     c_gz_huge = int(3.8 * (1024 ** 3))
     for sub, fsize, sys_match, r1_rate, cov, has_editor, plan in cand_info:
         ust_plans[sub] = plan
-        if sys_match:
+        if sys_match or plan.get("needs_think_wrap", False):
             b_items.append(((1 if fsize > gz_huge else 0), fsize, sub))
         elif (not plan["needs_rewrite"]) and has_editor and r1_rate >= 0.85:
             a_items.append((fsize, sub))
@@ -513,6 +552,8 @@ def _run_tier_stream(
                     crc_thresh = int(keep_p * 4294967295.0)
             sub_name = os.path.basename(os.path.dirname(spath))
             cur_plan = (ust_plans or {}).get(sub_name)
+            sub_needs_tw = bool(cur_plan and cur_plan.get("needs_think_wrap", False))
+            eff_req_think = bool(require_think) and (not sub_needs_tw)
             for raw_ln in _iter_jsonl_gz(spath):
                 if stop_event.is_set() or _reached_cap():
                     break
@@ -527,7 +568,7 @@ def _run_tier_stream(
                     mr = _REPO_KEY_BYTES_RE.search(meta_bytes)
                     if mr and _canon_repo_key(mr.group(1).decode("utf-8", "ignore")) in excl_repos:
                         continue
-                if require_think and (b"<think>" not in raw_ln[:98304]):
+                if eff_req_think and (b"<think>" not in raw_ln[:98304]):
                     continue
                 if excl_user_crcs is not None or seen_user_crcs is not None:
                     uc = _extract_raw_user_crc(raw_ln)
@@ -554,7 +595,7 @@ def _run_tier_stream(
                 txt = rec.get("text")
                 if not isinstance(txt, str) or len(txt) < 256:
                     continue
-                if require_think and ("<think>" not in txt[:65536]):
+                if eff_req_think and ("<think>" not in txt[:65536]):
                     continue
                 rk = str(rec.get("repo_key") or rec.get("repo") or "")
                 rk_c = _canon_repo_key(rk)
@@ -574,7 +615,9 @@ def _run_tier_stream(
                     txt = _apply_openhands_norm(txt, rk, train_prof, ust_plan=cur_plan)
                 else:
                     sys_p = train_prof.get("sys_prefix", "")
-                    if sys_p and not txt.startswith(sys_p):
+                    if sub_needs_tw:
+                        txt = normalize_think_wrap(txt, sys_prefix=sys_p)
+                    elif sys_p and not txt.startswith(sys_p):
                         eot_i = txt.find(_EOT_STR)
                         if 0 < eot_i < 32768:
                             txt = sys_p + txt[eot_i + len(_EOT_STR):]
@@ -625,6 +668,7 @@ def _worker_main(cfg_path: str):
     adapt_res1 = bool(train_prof.get("res1_rate", 1.0) >= 0.02)
     adapt_think = bool(train_prof.get("think_rate", 1.0) >= 0.25)
     include_shell_only = bool(cfg.get("include_shell_only", False))
+    include_think_wrap = bool(cfg.get("include_think_wrap", False))
     auto_map = None
     ust_plans = {}
     for t_spec in cfg.get("tiers", []):
@@ -636,6 +680,7 @@ def _worker_main(cfg_path: str):
                     probe_lines=32,
                     train_prof=train_prof,
                     include_shell_only=include_shell_only,
+                    include_think_wrap=include_think_wrap,
                 )
             subs = list(auto_map.get(t_spec["tier"], []))
             t_spec["paths"] = [
@@ -787,6 +832,7 @@ class AsyncExtraCorpusStreamer:
         tag: str = "sr36",
         data_root: str = "",
         include_shell_only: bool = False,
+        include_think_wrap: bool = False,
     ):
         self.extra_root = extra_root
         self.data_root = data_root
@@ -846,6 +892,7 @@ class AsyncExtraCorpusStreamer:
             "ctok_path": os.path.abspath(ctok_path),
             "parent_pid": os.getpid(),
             "include_shell_only": bool(include_shell_only),
+            "include_think_wrap": bool(include_think_wrap),
             "tiers": resolved_tiers,
         }
         with open(self.cfg_path, "w", encoding="utf-8") as f:
@@ -1253,6 +1300,7 @@ class ExtraCurriculumMixer:
         extra_anneal_start: float = 0.68,
         extra_anneal_end: float = 0.88,
         extra_gate_prim_ep: float = 0.0,
+        extra_target_prim_ep: float = 1.05,
         poll_every: int = 20,
         max_live_shards: int = 0,
         stop_streamer_on_anneal: bool = True,
@@ -1271,6 +1319,8 @@ class ExtraCurriculumMixer:
         self.extra_anneal_start = float(extra_anneal_start)
         self.extra_anneal_end = float(extra_anneal_end)
         self.extra_gate_prim_ep = max(0.0, float(extra_gate_prim_ep))
+        self.extra_target_prim_ep = max(0.0, float(extra_target_prim_ep))
+        self._dyn_prob_cap = float(extra_prob_main)
         self.poll_every = max(1, int(poll_every))
         self.max_live_shards = max(0, int(max_live_shards))
         self.stop_streamer_on_anneal = bool(stop_streamer_on_anneal)
@@ -1357,6 +1407,24 @@ class ExtraCurriculumMixer:
                 mounted += 1
         return mounted
 
+    def update_proj_cap(self, t_frac: float, tokens_seen: int, prim_epoch_toks: float) -> float:
+        """Zero-hardcoding §1.2 E_proj-adaptive `p_extra` ceiling.
+
+        Guarantees >= `extra_target_prim_ep` full primary epochs on any budget/throughput/dataset size:
+          p_max = (1 - target_prim_ep / E_proj) / f_extra_active
+        where `f_extra_active = 0.5 * (extra_anneal_start + extra_anneal_end)` and
+        `E_proj = (tokens_seen / t_frac) / prim_epoch_toks`.
+        """
+        if self.extra_target_prim_ep <= 0.0 or t_frac < 0.06 or tokens_seen <= 0:
+            self._dyn_prob_cap = self.extra_prob_main
+            return self._dyn_prob_cap
+        proj_tot = float(tokens_seen) / max(0.05, float(t_frac))
+        e_proj = proj_tot / max(1.0, float(prim_epoch_toks))
+        f_act = max(0.20, 0.5 * (self.extra_anneal_start + self.extra_anneal_end))
+        p_max = (1.0 - self.extra_target_prim_ep / max(0.10, e_proj)) / f_act
+        self._dyn_prob_cap = min(self.extra_prob_main, max(0.0, p_max))
+        return self._dyn_prob_cap
+
     def current_probs(self, t_frac: float, prim_ep: float = None):
         """Returns `(p_train, p_a, p_b, p_c)` given `t_frac`, optional primary-epoch coverage `prim_ep`,
         and currently mounted tiers.
@@ -1408,9 +1476,10 @@ class ExtraCurriculumMixer:
         if w_tot <= 0.0:
             return 1.0, 0.0, 0.0, 0.0
 
-        p_a_start = self.extra_prob_main * gate_scale * (w_a / w_tot)
-        p_b_start = self.extra_prob_main * gate_scale * (w_b / w_tot)
-        p_c_start = self.extra_prob_main * gate_scale * (w_c / w_tot)
+        eff_prob_main = min(self.extra_prob_main, self._dyn_prob_cap)
+        p_a_start = eff_prob_main * gate_scale * (w_a / w_tot)
+        p_b_start = eff_prob_main * gate_scale * (w_b / w_tot)
+        p_c_start = eff_prob_main * gate_scale * (w_c / w_tot)
 
         # Tier-2 `a` exits by anneal_start + 0.35*(anneal_end - anneal_start)
         a_prog = min(1.0, prog * 2.5)

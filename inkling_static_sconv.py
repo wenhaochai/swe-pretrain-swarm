@@ -243,7 +243,7 @@ def _cpu_fwd_same(x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, same2:
         y[2:] = y[2:] + (xf[:-2] * same2) * wf[2]
     if N > 3:
         y[3:] = y[3:] + (xf[:-3] * same3) * wf[3]
-    return ((y + xf) * _INV_SQRT5).to(x.dtype)
+    return ((y + xf) * _INV_SQRT5).to(x.dtype).contiguous()
 
 
 def _cpu_bwd_same(
@@ -265,7 +265,7 @@ def _cpu_bwd_same(
         else:
             dw[lag].zero_()
     dx = dx + g * wf[0]
-    return dx.to(x.dtype), dw.view_as(w3).to(w3.dtype).contiguous()
+    return dx.to(x.dtype).contiguous(), dw.view_as(w3).to(w3.dtype).contiguous()
 
 
 @torch.library.custom_op("sr54::static_sconv", mutates_args=())
@@ -283,7 +283,7 @@ def static_sconv_fwd_op(
         return _cpu_fwd_same(x, w3, same1, same2, same3)
     x2 = _prep_2d(x)
     w_c = w3.reshape(4, C).contiguous()
-    out = torch.empty_like(x2)
+    out = torch.empty((N, C), dtype=x.dtype, device=x.device)
     s1_p, st1 = _safe_mask_ptr(same1, x2)
     s2_p, st2 = _safe_mask_ptr(same2, x2)
     s3_p, st3 = _safe_mask_ptr(same3, x2)
@@ -300,7 +300,7 @@ def static_sconv_fwd_op(
 
 @static_sconv_fwd_op.register_fake
 def _(x, w3, same1, same2, same3):
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr54::static_sconv_bwd", mutates_args=())
@@ -341,7 +341,10 @@ def static_sconv_bwd_op(
 
 @static_sconv_bwd_op.register_fake
 def _(gy, x, w3, same1, same2, same3):
-    return torch.empty_like(x), torch.empty_like(w3).contiguous()
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(w3.shape, dtype=w3.dtype, device=w3.device),
+    )
 
 
 def _setup_same(ctx, inputs, output):
@@ -372,7 +375,7 @@ def static_sconv_ds_fwd_op(x: torch.Tensor, w3: torch.Tensor, doc_start: torch.T
         return _cpu_fwd_same(x, w3, s1, s2, s3)
     x2 = _prep_2d(x)
     w_c = w3.reshape(4, C).contiguous()
-    out = torch.empty_like(x2)
+    out = torch.empty((N, C), dtype=x.dtype, device=x.device)
     bn, bc, nw, ns = FWD_CFG
     grid = (triton.cdiv(N, bn), triton.cdiv(C, bc))
     _static_sconv_fwd_kernel[grid](
@@ -386,7 +389,7 @@ def static_sconv_ds_fwd_op(x: torch.Tensor, w3: torch.Tensor, doc_start: torch.T
 
 @static_sconv_ds_fwd_op.register_fake
 def _(x, w3, doc_start):
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr54::static_sconv_ds_bwd", mutates_args=())
@@ -424,7 +427,10 @@ def static_sconv_ds_bwd_op(
 
 @static_sconv_ds_bwd_op.register_fake
 def _(gy, x, w3, doc_start):
-    return torch.empty_like(x), torch.empty_like(w3).contiguous()
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(w3.shape, dtype=w3.dtype, device=w3.device),
+    )
 
 
 def _setup_ds(ctx, inputs, output):

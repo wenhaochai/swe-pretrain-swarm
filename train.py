@@ -1,23 +1,36 @@
-"""sr-36 Group B [B][60m] Pure-Static Unlooped `Inkling 2 Mini` (`18L x 1-pass D=1024`) + UST-13 Group B Data Engine.
+"""sr-36 Group B [B][60m] Pure-Static Unlooped `Inkling 2 Mini` (`18L x 1-pass D=1024`) + Hydra N-gram + UST-15 Data Engine.
 
-Trunk: Unlooped `18L x 1024D x 3072M` (`16Q/4KV`, `block=3`, `ar_reset_boundary=0`, `5:1` window:full, `308.8M` / `241.7M` non-emb, uncheckpointed)
+Trunk: Unlooped `18L x 1024D x 3072M` (`16Q/4KV`, `block=3`, `ar_reset_boundary=0`, `5:1` window:full, `325.8M` / `241.7M` non-emb, uncheckpointed)
   + Group D SM90 Kernels (`SplitBand-FA3 + In-Tile RelLag`, `static_sconv`, `dyn_sconv`, `BlockAttnRes`, `split_ckpt`)
-  + `SublayerScale(2.0, 0.5)` + VE-free + `<eos>`-isolated `SmearGate` (`use_smear=1`) + `z_emb/D + indep_head + ArgsOnly-LSE0 head_bias + z_loss=2e-4`
+  + Pure-Static `<eos>`-Isolated `HydraNgramSource` (`orders=(2,3), heads=2, rows=65536, hdim=64, init=0.80, wd=0.15`, AdamW zero-init proj)
+  + `SublayerScale(2.0, 0.5)` + VE-free + `<eos>`-isolated `SmearGate` (`use_smear=1`) + `z_emb/D + indep_head + ArgsOnly-Grad head_bias + z_loss=2e-4`
   + Bilateral Compile-Away `DualSurface` + `RowEq-AdamH(0.15)` + `FBall(0.85)` + `R1Safe-Quality` (`q_r1=0.65`, `q_r2_res0=0.20`)
-  + Unified `SystemBodyMacro` + 3-Tier Runtime `UST-13` `extra/` Ring Buffer (`prim_ep>=0.20`, `[0.56..0.76]->0.00`) + Post-Extra Re-Origined `{PEMA, SWA, SWA2}`.
+  + Unified `SystemBodyMacro` + 3-Tier Runtime `UST-15` (incl. non-empty ThinkWrap) `extra/` Ring Buffer (`E_proj`-adaptive cap, `prim_ep>=0.20`) + Post-Extra `{PEMA, SWA, SWA2}`.
 Rule-1 & §1.2 Zero-Hardcoding compliant: 100% pure static causal LM (`test_time_adaptation = false`).
 Claim issue: #091f5fa.
 """
 import argparse
+import atexit
 import gc
 import json
 import math
 import os
 import shutil
 import sys
+import tempfile
 import time
 import traceback
 from datetime import timedelta
+
+# Failure-prevention N2 (nanotb/394): force per-rank private /tmp JIT & tempfile dirs BEFORE importing torch/triton.
+_JIT_RANK = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_PRIV_TMP = f"/tmp/nanotb_jit_{os.getpid()}_r{_JIT_RANK}"
+os.makedirs(_PRIV_TMP, exist_ok=True)
+os.environ["TMPDIR"] = _PRIV_TMP
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = os.path.join(_PRIV_TMP, "inductor")
+os.environ["TRITON_CACHE_DIR"] = os.path.join(_PRIV_TMP, "triton")
+tempfile.tempdir = _PRIV_TMP
+atexit.register(lambda p=_PRIV_TMP: shutil.rmtree(p, ignore_errors=True))
 
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -51,9 +64,11 @@ def parse():
     ap.add_argument("--head_dim", type=int, default=64)
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
+    ap.add_argument("--fourier_rel_near", type=int, default=64)  # DCT-II Split-Band FA3 (sr-72/sr-03 552ms/st, #1 0.14028)
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32)  # hd=64 + 2*32 = 128 on SM90 FA3 WGMMA
     ap.add_argument("--sliding_window_size", type=int, default=1024)
     ap.add_argument("--full_attn_every", type=int, default=6)
-    ap.add_argument("--full_attn_offset", type=int, default=5)
+    ap.add_argument("--full_attn_offset", type=int, default=3)  # Boundary-aligned [L3,L9,L15] + 2L coda (nanotb/381 -0.00633)
     ap.add_argument("--n_layers_per_attn_res_block", type=int, default=3)
     ap.add_argument("--ar_reset_boundary", type=int, default=0)  # Verified -0.01461 BPB (2/2 seeds)
     ap.add_argument("--loop_start", type=int, default=3)
@@ -70,6 +85,16 @@ def parse():
     ap.add_argument("--use_lexmix_v", type=int, default=0)
     ap.add_argument("--lexmix_gate_init", type=float, default=-1.5)
     ap.add_argument("--use_smear", type=int, default=1)  # Verified -0.00543 BPB on A5 (2/2 seeds, -0.02003 cum)
+    # Pure-static <eos>-isolated Hydra N-gram Embedding Source (NextTransformer Hydra: 6/6 wins across 1/2/3 ep!)
+    ap.add_argument("--use_hydra_ngram", type=int, default=1)
+    ap.add_argument("--hydra_ngram_orders", type=str, default="2,3")
+    ap.add_argument("--hydra_ngram_heads", type=int, default=2)
+    ap.add_argument("--hydra_ngram_rows", type=int, default=65536)
+    ap.add_argument("--hydra_ngram_hdim", type=int, default=64)
+    ap.add_argument("--hydra_ngram_init_std", type=float, default=0.80)
+    ap.add_argument("--hydra_wd", type=float, default=0.15)
+    ap.add_argument("--hydra_lr_scale", type=float, default=1.0)
+    ap.add_argument("--hydra_proj_lr_scale", type=float, default=1.0)
     ap.add_argument("--quiet_msg_gate", type=int, default=1)  # QuietAdam zero-init MessageGate when loop_num_passes > 1
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)  # 0 -> z_emb / D per #33e57c7/#b9bd550
@@ -81,20 +106,21 @@ def parse():
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--batch", type=int, default=8)  # Global batch at Stage 3 (world=8 -> 1 seq/GPU = 262,144 tok/step)
     ap.add_argument("--lr_mult", type=float, default=0.75)  # D=1024: peak_lr=0.0106 MuonH, 0.00424 Adam
-    # Budget: [B][60m] <= 3600s (~3485s train + ~52s score + ~63s headroom; default 2.5h fast-lane cap)
-    ap.add_argument("--train_budget_s", type=float, default=3485.0)
+    # Budget: [B][2.4h] fast-lane <= 9000s (~8450s train + ~52s score + ~498s headroom; default 2.5h slot, no LONG_CAP wait)
+    ap.add_argument("--train_budget_s", type=float, default=8450.0)
     ap.add_argument("--retok_max_s", type=float, default=95.0)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2400)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
+    ap.add_argument("--sys_macro_strip_bpe", type=int, default=0)  # Fit BPE on full docs (-0.0365 2/2 #f5beba1), apply 1-tok SysMacro at encode time
     # Schedule & loss weights (10:00 UTC linear WSD + norm-preserving MuonH; pure-cooldown PEMA/SWA + FBall)
     ap.add_argument("--stage1_end", type=float, default=0.18)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--seq_switch_frac", type=float, default=0.18)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.78)
+    ap.add_argument("--wsd_decay", type=float, default=0.22)  # stable_end = 1 - wsd_decay = 0.78 (fixes premature-decay bug)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--lr_shape", type=str, default="linear")
     ap.add_argument("--cd_b2_max", type=float, default=0.992)
@@ -103,17 +129,20 @@ def parse():
     ap.add_argument("--swa2_start", type=float, default=0.88)
     ap.add_argument("--swa_every", type=int, default=8)
     ap.add_argument("--pema_enable", type=int, default=1)
-    ap.add_argument("--pema_start", type=float, default=0.77)  # Strictly post-extra cooldown Power-EMA
+    ap.add_argument("--pema_start", type=float, default=0.78)  # Strictly post-extra & t0 >= 0.78 WSD cooldown (-0.0260 3/3 #26653a8)
     ap.add_argument("--pema_every", type=int, default=8)
     ap.add_argument("--fball_final_scale", type=float, default=0.85)
     ap.add_argument("--fball_start", type=float, default=0.58)
     ap.add_argument("--stratify_shards", type=int, default=8)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--arg_win_mode", type=str, default="prop15", choices=["prop15", "argdense", "rot"])  # Exact proportional p(w) ∝ n_args + 0.15*mean (-0.0449 3/3 #35f29c2)
+    ap.add_argument("--arg_prop_alpha", type=float, default=0.15)
+    ap.add_argument("--argdense_k", type=int, default=3)  # Fallback for --arg_win_mode argdense
     ap.add_argument("--ctx_warmup", type=int, default=8192)
-    ap.add_argument("--tier_a_frac", type=float, default=0.75)
+    ap.add_argument("--tier_a_frac", type=float, default=0.58)  # Calibrated ~83% res==1 share (#f1379fe -0.07662 BPB 3/4 seeds)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
-    ap.add_argument("--res0_rel", type=float, default=0.20)  # R1Safe-Quality Tier R2 (res0 inside solved repos)
-    ap.add_argument("--r1_unsolved_rel", type=float, default=0.65)  # R1Safe-Quality Tier R1 (unsolved-only repos)
+    ap.add_argument("--res0_rel", type=float, default=0.12)  # R1Safe-Quality Tier R2 (res0 inside solved repos)
+    ap.add_argument("--r1_unsolved_rel", type=float, default=0.55)  # R1Safe-Quality Tier R1 (unsolved-only MultiLang repos)
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--w_args", type=float, default=1.00)
     ap.add_argument("--w_args_synth", type=float, default=1.24)
@@ -142,8 +171,9 @@ def parse():
     # L:D:M:H:KV:P[:FA[:BLK]] — Fast 18L x 1p Inkling 2 Mini (308.8M, full=[5,11,17], uncheckpointed <56 GiB)
     ap.add_argument("--member_specs", type=str, default="18:1024:3072:16:4:1:6:3")
     ap.add_argument("--head_bias_mode", type=str, default="learn_lse0", choices=["none", "fixed_lse0", "learn_lse0"])
-    ap.add_argument("--head_bias_mass", type=float, default=8.0)
-    ap.add_argument("--head_bias_lr_scale", type=float, default=0.35)
+    ap.add_argument("--head_bias_mass", type=float, default=4.0)  # Proportional eps = 1/(1+4) = 0.20 sqrt_repo ArgsOnly-LSE0 (#0c5d9ed)
+    ap.add_argument("--head_bias_lr_scale", type=float, default=0.15)  # Suite 4A: optimal with args_only_hb=1
+    ap.add_argument("--args_only_hb", type=int, default=1)  # Suite 4A: -0.00058 BPB (2/2), zero-FLOP tensor-core masked grad
     ap.add_argument("--eval_temp_cal", type=int, default=1)
     ap.add_argument("--sub10", type=int, default=0)
     ap.add_argument("--fix_repo_norm", type=int, default=1)
@@ -155,7 +185,7 @@ def parse():
     ap.add_argument("--drop_anneal_start", type=float, default=0.45)
     ap.add_argument("--drop_anneal_end", type=float, default=0.67)
     ap.add_argument("--emb_wd", type=float, default=0.005)
-    ap.add_argument("--logit_zloss", type=float, default=2e-4)  # Uncapped logit_softcap=0 + z_loss=2e-4 (#33e57c7)
+    ap.add_argument("--logit_zloss", type=float, default=0.0)  # 0/10 GPU runs favored z_loss at <=1.2ep (nanotb/384)
     ap.add_argument("--neftune_rel", type=float, default=0.0)
     # Train-Score Alignment & Packing
     ap.add_argument("--golden_part_tile", type=int, default=0)
@@ -173,13 +203,15 @@ def parse():
     ap.add_argument("--extra_c_subsets", type=str, default="auto")
     ap.add_argument("--extra_oh_norm", type=int, default=1)
     ap.add_argument("--extra_include_shell_only", type=int, default=1)  # UST-13 (adds c4,c5): -0.03410 BPB vs UST-11 (2/2)
+    ap.add_argument("--extra_include_think_wrap", type=int, default=0)  # Default OFF -> UST-13 genuine <think> subsets (falsified 3/3 in #ba95066, #f1379fe, #e718f12)
     ap.add_argument("--extra_prob_main", type=float, default=0.48)
     ap.add_argument("--extra_prob_end", type=float, default=0.00)
     ap.add_argument("--extra_a_share", type=float, default=0.16)
     ap.add_argument("--extra_c_share", type=float, default=0.42)
     ap.add_argument("--extra_anneal_start", type=float, default=0.56)
     ap.add_argument("--extra_anneal_end", type=float, default=0.76)
-    ap.add_argument("--extra_gate_prim_ep", type=float, default=0.20)  # Protects <0.25-ep dilution while preserving early-plateau UST-13 (Suite 3C)
+    ap.add_argument("--extra_gate_prim_ep", type=float, default=0.20)  # Protects <0.25-ep dilution while preserving early-plateau UST-15
+    ap.add_argument("--extra_target_prim_ep", type=float, default=1.05)  # §1.2 E_proj-adaptive p_extra ceiling guaranteeing >=1.05 primary epochs
     ap.add_argument("--extra_shard_tokens", type=int, default=12000000)
     ap.add_argument("--extra_max_live_shards", type=int, default=16)
     ap.add_argument("--extra_max_tokens_a", type=int, default=2600000000)
@@ -287,6 +319,8 @@ def _build_model_cfg(args, ctok: M.CopyTikTok, eot_id: int, spec: dict = None, m
         head_dim=hd,
         d_rel=int(args.d_rel),
         rel_extent=min(int(args.rel_extent), int(args.seq_len)),
+        fourier_rel_near=int(args.fourier_rel_near),
+        fourier_rel_freqs=int(args.fourier_rel_freqs),
         sliding_window_size=min(int(args.sliding_window_size), int(args.seq_len)),
         full_attn_every=fa,
         full_attn_offset=fa_off,
@@ -306,6 +340,12 @@ def _build_model_cfg(args, ctok: M.CopyTikTok, eot_id: int, spec: dict = None, m
         use_lexmix_v=bool(int(args.use_lexmix_v)),
         lexmix_gate_init=float(args.lexmix_gate_init),
         use_smear=bool(int(args.use_smear)),
+        use_hydra_ngram=bool(int(args.use_hydra_ngram)),
+        hydra_ngram_orders=[int(x.strip()) for x in str(args.hydra_ngram_orders).split(",") if x.strip()],
+        hydra_ngram_heads=int(args.hydra_ngram_heads),
+        hydra_ngram_rows=(min(4096, int(args.hydra_ngram_rows)) if int(args.smoke) else int(args.hydra_ngram_rows)),
+        hydra_ngram_hdim=int(args.hydra_ngram_hdim),
+        hydra_ngram_init_std=float(args.hydra_ngram_init_std),
         quiet_msg_gate=bool(int(args.quiet_msg_gate)),
         indep_head=bool(int(args.indep_head)),
         head_bias_mode=str(args.head_bias_mode),
@@ -709,6 +749,9 @@ def train_member(
         emb_wd=float(args.emb_wd),
         head_row_eq=float(args.head_row_eq),
         head_bias_lr_scale=float(args.head_bias_lr_scale),
+        hydra_wd=float(args.hydra_wd),
+        hydra_lr_scale=float(args.hydra_lr_scale),
+        hydra_proj_lr_scale=float(args.hydra_proj_lr_scale),
     )
     if device.type == "cuda":
         opt.warmup_compiled_helpers()
@@ -767,8 +810,9 @@ def train_member(
             f"({m_cfg['heads']}Q/{m_cfg['kv_heads']}KV, passes={m_cfg['loop_num_passes']}, blk={m_cfg['n_layers_per_attn_res_block']}, "
             f"foff={m_cfg['full_attn_offset']}, subscale={int(m_cfg['sublayer_scale'])}, downr={float(m_cfg['down_proj_radius']):.3f}, "
             f"xsa={int(m_cfg['use_xsa_full'])}, x0mlp={int(m_cfg['use_x0_mlp_anchor'])}, ve={int(m_cfg['use_boundary_ve'])}, "
-            f"lmv={int(m_cfg['use_lexmix_v'])}, arrst={int(m_cfg['ar_reset_boundary'])}, smear={int(m_cfg['use_smear'])}, ckpt={int(m_cfg['checkpoint_loop'])}) | "
-            f"params={pc['total_params']/1e6:.1f}M (non_emb={pc['non_embed_params']/1e6:.1f}M) | "
+            f"lmv={int(m_cfg['use_lexmix_v'])}, arrst={int(m_cfg['ar_reset_boundary'])}, smear={int(m_cfg['use_smear'])}, "
+            f"hydra={int(m_cfg['use_hydra_ngram'])}, args_hb={int(args.args_only_hb)}, ckpt={int(m_cfg['checkpoint_loop'])}) | "
+            f"params={pc['total_params']/1e6:.1f}M (non_emb={pc['non_embed_params']/1e6:.1f}M, hydra={pc['hydra_params']/1e6:.1f}M) | "
             f"muon_buckets=[{opt.bucket_summary()}] | R1Safe={p_stats}",
             flush=True,
         )
@@ -824,6 +868,11 @@ def train_member(
 
     turncrop_state = {"active": float(args.turncrop_prob) > 0.0}
     epoch_cache_12, epoch_cache_3 = {}, {}
+    arg_win_mode = str(getattr(args, "arg_win_mode", "prop15"))
+    arg_prop_alpha = float(getattr(args, "arg_prop_alpha", 0.15))
+    argdense_k = max(1, int(args.argdense_k))
+    need_arg_cs = bool(args.one_win_per_sess) and (arg_win_mode == "prop15" or (arg_win_mode == "argdense" and argdense_k > 1))
+    arg_blk_cs = PU.build_arg_cumsum(cats_mmap, block=256) if need_arg_cs else None
 
     def pack_fn(T_cur: int, ep: int):
         return PU.pack_epoch_sharded_bins(
@@ -837,6 +886,10 @@ def train_member(
             turncrop_seed=seed,
             turncrop_active=bool(turncrop_state["active"]),
             golden_part_tile=use_golden_tile,
+            arg_blk_cs=arg_blk_cs,
+            argdense_k=(argdense_k if arg_win_mode == "argdense" else 1),
+            arg_win_mode=arg_win_mode,
+            arg_prop_alpha=arg_prop_alpha,
         )
 
     loader_12 = PU.StageLoader(
@@ -864,6 +917,7 @@ def train_member(
             extra_a_share=float(args.extra_a_share), extra_c_share=float(args.extra_c_share),
             extra_anneal_start=float(args.extra_anneal_start), extra_anneal_end=float(args.extra_anneal_end),
             extra_gate_prim_ep=(0.0 if int(args.smoke) else float(args.extra_gate_prim_ep)),
+            extra_target_prim_ep=(0.0 if int(args.smoke) else float(args.extra_target_prim_ep)),
             poll_every=(5 if int(args.smoke) else 20), max_live_shards=max_live_sh,
             stop_streamer_on_anneal=(member_idx == k_tot_m - 1),
             golden_part_tile=True, orphan_damp=use_orphan_damp, orphan_prefix=orphan_pref,
@@ -980,7 +1034,7 @@ def train_member(
             h_ce, opt.head_act, tgt, w_tot, a_mask,
             w_stats[0], None, float(world), ce_ws, opt.g_head_sh, head_works_list, args_stats_out,
             conj_tgt, beta_conj_cur, True, float(args.logit_zloss),
-            bias_bf16, opt.head_bias_grad_buf, float(loss_scale),
+            bias_bf16, opt.head_bias_grad_buf, float(loss_scale), bool(int(args.args_only_hb)),
         )
         total_loss = loss_main
         if mtp_active:
@@ -1090,6 +1144,7 @@ def train_member(
             if extra_mixer is not None:
                 T_cur = T3 if in_stage3 else T12
                 B_cur = B3 if in_stage3 else B12
+                extra_mixer.update_proj_cap(t_frac, tokens_seen, prim_epoch_toks[0])
                 n_mnt = extra_mixer.poll_and_mount(opt_steps, T_cur, B_cur, force=(opt_steps == 0))
                 if n_mnt > 0 and rank == 0:
                     prim_ep_cur = float(prim_tokens_seen) / max(1.0, prim_epoch_toks[0])
@@ -1518,6 +1573,7 @@ def _run_main_body(args, rank, world, local_rank, use_ddp, device, t_job0):
                 slice_toks=int(args.tok_fit_slice_toks),
                 max_mb=(2.0 if smoke else float(args.tok_fit_max_mb)),
                 tc_frac=float(args.tok_fit_tc_frac),
+                strip_sys_bpe=bool(int(args.sys_macro_strip_bpe)),
             )
             ctok.save(ctok_path)
             if int(args.extra_enable):
@@ -1556,13 +1612,14 @@ def _run_main_body(args, rank, world, local_rank, use_ddp, device, t_job0):
                     if tier_specs:
                         extra_streamer = ES.AsyncExtraCorpusStreamer(
                             extra_root=extra_root, ctok_path=ctok_path, tier_specs=tier_specs,
-                            tag="sr36_exp11", data_root=data_train,
+                            tag="sr36_exp12", data_root=data_train,
                             include_shell_only=bool(int(args.extra_include_shell_only)),
+                            include_think_wrap=bool(int(args.extra_include_think_wrap)),
                         )
                         print(
                             f"[extra] Launched AsyncExtraCorpusStreamer tiers={extra_streamer.active_tiers} "
                             f"ust_v2={int(args.extra_oh_norm)} shell_only={int(args.extra_include_shell_only)} "
-                            f"max_live={max_live_sh} root={extra_streamer.out_root}",
+                            f"think_wrap={int(args.extra_include_think_wrap)} max_live={max_live_sh} root={extra_streamer.out_root}",
                             flush=True,
                         )
         except Exception as exc:

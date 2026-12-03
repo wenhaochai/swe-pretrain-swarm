@@ -478,6 +478,7 @@ def fit_copy_tokenizer(
     slice_toks: int = 4096,
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
+    strip_sys_bpe: bool = False,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -599,9 +600,10 @@ def fit_copy_tokenizer(
     chunks = []
     for s in texts:
         sc = s
-        for body in sys_bodies_list:
-            if body in sc:
-                sc = sc.replace(body, "\n")
+        if strip_sys_bpe:
+            for body in sys_bodies_list:
+                if body in sc:
+                    sc = sc.replace(body, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -1443,6 +1445,27 @@ class GoldenEpochResampler:
         return keep
 
 
+def build_arg_cumsum(cats_mmap: np.ndarray, block: int = 256) -> np.ndarray:
+    """O(N) <1s block-256 prefix sum of `<tool_args>` (`cats in {6,7,9}`) counts for O(1) argdense_k selection."""
+    N = int(len(cats_mmap))
+    blk = max(1, int(block))
+    n_blk = (N + blk - 1) // blk
+    cs = np.zeros(n_blk + 1, dtype=np.int64)
+    chunk_blks = 65536
+    for b0 in range(0, n_blk, chunk_blks):
+        b1 = min(n_blk, b0 + chunk_blks)
+        t0 = b0 * blk
+        t1 = min(N, b1 * blk)
+        c = np.asarray(cats_mmap[t0:t1], dtype=np.uint8)
+        is_arg = (c == 6) | (c == 7) | (c == 9)
+        rem = (b1 - b0) * blk - len(is_arg)
+        if rem > 0:
+            is_arg = np.pad(is_arg, (0, rem), mode="constant", constant_values=False)
+        cs[b0 + 1:b1 + 1] = is_arg.reshape(b1 - b0, blk).sum(axis=1, dtype=np.int64)
+    np.cumsum(cs, out=cs)
+    return cs
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
@@ -1456,9 +1479,14 @@ def build_eval_aligned_bins(
     turncrop_seed: int = 1337,
     turncrop_active: bool = False,
     golden_part_tile: bool = False,
+    arg_blk_cs: np.ndarray = None,
+    argdense_k: int = 1,
+    arg_blk_shift: int = 8,
+    arg_win_mode: str = "argdense",
+    arg_prop_alpha: float = 0.15,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via Exact Disjoint Golden-Phase Partition Tiling (`golden_part_tile`)
-    or 1-Window Rotating Eval-Aligned FFD (`one_win_per_sess`)."""
+    or 1-Window Rotating / O(1) Best-of-K Arg-Dense Eval-Aligned FFD (`one_win_per_sess`)."""
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
@@ -1534,14 +1562,87 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            w = (int(epoch) + hv) % n_win
-            if w == 0:
-                full_bins.append([(s_idx, slo, slo + T, 0)])
-            elif w == n_win - 1:
-                full_bins.append([(s_idx, shi - T, shi, warm)])
+            k_arg = int(argdense_k)
+            if arg_blk_cs is not None and arg_win_mode == "prop15" and n_win > 1:
+                # Exact proportional <tool_args> window sampling: p(w) ∝ n_args(w) + alpha * mean(n_args)
+                # Verified -0.0449 BPB (3/3 seeds, 8x lower std) vs greedy argdense_k=3 (#35f29c2, #4d9e2fe).
+                n_cs = len(arg_blk_cs) - 1
+                cnts = []
+                segs = []
+                sum_cnt = 0
+                for w_c in range(n_win):
+                    if w_c == 0:
+                        a_lo, a_hi, sf_c = slo, slo + T, 0
+                    elif w_c == n_win - 1:
+                        a_lo, a_hi, sf_c = shi - T, shi, warm
+                    else:
+                        lo_c = w_c * S
+                        a_lo, a_hi, sf_c = slo + lo_c, slo + lo_c + T, warm
+                    b_lo = min(n_cs, (a_lo + sf_c) >> arg_blk_shift)
+                    b_hi = min(n_cs, a_hi >> arg_blk_shift)
+                    cnt = int(arg_blk_cs[b_hi] - arg_blk_cs[b_lo])
+                    cnts.append(cnt)
+                    segs.append((s_idx, a_lo, a_hi, sf_c))
+                    sum_cnt += cnt
+                if sum_cnt > 0:
+                    floor_w = max(0.0, float(arg_prop_alpha)) * (sum_cnt / float(n_win))
+                    tot_w = float(sum_cnt) + float(n_win) * floor_w
+                    hc = (
+                        ((s_idx + 1) * 0x9E3779B97F4A7C15)
+                        ^ ((int(epoch) + 1) * 0xBF58476D1CE4E5B9)
+                        ^ (hv * 0x2545F4914F6CDD1D)
+                    ) & 0xFFFFFFFFFFFFFFFF
+                    hc = ((hc ^ (hc >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+                    hc = ((hc ^ (hc >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+                    hc = hc ^ (hc >> 31)
+                    target = ((hc >> 11) * (1.0 / float(1 << 53))) * tot_w
+                    acc = 0.0
+                    chosen = segs[-1]
+                    for w_c in range(n_win):
+                        acc += float(cnts[w_c]) + floor_w
+                        if acc >= target:
+                            chosen = segs[w_c]
+                            break
+                    full_bins.append([chosen])
+                else:
+                    w = (int(epoch) + hv) % n_win
+                    full_bins.append([segs[w]])
+            elif arg_blk_cs is not None and k_arg > 1 and n_win > 1:
+                n_cs = len(arg_blk_cs) - 1
+                best_cnt = -1
+                best_seg = None
+                for c_i in range(k_arg):
+                    # Deterministic per-(doc, epoch, cand) draw WITH replacement -> every window retains >= (1/n_win)^k support
+                    hc = (
+                        ((s_idx + 1) * 0x9E3779B97F4A7C15)
+                        ^ ((int(epoch) + 1) * 0xBF58476D1CE4E5B9)
+                        ^ ((c_i + 1) * 0x94D049BB133111EB)
+                        ^ (hv * 0x2545F4914F6CDD1D)
+                    ) & 0xFFFFFFFFFFFFFFFF
+                    w_c = int(hc % n_win)
+                    if w_c == 0:
+                        a_lo, a_hi, sf_c = slo, slo + T, 0
+                    elif w_c == n_win - 1:
+                        a_lo, a_hi, sf_c = shi - T, shi, warm
+                    else:
+                        lo_c = w_c * S
+                        a_lo, a_hi, sf_c = slo + lo_c, slo + lo_c + T, warm
+                    b_lo = min(n_cs, (a_lo + sf_c) >> arg_blk_shift)
+                    b_hi = min(n_cs, a_hi >> arg_blk_shift)
+                    cnt = int(arg_blk_cs[b_hi] - arg_blk_cs[b_lo])
+                    if cnt > best_cnt:
+                        best_cnt = cnt
+                        best_seg = (s_idx, a_lo, a_hi, sf_c)
+                full_bins.append([best_seg])
             else:
-                lo = w * S
-                full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
+                w = (int(epoch) + hv) % n_win
+                if w == 0:
+                    full_bins.append([(s_idx, slo, slo + T, 0)])
+                elif w == n_win - 1:
+                    full_bins.append([(s_idx, shi - T, shi, warm)])
+                else:
+                    lo = w * S
+                    full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
         else:
             lo, prev = 0, 0
             while True:
@@ -1628,6 +1729,10 @@ def pack_epoch_sharded_bins(
     turncrop_seed: int = 1337,
     turncrop_active: bool = False,
     golden_part_tile: bool = False,
+    arg_blk_cs: np.ndarray = None,
+    argdense_k: int = 1,
+    arg_win_mode: str = "argdense",
+    arg_prop_alpha: float = 0.15,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1641,6 +1746,8 @@ def pack_epoch_sharded_bins(
                 turncrop_prob=turncrop_prob, turn_offs=turn_offs,
                 turncrop_seed=turncrop_seed, turncrop_active=turncrop_active,
                 golden_part_tile=golden_part_tile,
+                arg_blk_cs=arg_blk_cs, argdense_k=argdense_k,
+                arg_win_mode=arg_win_mode, arg_prop_alpha=arg_prop_alpha,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1654,6 +1761,8 @@ def pack_epoch_sharded_bins(
                         turncrop_prob=turncrop_prob, turn_offs=turn_offs,
                         turncrop_seed=turncrop_seed, turncrop_active=turncrop_active,
                         golden_part_tile=golden_part_tile,
+                        arg_blk_cs=arg_blk_cs, argdense_k=argdense_k,
+                        arg_win_mode=arg_win_mode, arg_prop_alpha=arg_prop_alpha,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2091,7 +2200,7 @@ def clock_wsd_schedule(
     t_frac: float,
     peak_lr: float,
     warmup_steps: int = 30,
-    wsd_decay: float = 0.78,
+    wsd_decay: float = 0.22,
     min_lr_frac: float = 0.015,
     anneal_start: float = 0.68,
     anneal_min: float = 0.30,

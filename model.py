@@ -30,6 +30,11 @@ import inkling_static_sconv as ISS
 import lexical as LEX
 
 try:
+    import inkling_attn_fourier as IAF
+except Exception:
+    IAF = None
+
+try:
     import triton  # noqa: F401
     _HAS_TRITON = True
 except Exception:
@@ -69,6 +74,8 @@ CONFIG = dict(
     head_dim=64,
     d_rel=16,
     rel_extent=1024,
+    fourier_rel_near=0,
+    fourier_rel_freqs=32,
     sconv_kernel_size=4,
     sconv_init_std=0.02,
     sliding_window_size=1024,
@@ -100,6 +107,12 @@ CONFIG = dict(
     use_smear=False,
     smear_alpha=0.20,
     smear_bias_init=-2.0,
+    use_hydra_ngram=False,
+    hydra_ngram_orders=[2, 3],
+    hydra_ngram_heads=2,
+    hydra_ngram_rows=65536,
+    hydra_ngram_hdim=64,
+    hydra_ngram_init_std=0.80,
     quiet_msg_gate=True,
     indep_head=True,
     head_bias_mode="none",
@@ -828,6 +841,8 @@ class Block(nn.Module):
         self.mlp_dim = I
         self.window = int(c["sliding_window_size"])
         self.rel_ext = rel_ext
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 0))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 32))
         self.qk_clip = float(c["qk_l2_clip_threshold"])
         self.rel_clip = float(c["rel_l2_clip_threshold"])
         self.key_rmsnorm = bool(c.get("key_rmsnorm", False))
@@ -982,14 +997,32 @@ class Block(nn.Module):
         meta,
     ):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
+        use_fourier = (
+            self.fourier_rel_near > 0
+            and self.fourier_rel_near < self.rel_ext
+            and self.fourier_rel_freqs > 0
+            and IAF is not None
+        )
         if _HAS_TRITON and q.is_cuda:
-            out = SBA.inkling_split_band_attn(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
-                doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
-            )
+            if use_fourier:
+                out = IAF.inkling_attn_fourier(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    self.fourier_rel_near, self.fourier_rel_freqs,
+                )
+            else:
+                out = SBA.inkling_split_band_attn(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                )
         else:
+            w_rel = (
+                IAF.projected_rel_proj(self.rel_proj.weight, self.fourier_rel_near, self.fourier_rel_freqs)
+                if use_fourier
+                else self.rel_proj.weight
+            )
             out = inkling_attn_ref(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
+                q, k, v, rel_states, w_rel, sinks,
                 cu_seqlens, self.is_sliding, self.window, self.rel_ext,
             )
         if self.use_xsa_full:
@@ -1057,6 +1090,114 @@ class Block(nn.Module):
         return self._post(attn_out, q_in, hidden_states, normed_blocks, messages, meta, x0_norm)
 
 
+def _prev_primes(limit: int, count: int) -> list:
+    """Return `count` largest distinct primes <= max(limit, 17) deterministically."""
+    n = max(int(limit), 17)
+    out = []
+    while len(out) < count and n >= 2:
+        is_p = (n == 2) or (n % 2 == 1)
+        d = 3
+        while is_p and d * d <= n:
+            if n % d == 0:
+                is_p = False
+            d += 2
+        if is_p:
+            out.append(n)
+        n -= 1
+    while len(out) < count:
+        out.append(17)
+    return out
+
+
+class HydraNgramSource(nn.Module):
+    """Pure-static <eos>-isolated NextTransformer Hydra hashed {2,3}-gram Block-AttnRes depth source.
+
+    100% pure-static causal LM (Rule-1 compliant: fixed learned embedding tables indexed by causal
+    previous-token polynomial hashes inside the same document; zero test-time adaptation or cache).
+    Parameterized per NextTransformer Hydra (`init_std=0.80`, AdamW table WD `0.15`, zero-init `proj`
+    in AdamW so step 0 matches baseline Inkling identically and multi-epoch overfitting is eliminated).
+    """
+
+    _COEFFS = (
+        (1000003, 1000033, 1000037, 1315423911),
+        (1000039, 1000081, 1000099, 2654435761),
+        (1000117, 1000121, 1000133, 2246822519),
+        (1000151, 1000159, 1000171, 3266489917),
+        (1000183, 1000187, 1000193, 668265263),
+        (1000199, 1000211, 1000213, 374761393),
+    )
+
+    def __init__(
+        self,
+        hidden: int,
+        orders=(2, 3),
+        heads: int = 2,
+        rows: int = 65536,
+        hdim: int = 64,
+        init_std: float = 0.80,
+        eps: float = 1e-6,
+    ):
+        super().__init__()
+        self.hidden = int(hidden)
+        self.orders = tuple(int(o) for o in orders)
+        self.heads = int(heads)
+        self.hdim = int(hdim)
+        self.init_std = float(init_std)
+        self.eps = float(eps)
+        n_tbl = len(self.orders) * self.heads
+        self.primes = _prev_primes(int(rows), n_tbl)
+        self.tables = nn.ModuleList([nn.Embedding(p, self.hdim) for p in self.primes])
+        self.proj = nn.Linear(n_tbl * self.hdim, self.hidden, bias=False)
+
+    @torch.no_grad()
+    def reset_parameters(self, seed: int = 1337):
+        dev = self.proj.weight.device
+        g = torch.Generator(device=dev).manual_seed(int(seed) + 31337)
+        for tbl in self.tables:
+            t = torch.empty(tbl.weight.shape, device=dev, dtype=torch.float32)
+            t.normal_(0.0, self.init_std, generator=g)
+            tbl.weight.copy_(t.to(tbl.weight.dtype))
+        self.proj.weight.zero_()
+
+    def forward(self, ids: torch.Tensor, same1: torch.Tensor, same2: torch.Tensor, dt: torch.dtype) -> torch.Tensor:
+        N = ids.numel()
+        if N == 0:
+            return torch.empty((0, self.hidden), dtype=dt, device=ids.device)
+        t0 = ids.to(torch.int64) + 1
+        p1 = torch.zeros_like(t0)
+        m1 = torch.zeros((N,), dtype=torch.bool, device=ids.device)
+        if N > 1:
+            s1b = same1.reshape(-1) > 0.5
+            m1[1:] = s1b
+            p1[1:] = torch.where(s1b, t0[:-1], p1[:-1])
+        p2 = torch.zeros_like(t0)
+        m2 = torch.zeros((N,), dtype=torch.bool, device=ids.device)
+        if N > 2:
+            s2b = same2.reshape(-1) > 0.5
+            m2[2:] = s2b
+            p2[2:] = torch.where(s2b, t0[:-2], p2[:-2])
+
+        m1_f = m1.float().unsqueeze(-1)
+        m2_f = m2.float().unsqueeze(-1)
+        parts = []
+        k = 0
+        for order in self.orders:
+            for _h in range(self.heads):
+                c0, c1, c2, bias = self._COEFFS[k % len(self._COEFFS)]
+                prime = self.primes[k]
+                if order == 2:
+                    hv = ((t0 * c0 + p1 * c1 + bias) & 0x7FFFFFFFFFFFFFFF) % prime
+                    emb = self.tables[k](hv).float() * m1_f
+                else:
+                    hv = ((t0 * c0 + p1 * c1 + p2 * c2 + bias) & 0x7FFFFFFFFFFFFFFF) % prime
+                    emb = self.tables[k](hv).float() * m2_f
+                parts.append(emb)
+                k += 1
+        cat = torch.cat(parts, dim=-1)
+        normed = unweighted_rms_norm_f32(cat, self.eps).to(dt)
+        return F.linear(normed, self.proj.weight.to(dt))
+
+
 class Inkling2Mini(nn.Module):
     """Pure-static `Inkling 2 Mini` trunk supporting both unlooped (`loop_num_passes=1`) and looped (`>1`) modes."""
 
@@ -1094,6 +1235,20 @@ class Inkling2Mini(nn.Module):
         else:
             self.register_parameter("smear_proj", None)
             self.register_parameter("smear_bias", None)
+
+        self.use_hydra_ngram = bool(self.c.get("use_hydra_ngram", False))
+        if self.use_hydra_ngram:
+            self.hydra_ngram = HydraNgramSource(
+                hidden=D,
+                orders=self.c.get("hydra_ngram_orders", [2, 3]),
+                heads=int(self.c.get("hydra_ngram_heads", 2)),
+                rows=int(self.c.get("hydra_ngram_rows", 65536)),
+                hdim=int(self.c.get("hydra_ngram_hdim", 64)),
+                init_std=float(self.c.get("hydra_ngram_init_std", 0.80)),
+                eps=float(self.c["eps"]),
+            )
+        else:
+            self.hydra_ngram = None
 
         use_bve = bool(self.c.get("use_boundary_ve", False))
         use_lmv = bool(self.c.get("use_lexmix_v", False))
@@ -1179,6 +1334,8 @@ class Inkling2Mini(nn.Module):
         if self.use_smear:
             self.smear_proj.zero_()
             self.smear_bias.fill_(self.smear_bias_init)
+        if self.hydra_ngram is not None:
+            self.hydra_ngram.reset_parameters(int(seed))
 
         for blk in self.layers:
             for m in blk.modules():
@@ -1225,7 +1382,8 @@ class Inkling2Mini(nn.Module):
         total = sum(p.numel() for p in self.parameters())
         emb = self.embed.weight.numel()
         head = self.lm_head.weight.numel()
-        non_emb = total - emb - head
+        hydra = sum(p.numel() for p in self.hydra_ngram.parameters()) if self.hydra_ngram is not None else 0
+        non_emb = total - emb - head - hydra
         loop_s = int(self.c["loop_start"])
         loop_e = int(self.c["loop_end"])
         n_passes = int(self.c.get("loop_num_passes", 1))
@@ -1248,6 +1406,7 @@ class Inkling2Mini(nn.Module):
             total_params=total,
             embed_params=emb,
             lm_head_params=head,
+            hydra_params=hydra,
             embed_plus_head_params=emb + head,
             non_embed_params=non_emb,
             active_non_embed_params=non_emb,
@@ -1298,6 +1457,8 @@ class Inkling2Mini(nn.Module):
 
         x0_norm = unweighted_rms_norm_f32(hidden_states, eps).to(dt) if self._need_x0_norm else None
         normed_blocks: list = []
+        if self.hydra_ngram is not None:
+            normed_blocks.append(self.hydra_ngram(ids, same1, same2, dt))
         loop_start = int(self.c["loop_start"])
         loop_end = int(self.c["loop_end"])
 

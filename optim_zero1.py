@@ -150,6 +150,9 @@ class ShardedInklingMuonH:
         emb_wd: float = 0.0,
         head_row_eq: float = 0.0,
         head_bias_lr_scale: float = 0.35,
+        hydra_wd: float = 0.15,
+        hydra_lr_scale: float = 1.0,
+        hydra_proj_lr_scale: float = 1.0,
     ):
         self.model = model
         self.rank, self.world = int(rank), int(world)
@@ -157,6 +160,9 @@ class ShardedInklingMuonH:
         self.b1, self.b2, self.eps, self.mgn = float(beta1), float(beta2), float(eps), float(max_grad_norm)
         self.head_row_eq = max(0.0, float(head_row_eq))
         self.head_bias_lr_scale = max(0.0, float(head_bias_lr_scale))
+        self.hydra_wd = max(0.0, float(hydra_wd))
+        self.hydra_lr_scale = max(0.0, float(hydra_lr_scale))
+        self.hydra_proj_lr_scale = max(0.0, float(hydra_proj_lr_scale))
         self.muon_b2 = float(muon_beta2)
         self.horizon_b2 = bool(horizon_b2)
         self.mom_warm_steps = int(mom_warm_steps)
@@ -169,9 +175,21 @@ class ShardedInklingMuonH:
             else torch.float32
         )
 
+        # NextTransformer Hydra hashed n-gram tables (AdamW with dedicated WD=0.15) & zero-init proj (AdamW, NEVER MuonH)
+        hydra_mod = getattr(model, "hydra_ngram", None)
+        self._hydra_tbl_params = list(hydra_mod.tables.parameters()) if hydra_mod is not None else []
+        self._hydra_proj_params = [hydra_mod.proj.weight] if hydra_mod is not None else []
+        hydra_tbl_ids = {id(p) for p in self._hydra_tbl_params}
+        hydra_proj_ids = {id(p) for p in self._hydra_proj_params}
+        hydra_all_ids = hydra_tbl_ids | hydra_proj_ids
+
         self.emb_tables = [model.embed.weight]
         for m in model.modules():
-            if isinstance(m, torch.nn.Embedding) and m.weight is not model.embed.weight:
+            if (
+                isinstance(m, torch.nn.Embedding)
+                and m.weight is not model.embed.weight
+                and id(m.weight) not in hydra_tbl_ids
+            ):
                 self.emb_tables.append(m.weight)
         emb_id_set = {id(p) for p in self.emb_tables}
         head_id = id(model.lm_head.weight)
@@ -201,6 +219,7 @@ class ShardedInklingMuonH:
                     and id(p) not in emb_id_set
                     and id(p) != head_id
                     and id(p) not in quiet_msg_ids
+                    and id(p) not in hydra_all_ids
                     and id(p) not in seen_muon
                 ):
                     self.muon_params.append(p)
@@ -212,6 +231,7 @@ class ShardedInklingMuonH:
                 and id(p) not in emb_id_set
                 and id(p) != head_id
                 and id(p) not in quiet_msg_ids
+                and id(p) not in hydra_all_ids
                 and id(p) not in seen_muon
             ):
                 self.muon_params.append(p)
@@ -333,11 +353,16 @@ class ShardedInklingMuonH:
             and id(p) not in quiet_msg_ids
             and id(p) not in hb_id_set
             and id(p) not in x0_gate_id_set
+            and id(p) not in hydra_all_ids
         ]
         self._adam_groups_spec = [
             {"params": list(self.emb_tables), "lr": 0.0, "lr_scale": 1.0, "weight_decay": self.emb_wd},
             {"params": self.non_2d, "lr": 0.0, "lr_scale": 1.0, "weight_decay": 0.0},
         ]
+        if self._hydra_proj_params:
+            self._adam_groups_spec.append(
+                {"params": list(self._hydra_proj_params), "lr": 0.0, "lr_scale": self.hydra_proj_lr_scale, "weight_decay": 0.0}
+            )
         if x0_gate_params:
             self._adam_groups_spec.append(
                 {"params": x0_gate_params, "lr": 0.0, "lr_scale": 3.0, "weight_decay": 0.0}
@@ -346,12 +371,24 @@ class ShardedInklingMuonH:
             self._adam_groups_spec.append(
                 {"params": quiet_msg_params, "lr": 0.0, "lr_scale": quiet_msg_lr_scale, "weight_decay": 0.0}
             )
+        if self._hydra_tbl_params:
+            self._adam_groups_spec.append(
+                {"params": list(self._hydra_tbl_params), "lr": 0.0, "lr_scale": self.hydra_lr_scale, "weight_decay": self.hydra_wd}
+            )
         if hb_params:
             self._adam_groups_spec.append(
                 {"params": hb_params, "lr": 0.0, "lr_scale": self.head_bias_lr_scale, "weight_decay": 0.0}
             )
 
-        self.adam_params = list(self.emb_tables) + self.non_2d + x0_gate_params + quiet_msg_params + hb_params
+        self.adam_params = (
+            list(self.emb_tables)
+            + self.non_2d
+            + list(self._hydra_proj_params)
+            + x0_gate_params
+            + quiet_msg_params
+            + list(self._hydra_tbl_params)
+            + hb_params
+        )
         self.adam_flat_numel = sum(p.numel() for p in self.adam_params)
         self.adam_flat_buf = torch.zeros(self.adam_flat_numel, dtype=torch.float32, device=dev)
         self._adam_flat_views = []
@@ -363,15 +400,15 @@ class ShardedInklingMuonH:
             p.grad = fv
             off += n
         emb_tot_n = sum(p.numel() for p in self.emb_tables)
+        mid_tot_n = sum(p.numel() for p in (self.non_2d + list(self._hydra_proj_params) + x0_gate_params + quiet_msg_params))
+        htbl_tot_n = sum(p.numel() for p in self._hydra_tbl_params)
         hb_tot_n = sum(p.numel() for p in hb_params)
-        if hb_tot_n > 0:
-            self._adam_clip_slices = [
-                self.adam_flat_buf[:emb_tot_n],
-                self.adam_flat_buf[emb_tot_n:self.adam_flat_numel - hb_tot_n],
-                self.adam_flat_buf[self.adam_flat_numel - hb_tot_n:],
-            ]
-        else:
-            self._adam_clip_slices = [self.adam_flat_buf[:emb_tot_n], self.adam_flat_buf[emb_tot_n:]]
+        self._adam_clip_slices = []
+        c_off = 0
+        for seg_n in (emb_tot_n, mid_tot_n, htbl_tot_n, hb_tot_n):
+            if seg_n > 0:
+                self._adam_clip_slices.append(self.adam_flat_buf[c_off:c_off + seg_n])
+                c_off += seg_n
         self.head_bias_grad_buf = hb_params[0].grad if hb_params else None
 
         n_all = sum(p.numel() for p in model.parameters())
@@ -408,7 +445,8 @@ class ShardedInklingMuonH:
         )
 
     def _init_adam(self):
-        opt_cls = torch.optim.AdamW if self.emb_wd > 0.0 else torch.optim.Adam
+        use_adamw = (self.emb_wd > 0.0) or (self.hydra_wd > 0.0 and bool(self._hydra_tbl_params))
+        opt_cls = torch.optim.AdamW if use_adamw else torch.optim.Adam
         self.adam = opt_cls(
             [dict(g) for g in self._adam_groups_spec],
             betas=(self.b1, self.b2),

@@ -342,6 +342,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         ws: DenseBF16CEWorkspace, g_head_sh, head_works_list, args_stats_out,
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
         z_loss_coef: float = 0.0, bias_bf16=None, gb_fp32=None, bias_scale: float = 1.0,
+        args_only_hb: bool = False,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
@@ -429,7 +430,11 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 buf_c.copy_(g_f.to(buf_c.dtype))
 
             if gb_fp32 is not None and b_scale_val != 0.0:
-                gb_fp32.add_(buf_c.sum(dim=0, dtype=torch.float32), alpha=b_scale_val)
+                if args_only_hb:
+                    ac_row = a_mask[i:i + m].to(buf_c.dtype).unsqueeze(0)
+                    gb_fp32.add_(torch.mm(ac_row, buf_c).squeeze(0).float(), alpha=b_scale_val)
+                else:
+                    gb_fp32.add_(buf_c.sum(dim=0, dtype=torch.float32), alpha=b_scale_val)
 
             torch.mm(buf_c, W_bf16, out=gh[i:i + m])
 
@@ -476,7 +481,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
             gh * go.to(gh.dtype),
             None, None, None, None, None, None, None,
             None, None, None, None, None, None, None, None,
-            None, None, None,
+            None, None, None, None,
         )
 
 
