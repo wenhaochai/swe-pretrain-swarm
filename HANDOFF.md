@@ -1,5 +1,5 @@
-Prepared, not submitted: selected-row MTP gather on owner data_ref v2.
-Matched 900 s control sr-55/dataref-v2-control15@8c6edb80, 790 s train target.
-CPU interpreter: 32 gathers, three-step adapter/AdamW checks, and all 9,437,184 full-size selected elements per dtype (FP32/BF16) byte-identical.
-H100 equality and per-stage equal-token step timing pending; no throughput or quality result.
-Run the v2 control before this treatment; never queue two jobs.
+Hypothesis: selected-row Triton MTP gather avoids full-vocab lexical composition on detached weights with exact math.
+Tarball: /workspace/sr55-v2-gather.tar.gz sha256=47a6e5ee6a8cb6c8e3a4b5d28175178aa7b199df1e75476cbf02334b04836beb (114,716 B).
+Verified: CPU interpreter byte-identical across 32 gathers, 3-step adapter/AdamW, and 9,437,184 full-shape elements/dtype.
+Expected result: native H100 byte-equality ([mtp-gather] verified) and lower stage-1/2 step ms vs dense slots in [mtp-block].
+Next step: submit only after matched sr-55/dataref-v2-control15 completes; keep one job queued at a time.
