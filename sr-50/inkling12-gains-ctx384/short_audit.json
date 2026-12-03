@@ -1,0 +1,29 @@
+{
+  "A": {
+    "calls": 60,
+    "utf8_bytes": 7071,
+    "old_scored_tokens": 2904,
+    "whole_session_scored_tokens": 2904,
+    "different_arg_ids": 0,
+    "different_tail_ids": 0,
+    "padding_slots": 0
+  },
+  "B": {
+    "calls": 60,
+    "utf8_bytes": 6822,
+    "old_scored_tokens": 2842,
+    "whole_session_scored_tokens": 2842,
+    "different_arg_ids": 0,
+    "different_tail_ids": 0,
+    "padding_slots": 0
+  },
+  "training": {
+    "windows": 640,
+    "windows_with_non_argument_upweights": 640,
+    "extra_upweighted_tokens": 1280,
+    "missing_argument_tokens": 0,
+    "windows_outside_scored_calls": 0,
+    "old_upweighted_tokens": 34711,
+    "judge_argument_tokens_in_tail": 33431
+  }
+}
