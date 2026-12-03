@@ -32,12 +32,18 @@ import triton_kernels as TK
 try:
     import triton as _triton  # noqa: F401
     from inkling_split_band_attn import inkling_split_band_attn as inkling_attn_fused
+    from inkling_attn_fourier import inkling_attn_fourier, projected_rel_proj as _projected_rel_proj
     import inkling_attnres_v2 as _ARV2
     _fused_block_attn_res = _ARV2.block_attn_res
     precompute_attn_bounds = None
     _HAS_INK_TRITON = True
 except Exception:
     inkling_attn_fused = None
+    inkling_attn_fourier = None
+    try:
+        from inkling_attn_fourier import projected_rel_proj as _projected_rel_proj
+    except Exception:
+        _projected_rel_proj = None
     precompute_attn_bounds = None
     _ARV2 = None
     _fused_block_attn_res = None
@@ -159,6 +165,9 @@ INKLING_CONFIG = dict(
     hydra_dim=160,
     hydra_prime_offset=0,
     use_boundary_msar=True,
+    full_attn_offset=3,
+    fourier_rel_near=64,
+    fourier_rel_freqs=32,
 )
 
 _FA3_CAPS = {}
@@ -1495,6 +1504,7 @@ def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha:
     doc_start = cu_seqlens[seg]
     doc_end = cu_seqlens[seg + 1]
     doc_start._sr48_pack = {}
+    doc_start._split_band_pack = {}
     doc_pos = idx - doc_start
     log_scale = 1.0 + alpha * torch.log(((doc_pos + 1).float() / float(n_floor)).clamp(min=1.0))
     same1 = (seg[1:] == seg[:-1]).float().unsqueeze(-1) if n_tokens > 1 else idx.new_zeros((0, 1), dtype=torch.float32)
@@ -1965,13 +1975,16 @@ class InklingBlock(nn.Module):
         D, H, KV, hd, I = c["hidden"], c["heads"], c["kv_heads"], c["head_dim"], c["inter"]
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         self.layer_idx = layer_idx
-        self.is_sliding = ((layer_idx + 1) % 6 != 0)
+        self.full_attn_offset = int(c.get("full_attn_offset", 5))
+        self.is_sliding = ((layer_idx % 6) != self.full_attn_offset)
         self.is_loop_layer = (int(c.get("loop_num_passes", 3)) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
         self.use_x0_ve = bool(c.get("use_x0_ve", False))
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 0))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 0))
         self.qk_clip = c["qk_l2_clip_threshold"]
         self.rel_clip = c["rel_l2_clip_threshold"]
         self.gate_cap = c["mlp_gate_softcap"]
@@ -2123,15 +2136,31 @@ class InklingBlock(nn.Module):
                 x0_in, ve_w, ve_g, self.q_sconv,
             )
 
+        use_fourier = (
+            self.fourier_rel_near > 0
+            and self.fourier_rel_freqs > 0
+            and self.fourier_rel_near < self.rel_ext
+        )
         if _use_ink_triton_kernels(q):
-            attn_out = inkling_attn_fused(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
-                doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
-                bounds_sl if self.is_sliding else bounds_fl,
-            )
+            if use_fourier and inkling_attn_fourier is not None:
+                attn_out = inkling_attn_fourier(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    near_win=self.fourier_rel_near, nfreq=self.fourier_rel_freqs,
+                )
+            else:
+                attn_out = inkling_attn_fused(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                )
         else:
+            w_rel_eff = (
+                _projected_rel_proj(self.rel_proj.weight, self.fourier_rel_near, self.fourier_rel_freqs)
+                if (use_fourier and _projected_rel_proj is not None)
+                else self.rel_proj.weight
+            )
             attn_out = inkling_attn_ref(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
+                q, k, v, rel_states, w_rel_eff, sinks,
                 cu_seqlens, self.is_sliding, self.window, self.rel_ext,
             )
 

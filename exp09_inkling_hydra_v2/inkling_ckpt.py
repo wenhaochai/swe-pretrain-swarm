@@ -73,14 +73,27 @@ def _pre(M, blk, hidden_states, normed_blocks, messages, meta):
 
 def _attn(M, blk, q, k, v, rel_states, sinks, meta):
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, bounds_fl, _x0_in = meta
+    f_near = int(getattr(blk, "fourier_rel_near", 0))
+    f_freq = int(getattr(blk, "fourier_rel_freqs", 0))
+    use_fourier = (f_near > 0 and f_freq > 0 and f_near < blk.rel_ext)
     if M._use_ink_triton_kernels(q):
+        if use_fourier and getattr(M, "inkling_attn_fourier", None) is not None:
+            return M.inkling_attn_fourier(
+                q, k, v, rel_states, blk.rel_proj.weight, sinks,
+                doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
+                near_win=f_near, nfreq=f_freq,
+            )
         return M.inkling_attn_fused(
             q, k, v, rel_states, blk.rel_proj.weight, sinks,
             doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
-            bounds_sl if blk.is_sliding else bounds_fl,
         )
+    w_rel_eff = (
+        M._projected_rel_proj(blk.rel_proj.weight, f_near, f_freq)
+        if (use_fourier and getattr(M, "_projected_rel_proj", None) is not None)
+        else blk.rel_proj.weight
+    )
     return M.inkling_attn_ref(
-        q, k, v, rel_states, blk.rel_proj.weight, sinks,
+        q, k, v, rel_states, w_rel_eff, sinks,
         cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
     )
 

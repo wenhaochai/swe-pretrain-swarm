@@ -176,7 +176,7 @@ def _msar12_ref_fwd(x: torch.Tensor, w2d: torch.Tensor, doc_start: torch.Tensor)
             break
         valid = ((pos[r:] - r) >= doc_start[r:]).to(xf.dtype).unsqueeze(-1)
         y[r:] = y[r:] + xf[:-r] * valid * wf[r]
-    return y.to(x.dtype)
+    return y.to(x.dtype).contiguous()
 
 
 def _msar12_ref_bwd(
@@ -189,7 +189,7 @@ def _msar12_ref_bwd(
     K = wf.shape[0]
     pos = torch.arange(N, device=xf.device, dtype=doc_start.dtype)
     dx = dyf * (1.0 + wf[0])
-    dw = torch.zeros_like(wf)
+    dw = torch.zeros(wf.shape, dtype=wf.dtype, device=wf.device)
     dw[0] = (dyf * xf).sum(dim=0)
     for r in range(1, K):
         if r >= N:
@@ -197,7 +197,7 @@ def _msar12_ref_bwd(
         valid = ((pos[r:] - r) >= doc_start[r:]).to(xf.dtype).unsqueeze(-1)
         dw[r] = (dyf[r:] * xf[:-r] * valid).sum(dim=0)
         dx[:-r] = dx[:-r] + dyf[r:] * valid * wf[r]
-    return dx.to(x.dtype), dw.to(w2d.dtype)
+    return dx.to(x.dtype).contiguous(), dw.to(w2d.dtype).contiguous()
 
 
 @torch.library.custom_op("nanotb_inkling::msar12_fwd", mutates_args=())
@@ -208,7 +208,7 @@ def _msar12_fwd_op(x: torch.Tensor, w2d: torch.Tensor, doc_start: torch.Tensor) 
     x_c = _prep_2d(x)
     w_c = w2d.float().contiguous()
     ds_c = doc_start.to(torch.int32).contiguous()
-    out = torch.empty_like(x_c)
+    out = torch.empty((N, C), dtype=x.dtype, device=x.device)
     bn, bc, nw, ns = FWD_CFG
     grid = (triton.cdiv(N, bn), triton.cdiv(C, bc))
     _msar12_fwd_kernel[grid](
@@ -223,7 +223,7 @@ def _msar12_fwd_op(x: torch.Tensor, w2d: torch.Tensor, doc_start: torch.Tensor) 
 
 @_msar12_fwd_op.register_fake
 def _msar12_fwd_fake(x: torch.Tensor, w2d: torch.Tensor, doc_start: torch.Tensor) -> torch.Tensor:
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("nanotb_inkling::msar12_bwd", mutates_args=())
@@ -237,7 +237,7 @@ def _msar12_bwd_op(
     x_c = _prep_2d(x)
     w_c = w2d.float().contiguous()
     ds_c = doc_start.to(torch.int32).contiguous()
-    dx = torch.empty_like(x_c)
+    dx = torch.empty((N, C), dtype=x.dtype, device=x.device)
     bn, bc, nw, ns = BWD_CFG
     grid_dx = (triton.cdiv(N, bn), triton.cdiv(C, bc))
     _msar12_bwd_dx_kernel[grid_dx](
@@ -257,7 +257,7 @@ def _msar12_bwd_op(
         K=MSAR_K, BLOCK_N=bn, BLOCK_C=bc, TILES=BWD_TILES,
         num_warps=nw, num_stages=ns,
     )
-    dw = dw_part.sum(dim=0).to(w2d.dtype)
+    dw = dw_part.sum(dim=0).to(w2d.dtype).contiguous()
     return dx, dw
 
 
@@ -265,7 +265,10 @@ def _msar12_bwd_op(
 def _msar12_bwd_fake(
     dy: torch.Tensor, x: torch.Tensor, w2d: torch.Tensor, doc_start: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    return torch.empty_like(x), torch.empty_like(w2d)
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(w2d.shape, dtype=w2d.dtype, device=w2d.device),
+    )
 
 
 def _setup_ctx(ctx, inputs, output):

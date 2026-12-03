@@ -53,7 +53,7 @@ if not hasattr(getattr(torch.ops, "sr63", None), "canond_swiglu_down"):
         use_canon: bool,
     ) -> torch.Tensor:
         if gate_raw.shape[0] == 0:
-            return gate_raw.new_empty((0, wd.shape[0]))
+            return torch.empty((0, wd.shape[0]), dtype=gate_raw.dtype, device=gate_raw.device)
         if use_canon:
             gc = ISS.static_sconv_fwd_op(gate_raw, w_g, same1, same2, same3, 1.0)
             uc = ISS.static_sconv_fwd_op(up_raw, w_u, same1, same2, same3, 1.0)
@@ -61,11 +61,11 @@ if not hasattr(getattr(torch.ops, "sr63", None), "canond_swiglu_down"):
             gc = gate_raw
             uc = up_raw
         act = _swiglu_act_f32(gc, uc, gate_cap, up_cap).to(gate_raw.dtype)
-        return F.linear(act, wd.to(gate_raw.dtype))
+        return F.linear(act, wd.to(gate_raw.dtype)).contiguous()
 
     @_canond_swiglu_down_fwd_op.register_fake
     def _(gate_raw, up_raw, wd, w_g, w_u, same1, same2, same3, gate_cap, up_cap, use_canon):
-        return gate_raw.new_empty((gate_raw.shape[0], wd.shape[0]))
+        return torch.empty((gate_raw.shape[0], wd.shape[0]), dtype=gate_raw.dtype, device=gate_raw.device)
 
     @torch.library.custom_op("sr63::canond_swiglu_down_bwd", mutates_args=())
     def _canond_swiglu_down_bwd_op(
@@ -84,11 +84,11 @@ if not hasattr(getattr(torch.ops, "sr63", None), "canond_swiglu_down"):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         if gate_raw.shape[0] == 0:
             return (
-                torch.zeros_like(gate_raw),
-                torch.zeros_like(up_raw),
-                torch.zeros_like(wd),
-                torch.zeros_like(w_g),
-                torch.zeros_like(w_u),
+                torch.zeros(gate_raw.shape, dtype=gate_raw.dtype, device=gate_raw.device),
+                torch.zeros(up_raw.shape, dtype=up_raw.dtype, device=up_raw.device),
+                torch.zeros(wd.shape, dtype=wd.dtype, device=wd.device),
+                torch.zeros(w_g.shape, dtype=w_g.dtype, device=w_g.device),
+                torch.zeros(w_u.shape, dtype=w_u.dtype, device=w_u.device),
             )
         dt = gate_raw.dtype
         do = dout.to(dt)
@@ -99,27 +99,27 @@ if not hasattr(getattr(torch.ops, "sr63", None), "canond_swiglu_down"):
             gc = gate_raw
             uc = up_raw
         act = _swiglu_act_f32(gc, uc, gate_cap, up_cap).to(dt)
-        d_wd = torch.mm(do.t(), act).to(wd.dtype)
+        d_wd = torch.mm(do.t(), act).to(wd.dtype).contiguous()
         d_act = torch.mm(do, wd.to(dt))
         d_gc, d_uc = _swiglu_bwd_f32(d_act, gc, uc, gate_cap, up_cap)
         if use_canon:
             d_gate_raw, d_w_g = ISS.static_sconv_bwd_op(d_gc.to(dt), gate_raw, w_g, same1, same2, same3, 1.0)
             d_up_raw, d_w_u = ISS.static_sconv_bwd_op(d_uc.to(dt), up_raw, w_u, same1, same2, same3, 1.0)
         else:
-            d_gate_raw = d_gc.to(dt)
-            d_up_raw = d_uc.to(dt)
-            d_w_g = torch.zeros_like(w_g)
-            d_w_u = torch.zeros_like(w_u)
+            d_gate_raw = d_gc.to(dt).contiguous()
+            d_up_raw = d_uc.to(dt).contiguous()
+            d_w_g = torch.zeros(w_g.shape, dtype=w_g.dtype, device=w_g.device)
+            d_w_u = torch.zeros(w_u.shape, dtype=w_u.dtype, device=w_u.device)
         return d_gate_raw, d_up_raw, d_wd, d_w_g, d_w_u
 
     @_canond_swiglu_down_bwd_op.register_fake
     def _(dout, gate_raw, up_raw, wd, w_g, w_u, same1, same2, same3, gate_cap, up_cap, use_canon):
         return (
-            torch.empty_like(gate_raw),
-            torch.empty_like(up_raw),
-            torch.empty_like(wd),
-            torch.empty_like(w_g),
-            torch.empty_like(w_u),
+            torch.empty(gate_raw.shape, dtype=gate_raw.dtype, device=gate_raw.device),
+            torch.empty(up_raw.shape, dtype=up_raw.dtype, device=up_raw.device),
+            torch.empty(wd.shape, dtype=wd.dtype, device=wd.device),
+            torch.empty(w_g.shape, dtype=w_g.dtype, device=w_g.device),
+            torch.empty(w_u.shape, dtype=w_u.dtype, device=w_u.device),
         )
 
     def _setup_ctx(ctx, inputs, output):

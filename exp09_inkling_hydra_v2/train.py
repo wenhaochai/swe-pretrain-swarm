@@ -5,12 +5,18 @@ Compile-Away 4-Channel `DualSurface` (`InSurface` + `SurfHead` + Composed `TF-MT
 """
 import os
 
-# Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
+# Compliance Fix #5: Per-rank/per-pid isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}_p{os.getpid()}"
+for _env_k, _sub in (
+    ("TRITON_CACHE_DIR", "triton"),
+    ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
+    ("TORCH_EXTENSIONS_DIR", "torch_ext"),
+    ("TMPDIR", "tmp"),
+):
+    _d = f"{_jit_root}/{_sub}"
+    os.makedirs(_d, exist_ok=True)
+    os.environ.setdefault(_env_k, _d)
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -91,7 +97,7 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
-    ap.add_argument("--lr_mult", type=float, default=1.00)
+    ap.add_argument("--lr_mult", type=float, default=0.90)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=2048)
@@ -125,7 +131,7 @@ def parse():
     ap.add_argument("--atom_init", type=float, default=0.25)
     # 3-Stage Native-32K Critical-Batch + SDE Step/Beta2 Scaling + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
-    ap.add_argument("--stage1_end", type=float, default=0.20)
+    ap.add_argument("--stage1_end", type=float, default=0.12)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)
     ap.add_argument("--wsd_decay", type=float, default=0.78)
@@ -186,7 +192,7 @@ def parse():
     ap.add_argument("--loop_passes", type=int, default=1)
     ap.add_argument("--loop_start", type=int, default=3)
     ap.add_argument("--loop_end", type=int, default=15)
-    ap.add_argument("--attn_res_block", type=int, default=6)
+    ap.add_argument("--attn_res_block", type=int, default=3)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
     ap.add_argument("--split_ckpt", type=int, default=1)
@@ -201,6 +207,9 @@ def parse():
     ap.add_argument("--hydra_dim", type=int, default=160)
     ap.add_argument("--hydra_prime_offset", type=int, default=0)
     ap.add_argument("--use_boundary_msar", type=int, default=1)
+    ap.add_argument("--full_attn_offset", type=int, default=3)
+    ap.add_argument("--fourier_rel_near", type=int, default=64)
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--sublayer_scale", type=int, default=1)
     ap.add_argument("--attn_out_scale_init", type=float, default=2.0)
@@ -263,7 +272,7 @@ DEFAULT_K2_MEMBERS = [
         "loop_passes": 1,
         "loop_start": 3,
         "loop_end": 15,
-        "attn_res_block": 6,
+        "attn_res_block": 3,
         "loop_gate_rank": 32,
         "checkpoint_loop": 1,
         "split_ckpt": 1,
@@ -3525,6 +3534,9 @@ def _run_main():
                 "hydra_dim": int(args.hydra_dim),
                 "hydra_prime_offset": int(args.hydra_prime_offset),
                 "use_boundary_msar": int(args.use_boundary_msar),
+                "full_attn_offset": int(args.full_attn_offset),
+                "fourier_rel_near": int(args.fourier_rel_near),
+                "fourier_rel_freqs": int(args.fourier_rel_freqs),
                 "indep_head": int(args.indep_head),
                 "sublayer_scale": int(args.sublayer_scale),
                 "stage3_double_batch": int(args.stage3_double_batch),
@@ -3570,7 +3582,7 @@ def _run_main():
             m_rope_theta = float(m_spec.get("rope_theta", args.rope_theta))
             m_holo_str = str(m_spec.get("holo_gammas", args.holo_gammas))
             m_seed = int(m_spec.get("seed", args.seed + 101 * (m_idx + 1))) + int(args.seed_offset)
-            m_lr_mult = float(m_spec.get("lr_mult", 1.00 if is_inkling else args.lr_mult))
+            m_lr_mult = float(m_spec.get("lr_mult", 0.90 if is_inkling else args.lr_mult))
 
             # Per-member H100 80 GiB VRAM guard:
             # - Inkling 2 Mini (`12p->24v`, 4-kernel SM90 stack + `split_ckpt`) uses ~46-52 GiB at 2x32K/GPU (`N_loc=65,536`).
@@ -3683,6 +3695,9 @@ def _run_main():
                     hydra_dim=int(m_spec.get("hydra_dim", args.hydra_dim)),
                     hydra_prime_offset=int(m_spec.get("hydra_prime_offset", args.hydra_prime_offset)),
                     use_boundary_msar=bool(int(m_spec.get("use_boundary_msar", args.use_boundary_msar))),
+                    full_attn_offset=int(m_spec.get("full_attn_offset", args.full_attn_offset)),
+                    fourier_rel_near=int(m_spec.get("fourier_rel_near", args.fourier_rel_near)),
+                    fourier_rel_freqs=int(m_spec.get("fourier_rel_freqs", args.fourier_rel_freqs)),
                     indep_head=bool(int(m_spec.get("indep_head", args.indep_head))),
                     sublayer_scale=bool(int(m_spec.get("sublayer_scale", args.sublayer_scale))),
                     attn_out_scale_init=float(m_spec.get("attn_out_scale_init", args.attn_out_scale_init)),

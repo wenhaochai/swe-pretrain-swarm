@@ -1,94 +1,18 @@
 {
-  "ablation_oos_2seed": {
-    "A0_base_exp09": {
-      "mean": 2.96732,
-      "s101": 2.79228,
-      "s202": 3.14235
-    },
-    "A1_hydra_fixed": {
-      "delta_vs_A0": -0.13045,
-      "mean": 2.83687,
-      "s101": 2.55221,
-      "s202": 3.12153
-    },
-    "A2_hydra_msar12": {
-      "delta_vs_A0": -0.27523,
-      "mean": 2.69209,
-      "s101": 2.39024,
-      "s202": 2.99394
-    },
-    "A3_hydra_msar12_noQ": {
-      "delta_vs_A0": -0.27756,
-      "mean": 2.68976,
-      "s101": 2.3879,
-      "s202": 2.99161
-    }
-  },
   "agent": "sr-63",
-  "architecture": {
-    "attn_res_block": 6,
-    "checkpoint_loop": 0,
-    "collective_free_ckpt_guard_gib": 62.0,
-    "extra_anneal_end": 0.76,
-    "extra_data_discovery": "runtime_content_sniffed_no_hardcoded_subsets",
-    "extra_min_primary_epochs": 1.0,
-    "extra_ramp_epochs": 0.2,
-    "extra_tail_only_strip": true,
-    "fa3_far_band": true,
-    "family": "inkling_2_mini",
-    "fused_canond_swiglu_down": true,
-    "head_bias_mode": "argsonly_lse0_mass8",
-    "head_dim": 64,
-    "heads": 16,
-    "hidden": 1024,
-    "hydra_dim": 160,
-    "hydra_fixed": true,
-    "hydra_hash_mode": "source",
-    "hydra_rows": 65536,
-    "indep_head": true,
-    "kv_heads": 4,
-    "layers": 18,
-    "loop_num_passes": 1,
-    "mlp_dim": 3072,
-    "mtp2_weight": 0.12,
-    "mtp3_weight": 0.06,
-    "mtp_cap": 3072,
-    "nb_max": 8,
-    "pema_start": 0.78,
-    "reorig_pema": true,
-    "score_cuda_bf16_precast": "strict_bf16_linears_plus_hydra_hash_proj_excl_rel_proj_lm_head",
-    "stage3_double_batch": 0,
-    "stageloader_zero_skip_cursor": true,
-    "sublayer_scale": true,
-    "sys_path_this_dir_guard": true,
-    "use_boundary_msar": true,
-    "use_canon_d": true,
-    "use_q_sconv": false,
-    "use_smear": true,
-    "use_x0_mlp_anchor": false,
-    "use_x0_ve": true,
-    "z_loss": 0.0
-  },
-  "budget_seconds": 3600,
-  "experiment": "exp09-c60m-inkling18-hydra-v2",
   "group": "C",
-  "preflight": {
-    "causal_check": true,
-    "causal_max_diff": 0.0,
-    "check_submission": "PASS (None)",
-    "ddp_8rank_teardown_smoke": "PASS (62.7s; 8-rank Gloo + clean destroy_process_group)",
-    "forbidden_strings": 0,
-    "nanotb_score_stateless": "PASS (causal_max_diff=0.0, stateless_max_diff=0.0, roundtrip=true, offsets=true)",
-    "offsets_check": true,
-    "roundtrip_check": true,
-    "spec_from_file_location": "PASS",
-    "stateless_check": true,
-    "stateless_max_diff": 0.0,
-    "sys_modules_hits": 0,
-    "torch_compile_aot_eager_inductor": "PASS (fwd_err=0.00e+00, grad_err=1.33e-08, split_ckpt=False/True)"
-  },
-  "status": "staged_preflight_passed_v3_fa3_canond_swiglu_z0",
-  "submission_archive": "/workspace/exp09_inkling_hydra_v2.tar.gz",
-  "submission_sha256": "a9221664d81fd0cd72768417295fccde70d7b650d9004482046ae64bd0fd96c4",
-  "test_time_adaptation": false
+  "name": "exp09-c60m-inkling18-hydra-v2",
+  "setup": "60m",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "status": "submitted",
+  "submission_sha256": "cfae079ebbb47d1df0e808577ec675d3d5b33ca9ce77674631fc7ad2e217accd",
+  "builds_on": [
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@c7bf47122",
+    "sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0@ad98e0c95",
+    "sr-72/d-inkling-fourier@f8a329980",
+    "sr-54/d-inkling-static-sconv@2d4ebbd38",
+    "sr-63/exp06-k3-pure-mhgau-extra-6h@415af162b"
+  ],
+  "notes": "[C][60m] Pure-Static 1-Pass Inkling 2 Mini 18Lx1024D (mlp_dim=3072, target_train_wall=3450s, prio=31): All-18L Orthonormal DCT-II Split-Band Fourier-FA3 (near=64, freqs=32, Full-32K@[3,9,15] aligned with attn_res_block=3) + Boundary MSAR-12 + 100% Triton-fused BlockAttnRes (MAX_FUSED_BLOCKS=14, max_nb=13) + HydraLexicalMemory(65536, dim=160, source0=True) + zero-extra-VRAM fused Canon-D+SwiGLU+down_proj + x0_ve + SmearGate + SublayerScale(2.0,0.5) + lr_mult=0.90 + stage1_end=0.12 + ArgsOnly-LSE0 (z_loss=0.0, head_marginal_mass=8.0) + >=1.0-ep gated extra/ + per-rank/PID /tmp JIT isolation + contiguous custom_op fake tensors. Fixes Job 4 (nanotb/398) no_grad _get_step_meta cache poisoning. Verified via 14/14 opcheck, TRITON_INTERPRET nb=1..14, Fourier-FA3 fwd+bwd parity (1.3e-6), 8-rank Gloo E2E smoke, and nanotb.score --stateless (causal=0.0, stateless=0.0)."
 }

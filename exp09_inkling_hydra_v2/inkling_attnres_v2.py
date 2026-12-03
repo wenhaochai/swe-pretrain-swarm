@@ -21,7 +21,7 @@ except Exception:
     tl = None
     _HAS_TRITON = False
 
-MAX_FUSED_BLOCKS = 12
+MAX_FUSED_BLOCKS = 14
 _NQ_SCRATCH_BYTES = 128 << 20
 
 
@@ -156,7 +156,7 @@ if _HAS_TRITON:
     def _ar1_fwd_kernel(
         P_ptr, Q_ptr, W_ptr,
         B0_ptr, B1_ptr, B2_ptr, B3_ptr, B4_ptr, B5_ptr,
-        B6_ptr, B7_ptr, B8_ptr, B9_ptr, B10_ptr, B11_ptr,
+        B6_ptr, B7_ptr, B8_ptr, B9_ptr, B10_ptr, B11_ptr, B12_ptr, B13_ptr,
         Y_ptr, RSTD_P_ptr, PROBS_ptr, RSTD_M_ptr,
         stride_pn, stride_bn, stride_yn, stride_probn,
         N, D: tl.constexpr, scale, eps,
@@ -234,6 +234,14 @@ if _HAS_TRITON:
                     b11 = tl.load(B11_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
                     l11 = tl.sum(b11 * q, axis=0)
                     m_max = tl.maximum(m_max, l11)
+                if NB > 12:
+                    b12 = tl.load(B12_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
+                    l12 = tl.sum(b12 * q, axis=0)
+                    m_max = tl.maximum(m_max, l12)
+                if NB > 13:
+                    b13 = tl.load(B13_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
+                    l13 = tl.sum(b13 * q, axis=0)
+                    m_max = tl.maximum(m_max, l13)
 
                 ep = tl.exp(lp - m_max)
                 denom = ep
@@ -261,6 +269,10 @@ if _HAS_TRITON:
                     e10 = tl.exp(l10 - m_max); denom += e10
                 if NB > 11:
                     e11 = tl.exp(l11 - m_max); denom += e11
+                if NB > 12:
+                    e12 = tl.exp(l12 - m_max); denom += e12
+                if NB > 13:
+                    e13 = tl.exp(l13 - m_max); denom += e13
 
                 inv_den = 1.0 / denom
                 pp = ep * inv_den
@@ -291,6 +303,10 @@ if _HAS_TRITON:
                     pr10 = e10 * inv_den; tl.store(prob_base + 10, pr10); out += pr10 * b10
                 if NB > 11:
                     pr11 = e11 * inv_den; tl.store(prob_base + 11, pr11); out += pr11 * b11
+                if NB > 12:
+                    pr12 = e12 * inv_den; tl.store(prob_base + 12, pr12); out += pr12 * b12
+                if NB > 13:
+                    pr13 = e13 * inv_den; tl.store(prob_base + 13, pr13); out += pr13 * b13
 
                 if FUSE_LN:
                     rstd_m = tl.rsqrt(tl.sum(out * out, axis=0) * inv_d + eps)
@@ -304,11 +320,11 @@ if _HAS_TRITON:
     def _ar1_bwd_kernel(
         DY_ptr, P_ptr, Q_ptr, W_ptr,
         B0_ptr, B1_ptr, B2_ptr, B3_ptr, B4_ptr, B5_ptr,
-        B6_ptr, B7_ptr, B8_ptr, B9_ptr, B10_ptr, B11_ptr,
+        B6_ptr, B7_ptr, B8_ptr, B9_ptr, B10_ptr, B11_ptr, B12_ptr, B13_ptr,
         RSTD_P_ptr, PROBS_ptr, RSTD_M_ptr,
         DP_ptr, DQ_PART_ptr, DW_PART_ptr,
         DB0_ptr, DB1_ptr, DB2_ptr, DB3_ptr, DB4_ptr, DB5_ptr,
-        DB6_ptr, DB7_ptr, DB8_ptr, DB9_ptr, DB10_ptr, DB11_ptr,
+        DB6_ptr, DB7_ptr, DB8_ptr, DB9_ptr, DB10_ptr, DB11_ptr, DB12_ptr, DB13_ptr,
         stride_dyn, stride_pn, stride_bn, stride_probn, stride_dpn, stride_dbn,
         N, D: tl.constexpr, scale,
         NB: tl.constexpr,
@@ -375,6 +391,12 @@ if _HAS_TRITON:
                 if NB > 11:
                     b11 = tl.load(B11_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
                     pr11 = tl.load(prob_base + 11).to(tl.float32)
+                if NB > 12:
+                    b12 = tl.load(B12_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
+                    pr12 = tl.load(prob_base + 12).to(tl.float32)
+                if NB > 13:
+                    b13 = tl.load(B13_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
+                    pr13 = tl.load(prob_base + 13).to(tl.float32)
 
                 if FUSE_LN:
                     m_vec = pp * vp
@@ -390,6 +412,8 @@ if _HAS_TRITON:
                     if NB > 9: m_vec += pr9 * b9
                     if NB > 10: m_vec += pr10 * b10
                     if NB > 11: m_vec += pr11 * b11
+                    if NB > 12: m_vec += pr12 * b12
+                    if NB > 13: m_vec += pr13 * b13
                     rstd_m = tl.load(RSTD_M_ptr + row).to(tl.float32)
                     m_hat = m_vec * rstd_m
                     dw_acc += dy * m_hat
@@ -413,6 +437,8 @@ if _HAS_TRITON:
                 if NB > 9: g9 = tl.sum(dm * b9, axis=0); g_bar += pr9 * g9
                 if NB > 10: g10 = tl.sum(dm * b10, axis=0); g_bar += pr10 * g10
                 if NB > 11: g11 = tl.sum(dm * b11, axis=0); g_bar += pr11 * g11
+                if NB > 12: g12 = tl.sum(dm * b12, axis=0); g_bar += pr12 * g12
+                if NB > 13: g13 = tl.sum(dm * b13, axis=0); g_bar += pr13 * g13
 
                 dlp = pp * (gp - g_bar)
                 dq_row = dlp * vp
@@ -453,6 +479,12 @@ if _HAS_TRITON:
                 if NB > 11:
                     dl11 = pr11 * (g11 - g_bar); dq_row += dl11 * b11
                     tl.store(DB11_ptr + db_off, pr11 * dm + dl11 * q_scaled, mask=mask_d)
+                if NB > 12:
+                    dl12 = pr12 * (g12 - g_bar); dq_row += dl12 * b12
+                    tl.store(DB12_ptr + db_off, pr12 * dm + dl12 * q_scaled, mask=mask_d)
+                if NB > 13:
+                    dl13 = pr13 * (g13 - g_bar); dq_row += dl13 * b13
+                    tl.store(DB13_ptr + db_off, pr13 * dm + dl13 * q_scaled, mask=mask_d)
 
                 dq_acc += dq_row * scale
                 dvp = pp * dm + dlp * q_scaled
@@ -468,7 +500,7 @@ if _HAS_TRITON:
     def _ar_nq_fwd_kernel(
         P_ptr, Q_ptr, W_ptr,
         B0_ptr, B1_ptr, B2_ptr, B3_ptr, B4_ptr, B5_ptr,
-        B6_ptr, B7_ptr, B8_ptr, B9_ptr, B10_ptr, B11_ptr,
+        B6_ptr, B7_ptr, B8_ptr, B9_ptr, B10_ptr, B11_ptr, B12_ptr, B13_ptr,
         Y_ptr, RSTD_P_ptr, PROBS_ptr, RSTD_M_ptr,
         stride_pn, stride_bn, stride_yq, stride_yn, stride_probq, stride_probn,
         N, D: tl.constexpr, scale, eps,
@@ -536,6 +568,12 @@ if _HAS_TRITON:
                 if NB > 11:
                     b11 = tl.load(B11_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
                     l11 = tl.sum(b11 * q, axis=0); m_max = tl.maximum(m_max, l11)
+                if NB > 12:
+                    b12 = tl.load(B12_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
+                    l12 = tl.sum(b12 * q, axis=0); m_max = tl.maximum(m_max, l12)
+                if NB > 13:
+                    b13 = tl.load(B13_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
+                    l13 = tl.sum(b13 * q, axis=0); m_max = tl.maximum(m_max, l13)
 
                 ep = tl.exp(lp - m_max)
                 denom = ep
@@ -551,6 +589,8 @@ if _HAS_TRITON:
                 if NB > 9: e9 = tl.exp(l9 - m_max); denom += e9
                 if NB > 10: e10 = tl.exp(l10 - m_max); denom += e10
                 if NB > 11: e11 = tl.exp(l11 - m_max); denom += e11
+                if NB > 12: e12 = tl.exp(l12 - m_max); denom += e12
+                if NB > 13: e13 = tl.exp(l13 - m_max); denom += e13
 
                 inv_den = 1.0 / denom
                 pp = ep * inv_den
@@ -569,6 +609,8 @@ if _HAS_TRITON:
                 if NB > 9: pr9 = e9 * inv_den; tl.store(prob_base + 9, pr9); out += pr9 * b9
                 if NB > 10: pr10 = e10 * inv_den; tl.store(prob_base + 10, pr10); out += pr10 * b10
                 if NB > 11: pr11 = e11 * inv_den; tl.store(prob_base + 11, pr11); out += pr11 * b11
+                if NB > 12: pr12 = e12 * inv_den; tl.store(prob_base + 12, pr12); out += pr12 * b12
+                if NB > 13: pr13 = e13 * inv_den; tl.store(prob_base + 13, pr13); out += pr13 * b13
 
                 y_off = pid_q * stride_yq + row * stride_yn + offs_d
                 if FUSE_LN:
@@ -582,11 +624,11 @@ if _HAS_TRITON:
     def _ar_nq_bwd_kernel(
         DY_ptr, P_ptr, Q_ptr, W_ptr,
         B0_ptr, B1_ptr, B2_ptr, B3_ptr, B4_ptr, B5_ptr,
-        B6_ptr, B7_ptr, B8_ptr, B9_ptr, B10_ptr, B11_ptr,
+        B6_ptr, B7_ptr, B8_ptr, B9_ptr, B10_ptr, B11_ptr, B12_ptr, B13_ptr,
         RSTD_P_ptr, PROBS_ptr, RSTD_M_ptr,
         DP_PART_ptr, DQ_PART_ptr, DW_PART_ptr,
         DB0_PART_ptr, DB1_PART_ptr, DB2_PART_ptr, DB3_PART_ptr, DB4_PART_ptr, DB5_PART_ptr,
-        DB6_PART_ptr, DB7_PART_ptr, DB8_PART_ptr, DB9_PART_ptr, DB10_PART_ptr, DB11_PART_ptr,
+        DB6_PART_ptr, DB7_PART_ptr, DB8_PART_ptr, DB9_PART_ptr, DB10_PART_ptr, DB11_PART_ptr, DB12_PART_ptr, DB13_PART_ptr,
         stride_dyq, stride_dyn, stride_pn, stride_bn, stride_probq, stride_probn,
         stride_dpq, stride_dpn, stride_dbq, stride_dbn,
         N, D: tl.constexpr, NUM_R_CTAS, stride_rmq, scale,
@@ -632,6 +674,8 @@ if _HAS_TRITON:
                 if NB > 9: b9 = tl.load(B9_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32); pr9 = tl.load(prob_base + 9).to(tl.float32)
                 if NB > 10: b10 = tl.load(B10_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32); pr10 = tl.load(prob_base + 10).to(tl.float32)
                 if NB > 11: b11 = tl.load(B11_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32); pr11 = tl.load(prob_base + 11).to(tl.float32)
+                if NB > 12: b12 = tl.load(B12_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32); pr12 = tl.load(prob_base + 12).to(tl.float32)
+                if NB > 13: b13 = tl.load(B13_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32); pr13 = tl.load(prob_base + 13).to(tl.float32)
 
                 if FUSE_LN:
                     m_vec = pp * vp
@@ -647,6 +691,8 @@ if _HAS_TRITON:
                     if NB > 9: m_vec += pr9 * b9
                     if NB > 10: m_vec += pr10 * b10
                     if NB > 11: m_vec += pr11 * b11
+                    if NB > 12: m_vec += pr12 * b12
+                    if NB > 13: m_vec += pr13 * b13
                     rstd_m = tl.load(RSTD_M_ptr + pid_q * stride_rmq + row).to(tl.float32)
                     m_hat = m_vec * rstd_m
                     dw_acc += dy * m_hat
@@ -670,6 +716,8 @@ if _HAS_TRITON:
                 if NB > 9: g9 = tl.sum(dm * b9, axis=0); g_bar += pr9 * g9
                 if NB > 10: g10 = tl.sum(dm * b10, axis=0); g_bar += pr10 * g10
                 if NB > 11: g11 = tl.sum(dm * b11, axis=0); g_bar += pr11 * g11
+                if NB > 12: g12 = tl.sum(dm * b12, axis=0); g_bar += pr12 * g12
+                if NB > 13: g13 = tl.sum(dm * b13, axis=0); g_bar += pr13 * g13
 
                 dlp = pp * (gp - g_bar)
                 dq_row = dlp * vp
@@ -710,6 +758,12 @@ if _HAS_TRITON:
                 if NB > 11:
                     dl11 = pr11 * (g11 - g_bar); dq_row += dl11 * b11
                     tl.store(DB11_PART_ptr + db_off, pr11 * dm + dl11 * q_scaled, mask=mask_d)
+                if NB > 12:
+                    dl12 = pr12 * (g12 - g_bar); dq_row += dl12 * b12
+                    tl.store(DB12_PART_ptr + db_off, pr12 * dm + dl12 * q_scaled, mask=mask_d)
+                if NB > 13:
+                    dl13 = pr13 * (g13 - g_bar); dq_row += dl13 * b13
+                    tl.store(DB13_PART_ptr + db_off, pr13 * dm + dl13 * q_scaled, mask=mask_d)
 
                 dq_acc += dq_row * scale
                 dvp = pp * dm + dlp * q_scaled
@@ -913,9 +967,9 @@ class _BlockAttnResNQFn(torch.autograd.Function):
 
         tile = _nq_tile_rows(N, D, nb, nq, rows)
         scratch = torch.empty((nb + 1, nq, tile, D), device=p_c.device, dtype=torch.float32)
-        outputs = [torch.empty_like(t) for t in (p_c, *b_list)]
+        outputs = [torch.empty(t.shape, dtype=t.dtype, device=t.device) for t in (p_c, *b_list)]
         dq_part = torch.empty((nq, num_r, D), device=p_c.device, dtype=torch.float32)
-        dw_part = torch.empty_like(dq_part) if fuse_ln else dq_part
+        dw_part = torch.empty(dq_part.shape, dtype=dq_part.dtype, device=dq_part.device) if fuse_ln else dq_part
         dp_part, *db_parts = scratch.unbind(0)
         db_ptrs = _pad_block_ptrs(db_parts, dp_part)
 

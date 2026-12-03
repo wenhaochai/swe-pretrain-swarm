@@ -243,14 +243,18 @@ def _cpu_fwd(x: torch.Tensor, dyn_w: torch.Tensor, static_w3: torch.Tensor,
         y = y + F.pad(xf[:-2] * same2.float().view(-1, 1), (0, 0, 2, 0)) * w[2]
     if N > 3:
         y = y + F.pad(xf[:-3] * same3.float().view(-1, 1), (0, 0, 3, 0)) * w[3]
-    return ((y + xf) * (1.0 / 3.0)).to(x.dtype)
+    return ((y + xf) * (1.0 / 3.0)).to(x.dtype).contiguous()
 
 
 def _cpu_bwd(gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, static_w3: torch.Tensor,
              same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor, num_heads: int):
     N, C = x.shape
     if N == 0:
-        return torch.zeros_like(x), torch.zeros_like(dyn_w), torch.zeros_like(static_w3)
+        return (
+            torch.zeros(x.shape, dtype=x.dtype, device=x.device),
+            torch.zeros(dyn_w.shape, dtype=dyn_w.dtype, device=dyn_w.device),
+            torch.zeros(static_w3.shape, dtype=static_w3.dtype, device=static_w3.device),
+        )
     hd = C // num_heads
     xf = x.float()
     g = gy.float() * (1.0 / 3.0)
@@ -269,7 +273,7 @@ def _cpu_bwd(gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, static_w3: 
             dw[lag] = 0.0
     d_dyn = dw.view(4, N, num_heads, hd).sum(-1).permute(1, 2, 0).reshape(dyn_w.shape)
     d_st = dw.sum(1).view(static_w3.shape).to(static_w3.dtype)
-    return dx.to(x.dtype), d_dyn.to(dyn_w.dtype).contiguous(), d_st.contiguous()
+    return dx.to(x.dtype).contiguous(), d_dyn.to(dyn_w.dtype).contiguous(), d_st.contiguous()
 
 
 def _launch_fwd(x: torch.Tensor, dyn_w: torch.Tensor, static_w3: torch.Tensor,
@@ -277,12 +281,12 @@ def _launch_fwd(x: torch.Tensor, dyn_w: torch.Tensor, static_w3: torch.Tensor,
                 doc_start: torch.Tensor | None, num_heads: int) -> torch.Tensor:
     N, C = x.shape
     if N == 0:
-        return x.clone()
+        return torch.empty((N, C), dtype=x.dtype, device=x.device)
     hd = C // num_heads
     xc = x.contiguous()
     dwc = dyn_w.float().contiguous()
     stc = static_w3.float().reshape(4, C).contiguous()
-    out = torch.empty_like(xc)
+    out = torch.empty((N, C), dtype=x.dtype, device=x.device)
     BLOCK_N = 32
     BLOCK_HD = min(64, max(16, triton.next_power_of_2(hd)))
     grid = (triton.cdiv(N, BLOCK_N), num_heads, triton.cdiv(hd, BLOCK_HD))
@@ -310,7 +314,11 @@ def _launch_bwd(gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, static_w
                 doc_start: torch.Tensor | None, num_heads: int):
     N, C = x.shape
     if N == 0:
-        return torch.zeros_like(x), torch.zeros_like(dyn_w), torch.zeros_like(static_w3)
+        return (
+            torch.zeros(x.shape, dtype=x.dtype, device=x.device),
+            torch.zeros(dyn_w.shape, dtype=dyn_w.dtype, device=dyn_w.device),
+            torch.zeros(static_w3.shape, dtype=static_w3.dtype, device=static_w3.device),
+        )
     hd = C // num_heads
     gyc = gy.contiguous()
     xc = x.contiguous()
@@ -320,7 +328,7 @@ def _launch_bwd(gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, static_w
     BLOCK_HD = min(64, max(16, triton.next_power_of_2(hd)))
     num_n = triton.cdiv(N, BLOCK_N)
     num_d = triton.cdiv(hd, BLOCK_HD)
-    dx = torch.empty_like(xc)
+    dx = torch.empty((N, C), dtype=x.dtype, device=x.device)
     d_dyn_part = torch.empty((num_d, N, num_heads, 4), dtype=torch.float32, device=x.device)
     d_st_part = torch.empty((num_n, 4, C), dtype=torch.float32, device=x.device)
     has_ds = doc_start is not None
@@ -354,7 +362,7 @@ def dyn_sconv_fwd(x: torch.Tensor, dyn_w: torch.Tensor, static_w3: torch.Tensor,
 
 @dyn_sconv_fwd.register_fake
 def _(x, dyn_w, static_w3, same1, same2, same3, num_heads):
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr56::dyn_sconv_bwd", mutates_args=())
@@ -368,7 +376,11 @@ def dyn_sconv_bwd(gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, static
 
 @dyn_sconv_bwd.register_fake
 def _(gy, x, dyn_w, static_w3, same1, same2, same3, num_heads):
-    return torch.empty_like(x), torch.empty_like(dyn_w), torch.empty_like(static_w3)
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(dyn_w.shape, dtype=dyn_w.dtype, device=dyn_w.device),
+        torch.empty(static_w3.shape, dtype=static_w3.dtype, device=static_w3.device),
+    )
 
 
 def _setup_same(ctx, inputs, output):
@@ -402,7 +414,7 @@ def dyn_sconv_doc_fwd(x: torch.Tensor, dyn_w: torch.Tensor, static_w3: torch.Ten
 
 @dyn_sconv_doc_fwd.register_fake
 def _(x, dyn_w, static_w3, doc_start, num_heads):
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr56::dyn_sconv_doc_bwd", mutates_args=())
@@ -421,7 +433,11 @@ def dyn_sconv_doc_bwd(gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, st
 
 @dyn_sconv_doc_bwd.register_fake
 def _(gy, x, dyn_w, static_w3, doc_start, num_heads):
-    return torch.empty_like(x), torch.empty_like(dyn_w), torch.empty_like(static_w3)
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(dyn_w.shape, dtype=dyn_w.dtype, device=dyn_w.device),
+        torch.empty(static_w3.shape, dtype=static_w3.dtype, device=static_w3.device),
+    )
 
 
 def _setup_doc(ctx, inputs, output):
