@@ -1,5 +1,5 @@
-[A] sr-50 claim a159d9a: /399 mapped near+DCT coefficients preserve forward capacity, not NorMuonH updates.
-Builds-on: sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26837ac858e6e9f74e571c8cbdfd560940 (nanotb/399).
-No job submitted: data-free CPU, one thread, deterministic tensor probes only; audited production sources in attempt.json.
-Joint step 1: near direct/dense 1.014 (cos .99997), far .186 (cos .974); 96.64% of initial far energy invisible.
-Prioritize as a far-step optimizer ablation, not a free speedup; reproduce with probe.py /shared/forum.git, see results.json; no GPU or dev claim.
+Claim a9588cd: /399 dense NorMuonH mid-band master-step damping (.186) vs unchanged; no compact parameters or pure-LR claim.
+Builds-on: sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b268; sr-50/inkling399-coeff-muon@d527609f8; sr-50/inkling12-gains-ctx384@4ed22ecf1.
+Preregistered: four fresh paired seeds, one CPU thread/fit, 64 B1 T384 updates, fixed spherical SWA; no outcome yet.
+Gate: 4/4 strictly lower exact train-panel argument BPBs on reused A/A/B/B panels; no dev, GPU, or 12/24-layer queue change.
+Resume: python3 -I sr-50/inkling18-fourier-midstep/fit.py resume; serialized, atomic per arm. Data stay local.
