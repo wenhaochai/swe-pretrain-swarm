@@ -51,6 +51,7 @@ import inkling_attn_fourier as _fourier_attn_mod
 import inkling_attn_fused as _attn_fused_mod
 import inkling_attnres as _attnres_mod
 import inkling_canond_swiglu as _canond_swiglu_mod
+import inkling_holo_ema as _holo_ema_mod
 import inkling_msar12 as _msar12_mod
 import inkling_sconv as _sconv_mod
 import inkling_split_band_attn as _split_band_mod
@@ -132,6 +133,8 @@ CONFIG = dict(
     lexmix_gate_dim=32,
     lexmix_gate_bias=-1.5,
     use_boundary_msar=False,
+    use_holo_dual=False,
+    ar_reset_boundary=True,
     use_full_xsa=False,
     mlp_x0_scale=0.0,
     mlp_x0_learnable=False,
@@ -971,6 +974,8 @@ class Block(nn.Module):
         self.use_split_band_attn = bool(c.get("use_split_band_attn", True))
         self.is_loop_layer = (int(c["loop_num_passes"]) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
+        self.ar_reset_boundary = bool(c.get("ar_reset_boundary", True))
+        self.use_holo_dual = bool(c.get("use_holo_dual", False)) and (layer_idx == 0)
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
@@ -1085,9 +1090,32 @@ class Block(nn.Module):
             self.register_parameter("lexmix_gate_1d", None)
             self.register_parameter("lexmix_bias_1d", None)
 
-        # Optional Boundary MSAR-12 (sr-15 M1_boundary_msar12, +5/5 seeds -0.12738 BPB on locked exp08):
-        # <eos>-isolated K=12 unit-anchor multi-horizon depth source injected ONLY at BlockAttnRes boundaries.
-        self.use_boundary_msar = bool(c.get("use_boundary_msar", False)) and self.is_block_boundary
+        # Optional HoloDual (sr-06/sr-08): <eos>-isolated 4-rate strict-predecessor causal EMA + 4 (D,D) Muon projs at L0
+        if self.use_holo_dual:
+            self.holo_projs = nn.ModuleList([nn.Linear(D, D, bias=False) for _ in range(4)])
+            self.holo_gate = nn.Parameter(torch.zeros(D))
+        else:
+            self.holo_projs = None
+            self.register_parameter("holo_gate", None)
+        self._w_holo_bf16 = None
+
+        # Optional Boundary MSAR-12 (sr-15 M1_boundary_msar12, Wave 8/8b 3/3 winner):
+        # <eos>-isolated K=12 unit-anchor multi-horizon depth source injected at BlockAttnRes boundaries,
+        # auto-capped so total BlockAttnRes depth sources stay <= 7 (`KP <= 8`, zero SM90 register spills).
+        _want_msar = bool(c.get("use_boundary_msar", False)) and self.is_block_boundary
+        if _want_msar:
+            _n_l = int(c["layers"])
+            _blk_sz = int(c["n_layers_per_attn_res_block"])
+            _bounds = list(range(0, _n_l, _blk_sz))
+            _base_srcs = int(bool(c.get("use_holo_dual", False))) + int(bool(c.get("use_hydra_mem", False))) + len(_bounds)
+            _max_msar = max(0, 7 - _base_srcs)
+            if _max_msar >= len(_bounds):
+                _msar_set = set(_bounds)
+            else:
+                _msar_set = set([b for b in _bounds if b > 0][:_max_msar])
+            self.use_boundary_msar = (layer_idx in _msar_set)
+        else:
+            self.use_boundary_msar = False
         if self.use_boundary_msar:
             self.msar_w12 = nn.Parameter(torch.zeros(12, 1, D))
         else:
@@ -1239,7 +1267,7 @@ class Block(nn.Module):
             else:
                 normed_br_msar = None
                 mlp_blocks = [*normed_blocks, normed_br]
-            residual = a_f32
+            residual = a_f32 if self.ar_reset_boundary else (block_residual.float() + a_f32)
         else:
             normed_br = None
             normed_br_msar = None
@@ -1533,9 +1561,17 @@ class Inkling2Mini(nn.Module):
         g_lex = torch.Generator(device="cpu").manual_seed(int(seed) + 77777)
 
         for blk in self.layers:
+            holo_set = set(blk.holo_projs) if blk.holo_projs is not None else set()
             for m in blk.modules():
-                if isinstance(m, nn.Linear) and m is not blk.lexmix_proj:
+                if isinstance(m, nn.Linear) and (m is not blk.lexmix_proj) and (m not in holo_set):
                     m.weight.copy_(tn(m.weight.shape) / math.sqrt(m.weight.shape[1]))
+            if blk.holo_projs is not None:
+                blk.holo_gate.zero_()
+                for hk, hm in enumerate(blk.holo_projs):
+                    g_hl = torch.Generator(device="cpu").manual_seed(int(seed) + 9091 + hk)
+                    ht = torch.empty(hm.weight.shape, dtype=torch.float32)
+                    nn.init.trunc_normal_(ht, 0.0, 1.0, -3.0, 3.0, generator=g_hl)
+                    hm.weight.copy_(ht.to(dev) / math.sqrt(4.0 * hm.weight.shape[1]))
             if blk.has_lexmix_v:
                 t_lx = torch.empty(blk.lexmix_proj.weight.shape, dtype=torch.float32)
                 nn.init.trunc_normal_(t_lx, 0.0, 1.0, -3.0, 3.0, generator=g_lex)
@@ -1703,6 +1739,25 @@ class Inkling2Mini(nn.Module):
             if self.use_hydra_mem
             else []
         )
+        b0 = self.layers[0]
+        if b0.holo_projs is not None:
+            hb = _holo_ema_mod.holo_ema_bank(hidden_states, doc_start, doc_end, cu_seqlens)
+            in_dt = hb.dtype
+            if (
+                (not self.training)
+                and (not torch.is_grad_enabled())
+                and (b0._w_holo_bf16 is not None)
+                and (b0._w_holo_bf16.dtype == in_dt)
+            ):
+                w_holo = b0._w_holo_bf16
+            else:
+                w_holo = torch.cat(
+                    [hm.weight if hm.weight.dtype == in_dt else hm.weight.to(in_dt) for hm in b0.holo_projs],
+                    dim=1,
+                )
+            hp = F.linear(hb, w_holo).float()
+            hidden_states = (hidden_states.float() + b0.holo_gate.float() * hp).to(dt)
+            normed_blocks.append(unweighted_rms_norm_f32(hp, eps).to(dt))
 
         # Pass-cached PVE-6 token value lookups (6 gathers per step reused across all loop passes)
         ve_cache = [
@@ -1801,6 +1856,10 @@ class Inkling2Mini(nn.Module):
                         gm.w_down.weight.data = gm.w_down.weight.data.to(torch.bfloat16).contiguous()
             if blk.mlp_in_canon_sconv is not None:
                 blk._w_gu_bf16 = torch.cat((blk.gate_proj.weight.data, blk.up_proj.weight.data), dim=0).contiguous()
+            if blk.holo_projs is not None:
+                for hm in blk.holo_projs:
+                    hm.weight.data = hm.weight.data.to(torch.bfloat16).contiguous()
+                blk._w_holo_bf16 = torch.cat([hm.weight.data for hm in blk.holo_projs], dim=1).contiguous()
             if blk.is_sliding:
                 blk._w_slide_pack_bf16 = torch.cat((
                     blk.q_proj.weight.data, blk.k_proj.weight.data, blk.v_proj.weight.data,

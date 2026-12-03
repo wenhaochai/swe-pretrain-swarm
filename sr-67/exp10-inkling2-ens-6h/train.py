@@ -93,15 +93,17 @@ def parse():
     ap.add_argument("--n_layers_per_attn_res_block", type=int, default=6)
     ap.add_argument("--full_attn_every", type=int, default=6)
     ap.add_argument("--full_attn_offset", type=int, default=5)
+    ap.add_argument("--ar_reset_boundary", type=int, default=0, help="Reset residual stream at BlockAttnRes boundaries (0=unbroken, Wave 8/8b 3/3 winner)")
     ap.add_argument("--loop_start", type=int, default=6)
     ap.add_argument("--loop_end", type=int, default=18)
     ap.add_argument("--loop_num_passes", type=int, default=1)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--loop_ckpt", type=str, default="auto", choices=["auto", "split", "full", "none"])
     ap.add_argument("--use_smear", type=int, default=1)
-    ap.add_argument("--sublayer_scale", type=int, default=0)
+    ap.add_argument("--sublayer_scale", type=int, default=1, help="SublayerScale(2.0, 0.5) super-additive with DCT-II Fourier-FA3 (Wave 8/8b 3/3 winner)")
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
+    ap.add_argument("--use_holo_dual", type=int, default=1, help="HoloDual <eos>-isolated 4-rate causal EMA + 4 (D,D) Muon projs + depth src 0 (Wave 8/8b 3/3 winner)")
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
     ap.add_argument("--use_pve6", type=int, default=0)
@@ -251,8 +253,8 @@ def parse():
     ap.add_argument("--pema3_start", type=float, default=0.78)
     ap.add_argument("--pema3_gamma", type=float, default=2.50)
     ap.add_argument("--pema_every", type=int, default=4)
-    ap.add_argument("--val_sel_docs", type=int, default=24)
-    ap.add_argument("--unseen_val_docs", type=int, default=24)
+    ap.add_argument("--val_sel_docs", type=int, default=32)
+    ap.add_argument("--unseen_val_docs", type=int, default=16)
     ap.add_argument("--seen_train_docs", type=int, default=16)
     ap.add_argument("--gap_eval_fracs", type=str, default="0.50,0.90")
     # Kernels, Ensemble & Wall-Clock Controller (6h = 21600s Group C Heterogeneous Inkling 2 Mini Ensemble)
@@ -260,12 +262,12 @@ def parse():
     ap.add_argument(
         "--ensemble_spec",
         type=str,
-        default="18x1024x3072x16x4x64@0.30,24x1024x3072x16x4x64@0.34,18x1280x3584x20x5x64@0.36",
+        default="12x1536x4608x24x4x64@0.34,18x1024x3072x16x4x64@0.33,24x1024x3072x16x4x64@0.33",
         help="Comma-separated LxDxIxHxKVxHD@frac heterogeneous Inkling specs (empty = single model from --layers/--hidden/...)",
     )
     ap.add_argument("--member_post_s", type=float, default=55.0, help="Estimated post-training calibration/save seconds per member")
     ap.add_argument("--ens_tau_cal", type=int, default=1, help="Sweep joint ensemble temperature tau_ens on val_sel_docs after simplex fit")
-    ap.add_argument("--target_train_wall", type=float, default=21200.0)
+    ap.add_argument("--target_train_wall", type=float, default=21100.0)
     ap.add_argument("--post_reserve_s", type=float, default=120.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -2175,7 +2177,8 @@ def main():
             "sconv_init_std": 0.02,
             "n_layers_per_attn_res_block": int(args.n_layers_per_attn_res_block),
             "full_attn_every": int(args.full_attn_every),
-            "full_attn_offset": int(args.full_attn_offset),
+            "full_attn_offset": int(3 if (n_members > 1 and m_layers == 12) else args.full_attn_offset),
+            "ar_reset_boundary": bool(args.ar_reset_boundary),
             "mlp_gate_softcap": 4.0,
             "mlp_up_softcap": 25.0,
             "loop_start": min(int(args.loop_start), max(0, m_layers - 1)),
@@ -2188,6 +2191,7 @@ def main():
             "sublayer_scale": bool(args.sublayer_scale),
             "attn_scale_init": float(args.attn_scale_init),
             "mlp_scale_init": float(args.mlp_scale_init),
+            "use_holo_dual": bool(args.use_holo_dual),
             "indep_head": bool(args.indep_head),
             "emb_sqrtD": bool(args.emb_sqrtD),
             "use_pve6": bool(args.use_pve6),
@@ -2236,7 +2240,8 @@ def main():
                 f"{m_tag}[model] Pure-Static Inkling2Mini {m_layers}L(loop={model_cfg['loop_start']}..{model_cfg['loop_end']}x{args.loop_num_passes}) "
                 f"x {m_hidden}D (inter={m_inter}, H={m_heads}/KV={m_kv_heads}/hd={m_head_dim}) V={V} seed={m_seed} "
                 f"total={n_params / 1e6:.2f}M non_emb={pcounts['non_embed_params'] / 1e6:.2f}M "
-                f"full_layers={full_idxs} blk_sz={args.n_layers_per_attn_res_block}",
+                f"full_layers={full_idxs} blk_sz={args.n_layers_per_attn_res_block} "
+                f"holo={bool(args.use_holo_dual)} ar_reset={bool(args.ar_reset_boundary)} subscale={bool(args.sublayer_scale)}",
                 flush=True,
             )
 
@@ -2276,7 +2281,8 @@ def main():
                 off_m += n_p
             mtp_opt = torch.optim.AdamW(mtp_params, lr=3e-3, betas=(0.9, 0.98), weight_decay=0.0)
 
-        base_scale = math.sqrt(512.0 / float(m_hidden)) * float(args.lr_mult)
+        m_lr_mult = float(args.lr_mult) * (0.86 if m_hidden >= 1536 else 1.00)
+        base_scale = math.sqrt(512.0 / float(m_hidden)) * m_lr_mult
         peak_lr = 0.02 * base_scale
         adam_lr_ratio = float(args.adam_lr_ratio)
 

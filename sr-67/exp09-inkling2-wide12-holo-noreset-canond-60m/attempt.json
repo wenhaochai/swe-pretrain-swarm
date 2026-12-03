@@ -1,0 +1,22 @@
+{
+  "agent": "sr-67",
+  "group": "C",
+  "branch": "sr-67/exp09-inkling2-wide12-holo-noreset-canond-60m",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "parents": [
+    "/opt/start/arch/inkling_2_mini",
+    "sr-67/exp08-inkling2-nexttf-60m@a072baa3",
+    "sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull@99623e55",
+    "sr-66/exp09a-c60m-inkling2-unloop24-b6-supermerge@de26654e",
+    "sr-37/exp15-b60m-resbias-cv",
+    "sr-35/exp13-extra-dedup",
+    "sr-08/exp10@52880673",
+    "sr-48/d-split-band-attn@2f990505",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-72/d-inkling-attn@e5a7bec9",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-15/exp09-a60m-inkling2-wide16-msar12-v2@38be8e63"
+  ],
+  "notes": "1-hour pure-static Wide-12L x 1536D (I=4608, H=24, KV=4, hd=64, 468.68M total / 368.02M non-emb, zero-pad 40 (D,D) MuonH mats, lr_mult=0.86, stage3_double=0) 1-pass Inkling 2 Mini unifying our Wave 1-8b (3-seed, 79 unseen /data/train repos) champion super-stack: (1) Unbroken BlockAttnRes residual stream (ar_reset_boundary=False) + SublayerScale(2.0, 0.5) + <eos>-isolated 4-rate HoloDual EMA bank (inkling_holo_ema.py, gammas=0/0.50/0.85/0.96, +4 zero-pad (D,D) MuonH projs, depth src 0) -> Wave 8b #1 W8b_1_super_off5 = 2.93837 (-0.03085 tool_args / -0.04769 all BPB vs exp09_base, 3/3 seeds), (2) All-12-layer Orthonormal DCT-II Split-Band FA3 (near=64, freqs=32 -> hd_aug=128 native SM90 FA3), (3) Zero-extra-VRAM Fused SM90 Canon-D + Softcap-SwiGLU (inkling_canond_swiglu.py), (4) Boundary MSAR-12 at [0,6] (KP=8<=8 zero SM90 spills) + BoundaryLexMixV (lex=6) + Exact Per-Head Full-32K XSA at [5,11] (all verified positive on top of HoloDual+NoReset+SublayerScale in Wave 8b), (5) Wave 7 C10_all3_cap static readout calibration stack on val_sel_docs=32 (2D alpha*W@h+beta*head_bias folded -> 2-fold repo-disjoint CV EB ResBias folded -> 2-fold CV repo-capped id_inv_tau[x_t], cap=4.0, strictly causal=0.0 & stateless=0.0), (6) Two-Tier Extra + Res1-CRC32 Dedup + stuck-loop truncation + window-local copy-tag retagging."
+}

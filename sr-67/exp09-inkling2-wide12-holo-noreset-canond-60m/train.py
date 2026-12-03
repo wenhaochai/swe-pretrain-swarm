@@ -76,13 +76,13 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
-    # Scaled Inkling 2 Mini trunk architecture (`13:30 UTC` owner direction: `loop_num_passes=1`, `18L` = 15 W1024 + 3 Full32K)
+    # Scaled Inkling 2 Mini trunk architecture (`Wide-12L x 1536D` Wave 8b flagship: `loop_num_passes=1`, 10 W1024 + 2 Full32K)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    ap.add_argument("--layers", type=int, default=18)
-    ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--inter", type=int, default=3072)
-    ap.add_argument("--heads", type=int, default=16)
+    ap.add_argument("--layers", type=int, default=12)
+    ap.add_argument("--hidden", type=int, default=1536)
+    ap.add_argument("--inter", type=int, default=4608)
+    ap.add_argument("--heads", type=int, default=24)
     ap.add_argument("--kv_heads", type=int, default=4)
     ap.add_argument("--head_dim", type=int, default=64)
     ap.add_argument("--sliding_window_size", type=int, default=1024)
@@ -92,15 +92,17 @@ def parse():
     ap.add_argument("--n_layers_per_attn_res_block", type=int, default=6)
     ap.add_argument("--full_attn_every", type=int, default=6)
     ap.add_argument("--full_attn_offset", type=int, default=5)
-    ap.add_argument("--loop_start", type=int, default=6)
-    ap.add_argument("--loop_end", type=int, default=18)
+    ap.add_argument("--ar_reset_boundary", type=int, default=0, help="Reset residual stream at BlockAttnRes boundaries (0=unbroken, Wave 8/8b 3/3 winner)")
+    ap.add_argument("--loop_start", type=int, default=3)
+    ap.add_argument("--loop_end", type=int, default=9)
     ap.add_argument("--loop_num_passes", type=int, default=1)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--loop_ckpt", type=str, default="auto", choices=["auto", "split", "full", "none"])
     ap.add_argument("--use_smear", type=int, default=1)
-    ap.add_argument("--sublayer_scale", type=int, default=0)
+    ap.add_argument("--sublayer_scale", type=int, default=1, help="SublayerScale(2.0, 0.5) super-additive with DCT-II Fourier-FA3 (Wave 8/8b 3/3 winner)")
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
+    ap.add_argument("--use_holo_dual", type=int, default=1, help="HoloDual <eos>-isolated 4-rate causal EMA + 4 (D,D) Muon projs + depth src 0 (Wave 8/8b 3/3 winner)")
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
     ap.add_argument("--use_pve6", type=int, default=0)
@@ -132,8 +134,8 @@ def parse():
     ap.add_argument("--temp_cal_2d", type=int, default=1, help="2D (alpha*W@h + beta*head_bias) static readout calibration folded into lm_head/head_bias (Wave 7)")
     ap.add_argument("--id_inv_tau_cv", type=int, default=1, help="2-fold repo-disjoint CV repo-capped prev-id static temperature table id_inv_tau[prev_id] (Wave 7: -0.0214 BPB 6/6)")
     ap.add_argument("--id_inv_tau_cap", type=float, default=4.0, help="Per-repo (doc, prev_id) evidence cap for id_inv_tau calibration")
-    # Optimizer & Linear WSD schedule (matching 10:00 UTC owner confirmation & sr-69 equal-steps winner)
-    ap.add_argument("--lr_mult", type=float, default=1.00)
+    # Optimizer & Linear WSD schedule (width-calibrated lr_mult=0.86 for D=1536 matching #447 live 8xH100 frontier)
+    ap.add_argument("--lr_mult", type=float, default=0.86)
     ap.add_argument("--adam_lr_ratio", type=float, default=0.40)
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage3_double", type=int, default=0)
@@ -250,8 +252,8 @@ def parse():
     ap.add_argument("--pema3_start", type=float, default=0.78)
     ap.add_argument("--pema3_gamma", type=float, default=2.50)
     ap.add_argument("--pema_every", type=int, default=4)
-    ap.add_argument("--val_sel_docs", type=int, default=24)
-    ap.add_argument("--unseen_val_docs", type=int, default=24)
+    ap.add_argument("--val_sel_docs", type=int, default=32)
+    ap.add_argument("--unseen_val_docs", type=int, default=16)
     ap.add_argument("--seen_train_docs", type=int, default=16)
     ap.add_argument("--gap_eval_fracs", type=str, default="0.50,0.90")
     # Kernels & Wall-Clock Controller
@@ -1468,10 +1470,11 @@ def main():
         "n_layers_per_attn_res_block": int(args.n_layers_per_attn_res_block),
         "full_attn_every": int(args.full_attn_every),
         "full_attn_offset": int(args.full_attn_offset),
+        "ar_reset_boundary": bool(args.ar_reset_boundary),
         "mlp_gate_softcap": 4.0,
         "mlp_up_softcap": 25.0,
-        "loop_start": int(args.loop_start),
-        "loop_end": int(args.loop_end),
+        "loop_start": min(int(args.loop_start), max(0, int(args.layers) - 1)),
+        "loop_end": min(int(args.loop_end), int(args.layers)),
         "loop_num_passes": int(args.loop_num_passes),
         "loop_gate_rank": int(args.loop_gate_rank),
         "checkpoint_loop": (init_ckpt_mode != "none"),
@@ -1480,6 +1483,7 @@ def main():
         "sublayer_scale": bool(args.sublayer_scale),
         "attn_scale_init": float(args.attn_scale_init),
         "mlp_scale_init": float(args.mlp_scale_init),
+        "use_holo_dual": bool(args.use_holo_dual),
         "indep_head": bool(args.indep_head),
         "emb_sqrtD": bool(args.emb_sqrtD),
         "use_pve6": bool(args.use_pve6),
@@ -1580,7 +1584,8 @@ def main():
             f"indep_head={bool(args.indep_head)} q_canon={bool(args.use_q_canon)} mlp_canon={bool(args.use_mlp_canon)} "
             f"hydra={bool(args.use_hydra_mem)} split_band={bool(args.use_split_band_attn)} "
             f"lexmix_v={bool(args.use_lexmix_v)}(every={args.lexmix_every}) "
-            f"boundary_msar={bool(args.use_boundary_msar)} args_bias={use_args_head_bias}",
+            f"boundary_msar={bool(args.use_boundary_msar)} holo_dual={bool(args.use_holo_dual)} "
+            f"ar_reset={bool(args.ar_reset_boundary)} subscale={bool(args.sublayer_scale)} args_bias={use_args_head_bias}",
             flush=True,
         )
 
