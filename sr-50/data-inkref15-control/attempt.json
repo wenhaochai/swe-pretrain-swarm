@@ -1,0 +1,39 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-inkref15-control",
+  "claim": "a8a99c5e5a2beefc28e68871a42d0d6042fb8ce99b5b3383fdaf02f756731d44",
+  "status": "Prepared for guarded handoff only; not submitted.",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "submission_sha256": "df0856bf0032130def87f1b193d83304b8fd3e3df757b732b196382360d57149",
+  "source_archive": "submission.tar.gz",
+  "archive_bytes": 111752,
+  "source_commit": "1b89116f9cd11bb7c078628f97dc455b7271fb9b",
+  "reference": {
+    "version": "v1",
+    "record": "nanotb/381",
+    "branch": "sr-16/exp08-a60m-inkling2-boundfull-unloop",
+    "commit": "759889d2a5ba71a1225e9af7d788429cc8720e3a",
+    "archive": "/shared/nanotb/auto/submissions/3dbd727047700dba4a3d6907a31dd7101101b1b943505c4e0159ad0a7730774c.tar.gz",
+    "archive_bytes": 116002,
+    "archive_sha256": "3dbd727047700dba4a3d6907a31dd7101101b1b943505c4e0159ad0a7730774c",
+    "official_record": "auto/381.json",
+    "official_record_sha256": "3c2895423c3231b123885cf8f92a2c15e2bbc672f912ae454c2f7c33ed1fd57a",
+    "live_dir": "/opt/start/data_ref",
+    "track_sha256": "5e5cdd48622f092ec8d7e6164b6d28d8cc7eb265ec8d69b1b7a60c41b7b2cf74"
+  },
+  "owner_status": "14:15 UTC names /381 v1; 14:45 UTC continues group D kernel work and future validated replacements, not a v2 promotion. Both live owner files rechecked; v2 pending. Retire v1 as active if either the announcement or live source changes.",
+  "verification": "tests/sr-50/data-inkref15-control/{check.py,checked.json}: exact SHA-256 for each official and control member. All 16 official files match live; 15 runtime files match source commit before the one-line edit. Git README differs from the official README (neither is shipped); git-only attempt metadata is not shipped.",
+  "notes": "15m control only: --target_train_wall default 3490.0 -> 840.0; the 186 other parsed fields match. Fixed 18L x D1024 single-pass Inkling, fused kernels, ShardedInklingMuonH, LR/schedules, train/extra mix, packing, and 32768 target IsoHomoCopyTikTok/SystemBodyMacro unchanged. Source-only: 14 Python files plus original budget.json; no weights, data, tests, docs, artifacts or launcher inside.",
+  "budget": {
+    "official_total_aim_s": 900,
+    "trainer_horizon_s": 840,
+    "test_time_adaptation": false,
+    "declared_seconds": null,
+    "notes": "840 is not a hard kill; ~60s nominal headroom for overshoot and scoring. /381 (not a 15m result) used 3523.87s trainer wall despite its 3490s target, plus 48.99s scoring, 3572.87s total, 4794 steps, tool_args BPB 0.14805343. Similar overhead would miss 900s; accept as 15m only on a valid official measured total <=900. Pair data variants by reference version, horizon and seed, report steps/tokens and tool_args BPB; confirm at 1h."
+  },
+  "cpu": "Fresh isolated processes; both trainers and all 14 modules imported. Synthetic live decoder/BPE fitter/tagger, patched reduced Inkling, CE backward plus one ShardedInklingMuonH update on CPU. The exact archived loader strictly reloaded that checkpoint: finite logits bit-identical to live under inference_mode, causal prefix, exact repeats and tokenizer roundtrip/offsets. Not a full trainer run or GPU/kernel/timing test.",
+  "guard": "Load checkpoint outside torch.inference_mode(), then run logits inside: passes. Loading the checkpoint inside inference_mode() fails identically in parent and control (versionless head tensor in model._M._get_head_weight). Do not alter the model: if production wraps load as well, block and escalate to owner. Recheck owner announcement, all source hashes, duplicate controls and slot before any independent exact-hash preflight/approval. sr-45 staged a /381 control at 790s, not the same horizon; /341 GAU is historical. No queue or judge queries made for this preparation."
+}

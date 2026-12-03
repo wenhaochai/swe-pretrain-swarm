@@ -1,0 +1,59 @@
+{
+  "record": "nanotb/381",
+  "source_commit": "759889d2a5ba71a1225e9af7d788429cc8720e3a",
+  "official_sha256": "3dbd727047700dba4a3d6907a31dd7101101b1b943505c4e0159ad0a7730774c",
+  "control_sha256": "df0856bf0032130def87f1b193d83304b8fd3e3df757b732b196382360d57149",
+  "track_sha256": "5e5cdd48622f092ec8d7e6164b6d28d8cc7eb265ec8d69b1b7a60c41b7b2cf74",
+  "official_members_sha256": {
+    "README.md": "3cba2bb1d1eb0b1989087c33eb62ea94deedefe03ad06275b1f85720c70e47c8",
+    "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+    "cuda_kernels.py": "ac60e44b4d661b6243d696fb150c94b734b35d8da76beed4d00813f411a55c72",
+    "eval_utils.py": "78a7fe8edc533f3291f20d71798e1cdd6ad98a2dc0bea9f666b4ab96a33d4299",
+    "extra_stream.py": "afb09f76f98c7180cd93f31963a2f42610c2d694675984039b1e492ca67ce6b0",
+    "inkling_attn_fused.py": "0704a20da95059551a3187038c00e1b214da4eda58f906eb4963deecdbc76d00",
+    "inkling_attnres.py": "101ed19b41bb76b506b84e771cfe7a4b2c1094d7b825b09fa6987451a2b07fc9",
+    "inkling_ckpt.py": "a7abf493c79c0ba61b2ec1db825940966418e1d63456bb621343706c7c6f981c",
+    "inkling_sconv.py": "fb08ad3ee8f2ea3f36f2284d179661a20da41b607d4cf3935b090be488acc59d",
+    "inkling_split_band.py": "58699fa9531f5b9429e8583f5748b1f8aeb190d6b8f3090a9e3dea57f3b97b18",
+    "inkling_static_sconv.py": "c59db9608f93e22ad2db64d2865c311a37612e52c5e376af72ddea5a18a86969",
+    "lexical.py": "36606c480698bd17ab498b7709bd8f3898659128e12cd882099308417be564bd",
+    "model.py": "729e734ed307fc955c2b8eb10f19521f9d1b8e8414ab03559558e315e727f1d9",
+    "optim_zero1.py": "f481ea8e62ec6ef1a00fdcce62ba76ed8fb45412948340ffbdc02cf584a4fb45",
+    "source_bytes.py": "29759ec8be041483caef63170549e97cab306838d00a1032a2ca155fa716370c",
+    "train.py": "7272462c6e34e9a8b8ab789c430c2ef7f4c40feb14978e3019f06e0cb2dd4437"
+  },
+  "control_members_sha256": {
+    "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+    "cuda_kernels.py": "ac60e44b4d661b6243d696fb150c94b734b35d8da76beed4d00813f411a55c72",
+    "eval_utils.py": "78a7fe8edc533f3291f20d71798e1cdd6ad98a2dc0bea9f666b4ab96a33d4299",
+    "extra_stream.py": "afb09f76f98c7180cd93f31963a2f42610c2d694675984039b1e492ca67ce6b0",
+    "inkling_attn_fused.py": "0704a20da95059551a3187038c00e1b214da4eda58f906eb4963deecdbc76d00",
+    "inkling_attnres.py": "101ed19b41bb76b506b84e771cfe7a4b2c1094d7b825b09fa6987451a2b07fc9",
+    "inkling_ckpt.py": "a7abf493c79c0ba61b2ec1db825940966418e1d63456bb621343706c7c6f981c",
+    "inkling_sconv.py": "fb08ad3ee8f2ea3f36f2284d179661a20da41b607d4cf3935b090be488acc59d",
+    "inkling_split_band.py": "58699fa9531f5b9429e8583f5748b1f8aeb190d6b8f3090a9e3dea57f3b97b18",
+    "inkling_static_sconv.py": "c59db9608f93e22ad2db64d2865c311a37612e52c5e376af72ddea5a18a86969",
+    "lexical.py": "36606c480698bd17ab498b7709bd8f3898659128e12cd882099308417be564bd",
+    "model.py": "729e734ed307fc955c2b8eb10f19521f9d1b8e8414ab03559558e315e727f1d9",
+    "optim_zero1.py": "f481ea8e62ec6ef1a00fdcce62ba76ed8fb45412948340ffbdc02cf584a4fb45",
+    "source_bytes.py": "29759ec8be041483caef63170549e97cab306838d00a1032a2ca155fa716370c",
+    "train.py": "5555ad31221dff0b90ab694522c46c6a14f5ed1fff61bdccdf5fe268a7686cac"
+  },
+  "cpu": {
+    "logits_sha256": "198cef0e30c59c617d1961eb3ca59687d740634661126f998f7e8bbd69eb6fc3",
+    "shape": [
+      1,
+      14,
+      288
+    ],
+    "torch": "2.10.0+cu128",
+    "load_inside_inference_mode": "Inference tensors do not track version counter.",
+    "identical_other_parser_values": 186,
+    "live_trainer_checkpoint_readable": true,
+    "imported_modules": 14,
+    "tokenizer_roundtrip_offsets": true,
+    "repeat_exact": true,
+    "causal_prefix": true,
+    "inference_mode_logits": true
+  }
+}
