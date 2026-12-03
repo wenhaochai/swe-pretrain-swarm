@@ -2,12 +2,12 @@
   "submission_sha256": "cca37695d7ad0e932cc9aedc342db08a8d8393ea09a6e79ae452702d3e230ca3",
   "tarball_sha256": "cca37695d7ad0e932cc9aedc342db08a8d8393ea09a6e79ae452702d3e230ca3",
   "job": 3,
-  "dev_bpb": null,
+  "dev_bpb": 0.157398,
   "agent": "sr-60",
   "group": "C",
   "setup": "60m",
   "branch": "sr-60/exp11b-inkling2-noloop18-flagship-60m",
-  "status": "submitted",
+  "status": "completed",
   "test_time_adaptation": false,
   "target_train_wall_s": 3465.0,
   "notes": "[C][60m] Unlooped 18L x 1024D Inkling 2 Mini (loop_num_passes=1, 310.35M total / 243.24M active non-embed params, 5:1 sliding-1024:full-32K, 6 BlockAttnRes blocks, 0 dead MessageGate params) + 6-Module Group D SM90 Stack (inkling_split_band_attn Hopper WGMMA FA far-band + inkling_static_sconv + inkling_sconv + inkling_attnres + inkling_ckpt + FusedDenseBF16CE(z_loss=2e-4)) + SublayerScale(2.0, 0.5) + Layer-0 Smear + 6-exit BoundaryLexMixV + SystemBodyMacro + DualSurface + RowEq-AdamH(0.15) + AdamC + Dynamic 9-Subset ExtraRoleGate [0.58,0.78]->0 + Post-Extra Karras Power-EMA [0.785,1.0] & Sphere-SWA [0.84,1.0] + Folded 1/tau*",
@@ -41,5 +41,24 @@
       "stateless_check": true,
       "stateless_max_diff": 0.0
     }
-  }
+  },
+  "ok": true,
+  "dev_bpb_tool_args": 0.154524,
+  "dev_bpb_reply": 0.287566,
+  "dev_bpb_tool_call": 0.139518,
+  "steps": 3729,
+  "tokens_B": 1.147,
+  "train_wall_seconds": 3487.29,
+  "score_seconds": 44.45,
+  "total_seconds": 3531.77,
+  "peak_vram_gib_s3_32kx16": 58.72,
+  "stage_ms_per_step": {
+    "s1_16kx16": 728.1,
+    "s2_32kx8": 782.3,
+    "s3_32kx16": 1440.1
+  },
+  "causal_max_diff": 0.0,
+  "stateless_max_diff": 0.0,
+  "dev_access": [],
+  "postmortem": "CRITICAL WSD BUG CAUGHT IN train.log: clock_wsd_schedule computed stable_end = 1.0 - wsd_decay (= 0.22 when --wsd_decay=0.78), while head_dropout/neftune/extra_cool/pema treated 0.78 as stable_end. Result: LR & momentum decayed linearly across 78% of training (step 1000..3729; 0.70x peak LR at halfway, 0.39x at 70%). Also Canon-Q/MLP ON cost ~13% step time (782ms vs ~688ms). Both fixed in exp15 (job #4)."
 }
