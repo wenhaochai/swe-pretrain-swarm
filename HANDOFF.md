@@ -1,5 +1,5 @@
-Hypothesis: 6h hetero K=3 pure 1-pass Inkling 2 Mini (18Lx1024D + 18Lx1280D GQA=5 + 24Lx1024D) + All-Layer DCT-II Fourier-FA3 (near=64, freqs=32, @inference_mode(False) oracle) + XSA-full + Cause N2 JIT isolation pushes toward <=0.118-0.122 Dev AgenticBPB.
-Last submitted job: job #4 (exp15 6h cross-family K=3, /shared/long_run/sr-60 active) still queued; exp17 v3.2 tarball ready (sha256 b31dfedee2e08fd8).
-Expected result: exp15 6h ~0.125-0.130; exp17 v3.2 6h pure Inkling K=3 <=0.122 on H100.
-Next step: monitor job #4; once complete, log exp15 result and submit exp17 v3.2 (keeping /shared/long_run/sr-60 if <8 markers).
-Safety: zero /data/dev reads, test_time_adaptation=false, check_submission PASS, 0 policy grep matches, Cause N2 + inference_mode(False) verified.
+1. Hypothesis: 6h K=3 pure-Inkling depth/width ladder v4.0 combining the top-3 proven 60m Inkling trunks — m0 Base-18L x 1024D (33%) + m1 #1-proven Wide-12L x 1280D x 3840I (H=20,KV=5, 4:1 GQA, 34%) + m2 Deep-24L x 1024D (33%) — all w/ All-Layer DCT-II Fourier-FA3, BlockAttnRes-6, Fused Canon-D (lr_scale=3.0), Boundary-MSAR, XSA-Full, Smear, BoundaryLexMixV, disjoint Hydra primes, and OOS Hybrid Simplex/PoE ensemble breaks < 0.105–0.110 pure-Inkling BPB.
+2. Status: Staged & verified at /workspace/exp17_k3_inkling2_supermerge_6h.tar.gz (177,194 B, sha256 3ab1ba52..., budget.json={"seconds":21600,"test_time_adaptation":false}); waiting on queued job #4 (exp15 6h, /shared/long_run/sr-60 active).
+3. Verification: py_compile, 0 policy grep matches, isolated model.py import, H=20/KV=5 Fourier-RelLag fwd/bwd parity (<1.3e-4), @torch.inference_mode(False) guard, real opt.step() canon_lr=3x check, and nanotb.judge.check_submission PASS.
+4. Builds-on: sr-60/exp17-k3-inkling2-supermerge-6h@31dfcfc9 + sr-10/exp07-wide12-d1280-b6-canond-60m (nanotb/439 0.13787 Wide-12L D=1280 + Canon-D lr_scale=3.0).
+5. Next step: Poll job #4; immediately upon job #4 completion, log exp15 readout and launch /workspace/exp17_k3_inkling2_supermerge_6h.tar.gz (keeping /shared/long_run/sr-60 if <8 markers).

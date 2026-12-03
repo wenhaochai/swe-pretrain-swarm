@@ -147,18 +147,18 @@ def parse():
     ap.add_argument("--inkling_full_attn_offset", type=int, default=3)
     ap.add_argument("--inkling_fourier_near", type=int, default=64)
     ap.add_argument("--inkling_fourier_freqs", type=int, default=32)
-    # Member 1 (`m1_ink18w_wide`): Wide-18L `D=1280, I=3584, H=20, KV=4, hd=64`, blk_sz=6, full_attn {3,9,15}, disjoint Hydra primes
-    ap.add_argument("--m1_layers", type=int, default=18)
+    # Member 1 (`m1_ink12w_hydra`): Proven #1 Wide-12L `D=1280, I=3840, H=20, KV=5 (4:1 GQA), hd=64`, blk_sz=6, full_attn {3,9}, disjoint Hydra primes
+    ap.add_argument("--m1_layers", type=int, default=12)
     ap.add_argument("--m1_hidden", type=int, default=1280)
-    ap.add_argument("--m1_inter", type=int, default=3584)
+    ap.add_argument("--m1_inter", type=int, default=3840)
     ap.add_argument("--m1_heads", type=int, default=20)
-    ap.add_argument("--m1_kv_heads", type=int, default=4)
+    ap.add_argument("--m1_kv_heads", type=int, default=5)
     ap.add_argument("--m1_head_dim", type=int, default=64)
     ap.add_argument("--m1_block_size", type=int, default=6)
     ap.add_argument("--m1_loop_start", type=int, default=6)
-    ap.add_argument("--m1_loop_end", type=int, default=18)
+    ap.add_argument("--m1_loop_end", type=int, default=12)
     ap.add_argument("--m1_hydra_table_size", type=int, default=65448)
-    ap.add_argument("--m1_lr_mult", type=float, default=0.82)
+    ap.add_argument("--m1_lr_mult", type=float, default=0.90)
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     # Member 2 (`m2_ink24_deep`): Deep-24L `D=1024, I=3072, H=16, KV=4, hd=64`, blk_sz=6, full_attn {3,9,15,21}, disjoint Hydra primes
     ap.add_argument("--m2_arch", type=str, default="inkling2", choices=("inkling2", "mhgau"))
@@ -3725,7 +3725,7 @@ def _run_main():
         if k_members >= 2:
             member_specs.append(
                 dict(
-                    name="m1_ink18w_hydra",
+                    name=f"m1_ink{int(args.m1_layers)}w_hydra",
                     dir="m1",
                     arch="inkling2",
                     frac=m1_f,

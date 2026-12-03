@@ -98,5 +98,7 @@
     "near_win": 64,
     "nfreq": 32,
     "gqa4_5_parity_max_err": 1.01e-06
-  }
+  },
+  "submission_sha256": "3ab1ba52cfa1d823ea855bb3951ff38db2294f248825308e8226299aa2077c78",
+  "notes": "[C][6h][merge] Pure-Inkling 2 Mini K=3 Depth/Width Ladder Supermerge v4.0: m0 Base-18L x 1024D (33%, H=16,KV=4) + m1 Proven-#1 Wide-12L x 1280D x 3840I (34%, H=20,KV=5 4:1 GQA, lr_mult=0.90) + m2 Deep-24L x 1024D (33%, H=16,KV=4). All 3 members: All-Layer DCT-II Fourier-FA3 (@torch.inference_mode(False)) + 5:1-macro BlockAttnRes(6) + Boundary-MSAR + Fused zero-VRAM Canon-D (lr_scale=3.0) + Softcap-SwiGLU + XSA-Full + Smear + BoundaryLexMixV + disjoint HydraLexicalMemory primes + wsd_decay=0.78 + Power-EMA + OOS Hybrid Simplex/PoE calibration + Cause N2 /tmp JIT isolation."
 }
