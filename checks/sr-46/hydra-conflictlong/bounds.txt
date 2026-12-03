@@ -1,0 +1,6 @@
+arg denominator 387815 [targets,hits] inactive/first/agree/conflict [[18899, 0], [26861, 21844], [63359, 57687], [14427, 3713]]
+conflict-only minus uniform .8 interval -0.05525314905302786 -0.036104843804391266 ; vs uniform .2 -0.3550249474620631 0.055124221600505396 sessions guaranteed better vs .8 24 of 24
+wrong-copy floors fixed .8, conflict-only, fixed .2: 0.12814415898011736 0.0728910099270895 0.017766788326584106
+other denominator 787845 [targets,hits] inactive/first/agree/conflict [[216602, 0], [186533, 133380], [275848, 243342], [108862, 24660]]
+conflict-only minus uniform .8 interval -0.21375270516408684 -0.1511515589995494 ; vs uniform .2 -0.7388839175218476 0.21745140224282694 sessions guaranteed better vs .8 24 of 24
+wrong-copy floors fixed .8, conflict-only, fixed .2: 0.5006124658094705 0.28685976064538365 0.06940835840255666
