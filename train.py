@@ -96,8 +96,8 @@ def parse():
     ap.add_argument("--lr_mult", type=float, default=0.86)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    # Unlooped 24L `D=1024` Inkling 2 Mini (`block=6`, `loop_num_passes=1`) + Group D SM90 Stack + Group A Fixes
-    ap.add_argument("--inkling_layers", type=int, default=24)
+    # Unlooped 18L `D=1024` Inkling 2 Mini (`block=6`, `loop_num_passes=1`) + SM90 FA3/Zero-Atomic Stack + Group A/B Fixes
+    ap.add_argument("--inkling_layers", type=int, default=18)
     ap.add_argument("--inkling_inter", type=int, default=2560)
     ap.add_argument("--inkling_block_size", type=int, default=6)
     ap.add_argument("--inkling_heads", type=int, default=16)
@@ -108,14 +108,14 @@ def parse():
     ap.add_argument("--inkling_rel_extent", type=int, default=1024)
     ap.add_argument("--inkling_loop_passes", type=int, default=1)
     ap.add_argument("--inkling_loop_start", type=int, default=6)
-    ap.add_argument("--inkling_loop_end", type=int, default=18)
+    ap.add_argument("--inkling_loop_end", type=int, default=12)
     ap.add_argument("--inkling_ve_layers", type=str, default="")
-    ap.add_argument("--inkling_lexmix_layers", type=str, default="0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23")
+    ap.add_argument("--inkling_lexmix_layers", type=str, default="0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17")
     ap.add_argument("--inkling_subscale", type=int, default=1)
     ap.add_argument("--inkling_attn_subscale", type=float, default=2.0)
     ap.add_argument("--inkling_mlp_subscale", type=float, default=0.5)
     ap.add_argument("--inkling_smear", type=int, default=1)
-    ap.add_argument("--inkling_q_canon", type=int, default=1)
+    ap.add_argument("--inkling_q_canon", type=int, default=0)
     ap.add_argument("--inkling_q_canon_gain", type=float, default=1.0)
     ap.add_argument("--inkling_canon_d", type=int, default=1)
     ap.add_argument("--inkling_canon_d_gain", type=float, default=3.0)
@@ -126,11 +126,14 @@ def parse():
     ap.add_argument("--inkling_hydra_dim", type=int, default=64)
     ap.add_argument("--inkling_hydra_drop", type=float, default=0.10)
     ap.add_argument("--inkling_asym23", type=int, default=1)
-    ap.add_argument("--inkling_readout", type=str, default="tanh30", choices=("tanh30", "asym23", "linear_mb", "linear"))
+    ap.add_argument("--inkling_readout", type=str, default="tanh30_pre", choices=("tanh30_pre", "tanh30", "asym23", "linear_mb", "linear"))
+    ap.add_argument("--inkling_learn_mb", type=int, default=1)
     ap.add_argument("--inkling_indep_head", type=int, default=1)
     ap.add_argument("--head_marginal", type=str, default="args_only", choices=("none", "flat_mean0", "args_only"))
     ap.add_argument("--head_marginal_center", type=str, default="lse0", choices=("lse0", "mean0"))
-    ap.add_argument("--head_marginal_mass", type=float, default=8.0)
+    ap.add_argument("--head_marginal_mass", type=float, default=2.0)
+    ap.add_argument("--head_marginal_args_w", type=float, default=0.85)
+    ap.add_argument("--head_marginal_repo_sqrt", type=int, default=1)
     ap.add_argument("--demote_empty_args", type=int, default=1)
     ap.add_argument("--inkling_ckpt_loop", type=int, default=0)
     ap.add_argument("--inkling_split_ckpt", type=int, default=1)
@@ -204,6 +207,9 @@ def parse():
     ap.add_argument("--extra_r2_keep", type=float, default=0.20)
     ap.add_argument("--extra_role_w", type=float, default=0.50)
     ap.add_argument("--extra_norm_twins", type=int, default=1)
+    ap.add_argument("--extra_epoch_gate", type=int, default=1)
+    ap.add_argument("--extra_e_lo", type=float, default=0.85)
+    ap.add_argument("--extra_e_hi", type=float, default=1.85)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -3251,6 +3257,7 @@ def _run_main():
                 hydra_drop=float(args.inkling_hydra_drop),
                 use_asym23=bool(args.inkling_asym23),
                 readout_mode=("linear" if not bool(args.inkling_asym23) else str(args.inkling_readout)),
+                learn_marginal_bias=bool(args.inkling_learn_mb),
                 indep_head=bool(args.inkling_indep_head),
                 emb_drop=float(args.emb_drop),
                 neftune_noise=float(args.neftune_noise),
@@ -3343,8 +3350,26 @@ def _run_main():
                             cw_hm[base_c + 7] = 1.0
                             cw_hm[base_c + 9] = orphan_w_hm
                         cnt_f = np.zeros(V_cnt, dtype=np.float64)
+                        args_w_hm = min(1.0, max(0.0, float(args.head_marginal_args_w)))
+                        cnt_other = np.zeros(V_cnt, dtype=np.float64) if args_w_hm < 1.0 else None
                         n_docs_hm = len(offs)
                         excl_s = sorted(int(d) for d in train_excl_set if 0 <= int(d) < n_docs_hm)
+                        doc_w_hm = None
+                        use_rsq_hm = False
+                        if int(getattr(args, "head_marginal_repo_sqrt", 1)) and repo_ids is not None and len(repo_ids) >= n_docs_hm:
+                            r_arr_hm = np.asarray(repo_ids[:n_docs_hm], dtype=np.int64)
+                            keep_hm = np.ones(n_docs_hm, dtype=bool)
+                            if excl_s:
+                                keep_hm[excl_s] = False
+                            r_keep_hm = r_arr_hm[keep_hm]
+                            if r_keep_hm.size > 0:
+                                r_uniq_hm, r_inv_hm, r_cnt_hm = np.unique(r_keep_hm, return_inverse=True, return_counts=True)
+                                if r_uniq_hm.size > 1:
+                                    doc_w_hm = np.ones(n_docs_hm, dtype=np.float32)
+                                    w_keep_hm = (1.0 / np.sqrt(r_cnt_hm.astype(np.float64)))[r_inv_hm]
+                                    w_keep_hm /= max(1e-12, float(w_keep_hm.mean()))
+                                    doc_w_hm[keep_hm] = w_keep_hm.astype(np.float32)
+                                    use_rsq_hm = True
                         intervals_hm = []
                         cur_hm = 0
                         for d_ex in excl_s:
@@ -3365,15 +3390,33 @@ def _run_main():
                                     t_sl = np.asarray(toks[p0:p1], dtype=np.int64)
                                     c_sl = np.asarray(cats_mmap[p0:p1], dtype=np.uint8)
                                     w_sl = cw_hm[c_sl].copy()
+                                    w_oth = (w_sl <= 0.0).astype(np.float32) if cnt_other is not None else None
+                                    if doc_w_hm is not None:
+                                        dlens_sl = np.asarray(offs[d_lo:d_hi, 1] - offs[d_lo:d_hi, 0], dtype=np.int64)
+                                        if int(dlens_sl.sum()) == (p1 - p0):
+                                            dw_tok = np.repeat(doc_w_hm[d_lo:d_hi], dlens_sl)
+                                            w_sl *= dw_tok
+                                            if w_oth is not None:
+                                                w_oth *= dw_tok
                                     starts_sl = np.asarray(offs[d_lo:d_hi, 0], dtype=np.int64) - p0
+                                    eos_m = (t_sl == int(ctok.eos_id))
                                     w_sl[starts_sl] = 0.0
-                                    w_sl[t_sl == int(ctok.eos_id)] = 0.0
+                                    w_sl[eos_m] = 0.0
                                     cnt_f += np.bincount(t_sl, weights=w_sl, minlength=V_cnt)[:V_cnt]
+                                    if cnt_other is not None:
+                                        w_oth[starts_sl] = 0.0
+                                        w_oth[eos_m] = 0.0
+                                        cnt_other += np.bincount(t_sl, weights=w_oth, minlength=V_cnt)[:V_cnt]
                                 d_lo = d_hi
                         tot_m = float(cnt_f.sum())
                         if tot_m > 0.0:
                             mpt = max(1e-3, float(args.head_marginal_mass))
-                            scaled = cnt_f * ((mpt * float(V_cnt)) / tot_m)
+                            p_mix = cnt_f / tot_m
+                            if cnt_other is not None:
+                                tot_oth = float(cnt_other.sum())
+                                if tot_oth > 0.0:
+                                    p_mix = args_w_hm * p_mix + (1.0 - args_w_hm) * (cnt_other / tot_oth)
+                            scaled = p_mix * (mpt * float(V_cnt))
                             b_raw = np.log(scaled + 1.0)
                             if hm_center == "lse0":
                                 shift = math.log((mpt + 1.0) * float(V_cnt))
@@ -3385,6 +3428,8 @@ def _run_main():
                             lse_v = m_max + math.log(float(np.exp(b_out.astype(np.float64) - m_max).sum()))
                             hm_info = {
                                 "mode": hm_mode, "center": hm_center, "mpt": mpt,
+                                "args_w": args_w_hm, "repo_sqrt": bool(use_rsq_hm),
+                                "learn": bool(getattr(model, "learn_marginal_bias", False)),
                                 "tot_mass": round(tot_m, 1), "nz_v": int(np.sum(cnt_f > 0)),
                                 "lse": round(float(lse_v), 5),
                                 "elapsed_s": round(time.perf_counter() - t_hm0, 3),
@@ -3394,7 +3439,8 @@ def _run_main():
                     mb_gpu.zero_()
             if use_ddp:
                 dist.broadcast(mb_gpu, src=0)
-            model.marginal_bias.copy_(mb_gpu)
+            with torch.no_grad():
+                model.marginal_bias.copy_(mb_gpu)
             mb_ce_arg = model.marginal_bias
         else:
             mb_ce_arg = None
@@ -3659,15 +3705,17 @@ def _run_main():
             if do_prof:
                 ev1.record()
 
+            mb_live = model.marginal_bias if (is_inkling and softcap_mode > 0) else None
             loss_main = CK.FusedDenseBF16CE.apply(
                 h, opt.head_act, tgt, w_tot, a_mask,
                 w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
-                conj_tgt, beta_conj_cur, True,
+                conj_tgt, beta_conj_cur, True, mb_live,
             )
 
             total_loss = loss_main
             if mtp_active:
                 W_det = opt.head_act.detach()
+                mb_det = mb_live.detach() if mb_live is not None else None
                 emb_raw = model.embed.weight.detach().to(h.dtype)
                 emb_det = (
                     LEX.compose_vocab(emb_raw, model.surface_rows)
@@ -3684,7 +3732,7 @@ def _run_main():
                     loss2 = CK.FusedDenseBF16CE.apply(
                         z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
                         w_stats[1], None, mtp_ls, mtp_ws, None, None, None,
-                        None, 0.0, False,
+                        None, 0.0, False, mb_det,
                     )
                     total_loss = total_loss + lam2_cur * loss2
                 if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -3697,7 +3745,7 @@ def _run_main():
                     loss3 = CK.FusedDenseBF16CE.apply(
                         z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
                         w_stats[2], None, mtp_ls, mtp_ws, None, None, None,
-                        None, 0.0, False,
+                        None, 0.0, False, mb_det,
                     )
                     total_loss = total_loss + lam3_cur * loss3
             if do_prof:
@@ -3766,16 +3814,19 @@ def _run_main():
                 opt.sync_fp32_to_model()
             return loss_main, st
 
-        # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes + VRAM guard
+        # 7. Fast unclocked kernel/allocator warmup across distinct stage `(T_s, B_s)` shapes + per-stage minimal VRAM guard
         init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
-        seen_warm_shapes = set()
+        nL_ink = int(model.c.get("layers", 24)) if is_inkling else 0
+        init_ck_k = nL_ink if (is_inkling and bool(args.inkling_ckpt_loop)) else 0
+        stage_ckpt_cfg = [(init_ck_k, bool(args.inkling_split_ckpt)) for _ in stages]
+        seen_warm_shapes = {}
         for s_i, (T_s, B_s, _) in enumerate(list(stages)):
             if device.type != "cuda" and s_i > 0:
                 break
             if (T_s, B_s) in seen_warm_shapes and device.type == "cuda":
+                stage_ckpt_cfg[s_i] = seen_warm_shapes[(T_s, B_s)]
                 continue
-            seen_warm_shapes.add((T_s, B_s))
             n_warm = 2 if (s_i == 0 and args.compile and device.type == "cuda") else 1
             warm_tf = 0.05 if s_i < 2 else 0.80
             is_s3_double = (device.type == "cuda" and s_i == 2 and len(stages) == 3 and B_s > stages[1][1])
@@ -3789,6 +3840,7 @@ def _run_main():
                     b_warm = warm_loader.next(device)
                     run_step(b_warm, 0.0, 0.0, 1.0, 0.0, t_frac_cur=warm_tf)
                 warm_loader.stop()
+                seen_warm_shapes[(T_s, B_s)] = stage_ckpt_cfg[s_i]
             else:
                 def _try_stage_warm(t_try: int, b_try: int, n_w: int):
                     wl = StageLoader(
@@ -3818,38 +3870,60 @@ def _run_main():
                         peak_gb = float(st_v[1].item())
                     return oom_f, peak_gb
 
+                cur_k = init_ck_k
+                cur_sp = bool(args.inkling_split_ckpt)
+                if is_inkling:
+                    model.c["checkpoint_layers"] = int(cur_k)
+                    model.c["checkpoint_loop"] = bool(cur_k > 0)
+                    M._inkling_ckpt.ENABLED = bool(cur_sp)
+
                 oom_st, peak_st = _try_stage_warm(T_s, B_s, n_warm)
-                if is_inkling and (not bool(model.c.get("checkpoint_loop", False))) and (oom_st or peak_st > 68.0):
+                if is_inkling and (oom_st or peak_st > 64.0):
+                    cand_ks = sorted({max(1, nL_ink // 4), max(1, nL_ink // 2), max(1, (3 * nL_ink) // 4), nL_ink})
+                    for k_try in cand_ks:
+                        if k_try <= cur_k:
+                            continue
+                        torch.cuda.empty_cache()
+                        cur_k = int(k_try)
+                        model.c["checkpoint_layers"] = cur_k
+                        model.c["checkpoint_loop"] = True
+                        if rank == 0:
+                            print(
+                                f"[vram_guard] stage=S{s_i+1} {T_s}x{B_s} ckpt_layers -> {cur_k}/{nL_ink} "
+                                f"(prev oom={oom_st}, peak={peak_st:.2f}GiB)",
+                                flush=True,
+                            )
+                        oom_st, peak_st = _try_stage_warm(T_s, B_s, 1)
+                        if (not oom_st) and peak_st <= 64.0:
+                            break
+                if is_inkling and cur_sp and (oom_st or peak_st > 66.0):
                     torch.cuda.empty_cache()
+                    cur_k = nL_ink
+                    cur_sp = False
+                    model.c["checkpoint_layers"] = cur_k
                     model.c["checkpoint_loop"] = True
-                    mcfg["checkpoint_loop"] = True
-                    if rank == 0:
-                        print(
-                            f"[vram_guard] checkpoint_loop -> True (oom={oom_st}, peak={peak_st:.2f}GiB); retrying {T_s}x{B_s}",
-                            flush=True,
-                        )
-                    oom_st, peak_st = _try_stage_warm(T_s, B_s, 1)
-                if is_s3_double and is_inkling and M._inkling_ckpt.ENABLED and (oom_st or peak_st > 68.0):
-                    torch.cuda.empty_cache()
                     M._inkling_ckpt.ENABLED = False
                     if rank == 0:
                         print(
-                            f"[s3_guard] split_ckpt -> False (oom={oom_st}, peak={peak_st:.2f}GiB); retrying S3={T_s}x{B_s}",
+                            f"[s3_guard] stage=S{s_i+1} split_ckpt -> False at ckpt_layers={cur_k}/{nL_ink} "
+                            f"(oom={oom_st}, peak={peak_st:.2f}GiB); retrying {T_s}x{B_s}",
                             flush=True,
                         )
                     oom_st, peak_st = _try_stage_warm(T_s, B_s, 1)
                 if is_s3_double and oom_st:
                     torch.cuda.empty_cache()
                     stages[2] = (stages[1][0], stages[1][1], 2.0)
+                    cur_k, cur_sp = stage_ckpt_cfg[1]
                     if rank == 0:
                         print(f"[s3_guard] S3 fallback -> {stages[2][0]}x{stages[2][1]}", flush=True)
                 elif rank == 0:
                     print(
-                        f"[warm_guard] stage={T_s}x{B_s} verified (peak={peak_st:.2f}GiB, "
-                        f"ckpt_loop={int(bool(model.c.get('checkpoint_loop', False)))}, "
-                        f"split_ckpt={int(bool(M._inkling_ckpt.ENABLED)) if is_inkling else 0})",
+                        f"[warm_guard] stage=S{s_i+1} {T_s}x{B_s} verified (peak={peak_st:.2f}GiB, "
+                        f"ckpt_layers={cur_k}/{nL_ink}, split_ckpt={int(cur_sp) if is_inkling else 0})",
                         flush=True,
                     )
+                stage_ckpt_cfg[s_i] = (cur_k, cur_sp)
+                seen_warm_shapes[(T_s, B_s)] = (cur_k, cur_sp)
 
         model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
         del init_sd
@@ -3864,6 +3938,11 @@ def _run_main():
         opt.zero_grads()
 
         cur_stage_idx = 0
+        if is_inkling:
+            _ck_k, _ck_sp = stage_ckpt_cfg[cur_stage_idx]
+            model.c["checkpoint_layers"] = int(_ck_k)
+            model.c["checkpoint_loop"] = bool(_ck_k > 0)
+            M._inkling_ckpt.ENABLED = bool(_ck_sp)
         cur_T, cur_B, cur_end_frac = stages[0]
         base_bt = float(max(1, cur_T * cur_B))
         cur_batch_mult = 1.0
@@ -3965,6 +4044,19 @@ def _run_main():
 
             if extra_mgr is not None:
                 extra_mgr.set_t_frac(t_frac_sched)
+                if args.extra_epoch_gate and args.max_steps == 0:
+                    if step < 20 or avg_dt <= 1e-4:
+                        extra_mgr.set_epoch_gate(0.0, 0.0)
+                    else:
+                        _rem_s = max(0.0, float(step_budget_s) - float(est_tot))
+                        _proj_toks = float(total_tokens) + (_rem_s / float(avg_dt)) * float(cur_B * cur_T)
+                        _prim_eff = max(1e6, float(sel_stats.get("exp_kept_B", 0.0)) * 1e9)
+                        _e_proj = _proj_toks / _prim_eff
+                        _eg = max(
+                            0.0,
+                            min(1.0, (_e_proj - float(args.extra_e_lo)) / max(0.1, float(args.extra_e_hi) - float(args.extra_e_lo))),
+                        )
+                        extra_mgr.set_epoch_gate(_eg, _e_proj)
             if args.neftune_noise > 0.0 or args.emb_drop > 0.0:
                 if t_frac_sched <= args.wsd_decay:
                     model.neftune_noise = float(args.neftune_noise)
@@ -4246,6 +4338,11 @@ def _run_main():
                                 print(f"[meta_hotswap] kept_intrinsic meta_s={meta_s:.1f}s err={meta_err}", flush=True)
 
                     cur_stage_idx += 1
+                    if is_inkling:
+                        _ck_k, _ck_sp = stage_ckpt_cfg[cur_stage_idx]
+                        model.c["checkpoint_layers"] = int(_ck_k)
+                        model.c["checkpoint_loop"] = bool(_ck_k > 0)
+                        M._inkling_ckpt.ENABLED = bool(_ck_sp)
                     cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
                     cur_batch_mult = float(cur_T * cur_B) / base_bt
                     stage_steps = 0
@@ -4259,9 +4356,10 @@ def _run_main():
                         demote_empty_ctok=demote_ctok,
                     )
                     if rank == 0:
+                        _ck_s = f" ckpt={stage_ckpt_cfg[cur_stage_idx][0]}/{nL_ink} sp={int(stage_ckpt_cfg[cur_stage_idx][1])}" if is_inkling else ""
                         print(
                             f"[stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
-                            f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
+                            f"bm={cur_batch_mult:.2f}{_ck_s} (cursor ep={ep_next}, frac={frac_next:.3f})",
                             flush=True,
                         )
 
@@ -4391,12 +4489,12 @@ def _run_main():
                 dist.barrier()
             except Exception:
                 pass
-        _cleanup_retok_dir(retok_tmp_dir, rank)
         if use_ddp and dist.is_initialized():
             try:
                 dist.destroy_process_group()
             except Exception:
                 pass
+        _cleanup_retok_dir(retok_tmp_dir, rank)
 
 
 def main():

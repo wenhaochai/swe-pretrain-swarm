@@ -21,6 +21,8 @@ Design invariants:
   + Exact-Partition `T - warm` tiling + `cat==7 -> 9` warmup dampening + 20-cat `ExtraRoleGate`.
 """
 
+import collections
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import json
@@ -41,6 +43,7 @@ except Exception:
 _BOS_STR = "<|begin_of_text|>"
 _EOS_STR = "<|end_of_text|>"
 _SYS_HDR = "<|start_header_id|>system<|end_header_id|>"
+_USER_HDR = "<|start_header_id|>user<|end_header_id|>"
 _ASST_HDR = "<|start_header_id|>assistant<|end_header_id|>"
 _EOT_STR = "<|eot_id|>"
 _SUBMIT_SENTINEL = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
@@ -48,12 +51,116 @@ _SUBMIT_SENTINEL = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
 _REPO_VER_RE = re.compile(r"__[\d.]+$")
 _WS_VER_RE = re.compile(r"/workspace/[A-Za-z0-9_.\-]+__[A-Za-z0-9_.\-]+__[\d.]+")
 _WS_ROOT_RE = re.compile(r"/workspace/([A-Za-z0-9_.\-]+?)(?=[/\s\"'.)\\]|$)")
+_TESTBED_RE = re.compile(r"/testbed(?![A-Za-z0-9_-])")
 _TC_HEAD_RE = re.compile(
     r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]{1,48})"\s*,\s*"arguments"\s*:\s*\{([^\n]{0,180})'
 )
 _TOOL_NAME_RE = re.compile(r'"name"\s*:\s*"([^"]{1,48})"')
 _TOOL_RESP_RE = re.compile(r"<tool_response>(.*?)</tool_response>", re.DOTALL)
 _TR_HEAD_RE = re.compile(r"<tool_response>([^\n]{0,96})\n?([^\n]{0,96})")
+_RE_TC_SPAN = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
+_RE_ARGS_FULL = re.compile(r'"arguments"\s*:\s*(\{.*\})', re.DOTALL)
+_RE_TOK_DSIR = re.compile(r"[A-Za-z_][A-Za-z0-9_]{1,31}|[0-9]+|[^\sA-Za-z0-9_]")
+_RE_THINK_TC = re.compile(
+    r'<tool_call>\s*\{\s*"name"\s*:\s*"think"\s*,\s*"arguments"\s*:\s*\{\s*"thought"\s*:\s*"((?:[^"\\]|\\.)*)"\s*\}\s*\}\s*</tool_call>',
+    re.DOTALL,
+)
+_RE_ASST_TURN = re.compile(
+    r"(<\|start_header_id\|>assistant<\|end_header_id\|>\s*)(.*?)(<\|eot_id\|>)",
+    re.DOTALL,
+)
+_DSIR_HASH_B = 16384
+
+
+def _hash_dsir_ngrams(text: str, max_toks: int = 1000) -> list:
+    toks = _RE_TOK_DSIR.findall(text)[:max_toks]
+    n = len(toks)
+    if n < 2:
+        return []
+    out = []
+    for i in range(n - 1):
+        h = int.from_bytes(
+            hashlib.blake2b((toks[i] + "\x01" + toks[i + 1]).encode("utf-8", "ignore"), digest_size=4).digest(),
+            "little",
+        ) % _DSIR_HASH_B
+        out.append(h)
+    return out
+
+
+def normalize_think_wrap(text: str) -> str:
+    """Losslessly aligns same-harness non-`<think>` agent sessions to `<think>\\n...\\n</think>` format."""
+    if "<think>" in text:
+        return text
+
+    def _repl_think_tc(m):
+        raw_s = m.group(1)
+        try:
+            thought = json.loads('"' + raw_s + '"')
+        except Exception:
+            thought = raw_s
+        return f"<think>\n{thought.strip()}\n</think>"
+
+    text = _RE_THINK_TC.sub(_repl_think_tc, text)
+    text = re.sub(
+        r"</think>\s*<\|eot_id\|>\s*<\|start_header_id\|>tool<\|end_header_id\|>.*?<\|eot_id\|>\s*<\|start_header_id\|>assistant<\|end_header_id\|>\s*",
+        "</think>\n\n",
+        text,
+        flags=re.DOTALL,
+    )
+
+    def _wrap_asst(m):
+        hdr, body, eot = m.group(1), m.group(2), m.group(3)
+        if "<think>" in body or "<tool_call>" not in body:
+            return m.group(0)
+        tc_pos = body.find("<tool_call>")
+        pre = body[:tc_pos].strip()
+        post = body[tc_pos:]
+        if pre:
+            return f"{hdr}<think>\n{pre}\n</think>\n\n{post}{eot}"
+        return f"{hdr}<think>\n\n</think>\n\n{post}{eot}"
+
+    return _RE_ASST_TURN.sub(_wrap_asst, text)
+
+
+def antiloop_truncate_and_filter(
+    text: str,
+    max_dup_frac: float = 0.10,
+    max_repeats: int = 3,
+    min_chars_after_trunc: int = 1200,
+):
+    """Truncates a session cleanly BEFORE the assistant turn triggering a 2nd consecutive or
+    `max_repeats`-th overall verbatim repeat of an earlier `<tool_call>`, then filters residual
+    high-loop sessions (`dup_tc_frac > max_dup_frac`). Returns `(clean_text_or_None, was_trunc, was_drop)`.
+    """
+    u_pos = text.find(_USER_HDR)
+    s_from = u_pos if u_pos >= 0 else 0
+    seen_counts = collections.Counter()
+    prev_tc = None
+    cut_pos = -1
+
+    for m in _RE_TC_SPAN.finditer(text, s_from):
+        tc_norm = re.sub(r"\s+", " ", m.group(1).strip())
+        seen_counts[tc_norm] += 1
+        if (prev_tc is not None and tc_norm == prev_tc) or seen_counts[tc_norm] >= max_repeats:
+            asst_start = text.rfind(_ASST_HDR, s_from, m.start())
+            if asst_start > s_from:
+                cut_pos = asst_start
+                break
+        prev_tc = tc_norm
+
+    was_trunc = False
+    if cut_pos > 0:
+        text = text[:cut_pos].rstrip()
+        was_trunc = True
+        if len(text) < min_chars_after_trunc:
+            return None, was_trunc, True
+
+    tcs = [re.sub(r"\s+", " ", m.group(1).strip()) for m in _RE_TC_SPAN.finditer(text, s_from)]
+    if len(tcs) >= 4:
+        dup_n = len(tcs) - len(set(tcs))
+        if (dup_n / len(tcs)) > max_dup_frac:
+            return None, was_trunc, True
+    return text, was_trunc, False
 
 
 def canon_repo_key(raw) -> str:
@@ -180,7 +287,8 @@ def _unwrap_json_tool_response(match: re.Match) -> str:
                 ot = obj.get("output_tail")
                 if isinstance(oh, str) or isinstance(ot, str):
                     parts = [x for x in (oh, ot) if isinstance(x, str) and x]
-                    return f"<tool_response>{'\\n...\\n'.join(parts)}</tool_response>"
+                    sep = "\n...\n"
+                    return f"<tool_response>{sep.join(parts)}</tool_response>"
         except Exception:
             pass
     return match.group(0)
@@ -271,7 +379,7 @@ def normalize_extra_session(text: str, repo: str, repo_key: str, norm_cfg: dict,
         if norm_cfg.get("has_testbed", False) and "/testbed" in text:
             _, slug = _workspace_slug_from_meta(repo, repo_key, "")
             if slug:
-                text = text.replace("/testbed", f"/workspace/{slug}")
+                text = _TESTBED_RE.sub(f"/workspace/{slug}", text)
         elif (sys_swapped or norm_cfg.get("rewrite_ws_short", False)) and "/workspace/" in text:
             short_r, slug = _workspace_slug_from_meta(repo, repo_key, text[:32768])
             if short_r and slug and short_r != slug:
@@ -290,6 +398,10 @@ def normalize_extra_session(text: str, repo: str, repo_key: str, norm_cfg: dict,
     # 5. Strip synthetic terminal `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` turn
     if _SUBMIT_SENTINEL in text:
         text = _strip_terminal_submit_turn(text)
+
+    # 6. Lossless `<think>`-wrap alignment for same-harness non-`<think>` subsets
+    if norm_cfg.get("wrap_think", False):
+        text = normalize_think_wrap(text)
 
     return text
 
@@ -317,8 +429,69 @@ def mask_empty_tool_args_inplace(ids_u16: np.ndarray, cats_u8: np.ndarray, ctok)
                 cats_u8[s_i:e_i] = 5
 
 
-def _profile_jsonl_gz(gz_path: str, n_max: int = 40) -> dict:
-    rdr = _GzLineReader(gz_path, chunk_bytes=1 << 20)
+def _sample_primary_docs_uniform(split_dir: str, n_max: int = 96) -> list:
+    """Uniform full-corpus random-access sampling from `<split_dir>/tokens.bin` + `offsets.npy`
+    to eliminate head-only language bias on language-ordered `sessions.jsonl.gz`."""
+    docs = []
+    try:
+        tb = os.path.join(split_dir, "tokens.bin")
+        ob = os.path.join(split_dir, "offsets.npy")
+        parent = os.path.dirname(os.path.abspath(split_dir))
+        tj = ""
+        for cand in (
+            os.path.join(parent, "tokenizer", "tokenizer.json"),
+            os.path.join(parent, "tokenizer.json"),
+            os.path.join(split_dir, "tokenizer.json"),
+        ):
+            if os.path.isfile(cand):
+                tj = cand
+                break
+        if os.path.isfile(tb) and os.path.isfile(ob) and tj:
+            offs = np.load(ob, mmap_mode="r")
+            toks = np.memmap(tb, dtype=np.uint32, mode="r")
+            with open(tj, "r", encoding="utf-8") as f:
+                raw_t = json.load(f)
+            bs = (
+                list(range(ord("!"), ord("~") + 1))
+                + list(range(ord("¡"), ord("¬") + 1))
+                + list(range(ord("®"), ord("ÿ") + 1))
+            )
+            cs = bs[:]
+            n_u = 0
+            for b in range(256):
+                if b not in bs:
+                    bs.append(b)
+                    cs.append(256 + n_u)
+                    n_u += 1
+            u2b = {chr(c): b for b, c in zip(bs, cs)}
+            vocab = raw_t.get("model", {}).get("vocab", {})
+            added = raw_t.get("added_tokens", [])
+            max_id = max(max(vocab.values(), default=0), max((int(a["id"]) for a in added), default=0))
+            pb = [b""] * (max_id + 1)
+            for k, v in vocab.items():
+                try:
+                    pb[int(v)] = bytes(u2b[ch] for ch in k)
+                except KeyError:
+                    pb[int(v)] = k.encode("utf-8")
+            for a in added:
+                pb[int(a["id"])] = a["content"].encode("utf-8")
+            n_docs = len(offs)
+            if n_docs > 0:
+                k_samp = min(n_max, n_docs)
+                for idx in np.linspace(0, n_docs - 1, k_samp, dtype=np.int64):
+                    s0, s1 = int(offs[int(idx), 0]), int(offs[int(idx), 1])
+                    s1 = min(s1, s0 + 16384)
+                    if s1 > s0:
+                        ids = toks[s0:s1].tolist()
+                        txt = b"".join(pb[i] for i in ids if 0 <= i < len(pb)).decode("utf-8", "replace")
+                        if len(txt) >= 32:
+                            docs.append({"text": txt, "resolved": 1})
+    except Exception:
+        docs = []
+    return docs
+
+
+def _profile_docs(docs: list) -> dict:
     n = 0
     n_think = 0
     n_res1 = 0
@@ -329,66 +502,78 @@ def _profile_jsonl_gz(gz_path: str, n_max: int = 40) -> dict:
     n_resp_obs = 0
     n_fin_nonempty = 0
     n_fin_empty = 0
+    tc_tot = 0
+    tc_dup = 0
     sys_bodies = {}
     tool_counts = {}
     cmd_tools = {}
     edit_tools = {}
     fin_tools = {}
-    try:
-        while n < n_max:
-            raw = rdr.readline()
-            if not raw:
-                break
-            if not raw.strip():
-                continue
-            try:
-                obj = json.loads(raw)
-            except Exception:
-                continue
-            txt = obj.get("text", "")
-            if not isinstance(txt, str) or len(txt) < 32:
-                continue
-            n += 1
-            if "<think>" in txt:
-                n_think += 1
-            if parse_resolved(obj.get("resolved", -1)) == 1:
-                n_res1 += 1
-            head_32k = txt[:32768]
-            if _WS_VER_RE.search(head_32k):
-                n_ws_ver += 1
-            if "/testbed" in head_32k:
-                n_testbed += 1
-            s = txt.find(_SYS_HDR)
-            if 0 <= s < 256:
-                bs = s + len(_SYS_HDR)
-                be = txt.find(_EOT_STR, bs, bs + 49152)
-                if be > bs:
-                    sb = txt[bs:be]
-                    sys_bodies[sb] = sys_bodies.get(sb, 0) + 1
-            for tn in _TOOL_NAME_RE.findall(head_32k):
-                tool_counts[tn] = tool_counts.get(tn, 0) + 1
-            scan_tc = head_32k if len(txt) <= 49152 else (head_32k + "\n" + txt[-16384:])
-            for m in _TC_HEAD_RE.finditer(scan_tc):
-                tn, ah = m.group(1), m.group(2)
-                if '"command"' in ah and '"path"' not in ah:
-                    cmd_tools[tn] = cmd_tools.get(tn, 0) + 1
-                elif '"path"' in ah:
-                    edit_tools[tn] = edit_tools.get(tn, 0) + 1
-                elif ah.lstrip().startswith("}") or '"message"' in ah:
-                    fin_tools[tn] = fin_tools.get(tn, 0) + 1
-                    if ah.lstrip().startswith("}"):
-                        n_fin_empty += 1
-                    else:
-                        n_fin_nonempty += 1
-            for m in _TR_HEAD_RE.finditer(head_32k):
-                n_resp += 1
-                h1 = (m.group(1) + "\n" + m.group(2)).lstrip()
-                if h1.startswith("{"):
-                    n_resp_json += 1
-                elif h1.startswith("OBSERVATION:"):
-                    n_resp_obs += 1
-    finally:
-        rdr.close()
+    doc_grams = []
+    dsir_counts = np.zeros(_DSIR_HASH_B, dtype=np.float64)
+
+    for obj in docs:
+        txt = obj.get("text", "")
+        if not isinstance(txt, str) or len(txt) < 32:
+            continue
+        n += 1
+        if "<think>" in txt:
+            n_think += 1
+        if parse_resolved(obj.get("resolved", -1)) == 1:
+            n_res1 += 1
+        head_32k = txt[:32768]
+        if _WS_VER_RE.search(head_32k):
+            n_ws_ver += 1
+        if "/testbed" in head_32k:
+            n_testbed += 1
+        s = txt.find(_SYS_HDR)
+        if 0 <= s < 256:
+            bs = s + len(_SYS_HDR)
+            be = txt.find(_EOT_STR, bs, bs + 49152)
+            if be > bs:
+                sb = txt[bs:be]
+                sys_bodies[sb] = sys_bodies.get(sb, 0) + 1
+        for tn in _TOOL_NAME_RE.findall(head_32k):
+            tool_counts[tn] = tool_counts.get(tn, 0) + 1
+        scan_tc = head_32k if len(txt) <= 49152 else (head_32k + "\n" + txt[-16384:])
+        for m in _TC_HEAD_RE.finditer(scan_tc):
+            tn, ah = m.group(1), m.group(2)
+            if '"command"' in ah and '"path"' not in ah:
+                cmd_tools[tn] = cmd_tools.get(tn, 0) + 1
+            elif '"path"' in ah:
+                edit_tools[tn] = edit_tools.get(tn, 0) + 1
+            elif ah.lstrip().startswith("}") or '"message"' in ah:
+                fin_tools[tn] = fin_tools.get(tn, 0) + 1
+                if ah.lstrip().startswith("}"):
+                    n_fin_empty += 1
+                else:
+                    n_fin_nonempty += 1
+        for m in _TR_HEAD_RE.finditer(head_32k):
+            n_resp += 1
+            h1 = (m.group(1) + "\n" + m.group(2)).lstrip()
+            if h1.startswith("{"):
+                n_resp_json += 1
+            elif h1.startswith("OBSERVATION:"):
+                n_resp_obs += 1
+        seen_tc = set()
+        args_buf = []
+        for m in _RE_TC_SPAN.finditer(txt):
+            tc = m.group(1).strip()
+            tc_tot += 1
+            tc_k = re.sub(r"\s+", " ", tc)
+            if tc_k in seen_tc:
+                tc_dup += 1
+            else:
+                seen_tc.add(tc_k)
+            ma = _RE_ARGS_FULL.search(tc)
+            if ma:
+                args_buf.append(ma.group(1))
+        if args_buf:
+            gs = _hash_dsir_ngrams("\n".join(args_buf))
+            if gs:
+                doc_grams.append(gs)
+                np.add.at(dsir_counts, gs, 1.0)
+
     top_sys_body = max(sys_bodies.items(), key=lambda kv: kv[1])[0] if sys_bodies else ""
     top_sys_hash = hashlib.sha256(top_sys_body.strip().encode("utf-8")).hexdigest()[:8] if top_sys_body else ""
     top_cmd = max(cmd_tools.items(), key=lambda kv: kv[1])[0] if cmd_tools else ""
@@ -409,7 +594,35 @@ def _profile_jsonl_gz(gz_path: str, n_max: int = 40) -> dict:
         "cmd_tool": top_cmd,
         "edit_tool": top_edit,
         "fin_tool": top_fin,
+        "dup_tc_rate": tc_dup / max(1, tc_tot),
+        "doc_grams": doc_grams,
+        "dsir_counts": dsir_counts,
     }
+
+
+def _profile_jsonl_gz(gz_path: str, n_max: int = 32, stride: int = 3) -> dict:
+    rdr = _GzLineReader(gz_path, chunk_bytes=1 << 20)
+    docs = []
+    line_i = 0
+    try:
+        while len(docs) < n_max:
+            raw = rdr.readline()
+            if not raw:
+                break
+            if not raw.strip():
+                continue
+            line_i += 1
+            if stride > 1 and ((line_i - 1) % stride) != 0:
+                continue
+            try:
+                obj = json.loads(raw)
+            except Exception:
+                continue
+            if isinstance(obj.get("text", ""), str) and len(obj.get("text", "")) >= 32:
+                docs.append(obj)
+    finally:
+        rdr.close()
+    return _profile_docs(docs)
 
 
 def _js_divergence(c1: dict, c2: dict) -> float:
@@ -442,7 +655,13 @@ def discover_extra_candidates(split_dir: str) -> list:
 
 
 def auto_curate_extra_tiers(split_dir: str, candidates: list, include_norm_twins: bool = True):
-    """Automatically rank, normalize, and tier discovered `extra/*` subsets against `<split_dir>/sessions.jsonl.gz`."""
+    """Automatically rank, normalize, and tier discovered `extra/*` subsets against `<split_dir>`.
+
+    Upgraded with Group B Data-Efficiency v2 (dataset-agnostic, zero hardcoded subset names):
+    - Uniform full-corpus primary reference (`tokens.bin` + `offsets.npy`, eliminating head-only language bias)
+    - Parallel runtime Tool-Args 2-gram DSIR subset ranking & high-loop (`dup_tc_rate > 0.10`) auto-rejection
+    - Lossless `<think>`-wrap rescue of same-harness non-`<think>` subsets
+    """
     train_gz = os.path.join(split_dir, "sessions.jsonl.gz")
     empty_prof = {
         "sys_body": "", "uses_ws_ver": False, "resp_is_json": False, "resp_has_obs": False,
@@ -451,7 +670,8 @@ def auto_curate_extra_tiers(split_dir: str, candidates: list, include_norm_twins
     if not candidates or not os.path.isfile(train_gz):
         return [], [], {"n_cand": len(candidates), "t0": [], "t1": [], "dropped": len(candidates)}, empty_prof
 
-    tr = _profile_jsonl_gz(train_gz, n_max=56)
+    prim_docs = _sample_primary_docs_uniform(split_dir, n_max=96)
+    tr = _profile_docs(prim_docs) if len(prim_docs) >= 8 else _profile_jsonl_gz(train_gz, n_max=64, stride=5)
     if tr["n"] < 4:
         return [], [], {"n_cand": len(candidates), "t0": [], "t1": [], "dropped": len(candidates)}, empty_prof
 
@@ -466,19 +686,38 @@ def auto_curate_extra_tiers(split_dir: str, candidates: list, include_norm_twins
         "mask_empty_args": bool(tr["fin_has_args"]),
     }
 
-    t0_items = []  # (js_t, weight, name, path, norm_cfg)
-    t1_items = []
-    dropped = []
-    for sub, p in candidates:
+    def _prof_cand(item):
+        sub, p = item
         try:
-            pr = _profile_jsonl_gz(p, n_max=36)
+            return sub, p, _profile_jsonl_gz(p, n_max=24, stride=5)
         except Exception:
+            return sub, p, None
+
+    prof_list = []
+    n_workers = max(1, min(8, os.cpu_count() or 1, len(candidates)))
+    if n_workers > 1:
+        with ThreadPoolExecutor(max_workers=n_workers) as ex:
+            prof_list = list(ex.map(_prof_cand, candidates))
+    else:
+        prof_list = [_prof_cand(it) for it in candidates]
+
+    bg_counts = np.zeros(_DSIR_HASH_B, dtype=np.float64)
+    for _, _, pr in prof_list:
+        if pr is not None and pr["n"] >= 4:
+            bg_counts += pr["dsir_counts"]
+
+    prim_ref = tr["dsir_counts"]
+    ref_lp = np.log((prim_ref + 1.0) / (prim_ref.sum() + _DSIR_HASH_B))
+    bg_lp = np.log((bg_counts + 1.0) / (bg_counts.sum() + _DSIR_HASH_B))
+    prim_uses_think = tr["think_rate"] >= 0.50
+
+    prelim = []  # (tier, js_t, dsir_llr, sub, path, norm_cfg, is_thinkwrap)
+    dropped = []
+    for sub, p, pr in prof_list:
+        if pr is None or pr["n"] < 4:
             dropped.append(sub)
             continue
-        if pr["n"] < 4 or pr["res1_rate"] <= 0.02:
-            dropped.append(sub)
-            continue
-        if abs(pr["think_rate"] - tr["think_rate"]) > 0.30:
+        if pr["dup_tc_rate"] > 0.10:
             dropped.append(sub)
             continue
 
@@ -496,8 +735,38 @@ def auto_curate_extra_tiers(split_dir: str, candidates: list, include_norm_twins
         mapped_js = _js_divergence(tr["tools"], mapped_tools)
         sys_m = bool(pr["top_sys"]) and (pr["top_sys"] == tr["top_sys"])
 
-        if sys_m and raw_js <= 0.35 and pr["resp_json_rate"] < 0.30 and pr["resp_obs_rate"] < 0.30:
-            w = 2 if raw_js <= 0.12 else 1
+        think_ok = abs(pr["think_rate"] - tr["think_rate"]) <= 0.30
+        thinkwrap_cand = (
+            prim_uses_think
+            and pr["think_rate"] < 0.20
+            and pr["resp_json_rate"] < 0.30
+            and pr["resp_obs_rate"] < 0.30
+            and (raw_js <= 0.35 or (mapped_js <= 0.28 and bool(tr["edit_tool"]) and pr["edit_tool"] == tr["edit_tool"]))
+        )
+        if not (think_ok or thinkwrap_cand):
+            dropped.append(sub)
+            continue
+        if pr["res1_rate"] <= 0.02 and not thinkwrap_cand:
+            dropped.append(sub)
+            continue
+
+        llrs = [float((ref_lp[gs] - bg_lp[gs]).mean()) for gs in pr["doc_grams"] if gs]
+        dsir_llr = float(np.mean(llrs)) if llrs else -2.0
+
+        if thinkwrap_cand:
+            norm_cfg = {
+                "swap_sys": not sys_m,
+                "rewrite_ws_short": (pr["ws_ver_rate"] < 0.25),
+                "has_testbed": (pr["testbed_rate"] >= 0.20),
+                "src_cmd": pr["cmd_tool"] if (pr["cmd_tool"] and pr["cmd_tool"] != tr["cmd_tool"]) else "",
+                "src_fin": pr["fin_tool"] if (pr["fin_tool"] and pr["fin_tool"] != tr["fin_tool"]) else "",
+                "unwrap_json_resp": False,
+                "strip_obs_resp": False,
+                "wrap_think": True,
+            }
+            tier = 0 if (sys_m and raw_js <= 0.25) else 1
+            prelim.append((tier, min(raw_js, mapped_js), dsir_llr, sub, p, norm_cfg, True))
+        elif sys_m and raw_js <= 0.35 and pr["resp_json_rate"] < 0.30 and pr["resp_obs_rate"] < 0.30:
             norm_cfg = {
                 "swap_sys": False,
                 "rewrite_ws_short": (pr["ws_ver_rate"] < 0.25),
@@ -506,10 +775,10 @@ def auto_curate_extra_tiers(split_dir: str, candidates: list, include_norm_twins
                 "src_fin": "",
                 "unwrap_json_resp": False,
                 "strip_obs_resp": False,
+                "wrap_think": False,
             }
-            t0_items.append((raw_js, w, sub, p, norm_cfg))
+            prelim.append((0, raw_js, dsir_llr, sub, p, norm_cfg, False))
         elif raw_js <= 0.38 and pr["resp_json_rate"] < 0.30 and pr["resp_obs_rate"] < 0.30:
-            # Native tool schema with non-identical system prompt / workspace slug (e.g. `extra/a`)
             norm_cfg = {
                 "swap_sys": True,
                 "rewrite_ws_short": (pr["ws_ver_rate"] < 0.25),
@@ -518,10 +787,10 @@ def auto_curate_extra_tiers(split_dir: str, candidates: list, include_norm_twins
                 "src_fin": "",
                 "unwrap_json_resp": False,
                 "strip_obs_resp": False,
+                "wrap_think": False,
             }
-            t1_items.append((raw_js, 2, sub, p, norm_cfg))
+            prelim.append((1, raw_js, dsir_llr, sub, p, norm_cfg, False))
         elif include_norm_twins and mapped_js <= 0.36:
-            # Schema-aligned OpenHands / Bash twins (`c8, c11, c12` or `c4, c5`)
             same_edit = bool(tr["edit_tool"]) and (pr["edit_tool"] == tr["edit_tool"])
             pure_bash_json = (not pr["edit_tool"]) and (pr["resp_json_rate"] >= 0.50) and bool(pr["cmd_tool"])
             if same_edit or pure_bash_json:
@@ -533,27 +802,47 @@ def auto_curate_extra_tiers(split_dir: str, candidates: list, include_norm_twins
                     "src_fin": pr["fin_tool"],
                     "unwrap_json_resp": (pr["resp_json_rate"] >= 0.50),
                     "strip_obs_resp": (pr["resp_obs_rate"] >= 0.30),
+                    "wrap_think": False,
                 }
-                w = 1
-                t1_items.append((mapped_js, w, sub, p, norm_cfg))
+                prelim.append((1, mapped_js, dsir_llr, sub, p, norm_cfg, False))
             else:
                 dropped.append(sub)
         else:
             dropped.append(sub)
 
-    t0_items.sort(key=lambda x: x[0])
-    t1_items.sort(key=lambda x: (-x[1], x[0]))
+    if prelim:
+        native_llrs = [x[2] for x in prelim if not x[6]]
+        best_llr = max(native_llrs) if native_llrs else max(x[2] for x in prelim)
+        kept = [x for x in prelim if x[2] >= (best_llr - 0.25)]
+        if not kept:
+            kept = sorted(prelim, key=lambda x: -x[2])[:5]
+    else:
+        best_llr = 0.0
+        kept = []
+
+    t0_items = []
+    t1_items = []
+    for tier, js_t, dsir_llr, sub, p, norm_cfg, is_tw in kept:
+        w_f = 3.0 * math.exp((dsir_llr - best_llr) / 0.18)
+        w = max(1, min(4, int(round(w_f))))
+        if tier == 0:
+            t0_items.append((dsir_llr, js_t, w, sub, p, norm_cfg, is_tw))
+        else:
+            t1_items.append((dsir_llr, js_t, w, sub, p, norm_cfg, is_tw))
+
+    t0_items.sort(key=lambda x: (-x[0], x[1]))
+    t1_items.sort(key=lambda x: (-x[0], x[1]))
     info = {
         "n_cand": len(candidates),
         "train_think": round(tr["think_rate"], 3),
         "train_sys": tr["top_sys"],
         "mask_empty_args": bool(target_prof["mask_empty_args"]),
-        "t0": [f"{sub}(w={w},js={js:.3f})" for js, w, sub, _, _ in t0_items],
-        "t1": [f"{sub}(w={w},js={js:.3f})" for js, w, sub, _, _ in t1_items],
-        "dropped": len(dropped),
+        "t0": [f"{sub}(w={w},llr={llr:+.2f},js={js:.3f}{',tw' if tw else ''})" for llr, js, w, sub, _, _, tw in t0_items],
+        "t1": [f"{sub}(w={w},llr={llr:+.2f},js={js:.3f}{',tw' if tw else ''})" for llr, js, w, sub, _, _, tw in t1_items],
+        "dropped": len(candidates) - len(t0_items) - len(t1_items),
     }
-    t0_specs = [(p, w, sub, ncfg) for _, w, sub, p, ncfg in t0_items]
-    t1_specs = [(p, w, sub, ncfg) for _, w, sub, p, ncfg in t1_items]
+    t0_specs = [(p, w, sub, ncfg) for _, _, w, sub, p, ncfg, _ in t0_items]
+    t1_specs = [(p, w, sub, ncfg) for _, _, w, sub, p, ncfg, _ in t1_items]
     return t0_specs, t1_specs, info, target_prof
 
 
@@ -600,6 +889,8 @@ class _TierProducer:
         self.r01_produced = 0
         self.r2_produced = 0
         self.val_dropped = 0
+        self.antiloop_trunc = 0
+        self.antiloop_dropped = 0
         self.toks_produced = 0
         self.loops = 0
         self.errors = 0
@@ -730,6 +1021,13 @@ class _TierProducer:
                         text = normalize_extra_session(text, repo_raw, rkey_raw, norm_cfg, self.target_prof)
                         if len(text) < 32:
                             continue
+                    clean_text, was_trunc, was_drop = antiloop_truncate_and_filter(text)
+                    if was_trunc:
+                        self.antiloop_trunc += 1
+                    if was_drop or not clean_text:
+                        self.antiloop_dropped += 1
+                        continue
+                    text = clean_text
                     ids_u16 = encode_extra_text(text, self.ctok)
                     n_i = len(ids_u16)
                     if n_i < self.min_tokens:
@@ -919,6 +1217,8 @@ class ExtraCurriculumManager:
         self.t0_unk_prob = float(t0_unk_prob)
         self.include_norm_twins = bool(include_norm_twins)
         self.t_frac = 0.0
+        self.epoch_gate = 1.0
+        self.last_e_proj = 0.0
 
         self._candidates = discover_extra_candidates(split_dir)
         self._discovery_done = threading.Event()
@@ -1017,6 +1317,10 @@ class ExtraCurriculumManager:
             if self.prod_t1 is not None:
                 self.prod_t1.request_stop()
 
+    def set_epoch_gate(self, g: float, e_proj: float = 0.0):
+        self.epoch_gate = max(0.0, min(1.0, float(g)))
+        self.last_e_proj = float(e_proj)
+
     def mix_probs(self, tf: float = None):
         if self._producers_stopped or not self._discovery_done.is_set():
             return 0.0, 0.0
@@ -1029,6 +1333,9 @@ class ExtraCurriculumManager:
             p1 = self.p_t1_plateau * (1.0 - alpha)
         else:
             p0, p1 = 0.0, 0.0
+        eg = float(self.epoch_gate)
+        p0 *= eg
+        p1 *= eg
         has_t0 = self.prod_t0 is not None and self.prod_t0.active
         has_t1 = self.prod_t1 is not None and self.prod_t1.active
         if not has_t0:
@@ -1089,4 +1396,6 @@ class ExtraCurriculumManager:
             "t1_err": int(self.prod_t1.errors) if self.prod_t1 is not None else 0,
             "t0_q": int(self.prod_t0.q.qsize()) if self.prod_t0 is not None else 0,
             "t1_q": int(self.prod_t1.q.qsize()) if self.prod_t1 is not None else 0,
+            "epoch_gate": round(float(self.epoch_gate), 4),
+            "e_proj": round(float(self.last_e_proj), 3),
         }

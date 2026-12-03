@@ -35,6 +35,11 @@ import triton_kernels as TK
 
 try:
     import triton  # noqa: F401
+    _HAS_TRITON_PKG = True
+except ImportError:
+    _HAS_TRITON_PKG = False
+
+if _HAS_TRITON_PKG:
     import inkling_attnres_v2 as _ar_v2
     from inkling_attnres_v2 import (
         block_attn_res as _fused_block_attn_res,
@@ -44,9 +49,9 @@ try:
         unweighted_rms_norm_bf16 as _fused_unweighted_rms_norm_bf16,
         message_attn_res_all as _fused_message_attn_res_all,
     )
-    from inkling_split_band_attn import split_band_attn
+    from inkling_split_band_attn import inkling_split_band_attn as split_band_attn
     _HAS_INKLING_TRITON = True
-except ImportError:
+else:
     _ar_v2 = None
     _fused_block_attn_res = None
     _fused_block_attn_res_ln = None
@@ -59,7 +64,7 @@ except ImportError:
 
 
 def _use_triton_kernels(t: torch.Tensor) -> bool:
-    return _HAS_INKLING_TRITON and t.is_cuda
+    return _HAS_INKLING_TRITON and (t.is_cuda or os.environ.get("TRITON_INTERPRET") == "1")
 
 BOS_ID, EOS_ID = 128000, 128001
 
@@ -1506,7 +1511,8 @@ INKLING_CONFIG = dict(
     hydra_dim=64,
     hydra_drop=0.10,
     use_asym23=True,
-    readout_mode="tanh30",
+    readout_mode="tanh30_pre",
+    learn_marginal_bias=True,
     indep_head=True,
     ve_layers=[],
     ve_gate_dim=32,
@@ -2257,7 +2263,7 @@ class InklingBlock(nn.Module):
         if _use_triton_kernels(q):
             return split_band_attn(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
-                doc_start, doc_end, cu_seqlens, self.is_sliding, self.window, self.rel_ext,
+                doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
             )
         return inkling_attn_ref(
             q, k, v, rel_states, self.rel_proj.weight, sinks,
@@ -2368,8 +2374,14 @@ class Inkling2Mini(nn.Module):
             self.readout_mode = "asym23" if self.use_asym23 else "linear"
         self.indep_head = bool(self.c.get("indep_head", True))
 
-        # Persistent readout buffers (`tanh30/asym23/linear_mb + marginal_bias + logit_scale`)
-        self.register_buffer("marginal_bias", torch.zeros(V, dtype=torch.float32), persistent=True)
+        # Persistent readout parameters/buffers (`tanh30_pre/tanh30/asym23/linear_mb + marginal_bias + logit_scale`)
+        self.learn_marginal_bias = bool(self.c.get("learn_marginal_bias", False)) and (
+            self.readout_mode in ("tanh30_pre", "linear_mb")
+        )
+        if self.learn_marginal_bias:
+            self.marginal_bias = nn.Parameter(torch.zeros(V, dtype=torch.float32))
+        else:
+            self.register_buffer("marginal_bias", torch.zeros(V, dtype=torch.float32), persistent=True)
         self.register_buffer("logit_scale", torch.ones(1, dtype=torch.float32), persistent=True)
 
         # Compile-away 4-channel subword DualSurface buffers (identical interface to `MHGAU`)
@@ -2575,11 +2587,19 @@ class Inkling2Mini(nn.Module):
             )
 
         loop_start, loop_end = int(self.c["loop_start"]), int(self.c["loop_end"])
+        ckpt_layers = int(self.c.get("checkpoint_layers", -1))
+        grad_on = torch.is_grad_enabled()
+        use_ckpt_loop = grad_on and bool(self.c.get("checkpoint_loop", False))
 
         for blk in self.layers[:loop_start]:
             ve_pair = ve_cache.get(blk.layer_idx)
             ve_t, veg_t = ve_pair if ve_pair is not None else (None, None)
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0, ve_t, veg_t)
+            if grad_on and ckpt_layers >= 0 and blk.layer_idx < ckpt_layers:
+                new_h, nbr = grad_ckpt(
+                    blk, hidden_states, normed_blocks, None, meta, x0, ve_t, veg_t, use_reentrant=False
+                )
+            else:
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0, ve_t, veg_t)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -2587,12 +2607,12 @@ class Inkling2Mini(nn.Module):
         pre_loop_hidden = hidden_states
         pre_loop_blocks = list(normed_blocks)
         num_pre_loop_blocks = len(pre_loop_blocks)
-        use_ckpt = torch.is_grad_enabled() and bool(self.c.get("checkpoint_loop", False))
 
         for blk in self.layers[loop_start:loop_end]:
             ve_pair = ve_cache.get(blk.layer_idx)
             ve_t, veg_t = ve_pair if ve_pair is not None else (None, None)
-            if use_ckpt:
+            do_ck = (grad_on and blk.layer_idx < ckpt_layers) if ckpt_layers >= 0 else use_ckpt_loop
+            if do_ck:
                 new_h, nbr = grad_ckpt(
                     blk, hidden_states, normed_blocks, None, meta, x0, ve_t, veg_t, use_reentrant=False
                 )
@@ -2612,7 +2632,8 @@ class Inkling2Mini(nn.Module):
                 msgs_i = all_msgs[li].unbind(0)
                 ve_pair = ve_cache.get(blk.layer_idx)
                 ve_t, veg_t = ve_pair if ve_pair is not None else (None, None)
-                if use_ckpt:
+                do_ck = (grad_on and blk.layer_idx < ckpt_layers) if ckpt_layers >= 0 else use_ckpt_loop
+                if do_ck:
                     new_h, nbr = grad_ckpt(
                         blk, hidden_states, normed_blocks, msgs_i, meta, x0, ve_t, veg_t, use_reentrant=False
                     )
@@ -2625,7 +2646,12 @@ class Inkling2Mini(nn.Module):
         for blk in self.layers[loop_end:]:
             ve_pair = ve_cache.get(blk.layer_idx)
             ve_t, veg_t = ve_pair if ve_pair is not None else (None, None)
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0, ve_t, veg_t)
+            if grad_on and ckpt_layers >= 0 and blk.layer_idx < ckpt_layers:
+                new_h, nbr = grad_ckpt(
+                    blk, hidden_states, normed_blocks, None, meta, x0, ve_t, veg_t, use_reentrant=False
+                )
+            else:
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta, x0, ve_t, veg_t)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -2634,7 +2660,7 @@ class Inkling2Mini(nn.Module):
 
 
 def inkling_softcap_mode(model: nn.Module) -> int:
-    """Returns compile-time `SOFTCAP_MODE` for `FusedDenseBF16CE`: 0=linear, 1=asym23, 2=tanh30, 3=linear_mb."""
+    """Returns compile-time `SOFTCAP_MODE` for `FusedDenseBF16CE`: 0=linear, 1=asym23, 2=tanh30, 3=linear_mb, 4=tanh30_pre."""
     if not isinstance(model, Inkling2Mini):
         return 0
     rm = str(getattr(model, "readout_mode", "asym23" if getattr(model, "use_asym23", False) else "linear"))
@@ -2644,17 +2670,21 @@ def inkling_softcap_mode(model: nn.Module) -> int:
         return 2
     if rm == "linear_mb":
         return 3
+    if rm == "tanh30_pre":
+        return 4
     return 0
 
 
 def apply_inkling_readout(model: nn.Module, raw_logits_f32: torch.Tensor) -> torch.Tensor:
-    """Applies `Inkling2Mini`'s readout (`tanh30`/`asym23`/`linear_mb` + `marginal_bias` + `logit_scale`); no-op for linear/MHGAU."""
+    """Applies `Inkling2Mini`'s readout (`tanh30_pre`/`tanh30`/`asym23`/`linear_mb` + `marginal_bias` + `logit_scale`); no-op for linear/MHGAU."""
     if not isinstance(model, Inkling2Mini):
         return raw_logits_f32
     rm = str(getattr(model, "readout_mode", "asym23" if getattr(model, "use_asym23", False) else "linear"))
     if rm == "linear":
         return raw_logits_f32
-    if rm == "tanh30":
+    if rm == "tanh30_pre":
+        z = 30.0 * torch.tanh((raw_logits_f32 + model.marginal_bias) * (1.0 / 30.0))
+    elif rm == "tanh30":
         z = 30.0 * torch.tanh(raw_logits_f32 * (1.0 / 30.0)) + model.marginal_bias
     elif rm == "asym23":
         z = 23.0 * torch.sigmoid((raw_logits_f32 + 5.0) * (1.0 / 7.5)) + model.marginal_bias

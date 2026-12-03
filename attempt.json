@@ -1,16 +1,16 @@
 {
-  "submission_sha256": "ea687a6cd0e39ff2914bfb32bc4a6c9cbbdf2ce804ceba3543db1ef93eedee5b",
+  "submission_sha256": "e09fdd971d90060b5f9568a0f153bbf9982c53d2e80122d7ce5a13a1594a3a1a",
   "job_id": null,
   "budget_seconds": 3600,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "staged_verified_f3_unbroken_residual_hydra_canond_g3_awaiting_slot",
+  "status": "staged_verified_18l_splitband_hyb_ckpt0_epochgate_awaiting_slot",
   "builds_on": [
-    "sr-57/exp10-inkling2-unloop24-nextt-60m@8cfe4a1d",
+    "sr-57/exp10-inkling2-unloop24-nextt-60m@ff63c8cb",
     "sr-57/exp09-inkling2-unloop24-supermerge-60m@2890bec1",
-    "sr-53/static-dualsurf-head-marginal@7fc43c33",
-    "sr-54/d-inkling-sublayers@2cc1b429",
-    "sr-56/d-inkling-attnres-v2"
+    "sr-42/d-inkling-splitband-hyb",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@af9c74d1",
+    "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950"
   ],
-  "notes": "Group C [C][60m fast-queue, NO budget.json] exp10 (F3 Screen F+H Champion): Unlooped 24L 1-pass Inkling 2 Mini (342.67M total / 275.56M non-emb, 0% MuonH padding across 6 groups on 8xH100) adding 3 verified 2-seed causal wins stacked atop D4_all_lexmix (3.23691 unseen /data/train BPB, 11,070 <tool_args> bytes, 0 /data/dev reads): (1) Unbroken Residual Highway reset_boundary=False (H2_no_reset_only=3.20543, -0.03148 BPB 2/2 seeds alone!), (2) Canon-D with 3.0x weight-space gain (F2_canond_g3=3.19859, -0.00684 BPB 2/2 incremental), and (3) Single-pass <eos>-isolated SM90 Triton HydraMSConvSource {4,8,12} prepended as normed_blocks[0] with Layer-0 attn_res_query + Q-Canon (F3_hydra_canond_g3=3.18844, -0.01015 BPB 2/2 incremental; -0.04847 BPB 2/2 over D4; -0.04959 BPB 2/2 over H1_true_hydra_canond_g3=3.23803 with stock reset_boundary=True; -0.15613 BPB cumulative vs exp09 control 3.34457). Also routes hydra_source.proj.weight to Adam non_2d (0% MuonH pad), precasts hydra_source.proj.weight to BF16 on CUDA score load, defaults seen_eval_docs=0, broadcasts raw_budget_s from rank 0, and fixes torch.empty((N,C)) in inkling_static_sconv.py. Verified: 24L world=8 MuonH 0% pad, CPU smoke train + exact 20:55 UTC isolated spec_from_file_location('x', 'model.py') python3 -I scorer test PASS (causal=0.0, stateless=0.0, 0 banned/sys.modules/dev hits)."
+  "notes": "Group C [C][60m fast-queue, NO budget.json] exp10 (Upgraded 18L x 1p Inkling2Mini Super-Merge): Combines (1) SM90 FA3 far-band + zero-atomic BIAS_MODE=hyb SplitBand attention (fixed model.py Triton import + 11-arg signature, offline SM90 cubin 0 spills), (2) 18L x 1p uncheckpointed ckpt=0 via vram_guard (<=64 GiB with automatic partial split_ckpt fallback) + q_canon=0 (~490-530 ms/step), (3) SqrtRepo-ArgsLSE0 (--head_marginal_repo_sqrt 1, symmetric 1/sqrt(repo_count) weighting), (4) 0.85..1.85 projected-primary-epoch gate on +extra/ stream (--extra_epoch_gate 1) preventing <1-epoch primary starvation, plus F3 Unbroken Residual Highway, Canon-D g=3.0, HydraMSConvSource {4,8,12}, all-18L LexMixV, Block AttnRes-v2, linear WSD (0.80), and 32Kx8 S3. Verified: 2-rank Gloo DDP smoke, isolated python3 -I -B scorer load()+logits() (stateless=0.0, causal=0.0, _HAS_INKLING_TRITON=True), check_submission=None, 0 banned/dev hits."
 }

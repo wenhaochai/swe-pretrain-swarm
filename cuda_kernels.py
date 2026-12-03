@@ -10,7 +10,10 @@ Gen-11 Upgrades over Gen-10:
      - `SOFTCAP_MODE == 1`: `asym23 + marginal_bias` (`z_v = 23 * sigmoid((r_v + 5) / 7.5) + b_v`, `sr-51` `#33e57c7`).
      - `SOFTCAP_MODE == 2`: symmetric `tanh30 + marginal_bias` (`z_v = 30 * tanh(r_v / 30) + b_v`, `dz/dr = 1 - t^2`;
        unit slope at `r=0`, `+30` nat headroom, native SM90 `tanh.approx.f32`).
-     - `SOFTCAP_MODE == 3`: `linear + marginal_bias` (`z_v = r_v + b_v`, `dz/dr = 1`).
+     - `SOFTCAP_MODE == 3`: `linear + marginal_bias` (`z_v = r_v + b_v`, `dz/dr = dz/db = 1`).
+     - `SOFTCAP_MODE == 4`: pre-tanh `tanh30_pre` (`z_v = 30 * tanh((r_v + b_v) / 30)`, `dz/dr = dz/db = 1 - t^2`;
+       identical derivative wrt `r_v` and `b_v`, so learnable `marginal_bias` accumulates exact `grad_b = buf_c.sum(0)`
+       with zero extra SMEM, zero extra GEMMs, and zero kernel atomicAdds).
        All `SOFTCAP_MODE > 0` modes keep raw `r_v` in 64 KiB BF16 SMEM (ZERO extra SMEM bytes, preserving 396
        resident CTAs!) and write exact chain-rule `dL/dr_v = (scale * exp(z_v - lse) - sub) * dz/dr_v` back to
        `row_ptr` in BF16 so `torch.mm` computes exact `gh` and `gW_fp32` with zero extra HBM buffers or GEMMs.
@@ -47,6 +50,8 @@ __device__ __forceinline__ float softcap_fwd(float r, float b_v) {
         return 30.0f * tanhf(r * (1.0f / 30.0f)) + b_v;
     } else if constexpr (SOFTCAP_MODE == 3) {
         return r + b_v;
+    } else if constexpr (SOFTCAP_MODE == 4) {
+        return 30.0f * tanhf((r + b_v) * (1.0f / 30.0f));
     } else {
         return r;
     }
@@ -64,6 +69,10 @@ __device__ __forceinline__ void softcap_fwd_grad(float r, float b_v, float& z_ou
     } else if constexpr (SOFTCAP_MODE == 3) {
         z_out = r + b_v;
         dzdr_out = 1.0f;
+    } else if constexpr (SOFTCAP_MODE == 4) {
+        float t = tanhf((r + b_v) * (1.0f / 30.0f));
+        z_out = 30.0f * t;
+        dzdr_out = 1.0f - t * t;
     } else {
         z_out = r;
         dzdr_out = 1.0f;
@@ -403,6 +412,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         ctx, h, W_bf16, tgt, w, a_mask, w_mean, w_work, min_denom: float,
         ws: DenseBF16CEWorkspace, g_head_sh, head_works_list, args_stats_out,
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
+        marginal_bias=None,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
@@ -419,6 +429,20 @@ class FusedDenseBF16CE(torch.autograd.Function):
         ws.inv_n_buf.copy_(inv_w)
         b_conj_val = float(beta_conj) if (conj_tgt is not None and float(beta_conj) > 0.0) else 0.0
         ws.beta_conj_buf.fill_(b_conj_val)
+
+        mb_raw = marginal_bias if marginal_bias is not None else ws.marginal_bias
+        mb_ptr = (
+            mb_raw.detach()
+            if (mb_raw.dtype == torch.float32 and mb_raw.is_contiguous() and mb_raw.device == h.device)
+            else mb_raw.detach().to(device=h.device, dtype=torch.float32).contiguous()
+        )
+        want_mb_grad = bool(
+            marginal_bias is not None
+            and marginal_bias.requires_grad
+            and compute_wgrad
+            and sc_mode in (3, 4)
+        )
+        g_mb = torch.zeros((V,), device=h.device, dtype=torch.float32) if want_mb_grad else None
 
         chunk = ws.chunk
         gh = torch.empty_like(h)
@@ -450,7 +474,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
                         a_mask[i:i + m],
                         ws.inv_n_buf,
                         ws.beta_conj_buf,
-                        ws.marginal_bias,
+                        mb_ptr,
                         wl_c,
                         tl_c,
                     ),
@@ -458,6 +482,8 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 )
                 loss = loss + wl_c.sum()
                 a_nll = a_nll + tl_c.sum()
+                if g_mb is not None:
+                    g_mb.add_(buf_c.sum(dim=0, dtype=torch.float32))
             else:
                 tc = tgt[i:i + m]
                 wc = w[i:i + m]
@@ -466,15 +492,19 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 if sc_mode == 1:
                     u_sig = torch.sigmoid((rf + 5.0) * (1.0 / 7.5))
                     t_sc = None
-                    lf = 23.0 * u_sig + ws.marginal_bias
+                    lf = 23.0 * u_sig + mb_ptr
                 elif sc_mode == 2:
                     u_sig = None
                     t_sc = torch.tanh(rf * (1.0 / 30.0))
-                    lf = 30.0 * t_sc + ws.marginal_bias
+                    lf = 30.0 * t_sc + mb_ptr
                 elif sc_mode == 3:
                     u_sig = None
                     t_sc = None
-                    lf = rf + ws.marginal_bias
+                    lf = rf + mb_ptr
+                elif sc_mode == 4:
+                    u_sig = None
+                    t_sc = torch.tanh((rf + mb_ptr) * (1.0 / 30.0))
+                    lf = 30.0 * t_sc
                 else:
                     u_sig = None
                     t_sc = None
@@ -499,8 +529,10 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 g_f.mul_((wc * inv_w)[:, None])
                 if sc_mode == 1:
                     g_f.mul_((23.0 / 7.5) * u_sig * (1.0 - u_sig))
-                elif sc_mode == 2:
+                elif sc_mode in (2, 4):
                     g_f.mul_(1.0 - t_sc * t_sc)
+                if g_mb is not None:
+                    g_mb.add_(g_f.sum(dim=0))
                 buf_c.copy_(g_f.to(buf_c.dtype))
 
             torch.mm(buf_c, W_bf16, out=gh[i:i + m])
@@ -538,21 +570,31 @@ class FusedDenseBF16CE(torch.autograd.Function):
         if args_stats_out is not None:
             args_stats_out[0] = a_nll.detach()
             args_stats_out[1] = a_mask.sum().detach()
-        ctx.save_for_backward(gh)
+        ctx.has_g_mb = g_mb is not None
+        if g_mb is not None:
+            ctx.save_for_backward(gh, g_mb)
+        else:
+            ctx.save_for_backward(gh)
         return loss * inv_w
 
     @staticmethod
     def backward(ctx, go):
-        (gh,) = ctx.saved_tensors
+        if ctx.has_g_mb:
+            gh, g_mb = ctx.saved_tensors
+            g_mb_out = g_mb * go.to(torch.float32)
+        else:
+            (gh,) = ctx.saved_tensors
+            g_mb_out = None
         return (
             gh * go.to(gh.dtype),
             None, None, None, None, None, None, None,
             None, None, None, None, None, None, None,
+            g_mb_out,
         )
 
 
 def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device, softcap_mode: int = 0) -> bool:
-    """Strict pre-clock numerical equivalence self-test on GPU against exact FP32 HomoConj-CE (modes 0..3)."""
+    """Strict pre-clock numerical equivalence self-test on GPU against exact FP32 HomoConj-CE (modes 0..4)."""
     sc_req = int(softcap_mode)
     modes = (0, sc_req) if sc_req > 0 else (0,)
     for sc_m in modes:
@@ -581,22 +623,26 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device, softcap_
         )
         for beta_conj in (0.0, 0.10):
             h1 = h.detach().clone().requires_grad_(True)
+            mb1 = mb.detach().clone().requires_grad_(sc_m in (3, 4)) if sc_m > 0 else None
             stats = [torch.zeros((), device=device), torch.zeros((), device=device)]
             loss1 = FusedDenseBF16CE.apply(
                 h1, W, tgt, w, a_mask, w_mean, None, 1.0, ws, None, None, stats,
-                conj if beta_conj > 0.0 else None, beta_conj, True,
+                conj if beta_conj > 0.0 else None, beta_conj, True, mb1,
             )
             loss1.backward()
 
             h2 = h.detach().float().clone().requires_grad_(True)
             W2 = W.detach().float().clone().requires_grad_(True)
+            mb2 = mb.detach().float().clone().requires_grad_(sc_m in (3, 4))
             raw2 = h2 @ W2.t()
             if sc_m == 1:
-                logits2 = 23.0 * torch.sigmoid((raw2 + 5.0) / 7.5) + mb
+                logits2 = 23.0 * torch.sigmoid((raw2 + 5.0) / 7.5) + mb2
             elif sc_m == 2:
-                logits2 = 30.0 * torch.tanh(raw2 / 30.0) + mb
+                logits2 = 30.0 * torch.tanh(raw2 / 30.0) + mb2
             elif sc_m == 3:
-                logits2 = raw2 + mb
+                logits2 = raw2 + mb2
+            elif sc_m == 4:
+                logits2 = 30.0 * torch.tanh((raw2 + mb2) / 30.0)
             else:
                 logits2 = raw2
             logp2 = F.log_softmax(logits2, dim=-1)
@@ -614,6 +660,10 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device, softcap_
             a_err = abs(float(stats[0].item()) - float((nll_t2 * a_mask).sum().item()))
             gh_rel = float((h1.grad.float() - h2.grad).norm() / h2.grad.norm().clamp(min=1e-8))
             gw_rel = float((ws.gW_fp32 - W2.grad).norm() / W2.grad.norm().clamp(min=1e-8))
-            if not (l_err < 2e-2 and a_err < 4e-1 and gh_rel < 2.5e-2 and gw_rel < 2.5e-2):
+            gmb_ok = True
+            if sc_m in (3, 4):
+                gmb_rel = float((mb1.grad - mb2.grad).norm() / mb2.grad.norm().clamp(min=1e-8))
+                gmb_ok = (gmb_rel < 2.5e-2)
+            if not (l_err < 2e-2 and a_err < 4e-1 and gh_rel < 2.5e-2 and gw_rel < 2.5e-2 and gmb_ok):
                 return False
     return True
