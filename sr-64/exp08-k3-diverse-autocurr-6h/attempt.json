@@ -1,6 +1,6 @@
 {
   "submission_sha256": "b4a0e0ab6c4d28f1c6dae9e605fca88cd8f33de1345db48f3b46733456a9d685",
-  "status": "queued_6h",
+  "status": "completed",
   "budget_seconds": 21600.0,
   "target_train_wall": 20550.0,
   "test_time_adaptation": false,
@@ -31,5 +31,30 @@
   ],
   "notes": "Pure-static 6h sequential heterogeneous K=3 MHGAU ensemble (1.429B total, V=32768 SystemBodyMacro + live DualSurface + RowEq-AdamH(0.15) + norm-preserving MuonH + linear WSD 0.78 + z_loss=0.0 + runtime schema auto-discovery with 0 hardcoded subset names + disjoint per-member extra-domain specialization + OOS 232-simplex x 729-temp x beta_geo hybrid Linear/PoE calibration).",
   "job": 6,
-  "issue": "9f52109"
+  "issue": "9f52109",
+  "auto_id": "nanotb/372",
+  "dev_bpb": 0.10882804855210398,
+  "dev_bpb_tool_args": 0.1067526294010869,
+  "dev_bpb_tool_call": 0.09555195640295668,
+  "dev_bpb_reply": 0.2054824791454652,
+  "dev_bpb_all": 0.24334783618762904,
+  "total_seconds": 20639.2129962123,
+  "train_wall_seconds": 20574.151392670814,
+  "score_seconds": 64.93842508736998,
+  "steps": 58544,
+  "tokens": 15347000000,
+  "ok": true,
+  "reached": false,
+  "causal_check": true,
+  "stateless_check": true,
+  "roundtrip_check": true,
+  "dev_access": [],
+  "member_ver_bpbs": [
+    0.111015,
+    0.107693,
+    0.109847
+  ],
+  "ens_ver_bpb": 0.100513,
+  "ens_beta_geo": 0.45,
+  "ens_gain_vs_best_single": -0.00718
 }
