@@ -1,5 +1,5 @@
-Hypothesis #87df2fd: frozen per-input-token temperatures approximate confidence bins without scanning vocabulary logits at score time.
-Last submitted: sr-52 job 0, 24-layer one-pass control b1240000; expected roughly one-hour measurement, still queued at last check.
-CPU preregistration: 108 updates, seeds 42/137; 64 global pseudo-targets per ID, 31-point grid, disjoint train calibration/test repositories; no dev reads.
-Result: input-ID improved over global on both seeds and both panels; see first-results.txt and confirmation.txt. Stage a production-cost comparison, not a replacement for the pending macro run.
-GPU next: verified tokenizer-only macro comparison after job 0; do not bundle this change.
+Hypothesis #0be768d: immediate-token calibration beats the equally sized two-back causal control and global scaling.
+Last submitted: sr-52 job 0, 24-layer one-pass control b1240000, still queued with no dev score.
+Expected result: matched-wall depth comparison against the 12-layer control; direction unknown.
+Next: 108 paired-step CPU tests with fresh seeds 73/101 on the train-only replication panel; both must beat both controls before follow-up.
+GPU next: after valid job 0 result, submit staged macro-only archive once; no changes from this study.
