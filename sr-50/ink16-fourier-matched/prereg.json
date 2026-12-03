@@ -1,0 +1,83 @@
+{
+  "claim": "31eaf5e",
+  "pairs": [
+    {
+      "seed": 41501,
+      "steps": 32,
+      "train_args": 1573,
+      "train_nonargs": 4539,
+      "stream_sha": "c1a7954fc5ac21af070c595d6d4e3499fe9f4d2e599935bc2bcc32a6aed8b453",
+      "panel": "A",
+      "rows": [
+        0,
+        16
+      ],
+      "arg_tokens": 719,
+      "arg_bytes": 1820,
+      "held_sha": "fa2651fb9225ced0e5f35c2c75dc08e836fffa0818800a5b32c5cb181a90baed"
+    },
+    {
+      "seed": 41502,
+      "steps": 32,
+      "train_args": 1527,
+      "train_nonargs": 4585,
+      "stream_sha": "9c9cb0842b8cdec27d6c66cfda6e8e26b24a879e46a6fba406d2baacd0b330e0",
+      "panel": "A",
+      "rows": [
+        16,
+        32
+      ],
+      "arg_tokens": 776,
+      "arg_bytes": 1795,
+      "held_sha": "1e90aab1245ccfda0e5c7dd2b711062192806837cc2a48930d73acb33a98462e"
+    },
+    {
+      "seed": 41503,
+      "steps": 32,
+      "train_args": 1627,
+      "train_nonargs": 4485,
+      "stream_sha": "fb8c9b27bb24f8050c2627438b81691264b35a49565dada9f40a025dfb97547a",
+      "panel": "B",
+      "rows": [
+        0,
+        16
+      ],
+      "arg_tokens": 813,
+      "arg_bytes": 1938,
+      "held_sha": "5cf598bd2a9ca8064cae93f17b156bab08124969a08972a05ac1bc8a1c6e830b"
+    },
+    {
+      "seed": 41504,
+      "steps": 32,
+      "train_args": 1705,
+      "train_nonargs": 4407,
+      "stream_sha": "9d50243f9f8f892fc6099b54b3b99d4cff8796e630a85f4cdb0d565c2eca9b61",
+      "panel": "B",
+      "rows": [
+        16,
+        32
+      ],
+      "arg_tokens": 755,
+      "arg_bytes": 1820,
+      "held_sha": "bd117bcd1ddff60f77cc0d941c07e8b4fcb38472cf8915f33baa71c34d987c0b"
+    }
+  ],
+  "parent_child": {
+    "exact": [
+      "sr-32/exp08a-b60m-ink16-dsir-sysmacro",
+      "e24b083e485676e40230a34a3a9dba3a7e742461"
+    ],
+    "fourier": [
+      "sr-50/ink16-dsir-fourier",
+      "95b326e3a908bf1c24b399d8a4daf24a4b82193d"
+    ]
+  },
+  "staged_archive_sha256": "2440ac51d6d795bb1711b0d97eb841d0d6a77762de88b15799850009b8426d59",
+  "windows_sha256": "32ee7605aa3fa8f2e7a4487905556b57838ace8867ae251d331f0ebbc0e47304",
+  "code_sha256": "e81478dbecdab0d8e204aa82a396520ec7919a8d34ca7b1268b4788a404dc4ef",
+  "input_provenance": "Reuse previously frozen train-only panels, not new held-out data. sr-50/inkling12-gains-ctx384@4ed22ecf1 study.py prep; /data/train/sessions.jsonl.gz only. Repo-disjoint held A/B from tokenizer and optimization; within each panel disjoint window rows for each seed. First BOS + last 191 of frozen 384, every complete argument still present.",
+  "objective": "32 updates x 1 window x 191 shifted targets. Weighted mean full-vocabulary CE over all 191 targets, w=1 for argument token and .28 otherwise, normalized per step by sum(w); 4-step warmup, flat to 24, linear to .015x at 32. Peak trunk/head .024 and Adam .008; original ShardedSplitMuonH with horizon b2, momentum warm 4, head row eq .15, emb wd .04, BF16 optimizer activation weights/FP32 eager CPU math. No smoothing/dropout/auxiliary loss. Score raw synced masters once at step 32, unweighted argument NLL/log(2) summed over all 16 fixed windows divided by exact UTF-8 span bytes. Equal-weight mean paired child minus parent; strict four of four negative is directional pass, otherwise no support for consistent benefit, no threshold retuning/inference of equivalence.",
+  "geometry": "Identical real 16 physical blocks x1, loop [4,12), 3 sliding:1 full, four-block AttnRes, 4-tap conv, scales 2/.5; width 32, inter 96, 2Q/1KV x16, d_rel=16. Extent/window 1024 unchanged, near=64, 32 modes across remaining 960 taps vs exact parent 1024. All rows inspect <=191 lags: causal pairs at 64..191 = 8256/18528 (44.56%) including self in denominator and excluding artificial softmax sink. No >=1024 interactions.",
+  "omissions": "Controlled small scratch screen, not a downsized official score: train-only argument-enriched windows/1K train-fit tokenizer, no staged DSIR extra/mix or system macro, DualSurface/role-/copy-specific objectives, MTP, dropout, conjugate auxiliary, stage length/batch schedule, EMA/SWA/PEMA, temp calibration, packing, NCCL/8GPU/FA3/32K or timing comparison. Both arms use same omissions. Not an estimate of equal-wall performance or official BPB.",
+  "prior_check": "Index through /437, live branches/commit history and 5589 git-bug ops checked. 04136c9 plus child 23b7937b7 is single-arm 6-step smoke; 12a67421b and 95b326e3a are synthetic carrier/gradient checks. a9588cd compares 18L Fourier vs damped Fourier; 8L multi-arm microscreens and /399-/415 differ in depth/data. No same 16L matched-step quality pair found."
+}
