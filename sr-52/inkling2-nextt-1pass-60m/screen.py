@@ -641,7 +641,7 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict, after_train=None):
     return step0_loss, seen_bpb, unseen_bpb, n_params
 
 
-def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, independent_panel=False, replication_panel=False, noninitial_only=False, fresh_split=False, uniform_train=False):
+def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, independent_panel=False, replication_panel=False, noninitial_only=False, fresh_split=False, uniform_train=False, tile_context=None):
     train_dir = "/data/train"
     assert os.path.abspath(train_dir) == "/data/train"
     tok_src_path = M.resolve_tokenizer_path(
@@ -755,6 +755,31 @@ def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, indepe
         "n_seen_repos": len(seen_repos),
         "n_unseen_repos": len(unseen_repos),
     }
+    if tile_context is not None:
+        k = tile_context
+        assert 16 <= k < T
+        tiles, n_docs, total = [], 0, np.zeros(2, dtype=np.int64)
+        for idx in unseen_doc_idxs:
+            a, b = map(int, src_offs[idx])
+            text, _, _ = src_dec.decode_body(src_toks, a, min(b, a + 10000))
+            ids = np.asarray(ctok.encode(text), dtype=np.int64)
+            if len(ids) <= k:
+                continue
+            n_docs += 1
+            cats = tagger.tag_session_slice(ids, 0, len(ids))
+            args = ids[k:][np.isin(cats[k:], (6, 7))]
+            total += (len(args), pb_lens[args].sum())
+            next_target = k
+            while next_target < len(ids):
+                lo = next_target - k
+                hi = min(lo + T, len(ids))
+                row = np.full(T, ctok.eos_id, dtype=np.int64)
+                roles = np.zeros(T, dtype=cats.dtype)
+                row[:hi-lo] = ids[lo:hi]
+                roles[k:hi-lo] = cats[next_target:hi]
+                tiles.append((row, roles))
+                next_target = hi
+        payload.update(tiles=tiles, tile_docs=n_docs, tile_counts=total)
     if separate_calibration:
         # Alternate repositories rather than windows, so no trajectory spans the split.
         keys = sorted(unseen_repos)
