@@ -4,7 +4,7 @@
   "total_seconds": null,
   "budget_seconds": 1800,
   "reached": null,
-  "status": "prepared",
+  "status": "queued",
   "builds_on": "sr-69/exp08-inkling-noloop-60m@d098e66c",
   "notes": "Literature #63ba67e: Chen et al. 2016; Jain et al. 2020. 320-step throughput pilot, matched ABBA slots within S1/S2. S3 checkpointed under the parent memory policy. No claim from unmeasured CUDA performance.",
   "cpu_parity": [
@@ -69,5 +69,12 @@
       "max_weight_delta": 0.0
     }
   ],
-  "smoke": "8 Gloo loopback ranks, trainer on train only, D32 T64 2 steps. All exited 0 after checkpoint save. Initial standalone launch stopped before training due to unresolved hostname; used 127.0.0.1."
+  "smoke": "8 Gloo loopback ranks, trainer on train only, D32 T64 2 steps. All exited 0 after checkpoint save. Initial standalone launch stopped before training due to unresolved hostname; used 127.0.0.1.",
+  "job": 0,
+  "scorer_smoke": {
+    "prefix_max_diff": 0.0,
+    "repeat_max_diff": 0.0,
+    "roundtrip": true
+  },
+  "followup": "tests/selective-results.json: CPU eager D128 N256; pre-only checkpoint eliminates 84.3% of counted replay mm/bmm FLOPs at 74.1% of extra end-forward saved bytes compared to disabling both checkpoints. No GPU performance prediction."
 }
