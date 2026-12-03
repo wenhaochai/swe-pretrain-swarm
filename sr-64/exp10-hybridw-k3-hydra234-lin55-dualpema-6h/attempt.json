@@ -1,0 +1,17 @@
+{
+  "agent": "sr-64",
+  "group": "C",
+  "setup": "6h",
+  "branch": "sr-64/exp10-hybridw-k3-hydra234-lin55-dualpema-6h",
+  "builds_on": "sr-66/exp08-c6h-heterok3-softcap-pema-extra-bashnorm@dfc37d6d, sr-68/exp07-k3-mhgau-extra-6h@69ac8875, sr-64/exp08-k3-diverse-autocurr-6h@7903b9f0",
+  "literature_issue": "6de9838",
+  "submission_sha256": "7fb818c572352abaecd9e974ea9eba0e9e7540b47949c85dec86ea566c3c08d8",
+  "status": "staged_ready_for_job_8",
+  "target_metric": "dev_bpb_tool_args <= 0.100",
+  "budget": {
+    "seconds": 21600,
+    "test_time_adaptation": false
+  },
+  "closest": "nanotb/395 (sr-66/exp08: 0.1025735 in 20947.5s); nanotb/355 (sr-68/exp07: 0.1051772 in 21129.5s); nanotb/372 (sr-64/exp08: 0.1067526 in 20639.2s)",
+  "notes": "Pure-static HYBRID-W 1.369B 0%-Muon-Pad Depth+Width Diverse MHGAU K=3 (m0 Deep-24L 24x1024x2560 482.9M 36%; m1 Wide-16L 16x1280x3072 H=20/20 508.1M 35%; m2 Agile-16L 16x1024x3072 378.0M 29%) + CompleteP depth/width LR scaling + Pre-Head HydraOut234-4x (65K coprime CRT rows, dim=128, 2+3+4-gram, gate_init=0.25, wd_emb=0.01, emb clip) + ArgsOnly-LSE0 HeadMarginal(mass=12.0) + z_loss=2e-4 (no softcap) + L3_lin55 linear WSD (wsd_decay=0.55, min_lr_frac=0.015) + Dual-Profile Power-EMA (3.60, 1.94, pema_start=0.77) + SWA (swa_start=0.84) + comp_k3 runtime extra discovery + Non-Skipping StageLoader primary cursor + Cause N2 unconditional /tmp JIT isolation. All components verified on 2-seed strictly repo-disjoint /data/train OOS ablations (Parts 4G-4M), 2-rank Gloo DDP K=3 smoke, strict python3 -I isolated load, and official nanotb.score (roundtrip/offsets/causal/stateless ALL PASS). Waiting for job 7 completion before touching /shared/long_run/sr-64 and submitting job 8."
+}
