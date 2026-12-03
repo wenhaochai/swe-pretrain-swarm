@@ -14,5 +14,11 @@ if __name__=='__main__':
     if '--ordered-dot' in sys.argv:
         from one_padded_vjp import OrderedDot
         kernel=OrderedDot(); treatment='single-query-ordered-dot'
-    with patch.object(m.f.ar,'_ar1_fwd_kernel',kernel): row=m.measure('one-only')
+    with patch.object(m.f.ar,'_ar1_fwd_kernel',kernel):
+        if '--history-bwd' in sys.argv:
+            from one_history_kernel import _ar1_history_bwd
+            assert '--ordered-dot' in sys.argv
+            treatment='single-query-ordered-history-bwd'
+            with patch.object(m.f.ar,'_ar1_bwd_kernel',_ar1_history_bwd): row=m.measure('one-only')
+        else: row=m.measure('one-only')
     row['treatment']=treatment; print('[padded-fit] '+json.dumps(row),flush=True)
