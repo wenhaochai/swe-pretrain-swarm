@@ -54,7 +54,8 @@
   "evidence": "One D1024 official pair: /364 0.14900467986 vs /426 0.14735649348, -0.00164819; not a transfer estimate. sr-10 7199c332 C4 confounds down radius, and modified exact-tap S5-S4b seed deltas +0.00086/-0.01020. #15a4850 arm labels differ from branch; no isolated positive wide-12 production result.",
   "checks": [
     "checks/check_factor.py and factor.json",
-    "checks/check_smoke.py and smoke2.json"
+    "checks/check_smoke.py and smoke2.json",
+    "checks/smoke8.json: 8-rank Gloo, two tiny real trainer updates, clean torchrun exit, strict reload and four scorer checks"
   ],
   "limitations": "CPU FP32 reference, reduced shapes/corpus/steps, only two disjoint train clips for scorer; DSIR inactive, no internal validation bytes or calibrated checkpoint selection. No CUDA, NCCL, Inductor/FA3 timing, full-scale memory, dev access, paired wide12 quality test, or score. Conditional GPU warmup may pick different S3 mode; record mode, peak memory, steps and clock for any authorized comparison.",
   "next": "Defer. Recheck public and private owner status first; ideally run separately approved train-only paired equal-step exact-tap comparison. If later explicitly authorized, compare to /439 on ranked tool args in <=3600s with all checks; do not preempt earlier jobs."
