@@ -1,5 +1,5 @@
 Hypothesis: at matched block visits, keeping 12 active layers rather than restoring 18 may trade capacity for more updates; direction at equal data unknown.
-Last GPU submission: sr-49 job 0, one-hour full-depth macro control, queued 06:35 UTC Dec 3. No submission on this CPU branch.
+Last GPU submission: job 0 is RUNNING as of 07:24 UTC Dec 3, the 18-layer macro control. No GPU job submitted on this CPU branch.
 Frozen contrast: seeds 101/202/303/404; fixed 12 x122 vs archived 36x12 + 86x18 at identical 93,696 tokens/LR; fixed 12 x165 vs same reference at 1,980 block visits incl 330 global, but 126,720 tokens. Score fixed arms at 12 layers. T128 D64; train-only, no GPU inference.
 Check same initial full weights, first 122 draws, unchanged parked blocks, prefix and call-order invariance; report both paired deltas, not just preferred arm. Consistency criterion separately per contrast: all four equal-repo deltas negative and nonpositive mean pooled delta (fixed minus growth).
-First CPU invocation timed out after 7100 s: six verified rows (101/202/303), interrupted at 404 fixed_visits. Resume frozen runner; reuse completed rows, finish both 404 arms. No four-seed conclusion yet.
+All eight CPU rows verified. Fixed minus growth equal-repo BPB: -0.010624 at equal data and -0.063607 at equal block visits (4/4 each). No dev/H100 extrapolation. Check job 0 result/memory before the matched-wall treatment.
