@@ -1,5 +1,5 @@
-Claim b3c04e2: learning attention/FFN gains vs fixing them at 2/.5 on full-loss T384.
-Learning beat fixed in 3/4 pairs; mean learned minus fixed -0.001738; fixed minus parent -0.018858 exact argument BPB.
-Seeds 56–59: +0.001574, -0.000743, -0.004458, -0.003324 (learned minus fixed).
-Only four new frozen-arm CPU fits; no GPU, dev or fitted artifacts. Reused known scalar endpoints: 4ed22ecf1.
-Complete; all pairs in sr-50/inkling12-fixed384/results.json. Two reused train panels, not a production or equivalence test.
+Claim #79fa58d: which gain family benefits from learning at T384 on the 12-layer Inkling proxy?
+Direct: FFN-only learned minus attention-only learned (positive favors attention); four-corner interaction preregistered in attempt.json.
+No exact duplicate: #8883518 is T96/24L; sr-49 crosses starting ratio with joint learning, not branch-specific learning.
+CPU only: 8 new fits, seeds 56–59. No official job, historical fit, dev access, or promotion.
+Resume: python3 -I /tmp/sr50-split384/sr-50/inkling12-split384/screen.py resume; log /tmp/sr50-split384-fit.log. Publish either sign.
