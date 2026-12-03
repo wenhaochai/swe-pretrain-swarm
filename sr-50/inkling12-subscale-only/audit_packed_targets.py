@@ -61,8 +61,19 @@ def main(tokfile, output):
                 assert np.array_equal(v,exp) and np.array_equal(v&np.isin(cy,[6,7]),arg)
                 count.update(bins=1,multi_session_bins=int(len(segs)>1),session_joins=len(segs)-1,eligible=int(v.sum()),argument_targets=int(arg.sum()),padding=width-pos)
         result[str(width)]=dict(count)
-    assert sum(r['session_joins'] for r in result.values())>0
-    report=dict(source_sessions=len(bounds),source_start_bos=bos,source_end_eos=eos,fixture_sessions=len(docs),fixture_arg_bytes=byte_count,vocab=tok.vocab_size,epochs=4,stages=result)
+    # At V=1024 these sessions can be too long to share any natural bin. Test
+    # join behavior separately on short EOS-terminated spans, not as corpus counts.
+    join_fixture = [np.r_[row[-128:-1],tok.eos_id] for row in docs[:3]]
+    ji=np.concatenate(join_fixture); jc=np.full(len(ji),6,dtype=np.uint8)
+    jo=np.arange(4,dtype=np.int64)*128; jo=np.stack((jo[:-1],jo[1:]),axis=1)
+    jb=T.build_eval_aligned_bins(jo,512); assert len(jb)==1 and len(jb[0])==3
+    x,c,e=T.assemble_and_tag_bin_fast(ji,jc,jb[0],512,tok.bos_id,tok.eos_id)
+    y,c,v=T.build_dense_targets(x[None,:],c[None,:],e[None,:],tok.eos_id)
+    cu,*_=T.M.doc_boundaries_and_pos_np(x[None,:],eos_id=tok.eos_id)
+    for j in [128,256]:
+        assert j in cu and x[j-1]==tok.eos_id and not v[j-2:j].any()
+        assert np.array_equal(y[j:j+126],x[j+1:j+127]) and v[j:j+126].all()
+    report=dict(separate_eos_fixture_joins_checked=2,source_sessions=len(bounds),source_start_bos=bos,source_end_eos=eos,fixture_sessions=len(docs),fixture_arg_bytes=byte_count,vocab=tok.vocab_size,epochs=4,stages=result)
     with output.open('x') as f:json.dump(report,f,indent=2);f.write('\n')
     print(report,flush=True)
 
