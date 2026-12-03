@@ -1,0 +1,4 @@
+# Incremental third candidate at T512/B1
+Builds-on: sr-51/dataref-window-context512@07c9dd3c4 and sr-51/dataref-third-replication@755988b78.
+
+Issue a345895. Use the original 96 TRAIN sessions and 48 held TRAIN repos. Compare three raw-count candidates to two at identical T512/B1: keep stock and opposite choices, append the previously tested three-quarter-offset candidate, earlier candidate wins ties. Rebuild the byte-identical three-choice trainer and train two fresh CPU arms (seeds 8/9, 128 steps and 65,536 tokens per arm). Comparator checkpoints from the immediately preceding T512 experiment are used for paired scoring only. Require matching per-seed tokenizers and baseline per-repo bit estimates against the pinned vectors. Report pooled BPB by seed, repo wins and paired-repo bootstrap. Two strictly negative differences required to claim longer-context transfer. Same panel and seeds as before, not independent replication. No change to official queue or archive.

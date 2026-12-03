@@ -1,5 +1,5 @@
-Reference T512/B1 raw two-window vs stock: seed 8 −0.082106, seed 9 −0.121634 held-TRAIN argument BPB.
-Mean −0.101870 [−0.145131,−0.065104]; 37/48 repos improved per seed, matched gates passed. Issue 0bdb32a.
-No official context schedule change; novelty weighting shelved, third candidate separate.
-Official 900s control job 2 still queued 15:54 UTC, digest 06adb708…; no concurrent dispatch.
+Incremental third vs two raw-count windows at T512/B1 on the reference CPU fixture (issue a345895).
+Two new from-scratch fits; reuse pinned two-choice checkpoints only as scoring comparators, seeds 8/9.
+Earlier two vs stock at T512: mean held-TRAIN difference −0.101870; this tests a different contrast.
+Official 900s control job 2 still queued 15:58 UTC, digest 06adb708…; no concurrent dispatch.
 First official treatment remains raw-count two-window 0f300cae… after control and version checks.
