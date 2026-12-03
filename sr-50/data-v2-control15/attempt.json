@@ -1,0 +1,27 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-v2-control15",
+  "status": "built and checked offline; not submitted",
+  "job": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "submission_sha256": "696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498",
+  "archive_bytes": 112427,
+  "source_archive": "submission.tar.gz",
+  "checked_manifest": "tests/sr-50/data-v2-control15/checked.json",
+  "builds_on": [
+    "/opt/start/data_ref (owner v2, announcement 2026-12-03 16:25 UTC; exact member hashes in checked manifest)",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2a5ba71a1225e9af7d788429cc8720e3a (nanotb/381 recipe)",
+    "sr-30/exp07-b60m-inkling2-unloop12-groupb@3a44b7446cec02c824eb23a4886ad553dedd3ab5 (nanotb/463 kernels before owner guards)"
+  ],
+  "notes": "Control only; not the owner\u2019s 1h score. All runtime bytes identical except trainer target and root budget. No treatment, launch, scoring or queue operations.",
+  "budget": {
+    "seconds": 900,
+    "test_time_adaptation": false,
+    "target_train_wall": 835,
+    "score_reserve_s": 65,
+    "post_reserve_s": 28,
+    "mechanics": "Speedrun clock receives declared seconds via NANOTB_TRAIN_SECONDS; train.py:3162-3176 takes min(target, max(60, raw-65)), then max(30, effective_target - elapsed_setup - post_reserve). Official total runs through end of dev scoring; reserve is not a timing guarantee."
+  },
+  "inference_fix": "nanotb/463 kernel lines 223 and 516 unconditionally read both _version counters and dispatch to autograd Apply. Live v2 lines 223-233 substitute -2 for versionless inference tensors with strong-reference identity keys; lines 528-533 call _attn_fwd(...)[0] without Apply under inference_mode or no_grad, bypassing ctx.save_for_backward at 502. CPU dispatch tested with mocked forward/apply; not GPU numerical validation."
+}
