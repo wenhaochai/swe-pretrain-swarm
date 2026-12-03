@@ -1296,6 +1296,156 @@ def _fast_accept_raw_line(raw: bytes, require_res1: bool, require_think: bool, r
     return True
 
 
+def _splitmix64(x: int) -> int:
+    x = (int(x) + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return x ^ (x >> 31)
+
+
+def elide_dead_obs_3gram(
+    ids: np.ndarray,
+    cats: np.ndarray,
+    canon_lut: np.ndarray,
+    *,
+    eos_id: int = -1,
+    turn_left_pad: int = 1024,
+    turn_right_pad: int = 128,
+    c8_pad: int = 24,
+    min_drop: int = 256,
+    max_copy_lag: int = 32768,
+    max_occ: int = 8,
+    do_elide: bool = True,
+):
+    """Causal Band-Safe 3-Gram Dead-Observation Elision + clean 3-gram `cat 8` demotion.
+
+    1. Upgrades `cat 8` (copy-source antecedent) protection & weighting to exact reachable 3-gram
+       canonical `<tool_args>` antecedents (`occ <= max_occ`), demoting false-positive 2-gram
+       speckles back to `cat 0`.
+    2. When `do_elide=True`, elides ONLY interior dead `<tool_response>` runs (`cat == 0`) outside:
+       - `turn_left_pad` (= `W_local`) tokens BEFORE every non-`tool_response` token (exact causal
+         sliding-window local context for every assistant query),
+       - `turn_right_pad` tokens AFTER every non-`tool_response` token (preserving `<tool_response>`
+         opening structure & header transitions),
+       - `±c8_pad` tokens around every true 3-gram `cat 8` antecedent (for `sconv k=4` + line syntax
+         read by global attention layers `L3, L9`),
+       - the first 64 tokens (BOS + initial system header) and any trailing `eos_id`.
+    """
+    L_full = len(ids)
+    if L_full == 0:
+        return ids, cats
+    has_eos = (eos_id >= 0) and (int(ids[-1]) == int(eos_id))
+    n_body = L_full - 1 if has_eos else L_full
+    if n_body < 8:
+        return ids, cats
+
+    body_ids = ids[:n_body]
+    c_out = cats[:n_body].copy()
+    is_arg = (c_out == 6) | (c_out == 7)
+    arg_pos = np.flatnonzero(is_arg)
+    arg_pos = arg_pos[arg_pos >= 2]
+
+    # Step 1: exact 3-gram canonical antecedent identification (demote noisy 2-gram cat-8 speckles -> 0)
+    c_out[c_out == 8] = 0
+    if len(arg_pos) > 0 and n_body >= 3:
+        canon_ids = canon_lut[np.asarray(body_ids, dtype=np.int64)]
+        tg = (canon_ids[:-2] << 32) | (canon_ids[1:-1] << 16) | canon_ids[2:]
+        i_arg = arg_pos - 2
+        uniq_k, inv_a = np.unique(tg[i_arg], return_inverse=True)
+        U = len(uniq_k)
+        idx_c = np.searchsorted(uniq_k, tg)
+        hit_c = (idx_c < U) & (uniq_k[np.minimum(idx_c, U - 1)] == tg)
+        q_c = np.flatnonzero(hit_c)
+        if len(q_c) > 0:
+            u_c = idx_c[q_c]
+            occ_u = np.bincount(u_c, minlength=U)
+            rare_u = occ_u <= int(max_occ)
+            last_i = np.full(U, -1, dtype=np.int64)
+            np.maximum.at(last_i, inv_a, i_arg)
+            lag_ok = (q_c < last_i[u_c]) & ((last_i[u_c] - q_c) <= int(max_copy_lag)) & rare_u[u_c]
+            vq = q_c[lag_ok]
+            if len(vq) > 0:
+                src3 = np.zeros(n_body, dtype=bool)
+                src3[vq] = True
+                src3[vq + 1] = True
+                src3[vq + 2] = True
+                c_out[src3 & ((c_out == 0) | (c_out == 3))] = 8
+
+    if not do_elide or n_body < max(64, int(min_drop) + int(turn_left_pad)):
+        if has_eos:
+            full_c = np.empty(L_full, dtype=np.uint8)
+            full_c[:n_body] = c_out
+            full_c[n_body] = 0
+            return ids, full_c
+        return ids, c_out
+
+    # Step 2: O(L) asymmetric prefix-sum dilation for causal band-safe protection
+    turn_core = (c_out != 0) & (c_out != 8)
+    c8_core = c_out == 8
+    diff = np.zeros(n_body + 1, dtype=np.int32)
+    diff[0] += 1
+    diff[min(n_body, 64)] -= 1
+
+    tc_idx = np.flatnonzero(turn_core)
+    if len(tc_idx) > 0:
+        tl = int(turn_left_pad)
+        tr = int(turn_right_pad)
+        np.add.at(diff, np.maximum(0, tc_idx - tl), 1)
+        np.add.at(diff, np.minimum(n_body, tc_idx + tr + 1), -1)
+    c8_idx = np.flatnonzero(c8_core)
+    if len(c8_idx) > 0:
+        cp = int(c8_pad)
+        np.add.at(diff, np.maximum(0, c8_idx - cp), 1)
+        np.add.at(diff, np.minimum(n_body, c8_idx + cp + 1), -1)
+    keep = np.cumsum(diff[:-1]) > 0
+
+    # Keep short dead gaps (< min_drop) intact to avoid micro-fragmentation
+    dead = ~keep
+    if not np.any(dead):
+        if has_eos:
+            full_c = np.empty(L_full, dtype=np.uint8)
+            full_c[:n_body] = c_out
+            full_c[n_body] = 0
+            return ids, full_c
+        return ids, c_out
+
+    padded = np.empty(n_body + 2, dtype=np.uint8)
+    padded[0] = 0
+    padded[1:-1] = dead.view(np.uint8)
+    padded[-1] = 0
+    edges = np.diff(padded.astype(np.int8))
+    starts = np.flatnonzero(edges == 1)
+    ends = np.flatnonzero(edges == -1)
+    dropped_any = False
+    md = int(min_drop)
+    for st, en in zip(starts, ends):
+        if (en - st) < md:
+            keep[st:en] = True
+        else:
+            dropped_any = True
+
+    if not dropped_any:
+        if has_eos:
+            full_c = np.empty(L_full, dtype=np.uint8)
+            full_c[:n_body] = c_out
+            full_c[n_body] = 0
+            return ids, full_c
+        return ids, c_out
+
+    new_ids_b = body_ids[keep]
+    new_cats_b = c_out[keep]
+    if has_eos:
+        nb = len(new_ids_b)
+        out_ids = np.empty(nb + 1, dtype=ids.dtype)
+        out_ids[:nb] = new_ids_b
+        out_ids[nb] = eos_id
+        out_cats = np.empty(nb + 1, dtype=np.uint8)
+        out_cats[:nb] = new_cats_b
+        out_cats[nb] = 0
+        return out_ids, out_cats
+    return new_ids_b.copy(), new_cats_b.copy()
+
+
 def _retag_window_scoped_copy(ids_win: np.ndarray, cats_win: np.ndarray, canon_lut: np.ndarray, eos_id: int) -> np.ndarray:
     """Re-tag `args_synth` (6) vs `args_copy` (7) strictly inside the emitted window `[0, n_body)`."""
     n = len(ids_win)
@@ -1354,6 +1504,13 @@ class ExtraWindowStream:
         win_scope_tag: bool = True,
         open_bins: int = 8,
         use_subprocess: bool = True,
+        elide_dead_obs: bool = False,
+        elide_turn_left_pad: int = 1024,
+        elide_turn_right_pad: int = 128,
+        elide_c8_pad: int = 24,
+        elide_min_drop: int = 256,
+        elide_max_copy_lag: int = 32768,
+        elide_max_occ: int = 8,
     ):
         self.train_dir = train_dir
         self.extra_dir = os.path.join(train_dir, "extra")
@@ -1377,6 +1534,13 @@ class ExtraWindowStream:
         self.task_dedup_cap = max(0, int(task_dedup_cap))
         self.win_scope_tag = bool(win_scope_tag)
         self.open_bins = max(1, int(open_bins))
+        self.elide_dead_obs = bool(elide_dead_obs)
+        self.elide_turn_left_pad = max(0, int(elide_turn_left_pad))
+        self.elide_turn_right_pad = max(0, int(elide_turn_right_pad))
+        self.elide_c8_pad = max(0, int(elide_c8_pad))
+        self.elide_min_drop = max(16, int(elide_min_drop))
+        self.elide_max_copy_lag = max(256, int(elide_max_copy_lag))
+        self.elide_max_occ = max(1, int(elide_max_occ))
         self.exclude_repos = set(exclude_repos_canon or ())
         self.hold_prompt_crcs = set(int(x) for x in (hold_prompt_crcs or ()) if int(x) != 0)
 
@@ -1442,6 +1606,8 @@ class ExtraWindowStream:
         self._lock = threading.Lock()
         self._win_q = deque(maxlen=max(16, int(max_queue)))
         self._rng = np.random.default_rng(self.seed + 7919 * (self.rank + 1))
+        self._coin_seed = _splitmix64(int(self.seed) ^ 0xA5A5A5A55A5A5A5A)
+        self._coin_seq = 0
 
         # Telemetry (read-only diagnostics)
         self.docs_read = 0
@@ -1572,6 +1738,13 @@ class ExtraWindowStream:
                     "task_dedup_cap": int(self.task_dedup_cap),
                     "win_scope_tag": bool(self.win_scope_tag),
                     "open_bins": int(self.open_bins),
+                    "elide_dead_obs": bool(self.elide_dead_obs),
+                    "elide_turn_left_pad": int(self.elide_turn_left_pad),
+                    "elide_turn_right_pad": int(self.elide_turn_right_pad),
+                    "elide_c8_pad": int(self.elide_c8_pad),
+                    "elide_min_drop": int(self.elide_min_drop),
+                    "elide_max_copy_lag": int(self.elide_max_copy_lag),
+                    "elide_max_occ": int(self.elide_max_occ),
                     "buckets": buckets,
                     "ctrl_path": ctrl_path,
                 }
@@ -1640,13 +1813,24 @@ class ExtraWindowStream:
             with self._lock:
                 self._win_q.clear()
 
-    def should_use_extra(self) -> bool:
+    def should_use_extra(self, step_key: int = -1, slot_j: int = 0) -> bool:
+        """Rank-synchronized SplitMix64 Bernoulli draw (zero 8-rank KVLO straggler desync)."""
         p = self._p_extra
         if not self.enabled or p <= 0.0:
             return False
         if p >= 1.0:
             return True
-        return float(self._rng.random()) < p
+        if step_key >= 0:
+            h = _splitmix64(
+                self._coin_seed
+                ^ ((int(step_key) * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF)
+                ^ ((int(slot_j) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF)
+            )
+        else:
+            self._coin_seq += 1
+            h = _splitmix64(self._coin_seed ^ self._coin_seq)
+        u = (h >> 11) * (1.0 / float(1 << 53))
+        return u < p
 
     def try_pop_window(self, T: int):
         """Strictly non-blocking pop of a `(ids_1d, cats_1d, elig_1d)` window of exact length `T`."""
@@ -1845,13 +2029,14 @@ class ExtraWindowStream:
             sel = n_win - 1
         return int(offs[sel])
 
-    def _select_long_window(self, ids: np.ndarray, T: int, doc_seq: int, gamma: float):
+    def _select_long_window(self, ids: np.ndarray, T: int, doc_seq: int, gamma: float, full_cats=None):
         L = len(ids)
         if L == T:
             off = 0
-            w_cats = self._tag_doc_slice(ids, 0, T)
+            w_cats = full_cats.copy() if full_cats is not None else self._tag_doc_slice(ids, 0, T)
         elif gamma > 0.0:
-            full_cats = self._tag_doc_slice(ids, 0, L)
+            if full_cats is None:
+                full_cats = self._tag_doc_slice(ids, 0, L)
             off = self._pick_qmc_offset(ids, full_cats, T, doc_seq, gamma)
             w_cats = full_cats[off : off + T].copy()
             if self.win_scope_tag and off > 0 and hasattr(self.tagger, "canon_lut"):
@@ -1859,7 +2044,12 @@ class ExtraWindowStream:
         else:
             phase = ((doc_seq * _GOLDEN) + 0.13 * self.rank) % 1.0
             off = int(phase * (L - T))
-            w_cats = self._tag_doc_slice(ids, off, off + T)
+            if full_cats is not None:
+                w_cats = full_cats[off : off + T].copy()
+                if self.win_scope_tag and off > 0 and hasattr(self.tagger, "canon_lut"):
+                    w_cats = _retag_window_scoped_copy(ids[off : off + T], w_cats, self.tagger.canon_lut, self.eos_id)
+            else:
+                w_cats = self._tag_doc_slice(ids, off, off + T)
         w_ids = ids[off : off + T].copy()
         w_elig = _make_prefix_ramp_u8(
             T, off, self.ctx_warmup, self.prefix_ramp_end, self.prefix_ramp_floor
@@ -1963,11 +2153,31 @@ class ExtraWindowStream:
                     continue
                 doc_seq += 1
 
+                full_cats = None
+                if self.elide_dead_obs and hasattr(self.tagger, "canon_lut"):
+                    full_cats = self._tag_doc_slice(ids, 0, L)
+                    ids, full_cats = elide_dead_obs_3gram(
+                        ids, full_cats, self.tagger.canon_lut,
+                        eos_id=self.eos_id,
+                        turn_left_pad=self.elide_turn_left_pad,
+                        turn_right_pad=self.elide_turn_right_pad,
+                        c8_pad=self.elide_c8_pad,
+                        min_drop=self.elide_min_drop,
+                        max_copy_lag=self.elide_max_copy_lag,
+                        max_occ=self.elide_max_occ,
+                        do_elide=True,
+                    )
+                    L = len(ids)
+                    if L < 64:
+                        continue
+
                 if L >= T:
-                    w_ids, w_cats, w_elig = self._select_long_window(ids, T, doc_seq, float(self._argdense_gamma))
+                    w_ids, w_cats, w_elig = self._select_long_window(
+                        ids, T, doc_seq, float(self._argdense_gamma), full_cats=full_cats
+                    )
                     _emit_window(w_ids, w_cats, w_elig, T)
                 else:
-                    cats = self._tag_doc_slice(ids, 0, L)
+                    cats = full_cats if full_cats is not None else self._tag_doc_slice(ids, 0, L)
                     self._pack_short_doc(open_list, ids, cats, T, _emit_window)
         except BaseException:
             return
@@ -2073,12 +2283,32 @@ class ExtraWindowStream:
                     continue
                 doc_seq += 1
 
+                full_cats = None
+                if self.elide_dead_obs and hasattr(self.tagger, "canon_lut"):
+                    full_cats = self._tag_doc_slice(ids, 0, L)
+                    ids, full_cats = elide_dead_obs_3gram(
+                        ids, full_cats, self.tagger.canon_lut,
+                        eos_id=self.eos_id,
+                        turn_left_pad=self.elide_turn_left_pad,
+                        turn_right_pad=self.elide_turn_right_pad,
+                        c8_pad=self.elide_c8_pad,
+                        min_drop=self.elide_min_drop,
+                        max_copy_lag=self.elide_max_copy_lag,
+                        max_occ=self.elide_max_occ,
+                        do_elide=True,
+                    )
+                    L = len(ids)
+                    if L < 64:
+                        continue
+
                 if L >= T:
-                    w_ids, w_cats, w_elig = self._select_long_window(ids, T, doc_seq, float(self._argdense_gamma))
+                    w_ids, w_cats, w_elig = self._select_long_window(
+                        ids, T, doc_seq, float(self._argdense_gamma), full_cats=full_cats
+                    )
                     if not _emit_ipc(w_ids, w_cats, w_elig, T):
                         break
                 else:
-                    cats = self._tag_doc_slice(ids, 0, L)
+                    cats = full_cats if full_cats is not None else self._tag_doc_slice(ids, 0, L)
                     if not self._pack_short_doc(open_list, ids, cats, T, _emit_ipc):
                         break
         except BaseException:
@@ -2375,6 +2605,13 @@ def _run_subprocess_worker(cfg_path: str, wid: int) -> None:
             win_scope_tag=cfg.get("win_scope_tag", True),
             open_bins=cfg.get("open_bins", 8),
             use_subprocess=False,
+            elide_dead_obs=cfg.get("elide_dead_obs", False),
+            elide_turn_left_pad=cfg.get("elide_turn_left_pad", 1024),
+            elide_turn_right_pad=cfg.get("elide_turn_right_pad", 128),
+            elide_c8_pad=cfg.get("elide_c8_pad", 24),
+            elide_min_drop=cfg.get("elide_min_drop", 256),
+            elide_max_copy_lag=cfg.get("elide_max_copy_lag", 32768),
+            elide_max_occ=cfg.get("elide_max_occ", 8),
         )
         stream._worker_stdout_loop(wid, buckets[wid], ctrl_mm, sys.stdout.buffer)
     finally:
