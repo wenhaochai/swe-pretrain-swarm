@@ -2071,8 +2071,8 @@ def build_eval_aligned_bins(
                 full_bins.append([(s_idx, slo + lo, slo + lo + T, sf)])
             elif args_blk_prefix is not None and n_win > 1:
                 max_b = len(args_blk_prefix) - 1
-                cands = []
-                tot_w = 0.0
+                raw_cands = []
+                tot_cnt = 0
                 for w in range(n_win):
                     if w == 0:
                         a_lo, a_hi, sf = slo, slo + T, 0
@@ -2085,15 +2085,16 @@ def build_eval_aligned_bins(
                     b_lo = min(max_b, (a_lo + sf) >> 8)
                     b_hi = min(max_b, (a_hi + 255) >> 8)
                     cnt = max(0, int(args_blk_prefix[b_hi]) - int(args_blk_prefix[b_lo]))
-                    wt = float(cnt + 16)
-                    cands.append((a_lo, a_hi, sf, wt))
-                    tot_w += wt
+                    raw_cands.append((a_lo, a_hi, sf, cnt))
+                    tot_cnt += cnt
+                floor_w = max(64.0, 0.10 * (tot_cnt / float(n_win)))
+                tot_w = tot_cnt + floor_w * n_win
                 phase = (((hv + 1) * _GOLDEN) + (ep_i * _GOLDEN)) % 1.0
                 target = phase * tot_w
                 acc = 0.0
-                chosen = cands[-1]
-                for item in cands:
-                    acc += item[3]
+                chosen = raw_cands[-1]
+                for item in raw_cands:
+                    acc += float(item[3]) + floor_w
                     if acc >= target:
                         chosen = item
                         break

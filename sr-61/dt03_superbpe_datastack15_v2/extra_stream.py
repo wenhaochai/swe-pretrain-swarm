@@ -25,16 +25,21 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from collections import deque
 
 import numpy as np
 
-try:
-    import pyarrow as _pa
-    _HAS_PA = True
-except Exception:
+if "--worker" in sys.argv:
     _pa = None
     _HAS_PA = False
+else:
+    try:
+        import pyarrow as _pa
+        _HAS_PA = True
+    except Exception:
+        _pa = None
+        _HAS_PA = False
 
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
@@ -118,8 +123,7 @@ def _pick_args_prop_window(cats_full: np.ndarray, L: int, T: int, warm: int, pha
 
     los = []
     sfs = []
-    wts = []
-    tot_w = 0.0
+    cnts = []
     for w in range(n_win):
         if w == 0:
             lo, sf = 0, 0
@@ -128,11 +132,13 @@ def _pick_args_prop_window(cats_full: np.ndarray, L: int, T: int, warm: int, pha
         else:
             lo, sf = w * S, min(warm, w * S)
         cnt = int(pref[lo + T] - pref[lo + sf])
-        wt = float(cnt + 16)
         los.append(lo)
         sfs.append(sf)
-        wts.append(wt)
-        tot_w += wt
+        cnts.append(cnt)
+
+    floor_w = max(64.0, 0.10 * (sum(cnts) / max(1, n_win)))
+    wts = [float(c) + floor_w for c in cnts]
+    tot_w = sum(wts)
 
     target = (phase % 1.0) * tot_w
     acc = 0.0
@@ -146,7 +152,7 @@ def _pick_args_prop_window(cats_full: np.ndarray, L: int, T: int, warm: int, pha
 
 
 def _open_gz_lines(path: str):
-    """Yield raw byte lines from a .jsonl.gz file using C++ pyarrow zlib when available."""
+    """Yield raw byte lines from a .jsonl.gz file using C++ pyarrow or 2 MB C-zlib streaming."""
     if _HAS_PA:
         try:
             with _pa.input_stream(path, compression="gzip") as raw:
@@ -156,6 +162,48 @@ def _open_gz_lines(path: str):
             return
         except Exception:
             pass
+    # Fast C-zlib streaming (zero pyarrow import / RSS in worker subprocesses)
+    try:
+        dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        rem = b""
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(2 * 1024 * 1024)
+                if not chunk:
+                    break
+                data = dec.decompress(chunk)
+                if not data:
+                    continue
+                if rem:
+                    data = rem + data
+                lines = data.splitlines(True)
+                if lines and not lines[-1].endswith(b"\n"):
+                    rem = lines.pop()
+                else:
+                    rem = b""
+                for ln in lines:
+                    yield ln
+                while dec.eof and dec.unused_data:
+                    unused = dec.unused_data
+                    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    data = dec.decompress(unused)
+                    if data:
+                        if rem:
+                            data = rem + data
+                        lines = data.splitlines(True)
+                        if lines and not lines[-1].endswith(b"\n"):
+                            rem = lines.pop()
+                        else:
+                            rem = b""
+                        for ln in lines:
+                            yield ln
+        tail = rem + dec.flush()
+        if tail:
+            for ln in tail.splitlines(True):
+                yield ln
+        return
+    except Exception:
+        pass
     with gzip.open(path, "rb") as f:
         for line in f:
             yield line
@@ -853,6 +901,7 @@ class ExtraWindowStream:
             self._cfg_path = cfg_path
 
             env = os.environ.copy()
+            env["CUDA_VISIBLE_DEVICES"] = ""
             env["OMP_NUM_THREADS"] = "1"
             env["MKL_NUM_THREADS"] = "1"
             env["OPENBLAS_NUM_THREADS"] = "1"
