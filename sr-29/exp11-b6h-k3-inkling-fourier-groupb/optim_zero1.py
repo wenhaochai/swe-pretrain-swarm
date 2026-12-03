@@ -850,6 +850,18 @@ class ShardedInklingMuonH:
         return self._gather_avg_to_model(self._pema_muon, self._pema_head, self._pema_adam, spherical=spherical)
 
     @torch.no_grad()
+    def sync_half_swa_to_model(self, spherical: bool = True) -> bool:
+        """Midpoint `0.5 * raw_final + 0.5 * swa` (`blend50`), optionally projected onto final Frobenius sphere norms."""
+        if self.swa_count <= 0 or self._swa_muon is None:
+            return False
+        if self._final_adam_backup is None:
+            self.sync_fp32_to_model()
+        half_muon = [0.5 * (b["w_sh"] + sw) for b, sw in zip(self.buckets, self._swa_muon)]
+        half_head = 0.5 * (self.head_sh + self._swa_head)
+        half_adam = [0.5 * (bak + sa) for bak, sa in zip(self._final_adam_backup, self._swa_adam)]
+        return self._gather_avg_to_model(half_muon, half_head, half_adam, spherical=spherical)
+
+    @torch.no_grad()
     def sync_half_pema_to_model(self, spherical: bool = True) -> bool:
         """Geodesic/spherical midpoint `0.5 * raw_final + 0.5 * pema` projected onto final Frobenius sphere norms."""
         if self.pema_count <= 0 or self._pema_muon is None:

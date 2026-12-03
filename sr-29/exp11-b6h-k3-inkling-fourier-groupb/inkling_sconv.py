@@ -32,12 +32,12 @@ def dyn_sconv_fwd(x: torch.Tensor, dyn_w: torch.Tensor, static_w3: torch.Tensor,
         y = y + F.pad(xf[:-2] * same2, (0, 0, 2, 0)) * w[2]
     if N > 3:
         y = y + F.pad(xf[:-3] * same3, (0, 0, 3, 0)) * w[3]
-    return ((y + xf) * (1.0 / 3.0)).to(x.dtype)
+    return ((y + xf) * (1.0 / 3.0)).to(x.dtype).contiguous()
 
 
 @dyn_sconv_fwd.register_fake
 def _(x, dyn_w, static_w3, same1, same2, same3, num_heads):
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr71::dyn_sconv_bwd", mutates_args=())
@@ -60,12 +60,16 @@ def dyn_sconv_bwd(gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, static
             dw[lag] = 0
     d_dyn = dw.view(4, N, num_heads, C // num_heads).sum(-1).permute(1, 2, 0).reshape(dyn_w.shape)
     d_st = dw.sum(1).view(static_w3.shape).to(static_w3.dtype)
-    return dx.to(x.dtype), d_dyn.to(dyn_w.dtype).contiguous(), d_st.contiguous()   # fake impl promises contiguous
+    return dx.to(x.dtype).contiguous(), d_dyn.to(dyn_w.dtype).contiguous(), d_st.contiguous()   # fake impl promises contiguous
 
 
 @dyn_sconv_bwd.register_fake
 def _(gy, x, dyn_w, static_w3, same1, same2, same3, num_heads):
-    return torch.empty_like(x), torch.empty_like(dyn_w), torch.empty_like(static_w3)
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(dyn_w.shape, dtype=dyn_w.dtype, device=dyn_w.device),
+        torch.empty(static_w3.shape, dtype=static_w3.dtype, device=static_w3.device),
+    )
 
 
 def _setup(ctx, inputs, output):

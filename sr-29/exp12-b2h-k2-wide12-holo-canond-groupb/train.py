@@ -1,21 +1,20 @@
-"""Group B `[B][6h]` K=3 Heterogeneous 1-Pass DCT-FA3 Inkling 2 Mini Ensemble (`1.31B` Total / `1.04B` Non-Emb) + Data v3 Trainer.
+"""Group B `[B][2.4h]` Single `Wide-12Lx1536D` (`447+439+453` HoloDual + NoReset + BoundFull + Canon-D) Multi-Epoch Super-Trunk + Data v3 Trainer.
 
-Pure-static causal LM ensemble (`test_time_adaptation = false`, zero cross-window or cross-session state) uniting:
-  1. Three heterogeneous 1-pass `DCT-FA3(near=64, freqs=32)` `ar_reset_boundary=False` `Inkling2Mini` members:
-     - `m0_wide12_d1536_holodual` (`36%` wall, `515.1M` total / `414.4M` non-emb): `12L x 1536D`, `I=4608`, `H=24, KV=4` (`GQA=6`),
-       `NB=4` `(0,3,6,9)`, `ar_reset_boundary=False`, `BoundFull(3,9)`, `HoloDual` (`4`-rate `<eos>`-isolated causal EMA + `4x(D,D)`), `8L BlexMixV`.
-     - `m1_wide12_d1280_b6_canond` (`32%` wall, `341.1M` total / `257.2M` non-emb): `12L x 1280D`, `I=3840`, `H=20, KV=5` (`GQA=4`),
-       `BlockAttnRes(b=6)` `(0,6)`, `ar_reset_boundary=False`, `BoundFull(5,11)`, Pre-SwiGLU `Canon-D` (`unit_sconv`), `12L DenseVE`.
-     - `m2_deep16_d1152_gqa3_denseve` (`32%` wall, `363.2M` total / `287.7M` non-emb): `16L x 1152D`, `I=3584`, `H=18, KV=6` (`GQA=3`),
-       `NB=4` `(0,4,8,12)`, `ar_reset_boundary=False`, `BoundFull(1,5,9,13)`, `16L DenseVE` (`0.0000%` MuonH pad).
-  2. Hopper SM90 fused kernel stack: `inkling_attn_fourier` DCT-FA3, `inkling_attnres_v2` fused BlockAttnRes+RMSNorm,
-     `inkling_holo_ema` 4-rate causal EMA scan, `inkling_static_sconv` (`static_sconv` + `unit_sconv`), `FusedDenseBF16CE`,
-     mixed FP32/BF16 `ShardedInklingMuonH` (`1/sqrt(D)` LR scaling + `2x` fast-gate Adam + `3x` Canon-D Adam).
-  3. Shared one-time Group B Data v3 setup (`CopyTikTok` `V=32,768` with `sys_macro` schema chunk retention, DDP retokenization,
-     `ArgsOnly-LSE0` `logsumexp(b)==0`, `O(1)` prefix-sum `prop_exact` `<tool_args>` window sampling, concurrent `256`-shard 13-sub `UST+DSIR`
-     `extra_stream.py` with staggered member cooldowns `[0.73, 0.75, 0.77]`, `stage3_grad_accum=2` double-batch cooldown, `wsd_decay_start=0.22`).
-  4. Per-member 5-way Split-A `{raw_final, plain_swa, sph_swa, sph_pema, half_pema}` tournament + `DualSurface` fold, followed by
-     2-stage session-disjoint 2-fold OOS Split-B `(weights, inv_temps, beta_geo)` Hybrid Linear + Product-of-Experts calibration.
+Pure-static causal LM (`test_time_adaptation = false`, zero cross-window or cross-session state) uniting:
+  1. Single 1-pass `Wide-12L x 1536D` (`515.2M` total / `414.5M` non-emb) `DCT-FA3(near=64, freqs=32)` `Inkling2Mini` super-trunk
+     (with `--num_members 2|3` heterogeneous support):
+     - `12L x 1536D`, `I=4608`, `H=24, KV=4` (`GQA=6`), `NB=4` `(0,3,6,9)`, `ar_reset_boundary=False` (`NoReset`),
+       `BoundFull(3,9)`, `HoloDual` (`4`-rate `<eos>`-isolated causal EMA + `4x(D,D)`, `40 = 5x8` square Muon mats = `0` pad),
+       Pre-SwiGLU `Canon-D` (`unit_sconv`, `3x` Adam LR, `0` Muon mats), `8L BlexMixV (1,2,4,5,7,8,10,11)`, `SublayerScale(2.0, 0.5)`, `Smear`.
+  2. Hopper SM90 fused kernel stack (`torch.inference_mode()`-hardened): `inkling_attn_fourier` DCT-FA3, `inkling_attnres_v2`
+     fused BlockAttnRes+RMSNorm, `inkling_holo_ema` 4-rate causal EMA scan, `inkling_static_sconv` (`static_sconv` + `unit_sconv`),
+     `FusedDenseBF16CE`, mixed FP32/BF16 `ShardedInklingMuonH` (`1/sqrt(D)` LR scaling + `2x` fast-gate Adam + `3x` Canon-D Adam).
+  3. Group B Data v3 multi-epoch (`~4.4` primary epochs / `~18k` PolarExpress updates at `ga=1` in `8,460 s`): `CopyTikTok` `V=32,768`
+     with `sys_macro` schema retention, DDP retokenization (with bit-exact `sessions.jsonl.gz` fallback if `tokens.bin` is absent),
+     `ArgsOnly-LSE0` `logsumexp(b)==0`, `O(1)` prefix-sum `prop_exact` `<tool_args>` window sampling, concurrent `256`-shard 13-sub
+     `UST+DSIR` `extra_stream.py` (`[0.10 -> 0.75]`), `wsd_decay_start=0.22` (`78%` linear decay).
+  4. 6-way Split-A `{raw_final, plain_swa, sph_swa, sph_blend50, sph_pema, half_pema}` tournament (`1e-4` margin) + `DualSurface` fold,
+     followed by 2-fold session-disjoint OOS Split-B `2D_LP (alpha, beta)` (`alpha*(W@h) + beta*b_prior`) calibration.
 """
 import os as _early_os
 import sys as _early_sys
@@ -25,11 +24,13 @@ _RANK_TAG = _early_os.environ.get(
 )
 _JOB_UID = _early_os.environ.get("SLURM_JOB_ID", str(_early_os.getppid()))
 _JIT_BASE = f"/tmp/nanotb_jit_{_JOB_UID}_r{_RANK_TAG}"
-for _jit_sub in ("tmp", "inductor", "triton"):
+for _jit_sub in ("tmp", "inductor", "triton", "torch_ext"):
     _early_os.makedirs(f"{_JIT_BASE}/{_jit_sub}", mode=0o755, exist_ok=True)
 _early_os.environ["TMPDIR"] = f"{_JIT_BASE}/tmp"
 _early_os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_JIT_BASE}/inductor"
 _early_os.environ["TRITON_CACHE_DIR"] = f"{_JIT_BASE}/triton"
+_early_os.environ["TORCH_EXTENSIONS_DIR"] = f"{_JIT_BASE}/torch_ext"
+_early_os.environ["_NANOTB_PER_RANK_JIT"] = "1"
 _early_os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
 _early_os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
@@ -91,10 +92,15 @@ _LN2 = math.log(2.0)
 
 
 def _has_train_files(d: str) -> bool:
-    return os.path.isfile(os.path.join(d, "tokens.bin")) and (
+    has_bin = os.path.isfile(os.path.join(d, "tokens.bin")) and (
         os.path.isfile(os.path.join(d, "offsets.npy"))
         or os.path.isfile(os.path.join(d, "offsets.bin"))
     )
+    has_jsonl = (
+        os.path.isfile(os.path.join(d, "sessions.jsonl.gz"))
+        or os.path.isfile(os.path.join(d, "sessions.jsonl"))
+    )
+    return bool(has_bin or has_jsonl)
 
 
 def resolve_train_dir_and_tok(data_arg: str):
@@ -117,7 +123,7 @@ def resolve_train_dir_and_tok(data_arg: str):
             os.path.join(train_dir, "tokenizer.json"),
         )
     else:
-        raise FileNotFoundError(f"Could not locate train/tokens.bin under {data_arg!r}")
+        raise FileNotFoundError(f"Could not locate train/tokens.bin or train/sessions.jsonl(.gz) under {data_arg!r}")
 
     for tk_cand in tok_cands:
         if os.path.isfile(tk_cand):
@@ -134,6 +140,151 @@ def load_source_tokens(train_dir: str):
         raw = np.fromfile(os.path.join(train_dir, "offsets.bin"), dtype=np.int64)
         offs = np.stack([raw[:-1], raw[1:]], axis=1) if raw.ndim == 1 else raw
     return toks, offs
+
+
+def load_source_tokens_ddp(
+    train_dir: str,
+    src_tok_path: str,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    max_docs: int = 0,
+):
+    """Load `(toks, offs, tmp_dir)` from `tokens.bin` when present, or build a bit-exact DDP fallback from `sessions.jsonl(.gz)`."""
+    bin_p = os.path.join(train_dir, "tokens.bin")
+    npy_p = os.path.join(train_dir, "offsets.npy")
+    obin_p = os.path.join(train_dir, "offsets.bin")
+    if os.path.isfile(bin_p) and (os.path.isfile(npy_p) or os.path.isfile(obin_p)):
+        toks, offs = load_source_tokens(train_dir)
+        return toks, offs, None
+
+    gz_p = os.path.join(train_dir, "sessions.jsonl.gz")
+    raw_p = os.path.join(train_dir, "sessions.jsonl")
+    sess_p = gz_p if os.path.isfile(gz_p) else raw_p
+    if not os.path.isfile(sess_p):
+        raise FileNotFoundError(f"Neither tokens.bin nor sessions.jsonl(.gz) found in {train_dir!r}")
+
+    fb_box = [tempfile.mkdtemp(prefix=f"src_toks_j{_JOB_UID}_") if rank == 0 else None]
+    if use_ddp:
+        dist.broadcast_object_list(fb_box, src=0)
+    fb_dir = fb_box[0]
+
+    from tokenizers import Tokenizer as _HFTokenizer
+
+    hf_tok = _HFTokenizer.from_file(src_tok_path)
+    eos_src = hf_tok.token_to_id("<|end_of_text|>")
+    if eos_src is None:
+        eos_src = 128001
+
+    sh_tok_p = os.path.join(fb_dir, f"sh_{rank}.tok.bin")
+    sh_meta_p = os.path.join(fb_dir, f"sh_{rank}.meta.npy")
+    doc_ids_loc = []
+    doc_lens_loc = []
+    batch_ids = []
+    batch_texts = []
+
+    def _flush_batch(fout_b):
+        if not batch_texts:
+            return
+        encs = hf_tok.encode_batch(batch_texts, add_special_tokens=False)
+        for d_idx, enc_obj in zip(batch_ids, encs):
+            arr = np.empty(len(enc_obj.ids) + 1, dtype=np.uint32)
+            if len(enc_obj.ids) > 0:
+                arr[:-1] = np.asarray(enc_obj.ids, dtype=np.uint32)
+            arr[-1] = np.uint32(eos_src)
+            fout_b.write(arr.tobytes())
+            doc_ids_loc.append(int(d_idx))
+            doc_lens_loc.append(int(arr.size))
+        batch_ids.clear()
+        batch_texts.clear()
+
+    open_fn = (lambda p: gzip.open(p, "rt", encoding="utf-8", errors="replace")) if sess_p.endswith(".gz") else (
+        lambda p: open(p, "r", encoding="utf-8", errors="replace")
+    )
+    with open(sh_tok_p, "wb") as fout_b, open_fn(sess_p) as fin_s:
+        for line_idx, line in enumerate(fin_s):
+            if int(max_docs) > 0 and line_idx >= int(max_docs):
+                break
+            if (line_idx % world) != rank:
+                continue
+            line_s = line.strip()
+            if not line_s:
+                continue
+            obj = json.loads(line_s)
+            txt = obj.get("text", "")
+            batch_ids.append(line_idx)
+            batch_texts.append(txt)
+            if len(batch_texts) >= 256:
+                _flush_batch(fout_b)
+        _flush_batch(fout_b)
+
+    meta_arr = np.zeros((len(doc_ids_loc), 2), dtype=np.int64)
+    if doc_ids_loc:
+        meta_arr[:, 0] = np.asarray(doc_ids_loc, dtype=np.int64)
+        meta_arr[:, 1] = np.asarray(doc_lens_loc, dtype=np.int64)
+    np.save(sh_meta_p, meta_arr)
+    if use_ddp:
+        dist.barrier()
+
+    err_box = [None]
+    if rank == 0:
+        try:
+            metas = []
+            shard_mm = []
+            for r in range(world):
+                m_r = np.load(os.path.join(fb_dir, f"sh_{r}.meta.npy"))
+                metas.append(m_r)
+                tot_r = int(m_r[:, 1].sum()) if len(m_r) > 0 else 0
+                mm_r = (
+                    np.memmap(os.path.join(fb_dir, f"sh_{r}.tok.bin"), dtype=np.uint32, mode="r", shape=(tot_r,))
+                    if tot_r > 0
+                    else np.zeros((0,), dtype=np.uint32)
+                )
+                shard_mm.append(mm_r)
+
+            n_docs = sum(len(m_r) for m_r in metas)
+            tot_toks = sum(int(m_r[:, 1].sum()) for m_r in metas if len(m_r) > 0)
+            out_bin_p = os.path.join(fb_dir, "tokens.bin")
+            out_npy_p = os.path.join(fb_dir, "offsets.npy")
+            out_mm = np.memmap(out_bin_p, dtype=np.uint32, mode="w+", shape=(max(1, tot_toks),))
+            offs_out = np.zeros((n_docs, 2), dtype=np.int64)
+
+            rec_list = []
+            for r, m_r in enumerate(metas):
+                pos_r = 0
+                for k in range(len(m_r)):
+                    d_i = int(m_r[k, 0])
+                    l_i = int(m_r[k, 1])
+                    rec_list.append((d_i, r, pos_r, l_i))
+                    pos_r += l_i
+            rec_list.sort(key=lambda t: t[0])
+
+            cur_o = 0
+            for out_idx, (_, r, pos_r, l_i) in enumerate(rec_list):
+                if l_i > 0:
+                    out_mm[cur_o:cur_o + l_i] = shard_mm[r][pos_r:pos_r + l_i]
+                offs_out[out_idx, 0] = cur_o
+                offs_out[out_idx, 1] = cur_o + l_i
+                cur_o += l_i
+            out_mm.flush()
+            del out_mm, shard_mm
+            np.save(out_npy_p, offs_out)
+            for r in range(world):
+                for p_rm in (os.path.join(fb_dir, f"sh_{r}.tok.bin"), os.path.join(fb_dir, f"sh_{r}.meta.npy")):
+                    try:
+                        os.remove(p_rm)
+                    except OSError:
+                        pass
+            print(f"[source-fallback] encoded {n_docs} sessions ({tot_toks:,} src tokens) from {os.path.basename(sess_p)}", flush=True)
+        except Exception as fb_exc:
+            traceback.print_exc()
+            err_box = [repr(fb_exc)]
+    if use_ddp:
+        dist.broadcast_object_list(err_box, src=0)
+    if err_box[0] is not None:
+        raise RuntimeError(f"sessions.jsonl fallback failed: {err_box[0]}")
+    toks, offs = load_source_tokens(fb_dir)
+    return toks, offs, fb_dir
 
 
 def _gpt2_unicode_to_byte() -> dict[str, int]:
@@ -2306,17 +2457,141 @@ def calibrate_ensemble_split_b(
     return out_ws, out_ts, out_beta, cal_info
 
 
+@torch.no_grad()
+def calibrate_single_2dlp_split_b(
+    z_b: torch.Tensor,
+    tg_b: torch.Tensor,
+    bb_b: torch.Tensor,
+    do_b: torch.Tensor,
+    bias_vec: torch.Tensor | None,
+    device: torch.device,
+    rank: int,
+    use_ddp: bool,
+) -> tuple[float, float, float, dict]:
+    """Session-disjoint 2-fold OOS `2D_LP (alpha, beta)` Split-B calibration (`alpha*(W@h) + beta*b == alpha*z + (beta-alpha)*b`)."""
+    alphas = [0.91, 0.94, 0.96, 0.98, 1.00, 1.02, 1.04, 1.06, 1.08, 1.11, 1.14]
+    deltas = [-0.15, -0.10, -0.05, 0.00, 0.05, 0.10, 0.15] if bias_vec is not None else [0.00]
+    grid = []
+    diag_indices = []
+    id_idx = 0
+    for a in alphas:
+        for dlt in deltas:
+            idx_g = len(grid)
+            if abs(dlt) < 1e-9:
+                diag_indices.append(idx_g)
+                if abs(a - 1.00) < 1e-9:
+                    id_idx = idx_g
+            grid.append((float(a), float(a + dlt), float(dlt)))
+    G = len(grid)
+
+    nll_fold = torch.zeros((G, 2), dtype=torch.float64, device=device)
+    bytes_fold = torch.zeros((2,), dtype=torch.float64, device=device)
+
+    M_loc = int(z_b.shape[0])
+    b_row = bias_vec.detach().to(device=device, dtype=torch.float32).reshape(1, -1) if bias_vec is not None else None
+    if M_loc > 0:
+        for f_id in (0, 1):
+            f_mask = (do_b == f_id)
+            n_f = int(f_mask.sum().item())
+            if n_f <= 0:
+                continue
+            bytes_fold[f_id] = float(bb_b[f_mask].to(torch.float64).sum().item())
+            idxs_f = torch.nonzero(f_mask, as_tuple=False).squeeze(-1)
+            for s0 in range(0, n_f, 1024):
+                sl = idxs_f[s0:min(n_f, s0 + 1024)]
+                z_ch = z_b[sl].to(device=device, dtype=torch.float32)
+                tg_ch = tg_b[sl].to(device=device, dtype=torch.long)
+                for g_i, (a_g, _, dlt_g) in enumerate(grid):
+                    if b_row is not None and abs(dlt_g) > 1e-9:
+                        logits_g = z_ch * a_g + b_row * dlt_g
+                    else:
+                        logits_g = z_ch * a_g
+                    lse_g = torch.logsumexp(logits_g, dim=-1)
+                    zt_g = logits_g.gather(1, tg_ch.unsqueeze(1)).squeeze(1)
+                    nll_fold[g_i, f_id] += (lse_g - zt_g).to(torch.float64).sum()
+
+    if use_ddp:
+        dist.all_reduce(nll_fold, op=dist.ReduceOp.SUM)
+        dist.all_reduce(bytes_fold, op=dist.ReduceOp.SUM)
+
+    tot_b = float((bytes_fold[0] + bytes_fold[1]).item())
+    if tot_b <= 0.0:
+        return 1.0, 1.0, 99.0, {"mode": "empty", "alpha": 1.0, "beta": 1.0}
+
+    alpha_out = 1.0
+    beta_out = 1.0
+    bpb_out = 99.0
+    mode_out = "identity"
+    info = {}
+    if rank == 0:
+        nll_np = nll_fold.cpu().numpy()
+        b0, b1 = float(bytes_fold[0].item()), float(bytes_fold[1].item())
+        tot_nll = nll_np[:, 0] + nll_np[:, 1]
+        base_bpb = float(tot_nll[id_idx] / (tot_b * _LN2))
+        bpb_out = base_bpb
+
+        diag_arr = np.asarray(diag_indices, dtype=np.int64)
+        if b0 > 0.0 and b1 > 0.0:
+            # Session-disjoint 2-fold OOS evaluation for 1D (`beta == alpha`) and 2D (`alpha, beta`)
+            g1_f0 = int(diag_arr[int(np.argmin(nll_np[diag_arr, 0]))])
+            g1_f1 = int(diag_arr[int(np.argmin(nll_np[diag_arr, 1]))])
+            oos_1d_bpb = float((nll_np[g1_f0, 1] + nll_np[g1_f1, 0]) / (tot_b * _LN2))
+
+            g2_f0 = int(np.argmin(nll_np[:, 0]))
+            g2_f1 = int(np.argmin(nll_np[:, 1]))
+            oos_2d_bpb = float((nll_np[g2_f0, 1] + nll_np[g2_f1, 0]) / (tot_b * _LN2))
+
+            if b_row is not None and oos_2d_bpb <= min(base_bpb, oos_1d_bpb) - 1e-4:
+                g_all2 = int(np.argmin(tot_nll))
+                a_lo, a_hi = sorted((grid[g2_f0][0], grid[g2_f1][0]))
+                b_lo, b_hi = sorted((grid[g2_f0][1], grid[g2_f1][1]))
+                alpha_out = float(min(max(grid[g_all2][0], a_lo), a_hi))
+                beta_out = float(min(max(grid[g_all2][1], b_lo), b_hi))
+                bpb_out = float(oos_2d_bpb)
+                mode_out = "2d_lp_oos"
+            elif oos_1d_bpb <= base_bpb - 1e-4:
+                g_all1 = int(diag_arr[int(np.argmin(tot_nll[diag_arr]))])
+                a_lo, a_hi = sorted((grid[g1_f0][0], grid[g1_f1][0]))
+                alpha_out = float(min(max(grid[g_all1][0], a_lo), a_hi))
+                beta_out = alpha_out
+                bpb_out = float(oos_1d_bpb)
+                mode_out = "1d_temp_oos"
+            info = {
+                "mode": mode_out,
+                "base_bpb": round(base_bpb, 6),
+                "oos_1d_bpb": round(oos_1d_bpb, 6),
+                "oos_2d_bpb": round(oos_2d_bpb, 6),
+                "alpha": round(alpha_out, 5),
+                "beta": round(beta_out, 5),
+            }
+        else:
+            g_all1 = int(diag_arr[int(np.argmin(tot_nll[diag_arr]))])
+            cand_1d = float(tot_nll[g_all1] / (tot_b * _LN2))
+            if base_bpb - cand_1d >= 1e-4:
+                alpha_out = float(grid[g_all1][0])
+                beta_out = alpha_out
+                bpb_out = cand_1d
+                mode_out = "1d_temp_singlefold"
+            info = {"mode": mode_out, "base_bpb": round(base_bpb, 6), "alpha": round(alpha_out, 5), "beta": round(beta_out, 5)}
+
+    bcast_box = [(alpha_out, beta_out, bpb_out, info) if rank == 0 else None]
+    if use_ddp:
+        dist.broadcast_object_list(bcast_box, src=0)
+    alpha_out, beta_out, bpb_out, info = bcast_box[0]
+    return float(alpha_out), float(beta_out), float(bpb_out), info
+
+
 # ==============================================================================
-# 7. CLI Configuration & Heterogeneous K=3 Member Specs (`exp11`: `[B][6h]`)
+# 7. CLI Configuration & Heterogeneous Member Specs (`exp12`: `[B][2.4h]` Single `Wide-12Lx1536D` + `K=2|3`)
 # ==============================================================================
 DEFAULT_EXTRA_MODE = "auto_groupb"
-DEFAULT_LAYERS = 16
-DEFAULT_SW_PATTERN = 4
-DEFAULT_FULL_LAYERS = "3,7,11,15"
-DEFAULT_BLEX_LAYERS = "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15"
-DEFAULT_ATTN_RES_BLOCK = 4
-DEFAULT_LOOP_START = 4
-DEFAULT_LOOP_END = 12
+DEFAULT_LAYERS = 12
+DEFAULT_SW_PATTERN = 6
+DEFAULT_FULL_LAYERS = "3,9"
+DEFAULT_BLEX_LAYERS = "1,2,4,5,7,8,10,11"
+DEFAULT_ATTN_RES_BLOCK = 3
+DEFAULT_LOOP_START = 3
+DEFAULT_LOOP_END = 9
 DEFAULT_LOOP_PASSES = 1
 
 
@@ -2477,14 +2752,19 @@ def build_member_specs(args) -> list[dict]:
     k_req = max(1, int(args.num_members))
     base_seed = int(args.seed)
     if k_req == 1:
-        bnd_t = _parse_int_tuple(args.boundary_layers)
+        L_m = int(args.layers)
+        bnd_t = tuple(x for x in _parse_int_tuple(args.boundary_layers) if 0 <= x < L_m)
+        full_t = tuple(x for x in _parse_int_tuple(args.full_layers) if 0 <= x < L_m)
+        if not full_t and L_m >= 2:
+            full_t = (max(0, L_m // 2 - 1), L_m - 1)
+        blex_t = tuple(x for x in _parse_int_tuple(args.blex_layers) if 0 <= x < L_m)
         return [
             dict(
-                name="m0_single",
+                name="m0_wide12_d1536_holodual_canond" if int(args.hidden) >= 1024 else "m0_single",
                 subdir="member_0",
                 frac=1.0,
                 seed=base_seed,
-                layers=int(args.layers),
+                layers=L_m,
                 hidden=int(args.hidden),
                 inter=int(args.inter),
                 heads=int(args.heads),
@@ -2493,8 +2773,8 @@ def build_member_specs(args) -> list[dict]:
                 attn_res_block=int(args.attn_res_block),
                 boundary_layers=(bnd_t if len(bnd_t) > 0 else None),
                 ar_reset_boundary=bool(args.ar_reset_boundary),
-                full_layers=_parse_int_tuple(args.full_layers),
-                blex_layers=_parse_int_tuple(args.blex_layers),
+                full_layers=full_t,
+                blex_layers=blex_t,
                 use_holo_dual=bool(args.use_holo_dual),
                 use_canon_d=bool(args.use_canon_d),
                 muon_lr=float(args.muon_lr),
@@ -2506,14 +2786,14 @@ def build_member_specs(args) -> list[dict]:
             )
         ]
 
-    # Miniature K=3 heterogeneous smoke spec when `--hidden < 512` (default `--hidden` is `1024`)
+    # Miniature K=3 heterogeneous smoke spec when `--hidden < 512`
     if int(args.hidden) < 512:
         tiny_k3 = [
             dict(
-                name="m0_tiny_holodual", subdir="member_0", frac=0.36, seed=base_seed,
+                name="m0_tiny_holodual_canond", subdir="member_0", frac=0.36, seed=base_seed,
                 layers=4, hidden=192, inter=512, heads=3, kv_heads=1, head_dim=64,
                 attn_res_block=2, boundary_layers=(0, 2), ar_reset_boundary=False,
-                full_layers=(1, 3), blex_layers=(1, 3), use_holo_dual=True, use_canon_d=False,
+                full_layers=(1, 3), blex_layers=(1, 3), use_holo_dual=True, use_canon_d=True,
                 muon_lr=0.012, adam_lr=0.005,
                 extra_start_frac=0.10, extra_end_frac=0.73, anneal_start=0.66, win_prop_alpha=0.15,
             ),
@@ -2526,10 +2806,10 @@ def build_member_specs(args) -> list[dict]:
                 extra_start_frac=0.12, extra_end_frac=0.75, anneal_start=0.68, win_prop_alpha=0.18,
             ),
             dict(
-                name="m2_tiny_denseve", subdir="member_2", frac=0.32, seed=base_seed + 2027,
-                layers=6, hidden=128, inter=384, heads=2, kv_heads=2, head_dim=64,
-                attn_res_block=2, boundary_layers=(0, 2, 4), ar_reset_boundary=True,
-                full_layers=(1, 5), blex_layers=(0, 1, 2, 3, 4, 5), use_holo_dual=False, use_canon_d=False,
+                name="m2_tiny_gqa3_canond", subdir="member_2", frac=0.32, seed=base_seed + 2027,
+                layers=4, hidden=128, inter=384, heads=2, kv_heads=2, head_dim=64,
+                attn_res_block=2, boundary_layers=(0, 2), ar_reset_boundary=False,
+                full_layers=(1, 3), blex_layers=(0, 1, 2, 3), use_holo_dual=False, use_canon_d=True,
                 muon_lr=0.013, adam_lr=0.005,
                 extra_start_frac=0.14, extra_end_frac=0.77, anneal_start=0.70, win_prop_alpha=0.12,
             ),
@@ -2540,14 +2820,14 @@ def build_member_specs(args) -> list[dict]:
             s["frac"] = s["frac"] / ft_sum
         return sel_t
 
-    # Canonical K=3 heterogeneous 1-pass DCT-FA3 Inkling ensemble (`#1 Wide-12L HoloDual` + `#2 Wide-12L b=6 Canon-D` + `16L GQA=3 DenseVE`)
-    lr_scale_mult = float(args.muon_lr) / 0.0145
-    ad_scale_mult = float(args.adam_lr) / 0.0056
+    # Canonical K=3 heterogeneous 1-pass DCT-FA3 Wide-12L Inkling ensemble (`12Lx1536 HoloDual+CanonD` + `12Lx1280 b=6 CanonD` + `12Lx1152 GQA=3 NoReset CanonD`)
+    lr_scale_mult = float(args.muon_lr) / 0.0101
+    ad_scale_mult = float(args.adam_lr) / 0.0040
     k3_specs = [
         dict(
-            name="m0_wide12_d1536_holodual",
+            name="m0_wide12_d1536_holodual_canond",
             subdir="member_0",
-            frac=0.36,
+            frac=0.37,
             seed=base_seed,
             layers=12,
             hidden=1536,
@@ -2561,7 +2841,7 @@ def build_member_specs(args) -> list[dict]:
             full_layers=(3, 9),
             blex_layers=(1, 2, 4, 5, 7, 8, 10, 11),
             use_holo_dual=True,
-            use_canon_d=False,
+            use_canon_d=True,
             muon_lr=round(0.0101 * lr_scale_mult, 6),
             adam_lr=round(0.0040 * ad_scale_mult, 6),
             extra_start_frac=0.10,
@@ -2595,23 +2875,23 @@ def build_member_specs(args) -> list[dict]:
             win_prop_alpha=0.18,
         ),
         dict(
-            name="m2_deep16_d1152_gqa3_denseve",
+            name="m2_wide12_d1152_b4_gqa3_canond",
             subdir="member_2",
-            frac=0.32,
+            frac=0.31,
             seed=base_seed + 2027,
-            layers=16,
+            layers=12,
             hidden=1152,
             inter=3584,
             heads=18,
             kv_heads=6,
             head_dim=64,
             attn_res_block=4,
-            boundary_layers=(0, 4, 8, 12),
-            ar_reset_boundary=True,
-            full_layers=(1, 5, 9, 13),
-            blex_layers=tuple(range(16)),
+            boundary_layers=(0, 4, 8),
+            ar_reset_boundary=False,
+            full_layers=(3, 9),
+            blex_layers=tuple(range(12)),
             use_holo_dual=False,
-            use_canon_d=False,
+            use_canon_d=True,
             muon_lr=round(0.0120 * lr_scale_mult, 6),
             adam_lr=round(0.0048 * ad_scale_mult, 6),
             extra_start_frac=0.14,
@@ -2629,26 +2909,26 @@ def build_member_specs(args) -> list[dict]:
 
 def parse_args():
     ap = argparse.ArgumentParser(
-        description="Group B [B][2.4h] K=2 Heterogeneous 1-Pass DCT-FA3 Wide-12L Inkling 2 Mini Ensemble (HoloDual + Canon-D) + Data v3 Trainer"
+        description="Group B [B][2.4h] Single Wide-12Lx1536D 1-Pass DCT-FA3 Inkling 2 Mini Super-Trunk (HoloDual + NoReset + Canon-D) + Data v3 Trainer"
     )
     ap.add_argument("--data", type=str, required=True)
     ap.add_argument("--out", type=str, required=True)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--num_members", type=int, default=2)
-    # Single-member (`--num_members 1`) override flags
-    ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--inter", type=int, default=4096)
+    ap.add_argument("--num_members", type=int, default=1)
+    # Single-member (`--num_members 1`) Wide-12Lx1536D (`447+439+453`) Super-Trunk defaults
+    ap.add_argument("--hidden", type=int, default=1536)
+    ap.add_argument("--inter", type=int, default=4608)
     ap.add_argument("--layers", type=int, default=DEFAULT_LAYERS)
-    ap.add_argument("--heads", type=int, default=16)
+    ap.add_argument("--heads", type=int, default=24)
     ap.add_argument("--kv_heads", type=int, default=4)
     ap.add_argument("--head_dim", type=int, default=64)
     ap.add_argument("--sliding_window", type=int, default=1024)
     ap.add_argument("--sliding_window_pattern", type=int, default=DEFAULT_SW_PATTERN)
     ap.add_argument("--full_layers", type=str, default=DEFAULT_FULL_LAYERS)
-    ap.add_argument("--boundary_layers", type=str, default="")
-    ap.add_argument("--ar_reset_boundary", type=int, default=1)
-    ap.add_argument("--use_holo_dual", type=int, default=0)
-    ap.add_argument("--use_canon_d", type=int, default=0)
+    ap.add_argument("--boundary_layers", type=str, default="0,3,6,9")
+    ap.add_argument("--ar_reset_boundary", type=int, default=0)
+    ap.add_argument("--use_holo_dual", type=int, default=1)
+    ap.add_argument("--use_canon_d", type=int, default=1)
     ap.add_argument("--fourier_rel_near", type=int, default=64)
     ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--attn_res_block", type=int, default=DEFAULT_ATTN_RES_BLOCK)
@@ -2687,8 +2967,8 @@ def parse_args():
     ap.add_argument("--args_lse0_alpha", type=float, default=64.0)
     ap.add_argument("--args_lse0_scale", type=float, default=1.0)
     ap.add_argument("--args_lse0_clip", type=float, default=12.0)
-    ap.add_argument("--muon_lr", type=float, default=0.0145)
-    ap.add_argument("--adam_lr", type=float, default=0.0056)
+    ap.add_argument("--muon_lr", type=float, default=0.0101)
+    ap.add_argument("--adam_lr", type=float, default=0.0040)
     ap.add_argument("--fast_adam_lr_scale", type=float, default=2.0)
     ap.add_argument("--canon_d_lr_scale", type=float, default=3.0)
     ap.add_argument("--emb_wd", type=float, default=0.04)
@@ -2737,11 +3017,11 @@ def parse_args():
     ap.add_argument("--sub10_proxy", type=int, default=0)
     ap.add_argument("--extra_mode", type=str, default=DEFAULT_EXTRA_MODE)
     ap.add_argument("--extra_dir", type=str, default="")
-    ap.add_argument("--extra_start_frac", type=float, default=0.12)
+    ap.add_argument("--extra_start_frac", type=float, default=0.10)
     ap.add_argument("--extra_end_frac", type=float, default=0.75)
     ap.add_argument("--extra_e_lo", type=float, default=0.95)
     ap.add_argument("--extra_e_hi", type=float, default=2.10)
-    # Post-Cooldown SWA / Power-EMA + 2-Stage Split-B Ensemble Calibration + `[B][6h]` (`20,880 s` train wall) Cap
+    # Post-Cooldown SWA / Blend50 / Power-EMA + 2-Fold OOS Split-B Calibration + `[B][2.4h]` (`8,460 s` train wall) Fast-Lane Cap
     ap.add_argument("--use_swa", type=int, default=1)
     ap.add_argument("--swa_start", type=float, default=0.84)
     ap.add_argument("--swa_every", type=int, default=8)
@@ -2755,7 +3035,7 @@ def parse_args():
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--compile", type=int, default=1)
-    ap.add_argument("--wall_budget_s", type=float, default=8280.0)
+    ap.add_argument("--wall_budget_s", type=float, default=8460.0)
     ap.add_argument("--post_reserve_s", type=float, default=100.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--log_every", type=int, default=25)
@@ -2861,6 +3141,7 @@ def main():
     np.random.seed(args.seed)
 
     retok_tmp_dir = None
+    src_fallback_dir = None
     extra_shard_dir = None
     extra_proc = None
     ex_log_f = None
@@ -2870,7 +3151,9 @@ def main():
         num_members_target = len(member_specs)
 
         train_dir, src_tok_path = resolve_train_dir_and_tok(args.data)
-        src_toks, src_offs_full = load_source_tokens(train_dir)
+        src_toks, src_offs_full, src_fallback_dir = load_source_tokens_ddp(
+            train_dir, src_tok_path, rank, world, use_ddp, max_docs=int(args.max_docs)
+        )
         n_src_total = len(src_offs_full)
         n_src_use = min(n_src_total, int(args.max_docs)) if int(args.max_docs) > 0 else n_src_total
         src_offs = src_offs_full[:n_src_use]
@@ -4084,7 +4367,7 @@ def main():
             if bool(args.use_pema) and opt.pema_count == 0 and step >= 2:
                 opt.update_pema(gamma=float(args.pema_gamma))
 
-            # Member Post-Loop Split-A 5-Way Checkpoint Tournament (`{raw_final, plain_swa, sph_swa, sph_pema, half_pema}`)
+            # Member Post-Loop Split-A 6-Way Checkpoint Tournament (`{raw_final, plain_swa, sph_swa, sph_blend50, sph_pema, half_pema}`, `1e-4` margin)
             t_post0 = time.perf_counter()
             eval_mw = int(args.eval_max_wins)
             opt.sync_fp32_to_model()
@@ -4095,7 +4378,7 @@ def main():
             )
             cand_scores["raw_final"] = round(raw_bpb, 6)
             best_name = "raw_final"
-            best_bpb = raw_bpb
+            best_bpb = raw_bpb - 1e-4
 
             if opt.swa_count > 0:
                 if opt.sync_swa_to_model(spherical=False):
@@ -4116,6 +4399,15 @@ def main():
                     if bpb_sswa < best_bpb:
                         best_bpb = bpb_sswa
                         best_name = "sph_swa"
+                if opt.sync_half_swa_to_model(spherical=True):
+                    bpb_bswa, _ = eval_static_val_bpb(
+                        model, ctok, toks, cats_mmap, offs, val_docs_a, device, rank, world, use_ddp,
+                        seq_len=T_final, fixed_N_loc=max_local_toks, max_wins=eval_mw,
+                    )
+                    cand_scores["sph_blend50"] = round(bpb_bswa, 6)
+                    if bpb_bswa < best_bpb:
+                        best_bpb = bpb_bswa
+                        best_name = "sph_blend50"
 
             if opt.pema_count > 0:
                 if opt.sync_pema_to_model(spherical=True):
@@ -4137,6 +4429,9 @@ def main():
                         best_bpb = bpb_hpema
                         best_name = "half_pema"
 
+            if best_name == "raw_final":
+                best_bpb = raw_bpb
+
             win_box = [best_name if rank == 0 else None]
             if use_ddp:
                 dist.broadcast_object_list(win_box, src=0)
@@ -4145,6 +4440,8 @@ def main():
                 opt.sync_swa_to_model(spherical=False)
             elif chosen_ckpt == "sph_swa":
                 opt.sync_swa_to_model(spherical=True)
+            elif chosen_ckpt == "sph_blend50":
+                opt.sync_half_swa_to_model(spherical=True)
             elif chosen_ckpt == "sph_pema":
                 opt.sync_pema_to_model(spherical=True)
             elif chosen_ckpt == "half_pema":
@@ -4162,35 +4459,29 @@ def main():
             )
 
             if num_members_target == 1:
-                best_tau = 1.0
+                best_alpha = 1.0
+                best_beta = 1.0
+                cal_single_info = {"mode": "disabled", "alpha": 1.0, "beta": 1.0}
                 val_b_bpb = best_bpb
                 val_b_bytes = 0
-                if bool(args.temp_cal) and len(val_docs_b) > 0:
-                    tau_grid = [0.88, 0.91, 0.94, 0.96, 0.98, 1.00, 1.02, 1.04, 1.07, 1.10]
-                    tau_bpbs, val_b_bytes = eval_static_val_bpb(
-                        model, ctok, toks, cats_mmap, offs, val_docs_b, device, rank, world, use_ddp,
-                        seq_len=T_final, fixed_N_loc=max_local_toks, taus=tau_grid, max_wins=eval_mw,
+                if len(val_docs_b) > 0:
+                    z_b1, tg_b1, bb_b1, do_b1, base_b1_bpb, val_b_bytes = collect_split_b_member_logits(
+                        model, ctok, toks, cats_mmap, offs, val_docs_b,
+                        device, rank, world, use_ddp,
+                        seq_len=T_final, fixed_N_loc=max_local_toks, max_wins=eval_mw,
                     )
-                    if rank == 0:
-                        base_idx = tau_grid.index(1.00)
-                        base_b_bpb = tau_bpbs[base_idx]
-                        min_idx = int(np.argmin(tau_bpbs))
-                        if base_b_bpb - tau_bpbs[min_idx] >= 0.0001:
-                            best_tau = float(tau_grid[min_idx])
-                            val_b_bpb = float(tau_bpbs[min_idx])
-                        else:
-                            best_tau = 1.0
-                            val_b_bpb = float(base_b_bpb)
-                    tau_t = torch.tensor([best_tau, val_b_bpb], dtype=torch.float32, device=device)
-                    if use_ddp:
-                        dist.broadcast(tau_t, src=0)
-                    best_tau = float(tau_t[0].item())
-                    val_b_bpb = float(tau_t[1].item())
-                    if abs(best_tau - 1.0) > 1e-6:
-                        with torch.no_grad():
-                            model.lm_head.weight.mul_(1.0 / best_tau)
-                            if model.lm_head.bias is not None:
-                                model.lm_head.bias.mul_(1.0 / best_tau)
+                    val_b_bpb = float(base_b1_bpb)
+                    if bool(args.temp_cal):
+                        best_alpha, best_beta, val_b_bpb, cal_single_info = calibrate_single_2dlp_split_b(
+                            z_b1, tg_b1, bb_b1, do_b1, model.lm_head.bias, device, rank, use_ddp
+                        )
+                        if abs(best_alpha - 1.0) > 1e-6 or abs(best_beta - 1.0) > 1e-6:
+                            with torch.no_grad():
+                                model.lm_head.weight.mul_(best_alpha)
+                                if model.lm_head.bias is not None:
+                                    model.lm_head.bias.mul_(best_beta)
+                    del z_b1, tg_b1, bb_b1, do_b1
+                best_tau = round(1.0 / max(1e-6, best_alpha), 5)
                 post_s = time.perf_counter() - t_post0
                 mem_gap_bpb = val_b_bpb - seen_train_bpb
                 if rank == 0:
@@ -4208,6 +4499,7 @@ def main():
                                 "split_a_scores": cand_scores,
                                 "split_a_bytes": int(val_a_bytes),
                                 "best_tau": round(best_tau, 4),
+                                "cal_2d_lp": cal_single_info,
                                 "val_split_b_bpb": round(val_b_bpb, 6),
                                 "split_b_bytes": int(val_b_bytes),
                                 "seen_train_bpb": round(seen_train_bpb, 6),
@@ -4217,7 +4509,7 @@ def main():
                             }
                         )
                         print(
-                            f"[m0 post-loop] ckpt={chosen_ckpt} scores={cand_scores} tau*={best_tau:.3f} "
+                            f"[m0 post-loop] ckpt={chosen_ckpt} scores={cand_scores} cal={cal_single_info} "
                             f"val_splitB_bpb={val_b_bpb:.5f} mem_gap={mem_gap_bpb:+.5f} post_s={post_s:.1f}s",
                             flush=True,
                         )
@@ -4438,6 +4730,8 @@ def main():
                 pass
         if rank == 0 and retok_tmp_dir and os.path.isdir(retok_tmp_dir):
             shutil.rmtree(retok_tmp_dir, ignore_errors=True)
+        if rank == 0 and src_fallback_dir and os.path.isdir(src_fallback_dir):
+            shutil.rmtree(src_fallback_dir, ignore_errors=True)
         if use_ddp and dist.is_initialized():
             dist.destroy_process_group()
 

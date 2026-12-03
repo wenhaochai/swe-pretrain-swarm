@@ -26,6 +26,16 @@ import os
 import re
 import sys
 
+if os.environ.get("_NANOTB_PER_RANK_JIT") != "1":
+    _SCORE_JIT = f"/tmp/nanotb_score_jit_{os.getpid()}"
+    for _sub in ("tmp", "inductor", "triton", "torch_ext"):
+        os.makedirs(f"{_SCORE_JIT}/{_sub}", mode=0o755, exist_ok=True)
+    os.environ["TMPDIR"] = f"{_SCORE_JIT}/tmp"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_SCORE_JIT}/inductor"
+    os.environ["TRITON_CACHE_DIR"] = f"{_SCORE_JIT}/triton"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_SCORE_JIT}/torch_ext"
+    os.environ["_NANOTB_PER_RANK_JIT"] = "1"
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -1803,9 +1813,10 @@ class _M:
             return self.tok.decode(ids)
         return self.tok.decode([int(i) for i in ids], skip_special_tokens=False)
 
+    @torch.inference_mode(False)
     @torch.no_grad()
     def logits(self, ids: torch.Tensor):
-        ids = ids.to(self.device, dtype=torch.long)
+        ids = ids.clone().to(self.device, dtype=torch.long)
         B, T = ids.shape
         assert T <= self.context
         cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
@@ -1820,7 +1831,8 @@ class _M:
             elif w.dtype == torch.bfloat16:
                 W_bf16 = w
             else:
-                key = (w.data_ptr(), w._version, torch.bfloat16)
+                _ver = -1 if w.is_inference() else w._version
+                key = (w.data_ptr(), _ver, torch.bfloat16)
                 if self._head_cast_key != key:
                     self._head_cast = w.to(torch.bfloat16).contiguous()
                     self._head_cast_key = key
@@ -1861,6 +1873,8 @@ _BF16_PRECAST_SUFFIXES = (
 )
 
 
+@torch.inference_mode(False)
+@torch.no_grad()
 def _load_inkling_ckpt(cfg_model: dict, ckpt_path: str, dev: torch.device, precast_bf16: bool) -> Inkling2Mini:
     with torch.device("meta"):
         model = Inkling2Mini(cfg_model)
@@ -1898,7 +1912,8 @@ class _EnsembleMember:
             return LEX.compose_vocab(w, hsr).to(torch.bfloat16).contiguous()
         if w.dtype == torch.bfloat16 and w.is_contiguous():
             return w
-        key = (w.data_ptr(), w._version, torch.bfloat16)
+        _ver = -1 if w.is_inference() else w._version
+        key = (w.data_ptr(), _ver, torch.bfloat16)
         if self._head_cast_key != key:
             self._head_cast = w.to(torch.bfloat16).contiguous()
             self._head_cast_key = key
@@ -1960,18 +1975,41 @@ class _EnsembleM:
             return self.tok.decode(ids)
         return self.tok.decode([int(i) for i in ids], skip_special_tokens=False)
 
+    @torch.inference_mode(False)
     @torch.no_grad()
     def logits(self, ids: torch.Tensor):
-        ids = ids.to(self.device, dtype=torch.long)
+        ids = ids.clone().to(self.device, dtype=torch.long)
         B, T = ids.shape
         assert T <= self.context
-        if len(self.members) == 1 and abs(self.inv_temps[0] - 1.0) <= 1e-7:
-            m0 = self.members[0]
-            return _M(m0.model, self.tok, self.device, self.context, num_passes=m0.num_passes).logits(ids)
-
         cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
         flat_ids = ids.reshape(-1)
         N = B * T
+        if len(self.members) == 1:
+            m0 = self.members[0]
+            h0 = m0.model.hidden(flat_ids, cu, mx, num_passes=m0.num_passes)
+            b0 = m0.model.lm_head.bias
+            tau0 = self.inv_temps[0]
+            if h0.is_cuda and h0.dtype == torch.bfloat16:
+                W_bf16 = m0.head_weight_bf16()
+                out0 = torch.empty((N, W_bf16.shape[0]), device=h0.device, dtype=torch.float32)
+                W_t0 = W_bf16.t()
+                b_f32 = b0.float() if b0 is not None else None
+                for i in range(0, N, 8192):
+                    j = min(N, i + 8192)
+                    torch.mm(h0[i:j], W_t0, out=out0[i:j], out_dtype=torch.float32)
+                    if b_f32 is not None:
+                        out0[i:j].add_(b_f32)
+                    if abs(tau0 - 1.0) > 1e-7:
+                        out0[i:j].mul_(tau0)
+                return out0.view(B, T, -1)
+            hsr0 = getattr(m0.model, "head_surface_rows", None)
+            W_f32 = LEX.compose_vocab(m0.model.lm_head.weight, hsr0).float() if hsr0 is not None else m0.model.lm_head.weight.float()
+            b_f32 = b0.float() if b0 is not None else None
+            out0 = F.linear(h0.float(), W_f32, b_f32)
+            if abs(tau0 - 1.0) > 1e-7:
+                out0 = out0 * tau0
+            return out0.view(B, T, -1)
+
         hiddens = [m.model.hidden(flat_ids, cu, mx, num_passes=m.num_passes) for m in self.members]
         V = int(self.members[0].model.lm_head.weight.shape[0])
         out = torch.empty((N, V), device=self.device, dtype=torch.float32)
@@ -2038,6 +2076,8 @@ class _EnsembleM:
         return out.view(B, T, V)
 
 
+@torch.inference_mode(False)
+@torch.no_grad()
 def load(out_dir: str, device, num_passes=None):
     dev = torch.device(device)
     precast_bf16 = (dev.type == "cuda") or (os.environ.get("NANOTB_CPU_BF16_TEST", "0") == "1")
