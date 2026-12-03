@@ -1,5 +1,5 @@
-Hypothesis #8b2be2f: one stock extra producer phase dominates serial CPU service time on both rank panels.
-Last official job 2: queued v1 control; next official dispatch is the prepared v2 control, not this profile.
-Measure stock iterator, full encoding and selected-window tagging for 32 accepted records on each of two ranks.
-Result: read/filter largest at 49.2/48.7%, encoding 23.8/24.5%, tagging 27.0/26.7%; majority gate failed.
-Next: isolate read/decompress vs parse costs before modifying producer; keep official v2 control first.
+Hypothesis #85e7f62: reducing gzip read-ahead lowers stock read/filter time without changing documents.
+Last official job 2: superseded v1 control queued; next official run is the prepared stock v2 baseline.
+Profile raw-line, JSON and fast-filter time; compare 256KiB read-ahead vs stock on two rank panels.
+Require identical accepted documents/order and raw/owned row counts, time ratio <=0.90 on both panels.
+Next: run paired benchmark and publish result; no changes to either prepared v2 archive.
