@@ -1,0 +1,83 @@
+
+
+
+
+
+
+{
+  "rows": [
+    {
+      "seed": 4917,
+      "T": 16384,
+      "positions": 2048000,
+      "full": 668349,
+      "ref": [
+        32884,
+        176180
+      ],
+      "choice": [
+        38494,
+        222276
+      ],
+      "strict_alt_wins": 55,
+      "candidate_ties": 23,
+      "strict_ref_wins": 50,
+      "largest_share_of_gain": 0.05529338954860171
+    },
+    {
+      "seed": 4917,
+      "T": 32768,
+      "positions": 3670016,
+      "full": 668349,
+      "ref": [
+        59504,
+        346187
+      ],
+      "choice": [
+        63261,
+        383370
+      ],
+      "strict_alt_wins": 35,
+      "candidate_ties": 54,
+      "strict_ref_wins": 39,
+      "largest_share_of_gain": 0.11824621397166585
+    },
+    {
+      "seed": 4921,
+      "T": 16384,
+      "positions": 2015232,
+      "full": 597917,
+      "ref": [
+        33894,
+        177399
+      ],
+      "choice": [
+        39972,
+        220959
+      ],
+      "strict_alt_wins": 52,
+      "candidate_ties": 28,
+      "strict_ref_wins": 48,
+      "largest_share_of_gain": 0.09005197630847335
+    },
+    {
+      "seed": 4921,
+      "T": 32768,
+      "positions": 3375104,
+      "full": 597917,
+      "ref": [
+        57725,
+        306465
+      ],
+      "choice": [
+        63130,
+        344975
+      ],
+      "strict_alt_wins": 31,
+      "candidate_ties": 70,
+      "strict_ref_wins": 27,
+      "largest_share_of_gain": 0.10363201639530913
+    }
+  ],
+  "scope": "Epoch-zero unsharded native TRAIN geometry, categories 6/7, target selection uses training labels. Not held likelihood, wall time or Dev BPB."
+}

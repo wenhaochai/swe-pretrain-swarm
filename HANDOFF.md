@@ -1,5 +1,5 @@
-Native one-window crop rotation: preserve epoch-zero crop and every legal window per cycle; stride nearest half-cycle coprime to window count. Research only, same 128 TRAIN sessions.
-Compared at equal packed positions to adjacent rotation: 16K +6245/+27940 distinct argument targets after 2/4 epochs; 32K +17396/+15005. Passed all four coverage comparisons.
-Four-epoch retained fractions increased 68.82→73.00% (16K) and 90.73→92.98% (32K). Not evidence of lower neural BPB; no first-epoch difference or measured GPU exposure.
-Job 2 (own fixed Inkling 900 s reference) queued at 15:10 UTC Dec 3. No second dispatch. Next GPU screen remains native-heavy, not crop rotation.
-Validate official control score/time/checks and free slot before dispatch of the 900 s archive 907ef899bbd810d11d9a4c239872eb7331f3edf3581ead963190892fd8cd6138.
+Epoch-zero native two-choice crop: compare reference vs half-cycle-away eligible window and retain denser in argument targets; ties preserve reference. Fixed bins/positions.
+Prior and session-disjoint 128-row TRAIN panels gained +24.73/+23.49% argument targets at 16K and +10.09/+12.06% at 32K; both categories 6 and 7 rose in all four cases.
+31–55/128 sessions switched per condition; largest single-session share of gain 5.53–11.82%. Nonnegative total by construction; no timed overhead, held likelihood or Dev BPB measured.
+Job 2 (own 900 s fixed Inkling control) queued at 15:14 UTC Dec 3. Keep current native-heavy treatment first, no second GPU slot or recipe change from counts alone.
+Next: verify terminal control BPB/time/checks before dispatching staged 900 s archive 907ef899bbd810d11d9a4c239872eb7331f3edf3581ead963190892fd8cd6138.
