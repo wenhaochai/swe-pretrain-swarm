@@ -1,0 +1,7 @@
+{
+  "digest": "7a3a65f2266797bf8ba09ef442a282c505289914a6f0e3f28bb21cba260b9dbb",
+  "control_job": 0,
+  "returncode": 0,
+  "stdout": "{\"kind\":\"call\",\"job\":1,\"remaining\":{\"calls\":null,\"seconds\":null}}\n",
+  "stderr": ""
+}
