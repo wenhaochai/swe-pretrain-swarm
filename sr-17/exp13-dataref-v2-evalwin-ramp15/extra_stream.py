@@ -631,6 +631,12 @@ class ExtraWindowStream:
         require_think: bool = True,
         lang_sorted_stride: int = 2,
         n_workers: int = 2,
+        eval_aligned_win: bool = True,
+        ctx_hard_warmup: int = 128,
+        ctx_warmup: int = 2048,
+        ctx_ramp_min: float = 0.25,
+        win_qmc_pow: float = 1.25,
+        win_qmc_eps: float = 0.05,
     ):
         self.train_dir = train_dir
         self.extra_dir = os.path.join(train_dir, "extra")
@@ -646,6 +652,12 @@ class ExtraWindowStream:
         self.require_tool_call = True
         self.lang_sorted_stride = max(1, int(lang_sorted_stride))
         self.exclude_repos = set(exclude_repos_canon or ())
+        self.eval_aligned_win = bool(eval_aligned_win)
+        self.ctx_hard_warmup = max(0, int(ctx_hard_warmup))
+        self.ctx_warmup = max(0, int(ctx_warmup))
+        self.ctx_ramp_min = float(max(0.02, min(1.0, float(ctx_ramp_min))))
+        self.win_qmc_pow = float(max(0.0, float(win_qmc_pow)))
+        self.win_qmc_eps = float(max(1e-4, float(win_qmc_eps)))
 
         self._subset_weights = []
         self._subset_paths = {}
@@ -868,6 +880,12 @@ class ExtraWindowStream:
                 "require_think": self.require_think,
                 "require_tool_call": self.require_tool_call,
                 "lang_sorted_stride": self.lang_sorted_stride,
+                "eval_aligned_win": self.eval_aligned_win,
+                "ctx_hard_warmup": self.ctx_hard_warmup,
+                "ctx_warmup": self.ctx_warmup,
+                "ctx_ramp_min": self.ctx_ramp_min,
+                "win_qmc_pow": self.win_qmc_pow,
+                "win_qmc_eps": self.win_qmc_eps,
                 "shared_tok_path": shared_tok_path,
             }
             cfg_path = os.path.join(self._mmap_dir, f"worker_cfg_w{wid}.pkl")
@@ -938,7 +956,7 @@ class ExtraWindowStream:
             if int(slot_t[slot]) == T:
                 ids_1d = w["ids_ring"][slot, :T].astype(np.int64)
                 cats_1d = w["cats_ring"][slot, :T].copy()
-                elig_1d = w["elig_ring"][slot, :T].astype(bool)
+                elig_1d = w["elig_ring"][slot, :T].copy()
                 ctrl[_CTRL_READ_SEQ] = r_seq + 1
                 self.wins_popped += 1
                 return ids_1d, cats_1d, elig_1d
@@ -1178,6 +1196,32 @@ def _worker_entry(cfg_path: str) -> None:
     doc_seq = wid * 1000003
     ctrl[_CTRL_READY] = 1
 
+    eval_aligned_win = bool(cfg.get("eval_aligned_win", True))
+    cfg_hard_warm = max(0, int(cfg.get("ctx_hard_warmup", 128)))
+    cfg_warm = max(0, int(cfg.get("ctx_warmup", 2048)))
+    cfg_ramp_min = float(max(0.02, min(1.0, float(cfg.get("ctx_ramp_min", 0.25)))))
+    cfg_qmc_pow = float(max(0.0, float(cfg.get("win_qmc_pow", 1.25))))
+    cfg_qmc_eps = float(max(1e-4, float(cfg.get("win_qmc_eps", 0.05))))
+    ramp_elig_cache = {}
+
+    def _cropped_elig_u8(T: int) -> np.ndarray:
+        out = ramp_elig_cache.get(T)
+        if out is not None:
+            return out
+        arr = np.zeros(T, dtype=np.uint8)
+        h_toks = min(cfg_hard_warm, max(1, T // 8))
+        r_toks = min(max(h_toks, cfg_warm), max(h_toks, T // 4))
+        h_end = min(T, 1 + h_toks)
+        r_end = min(T, 1 + r_toks)
+        if r_end > h_end:
+            arr[h_end:r_end] = np.rint(
+                np.linspace(cfg_ramp_min * 255.0, 255.0, r_end - h_end, endpoint=False)
+            ).astype(np.uint8)
+        if r_end < T:
+            arr[r_end:T] = 255
+        ramp_elig_cache[T] = arr
+        return arr
+
     try:
         while not _should_stop():
             w_seq = int(ctrl[_CTRL_WRITE_SEQ])
@@ -1204,17 +1248,67 @@ def _worker_entry(cfg_path: str) -> None:
             doc_seq += 1
 
             if L >= T:
+                full_cats = _tag_doc_slice(ids, 0, L)
                 if L == T:
-                    off = 0
+                    w_ids = ids[:T].astype(ids_dtype, copy=False)
+                    w_cats = full_cats
+                    w_elig = np.full(T, 255, dtype=np.uint8)
+                elif not eval_aligned_win:
+                    warm_leg = min(max(0, cfg_warm), T // 4)
+                    stride_leg = max(1, T - warm_leg)
+                    n_win = (L - T + stride_leg - 1) // stride_leg + 1
+                    u0 = ((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0
+                    w_sel = min(n_win - 1, int(u0 * n_win))
+                    lo_s = 0 if w_sel == 0 else ((L - T) if (w_sel == n_win - 1) else (w_sel * stride_leg))
+                    w_ids = ids[lo_s : lo_s + T].astype(ids_dtype, copy=False)
+                    w_cats = full_cats[lo_s : lo_s + T].copy()
+                    w_elig = np.full(T, 255, dtype=np.uint8)
+                    if w_sel > 0 and warm_leg > 0:
+                        w_elig[:warm_leg] = 0
                 else:
-                    phase = ((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0
-                    off = int(phase * (L - T))
-                w_ids = ids[off : off + T].astype(ids_dtype, copy=False)
-                w_cats = _tag_doc_slice(ids, off, off + T)
-                w_elig = np.ones(T, dtype=np.uint8)
-                if off > 0:
-                    sf = min(2048, T // 4)
-                    w_elig[:sf] = 0
+                    L_sub = max(1, T - 1)
+                    S_sub = max(1, L_sub // 2)
+                    n_win = (L - L_sub + S_sub - 1) // S_sub + 1
+                    h_toks = min(cfg_hard_warm, max(1, T // 8))
+                    if cfg_qmc_pow > 0.0:
+                        ps_arg = np.empty(L + 1, dtype=np.int32)
+                        ps_arg[0] = 0
+                        np.cumsum(
+                            (2 * (full_cats == 6) + (full_cats == 7)).astype(np.int32),
+                            out=ps_arg[1:],
+                        )
+                        masses = np.empty(n_win, dtype=np.float64)
+                        for w_i in range(n_win):
+                            if w_i == 0:
+                                st_i, en_i = 1, T
+                            elif w_i == n_win - 1:
+                                st_i, en_i = (L - L_sub) + h_toks, L
+                            else:
+                                lo_i = w_i * S_sub
+                                st_i, en_i = lo_i + h_toks, lo_i + L_sub
+                            m_i = float(ps_arg[en_i] - ps_arg[st_i]) if en_i > st_i else 0.0
+                            masses[w_i] = (m_i ** cfg_qmc_pow) if m_i > 0.0 else 0.0
+                        mean_m = max(1.0, float(masses.mean()))
+                        probs = masses + cfg_qmc_eps * mean_m
+                        probs /= probs.sum()
+                        cdf = np.cumsum(probs)
+                        u0 = ((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0
+                        w_sel = min(n_win - 1, int(np.searchsorted(cdf, u0, side="right")))
+                    else:
+                        u0 = ((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0
+                        w_sel = min(n_win - 1, int(u0 * n_win))
+                    if w_sel == 0:
+                        w_ids = ids[:T].astype(ids_dtype, copy=False)
+                        w_cats = full_cats[:T].copy()
+                        w_elig = np.full(T, 255, dtype=np.uint8)
+                    else:
+                        lo_s = (L - L_sub) if (w_sel == n_win - 1) else (w_sel * S_sub)
+                        w_ids = np.empty(T, dtype=ids_dtype)
+                        w_ids[0] = bos_id
+                        w_ids[1:] = ids[lo_s : lo_s + L_sub]
+                        w_cats = np.zeros(T, dtype=np.uint8)
+                        w_cats[1:] = full_cats[lo_s : lo_s + L_sub]
+                        w_elig = _cropped_elig_u8(T)
                 if not _emit_ring_window(w_ids, w_cats, w_elig, T):
                     break
             else:
@@ -1238,7 +1332,7 @@ def _worker_entry(cfg_path: str) -> None:
                 p0 = pack_pos[best_b]
                 pack_ids[best_b][p0 : p0 + L] = ids
                 pack_cats[best_b][p0 : p0 + L] = cats
-                pack_elig[best_b][p0 : p0 + L] = 1
+                pack_elig[best_b][p0 : p0 + L] = 255
                 p1 = p0 + L
                 pack_pos[best_b] = p1
                 if p1 >= T - 512:

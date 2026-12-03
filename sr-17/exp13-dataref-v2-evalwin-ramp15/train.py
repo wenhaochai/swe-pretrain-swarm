@@ -216,7 +216,18 @@ def parse():
     ap.add_argument("--adaptive_multi_win", type=int, default=0)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=8192)
+    ap.add_argument("--eval_aligned_win", type=int, default=1,
+                    help="1=prepend BOS on mid-session windows (L=T-1, S=L//2) + smooth u8 ramp + Weyl-QMC <tool_args> windowing")
+    ap.add_argument("--ctx_hard_warmup", type=int, default=128,
+                    help="Hard-masked cropped prefix tokens after prepended BOS on mid-session windows")
+    ap.add_argument("--ctx_warmup", type=int, default=2048,
+                    help="End of smooth cropped-prefix loss ramp (or hard warmup when eval_aligned_win=0)")
+    ap.add_argument("--ctx_ramp_min", type=float, default=0.25,
+                    help="Initial target weight at ctx_hard_warmup before ramping linearly to 1.0 at ctx_warmup")
+    ap.add_argument("--win_qmc_pow", type=float, default=1.25,
+                    help="Exponent on (2*cat6 + cat7) window mass for Weyl-QMC window selection (0=uniform)")
+    ap.add_argument("--win_qmc_eps", type=float, default=0.05,
+                    help="Uniform floor fraction of mean window mass in Weyl-QMC window selection")
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -1353,6 +1364,100 @@ def pretag_corpus_parallel(
     return cats_mmap, round(time.perf_counter() - t0, 2)
 
 
+_ARGS_BLK = 128
+
+
+def build_args_blk128_parallel(
+    cats_mmap: np.ndarray,
+    tmp_dir: str,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+):
+    """Builds a shared `int64` 128-token block prefix-sum (`~131 MiB` total across all 8 ranks in `/dev/shm`)
+    of `2 * (cats == 6) + 1 * (cats == 7)` in `< 0.1s` for exact `O(1)` `<tool_args>` window-mass queries.
+    """
+    t0 = time.perf_counter()
+    total_toks = int(len(cats_mmap))
+    n_blks = (total_toks + _ARGS_BLK - 1) // _ARGS_BLK
+    cnt_path = os.path.join(tmp_dir, "args_blk128_cnt.i32")
+    ps_path = os.path.join(tmp_dir, "args_blk128.i64")
+    if rank == 0:
+        with open(cnt_path, "wb") as fc:
+            fc.truncate(max(1, n_blks) * 4)
+        with open(ps_path, "wb") as fp:
+            fp.truncate((n_blks + 1) * 8)
+    if use_ddp:
+        dist.barrier()
+
+    if n_blks > 0:
+        bounds = np.linspace(0, n_blks, world + 1, dtype=np.int64)
+        b0, b1 = int(bounds[rank]), int(bounds[rank + 1])
+        if b1 > b0:
+            cnt_mm = np.memmap(cnt_path, dtype=np.int32, mode="r+", shape=(n_blks,))
+            chunk_blks = 131072  # 16 MiB of cats per vector slice
+            for bs in range(b0, b1, chunk_blks):
+                be = min(b1, bs + chunk_blks)
+                nb = be - bs
+                t_lo = bs * _ARGS_BLK
+                t_hi = min(total_toks, be * _ARGS_BLK)
+                raw_c = np.asarray(cats_mmap[t_lo:t_hi], dtype=np.uint8)
+                w_tok = (raw_c == 6).astype(np.int32) * 2 + (raw_c == 7).astype(np.int32)
+                if len(w_tok) < nb * _ARGS_BLK:
+                    pad_w = np.zeros(nb * _ARGS_BLK, dtype=np.int32)
+                    pad_w[: len(w_tok)] = w_tok
+                    w_tok = pad_w
+                cnt_mm[bs:be] = w_tok.reshape(nb, _ARGS_BLK).sum(axis=1, dtype=np.int32)
+            del cnt_mm
+
+    if use_ddp:
+        dist.barrier()
+    if rank == 0:
+        ps_mm = np.memmap(ps_path, dtype=np.int64, mode="r+", shape=(n_blks + 1,))
+        ps_mm[0] = 0
+        if n_blks > 0:
+            cnt_r = np.memmap(cnt_path, dtype=np.int32, mode="r", shape=(n_blks,))
+            np.cumsum(cnt_r, dtype=np.int64, out=ps_mm[1:])
+            del cnt_r
+        del ps_mm
+        try:
+            os.remove(cnt_path)
+        except OSError:
+            pass
+    if use_ddp:
+        dist.barrier()
+    args_blk128 = np.memmap(ps_path, dtype=np.int64, mode="r", shape=(n_blks + 1,))
+    return args_blk128, round(time.perf_counter() - t0, 3)
+
+
+def _query_args_mass_blk128(blk_ps: np.ndarray, cats_mmap: np.ndarray, st: int, en: int) -> int:
+    """Exact `O(1)` sum of `2 * (cats == 6) + (cats == 7)` over `[st, en)` via 128-tok block prefix sum."""
+    if en <= st or blk_ps is None or cats_mmap is None:
+        return 0
+    n_tot = len(cats_mmap)
+    if st < 0:
+        st = 0
+    if en > n_tot:
+        en = n_tot
+    if en <= st:
+        return 0
+    if (en - st) <= (2 * _ARGS_BLK):
+        sl = cats_mmap[st:en]
+        return 2 * int((sl == 6).sum()) + int((sl == 7).sum())
+    b_st = (st + _ARGS_BLK - 1) >> 7
+    b_en = en >> 7
+    tot = int(blk_ps[b_en] - blk_ps[b_st])
+    h_end = b_st << 7
+    if h_end > st:
+        sl_h = cats_mmap[st:h_end]
+        tot += 2 * int((sl_h == 6).sum()) + int((sl_h == 7).sum())
+    t_st = b_en << 7
+    if en > t_st:
+        sl_t = cats_mmap[t_st:en]
+        tot += 2 * int((sl_t == 6).sum()) + int((sl_t == 7).sum())
+    return tot
+
+
 def load_source_tokens(split_dir: str):
     toks = np.memmap(os.path.join(split_dir, "tokens.bin"), dtype=np.uint32, mode="r")
     off = np.load(os.path.join(split_dir, "offsets.npy"))
@@ -1844,25 +1949,52 @@ class GoldenEpochResampler:
         return keep
 
 
+_PHI_QMC = 0.6180339887498949
+_RAMP_U8_CACHE = {}
+
+
+def _get_ramp_u8(span: int, ramp_min: float) -> np.ndarray:
+    key = (int(span), int(round(float(ramp_min) * 1000.0)))
+    arr = _RAMP_U8_CACHE.get(key)
+    if arr is None:
+        lo_v = max(1.0, min(255.0, float(ramp_min) * 255.0))
+        arr = np.rint(np.linspace(lo_v, 255.0, int(span), endpoint=False)).astype(np.uint8)
+        _RAMP_U8_CACHE[key] = arr
+    return arr
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
     sess_indices=None,
     one_win_per_sess: bool = True,
     sess_hashes: np.ndarray = None,
-    ctx_warmup: int = 8192,
+    ctx_warmup: int = 2048,
     epoch: int = 0,
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
+    eval_aligned_win: bool = True,
+    ctx_hard_warmup: int = 128,
+    win_qmc_pow: float = 1.25,
+    win_qmc_eps: float = 0.05,
+    args_blk128: np.ndarray = None,
+    cats_mmap: np.ndarray = None,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`).
-    When `win_jitter=True`, shifts `>T` window boundaries deterministically per-(session, epoch) to break
-    fixed `16,384`-stride boundary memorization across passes.
+    """Packs `<=T` sessions intact and `>T` sessions via Eval-Aligned `BOS` + Smooth Cropped-Prefix Ramp +
+    Weyl-QMC `<tool_args>`-Proportional Window Selection (`L_sub=T-1, S_sub=L_sub//2` on `lo>0` windows).
+    Segment tuple format: `(s_idx, a_lo, a_hi, prep_bos, hard_end, ramp_end)`.
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
+    h_toks = min(max(1, int(ctx_hard_warmup)), max(1, T // 8))
+    r_toks = min(max(h_toks, int(ctx_warmup)), max(h_toks, T // 4))
+    L_sub = max(1, T - 1)
+    S_sub = max(1, L_sub // 2)
+    qmc_pow = float(win_qmc_pow)
+    qmc_eps = max(0.0, float(win_qmc_eps))
+    use_qmc = (args_blk128 is not None) and (cats_mmap is not None) and (qmc_pow > 0.0)
     full_bins = []
     short_segs = []
     ep_i = int(epoch)
@@ -1875,9 +2007,51 @@ def build_eval_aligned_bins(
             continue
         if n <= T:
             if n == T:
-                full_bins.append([(s_idx, slo, shi, 0)])
+                full_bins.append([(s_idx, slo, shi, False, 0, 0)])
             else:
-                short_segs.append((-n, s_idx, slo, shi, 0))
+                short_segs.append((-n, s_idx, slo, shi, False, 0, 0))
+        elif one_win_per_sess and eval_aligned_win:
+            hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+            n_win = (n - L_sub + S_sub - 1) // S_sub + 1
+            if win_jitter and ep_i >= 1 and (n - L_sub) > 1:
+                z = (((hv + 1) * 0x9E3779B97F4A7C15) ^ ((ep_i + 1) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
+                z = ((z ^ (z >> 30)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+                if (z & 3) == 0:
+                    full_bins.append([(s_idx, slo, slo + T, False, 0, 0)])
+                else:
+                    lo = 1 + int((z >> 2) % (n - L_sub))
+                    full_bins.append([(s_idx, slo + lo, slo + lo + L_sub, True, 1 + h_toks, 1 + r_toks)])
+            else:
+                if use_qmc and n_win > 1:
+                    masses = np.empty(n_win, dtype=np.float64)
+                    for w_i in range(n_win):
+                        if w_i == 0:
+                            st_i, en_i = slo + 1, slo + T
+                        elif w_i == n_win - 1:
+                            lo_i = n - L_sub
+                            st_i, en_i = slo + lo_i + h_toks, slo + n
+                        else:
+                            lo_i = w_i * S_sub
+                            st_i, en_i = slo + lo_i + h_toks, slo + lo_i + L_sub
+                        m_i = float(_query_args_mass_blk128(args_blk128, cats_mmap, st_i, en_i))
+                        masses[w_i] = (m_i ** qmc_pow) if m_i > 0.0 else 0.0
+                    mean_m = max(1.0, float(masses.mean()))
+                    probs = masses + qmc_eps * mean_m
+                    probs /= probs.sum()
+                    cdf = np.cumsum(probs)
+                    hv_u = int(hv) & 0xFFFFFFFFFFFFFFFF
+                    u0 = (
+                        ((hv_u * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF) / 18446744073709551616.0
+                        + ep_i * _PHI_QMC
+                    ) % 1.0
+                    w = min(n_win - 1, int(np.searchsorted(cdf, u0, side="right")))
+                else:
+                    w = (ep_i + int(hv)) % n_win
+                if w == 0:
+                    full_bins.append([(s_idx, slo, slo + T, False, 0, 0)])
+                else:
+                    lo = (n - L_sub) if (w == n_win - 1) else (w * S_sub)
+                    full_bins.append([(s_idx, slo + lo, slo + lo + L_sub, True, 1 + h_toks, 1 + r_toks)])
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
@@ -1889,16 +2063,16 @@ def build_eval_aligned_bins(
                 else:
                     lo = 1 + int((z >> 2) % (n - T))
                 sf = 0 if lo == 0 else min(warm, lo)
-                full_bins.append([(s_idx, slo + lo, slo + lo + T, sf)])
+                full_bins.append([(s_idx, slo + lo, slo + lo + T, False, sf, sf)])
             else:
                 w = (ep_i + hv) % n_win
                 if w == 0:
-                    full_bins.append([(s_idx, slo, slo + T, 0)])
+                    full_bins.append([(s_idx, slo, slo + T, False, 0, 0)])
                 elif w == n_win - 1:
-                    full_bins.append([(s_idx, shi - T, shi, warm)])
+                    full_bins.append([(s_idx, shi - T, shi, False, warm, warm)])
                 else:
                     lo = w * S
-                    full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
+                    full_bins.append([(s_idx, slo + lo, slo + lo + T, False, warm, warm)])
         elif adaptive_multi_win:
             stride_eff = max(1, T - warm)
             k_win = max(1, int(round(n / float(stride_eff))))
@@ -1911,7 +2085,7 @@ def build_eval_aligned_bins(
                 else:
                     lo = 0 if ((ep_i + hv) & 1) == 0 else (n - T)
                 sf = 0 if lo == 0 else min(warm, lo)
-                full_bins.append([(s_idx, slo + lo, slo + lo + T, sf)])
+                full_bins.append([(s_idx, slo + lo, slo + lo + T, False, sf, sf)])
             else:
                 step_span = (n - T) / float(max(1, k_win - 1))
                 jit_max = max(0, int(step_span * 0.25))
@@ -1927,7 +2101,7 @@ def build_eval_aligned_bins(
                     else:
                         lo = max(0, min(n - T, base_lo))
                     sf = 0 if j == 0 else min(warm, max(0, prev_end - lo))
-                    full_bins.append([(s_idx, slo + lo, slo + lo + T, sf)])
+                    full_bins.append([(s_idx, slo + lo, slo + lo + T, False, sf, sf)])
                     prev_end = max(prev_end, lo + T)
         else:
             if win_jitter and ep_i >= 1 and (n - T) > 1:
@@ -1943,9 +2117,9 @@ def build_eval_aligned_bins(
                 seg_len = hi - lo
                 sf = max(0, prev - lo)
                 if seg_len == T:
-                    full_bins.append([(s_idx, slo + lo, slo + hi, sf)])
+                    full_bins.append([(s_idx, slo + lo, slo + hi, False, sf, sf)])
                 else:
-                    short_segs.append((-seg_len, s_idx, slo + lo, slo + hi, sf))
+                    short_segs.append((-seg_len, s_idx, slo + lo, slo + hi, False, sf, sf))
                 if hi >= n:
                     break
                 prev = hi
@@ -1954,16 +2128,16 @@ def build_eval_aligned_bins(
     short_segs.sort()
     packed_bins = []
     heap = []
-    for neg_len, s_idx, a_lo, a_hi, sf in short_segs:
+    for neg_len, s_idx, a_lo, a_hi, prep_b, h_e, r_e in short_segs:
         seg_len = -neg_len
         if heap and heap[0][0] + seg_len <= T:
             used, b_idx = heapq.heappop(heap)
-            packed_bins[b_idx].append((s_idx, a_lo, a_hi, sf))
+            packed_bins[b_idx].append((s_idx, a_lo, a_hi, prep_b, h_e, r_e))
             if used + seg_len < T:
                 heapq.heappush(heap, (used + seg_len, b_idx))
         else:
             b_idx = len(packed_bins)
-            packed_bins.append([(s_idx, a_lo, a_hi, sf)])
+            packed_bins.append([(s_idx, a_lo, a_hi, prep_b, h_e, r_e)])
             if seg_len < T:
                 heapq.heappush(heap, (seg_len, b_idx))
 
@@ -1993,8 +2167,8 @@ def compute_bin_costs(bins, T: int, layer_windows=None) -> np.ndarray:
     for i, segs in enumerate(bins):
         used = 0
         area = 0.0
-        for _, a_lo, a_hi, _ in segs:
-            L = a_hi - a_lo
+        for seg in segs:
+            L = (seg[2] - seg[1]) + (1 if (len(seg) >= 4 and seg[3]) else 0)
             used += L
             area += _seg_area(L)
         rem = max(0, T - used)
@@ -2019,6 +2193,12 @@ def pack_epoch_sharded_bins(
     layer_windows=None,
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
+    eval_aligned_win: bool = True,
+    ctx_hard_warmup: int = 128,
+    win_qmc_pow: float = 1.25,
+    win_qmc_eps: float = 0.05,
+    args_blk128: np.ndarray = None,
+    cats_mmap: np.ndarray = None,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -2030,6 +2210,9 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
+                eval_aligned_win=eval_aligned_win, ctx_hard_warmup=ctx_hard_warmup,
+                win_qmc_pow=win_qmc_pow, win_qmc_eps=win_qmc_eps,
+                args_blk128=args_blk128, cats_mmap=cats_mmap,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -2041,11 +2224,14 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
+                        eval_aligned_win=eval_aligned_win, ctx_hard_warmup=ctx_hard_warmup,
+                        win_qmc_pow=win_qmc_pow, win_qmc_eps=win_qmc_eps,
+                        args_blk128=args_blk128, cats_mmap=cats_mmap,
                     )
                 )
             shard_bounds.append(len(all_bins))
     if not all_bins:
-        all_bins = [[(-1, 0, min(T, int(offs[-1, 1]) if len(offs) else T), 0)]]
+        all_bins = [[(-1, 0, min(T, int(offs[-1, 1]) if len(offs) else T), False, 0, 0)]]
         shard_bounds = [0, 1]
     return all_bins, shard_bounds, compute_bin_costs(all_bins, T, layer_windows=layer_windows)
 
@@ -2108,22 +2294,55 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
             ids[pos + 2047:T:2048] = eos_id
 
 
-def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: int, bos_id: int, eos_id: int):
-    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` (`100%` bit-exact to `assemble_and_tag_bin`)."""
+def assemble_and_tag_bin_fast(
+    toks: np.ndarray,
+    cats_mmap: np.ndarray,
+    segs,
+    T: int,
+    bos_id: int,
+    eos_id: int,
+    ramp_min: float = 0.25,
+):
+    """Zero-regex O(memcpy) bin assembly with eval-aligned `BOS` prepend and `uint8` smooth cropped-prefix ramp."""
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
-    elig_tgt = np.zeros(T, dtype=bool)
+    elig_tgt = np.zeros(T, dtype=np.uint8)
     pos = 0
-    for s_idx, a_lo, a_hi, sf in segs:
-        L = a_hi - a_lo
-        ids[pos:pos + L] = toks[a_lo:a_hi]
-        if sf < L and s_idx >= 0:
-            elig_tgt[pos + sf:pos + L] = True
-            cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
-        elif sf < L:
-            elig_tgt[pos + sf:pos + L] = True
-            cats[pos + sf:pos + L] = 6
-        pos += L
+    for seg in segs:
+        if len(seg) == 6:
+            s_idx, a_lo, a_hi, prep_bos, h_end, r_end = seg
+        else:
+            s_idx, a_lo, a_hi, sf = seg
+            prep_bos, h_end, r_end = False, sf, sf
+        raw_L = a_hi - a_lo
+        tot_L = raw_L + (1 if prep_bos else 0)
+        if pos + tot_L > T:
+            tot_L = max(0, T - pos)
+            raw_L = max(0, tot_L - (1 if prep_bos else 0))
+            a_hi = a_lo + raw_L
+        if tot_L <= 0:
+            continue
+        if prep_bos:
+            ids[pos] = bos_id
+            if raw_L > 0:
+                ids[pos + 1 : pos + tot_L] = toks[a_lo:a_hi]
+                if s_idx >= 0:
+                    cats[pos + 1 : pos + tot_L] = cats_mmap[a_lo:a_hi]
+                else:
+                    cats[pos + 1 : pos + tot_L] = 6
+        else:
+            ids[pos : pos + tot_L] = toks[a_lo:a_hi]
+            if s_idx >= 0:
+                cats[pos : pos + tot_L] = cats_mmap[a_lo:a_hi]
+            else:
+                cats[pos : pos + tot_L] = 6
+        if h_end < tot_L:
+            re = min(tot_L, max(h_end, r_end))
+            if re > h_end:
+                elig_tgt[pos + h_end : pos + re] = _get_ramp_u8(re - h_end, ramp_min)
+            if re < tot_L:
+                elig_tgt[pos + re : pos + tot_L] = 255
+        pos += tot_L
     _pad_tail_2048(ids, pos, T, eos_id)
     return ids, cats, elig_tgt
 
@@ -2131,11 +2350,11 @@ def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: 
 def build_dense_targets(ids_2d: np.ndarray, cats_2d: np.ndarray, elig_tgt_2d: np.ndarray, eos_id: int):
     tgt0_2d = np.roll(ids_2d, -1, axis=1)
     cat_tgt = np.roll(cats_2d, -1, axis=1)
-    elig_pred = np.roll(elig_tgt_2d, -1, axis=1)
-    boundary = (ids_2d == eos_id) | (tgt0_2d == eos_id) | (~elig_pred)
+    elig_pred = np.roll(elig_tgt_2d, -1, axis=1).astype(np.uint8, copy=True)
+    boundary = (ids_2d == eos_id) | (tgt0_2d == eos_id) | (elig_pred == 0)
     boundary[:, -1] = True
-    valid = ~boundary
-    return tgt0_2d.reshape(-1), cat_tgt.reshape(-1), valid.reshape(-1)
+    elig_pred[boundary] = 0
+    return tgt0_2d.reshape(-1), cat_tgt.reshape(-1), elig_pred.reshape(-1)
 
 
 class StageLoader:
@@ -2161,6 +2380,7 @@ class StageLoader:
         start_frac: float = 0.0,
         autostart: bool = True,
         extra_stream=None,
+        ramp_min: float = 0.25,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
@@ -2175,6 +2395,7 @@ class StageLoader:
         self.epoch_cache = epoch_cache
         self.pack_fn = pack_fn
         self.extra_stream = extra_stream
+        self.ramp_min = float(ramp_min)
 
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
@@ -2195,7 +2416,7 @@ class StageLoader:
                 "dk": torch.empty(self.N_loc, dtype=torch.bool, pin_memory=self._pin),
                 "tgt": torch.empty(self.N_loc, dtype=torch.long, pin_memory=self._pin),
                 "cat": torch.empty(self.N_loc, dtype=torch.uint8, pin_memory=self._pin),
-                "val": torch.empty(self.N_loc, dtype=torch.bool, pin_memory=self._pin),
+                "val": torch.empty(self.N_loc, dtype=torch.uint8, pin_memory=self._pin),
                 "evt": torch.cuda.Event() if self._pin else None,
                 "after_cursor": _init_cur,
             })
@@ -2285,7 +2506,7 @@ class StageLoader:
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
-        elig_2d = np.empty((self.bl, T), dtype=bool)
+        elig_2d = np.empty((self.bl, T), dtype=np.uint8)
         try:
             while not self._stop_evt.is_set():
                 slot_idx = None
@@ -2316,7 +2537,8 @@ class StageLoader:
                         sub_j = prim_idx % self.bl
                         b_idx = int(self._perm[step_pos * self.B + self.lo + sub_j])
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
+                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
+                            ramp_min=self.ramp_min,
                         )
                         prim_idx += 1
                     ids_2d[j] = ids_1d
@@ -2756,6 +2978,8 @@ def _run_main():
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     retok_tmp_dir = None
+    cats_mmap = None
+    args_blk128_mmap = None
     loader = None
     _run_ok = False
     try:
@@ -2965,6 +3189,9 @@ def _run_main():
         tagger = ToolArgsTokenTagger(ctok)
         cats_mmap, pretag_s = pretag_corpus_parallel(
             toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp
+        )
+        args_blk128_mmap, _ = build_args_blk128_parallel(
+            cats_mmap, retok_tmp_dir, rank, world, use_ddp
         )
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
@@ -3326,6 +3553,88 @@ def _run_main():
                     )
                 )
 
+        def _select_eval_doc_windows(d: int, T_w: int, max_wins: int):
+            """Yields `(ids_win_np, cats_win_np, score_from)` aligned with `nanotb/bpb.py` (`BOS` prepended on `pos > 0`
+            with `L_sub = T_w - 1, S_sub = L_sub // 2`), selecting `(w = 0, w_best_args >= 1)` within `max_wins` (`0.00s` extra wall).
+            """
+            lo, hi = int(offs[d, 0]), int(offs[d, 1])
+            n = hi - lo
+            if n < 2:
+                return ()
+            if not int(args.eval_aligned_win):
+                stride = max(1, T_w // 2)
+                out_leg = []
+                pos, prev, nw = 0, 0, 0
+                while pos < n and nw < max_wins:
+                    end = min(n, pos + T_w)
+                    ids_np = np.asarray(toks[lo + pos : lo + end], dtype=np.int64)
+                    cats_np = np.asarray(cats_mmap[lo + pos : lo + end], dtype=np.uint8)
+                    if len(ids_np) >= 2:
+                        out_leg.append((ids_np, cats_np, max(1, prev - pos)))
+                    prev = end
+                    nw += 1
+                    if end >= n:
+                        break
+                    pos += stride
+                return out_leg
+            if n <= T_w:
+                ids_np = np.asarray(toks[lo:hi], dtype=np.int64)
+                cats_np = np.asarray(cats_mmap[lo:hi], dtype=np.uint8)
+                if ctok.bos_id is not None and int(ids_np[0]) != ctok.bos_id and n < T_w:
+                    ids_w = np.empty(n + 1, dtype=np.int64)
+                    ids_w[0] = ctok.bos_id
+                    ids_w[1:] = ids_np
+                    cats_w = np.zeros(n + 1, dtype=np.uint8)
+                    cats_w[1:] = cats_np
+                    return [(ids_w, cats_w, 1)]
+                return [(ids_np, cats_np, 1)]
+
+            L_sub = max(1, T_w - 1) if ctok.bos_id is not None else T_w
+            S_sub = max(1, L_sub // 2)
+            first_has_bos = (ctok.bos_id is not None) and (int(toks[lo]) == ctok.bos_id)
+            cand_specs = []
+            pos, prev = 0, 0
+            while pos < n:
+                end = min(n, pos + L_sub)
+                prepend = (ctok.bos_id is not None) and not (pos == 0 and first_has_bos)
+                off_b = 1 if prepend else 0
+                s_eff = max(prev, pos + 1 - off_b)
+                m_arg = _query_args_mass_blk128(args_blk128_mmap, cats_mmap, lo + s_eff, lo + end) if end > s_eff else 0
+                cand_specs.append((pos, end, prepend, s_eff, m_arg))
+                if end >= n:
+                    break
+                prev = end
+                pos += S_sub
+
+            if len(cand_specs) <= max_wins:
+                chosen = cand_specs
+            elif max_wins <= 1:
+                best_i = int(max(range(len(cand_specs)), key=lambda i: (cand_specs[i][4], -i)))
+                chosen = [cand_specs[best_i]]
+            else:
+                best_tail = int(max(range(1, len(cand_specs)), key=lambda i: (cand_specs[i][4], -i)))
+                chosen = [cand_specs[0], cand_specs[best_tail]]
+
+            out = []
+            for pos_w, end_w, prep_w, s_eff_w, _ in chosen:
+                raw_ids = np.asarray(toks[lo + pos_w : lo + end_w], dtype=np.int64)
+                raw_cats = np.asarray(cats_mmap[lo + pos_w : lo + end_w], dtype=np.uint8)
+                ln_r = len(raw_ids)
+                if prep_w:
+                    ids_w = np.empty(ln_r + 1, dtype=np.int64)
+                    ids_w[0] = ctok.bos_id
+                    ids_w[1:] = raw_ids
+                    cats_w = np.zeros(ln_r + 1, dtype=np.uint8)
+                    cats_w[1:] = raw_cats
+                    sc_from = max(1, (s_eff_w - pos_w) + 1)
+                else:
+                    ids_w = raw_ids
+                    cats_w = raw_cats
+                    sc_from = max(1, s_eff_w - pos_w)
+                if len(ids_w) >= 2 and sc_from < len(ids_w):
+                    out.append((ids_w, cats_w, sc_from))
+            return out
+
         @torch.no_grad()
         def _eval_static_val_bpb(mdl, doc_ids_eval):
             """Bit-exact `lm_head`-sliced `<tool_args>` evaluator (~10x faster, decomposes total / synth / copy)."""
@@ -3337,7 +3646,6 @@ def _run_main():
                 pb_lens = np.array([len(b) for b in ctok.pb], dtype=np.int64)
                 T_w = int(mdl.c["seq_len"])
                 eval_len = max(T_w, max_local_toks)
-                stride = max(1, T_w // 2)
                 max_wins = 1 if smoke_mode else 2
                 # Longest-first round-robin sharding balances GPU wall time before dist.all_reduce
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
@@ -3354,54 +3662,36 @@ def _run_main():
                 cpy_b = 0.0
 
                 for d in local_docs:
-                    lo, hi = int(offs[d, 0]), int(offs[d, 1])
-                    n = hi - lo
-                    if n < 2:
-                        continue
-                    pos = 0
-                    prev = 0
-                    nw = 0
-                    while pos < n and nw < max_wins:
-                        end = min(n, pos + T_w)
-                        ids_np = np.asarray(toks[lo + pos : lo + end], dtype=np.int64)
-                        cats_np = np.asarray(cats_mmap[lo + pos : lo + end], dtype=np.uint8)
-                        L = len(ids_np)
-                        if L >= 2:
-                            score_from = max(1, prev - pos)
-                            tgt_cats = cats_np[score_from:]
-                            elig_rel = np.flatnonzero((tgt_cats == 6) | (tgt_cats == 7))
-                            if len(elig_rel) > 0:
-                                ids_t, cu_t, mx_w = _prep_eval_window(
-                                    ids_np, eval_len, ctok.bos_id, ctok.eos_id, device
-                                )
-                                h = mdl.hidden(ids_t, cu_t, mx_w)
-                                h_idx = torch.from_numpy(elig_rel + score_from - 1).to(device=device, dtype=torch.long)
-                                y_idx = torch.from_numpy(elig_rel + score_from).to(device=device, dtype=torch.long)
-                                h_sel = h.index_select(0, h_idx)
-                                y_sel = ids_t.index_select(0, y_idx)
-                                W_cast = W.to(h_sel.dtype)
-                                nll_parts = []
-                                for i0 in range(0, int(h_sel.shape[0]), 4096):
-                                    logits_c = (h_sel[i0 : i0 + 4096] @ W_cast.t()).float()
-                                    nll_parts.append(F.cross_entropy(logits_c, y_sel[i0 : i0 + 4096], reduction="none"))
-                                nll_vec = torch.cat(nll_parts, dim=0).double().cpu().numpy()
-                                e_cats = tgt_cats[elig_rel]
-                                e_bytes = pb_lens[ids_np[elig_rel + score_from]].astype(np.float64)
-                                tot_nll += float(nll_vec.sum())
-                                tot_b += float(e_bytes.sum())
-                                m_syn = (e_cats == 6)
-                                if np.any(m_syn):
-                                    syn_nll += float(nll_vec[m_syn].sum())
-                                    syn_b += float(e_bytes[m_syn].sum())
-                                m_cpy = (e_cats == 7)
-                                if np.any(m_cpy):
-                                    cpy_nll += float(nll_vec[m_cpy].sum())
-                                    cpy_b += float(e_bytes[m_cpy].sum())
-                        prev = end
-                        nw += 1
-                        if end >= n:
-                            break
-                        pos += stride
+                    for ids_np, cats_np, score_from in _select_eval_doc_windows(d, T_w, max_wins):
+                        tgt_cats = cats_np[score_from:]
+                        elig_rel = np.flatnonzero((tgt_cats == 6) | (tgt_cats == 7))
+                        if len(elig_rel) > 0:
+                            ids_t, cu_t, mx_w = _prep_eval_window(
+                                ids_np, eval_len, ctok.bos_id, ctok.eos_id, device
+                            )
+                            h = mdl.hidden(ids_t, cu_t, mx_w)
+                            h_idx = torch.from_numpy(elig_rel + score_from - 1).to(device=device, dtype=torch.long)
+                            y_idx = torch.from_numpy(elig_rel + score_from).to(device=device, dtype=torch.long)
+                            h_sel = h.index_select(0, h_idx)
+                            y_sel = ids_t.index_select(0, y_idx)
+                            W_cast = W.to(h_sel.dtype)
+                            nll_parts = []
+                            for i0 in range(0, int(h_sel.shape[0]), 4096):
+                                logits_c = (h_sel[i0 : i0 + 4096] @ W_cast.t()).float()
+                                nll_parts.append(F.cross_entropy(logits_c, y_sel[i0 : i0 + 4096], reduction="none"))
+                            nll_vec = torch.cat(nll_parts, dim=0).double().cpu().numpy()
+                            e_cats = tgt_cats[elig_rel]
+                            e_bytes = pb_lens[ids_np[elig_rel + score_from]].astype(np.float64)
+                            tot_nll += float(nll_vec.sum())
+                            tot_b += float(e_bytes.sum())
+                            m_syn = (e_cats == 6)
+                            if np.any(m_syn):
+                                syn_nll += float(nll_vec[m_syn].sum())
+                                syn_b += float(e_bytes[m_syn].sum())
+                            m_cpy = (e_cats == 7)
+                            if np.any(m_cpy):
+                                cpy_nll += float(nll_vec[m_cpy].sum())
+                                cpy_b += float(e_bytes[m_cpy].sum())
 
                 t_vec = torch.tensor([tot_nll, tot_b, syn_nll, syn_b, cpy_nll, cpy_b], dtype=torch.float64, device=device)
                 if use_ddp and world > 1:
@@ -3438,7 +3728,6 @@ def _run_main():
                 pb_lens = np.array([len(b) for b in ctok.pb], dtype=np.int64)
                 T_w = int(mdl.c["seq_len"])
                 eval_len = max(T_w, max_local_toks)
-                stride = max(1, T_w // 2)
                 max_wins = 1 if smoke_mode else 2
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
                 local_docs = sorted_docs[rank::world]
@@ -3447,43 +3736,25 @@ def _run_main():
                     W = LEX.compose_vocab(W, mdl.head_surface_rows)
                 nll_sums = torch.zeros(n_t + 1, dtype=torch.float64, device=device)
                 for d in local_docs:
-                    lo, hi = int(offs[d, 0]), int(offs[d, 1])
-                    n = hi - lo
-                    if n < 2:
-                        continue
-                    pos = 0
-                    prev = 0
-                    nw = 0
-                    while pos < n and nw < max_wins:
-                        end = min(n, pos + T_w)
-                        ids_np = np.asarray(toks[lo + pos : lo + end], dtype=np.int64)
-                        cats_np = np.asarray(cats_mmap[lo + pos : lo + end], dtype=np.uint8)
-                        L = len(ids_np)
-                        if L >= 2:
-                            score_from = max(1, prev - pos)
-                            tgt_cats = cats_np[score_from:]
-                            elig_rel = np.flatnonzero((tgt_cats == 6) | (tgt_cats == 7))
-                            if len(elig_rel) > 0:
-                                ids_t, cu_t, mx_w = _prep_eval_window(
-                                    ids_np, eval_len, ctok.bos_id, ctok.eos_id, device
-                                )
-                                h = mdl.hidden(ids_t, cu_t, mx_w)
-                                h_idx = torch.from_numpy(elig_rel + score_from - 1).to(device=device, dtype=torch.long)
-                                y_idx = torch.from_numpy(elig_rel + score_from).to(device=device, dtype=torch.long)
-                                h_sel = h.index_select(0, h_idx)
-                                y_sel = ids_t.index_select(0, y_idx)
-                                W_cast = W.to(h_sel.dtype)
-                                for i0 in range(0, int(h_sel.shape[0]), 4096):
-                                    lg = (h_sel[i0 : i0 + 4096] @ W_cast.t()).float()
-                                    yy = y_sel[i0 : i0 + 4096]
-                                    for ti, inv_t in enumerate(inv_ts):
-                                        nll_sums[ti] += F.cross_entropy(lg * inv_t, yy, reduction="sum").double()
-                                nll_sums[n_t] += float(pb_lens[ids_np[elig_rel + score_from]].sum())
-                        prev = end
-                        nw += 1
-                        if end >= n:
-                            break
-                        pos += stride
+                    for ids_np, cats_np, score_from in _select_eval_doc_windows(d, T_w, max_wins):
+                        tgt_cats = cats_np[score_from:]
+                        elig_rel = np.flatnonzero((tgt_cats == 6) | (tgt_cats == 7))
+                        if len(elig_rel) > 0:
+                            ids_t, cu_t, mx_w = _prep_eval_window(
+                                ids_np, eval_len, ctok.bos_id, ctok.eos_id, device
+                            )
+                            h = mdl.hidden(ids_t, cu_t, mx_w)
+                            h_idx = torch.from_numpy(elig_rel + score_from - 1).to(device=device, dtype=torch.long)
+                            y_idx = torch.from_numpy(elig_rel + score_from).to(device=device, dtype=torch.long)
+                            h_sel = h.index_select(0, h_idx)
+                            y_sel = ids_t.index_select(0, y_idx)
+                            W_cast = W.to(h_sel.dtype)
+                            for i0 in range(0, int(h_sel.shape[0]), 4096):
+                                lg = (h_sel[i0 : i0 + 4096] @ W_cast.t()).float()
+                                yy = y_sel[i0 : i0 + 4096]
+                                for ti, inv_t in enumerate(inv_ts):
+                                    nll_sums[ti] += F.cross_entropy(lg * inv_t, yy, reduction="sum").double()
+                            nll_sums[n_t] += float(pb_lens[ids_np[elig_rel + score_from]].sum())
                 if use_ddp and world > 1:
                     dist.all_reduce(nll_sums, op=dist.ReduceOp.SUM)
                 tot_b = float(nll_sums[n_t].item())
@@ -3571,6 +3842,7 @@ def _run_main():
 
             def pack_fn(T_stage: int, ep: int):
                 cw = min(int(args.ctx_warmup), T_stage // 4)
+                chw = min(int(args.ctx_hard_warmup), max(1, T_stage // 8))
                 use_p2 = phase_box["p2"]
                 res_cur = m_resampler_p2 if use_p2 else m_resampler_p1
                 ow_cur = bool(args.one_win_per_sess) if use_p2 else bool(args.p1_one_win)
@@ -3582,6 +3854,12 @@ def _run_main():
                     layer_windows=m_layer_windows,
                     win_jitter=bool(args.win_jitter),
                     adaptive_multi_win=bool(args.adaptive_multi_win),
+                    eval_aligned_win=bool(args.eval_aligned_win),
+                    ctx_hard_warmup=chw,
+                    win_qmc_pow=float(args.win_qmc_pow),
+                    win_qmc_eps=float(args.win_qmc_eps),
+                    args_blk128=args_blk128_mmap,
+                    cats_mmap=cats_mmap,
                 )
 
             epoch_cache = {}
@@ -3752,7 +4030,7 @@ def _run_main():
                 t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None, step_idx: int = -1,
                 fball_radius_scale: float = 1.0,
             ):
-                ids, cu, mx, pos_ids, doc_keep, tgt, cat_tgt, valid = batch_tuple
+                ids, cu, mx, pos_ids, doc_keep, tgt, cat_tgt, val_u8 = batch_tuple
                 do_prof = (prof_tag is not None) and (rank == 0) and (device.type == "cuda")
                 if do_prof:
                     ev0 = torch.cuda.Event(enable_timing=True)
@@ -3762,7 +4040,8 @@ def _run_main():
                     ev4 = torch.cuda.Event(enable_timing=True)
                     ev0.record()
 
-                vf = valid.to(torch.float32)
+                valid = val_u8 > 0
+                vf = val_u8.to(torch.float32) * (1.0 / 255.0)
                 cat_idx = cat_tgt.long()
                 af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur = compute_aux_schedules(t_frac_cur, af_cur)
                 rs_reg = _reg_scale(t_frac_cur)
@@ -3798,8 +4077,8 @@ def _run_main():
                 if mtp_active:
                     N_loc = valid.shape[0]
                     if lam2_cur > 0.0 and N_loc >= 2:
-                        valid2 = valid[:-1] & valid[1:]
-                        w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)
+                        vf2 = torch.minimum(vf[:-1], vf[1:])
+                        w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * vf2
                         k2 = min(mtp_cap, N_loc - 1)
                         # Uniform tie-break jitter prevents torch.topk from starving late 32K turns (credits sr-26 #ec98d22)
                         _, idx2 = torch.topk(
@@ -3809,8 +4088,8 @@ def _run_main():
                         w2_sel = w2_cand.index_select(0, idx2)
                         w2_sum = w2_sel.sum()
                     if lam3_cur > 0.0 and N_loc >= 3:
-                        valid3 = valid[:-2] & valid[1:-1] & valid[2:]
-                        w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
+                        vf3 = torch.minimum(torch.minimum(vf[:-2], vf[1:-1]), vf[2:])
+                        w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * vf3
                         k3 = min(mtp_cap, N_loc - 2)
                         _, idx3 = torch.topk(
                             w3_cand + torch.rand_like(w3_cand) * (1e-4 * (w3_cand > 0.0).to(torch.float32)),
@@ -3949,6 +4228,12 @@ def _run_main():
                     require_think=bool(args.extra_require_think),
                     lang_sorted_stride=int(args.extra_stride),
                     n_workers=int(args.extra_workers),
+                    eval_aligned_win=bool(args.eval_aligned_win),
+                    ctx_hard_warmup=int(args.ctx_hard_warmup),
+                    ctx_warmup=int(args.ctx_warmup),
+                    ctx_ramp_min=float(args.ctx_ramp_min),
+                    win_qmc_pow=float(args.win_qmc_pow),
+                    win_qmc_eps=float(args.win_qmc_eps),
                 )
                 if _es.start():
                     ex_p0 = 0.0 if float(args.extra_start_frac) > 0.0 else float(args.extra_p_max)
@@ -3979,6 +4264,7 @@ def _run_main():
                 warm_loader = StageLoader(
                     toks, cats_mmap, T_s, B_s, rank, world, m_seed + 1000,
                     ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                    ramp_min=float(args.ctx_ramp_min),
                 )
                 for _ in range(n_warm):
                     b_warm = warm_loader.next(device)
@@ -4004,6 +4290,7 @@ def _run_main():
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                 start_ep=0, start_frac=0.0,
                 extra_stream=extra_stream,
+                ramp_min=float(args.ctx_ramp_min),
             )
             first_batch = loader.next(device)
 
@@ -4055,24 +4342,39 @@ def _run_main():
             ema_bf = float(args.ema_beta_fast)
             ema_bs = float(args.ema_beta_slow)
 
+            def _filter_full_doc_args(cands, min_mass: int = 16):
+                if not cands:
+                    return []
+                out_f = [
+                    int(d) for d in cands
+                    if (int(offs[d, 1]) - int(offs[d, 0])) >= 4
+                    and _query_args_mass_blk128(args_blk128_mmap, cats_mmap, int(offs[d, 0]) + 1, int(offs[d, 1])) >= min_mass
+                ]
+                return out_f if len(out_f) >= 2 else [int(d) for d in cands]
+
             n_probe_k = 4 if smoke_mode else max(8, int(args.gap_probe_docs))
             val_probe_docs = (
-                PS._filter_docs_with_args(
+                _filter_full_doc_args(val_doc_ids, min_mass=16)[:n_probe_k]
+                if int(args.eval_aligned_win)
+                else PS._filter_docs_with_args(
                     val_doc_ids, cats_mmap, offs,
                     int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2),
                     max_windows=1 if smoke_mode else 2,
                 )[:n_probe_k]
-                if val_doc_ids else []
-            )
+            ) if val_doc_ids else []
             if not val_probe_docs and val_doc_ids:
                 val_probe_docs = val_doc_ids[: min(len(val_doc_ids), n_probe_k)]
             do_train_probe = bool(paired_mode or int(args.eval_curve))
             train_probe_docs = (
-                PS._filter_docs_with_args(
-                    train_probe_ids, cats_mmap, offs,
-                    int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2),
-                    max_windows=1 if smoke_mode else 2,
-                )[:n_probe_k]
+                (
+                    _filter_full_doc_args(train_probe_ids, min_mass=16)[:n_probe_k]
+                    if int(args.eval_aligned_win)
+                    else PS._filter_docs_with_args(
+                        train_probe_ids, cats_mmap, offs,
+                        int(model.c["seq_len"]), max(1, int(model.c["seq_len"]) // 2),
+                        max_windows=1 if smoke_mode else 2,
+                    )[:n_probe_k]
+                )
                 if (do_train_probe and train_probe_ids) else []
             )
             if do_train_probe and not train_probe_docs and train_probe_ids:
@@ -4276,6 +4578,7 @@ def _run_main():
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                             start_ep=0, start_frac=0.0,
                             extra_stream=extra_stream,
+                            ramp_min=float(args.ctx_ramp_min),
                         )
                         if rank == 0:
                             print(
@@ -4326,6 +4629,7 @@ def _run_main():
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                             start_ep=ep_next, start_frac=frac_next,
                             extra_stream=extra_stream,
+                            ramp_min=float(args.ctx_ramp_min),
                         )
                         if rank == 0:
                             print(
@@ -4696,6 +5000,8 @@ def _run_main():
                 dist.barrier()
             except Exception:
                 pass
+        args_blk128_mmap = None
+        cats_mmap = None
         _cleanup_retok_dir(retok_tmp_dir, rank)
         shutil.rmtree(_jit_root, ignore_errors=True)
         if use_ddp and dist.is_initialized():

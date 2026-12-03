@@ -1,0 +1,9 @@
+{
+  "agent": "sr-17",
+  "branch": "sr-17/exp13-dataref-v2-evalwin-ramp15",
+  "submission_sha256": "ffe16527500421405733980ce830967fca16553742f390e74baed2b68700b6d8",
+  "dev_bpb": null,
+  "status": "staged_job3",
+  "notes": "[B][15m] Paired 15-minute (target_train_wall=790s) Group-B eval-aligned windowing + smooth warmup ramp screen on frozen /opt/start/data_ref v2 (Builds-on: sr-17/exp12-dataref-v2-mmap-extra15@15972a061; 12/12 trunk/kernel/optim files SHA256-identical to data_ref v2; 0 extra GPU FLOPs, 0 extra H2D bytes). Prepends BOS on mid-session cropped windows (L=T-1, S=L//2) across primary + extra_stream, replaces hard 8192-tok zero-masking with 128 hard warmup + smooth 0.25->1.00 uint8 ramp over [128, 2048), adds O(1) args_blk128.i64 Weyl-QMC <tool_args> window selection (pow=1.25, eps=0.05), and aligns internal SWA/EMA/temp_cal probes. 3-seed local CRN on unseen /data/train repos: -1.10 to -1.22 bpb_args (3/3 wins), -1.68 to -1.85 bpb_synth. Passed all 5 pre-submission gates.",
+  "job": null
+}
