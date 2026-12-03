@@ -1,0 +1,69 @@
+{
+  "groups": {
+    "native_eligible": {
+      "sessions": 156,
+      "text_bytes": 20951225,
+      "argument_bytes": 2297781,
+      "tool_calls": 4765,
+      "recognized_calls": 4765,
+      "pooled_density": 0.10967287115669848,
+      "equal_session_density": 0.10440490859957995,
+      "raw_rows": 256,
+      "stubs_stripped": 0
+    },
+    "a": {
+      "sessions": 256,
+      "text_bytes": 32358037,
+      "argument_bytes": 2871126,
+      "tool_calls": 6192,
+      "recognized_calls": 6190,
+      "pooled_density": 0.08872991893791332,
+      "equal_session_density": 0.08331198444825205,
+      "raw_rows": 256,
+      "stubs_stripped": 256
+    },
+    "b1": {
+      "sessions": 153,
+      "text_bytes": 17193869,
+      "argument_bytes": 1488042,
+      "tool_calls": 4080,
+      "recognized_calls": 4080,
+      "pooled_density": 0.08654491900572234,
+      "equal_session_density": 0.08405869996431518,
+      "raw_rows": 256,
+      "stubs_stripped": 0
+    },
+    "b3": {
+      "sessions": 81,
+      "text_bytes": 15806630,
+      "argument_bytes": 2031523,
+      "tool_calls": 4499,
+      "recognized_calls": 4499,
+      "pooled_density": 0.12852347401058922,
+      "equal_session_density": 0.12411435174556389,
+      "raw_rows": 256,
+      "stubs_stripped": 0
+    },
+    "b4": {
+      "sessions": 163,
+      "text_bytes": 42153606,
+      "argument_bytes": 5766897,
+      "tool_calls": 9324,
+      "recognized_calls": 9324,
+      "pooled_density": 0.13680673012885303,
+      "equal_session_density": 0.13670134260291308,
+      "raw_rows": 256,
+      "stubs_stripped": 0
+    },
+    "native_all": {
+      "sessions": 256,
+      "text_bytes": 43378179,
+      "argument_bytes": 4682758,
+      "tool_calls": 9311,
+      "recognized_calls": 9311,
+      "pooled_density": 0.10795192670489925,
+      "equal_session_density": 0.10482308018056223
+    }
+  },
+  "scope": "Consecutive TRAIN rows, no holdout exclusion, rank stride, tokenizer, window sampling or model. Exact character spans counted as UTF-8 bytes, not scorer token denominators."
+}

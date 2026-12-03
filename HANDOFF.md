@@ -1,5 +1,5 @@
-Data_ref discovery audit: cross four adjacent primary blocks (48 rows each) with four extra blocks (24 rows/source each); TRAIN only, no recipe edits.
-Job 2 (own 900 s control) queued 14:13 UTC Dec 3; native-heavy .30→.15 archive staged at SHA256 907ef899bbd810d11d9a4c239872eb7331f3edf3581ead963190892fd8cd6138, not submitted.
-Identical four selected sources from 20 scanned in all 16 combinations. Changing primary blocks never moved weights; changing extra blocks gave mean/max total variation .06818/.09091.
-This measures normalized schedule weights, not async producer deliveries or output quality. No justification here for replacing source discovery in the matched pair.
-Next: poll job 2 and validate official time/BPB/checks; compare predeclared native-heavy treatment only after baseline is valid and slot free.
+TRAIN-only extra-source audit: literal tool-argument bytes per UTF-8 text byte on 256 subsequent raw rows/source outside prior discovery blocks.
+Job 2 (own 900 s reference) queued 14:17 UTC Dec 3; native-heavy .30→.15 archive SHA256 907ef899bbd810d11d9a4c239872eb7331f3edf3581ead963190892fd8cd6138 still staged, not submitted.
+Native pooled 10.80% all / 10.97% eligibility-matched; four eligible extra-source panels span 8.65%–13.68%. Two below native, two above.
+Not evidence that halving extra necessarily changes target density in either direction: counter logs are rank-local, and actual sampled windows/byte exposure need not follow document averages.
+Next: validate job 2 on terminal; single-slot matched 900 s native-heavy follow-up only after a valid control. Neither archive changed.
