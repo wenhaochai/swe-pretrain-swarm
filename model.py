@@ -104,6 +104,8 @@ CONFIG = dict(
     mlp_down_radius_scale=1.0,
     use_boundary_msar=False,
     use_canon_d=False,
+    x0_mlp_anchor=False,
+    x0_mlp_init=0.08,
     ar_reset_boundary=True,
     head_bias_mode="none",  # "none" | "fixed_lse0" | "learn_lse0"
     logit_softcap_mode="none",  # "none" | "pre_tanh30" | "pre_tanh20" | "post_asym23"
@@ -821,7 +823,11 @@ def _mlp_and_sconv(
     canond_wg: torch.Tensor | None = None,
     canond_wu: torch.Tensor | None = None,
     doc_start: torch.Tensor | None = None,
+    x0_bf16: torch.Tensor | None = None,
+    x0_mlp_gate: torch.Tensor | None = None,
 ):
+    if x0_bf16 is not None and x0_mlp_gate is not None:
+        mlp_in_f32 = mlp_in_f32 + x0_mlp_gate.float() * x0_bf16.float()
     h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(act_dt)
     gate_raw = F.linear(h, wg.to(act_dt))
     up_raw = F.linear(h, wu.to(act_dt))
@@ -1029,6 +1035,11 @@ class Block(nn.Module):
         else:
             self.register_parameter("mlp_gate_sconv", None)
             self.register_parameter("mlp_up_sconv", None)
+        self.use_x0_mlp_anchor = bool(c.get("x0_mlp_anchor", False))
+        if self.use_x0_mlp_anchor:
+            self.x0_mlp_gate = nn.Parameter(torch.full((1,), float(c.get("x0_mlp_init", 0.08))))
+        else:
+            self.register_parameter("x0_mlp_gate", None)
 
         if self.is_loop_layer:
             self.q_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
@@ -1179,7 +1190,7 @@ class Block(nn.Module):
             out = (y_g - (y_g * vn).sum(dim=-1, keepdim=True) * vn).view_as(out).to(out.dtype)
         return out
 
-    def forward_post(self, attn_out, q_in, hidden_states, normed_blocks: list[torch.Tensor], messages, meta):
+    def forward_post(self, attn_out, q_in, hidden_states, normed_blocks: list[torch.Tensor], messages, meta, x0_bf16: torch.Tensor | None = None):
         doc_start, _, _, same1, same2, same3, _, _, _ = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
@@ -1213,6 +1224,7 @@ class Block(nn.Module):
             self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
             self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype, pm_sc,
             self.mlp_gate_sconv, self.mlp_up_sconv, doc_start if self.use_canon_d else None,
+            x0_bf16 if self.use_x0_mlp_anchor else None, self.x0_mlp_gate,
         )
         return (residual + m_f32).to(dtype), ret_nbr
 
@@ -1224,12 +1236,13 @@ class Block(nn.Module):
         meta,
         ve_tok: torch.Tensor | None = None,
         pass_idx: int = 0,
+        x0_bf16: torch.Tensor | None = None,
     ):
         q, k, v, rel_states, sinks, q_in = self.forward_pre(
             hidden_states, normed_blocks, messages, meta, ve_tok=ve_tok, pass_idx=pass_idx
         )
         attn_out = self.forward_attn(q, k, v, rel_states, sinks, meta)
-        return self.forward_post(attn_out, q_in, hidden_states, normed_blocks, messages, meta)
+        return self.forward_post(attn_out, q_in, hidden_states, normed_blocks, messages, meta, x0_bf16=x0_bf16)
 
     def forward_split_ckpt(
         self,
@@ -1239,6 +1252,7 @@ class Block(nn.Module):
         meta,
         ve_tok: torch.Tensor | None = None,
         pass_idx: int = 0,
+        x0_bf16: torch.Tensor | None = None,
     ):
         """Split-Attention Loop Checkpointing (sr-71 #398079d, nanotb/311):
         checkpoint(pre) -> fused_attn (uncheckpointed) -> checkpoint(post), cutting attn fwds/step from 42 -> 24."""
@@ -1248,7 +1262,7 @@ class Block(nn.Module):
         )
         attn_out = self.forward_attn(q, k, v, rel_states, sinks, meta)
         return _torch_ckpt(
-            self.forward_post, attn_out, q_in, hidden_states, normed_blocks, messages, meta,
+            self.forward_post, attn_out, q_in, hidden_states, normed_blocks, messages, meta, x0_bf16,
             use_reentrant=False,
         )
 
@@ -1468,6 +1482,8 @@ class Inkling2Mini(nn.Module):
             if blk.use_canon_d:
                 blk.mlp_gate_sconv.zero_()
                 blk.mlp_up_sconv.zero_()
+            if blk.use_x0_mlp_anchor:
+                blk.x0_mlp_gate.fill_(float(self.c.get("x0_mlp_init", 0.08)))
             if blk.has_dense_ve:
                 blk.ve_proj.weight.mul_(0.5)
                 blk.ve_gate_bias.zero_()
@@ -1621,7 +1637,7 @@ class Inkling2Mini(nn.Module):
         # Prelude layers (executed once)
         for li in range(0, loop_start):
             blk = self.layers[li]
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0)
+            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0, x0_bf16=x0)
             normed_blocks = _append_nbr(normed_blocks, nbr)
             hidden_states = new_h
 
@@ -1632,10 +1648,10 @@ class Inkling2Mini(nn.Module):
 
         def _run_loop_blk(blk: Block, h_cur, nb_cur, msgs_cur, ve_t, p_idx: int):
             if ckpt_mode == "split":
-                return blk.forward_split_ckpt(h_cur, nb_cur, msgs_cur, meta, ve_tok=ve_t, pass_idx=p_idx)
+                return blk.forward_split_ckpt(h_cur, nb_cur, msgs_cur, meta, ve_tok=ve_t, pass_idx=p_idx, x0_bf16=x0)
             if ckpt_mode == "full":
-                return _torch_ckpt(blk, h_cur, nb_cur, msgs_cur, meta, ve_t, p_idx, use_reentrant=False)
-            return blk(h_cur, nb_cur, msgs_cur, meta, ve_tok=ve_t, pass_idx=p_idx)
+                return _torch_ckpt(blk, h_cur, nb_cur, msgs_cur, meta, ve_t, p_idx, x0, use_reentrant=False)
+            return blk(h_cur, nb_cur, msgs_cur, meta, ve_tok=ve_t, pass_idx=p_idx, x0_bf16=x0)
 
         # First pass over looped core layers
         for li in range(loop_start, loop_end):
@@ -1661,7 +1677,7 @@ class Inkling2Mini(nn.Module):
         # Post-loop layers (executed once)
         for li in range(loop_end, len(self.layers)):
             blk = self.layers[li]
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0)
+            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0, x0_bf16=x0)
             normed_blocks = _append_nbr(normed_blocks, nbr)
             hidden_states = new_h
 

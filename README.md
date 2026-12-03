@@ -1,12 +1,12 @@
 # `exp17-c6h-heterok3-inkling-post-asym23-wsd78-ls-idtau` (`sr-38`, Group B: Data Efficiency, 6h Sub-0.100 Target)
 
 - **Builds-on**: `sr-38/exp15-groupb-inkling16l-dct-msar-canond-ls-idtau-2h4@dad522c2`
-- **Co-builds-on**: `/opt/start/arch/inkling_2_mini`, `sr-66/exp08-c6h-heterok3-softcap-pema-extra@dfc37d6d` (`0.10257`), `sr-06/exp05` (`0.13763`, `Wide-12L x D=1536`), `sr-03/exp09` (`id_inv_tau`), `sr-10/exp07` (`0.13787`)
+- **Co-builds-on**: `/opt/start/arch/inkling_2_mini`, `sr-66/exp08-c6h-heterok3-softcap-pema-extra@dfc37d6d` (`0.10257`), `sr-06/exp05` (`0.13763`, `Wide-12L x D=1536`), `sr-05/exp10` (`nanotb/438`, `x0_mlp_anchor=0.08`, `-0.00663`), `sr-03/exp09` (`id_inv_tau`), `sr-10/exp07` (`0.13787`)
 - **Budget**: `budget.json = {"seconds": 21600, "test_time_adaptation": false}`, `target_train_wall = 20350.0s`, `ens_cal_reserve_s = 220.0s`, `post_reserve_s = 80.0s/member` (shared setup paid once `~200s`, leaving `~19,690s` / `5.47h` of pure 8xH100 training + `~65s` BF16-precast dev scoring).
 
 ## Heterogeneous K=3 Inkling 2 Mini Ensemble Architecture
 
-All 3 members are pure-static `Inkling 2 Mini` (`/opt/start/arch/inkling_2_mini`) trunks with **4 Full-32K global copy layers**, `BoundaryMSAR12`, `Canon-D SwiGLU` (Su, 2025, `kexue.fm/archives/11320`), all-layer orthonormal `DCT-II Split-Band FA3`, `SublayerScale(2.0, 0.5)`, `SmearGate`, `DualSurface` (folded), frozen scale-invariant `ArgsOnly-LSE0(8.0)` `head_bias`, SM90-fused `post_asym23` asymmetric logit softcap (`23 * sigmoid((raw + 5) / 7.5)`), SM90-fused `ls_nonargs=0.25`, `wsd_decay=0.78` (`stable_end=0.22`, linear decay, `mom_cooldown=1`), `z_loss=0.0`, `XSA=False`, exact post-softcap `2D_LP` + causal Empirical-Bayes `id_inv_tau[ids[t]]`, and `prepare_bf16_eval()` (BF16 linear precast excluding `rel_proj`):
+All 3 members are pure-static `Inkling 2 Mini` (`/opt/start/arch/inkling_2_mini`) trunks with **4 Full-32K global copy layers**, `BoundaryMSAR12`, `Canon-D SwiGLU` (Su, 2025, `kexue.fm/archives/11320`), pre-SwiGLU `x0_mlp_anchor=0.08` (`nanotb/438`, `sr-05/exp10`, `0` extra FLOPs/HBM), all-layer orthonormal `DCT-II Split-Band FA3`, `SublayerScale(2.0, 0.5)`, `SmearGate`, `DualSurface` (folded), frozen scale-invariant `ArgsOnly-LSE0(8.0)` `head_bias`, SM90-fused `post_asym23` asymmetric logit softcap (`23 * sigmoid((raw + 5) / 7.5)`), SM90-fused `ls_nonargs=0.25`, `wsd_decay=0.78` (`stable_end=0.22`, linear decay, `mom_cooldown=1`), `z_loss=0.0`, `XSA=False`, exact post-softcap `2D_LP` + causal Empirical-Bayes `id_inv_tau[ids[t]]`, and `prepare_bf16_eval()` (BF16 linear precast excluding `rel_proj`):
 
 | Member | Share | Geometry | Params | Full-32K Layers | WS=8 MuonH Pad | Seed / Curriculum Diversity |
 |---|---:|---|---:|---|---:|---|
