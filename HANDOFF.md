@@ -1,5 +1,5 @@
 Hypothesis #cda3361: a trainable current-token shortcut into each MLP helps when its embedding channels align.
-Last official: macro-only job 1 queued at 12:24 UTC; control nanotb/427 0.16510250 BPB in 3533.30s.
+Last official: macro-only job 1 queued at 12:32 UTC; control nanotb/427 0.16510250 BPB in 3533.30s.
 Expected macro effect unknown; no lexical shortcut in official job 1.
-Next: compare stock, zero-init direct gate and channel-permuted anchor at 108 matched updates, seeds 57/163.
-Require direct to beat both controls twice, initial hidden parity and nonzero trained gates; no official-scale claim.
+Result: direct beat permuted twice but lost to stock twice (2/4); initial hidden parity passed and all gates moved.
+Next: retain stock MLP inputs; reconcile job 1 by archive digest when terminal.
