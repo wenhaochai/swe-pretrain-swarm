@@ -1,0 +1,1 @@
+{"claim":"#9c78e2e","submission_sha256":null,"dev_bpb_tool_args":null,"notes":"Scoring-side reload integration; calibration driven by synthetic fixture, not yet wired into production train.py."}
