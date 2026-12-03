@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb_tool_args":null,"total_seconds":null,"budget_seconds":null,"reached":null,"status":"CPU compiler study only; no GPU job submitted","notes":"Static AOT saved-storage inventory and reduced-CPU exact output/all-six VJPs; literature #4f3dbeb, finding #e9c6be2. S3 whole-step CUDA parity, peak and timing pending."}

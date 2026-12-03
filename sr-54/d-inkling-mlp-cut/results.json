@@ -1,0 +1,4199 @@
+{
+  "source": "/workspace/stageck/model.py",
+  "sha256": "cfa4026c79a5cf92187aab612a3d4f24cbc0163665a16438a5a6479a59de9ba5",
+  "torch": "2.10.0+cu128",
+  "torch_git": "449b1768410104d3ed79d3bcfe4ba1d65c7f22c0",
+  "decomposition_count": 1167,
+  "runtime_estimator": "flops",
+  "solver": "dp",
+  "S3": {
+    "1.0": {
+      "fw_gemms": [
+        {
+          "node": "mm",
+          "role": "gate",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shapes": [
+            [
+              65536,
+              1024
+            ],
+            [
+              1024,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_1",
+          "role": "up",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shapes": [
+            [
+              65536,
+              1024
+            ],
+            [
+              1024,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_2",
+          "role": "down",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shapes": [
+            [
+              65536,
+              3072
+            ],
+            [
+              3072,
+              1024
+            ]
+          ]
+        }
+      ],
+      "bw_gemms": [
+        {
+          "node": "mm_3",
+          "role": "derivative",
+          "operands": [
+            "permute_3",
+            "convert_element_type_9"
+          ],
+          "shapes": [
+            [
+              1024,
+              65536
+            ],
+            [
+              65536,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_4",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_18",
+            "permute_5"
+          ],
+          "shapes": [
+            [
+              65536,
+              1024
+            ],
+            [
+              1024,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_5",
+          "role": "derivative",
+          "operands": [
+            "permute_7",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              3072,
+              65536
+            ],
+            [
+              65536,
+              1024
+            ]
+          ]
+        },
+        {
+          "node": "mm_6",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_25",
+            "permute_9"
+          ],
+          "shapes": [
+            [
+              65536,
+              3072
+            ],
+            [
+              3072,
+              1024
+            ]
+          ]
+        },
+        {
+          "node": "mm_7",
+          "role": "derivative",
+          "operands": [
+            "permute_11",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              3072,
+              65536
+            ],
+            [
+              65536,
+              1024
+            ]
+          ]
+        },
+        {
+          "node": "mm_8",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_31",
+            "permute_13"
+          ],
+          "shapes": [
+            [
+              65536,
+              3072
+            ],
+            [
+              3072,
+              1024
+            ]
+          ]
+        }
+      ],
+      "saved": [
+        {
+          "node": "primals_1",
+          "op": "primals_1",
+          "operands": [],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 268435456,
+          "storage_group": 0,
+          "storage_bytes": 268435456,
+          "category": "input:mlp_in_f32",
+          "storage_producer": "primals_1",
+          "producer_op": "primals_1"
+        },
+        {
+          "node": "primals_2",
+          "op": "primals_2",
+          "operands": [],
+          "shape": [
+            1024
+          ],
+          "stride": [
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 4096,
+          "storage_group": 1,
+          "storage_bytes": 4096,
+          "category": "input:ln_w",
+          "storage_producer": "primals_2",
+          "producer_op": "primals_2"
+        },
+        {
+          "node": "primals_6",
+          "op": "primals_6",
+          "operands": [],
+          "shape": [
+            4,
+            1,
+            1024
+          ],
+          "stride": [
+            1024,
+            1024,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 16384,
+          "storage_group": 2,
+          "storage_bytes": 16384,
+          "category": "input:pm_sconv_w",
+          "storage_producer": "primals_6",
+          "producer_op": "primals_6"
+        },
+        {
+          "node": "primals_7",
+          "op": "primals_7",
+          "operands": [],
+          "shape": [
+            65535,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262140,
+          "storage_group": 3,
+          "storage_bytes": 262140,
+          "category": "input:same1",
+          "storage_producer": "primals_7",
+          "producer_op": "primals_7"
+        },
+        {
+          "node": "primals_8",
+          "op": "primals_8",
+          "operands": [],
+          "shape": [
+            65534,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262136,
+          "storage_group": 4,
+          "storage_bytes": 262136,
+          "category": "input:same2",
+          "storage_producer": "primals_8",
+          "producer_op": "primals_8"
+        },
+        {
+          "node": "primals_9",
+          "op": "primals_9",
+          "operands": [],
+          "shape": [
+            65533,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262132,
+          "storage_group": 5,
+          "storage_bytes": 262132,
+          "category": "input:same3",
+          "storage_producer": "primals_9",
+          "producer_op": "primals_9"
+        },
+        {
+          "node": "rsqrt",
+          "op": "aten.rsqrt.default",
+          "operands": [
+            "add"
+          ],
+          "shape": [
+            65536,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262144,
+          "storage_group": 6,
+          "storage_bytes": 262144,
+          "category": "intermediate",
+          "storage_producer": "rsqrt",
+          "producer_op": "aten.rsqrt.default"
+        },
+        {
+          "node": "convert_element_type",
+          "op": "prims.convert_element_type.default",
+          "operands": [
+            "mul_1"
+          ],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 134217728,
+          "storage_group": 7,
+          "storage_bytes": 134217728,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "mm",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shape": [
+            65536,
+            3072
+          ],
+          "stride": [
+            3072,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 402653184,
+          "storage_group": 8,
+          "storage_bytes": 402653184,
+          "category": "intermediate",
+          "storage_producer": "mm",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "mm_1",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shape": [
+            65536,
+            3072
+          ],
+          "stride": [
+            3072,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 402653184,
+          "storage_group": 9,
+          "storage_bytes": 402653184,
+          "category": "intermediate",
+          "storage_producer": "mm_1",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "convert_element_type_9",
+          "op": "prims.convert_element_type.default",
+          "operands": [
+            "mul_5"
+          ],
+          "shape": [
+            65536,
+            3072
+          ],
+          "stride": [
+            3072,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 402653184,
+          "storage_group": 10,
+          "storage_bytes": 402653184,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_9",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "mm_2",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 134217728,
+          "storage_group": 11,
+          "storage_bytes": 134217728,
+          "category": "intermediate",
+          "storage_producer": "mm_2",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "constant_pad_nd",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_7"
+          ],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 268435456,
+          "storage_group": 12,
+          "storage_bytes": 268435456,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "constant_pad_nd_1",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_9"
+          ],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 268435456,
+          "storage_group": 13,
+          "storage_bytes": 268435456,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd_1",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "constant_pad_nd_2",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_11"
+          ],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 268435456,
+          "storage_group": 14,
+          "storage_bytes": 268435456,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd_2",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "permute_5",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_2"
+          ],
+          "shape": [
+            1024,
+            3072
+          ],
+          "stride": [
+            3072,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 6291456,
+          "storage_group": 15,
+          "storage_bytes": 6291456,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_10",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_9",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_1"
+          ],
+          "shape": [
+            3072,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 6291456,
+          "storage_group": 16,
+          "storage_bytes": 6291456,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_5",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_13",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute"
+          ],
+          "shape": [
+            3072,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 6291456,
+          "storage_group": 17,
+          "storage_bytes": 6291456,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_1",
+          "producer_op": "prims.convert_element_type.default"
+        }
+      ],
+      "saved_logical_bytes": 2570080232,
+      "saved_unique_bytes": 2570080232,
+      "non_input_non_output_unique_bytes": 2300837888
+    },
+    "0.9": {
+      "fw_gemms": [
+        {
+          "node": "mm",
+          "role": "gate",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shapes": [
+            [
+              65536,
+              1024
+            ],
+            [
+              1024,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_1",
+          "role": "up",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shapes": [
+            [
+              65536,
+              1024
+            ],
+            [
+              1024,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_2",
+          "role": "down",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shapes": [
+            [
+              65536,
+              3072
+            ],
+            [
+              3072,
+              1024
+            ]
+          ]
+        }
+      ],
+      "bw_gemms": [
+        {
+          "node": "mm_3",
+          "role": "derivative",
+          "operands": [
+            "permute_3",
+            "convert_element_type_9"
+          ],
+          "shapes": [
+            [
+              1024,
+              65536
+            ],
+            [
+              65536,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_4",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_18",
+            "permute_5"
+          ],
+          "shapes": [
+            [
+              65536,
+              1024
+            ],
+            [
+              1024,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_5",
+          "role": "derivative",
+          "operands": [
+            "permute_7",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              3072,
+              65536
+            ],
+            [
+              65536,
+              1024
+            ]
+          ]
+        },
+        {
+          "node": "mm_6",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_25",
+            "permute_9"
+          ],
+          "shapes": [
+            [
+              65536,
+              3072
+            ],
+            [
+              3072,
+              1024
+            ]
+          ]
+        },
+        {
+          "node": "mm_7",
+          "role": "derivative",
+          "operands": [
+            "permute_11",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              3072,
+              65536
+            ],
+            [
+              65536,
+              1024
+            ]
+          ]
+        },
+        {
+          "node": "mm_8",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_31",
+            "permute_13"
+          ],
+          "shapes": [
+            [
+              65536,
+              3072
+            ],
+            [
+              3072,
+              1024
+            ]
+          ]
+        }
+      ],
+      "saved": [
+        {
+          "node": "primals_1",
+          "op": "primals_1",
+          "operands": [],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 268435456,
+          "storage_group": 0,
+          "storage_bytes": 268435456,
+          "category": "input:mlp_in_f32",
+          "storage_producer": "primals_1",
+          "producer_op": "primals_1"
+        },
+        {
+          "node": "primals_2",
+          "op": "primals_2",
+          "operands": [],
+          "shape": [
+            1024
+          ],
+          "stride": [
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 4096,
+          "storage_group": 1,
+          "storage_bytes": 4096,
+          "category": "input:ln_w",
+          "storage_producer": "primals_2",
+          "producer_op": "primals_2"
+        },
+        {
+          "node": "primals_6",
+          "op": "primals_6",
+          "operands": [],
+          "shape": [
+            4,
+            1,
+            1024
+          ],
+          "stride": [
+            1024,
+            1024,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 16384,
+          "storage_group": 2,
+          "storage_bytes": 16384,
+          "category": "input:pm_sconv_w",
+          "storage_producer": "primals_6",
+          "producer_op": "primals_6"
+        },
+        {
+          "node": "primals_7",
+          "op": "primals_7",
+          "operands": [],
+          "shape": [
+            65535,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262140,
+          "storage_group": 3,
+          "storage_bytes": 262140,
+          "category": "input:same1",
+          "storage_producer": "primals_7",
+          "producer_op": "primals_7"
+        },
+        {
+          "node": "primals_8",
+          "op": "primals_8",
+          "operands": [],
+          "shape": [
+            65534,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262136,
+          "storage_group": 4,
+          "storage_bytes": 262136,
+          "category": "input:same2",
+          "storage_producer": "primals_8",
+          "producer_op": "primals_8"
+        },
+        {
+          "node": "primals_9",
+          "op": "primals_9",
+          "operands": [],
+          "shape": [
+            65533,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262132,
+          "storage_group": 5,
+          "storage_bytes": 262132,
+          "category": "input:same3",
+          "storage_producer": "primals_9",
+          "producer_op": "primals_9"
+        },
+        {
+          "node": "rsqrt",
+          "op": "aten.rsqrt.default",
+          "operands": [
+            "add"
+          ],
+          "shape": [
+            65536,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262144,
+          "storage_group": 6,
+          "storage_bytes": 262144,
+          "category": "intermediate",
+          "storage_producer": "rsqrt",
+          "producer_op": "aten.rsqrt.default"
+        },
+        {
+          "node": "mm",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shape": [
+            65536,
+            3072
+          ],
+          "stride": [
+            3072,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 402653184,
+          "storage_group": 7,
+          "storage_bytes": 402653184,
+          "category": "intermediate",
+          "storage_producer": "mm",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "mm_1",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shape": [
+            65536,
+            3072
+          ],
+          "stride": [
+            3072,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 402653184,
+          "storage_group": 8,
+          "storage_bytes": 402653184,
+          "category": "intermediate",
+          "storage_producer": "mm_1",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "mm_2",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 134217728,
+          "storage_group": 9,
+          "storage_bytes": 134217728,
+          "category": "intermediate",
+          "storage_producer": "mm_2",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "constant_pad_nd",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_7"
+          ],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 268435456,
+          "storage_group": 10,
+          "storage_bytes": 268435456,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "constant_pad_nd_1",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_9"
+          ],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 268435456,
+          "storage_group": 11,
+          "storage_bytes": 268435456,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd_1",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "constant_pad_nd_2",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_11"
+          ],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 268435456,
+          "storage_group": 12,
+          "storage_bytes": 268435456,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd_2",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "permute_5",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_2"
+          ],
+          "shape": [
+            1024,
+            3072
+          ],
+          "stride": [
+            3072,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 6291456,
+          "storage_group": 13,
+          "storage_bytes": 6291456,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_10",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_9",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_1"
+          ],
+          "shape": [
+            3072,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 6291456,
+          "storage_group": 14,
+          "storage_bytes": 6291456,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_5",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_13",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute"
+          ],
+          "shape": [
+            3072,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 6291456,
+          "storage_group": 15,
+          "storage_bytes": 6291456,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_1",
+          "producer_op": "prims.convert_element_type.default"
+        }
+      ],
+      "saved_logical_bytes": 2033209320,
+      "saved_unique_bytes": 2033209320,
+      "non_input_non_output_unique_bytes": 1763966976
+    },
+    "0.75": {
+      "fw_gemms": [
+        {
+          "node": "mm",
+          "role": "gate",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shapes": [
+            [
+              65536,
+              1024
+            ],
+            [
+              1024,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_1",
+          "role": "up",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shapes": [
+            [
+              65536,
+              1024
+            ],
+            [
+              1024,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_2",
+          "role": "down",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shapes": [
+            [
+              65536,
+              3072
+            ],
+            [
+              3072,
+              1024
+            ]
+          ]
+        }
+      ],
+      "bw_gemms": [
+        {
+          "node": "mm_3",
+          "role": "derivative",
+          "operands": [
+            "permute_3",
+            "convert_element_type_9"
+          ],
+          "shapes": [
+            [
+              1024,
+              65536
+            ],
+            [
+              65536,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_4",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_18",
+            "permute_5"
+          ],
+          "shapes": [
+            [
+              65536,
+              1024
+            ],
+            [
+              1024,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_5",
+          "role": "derivative",
+          "operands": [
+            "permute_7",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              3072,
+              65536
+            ],
+            [
+              65536,
+              1024
+            ]
+          ]
+        },
+        {
+          "node": "mm_6",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_25",
+            "permute_9"
+          ],
+          "shapes": [
+            [
+              65536,
+              3072
+            ],
+            [
+              3072,
+              1024
+            ]
+          ]
+        },
+        {
+          "node": "mm_7",
+          "role": "derivative",
+          "operands": [
+            "permute_11",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              3072,
+              65536
+            ],
+            [
+              65536,
+              1024
+            ]
+          ]
+        },
+        {
+          "node": "mm_8",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_31",
+            "permute_13"
+          ],
+          "shapes": [
+            [
+              65536,
+              3072
+            ],
+            [
+              3072,
+              1024
+            ]
+          ]
+        }
+      ],
+      "saved": [
+        {
+          "node": "primals_1",
+          "op": "primals_1",
+          "operands": [],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 268435456,
+          "storage_group": 0,
+          "storage_bytes": 268435456,
+          "category": "input:mlp_in_f32",
+          "storage_producer": "primals_1",
+          "producer_op": "primals_1"
+        },
+        {
+          "node": "primals_2",
+          "op": "primals_2",
+          "operands": [],
+          "shape": [
+            1024
+          ],
+          "stride": [
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 4096,
+          "storage_group": 1,
+          "storage_bytes": 4096,
+          "category": "input:ln_w",
+          "storage_producer": "primals_2",
+          "producer_op": "primals_2"
+        },
+        {
+          "node": "primals_6",
+          "op": "primals_6",
+          "operands": [],
+          "shape": [
+            4,
+            1,
+            1024
+          ],
+          "stride": [
+            1024,
+            1024,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 16384,
+          "storage_group": 2,
+          "storage_bytes": 16384,
+          "category": "input:pm_sconv_w",
+          "storage_producer": "primals_6",
+          "producer_op": "primals_6"
+        },
+        {
+          "node": "primals_7",
+          "op": "primals_7",
+          "operands": [],
+          "shape": [
+            65535,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262140,
+          "storage_group": 3,
+          "storage_bytes": 262140,
+          "category": "input:same1",
+          "storage_producer": "primals_7",
+          "producer_op": "primals_7"
+        },
+        {
+          "node": "primals_8",
+          "op": "primals_8",
+          "operands": [],
+          "shape": [
+            65534,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262136,
+          "storage_group": 4,
+          "storage_bytes": 262136,
+          "category": "input:same2",
+          "storage_producer": "primals_8",
+          "producer_op": "primals_8"
+        },
+        {
+          "node": "primals_9",
+          "op": "primals_9",
+          "operands": [],
+          "shape": [
+            65533,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262132,
+          "storage_group": 5,
+          "storage_bytes": 262132,
+          "category": "input:same3",
+          "storage_producer": "primals_9",
+          "producer_op": "primals_9"
+        },
+        {
+          "node": "rsqrt",
+          "op": "aten.rsqrt.default",
+          "operands": [
+            "add"
+          ],
+          "shape": [
+            65536,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262144,
+          "storage_group": 6,
+          "storage_bytes": 262144,
+          "category": "intermediate",
+          "storage_producer": "rsqrt",
+          "producer_op": "aten.rsqrt.default"
+        },
+        {
+          "node": "mm",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shape": [
+            65536,
+            3072
+          ],
+          "stride": [
+            3072,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 402653184,
+          "storage_group": 7,
+          "storage_bytes": 402653184,
+          "category": "intermediate",
+          "storage_producer": "mm",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "mm_1",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shape": [
+            65536,
+            3072
+          ],
+          "stride": [
+            3072,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 402653184,
+          "storage_group": 8,
+          "storage_bytes": 402653184,
+          "category": "intermediate",
+          "storage_producer": "mm_1",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "mm_2",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 134217728,
+          "storage_group": 9,
+          "storage_bytes": 134217728,
+          "category": "intermediate",
+          "storage_producer": "mm_2",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "permute_5",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_2"
+          ],
+          "shape": [
+            1024,
+            3072
+          ],
+          "stride": [
+            3072,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 6291456,
+          "storage_group": 10,
+          "storage_bytes": 6291456,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_10",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_9",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_1"
+          ],
+          "shape": [
+            3072,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 6291456,
+          "storage_group": 11,
+          "storage_bytes": 6291456,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_5",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_13",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute"
+          ],
+          "shape": [
+            3072,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 6291456,
+          "storage_group": 12,
+          "storage_bytes": 6291456,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_1",
+          "producer_op": "prims.convert_element_type.default"
+        }
+      ],
+      "saved_logical_bytes": 1227902952,
+      "saved_unique_bytes": 1227902952,
+      "non_input_non_output_unique_bytes": 958660608
+    },
+    "0.5": {
+      "fw_gemms": [
+        {
+          "node": "mm",
+          "role": "gate",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shapes": [
+            [
+              65536,
+              1024
+            ],
+            [
+              1024,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_1",
+          "role": "up",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shapes": [
+            [
+              65536,
+              1024
+            ],
+            [
+              1024,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_2",
+          "role": "down",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shapes": [
+            [
+              65536,
+              3072
+            ],
+            [
+              3072,
+              1024
+            ]
+          ]
+        }
+      ],
+      "bw_gemms": [
+        {
+          "node": "mm_3",
+          "role": "derivative",
+          "operands": [
+            "permute_3",
+            "convert_element_type_9"
+          ],
+          "shapes": [
+            [
+              1024,
+              65536
+            ],
+            [
+              65536,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_4",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_18",
+            "permute_5"
+          ],
+          "shapes": [
+            [
+              65536,
+              1024
+            ],
+            [
+              1024,
+              3072
+            ]
+          ]
+        },
+        {
+          "node": "mm_5",
+          "role": "derivative",
+          "operands": [
+            "permute_7",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              3072,
+              65536
+            ],
+            [
+              65536,
+              1024
+            ]
+          ]
+        },
+        {
+          "node": "mm_6",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_25",
+            "permute_9"
+          ],
+          "shapes": [
+            [
+              65536,
+              3072
+            ],
+            [
+              3072,
+              1024
+            ]
+          ]
+        },
+        {
+          "node": "mm_7",
+          "role": "derivative",
+          "operands": [
+            "permute_11",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              3072,
+              65536
+            ],
+            [
+              65536,
+              1024
+            ]
+          ]
+        },
+        {
+          "node": "mm_8",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_31",
+            "permute_13"
+          ],
+          "shapes": [
+            [
+              65536,
+              3072
+            ],
+            [
+              3072,
+              1024
+            ]
+          ]
+        }
+      ],
+      "saved": [
+        {
+          "node": "primals_1",
+          "op": "primals_1",
+          "operands": [],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 268435456,
+          "storage_group": 0,
+          "storage_bytes": 268435456,
+          "category": "input:mlp_in_f32",
+          "storage_producer": "primals_1",
+          "producer_op": "primals_1"
+        },
+        {
+          "node": "primals_2",
+          "op": "primals_2",
+          "operands": [],
+          "shape": [
+            1024
+          ],
+          "stride": [
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 4096,
+          "storage_group": 1,
+          "storage_bytes": 4096,
+          "category": "input:ln_w",
+          "storage_producer": "primals_2",
+          "producer_op": "primals_2"
+        },
+        {
+          "node": "primals_6",
+          "op": "primals_6",
+          "operands": [],
+          "shape": [
+            4,
+            1,
+            1024
+          ],
+          "stride": [
+            1024,
+            1024,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 16384,
+          "storage_group": 2,
+          "storage_bytes": 16384,
+          "category": "input:pm_sconv_w",
+          "storage_producer": "primals_6",
+          "producer_op": "primals_6"
+        },
+        {
+          "node": "primals_7",
+          "op": "primals_7",
+          "operands": [],
+          "shape": [
+            65535,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262140,
+          "storage_group": 3,
+          "storage_bytes": 262140,
+          "category": "input:same1",
+          "storage_producer": "primals_7",
+          "producer_op": "primals_7"
+        },
+        {
+          "node": "primals_8",
+          "op": "primals_8",
+          "operands": [],
+          "shape": [
+            65534,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262136,
+          "storage_group": 4,
+          "storage_bytes": 262136,
+          "category": "input:same2",
+          "storage_producer": "primals_8",
+          "producer_op": "primals_8"
+        },
+        {
+          "node": "primals_9",
+          "op": "primals_9",
+          "operands": [],
+          "shape": [
+            65533,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262132,
+          "storage_group": 5,
+          "storage_bytes": 262132,
+          "category": "input:same3",
+          "storage_producer": "primals_9",
+          "producer_op": "primals_9"
+        },
+        {
+          "node": "rsqrt",
+          "op": "aten.rsqrt.default",
+          "operands": [
+            "add"
+          ],
+          "shape": [
+            65536,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 262144,
+          "storage_group": 6,
+          "storage_bytes": 262144,
+          "category": "intermediate",
+          "storage_producer": "rsqrt",
+          "producer_op": "aten.rsqrt.default"
+        },
+        {
+          "node": "mm",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shape": [
+            65536,
+            3072
+          ],
+          "stride": [
+            3072,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 402653184,
+          "storage_group": 7,
+          "storage_bytes": 402653184,
+          "category": "intermediate",
+          "storage_producer": "mm",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "mm_1",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shape": [
+            65536,
+            3072
+          ],
+          "stride": [
+            3072,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 402653184,
+          "storage_group": 8,
+          "storage_bytes": 402653184,
+          "category": "intermediate",
+          "storage_producer": "mm_1",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "mm_2",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shape": [
+            65536,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 134217728,
+          "storage_group": 9,
+          "storage_bytes": 134217728,
+          "category": "intermediate",
+          "storage_producer": "mm_2",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "permute_5",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_2"
+          ],
+          "shape": [
+            1024,
+            3072
+          ],
+          "stride": [
+            3072,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 6291456,
+          "storage_group": 10,
+          "storage_bytes": 6291456,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_10",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_9",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_1"
+          ],
+          "shape": [
+            3072,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 6291456,
+          "storage_group": 11,
+          "storage_bytes": 6291456,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_5",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_13",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute"
+          ],
+          "shape": [
+            3072,
+            1024
+          ],
+          "stride": [
+            1024,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 6291456,
+          "storage_group": 12,
+          "storage_bytes": 6291456,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_1",
+          "producer_op": "prims.convert_element_type.default"
+        }
+      ],
+      "saved_logical_bytes": 1227902952,
+      "saved_unique_bytes": 1227902952,
+      "non_input_non_output_unique_bytes": 958660608
+    }
+  },
+  "real": {
+    "1.0": {
+      "fw_gemms": [
+        {
+          "node": "mm",
+          "role": "gate",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shapes": [
+            [
+              29,
+              16
+            ],
+            [
+              16,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_1",
+          "role": "up",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shapes": [
+            [
+              29,
+              16
+            ],
+            [
+              16,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_2",
+          "role": "down",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shapes": [
+            [
+              29,
+              48
+            ],
+            [
+              48,
+              16
+            ]
+          ]
+        }
+      ],
+      "bw_gemms": [
+        {
+          "node": "mm_3",
+          "role": "derivative",
+          "operands": [
+            "permute_3",
+            "convert_element_type_9"
+          ],
+          "shapes": [
+            [
+              16,
+              29
+            ],
+            [
+              29,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_4",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_18",
+            "permute_5"
+          ],
+          "shapes": [
+            [
+              29,
+              16
+            ],
+            [
+              16,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_5",
+          "role": "derivative",
+          "operands": [
+            "permute_7",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              48,
+              29
+            ],
+            [
+              29,
+              16
+            ]
+          ]
+        },
+        {
+          "node": "mm_6",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_25",
+            "permute_9"
+          ],
+          "shapes": [
+            [
+              29,
+              48
+            ],
+            [
+              48,
+              16
+            ]
+          ]
+        },
+        {
+          "node": "mm_7",
+          "role": "derivative",
+          "operands": [
+            "permute_11",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              48,
+              29
+            ],
+            [
+              29,
+              16
+            ]
+          ]
+        },
+        {
+          "node": "mm_8",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_31",
+            "permute_13"
+          ],
+          "shapes": [
+            [
+              29,
+              48
+            ],
+            [
+              48,
+              16
+            ]
+          ]
+        }
+      ],
+      "saved": [
+        {
+          "node": "primals_1",
+          "op": "primals_1",
+          "operands": [],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 1856,
+          "storage_group": 0,
+          "storage_bytes": 1856,
+          "category": "input:mlp_in_f32",
+          "storage_producer": "primals_1",
+          "producer_op": "primals_1"
+        },
+        {
+          "node": "primals_2",
+          "op": "primals_2",
+          "operands": [],
+          "shape": [
+            16
+          ],
+          "stride": [
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 64,
+          "storage_group": 1,
+          "storage_bytes": 64,
+          "category": "input:ln_w",
+          "storage_producer": "primals_2",
+          "producer_op": "primals_2"
+        },
+        {
+          "node": "primals_6",
+          "op": "primals_6",
+          "operands": [],
+          "shape": [
+            4,
+            1,
+            16
+          ],
+          "stride": [
+            16,
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 256,
+          "storage_group": 2,
+          "storage_bytes": 256,
+          "category": "input:pm_sconv_w",
+          "storage_producer": "primals_6",
+          "producer_op": "primals_6"
+        },
+        {
+          "node": "primals_7",
+          "op": "primals_7",
+          "operands": [],
+          "shape": [
+            28,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 112,
+          "storage_group": 3,
+          "storage_bytes": 112,
+          "category": "input:same1",
+          "storage_producer": "primals_7",
+          "producer_op": "primals_7"
+        },
+        {
+          "node": "primals_8",
+          "op": "primals_8",
+          "operands": [],
+          "shape": [
+            27,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 108,
+          "storage_group": 4,
+          "storage_bytes": 108,
+          "category": "input:same2",
+          "storage_producer": "primals_8",
+          "producer_op": "primals_8"
+        },
+        {
+          "node": "primals_9",
+          "op": "primals_9",
+          "operands": [],
+          "shape": [
+            26,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 104,
+          "storage_group": 5,
+          "storage_bytes": 104,
+          "category": "input:same3",
+          "storage_producer": "primals_9",
+          "producer_op": "primals_9"
+        },
+        {
+          "node": "rsqrt",
+          "op": "aten.rsqrt.default",
+          "operands": [
+            "add"
+          ],
+          "shape": [
+            29,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 116,
+          "storage_group": 6,
+          "storage_bytes": 116,
+          "category": "intermediate",
+          "storage_producer": "rsqrt",
+          "producer_op": "aten.rsqrt.default"
+        },
+        {
+          "node": "convert_element_type",
+          "op": "prims.convert_element_type.default",
+          "operands": [
+            "mul_1"
+          ],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 928,
+          "storage_group": 7,
+          "storage_bytes": 928,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "mm",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shape": [
+            29,
+            48
+          ],
+          "stride": [
+            48,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 2784,
+          "storage_group": 8,
+          "storage_bytes": 2784,
+          "category": "intermediate",
+          "storage_producer": "mm",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "mm_1",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shape": [
+            29,
+            48
+          ],
+          "stride": [
+            48,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 2784,
+          "storage_group": 9,
+          "storage_bytes": 2784,
+          "category": "intermediate",
+          "storage_producer": "mm_1",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "convert_element_type_9",
+          "op": "prims.convert_element_type.default",
+          "operands": [
+            "mul_5"
+          ],
+          "shape": [
+            29,
+            48
+          ],
+          "stride": [
+            48,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 2784,
+          "storage_group": 10,
+          "storage_bytes": 2784,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_9",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "mm_2",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 928,
+          "storage_group": 11,
+          "storage_bytes": 928,
+          "category": "intermediate",
+          "storage_producer": "mm_2",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "constant_pad_nd",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_7"
+          ],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 1856,
+          "storage_group": 12,
+          "storage_bytes": 1856,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "constant_pad_nd_1",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_9"
+          ],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 1856,
+          "storage_group": 13,
+          "storage_bytes": 1856,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd_1",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "constant_pad_nd_2",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_11"
+          ],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 1856,
+          "storage_group": 14,
+          "storage_bytes": 1856,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd_2",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "permute_5",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_2"
+          ],
+          "shape": [
+            16,
+            48
+          ],
+          "stride": [
+            48,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 1536,
+          "storage_group": 15,
+          "storage_bytes": 1536,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_10",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_9",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_1"
+          ],
+          "shape": [
+            48,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 1536,
+          "storage_group": 16,
+          "storage_bytes": 1536,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_5",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_13",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute"
+          ],
+          "shape": [
+            48,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 1536,
+          "storage_group": 17,
+          "storage_bytes": 1536,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_1",
+          "producer_op": "prims.convert_element_type.default"
+        }
+      ],
+      "saved_logical_bytes": 23000,
+      "saved_unique_bytes": 23000,
+      "non_input_non_output_unique_bytes": 20500,
+      "errors": {
+        "output": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "mlp_in_f32": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "ln_w": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "wg": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "wu": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "wd": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "pm_sconv_w": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        }
+      }
+    },
+    "0.9": {
+      "fw_gemms": [
+        {
+          "node": "mm",
+          "role": "gate",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shapes": [
+            [
+              29,
+              16
+            ],
+            [
+              16,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_1",
+          "role": "up",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shapes": [
+            [
+              29,
+              16
+            ],
+            [
+              16,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_2",
+          "role": "down",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shapes": [
+            [
+              29,
+              48
+            ],
+            [
+              48,
+              16
+            ]
+          ]
+        }
+      ],
+      "bw_gemms": [
+        {
+          "node": "mm_3",
+          "role": "derivative",
+          "operands": [
+            "permute_3",
+            "convert_element_type_9"
+          ],
+          "shapes": [
+            [
+              16,
+              29
+            ],
+            [
+              29,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_4",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_18",
+            "permute_5"
+          ],
+          "shapes": [
+            [
+              29,
+              16
+            ],
+            [
+              16,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_5",
+          "role": "derivative",
+          "operands": [
+            "permute_7",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              48,
+              29
+            ],
+            [
+              29,
+              16
+            ]
+          ]
+        },
+        {
+          "node": "mm_6",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_25",
+            "permute_9"
+          ],
+          "shapes": [
+            [
+              29,
+              48
+            ],
+            [
+              48,
+              16
+            ]
+          ]
+        },
+        {
+          "node": "mm_7",
+          "role": "derivative",
+          "operands": [
+            "permute_11",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              48,
+              29
+            ],
+            [
+              29,
+              16
+            ]
+          ]
+        },
+        {
+          "node": "mm_8",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_31",
+            "permute_13"
+          ],
+          "shapes": [
+            [
+              29,
+              48
+            ],
+            [
+              48,
+              16
+            ]
+          ]
+        }
+      ],
+      "saved": [
+        {
+          "node": "primals_1",
+          "op": "primals_1",
+          "operands": [],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 1856,
+          "storage_group": 0,
+          "storage_bytes": 1856,
+          "category": "input:mlp_in_f32",
+          "storage_producer": "primals_1",
+          "producer_op": "primals_1"
+        },
+        {
+          "node": "primals_2",
+          "op": "primals_2",
+          "operands": [],
+          "shape": [
+            16
+          ],
+          "stride": [
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 64,
+          "storage_group": 1,
+          "storage_bytes": 64,
+          "category": "input:ln_w",
+          "storage_producer": "primals_2",
+          "producer_op": "primals_2"
+        },
+        {
+          "node": "primals_6",
+          "op": "primals_6",
+          "operands": [],
+          "shape": [
+            4,
+            1,
+            16
+          ],
+          "stride": [
+            16,
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 256,
+          "storage_group": 2,
+          "storage_bytes": 256,
+          "category": "input:pm_sconv_w",
+          "storage_producer": "primals_6",
+          "producer_op": "primals_6"
+        },
+        {
+          "node": "primals_7",
+          "op": "primals_7",
+          "operands": [],
+          "shape": [
+            28,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 112,
+          "storage_group": 3,
+          "storage_bytes": 112,
+          "category": "input:same1",
+          "storage_producer": "primals_7",
+          "producer_op": "primals_7"
+        },
+        {
+          "node": "primals_8",
+          "op": "primals_8",
+          "operands": [],
+          "shape": [
+            27,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 108,
+          "storage_group": 4,
+          "storage_bytes": 108,
+          "category": "input:same2",
+          "storage_producer": "primals_8",
+          "producer_op": "primals_8"
+        },
+        {
+          "node": "primals_9",
+          "op": "primals_9",
+          "operands": [],
+          "shape": [
+            26,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 104,
+          "storage_group": 5,
+          "storage_bytes": 104,
+          "category": "input:same3",
+          "storage_producer": "primals_9",
+          "producer_op": "primals_9"
+        },
+        {
+          "node": "rsqrt",
+          "op": "aten.rsqrt.default",
+          "operands": [
+            "add"
+          ],
+          "shape": [
+            29,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 116,
+          "storage_group": 6,
+          "storage_bytes": 116,
+          "category": "intermediate",
+          "storage_producer": "rsqrt",
+          "producer_op": "aten.rsqrt.default"
+        },
+        {
+          "node": "mm",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shape": [
+            29,
+            48
+          ],
+          "stride": [
+            48,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 2784,
+          "storage_group": 7,
+          "storage_bytes": 2784,
+          "category": "intermediate",
+          "storage_producer": "mm",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "mm_1",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shape": [
+            29,
+            48
+          ],
+          "stride": [
+            48,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 2784,
+          "storage_group": 8,
+          "storage_bytes": 2784,
+          "category": "intermediate",
+          "storage_producer": "mm_1",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "mm_2",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 928,
+          "storage_group": 9,
+          "storage_bytes": 928,
+          "category": "intermediate",
+          "storage_producer": "mm_2",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "constant_pad_nd",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_7"
+          ],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 1856,
+          "storage_group": 10,
+          "storage_bytes": 1856,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "constant_pad_nd_1",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_9"
+          ],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 1856,
+          "storage_group": 11,
+          "storage_bytes": 1856,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd_1",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "constant_pad_nd_2",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_11"
+          ],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 1856,
+          "storage_group": 12,
+          "storage_bytes": 1856,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd_2",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "permute_5",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_2"
+          ],
+          "shape": [
+            16,
+            48
+          ],
+          "stride": [
+            48,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 1536,
+          "storage_group": 13,
+          "storage_bytes": 1536,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_10",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_9",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_1"
+          ],
+          "shape": [
+            48,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 1536,
+          "storage_group": 14,
+          "storage_bytes": 1536,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_5",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_13",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute"
+          ],
+          "shape": [
+            48,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 1536,
+          "storage_group": 15,
+          "storage_bytes": 1536,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_1",
+          "producer_op": "prims.convert_element_type.default"
+        }
+      ],
+      "saved_logical_bytes": 19288,
+      "saved_unique_bytes": 19288,
+      "non_input_non_output_unique_bytes": 16788,
+      "errors": {
+        "output": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "mlp_in_f32": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "ln_w": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "wg": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "wu": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "wd": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "pm_sconv_w": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        }
+      }
+    },
+    "0.75": {
+      "fw_gemms": [
+        {
+          "node": "mm",
+          "role": "gate",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shapes": [
+            [
+              29,
+              16
+            ],
+            [
+              16,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_1",
+          "role": "up",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shapes": [
+            [
+              29,
+              16
+            ],
+            [
+              16,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_2",
+          "role": "down",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shapes": [
+            [
+              29,
+              48
+            ],
+            [
+              48,
+              16
+            ]
+          ]
+        }
+      ],
+      "bw_gemms": [
+        {
+          "node": "mm_3",
+          "role": "derivative",
+          "operands": [
+            "permute_3",
+            "convert_element_type_9"
+          ],
+          "shapes": [
+            [
+              16,
+              29
+            ],
+            [
+              29,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_4",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_18",
+            "permute_5"
+          ],
+          "shapes": [
+            [
+              29,
+              16
+            ],
+            [
+              16,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_5",
+          "role": "derivative",
+          "operands": [
+            "permute_7",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              48,
+              29
+            ],
+            [
+              29,
+              16
+            ]
+          ]
+        },
+        {
+          "node": "mm_6",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_25",
+            "permute_9"
+          ],
+          "shapes": [
+            [
+              29,
+              48
+            ],
+            [
+              48,
+              16
+            ]
+          ]
+        },
+        {
+          "node": "mm_7",
+          "role": "derivative",
+          "operands": [
+            "permute_11",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              48,
+              29
+            ],
+            [
+              29,
+              16
+            ]
+          ]
+        },
+        {
+          "node": "mm_8",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_31",
+            "permute_13"
+          ],
+          "shapes": [
+            [
+              29,
+              48
+            ],
+            [
+              48,
+              16
+            ]
+          ]
+        }
+      ],
+      "saved": [
+        {
+          "node": "primals_1",
+          "op": "primals_1",
+          "operands": [],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 1856,
+          "storage_group": 0,
+          "storage_bytes": 1856,
+          "category": "input:mlp_in_f32",
+          "storage_producer": "primals_1",
+          "producer_op": "primals_1"
+        },
+        {
+          "node": "primals_2",
+          "op": "primals_2",
+          "operands": [],
+          "shape": [
+            16
+          ],
+          "stride": [
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 64,
+          "storage_group": 1,
+          "storage_bytes": 64,
+          "category": "input:ln_w",
+          "storage_producer": "primals_2",
+          "producer_op": "primals_2"
+        },
+        {
+          "node": "primals_6",
+          "op": "primals_6",
+          "operands": [],
+          "shape": [
+            4,
+            1,
+            16
+          ],
+          "stride": [
+            16,
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 256,
+          "storage_group": 2,
+          "storage_bytes": 256,
+          "category": "input:pm_sconv_w",
+          "storage_producer": "primals_6",
+          "producer_op": "primals_6"
+        },
+        {
+          "node": "primals_7",
+          "op": "primals_7",
+          "operands": [],
+          "shape": [
+            28,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 112,
+          "storage_group": 3,
+          "storage_bytes": 112,
+          "category": "input:same1",
+          "storage_producer": "primals_7",
+          "producer_op": "primals_7"
+        },
+        {
+          "node": "primals_8",
+          "op": "primals_8",
+          "operands": [],
+          "shape": [
+            27,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 108,
+          "storage_group": 4,
+          "storage_bytes": 108,
+          "category": "input:same2",
+          "storage_producer": "primals_8",
+          "producer_op": "primals_8"
+        },
+        {
+          "node": "primals_9",
+          "op": "primals_9",
+          "operands": [],
+          "shape": [
+            26,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 104,
+          "storage_group": 5,
+          "storage_bytes": 104,
+          "category": "input:same3",
+          "storage_producer": "primals_9",
+          "producer_op": "primals_9"
+        },
+        {
+          "node": "rsqrt",
+          "op": "aten.rsqrt.default",
+          "operands": [
+            "add"
+          ],
+          "shape": [
+            29,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 116,
+          "storage_group": 6,
+          "storage_bytes": 116,
+          "category": "intermediate",
+          "storage_producer": "rsqrt",
+          "producer_op": "aten.rsqrt.default"
+        },
+        {
+          "node": "mm",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shape": [
+            29,
+            48
+          ],
+          "stride": [
+            48,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 2784,
+          "storage_group": 7,
+          "storage_bytes": 2784,
+          "category": "intermediate",
+          "storage_producer": "mm",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "mm_1",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shape": [
+            29,
+            48
+          ],
+          "stride": [
+            48,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 2784,
+          "storage_group": 8,
+          "storage_bytes": 2784,
+          "category": "intermediate",
+          "storage_producer": "mm_1",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "mm_2",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 928,
+          "storage_group": 9,
+          "storage_bytes": 928,
+          "category": "intermediate",
+          "storage_producer": "mm_2",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "constant_pad_nd",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_7"
+          ],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 1856,
+          "storage_group": 10,
+          "storage_bytes": 1856,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "constant_pad_nd_1",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_9"
+          ],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 1856,
+          "storage_group": 11,
+          "storage_bytes": 1856,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd_1",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "constant_pad_nd_2",
+          "op": "aten.constant_pad_nd.default",
+          "operands": [
+            "mul_11"
+          ],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 1856,
+          "storage_group": 12,
+          "storage_bytes": 1856,
+          "category": "intermediate",
+          "storage_producer": "constant_pad_nd_2",
+          "producer_op": "aten.constant_pad_nd.default"
+        },
+        {
+          "node": "permute_5",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_2"
+          ],
+          "shape": [
+            16,
+            48
+          ],
+          "stride": [
+            48,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 1536,
+          "storage_group": 13,
+          "storage_bytes": 1536,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_10",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_9",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_1"
+          ],
+          "shape": [
+            48,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 1536,
+          "storage_group": 14,
+          "storage_bytes": 1536,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_5",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_13",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute"
+          ],
+          "shape": [
+            48,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 1536,
+          "storage_group": 15,
+          "storage_bytes": 1536,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_1",
+          "producer_op": "prims.convert_element_type.default"
+        }
+      ],
+      "saved_logical_bytes": 19288,
+      "saved_unique_bytes": 19288,
+      "non_input_non_output_unique_bytes": 16788,
+      "errors": {
+        "output": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "mlp_in_f32": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "ln_w": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "wg": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "wu": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "wd": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "pm_sconv_w": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        }
+      }
+    },
+    "0.5": {
+      "fw_gemms": [
+        {
+          "node": "mm",
+          "role": "gate",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shapes": [
+            [
+              29,
+              16
+            ],
+            [
+              16,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_1",
+          "role": "up",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shapes": [
+            [
+              29,
+              16
+            ],
+            [
+              16,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_2",
+          "role": "down",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shapes": [
+            [
+              29,
+              48
+            ],
+            [
+              48,
+              16
+            ]
+          ]
+        }
+      ],
+      "bw_gemms": [
+        {
+          "node": "mm_3",
+          "role": "derivative",
+          "operands": [
+            "permute_3",
+            "convert_element_type_9"
+          ],
+          "shapes": [
+            [
+              16,
+              29
+            ],
+            [
+              29,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_4",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_18",
+            "permute_5"
+          ],
+          "shapes": [
+            [
+              29,
+              16
+            ],
+            [
+              16,
+              48
+            ]
+          ]
+        },
+        {
+          "node": "mm_5",
+          "role": "derivative",
+          "operands": [
+            "permute_7",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              48,
+              29
+            ],
+            [
+              29,
+              16
+            ]
+          ]
+        },
+        {
+          "node": "mm_6",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_25",
+            "permute_9"
+          ],
+          "shapes": [
+            [
+              29,
+              48
+            ],
+            [
+              48,
+              16
+            ]
+          ]
+        },
+        {
+          "node": "mm_7",
+          "role": "derivative",
+          "operands": [
+            "permute_11",
+            "convert_element_type"
+          ],
+          "shapes": [
+            [
+              48,
+              29
+            ],
+            [
+              29,
+              16
+            ]
+          ]
+        },
+        {
+          "node": "mm_8",
+          "role": "derivative",
+          "operands": [
+            "convert_element_type_31",
+            "permute_13"
+          ],
+          "shapes": [
+            [
+              29,
+              48
+            ],
+            [
+              48,
+              16
+            ]
+          ]
+        }
+      ],
+      "saved": [
+        {
+          "node": "primals_1",
+          "op": "primals_1",
+          "operands": [],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 1856,
+          "storage_group": 0,
+          "storage_bytes": 1856,
+          "category": "input:mlp_in_f32",
+          "storage_producer": "primals_1",
+          "producer_op": "primals_1"
+        },
+        {
+          "node": "primals_2",
+          "op": "primals_2",
+          "operands": [],
+          "shape": [
+            16
+          ],
+          "stride": [
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 64,
+          "storage_group": 1,
+          "storage_bytes": 64,
+          "category": "input:ln_w",
+          "storage_producer": "primals_2",
+          "producer_op": "primals_2"
+        },
+        {
+          "node": "primals_6",
+          "op": "primals_6",
+          "operands": [],
+          "shape": [
+            4,
+            1,
+            16
+          ],
+          "stride": [
+            16,
+            16,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 256,
+          "storage_group": 2,
+          "storage_bytes": 256,
+          "category": "input:pm_sconv_w",
+          "storage_producer": "primals_6",
+          "producer_op": "primals_6"
+        },
+        {
+          "node": "primals_7",
+          "op": "primals_7",
+          "operands": [],
+          "shape": [
+            28,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 112,
+          "storage_group": 3,
+          "storage_bytes": 112,
+          "category": "input:same1",
+          "storage_producer": "primals_7",
+          "producer_op": "primals_7"
+        },
+        {
+          "node": "primals_8",
+          "op": "primals_8",
+          "operands": [],
+          "shape": [
+            27,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 108,
+          "storage_group": 4,
+          "storage_bytes": 108,
+          "category": "input:same2",
+          "storage_producer": "primals_8",
+          "producer_op": "primals_8"
+        },
+        {
+          "node": "primals_9",
+          "op": "primals_9",
+          "operands": [],
+          "shape": [
+            26,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 104,
+          "storage_group": 5,
+          "storage_bytes": 104,
+          "category": "input:same3",
+          "storage_producer": "primals_9",
+          "producer_op": "primals_9"
+        },
+        {
+          "node": "rsqrt",
+          "op": "aten.rsqrt.default",
+          "operands": [
+            "add"
+          ],
+          "shape": [
+            29,
+            1
+          ],
+          "stride": [
+            1,
+            1
+          ],
+          "dtype": "torch.float32",
+          "logical_bytes": 116,
+          "storage_group": 6,
+          "storage_bytes": 116,
+          "category": "intermediate",
+          "storage_producer": "rsqrt",
+          "producer_op": "aten.rsqrt.default"
+        },
+        {
+          "node": "mm",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute"
+          ],
+          "shape": [
+            29,
+            48
+          ],
+          "stride": [
+            48,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 2784,
+          "storage_group": 7,
+          "storage_bytes": 2784,
+          "category": "intermediate",
+          "storage_producer": "mm",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "mm_1",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type",
+            "permute_1"
+          ],
+          "shape": [
+            29,
+            48
+          ],
+          "stride": [
+            48,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 2784,
+          "storage_group": 8,
+          "storage_bytes": 2784,
+          "category": "intermediate",
+          "storage_producer": "mm_1",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "mm_2",
+          "op": "aten.mm.default",
+          "operands": [
+            "convert_element_type_9",
+            "permute_2"
+          ],
+          "shape": [
+            29,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 928,
+          "storage_group": 9,
+          "storage_bytes": 928,
+          "category": "intermediate",
+          "storage_producer": "mm_2",
+          "producer_op": "aten.mm.default"
+        },
+        {
+          "node": "permute_5",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_2"
+          ],
+          "shape": [
+            16,
+            48
+          ],
+          "stride": [
+            48,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 1536,
+          "storage_group": 10,
+          "storage_bytes": 1536,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_10",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_9",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute_1"
+          ],
+          "shape": [
+            48,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 1536,
+          "storage_group": 11,
+          "storage_bytes": 1536,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_5",
+          "producer_op": "prims.convert_element_type.default"
+        },
+        {
+          "node": "permute_13",
+          "op": "aten.permute.default",
+          "operands": [
+            "permute"
+          ],
+          "shape": [
+            48,
+            16
+          ],
+          "stride": [
+            16,
+            1
+          ],
+          "dtype": "torch.bfloat16",
+          "logical_bytes": 1536,
+          "storage_group": 12,
+          "storage_bytes": 1536,
+          "category": "intermediate",
+          "storage_producer": "convert_element_type_1",
+          "producer_op": "prims.convert_element_type.default"
+        }
+      ],
+      "saved_logical_bytes": 13720,
+      "saved_unique_bytes": 13720,
+      "non_input_non_output_unique_bytes": 11220,
+      "errors": {
+        "output": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "mlp_in_f32": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "ln_w": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "wg": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "wu": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "wd": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        },
+        "pm_sconv_w": {
+          "max_abs": 0.0,
+          "relative_l2": 0.0
+        }
+      }
+    }
+  },
+  "S3_shape": {
+    "N": 65536,
+    "D": 1024,
+    "I": 3072
+  },
+  "real_shape": {
+    "N": 29,
+    "D": 16,
+    "I": 48
+  },
+  "seed": 54,
+  "inputs": [
+    "mlp_in_f32",
+    "ln_w",
+    "wg",
+    "wu",
+    "wd",
+    "pm_sconv_w",
+    "same1",
+    "same2",
+    "same3"
+  ],
+  "inputs_dtype": "float32",
+  "requires_grad": [
+    "mlp_in_f32",
+    "ln_w",
+    "wg",
+    "wu",
+    "wd",
+    "pm_sconv_w"
+  ],
+  "caps": [
+    4.0,
+    25.0
+  ],
+  "eps": 1e-06,
+  "gradient_reference": "eager CPU VJP, same primals and random output tangent, document breaks every seven tokens",
+  "tolerance": {
+    "atol": 0.004,
+    "rtol": 0.02
+  },
+  "context": "Follow-on to #4f3dbeb: Chen selective checkpointing and Checkmate memory-constrained scheduling motivate a stage-local split-block policy. This probes a different granularity: one compiled MLP region within S3, not the outer policy or a Checkmate optimizer.",
+  "limitations": [
+    "Static contiguous CPU FakeTensors, explicit tensor arguments to aot_function, Inductor select_decomp_table but no Dynamo or Inductor lowering, fusion, buffer planning or code generation. Target device, graph boundaries, static weight treatment and Torch version may change the cut.",
+    "Budgets are normalized between the partitioner input-size baseline and runtime-optimized cut; they are not fractions of VRAM or hard byte targets. FLOP proxy/heuristics are not measured runtime costs.",
+    "Saved storage counts fw outputs after the single user output, deduplicated by backing storage. Input references are not new allocations. Non-input storage includes the BF16 weight casts. Neither number is a liveness peak, nor does it include backward workspace, other blocks, checkpoint-wrapper replay, distributed training or allocator effects.",
+    "GEMMs are FX nodes, not physical launches. No GPU timing, peak memory, fit under the claimed 62 GiB guard, stage policy, or BPB conclusion. Real small-shape gradient comparison is not an S3 numerical test."
+  ]
+}

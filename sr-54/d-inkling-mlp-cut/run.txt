@@ -1,0 +1,8 @@
+1.0 18 2451.0195083618164 2194.25 []
+0.9 16 1939.0195083618164 1682.25 []
+0.75 13 1171.0195083618164 914.25 []
+0.5 13 1171.0195083618164 914.25 []
+CPU 1.0 {'output': {'max_abs': 0.0, 'relative_l2': 0.0}, 'mlp_in_f32': {'max_abs': 0.0, 'relative_l2': 0.0}, 'ln_w': {'max_abs': 0.0, 'relative_l2': 0.0}, 'wg': {'max_abs': 0.0, 'relative_l2': 0.0}, 'wu': {'max_abs': 0.0, 'relative_l2': 0.0}, 'wd': {'max_abs': 0.0, 'relative_l2': 0.0}, 'pm_sconv_w': {'max_abs': 0.0, 'relative_l2': 0.0}}
+CPU 0.9 {'output': {'max_abs': 0.0, 'relative_l2': 0.0}, 'mlp_in_f32': {'max_abs': 0.0, 'relative_l2': 0.0}, 'ln_w': {'max_abs': 0.0, 'relative_l2': 0.0}, 'wg': {'max_abs': 0.0, 'relative_l2': 0.0}, 'wu': {'max_abs': 0.0, 'relative_l2': 0.0}, 'wd': {'max_abs': 0.0, 'relative_l2': 0.0}, 'pm_sconv_w': {'max_abs': 0.0, 'relative_l2': 0.0}}
+CPU 0.75 {'output': {'max_abs': 0.0, 'relative_l2': 0.0}, 'mlp_in_f32': {'max_abs': 0.0, 'relative_l2': 0.0}, 'ln_w': {'max_abs': 0.0, 'relative_l2': 0.0}, 'wg': {'max_abs': 0.0, 'relative_l2': 0.0}, 'wu': {'max_abs': 0.0, 'relative_l2': 0.0}, 'wd': {'max_abs': 0.0, 'relative_l2': 0.0}, 'pm_sconv_w': {'max_abs': 0.0, 'relative_l2': 0.0}}
+CPU 0.5 {'output': {'max_abs': 0.0, 'relative_l2': 0.0}, 'mlp_in_f32': {'max_abs': 0.0, 'relative_l2': 0.0}, 'ln_w': {'max_abs': 0.0, 'relative_l2': 0.0}, 'wg': {'max_abs': 0.0, 'relative_l2': 0.0}, 'wu': {'max_abs': 0.0, 'relative_l2': 0.0}, 'wd': {'max_abs': 0.0, 'relative_l2': 0.0}, 'pm_sconv_w': {'max_abs': 0.0, 'relative_l2': 0.0}}
