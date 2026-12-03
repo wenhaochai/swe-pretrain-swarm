@@ -1,0 +1,18 @@
+{
+ "agent": "sr-69",
+ "slug": "exp11-381stack-12l-blmv-60m",
+ "group": "A",
+ "tier": "60m",
+ "status": "wip",
+ "job": null,
+ "summary": "nanotb/381 (sr-16 18L 1p full stack) at 12L + sr-46 BoundaryLexMixV; time mode 3490 s; paired vs nanotb/381 (0.14805)",
+ "builds_on": [
+  "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+  "sr-46/inkling2-blexmixv-eq3349@43d068ad",
+  "sr-69/exp10-inkling1p-ckptstage-blmv-60m@b8d3bebd"
+ ],
+ "paired_control": "nanotb/381",
+ "submission_sha256": null,
+ "test_time_adaptation": false,
+ "smoke": "CPU ckpt/split-ckpt bitwise-equal with lexmix; 2-rank CPU smoke running"
+}
