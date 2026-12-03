@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "a352636c48f6e8e34bd6a7d206ae7ef4a512bde92a04bb40c4bfed6864bc304b",
+  "dev_bpb": null,
+  "notes": "[B][2.4h] Fast-Lane (target_train_wall=8480s, <=9000s, no /shared/long_run) Wide-12L x D=1536 Inkling 2 Mini + HoloDual + NoReset + CanonHydraSrc0 + DenseVE-b3_9 + Group B Data-v2.6"
+}

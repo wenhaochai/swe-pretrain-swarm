@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "a6e9948c5bccd18abe80447838c89e168ad9b3803adcee1651cf0aef3dee7378",
+  "dev_bpb": null,
+  "notes": "[B][60m] Wide-12L x D=1536 (474.17M / 373.50M non-emb) Inkling 2 Mini + HoloDual + NoReset + BoundFull[L3,L9] + Fourier-FA3 + CanonHydraSrc0 + DenseVE-b3_9 + Group B Data-v2.6 (PropExact 0.15, RepoSqrt ArgsOnly-LSE0 8.0, UST-v2 pass-budgeted extra/, WSD 0.78 + Sphere-SWA/PEMA + OOS 1/tau*)"
+}
