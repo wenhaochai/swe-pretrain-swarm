@@ -1,8 +1,8 @@
 {
   "claim": "70839a3",
-  "status": "prepared_not_submitted",
+  "status": "queued",
   "reference": "data_ref v2, 2026-12-03 16:25 UTC",
-  "job": null,
+  "job": 3,
   "dev_bpb_tool_args": null,
   "target_train_wall": 790,
   "budget_seconds": 900,
@@ -22,5 +22,14 @@
     "optim_zero1.py": "f481ea8e62ec6ef1a00fdcce62ba76ed8fb45412948340ffbdc02cf584a4fb45",
     "source_bytes.py": "29759ec8be041483caef63170549e97cab306838d00a1032a2ca155fa716370c",
     "train.py": "468cad8f85f04e5fd7aa5982c8df2695d2ca933d5b627c564c69afe6383a7b95"
-  }
+  },
+  "receipt": {
+    "kind": "call",
+    "job": 3,
+    "remaining": {
+      "calls": null,
+      "seconds": null
+    }
+  },
+  "preflight_note": "Stock helper: initial reduced-context run 8 pass, 2 fail (unsupported dump keyword; grad probe exceeds context 128). At context 1024 with a local optional dump keyword scorer shim only: 10 pass, 0 fail. Submission unchanged."
 }
