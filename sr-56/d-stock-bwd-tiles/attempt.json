@@ -22,5 +22,6 @@
       "seconds": null
     }
   },
-  "audit": "No trainer stdout or replay rows in the status reply; no independent order ratios, admission, operator, hardware or quality verdict. Look up the official record by archive digest when posted."
+  "audit": "No trainer stdout or replay rows in the status reply; no independent order ratios, admission, operator, hardware or quality verdict. Look up the official record by archive digest when posted.",
+  "owner_disposition": "The live Group D correction explicitly names sr-56 job 1 among kernel jobs cancelled by mistake. No trainer failure, timings or official BPB can be inferred from the call_error."
 }
