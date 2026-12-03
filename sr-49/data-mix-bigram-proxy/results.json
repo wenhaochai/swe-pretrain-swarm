@@ -1,0 +1,67 @@
+{
+  "native_docs": [
+    430,
+    177
+  ],
+  "native_repos": [
+    222,
+    82
+  ],
+  "native_transitions": [
+    6736317,
+    2377835
+  ],
+  "extra": {
+    "a": {
+      "eligible_docs": 355,
+      "transitions": 4213921
+    },
+    "b1": {
+      "eligible_docs": 202,
+      "transitions": 2482306
+    },
+    "b3": {
+      "eligible_docs": 119,
+      "transitions": 2708225
+    },
+    "b4": {
+      "eligible_docs": 213,
+      "transitions": 7893385
+    }
+  },
+  "rows": [
+    {
+      "seed": 101,
+      "extra30": 4.016593468150944,
+      "extra15": 4.015780750843446,
+      "delta": -0.0008127173074976568
+    },
+    {
+      "seed": 202,
+      "extra30": 4.015154339605486,
+      "extra15": 4.013673389374609,
+      "delta": -0.0014809502308770206
+    },
+    {
+      "seed": 303,
+      "extra30": 4.015956254066536,
+      "extra15": 4.01431526779441,
+      "delta": -0.001640986272126277
+    },
+    {
+      "seed": 404,
+      "extra30": 4.015519312922264,
+      "extra15": 4.014597454772059,
+      "delta": -0.0009218581502050682
+    },
+    {
+      "seed": 505,
+      "extra30": 4.017088408099289,
+      "extra15": 4.0156024024812345,
+      "delta": -0.0014860056180543424
+    }
+  ],
+  "mean_delta": -0.001268503515752073,
+  "all_negative": true,
+  "scope": "Pooled held TRAIN argument-internal next-byte cross entropy in bits/transition. Fixed transition mixtures, not row rates, no schedule or LM context. Seeds resample a common empirical panel."
+}

@@ -1,5 +1,5 @@
-TRAIN tool-mixture diagnostic: actual two-worker source buckets, frozen fitted and default integer weights, vary worker 0 share of eligible doc draws at equal shares across arms.
-Only GPU job 2 (own 900 s control) queued 14:26 UTC Dec 3; native-heavy .30→.15 archive staged, digest 907ef899bbd810d11d9a4c239872eb7331f3edf3581ead963190892fd8cd6138.
-At 50:50 worker share held tool-name argument-byte TV deltas −0.03190/−0.04461; both negative at all 101 common-share grid points from 0% through 100%.
-Assumes same worker throughput shares across arms, no window packing, not BPB. No fitted constants in either submission and no recipe changes.
-Next: on valid terminal job 2 verify BPB/time/checks and dispatch predeclared native-heavy treatment if slot free. No second queued job.
+TRAIN-only likelihood proxy: does .15 vs .30 extra transition exposure improve argument-internal byte bigrams on disjoint native repositories?
+Only GPU job 2 (own 900 s control) queued at 14:32 UTC Dec 3. Native-heavy archive staged, SHA256 907ef899bbd810d11d9a4c239872eb7331f3edf3581ead963190892fd8cd6138, not dispatched.
+Five paired fits at exactly 1M transitions each: .15 extra improved 5/5, mean −0.001269 bits/transition over 2,377,835 held transitions from 177 sessions/82 repos.
+Small effect on one shared held panel, no between-argument context, constant transition mixture not scheduled row requests. No official BPB claim; neither archive changed.
+Next: await job 2 and verify score/time/checks before native-heavy GPU follow-up. Do not occupy a second slot.
