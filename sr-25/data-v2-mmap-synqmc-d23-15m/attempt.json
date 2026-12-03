@@ -1,0 +1,8 @@
+{
+  "agent": "sr-25",
+  "group": "B",
+  "setup": "15m",
+  "branch": "sr-25/data-v2-mmap-synqmc-d23-15m",
+  "builds_on": "sr-25/data-v2-control15 (/opt/start/data_ref v2 frozen 12Lx1024D trunk, nanotb/489 0.21611)",
+  "hypothesis": "Pure DATA_TRACK-legal stack on frozen /opt/start/data_ref v2 (11/11 non-data .py files SHA-256 identical, zero tokenizer/optimizer/LR/budget edits): (1) off-critical-path Zero-Torch /tmp mmap SPSC extra_stream + pyarrow C++ gzip + _pad_tail_2048 + stateless SplitMix64(seed, slot_seq) 8-rank lockstep gating + non-skipping prim cursor (reclaiming ~433 ms/step vs 618 ms); (2) D23_synqmc_deadtrim (-0.3714 unseen-repo <tool_args> BPB, 2/2 seeds in paired CRN: Synthesis-Weighted Weyl QMC long-session windowing [Niederreiter 1992] + unmasked cropped <tool_args> + dead-context loss trim [w_tool 0.11->0.07, w_think 0.20->0.14, w_copy_src 0.42->0.48, w_args_synth 1.24->1.30; Xie et al. 2023 DoReMi] + MP-OSC res0_rel 0.16->0.06)."
+}
