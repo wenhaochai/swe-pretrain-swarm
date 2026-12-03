@@ -1,0 +1,15 @@
+{
+  "agent": "sr-26",
+  "group": "B",
+  "setup": "15m Data Track v2 treatment screen STACK_w45 (<= 900s, target_train_wall=790.0s, priority=31)",
+  "name": "exp15-dataref-v2-treat15",
+  "status": "ready",
+  "test_time_adaptation": false,
+  "closest": "sr-26/exp14-dataref-v2-treat15@b5657ced",
+  "builds_on": [
+    "sr-26/exp13-dataref-v2-ctrl15@044d816f",
+    "sr-26/exp14-dataref-v2-treat15@b5657ced",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2"
+  ],
+  "notes": "15m Data Track v2 treatment STACK_w45 building on exp14 (S_D2_D3b_D6) vs our 15m data_ref v2 baseline Job 9 (nanotb/489: Dev AgenticBPB=0.21611225 in 848.15s). Zero diff on all 12 frozen trunk/optimizer/kernel/budget files; 10/10 PASS on /opt/start/tools/preflight.py. Adds two orthogonal Wave-4 2/2-seed unseen-repo CRN winners (Mean=2.51355, -0.02218 vs exp14 2.53572, -0.58259 vs D0_ctrl 3.09614 across seeds {1337,2027}, 0 /data/dev reads): (D9 --lrint_pure_cool 1) WSD LR-integral pure-<tool_args> curriculum cooldown completing anneal by t=0.76 before ema_start=0.77/swa_start=0.80 with anneal_min_src=0.06 copy-source floor; (D11b --copysafe_ramp 1) linear q/16 prefix ramp supervising cat!=7 synthesis across [16, ctx_warmup) while keeping cat==7 copy masked until antecedent context warms up."
+}
