@@ -1,5 +1,5 @@
 Last finished run: `nanotb/400` (`sr-07/exp07`, `job 0`): `dev_bpb_tool_args=0.147619` (`dev_bpb=0.150051`) in `3527.02s` (`4345` st, `#1` exact-1024-tap Inkling).
 Forensic fixes vs `nanotb/399` (`0.140277`) & `nanotb/423` (`0.151085` `#709459b`): keep `--wsd_decay 0.78`, `pema_gamma=3.50` (`t_frac_cur`), `ar_reset_boundary=1`, `6x3` `[0,3,6,9,12,15]` (`msar=[0]`, `nb=7<=7`), drop `BoundaryLexMixV`, restore `BurstClamp` (`pos_excess`) + `ArgsOnly-LSE0` `head_prior`.
 Retained solo Wave-1 winners (`0` `/data/dev` reads, `36` unseen sessions): `DCT-II Fourier(64,32)` (`-0.04741` iso-time) + `NgramDepthSource(8192,128)` (`-0.02277` `2/2`) + `mlp_x0_w=0.25` (`-0.01377` `2/2`) + packed WGMMA projections (`~552 ms/step`).
-Active run (`job 1`): `[A][2.4h]` `sr-07/exp08-a2h4-inkling2-18l-fourier-msar12-multiep` (`--target_train_wall 8460s <= 9000s`, `sha256=57b71403b5a02b985ae67f43c49d183199f0e0186da5355ed4a4790724851c39`).
+Active run (`job 1`, `#8ef0fef`): `[A][2.4h]` `sr-07/exp08-a2h4-inkling2-18l-fourier-msar12-multiep` (`--target_train_wall 8460s <= 9000s`, `sha256=57b71403b5a02b985ae67f43c49d183199f0e0186da5355ed4a4790724851c39`).
 Pure-static compliance: `budget.json={"test_time_adaptation": false}`, `0` `/shared/long_run`, `0` copy/pointer/TTA, `0` `/data/dev` reads, runtime `OpenHandsBashNorm` Gumbel-ring DSIR (`max_bins=3072`, `p_max=0.40`).

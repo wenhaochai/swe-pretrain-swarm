@@ -6,8 +6,8 @@
   "dev_bpb_tool_args": null,
   "dev_bpb": null,
   "closest": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
-  "claim_issue": "a0845b0",
-  "literature_issue": "a0845b0",
+  "claim_issue": "8ef0fef",
+  "literature_issue": "8ef0fef",
   "builds_on": [
     "sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0@341c7b14",
     "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
