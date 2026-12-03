@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "95c3dfb528073a218e683d2b80f3875139910167f10fee7e76d8165df5551932",
+  "dev_bpb": null,
+  "notes": "sr-42 paired 15m control of /opt/start/data_ref v1 (target_train_wall=790.0s, budget.json fast-lane prio=31, not is_inference_mode_enabled() custom-op guards)"
+}

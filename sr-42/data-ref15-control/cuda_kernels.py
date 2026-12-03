@@ -459,7 +459,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         if args_stats_out is not None:
             args_stats_out[0] = a_nll.detach()
             args_stats_out[1] = a_mask.sum().detach()
-        if torch.is_grad_enabled() and not torch.is_inference_mode_enabled():
+        if not torch.is_inference_mode_enabled():
             ctx.save_for_backward(gh)
         return loss * inv_w
 

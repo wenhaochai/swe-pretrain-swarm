@@ -530,7 +530,7 @@ class SplitBandFullAttnFn(torch.autograd.Function):
         if not far_meta.has_far:
             empty_rng = torch.empty(0, dtype=torch.uint8, device=q.device)
             phi_save = phi_q if phi_q is not None else empty_rng
-            if torch.is_grad_enabled() and not torch.is_inference_mode_enabled():
+            if not torch.is_inference_mode_enabled():
                 ctx.save_for_backward(q, k, v, r, P, sinks_f, phi_save, out_near, lse_near, doc_start, doc_end, empty_rng)
             ctx.has_far = False
             ctx.has_phi = phi_q is not None
@@ -582,7 +582,7 @@ class SplitBandFullAttnFn(torch.autograd.Function):
         lse_total.index_copy_(0, far_meta.q_far_idx, lse_tot_sub)
 
         phi_save = phi_q_c if phi_q_c is not None else torch.empty(0, dtype=torch.uint8, device=q.device)
-        if torch.is_grad_enabled() and not torch.is_inference_mode_enabled():
+        if not torch.is_inference_mode_enabled():
             ctx.save_for_backward(q, k, v, r, P, sinks_f, phi_save, out_total, lse_total, doc_start, doc_end, rng_save)
         ctx.has_far = True
         ctx.has_phi = phi_q_c is not None

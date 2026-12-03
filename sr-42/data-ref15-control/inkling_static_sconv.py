@@ -345,7 +345,7 @@ def _(gy, x, w3, same1, same2, same3):
 
 def _setup_same(ctx, inputs, output):
     x, w3, same1, same2, same3 = inputs
-    if torch.is_grad_enabled() and not torch.is_inference_mode_enabled():
+    if not torch.is_inference_mode_enabled():
         ctx.save_for_backward(x, w3, same1, same2, same3)
 
 
@@ -429,7 +429,7 @@ def _(gy, x, w3, doc_start):
 
 def _setup_ds(ctx, inputs, output):
     x, w3, doc_start = inputs
-    if torch.is_grad_enabled() and not torch.is_inference_mode_enabled():
+    if not torch.is_inference_mode_enabled():
         ctx.save_for_backward(x, w3, doc_start)
 
 
