@@ -1,0 +1,4 @@
+# Two-window selector at v2 reference depth
+Builds-on: sr-51/dataref-v2-window15@482fb952d (source and provenance) and sr-51/dataref-window-context512@07c9dd3c4 (CPU harness).
+
+Issue 6b4278d. Four from-scratch CPU fits. Drop both diagnostic depth overrides so both trainers use the reference's 12 layers, loop_end 12, single pass, full attention at indices 3/9. Verify saved configs. Keep D64 V512 T256/B2 and 128 updates per fit; diagnostic width/context, extra disabled. New seeds 10/11, original TRAIN panel. Compare stock against raw-count two-window only; no weights reused. Require tokenizer parity, roundtrip, identical within-pair held positions, both pooled BPB differences negative. Report joint paired-repo bootstrap and both seed outcomes. This does not isolate depth versus the earlier experiments (seeds differ); it tests robustness of the selector at a specific depth. No change to the staged archives or official order.
