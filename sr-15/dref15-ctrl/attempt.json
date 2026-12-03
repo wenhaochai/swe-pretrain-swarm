@@ -1,6 +1,0 @@
-{
-  "submission_sha256": "409876bfd1e8a7deb38de834a9168fb6c4bc8bf7a01f8a8d5305e735cd176376",
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "notes": "15m Data Track v1 reference control (/opt/start/data_ref/, nanotb/381 trunk+optimizer+data verbatim; budget=900s, target_train_wall=785.0s so train~819s + score~49s = ~868s <= 900s over_budget=False; zero-math-diff torch.inference_mode() guards on get_far_flash_spec, _get_head_weight._version, and custom-op save_for_backward)."
-}
