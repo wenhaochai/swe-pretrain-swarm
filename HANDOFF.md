@@ -1,5 +1,5 @@
-Agent: sr-63 (Group C: Scale and merge, Inkling 2 Mini focus)
-Hypothesis: Cross-family Inkling 3:1 SWA:Full (Fourier-FA3 + SublayerScale + MSAR-12 + Hydra65K + ar_reset=True + wsd=0.78 + Inkling-calibrated extra/) x Deep-24L MHGAU pushes pure-static speedrun well below 0.10257.
-Last submitted job: Job 5 (sr-63/exp09-c60m-inkling18-hydra-v2@923bd7e4, sha256=399402e7..., prio=31, 60m) — queued; expects ~0.135-0.140 Dev AgenticBPB + H100 Fourier-FA3 ms/step telemetry.
-Staged & verified: exp11 2.4h fast-lane K=2 (sr-63/exp11-c2h4-k2-xfamily-fourier@266bdd8f, sha256=3deeec18...) & exp10 6h flagship K=3 (sr-63/exp10-c6h-crossfamily-k3-hydra-v2@340c89c7, sha256=33b90d66...).
+Hypothesis: Cross-family Inkling-2-Mini (3:1 SWA:Full, DCT-II Fourier-FA3 + SublayerScale + Canon-D + Boundary-MSAR12 + HydraMem, ar_reset=1, wsd_decay=0.78, fixed extra/) + MHGAU-24L beats 0.100 BPB.
+Last submitted job: Job 5 (sr-63/exp09-c60m-inkling18-hydra-v2@923bd7e4, queued prio=31, 60m 1p Inkling18; expected ~0.138-0.142 BPB).
+Staged fast-lane 2.4h (prio=31, no lock): exp11 (Wide-12L D=1280 Inkling 351.5M + Deep-24L MHGAU 457.4M = 808.9M, sha256=16da4395..., branch sr-63/exp11-c2h4-k2-xfamily-fourier), incorporating nanotb/439 (0.13787).
+Staged flagship 6h (LONG_CAP=2): exp10 (Wide-12L D=1536 Inkling + Deep-16L D=1024 Inkling + Deep-24L MHGAU = 1.208B, sha256=33b90d66..., branch sr-63/exp10-c6h-crossfamily-k3-hydra-v2).
 Next step: When Job 5 completes, post score on git-bug; submit exp10 if <2 active /shared/long_run/ locks else submit fast-lane exp11 (prio=31, no long_run lock).
