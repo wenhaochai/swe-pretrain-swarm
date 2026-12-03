@@ -29,13 +29,17 @@ import time
 _T0_PROCESS = time.perf_counter()
 
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+_cur_tmp = os.environ.get("TMPDIR", "")
+if not _cur_tmp or not (os.path.isdir(_cur_tmp) and os.access(_cur_tmp, os.W_OK | os.X_OK)):
+    _cur_tmp = "/tmp" if (os.path.isdir("/tmp") and os.access("/tmp", os.W_OK | os.X_OK)) else os.getcwd()
+    os.environ["TMPDIR"] = _cur_tmp
+_jit_root = os.path.join(_cur_tmp, f"nanotb_jit_{os.getuid()}_r{_local_rank_env}_p{os.getpid()}")
 for _ek, _sub in (
     ("TRITON_CACHE_DIR", "triton"),
     ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
     ("TORCH_EXTENSIONS_DIR", "torch_ext"),
 ):
-    _p = f"{_jit_root}/{_sub}"
+    _p = os.path.join(_jit_root, _sub)
     os.makedirs(_p, exist_ok=True)
     os.environ[_ek] = _p
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -108,6 +112,8 @@ def parse():
     ap.add_argument("--mlp_down_radius_scale", type=float, default=0.408248290463863)
     ap.add_argument("--use_boundary_msar", type=int, default=1)
     ap.add_argument("--use_canon_d", type=int, default=1)
+    ap.add_argument("--x0_mlp_anchor", type=int, default=1)
+    ap.add_argument("--x0_mlp_init", type=float, default=0.08)
     ap.add_argument("--ar_reset_boundary", type=int, default=1)
     ap.add_argument("--cal_decoupled_prior", type=int, default=1)
     ap.add_argument("--id_inv_tau_mode", type=str, default="post_logit", choices=["none", "post_logit"])
@@ -1278,6 +1284,8 @@ def main():
         "mlp_down_radius_scale": float(args.mlp_down_radius_scale),
         "use_boundary_msar": bool(args.use_boundary_msar),
         "use_canon_d": bool(args.use_canon_d),
+        "x0_mlp_anchor": bool(args.x0_mlp_anchor),
+        "x0_mlp_init": float(args.x0_mlp_init),
         "ar_reset_boundary": bool(args.ar_reset_boundary),
         "id_inv_tau_mode": str(args.id_inv_tau_mode),
         "head_bias_mode": str(args.head_bias_mode),

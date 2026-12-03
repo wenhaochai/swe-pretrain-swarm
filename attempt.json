@@ -7,6 +7,7 @@
   "co_builds_on": [
     "/opt/start/arch/inkling_2_mini",
     "sr-66/exp08-c6h-heterok3-softcap-pema-extra@dfc37d6d",
+    "sr-05/exp10-inkling2-noloop-x0mlp-60m@f9d9a798",
     "sr-03/exp09-a60m-inkling2-id-inv-tau",
     "sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0@ad98e0c9",
     "sr-17/exp10-b60m-inkling1p-rnpm-bayes",
