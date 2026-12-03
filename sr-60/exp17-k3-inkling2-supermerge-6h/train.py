@@ -2050,12 +2050,14 @@ class StageLoader:
 
     def _run(self):
         ep = self._cur_ep
-        pos = self.ep_step
+        prim_step = self.ep_step
+        prim_j = 0
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
         elig_2d = np.empty((self.bl, T), dtype=bool)
         try:
+            self._load_epoch(ep)
             while not self._stop_evt.is_set():
                 slot_idx = None
                 while not self._stop_evt.is_set():
@@ -2067,12 +2069,6 @@ class StageLoader:
                 if slot_idx is None:
                     break
 
-                self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
                 for j in range(self.bl):
                     ex_bin = (
                         self.extra_mgr.try_sample_bin(T, self.bos_id, self.eos_id)
@@ -2082,7 +2078,16 @@ class StageLoader:
                     if ex_bin is not None:
                         ids_1d, cats_1d, elig_1d = ex_bin
                     else:
-                        b_idx = int(self._perm[base + j])
+                        if prim_step >= self.n_ep_steps:
+                            ep += 1
+                            prim_step = 0
+                            prim_j = 0
+                            self._load_epoch(ep)
+                        b_idx = int(self._perm[prim_step * self.B + self.lo + prim_j])
+                        prim_j += 1
+                        if prim_j >= self.bl:
+                            prim_j = 0
+                            prim_step += 1
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
                             orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
@@ -2111,7 +2116,6 @@ class StageLoader:
                         break
                     except queue.Full:
                         continue
-                pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
