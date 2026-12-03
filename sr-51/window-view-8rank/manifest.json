@@ -1,0 +1,18 @@
+{
+  "files": {
+    "args_prior.py": "29e3c4216a424db1666c6d6e544d2fafa0b0a73b69cb202b17d1fdc691d57a4b",
+    "atomic_tagger.py": "9565e0464d979738dced604cbf3027bfec0e822eb2ec790a8204652c4c2e971a",
+    "budget.json": "1b64621311044353df80bffc6031a405c883ec8781904932af74397307b44394",
+    "cuda_kernels.py": "9961577a834eafa7f59242d3ac6dc47caf70f12a6b395560279de48ae4953d6a",
+    "inkling_attn_fused.py": "a2b4dfac45228ee62056b6f47f08f31e273bce0ac56dc58c1b60b86233abefa8",
+    "inkling_attnres.py": "f7cb5d7e12a8f30ccb6e15dbe93081d3c1dc31be4d3876e0beb8580fa36c25e5",
+    "inkling_sconv.py": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+    "marginal.py": "89e0e573a4602a2a8c5aa95a56dd50d4ae159cdb9caab2069de2891e967e591b",
+    "model.py": "51191c0489c2f6cf8ea77a74dea39a3714c20aca42432d9c3b427dce35b99c22",
+    "optim_zero1.py": "faac6eb90c7efc1c603c6206da65bb8d28bf0bb8c00aefc741aaa0f47a217468",
+    "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+    "train.py": "9e76c07ba3ad071fb9d1c5108c2fa3357116ca8e19580d156a5fdf8aadb256ad"
+  },
+  "archive": "25095827b1b2bedf794d129b9e71fa14653e9c3f9b93d5e8736d6431733deea4",
+  "bytes": 76023
+}
