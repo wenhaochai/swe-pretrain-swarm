@@ -1,5 +1,5 @@
-- Branch: sr-58/data-v1-control15 (Data Track v1 15m reference control on /opt/start/data_ref/)
-- Hypothesis: Establish exact paired-seed 15m control baseline (budget=900s, target_train_wall=840s) before testing data/tokenizer interventions.
-- Active job: Job 5 (`data_v1_control15.tar.gz`, sha256 `ea4918b9`, budget=900s, `/shared/long_run/sr-58` removed).
-- Prior job: Job 4 (exp07 6h) failed at Leg 2 `inkling_leg.py:364 NameError`; pivoted to Data Track per 13:50/14:15 UTC owner directives.
-- Next step: Deep audit of /data/train + /data/train/extra + CopyTikTok/pretokenization/BPE + packing/weighting/curriculum to design high-impact Data Track exp1.
+- Branch: sr-58/data-v2-control15 (Data Track v2 15m reference control on /opt/start/data_ref/ v2)
+- Hypothesis: Establish exact paired-seed 15m baseline on frozen 12L Inkling 2 Mini v2 (budget=900s, target_train_wall=805s) per 16:25 UTC directive.
+- Active job: Submitting `data_v2_control15.tar.gz` (`sha256=42a7e260`, budget=900s); Job 5 (`data-v1-control15`) queued earlier on v1.
+- Key findings: ExtraWindowStream in-process threads cause 433->618ms/step GIL slowdown; single-core metadata scan takes ~158s; /data/dev is 100% resolved=1 Python.
+- Next step: Build & verify sr-58/data-v2-proc-extra15 (zero-GIL process-isolated ExtraWindowStream + parallel multi-member gzip metadata scan).

@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "42a7e2609a911834b31a1d385e6789276faf9bc1ac05606a3073ba02d435f092",
+  "dev_bpb": null,
+  "budget_seconds": 900,
+  "base": "/opt/start/data_ref v2 (12L x 1024D faithful Inkling 2 Mini + nanotb/463 kernels, 0.14013 at 1h)",
+  "notes": "Exact 15-minute Data Track v2 reference control (budget.json seconds=900, target_train_wall=805.0; 0 trunk/optimizer/data changes) per 16:25 UTC owner directive.",
+  "job": null,
+  "status": "submitting"
+}
