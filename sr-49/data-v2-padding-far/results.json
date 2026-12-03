@@ -1,0 +1,174 @@
+
+
+
+{
+  "rows": [
+    {
+      "rank": 4,
+      "worker": 0,
+      "counts": {
+        "stock_all_segments": 40803,
+        "stock_nonempty_far_segments": 18,
+        "stock_far_tokens": 465071,
+        "stock_padding_queries": 0,
+        "native_all_segments": 41,
+        "native_nonempty_far_segments": 39,
+        "native_far_tokens": 484112,
+        "native_padding_queries": 19041,
+        "extent_all_segments": 62,
+        "extent_nonempty_far_segments": 18,
+        "extent_far_tokens": 465071,
+        "extent_padding_queries": 0,
+        "windows": 16
+      }
+    },
+    {
+      "rank": 4,
+      "worker": 1,
+      "counts": {
+        "stock_all_segments": 35573,
+        "stock_nonempty_far_segments": 19,
+        "stock_far_tokens": 469278,
+        "stock_padding_queries": 0,
+        "native_all_segments": 39,
+        "native_nonempty_far_segments": 36,
+        "native_far_tokens": 484940,
+        "native_padding_queries": 15662,
+        "extent_all_segments": 56,
+        "extent_nonempty_far_segments": 19,
+        "extent_far_tokens": 469278,
+        "extent_padding_queries": 0,
+        "windows": 16
+      }
+    },
+    {
+      "rank": 5,
+      "worker": 0,
+      "counts": {
+        "stock_all_segments": 60833,
+        "stock_nonempty_far_segments": 17,
+        "stock_far_tokens": 446064,
+        "stock_padding_queries": 0,
+        "native_all_segments": 50,
+        "native_nonempty_far_segments": 47,
+        "native_far_tokens": 474218,
+        "native_padding_queries": 28154,
+        "extent_all_segments": 80,
+        "extent_nonempty_far_segments": 17,
+        "extent_far_tokens": 446064,
+        "extent_padding_queries": 0,
+        "windows": 16
+      }
+    },
+    {
+      "rank": 5,
+      "worker": 1,
+      "counts": {
+        "stock_all_segments": 42513,
+        "stock_nonempty_far_segments": 18,
+        "stock_far_tokens": 463361,
+        "stock_padding_queries": 0,
+        "native_all_segments": 43,
+        "native_nonempty_far_segments": 39,
+        "native_far_tokens": 482364,
+        "native_padding_queries": 19003,
+        "extent_all_segments": 64,
+        "extent_nonempty_far_segments": 18,
+        "extent_far_tokens": 463361,
+        "extent_padding_queries": 0,
+        "windows": 16
+      }
+    },
+    {
+      "rank": 6,
+      "worker": 0,
+      "counts": {
+        "stock_all_segments": 72134,
+        "stock_nonempty_far_segments": 17,
+        "stock_far_tokens": 434763,
+        "stock_padding_queries": 0,
+        "native_all_segments": 57,
+        "native_nonempty_far_segments": 53,
+        "native_far_tokens": 468798,
+        "native_padding_queries": 34035,
+        "extent_all_segments": 93,
+        "extent_nonempty_far_segments": 17,
+        "extent_far_tokens": 434763,
+        "extent_padding_queries": 0,
+        "windows": 16
+      }
+    },
+    {
+      "rank": 6,
+      "worker": 1,
+      "counts": {
+        "stock_all_segments": 31830,
+        "stock_nonempty_far_segments": 17,
+        "stock_far_tokens": 475067,
+        "stock_padding_queries": 0,
+        "native_all_segments": 34,
+        "native_nonempty_far_segments": 33,
+        "native_far_tokens": 489898,
+        "native_padding_queries": 14831,
+        "extent_all_segments": 50,
+        "extent_nonempty_far_segments": 17,
+        "extent_far_tokens": 475067,
+        "extent_padding_queries": 0,
+        "windows": 16
+      }
+    },
+    {
+      "rank": 7,
+      "worker": 0,
+      "counts": {
+        "stock_all_segments": 87677,
+        "stock_nonempty_far_segments": 17,
+        "stock_far_tokens": 419220,
+        "stock_padding_queries": 0,
+        "native_all_segments": 67,
+        "native_nonempty_far_segments": 59,
+        "native_far_tokens": 460286,
+        "native_padding_queries": 41066,
+        "extent_all_segments": 109,
+        "extent_nonempty_far_segments": 17,
+        "extent_far_tokens": 419220,
+        "extent_padding_queries": 0,
+        "windows": 16
+      }
+    },
+    {
+      "rank": 7,
+      "worker": 1,
+      "counts": {
+        "stock_all_segments": 46840,
+        "stock_nonempty_far_segments": 18,
+        "stock_far_tokens": 459034,
+        "stock_padding_queries": 0,
+        "native_all_segments": 43,
+        "native_nonempty_far_segments": 42,
+        "native_far_tokens": 480869,
+        "native_padding_queries": 21835,
+        "extent_all_segments": 67,
+        "extent_nonempty_far_segments": 18,
+        "extent_far_tokens": 459034,
+        "extent_padding_queries": 0,
+        "windows": 16
+      }
+    }
+  ],
+  "totals": {
+    "stock_all_segments": 418203,
+    "stock_nonempty_far_segments": 141,
+    "stock_far_tokens": 3631858,
+    "native_all_segments": 374,
+    "native_nonempty_far_segments": 348,
+    "native_far_tokens": 3825485,
+    "native_padding_queries": 193627,
+    "extent_all_segments": 581,
+    "extent_nonempty_far_segments": 141,
+    "extent_far_tokens": 3631858,
+    "windows": 128
+  },
+  "rel_extent": 1024,
+  "scope": "Same TRAIN prefixes as segment study. Actual frozen _far_index on CPU tensors; no attention kernels timed. Counts once per row, not multiplied by layers or training steps. Equal gather indices do not mean equal cu metadata, near-band work, gradients or BPB."
+}
