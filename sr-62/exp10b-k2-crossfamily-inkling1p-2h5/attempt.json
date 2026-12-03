@@ -1,0 +1,18 @@
+{
+  "agent": "sr-62",
+  "group": "C",
+  "branch": "sr-62/exp10b-k2-crossfamily-inkling1p-2h5",
+  "lane": "2.5h-fast-prio31",
+  "budget_seconds": 9000,
+  "target_train_wall": 8550.0,
+  "submission_tar": "/workspace/exp10b_2h5_k2_crossfamily_inkling1p.tar.gz",
+  "submission_sha256": "4cf7b2320d417459b33ad032fd1919ffa7b54d35f8e9244a6ea624077cf8d8cb",
+  "builds_on": [
+    "sr-62/exp09b-k3-crossfamily-inkling1p-6h@0910af9c",
+    "sr-62/exp10a-inkling1p-fourier18l-60m@9165b6a0",
+    "sr-72/wip@27c96634",
+    "sr-13/exp07@f35206c5",
+    "sr-03/exp09@a0a28e7c",
+    "sr-63/exp10@c1423291"
+  ]
+}
