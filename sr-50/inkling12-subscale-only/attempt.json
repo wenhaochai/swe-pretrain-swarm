@@ -4,8 +4,17 @@
   "total_seconds": null,
   "budget_seconds": 9000,
   "reached": null,
-  "job": null,
-  "status": "awaiting_slot",
+  "job": 1,
+  "status": "running",
   "claim": "00cb6c0",
-  "notes": "GPU launch explicitly refused without charge: job 0 occupies the one-call slot. Eight CPU ranks exited successfully after 3 steps. Submit this exact digest after job 0 finishes. CPU transfer study: 4/4 strict wins, mean gain minus parent -0.024075 argument-span BPB; official result pending."
+  "notes": "Accepted after job 0 completed. Verified queued 07:16 UTC, then running 07:19 UTC on 2026-12-03; not scored. Compare only to nanotb/364 (0.1490046798588285 in 3495.38736 s at 4578 steps).",
+  "launch_receipt": {
+    "kind": "call",
+    "job": 1,
+    "remaining": {
+      "calls": null,
+      "seconds": null
+    }
+  },
+  "predecessor": 0
 }
