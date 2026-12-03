@@ -514,16 +514,26 @@ class CanonicalHydraNGram(nn.Module):
     M2 = (2246822519, 3266489917, 668265263, 2654435761, 2971215073, 2147483647, 374761393, 1597334677)
     M3 = (0, 0, 0, 0, 2654435761, 3266489917, 2246822519, 668265263)
 
-    def __init__(self, vocab: int, hidden: int, head_dim: int = 64, drop: float = 0.10, eps: float = 1e-6):
+    def __init__(
+        self,
+        vocab: int,
+        hidden: int,
+        head_dim: int = 64,
+        drop: float = 0.10,
+        eps: float = 1e-6,
+        primes: tuple[int, ...] | list[int] | None = None,
+    ):
         super().__init__()
         self.vocab = int(vocab)
         self.hidden = int(hidden)
         self.head_dim = int(head_dim)
         self.drop = max(0.0, float(drop))
         self.eps = float(eps)
+        self.primes_tuple = tuple(int(p) for p in primes) if primes else self.PRIMES
+        assert len(self.primes_tuple) == 8, f"Expected 8 Hydra primes, got {len(self.primes_tuple)}"
         offsets = []
         cur = 0
-        for p in self.PRIMES:
+        for p in self.primes_tuple:
             offsets.append(cur)
             cur += p
         self.total_rows = cur
@@ -535,7 +545,7 @@ class CanonicalHydraNGram(nn.Module):
         self.gate = nn.Parameter(torch.zeros(self.hidden))
 
     def _init_hash_buffers(self, dev: torch.device):
-        self.register_buffer("_primes", torch.tensor(self.PRIMES, dtype=torch.int64, device=dev).view(1, 8), persistent=False)
+        self.register_buffer("_primes", torch.tensor(self.primes_tuple, dtype=torch.int64, device=dev).view(1, 8), persistent=False)
         self.register_buffer("_offsets", torch.tensor(self._offsets_tuple, dtype=torch.int64, device=dev).view(1, 8), persistent=False)
         self.register_buffer("_m1", torch.tensor(self.M1, dtype=torch.int64, device=dev).view(1, 8), persistent=False)
         self.register_buffer("_m2", torch.tensor(self.M2, dtype=torch.int64, device=dev).view(1, 8), persistent=False)
@@ -901,6 +911,7 @@ class Inkling2Mini(nn.Module):
                 head_dim=int(self.c.get("hydra_dim", 64)),
                 drop=float(self.c.get("hydra_drop", 0.10)),
                 eps=float(self.c["eps"]),
+                primes=self.c.get("hydra_primes", None),
             )
         else:
             self.hydra = None

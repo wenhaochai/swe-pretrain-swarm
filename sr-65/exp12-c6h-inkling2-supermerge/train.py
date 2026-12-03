@@ -146,6 +146,7 @@ def parse():
     ap.add_argument("--ink_use_hydra", type=int, default=1)
     ap.add_argument("--ink_hydra_dim", type=int, default=64)
     ap.add_argument("--ink_hydra_drop", type=float, default=0.10)
+    ap.add_argument("--ink_hydra_primes", type=str, default="")
     ap.add_argument("--ink_use_hydra_source", type=int, default=1)
     ap.add_argument("--ink_down_radius_scale", type=float, default=0.40824829)
     ap.add_argument("--use_head_bias", type=int, default=1)
@@ -295,6 +296,7 @@ def parse():
             "ink_ckpt_mode": "auto",
             "ink_use_canon_d": 1,
             "ink_use_hydra": 1,
+            "ink_hydra_primes": [4021, 4019, 4013, 4007, 4003, 4001, 3989, 3967],
             "ink_use_hydra_source": 1,
             "ink_boundary_lexmix": 1,
             "num_ve_tables": 0,
@@ -3235,6 +3237,11 @@ def _train_one_member(
                 use_hydra=bool(int(getattr(margs, "ink_use_hydra", 1))),
                 hydra_dim=int(getattr(margs, "ink_hydra_dim", 64)),
                 hydra_drop=float(getattr(margs, "ink_hydra_drop", 0.10)),
+                hydra_primes=(
+                    [int(x.strip()) for x in _hp.split(",") if x.strip()]
+                    if isinstance((_hp := getattr(margs, "ink_hydra_primes", None)), str) and _hp.strip()
+                    else (list(_hp) if isinstance(_hp, (list, tuple)) and len(_hp) > 0 else None)
+                ),
                 use_hydra_source=bool(int(getattr(margs, "ink_use_hydra_source", 1))),
                 emb_dropout=float(margs.emb_dropout),
                 neftune_eta=float(getattr(margs, "neftune_eta", 0.0)),
