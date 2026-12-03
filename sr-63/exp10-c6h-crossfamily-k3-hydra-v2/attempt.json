@@ -6,7 +6,7 @@
   "branch": "sr-63/exp10-c6h-crossfamily-k3-hydra-v2",
   "status": "staged_verified",
   "submission_tar": "exp10_crossfamily_k3_hydra_v2.tar.gz",
-  "submission_sha256": "32cb3ea55c2cda186ab38c4538b8fd90a7ac28166091c29674472fffcf2d54e6",
+  "submission_sha256": "d68785251c5915c3ee65d16375eaf7006b567fb00f2dc92d87223efd36b85956",
   "budget_seconds": 21600,
   "target_train_wall_seconds": 20500,
   "test_time_adaptation": false,
