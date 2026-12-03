@@ -17,5 +17,27 @@
   },
   "comparison": "Job 1 starts at 12 of 18 layers then restores the middle group. This arm allocates 12 physical layers, trains and scores at 12, with two 5:1 attention groups. Same from-scratch seed, not identical initial weights: constructing fewer modules changes RNG order. Depth-dependent optimizer grouping and checkpointing follow the physical model.",
   "decision": "Compare official tool-argument BPB and total seconds under 3600s; report positions and scoring time separately. Only consider dispatch after job 1 completes and current leaderboard and owner direction are checked.",
-  "evidence": "CPU T128 fixed versus growth 50fa0769b: fixed won all four paired folds at equal examples and equal block visits; not a dev or GPU result. Control stage counts inferred from post-update transition log at steps 762 and 2398 and final step 2919."
+  "evidence": "CPU T128 fixed versus growth 50fa0769b: fixed won all four paired folds at equal examples and equal block visits; not a dev or GPU result. Control stage counts inferred from post-update transition log at steps 762 and 2398 and final step 2919.",
+  "eight_rank_cpu_smoke": {
+    "sessions": 2,
+    "bytes_tool_args": 206,
+    "offsets_check": true,
+    "causal_check": true,
+    "roundtrip_check": true,
+    "stateless_check": true,
+    "causal_max_diff": 0.0,
+    "stateless_max_diff": 0.0,
+    "steps": 2,
+    "hidden": 64,
+    "seq_len": 128,
+    "source": "Two disjoint TRAIN fixture rows; not dev or an H100 performance measurement."
+  },
+  "production_shape": {
+    "lm_parameters": 228197376,
+    "control_lm_parameters": 308740608,
+    "zero_based_global_attention_layers": [
+      5,
+      11
+    ]
+  }
 }
