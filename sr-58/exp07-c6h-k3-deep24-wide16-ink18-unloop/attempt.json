@@ -1,0 +1,8 @@
+{
+  "job": 4,
+  "status": "failed",
+  "dev_bpb": null,
+  "train_wall_seconds": 13562.27,
+  "error": "NameError: name 'is_master' is not defined in inkling_leg.py:364 at start of Leg 2 (after Leg 0 + Leg 1 wide16L completed cleanly; Leg 1 reached 0.11358 unseen val BPB on 6.294B toks with SWA -0.003393 + tau*=1.06 -0.000581).",
+  "pivoted": "Pivoted to /opt/start/data_ref/ Data Track per 2026-12-03 13:50 & 14:15 UTC owner directives."
+}
