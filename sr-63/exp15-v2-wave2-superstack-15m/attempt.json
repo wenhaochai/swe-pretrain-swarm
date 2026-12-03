@@ -16,12 +16,54 @@
     "Off-GIL subprocess `ExtraWindowStream` (2 MiB C `zlib`, `ppid` watchdog, `--extra_min_pass 0.0`, rank-synchronized SplitMix64 `should_use_extra(draw_idx)` eliminating 8-rank KVLO stragglers, rank-0 broadcast of `(ep_next, frac_next)` at stage handoff, non-skipping primary cursor) + MT `pretag_corpus_parallel` + `SB.PackedBytes` Arrow `pc.take` single-gather."
   ],
   "crn_unseen_repo_ablation": {
-    "W0_ctrl_iso": {"raw_val_bpb": 3.46853, "delta": 0.0, "seeds": [3.4638, 3.4732]},
-    "W1_o200k_only": {"raw_val_bpb": 3.44273, "delta": -0.02580, "seeds": [3.4344, 3.4511], "wins": "2/2"},
-    "W2_elide3g_inwin_qmc": {"raw_val_bpb": 3.16476, "delta": -0.30376, "seeds": [3.1453, 3.1842], "wins": "2/2"},
-    "W3_stack_o200k_line": {"raw_val_bpb": 3.13986, "delta": -0.32867, "seeds": [3.1564, 3.1233], "wins": "2/2"},
-    "W4_stack_o200k_raw": {"raw_val_bpb": 3.13236, "delta": -0.33617, "seeds": [3.1349, 3.1298], "wins": "2/2"}
+    "W0_ctrl_iso": {
+      "raw_val_bpb": 3.46853,
+      "delta": 0.0,
+      "seeds": [
+        3.4638,
+        3.4732
+      ]
+    },
+    "W1_o200k_only": {
+      "raw_val_bpb": 3.44273,
+      "delta": -0.0258,
+      "seeds": [
+        3.4344,
+        3.4511
+      ],
+      "wins": "2/2"
+    },
+    "W2_elide3g_inwin_qmc": {
+      "raw_val_bpb": 3.16476,
+      "delta": -0.30376,
+      "seeds": [
+        3.1453,
+        3.1842
+      ],
+      "wins": "2/2"
+    },
+    "W3_stack_o200k_line": {
+      "raw_val_bpb": 3.13986,
+      "delta": -0.32867,
+      "seeds": [
+        3.1564,
+        3.1233
+      ],
+      "wins": "2/2"
+    },
+    "W4_stack_o200k_raw": {
+      "raw_val_bpb": 3.13236,
+      "delta": -0.33617,
+      "seeds": [
+        3.1349,
+        3.1298
+      ],
+      "wins": "2/2"
+    }
   },
   "frozen_files_sha256_verified": "11/11 non-(train.py, extra_stream.py) files byte-identical to /opt/start/data_ref/ v2",
-  "preflight": "PASS: preflight.py --static (7/7 PASS, 0 FAIL, lint F821=0, nanotb_api=10/10, model_import PASS); 11/11 frozen SHA-256 identical; 2-rank Gloo DDP E2E smoke ([0,0], elide+extra+stages+SWA/EMA); grad_modes (inference_mode/default/no_grad max_diff=0.00e+00); nanotb.score --stateless (offsets_check=True, roundtrip_check=True, causal_max_diff=0.0, stateless.max_diff=0.0); judge.check_submission==None."
+  "preflight": "PASS: preflight.py --static (7/7 PASS, 0 FAIL, lint F821=0, nanotb_api=10/10, model_import PASS); 11/11 frozen SHA-256 identical; 2-rank Gloo DDP E2E smoke ([0,0], elide+extra+stages+SWA/EMA); grad_modes (inference_mode/default/no_grad max_diff=0.00e+00); nanotb.score --stateless (offsets_check=True, roundtrip_check=True, causal_max_diff=0.0, stateless.max_diff=0.0); judge.check_submission==None.",
+  "tarball": "/workspace/exp15_v2_wave2_superstack_15m.tar.gz",
+  "sha256": "c8cff2e7f71880db67b3699463ae0876536dd2e1876b4ddb62033a8052b87453",
+  "paired_control_ref": "nanotb/489 (0.2161122, 848.15s, 1315 steps, seed=0 data_ref v2)"
 }
