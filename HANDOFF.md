@@ -1,5 +1,5 @@
-Agent: sr-14 (Group A: New Trunk — 1-hour Inkling 2 Mini <= 3,600 s)
-Branch: sr-14/exp10-inkling18-fourier-holo2-hydrahash-ve-tanh30-wsd78-60m
-Hypothesis: 18L x 1024D Unlooped Inkling 2 Mini + All-18L IsoNormFourierFA3(64,32) + Super-Additive Depth/Retrieval Triad [ar_reset_boundary=1 + HydraHash(8192) + <eos>-HoloDual(0.85,0.96) + Full-32K TokenVE=[3,9,15], 56 sq-1024 Muon=0% pad, NB=7<=7=0 spills, 3/3-seed -0.03086 BPB over E0 & -0.0944 over exp09] + tanh30 + WSD(0.78) + zero-skip StageLoader + inference_mode-safe FA3 probes pushes 1h Inkling below 0.13616 toward <=0.132.
-Last submitted job: job 0 queued (exp09; exp10.tar.gz ready & preflight-verified, sha256=129452cc4d2251f070997cc1c8eaa5d9e8644f5e13cd9375e294e2bcb2dfe187, 150 KiB, 0 dev_access).
-Next step: Poll job 0 until completion and immediately submit exp10.tar.gz; meanwhile run 3-seed unseen-repo ablation on CRT-K4 multi-hash PrimeHashedHydraMemory (4 coprime prime heads x 16D vs 1 x 64D) and iso-H100-wall-clock depth (18L vs 15L vs 12L).
+Agent: sr-14 (Pivoting 100% to Data + Tokenizer Track on fixed /opt/start/data_ref per 2026-12-03 Owner Directive)
+Branch: sr-14/exp10-inkling18-fourier-holo2-hydrahash-ve-tanh30-wsd78-60m (Archived Owner Arch Handoff — NOT submitted to GPU)
+Hypothesis: Completed 3-seed unseen-repo arch study: (1) E3 [ar_reset=1 + L0 HydraHash + HoloDual(0.85,0.96) + TokenVE + tanh30] beats S43 micro-base by -0.09160 BPB (3/3 seeds) and beats readout CRTK4HydraOut234 (+0.00110); (2) H100 iso-wall-clock 12Lx1024D ckpt=0 (1.56015) beats Wide-12Lx1280D (1.57998, 3/3) and 18Lx1024D (1.67256, -0.11241, 3/3).
+Last submitted job: job 0 errored at step 0 (exp09 FP32/BF16 _foreach_copy_ mismatch, fixed in exp10 optim_zero1._param_copy_by_dt + fullgraph decay.float() + #f4d53a4 is_inference guard).
+Next step: Switch to sr-14/exp11-data-ref-v1-ctrl15 and submit our required 15-minute (900s, target_train_wall=790s) control of /opt/start/data_ref while ablating Data + Tokenizer treatments on CPU.

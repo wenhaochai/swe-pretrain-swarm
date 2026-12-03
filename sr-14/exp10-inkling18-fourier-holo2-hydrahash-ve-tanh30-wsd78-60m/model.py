@@ -18,6 +18,7 @@ Group A (`sr-14/exp09-inkling18-nocp-splitfar-boundfull-canond-msar12-60m`):
 Spec 8.2 interface: load(out_dir, device) -> M with tokenize / detokenize / token_offsets / bos_id / context / logits.
 """
 import base64
+import contextlib
 import json
 import math
 import os
@@ -143,6 +144,12 @@ CONFIG = dict(
     hydra_unit_rms=True,
     hydra_rows=8192,
     hydra_head_dim=64,
+    use_hydra_out=False,
+    hydra_out_heads=4,
+    hydra_out_rows=32768,
+    hydra_out_subdim=24,
+    hydra_out_4gram=True,
+    hydra_out_gate_init=0.25,
     holo_mode="holo2",
     use_smear=True,
     use_blexmix_v=False,
@@ -1256,6 +1263,18 @@ def uncompile_blocks():
     _HYDRA_HASH = _hydra_hash_fn
 
 
+@contextlib.contextmanager
+def eager_eval_scope():
+    """Temporarily run dense block helpers eagerly during variable-length holdout eval/calibration (O(1) swap)."""
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _HYDRA_MSAR, _HYDRA_HASH
+    saved = (_SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _HYDRA_MSAR, _HYDRA_HASH)
+    uncompile_blocks()
+    try:
+        yield
+    finally:
+        _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _HYDRA_MSAR, _HYDRA_HASH = saved
+
+
 class CompositionalHydraMSARMemory(nn.Module):
     """Zero-memorization compositional `Hydra-MSAR` multi-scale (`K=1,2,4,8`) `<eos>`-isolated depth source."""
 
@@ -1335,6 +1354,113 @@ class PrimeHashedHydraMemory(nn.Module):
             self.pad, p0, p1, p2, p3,
             dtype, eps,
         )
+
+
+class CRTK4HydraOut234Memory(nn.Module):
+    """Multi-Hash CRT (`K` coprime prime-modulus heads/order) `<eos>`-isolated `{2,3,4}`-gram readout memory."""
+
+    _MULTS = (
+        (1000003, 1000033, 1000037, 1000039),
+        (1000081, 1000099, 1000117, 1000121),
+        (1000133, 1000151, 1000159, 1000171),
+        (1000183, 1000187, 1000193, 1000199),
+        (1000211, 1000213, 1000231, 1000249),
+        (1000253, 1000273, 1000289, 1000291),
+        (1000303, 1000313, 1000333, 1000357),
+        (1000367, 1000381, 1000393, 1000397),
+        (1000403, 1000409, 1000423, 1000427),
+        (1000429, 1000453, 1000457, 1000483),
+        (1000493, 1000507, 1000537, 1000541),
+        (1000547, 1000577, 1000579, 1000589),
+        (1000609, 1000619, 1000621, 1000639),
+        (1000651, 1000667, 1000669, 1000679),
+        (1000691, 1000697, 1000721, 1000723),
+        (1000733, 1000763, 1000777, 1000793),
+    )
+
+    def __init__(
+        self,
+        hidden: int,
+        rows: int = 32768,
+        heads: int = 4,
+        subdim: int = 24,
+        use_4gram: bool = True,
+    ):
+        super().__init__()
+        self.heads = max(1, min(4, int(heads)))
+        self.use_4gram = bool(use_4gram)
+        self.n_orders = 3 if self.use_4gram else 2
+        n_tbl = self.n_orders * self.heads
+        self.primes = _largest_primes_below(max(31, int(rows)), n_tbl)
+        self.subdim = max(4, int(subdim))
+        self.tables = nn.ModuleList([nn.Embedding(p, self.subdim) for p in self.primes])
+        self.ngram_proj = nn.Linear(n_tbl * self.subdim, int(hidden), bias=False)
+        self.ngram_proj.weight._force_adam = True
+
+    @torch.no_grad()
+    def reset_parameters(self, g: torch.Generator):
+        for tb in self.tables:
+            nn.init.trunc_normal_(tb.weight, 0.0, 0.02, -0.06, 0.06, generator=g)
+        nn.init.trunc_normal_(self.ngram_proj.weight, 0.0, 0.02, -0.06, 0.06, generator=g)
+
+    def forward(
+        self,
+        ids: torch.Tensor,
+        same1: torch.Tensor,
+        same2: torch.Tensor,
+        same3: torch.Tensor,
+        dtype: torch.dtype,
+        eps: float,
+    ) -> torch.Tensor:
+        t0 = ids.long()
+        n = t0.numel()
+        if n == 0:
+            return torch.empty((0, self.ngram_proj.out_features), dtype=torch.float32, device=ids.device)
+        z_bool = torch.zeros(n, dtype=torch.bool, device=ids.device)
+        z_id = torch.zeros_like(t0)
+        if n > 1:
+            s1 = F.pad(same1.squeeze(-1) > 0.5, (1, 0), value=False)
+            t1 = torch.where(s1, F.pad(t0[:-1], (1, 0), value=0), z_id)
+        else:
+            s1, t1 = z_bool, z_id
+        if n > 2:
+            s2 = F.pad(same2.squeeze(-1) > 0.5, (2, 0), value=False)
+            t2 = torch.where(s2, F.pad(t0[:-2], (2, 0), value=0), z_id)
+        else:
+            s2, t2 = z_bool, z_id
+        if self.use_4gram and n > 3:
+            s3 = F.pad(same3.squeeze(-1) > 0.5, (3, 0), value=False)
+            t3 = torch.where(s3, F.pad(t0[:-3], (3, 0), value=0), z_id)
+        else:
+            s3, t3 = z_bool, z_id
+
+        m1 = s1.to(dtype).unsqueeze(-1)
+        m2 = s2.to(dtype).unsqueeze(-1)
+        m3 = s3.to(dtype).unsqueeze(-1) if self.use_4gram else None
+
+        parts = []
+        idx = 0
+        for h_i in range(self.heads):
+            a0, a1, _, _ = self._MULTS[idx]
+            h2 = ((t0 * a0) ^ (t1 * a1)).remainder(self.primes[idx])
+            parts.append(self.tables[idx](h2).to(dtype) * m1)
+            idx += 1
+        for h_i in range(self.heads):
+            a0, a1, a2, _ = self._MULTS[idx]
+            h3 = ((t0 * a0) ^ (t1 * a1) ^ (t2 * a2)).remainder(self.primes[idx])
+            parts.append(self.tables[idx](h3).to(dtype) * m2)
+            idx += 1
+        if self.use_4gram:
+            for h_i in range(self.heads):
+                a0, a1, a2, a3 = self._MULTS[idx]
+                h4 = ((t0 * a0) ^ (t1 * a1) ^ (t2 * a2) ^ (t3 * a3)).remainder(self.primes[idx])
+                parts.append(self.tables[idx](h4).to(dtype) * m3)
+                idx += 1
+
+        cat = torch.cat(parts, dim=-1)
+        w_proj = self.ngram_proj.weight if self.ngram_proj.weight.dtype == dtype else self.ngram_proj.weight.to(dtype)
+        proj = F.linear(cat, w_proj)
+        return unweighted_rms_norm_f32(proj, eps)
 
 
 class Block(nn.Module):
@@ -1736,6 +1862,22 @@ class Inkling2Mini(nn.Module):
         else:
             self.register_parameter("hydra_key_bias", None)
 
+        self.use_hydra_out = bool(self.c.get("use_hydra_out", False))
+        if self.use_hydra_out:
+            self.hydra_out = CRTK4HydraOut234Memory(
+                D,
+                rows=int(self.c.get("hydra_out_rows", 32768)),
+                heads=int(self.c.get("hydra_out_heads", 4)),
+                subdim=int(self.c.get("hydra_out_subdim", 24)),
+                use_4gram=bool(self.c.get("hydra_out_4gram", True)),
+            )
+            self.hydra_out_gate = nn.Parameter(
+                torch.full((D,), float(self.c.get("hydra_out_gate_init", 0.25)))
+            )
+        else:
+            self.hydra_out = None
+            self.register_parameter("hydra_out_gate", None)
+
         self.holo_mode = str(self.c.get("holo_mode", "none")).strip().lower()
         if self.holo_mode == "holo4":
             self.holo_projs = nn.ModuleList([nn.Linear(D, D, bias=False) for _ in range(4)])
@@ -1846,6 +1988,10 @@ class Inkling2Mini(nn.Module):
                 self.hydra_mem.w_msar.weight.data = self.hydra_mem.w_msar.weight.data.to(dt)
             if hasattr(self.hydra_mem, "proj"):
                 self.hydra_mem.proj.weight.data = self.hydra_mem.proj.weight.data.to(dt)
+        if self.hydra_out is not None:
+            self.hydra_out.ngram_proj.weight.data = self.hydra_out.ngram_proj.weight.data.to(dt)
+            for tb in self.hydra_out.tables:
+                tb.weight.data = tb.weight.data.to(dt)
         if self.holo_projs is not None:
             for hm in self.holo_projs:
                 hm.weight.data = hm.weight.data.to(dt)
@@ -1968,6 +2114,10 @@ class Inkling2Mini(nn.Module):
             self.hydra_mem.reset_parameters(g_ext)
             if self.hydra_key_bias is not None:
                 self.hydra_key_bias.fill_(-2.5)
+        if self.hydra_out is not None:
+            g_ho = torch.Generator(device=self.embed.weight.device).manual_seed(seed + 19387)
+            self.hydra_out.reset_parameters(g_ho)
+            self.hydra_out_gate.fill_(float(self.c.get("hydra_out_gate_init", 0.25)))
         if self.holo_projs is not None:
             self.holo_gate.zero_()
             n_h = max(1, len(self.holo_projs))
@@ -2162,7 +2312,10 @@ class Inkling2Mini(nn.Module):
             hidden_states = new_h
 
         final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
-        return rms_norm_f32(final_h, self.norm, eps).to(act_dt)
+        h_out = rms_norm_f32(final_h, self.norm, eps)
+        if self.hydra_out is not None:
+            h_out = h_out + self.hydra_out(ids, same1, same2, same3, act_dt, eps) * self.hydra_out_gate.float()
+        return h_out.to(act_dt)
 
     def forward(self, ids: torch.Tensor, num_passes=None):
         B, T = ids.shape

@@ -165,7 +165,7 @@ def _adamh_sharded_part2_wd(W_sh, u_sh, scalars_tot, lr, head_pn_init: float, he
     cap_sc = torch.clamp(float(head_pn_init) / new_n, max=1.0)
     flr_sc = torch.clamp((0.25 * float(head_pn_init)) / new_n, min=1.0)
     scale_f = (cap_sc * flr_sc).float()
-    decay_f = float(decay)
+    decay_f = decay.float()
     alpha_f = alpha.float()
     newW = (W_sh * decay_f - alpha_f * u_sh) * scale_f
     W_sh.copy_(newW)

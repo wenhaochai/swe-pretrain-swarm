@@ -171,6 +171,13 @@ def parse():
                     help="Per-table embedding dim for PrimeHashedHydraMemory when --hydra_mode=hash")
     ap.add_argument("--holo_mode", type=str, default="holo2",
                     help="Causal <eos>-isolated EMA holographic depth source: 'none' | 'holo2' | 'holo4'")
+    ap.add_argument("--use_hydra_out", type=int, default=0,
+                    help="1=enable Multi-Hash CRT-K4 <eos>-isolated {2,3,4}-gram HydraOut234 readout memory")
+    ap.add_argument("--hydra_out_rows", type=int, default=32768)
+    ap.add_argument("--hydra_out_heads", type=int, default=4)
+    ap.add_argument("--hydra_out_subdim", type=int, default=24)
+    ap.add_argument("--hydra_out_4gram", type=int, default=1)
+    ap.add_argument("--hydra_out_gate_init", type=float, default=0.25)
     ap.add_argument("--mlp_down_radius_scale", type=float, default=1.0,
                     help="Initial Frobenius radius multiplier on blk.down_proj.weight")
     ap.add_argument("--use_smear", type=int, default=1,
@@ -2876,6 +2883,13 @@ def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, 
         hydra_unit_rms=bool(args.hydra_unit_rms),
         hydra_rows=int(args.hydra_rows),
         hydra_head_dim=int(args.hydra_head_dim),
+        holo_mode=str(args.holo_mode),
+        use_hydra_out=bool(args.use_hydra_out),
+        hydra_out_rows=int(args.hydra_out_rows),
+        hydra_out_heads=int(args.hydra_out_heads),
+        hydra_out_subdim=int(args.hydra_out_subdim),
+        hydra_out_4gram=bool(args.hydra_out_4gram),
+        hydra_out_gate_init=float(args.hydra_out_gate_init),
         use_smear=bool(args.use_smear),
         use_blexmix_v=bool(args.use_blexmix_v),
         lexmix_every=int(args.lexmix_every),
@@ -2899,13 +2913,14 @@ def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, 
             mdl_pf.surface_rows = surf_pf
         if int(args.use_surf_head):
             mdl_pf.head_surface_rows = surf_pf
+    pf_wd_auto = 0.01 if float(args.wd_efolds_per_epoch) > 0.0 else 0.0
     opt_pf = OZ.ShardedInklingMuonH(
         mdl_pf, rank=rank, world=world,
         horizon_b2=bool(args.horizon_b2),
         mom_warm_steps=200,
-        emb_wd=float(args.emb_wd),
-        muon_wd=float(args.muon_wd),
-        head_wd=float(args.head_wd),
+        emb_wd=float(args.emb_wd) if float(args.emb_wd) > 0.0 else pf_wd_auto,
+        muon_wd=float(args.muon_wd) if float(args.muon_wd) > 0.0 else pf_wd_auto,
+        head_wd=float(args.head_wd) if float(args.head_wd) > 0.0 else pf_wd_auto,
         head_row_eq=float(args.head_row_eq),
     )
     if args.compile and device.type == "cuda":
@@ -2936,15 +2951,12 @@ def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, 
         mdl_pf.head_mode, float(mdl_pf.softcap_scale.item()),
     )
     loss_pf.backward()
-    opt_pf.step(0.0, 0.0, ce_ws_pf.gW_fp32_pad, hw_pf)
     torch.cuda.synchronize(device)
     peak_gib = torch.cuda.max_memory_allocated(device) / float(1024 ** 3)
     dt = time.perf_counter() - t0
     del loss_pf, h_pf, ids_pf, cu_pf, tgt_pf, wt_pf, am_pf, ws_pf, hw_pf, as_pf, ce_ws_pf, opt_pf, mdl_pf
     gc.collect()
     torch.cuda.empty_cache()
-    if use_ddp:
-        dist.barrier()
     return peak_gib, dt
 
 
@@ -3671,7 +3683,8 @@ def _run_main():
                                 ids_t, cu_t, mx_w = _prep_eval_window(
                                     ids_np, eval_len, ctok.bos_id, ctok.eos_id, device
                                 )
-                                h = mdl.hidden(ids_t, cu_t, mx_w)
+                                with M.eager_eval_scope():
+                                    h = mdl.hidden(ids_t, cu_t, mx_w)
                                 h_idx = torch.from_numpy(elig_rel + score_from - 1).to(device=device, dtype=torch.long)
                                 y_idx = torch.from_numpy(elig_rel + score_from).to(device=device, dtype=torch.long)
                                 h_sel = h.index_select(0, h_idx)
@@ -3784,7 +3797,8 @@ def _run_main():
                                 ids_t, cu_t, mx_w = _prep_eval_window(
                                     ids_np, eval_len, ctok.bos_id, ctok.eos_id, device
                                 )
-                                h = mdl.hidden(ids_t, cu_t, mx_w)
+                                with M.eager_eval_scope():
+                                    h = mdl.hidden(ids_t, cu_t, mx_w)
                                 h_idx = torch.from_numpy(elig_rel + score_from - 1).to(device=device, dtype=torch.long)
                                 y_idx = torch.from_numpy(elig_rel + score_from).to(device=device, dtype=torch.long)
                                 h_sel = h.index_select(0, h_idx)
@@ -3953,6 +3967,12 @@ def _run_main():
                 hydra_rows=int(spec.get("hydra_rows", args.hydra_rows)),
                 hydra_head_dim=int(spec.get("hydra_head_dim", args.hydra_head_dim)),
                 holo_mode=str(spec.get("holo_mode", args.holo_mode)),
+                use_hydra_out=bool(spec.get("use_hydra_out", args.use_hydra_out)),
+                hydra_out_rows=int(spec.get("hydra_out_rows", args.hydra_out_rows)),
+                hydra_out_heads=int(spec.get("hydra_out_heads", args.hydra_out_heads)),
+                hydra_out_subdim=int(spec.get("hydra_out_subdim", args.hydra_out_subdim)),
+                hydra_out_4gram=bool(spec.get("hydra_out_4gram", args.hydra_out_4gram)),
+                hydra_out_gate_init=float(spec.get("hydra_out_gate_init", args.hydra_out_gate_init)),
                 use_smear=bool(spec.get("use_smear", args.use_smear)),
                 use_blexmix_v=bool(spec.get("use_blexmix_v", args.use_blexmix_v)),
                 lexmix_every=int(spec.get("lexmix_every", args.lexmix_every)),
