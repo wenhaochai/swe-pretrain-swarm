@@ -23,7 +23,7 @@ def audit(summary, events):
                 start + 2e-6 < prior_end or abs(prior_total + dt - total) > 2e-6):
             raise ValueError(f'inconsistent clock at update {step}')
         prior_total, prior_end = total, start + dt
-    if abs(prior_total - summary['clock_s']) > .00051:
+    if not math.isfinite(summary['clock_s']) or abs(prior_total - summary['clock_s']) > .00051:
         raise ValueError('clock total differs from saved summary')
     offset, reports = 0, []
     for i, s in enumerate(stages, 1):
