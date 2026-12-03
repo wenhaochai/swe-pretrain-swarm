@@ -1,0 +1,176 @@
+
+
+
+{
+  "rows": [
+    {
+      "rank": 4,
+      "worker": 0,
+      "counts": {
+        "stock_segments": 40803,
+        "stock_fwd": 126688,
+        "stock_dq": 253312,
+        "stock_dkv": 253312,
+        "extent_segments": 62,
+        "extent_fwd": 132002,
+        "extent_dq": 263764,
+        "extent_dkv": 263764,
+        "tile_segments": 659,
+        "tile_fwd": 126688,
+        "tile_dq": 253312,
+        "tile_dkv": 253312,
+        "rows": 16
+      }
+    },
+    {
+      "rank": 4,
+      "worker": 1,
+      "counts": {
+        "stock_segments": 35573,
+        "stock_fwd": 127896,
+        "stock_dq": 255696,
+        "stock_dkv": 255696,
+        "extent_segments": 56,
+        "extent_fwd": 132431,
+        "extent_dq": 264446,
+        "extent_dkv": 264446,
+        "tile_segments": 577,
+        "tile_fwd": 127896,
+        "tile_dq": 255696,
+        "tile_dkv": 255696,
+        "rows": 16
+      }
+    },
+    {
+      "rank": 5,
+      "worker": 0,
+      "counts": {
+        "stock_segments": 60833,
+        "stock_fwd": 121816,
+        "stock_dq": 243584,
+        "stock_dkv": 243584,
+        "extent_segments": 80,
+        "extent_fwd": 129687,
+        "extent_dq": 259150,
+        "extent_dkv": 259150,
+        "tile_segments": 972,
+        "tile_fwd": 121816,
+        "tile_dq": 243584,
+        "tile_dkv": 243584,
+        "rows": 16
+      }
+    },
+    {
+      "rank": 5,
+      "worker": 1,
+      "counts": {
+        "stock_segments": 42513,
+        "stock_fwd": 126304,
+        "stock_dq": 252480,
+        "stock_dkv": 252480,
+        "extent_segments": 64,
+        "extent_fwd": 131783,
+        "extent_dq": 262894,
+        "extent_dkv": 262894,
+        "tile_segments": 684,
+        "tile_fwd": 126304,
+        "tile_dq": 252480,
+        "tile_dkv": 252480,
+        "rows": 16
+      }
+    },
+    {
+      "rank": 6,
+      "worker": 0,
+      "counts": {
+        "stock_segments": 72134,
+        "stock_fwd": 118984,
+        "stock_dq": 237920,
+        "stock_dkv": 237920,
+        "extent_segments": 93,
+        "extent_fwd": 128425,
+        "extent_dq": 256706,
+        "extent_dkv": 256706,
+        "tile_segments": 1148,
+        "tile_fwd": 118984,
+        "tile_dq": 237920,
+        "tile_dkv": 237920,
+        "rows": 16
+      }
+    },
+    {
+      "rank": 6,
+      "worker": 1,
+      "counts": {
+        "stock_segments": 31830,
+        "stock_fwd": 129032,
+        "stock_dq": 258064,
+        "stock_dkv": 258064,
+        "extent_segments": 50,
+        "extent_fwd": 133175,
+        "extent_dq": 266350,
+        "extent_dkv": 266350,
+        "tile_segments": 516,
+        "tile_fwd": 129032,
+        "tile_dq": 258064,
+        "tile_dkv": 258064,
+        "rows": 16
+      }
+    },
+    {
+      "rank": 7,
+      "worker": 0,
+      "counts": {
+        "stock_segments": 87677,
+        "stock_fwd": 115112,
+        "stock_dq": 230176,
+        "stock_dkv": 230176,
+        "extent_segments": 109,
+        "extent_fwd": 126441,
+        "extent_dq": 252690,
+        "extent_dkv": 252690,
+        "tile_segments": 1394,
+        "tile_fwd": 115112,
+        "tile_dq": 230176,
+        "tile_dkv": 230176,
+        "rows": 16
+      }
+    },
+    {
+      "rank": 7,
+      "worker": 1,
+      "counts": {
+        "stock_segments": 46840,
+        "stock_fwd": 125184,
+        "stock_dq": 250304,
+        "stock_dkv": 250304,
+        "extent_segments": 67,
+        "extent_fwd": 131228,
+        "extent_dq": 261992,
+        "extent_dkv": 261992,
+        "tile_segments": 752,
+        "tile_fwd": 125184,
+        "tile_dq": 250304,
+        "tile_dkv": 250304,
+        "rows": 16
+      }
+    }
+  ],
+  "total": {
+    "stock_segments": 418203,
+    "stock_fwd": 991016,
+    "stock_dq": 1981536,
+    "stock_dkv": 1981536,
+    "extent_segments": 581,
+    "extent_fwd": 1045172,
+    "extent_dq": 2087992,
+    "extent_dkv": 2087992,
+    "tile_segments": 6702,
+    "tile_fwd": 991016,
+    "tile_dq": 1981536,
+    "tile_dkv": 1981536,
+    "rows": 128
+  },
+  "align": 64,
+  "scope": "Actual CPU _block_bounds and _far_index on 128 previously measured TRAIN prefixes. Counts unweighted tile visits per single head/program set, not FLOPs or runtime. Does not establish gradient, GPU-speed or BPB equivalence."
+}
