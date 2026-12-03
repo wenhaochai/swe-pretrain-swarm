@@ -77,10 +77,13 @@ def canon_repo_key(s: str) -> str:
 
 
 def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
+    """Match `train.py:_pad_tail_2048` so trailing pad never creates thousands of 1-token `<eos>` varlen docs."""
     if pos < T:
-        ids[pos:T] = eos_id
-        for p in range(pos + _PAD_STRIDE - 1, T, _PAD_STRIDE):
-            ids[p] = eos_id
+        if pos > 0 and ids[pos - 1] != eos_id:
+            ids[pos] = eos_id
+            pos += 1
+        if pos + _PAD_STRIDE < T:
+            ids[pos + _PAD_STRIDE - 1 : T : _PAD_STRIDE] = eos_id
 
 
 def _read_exact(stream, mv: memoryview) -> bool:
@@ -823,7 +826,12 @@ def _extra_worker_entry(wid: int, spec_path: str, ctrl_path: str, n_workers: int
                     off = off1 if c1 > c0 else off0
                 w_ids = ids[off : off + T].astype(np.int32, copy=True)
                 w_cats = full_cats[off : off + T].copy()
-                w_elig = _get_mid_pref_q(T).copy() if off > 0 else np.full(T, 255, dtype=np.uint8)
+                if off > 0:
+                    w_elig = _get_mid_pref_q(T).copy()
+                    r_hi = min(T, max(min(prefix_ramp_lo, T // 16), min(prefix_ramp_hi, T // 4)))
+                    w_elig[:r_hi][w_cats[:r_hi] == 7] = 0
+                else:
+                    w_elig = np.full(T, 255, dtype=np.uint8)
                 if not _emit_window(w_ids, w_cats, w_elig):
                     return
             else:
