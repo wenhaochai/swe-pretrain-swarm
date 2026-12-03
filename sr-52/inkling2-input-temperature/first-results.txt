@@ -1,0 +1,11 @@
+Panel: 24 calibration and 24 test train repositories (replication panel of #f17535c), paired 108-step pure Inkling. Frozen per-ID minus frozen global BPB: negative favors per-ID. Same shifts, grid, 64 pseudo-targets per ID.
+
+
+
+seed=42 initial_panel=False
+n=1351 bytes=3822 global_scale=0.90 cal_seen_test=1026 changed_rows=501 global_bpb=2.2093931 id_bpb=2.1997990 delta=-0.0095941 prehead_maxdiff=4.7683716e-06
+
+
+
+seed=137 initial_panel=False
+n=1351 bytes=3822 global_scale=0.85 cal_seen_test=1026 changed_rows=531 global_bpb=2.2244971 id_bpb=2.2176343 delta=-0.0068628 prehead_maxdiff=4.2915344e-06
