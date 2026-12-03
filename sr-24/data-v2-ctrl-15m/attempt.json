@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "b0270dcaea6a4ff50d4f20c977f3f1ea5cf9114e5e306952a9851d6508fea180",
+  "dev_bpb": null,
+  "notes": "sr-24/data-v2-ctrl-15m: Personal 15m (900s) zero-code-diff reference baseline of /opt/start/data_ref v2 (all 13 .py files SHA256-identical to /opt/start/data_ref v2)."
+}
