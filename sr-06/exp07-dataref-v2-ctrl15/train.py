@@ -6,12 +6,18 @@ kernels (`inkling_attn_fused` SPLIT_FAR, `inkling_attnres_v2`, `inkling_sconv`, 
 """
 import os
 
-# Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+# Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import tempfile, torch` (`judge.py` pre-sets shared vars)
+import atexit as _atexit
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_jit_base = "/tmp" if (os.path.isdir("/tmp") and os.access("/tmp", os.W_OK | os.X_OK)) else (os.environ.get("TMPDIR") or "/tmp")
+_jit_root = os.path.join(_jit_base, f"nanotb_jit_{os.getuid()}_{os.getppid()}_r{_local_rank_env}")
+for _sub in ("tmp", "triton", "inductor", "torch_ext", "nv_cache"):
+    os.makedirs(os.path.join(_jit_root, _sub), exist_ok=True)
+os.environ["TMPDIR"] = os.path.join(_jit_root, "tmp")
+os.environ["TRITON_CACHE_DIR"] = os.path.join(_jit_root, "triton")
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = os.path.join(_jit_root, "inductor")
+os.environ["TORCH_EXTENSIONS_DIR"] = os.path.join(_jit_root, "torch_ext")
+os.environ["CUDA_CACHE_PATH"] = os.path.join(_jit_root, "nv_cache")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -28,6 +34,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+tempfile.tempdir = os.environ["TMPDIR"]
+_atexit.register(shutil.rmtree, _jit_root, True)
 import threading
 import time
 import traceback
@@ -307,7 +315,7 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=3490.0)
+    ap.add_argument("--target_train_wall", type=float, default=790.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -2760,10 +2768,12 @@ def _run_main():
                 )
             torch.manual_seed(args.seed)
 
-        train_dir = os.path.join(args.data, "train")
+        train_dir = args.data if os.path.isfile(os.path.join(args.data, "tokens.bin")) else os.path.join(args.data, "train")
+        data_root = os.path.dirname(os.path.abspath(train_dir))
         tok_src_path = M.resolve_tokenizer_path(
             os.path.join(args.data, "tokenizer", "tokenizer.json"),
             os.path.join(args.data, "tokenizer.json"),
+            os.path.join(data_root, "tokenizer", "tokenizer.json"),
         )
         src_toks, src_offs = load_source_tokens(train_dir)
         src_dec = SourceDecoder(tok_src_path)
