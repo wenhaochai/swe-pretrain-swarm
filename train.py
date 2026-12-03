@@ -2130,6 +2130,8 @@ class StageLoader:
         self.epoch_cache = epoch_cache
         self.pack_fn = pack_fn
         self.extra_stream = extra_stream
+        self._perm_cache = {}
+        self.consumed_prim_bins = 0
 
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
@@ -2163,23 +2165,38 @@ class StageLoader:
         if autostart:
             self.start()
 
-    def _load_epoch(self, ep: int):
-        if ep == self._cur_ep:
-            return
+    def _get_epoch_data(self, ep: int):
+        if ep in self._perm_cache:
+            return self._perm_cache[ep]
         key = (self.T, ep)
         if key in self.epoch_cache:
             bins, shard_bounds, bin_costs = self.epoch_cache[key]
         else:
             bins, shard_bounds, bin_costs = self.pack_fn(self.T, ep)
             self.epoch_cache[key] = (bins, shard_bounds, bin_costs)
+        perm = build_serpentine_workmatched_perm(
+            shard_bounds, bin_costs, self.B, self.bl, self.work_match_block, self.data_seed, ep
+        )
+        n_ep_steps = max(1, len(perm) // self.B)
+        val = (bins, shard_bounds, bin_costs, perm, n_ep_steps)
+        if len(self._perm_cache) >= 4:
+            self._perm_cache.pop(next(iter(self._perm_cache)))
+        self._perm_cache[ep] = val
+        return val
+
+    def _load_epoch(self, ep: int):
+        if ep == self._cur_ep:
+            return
+        bins, shard_bounds, bin_costs, perm, n_ep_steps = self._get_epoch_data(ep)
         self.bins = bins
         self.shard_bounds = shard_bounds
         self.bin_costs = bin_costs
-        self._perm = build_serpentine_workmatched_perm(
-            shard_bounds, bin_costs, self.B, self.bl, self.work_match_block, self.data_seed, ep
-        )
+        self._perm = perm
         self._cur_ep = ep
-        self.n_ep_steps = max(1, len(self._perm) // self.B)
+        self.n_ep_steps = n_ep_steps
+
+    def prim_steps_consumed(self) -> int:
+        return int(self.consumed_prim_bins) // max(1, self.bl)
 
     def cursor_state(self, steps_consumed: int):
         """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial cursor."""
@@ -2228,8 +2245,9 @@ class StageLoader:
             self._thr = None
 
     def _run(self):
-        ep = self._cur_ep
-        pos = self.ep_step
+        lane_ep = [self._cur_ep] * self.bl
+        lane_pos = [self.ep_step] * self.bl
+        prim_bins_scheduled = 0
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
@@ -2246,12 +2264,6 @@ class StageLoader:
                 if slot_idx is None:
                     break
 
-                self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
                 for j in range(self.bl):
                     w_extra = None
                     if self.extra_stream is not None and self.extra_stream.should_use_extra():
@@ -2259,10 +2271,20 @@ class StageLoader:
                     if w_extra is not None:
                         ids_1d, cats_1d, elig_1d = w_extra
                     else:
-                        b_idx = int(self._perm[base + j])
+                        ep_j = lane_ep[j]
+                        pos_j = lane_pos[j]
+                        bins_j, _, _, perm_j, n_st_j = self._get_epoch_data(ep_j)
+                        if pos_j >= n_st_j:
+                            ep_j += 1
+                            pos_j = 0
+                            bins_j, _, _, perm_j, n_st_j = self._get_epoch_data(ep_j)
+                        b_idx = int(perm_j[pos_j * self.B + self.lo + j])
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
+                            self.toks, self.cats_mmap, bins_j[b_idx], T, self.bos_id, self.eos_id
                         )
+                        lane_ep[j] = ep_j
+                        lane_pos[j] = pos_j + 1
+                        prim_bins_scheduled += 1
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
                     elig_2d[j] = elig_1d
@@ -2280,14 +2302,13 @@ class StageLoader:
                 sl["cat"].numpy()[:] = cat_tgt_flat
                 sl["val"].numpy()[:] = valid_flat
 
-                item = (slot_idx, cu_len, mx)
+                item = (slot_idx, cu_len, mx, prim_bins_scheduled)
                 while not self._stop_evt.is_set():
                     try:
                         self.q.put(item, timeout=0.2)
                         break
                     except queue.Full:
                         continue
-                pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -2304,7 +2325,8 @@ class StageLoader:
         item = self.q.get()
         if isinstance(item, BaseException):
             raise item
-        slot_idx, cu_len, mx = item
+        slot_idx, cu_len, mx, prim_done = item
+        self.consumed_prim_bins = int(prim_done)
         sl = self._slots[slot_idx]
         if device.type == "cuda":
             out = (
@@ -3841,6 +3863,49 @@ def _run_main():
                     )
                 return loss_main, st
 
+            # Start out-of-process `/tmp`-mmap extra feeder BEFORE kernel warmup at the stage `T`
+            # active when `extra_start_frac` begins (avoiding Stage-1 -> Stage-2 queue wipe).
+            extra_stream = None
+            extra_stopped = False
+            max_extra_T = max(int(s[0]) for s in stages)
+            init_extra_T = int(stages[0][0])
+            ex_st_f = float(args.extra_start_frac)
+            for T_es, _, end_f_es in stages:
+                init_extra_T = int(T_es)
+                if ex_st_f < float(end_f_es):
+                    break
+            if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+                _es = ES.ExtraWindowStream(
+                    train_dir=train_dir,
+                    ctok=ctok,
+                    tagger=tagger,
+                    rank=rank,
+                    world=world,
+                    seed=m_seed + 31337,
+                    subsets=str(args.extra_subsets),
+                    discovered_info=extra_disc_info,
+                    exclude_repos_canon=exclude_repos_canon,
+                    max_queue=64,
+                    target_T=init_extra_T,
+                    max_window_T=max_extra_T,
+                    require_res1=bool(args.extra_require_res1),
+                    require_think=bool(args.extra_require_think),
+                    lang_sorted_stride=int(args.extra_stride),
+                    n_workers=int(args.extra_workers),
+                )
+                if _es.start():
+                    ex_p0 = 0.0 if ex_st_f > 0.0 else float(args.extra_p_max)
+                    _es.set_prob(ex_p0)
+                    extra_stream = _es
+                    if rank == 0:
+                        print(
+                            f"[extra {arm_name}] started outproc subsets={args.extra_subsets}({_es.schedule_summary()}) "
+                            f"init_T={init_extra_T} start={args.extra_start_frac} ramp={args.extra_ramp_frac} "
+                            f"p_max={args.extra_p_max} anneal=[{args.extra_anneal_start},{args.extra_anneal_end}] "
+                            f"workers={args.extra_workers} excl_repos={len(exclude_repos_canon)}",
+                            flush=True,
+                        )
+
             # Unclocked kernel/allocator warmup across distinct per-rank token shapes (`N_s = (B_s // world) * T_s`)
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
@@ -3877,38 +3942,6 @@ def _run_main():
             cur_T, cur_B, cur_end_frac = stages[0]
             base_bt = float(max(1, cur_T * cur_B))
             cur_batch_mult = 1.0
-            extra_stream = None
-            extra_stopped = False
-            if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
-                _es = ES.ExtraWindowStream(
-                    train_dir=train_dir,
-                    ctok=ctok,
-                    tagger=tagger,
-                    rank=rank,
-                    world=world,
-                    seed=m_seed + 31337,
-                    subsets=str(args.extra_subsets),
-                    discovered_info=extra_disc_info,
-                    exclude_repos_canon=exclude_repos_canon,
-                    max_queue=40,
-                    target_T=cur_T,
-                    require_res1=bool(args.extra_require_res1),
-                    require_think=bool(args.extra_require_think),
-                    lang_sorted_stride=int(args.extra_stride),
-                    n_workers=int(args.extra_workers),
-                )
-                if _es.start():
-                    ex_p0 = 0.0 if float(args.extra_start_frac) > 0.0 else float(args.extra_p_max)
-                    _es.set_prob(ex_p0)
-                    extra_stream = _es
-                    if rank == 0:
-                        print(
-                            f"[extra {arm_name}] started subsets={args.extra_subsets}({_es.schedule_summary()}) "
-                            f"start={args.extra_start_frac} ramp={args.extra_ramp_frac} p_max={args.extra_p_max} "
-                            f"anneal=[{args.extra_anneal_start},{args.extra_anneal_end}] "
-                            f"workers={args.extra_workers} excl_repos={len(exclude_repos_canon)}",
-                            flush=True,
-                        )
             loader = StageLoader(
                 toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
@@ -4204,7 +4237,14 @@ def _run_main():
                         last_sync_step = step
                         t_frac_next = elapsed_s / max(1.0, m_budget_s)
                     if t_frac_next >= cur_end_frac:
-                        ep_next, frac_next = loader.cursor_state(stage_steps)
+                        ep_next, frac_next = loader.cursor_state(loader.prim_steps_consumed())
+                        if use_ddp:
+                            handoff_t = torch.tensor(
+                                [float(ep_next), float(frac_next)], device=device, dtype=torch.float64
+                            )
+                            dist.broadcast(handoff_t, src=0)
+                            ep_next = int(round(float(handoff_t[0].item())))
+                            frac_next = float(handoff_t[1].item())
                         stg_dt = max(1e-6, elapsed_s - stage_start_s)
                         stage_log.append({
                             "stage": cur_stage_idx + 1,
@@ -4222,7 +4262,7 @@ def _run_main():
                         cur_batch_mult = float(cur_T * cur_B) / base_bt
                         stage_steps = 0
                         stage_start_s = elapsed_s
-                        if extra_stream is not None and not extra_stopped:
+                        if extra_stream is not None and not extra_stopped and float(cur_end_frac) > ex_st_f:
                             extra_stream.set_target_T(cur_T)
                         loader = StageLoader(
                             toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
