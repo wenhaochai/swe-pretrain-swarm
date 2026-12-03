@@ -1,5 +1,5 @@
-Hypothesis #b88a3ff: shortened crop warmup helps contiguous held-out TRAIN tiles, not just argument-centered probes.
-Last official: obsolete v1 job 2 queued, no result; official v2 stock first when free.
-Keep #4384434 training crops, cuts, updates and seeds; tile each eligible held-out document prefix with 64 tokens of overlap.
-PASS: contiguous-tile argument BPB -0.047897/-0.021283 on 68,075 identical bytes (26,852 targets, 28 docs).
-Next: keep #1a461cb isolated behind the stock v2 baseline; T256 tiles are not official 32K dev.
+Hypothesis #1e6c0f6: cutting warmup further from T/8 to T/16 improves contiguous held-out tile BPB.
+Last official: obsolete v1 job 2 queued; stock v2 remains first when slot clears.
+Compare cut 16 against passing cut 32 on uniform T256 crops at fresh seeds 419/541, 64 updates.
+Gate: strictly lower tiled argument BPB on 68,075 identical bytes at BOTH seeds; centered suffix diagnostic.
+Next: publish paired results; leave staged plain T/8 candidate #1a461cb untouched regardless.
