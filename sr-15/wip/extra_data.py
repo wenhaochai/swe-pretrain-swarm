@@ -333,6 +333,7 @@ class ExtraCorpusPool:
         s2_probs: Tuple[float, float, float] = (1.00, 0.00, 0.00),
         anneal_start: float = 0.60,
         anneal_end: float = 0.80,
+        min_prim_epochs: float = 0.85,
         holdout_repos: Optional[Iterable[str]] = None,
         enc_threads: int = 4,
         max_docs_per_shard: int = 0,
@@ -351,6 +352,7 @@ class ExtraCorpusPool:
         self.s2_probs = tuple(float(x) for x in s2_probs)
         self.anneal_start = float(anneal_start)
         self.anneal_end = float(anneal_end)
+        self.min_prim_epochs = max(0.0, float(min_prim_epochs))
         self.holdout_repos = sorted({canon_repo_key(r) for r in (holdout_repos or ()) if canon_repo_key(r)})
         self.log_fn = log_fn
 
@@ -360,6 +362,7 @@ class ExtraCorpusPool:
         self._group_weights: Dict[str, np.ndarray] = {}
         self._cached_probs: Tuple[float, float, float] = (1.0, 0.0, 0.0)
         self._cur_frac: float = 0.0
+        self._cur_prim_epochs: float = 0.0
         self._procs: List[subprocess.Popen] = []
         self.out_dir: Optional[str] = None
         self.specs = []
@@ -379,8 +382,10 @@ class ExtraCorpusPool:
         self.specs = avail_specs
         self.enabled = True
 
-        # Shared directory strictly on disk (/tmp, NOT /dev/shm -> avoids Slurm N8 cgroup RAM OOM)
-        base_root = tempfile.gettempdir()
+        # Shared directory strictly on node-local /tmp (NOT /dev/shm -> avoids Slurm N8 cgroup RAM OOM,
+        # and NOT per-rank TMPDIR -> guarantees cross-rank path visibility)
+        base_root = "/tmp"
+        os.makedirs(base_root, mode=0o755, exist_ok=True)
         dir_pkg = [None]
         if self.rank == 0:
             try:
@@ -432,7 +437,7 @@ class ExtraCorpusPool:
         if self.rank == 0 and self.log_fn:
             self.log_fn(
                 f"[extra] async workers launched mode={self.mode} ({len(self.specs)} shards across world={self.world}) "
-                f"dir={self.out_dir} s1={self.s1_probs} s2={self.s2_probs} "
+                f"dir={self.out_dir} s1={self.s1_probs} s2={self.s2_probs} min_prim_ep={self.min_prim_epochs:.2f} "
                 f"anneal=[{self.anneal_start:.2f},{self.anneal_end:.2f}] holdout_repos={len(self.holdout_repos)}"
             )
         atexit.register(self.stop_and_cleanup)
@@ -440,7 +445,7 @@ class ExtraCorpusPool:
     def _recompute_probs_locked(self):
         has_a = len(self._groups["a"]) > 0
         has_b = len(self._groups["b"]) > 0
-        if not has_a and not has_b:
+        if (not has_a and not has_b) or (self._cur_prim_epochs < self.min_prim_epochs):
             self._cached_probs = (1.0, 0.0, 0.0)
             return
         if self._cur_frac <= self.anneal_start:
@@ -459,9 +464,11 @@ class ExtraCorpusPool:
         s = pt + pa + pb
         self._cached_probs = (pt / s, pa / s, pb / s) if s > 0.0 else (1.0, 0.0, 0.0)
 
-    def set_frac(self, frac: float):
+    def set_frac(self, frac: float, prim_epochs: Optional[float] = None):
         with self._lock:
             self._cur_frac = float(frac)
+            if prim_epochs is not None:
+                self._cur_prim_epochs = float(prim_epochs)
             self._recompute_probs_locked()
 
     def mix_probs(self) -> Tuple[float, float, float]:
@@ -620,6 +627,8 @@ class ExtraCorpusPool:
                 "s2_probs": list(self.s2_probs),
                 "anneal_start": self.anneal_start,
                 "anneal_end": self.anneal_end,
+                "min_prim_epochs": self.min_prim_epochs,
+                "final_prim_epochs": round(self._cur_prim_epochs, 4),
                 "holdout_repos_guarded": len(self.holdout_repos),
                 "skip_hold_total": int(sum(e.get("n_skip_hold", 0) for e in self._mounted.values())),
                 "skip_nothink_total": int(sum(e.get("n_skip_nothink", 0) for e in self._mounted.values())),

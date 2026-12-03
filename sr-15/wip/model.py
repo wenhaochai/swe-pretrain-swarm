@@ -1,15 +1,14 @@
-"""Unlooped Wide-16L (`3:1` Hybrid, `4` Full-32K, `D=1280`) Inkling 2 Mini + `MSAR-12` + `Canon-D` + `<tool_args>` `lse=0` Prior.
+"""Unlooped Wide-16L (`3:1` Hybrid, `4` Full-32K, `D=1280`) Inkling 2 Mini + `FA3SinkAttn` + `Hydra-Src0` + `x0_ve` + `AtomBridge` + `MSAR-12` + `Canon-D` + `<tool_args>` `lse=0` Prior.
 
-Group A (`sr-15/exp10-a60m-inkling2-wide16-msar12-canond-argslse0`):
-  Scaled 1-pass Inkling 2 Mini (`/opt/start/arch/inkling_2_mini`, Apache-2.0, owner 7-tuple `meta`) integrated with:
-    1. Boundary `MSAR-12` (`M1_boundary_msar12`, `-0.01944` BPB, `4/4` seeds) + `NextTransformer` `Canon-D` (`R3_5_canon_d`,
-       `-0.01310` BPB alone `4/4` seeds, `-0.04026` BPB stacked with `args_lse0` `4/4` seeds): unit-gain zero-init `<eos>`-isolated
-       4-tap causal depthwise conv on packed `[gate, up]` (`2*I = 7680`) before capped SwiGLU (`+491,520` FP32 scalar params = `+0.15%`,
-       exact step-0 identity).
-    2. Static `<tool_args>` `lse=0` Laplace log-marginal `head_bias` (`R3_2_args_lse0`, `-0.03358` BPB `4/4` seeds) with 4,096-row
-       tiled FP32 readout (`_M.logits`) matching SM90 `HAS_HEAD_BIAS` FP32 `read_pair` in `cuda_kernels.py`.
-    3. Verified Group D/A SM90 Hopper exact-equivalence kernel stack (`inkling_attnres_v2`, `inkling_packed_mlp_control`,
-       `inkling_dyn_sconv`, `inkling_static_sconv.unit_sconv`, `inkling_split_band_attn`, `inkling_ckpt`) + Spec 8.2 `load()`.
+Group A (`sr-15/exp11-a60m-inkling2-wide16-fa3carrier-hydrasrc0-ve-msar12-canond-argslse0`):
+  Scaled 1-pass Inkling 2 Mini (`/opt/start/arch/inkling_2_mini`, Apache-2.0) integrated with 4-seed unseen-repo CRN winners (`R3 + R4 + R5`):
+    1. Native SM90 `FA3SinkAttn` (`fa3_carrier`): exact single-pass FlashAttention-3 composition with per-token `sinks` (`v_sink=0`),
+       `<eos>`-isolated `Carrier-RoPE` on `[0:32]` SWA-1024 / `NoPE` on Full-32K, `x0_ve` (`-0.01350` BPB, `4/4` seeds), and `(2,3)`-gram
+       `AtomBridge` induction prior (`R5B_fa3_stack_2x`: `-0.13625` BPB across `4/4` seeds at H100 wall-matched steps).
+    2. `<eos>`-isolated `{2, 3}`-gram `HydraLexicalMemory` as `BlockAttnRes` Depth Source 0 (`R5_5_hydra_src0`, `-0.01620` BPB, `4/4` seeds),
+       Boundary `MSAR-12` (`-0.01944` BPB, `4/4` seeds), and `Canon-D@3.0x` (`-0.01310` + `-0.00495` BPB, `4/4` seeds).
+    3. Static `<tool_args>` `lse=0` Laplace log-marginal `head_bias` (`-0.03358` BPB, `4/4` seeds) with 4,096-row tiled FP32 readout
+       and CUDA `eval()` BF16 projection precasting (`precast_eval_bf16_()`).
 """
 import base64
 import json
@@ -19,7 +18,7 @@ import re
 import sys
 import tempfile
 
-# Per-process /tmp JIT + TMPDIR isolation before importing torch/triton (Cause N2 / overlayfs EPERM guard)
+# Per-process /tmp JIT + TMPDIR isolation before importing torch/triton (Cause N2 & N3 scorer /tmp EPERM guard)
 if not os.environ.get("_NANOTB_JIT_INIT"):
     _rk = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
     _jr = f"/tmp/nanotb_jit_{os.getpid()}_r{_rk}"
@@ -28,12 +27,11 @@ if not os.environ.get("_NANOTB_JIT_INIT"):
             os.makedirs(f"{_jr}/{_sd}", mode=0o755, exist_ok=True)
         except OSError:
             pass
-    os.environ.setdefault("TMPDIR", f"{_jr}/tmp")
-    if tempfile.tempdir is None:
-        tempfile.tempdir = os.environ["TMPDIR"]
-    os.environ.setdefault("TRITON_CACHE_DIR", f"{_jr}/triton")
-    os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jr}/inductor")
-    os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jr}/torch_ext")
+    os.environ["TMPDIR"] = f"{_jr}/tmp"
+    tempfile.tempdir = f"{_jr}/tmp"
+    os.environ["TRITON_CACHE_DIR"] = f"{_jr}/triton"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jr}/inductor"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jr}/torch_ext"
     os.environ["_NANOTB_JIT_INIT"] = "1"
 
 import numpy as np
@@ -954,6 +952,7 @@ def inkling_attn_ref(
     rel_ext: int,
 ) -> torch.Tensor:
     """Exact differentiable FP32 PyTorch reference matching `modeling_inkling2_loop.eager_attention_forward`."""
+    assert not q.is_cuda, "inkling_attn_ref is CPU-only; GPU requires FA3 or Triton (_HAS_TRITON)"
     N, H, hd = q.shape
     if N == 0:
         return q.new_empty((0, H, hd))
@@ -1974,10 +1973,38 @@ class Inkling2Mini(nn.Module):
         self.surface_rows = None
         self.in_surface_rows = None
         self.head_surface_rows = None
+        self._eval_w_ve_cat = None
         if bool(self.c.get("use_head_bias", False)):
             self.register_buffer("head_bias", torch.zeros(self.c["vocab"], dtype=torch.float32))
         else:
             self.head_bias = None
+
+    def train(self, mode: bool = True):
+        if mode:
+            self._eval_w_ve_cat = None
+        return super().train(mode)
+
+    @torch.no_grad()
+    def precast_eval_bf16_(self):
+        """Pre-cast 2D `F.linear` projection weights to BF16 on CUDA eval() while keeping FP32 norms/scales/sconv/rel_proj/head_bias."""
+        for blk in self.layers:
+            for mod_name in (
+                "q_proj", "k_proj", "v_proj", "o_gate_proj", "o_proj", "sink_proj",
+                "k_sconv_proj", "v_sconv_proj", "rel_linear", "w_ve",
+                "gate_proj", "up_proj", "down_proj",
+            ):
+                mod = getattr(blk, mod_name, None)
+                if mod is not None and getattr(mod, "weight", None) is not None and mod.weight.is_cuda:
+                    mod.weight.data = mod.weight.data.to(torch.bfloat16).contiguous()
+        if self.hydra_mem is not None and self.hydra_mem.proj.weight.is_cuda:
+            self.hydra_mem.proj.weight.data = self.hydra_mem.proj.weight.data.to(torch.bfloat16).contiguous()
+        if self.head_surface_rows is None and self.lm_head.weight.is_cuda:
+            self.lm_head.weight.data = self.lm_head.weight.data.to(torch.bfloat16).contiguous()
+        if bool(self.c.get("use_x0_ve", False)) and self.layers and self.layers[0].w_ve.weight.is_cuda:
+            self._eval_w_ve_cat = torch.cat(
+                [b.w_ve.weight.data.to(torch.bfloat16) for b in self.layers], dim=0
+            ).contiguous()
+        return self
 
     def set_surface_rows(self, in_rows=None, head_rows=None):
         self.surface_rows = in_rows
@@ -2177,7 +2204,10 @@ class Inkling2Mini(nn.Module):
 
         x0 = hidden_states
         if bool(self.c.get("use_x0_ve", False)):
-            w_ve_cat = torch.cat([b.w_ve.weight for b in self.layers], dim=0)
+            if (not self.training) and (self._eval_w_ve_cat is not None) and (self._eval_w_ve_cat.device == x0.device):
+                w_ve_cat = self._eval_w_ve_cat
+            else:
+                w_ve_cat = torch.cat([b.w_ve.weight for b in self.layers], dim=0)
             ve_all = F.linear(x0, w_ve_cat.to(x0.dtype)).view(
                 n_toks, len(self.layers), int(self.c["kv_heads"]), int(self.c["head_dim"])
             )
@@ -2345,4 +2375,6 @@ def load(out_dir: str, device, num_passes=None):
             sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
     model.load_state_dict(sd, strict=True, assign=True)
     model.eval()
+    if dev.type == "cuda":
+        model.precast_eval_bf16_()
     return _M(model, tok, dev, int(cfg["model"]["seq_len"]), num_passes=num_passes)

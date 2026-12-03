@@ -1,23 +1,26 @@
-"""Group A (`sr-15/exp11`): Unlooped Wide-16L `FA3SinkAttn` + `Carrier-RoPE` + `x0_ve` + `AtomBridge` + `DualSurface` + `MSAR-12` + `Canon-D@3.0x` + `<tool_args>` `lse=0` Prior `60m` Trainer.
+"""Group A (`sr-15/exp11`): Unlooped Wide-16L `FA3SinkAttn` + `Carrier-RoPE` + `Hydra-Src0` + `x0_ve` + `AtomBridge` + `MSAR-12` + `Canon-D@3.0x` + `<tool_args>` `lse=0` Prior Trainer.
 
 Faithful scaled unlooped Inkling 2 Mini (`/opt/start/arch/inkling_2_mini`, Apache-2.0) on `/data/train` + `/data/train/extra/` ONLY with:
   - Native Hopper SM90 `FA3SinkAttn` (`inkling_fa3_attn.py`): exact single-pass FlashAttention-3 composition with
     Inkling's per-token `sinks` (`v_sink = 0`) + orthogonal `head_dim` split (`[0:32]` `<eos>`-isolated `Carrier-RoPE`
     on SWA-1024 / `NoPE` on Full-32K; `[32:64]` `100% NoPE` + `(2-gram, 3-gram)` `AtomBridge` induction prior + `x0_ve`).
   - Unseen-repo CRN validated incremental stack (`R3 + R4 + R5`, `4` paired seeds, zero `/data/dev` reads):
-    1. Boundary `MSAR-12` (`--use_boundary_msar 1`) + `Canon-D@3.0x` (`--use_canon_d 1 --canon_d_lr_scale 3.0`)
-    2. `<tool_args>` `lse=0` Laplace log-marginal `head_bias` (`--use_args_lse0_prior 1 --args_prior_mpt 8.0`)
+    1. `<eos>`-isolated `{2, 3}`-gram `HydraLexicalMemory` as `BlockAttnRes` Depth Source 0 (`--use_hydra_mem 1`, `-0.01620` BPB `4/4` seeds)
+    2. Boundary `MSAR-12` (`--use_boundary_msar 1`) + `Canon-D@3.0x` (`--use_canon_d 1 --canon_d_lr_scale 3.0`)
+    3. `<tool_args>` `lse=0` Laplace log-marginal `head_bias` (`--use_args_lse0_prior 1 --args_prior_mpt 8.0`)
        computed strictly on repo-disjoint native `/data/train` docs with SM90 `HAS_HEAD_BIAS` FP32 `read_pair` in 64 KiB BF16 SMEM CE
-    3. Compile-away 4-channel subword `DualSurface` (`InSurface` + `SurfHead` + composed `MTP-{2,3}`, folded before save -> `0.000 ms` score cost)
     4. Post-tournament unseen-repo convex `inv_tau` readout calibration (`--calibrate_inv_tau 1`)
   - Zero-padding 8-GPU `ShardedInklingMuonH` geometry (`L=16, loop_passes=1, D=1280, inter=3840, H=20/KV=4x64, full_attn_every=4, block=4`:
     `0.0%` bucket padding across all canonical 2D buckets, `4` global `Full-32K` retrieval layers `L3,L7,L11,L15`)
-  - Pre-CUDA 64-worker forked fused setup + `system_bodies` macros + `--repo_norm_q 0` + leak-guarded `ExtraCorpusPool` (`ab_anneal` `[0.58, 0.76]`)
-  - Constant-`N_loc` (`32,768`) 3-Stage schedule (`16Kx16x1 -> 32Kx8x1 -> 32Kx8x2`) + Linear WSD + Post-Extra Sphere-SWA / PEMA tournament
+  - Pre-CUDA 64-worker forked fused setup + `system_bodies` macros + `--repo_norm_q 0` + `>=0.85`-primary-epoch-gated `ExtraCorpusPool` (`ab_anneal` `[0.58, 0.76]`)
+  - Constant-`N_loc` (`32,768`) 2-Stage schedule (`16Kx16x1 -> 32Kx8x1`, `--stage3_double_batch 0`) + Linear WSD (`0.22`) + Re-origined Post-Extra PEMA / Sphere-SWA tournament
   - Zero external lookup bonuses, zero test-time adaptation, and strict train-split-only data access.
 """
 import os
 import tempfile
+import time
+
+_T0_IMPORT = time.perf_counter()
 
 # Per-process, per-rank isolated /tmp JIT caches + TMPDIR BEFORE `import torch` / `triton`
 # (avoids shared-FS lock races & overlayfs EPERM in Inductor cpp_builder, Cause N2)
@@ -147,7 +150,7 @@ def parse():
     ap.add_argument("--canon_d_lr_scale", type=float, default=3.0)
     ap.add_argument("--attn_o_radius_scale", type=float, default=1.0)
     ap.add_argument("--mlp_down_radius_scale", type=float, default=1.0)
-    ap.add_argument("--use_hydra_mem", type=int, default=0)
+    ap.add_argument("--use_hydra_mem", type=int, default=1)
     ap.add_argument("--hydra_rows", type=int, default=8192)
     ap.add_argument("--hydra_head_dim", type=int, default=64)
     ap.add_argument("--hydra_heads", type=int, default=2)
@@ -157,12 +160,12 @@ def parse():
     ap.add_argument("--calibrate_inv_tau", type=int, default=1)
     ap.add_argument("--inv_tau_min", type=float, default=0.92)
     ap.add_argument("--inv_tau_max", type=float, default=1.08)
-    ap.add_argument("--use_in_surface", type=int, default=1)
-    ap.add_argument("--use_surf_head", type=int, default=1)
+    ap.add_argument("--use_in_surface", type=int, default=0)
+    ap.add_argument("--use_surf_head", type=int, default=0)
     ap.add_argument("--head_row_eq", type=float, default=0.05)
-    # Constant-N_loc Progressive Schedule + Bit-Exact Stage-3 grad_accum=2 + Clock-WSD + MomCooldown
+    # Constant-N_loc Progressive Schedule (`16Kx16x1 -> 32Kx8x1`, `--stage3_double_batch 0`) + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
-    ap.add_argument("--stage3_double_batch", type=int, default=1)
+    ap.add_argument("--stage3_double_batch", type=int, default=0)
     ap.add_argument("--stage3_grad_accum", type=int, default=2)
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
@@ -213,13 +216,14 @@ def parse():
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
-    # Leak-Guarded `/data/train/extra/` Pool (`ab_anneal` `[0.58, 0.76]` strictly before WSD `0.78` & Sphere-SWA `0.82`)
+    # Leak-Guarded `/data/train/extra/` Pool (`>=0.85`-primary-epoch gated + `ab_anneal` `[0.58, 0.76]` strictly before WSD `0.78`)
     ap.add_argument("--use_extra", type=int, default=1)
     ap.add_argument("--extra_mode", type=str, default="ab_anneal")
-    ap.add_argument("--extra_s1", type=str, default="0.40,0.22,0.38")
+    ap.add_argument("--extra_s1", type=str, default="0.65,0.13,0.22")
     ap.add_argument("--extra_s2", type=str, default="1.00,0.00,0.00")
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
     ap.add_argument("--extra_anneal_end", type=float, default=0.76)
+    ap.add_argument("--extra_min_prim_epochs", type=float, default=0.85)
     ap.add_argument("--extra_max_docs_per_shard", type=int, default=0)
     ap.add_argument("--extra_max_toks_per_shard", type=int, default=0)
     # SMEM CE + Regularization + Post-Extra Sphere-SWA + Wall-Clock Controller (`total_seconds <= 3600s`)
@@ -1818,12 +1822,14 @@ class StageLoader:
         self.orphan_prefix = int(orphan_prefix)
         self._extra_rng = np.random.default_rng(int(data_seed) + 91919 + int(rank) * 9973 + int(T))
 
+        self._ep_perms = {}
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
         n_ep_steps = max(1, len(self._perm) // self.B)
         self.ep_step = min(n_ep_steps - 1, max(0, int(round(float(start_frac) * n_ep_steps))))
         self._init_ep = self._cur_ep
         self._init_ep_step = self.ep_step
+        self.consumed_prim_bins_local = 0
 
         self._pin = torch.cuda.is_available()
         self._slots = []
@@ -1848,23 +1854,35 @@ class StageLoader:
         if autostart:
             self.start()
 
-    def _load_epoch(self, ep: int):
-        if ep == self._cur_ep:
-            return
+    def _get_ep_data(self, ep: int):
+        if ep in self._ep_perms:
+            return self._ep_perms[ep]
         key = (self.T, ep)
         if key in self.epoch_cache:
             bins, shard_bounds, bin_costs = self.epoch_cache[key]
         else:
             bins, shard_bounds, bin_costs = self.pack_fn(self.T, ep)
             self.epoch_cache[key] = (bins, shard_bounds, bin_costs)
+        perm = build_serpentine_workmatched_perm(
+            shard_bounds, bin_costs, self.B, self.bl, self.work_match_block, self.data_seed, ep
+        )
+        n_ep_st = max(1, len(perm) // self.B)
+        self._ep_perms[ep] = (bins, shard_bounds, bin_costs, perm, n_ep_st)
+        return self._ep_perms[ep]
+
+    def _load_epoch(self, ep: int):
+        if ep == self._cur_ep:
+            return
+        bins, shard_bounds, bin_costs, perm, n_ep_st = self._get_ep_data(ep)
         self.bins = bins
         self.shard_bounds = shard_bounds
         self.bin_costs = bin_costs
-        self._perm = build_serpentine_workmatched_perm(
-            shard_bounds, bin_costs, self.B, self.bl, self.work_match_block, self.data_seed, ep
-        )
+        self._perm = perm
         self._cur_ep = ep
-        self.n_ep_steps = max(1, len(self._perm) // self.B)
+        self.n_ep_steps = n_ep_st
+
+    def equiv_prim_steps(self) -> int:
+        return int(round(self.consumed_prim_bins_local / float(max(1, self.bl))))
 
     def cursor_state(self, steps_consumed: int):
         ep = self._init_ep
@@ -1912,8 +1930,8 @@ class StageLoader:
             self._thr = None
 
     def _run(self):
-        ep = self._cur_ep
-        pos = self.ep_step
+        lane_ep = [self._cur_ep] * self.bl
+        lane_pos = [self.ep_step] * self.bl
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
@@ -1930,13 +1948,8 @@ class StageLoader:
                 if slot_idx is None:
                     break
 
-                self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
                 p_tr, p_a, p_b = self.extra_pool.mix_probs() if (self.extra_pool is not None and self.extra_pool.enabled) else (1.0, 0.0, 0.0)
+                n_prim_loc = 0
                 for j in range(self.bl):
                     ex_res = None
                     if (p_a + p_b) > 1e-6:
@@ -1949,11 +1962,18 @@ class StageLoader:
                     if ex_res is not None:
                         ids_1d, cats_1d, elig_1d = ex_res
                     else:
-                        b_idx = int(self._perm[base + j])
+                        bins_j, _, _, perm_j, n_st_j = self._get_ep_data(lane_ep[j])
+                        if lane_pos[j] >= n_st_j:
+                            lane_ep[j] += 1
+                            lane_pos[j] = 0
+                            bins_j, _, _, perm_j, n_st_j = self._get_ep_data(lane_ep[j])
+                        b_idx = int(perm_j[lane_pos[j] * self.B + self.lo + j])
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
+                            self.toks, self.cats_mmap, bins_j[b_idx], T, self.bos_id, self.eos_id,
                             orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
                         )
+                        lane_pos[j] += 1
+                        n_prim_loc += 1
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
                     elig_2d[j] = elig_1d
@@ -1968,14 +1988,13 @@ class StageLoader:
                 sl["cat"].numpy()[:] = cat_tgt_flat
                 sl["val"].numpy()[:] = valid_flat
 
-                item = (slot_idx, cu_len, mx)
+                item = (slot_idx, cu_len, mx, n_prim_loc)
                 while not self._stop_evt.is_set():
                     try:
                         self.q.put(item, timeout=0.1)
                         break
                     except queue.Full:
                         continue
-                pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -1991,7 +2010,8 @@ class StageLoader:
         item = self.q.get()
         if isinstance(item, BaseException):
             raise item
-        slot_idx, cu_len, mx = item
+        slot_idx, cu_len, mx, n_prim_loc = item
+        self.consumed_prim_bins_local += int(n_prim_loc)
         sl = self._slots[slot_idx]
         if device.type == "cuda":
             out = (
@@ -2502,13 +2522,22 @@ def _fused_worker_merge(task):
     return w_id
 
 
+def _resolve_train_and_data_root(data_arg: str):
+    """Accept either `--data /data` or `--data /data/train` cleanly without ever touching `/data/dev`."""
+    d = os.path.abspath(str(data_arg))
+    if os.path.isfile(os.path.join(d, "tokens.bin")) or os.path.isfile(os.path.join(d, "sessions.jsonl.gz")):
+        return d, os.path.dirname(d)
+    return os.path.join(d, "train"), d
+
+
 def run_pre_cuda_fused_setup(args, rank: int, t_start_epoch: float):
     """Pre-CUDA 64-worker forked fused setup on rank 0 while ranks 1..7 sleep at 0% CPU."""
     global _FUSED_SETUP_CTX
-    train_dir = os.path.join(args.data, "train")
+    train_dir, data_root = _resolve_train_and_data_root(args.data)
     tok_src_path = M.resolve_tokenizer_path(
-        os.path.join(args.data, "tokenizer", "tokenizer.json"),
-        os.path.join(args.data, "tokenizer.json"),
+        os.path.join(data_root, "tokenizer", "tokenizer.json"),
+        os.path.join(data_root, "tokenizer.json"),
+        os.path.join(train_dir, "tokenizer.json"),
     )
     src_toks, src_offs = load_source_tokens(train_dir)
     src_dec = SourceDecoder(tok_src_path)
@@ -2829,9 +2858,10 @@ def run_peak_gpu_preflight(args, max_local_toks: int, T_final: int, device: torc
 
 
 def _run_main():
-    t_wall0 = time.perf_counter()
+    t_wall0 = _T0_IMPORT
     t_start_epoch = time.time()
     args = parse()
+    train_dir_resolved, _ = _resolve_train_and_data_root(args.data)
     world_env = int(os.environ.get("WORLD_SIZE", "1"))
     rank_env = int(os.environ.get("RANK", "0"))
     use_ddp = world_env > 1
@@ -3095,7 +3125,7 @@ def _run_main():
         if smoke_mode and extra_max_docs == 0:
             extra_max_docs = 8
         extra_pool = ED.ExtraCorpusPool(
-            extra_root=os.path.join(args.data, "train", "extra"),
+            extra_root=os.path.join(train_dir_resolved, "extra"),
             ctok=ctok,
             rank=rank,
             world=world,
@@ -3109,6 +3139,7 @@ def _run_main():
             s2_probs=extra_s2_probs,
             anneal_start=float(args.extra_anneal_start),
             anneal_end=float(args.extra_anneal_end),
+            min_prim_epochs=float(args.extra_min_prim_epochs),
             holdout_repos=holdout_canon_list,
             enc_threads=2 if smoke_mode else 4,
             max_docs_per_shard=extra_max_docs,
@@ -3147,6 +3178,9 @@ def _run_main():
             if T_s not in seen_T_pack:
                 seen_T_pack.add(T_s)
                 epoch_cache[(T_s, 0)] = pack_fn(T_s, 0)
+        if (T_final, 0) not in epoch_cache:
+            epoch_cache[(T_final, 0)] = pack_fn(T_final, 0)
+        prim_epoch_toks = float(max(1, len(epoch_cache[(T_final, 0)][0]) * T_final))
 
         # 5. 10-Category LUTs (`0..8` + `9:orphan_copy`) + Transducer Conjugate Tables + Inkling2Mini + ShardedInklingMuonH + MTP
         orphan_w = float(args.orphan_scale) if args.orphan_damp else 1.0
@@ -3567,7 +3601,7 @@ def _run_main():
                 flush=True,
             )
 
-        ctrl_t = torch.zeros(2, dtype=torch.float32, device=device)
+        ctrl_t = torch.zeros(4, dtype=torch.float32, device=device)
         if rank == 0:
             ctrl_t[0] = float(clock.total())
             ctrl_t[1] = time.perf_counter() - t_wall0
@@ -3576,6 +3610,7 @@ def _run_main():
         member_clock0 = float(ctrl_t[0].item())
         real_wall_cur = float(ctrl_t[1].item())
         wall_t = torch.zeros(1, dtype=torch.float32, device=device)
+        handoff_t = torch.zeros(2, dtype=torch.float32, device=device)
         cap_hit = False
 
         step = 0
@@ -3583,6 +3618,9 @@ def _run_main():
         stage_micro_steps = 0
         stage_start_s = 0.0
         total_tokens = 0
+        prim_toks_prev_stages_local = 0
+        prim_passes_sync = 0.0
+        last_pema_step = -1
         stage_log = []
         step_curve = []
         elapsed_s = 0.0
@@ -3666,6 +3704,7 @@ def _run_main():
                 opt.pema_update(
                     t_frac_sched, gamma=float(args.pema_gamma), reorigin=bool(args.pema_reorigin)
                 )
+                last_pema_step = step
 
             go = clock.stop()
 
@@ -3683,12 +3722,18 @@ def _run_main():
             )
             if near_boundary:
                 if rank == 0:
+                    prim_toks_loc_now = prim_toks_prev_stages_local + loader.consumed_prim_bins_local * cur_T
                     ctrl_t[0] = float(clock.total()) - member_clock0
                     ctrl_t[1] = time.perf_counter() - t_wall0
+                    ctrl_t[2] = float(prim_toks_loc_now * world) / prim_epoch_toks
+                    ctrl_t[3] = 0.0 if math.isfinite(float(loss.item())) else 1.0
                 if use_ddp:
                     dist.broadcast(ctrl_t, src=0)
                 new_tot = float(ctrl_t[0].item())
                 real_wall_cur = float(ctrl_t[1].item())
+                prim_passes_sync = float(ctrl_t[2].item())
+                if float(ctrl_t[3].item()) > 0.5:
+                    raise RuntimeError(f"Non-finite training loss detected at step={step} (stage=S{cur_stage_idx+1})")
                 if step > last_sync_step:
                     avg_dt = max(1e-4, (new_tot - last_sync_tot) / float(step - last_sync_step))
                 last_sync_tot = new_tot
@@ -3706,7 +3751,7 @@ def _run_main():
 
                 t_sync_frac = step_clock_frac(step / float(max(1, args.max_steps))) if args.max_steps > 0 else (elapsed_s / max(1.0, m_budget_s))
                 if extra_pool is not None and extra_pool.enabled:
-                    extra_pool.set_frac(t_sync_frac)
+                    extra_pool.set_frac(t_sync_frac, prim_epochs=prim_passes_sync)
                     extra_pool.poll_ready()
                 if swa_next_i < len(swa_milestones) and t_sync_frac >= swa_milestones[swa_next_i]:
                     opt.swa_update()
@@ -3805,7 +3850,15 @@ def _run_main():
                     last_sync_step = step
                     t_frac_next = elapsed_s / max(1.0, m_budget_s)
                 if t_frac_next >= cur_end_frac:
-                    ep_next, frac_next = loader.cursor_state(stage_micro_steps)
+                    if rank == 0:
+                        ep_r0, frac_r0 = loader.cursor_state(loader.equiv_prim_steps())
+                        handoff_t[0] = float(ep_r0)
+                        handoff_t[1] = float(frac_r0)
+                    if use_ddp:
+                        dist.broadcast(handoff_t, src=0)
+                    ep_next = int(round(float(handoff_t[0].item())))
+                    frac_next = float(handoff_t[1].item())
+                    prim_toks_prev_stages_local += loader.consumed_prim_bins_local * cur_T
                     stg_dt = max(1e-6, elapsed_s - stage_start_s)
                     stage_log.append({
                         "stage": cur_stage_idx + 1,
@@ -3857,7 +3910,7 @@ def _run_main():
         model.eval()
         if swa_k > 0 and opt.swa_count > 0:
             opt.swa_update()
-        if args.pema_enable and opt.pema_count > 0:
+        if args.pema_enable and opt.pema_count > 0 and step > last_pema_step:
             opt.pema_update(1.0, gamma=float(args.pema_gamma), reorigin=bool(args.pema_reorigin))
         opt.sync_fp32_to_model()
 
