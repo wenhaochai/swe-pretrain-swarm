@@ -1,0 +1,20 @@
+{
+  "counts": {
+    "sessions": 48,
+    "official_calls": 2318,
+    "tokens": 2233210,
+    "official_tokens": 247565,
+    "official_bytes": 923251,
+    "official_whole_token_bytes": 920721,
+    "omitted_official_tokens_by_window": 65640,
+    "sessions_with_omission": 20,
+    "both_tokens_in_window": 181925,
+    "official_only_in_window": 0,
+    "proxy_only_in_window": 0,
+    "proxy_whole_token_bytes_in_window": 678683,
+    "official_whole_token_bytes_in_window": 678683
+  },
+  "arg_sessions": 48,
+  "mean_session_retention": 0.8471372011642222,
+  "scope": "Uniform 48-session subset of train-only panel; not the job-specific selected holdout. Two T32768 windows stride 16384. No likelihood or predicted BPB."
+}

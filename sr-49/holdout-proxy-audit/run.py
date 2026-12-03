@@ -6,7 +6,9 @@ import sys
 from types import SimpleNamespace
 
 import numpy as np
-from nanotb.score import assistant_spans, tool_call_spans, tool_args_spans, decode_offsets, model_output_mask, span_bytes
+sys.path.insert(0,'/task')
+from nanotb.score import assistant_spans, tool_call_spans, tool_args_spans, model_output_mask, span_bytes
+from nanotb.appl import decode_offsets
 
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent/'ink12-exact-split-stage'/'recipe'))
