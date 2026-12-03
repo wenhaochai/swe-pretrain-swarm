@@ -1,0 +1,161 @@
+{
+  "anchor_j4_mean_args": 2.562689494755142,
+  "anchor_j4_mean_all": 2.19941038061194,
+  "by_arm": {
+    "m1_onewin": {
+      "mean_args": 2.6145722825664377,
+      "delta_vs_j4": 0.05188278781129574,
+      "wins_args": 0,
+      "mean_all": 2.258454634392069,
+      "delta_all_vs_j4": 0.05904425378012901,
+      "wins_all": 0,
+      "per_seed": {
+        "1337": 2.6893528391762693,
+        "2027": 2.539791725956606
+      },
+      "per_seed_all": {
+        "1337": 2.269253042588776,
+        "2027": 2.247656226195362
+      }
+    },
+    "m2_argdense3": {
+      "mean_args": 2.3402000341401354,
+      "delta_vs_j4": -0.22248946061500652,
+      "wins_args": 2,
+      "mean_all": 2.2262510474135717,
+      "delta_all_vs_j4": 0.026840666801631663,
+      "wins_all": 0,
+      "per_seed": {
+        "1337": 2.4025542279522103,
+        "2027": 2.27784584032806
+      },
+      "per_seed_all": {
+        "1337": 2.25105242283807,
+        "2027": 2.2014496719890735
+      }
+    },
+    "m3_tight85": {
+      "mean_args": 2.5665198803268265,
+      "delta_vs_j4": 0.0038303855716845803,
+      "wins_args": 1,
+      "mean_all": 2.2482851802047272,
+      "delta_all_vs_j4": 0.04887479959278718,
+      "wins_all": 0,
+      "per_seed": {
+        "1337": 2.688682560228988,
+        "2027": 2.444357200424665
+      },
+      "per_seed_all": {
+        "1337": 2.271214576041802,
+        "2027": 2.2253557843676526
+      }
+    },
+    "m4_v25_combo": {
+      "mean_args": 2.2506781275838863,
+      "delta_vs_j4": -0.31201136717125566,
+      "wins_args": 2,
+      "mean_all": 2.2239388127208173,
+      "delta_all_vs_j4": 0.02452843210887723,
+      "wins_all": 0,
+      "per_seed": {
+        "1337": 2.3092492941495397,
+        "2027": 2.1921069610182333
+      },
+      "per_seed_all": {
+        "1337": 2.2539510631990747,
+        "2027": 2.1939265622425594
+      }
+    }
+  },
+  "records": [
+    {
+      "arm": "m1_onewin",
+      "seed": 1337,
+      "bpb_tool_args": 2.6893528391762693,
+      "bpb": 1.8540395751968826,
+      "bpb_all": 2.269253042588776,
+      "t_train_s": 340.9,
+      "t_score_s": 204.5,
+      "roundtrip": true,
+      "offsets": true
+    },
+    {
+      "arm": "m2_argdense3",
+      "seed": 1337,
+      "bpb_tool_args": 2.4025542279522103,
+      "bpb": 1.6313106743162191,
+      "bpb_all": 2.25105242283807,
+      "t_train_s": 337.8,
+      "t_score_s": 208.1,
+      "roundtrip": true,
+      "offsets": true
+    },
+    {
+      "arm": "m1_onewin",
+      "seed": 2027,
+      "bpb_tool_args": 2.539791725956606,
+      "bpb": 1.7303443855854723,
+      "bpb_all": 2.247656226195362,
+      "t_train_s": 339.3,
+      "t_score_s": 213.3,
+      "roundtrip": true,
+      "offsets": true
+    },
+    {
+      "arm": "m2_argdense3",
+      "seed": 2027,
+      "bpb_tool_args": 2.27784584032806,
+      "bpb": 1.544273726780402,
+      "bpb_all": 2.2014496719890735,
+      "t_train_s": 344.0,
+      "t_score_s": 208.2,
+      "roundtrip": true,
+      "offsets": true
+    },
+    {
+      "arm": "m3_tight85",
+      "seed": 2027,
+      "bpb_tool_args": 2.444357200424665,
+      "bpb": 1.6614304588822724,
+      "bpb_all": 2.2253557843676526,
+      "t_train_s": 256.5,
+      "t_score_s": 241.8,
+      "roundtrip": true,
+      "offsets": true
+    },
+    {
+      "arm": "m3_tight85",
+      "seed": 1337,
+      "bpb_tool_args": 2.688682560228988,
+      "bpb": 1.8766535027722206,
+      "bpb_all": 2.271214576041802,
+      "t_train_s": 265.2,
+      "t_score_s": 236.4,
+      "roundtrip": true,
+      "offsets": true
+    },
+    {
+      "arm": "m4_v25_combo",
+      "seed": 2027,
+      "bpb_tool_args": 2.1921069610182333,
+      "bpb": 1.4861232369097868,
+      "bpb_all": 2.1939265622425594,
+      "t_train_s": 248.8,
+      "t_score_s": 246.6,
+      "roundtrip": true,
+      "offsets": true
+    },
+    {
+      "arm": "m4_v25_combo",
+      "seed": 1337,
+      "bpb_tool_args": 2.3092492941495397,
+      "bpb": 1.5630543215546344,
+      "bpb_all": 2.2539510631990747,
+      "t_train_s": 265.8,
+      "t_score_s": 242.0,
+      "roundtrip": true,
+      "offsets": true
+    }
+  ],
+  "wall_s": 1077.9
+}
