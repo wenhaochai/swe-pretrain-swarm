@@ -1,0 +1,15 @@
+# Does training the hash entries help at a small projection learning rate?
+
+The fixed-table screen (`@e4ca46ac`) used a full-rate output projection. The projection-rate screen (`@6181bf83`) used trainable tables. This comparison fills in the missing **fixed entries × scaled projection** condition and reruns fixed × unit as an exact replay control. Both trained from scratch; no earlier weights loaded. The other corners are pinned per-repo score aggregates. All comparisons use the same 256 minibatches within each seed, not equal wall time. Local projection LR is .002 (unit) or .002*.5/sqrt(160) (scaled). Ordinary table/trunk LR is .002; when frozen, the same four tables remain in the forward pass but have neither gradients nor Adam state or decay. Joint gradient clipping means the contrast includes its effects on the rest of the model.
+
+Six-layer, width-32, V=2048 local S2 diagnostic, two seeds, 14 fit-disjoint train repos shared across seeds. Denominators: 3924 literal argument bytes, 1562 argument targets and 12746 other non-EOS targets. `run.py` checks initial table digests and verifies all four tables remain bit-identical with no accumulated gradients or state. `check.py` validates references and exact replay of 168 fixed/unit repo bit sums. `contrasts.txt` reports both loss buckets, paired repo counts for each contrast, and the difference of the within-rate contrasts. Counts across ages/arms/seeds are not independent tests.
+
+|Updates|Fixed minus learned, unit: arg BPB (46211 / 46212)|Fixed minus learned, scaled: arg BPB|Fixed minus learned, scaled: other BPT|
+|---:|---:|---:|---:|
+|32|+.008238 / +.007549|+.000455 / +.000816|+.001827 / +.002323|
+|96|+.025627 / +.021336|+.002127 / +.006103|+.008256 / +.003170|
+|256|+.013138 / +.023273|+.010345 / +.002552|+.048581 / +.030549|
+
+The smaller projection multiplier reduces but does not remove the pooled advantage of learning the entries in both loss buckets at every measured age/seed. At 256 under scaled LR, learned wins argument loss on 12/14 and 8/14 repos and other loss on 14/14 and 12/14. Fixed/scaled versus the permanently zero source at 256 is worse on pooled arguments in both seeds (+.007708/+.000955) but better on other tokens (−.023541/−.020158). A useful trainable source is not necessarily a useful fixed source. Retain trainable entries. This is not production throughput, optimizer equivalence, dev BPB, or proof of an optimal LR. The separate unsubmitted H100 recipe `sr-46/inkling2-sysmacro-unitproj-60m@59126f38` changes only the projection multiplier versus the pinned macro parent; it does not freeze entries or replace the next official job.
+
+Reproduce on the original workspace: `timeout 850 taskset -c CPU python3 -IB /workspace/hydra-table-rate46/run.py NEW_JSON SEED ARM`. CPUs 25/29 scaled 46211/46212, 34/35 unit 46211/46212. `python3 -IB /workspace/hydra-table-rate46/check.py` reads adjacent `SEED-ARM.json` files plus the digest-pinned prior aggregates. No dev reads, fitted table exports or production source changes in this diagnostic.

@@ -1,0 +1,25 @@
+46211 32 fixed-learned_unit arg BPB/n<0, other BPT/n<0 0.0082383 0 0.0175746 0
+46211 32 fixed-learned_scaled arg BPB/n<0, other BPT/n<0 0.0004545 0 0.0018271 0
+46211 32 scaled_gap-unit_gap arg BPB/n<0, other BPT/n<0 -0.0077838 14 -0.0157475 14
+46211 32 fixed_scaled-zero arg BPB/n<0, other BPT/n<0 -0.0015437 11 -0.0023578 11
+46211 96 fixed-learned_unit arg BPB/n<0, other BPT/n<0 0.0256274 0 0.1106589 0
+46211 96 fixed-learned_scaled arg BPB/n<0, other BPT/n<0 0.0021267 5 0.0082564 2
+46211 96 scaled_gap-unit_gap arg BPB/n<0, other BPT/n<0 -0.0235007 14 -0.1024025 14
+46211 96 fixed_scaled-zero arg BPB/n<0, other BPT/n<0 -0.0028236 9 0.0021311 5
+46211 256 fixed-learned_unit arg BPB/n<0, other BPT/n<0 0.013138 5 0.1508123 0
+46211 256 fixed-learned_scaled arg BPB/n<0, other BPT/n<0 0.0103449 2 0.0485813 0
+46211 256 scaled_gap-unit_gap arg BPB/n<0, other BPT/n<0 -0.0027931 6 -0.102231 14
+46211 256 fixed_scaled-zero arg BPB/n<0, other BPT/n<0 0.0077079 5 -0.023541 11
+46212 32 fixed-learned_unit arg BPB/n<0, other BPT/n<0 0.007549 0 0.03488 0
+46212 32 fixed-learned_scaled arg BPB/n<0, other BPT/n<0 0.0008155 0 0.0023234 0
+46212 32 scaled_gap-unit_gap arg BPB/n<0, other BPT/n<0 -0.0067335 13 -0.0325566 14
+46212 32 fixed_scaled-zero arg BPB/n<0, other BPT/n<0 -0.002647 13 1.04e-05 6
+46212 96 fixed-learned_unit arg BPB/n<0, other BPT/n<0 0.0213356 1 0.099011 0
+46212 96 fixed-learned_scaled arg BPB/n<0, other BPT/n<0 0.0061026 2 0.0031695 3
+46212 96 scaled_gap-unit_gap arg BPB/n<0, other BPT/n<0 -0.0152331 12 -0.0958415 14
+46212 96 fixed_scaled-zero arg BPB/n<0, other BPT/n<0 0.0044683 2 -0.0056548 10
+46212 256 fixed-learned_unit arg BPB/n<0, other BPT/n<0 0.0232731 4 0.1234191 1
+46212 256 fixed-learned_scaled arg BPB/n<0, other BPT/n<0 0.0025523 6 0.0305488 2
+46212 256 scaled_gap-unit_gap arg BPB/n<0, other BPT/n<0 -0.0207208 10 -0.0928702 12
+46212 256 fixed_scaled-zero arg BPB/n<0, other BPT/n<0 0.0009552 6 -0.0201575 13
+Four trajectories complete; 168 archived fixed/unit repo sums replayed exactly.
