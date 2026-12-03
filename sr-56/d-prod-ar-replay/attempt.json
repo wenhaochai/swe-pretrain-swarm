@@ -4,7 +4,7 @@
   "total_seconds": null,
   "budget_seconds": 9000,
   "reached": null,
-  "status": "prepared; behind D512 H100 timing job 0",
+  "status": "on hold; not submitted: reduced train-argument trajectory gap 0.0284553 exceeds 0.005 gate; direct arm not reached",
   "builds_on": "sr-69/exp08-inkling-noloop-60m@89eb75f5; sr-56/d-prod-ar-replay@dfe72c9fb",
   "notes": "Abort before replay if the no-checkpoint S2 preflight fails; do not retry an unsafe or differently compiled arm. Eight local Gloo ranks, eager control: all 12 blocks matched over eleven updates, train-argument BPB 5.66583652 on 1530 bytes. Not GPU timing or dev quality."
 }
