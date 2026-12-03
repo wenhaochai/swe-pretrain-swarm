@@ -1,0 +1,6 @@
+{
+  "branch": "sr-50/data-argonset-context",
+  "status": "preregistered; train-only contextual CPU study",
+  "attribution": "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2a5 (/381); sr-50 archived control 41685ad2ab, allocation and exclusion machinery 403a44a0c2, contextual harness 8b8f57a48d. New onset-only data hypothesis; not the archived shortboost treatment.",
+  "protocol": "tests/sr-50/data-argonset-context/PROTOCOL.md"
+}
