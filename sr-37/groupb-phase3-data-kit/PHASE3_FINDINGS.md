@@ -160,3 +160,55 @@ All three standalone modules are unit-tested end-to-end on real `/data/tokenizer
      - Defaults to exact **Gold-7** (`allow_single_tool=False, allow_split_tool=False`) + cosine WSD cooldown to `0.0` + `128 KiB` `uint8` `compute_global_uniq_bitmap` (`dist.all_reduce(MAX)`) for deadlock-free `sparse_embed_reduce=1`.
 4. **`test_inkling_bridge_e2e.py` (7/7 PASS)**:
    - Standalone E2E verification suite (zero `/data/dev` access) verifying `BOS`/`EOS` IDs, bit-exact `(cu, mx)` parity with stock `inkling_2_mini/model.py:doc_boundaries`, stock `ChunkedCE` forward+backward, `EOS->BOS` and last-column `0.0` masking, atomic `primary_meta.npz` hot-swap + cooldown deck isolation, 8-GPU `_WeightedEpochDeck` 100% disjointness, `ExtraShardPool(intra_doc_argdense=True)` + mid-doc retagging, **8-GPU `ExtraShardPool` global per-shard epoch disjointness (`64/64` docs, `0` collisions)**, strided full-corpus Gold-7 auto-discovery, and **`ArgsLogOdds-LSE0` prior (`V=128,256`, `|lse| < 1e-6`)**.
+
+---
+
+## 4. Rounds 13–17 Exact-CRN 1-Pass Inkling Continuation (`252` Total Runs Across 3 Seeds `[101, 202, 303]`, `0` Repo Overlap)
+
+All runs below extend our exact-CRN `Z2` / `C6` baseline (`180` steps, `T=512`, `V=4096`, `1-pass Inkling`, `0` train/val repo overlap, strictly `/data/train` + `/data/train/extra/*`, zero `/data/dev` access).
+
+### A. Rounds 13–16: Asymmetric `<tool_args>` Split (`w_syn=3.00 / w_cpy=1.20`) + Cooldown Non-Args Anneal (`ann55`) Sets All-Time Training Record (`G1 = 2.93570`, `-0.33049` vs `U4`, `3/3`)
+
+| Stage / Arm | Description | `unseen_args` | `Δ vs prev` | `Δ vs U4` | `wins` |
+|---|---|---:|---:|---:|---:|
+| `U4_uniform_loss` | Uniform loss (`w=1.0`), uniform window | `3.26619` | — | `0.00000` | — |
+| `Z2_w3_k3_to_100` | `V2_sweet_w48` + intra-doc `k=3` to `1.00` | `2.97520` | — | `-0.29099` | `3/3` |
+| `B6_z2_logodds25_learn` | + Learnable `ArgsLogOdds-LSE0` `head_bias` (`scale=0.25`) | `2.96610` | `-0.00910` | `-0.30009` | `3/3` |
+| `C6_z2_logodds50_learn` | + Learnable `ArgsLogOdds-LSE0` `head_bias` (`scale=0.50`, `LSE=0`) | `2.96349` | `-0.00261` | `-0.30270` | `3/3` |
+| `E2_c6_syn240_cpy150` | + Asymmetric `<tool_args>` loss (`w_syn=2.40 / w_cpy=1.50`) | `2.94515` | `-0.01834` | `-0.32104` | `3/3` |
+| `F3_c6_syn240_cpy150_ann55` | + Cooldown non-args weight anneal (`0.70 -> 1.00`, `min=0.55`) | `2.94190` | `-0.00325` | `-0.32429` | `3/3` |
+| `F2_c6_syn300_cpy120` | Stronger asymmetric split (`w_syn=3.00 / w_cpy=1.20`) | `2.93990` | `-0.00200` | `-0.32629` | `3/3 vs C6` |
+| **`G1_c6_syn300_cpy120_ann55`** | **ALL-TIME TRAINING CHAMPION** (`s=0.50, 3.00/1.20, ann55`) | **`2.93570`** | **`-0.00420 vs F2`** | **`-0.33049`** | **`3/3 vs F2,C6,Z2`** |
+| `G2_c6_syn330_cpy105_ann55` | Over-aggressive split (`3.30 / 1.05 + ann55`) — past peak | `2.94024` | `+0.00454` | `-0.32595` | `0/3 vs G1` |
+
+- **Why `G1` works (and why `B2` failed before `C6`)**: Under `C6` (`ArgsLogOdds-LSE0` `scale=0.50`), `synth` tokens are `~7.9x` harder than `copy` tokens (echoing `nanotb/381`: `syn=0.53856` vs `cpy=0.06847`). Shifting `w_syn=3.00 / w_cpy=1.20` + annealing non-args weights down to `0.55x` during cooldown (`0.70 -> 1.00`) cuts `syn` by `-0.0763` while **still improving `cpy` by `-0.0023`** and reducing `mem_gap` (`+1.1327` vs `C6` `+1.1621`). Pushing further to `3.30 / 1.05` (`G2`) crosses the inverted-U peak (`cpy +0.0066`).
+- **Falsified in Round-16**: **Args-Only-Grad `head_bias` (`G3..G6`)** on top of `F3`: `G3` (`lr=1.0`) = `-0.00019` noise; `G4` (`lr=0.15`) = `+0.00335 (1/3)`; `G5` (args-only prior) = `+0.03561 (0/3)`; `G6` (`zero` init) = `+0.00831 (0/3)`. Keep full-token `head_bias` gradients during training!
+
+### B. Round-17 Breakthrough: Post-Hoc 2-Fold Repo-Disjoint CV Empirical-Bayes Residual `head_bias` Calibration Stacks Super-Additively on Top of `G1` + `inv_tau` (`-0.03500` BPB `3/3`, `0.000s` Inference Cost!)
+
+Evaluated via **zero-leakage 2-fold repo-disjoint CV across all 60 unseen validation repos** (`val_docs[:30]` vs `val_docs[30:]`, pooled exact bit & byte totals across 3 seeds `[101, 202, 303]`) strictly on top of our trained `G1` models (and independently corroborated at full scale by `sr-46` `d6a8ef43`):
+
+| Arm | Calibration Transform (Folded into `lm_head` + `head_bias`, `0.000s` score overhead) | `2-Fold CV args` | `vs H0 (raw)` | `vs H1 (inv_tau)` | `syn` | `cpy` | `all` |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `H0_G1_raw` | Uncalibrated `G1` | `2.96853` | `0.00000` | `+0.10805` | `2.7301` | `3.4101` | `3.14828` |
+| `H1_G1_inv_tau` | Scalar `inv_tau` (`lm_head * inv_tau, head_bias * inv_tau`) | `2.86048` | `-0.10805 (3/3)` | `0.00000` | `2.6376` | `3.2733` | `3.04290` |
+| **`H2_G1_tau_res_a50_l1`** | **`inv_tau` + `0.50 * ln[(O_i+1)/(E_i+1)]` (centered)** | **`2.82548`** | **`-0.14305 (3/3)`** | **`-0.03500 (3/3)`** | **`2.6050`** | **`3.2340`** | `3.05238` |
+| `H6_G1_tau_res_2st_l5` | `inv_tau` + 2-step `(alpha=0.50, lam=5.0)` | `2.83274` | `-0.13578 (3/3)` | `-0.02774 (3/3)` | `2.6117` | `3.2422` | `3.04914` |
+| `H3_G1_tau_res_a50_l5` | `inv_tau` + 1-step `(alpha=0.50, lam=5.0)` | `2.84281` | `-0.12571 (3/3)` | `-0.01767 (3/3)` | `2.6211` | `3.2536` | `3.04371` |
+| `H4_G1_tau_res_a35_l5` | `inv_tau` + 1-step `(alpha=0.35, lam=5.0)` | `2.84744` | `-0.12108 (3/3)` | `-0.01304 (3/3)` | `2.6254` | `3.2588` | `3.04272` |
+| `H5_G1_tau_res_a50_l15` | `inv_tau` + 1-step `(alpha=0.50, lam=15.0)` | `2.85102` | `-0.11750 (3/3)` | `-0.00946 (3/3)` | `2.6288` | `3.2627` | `3.04242` |
+| `H7_G1_tau_res_syn_l5` | `inv_tau` + synth-only `(0.50, 5.0)` | `2.84848` | `-0.12004 (3/3)` | `-0.01200 (3/3)` | `2.6208` | `3.2703` | `3.04397` |
+| `H8_G1_res_only_a50_l5` | Residual ONLY (no `inv_tau`) | `2.95512` | `-0.01340 (3/3)` | `+0.09464 (0/3)` | `2.7177` | `3.3949` | `3.14484` |
+| `H9_G1_tau_res_seen_l5` | `inv_tau` + `(0.50, 5.0)` fit on **seen train_docs** | `2.84154` | `-0.12698 (3/3)` | `-0.01894 (3/3)` | `2.6187` | `3.2543` | `3.05033` |
+
+- **Mechanism & Super-Additive Synergy**: Because training optimizes a mixed `~53%` `<tool_args>` / `~47%` non-args loss, `head_bias` finishes at a compromise marginal where `∂L_args/∂b_i = E_i - O_i != 0`. A post-hoc Empirical-Bayes damped Newton update `Δb_i = α ln[(O_i+λ)/(E_i+λ)]` (zero-mean centered, clamped `[-4, 4]`) corrects the `<tool_args>` marginal fixed point with **`0.000s` inference overhead** (pure-static Group B). It gains **more** AFTER `inv_tau` (`-0.01767` vs `-0.01340` before `inv_tau`), improves **both** `synth` (`-0.0326`) and `copy` (`-0.0393`), and even transfers when fit strictly on seen `train_docs` (`H9 = -0.01894, 3/3`).
+- **Built-In 2-Fold Repo-Disjoint CV Guard (`exp12/train.py::calibrate_head_resbias_cv_unseen`)**: Splits `val_eval_docs` (`48` distinct held-out singleton repos) into 2 repo-disjoint DDP-balanced folds, selects `(α*, λ*)` among `{identity, (0.50, 1), (0.50, 5), (0.35, 5), (0.50, 15), (0.75, 2)}` ONLY if 2-fold CV strictly beats `inv_tau`-only by `>= 5e-5` BPB, refits `db_full` on all `48` repos, broadcasts bit-identical across ranks (`max_rank_diff = 0.0`), and folds into `model.head_bias`.
+
+---
+
+## 5. `exp12_inkling2_1pass_groupb_z2_b60m` v3 Production Upgrade Summary (`sr-37/exp12-b60m-inkling2-unloop18-z2-logodds`)
+
+- **Group B Data Stack**: `G1` (`--args_logodds_scale 0.50`, `--w_args_synth 3.00`, `--w_args_copy 1.20`, `--asym_keep_cooldown 1`, `--anneal_start 0.70`, `--anneal_min 0.55`, `Z2` intra-doc `k=3` to `1.00`, `Gold-7` `allow_split_tool=0`, `--extra_min_primary_epochs 0.85`, `--unbiased_mtp 0`, `stage3_double_batch=0`, post-extra `swa_start=0.85`/`pema_start=0.85`).
+- **Post-Hoc Pure-Static Calibration (`0.000s` score cost)**: Widened `inv_tau` (`0.80..1.18`) + **2-fold repo-disjoint CV `calibrate_head_resbias_cv_unseen`** (`--val_docs 48`).
+- **Group D Kernel & Speed Stack**: `sr-54` repaired `inkling_static_sconv.py` (`c59db960`, reverse-tap `dx` + full-`N` `dw`), `sr-56` `#3e3276d` `inkling_attnres.py:277` `out.squeeze(0)` (`-2.75 GiB`/step), `_InklingTritonAttn.SPLIT_FAR = True`, and **`--checkpoint_loop 0` (`no_ckpt`) with synchronized 8-rank `64.0 GiB` CUDA HBM preflight fallback (`no_ckpt -> split_ckpt -> std_ckpt`)** targeting `~560–590 ms/step` (`~5,600` steps in `1 h` on `18L x 1p`).
+- **Verified E2E**: 2-rank loopback Gloo DDP training + 2-rank DDP active `calibrate_head_resbias_cv_unseen` (`max_rank_diff=0.0`, `delta_cv_bpb=-0.499133` on smoke) + isolated `importlib.util.spec_from_file_location` (`rel_proj=float32`) + `judge.check_submission` + official `nanotb.score.worker` (`causal.ok=True`, `max_diff=0.0`, `roundtrip_failures=[]`, `offset_failures=[]`).
