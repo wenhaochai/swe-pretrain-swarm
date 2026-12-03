@@ -402,31 +402,32 @@ def eval_premasked_docs_ddp(
     acc = torch.zeros(6, dtype=torch.float64, device=device)
     if rank == 0:
         acc[1] = tot_bytes
-    for doc, lo, hi, sf in windows[rank::world]:
-        ids_np = doc["ids"]
-        cats_np = doc["cats"]
-        a_mask = doc["a_mask"]
-        tok_blen = doc["tok_blen"]
-        ids_2d = torch.from_numpy(ids_np[lo:hi].astype(np.int64)).unsqueeze(0).to(device)
-        logits = wrapper.logits(ids_2d)[0]
-        T_w = hi - lo
-        sel_np = a_mask[lo:hi][sf:T_w]
-        sel_t = torch.from_numpy(sel_np).to(device=device, dtype=torch.bool)
-        nll_bits = F.cross_entropy(logits[sf - 1:T_w - 1], ids_2d[0, sf:T_w], reduction="none") / ln2
-        acc[0] += nll_bits[sel_t].double().sum()
+    with M.uncompiled_blocks():
+        for doc, lo, hi, sf in windows[rank::world]:
+            ids_np = doc["ids"]
+            cats_np = doc["cats"]
+            a_mask = doc["a_mask"]
+            tok_blen = doc["tok_blen"]
+            ids_2d = torch.from_numpy(ids_np[lo:hi].astype(np.int64)).unsqueeze(0).to(device)
+            logits = wrapper.logits(ids_2d)[0]
+            T_w = hi - lo
+            sel_np = a_mask[lo:hi][sf:T_w]
+            sel_t = torch.from_numpy(sel_np).to(device=device, dtype=torch.bool)
+            nll_bits = F.cross_entropy(logits[sf - 1:T_w - 1], ids_2d[0, sf:T_w], reduction="none") / ln2
+            acc[0] += nll_bits[sel_t].double().sum()
 
-        cats_w = cats_np[lo + sf:hi]
-        blen_w = tok_blen[lo + sf:hi]
-        m6 = sel_np & (cats_w == 6)
-        m7 = sel_np & (cats_w == 7)
-        if m6.any():
-            m6_t = torch.from_numpy(m6).to(device=device, dtype=torch.bool)
-            acc[2] += nll_bits[m6_t].double().sum()
-            acc[3] += float(blen_w[m6].sum())
-        if m7.any():
-            m7_t = torch.from_numpy(m7).to(device=device, dtype=torch.bool)
-            acc[4] += nll_bits[m7_t].double().sum()
-            acc[5] += float(blen_w[m7].sum())
+            cats_w = cats_np[lo + sf:hi]
+            blen_w = tok_blen[lo + sf:hi]
+            m6 = sel_np & (cats_w == 6)
+            m7 = sel_np & (cats_w == 7)
+            if m6.any():
+                m6_t = torch.from_numpy(m6).to(device=device, dtype=torch.bool)
+                acc[2] += nll_bits[m6_t].double().sum()
+                acc[3] += float(blen_w[m6].sum())
+            if m7.any():
+                m7_t = torch.from_numpy(m7).to(device=device, dtype=torch.bool)
+                acc[4] += nll_bits[m7_t].double().sum()
+                acc[5] += float(blen_w[m7].sum())
 
     if use_ddp:
         dist.all_reduce(acc, op=dist.ReduceOp.SUM)
@@ -452,18 +453,19 @@ def eval_temp_grid_ddp(
     acc = torch.zeros(n_t + 1, dtype=torch.float64, device=device)
     if rank == 0:
         acc[n_t] = tot_bytes
-    for doc, lo, hi, sf in windows[rank::world]:
-        ids_np = doc["ids"]
-        a_mask = doc["a_mask"]
-        ids_2d = torch.from_numpy(ids_np[lo:hi].astype(np.int64)).unsqueeze(0).to(device)
-        logits = wrapper.logits(ids_2d)[0]
-        T_w = hi - lo
-        sel_np = a_mask[lo:hi][sf:T_w]
-        sel_t = torch.from_numpy(sel_np).to(device=device, dtype=torch.bool)
-        l_sel = logits[sf - 1:T_w - 1][sel_t]
-        y_sel = ids_2d[0, sf:T_w][sel_t]
-        for ti, tau in enumerate(taus):
-            acc[ti] += (F.cross_entropy(l_sel * (1.0 / float(tau)), y_sel, reduction="sum") / ln2).double()
+    with M.uncompiled_blocks():
+        for doc, lo, hi, sf in windows[rank::world]:
+            ids_np = doc["ids"]
+            a_mask = doc["a_mask"]
+            ids_2d = torch.from_numpy(ids_np[lo:hi].astype(np.int64)).unsqueeze(0).to(device)
+            logits = wrapper.logits(ids_2d)[0]
+            T_w = hi - lo
+            sel_np = a_mask[lo:hi][sf:T_w]
+            sel_t = torch.from_numpy(sel_np).to(device=device, dtype=torch.bool)
+            l_sel = logits[sf - 1:T_w - 1][sel_t]
+            y_sel = ids_2d[0, sf:T_w][sel_t]
+            for ti, tau in enumerate(taus):
+                acc[ti] += (F.cross_entropy(l_sel * (1.0 / float(tau)), y_sel, reduction="sum") / ln2).double()
     if use_ddp:
         dist.all_reduce(acc, op=dist.ReduceOp.SUM)
     v = acc.cpu().tolist()
@@ -515,52 +517,53 @@ def eval_ens_weights_ddp(
                 acc[2 * n_cand] = fit_bytes
                 acc[2 * n_cand + 1] = ver_bytes
             chunk = 4096
-            for doc, lo, hi, sf, fold_id in tagged_wins[rank::world]:
-                ids_np = doc["ids"]
-                a_mask = doc["a_mask"]
-                ids_2d = torch.from_numpy(ids_np[lo:hi].astype(np.int64)).unsqueeze(0).to(device)
-                T_w = hi - lo
-                sel_np = a_mask[lo:hi][sf:T_w]
-                if not np.any(sel_np):
-                    continue
-                sel_t = torch.from_numpy(sel_np).to(device=device, dtype=torch.bool)
-                y_sel = ids_2d[0, sf:T_w][sel_t]
-                n_sel = int(y_sel.numel())
-                if n_sel == 0:
-                    continue
-                lg0_all = wrappers[0].logits(ids_2d)[0][sf - 1:T_w - 1][sel_t]
-                lg1_all = wrappers[1].logits(ids_2d)[0][sf - 1:T_w - 1][sel_t]
-                base_off = fold_id * n_cand
-                for s in range(0, n_sel, chunk):
-                    e = min(n_sel, s + chunk)
-                    lp0 = F.log_softmax(lg0_all[s:e].float(), dim=-1)
-                    lp1 = F.log_softmax(lg1_all[s:e].float(), dim=-1)
-                    y_c = y_sel[s:e].unsqueeze(1)
-                    lp0_y = lp0.gather(1, y_c).squeeze(1).double()
-                    lp1_y = lp1.gather(1, y_c).squeeze(1).double()
-                    buf_base = torch.empty_like(lp0)
-                    buf_ap = torch.empty_like(lp0)
-                    for wi, w0 in enumerate(w0_grid):
-                        w1 = 1.0 - w0
-                        lp_lin_y = torch.logaddexp(lp0_y + math.log(w0), lp1_y + math.log(w1))
-                        acc[base_off + cand_map[(wi, 0.0, 1.00)]] += (-lp_lin_y.sum() / ln2)
-                        torch.mul(lp0, w0, out=buf_base)
-                        buf_base.add_(lp1, alpha=w1)
-                        lp_base_y = w0 * lp0_y + w1 * lp1_y
-                        for ap in ap_grid:
-                            if abs(ap - 1.0) <= 1e-8:
-                                lse_poe = torch.logsumexp(buf_base, dim=-1).double()
-                                lp_poe_y = lp_base_y - lse_poe
-                            else:
-                                torch.mul(buf_base, ap, out=buf_ap)
-                                lse_poe = torch.logsumexp(buf_ap, dim=-1).double()
-                                lp_poe_y = ap * lp_base_y - lse_poe
-                            for bg in bg_pos_grid:
-                                ci = cand_map[(wi, bg, ap)]
-                                lp_c = lp_poe_y if bg >= 1.0 - 1e-7 else torch.logaddexp(
-                                    lp_lin_y + math.log(1.0 - bg), lp_poe_y + math.log(bg)
-                                )
-                                acc[base_off + ci] += (-lp_c.sum() / ln2)
+            with M.uncompiled_blocks():
+                for doc, lo, hi, sf, fold_id in tagged_wins[rank::world]:
+                    ids_np = doc["ids"]
+                    a_mask = doc["a_mask"]
+                    ids_2d = torch.from_numpy(ids_np[lo:hi].astype(np.int64)).unsqueeze(0).to(device)
+                    T_w = hi - lo
+                    sel_np = a_mask[lo:hi][sf:T_w]
+                    if not np.any(sel_np):
+                        continue
+                    sel_t = torch.from_numpy(sel_np).to(device=device, dtype=torch.bool)
+                    y_sel = ids_2d[0, sf:T_w][sel_t]
+                    n_sel = int(y_sel.numel())
+                    if n_sel == 0:
+                        continue
+                    lg0_all = wrappers[0].logits(ids_2d)[0][sf - 1:T_w - 1][sel_t]
+                    lg1_all = wrappers[1].logits(ids_2d)[0][sf - 1:T_w - 1][sel_t]
+                    base_off = fold_id * n_cand
+                    for s in range(0, n_sel, chunk):
+                        e = min(n_sel, s + chunk)
+                        lp0 = F.log_softmax(lg0_all[s:e].float(), dim=-1)
+                        lp1 = F.log_softmax(lg1_all[s:e].float(), dim=-1)
+                        y_c = y_sel[s:e].unsqueeze(1)
+                        lp0_y = lp0.gather(1, y_c).squeeze(1).double()
+                        lp1_y = lp1.gather(1, y_c).squeeze(1).double()
+                        buf_base = torch.empty_like(lp0)
+                        buf_ap = torch.empty_like(lp0)
+                        for wi, w0 in enumerate(w0_grid):
+                            w1 = 1.0 - w0
+                            lp_lin_y = torch.logaddexp(lp0_y + math.log(w0), lp1_y + math.log(w1))
+                            acc[base_off + cand_map[(wi, 0.0, 1.00)]] += (-lp_lin_y.sum() / ln2)
+                            torch.mul(lp0, w0, out=buf_base)
+                            buf_base.add_(lp1, alpha=w1)
+                            lp_base_y = w0 * lp0_y + w1 * lp1_y
+                            for ap in ap_grid:
+                                if abs(ap - 1.0) <= 1e-8:
+                                    lse_poe = torch.logsumexp(buf_base, dim=-1).double()
+                                    lp_poe_y = lp_base_y - lse_poe
+                                else:
+                                    torch.mul(buf_base, ap, out=buf_ap)
+                                    lse_poe = torch.logsumexp(buf_ap, dim=-1).double()
+                                    lp_poe_y = ap * lp_base_y - lse_poe
+                                for bg in bg_pos_grid:
+                                    ci = cand_map[(wi, bg, ap)]
+                                    lp_c = lp_poe_y if bg >= 1.0 - 1e-7 else torch.logaddexp(
+                                        lp_lin_y + math.log(1.0 - bg), lp_poe_y + math.log(bg)
+                                    )
+                                    acc[base_off + ci] += (-lp_c.sum() / ln2)
             if use_ddp:
                 dist.all_reduce(acc, op=dist.ReduceOp.SUM)
             v = acc.cpu().tolist()

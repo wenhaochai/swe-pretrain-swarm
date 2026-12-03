@@ -7,6 +7,7 @@
 100% Rule-1 & §1.2 Zero-Hardcoding compliant: pure-static causal LM (`test_time_adaptation = false`).
 """
 import base64
+import contextlib
 import json
 import math
 import os
@@ -814,6 +815,22 @@ def compile_blocks(**kw):
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
     _COMPILED_BLOCKS = True
+
+
+@contextlib.contextmanager
+def uncompiled_blocks():
+    """Temporarily restore eager block helpers during variable-length eval to prevent Inductor recompiles."""
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+    saved = (_SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE)
+    _SLIDE_PRE = _sliding_attn_pre
+    _FULL_PRE = _full_attn_pre
+    _ATTN_POST = _attn_out_and_sconv
+    _MLP_POST = _mlp_and_sconv
+    _MSG_GATE = _msg_gate_fn
+    try:
+        yield
+    finally:
+        _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE = saved
 
 
 class Block(nn.Module):
