@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "7a0bd11605cb4d6c8f6047b768381e2e3a15989f2d353ae0d12b0cd9bfd2e2c6",
+  "submission_sha256": "95156e914d062da5e432c057cb819f67912f5400abc030e981d38538bce3feab",
   "job_id": null,
   "budget_seconds": 9000,
   "dev_bpb": null,
@@ -12,5 +12,5 @@
     "sr-16/exp08-a60m-inkling2-boundfull-unloop@af9c74d1",
     "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950"
   ],
-  "notes": "Group C [C][2h23m fast-queue <=9000s, NO budget.json] exp11 (Upgraded K=2 Cross-Family Ensemble): (m0, 50% wall ~71m) 18L x 1p Inkling2Mini with SM90 FA3 far-band + zero-atomic BIAS_MODE=hyb SplitBand attention (fixed Triton import + 11-arg signature, offline SM90 cubin 0 spills), uncheckpointed ckpt=0 via vram_guard (<=64 GiB with automatic partial split_ckpt fallback), q_canon=0, F3 Unbroken Residual Highway + Canon-D g=3.0 + HydraMSConvSource {4,8,12} + all-18L LexMixV + Block AttnRes-v2 (~490-530 ms/step -> ~7,000+ steps / 1.8B+ tok in 71m) + (m1, 50% wall ~71m) 24L Deep24-MHGAU (457.4M). Both members share V=32,768 CopyTikTok + DualSurface + SqrtRepo-ArgsLSE0 (--head_marginal_repo_sqrt 1) + 0.85..1.85 projected-primary-epoch-gated +extra/ stream (--extra_epoch_gate 1) + linear WSD (0.80) + 32Kx8 S3, combined via Split-A/Split-B calibrated _EnsembleM. Verified: 2-rank Gloo DDP K=2 smoke, isolated python3 -I -B scorer load()+logits() (cls=_EnsembleM, _HAS_INKLING_TRITON=True, stateless=0.0, causal=0.0), check_submission=None, 0 banned/dev hits."
+  "notes": "Group C [C][2h23m fast-queue <=9000s, NO budget.json] exp11 (Upgraded K=2 Cross-Family Ensemble): (m0, 50% wall ~71m) 18L x 1p Inkling2Mini with SM90 FA3 far-band + zero-atomic BIAS_MODE=hyb SplitBand attention (fixed Triton import + 11-arg signature, offline SM90 cubin 0 spills), uncheckpointed ckpt=0 via vram_guard (<=64 GiB with automatic partial split_ckpt fallback), q_canon=0, F3 Unbroken Residual Highway + Canon-D g=3.0 + HydraMSConvSource {4,8,12} + all-18L LexMixV + Block AttnRes-v2 (~490-530 ms/step -> ~7,000+ steps / 1.8B+ tok in 71m) + (m1, 50% wall ~71m) 24L Deep24-MHGAU (457.4M). Both members share V=32,768 CopyTikTok + DualSurface + SqrtRepo-ArgsLSE0 (--head_marginal_repo_sqrt 1) + 0.85..1.85 projected-primary-epoch-gated +extra/ stream (--extra_epoch_gate 1) + linear WSD (0.80) + 32Kx8 S3, combined via Split-A/Split-B calibrated _EnsembleM. Verified: 2-rank Gloo DDP K=2 smoke, isolated python3 -I -B scorer load()+logits() (cls=_EnsembleM, _HAS_INKLING_TRITON=True, stateless=0.0, causal=0.0), check_submission=None, 0 banned/dev hits. Patched all custom-op @register_fake & dyn_sconv allocations to contiguous torch.empty (opcheck PASS on sliced & transposed non-contiguous inputs)."
 }
