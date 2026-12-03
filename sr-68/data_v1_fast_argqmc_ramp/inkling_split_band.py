@@ -324,6 +324,7 @@ def _run_flash_candidate_bwd(
     return dq_pad, dk_pad, dv_pad
 
 
+@torch.inference_mode(False)
 def get_far_flash_spec(device: torch.device, H: int, KV: int, hd: int, aug_dim: int):
     """Select and numerically verify (`fwd` + merged-`LSE` `bwd`) the fastest far-band Flash backend once per shape."""
     if device.type != "cuda" or os.environ.get("TRITON_INTERPRET") == "1":
@@ -347,7 +348,7 @@ def get_far_flash_spec(device: torch.device, H: int, KV: int, hd: int, aug_dim: 
     cu_far = torch.tensor([0, 29, total_q], device=device, dtype=torch.int32)
     max_far = 35
 
-    with torch.enable_grad():
+    with torch.inference_mode(False), torch.enable_grad():
         out_ref, lse_ref, dq_ref, dk_ref, dv_ref = _far_ref_fwd_bwd_oracle(
             q_aug, k_aug, v_hd, out_near_sub, lse_near_sub, dout_sub, cu_far, sm_scale
         )
@@ -529,7 +530,8 @@ class SplitBandFullAttnFn(torch.autograd.Function):
         if not far_meta.has_far:
             empty_rng = torch.empty(0, dtype=torch.uint8, device=q.device)
             phi_save = phi_q if phi_q is not None else empty_rng
-            ctx.save_for_backward(q, k, v, r, P, sinks_f, phi_save, out_near, lse_near, doc_start, doc_end, empty_rng)
+            if torch.is_grad_enabled() and not torch.is_inference_mode_enabled():
+                ctx.save_for_backward(q, k, v, r, P, sinks_f, phi_save, out_near, lse_near, doc_start, doc_end, empty_rng)
             ctx.has_far = False
             ctx.has_phi = phi_q is not None
             ctx.cfg = (split_w, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype)
@@ -580,7 +582,8 @@ class SplitBandFullAttnFn(torch.autograd.Function):
         lse_total.index_copy_(0, far_meta.q_far_idx, lse_tot_sub)
 
         phi_save = phi_q_c if phi_q_c is not None else torch.empty(0, dtype=torch.uint8, device=q.device)
-        ctx.save_for_backward(q, k, v, r, P, sinks_f, phi_save, out_total, lse_total, doc_start, doc_end, rng_save)
+        if torch.is_grad_enabled() and not torch.is_inference_mode_enabled():
+            ctx.save_for_backward(q, k, v, r, P, sinks_f, phi_save, out_total, lse_total, doc_start, doc_end, rng_save)
         ctx.has_far = True
         ctx.has_phi = phi_q_c is not None
         ctx.cfg = (split_w, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype)
