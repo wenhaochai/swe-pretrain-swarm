@@ -1,0 +1,71 @@
+{
+  "boundaries": [
+    {
+      "layer": 0,
+      "reset_direct_vjp_norm": 0.0,
+      "carry_direct_vjp_norm": 23.00471305847168,
+      "snapshot_vjp_norm": 24.003089904785156,
+      "input_grad_norm": 0.05263178050518036,
+      "snapshot_grad_norm": 0.017496243119239807,
+      "mlp_query_grad_norm": 7.389666279777884e-05,
+      "attn_output_weight_grad_norm": 0.043511997908353806
+    },
+    {
+      "layer": 4,
+      "reset_direct_vjp_norm": 0.0,
+      "carry_direct_vjp_norm": 23.00471305847168,
+      "snapshot_vjp_norm": 24.003089904785156,
+      "input_grad_norm": 0.032427914440631866,
+      "snapshot_grad_norm": 0.011432423256337643,
+      "mlp_query_grad_norm": 0.0002604862966109067,
+      "attn_output_weight_grad_norm": 0.03508962318301201
+    },
+    {
+      "layer": 8,
+      "reset_direct_vjp_norm": 0.0,
+      "carry_direct_vjp_norm": 23.00471305847168,
+      "snapshot_vjp_norm": 24.003089904785156,
+      "input_grad_norm": 0.022245628759264946,
+      "snapshot_grad_norm": 0.009918722324073315,
+      "mlp_query_grad_norm": 0.00028220622334629297,
+      "attn_output_weight_grad_norm": 0.02246093563735485
+    },
+    {
+      "layer": 12,
+      "reset_direct_vjp_norm": 0.0,
+      "carry_direct_vjp_norm": 23.00471305847168,
+      "snapshot_vjp_norm": 24.003089904785156,
+      "input_grad_norm": 0.01405633706599474,
+      "snapshot_grad_norm": 0.009555771946907043,
+      "mlp_query_grad_norm": 0.00012586041702888906,
+      "attn_output_weight_grad_norm": 0.010865215212106705
+    }
+  ],
+  "one_pass_visits": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "full_layers": [
+    3,
+    7,
+    11,
+    15
+  ],
+  "final_snapshot_count": 4,
+  "nonboundary_forward_and_vjp_identical": 12,
+  "zero_sublayer_identity_vjp_exact": true
+}
