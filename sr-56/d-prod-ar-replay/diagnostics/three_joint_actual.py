@@ -9,7 +9,7 @@ from three_ordered_probe import stock,ar,torch,errors,enable_interpreter_rne,Exi
 from three_joint_kernel import lane_kernel,_reduce_partial
 
 
-def probe(depth,directory):
+def probe(depth,directory,cap=0):
     n,d=129,1024; gen=torch.Generator().manual_seed(5657+depth)
     def normal(shape): return torch.randn(shape,generator=gen)
     def state(): return normal((n,d)).bfloat16().requires_grad_()
@@ -20,6 +20,9 @@ def probe(depth,directory):
     class Joint(ar._BlockAttnResNQFn):
         @staticmethod
         def backward(ctx,*dys):
+            if cap:
+                from three_joint_stream import backward
+                return backward(ctx,dys,lane,cap,control)
             p,q,_,r,pr,_,*blocks=ctx.saved_tensors; assert ctx.nq==3 and not ctx.fuse_ln
             n,d=p.shape; k=len(blocks); bd=ar._pick_block_d(d); tiles=(n+7)//8; scale=d**-.5
             def tmp(*shape): return torch.empty(shape,dtype=torch.float32,device=p.device)
@@ -40,9 +43,10 @@ def probe(depth,directory):
         raw=stock._BlockAttnRes.apply(q,p,1e-6,*bs); ref=torch.autograd.grad(raw.unbind(0),(q,p,*bs),dy)
         out=Joint.apply(p,q.squeeze(1),None,1e-6,torch.float32,*bs); assert all(torch.equal(x,y) for x,y in zip(raw.unbind(0),out,strict=True))
         alt=torch.autograd.grad(out,(q,p,*bs),dy)
-    return dict(depth=depth,n=n,d=d,scale=1.,shared={k:errors(a,b) for k,a,b in zip(['query','partial',*[f'history{i}' for i in range(depth)]],ref,alt,strict=True)},separate=errors(ref[1],control['separate']))
+    extra=dict(cap=cap,lengths=control['lengths'],workspace_bytes=control['workspace_bytes'],chunk_query=errors(ref[0],control['chunk_query'].reshape_as(ref[0]))) if cap else {}
+    return dict(**extra,depth=depth,n=n,d=d,scale=1.,shared={k:errors(a,b) for k,a,b in zip(['query','partial',*[f'history{i}' for i in range(depth)]],ref,alt,strict=True)},separate=errors(ref[1],control['separate']))
 
 
 if __name__=='__main__':
     torch.set_num_threads(1)
-    with tempfile.TemporaryDirectory() as tmp: print(json.dumps(probe(int(sys.argv[1]),Path(tmp))),flush=True)
+    with tempfile.TemporaryDirectory() as tmp: print(json.dumps(probe(int(sys.argv[1]),Path(tmp),int(sys.argv[2]) if len(sys.argv)>2 else 0)),flush=True)
