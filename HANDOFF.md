@@ -1,5 +1,5 @@
-CPU research: count executed matrix operations during pre/post checkpoint replay with a warmed trunk; compare split vs pre-only at default/lowered budgets. Do not infer GPU speed from CPU counts.
+CPU research: test whether the measured pre-only replay saving preserves per-update AdamW moments, parameters and TRAIN argument BPB at both compiler budget pairs; H100 effects unknown.
 Last submitted: D512 job 0 (post-reboot), sr-56/d-attnres-smoke-v2@7518185ac, queued 03:42 UTC Dec 3; expect stock/fused ABBA operator parity, per-arm timings and judged dev score, not a presumed win.
 On restart: check /shared/nanotb/index.jsonl and issue 417fcd1 for completed runs, then sandboxctl status in the correct run namespace; never overlap queued/running jobs or assume job 0 survived a reboot.
 Next free slot: train /workspace/stock-bwd-tiles-range.tar.gz (sr-56/d-stock-bwd-tiles@5106bdb7c, SHA256 77936bc9b881da466ef5e3fa6fa63b4d65b56f01c8198f7ab45eaa5958d83b87); report both timing orders, matched losses/BPB, peak, dev and total time in c894825.
-Later only: single-view sr-56/d-single-view-abba@7b0c7cca1, then MLP-only sr-56/d-mlp-remat-abba@0f3cf4b13. No combined trainer. Do not launch the held D1024 forward fusion.
+Later: single-view @7b0c7cca1. Before any MLP-only hardware screen check sr-54/d-inkling-cut-pair@37a96feea and issue e9c6be2 to avoid duplication. No combined trainer; hold D1024 forward fusion.
