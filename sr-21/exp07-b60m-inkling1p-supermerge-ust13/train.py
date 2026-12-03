@@ -96,7 +96,7 @@ def parse():
     ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--sconv_kernel_size", type=int, default=4)
     ap.add_argument("--n_layers_per_attn_res_block", type=int, default=3)
-    ap.add_argument("--ar_reset_boundary", type=int, default=0)
+    ap.add_argument("--ar_reset_boundary", type=int, default=1)
     ap.add_argument("--full_attn_every", type=int, default=6)
     ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--loop_start", type=int, default=3)
@@ -138,8 +138,8 @@ def parse():
     ap.add_argument("--emb_sqrtD", type=int, default=0)
     ap.add_argument("--use_pve6", type=int, default=0)
     ap.add_argument("--dense_ve_mode", type=str, default="none", choices=["none", "b3", "all", "full"])
-    # Optimizer & Linear WSD schedule (matching 10:00 UTC owner confirmation & sr-69 equal-steps winner)
-    ap.add_argument("--lr_mult", type=float, default=1.00)
+    # Optimizer & Modded-NanoGPT Linear WSD schedule (matching nanotb/399 0.14028, nanotb/415 0.14274, nanotb/395 0.10257)
+    ap.add_argument("--lr_mult", type=float, default=0.90)
     ap.add_argument("--adam_lr_ratio", type=float, default=0.40)
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage3_double", type=int, default=0)
@@ -147,7 +147,7 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.16)
     ap.add_argument("--stage2_end", type=float, default=0.68)
     ap.add_argument("--warmup_steps", type=int, default=25)
-    ap.add_argument("--wsd_decay", type=float, default=0.22)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--decay_shape", type=str, default="linear", choices=["1-sqrt", "air", "linear", "cosine"])
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
@@ -175,13 +175,13 @@ def parse():
     ap.add_argument("--extra_dir", type=str, default="", help="Defaults to <data>/extra if empty")
     ap.add_argument("--extra_a_subsets", type=str, default="auto")
     ap.add_argument("--extra_b_subsets", type=str, default="auto")
-    ap.add_argument("--extra_p_a", type=float, default=0.22)
-    ap.add_argument("--extra_p_b", type=float, default=0.14)
-    ap.add_argument("--extra_start", type=float, default=0.25)
+    ap.add_argument("--extra_p_a", type=float, default=0.26)
+    ap.add_argument("--extra_p_b", type=float, default=0.16)
+    ap.add_argument("--extra_start", type=float, default=0.16)
     ap.add_argument("--extra_mid_start", type=float, default=0.56)
     ap.add_argument("--extra_cool_start", type=float, default=0.76)
     ap.add_argument("--extra_cool_p_a", type=float, default=0.0)
-    ap.add_argument("--extra_min_primary_passes", type=float, default=2.50)
+    ap.add_argument("--extra_min_primary_passes", type=float, default=0.85)
     ap.add_argument("--extra_think_wrap", type=int, default=0)
     ap.add_argument("--extra_b_res0_prob", type=float, default=0.0)
     ap.add_argument("--extra_b_unk_prob", type=float, default=0.5)
@@ -1937,7 +1937,7 @@ def main():
                     t_frac_sched,
                     gamma=float(args.pema_gamma),
                     bank="pema",
-                    t_origin=float(args.pema_start),
+                    t_origin=0.0,
                 )
 
         go = clock.stop()
@@ -2089,7 +2089,7 @@ def main():
             if bool(args.pema_enable) and opt.swa_count("pema") >= 2:
                 cand_list.append(("pema_sph", "pema", True, 0.0))
             if bool(args.use_swa):
-                for bk in ("wide", "tight"):
+                for bk in ("wide", "mid", "tight"):
                     if opt.swa_count(bk) >= 2:
                         cand_list.append((f"swa_{bk}_sph", bk, True, 0.0))
                 if opt.swa_count("wide") >= 2 and opt.swa_count("tight") >= 2:

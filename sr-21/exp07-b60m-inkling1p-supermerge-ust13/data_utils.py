@@ -2566,7 +2566,7 @@ def clock_wsd_schedule(
     t_frac: float,
     peak_lr: float,
     warmup_steps: int = 30,
-    wsd_decay: float = 0.22,
+    wsd_decay: float = 0.78,
     min_lr_frac: float = 0.015,
     anneal_start: float = 0.68,
     anneal_min: float = 0.30,
@@ -2616,5 +2616,11 @@ def clock_wsd_schedule(
         af = 1.0 - (1.0 - anneal_min) * a_prog
 
     mom_cd_frac = cd_prog if mom_cooldown else 0.0
-    return lr, af, mom_cd_frac, cd_prog
+    b2_start = max(stable_end, 0.78)
+    b2_cd_prog = (
+        0.0
+        if t_frac <= b2_start
+        else min(1.0, max(0.0, (t_frac - b2_start) / max(1e-6, 1.0 - b2_start)))
+    )
+    return lr, af, mom_cd_frac, b2_cd_prog
 
