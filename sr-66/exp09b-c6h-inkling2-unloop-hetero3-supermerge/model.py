@@ -809,17 +809,19 @@ def _mlp_and_sconv(
     canond_wg: torch.Tensor | None = None,
     canond_wu: torch.Tensor | None = None,
     doc_start: torch.Tensor | None = None,
+    w_gu_pack: torch.Tensor | None = None,
 ):
     h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(act_dt)
-    gate_raw = F.linear(h, wg.to(act_dt))
-    up_raw = F.linear(h, wu.to(act_dt))
+    w_gu = w_gu_pack if w_gu_pack is not None else torch.cat((wg.to(act_dt), wu.to(act_dt)), dim=0)
+    gu_raw = F.linear(h, w_gu)
     if canond_wg is not None and canond_wu is not None and doc_start is not None:
-        act = _canond_swiglu_mod.canond_swiglu(
-            gate_raw, up_raw, canond_wg, canond_wu, doc_start, gate_cap, up_cap
+        act = _canond_swiglu_mod.canond_swiglu_packed(
+            gu_raw, canond_wg, canond_wu, doc_start, gate_cap, up_cap
         )
     else:
-        gate = gate_raw.float()
-        up = up_raw.float()
+        I = wg.shape[0]
+        gate = gu_raw[:, :I].float()
+        up = gu_raw[:, I:].float()
         act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(act_dt)
     out = F.linear(act, wd.to(act_dt))
     res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
@@ -926,6 +928,7 @@ class Block(nn.Module):
         self._w_slide_pack_bf16 = None
         self._kv_sconv_pair = None
         self._w_full_qrs_bf16 = None
+        self._w_gu_bf16 = None
 
         if self.is_loop_layer:
             self.q_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
@@ -1063,6 +1066,7 @@ class Block(nn.Module):
             self.mlp_gate_sconv if self.use_canon_d else None,
             self.mlp_up_sconv if self.use_canon_d else None,
             doc_start if self.use_canon_d else None,
+            self._w_gu_bf16,
         )
         return (residual + m_f32).to(dtype), normed_br, normed_br_msar
 
@@ -1686,6 +1690,10 @@ def _load_inkling_member(m_cfg: dict, ckpt_path: str, device: torch.device) -> I
                     ),
                     dim=0,
                 ).contiguous()
+            blk._w_gu_bf16 = torch.cat(
+                (blk.gate_proj.weight.data, blk.up_proj.weight.data),
+                dim=0,
+            ).contiguous()
     m.eval()
     return m
 
