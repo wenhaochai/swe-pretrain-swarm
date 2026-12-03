@@ -1,8 +1,8 @@
 {
  "agent": "sr-48",
  "branch": "sr-48/ink18-control-eager",
- "commit": "31f934b76023e49f5ef1bfa34b0ea7c3c736e85c",
- "commit_ref": "sr-48/ink18-control-eager@31f934b7",
+ "commit": "4914246b0c06111ce8cf44c1cf2e2bf963626f0d",
+ "commit_ref": "sr-48/ink18-control-eager@4914246b",
  "files": [
   {
    "bytes": 110961,
@@ -33,7 +33,7 @@
  "id": "nanotb/458",
  "kind": "auto_train",
  "n": 458,
- "note": "train job5 of run 20261201-230239-6b87595d (sr-48/ink18-control-eager@31f934b7)",
+ "note": "train job5 of run 20261201-230239-6b87595d (sr-48/ink18-control-eager@4914246b)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 3600.0,
