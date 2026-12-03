@@ -1,5 +1,5 @@
-Native crop exposure audit: halve the already-computed unsupervised prefix per packed segment, keeping inputs, placement, and tokenizer fixed; no extra-stream change or training.
-96 uniformly sampled train sessions, two rotations, native /381 code. T16384: +237,568 valid targets (+9.34%), including 31,903 argument targets; T32768: +245,760 (+5.28%), including 28,070 argument targets.
-All old valid roles and targets retained; EOS and final prediction invalid. Two/three-token auxiliary candidate sets also expand (pre-topk); a main-CE-only CPU study cannot measure those effects.
-Descriptive counts, not unique examples or production sampler shares; not BPB, gradient or H100 evidence. Do not substitute a global ctx_warmup=4096: T16384 already caps the reference warmup at 4096.
-Replay tests/sr-50/data-halfwarm-exposure/audit.py with the pinned panel tokenizer as its argument. Details in attempt.json and checked.json. No judge, no model fits, no submission archive.
+Question: how often is a native /381 category-7 target also an exact, nonoverlapping repeat in the last 64 token positions of its own packed segment?
+T=16,384: 77,964 / 286,667 (27.20%); 187,061 further back but visible, 13,536 not wholly in the crop, 8,106 with no raw nonoverlap match earlier in the session.
+T=32,768: 133,156 / 501,814 (26.53%); corresponding other counts 346,386 / 7,672 / 14,600. Native copy uses canonical IDs and permits overlap; it does not mean a nearby literal repeat.
+Uniform train-only 96-session panel, two native rotations, unchanged 32K panel tokenizer. Target counts are exposures, not unique text or official sampler shares; no models or quality estimates.
+Replay tests/sr-50/data-copy-distance-audit/audit.py with the pinned panel tokenizer path. No production edits, archive, dev access or judge call in this audit.

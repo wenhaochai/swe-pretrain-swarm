@@ -1,0 +1,11 @@
+{
+  "branch": "sr-50/data-copy-distance-audit",
+  "builds_on": "sr-50/data-halfwarm-exposure@4cad19223c; /381 fixed reference; sr-50 uniform allocation panels seed 38150",
+  "kind": "training exposure, no model fit",
+  "status": "Completed. Candidate label not equivalent to native copy. Four disjoint buckets reconcile per stage.",
+  "definition": "For target at t, raw pair ids[t-1:t+1] repeats at largest earlier end j<=t-2. Visible iff j-1 >= segment start. Within64 iff visible and t-j <= 64. Session boundaries reset the lookup. Count only valid native category 7. No-raw bucket can include canonical-only or overlap-only native matches. No semantics inferred.",
+  "limitations": "No extra-data, thinning, weighting, model training or scoring. Repeated positions across two epochs count twice. Panel tokenizer SHA 2aa59302a5ab2fb5a7c16fc770bbbdb09d28efb989302838a7c7d1aad1abf937; do not ship cached tokenizer.",
+  "results": "tests/sr-50/data-copy-distance-audit/checked.json",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
