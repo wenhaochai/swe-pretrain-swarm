@@ -26,6 +26,24 @@ import math
 import os
 import re
 import sys
+import tempfile
+
+_M_RANK_TAG = os.environ.get("LOCAL_RANK", os.environ.get("RANK", str(os.getpid())))
+_M_JOB_UID = os.environ.get("SLURM_JOB_ID", str(os.getppid()))
+_M_JIT_BASE = f"/tmp/nanotb_jit_{_M_JOB_UID}_r{_M_RANK_TAG}"
+for _sub in ("", "/tmp", "/inductor", "/triton", "/nv_cache", "/torch_ext"):
+    _d = f"{_M_JIT_BASE}{_sub}"
+    os.makedirs(_d, exist_ok=True)
+    try:
+        os.chmod(_d, 0o755)
+    except OSError:
+        pass
+os.environ["TMPDIR"] = f"{_M_JIT_BASE}/tmp"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_M_JIT_BASE}/inductor"
+os.environ["TRITON_CACHE_DIR"] = f"{_M_JIT_BASE}/triton"
+os.environ["CUDA_CACHE_PATH"] = f"{_M_JIT_BASE}/nv_cache"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_M_JIT_BASE}/torch_ext"
+tempfile.tempdir = f"{_M_JIT_BASE}/tmp"
 
 import numpy as np
 import torch
@@ -37,6 +55,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import inkling_msar12 as _inkling_msar12
 import inkling_sconv as _inkling_sconv
 import inkling_static_sconv as _inkling_static_sconv
 import lexical as LEX
@@ -128,6 +147,8 @@ CONFIG = dict(
     subscale_attn=2.0,
     subscale_mlp=0.5,
     mlp_down_radius_scale=round(1.0 / math.sqrt(6.0), 8),
+    ar_reset_boundary=False,
+    msar_mode="nb7",
     use_head_bias=False,
     use_canon_d=False,
     canon_d_lr_scale=3.0,
@@ -897,6 +918,9 @@ def inkling_attn_ref(
     rel_ext: int,
 ) -> torch.Tensor:
     """Exact differentiable FP32 PyTorch reference matching `modeling_inkling2_loop.eager_attention_forward`."""
+    assert not q.is_cuda, (
+        "Dense inkling_attn_ref invoked on CUDA tensor (Triton kernel unavailable) — refusing O(N^2) 64 GiB OOM!"
+    )
     N, H, hd = q.shape
     if N == 0:
         return q.new_empty((0, H, hd))
@@ -1178,9 +1202,21 @@ class Block(nn.Module):
 
         bound_override = c.get("boundary_layers")
         if bound_override is not None:
-            self.is_block_boundary = (layer_idx in set(int(x) for x in bound_override))
+            b_sorted = sorted(set(int(x) for x in bound_override))
+            self.is_block_boundary = (layer_idx in b_sorted)
+            boundary_ord = b_sorted.index(layer_idx) if self.is_block_boundary else -1
         else:
-            self.is_block_boundary = (layer_idx % int(c["n_layers_per_attn_res_block"]) == 0)
+            b_step = int(c["n_layers_per_attn_res_block"])
+            self.is_block_boundary = (layer_idx % b_step == 0)
+            boundary_ord = (layer_idx // b_step) if self.is_block_boundary else -1
+        self.ar_reset_boundary = bool(c.get("ar_reset_boundary", False))
+        msar_cfg = str(c.get("msar_mode", "none") or "none").lower()
+        if self.is_block_boundary and msar_cfg == "nb7" and 0 <= boundary_ord < 3:
+            self.msar_kind = "nb7"
+        elif self.is_block_boundary and msar_cfg == "inplace":
+            self.msar_kind = "inplace"
+        else:
+            self.msar_kind = "none"
 
         self.is_loop_layer = (int(c.get("loop_num_passes", 1)) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.use_subscale = bool(c.get("use_subscale", True))
@@ -1253,6 +1289,13 @@ class Block(nn.Module):
             self.canon_d_w = nn.Parameter(torch.zeros(3, 1, 2 * I))
         else:
             self.register_parameter("canon_d_w", None)
+        if self.msar_kind in ("nb7", "inplace"):
+            w12_init = torch.zeros(12, 1, D)
+            for _r in range(1, 12):
+                w12_init[_r].fill_(0.5 ** _r)
+            self.msar_w12 = nn.Parameter(w12_init)
+        else:
+            self.register_parameter("msar_w12", None)
 
         if self.is_loop_layer:
             self.q_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
@@ -1368,10 +1411,20 @@ class Block(nn.Module):
         )
         if self.is_block_boundary:
             normed_br = unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
-            mlp_blocks = [*normed_blocks, normed_br]
-            residual = a_f32
+            if self.msar_w12 is not None and self.msar_kind == "nb7":
+                u_msar = _inkling_msar12.unit_msar_12tap(normed_br, self.msar_w12, doc_start)
+                normed_msar = unweighted_rms_norm_f32(u_msar, self.eps).to(dtype)
+                nbr_out = (normed_br, normed_msar)
+            elif self.msar_w12 is not None and self.msar_kind == "inplace":
+                u_msar = _inkling_msar12.unit_msar_12tap(normed_br, self.msar_w12, doc_start)
+                normed_msar = unweighted_rms_norm_f32(u_msar, self.eps).to(dtype)
+                nbr_out = (normed_msar,)
+            else:
+                nbr_out = (normed_br,)
+            mlp_blocks = [*normed_blocks, *nbr_out]
+            residual = a_f32 if self.ar_reset_boundary else (block_residual.float() + a_f32)
         else:
-            normed_br = None
+            nbr_out = None
             mlp_blocks = normed_blocks
             residual = block_residual.float() + a_f32
 
@@ -1398,7 +1451,7 @@ class Block(nn.Module):
                 self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps,
                 self.post_mlp_scale,
             )
-        return (residual + m_f32).to(dtype), normed_br
+        return (residual + m_f32).to(dtype), nbr_out
 
     def forward(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta):
         q, k, v, rel_states, sinks, q_in = self._pre_attn(hidden_states, normed_blocks, messages, meta)
@@ -1551,6 +1604,10 @@ class Inkling2Mini(nn.Module):
                 blk.post_mlp_scale.fill_(sub_m)
             if blk.canon_d_w is not None:
                 blk.canon_d_w.zero_()
+            if blk.msar_w12 is not None:
+                blk.msar_w12.zero_()
+                for _r in range(1, 12):
+                    blk.msar_w12[_r].fill_(0.5 ** _r)
 
     def param_counts(self):
         total = sum(p.numel() for p in self.parameters())
@@ -1602,12 +1659,24 @@ class Inkling2Mini(nn.Module):
             x_emb = F.dropout(x_emb, p=self.emb_drop_p, training=True)
         hidden_states = rms_norm(x_emb, self.embed_norm, eps).to(torch.bfloat16)
         if self.use_smear and n_toks > 1:
+            n_idx = torch.arange(n_toks, device=hidden_states.device, dtype=torch.int32)
+            prev_idx = (n_idx - 1).clamp_min(0).long()
+            valid_sm = (n_idx - 1) >= doc_start
+            eos_i = int(self.c.get("eos_id", -1))
+            bos_i = int(self.c.get("bos_id", -1))
+            if eos_i >= 0:
+                valid_sm = valid_sm & (ids.index_select(0, prev_idx) != eos_i)
+            if bos_i >= 0:
+                valid_sm = valid_sm & (ids != bos_i)
             g_sm = 0.20 * torch.sigmoid(
                 F.linear(hidden_states, self.smear_gate_w.unsqueeze(0).to(hidden_states.dtype)).float()
                 + self.smear_gate_b.float()
             )
-            prev_h = F.pad((hidden_states[:-1].float() * same1), (0, 0, 1, 0))
-            hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(hidden_states.dtype)
+            g_sm = torch.where(valid_sm.unsqueeze(-1), g_sm, torch.zeros_like(g_sm))
+            prev_h = hidden_states.index_select(0, prev_idx).float()
+            hidden_states = unweighted_rms_norm_f32(
+                (1.0 - g_sm) * hidden_states.float() + g_sm * prev_h, eps
+            ).to(hidden_states.dtype)
         normed_blocks: list = []
 
         use_ckpt = torch.is_grad_enabled() and bool(self.c.get("checkpoint_loop", False))
@@ -1622,14 +1691,14 @@ class Inkling2Mini(nn.Module):
                 else:
                     new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
                 if nbr is not None:
-                    normed_blocks = [*normed_blocks, nbr]
+                    normed_blocks = [*normed_blocks, *nbr] if isinstance(nbr, tuple) else [*normed_blocks, nbr]
                 hidden_states = new_h
         else:
             loop_start, loop_end = int(self.c["loop_start"]), int(self.c["loop_end"])
             for blk in self.layers[:loop_start]:
                 new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
                 if nbr is not None:
-                    normed_blocks = [*normed_blocks, nbr]
+                    normed_blocks = [*normed_blocks, *nbr] if isinstance(nbr, tuple) else [*normed_blocks, nbr]
                 hidden_states = new_h
 
             pre_loop_hidden = hidden_states
@@ -1644,7 +1713,7 @@ class Inkling2Mini(nn.Module):
                 else:
                     new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
                 if nbr is not None:
-                    normed_blocks = [*normed_blocks, nbr]
+                    normed_blocks = [*normed_blocks, *nbr] if isinstance(nbr, tuple) else [*normed_blocks, nbr]
                 hidden_states = new_h
 
             for _ in range(1, n_passes):
@@ -1662,13 +1731,13 @@ class Inkling2Mini(nn.Module):
                     else:
                         new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta)
                     if nbr is not None:
-                        normed_blocks = [*normed_blocks, nbr]
+                        normed_blocks = [*normed_blocks, *nbr] if isinstance(nbr, tuple) else [*normed_blocks, nbr]
                     hidden_states = new_h
 
             for blk in self.layers[loop_end:]:
                 new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
                 if nbr is not None:
-                    normed_blocks = [*normed_blocks, nbr]
+                    normed_blocks = [*normed_blocks, *nbr] if isinstance(nbr, tuple) else [*normed_blocks, nbr]
                 hidden_states = new_h
 
         final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
@@ -1763,6 +1832,7 @@ _BF16_PRECAST_SUFFIXES = (
     ".gate_proj.weight",
     ".up_proj.weight",
     ".down_proj.weight",
+    "lm_head.weight",
 )
 
 

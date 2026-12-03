@@ -376,6 +376,10 @@ class ShardedInklingMuonH:
         self._final_adam_backup = None
         self._final_muon_norms = None
         self._final_head_norm = None
+        self._healthy_muon = None
+        self._healthy_head = None
+        self._healthy_adam = None
+        self._healthy_step = -1
 
     def _init_adam(self):
         self.adam = torch.optim.Adam(
@@ -457,6 +461,10 @@ class ShardedInklingMuonH:
         self._final_adam_backup = None
         self._final_muon_norms = None
         self._final_head_norm = None
+        self._healthy_muon = None
+        self._healthy_head = None
+        self._healthy_adam = None
+        self._healthy_step = -1
 
     @torch.no_grad()
     def step(
@@ -838,3 +846,38 @@ class ShardedInklingMuonH:
             for p, bak in zip(self.replicated_params, self._final_adam_backup):
                 p.data.copy_(bak)
         self.sync_fp32_to_model()
+
+    @torch.no_grad()
+    def snapshot_healthy_state(self, step: int):
+        """Save CPU-offloaded ZeRO-1 healthy checkpoint (`0 B` extra HBM) for `nanotb/401` spike rollback."""
+        if self._healthy_muon is None:
+            self._healthy_muon = [b["w_sh"].detach().cpu().clone() for b in self.buckets]
+            self._healthy_head = self.head_sh.detach().cpu().clone()
+            self._healthy_adam = [p.data.detach().float().cpu().clone() for p in self.replicated_params]
+        else:
+            for dst, b in zip(self._healthy_muon, self.buckets):
+                dst.copy_(b["w_sh"], non_blocking=False)
+            self._healthy_head.copy_(self.head_sh, non_blocking=False)
+            for dst, p in zip(self._healthy_adam, self.replicated_params):
+                dst.copy_(p.data.detach().float(), non_blocking=False)
+        self._healthy_step = int(step)
+
+    @torch.no_grad()
+    def rollback_healthy_state(self) -> int:
+        """Restore last healthy ZeRO-1 weights, damp first-order momenta, and re-gather model parameters."""
+        if self._healthy_muon is None:
+            return -1
+        for src, b in zip(self._healthy_muon, self.buckets):
+            b["w_sh"].copy_(src.to(device=self.dev, dtype=torch.float32))
+            b["m1_sh"].zero_()
+        self.head_sh.copy_(self._healthy_head.to(device=self.dev, dtype=torch.float32))
+        self.head_m_sh.zero_()
+        for src, p in zip(self._healthy_adam, self.replicated_params):
+            p.data.copy_(src.to(device=p.device, dtype=p.dtype))
+        for st in self.adam.state.values():
+            if "exp_avg" in st and torch.is_tensor(st["exp_avg"]):
+                st["exp_avg"].zero_()
+        self.sync_fp32_to_model()
+        self._final_muon_norms = None
+        self._final_adam_backup = None
+        return self._healthy_step

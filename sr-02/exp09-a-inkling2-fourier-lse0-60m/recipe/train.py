@@ -19,18 +19,32 @@ Pure-static causal LM (`test_time_adaptation = false`, `0.000 s` evaluation over
      `ToolCallMTPAdapter` + runtime-discovered `/data/train/extra/` streaming (`ctx_warmup=2048`, `64`-spaced tail) +
      Split-A `{raw_final, plain_swa, sph_swa, sph_pema, half_pema}` gate + Split-B `1/tau*` `(lm_head, head_bias)` calibration.
 """
+import time as _early_time
+
+_T0_IMPORT = _early_time.perf_counter()
+
 import os as _early_os
 import sys as _early_sys
+import tempfile as _early_tempfile
 
 _RANK_TAG = _early_os.environ.get(
     "LOCAL_RANK", _early_os.environ.get("RANK", str(_early_os.getpid()))
 )
 _JOB_UID = _early_os.environ.get("SLURM_JOB_ID", str(_early_os.getppid()))
 _JIT_BASE = f"/tmp/nanotb_jit_{_JOB_UID}_r{_RANK_TAG}"
-_early_os.makedirs(f"{_JIT_BASE}/inductor", exist_ok=True)
-_early_os.makedirs(f"{_JIT_BASE}/triton", exist_ok=True)
+for _jit_sub in ("", "/tmp", "/inductor", "/triton", "/nv_cache", "/torch_ext"):
+    _jit_d = f"{_JIT_BASE}{_jit_sub}"
+    _early_os.makedirs(_jit_d, exist_ok=True)
+    try:
+        _early_os.chmod(_jit_d, 0o755)
+    except OSError:
+        pass
+_early_os.environ["TMPDIR"] = f"{_JIT_BASE}/tmp"
 _early_os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_JIT_BASE}/inductor"
 _early_os.environ["TRITON_CACHE_DIR"] = f"{_JIT_BASE}/triton"
+_early_os.environ["CUDA_CACHE_PATH"] = f"{_JIT_BASE}/nv_cache"
+_early_os.environ["TORCH_EXTENSIONS_DIR"] = f"{_JIT_BASE}/torch_ext"
+_early_tempfile.tempdir = f"{_JIT_BASE}/tmp"
 _early_os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
 _early_os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
@@ -1276,9 +1290,15 @@ def build_dense_targets(ids_2d: np.ndarray, cats_2d: np.ndarray, elig_2d: np.nda
     return tgt.reshape(-1), cat_t.reshape(-1), val.reshape(-1)
 
 
-def compute_extra_probs(extra_mode: str, t_frac: float) -> tuple[float, float]:
-    """Schedule `(p_t0, p_t1)` for `/data/train/extra/`, cosine-annealed to `(0.0, 0.0)` by `t_frac = 0.75`
-    so Stage-3 32K cooldown (`t_frac >= 0.78`) and all `PEMA`/`SWA` snapshots equilibrate on 100% pure `/data/train`."""
+def compute_extra_probs(
+    extra_mode: str,
+    t_frac: float,
+    actual_primary_epochs: float = 0.0,
+    proj_primary_epochs: float = 0.0,
+) -> tuple[float, float]:
+    """Schedule `(p_t0, p_t1)` for `/data/train/extra/`, gated on `actual_primary_epochs >= 0.90` AND
+    `proj_primary_epochs >= 1.15` (`DEAD_ENDS.md` Row 3: `4/4` `<1`-ep `extra` losses), and cosine-annealed to
+    `(0.0, 0.0)` by `t_frac = 0.75` so Stage-3 32K cooldown (`t_frac >= 0.78`) equilibrates on 100% pure `/data/train`."""
     m = str(extra_mode or "none").lower()
     if m == "none":
         return 0.0, 0.0
@@ -1290,6 +1310,8 @@ def compute_extra_probs(extra_mode: str, t_frac: float) -> tuple[float, float]:
             return 0.0, 0.0
         c = 0.5 * (1.0 + math.cos(math.pi * (tf - 0.56) / 0.19))
         return 0.50 * c, 0.20 * c
+    if float(actual_primary_epochs) < 0.90 or float(proj_primary_epochs) < 1.15:
+        return 0.0, 0.0
     if m in ("auto_full60m", "auto"):
         if tf <= 0.56:
             return 0.38, 0.20
@@ -1902,6 +1924,8 @@ def parse_args():
     ap.add_argument("--subscale_attn", type=float, default=2.0)
     ap.add_argument("--subscale_mlp", type=float, default=0.5)
     ap.add_argument("--mlp_down_radius_scale", type=float, default=round(1.0 / math.sqrt(6.0), 8))
+    ap.add_argument("--ar_reset_boundary", type=int, default=0)
+    ap.add_argument("--msar_mode", type=str, default="nb7")
     ap.add_argument("--use_fourier_rel", type=int, default=1)
     ap.add_argument("--fourier_near", type=int, default=128)
     ap.add_argument("--fourier_nfreq", type=int, default=32)
@@ -1909,13 +1933,13 @@ def parse_args():
     ap.add_argument("--head_bias_mpt", type=float, default=8.0)
     ap.add_argument("--emb_drop", type=float, default=0.0)
     ap.add_argument("--drop_head", type=float, default=0.03)
-    # Constant-`N_loc = 32,768` 3-Stage Curriculum (`S1: 16Kx16 ga=1 -> S2: 32Kx8 ga=1 -> S3: 32Kx8 ga=2`)
+    # Constant-`N_loc = 32,768` Curriculum (`S1: 16Kx16 ga=1 -> S2/S3: 32Kx8 ga=1`, `nanotb/399` verified)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage1_end", type=float, default=0.16)
     ap.add_argument("--stage2_end", type=float, default=0.78)
-    ap.add_argument("--stage3_grad_accum", type=int, default=2)
+    ap.add_argument("--stage3_grad_accum", type=int, default=1)
     ap.add_argument("--stage3_double", type=int, default=0)
     # CopyTikTok (`V=32,768`) + Dual-Corpus SystemBodyMacro(4) + DualSurface + RowEq + FBall + AdamC
     ap.add_argument("--target_vocab", type=int, default=32768)
@@ -1928,7 +1952,7 @@ def parse_args():
     ap.add_argument("--emb_wd", type=float, default=0.04)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--fball_head_scale", type=float, default=0.85)
-    ap.add_argument("--z_loss", type=float, default=2e-4)
+    ap.add_argument("--z_loss", type=float, default=0.0)
     ap.add_argument("--warmup_steps", type=int, default=32)
     ap.add_argument("--wsd_decay_start", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
@@ -1986,7 +2010,7 @@ def parse_args():
 # 8. Main Distributed Training, 3-Tier OOM Preflight & Post-Loop Gate
 # ==============================================================================
 def main():
-    t_wall0 = time.perf_counter()
+    t_wall0 = _T0_IMPORT
     args = parse_args()
     os.makedirs(args.out, exist_ok=True)
 
@@ -2028,6 +2052,11 @@ def main():
 
         meta_scanner = AsyncMetadataScanner(train_dir, n_src_use) if rank == 0 else None
         extra_mode = str(args.extra_mode or "none").lower()
+        allow_extra_stream = (extra_mode != "none") and (
+            bool(args.sub10_proxy)
+            or float(args.wall_budget_s) <= 0.0
+            or float(args.wall_budget_s) > 4000.0
+        )
         extra_root = (
             os.path.abspath(args.extra_dir)
             if args.extra_dir
@@ -2120,6 +2149,8 @@ def main():
             subscale_attn=float(args.subscale_attn),
             subscale_mlp=float(args.subscale_mlp),
             mlp_down_radius_scale=float(args.mlp_down_radius_scale),
+            ar_reset_boundary=bool(args.ar_reset_boundary),
+            msar_mode=str(args.msar_mode),
             use_fourier_rel=bool(args.use_fourier_rel),
             fourier_near=int(args.fourier_near),
             fourier_nfreq=int(args.fourier_nfreq),
@@ -2450,6 +2481,9 @@ def main():
         # 2b. 3-Tier Peak GPU Preflight on CUDA BEFORE CPU corpus retokenization
         preflight_info = {"status": "cpu_skip"}
         if device.type == "cuda":
+            assert M._HAS_TRITON and (not bool(args.use_fourier_rel) or M.inkling_fourier_attn is not None), (
+                "Fatal: CUDA execution requires Triton kernels (M._HAS_TRITON & inkling_fourier_attn) — refusing OOM fallback!"
+            )
             total_hbm = float(torch.cuda.get_device_properties(device).total_memory)
 
             def _try_preflight_shape(
@@ -2637,7 +2671,7 @@ def main():
             model.c["use_head_bias"] = False
 
         extra_cmd = None
-        if extra_mode != "none" and os.path.isdir(extra_root):
+        if allow_extra_stream and os.path.isdir(extra_root):
             if rank == 0:
                 try:
                     extra_shard_dir = tempfile.mkdtemp(prefix="nanotb_extra_", dir=retok_tmp_dir)
@@ -2720,11 +2754,12 @@ def main():
             if (T_s, 0) not in epoch_cache:
                 epoch_cache[(T_s, 0)] = pack_fn(T_s, 0)
 
+        primary_ep_tokens = float(max(1, len(epoch_cache[(T_final, 0)]) * T_final))
         cur_stage = 0
         cur_T, cur_B, cur_ga, cur_end_frac = stages[0]
         base_bt = float(max(1, cur_T * cur_B * cur_ga))
         cur_batch_mult = 1.0
-        p_t0_init, p_t1_init = compute_extra_probs(extra_mode, 0.0)
+        p_t0_init, p_t1_init = compute_extra_probs(extra_mode, 0.0, 0.0, 0.0)
         loader = StageLoader(
             toks,
             cats_mmap,
@@ -2800,7 +2835,11 @@ def main():
         stage_steps = 0
         stage_micro_steps = 0
         tot_tokens_seen = 0
+        core_tokens_seen = 0.0
+        lr_spike_scale = 1.0
+        n_rollbacks = 0
         ctrl_t = torch.zeros(3, dtype=torch.float32, device=device)
+        spike_t = torch.zeros(1, dtype=torch.long, device=device)
         log_every = max(1, int(args.log_every))
         loss_ema = None
 
@@ -2808,12 +2847,13 @@ def main():
             if rank == 0:
                 try:
                     el = time.perf_counter() - t_train0
+                    rem_clock_s = raw_clock_s - (time.perf_counter() - _T0_IMPORT)
                     if int(args.max_steps) > 0:
                         tf = min(1.0, float(step) / max(1.0, float(args.max_steps)))
                         stop_flag = 1.0 if (step >= int(args.max_steps) or el >= train_budget_s) else 0.0
                     else:
                         tf = min(1.0, el / max(1.0, train_budget_s))
-                        stop_flag = 1.0 if (el >= train_budget_s or clock.remaining() <= post_res) else 0.0
+                        stop_flag = 1.0 if (el >= train_budget_s or rem_clock_s <= post_res) else 0.0
                     ctrl_t[0] = stop_flag
                     ctrl_t[1] = tf
                     ctrl_t[2] = el
@@ -2828,6 +2868,13 @@ def main():
             if stop_now:
                 break
 
+            actual_prim_ep = core_tokens_seen / primary_ep_tokens
+            proj_prim_ep = (
+                (float(tot_tokens_seen) / max(0.02, t_frac)) / primary_ep_tokens
+                if step >= 8 and t_frac >= 0.02
+                else 0.0
+            )
+
             while cur_stage + 1 < len(stages) and t_frac >= cur_end_frac:
                 cur_ep, cur_efrac = loader.cursor_state(stage_micro_steps)
                 ex_counts_prev = (loader.core_cnt, loader.ex_t0_cnt, loader.ex_t1_cnt)
@@ -2837,7 +2884,7 @@ def main():
                 cur_batch_mult = float(cur_T * cur_B * cur_ga) / base_bt
                 stage_steps = 0
                 stage_micro_steps = 0
-                pt0_s, pt1_s = compute_extra_probs(extra_mode, t_frac)
+                pt0_s, pt1_s = compute_extra_probs(extra_mode, t_frac, actual_prim_ep, proj_prim_ep)
                 loader = StageLoader(
                     toks,
                     cats_mmap,
@@ -2862,11 +2909,11 @@ def main():
                 if rank == 0:
                     print(
                         f"[stage->{cur_stage+1}] step={step} t_frac={t_frac:.3f} T={cur_T} B={cur_B} ga={cur_ga} "
-                        f"cursor=(ep={cur_ep},frac={cur_efrac:.3f}) prev_bins={ex_counts_prev}",
+                        f"cursor=(ep={cur_ep},frac={cur_efrac:.3f}) prim_ep={actual_prim_ep:.3f} prev_bins={ex_counts_prev}",
                         flush=True,
                     )
 
-            pt0_cur, pt1_cur = compute_extra_probs(extra_mode, t_frac)
+            pt0_cur, pt1_cur = compute_extra_probs(extra_mode, t_frac, actual_prim_ep, proj_prim_ep)
             loader.set_extra_probs(pt0_cur, pt1_cur)
 
             micro_batches = []
@@ -2877,8 +2924,8 @@ def main():
             muon_lr_cur, adam_lr_cur, fball_cur, mom_cd_cur = clock_wsd_schedule(
                 step,
                 t_frac,
-                float(args.muon_lr),
-                float(args.adam_lr),
+                float(args.muon_lr) * lr_spike_scale,
+                float(args.adam_lr) * lr_spike_scale,
                 int(args.warmup_steps),
                 float(args.wsd_decay_start),
                 float(args.min_lr_frac),
@@ -2897,10 +2944,36 @@ def main():
                 batch_mult_cur=cur_batch_mult,
                 log_gnorms=do_log,
             )
+            lv_step = float(loss_t.item())
+            local_spike = (not math.isfinite(lv_step)) or (
+                loss_ema is not None and step >= 20 and lv_step > 10.0 * max(0.25, loss_ema)
+            )
+            spike_t[0] = 1 if local_spike else 0
+            if use_ddp:
+                dist.all_reduce(spike_t, op=dist.ReduceOp.MAX)
+            if int(spike_t[0].item()) > 0:
+                rb_step = opt.rollback_healthy_state()
+                lr_spike_scale = max(0.125, lr_spike_scale * 0.5)
+                n_rollbacks += 1
+                if rank == 0:
+                    print(
+                        f"[spike_guard] step={step} loss={lv_step} ema={loss_ema} -> rolled back to healthy_step={rb_step}, "
+                        f"lr_spike_scale={lr_spike_scale:.3f} (n_rollbacks={n_rollbacks})",
+                        flush=True,
+                    )
+                step += 1
+                continue
+
             step += 1
             stage_steps += 1
             stage_micro_steps += cur_ga
-            tot_tokens_seen += cur_T * cur_B * cur_ga
+            step_toks = cur_T * cur_B * cur_ga
+            tot_tokens_seen += step_toks
+            core_tokens_seen += float(step_toks) * max(0.0, 1.0 - pt0_cur - pt1_cur)
+            loss_ema = lv_step if loss_ema is None else (0.95 * loss_ema + 0.05 * lv_step)
+
+            if step == 16 or (step % 100 == 0):
+                opt.snapshot_healthy_state(step)
 
             if bool(args.use_swa) and t_frac >= float(args.swa_start) and (step % max(1, int(args.swa_every)) == 0):
                 opt.update_swa()
@@ -2909,8 +2982,7 @@ def main():
 
             if do_log and rank == 0:
                 try:
-                    lv = float(loss_t.item())
-                    loss_ema = lv if loss_ema is None else (0.9 * loss_ema + 0.1 * lv)
+                    lv = lv_step
                     a_cnt = float(args_stats_buf[1].item())
                     a_nll_m = float(args_stats_buf[0].item() / max(1.0, a_cnt))
                     tok_s = float(tot_tokens_seen) / max(1e-3, time.perf_counter() - t_train0)
@@ -2920,7 +2992,7 @@ def main():
                         f"S{cur_stage+1}({cur_T}x{cur_B}xga{cur_ga}) loss={lv:.4f}(ema={loss_ema:.4f}) "
                         f"args_nll={a_nll_m:.4f} lr=({muon_lr_cur:.5f},{adam_lr_cur:.5f}) fb={fball_cur:.3f} "
                         f"gn=({gn_info.get('gnorm_muon', 0.0):.2f},{gn_info.get('gnorm_head', 0.0):.2f}) "
-                        f"swa={opt.swa_count} pema={opt.pema_count} "
+                        f"ep={core_tokens_seen/primary_ep_tokens:.3f} swa={opt.swa_count} pema={opt.pema_count} "
                         f"ex=({loader.ex_t0_cnt},{loader.ex_t1_cnt}/{loader.core_cnt},sh={sh_rdy}) "
                         f"tok/s={tok_s/1e3:.1f}K",
                         flush=True,
@@ -2928,6 +3000,7 @@ def main():
                 except Exception as log_exc:
                     print(f"[step {step:5d}] log_warn={log_exc!r}", flush=True)
 
+        final_prim_ep = core_tokens_seen / primary_ep_tokens
         if loader is not None:
             final_bin_counts = (loader.core_cnt, loader.ex_t0_cnt, loader.ex_t1_cnt)
             loader.stop()
@@ -2963,15 +3036,16 @@ def main():
         cand_scores["raw_final"] = round(raw_bpb, 6)
         best_name = "raw_final"
         best_bpb = raw_bpb
+        avg_margin = 0.0002 if final_prim_ep < 1.35 else 0.0
 
-        if opt.swa_count > 0:
+        if opt.swa_count > 0 and final_prim_ep >= 1.35:
             if opt.sync_swa_to_model(spherical=False):
                 bpb_pswa, _ = eval_static_val_bpb(
                     model, ctok, toks, cats_mmap, offs, val_docs_a, device, rank, world, use_ddp,
                     seq_len=T_final, fixed_N_loc=max_local_toks, max_wins=eval_mw,
                 )
                 cand_scores["plain_swa"] = round(bpb_pswa, 6)
-                if bpb_pswa < best_bpb:
+                if bpb_pswa < best_bpb - avg_margin:
                     best_bpb = bpb_pswa
                     best_name = "plain_swa"
             if opt.sync_swa_to_model(spherical=True):
@@ -2980,7 +3054,7 @@ def main():
                     seq_len=T_final, fixed_N_loc=max_local_toks, max_wins=eval_mw,
                 )
                 cand_scores["sph_swa"] = round(bpb_sswa, 6)
-                if bpb_sswa < best_bpb:
+                if bpb_sswa < best_bpb - avg_margin:
                     best_bpb = bpb_sswa
                     best_name = "sph_swa"
 
@@ -2991,7 +3065,7 @@ def main():
                     seq_len=T_final, fixed_N_loc=max_local_toks, max_wins=eval_mw,
                 )
                 cand_scores["sph_pema"] = round(bpb_pema, 6)
-                if bpb_pema < best_bpb:
+                if bpb_pema < best_bpb - avg_margin:
                     best_bpb = bpb_pema
                     best_name = "sph_pema"
             if opt.sync_half_pema_to_model(spherical=True):
@@ -3000,7 +3074,7 @@ def main():
                     seq_len=T_final, fixed_N_loc=max_local_toks, max_wins=eval_mw,
                 )
                 cand_scores["half_pema"] = round(bpb_hpema, 6)
-                if bpb_hpema < best_bpb:
+                if bpb_hpema < best_bpb - avg_margin:
                     best_bpb = bpb_hpema
                     best_name = "half_pema"
 
