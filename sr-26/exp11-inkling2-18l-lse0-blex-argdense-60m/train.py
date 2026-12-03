@@ -136,6 +136,12 @@ def parse():
                     help="5:1 Full-32K placement: 3=BlockAttnRes l%3==0 boundaries (L3,L9,L15[,L21]), 5=stock (L5,L11,L17[,L23])")
     ap.add_argument("--use_split_band", type=int, default=1,
                     help="1=SplitBand-FA3 (Near W=1024 Triton + Far >=1024 SM90 FA3) on Full-32K layers")
+    ap.add_argument("--fourier_rel_near", type=int, default=64,
+                    help="Exact near-band lag taps before orthonormal DCT-II Split-Band FA3 (64=on all layers, 0=off)")
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32,
+                    help="Number of orthonormal DCT-II modes on [near, 1024) for Fourier-FA3 (32 -> hd_aug=128)")
+    ap.add_argument("--ar_reset_boundary", type=int, default=0,
+                    help="0=keep unbroken highway residual across BlockAttnRes l%3==0 boundaries (-0.041 BPB 3/3 seeds); 1=stock reset")
     ap.add_argument("--use_smear", type=int, default=1,
                     help="1=enable <eos>-isolated Pre-Layer-0 SmearGate (sr-11 #07fe188)")
     ap.add_argument("--indep_head", type=int, default=1)
@@ -174,7 +180,8 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.12)
     ap.add_argument("--stage2_end", type=float, default=0.65)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.78)
+    ap.add_argument("--wsd_decay", type=float, default=0.22,
+                    help="Cooldown fraction of wall-clock WSD schedule (stable_end = 1.0 - wsd_decay = 0.78)")
     ap.add_argument("--wsd_shape", type=str, default="linear",
                     help="WSD decay curve: 'linear' (10:00 UTC owner directive default) or '1msqrt'")
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
@@ -204,6 +211,10 @@ def parse():
                     help="1=drop /mean_q[repo] inversion in compute_selection_plan so res0_rel applies to res0-only repos")
     ap.add_argument("--argdense_k", type=int, default=3,
                     help="Tournament selection order k>=1 with replacement over long-session (>T) candidate windows")
+    ap.add_argument("--win_sample_mode", type=str, default="prop_exact",
+                    help="Long-session (>T) 1-window sampling: 'prop_exact' (p(w) propto n_args + eps*mean), 'tournament', or 'rotate'")
+    ap.add_argument("--prop_win_eps", type=float, default=0.15,
+                    help="Uniform baseline smoothing fraction eps in p(w) propto n_args(w) + eps * mean(n_args)")
     ap.add_argument("--retag_win_copy", type=int, default=1,
                     help="1=window-scoped O(L) cat=7->cat=6 continuation retagging when a_lo > offs[s_idx,0]")
     ap.add_argument("--args_lse0_mpt", type=float, default=4.0,
@@ -242,6 +253,8 @@ def parse():
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
+    ap.add_argument("--sys_macro_strip_bpe", type=int, default=0,
+                    help="0=keep system prompt bodies in BPE training chunks to preserve tool-schema JSON key merges (-0.036 BPB); 1=strip")
     ap.add_argument("--retok_max_s", type=float, default=135.0)
     # 9-Category Transducer-Canonicalized Copy/Hindsight Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
     ap.add_argument("--w_args", type=float, default=1.00)
@@ -682,6 +695,7 @@ def fit_copy_tokenizer(
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
     extra_gz_paths=None,
+    strip_bpe_bodies: bool = False,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -831,9 +845,10 @@ def fit_copy_tokenizer(
     chunks = []
     for s in texts:
         sc = s
-        for bd in bodies:
-            if bd in sc:
-                sc = sc.replace(bd, "\n")
+        if strip_bpe_bodies:
+            for bd in bodies:
+                if bd in sc:
+                    sc = sc.replace(bd, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -1827,6 +1842,8 @@ def build_eval_aligned_bins(
     adaptive_multi_win: bool = False,
     cats_mmap: np.ndarray = None,
     argdense_k: int = 1,
+    win_sample_mode: str = "prop_exact",
+    prop_win_eps: float = 0.15,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`).
     When `win_jitter=True`, shifts `>T` window boundaries deterministically per-(session, epoch) to break
@@ -1865,7 +1882,30 @@ def build_eval_aligned_bins(
                 full_bins.append([(s_idx, slo + lo, slo + lo + T, sf)])
             else:
                 w = (ep_i + hv) % n_win
-                if argdense_k > 1 and cats_mmap is not None and n_win > 1:
+                if cats_mmap is not None and n_win > 1 and win_sample_mode == "prop_exact":
+                    sc_arr = np.empty(n_win, dtype=np.float64)
+                    for wj in range(n_win):
+                        if wj == 0:
+                            c_lo, c_sf = slo, 0
+                        elif wj == n_win - 1:
+                            c_lo, c_sf = shi - T, warm
+                        else:
+                            c_lo, c_sf = slo + wj * S, warm
+                        sub_c = cats_mmap[c_lo + c_sf : c_lo + T : 4]
+                        sc_arr[wj] = 2.0 * float(np.count_nonzero(sub_c == 6)) + float(np.count_nonzero(sub_c == 7))
+                    mean_sc = float(sc_arr.mean())
+                    if mean_sc > 0.0:
+                        wt_arr = sc_arr + max(0.0, float(prop_win_eps)) * mean_sc
+                        cdf = np.cumsum(wt_arr)
+                        tot_wt = float(cdf[-1])
+                        if tot_wt > 0.0:
+                            z0 = (((hv + 1) * 0x9E3779B97F4A7C15) ^ 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+                            z0 = ((z0 ^ (z0 >> 30)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+                            z0 = z0 ^ (z0 >> 31)
+                            u0 = float(z0 >> 11) * (1.0 / float(1 << 53))
+                            u = (u0 + float(ep_i) * 0.6180339887498949) % 1.0
+                            w = min(n_win - 1, max(0, int(np.searchsorted(cdf, u * tot_wt, side="right"))))
+                elif argdense_k > 1 and cats_mmap is not None and n_win > 1 and win_sample_mode != "rotate":
                     best_w = w
                     best_sc = -1
                     for j in range(int(argdense_k)):
@@ -2016,6 +2056,8 @@ def pack_epoch_sharded_bins(
     adaptive_multi_win: bool = False,
     cats_mmap: np.ndarray = None,
     argdense_k: int = 1,
+    win_sample_mode: str = "prop_exact",
+    prop_win_eps: float = 0.15,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -2028,6 +2070,7 @@ def pack_epoch_sharded_bins(
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
                 cats_mmap=cats_mmap, argdense_k=argdense_k,
+                win_sample_mode=win_sample_mode, prop_win_eps=prop_win_eps,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -2040,6 +2083,7 @@ def pack_epoch_sharded_bins(
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
                         cats_mmap=cats_mmap, argdense_k=argdense_k,
+                        win_sample_mode=win_sample_mode, prop_win_eps=prop_win_eps,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2558,7 +2602,7 @@ def clock_wsd_schedule(
     t_frac: float,
     peak_lr: float,
     warmup_steps: int = 30,
-    wsd_decay: float = 0.78,
+    wsd_decay: float = 0.22,
     min_lr_frac: float = 0.015,
     anneal_start: float = 0.68,
     anneal_min: float = 0.30,
@@ -2770,6 +2814,9 @@ def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, 
         full_attn_every=int(args.full_attn_every),
         full_attn_offset=int(args.full_attn_offset),
         use_split_band=bool(args.use_split_band),
+        fourier_rel_near=int(args.fourier_rel_near),
+        fourier_rel_freqs=int(args.fourier_rel_freqs),
+        ar_reset_boundary=bool(args.ar_reset_boundary),
         use_smear=bool(args.use_smear),
         indep_head=bool(args.indep_head),
         sublayer_scale=bool(args.sublayer_scale),
@@ -3037,6 +3084,7 @@ def _run_main():
                     max_mb=args.tok_fit_max_mb,
                     tc_frac=args.tok_fit_tc_frac,
                     extra_gz_paths=extra_gz_p,
+                    strip_bpe_bodies=bool(args.sys_macro_strip_bpe),
                 )
                 ctok.save(tok_out_tmp)
             except BaseException as exc:
@@ -3694,6 +3742,8 @@ def _run_main():
                     adaptive_multi_win=bool(args.adaptive_multi_win),
                     cats_mmap=cats_mmap,
                     argdense_k=int(args.argdense_k),
+                    win_sample_mode=str(args.win_sample_mode),
+                    prop_win_eps=float(args.prop_win_eps),
                 )
 
             epoch_cache = {}
@@ -3727,6 +3777,9 @@ def _run_main():
                 full_attn_every=full_every_m,
                 full_attn_offset=full_off_m,
                 use_split_band=bool(args.use_split_band),
+                fourier_rel_near=int(spec.get("fourier_rel_near", args.fourier_rel_near)),
+                fourier_rel_freqs=int(spec.get("fourier_rel_freqs", args.fourier_rel_freqs)),
+                ar_reset_boundary=bool(spec.get("ar_reset_boundary", args.ar_reset_boundary)),
                 use_smear=bool(args.use_smear),
                 indep_head=bool(args.indep_head),
                 sublayer_scale=bool(args.sublayer_scale),

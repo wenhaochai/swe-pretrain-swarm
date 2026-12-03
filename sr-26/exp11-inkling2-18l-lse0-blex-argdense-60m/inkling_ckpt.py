@@ -15,10 +15,12 @@ from torch.utils.checkpoint import checkpoint as _torch_ckpt
 STATS = {"split_visits": 0}
 
 
-def _pre(M, blk, hidden_states, normed_blocks, messages, meta):
+def _pre(M, blk, hidden_states, normed_blocks, messages, meta, x0=None):
     """Owner Block.forward up to the attention inputs (model.py Block.forward, first half)."""
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, _far_or_fl = meta
     dtype = hidden_states.dtype
+    w_blex = blk.ve_proj.weight if getattr(blk, "has_blex", False) else None
+    x0_blex = x0 if getattr(blk, "has_blex", False) else None
     if blk.is_sliding:
         h_in = hidden_states if blk.attn_res_query is None else M._BLOCK_AR(
             normed_blocks, hidden_states, blk.attn_res_query, blk.eps
@@ -38,6 +40,7 @@ def _pre(M, blk, hidden_states, normed_blocks, messages, meta):
             blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
             same1, same2, same3,
             blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
+            x0_blex, w_blex, blk.ve_gate_1d, blk.ve_bias_1d, blk.blex_gate_dim,
         )
     else:
         if blk.attn_res_query is None:
@@ -60,6 +63,7 @@ def _pre(M, blk, hidden_states, normed_blocks, messages, meta):
             blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
             log_scale, same1, same2, same3,
             blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
+            x0_blex, w_blex, blk.ve_gate_1d, blk.ve_bias_1d, blk.blex_gate_dim,
         )
     return q, k, v, rel_states, sinks, q_in
 
@@ -67,6 +71,13 @@ def _pre(M, blk, hidden_states, normed_blocks, messages, meta):
 def _attn(M, blk, q, k, v, rel_states, sinks, meta):
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, far_or_fl = meta
     if M._HAS_TRITON and q.is_cuda:
+        fourier_mod = getattr(M, "_INKLING_FOURIER", None)
+        if getattr(blk, "fourier_rel_near", 0) > 0 and fourier_mod is not None:
+            return fourier_mod.inkling_attn_fourier(
+                q, k, v, rel_states, blk.rel_proj.weight, sinks,
+                doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
+                blk.fourier_rel_near, blk.fourier_rel_freqs,
+            )
         if blk.is_sliding:
             return M._InklingTritonAttn.apply(
                 q, k, v, rel_states, blk.rel_proj.weight, sinks,
@@ -83,8 +94,13 @@ def _attn(M, blk, q, k, v, rel_states, sinks, meta):
             q, k, v, rel_states, blk.rel_proj.weight, sinks,
             doc_start, doc_end, False, blk.window, blk.rel_ext, far_or_fl,
         )
+    w_rel = (
+        M._projected_rel_proj(blk.rel_proj.weight, blk.fourier_rel_near, blk.fourier_rel_freqs)
+        if getattr(blk, "fourier_rel_near", 0) > 0
+        else blk.rel_proj.weight
+    )
     return M.inkling_attn_ref(
-        q, k, v, rel_states, blk.rel_proj.weight, sinks,
+        q, k, v, rel_states, w_rel, sinks,
         cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
     )
 
@@ -99,7 +115,7 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
     if blk.is_block_boundary:
         normed_br = M.unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
         mlp_blocks = [*normed_blocks, normed_br]
-        residual = a_f32
+        residual = a_f32 if getattr(blk, "ar_reset_boundary", False) else (block_residual.float() + a_f32)
     else:
         normed_br = None
         mlp_blocks = normed_blocks
@@ -116,10 +132,10 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
     return (residual + m_f32).to(dtype), normed_br
 
 
-def split_block(M, blk, hidden_states, normed_blocks, messages, meta):
+def split_block(M, blk, hidden_states, normed_blocks, messages, meta, x0=None):
     """checkpoint(pre) -> attention (kept) -> checkpoint(post); same outputs as checkpoint(blk, ...)."""
     STATS["split_visits"] += 1
-    q, k, v, rel_states, sinks, q_in = _torch_ckpt(_pre, M, blk, hidden_states, normed_blocks, messages, meta,
+    q, k, v, rel_states, sinks, q_in = _torch_ckpt(_pre, M, blk, hidden_states, normed_blocks, messages, meta, x0,
                                                    use_reentrant=False)
     attn_out = _attn(M, blk, q, k, v, rel_states, sinks, meta)
     return _torch_ckpt(_post, M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta,
