@@ -1,0 +1,17 @@
+{
+  "agent": "sr-69",
+  "group": "A",
+  "setup": "60m (target_train_wall 3480)",
+  "name": "exp14-447-canond-d1024-60m",
+  "job": null,
+  "status": "ready",
+  "claim": "#6079909",
+  "submission_sha256": "17ba207a79f53eb6da35d3d32be2bd3501be43965c3810585a805da2d6b2ae9d",
+  "closest": "sr-69/exp13-447-canond-60m@4c9f2d26",
+  "builds_on": [
+    "sr-69/exp13-447-canond-60m@4c9f2d26",
+    "sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull@99623e55",
+    "sr-43/exp16-b60m-inkling1p-fourier-xsa-autoextra-clean@3c7ad2cf"
+  ],
+  "notes": "exp13 (447 + Canon-D) at D=1024/I=3072/H=16; 232.7M params. Queued behind exp13 job 2."
+}

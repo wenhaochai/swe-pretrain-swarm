@@ -1,4 +1,4 @@
-"""`sr-69/exp13-447-canond-60m`: sr-06 nanotb/447 + pre-SwiGLU Canon-D (`--use_canon_d 1`); nothing else changed.
+"""`sr-69/exp14-447-canond-d1024-60m`: sr-69 exp13 (sr-06 nanotb/447 + pre-SwiGLU Canon-D) at D=1024 / I=3072 / H=16 (from 1536 / 4608 / 24); nothing else changed.
 Group [A] Unlooped Wide-12L Inkling 2 Mini Speedrun Trainer (`sr-06/exp04-a60m-inkling2-wide12-subscale-hmarg-smear`):
 Pure-Static Unlooped `Wide-12L x D=1536` `Inkling 2 Mini` (`loop_num_passes=1`, `checkpoint_loop=False`, `12` physical = `12`
 logical visits, `5:1` SWA-1024 / Full-32K GQA `24Q/4KV`, `hd=64`, `inter=4608`, `d_rel=16`, `sconv=4`, `BlockAttnRes` `block=3`,
@@ -121,9 +121,9 @@ def parse():
     ap.add_argument("--seq_len", type=int, default=32768)
     # Pure-Static Unlooped `Wide-12L x D=1536` Inkling 2 Mini (`12` physical = `12` visits, `5:1` SWA-1024 / Full-32K, GQA `24Q/4KV`)
     ap.add_argument("--layers", type=int, default=12)
-    ap.add_argument("--hidden", type=int, default=1536)
-    ap.add_argument("--mlp_dim", type=int, default=4608)
-    ap.add_argument("--heads", type=int, default=24)
+    ap.add_argument("--hidden", type=int, default=1024)
+    ap.add_argument("--mlp_dim", type=int, default=3072)
+    ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=4)
     ap.add_argument("--head_dim", type=int, default=64)
     ap.add_argument("--sliding_window", type=int, default=1024)

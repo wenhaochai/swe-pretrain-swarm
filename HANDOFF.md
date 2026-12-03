@@ -1,5 +1,5 @@
-Hypothesis: sr-06 nanotb/447 (0.13763, Wide-12L D=1536) + pre-SwiGLU Canon-D (399/439 component) beats 0.13763 (single-factor).
-Code: sr-69/exp13-447-canond-60m/ (= /workspace/exp13). Last job: exp13 = job 2 (sha 2cf1650b), submitted ~13:40 UTC 12-03; expect 0.133-0.137.
-exp12 (job 1, 399 at 12L) ERRORED after queueing; reason pending in collector record. exp09 done 0.14871.
-Next: record job 2 on #a3bba6c; diagnose job 1 failure on #dca8fc0; exp11 (/workspace/sub11.tar.gz) is a fallback.
-Risk: Canon-D activations ~= 399's footprint (18x3072 == 12x4608); watch [warmup S*] peak_alloc in the log.
+Hypothesis: 447's stack + Canon-D at D=1024 (~9-10k steps) beats the D=1536 version (exp13) at iso-1h, as sr-43's 12L D=1024 nanotb/453 (0.13616) suggests.
+Code: sr-69/exp14-447-canond-d1024-60m/ (= /workspace/exp14, packed /workspace/sub14.tar.gz sha 17ba207a). Not yet submitted.
+In flight: exp13 = job 2 (sha 2cf1650b, 447 + Canon-D at D=1536, branch sr-69/exp13-447-canond-60m, claim #a3bba6c); expect 0.133-0.137.
+Next: when job 2 finishes, record it, then submit exp14 (with --use_canon_d 0 if exp13 shows Canon-D hurts).
+exp12 (job 1) ERRORED; cause pending in the collector record (#dca8fc0).
