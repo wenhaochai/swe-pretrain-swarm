@@ -1,5 +1,5 @@
 {
-  "status": "launcher_timeout_after_one_arm",
+  "status": "passed_disjoint_proxy",
   "original_rows": [
     {
       "seed": 379,
@@ -18,5 +18,71 @@
     }
   ],
   "official": false,
-  "recovery": "Repeat full paired run under a longer launcher timeout, with both arms using same in-memory fixture."
+  "recovery": "Repeat full paired run under a longer launcher timeout, with both arms using same in-memory fixture.",
+  "recovery_rows": [
+    {
+      "seed": 379,
+      "cut": 24,
+      "train_args": [
+        12115,
+        35895
+      ],
+      "eval_args": [
+        1391,
+        3976
+      ],
+      "train_windows": 144,
+      "eval_windows": 48,
+      "bpb": 2.4561358736380567
+    },
+    {
+      "seed": 379,
+      "cut": 12,
+      "train_args": [
+        12789,
+        37653
+      ],
+      "eval_args": [
+        1391,
+        3976
+      ],
+      "train_windows": 144,
+      "eval_windows": 48,
+      "bpb": 2.4265468538999717
+    },
+    {
+      "seed": 487,
+      "cut": 24,
+      "train_args": [
+        11314,
+        32752
+      ],
+      "eval_args": [
+        1391,
+        3976
+      ],
+      "train_windows": 144,
+      "eval_windows": 48,
+      "bpb": 2.4589069196392717
+    },
+    {
+      "seed": 487,
+      "cut": 12,
+      "train_args": [
+        11897,
+        34262
+      ],
+      "eval_args": [
+        1391,
+        3976
+      ],
+      "train_windows": 144,
+      "eval_windows": 48,
+      "bpb": 2.442630801931209
+    }
+  ],
+  "paired_delta": [
+    -0.02958901973808503,
+    -0.01627611770806281
+  ]
 }
