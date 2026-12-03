@@ -1,0 +1,12 @@
+{
+  "status": "incomplete_timeout",
+  "frozen_runner": "2f9f34e7",
+  "timeout_seconds": 7180,
+  "exit_code": 124,
+  "completed_rows": 0,
+  "expected_rows": 12,
+  "paired_delta": null,
+  "retain": null,
+  "dev_bpb_tool_args": null,
+  "notes": "The command emitted no fold progress or traceback before timeout. The stall location is unknown; do not infer speed or quality. This does not supersede T128 evidence or the one-hour GPU comparison."
+}
