@@ -1,0 +1,5 @@
+Branch: sr-37/exp15-b140m-inkling2-1pass-wide12-holo-v8 (Group B pure-static, budget.json={"test_time_adaptation": false}, prio=31 fast-lane 2.4h / target_train_wall=8520s).
+Trunk: Wide-12L x 1-pass D=1536, I=4608, H=24, KV=4 Inkling 2 Mini (#447 HoloDual + NoReset + BoundFull[L3,L9] + Orthonormal DCT32 Fourier 3-Band FA3 + WGMMA _packed + fast_adam_lr_scale=2.0 + x0_mlp_scale=0.08).
+Group B v8 stack: T3 Split-LS (0.45/0.20/0.0) + AOG-zero + SWEET_W48 (3.0/1.2) + PropExact(0.05) + orphan_damp + DualSurface + RowEq-AdamH(0.15) + PEMA(6.94)/SWA OOS gate + J8+2-lag id_inv_tau + Extra Streamer v6 + retok_max_s=240s.
+Verified: py_compile, static audit (0 /data/dev, 0 copy/TTA, 0.68 MiB), MuonH (1536,1536)=40 (0-pad), no_ckpt==checkpoint_all (0.00e+00), FP32 exclusions, 2-lag id_inv_tau+eos guard, 8-rank Gloo DDP E2E + isolated python3 -I load + nanotb.score --stateless.
+Next: monitor job=7 (exp12 v6) and exp15 (Wide-12L HoloDual + v8 2.4h); queue alert active (>=2 long_run), stay in fast lane.
