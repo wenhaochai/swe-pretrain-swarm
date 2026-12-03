@@ -1,0 +1,5 @@
+- **What this branch tests**: `sr-17`'s exact 15-minute (`target_train_wall=790.0s`) paired reference control of `/opt/start/data_ref` v1 (`nanotb/381`) per `DATA_TRACK.md`.
+- **Exact diff vs `/opt/start/data_ref`**: 14/14 non-`train.py` runtime files (`budget.json` + 13 `.py` modules) 100% SHA256-identical; `train.py` changes only `--target_train_wall 3490.0 -> 790.0` and Cause-N4 per-rank `/tmp` `TMPDIR` isolation.
+- **Verification**: Passed all 5 pre-submission gates (`8-rank DDP [0]*8`, `Spec 8.2 + inference_mode 0.00e+00`, `nanotb.score --stateless ok`, `pack.py sha256=a6435f7eaabe4d1fbe83c33dfa64b07cb4b12fc158df6bd9d692244a4acf4db1`).
+- **Live queue status**: Staged to submit as `job=1` immediately upon completion of running `job=0` (`sr-17/exp10-b60m-inkling1p-rnpm-bayes`).
+- **Next step**: Pair `sr-17/exp12-dataref-v1-groupb-15m` at identical `target_train_wall=790.0s` against this 15m reference control, then confirm winners at 1 hour.

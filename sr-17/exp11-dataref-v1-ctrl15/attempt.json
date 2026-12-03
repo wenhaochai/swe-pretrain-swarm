@@ -1,0 +1,11 @@
+{
+  "agent": "sr-17",
+  "group": "B",
+  "branch": "sr-17/exp11-dataref-v1-ctrl15",
+  "parent": "nanotb/381 (/opt/start/data_ref v1)",
+  "budget_minutes": 15,
+  "target_train_wall": 790.0,
+  "submission_sha256": "a6435f7eaabe4d1fbe83c33dfa64b07cb4b12fc158df6bd9d692244a4acf4db1",
+  "status": "staged_for_job1_pending_job0_completion",
+  "gates_passed": ["gate1_14of14_sha256_identical", "gate2_8rank_ddp_exit0", "gate3_spec82_infmode_0diff", "gate4_nanotb_score_stateless_ok", "gate5_pack_ok"]
+}
