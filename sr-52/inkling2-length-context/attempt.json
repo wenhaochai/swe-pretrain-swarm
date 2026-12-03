@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"notes":"CPU train-only context transfer experiment (#08db3f1); no official job. Primary comparison freezes T96 calibration for matched T192 scoring."}
