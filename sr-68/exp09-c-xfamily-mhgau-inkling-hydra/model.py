@@ -118,6 +118,9 @@ class _MHGAUMember:
         return self._inner._get_head_t(dtype)
 
     def apply_logit_post(self, z_f32: torch.Tensor) -> torch.Tensor:
+        hb = getattr(self.model, "head_bias", None)
+        if hb is not None:
+            z_f32.add_(hb.float())
         return z_f32
 
 

@@ -40,9 +40,11 @@ void dense_ce_online_bf16_inplace_kernel(
     const int64_t* __restrict__ conj_targets,
     const float* __restrict__ weights,
     const float* __restrict__ ta_mask,
+    const float* __restrict__ tau_rows,
     const float* __restrict__ inv_n_ptr,
     const float* __restrict__ beta_conj_ptr,
     const float* __restrict__ z_loss_ptr,
+    const float* __restrict__ floor_inv_temp_ptr,
     float* __restrict__ w_losses,
     float* __restrict__ ta_losses
 ) {
@@ -168,6 +170,8 @@ void dense_ce_online_bf16_inplace_kernel(
     const float z_loss_val = *z_loss_ptr;
 
     // Zero cold HBM read: fetch z_t (and optional z_c) straight from SMEM after __syncthreads()!
+    // Optional Smooth Convex Context Loss Floor (`tau_i > 0`) + Z-loss (`z_loss_val * lse^2`).
+    __shared__ float sh_g_floor;
     if (threadIdx.x == 0) {
         float z_t = (tgt_i < SMEM_ELEMS) ? __bfloat162float(smem[tgt_i]) : z_t_overflow;
         float nll_t = lse - z_t;
@@ -176,15 +180,34 @@ void dense_ce_online_bf16_inplace_kernel(
             float z_c = (conj_i < SMEM_ELEMS) ? __bfloat162float(smem[conj_i]) : z_c_overflow;
             nll_eff = (1.0f - b_eff) * nll_t + b_eff * (lse - z_c);
         }
-        if (z_loss_val > 0.0f) {
-            nll_eff += z_loss_val * lse * lse;
+        const float tau_i = tau_rows[row];
+        float g_floor = 1.0f;
+        float loss_eff = nll_eff;
+        if (tau_i > 0.0f) {
+            const float inv_s = *floor_inv_temp_ptr;
+            const float x = (nll_eff - tau_i) * inv_s;
+            if (x >= 0.0f) {
+                const float ex = __expf(-x);
+                g_floor = 1.0f / (1.0f + ex);
+                loss_eff = tau_i + (x + __logf(1.0f + ex)) / inv_s;
+            } else {
+                const float ex = __expf(x);
+                g_floor = ex / (1.0f + ex);
+                loss_eff = tau_i + __logf(1.0f + ex) / inv_s;
+            }
         }
-        w_losses[row] = w_i * nll_eff;
+        if (z_loss_val > 0.0f) {
+            loss_eff += z_loss_val * lse * lse;
+        }
+        sh_g_floor = g_floor;
+        w_losses[row] = w_i * loss_eff;
         ta_losses[row] = ta_i * nll_t;
     }
+    __syncthreads();
 
-    const float scale = w_i * (*inv_n_ptr);
-    const float p_scale = (z_loss_val > 0.0f) ? (scale * (1.0f + 2.0f * z_loss_val * lse)) : scale;
+    const float scale_base = w_i * (*inv_n_ptr);
+    const float scale = scale_base * sh_g_floor;
+    const float p_scale = (z_loss_val > 0.0f) ? (scale + scale_base * (2.0f * z_loss_val * lse)) : scale;
     const float tgt_sub = scale * (1.0f - b_eff);
     const float conj_sub = scale * b_eff;
     #pragma unroll 8
@@ -292,7 +315,9 @@ class DenseBF16CEWorkspace:
         self.inv_n_buf = torch.empty((), dtype=torch.float32, device=device)
         self.beta_conj_buf = torch.zeros((), dtype=torch.float32, device=device)
         self.z_loss_buf = torch.zeros((), dtype=torch.float32, device=device)
+        self.floor_inv_temp_buf = torch.full((), 20.0, dtype=torch.float32, device=device)
         self.dummy_conj = torch.full((chunk,), -1, dtype=torch.long, device=device)
+        self.dummy_tau = torch.zeros((chunk,), dtype=torch.float32, device=device)
         self.surf_rows = surf_rows.to(device=device, dtype=torch.long) if surf_rows is not None else None
         if alloc_wgrad:
             self.gW_fp32_pad = torch.zeros((self.vocab_pad, hidden), dtype=torch.float32, device=device)
@@ -344,7 +369,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         ctx, h, W_bf16, tgt, w, a_mask, w_mean, w_work, min_denom: float,
         ws: DenseBF16CEWorkspace, g_head_sh, head_works_list, args_stats_out,
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
-        z_loss: float = 0.0,
+        z_loss: float = 0.0, head_bias=None, tau_rows=None, floor_temp: float = 0.05,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
@@ -358,6 +383,8 @@ class FusedDenseBF16CE(torch.autograd.Function):
         ws.beta_conj_buf.fill_(b_conj_val)
         z_loss_val = float(z_loss) if float(z_loss) > 0.0 else 0.0
         ws.z_loss_buf.fill_(z_loss_val)
+        inv_temp_val = 1.0 / max(1e-4, float(floor_temp))
+        ws.floor_inv_temp_buf.fill_(inv_temp_val)
 
         chunk = ws.chunk
         gh = torch.empty_like(h)
@@ -367,15 +394,20 @@ class FusedDenseBF16CE(torch.autograd.Function):
         a_nll = torch.zeros((), device=h.device, dtype=torch.float32)
 
         W_t = W_bf16.t()
+        b_dt = head_bias.to(dtype=W_bf16.dtype) if head_bias is not None else None
         for i in range(0, N, chunk):
             m = min(chunk, N - i)
             hc = h[i:i + m]
-            buf_c = ws.buf_bf16[:m]
+            buf_c = ws.buf_bf16[:m] if ws.buf_bf16.dtype == hc.dtype else torch.empty((m, V), dtype=hc.dtype, device=h.device)
             wl_c = ws.w_losses[:m]
             tl_c = ws.ta_losses[:m]
             ct_c = conj_tgt[i:i + m] if (b_conj_val > 0.0 and conj_tgt is not None) else ws.dummy_conj[:m]
+            tr_c = tau_rows[i:i + m] if tau_rows is not None else ws.dummy_tau[:m]
 
-            torch.mm(hc, W_t, out=buf_c)
+            if b_dt is not None:
+                torch.addmm(b_dt, hc, W_t, out=buf_c)
+            else:
+                torch.mm(hc, W_t, out=buf_c)
             if kern_info is not None:
                 kern, smem_elems = kern_info
                 kern(
@@ -387,9 +419,11 @@ class FusedDenseBF16CE(torch.autograd.Function):
                         ct_c,
                         w[i:i + m],
                         a_mask[i:i + m],
+                        tr_c,
                         ws.inv_n_buf,
                         ws.beta_conj_buf,
                         ws.z_loss_buf,
+                        ws.floor_inv_temp_buf,
                         wl_c,
                         tl_c,
                     ),
@@ -405,24 +439,35 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 lse_f = torch.logsumexp(lf, dim=-1)
                 logp = lf - lse_f[:, None]
                 nll_t = F.nll_loss(logp, tc, reduction="none")
-                g_f = logp.exp()
-                if z_loss_val > 0.0:
-                    g_f.mul_((1.0 + 2.0 * z_loss_val * lse_f)[:, None])
                 if b_conj_val > 0.0:
                     has_c = (ct_c >= 0) & (ct_c < V) & (ct_c != tc)
                     ct_safe = ct_c.clamp(min=0, max=V - 1)
                     nll_c = F.nll_loss(logp, ct_safe, reduction="none")
                     nll_eff = torch.where(has_c, (1.0 - b_conj_val) * nll_t + b_conj_val * nll_c, nll_t)
-                    tgt_sub = torch.where(has_c, -(1.0 - b_conj_val), -1.0).unsqueeze(1)
-                    conj_sub = torch.where(has_c, -b_conj_val, 0.0).unsqueeze(1)
+                else:
+                    has_c = None
+                    ct_safe = None
+                    nll_eff = nll_t
+                if tau_rows is not None:
+                    has_tau = tr_c > 0.0
+                    g_floor = torch.where(has_tau, torch.sigmoid((nll_eff - tr_c) * inv_temp_val), torch.ones_like(nll_eff))
+                    loss_eff = torch.where(has_tau, tr_c + F.softplus((nll_eff - tr_c) * inv_temp_val) / inv_temp_val, nll_eff)
+                else:
+                    g_floor = torch.ones_like(nll_eff)
+                    loss_eff = nll_eff
+                p_probs = logp.exp()
+                p_mult = g_floor + (2.0 * z_loss_val * lse_f if z_loss_val > 0.0 else 0.0)
+                g_f = p_probs * p_mult[:, None]
+                if b_conj_val > 0.0:
+                    tgt_sub = (torch.where(has_c, -(1.0 - b_conj_val), -1.0) * g_floor).unsqueeze(1)
+                    conj_sub = (torch.where(has_c, -b_conj_val, 0.0) * g_floor).unsqueeze(1)
                     g_f.scatter_add_(1, tc[:, None], tgt_sub)
                     g_f.scatter_add_(1, ct_safe[:, None], conj_sub)
                 else:
-                    nll_eff = nll_t
-                    g_f.scatter_add_(1, tc[:, None], torch.full((m, 1), -1.0, device=lf.device, dtype=torch.float32))
+                    g_f.scatter_add_(1, tc[:, None], (-g_floor).unsqueeze(1))
                 if z_loss_val > 0.0:
-                    nll_eff = nll_eff + z_loss_val * (lse_f * lse_f)
-                loss = loss + (nll_eff * wc).sum()
+                    loss_eff = loss_eff + z_loss_val * (lse_f * lse_f)
+                loss = loss + (loss_eff * wc).sum()
                 a_nll = a_nll + (nll_t * ac).sum()
                 g_f.mul_((wc * inv_w)[:, None])
                 buf_c.copy_(g_f.to(buf_c.dtype))
@@ -471,18 +516,19 @@ class FusedDenseBF16CE(torch.autograd.Function):
         return (
             gh * go.to(gh.dtype),
             None, None, None, None, None, None, None,
-            None, None, None, None, None, None, None, None,
+            None, None, None, None, None, None, None, None, None, None, None,
         )
 
 
 def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
-    """Strict pre-clock numerical equivalence self-test on GPU against exact FP32 HomoConj+Z-loss CE."""
+    """Strict pre-clock numerical equivalence self-test on GPU against exact FP32 HomoConj+Z-loss+HeadBias+LossFloor CE."""
     if get_dense_bf16_ce_kernel(vocab) is None:
         return False
     gen = torch.Generator(device=device).manual_seed(12345)
     N = 1024
     h = torch.randn((N, hidden), generator=gen, device=device, dtype=torch.bfloat16) * 0.5
     W = torch.randn((vocab, hidden), generator=gen, device=device, dtype=torch.bfloat16) * 0.05
+    b = torch.randn((vocab,), generator=gen, device=device, dtype=torch.float32) * 1.5 - 3.0
     tgt = torch.randint(0, vocab, (N,), generator=gen, device=device, dtype=torch.long)
     conj = torch.randint(0, vocab, (N,), generator=gen, device=device, dtype=torch.long)
     conj[::3] = -1
@@ -491,21 +537,30 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
     w[:128] = 0.0
     a_mask = (torch.rand((N,), generator=gen, device=device, dtype=torch.float32) > 0.7).float()
     a_mask[:64] = 0.0
+    tau_vec = torch.where(a_mask > 0.5, torch.zeros_like(a_mask), torch.full_like(a_mask, 0.35))
     w_mean = w.sum()
     ws = DenseBF16CEWorkspace(512, vocab, hidden, device, world=1)
 
-    for beta_conj, z_loss in ((0.0, 0.0), (0.10, 0.0), (0.10, 2e-4)):
+    for beta_conj, z_loss, use_b, use_tau in (
+        (0.0, 0.0, False, False),
+        (0.10, 0.0, False, False),
+        (0.10, 2e-4, True, False),
+        (0.10, 2e-4, True, True),
+    ):
         h1 = h.detach().clone().requires_grad_(True)
         stats = [torch.zeros((), device=device), torch.zeros((), device=device)]
         loss1 = FusedDenseBF16CE.apply(
             h1, W, tgt, w, a_mask, w_mean, None, 1.0, ws, None, None, stats,
             conj if beta_conj > 0.0 else None, beta_conj, True, z_loss,
+            b if use_b else None, tau_vec if use_tau else None, 0.05,
         )
         loss1.backward()
 
         h2 = h.detach().float().clone().requires_grad_(True)
         W2 = W.detach().float().clone().requires_grad_(True)
         logits2 = h2 @ W2.t()
+        if use_b:
+            logits2 = logits2 + b.to(torch.bfloat16).float()[None, :]
         lse2 = torch.logsumexp(logits2, dim=-1)
         logp2 = logits2 - lse2[:, None]
         nll_t2 = F.nll_loss(logp2, tgt, reduction="none")
@@ -515,6 +570,9 @@ def verify_dense_bf16_ce(vocab: int, hidden: int, device: torch.device) -> bool:
             nll2 = torch.where(has_c, (1.0 - beta_conj) * nll_t2 + beta_conj * nll_c2, nll_t2)
         else:
             nll2 = nll_t2
+        if use_tau:
+            inv_s = 20.0
+            nll2 = torch.where(tau_vec > 0.0, tau_vec + F.softplus((nll2 - tau_vec) * inv_s) / inv_s, nll2)
         if z_loss > 0.0:
             nll2 = nll2 + z_loss * (lse2 * lse2)
         loss2 = (nll2 * w).sum() / w_mean.clamp(min=1.0)

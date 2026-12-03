@@ -29,6 +29,158 @@ def _use_triton_near(x: torch.Tensor) -> bool:
     return x.is_cuda or os.environ.get("TRITON_INTERPRET") == "1"
 
 
+_FA3_MOD_CACHE: dict = {}
+_FAR_BACKEND_CACHE: dict = {}
+
+
+def _load_fa3_iface(dev_idx: int):
+    if dev_idx in _FA3_MOD_CACHE:
+        return _FA3_MOD_CACHE[dev_idx]
+    try:
+        major, _ = torch.cuda.get_device_capability(dev_idx)
+        if major != 9:
+            _FA3_MOD_CACHE[dev_idx] = None
+            return None
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+        from kernels import get_kernel
+        try:
+            mod = get_kernel("kernels-community/flash-attn3", version=1)
+        except Exception:
+            if "HF_HOME" not in os.environ:
+                for cand in (
+                    "<root>/cache/huggingface",
+                    "/root/.cache/huggingface",
+                    "/tmp/huggingface",
+                ):
+                    if os.path.isdir(cand):
+                        os.environ["HF_HOME"] = cand
+                        break
+            mod = get_kernel("kernels-community/flash-attn3", version=1)
+        iface = getattr(mod, "flash_attn_interface", None)
+        _FA3_MOD_CACHE[dev_idx] = iface
+        return iface
+    except Exception:
+        _FA3_MOD_CACHE[dev_idx] = None
+        return None
+
+
+def _run_far_flash_fwd(kind: str, iface, q_far, k_far, v_far, cu_far, max_far: int, sm_scale: float):
+    if kind == "fa3":
+        out_f, lse_f, _, _ = iface._flash_attn_forward(
+            q_far, k_far, v_far, None, None, None, None, cu_far, cu_far, None, None, None, max_far, max_far,
+            None, None, None, None, None, None, None, None, None, float(sm_scale),
+            causal=True, window_size_left=-1, window_size_right=0, attention_chunk=0, softcap=0.0,
+            num_splits=1, pack_gqa=None, sm_margin=0,
+        )
+        return out_f, lse_f, torch.empty((0,), dtype=torch.uint8, device=q_far.device), torch.empty((0,), dtype=torch.uint8, device=q_far.device)
+    out_f, lse_f, rng_f, unused_f, _ = torch.ops.aten._flash_attention_forward(
+        q_far, k_far, v_far, cu_far, cu_far, max_far, max_far, 0.0, True, False, scale=float(sm_scale),
+    )
+    return out_f, lse_f, rng_f, unused_f
+
+
+def _run_far_flash_bwd(
+    kind: str, iface, do_far, q_far, k_far, v_far, out_tot_far, lse_tot_nh, lse_head_major: bool,
+    cu_far, max_far: int, sm_scale: float, rng_state, unused,
+):
+    lse_arg = lse_tot_nh.transpose(0, 1).contiguous() if lse_head_major else lse_tot_nh.contiguous()
+    if kind == "fa3":
+        dq_far = torch.empty_like(q_far)
+        dk_far = torch.empty_like(k_far)
+        dv_far = torch.empty_like(v_far)
+        iface._flash_attn_backward(
+            do_far, q_far, k_far, v_far, out_tot_far, lse_arg,
+            cu_far, cu_far, None, None, max_far, max_far,
+            dq_far, dk_far, dv_far, float(sm_scale), True, -1, 0, 0.0, False, 0,
+        )
+        return dq_far, dk_far, dv_far
+    return torch.ops.aten._flash_attention_backward(
+        do_far, q_far, k_far, v_far, out_tot_far, lse_arg,
+        cu_far, cu_far, max_far, max_far, 0.0, True, rng_state, unused, scale=float(sm_scale),
+    )
+
+
+def _select_far_backend(device: torch.device, dtype: torch.dtype, H: int, KV: int, HD: int):
+    """Select and numerically verify (`fwd` + merged-`LSE` `bwd`) Hopper SM90 FA3 vs ATen FlashAttention once."""
+    if device.type != "cuda" or dtype not in (torch.bfloat16, torch.float16) or os.environ.get("TRITON_INTERPRET") == "1":
+        return ("ref", None, False)
+    dev_idx = device.index if device.index is not None else torch.cuda.current_device()
+    key = (int(dev_idx), dtype, int(H), int(KV), int(HD))
+    cached = _FAR_BACKEND_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    sm_scale = float(HD) ** -0.5
+    total_q = 64  # deliberately != H so head-major [H, N] vs token-major [N, H] LSE layout is unambiguous
+    g = torch.Generator(device=device).manual_seed(20261202)
+    q_t = torch.randn((total_q, H, HD), device=device, dtype=dtype, generator=g)
+    k_t = torch.randn((total_q, KV, HD), device=device, dtype=dtype, generator=g)
+    v_t = torch.randn((total_q, KV, HD), device=device, dtype=dtype, generator=g)
+    out_near = torch.randn((total_q, H, HD), device=device, dtype=dtype, generator=g)
+    lse_near = torch.randn((total_q, H), device=device, dtype=torch.float32, generator=g) * 1.5 + 2.0
+    do_t = torch.randn((total_q, H, HD), device=device, dtype=dtype, generator=g)
+    cu_t = torch.tensor([0, 29, total_q], device=device, dtype=torch.int32)
+    max_t = 35
+
+    with torch.no_grad():
+        out_f_ref, lse_f_ref = _far_band_ref_fwd(q_t, k_t, v_t, cu_t, sm_scale)
+        lse_tot_ref = torch.logaddexp(lse_near, lse_f_ref)
+        out_tot_ref = (
+            torch.exp(lse_near - lse_tot_ref).unsqueeze(-1) * out_near.float()
+            + torch.exp(lse_f_ref - lse_tot_ref).unsqueeze(-1) * out_f_ref.float()
+        ).to(dtype)
+        delta_ref = (do_t.float() * out_tot_ref.float()).sum(-1)
+        dq_ref, dk_ref, dv_ref = _far_band_ref_bwd(
+            do_t, q_t, k_t, v_t, out_tot_ref, lse_tot_ref, delta_ref, cu_t, sm_scale
+        )
+
+    iface = _load_fa3_iface(dev_idx)
+    cands = ([("fa3", iface)] if iface is not None else []) + [("aten", None)]
+    for kind, mod_iface in cands:
+        try:
+            with torch.no_grad():
+                out_f, lse_f, rng_f, unused_f = _run_far_flash_fwd(kind, mod_iface, q_t, k_t, v_t, cu_t, max_t, sm_scale)
+                if lse_f.shape == (H, total_q):
+                    lse_hm = True
+                    lse_f_nh = lse_f.transpose(0, 1).float()
+                elif lse_f.shape == (total_q, H):
+                    lse_hm = False
+                    lse_f_nh = lse_f.float()
+                else:
+                    continue
+                lse_tot = torch.logaddexp(lse_near, lse_f_nh)
+                out_tot = (
+                    torch.exp(lse_near - lse_tot).unsqueeze(-1) * out_near.float()
+                    + torch.exp(lse_f_nh - lse_tot).unsqueeze(-1) * out_f.float()
+                ).to(dtype)
+                dq_c, dk_c, dv_c = _run_far_flash_bwd(
+                    kind, mod_iface, do_t, q_t, k_t, v_t, out_tot, lse_tot, lse_hm,
+                    cu_t, max_t, sm_scale, rng_f, unused_f,
+                )
+                ok = (
+                    torch.isfinite(out_tot).all().item()
+                    and torch.isfinite(dq_c).all().item()
+                    and torch.isfinite(dk_c).all().item()
+                    and torch.isfinite(dv_c).all().item()
+                    and float((out_tot.float() - out_tot_ref.float()).abs().max().item()) < 5e-2
+                    and float((lse_tot - lse_tot_ref).abs().max().item()) < 5e-2
+                    and float((dq_c.float() - dq_ref.float()).abs().max().item()) < 1e-1
+                    and float((dk_c.float() - dk_ref.float()).abs().max().item()) < 1e-1
+                    and float((dv_c.float() - dv_ref.float()).abs().max().item()) < 1e-1
+                )
+                if ok:
+                    res = (kind, mod_iface, lse_hm)
+                    _FAR_BACKEND_CACHE[key] = res
+                    return res
+        except Exception:
+            continue
+
+    res = ("ref", None, False)
+    _FAR_BACKEND_CACHE[key] = res
+    return res
+
+
 @triton.jit
 def _tile_bias(r, P_ptr, m0, n0, REL: tl.constexpr, DR: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr,
                LAGW: tl.constexpr):
@@ -464,12 +616,12 @@ class SplitBandInklingAttn(torch.autograd.Function):
         q_far = q.index_select(0, far_q_idx)
         k_far = k.index_select(0, far_kv_idx)
         v_far = v.index_select(0, far_kv_idx)
-        use_cuda_fa = q.is_cuda and (q.dtype in (torch.bfloat16, torch.float16))
-        if use_cuda_fa:
-            out_far, lse_fa, rng_state, unused, _ = torch.ops.aten._flash_attention_forward(
-                q_far, k_far, v_far, cu_far, cu_far, max_far, max_far, 0.0, True, False, scale=sm_scale
+        far_kind, far_iface, far_lse_hm = _select_far_backend(q.device, q.dtype, H, KV, HD)
+        if far_kind in ("fa3", "aten"):
+            out_far, lse_fa, rng_state, unused = _run_far_flash_fwd(
+                far_kind, far_iface, q_far, k_far, v_far, cu_far, max_far, sm_scale
             )
-            lse_far = lse_fa.transpose(0, 1)
+            lse_far = lse_fa.transpose(0, 1).float() if far_lse_hm else lse_fa.float()
         else:
             out_far, lse_far = _far_band_ref_fwd(q_far, k_far, v_far, cu_far, sm_scale)
             rng_state = torch.empty((0,), dtype=torch.uint8, device=q.device)
@@ -495,14 +647,14 @@ class SplitBandInklingAttn(torch.autograd.Function):
                 q_hi_bwd if q_hi_bwd is not None else doc_start[:0],
                 far_q_idx, far_kv_idx, cu_far, rng_state, unused,
             )
-            ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, max_far, use_cuda_fa, use_triton)
+            ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, max_far, (far_kind, far_iface, far_lse_hm), use_triton)
             ctx.tile = SplitBandInklingAttn.BWD_TILE
         return out
 
     @staticmethod
     def backward(ctx, dout):
         saved = ctx.saved_tensors
-        near_win, rel_ext, r_dtype, p_dtype, s_dtype, max_far, use_cuda_fa, use_triton = ctx.cfg
+        near_win, rel_ext, r_dtype, p_dtype, s_dtype, max_far, far_spec, use_triton = ctx.cfg
         if ctx.has_far:
             (q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo_bwd, q_hi_bwd,
              far_q_idx, far_kv_idx, cu_far, rng_state, unused) = saved
@@ -550,11 +702,12 @@ class SplitBandInklingAttn(torch.autograd.Function):
             v_far = v.index_select(0, far_kv_idx)
             do_far = do.index_select(0, far_q_idx)
             out_tot_far = out.index_select(0, far_q_idx)
-            if use_cuda_fa:
-                lse_tot_fa = lse.index_select(0, far_q_idx).transpose(0, 1).contiguous()
-                dq_far, dk_far, dv_far = torch.ops.aten._flash_attention_backward(
-                    do_far, q_far, k_far, v_far, out_tot_far, lse_tot_fa,
-                    cu_far, cu_far, max_far, max_far, 0.0, True, rng_state, unused, scale=sm_scale,
+            far_kind, far_iface, far_lse_hm = far_spec
+            if far_kind in ("fa3", "aten"):
+                lse_tot_nh = lse.index_select(0, far_q_idx)
+                dq_far, dk_far, dv_far = _run_far_flash_bwd(
+                    far_kind, far_iface, do_far, q_far, k_far, v_far, out_tot_far, lse_tot_nh, far_lse_hm,
+                    cu_far, max_far, sm_scale, rng_state, unused,
                 )
             else:
                 lse_tot_far = lse.index_select(0, far_q_idx)

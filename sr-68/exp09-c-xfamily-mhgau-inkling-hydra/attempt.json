@@ -1,20 +1,22 @@
 {
   "agent": "sr-68",
   "group": "C",
-  "setup": "fast_2.4h_xfamily",
+  "setup": "long_6h_k3_xfamily",
   "name": "exp09-c-xfamily-mhgau-inkling-hydra",
   "job": null,
-  "status": "staged_preflight_passed",
-  "submission_sha256": "3d0520d3ce6e12371af8c3b46b2bc0a576a0594c869eb4057e00a5b1699ca645",
-  "budget_seconds": 8800,
+  "status": "staged_v2_preflight_passed",
+  "submission_sha256": "1d90ccd25785eeba0fcf8b69c545da2aebb4a04e8da4c95608f3548c6e031ccc",
+  "budget_seconds": 21600,
   "test_time_adaptation": false,
   "builds_on": [
     "sr-68/exp07-k3-mhgau-extra-6h@69ac8875",
     "sr-68/exp08-c60m-inkling2-hydra-subscale@dce10453",
+    "sr-16/exp08@nanotb/381",
+    "sr-22/exp13@nanotb/386",
     "sr-46/inkling2-blexmixv-eq3349@83ffa107",
     "sr-53/deep24-sysmacro-extra-60m@570f91b9",
     "sr-53/static-dualsurf-head-marginal@7fc43c33",
     "sr-54/static-meta-load@3670bc09"
   ],
-  "notes": "[C][2.4h-fast / 6h-k3] Cross-Family Pure-Static Speedrun Ensemble: Member 0 = MHGAU-24L (DualSurface + ExtraDSIR + PEMA/Sphere-SWA, --eval_milestones '' --seen_eval_docs 0, meta-device load 0.00e+00 parity) + Member 1 = 1-pass Inkling2-Hydra-24L + BoundaryLexMixV(boundary8, 80=(256,1024) 0%-pad MuonH) + args_lse0 head_bias(mass=8.0, 0.0ms addmm epilogue; 2-seed repo-disjoint /data/train ablation -0.06145 BPB 2/2 seeds vs control, best mean 3.27178) + Smear + SublayerScale + DualSurface + ExtraCurated + Re-Origined PEMA (+ optional Member 2 Wide-18L x 1280D in --preset k3_6h), sharing one dual train+extra SystemBodyMacro CopyTikTok tokenizer, zero-waste primary retok + ink_cats.u8 + meta_cache.json reuse (reclaiming ~4.5-7 min idle 8xH100 wall; M2 setup 125.4s -> 3.9s in smoke), and exact unseen-repo holdout_seed=0 parity, calibrated via 2-stage Hybrid Linear/PoE directly through _CrossFamilyEnsembleM.logits. Hardened DDP lifecycle per 23:25 UTC directive: rank-0 broadcast of elapsed_m0/elapsed_m1 (eliminating cross-rank m_budget_s drift), try/except + save_err broadcast around rank-0 saves, and synchronized 8-rank dist.barrier() + dist.destroy_process_group() BEFORE rank-0 GPFS temp-dir cleanup. Verified FULL 8-rank Gloo DDP smoke (exit=0, 0 leaked tmp dirs) + 2-rank k3_6h smoke (member_val=[4.1873, 3.4740, 3.2661] -> ens_hybrid=3.2404; causal=0.0, stateless=0.0 at beta_geo=0.0 & 0.45; exact 20:55 UTC spec_from_file_location python3 -I scorer import PASS; check_submission=None; 0 banned strings; 0 sys.modules; 0 /data/dev refs)."
+  "notes": "[C][6h-k3 / 2.4h-fast] Cross-Family Pure-Static Speedrun Ensemble v2 (67% 1-pass Inkling2-Hydra + 33% MHGAU-exp10, ALL 3 members ckpt=0 on 8xH100): M0 (33% wall) = MHGAU-24L x 1024D x 2560M (GoldenPartTile + tau_ctx=0.35 + z_loss=2e-4 + ArgsOnly-LSE0(8.0) + k_ro_bias + mlp_x0_mode=1 + ExtraDSIR + PEMA/Sphere-SWA); M1 (34% wall) = 1-pass Inkling2-Hydra(2,3) 18L x 1024D x 3072I (H=16, KV=4, blk=3, full_attn_offset=3 [L3,L9,L15], ngram_prime_offset=0, SplitBand-FA3 Hopper native + self-verified fallback, ckpt=0 [PF_SAFE_GB=66.0], stage3_double_batch=0, BoundaryLexMixV, <eos>-Smear, SublayerScale(2.0,0.5), DualSurface, Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0), asym23, z_loss=2e-4, ExtraCurated, PEMA/SWA); M2 (33% wall) = 1-pass Wide Inkling2-Hydra(2,3,4) 12L x 1280D x 3584I (H=20, KV=4, blk=3, full_attn_offset=3 [L3,L9], disjoint Hydra primes ngram_prime_offset=8, SplitBand-FA3, ckpt=0, stage3_double_batch=0, same full training stack). Shared dual train+extra SystemBodyMacro CopyTikTok tokenizer, zero-waste retok + ink_cats.u8 + meta_cache.json reuse, shared unseen-repo holdout calibration via exact 2-stage Hybrid Linear/PoE directly through _CrossFamilyEnsembleM.logits (0.00e+00 parity). Verified: py_compile (26/26), compliance + 20:55 UTC isolated spec_from_file_location('x','model.py') PASS, SplitBandInklingAttn fwd+bwd parity (1.19e-06), full 8-rank Gloo DDP k3_6h --smoke 1 E2E PASS (causal=0.0, stateless=0.0, clean destroy_process_group on all 8 ranks)."
 }

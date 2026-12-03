@@ -131,6 +131,8 @@ def parse(argv=None):
     ap.add_argument("--ngram_dim", type=int, default=128)
     ap.add_argument("--ngram_inject", type=str, default="source", choices=("source", "embed"))
     ap.add_argument("--ngram_init_std", type=float, default=0.02)
+    ap.add_argument("--ngram_prime_offset", type=int, default=0)
+    ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--lexmix_mode", type=str, default="none", choices=("none", "boundary8", "full", "all"))
     ap.add_argument("--lexmix_gate_dim", type=int, default=32)
     ap.add_argument("--lexmix_gate_bias", type=float, default=-1.5)
@@ -198,6 +200,7 @@ def parse(argv=None):
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--use_head_bias", type=int, default=0)
     ap.add_argument("--head_bias_mass", type=float, default=8.0)
+    ap.add_argument("--args_bias_repo_balance", type=int, default=1)
     ap.add_argument("--z_loss", type=float, default=0.0)
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
@@ -2422,6 +2425,8 @@ def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len:
         ngram_dim=int(args.ngram_dim),
         ngram_inject=str(args.ngram_inject),
         ngram_init_std=float(args.ngram_init_std),
+        ngram_prime_offset=int(args.ngram_prime_offset),
+        full_attn_offset=int(args.full_attn_offset),
         lexmix_mode=str(args.lexmix_mode),
         lexmix_gate_dim=int(args.lexmix_gate_dim),
         lexmix_gate_bias=float(args.lexmix_gate_bias),
@@ -2458,13 +2463,50 @@ def _fit_args_lse0_head_bias(
     world: int,
     use_ddp: bool,
     mass_per_tok: float = 8.0,
+    repo_ids: np.ndarray | None = None,
+    repo_balance: bool = True,
 ):
-    """Fit non-holdout `<tool_args>` (`cat in {6, 7}`) log-marginal prior (`logsumexp(b) == 0`) strictly on `/data/train`."""
+    """Fit non-holdout `<tool_args>` (`cat in {6, 7}`) log-marginal prior (`logsumexp(b) == 0`) strictly on `/data/train`.
+
+    When `repo_balance=True` and `repo_ids` is provided, weights each repo's token counts by `1 / sqrt(N_repo)`
+    (`Sqrt-Repo-Balanced`, matching `nanotb/386`) so large mono-repos do not dominate the prior.
+    """
     t0 = time.perf_counter()
     n_docs = len(offs)
     bounds = np.linspace(0, n_docs, world + 1, dtype=np.int64)
     d0, d1 = int(bounds[rank]), int(bounds[rank + 1])
-    local_counts = np.zeros(vocab_size, dtype=np.int64)
+
+    use_rb = bool(repo_balance and repo_ids is not None and len(repo_ids) == n_docs)
+    max_rid = int(np.max(repo_ids)) if (use_rb and n_docs > 0) else -1
+    if max_rid < 0:
+        use_rb = False
+
+    repo_w = None
+    if use_rb:
+        loc_repo_toks = np.zeros(max_rid + 1, dtype=np.float64)
+        for di in range(d0, d1):
+            if di in holdout_set:
+                continue
+            r = int(repo_ids[di])
+            if r < 0:
+                continue
+            slo, shi = int(offs[di, 0]), int(offs[di, 1])
+            if shi - slo < 2:
+                continue
+            tgt = np.asarray(toks[slo + 1 : shi], dtype=np.int64)
+            c = np.asarray(cats_mmap[slo + 1 : shi], dtype=np.uint8)
+            m = ((c == 6) | (c == 7)) & (tgt != eos_id) & (tgt < vocab_size)
+            n_m = int(np.count_nonzero(m))
+            if n_m > 0:
+                loc_repo_toks[r] += float(n_m)
+        rt_t = torch.from_numpy(loc_repo_toks).to(device=device, dtype=torch.float64)
+        if use_ddp and world > 1:
+            dist.all_reduce(rt_t, op=dist.ReduceOp.SUM)
+        glob_rt = rt_t.cpu().numpy()
+        repo_w = np.where(glob_rt > 0.0, 1.0 / np.sqrt(np.maximum(1.0, glob_rt)), 1.0)
+
+    local_counts = np.zeros(vocab_size, dtype=np.float64)
+    raw_arg_toks = 0
     n_fit_docs = 0
     for di in range(d0, d1):
         if di in holdout_set:
@@ -2476,13 +2518,22 @@ def _fit_args_lse0_head_bias(
         c = np.asarray(cats_mmap[slo + 1 : shi], dtype=np.uint8)
         m = ((c == 6) | (c == 7)) & (tgt != eos_id) & (tgt < vocab_size)
         if np.any(m):
-            local_counts += np.bincount(tgt[m], minlength=vocab_size)
+            tm = tgt[m]
+            n_m = int(tm.shape[0])
+            raw_arg_toks += n_m
+            bc = np.bincount(tm, minlength=vocab_size).astype(np.float64)
+            if use_rb:
+                r = int(repo_ids[di])
+                w_d = float(repo_w[r]) if r >= 0 else (1.0 / math.sqrt(max(1.0, float(n_m))))
+                local_counts += bc * w_d
+            else:
+                local_counts += bc
         n_fit_docs += 1
     cnt_t = torch.from_numpy(local_counts).to(device=device, dtype=torch.float64)
-    doc_t = torch.tensor([float(n_fit_docs)], device=device, dtype=torch.float64)
+    meta_t = torch.tensor([float(n_fit_docs), float(raw_arg_toks)], device=device, dtype=torch.float64)
     if use_ddp and world > 1:
         dist.all_reduce(cnt_t, op=dist.ReduceOp.SUM)
-        dist.all_reduce(doc_t, op=dist.ReduceOp.SUM)
+        dist.all_reduce(meta_t, op=dist.ReduceOp.SUM)
     tot = float(cnt_t.sum().item())
     V = float(vocab_size)
     if tot > 0.0:
@@ -2494,8 +2545,10 @@ def _fit_args_lse0_head_bias(
     else:
         b_f32 = torch.full((vocab_size,), -math.log(max(1.0, V)), dtype=torch.float32, device=device)
     info = {
-        "tot_arg_toks": int(tot),
-        "fit_docs": int(doc_t.item()),
+        "tot_arg_toks": int(meta_t[1].item()),
+        "eff_mass_sum": round(tot, 2),
+        "repo_balanced": bool(use_rb),
+        "fit_docs": int(meta_t[0].item()),
         "mass": float(mass_per_tok),
         "min": round(float(b_f32.min().item()), 4),
         "max": round(float(b_f32.max().item()), 4),
@@ -2629,7 +2682,7 @@ def _run_main(argv=None):
 
         # 0. Peak-shape GPU preflight + Inductor/Triton kernel pre-compilation BEFORE CPU BPE/retok setup
         if device.type == "cuda" and args.preflight and not smoke_mode:
-            PF_SAFE_GB = 60.0
+            PF_SAFE_GB = 66.0
 
             def _try_pf():
                 _oom, _peak = 0, 0.0
@@ -3025,17 +3078,18 @@ def _run_main(argv=None):
         logical_windows = []
         sw = int(mcfg["sliding_window_size"])
         ls_i, le_i, n_lp = int(mcfg["loop_start"]), int(mcfg["loop_end"]), int(mcfg["loop_num_passes"])
+        full_off = int(mcfg.get("full_attn_offset", 5)) % 6
         if n_lp <= 1:
             for l_i in range(int(mcfg["layers"])):
-                logical_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw)
+                logical_windows.append(-1 if ((l_i % 6) == full_off) else sw)
         else:
             for l_i in range(ls_i):
-                logical_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw)
+                logical_windows.append(-1 if ((l_i % 6) == full_off) else sw)
             for _ in range(n_lp):
                 for l_i in range(ls_i, le_i):
-                    logical_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw)
+                    logical_windows.append(-1 if ((l_i % 6) == full_off) else sw)
             for l_i in range(le_i, int(mcfg["layers"])):
-                logical_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw)
+                logical_windows.append(-1 if ((l_i % 6) == full_off) else sw)
 
         resampler_box = [GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed + 777)]
 
@@ -3163,6 +3217,8 @@ def _run_main(argv=None):
                 base_toks, base_cats, base_offs, holdout_set,
                 ctok.vocab_size, ctok.eos_id, device, rank, world, use_ddp,
                 mass_per_tok=float(args.head_bias_mass),
+                repo_ids=base_repo_ids,
+                repo_balance=bool(args.args_bias_repo_balance),
             )
             head_bias_info["enabled"] = True
             model.head_bias.copy_(hb_vec)

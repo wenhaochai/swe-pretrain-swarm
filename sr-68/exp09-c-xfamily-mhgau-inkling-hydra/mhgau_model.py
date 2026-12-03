@@ -68,6 +68,8 @@ CONFIG = dict(
     use_lexmix_v=True,
     use_ssmax=False,
     use_ptr_sink=False,
+    use_k_ro_bias=False,
+    mlp_x0_mode=0,
     use_recency=True,
     use_lexsym_init=True,
     s_iso_init=0.25,
@@ -638,6 +640,7 @@ def gau_pre(
     cos, sin, doc_keep, log_pos, sink_mask,
     H: int, KV: int, hd: int, r_dim: int, veg_dim: int,
     do_shift: bool, use_holo: bool, use_lexmix_v: bool, eps: float,
+    k_ro_bias=None,
 ):
     """Exact eager/CPU fallback pre-attention GAU projection (HoloPPM*-AtomBridge-LexMix-IsoCTW)."""
     N = x.shape[0]
@@ -671,6 +674,8 @@ def gau_pre(
             qf = torch.cat([qf[:, :, :32] * ss_scale, qf[:, :, 32:]], dim=-1)
         else:
             qf = qf * ss_scale
+    if k_ro_bias is not None and r_dim == 32:
+        kf = torch.cat([kf[:, :, :32] + k_ro_bias.view(1, KV, 32).float(), kf[:, :, 32:]], dim=-1)
     qf = apply_partial_rope_f32(qf, cos, sin, r_dim)
     kf = apply_partial_rope_f32(kf, cos, sin, r_dim)
 
@@ -847,6 +852,11 @@ class MHGAULayer(nn.Module):
             self.k_sink = nn.Parameter(torch.zeros(EKV))
         else:
             self.register_parameter("k_sink", None)
+        self.use_k_ro_bias = bool(c.get("use_k_ro_bias", False)) and (r_dim == 32)
+        if self.use_k_ro_bias:
+            self.k_ro_bias = nn.Parameter(torch.zeros(KV * 32))
+        else:
+            self.register_parameter("k_ro_bias", None)
         if self.use_ctw:
             self.w_ctw0 = nn.Parameter((torch.eye(H) * self.ctw0_diag_init).reshape(-1))
             self.b_ctw0 = nn.Parameter(torch.full((H,), self.ctw0_bias_init))
@@ -868,12 +878,20 @@ class MHGAULayer(nn.Module):
             self.w_down = nn.Linear(self.mlp_dim, D, bias=False)
             self.mlp_layernorm = nn.Parameter(torch.ones(D))
             self.post_mlp_layernorm = nn.Parameter(torch.ones(D))
+            if int(c.get("mlp_x0_mode", 0)) == 1:
+                self.mlp_resid_scale = nn.Parameter(torch.full((1,), 1.0))
+                self.mlp_x0_scale = nn.Parameter(torch.full((1,), 0.1))
+            else:
+                self.register_parameter("mlp_resid_scale", None)
+                self.register_parameter("mlp_x0_scale", None)
         else:
             self.w_gate = None
             self.w_up = None
             self.w_down = None
             self.register_parameter("mlp_layernorm", None)
             self.register_parameter("post_mlp_layernorm", None)
+            self.register_parameter("mlp_resid_scale", None)
+            self.register_parameter("mlp_x0_scale", None)
 
     def _make_beta_init(self) -> torch.Tensor:
         if self.g_u == 1:
@@ -906,6 +924,7 @@ class MHGAULayer(nn.Module):
             cos, sin, doc_keep, log_pos, sink_mask,
             self.H, self.KV, self.hd, self.r_dim, self.veg_dim,
             self.do_shift, self.use_holo, self.use_lexmix_v, self.eps,
+            self.k_ro_bias,
         )
         av = gau_varlen_attn(q, k, v, cu_seqlens, max_seqlen, self.window)
         x_mid = _POST(
@@ -914,7 +933,12 @@ class MHGAULayer(nn.Module):
             self.w_ctw0, self.b_ctw0, self.w_ctw1, self.b_ctw1, self.s_iso,
         )
         if self.mlp_dim > 0:
-            h_mlp = rms_norm(x_mid, self.mlp_layernorm, self.eps)
+            if self.mlp_x0_scale is not None:
+                dt_m = x_mid.dtype
+                x_mlp_in = x_mid * self.mlp_resid_scale.to(dt_m) + x0 * self.mlp_x0_scale.to(dt_m)
+            else:
+                x_mlp_in = x_mid
+            h_mlp = rms_norm(x_mlp_in, self.mlp_layernorm, self.eps)
             dt = h_mlp.dtype
             g = F.linear(h_mlp, self.w_gate.weight.to(dt))
             up = F.linear(h_mlp, self.w_up.weight.to(dt))
@@ -936,6 +960,7 @@ class MHGAU(nn.Module):
         self.layers = nn.ModuleList([MHGAULayer(c, i) for i in range(c["layers"])])
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
+        self.register_buffer("head_bias", torch.zeros(V, dtype=torch.float32), persistent=True)
         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
         self.register_buffer("surface_rows", None, persistent=False)
@@ -1041,6 +1066,8 @@ class MHGAU(nn.Module):
                 wk_v[q_sz:, blk.r_dim:, :].copy_(wq_v[q_sz:, blk.r_dim:, :])
             if blk.k_sink is not None:
                 blk.k_sink.zero_()
+            if blk.k_ro_bias is not None:
+                blk.k_ro_bias.zero_()
             if blk.w_ctw0 is not None:
                 blk.w_ctw0.copy_(
                     (torch.eye(blk.H, device=blk.w_ctw0.device, dtype=blk.w_ctw0.dtype) * blk.ctw0_diag_init).reshape(-1)
@@ -1056,6 +1083,10 @@ class MHGAU(nn.Module):
                     lin.weight.copy_(tn(lin.weight.shape) / math.sqrt(lin.weight.shape[1]))
                 blk.mlp_layernorm.fill_(1.0)
                 blk.post_mlp_layernorm.fill_(1.0)
+                if blk.mlp_resid_scale is not None:
+                    blk.mlp_resid_scale.fill_(1.0)
+                if blk.mlp_x0_scale is not None:
+                    blk.mlp_x0_scale.fill_(0.1)
         self._ws_dirty = True
 
     def _resolve_aux_masks(self, ids_flat, doc_keep, log_pos, sink_local):
@@ -1161,7 +1192,7 @@ class MHGAU(nn.Module):
                     None if direct_leaf else blk.w_k.weight,
                     blk.ve_gate, blk.q_norm, blk.k_norm,
                     blk.ss_gain, blk.rec_lin, blk.rec_log,
-                    blk.holo_logit, blk.holo_scale_q, blk.holo_scale_k, blk.atom_q, blk.atom_k, blk.k_sink,
+                    blk.holo_logit, blk.holo_scale_q, blk.holo_scale_k, blk.atom_q, blk.atom_k, blk.k_sink, blk.k_ro_bias,
                     holo_cs, cos, sin, dk_flat, lp_flat, sk_mask,
                     blk.layer_idx, blk.H, blk.KV, blk.g_u, blk.r_dim, blk.veg_dim,
                     blk.use_holo, blk.use_lexmix_v, direct_leaf, blk.eps,
@@ -1175,7 +1206,9 @@ class MHGAU(nn.Module):
                         W_o_l, None if direct_leaf else blk.w_o.weight,
                         blk.post_gau_layernorm,
                         x0, None,
-                        self._const_one, self._const_zero, None,
+                        blk.mlp_resid_scale if blk.mlp_resid_scale is not None else self._const_one,
+                        blk.mlp_x0_scale if blk.mlp_x0_scale is not None else self._const_zero,
+                        None,
                         blk.mlp_layernorm,
                         blk.H, blk.KV, blk.g_u, blk.use_ctw, False, direct_leaf, blk.eps,
                     )
@@ -1363,6 +1396,8 @@ class _M:
             self.eot_id = -1
         self._w_t_cache = None
         self._w_t_key = None
+        self._hb_cache = None
+        self._hb_key = None
         self._mm_fp32_out = None
 
     @property
@@ -1379,6 +1414,16 @@ class _M:
             self._w_t_cache = W_eff.to(dtype).t().contiguous()
             self._w_t_key = key
         return self._w_t_cache
+
+    def _get_head_bias(self):
+        hb = getattr(self.model, "head_bias", None)
+        if hb is None or hb.numel() == 0:
+            return None
+        key = (hb._version, hb.data_ptr(), hb.device)
+        if self._hb_key != key:
+            self._hb_key = key
+            self._hb_cache = hb.detach().float() if bool(hb.abs().max().item() > 0.0) else None
+        return self._hb_cache
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1413,6 +1458,7 @@ class _M:
             log_pos=log_pos, sink_local=sink_local,
         )
         W_t = self._get_head_t(h.dtype)
+        hb = self._get_head_bias()
         out = torch.empty((B * T, W_t.shape[1]), dtype=torch.float32, device=self.device)
         if self._mm_fp32_out is None:
             if h.is_cuda and h.dtype == torch.bfloat16:
@@ -1429,6 +1475,8 @@ class _M:
                 torch.mm(h[i:j], W_t, out=out[i:j], out_dtype=torch.float32)
             else:
                 out[i:j] = (h[i:j] @ W_t).float()
+            if hb is not None:
+                out[i:j].add_(hb)
         return out.view(B, T, -1)
 
 
@@ -1493,6 +1541,7 @@ class _EnsembleM:
                     log_pos=log_pos, sink_local=sink_local,
                 )
                 W_t = m._get_head_t(h.dtype)
+                hb = m._get_head_bias()
                 if m._mm_fp32_out is None:
                     if h.is_cuda and h.dtype == torch.bfloat16:
                         try:
@@ -1512,6 +1561,8 @@ class _EnsembleM:
                         torch.mm(h[i:j], W_t, out=b_view, out_dtype=torch.float32)
                     else:
                         b_view.copy_((h[i:j] @ W_t).float())
+                    if hb is not None:
+                        b_view.add_(hb)
                     if inv_t != 1.0:
                         b_view.mul_(inv_t)
                     lp = F.log_softmax(b_view, dim=-1)
@@ -1527,6 +1578,7 @@ class _EnsembleM:
         # P_hyb = (1 - beta_geo) * sum_k w_k P_k + beta_geo * softmax(sum_k w_k log P_k)
         h_list = []
         W_list = []
+        hb_list = []
         for k, m in enumerate(self.members):
             cos = m._rope[0].index_select(0, pos_ids)
             sin = m._rope[1].index_select(0, pos_ids)
@@ -1535,6 +1587,7 @@ class _EnsembleM:
                 log_pos=log_pos, sink_local=sink_local,
             )
             W_t = m._get_head_t(h.dtype)
+            hb = m._get_head_bias()
             if m._mm_fp32_out is None:
                 if h.is_cuda and h.dtype == torch.bfloat16:
                     try:
@@ -1546,6 +1599,7 @@ class _EnsembleM:
                     m._mm_fp32_out = False
             h_list.append(h)
             W_list.append(W_t)
+            hb_list.append(hb)
 
         use_lin = self.beta_geo < 1.0
         lin_buf = torch.empty((min(chunk, N), self.vocab), dtype=torch.float32, device=self.device) if use_lin else None
@@ -1562,10 +1616,13 @@ class _EnsembleM:
             for k, m in enumerate(self.members):
                 h_k = h_list[k]
                 W_t = W_list[k]
+                hb_k = hb_list[k]
                 if m._mm_fp32_out:
                     torch.mm(h_k[i:j], W_t, out=b_view, out_dtype=torch.float32)
                 else:
                     b_view.copy_((h_k[i:j] @ W_t).float())
+                if hb_k is not None:
+                    b_view.add_(hb_k)
                 inv_t = self.inv_temps[k]
                 if inv_t != 1.0:
                     b_view.mul_(inv_t)
@@ -1584,8 +1641,27 @@ class _EnsembleM:
                 acc[i:j].copy_(geo_lp)
             else:
                 torch.logaddexp(l_view + log_b_lin, geo_lp + log_b_geo, out=acc[i:j])
-        del h_list, W_list
+        del h_list, W_list, hb_list
         return acc.view(B, T, -1)
+
+
+def _load_mhgau_ckpt(mcfg: dict, weights_path: str, device) -> MHGAU:
+    dev = torch.device(device)
+    with torch.device("meta"):
+        m = MHGAU(mcfg, init_weights=False)
+    try:
+        sd = torch.load(weights_path, map_location=dev, weights_only=True)
+    except TypeError:
+        sd = torch.load(weights_path, map_location=dev)
+    if "head_bias" not in sd:
+        sd["head_bias"] = torch.zeros(int(mcfg["vocab"]), dtype=torch.float32, device=dev)
+    m.load_state_dict(sd, strict=True, assign=True)
+    m._const_one = torch.ones(1, dtype=torch.float32, device=dev)
+    m._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
+    m.eval()
+    if dev.type == "cuda":
+        m._refresh_packed_bf16()
+    return m
 
 
 def load(out_dir, device):
@@ -1603,10 +1679,7 @@ def load(out_dir, device):
     if ens_cfg and len(ens_cfg.get("members", [])) >= 2:
         members = []
         for mem in ens_cfg["members"]:
-            m_i = MHGAU(mem["model"]).to(device)
-            sd_i = torch.load(os.path.join(out_dir, mem["weights_file"]), map_location=device)
-            m_i.load_state_dict(sd_i)
-            m_i.eval()
+            m_i = _load_mhgau_ckpt(mem["model"], os.path.join(out_dir, mem["weights_file"]), device)
             members.append(_M(m_i, tok, device, mem["model"]["seq_len"]))
         weights = ens_cfg.get("weights", [1.0 / len(members)] * len(members))
         inv_temps = ens_cfg.get("inv_temps", [1.0] * len(members))
@@ -1614,8 +1687,5 @@ def load(out_dir, device):
         ctx = int(ens_cfg.get("seq_len", members[0].context))
         return _EnsembleM(members, weights, inv_temps, tok, device, ctx, beta_geo=beta_geo)
 
-    model = MHGAU(cfg["model"]).to(device)
-    sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device)
-    model.load_state_dict(sd)
-    model.eval()
+    model = _load_mhgau_ckpt(cfg["model"], os.path.join(out_dir, "model.pt"), device)
     return _M(model, tok, device, cfg["model"]["seq_len"])

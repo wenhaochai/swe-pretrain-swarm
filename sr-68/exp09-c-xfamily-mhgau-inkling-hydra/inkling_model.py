@@ -151,6 +151,8 @@ CONFIG = dict(
     ngram_dim=128,
     ngram_inject="source",
     ngram_init_std=0.02,
+    ngram_prime_offset=0,
+    full_attn_offset=5,
     lexmix_mode="none",
     lexmix_gate_dim=32,
     lexmix_gate_bias=-1.5,
@@ -1076,7 +1078,7 @@ class CausalNgramMemory(nn.Module):
     and `0.0` stateless/causal score diff.
     """
 
-    def __init__(self, vocab_size: int, orders: tuple, num_heads: int, num_rows: int, embed_dim: int):
+    def __init__(self, vocab_size: int, orders: tuple, num_heads: int, num_rows: int, embed_dim: int, prime_offset: int = 0):
         super().__init__()
         self.vocab_size = int(vocab_size)
         self.pad_id = int(vocab_size)
@@ -1086,7 +1088,8 @@ class CausalNgramMemory(nn.Module):
         assert self.embed_dim % self.num_heads == 0
         self.head_dim = self.embed_dim // self.num_heads
         total_tables = len(self.orders) * self.num_heads
-        primes = _distinct_primes_below(int(num_rows), total_tables)
+        p_off = max(0, int(prime_offset))
+        primes = _distinct_primes_below(int(num_rows), total_tables + p_off)[p_off:]
         self.table_sizes = tuple(primes)
         self.tables = nn.ModuleList([nn.Embedding(p, self.head_dim) for p in self.table_sizes])
 
@@ -1439,7 +1442,8 @@ class Block(nn.Module):
         D, H, KV, hd, I = c["hidden"], c["heads"], c["kv_heads"], c["head_dim"], c["inter"]
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         self.layer_idx = layer_idx
-        self.is_sliding = ((layer_idx + 1) % 6 != 0)
+        full_off = int(c.get("full_attn_offset", 5)) % 6
+        self.is_sliding = ((layer_idx % 6) != full_off)
         self.is_loop_layer = (int(c["loop_num_passes"]) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
@@ -1731,6 +1735,7 @@ class Inkling2Mini(nn.Module):
                 int(self.c.get("ngram_heads", 2)),
                 int(self.c.get("ngram_rows", 32768)),
                 int(self.c.get("ngram_dim", 128)),
+                prime_offset=int(self.c.get("ngram_prime_offset", 0)),
             )
             self.ngram_proj = nn.Linear(self.ngram_mem.output_dim, D, bias=False)
             self.extra_emb_params = [t.weight for t in self.ngram_mem.tables]
@@ -2107,6 +2112,8 @@ def prepare_bf16_eval(model: Inkling2Mini):
                 "o_gate_proj", "o_proj", "gate_proj", "up_proj", "down_proj",
             )
         )
+        if getattr(b, "ve_proj", None) is not None:
+            targets.append(b.ve_proj)
         if not b.is_sliding:
             targets.extend((b.k_sconv_proj, b.v_sconv_proj))
         if b.is_loop_layer:

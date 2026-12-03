@@ -1,4 +1,4 @@
-"""Cross-family sequential ensemble trainer (`MHGAU-24L` + `Inkling2-Hydra-24L`).
+"""Cross-family sequential ensemble trainer (`MHGAU-24L-exp10` + `18L` & `12Lx1280D` `Inkling2-Hydra`).
 
 Trains heterogeneous pure-static causal LMs sharing one `CopyTikTok` tokenizer
 (`V=32,768` + `SystemBodyMacro`) and one deterministic unseen-repo `/data/train`
@@ -33,15 +33,16 @@ def parse_args():
     ap.add_argument("--data", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--preset", type=str, default="k2_fast", choices=("k2_fast", "k3_6h"))
-    ap.add_argument("--target_train_wall", type=float, default=8400.0)
-    ap.add_argument("--m0_frac", type=float, default=0.47)
+    ap.add_argument("--preset", type=str, default="k3_6h", choices=("k2_fast", "k3_6h"))
+    ap.add_argument("--target_train_wall", type=float, default=20850.0)
+    ap.add_argument("--m0_frac", type=float, default=0.33)
     ap.add_argument("--holdout_docs", type=int, default=64)
-    # Inkling2-Hydra locked toggles (updated after 2-seed final confirmation)
-    ap.add_argument("--ink_layers", type=int, default=24)
+    # Inkling2-Hydra locked toggles (`nanotb/381` + `nanotb/386` + `SplitBand-FA3` + `ckpt=0`)
+    ap.add_argument("--ink_layers", type=int, default=18)
     ap.add_argument("--ink_hidden", type=int, default=1024)
-    ap.add_argument("--ink_mlp_dim", type=int, default=2560)
-    ap.add_argument("--ink_attn_res_block", type=int, default=6)
+    ap.add_argument("--ink_mlp_dim", type=int, default=3072)
+    ap.add_argument("--ink_attn_res_block", type=int, default=3)
+    ap.add_argument("--ink_full_attn_offset", type=int, default=3)
     ap.add_argument("--ink_ngram_mem", type=int, default=1)
     ap.add_argument("--ink_ngram_init_std", type=float, default=0.01)
     ap.add_argument("--ink_use_smear", type=int, default=1)
@@ -54,6 +55,11 @@ def parse_args():
     ap.add_argument("--ink_lexmix_gate_bias", type=float, default=-1.5)
     ap.add_argument("--ink_use_head_bias", type=int, default=1)
     ap.add_argument("--ink_head_bias_mass", type=float, default=8.0)
+    ap.add_argument("--ink_args_bias_repo_balance", type=int, default=1)
+    ap.add_argument("--ink_logit_softcap", type=str, default="asym23", choices=("none", "tanh30", "asym23"))
+    ap.add_argument("--ink_z_loss", type=float, default=2e-4)
+    ap.add_argument("--ink_stage3_double_batch", type=int, default=0)
+    ap.add_argument("--ink_stage3_grad_accum", type=int, default=1)
     # Smoke / local override args
     ap.add_argument("--smoke", type=int, default=0)
     ap.add_argument("--max_steps", type=int, default=0)
@@ -276,9 +282,9 @@ def main():
     total_budget = max(60.0, float(args.target_train_wall) - cal_reserve)
 
     if args.preset == "k3_6h":
-        b0 = total_budget * 0.34
+        b0 = total_budget * 0.33
         b1 = total_budget * 0.34
-        b2 = total_budget * 0.32
+        b2 = total_budget * 0.33
     else:
         b0 = total_budget * float(args.m0_frac)
         b1 = total_budget * (1.0 - float(args.m0_frac))
@@ -374,6 +380,7 @@ def main():
             "--kv_heads", str(2 if smoke else 4),
             "--head_dim", str(32 if smoke else 64),
             "--attn_res_block", str(3 if smoke else args.ink_attn_res_block),
+            "--full_attn_offset", str(int(args.ink_full_attn_offset)),
             "--loop_passes", "1",
             "--ngram_mem", str(int(args.ink_ngram_mem)),
             "--ngram_orders", "2,3",
@@ -382,6 +389,7 @@ def main():
             "--ngram_dim", str(32 if smoke else 128),
             "--ngram_inject", "source",
             "--ngram_init_std", str(args.ink_ngram_init_std),
+            "--ngram_prime_offset", "0",
             "--lexmix_mode", str(args.ink_lexmix_mode),
             "--lexmix_gate_dim", str(args.ink_lexmix_gate_dim),
             "--lexmix_gate_bias", str(args.ink_lexmix_gate_bias),
@@ -392,8 +400,13 @@ def main():
             "--mlp_down_radius", str(args.ink_mlp_down_radius),
             "--use_canon_q", "0",
             "--use_canon_mlp", "0",
+            "--logit_softcap", str(args.ink_logit_softcap),
+            "--z_loss", str(float(args.ink_z_loss)),
+            "--stage3_double_batch", str(int(args.ink_stage3_double_batch)),
+            "--stage3_grad_accum", str(int(args.ink_stage3_grad_accum)),
             "--use_head_bias", str(int(args.ink_use_head_bias)),
             "--head_bias_mass", str(float(args.ink_head_bias_mass)),
+            "--args_bias_repo_balance", str(int(args.ink_args_bias_repo_balance)),
             "--cal_head_temp", "0",
             "--extra_curated", str(0 if smoke else 1),
             "--target_train_wall", str(round(b1_eff, 1)),
@@ -421,7 +434,7 @@ def main():
         if use_ddp and dist.is_initialized():
             dist.barrier()
 
-        # Optional Member 2 for K=3 6h preset (Wide 18L Inkling2-Hydra D=1280)
+        # Optional Member 2 for K=3 6h preset (Fast Wide 12L Inkling2-Hydra(2,3,4) D=1280, ckpt=0 + disjoint primes)
         member_cfgs = [("mhgau", "member_0.pt", "member_0.json"), ("inkling2", "member_1.pt", "member_1.json")]
         if args.preset == "k3_6h":
             elapsed_m1 = time.perf_counter() - t0
@@ -438,21 +451,23 @@ def main():
                 "--holdout_docs", str(args.holdout_docs),
                 "--seq_len", str(256 if smoke else args.seq_len),
                 "--batch", str(2 if smoke else args.batch),
-                "--layers", str(6 if smoke else 18),
+                "--layers", str(6 if smoke else 12),
                 "--hidden", str(128 if smoke else 1280),
-                "--mlp_dim", str(256 if smoke else 3072),
+                "--mlp_dim", str(256 if smoke else 3584),
                 "--heads", str(4 if smoke else 20),
                 "--kv_heads", str(2 if smoke else 4),
                 "--head_dim", str(32 if smoke else 64),
-                "--attn_res_block", str(3 if smoke else 6),
+                "--attn_res_block", str(3 if smoke else args.ink_attn_res_block),
+                "--full_attn_offset", str(int(args.ink_full_attn_offset)),
                 "--loop_passes", "1",
                 "--ngram_mem", str(int(args.ink_ngram_mem)),
-                "--ngram_orders", "2,3",
+                "--ngram_orders", "2,3,4",
                 "--ngram_heads", "2",
                 "--ngram_rows", str(1024 if smoke else 32768),
                 "--ngram_dim", str(32 if smoke else 128),
                 "--ngram_inject", "source",
                 "--ngram_init_std", str(args.ink_ngram_init_std),
+                "--ngram_prime_offset", "8",
                 "--lexmix_mode", str(args.ink_lexmix_mode),
                 "--lexmix_gate_dim", str(args.ink_lexmix_gate_dim),
                 "--lexmix_gate_bias", str(args.ink_lexmix_gate_bias),
@@ -463,8 +478,13 @@ def main():
                 "--mlp_down_radius", str(args.ink_mlp_down_radius),
                 "--use_canon_q", "0",
                 "--use_canon_mlp", "0",
+                "--logit_softcap", str(args.ink_logit_softcap),
+                "--z_loss", str(float(args.ink_z_loss)),
+                "--stage3_double_batch", str(int(args.ink_stage3_double_batch)),
+                "--stage3_grad_accum", str(int(args.ink_stage3_grad_accum)),
                 "--use_head_bias", str(int(args.ink_use_head_bias)),
                 "--head_bias_mass", str(float(args.ink_head_bias_mass)),
+                "--args_bias_repo_balance", str(int(args.ink_args_bias_repo_balance)),
                 "--cal_head_temp", "0",
                 "--extra_curated", str(0 if smoke else 1),
                 "--target_train_wall", str(round(b2_eff, 1)),
@@ -482,7 +502,7 @@ def main():
             elif args.max_steps > 0:
                 argv_m2 += ["--max_steps", str(args.max_steps)]
             if rank == 0:
-                print(f"[xfamily] === Member 2: Inkling2-Hydra-Wide18 (budget={b2_eff:.1f}s) ===", flush=True)
+                print(f"[xfamily] === Member 2: Inkling2-Hydra-Wide12 (budget={b2_eff:.1f}s) ===", flush=True)
             TI._run_main(argv_m2)
             member_cfgs.append(("inkling2", "member_2.pt", "member_2.json"))
             gc.collect()
