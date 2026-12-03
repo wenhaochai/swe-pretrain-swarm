@@ -1,0 +1,1 @@
+{"kind": "interpreter-replay-no-timing", "n": 9, "d": 17, "rows": [{"signature": [1, 1, "fp32", 3], "exact_elements": 476}, {"signature": [1, 3, "bf16", 1], "exact_elements": 816}]}
