@@ -18,8 +18,8 @@ def fit(base,feature,y,lo,hi):
     return (lo+hi)/2
 
 
-def run(seed):
-    data=S.build_windows(replication_panel=True)
+def run(seed, *, independent_panel=False):
+    data=S.build_windows(replication_panel=not independent_panel,independent_panel=independent_panel)
     def report(net,data):
         net.eval(); pb=data['pb_lens']
         x,y,n=targets(net,data['cal'],pb)
