@@ -1,10 +1,10 @@
 {
-  "status": "submitted ([A][60m] <=3600s pure-static Unlooped 18L x 1p block=3 Boundary-Full32K [3,9,15] Inkling 2 Mini + <eos>-Isolated Boundary MSAR-12 + Frozen ArgsOnly-LSE0 + SublayerScale + LexSym + SplitBand-FA3 + DualSurface + Trajectory-DSIR + SystemBodyMacro + Re-Origined PEMA)",
+  "status": "completed (nanotb/400: ok=true, dev_bpb_tool_args=0.147619, dev_bpb=0.150051, reply=0.274490, tool_call=0.132958, total_seconds=3527.02s [train=3481.37s, score=45.63s], 4345 steps, 763.9ms/step, #1 exact-1024-tap Inkling 2 Mini)",
   "group": "A",
   "setup": "60m",
   "submission_sha256": "fa06c15d412f782e9ecd2bc02545130bc8eab35363dfd75e5b0a6fa946667595",
-  "dev_bpb_tool_args": null,
-  "dev_bpb": null,
+  "dev_bpb_tool_args": 0.14761930626031386,
+  "dev_bpb": 0.1500506309934137,
   "closest": "sr-07/exp06-a-inkling2-unloop24-block6-splitfa-60m@230d4949",
   "claim_issue": "d6a64d0",
   "literature_issue": "d6a64d0",
