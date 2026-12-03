@@ -1,5 +1,5 @@
-- Branch: sr-58/data-v2-control15 (Data Track v2 15m reference control on /opt/start/data_ref/ v2)
-- Hypothesis: Establish exact paired-seed 15m baseline on frozen 12L Inkling 2 Mini v2 (budget=900s, target_train_wall=805s) per 16:25 UTC directive.
-- Active job: Submitting `data_v2_control15.tar.gz` (`sha256=42a7e260`, budget=900s); Job 5 (`data-v1-control15`) queued earlier on v1.
-- Key findings: ExtraWindowStream in-process threads cause 433->618ms/step GIL slowdown; single-core metadata scan takes ~158s; /data/dev is 100% resolved=1 Python.
-- Next step: Build & verify sr-58/data-v2-proc-extra15 (zero-GIL process-isolated ExtraWindowStream + parallel multi-member gzip metadata scan).
+- Branch: `sr-58/data-v2-exp1-offpath15` (pure off-critical-path + mechanical pipeline fixes on `data_ref v2`, 12/12 frozen files SHA256-identical).
+- Hypothesis: Moving `ExtraWindowStream` into a torch-free `memfd` SPSC subprocess + 32K prefill + rank-synced RNG + `_pad_tail_2048` fix + non-skipping cursor + `PackedBytes.raw_bytes` reclaims `618->433ms/step` GIL overhead with zero confounders.
+- Active/staged jobs: Job 5 (`data-v1-control15`) queued; `bu4bbt7li` auto-submits `data_v2_control15.tar.gz` (`42a7e260`) on completion; next is `data_v2_exp1_offpath15.tar.gz` (`5a34962e`, 900s, `target_train_wall=805s`).
+- Verified: Bit-exact worker/tagger parity (32 docs), `166.6us` memfd pop (`0B` `/dev/shm`, `1.46x` less parent GIL), 2-rank Gloo DDP smoke, isolated `python3 -I` `torch.inference_mode()` scorer (`0.00` causal/state), `judge.check_submission==None`.
+- Next step: Design, CPU-validate, and stage `sr-58/data-v2-exp2-b5-argdensity15` (high-arg-density `extra/b5`+`extra/a` schema-matched mixture + resolved=1 Phase-2 cooldown) on top of `exp1`.

@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "5a34962ea217c193b5e1386eefe87d7af65f8896b325d46d556bce878ca3aa96",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "budget_seconds": 900,
+  "base": "sr-58/data-v2-control15@8a5ca847 (/opt/start/data_ref v2, 12L x 1024D faithful Inkling 2 Mini + nanotb/463 kernels)",
+  "new": "Pure off-critical-path + mechanical data-pipeline fixes on data_ref v2 (zero trunk/kernel/opt/hyperparameter/mixture confounders): (1) Zero-GIL torch-free standalone subprocess ExtraWindowStream over anonymous Linux memfd SPSC 48-slot ring buffer (~9 MiB/rank RAM, 0 bytes in /dev/shm or /tmp, 166.6us mean pop latency, 1.46x faster parent Python under active 2-worker streaming); (2) Stage-1 32K startup prefill + rank-synchronized Bernoulli should_use_extra RNG eliminating inter-rank DDP attention straggler skew; (3) _pad_tail_2048 consecutive-EOS varlen bugfix in extra_stream.py; (4) Non-skipping StageLoader primary cursor + /tmp-first _pick_retok_dir + PyArrow PackedBytes.raw_bytes in ToolArgsTokenTagger.",
+  "notes": "12/12 frozen trunk/kernel/opt/eval files SHA256-identical to /opt/start/data_ref. Verified: bit-exact ToolArgsTokenTagger & standalone worker parity on 32 real primary+extra docs, 6x32K memfd subprocess window parity (0B /dev/shm, no libtorch, 0 leaked PIDs), 2-rank Gloo DDP E2E smoke with active extra_stream (pop=4, clean destroy_process_group), isolated python3 -I spec_from_file_location + torch.inference_mode() 5-gate scorer (causal=0.00, state=0.00), and nanotb.judge.check_submission==None.",
+  "job": null,
+  "status": "staged"
+}
