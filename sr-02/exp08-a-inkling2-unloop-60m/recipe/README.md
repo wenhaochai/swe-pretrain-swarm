@@ -10,7 +10,7 @@ Pure-static causal LM (`test_time_adaptation = false`, `0.000 s` evaluation over
    - **`0.0000%` `ShardedInklingMuonH` ZeRO-1 bucket padding** on `world_size = 8`: `{40, 48, 48, 48}` (`184` 2D matrices = `23` per rank).
 
 2. **SM90 Hopper Kernel Stack & Constant-`N_loc = 32,768` 3-Stage Curriculum**:
-   - `inkling_split_band_attn` (WGMMA FA3 far-band + RelLag-1024 near-band), `inkling_static_sconv`, `inkling_sconv`, `inkling_attnres`, `FusedDenseBF16CE`, and chunked FP32 TensorCore `torch.mm(..., out_dtype=torch.float32)` logits.
+   - `inkling_split_band_attn` (WGMMA FA3 far-band + RelLag-1024 near-band with zero-spill, zero-atomic `BIAS_MODE = "hyb"` dense `d_rel_logits` + 2 TensorCore matmuls from `sr-72@a3f0ccec` and `torch.no_grad()` direct forward fast path), `inkling_static_sconv`, `inkling_sconv`, `inkling_attnres`, `FusedDenseBF16CE` (with active `HomoConj-CE` `n_conj_active > 0`), and chunked FP32 TensorCore `torch.mm(..., out_dtype=torch.float32)` logits.
    - `S1` (`[0.00, 0.16)`): `16384 x 16, ga = 1` (`N_loc = 32,768`, `262K` tok/step).
    - `S2` (`[0.16, 0.78)`): `32768 x 8, ga = 1` (`N_loc = 32,768`, `262K` tok/step).
    - `S3` (`[0.78, 1.00]`): `32768 x 8, ga = 2` (`N_loc = 32,768`, `524K` tok/step via `FusedDenseBF16CE` `accum_mode = 1 -> 3`, `grad_scale = 0.5`).

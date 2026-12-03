@@ -137,10 +137,11 @@ def _fwd_kernel(Q, K, V, R, P, SINK, DS, KVLO, OUT, LSE,
 
 
 @triton.jit
-def _bwd_dq_kernel(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
-                   sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale, n_slots,
+def _bwd_dq_kernel(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS, DRL,
+                   sqn, sqh, skn, skh, srn, srh, ssn, sdn, sdh, N, sm_scale, n_slots,
                    GQA: tl.constexpr, HD: tl.constexpr, DR: tl.constexpr, REL: tl.constexpr, WINDOW: tl.constexpr,
-                   IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr):
+                   IS_SLIDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, LAGW: tl.constexpr,
+                   DENSE_DRL: tl.constexpr = False):
     pid_m = tl.program_id(0)
     pid_h = tl.program_id(1)
     kvh = pid_h // GQA
@@ -156,11 +157,12 @@ def _bwd_dq_kernel(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
     lse = tl.load(LSE + offs_m.to(tl.int64) * ssn + pid_h, mask=mask_m, other=0.0)
     delta = tl.load(DELTA + offs_m.to(tl.int64) * ssn + pid_h, mask=mask_m, other=0.0)
     dq = tl.zeros([BM, HD], dtype=tl.float32)
-    dr = tl.zeros([BM, DR], dtype=tl.float32)
-    inv = tl.arange(0, BM)[:, None] + (BN - 1) - tl.arange(0, LAGW)[None, :]
-    inv_ok = (inv >= 0) & (inv < BN)
-    inv_c = tl.minimum(tl.maximum(inv, 0), BN - 1)
-    slot = (pid_m * tl.num_programs(1) + pid_h) % n_slots
+    if not DENSE_DRL:
+        dr = tl.zeros([BM, DR], dtype=tl.float32)
+        inv = tl.arange(0, BM)[:, None] + (BN - 1) - tl.arange(0, LAGW)[None, :]
+        inv_ok = (inv >= 0) & (inv < BN)
+        inv_c = tl.minimum(tl.maximum(inv, 0), BN - 1)
+        slot = (pid_m * tl.num_programs(1) + pid_h) % n_slots
     lo = tl.load(KVLO + pid_m)
     hi = tl.minimum(N, m0 + BM)
     for n0 in range(lo, hi, BN):
@@ -180,21 +182,26 @@ def _bwd_dq_kernel(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
             p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
             ds = p * (dp - delta[:, None])
             dq += tl.dot(ds.to(k.dtype), k)
-            dsb = tl.where(dist < REL, ds, 0.0)
-            dt = tl.where(inv_ok & pm[None, :], tl.gather(dsb, inv_c, axis=1), 0.0)
-            dtc = dt.to(r.dtype)
-            dr += tl.dot(dtc, tl.trans(pseg.to(r.dtype)))
-            dpseg = tl.dot(tl.trans(r), dtc)
-            lag = m0 - n0 - (BN - 1) + tl.arange(0, LAGW)
-            tl.atomic_add(DPS + slot * (REL * DR) + lag[None, :] * DR + offs_c[:, None], dpseg, mask=pm[None, :])
+            if DENSE_DRL:
+                rl_off = offs_m[:, None].to(tl.int64) * sdn + pid_h * sdh + tl.minimum(tl.maximum(dist, 0), REL - 1)
+                tl.store(DRL + rl_off, ds.to(DRL.dtype.element_ty), mask=valid & (dist < REL))
+            else:
+                dsb = tl.where(dist < REL, ds, 0.0)
+                dt = tl.where(inv_ok & pm[None, :], tl.gather(dsb, inv_c, axis=1), 0.0)
+                dtc = dt.to(r.dtype)
+                dr += tl.dot(dtc, tl.trans(pseg.to(r.dtype)))
+                dpseg = tl.dot(tl.trans(r), dtc)
+                lag = m0 - n0 - (BN - 1) + tl.arange(0, LAGW)
+                tl.atomic_add(DPS + slot * (REL * DR) + lag[None, :] * DR + offs_c[:, None], dpseg, mask=pm[None, :])
         else:
             p = tl.where(valid, tl.exp(qk - lse[:, None]), 0.0)
             ds = p * (dp - delta[:, None])
             dq += tl.dot(ds.to(k.dtype), k)
     tl.store(DQ + offs_m[:, None].to(tl.int64) * sqn + pid_h * sqh + offs_d[None, :], (dq * sm_scale).to(q.dtype),
              mask=mask_m[:, None])
-    tl.store(DR_OUT + offs_m[:, None].to(tl.int64) * srn + pid_h * srh + offs_c[None, :], dr.to(r.dtype),
-             mask=mask_m[:, None])
+    if not DENSE_DRL:
+        tl.store(DR_OUT + offs_m[:, None].to(tl.int64) * srn + pid_h * srh + offs_c[None, :], dr.to(r.dtype),
+                 mask=mask_m[:, None])
 
 
 @triton.jit
@@ -373,6 +380,7 @@ class SplitBandInklingAttn(torch.autograd.Function):
     FWD_TILE = (64, 64, 8, 2)
     BWD_TILE = (32, 64, 8, 2)
     N_SLOTS = 64
+    BIAS_MODE = "hyb"  # "hyb" (zero-atomic dense d_rel_logits + 2 cuBLAS matmuls) or "tile" (64-slot atomic_add)
 
     @staticmethod
     def _get_step_meta(doc_start, doc_end, N: int, is_sliding: bool, window: int, rel_ext: int, need_bwd: bool):
@@ -403,8 +411,8 @@ class SplitBandInklingAttn(torch.autograd.Function):
         return kv_lo_fwd, kv_lo_bwd, q_hi_bwd, far_pack
 
     @staticmethod
-    def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
-                rel_ext: int):
+    def _run_fwd(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
+                 rel_ext: int):
         q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
         r = rel_states.to(q.dtype).contiguous()
         P = rel_proj_w.float().contiguous()
@@ -413,7 +421,7 @@ class SplitBandInklingAttn(torch.autograd.Function):
         KV, DR = k.shape[1], r.shape[-1]
         sm_scale = HD ** -0.5
         near_win = window if is_sliding else rel_ext
-        need_bwd = any(ctx.needs_input_grad[:6])
+        need_bwd = (ctx is not None) and any(ctx.needs_input_grad[:6])
 
         kv_lo_fwd, kv_lo_bwd, q_hi_bwd, far_pack = SplitBandInklingAttn._get_step_meta(
             doc_start, doc_end, N, is_sliding, window, rel_ext, need_bwd
@@ -476,7 +484,7 @@ class SplitBandInklingAttn(torch.autograd.Function):
         w_far = torch.exp(lse_far - lse_sub).unsqueeze(-1)
         out_sub = (w_near * out_near_sub + w_far * out_far.float()).to(q.dtype)
 
-        out = out_near.clone()
+        out = out_near.clone() if need_bwd else out_near
         out.index_copy_(0, far_q_idx, out_sub)
 
         if need_bwd:
@@ -490,6 +498,13 @@ class SplitBandInklingAttn(torch.autograd.Function):
             ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, max_far, far_mode)
             ctx.tile = SplitBandInklingAttn.BWD_TILE
         return out
+
+    @staticmethod
+    def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
+                rel_ext: int):
+        return SplitBandInklingAttn._run_fwd(
+            ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext
+        )
 
     @staticmethod
     def backward(ctx, dout):
@@ -512,23 +527,35 @@ class SplitBandInklingAttn(torch.autograd.Function):
         delta = (do.float() * out.float()).sum(-1).contiguous()
         dsinks = -torch.exp(sinks_f - lse) * delta
         dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
-        dr = torch.empty_like(r)
-        dps = torch.zeros((NS, rel_ext, DR), dtype=torch.float32, device=q.device)
+        dense_drl = SplitBandInklingAttn.BIAS_MODE == "hyb"
+        if dense_drl:
+            dr = q  # unused pointer placeholder
+            dps = P  # unused pointer placeholder
+            drl = torch.zeros((N, H, rel_ext), dtype=r.dtype, device=q.device)
+        else:
+            dr = torch.empty_like(r)
+            dps = torch.zeros((NS, rel_ext, DR), dtype=torch.float32, device=q.device)
+            drl = r  # unused pointer placeholder
         common = dict(
             GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=near_win, IS_SLIDING=True,
             BM=BM, BN=BN, LAGW=LAGW, num_warps=NW, num_stages=NST,
         )
         _bwd_dq_kernel[(triton.cdiv(N, BM), H)](
-            q, k, v, r, P, do, lse, delta, doc_start, kv_lo_bwd, dq, dr, dps,
+            q, k, v, r, P, do, lse, delta, doc_start, kv_lo_bwd, dq, dr, dps, drl,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
-            N, sm_scale, NS, **common,
+            drl.stride(0), drl.stride(1), N, sm_scale, NS, DENSE_DRL=dense_drl, **common,
         )
         _bwd_dkv_kernel[(triton.cdiv(N, BN), KV)](
             q, k, v, r, P, do, lse, delta, doc_end, q_hi_bwd, dk, dv,
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
             N, sm_scale, **common,
         )
-        dP = dps.sum(0).to(p_dtype)
+        if dense_drl:
+            dr = torch.matmul(drl, P.to(drl.dtype))
+            dP = torch.matmul(drl.reshape(-1, rel_ext).t(), r.reshape(-1, DR)).float().to(p_dtype)
+            del drl
+        else:
+            dP = dps.sum(0).to(p_dtype)
 
         if ctx.has_far:
             q_far = q.index_select(0, far_q_idx).contiguous()
@@ -567,6 +594,10 @@ class SplitBandInklingAttn(torch.autograd.Function):
 
 
 def inkling_split_band_attn(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext):
+    if not torch.is_grad_enabled():
+        return SplitBandInklingAttn._run_fwd(
+            None, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext
+        )
     return SplitBandInklingAttn.apply(
         q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext
     )

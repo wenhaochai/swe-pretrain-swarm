@@ -343,7 +343,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
     phi_train = np.full(vocab_size, -1, dtype=np.int64)
     bij_lut = np.full(vocab_size, -1, dtype=np.int64)
     canon_lut = np.arange(vocab_size, dtype=np.int64)
-    stats = {"n_bij_pairs": 0, "n_sec_escape": 0, "n_gutter_trans": 0}
+    stats = {"n_bij_pairs": 0, "n_sec_escape": 0, "n_gutter_trans": 0, "n_conj_active": 0}
     if not isinstance(tok, CopyTikTok):
         return phi_train, bij_lut, canon_lut, stats
 
@@ -398,6 +398,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
     stats["n_bij_pairs"] = n_bij
     stats["n_sec_escape"] = n_sec
     stats["n_gutter_trans"] = n_gut
+    stats["n_conj_active"] = int((phi_train >= 0).sum())
     return phi_train, bij_lut, canon_lut, stats
 
 
@@ -834,7 +835,7 @@ class _InklingTritonAttn(torch.autograd.Function):
         dk = torch.empty_like(k)
         dv = torch.empty_like(v)
 
-        BLOCK_M, BLOCK_N = 64, 64
+        BLOCK_M, BLOCK_N = 32, 64
         _inkling_attn_bwd_dq_drel_kernel[(triton.cdiv(N, BLOCK_M), H)](
             q, k, v, rel_logits, do, lse, delta,
             doc_start,
@@ -848,7 +849,7 @@ class _InklingTritonAttn(torch.autograd.Function):
             GQA_GROUPS=gqa_groups, HD=HD,
             REL_EXTENT=ctx.rel_ext, WINDOW=ctx.window, IS_SLIDING=ctx.is_sliding,
             BLOCK_M=BLOCK_M, BLOCK_N=BLOCK_N,
-            num_warps=4, num_stages=2,
+            num_warps=8, num_stages=2,
         )
         _inkling_attn_bwd_dkv_kernel[(triton.cdiv(N, BLOCK_N), KV)](
             q, k, v, rel_logits, do, lse, delta,
