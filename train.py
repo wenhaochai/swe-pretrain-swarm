@@ -3285,6 +3285,10 @@ def _run_main():
         if device.type == "cuda":
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
+            try:
+                torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
+            except Exception:
+                pass
 
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
@@ -4817,6 +4821,11 @@ def _run_main():
                 del mtp_mod, mtp_opt
             if is_inkling:
                 M.reset_inkling_compiled()
+            if device.type == "cuda" and n_members > 1:
+                try:
+                    torch._dynamo.reset()
+                except Exception:
+                    pass
             gc.collect()
             if device.type == "cuda":
                 torch.cuda.empty_cache()

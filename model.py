@@ -803,12 +803,31 @@ def sconv_keep_masks(doc_keep, taps: int):
     return keeps
 
 
-def kv_short_conv(x, w, keeps):
+def doc_start_from_keep(doc_keep: torch.Tensor) -> torch.Tensor:
+    """Compute int32[N] document-start index per token from bool doc_keep (False at doc starts)."""
+    dk = doc_keep.reshape(-1)
+    N = dk.shape[0]
+    if N == 0:
+        return dk.new_zeros(0, dtype=torch.int32)
+    starts = (~dk).clone()
+    starts[0] = True
+    pos_starts = torch.nonzero(starts).reshape(-1)
+    seg_id = torch.cumsum(starts.to(torch.long), dim=0) - 1
+    return pos_starts[seg_id].to(torch.int32).contiguous()
+
+
+def kv_short_conv(x, w, keeps, doc_start=None):
     """Doc-isolated causal depthwise short conv on attention K or V (Inkling 2 sconv, zero-init residual form):
-    y_t = x_t + sum_j w_j * x_{t-j}; lags never cross a document start, so y_t depends only on x_{<=t}."""
+    y_t = x_t + sum_j w_j * x_{t-j}; lags never cross a document start, so y_t depends only on x_{<=t}.
+    Uses zero-compile SM90 Triton `canon_sconv_triton` for 3-tap conv (~33 GiB VRAM saved on 24L MHGAU!)."""
     N = x.shape[0]
     if N == 0:
         return x
+    if len(keeps) == 3 and doc_start is not None:
+        C = x.numel() // N
+        w4 = torch.cat([w.new_zeros(1, C), w.reshape(3, C)], dim=0).unsqueeze(1)
+        y = canon_sconv_triton(x.reshape(N, C).contiguous(), w4, doc_start)
+        return y.view_as(x)
     xf = x.reshape(N, -1).float()
     C = xf.shape[1]
     wv = w.view(len(keeps), C).float()
@@ -993,10 +1012,11 @@ class MHGAULayer(nn.Module):
         k_att, v_att = k, v
         if self.k_conv is not None or self.v_conv is not None:
             keeps = sconv_keep_masks(doc_keep, self.sconv_taps)
+            ds_kv = doc_start_from_keep(doc_keep) if self.sconv_taps == 3 else None
             if self.k_conv is not None:
-                k_att = _KVCONV(k, self.k_conv, keeps)
+                k_att = _KVCONV(k, self.k_conv, keeps, ds_kv)
             if self.v_conv is not None:
-                v_att = _KVCONV(v, self.v_conv, keeps)
+                v_att = _KVCONV(v, self.v_conv, keeps, ds_kv)
         av = gau_varlen_attn(q, k_att, v_att, cu_seqlens, max_seqlen, self.window)
         x_mid = _POST(
             x, u, av, v, self.diag_beta, self.w_o.weight,
@@ -1245,11 +1265,9 @@ class MHGAU(nn.Module):
                 b0.resid_scale, b0.x0_scale, None,
                 b0.input_layernorm, b0.eps,
             )
-            sc_keeps = (
-                sconv_keep_masks(dk_flat, b0.sconv_taps)
-                if any(b.k_conv is not None or b.v_conv is not None for b in self.layers)
-                else None
-            )
+            has_kv_sconv = any(b.k_conv is not None or b.v_conv is not None for b in self.layers)
+            sc_keeps = sconv_keep_masks(dk_flat, b0.sconv_taps) if has_kv_sconv else None
+            sc_doc_start = doc_start_from_keep(dk_flat) if (has_kv_sconv and b0.sconv_taps == 3) else None
 
             for i, blk in enumerate(self.layers):
                 sk_mask = sink_global if blk.window < 0 else sink_loc
@@ -1277,8 +1295,8 @@ class MHGAU(nn.Module):
                     blk.layer_idx, blk.H, blk.KV, blk.g_u, blk.r_dim, blk.veg_dim,
                     blk.use_holo, blk.use_lexmix_v, direct_leaf, blk.eps,
                 )
-                k_att = _KVCONV(k, blk.k_conv, sc_keeps) if blk.k_conv is not None else k
-                v_att = _KVCONV(v, blk.v_conv, sc_keeps) if blk.v_conv is not None else v
+                k_att = _KVCONV(k, blk.k_conv, sc_keeps, sc_doc_start) if blk.k_conv is not None else k
+                v_att = _KVCONV(v, blk.v_conv, sc_keeps, sc_doc_start) if blk.v_conv is not None else v
                 av = gau_varlen_attn(q, k_att, v_att, cu_seqlens, max_seqlen, blk.window)
 
                 if blk.mlp_dim > 0:
