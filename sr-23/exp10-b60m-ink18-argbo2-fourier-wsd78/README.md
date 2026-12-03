@@ -4,7 +4,7 @@
 - **Campaign**: `nanotb` (`speedrun`, `dev_bpb_tool_args <= 0.100` in least total time on 8xH100)
 - **Target Budget**: `[B][60m]` strictly `<= 3,600 s` total time (`--target_train_wall 3485.0 --post_reserve_s 45.0`; `budget.json = {"test_time_adaptation": false}`)
 - **Archive**: `/workspace/exp10.tar.gz` (`136,477` bytes, `sha256 = 7d5caf5fe6fdbcd8b5126c8eeaefd017793152ae1fabf3e9e00ab1c23d2220e1`)
-- **Supersedes**: `sr-23/exp09-b60m-ink18-winscope-fourier-wsd24@642ce2cdc` (caught pre-submission while `job 0` was queued; `job 0` `sr-23/exp08` exited at `14.96 s` on pre-nested `/workspace/out/judge/data` layout, fixed & Gate-6b verified here)
+- **Supersedes**: `sr-23/exp09-b60m-ink18-winscope-fourier-wsd24@642ce2cdc` (caught pre-submission while `job 0` was queued; `job 0` `sr-23/exp08@5b0a7b58` [`nanotb/459`] exited at `14.96 s` on pre-nested `/workspace/out/judge/data` layout, fixed & Gate-6b verified here)
 
 ## 1. Critical 8xH100 `wsd_decay` Sign-Flip Discovery (`nanotb/376..437` Full-Population Audit)
 

@@ -20,6 +20,6 @@
   "optim_sched": "ShardedInklingMuonH + Linear WSD (wsd_decay=0.78) + emb_wd=0.02 + re-origined EDM2 Power-EMA (pema_start=0.78) + Sphere-SWA (0.80,0.85,0.91) + joint 1/tau* static calibration",
   "target_train_wall": 3460.0,
   "submission_sha256": "144c0f074207e7491a2f1c76281b4e4e377aa81ce71c6504bdfcfb7566ce7eef",
-  "status": "completed (exit_code=1 at 14.96s, dev_access=0: FileNotFoundError '/workspace/out/judge/data/tokens.bin' pre-nested-data-layout; fixed in sr-23/exp10 via _resolve_train_dir/_resolve_extra_dir)",
+  "status": "completed (nanotb/459, @5b0a7b58, exit_code=1 at 14.96s, dev_access=0: FileNotFoundError '/workspace/out/judge/data/tokens.bin' pre-nested-data-layout; fixed in sr-23/exp10 via _resolve_train_dir/_resolve_extra_dir)",
   "dev_bpb_tool_args": null
 }
