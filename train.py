@@ -2249,6 +2249,10 @@ class StageLoader:
         self._init_ep_step = self.ep_step
         self._prim_slots_consumed = 0
         self._slot_prim_count = [0] * self.RING_DEPTH
+        self._batches_popped = 0
+        self._p_lock = threading.Lock()
+        _init_p_ex = float(getattr(extra_stream, "_p_extra", 0.0)) if extra_stream is not None else 0.0
+        self._p_sched = collections.deque([(0, _init_p_ex)])
 
         self._pin = torch.cuda.is_available()
         self._slots = []
@@ -2344,6 +2348,14 @@ class StageLoader:
             self._thr.join(timeout=5.0)
             self._thr = None
 
+    def set_extra_prob(self, p: float) -> None:
+        p_f = float(p)
+        eff_ord = self._batches_popped + self.RING_DEPTH + 1
+        with self._p_lock:
+            if self._p_sched and self._p_sched[-1][1] == p_f:
+                return
+            self._p_sched.append((eff_ord, p_f))
+
     def _run(self):
         ep = self._cur_ep
         prim_c = self.ep_step * self.bl
@@ -2351,6 +2363,8 @@ class StageLoader:
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
         elig_2d = np.empty((self.bl, T), dtype=bool)
+        batch_ord = 0
+        stage_salt = (self.data_seed * 1315423911 + int(T) * 1000003) & 0xFFFFFFFFFFFFFFFF
         try:
             while not self._stop_evt.is_set():
                 slot_idx = None
@@ -2364,10 +2378,18 @@ class StageLoader:
                     break
 
                 self._load_epoch(ep)
+                cur_batch_ord = batch_ord
+                batch_ord += 1
+                with self._p_lock:
+                    while len(self._p_sched) > 1 and self._p_sched[1][0] <= cur_batch_ord:
+                        self._p_sched.popleft()
+                    cur_p_ex = self._p_sched[0][1]
                 prim_in_batch = 0
                 for j in range(self.bl):
                     w_extra = None
-                    if self.extra_stream is not None and self.extra_stream.should_use_extra():
+                    if self.extra_stream is not None and self.extra_stream.should_use_extra(
+                        stage_salt + cur_batch_ord * self.bl + j, cur_p_ex
+                    ):
                         w_extra = self.extra_stream.try_pop_window(T)
                     if w_extra is not None:
                         ids_1d, cats_1d, elig_1d = w_extra
@@ -2426,6 +2448,7 @@ class StageLoader:
         if isinstance(item, BaseException):
             raise item
         slot_idx, cu_len, mx = item
+        self._batches_popped += 1
         self._prim_slots_consumed += self._slot_prim_count[slot_idx]
         sl = self._slots[slot_idx]
         if device.type == "cuda":
@@ -4417,6 +4440,7 @@ def _run_main():
                         ex_a0 = float(args.extra_anneal_start)
                         ex_a1 = max(ex_a0 + 1e-4, float(args.extra_anneal_end))
                         if t_sync_frac >= ex_a1:
+                            loader.set_extra_prob(0.0)
                             extra_stream.set_prob(0.0)
                             extra_stream.stop()
                             extra_stopped = True
@@ -4427,16 +4451,22 @@ def _run_main():
                                     flush=True,
                                 )
                         elif t_sync_frac < ex_s0:
+                            loader.set_extra_prob(0.0)
                             extra_stream.set_prob(0.0)
                         elif ex_sr > 1e-6 and t_sync_frac < ex_s0 + ex_sr:
                             u_r = min(1.0, max(0.0, (t_sync_frac - ex_s0) / ex_sr))
-                            extra_stream.set_prob(float(args.extra_p_max) * u_r)
+                            p_ex_r = float(args.extra_p_max) * u_r
+                            loader.set_extra_prob(p_ex_r)
+                            extra_stream.set_prob(p_ex_r)
                         elif t_sync_frac > ex_a0:
                             u_ex = min(1.0, max(0.0, (t_sync_frac - ex_a0) / (ex_a1 - ex_a0)))
                             p_ex = float(args.extra_p_max) * 0.5 * (1.0 + math.cos(math.pi * u_ex))
+                            loader.set_extra_prob(p_ex)
                             extra_stream.set_prob(p_ex)
                         else:
-                            extra_stream.set_prob(float(args.extra_p_max))
+                            p_ex_m = float(args.extra_p_max)
+                            loader.set_extra_prob(p_ex_m)
+                            extra_stream.set_prob(p_ex_m)
                     if swa_every > 0 and (step % swa_every == 0) and t_sync_frac >= swa_start:
                         opt.update_swa(include_late=(t_sync_frac >= swa_late_start))
                     if ema_every > 0 and (step % ema_every == 0) and t_sync_frac >= ema_start:
