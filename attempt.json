@@ -1,16 +1,16 @@
 {
-  "submission_sha256": "2764e35d8293336b03216ebd1f5c41345657ec9d3c6e09f29a58665441e57088",
+  "submission_sha256": "e09fdd971d90060b5f9568a0f153bbf9982c53d2e80122d7ce5a13a1594a3a1a",
   "job_id": null,
-  "budget_seconds": 9000,
+  "budget_seconds": 3600,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "staged_verified_fastqueue_k2_crossfamily_f3_awaiting_slot",
+  "status": "staged_verified_18l_splitband_hyb_ckpt0_epochgate_awaiting_slot",
   "builds_on": [
     "sr-57/exp10-inkling2-unloop24-nextt-60m@ff63c8cb",
     "sr-57/exp09-inkling2-unloop24-supermerge-60m@2890bec1",
-    "sr-53/static-dualsurf-head-marginal@7fc43c33",
-    "sr-54/d-inkling-sublayers@2cc1b429",
-    "sr-56/d-inkling-attnres-v2"
+    "sr-42/d-inkling-splitband-hyb",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@af9c74d1",
+    "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950"
   ],
-  "notes": "Group C [C][2h23m fast-queue <=9000s, NO budget.json] exp11 (upgraded with Screen F+H F3 Champion for m0 Inkling2): Pure-Static Cross-Family K=2 Ensemble under one shared V=32,768 CopyTikTok + DualSurface + extra_stream.py pipeline: (m0, 50% wall ~70.7m) Unlooped 24L 1-pass Inkling 2 Mini F3 Champion (342.67M, Unbroken Residual Highway reset_boundary=False [-0.03148 2/2] + Canon-D g=3.0 [-0.00684 2/2] + single-pass Triton HydraMSConvSource {4,8,12} [-0.01015 2/2] = -0.04847 BPB 2/2 over D4 and -0.15613 BPB cumulative over exp09; Q-Canon, Smear, SublayerScale, all-24L LexMixV, Block AttnRes-v2, SplitBand-FA3, fused SM90 tanh30 + ArgsOnly-LSE0 + DemoteEmpty, 0% MuonH pad) + (m1, 50% wall ~70.7m) Deep-24L MH-GAU (457.4M). Supports --ensemble_mode 3 for 6h flagship K=3. Also sets seen_eval_docs=0, broadcasts clock_raw_budget_s from rank 0, precasts hydra_source.proj.weight to BF16 on CUDA score load, and fixes torch.empty((N,C)) in inkling_static_sconv.py. Verified: 24L world=8 MuonH 0% pad, K=2 & K=3 CPU smoke train + exact 20:55 UTC isolated spec_from_file_location('x', 'model.py') python3 -I scorer tests PASS (causal=0.0, stateless=0.0, 0 banned/sys.modules/dev hits)."
+  "notes": "Group C [C][60m fast-queue, NO budget.json] exp10 (Upgraded 18L x 1p Inkling2Mini Super-Merge): Combines (1) SM90 FA3 far-band + zero-atomic BIAS_MODE=hyb SplitBand attention (fixed model.py Triton import + 11-arg signature, offline SM90 cubin 0 spills), (2) 18L x 1p uncheckpointed ckpt=0 via vram_guard (<=64 GiB with automatic partial split_ckpt fallback) + q_canon=0 (~490-530 ms/step), (3) SqrtRepo-ArgsLSE0 (--head_marginal_repo_sqrt 1, symmetric 1/sqrt(repo_count) weighting), (4) 0.85..1.85 projected-primary-epoch gate on +extra/ stream (--extra_epoch_gate 1) preventing <1-epoch primary starvation, plus F3 Unbroken Residual Highway, Canon-D g=3.0, HydraMSConvSource {4,8,12}, all-18L LexMixV, Block AttnRes-v2, linear WSD (0.80), and 32Kx8 S3. Verified: 2-rank Gloo DDP smoke, isolated python3 -I -B scorer load()+logits() (stateless=0.0, causal=0.0, _HAS_INKLING_TRITON=True), check_submission=None, 0 banned/dev hits."
 }
