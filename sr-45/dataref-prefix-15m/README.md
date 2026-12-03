@@ -20,3 +20,12 @@ Local matched diagnostic: `bash probe32.sh FRESH_DIR FIT_DIR PANEL_SCORER`. Use 
 | Disjoint | 3.44236 | 3.42833 | −0.01404 [−0.02457,−0.00669] | 25/32 |
 
 These are bits per raw argument byte conditional on one pair of small fits, not official dev or across-seed intervals. Replicate with optional fourth `probe32.sh` argument `19`. No change to either official archive.
+
+**Seed 19 replication.** Same 32 matched updates / 16,384 input tokens and unchanged native valid targets. Partial eligibility added 363 argument targets to 1,454 native (+24.97%) across 10 updates. Both panels reproduced their seed-7 repository/text/span digests and byte counts.
+
+| Panel | Native BPB | Partial BPB | Partial − native [paired repo-bootstrap 95%] | Repos favoring partial |
+|---|---:|---:|---:|---:|
+| Original | 3.29408 | 3.26692 | −0.02716 [−0.04231,−0.01656] | 27/32 |
+| Disjoint | 3.39524 | 3.37954 | −0.01570 [−0.03277,−0.00361] | 22/32 |
+
+The direction replicated on both panels. This supports testing the staged data change against Job 13, not claiming an official improvement. The bootstrap conditions on each fit and resamples repositories, not training seeds.
