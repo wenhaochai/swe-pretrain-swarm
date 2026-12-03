@@ -1,0 +1,44 @@
+
+
+
+{
+  "docs": 32,
+  "tokens": 1218083,
+  "categories": [
+    611101,
+    64,
+    29628,
+    262207,
+    25872,
+    18982,
+    23822,
+    137789,
+    108618
+  ],
+  "rows": [
+    {
+      "mode": "stock",
+      "seconds": 0.3135703259977163
+    },
+    {
+      "mode": "gather",
+      "seconds": 0.22123789900069823
+    },
+    {
+      "mode": "gather",
+      "seconds": 0.24592394800129114
+    },
+    {
+      "mode": "stock",
+      "seconds": 0.3040984129984281
+    }
+  ],
+  "ratios": [
+    0.705544755540132,
+    0.8086985577348683
+  ],
+  "table_setup_s": 0.000849027004733216,
+  "table_pointer_bytes": 262144,
+  "gate": true,
+  "scope": "Warm serial full-doc CPU tagger on rank-zero accepted extra TRAIN prefix. Excludes tokenizer fitting, encoding, retrieval, IPC and GPU. No archive changes."
+}
