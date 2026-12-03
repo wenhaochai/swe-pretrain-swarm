@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "edfad90bc07da43b3842e2917eb08845c1fafafd18a2f444c630734688845c0a",
+  "dev_bpb": null,
+  "notes": "sr-24/data-v2-b04-15m: 1-factor train.py challenger on data_ref_v2 — S=T//2 <tool_args>-positive >T window selection (_ArgsSpanIndex, -0.24449 BPB 2/2 seeds, 2.31x sup_args) + 100% SHA256 bit-exact parallel retok (1.98x) & PyArrow pretag (7.99x) + 64-tok tile-aligned tail pad (4.86x fewer tail tiles)."
+}
