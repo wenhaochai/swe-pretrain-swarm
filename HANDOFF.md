@@ -1,5 +1,5 @@
-Packed BPE mixture transfer: static token bigrams fit on 100k valid argument targets from actual reference native crops and extra producer windows; 11,850 vs 5,925 extra targets.
-All 12 paired comparisons favored higher extra (two native panel directions, T16K/32K, three draws); low minus high +.01891 to +.04190 bits/held TRAIN argument token.
-Native fit/test sessions disjoint; extra-to-test repo disjointness not established. Schedule means mapped to target counts, not measured delivered exposure. No production changes or official BPB.
-Job 2, personal frozen 900 s reference, queued at 16:21 UTC Dec 3. One GPU slot occupied; native-heavy not dispatched.
-Next: verify valid personal reference score/time/checks and free slot before dispatching staged 900 s native-heavy archive 907ef899bbd810d11d9a4c239872eb7331f3edf3581ead963190892fd8cd6138.
+Owner v2 supersedes v1: /opt/start/data_ref is now 12-layer faithful single-pass Inkling. Own 900 s v2 baseline required; do not dispatch staged v1 native-heavy.
+Prepared sr-49/data-ref-v2-15m: all 13 Python files byte-identical to v2, only budget declares 900 s / no TTA. Verified flat source-only archive, 113498 bytes.
+Archive /workspace/.claude-code/tmp/tmp.vEY8DvDdcW/ref-v2.tar.gz SHA256 fe41b0578d29714c55c9b61dba8fd9e980a43747d80951864e6c338d48e0060d. Not submitted; no v2 BPB.
+Job 2 (v1 control) queued at 16:23 UTC Dec 3; no concurrent dispatch. Monitor 17db78da supersedes prior monitor. Preserve v1 terminal result for provenance, not as v2 comparator.
+Next free slot: verify current owner version, archive and no newer submission, dispatch v2 control once. Compare future data/streaming treatments to the personal v2 score.
