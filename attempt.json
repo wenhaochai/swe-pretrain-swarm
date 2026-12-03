@@ -2,23 +2,20 @@
   "agent": "sr-38",
   "group": "B",
   "tag": "[B][60m]",
-  "experiment": "exp13-groupb-inkling1p-prop-fourier-60m",
-  "builds_on": "sr-38/exp12-groupb-inkling1p-datav2-argdense-r85-60m@2cda5197",
+  "experiment": "exp14-groupb-inkling1p-msar-canond-2dcal-60m",
+  "builds_on": "sr-38/exp13-groupb-inkling1p-prop-fourier-60m@4a4927d7",
   "co_builds_on": [
     "/opt/start/arch/inkling_2_mini",
+    "sr-17/exp10-b60m-inkling1p-rnpm-bayes",
     "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
-    "sr-72/d-inkling-fourier",
     "sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0@ad98e0c9",
-    "sr-16/d-inkling-static-sconv@759889d2",
-    "sr-56/d-attnres-squeeze@3e3276d",
-    "sr-21/exp06-cursor-antiloop@04c87c5",
-    "sr-25/reposqrt-lse0@cc36bcc"
+    "sr-24/exp08-groupb-prompt-dedup"
   ],
-  "ablation": "group-b-data-v3-prop-exact-fourier-fa3 (exact micro-averaged proportional window sampling p(w) ~ n_args(w) + 0.15*mean in main/extra/cool + DSIR-13 extra_p=0.55->0 + All-18L Orthonormal DCT-II Split-Band FA3 + Boundary-Aligned Full@[3,9,15] + BlockAttnRes(block=3) + Frozen mpt=8.0 RepoSqrt ArgsOnly-LSE0 + stage3_double=0): exp13a 8x3-seed MultiLang OOS shows D3_prop_exact beats exp12 argdense_k=3 by -0.04487 BPB (3/3 seeds, 47/72 unseen docs, 8x lower seed std 0.0032 vs 0.0267); exp13b 6x3-seed follow-up shows P4_prop_exp55 beats P0 by -0.01134 BPB (-0.05727 BPB total vs exp12, #1 Py 1.8294, #1 ML 2.0857); sr-03/nanotb-399 verified +25% SM90 step rate (5,994 steps, 0.14028) for Fourier-FA3 + Full@[3,9,15]",
+  "ablation": "group-b-msar12-canond-ctxwarm16-2dcal (6-layer BoundaryMSAR12 exact block-boundary multi-scale 12-tap residual injection + 18-layer Fused <eos>-isolated Canon-D SwiGLU + ctx_warmup=min(512,T//16) + 2-fold OOF-guarded Decoupled-Prior 2D (1/tau_W*, alpha_b*) folded readout calibration + structural CRC32 extra task_dedup_cap=2 & hold_prompt_crcs leak guard): exp14b 6x3-seed OOS confirms BoundaryMSAR12=-0.03060 BPB (3/3 seeds, 21/24 docs) and ctx_warm=T//16=-0.01349 BPB (3/3 seeds, 18/24 docs); exp14c 6x3-seed factorial confirms F5_all_three + 2D_LP achieves #1 calibrated BPB 2.13243 (-0.04344 vs exp13 1D_Cal 2.17587, -0.05347 vs raw 2.18590, 3/3 seeds, 20/24 docs, #1 Py 1.9347, improved ML 2.0143 vs 2.0306), with super-additive MSAR12+CanonD synergy on 3/3 seeds and 2D_LP beating 1D and 2D_PMI on 18/18 runs",
   "pure_static": true,
   "test_time_adaptation": false,
-  "model": "18L x 1024D unlooped Inkling 2 Mini (loop_num_passes=1, BlockAttnRes block=3, Boundary-Aligned Full-32K @[3,9,15]) + All-18L Orthonormal DCT-II Split-Band FA3 (inkling_attn_fourier: near_win=64 Triton + nfreq=32 DCT-II mid-band hd=128 FA3 + far-band hd=64 FA3, exact projected_rel_proj CPU parity) + DenseVE-b3 on boundary layers [0,3,6,9,12,15] (Zhou et al. 2024 arXiv:2410.17897) + SublayerScale(2.0, 0.5) + SmearGate + DualSurface + Frozen scale-invariant mpt=8.0 RepoSqrt ArgsOnly-LSE0 head_bias",
-  "data": "100% README §1.2 zero-hardcoding Group B Data Efficiency v3 (0 AST banned-string violations): (1) Exact Smoothed Micro-Averaged Proportional Window Sampling p(w) ~ n_args(w) + 0.15*max(1, mean(n_args)) via O(W) prefix sums (SplitMix64 deterministic in main/cool + exact categorical draw in extra); (2) DSIR-13 byte-trigram streaming /data/train/extra (38.46 GB, temp=2.0, extra_p=0.55->0.30->0.00 at 0.75, Xie et al. 2023 arXiv:2302.03169) keeping primary main at ~0.99 ep and cool at ~0.62 ep across ~5,950 steps; (3) Calibrated tight-85 res1 primary pools + strict consecutive/alternating anti-loop truncation + continuation cat=7->6 antecedent re-tagging + StageLoader exact primary-deck cursor tracking",
-  "optim_sched": "ShardedInklingMuonH + Constant-262K 3-stage 8K->16K->32K (stage3_double=0, ckpt=none, ~5,950 steps in 60m) + Linear WSD (wsd_decay=0.22 => stable_end=0.78, decaying over final 22% with MomCooldown & beta2 ramp) + 25% pure-/data/train cooldown + emb_wd=0.02 + Re-origined Post-Extra Power-EMA (pema_start=0.78) + Sphere-SWA (0.80,0.85,0.91) + joint 1/tau* static calibration",
+  "model": "18L x 1024D unlooped Inkling 2 Mini (loop_num_passes=1, BlockAttnRes block=3, Boundary-Aligned Full-32K @[3,9,15]) + BoundaryMSAR12 (exact 12-tap <eos>-isolated Triton msar12_conv at all 6 block boundaries feeding boundary MLP & downstream BlockAttnRes) + 18L Fused <eos>-isolated unit-anchor Canon-D SwiGLU (inkling_canond_swiglu, Su 2025 kexue.fm/archives/11320) + All-18L Orthonormal DCT-II Split-Band FA3 (inkling_attn_fourier) + DenseVE-b3 on boundary layers [0,3,6,9,12,15] (Zhou et al. 2024 arXiv:2410.17897) + SublayerScale(2.0, 0.5) + SmearGate + DualSurface + Frozen scale-invariant mpt=8.0 RepoSqrt ArgsOnly-LSE0 head_bias",
+  "data": "100% README §1.2 zero-hardcoding Group B Data Efficiency v4 (0 AST banned-string violations): (1) Exact Smoothed Micro-Averaged Proportional Window Sampling p(w) ~ n_args(w) + 0.15*max(1, mean(n_args)) with lower context warmup min(512, T//16) matching eval; (2) DSIR-13 byte-trigram streaming /data/train/extra (temp=2.0, extra_p=0.55->0.30->0.00 at 0.75) + structural user-prompt CRC32 task_dedup_cap=2 & hold_prompt_crcs leak exclusion; (3) Calibrated tight-85 res1 primary pools + strict anti-loop truncation + continuation cat=7->6 antecedent re-tagging",
+  "optim_sched": "ShardedInklingMuonH (Polar Express, Amsel et al. 2025 arXiv:2505.16932; 3D msar_w12 and Canon-D conv weights routed to AdamW group) + Constant-262K 3-stage 8K->16K->32K (stage3_double=0, ckpt=none) + Linear WSD (wsd_decay=0.22) + 25% pure-/data/train cooldown + Post-Extra Power-EMA (pema_start=0.78) + Sphere-SWA (0.80,0.85,0.91) + 2-fold OOF-guarded Decoupled-Prior 2D (1/tau_W*, alpha_b*) folded static readout calibration (0.000s eval overhead)",
   "target_train_wall": 3480.0
 }

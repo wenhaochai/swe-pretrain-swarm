@@ -101,6 +101,9 @@ def parse():
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
     ap.add_argument("--mlp_down_radius_scale", type=float, default=0.408248290463863)
+    ap.add_argument("--use_boundary_msar", type=int, default=1)
+    ap.add_argument("--use_canon_d", type=int, default=1)
+    ap.add_argument("--cal_decoupled_prior", type=int, default=1)
     ap.add_argument("--head_bias_mode", type=str, default="fixed_lse0", choices=["none", "fixed_lse0", "learn_lse0"])
     ap.add_argument("--head_bias_alpha", type=float, default=8.0,
                     help="Scale-invariant mpt (mass-per-token) smoothing for RepoSqrt ArgsOnly-LSE0: p=(mpt*emp + 1/V)/(mpt+1)")
@@ -170,6 +173,7 @@ def parse():
     ap.add_argument("--extra_sys_scale", type=float, default=0.00)
     ap.add_argument("--extra_min_ust_cov", type=float, default=0.88)
     ap.add_argument("--extra_antiloop", type=int, default=1)
+    ap.add_argument("--extra_task_dedup_cap", type=int, default=2)
     ap.add_argument("--extra_dsir_weight", type=int, default=1)
     ap.add_argument("--extra_dsir_temp", type=float, default=2.0)
     ap.add_argument("--extra_nonthk_mode", type=str, default="none", choices=["none", "raw", "wrap"])
@@ -426,23 +430,34 @@ def calibrate_static_temp_val_sel(
     rank: int,
     world: int,
     use_ddp: bool,
+    decoupled_prior: bool = True,
 ):
-    """Single-pass unseen-repo (`val_sel`) `<tool_args>` static temperature calibration folded into `lm_head.weight`."""
-    tau_grid = [0.88, 0.92, 0.95, 0.98, 1.00, 1.02, 1.04, 1.06, 1.09, 1.12, 1.16, 1.20, 1.25, 1.32, 1.40]
+    """Single-pass unseen-repo (`val_sel`) 2-fold OOF-guarded Decoupled-Prior 2D `(1/tau_W*, alpha_b*)` readout calibration.
+
+    Folds directly into `lm_head.weight` (`*= 1/tau_W*`) and `head_bias` (`*= alpha_b*`) with `0.000s` eval overhead
+    and zero extra parameters. Compares Identity `(1, 1)` vs 1D coupled `(1/tau, 1/tau)` vs 2D decoupled `(1/tau_W, alpha_b)`
+    via strict even/odd document out-of-fold cross-validation so overfit is impossible.
+    """
+    tau_grid = [0.86, 0.91, 0.95, 0.98, 1.00, 1.03, 1.06, 1.10, 1.15, 1.22, 1.30, 1.40]
+    alpha_grid = [0.75, 0.88, 0.95, 1.00, 1.06, 1.13, 1.21, 1.30, 1.42, 1.58]
     n_t = len(tau_grid)
+    n_a = len(alpha_grid)
     was_train = model.training
     model.eval()
     W = model.effective_lm_head_weight(torch.bfloat16 if device.type == "cuda" else torch.float32).contiguous()
     hb_cal = model.head_bias.float() if model.head_bias is not None else None
+    use_2d = bool(decoupled_prior and (hb_cal is not None))
     S = max(1, seq_len // 2)
-    nll_grid = torch.zeros(n_t, dtype=torch.float64, device=device)
-    tot_bytes = torch.zeros(1, dtype=torch.float64, device=device)
+    nll_1d = torch.zeros(2, n_t, dtype=torch.float64, device=device)
+    nll_2d = torch.zeros(2, n_t, n_a, dtype=torch.float64, device=device) if use_2d else None
+    fold_bytes = torch.zeros(2, dtype=torch.float64, device=device)
 
     for j in range(rank, len(doc_slices), max(1, world)):
         d_toks, d_cats = doc_slices[j]
         L_doc = len(d_toks)
         if L_doc < 2:
             continue
+        f_idx = j & 1
         prev = 0
         start = 0
         while True:
@@ -465,37 +480,84 @@ def calibrate_static_temp_val_sel(
                     if idx_a.numel() > 0:
                         h_a = h[lo_pos - 1 : T_w - 1].index_select(0, idx_a)
                         tgt_a = tgt_all.index_select(0, idx_a)
-                        tot_bytes[0] += pb_lens_gpu.index_select(0, tgt_a).to(torch.float64).sum()
+                        fold_bytes[f_idx] += pb_lens_gpu.index_select(0, tgt_a).to(torch.float64).sum()
                         na = tgt_a.numel()
                         for c0 in range(0, na, 4096):
                             c1 = min(na, c0 + 4096)
-                            lg = (h_a[c0:c1].to(W.dtype) @ W.t()).float()
-                            if hb_cal is not None:
-                                lg = lg + hb_cal
+                            lg_w = (h_a[c0:c1].to(W.dtype) @ W.t()).float()
                             tc = tgt_a[c0:c1]
+                            lg_full = (lg_w + hb_cal) if hb_cal is not None else lg_w
                             for ti, tau in enumerate(tau_grid):
-                                nll_grid[ti] += F.cross_entropy(lg * (1.0 / tau), tc, reduction="sum").to(torch.float64)
+                                inv_t = 1.0 / tau
+                                nll_1d[f_idx, ti] += F.cross_entropy(
+                                    lg_full * inv_t, tc, reduction="sum"
+                                ).to(torch.float64)
+                                if use_2d:
+                                    lg_ws = lg_w * inv_t
+                                    for ai, ab in enumerate(alpha_grid):
+                                        nll_2d[f_idx, ti, ai] += F.cross_entropy(
+                                            lg_ws + ab * hb_cal, tc, reduction="sum"
+                                        ).to(torch.float64)
             prev = end
             if end >= L_doc:
                 break
             start += S
 
     if use_ddp and world > 1:
-        dist.all_reduce(nll_grid, op=dist.ReduceOp.SUM)
-        dist.all_reduce(tot_bytes, op=dist.ReduceOp.SUM)
+        dist.all_reduce(nll_1d, op=dist.ReduceOp.SUM)
+        if use_2d:
+            dist.all_reduce(nll_2d, op=dist.ReduceOp.SUM)
+        dist.all_reduce(fold_bytes, op=dist.ReduceOp.SUM)
     if was_train:
         model.train()
 
-    tb = float(tot_bytes[0].item())
+    fb = fold_bytes.cpu().numpy()
+    tb = float(fb[0] + fb[1])
     if tb <= 0.0:
-        return 1.0, float("nan"), float("nan")
+        return 1.0, 1.0, float("nan"), float("nan"), "none"
     inv_ln2 = 1.0 / math.log(2.0)
-    bpbs = [float(x) * inv_ln2 / tb for x in nll_grid.cpu().tolist()]
-    bpb_1 = bpbs[tau_grid.index(1.00)]
-    best_i = int(np.argmin(bpbs))
-    if bpbs[best_i] < bpb_1 - 1e-5:
-        return float(tau_grid[best_i]), float(bpbs[best_i]), float(bpb_1)
-    return 1.0, float(bpb_1), float(bpb_1)
+    n1 = nll_1d.cpu().numpy()
+    n1_tot = n1[0] + n1[1]
+    t1_idx = tau_grid.index(1.00)
+    bpb_id = float(n1_tot[t1_idx]) * inv_ln2 / tb
+
+    has_two_folds = (fb[0] > 0.0) and (fb[1] > 0.0)
+    if has_two_folds:
+        # Strict 2-fold out-of-fold evaluation of 1D coupled vs 2D decoupled vs identity
+        i0_1d = int(np.argmin(n1[0]))
+        i1_1d = int(np.argmin(n1[1]))
+        oof_1d = float(n1[1, i0_1d] + n1[0, i1_1d]) * inv_ln2 / tb
+        oof_2d = float("inf")
+        if use_2d:
+            n2 = nll_2d.cpu().numpy()
+            n2_tot = n2[0] + n2[1]
+            ij0 = np.unravel_index(int(np.argmin(n2[0])), (n_t, n_a))
+            ij1 = np.unravel_index(int(np.argmin(n2[1])), (n_t, n_a))
+            oof_2d = float(n2[1, ij0[0], ij0[1]] + n2[0, ij1[0], ij1[1]]) * inv_ln2 / tb
+        if use_2d and (oof_2d < min(bpb_id, oof_1d) - 1e-5):
+            bi, ba = np.unravel_index(int(np.argmin(n2_tot)), (n_t, n_a))
+            bpb_best = float(n2_tot[bi, ba]) * inv_ln2 / tb
+            return float(tau_grid[bi]), float(alpha_grid[ba]), bpb_best, bpb_id, f"2d_oof({oof_2d:.5f}<1d:{oof_1d:.5f})"
+        if oof_1d < bpb_id - 1e-5:
+            bi = int(np.argmin(n1_tot))
+            bpb_best = float(n1_tot[bi]) * inv_ln2 / tb
+            tau_b = float(tau_grid[bi])
+            return tau_b, 1.0 / tau_b, bpb_best, bpb_id, f"1d_oof({oof_1d:.5f})"
+        return 1.0, 1.0, bpb_id, bpb_id, "id_oof"
+
+    # Single-fold fallback (e.g. 1-doc smoke test)
+    best_1d_i = int(np.argmin(n1_tot))
+    bpb_1d = float(n1_tot[best_1d_i]) * inv_ln2 / tb
+    if use_2d:
+        n2_tot = (nll_2d[0] + nll_2d[1]).cpu().numpy()
+        bi, ba = np.unravel_index(int(np.argmin(n2_tot)), (n_t, n_a))
+        bpb_2d = float(n2_tot[bi, ba]) * inv_ln2 / tb
+        if bpb_2d < min(bpb_id, bpb_1d) - 1e-5:
+            return float(tau_grid[bi]), float(alpha_grid[ba]), bpb_2d, bpb_id, "2d_single"
+    if bpb_1d < bpb_id - 1e-5:
+        tau_b = float(tau_grid[best_1d_i])
+        return tau_b, 1.0 / tau_b, bpb_1d, bpb_id, "1d_single"
+    return 1.0, 1.0, bpb_id, bpb_id, "id_single"
 
 
 def _reg_decay_scale(t_frac: float, start: float, end: float) -> float:
@@ -747,9 +809,20 @@ def main():
                 if repos_arr[i]
             )
 
+        hold_prompt_crcs_l = []
+        for h_i in holdout_set:
+            src_i = int(doc_indices[int(h_i)])
+            s0, s1 = int(src_offs[src_i, 0]), int(src_offs[src_i, 1])
+            if s1 > s0 + 4:
+                h_txt = src_dec.decode_body(src_toks, s0, min(s1, s0 + 4096))[0]
+                pc = ES.extract_user_prompt_crc32(h_txt)
+                if pc:
+                    hold_prompt_crcs_l.append(pc)
+        hold_prompt_crcs = frozenset(hold_prompt_crcs_l)
+
         print(
             f"[plan] val_sel={len(val_sel_idx)} unseen_val={len(unseen_val_idx)} seen_train={len(seen_train_idx)} "
-            f"holdout_repo_overlap={repo_overlap}",
+            f"holdout_repo_overlap={repo_overlap} hold_prompt_crcs={len(hold_prompt_crcs)}",
             flush=True,
         )
         print(
@@ -765,7 +838,7 @@ def main():
             p_inc_main, repo_ids_main, plan_main_stats,
             p_inc_cool, repo_ids_cool, plan_cool_stats,
             repo_overlap,
-            hold_repos_b, train_res1_repos_b, train_all_repos_b,
+            hold_repos_b, train_res1_repos_b, train_all_repos_b, hold_prompt_crcs,
         )
 
     (
@@ -774,7 +847,7 @@ def main():
         p_inc_main, repo_ids_main, plan_main_stats,
         p_inc_cool, repo_ids_cool, plan_cool_stats,
         repo_overlap,
-        hold_repos_b, train_res1_repos_b, train_all_repos_b,
+        hold_repos_b, train_res1_repos_b, train_all_repos_b, hold_prompt_crcs,
     ) = _rank0_call_and_bcast(_build_split_plan, rank, use_ddp, label="build_split_plan")
 
     if bool(args.extra_enable):
@@ -867,6 +940,8 @@ def main():
             argdense_k=int(args.extra_argdense_k),
             win_sample_mode=str(args.win_sample_mode),
             win_prop_alpha=float(args.win_prop_alpha),
+            hold_prompt_crcs=hold_prompt_crcs,
+            task_dedup_cap=int(args.extra_task_dedup_cap),
         )
         if extra_mgr.enabled:
             extra_mgr.start()
@@ -935,6 +1010,8 @@ def main():
         "attn_scale_init": float(args.attn_scale_init),
         "mlp_scale_init": float(args.mlp_scale_init),
         "mlp_down_radius_scale": float(args.mlp_down_radius_scale),
+        "use_boundary_msar": bool(args.use_boundary_msar),
+        "use_canon_d": bool(args.use_canon_d),
         "head_bias_mode": str(args.head_bias_mode),
         "use_xsa_full": bool(args.use_xsa_full),
         "ngram_inject": str(args.ngram_inject),
@@ -1063,6 +1140,7 @@ def main():
             f"non_emb={pcounts['non_embed_params'] / 1e6:.2f}M logical={pcounts['logical_non_embed_activations'] / 1e6:.2f}M "
             f"full@{full_layers} attn_res_blk={args.n_layers_per_attn_res_block} "
             f"fourier_rel={args.fourier_rel_near}/{args.fourier_rel_freqs} "
+            f"msar12={bool(args.use_boundary_msar)} canond={bool(args.use_canon_d)} "
             f"indep_head={bool(args.indep_head)} dense_ve={args.dense_ve_mode} sublayer_scale={bool(args.sublayer_scale)}",
             flush=True,
         )
@@ -2026,20 +2104,24 @@ def main():
     model.fold_surface_weights_()
 
     best_tau = 1.0
+    best_alpha_b = 1.0
+    cal_mode = "none"
     temp_cal_val_bpb = float("nan")
     temp_cal_base_bpb = float("nan")
     if len(val_sel_docs) > 0:
-        best_tau, temp_cal_val_bpb, temp_cal_base_bpb = calibrate_static_temp_val_sel(
-            model, val_sel_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp
+        best_tau, best_alpha_b, temp_cal_val_bpb, temp_cal_base_bpb, cal_mode = calibrate_static_temp_val_sel(
+            model, val_sel_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp,
+            decoupled_prior=bool(args.cal_decoupled_prior),
         )
-        if best_tau != 1.0:
-            with torch.no_grad():
+        with torch.no_grad():
+            if best_tau != 1.0:
                 model.lm_head.weight.mul_(1.0 / best_tau)
-                if model.head_bias is not None:
-                    model.head_bias.mul_(1.0 / best_tau)
+            if model.head_bias is not None and best_alpha_b != 1.0:
+                model.head_bias.mul_(best_alpha_b)
         if rank == 0:
             print(
-                f"[temp_cal] tau*={best_tau:.3f} folded into lm_head.weight | "
+                f"[temp_cal] mode={cal_mode} tau_W*={best_tau:.3f} alpha_b*={best_alpha_b:.3f} "
+                f"folded into lm_head/head_bias | "
                 f"val_sel={temp_cal_base_bpb:.5f} -> {temp_cal_val_bpb:.5f} "
                 f"(delta={temp_cal_val_bpb - temp_cal_base_bpb:+.5f})",
                 flush=True,
@@ -2079,6 +2161,8 @@ def main():
             "dual_surface_folded": bool(use_in_surf or use_head_surf),
             "winner_swa": best_name,
             "static_temp_folded": float(best_tau),
+            "static_bias_scale_folded": float(best_alpha_b),
+            "static_cal_mode": cal_mode,
         }
         with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
             json.dump(cfg_out, f, indent=2)
@@ -2095,6 +2179,8 @@ def main():
             "holdout_repo_overlap": int(repo_overlap),
             "winner_swa": best_name,
             "static_temp_folded": float(best_tau),
+            "static_bias_scale_folded": float(best_alpha_b),
+            "static_cal_mode": cal_mode,
             "val_sel_results": swa_results,
             "final_seen": final_seen,
             "final_unseen": final_unseen,

@@ -1748,7 +1748,7 @@ def build_eval_aligned_bins(
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
-    raw_warm = min(1024, T // 8) if int(ctx_warmup) < 0 else int(ctx_warmup)
+    raw_warm = min(512, T // 16) if int(ctx_warmup) < 0 else int(ctx_warmup)
     warm = min(max(0, raw_warm), T // 4)
     mode = str(win_sample_mode)
     use_prop = bool(one_win_per_sess and arg_cs is not None and mode == "prop_exact")

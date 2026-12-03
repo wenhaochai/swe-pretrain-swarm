@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import threading
+import zlib
 
 import numpy as np
 
@@ -42,6 +43,19 @@ _EOS_STR = "<|end_of_text|>"
 _USR_MARK = "<|start_header_id|>user<|end_header_id|>"
 _SYS_MARK = "<|start_header_id|>system<|end_header_id|>"
 _EOT_STR = "<|eot_id|>"
+
+
+def extract_user_prompt_crc32(text: str) -> int:
+    """Structural CRC32 fingerprint of the first user task prompt (chat-header delimited, §1.2 compliant)."""
+    i = text.find(_USR_MARK)
+    if i < 0:
+        return 0
+    s = i + len(_USR_MARK)
+    e = text.find(_EOT_STR, s)
+    chunk = text[s : min(e if e > s else len(text), s + 2048)].strip()
+    if len(chunk) < 24:
+        return 0
+    return zlib.crc32(chunk.encode("utf-8", errors="ignore")) & 0xFFFFFFFF
 _RE_REPO_B = re.compile(rb'"repo_key"\s*:\s*"([^"]*)"')
 _RE_RES_B = re.compile(rb'"resolved"\s*:\s*(-?\d+|null|true|false)')
 _RE_LANG_B = re.compile(rb'"language"\s*:\s*"([^"]*)"')
@@ -1277,6 +1291,8 @@ class _TierProducer:
         use_antiloop: bool = True,
         nonthk_subsets=None,
         nonthk_mode: str = "none",
+        hold_prompt_crcs=None,
+        task_dedup_cap: int = 2,
     ):
         self.name = name
         self.paths = [p for p in paths if os.path.isfile(p)]
@@ -1327,6 +1343,8 @@ class _TierProducer:
         self.unk_prob = float(unk_prob)
         self.r2_prob = float(r2_prob)
         self.hold_repos = _to_bytes_frozenset(hold_repos)
+        self.hold_prompt_crcs = frozenset(int(x) for x in (hold_prompt_crcs or ()) if int(x))
+        self.task_dedup_cap = max(0, int(task_dedup_cap))
         self.train_res1_repos = _to_bytes_frozenset(train_res1_repos)
         self.train_all_repos = _to_bytes_frozenset(train_all_repos)
         self.min_tokens = int(min_tokens)
@@ -1339,6 +1357,8 @@ class _TierProducer:
         self.loops = 0
         self.errors = 0
         self.hold_rejected = 0
+        self.prompt_hold_rejected = 0
+        self.task_dedup_dropped = 0
         self.r0_kept = 0
         self.r1_kept = 0
         self.r2_kept = 0
@@ -1380,6 +1400,7 @@ class _TierProducer:
         streams = []
         line_counts = [0] * n_src
         a_repo_counts = [{} for _ in range(n_src)]
+        task_counts = [{} for _ in range(n_src)]
         rank_offsets = [(self.rank + i * 3) % self.world for i in range(n_src)]
 
         def open_one(idx: int):
@@ -1423,6 +1444,7 @@ class _TierProducer:
                     self.loops += 1
                     line_counts[src_idx] = 0
                     a_repo_counts[src_idx].clear()
+                    task_counts[src_idx].clear()
                     streams[src_idx] = list(open_one(src_idx))
                     continue
 
@@ -1529,6 +1551,16 @@ class _TierProducer:
                 text = obj.get("text")
                 if not isinstance(text, str) or len(text) < 32:
                     continue
+                pcrc = 0
+                if self.hold_prompt_crcs or self.task_dedup_cap > 0:
+                    pcrc = extract_user_prompt_crc32(text)
+                    if pcrc:
+                        if self.hold_prompt_crcs and pcrc in self.hold_prompt_crcs:
+                            self.prompt_hold_rejected += 1
+                            continue
+                        if self.task_dedup_cap > 0 and task_counts[src_idx].get(pcrc, 0) >= self.task_dedup_cap:
+                            self.task_dedup_dropped += 1
+                            continue
                 text, changed_ust, changed_ws = transduce_extra_doc(
                     text, rk_s, self.sys_prefix, self.prim_schema, self.sub_transducers[src_idx], self.profile
                 )
@@ -1584,6 +1616,8 @@ class _TierProducer:
                             self.loop_trunc_docs += 1
                         if use_repo_cap and rk:
                             a_repo_counts[src_idx][rk] = a_repo_counts[src_idx].get(rk, 0) + 1
+                        if self.task_dedup_cap > 0 and pcrc:
+                            task_counts[src_idx][pcrc] = task_counts[src_idx].get(pcrc, 0) + 1
                         if changed_ws:
                             self.a_norm_docs += 1
                         if changed_ust:
@@ -1650,7 +1684,7 @@ class _TierPacker:
         tail_pos = L - T
         if not starts or starts[-1] != tail_pos:
             starts.append(tail_pos)
-        raw_warm = min(1024, T // 8) if self.ctx_warmup < 0 else self.ctx_warmup
+        raw_warm = min(512, T // 16) if self.ctx_warmup < 0 else self.ctx_warmup
         warm = min(max(0, raw_warm), T // 4)
         if len(starts) > 1 and (self.win_sample_mode == "prop_exact" or (self.win_sample_mode == "argdense" and self.argdense_k > 1)):
             arg_cs = np.empty(L + 1, dtype=np.int32)
@@ -1783,6 +1817,8 @@ class ExtraCurriculumManager:
         argdense_k: int = 3,
         win_sample_mode: str = "prop_exact",
         win_prop_alpha: float = 0.15,
+        hold_prompt_crcs=None,
+        task_dedup_cap: int = 2,
     ):
         self.extra_dir = extra_dir
         self.rank = int(rank)
@@ -1845,6 +1881,7 @@ class ExtraCurriculumManager:
             lang_sorted_subsets=ls_subs, transducers=tr_map, use_modal_pace=use_modal_pace,
             sub_weights=sub_w_arg, use_antiloop=bool(use_antiloop),
             nonthk_subsets=nonthk_subs, nonthk_mode=str(nonthk_mode),
+            hold_prompt_crcs=hold_prompt_crcs, task_dedup_cap=int(task_dedup_cap),
         )
         self.prod_b = _TierProducer(
             "b", b_paths, ctok, tagger, rank, world, seed + 202,
@@ -1854,6 +1891,7 @@ class ExtraCurriculumManager:
             lang_sorted_subsets=ls_subs, transducers=tr_map, use_modal_pace=use_modal_pace,
             sub_weights=sub_w_arg, use_antiloop=bool(use_antiloop),
             nonthk_subsets=nonthk_subs, nonthk_mode=str(nonthk_mode),
+            hold_prompt_crcs=hold_prompt_crcs, task_dedup_cap=int(task_dedup_cap),
         )
         self.pack_a = _TierPacker(
             self.prod_a, ctx_warmup=ctx_warmup, seed=seed + 303, pool_cap=16, cat_offset=cat_off,
@@ -1958,6 +1996,8 @@ class ExtraCurriculumManager:
             "prod_a_err": int(self.prod_a.errors),
             "prod_b_err": int(self.prod_b.errors),
             "hold_rej": int(self.prod_a.hold_rejected + self.prod_b.hold_rejected),
+            "prompt_hold_rej": int(self.prod_a.prompt_hold_rejected + self.prod_b.prompt_hold_rejected),
+            "task_dedup_drop": int(self.prod_a.task_dedup_dropped + self.prod_b.task_dedup_dropped),
             "oh_norm_docs": int(self.prod_a.oh_norm_docs + self.prod_b.oh_norm_docs),
             "a_norm_docs": int(self.prod_a.a_norm_docs + self.prod_b.a_norm_docs),
             "loop_trunc_docs": int(self.prod_a.loop_trunc_docs + self.prod_b.loop_trunc_docs),
