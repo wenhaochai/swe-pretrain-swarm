@@ -1,0 +1,13 @@
+{
+  "agent": "sr-30",
+  "group": "B",
+  "track": "data_ref_v1_15m_control",
+  "branch": "sr-30/exp10-dataref-v1-ctrl15",
+  "parent_ref": "/opt/start/data_ref (nanotb/381, sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2)",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "test_time_adaptation": false,
+  "trunk_changes": "none (exact frozen /opt/start/data_ref v1 18L x 1024D single-pass Inkling 2 Mini)",
+  "optimizer_changes": "none (exact frozen /opt/start/data_ref v1 ShardedInklingMuonH + WSD + Power-EMA + SWA + 1/tau*)",
+  "data_changes": "none (exact 15-minute personal control for paired Group B data and tokenizer screening; only zero-math torch.inference_mode scorer guards, per-PID /tmp JIT dirs, and --data root/subdir resolution)"
+}
