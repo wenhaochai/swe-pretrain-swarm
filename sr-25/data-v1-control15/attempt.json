@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "61f927726aa615461618108600fdcf67ce03cd4452364ea7e719982e601aa50b",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged behind queued job 7 ([B][15m] paired /opt/start/data_ref v1 control per 15:00 UTC owner directive & DATA_TRACK.md)",
+  "closest": "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+  "new": "Paired 15-minute (900s) /opt/start/data_ref v1 (nanotb/381, 18Lx1024D 1-pass Inkling 2 Mini) control: exact 1-line change in train.py (--target_train_wall 3490.0 -> 790.0, preserving nanotb/381's exact 110s post-loop EMA + ~49s dev scoring reserve so total_seconds ~= 873s <= 900s) and budget.json = {\"seconds\": 900, \"test_time_adaptation\": false}. All 13 non-train.py Python files + README.md are 100% SHA-256 byte-identical to /opt/start/data_ref/.",
+  "notes": "Verified: SHA-256 parity on all 13 non-train.py files vs /opt/start/data_ref, nanotb.judge.check_submission == None, 2-rank loopback DDP train.py + nanotb.score --gpus 0 --stateless on /data/train-only smoke slice (roundtrip=True, offsets=True, causal_max_diff=0.0, stateless_max_diff=0.0, test_time_adaptation=False, 0 /data/dev reads)."
+}
