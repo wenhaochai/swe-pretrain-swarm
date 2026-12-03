@@ -179,6 +179,7 @@ def parse():
     ap.add_argument("--extra_argdense_k", type=int, default=1)
     ap.add_argument("--uniform_loss", type=int, default=0)
     ap.add_argument("--use_static_sconv", type=int, default=0)   # off until sr-54 #1c2c5de N-row dw fix is H100-verified
+    ap.add_argument("--split_far", type=int, default=1)          # sr-72@a3f0ccec SplitBand-FA3 (doubly H100-verified on nanotb/381 & 377)
     ap.add_argument("--pema_gamma", type=float, default=4.5)
     ap.add_argument("--temp_cal", type=int, default=1)
     # 9-Category Transducer-Canonicalized Copy/Hindsight Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
@@ -2395,6 +2396,14 @@ def _run_main():
 
         if not args.smem_ce and device.type == "cuda":
             CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), int(args.target_vocab))] = None
+        if hasattr(M, "inkling_attn_fused") and M.inkling_attn_fused is not None:
+            try:
+                import inkling_attn_fused as _IAF
+                _IAF.InklingAttnFused.SPLIT_FAR = bool(args.split_far)
+                if rank == 0:
+                    print(f"[kernel] InklingAttnFused.SPLIT_FAR={_IAF.InklingAttnFused.SPLIT_FAR} BIAS_MODE={_IAF.InklingAttnFused.BIAS_MODE}", flush=True)
+            except Exception:
+                pass
         if bool(args.use_static_sconv) and _STATIC_SCONV is not None:
             _STATIC_SCONV.patch(M)
             if rank == 0:
@@ -3576,6 +3585,7 @@ def _run_main():
                     "pretag_s": round(pretag_s, 2),
                     "meta_s": round(meta_s, 2),
                     "triton_attn": bool(M._HAS_TRITON),
+                    "split_far": bool(args.split_far),
                     "smem_ce": bool(smem_ok),
                     "static_sconv": bool(args.use_static_sconv and _STATIC_SCONV is not None),
                     "uniform_loss": bool(args.uniform_loss),
