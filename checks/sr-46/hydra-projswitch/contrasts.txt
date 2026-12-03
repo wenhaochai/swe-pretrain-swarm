@@ -1,0 +1,17 @@
+46211 96 unit/scaled minus scaled/scaled arg BPB/wins, other BPT/wins -0.0491305 13 -0.1360219 14
+46211 96 unit/unit minus scaled/unit arg BPB/wins, other BPT/wins -0.0343925 10 -0.0467395 14
+46211 96 unit/unit minus unit/scaled arg BPB/wins, other BPT/wins -0.0313637 12 -0.0966444 13
+46211 96 scaled/unit minus scaled/scaled arg BPB/wins, other BPT/wins -0.0461018 14 -0.1859268 14
+46211 256 unit/scaled minus scaled/scaled arg BPB/wins, other BPT/wins -0.0105537 9 -0.1168891 13
+46211 256 unit/unit minus scaled/unit arg BPB/wins, other BPT/wins -0.0066633 7 0.0051785 4
+46211 256 unit/unit minus unit/scaled arg BPB/wins, other BPT/wins -0.0048722 7 -0.0753731 11
+46211 256 scaled/unit minus scaled/scaled arg BPB/wins, other BPT/wins -0.0087626 7 -0.1974407 13
+46212 96 unit/scaled minus scaled/scaled arg BPB/wins, other BPT/wins -0.0205258 12 -0.1184032 14
+46212 96 unit/unit minus scaled/unit arg BPB/wins, other BPT/wins 0.0016275 7 -0.0341323 10
+46212 96 unit/unit minus unit/scaled arg BPB/wins, other BPT/wins -0.013145 9 -0.0518297 13
+46212 96 scaled/unit minus scaled/scaled arg BPB/wins, other BPT/wins -0.0352983 14 -0.1361006 14
+46212 256 unit/scaled minus scaled/scaled arg BPB/wins, other BPT/wins -0.0183716 9 -0.0691429 12
+46212 256 unit/unit minus scaled/unit arg BPB/wins, other BPT/wins 0.0291234 6 0.0221722 4
+46212 256 unit/unit minus unit/scaled arg BPB/wins, other BPT/wins 0.0165435 5 -0.0284952 10
+46212 256 scaled/unit minus scaled/scaled arg BPB/wins, other BPT/wins -0.0309515 10 -0.1198104 11
+Verified both initial-rate replays in both seeds and all post-switch cells.
