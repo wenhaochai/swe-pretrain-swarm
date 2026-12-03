@@ -1,0 +1,116 @@
+
+
+
+{
+  "rows": [
+    {
+      "rank": 0,
+      "requests": 27,
+      "hits": 27,
+      "misses": 0,
+      "args": 116829,
+      "first_request_offset_s": 22.083,
+      "min_request_depth": 7,
+      "max_lateness_s": 0.09348198400402907,
+      "produced": 35
+    },
+    {
+      "rank": 1,
+      "requests": 32,
+      "hits": 32,
+      "misses": 0,
+      "args": 138674,
+      "first_request_offset_s": 16.454,
+      "min_request_depth": 8,
+      "max_lateness_s": 0.10203167800500523,
+      "produced": 41
+    },
+    {
+      "rank": 2,
+      "requests": 33,
+      "hits": 33,
+      "misses": 0,
+      "args": 151975,
+      "first_request_offset_s": 16.454,
+      "min_request_depth": 7,
+      "max_lateness_s": 0.09790636200341396,
+      "produced": 42
+    },
+    {
+      "rank": 3,
+      "requests": 39,
+      "hits": 39,
+      "misses": 0,
+      "args": 159586,
+      "first_request_offset_s": 18.619,
+      "min_request_depth": 7,
+      "max_lateness_s": 0.19749509599932935,
+      "produced": 47
+    },
+    {
+      "rank": 4,
+      "requests": 26,
+      "hits": 26,
+      "misses": 0,
+      "args": 109352,
+      "first_request_offset_s": 17.753,
+      "min_request_depth": 7,
+      "max_lateness_s": 0.1104849590046797,
+      "produced": 34
+    },
+    {
+      "rank": 5,
+      "requests": 21,
+      "hits": 21,
+      "misses": 0,
+      "args": 93083,
+      "first_request_offset_s": 21.217,
+      "min_request_depth": 8,
+      "max_lateness_s": 0.09350323499529622,
+      "produced": 30
+    },
+    {
+      "rank": 6,
+      "requests": 35,
+      "hits": 35,
+      "misses": 0,
+      "args": 123199,
+      "first_request_offset_s": 19.052,
+      "min_request_depth": 7,
+      "max_lateness_s": 0.13252918001671787,
+      "produced": 44
+    },
+    {
+      "rank": 7,
+      "requests": 26,
+      "hits": 26,
+      "misses": 0,
+      "args": 107654,
+      "first_request_offset_s": 17.32,
+      "min_request_depth": 8,
+      "max_lateness_s": 0.2957300190028036,
+      "produced": 34
+    }
+  ],
+  "stock": {
+    "requests": 239,
+    "hits": 239,
+    "misses": 0,
+    "args": 977637,
+    "produced": 528,
+    "unconsumed": 289,
+    "minimum_depth": 35
+  },
+  "small": {
+    "requests": 239,
+    "hits": 239,
+    "misses": 0,
+    "args": 1000352,
+    "produced": 307,
+    "unconsumed": 68,
+    "minimum_depth": 7
+  },
+  "gate": true,
+  "argument_change": 22715,
+  "scope": "Real 8-rank CPU queues, two live TRAIN producers each. Same modeled requests/seed as historical cap40 trial; cap12 now (pause thresholds 36 vs 8). Not a contemporaneous wall-time comparison. Two concurrent suppliers can alter delivered content/order; equal hits does not imply equal targets or BPB."
+}
