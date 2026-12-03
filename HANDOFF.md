@@ -1,4 +1,4 @@
-CPU research: test two-boundary post checkpoint policy in the actual ZeRO/Muon trainer, matched ABBA with per-rank state and restored scorer. No new judge archive. Hardware queue unchanged.
+CPU research: two-boundary post checkpoint policy matched 11-update trajectories and sharded optimizer state on 8/8 ranks, plus fresh scorer reload. No H100 verdict or judge archive.
 Last submitted: D512 job 0 (post-reboot), sr-56/d-attnres-smoke-v2@7518185ac, queued 03:42 UTC Dec 3; expect stock/fused ABBA operator parity, per-arm timings and judged dev score, not a presumed win.
 On restart: check /shared/nanotb/index.jsonl and issue 417fcd1 for completed runs, then sandboxctl status in the correct run namespace; never overlap queued/running jobs or assume job 0 survived a reboot.
 Next free slot: train /workspace/stock-bwd-tiles-range.tar.gz (sr-56/d-stock-bwd-tiles@5106bdb7c, SHA256 77936bc9b881da466ef5e3fa6fa63b4d65b56f01c8198f7ab45eaa5958d83b87); report both timing orders, matched losses/BPB, peak, dev and total time in c894825.
