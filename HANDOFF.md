@@ -1,5 +1,5 @@
-#a19602f: matched argument-only cropped-prefix screen on v2; both official archive hashes unchanged.
-Local v2 D112/32 steps: treatment minus control, original/disjoint ΔBPB −0.01651/−0.01700 (7), −0.03146/−0.01318 (19).
-Three of four paired repository intervals exclude zero; 250/363 additional argument targets, all native labels preserved.
-Official v1 Job 13 queued; existing guarded watcher can launch v2 control once after completion. Check receipt before any call.
-Use only a qualifying same-version control for the v2 treatment; no v1 treatment submission and no official v2 result yet.
+#83922bb: test broader context eligibility for cropped-prefix argument labels on v2, local only.
+Builds-on: sr-45/dataref-v2-prefix-15m@19cb6e09; official late-half mask remains staged unchanged.
+Use seeds 7/19, same 32 consumed updates, compare to verified frozen v2 native and late-half fits.
+Require added categories 6/7 only, exact native inputs and schedules, reproduced BPBs on both locked train panels.
+Job 13 last queued; guarded v2-control monitor active. Inspect receipt, never duplicate a submission.
