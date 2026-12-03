@@ -136,6 +136,9 @@ def parse():
     # Within-Repo PPS + Golden-Ratio Antithetic / Intra-Session ArgDense-K (Z2) Without-Replacement Epoch Deck
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--arg_win_mode", type=str, default="weyl", choices=("weyl", "argdense", "rot"))
+    ap.add_argument("--arg_prop_gamma", type=float, default=2.0)
+    ap.add_argument("--arg_prop_alpha", type=float, default=0.02)
     ap.add_argument("--argdense_k", type=int, default=3)
     ap.add_argument("--window_jitter", type=int, default=1)
     ap.add_argument("--jitter_overlap", type=int, default=4096)
@@ -1729,10 +1732,14 @@ def build_eval_aligned_bins(
     jitter_seed: int = 0,
     cats_mmap: np.ndarray = None,
     argdense_k: int = 1,
+    arg_blk_cs: np.ndarray = None,
+    arg_win_mode: str = "weyl",
+    arg_prop_gamma: float = 2.0,
+    arg_prop_alpha: float = 0.02,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via either 1-Win Intra-Session ArgDense-K / Rotating FFD
-    (`one_win_per_sess=True`), Token-Balanced Per-Epoch Jittered Windowing (`window_jitter=True`),
-    or static `S=T//2` sliding windows (`one_win_per_sess=False, window_jitter=False`)."""
+    """Packs `<=T` sessions intact and `>T` sessions via Weyl QMC Power-Sharpened Eval-Aligned Proportional
+    Windowing (`arg_win_mode='weyl'`), 1-Win Intra-Session ArgDense-K / Rotating FFD (`one_win_per_sess=True`),
+    Token-Balanced Per-Epoch Jittered Windowing (`window_jitter=True`), or static `S=T//2` sliding windows."""
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
@@ -1741,6 +1748,11 @@ def build_eval_aligned_bins(
     step_j = max(1, T - ov)
     min_prefix = max(64, min(1024, T // 16))
     k_ad = max(1, int(argdense_k))
+    use_weyl = (str(arg_win_mode) == "weyl") and (arg_blk_cs is not None)
+    gp = max(0.0, float(arg_prop_gamma))
+    ap_floor = max(0.0, float(arg_prop_alpha))
+    n_cs = (len(arg_blk_cs) - 1) if arg_blk_cs is not None else 0
+    phi = 0.6180339887498949
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1756,7 +1768,60 @@ def build_eval_aligned_bins(
             else:
                 short_segs.append((-n, s_idx, slo, shi, 0))
         elif one_win_per_sess:
-            if k_ad > 1 and cats_mmap is not None:
+            if use_weyl:
+                n_win = (n - T + S - 1) // S + 1
+                if n_win <= 1:
+                    full_bins.append([(s_idx, slo, slo + T, 0)])
+                else:
+                    cnts = []
+                    segs = []
+                    sum_cnt = 0
+                    for w_c in range(n_win):
+                        if w_c == 0:
+                            a_lo, a_hi, sf_c = slo, slo + T, 0
+                        elif w_c == n_win - 1:
+                            a_lo, a_hi, sf_c = shi - T, shi, warm
+                        else:
+                            a_lo, a_hi, sf_c = slo + w_c * S, slo + w_c * S + T, warm
+                        b0 = min(n_cs, (a_lo + sf_c) >> 8)
+                        b1 = min(n_cs, (a_hi + 255) >> 8)
+                        cnt = int(arg_blk_cs[b1] - arg_blk_cs[b0])
+                        cnts.append(cnt)
+                        segs.append((s_idx, a_lo, a_hi, sf_c))
+                        sum_cnt += cnt
+                    hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+                    if sum_cnt > 0:
+                        if gp == 2.0:
+                            w_raw = [float(c) * float(c) for c in cnts]
+                        elif gp == 1.0:
+                            w_raw = [float(c) for c in cnts]
+                        else:
+                            w_raw = [float(c) ** gp if c > 0 else 0.0 for c in cnts]
+                        sw = sum(w_raw)
+                        fw = ap_floor * (sw / float(n_win))
+                        tw = sw + float(n_win) * fw
+                        hc = (
+                            ((s_idx + 1) * 0x9E3779B97F4A7C15)
+                            ^ (hv * 0x2545F4914F6CDD1D)
+                            ^ ((int(jitter_seed) & 0xFFFFFFFF) * 0xBF58476D1CE4E5B9)
+                        ) & 0xFFFFFFFFFFFFFFFF
+                        hc = ((hc ^ (hc >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+                        hc = ((hc ^ (hc >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+                        hc = hc ^ (hc >> 31)
+                        u0 = (hc >> 11) * (1.0 / float(1 << 53))
+                        u = (u0 + float(int(epoch)) * phi) % 1.0
+                        target = u * tw
+                        acc = 0.0
+                        chosen = segs[-1]
+                        for w_c in range(n_win):
+                            acc += w_raw[w_c] + fw
+                            if acc >= target:
+                                chosen = segs[w_c]
+                                break
+                        full_bins.append([chosen])
+                    else:
+                        full_bins.append([segs[(int(epoch) + hv) % n_win]])
+            elif str(arg_win_mode) == "argdense" and k_ad > 1 and cats_mmap is not None:
                 # Deterministic per-(jitter_seed, epoch, s_idx) intra-session best-of-K arg-density slice (Z2)
                 max_lo = n - T
                 best_lo = 0
@@ -1903,6 +1968,10 @@ def pack_epoch_sharded_bins(
     jitter_seed: int = 0,
     cats_mmap: np.ndarray = None,
     argdense_k: int = 1,
+    arg_blk_cs: np.ndarray = None,
+    arg_win_mode: str = "weyl",
+    arg_prop_gamma: float = 2.0,
+    arg_prop_alpha: float = 0.02,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1915,6 +1984,8 @@ def pack_epoch_sharded_bins(
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 window_jitter=window_jitter, jitter_overlap=jitter_overlap, jitter_seed=jitter_seed,
                 cats_mmap=cats_mmap, argdense_k=argdense_k,
+                arg_blk_cs=arg_blk_cs, arg_win_mode=arg_win_mode,
+                arg_prop_gamma=arg_prop_gamma, arg_prop_alpha=arg_prop_alpha,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1927,6 +1998,8 @@ def pack_epoch_sharded_bins(
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         window_jitter=window_jitter, jitter_overlap=jitter_overlap, jitter_seed=jitter_seed,
                         cats_mmap=cats_mmap, argdense_k=argdense_k,
+                        arg_blk_cs=arg_blk_cs, arg_win_mode=arg_win_mode,
+                        arg_prop_gamma=arg_prop_gamma, arg_prop_alpha=arg_prop_alpha,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2584,6 +2657,24 @@ def _run_main():
         cats_mmap, pretag_s = pretag_corpus_parallel(
             toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp
         )
+        # Compact O(N/256) block prefix sum of <tool_args> (cats 6,7) for O(1) Weyl QMC eval-aligned windowing
+        _n_tot_c = int(len(cats_mmap))
+        _n_blk_c = (_n_tot_c + 255) >> 8
+        _arg_blk = np.zeros(_n_blk_c, dtype=np.int32)
+        _chunk_toks = 1 << 26  # 64 MiB chunks (262,144 blocks) to bound peak RAM
+        for _c0 in range(0, _n_tot_c, _chunk_toks):
+            _c1 = min(_n_tot_c, _c0 + _chunk_toks)
+            _sl = cats_mmap[_c0:_c1]
+            _nf = (len(_sl) >> 8) << 8
+            _b0 = _c0 >> 8
+            if _nf > 0:
+                _arg_blk[_b0 : _b0 + (_nf >> 8)] = ((_sl[:_nf] == 6) | (_sl[:_nf] == 7)).reshape(-1, 256).sum(axis=1, dtype=np.int32)
+            if _nf < len(_sl):
+                _arg_blk[_b0 + (_nf >> 8)] = int(np.count_nonzero((_sl[_nf:] == 6) | (_sl[_nf:] == 7)))
+        arg_blk_cs = np.empty(_n_blk_c + 1, dtype=np.int64)
+        arg_blk_cs[0] = 0
+        np.cumsum(_arg_blk, out=arg_blk_cs[1:])
+        del _arg_blk
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
         # 4. Join overlapped metadata scan + Within-Repo PPS (pure fraction) + Unseen Holdout Split
@@ -3138,6 +3229,10 @@ def _run_main():
                     jitter_seed=m_seed + (70001 if in_phase2 else 10007),
                     cats_mmap=cats_mmap,
                     argdense_k=int(args.argdense_k),
+                    arg_blk_cs=arg_blk_cs,
+                    arg_win_mode=str(args.arg_win_mode),
+                    arg_prop_gamma=float(args.arg_prop_gamma),
+                    arg_prop_alpha=float(args.arg_prop_alpha),
                 )
 
             epoch_cache = {}
@@ -3602,6 +3697,9 @@ def _run_main():
                     dup_prompt_rel=float(args.extra_dup_rel),
                     use_pdlw=bool(args.use_pdlw),
                     argdense_k=int(args.extra_argdense_k),
+                    arg_win_mode=str(args.arg_win_mode),
+                    arg_prop_gamma=float(args.arg_prop_gamma),
+                    arg_prop_alpha=float(args.arg_prop_alpha),
                 )
                 extra_eng.start()
                 extra_eng_active = extra_eng

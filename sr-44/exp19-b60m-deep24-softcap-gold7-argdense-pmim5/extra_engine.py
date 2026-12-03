@@ -2465,6 +2465,9 @@ class ExtraCorpusEngine:
         orphan_damp: bool = True,
         orphan_prefix: int = 128,
         argdense_k: int = 3,
+        arg_win_mode: str = "weyl",
+        arg_prop_gamma: float = 2.0,
+        arg_prop_alpha: float = 0.02,
     ):
         self.plan = plan
         self.ctok = ctok
@@ -2478,6 +2481,9 @@ class ExtraCorpusEngine:
         self.orphan_damp = bool(orphan_damp)
         self.orphan_prefix = max(0, int(orphan_prefix))
         self.argdense_k = max(1, int(argdense_k))
+        self.arg_win_mode = str(arg_win_mode)
+        self.arg_prop_gamma = max(0.0, float(arg_prop_gamma))
+        self.arg_prop_alpha = max(0.0, float(arg_prop_alpha))
         self.excl_repos = {canon_repo_key(r) for r in excl_repos if r} if excl_repos else set()
         self.train_all_repos = {canon_repo_key(r) for r in train_all_repos if r} if train_all_repos else set()
         self.train_res0_only_repos = {canon_repo_key(r) for r in train_res0_only_repos if r} if train_res0_only_repos else set()
@@ -2790,11 +2796,54 @@ class ExtraCorpusEngine:
                 self.docs_overlap_repo += 1
             self.per_subset_docs[cur.name] += 1
 
-            # Slice into windows: O(1) prefix-sum intra-session argdense_k (Z2) for long docs (1 dense window/doc = 2x repo breadth)
+            # Slice into windows: Power-sharpened eval-aligned proportional sampling (gamma=2.0, alpha=0.02)
+            # over O(1) prefix sum of <tool_args> (cats 6,7,10,11) for long docs (1 dense eval-aligned window/doc)
             cw = min(self.ctx_warmup, cur_T // 4)
             if L_full <= cur_T:
                 segs = [(0, L_full, 0)]
-            elif self.argdense_k > 1:
+            elif self.arg_win_mode == "weyl":
+                is_arg = (full_cats == 6) | (full_cats == 7) | (full_cats == 10) | (full_cats == 11)
+                ps = np.empty(L_full + 1, dtype=np.int32)
+                ps[0] = 0
+                np.cumsum(is_arg, out=ps[1:])
+                stride_w = max(1, cur_T // 2)
+                n_win = (L_full - cur_T + stride_w - 1) // stride_w + 1
+                cand_segs = []
+                cnts = []
+                sum_c = 0
+                for w_c in range(n_win):
+                    if w_c == 0:
+                        w_lo, w_hi, sf_c = 0, cur_T, 0
+                    elif w_c == n_win - 1:
+                        w_lo, w_hi, sf_c = L_full - cur_T, L_full, min(cw, cur_T)
+                    else:
+                        w_lo, w_hi, sf_c = w_c * stride_w, w_c * stride_w + cur_T, min(cw, cur_T)
+                    c_val = int(ps[w_hi] - ps[w_lo + sf_c])
+                    cand_segs.append((w_lo, w_hi, sf_c))
+                    cnts.append(c_val)
+                    sum_c += c_val
+                if sum_c > 0 and n_win > 1:
+                    gp = self.arg_prop_gamma
+                    if gp == 2.0:
+                        w_raw = [float(c) * float(c) for c in cnts]
+                    elif gp == 1.0:
+                        w_raw = [float(c) for c in cnts]
+                    else:
+                        w_raw = [float(c) ** gp if c > 0 else 0.0 for c in cnts]
+                    sw = sum(w_raw)
+                    fw = self.arg_prop_alpha * (sw / float(n_win))
+                    tgt = rng.random() * (sw + float(n_win) * fw)
+                    acc = 0.0
+                    chosen = cand_segs[-1]
+                    for w_c in range(n_win):
+                        acc += w_raw[w_c] + fw
+                        if acc >= tgt:
+                            chosen = cand_segs[w_c]
+                            break
+                    segs = [chosen]
+                else:
+                    segs = [cand_segs[int(rng.integers(0, len(cand_segs)))]]
+            elif self.arg_win_mode == "argdense" and self.argdense_k > 1:
                 is_arg = (full_cats == 6) | (full_cats == 7) | (full_cats == 10) | (full_cats == 11)
                 ps = np.empty(L_full + 1, dtype=np.int32)
                 ps[0] = 0
