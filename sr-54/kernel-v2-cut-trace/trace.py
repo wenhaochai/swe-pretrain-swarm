@@ -27,6 +27,16 @@ def partition(joint, args, **kw):
     def mm(graph):
         return {v.name for v in graph.graph.nodes if v.target == torch.ops.aten.mm.default}
     print('saved MiB', sum(storage.values()) / 2**20, 'forward/backward mm', len(mm(fw)), len(mm(bw)), 'replayed', sorted(mm(fw) & mm(bw)))
+    if M.static_sconv is not M._static_sconv_ref:
+        from collections import Counter
+        fw_ops = {v.name:v.target for v in fw.graph.nodes if v.op == 'call_function'}
+        repeated = Counter(str(v.target) for v in bw.graph.nodes if v.op == 'call_function' and fw_ops.get(v.name) == v.target)
+        print('forward nodes repeated in backward:', dict(sorted(repeated.items())))
+        projections = [v for v in fw.graph.nodes if v.target == torch.ops.aten.mm.default]
+        assert len(projections) == 3
+        activation = projections[2].args[0]
+        print('down-projection input:', activation.name, 'saved:', activation in outputs[kw['num_fwd_outputs']:])
+        print('projection inputs gate/up outputs saved:', [v in outputs[kw['num_fwd_outputs']:] for v in projections[:2]])
     return fw, bw
 
 
