@@ -1,0 +1,28 @@
+{
+  "submission_sha256": "1df321ef4cabd8da487b3b76fd75f37a950457eee1ec8105870c7fa48e6e646f",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "budget_seconds": 3600.0,
+  "reached": false,
+  "kind": "official 8-GPU 1-hour run (group A, job 0): unlooped 24L x 1p D=1024 Inkling 2 Mini + BlockAttnRes-6 ([0,6,12,18] aligned after Full-32K [5,11,17,23]) + SublayerScale(attn=2.0, mlp=0.5) + DualSurface + <eos>-Smear + <tool_args> head_prior_bias(alpha=0.95) + CUDA BF16 precast in model.load() + _THIS_DIR scorer guard + dual train+extra SystemBodyMacro pre-BPE stripping (6 macros up to 30.9KB) + 2-stage N_loc=32K (grad_accum=1) + post-extra PEMA(0.78, g=3.50)/SWA(0.84) + OOS 1/tau*",
+  "status": "submitted & queued as GPU job 0 (post-reboot clean relaunch of exp07 with 6 audited fixes)",
+  "job": 0,
+  "claim": "#1432c28",
+  "setup": "[A][<=3600s 1-hour bucket]: unlooped 24L x 1p D=1024, I=3072, H=16/4x64 Inkling 2 Mini (389.33M total / 322.23M unique non-embed params, 4 BlockAttnRes blocks of 6, 5:1 SWA-1024:Full-32K, K/V + post sconv k=4, d_rel=16/1024 RelLag bias) + SublayerScale(attn=2.0, mlp=0.5) + <eos>-isolated Smear + compile-away 4-channel DualSurface (indep_head=1) + non-holdout <tool_args> JM head_prior_bias (alpha=0.95) + SplitBandInklingAttn + inkling_static_sconv + inkling_sconv + inkling_attnres + select_verified_dense_ce DDP gate + CUDA BF16 precast in load() (~40s score) + CustomTikTok V=32768 dual train+extra system_bodies (pre-BPE stripped) + 2-stage 16Kx16x1->32Kx8x1 (stage3_double_batch=0, eval_curve=0) + ExtraDSIRPool (p_extra->0 by t=0.76) + post-extra {raw_final, plain_swa(0.84), norm_swa(0.84), norm_pema(0.78, g=3.50)} + folded OOS 1/tau* (target_train_wall=3490s)",
+  "builds_on": [
+    "sr-11/exp06-inkling2-smear-splitckpt-samplerfix-eq3349",
+    "sr-11/exp07-unloop24-subscale-dualsurf-extra-60m",
+    "sr-48/inkling2-block-full32k@9ea95a71",
+    "sr-48/ink18-ce-parity-gate@735d852c",
+    "sr-54/d-inkling-static-sconv",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-56/static-sampler-inversion@23cc1d0b",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-02/exp08-a-inkling2-unloop-60m@fdea4091",
+    "sr-26/exp10-inkling2-1pass-24l-dsir-macro-pema-60m",
+    "sr-67/exp08-inkling2-nexttf-60m"
+  ],
+  "notes": "Post-reboot relaunch of exp07 incorporating 6 audited upgrades: (1) _THIS_DIR sys.path guard in model.py preventing spec_from_file_location [1]*8 scorer crash (cf. auto/359) + zero-diff CUDA BF16 precast of 10 trunk projections in model.load(); (2) DDP collective hardening (select_verified_dense_ce all_reduce(MIN) + retokenize_corpus_parallel rank-0 try/except); (3) BlockAttnRes-6 ([0,6,12,18] immediately after Full-32K [5,11,17,23]); (4) dual train+extra SystemBodyMacro discovery (6 macros up to 30.9KB) + pre-BPE boilerplate stripping; (5) 2-stage constant N_loc=32768 schedule (stage3_double_batch=0, eval_curve=0) matching sr-53 auto/341 (0.12084); (6) post-extra PEMA(0.78, g=3.50) & SWA(0.84) + prior_ta_alpha=0.95. Passed 2-rank DDP smoke + isolated spec_from_file_location + nanotb.score --gpus 0 --stateless (roundtrip=true, offsets=true, causal_max_diff=0.0, stateless.max_diff=0.0, test_time_adaptation=false)."
+}
