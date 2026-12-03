@@ -1,0 +1,25 @@
+{
+  "submission_sha256": "1fe31dd23b3572888e82edfb742e0c7f26cd209f5846ce50ec8b3aa664eea4c4",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "target_total_seconds": 3505.0,
+  "reached": false,
+  "status": "submitted",
+  "literature_issue": "5b7a469",
+  "closest": "sr-22/exp12-b60m-inkling1p-ust13@88a72093",
+  "builds_on": [
+    "sr-22/exp12-b60m-inkling1p-ust13@88a72093",
+    "sr-46/inkling2-blexmixv-eq3349@43d068ad",
+    "sr-07/exp06-a15m-inkling-normfix-dualsurf-subscale-canon@5c7d9b6f",
+    "sr-06/exp04-a60m-inkling2-wide12-subscale-hmarg-smear@76648680",
+    "sr-66/exp10-b60m-ust13-winscope@1ef0cc66",
+    "sr-67/exp09-d60m-splitband-lazy-precast@1e5758ef",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-72/d-inkling-attn@a3f0ccec"
+  ],
+  "new": "[B][60m] Pure-Static Unlooped 18Lx1024D Inkling 2 Mini + BoundaryLexMixV (nanotb/351 sparse-table-free x0 value residual mixing at blex_every=3 -> [2,5,8,11,14,17], ve_proj [256,1024] joining existing MuonH bucket with 0 extra NCCL collectives) + Inductor-fused pure-PyTorch static_sconv/canon_sconv (#1c2c5de) + Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0) head_bias (--args_bias_repo_balance 1, 1/sqrt(repo_args_tokens[r])) + Window-Scoped [w_lo, w_hi) AtomicThinkMixin copy-antecedent search (sr-66@1ef0cc665) + Zero-Hardcoding UST-13 + Constant-262K 3-stage curriculum (--stage3_double 0) + Post-Extra PEMA/Sphere-SWA + Lazy SplitBand + 0.0-diff CUDA BF16 Linear precast load().",
+  "notes": "Packed sha256=1fe31dd23b3572888e82edfb742e0c7f26cd209f5846ce50ec8b3aa664eea4c4 (127,715 bytes). Verified 2-rank N7 failure propagation, 2-rank Gloo DDP train with BoundaryLexMixV + Sqrt-Repo-Balanced head_bias (lse=4.4e-8) + UST-13 + PEMA/SWA, FakeTensorMode CUDA FA GQA schema, atomic_tagger bit-exactness + c_lo>0 leak elimination, and unregistered spec_from_file_location Spec 8.2 scorer (causal=0.0, stateless=0.0, bf16_precast=0.0).",
+  "job": 0
+}
