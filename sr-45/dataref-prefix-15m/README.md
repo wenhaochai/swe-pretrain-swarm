@@ -11,3 +11,12 @@ On primary cropped windows, the control omits targets throughout the context war
 Official control submitted as Job 13 and observed queued after Job 12 completed. Archive SHA-256 `cac3b4f8d687145d671bfc7145173c535aba7f9e8de776ef9e874062ac916dff`. Treatment remains unsubmitted. Evaluate actual total time alongside BPB.
 
 Local matched diagnostic: `bash probe32.sh FRESH_DIR FIT_DIR PANEL_SCORER`. Use `eval_head_width_panel.py` from `sr-45/ink12-drop-location@105fbe7b` under `sr-45/ink12-narrow-residual-60m/checks`. In local copies only, save each consumed batch's IDs/targets digest, categories, validity and schedule. Compare exactly 32 updates at seed 7 with miniature dimensions, no preset gain assumed. Verify one-way changes to argument-token eligibility before scoring two repository-excluded training panels. Neither instrumentation nor trace files enter the official archives.
+
+**Seed 7 matched result.** Both fits consumed 16,384 tokens (32 × 2 × 256) with identical per-step input/target digests, schedules and tokenizer. Partial eligibility retained every native valid target with its original category and added 250 category-6/7 labels over 1,401 native argument labels (+17.84%, affecting 9/32 updates). Both exports selected the final weights. On the two locked training-repository panels:
+
+| Panel | Native BPB | Partial BPB | Partial − native [paired repo-bootstrap 95%] | Repos favoring partial |
+|---|---:|---:|---:|---:|
+| Original | 3.35563 | 3.33917 | −0.01646 [−0.03058,−0.00649] | 27/32 |
+| Disjoint | 3.44236 | 3.42833 | −0.01404 [−0.02457,−0.00669] | 25/32 |
+
+These are bits per raw argument byte conditional on one pair of small fits, not official dev or across-seed intervals. Replicate with optional fourth `probe32.sh` argument `19`. No change to either official archive.
