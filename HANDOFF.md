@@ -1,5 +1,5 @@
-The T128 /381 local-copy screen ended incomplete at the 900 s cap: one of two pairs finished. No two-seed pooled, equal-repo or subgroup direction; no restart.
-Fresh /data/train split: 128 train and 32 held repos after excluding 2,216 keys, zero measured overlaps. All 256 held windows: 3,845 valid argument targets / 14,156 attributed literal bytes (28 bearing repos).
-Disjoint target/byte cells: local copy 620/2,167; no visible exact match 2,483/9,088; synth 742/2,901. Both training gates passed; maximum relative copy/total mass error 8.62e−8 or less.
-Raw-ID, nonoverlapping bigram from the same visible row/document: t−64 ≤ earlier start ≤ t−3. No local match does not prove the native full-session canonical antecedent was distant. No new input signal.
-Prereg a4fb065064; runner 3e5c1e1e12. Last save 889.908 s: seed 64732 both arms scored; 64733 control scored, treatment initialized, no final score. See tests/sr-50/data-localcopy-context/results.json and sr-50/data-localcopy-context/attempt.json for evidence and attribution.
+Timeout before fitting: no evidence for or against downweighting repeated whole argument strings.
+Prereg 8e24f86f5c; runner 57e4180b47. Frozen streams 78232/78233, one pinned CPU, one 600-second invocation.
+Last checkpoint: loading; the fresh split was not verified, support gates were not reached, and 0/4 count models were fitted.
+No held bits/byte, paired delta or direction. No retry, neural fit, dev access, judge or fitted data published.
+Verify the checkpoint with python -I tests/sr-50/data-argrepeat-ngram/verify.py; see sr-50/data-argrepeat-ngram/attempt.json for timing and attribution.

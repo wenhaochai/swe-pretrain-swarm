@@ -42,5 +42,9 @@ if r['stage']=='complete':
 else:
     assert r['decision'] is None and 'mean_delta_bpb' not in r
     if r['stage']=='no support': assert not all(checked.values()) and all('arms' not in p for p in r['seeds'].values())
-    else: assert a['exit_code']!=0
+    else:
+        assert a['exit_code'] is None and 'killed at 600s' in a['termination']
+        assert r['stage']=='loading' and not r['seeds'] and 'split' not in r and 'gates' not in r
+        assert a['actual_fits']==a['complete_pairs']==0 and a['support_gates']=='not reached' and not a['split_verified']
+        assert a['held_arg_bpb'] is a['mean_delta_bpb'] is None
 assert a['decision']==r['decision']; print('Verified:',r['stage'],r['decision'])

@@ -1,0 +1,33 @@
+{
+  "branch": "sr-50/data-argrepeat-ngram",
+  "status": "timeout before fitting; no directional conclusion",
+  "builds_on": "sr-50/data-localcopy-context@cced6f715c",
+  "preregistration": "8e24f86f5c308b33e121829128e8928b54659989",
+  "frozen_runner": "57e4180b473f1e0c7b66c59b2c4ffbf06e00ca31",
+  "protocol": "tests/sr-50/data-argrepeat-ngram/PROTOCOL.md",
+  "results": "tests/sr-50/data-argrepeat-ngram/results.json",
+  "results_sha256": "80029656faa66197a00a436a9e61ae7ff0dc8fa222baeaa9f451325f7a99c254",
+  "verifier": "tests/sr-50/data-argrepeat-ngram/verify.py",
+  "wall_limit_seconds": 600,
+  "cpu_affinity_count": 1,
+  "runner_invocations": 1,
+  "planned_seeds": [
+    78232,
+    78233
+  ],
+  "planned_fits": 4,
+  "actual_fits": 0,
+  "complete_pairs": 0,
+  "decision": null,
+  "held_arg_bpb": null,
+  "mean_delta_bpb": null,
+  "support_gates": "not reached",
+  "split_verified": false,
+  "exit_code": null,
+  "termination": "killed at 600s background time limit (also GNU timeout 600 inside wrapper); numeric exit status and terminal shell timing unavailable",
+  "last_checkpoint_elapsed_seconds": 73.0,
+  "execution_note": "The initial launcher could not exec /usr/bin/time; no Python or experiment subprocess was started by that launcher. The single actual Python invocation was started with the shell timer. No retry after the actual timeout. The time at the loading checkpoint is not total wall time. The later materializing checkpoint was never reached. No measured support or validated split can be inferred.",
+  "attribution": "Native /381 roles, tokenizer implementation and train decoder: sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2a5 via sr-50/data-inkref15-control@41685ad2ab. Early role LUT, qualifying capture membership and trailing-byte convention from sr-50/data-argweight-proxy and its allocation ancestors. Exclusion/panel reconstruction and archive checks adapted from sr-50/data-localcopy-context@cced6f715c. New hypothesis is within-session exact whole-capture novelty, not native copy distance. New learner is an interpolated weighted trigram, not the prior neural proxy.",
+  "dev_bpb": null,
+  "job": null
+}
