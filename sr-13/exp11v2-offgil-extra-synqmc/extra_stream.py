@@ -1045,12 +1045,18 @@ class ExtraMmapStream:
         if self._ctrl is not None:
             self._ctrl[2] = T
 
-    def should_use_extra(self) -> bool:
+    def should_use_extra(self, slot_seq=None) -> bool:
         p = self._p_extra
         if not self.enabled or self._ctrl is None or p <= 0.0:
             return False
         if p >= 1.0:
             return True
+        if slot_seq is not None:
+            x = ((self.seed ^ 0x9E3779B97F4A7C15) + int(slot_seq) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+            x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+            x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+            x = (x ^ (x >> 31)) & 0xFFFFFFFFFFFFFFFF
+            return (float(x >> 11) * (1.0 / 9007199254740992.0)) < p
         return float(self._rng.random()) < p
 
     def queued_windows(self) -> int:

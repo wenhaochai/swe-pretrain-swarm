@@ -2314,6 +2314,8 @@ class StageLoader:
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
         elig_2d = np.empty((self.bl, T), dtype=bool)
+        batch_ord = 0
+        stage_salt = int(T) * 1000003
         try:
             while not self._stop_evt.is_set():
                 slot_idx = None
@@ -2327,9 +2329,11 @@ class StageLoader:
                     break
 
                 self._load_epoch(ep)
+                cur_batch_ord = batch_ord
+                batch_ord += 1
                 for j in range(self.bl):
                     w_extra = None
-                    if self.extra_stream is not None and self.extra_stream.should_use_extra():
+                    if self.extra_stream is not None and self.extra_stream.should_use_extra(stage_salt + cur_batch_ord * self.bl + j):
                         w_extra = self.extra_stream.try_pop_window(T)
                     if w_extra is not None:
                         ids_1d, cats_1d, elig_1d = w_extra
