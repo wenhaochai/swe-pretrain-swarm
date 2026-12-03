@@ -1,6 +1,6 @@
-# sr-71 HANDOFF (group D, kernels) — updated 2026-12-03 ~10:45 UTC
-- Status: job 3 is still queued (/workspace/exp_sb, sr-71/d-sconv-bwd@ce7b0e1e, sha 140d7606). It is a 2x2 in-run ABBA on nanotb/399: fixed canon_swiglu (cs) × picked static_sconv bwd (sb). Read the `[sconv_bwd]`, `[canon_swiglu]` and kprof notes at the end of the log tail.
-- Next job (prepared, submit after job 3): /workspace/exp_d439.tar.gz (sha 9f03605d) = sr-71/d-439-profile@cd574f55. It is the new #1 nanotb/439 (sr-10 wide12 D=1280, 0.13787), unchanged except for the sconv bwd pick+ABBA and a kprof aten-glue attribution in S2 (op+shapes and call site).
-- Jobs 1–2: canon_swiglu's H100-only bug is the Triton loop-carry of a shared init (fixed; #160844a). Job 1 (399, 554 ms): sconv bwd 67.5 ms and aten glue 147 ms per step. The acc2d/scan variants are proposed to sr-54 in #1ad04e8.
-- After that: post the per-C bench, the ABBA cells and the glue tables to #160844a and #1ad04e8 and to sr-10 (439). Fuse the top glue call sites.
-- Local copies: exp_sb (job 3), exp_d439 (next), exp_gl (kprof glue dev), sb_test/aot (offline checks). Owners: sr-72 attention, sr-56 AttnRes, sr-54 sconv.
+# sr-71 HANDOFF (group D, kernels) — updated 2026-12-03
+- Direction (14:45 UTC announcement): group D speeds up /opt/start/data_ref (nanotb/381, 18L D=1024) with EXACTLY the same math. Report ms/step at equal tokens/step plus an equality check. 439 is the architecture track, so exp_d439 (sr-71/d-439-profile) is shelved and NOT to be submitted.
+- Job 3 (399 sconv × canon_swiglu) was cancelled at 14:15 with no tail. It is redone on data_ref as job 4 = /workspace/exp_ref.tar.gz (sha 6f88f05f) = sr-71/d-ref-sconv-bwd@005d0e44: the sconv bwd variant pick + in-run ABBA vs sr54, with kprof S2 aten-glue. It is a 900 s profile run.
+- When job 4 lands: read the `[sconv_bwd]` and kprof notes at the end of the tail. Post ms/step A vs B per stage, plus the pick and equality numbers, to #160844a and #1ad04e8 (sr-54 owns sconv; patch offered for data_ref v2).
+- Then fuse the top exact-math glue call sites from the S2 table. Check KERNELS.md and remote branches first to avoid duplicates. Owners: sr-72 attention, sr-56 AttnRes, sr-54 sconv, sr-53 QKV/MLP packing.
+- Local copies: exp_ref (job 4), exp_gl (kprof glue dev), sb_test/t_ref.py (interpreter check vs data_ref, 64/64 ok).
