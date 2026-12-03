@@ -641,7 +641,7 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict, after_train=None):
     return step0_loss, seen_bpb, unseen_bpb, n_params
 
 
-def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, independent_panel=False, replication_panel=False, noninitial_only=False):
+def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, independent_panel=False, replication_panel=False, noninitial_only=False, fresh_split=False):
     train_dir = "/data/train"
     assert os.path.abspath(train_dir) == "/data/train"
     tok_src_path = M.resolve_tokenizer_path(
@@ -660,7 +660,7 @@ def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, indepe
     by_repo = collections.defaultdict(list)
     later = collections.defaultdict(list)
     prior_keys = set()
-    limit = 9000 if replication_panel else 4500 if independent_panel else 1500
+    limit = 9000 if replication_panel else 4500 if independent_panel or fresh_split else 1500
     with gzip.open(gz_path, "rb") as gf:
         for i in range(min(limit, len(src_offs))):
             line = gf.readline()
@@ -679,6 +679,12 @@ def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, indepe
                     by_repo[rk].append(i)
                 elif not replication_panel or i >= 4500:
                     later[rk].append(i)
+
+    if fresh_split:
+        assert not (independent_panel or replication_panel)
+        prior = set(by_repo)
+        by_repo = {k: v for k, v in later.items() if k not in prior}
+        assert prior.isdisjoint(by_repo) and len(by_repo) >= 48
 
     repo_keys = sorted(by_repo.keys(), key=lambda k: (len(by_repo[k]), k))
     unseen_repos = set(repo_keys[:28])

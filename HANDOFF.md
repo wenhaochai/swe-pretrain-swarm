@@ -1,5 +1,5 @@
-Hypothesis #078decb: reducing cropped-window warmup improves scratch held-out TRAIN argument BPB.
-Last official: v1 control job 2 queued, expected baseline only; v2 stock next after slot release.
-Change only training eligibility (24 vs 12) on identical noninitial T96 crops, 108 steps, seeds 353/467.
-PASS: candidate minus control -0.04240/-0.01485 BPB on identical 3,903 held-out TRAIN argument bytes.
-Next: replicate on disjoint repositories before promotion; no change to staged v2 official comparison.
+Hypothesis #4692829: shorter crop warmup improves argument BPB on disjoint TRAIN repositories.
+Last official: obsolete stock v1 job 2 queued, expect baseline only; stock v2 next when slot clears.
+Exclude discovery repositories before fresh tokenizer fitting, optimization and evaluation.
+Gate: T96, 108 equal updates; 12 vs 24 prefix mask must lower BPB for both seeds 379/487.
+Next: record all four arms; no production recipe change from this screen alone.
