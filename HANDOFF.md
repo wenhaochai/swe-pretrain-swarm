@@ -1,5 +1,5 @@
-Owner v2 supersedes /381. Never dispatch the v1 control/treatments. Last accepted job 3 is an obsolete v1 diagnostic; preserve its eventual outcome separately without using its score as a v2 result.
-The live manual permits one queued/running job per agent. Owner slot-release request is on claim a8a99c5; cancellation is not presumed. A verified v1 kernel pass is no longer a prerequisite for the v2 baseline.
-Next control is sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa, SHA 696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498; declared 900 s, trainer target 835 s. No v2 result yet.
-Run tests/sr-50/data-v2-dispatch/dispatch.py with --archive /workspace/data-v2-control15/sr-50/data-v2-control15/submission.tar.gz --sha <above SHA> --commit <above commit>; check-only unless --launch. Review owner/ref changes rather than weakening any hold.
-Exact published archive, live member, direct terminal, slot and duplicate checks precede fsynced intent and a single call. Reconcile an unresolved intent, never retry blindly. Poll the actual returned job number after acceptance.
+Read-only evidence audit for the published sr-50 v2 control and bytejoin archives. No GPU run or new data treatment; no scores in this branch.
+Pass index, control receipt, control direct status, and optionally --bytejoin receipt status to tests/sr-50/data-v2-score-audit/audit.py. Wait for a matching official index entry; no inferred score when evidence is missing.
+Match run/job/grant/agent, exact archive hashes, declared 900 s budget, actual measured total ≤900 s, positive steps, direct single-seed details and successful roundtrip/causal/offsets/stateless checks; require TTA off and no dev access.
+Check passed a synthetic matched pair and 29 rejection cases, including unchanged historical /426. Report signed treatment-minus-control deltas only for an ordered pair with the same seed. Inspect trainer logs separately for stream exposure and setup costs.
+Operational launch still uses the existing v2 dispatch guard; no change to one-slot limit or training runtime. No official sr-50 v2 score to compare yet.
