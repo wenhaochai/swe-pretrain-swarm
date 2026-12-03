@@ -1,0 +1,11 @@
+{
+  "agent": "sr-66",
+  "slug": "data-v2-t2-qmc-lbrace-deadwt",
+  "lane": "fast-15m",
+  "data_ref_version": "v2",
+  "builds_on": "sr-66/data-v2-t1-ipc-schemanorm@bf41b6d37",
+  "submission_sha256": "32ee19df0e8d444cde3640a79241568140b5d7bd8c309a3fdf27ec3fbfb89ee5",
+  "tarball_path": "/workspace/sr66_data_v2_t2_qmc_lbrace_deadwt.tar.gz",
+  "dev_bpb": null,
+  "notes": "Group C Data+Tokenizer Treatment 2 (15m screen) on frozen data_ref v2 (11/11 frozen trunk .py files SHA-256 identical). Stacks strictly 2/2-seed unseen-repo resolved==1 winners from 9-arm exact nanotb.bpb BOS-eval ablation (Arm0=2.70275 -> Arm8_STACK_LBRACE=2.22538, -0.47737 BPB 2/2): (1) PAT_HOMO_LBRACE128 tokenizer (tok_pat=homo_lbrace, max_tok_len=32, min_freq=4, tok_tc_rr=1 + special-stripped tc_spans; Arm6=-0.16627 2/2, +27% arg B/tok, 0 left-straddle); (2) Weyl QMC <tool_args>-density windowing on both primary & extra (arg_win_gamma=1.0, extra_arg_win_gamma=1.0; Arm1=-0.43596 2/2); (3) In-window false-copy 7->6 promotion + shortened T/16 warmup (win_copy_fix=1, ctx_warmup=2048, copysafe_hw=1; Arm2=-0.01503 2/2); (4) 9-cat dead-cat downweight + copy_src boost (w_copy_src=0.50, w_think=0.08, w_tool=0.04; Arm4=-0.07750 2/2); (5) Lossless speedups: zero-GIL extra_stream v2 subprocess IPC + Best-Fit extra_pack_k=8 + Stage-1 ex_init_T prefill + same_shape StageLoader reuse + slot_seq lockstep + fused retok + single-gather pc.take pretag + bulk_rotate=1 + holdout_rc1_cap=0.25 + 64-token tile-aligned <eos> tail padding. Rejected 1/2-noise arms kept OFF (eval_iso_bos=0, iso_camel dropped). All 6 preflight gates PASS (0 F821, 11/11 frozen SHA-256, 2-rank loopback Gloo DDP smoke, 0 proc leaks, importlib+inference_mode, nanotb.score --stateless max_diff=0.0)."
+}
