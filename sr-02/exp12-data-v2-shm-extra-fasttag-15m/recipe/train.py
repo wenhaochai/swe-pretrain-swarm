@@ -3960,6 +3960,10 @@ def _run_main():
             extra_stream = None
             extra_stopped = False
             if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+                ex_init_T = next(
+                    (int(t_s) for (t_s, _, e_s) in stages if float(e_s) > float(args.extra_start_frac)),
+                    int(stages[-1][0]),
+                )
                 _es = ES.ExtraWindowStream(
                     train_dir=train_dir,
                     ctok=ctok,
@@ -3971,7 +3975,7 @@ def _run_main():
                     discovered_info=extra_disc_info,
                     exclude_repos_canon=exclude_repos_canon,
                     max_queue=40,
-                    target_T=cur_T,
+                    target_T=ex_init_T,
                     require_res1=bool(args.extra_require_res1),
                     require_think=bool(args.extra_require_think),
                     lang_sorted_stride=int(args.extra_stride),
@@ -4303,7 +4307,7 @@ def _run_main():
                         cur_batch_mult = float(cur_T * cur_B) / base_bt
                         stage_steps = 0
                         stage_start_s = elapsed_s
-                        if extra_stream is not None and not extra_stopped:
+                        if extra_stream is not None and not extra_stopped and cur_end_frac > float(args.extra_start_frac):
                             extra_stream.set_target_T(cur_T)
                         if not same_shape:
                             loader.stop()

@@ -83,11 +83,16 @@ def canon_repo_key(s: str) -> str:
     return _CANON_RE.sub("_", s).strip("_")
 
 
-def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
+def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int, bos_id: int = -1) -> None:
+    """Exact 2048-stride `<eos>` tail padding matching `train.py` (`<= 16` varlen segments, zero consecutive-EOS explosion)."""
     if pos < T:
-        ids[pos:T] = eos_id
-        for p in range(pos + _PAD_STRIDE - 1, T, _PAD_STRIDE):
-            ids[p] = eos_id
+        if bos_id >= 0:
+            ids[pos:T] = bos_id
+        if pos > 0 and int(ids[pos - 1]) != eos_id:
+            ids[pos] = eos_id
+            pos += 1
+        if pos + _PAD_STRIDE - 1 < T:
+            ids[pos + _PAD_STRIDE - 1 : T : _PAD_STRIDE] = eos_id
 
 
 def _open_gz_lines(path: str):
@@ -180,14 +185,33 @@ def auto_discover_subsets(
             prim_path = p
             break
 
+    from concurrent.futures import ThreadPoolExecutor
+
+    sub_targets = []
+    for sub in sorted(os.listdir(extra_dir)):
+        sub_dir = os.path.join(extra_dir, sub)
+        if not os.path.isdir(sub_dir):
+            continue
+        for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
+            p = os.path.join(sub_dir, fn)
+            if os.path.isfile(p):
+                sub_targets.append((sub, p))
+                break
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        prim_fut = pool.submit(_sample_gz_lines, prim_path, primary_sample_lines) if prim_path is not None else None
+        sub_futs = [(sub, gz_path, pool.submit(_sample_gz_lines, gz_path, subset_sample_lines)) for sub, gz_path in sub_targets]
+        prim_raw = prim_fut.result() if prim_fut is not None else []
+        sub_samples = [(sub, gz_path, fut.result()) for sub, gz_path, fut in sub_futs]
+
     prim_tools = set()
     prim_res1 = 0
     prim_think = 0
     prim_tc_docs = 0
     prim_empty = 0
-    if prim_path is not None:
+    if prim_raw:
         prim_objs = []
-        for raw in _sample_gz_lines(prim_path, primary_sample_lines):
+        for raw in prim_raw:
             try:
                 prim_objs.append(json.loads(raw))
             except Exception:
@@ -216,19 +240,7 @@ def auto_discover_subsets(
     info["require_tool_call"] = bool(prim_tc_rate >= 0.50)
 
     cands = []
-    for sub in sorted(os.listdir(extra_dir)):
-        sub_dir = os.path.join(extra_dir, sub)
-        if not os.path.isdir(sub_dir):
-            continue
-        gz_path = None
-        for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
-            p = os.path.join(sub_dir, fn)
-            if os.path.isfile(p):
-                gz_path = p
-                break
-        if gz_path is None:
-            continue
-        lines = _sample_gz_lines(gz_path, subset_sample_lines)
+    for sub, gz_path, lines in sub_samples:
         if not lines:
             continue
         n_tot = 0
@@ -812,6 +824,7 @@ class ExtraWindowStream:
                 json.dump(meta, mf)
 
             w_env = dict(os.environ)
+            w_env["CUDA_VISIBLE_DEVICES"] = ""
             w_env["OMP_NUM_THREADS"] = "1"
             w_env["MKL_NUM_THREADS"] = "1"
             w_env["OPENBLAS_NUM_THREADS"] = "1"
@@ -822,7 +835,7 @@ class ExtraWindowStream:
             script_path = os.path.abspath(__file__)
             for wid in range(n_act):
                 proc = subprocess.Popen(
-                    [sys.executable, "-B", "-u", script_path, "--shm-worker", meta_path, str(wid)],
+                    [sys.executable, "-I", "-B", "-u", script_path, "--shm-worker", meta_path, str(wid)],
                     env=w_env,
                     stdin=subprocess.DEVNULL,
                     close_fds=True,
