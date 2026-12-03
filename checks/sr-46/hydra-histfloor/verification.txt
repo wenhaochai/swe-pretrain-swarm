@@ -1,0 +1,4 @@
+arg full den 387815 unsupported/supported/total floors 0.075049340 0.130715970 0.205765310 actual unigram-backed 1.070127611 sessions strictly above .100 floor 24/24
+arg no1 den 387815 unsupported/supported/total floors 0.041490427 0.062770204 0.104260631 actual unigram-backed 1.194884817 sessions strictly above .100 floor 11/24
+other full den 787845 unsupported/supported/total floors 0.356074425 0.489295066 0.845369491 actual unigram-backed 5.396633340 
+other no1 den 787845 unsupported/supported/total floors 0.172914182 0.178191189 0.351105371 actual unigram-backed 5.907496424 

@@ -1,0 +1,8 @@
+split fixed 19.597
+
+
+
+tokenizer refitted 27.587
+Window-by-window parity complete 24
+0 {'fulltiles': {'cpu_ms': 3790.886415, 'wall_ms': 83218.87921800002, 'batches': 172}, 'full': {'cpu_ms': 482.78387200000003, 'wall_ms': 11563.942572000002, 'batches': 259}, 'no1tiles': {'cpu_ms': 5401.410099999999, 'wall_ms': 115868.97773799999, 'batches': 39}, 'no1': {'cpu_ms': 311.433719, 'wall_ms': 6268.04069, 'batches': 87}}
+1 {'fulltiles': {'cpu_ms': 3838.4556529999995, 'wall_ms': 82456.29315099999, 'batches': 172}, 'full': {'cpu_ms': 483.384857, 'wall_ms': 10674.462371000001, 'batches': 259}, 'no1tiles': {'cpu_ms': 5404.617304, 'wall_ms': 116643.740698, 'batches': 39}, 'no1': {'cpu_ms': 311.00865999999996, 'wall_ms': 6336.870248, 'batches': 87}}

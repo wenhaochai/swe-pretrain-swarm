@@ -1,0 +1,6 @@
+split fixed 53.68
+
+
+
+tokenizer refitted 71.581
+Distinct support per order 1/2/4/8 [10442437, 1571513, 546502, 239689] all-order contributions 12800141 no1 contributions 2357704 distinct reduction 0.8495070642992627
