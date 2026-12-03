@@ -138,7 +138,7 @@ def parse():
     ap.add_argument("--arg_win_mode", type=str, default="prop15", choices=["prop15", "argdense", "rot"])  # Exact proportional p(w) ∝ n_args + 0.15*mean (-0.0449 3/3 #35f29c2)
     ap.add_argument("--arg_prop_alpha", type=float, default=0.15)
     ap.add_argument("--argdense_k", type=int, default=3)  # Fallback for --arg_win_mode argdense
-    ap.add_argument("--ctx_warmup", type=int, default=8192)
+    ap.add_argument("--ctx_warmup", type=int, default=128)  # Activates orphan_damp(4096,0.42) & recovers +10% sup toks (-0.068 bpt 2/2 seeds CPU)
     ap.add_argument("--tier_a_frac", type=float, default=0.58)  # Calibrated ~83% res==1 share (#f1379fe -0.07662 BPB 3/4 seeds)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.12)  # R1Safe-Quality Tier R2 (res0 inside solved repos)
@@ -219,6 +219,8 @@ def parse():
     ap.add_argument("--extra_max_tokens_c", type=int, default=4500000000)
     ap.add_argument("--extra_scale_by_budget", type=int, default=1)
     ap.add_argument("--extra_max_per_repo", type=int, default=100)
+    ap.add_argument("--extra_arg_win_mode", type=str, default="prop15", choices=["uniform", "prop15"])
+    ap.add_argument("--extra_golden_part_tile", type=int, default=0)
     # Memorization-gap unseen-repo probe
     ap.add_argument("--eval_gap", type=int, default=1)
     ap.add_argument("--mid_evals", type=int, default=1)
@@ -923,7 +925,10 @@ def train_member(
             extra_target_prim_ep=(0.0 if int(args.smoke) else float(args.extra_target_prim_ep)),
             poll_every=(5 if int(args.smoke) else 20), max_live_shards=max_live_sh,
             stop_streamer_on_anneal=(member_idx == k_tot_m - 1),
-            golden_part_tile=True, orphan_damp=use_orphan_damp, orphan_prefix=orphan_pref,
+            golden_part_tile=bool(int(args.extra_golden_part_tile)),
+            orphan_damp=use_orphan_damp, orphan_prefix=orphan_pref,
+            arg_win_mode=str(args.extra_arg_win_mode),
+            arg_prop_alpha=float(args.arg_prop_alpha),
         )
 
     base_scale = (512.0 / float(m_hidden)) ** 0.5 * float(args.lr_mult)
