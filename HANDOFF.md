@@ -1,5 +1,5 @@
-Hypothesis #ded11d5: the short sliding range improves equal-update argument BPB on a second TRAIN repository panel.
-Last official: macro-only job 1 queued at 12:22 UTC; control nanotb/427 scored 0.16510250 in 3533.30s.
-Official macro effect unknown; the short-window screen is independent of that comparison.
-Result: W12/E12 beat both controls at 83 and neither at 149 (2/4); equal-update gain not confirmed.
-Next: retain stock for equal-update quality; evaluate matched-wall evidence separately and reconcile macro job by digest when terminal.
+Hypothesis #cda3361: a trainable current-token shortcut into each MLP helps when its embedding channels align.
+Last official: macro-only job 1 queued at 12:24 UTC; control nanotb/427 0.16510250 BPB in 3533.30s.
+Expected macro effect unknown; no lexical shortcut in official job 1.
+Next: compare stock, zero-init direct gate and channel-permuted anchor at 108 matched updates, seeds 57/163.
+Require direct to beat both controls twice, initial hidden parity and nonzero trained gates; no official-scale claim.

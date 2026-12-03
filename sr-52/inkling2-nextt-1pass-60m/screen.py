@@ -386,6 +386,9 @@ class ScreenedNextTInkling(nn.Module):
         s1f, s2f, s3f = same1.float(), same2.float(), same3.float()
 
         h0 = M.rms_norm_f32(self.base.embed(ids), self.base.embed_norm, eps)
+        anchor = None
+        if hasattr(self, 'anchor_gates'):
+            anchor = h0.roll(h0.shape[-1] // 2, dims=-1) if self.rotate_anchor else h0
 
         if self.mode == "msar_full4":
             L = c["layers"]
@@ -475,6 +478,8 @@ class ScreenedNextTInkling(nn.Module):
                 residual = hidden_states + a_f32
 
             m_in = M._block_attn_res_impl(mlp_blocks, residual, blk.mlp_res_query, blk.eps)
+            if anchor is not None:
+                m_in = m_in + self.anchor_gates[l_idx] * anchor
             m_f32 = self._mlp_sublayer(blk, m_in, s1f, s2f, s3f)
             hidden_states = residual + m_f32
             if normed_br is not None:
