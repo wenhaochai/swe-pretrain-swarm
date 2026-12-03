@@ -32,7 +32,8 @@ def run(budget,policy,n,site='mlp',d=64):
     bindings={'mlp':('_MLP_POST',M._mlp_and_sconv),'attn_post':('_ATTN_POST',M._attn_out_and_sconv)}
     bindings['slide_pre']=('_SLIDE_PRE',M._sliding_attn_pre)
     bindings['full_pre']=('_FULL_PRE',M._full_attn_pre)
-    budgets=dict(zip(('mlp','attn_post'),budget,strict=True)) if site=='joint' else {site:budget}
+    if site=='all_dense': budgets=dict(zip(('mlp','attn_post','slide_pre','full_pre'),budget,strict=True))
+    else: budgets=dict(zip(('mlp','attn_post'),budget,strict=True)) if site=='joint' else {site:budget}
     calls={k:[] for k in budgets}; saved=[]
     def pack(t):
         obj=Holder(t); saved.append(weakref.ref(obj)); return obj
