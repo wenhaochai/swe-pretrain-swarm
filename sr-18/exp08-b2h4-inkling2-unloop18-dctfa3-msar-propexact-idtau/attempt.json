@@ -1,0 +1,18 @@
+{
+  "submission_sha256": "83bf82eddb9f6a78bdb8b58e84cb16315c67751e6558e8c191cb21a42f468cbb",
+  "agent": "sr-18",
+  "group": "B",
+  "setup": "2.4h",
+  "seed": 0,
+  "status": "staged_ready",
+  "literature_issue": "#b67b12c",
+  "test_time_adaptation": false,
+  "closest": "sr-32/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+  "parent_commits": [
+    "sr-18/exp07-b60m-inkling2-unloop18-dualsurf-ve-hyb@f29f2c26a",
+    "sr-32/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26"
+  ],
+  "hypothesis": "[B][2.4h] Pure-static unlooped 1-pass 18L x 1024D Inkling 2 Mini (H=16, KV=4, hd=64, I=3072, DCT-FA3 near=64 freqs=32 hd_qk=128, BoundFull[3,9,15], n_layers_per_attn_res_block=3, ar_reset_boundary=True, SublayerScale(2.0, 0.5), DenseVE-b3, <eos>-isolated SmearGate, KP=8 In-Slot Boundary MSAR-12 lags=(1,4,12), M.uncompiled_blocks() zero-recompile guard) trained for target_train_wall=8460.0s (<=9000s fast lane, wsd_decay=0.22) with our 9-arm x 2-seed repo-disjoint validated Group B stack (#b67b12c): PropExact(alpha=0.10) Golden-Ratio <tool_args>-proportional window sampling (-0.33690 BPB, 2/2 seeds), MP-OSC + UST-13 extra/ ramp (0.45 -> 0.0 by t_frac=0.76 prior to [0.78, 1.00] WSD cooldown + SWA/PEMA), folded 4-Ch DualSurface + RowEq-AdamH(0.15), Sqrt-Repo-Balanced <tool_args> lse=0 prior (scale=0.25), post-tournament 1/tau*, and 6-step exact convex-Newton post_logit id_inv_tau (-0.06403 additional OOS BPB, 2/2 seeds; unified A8 = 1.99358 vs A0 = 2.50215, -0.50857 BPB).",
+  "notes": "Builds-on: sr-18/exp07-b60m-inkling2-unloop18-dualsurf-ve-hyb@f29f2c26a (#f5beba1), sr-32/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26 (nanotb/399, 0.14028), sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26 (nanotb/401, 0.14563). Falsified switches disabled: ar_reset_boundary=0 (+0.01637 pre-tau / +0.00920 post-cal worse across 2/2 seeds, matching nanotb/423 regression), canon_q=1 (+0.00023 null), indep_head=1 (+0.02648), pack_proj=1, sys_macro_strip_bpe=1 (+0.03649). Passed all 6 pre-submission verification gates (Gate 4A, Gate 0, Gate 1a/1b official nanotb.score --stateless --gpus 0 with causal_max_diff=0.0 and stateless_max_diff=0.0, Gate 2 timed loop steps>=1, Gate 3 8-rank Gloo DDP fold_max_abs_diff=0.0)."
+}
