@@ -1,0 +1,284 @@
+
+
+
+
+
+
+{
+  "rows": [
+    {
+      "seed": 4917,
+      "T": 16384,
+      "epochs": 1,
+      "full": 668349,
+      "positions": 2048000,
+      "exposures": {
+        "ref": 209064,
+        "greedy": 260770,
+        "first_only": 260770
+      },
+      "unique": {
+        "ref": 209064,
+        "greedy": 260770,
+        "first_only": 260770
+      }
+    },
+    {
+      "seed": 4917,
+      "T": 16384,
+      "epochs": 2,
+      "full": 668349,
+      "positions": 4096000,
+      "exposures": {
+        "ref": 424053,
+        "greedy": 541934,
+        "first_only": 475759
+      },
+      "unique": {
+        "ref": 318916,
+        "greedy": 378967,
+        "first_only": 341195
+      }
+    },
+    {
+      "seed": 4917,
+      "T": 16384,
+      "epochs": 3,
+      "full": 668349,
+      "positions": 6144000,
+      "exposures": {
+        "ref": 633736,
+        "greedy": 820249,
+        "first_only": 685442
+      },
+      "unique": {
+        "ref": 402536,
+        "greedy": 449053,
+        "first_only": 400742
+      }
+    },
+    {
+      "seed": 4917,
+      "T": 16384,
+      "epochs": 4,
+      "full": 668349,
+      "positions": 8192000,
+      "exposures": {
+        "ref": 841092,
+        "greedy": 1087802,
+        "first_only": 892798
+      },
+      "unique": {
+        "ref": 459950,
+        "greedy": 478349,
+        "first_only": 461008
+      }
+    },
+    {
+      "seed": 4917,
+      "T": 32768,
+      "epochs": 1,
+      "full": 668349,
+      "positions": 3670016,
+      "exposures": {
+        "ref": 405691,
+        "greedy": 446631,
+        "first_only": 446631
+      },
+      "unique": {
+        "ref": 405691,
+        "greedy": 446631,
+        "first_only": 446631
+      }
+    },
+    {
+      "seed": 4917,
+      "T": 32768,
+      "epochs": 2,
+      "full": 668349,
+      "positions": 7340032,
+      "exposures": {
+        "ref": 797383,
+        "greedy": 896175,
+        "first_only": 838323
+      },
+      "unique": {
+        "ref": 514065,
+        "greedy": 509312,
+        "first_only": 515302
+      }
+    },
+    {
+      "seed": 4917,
+      "T": 32768,
+      "epochs": 3,
+      "full": 668349,
+      "positions": 11010048,
+      "exposures": {
+        "ref": 1200296,
+        "greedy": 1338990,
+        "first_only": 1241236
+      },
+      "unique": {
+        "ref": 578010,
+        "greedy": 548523,
+        "first_only": 567510
+      }
+    },
+    {
+      "seed": 4917,
+      "T": 32768,
+      "epochs": 4,
+      "full": 668349,
+      "positions": 14680064,
+      "exposures": {
+        "ref": 1601864,
+        "greedy": 1790882,
+        "first_only": 1642804
+      },
+      "unique": {
+        "ref": 606413,
+        "greedy": 561303,
+        "first_only": 603908
+      }
+    },
+    {
+      "seed": 4921,
+      "T": 16384,
+      "epochs": 1,
+      "full": 597917,
+      "positions": 2015232,
+      "exposures": {
+        "ref": 211293,
+        "greedy": 260931,
+        "first_only": 260931
+      },
+      "unique": {
+        "ref": 211293,
+        "greedy": 260931,
+        "first_only": 260931
+      }
+    },
+    {
+      "seed": 4921,
+      "T": 16384,
+      "epochs": 2,
+      "full": 597917,
+      "positions": 4030464,
+      "exposures": {
+        "ref": 417937,
+        "greedy": 528842,
+        "first_only": 467575
+      },
+      "unique": {
+        "ref": 302437,
+        "greedy": 359909,
+        "first_only": 327482
+      }
+    },
+    {
+      "seed": 4921,
+      "T": 16384,
+      "epochs": 3,
+      "full": 597917,
+      "positions": 6045696,
+      "exposures": {
+        "ref": 618967,
+        "greedy": 788314,
+        "first_only": 668605
+      },
+      "unique": {
+        "ref": 363798,
+        "greedy": 412437,
+        "first_only": 373231
+      }
+    },
+    {
+      "seed": 4921,
+      "T": 16384,
+      "epochs": 4,
+      "full": 597917,
+      "positions": 8060928,
+      "exposures": {
+        "ref": 835222,
+        "greedy": 1061728,
+        "first_only": 884860
+      },
+      "unique": {
+        "ref": 419217,
+        "greedy": 441290,
+        "first_only": 418111
+      }
+    },
+    {
+      "seed": 4921,
+      "T": 32768,
+      "epochs": 1,
+      "full": 597917,
+      "positions": 3375104,
+      "exposures": {
+        "ref": 364190,
+        "greedy": 408105,
+        "first_only": 408105
+      },
+      "unique": {
+        "ref": 364190,
+        "greedy": 408105,
+        "first_only": 408105
+      }
+    },
+    {
+      "seed": 4921,
+      "T": 32768,
+      "epochs": 2,
+      "full": 597917,
+      "positions": 6750208,
+      "exposures": {
+        "ref": 750303,
+        "greedy": 823587,
+        "first_only": 794218
+      },
+      "unique": {
+        "ref": 474930,
+        "greedy": 478660,
+        "first_only": 470688
+      }
+    },
+    {
+      "seed": 4921,
+      "T": 32768,
+      "epochs": 3,
+      "full": 597917,
+      "positions": 10125312,
+      "exposures": {
+        "ref": 1107213,
+        "greedy": 1234654,
+        "first_only": 1151128
+      },
+      "unique": {
+        "ref": 519883,
+        "greedy": 500211,
+        "first_only": 508816
+      }
+    },
+    {
+      "seed": 4921,
+      "T": 32768,
+      "epochs": 4,
+      "full": 597917,
+      "positions": 13500416,
+      "exposures": {
+        "ref": 1481361,
+        "greedy": 1643800,
+        "first_only": 1525276
+      },
+      "unique": {
+        "ref": 552018,
+        "greedy": 510686,
+        "first_only": 549959
+      }
+    }
+  ],
+  "gate": false,
+  "scope": "Equal positions across four complete nominal epochs, not realized H100 exposure or held likelihood."
+}
