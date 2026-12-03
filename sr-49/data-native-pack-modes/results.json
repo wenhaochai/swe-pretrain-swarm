@@ -1,0 +1,50 @@
+
+
+
+{
+  "sessions": 128,
+  "full_args": 668349,
+  "rows": [
+    {
+      "T": 16384,
+      "one_window": false,
+      "bins": 632,
+      "positions": 10354688,
+      "valid": 5750718,
+      "args": 668349,
+      "args_per_position": 0.06454554690590388,
+      "retained": 1.0
+    },
+    {
+      "T": 16384,
+      "one_window": true,
+      "bins": 125,
+      "positions": 2048000,
+      "valid": 1676281,
+      "args": 209064,
+      "args_per_position": 0.10208203125,
+      "retained": 0.3128066324629797
+    },
+    {
+      "T": 32768,
+      "one_window": false,
+      "bins": 282,
+      "positions": 9240576,
+      "valid": 5750718,
+      "args": 668349,
+      "args_per_position": 0.0723276341215093,
+      "retained": 1.0
+    },
+    {
+      "T": 32768,
+      "one_window": true,
+      "bins": 112,
+      "positions": 3670016,
+      "valid": 3113788,
+      "args": 405691,
+      "args_per_position": 0.11054202488490514,
+      "retained": 0.6070047235800458
+    }
+  ],
+  "scope": "Uniform TRAIN sample, single unsharded pool without resampling. Epoch-zero actual segment/target assembly; full-cycle counts, not wall-clock training or BPB."
+}
