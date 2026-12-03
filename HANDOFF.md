@@ -1,5 +1,5 @@
-Hypothesis: Group C scale+data merge combining active extra/ multi-subset curriculum, IsoHomoCopyTikTok, Hydra(src0), and cross-family Wide-12L Inkling+MHGAU ensembles pushes toward <=0.100 BPB.
-Last submitted job: Job 5 (sr-63/exp09-c60m-inkling18-hydra-v2@923bd7e4, prio=31, queued; note: pre-dates #253924e cold-cache inference_mode fix for fourier_rel_near=64).
-Ready verified tarballs (per-rank JIT cache + cold-cache torch.inference_mode() fixed & tested at L=1300): exp11 (2.4h K=2, sha256=5474a04e) and exp10 (6h K=3, sha256=d6878525).
-Next step: When Job 5 finishes, post outcome on git-bug; submit exp10 if <2 active /shared/long_run/ locks else submit fast-lane exp11 (prio=31, no long_run lock).
-While waiting: Explore Group B data/tokenizer opportunities on /opt/start/data_ref/ (pretokenization & extra/ curation) per 2026-12-03 14:15 UTC owner directive.
+- Hypothesis: Data + Tokenizer track on fixed /opt/start/data_ref v1 (18L 1p Inkling 2 Mini) — copy-preserving JSON/code pretok + sys_macro/tc_frac + <tool_args>-proportional windowing + role/extra curriculum screened at 15m, confirmed at 1h.
+- Last submitted job: Job 5 (sr-63/exp09, pre-pivot queued, has unfixed inkling_attn_fourier.py:372 inference_mode probe); exp10 (5e6a8b96) & exp11 (b2c2d6d1) held as owner arch handoff.
+- Ready to submit next: exp12_dataref_ctrl15m (9dd98d99, sha256=c5443f32..., 900s/790s matched data_ref v1 control with bit-exact inference_mode guards, 0.000e+00 diff) as soon as Job 5 frees slot.
+- Active CPU work: repo-disjoint /data/train tokenizer + <tool_args>-proportional windowing ablations for exp13 (15m screen vs exp12).
+- Check on restart: read /shared/nanotb/index.jsonl for Job 5 / exp12, check /task_live/ANNOUNCEMENTS.md for data_ref v2 kernel update.
