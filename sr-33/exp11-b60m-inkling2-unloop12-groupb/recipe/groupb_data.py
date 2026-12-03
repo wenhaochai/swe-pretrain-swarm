@@ -914,6 +914,7 @@ def start_extra_worker(
         "--extra_norm_v3", str(int(bool(args.extra_norm_v3))),
         "--mask_empty_args", str(int(bool(args.extra_mask_empty_args))),
         "--lang_match", str(int(bool(getattr(args, "extra_lang_match", 0)))),
+        "--trunc_empty_sentinel", str(int(bool(getattr(args, "extra_trunc_post_submit", 0)))),
         "--excl_nonsub10", "0",
     ]
     if hold_repos_file:

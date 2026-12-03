@@ -9,8 +9,8 @@
   "status": "staged_verified_awaiting_job4_slot",
   "budget_seconds": 3600,
   "test_time_adaptation": false,
-  "submission_bytes": 109943,
-  "submission_sha256": "ab7672ece57e65d7fa87a13b4c674aca7fb002562498036caa93341dfad2cb58",
+  "submission_bytes": 123617,
+  "submission_sha256": "689a409c464f9069009f8675add81c48ffea40a48e877ff24fff0d59ba4fc606",
   "builds_on": [
     "sr-69/exp08-inkling-noloop-60m",
     "sr-52/inkling2-d3kernels-eq3349",
@@ -63,7 +63,13 @@
       "python_head_0_to_25242": 25243,
       "overall_python": 30616,
       "overall_multilang": 17419
-    }
+    },
+    "val_split_strided_interleaving": true,
+    "val_early_late_window_coverage_pct": 100.0,
+    "per_stage_no_ckpt_exact_diff": 0.0,
+    "n7_rank0_collectives_hardened": true,
+    "extra_fast_first_shard_4m": true,
+    "extra_early_stop_at_zero_frac": true
   },
   "summary": "[B][60m] Group B Portable Data Engine (2-file zero-torch universal u16/u32 drop-in groupb_data.py + extra_worker.py v4) integrated onto Unlooped 12L Inkling 2 Mini (12Lx1024Dx3072M, 228.20M params, loop_num_passes=1, try_no_ckpt=1, 4 H100-verified Group D kernels, use_static_sconv=0), paired 1:1 against sr-69/exp08-inkling-noloop-60m (nanotb/364, 0.14900, 1.414B tok/hr): R1Safe-Quality (q_r1=0.65, q_r2_res0=0.20, repo_alpha=0.35), GoldenEpochResampler, GoldenPartTile + ctx_warmup<=T/4 (both primary and ExtraShardPool), --sys_macro_k 0, antecedent-consistent cat=7->6 retagging (int64<<24), runtime \u00a71.2 DSIR extra_worker.py v4 (runtime modal /testbed->/workspace harmonization + post-submit review-loop preservation + empty-arg cat=1 demotion + smooth sqrt(8/(cnt+1)) per-repo diversity cap + non-/dev/shm shards + R2 novelty thinning + extra_lang_match=0 preserving b3/c8 MultiLang), post-extra Power-EMA + Sphere-SWA (swa_start_eff=0.80), and disjoint OOS 1/tau* folding."
 }

@@ -174,6 +174,7 @@ def parse():
     ap.add_argument("--extra_mask_empty_args", type=int, default=1)
     ap.add_argument("--extra_r2_keep", type=float, default=0.45)
     ap.add_argument("--extra_lang_match", type=int, default=0)
+    ap.add_argument("--extra_trunc_post_submit", type=int, default=0)
     ap.add_argument("--extra_argdense_k", type=int, default=1)
     ap.add_argument("--uniform_loss", type=int, default=0)
     ap.add_argument("--use_static_sconv", type=int, default=0)   # off until sr-54 #1c2c5de N-row dw fix is H100-verified
@@ -768,34 +769,39 @@ def retokenize_corpus_parallel(
     n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
     threads_per_rank = max(2, min(12, n_cpu // max(1, world)))
 
+    meta = [None, 0, 0.0, None]
     if rank == 0:
-        if 0 < args.max_steps <= 16 and args.seq_len < 8192:
-            n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
-            cal_mb_s = 0.0
-        else:
-            cal_n = min(n_total, 24)
-            cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
-            cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
-            cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
-            tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
-            tc = max(1e-3, time.perf_counter() - tc0)
-            cal_mb_s = (cal_bytes / 1e6) / tc
-            est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
-            est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
-            if est_wall_s <= args.retok_max_s:
-                n_use = n_total
+        try:
+            if 0 < args.max_steps <= 16 and args.seq_len < 8192:
+                n_use = min(n_total, max(96, args.max_steps * args.batch * 10))
+                cal_mb_s = 0.0
             else:
-                frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
-                n_use = min(n_total, max(1, int(round(n_total * frac))))
-        est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
-        tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
-        meta = [tmp_dir, int(n_use), float(cal_mb_s)]
-    else:
-        meta = [None, 0, 0.0]
+                cal_n = min(n_total, 24)
+                cal_idx = np.linspace(0, n_total - 1, cal_n, dtype=np.int64)
+                cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
+                cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
+                tc0 = time.perf_counter()
+                ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+                tc = max(1e-3, time.perf_counter() - tc0)
+                cal_mb_s = (cal_bytes / 1e6) / tc
+                est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
+                est_wall_s = est_total_mb / max(0.5, cal_mb_s * world * 0.85)
+                if est_wall_s <= args.retok_max_s:
+                    n_use = n_total
+                else:
+                    frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
+                    n_use = min(n_total, max(1, int(round(n_total * frac))))
+            est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+            tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
+            meta = [tmp_dir, int(n_use), float(cal_mb_s), None]
+        except Exception as exc:
+            traceback.print_exc()
+            meta = [None, 0, 0.0, repr(exc)]
 
     if use_ddp:
         dist.broadcast_object_list(meta, src=0)
+    if meta[3] is not None:
+        raise RuntimeError(f"rank-0 retok calibration failed: {meta[3]}")
     tmp_dir, n_use, cal_mb_s = meta[0], int(meta[1]), float(meta[2])
 
     doc_indices = (
@@ -849,11 +855,20 @@ def retokenize_corpus_parallel(
     total_toks = sum(shard_toks)
     merged_path = os.path.join(tmp_dir, "merged.u16")
 
+    merge_err = None
     if rank == 0:
-        with open(merged_path, "wb") as f_m:
-            f_m.truncate(total_toks * 2)
+        try:
+            with open(merged_path, "wb") as f_m:
+                f_m.truncate(total_toks * 2)
+        except Exception as exc:
+            traceback.print_exc()
+            merge_err = repr(exc)
     if use_ddp:
-        dist.barrier()
+        err_box = [merge_err]
+        dist.broadcast_object_list(err_box, src=0)
+        merge_err = err_box[0]
+    if merge_err is not None:
+        raise RuntimeError(f"rank-0 merged.u16 init failed: {merge_err}")
 
     byte_off = sum(shard_toks[:rank]) * 2
     if shard_toks[rank] > 0:
@@ -2022,6 +2037,50 @@ def clock_wsd_schedule(
     return lr, af, mom_cd_frac
 
 
+def _stratified_doc_window_starts(L: int, T_w: int, stride: int, max_windows: int):
+    """Stratified early+late window starts covering BOTH initial exploration and final edit/patch turns."""
+    if L <= T_w or max_windows <= 1:
+        return [0]
+    last_pos = max(stride, L - T_w)
+    if max_windows == 2 or last_pos <= stride:
+        return [0, last_pos]
+    starts = []
+    for wi in range(max_windows):
+        p = int(round(last_pos * (wi / float(max_windows - 1))))
+        if not starts or p > starts[-1]:
+            starts.append(p)
+    return starts
+
+
+def _stratified_eval_windows(doc_ids, cats_mmap: np.ndarray, offs: np.ndarray, T_w: int, stride: int, max_windows: int = 2):
+    """Build flat `(w_len, a_lo, a_hi, arg_rel)` list covering early+late windows with judge-matched `sf`."""
+    all_windows = []
+    for d in doc_ids:
+        lo, hi = int(offs[d, 0]), int(offs[d, 1])
+        L = hi - lo
+        if L < 4:
+            continue
+        prev_end = 0
+        for pos in _stratified_doc_window_starts(L, T_w, stride, max_windows):
+            end = min(L, pos + T_w)
+            w_len = end - pos
+            if pos == 0:
+                sf = 1
+            elif pos < prev_end:
+                sf = max(1, prev_end - pos)
+            else:
+                sf = max(1, min(w_len - 1, stride))
+            if sf < w_len:
+                w_cats = cats_mmap[lo + pos:lo + end]
+                arg_rel = np.flatnonzero(((w_cats == 6) | (w_cats == 7)) & (np.arange(w_len) >= sf))
+                if len(arg_rel) > 0:
+                    all_windows.append((w_len, int(lo + pos), int(lo + end), arg_rel))
+            prev_end = max(prev_end, end)
+            if end >= L:
+                break
+    return all_windows
+
+
 def _filter_docs_with_args(doc_ids, cats_mmap: np.ndarray, offs: np.ndarray, T_w: int, stride: int, max_windows: int = 2):
     kept = []
     for d in doc_ids:
@@ -2029,9 +2088,14 @@ def _filter_docs_with_args(doc_ids, cats_mmap: np.ndarray, offs: np.ndarray, T_w
         L = hi - lo
         if L < 8:
             continue
-        lim = min(L, T_w + max(0, max_windows - 1) * stride)
-        c = cats_mmap[lo:lo + lim]
-        if int(np.sum((c == 6) | (c == 7))) >= 8:
+        n_arg = 0
+        for pos in _stratified_doc_window_starts(L, T_w, stride, max_windows):
+            end = min(L, pos + T_w)
+            c = cats_mmap[lo + pos:lo + end]
+            n_arg += int(np.sum((c == 6) | (c == 7)))
+            if n_arg >= 8:
+                break
+        if n_arg >= 8:
             kept.append(int(d))
     return kept
 
@@ -2060,30 +2124,8 @@ def eval_static_val_bpb(
     stride = max(1, T_w // 2)
     bos_id, eos_id = int(ctok.bos_id), int(ctok.eos_id)
 
-    # KNOWN_FAILURES.md #2: build flat window list sorted longest-first and shard by WINDOW across DDP ranks
-    all_windows = []
-    for d in doc_ids_eval:
-        lo, hi = int(offs[d, 0]), int(offs[d, 1])
-        L = hi - lo
-        if L < 4:
-            continue
-        pos = 0
-        prev_end = 0
-        w_cnt = 0
-        while pos < L and w_cnt < max_windows:
-            end = min(L, pos + T_w)
-            w_len = end - pos
-            sf = max(1, prev_end - pos)
-            if sf < w_len:
-                w_cats = cats_mmap[lo + pos:lo + end]
-                arg_rel = np.flatnonzero(((w_cats == 6) | (w_cats == 7)) & (np.arange(w_len) >= sf))
-                if len(arg_rel) > 0:
-                    all_windows.append((w_len, int(lo + pos), int(lo + end), arg_rel))
-            if end >= L:
-                break
-            prev_end = end
-            pos += stride
-            w_cnt += 1
+    # KNOWN_FAILURES.md #2: build flat stratified window list sorted longest-first and shard by WINDOW across DDP ranks
+    all_windows = _stratified_eval_windows(doc_ids_eval, cats_mmap, offs, T_w, stride, max_windows=max_windows)
     all_windows.sort(key=lambda x: -x[0])
     local_windows = all_windows[rank::world]
 
@@ -2139,27 +2181,7 @@ def fit_static_temperature_oos(
     stride = max(1, T_w // 2)
     bos_id, eos_id = int(ctok.bos_id), int(ctok.eos_id)
 
-    all_windows = []
-    for d in doc_ids_tau:
-        lo, hi = int(offs[d, 0]), int(offs[d, 1])
-        L = hi - lo
-        if L < 4:
-            continue
-        pos, prev_end, w_cnt = 0, 0, 0
-        while pos < L and w_cnt < max_windows:
-            end = min(L, pos + T_w)
-            w_len = end - pos
-            sf = max(1, prev_end - pos)
-            if sf < w_len:
-                w_cats = cats_mmap[lo + pos:lo + end]
-                arg_rel = np.flatnonzero(((w_cats == 6) | (w_cats == 7)) & (np.arange(w_len) >= sf))
-                if len(arg_rel) > 0:
-                    all_windows.append((w_len, int(lo + pos), int(lo + end), arg_rel))
-            if end >= L:
-                break
-            prev_end = end
-            pos += stride
-            w_cnt += 1
+    all_windows = _stratified_eval_windows(doc_ids_tau, cats_mmap, offs, T_w, stride, max_windows=max_windows)
     all_windows.sort(key=lambda x: -x[0])
     local_windows = all_windows[rank::world]
 
@@ -2324,6 +2346,7 @@ def _run_main():
     retok_tmp_dir = None
     extra_dir = None
     extra_stop_file = None
+    extra_stopped_early = False
     extra_proc = None
     extra_pool = None
     loader = None
@@ -2356,6 +2379,8 @@ def _run_main():
             stages = [(T_final, B_final, 2.0)]
 
         max_local_toks = max((B_s // world) * T_s for (T_s, B_s, _) in stages)
+        min_local_toks = min((B_s // world) * T_s for (T_s, B_s, _) in stages)
+        no_ckpt_max_n_loc = max_local_toks if not bool(args.checkpoint_loop) else 0
 
         if not args.smem_ce and device.type == "cuda":
             CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), int(args.target_vocab))] = None
@@ -2370,7 +2395,8 @@ def _run_main():
         # 0. Peak-shape GPU preflight + Inductor/Triton kernel pre-compilation BEFORE CPU BPE/retok setup
         if device.type == "cuda" and args.preflight and not smoke_mode:
             try:
-                # sr-69: with one pass, first try no activation checkpointing at all (exact; keep only if <= 62 GiB)
+                # sr-69 + KERNELS.md: with 1-pass, try no-ckpt at peak S3 (<=62 GiB); if S3 exceeds cap,
+                # gate ckpt per-stage so S1/S2 (N_loc=32K, ~35 GiB) still run uncheckpointed (exact math, ~+15% steps).
                 try_no_ckpt = int(args.loop_passes) == 1 and int(args.checkpoint_loop) > 0 and int(args.try_no_ckpt) > 0
                 if try_no_ckpt:
                     args.checkpoint_loop = 0
@@ -2392,11 +2418,33 @@ def _run_main():
                         args.checkpoint_loop = 1
                         torch.cuda.empty_cache()
                         if rank == 0:
-                            print(f"[warn] no-ckpt does not fit (oom={pf_oom}, peak_alloc={pf_peak:.2f}GiB); checkpoint_loop -> 1", flush=True)
+                            print(f"[warn] no-ckpt does not fit at peak N_loc={max_local_toks} (oom={pf_oom}, peak_alloc={pf_peak:.2f}GiB); checkpoint_loop -> 1", flush=True)
                         continue
                     break
+                if int(args.checkpoint_loop) == 0:
+                    no_ckpt_max_n_loc = max_local_toks
+                elif int(args.loop_passes) == 1 and int(args.try_no_ckpt) > 0 and min_local_toks < max_local_toks:
+                    # Verify whether S1/S2 N_loc (32K) fits comfortably uncheckpointed (<=62 GiB)
+                    args.checkpoint_loop = 0
+                    pf_oom_lo, pf_peak_lo = 0, 0.0
+                    try:
+                        pf_peak_lo, _ = run_peak_gpu_preflight(args, min_local_toks, T_final, device, rank, world, use_ddp)
+                    except torch.cuda.OutOfMemoryError:
+                        traceback.print_exc()
+                        pf_oom_lo = 1
+                    if use_ddp:
+                        oom_t = torch.tensor([float(pf_oom_lo), float(pf_peak_lo)], device=device, dtype=torch.float32)
+                        dist.all_reduce(oom_t, op=dist.ReduceOp.MAX)
+                        pf_oom_lo = int(oom_t[0].item() > 0.5)
+                        pf_peak_lo = float(oom_t[1].item())
+                    args.checkpoint_loop = 1
+                    torch.cuda.empty_cache()
+                    if (not pf_oom_lo) and pf_peak_lo <= 62.0:
+                        no_ckpt_max_n_loc = min_local_toks
+                        if rank == 0:
+                            print(f"[setup] per-stage no-ckpt active for N_loc<={no_ckpt_max_n_loc} (peak_alloc={pf_peak_lo:.2f}GiB); split_ckpt=1 only for S3", flush=True)
                 if rank == 0:
-                    print(f"[setup] checkpoint_loop={int(args.checkpoint_loop)} split={int(args.split_checkpoint_loop)}", flush=True)
+                    print(f"[setup] checkpoint_loop={int(args.checkpoint_loop)} split={int(args.split_checkpoint_loop)} no_ckpt_max_n_loc={no_ckpt_max_n_loc}", flush=True)
                 if (pf_oom or pf_peak > 68.0) and int(args.split_checkpoint_loop) > 0:
                     torch.cuda.empty_cache()
                     args.split_checkpoint_loop = 0
@@ -2961,6 +3009,7 @@ def _run_main():
             if nloc_s in seen_nloc:
                 continue
             seen_nloc.add(nloc_s)
+            model.c["checkpoint_loop"] = bool(args.checkpoint_loop) and (nloc_s > no_ckpt_max_n_loc)
             warm_loader = StageLoader(
                 toks, cats_mmap, T_s, B_s, rank, world, args.seed + 1000,
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
@@ -2981,6 +3030,7 @@ def _run_main():
 
         cur_stage_idx = 0
         cur_T, cur_B, cur_end_frac = stages[0]
+        model.c["checkpoint_loop"] = bool(args.checkpoint_loop) and (((cur_B // world) * cur_T) > no_ckpt_max_n_loc)
         base_bt = float(max(1, cur_T * cur_B))
         cur_batch_mult = 1.0
         loader = StageLoader(
@@ -3075,13 +3125,18 @@ def _run_main():
         if not val_all_docs and val_doc_ids:
             val_all_docs = list(val_doc_ids[: min(16, len(val_doc_ids))])
         if len(val_all_docs) >= 6:
-            split_v = max(2, (len(val_all_docs) * 2) // 3)
-            val_sel_docs = val_all_docs[:split_v]
-            val_tau_docs = val_all_docs[split_v:]
+            # Strided interleave across sorted doc IDs prevents corpus-ordering skew (e.g. language-sorted splits)
+            val_sel_docs = [d for i, d in enumerate(val_all_docs) if (i % 3) != 2]
+            val_tau_docs = [d for i, d in enumerate(val_all_docs) if (i % 3) == 2]
         else:
             val_sel_docs = list(val_all_docs)
             val_tau_docs = []
-        val_curve_docs = val_sel_docs[: (4 if smoke_mode else 16)]
+        n_curve = 4 if smoke_mode else 16
+        if len(val_sel_docs) > n_curve:
+            c_idx = np.linspace(0, len(val_sel_docs) - 1, n_curve, dtype=int)
+            val_curve_docs = [val_sel_docs[int(ci)] for ci in c_idx]
+        else:
+            val_curve_docs = list(val_sel_docs)
         curve_milestones = [0.25, 0.50, 0.75] if (not smoke_mode and bool(val_curve_docs)) else []
         curve_next_i = 0
         val_curve = []
@@ -3172,6 +3227,14 @@ def _run_main():
                         GB.poll_extra_shards_ddp(
                             extra_dir, extra_seen_files, extra_pool, rank=rank, use_ddp=use_ddp
                         )
+                    elif (not extra_stopped_early) and extra_stop_file is not None and t_sync_frac >= float(args.extra_zero_frac):
+                        extra_stopped_early = True
+                        if rank == 0:
+                            try:
+                                with open(extra_stop_file, "w", encoding="utf-8") as _ef:
+                                    _ef.write("stop\n")
+                            except Exception:
+                                pass
                 if swa_next_i < len(swa_milestones) and t_sync_frac >= swa_milestones[swa_next_i]:
                     opt.sync_fp32_to_model()
                     if rank == 0:
@@ -3283,6 +3346,7 @@ def _run_main():
                     loader.stop()
                     cur_stage_idx += 1
                     cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
+                    model.c["checkpoint_loop"] = bool(args.checkpoint_loop) and (((cur_B // world) * cur_T) > no_ckpt_max_n_loc)
                     cur_batch_mult = float(cur_T * cur_B) / base_bt
                     stage_steps = 0
                     stage_start_s = elapsed_s
@@ -3294,7 +3358,7 @@ def _run_main():
                     if rank == 0:
                         print(
                             f"[stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
-                            f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
+                            f"bm={cur_batch_mult:.2f} ckpt={int(bool(model.c['checkpoint_loop']))} (cursor ep={ep_next}, frac={frac_next:.3f})",
                             flush=True,
                         )
 

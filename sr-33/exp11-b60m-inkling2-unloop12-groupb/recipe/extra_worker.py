@@ -920,6 +920,7 @@ def _discover_extra_tiers(
                 "ws_root_sub": ws_root_sub,
                 "ws_root_re": ws_root_re,
                 "trunc_empty_tools": trunc_empty_tools,
+                "empty_sentinel_tools": sorted(empty_sentinel_tools) if (extra_norm_v3 and not naive_mode) else [],
                 "tgt_tr_nl": tgt_tr_nl,
             }
         native_compat = (
@@ -1098,30 +1099,70 @@ def _extract_lang_fast(hdr: bytes) -> Optional[bytes]:
     return hdr[q1 + 1:q2].strip().lower()
 
 
-def _discover_primary_langs(primary_jsonl: str, max_docs: int = 128) -> set:
-    """§1.2-compliant runtime discovery of primary training language metadata (0 hardcoded language names)."""
+def _discover_primary_langs(primary_jsonl: str, timeout_s: float = 20.0) -> set:
+    """§1.2-compliant full-corpus runtime discovery of primary language support.
+
+    Scans the entire `primary_jsonl` (via fast PyArrow gzip when available) rather
+    than a head-only prefix, because training corpora may be language-ordered
+    (e.g. a Python-only head followed by MultiLang tail). Fails open (`set()`) if
+    the full scan does not complete within `timeout_s`, preventing partial-prefix
+    language stripping.
+    """
     if not primary_jsonl or not os.path.isfile(primary_jsonl):
         return set()
     counts: Counter = Counter()
     n_seen = 0
-    for raw in _iter_jsonl_gz_head(primary_jsonl, max_lines=max_docs):
-        n_seen += 1
-        hdr_pos = raw.find(b'"text":')
-        lb = _extract_lang_fast(raw[:hdr_pos]) if hdr_pos > 0 else None
-        if lb:
-            counts[lb.decode("utf-8", errors="ignore")] += 1
-        else:
-            try:
-                obj = json.loads(raw)
-                lg = str(obj.get("language") or obj.get("lang") or "").strip().lower()
-                if lg:
-                    counts[lg] += 1
-            except Exception:
-                pass
+    t0 = time.perf_counter()
+
+    def _iter_all_lines(path: str):
+        try:
+            import pyarrow as pa
+
+            with pa.input_stream(path, compression="gzip", buffer_size=4194304) as st:
+                rem = b""
+                while True:
+                    chunk = st.read(4194304)
+                    if not chunk:
+                        if rem:
+                            yield rem
+                        return
+                    parts = (rem + chunk).split(b"\n")
+                    rem = parts[-1]
+                    for ln in parts[:-1]:
+                        if ln:
+                            yield ln
+            return
+        except Exception:
+            pass
+        with gzip.open(path, "rb") as fh:
+            for ln in fh:
+                if ln:
+                    yield ln
+
+    try:
+        for raw in _iter_all_lines(primary_jsonl):
+            n_seen += 1
+            if (n_seen & 255) == 0 and (time.perf_counter() - t0) > float(timeout_s):
+                # Never filter on a partial prefix of a potentially language-ordered corpus.
+                return set()
+            probe = raw if len(raw) <= 2048 else (raw[:1024] + b" " + raw[-1024:])
+            lb = _extract_lang_fast(probe)
+            if lb:
+                counts[lb.decode("utf-8", errors="ignore")] += 1
+            elif n_seen <= 64:
+                try:
+                    obj = json.loads(raw)
+                    lg = str(obj.get("language") or obj.get("lang") or "").strip().lower()
+                    if lg:
+                        counts[lg] += 1
+                except Exception:
+                    pass
+    except Exception:
+        return set()
     tot = sum(counts.values())
     if tot < max(4, n_seen // 2):
         return set()
-    min_cnt = max(1, int(0.02 * tot))
+    min_cnt = max(1, int(0.01 * tot))
     return {k for k, v in counts.items() if v >= min_cnt}
 
 
@@ -1400,7 +1441,8 @@ def _run_tier_stream(
                 cur_res1 += 1
             cur_subsets.add(sub_name)
 
-            if cur_pos >= shard_toks:
+            eff_shard_toks = min(shard_toks, 4_000_000) if shard_idx == 0 else shard_toks
+            if cur_pos >= eff_shard_toks:
                 if not _flush_shard():
                     hit_cap = True
                     return False
@@ -1498,6 +1540,7 @@ def main():
     ap.add_argument("--r2_keep", type=float, default=1.0)
     ap.add_argument("--excl_nonsub10", type=int, default=0)
     ap.add_argument("--lang_match", type=int, default=0)
+    ap.add_argument("--trunc_empty_sentinel", type=int, default=0)
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -1549,6 +1592,11 @@ def main():
                 naive_mode=(raw_t0 == "auto_naive"),
                 extra_norm_v3=extra_norm_v3,
             )
+            if bool(args.trunc_empty_sentinel):
+                for _sp in norm_specs.values():
+                    _sents = _sp.get("empty_sentinel_tools") or []
+                    if _sents and not _sp.get("trunc_empty_tools"):
+                        _sp["trunc_empty_tools"] = list(_sents)
             if raw_t1 == "none":
                 t1_subs = []
             elif bool(args.excl_nonsub10):
