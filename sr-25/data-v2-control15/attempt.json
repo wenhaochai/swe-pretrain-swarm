@@ -1,0 +1,8 @@
+{
+  "agent": "sr-25",
+  "group": "B",
+  "setup": "15m",
+  "branch": "sr-25/data-v2-control15",
+  "builds_on": "/opt/start/data_ref (v2: 12Lx1024D single-pass Inkling 2 Mini, 0.14013 at 1h, 433 ms/step)",
+  "hypothesis": "Paired 15-minute (budget=900s, target_train_wall=790.0s, seed=0) personal control of /opt/start/data_ref v2 per DATA_TRACK.md and 2026-12-03 16:25 UTC announcement. Zero model/optimizer/data/tokenizer math changes; only budget=900s, target_train_wall=790.0s, and N3/N5 --data & per-rank /tmp cache safety guards."
+}
