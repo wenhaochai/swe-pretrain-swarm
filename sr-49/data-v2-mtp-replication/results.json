@@ -1,0 +1,179 @@
+
+
+
+{
+  "native": {
+    "rows": 105,
+    "args": 376690,
+    "h2_eligible": 376686,
+    "h2_selected": 293473,
+    "h2_shell_selected": 11240,
+    "h3_eligible": 376681,
+    "h3_selected": 293472,
+    "h3_shell_selected": 11240,
+    "h2_arg_over_cap_rows": 71,
+    "h3_arg_over_cap_rows": 71
+  },
+  "extra": {
+    "rows": 128,
+    "args": 508177,
+    "h2_eligible": 508169,
+    "h2_selected": 342344,
+    "h2_shell_selected": 17939,
+    "h2_arg_over_cap_rows": 76,
+    "h3_eligible": 508161,
+    "h3_selected": 342342,
+    "h3_shell_selected": 17939,
+    "h3_arg_over_cap_rows": 76
+  },
+  "groups": [
+    {
+      "rank": 4,
+      "worker": 0,
+      "counts": {
+        "rows": 16,
+        "args": 63621,
+        "h2_eligible": 63620,
+        "h2_selected": 44700,
+        "h2_shell_selected": 1757,
+        "h2_arg_over_cap_rows": 11,
+        "h3_eligible": 63619,
+        "h3_selected": 44700,
+        "h3_shell_selected": 1757,
+        "h3_arg_over_cap_rows": 11
+      }
+    },
+    {
+      "rank": 4,
+      "worker": 1,
+      "counts": {
+        "rows": 16,
+        "args": 68131,
+        "h2_eligible": 68131,
+        "h2_selected": 45237,
+        "h2_shell_selected": 1472,
+        "h2_arg_over_cap_rows": 11,
+        "h3_eligible": 68131,
+        "h3_selected": 45237,
+        "h3_shell_selected": 1472,
+        "h3_arg_over_cap_rows": 11
+      }
+    },
+    {
+      "rank": 5,
+      "worker": 0,
+      "counts": {
+        "rows": 16,
+        "args": 68917,
+        "h2_eligible": 68915,
+        "h2_selected": 44040,
+        "h2_shell_selected": 2551,
+        "h2_arg_over_cap_rows": 9,
+        "h3_eligible": 68913,
+        "h3_selected": 44040,
+        "h3_shell_selected": 2551,
+        "h3_arg_over_cap_rows": 9
+      }
+    },
+    {
+      "rank": 5,
+      "worker": 1,
+      "counts": {
+        "rows": 16,
+        "args": 65044,
+        "h2_eligible": 65042,
+        "h2_selected": 44260,
+        "h2_shell_selected": 1897,
+        "h2_arg_over_cap_rows": 11,
+        "h3_eligible": 65040,
+        "h3_selected": 44260,
+        "h3_shell_selected": 1897,
+        "h3_arg_over_cap_rows": 11
+      }
+    },
+    {
+      "rank": 6,
+      "worker": 0,
+      "counts": {
+        "rows": 16,
+        "args": 50348,
+        "h2_eligible": 50348,
+        "h2_selected": 34604,
+        "h2_shell_selected": 2908,
+        "h2_arg_over_cap_rows": 7,
+        "h3_eligible": 50348,
+        "h3_selected": 34604,
+        "h3_shell_selected": 2908,
+        "h3_arg_over_cap_rows": 7
+      }
+    },
+    {
+      "rank": 6,
+      "worker": 1,
+      "counts": {
+        "rows": 16,
+        "args": 63685,
+        "h2_eligible": 63684,
+        "h2_selected": 44685,
+        "h2_shell_selected": 2054,
+        "h2_arg_over_cap_rows": 10,
+        "h3_eligible": 63683,
+        "h3_selected": 44684,
+        "h3_shell_selected": 2054,
+        "h3_arg_over_cap_rows": 10
+      }
+    },
+    {
+      "rank": 7,
+      "worker": 0,
+      "counts": {
+        "rows": 16,
+        "args": 61566,
+        "h2_eligible": 61565,
+        "h2_selected": 41232,
+        "h2_shell_selected": 2605,
+        "h2_arg_over_cap_rows": 8,
+        "h3_eligible": 61564,
+        "h3_selected": 41232,
+        "h3_shell_selected": 2605,
+        "h3_arg_over_cap_rows": 8
+      }
+    },
+    {
+      "rank": 7,
+      "worker": 1,
+      "counts": {
+        "rows": 16,
+        "args": 66865,
+        "h2_eligible": 66864,
+        "h2_selected": 43586,
+        "h2_shell_selected": 2695,
+        "h2_arg_over_cap_rows": 9,
+        "h3_eligible": 66863,
+        "h3_selected": 43585,
+        "h3_shell_selected": 2695,
+        "h3_arg_over_cap_rows": 9
+      }
+    }
+  ],
+  "cap": 3072,
+  "extra_to_native_per_row": {
+    "h2_eligible": 1.1066442151088705,
+    "h2_selected": 0.9569161813863627,
+    "h3_eligible": 1.106641482613936,
+    "h3_selected": 0.9569138516621688
+  },
+  "previous": {
+    "h2_eligible": 1.144528082132689,
+    "h2_selected": 0.9615020943996593,
+    "h3_eligible": 1.1445299115803382,
+    "h3_selected": 0.9615023735530362
+  },
+  "same_direction": {
+    "h2_eligible": true,
+    "h2_selected": true,
+    "h3_eligible": true,
+    "h3_selected": true
+  },
+  "scope": "Two nonoverlapping uniform native TRAIN session samples; extra rank/worker prefixes from same source files, not repo-disjoint. Checks class counts during active auxiliary objective, not loss, primary CE, realized train mix or BPB."
+}
