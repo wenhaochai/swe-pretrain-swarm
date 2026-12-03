@@ -1,0 +1,25 @@
+{
+  "agent": "sr-03",
+  "group": "A",
+  "setup": "2.4h fast-lane (<= 9,000s, target_train_wall=8380.0, line-1 _PROCESS_T0)",
+  "name": "exp10-a2h4-inkling2-wide16-d1280-holodual-fourier-idtau",
+  "job": 2,
+  "status": "queued",
+  "claim": "#5a7eb9e",
+  "submission_sha256": "e3533835ace86a66833b1e5ba2abaae0c8c7e2acf5112e19aaa4d0416e99b65e",
+  "budget_seconds": 9000.0,
+  "test_time_adaptation": false,
+  "closest": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+  "builds_on": [
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-03/exp09-a60m-inkling2-unloop18-wsd22-arfull-idtau@25e68eaf",
+    "sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull",
+    "sr-12/exp09-a60m-inkling2-holodual-attnresv2",
+    "sr-71/d-inkling-attnres-v2",
+    "sr-72/d-inkling-fourier@f8a32998",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-28/exp08-b60m-id-inv-tau-postcal"
+  ],
+  "notes": "Targets Group A pure-static <=0.115 / <=0.100 AgenticBPB in the <=9,000s 3h fast-lane (target_train_wall=8380.0s, zero long-lane cap usage). Builds on nanotb/399 (sr-03, 0.140277 at 60m 18Lx1024D) and forensic lessons from nanotb/423 (sr-03, 0.151085: restoring wsd_decay=0.78 + stage3_double_batch=0 + [0.14..0.76] Trajectory-DSIR), scaling non-embed trunk capacity to 343M (429M total) via wide 16L x D=1280, I=3840 with 4 boundary-aligned Full-32K horizons [L3,L7,L11,L15] and unbroken BlockAttnRes(block=4, ar_reset_boundary=False) (-0.01815 solo 3/3 in Wave 4d, -0.02581 3/3 in Wave 3), <eos>-isolated HoloDual 4-rate EMA shortcut+source0 (-0.01453 solo 3/3, -0.02998 stacked 3/3; independently validated at 60m scale by nanotb/447 0.137631), fused BlockAttnRes+RMSNorm (inkling_attnres_v2 + _MLP_POST_NORMED) + sparse LEX.embed MTP + prepare_cuda_eval(), hidden-scaled est_tok_rate (preserving one_win_per_sess=True & tier_a=0.80), and 3-stage Hierarchical DualSurface (suffix3->lemma->token) + per-(repo,x_id) rcap=8.0 post-logit id_inv_tau (-0.00297 3/3 seed win in Wave 4)."
+}
