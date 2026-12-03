@@ -192,6 +192,9 @@ def parse():
     ap.add_argument("--extra_phase2_frac", type=float, default=0.22)
     ap.add_argument("--extra_phase3_frac", type=float, default=0.58)
     ap.add_argument("--extra_phase4_frac", type=float, default=0.75)
+    ap.add_argument("--extra_epoch_gate", type=int, default=1)
+    ap.add_argument("--extra_epoch_floor", type=float, default=0.90)
+    ap.add_argument("--extra_epoch_full", type=float, default=2.00)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -221,8 +224,8 @@ def parse():
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     # Group B Pure-Static Anti-Memorization + DualSurface + AIR + AdamC Defaults (test_time_adaptation=false)
-    ap.add_argument("--emb_drop", type=float, default=0.02)
-    ap.add_argument("--head_drop", type=float, default=0.02)
+    ap.add_argument("--emb_drop", type=float, default=0.0)
+    ap.add_argument("--head_drop", type=float, default=0.0)
     ap.add_argument("--emb_wd", type=float, default=0.02)
     ap.add_argument("--surface_emb", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
@@ -3326,6 +3329,12 @@ def _run_main():
                 if resolved_extra_tier_w is not None
                 else ES.parse_kv_spec(args.extra_tier_weights, cast_fn=float)
             )
+            _doc_lens_prim = np.diff(offs).astype(np.float64)
+            _inc_mask_prim = np.ones(len(_doc_lens_prim), dtype=np.float64)
+            for _hi in holdout_set:
+                if 0 <= _hi < len(_inc_mask_prim):
+                    _inc_mask_prim[_hi] = 0.0
+            prim_eff_toks = max(1.0, float(np.sum(_doc_lens_prim * np.asarray(p_inc, dtype=np.float64) * _inc_mask_prim)))
             extra_state = {
                 "phase": 1,
                 "toks_sources": [toks],
@@ -3333,15 +3342,18 @@ def _run_main():
                 "entries": [],
                 "last_toks": 0,
                 "events": [],
+                "epoch_scale": 1.0,
+                "proj_epochs": None,
             }
 
             def _extra_frac_for_phase(ph: int) -> float:
+                sc = float(extra_state.get("epoch_scale", 1.0))
                 if ph == 2:
-                    return float(args.extra_frac_s2)
+                    return float(args.extra_frac_s2) * sc
                 if ph == 3:
-                    return float(args.extra_frac_s3)
+                    return float(args.extra_frac_s3) * sc
                 if ph == 4:
-                    return float(args.extra_frac_s4)
+                    return float(args.extra_frac_s4) * sc
                 return 0.0
 
             def pack_fn(T_stage: int, ep: int):
@@ -4230,6 +4242,33 @@ def _run_main():
                         want_ex_phase = 2
                     else:
                         want_ex_phase = 1
+                    if (
+                        int(args.extra_epoch_gate)
+                        and (not smoke_mode)
+                        and want_ex_phase in (2, 3)
+                        and extra_state["proj_epochs"] is None
+                    ):
+                        _stg_dt_g = max(1e-3, float(elapsed_s) - float(stage_start_s))
+                        _cur_tps = (
+                            (stage_steps * cur_B * cur_T) / _stg_dt_g
+                            if stage_steps >= 8
+                            else (total_tokens / max(1e-3, float(elapsed_s)))
+                        )
+                        _proj_toks = float(total_tokens) + max(0.0, float(m_budget_s) - float(elapsed_s)) * float(_cur_tps)
+                        _e_proj = _proj_toks / prim_eff_toks
+                        _lo = float(args.extra_epoch_floor)
+                        _hi = max(_lo + 1e-3, float(args.extra_epoch_full))
+                        _sc = max(0.0, min(1.0, (_e_proj - _lo) / (_hi - _lo)))
+                        extra_state["proj_epochs"] = round(float(_e_proj), 3)
+                        extra_state["epoch_scale"] = float(_sc)
+                        if rank == 0:
+                            print(
+                                f"[m{m_idx} extra_epoch_gate] step={step} t_frac={t_frac_next:.3f} "
+                                f"proj_toks={_proj_toks/1e9:.3f}B prim_eff={prim_eff_toks/1e9:.3f}B "
+                                f"E_proj={_e_proj:.3f} scale={_sc:.3f} "
+                                f"eff_frac=(s2={float(args.extra_frac_s2)*_sc:.3f},s3={float(args.extra_frac_s3)*_sc:.3f})",
+                                flush=True,
+                            )
                     p_want = _extra_frac_for_phase(want_ex_phase)
                     need_poll = (
                         (want_ex_phase != extra_state["phase"])

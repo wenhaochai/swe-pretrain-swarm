@@ -71,7 +71,7 @@ def dyn_sconv_fwd(
 
 @dyn_sconv_fwd.register_fake
 def _(x, dyn_w, static_w3, same1, same2, same3, num_heads):
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr43_ink::dyn_sconv_bwd", mutates_args=())
@@ -106,7 +106,11 @@ def dyn_sconv_bwd(
 
 @dyn_sconv_bwd.register_fake
 def _(gy, x, dyn_w, static_w3, same1, same2, same3, num_heads):
-    return torch.empty_like(x), torch.empty_like(dyn_w), torch.empty_like(static_w3)
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(dyn_w.shape, dtype=dyn_w.dtype, device=dyn_w.device),
+        torch.empty(static_w3.shape, dtype=static_w3.dtype, device=static_w3.device),
+    )
 
 
 def _dyn_sconv_setup(ctx, inputs, output):
@@ -1092,7 +1096,7 @@ def static_sconv_fwd(
 
 @static_sconv_fwd.register_fake
 def _(x, w3, same1, same2, same3):
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr43_ink::static_sconv_bwd", mutates_args=())
@@ -1144,7 +1148,10 @@ def static_sconv_bwd(
 
 @static_sconv_bwd.register_fake
 def _(gy, x, w3, same1, same2, same3):
-    return torch.empty_like(x), torch.empty_like(w3)
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(w3.shape, dtype=w3.dtype, device=w3.device),
+    )
 
 
 def _setup_static_sconv_ctx(ctx, inputs, output):
