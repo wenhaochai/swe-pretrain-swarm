@@ -93,6 +93,7 @@ def parse():
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
     ap.add_argument("--use_boundary_msar", type=int, default=1)
+    ap.add_argument("--use_canon_d", type=int, default=1)
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
     ap.add_argument("--use_pve6", type=int, default=0)
@@ -1401,6 +1402,7 @@ def main():
             "attn_scale_init": float(args.attn_scale_init),
             "mlp_scale_init": float(args.mlp_scale_init),
             "use_boundary_msar": bool(args.use_boundary_msar),
+            "use_canon_d": bool(args.use_canon_d),
             "indep_head": bool(args.indep_head),
             "emb_sqrtD": bool(args.emb_sqrtD),
             "use_pve6": bool(args.use_pve6),
@@ -2591,9 +2593,19 @@ def main():
     _rank0_call_and_bcast(_save_final_ckpt, rank, use_ddp, label="save_final_ckpt")
 
     if rank == 0 and tmp_dir and os.path.isdir(tmp_dir) and tmp_dir.startswith("/tmp"):
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-    if use_ddp:
-        dist.destroy_process_group()
+        try:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        except Exception:
+            pass
+    if use_ddp and dist.is_initialized():
+        try:
+            dist.barrier()
+        except Exception:
+            pass
+        try:
+            dist.destroy_process_group()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
