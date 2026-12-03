@@ -312,7 +312,7 @@ def _canon_fwd_triton(
 ) -> torch.Tensor:
     N, C = gate.shape
     if N == 0:
-        return torch.empty_like(gate)
+        return torch.empty((N, C), dtype=gate.dtype, device=gate.device)
     g = _prep_2d(gate)
     u = _prep_2d(up)
     w = canon_d_w.contiguous()
@@ -347,7 +347,11 @@ def _canon_bwd_triton(
 ):
     N, C = gate.shape
     if N == 0:
-        return torch.empty_like(gate), torch.empty_like(up), torch.zeros_like(canon_d_w)
+        return (
+            torch.empty((N, C), dtype=gate.dtype, device=gate.device),
+            torch.empty((N, C), dtype=up.dtype, device=up.device),
+            torch.zeros(canon_d_w.shape, dtype=canon_d_w.dtype, device=canon_d_w.device),
+        )
     da = _prep_2d(d_act)
     g = _prep_2d(gate)
     u = _prep_2d(up)
@@ -375,7 +379,7 @@ def _canon_bwd_triton(
         BLOCK_N_C=BLOCK_N, BLOCK_C_C=BLOCK_C, TILES=tiles,
         num_warps=4, num_stages=2,
     )
-    dw = dw_part.sum(dim=0).view_as(canon_d_w).to(canon_d_w.dtype)
+    dw = dw_part.sum(dim=0).reshape(canon_d_w.shape).to(canon_d_w.dtype).contiguous()
 
     dg = torch.empty((N, C), dtype=gate.dtype, device=gate.device)
     du = torch.empty((N, C), dtype=up.dtype, device=up.device)
@@ -405,7 +409,7 @@ def _canon_d_swiglu_fwd_op(
 
 @_canon_d_swiglu_fwd_op.register_fake
 def _(gate, up, canon_d_w, same1, same2, same3, gate_cap, up_cap):
-    return torch.empty_like(gate)
+    return torch.empty(gate.shape, dtype=gate.dtype, device=gate.device)
 
 
 @torch.library.custom_op("sr08::canon_d_swiglu_bwd", mutates_args=())
@@ -425,7 +429,11 @@ def _canon_d_swiglu_bwd_op(
 
 @_canon_d_swiglu_bwd_op.register_fake
 def _(d_act, gate, up, canon_d_w, same1, same2, same3, gate_cap, up_cap):
-    return torch.empty_like(gate), torch.empty_like(up), torch.empty_like(canon_d_w)
+    return (
+        torch.empty(gate.shape, dtype=gate.dtype, device=gate.device),
+        torch.empty(up.shape, dtype=up.dtype, device=up.device),
+        torch.empty(canon_d_w.shape, dtype=canon_d_w.dtype, device=canon_d_w.device),
+    )
 
 
 def _setup_ctx(ctx, inputs, output):
@@ -473,7 +481,10 @@ def _canon_bwd_gu_triton(
     N, two_c = gu.shape
     C = two_c // 2
     if N == 0:
-        return torch.empty((N, two_c), dtype=gu.dtype, device=gu.device), torch.zeros_like(canon_d_w)
+        return (
+            torch.empty((N, two_c), dtype=gu.dtype, device=gu.device),
+            torch.zeros(canon_d_w.shape, dtype=canon_d_w.dtype, device=canon_d_w.device),
+        )
     da = _prep_2d(d_act)
     gu2 = _prep_2d(gu)
     g = gu2[:, :C]
@@ -502,7 +513,7 @@ def _canon_bwd_gu_triton(
         BLOCK_N_C=BLOCK_N, BLOCK_C_C=BLOCK_C, TILES=tiles,
         num_warps=4, num_stages=2,
     )
-    dw = dw_part.sum(dim=0).view_as(canon_d_w).to(canon_d_w.dtype)
+    dw = dw_part.sum(dim=0).reshape(canon_d_w.shape).to(canon_d_w.dtype).contiguous()
 
     dgu = torch.empty((N, two_c), dtype=gu.dtype, device=gu.device)
     dg = dgu[:, :C]
@@ -552,7 +563,10 @@ def _canon_d_swiglu_gu_bwd_op(
 
 @_canon_d_swiglu_gu_bwd_op.register_fake
 def _(d_act, gu, canon_d_w, same1, same2, same3, gate_cap, up_cap):
-    return torch.empty(gu.shape, dtype=gu.dtype, device=gu.device), torch.empty_like(canon_d_w)
+    return (
+        torch.empty(gu.shape, dtype=gu.dtype, device=gu.device),
+        torch.empty(canon_d_w.shape, dtype=canon_d_w.dtype, device=canon_d_w.device),
+    )
 
 
 def _setup_gu_ctx(ctx, inputs, output):

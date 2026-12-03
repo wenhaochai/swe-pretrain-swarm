@@ -244,7 +244,7 @@ def _cpu_fwd_same(
         y[2:] = y[2:] + (xf[:-2] * same2) * wf[2]
     if N > 3:
         y[3:] = y[3:] + (xf[:-3] * same3) * wf[3]
-    return ((y + xf) * scale).to(x.dtype)
+    return ((y + xf) * scale).to(x.dtype).contiguous()
 
 
 def _cpu_bwd_same(
@@ -265,7 +265,7 @@ def _cpu_bwd_same(
             dw[lag] = (g[lag:] * (xf[:-lag] * same)).sum(dim=0)
         else:
             dw[lag].zero_()
-    return dx.to(x.dtype), dw.view_as(w3).to(w3.dtype).contiguous()
+    return dx.to(x.dtype).contiguous(), dw.reshape(w3.shape).to(w3.dtype).contiguous()
 
 
 @torch.library.custom_op("sr54::static_sconv", mutates_args=())
@@ -314,7 +314,10 @@ def static_sconv_bwd_op(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     N, C = x.shape
     if N == 0 or C == 0:
-        return torch.zeros_like(x), torch.zeros_like(w3).contiguous()
+        return (
+            torch.zeros(x.shape, dtype=x.dtype, device=x.device),
+            torch.zeros(w3.shape, dtype=w3.dtype, device=w3.device),
+        )
     if not _use_triton(x):
         return _cpu_bwd_same(gy, x, w3, same1, same2, same3)
     x2 = _prep_2d(x)
@@ -341,7 +344,10 @@ def static_sconv_bwd_op(
 
 @static_sconv_bwd_op.register_fake
 def _(gy, x, w3, same1, same2, same3):
-    return torch.empty(x.shape, dtype=x.dtype, device=x.device), torch.empty_like(w3).contiguous()
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(w3.shape, dtype=w3.dtype, device=w3.device),
+    )
 
 
 def _setup_same(ctx, inputs, output):
@@ -395,7 +401,10 @@ def static_sconv_ds_bwd_op(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     N, C = x.shape
     if N == 0 or C == 0:
-        return torch.zeros_like(x), torch.zeros_like(w3).contiguous()
+        return (
+            torch.zeros(x.shape, dtype=x.dtype, device=x.device),
+            torch.zeros(w3.shape, dtype=w3.dtype, device=w3.device),
+        )
     ds = doc_start.contiguous() if doc_start.dtype == torch.int32 else doc_start.to(torch.int32).contiguous()
     if not _use_triton(x):
         idx = torch.arange(N, device=x.device, dtype=torch.int32)
@@ -424,7 +433,10 @@ def static_sconv_ds_bwd_op(
 
 @static_sconv_ds_bwd_op.register_fake
 def _(gy, x, w3, doc_start):
-    return torch.empty(x.shape, dtype=x.dtype, device=x.device), torch.empty_like(w3).contiguous()
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(w3.shape, dtype=w3.dtype, device=w3.device),
+    )
 
 
 def _setup_ds(ctx, inputs, output):
@@ -487,7 +499,10 @@ def unit_sconv_bwd_op(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     N, C = x.shape
     if N == 0 or C == 0:
-        return torch.zeros_like(x), torch.zeros_like(w3).contiguous()
+        return (
+            torch.zeros(x.shape, dtype=x.dtype, device=x.device),
+            torch.zeros(w3.shape, dtype=w3.dtype, device=w3.device),
+        )
     if not _use_triton(x):
         return _cpu_bwd_same(gy, x, w3, same1, same2, same3, 1.0)
     x2 = _prep_2d(x)
@@ -514,7 +529,10 @@ def unit_sconv_bwd_op(
 
 @unit_sconv_bwd_op.register_fake
 def _(gy, x, w3, same1, same2, same3):
-    return torch.empty(x.shape, dtype=x.dtype, device=x.device), torch.empty_like(w3).contiguous()
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(w3.shape, dtype=w3.dtype, device=w3.device),
+    )
 
 
 def _backward_unit_same(ctx, gy):

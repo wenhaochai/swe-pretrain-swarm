@@ -105,10 +105,11 @@ def _ar_fwd_kernel(
                 acc1 += _col(pr, cw, KP + k)[:, None] * x
                 acc2 += _col(pr, cw, 2 * KP + k)[:, None] * x
         optr = Out + rbase[:, None] + cols[None, :]
+        stride_q = tl.full([], N, dtype=tl.int64) * D
         tl.store(optr, acc0, mask=m2)
         if NQ > 1:
-            tl.store(optr + N * D, acc1, mask=m2)
-            tl.store(optr + 2 * N * D, acc2, mask=m2)
+            tl.store(optr + stride_q, acc1, mask=m2)
+            tl.store(optr + 2 * stride_q, acc2, mask=m2)
 
 
 @triton.jit
@@ -120,6 +121,7 @@ def _ar_bwd_kernel(
 ):
     # Each program walks TILES row tiles and accumulates its query-grad partial sums in its own dQpart row.
     pid = tl.program_id(0)
+    stride_q = tl.full([], N, dtype=tl.int64) * D
     cw = tl.arange(0, W)
     kcol = cw % KP
     for tile in range(TILES):
@@ -140,8 +142,8 @@ def _ar_bwd_kernel(
             gptr = G + rbase[:, None] + cols[None, :]
             g0 = tl.load(gptr, mask=m2, other=0.0).to(tl.float32)
             if NQ > 1:
-                g1 = tl.load(gptr + N * D, mask=m2, other=0.0).to(tl.float32)
-                g2 = tl.load(gptr + 2 * N * D, mask=m2, other=0.0).to(tl.float32)
+                g1 = tl.load(gptr + stride_q, mask=m2, other=0.0).to(tl.float32)
+                g2 = tl.load(gptr + 2 * stride_q, mask=m2, other=0.0).to(tl.float32)
             x = tl.load(P + rbase[:, None] + cols[None, :], mask=m2, other=0.0).to(tl.float32) * r[:, None]
             for q in tl.static_range(NQ):
                 qv = tl.load(Qw + q * D + cols, mask=cmask, other=0.0).to(tl.float32)
@@ -175,8 +177,8 @@ def _ar_bwd_kernel(
             g0 = tl.load(gptr, mask=m2, other=0.0).to(tl.float32)
             q0 = tl.load(Qw + cols, mask=cmask, other=0.0).to(tl.float32) * scale
             if NQ > 1:
-                g1 = tl.load(gptr + N * D, mask=m2, other=0.0).to(tl.float32)
-                g2 = tl.load(gptr + 2 * N * D, mask=m2, other=0.0).to(tl.float32)
+                g1 = tl.load(gptr + stride_q, mask=m2, other=0.0).to(tl.float32)
+                g2 = tl.load(gptr + 2 * stride_q, mask=m2, other=0.0).to(tl.float32)
                 q1 = tl.load(Qw + D + cols, mask=cmask, other=0.0).to(tl.float32) * scale
                 q2 = tl.load(Qw + 2 * D + cols, mask=cmask, other=0.0).to(tl.float32) * scale
             # normed partial (state NB)
@@ -208,7 +210,7 @@ def _ar_bwd_kernel(
                     dq2 += tl.sum(ds2[:, None] * x, axis=0)
                 dsk = _pick(dS, k)
                 tl.store(dsk + rbase[:, None] + cols[None, :], dx.to(dsk.dtype.element_ty), mask=m2)
-            dqptr = dQpart + pid * NQ * D + cols
+            dqptr = dQpart + pid.to(tl.int64) * (NQ * D) + cols
             dq0 += tl.load(dqptr, mask=cmask & (tile > 0), other=0.0)
             tl.store(dqptr, dq0, mask=cmask)
             if NQ > 1:
@@ -218,8 +220,8 @@ def _ar_bwd_kernel(
                 tl.store(dqptr + 2 * D, dq2, mask=cmask)
 
 
-# (BLOCK_N, BLOCK_D, num_warps) per kernel; small row tiles keep registers low (no spills on sm_90 up to 8 blocks
-# and 3 queries, checked with offline_compile.py). The backward walks BWD_TILES row tiles per program.
+# (BLOCK_N, BLOCK_D, num_warps) per kernel; small row tiles keep registers low (0B spills on sm_90a up to NB=9 blocks
+# and 3 queries, verified with ptxas -arch=sm_90a -v). The backward walks BWD_TILES row tiles per program.
 FWD_CFG = (8, 64, 4)
 BWD_CFG = (8, 64, 4)
 BWD_TILES = 16

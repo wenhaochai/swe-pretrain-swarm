@@ -3,7 +3,7 @@
 Faithful scaled unlooped Inkling 2 Mini (`/opt/start/arch/inkling_2_mini`, Apache-2.0) on `/data/train` + `/data/train/extra/` ONLY with:
   - Wide-16L `ShardedInklingMuonH` geometry (`L=16, loop_passes=1, D=1280, inter=3840, H=20/KV=5x64, full_attn_every=4, full_attn_offset=3, block=4, align_full_boundaries=0, reset_boundary=1`:
     `12` Hopper SM90 FA3 `SWA-1024` 50%-Partial-RoPE layers + `4` global Hopper SM90 FA3 `Full-32K` pure-NoPE retrieval layers `L3,L7,L11,L15`,
-    macro-aligned `[L0,L4,L8,L12]` boundaries snapshotting completed `3 SWA + 1 Full-32K` blocks with `NB <= 8`, `0%` NorMuonH shard padding across all 144 per-layer 2D matrices on 8 GPUs)
+    macro-aligned `[L0,L4,L8,L12]` boundaries snapshotting completed `3 SWA + 1 Full-32K` blocks with `NB <= 9`, `0%` NorMuonH shard padding across all 144 per-layer 2D matrices on 8 GPUs)
   - `SublayerScale(2.0, 0.5)` + Pre-SwiGLU `x0_mlp_anchor(0.08)` + fused packed SM90 `Canon-D SwiGLU` (`inkling_canond_swiglu`) + `BoundaryMSAR-12` (`inkling_msar12`)
     + Canonicalized `HydraMem(n={2,3})` (`QuietAdam` `betas=(0.0, b2)`) + proportional `ArgsOnly-LSE0(eps=0.20)` `head_bias` + unbiased TF-MTP-{2,3} + `argdense_k=3`
   - Torch-free `_WORKER_SCRIPT` (`LiteCopyTikTok` + `LiteToolArgsTagger`, `0` worker torch imports) + `M.eager_blocks()` no-grad eval/calibration bypass (`0` Inductor recompiles)
@@ -4529,6 +4529,14 @@ def _run_main():
                 )
                 cands.append(("norm_pema", bpb_norm_pema))
 
+                live_bak = opt.sync_swa_to_model(alpha=0.5, live_adam_backup=live_bak, sphere_reproject=True, source="pema")
+                bpb_pema_half = eval_static_val_bpb(
+                    model, ctok, toks, cats_mmap, offs, val_curve_docs,
+                    fixed_N_loc=max_local_toks, device=device, rank=rank, world=world, use_ddp=use_ddp,
+                    max_windows=max_w_ev,
+                )
+                cands.append(("pema_half", bpb_pema_half))
+
             winner, best_bpb = "raw_final", bpb_final
             for c_name, c_bpb in cands[1:]:
                 if c_bpb < best_bpb and c_bpb < bpb_final - 2e-5:
@@ -4545,6 +4553,8 @@ def _run_main():
                 opt.sync_swa_to_model(alpha=0.5, live_adam_backup=live_bak, sphere_reproject=True, source="swa")
             elif winner == "norm_pema":
                 opt.sync_swa_to_model(alpha=1.0, live_adam_backup=live_bak, sphere_reproject=True, source="pema")
+            elif winner == "pema_half":
+                opt.sync_swa_to_model(alpha=0.5, live_adam_backup=live_bak, sphere_reproject=True, source="pema")
 
             del live_bak
             cand_dict = {k: round(float(v), 6) for k, v in cands}
