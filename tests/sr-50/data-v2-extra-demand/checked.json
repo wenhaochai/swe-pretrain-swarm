@@ -1,0 +1,281 @@
+{
+  "status": "complete",
+  "pins": {
+    "extra_stream.py": "afb09f76f98c7180cd93f31963a2f42610c2d694675984039b1e492ca67ce6b0",
+    "train.py": "468cad8f85f04e5fd7aa5982c8df2695d2ca933d5b627c564c69afe6383a7b95",
+    "model.py": "45ddb48bb88df1936218d9837157cab838a7b3ec556167609c84c1a614cb10fd"
+  },
+  "weights": [
+    [
+      "a",
+      2
+    ],
+    [
+      "b1",
+      4
+    ],
+    [
+      "b3",
+      2
+    ],
+    [
+      "b4",
+      4
+    ]
+  ],
+  "T": 32768,
+  "ranks": {
+    "1": [
+      {
+        "popped": 16,
+        "eligible_slots": 467031,
+        "sources": {
+          "a": {
+            "records": 6,
+            "framed": 1247496,
+            "capacity": {
+              "1": {
+                "bytes": 181636,
+                "records": 2
+              },
+              "8": {
+                "bytes": 1247496,
+                "records": 6
+              }
+            }
+          },
+          "b1": {
+            "records": 8,
+            "framed": 746579,
+            "capacity": {
+              "1": {
+                "bytes": 203569,
+                "records": 3
+              },
+              "8": {
+                "bytes": 746579,
+                "records": 8
+              }
+            }
+          },
+          "b3": {
+            "records": 8,
+            "framed": 1634638,
+            "capacity": {
+              "1": {
+                "bytes": 169438,
+                "records": 1
+              },
+              "8": {
+                "bytes": 1634638,
+                "records": 8
+              }
+            }
+          },
+          "b4": {
+            "records": 7,
+            "framed": 1662343,
+            "capacity": {
+              "1": {
+                "bytes": 135744,
+                "records": 1
+              },
+              "8": {
+                "bytes": 1662343,
+                "records": 7
+              }
+            }
+          }
+        }
+      },
+      {
+        "popped": 32,
+        "eligible_slots": 893923,
+        "sources": {
+          "a": {
+            "records": 11,
+            "framed": 2194044,
+            "capacity": {
+              "1": {
+                "bytes": 181636,
+                "records": 2
+              },
+              "8": {
+                "bytes": 2096151,
+                "records": 10
+              }
+            }
+          },
+          "b1": {
+            "records": 14,
+            "framed": 1571487,
+            "capacity": {
+              "1": {
+                "bytes": 203569,
+                "records": 3
+              },
+              "8": {
+                "bytes": 1571487,
+                "records": 14
+              }
+            }
+          },
+          "b3": {
+            "records": 30,
+            "framed": 6700501,
+            "capacity": {
+              "1": {
+                "bytes": 169438,
+                "records": 1
+              },
+              "8": {
+                "bytes": 1980887,
+                "records": 10
+              }
+            }
+          },
+          "b4": {
+            "records": 15,
+            "framed": 4390790,
+            "capacity": {
+              "1": {
+                "bytes": 135744,
+                "records": 1
+              },
+              "8": {
+                "bytes": 1662343,
+                "records": 7
+              }
+            }
+          }
+        }
+      }
+    ],
+    "6": [
+      {
+        "popped": 16,
+        "eligible_slots": 452561,
+        "sources": {
+          "a": {
+            "records": 4,
+            "framed": 336212,
+            "capacity": {
+              "1": {
+                "bytes": 254184,
+                "records": 3
+              },
+              "8": {
+                "bytes": 336212,
+                "records": 4
+              }
+            }
+          },
+          "b1": {
+            "records": 10,
+            "framed": 1411746,
+            "capacity": {
+              "1": {
+                "bytes": 73520,
+                "records": 1
+              },
+              "8": {
+                "bytes": 1411746,
+                "records": 10
+              }
+            }
+          },
+          "b3": {
+            "records": 25,
+            "framed": 5241356,
+            "capacity": {
+              "1": {
+                "bytes": 142101,
+                "records": 1
+              },
+              "8": {
+                "bytes": 1841572,
+                "records": 8
+              }
+            }
+          },
+          "b4": {
+            "records": 5,
+            "framed": 1096879,
+            "capacity": {
+              "1": {
+                "bytes": 211016,
+                "records": 1
+              },
+              "8": {
+                "bytes": 1096879,
+                "records": 5
+              }
+            }
+          }
+        }
+      },
+      {
+        "popped": 32,
+        "eligible_slots": 893475,
+        "sources": {
+          "a": {
+            "records": 10,
+            "framed": 1023117,
+            "capacity": {
+              "1": {
+                "bytes": 254184,
+                "records": 3
+              },
+              "8": {
+                "bytes": 1023117,
+                "records": 10
+              }
+            }
+          },
+          "b1": {
+            "records": 12,
+            "framed": 1641964,
+            "capacity": {
+              "1": {
+                "bytes": 73520,
+                "records": 1
+              },
+              "8": {
+                "bytes": 1641964,
+                "records": 12
+              }
+            }
+          },
+          "b3": {
+            "records": 45,
+            "framed": 9481919,
+            "capacity": {
+              "1": {
+                "bytes": 142101,
+                "records": 1
+              },
+              "8": {
+                "bytes": 1841572,
+                "records": 8
+              }
+            }
+          },
+          "b4": {
+            "records": 13,
+            "framed": 4052436,
+            "capacity": {
+              "1": {
+                "bytes": 211016,
+                "records": 1
+              },
+              "8": {
+                "bytes": 2080046,
+                "records": 8
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,5 +1,5 @@
-v2 CPU reader study: build independent bounded per-rank tmpfs prefix files, consume them then resume each rank’s native gzip scan at the first uncached (pass,line). Build time included; no permanent data cache.
-All 12 trials preserved all 384 assigned raw records (42,053,764 bytes and native order). At 1 MiB/rank only 62 records fit, 322 required fallback; 8 MiB/rank fit all 384 in this finite panel (42,056,836 framed bytes).
-Equal pace: baseline wall 2.63–2.89 s, 1 MiB 4.20–5.20 s, 8 MiB 2.70–2.79 s. Full-fit CPU was 0.40–0.41 s vs 2.58–2.59 s. A 1 MiB cap made every trial slower than the same-pace baseline.
-Under 20 ms rank-0 delay, mean finish of ranks 1–7 including setup: baseline 2.51–2.54 s; full-fit 2.33–2.46 s; partial 4.39–4.98 s. No general full-fit wall-speed claim or extrapolation to production coverage.
-Hold standalone prefix prebuild; measure consumption/occupancy on discovered real sources before integrating. No GPU, tokenizer or BPB test. Last judge job 3 queued; eligible successor is own v2 control, not this treatment.
+v2 native feeder demand: count assigned records entering the actual raw filter, including subsequent rejects, while two native producers fill a queue drained with T=32,768. Rank 1 and 6 in separate CPU replays.
+Four dynamically discovered sources. At 16→32 window pops, assigned framed demand grew from 5.29→14.86 MB on rank 1 and 8.09→16.20 MB on rank 6 (decimal MB, 8-byte frame overhead per line).
+At 32 pops an 8 MiB/rank prefix, split evenly among sources and stopping each source before its first oversized record, would serve 41/70 and 38/80 assigned records, or 49.21% and 40.66% of their framed bytes. At 1 MiB: 4.65% and 4.20%.
+Short CPU drain measures read-ahead as well as consumed work; not production rank density, phase-end demand, or a cache-hit measurement inside training. Historical 32K train-panel tokenizer, no holdout exclusions. No record text or tokenizer shipped.
+Keep the full-fit prefix prebuild off the GPU queue. Next: reduce repeated decompression without assuming the extra phase fits in a prefix cache. Last accepted judge job 3; own verified v2 control is next once the slot clears.

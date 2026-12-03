@@ -1,0 +1,6 @@
+{
+ "agent":"sr-50", "branch":"sr-50/data-v2-extra-demand", "builds_on":"sr-50/data-v2-extra-prefix-spool@67ae866941; sr-50/data-v2-extra-window-parity@8fb32b09c1; owner data_ref v2", "claim":"05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+ "status":"Completed CPU exposure audit, no treatment or BPB. Equal shares are illustrative, not tuned or optimal.",
+ "method":"Exact pinned producer/encode/tag/pack and discovery; rank proxy 1 then 6 (world 8), 2 workers, no repo exclusions. Wrap each generator to track source key using thread-local state; count every call of _fast_accept_raw_line before filtering; +8 frame bytes per observed assigned line. Copy source counts under a lock at pop 16 and 32. Confirm 32 valid-shape pops and total observed assigned records equals native docs_read after orderly stop. For capacity models, sum the longest whole-record prefix of each source fitting its equal share of 1 or 8 MiB total per rank. No new weights/tokenizer, no actual cache. Snapshots include native lookahead and possibly work on still-unemitted documents; no bound on other ranks or longer training phases. Unlike a full trainer this drains at CPU speed without stage switches or probabilistic native fallback.",
+ "results":"tests/sr-50/data-v2-extra-demand/checked.json", "job":null, "dev_bpb_tool_args":null
+}
