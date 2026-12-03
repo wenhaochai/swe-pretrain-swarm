@@ -1,5 +1,5 @@
-Hypothesis #70839a3: measure stock v2 baseline before comparing any data changes.
-Last official job 2: v1 control, queued at v2 promotion, no score; requested release only if still unstarted.
-Next run prepared, not submitted: live v2 12L Python unchanged except 790s target; 900s judge budget.
-Expected result: valid 15m v2 baseline; not comparable to v1, and no score forecast.
-Next: verify slot terminal and v2 parity, submit this control once and record actual receipt.
+Hypothesis #ebba945: shorter loss warmup on cropped windows exposes materially more tool argument bytes.
+Last official job 2: superseded v1 control queued; next official dispatch is the prepared v2 control.
+Matched v2 source-tokenized TRAIN windows, two panels and two capacities, change only eligibility T/4 to T/8.
+Require >=3% eligible argument byte gain every cell, retain every prior valid target, >=T/8 prior tokens.
+Next: test exposure before quality screening; no submission recipe change.
