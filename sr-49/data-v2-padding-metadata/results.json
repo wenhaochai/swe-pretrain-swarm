@@ -1,0 +1,141 @@
+
+
+
+{
+  "rows": [
+    {
+      "rank": 4,
+      "worker": 0,
+      "counts": {
+        "windows": 16,
+        "valid": 463007,
+        "args": 63621,
+        "stock_segments": 40803,
+        "stride_segments": 41,
+        "stock_ns": 187592360,
+        "stride_ns": 9273612,
+        "padded": 6,
+        "tail_tokens": 40785
+      }
+    },
+    {
+      "rank": 4,
+      "worker": 1,
+      "counts": {
+        "windows": 16,
+        "valid": 468236,
+        "args": 68131,
+        "stock_segments": 35573,
+        "stride_segments": 39,
+        "stock_ns": 97901486,
+        "stride_ns": 273634035,
+        "padded": 6,
+        "tail_tokens": 35554
+      }
+    },
+    {
+      "rank": 5,
+      "worker": 0,
+      "counts": {
+        "windows": 16,
+        "valid": 447070,
+        "args": 68917,
+        "stock_segments": 60833,
+        "stride_segments": 50,
+        "stock_ns": 9712461,
+        "stride_ns": 8721244,
+        "padded": 8,
+        "tail_tokens": 60816
+      }
+    },
+    {
+      "rank": 5,
+      "worker": 1,
+      "counts": {
+        "windows": 16,
+        "valid": 463343,
+        "args": 65044,
+        "stock_segments": 42513,
+        "stride_segments": 43,
+        "stock_ns": 9305377,
+        "stride_ns": 97081061,
+        "padded": 7,
+        "tail_tokens": 42495
+      }
+    },
+    {
+      "rank": 6,
+      "worker": 0,
+      "counts": {
+        "windows": 16,
+        "valid": 433723,
+        "args": 50348,
+        "stock_segments": 72134,
+        "stride_segments": 57,
+        "stock_ns": 97876226,
+        "stride_ns": 9499222,
+        "padded": 7,
+        "tail_tokens": 72117
+      }
+    },
+    {
+      "rank": 6,
+      "worker": 1,
+      "counts": {
+        "windows": 16,
+        "valid": 465843,
+        "args": 63685,
+        "stock_segments": 31830,
+        "stride_segments": 34,
+        "stock_ns": 98895195,
+        "stride_ns": 97076296,
+        "padded": 3,
+        "tail_tokens": 31813
+      }
+    },
+    {
+      "rank": 7,
+      "worker": 0,
+      "counts": {
+        "windows": 16,
+        "padded": 11,
+        "tail_tokens": 87660,
+        "valid": 426364,
+        "args": 61566,
+        "stock_segments": 87677,
+        "stride_segments": 67,
+        "stock_ns": 99125333,
+        "stride_ns": 283808084
+      }
+    },
+    {
+      "rank": 7,
+      "worker": 1,
+      "counts": {
+        "windows": 16,
+        "valid": 456970,
+        "args": 66865,
+        "stock_segments": 46840,
+        "stride_segments": 43,
+        "stock_ns": 98172456,
+        "stride_ns": 97321194,
+        "padded": 6,
+        "tail_tokens": 46822
+      }
+    }
+  ],
+  "totals": {
+    "windows": 128,
+    "valid": 3624556,
+    "args": 508177,
+    "stock_segments": 418203,
+    "stride_segments": 374,
+    "stock_ns": 698580894,
+    "stride_ns": 876414748,
+    "padded": 54,
+    "tail_tokens": 418062
+  },
+  "segment_ratio": 0.0008943025277197916,
+  "cpu_wall_ratio": 1.2545644398914808,
+  "scope": "128 actual emitted 32K TRAIN extra rows, isolated ranks 4..7 worker prefixes. Native padding helper on identical real prefixes. Warm alternating CPU boundary metadata timings twice per variant/row; not a GPU varlen kernel benchmark, trainer wall time, gradient equivalence or BPB."
+}
