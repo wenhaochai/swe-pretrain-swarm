@@ -3,7 +3,8 @@
     import kprof as KP
     with KP.step(stage_key, prof_tag, rank):    # around run_step(...)
         ...
-    KP.report()                                 # at the very end: the judge keeps only the log tail
+    KP.note(line)                               # repeated at the end of the report (startup lines fall out of the tail)
+    KP.report()                                 # at the very end: tables, then step medians, then notes
 
 Per-step timing uses CUDA events resolved at the end (no extra synchronization). The profiled step (the trainer's own
 prof_tag step, stage_steps == 25) runs under torch.profiler with CUDA activity only, so each row is one kernel.
@@ -17,6 +18,8 @@ import torch
 
 _STEPS = collections.defaultdict(list)   # stage -> [(start event, end event, host start)]
 _LINES = []
+_NOTES = []   # printed last, so they survive the judge's ~9 KB train.log tail
+_ROWS = 25
 TITLE = "step profile"
 _DONE = set()
 _CATS = (
@@ -97,8 +100,15 @@ class step:
         return False
 
 
+def note(line):
+    _NOTES.append(str(line))
+
+
 def _dev_us(e):
-    return getattr(e, "device_time_total", None) or getattr(e, "cuda_time_total", 0) or getattr(e, "cpu_time_total", 0)
+    # device time only: runtime calls (cudaLaunchKernel, Command Buffer Full, ...) have none and are dropped
+    if torch.cuda.is_available():
+        return getattr(e, "device_time_total", None) or getattr(e, "cuda_time_total", 0) or 0
+    return getattr(e, "cpu_time_total", 0)
 
 
 def _summarize(prof, stage, own_lines):
@@ -112,7 +122,7 @@ def _summarize(prof, stage, own_lines):
     _LINES.extend(f"[kprof]   {ln.strip()}" for ln in own_lines)
     _LINES.append("[kprof]   by category: " + "; ".join(f"{c} {ms:.1f} ms ({100 * ms / max(tot, 1e-9):.0f}%)"
                                                      for c, ms in cats.most_common()))
-    for e in ev[:40]:
+    for e in ev[:_ROWS]:
         _LINES.append(f"[kprof]   {_dev_us(e) / 1e3:8.2f} ms {e.count:5d}x  {e.key[:100]}")
 
 
@@ -130,7 +140,7 @@ def report():
                        f"{med(host):.1f} ms; GPU sum {sum(gpu) / 1e3:.1f} s")
         if out or _LINES:
             print(f"===== sr-71 kprof: {TITLE} (rank 0) =====", flush=True)
-            for ln in out + _LINES:
+            for ln in _LINES + out + _NOTES:
                 print(ln, flush=True)
     except Exception as e:
         print(f"[kprof] report failed: {type(e).__name__}: {e}", flush=True)

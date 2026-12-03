@@ -3458,6 +3458,8 @@ def _run_main():
         if rank == 0:
             print(f"[canon_swiglu] {cs_msg} | all-rank enabled={M.USE_CANON_SWIGLU} abba={cs_ab}", flush=True)
             print(f"[canon_swiglu] {cs_bench_msg}", flush=True)
+            KP.note(f"[canon_swiglu] {cs_msg} | all-rank enabled={M.USE_CANON_SWIGLU} abba={cs_ab}")
+            KP.note(f"[canon_swiglu] {cs_bench_msg}")
 
         if args.compile and device.type == "cuda":
             M.compile_blocks()
