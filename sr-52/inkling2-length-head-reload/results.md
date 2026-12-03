@@ -1,0 +1,5 @@
+# Frozen length head: FP32 CPU reload passes
+
+One local 24-layer D32 scratch update on synthetic trajectories; 482 separately generated calibration targets fit scale 0.50000000 and slope -0.76840450. The fixture writes the two scalars into the output config; the scoring wrapper reconstructs the bias from the run's tokenizer. Against explicit dense calibration, maximum absolute logit error was 4.23e-7 (<1e-4). Repeated disk reload and explicit identity vs missing config matched exactly. Judge scoring counted 93 argument bytes; roundtrip, offsets, causality and statelessness passed (both max differences zero).
+
+Median single-thread CPU forward time over six alternating-order calls per arm, B2/T40: identity 504.278 ms, fitted 547.511 ms (+8.6%). This small CPU measurement does not establish production GPU overhead. One-step trainer subprocess elapsed 58.996 s. These toy scores are not quality evidence. Next: wire fitting into production training on reserved train-only targets, with distributed/empty-rank safeguards and BF16 checks; no official job or archive change.
