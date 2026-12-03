@@ -8,8 +8,8 @@ from probe import S, targets, bpb
 import numpy as np
 
 
-def run(seed, arms):
-    data = S.build_windows(replication_panel=True)
+def run(seed, arms, confirm):
+    data = S.build_windows(replication_panel=not confirm, independent_panel=confirm)
     wins = data['train_wins']
     rng = np.random.default_rng(seed + 900)
     draws = np.stack([rng.integers(0,len(wins),size=4) for _ in range(108)])
@@ -43,5 +43,6 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--seed',type=int,required=True)
     p.add_argument('--arms',nargs='+',choices=['plain','aligned','permuted'],default=['plain','aligned','permuted'])
+    p.add_argument('--confirm',action='store_true')
     args=p.parse_args()
-    run(args.seed,args.arms)
+    run(args.seed,args.arms,args.confirm)
