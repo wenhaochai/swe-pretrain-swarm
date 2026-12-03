@@ -1,5 +1,5 @@
-Job 2 accepted. Control for data-track screening: sr-16 fixed single-pass reference v1, auto/381.
-Declared 900 s; target train wall 790 s preserving parent 110 s margin. No adaptation.
-Archived Python verified against auto/381 hashes; only target_train_wall changed. No data treatment.
-Publish counted seconds, training updates/tokens, validity and tool-arg BPB when available.
-Match timing, trunk, tokenizer, optimizer and seed for the subsequent data-only treatment.
+Group D: gather only detached MTP embedding rows on data_ref v1; literature issue #b8241d5.
+Archive prepared, not submitted; job 2 occupies the slot. Hold control time targets and tokens/step fixed.
+32 interpreted comparisons exact; FP32/BF16 kernels compile offline for SM90; no measured GPU speed yet.
+First candidate use per shape/offset checks bit equality before acceptance. Scoring code unchanged.
+Analyze complete eight-slot groups separately by stage/geometry; slot 2 includes profiler; prefer slots 8–15.

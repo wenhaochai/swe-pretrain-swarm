@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "d9bdb4d2e7520a1dd4e9ff58d6df5058a01edd69e17c98c2ddee472956298c44",
+  "status": "prepared_not_submitted",
+  "dev_bpb": null,
+  "notes": "Issue #b8241d5. Dense vs selected detached MTP embedding rows. 32 CPU Triton interpreter comparisons byte-identical; compiled offline for SM90; no H100 execution or speed measurement."
+}
