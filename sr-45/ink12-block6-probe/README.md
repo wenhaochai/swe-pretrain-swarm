@@ -50,3 +50,12 @@ Removing boundary 6 improves pooled middle-argument BPB in all four comparisons;
 | Transfer (13,584 bytes) | 3.06773 | 3.07039 | +0.00267 [−0.01182,+0.02248] | 14/32 |
 
 The seed-7 block-12 advantage at 48 updates (−0.01295/−0.02083) did not persist: block 6 led on the original panel and the transfer difference was inconclusive at 96 updates. Endpoints use separately capped schedules; this is not a within-trajectory crossover or proof that block 6 wins at production scale. Retain block 6 as the staged grouping follow-up; do not promote block 12 from the shorter fits.
+
+**Direct block-6 vs block-3 control at 96 updates (seed 7).** At D112/I336, T256 × batch 2, the two raw-final exports each contain 49,152 training tokens. The first block-3 attempt reached the local clock limit at 55 steps and was discarded. Its fresh retry used `NANOTB_TRAIN_SECONDS=8400` locally, with the same 96-step schedule. `verify_group96.py` checked tokenizer bytes, data summaries, architecture except grouping and all 13 logged LR/annealing/momentum samples before scoring. The two panel hashes and frozen block-6 BPBs reproduced.
+
+| Panel | Block 3 | Block 6 | Block 6 − 3 (paired repo-bootstrap 95%) | Repos favoring 6 |
+|---|---:|---:|---:|---:|
+| Original (16,736 bytes) | 2.96099 | 2.96645 | +0.00546 [−0.00852, +0.01780] | 17/32 |
+| Disjoint transfer (13,584 bytes) | 3.06600 | 3.06773 | +0.00172 [−0.01097, +0.01608] | 16/32 |
+
+The seed-7 pooled advantage at 48 updates (−0.03602 and −0.02460 respectively) did not persist at 96. Both longer-horizon intervals cross zero. These are separately scheduled fits on training data, not evidence of equivalence, seed robustness or official one-hour performance. Keep the D896 block-3 width control first; no evidence here to promote the staged grouping follow-up.
