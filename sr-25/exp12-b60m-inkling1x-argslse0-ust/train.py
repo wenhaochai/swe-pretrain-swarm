@@ -10,6 +10,9 @@
   4. Post-extra (`t >= 0.80`) Split-Half OOS `Sphere-SWA` & `PEMA` gate + Split-A -> Split-B OOS folded `1/tau*`
 """
 import os
+import time as _early_time
+
+_T0_PROCESS = _early_time.perf_counter()
 
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
@@ -213,7 +216,7 @@ def parse_args():
 
 
 def main():
-    t_wall0 = time.perf_counter()
+    t_wall0 = _T0_PROCESS
     args = parse_args()
 
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
@@ -223,7 +226,11 @@ def main():
     smoke_mode = (0 < args.max_steps <= 16 and args.seq_len < 8192)
 
     # Launch Rank-0 C++ Arrow/streaming metadata scan BEFORE `dist.init_process_group` to overlap with NCCL + compile
-    train_dir = os.path.join(args.data, "train")
+    train_dir = (
+        args.data
+        if (os.path.isfile(os.path.join(args.data, "tokens.bin")) and not os.path.isdir(os.path.join(args.data, "train")))
+        else os.path.join(args.data, "train")
+    )
     meta_scanner = None
     src_toks_pre = None
     src_offs_pre = None
