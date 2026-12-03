@@ -67,3 +67,15 @@ All arms trained identically on strictly repo-disjoint `/data/train` splits (`2`
 - 2-rank Gloo DDP end-to-end `train.py` smoke: `RC0 = 0`, `RC1 = 0` (`43.9 s`), clean `destroy_process_group()` before cleanup.
 - Standalone `spec_from_file_location('judge_model_test', 'model.py')` from `/tmp` (`0` `sys.modules[__name__]` usage): `roundtrip = True`, `offsets = True`, `stateless = 0.00e+00`, `causal = 0.00e+00`, `head_bias lse = 0.00e+00`.
 - `nanotb.judge.check_submission == None`, compliance scan = `0` hits (zero banned identifiers, zero `/data/dev` references).
+
+---
+
+## 5. Official 8xH100 Outcome & Root-Cause Post-Mortem (`nanotb/448`, `Job 5`)
+- **Result:** `FAILED` at `t = 153.68 s`, `steps = 0` (`rank 3` SIGABRT first -> `CUDA error: an illegal memory access was encountered` in `Py_FinalizeEx`).
+- **Root causes identified by full kernel/custom-op audit (fixed in `exp10b` and `exp11`):**
+  1. `inkling_split_band_attn.py:456`: `SplitBandInklingAttn._get_step_meta` gated `BM_b=32` backward bounds on `torch.is_grad_enabled()`, caching half-length `BM_f=64` tables into `doc_start._sr48_pack` under `no_grad` / grad-ckpt (`_bwd_dq_kernel` reads OOB). Fixed by computing `BM_b/BN_b` bounds unconditionally.
+  2. `inkling_static_sconv.py` & `inkling_dyn_sconv.py`: `torch.empty_like` / `torch.zeros_like` in custom ops and `@register_fake` can return non-contiguous strides under `torch.compile` (verified via `torch.library.opcheck` on non-contiguous inputs under `TRITON_INTERPRET=1`). Fixed with explicit contiguous `torch.empty`/`torch.zeros`.
+  3. `train.py::ink_auto_ckpt`: bare `except Exception:` swallowed non-OOM CUDA faults without logging, leaving a poisoned CUDA context until `Py_FinalizeEx`. Fixed to catch only `torch.cuda.OutOfMemoryError` and cleanly abort across all ranks on any non-OOM error.
+  4. `train.py::eval_docs_tool_args_bpb`: now wraps Inkling variable-length val evaluation in `M.uncompiled_inkling_blocks()` to avoid Dynamo recompiles during milestones/SWA tournament.
+  5. Superseded by `exp10b` (which also upgrades attention to `sr-03` Orthonormal DCT-II `Fourier-FA3` with `@torch.inference_mode(False)` on `_get_band_flash_spec`, `HydraOut234PerNorm`, `BoundaryLexMixV`, `x0_gates(0.25)`, and `1-sqrt(0.65)` WSD).
+
