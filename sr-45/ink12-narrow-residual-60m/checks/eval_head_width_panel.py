@@ -16,7 +16,11 @@ p=argparse.ArgumentParser();p.add_argument('--code',type=Path,required=True);p.a
 interaction.add_argument('--head-width-interaction', action='store_true', help='four arms in order: wide aligned, wide independent, narrow aligned, narrow independent')
 interaction.add_argument('--group-width-interaction', action='store_true', help='four arms in order: D128 block 3, D128 block 6, D112 block 3, D112 block 6')
 interaction.add_argument('--uniform-final-readout', action='store_true', help='two arms: block 3, block 6; compare native versus uniform final depth readout')
+interaction.add_argument('--window-lag-interaction', action='store_true', help='four arms: (window,lag)=(32,32),(32,64),(64,32),(64,64)')
 a=p.parse_args()
+if a.window_lag_interaction:
+    configs=[json.loads((arm/'config.json').read_text())['model'] for arm in a.arms]
+    assert [(c['sliding_window_size'],c['rel_extent']) for c in configs]==[(32,32),(32,64),(64,32),(64,64)]
 if a.uniform_final_readout:
     assert len(a.arms)==2
     configs=[json.loads((arm/'config.json').read_text())['model'] for arm in a.arms]
@@ -133,6 +137,9 @@ if a.uniform_final_readout:
     effects=[('native_group_gap',native),('uniform_group_gap',uniform),('change_in_group_gap',uniform-native),
              ('uniform_cost_block3',bt[:,2]-bt[:,0]),('uniform_cost_block6',bt[:,3]-bt[:,1])]
     o['readouts']=['native','native','uniform','uniform']
+elif a.window_lag_interaction:
+    short=bt[:,1]-bt[:,0]; wide=bt[:,3]-bt[:,2]
+    effects=[('lag_at_32',short),('lag_at_64',wide),('wide_minus_short',wide-short)]
 elif a.head_width_interaction or a.group_width_interaction:
     wide=bt[:,1]-bt[:,0]; narrow=bt[:,3]-bt[:,2]
     effects=([('head_wide',wide),('head_narrow',narrow),('head_narrow_minus_wide',narrow-wide)] if a.head_width_interaction else
