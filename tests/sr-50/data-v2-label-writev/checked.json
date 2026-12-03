@@ -1,0 +1,47 @@
+{
+  "bytes": 42415466,
+  "groups": [
+    192,
+    207,
+    220,
+    197,
+    200,
+    8
+  ],
+  "iov_max": 1024,
+  "sha256": "707783b0ab8a90ccbca746c8d801376da18c9292baa313b741b17367d48f78cc",
+  "warm": [
+    {
+      "arm": "native",
+      "cpu_ns": 45026957,
+      "elapsed_ns": 295322661
+    },
+    {
+      "arm": "vector",
+      "cpu_ns": 13277167,
+      "elapsed_ns": 185236193
+    }
+  ],
+  "measured": [
+    {
+      "arm": "native",
+      "cpu_ns": 28911213,
+      "elapsed_ns": 195135837
+    },
+    {
+      "arm": "vector",
+      "cpu_ns": 13316520,
+      "elapsed_ns": 201900058
+    },
+    {
+      "arm": "vector",
+      "cpu_ns": 13527388,
+      "elapsed_ns": 104310464
+    },
+    {
+      "arm": "native",
+      "cpu_ns": 46965881,
+      "elapsed_ns": 309805290
+    }
+  ]
+}

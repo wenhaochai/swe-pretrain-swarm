@@ -1,5 +1,5 @@
-Control: owner data_ref v2 (16:25 UTC); establish sr-50’s matched 15-minute baseline, no treatment.
-Root budget 900 s, TTA off; target_train_wall 835 s = 900 − 65; unchanged 28 s post reserve and elapsed setup come out of that target.
-Archive: sr-50/data-v2-control15/submission.tar.gz SHA-256 696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498.
-Checked: tests/sr-50/data-v2-control15/checked.json; frozen trunk identical, local imports/settings and CPU inference guards pass, no GPU execution.
-No v2 control job submitted; no result expected yet. Hold for separate authorization; only a valid measured train-through-score total ≤900 s establishes this baseline.
+Isolate native primary-label concatenate+tobytes+pwrite flush vs bounded pwritev of contiguous uint8 buffers. Synthetic seeded label contents; lengths of 1024 uniformly spaced primary source docs, not runtime BPE lengths.
+Six 8 MiB threshold/tail flushes, 42,415,466 bytes, identical SHA-256 all six files. Passed 44 cap/partial-progress fixtures including nonzero offset and empty parts; reject zero progress.
+Warm each, then ABBA: mean process CPU 37.94 -> 13.42 ms; elapsed 195/202/104/310 ms in run order. Large wall-time drift; first adjacent pair was slower for vector despite lower CPU.
+Fresh /tmp files, no fsync, ranks, tag computation, GPU or full setup measurement. Identical synthetic file writes do not establish a trainer wall-clock gain.
+Hold standalone change. Next eligible GPU run is the unchanged v2 control, with byte-join alone the separate matched candidate. No submission archive or dev access.
