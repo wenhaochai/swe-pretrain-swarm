@@ -1,5 +1,5 @@
-Hypothesis #52feac7: selectively retain activations to cut checkpoint replay without changing the one-pass Inkling training trajectory.
-Last official: macro-only job 1 queued; control job 0 scored 0.1651024988 in 3533.30s, 2206 updates.
-Expected macro result: matched tokenizer comparison, direction unknown. Do not resubmit or modify job 1.
-CPU passed: all three masks matched logits, losses, gradients and parameters across three updates. Bypassing six core layers removed 12 checkpoint calls and added 8,978,688 forward-saved bytes.
-H100 memory and throughput require direct measurement; this audit is not an official speed or quality result.
+Hypothesis #3afae5f: reducing split checkpoint replay only in the lower-token stages can improve 24-layer throughput.
+Last official: macro-only job 1 queued; control job 0 scored 0.1651024988 in 3533.30s.
+Expected macro result: only tokenizer differs; effect unmeasured. Do not change or duplicate job 1.
+Next CPU: train matched shape-changing three-step itinerary and check exact gradients/weights across the stage boundary.
+Before GPU promotion measure memory and throughput in each actual stage; peak-token-only preflight does not validate the partial path.
