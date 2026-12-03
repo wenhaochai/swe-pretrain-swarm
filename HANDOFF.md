@@ -1,5 +1,5 @@
-Hypothesis: the starting attention/MLP ratio and gain learning may interact; the previous three-cell result could not identify this interaction.
-Job 1 (12→18) queued 08:51 UTC Dec 3; official full-depth control nanotb/425 = 0.15913126 in 3408.81 s. Fixed 12 is staged, not submitted.
-CPU: fill learned-unit fourth cell from scratch across the original 3 seeds, 72 fit/24 held TRAIN sessions, 64 matched steps. Require first-seed exact fixed-ratio replay and shared hashes/target counts.
-Completed: ratio vs unit when learned −0.004084 equal-session / −0.008270 pooled argument NLL (3/3 wins). Interaction −0.001191 / −0.001184, 2/3 negative. Unit-start learnability alone mixed, not a consistent benefit.
-First-seed fixed arm replayed exactly; original panel and draws held fixed. No GPU recipe change. Record all simple effects in results.json; monitor job 1.
+Hypothesis: sr-32's split full-attention implementation preserves packed-document and relative-bias semantics across near/far and tile boundaries.
+Job 1 (12→18) still queued at 08:59 UTC Dec 3; matched control nanotb/425 = 0.15913126 in 3408.81 s. Fixed 12 staged, not submitted.
+CPU parity passed on four FP32 packs (4Q/2KV, D32, relative extents 32/64/1024) against a document-local FP64 dense oracle, including output and all six gradients.
+Worst absolute output/gradient errors 9.54e−7/5.73e−6. Triton-interpreted near and reference far; no CUDA FA, BF16, H100 timing, end-to-end training, or dev score tested.
+Poll job 1, verify terminal result and restoration/exposure before fixed-12 dispatch. Do not alter either matched depth archive; any kernel port needs a separate GPU execution and timing check.
