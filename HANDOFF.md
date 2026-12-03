@@ -1,5 +1,5 @@
-Clean two-window integration: args8 trainer defaults off; opt-in uses plain ndarray views, no index or scratch.
-Seed-2 128-step off/on fresh CPU fits must match every saved tensor in stock/frozen selector references.
-Static scorer unchanged; test private load, UTF-8, finite/repeated and prefix logits for both arms.
-Next: verify /tmp/sr51-window-view-integration-v1/{off,on}/verified.json and publish both outcomes.
-Official args8 job 1 queued at 10:13 UTC; no duplicate call. Control nanotb/420 0.16193670.
+View-only selector integration passed: both 128-step CPU fits reproduced all 135 reference tensors exactly.
+Off matched stock args8; on matched prior two-window trainer; scoring module unchanged.
+Both private checkpoint reloads passed UTF-8, finite-logit, prefix and repeated-call checks.
+Next: validate an explicitly enabled source-only package and multi-rank teardown before any promotion.
+Official args8 job 1 queued at 10:18 UTC; do not duplicate. Control nanotb/420 0.16193670.
