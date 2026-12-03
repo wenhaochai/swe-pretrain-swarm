@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "140d7606b93ec6bf177af061ebd9a6bbb5067029c64a67c749ee5dec3c71ce09",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "notes": "Builds-on: sr-71/d-canon-swiglu@81fd7fa7 (nanotb/399 sr-03/exp08@7a152b26 + kprof + sr71::canon_swiglu) and sr-54/d-inkling-static-sconv@2d4ebbd3 (static_sconv). (1) Fixes the H100-only canon_swiglu bwd bug: Triton _find_carries drops names whose IR handle is unchanged in the loop dry run, so dg2/dg3/du2/du3 initialised from one shared tl.zeros never became loop-carried (TTIR iter_args 16 -> 20 after giving each its own tl.zeros). (2) New static_sconv backward variants behind sr54's op names (dispatcher _bwd_launch, BWD_IMPL per channel count): acc2d (dW in [BLOCK_N, BLOCK_C] registers, one reduction per program instead of 4 cross-warp tl.sum per 16-row tile) and scan (per-column reverse row scan, rolling dy window, no cross-thread reductions). CPU TRITON_INTERPRET: all variants match _cpu_bwd_same to <=2e-7 (same masks and doc_start, scale 1/sqrt5 and 1, N in {5,37,300,600}); sm_90 ptxas: acc2d 48-123 regs, scan 69 regs, no spills (sr54: 148). (3) Startup per-rank check+bench of every variant at N=32768 and every conv width (rank 0 pick broadcast), then 2x2 in-run ABBA: cs (period 4 blocks of 40 steps) x sb (period 8). target_train_wall 770 s (measurement run)."
+}
