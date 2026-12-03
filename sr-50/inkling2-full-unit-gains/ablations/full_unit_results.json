@@ -1,0 +1,56 @@
+{
+  "pairs": [
+    {
+      "seed": 44,
+      "panel": "A",
+      "uniform": 1.7864701554821574,
+      "full_unit": 1.8096461622053075,
+      "delta": 0.023176006723150122
+    },
+    {
+      "seed": 45,
+      "panel": "A",
+      "uniform": 1.7873056769524267,
+      "full_unit": 1.781601461689178,
+      "delta": -0.005704215263248713
+    },
+    {
+      "seed": 46,
+      "panel": "B",
+      "uniform": 1.8190910224762207,
+      "full_unit": 1.8119617789092597,
+      "delta": -0.0071292435669609855
+    },
+    {
+      "seed": 47,
+      "panel": "B",
+      "uniform": 1.7776059799876442,
+      "full_unit": 1.7822643961856128,
+      "delta": 0.0046584161979685845
+    }
+  ],
+  "panel_audit": {
+    "excluded_repositories": 497,
+    "panel_repositories": [
+      20,
+      20
+    ],
+    "argument_bytes": [
+      6925,
+      6498
+    ],
+    "denominator_correction": [
+      0.9913357400722022,
+      0.9907663896583564
+    ],
+    "panel_tokens": [
+      2854,
+      2681
+    ]
+  },
+  "metric": "bits per exact argument-span byte",
+  "mean_delta": 0.003750241022727252,
+  "strict_wins": 2,
+  "required_wins": 4,
+  "gate_passed": false
+}

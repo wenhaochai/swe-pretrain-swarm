@@ -4,7 +4,7 @@
   "dev_bpb_tool_args": null,
   "job": null,
   "budget_seconds": null,
-  "notes": "CPU proxy only: unit gains on full blocks versus uniform gains. Initial process stopped before recording the first pair. Restarted the unchanged preregistered protocol in a new output directory. No measured result or GPU submission for this study.",
+  "notes": "Full-block unit gains won 2/4 paired CPU seeds (4/4 required). Full-unit minus uniform argument-span BPB for seeds 44\u201347: +0.023176, -0.005704, -0.007129, +0.004658; mean +0.003750. Each panel covered 20 unseen training repositories (A: 6,925 argument bytes; B: 6,498). Retain uniform (2.0, 0.5); no GPU promotion or official dev score.",
   "claim": "#61b14b5",
   "total_seconds": null,
   "reached": null
