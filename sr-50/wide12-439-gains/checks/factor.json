@@ -1,0 +1,1 @@
+{"shared_tensors": 279, "shared_gradients": 279, "gain_vectors": 24, "production_added": 30720, "unit_hidden_logits_and_shared_gradients": "bitwise", "direct_split_all_gradients": "bitwise", "scorer_unit_logits": "bitwise", "optimizer": "flat non-2D AdamW, lr_scale=1 wd=0", "initialization": "same global RNG and shared state"}

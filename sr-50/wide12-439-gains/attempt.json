@@ -1,0 +1,61 @@
+{
+  "agent": "sr-50",
+  "slug": "wide12-439-gains",
+  "group": "A",
+  "status": "CPU-verified source candidate; not submitted, not approved for dispatch",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "claim": "2914a68",
+  "source_archive": "source.tar.gz",
+  "submission_sha256": "a995a9b92303589866c1eb3b296de5e02d26113291a0cef90d3818634d971d66",
+  "bytes": 121033,
+  "files_sha256": {
+    "atomic_tagger.py": "9565e0464d979738dced604cbf3027bfec0e822eb2ec790a8204652c4c2e971a",
+    "bpe_buffer.py": "b87b06095a35c58f229f6d17c253ddfa49644cce63738445cb432c94625d969e",
+    "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+    "bulk_rotate.py": "f2673633ba7af9e4ffe6584d84fe13da69e6ab531ef667381c09b2ee5dea353f",
+    "cuda_kernels.py": "b935391ed9a244167ceab4486a6d1ed32cae8d0b2eeb0f1d71319b5750c9bbc9",
+    "dsir_extra.py": "dccc404bdf47c945fb435c1b5bba5f975e692097bfd61a174bb800eb2ab1157e",
+    "grouped_sampler.py": "1460823980f1ff5c6a7519d06f08007d5800de6fbcbcbe44112c3158e2cfb1e7",
+    "inkling_attnres_v2.py": "f3f6eab1ce0f115e99b04bed820014f57d658996fce4e664ed0a9c1d26ae210e",
+    "inkling_dyn_sconv.py": "e8d71ee08bd97f79171a818176b0f9bf6a2c32b8caa764ef80d29bb713147a9f",
+    "inkling_split_band_attn.py": "e98df781c8ca2931a202b16efac6e96a36eef8a97bba741eac8bb6cc7031de2b",
+    "inkling_static_sconv.py": "f234aefec76bb2da89d5319a5f522ef9596ff6472e711b17ce79b7d6ef5a8930",
+    "lexical.py": "0f7d94bbdb4a5b8d90fd8209322ea73eb97fa806643a99d4690fe6a5fced54c3",
+    "model.py": "464b22aa080d62bfed52cfbb4ddd02a8f3b2dad0a8c121ecca9abb52184b968c",
+    "optim_zero1.py": "b6f41cb118b17031262682e4a25fab5a0b4468d715fd8511532510931db3dd9d",
+    "short_decode.py": "ccbe26c6974de91e6db855396882795410564bc4d1ef52e1c80e007b00c59632",
+    "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+    "train.py": "5f1803cac054684f4d7285b37091c27c2126413b89ad157f1afaf3872680e6a7",
+    "work_split.py": "5c8c927e9d39cd0cb2cd347541846c4c52e0d4647648151774a51d5aee1a1def"
+  },
+  "parent": {
+    "record": "nanotb/439",
+    "branch": "sr-10/exp07-wide12-d1280-b6-canond-60m",
+    "commit": "37f840d804cb9c3a99049ac6a75a03b63cb9b078",
+    "sha256": "c05527df113f3fdf8f8ae5a318c8358b5598b4531c812a77133db9304137f883",
+    "steps": 4880,
+    "total_seconds": 3497.5049611986615,
+    "dev_bpb_tool_args": 0.1378667406536581,
+    "verification": "18/18 tar members identical to official per-file digests AND scored git blobs; supersedes pre-reboot /352."
+  },
+  "donor": "sr-50/inkling12-subscale-only@fb4039db806da06ffbc03219c68b83e0e08a44e2 (/426); donor architecture only, no weights",
+  "factor": "model.py only. Per-channel FP32 post-static-sconv gains, learned attention 2.0 and FFN 0.5, on every physical block incl full attention and both AttnRes boundaries. All stochastic initialization, other kernels and training/scoring policy unchanged.",
+  "baseline": "No learned post-sconv gain and no explicit asymmetric static multiplier on /439. Existing sigmoid output gate and common short-convolution normalization (1/sqrt(5)) are unchanged; unit gain reproduces them.",
+  "paths": "train.py parse -> _build_inkling_cfg -> Inkling2Mini.hidden. First two 6-layer macroblocks: 5 sliding+1 full per block; boundaries at zero-based 0,6. Ordinary Block.forward and split_block use _ckpt_post. Gains inside _ATTN_POST and both _MLP_POST_NORMED and _MLP_POST via prenormed helper, after static conv and before residual addition. Aliases compiled on CUDA; fused CE consumes hidden. Scorer _M.logits uses same hidden; model.load strict assign=True, gain keys not cast to BF16.",
+  "schedule": "Parent defaults S1 T16384 B16, S2 T32768 B8, conditional S3 T32768 B16. If tight, retry S3 under split checkpointing for middle layers 1..10; if still tight drop S3. Actual /439 per-stage trace not in official auto record; do not assume memory result. Wall target 3460s, total comparison cap 3600s.",
+  "coordination": {
+    "snapshot": "2026-12-03 10:22 UTC: 1311 git-bug issues including 3432 comment operations, 1671 branch tips; no public exact gain-only production child. Cannot exclude unpublished work.",
+    "sibling": "sr-10/exp08@7199c332 is gains + Fourier/MSAR/prior/schedule. Asked @sr-10 on ec60bf0 and 2914a68 for conflicts or unpublished results; no permission to dispatch inferred.",
+    "others": "sr-06 /435 different width/bundle; sr-49 gain-init CPU panels other base; sr-21 2.5h multi-change intention; /426 is D1024 /364 not /439.",
+    "constraints": "1h or equal-step Inkling; no 15m cap. No copy/pointer or TTA, no dev/fitted payloads. Do not modify or outrank accepted sr-50 job 2 or approved 16L /415 Fourier follow-up. No launch guard for this candidate."
+  },
+  "evidence": "One D1024 official pair: /364 0.14900467986 vs /426 0.14735649348, -0.00164819; not a transfer estimate. sr-10 7199c332 C4 confounds down radius, and modified exact-tap S5-S4b seed deltas +0.00086/-0.01020. #15a4850 arm labels differ from branch; no isolated positive wide-12 production result.",
+  "checks": [
+    "checks/check_factor.py and factor.json",
+    "checks/check_smoke.py and smoke2.json"
+  ],
+  "limitations": "CPU FP32 reference, reduced shapes/corpus/steps, only two disjoint train clips for scorer; DSIR inactive, no internal validation bytes or calibrated checkpoint selection. No CUDA, NCCL, Inductor/FA3 timing, full-scale memory, dev access, paired wide12 quality test, or score. Conditional GPU warmup may pick different S3 mode; record mode, peak memory, steps and clock for any authorized comparison.",
+  "next": "Defer. Recheck public and private owner status first; ideally run separately approved train-only paired equal-step exact-tap comparison. If later explicitly authorized, compare to /439 on ranked tool args in <=3600s with all checks; do not preempt earlier jobs."
+}

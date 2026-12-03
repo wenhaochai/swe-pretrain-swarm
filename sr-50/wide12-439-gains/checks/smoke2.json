@@ -1,0 +1,87 @@
+{
+  "world_size": 2,
+  "backend": "gloo",
+  "flags": [
+    "--max_steps",
+    "6",
+    "--seq_len",
+    "512",
+    "--batch",
+    "2",
+    "--hidden",
+    "32",
+    "--mlp_dim",
+    "96",
+    "--heads",
+    "4",
+    "--kv_heads",
+    "1",
+    "--head_dim",
+    "8",
+    "--d_rel",
+    "4",
+    "--sliding_window",
+    "32",
+    "--rel_extent",
+    "32",
+    "--target_vocab",
+    "1024",
+    "--tok_fit_docs",
+    "24",
+    "--tok_fit_slice_toks",
+    "512",
+    "--warmup_steps",
+    "2",
+    "--swa_every",
+    "2",
+    "--pema_every",
+    "2",
+    "--val_docs",
+    "2",
+    "--seen_eval_docs",
+    "1",
+    "--compile",
+    "0",
+    "--log_every",
+    "1"
+  ],
+  "train_sessions": 24,
+  "score_sessions": 2,
+  "source": "disjoint clips from train rows 24 and 25; rows 0..23 training; no extra corpus in fixture",
+  "guard": "Landlock no /data; negative access control passed",
+  "stage_T_B_steps": [
+    [
+      256,
+      4,
+      2
+    ],
+    [
+      512,
+      2,
+      3
+    ],
+    [
+      512,
+      4,
+      1
+    ]
+  ],
+  "losses": [
+    4.8745,
+    8.4916,
+    5.6331,
+    4.7072,
+    7.6216,
+    5.5377
+  ],
+  "strict_reload_tensors": 303,
+  "changed_gain_vectors": 24,
+  "missing_gain_rejected": true,
+  "bytes_tool_args": 206,
+  "checks": {
+    "offsets_check": true,
+    "roundtrip_check": true,
+    "causal_check": true,
+    "stateless_check": true
+  }
+}
