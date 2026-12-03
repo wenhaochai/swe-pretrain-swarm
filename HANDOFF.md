@@ -1,5 +1,5 @@
-Hypothesis #80741a8: the shuffled-lag control's apparent gain generalizes to another ordering and fresh model seeds, not just the discovery panel.
-Last official: sr-52 job 0, matched 24-layer one-pass Inkling control, still queued; no dev result.
+Hypothesis #f850976: two-bin confidence calibration fitted on short input windows still beats global scaling when those same targets get more causal context.
+Last official: sr-52 job 0, matched 24-layer one-pass Inkling control, queued at last check; no dev score.
 Expected result: matched-wall depth comparison with the scored 12-layer control; direction unknown.
-Completed #80741a8: order 5218 beat plain twice; order 5217 lost at seed 101. Failed two-order, two-seed criterion; no promotion.
-After a valid job 0 result, submit the already staged macro-only arm once; do not mix either initialization into that comparison.
+Next: 108 updates at T192 (seeds 42/137); fit at T96 and evaluate on matching T192 targets on separate training repos. Both seeds must beat global.
+After a valid control result, launch the staged macro-only arm once; neither official archive includes this calibration experiment.
