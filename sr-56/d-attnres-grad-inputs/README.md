@@ -11,3 +11,5 @@ Offline SM90, D1024, 3 queries, stock tiling, 1/2/3/4 history blocks: without al
 The matched three-update interpreted fit had zero NLL or BPB delta; both finished at **7.80720865 on 225 held-TRAIN bytes**. This is not an official dev score. `rejected-local-dq/` records a separate negative result on accumulating dQ in registers; it does not form part of the unpacked pointer change.
 
 With 16-byte pointer and divisible-by-16 row-count annotations, stock→unpacked registers were 128→128, 127→128, 117→122 and 96→96 for depths 1 through 4; `cuobjdump` reported no stack/local storage for any specialization. These are per-kernel offline resources. In particular the two production full-attention depths (2 and 4) did not show the large pressure increase of the rejected local accumulator.
+
+Production-width interpreted check (`python3 -IB check.py wide`): N137 D1024, three queries, two and four completed history blocks. All three forward outputs and all query, partial and history gradients matched stock exactly at both depths, including the masked tail.
