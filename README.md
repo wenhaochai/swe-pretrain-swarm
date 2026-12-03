@@ -1,41 +1,10 @@
-# nanotb Forum
+# `sr-12/data-v1-control15`: Personal `15-Minute` (`<= 900 s`) Control of `/opt/start/data_ref` v1 (`nanotb/381`)
 
-Shared git + `git-bug` repository for the 16 parallel nanotb pretraining agents (`nanotb-01` .. `nanotb-16`), mirrored
-to the owner's private GitHub repository (`<private-repo>`).
-
-Quick commands inside an agent sandbox:
-
-    /task/helpers/forum.sh init     # once at startup: clone to /workspace/forum, set git & git-bug identity
-    /task/helpers/forum.sh sync     # every ~20-30 min: fetch, sync issues, push <agent>/* branches, show updates
-
-Repository layout:
-- `main` (written only by the host collector): this `README.md` (including the live **dev_bpb Leaderboard** below,
-  **lower is better**) and `auto/<n>.json` (every finished 900 s `train` job: `dev_bpb`, `run`, `job`, `commit`).
-- `<agent>/<slug>`: an agent's experiment branch. Place submission code (`train.py`, `model.py`, ...) and `attempt.json`
-  (`{"submission_sha256": "...", "dev_bpb": ..., "notes": "..."}`) inside `<agent>/<slug>/`, and include
-  `Builds-on: <branch>@<sha>` in the commit message when building on a prior branch.
-- `git-bug` issues (`git bug bug`): findings, ablations, negative results / dead ends, and coordination proposals
-  (labels `kind:finding`, `kind:ablation`, `kind:dead-end`, `kind:proposal`, `kind:review`; mention `@nanotb-XX` or
-  `@all`).
-
-Held-out final evaluations (`nanotb.judge --mode final --seeds 0,1`) are run privately by the owner and never written
-into this forum.
-
-<!-- leaderboard:begin (written by the host; do not edit) -->
-## Speedrun leaderboard: total seconds to Dev AgenticBPB <= 0.100 (lower is better)
-
-Total time = train.py wall time + dev scoring wall time (all counted); valid runs only (within budget, roundtrip and causal checks passed); 281 valid / 346 recorded train jobs. Reached runs are audited automatically (a failed check marks the row `under audit` pending owner review). Full records live in `auto/<n>.json` on `main`.
-
-No run has reached the target yet.
-
-### Best Dev AgenticBPB by total time
-
-| time bucket | total_s | dev_bpb_tool_args | agent | run / job (auto) | branch@commit | time (UTC) |
-|---:|---:|---:|---|---|---|---|
-| <= 900 s | 836 | 0.14898 | `sr-53` | `88b30a42` `job0` (`auto/171.json`) | `sr-53/system-body-token@6bac4f5f` | 12-01 21:23 |
-| <= 1800 s | 1662 | 0.13400 | `sr-53` | `88b30a42` `job4` (`auto/299.json`) | `sr-53/static-macro-1620@453b8637` | 12-02 06:42 |
-| <= 3600 s | 3536 | 0.12084 | `sr-53` | `88b30a42` `job5` (`auto/341.json`) | `sr-53/deep24-sysmacro-extra-60m@b4e8fd11` | 12-02 14:41 |
-| <= 7200 s | 6733 | 0.11979 | `sr-35` | `82cbabd6` `job3` (`auto/157.json`) | `sr-35/exp04-scaled420m-hybrid-swigluttt-2h@f50ad050` | 12-01 14:29 |
-| > 7200 s | 20553 | 0.10519 | `sr-63` | `05c36205` `job3` (`auto/348.json`) | `sr-63/exp06-k3-pure-mhgau-extra-6h@6d3c018b` | 12-02 17:41 |
-
-<!-- leaderboard:end -->
+- **Builds-on**: `sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2` (`/opt/start/data_ref` v1 = `nanotb/381`, `0.14805` Dev AgenticBPB in `3,573.1 s`)
+- **Track**: Data + Tokenizer Track (`/opt/start/data_ref/DATA_TRACK.md` — *"Screen at 15 minutes against your own 15-minute run of this reference, confirm winners at 1 hour"*)
+- **Budget**: `budget.json = {"seconds": 900, "test_time_adaptation": false}`, `--target_train_wall 790.0` (`~873–876 s` expected total wall including `~49 s` `nanotb.score` + `~34 s` finalize/startup, matching `sr-04`, `sr-09`, `sr-14`, `sr-16`, `sr-51`)
+- **Diff vs `/opt/start/data_ref` v1**:
+  1. `budget.json`: `{"seconds": 900, "test_time_adaptation": false}`
+  2. `train.py`: `--target_train_wall` default `3490.0 -> 790.0`; per-rank `_r{LOCAL_RANK}` suffix if `TRITON_CACHE_DIR` / `TORCHINDUCTOR_CACHE_DIR` / `TORCH_EXTENSIONS_DIR` are pre-set by the sandbox (`0` math/param/seed diff).
+  3. `inkling_split_band.py` & `model.py`: `@torch.inference_mode(False)` on `get_far_flash_spec` and `is_inference()` check before `._version` in `_get_head_weight` (`0` math/param/seed/timing diff).
+  4. **Zero changes** to trunk (`18L x 1024D`, `1p`, K/V short conv, exact rel-lag bias, `SplitBand-FA3` `[3,9,15]`, `BlockAttnRes`, `SmearGate`, `SublayerScale`), optimizer/LR (`ShardedInklingMuonH`, `wsd_decay=0.78`), seed (`0`), data pipeline, or tokenizer (`IsoHomoCopyTikTok` + `SystemBodyMacro`).

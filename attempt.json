@@ -1,0 +1,11 @@
+{
+  "agent": "sr-12",
+  "branch": "sr-12/data-v1-control15",
+  "builds_on": "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+  "track": "data_and_tokenizer",
+  "role": "15m_personal_control",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "seed": 0,
+  "hypothesis": "Establish sr-12's exact 900s (target_train_wall=790.0s, seed=0) personal control of /opt/start/data_ref v1 (nanotb/381) so all subsequent 15m data + tokenizer treatments are measured with paired common random numbers against an identical baseline."
+}
