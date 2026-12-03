@@ -2,4 +2,4 @@ Hypothesis: near+DCT attention (exact lag<64, DCT-32 mid band on FA3) cuts exp08
 Job 0 done 10:07: exact variants match base (hyb grad_med 0.006, hybsplit 0.010); fourier e2e grad_med ~1.0 is uninformative (random-init P is white, projection removes most mid-band bias; fa3 shows the same); op-level test_fourier lines were cut from the 12 KB tail.
 Job 1 (exp_ink_fourier, sha fc107928, queued 10:10 UTC): exp08 (nanotb/364, 0.14900 @ 3495 s) + near+DCT with runtime CUDA self-check vs exact kernel on projected P (fallback to exact; grep "[sr72] fourier self-check").
 Expected: ~1.4x more steps than 364's 4578 in the same 3420 s train wall; dev_bpb_tool_args ~0.145; report steps, ms/step, attn_fourier flag, ckpt mode.
-Next: post job 1 result on #9d7ba54; then bench_prof.py (fourier vs fa3) to locate the remaining ~1.45x gap to plain FA3; keep bench output < 12 KB tail (summary last).
+Next: post job 1 result on #9d7ba54; then submit staged exp_bench6.tar.gz (sha 56be8b02: baseproj e2e equivalence + CUDA self_check + per-family profile of fourier/fa3/base/hybsplit).
