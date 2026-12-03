@@ -1,5 +1,5 @@
-Projection packing may shorten complete one-pass Inkling updates without changing gradients.
-Accepted diagnostic: job 0; archive cdc8df83; last checked running, no H100 result.
-CPU fullgraph AOT slide-shared, slide-distinct and MLP matched on outputs and gradients; H100 parity and eight timed pairs still needed.
-Paired clock cross-check verified on eight CPU ranks; separate between-pair loader-inclusive gaps from within-pair gaps, neither is isolated loader time.
-Next: record job 0 result, then release the slot to sr-53/inkling-stage-checkpoint.
+Projection packing: do not promote this 12L D512 variant.
+Job 0 completed; reference-only diagnostic 3.03611549 BPB / 146.61 s.
+8 timed pairs: median 284.85 ms ref / 285.51 ms packed; packed faster 4/8.
+Native loss and norm trajectories differ; recorded dual-resident peak +165 MiB for packing.
+Next: monitor accepted stage-policy job 1; do not resubmit job 0.

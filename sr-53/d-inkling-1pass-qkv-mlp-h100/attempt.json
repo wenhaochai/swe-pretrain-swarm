@@ -8,14 +8,17 @@
   "job": 0,
   "submitted_commit": "4d72414ec",
   "forum_issue": "437ac5c",
-  "notes": "One-pass 12Lx512, 32K x 8, same-window AB/BA whole-step timing. GPU score is for the reference diagnostic checkpoint, not a time-to-quality run. No speedup claimed pending result. Reboot replacement: eight local Gloo ranks exited 0 after 2 warmup + 2 measured pairs and checkpoint. Timed loss and all 3 norm deltas zero. CPU only.",
+  "notes": "Ten-update reference checkpoint scored. Eight timed pairs: no consistent packing speedup, nonzero native loss/norm deltas. See h100_abba.jsonl and h100_report.json.",
   "pre_reboot": {
     "job": 6,
     "submission_sha256": "214ea98f40a0b58f5ba752b412e6d91e7b8facaef7817b8c972ead0e6731f487",
     "submitted_commit": "16f8b9dd1cc52e5e729ea7cad41dc96f85bd87b8"
   },
   "budget_seconds": 900,
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "reached": null
+  "dev_bpb_tool_args": 3.036115492592871,
+  "total_seconds": 146.61222644895315,
+  "reached": false,
+  "train_wall_seconds": 96.96037897281349,
+  "score_seconds": 49.63924371008761,
+  "status": "completed"
 }

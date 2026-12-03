@@ -1,0 +1,47 @@
+{
+  "device": "submitted GPU diagnostic",
+  "shape": [
+    8,
+    8,
+    32768,
+    512
+  ],
+  "median_step_ms": {
+    "A": 284.8467396106571,
+    "B": 285.51092790439725
+  },
+  "paired_speedup": 1.0001588049431474,
+  "global_input_tokens_per_step": 262144,
+  "timed_input_tokens_per_second": {
+    "A": 920176.227604959,
+    "B": 852235.8206493853
+  },
+  "warmup_max_abs_delta": {
+    "loss": 8.58306884765625e-06,
+    "gnorm_muon": 0.00015437602996826172,
+    "gnorm_head": 5.900859832763672e-06,
+    "gnorm_adam": 5.340576171875e-05
+  },
+  "order_medians": {
+    "AB": 1.0058762613366705,
+    "BA": 0.991110375422389
+  },
+  "balanced_cycle_speedups": [
+    1.0014862046787183,
+    0.7776200954709347,
+    1.0045405329975012,
+    0.9985907885458305
+  ],
+  "timed_B_faster": 4,
+  "timed_pairs": 8,
+  "max_abs_delta": {
+    "loss": 0.0005903244018554688,
+    "gnorm_muon": 0.00238192081451416,
+    "gnorm_head": 0.00015401840209960938,
+    "gnorm_adam": 0.002444148063659668
+  },
+  "dual_resident_peak_bytes": {
+    "A": 27982196224,
+    "B": 28155212288
+  }
+}
