@@ -112,10 +112,11 @@ def parse():
     ap.add_argument("--loop_end", type=int, default=15)
     ap.add_argument("--loop_num_passes", type=int, default=1)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
-    ap.add_argument("--checkpoint_loop", type=int, default=1)
+    ap.add_argument("--checkpoint_loop", type=int, default=0)
+    ap.add_argument("--preflight_hbm_gib", type=float, default=64.0)
     ap.add_argument("--use_smear", type=int, default=1)
     ap.add_argument("--indep_head", type=int, default=1)
-    ap.add_argument("--args_logodds_scale", type=float, default=0.25)
+    ap.add_argument("--args_logodds_scale", type=float, default=0.50)
     ap.add_argument("--args_logodds_alpha", type=float, default=1.0)
     ap.add_argument("--emb_wd", type=float, default=0.04)
     ap.add_argument("--emb_drop", type=float, default=0.0)
@@ -157,8 +158,9 @@ def parse():
     ap.add_argument("--retok_max_s", type=float, default=135.0)
     # Phase-3 Verified SWEET_W48 Category Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
     ap.add_argument("--w_args", type=float, default=1.85)
-    ap.add_argument("--w_args_synth", type=float, default=1.85)
-    ap.add_argument("--w_args_copy", type=float, default=1.85)
+    ap.add_argument("--w_args_synth", type=float, default=3.00)
+    ap.add_argument("--w_args_copy", type=float, default=1.20)
+    ap.add_argument("--asym_keep_cooldown", type=int, default=1)
     ap.add_argument("--w_copy_src", type=float, default=0.42)
     ap.add_argument("--w_tc_shell", type=float, default=0.40)
     ap.add_argument("--w_reply", type=float, default=0.40)
@@ -181,7 +183,7 @@ def parse():
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--ctx_only_conj", type=int, default=1)
     ap.add_argument("--conj_end", type=float, default=0.92)
-    ap.add_argument("--unbiased_mtp", type=int, default=1)
+    ap.add_argument("--unbiased_mtp", type=int, default=0)
     ap.add_argument("--swa_enable", type=int, default=1)
     ap.add_argument("--swa_start", type=float, default=0.85)
     ap.add_argument("--swa_every", type=int, default=8)
@@ -190,7 +192,8 @@ def parse():
     ap.add_argument("--pema_gamma", type=float, default=3.50)
     ap.add_argument("--pema_every", type=int, default=4)
     ap.add_argument("--temp_cal", type=int, default=1)
-    ap.add_argument("--val_docs", type=int, default=32)
+    ap.add_argument("--resbias_cal", type=int, default=1)
+    ap.add_argument("--val_docs", type=int, default=48)
     ap.add_argument("--seen_eval_docs", type=int, default=0)
     ap.add_argument("--eval_milestones", type=str, default="")
     ap.add_argument("--target_train_wall", type=float, default=3465.0)
@@ -205,6 +208,7 @@ def parse():
     ap.add_argument("--extra_argdense_off", type=float, default=1.00)
     ap.add_argument("--extra_repo_pps_cap", type=int, default=8)
     ap.add_argument("--extra_mix_prob", type=float, default=0.50)
+    ap.add_argument("--extra_min_primary_epochs", type=float, default=0.85)
     ap.add_argument("--extra_anneal_start", type=float, default=0.70)
     ap.add_argument("--extra_anneal_end", type=float, default=0.85)
     ap.add_argument("--extra_only_res1", type=int, default=1)
@@ -2465,8 +2469,8 @@ def calibrate_head_inv_tau_unseen(
     docs_list = list(eval_docs)
     if not docs_list:
         return 1.0, 99.0, 99.0, 0
-    inv_taus = (0.90, 0.93, 0.95, 0.97, 0.985, 1.00, 1.015, 1.03, 1.045, 1.06, 1.075, 1.09, 1.105, 1.12, 1.14)
-    idx_unit = 5
+    inv_taus = (0.80, 0.84, 0.87, 0.90, 0.93, 0.95, 0.97, 0.985, 1.00, 1.015, 1.03, 1.045, 1.06, 1.075, 1.09, 1.105, 1.12, 1.15, 1.18)
+    idx_unit = 8
     G = len(inv_taus)
     device = model.embed.weight.device
     was_training = model.training
@@ -2545,6 +2549,208 @@ def calibrate_head_inv_tau_unseen(
         if all_bytes >= 2048 and bpbs[best_g] < base_bpb - 2e-5:
             return float(inv_taus[best_g]), base_bpb, bpbs[best_g], all_bytes
         return 1.0, base_bpb, base_bpb, all_bytes
+    finally:
+        if was_training:
+            model.train()
+
+
+@torch.no_grad()
+def calibrate_head_resbias_cv_unseen(
+    model: M.Inkling2Mini,
+    ctok: M.CopyTikTok,
+    toks: np.ndarray,
+    cats: np.ndarray,
+    offs: np.ndarray,
+    eval_docs,
+    rank: int,
+    world: int,
+    pad_len: int = 0,
+):
+    """2-fold repo-disjoint CV Empirical-Bayes post-hoc residual `head_bias` calibration.
+
+    Computes `<tool_args>` observed vs expected counts `(O_i, E_i)` on two strictly repo-disjoint
+    halves of `eval_docs` (each doc in `eval_docs` is a distinct held-out singleton repo), selects
+    `(alpha*, lam*)` minimizing exact 2-fold CV `<tool_args>` BPB over candidate Empirical-Bayes
+    steps `delta_b_i = alpha * ln[(O_i + lam) / (E_i + lam)]` (zero-mean centered, clamped to [-4, 4]),
+    and if CV strictly improves over identity by >= 5e-5 BPB, refits on all `eval_docs` and returns
+    `db_full` to be folded directly into `model.head_bias` (`0.000s` inference overhead, pure static).
+    """
+    t0 = time.perf_counter()
+    docs_list = list(eval_docs)
+    if len(docs_list) < 4 or model.head_bias is None:
+        return None, {"active": False, "reason": "too_few_docs_or_no_bias", "n_docs": len(docs_list)}
+
+    cands = (
+        (0.0, 0.0),    # 0: identity (inv_tau only)
+        (0.50, 1.0),   # 1: Round-17 H2 winner (-0.03500 vs inv_tau, 3/3)
+        (0.50, 5.0),   # 2: Round-17 H3 conservative (-0.01767, 3/3)
+        (0.35, 5.0),   # 3: Round-17 H4 damped (-0.01304, 3/3)
+        (0.50, 15.0),  # 4: Round-17 H5 strong shrinkage (-0.00946, 3/3)
+        (0.75, 2.0),   # 5: stronger step for denser 48-repo eval
+    )
+    K = len(cands)
+    V = int(ctok.vocab_size)
+    device = model.embed.weight.device
+    was_training = model.training
+    model.eval()
+    try:
+        T = int(model.c["seq_len"])
+        T_pad = max(T, int(pad_len))
+        S = max(1, T // 2)
+        eos_id = int(ctok.eos_id)
+        pb_lens = ctok.pb_lens
+
+        if model.head_surface_rows is not None and model.head_surface_rows.numel() > 0:
+            W = LEX.compose_vocab(model.lm_head.weight, model.head_surface_rows)
+        else:
+            W = model.lm_head.weight
+        use_fp32_mm = (device.type == "cuda")
+        W_bf16_t = W.to(torch.bfloat16).t() if use_fp32_mm else None
+        W_fp32_t = None if use_fp32_mm else W.float().t()
+        hb_fp32 = model.head_bias.float()
+
+        # Assign folds strictly disjoint across docs/repos, balanced across DDP ranks
+        my_items = []
+        for idx, doc in enumerate(docs_list):
+            if (idx % world) == rank:
+                fold = ((idx // world) % 2) if (len(docs_list) >= 2 * world) else (idx % 2)
+                my_items.append((fold, doc))
+
+        # Pass 1: accumulate (O_A, E_A) and (O_B, E_B) in FP64 on `<tool_args>` positions
+        OE = torch.zeros((4, V), dtype=torch.float64, device=device)
+        for fold, doc in my_items:
+            slo, shi = int(offs[doc, 0]), int(offs[doc, 1])
+            has_eos = (shi > slo) and (int(toks[shi - 1]) == eos_id)
+            shi_ne = shi - int(has_eos)
+            n = shi_ne - slo
+            if n < 2:
+                continue
+            row_O = 0 if fold == 0 else 2
+            row_E = 1 if fold == 0 else 3
+            lo, prev_hi = 0, 0
+            while True:
+                hi = min(n, lo + T)
+                ids_np = np.asarray(toks[slo + lo : slo + hi], dtype=np.int64)
+                cats_np = np.asarray(cats[slo + lo : slo + hi], dtype=np.uint8)
+                score_from = max(1, prev_hi - lo)
+                arg_mask = (cats_np[score_from:] == 6) | (cats_np[score_from:] == 7)
+                if np.any(arg_mask):
+                    q_pos_np = np.flatnonzero(arg_mask) + (score_from - 1)
+                    ids, h = _eval_hidden_fixed_len(model, ids_np, eos_id, T_pad, device)
+                    q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
+                    tgt = ids.index_select(0, q_ix + 1)
+                    for c0 in range(0, len(q_ix), 512):
+                        qc = q_ix[c0 : c0 + 512]
+                        tc = tgt[c0 : c0 + 512]
+                        hq = h.index_select(0, qc)
+                        if use_fp32_mm:
+                            logits = torch.mm(hq.to(torch.bfloat16), W_bf16_t, out_dtype=torch.float32)
+                        else:
+                            logits = hq.float() @ W_fp32_t
+                        logits.add_(hb_fp32)
+                        probs = torch.softmax(logits, dim=-1)
+                        OE[row_E].add_(probs.sum(dim=0, dtype=torch.float64))
+                        OE[row_O].scatter_add_(0, tc, torch.ones_like(tc, dtype=torch.float64))
+                if hi >= n:
+                    break
+                prev_hi = hi
+                lo += S
+
+        if world > 1 and dist.is_initialized():
+            dist.all_reduce(OE, op=dist.ReduceOp.SUM)
+            dist.broadcast(OE, src=0)
+
+        O_A, E_A, O_B, E_B = OE[0], OE[1], OE[2], OE[3]
+        if float(O_A.sum().item()) < 64.0 or float(O_B.sum().item()) < 64.0:
+            return None, {"active": False, "reason": "too_few_arg_toks", "nA": int(O_A.sum().item()), "nB": int(O_B.sum().item())}
+
+        def _make_db(O_v, E_v, alpha, lam):
+            if alpha <= 0.0:
+                return None
+            db = float(alpha) * torch.log((O_v + float(lam)) / (E_v + float(lam)))
+            db = db - db.mean()
+            return db.clamp(-4.0, 4.0).to(dtype=torch.float32)
+
+        db_A = [_make_db(O_A, E_A, a, l) for (a, l) in cands]
+        db_B = [_make_db(O_B, E_B, a, l) for (a, l) in cands]
+
+        # Pass 2: exact 2-fold repo-disjoint CV scoring across all K candidates in one pass
+        tot_nlls = [0.0] * K
+        tot_bytes = 0
+        for fold, doc in my_items:
+            slo, shi = int(offs[doc, 0]), int(offs[doc, 1])
+            has_eos = (shi > slo) and (int(toks[shi - 1]) == eos_id)
+            shi_ne = shi - int(has_eos)
+            n = shi_ne - slo
+            if n < 2:
+                continue
+            dbs = db_B if fold == 0 else db_A
+            lo, prev_hi = 0, 0
+            while True:
+                hi = min(n, lo + T)
+                ids_np = np.asarray(toks[slo + lo : slo + hi], dtype=np.int64)
+                cats_np = np.asarray(cats[slo + lo : slo + hi], dtype=np.uint8)
+                score_from = max(1, prev_hi - lo)
+                arg_mask = (cats_np[score_from:] == 6) | (cats_np[score_from:] == 7)
+                if np.any(arg_mask):
+                    q_pos_np = np.flatnonzero(arg_mask) + (score_from - 1)
+                    ids, h = _eval_hidden_fixed_len(model, ids_np, eos_id, T_pad, device)
+                    q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
+                    tgt = ids.index_select(0, q_ix + 1)
+                    for c0 in range(0, len(q_ix), 512):
+                        qc = q_ix[c0 : c0 + 512]
+                        tc = tgt[c0 : c0 + 512]
+                        hq = h.index_select(0, qc)
+                        if use_fp32_mm:
+                            logits = torch.mm(hq.to(torch.bfloat16), W_bf16_t, out_dtype=torch.float32)
+                        else:
+                            logits = hq.float() @ W_fp32_t
+                        logits.add_(hb_fp32)
+                        logit_t = logits.gather(1, tc[:, None])[:, 0]
+                        tot_nlls[0] += float((torch.logsumexp(logits, dim=-1) - logit_t).sum().item())
+                        for k_i in range(1, K):
+                            dbk = dbs[k_i]
+                            nll_k = torch.logsumexp(logits + dbk, dim=-1) - (logit_t + dbk.index_select(0, tc))
+                            tot_nlls[k_i] += float(nll_k.sum().item())
+                    tot_bytes += int(pb_lens[ids_np[q_pos_np + 1]].sum())
+                if hi >= n:
+                    break
+                prev_hi = hi
+                lo += S
+
+        stats = torch.tensor(tot_nlls + [float(tot_bytes)], dtype=torch.float64, device=device)
+        if world > 1 and dist.is_initialized():
+            dist.all_reduce(stats, op=dist.ReduceOp.SUM)
+            dist.broadcast(stats, src=0)
+        all_bytes = int(round(float(stats[-1].item())))
+        if all_bytes <= 0:
+            return None, {"active": False, "reason": "zero_bytes"}
+        scale_bpb = 1.0 / (math.log(2.0) * float(all_bytes))
+        cv_bpbs = [float(stats[k_i].item()) * scale_bpb for k_i in range(K)]
+        base_cv = cv_bpbs[0]
+        best_k = min(range(K), key=lambda k_i: cv_bpbs[k_i])
+        cand_map = {f"a{a:.2f}_l{l:.0f}": round(cv_bpbs[k_i], 6) for k_i, (a, l) in enumerate(cands)}
+        info = {
+            "active": False,
+            "n_docs": len(docs_list),
+            "bytes": all_bytes,
+            "base_cv_bpb": round(base_cv, 6),
+            "best_cv_bpb": round(cv_bpbs[best_k], 6),
+            "delta_cv_bpb": round(cv_bpbs[best_k] - base_cv, 6),
+            "chosen": {"alpha": cands[best_k][0], "lam": cands[best_k][1]},
+            "cv_cands": cand_map,
+            "eval_s": round(time.perf_counter() - t0, 2),
+        }
+        if all_bytes >= 2048 and best_k > 0 and cv_bpbs[best_k] < base_cv - 5e-5:
+            a_star, l_star = cands[best_k]
+            db_full = _make_db(O_A + O_B, E_A + E_B, a_star, l_star)
+            if world > 1 and dist.is_initialized():
+                dist.broadcast(db_full, src=0)
+            info["active"] = True
+            info["db_std"] = round(float(db_full.std().item()), 4)
+            info["db_max_abs"] = round(float(db_full.abs().max().item()), 4)
+            return db_full, info
+        return None, info
     finally:
         if was_training:
             model.train()
@@ -3340,8 +3546,9 @@ def _run_main():
                 epoch_cache[(T_s, 0)] = pack_fn(T_s, 0)
 
         # 6. Build Scaled D=1024 Inkling 2 Mini + All 4 Group D SM90 Kernels + DualSurface + ShardedInklingMuonH
-        if bool(mcfg["checkpoint_loop"]):
-            inkling_ckpt.patch(M)
+        _orig_grad_ckpt = M.grad_ckpt
+        inkling_ckpt.patch(M)
+        split_ckpt_active = True
         model = M.Inkling2Mini(mcfg).to(device)
         model.init_weights(args.seed)
         logodds_stats = None
@@ -3419,6 +3626,63 @@ def _run_main():
         if not args.smem_ce and device.type == "cuda":
             CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size)] = None
         smem_ok = CK.verify_dense_bf16_ce(ctok.vocab_size, args.hidden, device) if args.smem_ce else False
+
+        # Synchronized 8-rank CUDA HBM preflight (`no_ckpt` -> `split_ckpt` -> `std_ckpt`) BEFORE torch.compile
+        if device.type == "cuda" and (not smoke_small) and float(args.preflight_hbm_gib) > 0.0:
+            def _probe_trunk_hbm():
+                oom_f, pk_g = 0, 0.0
+                gc.collect()
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats(device)
+                try:
+                    N_pf = int(max_local_toks)
+                    ids_pf = torch.full((N_pf,), max(0, min(10, int(ctok.vocab_size) - 1)), device=device, dtype=torch.long)
+                    ids_pf[0] = int(ctok.bos_id)
+                    cu_pf = torch.tensor([0, N_pf], device=device, dtype=torch.int32)
+                    model.train()
+                    h_pf = model.hidden(ids_pf, cu_pf, N_pf)
+                    loss_pf = h_pf.float().square().mean()
+                    loss_pf.backward()
+                    pk_g = float(torch.cuda.max_memory_allocated(device)) / float(1024 ** 3)
+                    del h_pf, loss_pf, ids_pf, cu_pf
+                except (torch.cuda.OutOfMemoryError, RuntimeError) as _pf_err:
+                    if "out of memory" in str(_pf_err).lower():
+                        oom_f = 1
+                    else:
+                        raise
+                finally:
+                    for _p in model.parameters():
+                        _p.grad = None
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                if use_ddp:
+                    pf_t = torch.tensor([float(oom_f), float(pk_g)], device=device, dtype=torch.float32)
+                    dist.all_reduce(pf_t, op=dist.ReduceOp.MAX)
+                    oom_f = int(pf_t[0].item() > 0.5)
+                    pk_g = float(pf_t[1].item())
+                return oom_f, pk_g
+
+            t_pf0 = time.perf_counter()
+            pf_oom, pf_peak = _probe_trunk_hbm()
+            if (pf_oom or pf_peak > float(args.preflight_hbm_gib)) and not bool(model.c["checkpoint_loop"]):
+                mcfg["checkpoint_loop"] = True
+                model.c["checkpoint_loop"] = True
+                if rank == 0:
+                    print(f"[preflight] no_ckpt high HBM (oom={pf_oom}, peak={pf_peak:.2f}GiB) -> split_ckpt", flush=True)
+                pf_oom, pf_peak = _probe_trunk_hbm()
+            if (pf_oom or pf_peak > float(args.preflight_hbm_gib) + 2.0) and split_ckpt_active:
+                M.grad_ckpt = _orig_grad_ckpt
+                split_ckpt_active = False
+                if rank == 0:
+                    print(f"[preflight] split_ckpt high HBM (oom={pf_oom}, peak={pf_peak:.2f}GiB) -> std_ckpt", flush=True)
+                pf_oom, pf_peak = _probe_trunk_hbm()
+            if rank == 0:
+                print(
+                    f"[preflight] Inkling2Mini D={args.hidden} L={args.layers}(x{args.loop_num_passes}) "
+                    f"N_loc={max_local_toks} peak_hbm={pf_peak:.2f}GiB ckpt={int(bool(model.c['checkpoint_loop']))} "
+                    f"split_ckpt={int(split_ckpt_active)} dt={time.perf_counter()-t_pf0:.2f}s",
+                    flush=True,
+                )
 
         if args.compile and device.type == "cuda":
             M.compile_blocks(dynamic=False)
@@ -3536,9 +3800,13 @@ def _run_main():
                 af_dead = 1.0 - (1.0 - anneal_min_dead) * a_prog
                 af_src = 1.0 - (1.0 - anneal_min_src) * a_prog
 
-            p_cal = min(1.0, max(0.0, (t_frac - args.stage2_end) / 0.20))
-            w6_cur = (1.0 - p_cal) * args.w_args_synth + p_cal * args.w_args
-            w7_cur = (1.0 - p_cal) * args.w_args_copy + p_cal * args.w_args
+            if args.asym_keep_cooldown:
+                w6_cur = float(args.w_args_synth)
+                w7_cur = float(args.w_args_copy)
+            else:
+                p_cal = min(1.0, max(0.0, (t_frac - args.stage2_end) / 0.20))
+                w6_cur = (1.0 - p_cal) * args.w_args_synth + p_cal * args.w_args
+                w7_cur = (1.0 - p_cal) * args.w_args_copy + p_cal * args.w_args
 
             if t_frac >= args.stage2_end:
                 stg12_scale = 0.0
@@ -3799,7 +4067,7 @@ def _run_main():
                 f"({retok_stats['n_docs']}/{retok_stats['n_total_docs']} docs, {retok_stats['total_toks']/1e9:.3f}B toks) "
                 f"meta={meta_s:.1f}s(err={meta_err}) V={ctok.vocab_size}(sys_macros={len(ctok.system_bodies)}) conj={conj_stats} "
                 f"params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
-                f"inkling_triton={M._HAS_TRITON} split_ckpt={bool(args.checkpoint_loop)} pcounts={model.param_counts()} "
+                f"inkling_triton={M._HAS_TRITON} ckpt={bool(model.c['checkpoint_loop'])}(split={split_ckpt_active}) pcounts={model.param_counts()} "
                 f"smem_ce={smem_ok}(chunk={ce_chunk_eff},fp32_mm={ce_ws.use_mm_fp32_out},addmm={ce_ws.use_addmm_fp32_out}) "
                 f"probe11={[int(x) for x in probe_counts.tolist()]} "
                 f"stages={[(t, b, e) for (t, b, e) in stages]} sel={sel_stats}",
@@ -3825,7 +4093,7 @@ def _run_main():
         milestone_steps = {int(x.strip()) for x in args.eval_milestones.split(",") if x.strip()}
         if smoke_small and args.max_steps > 0:
             milestone_steps = {max(1, int(args.max_steps) // 2)}
-        post_cal_reserve_s = 5.0 if (args.swa_enable or args.pema_enable or args.temp_cal) else 0.5
+        post_cal_reserve_s = 12.0 if (args.swa_enable or args.pema_enable or args.temp_cal or args.resbias_cal) else 0.5
         step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
         if rank == 0:
             print(
@@ -3840,6 +4108,11 @@ def _run_main():
         stage_steps = 0
         stage_start_s = 0.0
         total_tokens = 0
+        primary_epoch_toks = float(sel_stats.get("exp_kept_B", 0.0)) * 1e9
+        if primary_epoch_toks <= 0.0:
+            primary_epoch_toks = float(max(1, retok_stats.get("total_toks", 1)))
+        primary_tokens_est = 0.0
+        prim_ep_now = 0.0
         stage_log = []
         milestone_log = []
         ctrl_t = torch.zeros(1, dtype=torch.float32, device=device)
@@ -3855,6 +4128,9 @@ def _run_main():
             step += 1
             stage_steps += 1
             total_tokens += cur_B * cur_T
+            p_extra_used = float(extra_prob_holder[0])
+            primary_tokens_est += float(cur_B * cur_T) * (1.0 - p_extra_used)
+            prim_ep_now = primary_tokens_est / max(1.0, primary_epoch_toks)
             batch_cur = first_batch if step == 1 else loader.next(device)
             if step == 1:
                 first_batch = None
@@ -3905,7 +4181,14 @@ def _run_main():
                                 f"subs={sm['subsets']} p_extra={extra_prob_holder[0]:.3f}",
                                 flush=True,
                             )
-                extra_prob_holder[0] = ES.extra_mix_prob_at(
+                min_prim_ep = float(args.extra_min_primary_epochs)
+                if min_prim_ep <= 0.0:
+                    ep_gate = 1.0
+                elif prim_ep_now <= min_prim_ep:
+                    ep_gate = 0.0
+                else:
+                    ep_gate = min(1.0, (prim_ep_now - min_prim_ep) / 0.15)
+                extra_prob_holder[0] = ep_gate * ES.extra_mix_prob_at(
                     t_frac_sched,
                     float(args.extra_mix_prob),
                     float(args.extra_anneal_start),
@@ -4059,6 +4342,19 @@ def _run_main():
                         model._ws_dirty = True
                         best_bpb = bpb_tau
 
+                resbias_info = {"active": False}
+                if args.resbias_cal and model.head_bias is not None and len(val_eval_docs) >= 4 and val_b > 0:
+                    db_full, resbias_info = calibrate_head_resbias_cv_unseen(
+                        model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world, pad_len=max_local_toks
+                    )
+                    if db_full is not None and resbias_info.get("active", False):
+                        model.head_bias.data.add_(db_full.to(device=model.head_bias.device, dtype=model.head_bias.dtype))
+                        model._ws_dirty = True
+                        cand_scores["resbias_cv"] = resbias_info["best_cv_bpb"]
+                        best_bpb = float(resbias_info["best_cv_bpb"])
+                    if rank == 0:
+                        print(f"[resbias_cal] {resbias_info}", flush=True)
+
                 seen_fin, seen_b_fin = eval_docs_tool_args_bpb(
                     model, ctok, toks, cats_mmap, offs, seen_eval_docs, rank, world, pad_len=max_local_toks
                 )
@@ -4074,17 +4370,20 @@ def _run_main():
                     "selected_mode": best_mode,
                     "selected_alpha": best_alpha,
                     "inv_tau": best_inv_tau,
+                    "resbias": resbias_info,
                 }
                 milestone_log.append(fin_rec)
                 swa_info = {
                     "enabled": bool(args.swa_enable),
                     "pema_enabled": bool(args.pema_enable),
                     "temp_cal": bool(args.temp_cal),
+                    "resbias_cal": bool(args.resbias_cal),
                     "swa_snapshots": int(opt.swa_count),
                     "pema_snapshots": int(opt.pema_count),
                     "selected_mode": best_mode,
                     "selected_alpha": best_alpha,
                     "inv_tau": best_inv_tau,
+                    "resbias": resbias_info,
                     "live_bpb": round(bpb_live, 6),
                     "selected_bpb": round(best_bpb, 6),
                     "delta_bpb": round(best_bpb - bpb_live, 6),
@@ -4134,6 +4433,7 @@ def _run_main():
                     f"t={tot_r0:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "
                     f"loss={float(loss.item()):.4f} args_nll={args_nll:.4f} "
                     f"lr={lr_cur:.5f} bm={cur_batch_mult:.1f} af={af_cur:.2f} mcd={mom_cd_cur:.2f} "
+                    f"ep={prim_ep_now:.2f} pex={extra_prob_holder[0]:.2f} "
                     f"gn=({float(st['gnorm_muon']):.2f},{float(st['gnorm_head']):.2f})",
                     flush=True,
                 )
