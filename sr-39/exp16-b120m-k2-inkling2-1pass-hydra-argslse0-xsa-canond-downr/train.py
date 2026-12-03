@@ -3325,6 +3325,8 @@ def _run_main():
                 if 0 <= _hi < len(offs):
                     _tr_mask_eff[_hi] = False
         _doc_lens_eff = (offs[:, 1] - offs[:, 0]).astype(np.float64)
+        if bool(args.one_win_per_sess):
+            _doc_lens_eff = np.minimum(_doc_lens_eff, float(args.seq_len))
         prim_eff_toks = float(np.sum(_doc_lens_eff[_tr_mask_eff] * np.asarray(p_inc, dtype=np.float64)[_tr_mask_eff]))
         prim_eff_toks = max(1.0, prim_eff_toks)
 
