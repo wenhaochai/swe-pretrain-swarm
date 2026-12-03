@@ -1,0 +1,22 @@
+{
+  "agent": "sr-23",
+  "group": "B",
+  "tag": "[B][60m]",
+  "experiment": "exp08-b60m-inkling1p-postust-dsir-antiloop",
+  "builds_on": "sr-38/exp11-groupb-inkling1p-ust-denseve-hyb-60m@b698162b9",
+  "co_builds_on": [
+    "/opt/start/arch/inkling_2_mini",
+    "sr-44/exp17@f3d1d2800",
+    "sr-43/exp16@3b29044",
+    "sr-67/exp08-inkling2-nexttf-60m",
+    "sr-56/d-attnres-grad-inputs",
+    "sr-72/d-inkling-attn@a3f0ccec"
+  ],
+  "ablation": "postust-stubturn-surgery + genuine-think-search-rescue-13sub + antiloop-k3 + postust-dsir-swrr + prompt-crc32-firewall + extra-sysmacro-8 + antidilution-24-20-cool75 (5-arm x 2-seed repo-disjoint Inkling2Mini CPU ablation: A4_full_exp08 1.08808 beats A1_exp11_ust 1.09791 [-0.00984], beats A3_uniform_rr 1.14977 [-0.06169, 2/2 seeds], and beats A2_wrap_think 1.13408 [-0.04600, 2/2 seeds, independently confirming sr-44/exp17 wrap_think falsification])",
+  "pure_static": true,
+  "test_time_adaptation": false,
+  "model": "18L x 1024D unlooped Inkling 2 Mini (loop_num_passes=1, 5:1 W1024:Full32K, <eos>-isolated Smear, indep_head=1, BlockAttnRes squeeze(0), compiled pure-PyTorch Static ShortConv + Triton Dyn ShortConv, DualSurface+FusedDenseBF16CE, ArgsOnly-LSE0 learnable head_bias, Full-Attn XSA, SublayerScale+down_proj-radius 1/sqrt(6), DenseVE-b3 scalar-gated x0 value residual, BIAS_MODE='hyb' zero-spill SM90 Triton attention + SPLIT_FAR FA3, CUDA BF16 precast load())",
+  "data": "100% README §1.2 zero-hardcoding Post-UST + DSIR + Anti-Loop pipeline: (1) Zero-orphan full-turn DROP_STUB_TURN & THINK_TURN surgery via str.split('<|start_header_id|>'); (2) Genuine-<think> (raw_think>=0.50) + SEARCH_GREP/SEARCH_GLOB/CREATE lowering rescuing c6 (3.5 GB) + c7 (2.7 GB) + b3 (13 genuine-<think> subsets, +6.2 GB Python resolved=1 trajectories while rejecting non-thinking b2/b5/c3/c9/c10); (3) Verbatim <tool_call> anti-loop truncation (antiloop_k=3); (4) Post-UST <tool_args> byte-4gram DSIR Smooth Weighted Round-Robin (dsir_tau=0.30); (5) Cross-split first-user-prompt CRC32 holdout firewall & dedup (0.25); (6) Runtime extra SystemBodyMacro discovery (up to 8 macros); (7) Anti-dilution schedule (24%/20% plateau -> mid 0.52 -> 100% /data/train cooldown at 0.75)",
+  "optim_sched": "ShardedInklingMuonH + Linear WSD (wsd_decay=0.78) + emb_wd=0.02 + re-origined EDM2 Power-EMA (pema_start=0.78) + Sphere-SWA (0.80,0.85,0.91) + joint 1/tau* static calibration",
+  "target_train_wall": 3460.0
+}
