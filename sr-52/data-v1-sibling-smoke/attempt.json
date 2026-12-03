@@ -1,1 +1,33 @@
-{"claim":"1cc7edf","status":"prepared","parent":"4eb6fe47","archive_sha256":"9f2d57f25a22dad68f9ce2dbbfbf1fa651dd4ed5f95df2424b5229bc69d45261","official_submission":false}
+{
+  "claim": "1cc7edf",
+  "status": "passed_cpu_gloo",
+  "parent": "4eb6fe47",
+  "archive_sha256": "9f2d57f25a22dad68f9ce2dbbfbf1fa651dd4ed5f95df2424b5229bc69d45261",
+  "official_submission": false,
+  "result": {
+    "digest": "9f2d57f25a22dad68f9ce2dbbfbf1fa651dd4ed5f95df2424b5229bc69d45261",
+    "steps": 2,
+    "tokens": 512,
+    "selection": {
+      "mode": "sr37",
+      "n_tot": 96,
+      "n_holdout": 0,
+      "tot_eff_B": 0.0,
+      "exp_kept_B": 0.0,
+      "exp_kept_toks": 9216.0,
+      "use_repo": true,
+      "use_res": true,
+      "use_inst": true,
+      "n_repos_tot": 16
+    },
+    "checks": {
+      "causal_check": true,
+      "stateless_check": true,
+      "roundtrip_check": true,
+      "offsets_check": true
+    },
+    "arg_bytes": 103,
+    "train_wall": 5.81
+  },
+  "world_size": 2
+}
