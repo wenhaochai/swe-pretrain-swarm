@@ -1,5 +1,9 @@
 {
-  "claim": "a9588cdd2565bf665c464f26bedf0bbaf4ee9826f7d16f8ff53de7bc1a483ab1", "status": "preregistered_cpu_only", "dev_bpb": null, "submission_sha256": null, "job": null,
+  "claim": "a9588cdd2565bf665c464f26bedf0bbaf4ee9826f7d16f8ff53de7bc1a483ab1",
+  "status": "complete_train_only",
+  "dev_bpb": null,
+  "submission_sha256": null,
+  "job": null,
   "notes": "Builds-on: sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26837ac858e6e9f74e571c8cbdfd560940 (/399 architecture/optimizer); sr-50/inkling399-coeff-muon@d527609f8a0d876eda9dd092895a19896296143a (synthetic joint compact/dense first-step mid norm ratio, not a tuned LR); sr-50/inkling12-gains-ctx384@4ed22ecf1e50dcec5b4d701b61402ac6794ae092 (audited train-only windows); Fourier kernel origin sr-72/d-inkling-fourier@f8a32998.",
   "audit": "Inspected pinned /399 train.py config, optimizer construction, head and selection; model.py Block.forward/_ckpt_attn/inkling_attn_ref and init; inkling_attn_fourier.py projected_rel_proj/_get_dct_basis; optim_zero1.py world=1 parameter identity, canonical orientation, step, copy-back, SWA. No replacement optimizer/forward or patched linear kernel. Read shared branch and issue operation histories: coefficient diagnostic was data-free, gains-off changes downstream scales, prefix control changes target weighting on a distinct 12-layer model. No matching dense projected post-update fit located. No queue queries or changes needed.",
   "factor": "Take the ordinary dense NorMuonH step W* from FP32 master W. Near rows retain W* bitwise. On mid rows write W* + (.186-1) B.T @ (B @ (W*-W)); B is the forward's fixed orthonormal DCT row basis. Thus mid coefficient delta scales by .186; null delta is retained to FP32 tolerance. No learned relative bias exists beyond extent, though softmax probabilities there may change. These are same-state single-step statements, not identical attention or near weights across diverging fits. World=1 only: resolve each table by identity, transpose its P_sh slot to logical lag order, write master, refresh w_act_tot in its existing dtype and copy rounded values to model leaf before next forward or SWA. No gradient scaling, radius restoration, optimizer-state rewind or coefficient parameters. Changes the post-retraction radius in general; next NorMuonH and spherical SWA use the resulting radius. Not a pure LR change or full compact optimizer emulation. BF16 rounding means visible coefficient steps need not scale exactly.",
@@ -7,5 +11,40 @@
   "schedule": "Bounded 64 updates x one T384 window sampled with replacement, seeds 19621/19622 on panel A, 19623/19624 on B; torch init and numpy stream seeded per pair. Full 383 next-token targets per step, argument weight 1 and context .28, weighted CE divided by sum of weights. 24,576 inputs / 24,512 labels per fit. ShardedInklingMuonH with head AdamH row_eq=.15, head_bias_wd=.02, other defaults incl muon_beta2=.95; momentum warmup 12, peak Muon .024/Adam .008, linear warmup steps 1..8, hold through 48, linear decay to .02 of peak at 64 plus mom cooldown. Unmodified master SWA at 48/52/56/60/64, alpha=1 projected to live matrix radii, no panel-based choice. Lower batch/shorter schedule than prior screens to bound serial CPU cost; not tuned for this factor.",
   "inputs": "Local windows.npz hash, pre-fit sample streams, exact target/context counts and raw byte denominators in audit.json. Original study.py records() took judge-mask target positions from train sessions using emitted last-character offsets, preserved full spans and >=288 real predecessors; then prep() allocated 640 fit windows (88 repos), 60+60 panel windows (20 disjoint repos each), excluding tokenizer/fit/prior repos. Same frozen panels as earlier studies, not fresh holdout; fresh seeds only. Predictor j-1 for selected target j; sum FP32 unreduced CE in FP64, nats/log(2) divided by raw UTF-8 span bytes, not covered token bytes. No new tokenizer/data or split selection.",
   "gate": "Only pass if all four paired midstep-minus-parent exact argument BPBs strictly negative. Report every pair, arithmetic mean delta, and strict wins even if null/adverse. Repeated panels; not four independent held-out datasets. No early stopping, seed replacement, threshold retuning, score extrapolation or automatic queue promotion.",
-  "reproduce": "python3 -I sr-50/inkling18-fourier-midstep/test_midstep.py; python3 -I sr-50/inkling18-fourier-midstep/fit.py audit; python3 -I sr-50/inkling18-fourier-midstep/fit.py resume. Requires shared Git parent and pinned local windows.npz (cold recovery via original 4ed22ecf1 study.prep only, verify hash). Serialize all fits and wait behind existing prefix lock; no dependency on prefix results. Per-arm validated scalar JSON written by atomic rename then pushed; interrupted arm restarts from its seed. No model, tokens, or other fitted artifacts exported. Final results, five-line handoff and issue update automatic."
+  "reproduce": "python3 -I sr-50/inkling18-fourier-midstep/test_midstep.py; python3 -I sr-50/inkling18-fourier-midstep/fit.py audit; python3 -I sr-50/inkling18-fourier-midstep/fit.py resume. Requires shared Git parent and pinned local windows.npz (cold recovery via original 4ed22ecf1 study.prep only, verify hash). Serialize all fits and wait behind existing prefix lock; no dependency on prefix results. Per-arm validated scalar JSON written by atomic rename then pushed; interrupted arm restarts from its seed. No model, tokens, or other fitted artifacts exported. Final results, five-line handoff and issue update automatic.",
+  "results": {
+    "pairs": [
+      {
+        "seed": 19621,
+        "panel": "A",
+        "parent": 2.316784563962185,
+        "midstep": 2.3191874085023585,
+        "delta": 0.0024028445401733656
+      },
+      {
+        "seed": 19622,
+        "panel": "A",
+        "parent": 2.1687687950270487,
+        "midstep": 2.170139150771866,
+        "delta": 0.0013703557448172532
+      },
+      {
+        "seed": 19623,
+        "panel": "B",
+        "parent": 2.1549788118767896,
+        "midstep": 2.157407670889866,
+        "delta": 0.0024288590130763232
+      },
+      {
+        "seed": 19624,
+        "panel": "B",
+        "parent": 2.1267366489692954,
+        "midstep": 2.129418805972502,
+        "delta": 0.002682157003206509
+      }
+    ],
+    "strict_wins": 0,
+    "gate_passed": false,
+    "mean_delta": 0.0022210540753183627
+  }
 }
