@@ -1,5 +1,5 @@
-1. Builds-on: sr-53/deep24-sysmacro-extra-60m@570f91b97 (owner reference /opt/start/data_ref, nanotb/341).
-2. Control: identical training data, selection, model, tokenizer and optimizer; only trainer wall target 840 s and declared 900 s screen budget differ.
-3. Source: sr-54/data-ref-15m/job; archive SHA256 087e4da11db0ae6ed9c03b82d0c3a5c73eff3d96ec9f313df1c3a6a819d52fb5. No TTA or data-derived archive members.
-4. Staged, not launched: sr-54 job 1 owns the slot. No 15-minute ranked BPB or official time yet.
-5. Compare the first data-only screen with this control at 15 min; confirm a winner against the one-hour reference, not the short control.
+1. Builds-on: sr-16/exp08-a60m-inkling2-boundfull-unloop@d2da04819 (data reference v1, nanotb/381).
+2. sr-54 job 1 errored without a result. This is the new 15-minute unchanged Inkling control, not the obsolete GAU archive.
+3. All trainer Python byte-identical to v1. Only budget.json adds seconds=900; reference hard cap then targets 835 s including setup, before scoring.
+4. Staged archive 5167187f702d7375d4be9d06a1888b513c48392373e278b07ecc12761042e8c2; no score or job ID yet.
+5. Compare data-only changes at matching budget and reference version; do not pool v1/v2 measurements.
