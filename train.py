@@ -83,7 +83,10 @@ def parse():
     ap.add_argument("--post_mlp_scale_init", type=float, default=0.5)
     ap.add_argument("--down_proj_radius", type=float, default=1.0)
     ap.add_argument("--use_xsa_full", type=int, default=0)
-    ap.add_argument("--use_x0_mlp_anchor", type=int, default=0)
+    ap.add_argument("--use_x0_mlp_anchor", type=int, default=1)  # 3/3 seeds (-0.00824 alone; -0.02191 2.0x super-additive w/ Canon-D)
+    ap.add_argument("--x0_mlp_mode", type=str, default="post", choices=["pre", "post"])  # Post-RMSNorm unit-RMS lexical skip (3/3 vs pre)
+    ap.add_argument("--use_canon_d", type=int, default=1)  # 4-tap <eos>-isolated pre-SwiGLU causal conv (3/3 super-additive w/ x0_post)
+    ap.add_argument("--canon_d_lr_scale", type=float, default=3.0)
     ap.add_argument("--use_boundary_ve", type=int, default=0)
     ap.add_argument("--use_lexmix_v", type=int, default=0)
     ap.add_argument("--lexmix_gate_init", type=float, default=-1.5)
@@ -172,13 +175,17 @@ def parse():
     ap.add_argument("--late_batch_ramp_frac", type=float, default=1.01)
     ap.add_argument("--k_members", type=int, default=2)
     ap.add_argument("--bag_drop_frac", type=float, default=0.0)  # 100% of /data/train per member (nanotb/395, 429: never drop primary repos)
-    # L:D:M:H:KV:P[:FA[:BLK]] — Hetero K=2 DCT-FA3+AttnRes-v2 Inkling: 18L/3072M (5:1, blk=3) + 16L/4096M (3:1, blk=4, 0% MuonH pad)
-    ap.add_argument("--member_specs", type=str, default="18:1024:3072:16:4:1:6:3,16:1024:4096:16:4:1:4:4")
+    # L:D:M:H:KV:P[:FA[:BLK[:FO]]] — Hetero K=2 DCT-FA3+AttnRes-v2+CanonD+x0post Inkling:
+    # m0: 18L/3072M (fa=6, off=3 -> [3,9,15]+2L coda, blk=3) + m1: 16L/4096M (fa=4, off=2 -> [2,6,10,14]+1L coda, blk=4, 0.02% MuonH pad)
+    ap.add_argument("--member_specs", type=str, default="18:1024:3072:16:4:1:6:3:3,16:1024:4096:16:4:1:4:4:2")
     ap.add_argument("--head_bias_mode", type=str, default="learn_lse0", choices=["none", "fixed_lse0", "learn_lse0"])
     ap.add_argument("--head_bias_mass", type=float, default=4.0)  # Proportional eps = 1/(1+4) = 0.20 sqrt_repo ArgsOnly-LSE0 (#0c5d9ed)
     ap.add_argument("--head_bias_lr_scale", type=float, default=0.15)  # Suite 4A: optimal with args_only_hb=1
     ap.add_argument("--args_only_hb", type=int, default=1)  # Suite 4A: -0.00058 BPB (2/2), zero-FLOP tensor-core masked grad
     ap.add_argument("--eval_temp_cal", type=int, default=1)
+    ap.add_argument("--eval_hier_tau", type=int, default=1)
+    ap.add_argument("--hier_tau_min_gain", type=float, default=2e-4)
+    ap.add_argument("--hier_tau_rcap", type=float, default=8.0)  # Per-(repo, x_id) effective observation cap (4W-0L #4f1a7f2)
     ap.add_argument("--sub10", type=int, default=0)
     ap.add_argument("--fix_repo_norm", type=int, default=1)
     ap.add_argument("--use_in_surface", type=int, default=1)
@@ -216,7 +223,7 @@ def parse():
     ap.add_argument("--extra_anneal_end", type=float, default=0.74)
     ap.add_argument("--extra_stagger_step", type=float, default=0.06)  # Stagger extra/ cooldown across K>=2 members (m0:[0.54,0.74], m1:[0.60,0.80])
     ap.add_argument("--extra_gate_prim_ep", type=float, default=0.20)  # Protects <0.25-ep dilution while preserving early-plateau UST-15
-    ap.add_argument("--extra_target_prim_ep", type=float, default=1.05)  # §1.2 E_proj-adaptive p_extra ceiling guaranteeing >=1.05 primary epochs
+    ap.add_argument("--extra_target_prim_ep", type=float, default=0.95)  # §1.2 E_proj-adaptive p_extra ceiling guaranteeing >=0.95 primary epochs
     ap.add_argument("--extra_shard_tokens", type=int, default=12000000)
     ap.add_argument("--extra_max_live_shards", type=int, default=16)
     ap.add_argument("--extra_max_tokens_a", type=int, default=2600000000)
@@ -258,6 +265,7 @@ def _parse_member_specs(args, k_mem: int):
         toks = [int(x) for x in p.split(":")]
         fa = int(args.full_attn_every)
         blk = int(args.n_layers_per_attn_res_block)
+        fo = None
         if len(toks) == 4:
             L, D, M_d, H = toks
             KV, P = int(args.kv_heads), int(args.loop_num_passes)
@@ -270,13 +278,18 @@ def _parse_member_specs(args, k_mem: int):
             L, D, M_d, H, KV, P, fa = toks
         elif len(toks) == 8:
             L, D, M_d, H, KV, P, fa, blk = toks
+        elif len(toks) == 9:
+            L, D, M_d, H, KV, P, fa, blk, fo = toks
         else:
-            raise ValueError(f"Invalid member_spec '{p}': expected L:D:M:H[:KV[:P[:FA[:BLK]]]]")
-        specs.append({
+            raise ValueError(f"Invalid member_spec '{p}': expected L:D:M:H[:KV[:P[:FA[:BLK[:FO]]]]]")
+        sp = {
             "layers": L, "hidden": D, "mlp_dim": M_d, "heads": H,
             "kv_heads": KV, "loop_num_passes": P,
             "full_attn_every": fa, "n_layers_per_attn_res_block": blk,
-        })
+        }
+        if fo is not None:
+            sp["full_attn_offset"] = int(fo)
+        specs.append(sp)
     while len(specs) < k_mem:
         specs.append(dict(specs[-1]))
     return specs[:k_mem]
@@ -343,6 +356,8 @@ def _build_model_cfg(args, ctok: M.CopyTikTok, eot_id: int, spec: dict = None, m
         down_proj_radius=float(args.down_proj_radius),
         use_xsa_full=bool(int(args.use_xsa_full)),
         use_x0_mlp_anchor=bool(int(args.use_x0_mlp_anchor)),
+        x0_mlp_mode=str(args.x0_mlp_mode),
+        use_canon_d=bool(int(args.use_canon_d)),
         use_boundary_ve=bool(int(args.use_boundary_ve)),
         use_lexmix_v=bool(int(args.use_lexmix_v)),
         lexmix_gate_init=float(args.lexmix_gate_init),
@@ -446,43 +461,328 @@ def eval_premasked_docs_ddp(
     }
 
 
+def _build_vocab_hierarchy(ctok: M.CopyTikTok, vocab_size: int):
+    """Runtime 3-level vocab hierarchy (`ByteLen -> CanonSubword -> TokenID`) for Empirical-Bayes `post_id_tau`."""
+    pb = getattr(ctok, "pb", None)
+    l1_id = np.zeros(vocab_size, dtype=np.int64)
+    l2_id = np.zeros(vocab_size, dtype=np.int64)
+    canon_map = {}
+    for v in range(vocab_size):
+        b = pb[v] if (pb is not None and v < len(pb)) else b""
+        n = len(b)
+        if n <= 4:
+            bkt = n
+        elif n <= 6:
+            bkt = 5
+        elif n <= 8:
+            bkt = 6
+        elif n <= 12:
+            bkt = 7
+        else:
+            bkt = 8
+        l1_id[v] = bkt
+        b_c = b.lstrip(b" \t\n\r").lower()
+        key = b_c if b_c else b
+        cid = canon_map.get(key)
+        if cid is None:
+            cid = len(canon_map)
+            canon_map[key] = cid
+        l2_id[v] = cid
+    return l1_id, l2_id, 9, len(canon_map)
+
+
+def _fit_hier_eb_scales(
+    g_np: np.ndarray, H_np: np.ndarray, n_toks: float, l1_id: np.ndarray, l2_id: np.ndarray,
+    n_l1: int, n_l2: int, m0_tok: float, damp: float = 0.85,
+) -> np.ndarray:
+    """3-level Empirical-Bayes hierarchical shrinkage on exact per-input-token 1D temperature Newton (g, H)."""
+    V = int(g_np.shape[0])
+    tot_H = float(H_np.sum())
+    if n_toks <= 0.0 or not math.isfinite(tot_H) or tot_H <= 1e-12:
+        return np.ones(V, dtype=np.float32)
+    mean_H_tok = tot_H / float(n_toks)
+    m0_h = float(m0_tok) * mean_H_tok
+
+    g1 = np.bincount(l1_id, weights=g_np, minlength=n_l1)
+    H1 = np.bincount(l1_id, weights=H_np, minlength=n_l1)
+    d1 = np.clip(-damp * g1 / (H1 + 0.5 * m0_h + 1e-12), -0.20, 0.20)
+
+    g2 = np.bincount(l2_id, weights=g_np, minlength=n_l2)
+    H2 = np.bincount(l2_id, weights=H_np, minlength=n_l2)
+    w_p = H_np + 1e-6
+    p2_num = np.bincount(l2_id, weights=w_p * d1[l1_id], minlength=n_l2)
+    p2_den = np.bincount(l2_id, weights=w_p, minlength=n_l2)
+    p2 = p2_num / np.maximum(p2_den, 1e-12)
+    d2 = np.clip(p2 - damp * (g2 + H2 * p2) / (H2 + 1.0 * m0_h + 1e-12), -0.25, 0.25)
+
+    p3 = d2[l2_id]
+    d3 = np.clip(p3 - damp * (g_np + H_np * p3) / (H_np + 2.0 * m0_h + 1e-12), -0.25, 0.35)
+    return np.clip(1.0 + d3, 0.75, 1.35).astype(np.float32)
+
+
+def _split_eval_docs_repo_disjoint(eval_docs: list, seq_len: int):
+    """Deterministic repo-disjoint 2-fold split balanced by `<tool_args>` bytes across all ranks."""
+    groups = {}
+    for idx_d, doc in enumerate(eval_docs):
+        gk = str(doc.get("repo_key") or f"doc_{idx_d}")
+        groups.setdefault(gk, []).append(doc)
+    if len(groups) < 2:
+        groups = {f"doc_{idx_d}": [doc] for idx_d, doc in enumerate(eval_docs)}
+    grp_items = []
+    for gk, dlist in groups.items():
+        w_g, b_g = _build_eval_windows(dlist, seq_len)
+        grp_items.append((float(b_g), gk, w_g))
+    grp_items.sort(key=lambda x: (-x[0], x[1]))
+
+    fold_wins = [[], []]
+    fold_bytes = [0.0, 0.0]
+    for b_g, gk, w_g in grp_items:
+        f = 0 if fold_bytes[0] <= fold_bytes[1] else 1
+        for (doc, lo, hi, sf) in w_g:
+            fold_wins[f].append((doc, lo, hi, sf, gk))
+        fold_bytes[f] += b_g
+    return fold_wins, fold_bytes
+
+
+@torch.no_grad()
+def eval_temp_and_hier_post_id_tau_ddp(
+    model: M.Inkling2Mini, eval_docs: list, ctok: M.CopyTikTok, seq_len: int,
+    device: torch.device, rank: int, world: int, use_ddp: bool,
+    enable_hier: bool = True, min_hier_gain: float = 2e-4, rcap: float = 8.0,
+    taus=(0.86, 0.88, 0.90, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1.00, 1.01, 1.02, 1.03, 1.04, 1.05, 1.06, 1.08, 1.10, 1.12, 1.15),
+    m0_grid=(32.0, 64.0, 128.0, 256.0, 512.0, 1024.0),
+):
+    """Single-pass trunk hidden extraction -> scalar `tau` grid + 2-fold repo-disjoint CV-gated 3-level EB row-wise `post_id_tau[x_t]`."""
+    model.eval()
+    wrapper = M._M([model], [1.0], ctok, device, seq_len)
+    ln2 = math.log(2.0)
+    V = int(model.lm_head.weight.shape[0])
+    D = int(model.c["hidden"])
+    cap = float(model.c.get("logit_softcap", 0.0))
+    hb = model.head_bias.detach().float() if getattr(model, "head_bias", None) is not None else None
+    h_dt = torch.bfloat16 if (device.type == "cuda" or os.environ.get("NANOTB_CPU_BF16_TEST", "0") == "1") else torch.float32
+    W_t = wrapper._get_head_t(0, h_dt)
+
+    fold_wins, fold_bytes = _split_eval_docs_repo_disjoint(eval_docs, seq_len)
+    tot_bytes = fold_bytes[0] + fold_bytes[1]
+    if tot_bytes <= 0.0:
+        return 1.0, 0.0, 0.0, None, {"status": "empty"}
+
+    tagged = [(d, lo, hi, sf, 0, gk) for (d, lo, hi, sf, gk) in fold_wins[0]] + [
+        (d, lo, hi, sf, 1, gk) for (d, lo, hi, sf, gk) in fold_wins[1]
+    ]
+
+    # Deterministic CPU per-(repo, x_id) effective observation counts (0 extra all_reduce, bit-exact across ranks)
+    rcap_f = float(rcap)
+    repo_x_cnt = {}
+    if enable_hier and rcap_f > 0.0:
+        for doc, lo, hi, sf, _fid, gk in tagged:
+            ids_np = doc["ids"]
+            a_mask = doc["a_mask"]
+            T_w = hi - lo
+            sel_np = a_mask[lo:hi][sf:T_w]
+            if not np.any(sel_np):
+                continue
+            xs_np = ids_np[lo + sf - 1:hi - 1][sel_np]
+            cmap = repo_x_cnt.get(gk)
+            if cmap is None:
+                cmap = {}
+                repo_x_cnt[gk] = cmap
+            u_toks, u_cnts = np.unique(xs_np, return_counts=True)
+            for tv, tc in zip(u_toks.tolist(), u_cnts.tolist()):
+                cmap[tv] = cmap.get(tv, 0) + tc
+
+    f_h = [[], []]
+    f_x = [[], []]
+    f_y = [[], []]
+    f_w = [[], []]
+    with M.uncompiled_blocks():
+        for doc, lo, hi, sf, fid, gk in tagged[rank::world]:
+            ids_np = doc["ids"]
+            a_mask = doc["a_mask"]
+            T_w = hi - lo
+            sel_np = a_mask[lo:hi][sf:T_w]
+            if not np.any(sel_np):
+                continue
+            ids_2d = torch.from_numpy(ids_np[lo:hi].astype(np.int64)).unsqueeze(0).to(device)
+            cu, max_len = M.doc_boundaries(ids_2d, eos_id=wrapper.eos_id)
+            h_all = model.hidden(ids_2d.reshape(-1), cu, max(1, max_len))
+            sel_t = torch.from_numpy(sel_np).to(device=device, dtype=torch.bool)
+            h_sel = h_all[sf - 1:T_w - 1][sel_t].detach()
+            x_sel = ids_2d[0, sf - 1:T_w - 1][sel_t].detach()
+            y_sel = ids_2d[0, sf:T_w][sel_t].detach()
+            if h_sel.shape[0] > 0:
+                f_h[fid].append(h_sel)
+                f_x[fid].append(x_sel)
+                f_y[fid].append(y_sel)
+                if enable_hier and rcap_f > 0.0:
+                    cmap = repo_x_cnt[gk]
+                    xs_np = ids_np[lo + sf - 1:hi - 1][sel_np]
+                    w_np = np.fromiter((min(1.0, rcap_f / max(1, cmap[int(t)])) for t in xs_np), dtype=np.float32, count=len(xs_np))
+                    f_w[fid].append(torch.from_numpy(w_np).to(device=device))
+
+    h_cat = [torch.cat(f_h[f], dim=0) if f_h[f] else torch.empty((0, D), dtype=h_dt, device=device) for f in (0, 1)]
+    x_cat = [torch.cat(f_x[f], dim=0) if f_x[f] else torch.empty((0,), dtype=torch.long, device=device) for f in (0, 1)]
+    y_cat = [torch.cat(f_y[f], dim=0) if f_y[f] else torch.empty((0,), dtype=torch.long, device=device) for f in (0, 1)]
+    w_cat = [
+        (torch.cat(f_w[f], dim=0) if f_w[f] else torch.empty((0,), dtype=torch.float32, device=device))
+        for f in (0, 1)
+    ] if (enable_hier and rcap_f > 0.0) else None
+    del f_h, f_x, f_y, f_w
+
+    chunk = 2048
+    n_t = len(taus)
+    acc_tau = torch.zeros(n_t, dtype=torch.float64, device=device)
+    z_buf = torch.empty((chunk, V), dtype=torch.float32, device=device)
+    for f in (0, 1):
+        nf = int(h_cat[f].shape[0])
+        for i in range(0, nf, chunk):
+            j = min(nf, i + chunk)
+            sz = j - i
+            zc = z_buf[:sz]
+            wrapper._proj_chunk(h_cat[f][i:j], W_t, zc, cap=cap, bias_f32=hb)
+            yc = y_cat[f][i:j]
+            for ti, tau in enumerate(taus):
+                acc_tau[ti] += (F.cross_entropy(zc * (1.0 / float(tau)), yc, reduction="sum") / ln2).double()
+    if use_ddp:
+        dist.all_reduce(acc_tau, op=dist.ReduceOp.SUM)
+    v_tau = acc_tau.cpu().tolist()
+    bpbs = [v_tau[i] / tot_bytes for i in range(n_t)]
+    idx_1 = min(range(n_t), key=lambda i: abs(taus[i] - 1.0))
+    best_i = int(min(range(n_t), key=lambda i: bpbs[i]))
+    tau_best = float(taus[best_i])
+    bpb_tau = float(bpbs[best_i])
+    bpb_t1 = float(bpbs[idx_1])
+    use_scalar = bool(abs(tau_best - 1.0) > 1e-6 and (bpb_tau < bpb_t1 - 1e-5))
+    s0 = (1.0 / tau_best) if use_scalar else 1.0
+
+    hier_info = {"status": "disabled"}
+    post_scale = None
+    if enable_hier and fold_bytes[0] > 0.0 and fold_bytes[1] > 0.0:
+        # Exact 1D scalar temperature Newton (g, H) per input token x_t at z_s = s0 * z_raw (with per-(repo,x_id) rcap)
+        gh = torch.zeros((2, 2, V), dtype=torch.float64, device=device)
+        base_nll = torch.zeros(2, dtype=torch.float64, device=device)
+        tok_cnt = torch.zeros(2, dtype=torch.float64, device=device)
+        for f in (0, 1):
+            nf = int(h_cat[f].shape[0])
+            for i in range(0, nf, chunk):
+                j = min(nf, i + chunk)
+                sz = j - i
+                zc = z_buf[:sz]
+                wrapper._proj_chunk(h_cat[f][i:j], W_t, zc, cap=cap, bias_f32=hb)
+                if abs(s0 - 1.0) > 1e-7:
+                    zc.mul_(s0)
+                xc = x_cat[f][i:j]
+                yc = y_cat[f][i:j]
+                base_nll[f] += (F.cross_entropy(zc, yc, reduction="sum") / ln2).double()
+                p = F.softmax(zc, dim=-1)
+                mu = (p * zc).sum(dim=-1)
+                z_y = zc.gather(1, yc.unsqueeze(1)).squeeze(1)
+                g_i = (mu - z_y).double()
+                h_i = ((p * zc * zc).sum(dim=-1) - mu * mu).clamp_min(1e-8).double()
+                if w_cat is not None:
+                    wc = w_cat[f][i:j].double()
+                    gh[f, 0].scatter_add_(0, xc, g_i * wc)
+                    gh[f, 1].scatter_add_(0, xc, h_i * wc)
+                    tok_cnt[f] += float(wc.sum().item())
+                else:
+                    gh[f, 0].scatter_add_(0, xc, g_i)
+                    gh[f, 1].scatter_add_(0, xc, h_i)
+                    tok_cnt[f] += float(sz)
+        if use_ddp:
+            dist.all_reduce(gh, op=dist.ReduceOp.SUM)
+            dist.all_reduce(base_nll, op=dist.ReduceOp.SUM)
+            dist.all_reduce(tok_cnt, op=dist.ReduceOp.SUM)
+
+        gh_np = gh.cpu().numpy()
+        base_f = base_nll.cpu().tolist()
+        nt_f = tok_cnt.cpu().tolist()
+        base_bpb_f = [base_f[0] / fold_bytes[0], base_f[1] / fold_bytes[1]]
+        base_bpb_all = (base_f[0] + base_f[1]) / tot_bytes
+
+        l1_id, l2_id, n_l1, n_l2 = _build_vocab_hierarchy(ctok, V)
+        # r_eval[f][ci]: candidate fitted on fold (1-f), evaluated on held-out fold f
+        r_eval = [[], []]
+        for m0 in m0_grid:
+            r_from_f1 = _fit_hier_eb_scales(gh_np[1, 0], gh_np[1, 1], nt_f[1], l1_id, l2_id, n_l1, n_l2, float(m0))
+            r_from_f0 = _fit_hier_eb_scales(gh_np[0, 0], gh_np[0, 1], nt_f[0], l1_id, l2_id, n_l1, n_l2, float(m0))
+            r_eval[0].append(torch.from_numpy(r_from_f1).to(device=device, dtype=torch.float32))
+            r_eval[1].append(torch.from_numpy(r_from_f0).to(device=device, dtype=torch.float32))
+
+        n_c = len(m0_grid)
+        cand_nll = torch.zeros((n_c, 2), dtype=torch.float64, device=device)
+        for f in (0, 1):
+            nf = int(h_cat[f].shape[0])
+            for i in range(0, nf, chunk):
+                j = min(nf, i + chunk)
+                sz = j - i
+                zc = z_buf[:sz]
+                wrapper._proj_chunk(h_cat[f][i:j], W_t, zc, cap=cap, bias_f32=hb)
+                if abs(s0 - 1.0) > 1e-7:
+                    zc.mul_(s0)
+                xc = x_cat[f][i:j]
+                yc = y_cat[f][i:j]
+                for ci in range(n_c):
+                    rs = r_eval[f][ci][xc].unsqueeze(-1)
+                    cand_nll[ci, f] += (F.cross_entropy(zc * rs, yc, reduction="sum") / ln2).double()
+        if use_ddp:
+            dist.all_reduce(cand_nll, op=dist.ReduceOp.SUM)
+        cn = cand_nll.cpu().tolist()
+
+        best_ci = -1
+        best_cv_bpb = base_bpb_all
+        best_f_bpbs = (base_bpb_f[0], base_bpb_f[1])
+        for ci in range(n_c):
+            bf0 = cn[ci][0] / fold_bytes[0]
+            bf1 = cn[ci][1] / fold_bytes[1]
+            b_all = (cn[ci][0] + cn[ci][1]) / tot_bytes
+            if (bf0 < base_bpb_f[0] - 5e-5) and (bf1 < base_bpb_f[1] - 5e-5) and (b_all < best_cv_bpb):
+                best_cv_bpb = b_all
+                best_ci = ci
+                best_f_bpbs = (bf0, bf1)
+
+        cv_gain = base_bpb_all - best_cv_bpb
+        if best_ci >= 0 and cv_gain >= float(min_hier_gain):
+            m0_star = float(m0_grid[best_ci])
+            r_full = _fit_hier_eb_scales(
+                gh_np[0, 0] + gh_np[1, 0], gh_np[0, 1] + gh_np[1, 1], nt_f[0] + nt_f[1],
+                l1_id, l2_id, n_l1, n_l2, m0_star,
+            )
+            post_scale = torch.from_numpy(r_full)
+            hier_info = {
+                "status": "accepted",
+                "m0_tok": m0_star,
+                "base_cv_bpb": round(base_bpb_all, 5),
+                "hier_cv_bpb": round(best_cv_bpb, 5),
+                "cv_gain": round(cv_gain, 5),
+                "f0_gain": round(base_bpb_f[0] - best_f_bpbs[0], 5),
+                "f1_gain": round(base_bpb_f[1] - best_f_bpbs[1], 5),
+                "r_min": round(float(r_full.min()), 4),
+                "r_max": round(float(r_full.max()), 4),
+                "r_std": round(float(r_full.std()), 4),
+            }
+        else:
+            hier_info = {
+                "status": "rejected",
+                "base_cv_bpb": round(base_bpb_all, 5),
+                "best_cv_bpb": round(best_cv_bpb, 5),
+                "cv_gain": round(cv_gain, 5),
+            }
+
+    del h_cat, x_cat, y_cat, w_cat, z_buf
+    return tau_best, bpb_tau, bpb_t1, post_scale, hier_info
+
+
 @torch.no_grad()
 def eval_temp_grid_ddp(
     model: M.Inkling2Mini, eval_docs: list, ctok: M.CopyTikTok, seq_len: int,
     device: torch.device, rank: int, world: int, use_ddp: bool,
     taus=(0.86, 0.88, 0.90, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1.00, 1.01, 1.02, 1.03, 1.04, 1.05, 1.06, 1.08, 1.10, 1.12, 1.15),
 ):
-    model.eval()
-    wrapper = M._M([model], [1.0], ctok, device, seq_len)
-    ln2 = math.log(2.0)
-    n_t = len(taus)
-    windows, tot_bytes = _build_eval_windows(eval_docs, seq_len)
-    acc = torch.zeros(n_t + 1, dtype=torch.float64, device=device)
-    if rank == 0:
-        acc[n_t] = tot_bytes
-    with M.uncompiled_blocks():
-        for doc, lo, hi, sf in windows[rank::world]:
-            ids_np = doc["ids"]
-            a_mask = doc["a_mask"]
-            ids_2d = torch.from_numpy(ids_np[lo:hi].astype(np.int64)).unsqueeze(0).to(device)
-            logits = wrapper.logits(ids_2d)[0]
-            T_w = hi - lo
-            sel_np = a_mask[lo:hi][sf:T_w]
-            sel_t = torch.from_numpy(sel_np).to(device=device, dtype=torch.bool)
-            l_sel = logits[sf - 1:T_w - 1][sel_t]
-            y_sel = ids_2d[0, sf:T_w][sel_t]
-            for ti, tau in enumerate(taus):
-                acc[ti] += (F.cross_entropy(l_sel * (1.0 / float(tau)), y_sel, reduction="sum") / ln2).double()
-    if use_ddp:
-        dist.all_reduce(acc, op=dist.ReduceOp.SUM)
-    v = acc.cpu().tolist()
-    tot_b = v[n_t]
-    if tot_b <= 0.0:
-        return 1.0, 0.0, 0.0
-    bpbs = [v[i] / tot_b for i in range(n_t)]
-    idx_1 = min(range(n_t), key=lambda i: abs(taus[i] - 1.0))
-    best_i = int(min(range(n_t), key=lambda i: bpbs[i]))
-    return float(taus[best_i]), float(bpbs[best_i]), float(bpbs[idx_1])
+    tau_best, bpb_tau, bpb_t1, _, _ = eval_temp_and_hier_post_id_tau_ddp(
+        model, eval_docs, ctok, seq_len, device, rank, world, use_ddp, enable_hier=False, taus=taus,
+    )
+    return tau_best, bpb_tau, bpb_t1
 
 
 @torch.no_grad()
@@ -511,13 +811,12 @@ def eval_ens_weights_ddp(
                     cand_map[(wi, bg, ap)] = len(cands)
                     cands.append((w0, bg, ap))
         n_cand = len(cands)
-        docs_sorted = sorted(eval_docs, key=lambda d: len(d["ids"]))
-        fit_wins, fit_bytes = _build_eval_windows(docs_sorted[0::2], seq_len)
-        ver_wins, ver_bytes = _build_eval_windows(docs_sorted[1::2], seq_len)
+        fold_wins, fold_bytes = _split_eval_docs_repo_disjoint(eval_docs, seq_len)
+        fit_bytes, ver_bytes = float(fold_bytes[0]), float(fold_bytes[1])
         if fit_bytes > 0.0 and ver_bytes > 0.0:
             tagged_wins = (
-                [(d, lo, hi, sf, 0) for (d, lo, hi, sf) in fit_wins]
-                + [(d, lo, hi, sf, 1) for (d, lo, hi, sf) in ver_wins]
+                [(d, lo, hi, sf, 0) for (d, lo, hi, sf, _gk) in fold_wins[0]]
+                + [(d, lo, hi, sf, 1) for (d, lo, hi, sf, _gk) in fold_wins[1]]
             )
             acc = torch.zeros(2 * n_cand + 2, dtype=torch.float64, device=device)
             if rank == 0:
@@ -591,6 +890,115 @@ def eval_ens_weights_ddp(
                     mode = "unif_lin_fallback"
                 c_w0, c_bg, c_ap = cands[chosen_ci]
                 return [float(c_w0), round(1.0 - float(c_w0), 6)], float(c_bg), float(c_ap), float(all_bpb[chosen_ci]), float(all_bpb[unif_ci]), mode
+
+    if k_m == 3:
+        w3_grid = (
+            (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0),
+            (0.40, 0.30, 0.30),
+            (0.30, 0.40, 0.30),
+            (0.30, 0.30, 0.40),
+            (0.42, 0.34, 0.24),
+            (0.42, 0.24, 0.34),
+            (0.34, 0.42, 0.24),
+            (0.24, 0.42, 0.34),
+            (0.34, 0.24, 0.42),
+            (0.24, 0.34, 0.42),
+        )
+        bg_pos_grid = (0.20, 0.35, 0.50, 0.65, 0.80, 1.0)
+        ap_grid = (1.00, 1.04, 1.08)
+        cands, cand_map = [], {}
+        for wi, wv in enumerate(w3_grid):
+            cand_map[(wi, 0.0, 1.00)] = len(cands)
+            cands.append((wv, 0.0, 1.00))
+            for ap in ap_grid:
+                for bg in bg_pos_grid:
+                    cand_map[(wi, bg, ap)] = len(cands)
+                    cands.append((wv, bg, ap))
+        n_cand = len(cands)
+        fold_wins, fold_bytes = _split_eval_docs_repo_disjoint(eval_docs, seq_len)
+        fit_bytes, ver_bytes = float(fold_bytes[0]), float(fold_bytes[1])
+        if fit_bytes > 0.0 and ver_bytes > 0.0:
+            tagged_wins = (
+                [(d, lo, hi, sf, 0) for (d, lo, hi, sf, _gk) in fold_wins[0]]
+                + [(d, lo, hi, sf, 1) for (d, lo, hi, sf, _gk) in fold_wins[1]]
+            )
+            acc = torch.zeros(2 * n_cand + 2, dtype=torch.float64, device=device)
+            if rank == 0:
+                acc[2 * n_cand] = fit_bytes
+                acc[2 * n_cand + 1] = ver_bytes
+            chunk = 4096
+            with M.uncompiled_blocks():
+                for doc, lo, hi, sf, fold_id in tagged_wins[rank::world]:
+                    ids_np = doc["ids"]
+                    a_mask = doc["a_mask"]
+                    ids_2d = torch.from_numpy(ids_np[lo:hi].astype(np.int64)).unsqueeze(0).to(device)
+                    T_w = hi - lo
+                    sel_np = a_mask[lo:hi][sf:T_w]
+                    if not np.any(sel_np):
+                        continue
+                    sel_t = torch.from_numpy(sel_np).to(device=device, dtype=torch.bool)
+                    y_sel = ids_2d[0, sf:T_w][sel_t]
+                    n_sel = int(y_sel.numel())
+                    if n_sel == 0:
+                        continue
+                    lg0_all = wrappers[0].logits(ids_2d)[0][sf - 1:T_w - 1][sel_t]
+                    lg1_all = wrappers[1].logits(ids_2d)[0][sf - 1:T_w - 1][sel_t]
+                    lg2_all = wrappers[2].logits(ids_2d)[0][sf - 1:T_w - 1][sel_t]
+                    base_off = fold_id * n_cand
+                    for s in range(0, n_sel, chunk):
+                        e = min(n_sel, s + chunk)
+                        lp0 = F.log_softmax(lg0_all[s:e].float(), dim=-1)
+                        lp1 = F.log_softmax(lg1_all[s:e].float(), dim=-1)
+                        lp2 = F.log_softmax(lg2_all[s:e].float(), dim=-1)
+                        y_c = y_sel[s:e].unsqueeze(1)
+                        lp0_y = lp0.gather(1, y_c).squeeze(1).double()
+                        lp1_y = lp1.gather(1, y_c).squeeze(1).double()
+                        lp2_y = lp2.gather(1, y_c).squeeze(1).double()
+                        buf_base = torch.empty_like(lp0)
+                        buf_ap = torch.empty_like(lp0)
+                        for wi, (w0, w1, w2) in enumerate(w3_grid):
+                            lp_lin_y = torch.logaddexp(
+                                torch.logaddexp(lp0_y + math.log(w0), lp1_y + math.log(w1)),
+                                lp2_y + math.log(w2),
+                            )
+                            acc[base_off + cand_map[(wi, 0.0, 1.00)]] += (-lp_lin_y.sum() / ln2)
+                            torch.mul(lp0, w0, out=buf_base)
+                            buf_base.add_(lp1, alpha=w1)
+                            buf_base.add_(lp2, alpha=w2)
+                            lp_base_y = w0 * lp0_y + w1 * lp1_y + w2 * lp2_y
+                            for ap in ap_grid:
+                                if abs(ap - 1.0) <= 1e-8:
+                                    lse_poe = torch.logsumexp(buf_base, dim=-1).double()
+                                    lp_poe_y = lp_base_y - lse_poe
+                                else:
+                                    torch.mul(buf_base, ap, out=buf_ap)
+                                    lse_poe = torch.logsumexp(buf_ap, dim=-1).double()
+                                    lp_poe_y = ap * lp_base_y - lse_poe
+                                for bg in bg_pos_grid:
+                                    ci = cand_map[(wi, bg, ap)]
+                                    lp_c = lp_poe_y if bg >= 1.0 - 1e-7 else torch.logaddexp(
+                                        lp_lin_y + math.log(1.0 - bg), lp_poe_y + math.log(bg)
+                                    )
+                                    acc[base_off + ci] += (-lp_c.sum() / ln2)
+            if use_ddp:
+                dist.all_reduce(acc, op=dist.ReduceOp.SUM)
+            v = acc.cpu().tolist()
+            tot_fit, tot_ver = v[2 * n_cand], v[2 * n_cand + 1]
+            tot_all = tot_fit + tot_ver
+            if tot_fit > 0.0 and tot_ver > 0.0:
+                fit_bpb = [v[i] / tot_fit for i in range(n_cand)]
+                ver_bpb = [v[n_cand + i] / tot_ver for i in range(n_cand)]
+                all_bpb = [(v[i] + v[n_cand + i]) / tot_all for i in range(n_cand)]
+                unif_ci = cand_map[(0, 0.0, 1.00)]
+                best_fit_ci = int(min(range(n_cand), key=lambda i: fit_bpb[i]))
+                if (fit_bpb[unif_ci] - fit_bpb[best_fit_ci]) >= 1e-4 and (ver_bpb[unif_ci] - ver_bpb[best_fit_ci]) >= 1e-4:
+                    chosen_ci = best_fit_ci
+                    mode = f"oos_grid3(fit_d={fit_bpb[best_fit_ci]-fit_bpb[unif_ci]:+.5f},ver_d={ver_bpb[best_fit_ci]-ver_bpb[unif_ci]:+.5f})"
+                else:
+                    chosen_ci = unif_ci
+                    mode = "unif_lin_fallback"
+                c_wv, c_bg, c_ap = cands[chosen_ci]
+                return [round(float(x), 6) for x in c_wv], float(c_bg), float(c_ap), float(all_bpb[chosen_ci]), float(all_bpb[unif_ci]), mode
 
     return [1.0 / k_m] * k_m, 0.0, 1.0, 0.0, 0.0, "uniform"
 
@@ -762,6 +1170,7 @@ def train_member(
         hydra_wd=float(args.hydra_wd),
         hydra_lr_scale=float(args.hydra_lr_scale),
         hydra_proj_lr_scale=float(args.hydra_proj_lr_scale),
+        canon_d_lr_scale=float(args.canon_d_lr_scale),
     )
     if device.type == "cuda":
         opt.warmup_compiled_helpers()
@@ -819,7 +1228,8 @@ def train_member(
             f"[m{member_idx} arch] Inkling2Mini {m_cfg['layers']}L x {m_cfg['hidden']}D x {m_cfg['mlp_dim']}M "
             f"({m_cfg['heads']}Q/{m_cfg['kv_heads']}KV, passes={m_cfg['loop_num_passes']}, blk={m_cfg['n_layers_per_attn_res_block']}, "
             f"foff={m_cfg['full_attn_offset']}, subscale={int(m_cfg['sublayer_scale'])}, downr={float(m_cfg['down_proj_radius']):.3f}, "
-            f"xsa={int(m_cfg['use_xsa_full'])}, x0mlp={int(m_cfg['use_x0_mlp_anchor'])}, ve={int(m_cfg['use_boundary_ve'])}, "
+            f"xsa={int(m_cfg['use_xsa_full'])}, x0mlp={int(m_cfg['use_x0_mlp_anchor'])}({m_cfg['x0_mlp_mode']}), "
+            f"canond={int(m_cfg['use_canon_d'])}, ve={int(m_cfg['use_boundary_ve'])}, "
             f"lmv={int(m_cfg['use_lexmix_v'])}, arrst={int(m_cfg['ar_reset_boundary'])}, smear={int(m_cfg['use_smear'])}, "
             f"hydra={int(m_cfg['use_hydra_ngram'])}, args_hb={int(args.args_only_hb)}, ckpt={int(m_cfg['checkpoint_loop'])}) | "
             f"params={pc['total_params']/1e6:.1f}M (non_emb={pc['non_embed_params']/1e6:.1f}M, hydra={pc['hydra_params']/1e6:.1f}M) | "
@@ -1472,15 +1882,27 @@ def train_member(
 
     cal_tau = 1.0
     cal_bpb = float(best_u["bpb"])
+    hier_info = {"status": "disabled"}
     if int(args.eval_temp_cal) and eval_unseen_docs:
-        tau_best, bpb_tau, bpb_t1 = eval_temp_grid_ddp(model, eval_unseen_docs, ctok, T3, device, rank, world, use_ddp)
+        tau_best, bpb_tau, bpb_t1, post_scale, hier_info = eval_temp_and_hier_post_id_tau_ddp(
+            model, eval_unseen_docs, ctok, T3, device, rank, world, use_ddp,
+            enable_hier=bool(int(args.eval_hier_tau)),
+            min_hier_gain=float(args.hier_tau_min_gain),
+            rcap=float(args.hier_tau_rcap),
+        )
         cal_box = [
-            (bool(abs(tau_best - 1.0) > 1e-6 and (bpb_tau < bpb_t1 - 1e-5)), float(tau_best), float(bpb_tau))
+            (
+                bool(abs(tau_best - 1.0) > 1e-6 and (bpb_tau < bpb_t1 - 1e-5)),
+                float(tau_best),
+                float(bpb_tau),
+                post_scale.cpu() if post_scale is not None else None,
+                hier_info,
+            )
             if rank == 0 else None
         ]
         if use_ddp:
             dist.broadcast_object_list(cal_box, src=0)
-        do_fold, tau_best, bpb_tau = cal_box[0]
+        do_fold, tau_best, bpb_tau, post_scale_b, hier_info = cal_box[0]
         if do_fold:
             with torch.no_grad():
                 model.lm_head.weight.copy_((model.lm_head.weight.float() * (1.0 / tau_best)).to(model.lm_head.weight.dtype))
@@ -1488,18 +1910,29 @@ def train_member(
                     model.head_bias.copy_((model.head_bias.float() * (1.0 / tau_best)).to(model.head_bias.dtype))
                 model.mark_weights_dirty()
             cal_tau, cal_bpb = float(tau_best), float(bpb_tau)
+        if post_scale_b is not None:
+            model.set_post_id_tau_(post_scale_b)
+            if isinstance(hier_info, dict) and "hier_cv_bpb" in hier_info:
+                cal_bpb = float(hier_info["hier_cv_bpb"])
 
     best_sd = _clone_state_dict_cpu_bf16(model) if rank == 0 else None
     post_u = dict(best_u)
     post_u["cal_tau"] = round(cal_tau, 4)
     post_u["cal_bpb"] = round(cal_bpb, 5)
+    post_u["hier_tau"] = hier_info
     if rank == 0:
         ex_str = f" | extra: {extra_mixer.summary_str()}" if extra_mixer is not None else ""
+        h_str = (
+            f" | hier_tau=ACC(m0={hier_info['m0_tok']:.0f}, cv={hier_info['hier_cv_bpb']:.5f}, d=-{hier_info['cv_gain']:.5f}, "
+            f"f0=-{hier_info['f0_gain']:.5f}, f1=-{hier_info['f1_gain']:.5f})"
+            if hier_info.get("status") == "accepted"
+            else f" | hier_tau={hier_info.get('status', 'off')}"
+        )
         print(
             f"[m{member_idx}] DONE Inkling2Mini ({m_cfg['layers']}L x {m_cfg['hidden']}D x {m_cfg['mlp_dim']}M, p={m_cfg['loop_num_passes']}) "
             f"{tokens_seen/1e9:.3f}B tok in {train_wall:.1f}s (steps={opt_steps}, {1000.0*train_wall/max(1,opt_steps):.1f} ms/step) | "
             f"final={pre_u['bpb']:.5f} swa_cands={swa_cands} -> best={best_name} ({best_u['bpb']:.5f}) "
-            f"tau={cal_tau:.3f}->{cal_bpb:.5f} | seen={best_s['bpb']:.5f} gap={best_u['bpb'] - best_s['bpb']:+.5f}{ex_str}",
+            f"tau={cal_tau:.3f}->{cal_bpb:.5f}{h_str} | seen={best_s['bpb']:.5f} gap={best_u['bpb'] - best_s['bpb']:+.5f}{ex_str}",
             flush=True,
         )
 
@@ -1642,7 +2075,7 @@ def _run_main_body(args, rank, world, local_rank, use_ddp, device, t_job0):
                     if tier_specs:
                         extra_streamer = ES.AsyncExtraCorpusStreamer(
                             extra_root=extra_root, ctok_path=ctok_path, tier_specs=tier_specs,
-                            tag="sr36_exp14", data_root=data_train,
+                            tag="sr36_exp15", data_root=data_train,
                             include_shell_only=bool(int(args.extra_include_shell_only)),
                             include_think_wrap=bool(int(args.extra_include_think_wrap)),
                         )
@@ -1771,6 +2204,11 @@ def _run_main_body(args, rank, world, local_rank, use_ddp, device, t_job0):
 
             eval_seen_docs = PU.prepare_eval_docs_parallel(data_train, src_tok_json, ctok, src_offs, seen_orig, tmp_dir, n_workers=16) if seen_orig else []
             eval_unseen_docs = PU.prepare_eval_docs_parallel(data_train, src_tok_json, ctok, src_offs, unseen_orig, tmp_dir, n_workers=16) if unseen_orig else []
+            orig_to_repo = {int(doc_indices[l]): str(rep_sub[l]) for l in range(n_doc)}
+            for d in eval_unseen_docs:
+                oi = int(d.get("orig_idx", -1))
+                rk = (str(rep_all[oi]) if (rep_all is not None and 0 <= oi < len(rep_all) and rep_all[oi]) else orig_to_repo.get(oi, f"doc_{oi}"))
+                d["repo_key"] = rk.lower()
 
             train_repos = [r for r in repos_shuf if r not in holdout_repos]
             n_drop = int(round(float(args.bag_drop_frac) * len(train_repos))) if int(args.k_members) >= 2 else 0

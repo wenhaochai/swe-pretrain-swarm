@@ -103,6 +103,8 @@ CONFIG = dict(
     down_proj_radius=1.0,
     use_xsa_full=False,
     use_x0_mlp_anchor=False,
+    x0_mlp_mode="pre",
+    use_canon_d=False,
     use_boundary_ve=False,
     use_lexmix_v=False,
     lexmix_gate_init=-1.5,
@@ -553,6 +555,7 @@ def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha:
 
 
 static_sconv = ISS.static_sconv
+unit_sconv = ISS.unit_sconv
 dynamic_sconv = ISC.dynamic_sconv
 _BLOCK_AR = IAR2.block_attn_res
 
@@ -786,9 +789,17 @@ def _mlp_and_sconv_prenormed(
     up_cap: float,
     dt: torch.dtype,
     pm_scale: torch.Tensor = None,
+    gu_sconv_w: torch.Tensor = None,
 ):
-    gate = F.linear(h, wg.to(dt)).float()
-    up = F.linear(h, wu.to(dt)).float()
+    if gu_sconv_w is not None:
+        gu = F.linear(h, torch.cat([wg.to(dt), wu.to(dt)], dim=0))
+        gu = unit_sconv(gu, gu_sconv_w, same1, same2, same3)
+        gate_t, up_t = gu.chunk(2, dim=-1)
+        gate = gate_t.float()
+        up = up_t.float()
+    else:
+        gate = F.linear(h, wg.to(dt)).float()
+        up = F.linear(h, wu.to(dt)).float()
     act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(dt)
     out = F.linear(act, wd.to(dt))
     res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
@@ -810,10 +821,11 @@ def _mlp_and_sconv(
     eps: float,
     dt: torch.dtype,
     pm_scale: torch.Tensor = None,
+    gu_sconv_w: torch.Tensor = None,
 ):
     h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(dt)
     return _mlp_and_sconv_prenormed(
-        h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, dt, pm_scale,
+        h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, dt, pm_scale, gu_sconv_w,
     )
 
 
@@ -894,6 +906,8 @@ class Block(nn.Module):
         self.pm_init = float(c.get("post_mlp_scale_init", 0.5))
         self.use_xsa_full = bool(c.get("use_xsa_full", False)) and (not self.is_sliding)
         self.use_x0_mlp_anchor = bool(c.get("use_x0_mlp_anchor", False))
+        self.x0_mlp_mode = str(c.get("x0_mlp_mode", "pre"))
+        self.use_canon_d = bool(c.get("use_canon_d", False))
         self.use_lexmix_v = bool(c.get("use_lexmix_v", False))
         self.lexmix_gate_init = float(c.get("lexmix_gate_init", -1.5))
         self.has_ve = bool(has_ve)
@@ -953,6 +967,10 @@ class Block(nn.Module):
 
         self.gate_proj = nn.Linear(D, I, bias=False)
         self.up_proj = nn.Linear(D, I, bias=False)
+        if self.use_canon_d:
+            self.mlp_gu_sconv = nn.Parameter(torch.zeros(sconv, 1, 2 * I))
+        else:
+            self.register_parameter("mlp_gu_sconv", None)
         self.down_proj = nn.Linear(I, D, bias=False)
         if self.use_x0_mlp_anchor:
             self.x0_mlp_gate = nn.Parameter(torch.zeros(1))
@@ -1106,27 +1124,46 @@ class Block(nn.Module):
             mlp_blocks = normed_blocks
             residual = block_residual.float() + a_f32
 
-        if messages is None and (self.x0_mlp_gate is None or x0_norm is None):
-            m_h = IAR2.block_attn_res_rms_norm(
-                mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, dtype
-            )
+        if messages is None:
+            if self.x0_mlp_gate is None or x0_norm is None:
+                m_h = IAR2.block_attn_res_rms_norm(
+                    mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, dtype
+                )
+            elif self.x0_mlp_mode == "post":
+                m_h = IAR2.block_attn_res_rms_norm(
+                    mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, dtype
+                )
+                m_h = (m_h.float() + self.x0_mlp_gate.float() * x0_norm.float()).to(dtype)
+            else:
+                m_in = IAR2.block_attn_res(mlp_blocks, residual, self.mlp_res_query, self.eps)
+                m_in = m_in + self.x0_mlp_gate.float() * x0_norm.float()
+                m_h = IAR2.rms_norm_bf16(m_in, self.post_attention_layernorm, self.eps, dtype)
             m_f32 = _MLP_POST_NORMED(
                 m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
                 self.post_mlp_sconv, same1, same2, same3,
-                self.gate_cap, self.up_cap, dtype, self.post_mlp_scale,
+                self.gate_cap, self.up_cap, dtype, self.post_mlp_scale, self.mlp_gu_sconv,
             )
         else:
             m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
             if messages is not None:
                 m_in = self.mlp_msg_gate(m_in, messages[3])
-            if self.x0_mlp_gate is not None and x0_norm is not None:
-                m_in = m_in + self.x0_mlp_gate.float() * x0_norm.float()
-            m_f32 = _MLP_POST(
-                m_in, self.post_attention_layernorm,
-                self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
-                self.post_mlp_sconv, same1, same2, same3,
-                self.gate_cap, self.up_cap, self.eps, dtype, self.post_mlp_scale,
-            )
+            if self.x0_mlp_gate is not None and x0_norm is not None and self.x0_mlp_mode == "post":
+                m_h = IAR2.rms_norm_bf16(m_in, self.post_attention_layernorm, self.eps, dtype)
+                m_h = (m_h.float() + self.x0_mlp_gate.float() * x0_norm.float()).to(dtype)
+                m_f32 = _MLP_POST_NORMED(
+                    m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                    self.post_mlp_sconv, same1, same2, same3,
+                    self.gate_cap, self.up_cap, dtype, self.post_mlp_scale, self.mlp_gu_sconv,
+                )
+            else:
+                if self.x0_mlp_gate is not None and x0_norm is not None:
+                    m_in = m_in + self.x0_mlp_gate.float() * x0_norm.float()
+                m_f32 = _MLP_POST(
+                    m_in, self.post_attention_layernorm,
+                    self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                    self.post_mlp_sconv, same1, same2, same3,
+                    self.gate_cap, self.up_cap, self.eps, dtype, self.post_mlp_scale, self.mlp_gu_sconv,
+                )
         return (residual + m_f32).to(dtype), normed_br
 
     def forward_split_ckpt(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, x0_norm: torch.Tensor = None):
@@ -1342,6 +1379,7 @@ class Inkling2Mini(nn.Module):
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
         self.register_buffer("surface_rows", None, persistent=False)
         self.register_buffer("head_surface_rows", None, persistent=False)
+        self.register_buffer("post_id_tau", None, persistent=True)
         self._ws_dirty = True
 
         if init_weights:
@@ -1355,6 +1393,14 @@ class Inkling2Mini(nn.Module):
         if getattr(self, "head_bias", None) is not None:
             self.head_bias.copy_(b.to(device=self.head_bias.device, dtype=self.head_bias.dtype))
             self._ws_dirty = True
+
+    @torch.no_grad()
+    def set_post_id_tau_(self, scale):
+        if scale is None:
+            self.post_id_tau = None
+        else:
+            dev = self.lm_head.weight.device
+            self.post_id_tau = scale.detach().to(device=dev, dtype=torch.float32).contiguous()
 
     @torch.no_grad()
     def reset_parameters(self, seed: int = None):
@@ -1428,6 +1474,8 @@ class Inkling2Mini(nn.Module):
                 blk.ve_gate_bias.fill_(blk.lexmix_gate_init if blk.use_lexmix_v else 0.0)
             if blk.x0_mlp_gate is not None:
                 blk.x0_mlp_gate.zero_()
+            if blk.mlp_gu_sconv is not None:
+                blk.mlp_gu_sconv.zero_()
         self._ws_dirty = True
 
     def init_weights(self, seed: int = 1337):
@@ -1624,7 +1672,7 @@ class _M:
     @torch.no_grad()
     def _proj_chunk(
         self, h_slice: torch.Tensor, W_t: torch.Tensor, dst: torch.Tensor,
-        cap: float = 0.0, bias_f32: torch.Tensor = None,
+        cap: float = 0.0, bias_f32: torch.Tensor = None, row_scale_f32: torch.Tensor = None,
     ):
         if self._mm_fp32_out is None:
             if h_slice.is_cuda and h_slice.dtype == torch.bfloat16:
@@ -1643,6 +1691,8 @@ class _M:
             dst.add_(bias_f32)
         if cap > 0.0:
             dst.div_(cap).tanh_().mul_(cap)
+        if row_scale_f32 is not None:
+            dst.mul_(row_scale_f32.unsqueeze(-1))
 
     @torch.no_grad()
     def logits(self, ids):
@@ -1663,21 +1713,25 @@ class _M:
             W_t = self._get_head_t(0, h.dtype)
             cap = float(self.model.c.get("logit_softcap", 0.0))
             hb0 = self.model.head_bias.detach().float() if getattr(self.model, "head_bias", None) is not None else None
+            pit0 = self.model.post_id_tau.detach().float() if getattr(self.model, "post_id_tau", None) is not None else None
             for i in range(0, N, chunk):
                 j = min(N, i + chunk)
-                self._proj_chunk(h[i:j], W_t, out[i:j], cap=cap, bias_f32=hb0)
+                rs0 = pit0[ids_flat[i:j]] if pit0 is not None else None
+                self._proj_chunk(h[i:j], W_t, out[i:j], cap=cap, bias_f32=hb0, row_scale_f32=rs0)
             return out.view(B, T, V)
 
         hs = []
         W_ts = []
         caps = []
         hbs = []
+        pits = []
         for k, m in enumerate(self.models):
             hk = m.hidden(ids_flat, cu, max(1, max_len))
             hs.append(hk)
             W_ts.append(self._get_head_t(k, hk.dtype))
             caps.append(float(m.c.get("logit_softcap", 0.0)))
             hbs.append(m.head_bias.detach().float() if getattr(m, "head_bias", None) is not None else None)
+            pits.append(m.post_id_tau.detach().float() if getattr(m, "post_id_tau", None) is not None else None)
 
         bg = self.beta_geo
         buf = torch.empty((min(chunk, N), V), dtype=torch.float32, device=self.device)
@@ -1692,21 +1746,25 @@ class _M:
         for i in range(0, N, chunk):
             j = min(N, i + chunk)
             sz = j - i
+            ids_c = ids_flat[i:j]
             acc = out[i:j]
             sc = buf[:sz]
-            self._proj_chunk(hs[0][i:j], W_ts[0], acc, cap=caps[0], bias_f32=hbs[0])
+            rs0 = pits[0][ids_c] if pits[0] is not None else None
+            self._proj_chunk(hs[0][i:j], W_ts[0], acc, cap=caps[0], bias_f32=hbs[0], row_scale_f32=rs0)
             acc.copy_(F.log_softmax(acc, dim=-1))
             if bg <= 1e-7:
                 acc.add_(self.log_weights[0])
                 for k in range(1, len(self.models)):
-                    self._proj_chunk(hs[k][i:j], W_ts[k], sc, cap=caps[k], bias_f32=hbs[k])
+                    rsk = pits[k][ids_c] if pits[k] is not None else None
+                    self._proj_chunk(hs[k][i:j], W_ts[k], sc, cap=caps[k], bias_f32=hbs[k], row_scale_f32=rsk)
                     sc.copy_(F.log_softmax(sc, dim=-1))
                     sc.add_(self.log_weights[k])
                     torch.logaddexp(acc, sc, out=acc)
             elif bg >= 1.0 - 1e-7:
                 acc.mul_(self.poe_weights[0])
                 for k in range(1, len(self.models)):
-                    self._proj_chunk(hs[k][i:j], W_ts[k], sc, cap=caps[k], bias_f32=hbs[k])
+                    rsk = pits[k][ids_c] if pits[k] is not None else None
+                    self._proj_chunk(hs[k][i:j], W_ts[k], sc, cap=caps[k], bias_f32=hbs[k], row_scale_f32=rsk)
                     sc.copy_(F.log_softmax(sc, dim=-1))
                     acc.add_(sc, alpha=self.poe_weights[k])
                 acc.copy_(F.log_softmax(acc, dim=-1))
@@ -1715,7 +1773,8 @@ class _M:
                 gb.copy_(acc).mul_(self.poe_weights[0])
                 acc.add_(self.log_weights[0])
                 for k in range(1, len(self.models)):
-                    self._proj_chunk(hs[k][i:j], W_ts[k], sc, cap=caps[k], bias_f32=hbs[k])
+                    rsk = pits[k][ids_c] if pits[k] is not None else None
+                    self._proj_chunk(hs[k][i:j], W_ts[k], sc, cap=caps[k], bias_f32=hbs[k], row_scale_f32=rsk)
                     sc.copy_(F.log_softmax(sc, dim=-1))
                     gb.add_(sc, alpha=self.poe_weights[k])
                     sc.add_(self.log_weights[k])
@@ -1757,7 +1816,10 @@ def _load_inkling_fast(m_cfg: dict, ckpt_path: str, device) -> Inkling2Mini:
                     sd[k] = v.to(device=dev, dtype=tgt_dt).contiguous()
             elif not v.is_floating_point() and (v.device != dev or not v.is_contiguous()):
                 sd[k] = v.to(device=dev).contiguous()
+    pit = sd.pop("post_id_tau", None)
     m.load_state_dict(sd, assign=True)
+    if pit is not None:
+        m.post_id_tau = pit.to(device=dev, dtype=torch.float32).contiguous()
     m._const_one = torch.ones(1, dtype=torch.float32, device=dev)
     m._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
     m.eval()

@@ -1,5 +1,5 @@
 # sr-36 Handoff (Group B — Pure-Static Inkling 2 Mini)
-- Active queue: Job 10 (`exp12`, 2.4h fast-lane 18L DCT-FA3) queued; Job 9 recorded `nanotb/432` (`0.16228`, 3,497.4s).
-- Ready fast-lane `exp14` (`sr-36/exp14-b2h4-k2-attnresv2-fourier-hydra-ust13-prop15`): 2.4h `K=2` hetero Inkling (`18L/3072M + 16L/4096M`, `AttnRes-v2`, `DCT-FA3`, `wsd_decay=0.78`, `ar_reset=1`, `gamma=2.0/alpha=0.02` Weyl QMC dual-stream windowing, `z_loss=0`, per-rank `TORCH_EXTENSIONS_DIR`, `no_ckpt_max_gib=62`).
-- Ready `6h` `exp13` (`sr-36/exp13-b6h-k3-attnresv2-fourier-hydra-ust13-prop15`): `K=3` hetero Inkling (`+24L/2560M`, `{"seconds": 21600}`), held until `/shared/long_run/` drops `< 2` (currently 6 locks).
-- Next: submit `exp14` on fast lane; monitor Job 10 via `job10_watch.log`; run local ablations for next Inkling iteration (`Wide-12L x 1280D b=6 Canon-D` / `x0_mlp_anchor`).
+- Queue: Job 10 (`exp12`, 2.4h fast-lane 18L DCT-FA3) still queued (watcher `job10_watch.log`); `/shared/long_run/` has 6 locks (>2 cap), so `6h` held.
+- Ready fast-lane `exp15` (`sr-36/exp15-b2h4-k2-inkling-canond-x0post-hiertau`, `/workspace/exp15_b2h4_k2.tar.gz`, 527 KiB): 2.4h `K=2` hetero Inkling (`18L/3072M blk3 [3,9,15]+2L coda` + `16L/4096M blk4 [2,6,10,14]+1L coda 0.02% pad`), `Canon-D + x0_mlp_anchor(post)` (`-0.02191` BPB 3/3 seeds, 2.0x super-additive), `rcap=8.0` repo-disjoint `hier_tau`, repo-disjoint `K=2/K=3` OOS hybrid ensemble calibration, `E_proj` warmup guard `t>=0.14`, `target_prim_ep=0.95`.
+- Ready `6h` `exp13v2` (`sr-36/exp13v2-b6h-k3-inkling-canond-x0post-hiertau`, `/workspace/exp13v2_b6h_k3.tar.gz`): `K=3` (`+20L/3072M blk4 [3,8,13,18]+1L coda`, `{"seconds": 21600}`).
+- Verified: 2-rank Gloo DDP smoke PASS (0 leftover `/dev/shm`), bit-exact `0.00e+00` 1r vs 2r DDP `hier_tau`/`ens` parity, isolated `python3 -I` Spec 8.2 scorer load PASS (`causal=0.0`, `stateless=0.0`), Rule-1 scan 0 hits. Next: submit `exp15` when Job 10 clears.

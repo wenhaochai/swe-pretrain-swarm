@@ -1444,7 +1444,7 @@ class ExtraCurriculumMixer:
         where `f_extra_active = 0.5 * (extra_anneal_start + extra_anneal_end)` and
         `E_proj = (tokens_seen / t_frac) / prim_epoch_toks`.
         """
-        if self.extra_target_prim_ep <= 0.0 or t_frac < 0.06 or tokens_seen <= 0:
+        if self.extra_target_prim_ep <= 0.0 or t_frac < 0.14 or tokens_seen <= 0:
             self._dyn_prob_cap = self.extra_prob_main
             return self._dyn_prob_cap
         proj_tot = float(tokens_seen) / max(0.05, float(t_frac))

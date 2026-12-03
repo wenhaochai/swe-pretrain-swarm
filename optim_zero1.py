@@ -153,6 +153,7 @@ class ShardedInklingMuonH:
         hydra_wd: float = 0.15,
         hydra_lr_scale: float = 1.0,
         hydra_proj_lr_scale: float = 1.0,
+        canon_d_lr_scale: float = 3.0,
     ):
         self.model = model
         self.rank, self.world = int(rank), int(world)
@@ -163,6 +164,7 @@ class ShardedInklingMuonH:
         self.hydra_wd = max(0.0, float(hydra_wd))
         self.hydra_lr_scale = max(0.0, float(hydra_lr_scale))
         self.hydra_proj_lr_scale = max(0.0, float(hydra_proj_lr_scale))
+        self.canon_d_lr_scale = max(0.0, float(canon_d_lr_scale))
         self.muon_b2 = float(muon_beta2)
         self.horizon_b2 = bool(horizon_b2)
         self.mom_warm_steps = int(mom_warm_steps)
@@ -345,6 +347,11 @@ class ShardedInklingMuonH:
             if getattr(blk, "x0_mlp_gate", None) is not None
         ]
         x0_gate_id_set = {id(p) for p in x0_gate_params}
+        canon_d_params = [
+            blk.mlp_gu_sconv for blk in getattr(model, "layers", [])
+            if getattr(blk, "mlp_gu_sconv", None) is not None
+        ]
+        canon_d_id_set = {id(p) for p in canon_d_params}
         self.non_2d = [
             p for p in model.parameters()
             if id(p) not in seen_muon
@@ -353,6 +360,7 @@ class ShardedInklingMuonH:
             and id(p) not in quiet_msg_ids
             and id(p) not in hb_id_set
             and id(p) not in x0_gate_id_set
+            and id(p) not in canon_d_id_set
             and id(p) not in hydra_all_ids
         ]
         self._adam_groups_spec = [
@@ -366,6 +374,10 @@ class ShardedInklingMuonH:
         if x0_gate_params:
             self._adam_groups_spec.append(
                 {"params": x0_gate_params, "lr": 0.0, "lr_scale": 3.0, "weight_decay": 0.0}
+            )
+        if canon_d_params:
+            self._adam_groups_spec.append(
+                {"params": canon_d_params, "lr": 0.0, "lr_scale": self.canon_d_lr_scale, "weight_decay": 0.0}
             )
         if quiet_msg_params:
             self._adam_groups_spec.append(
@@ -385,6 +397,7 @@ class ShardedInklingMuonH:
             + self.non_2d
             + list(self._hydra_proj_params)
             + x0_gate_params
+            + canon_d_params
             + quiet_msg_params
             + list(self._hydra_tbl_params)
             + hb_params
@@ -400,7 +413,7 @@ class ShardedInklingMuonH:
             p.grad = fv
             off += n
         emb_tot_n = sum(p.numel() for p in self.emb_tables)
-        mid_tot_n = sum(p.numel() for p in (self.non_2d + list(self._hydra_proj_params) + x0_gate_params + quiet_msg_params))
+        mid_tot_n = sum(p.numel() for p in (self.non_2d + list(self._hydra_proj_params) + x0_gate_params + canon_d_params + quiet_msg_params))
         htbl_tot_n = sum(p.numel() for p in self._hydra_tbl_params)
         hb_tot_n = sum(p.numel() for p in hb_params)
         self._adam_clip_slices = []
