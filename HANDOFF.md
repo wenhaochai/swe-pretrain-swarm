@@ -1,5 +1,5 @@
-Two-window choice changed 39/128 consumed rows in 32/64 actual T256 CPU updates.
-Production-length prefix replay (not training): 21/48 rows at 16k and 18/40 at 32k changed.
-Direct-scan plans took 4.3–96.7 ms vs stock 0.4–0.5 ms on 96 sessions; do not extrapolate.
-Next: exact block counts, parity and full construction + query timing before any GPU promotion.
-Official args8 job 1 queued at 09:58 UTC; no duplicate dispatch. Control nanotb/420 0.16193670.
+Test exact block index against direct scans including one runtime build per pair of 16k/32k plans.
+Fresh seed-6 64-update CPU Inkling fit checks indexed vs direct plans on every epoch; no dev score claim.
+Gate: exact parity and both median wall and thread CPU lower inclusive of construction; report bytes.
+Next: verify /tmp/sr51-block-index-v1/{fit/index-timing.json,done}, publish including failures.
+Official args8 job 1 queued at 10:00 UTC; do not duplicate; control nanotb/420 0.16193670.
