@@ -82,21 +82,22 @@ def parse_args():
     ap.add_argument("--m0_frac", type=float, default=0.33)
     ap.add_argument("--holdout_docs", type=int, default=112)
     ap.add_argument("--cal_id_tau", type=int, default=1)
-    # Inkling2-Hydra v2.6 locked toggles (`nanotb/399` WSD-0.78 + ar_reset=1 + `SplitBand-FA3` + `ckpt=0` + A3_rcap8_refit)
+    # Inkling2-Hydra v2.7 locked toggles (`nanotb/399` WSD-0.78 + M1 ar_reset=1 + M2 nanotb/447 ar_reset=0 BoundFull[L3,L9] + A3_rcap8_refit)
     ap.add_argument("--ink_layers", type=int, default=18)
     ap.add_argument("--ink_hidden", type=int, default=1024)
     ap.add_argument("--ink_mlp_dim", type=int, default=3072)
     ap.add_argument("--ink_attn_res_block", type=int, default=3)
     ap.add_argument("--ink_ar_reset_boundary", type=int, default=1)
     ap.add_argument("--ink_full_attn_offset", type=int, default=3)
-    # Member 2 (k3_6h) Wide-12L x D=1536 Inkling2-Hydra (sr-06/exp04 0.143470 recipe: H=24/4, mlp=4608, lr_mult=0.86, blk=3, off=5 -> L5,L11)
+    # Member 2 (k3_6h) Wide-12L x D=1536 Inkling2-Hydra (nanotb/447 sr-06/exp05 0.137631 #1 60m recipe: H=24/4, mlp=4608, lr_mult=0.86, blk=3, ar_reset=0, off=3 -> L3,L9)
     ap.add_argument("--ink_m2_layers", type=int, default=12)
     ap.add_argument("--ink_m2_hidden", type=int, default=1536)
     ap.add_argument("--ink_m2_mlp_dim", type=int, default=4608)
     ap.add_argument("--ink_m2_heads", type=int, default=24)
     ap.add_argument("--ink_m2_kv_heads", type=int, default=4)
     ap.add_argument("--ink_m2_attn_res_block", type=int, default=3)
-    ap.add_argument("--ink_m2_full_attn_offset", type=int, default=5)
+    ap.add_argument("--ink_m2_ar_reset_boundary", type=int, default=0)
+    ap.add_argument("--ink_m2_full_attn_offset", type=int, default=3)
     ap.add_argument("--ink_m2_lr_mult", type=float, default=0.86)
     ap.add_argument("--ink_m2_stage2_end", type=float, default=0.76)
     ap.add_argument("--ink_m2_ngram_orders", type=str, default="2,3")
@@ -830,11 +831,13 @@ def main():
         is_first: bool,
         save_cal: bool,
         attn_res_block: int | None = None,
+        ar_reset_boundary: int | None = None,
         full_attn_offset: int | None = None,
         lr_mult: float = 1.0,
         stage2_end: float = 0.72,
     ) -> list[str]:
         arb = int(args.ink_attn_res_block if attn_res_block is None else attn_res_block)
+        arst = int(args.ink_ar_reset_boundary if ar_reset_boundary is None else ar_reset_boundary)
         fao = int(args.ink_full_attn_offset if full_attn_offset is None else full_attn_offset)
         av = [
             "--data", args.data,
@@ -853,7 +856,7 @@ def main():
             "--kv_heads", str(2 if smoke else kv_heads),
             "--head_dim", str(32 if smoke else 64),
             "--attn_res_block", str(3 if smoke else arb),
-            "--ar_reset_boundary", str(int(args.ink_ar_reset_boundary)),
+            "--ar_reset_boundary", str(arst),
             "--full_attn_offset", str(fao),
             "--fourier_rel_near", str(int(args.ink_fourier_rel_near)),
             "--fourier_rel_freqs", str(int(args.ink_fourier_rel_freqs)),
@@ -960,6 +963,7 @@ def main():
                 is_first=False,
                 save_cal=False,
                 attn_res_block=int(args.ink_m2_attn_res_block),
+                ar_reset_boundary=int(args.ink_m2_ar_reset_boundary),
                 full_attn_offset=int(args.ink_m2_full_attn_offset),
                 lr_mult=float(args.ink_m2_lr_mult),
                 stage2_end=float(args.ink_m2_stage2_end),
@@ -968,7 +972,7 @@ def main():
                 print(
                     f"[xfamily] === Member 1: Inkling2-Hydra-Wide{args.ink_m2_layers}L "
                     f"(D={args.ink_m2_hidden}, H={args.ink_m2_heads}/{args.ink_m2_kv_heads}, "
-                    f"lr_mult={args.ink_m2_lr_mult}, off={args.ink_m2_full_attn_offset}, "
+                    f"lr_mult={args.ink_m2_lr_mult}, ar_rst={args.ink_m2_ar_reset_boundary}, off={args.ink_m2_full_attn_offset}, "
                     f"budget={b1_eff:.1f}s, elapsed_m0={elapsed_i0:.1f}s) ===",
                     flush=True,
                 )
@@ -1096,6 +1100,7 @@ def main():
                     is_first=False,
                     save_cal=False,
                     attn_res_block=int(args.ink_m2_attn_res_block),
+                    ar_reset_boundary=int(args.ink_m2_ar_reset_boundary),
                     full_attn_offset=int(args.ink_m2_full_attn_offset),
                     lr_mult=float(args.ink_m2_lr_mult),
                     stage2_end=float(args.ink_m2_stage2_end),
@@ -1105,7 +1110,7 @@ def main():
                         f"[xfamily] === Member 2: Inkling2-Hydra-Wide{args.ink_m2_layers}L "
                         f"(D={args.ink_m2_hidden}, H={args.ink_m2_heads}/{args.ink_m2_kv_heads}, "
                         f"lr_mult={args.ink_m2_lr_mult}, blk={args.ink_m2_attn_res_block}, "
-                        f"off={args.ink_m2_full_attn_offset}, s2_end={args.ink_m2_stage2_end}, "
+                        f"ar_rst={args.ink_m2_ar_reset_boundary}, off={args.ink_m2_full_attn_offset}, s2_end={args.ink_m2_stage2_end}, "
                         f"ng={args.ink_m2_ngram_orders}, budget={b2_eff:.1f}s) ===",
                         flush=True,
                     )
