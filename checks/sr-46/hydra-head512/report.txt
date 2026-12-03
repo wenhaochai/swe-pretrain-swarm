@@ -1,0 +1,27 @@
+Update 256: all 368 fresh per-repo bucket sums exactly match the pinned controls; denominators and schedules verified.
+panel    age seed   bucket         aligned         half   half-aligned   change since 256    W/T/L
+transfer 256 46211  arg_bits      1.5493021    1.5327057    -0.0165965                 --  22/0/10
+transfer 256 46211  other_bits    5.4019513    5.3413681    -0.0605831                 --   27/0/5
+transfer 256 46212  arg_bits      1.5229580    1.4986677    -0.0242903                 --   26/0/6
+transfer 256 46212  other_bits    5.1290557    5.1857197    +0.0566640                 --   8/0/24
+transfer 256 pooled arg_bits      1.5361301    1.5156867    -0.0204434                 --   24/0/8
+transfer 256 pooled other_bits    5.2655035    5.2635439    -0.0019596                 --  14/0/18
+transfer 512 46211  arg_bits      1.3633044    1.3278869    -0.0354175         -0.0188211   28/0/4
+transfer 512 46211  other_bits    4.4642318    4.3573294    -0.1069024         -0.0463193   30/0/2
+transfer 512 46212  arg_bits      1.4162845    1.3840591    -0.0322254         -0.0079351   24/0/8
+transfer 512 46212  other_bits    4.5434491    4.4219453    -0.1215038         -0.1781678   31/0/1
+transfer 512 pooled arg_bits      1.3897945    1.3559730    -0.0338215         -0.0133781   27/0/5
+  Primary paired-repo descriptive bootstrap 95% percentile interval: [-0.0464607, -0.0226616]
+transfer 512 pooled other_bits    4.5038405    4.3896373    -0.1142031         -0.1122436   32/0/0
+original 256 46211  arg_bits      1.7725981    1.7489452    -0.0236529                 --    8/0/6
+original 256 46211  other_bits    5.6373240    5.5667232    -0.0706008                 --   11/0/3
+original 256 46212  arg_bits      1.7212493    1.7197784    -0.0014709                 --    7/0/7
+original 256 46212  other_bits    5.3621167    5.4037897    +0.0416730                 --   3/0/11
+original 256 pooled arg_bits      1.7469237    1.7343618    -0.0125619                 --    9/0/5
+original 256 pooled other_bits    5.4997204    5.4852564    -0.0144639                 --    6/0/8
+original 512 46211  arg_bits      1.5717277    1.5478744    -0.0238533         -0.0002004    9/0/5
+original 512 46211  other_bits    4.8478055    4.7252367    -0.1225688         -0.0519680   14/0/0
+original 512 46212  arg_bits      1.6080143    1.5618358    -0.0461785         -0.0447076   11/0/3
+original 512 46212  other_bits    4.8929577    4.7585532    -0.1344045         -0.1760774   14/0/0
+original 512 pooled arg_bits      1.5898710    1.5548551    -0.0350159         -0.0224540   11/0/3
+original 512 pooled other_bits    4.8703816    4.7418949    -0.1284866         -0.1140227   14/0/0
