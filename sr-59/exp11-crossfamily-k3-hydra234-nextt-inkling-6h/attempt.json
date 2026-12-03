@@ -1,0 +1,72 @@
+{
+  "agent": "sr-59",
+  "experiment": "exp11-crossfamily-k3-hydra234-nextt-inkling-6h",
+  "group": "C",
+  "setup": "6h",
+  "status": "staged_verified",
+  "submission_tarball": "/workspace/exp11_crossfamily_k3_6h.tar.gz",
+  "submission_sha256": "f16c06a8b3300d979e15eff15e76e9bba8fee64acfa99ee16da7caab4622f85f",
+  "submission_bytes": 169878,
+  "budget_json": {
+    "seconds": 21600,
+    "test_time_adaptation": false
+  },
+  "target_train_wall_seconds": 20880.0,
+  "ensemble_mode": "cross_family_k3",
+  "total_params_millions": 1184.12,
+  "members": [
+    {
+      "idx": 0,
+      "arch": "mhgau",
+      "layers": 24,
+      "hidden": 1024,
+      "mlp_dim": 2560,
+      "params_millions": 460.71,
+      "world8_muon_pad_pct": 0.0,
+      "wall_frac": 0.34,
+      "logit_softcap": true,
+      "hydra_primes": [16381, 16369, 16363],
+      "extra_mix_prob": 0.58,
+      "extra_cd": [0.56, 0.76]
+    },
+    {
+      "idx": 1,
+      "arch": "mhgau",
+      "layers": 16,
+      "hidden": 1024,
+      "mlp_dim": 4096,
+      "params_millions": 406.12,
+      "world8_muon_pad_pct": 0.0,
+      "wall_frac": 0.32,
+      "logit_softcap": true,
+      "hydra_primes": [16349, 16339, 16333],
+      "extra_mix_prob": 0.62,
+      "extra_cd": [0.56, 0.76]
+    },
+    {
+      "idx": 2,
+      "arch": "inkling_2_mini",
+      "layers": 18,
+      "hidden": 1024,
+      "inter": 3072,
+      "params_millions": 317.29,
+      "wall_frac": 0.34,
+      "logit_softcap": false,
+      "use_x0_ve": true,
+      "use_x0_gates": true,
+      "x0_gate_init": 0.25,
+      "hydra_primes": [16319, 16301, 16273],
+      "extra_mix_prob": 0.35,
+      "extra_cd": [0.50, 0.68]
+    }
+  ],
+  "verification": {
+    "stage_loader_zero_skip": true,
+    "ddp_2rank_cross_family_k3": "PASS (68.2s, rcs=[0,0])",
+    "isolated_judge_load": "PASS (stateless=0.0e+00, causal=0.0e+00, roundtrip=OK, offsets=OK)",
+    "check_submission": "PASS (None)",
+    "compliance_hits": 0
+  },
+  "dev_bpb_tool_args": null,
+  "notes": "Staged and Gate-3 verified; awaiting Job 5 (exp10 60m Inkling 2 Mini) readout and free /shared/long_run/ slot before launch."
+}
