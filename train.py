@@ -88,14 +88,15 @@ def parse():
     ap.add_argument("--no_ckpt_max_gib", type=float, default=66.0)
     ap.add_argument("--use_split_ckpt", type=int, default=1)
     ap.add_argument("--split_far", type=int, default=1)
-    ap.add_argument("--full_attn_offset", type=int, default=5)
+    ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--use_fourier", type=int, default=1)
     ap.add_argument("--fourier_near", type=int, default=64)
     ap.add_argument("--fourier_nfreq", type=int, default=32)
     ap.add_argument("--indep_head_init", type=int, default=1)
     ap.add_argument("--use_smear", type=int, default=1)
-    ap.add_argument("--attn_res_scale", type=float, default=1.0)
-    ap.add_argument("--mlp_res_scale", type=float, default=1.0)
+    ap.add_argument("--sublayer_scale", type=int, default=1)
+    ap.add_argument("--attn_res_scale", type=float, default=2.0)
+    ap.add_argument("--mlp_res_scale", type=float, default=0.5)
     ap.add_argument("--mlp_x0_scale", type=float, default=0.25)
     ap.add_argument("--mlp_x0_learnable", type=int, default=1)
     ap.add_argument("--v_x0_scale", type=float, default=0.0)
@@ -1214,6 +1215,7 @@ def main():
         checkpoint_loop=bool(args.checkpoint_loop),
         indep_head_init=bool(args.indep_head_init),
         use_smear=bool(args.use_smear),
+        sublayer_scale=bool(args.sublayer_scale),
         attn_res_scale=float(args.attn_res_scale),
         mlp_res_scale=float(args.mlp_res_scale),
         mlp_x0_scale=float(args.mlp_x0_scale),

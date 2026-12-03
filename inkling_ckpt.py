@@ -93,7 +93,9 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta, 
     block_residual = hidden_states
     a_f32 = M._ATTN_POST(attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
                          blk.post_attn_sconv, same1, same2, same3)
-    if blk.attn_res_scale != 1.0:
+    if blk.post_attn_scale is not None:
+        a_f32 = a_f32 * blk.post_attn_scale.float()
+    elif blk.attn_res_scale != 1.0:
         a_f32 = a_f32 * blk.attn_res_scale
     if blk.is_block_boundary:
         normed_br = M.unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
@@ -116,7 +118,9 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta, 
         blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
         blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps,
     )
-    if blk.mlp_res_scale != 1.0:
+    if blk.post_mlp_scale is not None:
+        m_f32 = m_f32 * blk.post_mlp_scale.float()
+    elif blk.mlp_res_scale != 1.0:
         m_f32 = m_f32 * blk.mlp_res_scale
     return (residual + m_f32).to(dtype), normed_br
 

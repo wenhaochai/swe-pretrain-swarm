@@ -98,6 +98,7 @@ CONFIG = dict(
     emb_drop=0.0,
     use_smear=False,
     use_head_bias=False,
+    sublayer_scale=False,
     attn_res_scale=1.0,
     mlp_res_scale=1.0,
     mlp_x0_scale=0.0,
@@ -1189,8 +1190,15 @@ class Block(nn.Module):
         self.gate_cap = c["mlp_gate_softcap"]
         self.up_cap = c["mlp_up_softcap"]
         self.eps = c["eps"]
+        self.sublayer_scale = bool(c.get("sublayer_scale", False))
         self.attn_res_scale = float(c.get("attn_res_scale", 1.0))
         self.mlp_res_scale = float(c.get("mlp_res_scale", 1.0))
+        if self.sublayer_scale:
+            self.post_attn_scale = nn.Parameter(torch.full((D,), self.attn_res_scale, dtype=torch.float32))
+            self.post_mlp_scale = nn.Parameter(torch.full((D,), self.mlp_res_scale, dtype=torch.float32))
+        else:
+            self.register_parameter("post_attn_scale", None)
+            self.register_parameter("post_mlp_scale", None)
         self.mlp_x0_scale = float(c.get("mlp_x0_scale", 0.0))
         self.mlp_x0_learnable = bool(c.get("mlp_x0_learnable", False))
         if self.mlp_x0_learnable:
@@ -1324,7 +1332,9 @@ class Block(nn.Module):
             attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
             self.post_attn_sconv, same1, same2, same3,
         )
-        if self.attn_res_scale != 1.0:
+        if self.post_attn_scale is not None:
+            a_f32 = a_f32 * self.post_attn_scale.float()
+        elif self.attn_res_scale != 1.0:
             a_f32 = a_f32 * self.attn_res_scale
         if self.is_block_boundary:
             normed_br = unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
@@ -1348,7 +1358,9 @@ class Block(nn.Module):
             self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
             self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps,
         )
-        if self.mlp_res_scale != 1.0:
+        if self.post_mlp_scale is not None:
+            m_f32 = m_f32 * self.post_mlp_scale.float()
+        elif self.mlp_res_scale != 1.0:
             m_f32 = m_f32 * self.mlp_res_scale
         return (residual + m_f32).to(dtype), normed_br
 
@@ -1542,6 +1554,9 @@ class Inkling2Mini(nn.Module):
             blk.rel_scale.fill_(1.0)
             blk.post_attn_sconv.copy_(tn(blk.post_attn_sconv.shape) * sconv_std)
             blk.post_mlp_sconv.copy_(tn(blk.post_mlp_sconv.shape) * sconv_std)
+            if blk.post_attn_scale is not None:
+                blk.post_attn_scale.fill_(float(blk.attn_res_scale))
+                blk.post_mlp_scale.fill_(float(blk.mlp_res_scale))
             if blk.mlp_x0_gate is not None:
                 blk.mlp_x0_gate.fill_(float(blk.mlp_x0_scale))
             if blk.v_x0_gate is not None:
