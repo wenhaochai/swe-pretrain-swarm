@@ -41,10 +41,10 @@ def restrict_opt(opt, model, inactive):
     return cached
 
 
-def trial(ds, panel, coverage, arm):
+def trial(ds, panel, coverage, arm, context=128):
     seed = ds['seed']; torch.manual_seed(seed)
     model=stage.Stage7NoLoopModel(dict(vocab=ds['vocab'], hidden=64, inter=192, layers=18, heads=4,
-        kv_heads=2, head_dim=16, seq_len=128, sliding_window_size=32, d_rel=8, rel_extent=32,
+        kv_heads=2, head_dim=16, seq_len=context, sliding_window_size=32, d_rel=8, rel_extent=32,
         sconv_kernel_size=4,sconv_init_std=.02,loop_start=3,loop_end=3,loop_num_passes=1,loop_gate_rank=8,
         qk_l2_clip_threshold=8.,rel_l2_clip_threshold=5.66,log_scaling_n_floor=32,log_scaling_alpha=.2,
         mlp_gate_softcap=10.,mlp_up_softcap=16.,eps=1e-6,checkpoint_loop=False, **h.ARMS[h.CTRL]))
