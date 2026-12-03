@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "8caadbc2b24155f5cc775212fa7c49bb065e8179fca5ff87dd18ab017e071ad9",
+  "tarball": "/workspace/sr59_dataref_v2_exp12a_15m.tar.gz",
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "status": "staged_pending_ctrl15",
+  "notes": "DATA_TRACK v2 15m treatment exp12a: 11/11 frozen trunk SHA-256 identical; off-GIL /dev/shm SPSC extra_stream (with _pad_tail_2048 1024-stride EOS bugfix, K=8 open-bin packing, 8-thr auto_discover, Stage-1 32K prefill) + 1-gather Arrow pretag + fused retok + non-skipping cursor + iso_conj 1st+2nd-order bidirectional escape-conjugate BPE + sf-aware <tool_args>-density Weyl QMC (gamma=0.75) + exact window-scoped false-copy retagging (7->6) + ctx_warmup=2048 + rc1_cap=0.25 holdout."
+}
