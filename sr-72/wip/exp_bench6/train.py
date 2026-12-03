@@ -91,7 +91,7 @@ def main():
                 break
             time.sleep(10)
         print("=" * 30 + " sr-72 bench summary " + "=" * 30, flush=True)
-        for r in range(world):
+        for r in reversed(range(world)):   # rank 0 (op-level checks) last: the job returns only a 12 KB tail
             p = os.path.join(args.out, f"done_r{r}.json")
             if not os.path.exists(p):
                 print(f"[sum] rank{r} not done", flush=True)

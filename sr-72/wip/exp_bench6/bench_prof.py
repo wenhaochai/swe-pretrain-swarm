@@ -82,8 +82,8 @@ def main():
            "gpu_ms_per_step": round(tot, 1), "families_ms": {k: round(x, 1) for k, x in sorted(fams.items(),
                                                                                          key=lambda kv: -kv[1])}}
     print("[prof] " + json.dumps(out), flush=True)
-    top = sorted(per.items(), key=lambda kv: -kv[1])[:12]
-    print("[prof] " + json.dumps({"variant": v, "top": [[k[:60], round(t, 1)] for k, t in top]}), flush=True)
+    top = sorted(per.items(), key=lambda kv: -kv[1])[:8]
+    print("[prof] " + json.dumps({"variant": v, "top": [[k[:50], round(t, 1)] for k, t in top]}), flush=True)
 
 
 if __name__ == "__main__":
