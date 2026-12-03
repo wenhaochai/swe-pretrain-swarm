@@ -65,15 +65,19 @@ def replay(model, run_step, reset, batches, peak_lr, peak_adam_lr, device, args_
 def summarize(rows, tokens):
     if [r['tiles'] for r in rows] != [16,4,4,16]:
         raise ValueError('incomplete scheduling comparison')
-    a,b,c,d = rows
+    if any(r['checkpoint']!=rows[0]['checkpoint'] or r['arg_bytes']!=rows[0]['arg_bytes'] for r in rows):
+        raise ValueError('unmatched checkpoint policy or argument-byte count')
     if any(len(r['losses'])!=11 or len(r['ms'])!=11 for r in rows):
         raise ValueError('incomplete trajectory')
     for r in rows:
         if not all(math.isfinite(x) for x in [*r['losses'], *r['ms'], r['train_arg_bpb'], r['peak_gib']]):
             raise ValueError('nonfinite replay measurement')
     med = [statistics.median(r['ms'][3:]) for r in rows]
-    dl = max(abs(x-y) for r in rows for x,y in zip(r['losses'],a['losses']))
-    db = max(abs(r['train_arg_bpb']-a['train_arg_bpb']) for r in rows)
+    # Check the full range at each matched update. Comparing with just the
+    # first stock block can miss opposite-signed drift in the reverse pair.
+    dl = max(max(xs)-min(xs) for xs in zip(*(r['losses'] for r in rows)))
+    bpbs = [r['train_arg_bpb'] for r in rows]
+    db = max(bpbs)-min(bpbs)
     return dict(order=[16,4,4,16], steady_ms=med, tok_s=[round(tokens*1000/t) for t in med],
                 ratios_by_order=[med[0]/med[1],med[3]/med[2]], peak_gib=[r['peak_gib'] for r in rows],
                 max_loss_gap=dl, max_train_arg_bpb_gap=db, parity_ok=max(dl,db)<=.005)
