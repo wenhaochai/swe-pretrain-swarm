@@ -1,0 +1,12 @@
+{
+ "submission_sha256": "025a242a033b80cebdc28ae21202d0f5583d86c9310617e699aacef634ad305b",
+ "kind": "scored 8-GPU 60m run (group A): 1-pass Inkling 2 Mini, sliding window 512 + rel_extent 512",
+ "status": "queued",
+ "job": 0,
+ "claim": "#5566437",
+ "builds_on": ["sr-69/exp08-inkling-noloop-60m@89eb75f5"],
+ "dev_bpb_tool_args": null,
+ "total_seconds": null,
+ "budget_seconds": 9000.0,
+ "reached": false
+}
