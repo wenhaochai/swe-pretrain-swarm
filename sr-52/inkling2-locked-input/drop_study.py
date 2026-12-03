@@ -31,7 +31,7 @@ def treatment(locked):
     return Drop
 
 
-def run(seed):
+def run(seed, only):
     torch.manual_seed(0)
     x = torch.ones(4*96, 64)
     for locked in (True, False):
@@ -41,6 +41,8 @@ def run(seed):
     data = S.build_windows(replication_panel=True)
     arm = S.ARMS_12L[0]._replace(steps=108)
     for name, cls in [('plain', Base), ('iid', treatment(False)), ('locked', treatment(True))]:
+        if only and name != only:
+            continue
         S.ScreenedNextTInkling = cls
         def report(net, payload):
             net.eval()
@@ -57,4 +59,6 @@ def run(seed):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--seed', type=int, required=True)
-    run(p.parse_args().seed)
+    p.add_argument('--only', choices=('plain', 'iid', 'locked'))
+    args = p.parse_args()
+    run(args.seed, args.only)
