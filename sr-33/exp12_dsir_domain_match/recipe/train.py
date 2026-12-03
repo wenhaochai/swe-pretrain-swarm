@@ -111,6 +111,8 @@ def parse():
     ap.add_argument("--sliding_window", type=int, default=1024)
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
+    ap.add_argument("--fourier_rel_near", type=int, default=64)    # Orthonormal DCT-II Split-Band FA3 (sr-03 nanotb/399 552ms 0.14028)
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--sconv_kernel", type=int, default=4)
     ap.add_argument("--loop_passes", type=int, default=1)
     ap.add_argument("--loop_start", type=int, default=3)
@@ -139,8 +141,8 @@ def parse():
         choices=["off", "raw_frozen", "sqrt_repo_frozen", "sqrt_repo_learnable"],
     )
     ap.add_argument("--head_bias_mpt", type=float, default=8.0)
-    # Constant-N_loc Progressive Schedule + Clock-WSD + MomCooldown
-    ap.add_argument("--prog_3stage", type=int, default=1)
+    # Constant-32K Schedule (`prog_3stage=0` matches nanotb/381 & nanotb/399 0.14028) + Clock-WSD + MomCooldown
+    ap.add_argument("--prog_3stage", type=int, default=0)
     ap.add_argument("--stage3_double_batch", type=int, default=0)   # 0 keeps N_loc=32K so 18Lx1p stays ckpt=0 (~50 GiB)
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
@@ -162,7 +164,7 @@ def parse():
     ap.add_argument("--quality_mode", type=str, default="r1safe", choices=["r1safe", "blind_res0", "uniform"])
     ap.add_argument("--q_r1_unsolved", type=float, default=0.65)
     ap.add_argument("--q_r2_res0", type=float, default=0.20)
-    ap.add_argument("--res0_rel", type=float, default=0.16)
+    ap.add_argument("--res0_rel", type=float, default=0.12)
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--meta_timeout_s", type=float, default=90.0)
     # SystemBodyMacro + IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
@@ -2280,6 +2282,8 @@ def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len:
         sliding_window_size=int(args.sliding_window),
         d_rel=d_rel,
         rel_extent=int(args.rel_extent),
+        fourier_rel_near=int(args.fourier_rel_near),
+        fourier_rel_freqs=int(args.fourier_rel_freqs),
         qk_l2_clip_threshold=round(2.0 * math.sqrt(hd), 6),
         rel_l2_clip_threshold=round(2.0 * math.sqrt(d_rel), 6),
         sconv_kernel_size=int(args.sconv_kernel),
@@ -2443,7 +2447,12 @@ def _run_main():
                 import inkling_attn_fused as _IAF
                 _IAF.InklingAttnFused.SPLIT_FAR = bool(args.split_far)
                 if rank == 0:
-                    print(f"[kernel] InklingAttnFused.SPLIT_FAR={_IAF.InklingAttnFused.SPLIT_FAR} BIAS_MODE={_IAF.InklingAttnFused.BIAS_MODE}", flush=True)
+                    print(
+                        f"[kernel] InklingAttnFused.SPLIT_FAR={_IAF.InklingAttnFused.SPLIT_FAR} "
+                        f"BIAS_MODE={_IAF.InklingAttnFused.BIAS_MODE} "
+                        f"fourier_near={int(args.fourier_rel_near)} fourier_freqs={int(args.fourier_rel_freqs)}",
+                        flush=True,
+                    )
             except Exception:
                 pass
         if bool(args.use_static_sconv) and _STATIC_SCONV is not None:
@@ -3680,6 +3689,8 @@ def _run_main():
                     "meta_s": round(meta_s, 2),
                     "triton_attn": bool(M._HAS_TRITON),
                     "split_far": bool(args.split_far),
+                    "fourier_rel_near": int(args.fourier_rel_near),
+                    "fourier_rel_freqs": int(args.fourier_rel_freqs),
                     "smem_ce": bool(smem_ok),
                     "static_sconv": bool(args.use_static_sconv and _STATIC_SCONV is not None),
                     "uniform_loss": bool(args.uniform_loss),

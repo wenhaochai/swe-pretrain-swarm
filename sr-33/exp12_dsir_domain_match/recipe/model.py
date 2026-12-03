@@ -40,15 +40,21 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import inkling_sconv as _inkling_sconv
+try:
+    from inkling_attn_fourier import projected_rel_proj as _projected_rel_proj
+except ImportError:
+    _projected_rel_proj = None
 
 try:
     import triton
     import triton.language as tl
     from inkling_attn_fused import inkling_attn_fused, precompute_attn_bounds
+    from inkling_attn_fourier import inkling_attn_fourier
     from inkling_attnres import block_attn_res as _fused_block_attn_res
     _HAS_TRITON = True
 except ImportError:
     inkling_attn_fused = None
+    inkling_attn_fourier = None
     precompute_attn_bounds = None
     _fused_block_attn_res = None
     _HAS_TRITON = False
@@ -91,6 +97,8 @@ CONFIG = dict(
     sliding_window_size=1024,
     d_rel=16,
     rel_extent=1024,
+    fourier_rel_near=64,
+    fourier_rel_freqs=32,
     log_scaling_n_floor=8192,
     log_scaling_alpha=0.1,
     qk_l2_clip_threshold=16.0,     # 2 * sqrt(head_dim=64)
@@ -1192,6 +1200,8 @@ class Block(nn.Module):
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 0))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 32))
         self.qk_clip = c["qk_l2_clip_threshold"]
         self.rel_clip = c["rel_l2_clip_threshold"]
         self.gate_cap = c["mlp_gate_softcap"]
@@ -1332,14 +1342,24 @@ def _block_pre(
 
 
 def _block_attn(blk: Block, q, k, v, rel_states, sinks, doc_start, doc_end, cu_seqlens, bounds_sl, bounds_fl):
+    use_fourier = (0 < blk.fourier_rel_near < blk.rel_ext) and (blk.fourier_rel_freqs > 0)
     if _use_triton_kernels(q):
+        if use_fourier and inkling_attn_fourier is not None:
+            return inkling_attn_fourier(
+                q, k, v, rel_states, blk.rel_proj.weight, sinks,
+                doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
+                near_win=blk.fourier_rel_near, nfreq=blk.fourier_rel_freqs,
+            )
         return inkling_attn_fused(
             q, k, v, rel_states, blk.rel_proj.weight, sinks,
             doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
             bounds_sl if blk.is_sliding else bounds_fl,
         )
+    w_rel = blk.rel_proj.weight
+    if use_fourier and _projected_rel_proj is not None:
+        w_rel = _projected_rel_proj(w_rel, blk.fourier_rel_near, blk.fourier_rel_freqs)
     return inkling_attn_ref(
-        q, k, v, rel_states, blk.rel_proj.weight, sinks,
+        q, k, v, rel_states, w_rel, sinks,
         cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
     )
 
@@ -1527,7 +1547,14 @@ class Inkling2Mini(nn.Module):
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
             cu_seqlens, n_toks, self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
         )
-        if _use_triton_kernels(ids):
+        use_fourier = (
+            (0 < int(self.c.get("fourier_rel_near", 0)) < int(self.c["rel_extent"]))
+            and (int(self.c.get("fourier_rel_freqs", 0)) > 0)
+            and (inkling_attn_fourier is not None)
+        )
+        if use_fourier:
+            doc_start._split_band_pack = {}
+        if _use_triton_kernels(ids) and not use_fourier:
             bounds_sl, bounds_fl = precompute_attn_bounds(
                 doc_start, doc_end, n_toks, int(self.c["sliding_window_size"]), torch.is_grad_enabled()
             )

@@ -143,6 +143,47 @@ def test_extra_pass_gate_and_optimizer():
     print("[PASS] 3. ExtraShardPool pass-gate + ShardedInklingMuonH bucketing & frozen/learnable head_bias")
 
 
+def test_fourier_split_band_parity():
+    import inkling_attn_fourier as IAF
+    import model as M
+
+    torch.manual_seed(77)
+    N, H, KV, hd, d_rel = 48, 4, 2, 16, 8
+    rel_ext, near_win, nfreq, window = 16, 6, 4, 16
+    cu = torch.tensor([0, 19, 31, N], dtype=torch.int32)
+    doc_start, doc_end, _, _, _, _ = M.build_doc_meta(cu, N, 8192, 0.1)
+
+    for is_sliding in (True, False):
+        q1 = torch.randn(N, H, hd, dtype=torch.float32, requires_grad=True)
+        k1 = torch.randn(N, KV, hd, dtype=torch.float32, requires_grad=True)
+        v1 = torch.randn(N, KV, hd, dtype=torch.float32, requires_grad=True)
+        r1 = torch.randn(N, H, d_rel, dtype=torch.float32, requires_grad=True)
+        w1 = torch.randn(rel_ext, d_rel, dtype=torch.float32, requires_grad=True)
+        s1 = torch.randn(N, H, dtype=torch.float32, requires_grad=True)
+
+        q2, k2, v2, r2, w2, s2 = [x.detach().clone().requires_grad_(True) for x in (q1, k1, v1, r1, w1, s1)]
+        doc_start._split_band_pack = {}
+        out_f = IAF.inkling_attn_fourier(
+            q1, k1, v1, r1, w1, s1, doc_start, doc_end,
+            is_sliding=is_sliding, window=window, rel_ext=rel_ext, near_win=near_win, nfreq=nfreq,
+        )
+        w_proj = IAF.projected_rel_proj(w2, near_win, nfreq)
+        out_ref = M.inkling_attn_ref(q2, k2, v2, r2, w_proj, s2, cu, is_sliding, window, rel_ext)
+
+        dout = torch.randn_like(out_f)
+        out_f.backward(dout)
+        out_ref.backward(dout)
+
+        err_o = float((out_f - out_ref).abs().max().item())
+        err_g = max(
+            float((a.grad - b.grad).abs().max().item())
+            for a, b in ((q1, q2), (k1, k2), (v1, v2), (r1, r2), (w1, w2), (s1, s2))
+        )
+        assert err_o < 1e-4, f"sliding={is_sliding} fwd err={err_o}"
+        assert err_g < 1e-4, f"sliding={is_sliding} bwd err={err_g}"
+    print("[PASS] 4. Orthonormal DCT-II Split-Band Fourier attention fwd+bwd parity (sliding & full, multi-doc) < 1e-4")
+
+
 def test_8rank_ddp_and_scorer_isolation():
     # Build tiny synthetic dataset strictly under /tmp (never touches /data/dev!)
     with tempfile.TemporaryDirectory(prefix="exp12_verify_") as tmp:
@@ -201,6 +242,8 @@ def test_8rank_ddp_and_scorer_isolation():
             "--head_dim", "32",
             "--d_rel", "8",
             "--rel_extent", "8",
+            "--fourier_rel_near", "4",
+            "--fourier_rel_freqs", "2",
             "--sliding_window", "16",
             "--full_attn_every", "6",
             "--full_attn_offset", "3",
@@ -253,6 +296,10 @@ def test_8rank_ddp_and_scorer_isolation():
         assert cfg["model"]["emb_sqrtD"] is False
         assert cfg["model"]["indep_head"] is True
         assert cfg["model"]["use_head_bias"] is True
+        assert cfg["model"]["fourier_rel_near"] == 4
+        assert cfg["model"]["fourier_rel_freqs"] == 2
+        assert ts["fourier_rel_near"] == 4
+        assert ts["fourier_rel_freqs"] == 2
 
         # Scorer Import Rule: load model.py strictly via spec_from_file_location('x', ...)
         spec = importlib.util.spec_from_file_location("x", os.path.join(RECIPE_DIR, "model.py"))
@@ -266,13 +313,18 @@ def test_8rank_ddp_and_scorer_isolation():
         offs = M_loaded.token_offsets(sample)
         assert len(offs) == len(ids), "token_offsets length mismatch"
 
-        # Statelessness check across repeated & intervening calls (Spec 8.2: ids shape [B, T])
+        # Statelessness check across repeated, intervening & inference_mode calls (Spec 8.2: ids shape [B, T])
         t1 = torch.tensor([ids], dtype=torch.long)
         t2 = torch.tensor([ids[: max(4, len(ids) // 2)]], dtype=torch.long)
+        with torch.inference_mode():
+            lg1_inf = M_loaded.logits(t1).clone()
         lg1 = M_loaded.logits(t1)
         _ = M_loaded.logits(t2)
         lg1_again = M_loaded.logits(t1)
-        stateless_err = float((lg1 - lg1_again).abs().max().item())
+        stateless_err = max(
+            float((lg1 - lg1_again).abs().max().item()),
+            float((lg1 - lg1_inf).abs().max().item()),
+        )
         assert stateless_err == 0.0, f"stateless_err={stateless_err}"
 
         # Causality check: mutate last token, earlier logits must be bit-identical
@@ -295,7 +347,7 @@ def test_8rank_ddp_and_scorer_isolation():
         assert fold_err < 1e-4, f"tau folding err with bias={fold_err}"
 
         print(
-            f"[PASS] 4. 8-rank Gloo DDP teardown + isolated scorer load: "
+            f"[PASS] 5. 8-rank Gloo DDP teardown + isolated scorer load (incl. inference_mode): "
             f"steps={ts['steps']} prim_pass={ts['prim_pass_frac']} "
             f"stateless={stateless_err:.1e} causal={causal_err:.1e} tau_fold={fold_err:.1e}"
         )
@@ -305,5 +357,6 @@ if __name__ == "__main__":
     test_shelved_and_dev_hygiene()
     test_fused_ce_with_bias()
     test_extra_pass_gate_and_optimizer()
+    test_fourier_split_band_parity()
     test_8rank_ddp_and_scorer_isolation()
     print("ALL EXP12 VERIFICATION TESTS PASSED!")
