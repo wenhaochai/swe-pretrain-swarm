@@ -1,0 +1,8 @@
+STOCK_SLIDE_PRE saved_MiB=216.9189
+STOCK_SLIDE_PRE fw: ops=5 [('mm.default', [(32768, 1024), (1024, 1024)]), ('mm.default', [(32768, 1024), (1024, 256)]), ('mm.default', [(32768, 1024), (1024, 256)]), ('mm.default', [(32768, 1024), (1024, 16)]), ('mm.default', [(32768, 1024), (1024, 256)])]
+STOCK_SLIDE_PRE bw: ops=10 [('mm.default', [(256, 32768), (32768, 1024)]), ('mm.default', [(32768, 256), (256, 1024)]), ('mm.default', [(16, 32768), (32768, 1024)]), ('addmm.default', [(32768, 1024), (32768, 16), (16, 1024)]), ('mm.default', [(256, 32768), (32768, 1024)]), ('addmm.default', [(32768, 1024), (32768, 256), (256, 1024)]), ('mm.default', [(256, 32768), (32768, 1024)]), ('addmm.default', [(32768, 1024), (32768, 256), (256, 1024)]), ('mm.default', [(1024, 32768), (32768, 1024)]), ('addmm.default', [(32768, 1024), (32768, 1024), (1024, 1024)])]
+PACKED_SLIDE_PRE saved_MiB=217.9189
+PACKED_SLIDE_PRE fw: ops=2 [('cat.default', []), ('mm.default', [(32768, 1024), (1024, 1808)])]
+PACKED_SLIDE_PRE bw: ops=3 [('cat.default', []), ('mm.default', [(1808, 32768), (32768, 1024)]), ('mm.default', [(32768, 1808), (1808, 1024)])]
+CPU_PARITY N=97 D=128: max_fwd=0.000000 max_inf=0.000000 max_dw=0.000000 dx_packed_vs_stock=0.003342 dx_stock_vs_fp64=0.003331 dx_packed_vs_fp64=0.002196
+CPU_PARITY N=65 D=1024: max_fwd=0.000000 max_inf=0.000000 max_dw=0.000000 dx_packed_vs_stock=0.003343 dx_stock_vs_fp64=0.003129 dx_packed_vs_fp64=0.001970
