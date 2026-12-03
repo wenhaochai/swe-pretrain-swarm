@@ -1,1 +1,145 @@
-{"claim":"bcb8ba7","submission_sha256":null,"dev_bpb":null,"notes":"Production PPS mechanics on TRAIN source-length proxy, not GPU timing or BPB."}
+{
+  "claim": "bcb8ba7",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Production PPS mechanics on TRAIN source-length proxy, not GPU timing or BPB.",
+  "rows": [
+    {
+      "seed": 0,
+      "arms": [
+        {
+          "dup_rel": 0.22,
+          "clip_docs": 26433,
+          "forced_docs": 3287,
+          "holdout": 160,
+          "selected": 36139,
+          "bins": 31400,
+          "nominal": {
+            "tokens": 982236945.6703498,
+            "sibling": 0.2118720229005585,
+            "resolved": 0.5338465947884165
+          },
+          "forced_expected": {
+            "tokens": 982549074.3609452,
+            "sibling": 0.2118047170134457,
+            "resolved": 0.533677006476791
+          },
+          "realized": {
+            "tokens": 982526739.0,
+            "sibling": 0.21184744876444528,
+            "resolved": 0.5334822780838334
+          },
+          "prefix": {
+            "tokens": 128335809.0,
+            "sibling": 0.21866358437807487,
+            "resolved": 0.525876141085455
+          }
+        },
+        {
+          "dup_rel": 0.5,
+          "clip_docs": 25724,
+          "forced_docs": 3287,
+          "holdout": 160,
+          "selected": 36442,
+          "bins": 31430,
+          "nominal": {
+            "tokens": 982236945.2904884,
+            "sibling": 0.2689804871621488,
+            "resolved": 0.5554114697580245
+          },
+          "forced_expected": {
+            "tokens": 983250444.5216254,
+            "sibling": 0.2687032317401466,
+            "resolved": 0.5548389715703035
+          },
+          "realized": {
+            "tokens": 982937842.0,
+            "sibling": 0.26863260494960167,
+            "resolved": 0.555145990604765
+          },
+          "prefix": {
+            "tokens": 128203201.0,
+            "sibling": 0.2807126009279597,
+            "resolved": 0.5526953808275037
+          }
+        }
+      ],
+      "docs_changed": 8545,
+      "repo_tv": 0.03184260944069125,
+      "delta_full": 0.056785156185156394,
+      "delta_prefix": 0.06204901654988482,
+      "delta_resolved": 0.021663712520931577,
+      "relative_tokens": 0.0004184140580423268,
+      "passed": false
+    },
+    {
+      "seed": 57,
+      "arms": [
+        {
+          "dup_rel": 0.22,
+          "clip_docs": 26433,
+          "forced_docs": 3287,
+          "holdout": 160,
+          "selected": 36154,
+          "bins": 31396,
+          "nominal": {
+            "tokens": 982249503.918752,
+            "sibling": 0.21186752647777096,
+            "resolved": 0.5338388875941319
+          },
+          "forced_expected": {
+            "tokens": 982561649.8395047,
+            "sibling": 0.2118002191651552,
+            "resolved": 0.5336692945399669
+          },
+          "realized": {
+            "tokens": 983010188.0,
+            "sibling": 0.21202933758403733,
+            "resolved": 0.5331184319322639
+          },
+          "prefix": {
+            "tokens": 127935018.0,
+            "sibling": 0.20804600973284734,
+            "resolved": 0.5359965009736427
+          }
+        },
+        {
+          "dup_rel": 0.5,
+          "clip_docs": 25724,
+          "forced_docs": 3287,
+          "holdout": 160,
+          "selected": 36442,
+          "bins": 31404,
+          "nominal": {
+            "tokens": 982249505.0473261,
+            "sibling": 0.26897543519104544,
+            "resolved": 0.5554039091214568
+          },
+          "forced_expected": {
+            "tokens": 983263052.5768842,
+            "sibling": 0.26869817531929985,
+            "resolved": 0.5548313987860775
+          },
+          "realized": {
+            "tokens": 983120119.0,
+            "sibling": 0.26833230640049593,
+            "resolved": 0.5549005288945775
+          },
+          "prefix": {
+            "tokens": 127877931.0,
+            "sibling": 0.2654098305672462,
+            "resolved": 0.5520817739849107
+          }
+        }
+      ],
+      "docs_changed": 8542,
+      "repo_tv": 0.03125796876528505,
+      "delta_full": 0.056302968816458604,
+      "delta_prefix": 0.057363820834398865,
+      "delta_resolved": 0.02178209696231359,
+      "relative_tokens": 0.00011183098745259912,
+      "passed": false
+    }
+  ],
+  "decision": "failed: resolved share outside bound at both seeds"
+}
