@@ -2633,9 +2633,11 @@ class _M:
                 self.eot_id = -1
         self._w_t_cache = None
         self._mm_fp32_out = None
+        self.model.requires_grad_(False)
 
     def eval(self):
         self.model.eval()
+        self.model.requires_grad_(False)
         return self
 
     def _get_head_t(self, dtype: torch.dtype) -> torch.Tensor:
@@ -2662,8 +2664,11 @@ class _M:
             return self.tok.decode(ids)
         return self.tok.decode(list(ids), skip_special_tokens=False)
 
+    @torch.inference_mode(False)
     @torch.no_grad()
     def hidden_for_ids(self, ids: torch.Tensor) -> torch.Tensor:
+        if ids.is_inference():
+            ids = ids.clone()
         ids = ids.to(self.device, dtype=torch.long)
         B, T = ids.shape
         assert T <= self.context
@@ -2681,8 +2686,11 @@ class _M:
             log_pos=log_pos, sink_local=sink_local,
         )
 
+    @torch.inference_mode(False)
     @torch.no_grad()
     def logits(self, ids: torch.Tensor) -> torch.Tensor:
+        if ids.is_inference():
+            ids = ids.clone()
         ids = ids.to(self.device, dtype=torch.long)
         B, T = ids.shape
         assert T <= self.context
@@ -2749,10 +2757,13 @@ class _EnsembleM:
             return self.tok.decode(ids)
         return self.tok.decode(list(ids), skip_special_tokens=False)
 
+    @torch.inference_mode(False)
     @torch.no_grad()
     def logits(self, ids: torch.Tensor) -> torch.Tensor:
         if len(self.active) == 1 and abs(self.tau_ens - 1.0) < 1e-6:
             return self.active[0][0].logits(ids)
+        if ids.is_inference():
+            ids = ids.clone()
         ids = ids.to(self.device, dtype=torch.long)
         B, T = ids.shape
         assert T <= self.context

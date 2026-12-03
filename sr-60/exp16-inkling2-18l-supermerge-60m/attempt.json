@@ -70,7 +70,7 @@
     "check_submission": "PASS (161 KiB)",
     "post_cal_unit_tests": "PASS (temp_cal + resbias_cv + extra pass_scale)"
   },
-  "tarball_sha256": "074c3f60ffb10d7ae3b39e3ff149d5faf58c50c9d097998a610a52c3b9229188",
+  "tarball_sha256": "4a60dd33d1526d14eb7ec814774ee38c94eae23ed47e572f5927deab869c6931",
   "v2_upgrades": [
     "Full-Attn XSA (use_xsa_full=1, orthogonal self-v projection on full-attention layers only)",
     "mlp_down_radius_scale=0.40824829 (1/sqrt(6), preserved under MuonH Frobenius sphere)",
@@ -90,5 +90,6 @@
     "nfreq": 32,
     "gqa4_5_parity_max_err": 1.01e-06
   },
-  "notes": "[C][60m][merge] Pure-Inkling 2 Mini 1-pass 18L x 1024D supermerge v4.0: All-18L DCT-II Fourier-FA3 (near=64, freqs=32, @torch.inference_mode(False)) + 5:1-macro BlockAttnRes(6) + Boundary-MSAR + Fused zero-VRAM Canon-D (lr_scale=3.0) + Softcap-SwiGLU + XSA-Full + Smear + BoundaryLexMixV + HydraLexicalMemory + wsd_decay=0.78 + Power-EMA + Cause N2 /tmp JIT isolation."
+  "notes": "v4.1: double-lock torch.inference_mode() safety in model.py + all 4 autograd.Function kernels; Canon-D lr_scale=3.0; wsd_decay=0.78; ar_reset_boundary=1.",
+  "version": "v4.1"
 }
