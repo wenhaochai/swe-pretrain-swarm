@@ -83,11 +83,15 @@ def parse():
     ap.add_argument("--kv_heads", type=int, default=4)
     ap.add_argument("--head_dim", type=int, default=64)
     ap.add_argument("--sliding_window_size", type=int, default=1024)
+    ap.add_argument("--swa_period", type=int, default=6)
+    ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
+    ap.add_argument("--fourier_rel_near", type=int, default=64)
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--sconv_kernel_size", type=int, default=4)
-    ap.add_argument("--n_layers_per_attn_res_block", type=int, default=6)
-    ap.add_argument("--loop_start", type=int, default=6)
+    ap.add_argument("--n_layers_per_attn_res_block", type=int, default=3)
+    ap.add_argument("--loop_start", type=int, default=3)
     ap.add_argument("--loop_end", type=int, default=18)
     ap.add_argument("--loop_num_passes", type=int, default=1)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
@@ -172,6 +176,8 @@ def parse():
     ap.add_argument("--extra_nonthk_llr_margin", type=float, default=0.20)
     ap.add_argument("--extra_auto_tier_rebalance", type=int, default=1)
     ap.add_argument("--extra_argdense_k", type=int, default=3)
+    ap.add_argument("--win_sample_mode", type=str, default="prop_exact", choices=["prop_exact", "argdense", "uniform"])
+    ap.add_argument("--win_prop_alpha", type=float, default=0.15)
     # Two-Phase Anti-Memorization Data Curriculum + IBD-Mask
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--ctx_warmup", type=int, default=-1)
@@ -859,6 +865,8 @@ def main():
             nonthk_mode=str(args.extra_nonthk_mode),
             auto_tier_rebalance=bool(args.extra_auto_tier_rebalance),
             argdense_k=int(args.extra_argdense_k),
+            win_sample_mode=str(args.win_sample_mode),
+            win_prop_alpha=float(args.win_prop_alpha),
         )
         if extra_mgr.enabled:
             extra_mgr.start()
@@ -866,11 +874,12 @@ def main():
                 dw = disc_info.get("dsir_weights") or {}
                 dw_str = ",".join(f"{k}:{v:.2f}" for k, v in sorted(dw.items(), key=lambda kv: -kv[1])[:8])
                 print(
-                    f"[extra] started per-rank §1.2 Data-v2 streaming from {extra_dir} | "
+                    f"[extra] started per-rank §1.2 Data-v3 streaming from {extra_dir} | "
                     f"a={extra_mgr.a_subsets_resolved} (p={extra_mgr.p_a_plateau:.3f}) "
                     f"b={extra_mgr.b_subsets_resolved} (p={extra_mgr.p_b_plateau:.3f}) | "
                     f"cov>={args.extra_min_ust_cov:.2f} antiloop={args.extra_antiloop} dsir={args.extra_dsir_weight} "
-                    f"argdense_k={args.extra_argdense_k} nonthk={args.extra_nonthk_mode} top_w=[{dw_str}] | "
+                    f"win={args.win_sample_mode}(a={args.win_prop_alpha:.2f},k={args.extra_argdense_k}) "
+                    f"nonthk={args.extra_nonthk_mode} top_w=[{dw_str}] | "
                     f"mid={args.extra_mid_start:.2f} cool={args.extra_cool_start:.2f} cool_p_a={args.extra_cool_p_a:.2f}",
                     flush=True,
                 )
@@ -900,8 +909,12 @@ def main():
         "kv_heads": int(args.kv_heads),
         "head_dim": int(args.head_dim),
         "sliding_window_size": int(args.sliding_window_size),
+        "swa_period": int(args.swa_period),
+        "full_attn_offset": int(args.full_attn_offset),
         "d_rel": int(args.d_rel),
         "rel_extent": int(args.rel_extent),
+        "fourier_rel_near": int(args.fourier_rel_near),
+        "fourier_rel_freqs": int(args.fourier_rel_freqs),
         "log_scaling_n_floor": 8192,
         "log_scaling_alpha": 0.1,
         "qk_l2_clip_threshold": 16.0,
@@ -1043,13 +1056,14 @@ def main():
     n_params = int(pcounts["total_params"])
     layer_windows = [int(blk.window) if blk.is_sliding else -1 for blk in model.layers]
     if rank == 0:
+        full_layers = [i for i, w in enumerate(layer_windows) if w < 0]
         print(
             f"[model] Pure-Static Inkling2Mini {args.layers}L(loop={args.loop_start}..{args.loop_end}x{args.loop_num_passes}) "
             f"x {args.hidden}D (inter={args.inter}) V={V} total={n_params / 1e6:.2f}M "
             f"non_emb={pcounts['non_embed_params'] / 1e6:.2f}M logical={pcounts['logical_non_embed_activations'] / 1e6:.2f}M "
-            f"indep_head={bool(args.indep_head)} emb_sqrtD={bool(args.emb_sqrtD)} pve6={bool(args.use_pve6)} "
-            f"dense_ve={args.dense_ve_mode} attn_bias={getattr(M._attn_fused_mod.InklingAttnFused, 'BIAS_MODE', '?')} "
-            f"split_far_fa3={M._attn_fused_mod.split_far_available()}",
+            f"full@{full_layers} attn_res_blk={args.n_layers_per_attn_res_block} "
+            f"fourier_rel={args.fourier_rel_near}/{args.fourier_rel_freqs} "
+            f"indep_head={bool(args.indep_head)} dense_ve={args.dense_ve_mode} sublayer_scale={bool(args.sublayer_scale)}",
             flush=True,
         )
 
@@ -1192,7 +1206,7 @@ def main():
     epoch_cache_main = {}
     epoch_cache_cool = {}
     arg_cs_block = 256
-    need_arg_cs = (int(args.main_argdense_k) > 1) or (int(args.cool_argdense_k) > 1)
+    need_arg_cs = (str(args.win_sample_mode) == "prop_exact") or (int(args.main_argdense_k) > 1) or (int(args.cool_argdense_k) > 1)
     arg_cs = None
     if need_arg_cs:
         n_blk_cs = (len(cats_mmap) + arg_cs_block - 1) // arg_cs_block
@@ -1208,7 +1222,8 @@ def main():
             del cs_t
     if rank == 0 and arg_cs is not None:
         print(
-            f"[argdense] primary arg_cs built (block={arg_cs_block}, len={len(arg_cs):,}, "
+            f"[win_sample] primary arg_cs built (block={arg_cs_block}, len={len(arg_cs):,}, "
+            f"mode={args.win_sample_mode}, alpha={args.win_prop_alpha:.2f}, "
             f"main_one_win={args.main_one_win} main_k={args.main_argdense_k}, "
             f"cool_one_win={args.cool_one_win} cool_k={args.cool_argdense_k})",
             flush=True,
@@ -1225,6 +1240,8 @@ def main():
             arg_cs=arg_cs,
             arg_cs_block=arg_cs_block,
             argdense_k=int(args.main_argdense_k),
+            win_sample_mode=str(args.win_sample_mode),
+            win_prop_alpha=float(args.win_prop_alpha),
         )
 
     def pack_cool(T_req: int, ep: int):
@@ -1238,6 +1255,8 @@ def main():
             arg_cs=arg_cs,
             arg_cs_block=arg_cs_block,
             argdense_k=int(args.cool_argdense_k),
+            win_sample_mode=str(args.win_sample_mode),
+            win_prop_alpha=float(args.win_prop_alpha),
         )
 
     base_B = max(world, int(args.batch))

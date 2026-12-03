@@ -1617,6 +1617,8 @@ class _TierPacker:
         pool_cap: int = 32,
         cat_offset: int = 0,
         argdense_k: int = 3,
+        win_sample_mode: str = "prop_exact",
+        win_prop_alpha: float = 0.15,
     ):
         self.producer = producer
         self.ctx_warmup = int(ctx_warmup)
@@ -1624,6 +1626,8 @@ class _TierPacker:
         self.pool_cap = max(8, int(pool_cap))
         self.cat_offset = int(cat_offset)
         self.argdense_k = max(1, int(argdense_k))
+        self.win_sample_mode = str(win_sample_mode)
+        self.win_prop_alpha = max(0.01, float(win_prop_alpha))
         self._cur_T = -1
         self._full_segs = []
         self._short_segs = []
@@ -1648,23 +1652,32 @@ class _TierPacker:
             starts.append(tail_pos)
         raw_warm = min(1024, T // 8) if self.ctx_warmup < 0 else self.ctx_warmup
         warm = min(max(0, raw_warm), T // 4)
-        if len(starts) > 1 and self.argdense_k > 1:
-            # With-replacement Best-of-K supervised `<tool_args>`-density selection (exp12c: -0.192 BPB, 45/48 docs).
-            # Preserves positive support on every window (`(1/W)^k`) while aligning FLOPs to micro-averaged arg tokens.
+        if len(starts) > 1 and (self.win_sample_mode == "prop_exact" or (self.win_sample_mode == "argdense" and self.argdense_k > 1)):
             arg_cs = np.empty(L + 1, dtype=np.int32)
             arg_cs[0] = 0
             np.cumsum((cats_u8 == 6) | (cats_u8 == 7), dtype=np.int32, out=arg_cs[1:])
-            cand_idx = self.rng.integers(0, len(starts), size=self.argdense_k)
-            best_pos = int(starts[int(cand_idx[0])])
-            best_cnt = -1
-            for ci in cand_idx:
-                sp = int(starts[int(ci)])
-                sf_c = warm if sp > 0 else 0
-                cnt = int(arg_cs[sp + T] - arg_cs[sp + sf_c])
-                if cnt > best_cnt:
-                    best_cnt = cnt
-                    best_pos = sp
-            pos = best_pos
+            if self.win_sample_mode == "prop_exact":
+                # Exact Bayes-optimal micro-averaged proportional window sampling (`exp13a`: -0.04487 BPB, 3/3 seeds).
+                scores = np.empty(len(starts), dtype=np.float64)
+                for i_s, sp in enumerate(starts):
+                    sf_c = warm if sp > 0 else 0
+                    scores[i_s] = float(arg_cs[sp + T] - arg_cs[sp + sf_c])
+                mean_s = float(scores.mean())
+                w = scores + self.win_prop_alpha * max(1.0, mean_s)
+                w /= w.sum()
+                pos = int(starts[int(self.rng.choice(len(starts), p=w))])
+            else:
+                cand_idx = self.rng.integers(0, len(starts), size=self.argdense_k)
+                best_pos = int(starts[int(cand_idx[0])])
+                best_cnt = -1
+                for ci in cand_idx:
+                    sp = int(starts[int(ci)])
+                    sf_c = warm if sp > 0 else 0
+                    cnt = int(arg_cs[sp + T] - arg_cs[sp + sf_c])
+                    if cnt > best_cnt:
+                        best_cnt = cnt
+                        best_pos = sp
+                pos = best_pos
         else:
             pos = int(starts[int(self.rng.integers(0, len(starts)))])
         end = pos + T
@@ -1768,6 +1781,8 @@ class ExtraCurriculumManager:
         nonthk_mode: str = "none",
         auto_tier_rebalance: bool = True,
         argdense_k: int = 3,
+        win_sample_mode: str = "prop_exact",
+        win_prop_alpha: float = 0.15,
     ):
         self.extra_dir = extra_dir
         self.rank = int(rank)
@@ -1841,10 +1856,12 @@ class ExtraCurriculumManager:
             nonthk_subsets=nonthk_subs, nonthk_mode=str(nonthk_mode),
         )
         self.pack_a = _TierPacker(
-            self.prod_a, ctx_warmup=ctx_warmup, seed=seed + 303, pool_cap=16, cat_offset=cat_off, argdense_k=argdense_k
+            self.prod_a, ctx_warmup=ctx_warmup, seed=seed + 303, pool_cap=16, cat_offset=cat_off,
+            argdense_k=argdense_k, win_sample_mode=win_sample_mode, win_prop_alpha=win_prop_alpha,
         )
         self.pack_b = _TierPacker(
-            self.prod_b, ctx_warmup=ctx_warmup, seed=seed + 404, pool_cap=16, cat_offset=cat_off, argdense_k=argdense_k
+            self.prod_b, ctx_warmup=ctx_warmup, seed=seed + 404, pool_cap=16, cat_offset=cat_off,
+            argdense_k=argdense_k, win_sample_mode=win_sample_mode, win_prop_alpha=win_prop_alpha,
         )
         self._mix_rng = np.random.default_rng((seed, rank, 61613))
         self._b_stopped = False

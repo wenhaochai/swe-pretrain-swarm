@@ -29,6 +29,13 @@ from torch.utils.checkpoint import checkpoint as _torch_ckpt
 
 import docmeta as _docmeta_mod
 import inkling_attn_fused as _attn_fused_mod
+from inkling_attn_fourier import projected_rel_proj as _projected_rel_proj
+try:
+    from inkling_attn_fourier import inkling_attn_fourier as _attn_fourier_fn
+    from inkling_split_band_attn import inkling_split_band_attn as _attn_split_fn
+except ImportError:
+    _attn_fourier_fn = None
+    _attn_split_fn = None
 import inkling_attnres as _attnres_mod
 import inkling_sconv as _sconv_mod
 import inkling_static_sconv as _static_sconv_mod
@@ -66,18 +73,22 @@ CONFIG = dict(
     kv_heads=4,
     head_dim=64,
     sliding_window_size=1024,
+    swa_period=6,
+    full_attn_offset=3,
     d_rel=16,
     rel_extent=1024,
+    fourier_rel_near=64,
+    fourier_rel_freqs=32,
     log_scaling_n_floor=8192,
     log_scaling_alpha=0.1,
     qk_l2_clip_threshold=16.0,
     rel_l2_clip_threshold=8.0,
     sconv_kernel_size=4,
     sconv_init_std=0.02,
-    n_layers_per_attn_res_block=6,
+    n_layers_per_attn_res_block=3,
     mlp_gate_softcap=4.0,
     mlp_up_softcap=25.0,
-    loop_start=6,
+    loop_start=3,
     loop_end=18,
     loop_num_passes=1,
     loop_gate_rank=32,
@@ -883,13 +894,18 @@ class Block(nn.Module):
         D, H, KV, hd, I = c["hidden"], c["heads"], c["kv_heads"], c["head_dim"], c["inter"]
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         self.layer_idx = layer_idx
-        self.is_sliding = ((layer_idx + 1) % 6 != 0)
+        swa_period = max(1, int(c.get("swa_period", 6)))
+        raw_full_off = int(c.get("full_attn_offset", -1))
+        full_off = (swa_period - 1) if raw_full_off < 0 else (raw_full_off % swa_period)
+        self.is_sliding = ((layer_idx % swa_period) != full_off)
         self.use_xsa = bool(c.get("use_xsa_full", False)) and (not self.is_sliding)
         self.is_loop_layer = (int(c["loop_num_passes"]) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 0))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 32))
         self.qk_clip = c["qk_l2_clip_threshold"]
         self.rel_clip = c["rel_l2_clip_threshold"]
         self.gate_cap = c["mlp_gate_softcap"]
@@ -1059,15 +1075,32 @@ class Block(nn.Module):
     def forward_attn(self, q, k, v, rel_states, sinks, meta):
         doc_start, doc_end, _, _, _, _, cu_seqlens, sl_bounds, fl_bounds = meta
         if q.is_cuda:
-            bounds = sl_bounds if self.is_sliding else fl_bounds
-            out = _attn_fused_mod.inkling_attn_fused(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
-                doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
-                bounds=bounds,
-            )
+            if self.fourier_rel_near > 0 and _attn_fourier_fn is not None:
+                out = _attn_fourier_fn(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    self.fourier_rel_near, self.fourier_rel_freqs,
+                )
+            elif _attn_split_fn is not None and sl_bounds is None:
+                out = _attn_split_fn(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                )
+            else:
+                bounds = sl_bounds if self.is_sliding else fl_bounds
+                out = _attn_fused_mod.inkling_attn_fused(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    bounds=bounds,
+                )
         else:
+            w_rel = (
+                _projected_rel_proj(self.rel_proj.weight, self.fourier_rel_near, self.fourier_rel_freqs)
+                if self.fourier_rel_near > 0
+                else self.rel_proj.weight
+            )
             out = inkling_attn_ref(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
+                q, k, v, rel_states, w_rel, sinks,
                 cu_seqlens, self.is_sliding, self.window, self.rel_ext,
             )
         if self.use_xsa:
@@ -1431,7 +1464,8 @@ class Inkling2Mini(nn.Module):
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
             cu_seqlens, N, int(self.c["log_scaling_n_floor"]), float(self.c["log_scaling_alpha"])
         )
-        if ids_flat.is_cuda:
+        use_fourier_cuda = ids_flat.is_cuda and int(self.c.get("fourier_rel_near", 0)) > 0 and (_attn_fourier_fn is not None)
+        if ids_flat.is_cuda and (not use_fourier_cuda):
             sl_bounds, fl_bounds = _attn_fused_mod.precompute_step_bounds(
                 doc_start, doc_end, N, int(self.c["sliding_window_size"]),
                 need_bwd=torch.is_grad_enabled(),

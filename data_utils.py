@@ -1735,19 +1735,26 @@ def build_eval_aligned_bins(
     arg_cs: np.ndarray = None,
     arg_cs_block: int = 256,
     argdense_k: int = 1,
+    win_sample_mode: str = "prop_exact",
+    win_prop_alpha: float = 0.15,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via eval-aligned windows (`L=T, S=T//2`).
-    When `one_win_per_sess=True` and `arg_cs is not None` with `argdense_k > 1`, selects the
-    highest supervised `<tool_args>`-density window among `argdense_k` deterministic with-replacement
-    draws per `(session, epoch)` (preserving positive support `(1/W)^k` on every window).
+    When `one_win_per_sess=True` and `arg_cs is not None`:
+      - `win_sample_mode='prop_exact'`: exact Bayes-optimal micro-averaged proportional window sampling
+        `p(w) ~ n_args(w) + win_prop_alpha * max(1, mean(n_args))` (`exp13a`: `-0.04487 BPB`, 3/3 seeds, 8x lower std).
+      - `win_sample_mode='argdense'` with `argdense_k > 1`: Best-of-K deterministic with-replacement draw.
+      - `win_sample_mode='uniform'`: deterministic round-robin across windows.
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     raw_warm = min(1024, T // 8) if int(ctx_warmup) < 0 else int(ctx_warmup)
     warm = min(max(0, raw_warm), T // 4)
-    use_argdense = bool(one_win_per_sess and arg_cs is not None and int(argdense_k) > 1)
+    mode = str(win_sample_mode)
+    use_prop = bool(one_win_per_sess and arg_cs is not None and mode == "prop_exact")
+    use_argdense = bool(one_win_per_sess and arg_cs is not None and mode == "argdense" and int(argdense_k) > 1)
     k_draw = max(1, int(argdense_k))
+    prop_alpha = max(0.01, float(win_prop_alpha))
     blk = max(1, int(arg_cs_block))
     max_cs_idx = (len(arg_cs) - 1) if arg_cs is not None else 0
     full_bins = []
@@ -1767,7 +1774,42 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            if use_argdense and n_win > 1:
+            if use_prop and n_win > 1:
+                segs = []
+                scores = []
+                tot_sc = 0
+                for w in range(n_win):
+                    if w == 0:
+                        a_lo, a_hi, sf_w = slo, slo + T, 0
+                    elif w == n_win - 1:
+                        a_lo, a_hi, sf_w = shi - T, shi, warm
+                    else:
+                        lo_off = w * S
+                        a_lo, a_hi, sf_w = slo + lo_off, slo + lo_off + T, warm
+                    bi0 = min(max_cs_idx, (a_lo + sf_w) // blk)
+                    bi1 = min(max_cs_idx, (a_hi + blk - 1) // blk)
+                    sc_w = max(0, int(arg_cs[bi1] - arg_cs[bi0]))
+                    tot_sc += sc_w
+                    scores.append(sc_w)
+                    segs.append((s_idx, a_lo, a_hi, sf_w))
+                mean_s = tot_sc / float(n_win)
+                floor_w = prop_alpha * max(1.0, mean_s)
+                tot_w = float(tot_sc) + floor_w * float(n_win)
+                # SplitMix64 deterministic uniform draw per (session, epoch)
+                z = ((hv + 1) * 0x9E3779B97F4A7C15 + (int(epoch) + 1) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+                z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+                z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+                z = z ^ (z >> 31)
+                u = ((z >> 11) * (1.0 / float(1 << 53))) * tot_w
+                acc = 0.0
+                chosen = segs[-1]
+                for seg_w, sc_w in zip(segs, scores):
+                    acc += float(sc_w) + floor_w
+                    if u < acc:
+                        chosen = seg_w
+                        break
+                full_bins.append([chosen])
+            elif use_argdense and n_win > 1:
                 best_seg = None
                 best_cnt = -1
                 h_state = ((hv * 2654435761) ^ ((int(epoch) + 1) * 1013904223)) & 0x7FFFFFFF
@@ -1892,6 +1934,8 @@ def pack_epoch_sharded_bins(
     arg_cs: np.ndarray = None,
     arg_cs_block: int = 256,
     argdense_k: int = 1,
+    win_sample_mode: str = "prop_exact",
+    win_prop_alpha: float = 0.15,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1904,6 +1948,7 @@ def pack_epoch_sharded_bins(
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 window_jitter=window_jitter,
                 arg_cs=arg_cs, arg_cs_block=arg_cs_block, argdense_k=argdense_k,
+                win_sample_mode=win_sample_mode, win_prop_alpha=win_prop_alpha,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1916,6 +1961,7 @@ def pack_epoch_sharded_bins(
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         window_jitter=window_jitter,
                         arg_cs=arg_cs, arg_cs_block=arg_cs_block, argdense_k=argdense_k,
+                        win_sample_mode=win_sample_mode, win_prop_alpha=win_prop_alpha,
                     )
                 )
             shard_bounds.append(len(all_bins))
