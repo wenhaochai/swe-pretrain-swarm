@@ -1,0 +1,23 @@
+--- model.py
++++ model.py
+@@ -840,6 +840,8 @@
+         self.is_sliding = ((layer_idx + 1) % 6 != 0)
+         self.is_loop_layer = (int(c.get("loop_num_passes", 1)) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
+         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
++        if c.get("depth_boundaries") is not None:
++            self.is_block_boundary = layer_idx in c["depth_boundaries"]
+         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
+         self.window = c["sliding_window_size"]
+         self.rel_ext = rel_ext
+@@ -1242,7 +1244,10 @@
+                     normed_blocks = [*normed_blocks, nbr]
+                 hidden_states = new_h
+ 
+-        final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
++        final_q = self.final_input_query
++        if self.c.get("final_query_gain", 1.0) != 1.0:
++            final_q = final_q * self.c["final_query_gain"]
++        final_h = _BLOCK_AR(normed_blocks, hidden_states, final_q, eps)
+         out_dt = torch.bfloat16 if hidden_states.is_cuda else torch.float32
+         return rms_norm_f32(final_h, self.norm, eps).to(out_dt)
+ 
