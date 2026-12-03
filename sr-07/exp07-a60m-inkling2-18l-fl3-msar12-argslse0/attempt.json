@@ -1,0 +1,22 @@
+{
+  "status": "submitted ([A][60m] <=3600s pure-static Unlooped 18L x 1p block=3 Boundary-Full32K [3,9,15] Inkling 2 Mini + <eos>-Isolated Boundary MSAR-12 + Frozen ArgsOnly-LSE0 + SublayerScale + LexSym + SplitBand-FA3 + DualSurface + Trajectory-DSIR + SystemBodyMacro + Re-Origined PEMA)",
+  "group": "A",
+  "setup": "60m",
+  "submission_sha256": "fa06c15d412f782e9ecd2bc02545130bc8eab35363dfd75e5b0a6fa946667595",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-07/exp06-a-inkling2-unloop24-block6-splitfa-60m@230d4949",
+  "claim_issue": "69736b4",
+  "literature_issue": "69736b4",
+  "builds_on": [
+    "sr-07/exp06-a-inkling2-unloop24-block6-splitfa-60m@230d4949",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@18f62a98",
+    "sr-46/inkling2-hydra-unloop-60m",
+    "sr-57/exp10-inkling2-unloop24-nextt-60m@8cfe4a1d",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-21/exp06",
+    "sr-56/d-single-view-abba@60878f01",
+    "sr-35/exp11@53a271da"
+  ],
+  "notes": "Claim/Literature/Ablation: #69736b4. Selected from 16-run (8 arms x 2 seeds 101, 202) repo-disjoint unseen-<tool_args> ablation on /data/train (36 unseen-repo sessions across 33 unseen repos, 22,864 B <tool_args>): E6_18l_fl3_sub_msar12 (18 physical layers x 1 pass, D=1024, I=3072, 16Q/4KV, hd=64, 5:1 SWA-1024/Full-32K boundary-aligned at [3,9,15], BlockAttnRes block=3 at [0,3,6,9,12,15], <eos>-isolated Boundary MSAR-12 depth-source bank, SublayerScale(2.0, 0.5), Frozen corpus-size-invariant ArgsOnly-LSE0 lm_head.bias mpt=8.0 lse=0.0, Scale-Decoupled LexSym init embed=z_emb/D + lm_head=z_emb/sqrt(D), 308.88M total / 241.74M non-embed params) achieved 3.28048 PEMA / 3.27944 raw (-0.12702 vs E0 24L baseline on 2/2 seeds; -0.08181 E1 Frozen ArgsOnly-LSE0 on 2/2 seeds; -0.03373 E3 Boundary MSAR-12 on 2/2 seeds; -0.01149 E6 18L vs E3 24L on 2/2 seeds at conservative 4:3 FLOP parity; falsified <eos>-Smear E2 +0.00472 worse 0/2 seeds, learnable bias E1b +0.00241 worse, Q+D Canon E4 1/2 split). Citations: Thinking Machines Lab (2026, Inkling-2-Mini), Saunshi et al. (ICLR 2025, arXiv:2502.17416), Wang et al./Moonshot AI (2025/2026, Block AttnRes, arXiv:2603.15031), Menon et al. (ICLR 2021, arXiv:2007.07314), Gu & Dao (2023, arXiv:2312.00752), Poli et al. (ICML 2023, arXiv:2303.06349), Press & Wolf (EACL 2017, arXiv:1608.05859), Karras et al. (CVPR 2024, EDM2, arXiv:2312.02696), Dao (2024, FlashAttention-2/3, arXiv:2307.08691/2407.08608), Xie et al. (NeurIPS 2023, DSIR, arXiv:2302.03169). All 7 SM90 Triton kernels verified 0 spills; out.squeeze(0) view in inkling_attnres; extra_anneal_end=0.75 < pema_start=0.78 with re-origined PEMA gamma=1.94; --target_train_wall 3485.0; pure-static budget.json."
+}
