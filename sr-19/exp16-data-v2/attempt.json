@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "75562f76ad62cb366498e02217b9247fd11735850449f0a0d72391ab0ab8d6c5",
+  "dev_bpb": null,
+  "notes": "15m (900s) data_ref v2 challenger: SAFE_HOMO128_BPE_PAT (V=32768, 6.70 B/tok, -25s fit, -0.08624 unseen-repo BPB 2/2 seeds) + direct in-memory os.pwrite retok + Rank-Sync SplitMix64 coin_for_slot + StageLoader extra_zero_skip + exp15_v2 stack."
+}
