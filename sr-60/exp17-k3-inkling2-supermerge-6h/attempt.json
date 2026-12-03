@@ -15,7 +15,7 @@
     "test_time_adaptation": false
   },
   "tarball_path": "/workspace/exp17_k3_inkling2_supermerge_6h.tar.gz",
-  "tarball_sha256": "217dad5577f7006e2546d852b329b61d00a7903319f7226cd79607820211c304",
+  "tarball_sha256": "b855fd9d03f9792147a2c9519ba390efb9ad4bed9e481c2811be9cf2447d7f12",
   "architecture": {
     "family": "pure_1pass_inkling2_mini_hetero_k3",
     "target_train_wall": 20700.0,
@@ -62,7 +62,7 @@
         "block_size": 6,
         "full_attn_offset": 3,
         "hydra_table_size": 65356,
-        "lr_mult": 0.80,
+        "lr_mult": 0.8,
         "seed": 2027
       }
     ],
@@ -85,6 +85,8 @@
     "ddp_k3_smoke": "2-rank exit 0, ensemble.json written",
     "nanotb_score_linear": "causal_max_diff=0.0, stateless_max_diff=0.0, bpb=2.65663",
     "nanotb_score_hybrid_poe": "causal_max_diff=0.0, stateless_max_diff=0.0, bpb=2.64664",
-    "hybrid_poe_cal_unit_test": "applied=True, delta_bpb=-0.031887"
+    "hybrid_poe_cal_unit_test": "applied=True, delta_bpb=-0.031887",
+    "opcheck_non_contiguous": "PASS (dyn_sconv, static_sconv, static_sconv_ds, msar12, canond_swiglu)",
+    "jit_cache_hardening": "per-rank per-pid writable /tmp dirs before torch/triton import"
   }
 }
