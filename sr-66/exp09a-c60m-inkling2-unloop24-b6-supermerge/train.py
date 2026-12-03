@@ -75,7 +75,7 @@ def parse():
     # Scaled Unlooped Inkling 2 Mini trunk (`15:40` + `16:10 UTC` directives + 15-arm ablation winner)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    ap.add_argument("--layers", type=int, default=24)
+    ap.add_argument("--layers", type=int, default=18)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--inter", type=int, default=3072)
     ap.add_argument("--heads", type=int, default=16)
@@ -86,12 +86,14 @@ def parse():
     ap.add_argument("--rel_extent", type=int, default=1024)
     ap.add_argument("--sconv_kernel_size", type=int, default=4)
     ap.add_argument("--n_layers_per_attn_res_block", type=int, default=6)
+    ap.add_argument("--full_attn_every", type=int, default=6)
+    ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--loop_start", type=int, default=0)
-    ap.add_argument("--loop_end", type=int, default=24)
+    ap.add_argument("--loop_end", type=int, default=18)
     ap.add_argument("--loop_num_passes", type=int, default=1)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--loop_ckpt", type=str, default="auto", choices=["auto", "split", "full", "none"])
-    ap.add_argument("--use_smear", type=int, default=0)
+    ap.add_argument("--use_smear", type=int, default=1)
     ap.add_argument("--sublayer_scale", type=int, default=1)
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
@@ -1394,6 +1396,8 @@ def main():
             "sconv_kernel_size": int(args.sconv_kernel_size),
             "sconv_init_std": 0.02,
             "n_layers_per_attn_res_block": int(args.n_layers_per_attn_res_block),
+            "full_attn_every": int(args.full_attn_every),
+            "full_attn_offset": int(args.full_attn_offset),
             "mlp_gate_softcap": 4.0,
             "mlp_up_softcap": 25.0,
             "loop_start": int(args.loop_start),
@@ -1958,7 +1962,7 @@ def main():
             if args.loop_ckpt == "auto" and base_nloc <= 32768:
                 cands_32k = ("none", "split", "full") if int(args.loop_num_passes) <= 1 else ("split", "full")
                 fast_32k_mode = _probe_ckpt_mode_local(
-                    probe_b32, cands_32k, {"none": 62.0, "split": 70.0}, f"N_loc={base_nloc}"
+                    probe_b32, cands_32k, {"none": 66.0, "split": 72.0}, f"N_loc={base_nloc}"
                 )
             model.loop_ckpt_mode = fast_32k_mode
             # Warm Stage-0 microbatch if its `N_loc` differs from `base_nloc` (using already-verified safe ckpt mode)
@@ -1983,7 +1987,7 @@ def main():
                         else ("split", "full")
                     )
                     stage3_64k_mode = _probe_ckpt_mode_local(
-                        probe_b64, cands_64k, {"none": 60.0, "split": 70.0}, f"Stage-3 N_loc={max_stage_nloc}"
+                        probe_b64, cands_64k, {"none": 64.0, "split": 72.0}, f"Stage-3 N_loc={max_stage_nloc}"
                     )
                 else:
                     stage3_64k_mode = init_ckpt_mode
