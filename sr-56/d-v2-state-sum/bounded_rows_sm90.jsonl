@@ -1,0 +1,8 @@
+{"length": 5460, "mode": "checked", "non_nop": 319, "global_load_sites": 7, "global_store_sites": 3, "registers": 48, "stack": 0, "shared": 32}
+{"length": 5460, "mode": "bounded", "non_nop": 318, "global_load_sites": 7, "global_store_sites": 3, "registers": 48, "stack": 0, "shared": 32}
+{"length": 5460, "mode": "full", "non_nop": 848, "global_load_sites": 25, "global_store_sites": 9, "registers": 48, "stack": 0, "shared": 32}
+{"length": 8, "mode": "checked", "non_nop": 319, "global_load_sites": 7, "global_store_sites": 3, "registers": 48, "stack": 0, "shared": 32}
+{"length": 8, "mode": "bounded", "non_nop": 318, "global_load_sites": 7, "global_store_sites": 3, "registers": 48, "stack": 0, "shared": 32}
+{"length": 8, "mode": "full", "non_nop": 848, "global_load_sites": 25, "global_store_sites": 9, "registers": 48, "stack": 0, "shared": 32}
+{"length": 7, "mode": "checked", "non_nop": 319, "global_load_sites": 7, "global_store_sites": 3, "registers": 48, "stack": 0, "shared": 32}
+{"length": 7, "mode": "bounded", "non_nop": 318, "global_load_sites": 7, "global_store_sites": 3, "registers": 48, "stack": 0, "shared": 32}

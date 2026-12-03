@@ -1,0 +1,6 @@
+{"depth": 1, "n": 17, "fused": false, "bounded_calls": 3, "exact": 5720}
+{"depth": 1, "n": 18, "fused": false, "bounded_calls": 3, "exact": 6045}
+{"depth": 1, "n": 19, "fused": false, "bounded_calls": 3, "exact": 6370}
+{"depth": 1, "n": 20, "fused": false, "bounded_calls": 3, "exact": 6695}
+{"depth": 1, "n": 19, "fused": true, "bounded_calls": 0, "exact": 6565}
+{"depth": 3, "n": 19, "fused": false, "bounded_calls": 0, "exact": 8840}
