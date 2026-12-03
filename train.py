@@ -106,7 +106,7 @@ def parse():
     ap.add_argument("--seq_len", type=int, default=32768)
     # Unlooped 18L `D=1024` Inkling 2 Mini (`block=3`, `full_attn_offset=3` [L3,L9,L15], `DCT-II Fourier-FA3` near=64/freqs=32)
     ap.add_argument("--inkling_layers", type=int, default=18)
-    ap.add_argument("--inkling_inter", type=int, default=2560)
+    ap.add_argument("--inkling_inter", type=int, default=3072)
     ap.add_argument("--inkling_block_size", type=int, default=3)
     ap.add_argument("--inkling_full_attn_offset", type=int, default=3)
     ap.add_argument("--inkling_heads", type=int, default=16)

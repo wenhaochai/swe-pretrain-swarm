@@ -1,15 +1,15 @@
 {
-  "submission_sha256": "5c2cdcaf048fb629a68745d9fc18f01d37040497a340fa61cda99f07671c7ce0",
+  "submission_sha256": "3215eff30707f640ddcad53b18c56a1acf7e0e2ca5d9e433009dd4efdc7e07f5",
   "job_id": null,
   "budget_seconds": 21600,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "staged_verified_6h_k3_crossfamily_fourier_asym23_fixedmb_awaiting_job4",
+  "status": "staged_verified_6h_k3_crossfamily_fourier_3072i_asym23_fixedmb_awaiting_job4",
   "builds_on": [
     "sr-57/exp11-cross-family-inkling-mhgau@e9f3125d",
     "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@c7bf4712",
     "sr-66/exp08-c6h-heterok3-softcap-pema-extra-bashnorm@nanotb-395",
     "sr-68/exp07-k3-mhgau-extra-6h@69ac8875"
   ],
-  "notes": "Group C [C][6h flagship <=21600s, budget.json={\"seconds\": 21600}] exp12 upgraded: Pure-Static K=3 Cross-Family Ensemble (1.23B total params): (m0, 34% wall ~7000s) 18L x 1024D 1-pass Inkling2Mini upgraded with sr-03/exp08 H100-proven Orthonormal DCT-II Split-Band FA3 (inkling_attn_fourier.py, fourier_rel_near=64, fourier_rel_freqs=32, 0 SM90 spills, 552ms/step) + boundary-aligned full_attn_offset=3 ([L3,L9,L15]) + inkling_block_size=3 + tanh30_pre (SOFTCAP_MODE=4) + fixed SqrtRepo-ArgsLSE0 marginal_bias buffer (learn_mb=0 per 7/7-seed sr-24/sr-67 ablation) + logit_scale Split-A temp_cal; (m1, 33%) 24L x 1024D Deep24-MHGAU + (m2, 33%) 16L x 1280D Wide-MHGAU upgraded with nanotb/395 asym23 softcap (SOFTCAP_MODE=1) + fixed SqrtRepo-ArgsLSE0 marginal_bias + logit_scale Split-A temp_cal + zero-compile Triton canon_sconv_triton kv_sconv. Shared V=32,768 CopyTikTok + DualSurface + 0.85..1.85 epoch-gated +extra/ cooled to 0 by t=0.76 + post-extra SWA/PEMA (t>=0.80) + Split-B hybrid linear+PoE _EnsembleM + Cause N2 forced = TMPDIR/JIT isolation. Verified: SM90 cubin 0 spills, SOFTCAP_MODE=4 & 1 exact parity, 2-rank DDP K=3 (--max_steps 3 & --max_steps 0 wall-clock), Split-A temp_cal, isolated python3 -I -B scorer (stateless=0.0, causal=0.0, beta_geo=0.0 & 0.45), 0 banned/dev/sys.modules hits."
+  "notes": "Group C [C][6h flagship <=21600s, budget.json={\"seconds\": 21600}] exp12 upgraded: Pure-Static K=3 Cross-Family Ensemble (1.26B total params): (m0, 34% wall ~7000s) 18L x 1024D x 3072I 1-pass Inkling2Mini (317.1M, matching #1 pure Inkling nanotb/399) with Orthonormal DCT-II Split-Band FA3 (inkling_attn_fourier.py, near=64, freqs=32, 0 SM90 spills) + full_attn_offset=3 ([L3,L9,L15]) + block_size=3 + tanh30_pre (SOFTCAP_MODE=4) + fixed SqrtRepo-ArgsLSE0 marginal_bias (learn_mb=0) + logit_scale Split-A temp_cal; (m1, 33%) 24L x 1024D Deep24-MHGAU (457.5M) + (m2, 33%) 16L x 1280D Wide-MHGAU (482.6M, period-4 window_schedule=2048,4096,8192,-1) with asym23 (SOFTCAP_MODE=1) + fixed SqrtRepo-ArgsLSE0 + logit_scale Split-A temp_cal + Triton canon_sconv_triton kv_sconv. Shared V=32,768 CopyTikTok + DualSurface + 0.36/0.18 epoch-gated (0.85..1.85) +extra/ cooled to 0 by t=0.76 + Sphere-SWA/PEMA (t>=0.80) + Split-B hybrid linear+PoE _EnsembleM + Cause N2 forced = TMPDIR/JIT isolation. Verified: exact python3 -I -B scorer import, Inkling2Mini causal diff=0.0, CLI K=3 specs, clean 21-file tar (182K), 0 banned/dev/sys.modules hits."
 }
