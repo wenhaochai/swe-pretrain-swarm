@@ -1,0 +1,4 @@
+{"dtype": "bf16", "n": 4096, "c": 256, "hd": 64, "non_nop": 393, "registers": 40, "stack": 0, "shared": 0}
+{"dtype": "bf16", "n": 32768, "c": 256, "hd": 64, "non_nop": 393, "registers": 40, "stack": 0, "shared": 0}
+{"dtype": "fp32", "n": 4096, "c": 256, "hd": 64, "non_nop": 439, "registers": 40, "stack": 0, "shared": 0}
+{"dtype": "fp32", "n": 32768, "c": 256, "hd": 64, "non_nop": 439, "registers": 40, "stack": 0, "shared": 0}

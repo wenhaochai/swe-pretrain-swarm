@@ -1,0 +1,3 @@
+{"unit_cases": 32, "exact_unit_elements": 239296}
+{"prod_n": 32768, "prod_c": 256, "exact_prod_dw_elements": 525312}
+{"trunk_dyn_sconv_bwd_calls": 4, "exact_trunk_elements": 177345}
