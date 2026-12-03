@@ -16,23 +16,34 @@ from torch._inductor.compile_fx import compile_fx
 from torch.autograd.graph import saved_tensors_hooks
 
 
-def scoped(budget, calls):
+def scoped(budget, calls, mode):
     def backend(gm, inputs):
         assert config.activation_memory_budget == 1.
         calls.append(budget)
         with config.patch(activation_memory_budget=budget):
-            return compile_fx(gm,inputs)
+            if mode=='inductor': return compile_fx(gm,inputs)
+            from torch._dynamo.backends.common import aot_autograd
+            from functools import partial
+            from torch._functorch.partitioners import min_cut_rematerialization_partition
+            from torch._functorch.aot_autograd import make_boxed_func
+            from torch._inductor.decomposition import select_decomp_table
+            def boxed(graph,_): return make_boxed_func(graph.forward)
+            return aot_autograd(fw_compiler=boxed,bw_compiler=boxed,
+                decompositions=select_decomp_table(),
+                partition_fn=partial(min_cut_rematerialization_partition,compiler='inductor'))(gm,inputs)
     return torch.compile(p.fn,backend=backend,dynamic=False,fullgraph=True)
 
 
 def main():
     torch.manual_seed(5657); torch.set_num_threads(1)
+    mode=sys.argv[1] if len(sys.argv)>1 else 'inductor'
+    assert mode in ('inductor','aot')
     xs = p.inputs(128,64,False); dy = torch.randn(128,64)
     key = lambda t: t.untyped_storage()._cdata
     by_budget = {}; baseline = None
     for order in [(1.,.75,.75,1.),(.75,1.,1.,.75)]:
         torch._dynamo.reset()  # keep disk caches; exercise reverse cold Dynamo order
-        calls=[]; compiled = {b:scoped(b,calls) for b in (1.,.75)}
+        calls=[]; compiled = {b:scoped(b,calls,mode) for b in (1.,.75)}
         for b in order:
             saves={}
             def pack(t):
