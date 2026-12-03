@@ -1,5 +1,5 @@
-Hypothesis: data_ref attention kernels can be made faster with EXACTLY the same math (group D). data_ref is v2 since 16:25 UTC (12L, nanotb/463 module = my d-inkling-attn + SPLIT_FAR + BIAS_MODE "hyb"); v3 = that module with the v2 band kernels (rolling dP carry, MASK_SPLIT, no REL select, independent tiles), in exp_kb3/sr72_attn_v3.py.
-Status: v3 == data_ref_v2 module == fp32 ref to <=6.4e-7 on CPU (35 cases: sliding/full+far, tile/hyb, knob grid, inference_mode both entry points). sm_90 ptxas: dq 32x32 0 spill in tile and hyb; 64x64 spills (hyb 128 B, tile 350-440 B).
-Last job: kb1 bench (job 2, exp_kb1.tar.gz sha 2e069897), still QUEUED at 17:29 UTC; it compares v2 vs data_ref v1's kernels (old 18L trunk) - still informative for tile choice since v1 ~ v2-base kernels.
-Next: when job 2 lands, post its numbers on 2270370, tune exp_kb3/train.py JOBS knobs, pack exp_kb3 and submit as job 3 (bench vs data_ref_v2: e2e + op sliding/full + CUDA equality). After that: production data_ref_v2 run with v3 swapped in.
-Parked: exp_dt1 data screen (handed to data track, issue 8f9cbc1); far-field seqused (no gather) idea for full layers (<1% of step).
+Hypothesis: v3 = data_ref_v2 attn module + v2 band kernels (rolling dP carry, MASK_SPLIT, indep tiles, no inference saves) is faster at the same math.
+Status: exp_kb3 CPU-exact (35 cases); v3 status posted on issue 2270370 (~17:35 UTC). /workspace/prod_v3 = data_ref v2 copy with v3 as inkling_attn_fused.py (unsubmitted, knobs TBD).
+Last job: 2 (exp_kb1, old v1 kernels bench), still QUEUED as of ~17:35 UTC; poll loop running.
+Next: job 2 lands -> post numbers on 2270370, tune exp_kb3/train.py JOBS, pack+submit exp_kb3 as job 3; then prod_v3 run with winning knobs -> sr-72/<slug> + attempt.json.
+Parked: exp_dt1; FA3 seqused far-field (no gathers, <1% est).
