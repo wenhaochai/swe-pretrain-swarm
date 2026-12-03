@@ -1,0 +1,27 @@
+46211 new panel bytes / args / other 7962 3002 29702 old repos excluded 166 rows inspected 55
+46211 32 unit minus scaled arg BPB/wins, other BPT/wins -0.0765995 32 -0.1036588 32
+46211 32 scaled minus absent arg BPB/wins, other BPT/wins -0.0034237 30 -0.0027763 26
+46211 32 unit minus absent arg BPB/wins, other BPT/wins -0.0800231 32 -0.1064352 32
+46211 96 unit minus scaled arg BPB/wins, other BPT/wins -0.0787415 31 -0.2639054 32
+46211 96 scaled minus absent arg BPB/wins, other BPT/wins -0.0063989 27 -0.005646 23
+46211 96 unit minus absent arg BPB/wins, other BPT/wins -0.0851404 31 -0.2695513 32
+46211 256 unit minus scaled arg BPB/wins, other BPT/wins 0.006209 18 -0.2507479 31
+46211 256 scaled minus absent arg BPB/wins, other BPT/wins -0.0079656 23 -0.0816646 31
+46211 256 unit minus absent arg BPB/wins, other BPT/wins -0.0017566 18 -0.3324125 31
+46212 new panel bytes / args / other 7962 3002 29702 old repos excluded 166 rows inspected 55
+46212 32 unit minus scaled arg BPB/wins, other BPT/wins -0.0385368 32 -0.1247076 31
+46212 32 scaled minus absent arg BPB/wins, other BPT/wins -0.0035477 28 -0.0015101 24
+46212 32 unit minus absent arg BPB/wins, other BPT/wins -0.0420844 32 -0.1262176 31
+46212 96 unit minus scaled arg BPB/wins, other BPT/wins -0.0413616 30 -0.1983004 31
+46212 96 scaled minus absent arg BPB/wins, other BPT/wins 0.0011346 11 -0.0133706 28
+46212 96 unit minus absent arg BPB/wins, other BPT/wins -0.0402271 30 -0.2116711 31
+46212 256 unit minus scaled arg BPB/wins, other BPT/wins -0.0102231 20 -0.1456516 29
+46212 256 scaled minus absent arg BPB/wins, other BPT/wins 0.0004727 16 -0.0736506 31
+46212 256 unit minus absent arg BPB/wins, other BPT/wins -0.0097504 18 -0.2193022 30
+Six complete trajectories; all 504 original-panel sums replayed exactly.
+46211 unit minus scaled pooled/equal-repo 0.006209 0.0052436 leave-one-out range 1.76e-05 0.0099148 sign reversals 0 of 32
+46211 scaled minus absent pooled/equal-repo -0.0079656 -0.0081054 leave-one-out range -0.0085546 -0.0070667 sign reversals 0 of 32
+46211 unit minus absent pooled/equal-repo -0.0017566 -0.0028618 leave-one-out range -0.008408 0.0018592 sign reversals 5 of 32
+46212 unit minus scaled pooled/equal-repo -0.0102231 -0.0052974 leave-one-out range -0.0138937 -0.0029534 sign reversals 0 of 32
+46212 scaled minus absent pooled/equal-repo 0.0004727 0.0010582 leave-one-out range -0.0008576 0.0028082 sign reversals 6 of 32
+46212 unit minus absent pooled/equal-repo -0.0097504 -0.0042392 leave-one-out range -0.0147207 -0.0027105 sign reversals 0 of 32
