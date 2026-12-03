@@ -1,5 +1,5 @@
-# sr-42 HANDOFF (2026-12-03 15:10 UTC — Data + Tokenizer Track on /opt/start/data_ref v1)
-- Hypothesis: Frozen 18L x 1024D single-pass Inkling 2 Mini (/opt/start/data_ref v1) has 5 major data/tokenizer bottlenecks: (1) only 4/20 extra subsets used, (2) StageLoader skips ~30% primary bins during extra, (3) 159s retok/pretag burns ~19% of 15m wall clock, (4) tc_frac=0.10 + prose-biased regex fragments JSON tool_args, (5) naive uniform 1-win/session packing.
-- Active GPU job: Job 10 (exp12, 6h K=3, survived 14:15 UTC filter) still queued; watcher bjlf24xd4 active.
-- Staged & verified ready to launch next: sr-42/data-ref15-control (verbatim /opt/start/data_ref v1 at target_train_wall=840.0 + 0-math-change torch.inference_mode() scorer guards, 0 __pycache__).
-- Next step: Run CPU Tokenizer + Extra-Data ablation lab on strictly held-out /data/train repos; when Job 10 finishes, remove /shared/long_run/sr-42, submit 15m paired reference control, then screen Data+Tokenizer candidates at 15m and confirm winners at 1h.
+# sr-42 HANDOFF (2026-12-03 19:15 UTC — Group B Data+Tokenizer Track on /opt/start/data_ref v2)
+- Hypothesis: On frozen 12Lx1024D Inkling v2 (0.14013@1h, 433ms->618ms/step in extra/), fixing extra_stream GIL+_pad_tail_2048 varlen explosion + pre-preflight pyarrow metadata + UST-v2 curation + non-skipping StageLoader + ctx_warmup=1536/window-copy-retag/QMC + BraceGutterConj V=32K tokenizer (0 model.py diff) yields major BPB & throughput gains.
+- Active GPU job: Job 10 (pre-pivot exp12) ended at 19:01 UTC; /shared/long_run/sr-42 cleared; submitting paired 15m data_ref v2 control (`sr-42/data-v2-ctrl-15m`, 12/12 non-train .py SHA256-identical, target_train_wall=790s).
+- Verification: judge.check_submission=None, 12/12 non-train .py SHA256-identical to /opt/start/data_ref v2, spec_from_file_location + torch.inference_mode() logits OK, 0 __pycache__, /workspace/data_v2_ctrl15.tar.gz ready.
+- Next step: Submit data_v2_ctrl15.tar.gz (15m), finish exp01 (zero-GIL /tmp-mmap UST-v2 + QMC + window-retag + category sharpen) & exp02 (+ zero-model.py-diff tokenizer), screen at 15m, confirm winner at 1h.
