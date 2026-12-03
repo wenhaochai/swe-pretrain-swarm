@@ -654,6 +654,50 @@ def _extract_repo_hash_str(s: str, user_start: int = 0) -> int:
     return _hash64_nonzero(c.most_common(1)[0][0].encode("utf-8"))
 
 
+_ISO_HOMO_2ND_BPE_PAT = (
+    r'[\r\n]+ *\p{N}{1,6}\t|'
+    r'(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*|'
+    r' ?(?:\\\\\\")+[^\s\\\p{L}\p{N}"]*|'
+    r' ?(?:\\\\["\'\\])+[^\s\\\p{L}\p{N}"]*| ?(?:\\["\'\\])+[^\s\\\p{L}\p{N}"]*|\\u[0-9a-fA-F]{4}|'
+    r'(?:\'s|\'t|\'re|\'ve|\'m|\'ll|\'d)|'
+    r'[^\r\n\t"\p{L}\p{N}\\]?\p{L}+|\p{N}{1,3}|'
+    r' ?[^\s\\\p{L}\p{N}]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
+)
+
+
+def _rfc8259_unescape_once(b: bytes):
+    """Exact partial inverse of `M.rfc8259_escape_bytes` for bidirectional conjugate completion."""
+    out = bytearray()
+    i, n = 0, len(b)
+    changed = False
+    while i < n:
+        ch = b[i]
+        if ch in (10, 13, 9, 34):
+            return None
+        if ch == 92:
+            if i + 1 >= n:
+                return None
+            nx = b[i + 1]
+            if nx == 92:
+                out.append(92)
+            elif nx == 34:
+                out.append(34)
+            elif nx == ord("n"):
+                out.append(10)
+            elif nx == ord("r"):
+                out.append(13)
+            elif nx == ord("t"):
+                out.append(9)
+            else:
+                return None
+            changed = True
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return bytes(out) if changed else None
+
+
 def fit_copy_tokenizer(
     src_toks,
     src_offs: np.ndarray,
@@ -661,19 +705,21 @@ def fit_copy_tokenizer(
     target_vocab: int,
     fit_docs: int,
     seed: int,
-    pat_str: str = M.ISO_HOMO_COPY_BPE_PAT,
+    pat_str: str = _ISO_HOMO_2ND_BPE_PAT,
     exclude_src_set=None,
     slice_toks: int = 4096,
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
     extra_gz_paths=None,
 ) -> M.CopyTikTok:
-    """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
+    """Fits a lossless 2nd-Order-Escape-Conjugate-Complete BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
     Pass 1 accepts <=1 slice per unique path-extracted repo hash; rejected duplicates go into `overflow`
     so remaining budget up to `max_mb` fills with zero extra decoding. Samples 95% post-system contiguous
-    `slice_toks` slices (5% prefixes) plus up to `tc_frac` raw `<tool_call>` spans.
+    `slice_toks` slices (5% prefixes) plus up to `tc_frac` special-stripped `<tool_call>` spans, then completes
+    exact-pretoken bidirectional 1st & 2nd-order RFC-8259 escape conjugates while preserving 100% of gutter merges.
     """
+    import regex as _regex
     from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, trainers
 
     excl = exclude_src_set or set()
@@ -825,9 +871,16 @@ def fit_copy_tokenizer(
         for j in range(0, len(sc), 4096):
             chunks.append(sc[j:j + 4096])
     for span in tc_spans:
-        chunks.append(span)
+        sc = span
+        for st in specials:
+            if st in sc:
+                sc = sc.replace(st, "\n")
+        chunks.append(sc)
 
     n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
+    conj_reserve = min(448, max(32, n_bpe // 64)) if n_bpe > 320 else 0
+    n_bpe_base = max(256, n_bpe - conj_reserve)
+
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
@@ -844,16 +897,72 @@ def fit_copy_tokenizer(
 
     u2b = _bytes_to_unicode()
     rt = json.loads(tok.to_str())
+    merges = rt["model"]["merges"]
     mergeable_ranks = {bytes([b]): b for b in range(256)}
     nxt = 256
-    for m in rt["model"]["merges"]:
-        if nxt >= n_bpe:
-            break
+    deferred_merges = []
+    for m in merges:
         a, b = m if isinstance(m, (list, tuple)) else m.split(" ")
         ab = bytes(u2b[c] for c in a) + bytes(u2b[c] for c in b)
-        if ab not in mergeable_ranks:
+        if ab in mergeable_ranks:
+            continue
+        if nxt < n_bpe_base or (nxt < n_bpe and M._RE_GUTTER_BYTES.match(ab) is not None):
             mergeable_ranks[ab] = nxt
             nxt += 1
+        elif len(deferred_merges) < conj_reserve + 64:
+            deferred_merges.append(ab)
+
+    if nxt < n_bpe:
+        pat_re = _regex.compile(pat_str)
+
+        def _is_single_pretoken(bs: bytes) -> bool:
+            if not bs or len(bs) > 64:
+                return False
+            try:
+                s_cand = bs.decode("utf-8")
+            except UnicodeDecodeError:
+                return False
+            ms = pat_re.findall(s_cand)
+            return len(ms) == 1 and ms[0] == s_cand
+
+        base_items = sorted(mergeable_ranks.items(), key=lambda kv: kv[1])
+        cands = []
+        seen_cand = set(mergeable_ranks.keys())
+        for b_seq, rnk in base_items:
+            if not b_seq or (M._RE_GUTTER_BYTES.match(b_seq) is not None):
+                continue
+            b_e1 = M.rfc8259_escape_bytes(b_seq)
+            if b_e1 != b_seq:
+                if b_e1 not in seen_cand and _is_single_pretoken(b_e1):
+                    cands.append((rnk, b_e1))
+                    seen_cand.add(b_e1)
+                b_e2 = M.rfc8259_escape_bytes(b_e1)
+                if b_e2 != b_e1 and b_e2 not in seen_cand and _is_single_pretoken(b_e2):
+                    cands.append((rnk + 10000, b_e2))
+                    seen_cand.add(b_e2)
+            b_u1 = _rfc8259_unescape_once(b_seq)
+            if b_u1 is not None:
+                if b_u1 not in seen_cand and _is_single_pretoken(b_u1):
+                    cands.append((rnk, b_u1))
+                    seen_cand.add(b_u1)
+                b_u2 = _rfc8259_unescape_once(b_u1)
+                if b_u2 is not None and b_u2 not in seen_cand and _is_single_pretoken(b_u2):
+                    cands.append((rnk, b_u2))
+                    seen_cand.add(b_u2)
+
+        cands.sort(key=lambda x: x[0])
+        for _, b_new in cands:
+            if nxt >= n_bpe:
+                break
+            mergeable_ranks[b_new] = nxt
+            nxt += 1
+
+        for ab in deferred_merges:
+            if nxt >= n_bpe:
+                break
+            if ab not in mergeable_ranks:
+                mergeable_ranks[ab] = nxt
+                nxt += 1
 
     special_map = {}
     for s in specials:
