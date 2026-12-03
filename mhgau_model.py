@@ -1,16 +1,11 @@
-"""Gen-10 Hopper SM90 Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + Inter-Layer Fused IsoCTW UGAU (`MHGAU`)
-+ `IsoHomoCopyTikTok` (`cat -n` Gutter-Absorbing RoPE Bijection & Homomorphic Escape Isolation)
-+ Bidirectional/Gutter-Transducer Conjugate Tables + DualSurface Compile-Away Factorization.
+"""Pure-Static Hopper SM90 Hybrid Copy-GAU + SwiGLU (`MHGAU`) + `IsoHomoCopyTikTok` + `DualSurface`.
 
-Lane: Group B Pure-Static Causal Trunk (`sr-35`).
-Builds-on:
-  - `nanotb-16/exp09-gen9-sm90-isoctw-ordfhrr-396ce-zero1-2ts` (Gen-9 inter-layer fused trunk, 396-CTA BF16 CE, ZeRO-1 MuonH)
-  - `nanotb-13/exp09-holoppmstar-atombridge-lexmix-isoctw-ugau` (Holo-PPM* + AtomBridge + LexMix-V GAU architecture)
-  - `sr-26/exp04-dualsurf-roweq-static-900s` (DualSurface + RowEq-AdamH pure-static trunk)
-  - `sr-54/static-piece-decode` (pre-decoded piece table fast-path in `CopyTikTok.decode`)
-
-Every layer in `MHGAU.layers` is strictly a single GAU-class block (`Spec §4`, `O = W_o(U * (A V))`),
-with zero standalone FFN/MLP sublayers and zero external cache predictors.
+Group B (Data efficiency & anti-memorization, `sr-26/exp04-dualsurf-roweq-static-900s`):
+  - Builds on `sr-30/exp01-abl-noptr-900s@e5315ca0` (pure-static 243.4M Hybrid Copy-GAU + SwiGLU at native 32K)
+    + `sr-54/codec-short-decode` (`short_decode`).
+  - Pure-static in-trunk causal attention only (`Rule 1` compliant).
+  - Supports compile-away `DualSurface` (`InSurface` + `SurfHead`) during training that folds bit-exactly
+    (`diff = 0.0`) into `embed.weight` and `lm_head.weight` before checkpoint save (`0.000 s` scoring overhead).
 """
 import base64
 import inspect
@@ -18,20 +13,18 @@ import json
 import math
 import os
 import re
-import sys
-
-_MODEL_DIR = os.path.dirname(os.path.abspath(__file__))
-if _MODEL_DIR not in sys.path:
-    sys.path.insert(0, _MODEL_DIR)
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+import lexical as LEX
+from short_decode import decode as _short_decode
 import triton_kernels as TK
 
 BOS_ID, EOS_ID = 128000, 128001
+SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>\n"
 
 # IsoHomoCopyTikTok:
 #   1. `[\r\n]+ *\p{N}{1,6}\t` collapses interior `cat -n` / `nl` line-number gutters (`\n    43\t`) into single tokens,
@@ -51,7 +44,6 @@ COPY_BPE_PAT = ISO_HOMO_COPY_BPE_PAT
 
 DEFAULT_TOKENIZER_PATHS = (
     "/data/tokenizer/tokenizer.json",
-    "/task/tokenizer/tokenizer.json",
 )
 
 CONFIG = dict(
@@ -76,7 +68,7 @@ CONFIG = dict(
     use_holo=True,
     use_lexmix_v=True,
     use_ssmax=False,
-    use_ptr_sink=False,
+    use_attn_sink=False,
     use_recency=True,
     use_lexsym_init=True,
     s_iso_init=0.25,
@@ -90,12 +82,15 @@ CONFIG = dict(
     rope_theta=1000000.0,
     eps=1e-5,
     seq_len=32768,
+    logit_softcap=False,
 )
 
+
+def apply_logit_softcap_(x: torch.Tensor) -> torch.Tensor:
+    """In-place asymmetric sigmoid logit softcap `[0, 23]`: `23 * sigmoid((x + 5) / 7.5)`."""
+    return x.add_(5.0).mul_(1.0 / 7.5).clamp_(-80.0, 80.0).sigmoid_().mul_(23.0)
+
 _FA3_CAPS = {}
-
-
-SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
 
 
 class CopyTikTok:
@@ -115,7 +110,7 @@ class CopyTikTok:
 
         self.pat_str = pat_str
         self.mergeable_ranks = mergeable_ranks
-        self.system_bodies = {str(k): int(v) for k, v in (system_bodies or {}).items()}
+        self.system_bodies = dict(system_bodies or {})
         self.special_tokens = dict(special_tokens)
         self.bos_id = int(bos_id)
         self.eos_id = int(eos_id)
@@ -156,11 +151,9 @@ class CopyTikTok:
         self.ps = ps
 
     def _split_system(self, text: str):
-        if not self.system_bodies:
-            return [], text
         bos = "<|begin_of_text|>"
         start = len(bos) if text.startswith(bos) else 0
-        if text.startswith(SYSTEM_HEADER, start):
+        if self.system_bodies and text.startswith(SYSTEM_HEADER, start):
             start_body = start + len(SYSTEM_HEADER)
             end = text.find("<|eot_id|>", start_body, start_body + 32780)
             if end >= 0:
@@ -172,6 +165,8 @@ class CopyTikTok:
 
     def encode(self, text: str) -> list:
         prefix, rest = self._split_system(text)
+        if not prefix:
+            return self._enc.encode(rest, allowed_special="all")
         return prefix + self._enc.encode(rest, allowed_special="all")
 
     def encode_batch(self, texts: list, num_threads: int = 4) -> list:
@@ -179,34 +174,11 @@ class CopyTikTok:
             return []
         if not self.system_bodies:
             return self._enc.encode_batch(texts, num_threads=max(1, int(num_threads)), allowed_special="all")
-        pref, rest = zip(*(self._split_system(t) for t in texts))
+        pref, rest = zip(*(self._split_system(text) for text in texts))
         tails = self._enc.encode_batch(list(rest), num_threads=max(1, int(num_threads)), allowed_special="all")
         return [p + t for p, t in zip(pref, tails)]
 
-    def decode(self, ids) -> str:
-        if type(ids) is list or type(ids) is tuple:
-            n = len(ids)
-            if n == 0:
-                return ""
-            if n == 1:
-                i0 = int(ids[0])
-                if 0 <= i0 < self.vocab_size:
-                    s0 = self.ps[i0]
-                    if s0 is not None:
-                        return s0
-                return self.pb[i0].decode("utf-8", errors="replace")
-            if n == 2:
-                i0 = int(ids[0])
-                i1 = int(ids[1])
-                if 0 <= i0 < self.vocab_size and 0 <= i1 < self.vocab_size:
-                    s0 = self.ps[i0]
-                    if s0 is not None:
-                        s1 = self.ps[i1]
-                        if s1 is not None:
-                            return s0 + s1
-                return (self.pb[i0] + self.pb[i1]).decode("utf-8", errors="replace")
-        pb = self.pb
-        return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
+    decode = _short_decode
 
     def token_to_id(self, s: str):
         if s in self.special_tokens:
@@ -240,8 +212,9 @@ class CopyTikTok:
             except UnicodeDecodeError:
                 continue
             end = pos + len(s)
-            for j in range(read, i + 1):
-                out[j] = (pos, end)
+            for j in range(read, i):
+                out[j] = (pos, pos)
+            out[i] = (pos, end)
             pos = end
             buf = b""
             read = i + 1
@@ -257,12 +230,12 @@ class CopyTikTok:
             ordered[idx] = base64.b64encode(b_seq).decode("ascii")
         payload = {
             "type": "copy_tiktok",
+            "system_bodies": self.system_bodies,
             "pat_str": self.pat_str,
             "vocab_size": self.vocab_size,
             "bos_id": self.bos_id,
             "eos_id": self.eos_id,
             "special_tokens": self.special_tokens,
-            "system_bodies": self.system_bodies,
             "tokens_b64": ordered,
         }
         tmp = path + f".tmp.{os.getpid()}"
@@ -278,14 +251,15 @@ class CopyTikTok:
         for idx, b64 in enumerate(d["tokens_b64"]):
             if b64 is not None:
                 mergeable_ranks[base64.b64decode(b64)] = idx
+        sys_b = d.get("system_bodies") or {}
         return cls(
             pat_str=d["pat_str"],
             mergeable_ranks=mergeable_ranks,
             special_tokens={k: int(v) for k, v in d["special_tokens"].items()},
+            system_bodies={k: int(v) for k, v in sys_b.items()},
             vocab_size=int(d["vocab_size"]),
             bos_id=int(d["bos_id"]),
             eos_id=int(d["eos_id"]),
-            system_bodies=d.get("system_bodies"),
         )
 
 
@@ -332,7 +306,7 @@ def build_transducer_conjugate_tables(tok, vocab_size: int):
     if not isinstance(tok, CopyTikTok):
         return phi_train, bij_lut, canon_lut, stats
 
-    specials_set = set(tok.special_tokens.values())
+    specials_set = set(tok.special_tokens.values()) | set(getattr(tok, "system_bodies", {}).values())
     mr = tok.mergeable_ranks
 
     # Pass 1: find all single-token RFC-8259 escape edges `u -> esc(u)`
@@ -444,7 +418,6 @@ def get_fa3_caps(H: int = 16, KV: int = 16, hd: int = 64):
         except Exception:
             if "HF_HOME" not in os.environ:
                 for cand in (
-                    "<root>/cache/huggingface",
                     "/root/.cache/huggingface",
                     "/tmp/huggingface",
                 ):
@@ -833,7 +806,7 @@ class MHGAULayer(nn.Module):
         self.use_ssmax = bool(c.get("use_ssmax", False)) and (self.window < 0)
         self.use_recency = bool(c.get("use_recency", False)) and (r_dim == 32)
         self.use_lexsym_init = bool(c.get("use_lexsym_init", False))
-        self.use_ptr_sink = bool(c.get("use_ptr_sink", False))
+        self.use_attn_sink = bool(c.get("use_attn_sink", False))
         self.use_ctw = bool(c.get("use_ctw_isocopy", False)) and (g_u == 2) and (H == KV)
         self.holo_gammas = tuple(float(x) for x in c.get("holo_gammas", (0.35, 0.65, 0.82)))
         self.atom_init = float(c.get("atom_init", 0.25))
@@ -880,7 +853,7 @@ class MHGAULayer(nn.Module):
             self.register_parameter("holo_scale_k", None)
             self.register_parameter("atom_q", None)
             self.register_parameter("atom_k", None)
-        if self.use_ptr_sink:
+        if self.use_attn_sink:
             self.k_sink = nn.Parameter(torch.zeros(EKV))
         else:
             self.register_parameter("k_sink", None)
@@ -932,7 +905,7 @@ class MHGAULayer(nn.Module):
         t[self.H // 4 :] = self.atom_init
         return t
 
-    def forward_pre_mlp(self, x, x0, skip, cos, sin, doc_keep, log_pos, sink_mask, cu_seqlens, max_seqlen: int):
+    def forward(self, x, x0, skip, cos, sin, doc_keep, log_pos, sink_mask, cu_seqlens, max_seqlen: int):
         u, v, q, k = _PRE(
             x, x0, skip,
             self.resid_scale, self.x0_scale, self.skip_scale, self.input_layernorm,
@@ -950,14 +923,8 @@ class MHGAULayer(nn.Module):
             self.post_gau_layernorm, self.KV, self.G_q, self.g_u, self.hd, self.eps,
             self.w_ctw0, self.b_ctw0, self.w_ctw1, self.b_ctw1, self.s_iso,
         )
-        h_mlp = rms_norm(x_mid, self.mlp_layernorm, self.eps) if self.mlp_dim > 0 else x_mid
-        return x_mid, h_mlp
-
-    def forward(self, x, x0, skip, cos, sin, doc_keep, log_pos, sink_mask, cu_seqlens, max_seqlen: int):
-        x_mid, h_mlp = self.forward_pre_mlp(
-            x, x0, skip, cos, sin, doc_keep, log_pos, sink_mask, cu_seqlens, max_seqlen
-        )
         if self.mlp_dim > 0:
+            h_mlp = rms_norm(x_mid, self.mlp_layernorm, self.eps)
             dt = h_mlp.dtype
             g = F.linear(h_mlp, self.w_gate.weight.to(dt))
             up = F.linear(h_mlp, self.w_up.weight.to(dt))
@@ -970,7 +937,7 @@ class MHGAULayer(nn.Module):
 class MHGAU(nn.Module):
     """Gen-10 Hopper SM90 Inter-Layer Fused Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW Hybrid Copy-GAU+SwiGLU."""
 
-    def __init__(self, c: dict):
+    def __init__(self, c: dict, init_weights: bool = True):
         super().__init__()
         self.c = dict(c)
         V, D = c["vocab"], c["hidden"]
@@ -979,70 +946,15 @@ class MHGAU(nn.Module):
         self.layers = nn.ModuleList([MHGAULayer(c, i) for i in range(c["layers"])])
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
-        self.head_bias = nn.Parameter(torch.zeros(V)) if bool(c.get("use_head_bias", False)) else None
         self.register_buffer("_const_one", torch.ones(1, dtype=torch.float32), persistent=False)
         self.register_buffer("_const_zero", torch.zeros(1, dtype=torch.float32), persistent=False)
+        self.register_buffer("surface_rows", None, persistent=False)
+        self.register_buffer("head_surface_rows", None, persistent=False)
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
-        self._emb_surf_owners = None
-        self._head_surf_owners = None
-        self.reset_parameters()
-
-    def set_surface_owners(self, emb_owners_4v=None, head_owners_4v=None):
-        """Enables compile-away 4-channel morphological DualSurface on embed and/or lm_head."""
-        dev = self.embed.weight.device
-        if emb_owners_4v is not None:
-            self._emb_surf_owners = torch.as_tensor(emb_owners_4v, dtype=torch.long, device=dev).contiguous()
-        else:
-            self._emb_surf_owners = None
-        if head_owners_4v is not None:
-            self._head_surf_owners = torch.as_tensor(head_owners_4v, dtype=torch.long, device=dev).contiguous()
-        else:
-            self._head_surf_owners = None
-
-    def effective_lm_head_weight(self, dtype=None):
-        W = self.lm_head.weight
-        if self._head_surf_owners is not None:
-            V, D = W.shape
-            d0 = D // 2
-            d1 = D // 4
-            d2 = D // 8
-            c1 = d0 + d1
-            c2 = c1 + d2
-            own = self._head_surf_owners
-            W = torch.cat((
-                W[:, :d0],
-                W[own[1], d0:c1],
-                W[own[2], c1:c2],
-                W[own[3], c2:D],
-            ), dim=-1)
-        return W.to(dtype) if dtype is not None else W
-
-    @torch.no_grad()
-    def fold_surface_weights_(self):
-        """Bit-exactly folds DualSurface owner tables into standard dense embed.weight & lm_head.weight (0.000s eval cost)."""
-        if self._emb_surf_owners is not None:
-            W = self.embed.weight.data
-            D = W.shape[1]
-            d0, d1, d2 = D // 2, D // 4, D // 8
-            c1, c2 = d0 + d1, d0 + d1 + d2
-            own = self._emb_surf_owners
-            W[:, d0:c1].copy_(W[own[1], d0:c1])
-            W[:, c1:c2].copy_(W[own[2], c1:c2])
-            W[:, c2:D].copy_(W[own[3], c2:D])
-            self._emb_surf_owners = None
-        if self._head_surf_owners is not None:
-            W = self.lm_head.weight.data
-            D = W.shape[1]
-            d0, d1, d2 = D // 2, D // 4, D // 8
-            c1, c2 = d0 + d1, d0 + d1 + d2
-            own = self._head_surf_owners
-            W[:, d0:c1].copy_(W[own[1], d0:c1])
-            W[:, c1:c2].copy_(W[own[2], c1:c2])
-            W[:, c2:D].copy_(W[own[3], c2:D])
-            self._head_surf_owners = None
-        self._ws_dirty = True
+        if init_weights:
+            self.reset_parameters()
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
@@ -1109,8 +1021,6 @@ class MHGAU(nn.Module):
         self.lm_head.weight.copy_(z / math.sqrt(D))
         self.emb_norm.fill_(1.0)
         self.norm.fill_(1.0)
-        if self.head_bias is not None:
-            self.head_bias.zero_()
 
         for blk in self.layers:
             for lin in (blk.w_u, blk.w_v, blk.w_q, blk.w_k, blk.w_o, blk.w_ve):
@@ -1181,29 +1091,11 @@ class MHGAU(nn.Module):
             log_pos = log_pos.reshape(-1)
         return dk_flat, log_pos, sink_global, sink_local
 
-    def finish_last_mlp(self, x_mid, h_mlp):
-        """Apply static final-layer SwiGLU + post_mlp_layernorm + final RMSNorm to `(x_mid, h_mlp)`."""
-        blk = self.layers[-1]
-        if blk.mlp_dim > 0:
-            dt = h_mlp.dtype
-            g = F.linear(h_mlp, blk.w_gate.weight.to(dt))
-            up = F.linear(h_mlp, blk.w_up.weight.to(dt))
-            act = (F.silu(g.float()) * up.float()).to(dt)
-            o_mlp = F.linear(act, blk.w_down.weight.to(dt))
-            x_out = x_mid + rms_norm(o_mlp, blk.post_mlp_layernorm, blk.eps)
-        else:
-            x_out = x_mid
-        return rms_norm(x_out, self.norm, self.c["eps"])
-
     def hidden(
         self, ids_flat, cos, sin, doc_keep, cu_seqlens, max_seqlen: int,
         log_pos=None, sink_local=None,
         bf16_layer_views=None, w_ve_all_leaf=None,
-        return_pre_last_mlp: bool = False,
-        neftune_eta: float = 0.0,
-        tok_drop_p: float = 0.0,
-        tok_drop_mask=None,
-        emb_drop_p: float = 0.0,
+        return_mid: bool = False,
     ):
         use_bf16 = (
             ids_flat.is_cuda
@@ -1211,39 +1103,15 @@ class MHGAU(nn.Module):
             or (TK._TRITON_CPU and TK._HAS_TRITON)
         )
         dt = torch.bfloat16 if use_bf16 else torch.float32
-        if self._emb_surf_owners is not None:
-            W_e = self.embed.weight
-            D_e = W_e.shape[1]
-            d0, d1, d2 = D_e // 2, D_e // 4, D_e // 8
-            c1, c2 = d0 + d1, d0 + d1 + d2
-            own = self._emb_surf_owners
-            raw = torch.cat((
-                F.embedding(ids_flat, W_e[:, :d0]),
-                F.embedding(own[1, ids_flat], W_e[:, d0:c1]),
-                F.embedding(own[2, ids_flat], W_e[:, c1:c2]),
-                F.embedding(own[3, ids_flat], W_e[:, c2:D_e]),
-            ), dim=-1).to(dt)
+        if self.surface_rows is not None and self.surface_rows.numel() > 0:
+            raw = LEX.embed(ids_flat, self.embed.weight, self.surface_rows).to(dt)
         else:
             raw = self.embed(ids_flat).to(dt)
-        if self.training:
-            if tok_drop_p > 0.0 and tok_drop_mask is not None:
-                # Copy-Safe Input Context Token Dropout (Bowman 2016 / Gal 2016):
-                # Drop only non-copy context tokens (cat in {0,2,3,4}), rescaling kept non-copy tokens by 1/(1-p).
-                drop = tok_drop_mask & (torch.rand((raw.shape[0],), device=raw.device) < tok_drop_p)
-                keep_nc = tok_drop_mask & (~drop)
-                inv_k = 1.0 / max(1e-4, 1.0 - tok_drop_p)
-                scale = torch.where(drop, 0.0, torch.where(keep_nc, inv_k, 1.0)).to(dt).unsqueeze(-1)
-                raw = raw * scale
-            if neftune_eta > 0.0:
-                # Length-Invariant NEFTune (Jain et al. ICLR 2024): uniform noise scaled to embedding RMS.
-                rms = raw.detach().float().pow(2).mean().add(1e-6).sqrt()
-                noise = (torch.rand_like(raw) * 2.0 - 1.0) * (neftune_eta * rms).to(dt)
-                raw = raw + noise
-            if emb_drop_p > 0.0:
-                raw = F.dropout(raw, p=float(emb_drop_p), training=True)
         dk_flat, lp_flat, sink_global, sink_loc = self._resolve_aux_masks(ids_flat, doc_keep, log_pos, sink_local)
 
         L = len(self.layers)
+        mid_idx = max(0, L // 2 - 1)
+        h_mid = None
         use_triton_fast = (
             L > 0
             and TK._use_triton(raw)
@@ -1352,10 +1220,10 @@ class MHGAU(nn.Module):
                         )
                         if i < n_enc and not skip_is_self:
                             skips.append(x)
+                        if return_mid and i == mid_idx:
+                            h_mid = x
                     else:
-                        if return_pre_last_mlp:
-                            return x_mid, h_mlp
-                        return TK._SwiGLUPostFinalNormFn.apply(
+                        h_final = TK._SwiGLUPostFinalNormFn.apply(
                             x_mid, h_mlp,
                             W_gu_l,
                             None if direct_leaf else blk.w_gate.weight,
@@ -1365,6 +1233,9 @@ class MHGAU(nn.Module):
                             blk.post_mlp_layernorm, self.norm,
                             direct_leaf, blk.eps,
                         )
+                        if return_mid:
+                            return h_final, (h_mid if h_mid is not None else h_final)
+                        return h_final
                 elif i < L - 1:
                     nxt = self.layers[i + 1]
                     if nxt.use_skip:
@@ -1393,14 +1264,19 @@ class MHGAU(nn.Module):
                     )
                     if i < n_enc and not skip_is_self:
                         skips.append(x)
+                    if return_mid and i == mid_idx:
+                        h_mid = x
                 else:
-                    return TK._GGPostFinalNormFn.apply(
+                    h_final = TK._GGPostFinalNormFn.apply(
                         x, proj, av, v, blk.diag_beta,
                         blk.w_ctw0, blk.b_ctw0, blk.w_ctw1, blk.b_ctw1, blk.s_iso,
                         W_o_l, None if direct_leaf else blk.w_o.weight,
                         blk.post_gau_layernorm, self.norm,
                         blk.H, blk.KV, blk.g_u, blk.use_ctw, direct_leaf, blk.eps,
                     )
+                    if return_mid:
+                        return h_final, (h_mid if h_mid is not None else h_final)
+                    return h_final
 
         x0 = rms_norm(raw, self.emb_norm, self.c["eps"])
         n_enc = L // 2
@@ -1409,12 +1285,15 @@ class MHGAU(nn.Module):
         for i, blk in enumerate(self.layers):
             sk = skips.pop() if (blk.use_skip and skips) else None
             sk_mask = sink_global if blk.window < 0 else sink_loc
-            if return_pre_last_mlp and i == L - 1:
-                return blk.forward_pre_mlp(x, x0, sk, cos, sin, dk_flat, lp_flat, sk_mask, cu_seqlens, max_seqlen)
             x = blk(x, x0, sk, cos, sin, dk_flat, lp_flat, sk_mask, cu_seqlens, max_seqlen)
             if i < n_enc:
                 skips.append(x)
-        return rms_norm(x, self.norm, self.c["eps"])
+            if return_mid and i == mid_idx:
+                h_mid = x
+        h_final = rms_norm(x, self.norm, self.c["eps"])
+        if return_mid:
+            return h_final, (h_mid if h_mid is not None else h_final)
+        return h_final
 
 
 def doc_boundaries_and_pos(ids_2d, eos_id: int = EOS_ID):
@@ -1472,8 +1351,9 @@ def doc_boundaries_and_pos_np(ids_2d: np.ndarray, eos_id: int = EOS_ID):
     return cu, max_len, pos_ids, doc_keep
 
 
+
 class _M:
-    """Pure static causal model wrapper for nanotb.score (strictly stateless)."""
+    """Stateless pure-static causal scorer wrapper (`Rule 1` compliant)."""
 
     def __init__(self, model: MHGAU, tok, device, context: int):
         self.model, self.tok, self.device = model, tok, device
@@ -1486,11 +1366,22 @@ class _M:
         cfg_eot = int(model.c.get("eot_id", -1))
         if cfg_eot >= 0:
             self.eot_id = cfg_eot
+        elif hasattr(tok, "token_to_id"):
+            tid = tok.token_to_id("<|eot_id|>")
+            self.eot_id = -1 if tid is None else int(tid)
         else:
-            t_eot = tok.token_to_id("<|eot_id|>")
-            self.eot_id = int(t_eot) if t_eot is not None else -1
-        self._W_cache = None
-        self._W_cache_dt = None
+            self.eot_id = -1
+        self._w_t_cache = None
+        self._mm_fp32_out = None
+        self.use_logit_softcap = bool(model.c.get("logit_softcap", False))
+
+    def _get_head_t(self, dtype: torch.dtype) -> torch.Tensor:
+        W = self.model.lm_head.weight
+        if self._w_t_cache is None or self._w_t_cache.dtype != dtype or self._w_t_cache.device != W.device:
+            if self.model.head_surface_rows is not None and self.model.head_surface_rows.numel() > 0:
+                W = LEX.compose_vocab(W, self.model.head_surface_rows)
+            self._w_t_cache = W.detach().to(dtype).t().contiguous()
+        return self._w_t_cache
 
     def tokenize(self, text: str):
         if self._is_custom:
@@ -1508,10 +1399,12 @@ class _M:
         return self.tok.decode(list(ids), skip_special_tokens=False)
 
     @torch.no_grad()
-    def logits(self, ids):
+    def logits(self, ids: torch.Tensor) -> torch.Tensor:
         ids = ids.to(self.device)
         B, T = ids.shape
         assert T <= self.context
+        if B * T == 0:
+            return torch.empty((B, T, int(self.model.c["vocab"])), dtype=torch.float32, device=self.device)
         cu, _, pos_ids, doc_keep = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
         cos = self._rope[0].index_select(0, pos_ids)
         sin = self._rope[1].index_select(0, pos_ids)
@@ -1522,37 +1415,220 @@ class _M:
             ids_flat, cos, sin, doc_keep, cu, max(1, T),
             log_pos=log_pos, sink_local=sink_local,
         )
-        if self._W_cache is None or self._W_cache_dt != h.dtype:
-            self._W_cache = self.model.effective_lm_head_weight(h.dtype).contiguous()
-            self._W_cache_dt = h.dtype
-        W = self._W_cache
-        hb = self.model.head_bias.float() if getattr(self.model, "head_bias", None) is not None else None
-        out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
+        W_t = self._get_head_t(h.dtype)
+        out = torch.empty((B * T, W_t.shape[1]), dtype=torch.float32, device=self.device)
+        if self._mm_fp32_out is None:
+            if h.is_cuda and h.dtype == torch.bfloat16:
+                try:
+                    torch.mm(h[:1], W_t, out=out[:1], out_dtype=torch.float32)
+                    self._mm_fp32_out = True
+                except Exception:
+                    self._mm_fp32_out = False
+            else:
+                self._mm_fp32_out = False
         for i in range(0, B * T, 4096):
-            lg = (h[i:i + 4096] @ W.t()).float()
-            if hb is not None:
-                lg = lg + hb
-            out[i:i + 4096] = lg
+            j = min(B * T, i + 4096)
+            if self._mm_fp32_out:
+                torch.mm(h[i:j], W_t, out=out[i:j], out_dtype=torch.float32)
+            else:
+                out[i:j] = (h[i:j] @ W_t).float()
+            if self.use_logit_softcap:
+                apply_logit_softcap_(out[i:j])
         return out.view(B, T, -1)
 
 
-def load(out_dir, device, tok=None):
-    device = torch.device(device)
-    cfg = json.load(open(os.path.join(out_dir, "config.json")))
-    model = MHGAU(cfg["model"]).to(device)
-    sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=device, weights_only=True)
-    model.load_state_dict(sd)
+class _Qwen3M:
+    """Stateless pure-static causal scorer wrapper for DeepQwen3KVsconvVE (`Rule 1` compliant)."""
+
+    def __init__(self, model, tok, device, context: int):
+        self.model, self.tok, self.device = model, tok, device
+        self.bos_id = None
+        self.eos_id = int(model.c.get("eos_id", EOS_ID))
+        self.context = int(context)
+        self._is_custom = isinstance(tok, CopyTikTok)
+        self._w_t_cache = None
+
+    def _get_head_t(self, dtype: torch.dtype) -> torch.Tensor:
+        W = self.model.lm_head.weight
+        if self._w_t_cache is None or self._w_t_cache.dtype != dtype or self._w_t_cache.device != W.device:
+            if self.model.head_surface_rows is not None and self.model.head_surface_rows.numel() > 0:
+                W = LEX.compose_vocab(W, self.model.head_surface_rows)
+            self._w_t_cache = W.detach().to(dtype).t().contiguous()
+        return self._w_t_cache
+
+    def tokenize(self, text: str):
+        if self._is_custom:
+            return self.tok.encode(text)
+        return self.tok.encode(text, add_special_tokens=False).ids
+
+    def token_offsets(self, text: str):
+        if self._is_custom:
+            return self.tok.token_offsets(text)
+        return self.tok.encode(text, add_special_tokens=False).offsets
+
+    def detokenize(self, ids):
+        if self._is_custom:
+            return self.tok.decode(ids)
+        return self.tok.decode(list(ids), skip_special_tokens=False)
+
+    @torch.no_grad()
+    def logits(self, ids: torch.Tensor) -> torch.Tensor:
+        from qwen3_ve import apply_logit_softcap
+        ids = ids.to(self.device)
+        B, T = ids.shape
+        assert T <= self.context
+        if B * T == 0:
+            return torch.empty((B, T, int(self.model.c["vocab"])), dtype=torch.float32, device=self.device)
+        cu, max_len, _, _ = doc_boundaries_and_pos(ids, eos_id=self.eos_id)
+        h = self.model.hidden(ids.reshape(-1), cu, max_seqlen=max(1, max_len))
+        W_t = self._get_head_t(h.dtype)
+        mode = self.model.c.get("logit_softcap", "none")
+        out = torch.empty((B * T, W_t.shape[1]), dtype=torch.float32, device=self.device)
+        for i in range(0, B * T, 4096):
+            j = min(B * T, i + 4096)
+            raw = (h[i:j] @ W_t).float()
+            out[i:j] = apply_logit_softcap(raw, mode)
+        return out.view(B, T, -1)
+
+
+class _EnsembleM:
+    """Pure-static calibrated probability ensemble (`log(sum_k w_k softmax(logits_k / T_k))`)."""
+
+    def __init__(self, members: list, weights: list, temps: list, tok, device, context: int, beta_geo: float = 0.0):
+        self.members = list(members)
+        w = np.asarray(weights, dtype=np.float64)
+        w = np.maximum(w, 1e-8)
+        w = w / w.sum()
+        self.weights = [float(x) for x in w]
+        self.log_weights = [math.log(float(x)) for x in w]
+        self.temps = [max(0.25, float(t)) for t in temps]
+        self.beta_geo = min(max(float(beta_geo), 0.0), 1.0)
+        self.tok = tok
+        self.device = device
+        self.bos_id = None
+        self.context = int(context)
+        self._is_custom = isinstance(tok, CopyTikTok)
+
+    def tokenize(self, text: str):
+        if self._is_custom:
+            return self.tok.encode(text)
+        return self.tok.encode(text, add_special_tokens=False).ids
+
+    def token_offsets(self, text: str):
+        if self._is_custom:
+            return self.tok.token_offsets(text)
+        return self.tok.encode(text, add_special_tokens=False).offsets
+
+    def detokenize(self, ids):
+        if self._is_custom:
+            return self.tok.decode(ids)
+        return self.tok.decode(list(ids), skip_special_tokens=False)
+
+    @torch.no_grad()
+    def logits(self, ids: torch.Tensor) -> torch.Tensor:
+        use_geo = self.beta_geo > 1e-7
+        if not use_geo:
+            acc = None
+            for m, lw, temp in zip(self.members, self.log_weights, self.temps):
+                lg = m.logits(ids).float()
+                if abs(temp - 1.0) > 1e-5:
+                    lg.div_(temp)
+                lse = torch.logsumexp(lg, dim=-1, keepdim=True)
+                lg.sub_(lse)
+                del lse
+                lg.add_(lw)
+                if acc is None:
+                    acc = lg
+                else:
+                    torch.logaddexp(acc, lg, out=acc)
+                    del lg
+            return acc
+
+        use_lin = self.beta_geo < 1.0 - 1e-7
+        acc_lin = None
+        acc_geo = None
+        for m, w, lw, temp in zip(self.members, self.weights, self.log_weights, self.temps):
+            if w <= 0.0:
+                continue
+            lg = m.logits(ids).float()
+            if abs(temp - 1.0) > 1e-5:
+                lg.div_(temp)
+            lse = torch.logsumexp(lg, dim=-1, keepdim=True)
+            lg.sub_(lse)
+            del lse
+            if use_lin:
+                lp_w = lg + lw
+                if acc_lin is None:
+                    acc_lin = lp_w
+                else:
+                    torch.logaddexp(acc_lin, lp_w, out=acc_lin)
+                    del lp_w
+            if acc_geo is None:
+                acc_geo = lg.mul_(w)
+            else:
+                acc_geo.add_(lg, alpha=w)
+                del lg
+        lp_geo = F.log_softmax(acc_geo, dim=-1)
+        del acc_geo
+        if not use_lin:
+            return lp_geo
+        acc_lin.add_(math.log(1.0 - self.beta_geo))
+        lp_geo.add_(math.log(self.beta_geo))
+        torch.logaddexp(acc_lin, lp_geo, out=acc_lin)
+        del lp_geo
+        return acc_lin
+
+
+def _load_single_member(mcfg: dict, ckpt_path: str, tok, device):
+    dev = torch.device(device)
+    arch = str(mcfg.get("arch", "mhgau")).lower()
+    sd = torch.load(ckpt_path, map_location=dev)
+    if arch == "qwen3_kvsconv_ve":
+        from qwen3_ve import DeepQwen3KVsconvVE
+        model = DeepQwen3KVsconvVE(mcfg).to(dev)
+        model.load_state_dict(sd)
+        model.prepare_bf16_eval()
+        model.eval()
+        return _Qwen3M(model, tok, dev, int(mcfg["seq_len"]))
+    with torch.device("meta"):
+        model = MHGAU(mcfg, init_weights=False)
+    for k, v in list(sd.items()):
+        if torch.is_tensor(v):
+            if v.is_floating_point():
+                if v.device != dev or v.dtype != torch.float32 or not v.is_contiguous():
+                    sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
+            elif v.device != dev or not v.is_contiguous():
+                sd[k] = v.to(device=dev).contiguous()
+    model.load_state_dict(sd, assign=True)
+    model._const_one = torch.ones(1, dtype=torch.float32, device=dev)
+    model._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
     model.eval()
-    if tok is None:
-        custom_path = os.path.join(out_dir, "custom_tok.json")
-        if not os.path.isfile(custom_path):
-            custom_path = os.path.join(os.path.dirname(os.path.abspath(out_dir)), "custom_tok.json")
-        if os.path.isfile(custom_path):
-            tok = CopyTikTok.load(custom_path)
-        else:
-            from tokenizers import Tokenizer
-            tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
-            tok = Tokenizer.from_file(tok_path)
-    return _M(model, tok, device, cfg["model"]["seq_len"])
+    return _M(model, tok, dev, int(mcfg["seq_len"]))
 
 
+def load(out_dir, device):
+    with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    custom_path = os.path.join(out_dir, "custom_tok.json")
+    if os.path.isfile(custom_path):
+        tok = CopyTikTok.load(custom_path)
+    else:
+        from tokenizers import Tokenizer
+        tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
+        tok = Tokenizer.from_file(tok_path)
+    members_cfg = cfg.get("members")
+    if members_cfg and len(members_cfg) >= 2:
+        loaded = []
+        weights = []
+        temps = []
+        ctx = int(cfg.get("context", members_cfg[0]["model"]["seq_len"]))
+        for mc in members_cfg:
+            loaded.append(_load_single_member(mc["model"], os.path.join(out_dir, mc["checkpoint"]), tok, device))
+            weights.append(float(mc.get("weight", 1.0)))
+            temps.append(float(mc.get("temperature", 1.0)))
+        beta_geo = float((cfg.get("ensemble") or {}).get("beta_geo", 0.0))
+        return _EnsembleM(loaded, weights, temps, tok, device, ctx, beta_geo=beta_geo)
+    if members_cfg and len(members_cfg) == 1:
+        mc = members_cfg[0]
+        return _load_single_member(mc["model"], os.path.join(out_dir, mc["checkpoint"]), tok, device)
+    return _load_single_member(cfg["model"], os.path.join(out_dir, "model.pt"), tok, device)

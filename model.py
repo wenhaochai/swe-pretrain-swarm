@@ -1,11 +1,18 @@
-"""Pure-Static Cross-Family Ensemble (`Inkling 2 Mini` + `MHGAU`, Group B `sr-35/exp17`).
+"""Pure-static cross-family ensemble loader (Inkling 2 Mini Wide-12L HoloDual+Fourier + MHGAU Softcap).
 
-Strictly causal, strictly stateless (`test_time_adaptation=false`), zero external cache/TTA modules.
-Loads sibling `inkling_model.py` and `mhgau_model.py` via `spec_from_file_location` (safe under `python3 -I`).
-Blends member distributions in exact probability space (`logsumexp(log(w_k) + log_softmax(logits_k * inv_tau_k))`)
-with optional strictly-causal post-blend static `id_inv_tau[ids[t]]` and static `eb_resbias`.
+Spec 8.2 strictly causal, strictly stateless inference (`test_time_adaptation = false`):
+  - Loads heterogeneous members (`arch = "inkling_wide12"` or `"mhgau_softcap"`) under a shared
+    `CopyTikTok` tokenizer (`custom_tok.json`).
+  - Blends member log-probabilities in memory-bounded chunks (`4096` tokens) using:
+      1. Per-member temperature `inv_tau_k = 1 / T_k` and simplex weights `w_k` (`sum w_k = 1`).
+      2. Pure-static Hybrid Linear + Product-of-Experts (`beta_geo in [0, 1]`):
+           lp_lin = logsumexp_k(log(w_k) + lp_k)
+           lp_geo = log_softmax(sum_k w_k * lp_k)
+           lp_hyb = logaddexp(log(1 - beta_geo) + lp_lin, log(beta_geo) + lp_geo)
+      3. Optional 2-fold OOF-gated post-blend strictly-causal per-input-token temperature
+         `id_inv_tau[ids[t]]` and static unigram residual bias `eb_resbias`.
+  - Never touches `sys.modules[__name__]` (N6 isolated `spec_from_file_location` safe).
 """
-import importlib.util
 import json
 import math
 import os
@@ -15,61 +22,85 @@ import torch
 import torch.nn.functional as F
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-if _HERE not in sys.path:
+if _HERE and _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-_MOD_CACHE = {}
+import inkling_model as IM
+import mhgau_model as MM
+
+CopyTikTok = IM.CopyTikTok
+resolve_tokenizer_path = IM.resolve_tokenizer_path
 
 
-def _load_sibling(name: str):
-    if name in _MOD_CACHE:
-        return _MOD_CACHE[name]
-    path = os.path.join(_HERE, f"{name}.py")
-    spec = importlib.util.spec_from_file_location(f"_exp17_{name}", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    _MOD_CACHE[name] = mod
-    return mod
+def _load_member(spec: dict, out_dir: str, tok, device: torch.device):
+    arch = str(spec.get("arch", "mhgau_softcap")).lower()
+    subdir = spec.get("subdir")
+    ckpt_rel = spec.get("checkpoint")
+    if subdir:
+        mdir = os.path.join(out_dir, subdir)
+        cfg_path = os.path.join(mdir, "config.json")
+        ckpt_path = os.path.join(mdir, "model.pt")
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            mcfg = json.load(f)
+        model_cfg = mcfg["model"] if "model" in mcfg else mcfg
+    else:
+        ckpt_path = os.path.join(out_dir, ckpt_rel)
+        model_cfg = spec["model"]
+
+    if arch in ("inkling_wide12", "inkling", "inkling_2_mini"):
+        with torch.device("meta"):
+            model = IM.Inkling2Mini(model_cfg)
+        sd = torch.load(ckpt_path, map_location=device, weights_only=True)
+        for k, v in list(sd.items()):
+            if torch.is_tensor(v) and (v.device != device or v.dtype != torch.float32 or not v.is_contiguous()):
+                sd[k] = v.to(device=device, dtype=torch.float32).contiguous()
+        model.load_state_dict(sd, strict=True, assign=True)
+        if device.type == "cuda":
+            model.prepare_cuda_eval()
+        model.eval()
+        return IM._M(model, tok, device, int(model_cfg["seq_len"]))
+    return MM._load_single_member(model_cfg, ckpt_path, tok, device)
 
 
 class _EnsembleM:
-    """Strictly causal, strictly stateless cross-family probability-mixture ensemble."""
+    """Pure-static strictly causal, strictly stateless cross-family ensemble."""
 
     def __init__(
         self,
-        members,
-        weights,
-        member_inv_taus,
+        members: list,
+        weights: list,
+        inv_taus: list,
         tok,
-        device,
+        device: torch.device,
         context: int,
-        eb_resbias=None,
-        id_inv_tau=None,
-        blend_inv_tau: float = 1.0,
+        beta_geo: float = 0.0,
+        id_inv_tau: torch.Tensor = None,
+        eb_resbias: torch.Tensor = None,
+        chunk: int = 4096,
     ):
         self.members = list(members)
+        K = len(self.members)
+        assert K >= 1
+        w = [max(1e-8, float(x)) for x in weights]
+        s = sum(w)
+        self.weights = [x / s for x in w]
+        self.log_weights = [math.log(x) for x in self.weights]
+        self.inv_taus = [max(0.1, float(x)) for x in inv_taus]
+        self.beta_geo = min(max(float(beta_geo), 0.0), 1.0)
         self.tok = tok
         self.device = torch.device(device)
-        self.context = int(context)
         self.bos_id = None
-        self.eos_id = int(getattr(self.members[0], "eos_id", 128001))
-        self._is_custom = hasattr(tok, "token_offsets")
-
-        w = [max(1e-6, float(x)) for x in weights]
-        w_sum = sum(w)
-        self.weights = [x / w_sum for x in w]
-        self.log_weights = [math.log(x) for x in self.weights]
-        self.member_inv_taus = [float(t) for t in member_inv_taus]
-        self.blend_inv_tau = float(blend_inv_tau)
-
-        self.eb_resbias = (
-            torch.as_tensor(eb_resbias, dtype=torch.float32, device=self.device).contiguous()
-            if eb_resbias is not None
+        self.context = int(context)
+        self._is_custom = isinstance(tok, CopyTikTok)
+        self.chunk = max(256, int(chunk))
+        self.id_inv_tau = (
+            id_inv_tau.to(device=self.device, dtype=torch.float32).contiguous()
+            if id_inv_tau is not None
             else None
         )
-        self.id_inv_tau = (
-            torch.as_tensor(id_inv_tau, dtype=torch.float32, device=self.device).contiguous()
-            if id_inv_tau is not None
+        self.eb_resbias = (
+            eb_resbias.to(device=self.device, dtype=torch.float32).contiguous()
+            if eb_resbias is not None
             else None
         )
 
@@ -89,106 +120,136 @@ class _EnsembleM:
         return self.tok.decode(list(ids), skip_special_tokens=False)
 
     @torch.no_grad()
-    def logits(self, ids):
-        ids_dev = ids.to(self.device, dtype=torch.long)
-        B, T = ids_dev.shape
-        assert T <= self.context, f"Sequence length {T} exceeds context {self.context}"
-        N = B * T
-        log_mix = None
-        chunk = 4096
+    def _member_logits_2d(self, m, ids_2d: torch.Tensor) -> torch.Tensor:
+        out = m.logits(ids_2d)
+        if out.dim() == 3:
+            out = out[0]
+        return out
 
-        for m, lw, inv_tau in zip(self.members, self.log_weights, self.member_inv_taus):
-            lg = m.logits(ids_dev).reshape(N, -1)
-            V = lg.shape[-1]
-            if log_mix is None:
-                log_mix = torch.empty((N, V), dtype=torch.float32, device=self.device)
-                for i in range(0, N, chunk):
-                    c = lg[i : i + chunk].float()
-                    if inv_tau != 1.0:
-                        c = c * inv_tau
-                    log_mix[i : i + chunk] = F.log_softmax(c, dim=-1) + lw
+    @torch.no_grad()
+    def logits(self, ids: torch.Tensor) -> torch.Tensor:
+        squeeze = ids.dim() == 1
+        ids_2d = ids.unsqueeze(0) if squeeze else ids
+        B, T = ids_2d.shape
+        if B != 1:
+            outs = [self.logits(ids_2d[b : b + 1]) for b in range(B)]
+            return torch.cat(outs, dim=0)
+
+        ids_dev = ids_2d.to(self.device)
+        K = len(self.members)
+        raw_list = [self._member_logits_2d(m, ids_dev) for m in self.members]
+        V = int(raw_list[0].shape[-1])
+        out = torch.empty((T, V), device=self.device, dtype=torch.float32)
+
+        use_geo = (K >= 2) and (self.beta_geo > 1e-7)
+        use_lin = (not use_geo) or (self.beta_geo < 1.0 - 1e-7)
+        log_1mb = math.log(max(1e-12, 1.0 - self.beta_geo)) if (use_geo and use_lin) else 0.0
+        log_b = math.log(max(1e-12, self.beta_geo)) if (use_geo and use_lin) else 0.0
+        ids_1d = ids_dev[0]
+
+        for i in range(0, T, self.chunk):
+            j = min(T, i + self.chunk)
+            acc_lin = None
+            acc_geo = None
+            for k in range(K):
+                lg = raw_list[k][i:j].float()
+                it = self.inv_taus[k]
+                if abs(it - 1.0) > 1e-6:
+                    lg.mul_(it)
+                lse = torch.logsumexp(lg, dim=-1, keepdim=True)
+                lg.sub_(lse)
+                del lse
+                if use_lin:
+                    lp_w = lg + self.log_weights[k]
+                    if acc_lin is None:
+                        acc_lin = lp_w
+                    else:
+                        torch.logaddexp(acc_lin, lp_w, out=acc_lin)
+                        del lp_w
+                if use_geo:
+                    if acc_geo is None:
+                        acc_geo = lg.mul_(self.weights[k])
+                    else:
+                        acc_geo.add_(lg, alpha=self.weights[k])
+                        del lg
+                else:
+                    del lg
+
+            if use_geo:
+                lp_geo = F.log_softmax(acc_geo, dim=-1)
+                del acc_geo
+                if use_lin:
+                    acc_lin.add_(log_1mb)
+                    lp_geo.add_(log_b)
+                    torch.logaddexp(acc_lin, lp_geo, out=acc_lin)
+                    del lp_geo
+                    blend = acc_lin
+                else:
+                    blend = lp_geo
             else:
-                for i in range(0, N, chunk):
-                    c = lg[i : i + chunk].float()
-                    if inv_tau != 1.0:
-                        c = c * inv_tau
-                    lp = F.log_softmax(c, dim=-1) + lw
-                    log_mix[i : i + chunk] = torch.logaddexp(log_mix[i : i + chunk], lp)
-            del lg
+                blend = acc_lin
 
-        if self.blend_inv_tau != 1.0 or self.id_inv_tau is not None or self.eb_resbias is not None:
-            ids_flat = ids_dev.reshape(N)
-            for i in range(0, N, chunk):
-                c = log_mix[i : i + chunk]
-                if self.blend_inv_tau != 1.0:
-                    c = c * self.blend_inv_tau
-                if self.id_inv_tau is not None:
-                    s = self.id_inv_tau.index_select(0, ids_flat[i : i + chunk]).unsqueeze(-1)
-                    c = c * s
-                if self.eb_resbias is not None:
-                    c = c + self.eb_resbias
-                log_mix[i : i + chunk] = c
+            if self.id_inv_tau is not None:
+                tok_i = ids_1d[i:j].clamp(0, self.id_inv_tau.numel() - 1)
+                blend.mul_(self.id_inv_tau.index_select(0, tok_i).unsqueeze(-1))
+            if self.eb_resbias is not None:
+                blend.add_(self.eb_resbias.unsqueeze(0))
+            out[i:j] = blend
+            del blend
 
-        return log_mix.view(B, T, -1)
+        del raw_list
+        return out if squeeze else out.unsqueeze(0)
 
 
 def load(out_dir: str, device):
     dev = torch.device(device)
     with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
         cfg = json.load(f)
-
-    ink_mod = _load_sibling("inkling_model")
-    if not bool(cfg.get("ensemble", False)):
-        arch = cfg.get("arch", "inkling")
-        if arch == "mhgau":
-            return _load_sibling("mhgau_model").load(out_dir, dev)
-        return ink_mod.load(out_dir, dev)
-
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
-        tok = ink_mod.CopyTikTok.load(custom_path)
+        tok = CopyTikTok.load(custom_path)
     else:
         from tokenizers import Tokenizer
-        tok_path = ink_mod.resolve_tokenizer_path(
-            os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", "")
-        )
+        tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
         tok = Tokenizer.from_file(tok_path)
 
-    mhgau_mod = None
-    members = []
-    weights = []
-    inv_taus = []
-    for spec in cfg["members"]:
-        arch = str(spec["arch"])
-        mdir = os.path.join(out_dir, spec["subdir"])
-        if arch == "inkling":
-            m = ink_mod.load(mdir, dev, tok=tok)
-        elif arch == "mhgau":
-            if mhgau_mod is None:
-                mhgau_mod = _load_sibling("mhgau_model")
-            m = mhgau_mod.load(mdir, dev, tok=tok)
-        else:
-            raise ValueError(f"Unknown member arch: {arch}")
-        members.append(m)
-        weights.append(float(spec.get("weight", 1.0)))
-        inv_taus.append(float(spec.get("inv_tau", 1.0)))
+    members_cfg = cfg.get("members")
+    if not members_cfg:
+        arch = str((cfg.get("model") or {}).get("arch", "mhgau_softcap")).lower()
+        if arch in ("inkling_wide12", "inkling", "inkling_2_mini"):
+            return IM.load(out_dir, dev)
+        return MM.load(out_dir, dev)
 
-    eb_resbias = None
+    loaded = [_load_member(mc, out_dir, tok, dev) for mc in members_cfg]
+    ens = cfg.get("ensemble") or {}
+    weights = ens.get("weights") or [float(mc.get("weight", 1.0)) for mc in members_cfg]
+    if "inv_taus" in ens:
+        inv_taus = [float(x) for x in ens["inv_taus"]]
+    elif "temps" in ens:
+        inv_taus = [1.0 / max(0.1, float(x)) for x in ens["temps"]]
+    else:
+        inv_taus = [1.0 / max(0.1, float(mc.get("temperature", 1.0))) for mc in members_cfg]
+    beta_geo = float(ens.get("beta_geo", 0.0))
+    ctx = int(cfg.get("context", min(int(m.context) for m in loaded)))
+
     id_inv_tau = None
+    eb_resbias = None
     cal_path = os.path.join(out_dir, "cal.pt")
     if os.path.isfile(cal_path):
         cal = torch.load(cal_path, map_location=dev, weights_only=True)
-        eb_resbias = cal.get("eb_resbias")
-        id_inv_tau = cal.get("id_inv_tau")
+        if "id_inv_tau" in cal and cal["id_inv_tau"] is not None:
+            id_inv_tau = cal["id_inv_tau"]
+        if "eb_resbias" in cal and cal["eb_resbias"] is not None:
+            eb_resbias = cal["eb_resbias"]
 
     return _EnsembleM(
-        members=members,
+        loaded,
         weights=weights,
-        member_inv_taus=inv_taus,
+        inv_taus=inv_taus,
         tok=tok,
         device=dev,
-        context=int(cfg.get("context", members[0].context)),
-        eb_resbias=eb_resbias,
+        context=ctx,
+        beta_geo=beta_geo,
         id_inv_tau=id_inv_tau,
-        blend_inv_tau=float(cfg.get("blend_inv_tau", 1.0)),
+        eb_resbias=eb_resbias,
     )

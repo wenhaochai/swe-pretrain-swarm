@@ -1,19 +1,23 @@
-"""8x ZeRO-1 Canonical-Bucket PE-NorMuonH + RowEq-AdamH + DualSurface + Power-EMA + Sphere-SWA for Inkling 2 Mini.
+"""8x ZeRO-1 Hopper SM90 Optimizer Engine (`ShardedInklingMuonH`) for Scaled `Inkling 2 Mini` + `DualSurface` + `Power-EMA`/`SWA`.
 
-Adapts `ref_inkling/optim_zero1.py` (`ShardedInklingMuonH`) with the full `exp10c_60m` Group B optimizer & averaging stack:
-  1. Canonical `(min(r, c), max(r, c))` shape-bucketed FP32 ZeRO-1 True-Axis PolarExpress NorMuonH across all 168 2D
-     matrices in `Inkling2Mini.layers` (`reduce_scatter_tensor` + compiled PolarExpress + async BF16 `all_gather`).
-  2. 8x ZeRO-1 Sharded `lm_head` Global-Frobenius `RowEq-AdamH` (`head_row_eq` radial restoring force on token-private
-     `:D//2` slice) + `DualSurface` channel-owner weight/grad masks (`set_surface_owner_masks`).
-  3. Zero-copy flat `[embed, non_2d]` gradient buffer (`adam_flat_buf`) with 2-slice global norm clip + `AdamC`
-     `lr_frac`-scaled decoupled `emb_wd` + cooldown `beta2` ramp (`cooldown_b2`, `cooldown_muon_b2`).
-  4. Zero-communication ZeRO-1 shard-local FP32 Multi-Horizon `Sphere-SWA` (`wide`, `mid`, `tight`), convex blends
-     (`sync_swa_blend_to_model`), and EDM2 `Power-EMA` (`update_pema`), with `gloo`-safe collectives for CPU DDP tests.
+Follows the `10:00 UTC` campaign measurement (norm-preserving `MuonH` + linear WSD, zero `AIR` or `MuonC`):
+  1. Canonical `(min(r, c), max(r, c))` ZeRO-1 True-Axis PolarExpress-NorMuonH across all 2D `model.layers` matrices
+     (`6` canonical buckets for `D=1024, I=3072, H=16, KV=4, hd=64, d_rel=16, rel_ext=1024, rank=32`), with exact
+     FP32 `reduce_scatter_tensor(..., op=AVG)` before PolarExpress and async BF16 `all_gather_into_tensor` copied
+     in-place into FP32 `nn.Parameter` leaves (zero `torch.compile` dtype-change recompilations).
+  2. 8x ZeRO-1 Sharded `lm_head` Global-Frobenius `AdamH` (`[4096, 1024]`/rank, L2-resident on H100) + `RowEq-AdamH`
+     radial equilibrium on the token-private slice `:D/2` + `DualSurface` `fold_surface_rows_` into `self.head_act`.
+  3. Zero-Copy Flat `adam_flat_buf` (`p.grad = flat_view`) + Contiguous `(embed, non_2d_trunk, head_bias)` Global Norm
+     Clip + Fused `AdamW` (`wd_emb=0.04` on `embed.weight`, `0.0` on 1D/3D trunk params, `head_bias_wd` on `lm_head.bias`).
+  4. Zero-Collective ZeRO-1 Sharded `Power-EMA` (`pema_update`) + `Frobenius-Sphere SWA` (`swa_update`) + OOS-gated
+     spherical chord projection (`sync_avg_to_model`, `restore_live_model`).
 """
 import math
 import os
 import torch
 import torch.distributed as dist
+
+import lexical as LEX
 
 PE_COEFFS = (
     (8.156554524902461, -22.48329292557795, 15.878769915207462),
@@ -22,13 +26,6 @@ PE_COEFFS = (
     (3.285753657755655, -2.3681294933425376, 0.46449024233003106),
     (2.3465413258596377, -1.7097828382687081, 0.42323551169305323),
 )
-
-
-def _all_gather_into(dst: torch.Tensor, src: torch.Tensor, world: int, is_gloo: bool, async_op: bool = False):
-    if is_gloo:
-        dist.all_gather(list(dst.chunk(world, dim=0)), src)
-        return None
-    return dist.all_gather_into_tensor(dst, src, async_op=async_op)
 
 
 def polar_express_fp32(G: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
@@ -49,7 +46,7 @@ def norm_preserving(P: torch.Tensor, U: torch.Tensor, lr: torch.Tensor) -> torch
 
 
 def _muon_shard_step_row(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, act_dtype: torch.dtype):
-    """True-Axis NorMuonH shard step for d_out >= d_in (`v_dim = -1`) with horizon-invariant `v_alpha`."""
+    """True-Axis NorMuonH shard step for square/row-canonical buckets (`v_dim = -1`)."""
     g_sh = g_raw_sh.float() * clip_coef
     buf_sh.mul_(mom).add_(g_sh)
     U_sh = g_sh + mom * buf_sh
@@ -64,7 +61,7 @@ def _muon_shard_step_row(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v
 
 
 def _muon_shard_step_col(P_sh, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, act_dtype: torch.dtype):
-    """True-Axis NorMuonH shard step for d_out < d_in (`v_dim = -2`) with horizon-invariant `v_alpha`."""
+    """True-Axis NorMuonH shard step for rectangular `r < c` canonical buckets (`v_dim = -2`)."""
     g_sh = g_raw_sh.float() * clip_coef
     buf_sh.mul_(mom).add_(g_sh)
     U_sh = g_sh + mom * buf_sh
@@ -82,7 +79,8 @@ def _adamh_sharded_part1(
     W_sh, g_sh, mu_sh, nu_sh, clip_coef, b1: float, one_m_b2_t, bc1, bc2, eps: float,
     row_eq_scale: float = 0.0, r0_priv: float = 1.0, s_eq: int = 0, valid_mask=None,
 ):
-    """Fused sharded AdamH part 1 with optional RowEq-AdamH radial restoring force on token-private `:s_eq`."""
+    """Fused sharded AdamH part 1: updates local `(mu, nu)`, applies optional RowEq-AdamH radial restoring
+    term on token-private slice `:s_eq`, and computes 3 FP64 Frobenius inner products."""
     gf = g_sh.float() * clip_coef
     mu_sh.lerp_(gf, 1.0 - b1)
     nu_sh.lerp_(gf * gf, one_m_b2_t)
@@ -133,8 +131,15 @@ def compile_optim_helpers(**kw):
 enable_compiled_helpers = compile_optim_helpers
 
 
+def _all_gather_rows(dst: torch.Tensor, src: torch.Tensor, world: int, is_gloo: bool):
+    if is_gloo:
+        dist.all_gather(list(dst.chunk(world, dim=0)), src.contiguous())
+    else:
+        dist.all_gather_into_tensor(dst, src.contiguous())
+
+
 class ShardedInklingMuonH:
-    """8x ZeRO-1 Canonical-Bucket PE-NorMuonH + Sharded `lm_head` RowEq-AdamH + DualSurface + Power-EMA + Sphere-SWA."""
+    """8x ZeRO-1 Canonical-Bucket PE-NorMuonH + Sharded `lm_head` RowEq-AdamH + Flat AdamW + Sharded PEMA/SWA."""
 
     def __init__(
         self,
@@ -146,29 +151,27 @@ class ShardedInklingMuonH:
         beta2: float = 0.98,
         muon_beta2: float = 0.95,
         horizon_b2: bool = True,
-        eps: float = 1e-8,
+        eps: float = 1e-20,
         max_grad_norm: float = 1.0,
-        mom_warm_steps: int = 150,
-        emb_wd: float = 0.0,
-        adamc_wd: bool = True,
-        cooldown_b2: float = 0.0,
-        cooldown_muon_b2: float = 0.0,
+        mom_warm_steps: int = 200,
         head_row_eq: float = 0.0,
+        head_bias_lr_scale: float = 1.0,
+        head_bias_wd: float = 1.0,
+        wd_emb: float = 0.04,
+        emb_wd=None,
+        fast_adam_lr_scale: float = 3.0,
     ):
         self.model = model
-        self.emb_wd = float(emb_wd)
-        self.adamc_wd = bool(adamc_wd)
-        self.cooldown_b2 = float(cooldown_b2)
-        self.cooldown_muon_b2 = float(cooldown_muon_b2)
-        self.head_row_eq = max(0.0, float(head_row_eq))
-        self._emb_owner_mask = None
-        self._head_owner_mask_sh = None
         self.rank, self.world = int(rank), int(world)
         self.m_target = float(momentum)
         self.b1, self.b2, self.eps, self.mgn = float(beta1), float(beta2), float(eps), float(max_grad_norm)
         self.muon_b2 = float(muon_beta2)
         self.horizon_b2 = bool(horizon_b2)
         self.mom_warm_steps = int(mom_warm_steps)
+        self.head_row_eq = max(0.0, float(head_row_eq))
+        self.wd_emb = max(0.0, float(wd_emb if emb_wd is None else emb_wd))
+        self.bf16_layer_views = None
+        self.w_ve_all_leaf = None
         dev = model.embed.weight.device
         self.dev = dev
         self.act_dtype = (
@@ -177,14 +180,8 @@ class ShardedInklingMuonH:
             else torch.float32
         )
 
-        # All 2D matrices inside `model.layers` (+ optional `hydra_mem.proj.weight`); transpose tall `r > c` into `(c, r)`
-        hydra_mod = getattr(model, "hydra_mem", None)
-        hydra_proj_params = [hydra_mod.proj.weight] if hydra_mod is not None else []
-        hydra_emb_params = [t.weight for t in hydra_mod.tables] if hydra_mod is not None else []
-        self.muon_params = (
-            [p for blk in model.layers for _, p in blk.named_parameters() if p.ndim == 2]
-            + hydra_proj_params
-        )
+        # Collect all 2D matrices inside `model.layers` in deterministic module order; transpose tall `r > c` into `(c, r)`
+        self.muon_params = [p for blk in model.layers for _, p in blk.named_parameters() if p.ndim == 2]
         self.is_transposed = [bool(p.shape[0] > p.shape[1]) for p in self.muon_params]
 
         self.groups = {}
@@ -241,12 +238,7 @@ class ShardedInklingMuonH:
                 self._param_copy_dsts.append(self.muon_params[oi].data)
                 self._param_copy_srcs.append(w_tot[pos].t() if self.is_transposed[oi] else w_tot[pos])
 
-        # Compatibility stubs for train.py helpers expecting MHGAU optimizer attributes
-        self.bf16_layer_views = None
-        self.w_ve_all_leaf = None
-        self.leaf_records = []
-
-        # 8x ZeRO-1 Sharded `lm_head` Global-Frobenius RowEq-AdamH (`[4096, 1024]`/rank)
+        # 8x ZeRO-1 Sharded `lm_head` Global-Frobenius AdamH + DualSurface `head_surface_rows` + RowEq-AdamH
         self.head = model.lm_head.weight
         V, D = self.head.shape
         self.head_vocab = V
@@ -257,13 +249,17 @@ class ShardedInklingMuonH:
         self.head_valid_rows = max(0, self.head_r1 - self.head_r0)
         self.head_has_pad = (self.head_vocab_pad != V)
 
+        hsr = getattr(model, "head_surface_rows", None)
+        if hsr is not None and hsr.numel() > 0:
+            self.head_surface_rows = hsr.to(device=dev)
+        else:
+            self.head_surface_rows = None
+
         self.head_act_pad = torch.zeros((self.head_vocab_pad, D), dtype=self.act_dtype, device=dev)
         self.head_act_pad[:V].copy_(self.head.detach().to(self.act_dtype))
         self.head_act = self.head_act_pad[:V]
-        self.head_valid_mask = torch.zeros((self.head_per_rank, 1), dtype=torch.float32, device=dev)
-        if self.head_valid_rows > 0:
-            self.head_valid_mask[:self.head_valid_rows] = 1.0
-        self._init_head_row_eq(D)
+        if self.head_surface_rows is not None:
+            LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
 
         self.head_sh = torch.zeros((self.head_per_rank, D), dtype=torch.float32, device=dev)
         if self.head_valid_rows > 0:
@@ -271,6 +267,17 @@ class ShardedInklingMuonH:
         self.h_mu_sh = torch.zeros_like(self.head_sh)
         self.h_nu_sh = torch.zeros_like(self.head_sh)
         self.g_head_sh = torch.zeros_like(self.head_sh)
+
+        self.head_priv_dim = (D // 2) if self.head_surface_rows is not None else D
+        r0_sq = float(self.head.detach()[:, :self.head_priv_dim].float().square().sum().item()) / max(1, V)
+        self.head_r0_priv = max(1e-6, math.sqrt(r0_sq))
+        self.head_row_eq_scale = self.head_row_eq
+        if self.head_has_pad:
+            hv = [1.0 if k < self.head_valid_rows else 0.0 for k in range(self.head_per_rank)]
+            self.head_valid_mask = torch.tensor(hv, dtype=torch.float32, device=dev).view(self.head_per_rank, 1)
+        else:
+            self.head_valid_mask = None
+
         self.t = 0
         self.cum_b1 = 1.0
         self.cum_b2_head = 1.0
@@ -280,15 +287,41 @@ class ShardedInklingMuonH:
         self._sched_cpu = torch.zeros(8, dtype=torch.float32, pin_memory=pin_sched)
         self._sched_gpu = torch.zeros(8, dtype=torch.float32, device=dev)
 
-        # Embed (+ optional `hydra_mem` prime tables) + all non-2D trunk parameters
+        # Embed + all non-2D trunk params (1D norms/clip scales + 1D/3D AttnRes/message queries + 3D short-conv) + head_bias
         self.emb = model.embed.weight
-        self.emb_params = [self.emb] + hydra_emb_params
-        self.non_2d = [p for p in model.parameters() if p.ndim != 2]
+        self.head_bias = [model.lm_head.bias] if model.lm_head.bias is not None else []
+        _fast_suffixes = ("msar_w12", "ve_gate", "ve_bias", "holo_gate")
+        self.non_2d = []
+        self.fast_non_2d = []
+        for n, p in model.named_parameters():
+            if p.ndim != 2 and n != "lm_head.bias":
+                if n.endswith(_fast_suffixes):
+                    self.fast_non_2d.append(p)
+                else:
+                    self.non_2d.append(p)
         self._adam_groups_spec = [
-            {"params": self.emb_params + self.non_2d, "lr": 0.0, "lr_scale": 1.0},
+            {"params": [self.emb], "lr": 0.0, "lr_scale": 1.0, "weight_decay": float(self.wd_emb)},
         ]
+        if self.non_2d:
+            self._adam_groups_spec.append(
+                {"params": self.non_2d, "lr": 0.0, "lr_scale": 1.0, "weight_decay": 0.0}
+            )
+        if self.fast_non_2d:
+            self._adam_groups_spec.append(
+                {"params": self.fast_non_2d, "lr": 0.0, "lr_scale": float(fast_adam_lr_scale), "weight_decay": 0.0}
+            )
+        if self.head_bias:
+            self._adam_groups_spec.append(
+                {
+                    "params": self.head_bias,
+                    "lr": 0.0,
+                    "lr_scale": float(head_bias_lr_scale),
+                    "weight_decay": float(head_bias_wd),
+                }
+            )
 
-        self.adam_params = self.emb_params + self.non_2d
+        # Order flat buffer as `[emb, non_2d..., fast_non_2d..., head_bias...]` so each clip slice is 100% contiguous
+        self.adam_params = [self.emb] + self.non_2d + self.fast_non_2d + self.head_bias
         self.adam_flat_numel = sum(p.numel() for p in self.adam_params)
         self.adam_flat_buf = torch.zeros(self.adam_flat_numel, dtype=torch.float32, device=dev)
         self._adam_flat_views = []
@@ -299,85 +332,31 @@ class ShardedInklingMuonH:
             self._adam_flat_views.append(fv)
             p.grad = fv
             off += n
-        emb_n = sum(p.numel() for p in self.emb_params)
-        self._adam_clip_slices = [self.adam_flat_buf[:emb_n], self.adam_flat_buf[emb_n:]]
+        emb_n = self.emb.numel()
+        non2d_n = sum(p.numel() for p in self.non_2d) + sum(p.numel() for p in self.fast_non_2d)
+        self._adam_clip_slices = [self.adam_flat_buf[:emb_n]]
+        if non2d_n > 0:
+            self._adam_clip_slices.append(self.adam_flat_buf[emb_n:emb_n + non2d_n])
+        if self.head_bias:
+            self._adam_clip_slices.append(self.adam_flat_buf[emb_n + non2d_n:])
 
         n_all = sum(p.numel() for p in model.parameters())
         assert sum(p.numel() for p in self.muon_params + [self.head] + self.adam_params) == n_all, (
             "Parameter accounting mismatch in ShardedInklingMuonH!"
         )
+        self.swa_count = 0
+        self._swa_P_sh = None
+        self._swa_head_sh = None
+        self._swa_adam = None
+        self.pema_count = 0
+        self.pema_last_t = 0.0
+        self._pema_P_sh = None
+        self._pema_head_sh = None
+        self._pema_adam = None
         self._init_adam()
-        self.swa_n = 0
-        self.swa_P_sh = None
-        self.swa_head_sh = None
-        self.swa_adam = None
-        self.swa_banks = {}
-        self.bema_anchor = None
-        self._final_adam_backup = None
-
-    @staticmethod
-    def _build_channel_owner_mask(is_owner_4v, D: int, device) -> torch.Tensor:
-        """Expands [4, V] boolean owner flags to [V, D] float32 mask for (D/2, D/4, D/8, D/8)."""
-        assert D % 8 == 0, f"DualSurface requires D % 8 == 0, got D={D}"
-        io = torch.as_tensor(is_owner_4v, dtype=torch.bool, device=device)
-        V = int(io.shape[1])
-        mask = torch.ones((V, D), dtype=torch.float32, device=device)
-        d0 = D // 2
-        d1 = D // 4
-        d2 = D // 8
-        c0, c1, c2, c3 = 0, d0, d0 + d1, d0 + d1 + d2
-        mask[:, c0:c1] = io[0].float().unsqueeze(1)
-        mask[:, c1:c2] = io[1].float().unsqueeze(1)
-        mask[:, c2:c3] = io[2].float().unsqueeze(1)
-        mask[:, c3:D] = io[3].float().unsqueeze(1)
-        return mask
-
-    @torch.no_grad()
-    def set_surface_owner_masks(self, emb_is_owner_4v=None, head_is_owner_4v=None):
-        """Zeros non-owner DualSurface weight slots and caches masks for grad zeroing."""
-        use_dist = dist.is_initialized() and self.world > 1
-        is_gloo = use_dist and dist.get_backend() == "gloo"
-        if emb_is_owner_4v is not None:
-            m_emb = self._build_channel_owner_mask(emb_is_owner_4v, self.emb.shape[1], self.dev)
-            self._emb_owner_mask = m_emb
-            self.emb.mul_(m_emb.to(self.emb.dtype))
-        if head_is_owner_4v is not None:
-            D = self.head.shape[1]
-            m_full = self._build_channel_owner_mask(head_is_owner_4v, D, self.dev)
-            m_sh = torch.zeros((self.head_per_rank, D), dtype=torch.float32, device=self.dev)
-            if self.head_valid_rows > 0:
-                m_sh[:self.head_valid_rows].copy_(m_full[self.head_r0:self.head_r1])
-            self._head_owner_mask_sh = m_sh
-            self.head_sh.mul_(m_sh)
-            head_bf16_sh = self.head_sh.to(self.act_dtype).contiguous()
-            if use_dist:
-                _all_gather_into(self.head_act_pad, head_bf16_sh, self.world, is_gloo)
-            else:
-                self.head_act_pad[:self.head_vocab].copy_(head_bf16_sh[:self.head_vocab])
-            self.head.copy_(self.head_act[:self.head_vocab])
-            self._init_head_row_eq(D)
-
-    @torch.no_grad()
-    def _init_head_row_eq(self, D: int):
-        V = int(self.head_vocab)
-        has_surf = (
-            (self._head_owner_mask_sh is not None)
-            or (getattr(self.model, "_head_surf_owners", None) is not None)
-            or (getattr(self.model, "head_surface_rows", None) is not None)
-        )
-        self.head_priv_dim = (D // 2) if has_surf else D
-        self.head_r0_priv = max(
-            1e-8,
-            float(self.head.detach()[:, :self.head_priv_dim].float().norm().item()) / math.sqrt(max(1, V)),
-        )
-        self.head_row_eq_scale = (
-            self.head_row_eq * math.sqrt(float(max(1, self.head_priv_dim))) / self.head_r0_priv
-            if self.head_row_eq > 0.0
-            else 0.0
-        )
 
     def _init_adam(self):
-        self.adam = torch.optim.Adam(
+        self.adam = torch.optim.AdamW(
             [dict(g) for g in self._adam_groups_spec],
             betas=(self.b1, self.b2),
             eps=1e-8,
@@ -412,10 +391,6 @@ class ShardedInklingMuonH:
 
     @torch.no_grad()
     def reset_from_model(self):
-        use_dist = dist.is_initialized() and self.world > 1
-        is_gloo = use_dist and dist.get_backend() == "gloo"
-        if self._emb_owner_mask is not None:
-            self.emb.mul_(self._emb_owner_mask.to(self.emb.dtype))
         for key in self.groups:
             per = self.P_sh[key].shape[0]
             p_idx = self.padded_idx[key]
@@ -429,21 +404,21 @@ class ShardedInklingMuonH:
                 self.w_act_tot[key][k].copy_(src.to(self.act_dtype))
             self.buf_sh[key].zero_()
             self.v_bufs[key].zero_()
+
+        hsr = getattr(self.model, "head_surface_rows", None)
+        self.head_surface_rows = hsr.to(device=self.dev) if (hsr is not None and hsr.numel() > 0) else None
+        D = self.head.shape[1]
+        self.head_priv_dim = (D // 2) if self.head_surface_rows is not None else D
+        r0_sq = float(self.head.detach()[:, :self.head_priv_dim].float().square().sum().item()) / max(1, self.head_vocab)
+        self.head_r0_priv = max(1e-6, math.sqrt(r0_sq))
+
+        self.head_act_pad.zero_()
+        self.head_act_pad[:self.head_vocab].copy_(self.head.detach().to(self.act_dtype))
+        if self.head_surface_rows is not None:
+            LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
         self.head_sh.zero_()
         if self.head_valid_rows > 0:
             self.head_sh[:self.head_valid_rows].copy_(self.head.detach()[self.head_r0:self.head_r1].float())
-        if self._head_owner_mask_sh is not None:
-            self.head_sh.mul_(self._head_owner_mask_sh)
-            head_bf16_sh = self.head_sh.to(self.act_dtype).contiguous()
-            if use_dist:
-                _all_gather_into(self.head_act_pad, head_bf16_sh, self.world, is_gloo)
-            else:
-                self.head_act_pad[:self.head_vocab].copy_(head_bf16_sh[:self.head_vocab])
-            self.head.copy_(self.head_act[:self.head_vocab])
-        else:
-            self.head_act_pad.zero_()
-            self.head_act_pad[:self.head_vocab].copy_(self.head.detach().to(self.act_dtype))
-        self._init_head_row_eq(self.head.shape[1])
         self.h_mu_sh.zero_()
         self.h_nu_sh.zero_()
         self.g_head_sh.zero_()
@@ -451,8 +426,16 @@ class ShardedInklingMuonH:
         self.cum_b1 = 1.0
         self.cum_b2_head = 1.0
         self.cum_b2_muon = 1.0
+        self.swa_count = 0
+        self._swa_P_sh = None
+        self._swa_head_sh = None
+        self._swa_adam = None
+        self.pema_count = 0
+        self.pema_last_t = 0.0
+        self._pema_P_sh = None
+        self._pema_head_sh = None
+        self._pema_adam = None
         self._init_adam()
-        self.clear_swa()
 
     @torch.no_grad()
     def zero_grads(self):
@@ -464,8 +447,15 @@ class ShardedInklingMuonH:
                 p.grad = fv
 
     @torch.no_grad()
+    def _refresh_act_from_model_head(self):
+        self.head_act_pad.zero_()
+        self.head_act_pad[:self.head_vocab].copy_(self.head.detach().to(self.act_dtype))
+        if self.head_surface_rows is not None:
+            LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
+
+    @torch.no_grad()
     def sync_fp32_to_model(self):
-        """Gathers sharded FP32 master trunk & `lm_head` into `model` and returns per-row Fisher `row_nu` (`[V]`)."""
+        """Gathers sharded FP32 master trunk & `lm_head` weights into `model` (preserving FP32 parameter dtypes)."""
         use_dist = dist.is_initialized() and self.world > 1
         is_gloo = use_dist and dist.get_backend() == "gloo"
         for key, idx in self.groups.items():
@@ -474,7 +464,7 @@ class ShardedInklingMuonH:
                 tot = len(self.padded_idx[key])
                 d_out, d_in = key
                 full_fp32 = torch.empty((tot, d_out, d_in), dtype=torch.float32, device=self.dev)
-                _all_gather_into(full_fp32, self.P_sh[key], self.world, is_gloo)
+                _all_gather_rows(full_fp32, self.P_sh[key], self.world, is_gloo)
                 src = full_fp32[:cnt]
             else:
                 src = self.P_sh[key][:cnt]
@@ -485,245 +475,148 @@ class ShardedInklingMuonH:
         V, D = self.head_vocab, self.head.shape[1]
         if use_dist:
             full_head = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
-            _all_gather_into(full_head, self.head_sh, self.world, is_gloo)
+            _all_gather_rows(full_head, self.head_sh, self.world, is_gloo)
             self.head.copy_(full_head[:V])
             nu_row_sh = self.h_nu_sh.mean(dim=-1).contiguous()
             full_nu = torch.empty((self.head_vocab_pad,), dtype=torch.float32, device=self.dev)
-            _all_gather_into(full_nu, nu_row_sh, self.world, is_gloo)
+            _all_gather_rows(full_nu, nu_row_sh, self.world, is_gloo)
             row_nu = full_nu[:V].clone()
         else:
             self.head.copy_(self.head_sh[:V])
             row_nu = self.h_nu_sh[:V].mean(dim=-1).clone()
-        self.model.mark_weights_dirty()
+        self._refresh_act_from_model_head()
+        self.model._ws_dirty = True
         return row_nu
 
     @torch.no_grad()
-    def capture_bema_anchor(self):
-        """Captures shard-local FP32 anchor weights for lag-free BEMA extrapolation."""
-        self.bema_anchor = {
-            "P_sh": {k: v.detach().clone() for k, v in self.P_sh.items()},
-            "head_sh": self.head_sh.detach().clone(),
-            "adam": [p.detach().float().clone() for p in self.adam_params],
-        }
+    def swa_update(self):
+        """Accumulates online Welford average over ZeRO-1 sharded FP32 master weights & Adam params."""
+        self.swa_count += 1
+        w = 1.0 / float(self.swa_count)
+        if self._swa_P_sh is None:
+            self._swa_P_sh = {k: v.detach().float().clone() for k, v in self.P_sh.items()}
+            self._swa_head_sh = self.head_sh.detach().float().clone()
+            self._swa_adam = [p.detach().float().clone() for p in self.adam_params]
+            return
+        for k, v in self.P_sh.items():
+            self._swa_P_sh[k].lerp_(v.float(), w)
+        self._swa_head_sh.lerp_(self.head_sh.float(), w)
+        for acc, p in zip(self._swa_adam, self.adam_params):
+            acc.lerp_(p.detach().float(), w)
 
     @torch.no_grad()
-    def update_swa(self, bank: str = "default"):
-        """Zero-communication ZeRO-1 shard-local FP32 Cooldown SWA running average."""
-        st = self.swa_banks.get(bank)
-        if st is None or st["n"] == 0:
-            st = {
-                "n": 1,
-                "P_sh": {k: v.detach().clone() for k, v in self.P_sh.items()},
-                "head_sh": self.head_sh.detach().clone(),
-                "adam": [p.detach().float().clone() for p in self.adam_params],
-            }
-            self.swa_banks[bank] = st
-            if bank == "default":
-                self.swa_n = 1
-                self.swa_P_sh = st["P_sh"]
-                self.swa_head_sh = st["head_sh"]
-                self.swa_adam = st["adam"]
+    def pema_update(self, t_cur: float, gamma: float = 1.94):
+        """Accumulates zero-collective EDM2 Power-EMA (`(t_prev / t_cur)^(gamma + 1)`) on ZeRO-1 shards."""
+        t_c = max(1e-4, float(t_cur))
+        self.pema_count += 1
+        if self._pema_P_sh is None:
+            self._pema_P_sh = {k: v.detach().float().clone() for k, v in self.P_sh.items()}
+            self._pema_head_sh = self.head_sh.detach().float().clone()
+            self._pema_adam = [p.detach().float().clone() for p in self.adam_params]
+            self.pema_last_t = t_c
             return
-        st["n"] += 1
-        alpha = 1.0 / float(st["n"])
-        for k, acc in st["P_sh"].items():
-            acc.lerp_(self.P_sh[k], alpha)
-        st["head_sh"].lerp_(self.head_sh, alpha)
-        for acc, p in zip(st["adam"], self.adam_params):
-            acc.lerp_(p.detach().float(), alpha)
-        if bank == "default":
-            self.swa_n = st["n"]
+        t_prev = min(self.pema_last_t, t_c)
+        beta_k = (t_prev / t_c) ** (float(gamma) + 1.0) if t_prev < t_c else 1.0
+        one_m_beta = max(0.0, min(1.0, 1.0 - beta_k))
+        if one_m_beta > 0.0:
+            for k, v in self.P_sh.items():
+                self._pema_P_sh[k].lerp_(v.float(), one_m_beta)
+            self._pema_head_sh.lerp_(self.head_sh.float(), one_m_beta)
+            for acc, p in zip(self._pema_adam, self.adam_params):
+                acc.lerp_(p.detach().float(), one_m_beta)
+        self.pema_last_t = t_c
 
     @torch.no_grad()
-    def update_pema(self, bank: str, t_cur: float, gamma: float):
-        """Zero-communication ZeRO-1 shard-local FP32 EDM2 Power-EMA (Karras et al. 2024)."""
-        tc = max(1e-4, float(t_cur))
-        st = self.swa_banks.get(bank)
-        if st is None or st["n"] == 0:
-            st = {
-                "n": 1,
-                "last_t": tc,
-                "P_sh": {k: v.detach().clone() for k, v in self.P_sh.items()},
-                "head_sh": self.head_sh.detach().clone(),
-                "adam": [p.detach().float().clone() for p in self.adam_params],
-            }
-            self.swa_banks[bank] = st
-            return
-        last_t = float(st.get("last_t", tc))
-        beta = (min(last_t, tc) / tc) ** (float(gamma) + 1.0)
-        alpha = max(0.0, min(1.0, 1.0 - beta))
-        st["n"] += 1
-        st["last_t"] = max(last_t, tc)
-        if alpha <= 0.0:
-            return
-        for k, acc in st["P_sh"].items():
-            acc.lerp_(self.P_sh[k], alpha)
-        st["head_sh"].lerp_(self.head_sh, alpha)
-        for acc, p in zip(st["adam"], self.adam_params):
-            acc.lerp_(p.detach().float(), alpha)
-
-    def swa_count(self, bank: str = "default") -> int:
-        st = self.swa_banks.get(bank)
-        return int(st["n"]) if st is not None else 0
-
-    @torch.no_grad()
-    def sync_swa_to_model(
-        self,
-        bank: str = "default",
-        sphere_reproject: bool = False,
-        bema_alpha: float = 0.0,
-    ):
-        """Gathers shard-local FP32 SWA/Power-EMA (optionally Hyperball-reprojected) into `model`."""
-        st = self.swa_banks.get(bank)
-        if st is None or st["n"] <= 0:
-            return False
-        if self._final_adam_backup is None:
-            self._final_adam_backup = [p.detach().clone() for p in self.adam_params]
-        use_bema = (abs(float(bema_alpha)) > 1e-9) and (self.bema_anchor is not None)
-        ba = float(bema_alpha)
+    def sync_avg_to_model(self, mode: str = "swa", alpha: float = 1.0, live_adam_backup=None):
+        """Projects spherical/Frobenius blend `(1 - alpha) * W_live + alpha * W_avg` onto live sphere radii
+        for `NorMuonH` + `AdamH` matrices while keeping Euclidean `AdamW` params (`emb`, `non_2d`, `head_bias`)
+        on their chord blend. Supports `mode in {'swa', 'pema'}`."""
+        if mode == "pema":
+            cnt_avg = self.pema_count
+            avg_P_map = self._pema_P_sh
+            avg_h_sh = self._pema_head_sh
+            avg_adam_l = self._pema_adam
+        else:
+            cnt_avg = self.swa_count
+            avg_P_map = self._swa_P_sh
+            avg_h_sh = self._swa_head_sh
+            avg_adam_l = self._swa_adam
+        if cnt_avg <= 0 or avg_P_map is None:
+            return live_adam_backup
+        a = float(alpha)
+        if live_adam_backup is None:
+            self.sync_fp32_to_model()
+            live_adam_backup = [p.detach().clone() for p in self.adam_params]
+        if a <= 0.0:
+            self.restore_live_model(live_adam_backup)
+            return live_adam_backup
         use_dist = dist.is_initialized() and self.world > 1
         is_gloo = use_dist and dist.get_backend() == "gloo"
+
         for key, idx in self.groups.items():
             cnt = len(idx)
-            cand_sh = st["P_sh"][key]
-            if use_bema:
-                cand_sh = cand_sh + ba * (self.P_sh[key] - self.bema_anchor["P_sh"][key])
-            if sphere_reproject:
-                tgt_n = torch.linalg.matrix_norm(self.P_sh[key], keepdim=True)
-                cur_n = torch.linalg.matrix_norm(cand_sh, keepdim=True).clamp(min=1e-10)
-                cand_sh = cand_sh * (tgt_n / cur_n)
-            cand_sh = cand_sh.contiguous()
+            live_sh = self.P_sh[key].float()
+            avg_sh = avg_P_map[key].float()
+            blend_sh = avg_sh if a >= 1.0 else torch.lerp(live_sh, avg_sh, a)
+            r_live = live_sh.norm(dim=(-2, -1), keepdim=True)
+            r_blend = blend_sh.norm(dim=(-2, -1), keepdim=True).clamp_min(1e-12)
+            proj_sh = blend_sh * (r_live / r_blend)
             if use_dist:
                 tot = len(self.padded_idx[key])
                 d_out, d_in = key
                 full_fp32 = torch.empty((tot, d_out, d_in), dtype=torch.float32, device=self.dev)
-                _all_gather_into(full_fp32, cand_sh, self.world, is_gloo)
+                _all_gather_rows(full_fp32, proj_sh, self.world, is_gloo)
                 src = full_fp32[:cnt]
             else:
-                src = cand_sh[:cnt]
+                src = proj_sh[:cnt]
             for pos_in_grp, orig_i in enumerate(idx):
                 mat = src[pos_in_grp].t() if self.is_transposed[orig_i] else src[pos_in_grp]
                 self.muon_params[orig_i].copy_(mat)
+
         V, D = self.head_vocab, self.head.shape[1]
-        cand_h = st["head_sh"]
-        if use_bema:
-            cand_h = cand_h + ba * (self.head_sh - self.bema_anchor["head_sh"])
-        if self._head_owner_mask_sh is not None:
-            cand_h = cand_h * self._head_owner_mask_sh
-        if sphere_reproject:
-            sq = torch.stack((cand_h.double().square().sum(), self.head_sh.double().square().sum()))
-            if use_dist:
-                dist.all_reduce(sq, op=dist.ReduceOp.SUM)
-            scale = (sq[1].clamp(min=1e-24).sqrt() / sq[0].clamp(min=1e-24).sqrt()).float()
-            cand_h = cand_h * scale
-        cand_h = cand_h.contiguous()
+        blend_head_sh = avg_h_sh.float() if a >= 1.0 else torch.lerp(self.head_sh.float(), avg_h_sh.float(), a)
         if use_dist:
+            full_live_h = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
+            _all_gather_rows(full_live_h, self.head_sh.float(), self.world, is_gloo)
+            r_head_live = full_live_h[:V].norm()
             full_head = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
-            _all_gather_into(full_head, cand_h, self.world, is_gloo)
-            self.head.copy_(full_head[:V])
+            _all_gather_rows(full_head, blend_head_sh, self.world, is_gloo)
+            avg_head = full_head[:V]
         else:
-            self.head.copy_(cand_h[:V])
-        for idx_a, (p, acc, fin_bak) in enumerate(zip(self.adam_params, st["adam"], self._final_adam_backup)):
-            cand_a = acc
-            if use_bema:
-                cand_a = cand_a + ba * (fin_bak.float() - self.bema_anchor["adam"][idx_a])
-            if idx_a == 0 and self._emb_owner_mask is not None:
-                cand_a = cand_a * self._emb_owner_mask
-            p.copy_(cand_a.to(p.dtype))
-        self.model.mark_weights_dirty()
-        return True
+            r_head_live = self.head_sh[:V].float().norm()
+            avg_head = blend_head_sh[:V]
+        r_head_avg = avg_head.norm().clamp_min(1e-12)
+        self.head.copy_(avg_head * (r_head_live / r_head_avg))
+        self._refresh_act_from_model_head()
+
+        for p, bak, avg_p in zip(self.adam_params, live_adam_backup, avg_adam_l):
+            bak_f = bak.float()
+            bl_p = avg_p.float() if a >= 1.0 else torch.lerp(bak_f, avg_p.float(), a)
+            p.copy_(bl_p.to(p.dtype))
+        self.model._ws_dirty = True
+        return live_adam_backup
 
     @torch.no_grad()
-    def sync_swa_blend_to_model(self, bank_weights, sphere_reproject: bool = True):
-        """Gathers a shard-local convex blend of SWA/Power-EMA banks + final weights into `model`."""
-        items = []
-        for bk, w in bank_weights:
-            wf = float(w)
-            if wf == 0.0:
-                continue
-            if bk is not None:
-                st = self.swa_banks.get(bk)
-                if st is None or st["n"] <= 0:
-                    return False
-                items.append((st, wf))
-            else:
-                items.append((None, wf))
-        if not items:
-            return False
-        if self._final_adam_backup is None:
-            self._final_adam_backup = [p.detach().clone() for p in self.adam_params]
-        use_dist = dist.is_initialized() and self.world > 1
-        is_gloo = use_dist and dist.get_backend() == "gloo"
-        for key, idx in self.groups.items():
-            cnt = len(idx)
-            cand_sh = None
-            for st, wf in items:
-                src_sh = self.P_sh[key] if st is None else st["P_sh"][key]
-                cand_sh = (src_sh * wf) if cand_sh is None else (cand_sh + src_sh * wf)
-            if sphere_reproject:
-                tgt_n = torch.linalg.matrix_norm(self.P_sh[key], keepdim=True)
-                cur_n = torch.linalg.matrix_norm(cand_sh, keepdim=True).clamp(min=1e-10)
-                cand_sh = cand_sh * (tgt_n / cur_n)
-            cand_sh = cand_sh.contiguous()
-            if use_dist:
-                tot = len(self.padded_idx[key])
-                d_out, d_in = key
-                full_fp32 = torch.empty((tot, d_out, d_in), dtype=torch.float32, device=self.dev)
-                _all_gather_into(full_fp32, cand_sh, self.world, is_gloo)
-                src = full_fp32[:cnt]
-            else:
-                src = cand_sh[:cnt]
-            for pos_in_grp, orig_i in enumerate(idx):
-                mat = src[pos_in_grp].t() if self.is_transposed[orig_i] else src[pos_in_grp]
-                self.muon_params[orig_i].copy_(mat)
-        V, D = self.head_vocab, self.head.shape[1]
-        cand_h = None
-        for st, wf in items:
-            src_h = self.head_sh if st is None else st["head_sh"]
-            cand_h = (src_h * wf) if cand_h is None else (cand_h + src_h * wf)
-        if self._head_owner_mask_sh is not None:
-            cand_h = cand_h * self._head_owner_mask_sh
-        if sphere_reproject:
-            sq = torch.stack((cand_h.double().square().sum(), self.head_sh.double().square().sum()))
-            if use_dist:
-                dist.all_reduce(sq, op=dist.ReduceOp.SUM)
-            scale = (sq[1].clamp(min=1e-24).sqrt() / sq[0].clamp(min=1e-24).sqrt()).float()
-            cand_h = cand_h * scale
-        cand_h = cand_h.contiguous()
-        if use_dist:
-            full_head = torch.empty((self.head_vocab_pad, D), dtype=torch.float32, device=self.dev)
-            _all_gather_into(full_head, cand_h, self.world, is_gloo)
-            self.head.copy_(full_head[:V])
-        else:
-            self.head.copy_(cand_h[:V])
-        for idx_a, (p, fin_bak) in enumerate(zip(self.adam_params, self._final_adam_backup)):
-            cand_a = None
-            for st, wf in items:
-                src_a = fin_bak.float() if st is None else st["adam"][idx_a]
-                cand_a = (src_a * wf) if cand_a is None else (cand_a + src_a * wf)
-            if idx_a == 0 and self._emb_owner_mask is not None:
-                cand_a = cand_a * self._emb_owner_mask
-            p.copy_(cand_a.to(p.dtype))
-        self.model.mark_weights_dirty()
-        return True
+    def sync_swa_to_model(self, alpha: float = 1.0, live_adam_backup=None):
+        return self.sync_avg_to_model(mode="swa", alpha=alpha, live_adam_backup=live_adam_backup)
 
     @torch.no_grad()
-    def restore_final_to_model(self):
-        """Restores exact final FP32 weights (including backed-up Adam params) into `model`."""
-        if self._final_adam_backup is not None:
-            for p, bak in zip(self.adam_params, self._final_adam_backup):
-                p.copy_(bak)
+    def swa_free(self):
+        """Releases sharded FP32 SWA and Power-EMA buffers once selection completes."""
+        self._swa_P_sh = None
+        self._swa_head_sh = None
+        self._swa_adam = None
+        self._pema_P_sh = None
+        self._pema_head_sh = None
+        self._pema_adam = None
+
+    @torch.no_grad()
+    def restore_live_model(self, live_adam_backup):
+        """Restores live final-iterate Muon, `lm_head`, and Adam weights onto `model`."""
+        if live_adam_backup is not None:
+            for p, bak in zip(self.adam_params, live_adam_backup):
+                p.copy_(bak.to(p.dtype))
         return self.sync_fp32_to_model()
-
-    @torch.no_grad()
-    def clear_swa(self):
-        self.swa_n = 0
-        self.swa_P_sh = None
-        self.swa_head_sh = None
-        self.swa_adam = None
-        self.swa_banks.clear()
-        self.bema_anchor = None
-        self._final_adam_backup = None
 
     @torch.no_grad()
     def step(
@@ -734,8 +627,6 @@ class ShardedInklingMuonH:
         head_works_list,
         mom_cd_frac: float = 0.0,
         batch_mult: float = 1.0,
-        b2_cd_frac: float = 0.0,
-        lr_frac: float = 1.0,
     ):
         self.t += 1
         stats = {}
@@ -743,21 +634,9 @@ class ShardedInklingMuonH:
         use_dist = dist.is_initialized() and self.world > 1
         is_gloo = use_dist and dist.get_backend() == "gloo"
 
-        # 0. Momentum schedule + cooldown beta2 ramp + token-horizon-invariant `beta2_eff = beta2 ** batch_mult`
         eff_pow = max(0.25, float(batch_mult)) if self.horizon_b2 else 1.0
-        b2_cf = max(0.0, min(1.0, float(b2_cd_frac)))
-        b2_base = (
-            self.b2 + (self.cooldown_b2 - self.b2) * b2_cf
-            if (self.cooldown_b2 > self.b2 and b2_cf > 0.0)
-            else self.b2
-        )
-        muon_b2_base = (
-            self.muon_b2 + (self.cooldown_muon_b2 - self.muon_b2) * b2_cf
-            if (self.cooldown_muon_b2 > self.muon_b2 and b2_cf > 0.0)
-            else self.muon_b2
-        )
-        b2_head_eff = b2_base ** eff_pow
-        b2_muon_eff = muon_b2_base ** eff_pow
+        b2_head_eff = self.b2 ** eff_pow
+        b2_muon_eff = self.muon_b2 ** eff_pow
         self.cum_b1 *= self.b1
         self.cum_b2_head *= b2_head_eff
         self.cum_b2_muon *= b2_muon_eff
@@ -825,7 +704,7 @@ class ShardedInklingMuonH:
             else:
                 self.g_sh_buf[key].copy_(self.g_tot_buf[key])
 
-        # 4. Overlap Window #1: Run 8x-sharded L2-resident `lm_head` RowEq-AdamH while Muon RS + Adam AR fly
+        # 4. Overlap Window #1: Run 8x-sharded L2-resident `lm_head` AdamH while Muon RS + Adam AR fly
         if head_works_list:
             for wk in head_works_list:
                 wk.wait()
@@ -836,8 +715,6 @@ class ShardedInklingMuonH:
                 self.g_head_sh[:self.head_valid_rows].copy_(gW_full_or_pad[self.head_r0:self.head_r1])
         elif not use_dist and gW_full_or_pad is not None and gW_full_or_pad.data_ptr() != self.g_head_sh.data_ptr():
             self.g_head_sh[:self.head_vocab].copy_(gW_full_or_pad[:self.head_vocab])
-        if self._head_owner_mask_sh is not None:
-            self.g_head_sh.mul_(self._head_owner_mask_sh)
 
         sq_head = self.g_head_sh.float().square().sum()
         if use_dist:
@@ -875,10 +752,11 @@ class ShardedInklingMuonH:
             head_sc_work.wait()
         head_bf16_sh = _adamh_sh2_c(self.head_sh, u_head_sh, head_scalars, lr_t, self.act_dtype).contiguous()
         if use_dist:
-            wk = _all_gather_into(self.head_act_pad, head_bf16_sh, self.world, is_gloo, async_op=True)
-            if wk is not None:
+            if is_gloo:
+                dist.all_gather(list(self.head_act_pad.chunk(self.world, dim=0)), head_bf16_sh)
+            else:
                 ag_srcs.append(head_bf16_sh)
-                ag_works.append(wk)
+                ag_works.append(dist.all_gather_into_tensor(self.head_act_pad, head_bf16_sh, async_op=True))
         else:
             self.head_act_pad[:self.head_vocab].copy_(head_bf16_sh[:self.head_vocab])
 
@@ -891,38 +769,36 @@ class ShardedInklingMuonH:
                 clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, self.act_dtype,
             ).contiguous()
             if use_dist:
-                wk = _all_gather_into(self.w_act_tot[key], newP_bf16_sh, self.world, is_gloo, async_op=True)
-                if wk is not None:
+                if is_gloo:
+                    dist.all_gather(list(self.w_act_tot[key].chunk(self.world, dim=0)), newP_bf16_sh)
+                else:
                     ag_srcs.append(newP_bf16_sh)
-                    ag_works.append(wk)
+                    ag_works.append(dist.all_gather_into_tensor(self.w_act_tot[key], newP_bf16_sh, async_op=True))
             else:
                 self.w_act_tot[key].copy_(newP_bf16_sh)
 
-        # 8. Overlap Window #2: Zero-copy 2-slice `(emb, non_2d)` clip + decoupled AdamC `emb_wd` + fused Adam
+        # 8. Overlap Window #2: Zero-copy `(emb, non_2d, head_bias)` clip + fused AdamW overlapped with `ag_works`
         if adam_work is not None:
             adam_work.wait()
-        if self._emb_owner_mask is not None and self.emb.grad is not None:
-            self.emb.grad.mul_(self._emb_owner_mask)
         clip_norms = torch._foreach_norm(self._adam_clip_slices)
         for sl, n in zip(self._adam_clip_slices, clip_norms):
             sl.mul_(torch.clamp(self.mgn / n.clamp(min=1e-12), max=1.0))
         stats["gnorm_emb"] = clip_norms[0]
-        stats["gnorm_adam"] = clip_norms[1]
+        stats["gnorm_adam"] = clip_norms[1] if len(clip_norms) > 1 else clip_norms[0]
 
-        if self.emb_wd > 0.0 and adam_lr > 0.0:
-            wd_scale = max(0.0, min(1.0, float(lr_frac))) if self.adamc_wd else 1.0
-            self.emb.mul_(max(0.0, 1.0 - adam_lr * self.emb_wd * wd_scale))
         for grp in self.adam.param_groups:
             grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))
             grp["betas"] = (self.b1, b2_head_eff)
         self.adam.step()
-        if self._emb_owner_mask is not None:
-            self.emb.mul_(self._emb_owner_mask.to(self.emb.dtype))
 
         for wk in ag_works:
             wk.wait()
+        if self.head_surface_rows is not None:
+            LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
         if self._param_copy_dsts:
             torch._foreach_copy_(self._param_copy_dsts, self._param_copy_srcs)
+        if not use_dist:
+            self.head.copy_(self.head_sh[:self.head_vocab])
         return stats
 
 
