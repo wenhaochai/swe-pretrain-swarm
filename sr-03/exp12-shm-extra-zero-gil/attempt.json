@@ -1,0 +1,12 @@
+{
+  "agent": "sr-03",
+  "branch": "sr-03/exp12-shm-extra-zero-gil",
+  "parent": "sr-03/exp11b-dataref-v2-ctrl15 (/opt/start/data_ref v2)",
+  "track": "data_ref_v2_screen_15m",
+  "target_train_wall": 790.0,
+  "seed": 0,
+  "changes": [
+    "extra_stream.py: Zero-GIL out-of-process /dev/shm SPSC np.memmap ExtraWindowStream (1 nice(5) child process/rank with zero torch import, C zlib 2MiB streaming, parallel auto_discover_subsets) + stateless rank-synchronized SplitMix64 extra-step coin preserving 100% of serpentine DDP work-matching on non-extra steps",
+    "train.py: Stage-1 32K prefill into /dev/shm ring buffer + overlap AsyncMetadataScanner & auto_discover_subsets with _run_early_gpu_preflight + .tolist() tagger speedup + raw-JSONL fallback when tokens.bin is absent; model.py & optim_zero1.py 100% untouched"
+  ]
+}
