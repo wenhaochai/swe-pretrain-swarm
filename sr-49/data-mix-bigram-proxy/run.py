@@ -10,7 +10,7 @@ HERE=Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location('density',HERE.parent/'data-extra-byte-density/run.py');d=importlib.util.module_from_spec(spec);spec.loader.exec_module(d)
 
 
-def collect(info,sub,path,skip,n):
+def collect(info,sub,path,skip,n,held_by_repo=None):
     counts=np.zeros((2,65536),dtype=np.int64);repos=[set(),set()];docs=[0,0];seen=0
     for raw in itertools.islice(d.es._open_gz_lines(str(path)),skip,skip+n):
         seen+=1
@@ -25,7 +25,10 @@ def collect(info,sub,path,skip,n):
         for a,b in d.tool_args_spans(text,d.tool_call_spans(text,d.assistant_spans(text))):
             v=np.frombuffer(text[a:b].encode(),dtype=np.uint8).astype(np.uint16);chunks.append(v[:-1]*256+v[1:])
         if chunks:
-            ids=np.concatenate(chunks);counts[held]+=np.bincount(ids,minlength=65536);docs[held]+=1;repos[held].add(key)
+            ids=np.concatenate(chunks);hist=np.bincount(ids,minlength=65536);counts[held]+=hist;docs[held]+=1;repos[held].add(key)
+            if held and held_by_repo is not None:
+                if key not in held_by_repo:held_by_repo[key]=hist
+                else:held_by_repo[key]+=hist
     assert seen==n
     return counts,repos,docs
 

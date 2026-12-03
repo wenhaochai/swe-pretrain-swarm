@@ -1,0 +1,47 @@
+{
+  "held_repos": 82,
+  "transitions": 2377835,
+  "rows": [
+    {
+      "seed": 101,
+      "equal_repo": -0.0024714285035197566,
+      "improved": 66,
+      "worst_loo": -0.0007148426244122565
+    },
+    {
+      "seed": 202,
+      "equal_repo": -0.002469576271935134,
+      "improved": 67,
+      "worst_loo": -0.001373551828451288
+    },
+    {
+      "seed": 303,
+      "equal_repo": -0.0027691710789096245,
+      "improved": 63,
+      "worst_loo": -0.0014351538579147583
+    },
+    {
+      "seed": 404,
+      "equal_repo": -0.0021385398287255756,
+      "improved": 55,
+      "worst_loo": -0.0008149736931398442
+    },
+    {
+      "seed": 505,
+      "equal_repo": -0.002522157643371113,
+      "improved": 64,
+      "worst_loo": -0.001399684249932999
+    }
+  ],
+  "aggregate": {
+    "equal_repo": -0.0024741746652922406,
+    "pooled": -0.0012685035157524,
+    "improved": 62,
+    "median": -0.0029473616099960297,
+    "loo_min": -0.001615061678451127,
+    "loo_max": -0.001185237058481952,
+    "without_largest": -0.0015826953760192937,
+    "largest_fraction": 0.11485027346304516
+  },
+  "scope": "Five paired fits on one TRAIN panel; repo means weight each repo equally, LOO recomputes pooled loss without refitting."
+}
