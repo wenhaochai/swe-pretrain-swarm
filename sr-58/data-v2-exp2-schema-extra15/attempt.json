@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "e771c994c41ede882c7b2999808422fc067f3d5fd443af37e6feb28103c39d47",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "budget_seconds": 900,
+  "base": "sr-58/data-v2-exp1-offpath15@c6a64c4d (zero-GIL memfd subprocess ExtraWindowStream + mechanical pipeline fixes on frozen data_ref v2)",
+  "new": "100% dataset-agnostic Argument-Schema Tool Canonicalization + balanced extra streaming on top of exp1 (10/10 frozen trunk/kernel/opt/eval .py files SHA256-identical to /opt/start/data_ref): (1) auto_discover_subsets profiles primary <tool_call> argument-key tuples and matches extra tools directly (>=85% arg-key overlap) or via unique >=90% argument-schema match requiring all major primary tools (>=15% share) to be covered, unlocking c11 (3.52GB), c12 (4.53GB), and polyglot c8 (1.72GB, 99/99 new repos) via {'bash':'execute_bash'} (+9.77GB, 2.23x larger resolved=1 <think> pool, 0/8326 false positives) while rejecting all 12 incompatible subsets; (2) passes extra_tool_renames into fit_copy_tokenizer so renamed c11/c12/c8 3252-char system prompt collapses into 1 macro token (system_bodies=[3252,8050,9505]); (3) greedy weight-balanced interleaved worker buckets (11 vs 10 across 2 workers) + skip_empty_args demoting empty '{}' stub args on strip_stub subsets from cat=6/7 to cat=5; (4) zero-GIL extra schedule tuned for 2.23x pool: start=0.14, ramp=0.06, p_max=0.38, anneal=[0.60,0.78] (100% pure /data/train across full WSD cooldown + Power-EMA).",
+  "notes": "Verified on real /data/train: discovers a:2[LS],b1:4[L],b3:2,b4:4[L],c11:4[LSR],c12:4[LSR],c8:1[SR], streams 12x32K windows in 4.61s (88.9us pop, 0B /dev/shm, 0 leaked PIDs, 0 raw '\"name\":\"bash\"', 84 execute_bash, 50 str_replace_editor). 2-rank Gloo DDP smoke on real primary+b1+c11+c1_bad PASS in 139.2s (accepted b1+c11[LSR], rejected c1_bad, saved custom_tok.json system_bodies=[3252,8050]), isolated python3 -I torch.inference_mode() 5-gate scorer PASS (causal=0.00, state=0.00), judge.check_submission==None on dir and extracted tarball (121,502 bytes).",
+  "job": null,
+  "status": "staged"
+}
