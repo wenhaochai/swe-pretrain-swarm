@@ -76,14 +76,16 @@ def _pre(M, blk, hidden_states, normed_blocks, messages, meta, ve=None, ve_gate=
 def _attn(M, blk, q, k, v, rel_states, sinks, meta):
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, bounds_fl = meta
     if M._use_triton_kernels(q):
-        return M.inkling_split_band_attn(
+        out = M.inkling_split_band_attn(
             q, k, v, rel_states, blk.rel_proj.weight, sinks,
             doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
         )
-    return M.inkling_attn_ref(
-        q, k, v, rel_states, blk.rel_proj.weight, sinks,
-        cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
-    )
+    else:
+        out = M.inkling_attn_ref(
+            q, k, v, rel_states, blk.rel_proj.weight, sinks,
+            cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
+        )
+    return M._apply_xsa_full(out, v, blk)
 
 
 def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta, x0=None):

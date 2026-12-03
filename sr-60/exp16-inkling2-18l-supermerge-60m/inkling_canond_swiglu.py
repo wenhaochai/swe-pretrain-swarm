@@ -310,7 +310,7 @@ def _canond_swiglu_fwd_fake(
     gate_cap: float,
     up_cap: float,
 ) -> torch.Tensor:
-    return torch.empty_like(g_raw)
+    return torch.empty(g_raw.shape, dtype=g_raw.dtype, device=g_raw.device)
 
 
 @torch.library.custom_op("nanotb_inkling::canond_swiglu_bwd", mutates_args=())
@@ -367,7 +367,12 @@ def _canond_swiglu_bwd_fake(
     gate_cap: float,
     up_cap: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    return torch.empty_like(g_raw), torch.empty_like(u_raw), torch.empty_like(w_g), torch.empty_like(w_u)
+    return (
+        torch.empty(g_raw.shape, dtype=g_raw.dtype, device=g_raw.device),
+        torch.empty(u_raw.shape, dtype=u_raw.dtype, device=u_raw.device),
+        torch.empty(w_g.shape, dtype=w_g.dtype, device=w_g.device),
+        torch.empty(w_u.shape, dtype=w_u.dtype, device=w_u.device),
+    )
 
 
 def _setup_ctx(ctx, inputs, output):
@@ -504,7 +509,11 @@ def _canond_swiglu_packed_bwd_fake(
     gate_cap: float,
     up_cap: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    return torch.empty_like(gu_raw), torch.empty_like(w_g), torch.empty_like(w_u)
+    return (
+        torch.empty(gu_raw.shape, dtype=gu_raw.dtype, device=gu_raw.device),
+        torch.empty(w_g.shape, dtype=w_g.dtype, device=w_g.device),
+        torch.empty(w_u.shape, dtype=w_u.dtype, device=w_u.device),
+    )
 
 
 def _packed_setup_ctx(ctx, inputs, output):

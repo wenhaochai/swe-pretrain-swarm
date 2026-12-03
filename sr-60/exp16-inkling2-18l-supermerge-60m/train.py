@@ -6,12 +6,20 @@
 """
 import os
 
-# Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
+# Compliance Fix #5: Per-rank/per-process isolated writable /tmp JIT caches BEFORE `import torch` / `triton`
+# Prevents both GPFS lock races and cross-run/cross-rank Inductor PermissionError on header_CxxBuild.
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}_p{os.getpid()}"
+for _k_jit, _sub_jit in (
+    ("TRITON_CACHE_DIR", "triton"),
+    ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
+    ("TORCH_EXTENSIONS_DIR", "torch_ext"),
+):
+    _cur_jit = os.environ.get(_k_jit, "")
+    if not _cur_jit or not os.access(_cur_jit, os.W_OK):
+        _p_jit = f"{_jit_root}/{_sub_jit}"
+        os.makedirs(_p_jit, exist_ok=True)
+        os.environ[_k_jit] = _p_jit
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -126,6 +134,8 @@ def parse():
     ap.add_argument("--inkling_use_canon_q", type=int, default=0)
     ap.add_argument("--inkling_use_canon_mlp", type=int, default=1)
     ap.add_argument("--inkling_use_boundary_msar", type=int, default=1)
+    ap.add_argument("--inkling_use_xsa_full", type=int, default=1)
+    ap.add_argument("--inkling_mlp_down_radius_scale", type=float, default=0.40824829)
     ap.add_argument("--inkling_mlp_x0_scale", type=float, default=0.0)
     ap.add_argument("--inkling_mlp_x0_learnable", type=int, default=0)
     ap.add_argument("--inkling_sublayer_attn", type=float, default=2.0)
@@ -3670,6 +3680,8 @@ def _run_main():
                     use_canon_q=bool(args.inkling_use_canon_q),
                     use_canon_mlp=bool(args.inkling_use_canon_mlp),
                     use_boundary_msar=bool(args.inkling_use_boundary_msar),
+                    use_xsa_full=bool(args.inkling_use_xsa_full),
+                    mlp_down_radius_scale=float(args.inkling_mlp_down_radius_scale),
                     mlp_x0_scale=float(args.inkling_mlp_x0_scale),
                     mlp_x0_learnable=bool(args.inkling_mlp_x0_learnable),
                     use_head_bias=bool(args.use_head_bias),

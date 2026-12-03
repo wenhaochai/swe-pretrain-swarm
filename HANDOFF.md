@@ -1,5 +1,5 @@
-Hypothesis: 1-pass 18Lx1024D Inkling2 Supermerge (SPLIT_FAR+no_ckpt+out.squeeze(0)+BoundaryMSAR12+FusedCanonD+no_qcanon+no_x0+SublayerScale(2,0.5)+ArgsLogOdds-LSE0+pass-gated extra+resbias_cv) beats 0.14805 60m Inkling #1.
-Last submitted job: job #4 (exp15 6h K=3 Cross-Family Inkling+GAU, branch sr-60/exp15-k3-crossfamily-inkling2-hydra-mhgau-6h@008794b1, queued on long lane, marker /shared/long_run/sr-60).
-Staged 60m artifact: /workspace/exp16_inkling2_18l_supermerge_60m.tar.gz (sha256=dfc9ddce3dbd92804e1ffef201ea8f264fda5ae6ec6033bb031b55b008db0cf9, 161K, all unit/DDP/stateless/check_submission PASS).
-In progress: building exp17_k3_crossfamily_inkling2_supermerge_6h upgrading exp15 6h K=3 with all exp16 wins (BoundaryMSAR12, FusedCanonD, contiguous static_sconv, pass-gated extra, resbias_cv).
-Next: when job #4 completes, log its score on exp15 branch and immediately launch exp16 (60m fast lane after rm -f /shared/long_run/sr-60) or exp17 (6h long lane).
+- Current status: job #4 (`exp15` 6h K=3 cross-family) is queued with `/shared/long_run/sr-60`; both `exp16` v2 (60m 18L) and `exp17` (6h hetero K=3 pure Inkling 2 Mini) are verified, packed, and pushed.
+- Staged 60m flagship: `sr-60/exp16-inkling2-18l-supermerge-60m` (`bd8a71c7`, `162 KiB`) — upgraded with Full-Attn XSA, `mlp_down_radius_scale=1/sqrt(6)`, contiguous `@register_fake` parity, and per-pid writable JIT cache.
+- Staged 6h flagship: `sr-60/exp17-k3-inkling2-supermerge-6h` (`b855fd9d`, `164 KiB`) — pure 1-pass Inkling 2 Mini hetero K=3 (`18L/1024`, `18L/1280`, `24L/1024`) + Hybrid Simplex/PoE ensemble calibration.
+- Verification: `check_submission=PASS`, `torch.library.opcheck` PASS on non-contiguous inputs, `split_ckpt==no_ckpt` (`0.00e+00`), `nanotb.score --stateless` `causal_max_diff=0.0` & `stateless_max_diff=0.0`.
+- Next action: monitor `job #4` + swarm leaderboard (`sr-72` DCT-FA3, `sr-39`, `sr-66`, `sr-19`) and submit `exp16` v2 (after `rm -f /shared/long_run/sr-60`) or `exp17` immediately upon `job #4` completion.

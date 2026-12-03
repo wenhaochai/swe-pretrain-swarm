@@ -1496,6 +1496,8 @@ INKLING_CONFIG = dict(
     ve_gate_dim=32,
     ve_init_std=0.01,
     use_head_bias=False,
+    use_xsa_full=False,
+    mlp_down_radius_scale=1.0,
     mlp_x0_scale=0.0,
     mlp_x0_learnable=False,
 )
@@ -1931,6 +1933,17 @@ def _apply_ve_fn(v: torch.Tensor, v_in: torch.Tensor, ve: torch.Tensor, ve_gate:
     return v + gain.unsqueeze(-1) * ve.to(v.dtype)
 
 
+def _apply_xsa_full(out: torch.Tensor, v: torch.Tensor, blk) -> torch.Tensor:
+    """Exclusive Self-Attention (arXiv:2603.09078) on global full-attention layers only: exact self-v projection."""
+    if not (getattr(blk, "use_xsa_full", False) and (not blk.is_sliding)):
+        return out
+    v_rep = v.repeat_interleave(blk.H // blk.KV, dim=1).float()
+    ao_f = out.float()
+    v_n2 = v_rep.pow(2).sum(dim=-1, keepdim=True).clamp_min(1e-6)
+    dot = (ao_f * v_rep).sum(dim=-1, keepdim=True) / v_n2
+    return (ao_f - dot * v_rep).to(out.dtype)
+
+
 def _attn_out_and_sconv(
     attn_out: torch.Tensor,
     q_in: torch.Tensor,
@@ -2034,6 +2047,7 @@ class InklingBlock(nn.Module):
         self.is_loop_layer = (int(c.get("loop_num_passes", 3)) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % blk_sz == 0)
         self.has_blex = bool(c.get("use_blex_v", True)) and ((layer_idx + 1) % blk_sz == 0)
+        self.use_xsa_full = bool(c.get("use_xsa_full", False)) and (not self.is_sliding)
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
@@ -2195,6 +2209,7 @@ class InklingBlock(nn.Module):
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 cu_seqlens, self.is_sliding, self.window, self.rel_ext,
             )
+        attn_out = _apply_xsa_full(attn_out, v, self)
 
         a_f32 = _ATTN_POST(
             attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
@@ -2347,10 +2362,13 @@ class Inkling2Mini(nn.Module):
 
         pa_s_init = float(self.c.get("sublayer_scale_attn", 2.0))
         pm_s_init = float(self.c.get("sublayer_scale_mlp", 0.5))
+        down_r_scale = float(self.c.get("mlp_down_radius_scale", 1.0))
         for blk in self.layers:
             for name, m in blk.named_modules():
                 if isinstance(m, nn.Linear) and name != "blex_v_proj":
                     m.weight.copy_(tn(m.weight.shape) / math.sqrt(m.weight.shape[1]))
+            if down_r_scale != 1.0:
+                blk.down_proj.weight.mul_(down_r_scale)
             if blk.attn_res_query is not None:
                 blk.attn_res_query.zero_()
             blk.mlp_res_query.zero_()
@@ -2667,15 +2685,15 @@ class _M:
 
 
 class _EnsembleM:
-    """Stateless pure-static K-member log-probability mixture over cross-family (`MHGAU` + `Inkling2Mini`) trunks."""
+    """Stateless pure-static K-member Hybrid Simplex/PoE log-probability mixture over Inkling2Mini/MHGAU trunks."""
 
-    def __init__(self, members: list, weights: list, tok, device, context: int, tau_ens: float = 1.0):
+    def __init__(self, members: list, weights: list, tok, device, context: int, tau_ens: float = 1.0, beta_geo: float = 0.0):
         assert len(members) >= 1 and len(members) == len(weights)
         w_sum = sum(max(0.0, float(w)) for w in weights)
         self.weights = [max(0.0, float(w)) / w_sum for w in weights] if w_sum > 0 else [1.0 / len(members)] * len(members)
-        self.active = [(m, math.log(w)) for m, w in zip(members, self.weights) if w > 1e-6]
+        self.active = [(m, float(w), math.log(w)) for m, w in zip(members, self.weights) if w > 1e-6]
         if not self.active:
-            self.active = [(members[0], 0.0)]
+            self.active = [(members[0], 1.0, 0.0)]
         self.members = members
         self.tok = tok
         self.device = torch.device(device)
@@ -2684,6 +2702,7 @@ class _EnsembleM:
         self.eos_id = members[0].eos_id
         self._is_custom = isinstance(tok, CopyTikTok)
         self.tau_ens = float(tau_ens) if float(tau_ens) > 0 else 1.0
+        self.beta_geo = max(0.0, min(1.0, float(beta_geo)))
         self._mm_fp32_out = None
 
     def tokenize(self, text: str):
@@ -2715,17 +2734,22 @@ class _EnsembleM:
         h_list = []
         wt_list = []
         hb_list = []
+        w_list = []
         lw_list = []
-        for m, lw in self.active:
+        for m, w_k, lw in self.active:
             h_k = m.hidden_for_ids(ids)
             wt_k = m._get_head_t(h_k.dtype)
             hb_raw = getattr(m.model, "head_bias", None)
             h_list.append(h_k)
             wt_list.append(wt_k)
             hb_list.append(hb_raw.detach().float() if hb_raw is not None else None)
+            w_list.append(w_k)
             lw_list.append(lw)
         out = torch.empty((N, V), dtype=torch.float32, device=self.device)
         inv_tau = 1.0 / self.tau_ens
+        bg = self.beta_geo
+        need_lin = (bg < 1.0 - 1e-6)
+        need_poe = (bg > 1e-6)
         chunk = 4096
         if self._mm_fp32_out is None:
             h0 = h_list[0]
@@ -2741,7 +2765,8 @@ class _EnsembleM:
         for i in range(0, N, chunk):
             j = min(N, i + chunk)
             acc = None
-            for h_k, wt_k, hb_k, lw in zip(h_list, wt_list, hb_list, lw_list):
+            poe = None
+            for h_k, wt_k, hb_k, w_k, lw in zip(h_list, wt_list, hb_list, w_list, lw_list):
                 if self._mm_fp32_out:
                     lg = lg_buf[: j - i]
                     torch.mm(h_k[i:j], wt_k, out=lg, out_dtype=torch.float32)
@@ -2751,11 +2776,24 @@ class _EnsembleM:
                     lg = (h_k[i:j] @ wt_k).float()
                     if hb_k is not None:
                         lg = lg + hb_k
-                lp = F.log_softmax(lg, dim=-1) + lw
-                acc = lp if acc is None else torch.logaddexp(acc, lp)
-            if abs(inv_tau - 1.0) > 1e-6:
-                acc = acc * inv_tau
-            out[i:j] = acc
+                lp = F.log_softmax(lg, dim=-1)
+                if need_poe:
+                    if poe is None:
+                        poe = lp * w_k
+                    else:
+                        poe.add_(lp, alpha=w_k)
+                if need_lin:
+                    lp_w = lp + lw
+                    acc = lp_w if acc is None else torch.logaddexp(acc, lp_w)
+            if not need_poe:
+                if abs(inv_tau - 1.0) > 1e-6:
+                    acc = acc * inv_tau
+                out[i:j] = acc
+            elif not need_lin:
+                out[i:j] = poe * inv_tau if abs(inv_tau - 1.0) > 1e-6 else poe
+            else:
+                lp_poe = F.log_softmax(poe * inv_tau if abs(inv_tau - 1.0) > 1e-6 else poe, dim=-1)
+                out[i:j] = (1.0 - bg) * acc + bg * lp_poe
         return out.view(B, T, V)
 
 
@@ -2802,7 +2840,11 @@ def load(out_dir, device):
             members.append(_M(mdl, tok, dev, int(mcfg_full["model"]["seq_len"])))
             weights.append(float(entry.get("weight", 1.0)))
         ctx = min(m.context for m in members)
-        return _EnsembleM(members, weights, tok, dev, ctx, tau_ens=float(ecfg.get("tau_ens", 1.0)))
+        return _EnsembleM(
+            members, weights, tok, dev, ctx,
+            tau_ens=float(ecfg.get("tau_ens", 1.0)),
+            beta_geo=float(ecfg.get("beta_geo", 0.0)),
+        )
 
     with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
         cfg = json.load(f)

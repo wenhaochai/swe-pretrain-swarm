@@ -26,7 +26,11 @@
     "kv_heads": 4,
     "blk_sz": 6,
     "full_attn_offset": 3,
-    "full_attn_layers": [3, 9, 15],
+    "full_attn_layers": [
+      3,
+      9,
+      15
+    ],
     "boundary_msar12": true,
     "fused_canond_swiglu": true,
     "use_canon_q": false,
@@ -47,7 +51,10 @@
     "collective_free_no_ckpt_preflight_gb": 66.0,
     "wsd_stable_end": 0.78,
     "pema_start": 0.785,
-    "extra_pass_gated_epochs": [0.85, 1.20],
+    "extra_pass_gated_epochs": [
+      0.85,
+      1.2
+    ],
     "extra_p_t0": 0.16,
     "extra_p_t1": 0.09,
     "temp_cal_folded": true,
@@ -62,5 +69,17 @@
     "nanotb_score_stateless": "PASS (causal_max_diff=0.0, stateless_max_diff=0.0, offsets_check=true, roundtrip_check=true)",
     "check_submission": "PASS (161 KiB)",
     "post_cal_unit_tests": "PASS (temp_cal + resbias_cv + extra pass_scale)"
+  },
+  "tarball_sha256": "bd8a71c7e0380adb9023449541b1ac641df1723f48700b4edd47fc913ce8bc4d",
+  "v2_upgrades": [
+    "Full-Attn XSA (use_xsa_full=1, orthogonal self-v projection on full-attention layers only)",
+    "mlp_down_radius_scale=0.40824829 (1/sqrt(6), preserved under MuonH Frobenius sphere)",
+    "Contiguous @register_fake parity in inkling_sconv, inkling_msar12, inkling_canond_swiglu (opcheck PASS)",
+    "Writable per-rank per-pid /tmp JIT cache isolation before torch/triton import"
+  ],
+  "v2_verification": {
+    "check_submission": "PASS",
+    "nanotb_score_stateless": "causal_max_diff=0.0, stateless_max_diff=0.0, bpb=2.62734",
+    "opcheck_non_contiguous": "PASS"
   }
 }
