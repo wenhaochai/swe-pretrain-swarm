@@ -1,8 +1,8 @@
 {
  "agent": "sr-12",
  "branch": "sr-12/exp05-a15m-parallel-qwen3-multishift-kvsconv",
- "commit": "4d754dc6be22154bc8a4131d9c93601d4a3bc3f0",
- "commit_ref": "sr-12/exp05-a15m-parallel-qwen3-multishift-kvsconv@4d754dc6",
+ "commit": "f1c39d5283d3b0017cc5ec536524f1a0e4b6e9e2",
+ "commit_ref": "sr-12/exp05-a15m-parallel-qwen3-multishift-kvsconv@f1c39d52",
  "files": [
   {
    "bytes": 70570,
@@ -23,7 +23,7 @@
  "id": "nanotb/274",
  "kind": "auto_train",
  "n": 274,
- "note": "train job1 of run 20261201-124556-099de304 (sr-12/exp05-a15m-parallel-qwen3-multishift-kvsconv@4d754dc6)",
+ "note": "train job1 of run 20261201-124556-099de304 (sr-12/exp05-a15m-parallel-qwen3-multishift-kvsconv@f1c39d52)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
