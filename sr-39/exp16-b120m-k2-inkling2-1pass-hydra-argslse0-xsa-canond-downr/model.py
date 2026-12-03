@@ -15,6 +15,11 @@ import json
 import math
 import os
 import re
+import sys as _sys
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in _sys.path:
+    _sys.path.insert(0, _THIS_DIR)
 
 import numpy as np
 import torch

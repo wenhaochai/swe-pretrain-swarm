@@ -3207,15 +3207,31 @@ def _run_main():
                         extra_dir = ES.create_extra_dir(max_toks_ex, retok_tmp_dir or args.out)
                         if not ES.parse_extra_sources(str(args.extra_sources)):
                             t_dsir0 = time.perf_counter()
+                            # Uniform full-corpus primary reference sample across train_doc_ids (zero holdout overlap;
+                            # prevents language-ordered sessions.jsonl.gz head bias toward Python-only subsets).
+                            prim_dsir_texts = []
+                            _n_tr_dsir = len(train_doc_ids)
+                            if _n_tr_dsir > 0:
+                                _k_dsir = min(96, _n_tr_dsir)
+                                for _p in np.linspace(0, _n_tr_dsir - 1, _k_dsir, dtype=np.int64):
+                                    _di = int(train_doc_ids[int(_p)])
+                                    _orig_di = int(doc_indices[_di]) if len(doc_indices) == len(offs) else _di
+                                    if 0 <= _orig_di < len(src_offs):
+                                        _slo, _shi = int(src_offs[_orig_di, 0]), int(src_offs[_orig_di, 1])
+                                        _txt, _, _ = src_dec.decode_body(src_toks, _slo, min(_shi, _slo + 16384))
+                                        if _txt:
+                                            prim_dsir_texts.append(_txt)
                             dsir_avail, dsir_tw, dsir_diag = ES.discover_extra_sources_dsir(
                                 extra_root,
                                 train_dir,
                                 res0_extra_rel=float(args.extra_res0_rel),
                                 admit_thinkwrap_same_harness=True,
+                                primary_texts=prim_dsir_texts if prim_dsir_texts else None,
                             )
                             extra_discovered = (dsir_avail, sorted(dsir_tw))
                             print(
-                                f"[extra] DSIR auto-discovery ({time.perf_counter() - t_dsir0:.2f}s): "
+                                f"[extra] DSIR auto-discovery ({time.perf_counter() - t_dsir0:.2f}s, "
+                                f"prim_ref={len(prim_dsir_texts)} uniform train docs): "
                                 f"kept={dsir_avail} thinkwrap={sorted(dsir_tw)}",
                                 flush=True,
                             )
