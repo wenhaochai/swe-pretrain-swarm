@@ -1,0 +1,10 @@
+{
+  "claim": "965ce61",
+  "parent": "nanotb/381",
+  "submission_sha256": "8033f589098bdc0beb6a8a851db590dfd47a72e0964885e024eb3cf09109d04a",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "status": "prepared",
+  "notes": "Own v1 data reference at 15 minutes, no treatment; 790s target/900s cap, reference Python parity verified except trainer wall target."
+}
