@@ -30,12 +30,13 @@ def main(tokfile, output):
     with gzip.open('/data/train/sessions.jsonl.gz','rt') as src:
         for idx,line in enumerate(islice(src,24,88),24):
             text = json.loads(line)['text']; a,b = map(int,bounds[idx]); s,hb,he = source_tok.decode_body(source,a,b)
-            assert s == text and hb and he
-            body = tok.encode(text); off = decode_offsets(SimpleNamespace(detokenize=tok.decode),body,text)
-            assert off is not None and tok.decode(body)==text
+            # The JSON includes the leading BOS text; the binary has an additional trailing EOS.
+            body = tok.encode(s); rendered = tok.encode(text)
+            assert hb and he and rendered == [tok.bos_id,*body] and tok.decode(rendered) == text
+            off = decode_offsets(SimpleNamespace(detokenize=tok.decode),rendered,text); assert off is not None
             spans = score.tool_args_spans(text,score.tool_call_spans(text,score.assistant_spans(text)))
-            masks.append(np.r_[False,score.model_output_mask(text,off,spans),False]); byte_count += score.span_bytes(text,spans)
-            ids = np.array([tok.bos_id,*body,tok.eos_id],dtype=np.uint16); docs.append(ids)
+            masks.append(np.r_[score.model_output_mask(text,off,spans),False]); byte_count += score.span_bytes(text,spans)
+            ids = np.array([*rendered,tok.eos_id],dtype=np.uint16); docs.append(ids)
             cats.append(tag.tag_session_slice(ids[:-1],0,len(ids)))
     toks=np.concatenate(docs); roles=np.concatenate(cats); mask=np.concatenate(masks)
     ends=np.cumsum([len(d) for d in docs]); offs=np.stack([np.r_[0,ends[:-1]],ends],axis=1)
