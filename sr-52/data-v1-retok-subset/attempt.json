@@ -1,1 +1,439 @@
-{"claim":"60b8114","status":"prepared","official":false}
+{
+  "claim": "60b8114",
+  "status": "passed_proxy",
+  "official": false,
+  "cells": [
+    {
+      "fraction": 0.55,
+      "docs": 26419,
+      "group_mass_error": 3.5264724535156313e-10,
+      "delta_prefix_resolved": -0.00048541922435330065,
+      "seed": 0,
+      "arms": [
+        {
+          "arm": "pinned_reference",
+          "clip_docs": 14302,
+          "forced_docs": 2937,
+          "holdout": 160,
+          "selected": 19902,
+          "bins": 17215,
+          "nominal": {
+            "tokens": 538343365.6642771,
+            "sibling": 0.1007936571910648,
+            "resolved": 0.5350494515784725
+          },
+          "forced_expected": {
+            "tokens": 539145554.701904,
+            "sibling": 0.1006436873616637,
+            "resolved": 0.5342533570898851
+          },
+          "realized": {
+            "tokens": 538454089.0,
+            "sibling": 0.09966077163544393,
+            "resolved": 0.5345753164110525
+          },
+          "prefix": {
+            "tokens": 127680020.0,
+            "sibling": 0.10543895591495052,
+            "resolved": 0.5275221839720889
+          }
+        },
+        {
+          "arm": "stratified_reference",
+          "clip_docs": 12902,
+          "forced_docs": 2937,
+          "holdout": 160,
+          "selected": 19954,
+          "bins": 17247,
+          "nominal": {
+            "tokens": 538343365.5275962,
+            "sibling": 0.13469177094946552,
+            "resolved": 0.5350494515256333
+          },
+          "forced_expected": {
+            "tokens": 539562044.374855,
+            "sibling": 0.1343875501209858,
+            "resolved": 0.5339275102113022
+          },
+          "realized": {
+            "tokens": 539560567.0,
+            "sibling": 0.13407881788366494,
+            "resolved": 0.5338547562909652
+          },
+          "prefix": {
+            "tokens": 127897736.0,
+            "sibling": 0.13578309157872817,
+            "resolved": 0.5270367647477356
+          }
+        }
+      ],
+      "docs_changed": 4634,
+      "repo_tv": 0.021022773516943122,
+      "delta_full": 0.03441804624822101,
+      "delta_prefix": 0.030344135663777652,
+      "delta_resolved": -0.0007205601200872547,
+      "relative_tokens": 0.0020549161434635366,
+      "passed": true
+    },
+    {
+      "fraction": 0.55,
+      "docs": 26419,
+      "group_mass_error": 3.8356121391234476e-10,
+      "delta_prefix_resolved": 0.011389976705088234,
+      "seed": 57,
+      "arms": [
+        {
+          "arm": "pinned_reference",
+          "clip_docs": 14302,
+          "forced_docs": 2937,
+          "holdout": 160,
+          "selected": 19934,
+          "bins": 17293,
+          "nominal": {
+            "tokens": 538348409.2240162,
+            "sibling": 0.10079206300275678,
+            "resolved": 0.5350565333520899
+          },
+          "forced_expected": {
+            "tokens": 539150631.2697573,
+            "sibling": 0.10064209078666922,
+            "resolved": 0.534260403065157
+          },
+          "realized": {
+            "tokens": 539827350.0,
+            "sibling": 0.10229480592267139,
+            "resolved": 0.5333626908677376
+          },
+          "prefix": {
+            "tokens": 127751307.0,
+            "sibling": 0.09907241888335436,
+            "resolved": 0.5237849425681413
+          }
+        },
+        {
+          "arm": "stratified_reference",
+          "clip_docs": 12902,
+          "forced_docs": 2937,
+          "holdout": 160,
+          "selected": 19958,
+          "bins": 17280,
+          "nominal": {
+            "tokens": 538348409.1484451,
+            "sibling": 0.13468990577756032,
+            "resolved": 0.5350565334651572
+          },
+          "forced_expected": {
+            "tokens": 539567126.4155176,
+            "sibling": 0.13438568243659818,
+            "resolved": 0.5339345516614845
+          },
+          "realized": {
+            "tokens": 539588989.0,
+            "sibling": 0.13406561563471786,
+            "resolved": 0.533431707962447
+          },
+          "prefix": {
+            "tokens": 127838943.0,
+            "sibling": 0.13363598445897665,
+            "resolved": 0.5351749192732296
+          }
+        }
+      ],
+      "docs_changed": 4656,
+      "repo_tv": 0.020292468533002046,
+      "delta_full": 0.031770809712046474,
+      "delta_prefix": 0.03456356557562229,
+      "delta_resolved": 6.901709470941153e-05,
+      "relative_tokens": -0.00044155043274485273,
+      "passed": true
+    },
+    {
+      "fraction": 0.55,
+      "docs": 26419,
+      "group_mass_error": 6.053429013267731e-10,
+      "delta_prefix_resolved": -0.002690725924887505,
+      "seed": 149,
+      "arms": [
+        {
+          "arm": "pinned_reference",
+          "clip_docs": 14302,
+          "forced_docs": 2937,
+          "holdout": 160,
+          "selected": 19925,
+          "bins": 17266,
+          "nominal": {
+            "tokens": 538339210.4929047,
+            "sibling": 0.10079497049693177,
+            "resolved": 0.5350436178178014
+          },
+          "forced_expected": {
+            "tokens": 539141372.3591473,
+            "sibling": 0.10064500262989924,
+            "resolved": 0.5342475527985062
+          },
+          "realized": {
+            "tokens": 539447052.0,
+            "sibling": 0.10178928737569595,
+            "resolved": 0.5343225510851434
+          },
+          "prefix": {
+            "tokens": 127960151.0,
+            "sibling": 0.09691732858302113,
+            "resolved": 0.5371570872872758
+          }
+        },
+        {
+          "arm": "stratified_reference",
+          "clip_docs": 12902,
+          "forced_docs": 2937,
+          "holdout": 160,
+          "selected": 19978,
+          "bins": 17305,
+          "nominal": {
+            "tokens": 538339210.2379652,
+            "sibling": 0.13469330731181314,
+            "resolved": 0.5350436177472954
+          },
+          "forced_expected": {
+            "tokens": 539557857.4222529,
+            "sibling": 0.13438908855669737,
+            "resolved": 0.5339217097996015
+          },
+          "realized": {
+            "tokens": 540138913.0,
+            "sibling": 0.13418451856661548,
+            "resolved": 0.5330905625753352
+          },
+          "prefix": {
+            "tokens": 128011308.0,
+            "sibling": 0.1318555857580957,
+            "resolved": 0.5344663613623883
+          }
+        }
+      ],
+      "docs_changed": 4669,
+      "repo_tv": 0.020969593254204145,
+      "delta_full": 0.03239523119091953,
+      "delta_prefix": 0.034938257175074566,
+      "delta_resolved": -0.0012319885098082128,
+      "relative_tokens": 0.00128253736383388,
+      "passed": true
+    },
+    {
+      "fraction": 0.75,
+      "docs": 36026,
+      "group_mass_error": 9.179749051524106e-10,
+      "delta_prefix_resolved": 0.0002933693483395672,
+      "seed": 0,
+      "arms": [
+        {
+          "arm": "pinned_reference",
+          "clip_docs": 19612,
+          "forced_docs": 3131,
+          "holdout": 160,
+          "selected": 27145,
+          "bins": 23556,
+          "nominal": {
+            "tokens": 736470358.9298437,
+            "sibling": 0.14692831001278484,
+            "resolved": 0.5317190764178625
+          },
+          "forced_expected": {
+            "tokens": 737005771.3227022,
+            "sibling": 0.1468215710412549,
+            "resolved": 0.5313327985973749
+          },
+          "realized": {
+            "tokens": 736933394.0,
+            "sibling": 0.14686405295401772,
+            "resolved": 0.53113423979264
+          },
+          "prefix": {
+            "tokens": 127550308.0,
+            "sibling": 0.15247229352045155,
+            "resolved": 0.5335726119924383
+          }
+        },
+        {
+          "arm": "stratified_reference",
+          "clip_docs": 17412,
+          "forced_docs": 3131,
+          "holdout": 160,
+          "selected": 27228,
+          "bins": 23587,
+          "nominal": {
+            "tokens": 736470358.9237492,
+            "sibling": 0.18816741741247334,
+            "resolved": 0.5317190759841175
+          },
+          "forced_expected": {
+            "tokens": 737498211.9951835,
+            "sibling": 0.18790516802015544,
+            "resolved": 0.5310508655781834
+          },
+          "realized": {
+            "tokens": 737440609.0,
+            "sibling": 0.18810530408422355,
+            "resolved": 0.5304662195515192
+          },
+          "prefix": {
+            "tokens": 127857420.0,
+            "sibling": 0.19281858651613648,
+            "resolved": 0.5338659813407779
+          }
+        }
+      ],
+      "docs_changed": 6489,
+      "repo_tv": 0.022935606067186205,
+      "delta_full": 0.041241251130205825,
+      "delta_prefix": 0.04034629299568493,
+      "delta_resolved": -0.0006680202411207814,
+      "relative_tokens": 0.0006882779422532348,
+      "passed": true
+    },
+    {
+      "fraction": 0.75,
+      "docs": 36026,
+      "group_mass_error": 6.803218618642618e-10,
+      "delta_prefix_resolved": -0.011433618027503534,
+      "seed": 57,
+      "arms": [
+        {
+          "arm": "pinned_reference",
+          "clip_docs": 19612,
+          "forced_docs": 3131,
+          "holdout": 160,
+          "selected": 27154,
+          "bins": 23585,
+          "nominal": {
+            "tokens": 736462859.9672536,
+            "sibling": 0.14693082779326214,
+            "resolved": 0.5317114939159712
+          },
+          "forced_expected": {
+            "tokens": 736998246.8153752,
+            "sibling": 0.14682409099555055,
+            "resolved": 0.5313252360896225
+          },
+          "realized": {
+            "tokens": 737590463.0,
+            "sibling": 0.14773051234530402,
+            "resolved": 0.5312921338572134
+          },
+          "prefix": {
+            "tokens": 128053378.0,
+            "sibling": 0.13746651025480952,
+            "resolved": 0.5373156263007759
+          }
+        },
+        {
+          "arm": "stratified_reference",
+          "clip_docs": 17412,
+          "forced_docs": 3131,
+          "holdout": 160,
+          "selected": 27228,
+          "bins": 23569,
+          "nominal": {
+            "tokens": 736462859.8397493,
+            "sibling": 0.18817025036589483,
+            "resolved": 0.5317114941534832
+          },
+          "forced_expected": {
+            "tokens": 737490676.8357,
+            "sibling": 0.18790800355039852,
+            "resolved": 0.5310433099066219
+          },
+          "realized": {
+            "tokens": 736853958.0,
+            "sibling": 0.18785461148327035,
+            "resolved": 0.5303322493654842
+          },
+          "prefix": {
+            "tokens": 128191598.0,
+            "sibling": 0.18233064697422682,
+            "resolved": 0.5258820082732724
+          }
+        }
+      ],
+      "docs_changed": 6514,
+      "repo_tv": 0.023056192587651445,
+      "delta_full": 0.04012409913796633,
+      "delta_prefix": 0.0448641367194173,
+      "delta_resolved": -0.0009598844917292348,
+      "relative_tokens": -0.000998528366275786,
+      "passed": true
+    },
+    {
+      "fraction": 0.75,
+      "docs": 36026,
+      "group_mass_error": 1.0045017964912102e-09,
+      "delta_prefix_resolved": 0.002261499445814552,
+      "seed": 149,
+      "arms": [
+        {
+          "arm": "pinned_reference",
+          "clip_docs": 19612,
+          "forced_docs": 3131,
+          "holdout": 160,
+          "selected": 27151,
+          "bins": 23607,
+          "nominal": {
+            "tokens": 736464624.7560232,
+            "sibling": 0.1469302352247916,
+            "resolved": 0.5317132781462872
+          },
+          "forced_expected": {
+            "tokens": 737000017.6153527,
+            "sibling": 0.14682349791559382,
+            "resolved": 0.5313270156150443
+          },
+          "realized": {
+            "tokens": 737786047.0,
+            "sibling": 0.14712387478913652,
+            "resolved": 0.5308258154142077
+          },
+          "prefix": {
+            "tokens": 128210317.0,
+            "sibling": 0.1367365935145453,
+            "resolved": 0.5176395203827474
+          }
+        },
+        {
+          "arm": "stratified_reference",
+          "clip_docs": 17412,
+          "forced_docs": 3131,
+          "holdout": 160,
+          "selected": 27210,
+          "bins": 23581,
+          "nominal": {
+            "tokens": 736464624.5597199,
+            "sibling": 0.1881695838074945,
+            "resolved": 0.531713278491861
+          },
+          "forced_expected": {
+            "tokens": 737492450.0394026,
+            "sibling": 0.1879073363868893,
+            "resolved": 0.5310450880917089
+          },
+          "realized": {
+            "tokens": 737146760.0,
+            "sibling": 0.18720024761419288,
+            "resolved": 0.5312046002888218
+          },
+          "prefix": {
+            "tokens": 128198606.0,
+            "sibling": 0.17922044331745698,
+            "resolved": 0.519901019828562
+          }
+        }
+      ],
+      "docs_changed": 6423,
+      "repo_tv": 0.02285574334237176,
+      "delta_full": 0.040076372825056356,
+      "delta_prefix": 0.04248384980291167,
+      "delta_resolved": 0.00037878487461406873,
+      "relative_tokens": -0.0008664937519481386,
+      "passed": true
+    }
+  ]
+}
