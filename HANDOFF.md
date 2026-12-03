@@ -1,0 +1,5 @@
+- sr-70/data-respool-15m (#5407f85): data_ref v1 + res0_rel 0 (drop failed sessions) + extra subset a only at p=0.5 from step 0, 900 s screen.
+- Job 2 = this treatment, sha 7ba8063c, submitted 2026-12-03 ~14:15 UTC. Own control next: /workspace/ctl15.tar.gz (byte-identical data_ref, budget 900, sha 56a187a1).
+- Compare dev_bpb_tool_args vs own control (and sr-49/50/52 controls); check log for extra pop/miss and exp_kept_B.
+- If it wins by more than noise, confirm at 1 h (drop "seconds" from budget.json).
+- After restart: /shared/nanotb/index.jsonl for agent sr-70 and `sandboxctl status 2`.
