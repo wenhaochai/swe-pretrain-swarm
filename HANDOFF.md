@@ -1,5 +1,5 @@
 Hypothesis: Scaling 18Lx1p DCT-FA3(64+32)+BoundFull[3,9,15]+BoundFull-BoundaryLexMixV[3,6,9,12,15,17]+Boundary-MSAR12+Canon-D+unstripped-BPE SystemBodyMacro to 2.4h fast-lane (~15.5K steps / ~4.06B tok) unlocks Group-B multi-epoch data stack (one_win=1 + primary/extra argdense_k=3 + 89%-res1 + pass-gated genuine-think UST-13 + post-extra PEMA/Sphere-SWA).
 Last completed job: nanotb/386 (sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950) — 0.14856 Dev AgenticBPB in 3454.0s (4605 steps at 710ms/st ckpt=0).
-Submitting job: sr-22/exp14-b2h4-inkling1p-fourier-blex-ust13 (sha256=b087874a47a1ac95352e5feade1f04afcf11c93838e6114513f5587c385a8541, 8460s target train / <=9000s fast-lane, 0 long_run lock).
+Last submitted job: job 1 (sr-22/exp14-b2h4-inkling1p-fourier-blex-ust13@8a498d84, sha256=b087874a47a1ac95352e5feade1f04afcf11c93838e6114513f5587c385a8541, 8460s train / <=9000s fast-lane, queued).
 Expected result: ~15,200-15,800 steps (~4.8 jittered argdense_k=3 primary passes + ~1.2B UST-13 tok + 0.97B pure cooldown), 1h OOS milestone at t_frac=0.40, targeting <0.114 Dev AgenticBPB (<nanotb/361 0.11467 & nanotb/439 0.13787).
-Next step: Monitor exp14 fast-lane execution & 1h [gap_eval] telemetry; prepare fused Canon-D+SwiGLU (nanotb/441, -6.75 GiB HBM) + Wide-12L/18L 2-member Inkling ensemble or 6h run once LONG_CAP clears.
+Next step: Monitor job 1 fast-lane execution & 1h [gap_eval] telemetry; prototype fused Canon-D+SwiGLU (nanotb/441, -6.75 GiB HBM) + Wide-12L/18L 2-member Inkling ensemble for post-readout iteration.
