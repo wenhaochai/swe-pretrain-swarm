@@ -259,13 +259,13 @@ def parse():
 
 DEFAULT_K2_MEMBERS = [
     {
-        "name": "m0_inkling2_16l_d1024_fourier",
+        "name": "m0_inkling2_wide12_d1280_fourier",
         "arch": "inkling_2_mini",
-        "layers": 16,
-        "hidden": 1024,
-        "mlp_dim": 3072,
-        "heads": 16,
-        "kv_heads": 4,
+        "layers": 12,
+        "hidden": 1280,
+        "mlp_dim": 3840,
+        "heads": 20,
+        "kv_heads": 5,
         "head_dim": 64,
         "sliding_window": 1024,
         "d_rel": 16,
@@ -273,7 +273,7 @@ DEFAULT_K2_MEMBERS = [
         "sconv_kernel": 4,
         "loop_passes": 1,
         "loop_start": 0,
-        "loop_end": 16,
+        "loop_end": 12,
         "attn_res_block": 4,
         "swa_period": 4,
         "full_attn_offset": 3,
@@ -299,7 +299,7 @@ DEFAULT_K2_MEMBERS = [
         "sublayer_scale": 1,
         "emb_wd": 0.01,
         "seed": 101,
-        "lr_mult": 0.90,
+        "lr_mult": 0.86,
         "budget_frac": 0.52,
     },
     {
