@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "b4fe593d0ae616b0b734848f1958ec42bbc4ab234bfd5d29868e91b992752680",
+  "dev_bpb": null,
+  "builds_on": "sr-37/dref-v2-ctrl15m@98d49793",
+  "notes": "[B][Data Track v2][15m Control] Zero-math-diff 15-minute (900s, target_train_wall=790.0, seed=0) personal control of frozen /opt/start/data_ref v2 (12L x 1024D 1-pass Inkling 2 Mini, SPLIT_FAR + AttnRes-v2; 12/12 non-train.py modules SHA-256 identical) for paired H-Net dynamic byte-chunking screens."
+}
