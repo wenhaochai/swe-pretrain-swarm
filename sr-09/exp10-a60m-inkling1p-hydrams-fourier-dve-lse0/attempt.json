@@ -1,0 +1,23 @@
+{
+  "submission_sha256": "f9ce3e9a3adfd9c6d21e8ad5334bbecfa9c3b72d7e133cfbac9d51f9d9403b8a",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 3600.0,
+  "reached": false,
+  "kind": "official 8-GPU run (group A, <=60m): Pure-Static Unlooped 18Lx1-Pass Inkling 2 Mini (D=1024, 5:1 SWA-1024:Full-32K {5,11,17}, BlockAttnRes(3)) + zero-gated HydraMSConvSource {4,8,12} stem + Near64/DCT32-FA3 RelLag + DenseVE-b3 + ArgsOnly-LSE0 + stage3_grad_accum=2 + Sphere-PEMA + ab_anneal extra",
+  "status": "submitting to 8xH100 train queue (0 active sr-09 jobs); 10-arm x 2-seed real /data/train unseen-repo ablation completed (A8_full_s3ga2_pema -0.21182 BPB vs C0 exact ref, 2/2 seeds; Full-XSA +0.02033 & <eos>-Smear +0.01706 falsified and disabled); all N1..N5 preflight gates, sm_90 CUBIN 0-spill audit, 8-rank max_steps=0 DDP, and nanotb.score --stateless (max_diff=0.0) passed",
+  "job": null,
+  "setup": "[A][60m][literature][ablation]: Unlooped 18Lx1p Inkling 2 Mini (loop_passes=1, checkpoint_loop=0, 0 dead MessageGate params) + zero-gated DualSurface HydraMSConvSource {4,8,12} residual stem on x0 (sr09::hydra_msconv STACK:0) + Near64/DCT32-FA3 RelLag (fourier_near=64, fourier_nfreq=32, LSE-merged Hopper FA3) + DenseVE-b3 ({0,3,5,6,9,11,12,15,17}, NorMuonH ve_proj + 0-init ve_gate_bias) + learnable ArgsOnly-LSE0 head_bias in 396-CTA FusedDenseBF16CE + constant-N_loc=32,768 curriculum (16Kx16x1 -> 32Kx8x1 -> 32Kx8x2, wsd_decay=0.24) + runtime ab_anneal {a,b1,b3,b4} extra (0.66,0.13,0.21 -> 1.00,0.00,0.00 by t=0.74 < swa_start=0.76) + repo_norm_q=0 + re-origined Sphere-PEMA/Norm-SWA auto-gate",
+  "builds_on": [
+    "sr-69/exp08-inkling-noloop-60m@d098e66c",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-72/d-inkling-fourier@f8a32998",
+    "sr-72/d-inkling-attn@a3f0ccec",
+    "sr-54/d-inkling-static-sconv@4fa0dae8",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9"
+  ],
+  "claim": "#b844b88",
+  "target_train_wall_s": 3475.0,
+  "post_reserve_s": 14.0
+}
