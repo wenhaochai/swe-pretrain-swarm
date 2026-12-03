@@ -1,0 +1,37 @@
+{
+  "submission_sha256": "f7affed07bb92a0120fbfa30ea20234b9393a6e94e0c7458b9cfa91bda8211e3",
+  "job": null,
+  "status": "staged behind queued GPU job 0 (sr-12/exp07-a60m-inkling2-1p-hydra-canond@39bbbda8)",
+  "agent": "sr-12",
+  "group": "A",
+  "setup": "60m",
+  "experiment": "exp08_a60m_inkling2_1p_msar12_subscale_argslse0",
+  "budget_tier": "60m",
+  "budget_seconds": null,
+  "target_train_wall_seconds": 3475.0,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "claim": "#ef5b868",
+  "closest": "sr-12/exp07-a60m-inkling2-1p-hydra-canond@39bbbda8",
+  "builds_on": [
+    "sr-12/exp07-a60m-inkling2-1p-hydra-canond@39bbbda8",
+    "sr-15/exp09@38be8e63",
+    "sr-12/exp06-a60m-inkling2-1p-dualsurf-lexmix-extra@10b10ad8",
+    "sr-69/exp08-inkling-noloop-60m@89eb75f5",
+    "sr-54/d-inkling-static-sconv@b5c6fa91",
+    "sr-48/d-inkling-splitband-attn@24b47c39",
+    "sr-72/d-inkling-attn@43e02d31",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-53/inkling-score-head@ddffb469"
+  ],
+  "pure_static_compliance": {
+    "test_time_adaptation": false,
+    "dev_access": 0,
+    "scanner_hits": 0,
+    "nanotb_submission_model_import": true,
+    "stateless_max_diff": 0.0,
+    "causal_max_diff": 0.0
+  },
+  "notes": "Claim & 52-run (26-arm x 2-seed [1337, 2027]) 3-wave repo-disjoint Inkling 2 Mini ablation: #ef5b868. Builds-on: sr-12/exp07-a60m-inkling2-1p-hydra-canond@39bbbda8. Fixes PEMA window start (pema_start=anneal_start, -0.0073 BPB [52/52]) + adds frozen repo-balanced <tool_args> LSE=0 log-marginal prior (rb_exp=0.50, scale-invariant mass_per_tok=8.0, -0.0360 BPB [2/2]) + SM90 <eos>-isolated BoundaryMSAR12 (sr12::msar12_ds, 0 B spills, -0.0281 BPB [2/2]) + asymmetric SublayerScale (attn=2.0, mlp=0.5, 0 params/FLOPs, -0.0135 BPB [2/2] while shrinking Gap(U-S) +0.1095->+0.0993) + 138.01s->0.59s AsyncExtraCuratedBuilder primary-schema scan speedup & dynamic 6-subset /data/train/extra discovery (b4, b3, c11, c8, a, c5 bash_json_twin). Total unseen <tool_args> BPB: 2.5307 -> 2.4458 (-0.0849 BPB [2/2])."
+}
