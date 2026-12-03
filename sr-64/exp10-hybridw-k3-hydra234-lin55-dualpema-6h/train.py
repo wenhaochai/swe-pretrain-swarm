@@ -339,6 +339,9 @@ def parse():
     ap.add_argument("--pema_start", type=float, default=0.77)
     ap.add_argument("--pema_every", type=int, default=20)
     ap.add_argument("--val_docs", type=int, default=48)
+    ap.add_argument("--aux_cal_docs", type=int, default=48)
+    ap.add_argument("--use_2d_lp", type=int, default=1)
+    ap.add_argument("--use_id_inv_tau", type=int, default=1)
     ap.add_argument("--seen_eval_docs", type=int, default=0)
     ap.add_argument("--eval_milestones", type=str, default="")
     ap.add_argument("--target_train_wall", type=float, default=-1.0)
@@ -2496,6 +2499,12 @@ def eval_docs_tool_args_bpb(
                 if (hb_eval is not None and hb_eval.numel() == W.shape[0])
                 else None
             )
+            id_it_eval = getattr(model, "id_inv_tau", None)
+            id_it_f32 = (
+                id_it_eval.detach().to(device=device, dtype=torch.float32)
+                if (id_it_eval is not None and id_it_eval.numel() == W.shape[0])
+                else None
+            )
 
             all_wins = _enum_doc_windows(docs_list, offs, toks, eos_id, T)
             tot_nll = 0.0
@@ -2524,6 +2533,9 @@ def eval_docs_tool_args_bpb(
                             logits = hq.float() @ W_fp32_t
                         if hb_f32 is not None:
                             logits.add_(hb_f32)
+                        if id_it_f32 is not None:
+                            xc = ids.index_select(0, qc)
+                            logits.mul_(id_it_f32.index_select(0, xc).unsqueeze(-1))
                         lse = torch.logsumexp(logits, dim=-1)
                         nll = lse - logits.gather(1, tc[:, None])[:, 0]
                         tot_nll += float(nll.sum().item())
@@ -2538,6 +2550,323 @@ def eval_docs_tool_args_bpb(
                 return 99.0, 0
             return (all_nll / math.log(2.0)) / float(all_bytes), all_bytes
     finally:
+        if was_training:
+            model.train()
+
+
+@torch.no_grad()
+def calibrate_member_readout_oos(
+    model,
+    ctok: M.CopyTikTok,
+    toks: np.ndarray,
+    cats: np.ndarray,
+    offs: np.ndarray,
+    cal_docs: list,
+    repo_ids: np.ndarray,
+    rank: int,
+    world: int,
+    use_2d_lp: bool = True,
+    use_id_inv_tau: bool = True,
+    m0_grid=(24.0, 48.0, 96.0, 192.0, 384.0),
+    n_newton: int = 6,
+) -> dict:
+    """Strictly repo-disjoint 2-fold OOS-gated static readout calibration on `/data/train` `cal_docs`:
+    Stage A (`2D_LP`): exact 2D damped Newton for `(inv_tau_W, alpha_b)` folded into `lm_head.weight` & `head_bias`.
+    Stage B (`post_id_inv_tau`): exact 6-step Empirical-Bayes Newton for static `[V]` `s[ids[t]]` buffer.
+    Both stages require strict split-half OOS improvement on BOTH disjoint folds before modifying model state.
+    """
+    t0 = time.perf_counter()
+    if (not use_2d_lp and not use_id_inv_tau) or len(cal_docs) < 4:
+        return {"enabled": False, "reason": "disabled_or_few_docs"}
+    device = model.embed.weight.device
+    was_training = model.training
+    model.eval()
+    cached_chunks = []
+    try:
+        eos_id = int(ctok.eos_id)
+        eot_id = ctok.token_to_id("<|eot_id|>")
+        T = int(model.c["seq_len"])
+        rope = (
+            None
+            if model.c.get("arch") == "inkling2"
+            else M.rope_tables(T, int(model.c.get("rope_dim", model.c["head_dim"] // 2)), model.c["rope_theta"], device)
+        )
+        pb_lens = ctok.pb_lens
+
+        # Strictly repo-disjoint 2-fold split of `cal_docs`
+        uniq_r = sorted({int(repo_ids[d]) for d in cal_docs}) if repo_ids is not None else []
+        if len(uniq_r) >= 2:
+            r_fold = {r: (i % 2) for i, r in enumerate(uniq_r)}
+            doc_fold = {int(d): int(r_fold[int(repo_ids[d])]) for d in cal_docs}
+        else:
+            doc_fold = {int(d): (i % 2) for i, d in enumerate(cal_docs)}
+
+        use_fp32_mm = (device.type == "cuda")
+        V_sz = int(model.lm_head.weight.shape[0])
+        W_t = (
+            model.lm_head.weight.detach().to(device=device, dtype=torch.bfloat16).t().contiguous()
+            if use_fp32_mm
+            else model.lm_head.weight.detach().to(device=device, dtype=torch.float32).t().contiguous()
+        )
+        hb_buf = getattr(model, "head_bias", None)
+        hb_f32 = (
+            hb_buf.detach().to(device=device, dtype=torch.float32).clone()
+            if (hb_buf is not None and hb_buf.numel() == V_sz)
+            else None
+        )
+        id_buf = getattr(model, "id_inv_tau", None)
+        has_id_buf = (id_buf is not None and id_buf.numel() == V_sz)
+
+        fold_bytes = [0, 0]
+        all_wins = _enum_doc_windows(cal_docs, offs, toks, eos_id, T)
+        with INK.eager_eval_scope():
+            for _d_ord, doc, slo, lo, prev_hi, hi in all_wins[rank::world]:
+                f_id = int(doc_fold.get(int(doc), 0))
+                ids_np = np.asarray(toks[slo + lo : slo + hi], dtype=np.int64)
+                cats_np = np.asarray(cats[slo + lo : slo + hi], dtype=np.uint8)
+                score_from = max(1, prev_hi - lo)
+                arg_mask = (cats_np[score_from:] == 6) | (cats_np[score_from:] == 7)
+                if np.any(arg_mask):
+                    q_pos_np = np.flatnonzero(arg_mask) + (score_from - 1)
+                    ids = torch.from_numpy(ids_np).to(device)
+                    h = _eval_window_hidden(model, ids, eos_id, eot_id, rope=rope)
+                    q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
+                    xc_all = ids.index_select(0, q_ix)
+                    tc_all = ids.index_select(0, q_ix + 1)
+                    for c0 in range(0, len(q_ix), 512):
+                        qc = q_ix[c0 : c0 + 512]
+                        hq = h.index_select(0, qc)
+                        hq_c = hq.to(torch.bfloat16).detach() if use_fp32_mm else hq.float().detach()
+                        cached_chunks.append((hq_c, xc_all[c0 : c0 + 512].detach(), tc_all[c0 : c0 + 512].detach(), f_id))
+                    fold_bytes[f_id] += int(pb_lens[ids_np[q_pos_np + 1]].sum())
+                    del h
+
+        b_t = torch.tensor([float(fold_bytes[0]), float(fold_bytes[1])], dtype=torch.float64, device=device)
+        if world > 1 and dist.is_initialized():
+            dist.all_reduce(b_t, op=dist.ReduceOp.SUM)
+        b0 = int(round(float(b_t[0].item())))
+        b1 = int(round(float(b_t[1].item())))
+        btot = b0 + b1
+        if b0 <= 0 or b1 <= 0:
+            cached_chunks.clear()
+            return {"enabled": True, "reason": "zero_fold_bytes", "bytes": [b0, b1]}
+
+        inv_ln2 = 1.0 / math.log(2.0)
+        out = {"enabled": True, "bytes": [b0, b1], "n_docs": len(cal_docs)}
+
+        # Stage A: 2D_LP exact 2D Newton (`inv_tau_W`, `alpha_b`) with strict 2-fold OOS split-half gate
+        lp2d_info = {"enabled": bool(use_2d_lp and hb_f32 is not None), "accepted": False, "tw": 1.0, "ab": 1.0}
+        if use_2d_lp and hb_f32 is not None:
+            hb2_f32 = hb_f32 * hb_f32
+            th = np.ones((2, 2), dtype=np.float64)
+            ridge = 10.0
+            for _ in range(n_newton):
+                acc = torch.zeros((2, 5), dtype=torch.float64, device=device)
+                for hq, _xc, tc, f_id in cached_chunks:
+                    hw = torch.mm(hq, W_t, out_dtype=torch.float32) if use_fp32_mm else (hq @ W_t)
+                    tw_f, ab_f = float(th[f_id, 0]), float(th[f_id, 1])
+                    z = hw * tw_f + hb_f32 * ab_f
+                    p = torch.softmax(z, dim=-1)
+                    del z
+                    u_y = hw.gather(1, tc[:, None])[:, 0]
+                    b_y = hb_f32.index_select(0, tc)
+                    eb = (p * hb_f32).sum(dim=-1)
+                    eb2 = (p * hb2_f32).sum(dim=-1)
+                    p.mul_(hw)
+                    eu = p.sum(dim=-1)
+                    eub = (p * hb_f32).sum(dim=-1)
+                    p.mul_(hw)
+                    eu2 = p.sum(dim=-1)
+                    del p, hw
+                    acc[f_id, 0].add_((eu - u_y).sum(dtype=torch.float64))
+                    acc[f_id, 1].add_((eb - b_y).sum(dtype=torch.float64))
+                    acc[f_id, 2].add_((eu2 - eu * eu).clamp(min=0.0).sum(dtype=torch.float64))
+                    acc[f_id, 3].add_((eub - eu * eb).sum(dtype=torch.float64))
+                    acc[f_id, 4].add_((eb2 - eb * eb).clamp(min=0.0).sum(dtype=torch.float64))
+                if world > 1 and dist.is_initialized():
+                    dist.all_reduce(acc, op=dist.ReduceOp.SUM)
+                acc_np = acc.cpu().numpy()
+                for f_id in (0, 1):
+                    g0, g1, h00, h01, h11 = acc_np[f_id]
+                    g_vec = np.array([g0 + ridge * (th[f_id, 0] - 1.0), g1 + ridge * (th[f_id, 1] - 1.0)], dtype=np.float64)
+                    H_mat = np.array([[h00 + ridge, h01], [h01, h11 + ridge]], dtype=np.float64)
+                    try:
+                        step = np.linalg.solve(H_mat, g_vec)
+                    except np.linalg.LinAlgError:
+                        step = np.zeros(2, dtype=np.float64)
+                    step = np.clip(step, -0.25, 0.25)
+                    th[f_id, 0] = float(np.clip(th[f_id, 0] - step[0], 0.65, 1.50))
+                    th[f_id, 1] = float(np.clip(th[f_id, 1] - step[1], 0.50, 1.80))
+
+            ev = torch.zeros((2, 2), dtype=torch.float64, device=device)  # [fold, 0=base|1=oos]
+            for hq, _xc, tc, f_id in cached_chunks:
+                hw = torch.mm(hq, W_t, out_dtype=torch.float32) if use_fp32_mm else (hq @ W_t)
+                z0 = hw + hb_f32
+                ev[f_id, 0].add_((torch.logsumexp(z0, dim=-1) - z0.gather(1, tc[:, None])[:, 0]).sum(dtype=torch.float64))
+                del z0
+                tw_o, ab_o = float(th[1 - f_id, 0]), float(th[1 - f_id, 1])
+                zo = hw * tw_o + hb_f32 * ab_o
+                ev[f_id, 1].add_((torch.logsumexp(zo, dim=-1) - zo.gather(1, tc[:, None])[:, 0]).sum(dtype=torch.float64))
+                del zo, hw
+            if world > 1 and dist.is_initialized():
+                dist.all_reduce(ev, op=dist.ReduceOp.SUM)
+            ev_np = ev.cpu().numpy()
+            base_f0 = float(ev_np[0, 0] * inv_ln2 / float(b0))
+            base_f1 = float(ev_np[1, 0] * inv_ln2 / float(b1))
+            oos_f0 = float(ev_np[0, 1] * inv_ln2 / float(b0))
+            oos_f1 = float(ev_np[1, 1] * inv_ln2 / float(b1))
+            base_p = float((ev_np[0, 0] + ev_np[1, 0]) * inv_ln2 / float(btot))
+            oos_p = float((ev_np[0, 1] + ev_np[1, 1]) * inv_ln2 / float(btot))
+            g_f0, g_f1, g_p = float(base_f0 - oos_f0), float(base_f1 - oos_f1), float(base_p - oos_p)
+            lp2d_info.update({
+                "base_bpb": round(base_p, 6), "oos_bpb": round(oos_p, 6),
+                "gain_f0": round(g_f0, 6), "gain_f1": round(g_f1, 6), "gain_pool": round(g_p, 6),
+            })
+            if g_f0 >= 1e-4 and g_f1 >= 1e-4 and g_p >= 1.5e-4:
+                th_all = np.array([0.5 * (th[0, 0] + th[1, 0]), 0.5 * (th[0, 1] + th[1, 1])], dtype=np.float64)
+                for _ in range(n_newton):
+                    acc1 = torch.zeros(5, dtype=torch.float64, device=device)
+                    tw_a, ab_a = float(th_all[0]), float(th_all[1])
+                    for hq, _xc, tc, _f_id in cached_chunks:
+                        hw = torch.mm(hq, W_t, out_dtype=torch.float32) if use_fp32_mm else (hq @ W_t)
+                        z = hw * tw_a + hb_f32 * ab_a
+                        p = torch.softmax(z, dim=-1)
+                        del z
+                        u_y = hw.gather(1, tc[:, None])[:, 0]
+                        b_y = hb_f32.index_select(0, tc)
+                        eb = (p * hb_f32).sum(dim=-1)
+                        eb2 = (p * hb2_f32).sum(dim=-1)
+                        p.mul_(hw)
+                        eu = p.sum(dim=-1)
+                        eub = (p * hb_f32).sum(dim=-1)
+                        p.mul_(hw)
+                        eu2 = p.sum(dim=-1)
+                        del p, hw
+                        acc1[0].add_((eu - u_y).sum(dtype=torch.float64))
+                        acc1[1].add_((eb - b_y).sum(dtype=torch.float64))
+                        acc1[2].add_((eu2 - eu * eu).clamp(min=0.0).sum(dtype=torch.float64))
+                        acc1[3].add_((eub - eu * eb).sum(dtype=torch.float64))
+                        acc1[4].add_((eb2 - eb * eb).clamp(min=0.0).sum(dtype=torch.float64))
+                    if world > 1 and dist.is_initialized():
+                        dist.all_reduce(acc1, op=dist.ReduceOp.SUM)
+                    g0, g1, h00, h01, h11 = acc1.cpu().numpy()
+                    g_vec = np.array([g0 + ridge * (th_all[0] - 1.0), g1 + ridge * (th_all[1] - 1.0)], dtype=np.float64)
+                    H_mat = np.array([[h00 + ridge, h01], [h01, h11 + ridge]], dtype=np.float64)
+                    try:
+                        step = np.linalg.solve(H_mat, g_vec)
+                    except np.linalg.LinAlgError:
+                        step = np.zeros(2, dtype=np.float64)
+                    step = np.clip(step, -0.25, 0.25)
+                    th_all[0] = float(np.clip(th_all[0] - step[0], 0.65, 1.50))
+                    th_all[1] = float(np.clip(th_all[1] - step[1], 0.50, 1.80))
+                tw_star, ab_star = float(th_all[0]), float(th_all[1])
+                model.lm_head.weight.data.mul_(tw_star)
+                hb_buf.data.mul_(ab_star)
+                W_t = (
+                    model.lm_head.weight.detach().to(device=device, dtype=torch.bfloat16).t().contiguous()
+                    if use_fp32_mm
+                    else model.lm_head.weight.detach().to(device=device, dtype=torch.float32).t().contiguous()
+                )
+                hb_f32.mul_(ab_star)
+                lp2d_info.update({"accepted": True, "tw": round(tw_star, 5), "ab": round(ab_star, 5)})
+        out["lp2d"] = lp2d_info
+
+        # Stage B: Post-logit input-token-conditioned Empirical-Bayes Newton `id_inv_tau` with strict 2-fold OOS gate
+        id_info = {"enabled": bool(use_id_inv_tau and has_id_buf), "accepted": False}
+        if use_id_inv_tau and has_id_buf:
+            m0s = [float(x) for x in m0_grid]
+            Km = len(m0s)
+            s_f = torch.ones((2, Km, V_sz), dtype=torch.float32, device=device)
+            for _ in range(n_newton):
+                GH = torch.zeros((2, 2, Km, V_sz), dtype=torch.float32, device=device)
+                for hq, xc, tc, f_id in cached_chunks:
+                    z = torch.mm(hq, W_t, out_dtype=torch.float32) if use_fp32_mm else (hq @ W_t)
+                    if hb_f32 is not None:
+                        z.add_(hb_f32)
+                    z_y = z.gather(1, tc[:, None])[:, 0]
+                    for km in range(Km):
+                        st = s_f[f_id, km].index_select(0, xc)
+                        p = torch.softmax(z * st[:, None], dim=-1)
+                        p.mul_(z)
+                        ez = p.sum(dim=-1)
+                        p.mul_(z)
+                        ez2 = p.sum(dim=-1)
+                        del p
+                        var_z = (ez2 - ez * ez).clamp(min=0.0)
+                        GH[0, f_id, km].index_add_(0, xc, ez - z_y)
+                        GH[1, f_id, km].index_add_(0, xc, var_z)
+                    del z
+                if world > 1 and dist.is_initialized():
+                    dist.all_reduce(GH, op=dist.ReduceOp.SUM)
+                for km, m0v in enumerate(m0s):
+                    g = GH[0, :, km] + m0v * (s_f[:, km] - 1.0)
+                    h_d = GH[1, :, km] + m0v
+                    step = (g / h_d.clamp(min=1e-6)).clamp(-0.35, 0.35)
+                    s_f[:, km] = (s_f[:, km] - step).clamp(0.40, 2.50)
+
+            ev_id = torch.zeros((2, Km + 1), dtype=torch.float64, device=device)
+            for hq, xc, tc, f_id in cached_chunks:
+                z = torch.mm(hq, W_t, out_dtype=torch.float32) if use_fp32_mm else (hq @ W_t)
+                if hb_f32 is not None:
+                    z.add_(hb_f32)
+                z_y = z.gather(1, tc[:, None])[:, 0]
+                ev_id[f_id, 0].add_((torch.logsumexp(z, dim=-1) - z_y).sum(dtype=torch.float64))
+                for km in range(Km):
+                    st = s_f[1 - f_id, km].index_select(0, xc)
+                    ev_id[f_id, 1 + km].add_((torch.logsumexp(z * st[:, None], dim=-1) - z_y * st).sum(dtype=torch.float64))
+                del z
+            if world > 1 and dist.is_initialized():
+                dist.all_reduce(ev_id, op=dist.ReduceOp.SUM)
+            ev_np = ev_id.cpu().numpy()
+            bpb_f0 = ev_np[0] * inv_ln2 / float(b0)
+            bpb_f1 = ev_np[1] * inv_ln2 / float(b1)
+            bpb_p = (ev_np[0] + ev_np[1]) * inv_ln2 / float(btot)
+            best_km = int(np.argmin(bpb_p[1:]))
+            m0_star = m0s[best_km]
+            g_f0 = float(bpb_f0[0] - bpb_f0[1 + best_km])
+            g_f1 = float(bpb_f1[0] - bpb_f1[1 + best_km])
+            g_p = float(bpb_p[0] - bpb_p[1 + best_km])
+            id_info.update({
+                "m0": m0_star, "base_bpb": round(float(bpb_p[0]), 6), "oos_bpb": round(float(bpb_p[1 + best_km]), 6),
+                "gain_f0": round(g_f0, 6), "gain_f1": round(g_f1, 6), "gain_pool": round(g_p, 6),
+            })
+            if g_f0 >= 1e-4 and g_f1 >= 1e-4 and g_p >= 2e-4:
+                s_full = (0.5 * (s_f[0, best_km] + s_f[1, best_km])).clone()
+                for _ in range(n_newton):
+                    GH1 = torch.zeros((2, V_sz), dtype=torch.float32, device=device)
+                    for hq, xc, tc, _f_id in cached_chunks:
+                        z = torch.mm(hq, W_t, out_dtype=torch.float32) if use_fp32_mm else (hq @ W_t)
+                        if hb_f32 is not None:
+                            z.add_(hb_f32)
+                        z_y = z.gather(1, tc[:, None])[:, 0]
+                        st = s_full.index_select(0, xc)
+                        p = torch.softmax(z * st[:, None], dim=-1)
+                        p.mul_(z)
+                        ez = p.sum(dim=-1)
+                        p.mul_(z)
+                        ez2 = p.sum(dim=-1)
+                        del p, z
+                        var_z = (ez2 - ez * ez).clamp(min=0.0)
+                        GH1[0].index_add_(0, xc, ez - z_y)
+                        GH1[1].index_add_(0, xc, var_z)
+                    if world > 1 and dist.is_initialized():
+                        dist.all_reduce(GH1, op=dist.ReduceOp.SUM)
+                    g = GH1[0] + m0_star * (s_full - 1.0)
+                    h_d = GH1[1] + m0_star
+                    s_full = (s_full - (g / h_d.clamp(min=1e-6)).clamp(-0.35, 0.35)).clamp(0.40, 2.50)
+                id_buf.data.copy_(s_full)
+                id_info.update({
+                    "accepted": True,
+                    "s_min": round(float(s_full.min().item()), 4),
+                    "s_max": round(float(s_full.max().item()), 4),
+                    "s_std": round(float(s_full.std().item()), 4),
+                })
+            del s_f
+        out["id_inv_tau"] = id_info
+        out["eval_s"] = round(time.perf_counter() - t0, 2)
+        return out
+    finally:
+        cached_chunks.clear()
         if was_training:
             model.train()
 
@@ -2581,6 +2910,12 @@ def calibrate_oos_temperature_fold(
                 if (hb_cal is not None and hb_cal.numel() == W.shape[0])
                 else None
             )
+            id_cal = getattr(model, "id_inv_tau", None)
+            id_f32 = (
+                id_cal.detach().to(device=device, dtype=torch.float32)
+                if (id_cal is not None and id_cal.numel() == W.shape[0])
+                else None
+            )
 
             K = len(grid)
             grid_f = [float(x) for x in grid]
@@ -2615,6 +2950,9 @@ def calibrate_oos_temperature_fold(
                             logits = hq.float() @ W_fp32_t
                         if hb_f32 is not None:
                             logits.add_(hb_f32)
+                        if id_f32 is not None:
+                            xc = ids.index_select(0, qc)
+                            logits.mul_(id_f32.index_select(0, xc).unsqueeze(-1))
                         z_t = logits.gather(1, tc[:, None])[:, 0]
                         for k_i, inv_t in enumerate(grid_f):
                             l_k = logits * inv_t
@@ -2733,6 +3071,14 @@ def calibrate_oos_ensemble_fold(
             )
             for m in models
         ]
+        id_it_list = [
+            (
+                getattr(m, "id_inv_tau", None).detach().to(device=device, dtype=torch.float32)
+                if (getattr(m, "id_inv_tau", None) is not None and getattr(m, "id_inv_tau", None).numel() == m.lm_head.weight.shape[0])
+                else None
+            )
+            for m in models
+        ]
 
         t_grid = [float(x) for x in inv_tau_grid]
         Kt = len(t_grid)
@@ -2760,9 +3106,11 @@ def calibrate_oos_ensemble_fold(
                     ]
 
                     q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
+                    src_ids = ids.index_select(0, q_ix)
                     tgt = ids.index_select(0, q_ix + 1)
                     for c0 in range(0, len(q_ix), 512):
                         qc = q_ix[c0 : c0 + 512]
+                        xc = src_ids[c0 : c0 + 512]
                         tc = tgt[c0 : c0 + 512]
                         mc = len(qc)
                         hq_bf16_list = []
@@ -2774,12 +3122,14 @@ def calibrate_oos_ensemble_fold(
                             zk = torch.mm(hkq_bf16, W_t_list[mk], out_dtype=torch.float32) if use_fp32_mm else (hkq.float() @ W_t_list[mk])
                             if hb_list[mk] is not None:
                                 zk.add_(hb_list[mk])
+                            if id_it_list[mk] is not None:
+                                zk.mul_(id_it_list[mk].index_select(0, xc).unsqueeze(-1))
                             ztk = zk.gather(1, tc[:, None])[:, 0]
                             for ti, inv_t in enumerate(t_grid):
                                 lp_mat[:, mk, ti] = ztk * inv_t - torch.logsumexp(zk * inv_t, dim=-1)
                             del zk
                         cached_lp_chunks.append((lp_mat.detach(), bool(is_fit)))
-                        cached_q_chunks.append((tuple(hq_bf16_list), tc.detach(), bool(is_fit)))
+                        cached_q_chunks.append((tuple(hq_bf16_list), xc.detach(), tc.detach(), bool(is_fit)))
                     nb = int(pb_lens[ids_np[q_pos_np + 1]].sum())
                     if is_fit:
                         fit_bytes += nb
@@ -2938,7 +3288,7 @@ def calibrate_oos_ensemble_fold(
             w_act_sum = sum(sel_weights[mk] for mk in active_ks)
             w_act = [sel_weights[mk] / w_act_sum for mk in active_ks]
             lw_act = [math.log(wv) for wv in w_act]
-            for hq_tuple, tc_b, is_fit_b in cached_q_chunks:
+            for hq_tuple, xc_b, tc_b, is_fit_b in cached_q_chunks:
                 lp_lin_t = None
                 z_geo = None
                 for pos_a, mk in enumerate(active_ks):
@@ -2946,6 +3296,8 @@ def calibrate_oos_ensemble_fold(
                     zk = torch.mm(hkq_b, W_t_list[mk], out_dtype=torch.float32) if use_fp32_mm else (hkq_b.float() @ W_t_list[mk])
                     if hb_list[mk] is not None:
                         zk.add_(hb_list[mk])
+                    if id_it_list[mk] is not None:
+                        zk.mul_(id_it_list[mk].index_select(0, xc_b).unsqueeze(-1))
                     it_k = sel_inv_taus[mk]
                     if abs(it_k - 1.0) > 1e-6:
                         zk.mul_(it_k)
@@ -3890,13 +4242,15 @@ def _run_main():
 
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
-        # 4. Zero-wait metadata poll + Unseen-Repo Holdout Split (`val_eval_docs`) + Seen-Train Probe (`seen_eval_docs`)
+        # 4. Zero-wait metadata poll + Unseen-Repo Holdout Split (`val_eval_docs` + `aux_cal_docs`) + Seen-Train Probe
         smoke_small = (0 < args.max_steps <= 16) or (len(offs) < 1024)
-        k_ptr_fit = 0
+        want_aux_cal = bool((args.use_2d_lp or args.use_id_inv_tau) and int(args.aux_cal_docs) > 0)
         if smoke_small:
+            k_ptr_fit = min(6, max(4, len(offs) // 32)) if (want_aux_cal and len(offs) >= 64) else 0
             k_val_eval = min(4, max(2, len(offs) // 32)) if (args.val_docs > 0 or args.swa_enable) else 0
             k_seen_eval = min(4, max(2, len(offs) // 32)) if args.seen_eval_docs > 0 else 0
         else:
+            k_ptr_fit = min(int(args.aux_cal_docs), max(0, len(offs) // 40)) if want_aux_cal else 0
             k_val_eval = int(args.val_docs) if (args.val_docs > 0 or args.swa_enable) else 0
             k_seen_eval = int(args.seen_eval_docs)
 
@@ -4447,6 +4801,7 @@ def _run_main():
                     hydra_use_4gram=bool(args.mhgau_hydra_4gram),
                     hydra_gate_init=float(args.mhgau_hydra_gate_init),
                     use_head_bias=bool(args.use_head_bias),
+                    use_id_inv_tau=bool(args.use_id_inv_tau),
                 )
                 model = M.MHGAU(mcfg).to(device)
                 model.reset_parameters(m_seed)
@@ -4916,7 +5271,7 @@ def _run_main():
                 15.0
                 if (args.swa_enable and args.pema_enable)
                 else (12.0 if (args.swa_enable or args.pema_enable) else 0.5)
-            )
+            ) + (6.0 if (bool(args.use_2d_lp) or bool(args.use_id_inv_tau)) else 0.0)
             step_budget_s = max(10.0, budget_s - post_cal_reserve_s) if math.isfinite(budget_s) else budget_s
             if rank == 0:
                 print(
@@ -5292,6 +5647,27 @@ def _run_main():
                 LEX.fold_surface_rows_(model.lm_head.weight.data, model.head_surface_rows)
                 model.head_surface_rows = None
 
+            # Per-member strictly repo-disjoint 2-fold OOS-gated static readout calibration (`2D_LP` + `post_id_inv_tau`)
+            cal_fit_docs = shared_state["ptr_fit_docs"]
+            do_readout_cal = (not hit_raw_budget) and (bool(args.use_2d_lp) or bool(args.use_id_inv_tau)) and (len(cal_fit_docs) >= 4)
+            if do_readout_cal and raw_budget_s > 0.0:
+                wall_left_ok = ((raw_budget_s - float(clock.total())) > 60.0) if rank == 0 else True
+                if use_ddp:
+                    wl_l = [bool(wall_left_ok)]
+                    dist.broadcast_object_list(wl_l, src=0)
+                    wall_left_ok = bool(wl_l[0])
+                do_readout_cal = bool(wall_left_ok)
+            if do_readout_cal:
+                readout_cal_info = calibrate_member_readout_oos(
+                    model, ctok, toks, cats_mmap, offs, cal_fit_docs, shared_state["repo_ids"], rank, world,
+                    use_2d_lp=bool(args.use_2d_lp),
+                    use_id_inv_tau=bool(args.use_id_inv_tau),
+                )
+            else:
+                readout_cal_info = {"enabled": False, "reason": "skipped"}
+            if rank == 0:
+                print(f"[readout_cal {m_tag}] {readout_cal_info}", flush=True)
+
             m_mean_step_s = m_clock_done / max(1, step)
             m_tok_s = total_tokens / max(1e-6, m_clock_done)
             m_n_params = sum(p.numel() for p in model.parameters())
@@ -5310,6 +5686,7 @@ def _run_main():
                 "smem_ce": bool(smem_ok),
                 "ce_chunk": int(ce_chunk_eff),
                 "swa": swa_info,
+                "readout_cal": readout_cal_info,
                 "extra_stats_r0": extra_stats,
                 "hit_raw_budget": bool(hit_raw_budget),
             }

@@ -1019,6 +1019,10 @@ class MHGAU(nn.Module):
             self.register_buffer("head_bias", torch.zeros(V, dtype=torch.float32), persistent=True)
         else:
             self.register_buffer("head_bias", None, persistent=False)
+        if bool(c.get("use_id_inv_tau", False)):
+            self.register_buffer("id_inv_tau", torch.ones(V, dtype=torch.float32), persistent=True)
+        else:
+            self.register_buffer("id_inv_tau", None, persistent=False)
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
@@ -1461,6 +1465,7 @@ class _M:
                 self.eot_id = -1
         self._w_t_cache = None
         self._hb_cache = None
+        self._id_it_cache = None
         self._mm_fp32_out = None
 
     def _get_head_t(self, dtype: torch.dtype) -> torch.Tensor:
@@ -1505,7 +1510,15 @@ class _M:
             log_pos=log_pos, sink_local=sink_local,
         )
 
-    def _chunk_logits_into(self, h: torch.Tensor, i: int, j: int, W_t: torch.Tensor, buf: torch.Tensor):
+    def _chunk_logits_into(
+        self,
+        h: torch.Tensor,
+        i: int,
+        j: int,
+        W_t: torch.Tensor,
+        buf: torch.Tensor,
+        ids_flat: torch.Tensor = None,
+    ):
         if self._mm_fp32_out is None:
             if h.is_cuda and h.dtype == torch.bfloat16:
                 try:
@@ -1524,6 +1537,11 @@ class _M:
             if self._hb_cache is None or self._hb_cache.device != buf.device:
                 self._hb_cache = hb.detach().to(device=buf.device, dtype=torch.float32)
             buf[:j - i].add_(self._hb_cache)
+        id_it = getattr(self.model, "id_inv_tau", None)
+        if id_it is not None and ids_flat is not None and id_it.numel() == W_t.shape[1]:
+            if self._id_it_cache is None or self._id_it_cache.device != buf.device:
+                self._id_it_cache = id_it.detach().to(device=buf.device, dtype=torch.float32)
+            buf[:j - i].mul_(self._id_it_cache[ids_flat[i:j]].unsqueeze(-1))
 
     @torch.no_grad()
     def logits(self, ids: torch.Tensor) -> torch.Tensor:
@@ -1532,12 +1550,13 @@ class _M:
         assert T <= self.context
         if B * T == 0:
             return torch.empty((B, T, int(self.model.c["vocab"])), dtype=torch.float32, device=self.device)
+        ids_flat = ids.reshape(-1)
         h = self._hidden_flat(ids)
         W_t = self._get_head_t(h.dtype)
         out = torch.empty((B * T, W_t.shape[1]), dtype=torch.float32, device=self.device)
         for i in range(0, B * T, 4096):
             j = min(B * T, i + 4096)
-            self._chunk_logits_into(h, i, j, W_t, out[i:j])
+            self._chunk_logits_into(h, i, j, W_t, out[i:j], ids_flat)
         return out.view(B, T, -1)
 
 
@@ -1578,6 +1597,7 @@ class _EnsembleM:
         N = B * T
         if N == 0:
             return torch.empty((B, T, self.vocab), dtype=torch.float32, device=self.device)
+        ids_flat = ids.reshape(-1)
         acc = torch.empty((N, self.vocab), dtype=torch.float32, device=self.device)
         chunk = min(N, 4096)
         buf = torch.empty((chunk, self.vocab), dtype=torch.float32, device=self.device)
@@ -1598,7 +1618,7 @@ class _EnsembleM:
                 for i in range(0, N, chunk):
                     j = min(N, i + chunk)
                     sub = buf[:j - i]
-                    m._chunk_logits_into(h, i, j, W_t, sub)
+                    m._chunk_logits_into(h, i, j, W_t, sub, ids_flat)
                     if scale_t:
                         sub.mul_(inv_t)
                     lse = torch.logsumexp(sub, dim=-1, keepdim=True)
@@ -1631,7 +1651,7 @@ class _EnsembleM:
             for i in range(0, N, chunk):
                 j = min(N, i + chunk)
                 sub = buf[:j - i]
-                m._chunk_logits_into(h, i, j, W_t, sub)
+                m._chunk_logits_into(h, i, j, W_t, sub, ids_flat)
                 if scale_t:
                     sub.mul_(inv_t)
                 lse = torch.logsumexp(sub, dim=-1, keepdim=True)
