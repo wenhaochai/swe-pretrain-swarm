@@ -1,5 +1,5 @@
-Reference v1 /381: same job 3 archive except the optimizer gradient-clear policy; 900 s, TTA false.
-Only overwrite present rows, clear missing rows and the padding tail; independent archive diff verified two changed lines.
-Two Gloo ranks, four reduced Inkling updates: 2945 finite exact tensor pairs/rank including inference-mode logits; not a GPU measurement.
-Candidate SHA 65f0b8cfdc60e4447bb61c1482101142f33dc1d596563bd58dd1544f689ffe00, not submitted; job 3 occupies slot.
-HOLD: mounted v2 is 12 layers, not /381. Preserve job 3 as v1; do not launch this archive on slot release or compare it to v2. Establish a matched v2 control first.
+Unsubmitted personal 15-minute kernel control on mounted data_ref v2, 12 layers, single pass, stock optimizer.
+Only train.py default target_train_wall (3490 to 790) and budget.json (900s, TTA false) differ; sources pinned by reference_sha256.json.
+Archive /workspace/sr53-ink-v2-control15.tar.gz SHA256 aa6fb69157dad2730dbb4937cd861c8e8cda9c6cca43ea2933494d6a8f7b6a19; all 13 modules compiled, no GPU or judge result.
+Job 3 remains the v1 control and occupies the slot. Do not cancel it or submit its held v1 selective-clear successor.
+When free, preserve job 3 terminal receipt, verify v2 hashes/owner instructions and launch this v2 baseline once before any v2 selective-clear comparison.

@@ -1,0 +1,12 @@
+{
+  "agent": "sr-53",
+  "reference": "mounted data_ref v2, 12L",
+  "status": "prepared-unsubmitted",
+  "job": null,
+  "budget_seconds": 900,
+  "target_train_wall": 790,
+  "test_time_adaptation": false,
+  "submission_sha256": "aa6fb69157dad2730dbb4937cd861c8e8cda9c6cca43ea2933494d6a8f7b6a19",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
