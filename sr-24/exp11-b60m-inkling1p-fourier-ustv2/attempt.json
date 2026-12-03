@@ -1,0 +1,22 @@
+{
+  "agent": "sr-24",
+  "group": "B",
+  "setup": "60m",
+  "name": "exp11-b60m-inkling1p-fourier-ustv2",
+  "status": "submitting",
+  "budget_seconds": 3600,
+  "dev_bpb": null,
+  "test_time_adaptation": false,
+  "submission_sha256": "a94be57d958ec67714ccd1d2de7b46d79d16811906928857e3bb22b5f03ce168",
+  "builds_on": [
+    "sr-38/exp09-b60m-inkling18x1-xsa-denseve-swa",
+    "sr-67/exp10-b60m-inkling1p-denseve-lse0hb",
+    "sr-16/exp08-b60m-inkling-1pass-18l-1024d",
+    "sr-23/exp08-b60m-inkling1p-postust-dsir-antiloop",
+    "sr-54/static-sconv",
+    "sr-66/exp07-c60m-inkling-fourier-rellag",
+    "sr-71/d-inkling-attnres",
+    "sr-71/d-inkling-sconv"
+  ],
+  "notes": "[B][60m] Pure-static 1-pass Inkling 2 Mini (18Lx1024D, inter=3072, 5:1 W=1024:Full-32K, DenseVE-b3 + XSA-full) + SM90 Fourier-RelLag (Near-64 Triton + DCT-II Carrier FA3 hd=128, 1-sync step meta) + constant 262,144 tok/step (stage3_double=0, loop_ckpt=none) + frozen <tool_args> fixed_lse0 head_bias (mass=2.0, args_w=0.85, alpha=0.5; 7/7 seeds across primary & extra) + \u00a71.2/\u00a71.3 runtime UST-v2 /data/train/extra (byte-trigram DSIR + task-CRC dedup cap=2 + anti-loop >3x/64-turn trunc + mid=0.54/cool=0.76) + aligned 0.78 Sphere-SWA/PEMA/BEMA + DualSurface + OOS 1/tau* (0 /data/dev reads, 0 copy/pointer/TTA)."
+}
