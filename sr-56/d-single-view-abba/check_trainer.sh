@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CPU trainer integration only. Use an empty temporary output, never another run's checkpoint.
 set -euo pipefail
-root=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname -- "$(realpath "$0")")
 out=$(mktemp -d)
 printf 'local smoke checkpoint: %s\n' "$out"
 export CUDA_VISIBLE_DEVICES='' GLOO_SOCKET_IFNAME=lo OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NANOTB_MODE=speedrun

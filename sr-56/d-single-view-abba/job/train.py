@@ -2202,17 +2202,18 @@ def _run_main():
             OZ.compile_optim_helpers()
 
         # 0. Peak-shape GPU preflight + Inductor/Triton kernel pre-compilation BEFORE CPU BPE/retok setup
+        view_admission = view_checks = None
         if device.type == "cuda" and args.preflight and not smoke_mode:
             from view_preflight import select_policy
             # Use one policy for the entire S2 replay and the fresh fit.
             def peak_probe():
                 with torch.random.fork_rng(devices=[device]):
                     return run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
-            select_policy(args, device, peak_probe)
+            view_admission = select_policy(args, device, peak_probe)
 
         if device.type == "cuda" and args.paired_replay:
             from view_preflight import check
-            check(device, int(args.hidden), args.seed+rank)
+            view_checks = check(device, int(args.hidden), args.seed+rank)
 
         train_dir = os.path.join(args.data, "train")
         tok_src_path = M.resolve_tokenizer_path(
@@ -3133,6 +3134,10 @@ def _run_main():
                 json.dump(cfg_out, f, indent=2)
             if replay_summary:
                 print("[replay_summary] " + json.dumps(replay_summary), flush=True)
+                from view_footer import encode
+                print(encode(dict(rows=rows, world=world, hardware=torch.cuda.get_device_name(device)
+                                  if device.type == "cuda" else "cpu", admission=view_admission,
+                                  operator=view_checks, width=args.hidden)), flush=True)
             print(
                 f"[done] Inkling2Mini steps={step} total_toks={total_tokens/1e9:.3f}B "
                 f"clock={t_train_done:.1f}s wall={time.perf_counter()-t_wall0:.1f}s swa={swa_info}",

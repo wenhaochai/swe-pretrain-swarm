@@ -21,6 +21,7 @@ def check(device, width, seed):
             torch.cuda.synchronize(device)
 
     # Include arbitrary nonzero queries/cotangents, asymmetric dtypes, and a tail tile.
+    checks = []
     for depth, nq in ((1, 1), (2, 3), (4, 3), (4, 1)):
         n = 137
         p = rand((n,width), torch.float32 if nq == 1 else torch.bfloat16)
@@ -65,8 +66,10 @@ def check(device, width, seed):
                        max_abs_output_query_state=maxima, order=list(ABBA),
                        max_rank_fwd_bwd_ms=elapsed.tolist())
             print('[view-op] '+json.dumps(row), flush=True)
+        checks.append([depth, nq, maxima])
         if maxima != [0.,0.,0.]:  # also rejects NaN and infinity
             raise RuntimeError(f'AttnRes output or input gradient differs from stock: {maxima}')
+    return checks
 
 
 def select_policy(args, device, probe):
@@ -80,6 +83,7 @@ def select_policy(args, device, probe):
     report = not dist.is_initialized() or dist.get_rank() == 0
     # Allocate the tiny vote before a probe can exhaust device memory.
     vote = torch.empty(3, device=device)
+    probes = []
     for ckpt, split in policies:
         args.checkpoint_loop, args.split_checkpoint_loop = ckpt, split
         for view in ((STOCK, SQUEEZE) if args.paired_replay else (None,)):
@@ -98,6 +102,7 @@ def select_policy(args, device, probe):
             if dist.is_initialized():
                 dist.all_reduce(vote, op=dist.ReduceOp.MAX)
             peak, oom, fatal = vote.tolist()
+            probes.append([ckpt, split, view, peak, int(oom), int(fatal)])
             if report:
                 print(f'[view-admit] ckpt={ckpt} split={split} view={view} tiles=16 '
                       f'peak_alloc_gib={peak:.3f} oom={int(oom)} fatal={int(fatal)}', flush=True)
@@ -108,5 +113,5 @@ def select_policy(args, device, probe):
                     torch.cuda.empty_cache()
                 break
         else:
-            return
+            return probes
     raise RuntimeError('no common S2 policy fits with 18 GiB optimizer headroom')
