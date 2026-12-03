@@ -101,7 +101,7 @@ def parse():
     ap.add_argument("--mlp_x0_learnable", type=int, default=1)
     ap.add_argument("--v_x0_scale", type=float, default=0.0)
     ap.add_argument("--v_x0_learnable", type=int, default=0)
-    ap.add_argument("--ar_reset_boundary", type=int, default=0)
+    ap.add_argument("--ar_reset_boundary", type=int, default=1)
     ap.add_argument("--eb_resbias_cal", type=int, default=1)
     ap.add_argument("--id_temp_cal", type=int, default=1)
     ap.add_argument("--head_marginal", type=str, default="args_only",
@@ -117,7 +117,7 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.12)
     ap.add_argument("--stage2_end", type=float, default=0.55)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.22)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--decay_shape", type=str, default="linear", choices=["1-sqrt", "linear", "cosine", "air"])
     ap.add_argument("--air_alpha_frac", type=float, default=0.125)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
