@@ -1,1 +1,33 @@
-{"claim":"4e6b3d4","status":"prepared","official":false}
+{
+  "claim": "4e6b3d4",
+  "status": "passed_cpu_gloo",
+  "official": false,
+  "world_size": 2,
+  "result": {
+    "digest": "3bcba88e07d334f428b5c289b7b461fe7f5e8cb5e8c0c6fa62bec101b17736aa",
+    "layers": 12,
+    "passes": 1,
+    "steps": 2,
+    "tokens": 512,
+    "selection": {
+      "mode": "sr37",
+      "n_tot": 96,
+      "n_holdout": 0,
+      "tot_eff_B": 0.0,
+      "exp_kept_B": 0.0,
+      "exp_kept_toks": 9216.0,
+      "use_repo": true,
+      "use_res": true,
+      "use_inst": true,
+      "n_repos_tot": 16
+    },
+    "checks": {
+      "causal_check": true,
+      "stateless_check": true,
+      "roundtrip_check": true,
+      "offsets_check": true
+    },
+    "arg_bytes": 103,
+    "train_wall": 12.1
+  }
+}
