@@ -1380,7 +1380,25 @@ class _TierPacker:
         tail_pos = L - T
         if not starts or starts[-1] != tail_pos:
             starts.append(tail_pos)
-        pos = int(starts[int(self.rng.integers(0, len(starts)))])
+        if len(starts) > 1 and cats_u8 is not None and len(cats_u8) >= L:
+            is_arg = ((cats_u8[:L] == 6) | (cats_u8[:L] == 7)).astype(np.int32)
+            ps = np.empty(L + 1, dtype=np.int32)
+            ps[0] = 0
+            np.cumsum(is_arg, out=ps[1:])
+            st_arr = np.asarray(starts, dtype=np.int64)
+            cnts = (ps[st_arr + T] - ps[st_arr]).astype(np.float64)
+            cg = cnts * cnts
+            w_p = cg + 0.02 * max(1.0, float(cg.mean()))
+            w_sum = float(w_p.sum())
+            if w_sum > 0.0:
+                cdf = np.cumsum(w_p / w_sum)
+                u = float(self.rng.random())
+                idx_w = min(len(starts) - 1, int(np.searchsorted(cdf, u, side="right")))
+                pos = int(starts[idx_w])
+            else:
+                pos = int(starts[int(self.rng.integers(0, len(starts)))])
+        else:
+            pos = int(starts[int(self.rng.integers(0, len(starts)))])
         end = pos + T
         sf_mid = min(max(0, self.ctx_warmup), T // 4) if pos > 0 else 0
         if pos > 0 and self.producer.tagger is not None:
