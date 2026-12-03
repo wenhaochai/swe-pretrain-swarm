@@ -11,7 +11,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import fit_args as f
 
 
-def measure(arm):
+def measure(arm,observe=None):
     alternates={'mix-only':('one','three'),'one-only':('one',),'three-only':('three',)}
     assert arm in ('stock','tiled',*alternates)
     f.torch.set_num_threads(1); counts=Counter()
@@ -29,7 +29,7 @@ def measure(arm):
                 return f.ar.block_attn_res(blocks,partial,query,eps)
             stack.enter_context(patch.object(f.ar,'_use_triton',lambda *args:True))
             stack.enter_context(patch.object(f.M,'_fused_block_attn_res',mix))
-        vals=f.run('tiled' if arm=='tiled' else 'stock',5657,items,3)
+        vals=f.run('tiled' if arm=='tiled' else 'stock',5657,items,3,observe=observe)
     assert len(vals)==7 and all(map(math.isfinite,vals))
     if arm in alternates:
         assert counts=={k if k in alternates[arm] else 'stock-'+k:v for k,v in [('one',99),('three',9)]}

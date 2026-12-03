@@ -50,7 +50,7 @@ def loss(net, item):
     return F.cross_entropy(net.lm_head(h[start-1:].float()), ids[start:], reduction='sum')
 
 
-def run(arm, seed, items, nfit):
+def run(arm, seed, items, nfit, observe=None):
     c = dict(M.CONFIG, loop_num_passes=1, hidden=32, inter=48, heads=2, kv_heads=1,
              head_dim=16, d_rel=4, rel_extent=16, sliding_window_size=16, vocab=256)
     torch.manual_seed(seed)
@@ -75,9 +75,12 @@ def run(arm, seed, items, nfit):
         if arm == 'direct':
             stack.callback(direct.install(ar))
         bpb, losses = [score()], []
-        for item in items[:nfit]:
+        if observe: observe('params',0,net)
+        for step,item in enumerate(items[:nfit],1):
             l = loss(net,item) / (len(item[0])-item[1]); l.backward()
+            if observe: observe('grads',step,net)
             torch.nn.utils.clip_grad_norm_(net.parameters(),1.); opt.step(); opt.zero_grad(set_to_none=True)
+            if observe: observe('params',step,net)
             losses.append(l.item()); bpb.append(score())
         print(json.dumps(dict(arm=arm, nfit=nfit, probe_sessions=len(probe), probe_arg_bytes=size,
                               fit_nll=losses, train_probe_bpb=bpb)), flush=True)
