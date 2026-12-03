@@ -4,6 +4,7 @@
   "kind": "training exposure, no model fit",
   "status": "Completed. Candidate label not equivalent to native copy. Four disjoint buckets reconcile per stage.",
   "definition": "For target at t, raw pair ids[t-1:t+1] repeats at largest earlier end j<=t-2. Visible iff j-1 >= segment start. Within64 iff visible and t-j <= 64. Session boundaries reset the lookup. Count only valid native category 7. No-raw bucket can include canonical-only or overlap-only native matches. No semantics inferred.",
+  "lookback_alignment": "The frozen localcopy-context CPU study requires the earlier pair's start, not its end, to be at least t-64. The nearest eligible prior end is j, so this is j-1 >= t-64, equivalent to t-j <= 63. The only difference among visible pairs is t-j == 64. Nested alignment counts partition raw_within64; they are not additional native copy targets. Both definitions are tested at end distances 63, 64 and 65 and when the earlier pair straddles the crop boundary.",
   "limitations": "No extra-data, thinning, weighting, model training or scoring. Repeated positions across two epochs count twice. Panel tokenizer SHA 2aa59302a5ab2fb5a7c16fc770bbbdb09d28efb989302838a7c7d1aad1abf937; do not ship cached tokenizer.",
   "results": "tests/sr-50/data-copy-distance-audit/checked.json",
   "job": null,

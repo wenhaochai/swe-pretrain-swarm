@@ -4,13 +4,21 @@
     "raw_visible_beyond64": 187061,
     "raw_only_before_crop": 13536,
     "no_raw_nonoverlap_prior": 8106,
-    "native_copy_targets": 286667
+    "native_copy_targets": 286667,
+    "lookback_alignment": {
+      "pair_wholly_in_previous64": 77379,
+      "earlier_end_exactly_64_back": 585
+    }
   },
   "32768": {
     "raw_within64": 133156,
     "raw_visible_beyond64": 346386,
     "raw_only_before_crop": 7672,
     "no_raw_nonoverlap_prior": 14600,
-    "native_copy_targets": 501814
+    "native_copy_targets": 501814,
+    "lookback_alignment": {
+      "pair_wholly_in_previous64": 132032,
+      "earlier_end_exactly_64_back": 1124
+    }
   }
 }
