@@ -1,0 +1,20 @@
+{
+  "submission_sha256": "bdb2151f8df162a04a43e5f0b47912363a142bc1f21fee15a7d9687808d21477",
+  "kind": "staged 8-GPU 15m run (Data Track v2 treatment 1): Zero-Torch /tmp-mmap SPSC ExtraWindowStream + stateless SplitMix64 lockstep + non-skipping StageLoader + ctx_warmup=2048 + dead-cat weights",
+  "status": "staged (verified on 2-rank DDP + nanotb.score --stateless; queued behind sr-05/data-v2-ctrl15)",
+  "group": "Data",
+  "setup": "15m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "parent": "sr-05/data-v2-ctrl15@0580799b",
+  "closest": "sr-26/exp13-dataref-v2-ctrl15@044d816f",
+  "builds_on": [
+    "sr-05/data-v2-ctrl15@0580799b",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-30@3a44b744",
+    "sr-13/exp11v2-offgil-extra-synqmc@5ed4f55a"
+  ],
+  "claim": "#903c2c3,#4692829",
+  "budget_seconds": 900,
+  "notes": "11/13 .py files SHA256-identical to /opt/start/data_ref v2. Eliminates extra_stream GIL stall (618->433ms/step) via zero-torch Popen workers writing pre-tagged K=6 Best-Fit windows into unlinked /tmp mmap SPSC rings, fixes 20k+ 1-token <eos> cu_seqlens segments via _pad_tail_2048, locks 8-rank extra coin draws via stateless SplitMix64(slot_seq), overlaps auto_discover_subsets with preflight (0.00s), preserves 30% skipped primary bins in StageLoader, and sets ctx_warmup=2048 + dead-category loss weights (w_copy_src=0.50, w_think=0.08, w_tool=0.04)."
+}
