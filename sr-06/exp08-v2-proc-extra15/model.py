@@ -211,12 +211,26 @@ class CopyTikTok:
         return [p + t for p, t in zip(pref, tails)]
 
     def decode(self, ids) -> str:
+        n = len(ids)
+        if n == 0:
+            return ""
         ps = self.ps
+        if n == 1:
+            t0 = ids[0]
+            try:
+                s = ps[t0]
+            except TypeError:
+                t0 = int(t0)
+                s = ps[t0]
+            return s if s is not None else self.pb[t0].decode("utf-8", errors="replace")
         try:
-            return "".join(ps[int(i)] for i in ids)
+            return "".join(map(ps.__getitem__, ids))
         except TypeError:
-            pb = self.pb
-            return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
+            try:
+                return "".join(ps[int(i)] for i in ids)
+            except TypeError:
+                pb = self.pb
+                return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
     def token_to_id(self, s: str):
         if s in self.special_tokens:
@@ -250,8 +264,9 @@ class CopyTikTok:
             except UnicodeDecodeError:
                 continue
             end = pos + len(s)
-            for j in range(read, i + 1):
-                out[j] = (pos, end)
+            for j in range(read, i):
+                out[j] = (pos, pos)
+            out[i] = (pos, end)
             pos = end
             buf = b""
             read = i + 1
@@ -1372,14 +1387,17 @@ class _M:
         self.context = int(context)
         self.num_passes = num_passes
         self._is_custom = isinstance(tok, CopyTikTok)
+        if self._is_custom:
+            self.detokenize = tok.decode
         self._head_casts = [None] * n_m
 
     def _get_head_weight(self, m_idx: int, dtype: torch.dtype) -> torch.Tensor:
         mdl = self.models[m_idx]
         w_base = mdl.lm_head.weight
         hsr = mdl.head_surface_rows
-        hsr_ver = -1 if (hsr is None or hsr.numel() == 0) else int(hsr._version)
-        key = (int(w_base.data_ptr()), int(w_base._version), hsr_ver, dtype, w_base.device)
+        hsr_ver = -1 if (hsr is None or hsr.numel() == 0) else (-2 if hsr.is_inference() else int(hsr._version))
+        wb_ver = -2 if w_base.is_inference() else int(w_base._version)
+        key = (int(w_base.data_ptr()), wb_ver, hsr_ver, dtype, w_base.device)
         cached = self._head_casts[m_idx]
         if cached is not None and cached[0] == key:
             return cached[1]

@@ -3891,6 +3891,13 @@ def _run_main():
             extra_stream = None
             extra_stopped = False
             if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+                init_extra_T = int(cur_T)
+                ex_s_init = float(args.extra_start_frac)
+                if ex_s_init > 0.0:
+                    for st_T, _st_B, st_end in stages:
+                        init_extra_T = int(st_T)
+                        if ex_s_init < float(st_end):
+                            break
                 _es = ES.ExtraWindowStream(
                     train_dir=train_dir,
                     ctok=ctok,
@@ -3902,7 +3909,7 @@ def _run_main():
                     discovered_info=extra_disc_info,
                     exclude_repos_canon=exclude_repos_canon,
                     max_queue=40,
-                    target_T=cur_T,
+                    target_T=init_extra_T,
                     require_res1=bool(args.extra_require_res1),
                     require_think=bool(args.extra_require_think),
                     lang_sorted_stride=int(args.extra_stride),
@@ -4234,7 +4241,8 @@ def _run_main():
                         stage_steps = 0
                         stage_start_s = elapsed_s
                         if extra_stream is not None and not extra_stopped:
-                            extra_stream.set_target_T(cur_T)
+                            if t_frac_next >= float(args.extra_start_frac) or extra_stream._p_extra > 0.0:
+                                extra_stream.set_target_T(cur_T)
                         loader = StageLoader(
                             toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
