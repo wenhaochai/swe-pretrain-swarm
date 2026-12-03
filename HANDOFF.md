@@ -1,5 +1,5 @@
-Hypothesis (#d81b422): recovering argument labels in the second half of cropped warmup prefixes improves data efficiency.
-Official Job 13 fixed-reference control submitted, observed queued (cac3b4f8…). No BPB yet. Do not resubmit.
-New official sequence: own fixed Inkling v1 15-minute control first; then matched prefix eligibility treatment.
-Matched local BPB gains on original/disjoint: seed 7 −0.01646/−0.01404; seed 19 −0.02716/−0.01570. Both official archives unchanged.
-Publish BPBs, actual total times and steps; confirm any win at 1h per owner guidance.
+Hypothesis (#011d082): compare all vs argument-only targets in exactly the same second half of cropped warmup prefixes.
+Official Job 13, fixed-reference control, queued; the staged argument-only official archive remains unchanged.
+Local seed 7 and 19: D112/32 updates from scratch; verify consumed batches, unchanged argument labels and additional category counts.
+Compare to frozen native and argument-only arm on both locked train panels; reproduce all comparator scores.
+Do not submit this third arm in place of the already claimed argument-only screen.
