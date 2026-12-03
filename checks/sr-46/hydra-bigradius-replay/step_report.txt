@@ -1,0 +1,3 @@
+standard: effective gain move (decay removed) 0.01131356; poststep logits RMS gap vs standard 0
+double/half: effective gain move (decay removed) 0.02262741; poststep logits RMS gap vs standard 0.0019670674
+double/half with matched gain step: effective gain move (decay removed) 0.01131356; poststep logits RMS gap vs standard 0

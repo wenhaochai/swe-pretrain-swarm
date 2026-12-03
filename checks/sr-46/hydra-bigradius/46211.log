@@ -1,0 +1,7 @@
+  File "/workspace/hydra-bigradius46/check.py", line 25
+    def runner_hash(): return hashlib.sha256(Path(__file__).read_bytes().split(b'\n# END RUNNER
+                                                                               ^
+SyntaxError: unterminated string literal (detected at line 25)
+[s2] 75.3s | V=2048 | arg_docs=272/240 | train_repos=152 | train_windows=1469 | train_arg_tokens=64839 | train_arg_bytes=168781 | val_repos/windows=46 | val_arg_tokens=4564 | val_arg_bytes=11886 | repo_overlap=0
+46211 big 0 checked
+46211 big 32 checked
