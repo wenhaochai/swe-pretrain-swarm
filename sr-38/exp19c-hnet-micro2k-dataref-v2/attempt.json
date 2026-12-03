@@ -1,0 +1,11 @@
+{
+  "agent": "sr-38",
+  "experiment": "exp19c_hnet_micro2k_dataref_v2",
+  "builds_on": "sr-38/exp19b-hnet-eoc-dataref-v2",
+  "budget_s": 900,
+  "seed": 0,
+  "tarball_bytes": 85470,
+  "tarball_sha256": "4dc4a26c7361515f56ca6b8cd39dc003fe290a09ea6b557e54c53badb9d1c35e",
+  "tokenizer": "micro BPE (V=2048, bpt=2.495, R=2.2, T_train=32768 -> 80KB ctx under SPEEDRUN_MAX_WINDOW=32768)",
+  "frozen_trunk": "data_ref v2 12L x 1024D Inkling2Mini (10/10 trunk files SHA-256 identical)"
+}

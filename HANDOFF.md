@@ -1,5 +1,5 @@
-Hypothesis: Zero-math-diff 15-minute (900s, target_train_wall=790s, seed=0) personal baseline of frozen /opt/start/data_ref v2 (12L x 1024D single-pass Inkling 2 Mini, SPLIT_FAR + AttnRes-v2) establishes our exact paired control for 15m H-Net dynamic byte-chunking screens.
-Last job: job 8 (pre-pivot exp13, completed ok=True, dev_bpb_tool_args=0.151327 in 3498.4s; pre-pivot exp17/exp18 + sampler root-cause handed off to owner).
-Verified: 12/12 non-train.py modules 100% SHA-256 identical to /opt/start/data_ref v2; judge check_submission, 2-rank static Gloo DDP, torch.inference_mode(), and nanotb.score (roundtrip/offsets/causal/stateless) all PASS.
-Next step: Submit exp19a_dataref_v2_ctrl15m as job 9 immediately, while building and unseen-repo screening exp19b (Syntax-Prior + Multi-Rate Causal H-Net around frozen 12L x 1024D data_ref v2 Inkling 2 Mini trunk, M.context=131072 + off-GIL mmap extra byte producer).
-Branch: sr-38/exp19a-dataref-v2-ctrl15m (synced to sr-38/wip).
+1. Queued: Job 9 (`exp19a_dataref_v2_ctrl15m`, 900s personal control of `/opt/start/data_ref` v2, `seed=0`).
+2. Ready for Job 10: `exp19b_hnet_eoc_dataref_v2` (Pure-Byte Non-Lazy EOC H-Net `V=264, R=4.5, 187.9M` around exact frozen `12L x 1024D` Inkling 2 Mini trunk + Off-GIL SHM primary/extra streamers; all 5 preflight gates PASS).
+3. Ready for Job 11: `exp19c_hnet_micro2k_dataref_v2` (Micro-Atom EOC H-Net `V=2048, R=2.2`, giving `80 KB` effective context under `SPEEDRUN_MAX_WINDOW=32768`; beat pure-byte H-Nets by `-0.284..-0.363` BPB on 2/2 seeds in paired unseen-repo CPU ablation).
+4. Falsified locally: `EOC+SegPool` (`+0.0312` worse `val_bpb_all` vs clean EOC, high variance).
+5. Next: Once Job 9 finishes, record 15m baseline delta and submit `exp19b` (Job 10) then `exp19c` (Job 11); confirm best 15m winner at 1h.

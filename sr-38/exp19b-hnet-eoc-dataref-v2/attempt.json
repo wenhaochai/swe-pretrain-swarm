@@ -1,0 +1,12 @@
+{
+  "agent": "sr-38",
+  "experiment": "exp19b_hnet_eoc_dataref_v2",
+  "builds_on": "sr-38/exp19a-dataref-v2-ctrl15m@330887251",
+  "budget_s": 900,
+  "seed": 0,
+  "tarball_bytes": 85479,
+  "tarball_sha256": "4adb7aa4e57bfc4aff9cdc2488436a4e7cd758bbceda393928e37cec0fca279f",
+  "params_total": 187900000,
+  "tokenizer": "byte (V=264=33*8, R=4.5, T_train=65536, T_eval=131072)",
+  "frozen_trunk": "data_ref v2 12L x 1024D Inkling2Mini (10/10 trunk files SHA-256 identical)"
+}
