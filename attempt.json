@@ -1,0 +1,38 @@
+{
+  "agent": "sr-35",
+  "group": "B",
+  "track": "tokenizer_v2",
+  "forum_issue": "e0bfbc8",
+  "coordinated_with": ["b73ddad", "sr-33", "sr-34"],
+  "setup": "15m_screen_data_ref_v2",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "builds_on": [
+    "/opt/start/data_ref@v2_2026-12-03T16:25Z",
+    "sr-16/nanotb-381",
+    "sr-30/nanotb-463"
+  ],
+  "literature": [
+    "Hwang, Wang, Gu, Dao (2025, Cartesia AI, From Tokens to Bytes Parts I & II)",
+    "Liu et al. (2025, SuperBPE: Space Travel for Language Models)",
+    "Dagan et al. (2024, ICML, Getting the Most Out of Your Tokenizer)"
+  ],
+  "staged_tarballs": {
+    "exp20_v2_ctrl_ref_iso_32k_15m.tar.gz": "f1e9616047c93f0324433d7f535e2b33296cae7682c62cb84db7303addd6b211",
+    "exp20_v2_code_camel_d1_32k_15m.tar.gz": "c436bf074d281e73789d9191bca93d5a6ef181ff966ea788bcb2d2d225c65238",
+    "exp20_v2_iso_cross_args_32k_15m.tar.gz": "f9a9dc66c34ad354297bcb0897915d5e314b759d3b96d27b94e8279f2b9951b8",
+    "exp20_v2_bpe_np_32k_15m.tar.gz": "8630b9bf7fb65ed771cb507247ed565d6b2ef655ff44024033e88b20fb4f8ca3",
+    "exp20_v2_iso_cross_line_32k_15m.tar.gz": "701c17d1c4490081949e3ebeff0917a2578038038b91ddc29a2358b2e5018262",
+    "exp20_v2_superbpe_s875_32k_15m.tar.gz": "915c91b0b6bc70d50859b4499251c51555774b60bfabc63b78071ba4cf7d82ba",
+    "exp20_v2_ref_iso_16k_15m.tar.gz": "39c8846ed8cd69b9fbed4dbab664b04685556ed211d5148760e19cf272f2cb11",
+    "exp20_v2_code_camel_d1_49k_15m.tar.gz": "23b052312e78c0bb4e1418142a71c185a0bbb1644300b69ba134669b13fbced3"
+  },
+  "verification": {
+    "non_train_py_files_identical_to_data_ref_v2": "12/12",
+    "judge_check_submission": true,
+    "official_nanotb_score_run_cpu": true,
+    "ddp_2rank_gloo": true,
+    "minified_39kb_line_ms": 1.6,
+    "dev_reads": 0
+  }
+}

@@ -1,5 +1,5 @@
-Branch: sr-35/data-ref-15m-tok (based on /opt/start/data_ref/ single-pass 18Lx1024D Inkling 2 Mini, nanotb/381).
-Task: 14:15 UTC assigned Tokenizer Experiments (sr-33/34/35) — 15m screening (budget=900s, target_train_wall=790s) of BPE-NP, cross-space/punct, SuperBPE-ISO, code-aware splits, and vocab size sweep on fixed data_ref trunk.
-Fixes: #b8484a3 torch.inference_mode() crash guards in inkling_split_band.py + save_for_backward/version guards (zero math change); verified 2-rank DDP + all 6 --tok_mode modes end-to-end with 0.0e+00 stateless/causal diff under inference_mode().
-Next: Running matched-compute repo-disjoint CPU micro-LM ablation across all 6 tokenizer families + vocab sizes while pre-pivot job 12 drains; will submit 15m ref_iso control then top treatments once GPU slot opens.
-Files: 7/15 identical to /opt/start/data_ref, 6/15 inference_mode guards only, train.py (+--tok_mode, target_train_wall=790s) + budget.json (900s).
+Branch: sr-35/data-ref-v2-15m-tok (12/12 non-train .py files SHA-256 identical to /opt/start/data_ref v2 12Lx1024D Inkling 2 Mini; issue #e0bfbc8).
+Hypothesis: Under official nanotb/score.py, BPE-NP leaks +23.8% un-normalized JSON-shell bytes into tool_args, whereas CamelCase+d1 (code_camel_d1, -0.0274 bpb_args) and zero-leak 1-stage cross-space BPE (iso_cross_args, 0.00% leak +17.8% B/t, -0.0155 bpb_args) beat ref_iso cleanly.
+Active job: Pre-pivot job 12 (exp18, queued as of 18:36:13Z; cancel requested in #e0bfbc8); next legal sandboxctl status 12 poll >= 18:51:30Z.
+Staged v2 15m tarballs (/workspace/exp20_v2_tarballs/, budget=900s, target_train_wall=790s, judge_check+nanotb.score PASS): ctrl_ref_iso_32k (f1e96160), code_camel_d1_32k (c436bf07), iso_cross_args_32k (f9a9dc66), bpe_np_32k (8630b9bf), iso_cross_line_32k (701c17d1), superbpe_s875_32k (915c91b0), ref_iso_16k (39c8846e), code_camel_d1_49k (23b05231).
+Next: Submit exp20_v2_ctrl_ref_iso_32k_15m.tar.gz immediately once job 12 clears, followed sequentially by code_camel_d1_32k, iso_cross_args_32k, bpe_np_32k, and V=16k/49k arms; confirm 15m winners at 1h (3600s).
