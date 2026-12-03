@@ -1857,6 +1857,7 @@ class _EnsembleM:
         tok,
         device,
         context: int,
+        ens_id_inv_tau: torch.Tensor | None = None,
     ):
         self.members = list(members)
         w = [max(1e-8, float(x)) for x in weights]
@@ -1871,6 +1872,11 @@ class _EnsembleM:
         self.eos_id = int(self.members[0].eos_id)
         self.context = int(context)
         self._is_custom = isinstance(tok, CopyTikTok)
+        self.ens_id_inv_tau = (
+            ens_id_inv_tau.to(device=self.device, dtype=torch.float32).contiguous()
+            if ens_id_inv_tau is not None
+            else None
+        )
 
     def eval(self):
         for m in self.members:
@@ -1957,6 +1963,8 @@ class _EnsembleM:
                 lp_mix = lp_lin
             if abs(inv_tau - 1.0) > 1e-6:
                 lp_mix = lp_mix * inv_tau
+            if self.ens_id_inv_tau is not None:
+                lp_mix = lp_mix * self.ens_id_inv_tau.index_select(0, ids_c).unsqueeze(-1)
             out[i:j].copy_(lp_mix.to(out_dt))
         return out.view(B, T, V)
 
@@ -1995,7 +2003,13 @@ def load(out_dir: str, device, num_passes: int | None = None):
             weights.append(float(mc.get("weight", 1.0)))
         beta_geo = float(cfg.get("beta_geo", 0.45))
         tau_ens = float(cfg.get("tau_ens", 1.0))
-        return _EnsembleM(loaded, weights, beta_geo, tau_ens, tok, device, ctx)
+        ens_tau_vec = None
+        ens_tau_file = cfg.get("ens_id_inv_tau_file")
+        if ens_tau_file:
+            ens_tau_path = os.path.join(out_dir, ens_tau_file)
+            if os.path.isfile(ens_tau_path):
+                ens_tau_vec = torch.load(ens_tau_path, map_location=device, weights_only=True)
+        return _EnsembleM(loaded, weights, beta_geo, tau_ens, tok, device, ctx, ens_id_inv_tau=ens_tau_vec)
     if members_cfg and len(members_cfg) == 1:
         mc = members_cfg[0]
         return _load_single_member(mc["model"], os.path.join(out_dir, mc["checkpoint"]), tok, device, num_passes=num_passes)

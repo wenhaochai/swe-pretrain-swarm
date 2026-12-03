@@ -275,7 +275,10 @@ def parse():
     ap.add_argument("--gap_eval_fracs", type=str, default="")
     # Kernels, Ensemble & Wall-Clock Controller (`6h` = 21,600s Hetero-K=3 Inkling 2 Mini Pure-Static Ensemble)
     ap.add_argument("--ensemble_mode", type=str, default="heterok3", choices=["heterok3", "smoke_k3", "single"])
-    ap.add_argument("--ens_cal_reserve_s", type=float, default=220.0)
+    ap.add_argument("--ens_cal_reserve_s", type=float, default=250.0)
+    ap.add_argument("--ens_id_inv_tau", type=int, default=1)
+    ap.add_argument("--ens_id_rcap", type=float, default=8.0)
+    ap.add_argument("--ens_id_prior_n", type=float, default=64.0)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--target_train_wall", type=float, default=20350.0)
     ap.add_argument("--post_reserve_s", type=float, default=80.0)
@@ -951,6 +954,7 @@ def _ens_mix_chunk_logprobs(
     weights: list[float],
     beta_geo: float,
     tau_ens: float,
+    ens_id_inv_tau: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Bit-exact chunked Hybrid Linear + PoE log-probs matching `model._EnsembleM.logits`."""
     K = len(members)
@@ -987,8 +991,15 @@ def _ens_mix_chunk_logprobs(
         lp_mix = F.log_softmax(poe_acc, dim=-1)
     else:
         lp_mix = lp_lin
+    need_renorm = False
     if abs(float(tau_ens) - 1.0) > 1e-6:
-        lp_mix = F.log_softmax(lp_mix * (1.0 / float(tau_ens)), dim=-1)
+        lp_mix = lp_mix * (1.0 / float(tau_ens))
+        need_renorm = True
+    if ens_id_inv_tau is not None:
+        lp_mix = lp_mix * ens_id_inv_tau.index_select(0, ids_c).float().unsqueeze(-1)
+        need_renorm = True
+    if need_renorm:
+        lp_mix = F.log_softmax(lp_mix, dim=-1)
     return lp_mix
 
 
@@ -1007,6 +1018,7 @@ def eval_ensemble_docs_bpb(
     world: int,
     use_ddp: bool,
     chunk: int = 1024,
+    ens_id_inv_tau: torch.Tensor | None = None,
 ) -> dict:
     """Distributed pure-static AgenticBPB evaluation of a K-member Hybrid Linear + PoE ensemble."""
     K = len(members)
@@ -1061,6 +1073,7 @@ def eval_ensemble_docs_bpb(
                                 h_list, wt_list, members,
                                 ids_sub[ci:cj], abs_pos[ci:cj],
                                 weights, beta_geo, tau_ens,
+                                ens_id_inv_tau=ens_id_inv_tau,
                             )
                             rows = torch.arange(cj - ci, device=device)
                             nll_c = (-lp_mix[rows, y_sub[ci:cj]]).to(torch.float64)
@@ -1399,6 +1412,278 @@ def calibrate_ensemble_hybrid_oof(
         "n_w_cands": n_ens_w,
     }
     return sel_w, sel_beta, sel_tau, meta_out
+
+
+@torch.no_grad()
+def fit_and_select_ens_id_inv_tau(
+    members: list[M.Inkling2Mini],
+    weights: list[float],
+    beta_geo: float,
+    tau_ens: float,
+    cal_docs: list[tuple[np.ndarray, np.ndarray]],
+    doc_repo_ids: list[int],
+    pb_lens_gpu: torch.Tensor,
+    max_window: int,
+    eos_id: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    chunk: int = 1024,
+    rcap: float = 8.0,
+    prior_n: float = 64.0,
+    beta_min: float = 0.60,
+    beta_max: float = 1.50,
+    min_fold_gain: float = 1e-4,
+) -> tuple[torch.Tensor | None, dict]:
+    """Stage-2 Post-Ensemble Flat-EB `ens_id_inv_tau[x_t]` with repo-capped weights & strict 2-fold repo-disjoint OOS gate."""
+    K = len(members)
+    n_docs = len(cal_docs)
+    if K < 2 or n_docs < 2:
+        return None, {"accepted": False, "reason": "too_few_docs"}
+
+    V = int(members[0].c["vocab"])
+    stride = max(1, max_window // 2)
+
+    # 1. Assign strictly repo-disjoint balanced 2-folds via greedy bin-packing on repo <tool_args> token counts
+    repo_to_docs: dict[int, list[int]] = {}
+    repo_arg_cnt: dict[int, int] = {}
+    for d_i, (t_np, c_np) in enumerate(cal_docs):
+        rid = int(doc_repo_ids[d_i]) if (doc_repo_ids is not None and d_i < len(doc_repo_ids) and int(doc_repo_ids[d_i]) >= 0) else -(d_i + 1)
+        repo_to_docs.setdefault(rid, []).append(d_i)
+        n_arg = int(np.sum((c_np[1:] == 6) | (c_np[1:] == 7))) if len(c_np) > 1 else 0
+        repo_arg_cnt[rid] = repo_arg_cnt.get(rid, 0) + n_arg
+
+    if len(repo_to_docs) < 2:
+        return None, {"accepted": False, "reason": "single_repo"}
+
+    fold_of = [0] * n_docs
+    fold_loads = [0, 0]
+    for rid in sorted(repo_to_docs.keys(), key=lambda r: (-repo_arg_cnt[r], r)):
+        f_assign = 0 if fold_loads[0] <= fold_loads[1] else 1
+        for d_i in repo_to_docs[rid]:
+            fold_of[d_i] = f_assign
+        fold_loads[f_assign] += max(1, repo_arg_cnt[rid])
+
+    # 2. Precompute deterministic per-(fold, repo_id, x_in) counts across ALL cal_docs for exact `rcap` weighting
+    fold_counts: tuple[dict[tuple[int, int], int], dict[tuple[int, int], int]] = ({}, {})
+    for d_i, (t_np, c_np) in enumerate(cal_docs):
+        f_i = fold_of[d_i]
+        rid = int(doc_repo_ids[d_i]) if (doc_repo_ids is not None and d_i < len(doc_repo_ids) and int(doc_repo_ids[d_i]) >= 0) else -(d_i + 1)
+        cf = fold_counts[f_i]
+        L = len(t_np)
+        if L < 2:
+            continue
+        pos = 0
+        while pos < L - 1:
+            win_end = min(L, pos + max_window)
+            n_loc = win_end - 1 - pos
+            score_from = 0 if pos == 0 else min(n_loc, stride)
+            if score_from < n_loc:
+                c_sc = c_np[pos + 1 + score_from : win_end]
+                rel = np.nonzero((c_sc == 6) | (c_sc == 7))[0]
+                if rel.size > 0:
+                    x_sub = t_np[pos + score_from + rel]
+                    uniq, cnt = np.unique(x_sub, return_counts=True)
+                    for u, c in zip(uniq.tolist(), cnt.tolist()):
+                        key = (rid, int(u))
+                        cf[key] = cf.get(key, 0) + int(c)
+            if win_end >= L:
+                break
+            pos += stride
+
+    def _obs_weights(f_i: int, rid: int, x_in_np: np.ndarray) -> torch.Tensor:
+        cf = fold_counts[f_i]
+        rc = float(rcap)
+        w_np = np.empty(len(x_in_np), dtype=np.float32)
+        for idx_i, tok_id in enumerate(x_in_np.tolist()):
+            c = cf.get((rid, int(tok_id)), 1)
+            w_np[idx_i] = 1.0 if c <= rc else (rc / float(c))
+        return torch.from_numpy(w_np).to(device=device, dtype=torch.float64)
+
+    def _solve_eb(g_v: torch.Tensor, h_v: torch.Tensor, tok_t: float, h_t: float) -> torch.Tensor:
+        mean_h = h_t / max(1.0, tok_t)
+        prior_h = max(1e-6, float(prior_n) * mean_h)
+        step = g_v / (h_v + prior_h)
+        return torch.clamp(1.0 - step, min=float(beta_min), max=float(beta_max)).to(torch.float32)
+
+    dt_h = torch.bfloat16 if device.type == "cuda" else torch.float32
+    wt_list = []
+    for mk in members:
+        mk.eval()
+        wt_list.append(mk.effective_lm_head_weight(dt_h).contiguous().t())
+
+    # 3. Pass A: Exact 1-step Newton gradient & Hessian of NLL(beta * lp_mix) w.r.t. beta at beta0=1.0
+    g_buf = torch.zeros((2, V), dtype=torch.float64, device=device)
+    h_buf = torch.zeros((2, V), dtype=torch.float64, device=device)
+    meta_buf = torch.zeros((2, 2), dtype=torch.float64, device=device)  # [tok_tot, h_tot]
+
+    with M.uncompiled_blocks():
+        for d_i in range(rank, n_docs, max(1, world)):
+            f_i = fold_of[d_i]
+            rid = int(doc_repo_ids[d_i]) if (doc_repo_ids is not None and d_i < len(doc_repo_ids) and int(doc_repo_ids[d_i]) >= 0) else -(d_i + 1)
+            t_np, c_np = cal_docs[d_i]
+            t_all = torch.from_numpy(t_np.astype(np.int64, copy=False)).to(device)
+            c_all = torch.from_numpy(c_np.astype(np.int64, copy=False)).to(device)
+            L = int(t_all.numel())
+            if L < 2:
+                continue
+            pos = 0
+            while pos < L - 1:
+                win_end = min(L, pos + max_window)
+                x_in = t_all[pos : win_end - 1]
+                y_tg = t_all[pos + 1 : win_end]
+                y_cat = c_all[pos + 1 : win_end]
+                n_loc = int(x_in.numel())
+                score_from = 0 if pos == 0 else min(n_loc, stride)
+                if score_from < n_loc:
+                    c_sc = y_cat[score_from:]
+                    rel_pos = torch.nonzero((c_sc == 6) | (c_sc == 7), as_tuple=False).squeeze(-1)
+                    if rel_pos.numel() > 0:
+                        cu = torch.tensor([0, n_loc], dtype=torch.int32, device=device)
+                        h_list = [mk.hidden(x_in, cu, n_loc) for mk in members]
+                        if h_list[0].dtype != wt_list[0].dtype:
+                            wt_list = [mk.effective_lm_head_weight(h_list[k].dtype).contiguous().t() for k, mk in enumerate(members)]
+                        abs_pos = rel_pos + score_from
+                        y_sub = y_tg.index_select(0, abs_pos)
+                        ids_sub = x_in.index_select(0, abs_pos)
+                        ids_sub_np = ids_sub.detach().cpu().numpy()
+                        w_sub = _obs_weights(f_i, rid, ids_sub_np)
+                        n_m = int(abs_pos.numel())
+                        for ci in range(0, n_m, chunk):
+                            cj = min(n_m, ci + chunk)
+                            z = _ens_mix_chunk_logprobs(
+                                h_list, wt_list, members,
+                                ids_sub[ci:cj], abs_pos[ci:cj],
+                                weights, beta_geo, tau_ens,
+                                ens_id_inv_tau=None,
+                            )
+                            xi = ids_sub[ci:cj]
+                            yi = y_sub[ci:cj]
+                            wi = w_sub[ci:cj]
+                            p = z.exp()
+                            ez = (p * z).sum(dim=-1)
+                            zd = z - ez.unsqueeze(-1)
+                            var = (p * zd * zd).sum(dim=-1).clamp_min(0.0)
+                            zy = z.gather(1, yi.unsqueeze(1)).squeeze(1)
+                            g_c = (ez - zy).to(torch.float64) * wi
+                            h_c = var.to(torch.float64) * wi
+                            g_buf[f_i].scatter_add_(0, xi, g_c)
+                            h_buf[f_i].scatter_add_(0, xi, h_c)
+                            meta_buf[f_i, 0] += wi.sum()
+                            meta_buf[f_i, 1] += h_c.sum()
+                        del h_list
+                if win_end >= L:
+                    break
+                pos += stride
+
+    if use_ddp and world > 1:
+        dist.all_reduce(g_buf, op=dist.ReduceOp.SUM)
+        dist.all_reduce(h_buf, op=dist.ReduceOp.SUM)
+        dist.all_reduce(meta_buf, op=dist.ReduceOp.SUM)
+
+    if float(meta_buf[0, 0].item()) <= 0.0 or float(meta_buf[1, 0].item()) <= 0.0:
+        return None, {"accepted": False, "reason": "empty_fold"}
+
+    tau_f = [
+        _solve_eb(g_buf[f_i], h_buf[f_i], float(meta_buf[f_i, 0].item()), float(meta_buf[f_i, 1].item()))
+        for f_i in (0, 1)
+    ]
+    tau_full = _solve_eb(
+        g_buf[0] + g_buf[1], h_buf[0] + h_buf[1],
+        float((meta_buf[0, 0] + meta_buf[1, 0]).item()),
+        float((meta_buf[0, 1] + meta_buf[1, 1]).item()),
+    )
+
+    # 4. Pass B: Strict repo-disjoint 2-fold OOS verification
+    s2_eval = torch.zeros((2, 3), dtype=torch.float64, device=device)  # [nll_pre, nll_s2, bytes]
+    with M.uncompiled_blocks():
+        for d_i in range(rank, n_docs, max(1, world)):
+            f_i = fold_of[d_i]
+            other = 1 - f_i
+            t_np, c_np = cal_docs[d_i]
+            t_all = torch.from_numpy(t_np.astype(np.int64, copy=False)).to(device)
+            c_all = torch.from_numpy(c_np.astype(np.int64, copy=False)).to(device)
+            L = int(t_all.numel())
+            if L < 2:
+                continue
+            pos = 0
+            while pos < L - 1:
+                win_end = min(L, pos + max_window)
+                x_in = t_all[pos : win_end - 1]
+                y_tg = t_all[pos + 1 : win_end]
+                y_cat = c_all[pos + 1 : win_end]
+                n_loc = int(x_in.numel())
+                score_from = 0 if pos == 0 else min(n_loc, stride)
+                if score_from < n_loc:
+                    c_sc = y_cat[score_from:]
+                    rel_pos = torch.nonzero((c_sc == 6) | (c_sc == 7), as_tuple=False).squeeze(-1)
+                    if rel_pos.numel() > 0:
+                        cu = torch.tensor([0, n_loc], dtype=torch.int32, device=device)
+                        h_list = [mk.hidden(x_in, cu, n_loc) for mk in members]
+                        abs_pos = rel_pos + score_from
+                        y_sub = y_tg.index_select(0, abs_pos)
+                        ids_sub = x_in.index_select(0, abs_pos)
+                        b_sub = pb_lens_gpu.index_select(0, y_sub).to(torch.float64)
+                        n_m = int(abs_pos.numel())
+                        for ci in range(0, n_m, chunk):
+                            cj = min(n_m, ci + chunk)
+                            rows = torch.arange(cj - ci, device=device)
+                            yi = y_sub[ci:cj]
+                            xi = ids_sub[ci:cj]
+                            z_pre = _ens_mix_chunk_logprobs(
+                                h_list, wt_list, members,
+                                xi, abs_pos[ci:cj],
+                                weights, beta_geo, tau_ens,
+                                ens_id_inv_tau=None,
+                            )
+                            nll_pre = (-z_pre[rows, yi]).to(torch.float64).sum()
+                            sc_oof = tau_f[other].index_select(0, xi).unsqueeze(-1)
+                            z_s2 = F.log_softmax(z_pre * sc_oof, dim=-1)
+                            nll_s2 = (-z_s2[rows, yi]).to(torch.float64).sum()
+                            s2_eval[f_i, 0] += nll_pre
+                            s2_eval[f_i, 1] += nll_s2
+                            s2_eval[f_i, 2] += b_sub[ci:cj].sum()
+                        del h_list
+                if win_end >= L:
+                    break
+                pos += stride
+
+    if use_ddp and world > 1:
+        dist.all_reduce(s2_eval, op=dist.ReduceOp.SUM)
+
+    inv_ln2 = 1.0 / math.log(2.0)
+    b0 = max(1.0, float(s2_eval[0, 2].item()))
+    b1 = max(1.0, float(s2_eval[1, 2].item()))
+    bt = max(1.0, b0 + b1)
+    pre0 = float(s2_eval[0, 0].item()) * inv_ln2 / b0
+    s2_0 = float(s2_eval[0, 1].item()) * inv_ln2 / b0
+    pre1 = float(s2_eval[1, 0].item()) * inv_ln2 / b1
+    s2_1 = float(s2_eval[1, 1].item()) * inv_ln2 / b1
+    pre_t = float((s2_eval[0, 0] + s2_eval[1, 0]).item()) * inv_ln2 / bt
+    s2_t = float((s2_eval[0, 1] + s2_eval[1, 1]).item()) * inv_ln2 / bt
+    g0 = pre0 - s2_0
+    g1 = pre1 - s2_1
+    gt = pre_t - s2_t
+    accepted = (g0 >= float(min_fold_gain)) and (g1 >= float(min_fold_gain)) and (gt >= float(min_fold_gain))
+    dev_abs = (tau_full - 1.0).abs()
+    report = {
+        "accepted": bool(accepted),
+        "rcap": float(rcap),
+        "prior_n": float(prior_n),
+        "n_docs": int(n_docs),
+        "n_repos": int(len(repo_to_docs)),
+        "oof_pre_bpb": round(pre_t, 6),
+        "oof_s2_bpb": round(s2_t, 6),
+        "oof_gain": round(gt, 6),
+        "fold0_gain": round(g0, 6),
+        "fold1_gain": round(g1, 6),
+        "active_toks": int((dev_abs > 1e-3).sum().item()),
+        "min_s": round(float(tau_full.min().item()), 4),
+        "max_s": round(float(tau_full.max().item()), 4),
+        "val_bytes": int(bt),
+    }
+    return (tau_full if accepted else None), report
 
 
 def main():
@@ -3225,6 +3510,11 @@ def main():
             loaded_models.append(mk)
 
         ens_cal_docs = val_sel_docs + aux_cal_docs
+        ens_cal_idx = list(val_sel_idx) + list(aux_cal_idx)
+        ens_cal_rids = [
+            int(repo_ids_main[i_d]) if (repo_ids_main is not None and 0 <= i_d < len(repo_ids_main)) else -1
+            for i_d in ens_cal_idx
+        ]
         member_val_bpbs = [float(m_info["val_cal_bpb"]) for m_info in saved_members]
         sel_w, sel_beta, sel_tau, ens_cal_meta = calibrate_ensemble_hybrid_oof(
             loaded_models, member_val_bpbs, ens_cal_docs, pb_lens_gpu,
@@ -3233,26 +3523,52 @@ def main():
         if rank == 0:
             print(f"[ens_cal] {ens_cal_meta}", flush=True)
 
+        ens_id_inv_tau = None
+        ens_s2_meta = {"accepted": False, "reason": "disabled"}
+        if bool(args.ens_id_inv_tau) and len(ens_cal_docs) >= 2:
+            ens_id_inv_tau, ens_s2_meta = fit_and_select_ens_id_inv_tau(
+                loaded_models, sel_w, sel_beta, sel_tau,
+                ens_cal_docs, ens_cal_rids, pb_lens_gpu,
+                args.seq_len, eos_id, device, rank, world, use_ddp,
+                chunk=1024, rcap=float(args.ens_id_rcap), prior_n=float(args.ens_id_prior_n),
+            )
+            if rank == 0:
+                print(f"[ens_id_inv_tau] {ens_s2_meta}", flush=True)
+
+        ens_unseen_pre = {}
         ens_unseen = {}
         if len(unseen_val_docs) > 0:
+            if ens_id_inv_tau is not None:
+                ens_unseen_pre = eval_ensemble_docs_bpb(
+                    loaded_models, sel_w, sel_beta, sel_tau,
+                    unseen_val_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp,
+                    chunk=1024, ens_id_inv_tau=None,
+                )
             ens_unseen = eval_ensemble_docs_bpb(
                 loaded_models, sel_w, sel_beta, sel_tau,
-                unseen_val_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp, chunk=1024,
+                unseen_val_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp,
+                chunk=1024, ens_id_inv_tau=ens_id_inv_tau,
             )
             if rank == 0:
                 solo_u = " ".join(
                     f"m{k}={m_info['final_unseen'].get('args_bpb', float('nan')):.5f}"
                     for k, m_info in enumerate(saved_members)
                 )
+                s2_tag = (
+                    f" (pre_s2={ens_unseen_pre['args_bpb']:.5f}, delta_s2={ens_unseen['args_bpb'] - ens_unseen_pre['args_bpb']:+.5f})"
+                    if ens_unseen_pre
+                    else ""
+                )
                 print(
                     f"[ens_unseen] K={len(saved_members)} w={ens_cal_meta.get('weights')} "
-                    f"beta_geo={sel_beta:.3f} tau_ens={sel_tau:.3f} | "
-                    f"ens_unseen={ens_unseen['args_bpb']:.5f} (synth={ens_unseen['synth_bpb']:.5f} copy={ens_unseen['copy_bpb']:.5f}) | "
+                    f"beta_geo={sel_beta:.3f} tau_ens={sel_tau:.3f} ens_id_tau={ens_id_inv_tau is not None} | "
+                    f"ens_unseen={ens_unseen['args_bpb']:.5f}{s2_tag} (synth={ens_unseen['synth_bpb']:.5f} copy={ens_unseen['copy_bpb']:.5f}) | "
                     f"members: {solo_u} | cal_wall={time.perf_counter() - t_ens0:.1f}s",
                     flush=True,
                 )
 
-        del loaded_models
+        ens_id_inv_tau_cpu = ens_id_inv_tau.detach().cpu().to(torch.float32) if ens_id_inv_tau is not None else None
+        del loaded_models, ens_id_inv_tau
         gc.collect()
         if device.type == "cuda":
             torch.cuda.empty_cache()
@@ -3266,15 +3582,21 @@ def main():
                     "weight": float(sel_w[k]),
                     "model": m_info["model"],
                 })
+            ens_tau_file = None
+            if ens_id_inv_tau_cpu is not None:
+                ens_tau_file = "ens_id_inv_tau.pt"
+                torch.save(ens_id_inv_tau_cpu, os.path.join(args.out, ens_tau_file))
             cfg_top = {
                 "members": members_json,
                 "beta_geo": float(sel_beta),
                 "tau_ens": float(sel_tau),
+                "ens_id_inv_tau_file": ens_tau_file,
                 "context": int(args.seq_len),
                 "test_time_adaptation": False,
                 "pure_static": True,
                 "ensemble_mode": str(args.ensemble_mode),
                 "ens_cal_meta": ens_cal_meta,
+                "ens_s2_meta": ens_s2_meta,
             }
             with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
                 json.dump(cfg_top, f, indent=2)
@@ -3284,7 +3606,10 @@ def main():
                 "weights": [float(w) for w in sel_w],
                 "beta_geo": float(sel_beta),
                 "tau_ens": float(sel_tau),
+                "ens_id_inv_tau_file": ens_tau_file,
                 "ens_cal_meta": ens_cal_meta,
+                "ens_s2_meta": ens_s2_meta,
+                "ens_unseen_pre": ens_unseen_pre,
                 "ens_unseen": ens_unseen,
                 "members": [
                     {
