@@ -115,7 +115,7 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
         else:
             normed_br_msar = None
             mlp_blocks = [*normed_blocks, normed_br]
-        residual = a_f32
+        residual = a_f32 if getattr(blk, "ar_reset_boundary", True) else (block_residual.float() + a_f32)
     else:
         normed_br = None
         normed_br_msar = None

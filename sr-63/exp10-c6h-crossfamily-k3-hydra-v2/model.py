@@ -166,6 +166,7 @@ INKLING_CONFIG = dict(
     hydra_dim=160,
     hydra_prime_offset=0,
     use_boundary_msar=True,
+    ar_reset_boundary=True,
     full_attn_offset=3,
     fourier_rel_near=64,
     fourier_rel_freqs=32,
@@ -2008,6 +2009,7 @@ class InklingBlock(nn.Module):
         self.is_sliding = ((layer_idx % 6) != self.full_attn_offset)
         self.is_loop_layer = (int(c.get("loop_num_passes", 3)) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
+        self.ar_reset_boundary = bool(c.get("ar_reset_boundary", True))
         self.use_x0_ve = bool(c.get("use_x0_ve", False))
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
@@ -2206,7 +2208,7 @@ class InklingBlock(nn.Module):
             else:
                 normed_br_msar = None
                 mlp_blocks = [*normed_blocks, normed_br]
-            residual = a_f32
+            residual = a_f32 if self.ar_reset_boundary else (block_residual.float() + a_f32)
         else:
             normed_br = None
             normed_br_msar = None
