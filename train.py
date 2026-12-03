@@ -727,8 +727,8 @@ def fit_copy_tokenizer(
 
     mode = str(tok_mode or "ref_iso").strip().lower()
     eff_max_mb = float(max_mb)
-    if mode in ("iso_cross_line", "iso_cross_args", "iso_cross_lbrace"):
-        eff_max_mb = min(eff_max_mb, max(4.0, float(np_max_mb)))
+    if mode in ("iso_cross_line", "iso_cross_args", "iso_cross_lbrace", "superbpe_iso", "superbpe_lbrace", "superbpe_camel_lbrace"):
+        eff_max_mb = min(eff_max_mb, max(16.0 if mode.startswith("superbpe") else 4.0, float(np_max_mb)))
     elif mode == "bpe_np":
         eff_max_mb = min(eff_max_mb, max(3.0, 0.5 * float(np_max_mb)))
 
@@ -930,7 +930,7 @@ def fit_copy_tokenizer(
         s2_pat = ISO_CROSS_LINE_BPE_PAT if mode == "superbpe_iso" else ISO_CROSS_LBRACE_BPE_PAT
         s1_frac = max(0.25, min(0.95, float(superbpe_s1_frac)))
         v1 = max(256, min(n_bpe - 1, int(round(n_bpe * s1_frac))))
-        merges_s1 = _train_bpe_merges(s1_pat, n_bpe)
+        merges_s1 = _train_bpe_merges(s1_pat, min(n_bpe, v1 + 1024))
         s1_overflow = []
         for m in merges_s1:
             a, b = m if isinstance(m, (list, tuple)) else m.split(" ")
@@ -955,8 +955,10 @@ def fit_copy_tokenizer(
             s2_chunks = chunks
         all_parts = []
         for ch in s2_chunks:
+            seen_ch = set()
             for piece, _ in splitter_s2.pre_tokenize_str(ch):
-                if len(piece) >= 2:
+                if len(piece) >= 2 and piece not in seen_ch:
+                    seen_ch.add(piece)
                     all_parts.append(piece)
         env_thr = int(os.environ.get("RAYON_NUM_THREADS", "0") or 0)
         n_thr = env_thr if env_thr > 0 else max(1, min(8, os.cpu_count() or 1))
