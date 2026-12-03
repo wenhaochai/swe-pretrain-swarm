@@ -578,7 +578,7 @@ def normalize_extra_doc(text: str, repo_key: str, sys_prefix: str, profile: dict
         replaced_ext = False
         for ext_r in (profile.get("ext_ws_roots") or ()):
             if ext_r and ext_r in text:
-                text = re.sub(re.escape(ext_r) + r"(?![A-Za-z0-9_])", dst_full, text)
+                text = re.sub(re.escape(ext_r) + r"(?![A-Za-z0-9_-])", dst_full, text)
                 changed_oh = True
                 replaced_ext = True
         if (not replaced_ext) and ws_proj and repo_key and "_" in repo_key and "__" not in repo_key:
@@ -697,6 +697,7 @@ class _TierProducer:
         train_res1_repos=None,
         train_all_repos=None,
         train_res1_prompt_crcs=None,
+        hold_prompt_crcs=None,
         max_queue: int = 192,
         min_tokens: int = 64,
         profile: dict = None,
@@ -741,6 +742,7 @@ class _TierProducer:
         self.train_res1_repos = _to_bytes_frozenset(train_res1_repos)
         self.train_all_repos = _to_bytes_frozenset(train_all_repos)
         self.train_res1_prompt_crcs = frozenset(int(x) for x in (train_res1_prompt_crcs or ()))
+        self.hold_prompt_crcs = frozenset(int(x) for x in (hold_prompt_crcs or ()))
         self.min_tokens = int(min_tokens)
         self.a_max_per_repo = 4
         self.q = queue.Queue(maxsize=max(8, int(max_queue)))
@@ -914,12 +916,17 @@ class _TierProducer:
                 if not isinstance(text, str) or len(text) < 32:
                     continue
 
-                # RNPM-v2 R2 solved-prompt deduplication: reject exact SWE issue prompts already solved in /data/train
-                if tier_tag == 2 and self.train_res1_prompt_crcs:
+                # Unconditional holdout & primary user-prompt CRC32 deduplication across ALL tiers (R0/R1/R2),
+                # including extra/ subsets with empty repo_key (e.g. 38.3% primary prompt overlap in extra/b1).
+                if self.hold_prompt_crcs or self.train_res1_prompt_crcs:
                     pcrc = user_prompt_crc32(text)
-                    if pcrc != 0 and pcrc in self.train_res1_prompt_crcs:
-                        self.r2_prompt_dup_dropped += 1
-                        continue
+                    if pcrc != 0:
+                        if pcrc in self.hold_prompt_crcs:
+                            self.hold_rejected += 1
+                            continue
+                        if pcrc in self.train_res1_prompt_crcs:
+                            self.r2_prompt_dup_dropped += 1
+                            continue
 
                 text, changed_oh, changed_ws = normalize_extra_doc(text, rk_s, self.sys_prefix, self.profile)
 
@@ -1108,6 +1115,7 @@ class ExtraCurriculumManager:
         train_res1_repos=None,
         train_all_repos=None,
         train_res1_prompt_crcs=None,
+        hold_prompt_crcs=None,
         extra_role_gate: bool = True,
         disc_info: dict = None,
         use_modal_pace: bool = True,
@@ -1159,6 +1167,7 @@ class ExtraCurriculumManager:
             res0_prob=0.0, unk_prob=0.0, r2_prob=a_r2_prob,
             hold_repos=hold_b, train_res1_repos=res1_b, train_all_repos=all_b,
             train_res1_prompt_crcs=train_res1_prompt_crcs,
+            hold_prompt_crcs=hold_prompt_crcs,
             max_queue=q_cap, profile=prof, repo_cap_subsets=cap_subs,
             lang_sorted_subsets=ls_subs, subset_weights=sub_weights,
             use_modal_pace=use_modal_pace,
@@ -1168,6 +1177,7 @@ class ExtraCurriculumManager:
             res0_prob=b_res0_prob, unk_prob=b_unk_prob, r2_prob=b_r2_prob,
             hold_repos=hold_b, train_res1_repos=res1_b, train_all_repos=all_b,
             train_res1_prompt_crcs=train_res1_prompt_crcs,
+            hold_prompt_crcs=hold_prompt_crcs,
             max_queue=q_cap, profile=prof, repo_cap_subsets=cap_subs,
             lang_sorted_subsets=ls_subs, subset_weights=sub_weights,
             use_modal_pace=use_modal_pace,

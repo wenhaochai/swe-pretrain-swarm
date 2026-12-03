@@ -13,7 +13,7 @@ ARGS_B = re.compile(
 class AtomicThinkMixin:
     def __init__(self, tok, *args, **kwargs):
         super().__init__(tok, *args, **kwargs)
-        self.mask_empty_args = bool(getattr(self, "mask_empty_args", True))
+        self.mask_empty_args = bool(getattr(self, "mask_empty_args", False))
         self.think_open = tok.token_to_id('<think>')
         self.think_close = tok.token_to_id('</think>')
         self.lf = tok.token_to_id('\n')
@@ -94,7 +94,7 @@ class AtomicThinkMixin:
                     body_cat = loc_cat[skip:skip + len(body_ids)]
                     if pos:
                         body_cat[:ends.searchsorted(pos, side='right')] = 3
-                    mask_emp = bool(getattr(self, "mask_empty_args", True))
+                    mask_emp = bool(getattr(self, "mask_empty_args", False))
                     for pattern, group, cat in ((TOOL_B, 0, 5), (ARGS_B, 1, 6)):
                         for match in pattern.finditer(b_raw, pos):
                             a, b = match.span(group)

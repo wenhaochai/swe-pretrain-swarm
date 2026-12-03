@@ -1,26 +1,28 @@
-"""Group B Pure-Static Unlooped 1-Pass `16L x 1024D` Inkling 2 Mini + Hopper FA3 Split-Band + RNPM-v2 (`sr-20/exp09-b60m-inkling1p-rnpm2`).
+"""Group B Pure-Static Unlooped 1-Pass `16L x 1024D` Inkling 2 Mini + Boundary MSAR-12 + BoundaryLexMixV + Hopper FA3 + RNPM-v2 (`sr-20/exp10-b60m-inkling1p-rnpm2`).
 
 Pure static neural causal LM (`test_time_adaptation=false`).
 Strictly from scratch on `--data` (`/data/train` + `/data/train/extra`), strictly causal and stateless within each window.
 
 Core stack:
-  1. Trunk (`08:00` + `13:30 UTC` owner directives + `D5` `2/2`-seed iso-wall unseen-repo winner `-0.21389 BPB` vs `18L`):
+  1. Trunk (`08:00` + `13:30 UTC` owner directives + `sr-67` synergistic NextTF stack):
      Unlooped 1-pass `layers=16, D=1024, inter=3072` `Inkling 2 Mini` (`loop_num_passes=1`, `3:1` sliding-1024 : full-32K
      attention = `12` W=1024 + `4` Full-32K at `3,7,11,15`, 4-block `BlockAttnRes` (`n_layers_per_attn_res_block=4`),
-     `Q-Canon` + packed `[wg; wu]` `Canon-D` at `canon_lr_scale=3.0`, `<eos>`-isolated Bigram `Smear`, `indep_head=1` +
-     runtime non-holdout `<tool_args>`-only `lse0` `head_bias`, and `0.0000%` 8-rank ZeRO-1 Muon padding across all 4 groups).
+     `Boundary MSAR-12` at `[L0, L4, L8, L12]`, Full-32K-aligned `BoundaryLexMixV` at `[L3, L7, L11, L15]`,
+     packed `[wg; wu]` `Canon-D` (`use_q_canon=0, use_mlp_canon=1`) at `canon_lr_scale=3.0`, `<eos>`-isolated Bigram `Smear`,
+     and `indep_head=1` + learnable Jelinek-Mercer prior-initialized `head_bias` (`H5_learn_m2_w85`: `mpt=2.0, args_w=0.85`).
   2. SM90 Exact-Equivalence Kernel Stack + Hopper WGMMA FlashAttention-3 Split-Band Attention:
-     - `docmeta.py` (`sr-54`), `ordered_mix.py` (`sr-55`), `inkling_attnres.py` (`sr-71`), `inkling_static_sconv.py` (`sr-54`),
-       `inkling_sconv.py` (`sr-71`), and `inkling_split_band_attn.py` (`sr-48` + Hopper WGMMA FA3 far-band waterfall).
+     - `docmeta.py`, `ordered_mix.py`, `inkling_attnres.py`, `inkling_msar12.py`, `inkling_static_sconv.py`,
+       `inkling_sconv.py`, and `inkling_split_band_attn.py` (lazy `far_pack` skip on sliding layers + Hopper FA3 far band).
   3. Optimizer & Schedule (`10:00 UTC` owner confirmation):
      - ZeRO-1 `ShardedInklingMuonH` (norm-preserving PolarExpress-NorMuonH + 8x-sharded `RowEq-AdamH` on `lm_head` +
-       zero-copy flat Adam on `embed` & 1D/3D params) + Linear WSD (`0.78`) + 3-bank post-extra re-origined Power-EMA.
-  4. Group B Data Efficiency, Tokenization & Post-Training:
-     - `IsoHomoCopyTikTok` (`V=32,768`) + runtime `SystemBodyMacro` + `AtomicThinkMixin` + `IBD-Mask` + `CtxHomoConj` + `Unbiased-MTP`,
-     - `RNPM-v2` 9-subset `/data/train/extra/` streaming (`Pretrain -> Midtrain -> 100% /data/train Cooldown`) + reclaimed
-       24 resolved `/data/train` repos (`unseen_val_docs=0`, keeping `val_sel_docs=24` for SWA/PEMA/tau* selection),
+       zero-copy flat Adam on `embed`, `head_bias`, & 1D/3D params) + Linear WSD (`0.78`) + 3-bank post-extra re-origined Power-EMA.
+  4. Group B Data Efficiency, Scorer-Exact Tagging, Full-Header Prompt-CRC32 Dedup & Post-Training:
+     - `IsoHomoCopyTikTok` (`V=32,768`) + runtime `SystemBodyMacro` + scorer-exact `<tool_args>` tagging (`mask_empty_args=False`)
+       + `AtomicThinkMixin` + `IBD-Mask` + `CtxHomoConj` + `Unbiased-MTP`,
+     - `RNPM-v2` `/data/train/extra/` streaming (`Pretrain -> Midtrain -> 100% /data/train Cooldown`) + unconditional full-header
+       `hold_prompt_crcs` & `train_prompt_crcs` deduplication across all extra tiers (`R0/R1/R2`),
      - Compile-away `DualSurface` (`fold_surface_weights_()`) + 13-candidate `{PEMA, Sphere-SWA, BEMA}` tournament + `1/tau*` fold
-       + `meta`-device zero-alloc `load()`.
+       + `precast_eval_bf16_()` + `meta`-device zero-alloc `load()`.
 """
 import os
 
@@ -98,11 +100,13 @@ def parse():
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
     ap.add_argument("--use_pve6", type=int, default=0)
-    ap.add_argument("--lexmix_mode", type=str, default="none")
+    ap.add_argument("--use_lexmix_v", type=int, default=1)
+    ap.add_argument("--lexmix_every", type=int, default=4)
     ap.add_argument("--lexmix_gate_dim", type=int, default=32)
     ap.add_argument("--lexmix_gate_bias", type=float, default=-1.5)
-    # NextTransformer + SplitBand + Args-lse0 Head Bias modular features (exp08 — 2/2-seed unseen-repo winners ONLY)
-    ap.add_argument("--use_q_canon", type=int, default=1)
+    ap.add_argument("--use_boundary_msar", type=int, default=1)
+    # NextTransformer + SplitBand + Learnable JM Head-Bias (`H5_learn_m2_w85`: `3/3`-seed `#1/8`)
+    ap.add_argument("--use_q_canon", type=int, default=0)
     ap.add_argument("--use_mlp_canon", type=int, default=1)
     ap.add_argument("--canon_lr_scale", type=float, default=3.0)
     ap.add_argument("--use_hydra_mem", type=int, default=0)
@@ -112,7 +116,9 @@ def parse():
     ap.add_argument("--hydra_canon_ids", type=int, default=1)
     ap.add_argument("--use_split_band_attn", type=int, default=1)
     ap.add_argument("--use_args_head_bias", type=int, default=1)
-    ap.add_argument("--args_bias_mpt", type=float, default=8.0)
+    ap.add_argument("--learn_head_bias", type=int, default=1)
+    ap.add_argument("--args_bias_mpt", type=float, default=2.0)
+    ap.add_argument("--args_bias_weight", type=float, default=0.85)
     # Optimizer & Linear WSD schedule (matching 10:00 UTC owner confirmation & sr-69 equal-steps winner)
     ap.add_argument("--lr_mult", type=float, default=1.00)
     ap.add_argument("--adam_lr_ratio", type=float, default=0.40)
@@ -133,15 +139,15 @@ def parse():
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--cooldown_b2", type=float, default=0.992)
     ap.add_argument("--cooldown_muon_b2", type=float, default=0.985)
-    # DualSurface + Anti-Memorization Regularizers
+    # DualSurface + Sub-Epoch Clean Regularization (`<1` pass: zero z-loss / NEFTune / dropout distortion)
     ap.add_argument("--use_dual_surface", type=int, default=1)
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_head_surface", type=int, default=1)
-    ap.add_argument("--z_loss_coeff", type=float, default=2e-4)
-    ap.add_argument("--neftune_eta", type=float, default=0.03)
+    ap.add_argument("--z_loss_coeff", type=float, default=0.0)
+    ap.add_argument("--neftune_eta", type=float, default=0.0)
     ap.add_argument("--noncopy_tok_drop", type=float, default=0.0)
-    ap.add_argument("--emb_drop", type=float, default=0.02)
-    ap.add_argument("--head_drop", type=float, default=0.02)
+    ap.add_argument("--emb_drop", type=float, default=0.0)
+    ap.add_argument("--head_drop", type=float, default=0.0)
     ap.add_argument("--sub10_proxy", type=int, default=0)
     ap.add_argument("--reg_anneal_start", type=float, default=0.50)
     ap.add_argument("--reg_anneal_end", type=float, default=0.70)
@@ -237,8 +243,8 @@ def parse():
     ap.add_argument("--eq_step_eval", type=int, default=0)
     # Kernels & Wall-Clock Controller
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--target_train_wall", type=float, default=3490.0)
-    ap.add_argument("--post_reserve_s", type=float, default=70.0)
+    ap.add_argument("--target_train_wall", type=float, default=3465.0)
+    ap.add_argument("--post_reserve_s", type=float, default=75.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -523,14 +529,16 @@ def compute_train_args_lse0_bias(
     V: int,
     eos_id: int,
     mpt: float,
+    args_w: float,
     rank: int,
     world: int,
     use_ddp: bool,
     device: torch.device,
 ):
-    """Runtime-adaptive empirical `<tool_args>` (`cats in {6, 7}` ONLY, never `9=dup_resp`) log-marginal head bias
-    normalized to exact `logsumexp(b) == 0.0`, strictly excluding holdout docs (`val_sel` + `unseen_val`)."""
-    counts = np.zeros(V, dtype=np.int64)
+    """Runtime-adaptive Jelinek-Mercer empirical `<tool_args>` (`cats in {6, 7}`) + valid all-token (`cat != 9`)
+    log-marginal head bias (`H5_learn_m2_w85`: `mpt=2.0, args_w=0.85`) normalized to exact `logsumexp(b) == 0.0`,
+    strictly excluding holdout docs (`val_sel` + `unseen_val`)."""
+    counts = np.zeros((2, V), dtype=np.int64)
     n_docs = len(offs)
     for d in range(rank, n_docs, max(1, world)):
         if d in holdout_set:
@@ -543,18 +551,30 @@ def compute_train_args_lse0_bias(
         tgt = dt[1:]
         cat = dc[1:]
         inp = dt[:-1]
-        m = ((cat == 6) | (cat == 7)) & (inp != eos_id) & (tgt != eos_id)
-        if np.any(m):
-            counts += np.bincount(tgt[m].astype(np.int64, copy=False), minlength=V)[:V]
+        valid = (inp != eos_id) & (tgt != eos_id)
+        m_all = valid & (cat != 9)
+        if np.any(m_all):
+            counts[1] += np.bincount(tgt[m_all].astype(np.int64, copy=False), minlength=V)[:V]
+            m_args = valid & ((cat == 6) | (cat == 7))
+            if np.any(m_args):
+                counts[0] += np.bincount(tgt[m_args].astype(np.int64, copy=False), minlength=V)[:V]
     cnt_t = torch.from_numpy(counts).to(device=device, dtype=torch.float64)
     if use_ddp and world > 1:
         dist.all_reduce(cnt_t, op=dist.ReduceOp.SUM)
-    tot = float(cnt_t.sum().item())
-    if tot <= 0.0:
-        return torch.zeros(V, dtype=torch.float32, device=device), 0
-    scaled = cnt_t * ((float(mpt) * float(V)) / tot)
-    b = torch.log(scaled + 1.0) - math.log((float(mpt) + 1.0) * float(V))
-    return b.to(dtype=torch.float32), int(round(tot))
+    c_args = cnt_t[0]
+    c_all = cnt_t[1]
+    n_args = float(c_args.sum().item())
+    n_all = float(c_all.sum().item())
+    if n_args <= 0.0 and n_all <= 0.0:
+        return torch.zeros(V, dtype=torch.float32, device=device), 0, 0
+    w_a = float(min(1.0, max(0.0, float(args_w))))
+    q_all = (c_all / n_all) if n_all > 0.0 else torch.full((V,), 1.0 / float(V), dtype=torch.float64, device=device)
+    q_args = (c_args / n_args) if n_args > 0.0 else q_all
+    q_mix = w_a * q_args + (1.0 - w_a) * q_all
+    p_hb = (1.0 + float(mpt) * float(V) * q_mix) / ((1.0 + float(mpt)) * float(V))
+    log_p = torch.log(p_hb.clamp(min=1e-12))
+    b = log_p - torch.logsumexp(log_p, dim=0)
+    return b.to(dtype=torch.float32), int(round(n_args)), int(round(n_all))
 
 
 def main():
@@ -582,17 +602,19 @@ def main():
 
     # ------------------------------------------------------------------ 1. Load source tokens + AsyncMetadataScanner
     t_setup0 = time.perf_counter()
-    src_toks, src_offs = DU.load_source_tokens(args.data)
+    train_split_dir = DU.resolve_train_split_dir(args.data)
+    src_toks, src_offs = DU.load_source_tokens(train_split_dir)
     n_src_docs = len(src_offs)
     meta_scanner = None
     if rank == 0:
-        meta_scanner = DU.AsyncMetadataScanner(args.data, expected_n=n_src_docs, timeout_s=args.meta_timeout_s)
+        meta_scanner = DU.AsyncMetadataScanner(train_split_dir, expected_n=n_src_docs, timeout_s=args.meta_timeout_s)
 
     _data_abs = os.path.abspath(args.data)
     src_tok_path = M.resolve_tokenizer_path(
         os.path.join(_data_abs, "tokenizer.json"),
         os.path.join(_data_abs, "tokenizer", "tokenizer.json"),
         os.path.join(os.path.dirname(_data_abs), "tokenizer", "tokenizer.json"),
+        os.path.join(os.path.dirname(train_split_dir), "tokenizer", "tokenizer.json"),
     )
     src_dec = DU.SourceDecoder(src_tok_path)
 
@@ -604,10 +626,16 @@ def main():
         _tok_extra_dir = ""
         if bool(args.extra_enable):
             _dr = os.path.realpath(args.data)
+            _ts_real = os.path.realpath(train_split_dir)
             if args.extra_dir and os.path.isdir(args.extra_dir):
                 _tok_extra_dir = args.extra_dir
             else:
-                for _cand in (os.path.join(_dr, "extra"), os.path.join(_dr, "train", "extra")):
+                for _cand in (
+                    os.path.join(train_split_dir, "extra"),
+                    os.path.join(_ts_real, "extra"),
+                    os.path.join(_dr, "extra"),
+                    os.path.join(_dr, "train", "extra"),
+                ):
                     if os.path.isdir(_cand):
                         _tok_extra_dir = _cand
                         break
@@ -771,7 +799,6 @@ def main():
         hold_repos_b = frozenset()
         train_res1_repos_b = frozenset()
         train_all_repos_b = frozenset()
-        train_res1_prompt_crcs = frozenset()
         if meta is not None:
             res_arr0, repos_arr, _ = meta[:3]
             hold_repos = set(repos_arr[i] for i in holdout_set if repos_arr[i])
@@ -791,22 +818,48 @@ def main():
                 for i in range(len(offs))
                 if repos_arr[i]
             )
-            crc_list = []
-            pb_loc = ctok.pb
-            for i in range(len(offs)):
-                if (i not in holdout_set) and int(res_arr0[i]) == 1:
-                    s0, s1 = int(offs[i, 0]), int(offs[i, 1])
-                    hi_u = min(s1, s0 + 224)
-                    if hi_u > s0 + 4:
-                        u_txt = b"".join(pb_loc[int(t)] for t in toks[s0:hi_u]).decode("utf-8", "ignore")
+
+        # Unconditional full-header user-prompt CRC32 sets across ALL `/data/train` docs (`holdout` + `train`),
+        # scanning past any uncompressed system prompt via `tagger.sh_id` (with ChatML prefix fallback).
+        hold_crc_list = []
+        train_crc_list = []
+        pb_loc = ctok.pb
+        sh_tok = int(getattr(tagger, "sh_id", -1))
+        eh_tok = int(getattr(tagger, "eh_id", -1))
+        u_role_ids = getattr(tagger, "user_ids", ())
+        has_role_toks = bool(getattr(tagger, "enabled", False)) and sh_tok >= 0 and len(u_role_ids) > 0
+        for i in range(len(offs)):
+            s0, s1 = int(offs[i, 0]), int(offs[i, 1])
+            if s1 <= s0 + 4:
+                continue
+            c32 = 0
+            if has_role_toks:
+                scan_hi = min(s1, s0 + 8192)
+                head_slice = toks[s0:scan_hi]
+                for p_rel in np.flatnonzero(head_slice == sh_tok):
+                    p_i = int(p_rel)
+                    if tagger._match_role(head_slice, p_i, u_role_ids, eh_tok):
+                        u_lo = s0 + p_i
+                        u_hi = min(s1, u_lo + 640)
+                        u_txt = b"".join(pb_loc[int(t)] for t in toks[u_lo:u_hi]).decode("utf-8", "ignore")
                         c32 = ES.user_prompt_crc32(u_txt)
-                        if c32 != 0:
-                            crc_list.append(c32)
-            train_res1_prompt_crcs = frozenset(crc_list)
+                        break
+            if c32 == 0:
+                hi_u = min(s1, s0 + 2048)
+                u_txt = b"".join(pb_loc[int(t)] for t in toks[s0:hi_u]).decode("utf-8", "ignore")
+                c32 = ES.user_prompt_crc32(u_txt)
+            if c32 != 0:
+                if i in holdout_set:
+                    hold_crc_list.append(c32)
+                else:
+                    train_crc_list.append(c32)
+        hold_prompt_crcs = frozenset(hold_crc_list)
+        train_res1_prompt_crcs = frozenset(train_crc_list)
 
         print(
             f"[plan] val_sel={len(val_sel_idx)} unseen_val={len(unseen_val_idx)} seen_train={len(seen_train_idx)} "
-            f"holdout_repo_overlap={repo_overlap} res1_prompt_crcs={len(train_res1_prompt_crcs)}",
+            f"holdout_repo_overlap={repo_overlap} hold_prompt_crcs={len(hold_prompt_crcs)} "
+            f"train_prompt_crcs={len(train_res1_prompt_crcs)}",
             flush=True,
         )
         print(
@@ -822,7 +875,7 @@ def main():
             p_inc_main, repo_ids_main, plan_main_stats,
             p_inc_cool, repo_ids_cool, plan_cool_stats,
             repo_overlap,
-            hold_repos_b, train_res1_repos_b, train_all_repos_b, train_res1_prompt_crcs,
+            hold_repos_b, train_res1_repos_b, train_all_repos_b, hold_prompt_crcs, train_res1_prompt_crcs,
         )
 
     (
@@ -831,16 +884,22 @@ def main():
         p_inc_main, repo_ids_main, plan_main_stats,
         p_inc_cool, repo_ids_cool, plan_cool_stats,
         repo_overlap,
-        hold_repos_b, train_res1_repos_b, train_all_repos_b, train_res1_prompt_crcs,
+        hold_repos_b, train_res1_repos_b, train_all_repos_b, hold_prompt_crcs, train_res1_prompt_crcs,
     ) = _rank0_call_and_bcast(_build_split_plan, rank, use_ddp, label="build_split_plan")
 
     if bool(args.extra_enable):
         data_real = os.path.realpath(args.data)
+        ts_real = os.path.realpath(train_split_dir)
         if args.extra_dir:
             extra_dir = args.extra_dir
         else:
             extra_dir = ""
-            for cand_ex in (os.path.join(data_real, "extra"), os.path.join(data_real, "train", "extra")):
+            for cand_ex in (
+                os.path.join(train_split_dir, "extra"),
+                os.path.join(ts_real, "extra"),
+                os.path.join(data_real, "extra"),
+                os.path.join(data_real, "train", "extra"),
+            ):
                 if os.path.isdir(cand_ex):
                     extra_dir = cand_ex
                     break
@@ -871,7 +930,7 @@ def main():
                 if s1 > s0 + 4:
                     sample_txts.append(src_dec.decode_body(src_toks, s0, s1)[0])
             return ES.discover_extra_subsets(
-                data_real, extra_dir,
+                train_split_dir, extra_dir,
                 prim_sample_texts=sample_txts,
                 prim_has_res1=has_r1,
                 prim_modal_lang=mod_lang,
@@ -904,6 +963,7 @@ def main():
             a_r2_prob=args.extra_a_r2_prob,
             b_r2_prob=args.extra_b_r2_prob,
             hold_repos=hold_repos_b,
+            hold_prompt_crcs=hold_prompt_crcs,
             train_res1_repos=train_res1_repos_b,
             train_all_repos=train_all_repos_b,
             train_res1_prompt_crcs=train_res1_prompt_crcs,
@@ -974,9 +1034,12 @@ def main():
         "indep_head": bool(args.indep_head),
         "emb_sqrtD": bool(args.emb_sqrtD),
         "use_pve6": bool(args.use_pve6),
-        "lexmix_mode": str(args.lexmix_mode),
+        "use_lexmix_v": bool(args.use_lexmix_v),
+        "lexmix_every": int(args.lexmix_every),
         "lexmix_gate_dim": int(args.lexmix_gate_dim),
         "lexmix_gate_bias": float(args.lexmix_gate_bias),
+        "use_boundary_msar": bool(args.use_boundary_msar),
+        "learn_head_bias": bool(args.learn_head_bias) and bool(args.use_args_head_bias),
         "use_q_canon": bool(args.use_q_canon),
         "use_mlp_canon": bool(args.use_mlp_canon),
         "use_hydra_mem": bool(args.use_hydra_mem),
@@ -1031,20 +1094,27 @@ def main():
             model.set_hydra_id_map(owners_t[1])
 
     use_args_head_bias = bool(args.use_args_head_bias)
-    head_bias_arg = None
+    learn_hb_active = (
+        use_args_head_bias
+        and bool(args.learn_head_bias)
+        and (model.head_bias is not None)
+        and bool(model.head_bias.requires_grad)
+    )
     if use_args_head_bias:
         t_hb0 = time.perf_counter()
-        args_bias_t, n_args_hb = compute_train_args_lse0_bias(
-            toks, cats_mmap, offs, holdout_set, V, eos_id, float(args.args_bias_mpt),
+        args_bias_t, n_args_hb, n_all_hb = compute_train_args_lse0_bias(
+            toks, cats_mmap, offs, holdout_set, V, eos_id,
+            float(args.args_bias_mpt), float(args.args_bias_weight),
             rank, world, use_ddp, device,
         )
         model.set_head_bias(args_bias_t)
-        head_bias_arg = model.head_bias
         if rank == 0:
             lse_chk = float(torch.logsumexp(args_bias_t.double(), dim=0).item())
             print(
-                f"[head_bias] args-only lse0 (cats 6|7, non-holdout) tokens={n_args_hb:,} "
-                f"mpt={args.args_bias_mpt:.1f} range=[{float(args_bias_t.min()):.2f}, {float(args_bias_t.max()):.2f}] "
+                f"[head_bias] JM lse0 (non-holdout) learn={int(learn_hb_active)} "
+                f"mpt={args.args_bias_mpt:.2f} args_w={args.args_bias_weight:.2f} "
+                f"n_args={n_args_hb:,} n_all={n_all_hb:,} "
+                f"range=[{float(args_bias_t.min()):.2f}, {float(args_bias_t.max()):.2f}] "
                 f"lse={lse_chk:+.2e} ({time.perf_counter() - t_hb0:.2f}s)",
                 flush=True,
             )
@@ -1060,8 +1130,9 @@ def main():
             f"non_emb={pcounts['non_embed_params'] / 1e6:.2f}M logical={pcounts['logical_non_embed_activations'] / 1e6:.2f}M "
             f"full_layers={full_idxs} blk_sz={args.n_layers_per_attn_res_block} "
             f"indep_head={bool(args.indep_head)} q_canon={bool(args.use_q_canon)} mlp_canon={bool(args.use_mlp_canon)} "
-            f"hydra={bool(args.use_hydra_mem)} lexmix={args.lexmix_mode}({pcounts.get('num_lexmix_visits', 0)}) "
-            f"split_band={bool(args.use_split_band_attn)} args_bias={use_args_head_bias}",
+            f"msar12={bool(args.use_boundary_msar)}({pcounts.get('num_boundary_msar', 0)}) "
+            f"lexmix_v={bool(args.use_lexmix_v)}({pcounts.get('num_lexmix_visits', 0)}) "
+            f"split_band={bool(args.use_split_band_attn)} args_bias={use_args_head_bias}(learn={int(learn_hb_active)})",
             flush=True,
         )
 
@@ -1384,6 +1455,13 @@ def main():
         anll_sum = torch.zeros((), dtype=torch.float32, device=device)
         acnt_sum = torch.zeros((), dtype=torch.float32, device=device)
 
+        hb_det = (
+            model.head_bias.detach()
+            if (use_args_head_bias and model.head_bias is not None and model.head_bias.numel() == V)
+            else None
+        )
+        hb_grad_arg = model.head_bias.grad if (learn_hb_active and hb_det is not None) else None
+
         for m_i, (ids, cu, mx, tgt, w_tot, a_mask, conj_tgt, idx2, w2_sel, idx3, w3_sel, tok_drop_mask) in enumerate(prep):
             h = model.hidden(
                 ids, cu, mx,
@@ -1399,7 +1477,7 @@ def main():
                 w_stats[0], (w_work if m_i == 0 else None), 1.0 * inv_micro,
                 ce_ws, opt.g_head_sh, head_works, args_stats_out,
                 conj_tgt, beta_conj_cur, True, float(args.z_loss_coeff), None, head_surf_owners,
-                inv_micro, (m_i > 0), (m_i == n_micro - 1), head_bias_arg,
+                inv_micro, (m_i > 0), (m_i == n_micro - 1), hb_det, hb_grad_arg,
             )
             loss_main_sum = loss_main_sum + loss_main_m.detach()
             anll_sum = anll_sum + args_stats_out[0]
@@ -1422,7 +1500,7 @@ def main():
                         z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
                         w_stats[1], None, 8.0 * inv_micro, mtp_ws, None, None, None,
                         None, 0.0, False, 0.0, None, None,
-                        inv_micro, False, False, head_bias_arg,
+                        inv_micro, False, False, hb_det, None,
                     )
                     total_loss_m = total_loss_m + lam2_cur * loss2
                 if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -1436,7 +1514,7 @@ def main():
                         z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
                         w_stats[2], None, 8.0 * inv_micro, mtp_ws, None, None, None,
                         None, 0.0, False, 0.0, None, None,
-                        inv_micro, False, False, head_bias_arg,
+                        inv_micro, False, False, hb_det, None,
                     )
                     total_loss_m = total_loss_m + lam3_cur * loss3
 
@@ -2068,7 +2146,7 @@ def main():
 
     _rank0_call_and_bcast(_save_final_ckpt, rank, use_ddp, label="save_final_ckpt")
 
-    if rank == 0 and tmp_dir and os.path.isdir(tmp_dir) and tmp_dir.startswith("/tmp"):
+    if rank == 0 and tmp_dir and os.path.isdir(tmp_dir) and os.path.basename(tmp_dir).startswith("nanotb_retok_"):
         shutil.rmtree(tmp_dir, ignore_errors=True)
     if use_ddp:
         dist.destroy_process_group()
