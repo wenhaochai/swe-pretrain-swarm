@@ -1,0 +1,518 @@
+{
+  "total_wall_s": 1355.8,
+  "summary": [
+    {
+      "arm": "C0_base_k1",
+      "steps": 24,
+      "total_tokens": 12288,
+      "val_sel_mean": 2.18055,
+      "unseen_args_mean": 1.94159,
+      "unseen_args_std": 0.04253,
+      "delta_vs_c0": 0.0,
+      "unseen_synth_mean": 1.06895,
+      "unseen_copy_mean": 2.94959,
+      "seen_args_mean": 1.65969,
+      "gen_gap_mean": 0.28191,
+      "seeds": [
+        {
+          "arm": "C0_base_k1",
+          "seed": 1337,
+          "wall_s": 171.6,
+          "n_members": 1,
+          "steps": 24,
+          "total_tokens": 12288,
+          "val_sel_mean_bpb": 2.361366,
+          "unseen_args_bpb": 1.9841188389122222,
+          "unseen_synth_bpb": 1.2124610225792563,
+          "unseen_copy_bpb": 2.777211594587771,
+          "seen_args_bpb": 1.6574159589822186,
+          "gen_gap_bpb": 0.3267028799300036,
+          "pool_selected": "single_member",
+          "pool_weights": [
+            1.0
+          ],
+          "pool_alpha": 0.0,
+          "member_unseen_args": [
+            1.98412
+          ],
+          "winner_swas": [
+            "bema_mid_025"
+          ],
+          "inv_tau_sels": [
+            "off"
+          ]
+        },
+        {
+          "arm": "C0_base_k1",
+          "seed": 2027,
+          "wall_s": 168.2,
+          "n_members": 1,
+          "steps": 24,
+          "total_tokens": 12288,
+          "val_sel_mean_bpb": 1.99974,
+          "unseen_args_bpb": 1.8990667715435814,
+          "unseen_synth_bpb": 0.925435919858048,
+          "unseen_copy_bpb": 3.121960504502559,
+          "seen_args_bpb": 1.6619594405700784,
+          "gen_gap_bpb": 0.237107330973503,
+          "pool_selected": "single_member",
+          "pool_weights": [
+            1.0
+          ],
+          "pool_alpha": 0.0,
+          "member_unseen_args": [
+            1.89907
+          ],
+          "winner_swas": [
+            "final"
+          ],
+          "inv_tau_sels": [
+            "off"
+          ]
+        }
+      ]
+    },
+    {
+      "arm": "C1_trunk_up_k1",
+      "steps": 24,
+      "total_tokens": 12288,
+      "val_sel_mean": 2.17007,
+      "unseen_args_mean": 1.92952,
+      "unseen_args_std": 0.04764,
+      "delta_vs_c0": -0.01207,
+      "unseen_synth_mean": 1.09856,
+      "unseen_copy_mean": 2.88674,
+      "seen_args_mean": 1.693,
+      "gen_gap_mean": 0.23652,
+      "seeds": [
+        {
+          "arm": "C1_trunk_up_k1",
+          "seed": 1337,
+          "wall_s": 140.6,
+          "n_members": 1,
+          "steps": 24,
+          "total_tokens": 12288,
+          "val_sel_mean_bpb": 2.346137,
+          "unseen_args_bpb": 1.9771593270816434,
+          "unseen_synth_bpb": 1.2193964213218444,
+          "unseen_copy_bpb": 2.7559712024458816,
+          "seen_args_bpb": 1.689785261995699,
+          "gen_gap_bpb": 0.28737406508594443,
+          "pool_selected": "single_member",
+          "pool_weights": [
+            1.0
+          ],
+          "pool_alpha": 0.0,
+          "member_unseen_args": [
+            1.97716
+          ],
+          "winner_swas": [
+            "bema_mid_025"
+          ],
+          "inv_tau_sels": [
+            "off"
+          ]
+        },
+        {
+          "arm": "C1_trunk_up_k1",
+          "seed": 2027,
+          "wall_s": 133.3,
+          "n_members": 1,
+          "steps": 24,
+          "total_tokens": 12288,
+          "val_sel_mean_bpb": 1.993997,
+          "unseen_args_bpb": 1.881885045968581,
+          "unseen_synth_bpb": 0.9777310015805342,
+          "unseen_copy_bpb": 3.017514953954255,
+          "seen_args_bpb": 1.6962195126772628,
+          "gen_gap_bpb": 0.18566553329131819,
+          "pool_selected": "single_member",
+          "pool_weights": [
+            1.0
+          ],
+          "pool_alpha": 0.0,
+          "member_unseen_args": [
+            1.88189
+          ],
+          "winner_swas": [
+            "final"
+          ],
+          "inv_tau_sels": [
+            "off"
+          ]
+        }
+      ]
+    },
+    {
+      "arm": "C2_tight_swa_k1",
+      "steps": 24,
+      "total_tokens": 12288,
+      "val_sel_mean": 2.17007,
+      "unseen_args_mean": 1.92952,
+      "unseen_args_std": 0.04764,
+      "delta_vs_c0": -0.01207,
+      "unseen_synth_mean": 1.09856,
+      "unseen_copy_mean": 2.88674,
+      "seen_args_mean": 1.693,
+      "gen_gap_mean": 0.23652,
+      "seeds": [
+        {
+          "arm": "C2_tight_swa_k1",
+          "seed": 1337,
+          "wall_s": 168.5,
+          "n_members": 1,
+          "steps": 24,
+          "total_tokens": 12288,
+          "val_sel_mean_bpb": 2.346137,
+          "unseen_args_bpb": 1.9771593270816434,
+          "unseen_synth_bpb": 1.2193964213218444,
+          "unseen_copy_bpb": 2.7559712024458816,
+          "seen_args_bpb": 1.689785261995699,
+          "gen_gap_bpb": 0.28737406508594443,
+          "pool_selected": "single_member",
+          "pool_weights": [
+            1.0
+          ],
+          "pool_alpha": 0.0,
+          "member_unseen_args": [
+            1.97716
+          ],
+          "winner_swas": [
+            "bema_mid_025"
+          ],
+          "inv_tau_sels": [
+            "off"
+          ]
+        },
+        {
+          "arm": "C2_tight_swa_k1",
+          "seed": 2027,
+          "wall_s": 171.3,
+          "n_members": 1,
+          "steps": 24,
+          "total_tokens": 12288,
+          "val_sel_mean_bpb": 1.993997,
+          "unseen_args_bpb": 1.881885045968581,
+          "unseen_synth_bpb": 0.9777310015805342,
+          "unseen_copy_bpb": 3.017514953954255,
+          "seen_args_bpb": 1.6962195126772628,
+          "gen_gap_bpb": 0.18566553329131819,
+          "pool_selected": "single_member",
+          "pool_weights": [
+            1.0
+          ],
+          "pool_alpha": 0.0,
+          "member_unseen_args": [
+            1.88189
+          ],
+          "winner_swas": [
+            "final"
+          ],
+          "inv_tau_sels": [
+            "off"
+          ]
+        }
+      ]
+    },
+    {
+      "arm": "C3_argdense_k1",
+      "steps": 24,
+      "total_tokens": 12288,
+      "val_sel_mean": 2.14865,
+      "unseen_args_mean": 1.90887,
+      "unseen_args_std": 0.06135,
+      "delta_vs_c0": -0.03272,
+      "unseen_synth_mean": 1.061,
+      "unseen_copy_mean": 2.88691,
+      "seen_args_mean": 1.65422,
+      "gen_gap_mean": 0.25466,
+      "seeds": [
+        {
+          "arm": "C3_argdense_k1",
+          "seed": 1337,
+          "wall_s": 152.4,
+          "n_members": 1,
+          "steps": 24,
+          "total_tokens": 12288,
+          "val_sel_mean_bpb": 2.332119,
+          "unseen_args_bpb": 1.9702246558023773,
+          "unseen_synth_bpb": 1.2086507571743488,
+          "unseen_copy_bpb": 2.7529533849478516,
+          "seen_args_bpb": 1.6824285753327022,
+          "gen_gap_bpb": 0.2877960804696751,
+          "pool_selected": "single_member",
+          "pool_weights": [
+            1.0
+          ],
+          "pool_alpha": 0.0,
+          "member_unseen_args": [
+            1.97022
+          ],
+          "winner_swas": [
+            "bema_mid_025"
+          ],
+          "inv_tau_sels": [
+            "off"
+          ]
+        },
+        {
+          "arm": "C3_argdense_k1",
+          "seed": 2027,
+          "wall_s": 143.8,
+          "n_members": 1,
+          "steps": 24,
+          "total_tokens": 12288,
+          "val_sel_mean_bpb": 1.965175,
+          "unseen_args_bpb": 1.8475228252092184,
+          "unseen_synth_bpb": 0.9133485371301471,
+          "unseen_copy_bpb": 3.020858571920217,
+          "seen_args_bpb": 1.6260068622269177,
+          "gen_gap_bpb": 0.2215159629823007,
+          "pool_selected": "single_member",
+          "pool_weights": [
+            1.0
+          ],
+          "pool_alpha": 0.0,
+          "member_unseen_args": [
+            1.84752
+          ],
+          "winner_swas": [
+            "bema_mid_025"
+          ],
+          "inv_tau_sels": [
+            "off"
+          ]
+        }
+      ]
+    },
+    {
+      "arm": "C4_inv_tau_k1",
+      "steps": 24,
+      "total_tokens": 12288,
+      "val_sel_mean": 2.14865,
+      "unseen_args_mean": 1.90887,
+      "unseen_args_std": 0.06135,
+      "delta_vs_c0": -0.03272,
+      "unseen_synth_mean": 1.061,
+      "unseen_copy_mean": 2.88691,
+      "seen_args_mean": 1.65422,
+      "gen_gap_mean": 0.25466,
+      "seeds": [
+        {
+          "arm": "C4_inv_tau_k1",
+          "seed": 1337,
+          "wall_s": 120.8,
+          "n_members": 1,
+          "steps": 24,
+          "total_tokens": 12288,
+          "val_sel_mean_bpb": 2.332119,
+          "unseen_args_bpb": 1.9702246558023773,
+          "unseen_synth_bpb": 1.2086507571743488,
+          "unseen_copy_bpb": 2.7529533849478516,
+          "seen_args_bpb": 1.6824285753327022,
+          "gen_gap_bpb": 0.2877960804696751,
+          "pool_selected": "single_member",
+          "pool_weights": [
+            1.0
+          ],
+          "pool_alpha": 0.0,
+          "member_unseen_args": [
+            1.97022
+          ],
+          "winner_swas": [
+            "bema_mid_025"
+          ],
+          "inv_tau_sels": [
+            "id"
+          ]
+        },
+        {
+          "arm": "C4_inv_tau_k1",
+          "seed": 2027,
+          "wall_s": 118.5,
+          "n_members": 1,
+          "steps": 24,
+          "total_tokens": 12288,
+          "val_sel_mean_bpb": 1.965175,
+          "unseen_args_bpb": 1.8475228252092184,
+          "unseen_synth_bpb": 0.9133485371301471,
+          "unseen_copy_bpb": 3.020858571920217,
+          "seen_args_bpb": 1.6260068622269177,
+          "gen_gap_bpb": 0.2215159629823007,
+          "pool_selected": "single_member",
+          "pool_weights": [
+            1.0
+          ],
+          "pool_alpha": 0.0,
+          "member_unseen_args": [
+            1.84752
+          ],
+          "winner_swas": [
+            "bema_mid_025"
+          ],
+          "inv_tau_sels": [
+            "id"
+          ]
+        }
+      ]
+    },
+    {
+      "arm": "C5_k2_hetero_unif",
+      "steps": 24,
+      "total_tokens": 12288,
+      "val_sel_mean": 2.64557,
+      "unseen_args_mean": 2.20578,
+      "unseen_args_std": 0.00869,
+      "delta_vs_c0": 0.26418,
+      "unseen_synth_mean": 1.40364,
+      "unseen_copy_mean": 3.1315,
+      "seen_args_mean": 2.12591,
+      "gen_gap_mean": 0.07987,
+      "seeds": [
+        {
+          "arm": "C5_k2_hetero_unif",
+          "seed": 1337,
+          "wall_s": 269.2,
+          "n_members": 2,
+          "steps": 24,
+          "total_tokens": 12288,
+          "val_sel_mean_bpb": 2.7725334999999998,
+          "unseen_args_bpb": 2.1970861383980154,
+          "unseen_synth_bpb": 1.480549807183255,
+          "unseen_copy_bpb": 2.9335262565909646,
+          "seen_args_bpb": 2.074747331229843,
+          "gen_gap_bpb": 0.12233880716817236,
+          "pool_selected": "default_uniform_prob",
+          "pool_weights": [
+            0.5,
+            0.5
+          ],
+          "pool_alpha": 1.0,
+          "member_unseen_args": [
+            2.40064,
+            2.27989
+          ],
+          "winner_swas": [
+            "final",
+            "final"
+          ],
+          "inv_tau_sels": [
+            "id",
+            "id"
+          ]
+        },
+        {
+          "arm": "C5_k2_hetero_unif",
+          "seed": 2027,
+          "wall_s": 318.3,
+          "n_members": 2,
+          "steps": 24,
+          "total_tokens": 12288,
+          "val_sel_mean_bpb": 2.5186005,
+          "unseen_args_bpb": 2.2144671686581945,
+          "unseen_synth_bpb": 1.3267285662094166,
+          "unseen_copy_bpb": 3.3294790559263325,
+          "seen_args_bpb": 2.1770648998656625,
+          "gen_gap_bpb": 0.037402268792531945,
+          "pool_selected": "default_uniform_prob",
+          "pool_weights": [
+            0.5,
+            0.5
+          ],
+          "pool_alpha": 1.0,
+          "member_unseen_args": [
+            2.27866,
+            2.4789
+          ],
+          "winner_swas": [
+            "pema_85_fin_15_sph",
+            "final"
+          ],
+          "inv_tau_sels": [
+            "id",
+            "id"
+          ]
+        }
+      ]
+    },
+    {
+      "arm": "C6_k2_hetero_hybpool",
+      "steps": 24,
+      "total_tokens": 12288,
+      "val_sel_mean": 2.64557,
+      "unseen_args_mean": 2.18099,
+      "unseen_args_std": 0.01855,
+      "delta_vs_c0": 0.2394,
+      "unseen_synth_mean": 1.35715,
+      "unseen_copy_mean": 3.13191,
+      "seen_args_mean": 2.12591,
+      "gen_gap_mean": 0.05509,
+      "seeds": [
+        {
+          "arm": "C6_k2_hetero_hybpool",
+          "seed": 1337,
+          "wall_s": 294.4,
+          "n_members": 2,
+          "steps": 24,
+          "total_tokens": 12288,
+          "val_sel_mean_bpb": 2.7725334999999998,
+          "unseen_args_bpb": 2.1624439481242232,
+          "unseen_synth_bpb": 1.4277400104886486,
+          "unseen_copy_bpb": 2.9175563284718984,
+          "seen_args_bpb": 2.074747331229843,
+          "gen_gap_bpb": 0.08769661689438024,
+          "pool_selected": "fitted_w_tau_alpha",
+          "pool_weights": [
+            0.47,
+            0.53
+          ],
+          "pool_alpha": 0.25,
+          "member_unseen_args": [
+            2.40064,
+            2.27989
+          ],
+          "winner_swas": [
+            "final",
+            "final"
+          ],
+          "inv_tau_sels": [
+            "id",
+            "id"
+          ]
+        },
+        {
+          "arm": "C6_k2_hetero_hybpool",
+          "seed": 2027,
+          "wall_s": 292.6,
+          "n_members": 2,
+          "steps": 24,
+          "total_tokens": 12288,
+          "val_sel_mean_bpb": 2.5186005,
+          "unseen_args_bpb": 2.1995440491336447,
+          "unseen_synth_bpb": 1.2865629717100926,
+          "unseen_copy_bpb": 3.3462608319457003,
+          "seen_args_bpb": 2.1770648998656625,
+          "gen_gap_bpb": 0.022479149267982113,
+          "pool_selected": "fitted_w_tau_alpha",
+          "pool_weights": [
+            0.58,
+            0.42
+          ],
+          "pool_alpha": 0.0,
+          "member_unseen_args": [
+            2.27866,
+            2.4789
+          ],
+          "winner_swas": [
+            "pema_85_fin_15_sph",
+            "final"
+          ],
+          "inv_tau_sels": [
+            "id",
+            "id"
+          ]
+        }
+      ]
+    }
+  ]
+}
