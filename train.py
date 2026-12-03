@@ -24,6 +24,9 @@ Core stack:
        + `meta`-device zero-alloc `load()`.
 """
 import os
+import time
+
+_T0_PROCESS = time.perf_counter()
 
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
@@ -38,7 +41,6 @@ import json
 import math
 import shutil
 import sys
-import time
 import traceback
 import warnings
 
@@ -149,7 +151,7 @@ def parse():
     ap.add_argument("--extra_p_a", type=float, default=0.30)
     ap.add_argument("--extra_p_b", type=float, default=0.25)
     ap.add_argument("--extra_mid_start", type=float, default=0.56)
-    ap.add_argument("--extra_cool_start", type=float, default=0.78)
+    ap.add_argument("--extra_cool_start", type=float, default=0.75)
     ap.add_argument("--extra_cool_p_a", type=float, default=0.0)
     ap.add_argument("--extra_b_res0_prob", type=float, default=0.0)
     ap.add_argument("--extra_b_unk_prob", type=float, default=0.5)
@@ -161,24 +163,34 @@ def parse():
     ap.add_argument("--extra_style_scale", type=float, default=1.00)
     ap.add_argument("--extra_ctx_scale", type=float, default=1.00)
     ap.add_argument("--extra_sys_scale", type=float, default=0.00)
+    ap.add_argument("--extra_min_ust_cov", type=float, default=0.88)
+    ap.add_argument("--extra_antiloop", type=int, default=1)
+    ap.add_argument("--extra_dsir_weight", type=int, default=1)
+    ap.add_argument("--extra_dsir_temp", type=float, default=2.0)
+    ap.add_argument("--extra_nonthk_mode", type=str, default="none", choices=["none", "raw", "wrap"])
+    ap.add_argument("--extra_nonthk_llr_margin", type=float, default=0.20)
+    ap.add_argument("--extra_auto_tier_rebalance", type=int, default=1)
+    ap.add_argument("--extra_argdense_k", type=int, default=3)
     # Two-Phase Anti-Memorization Data Curriculum + IBD-Mask
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--ctx_warmup", type=int, default=-1)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--two_phase_curr", type=int, default=1)
     ap.add_argument("--sampler_mode", type=str, default="tmsars", choices=["tmsars", "sr37"])
-    ap.add_argument("--cool_phase_start", type=float, default=0.78)
-    ap.add_argument("--main_one_win", type=int, default=0)
+    ap.add_argument("--cool_phase_start", type=float, default=0.75)
+    ap.add_argument("--main_one_win", type=int, default=1)
+    ap.add_argument("--main_argdense_k", type=int, default=3)
     ap.add_argument("--main_window_jitter", type=int, default=1)
-    ap.add_argument("--main_tier_a_frac", type=float, default=0.94)
+    ap.add_argument("--main_tier_a_frac", type=float, default=0.50)
     ap.add_argument("--main_repo_alpha", type=float, default=0.25)
-    ap.add_argument("--main_res0_rel", type=float, default=0.80)
+    ap.add_argument("--main_res0_rel", type=float, default=0.12)
     ap.add_argument("--main_dup_rel", type=float, default=0.35)
     ap.add_argument("--main_res1_dup_rel", type=float, default=0.90)
-    ap.add_argument("--cool_one_win", type=int, default=0)
-    ap.add_argument("--cool_tier_a_frac", type=float, default=0.58)
+    ap.add_argument("--cool_one_win", type=int, default=1)
+    ap.add_argument("--cool_argdense_k", type=int, default=2)
+    ap.add_argument("--cool_tier_a_frac", type=float, default=0.48)
     ap.add_argument("--cool_repo_alpha", type=float, default=0.35)
-    ap.add_argument("--cool_res0_rel", type=float, default=0.25)
+    ap.add_argument("--cool_res0_rel", type=float, default=0.10)
     ap.add_argument("--cool_dup_rel", type=float, default=0.15)
     ap.add_argument("--cool_res1_dup_rel", type=float, default=0.85)
     ap.add_argument("--ibd_mask", type=int, default=1)
@@ -232,7 +244,7 @@ def parse():
     ap.add_argument("--gap_eval_fracs", type=str, default="")
     # Kernels & Wall-Clock Controller
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--target_train_wall", type=float, default=3500.0)
+    ap.add_argument("--target_train_wall", type=float, default=3480.0)
     ap.add_argument("--post_reserve_s", type=float, default=48.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -503,7 +515,7 @@ def _lookup_embed_det(model: M.Inkling2Mini, ids_1d: torch.Tensor, emb_surf_owne
 
 
 def main():
-    t_wall0 = time.perf_counter()
+    t_wall0 = _T0_PROCESS
     args = parse()
     rank, world, local, device, use_ddp = _init_ddp()
 
@@ -527,16 +539,19 @@ def main():
 
     # ------------------------------------------------------------------ 1. Load source tokens + AsyncMetadataScanner
     t_setup0 = time.perf_counter()
-    src_toks, src_offs = DU.load_source_tokens(args.data)
+    train_split_dir = DU.resolve_train_split_dir(args.data)
+    src_toks, src_offs = DU.load_source_tokens(train_split_dir)
     n_src_docs = len(src_offs)
     meta_scanner = None
     if rank == 0:
-        meta_scanner = DU.AsyncMetadataScanner(args.data, expected_n=n_src_docs, timeout_s=args.meta_timeout_s)
+        meta_scanner = DU.AsyncMetadataScanner(train_split_dir, expected_n=n_src_docs, timeout_s=args.meta_timeout_s)
 
     _data_abs = os.path.abspath(args.data)
     src_tok_path = M.resolve_tokenizer_path(
         os.path.join(_data_abs, "tokenizer.json"),
         os.path.join(_data_abs, "tokenizer", "tokenizer.json"),
+        os.path.join(train_split_dir, "tokenizer.json"),
+        os.path.join(os.path.dirname(train_split_dir), "tokenizer", "tokenizer.json"),
         os.path.join(os.path.dirname(_data_abs), "tokenizer", "tokenizer.json"),
     )
     src_dec = DU.SourceDecoder(src_tok_path)
@@ -756,12 +771,17 @@ def main():
     ) = _rank0_call_and_bcast(_build_split_plan, rank, use_ddp, label="build_split_plan")
 
     if bool(args.extra_enable):
-        data_real = os.path.realpath(args.data)
+        data_real = os.path.realpath(train_split_dir)
+        data_arg_real = os.path.realpath(args.data)
         if args.extra_dir:
             extra_dir = args.extra_dir
         else:
             extra_dir = ""
-            for cand_ex in (os.path.join(data_real, "extra"), os.path.join(data_real, "train", "extra")):
+            for cand_ex in (
+                os.path.join(data_real, "extra"),
+                os.path.join(data_arg_real, "extra"),
+                os.path.join(data_arg_real, "train", "extra"),
+            ):
                 if os.path.isdir(cand_ex):
                     extra_dir = cand_ex
                     break
@@ -786,8 +806,8 @@ def main():
                 cand_i = [i for i in range(n_docs_src) if (not has_r1) or int(res_m[i]) == 1]
             else:
                 cand_i = list(range(n_docs_src))
-            step_i = max(1, len(cand_i) // 48)
-            for idx_s in cand_i[::step_i][:48]:
+            step_i = max(1, len(cand_i) // 96)
+            for idx_s in cand_i[::step_i][:96]:
                 s0, s1 = int(src_offs[idx_s, 0]), int(src_offs[idx_s, 1])
                 if s1 > s0 + 4:
                     sample_txts.append(src_dec.decode_body(src_toks, s0, s1)[0])
@@ -796,6 +816,11 @@ def main():
                 prim_sample_texts=sample_txts,
                 prim_has_res1=has_r1,
                 prim_modal_lang=mod_lang,
+                min_ust_cov=float(args.extra_min_ust_cov),
+                dsir_temp=float(args.extra_dsir_temp),
+                use_antiloop=bool(args.extra_antiloop),
+                nonthk_mode=str(args.extra_nonthk_mode),
+                nonthk_llr_margin=float(args.extra_nonthk_llr_margin),
             )
 
         disc_info = (
@@ -828,14 +853,23 @@ def main():
             extra_role_gate=bool(args.extra_role_gate),
             disc_info=disc_info,
             use_modal_pace=(device.type == "cuda"),
+            use_dsir_weight=bool(args.extra_dsir_weight),
+            use_antiloop=bool(args.extra_antiloop),
+            nonthk_mode=str(args.extra_nonthk_mode),
+            auto_tier_rebalance=bool(args.extra_auto_tier_rebalance),
+            argdense_k=int(args.extra_argdense_k),
         )
         if extra_mgr.enabled:
             extra_mgr.start()
             if rank == 0:
+                dw = disc_info.get("dsir_weights") or {}
+                dw_str = ",".join(f"{k}:{v:.2f}" for k, v in sorted(dw.items(), key=lambda kv: -kv[1])[:8])
                 print(
-                    f"[extra] started per-rank §1.2 auto-streaming from {extra_dir} | "
-                    f"a={extra_mgr.a_subsets_resolved} (p={args.extra_p_a:.2f}) "
-                    f"b={extra_mgr.b_subsets_resolved} (p={args.extra_p_b:.2f}) | "
+                    f"[extra] started per-rank §1.2 Data-v2 streaming from {extra_dir} | "
+                    f"a={extra_mgr.a_subsets_resolved} (p={extra_mgr.p_a_plateau:.3f}) "
+                    f"b={extra_mgr.b_subsets_resolved} (p={extra_mgr.p_b_plateau:.3f}) | "
+                    f"cov>={args.extra_min_ust_cov:.2f} antiloop={args.extra_antiloop} dsir={args.extra_dsir_weight} "
+                    f"argdense_k={args.extra_argdense_k} nonthk={args.extra_nonthk_mode} top_w=[{dw_str}] | "
                     f"mid={args.extra_mid_start:.2f} cool={args.extra_cool_start:.2f} cool_p_a={args.extra_cool_p_a:.2f}",
                     flush=True,
                 )
@@ -955,6 +989,14 @@ def main():
         def _compute_args_lse0():
             alpha_b = max(1e-6, float(args.head_bias_alpha))
             counts = np.full(V, alpha_b, dtype=np.float64)
+            repo_cnt = {}
+            if repo_ids_main is not None and len(repo_ids_main) == len(offs):
+                for i_doc in range(len(offs)):
+                    if (i_doc in holdout_set) or (p_inc_main[i_doc] <= 0.0):
+                        continue
+                    r_id = int(repo_ids_main[i_doc])
+                    if r_id >= 0:
+                        repo_cnt[r_id] = repo_cnt.get(r_id, 0.0) + float(p_inc_main[i_doc])
             n_used = 0
             for i_doc in range(len(offs)):
                 if (i_doc in holdout_set) or (p_inc_main[i_doc] <= 0.0):
@@ -968,7 +1010,12 @@ def main():
                     t_sl = toks[lo_i + 1 : hi_i][m]
                     t_sl = t_sl[(t_sl >= 0) & (t_sl < V)]
                     if t_sl.size:
-                        counts += np.bincount(t_sl, minlength=V)
+                        w_doc = float(p_inc_main[i_doc])
+                        if repo_cnt:
+                            rc = repo_cnt.get(int(repo_ids_main[i_doc]), 0.0)
+                            if rc > 1.0:
+                                w_doc /= math.sqrt(rc)
+                        counts += w_doc * np.bincount(t_sl, minlength=V)
                         n_used += int(t_sl.size)
             probs = counts / counts.sum()
             lp = np.log(probs).astype(np.float32)  # exact logsumexp(lp) == 0.0 (zero step-0 Z-loss!)
@@ -1136,6 +1183,28 @@ def main():
     )
     epoch_cache_main = {}
     epoch_cache_cool = {}
+    arg_cs_block = 256
+    need_arg_cs = (int(args.main_argdense_k) > 1) or (int(args.cool_argdense_k) > 1)
+    arg_cs = None
+    if need_arg_cs:
+        n_blk_cs = (len(cats_mmap) + arg_cs_block - 1) // arg_cs_block
+        if rank == 0:
+            arg_cs = DU.build_arg_cumsum(cats_mmap, block=arg_cs_block)
+        else:
+            arg_cs = np.empty(n_blk_cs + 1, dtype=np.int64)
+        if use_ddp and world > 1:
+            cs_t = torch.from_numpy(arg_cs).to(device)
+            dist.broadcast(cs_t, src=0)
+            if rank != 0:
+                arg_cs = cs_t.cpu().numpy()
+            del cs_t
+    if rank == 0 and arg_cs is not None:
+        print(
+            f"[argdense] primary arg_cs built (block={arg_cs_block}, len={len(arg_cs):,}, "
+            f"main_one_win={args.main_one_win} main_k={args.main_argdense_k}, "
+            f"cool_one_win={args.cool_one_win} cool_k={args.cool_argdense_k})",
+            flush=True,
+        )
 
     def pack_main(T_req: int, ep: int):
         return DU.pack_epoch_sharded_bins(
@@ -1145,6 +1214,9 @@ def main():
             epoch=ep,
             layer_windows=layer_windows,
             window_jitter=bool(args.main_window_jitter),
+            arg_cs=arg_cs,
+            arg_cs_block=arg_cs_block,
+            argdense_k=int(args.main_argdense_k),
         )
 
     def pack_cool(T_req: int, ep: int):
@@ -1155,6 +1227,9 @@ def main():
             epoch=ep,
             layer_windows=layer_windows,
             window_jitter=False,
+            arg_cs=arg_cs,
+            arg_cs_block=arg_cs_block,
+            argdense_k=int(args.cool_argdense_k),
         )
 
     base_B = max(world, int(args.batch))
@@ -1190,6 +1265,7 @@ def main():
             pack_fn=pack_cool if cool else pack_main,
             start_ep=start_ep, start_frac=start_frac, autostart=True,
             extra_mgr=use_extra,
+            canon_lut=tagger.canon_lut,
         )
 
     loader = make_loader(cur_T, cur_B, cool=False)

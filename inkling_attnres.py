@@ -290,10 +290,10 @@ def block_attn_res(normed_blocks: list[torch.Tensor], partial: torch.Tensor, que
             blocks_c or (partial_c,), partial_c, qw, out, rstd, probs, N, eps, D ** -0.5,
             D=D, NB=nb, NQ=nq, KP=kp, W=w, BLOCK_N=bn, BLOCK_D=bd, num_warps=nw,
         )
-        return out[0] if query.ndim == 1 else out.unbind(0)
+        return out.squeeze(0) if query.ndim == 1 else out.unbind(0)
     out = _BlockAttnRes.apply(query, partial, eps, *normed_blocks)
     if query.ndim == 1:
-        return out[0]
+        return out.squeeze(0)
     return out.unbind(0)
 
 

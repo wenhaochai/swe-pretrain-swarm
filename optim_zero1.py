@@ -522,7 +522,10 @@ class ShardedInklingMuonH:
     @torch.no_grad()
     def update_pema(self, t_frac: float, gamma: float = 6.94, bank: str = "pema", t_origin: float = 0.0):
         """Continuous-time EDM2 Power-EMA (`Karras et al. 2024`) stored in `swa_banks[bank]` (`0` comm)."""
-        t_cur = max(1e-5, float(t_frac) - float(t_origin))
+        if float(t_origin) > 0.0:
+            t_cur = max(0.04, min(1.0, (float(t_frac) - float(t_origin)) / max(1e-6, 1.0 - float(t_origin))))
+        else:
+            t_cur = max(1e-5, float(t_frac))
         st = self.swa_banks.get(bank)
         if st is None or st["n"] == 0:
             self.swa_banks[bank] = {

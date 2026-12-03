@@ -641,7 +641,7 @@ def fit_copy_tokenizer(
 
 def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
     need = int(est_bytes * 2.6) + (4 << 30)  # room for merged.u16 + merged_cats.u8 + temporary shards
-    for base in ("/dev/shm", tempfile.gettempdir(), fallback_parent):
+    for base in (tempfile.gettempdir(), fallback_parent):
         try:
             if os.path.isdir(base) and os.access(base, os.W_OK):
                 if shutil.disk_usage(base).free > need:
@@ -1171,7 +1171,19 @@ def pretag_corpus_parallel(
     return cats_mmap, round(time.perf_counter() - t0, 2)
 
 
+def resolve_train_split_dir(data_arg: str) -> str:
+    """Resolve either a split dir containing `tokens.bin` or a judge data root containing `train/tokens.bin`."""
+    d = os.path.abspath(data_arg)
+    if os.path.isfile(os.path.join(d, "tokens.bin")):
+        return d
+    sub = os.path.join(d, "train")
+    if os.path.isfile(os.path.join(sub, "tokens.bin")):
+        return sub
+    return d
+
+
 def load_source_tokens(split_dir: str):
+    split_dir = resolve_train_split_dir(split_dir)
     toks = np.memmap(os.path.join(split_dir, "tokens.bin"), dtype=np.uint32, mode="r")
     off = np.load(os.path.join(split_dir, "offsets.npy"))
     return toks, off
@@ -1677,6 +1689,40 @@ class GoldenEpochResampler:
         return keep
 
 
+def build_arg_cumsum(cats_mmap: np.ndarray, block: int = 256) -> np.ndarray:
+    """Compact block-`block` prefix sum of `(cat in {6, 7})` counts for `O(1)` arg-dense window selection."""
+    n = int(len(cats_mmap))
+    blk = max(1, int(block))
+    n_blk = (n + blk - 1) // blk
+    cs = np.zeros(n_blk + 1, dtype=np.int64)
+    if n == 0:
+        return cs
+    # Stream in 16M-token chunks to keep peak temporary RAM under 32 MB
+    chunk_blks = max(1, (16 << 20) // blk)
+    acc = 0
+    for b0 in range(0, n_blk, chunk_blks):
+        b1 = min(n_blk, b0 + chunk_blks)
+        t0 = b0 * blk
+        t1 = min(n, b1 * blk)
+        sl = cats_mmap[t0:t1]
+        is_arg = (sl == 6) | (sl == 7)
+        rem = (b1 - b0) * blk - len(is_arg)
+        if rem > 0:
+            cnts = np.empty(b1 - b0, dtype=np.int32)
+            full_b = len(is_arg) // blk
+            if full_b > 0:
+                cnts[:full_b] = is_arg[: full_b * blk].reshape(full_b, blk).sum(axis=1, dtype=np.int32)
+            cnts[full_b] = int(is_arg[full_b * blk :].sum())
+            if full_b + 1 < len(cnts):
+                cnts[full_b + 1 :] = 0
+        else:
+            cnts = is_arg.reshape(b1 - b0, blk).sum(axis=1, dtype=np.int32)
+        c_loc = np.cumsum(cnts, dtype=np.int64) + acc
+        cs[b0 + 1 : b1 + 1] = c_loc
+        acc = int(c_loc[-1])
+    return cs
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
@@ -1686,17 +1732,24 @@ def build_eval_aligned_bins(
     ctx_warmup: int = 8192,
     epoch: int = 0,
     window_jitter: bool = False,
+    arg_cs: np.ndarray = None,
+    arg_cs_block: int = 256,
+    argdense_k: int = 1,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via eval-aligned windows (`L=T, S=T//2`).
-    When `one_win_per_sess=False` and `window_jitter=True`, shifts subsequent window boundaries
-    deterministically per `(session, epoch)` while scoring 100% of tokens once per epoch with
-    full left context (`>= T//4`) and exact `T`-length final windows.
+    When `one_win_per_sess=True` and `arg_cs is not None` with `argdense_k > 1`, selects the
+    highest supervised `<tool_args>`-density window among `argdense_k` deterministic with-replacement
+    draws per `(session, epoch)` (preserving positive support `(1/W)^k` on every window).
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
-    raw_warm = (T // 8) if int(ctx_warmup) < 0 else int(ctx_warmup)
+    raw_warm = min(1024, T // 8) if int(ctx_warmup) < 0 else int(ctx_warmup)
     warm = min(max(0, raw_warm), T // 4)
+    use_argdense = bool(one_win_per_sess and arg_cs is not None and int(argdense_k) > 1)
+    k_draw = max(1, int(argdense_k))
+    blk = max(1, int(arg_cs_block))
+    max_cs_idx = (len(arg_cs) - 1) if arg_cs is not None else 0
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1714,14 +1767,36 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            w = (int(epoch) + hv) % n_win
-            if w == 0:
-                full_bins.append([(s_idx, slo, slo + T, 0)])
-            elif w == n_win - 1:
-                full_bins.append([(s_idx, shi - T, shi, warm)])
+            if use_argdense and n_win > 1:
+                best_seg = None
+                best_cnt = -1
+                h_state = ((hv * 2654435761) ^ ((int(epoch) + 1) * 1013904223)) & 0x7FFFFFFF
+                for _ in range(k_draw):
+                    h_state = ((h_state * 1664525 + 1013904223) & 0x7FFFFFFF)
+                    w = h_state % n_win
+                    if w == 0:
+                        a_lo, a_hi, sf_w = slo, slo + T, 0
+                    elif w == n_win - 1:
+                        a_lo, a_hi, sf_w = shi - T, shi, warm
+                    else:
+                        lo_off = w * S
+                        a_lo, a_hi, sf_w = slo + lo_off, slo + lo_off + T, warm
+                    bi0 = min(max_cs_idx, (a_lo + sf_w) // blk)
+                    bi1 = min(max_cs_idx, (a_hi + blk - 1) // blk)
+                    cnt = int(arg_cs[bi1] - arg_cs[bi0])
+                    if cnt > best_cnt:
+                        best_cnt = cnt
+                        best_seg = (s_idx, a_lo, a_hi, sf_w)
+                full_bins.append([best_seg])
             else:
-                lo = w * S
-                full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
+                w = (int(epoch) + hv) % n_win
+                if w == 0:
+                    full_bins.append([(s_idx, slo, slo + T, 0)])
+                elif w == n_win - 1:
+                    full_bins.append([(s_idx, shi - T, shi, warm)])
+                else:
+                    lo = w * S
+                    full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
         else:
             # Exact-partition tiling with stride = T - warm (~87.5% GPU supervised efficiency vs 58% at T//2)
             # and deterministic per-epoch Golden-phase boundary jitter (0 gaps, 0 duplicates, >= warm left context).
@@ -1814,6 +1889,9 @@ def pack_epoch_sharded_bins(
     epoch: int,
     layer_windows=None,
     window_jitter: bool = False,
+    arg_cs: np.ndarray = None,
+    arg_cs_block: int = 256,
+    argdense_k: int = 1,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1825,6 +1903,7 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 window_jitter=window_jitter,
+                arg_cs=arg_cs, arg_cs_block=arg_cs_block, argdense_k=argdense_k,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1836,6 +1915,7 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         window_jitter=window_jitter,
+                        arg_cs=arg_cs, arg_cs_block=arg_cs_block, argdense_k=argdense_k,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -1903,7 +1983,57 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
             ids[pos + 2047:T:2048] = eos_id
 
 
-def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: int, bos_id: int, eos_id: int):
+def _retag_continuation_c7_to_c6(
+    win_ids: np.ndarray,
+    win_cats_sf: np.ndarray,
+    sf: int,
+    canon_lut: np.ndarray,
+) -> np.ndarray:
+    """Zero-regex antecedent-consistency re-tagging for continuation windows (`sf > 0`).
+
+    When a long document (>T tokens) is sliced into a continuation window, `cat=7` (`tool_args` copy)
+    tokens whose first canonical bigram occurrence fell before `a_lo` lose their visible antecedent.
+    Demotes those exact boundary-orphaned tokens from `cat=7` (copy) -> `cat=6` (synthesis) to match
+    the model's true visible 32K context (0 mismatches vs exact full-window re-tagging).
+    """
+    c7_rel = np.flatnonzero(win_cats_sf == 7)
+    if len(c7_rel) == 0 or len(win_ids) < 2:
+        return win_cats_sf
+    c7_pos = c7_rel + int(sf)
+    valid_m = c7_pos >= 1
+    if not valid_m.any():
+        return win_cats_sf
+    c7_pos = c7_pos[valid_m]
+    c7_rel = c7_rel[valid_m]
+    c_ids = canon_lut[win_ids]
+    bg = (c_ids[:-1] << 24) | c_ids[1:]
+    i_arg = c7_pos - 1
+    arg_keys = bg[i_arg]
+    uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
+    U = len(uniq_keys)
+    idx_c = np.searchsorted(uniq_keys, bg)
+    hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg)
+    q_c = np.flatnonzero(hit_c)
+    first_q = np.full(U, len(win_ids) + 1, dtype=np.int64)
+    if len(q_c) > 0:
+        np.minimum.at(first_q, idx_c[q_c], q_c)
+    lost = first_q[inv_arg] >= i_arg
+    if lost.any():
+        out = win_cats_sf.copy()
+        out[c7_rel[lost]] = 6
+        return out
+    return win_cats_sf
+
+
+def assemble_and_tag_bin_fast(
+    toks: np.ndarray,
+    cats_mmap: np.ndarray,
+    segs,
+    T: int,
+    bos_id: int,
+    eos_id: int,
+    canon_lut: np.ndarray = None,
+):
     """Zero-regex O(memcpy) bin assembly returning `(ids, cats, elig_tgt, cats_in, abs_blk)`."""
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
@@ -1919,7 +2049,10 @@ def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: 
             abs_blk[pos:pos + L] = (np.arange(a_lo, a_hi, dtype=np.int64) >> 6).astype(np.int32)
         if sf < L and s_idx >= 0:
             elig_tgt[pos + sf:pos + L] = True
-            cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
+            c_slice = cats_mmap[a_lo + sf:a_hi]
+            if sf > 0 and canon_lut is not None:
+                c_slice = _retag_continuation_c7_to_c6(ids[pos:pos + L], c_slice, sf, canon_lut)
+            cats[pos + sf:pos + L] = c_slice
         elif sf < L:
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = 6
@@ -1971,6 +2104,7 @@ class StageLoader:
         start_frac: float = 0.0,
         autostart: bool = True,
         extra_mgr=None,
+        canon_lut: np.ndarray = None,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
@@ -1985,6 +2119,7 @@ class StageLoader:
         self.epoch_cache = epoch_cache
         self.pack_fn = pack_fn
         self.extra_mgr = extra_mgr
+        self.canon_lut = canon_lut
         self._rank_bins = None
         self._main_ep = int(start_ep)
         self._main_ptr = 0
@@ -1995,6 +2130,9 @@ class StageLoader:
         self.ep_step = min(n_ep_steps - 1, max(0, int(round(float(start_frac) * n_ep_steps))))
         self._init_ep = self._cur_ep
         self._init_ep_step = self.ep_step
+        _init_frac = self.ep_step / float(max(1, self.n_ep_steps))
+        self._slot_cursors = [(self._cur_ep, _init_frac) for _ in range(self.RING_DEPTH)]
+        self._last_cursor = (self._cur_ep, _init_frac)
 
         self._pin = torch.cuda.is_available()
         self._slots = []
@@ -2045,7 +2183,13 @@ class StageLoader:
         self._rank_bins = np.ascontiguousarray(perm_2d[:, self.lo : self.lo + self.bl].reshape(-1))
 
     def cursor_state(self, steps_consumed: int):
-        """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial cursor."""
+        """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial cursor.
+
+        When `extra_mgr` supplies a fraction of microbatch bins, returns the exact consumed primary-deck
+        cursor tracked per ring slot (preventing the 55% primary-deck skip across stage transitions).
+        """
+        if self.extra_mgr is not None:
+            return self._last_cursor
         ep = self._init_ep
         pos = self._init_ep_step
         rem = int(steps_consumed)
@@ -2122,7 +2266,8 @@ class StageLoader:
                     for j in range(self.bl):
                         b_idx = int(self._perm[base + j])
                         ids_1d, cats_1d, elig_1d, cats_in_1d, abs_blk_1d = assemble_and_tag_bin_fast(
-                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
+                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
+                            canon_lut=self.canon_lut,
                         )
                         ids_2d[j] = ids_1d
                         cats_2d[j] = cats_1d
@@ -2142,7 +2287,8 @@ class StageLoader:
                             b_idx = int(self._rank_bins[main_ptr])
                             main_ptr += 1
                             ids_1d, cats_1d, elig_1d, cats_in_1d, abs_blk_1d = assemble_and_tag_bin_fast(
-                                self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
+                                self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
+                                canon_lut=self.canon_lut,
                             )
                         ids_2d[j] = ids_1d
                         cats_2d[j] = cats_1d
@@ -2167,6 +2313,10 @@ class StageLoader:
                 sl["cat_in"].numpy()[:] = cats_in_2d.reshape(-1)
                 sl["blk_tgt"].numpy()[:] = blk_tgt_flat
 
+                if self.extra_mgr is not None:
+                    self._slot_cursors[slot_idx] = (ep, main_ptr / float(max(1, len(self._rank_bins))))
+                else:
+                    self._slot_cursors[slot_idx] = (ep, (pos + 1) / float(max(1, self.n_ep_steps)))
                 item = (slot_idx, cu_len, mx)
                 while not self._stop_evt.is_set():
                     try:
@@ -2192,6 +2342,7 @@ class StageLoader:
         if isinstance(item, BaseException):
             raise item
         slot_idx, cu_len, mx = item
+        self._last_cursor = self._slot_cursors[slot_idx]
         sl = self._slots[slot_idx]
         if device.type == "cuda":
             out = (

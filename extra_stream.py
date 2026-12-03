@@ -58,6 +58,134 @@ _ANY_EMPTY_ARGS_RE = re.compile(
 _EMPTY_TAIL_CALL_RE = re.compile(
     r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
 )
+_TC_NAME_B_RE = re.compile(rb'"name"\s*:\s*"([^"]+)"')
+_WS_COLLAPSE_RE = re.compile(r"\s+")
+_ARGS_EXTRACT_RE = re.compile(
+    r'<tool_call>\s*\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*(\{.*?\})\s*\}\s*</tool_call>',
+    re.DOTALL,
+)
+_ARGS_LEX_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[^\sA-Za-z0-9_]')
+_ASST_NO_THINK_RE = re.compile(
+    r'(<\|start_header_id\|>assistant<\|end_header_id\|>\r?\n)(?!\s*<think>)',
+)
+
+
+def truncate_verbatim_tool_loops(text: str, max_repeats: int = 2) -> tuple:
+    """Truncates genuine consecutive stuck tool-call loops (`AAA` or alternating `ABABAB`) before onset.
+
+    100% domain/tool-agnostic (`README.md §1.2`): compares whitespace-normalized `<tool_call>` JSON
+    payloads strictly on consecutive repeats (`consec > max_repeats`) or alternating period-2 cycles
+    (`ABABAB`, `p2_steps >= 4`), preserving legitimate non-consecutive `edit -> test -> edit -> test`
+    trajectories intact (`0%` false truncation on clean resolved sessions).
+    """
+    if max_repeats <= 0 or "<tool_call>" not in text:
+        return text, False
+    prev_k = None
+    prev2_k = None
+    consec = 0
+    p2_steps = 0
+    for m in _TC_FULL_RE.finditer(text):
+        key = _WS_COLLAPSE_RE.sub(" ", m.group(2).strip())
+        if key == prev_k:
+            consec += 1
+            p2_steps = 0
+        else:
+            consec = 1
+            if prev2_k is not None and key == prev2_k and key != prev_k:
+                p2_steps += 1
+            else:
+                p2_steps = 0
+        if consec > max_repeats or p2_steps >= 4:
+            cut_pos = text.rfind(_EOT_STR, 0, m.start())
+            if cut_pos >= 0:
+                cut_end = cut_pos + len(_EOT_STR)
+            else:
+                cut_end = m.start()
+            if cut_end >= 64:
+                out = text[:cut_end]
+                if not out.endswith(_EOS_STR):
+                    out = out + _EOS_STR
+                return out, True
+            return text, False
+        prev2_k = prev_k
+        prev_k = key
+    return text, False
+
+
+def _measure_tool_dup_rate(txts: list) -> float:
+    """Fraction of `<tool_call>` occurrences that are exact repeats of an earlier call in the same doc."""
+    tot = 0
+    dups = 0
+    for tx in txts:
+        if "<tool_call>" not in tx:
+            continue
+        seen = set()
+        for m in _TC_FULL_RE.finditer(tx):
+            key = _WS_COLLAPSE_RE.sub(" ", m.group(2).strip())
+            tot += 1
+            if key in seen:
+                dups += 1
+            else:
+                seen.add(key)
+    return float(dups) / float(max(1, tot))
+
+
+def _wrap_nonthink_doc(text: str) -> str:
+    """Inserts empty `<think>\\n</think>\\n` headers on assistant turns lacking `<think>` tags."""
+    if "<think>" in text:
+        return text
+    return _ASST_NO_THINK_RE.sub(r"\1<think>\n</think>\n", text)
+
+
+def _extract_args_tokens(txts: list, max_toks_per_doc: int = 2048) -> list:
+    seqs = []
+    for tx in txts:
+        if "<tool_call>" not in tx:
+            continue
+        toks = []
+        for m in _ARGS_EXTRACT_RE.finditer(tx):
+            toks.extend(_ARGS_LEX_RE.findall(m.group(1)))
+            if len(toks) >= max_toks_per_doc:
+                toks = toks[:max_toks_per_doc]
+                break
+        if len(toks) >= 2:
+            seqs.append(toks)
+    return seqs
+
+
+def _build_tool_args_bigram_model(txts: list, alpha: float = 0.05) -> dict:
+    """Fits an add-alpha smoothed `<tool_args>` 2-gram model on primary `/data/train` (DSIR, Xie et al. 2023)."""
+    seqs = _extract_args_tokens(txts)
+    uni = Counter()
+    bi = Counter()
+    for toks in seqs:
+        uni.update(toks)
+        for a, b in zip(toks, toks[1:]):
+            bi[(a, b)] += 1
+    vocab_sz = max(1, len(uni))
+    return {"uni": uni, "bi": bi, "V": vocab_sz, "alpha": float(alpha)}
+
+
+def _score_tool_args_llr(txts: list, model: dict) -> float:
+    """Mean log-prob per `<tool_args>` bigram under the primary `/data/train` 2-gram model."""
+    if not model or not model.get("uni"):
+        return 0.0
+    uni = model["uni"]
+    bi = model["bi"]
+    V = float(model["V"])
+    alpha = float(model["alpha"])
+    seqs = _extract_args_tokens(txts)
+    tot_lp = 0.0
+    n_bg = 0
+    for toks in seqs:
+        for a, b in zip(toks, toks[1:]):
+            c_a = float(uni.get(a, 0))
+            c_ab = float(bi.get((a, b), 0))
+            tot_lp += math.log((c_ab + alpha) / (c_a + alpha * V))
+            n_bg += 1
+    if n_bg == 0:
+        return -10.0
+    return tot_lp / float(n_bg)
 
 
 def _canon_repo_bytes(b: bytes) -> bytes:
@@ -648,8 +776,12 @@ def discover_extra_subsets(
     prim_has_res1: bool = None,
     prim_modal_lang: str = "",
     min_ust_cov: float = 0.95,
+    dsir_temp: float = 2.0,
+    use_antiloop: bool = True,
+    nonthk_mode: str = "none",
+    nonthk_llr_margin: float = 0.20,
 ) -> dict:
-    """Dataset-agnostic runtime statistical profiling + UST induction (`README.md §1.2`)."""
+    """Dataset-agnostic runtime statistical profiling + UST induction + Post-UST DSIR weighting (`README.md §1.2`)."""
     prof = _default_profile()
     info = {
         "profile": prof,
@@ -658,7 +790,10 @@ def discover_extra_subsets(
         "repo_cap_subsets": [],
         "norm_subsets": [],
         "lang_sorted": [],
+        "nonthk_subsets": [],
         "transducers": {},
+        "dsir_weights": {},
+        "dsir_stats": {},
     }
     if not extra_dir or not os.path.isdir(extra_dir):
         return info
@@ -693,6 +828,7 @@ def discover_extra_subsets(
                 txts_p = [str(o.get("text") or "") for o in elig_p if isinstance(o.get("text"), str) and o.get("text")]
 
     prim_schema = {}
+    prim_dsir_model = None
     if txts_p:
         prim_think_rate = sum(1 for t in txts_p if "<think>" in t) / float(len(txts_p))
         prof["require_think"] = bool(prim_think_rate >= 0.50)
@@ -707,12 +843,9 @@ def discover_extra_subsets(
         prim_schema = _learn_primary_schema(txts_p)
         prof["prim_tools"] = list(prim_schema.get("prim_tools") or [])
         prof["prim_schema"] = prim_schema
+        prim_dsir_model = _build_tool_args_bigram_model(txts_p)
 
     modal_lang = prof["modal_lang"]
-    native_sorted = []
-    native_shuffled = []
-    ust_transduced = []
-
     cand_subs = [
         (sub, os.path.join(extra_dir, sub, "sessions.jsonl.gz"))
         for sub in sorted(os.listdir(extra_dir))
@@ -722,17 +855,16 @@ def discover_extra_subsets(
         return info
 
     req_r1 = bool(prof["require_res1"])
-    with ThreadPoolExecutor(max_workers=min(16, len(cand_subs))) as ex:
-        sampled_list = list(
-            ex.map(lambda sp: (sp[0], _sample_gz_objs(sp[1], subset_lines, require_res1=req_r1, max_elig=20)), cand_subs)
-        )
+    nthk_m = str(nonthk_mode or "none").strip().lower()
 
-    for sub, objs in sampled_list:
+    def _probe_one_subset(sp):
+        sub, path = sp
+        objs = _sample_gz_objs(path, subset_lines, require_res1=req_r1, max_elig=20)
         if not objs:
-            continue
+            return None
         elig = [o for o in objs if (not prof["require_res1"]) or (o.get("resolved") in (1, True))]
         if not elig:
-            continue
+            return None
         elig_frac = len(elig) / float(len(objs))
         langs = [str(o.get("language") or "").strip().lower() for o in objs if o.get("language")]
         non_mod = (sum(1 for l in langs if l != modal_lang) / float(len(langs))) if (langs and modal_lang) else 0.0
@@ -741,12 +873,18 @@ def discover_extra_subsets(
             if len(langs) >= 4
             else 0.0
         )
-        elig_txts = [str(o.get("text") or "") for o in elig if isinstance(o.get("text"), str) and o.get("text")]
-        if not elig_txts:
-            continue
+        elig_pairs = [
+            (str(o.get("text") or ""), str(o.get("repo_key") or o.get("repo") or ""))
+            for o in elig
+            if isinstance(o.get("text"), str) and o.get("text")
+        ]
+        if not elig_pairs:
+            return None
+        elig_txts = [p[0] for p in elig_pairs]
         think_r = sum(1 for t in elig_txts if "<think>" in t) / float(len(elig_txts))
-        if prof["require_think"] and think_r < 0.50 * prim_think_rate:
-            continue
+        is_nonthk = bool(prof["require_think"] and think_r < 0.50 * prim_think_rate)
+        if is_nonthk and nthk_m not in ("raw", "wrap"):
+            return None
 
         if prim_schema and prim_schema.get("prim_tools"):
             sub_tr = _build_subset_transducer(elig_txts, prim_schema)
@@ -760,22 +898,95 @@ def discover_extra_subsets(
             cov, nat_r = 1.0, 1.0
 
         if cov < float(min_ust_cov):
+            return None
+
+        score_pairs = elig_pairs[:16]
+        dup_rate = _measure_tool_dup_rate([p[0] for p in score_pairs])
+        post_txts = []
+        for tx_raw, rk_s in score_pairs:
+            tx_u, _, _ = transduce_extra_doc(tx_raw[:65536], rk_s, "", prim_schema, sub_tr, prof)
+            if use_antiloop:
+                tx_u, _ = truncate_verbatim_tool_loops(tx_u, max_repeats=2)
+            post_txts.append(tx_u)
+        ust_llr = _score_tool_args_llr(post_txts, prim_dsir_model) if prim_dsir_model else 0.0
+
+        return {
+            "sub": sub,
+            "sub_tr": sub_tr,
+            "cov": cov,
+            "nat_r": nat_r,
+            "elig_frac": elig_frac,
+            "non_mod": non_mod,
+            "adj_same": adj_same,
+            "think_r": think_r,
+            "is_nonthk": is_nonthk,
+            "dup_rate": dup_rate,
+            "ust_llr": ust_llr,
+        }
+
+    with ThreadPoolExecutor(max_workers=min(16, len(cand_subs))) as ex:
+        probed_list = list(ex.map(_probe_one_subset, cand_subs))
+
+    thk_cands = []
+    nonthk_cands = []
+    for rec in probed_list:
+        if rec is None:
             continue
+        if rec["is_nonthk"]:
+            nonthk_cands.append(rec)
+        else:
+            thk_cands.append(rec)
 
-        info["transducers"][sub] = sub_tr
-        if adj_same >= 0.65:
+    admitted = list(thk_cands)
+    if nonthk_cands and nthk_m in ("raw", "wrap"):
+        if thk_cands:
+            med_llr = float(np.median([r["ust_llr"] for r in thk_cands]))
+            llr_floor = med_llr - float(nonthk_llr_margin)
+        else:
+            llr_floor = -1e9
+        for r in nonthk_cands:
+            if r["ust_llr"] >= llr_floor:
+                admitted.append(r)
+
+    if not admitted:
+        return info
+
+    best_llr = max(r["ust_llr"] for r in admitted)
+    temp = max(0.0, float(dsir_temp))
+    raw_weights = {}
+    for r in admitted:
+        w = math.exp(temp * (r["ust_llr"] - best_llr)) * ((1.0 - min(0.95, r["dup_rate"])) ** 2)
+        raw_weights[r["sub"]] = max(1e-4, float(w))
+    tot_w = sum(raw_weights.values()) or 1.0
+
+    native_sorted = []
+    native_shuffled = []
+    ust_transduced = []
+    for r in admitted:
+        sub = r["sub"]
+        info["transducers"][sub] = r["sub_tr"]
+        info["dsir_weights"][sub] = raw_weights[sub] / tot_w
+        info["dsir_stats"][sub] = {
+            "ust_llr": round(float(r["ust_llr"]), 4),
+            "dup_rate": round(float(r["dup_rate"]), 4),
+            "cov": round(float(r["cov"]), 4),
+            "think_rate": round(float(r["think_r"]), 3),
+            "weight": round(float(raw_weights[sub] / tot_w), 4),
+        }
+        if r["is_nonthk"]:
+            info["nonthk_subsets"].append(sub)
+        if r["adj_same"] >= 0.65:
             info["lang_sorted"].append(sub)
-
-        if nat_r >= 0.95:
-            if elig_frac >= 0.95:
+        if r["nat_r"] >= 0.95 and (not r["is_nonthk"]):
+            if r["elig_frac"] >= 0.95:
                 info["repo_cap_subsets"].append(sub)
-            if adj_same >= 0.65:
-                native_sorted.append((elig_frac, sub))
+            if r["adj_same"] >= 0.65:
+                native_sorted.append((r["elig_frac"], sub))
             else:
-                native_shuffled.append((non_mod, elig_frac, sub))
+                native_shuffled.append((r["non_mod"], r["elig_frac"], sub))
         else:
             info["norm_subsets"].append(sub)
-            ust_transduced.append((non_mod, cov, elig_frac, sub))
+            ust_transduced.append((r["non_mod"], r["cov"], r["elig_frac"], sub))
 
     native_sorted.sort(key=lambda x: (-x[0], x[1]))
     native_shuffled.sort(key=lambda x: (-x[0], -x[1], x[2]))
@@ -1038,7 +1249,7 @@ def _close_stream(proc, fh):
 
 
 class _TierProducer:
-    """Background daemon streaming one or more `sessions.jsonl.gz` subsets round-robin for one rank."""
+    """Background daemon streaming one or more `sessions.jsonl.gz` subsets (DSIR-weighted) for one rank."""
 
     def __init__(
         self,
@@ -1062,6 +1273,10 @@ class _TierProducer:
         lang_sorted_subsets=None,
         transducers: dict = None,
         use_modal_pace: bool = True,
+        sub_weights: dict = None,
+        use_antiloop: bool = True,
+        nonthk_subsets=None,
+        nonthk_mode: str = "none",
     ):
         self.name = name
         self.paths = [p for p in paths if os.path.isfile(p)]
@@ -1070,9 +1285,21 @@ class _TierProducer:
         tr_map = transducers if isinstance(transducers, dict) else {}
         cap_set = set(repo_cap_subsets or ())
         ls_set = set(lang_sorted_subsets or ()) if use_modal_pace else set()
+        nthk_set = set(nonthk_subsets or ())
         self.sub_names = [os.path.basename(os.path.dirname(p)) for p in self.paths]
         self.repo_cap_flags = [sn in cap_set for sn in self.sub_names]
         self.sub_transducers = [tr_map.get(sn) or {} for sn in self.sub_names]
+        self.nonthk_flags = [sn in nthk_set for sn in self.sub_names]
+        self.use_antiloop = bool(use_antiloop)
+        self.nonthk_wrap = str(nonthk_mode or "none").strip().lower() == "wrap"
+        w_map = sub_weights if isinstance(sub_weights, dict) else {}
+        raw_sw = [max(1e-4, float(w_map.get(sn, 1.0))) for sn in self.sub_names]
+        sw_sum = sum(raw_sw) or 1.0
+        self.sub_probs = np.asarray([w / sw_sum for w in raw_sw], dtype=np.float64)
+        self.sub_cdf = np.cumsum(self.sub_probs)
+        if len(self.sub_cdf) > 0:
+            self.sub_cdf[-1] = 1.0
+        self.use_weighted_sample = len(self.paths) > 1 and bool(w_map)
         # Calibrate modal-language header keep probability on language-sorted shards so readers reach EOF
         # and harvest tail non-modal repositories within the training window.
         self.modal_pace_probs = []
@@ -1086,6 +1313,10 @@ class _TierProducer:
         self.modal_lang_s = modal_s
         self.modal_lang_b = modal_s.encode("utf-8") if modal_s else b""
         self.prim_tools = frozenset(self.profile.get("prim_tools") or ())
+        self._prim_tools_b = frozenset(t.encode("utf-8") for t in self.prim_tools)
+        self._tc_open_id = int(ctok.token_to_id("<tool_call>")) if hasattr(ctok, "token_to_id") else -1
+        self._tc_close_id = int(ctok.token_to_id("</tool_call>")) if hasattr(ctok, "token_to_id") else -1
+        self._pb = getattr(ctok, "pb", None)
         self.sys_prefix = _extract_sys_prefix(ctok)
         self.ctok = ctok
         self.tagger = tagger
@@ -1116,6 +1347,7 @@ class _TierProducer:
         self.a_norm_docs = 0
         self.a_repo_cap_dropped = 0
         self.nonpy_kept = 0
+        self.loop_trunc_docs = 0
 
     @property
     def active(self) -> bool:
@@ -1158,25 +1390,45 @@ class _TierProducer:
                 streams.append(list(open_one(i)))
 
             rr = self.rank % n_src
+            active_src = rr
+            tries_on_src = 0
+            max_tries_per_src = max(32, 8 * self.world)
+            if self.use_weighted_sample:
+                active_src = int(np.searchsorted(self.sub_cdf, rng.random()))
+                if active_src >= n_src:
+                    active_src = n_src - 1
+
+            def _next_src():
+                nonlocal rr, tries_on_src
+                tries_on_src = 0
+                if self.use_weighted_sample:
+                    idx_s = int(np.searchsorted(self.sub_cdf, rng.random()))
+                    return idx_s if idx_s < n_src else (n_src - 1)
+                idx_s = rr
+                rr = (rr + 1) % n_src
+                return idx_s
+
             while not self._stop_evt.is_set():
-                proc, fh = streams[rr]
+                if self.use_weighted_sample and tries_on_src >= max_tries_per_src:
+                    active_src = _next_src()
+                src_idx = active_src if self.use_weighted_sample else _next_src()
+                tries_on_src += 1
+
+                proc, fh = streams[src_idx]
                 raw = fh.readline() if fh is not None else b""
                 if not raw:
                     _close_stream(proc, fh)
                     if self._stop_evt.is_set():
                         break
                     self.loops += 1
-                    line_counts[rr] = 0
-                    a_repo_counts[rr].clear()
-                    streams[rr] = list(open_one(rr))
-                    rr = (rr + 1) % n_src
+                    line_counts[src_idx] = 0
+                    a_repo_counts[src_idx].clear()
+                    streams[src_idx] = list(open_one(src_idx))
                     continue
 
-                src_idx = rr
                 lc = line_counts[src_idx]
                 line_counts[src_idx] = lc + 1
                 keep_rank = (lc % self.world) == rank_offsets[src_idx]
-                rr = (rr + 1) % n_src
                 if not keep_rank:
                     continue
                 use_repo_cap = self.repo_cap_flags[src_idx]
@@ -1280,23 +1532,41 @@ class _TierProducer:
                 text, changed_ust, changed_ws = transduce_extra_doc(
                     text, rk_s, self.sys_prefix, self.prim_schema, self.sub_transducers[src_idx], self.profile
                 )
+                trunc_loop = False
+                if self.use_antiloop:
+                    text, trunc_loop = truncate_verbatim_tool_loops(text, max_repeats=2)
+                if self.nonthk_wrap and self.nonthk_flags[src_idx]:
+                    text = _wrap_nonthink_doc(text)
 
                 try:
                     ids_u16 = encode_extra_text(text, self.ctok)
                     if len(ids_u16) < self.min_tokens:
                         continue
                     cats_u8 = self.tagger.tag_session_slice(ids_u16.astype(np.int64), 0, len(ids_u16))
-                    if self.prim_tools and "<tool_call>" in text:
-                        for m_tc in _TC_NAME_RE.finditer(text):
-                            t_nm = m_tc.group(1)
-                            if t_nm not in self.prim_tools:
-                                tc_end = text.find("</tool_call>", m_tc.end())
-                                if tc_end > m_tc.start():
-                                    k_tail = len(self.ctok._enc.encode_to_numpy(text[m_tc.start() :], allowed_special="all"))
-                                    k_after = len(self.ctok._enc.encode_to_numpy(text[tc_end:], allowed_special="all"))
-                                    lo_m = max(0, len(cats_u8) - k_tail - 4)
-                                    hi_m = min(len(cats_u8), max(lo_m + 1, len(cats_u8) - k_after + 2))
-                                    sl_c = cats_u8[lo_m:hi_m]
+                    if (
+                        self._prim_tools_b
+                        and self._tc_open_id >= 0
+                        and self._tc_close_id >= 0
+                        and self._pb is not None
+                    ):
+                        tc_ops = np.flatnonzero(ids_u16 == self._tc_open_id)
+                        if len(tc_ops) > 0:
+                            tc_cls = np.flatnonzero(ids_u16 == self._tc_close_id)
+                            cl_ptr = 0
+                            n_cls = len(tc_cls)
+                            pb = self._pb
+                            for op_i in tc_ops:
+                                op = int(op_i)
+                                while cl_ptr < n_cls and int(tc_cls[cl_ptr]) <= op:
+                                    cl_ptr += 1
+                                if cl_ptr >= n_cls:
+                                    break
+                                cl = int(tc_cls[cl_ptr])
+                                hdr_hi = min(cl, op + 20)
+                                hdr_b = b"".join(pb[int(t)] for t in ids_u16[op + 1 : hdr_hi])
+                                m_nm = _TC_NAME_B_RE.search(hdr_b)
+                                if m_nm is not None and m_nm.group(1) not in self._prim_tools_b:
+                                    sl_c = cats_u8[op : cl + 1]
                                     m67 = (sl_c == 6) | (sl_c == 7)
                                     if m67.any():
                                         sl_c[m67] = 5
@@ -1310,6 +1580,8 @@ class _TierProducer:
                         self.q.put(item, timeout=0.2)
                         self.docs_produced += 1
                         self.toks_produced += int(len(ids_u16))
+                        if trunc_loop:
+                            self.loop_trunc_docs += 1
                         if use_repo_cap and rk:
                             a_repo_counts[src_idx][rk] = a_repo_counts[src_idx].get(rk, 0) + 1
                         if changed_ws:
@@ -1324,6 +1596,8 @@ class _TierProducer:
                             self.r1_kept += 1
                         else:
                             self.r2_kept += 1
+                        if self.use_weighted_sample:
+                            active_src = _next_src()
                         break
                     except queue.Full:
                         continue
@@ -1335,12 +1609,21 @@ class _TierProducer:
 class _TierPacker:
     """Packs variable-length `(ids_u16, cats_u8)` sessions into exact-partition `T`-token bins."""
 
-    def __init__(self, producer: _TierProducer, ctx_warmup: int, seed: int, pool_cap: int = 32, cat_offset: int = 0):
+    def __init__(
+        self,
+        producer: _TierProducer,
+        ctx_warmup: int,
+        seed: int,
+        pool_cap: int = 32,
+        cat_offset: int = 0,
+        argdense_k: int = 3,
+    ):
         self.producer = producer
         self.ctx_warmup = int(ctx_warmup)
         self.rng = np.random.default_rng((seed, 55001))
         self.pool_cap = max(8, int(pool_cap))
         self.cat_offset = int(cat_offset)
+        self.argdense_k = max(1, int(argdense_k))
         self._cur_T = -1
         self._full_segs = []
         self._short_segs = []
@@ -1363,18 +1646,30 @@ class _TierPacker:
         tail_pos = L - T
         if not starts or starts[-1] != tail_pos:
             starts.append(tail_pos)
-        pos = int(starts[int(self.rng.integers(0, len(starts)))])
-        end = pos + T
-        if pos > 0 and self.producer.tagger is not None:
-            sub_ids = ids_u16[pos:end]
-            sub_cats = self.producer.tagger.tag_session_slice(sub_ids.astype(np.int64), 0, T)
-            orig_cats = cats_u8[pos:end]
-            m_nonprim = (orig_cats == 5) & ((sub_cats == 6) | (sub_cats == 7))
-            if m_nonprim.any():
-                sub_cats[m_nonprim] = 5
-            self._full_segs.append((sub_ids, sub_cats, 0, T, 0))
+        raw_warm = min(1024, T // 8) if self.ctx_warmup < 0 else self.ctx_warmup
+        warm = min(max(0, raw_warm), T // 4)
+        if len(starts) > 1 and self.argdense_k > 1:
+            # With-replacement Best-of-K supervised `<tool_args>`-density selection (exp12c: -0.192 BPB, 45/48 docs).
+            # Preserves positive support on every window (`(1/W)^k`) while aligning FLOPs to micro-averaged arg tokens.
+            arg_cs = np.empty(L + 1, dtype=np.int32)
+            arg_cs[0] = 0
+            np.cumsum((cats_u8 == 6) | (cats_u8 == 7), dtype=np.int32, out=arg_cs[1:])
+            cand_idx = self.rng.integers(0, len(starts), size=self.argdense_k)
+            best_pos = int(starts[int(cand_idx[0])])
+            best_cnt = -1
+            for ci in cand_idx:
+                sp = int(starts[int(ci)])
+                sf_c = warm if sp > 0 else 0
+                cnt = int(arg_cs[sp + T] - arg_cs[sp + sf_c])
+                if cnt > best_cnt:
+                    best_cnt = cnt
+                    best_pos = sp
+            pos = best_pos
         else:
-            self._full_segs.append((ids_u16, cats_u8, pos, end, 0))
+            pos = int(starts[int(self.rng.integers(0, len(starts)))])
+        end = pos + T
+        sf = warm if pos > 0 else 0
+        self._full_segs.append((ids_u16, cats_u8, pos, end, sf))
 
     def _refill(self, T: int):
         self._reset_for_T(T)
@@ -1468,6 +1763,11 @@ class ExtraCurriculumManager:
         extra_role_gate: bool = True,
         disc_info: dict = None,
         use_modal_pace: bool = True,
+        use_dsir_weight: bool = True,
+        use_antiloop: bool = True,
+        nonthk_mode: str = "none",
+        auto_tier_rebalance: bool = True,
+        argdense_k: int = 3,
     ):
         self.extra_dir = extra_dir
         self.rank = int(rank)
@@ -1484,6 +1784,8 @@ class ExtraCurriculumManager:
         cap_subs = d_info.get("repo_cap_subsets") or []
         ls_subs = d_info.get("lang_sorted") or []
         tr_map = d_info.get("transducers") or {}
+        dsir_w_map = d_info.get("dsir_weights") or {}
+        nonthk_subs = d_info.get("nonthk_subsets") or []
 
         a_csv = ",".join(d_info.get("a_subsets") or []) if str(a_subsets).strip().lower() == "auto" else str(a_subsets)
         b_csv = ",".join(d_info.get("b_subsets") or []) if str(b_subsets).strip().lower() == "auto" else str(b_subsets)
@@ -1505,10 +1807,19 @@ class ExtraCurriculumManager:
 
         a_paths = resolve_paths(a_csv)
         b_paths = resolve_paths(b_csv)
+        if bool(auto_tier_rebalance) and bool(use_dsir_weight) and a_paths and b_paths and dsir_w_map:
+            sum_wa = sum(max(1e-6, float(dsir_w_map.get(os.path.basename(os.path.dirname(p)), 1.0))) for p in a_paths)
+            sum_wb = sum(max(1e-6, float(dsir_w_map.get(os.path.basename(os.path.dirname(p)), 1.0))) for p in b_paths)
+            p_tot = self.p_a_plateau + self.p_b_plateau
+            if p_tot > 0.0 and (sum_wa + sum_wb) > 0.0:
+                self.p_a_plateau = p_tot * (sum_wa / (sum_wa + sum_wb))
+                self.p_b_plateau = p_tot * (sum_wb / (sum_wa + sum_wb))
+
         hold_b = _to_bytes_frozenset(hold_repos)
         res1_b = _to_bytes_frozenset(train_res1_repos)
         all_b = _to_bytes_frozenset(train_all_repos)
         cat_off = 10 if self.extra_role_gate else 0
+        sub_w_arg = dsir_w_map if bool(use_dsir_weight) else None
 
         q_cap = 64 if use_modal_pace else 12
         self.prod_a = _TierProducer(
@@ -1517,6 +1828,8 @@ class ExtraCurriculumManager:
             hold_repos=hold_b, train_res1_repos=res1_b, train_all_repos=all_b,
             max_queue=q_cap, profile=prof, repo_cap_subsets=cap_subs,
             lang_sorted_subsets=ls_subs, transducers=tr_map, use_modal_pace=use_modal_pace,
+            sub_weights=sub_w_arg, use_antiloop=bool(use_antiloop),
+            nonthk_subsets=nonthk_subs, nonthk_mode=str(nonthk_mode),
         )
         self.prod_b = _TierProducer(
             "b", b_paths, ctok, tagger, rank, world, seed + 202,
@@ -1524,9 +1837,15 @@ class ExtraCurriculumManager:
             hold_repos=hold_b, train_res1_repos=res1_b, train_all_repos=all_b,
             max_queue=q_cap, profile=prof, repo_cap_subsets=cap_subs,
             lang_sorted_subsets=ls_subs, transducers=tr_map, use_modal_pace=use_modal_pace,
+            sub_weights=sub_w_arg, use_antiloop=bool(use_antiloop),
+            nonthk_subsets=nonthk_subs, nonthk_mode=str(nonthk_mode),
         )
-        self.pack_a = _TierPacker(self.prod_a, ctx_warmup=ctx_warmup, seed=seed + 303, pool_cap=16, cat_offset=cat_off)
-        self.pack_b = _TierPacker(self.prod_b, ctx_warmup=ctx_warmup, seed=seed + 404, pool_cap=16, cat_offset=cat_off)
+        self.pack_a = _TierPacker(
+            self.prod_a, ctx_warmup=ctx_warmup, seed=seed + 303, pool_cap=16, cat_offset=cat_off, argdense_k=argdense_k
+        )
+        self.pack_b = _TierPacker(
+            self.prod_b, ctx_warmup=ctx_warmup, seed=seed + 404, pool_cap=16, cat_offset=cat_off, argdense_k=argdense_k
+        )
         self._mix_rng = np.random.default_rng((seed, rank, 61613))
         self._b_stopped = False
         self._a_stopped = False
@@ -1624,6 +1943,7 @@ class ExtraCurriculumManager:
             "hold_rej": int(self.prod_a.hold_rejected + self.prod_b.hold_rejected),
             "oh_norm_docs": int(self.prod_a.oh_norm_docs + self.prod_b.oh_norm_docs),
             "a_norm_docs": int(self.prod_a.a_norm_docs + self.prod_b.a_norm_docs),
+            "loop_trunc_docs": int(self.prod_a.loop_trunc_docs + self.prod_b.loop_trunc_docs),
             "a_repo_cap_drop": int(self.prod_a.a_repo_cap_dropped + self.prod_b.a_repo_cap_dropped),
             "nonpy_kept": int(self.prod_a.nonpy_kept + self.prod_b.nonpy_kept),
             "a_r0_r1_r2_drop": (
