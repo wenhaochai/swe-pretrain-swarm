@@ -86,3 +86,12 @@ The wider model retained a smaller original-panel gain than at its separately sc
 | Disjoint transfer | 3.09977 | 3.06365 | −0.03612 [−0.06342, −0.01252] | 19 |
 
 Both D128 seeds now favor block 6 in all four panel point estimates; only seed-7 transfer includes zero. These intervals resample repositories within fitted models, not seeds. D112 was less consistent; neither miniature tests the D896 one-hour speed/quality tradeoff. No production payload changed.
+
+**Does grouping depend on width?** At 96 updates, rescored the four frozen arms together for each seed. All 16 arm × panel scores reproduced exactly. Contrast = (block 6 − block 3 at D128) − (block 6 − block 3 at D112); negative favors a larger grouping gain at D128. Bootstrap resamples the same repository indices in all four arms and pools by argument bytes.
+
+| Seed | Original contrast [95%] | Disjoint transfer contrast [95%] |
+|---|---:|---:|
+| 7 | −0.02242 [−0.03995, −0.00454] | −0.01774 [−0.04523, +0.00529] |
+| 19 | −0.02254 [−0.04571, +0.00399] | −0.00949 [−0.03973, +0.01639] |
+
+All four estimates have the same sign, but three intervals include zero. This is exploratory on previously examined panels. Width includes its native LR scaling; the comparison does not isolate hidden size from LR, quantify across-seed uncertainty, or justify changing the staged D896 arm to D1024.
