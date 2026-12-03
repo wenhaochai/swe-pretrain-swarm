@@ -1,0 +1,64 @@
+{
+  "mean_request": [
+    0.1185,
+    0.05925
+  ],
+  "extra_counts": [
+    118500,
+    59250
+  ],
+  "common_count": 940750,
+  "rows": [
+    {
+      "seed": 101,
+      "panels": [
+        {
+          "ref": 2.7545128657039237,
+          "native_heavy": 2.765968926548582,
+          "delta": 0.011456060844658111
+        },
+        {
+          "ref": 2.6756448735848837,
+          "native_heavy": 2.6859814054841067,
+          "delta": 0.010336531899223012
+        }
+      ]
+    },
+    {
+      "seed": 202,
+      "panels": [
+        {
+          "ref": 2.7554412793255647,
+          "native_heavy": 2.7663841165584833,
+          "delta": 0.010942837232918556
+        },
+        {
+          "ref": 2.673323725022612,
+          "native_heavy": 2.683816785317624,
+          "delta": 0.010493060295011958
+        }
+      ]
+    },
+    {
+      "seed": 303,
+      "panels": [
+        {
+          "ref": 2.755494793873263,
+          "native_heavy": 2.767524860475468,
+          "delta": 0.012030066602205292
+        },
+        {
+          "ref": 2.6704196854041293,
+          "native_heavy": 2.684444488160389,
+          "delta": 0.014024802756259724
+        }
+      ]
+    }
+  ],
+  "mean_delta": [
+    0.01147632155992732,
+    0.011618131650164898
+  ],
+  "gate": true,
+  "scope": "Uniform normalized member-training-time probability mapped to static transition counts. Not step-, row- or byte-weighted exposure; no queue misses, packing, ordering or neural BPB."
+}
