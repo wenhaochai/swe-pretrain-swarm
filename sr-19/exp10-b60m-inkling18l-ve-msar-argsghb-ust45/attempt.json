@@ -1,7 +1,7 @@
 {
   "submission_sha256": "b5688df6ad1f4bb7a44b8151b33a7f3701730fe9fe30d282c1239cb01325ca08",
-  "dev_bpb": null,
-  "status": "submitted",
+  "dev_bpb": 0.1499649318897728,
+  "status": "completed",
   "group": "B",
   "setup": "60m",
   "seed": 0,
