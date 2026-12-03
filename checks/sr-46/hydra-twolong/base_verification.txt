@@ -1,0 +1,5 @@
+Two causal bases match independent normalized dense-prefix oracles on 13128 queries.
+arg unigram raw/latest/split 2.97730996 1.31744863 1.26478345 delta -0.05266518 wins/ties/losses 24 0 0 latest cost/older gain bits 3615.45 -24039.79
+arg suffix raw/latest/split 1.07977336 1.08135544 1.08009922 delta -0.00125622 wins/ties/losses 22 0 2 latest cost/older gain bits 1477.23 -1964.41
+other unigram raw/latest/split 10.01023296 6.19637577 6.08401628 delta -0.11235949 wins/ties/losses 24 0 0 latest cost/older gain bits 23889.70 -112411.56
+other suffix raw/latest/split 5.53819180 5.59513938 5.59406834 delta -0.00107104 wins/ties/losses 17 0 7 latest cost/older gain bits 10540.67 -11384.48
