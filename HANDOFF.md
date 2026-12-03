@@ -1,5 +1,5 @@
-Hypothesis: matching the bias reach to the wider content window adds benefit beyond simply extending full-layer bias (#2003ca5).
-Official Job 12 D896 block 3 queued; may buy more steps vs aligned D1024.
-Local: seed 7 D112 block3/96 window32/lag64 completes paired 2x2; equal packing costs and matched shared initial weights.
-Seed 7 lag-effect difference (window64 minus window32): −0.04816/−0.03338 original/disjoint, both paired intervals negative. Replicate before promotion.
-After Job 12 clears, check guidance and submit staged D896 block 6 unchanged if appropriate.
+Hypothesis tested (#2003ca5): extending learned lag bias helps more at a wider content window.
+Official Job 12 (D896 block 3) queued; compare steps and tool-argument BPB to aligned D1024 when scored.
+Local D112 block3/96: seed-7 interaction −0.04816/−0.03338 BPB (original/disjoint), both intervals negative.
+Seed 19: −0.00619/+0.01342, both intervals span zero; frozen arms reproduced. Do not promote window/lag changes.
+Once Job 12 clears, inspect result and live guidance before submitting the staged D896 block 6 unchanged.
