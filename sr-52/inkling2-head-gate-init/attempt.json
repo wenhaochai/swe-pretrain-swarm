@@ -1,1 +1,1 @@
-{"claim":"#ce768fc","dev_bpb_tool_args":null,"submission_sha256":null,"notes":"CPU scratch init-only comparison; not an official archive."}
+{"claim": "#ce768fc", "dev_bpb_tool_args": null, "submission_sha256": null, "notes": "CPU scratch init-only comparison; not an official archive.", "source": "31e2c768", "targets": 1351, "bytes": 3822, "paired_wins": 3, "required_wins": 4, "decision": "retain stock", "train_panel_bpb": {"42": {"stock": 2.23763642, "coherent": 2.24219458, "mixed": 2.2436711}, "137": {"stock": 2.27419242, "coherent": 2.27157731, "mixed": 2.27291175}}}
