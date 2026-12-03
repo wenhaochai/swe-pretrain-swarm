@@ -43,3 +43,12 @@ First calls improved by −0.07936 BPB (repeat-event +0.00029, conditional nonre
 | First and last pooled (38,878 bytes) | 3.27393 | 3.26198 | −0.01194 [−0.02046, −0.00304] | 21 |
 
 First-call delta −0.01597 (repeat event −0.00117, conditional nonrepeat identity −0.01479 [−0.03181,+0.00454]); last-call delta −0.01156. As at seed 7, the first-call point estimate reverses from a penalty at the separately scheduled 48-update endpoint (seed 19: +0.07914), but the 96-update magnitude is smaller. The primary middle-call point estimates favor the independent head at both seeds; only seed 7's primary interval excludes zero. The secondary pooled interval excludes zero only at seed 19. These intervals condition on each fit, not training-seed variation. No scoring or archive change, and no official Job 11 score implied.
+
+**Does the head effect transfer to the narrower width?** Completed the seed-7 block-3 2×2 at 96 updates by fitting D112/I336 with the independent head. Used the same trainer and fitted tokenizer, 49,152 tokens per arm, width-scaled LR and matched schedule samples. Scored all four arms on the same examples; evaluated the paired difference of head effects by resampling whole repos (`sr-45/ink12-block6-probe@9fadb17e`, `--head-width-interaction`, arm order wide aligned, wide independent, narrow aligned, narrow independent). Both aligned scores on both panels and the recorded wide-independent primary score reproduced exactly.
+
+| Panel (32 repos each) | Independent − aligned at D128 | Independent − aligned at D112 | D112 head effect − D128 head effect (paired 95%) |
+|---|---:|---:|---:|
+| Original (16,736 bytes) | −0.02380 | +0.02445 | +0.04825 [+0.02447, +0.06949] |
+| Disjoint transfer (13,584 bytes) | −0.03664 | +0.01061 | +0.04725 [+0.01504, +0.08187] |
+
+D112 independent scored 2.98544 and 3.07661 BPB vs aligned 2.96099 and 3.06600. Its simple head-effect intervals were [+0.00152,+0.04689] and [−0.01486,+0.03767]; at D128 both favored independence. The head change was less favorable at D112 on both panels, but this is one seed and the width treatment includes the inherited LR scaling. These held-out training-repo intervals neither measure seed variation nor establish a production interaction. Leave the staged D896 width run aligned; do not merge treatments based on the wide-head result.
