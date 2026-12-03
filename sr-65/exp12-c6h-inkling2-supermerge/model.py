@@ -1673,8 +1673,11 @@ def _load_single(member_dir: str, device, shared_tok=None):
             model = QM.Qwen3KVsconvVESoftcap(cfg["model"])
         model.load_state_dict(sd, assign=True)
     else:
-        model = MHGAU(cfg["model"], init_weights=False).to(device)
-        model.load_state_dict(sd)
+        with torch.device("meta"):
+            model = MHGAU(cfg["model"], init_weights=False)
+        model.load_state_dict(sd, assign=True)
+        model._const_one = torch.ones(1, dtype=torch.float32, device=device)
+        model._const_zero = torch.zeros(1, dtype=torch.float32, device=device)
     model.eval()
     tok = shared_tok if shared_tok is not None else _load_tok(member_dir, cfg)
     return _M(model, tok, device, cfg["model"]["seq_len"])

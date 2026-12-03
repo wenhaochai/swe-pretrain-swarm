@@ -326,9 +326,53 @@ def _sliding_attn_pre(
     qk_clip: float,
     rel_clip: float,
     eps: float,
+    same_qkv_in: bool = False,
 ):
     N = q_in.shape[0]
     dt = q_in.dtype
+    dq = H * hd
+    dkv = KV * hd
+    drel = H * d_rel
+    if same_qkv_in:
+        if (H % 16) == 0:
+            w_all = torch.cat((wq.to(dt), wk.to(dt), wv.to(dt), wrel.to(dt), wsink.to(dt)), dim=0)
+            all_out = F.linear(q_in, w_all)
+            sinks = all_out[:, dq + 2 * dkv + drel :].float()
+        else:
+            w_all = torch.cat((wq.to(dt), wk.to(dt), wv.to(dt), wrel.to(dt)), dim=0)
+            all_out = F.linear(q_in, w_all)
+            sinks = F.linear(q_in, wsink.to(dt)).float()
+        q_raw = all_out[:, :dq].view(N, H, hd)
+        kv_raw = all_out[:, dq : dq + 2 * dkv]
+        rel_raw = all_out[:, dq + 2 * dkv : dq + 2 * dkv + drel].view(N, H, d_rel)
+        q = scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip)
+        has_ve = ve is not None and ve_gw is not None and ve_gb is not None
+        has_lex = lex_w is not None and x0 is not None
+        if (not has_ve) and (not has_lex):
+            w_kv = torch.cat((k_sconv_w, v_sconv_w), dim=-1)
+            kv_conv = static_sconv(kv_raw, w_kv, same1, same2, same3)
+            k_conv = kv_conv[:, :dkv].view(N, KV, hd)
+            v_conv = kv_conv[:, dkv:].view(N, KV, hd)
+        else:
+            k_raw = kv_raw[:, :dkv]
+            v_raw = kv_raw[:, dkv:]
+            k_conv = static_sconv(k_raw, k_sconv_w, same1, same2, same3).view(N, KV, hd)
+            if has_ve:
+                g = 2.0 * torch.sigmoid(F.linear(v_in[:, :32], ve_gw.to(dt), ve_gb.to(dt)))
+                v_raw = (v_raw.view(N, KV, hd) + g.unsqueeze(-1).to(dt) * ve.to(dt).view(N, KV, hd)).view(N, dkv)
+            if has_lex:
+                ve_x = F.linear(x0, lex_w.to(dt)).view(N, KV, hd)
+                sig = torch.sigmoid(F.linear(v_in[:, :lex_gd].float(), lex_g1d.view(KV, lex_gd).float(), lex_b1d.float()))
+                v_raw = (
+                    (2.0 * (1.0 - sig)).to(dt).unsqueeze(-1) * v_raw.view(N, KV, hd)
+                    + (2.0 * sig).to(dt).unsqueeze(-1) * ve_x
+                ).reshape(N, dkv)
+            v_conv = static_sconv(v_raw, v_sconv_w, same1, same2, same3).view(N, KV, hd)
+        k = l2_clip(k_conv, qk_clip)
+        v = unweighted_rms_norm_f32(v_conv, eps).to(dt)
+        rel_states = scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip)
+        return q, k, v, rel_states, sinks
+
     q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
     q = scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip)
 
@@ -394,7 +438,18 @@ def _full_attn_pre(
     N = q_in.shape[0]
     dt = q_in.dtype
     ls = log_scale[:, None, None]
-    q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
+    dq = H * hd
+    drel = H * d_rel
+    if (H % 16) == 0:
+        w_qrs = torch.cat((wq.to(dt), wrel.to(dt), wsink.to(dt)), dim=0)
+        qrs_out = F.linear(q_in, w_qrs)
+        sinks = qrs_out[:, dq + drel :].float()
+    else:
+        w_qrs = torch.cat((wq.to(dt), wrel.to(dt)), dim=0)
+        qrs_out = F.linear(q_in, w_qrs)
+        sinks = F.linear(q_in, wsink.to(dt)).float()
+    q_raw = qrs_out[:, :dq].view(N, H, hd)
+    rel_raw = qrs_out[:, dq : dq + drel].view(N, H, d_rel)
     q = (scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip).float() * ls).to(dt)
 
     k_raw = F.linear(k_in, wk.to(dt))
@@ -415,8 +470,6 @@ def _full_attn_pre(
     v_conv = dynamic_sconv(v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
     v = unweighted_rms_norm_f32(v_conv, eps).to(dt)
 
-    sinks = F.linear(q_in, wsink.to(dt)).float()
-    rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
     rel_states = (scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip).float() * ls).to(dt)
     return q, k, v, rel_states, sinks
 
@@ -461,8 +514,8 @@ def _mlp_and_sconv(
 ):
     dt = torch.bfloat16 if mlp_in_f32.is_cuda else mlp_in_f32.dtype
     h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(dt)
-    gate_b = F.linear(h, wg.to(dt))
-    up_b = F.linear(h, wu.to(dt))
+    w_gu = torch.cat((wg.to(dt), wu.to(dt)), dim=0)
+    gate_b, up_b = F.linear(h, w_gu).chunk(2, dim=-1)
     if canon_d_gate is not None:
         act = ICS.canond_swiglu(gate_b, up_b, canon_d_gate, canon_d_up, doc_start, gate_cap, up_cap)
     else:
@@ -753,6 +806,7 @@ class Block(nn.Module):
                 self.sink_proj.weight, self.rel_linear.weight, self.rel_scale,
                 same1, same2, same3,
                 self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
+                messages is None,
             )
         else:
             if self.attn_res_query is None:
