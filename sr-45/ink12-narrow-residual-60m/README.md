@@ -55,3 +55,12 @@ Both pooled point estimates favor disabling the auxiliary losses, but neither in
 | Transfer (13,584 bytes) | 3.07170 | 3.06600 | −0.00570 [−0.02517, +0.01318] | 20 |
 
 The +0.02187 original-panel narrowing penalty at 48 updates was not seen at this seed’s separately scheduled 96-update endpoint. Neither 96-step interval establishes a winner. These are local tool-argument BPBs on held-out training repos, not a within-trajectory crossover, training-seed uncertainty or H100 throughput measurement. Keep the staged D896 width run unchanged.
+
+**Seed-19 replication at 96 updates.** Trained both D128/I384 and D112/I336 afresh with the seed-7 configuration except seed. The raw-final exports each saw 49,152 tokens; `checks/verify_native_width.py` verified geometry, selection and tokenizer equality within seed, plus the 13 logged width-scaled schedule samples. The tokenizer also matched the seed-19 48-update control. Both panels reproduced the registered repo/session/span hashes and byte counts.
+
+| Panel (32 repos each) | D128 | D112 | D112 − D128, paired repo-bootstrap 95% | Repos favoring D112 |
+|---|---:|---:|---:|---:|
+| Original (16,736 bytes) | 3.00178 | 3.00356 | +0.00178 [−0.02332, +0.03181] | 10 |
+| Disjoint transfer (13,584 bytes) | 3.09977 | 3.12100 | +0.02122 [−0.00456, +0.05127] | 9 |
+
+The original-panel narrowing penalty was smaller at the separately scheduled 96-update endpoint than at 48 updates for both seeds (seed 7: +0.02187 to −0.00665; seed 19: +0.01876 to +0.00178). The seed-7 point advantage for D112 on both panels did not replicate. The transfer estimate at seed 19 is compatible with a meaningful penalty; all four 96-update intervals include zero and condition on the fitted models. This is not evidence of equivalence or H100 throughput. Keep the D896 block-3 one-hour test unchanged.
