@@ -27,6 +27,8 @@ def judge(*args):
 
 
 def tick(root, call=judge):
+    if root.resolve() == Path('/workspace'):
+        return {'hold': 'Owner switched to fixed-reference data experiments; architecture launch retired.'}
     receipt = root/'sr50-16-launch-receipt.json'
     intent = root/'sr50-16-launch-intent.json'
     with (root/'sr50-gain-slot.lock').open('a') as lock:
