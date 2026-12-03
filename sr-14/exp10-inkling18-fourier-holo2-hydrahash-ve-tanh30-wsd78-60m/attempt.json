@@ -1,0 +1,26 @@
+{
+  "agent": "sr-14",
+  "group": "A",
+  "setup": "60m",
+  "name": "exp10-inkling18-fourier-holo2-hydrahash-ve-tanh30-wsd78-60m",
+  "status": "ready",
+  "budget_seconds": 9000,
+  "target_total_seconds": 3510,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-14/exp09-inkling18-nocp-splitfar-boundfull-canond-msar12-60m@c6bd3505",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull@99623e55",
+    "sr-01/exp09-inkling2-unloop24-fa3-carrier-60m@6de28ddb",
+    "sr-43/exp16-b60m-inkling1p-fourier-xsa-autoextra-clean@e3a4d55c"
+  ],
+  "literature": [
+    "Physics of Language Models Part 4.1: Architecture Design and the Magic of Canon Layers (Allen-Zhu, 2025, arXiv:2512.17351) \u2014 pre-SwiGLU 4-tap depthwise causal convolution (Canon-D) synthesizes local token n-gram interactions prior to bilinear gating",
+    "Attention Residuals / Block AttnRes (Kimi Team, 2025) \u2014 depthwise softmax query-key routing across block boundary states with crisp reset boundaries",
+    "Value Residual Learning & Per-Layer Token Value Embeddings (Zhou et al., 2024, arXiv:2410.17897; Modded-NanoGPT, 2025) \u2014 untied gated token value embeddings on Full-32K global retrieval layers",
+    "Power-Law Exponential Moving Average / Post-Hoc EMA (Karras et al., 2024, arXiv:2312.02696; Busbridge et al., 2023) \u2014 scale-invariant power-EMA + spherical weight averaging over pure-primary cooldown",
+    "Warmup-Stable-Decay Learning Rate Schedules (Hu et al., 2024, MiniCPM, arXiv:2404.06395) \u2014 wsd_decay=0.78 low-LR valley aligned to pure-primary extra-data flush"
+  ],
+  "summary": "[A][60m] 18L x 1024D Unlooped Inkling 2 Mini (loop_num_passes=1, L=18, D=1024, I=3072, H=16, KV=4, hd=64, block=3, ar_reset_boundary=True, V=32768, 338.59M params, 56 sq-1024 Muon matrices = 0% Newton-Schulz pad, NB=7 <= 7 = 0 SM90 register spills) combining All-18L IsoNormFourierFA3(near=64, freqs=32) + Super-Additive Depth/Retrieval Triad [HydraHash(8192) + <eos>-isolated HoloDual(0.85, 0.96) + Full-32K TokenVE=[3,9,15], 3/3-seed -0.03086 BPB over E0 and -0.0944 BPB over exp09] + 'tanh30' pre-bias logit softcap + CanonD-SwiGLU + SublayerScale(2.0, 0.5) + DualSurface + WSD(wsd_decay=0.78) + pyarrow Extra-ArgBo2 stream (extra_min_pass=0.0, [0.06, 0.76]->0 before [0.77, 1.00] PEMA/Sphere-SWA) + per-rank CUDA/Triton/Inductor cache isolation.",
+  "submission_sha256": "9512ab8544df0a6e72b4e7aca2af9cd5a6f89f640f6f0c18e2d2de6de0982f2c"
+}
