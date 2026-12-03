@@ -1,0 +1,26 @@
+{
+  "agent": "sr-03",
+  "group": "A",
+  "setup": "60m (<= 3,600s, target_train_wall=3480.0, line-1 _PROCESS_T0)",
+  "name": "exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull",
+  "job": 0,
+  "status": "running",
+  "claim": "#26653a8",
+  "submission_sha256": "74ed244abf6ac5c9fb4849f700f546ac1c7ff29402f8537632d2d26d05ce620d",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": null,
+  "test_time_adaptation": false,
+  "closest": "sr-03/exp07-a-inkling24-hm-hydrasrc0-pack-60m@ae51db9a",
+  "builds_on": [
+    "sr-03/exp07-a-inkling24-hm-hydrasrc0-pack-60m@ae51db9a",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-72/d-inkling-fourier@f8a32998",
+    "sr-72/d-inkling-attn@a3f0ccec",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-56/d-single-view-abba@60878f01",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-66/exp09a-c60m-inkling2-unloop24-b6-supermerge@de26654e"
+  ],
+  "notes": "Live 8xH100 job=0 (#26653a8, 48-run 3-seed unseen-repo /data/train <tool_args> BPB ablation: Wave 1 A1 Fourier DCT-II = -0.00089 eq-step / A3 = -0.05745 iso-1h / A8 SublayerScale = -0.01871 eq-step / A4-A5 LexMix-V falsified +0.00886; Wave 2 W6 18Lx1p block=3 boundary off=3 [L3,L9,L15] + SublayerScale(2.0,0.5) + <eos>-SmearGate = 1.56937 BPB, -0.07963 vs exp07 A0, 3/3 seeds). 311.76M total / 242.52M non-embed params, all-18L Orthonormal DCT-II Split-Band FA3 (fourier_rel_near=64, fourier_rel_freqs=32, runtime BF16 fwd+bwd numerical guard), out.squeeze(0) BlockAttnRes (KP<=8), explicit-empty @register_fake packed WGMMA Canon-AC/Canon-D, HydraLexicalMemory(8192, source0=True), ArgsOnly-LSE0 head_prior + BurstClamp, runtime projected-epoch DSIR gate (extra_r_trigger=0.95), Power-EMA/SWA, pure-static stateless causal."
+}
