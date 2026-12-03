@@ -140,7 +140,7 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
         if pos > 0 and ids[pos - 1] != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos + _PAD_STRIDE < T:
+        if pos + _PAD_STRIDE - 1 < T:
             ids[pos + (_PAD_STRIDE - 1) : T : _PAD_STRIDE] = eos_id
 
 
@@ -978,8 +978,8 @@ def auto_discover_subsets(
     *,
     primary_sample_lines: int = 32,
     subset_sample_lines: int = 40,
-    min_ust_cov: float = 0.95,
-    min_nat_rate: float = 0.85,
+    min_ust_cov: float = 0.85,
+    min_nat_rate: float = 0.0,
 ) -> dict:
     """Dataset-agnostic runtime statistical profiling + UST-v2 induction (`README.md §1.2`)."""
     extra_dir = os.path.join(train_dir, "extra") if train_dir else ""
@@ -2000,12 +2000,18 @@ class ExtraWindowStream:
                 json.dump(cfg_wid, f)
 
             r_fd, w_fd = os.pipe()
+            w_env = os.environ.copy()
+            w_env["CUDA_VISIBLE_DEVICES"] = ""
+            w_env["OMP_NUM_THREADS"] = "1"
+            w_env["OPENBLAS_NUM_THREADS"] = "1"
+            w_env["MKL_NUM_THREADS"] = "1"
             proc = subprocess.Popen(
-                [sys.executable, "-u", script_path, "--worker", cfg_path],
+                [sys.executable, "-I", "-u", script_path, "--worker", cfg_path],
                 stdin=subprocess.DEVNULL,
                 stdout=w_fd,
                 stderr=subprocess.DEVNULL,
                 close_fds=True,
+                env=w_env,
             )
             os.close(w_fd)
             self._procs.append(proc)
