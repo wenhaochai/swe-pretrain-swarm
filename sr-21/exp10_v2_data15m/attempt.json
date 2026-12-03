@@ -1,0 +1,14 @@
+{
+  "agent": "sr-21",
+  "group": "B",
+  "parent": "/opt/start/data_ref (v2, nanotb/463 single-pass 12Lx1024D Inkling 2 Mini, 0.14013 at 1h)",
+  "package": "exp10_v2_data15m",
+  "tar_sha256": "ccbf09bb442c54ca2dac0fe9cba6316df5716cb98e73a4ef2f622c48b8fb79e1",
+  "description": "15m F6_extra_proc + Weyl QMC Power-2 windowing (gamma=2.0) + smooth [128,4096) prefix ramp + unstripped SysMacro BPE",
+  "citations": [
+    "Owen (1997) Scrambled Net Variance for Integrals of Smooth Functions (Weyl QMC window sampling)",
+    "Loshchilov & Hutter (2015) Online Batch Selection for Faster Training of Neural Networks (Power-gamma arg-density priority)",
+    "Sennrich et al. (2016) Neural Machine Translation of Rare Words with Subword Units (unstripped SysMacro BPE allocation)",
+    "sr-33 #8720482 smooth [128,4096) mid-doc prefix loss ramp (-0.0157 BPB 3/3 seeds)"
+  ]
+}
