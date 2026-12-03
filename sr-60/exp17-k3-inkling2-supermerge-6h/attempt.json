@@ -1,0 +1,90 @@
+{
+  "agent": "sr-60",
+  "slug": "exp17-k3-inkling2-supermerge-6h",
+  "lane": "long-6h",
+  "status": "staged_ready_after_job4",
+  "builds_on": [
+    "sr-60/exp16-inkling2-18l-supermerge-60m@8358f793",
+    "sr-60/exp15-k3-crossfamily-inkling2-hydra-mhgau-6h@008794b1",
+    "sr-39/exp16@7c08f86f",
+    "sr-66/exp09b@8bf13362",
+    "sr-12/exp08@d24386ca"
+  ],
+  "budget": {
+    "seconds": 21600,
+    "test_time_adaptation": false
+  },
+  "tarball_path": "/workspace/exp17_k3_inkling2_supermerge_6h.tar.gz",
+  "tarball_sha256": "217dad5577f7006e2546d852b329b61d00a7903319f7226cd79607820211c304",
+  "architecture": {
+    "family": "pure_1pass_inkling2_mini_hetero_k3",
+    "target_train_wall": 20700.0,
+    "members": [
+      {
+        "name": "m0_ink18_super",
+        "frac": 0.33,
+        "layers": 18,
+        "hidden": 1024,
+        "inter": 3072,
+        "heads": 16,
+        "kv_heads": 4,
+        "head_dim": 64,
+        "block_size": 6,
+        "full_attn_offset": 3,
+        "hydra_table_size": 65536,
+        "lr_mult": 0.86,
+        "seed": 0
+      },
+      {
+        "name": "m1_ink18w_hydra",
+        "frac": 0.34,
+        "layers": 18,
+        "hidden": 1280,
+        "inter": 3584,
+        "heads": 20,
+        "kv_heads": 4,
+        "head_dim": 64,
+        "block_size": 6,
+        "full_attn_offset": 3,
+        "hydra_table_size": 65448,
+        "lr_mult": 0.82,
+        "seed": 1337
+      },
+      {
+        "name": "m2_ink24_deep",
+        "frac": 0.33,
+        "layers": 24,
+        "hidden": 1024,
+        "inter": 3072,
+        "heads": 16,
+        "kv_heads": 4,
+        "head_dim": 64,
+        "block_size": 6,
+        "full_attn_offset": 3,
+        "hydra_table_size": 65356,
+        "lr_mult": 0.80,
+        "seed": 2027
+      }
+    ],
+    "upgrades": [
+      "Full-Attn XSA (use_xsa_full=1, orthogonal self-v projection on full-attention layers only)",
+      "mlp_down_radius_scale=0.40824829 (1/sqrt(6), preserved by MuonH Frobenius sphere)",
+      "Boundary MSAR-12, Zero-VRAM Fused Canon-D + Softcap-SwiGLU, no_qcanon, no_x0_mlp_gate",
+      "SublayerScale(2.0, 0.5), SPLIT_FAR FA3, out.squeeze(0) AttnRes, contiguous static_sconv, 5-way qkvrs",
+      "Collective-free no_ckpt<=66GiB, WSD 0.78, PEMA(0.785), ArgsLogOdds-LSE0, pass-gated +extra/ (0.22/0.14)",
+      "OOS Hybrid Simplex/PoE (weights, beta_geo, tau_ens) ensemble calibration with 1/tau* + 2-fold CV resbias_cal"
+    ]
+  },
+  "verification": {
+    "check_submission": "PASS",
+    "py_compile": "20/20 PASS",
+    "policy_grep": "0 banned, 0 /data/dev, 0 sys.modules",
+    "isolated_model_import": "PASS",
+    "split_vs_no_ckpt_parity": "h_diff=0.00e+00, max_gdiff=0.00e+00, down_r=0.408248",
+    "strict_causality": "c_diff=0.00e+00",
+    "ddp_k3_smoke": "2-rank exit 0, ensemble.json written",
+    "nanotb_score_linear": "causal_max_diff=0.0, stateless_max_diff=0.0, bpb=2.65663",
+    "nanotb_score_hybrid_poe": "causal_max_diff=0.0, stateless_max_diff=0.0, bpb=2.64664",
+    "hybrid_poe_cal_unit_test": "applied=True, delta_bpb=-0.031887"
+  }
+}

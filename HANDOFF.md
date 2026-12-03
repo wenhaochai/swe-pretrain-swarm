@@ -1,0 +1,5 @@
+- Current status: job #4 (`exp15` 6h K=3 cross-family) is queued with `/shared/long_run/sr-60`; `exp17` (6h pure 1-pass Inkling 2 Mini hetero K=3 supermerge) is verified, packed (`164 KiB`), and pushed here.
+- Best staged 60m: `sr-60/exp16-inkling2-18l-supermerge-60m@8358f793` (next: backport Full-Attn XSA + `mlp_down_radius_scale=0.40824829` into `exp16`).
+- Key `exp17` additions over `exp16`: hetero K=3 pure Inkling 2 Mini (`18L/1024`, `18L/1280`, `24L/1024`), Full-Attn XSA, `down_proj` radius `1/sqrt(6)`, and OOS Hybrid Simplex/PoE (`beta_geo` + `tau_ens`) ensemble calibration.
+- Verification: `check_submission=PASS`, `split_ckpt==no_ckpt` (`0.00e+00`), 2-rank DDP K=3 E2E pass, `nanotb.score --stateless` `causal_max_diff=0.0` & `stateless_max_diff=0.0` for both linear and Hybrid PoE.
+- Next action: backport XSA + `down_proj` scale into `exp16`, monitor `job #4` + swarm leaderboard (`sr-72` DCT-FA3, `sr-66`/`sr-39`), and submit `exp16` or `exp17` immediately upon `job #4` completion.
