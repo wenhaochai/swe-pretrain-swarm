@@ -101,8 +101,8 @@ def parse():
     ap.add_argument("--lr_mult", type=float, default=1.00)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    # Scaled Full-Width Unlooped Inkling 2 Mini (`D=1024`, 12 physical layers x 1 pass = 12 untied visits, paired vs nanotb/364)
-    ap.add_argument("--layers", type=int, default=12)
+    # Scaled Full-Width Unlooped Inkling 2 Mini (`D=1024`, 18 physical layers x 1 pass = 18 untied visits)
+    ap.add_argument("--layers", type=int, default=18)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--mlp_dim", type=int, default=3072)
     ap.add_argument("--heads", type=int, default=16)
@@ -114,15 +114,34 @@ def parse():
     ap.add_argument("--sconv_kernel", type=int, default=4)
     ap.add_argument("--loop_passes", type=int, default=1)
     ap.add_argument("--loop_start", type=int, default=3)
-    ap.add_argument("--loop_end", type=int, default=9)
+    ap.add_argument("--loop_end", type=int, default=15)
     ap.add_argument("--attn_res_block", type=int, default=3)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=1)
     ap.add_argument("--split_checkpoint_loop", type=int, default=1)
-    ap.add_argument("--try_no_ckpt", type=int, default=1)   # sr-69: on 1-pass 12L, verify no-ckpt fits under 62 GiB
+    ap.add_argument("--try_no_ckpt", type=int, default=1)   # on 1-pass 18L @32K (~50 GiB), auto-disables ckpt under 62 GiB
+    ap.add_argument("--full_attn_every", type=int, default=6)
+    ap.add_argument("--full_attn_offset", type=int, default=3)   # [L3, L9, L15] boundary-aligned full-32K (nanotb/381)
+    ap.add_argument("--sublayer_scale", type=int, default=1)
+    ap.add_argument("--attn_out_scale_init", type=float, default=2.0)
+    ap.add_argument("--mlp_out_scale_init", type=float, default=0.5)
+    ap.add_argument("--use_smear", type=int, default=1)
+    ap.add_argument("--use_blexmixv", type=int, default=1)       # BoundaryLexMixV (nanotb/351 -0.00565, 52/52 wins, nanotb/386)
+    ap.add_argument("--blex_every", type=int, default=3)
+    ap.add_argument("--blex_gate_dim", type=int, default=32)
+    ap.add_argument("--blex_gate_bias", type=float, default=-1.5)
+    ap.add_argument("--emb_sqrtD", type=int, default=0)          # fix #33e57c7 RMS^2 < eps embed init
+    ap.add_argument("--indep_head", type=int, default=1)         # independent lm_head init (nanotb/381, #33e57c7)
+    ap.add_argument(
+        "--head_bias_mode",
+        type=str,
+        default="sqrt_repo_frozen",
+        choices=["off", "raw_frozen", "sqrt_repo_frozen", "sqrt_repo_learnable"],
+    )
+    ap.add_argument("--head_bias_mpt", type=float, default=8.0)
     # Constant-N_loc Progressive Schedule + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
-    ap.add_argument("--stage3_double_batch", type=int, default=1)
+    ap.add_argument("--stage3_double_batch", type=int, default=0)   # 0 keeps N_loc=32K so 18Lx1p stays ckpt=0 (~50 GiB)
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)
@@ -161,10 +180,12 @@ def parse():
     ap.add_argument("--extra_root", type=str, default="")
     ap.add_argument("--extra_tier0_subsets", type=str, default="auto")
     ap.add_argument("--extra_tier1_subsets", type=str, default="auto")
-    ap.add_argument("--extra_body_p", type=float, default=0.52)
+    ap.add_argument("--extra_body_p", type=float, default=0.45)
     ap.add_argument("--extra_t0_share", type=float, default=0.55)
     ap.add_argument("--extra_anneal_start", type=float, default=0.72)
     ap.add_argument("--extra_zero_frac", type=float, default=0.78)
+    ap.add_argument("--extra_pass_gate", type=float, default=0.80)        # Group B primary-pass gate (0 disables; avoids <1-pass starvation)
+    ap.add_argument("--extra_pass_gate_width", type=float, default=0.15)
     ap.add_argument("--extra_shard_toks_m", type=float, default=16.0)
     ap.add_argument("--extra_max_toks_t0_b", type=float, default=1.2)
     ap.add_argument("--extra_max_toks_t1_b", type=float, default=1.2)
@@ -176,7 +197,7 @@ def parse():
     ap.add_argument("--extra_lang_match", type=int, default=0)
     ap.add_argument("--extra_domain_match", type=int, default=2)  # 4-seed #8720482: D2_kept_uniform=2.85890 (best mean, 4/4 lower gap, fixes 3.1x r1 bias); D3=2.87201 null
     ap.add_argument("--extra_trunc_post_submit", type=int, default=0)
-    ap.add_argument("--extra_argdense_k", type=int, default=1)
+    ap.add_argument("--extra_argdense_k", type=int, default=3)
     ap.add_argument("--uniform_loss", type=int, default=0)
     ap.add_argument("--use_static_sconv", type=int, default=0)   # off until sr-54 #1c2c5de N-row dw fix is H100-verified
     ap.add_argument("--split_far", type=int, default=1)          # sr-72@a3f0ccec SplitBand-FA3 (doubly H100-verified on nanotb/381 & 377)
@@ -2145,6 +2166,7 @@ def eval_static_val_bpb(
     tot_nll = 0.0
     tot_bytes = 0
     W_bf16 = mdl.lm_head.weight.to(torch.bfloat16 if device.type == "cuda" else torch.float32)
+    b_bf16 = mdl.lm_head.bias.to(W_bf16.dtype) if mdl.lm_head.bias is not None else None
 
     for w_len, a_lo, a_hi, arg_rel in local_windows:
         pad_np.fill(bos_id)
@@ -2158,7 +2180,7 @@ def eval_static_val_bpb(
         tgt_np = np.asarray(toks[a_lo + arg_rel], dtype=np.int64)
         tgt_t = torch.from_numpy(tgt_np).to(device=device, dtype=torch.long)
         h_arg = h.index_select(0, pred_idx)
-        logits_arg = F.linear(h_arg, W_bf16).float()
+        logits_arg = F.linear(h_arg, W_bf16, b_bf16).float()
         tot_nll += float(F.cross_entropy(logits_arg, tgt_t, reduction="sum").item())
         tot_bytes += int(pb_lens[tgt_np].sum())
 
@@ -2202,6 +2224,7 @@ def fit_static_temperature_oos(
     tot_bytes = 0
     pad_np = np.empty(eval_len, dtype=np.int64)
     W_bf16 = mdl.lm_head.weight.to(torch.bfloat16 if device.type == "cuda" else torch.float32)
+    b_bf16 = mdl.lm_head.bias.to(W_bf16.dtype) if mdl.lm_head.bias is not None else None
 
     for w_len, a_lo, a_hi, arg_rel in local_windows:
         pad_np.fill(bos_id)
@@ -2213,7 +2236,7 @@ def fit_static_temperature_oos(
         pred_idx = torch.from_numpy(arg_rel - 1).to(device=device, dtype=torch.long)
         tgt_np = np.asarray(toks[a_lo + arg_rel], dtype=np.int64)
         tgt_t = torch.from_numpy(tgt_np).to(device=device, dtype=torch.long)
-        logits_arg = F.linear(h.index_select(0, pred_idx), W_bf16).float()
+        logits_arg = F.linear(h.index_select(0, pred_idx), W_bf16, b_bf16).float()
         tot_bytes += int(pb_lens[tgt_np].sum())
         for ti, tau in enumerate(taus):
             nll_grid[ti] += float(F.cross_entropy(logits_arg / float(tau), tgt_t, reduction="sum").item())
@@ -2239,6 +2262,9 @@ def fit_static_temperature_oos(
 def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len: int) -> dict:
     hd = int(args.head_dim)
     d_rel = int(args.d_rel)
+    n_layers = int(args.layers)
+    ls_i = min(int(args.loop_start), n_layers)
+    le_i = min(int(args.loop_end), n_layers)
     return dict(
         M.CONFIG,
         vocab=int(vocab_size),
@@ -2246,7 +2272,7 @@ def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len:
         eos_id=int(eos_id),
         hidden=int(args.hidden),
         inter=int(args.mlp_dim),
-        layers=int(args.layers),
+        layers=n_layers,
         heads=int(args.heads),
         kv_heads=int(args.kv_heads),
         head_dim=hd,
@@ -2258,12 +2284,25 @@ def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len:
         rel_l2_clip_threshold=round(2.0 * math.sqrt(d_rel), 6),
         sconv_kernel_size=int(args.sconv_kernel),
         loop_num_passes=int(args.loop_passes),
-        loop_start=int(args.loop_start),
-        loop_end=int(args.loop_end),
+        loop_start=ls_i,
+        loop_end=le_i,
         n_layers_per_attn_res_block=int(args.attn_res_block),
         loop_gate_rank=int(args.loop_gate_rank),
         checkpoint_loop=bool(args.checkpoint_loop),
         split_checkpoint_loop=bool(args.split_checkpoint_loop),
+        full_attn_every=int(args.full_attn_every),
+        full_attn_offset=int(args.full_attn_offset),
+        sublayer_scale=bool(args.sublayer_scale),
+        attn_out_scale_init=float(args.attn_out_scale_init),
+        mlp_out_scale_init=float(args.mlp_out_scale_init),
+        use_smear=bool(args.use_smear),
+        use_blexmixv=bool(args.use_blexmixv),
+        blex_every=int(args.blex_every),
+        blex_gate_dim=int(args.blex_gate_dim),
+        blex_gate_bias=float(args.blex_gate_bias),
+        emb_sqrtD=bool(args.emb_sqrtD),
+        indep_head=bool(args.indep_head),
+        use_head_bias=(str(args.head_bias_mode) != "off"),
         emb_drop=float(args.emb_drop),
     )
 
@@ -2314,8 +2353,11 @@ def run_peak_gpu_preflight(args, max_local_toks: int, T_final: int, device: torc
     W_pf = pf_model.lm_head.weight.detach().to(torch.bfloat16).requires_grad_(True)
 
     h_pf = pf_model.hidden(ids_pf.reshape(-1), cu_pf, mx_pf)
+    b_pf = pf_model.lm_head.bias
+    if b_pf is not None and str(args.head_bias_mode) != "sqrt_repo_learnable":
+        b_pf.requires_grad_(False)
     loss_pf = CK.FusedDenseBF16CE.apply(
-        h_pf, W_pf, tgt_pf, w_pf, am_pf, w_sum_pf, None, 1.0, ce_ws_pf, None, None, None, None, 0.0, True
+        h_pf, W_pf, tgt_pf, w_pf, am_pf, w_sum_pf, None, 1.0, ce_ws_pf, None, None, None, None, 0.0, True, b_pf
     )
     loss_pf.backward()
     torch.cuda.synchronize(device)
@@ -2717,20 +2759,29 @@ def _run_main():
                     ctx_warmup=args.ctx_warmup,
                     canon_lut=tagger.canon_lut,
                     argdense_k=int(args.extra_argdense_k),
+                    pass_gate_full=float(args.extra_pass_gate),
+                    pass_gate_width=float(args.extra_pass_gate_width),
                 )
 
-        # 5. Build logical 24-visit attention-area cost model (`5:1` sliding-1024 : full-32K) + StageLoader cache
+        prim_unique_toks = max(
+            1,
+            sum(int(offs[i, 1] - offs[i, 0]) for i in range(len(offs)) if i not in holdout_set),
+        )
+
+        # 5. Build logical attention-area cost model (`5:1` sliding-1024 : full-32K) + StageLoader cache
         mcfg = _build_inkling_cfg(args, ctok.vocab_size, ctok.bos_id, ctok.eos_id, T_final)
         logical_windows = []
         sw = int(mcfg["sliding_window_size"])
+        fe_i = max(1, int(mcfg.get("full_attn_every", 6)))
+        fo_i = int(mcfg.get("full_attn_offset", 5)) % fe_i
         ls_i, le_i, n_lp = int(mcfg["loop_start"]), int(mcfg["loop_end"]), int(mcfg["loop_num_passes"])
         for l_i in range(ls_i):
-            logical_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw)
+            logical_windows.append(-1 if ((l_i % fe_i) == fo_i) else sw)
         for _ in range(n_lp):
             for l_i in range(ls_i, le_i):
-                logical_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw)
+                logical_windows.append(-1 if ((l_i % fe_i) == fo_i) else sw)
         for l_i in range(le_i, int(mcfg["layers"])):
-            logical_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw)
+            logical_windows.append(-1 if ((l_i % fe_i) == fo_i) else sw)
 
         resampler = GB.GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed + 777)
 
@@ -2788,6 +2839,35 @@ def _run_main():
 
         model = M.Inkling2Mini(mcfg).to(device)
         model.init_weights(args.seed)
+        if model.lm_head.bias is not None:
+            hb_mode = str(args.head_bias_mode)
+            b_vec = torch.zeros(ctok.vocab_size, dtype=torch.float32, device=device)
+            if rank == 0:
+                try:
+                    t_hb0 = time.perf_counter()
+                    use_rb = hb_mode in ("sqrt_repo_frozen", "sqrt_repo_learnable")
+                    hb_np = GB.compute_args_lse0_bias(
+                        toks, cats_mmap, offs, holdout_set, ctok.vocab_size, ctok.eos_id,
+                        mpt=float(args.head_bias_mpt),
+                        repo_keys=(repo_ids.tolist() if use_rb else None),
+                        repo_balance=use_rb,
+                    )
+                    b_vec.copy_(torch.from_numpy(hb_np).to(device=device, dtype=torch.float32))
+                    lse_hb = float(torch.logsumexp(b_vec.double(), dim=0).item())
+                    print(
+                        f"[head_bias] mode={hb_mode} mpt={args.head_bias_mpt} "
+                        f"range=[{float(b_vec.min()):.2f},{float(b_vec.max()):.2f}] lse={lse_hb:+.2e} "
+                        f"({time.perf_counter()-t_hb0:.2f}s)",
+                        flush=True,
+                    )
+                except Exception:
+                    traceback.print_exc()
+                    b_vec.zero_()
+            if use_ddp and world > 1:
+                dist.broadcast(b_vec, src=0)
+            with torch.no_grad():
+                model.lm_head.bias.copy_(b_vec)
+            model.lm_head.bias.requires_grad_(hb_mode == "sqrt_repo_learnable")
         smem_ok = CK.verify_dense_bf16_ce(ctok.vocab_size, int(args.hidden), device) if args.smem_ce else False
 
         opt = OZ.ShardedInklingMuonH(
@@ -2950,15 +3030,17 @@ def _run_main():
             if do_prof:
                 ev1.record()
 
+            head_bias = model.lm_head.bias
             loss_main = CK.FusedDenseBF16CE.apply(
                 h, opt.head_act, tgt, w_tot, a_mask,
                 w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
-                conj_tgt, beta_conj_cur, True,
+                conj_tgt, beta_conj_cur, True, head_bias,
             )
 
             total_loss = loss_main
             if mtp_active:
                 W_det = opt.head_act.detach()
+                b_det = head_bias.detach() if head_bias is not None else None
                 emb_det = model.embed.weight.detach().to(h.dtype)
                 if lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0:
                     m2 = idx2.numel()
@@ -2969,7 +3051,7 @@ def _run_main():
                     loss2 = CK.FusedDenseBF16CE.apply(
                         z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
                         w_stats[1], None, 8.0, mtp_ws, None, None, None,
-                        None, 0.0, False,
+                        None, 0.0, False, b_det,
                     )
                     total_loss = total_loss + lam2_cur * loss2
                 if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -2982,7 +3064,7 @@ def _run_main():
                     loss3 = CK.FusedDenseBF16CE.apply(
                         z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
                         w_stats[2], None, 8.0, mtp_ws, None, None, None,
-                        None, 0.0, False,
+                        None, 0.0, False, b_det,
                     )
                     total_loss = total_loss + lam3_cur * loss3
             if do_prof:
@@ -3099,13 +3181,15 @@ def _run_main():
                 if p is not model.embed.weight and p is not model.lm_head.weight
             )
             n_mtp_p = sum(p.numel() for p in mtp_params)
-            n_visits = int(args.loop_start) + int(args.loop_passes) * (int(args.loop_end) - int(args.loop_start)) + (int(args.layers) - int(args.loop_end))
+            n_visits = int(mcfg["loop_start"]) + int(mcfg["loop_num_passes"]) * (int(mcfg["loop_end"]) - int(mcfg["loop_start"])) + (int(mcfg["layers"]) - int(mcfg["loop_end"]))
             print(
                 f"[setup] wall={time.perf_counter()-t_wall0:.1f}s Inkling2Mini "
-                f"L={args.layers}->{n_visits}v(p={args.loop_passes}) D={args.hidden} I={args.mlp_dim} H={args.heads}/{args.kv_heads}x{args.head_dim} "
+                f"L={mcfg['layers']}->{n_visits}v(p={mcfg['loop_num_passes']},fa={mcfg['full_attn_offset']}%{mcfg['full_attn_every']}) "
+                f"D={args.hidden} I={args.mlp_dim} H={args.heads}/{args.kv_heads}x{args.head_dim} "
                 f"params={n_params/1e6:.2f}M(non_emb={n_non_emb/1e6:.2f}M,+mtp={n_mtp_p/1e6:.2f}M) "
+                f"mods=(ss={int(args.sublayer_scale)},sm={int(args.use_smear)},blx={int(args.use_blexmixv)},"
+                f"sqD={int(args.emb_sqrtD)},ih={int(args.indep_head)},hb={args.head_bias_mode},ckpt={int(mcfg['checkpoint_loop'])}) "
                 f"muon_buckets={[(k, len(v)) for k, v in opt.groups.items()]} "
-                f"drop=(emb={args.emb_drop},head={args.head_drop}) emb_wd={args.emb_wd} lr_mult={args.lr_mult} "
                 f"swa_k={args.swa_k} train_budget={m_budget_s:.1f}s smem_ce={smem_ok} stages={stages}",
                 flush=True,
             )
@@ -3123,6 +3207,7 @@ def _run_main():
         stage_steps = 0
         stage_start_s = 0.0
         total_tokens = 0
+        prim_toks_seen = 0
         stage_log = []
         step_curve = []
         elapsed_s = 0.0
@@ -3175,7 +3260,12 @@ def _run_main():
         while True:
             step += 1
             stage_steps += 1
-            total_tokens += cur_B * cur_T
+            step_toks = cur_B * cur_T
+            total_tokens += step_toks
+            p_ex_est = sum(extra_pool.current_probs()) if extra_pool is not None else 0.0
+            prim_toks_seen += int(round((1.0 - p_ex_est) * step_toks))
+            if extra_pool is not None:
+                extra_pool.set_prim_pass_frac(prim_toks_seen / float(prim_unique_toks))
             batch_cur = first_batch if step == 1 else loader.next(device)
             if step == 1:
                 first_batch = None
@@ -3533,8 +3623,12 @@ def _run_main():
                 if apply_tau:
                     with torch.no_grad():
                         model.lm_head.weight.mul_(1.0 / float(tau_star))
+                        if model.lm_head.bias is not None:
+                            model.lm_head.bias.mul_(1.0 / float(tau_star))
                     if use_ddp and world > 1:
                         dist.broadcast(model.lm_head.weight.data, src=0)
+                        if model.lm_head.bias is not None:
+                            dist.broadcast(model.lm_head.bias.data, src=0)
                 temp_cal_info = {
                     "enabled": apply_tau,
                     "tau": round(float(tau_star), 4),
@@ -3589,6 +3683,8 @@ def _run_main():
                     "smem_ce": bool(smem_ok),
                     "static_sconv": bool(args.use_static_sconv and _STATIC_SCONV is not None),
                     "uniform_loss": bool(args.uniform_loss),
+                    "head_bias_mode": str(args.head_bias_mode),
+                    "prim_pass_frac": round(prim_toks_seen / float(prim_unique_toks), 4),
                     "conj_stats": conj_stats,
                     "selection": sel_stats,
                     "extra": (extra_pool.summary() if extra_pool is not None else {"mode": "off"}),

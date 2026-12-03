@@ -328,6 +328,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         ctx, h, W_bf16, tgt, w, a_mask, w_mean, w_work, min_denom: float,
         ws: DenseBF16CEWorkspace, g_head_sh, head_works_list, args_stats_out,
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
+        bias=None,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
@@ -347,6 +348,10 @@ class FusedDenseBF16CE(torch.autograd.Function):
         loss = torch.zeros((), device=h.device, dtype=torch.float32)
         a_nll = torch.zeros((), device=h.device, dtype=torch.float32)
 
+        b_dt = bias.detach().to(ws.buf_bf16.dtype) if bias is not None else None
+        need_bgrad = bool(compute_wgrad and bias is not None and bias.requires_grad)
+        gb = torch.zeros(V, device=h.device, dtype=torch.float32) if need_bgrad else None
+
         W_t = W_bf16.t()
         for i in range(0, N, chunk):
             m = min(chunk, N - i)
@@ -356,7 +361,10 @@ class FusedDenseBF16CE(torch.autograd.Function):
             tl_c = ws.ta_losses[:m]
             ct_c = conj_tgt[i:i + m] if (b_conj_val > 0.0 and conj_tgt is not None) else ws.dummy_conj[:m]
 
-            torch.mm(hc, W_t, out=buf_c)
+            if b_dt is not None:
+                torch.addmm(b_dt, hc, W_t, out=buf_c)
+            else:
+                torch.mm(hc, W_t, out=buf_c)
             if kern_info is not None:
                 kern, smem_elems = kern_info
                 kern(
@@ -403,6 +411,8 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 buf_c.copy_(g_f.to(buf_c.dtype))
 
             torch.mm(buf_c, W_bf16, out=gh[i:i + m])
+            if gb is not None:
+                gb.add_(buf_c.float().sum(dim=0))
 
             if compute_wgrad:
                 if ws.use_mm_fp32_out and kern_info is not None:
@@ -435,16 +445,18 @@ class FusedDenseBF16CE(torch.autograd.Function):
         if args_stats_out is not None:
             args_stats_out[0] = a_nll.detach()
             args_stats_out[1] = a_mask.sum().detach()
-        ctx.save_for_backward(gh)
+        ctx.save_for_backward(gh, gb)
         return loss * inv_w
 
     @staticmethod
     def backward(ctx, go):
-        (gh,) = ctx.saved_tensors
+        gh, gb = ctx.saved_tensors
+        gb_out = (gb * go.to(gb.dtype)) if gb is not None else None
         return (
             gh * go.to(gh.dtype),
             None, None, None, None, None, None, None,
             None, None, None, None, None, None, None,
+            gb_out,
         )
 
 

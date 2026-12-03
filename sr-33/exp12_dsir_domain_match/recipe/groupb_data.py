@@ -537,6 +537,69 @@ def compute_args_log_prior(
     return logp.astype(np.float32)
 
 
+def compute_args_lse0_bias(
+    toks: np.ndarray,
+    cats_mmap: np.ndarray,
+    offs: np.ndarray,
+    holdout_set: set,
+    vocab_size: int,
+    eos_id: int,
+    mpt: float = 8.0,
+    repo_keys: list = None,
+    repo_balance: bool = True,
+) -> np.ndarray:
+    """Compute exact `ArgsOnly-LSE0` (`logsumexp(b) == 0`) `<tool_args>` logit prior strictly on non-holdout `--data/train`.
+
+    When `repo_balance=True`, weights each non-holdout session by `1 / sqrt(repo_args_toks)` so large
+    training repos do not dominate the unigram marginal (Menon et al. 2021 ICLR, arXiv:2007.07314;
+    sr-22/exp13 Sqrt-Repo-Balanced ArgsOnly-LSE0). Strictly train-split only; 100% dataset-transfer compliant.
+    """
+    V = int(vocab_size)
+    n_docs = len(offs)
+    elig_docs = [i for i in range(n_docs) if i not in holdout_set]
+    if not elig_docs:
+        return np.zeros(V, dtype=np.float32)
+
+    repo_mass = {}
+    if repo_balance and repo_keys is not None and len(repo_keys) >= n_docs:
+        for d_i in elig_docs:
+            lo, hi = int(offs[d_i, 0]), int(offs[d_i, 1])
+            if hi - lo < 2:
+                continue
+            t_slice = toks[lo:hi]
+            c_slice = cats_mmap[lo:hi]
+            m = ((c_slice[1:] == 6) | (c_slice[1:] == 7)) & (t_slice[:-1] != eos_id) & (t_slice[1:] != eos_id)
+            nm = int(np.count_nonzero(m))
+            if nm > 0:
+                rk = str(repo_keys[d_i] or "")
+                repo_mass[rk] = repo_mass.get(rk, 0.0) + float(nm)
+
+    counts = np.zeros(V, dtype=np.float64)
+    for d_i in elig_docs:
+        lo, hi = int(offs[d_i, 0]), int(offs[d_i, 1])
+        if hi - lo < 2:
+            continue
+        t_slice = toks[lo:hi]
+        c_slice = cats_mmap[lo:hi]
+        m = ((c_slice[1:] == 6) | (c_slice[1:] == 7)) & (t_slice[:-1] != eos_id) & (t_slice[1:] != eos_id)
+        if np.any(m):
+            tgt = np.asarray(t_slice[1:][m], dtype=np.int64)
+            bc = np.bincount(tgt, minlength=V)[:V]
+            w_d = 1.0
+            if repo_balance and repo_mass:
+                rk = str(repo_keys[d_i] or "")
+                w_d = 1.0 / math.sqrt(max(1.0, repo_mass.get(rk, 1.0)))
+            counts += w_d * bc
+
+    tot = float(counts.sum())
+    if tot < 100.0:
+        return np.zeros(V, dtype=np.float32)
+    m_val = max(1e-3, float(mpt))
+    scaled = counts * ((m_val * float(V)) / tot)
+    b = np.log(scaled + 1.0) - math.log((m_val + 1.0) * float(V))
+    return b.astype(np.float32)
+
+
 def _pad_tail_eos(ids: np.ndarray, pos: int, T: int, eos_id: int):
     if pos < T:
         if pos > 0 and ids[pos - 1] != eos_id:
@@ -571,6 +634,8 @@ class ExtraShardPool:
         ctx_warmup: int = 8192,
         canon_lut: np.ndarray = None,
         argdense_k: int = 1,
+        pass_gate_full: float = 0.0,
+        pass_gate_width: float = 0.15,
     ):
         self.mode = str(mode)
         self.rank = int(rank)
@@ -586,12 +651,15 @@ class ExtraShardPool:
         self.ctx_warmup = int(ctx_warmup)
         self.canon_lut = canon_lut
         self.argdense_k = max(1, int(argdense_k))
+        self.pass_gate_full = max(0.0, float(pass_gate_full))
+        self.pass_gate_start = max(0.0, self.pass_gate_full - max(0.01, float(pass_gate_width))) if self.pass_gate_full > 0.0 else 0.0
 
         self._lock = threading.Lock()
         self._seen_keys = set()
         self._shards = {0: [], 1: []}
         self._cur = {0: [0, 0, 0], 1: [0, 0, 0]}
         self._t_frac = 0.0
+        self._prim_pass_frac = 0.0
         self.tot_toks_ready = {0: 0, 1: 0}
         self.tot_docs_ready = {0: 0, 1: 0}
         self.bins_drawn = {0: 0, 1: 0}
@@ -599,6 +667,18 @@ class ExtraShardPool:
 
     def set_t_frac(self, t_frac: float):
         self._t_frac = max(0.0, min(1.0, float(t_frac)))
+
+    def set_prim_pass_frac(self, prim_pass_frac: float):
+        self._prim_pass_frac = max(0.0, float(prim_pass_frac))
+
+    def pass_gate_mult(self) -> float:
+        if self.pass_gate_full <= 0.0:
+            return 1.0
+        if self._prim_pass_frac <= self.pass_gate_start:
+            return 0.0
+        if self._prim_pass_frac >= self.pass_gate_full:
+            return 1.0
+        return (self._prim_pass_frac - self.pass_gate_start) / max(1e-6, self.pass_gate_full - self.pass_gate_start)
 
     def add_shards(self, metas: list) -> int:
         added = 0
@@ -658,6 +738,9 @@ class ExtraShardPool:
     def current_probs(self):
         if self.mode == "off":
             return 0.0, 0.0
+        gate = self.pass_gate_mult()
+        if gate <= 0.0:
+            return 0.0, 0.0
         with self._lock:
             has0 = len(self._shards[0]) > 0
             has1 = len(self._shards[1]) > 0
@@ -665,22 +748,22 @@ class ExtraShardPool:
             return 0.0, 0.0
         tf = self._t_frac
         if self.mode == "naive":
-            return (self.body_p if has0 else 0.0), 0.0
+            return (self.body_p * gate if has0 else 0.0), 0.0
         if self.mode == "tier0_only":
             if not has0:
                 return 0.0, 0.0
             if tf < self.anneal_start:
-                return self.body_p, 0.0
+                return self.body_p * gate, 0.0
             end_f = self.zero_frac if self.cd_t0_end <= 1e-6 else 1.0
             if self.cd_t0_end <= 1e-6 and tf >= end_f:
                 return 0.0, 0.0
             p0_s = self.body_p if self.cd_t0_start < 0.0 else max(0.0, min(0.95, self.cd_t0_start))
             u = min(1.0, (tf - self.anneal_start) / max(1e-6, end_f - self.anneal_start))
-            return max(0.0, min(0.95, p0_s + u * (self.cd_t0_end - p0_s))), 0.0
+            return max(0.0, min(0.95, p0_s + u * (self.cd_t0_end - p0_s))) * gate, 0.0
         if tf < self.anneal_start:
             if has0 and has1:
-                return self.body_p * self.t0_share, self.body_p * (1.0 - self.t0_share)
-            return (self.body_p, 0.0) if has0 else (0.0, self.body_p)
+                return self.body_p * self.t0_share * gate, self.body_p * (1.0 - self.t0_share) * gate
+            return (self.body_p * gate, 0.0) if has0 else (0.0, self.body_p * gate)
         zero_both = (self.cd_t0_end <= 1e-6 and self.cd_t1_end <= 1e-6)
         end_f = self.zero_frac if zero_both else 1.0
         if zero_both and tf >= end_f:
@@ -690,8 +773,8 @@ class ExtraShardPool:
         p1_start = self.body_p * (1.0 - self.t0_share) if has1 else 0.0
         p0_body = (self.body_p * self.t0_share) if (has0 and has1) else (self.body_p if has0 else 0.0)
         p0_start = p0_body if self.cd_t0_start < 0.0 else max(0.0, min(0.95, self.cd_t0_start))
-        p1 = max(0.0, p1_start + u1 * (self.cd_t1_end - p1_start)) if has1 else 0.0
-        p0 = max(0.0, p0_start + u * (self.cd_t0_end - p0_start)) if has0 else 0.0
+        p1 = max(0.0, p1_start + u1 * (self.cd_t1_end - p1_start)) * gate if has1 else 0.0
+        p0 = max(0.0, p0_start + u * (self.cd_t0_end - p0_start)) * gate if has0 else 0.0
         tot = p0 + p1
         if tot > 0.95:
             sc = 0.95 / tot

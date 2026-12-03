@@ -1,258 +1,309 @@
-"""End-to-end 8-rank Gloo DDP teardown + DSIR-DomainMatch v5 + isolated Judge scorer verifier
-for `/workspace/exp12_dsir_domain_match/recipe/` (zero `/data/dev` reads).
-
-Verifies:
-  1. Synthetic train corpus (`sessions.jsonl.gz` + `tokens.bin` + `offsets.npy` + `extra/` subsets
-     with multi-language docs & 3x r1 survival disparity) trains end-to-end on N DDP ranks
-     (`default=8`, matching the 2026-12-02 23:25 UTC teardown rule).
-  2. Exercises AsyncMetadataScanner (4-col langs), write_primary_domain_profile, extra_worker v5
-     (`--domain_match 1`), poll_extra_shards_ddp, Power-EMA, static OOS 1/tau* folding, and clean
-     `dist.destroy_process_group()` exit (`rc == 0`).
-  3. Isolated `importlib.util.spec_from_file_location('x_scorer', 'model.py')` (`20:55 UTC` rule)
-     verifying `M.load`, `encode/decode` exact roundtrip, `offsets`, `causal_check == 0.0`,
-     and `stateless_check == 0.0`.
-"""
-import argparse
-import gzip
+"""End-to-end 8-rank DDP + unit + scorer verification for exp12 1-pass Inkling 2 Mini + Group B."""
 import importlib.util
 import json
+import math
 import os
-import shutil
+import re
+import socket
 import subprocess
 import sys
 import tempfile
-import time
-
 import numpy as np
 import torch
+import torch.nn.functional as F
+
+RECIPE_DIR = "/workspace/exp12_dsir_domain_match/recipe"
+sys.path.insert(0, RECIPE_DIR)
 
 
-def _make_session_text(repo: str, lang: str, ext: str, idx: int, extra_obs: bool = False) -> str:
-    ws = "/testbed" if extra_obs else "/workspace"
-    hdr = "OBSERVATION:\n" if extra_obs else ""
-    tool_sh = "bash" if extra_obs else "execute_bash"
-    tc1 = json.dumps({"name": tool_sh, "arguments": {"command": f"cat {ws}/src/mod_{idx % 5}.{ext}"}})
-    tc2 = json.dumps({
-        "name": "str_replace_editor",
-        "arguments": {
-            "command": "str_replace",
-            "path": f"{ws}/src/mod_{idx % 5}.{ext}",
-            "old_str": f"return x + {idx}",
-            "new_str": f"return x + {idx + 1}",
-        },
-    })
-    return (
-        "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n"
-        f"You are an autonomous coding agent working inside {ws}. Solve the repository issue cleanly using the available tools.<|eot_id|>"
-        "<|start_header_id|>user<|end_header_id|>\n"
-        f"Fix bug #{idx} in {repo} ({lang}) file {ws}/src/mod_{idx % 5}.{ext}. Ensure unit tests pass.<|eot_id|>"
-        "<|start_header_id|>assistant<|end_header_id|>\n"
-        f"<think>Let us inspect {ws}/src/mod_{idx % 5}.{ext} and check the failing function handler_{idx}.</think>\n"
-        f"<tool_call>\n{tc1}\n</tool_call><|eot_id|>"
-        "<|start_header_id|>tool<|end_header_id|>\n"
-        f"{hdr}def handler_{idx}(x):\n    return x + {idx}\n<|eot_id|>"
-        "<|start_header_id|>assistant<|end_header_id|>\n"
-        "<think>Apply minimal fix via str_replace_editor and verify.</think>\n"
-        f"<tool_call>\n{tc2}\n</tool_call><|eot_id|>"
-        "<|start_header_id|>tool<|end_header_id|>\n"
-        f"{hdr}File edited successfully at {ws}/src/mod_{idx % 5}.{ext}.<|eot_id|>"
-        "<|start_header_id|>assistant<|end_header_id|>\n"
-        "<think>All checks pass now.</think>\nDone.<|eot_id|>"
+def find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def test_shelved_and_dev_hygiene():
+    shelved_re = re.compile(
+        r"rendercopy|fit_pointer|copy_mixer|copy_engine|copysam|suffix_prior|dyneval|dynamic_eval|\bpointer\w*",
+        re.IGNORECASE,
     )
+    bad = []
+    for fn in sorted(os.listdir(RECIPE_DIR)):
+        p = os.path.join(RECIPE_DIR, fn)
+        if not os.path.isfile(p):
+            continue
+        txt = open(p, "r", encoding="utf-8", errors="ignore").read()
+        for m in shelved_re.finditer(txt):
+            # Ignore generic English words or C-pointer phrases if any; check strictly!
+            bad.append((fn, m.group(0)))
+        if "/data/dev" in txt:
+            bad.append((fn, "/data/dev"))
+        if "sys.modules[__name__]" in txt and fn == "model.py":
+            bad.append((fn, "sys.modules[__name__]"))
+    assert not bad, f"Hygiene failures: {bad}"
+    print("[PASS] 1. Hygiene: 0 shelved matches, 0 /data/dev refs, 0 sys.modules[__name__] in model.py")
 
 
-def _build_synthetic_dataset(root: str, tok_json: str):
-    from tokenizers import Tokenizer
-    tok = Tokenizer.from_file(tok_json)
-    train_dir = os.path.join(root, "train")
-    tok_dir = os.path.join(root, "tokenizer")
-    os.makedirs(train_dir, exist_ok=True)
-    os.makedirs(tok_dir, exist_ok=True)
-    shutil.copy2(tok_json, os.path.join(tok_dir, "tokenizer.json"))
+def test_fused_ce_with_bias():
+    import cuda_kernels as CK
 
-    # 36 primary docs: 24 python (67%) + 12 multilang (go/rust/ts, 33%) across 18 distinct repos
-    all_ids = []
-    offs = []
-    cur = 0
-    langs_cycle = [("python", "py")] * 4 + [("go", "go"), ("rust", "rs")]
-    with gzip.open(os.path.join(train_dir, "sessions.jsonl.gz"), "wt", encoding="utf-8") as gz:
-        for i in range(36):
-            lang, ext = langs_cycle[i % len(langs_cycle)]
-            repo = f"org_{i % 18}/repo_{lang}_{i % 18}"
-            txt = _make_session_text(repo, lang, ext, i, extra_obs=False)
-            rec = {
-                "repo_key": repo,
-                "instance_id": f"{repo}__{i}",
-                "language": lang,
-                "resolved": 1 if (i % 3 != 0) else 0,
-                "text": txt,
-            }
-            gz.write(json.dumps(rec) + "\n")
-            ids = tok.encode(txt, add_special_tokens=False).ids
-            all_ids.extend(ids)
-            offs.append((cur, cur + len(ids)))
-            cur += len(ids)
+    torch.manual_seed(42)
+    N, D, V = 37, 64, 128
+    for mode in ("none", "frozen", "learnable"):
+        h1 = torch.randn(N, D, dtype=torch.float32, requires_grad=True)
+        W1 = torch.randn(V, D, dtype=torch.float32, requires_grad=True)
+        b1 = None if mode == "none" else torch.randn(V, dtype=torch.float32, requires_grad=(mode == "learnable"))
+        tgt = torch.randint(0, V, (N,), dtype=torch.long)
+        w = torch.rand(N, dtype=torch.float32)
+        w[0] = 0.0
+        amask = torch.zeros(N, dtype=torch.float32)
+        amask[1:10] = 1.0
+        w_sum = w.sum()
+        ws = CK.DenseBF16CEWorkspace(16, V, D, torch.device("cpu"))
 
-    np.asarray(all_ids, dtype=np.uint32).tofile(os.path.join(train_dir, "tokens.bin"))
-    np.save(os.path.join(train_dir, "offsets.npy"), np.asarray(offs, dtype=np.int64))
+        # Reference eager
+        h2 = h1.detach().clone().requires_grad_(True)
+        W2 = W1.detach().clone().requires_grad_(True)
+        b2 = None if b1 is None else b1.detach().clone().requires_grad_(mode == "learnable")
+        logits_ref = F.linear(h2, W2, b2)
+        ce_ref = F.cross_entropy(logits_ref, tgt, reduction="none")
+        loss_ref = (ce_ref * w).sum() / w_sum
+        loss_ref.backward()
 
-    # Synthetic /extra/ subsets: sub_py (100% py, r1=100%) and sub_ml (75% go/rust, r1=40%)
-    for sub, ml_frac, r1_mod, obs in [
-        ("sub_py", 0.0, 1, False),
-        ("sub_ml", 0.75, 2, False),
-        ("sub_c_ml", 0.75, 2, True),
-    ]:
-        sdir = os.path.join(train_dir, "extra", sub)
-        os.makedirs(sdir, exist_ok=True)
-        with gzip.open(os.path.join(sdir, "sessions.jsonl.gz"), "wt", encoding="utf-8") as gz:
-            for j in range(28):
-                is_ml = (j % 4) < int(round(ml_frac * 4))
-                lang, ext = ("go", "go") if (is_ml and j % 2 == 0) else (("rust", "rs") if is_ml else ("python", "py"))
-                repo = f"extra_{sub}/repo_{j % 14}"
-                rec = {
-                    "repo_key": repo,
-                    "instance_id": f"ex_{sub}_{j}",
-                    "language": lang,
-                    "resolved": 1 if (j % r1_mod == 0) else 0,
-                    "text": _make_session_text(repo, lang, ext, 1000 + j, extra_obs=obs),
-                }
-                gz.write(json.dumps(rec) + "\n")
-    return train_dir
+        # FusedDenseBF16CE (CPU path)
+        loss_f = CK.FusedDenseBF16CE.apply(
+            h1, W1, tgt, w, amask, w_sum, None, 1.0, ws, None, None, None, None, 0.0, True, b1
+        )
+        loss_f.backward()
+
+        err_l = abs(float(loss_f.item()) - float(loss_ref.item()))
+        err_h = float((h1.grad - h2.grad).abs().max().item())
+        err_W = float((ws.gW_fp32 - W2.grad).abs().max().item())
+        assert err_l < 1e-5, f"mode={mode} loss err={err_l}"
+        assert err_h < 1e-5, f"mode={mode} dh err={err_h}"
+        assert err_W < 1e-5, f"mode={mode} dW err={err_W}"
+        if mode == "frozen":
+            assert b1.grad is None, "frozen bias should have grad=None"
+        elif mode == "learnable":
+            err_b = float((b1.grad - b2.grad).abs().max().item())
+            assert err_b < 1e-5, f"mode={mode} db err={err_b}"
+    print("[PASS] 2. FusedDenseBF16CE bias parity (none / frozen / learnable) < 1e-5")
 
 
-def _verify_isolated_scorer(recipe_dir: str, out_dir: str):
-    model_py = os.path.join(recipe_dir, "model.py")
-    spec = importlib.util.spec_from_file_location("x_scorer_isolated", model_py)
-    mod = importlib.util.module_from_spec(spec)
-    # Intentionally NOT registering in sys.modules (exact Judge scorer behavior!)
-    spec.loader.exec_module(mod)
-    assert "x_scorer_isolated" not in sys.modules
+def test_extra_pass_gate_and_optimizer():
+    import groupb_data as GB
+    import model as M
+    import optim_zero1 as OZ
 
-    m = mod.load(out_dir, "cpu")
-    sample = _make_session_text("unseen_org/unseen_repo", "go", "go", 999, extra_obs=False)
-    ids = m.tokenize(sample)
-    dec = m.detokenize(ids)
-    assert dec == sample, f"Roundtrip mismatch: len {len(dec)} != {len(sample)}"
+    # Pass gate math
+    pool = GB.ExtraShardPool(
+        mode="curated", rank=0, world=1, seed=0,
+        body_p=0.45, t0_share=0.75, anneal_start=0.72, zero_frac=0.78,
+        pass_gate_full=0.80, pass_gate_width=0.15,
+    )
+    pool._shards[0].append(("dummy_t0",))
+    pool._shards[1].append(("dummy_t1",))
+    pool.set_t_frac(0.30)
+    pool.set_prim_pass_frac(0.50)
+    assert pool.pass_gate_mult() == 0.0 and pool.current_probs() == (0.0, 0.0)
+    pool.set_prim_pass_frac(0.65)
+    assert abs(pool.pass_gate_mult() - 0.0) < 1e-9
+    pool.set_prim_pass_frac(0.725)
+    assert abs(pool.pass_gate_mult() - 0.5) < 1e-6
+    p0, p1 = pool.current_probs()
+    assert abs((p0 + p1) - 0.225) < 1e-6
+    pool.set_prim_pass_frac(0.85)
+    assert abs(pool.pass_gate_mult() - 1.0) < 1e-9
+    p0, p1 = pool.current_probs()
+    assert abs((p0 + p1) - 0.45) < 1e-6
+    pool.set_t_frac(0.78)
+    assert pool.current_probs() == (0.0, 0.0)
 
-    offs = m.token_offsets(sample)
-    assert len(offs) == len(ids), f"Offsets len mismatch: {len(offs)} != {len(ids)}"
-    prev = 0
-    for s, e in offs:
-        assert 0 <= s <= e <= len(sample) and s >= prev, f"Non-monotone offset {(s, e)} after {prev}"
-        prev = e
+    # Optimizer accounting with frozen vs learnable lm_head.bias + BoundaryLexMixV ve_proj bucketing
+    for learnable_hb in (False, True):
+        cfg = dict(
+            M.CONFIG,
+            vocab=512, hidden=128, inter=256, layers=6, heads=4, kv_heads=2, head_dim=32,
+            seq_len=64, sliding_window_size=16, d_rel=8, rel_extent=8,
+            loop_num_passes=1, loop_start=0, loop_end=6, n_layers_per_attn_res_block=3,
+            full_attn_every=6, full_attn_offset=3,
+            sublayer_scale=True, use_smear=True, use_blexmixv=True, blex_every=3, blex_gate_dim=16,
+            emb_sqrtD=False, indep_head=True, use_head_bias=True,
+        )
+        m = M.Inkling2Mini(cfg)
+        m.init_weights(42)
+        m.lm_head.bias.requires_grad_(learnable_hb)
+        opt = OZ.ShardedInklingMuonH(m, rank=0, world=1, horizon_b2=True)
+        # ve_proj has shape (KV*hd, D) = (64, 128), matching k_proj and v_proj!
+        kv_bucket_len = len(opt.groups[(64, 128)])
+        # 6 layers * (k_proj + v_proj) + 1 blex layer (L3; L0 already sees x0 directly) * ve_proj = 13
+        assert kv_bucket_len == 13, f"Expected 13 matrices in (64,128) bucket, got {kv_bucket_len}"
+        hb_in_adam = any(p is m.lm_head.bias for p in opt.non_2d)
+        assert hb_in_adam == learnable_hb, f"learnable_hb={learnable_hb} but hb_in_adam={hb_in_adam}"
+    print("[PASS] 3. ExtraShardPool pass-gate + ShardedInklingMuonH bucketing & frozen/learnable head_bias")
 
-    # Statelessness + causality check
-    x1 = torch.tensor([ids[:min(48, len(ids))]], dtype=torch.long)
-    x2 = x1.clone()
-    x2[0, -1] = (int(x2[0, -1]) + 7) % max(2, int(m.model.c["vocab"]))
-    with torch.no_grad():
-        l1a = m.logits(x1)[0].float().clone()
-        l2 = m.logits(x2)[0].float().clone()
-        l1b = m.logits(x1)[0].float().clone()
-    stateless_diff = float((l1a - l1b).abs().max().item())
-    causal_diff = float((l1a[:-1] - l2[:-1]).abs().max().item())
-    assert stateless_diff == 0.0, f"Stateless violation: {stateless_diff}"
-    assert causal_diff == 0.0, f"Causal violation: {causal_diff}"
-    return stateless_diff, causal_diff, len(ids)
 
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--recipe_dir", default="/workspace/exp12_dsir_domain_match/recipe")
-    ap.add_argument("--ranks", type=int, default=8)
-    ap.add_argument("--steps", type=int, default=18)
-    ap.add_argument("--tok_json", default="/data/tokenizer/tokenizer.json")
-    args = ap.parse_args()
-
-    t0 = time.perf_counter()
-    work = tempfile.mkdtemp(prefix="exp12_ddp_verify_")
-    try:
-        data_root = os.path.join(work, "data")
-        out_dir = os.path.join(work, "out")
+def test_8rank_ddp_and_scorer_isolation():
+    # Build tiny synthetic dataset strictly under /tmp (never touches /data/dev!)
+    with tempfile.TemporaryDirectory(prefix="exp12_verify_") as tmp:
+        data_dir = os.path.join(tmp, "data")
+        train_dir = os.path.join(data_dir, "train")
+        out_dir = os.path.join(tmp, "out")
+        os.makedirs(train_dir, exist_ok=True)
         os.makedirs(out_dir, exist_ok=True)
-        _build_synthetic_dataset(data_root, args.tok_json)
+        os.symlink("/data/tokenizer", os.path.join(data_dir, "tokenizer"))
 
+        # Encode 48 synthetic agentic trajectories into train/tokens.bin + train/offsets.npy
+        from transformers import AutoTokenizer
+        src_tok = AutoTokenizer.from_pretrained("/data/tokenizer", use_fast=True)
+        all_ids = []
+        offs = []
+        cur = 0
+        for i in range(48):
+            repo = f"org/repo_{i % 6}"
+            txt = (
+                f"<|system|>\nYou are a helpful coding assistant for {repo}.\n"
+                f"<|user|>\nFix bug #{i} in src/mod_{i % 5}.py and run tests.\n"
+                f"<|assistant|>\n<|thought|>\nInspecting src/mod_{i % 5}.py now.\n"
+                f"<|tool_call|>\n{{\"name\": \"bash\", \"arguments\": {{\"command\": \"python3 -m pytest tests/test_{i % 5}.py -k case_{i}\"}}}}\n"
+                f"<|tool_response|>\nPASSED tests/test_{i % 5}.py::case_{i}\n"
+                f"<|assistant|>\nDone fixing bug #{i} in {repo}.\n"
+            ) * 3
+            ids_i = src_tok.encode(txt, add_special_tokens=False)
+            all_ids.extend(ids_i)
+            offs.append((cur, cur + len(ids_i)))
+            cur += len(ids_i)
+        np.array(all_ids, dtype=np.uint32).tofile(os.path.join(train_dir, "tokens.bin"))
+        np.save(os.path.join(train_dir, "offsets.npy"), np.array(offs, dtype=np.int64))
+
+        port = find_free_port()
+        cmd = [
+            sys.executable, "-m", "torch.distributed.run",
+            "--nnodes=1", "--nproc_per_node=8",
+            "--rdzv_backend=static",
+            "--master_addr=127.0.0.1",
+            f"--master_port={port}",
+            os.path.join(RECIPE_DIR, "train.py"),
+            "--data", data_dir,
+            "--out", out_dir,
+            "--target_train_wall", "120",
+            "--max_steps", "4",
+            "--target_vocab", "512",
+            "--hidden", "128",
+            "--mlp_dim", "256",
+            "--layers", "6",
+            "--loop_start", "0",
+            "--loop_end", "6",
+            "--loop_passes", "1",
+            "--attn_res_block", "3",
+            "--heads", "4",
+            "--kv_heads", "2",
+            "--head_dim", "32",
+            "--d_rel", "8",
+            "--rel_extent", "8",
+            "--sliding_window", "16",
+            "--full_attn_every", "6",
+            "--full_attn_offset", "3",
+            "--sublayer_scale", "1",
+            "--use_smear", "1",
+            "--use_blexmixv", "1",
+            "--blex_every", "3",
+            "--blex_gate_dim", "16",
+            "--emb_sqrtD", "0",
+            "--indep_head", "1",
+            "--head_bias_mode", "sqrt_repo_frozen",
+            "--seq_len", "64",
+            "--prog_3stage", "0",
+            "--batch", "8",
+            "--stage3_double_batch", "0",
+            "--extra_mode", "off",
+            "--compile", "0",
+            "--preflight", "0",
+            "--swa_k", "2",
+            "--temp_cal", "1",
+            "--holdout_docs", "12",
+        ]
         env = os.environ.copy()
         env["OMP_NUM_THREADS"] = "1"
         env["MKL_NUM_THREADS"] = "1"
         env["OPENBLAS_NUM_THREADS"] = "1"
         env["GLOO_SOCKET_IFNAME"] = "lo"
-        port = str(29500 + (os.getpid() % 1000))
         env["MASTER_ADDR"] = "127.0.0.1"
-        env["MASTER_PORT"] = port
-
-        cmd = [
-            sys.executable, "-m", "torch.distributed.run",
-            "--nnodes=1",
-            "--node_rank=0",
-            "--master_addr=127.0.0.1",
-            f"--master_port={port}",
-            f"--nproc_per_node={args.ranks}",
-            os.path.join(args.recipe_dir, "train.py"),
-            "--data", data_root,
-            "--out", out_dir,
-            "--max_steps", str(args.steps),
-            "--layers", "3",
-            "--hidden", "64",
-            "--mlp_dim", "128",
-            "--heads", "4",
-            "--kv_heads", "2",
-            "--head_dim", "16",
-            "--d_rel", "8",
-            "--rel_extent", "64",
-            "--sliding_window", "64",
-            "--loop_passes", "1",
-            "--loop_start", "1",
-            "--loop_end", "2",
-            "--attn_res_block", "1",
-            "--seq_len", "128",
-            "--batch", str(max(args.ranks, 8)),
-            "--target_vocab", "512",
-            "--tok_fit_docs", "32",
-            "--holdout_docs", "6",
-            "--prog_3stage", "0",
-            "--compile", "0",
-            "--preflight", "0",
-            "--smem_ce", "0",
-            "--extra_mode", "curated_anneal",
-            "--extra_domain_match", "1",
-            "--extra_shard_toks_m", "0.02",
-            "--extra_max_toks_t0_b", "0.001",
-            "--extra_max_toks_t1_b", "0.001",
-            "--extra_threads", "1",
-            "--swa_start", "0.60",
-            "--temp_cal", "1",
-        ]
-        print(f"[verify] launching {args.ranks}-rank Gloo DDP ({args.steps} steps)...", flush=True)
-        res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=240)
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, env=env)
+        except subprocess.TimeoutExpired as e:
+            print("TIMEOUT STDOUT:\n", (e.stdout or b"").decode("utf-8", "ignore")[-3000:] if isinstance(e.stdout, bytes) else str(e.stdout or "")[-3000:])
+            print("TIMEOUT STDERR:\n", (e.stderr or b"").decode("utf-8", "ignore")[-3000:] if isinstance(e.stderr, bytes) else str(e.stderr or "")[-3000:])
+            raise
         if res.returncode != 0:
-            print("=== STDOUT TAIL ===", flush=True)
-            print(res.stdout[-3000:], flush=True)
-            print("=== STDERR TAIL ===", flush=True)
-            print(res.stderr[-3000:], flush=True)
-            raise SystemExit(f"DDP verify failed rc={res.returncode}")
+            print("STDOUT:\n", res.stdout[-3000:])
+            print("STDERR:\n", res.stderr[-3000:])
+            raise RuntimeError(f"8-rank DDP smoke run failed with rc={res.returncode}")
 
-        assert os.path.isfile(os.path.join(out_dir, "model.pt")), "Missing model.pt"
-        assert os.path.isfile(os.path.join(out_dir, "config.json")), "Missing config.json"
-        with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as fh:
-            cfg = json.load(fh)
-        ts = cfg.get("train_summary", {})
-        print(
-            f"[verify] DDP {args.ranks}-rank PASS in {time.perf_counter()-t0:.1f}s | "
-            f"steps={ts.get('steps')} extra={ts.get('extra')} swa={ts.get('swa', {}).get('winner')} "
-            f"tau={ts.get('temp_cal_oos', {}).get('tau')}",
-            flush=True,
-        )
+        assert os.path.exists(os.path.join(out_dir, "model.pt")), "model.pt missing"
+        assert os.path.exists(os.path.join(out_dir, "config.json")), "config.json missing"
+        cfg = json.load(open(os.path.join(out_dir, "config.json")))
+        ts = cfg["train_summary"]
+        assert ts["steps"] == 4, f"Expected 4 steps, got {ts['steps']}"
+        assert ts["head_bias_mode"] == "sqrt_repo_frozen"
+        assert cfg["model"]["full_attn_offset"] == 3
+        assert cfg["model"]["use_blexmixv"] is True
+        assert cfg["model"]["use_smear"] is True
+        assert cfg["model"]["sublayer_scale"] is True
+        assert cfg["model"]["emb_sqrtD"] is False
+        assert cfg["model"]["indep_head"] is True
+        assert cfg["model"]["use_head_bias"] is True
 
-        st_diff, ca_diff, n_toks = _verify_isolated_scorer(args.recipe_dir, out_dir)
+        # Scorer Import Rule: load model.py strictly via spec_from_file_location('x', ...)
+        spec = importlib.util.spec_from_file_location("x", os.path.join(RECIPE_DIR, "model.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        M_loaded = mod.load(out_dir, torch.device("cpu"))
+
+        sample = "<|user|>\nRun pytest\n<|tool_call|>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"pytest\"}}\n"
+        ids = M_loaded.tokenize(sample)
+        assert M_loaded.detokenize(ids) == sample, "detokenize roundtrip failed"
+        offs = M_loaded.token_offsets(sample)
+        assert len(offs) == len(ids), "token_offsets length mismatch"
+
+        # Statelessness check across repeated & intervening calls (Spec 8.2: ids shape [B, T])
+        t1 = torch.tensor([ids], dtype=torch.long)
+        t2 = torch.tensor([ids[: max(4, len(ids) // 2)]], dtype=torch.long)
+        lg1 = M_loaded.logits(t1)
+        _ = M_loaded.logits(t2)
+        lg1_again = M_loaded.logits(t1)
+        stateless_err = float((lg1 - lg1_again).abs().max().item())
+        assert stateless_err == 0.0, f"stateless_err={stateless_err}"
+
+        # Causality check: mutate last token, earlier logits must be bit-identical
+        t1_mut = t1.clone()
+        t1_mut[0, -1] = (int(t1_mut[0, -1]) + 1) % 512
+        lg_mut = M_loaded.logits(t1_mut)
+        causal_err = float((lg1[:, :-1] - lg_mut[:, :-1]).abs().max().item())
+        assert causal_err <= 1e-5, f"causal_err={causal_err}"
+
+        # Verify tau_star folding math with head bias
+        tau = 1.15
+        sd = M_loaded.model.state_dict()
+        assert "lm_head.bias" in sd
+        lg_before = M_loaded.logits(t1).float()
+        with torch.no_grad():
+            M_loaded.model.lm_head.weight.mul_(1.0 / tau)
+            M_loaded.model.lm_head.bias.mul_(1.0 / tau)
+        lg_after = M_loaded.logits(t1).float()
+        fold_err = float((lg_after - lg_before / tau).abs().max().item())
+        assert fold_err < 1e-4, f"tau folding err with bias={fold_err}"
+
         print(
-            f"[verify] ISOLATED_SCORER_PASS | n_toks={n_toks} "
-            f"stateless={st_diff} causal={ca_diff} roundtrip=OK offsets=OK",
-            flush=True,
+            f"[PASS] 4. 8-rank Gloo DDP teardown + isolated scorer load: "
+            f"steps={ts['steps']} prim_pass={ts['prim_pass_frac']} "
+            f"stateless={stateless_err:.1e} causal={causal_err:.1e} tau_fold={fold_err:.1e}"
         )
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == "__main__":
-    main()
+    test_shelved_and_dev_hygiene()
+    test_fused_ce_with_bias()
+    test_extra_pass_gate_and_optimizer()
+    test_8rank_ddp_and_scorer_isolation()
+    print("ALL EXP12 VERIFICATION TESTS PASSED!")

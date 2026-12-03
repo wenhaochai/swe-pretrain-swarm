@@ -151,8 +151,10 @@ class ShardedInklingMuonH:
             else torch.float32
         )
 
-        # Collect all 2D matrices inside `model.layers` in deterministic module order; transpose tall `r > c` into `(c, r)`
-        self.muon_params = [p for blk in model.layers for _, p in blk.named_parameters() if p.ndim == 2]
+        # Collect all trainable 2D matrices inside `model.layers` in deterministic module order; transpose tall `r > c` into `(c, r)`
+        self.muon_params = [
+            p for blk in model.layers for _, p in blk.named_parameters() if p.ndim == 2 and p.requires_grad
+        ]
         self.is_transposed = [bool(p.shape[0] > p.shape[1]) for p in self.muon_params]
 
         self.groups = {}
@@ -239,9 +241,9 @@ class ShardedInklingMuonH:
         self._sched_cpu = torch.zeros(8, dtype=torch.float32, pin_memory=pin_sched)
         self._sched_gpu = torch.zeros(8, dtype=torch.float32, device=dev)
 
-        # Embed + all non-2D trunk parameters (1D norms/L2-clip scales + 1D/3D AttnRes/message queries + 3D short-conv taps)
+        # Embed + all trainable non-2D trunk parameters (1D norms/L2-clip scales + 1D/3D AttnRes/message queries + 3D short-conv taps + optional learnable lm_head.bias)
         self.emb = model.embed.weight
-        self.non_2d = [p for p in model.parameters() if p.ndim != 2]
+        self.non_2d = [p for p in model.parameters() if p.ndim != 2 and p.requires_grad]
         if self.emb_wd > 0.0:
             self._adam_groups_spec = [
                 {"params": [self.emb], "lr": 0.0, "lr_scale": 1.0, "weight_decay": self.emb_wd},
@@ -266,7 +268,7 @@ class ShardedInklingMuonH:
         emb_n = self.emb.numel()
         self._adam_clip_slices = [self.adam_flat_buf[:emb_n], self.adam_flat_buf[emb_n:]]
 
-        n_all = sum(p.numel() for p in model.parameters())
+        n_all = sum(p.numel() for p in model.parameters() if p.requires_grad)
         assert sum(p.numel() for p in self.muon_params + [self.head] + self.adam_params) == n_all, (
             "Parameter accounting mismatch in ShardedInklingMuonH!"
         )
