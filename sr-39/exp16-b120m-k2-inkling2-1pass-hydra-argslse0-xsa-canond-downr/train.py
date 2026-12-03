@@ -106,9 +106,9 @@ def parse():
     ap.add_argument("--window_pattern", type=str, default="SSSL")
     ap.add_argument("--window_schedule", type=str, default="1024,2048,4096,2048,8192,-1")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
-    ap.add_argument("--layers", type=int, default=24)
+    ap.add_argument("--layers", type=int, default=18)
     ap.add_argument("--hidden", type=int, default=1024)
-    ap.add_argument("--mlp_dim", type=int, default=2560)
+    ap.add_argument("--mlp_dim", type=int, default=2688)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=4)
     ap.add_argument("--gate_groups", type=int, default=2)
@@ -118,15 +118,17 @@ def parse():
     ap.add_argument("--m0_arch", type=str, default="inkling2_mini")
     ap.add_argument("--m0_loop_passes", type=int, default=1)
     ap.add_argument("--m0_loop_start", type=int, default=3)
-    ap.add_argument("--m0_loop_end", type=int, default=21)
-    ap.add_argument("--m0_attn_res_block", type=int, default=6)
+    ap.add_argument("--m0_loop_end", type=int, default=15)
+    ap.add_argument("--m0_attn_res_block", type=int, default=3)
+    ap.add_argument("--full_attn_offset", type=int, default=3)
+    ap.add_argument("--ar_reset_boundary", type=int, default=1)
     ap.add_argument("--sublayer_scale", type=int, default=1)
     ap.add_argument("--attn_out_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_out_scale_init", type=float, default=0.5)
     ap.add_argument("--mlp_down_radius_scale", type=float, default=0.40824829)
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--use_smear", type=int, default=1)
-    ap.add_argument("--lexmix_mode", type=str, default="boundary8")
+    ap.add_argument("--lexmix_mode", type=str, default="none")
     ap.add_argument("--ve_mode", type=str, default="none")
     # exp16 Group B + NextTransformer extensions (zero-overhead fixed RepoSqrt ArgsOnly-LSE0 head_bias + Canonical-Surface Hydra depth memory)
     ap.add_argument("--use_head_bias", type=int, default=1)
@@ -169,7 +171,7 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.78)
+    ap.add_argument("--wsd_decay", type=float, default=0.22)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
@@ -178,6 +180,8 @@ def parse():
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD (pure fraction, zero split-fitted constants)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--argdense_mode", type=str, default="prop", choices=["off", "bestk", "prop"])
+    ap.add_argument("--argdense_alpha", type=float, default=0.15)
     ap.add_argument("--argdense_k", type=int, default=3)
     ap.add_argument("--argdense_block", type=int, default=256)
     ap.add_argument("--exact_part_tile", type=int, default=0)
@@ -295,12 +299,12 @@ def parse():
     ap.add_argument("--m1_loop_passes", type=int, default=1)
     ap.add_argument("--m1_loop_start", type=int, default=3)
     ap.add_argument("--m1_loop_end", type=int, default=15)
-    ap.add_argument("--m1_attn_res_block", type=int, default=6)
+    ap.add_argument("--m1_attn_res_block", type=int, default=3)
     ap.add_argument("--m1_window_schedule", type=str, default="1024,4096,-1,2048,8192,-1")
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.50)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=6840.0)
+    ap.add_argument("--target_train_wall", type=float, default=8250.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -2259,8 +2263,10 @@ def build_eval_aligned_bins(
     arg_block_prefix: np.ndarray = None,
     arg_block_size: int = 256,
     argdense_k: int = 1,
+    argdense_mode: str = "bestk",
+    argdense_alpha: float = 0.15,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (with optional O(1) argdense_k) or Exact-Partition Tiling."""
+    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (with O(W) exact proportional arg-dense `prop` or O(1) `bestk` sampling) or Exact-Partition Tiling."""
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
@@ -2282,7 +2288,42 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            if int(argdense_k) > 1 and arg_block_prefix is not None and n_win > 1:
+            if argdense_mode == "prop" and arg_block_prefix is not None and n_win > 1:
+                # Exact proportional arg-dense window sampling p(w) ~ n_args(w) + alpha * mean(n_args)
+                # with deterministic Golden-Ratio QMC per-epoch phase (identical across all DDP ranks).
+                blk_sz = max(1, int(arg_block_size))
+                pf_max = len(arg_block_prefix) - 1
+                cnts = []
+                tot_c = 0
+                for wi in range(n_win):
+                    if wi == 0:
+                        glo, ghi, sf_i = slo, slo + T, 0
+                    elif wi == n_win - 1:
+                        glo, ghi, sf_i = shi - T, shi, warm
+                    else:
+                        glo = slo + wi * S
+                        ghi, sf_i = glo + T, warm
+                    b0 = min(pf_max, max(0, (glo + sf_i) // blk_sz))
+                    b1 = min(pf_max, max(b0, (ghi + blk_sz - 1) // blk_sz))
+                    c_i = int(arg_block_prefix[b1] - arg_block_prefix[b0])
+                    cnts.append(c_i)
+                    tot_c += c_i
+                u_int = ((hv * 2654435761 + int(epoch) * 1327217885) & 0x7FFFFFFF)
+                if tot_c <= 0:
+                    w = u_int % n_win
+                else:
+                    mean_c = tot_c / float(n_win)
+                    floor_w = float(argdense_alpha) * mean_c
+                    tot_w = float(tot_c) + float(n_win) * floor_w
+                    u_target = (u_int / 2147483648.0) * tot_w
+                    acc = 0.0
+                    w = n_win - 1
+                    for wi, c_i in enumerate(cnts):
+                        acc += float(c_i) + floor_w
+                        if acc >= u_target:
+                            w = wi
+                            break
+            elif argdense_mode == "bestk" and int(argdense_k) > 1 and arg_block_prefix is not None and n_win > 1:
                 k_eff = min(int(argdense_k), n_win)
                 blk_sz = max(1, int(arg_block_size))
                 pf_max = len(arg_block_prefix) - 1
@@ -2422,6 +2463,8 @@ def pack_epoch_sharded_bins(
     arg_block_prefix: np.ndarray = None,
     arg_block_size: int = 256,
     argdense_k: int = 1,
+    argdense_mode: str = "bestk",
+    argdense_alpha: float = 0.15,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -2436,6 +2479,8 @@ def pack_epoch_sharded_bins(
                 arg_block_prefix=arg_block_prefix,
                 arg_block_size=arg_block_size,
                 argdense_k=argdense_k,
+                argdense_mode=argdense_mode,
+                argdense_alpha=argdense_alpha,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -2450,6 +2495,8 @@ def pack_epoch_sharded_bins(
                         arg_block_prefix=arg_block_prefix,
                         arg_block_size=arg_block_size,
                         argdense_k=argdense_k,
+                        argdense_mode=argdense_mode,
+                        argdense_alpha=argdense_alpha,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -3439,12 +3486,14 @@ def _run_main():
             print(f"[group_b] {groupb_stats}", flush=True)
 
         arg_block_prefix = None
-        if int(args.argdense_k) > 1 and bool(args.one_win_per_sess) and not bool(args.exact_part_tile):
+        _need_arg_pf = (str(args.argdense_mode) == "prop") or (str(args.argdense_mode) == "bestk" and int(args.argdense_k) > 1)
+        if _need_arg_pf and bool(args.one_win_per_sess) and not bool(args.exact_part_tile):
             t_abp = time.perf_counter()
             arg_block_prefix = build_arg_block_prefix(cats_mmap, block=int(args.argdense_block))
             if rank == 0:
                 print(
                     f"[group_b] arg_block_prefix built ({time.perf_counter() - t_abp:.2f}s, "
+                    f"mode={str(args.argdense_mode)}, alpha={float(args.argdense_alpha):.2f}, "
                     f"blk={int(args.argdense_block)}, k={int(args.argdense_k)}, "
                     f"arg_toks={int(arg_block_prefix[-1]):,})",
                     flush=True,
@@ -3930,6 +3979,8 @@ def _run_main():
                     arg_block_prefix=arg_block_prefix,
                     arg_block_size=int(args.argdense_block),
                     argdense_k=int(args.argdense_k),
+                    argdense_mode=str(args.argdense_mode),
+                    argdense_alpha=float(args.argdense_alpha),
                 )
 
             epoch_cache = {}
@@ -3957,6 +4008,8 @@ def _run_main():
                     loop_start=int(spec.get("loop_start", 3)),
                     loop_end=int(spec.get("loop_end", m_layers - 3)),
                     n_layers_per_attn_res_block=int(spec.get("n_layers_per_attn_res_block", 3)),
+                    full_attn_offset=int(args.full_attn_offset),
+                    ar_reset_boundary=bool(args.ar_reset_boundary),
                     sublayer_scale=bool(args.sublayer_scale),
                     attn_out_scale_init=float(args.attn_out_scale_init),
                     mlp_out_scale_init=float(args.mlp_out_scale_init),

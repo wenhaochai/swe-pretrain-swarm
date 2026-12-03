@@ -85,6 +85,8 @@ INKLING_CONFIG = dict(
     use_fourier_fa3=False,
     fourier_near=64,
     fourier_nfreq=32,
+    full_attn_offset=5,
+    ar_reset_boundary=True,
 )
 
 
@@ -566,9 +568,11 @@ class Block(nn.Module):
         D, H, KV, hd, I = c["hidden"], c["heads"], c["kv_heads"], c["head_dim"], c["inter"]
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         self.layer_idx = layer_idx
-        self.is_sliding = ((layer_idx + 1) % 6 != 0)
+        self.full_attn_offset = int(c.get("full_attn_offset", 5)) % 6
+        self.is_sliding = ((layer_idx % 6) != self.full_attn_offset)
         self.is_loop_layer = (c["loop_num_passes"] > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
+        self.ar_reset_boundary = bool(c.get("ar_reset_boundary", True))
         self.use_sublayer_scale = bool(c.get("sublayer_scale", True))
         self.use_q_sconv = bool(c.get("use_q_sconv", False))
         self.use_canon_d = bool(c.get("use_canon_d", False))
@@ -838,7 +842,7 @@ def _block_post(blk: Block, attn_out, q_in, block_residual, normed_blocks: list,
     if blk.is_block_boundary:
         normed_br = unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
         mlp_blocks = [*normed_blocks, normed_br]
-        residual = a_f32
+        residual = a_f32 if blk.ar_reset_boundary else (block_residual.float() + a_f32)
     else:
         normed_br = None
         mlp_blocks = normed_blocks
@@ -995,17 +999,18 @@ class Inkling2Mini(nn.Module):
                     self.post_ve_map[li] = nxt
                     nxt += 1
         elif self.lexmix_mode == "full4":
+            _fa_off = int(self.c.get("full_attn_offset", 5)) % 6
             for l in range(ls):
-                if (l + 1) % 6 == 0:
+                if (l % 6) == _fa_off:
                     self.pre_ve_map[l] = nxt
                     nxt += 1
             for p in range(np_):
                 for li in range(num_loop):
-                    if (ls + li + 1) % 6 == 0:
+                    if ((ls + li) % 6) == _fa_off:
                         self.core_ve_map[p][li] = nxt
                         nxt += 1
             for li in range(L - le):
-                if (le + li + 1) % 6 == 0:
+                if ((le + li) % 6) == _fa_off:
                     self.post_ve_map[li] = nxt
                     nxt += 1
         elif self.lexmix_mode not in ("none", "", "off", "0"):
