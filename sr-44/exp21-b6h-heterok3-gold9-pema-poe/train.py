@@ -252,7 +252,9 @@ def parse():
     ap.add_argument("--cal_head_temp", type=int, default=1)
     ap.add_argument("--cal_post_pmi", type=int, default=1)
     ap.add_argument("--holdout_docs", type=int, default=96)
-    ap.add_argument("--post_reserve_s", type=float, default=85.0)
+    ap.add_argument("--post_reserve_s", type=float, default=95.0)
+    ap.add_argument("--use_id_inv_tau", type=int, default=1)
+    ap.add_argument("--cal_rcap", type=float, default=8.0)
     ap.add_argument("--ensemble", type=int, default=3)
     ap.add_argument("--m1_layers", type=int, default=16)
     ap.add_argument("--m1_hidden", type=int, default=0)
@@ -4568,12 +4570,14 @@ def _run_main():
         for spec in member_specs:
             member_results.append(train_one_member(spec))
 
-        # Optional pure-static shared-tokenizer ensemble weight calibration
+        # Optional pure-static Dual-Stage A3_rcap8_refit id_inv_tau + ensemble calibration
         ens_weights = [1.0 / n_ens] * n_ens
         ens_temps = [1.0] * n_ens
         ens_info = {"enabled": False}
+        ens_id_inv_taus = [None] * n_ens
+        post_id_inv_tau = None
 
-        if n_ens >= 2 and bool(val_doc_ids):
+        if bool(val_doc_ids) and (n_ens >= 2 or int(getattr(args, "use_id_inv_tau", 1)) != 0):
             if rank == 0:
                 print(f"[post] loading pure-static runner for ens={n_ens} (wall={time.perf_counter()-t_wall0:.1f}s)...", flush=True)
             models_inf = []
@@ -4589,9 +4593,12 @@ def _run_main():
                 ens_weights=ens_weights,
                 ens_temps=ens_temps,
             )
-            ens_weights, ens_temps, ens_info = EU.calibrate_ensemble_weights(
+            ens_weights, ens_temps, ens_info, ens_id_inv_taus, post_id_inv_tau = EU.calibrate_ensemble_weights(
                 runner, ctok, toks, cats_mmap, offs, val_doc_ids,
                 rank=rank, world=world, smoke_mode=smoke_mode,
+                repo_ids=repo_ids,
+                use_id_inv_tau=bool(int(getattr(args, "use_id_inv_tau", 1))),
+                rcap=float(getattr(args, "cal_rcap", 8.0)),
             )
             del runner, models_inf
             if device.type == "cuda":
@@ -4676,18 +4683,32 @@ def _run_main():
                 },
             }
             if n_ens >= 2:
+                ens_members_cfg = []
+                for m_i, mr in enumerate(member_results):
+                    mc = {
+                        "model": mr["model"],
+                        "weights_file": mr["weights_file"],
+                    }
+                    g_m = ens_id_inv_taus[m_i] if m_i < len(ens_id_inv_taus) else None
+                    if g_m is not None:
+                        it_fname = f"member_{m_i}_id_inv_tau.pt"
+                        torch.save(g_m.detach().float().cpu(), os.path.join(args.out, it_fname))
+                        mc["id_inv_tau_file"] = it_fname
+                    ens_members_cfg.append(mc)
                 cfg_out["ensemble"] = {
                     "weights": [float(w) for w in ens_weights],
                     "temps": [float(t) for t in ens_temps],
                     "beta_geo": float(ens_info.get("beta_geo", 0.0)),
-                    "members": [
-                        {
-                            "model": mr["model"],
-                            "weights_file": mr["weights_file"],
-                        }
-                        for mr in member_results
-                    ],
+                    "members": ens_members_cfg,
                 }
+                if post_id_inv_tau is not None:
+                    pit_fname = "ens_id_inv_tau.pt"
+                    torch.save(post_id_inv_tau.detach().float().cpu(), os.path.join(args.out, pit_fname))
+                    cfg_out["ensemble"]["ens_id_inv_tau_file"] = pit_fname
+            elif ens_id_inv_taus and ens_id_inv_taus[0] is not None:
+                it_fname = "member_0_id_inv_tau.pt"
+                torch.save(ens_id_inv_taus[0].detach().float().cpu(), os.path.join(args.out, it_fname))
+                cfg_out["id_inv_tau_file"] = it_fname
             with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
                 json.dump(cfg_out, f, indent=2)
             tot_steps = sum(mr["summary"]["steps"] for mr in member_results)

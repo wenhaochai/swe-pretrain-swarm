@@ -1476,6 +1476,8 @@ class _M:
         ens_weights=None,
         ens_temps=None,
         ens_beta_geo: float = 0.0,
+        ens_id_inv_taus=None,
+        post_id_inv_tau=None,
     ):
         self.model = model
         self.models = [model] + (list(extra_models) if extra_models else [])
@@ -1501,6 +1503,18 @@ class _M:
         else:
             self.ens_temps = [max(0.05, float(t)) for t in ens_temps]
         self.ens_beta_geo = min(1.0, max(0.0, float(ens_beta_geo)))
+        if ens_id_inv_taus is None or len(ens_id_inv_taus) != n_m:
+            self.ens_id_inv_taus = [None] * n_m
+        else:
+            self.ens_id_inv_taus = [
+                (t.detach().to(device=device, dtype=torch.float32).contiguous() if t is not None else None)
+                for t in ens_id_inv_taus
+            ]
+        self.post_id_inv_tau = (
+            post_id_inv_tau.detach().to(device=device, dtype=torch.float32).contiguous()
+            if post_id_inv_tau is not None
+            else None
+        )
 
         cfg_eot = int(model.c.get("eot_id", -1))
         if cfg_eot >= 0:
@@ -1569,7 +1583,7 @@ class _M:
             out_r[i : i + 4096] = chunk
         return out_r
 
-    @torch.no_grad()
+    @torch.inference_mode()
     def logits(self, ids):
         ids = ids.to(self.device)
         B, T = ids.shape
@@ -1592,6 +1606,8 @@ class _M:
                 if getattr(self.model, "post_pmi_bias", None) is not None
                 else None
             )
+            g0 = self.ens_id_inv_taus[0]
+            g0_lim = int(g0.numel()) - 1 if g0 is not None else 0
             use_sc = bool(self.model.c.get("logit_softcap", False))
             l_scale = float(self.model.c.get("logit_scale", 1.0))
             out = torch.empty(B * T, V, dtype=torch.float32, device=self.device)
@@ -1605,11 +1621,16 @@ class _M:
                     chunk.mul_(l_scale)
                 if pb_post is not None:
                     chunk.add_(pb_post)
+                if g0 is not None:
+                    idx_c = ids_flat[i : i + 4096].clamp(0, g0_lim)
+                    chunk.mul_(g0.index_select(0, idx_c).unsqueeze(1))
                 out[i : i + 4096] = chunk
             return out.view(B, T, V)
 
         use_geo = self.ens_beta_geo > 1e-7
         use_lin = self.ens_beta_geo < 1.0 - 1e-7
+        g_post = self.post_id_inv_tau
+        g_post_lim = int(g_post.numel()) - 1 if g_post is not None else 0
         outs = []
         for r in range(B):
             ids_1d = ids[r]
@@ -1620,6 +1641,8 @@ class _M:
                 wm = self.ens_weights[m_idx]
                 lw = math.log(wm)
                 inv_t = 1.0 / self.ens_temps[m_idx]
+                g_m = self.ens_id_inv_taus[m_idx]
+                g_m_lim = int(g_m.numel()) - 1 if g_m is not None else 0
                 if use_lin and lp_acc is None:
                     lp_acc = torch.empty((T, V), dtype=torch.float32, device=self.device)
                 if use_geo and geo_acc is None:
@@ -1628,6 +1651,9 @@ class _M:
                     sl = out_m[i : i + 4096]
                     if inv_t != 1.0:
                         sl = sl * inv_t
+                    if g_m is not None:
+                        idx_c = ids_1d[i : i + 4096].clamp(0, g_m_lim)
+                        sl = sl * g_m.index_select(0, idx_c).unsqueeze(1)
                     lsm = F.log_softmax(sl, dim=-1)
                     if use_geo:
                         geo_acc[i : i + 4096].add_(lsm, alpha=wm)
@@ -1653,6 +1679,10 @@ class _M:
                     del geo_acc
             else:
                 res = lp_acc
+            if g_post is not None:
+                for i in range(0, T, 4096):
+                    idx_c = ids_1d[i : i + 4096].clamp(0, g_post_lim)
+                    res[i : i + 4096].mul_(g_post.index_select(0, idx_c).unsqueeze(1))
             outs.append(res.view(1, T, V))
         return torch.cat(outs, dim=0)
 
@@ -1667,9 +1697,12 @@ def load(out_dir, device):
         tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
         tok = Tokenizer.from_file(tok_path)
 
+    ens_id_inv_taus = None
+    post_id_inv_tau = None
     ens_cfg = cfg.get("ensemble", None)
     if ens_cfg and len(ens_cfg.get("members", [])) >= 2:
         models = []
+        ens_id_inv_taus = []
         for mem in ens_cfg["members"]:
             with torch.device("meta"):
                 m_i = MHGAU(mem["model"], init_weights=False)
@@ -1678,11 +1711,26 @@ def load(out_dir, device):
             m_i.reset_non_persistent_buffers(device)
             m_i.eval()
             models.append(m_i)
+            it_file = mem.get("id_inv_tau_file")
+            if it_file:
+                it_p = os.path.join(out_dir, it_file)
+                ens_id_inv_taus.append(
+                    torch.load(it_p, map_location=device, weights_only=True).float()
+                    if os.path.isfile(it_p)
+                    else None
+                )
+            else:
+                ens_id_inv_taus.append(None)
         model = models[0]
         extra_models = models[1:]
         ens_weights = ens_cfg.get("weights", None)
         ens_temps = ens_cfg.get("temps", None)
         ens_beta_geo = float(ens_cfg.get("beta_geo", 0.0))
+        post_it_file = ens_cfg.get("ens_id_inv_tau_file")
+        if post_it_file:
+            pit_p = os.path.join(out_dir, post_it_file)
+            if os.path.isfile(pit_p):
+                post_id_inv_tau = torch.load(pit_p, map_location=device, weights_only=True).float()
     else:
         with torch.device("meta"):
             model = MHGAU(cfg["model"], init_weights=False)
@@ -1694,6 +1742,11 @@ def load(out_dir, device):
         ens_weights = None
         ens_temps = None
         ens_beta_geo = 0.0
+        it_file = cfg.get("id_inv_tau_file")
+        if it_file:
+            it_p = os.path.join(out_dir, it_file)
+            if os.path.isfile(it_p):
+                ens_id_inv_taus = [torch.load(it_p, map_location=device, weights_only=True).float()]
 
     return _M(
         model,
@@ -1704,4 +1757,6 @@ def load(out_dir, device):
         ens_weights=ens_weights,
         ens_temps=ens_temps,
         ens_beta_geo=ens_beta_geo,
+        ens_id_inv_taus=ens_id_inv_taus,
+        post_id_inv_tau=post_id_inv_tau,
     )
