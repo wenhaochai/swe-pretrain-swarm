@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "8db8a80d75f17de8c98a5a189d255c00546ec056e1e36cc9026117fd4616c693",
+  "dev_bpb": null,
+  "notes": "Pure 1-factor Zero-GIL OS-subprocess extra_stream + _pad_tail_2048 fix"
+}
