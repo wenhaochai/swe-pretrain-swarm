@@ -6,15 +6,16 @@
 """
 import os
 
-# Compliance Fix #5: Per-job/PID/rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS/tmp lock or permission races
+# Compliance Fix #5 + N3 (`nanotb/394` header_CxxBuild TMPDIR fix): Per-job/PID/rank isolated /tmp JIT & tmp dirs BEFORE `import torch`/`triton`
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _jit_tag = f"{os.environ.get('SLURM_JOB_ID', 'local')}_{os.getpid()}"
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{_jit_tag}_r{_local_rank_env}"
-for _jit_sub in ("triton", "inductor", "torch_ext"):
-    os.makedirs(f"{_jit_root}/{_jit_sub}", exist_ok=True)
+for _jit_sub in ("triton", "inductor", "torch_ext", "tmp"):
+    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
 os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
 os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+os.environ["TMPDIR"] = f"{_jit_root}/tmp"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -31,6 +32,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+tempfile.tempdir = f"{_jit_root}/tmp"
 import threading
 import time
 import warnings
@@ -251,11 +253,11 @@ def parse():
     ap.add_argument("--swa_every", type=int, default=4)
     _default_ens = json.dumps([
         {
-            "name": "m0_ink2_deep24_d1024",
-            "weight_time": 0.36,
+            "name": "m0_ink2_unloop18_fourier",
+            "weight_time": 0.28,
             "seed_offset": 0,
             "arch": "inkling2",
-            "layers": 24,
+            "layers": 18,
             "hidden": 1024,
             "mlp_dim": 3072,
             "heads": 16,
@@ -278,63 +280,57 @@ def parse():
             "num_ve_tables": 0,
             "use_surface_emb": 1,
             "use_surf_head": 1,
-            "logit_softcap": 0,
-            "extra_mix": 0.40,
-            "lr_mult": 0.95,
-            "stage3_b_mult": 1,
-        },
-        {
-            "name": "m1_ink2_wide18_d1280",
-            "weight_time": 0.36,
-            "seed_offset": 101,
-            "arch": "inkling2",
-            "layers": 18,
-            "hidden": 1280,
-            "mlp_dim": 3584,
-            "heads": 20,
-            "kv_heads": 4,
-            "head_dim": 64,
-            "ink_n_loops": 1,
-            "ink_attn_res_block": 6,
-            "ink_full_attn_every": 6,
-            "ink_full_attn_offset": 3,
-            "ink_fourier_near": 64,
-            "ink_fourier_freqs": 32,
-            "ink_indep_head": 1,
-            "ink_sublayer_scale": 1,
-            "ink_ckpt_loop": 1,
-            "ink_ckpt_mode": "auto",
-            "ink_use_canon_d": 1,
-            "ink_use_hydra": 1,
-            "ink_hydra_primes": [4021, 4019, 4013, 4007, 4003, 4001, 3989, 3967],
-            "ink_use_hydra_source": 1,
-            "ink_boundary_lexmix": 1,
-            "num_ve_tables": 0,
-            "use_surface_emb": 1,
-            "use_surf_head": 1,
+            "use_head_bias": 1,
+            "learn_head_bias": 0,
             "logit_softcap": 0,
             "extra_mix": 0.45,
             "lr_mult": 0.95,
             "stage3_b_mult": 1,
         },
         {
-            "name": "m2_mhgau_deep24_d1024",
-            "weight_time": 0.28,
-            "seed_offset": 202,
+            "name": "m1_mhgau_deep24_d1024",
+            "weight_time": 0.38,
+            "seed_offset": 101,
             "arch": "mhgau",
             "layers": 24,
             "hidden": 1024,
-            "mlp_dim": 3072,
+            "mlp_dim": 2560,
             "heads": 16,
             "kv_heads": 16,
             "head_dim": 64,
             "rope_dim": 32,
-            "window_schedule": "1024,2048,4096,2048,8192,-1",
+            "short_window": 1024,
+            "window_schedule": "1024,2048,4096,8192,2048,-1",
             "use_surface_emb": 1,
             "use_surf_head": 1,
-            "logit_softcap": 0,
+            "use_head_bias": 0,
+            "learn_head_bias": 0,
+            "logit_softcap": 1,
             "extra_mix": 0.60,
-            "lr_mult": 1.00,
+            "lr_mult": 0.85,
+            "stage3_b_mult": 1,
+        },
+        {
+            "name": "m2_mhgau_wide16_d1024",
+            "weight_time": 0.34,
+            "seed_offset": 202,
+            "arch": "mhgau",
+            "layers": 16,
+            "hidden": 1024,
+            "mlp_dim": 4096,
+            "heads": 16,
+            "kv_heads": 16,
+            "head_dim": 64,
+            "rope_dim": 32,
+            "short_window": 2048,
+            "window_schedule": "2048,4096,8192,-1",
+            "use_surface_emb": 1,
+            "use_surf_head": 1,
+            "use_head_bias": 0,
+            "learn_head_bias": 0,
+            "logit_softcap": 1,
+            "extra_mix": 0.65,
+            "lr_mult": 0.93,
             "stage3_b_mult": 1,
         },
     ])
@@ -3170,7 +3166,7 @@ def _train_one_member(
         is_qwen3 = (arch_name == "qwen3_kvsconv_ve_softcap")
         is_inkling = (arch_name == "inkling2")
         is_mhgau = (not is_qwen3) and (not is_inkling)
-        use_softcap = bool(int(getattr(margs, "logit_softcap", 0))) and is_qwen3
+        use_softcap = bool(int(getattr(margs, "logit_softcap", 0))) and (is_qwen3 or is_mhgau)
         eot_id_tok = ctok.token_to_id("<|eot_id|>")
         eot_id = -1 if eot_id_tok is None else int(eot_id_tok)
         if is_qwen3:
@@ -3303,6 +3299,7 @@ def _train_one_member(
                 ctw0_bias_init=float(margs.ctw0_bias_init),
                 holo_gammas=holo_gammas,
                 atom_init=float(margs.atom_init),
+                logit_softcap=use_softcap,
                 use_head_bias=bool(int(getattr(margs, "use_head_bias", 1))),
                 learn_head_bias=bool(int(getattr(margs, "learn_head_bias", 0))),
             )

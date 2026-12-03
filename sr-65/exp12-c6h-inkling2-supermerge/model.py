@@ -1032,6 +1032,8 @@ class MHGAU(nn.Module):
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
+        self.logit_softcap = bool(c.get("logit_softcap", False))
+        self.logit_inv_temp = float(c.get("logit_inv_temp", 1.0))
         self.emb_dropout = float(c.get("emb_dropout", 0.0))
         self.neftune_eta = float(c.get("neftune_eta", 0.0))
         if init_weights:
@@ -1410,6 +1412,28 @@ class MHGAU(nn.Module):
         if return_mid:
             return h_final, (h_mid if h_mid is not None else h_final)
         return h_final
+
+    def forward_logits(self, h: torch.Tensor, chunk: int = 4096) -> torch.Tensor:
+        W_raw = self.lm_head.weight
+        if getattr(self, "head_surface_rows", None) is not None:
+            import lexical as LEX
+            W_raw = LEX.compose_vocab(W_raw, self.head_surface_rows)
+        W = W_raw.to(h.dtype)
+        hb = getattr(self, "head_bias", None)
+        hb_f = hb.to(device=h.device, dtype=torch.float32) if hb is not None else None
+        N = h.shape[0]
+        out = torch.empty((N, W.shape[0]), dtype=torch.float32, device=h.device)
+        inv_t = float(getattr(self, "logit_inv_temp", 1.0))
+        sc = 23.0 * inv_t
+        for i in range(0, N, chunk):
+            raw = (h[i:i + chunk] @ W.t()).float()
+            if hb_f is not None:
+                raw = raw + hb_f
+            if self.logit_softcap:
+                out[i:i + chunk] = sc * torch.sigmoid((raw + 5.0) * (1.0 / 7.5))
+            else:
+                out[i:i + chunk] = raw * inv_t if inv_t != 1.0 else raw
+        return out
 
 
 def doc_boundaries_and_pos(ids_2d, eos_id: int = EOS_ID):
