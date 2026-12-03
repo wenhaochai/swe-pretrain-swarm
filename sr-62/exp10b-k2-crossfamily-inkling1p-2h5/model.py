@@ -29,6 +29,7 @@ from torch.utils.checkpoint import checkpoint as grad_ckpt
 import inkling_attn_fourier as IAFOU
 import inkling_attn_fused as IAF
 import inkling_attnres as IAR
+import inkling_attnres_v2 as IAR2
 import inkling_dyn_sconv as IDS
 import inkling_msg_gate as IMG
 import inkling_sconv as ISC
@@ -1716,10 +1717,42 @@ def _ink_mlp_and_sconv(
     return res * pm_scale.float() if pm_scale is not None else res
 
 
+def _ink_mlp_normed_and_sconv(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    pm_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    pm_scale: torch.Tensor | None = None,
+    sconv_scale: float = ISS._INV_SQRT5,
+    canon_d_gw: torch.Tensor | None = None,
+    canon_d_uw: torch.Tensor | None = None,
+):
+    act_dt = h.dtype
+    gate_2d = F.linear(h, wg.to(act_dt))
+    up_2d = F.linear(h, wu.to(act_dt))
+    if canon_d_gw is not None:
+        gate_2d = _ink_static_sconv(gate_2d, canon_d_gw, same1, same2, same3, scale=1.0)
+    if canon_d_uw is not None:
+        up_2d = _ink_static_sconv(up_2d, canon_d_uw, same1, same2, same3, scale=1.0)
+    gate = gate_2d.float()
+    up = up_2d.float()
+    act = (_ink_softcap(gate, gate_cap) * torch.sigmoid(gate) * _ink_softcap(up, up_cap)).to(act_dt)
+    out = F.linear(act, wd.to(act_dt))
+    res = _ink_static_sconv(out, pm_sconv_w, same1, same2, same3, scale=sconv_scale).float()
+    return res * pm_scale.float() if pm_scale is not None else res
+
+
 _INK_SLIDE_PRE = _ink_sliding_attn_pre
 _INK_FULL_PRE = _ink_full_attn_pre
 _INK_ATTN_POST = _ink_attn_out_and_sconv
 _INK_MLP_POST = _ink_mlp_and_sconv
+_INK_MLP_NORMED_POST = _ink_mlp_normed_and_sconv
 _INK_MSG_GATE = _ink_msg_gate_fn
 _INK_MSG_AR_ALL = _ink_message_attn_res_all
 _INKLING_COMPILED = False
@@ -1727,13 +1760,14 @@ _INKLING_COMPILED = False
 
 def compile_inkling_blocks(**kw):
     """Compiles dense projection/norm/sconv/gate stages; Group D Triton Block-AttnRes & Fused-Attn stay outside."""
-    global _INK_SLIDE_PRE, _INK_FULL_PRE, _INK_ATTN_POST, _INK_MLP_POST, _INK_MSG_GATE, _INK_MSG_AR_ALL, _INKLING_COMPILED
+    global _INK_SLIDE_PRE, _INK_FULL_PRE, _INK_ATTN_POST, _INK_MLP_POST, _INK_MLP_NORMED_POST, _INK_MSG_GATE, _INK_MSG_AR_ALL, _INKLING_COMPILED
     if _INKLING_COMPILED:
         return
     _INK_SLIDE_PRE = torch.compile(_ink_sliding_attn_pre, **kw)
     _INK_FULL_PRE = torch.compile(_ink_full_attn_pre, **kw)
     _INK_ATTN_POST = torch.compile(_ink_attn_out_and_sconv, **kw)
     _INK_MLP_POST = torch.compile(_ink_mlp_and_sconv, **kw)
+    _INK_MLP_NORMED_POST = torch.compile(_ink_mlp_normed_and_sconv, **kw)
     _INK_MSG_GATE = torch.compile(_ink_msg_gate_fn, **kw)
     _INK_MSG_AR_ALL = torch.compile(_ink_message_attn_res_all, **kw)
     _INKLING_COMPILED = True
@@ -1743,16 +1777,17 @@ def compile_inkling_blocks(**kw):
 def uncompiled_blocks():
     """Temporarily run MHGAU & Inkling block helpers eagerly during variable-length eval (`0` Inductor recompiles)."""
     global _PRE, _POST
-    global _INK_SLIDE_PRE, _INK_FULL_PRE, _INK_ATTN_POST, _INK_MLP_POST, _INK_MSG_GATE, _INK_MSG_AR_ALL
+    global _INK_SLIDE_PRE, _INK_FULL_PRE, _INK_ATTN_POST, _INK_MLP_POST, _INK_MLP_NORMED_POST, _INK_MSG_GATE, _INK_MSG_AR_ALL
     saved = (
         _PRE, _POST,
-        _INK_SLIDE_PRE, _INK_FULL_PRE, _INK_ATTN_POST, _INK_MLP_POST, _INK_MSG_GATE, _INK_MSG_AR_ALL,
+        _INK_SLIDE_PRE, _INK_FULL_PRE, _INK_ATTN_POST, _INK_MLP_POST, _INK_MLP_NORMED_POST, _INK_MSG_GATE, _INK_MSG_AR_ALL,
     )
     _PRE, _POST = gau_pre, gau_post
     _INK_SLIDE_PRE = _ink_sliding_attn_pre
     _INK_FULL_PRE = _ink_full_attn_pre
     _INK_ATTN_POST = _ink_attn_out_and_sconv
     _INK_MLP_POST = _ink_mlp_and_sconv
+    _INK_MLP_NORMED_POST = _ink_mlp_normed_and_sconv
     _INK_MSG_GATE = _ink_msg_gate_fn
     _INK_MSG_AR_ALL = _ink_message_attn_res_all
     try:
@@ -1760,7 +1795,7 @@ def uncompiled_blocks():
     finally:
         (
             _PRE, _POST,
-            _INK_SLIDE_PRE, _INK_FULL_PRE, _INK_ATTN_POST, _INK_MLP_POST, _INK_MSG_GATE, _INK_MSG_AR_ALL,
+            _INK_SLIDE_PRE, _INK_FULL_PRE, _INK_ATTN_POST, _INK_MLP_POST, _INK_MLP_NORMED_POST, _INK_MSG_GATE, _INK_MSG_AR_ALL,
         ) = saved
 
 
@@ -1860,22 +1895,27 @@ class InklingBlock(nn.Module):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
         dtype = hidden_states.dtype
         if self.is_sliding:
-            h_in = hidden_states if self.attn_res_query is None else _ink_block_attn_res(
-                normed_blocks, hidden_states, self.attn_res_query, self.eps
-            )
-            if messages is None:
-                q_in = k_in = v_in = _ink_rms_norm_f32(h_in, self.input_layernorm, self.eps).to(dtype)
-            elif IMG._use_triton(h_in):
-                qm, km, vm, _mm = messages
-                q_in, k_in, v_in = IMG.sliding_qkv_msg_gate_norm(
-                    h_in, qm, km, vm, self.q_msg_gate, self.k_msg_gate, self.v_msg_gate,
-                    self.input_layernorm, self.eps, dtype,
+            if messages is None and IAR2 is not None:
+                q_in = k_in = v_in = IAR2.block_attn_res_rms_norm(
+                    normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype
                 )
             else:
-                qm, km, vm, _mm = messages
-                q_in = _ink_rms_norm_f32(self.q_msg_gate(h_in, qm), self.input_layernorm, self.eps).to(dtype)
-                k_in = _ink_rms_norm_f32(self.k_msg_gate(h_in, km), self.input_layernorm, self.eps).to(dtype)
-                v_in = _ink_rms_norm_f32(self.v_msg_gate(h_in, vm), self.input_layernorm, self.eps).to(dtype)
+                h_in = hidden_states if self.attn_res_query is None else _ink_block_attn_res(
+                    normed_blocks, hidden_states, self.attn_res_query, self.eps
+                )
+                if messages is None:
+                    q_in = k_in = v_in = _ink_rms_norm_f32(h_in, self.input_layernorm, self.eps).to(dtype)
+                elif IMG._use_triton(h_in):
+                    qm, km, vm, _mm = messages
+                    q_in, k_in, v_in = IMG.sliding_qkv_msg_gate_norm(
+                        h_in, qm, km, vm, self.q_msg_gate, self.k_msg_gate, self.v_msg_gate,
+                        self.input_layernorm, self.eps, dtype,
+                    )
+                else:
+                    qm, km, vm, _mm = messages
+                    q_in = _ink_rms_norm_f32(self.q_msg_gate(h_in, qm), self.input_layernorm, self.eps).to(dtype)
+                    k_in = _ink_rms_norm_f32(self.k_msg_gate(h_in, km), self.input_layernorm, self.eps).to(dtype)
+                    v_in = _ink_rms_norm_f32(self.v_msg_gate(h_in, vm), self.input_layernorm, self.eps).to(dtype)
             q, k, v, rel_states, sinks = _INK_SLIDE_PRE(
                 q_in, k_in, v_in,
                 self.q_proj.weight, self.q_scale,
@@ -1887,24 +1927,31 @@ class InklingBlock(nn.Module):
                 self.sconv_scale, self.canon_q,
             )
         else:
-            if self.attn_res_query is None:
-                qh = kh = vh = hidden_states
+            if messages is None and IAR2 is not None:
+                q_in, k_in, v_in = IAR2.block_attn_res_rms_norm_3way(
+                    normed_blocks, hidden_states, self.attn_res_query,
+                    self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm,
+                    self.eps, dtype,
+                )
             else:
-                qh, kh, vh = _ink_block_attn_res(normed_blocks, hidden_states, self.attn_res_query, self.eps)
-            if messages is None:
-                q_in = _ink_rms_norm_f32(qh, self.q_input_layernorm, self.eps).to(dtype)
-                k_in = _ink_rms_norm_f32(kh, self.k_input_layernorm, self.eps).to(dtype)
-                v_in = _ink_rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
-            elif IMG._use_triton(qh):
-                qm, km, vm, _mm = messages
-                q_in = IMG.msg_gate_rms_norm(qh, qm, self.q_msg_gate, self.q_input_layernorm, self.eps, dtype)
-                k_in = IMG.msg_gate_rms_norm(kh, km, self.k_msg_gate, self.k_input_layernorm, self.eps, dtype)
-                v_in = IMG.msg_gate_rms_norm(vh, vm, self.v_msg_gate, self.v_input_layernorm, self.eps, dtype)
-            else:
-                qm, km, vm, _mm = messages
-                q_in = _ink_rms_norm_f32(self.q_msg_gate(qh, qm), self.q_input_layernorm, self.eps).to(dtype)
-                k_in = _ink_rms_norm_f32(self.k_msg_gate(kh, km), self.k_input_layernorm, self.eps).to(dtype)
-                v_in = _ink_rms_norm_f32(self.v_msg_gate(vh, vm), self.v_input_layernorm, self.eps).to(dtype)
+                if self.attn_res_query is None:
+                    qh = kh = vh = hidden_states
+                else:
+                    qh, kh, vh = _ink_block_attn_res(normed_blocks, hidden_states, self.attn_res_query, self.eps)
+                if messages is None:
+                    q_in = _ink_rms_norm_f32(qh, self.q_input_layernorm, self.eps).to(dtype)
+                    k_in = _ink_rms_norm_f32(kh, self.k_input_layernorm, self.eps).to(dtype)
+                    v_in = _ink_rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
+                elif IMG._use_triton(qh):
+                    qm, km, vm, _mm = messages
+                    q_in = IMG.msg_gate_rms_norm(qh, qm, self.q_msg_gate, self.q_input_layernorm, self.eps, dtype)
+                    k_in = IMG.msg_gate_rms_norm(kh, km, self.k_msg_gate, self.k_input_layernorm, self.eps, dtype)
+                    v_in = IMG.msg_gate_rms_norm(vh, vm, self.v_msg_gate, self.v_input_layernorm, self.eps, dtype)
+                else:
+                    qm, km, vm, _mm = messages
+                    q_in = _ink_rms_norm_f32(self.q_msg_gate(qh, qm), self.q_input_layernorm, self.eps).to(dtype)
+                    k_in = _ink_rms_norm_f32(self.k_msg_gate(kh, km), self.k_input_layernorm, self.eps).to(dtype)
+                    v_in = _ink_rms_norm_f32(self.v_msg_gate(vh, vm), self.v_input_layernorm, self.eps).to(dtype)
             q, k, v, rel_states, sinks = _INK_FULL_PRE(
                 q_in, k_in, v_in,
                 self.q_proj.weight, self.q_scale,
@@ -1955,7 +2002,10 @@ class InklingBlock(nn.Module):
             self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, self.sconv_scale,
         )
         if self.is_block_boundary:
-            normed_br = _ink_unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
+            if IAR2 is not None:
+                normed_br = IAR2.unweighted_rms_norm_bf16(block_residual, self.eps, dtype)
+            else:
+                normed_br = _ink_unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
             mlp_blocks = [*normed_blocks, normed_br]
             residual = a_f32 if self.ar_reset_boundary else (block_residual.float() + a_f32)
         else:
@@ -1963,15 +2013,26 @@ class InklingBlock(nn.Module):
             mlp_blocks = normed_blocks
             residual = block_residual.float() + a_f32
 
-        m_in = _ink_block_attn_res(mlp_blocks, residual, self.mlp_res_query, self.eps)
-        if messages is not None:
-            m_in = self.mlp_msg_gate(m_in, messages[3])
-        m_f32 = _INK_MLP_POST(
-            m_in, self.post_attention_layernorm,
-            self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
-            self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, self.post_mlp_scale,
-            self.sconv_scale, self.canon_d_gate, self.canon_d_up,
-        )
+        if messages is None and IAR2 is not None:
+            h_mlp = IAR2.block_attn_res_rms_norm(
+                mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, dtype
+            )
+            m_f32 = _INK_MLP_NORMED_POST(
+                h_mlp,
+                self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.post_mlp_scale,
+                self.sconv_scale, self.canon_d_gate, self.canon_d_up,
+            )
+        else:
+            m_in = _ink_block_attn_res(mlp_blocks, residual, self.mlp_res_query, self.eps)
+            if messages is not None:
+                m_in = self.mlp_msg_gate(m_in, messages[3])
+            m_f32 = _INK_MLP_POST(
+                m_in, self.post_attention_layernorm,
+                self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, self.post_mlp_scale,
+                self.sconv_scale, self.canon_d_gate, self.canon_d_up,
+            )
         return (residual + m_f32).to(dtype), normed_br
 
     def forward(
@@ -2210,7 +2271,11 @@ class Inkling2Mini(nn.Module):
             else self.embed(ids)
         )
         act_dt = _ink_act_dtype(x_emb)
-        hidden_states = _ink_rms_norm(x_emb, self.embed_norm, eps).to(act_dt)
+        hidden_states = (
+            IAR2.rms_norm_bf16(x_emb, self.embed_norm, eps, act_dt)
+            if IAR2 is not None
+            else _ink_rms_norm(x_emb, self.embed_norm, eps).to(act_dt)
+        )
         if self.use_smear_gate and N > 1:
             g_smear = torch.tanh(F.linear(hidden_states.float(), self.smear_w.float(), self.smear_b.float()))
             prev_h = F.pad(hidden_states[:-1].float() * same1, (0, 0, 1, 0))
@@ -2285,8 +2350,11 @@ class Inkling2Mini(nn.Module):
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
 
-        final_h = _ink_block_attn_res(normed_blocks, hidden_states, self.final_input_query, eps)
-        h_out = _ink_rms_norm_f32(final_h, self.norm, eps).to(act_dt)
+        if IAR2 is not None:
+            h_out = IAR2.block_attn_res_rms_norm(normed_blocks, hidden_states, self.final_input_query, self.norm, eps, act_dt)
+        else:
+            final_h = _ink_block_attn_res(normed_blocks, hidden_states, self.final_input_query, eps)
+            h_out = _ink_rms_norm_f32(final_h, self.norm, eps).to(act_dt)
         if return_mid:
             return h_out, h_mid
         return h_out
