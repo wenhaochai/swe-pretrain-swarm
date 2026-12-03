@@ -188,7 +188,8 @@ def parse():
     ap.add_argument("--adaptive_multi_win", type=int, default=0)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=8192)
+    ap.add_argument("--ctx_warmup", type=int, default=2048)
+    ap.add_argument("--win_scoped_copy", type=int, default=1)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -2063,8 +2064,47 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
             ids[pos + 2047:T:2048] = eos_id
 
 
-def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: int, bos_id: int, eos_id: int):
-    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` (`100%` bit-exact to `assemble_and_tag_bin`)."""
+def retag_window_copy_fast(ids_seg: np.ndarray, cats_seg: np.ndarray, eos_id: int, canon_lut: np.ndarray) -> np.ndarray:
+    """Recomputes `args_synth (6)` vs `args_copy (7)` strictly within the visible window slice `[0..L)`,
+    eliminating out-of-window `[slo..a_lo)` false `args_copy` discounts in shifted `>T` windows.
+    """
+    L = len(ids_seg)
+    n_eff = L - 1 if (L > 0 and int(ids_seg[L - 1]) == eos_id) else L
+    out = cats_seg.copy()
+    is_7 = out[:n_eff] == 7
+    if not np.any(is_7):
+        return out
+    out[:n_eff][is_7] = 6
+    arg_pos = np.flatnonzero(out[:n_eff] == 6)
+    arg_pos = arg_pos[arg_pos >= 1]
+    if len(arg_pos) > 0 and n_eff >= 2:
+        canon_ids = canon_lut[ids_seg[:n_eff]]
+        bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
+        i_arg = arg_pos - 1
+        arg_keys = bg_canon[i_arg]
+        uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
+        U = len(uniq_keys)
+        idx_c = np.searchsorted(uniq_keys, bg_canon)
+        hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
+        q_c = np.flatnonzero(hit_c)
+        first_q = np.full(U, n_eff + 1, dtype=np.int64)
+        if len(q_c) > 0:
+            np.minimum.at(first_q, idx_c[q_c], q_c)
+        out[arg_pos[first_q[inv_arg] < i_arg]] = 7
+    return out
+
+
+def assemble_and_tag_bin_fast(
+    toks: np.ndarray,
+    cats_mmap: np.ndarray,
+    segs,
+    T: int,
+    bos_id: int,
+    eos_id: int,
+    offs: np.ndarray = None,
+    canon_lut: np.ndarray = None,
+):
+    """Zero-regex O(memcpy) bin assembly with optional exact window-scoped `args_copy` retagging on shifted slices."""
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
@@ -2074,7 +2114,11 @@ def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: 
         ids[pos:pos + L] = toks[a_lo:a_hi]
         if sf < L and s_idx >= 0:
             elig_tgt[pos + sf:pos + L] = True
-            cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
+            if offs is not None and canon_lut is not None and a_lo > int(offs[s_idx, 0]):
+                c_full = retag_window_copy_fast(ids[pos:pos + L], cats_mmap[a_lo:a_hi], eos_id, canon_lut)
+                cats[pos + sf:pos + L] = c_full[sf:L]
+            else:
+                cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
         elif sf < L:
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = 6
@@ -2116,6 +2160,8 @@ class StageLoader:
         start_frac: float = 0.0,
         autostart: bool = True,
         extra_stream=None,
+        offs: np.ndarray = None,
+        canon_lut: np.ndarray = None,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
@@ -2130,6 +2176,8 @@ class StageLoader:
         self.epoch_cache = epoch_cache
         self.pack_fn = pack_fn
         self.extra_stream = extra_stream
+        self.offs = offs
+        self.canon_lut = canon_lut
         self._perm_cache = {}
         self.consumed_prim_bins = 0
 
@@ -2280,7 +2328,8 @@ class StageLoader:
                             bins_j, _, _, perm_j, n_st_j = self._get_epoch_data(ep_j)
                         b_idx = int(perm_j[pos_j * self.B + self.lo + j])
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                            self.toks, self.cats_mmap, bins_j[b_idx], T, self.bos_id, self.eos_id
+                            self.toks, self.cats_mmap, bins_j[b_idx], T, self.bos_id, self.eos_id,
+                            offs=self.offs, canon_lut=self.canon_lut,
                         )
                         lane_ep[j] = ep_j
                         lane_pos[j] = pos_j + 1
@@ -3909,6 +3958,8 @@ def _run_main():
             # Unclocked kernel/allocator warmup across distinct per-rank token shapes (`N_s = (B_s // world) * T_s`)
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+            win_offs = offs if int(args.win_scoped_copy) else None
+            win_canon = tagger.canon_lut if int(args.win_scoped_copy) else None
             seen_N_warm = set()
             for s_i, (T_s, B_s, _) in enumerate(stages):
                 if device.type != "cuda" and s_i > 0:
@@ -3922,6 +3973,7 @@ def _run_main():
                 warm_loader = StageLoader(
                     toks, cats_mmap, T_s, B_s, rank, world, m_seed + 1000,
                     ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                    offs=win_offs, canon_lut=win_canon,
                 )
                 for _ in range(n_warm):
                     b_warm = warm_loader.next(device)
@@ -3947,6 +3999,7 @@ def _run_main():
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                 start_ep=0, start_frac=0.0,
                 extra_stream=extra_stream,
+                offs=win_offs, canon_lut=win_canon,
             )
             first_batch = loader.next(device)
 
@@ -4219,6 +4272,7 @@ def _run_main():
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                             start_ep=0, start_frac=0.0,
                             extra_stream=extra_stream,
+                            offs=win_offs, canon_lut=win_canon,
                         )
                         if rank == 0:
                             print(
@@ -4269,6 +4323,7 @@ def _run_main():
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                             start_ep=ep_next, start_frac=frac_next,
                             extra_stream=extra_stream,
+                            offs=win_offs, canon_lut=win_canon,
                         )
                         if rank == 0:
                             print(
