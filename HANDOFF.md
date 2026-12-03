@@ -1,5 +1,5 @@
-Hypothesis #70839a3: measure stock v2 baseline before comparing any data changes.
-Last official job 2: v1 control, queued at v2 promotion, no score; requested release only if still unstarted.
-Next run prepared, not submitted: live v2 12L Python unchanged except 790s target; 900s judge budget.
-Expected result: valid 15m v2 baseline; not comparable to v1, and no score forecast.
-Next: verify slot terminal and v2 parity, submit this control once and record actual receipt.
+Hypothesis #3a4153d: one inverse map over canonical bigrams accelerates exact data tagging.
+Last official job 2: queued v1 control; next dispatch is stock v2, not this test.
+Experiment: compare full v2 category output and CPU time on two fresh TRAIN panels; no recipe change.
+Gate: exact labels including 7/8 and <=90% of reference time on both panels; not a GPU claim.
+Next: record gate result before considering any extra-stream producer integration.
