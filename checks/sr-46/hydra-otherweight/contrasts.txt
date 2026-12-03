@@ -1,0 +1,31 @@
+46211 scheduled argument / other targets 21399 59497
+46211 32 original half minus same: arg BPB/wins, other BPT/wins -0.0421996 14 0.2856934 0
+46211 32 original double minus same: arg BPB/wins, other BPT/wins 0.0490194 0 -0.2017232 14
+46211 32 transfer half minus same: arg BPB/wins, other BPT/wins -0.0460924 32 0.2905333 0
+46211 32 transfer double minus same: arg BPB/wins, other BPT/wins 0.0467476 1 -0.1984351 32
+46211 96 original half minus same: arg BPB/wins, other BPT/wins -0.0342947 12 0.366975 0
+46211 96 original double minus same: arg BPB/wins, other BPT/wins 0.0646339 0 -0.2228535 14
+46211 96 transfer half minus same: arg BPB/wins, other BPT/wins -0.0144098 26 0.3811462 1
+46211 96 transfer double minus same: arg BPB/wins, other BPT/wins 0.0499219 0 -0.2373167 32
+46211 256 original half minus same: arg BPB/wins, other BPT/wins -0.0261864 9 0.2415266 0
+46211 256 original double minus same: arg BPB/wins, other BPT/wins 0.0278727 3 -0.2186679 14
+46211 256 transfer half minus same: arg BPB/wins, other BPT/wins 0.0007723 18 0.2690996 0
+46211 256 transfer double minus same: arg BPB/wins, other BPT/wins 0.022291 9 -0.2415984 31
+46211 half final transfer leave-one-out range -0.0019789686062241033 0.00299436885127562 sign reversals 6
+46211 double final transfer leave-one-out range 0.0184087941504021 0.02479140351864464 sign reversals 0
+46212 scheduled argument / other targets 21930 58966
+46212 32 original half minus same: arg BPB/wins, other BPT/wins -0.0176178 12 0.3162928 0
+46212 32 original double minus same: arg BPB/wins, other BPT/wins 0.0425217 0 -0.2481352 14
+46212 32 transfer half minus same: arg BPB/wins, other BPT/wins -0.0246536 29 0.3146953 0
+46212 32 transfer double minus same: arg BPB/wins, other BPT/wins 0.0535219 0 -0.2443737 32
+46212 96 original half minus same: arg BPB/wins, other BPT/wins -0.000626 10 0.3004045 0
+46212 96 original double minus same: arg BPB/wins, other BPT/wins 0.0423175 2 -0.2445823 14
+46212 96 transfer half minus same: arg BPB/wins, other BPT/wins -0.0206224 26 0.3022844 0
+46212 96 transfer double minus same: arg BPB/wins, other BPT/wins 0.0357893 4 -0.2634995 31
+46212 256 original half minus same: arg BPB/wins, other BPT/wins 0.0010606 7 0.2778632 0
+46212 256 original double minus same: arg BPB/wins, other BPT/wins 0.0067908 5 -0.1723116 14
+46212 256 transfer half minus same: arg BPB/wins, other BPT/wins 0.0018805 17 0.2925179 0
+46212 256 transfer double minus same: arg BPB/wins, other BPT/wins -0.0003844 15 -0.1726108 32
+46212 half final transfer leave-one-out range -0.0018876669858901227 0.004218821833653786 sign reversals 1
+46212 double final transfer leave-one-out range -0.0029504198348081576 0.004114166170565517 sign reversals 11
+Six trajectories verified; both controls replay 552 previous per-repo bit sums exactly.
