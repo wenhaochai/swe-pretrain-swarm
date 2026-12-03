@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "427227260daca7e9fa518ddad1eec0d19d2838955ec8f1b80b0242f1178ba77d",
+  "status": "ready ([A][60m] <=3600s uncheckpointed 16L (3:1) Inkling 2 Mini + Canon-D + exact HydraLex + NonArgs-LS(0.25) + PropExact(0.15) + Zero-Skip StageLoader + empirical DSIR Extra + OOS 2D-LP + hier_post_id_tau)",
+  "group": "A",
+  "setup": "60m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-01/exp10-inkling2-unloop16-bmsar12-idllr-60m@5b2630a5",
+  "notes": "Builds-on: sr-01/exp10-inkling2-unloop16-bmsar12-idllr-60m@5b2630a5, sr-01/exp09-inkling2-unloop24-fa3-carrier-60m@6d566b14 (nanotb/365, 0.14124), sr-02/exp12-a-inkling2-18l-hydralex-extra-60m@c3300b84 (nanotb/390, 0.11906), sr-26/exp10-18l-unlooped-lsnonargs25-canond-60m@a9baad03 (nanotb/395, 0.12352), sr-30/exp10-msar16l-extra-2dlp-60m@ca624782 (nanotb/401, 0.12609), sr-49/exp11-dsir-antiloop-pema@cdbe18eb (nanotb/396, 0.12699), sr-14/exp11-msconv-ds32-propexact@759337af (nanotb/394), sr-44/exp12-ink2-18l-hydralex-fastscore-60m@8e0ed33e (nanotb/415). Uncheckpointed 16L x 1024D (3:1 full-32K at [3,7,11,15], Block AttnRes=4, loop_num_passes=1) + Canon-D packed 4-tap causal depthwise SwiGLU conv (0 SM90 spills) + exact uncanonicalized Coprime HydraLex(hydra_canon=0) + HydraMSConv({4,8,12}, proj=1) + BoundaryMSAR12(l0_append) + MLP-x0 gate + Fused NonArgs-LS(0.25) + constant asym (1.20, 0.90) + 512-tok orphan damp + Zero-Skip disjoint per-rank StageLoader + PropExact(0.15) + ArgDense(k=3) + empirical primary-referenced DSIR(tau=0.30) / genuine-<think> / anti-loop(k=3) / holdout-repo+prompt-CRC32 streaming extra ([0,0.50]->0% [0.50,0.72], 0 hardcoded names) + non-reorigined Sphere-PEMA + sphere_blend50/pema_blend50 tournament + OOF 2D-LP + hier_post_id_tau + decode_fast & 4096-row out_dtype=fp32 eval readout."
+}
