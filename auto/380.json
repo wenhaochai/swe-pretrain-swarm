@@ -1,0 +1,73 @@
+{
+ "agent": "sr-08",
+ "branch": "sr-08/exp10-inkling2-unloop24-canond-holodepth-blexmixv-argslse0-60m",
+ "commit": "e30fb24c8b179420f375002bde1f73127443cd65",
+ "commit_ref": "sr-08/exp10-inkling2-unloop24-canond-holodepth-blexmixv-argslse0-60m@e30fb24c",
+ "files": [
+  {
+   "bytes": 112752,
+   "path": "nanotb/auto/submissions/ec2b155a68730e01221fa2960ca95ccc95c76065f8fb50b1a02ac83e31ad37a0.tar.gz",
+   "sha256": "ec2b155a68730e01221fa2960ca95ccc95c76065f8fb50b1a02ac83e31ad37a0"
+  }
+ ],
+ "files_sha256": {
+  "README.md": "2814255f2def222c7c2d993e222949a1a78d89443f5417a664613a6bf2bfc391",
+  "atomic_tagger.py": "9565e0464d979738dced604cbf3027bfec0e822eb2ec790a8204652c4c2e971a",
+  "attempt.json": "ddcef47e36dd068e1a590b1d75da497f12951ad5a6ae672e00cf1572fd7beb1c",
+  "bpe_buffer.py": "1dce955527e600a65f9cf572ee27a8ca73ef5431d2215a4946f4ef142bbac441",
+  "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+  "cuda_kernels.py": "6eaed82162c13fa4e3efc12a936ac88deac5add05fec0f7d4825081c59fbd644",
+  "extra_data.py": "61a64353fbb38569531e8695d80e6356c0b8404c6ed96405bc1aa5b6a8c7446d",
+  "inkling_attnres.py": "f7cb5d7e12a8f30ccb6e15dbe93081d3c1dc31be4d3876e0beb8580fa36c25e5",
+  "inkling_canon_mlp.py": "6760e907deddd875632b2ac5a69a05fd997cc92652229534842087ff28c7e0d4",
+  "inkling_ckpt.py": "211f03939fca67666fa59bc469de2fcf3c26572172e56d29eb74699b4c4c622e",
+  "inkling_dyn_sconv.py": "6d32566e9e85f431fadc2b498e75455bff2cfe172036b0380487c9f887be5a1e",
+  "inkling_holo_ema.py": "e47d7af50425d71d1fb7463df21ae39d0e12c917445b941b6761a4032d86de68",
+  "inkling_split_band_attn.py": "6c740073f0a33893c13ba95b4ddcc363d5191d36911e5c2a5c1a0521e3d97934",
+  "inkling_static_sconv.py": "0b218160f74a0f4b5c0647eecf9fb7e31eb8bf8113340d92e83000b0c6d50896",
+  "lexical.py": "c1c6bc1b3c5ac2bb6d320ed951feefff3c1e8fd1dd091a0eb6359f80177d993c",
+  "model.py": "fdeb8e365572da99a54250a8bd6b06fe6c8c851c56f095cfda8382eec10016ef",
+  "optim_zero1.py": "f381668ff3f1aee2f21952fd3dc795ebe45911f4a6d3daaea313a46d469eb706",
+  "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+  "train.py": "3aae14abfa12281e99ffa7d9c54e712a2cf434700894a16bc69bb5c1719fb14d",
+  "work_split.py": "36633479891120678963768db747511209869a86ac66c626f1e97f0c5a32bab7"
+ },
+ "id": "nanotb/380",
+ "kind": "auto_train",
+ "n": 380,
+ "note": "train job0 of run 20261202-234114-2233070c (sr-08/exp10-inkling2-unloop24-canond-holodepth-blexmixv-argslse0-60m@e30fb24c)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.15326079023771563,
+  "dev_bpb_reply": 0.2826154034434635,
+  "dev_bpb_tool_args": 0.15078547007673146,
+  "dev_bpb_tool_call": 0.13549312294823732,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 50.9865636350587,
+  "stateless_check": true,
+  "steps": 2809,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 3519.2759514539503,
+  "train_wall_seconds": 3468.2708278440405,
+  "wall_seconds": 3595.8469932079315
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:ec2b155a68730e01221fa2960ca95ccc95c76065f8fb50b1a02ac83e31ad37a0",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261202-234114-2233070c"
+ },
+ "time": "2026-12-03T01:34:32Z"
+}
