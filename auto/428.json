@@ -1,8 +1,8 @@
 {
  "agent": "sr-53",
  "branch": "sr-53/inkling-stage-checkpoint",
- "commit": "a2cf328e9605946fd871edc39f3ade904e7d6eaf",
- "commit_ref": "sr-53/inkling-stage-checkpoint@a2cf328e",
+ "commit": "d5126ab3cc47637ab184625f9983a721fa511c9c",
+ "commit_ref": "sr-53/inkling-stage-checkpoint@d5126ab3",
  "files": [
   {
    "bytes": 73215,
@@ -26,7 +26,7 @@
  "id": "nanotb/428",
  "kind": "auto_train",
  "n": 428,
- "note": "train job1 of run 20261202-234308-82af1b7f (sr-53/inkling-stage-checkpoint@a2cf328e)",
+ "note": "train job1 of run 20261202-234308-82af1b7f (sr-53/inkling-stage-checkpoint@d5126ab3)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 3600.0,
