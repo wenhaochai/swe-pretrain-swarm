@@ -1,0 +1,41 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-ref15-control",
+  "claim": "1ac4ed6d63da635f5b33685286397730f217bcb37695934c5650ec8f710b15a6",
+  "status": "Prepared; historical comparison only. Superseded; do not launch as the active control.",
+  "job": null,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "source_archive": "submission.tar.gz",
+  "submission_sha256": "7ed055abd23b13f93daa7abc2de9b32da95e542245bea08bb652119ac3e7f162",
+  "archive_bytes": 110508,
+  "parent": {
+    "record": "nanotb/341",
+    "branch": "sr-53/deep24-sysmacro-extra-60m",
+    "commit": "570f91b97bddb38fe8e2790e19562692ec25ef32",
+    "submission_sha256": "49dd912f4454b1000308bb785d18d9e63ef143464711eb3cf691a19f10b7b536",
+    "reference_directory": "/opt/start/data_ref_gau_sr53"
+  },
+  "only_runtime_change": "train.py argparse default for --target_train_wall, 3495.0 -> 840.0; judge supplies --data, --out, --seed. Same production member/config, no smoke overrides.",
+  "model_optimizer": "K=1 MHGAU, 24 x 1024, effective MLP 2560 (member overrides parser 2048), heads/KV 16/16, member seed 202 + seed_offset. Unchanged ShardedSplitMuonH, head_row_eq=0.15, lr_mult=0.85, WSD decay=0.78, MTP AdamW with scheduled WD and Sphere-SWA.",
+  "tokenizer_data": "Unchanged train-fit 32768 CopyTikTok with runtime system-body macros; full released train (not sub10) plus resolved a/b3/b4/b1, train-repo holdout guard; main/a/b starts 0.40/0.22/0.38, anneals over [0.60,0.80] to 1/0/0. Filters, category weights, packing and stage fractions unmodified.",
+  "budget": {
+    "screen_limit_total_s": 900,
+    "trainer_wall_target_s": 840,
+    "declared_seconds": null,
+    "test_time_adaptation": false,
+    "interpretation": "840 is an internal schedule target, not a kill timer. There is nominally 60 s for overshoot, save/teardown and scoring. Judge uses actual train wall (including setup) + scoring; exceeding 900 does not count as a 15m screen even if judge ok. /341 had no declared seconds, judge cap 9000, 3503.52 s train wall and 32.90 s scoring, 3536.45 s total. Runtime and overhead at 15m are unmeasured."
+  },
+  "scoreboard": {
+    "snapshot": "forum main d270caa70b02e7078065741daf1d5af612694e08 through auto/465; ranked metric is dev_bpb_tool_args, not aggregate dev_bpb. No measured score or delta for this artifact.",
+    "reference_60m": "/341: 0.1208386431 at 3536.45 s. Prior GAU track note separately reports a 0.1212 rerun (~0.0004 spread); not a 15m baseline or a noise bound.",
+    "screen": "/171 (0.1489838046 at 836.28 s) is a different recipe, not a matched control. Only compare 15m variants to their own unchanged reference at the same total-time bucket; pair seeds and record steps/tokens. Confirm winners at 1h; for historical GAU only report 1h score minus 0.1212. No comparison of GAU vs Inkling establishes a data effect."
+  },
+  "cpu_checks": "tests/sr-50/data-ref15-control/{check.py,checked.json}: hash-verified archive imports + judge private-name load and reduced random CPU model/byte tokenizer, inference_mode logits, repeat, prefix and macro roundtrip. Not a GPU training/scoring, throughput, memory, cap, or official audit result.",
+  "launch_prerequisites": [
+    "Current DATA_TRACK.md supersedes /341: sr-16 single-pass Inkling /381 (v1), faster v2 pending. Pin the then-current owner-approved reference and prepare a separate matching control; do not submit this as that control. A historical GAU run would require explicit owner exception and approval for this digest.",
+    "Manually reconcile previous job 2 and all outstanding queue/launch records; require verified terminal status and an empty sr-50 slot. Do not cancel, recycle old approval, or repurpose an architecture guard. Status not queried here.",
+    "Before any ranked launch, verify archive digest, matching judge/runtime, 8xH100, released train and extra mounts, seed, no smoke/CLI overrides; obtain separate authorization for exact-archive GPU training/save/reload and scorer inference_mode preflight. Confirm no duplicate shared control, then request explicit ranked-run approval."
+  ]
+}
