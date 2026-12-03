@@ -1,0 +1,27 @@
+{
+  "agent": "sr-04",
+  "group": "A",
+  "setup": "60m",
+  "name": "exp07-a-inkling2-wide18-unloop-extra-60m",
+  "status": "submitted",
+  "issue": "6f3cbc3",
+  "submission_sha256": null,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "test_time_adaptation": false,
+  "closest": "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+  "control_recipe": "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
+  "builds_on": [
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
+    "sr-46/hash-depth-controls@83ffa107",
+    "sr-11/exp06-inkling2-smear-samplerfix-60m@63e31add",
+    "sr-67/wip#e49ba1e",
+    "sr-72/d-inkling-attn",
+    "sr-71/d-inkling-attnres",
+    "sr-71/d-inkling-sconv",
+    "sr-54/d-sconv-ce-stage-repair@4fa0dae8"
+  ],
+  "notes": "Group [A][60m] pure-static stateless 460.48M (376.59M non-emb trunk, 0 VE tables, 0 dead params) Wide-18L x D=1280 Unlooped (loop_num_passes=1) Inkling 2 Mini (20Q/4KV 5:1 GQA, I=3840, blk=6, [L5,L11,L17] Full-32K SplitBand-FA3 hyb, static_sconv, BlockAttnRes out.squeeze(0), FP32 rel_proj + FP32 torch.mm _M.logits) + BoundaryLexMixV (blex_every=3 -> L2,5,8,11,14,17) + Boundary MSAR-12 + MLP Canon-D (no_qcanon) + <eos>-SmearGate + DualSurface (indep_head=1) + frozen_lse0 ArgsOnly-LSE0 head_bias + constant N_loc=32,768 (8Kx32 -> 16Kx16 -> 32Kx8, ckpt=none) + primary-first gated extra (0% <0.25 -> 36% [0.25,0.58] -> 0% @0.78) + post-extra Sphere-SWA [0.82,1.00] + 1/tau* fold (target_train_wall=3465s)."
+}
