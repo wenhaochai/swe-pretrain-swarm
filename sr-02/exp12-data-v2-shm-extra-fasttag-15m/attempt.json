@@ -1,0 +1,31 @@
+{
+  "agent": "sr-02",
+  "experiment": "exp12-data-v2-shm-extra-fasttag-15m",
+  "branch": "sr-02/exp12-data-v2-shm-extra-fasttag-15m",
+  "builds_on": "sr-02/exp11-data-v2-ctrl-15m (/opt/start/data_ref v2: 12L x 1024D single-pass Inkling 2 Mini + SPLIT_FAR kernels, 0.14013 @ 1h)",
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "submission_sha256": "33ee34fedc6844d61e05bbc8e5136fac1ee52b9105298826ce906306c181ec23",
+  "bytes": 123350,
+  "diff_vs_data_ref_v2": [
+    "extra_stream.py: off-critical-path per-rank standalone no-torch subprocesses (--shm-worker, _LiteCopyTikTok, _LiteToolArgsTagger) writing into /dev/shm lock-free SPSC mmap ring buffers (_SHM_MAX_T=65536, ~12 us pop, 0 threads/locks in PyTorch GPU process -> eliminates DATA_TRACK.md:8-10 433->618ms GIL contention); 1-gather-per-session PyArrow pc.take zero-copy memoryview byte gather; cropped-window [lo, c_hi) copy scoping + sf=min(off, 2048, T//4)",
+    "train.py: 1-gather-per-session PyArrow pc.take zero-copy memoryview ToolArgsTokenTagger + multi-thread pretag_corpus_parallel (2.16x faster, 100% SHA-256 bit-exact merged_cats.u8); fused decode_body+encode_to_numpy retokenize_corpus_parallel (2.43x faster, 100% SHA-256 bit-exact merged.u16); non-skipping StageLoader prim_c cursor (0% primary /data/train bins discarded when w_extra is popped) + same-(T,B) Stage 2->3 loader continuation",
+    "budget.json: {\"seconds\": 900, \"test_time_adaptation\": false} (12/12 trunk/kernel/opt/lexical files 100% SHA-256 identical to /opt/start/data_ref v2)"
+  ],
+  "frozen_files_sha256_identical": 12,
+  "cpu_benchmarks": {
+    "retok_256docs_speedup": "2.43x (11.90s -> 4.90s, merged.u16 sha256=81cfbb8dfcb38e5d bit-exact)",
+    "pretag_256docs_speedup": "2.16x (14.69s -> 6.81s, merged_cats.u8 sha256=5f4514aa9614a2e6 bit-exact; 7.36x raw byte-gather via Arrow pc.take)",
+    "extra_stream_gil_stall_600iters": "idle=179.1ms (p99=0.102ms), stock_threads=288.4ms (p99=0.177ms..1.294ms, popped=8), shm_proc=208.9ms (p99=0.116ms, popped=13, start=91.2ms, 0 /dev/shm leaks)",
+    "stageloader_primary_preservation": "8/8 (100%) primary bins served in exact order under 50% extra"
+  },
+  "preflight": {
+    "check_submission": null,
+    "ddp_2rank_extra_enabled_rc": [0, 0],
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true,
+    "dev_reads": 0
+  }
+}
