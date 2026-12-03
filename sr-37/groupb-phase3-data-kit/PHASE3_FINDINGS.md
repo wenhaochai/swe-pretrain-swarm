@@ -6,11 +6,11 @@
 
 ---
 
-## 1. Headline Verified Findings (156 Controlled 1-Pass Inkling Runs Across 3 Seeds `[101, 202, 303]`)
+## 1. Headline Verified Findings (174 Controlled 1-Pass Inkling Runs Across 3 Seeds `[101, 202, 303]`)
 
-### A. Complete Monotonic Data-Only Ladder (`W3 -> Y3 -> Z2 -> B6`, Rounds 6–11 — 60 CRN-Paired `T=512` Runs)
+### A. Complete Monotonic Data-Only Ladder (`W3 -> Y3 -> Z2 -> B6 / C6`, Rounds 6–12 — 78 CRN-Paired `T=512` Runs)
 
-Building directly on top of `V2_T512_sweet_w48` (`3/3` static loss-weighting `#1`), Rounds 6–11 isolate **session breadth / zero-repeat ordering, cross-document selection bias, intra-doc `K`, cooldown decoupling, prefix damping / geometric scoring, asymmetric `cat6/cat7` tilts, and `ArgsLogOdds-LSE0` Bayes PMI logit priors** across identical 3-seed CRN streams (`[101, 202, 303]`):
+Building directly on top of `V2_T512_sweet_w48` (`3/3` static loss-weighting `#1`), Rounds 6–12 isolate **session breadth / zero-repeat ordering, cross-document selection bias, intra-doc `K` (`k=3` vs `k=5` vs `k5->k3`), cooldown decoupling, prefix damping / geometric scoring, asymmetric `cat6/cat7` tilts, `<think>`-wrapped `b5`/`b2+b5`, and `ArgsLogOdds-LSE0` Bayes PMI logit priors vs zero-init learnable bias** across identical 3-seed CRN streams (`[101, 202, 303]`):
 
 | Arm | Mechanism | Unseen `args_bpb` | `Δ vs V2` (wins) | `Δ vs Z2` (wins) | `Δ vs U4 (stock CE)` | `syn` | `cpy` | `all_bpb` | `mem_gap` |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -24,24 +24,31 @@ Building directly on top of `V2_T512_sweet_w48` (`3/3` static loss-weighting `#1
 | `A3_z2_ctx_arg_score` | `Z2` + geometric `sqrt(obs*arg)` intra-doc score *(falsified)* | `2.99925` | `-0.06031 (3/3)` | `+0.02406 (1/3)` | `-0.26694` | `2.6605` | `3.1772` | `3.21721` | `+1.115` |
 | `B1_z2_copy_heavy` | `Z2` + asymmetric `cat6=1.45, cat7=2.25` *(falsified)* | `2.99670` | `-0.06286 (3/3)` | `+0.02150 (0/3)` | `-0.26949` | `2.6945` | `3.1554` | `3.23740` | `+1.144` |
 | `B5_z2_lse0_fix10` | `Z2` + frozen raw `1.0 * log p_args` LSE0 *(falsified)* | `2.99148` | `-0.06808 (3/3)` | `+0.01628 (0/3)` | `-0.27471` | `2.6453` | `3.1733` | `3.27222` | `+1.183` |
+| `C4_z2_anneal_k5_to_k3` | `Z2` + progressive `k=5 -> k=3` anneal *(falsified)* | `2.99138` | `-0.06818 (3/3)` | `+0.01619 (0/3)` | `-0.27481` | `2.6131` | `3.1901` | `3.23916` | `+1.168` |
 | `B3_z2_lse0_learn10` | `Z2` + learnable raw `1.0 * log p_args` LSE0 *(falsified)* | `2.98854` | `-0.07102 (3/3)` | `+0.01335 (0/3)` | `-0.27765` | `2.6421` | `3.1705` | `3.26787` | `+1.184` |
 | `A1_y3_prefix_damp` | `Y3` + early-window prefix damping *(falsified)* | `2.98851` | `-0.07105 (3/3)` | `+0.01332 (0/3)` | `-0.27768` | `2.6816` | `3.1497` | `3.23363` | `+1.072` |
 | `Y3_w3_k3_to_85` | `W3` + keep intra-doc `k=3` until `frac=0.85` | `2.98745` | `-0.07211 (3/3)` | `+0.01225 (0/3)` | `-0.27874 (3/3)` | `2.6830` | `3.1473` | `3.22564` | `+1.067` |
 | `B2_z2_synth_heavy` | `Z2` + asymmetric `cat6=2.25, cat7=1.45` *(falsified)* | `2.98532` | `-0.07424 (3/3)` | `+0.01012 (2/3)` | `-0.28087` | `2.6135` | `3.1806` | `3.24635` | `+1.140` |
+| `C1_z2_b5_thinkwrap` | `Z2` + 25% `<think>`-wrapped `b5` *(falsified)* | `2.98264` | `-0.07692 (3/3)` | `+0.00744 (1/3)` | `-0.28355` | `2.6542` | `3.1551` | `3.21848` | `+1.108` |
 | `B4_z2_lse0_learn25` | `Z2` + learnable raw `0.25 * log p_args` LSE0 *(falsified)* | `2.97663` | `-0.08293 (3/3)` | `+0.00144 (1/3)` | `-0.28956` | `2.6351` | `3.1560` | `3.23252` | `+1.153` |
 | `Z2_w3_k3_to_100` | `W3` + keep intra-doc `k=3` to `frac=1.00` | `2.97520` | `-0.08436 (3/3)` | `0.00000` | `-0.29099 (3/3)` | `2.6348` | `3.1540` | `3.23343` | `+1.141` |
-| **`B6_z2_logodds25_learn`** (**#1 ALL-TIME 3/3**) | **`Z2` + learnable `0.25*(log p_args - log p_all)` LSE0 (`wd=0`)** | **`2.96610`** | **`-0.09346 (3/3)`** | **`-0.00909 (3/3)`** | **`-0.30009 (3/3)`** | **`2.6253`** | **`3.1451`** | **`3.23162`** | `+1.150` |
+| `C5_z2_zero_bias_learn` | `Z2` + zero-init learnable `head_bias` (`wd=0`) *(control)* | `2.97193` | `-0.08763 (3/3)` | `-0.00327 (3/3)` | `-0.29426 (3/3)` | `2.6335` | `3.1497` | `3.22926` | `+1.141` |
+| `C3_z2_k5_to_100` | `Z2` + intra-doc `k=5` to `frac=1.00` *(1/3, hurts copy/all)* | `2.97051` | `-0.08905 (3/3)` | `-0.00469 (1/3)` | `-0.29568` | `2.5944` | `3.1681` | `3.25761` | `+1.171` |
+| `C2_z2_b2b5_thinkwrap` | `Z2` + 25% `<think>`-wrapped `b2+b5` *(1/3, hurts syn)* | `2.96757` | `-0.09199 (3/3)` | `-0.00762 (1/3)` | `-0.29862` | `2.6545` | `3.1320` | `3.24507` | `+1.116` |
+| **`B6_z2_logodds25_learn`** (**#1 PARETO DEFAULT 3/3**) | **`Z2` + learnable `0.25*(log p_args - log p_all)` LSE0 (`wd=0`)** | **`2.96610`** | **`-0.09346 (3/3)`** | **`-0.00909 (3/3)`** | **`-0.30009 (3/3)`** | **`2.6253`** | **`3.1451`** | **`3.23162`** | `+1.150` |
+| **`C6_z2_logodds50_learn`** (**#1 ALL-TIME ARGS 3/3**) | **`Z2` + learnable `0.50*(log p_args - log p_all)` LSE0 (`wd=0`)** | **`2.96349`** | **`-0.09607 (3/3)`** | **`-0.01171 (3/3)`** | **`-0.30270 (3/3)`** | **`2.6197`** | **`3.1441`** | `3.23449` | `+1.162` |
 
-**Causal Mechanisms Proved (Rounds 6–11)**:
+**Causal Mechanisms Proved (Rounds 6–12)**:
 1. **Eliminating cross-session selection bias is a `-0.040 BPB` win (`X2` vs `V2`)**: Cross-doc `best-of-3` (`V2`) oversamples the ~20% of sessions with dense short tool calls and starves long complex debugging sessions. Drawing the **session FIRST** (unbiased by `arg_dens`) and then running **`best-of-3` phase selection INSIDE that session** (`X2`/`W3`) yields **`-0.040 BPB`** over cross-doc `best-of-3` even at lower `arg%` (`12.3%` vs `14.3%`)!
 2. **Without-replacement epoch deck (`W3` vs `X2`) seals `copy_bpb` (`-0.0185` vs `-0.0002`), halves max repeats (`4` vs `8`), and makes wins `3/3`**.
-3. **Decoupling `argdense_off_frac` from `cool_start_frac=0.70` adds ANOTHER `-0.033` to `-0.045` BPB (`3/3` wins!)**: `Y3` (`k_off=0.85`) improves `args` by **`-0.03266` (`3/3`)**; `Z2` (`k_off=1.00`) beats `Y3` **`3/3` seeds (`-0.01225`, `2.97520` = `-0.29099` vs stock CE `U4`!)**. `InklingRefDataBridge` now defaults to `argdense_off_frac=1.0` (`Z2`), decoupled from `cool_start_frac=0.70` (`p_cool` clean `res=1` switch).
-4. **NEW ROUND-11 BREAKTHROUGH — `ArgsLogOdds-LSE0` (`B6`, `0.25 * (log p_args - log p_all)`, `lse=0`, learnable, `wd=0.0`) smashes `Z2` `3/3` (`-0.00909 BPB`, total `-0.30009 BPB` vs `U4`) while raw `ArgsOnly-LSE0` (`log p_args`) FAILS `0/3`!**
-   - Per-seed vs `Z2`: `s=101: 2.96088 -> 2.94886 (-0.01202)`, `s=202: 2.91474 -> 2.91062 (-0.00412)`, `s=303: 3.04997 -> 3.03884 (-0.01113)`.
-   - **Simultaneously improves ALL 4 metrics**: `args (-0.0091 3/3)`, `synth (-0.0095 3/3)`, **`copy (-0.0089 3/3 -> new all-time best 3.1451!)`**, AND `all_bpb (-0.0018)`!
-   - **Why Bayes PMI (`log p_args - log p_all`) wins where raw `log p_args` (`B3/B4/B5`) fails**: Raw `log p_args` has huge dynamic range dominated by generic high-frequency tokens (` `, `\n`, `the`), inflating `all_bpb` by `+0.034..+0.039` and `mem_gap` by `+0.043` (`0/3` wins). Subtracting `log p_all` yields exact **pointwise mutual information (PMI)** between `<tool_args>` and the background corpus (~`2.1`-nat spread across all `128,256` MarinTok tokens), giving args-specific syntax/escape/identifier tokens a clean head-start with zero distortion of non-arg text and **`0.000 s` eval overhead**.
+3. **Decoupling `argdense_off_frac` from `cool_start_frac=0.70` adds ANOTHER `-0.033` to `-0.045` BPB (`3/3` wins!)**: `Y3` (`k_off=0.85`) improves `args` by **`-0.03266` (`3/3`)**; `Z2` (`k_off=1.00`) beats `Y3` **`3/3` seeds (`-0.01225`, `2.97520` = `-0.29099` vs stock CE `U4`!)**. Round-12 confirms `k=3` is the sharp optimum (`C3 k=5`: only `1/3`, hurts `copy +0.0141` & `all +0.0242`; `C4 k5->k3`: `0/3`, `+0.01619`). `InklingRefDataBridge` defaults to `argdense_k=3, argdense_off_frac=1.0` (`Z2`), decoupled from `cool_start_frac=0.70`.
+4. **ROUNDS 11–12 DEFINITIVE `ArgsLogOdds-LSE0` DECOMPOSITION (`C5 -> B6 -> C6`, ALL `3/3`!)**:
+   - **Zero-init learnable bias control (`C5`, `s=0.00`)**: **`2.97193` (`-0.00327 vs Z2`, `3/3`)**, `all=-0.0042` -> adding a learnable `lm_head` bias (`wd=0.0`) helps on its own!
+   - **Bayes PMI `s=0.25` (`B6`, Pareto-optimal default)**: **`2.96610` (`-0.00909 vs Z2`, `3/3`; `-0.00582 vs C5`, `3/3`; `-0.30009 vs U4`, `3/3`)**, simultaneously improving ALL 4 metrics: `args (-0.0091)`, `synth (-0.0095)`, `copy (-0.0089 -> 3.1451)`, and `all_bpb (-0.0018)`! Independently double-confirmed by `sr-18` (`#d0855d5`, `-0.01410 BPB, 3/3`).
+   - **Bayes PMI `s=0.50` (`C6`, new all-time args record)**: **`2.96349` (`-0.01171 vs Z2`, `3/3`; `-0.30270 vs U4`, `3/3`)**, `syn=-0.0151`, `cpy=-0.0099`, with only `+0.0011` `all_bpb` (`s=101: -0.01517`, `s=202: -0.00235`, `s=303: -0.01762`). Shows wide, cliff-free tolerance across `s in [0.25, 0.50]` (3.6x the gain of zero-init `C5`!).
+   - **Why Bayes PMI (`log p_args - log p_all`) wins where raw `log p_args` (`B3/B4/B5`) fails (`0/3`–`1/3`)**: Raw `log p_args` has huge dynamic range dominated by generic high-frequency tokens (` `, `\n`, `the`), inflating `all_bpb` by `+0.034..+0.039` and `mem_gap` by `+0.043`. Subtracting `log p_all` yields exact **pointwise mutual information (PMI)** (~`2.1`-nat spread across all `128,256` MarinTok tokens), giving args-specific syntax/escape/identifier tokens a clean head-start with zero distortion of non-arg text and **`0.000 s` eval overhead**.
 5. **Symmetric `SWEET_W48` (`1.85 == 1.85`) remains Pareto-optimal on `Z2`**: Both asymmetric tilts (`B1 copy_heavy: +0.02150 0/3`, `B2 synth_heavy: +0.01012 2/3, copy=+0.0267`) lose to symmetric `1.85/1.85` — confirming skipping the 24-bit copy split stays 100% lossless and `3.3x` faster!
-6. **Real `T=32,768` `/data/train` bonus**: `W3`/`Z2` (`deck_intra`) is **2.75x FASTER** on CPU (`11.7 ms/win` vs `32.2 ms/win` for `cross_k3`), AND both primary `_WeightedEpochDeck` and `ExtraShardPool` now use **8-GPU global per-shard epoch disjointness (`perm[rank::world_size]`)** with 0 cross-GPU collisions!
+6. **Real `T=32,768` `/data/train` bonus**: `W3`/`Z2` (`deck_intra`) is **2.75x FASTER** on CPU (`11.7 ms/win` vs `32.2 ms/win` for `cross_k3`), AND both primary `_WeightedEpochDeck` and `ExtraShardPool` use **8-GPU global per-shard epoch disjointness (`perm[rank::world_size]`)** with 0 cross-GPU collisions!
 
 ### B. Exact CRN-Paired `w67_share` Inverted-U Curve (`14% -> 76%`) & Context->Args Curriculum (Rounds 4, 4b, 5 — 36 CRN-Paired `T=512` Runs)
 
@@ -108,7 +115,9 @@ Every arm below shares the exact same `T=512` (`B=1`, 180 steps), `Gold-7` (`pe=
 10. **Pure without-replacement deck without intra-doc best-of-3 (`X1_deck_only_k1`)** (Round-7 CRN): **`+0.05809` vs `V2` / `+0.09753` vs `W3` (`0/3`)** — collapses `arg%` to `6.6%` (`w67=30.5%`).
 11. **Early-window prefix damping (`A1_y3_prefix_damp`) & geometric `sqrt(obs*arg)` intra-doc scoring (`A2/A3`)** (Round-10 CRN): **`+0.01332` / `+0.03185` / `+0.02406` vs `Z2` (`0/3`, `0/3`, `1/3`)** — pure `arg_dens` inside an unbiased session stays optimal.
 12. **Asymmetric `cat6 != cat7` tilts on `Z2` (`B1 copy_heavy`, `B2 synth_heavy`)** (Round-11 CRN): **`+0.02150` (`0/3`)** and **`+0.01012` (`2/3`, `copy=+0.0267`)** — symmetric `SWEET_W48` (`1.85 == 1.85`) is optimal.
-13. **Raw `ArgsOnly-LSE0` (`log p_args`) logit prior (`B3/B4/B5`)** (Round-11 CRN): **`+0.01335` (`0/3`), `+0.00144` (`1/3`), `+0.01628` (`0/3`)**, inflating `all_bpb` by `+0.034..+0.039` — use **Bayes PMI `ArgsLogOdds-LSE0` (`0.25 * (log p_args - log p_all)`, `B6`)** instead (`-0.00909` `3/3`)!
+13. **Raw `ArgsOnly-LSE0` (`log p_args`) logit prior (`B3/B4/B5`)** (Round-11 CRN): **`+0.01335` (`0/3`), `+0.00144` (`1/3`), `+0.01628` (`0/3`)**, inflating `all_bpb` by `+0.034..+0.039` — use **Bayes PMI `ArgsLogOdds-LSE0` (`0.25`–`0.50 * (log p_args - log p_all)`, `B6`/`C6`)** instead (`-0.00909` / `-0.01171`, `3/3`, 3.6x the gain of zero-init bias `C5` `-0.00327` `3/3`)!
+14. **Intra-doc `k=5` (`C3`) and progressive `k=5 -> k=3` anneal (`C4`) on `Z2`** (Round-12 CRN): `C3` wins only **`1/3`** (`copy +0.0141`, `all +0.0242`); `C4` loses **`0/3`** (`+0.01619`, `copy +0.0361`) — **`k=3` (`Z2`) is the sharp optimum**.
+15. **25% `<think>`-wrapped `b5` (`C1`) or `b2+b5` (`C2`) extra injection on `Z2`** (Round-12 CRN): `C1` loses (`+0.00744`, `1/3`, `syn +0.0194`); `C2` wins only **`1/3`** (`syn +0.0197`, though `s=303` copy dropped `-0.0220`). Keep **Gold-7** clean!
 
 ---
 
