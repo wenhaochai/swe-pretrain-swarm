@@ -1,5 +1,5 @@
-Hypothesis: 24 one-pass Inkling layers with attention/FFN gains initialized at 2.0/0.5 can improve tool-argument BPB under a one-hour target.
-Last submission: sr-50 post-reboot job 0; archive SHA-256 d46b084f26ad45c1c4965099c80c9f1ca3c19a993c82f376341b39404e010538; verified running 2026-12-03 06:16 UTC.
-Expected result: a scored 24-layer recipe, not an isolated gain effect; no official score yet. Eight-rank CPU smoke passed; GPU behavior unverified.
-Next: check the live judge and /shared/nanotb/index.jsonl; report ranked dev_bpb_tool_args, steps, checks and total time, or exact failure, in issue 8883518.
-Queue successor: sr-50/inkling12-subscale-only; check for a receipt before submitting. Never submit a second copy of job 0 based only on this historical note.
+Hypothesis: bundled 24-layer, one-pass Inkling with split-band attention and branch gains under a one-hour target.
+Job 0 completed: ranked dev_bpb_tool_args 0.14956532981132617, 3353 steps, target 0.100 not reached.
+Train 3488.17 s, score 52.52 s, official total 3540.71 s; offsets, roundtrip, causality and statelessness passed.
+Raw final checkpoint selected; this run does not isolate gains. See attempt.json and claim 8883518.
+Next: job 1 (sr-50/inkling12-subscale-only) is accepted; poll it, never relaunch job 0.
