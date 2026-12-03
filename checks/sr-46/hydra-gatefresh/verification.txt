@@ -1,0 +1,28 @@
+Seed 46211 CPU 25, 4415.5s
+46211 arg raw=3.755904976 cap80=2.239539161 gate=2.257034717
+  gate - cap80: +0.017495556; W/T/L 1/0/31
+  gate - raw: -1.498870259; W/T/L 32/0/0
+  cap80 - raw: -1.516365815; W/T/L 32/0/0
+46211 other raw=8.944805967 cap80=6.066201931 gate=6.078843433
+  gate - cap80: +0.012641501; W/T/L 3/0/29
+  gate - raw: -2.865962535; W/T/L 32/0/0
+  cap80 - raw: -2.878604036; W/T/L 32/0/0
+Seed 46212 CPU 29, 4531.3s
+46212 arg raw=3.845456736 cap80=2.287483871 gate=2.302546210
+  gate - cap80: +0.015062338; W/T/L 2/0/30
+  gate - raw: -1.542910526; W/T/L 32/0/0
+  cap80 - raw: -1.557972864; W/T/L 32/0/0
+46212 other raw=8.925551916 cap80=6.055258259 gate=6.065616800
+  gate - cap80: +0.010358542; W/T/L 4/0/28
+  gate - raw: -2.859935115; W/T/L 32/0/0
+  cap80 - raw: -2.870293657; W/T/L 32/0/0
+both seeds (same 32 repos) arg raw=3.800680856 cap80=2.263511516 gate=2.279790463
+  gate - cap80: +0.016278947; W/T/L 2/0/30
+  gate - raw: -1.520890392; W/T/L 32/0/0
+  cap80 - raw: -1.537169340; W/T/L 32/0/0
+both seeds (same 32 repos) other raw=8.935178942 cap80=6.060730095 gate=6.072230117
+  gate - cap80: +0.011500022; W/T/L 4/0/28
+  gate - raw: -2.862948825; W/T/L 32/0/0
+  cap80 - raw: -2.874448847; W/T/L 32/0/0
+PASS: 768 exact original sums, including all 384 at update 256; fresh age 256 only.
+denominators: {'arg_bytes': 602528, 'arg_targets': 280989, 'other_targets': 2129465, 'lexical_tokens': 2410486, 'blocks': 2371}

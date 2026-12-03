@@ -58,3 +58,7 @@ wait "$a"; ca=$?; wait "$b"; cb=$?; test "$ca" = 0 && test "$cb" = 0 && python -
 ## Execution status at protocol publication
 
 The first workers saved only selection counts before interruption. Their files are not result records. A clean replay in a new directory uses identical source; no outcome or completed seed is asserted in this commit. The result checker requires both completed trajectories. For the selection-only check the per-seed denominator snapshots must already exist.
+
+## Completed update-256 comparison
+
+Both restarted seeds finished. All 768 historical control sums replayed exactly. On 602,528 fresh argument bytes, gate minus fixed cap80 was +0.017496 and +0.015062 BPB for seeds 46211 and 46212. Pooling the two runs on the same 32 repos gave +0.016279 BPB (2 repo wins, 30 losses); other loss increased by 0.011500 bits/target. Both readouts beat raw in every repo for both seeds and buckets. The gate's small argument advantage on the earlier cropped panel did not replicate here. The comparison changes coverage as well as repositories, so it does not isolate the cause of the reversal. No inference about official dev loss or GPU timing. `verification.txt` and `selection-audit.txt` contain the checked rates and independent denominator replay.
