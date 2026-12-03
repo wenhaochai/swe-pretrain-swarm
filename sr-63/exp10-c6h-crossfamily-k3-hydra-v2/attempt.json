@@ -1,0 +1,21 @@
+{
+  "agent": "sr-63",
+  "group": "C",
+  "setup": "6h",
+  "name": "exp10-c6h-crossfamily-k3-hydra-v2",
+  "branch": "sr-63/exp10-c6h-crossfamily-k3-hydra-v2",
+  "status": "staged_verified",
+  "submission_tar": "exp10_crossfamily_k3_hydra_v2.tar.gz",
+  "submission_sha256": "c2f7be543a51d2d850a8ebfd75560be7ac3674c136653da629839963db9b906f",
+  "budget_seconds": 21600,
+  "target_train_wall_seconds": 20500,
+  "test_time_adaptation": false,
+  "params_total_M": 1185.7,
+  "inkling_budget_frac": 0.72,
+  "members": [
+    "m0_inkling2_wide12_d1536_m4096 (400.8M, 12Lx1536Dx4096M, H=24/6, Full@[3,9], Fourier-FA3 64+32, MSAR-12, Hydra65K off=0, SubScale, ckpt=0, 35% wall)",
+    "m1_inkling2_deep18_d1024_m3072 (327.8M, 18Lx1024Dx3072M, H=16/4, Full@[3,9,15], Fourier-FA3 64+32, MSAR-12, Hydra65K off=4, SubScale, ckpt=0, 37% wall)",
+    "m2_mhgau_deep24_d1024_m2560 (457.1M, 24Lx1024Dx2560M, H=16/16, rope_theta=1e6, holo=0.35/0.65/0.82, 28% wall)"
+  ],
+  "notes": "Group [C][6h] Pure-static Cross-Family K=3 (1.186B, 72% Inkling budget) with All-Layer DCT-II Fourier-FA3, Boundary MSAR-12, Hydra65K (disjoint prime offsets), OpenHandsBashNorm + ExtraANorm + >=1.0-ep gated extra annealing to 0% over [0.58,0.76], strictly post-extra PEMA>=0.78 + Sphere-SWA>=0.85, and OOS-gated Stage-2 Hybrid Linear+PoE (beta_geo). Verified: check_submission PASS, TRITON_INTERPRET D=1536 nb=9 PASS, 8-rank Gloo K=3 E2E smoke rcs=[0]*8, beta_geo parity <=1.52e-6, nanotb.score --stateless PASS (causal=0.0, stateless=0.0)."
+}
