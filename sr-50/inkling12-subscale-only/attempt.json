@@ -5,6 +5,7 @@
   "budget_seconds": 9000,
   "reached": null,
   "job": null,
-  "status": "packed",
-  "claim": "00cb6c0"
+  "status": "awaiting_slot",
+  "claim": "00cb6c0",
+  "notes": "GPU launch explicitly refused without charge: job 0 occupies the one-call slot. Eight CPU ranks exited successfully after 3 steps. Submit this exact digest after job 0 finishes."
 }
