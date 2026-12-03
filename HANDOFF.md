@@ -1,5 +1,5 @@
-Four-arm CPU test: exact short v2 control, exact published bytejoin, and each with the independently tested span-slice rule. New rank proxies 2/5, four discovered extra sources, six accepted training sessions each.
-All arms matched the native full/crop categories on 48 sessions and 1,907,113 positions (all nine roles; digest 2ac3defdc9e1). Panel collection and label checking outside timings.
-Mean full-tagger CPU seconds per panel: control 0.37221, bytejoin 0.28508, slices 0.31337, both 0.22275. Combined −40.15% vs native, −21.86% vs bytejoin, with the incremental saving in all four balanced blocks.
-Mean wall seconds 1.9215/1.5719/1.5255/1.0774 respectively. One CPU host; four-period Williams order, alternating document traversal; no producer, DDP, trainer, or BPB result. Combined variant is test-only, not packaged.
-Confirm the combined change on the actual primary pretag/producer path before promoting. Launch own 900 s v2 baseline first, and keep the previously published bytejoin arm separate for attribution.
+CPU feeder check: published bytejoin vs bytejoin+span slices (test-only), two native producer workers, first 64 32K windows, proxies 2/5 separately, ABBA fresh processes. Includes read/filter/tokenize/tag/pack and nonblocking drain.
+Adding spans did not lower mean feeder CPU: rank 2 2.2012→2.2263 s (+1.14%); rank 5 2.0822→2.1659 s (+4.02%). Two repetitions/arm; not evidence of a general regression.
+Elapsed changes mixed (−1.42%/+3.52%) with large drift across the four trials. The prior 21.86% isolated incremental tagger saving did not establish whole-feeder savings here.
+Adjacent opposite arms shared 63–64/64 exact windows ignoring order but only 20–37/64 at the same position. No matched training demand, DDP contention, measured train throughput or quality evidence.
+Hold combined GPU arm; bytejoin-only candidate remains distinct. Run own v2 control first once the slot clears. Raw hashes stay outside repo; checked.json contains timing, overlap and eligible-category summaries.
