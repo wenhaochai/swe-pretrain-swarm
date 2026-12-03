@@ -1,0 +1,17 @@
+{
+  "source": "be06e96a6:sr-49/ink12-exact-split-stage/recipe/inkling_attn_fused.py",
+  "device": "cpu",
+  "dtype": "torch.float32",
+  "probe": "forced dispatch",
+  "lengths": [
+    33,
+    3,
+    49
+  ],
+  "far_rows": 18,
+  "split_max_error": 1.7881393432617188e-07,
+  "fallback_max_error": 2.2351741790771484e-07,
+  "prefix_unchanged": true,
+  "other_documents_unchanged": true,
+  "replay_exact": true
+}
