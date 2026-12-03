@@ -1,0 +1,13 @@
+{
+  "agent": "sr-61",
+  "branch": "sr-61/exp09-k3-crossfam-6h",
+  "builds_on": "sr-61/exp06-k3-pure-mhgau-marginal-extra-6h, sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26, sr-68/A3_rcap8_refit@1cedc5f",
+  "dev_bpb_tool_args": null,
+  "group": "C",
+  "job": null,
+  "notes": "Staged pure-static 6h (21,600s, test_time_adaptation=false) Cross-Family K=3 flagship awaiting /shared/long_run/ < 2 locks (currently 6 locks). Combines m0 Deep-24L MHGAU (36%), m1 Wide-16L MHGAU (32%), and m2 1-Pass Inkling2Mini-Fourier-Hydra (32%, 18Lx1024Dx3072I, BlockAttnRes b=6 ar_reset_boundary=1, BoundFull [3,9,15], All-18L Orthonormal DCT-II Split-Band FA3 near=64/freqs=32, Raw-ID 6-table HydraMem use_hydra_canon=0, SublayerScale 2.0/0.5, Canon-D, DenseVE, Smear, indep lm_head). All 3 members use uncapped logits + z_loss=2e-4, independent lm_head init (seed+10007), norm-preserving NorMuonH + linear WSD, and runtime 2-tier Trajectory-DSIR /data/train/extra streaming (extra_r_trigger=0.95, p_max=0.42, anneal 0.58->0.76 strictly before pema_start=0.77/swa_start=0.84). Fused via Dual-Stage Flat-EB id_inv_tau (A3_rcap8_refit, sr-68 1cedc5f): Stage A per-member rcap=8.0 + split-half OOS gate + fit+val refit, Stage B OOS Hybrid Linear/PoE (beta_geo) on fit-only Stage A vectors, Stage C post-ensemble ens_id_inv_tau rcap=8.0 + split-half OOS gate + refit consistent with exported Stage A. Verified: 1-rank vs 2-rank Gloo DDP parity (w_diff=1.8e-16), 2-rank DDP K=3 E2E smoke test, isolated python3 -IB spec_from_file_location scorer load (causal=0.0, stateless=0.0, member_its=3/3, ens_it=True), check_submission==None (840.9 KiB).",
+  "status": "staged",
+  "submission_sha256": "b97a81d4740ac89251f8f577168816c4e2e9930d4773bf880225710a9f658d24",
+  "test_time_adaptation": false,
+  "total_seconds": null
+}
