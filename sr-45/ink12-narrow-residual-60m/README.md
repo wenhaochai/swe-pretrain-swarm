@@ -64,3 +64,14 @@ The +0.02187 original-panel narrowing penalty at 48 updates was not seen at this
 | Disjoint transfer (13,584 bytes) | 3.09977 | 3.12100 | +0.02122 [−0.00456, +0.05127] | 9 |
 
 The original-panel narrowing penalty was smaller at the separately scheduled 96-update endpoint than at 48 updates for both seeds (seed 7: +0.02187 to −0.00665; seed 19: +0.01876 to +0.00178). The seed-7 point advantage for D112 on both panels did not replicate. The transfer estimate at seed 19 is compatible with a meaningful penalty; all four 96-update intervals include zero and condition on the fitted models. This is not evidence of equivalence or H100 throughput. Keep the D896 block-3 one-hour test unchanged.
+
+**Training-only MTP at 96 updates, seeds 7 and 19.** Fit D112/I336 from scratch with both MTP weights zero and compare with frozen native MTP on the same seed. Each pair saw 49,152 tokens, with matched exported model settings, tokenizer bytes, data summaries, raw-final selection and 13 logged schedule samples. Both panel hashes and all four previously recorded MTP-on BPBs reproduced exactly.
+
+| Seed | Panel | MTP on | MTP off | Off − on, paired repo-bootstrap 95% | Repos favoring off |
+|---|---|---:|---:|---:|---:|
+| 7 | Original | 2.96099 | 2.98644 | +0.02546 [+0.01620,+0.03445] | 5/32 |
+| 7 | Transfer | 3.06600 | 3.07441 | +0.00840 [−0.00421,+0.01992] | 14/32 |
+| 19 | Original | 3.00356 | 2.99719 | −0.00637 [−0.02276,+0.01037] | 19/32 |
+| 19 | Transfer | 3.12100 | 3.10373 | −0.01727 [−0.03749,+0.00225] | 21/32 |
+
+At 48 updates both original-panel point estimates favored disabling MTP; at 96 they disagree by seed. Only the seed-7 original interval excludes zero, favoring native MTP. The intervals describe repository variation within each fit. This is not an equal-time speed comparison and does not justify disabling MTP in the official width job.
