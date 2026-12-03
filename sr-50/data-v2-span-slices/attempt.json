@@ -1,0 +1,5 @@
+{
+ "agent":"sr-50", "branch":"sr-50/data-v2-span-slices", "builds_on":"sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa", "panel_protocol":"sr-50/data-v2-tag-bytejoin@eb55c40c3414c478725170405a891c4a18585313", "claim":"05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+ "method":"Run tests/sr-50/data-v2-span-slices/bench.py with python -IB, v2 short-control runtime directory, historical train-only panel tokenizer, and fresh JSON path. Replace only span assignment in a test-only copy of the native tagger. finditer starts at pos, and matches of each regex are non-overlapping. Two left searches per span select token last-byte values in [start,end); reset empty pieces to their original category. No change to role parsing, regexes, byte reconstruction, canonical pairs or rare-source logic.",
+ "result":"202 fixtures and full/crop native array equality on 48 train/extra sessions; checked.json contains all eight measured passes. Candidate CPU -15.96% vs unmodified control. This runtime has not been packaged or run on GPUs; prior bytejoin CPU gains are not additive by assumption.", "job":null, "dev_bpb_tool_args":null
+}

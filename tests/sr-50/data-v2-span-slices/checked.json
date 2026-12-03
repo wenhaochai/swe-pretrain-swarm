@@ -1,0 +1,56 @@
+{
+  "docs": 48,
+  "positions": 1939480,
+  "category_sha256": "d48d952a01c141fe3d4986bdb7ee9b3ba24e106f83f727bd4568d1fc0dbab415",
+  "fixtures": 202,
+  "runs": [
+    {
+      "arm": "control",
+      "reverse": false,
+      "cpu": 0.36737697299999983,
+      "wall": 2.0986079829890514
+    },
+    {
+      "arm": "slices",
+      "reverse": false,
+      "cpu": 0.3114790809999999,
+      "wall": 1.6058891139982734
+    },
+    {
+      "arm": "slices",
+      "reverse": false,
+      "cpu": 0.3191555509999997,
+      "wall": 1.6981343259976711
+    },
+    {
+      "arm": "control",
+      "reverse": false,
+      "cpu": 0.3748053950000001,
+      "wall": 1.90682314800506
+    },
+    {
+      "arm": "control",
+      "reverse": true,
+      "cpu": 0.3736479510000006,
+      "wall": 2.1879335240082582
+    },
+    {
+      "arm": "slices",
+      "reverse": true,
+      "cpu": 0.3099654530000002,
+      "wall": 1.6077620029973332
+    },
+    {
+      "arm": "slices",
+      "reverse": true,
+      "cpu": 0.311031839,
+      "wall": 1.6042931789997965
+    },
+    {
+      "arm": "control",
+      "reverse": true,
+      "cpu": 0.3735454140000005,
+      "wall": 2.0847102100087795
+    }
+  ]
+}

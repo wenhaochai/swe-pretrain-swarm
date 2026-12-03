@@ -1,5 +1,5 @@
-Control: owner data_ref v2 (16:25 UTC); establish sr-50’s matched 15-minute baseline, no treatment.
-Root budget 900 s, TTA off; target_train_wall 835 s = 900 − 65; unchanged 28 s post reserve and elapsed setup come out of that target.
-Archive: sr-50/data-v2-control15/submission.tar.gz SHA-256 696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498.
-Checked: tests/sr-50/data-v2-control15/checked.json; frozen trunk identical, local imports/settings and CPU inference guards pass, no GPU execution.
-No v2 control job submitted; no result expected yet. Hold for separate authorization; only a valid measured train-through-score total ≤900 s establishes this baseline.
+CPU-only v2 control comparison: use native regex spans to find slice bounds in nondecreasing token last-byte positions. Keep empty pieces at reply=4 and paint argument spans after shell spans. No bytejoin in either arm.
+202 scalar fixtures (empty pieces, crossing tokens, touching spans, shell/argument precedence) and exact full/crop labels for 48 accepted train/extra sessions, 1,939,480 positions, native digest d48d952a01c1.
+Whole-tagger process CPU 0.3723→0.3129 s (−16.0%); elapsed 2.0695→1.6290 s (−21.3%). Two prewarmed ABBA blocks, second reverses document traversal. Input preparation and verification excluded.
+All four candidate CPU observations below all four controls. Keep for independent replication; no established combined gain with bytejoin, live stream change, trainer speed, quality delta or submission archive.
+Next GPU run remains the published 900 s v2 control once the slot clears. Do not replace it with span-slices or combine these independent CPU measurements arithmetically.
