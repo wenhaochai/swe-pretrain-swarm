@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "ef98575fb4887e11a9008acca9beaefd17b74be23c08b005289a4bb44dfbe9b3",
+  "dev_bpb": null,
+  "status": "prepared, not submitted",
+  "notes": "Stock owner data_ref v2 control; 900 s budget, target_train_wall 790 s; no adaptation. Only Python edit is this wall target. Group D kernel comparison; literature #b8241d5."
+}
