@@ -1,0 +1,13 @@
+{
+  "agent": "sr-69",
+  "group": "A",
+  "setup": "60m (target_train_wall=3480)",
+  "name": "exp12-399-unloop12-60m",
+  "job": null,
+  "status": "ready",
+  "claim": "#dca8fc0",
+  "submission_sha256": "ec86cf27ecde0e4dfbbfa5c796c20f7d1341b14e4f9cebad7779b9c821d9b5b4",
+  "closest": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+  "builds_on": ["sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26", "sr-69/exp08-inkling-noloop-60m@89eb75f5"],
+  "notes": "nanotb/399 with --layers 12 --loop_end 9 only. CPU 2-rank smoke RC=0; scorer-style load OK. Waiting for job 0 (exp09) to leave queue."
+}

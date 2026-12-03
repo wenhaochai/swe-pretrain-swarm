@@ -18,7 +18,7 @@ sr-03's exp09 will fix the schedule, PEMA and extra-gating issues at 18L. This r
 
 **Checks.**
 - CPU, small config, 12L: full attention on [3, 9], loop range clamps to (3, 9), forward and backward are finite, and every trunk parameter gets a gradient.
-- A 2-rank CPU 2-step smoke run with `--data /data` (result in attempt.json).
+- A 2-rank CPU smoke run with `--data /data` exits RC=0. Setup took 274 s, the model has 231.0M params, and the CPU clock budget stopped it after one step. Save works, the scorer-style `spec_from_file_location` load gives finite logits with layers=12, and model.py has no `sys.modules`.
 
 **Report.** Steps, ms/step, unseen_val_bpb, and Dev AgenticBPB vs 0.14028, with a noise bar of 0.002.
 
