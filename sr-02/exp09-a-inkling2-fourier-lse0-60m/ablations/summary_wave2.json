@@ -1,0 +1,124 @@
+{
+  "wall_s": 354.11,
+  "arm_means": {
+    "B0_exp09_curr": 2.900111,
+    "B1_z0": 2.90006,
+    "B2_z0_noreset": 2.884081,
+    "B3_z0_noreset_msar_nb7": 2.877107,
+    "B4_z0_noreset_msar_inp": 2.877093,
+    "B5_z0_noreset_smear": 2.883205,
+    "B6_z0_noreset_msar_smear": 2.877267
+  },
+  "comparisons": [
+    {
+      "from_arm": "B0_exp09_curr",
+      "to_arm": "B1_z0",
+      "delta_mean": -5.1e-05,
+      "ci95": [
+        -0.000248,
+        0.000125
+      ],
+      "p_win": 0.6993,
+      "wins_4": "2/4"
+    },
+    {
+      "from_arm": "B1_z0",
+      "to_arm": "B2_z0_noreset",
+      "delta_mean": -0.015978,
+      "ci95": [
+        -0.025561,
+        -0.007247
+      ],
+      "p_win": 1.0,
+      "wins_4": "4/4"
+    },
+    {
+      "from_arm": "B0_exp09_curr",
+      "to_arm": "B2_z0_noreset",
+      "delta_mean": -0.016029,
+      "ci95": [
+        -0.025682,
+        -0.007187
+      ],
+      "p_win": 1.0,
+      "wins_4": "4/4"
+    },
+    {
+      "from_arm": "B2_z0_noreset",
+      "to_arm": "B3_z0_noreset_msar_nb7",
+      "delta_mean": -0.006975,
+      "ci95": [
+        -0.009472,
+        -0.004571
+      ],
+      "p_win": 1.0,
+      "wins_4": "4/4"
+    },
+    {
+      "from_arm": "B2_z0_noreset",
+      "to_arm": "B4_z0_noreset_msar_inp",
+      "delta_mean": -0.006988,
+      "ci95": [
+        -0.011597,
+        -0.002532
+      ],
+      "p_win": 0.999,
+      "wins_4": "4/4"
+    },
+    {
+      "from_arm": "B2_z0_noreset",
+      "to_arm": "B5_z0_noreset_smear",
+      "delta_mean": -0.000876,
+      "ci95": [
+        -0.001355,
+        -0.000392
+      ],
+      "p_win": 1.0,
+      "wins_4": "4/4"
+    },
+    {
+      "from_arm": "B3_z0_noreset_msar_nb7",
+      "to_arm": "B6_z0_noreset_msar_smear",
+      "delta_mean": 0.00016,
+      "ci95": [
+        -0.000237,
+        0.000573
+      ],
+      "p_win": 0.2152,
+      "wins_4": "2/4"
+    },
+    {
+      "from_arm": "B0_exp09_curr",
+      "to_arm": "B3_z0_noreset_msar_nb7",
+      "delta_mean": -0.023004,
+      "ci95": [
+        -0.031856,
+        -0.015044
+      ],
+      "p_win": 1.0,
+      "wins_4": "4/4"
+    },
+    {
+      "from_arm": "B0_exp09_curr",
+      "to_arm": "B5_z0_noreset_smear",
+      "delta_mean": -0.016906,
+      "ci95": [
+        -0.026574,
+        -0.008031
+      ],
+      "p_win": 1.0,
+      "wins_4": "4/4"
+    },
+    {
+      "from_arm": "B0_exp09_curr",
+      "to_arm": "B6_z0_noreset_msar_smear",
+      "delta_mean": -0.022844,
+      "ci95": [
+        -0.031665,
+        -0.014794
+      ],
+      "p_win": 1.0,
+      "wins_4": "4/4"
+    }
+  ]
+}
