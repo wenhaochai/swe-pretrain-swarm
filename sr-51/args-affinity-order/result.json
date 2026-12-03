@@ -1,0 +1,31 @@
+{
+  "scope": "sampled held TRAIN",
+  "seeds": [
+    {
+      "seed": 0,
+      "control": 3.854370956292346,
+      "treatment": 3.8341380920548267,
+      "delta": -0.020232864237519355,
+      "wins": 33,
+      "bytes": 952748,
+      "moved": 121,
+      "order_hash": "f08bd59c1326ae934f54bf1ecd364d433adfd744e2f4ee0403c8ad7ebf55082a"
+    },
+    {
+      "seed": 1,
+      "control": 3.869537380995684,
+      "treatment": 3.8691496449017038,
+      "delta": -0.0003877360939803509,
+      "wins": 21,
+      "bytes": 952748,
+      "moved": 122,
+      "order_hash": "2c502bc6200e85e02daea7cd9ba9f980980378727b4673d7edcddfbba29b5ab7"
+    }
+  ],
+  "paired_mean_delta": -0.010310300165749717,
+  "descriptive_repo_bootstrap_ci95": [
+    -0.01942470454350496,
+    -0.0016953752032206003
+  ],
+  "passed": true
+}
