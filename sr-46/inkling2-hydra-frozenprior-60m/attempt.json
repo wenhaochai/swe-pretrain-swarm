@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "2c3c6c68ed89d2d1b5171d4704f0b9e53b54796b77f8ae6da9cee8a96da3829b",
+  "dev_bpb": null,
+  "notes": "Unsubmitted static output-bias experiment; builds on job 5, does not replace it. Fit and calibration inside the timed run. CPU tests only."
+}

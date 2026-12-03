@@ -1,0 +1,12 @@
+{
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "stateless_check": true,
+  "causal_check": true,
+  "bytes_tool_args": 189,
+  "test_time_adaptation": false,
+  "sessions": 2,
+  "strength": 0.25,
+  "calibration_targets": 164,
+  "unit_tests": 16
+}
