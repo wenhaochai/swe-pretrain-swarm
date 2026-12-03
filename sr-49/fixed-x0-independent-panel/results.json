@@ -1,0 +1,89 @@
+{
+  "rows": {
+    "101": {
+      "base": {
+        "gain_drift": 0.0,
+        "equal_session_nats": 5.563493275543837,
+        "pooled_nats": 5.688083001800547,
+        "targets": 6988,
+        "sessions": 24,
+        "affected_train_exposures": 13931,
+        "initial": "d74387a837b76c77814db7edcaf5d8e27f82e3710eb4ca435e1aaf0c3bd5a977",
+        "stream": "5460e8c9fa8f9e28dd7d0ec389e87f372150b03af49ded30a9685e833cd05433"
+      },
+      "anchor": {
+        "gain_drift": 0.0,
+        "equal_session_nats": 5.540982623715938,
+        "pooled_nats": 5.661065941724476,
+        "targets": 6988,
+        "sessions": 24,
+        "affected_train_exposures": 13931,
+        "initial": "d74387a837b76c77814db7edcaf5d8e27f82e3710eb4ca435e1aaf0c3bd5a977",
+        "stream": "5460e8c9fa8f9e28dd7d0ec389e87f372150b03af49ded30a9685e833cd05433"
+      },
+      "delta": {
+        "equal_session_nats": -0.022510651827898798,
+        "pooled_nats": -0.027017060076071076
+      }
+    },
+    "202": {
+      "anchor": {
+        "gain_drift": 0.0,
+        "equal_session_nats": 5.559431931147635,
+        "pooled_nats": 5.694775094857635,
+        "targets": 6988,
+        "sessions": 24,
+        "affected_train_exposures": 13327,
+        "initial": "3f4c92387b6e3ea8ddc74d6b605799a60771bdc77913d5334c4b5d44e4014f64",
+        "stream": "a96fc62f3a367a14e7ce0a5a8c3d52869dcb6812bedee8eae38cfcd888ea9afb"
+      },
+      "base": {
+        "gain_drift": 0.0,
+        "equal_session_nats": 5.570795948915301,
+        "pooled_nats": 5.706408919602884,
+        "targets": 6988,
+        "sessions": 24,
+        "affected_train_exposures": 13327,
+        "initial": "3f4c92387b6e3ea8ddc74d6b605799a60771bdc77913d5334c4b5d44e4014f64",
+        "stream": "a96fc62f3a367a14e7ce0a5a8c3d52869dcb6812bedee8eae38cfcd888ea9afb"
+      },
+      "delta": {
+        "equal_session_nats": -0.011364017767666823,
+        "pooled_nats": -0.011633824745249655
+      }
+    },
+    "303": {
+      "base": {
+        "gain_drift": 0.0,
+        "equal_session_nats": 5.582113382868424,
+        "pooled_nats": 5.704921378636264,
+        "targets": 6988,
+        "sessions": 24,
+        "affected_train_exposures": 14659,
+        "initial": "42f0f99aee9ee59855c668aef6618d1e02639b99315aabeb1b6518f18fe3f3b4",
+        "stream": "722331cbde9848a111e31aab23b122cd50c89321e497aa0d10a0b618fe70d82e"
+      },
+      "anchor": {
+        "gain_drift": 0.0,
+        "equal_session_nats": 5.571490775024679,
+        "pooled_nats": 5.6946435959841235,
+        "targets": 6988,
+        "sessions": 24,
+        "affected_train_exposures": 14659,
+        "initial": "42f0f99aee9ee59855c668aef6618d1e02639b99315aabeb1b6518f18fe3f3b4",
+        "stream": "722331cbde9848a111e31aab23b122cd50c89321e497aa0d10a0b618fe70d82e"
+      },
+      "delta": {
+        "equal_session_nats": -0.010622607843744802,
+        "pooled_nats": -0.010277782652140743
+      }
+    }
+  },
+  "means": {
+    "equal_session_nats": -0.014832425813103475,
+    "pooled_nats": -0.01630955582448716
+  },
+  "gate": true,
+  "train_windows": 576,
+  "scope": "Fixed 0.08 anchor vs disabled before MLP RMSNorm; no trainable anchor parameter. Reduced-width T128 TRAIN NLL, not official BPB."
+}
