@@ -29,9 +29,9 @@ def state(net,opt):
     return dict(parameters=h.hexdigest(),adam=oh.hexdigest(),active=active)
 
 
-def run(items,budgets,pre_only):
+def run(items,budgets,pre_only,d=32):
     torch.manual_seed(5657)
-    cfg=dict(M.CONFIG,loop_num_passes=1,hidden=32,inter=48,heads=2,kv_heads=1,head_dim=16,d_rel=4,
+    cfg=dict(M.CONFIG,loop_num_passes=1,hidden=d,inter=48 if d==32 else 3*d,heads=2,kv_heads=1,head_dim=d//2,d_rel=4,
              rel_extent=16,sliding_window_size=16,vocab=256,checkpoint_loop=True,split_checkpoint_loop=True)
     net=M.Inkling2Mini(cfg); net.init_weights(5657)
     opt=torch.optim.AdamW(net.parameters(),lr=.001,foreach=False)
@@ -40,8 +40,11 @@ def run(items,budgets,pre_only):
         net.eval()
         with torch.no_grad(): val=sum(nll(net,i).item() for i in probe)/(math.log(2)*size)
         net.train(); return val
-    calls=[[],[]]; compiled=[]
-    for i,fn in enumerate((M._mlp_and_sconv,M._attn_out_and_sconv)):
+    assert len(budgets) in (2,4)
+    names=('_MLP_POST','_ATTN_POST','_SLIDE_PRE','_FULL_PRE')[:len(budgets)]
+    ops=(M._mlp_and_sconv,M._attn_out_and_sconv,M._sliding_attn_pre,M._full_attn_pre)[:len(budgets)]
+    calls=[[] for _ in ops]; compiled=[]
+    for i,fn in enumerate(ops):
         compiled.append(scoped.scoped(budgets[i],calls[i],'aot',fn))
     checkpoint=M.grad_ckpt; seen=Counter(); visits=Counter()
     def choose(fn,*args,use_reentrant):
@@ -59,10 +62,11 @@ def run(items,budgets,pre_only):
         seen.clear(); visits.clear()
         with ExitStack() as stack:
             stack.enter_context(patch.object(M,'grad_ckpt',choose))
-            for i,name in enumerate(('_MLP_POST','_ATTN_POST')):
+            for i,name in enumerate(names):
                 stack.enter_context(patch.object(M,name,watch(i)))
             loss=nll(net,item)/(len(item[0])-item[1]); loss.backward()
         assert seen=={'_block_pre':6,'_block_post':6} and list(visits[i] for i in (0,1))==[12 if pre_only else 18]*2
+        if len(ops)==4: assert [visits[i] for i in (2,3)]==[15,3],visits
         torch.nn.utils.clip_grad_norm_(net.parameters(),1.); opt.step(); opt.zero_grad(set_to_none=True)
         losses.append(loss.item()); bpb.append(score()); states.append(state(net,opt))
     assert all(calls[i] and set(calls[i])=={b} for i,b in enumerate(budgets))
