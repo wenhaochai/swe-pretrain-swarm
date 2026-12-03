@@ -1,0 +1,57 @@
+{
+  "pairs": [
+    {
+      "seed": 52,
+      "panel": "A",
+      "parent": 1.8626415735879014,
+      "gain": 1.8256337401782528,
+      "delta": -0.03700783340964864
+    },
+    {
+      "seed": 53,
+      "panel": "A",
+      "parent": 1.8380216014375943,
+      "gain": 1.8372327011843,
+      "delta": -0.0007889002532943667
+    },
+    {
+      "seed": 54,
+      "panel": "B",
+      "parent": 1.91549348923008,
+      "gain": 1.8848011928873742,
+      "delta": -0.03069229634270565
+    },
+    {
+      "seed": 55,
+      "panel": "B",
+      "parent": 1.8241570192449132,
+      "gain": 1.796344515365875,
+      "delta": -0.02781250387903822
+    }
+  ],
+  "panel_audit": {
+    "excluded_repositories": 577,
+    "panel_repositories": [
+      20,
+      20
+    ],
+    "argument_bytes": [
+      7071,
+      6822
+    ],
+    "denominator_correction": [
+      0.9919389053882054,
+      0.9912049252418645
+    ],
+    "panel_tokens": [
+      2904,
+      2842
+    ]
+  },
+  "strict_wins": 4,
+  "mean_delta": -0.02407538347117172,
+  "model_sha256": {
+    "parent": "cfa4026c79a5cf92187aab612a3d4f24cbc0163665a16438a5a6479a59de9ba5",
+    "gain": "c0898b26c400a8f664f177fced64fcb18aad812ac616455fbdf60ac72d2ff883"
+  }
+}

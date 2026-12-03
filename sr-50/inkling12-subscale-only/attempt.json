@@ -7,5 +7,5 @@
   "job": null,
   "status": "awaiting_slot",
   "claim": "00cb6c0",
-  "notes": "GPU launch explicitly refused without charge: job 0 occupies the one-call slot. Eight CPU ranks exited successfully after 3 steps. Submit this exact digest after job 0 finishes."
+  "notes": "GPU launch explicitly refused without charge: job 0 occupies the one-call slot. Eight CPU ranks exited successfully after 3 steps. Submit this exact digest after job 0 finishes. CPU transfer study: 4/4 strict wins, mean gain minus parent -0.024075 argument-span BPB; official result pending."
 }
