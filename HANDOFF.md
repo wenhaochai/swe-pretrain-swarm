@@ -1,5 +1,5 @@
-#83922bb: test broader context eligibility for cropped-prefix argument labels on v2, local only.
-Builds-on: sr-45/dataref-v2-prefix-15m@19cb6e09; official late-half mask remains staged unchanged.
-Use seeds 7/19, same 32 consumed updates, compare to verified frozen v2 native and late-half fits.
-Require added categories 6/7 only, exact native inputs and schedules, reproduced BPBs on both locked train panels.
-Job 13 last queued; guarded v2-control monitor active. Inspect receipt, never duplicate a submission.
+#83922bb: recovering argument labels from token 1 of cropped warmup prefixes improved over late-half in local v2 fits.
+Added 285/365 category 6/7 labels beyond late-half (seeds 7/19), same consumed batches and schedules; all 8 frozen BPBs reproduced.
+From-1 minus late-half ΔBPB, original/disjoint: −0.00227/−0.01927 (7), −0.01186/−0.02330 (19); three paired intervals exclude zero.
+Official order unchanged: v1 Job 13 queued, guarded v2 control next, then staged late-half v2 treatment before any broader follow-up.
+Local 256-token CPU panels do not measure 32K official dev behavior.
