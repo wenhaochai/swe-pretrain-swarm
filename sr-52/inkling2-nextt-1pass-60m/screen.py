@@ -641,7 +641,7 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict, after_train=None):
     return step0_loss, seen_bpb, unseen_bpb, n_params
 
 
-def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, independent_panel=False, replication_panel=False, noninitial_only=False, fresh_split=False, uniform_train=False, tile_context=None):
+def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, independent_panel=False, replication_panel=False, noninitial_only=False, fresh_split=False, uniform_train=False, tile_context=None, refresh_pairs=False):
     train_dir = "/data/train"
     assert os.path.abspath(train_dir) == "/data/train"
     tok_src_path = M.resolve_tokenizer_path(
@@ -705,6 +705,7 @@ def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, indepe
 
     def extract_windows(doc_list, max_wins: int, uniform=False):
         wins = []
+        alts = []
         for s_idx in doc_list:
             slo, shi = int(src_offs[s_idx, 0]), int(src_offs[s_idx, 1])
             txt, _, _ = src_dec.decode_body(src_toks, slo, min(shi, slo + 10000))
@@ -716,9 +717,14 @@ def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, indepe
             cats = tagger.tag_session_slice(ids, 0, len(ids))
             if uniform:
                 rng = np.random.default_rng([5297, int(s_idx)])
-                starts = 1 + rng.choice(len(ids) - T, size=min(2, max_wins - len(wins), len(ids) - T), replace=False)
-                for lo in starts:
+                span = len(ids) - T
+                k = min(2, max_wins - len(wins), span)
+                starts = 1 + rng.choice(span, size=k, replace=False)
+                rem = np.setdiff1d(np.arange(1, span + 1), starts, assume_unique=True)
+                alt_starts = rng.choice(rem, size=k, replace=False) if len(rem) >= k else starts
+                for lo, alo in zip(starts, alt_starts):
                     wins.append((ids[lo:lo+T].copy(), cats[lo:lo+T].copy()))
+                    alts.append((ids[alo:alo+T].copy(), cats[alo:alo+T].copy()))
                 if len(wins) >= max_wins:
                     break
                 continue
@@ -741,9 +747,12 @@ def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, indepe
                         break
             if len(wins) >= max_wins:
                 break
-        return wins
+        return (wins, alts) if (uniform and refresh_pairs) else wins
 
     train_wins = extract_windows(seen_doc_idxs, max_wins=144, uniform=uniform_train)
+    alt_wins = None
+    if refresh_pairs:
+        train_wins, alt_wins = train_wins
     val_wins = extract_windows(unseen_doc_idxs, max_wins=48)
     payload = {
         "vocab_size": int(ctok.vocab_size),
@@ -751,6 +760,7 @@ def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, indepe
         "eos_id": int(ctok.eos_id),
         "pb_lens": pb_lens,
         "train_wins": train_wins,
+        "alt_wins": alt_wins,
         "val_wins": val_wins,
         "n_seen_repos": len(seen_repos),
         "n_unseen_repos": len(unseen_repos),
