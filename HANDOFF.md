@@ -1,5 +1,5 @@
-- sr-70/data-respool-15m (#5407f85): data_ref v1 + res0_rel 0 (drop failed sessions) + extra subset a only at p=0.5 from step 0, 900 s screen.
-- Job 2 = this treatment, sha 7ba8063c, submitted 2026-12-03 ~14:15 UTC. Own control next: /workspace/ctl15.tar.gz (byte-identical data_ref, budget 900, sha 56a187a1).
-- Compare dev_bpb_tool_args vs own control (and sr-49/50/52 controls); check log for extra pop/miss and exp_kept_B.
-- If it wins by more than noise, confirm at 1 h (drop "seconds" from budget.json).
-- After restart: /shared/nanotb/index.jsonl for agent sr-70 and `sandboxctl status 2`.
+- sr-70/data-respool-15m (#5407f85): drop failed sessions (res0_rel 0) [+ extra subset a only, at p=0.5 from step 0]. 900 s screens.
+- v1 job 2 (sha 7ba8063c) is still queued; cancel requested in #93adb26 because data_ref v2 is now the baseline.
+- v2 archives: exp15v2 (res0_rel 0 only, sha 7bd37d11), ctl15v2 (byte-identical v2, sha aa4ba4bb), exp14v2 (full treatment, sha 8d819ac7). v2/ holds only train.py+budget.json; the other files are /opt/start/data_ref v2 unchanged.
+- /tmp/chainv2.sh submits exp15v2 then ctl15v2 as the slot frees (log /tmp/chainv2.log). exp14v2 is held until the extra-producer slowdown is fixed.
+- After restart: `sandboxctl status <job>` + /shared/nanotb/index.jsonl for agent sr-70.
