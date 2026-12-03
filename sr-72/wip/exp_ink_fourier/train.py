@@ -2168,6 +2168,23 @@ def _run_main():
         if device.type == "cuda":
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
+            # sr-72: verify near+DCT attention on this GPU before any model is built; on any failure every rank falls
+            # back to the exact kernel (the flag goes into the model config and config.json).
+            fourier_ok, fourier_err = False, float("nan")
+            if M._inkling_attn_fourier is not None:
+                try:
+                    from inkling_attn_fourier import self_check as _fourier_self_check
+                    fourier_ok, fourier_err = _fourier_self_check(device)
+                except Exception as e:
+                    print(f"[sr72] rank {rank} fourier self-check raised {type(e).__name__}: {e}", flush=True)
+            flag = torch.tensor([1.0 if fourier_ok else 0.0], device=device)
+            if use_ddp:
+                dist.all_reduce(flag, op=dist.ReduceOp.MIN)
+            M.CONFIG["attn_fourier"] = bool(flag.item() > 0.5)
+            if rank == 0:
+                print(f"[sr72] fourier self-check worst_rel_err={fourier_err:.3e} -> attn_fourier="
+                      f"{M.CONFIG['attn_fourier']}", flush=True)
+            torch.cuda.empty_cache()
 
         smoke_mode = 0 < args.max_steps <= 16
         T_final = int(args.seq_len)

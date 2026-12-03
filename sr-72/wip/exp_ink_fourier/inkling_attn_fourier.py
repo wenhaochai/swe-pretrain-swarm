@@ -162,3 +162,34 @@ def inkling_attn_fourier(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_
             far = (*far, -1 if not is_sliding else window - rel_ext - 1)
     return _NearMidFar.apply(q, k, v, q_e, k_e, rel_states, rel_proj_w[:near], sinks, doc_start, doc_end,
                              is_sliding, window, rel_ext, near, mid, far)
+
+
+def self_check(device, N=8192, H=16, KV=4, HD=64, rel_ext=1024, tol=0.08, dtype=torch.bfloat16):
+    """Runtime guard: this module vs the exact sr-72 Triton kernel run on the projected profile, bf16 on `device`,
+    output and all six gradients, sliding-1024 and full layers on a 3-doc window. Returns (ok, worst max-rel err).
+    A broken FA3 path gives O(1) errors; bf16 rounding gives about 1e-2."""
+    g = torch.Generator().manual_seed(1234)
+    cu = torch.tensor([0, N * 3 // 16, N * 9 // 16, N], dtype=torch.int32, device=device)
+    idx = torch.arange(N, dtype=torch.int32, device=device)
+    seg = torch.searchsorted(cu[1:], idx, right=True)
+    ds, de = cu[seg].contiguous(), cu[seg + 1].contiguous()
+    mk = lambda *s, sc=1.0: (torch.randn(*s, generator=g) * sc).to(device)
+    q, k, v = mk(N, H, HD, sc=0.7), mk(N, KV, HD, sc=0.7), mk(N, KV, HD)
+    rs, rp, sk, do = mk(N, H, 16, sc=0.5), mk(rel_ext, 16, sc=0.5), mk(N, H), mk(N, H, HD)
+    worst = 0.0
+    for sliding, window in ((True, 1024), (False, N)):
+        outs = []
+        for name in ("exact", "fourier"):
+            ins = [t.clone().to(dtype).requires_grad_() for t in (q, k, v, rs)]
+            ins += [rp.clone().requires_grad_(), sk.clone().requires_grad_()]
+            if name == "exact":
+                Pp = projected_rel_proj(ins[4], rel_ext, window, sliding)
+                o = _F.inkling_attn_fused(*ins[:4], Pp, ins[5], ds, de, sliding, window, rel_ext)
+            else:
+                o = inkling_attn_fourier(*ins, ds, de, sliding, window, rel_ext)
+            o.float().backward(do)
+            outs.append([o.detach().float()] + [t.grad.float() for t in ins])
+        for a, b in zip(*outs):
+            err = ((a - b).abs().max() / (a.abs().max() + 1e-12)).item()
+            worst = max(worst, err if math.isfinite(err) else float("inf"))
+    return worst <= tol, worst

@@ -58,6 +58,11 @@ except ImportError:
 def _use_triton_kernels(t: torch.Tensor) -> bool:
     return _HAS_TRITON and t.is_cuda
 
+
+# sr-72: near+DCT attention on/off, set by Inkling2Mini from its config (train.py turns it off if the runtime
+# self-check fails; config.json carries the choice to scoring)
+_ATTN_FOURIER = True
+
 BOS_ID, EOS_ID = 128000, 128001
 
 # IsoHomoCopyTikTok regex (`cat -n` gutter absorption + RFC-8259 JSON escape isolation)
@@ -79,6 +84,7 @@ DEFAULT_TOKENIZER_PATHS = (
 
 CONFIG = dict(
     arch="inkling_2_mini",
+    attn_fourier=True,   # sr-72: near+DCT attention (see _ATTN_FOURIER)
     vocab=32768,
     bos_id=32757,
     eos_id=32758,
@@ -1257,7 +1263,7 @@ def _block_pre(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, qm,
 
 
 def _block_attn(blk: Block, q, k, v, rel_states, sinks, doc_start, doc_end, cu_seqlens, bounds_sl, bounds_fl):
-    if _use_triton_kernels(q) and _inkling_attn_fourier is not None:
+    if _ATTN_FOURIER and _use_triton_kernels(q) and _inkling_attn_fourier is not None:
         # sr-72: rel-lag bias exact for lags < 64, DCT-32 projected for 64..1023, on FA3 (training and scoring alike)
         return _inkling_attn_fourier(
             q, k, v, rel_states, blk.rel_proj.weight, sinks,
@@ -1329,6 +1335,8 @@ class Inkling2Mini(nn.Module):
         super().__init__()
         self.c = dict(CONFIG)
         self.c.update(c)
+        global _ATTN_FOURIER
+        _ATTN_FOURIER = bool(self.c["attn_fourier"])
         assert self.c["loop_start"] > 0 and self.c["loop_start"] % self.c["n_layers_per_attn_res_block"] == 0
         assert self.c["loop_end"] % self.c["n_layers_per_attn_res_block"] == 0
         assert self.c["loop_num_passes"] >= 1
