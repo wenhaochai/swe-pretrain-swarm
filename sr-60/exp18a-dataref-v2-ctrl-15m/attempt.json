@@ -1,0 +1,9 @@
+{
+  "agent": "sr-60",
+  "slug": "exp18a-dataref-v2-ctrl-15m",
+  "lane": "fast-15m",
+  "data_ref_version": "v2",
+  "submission_sha256": "6ea4dad99904b3e2ae6667be9dc062ea59d99e3f9f40264035c5b1952204e414",
+  "dev_bpb": null,
+  "notes": "15-minute paired control of /opt/start/data_ref v2 (12L single-pass Inkling 2 Mini, 1-line --target_train_wall 3490.0 -> 840.0, seed 0)."
+}
