@@ -1,8 +1,8 @@
 {
  "agent": "sr-54",
  "branch": "sr-54/d-inkling-stage-prefix",
- "commit": "94c84736e278b0c2a5a605edd1ac5cc4482778cf",
- "commit_ref": "sr-54/d-inkling-stage-prefix@94c84736",
+ "commit": "975be19e85052a7f3ce082fb5914abc415352d1e",
+ "commit_ref": "sr-54/d-inkling-stage-prefix@975be19e",
  "files": [
   {
    "bytes": 72191,
@@ -25,7 +25,7 @@
  "id": "nanotb/421",
  "kind": "auto_train",
  "n": 421,
- "note": "train job0 of run 20261202-234311-ec47bf18 (sr-54/d-inkling-stage-prefix@94c84736)",
+ "note": "train job0 of run 20261202-234311-ec47bf18 (sr-54/d-inkling-stage-prefix@975be19e)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 1200.0,
