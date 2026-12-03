@@ -1,0 +1,8 @@
+# sr-43 / v2-exp04-tok-conj-prefix-ramp (15m Data-Track Screen on `data_ref` v2)
+
+Strictly `DATA_TRACK.md`-compliant data + tokenizer + curriculum upgrade on frozen `data_ref` v2 (`12L x 1024D` single-pass Inkling 2 Mini, `SPLIT_FAR` + `inkling_attnres_v2`; 11 trunk/kernel/optimizer `.py` files 100% SHA256-identical to `/opt/start/data_ref`).
+
+Changes over `v2-exp03-full-data-stack`:
+1. **Bidirectional 1st+2nd-Order RFC-8259 Conjugate BPE Completion + `<tool_call>` Special-Token Strip (`fit_copy_tokenizer`)** (adapts `sr-24` `#b4c15558`): strips canonical specials/system bodies from `<tool_call>` spans before BPE training and synthesizes missing 1st/2nd-order RFC-8259 single-pretoken escape/unescape BPE merge chains in reserved tail slots (`V=32,768`), nearly doubling `DualSurface` + `HomoConj` bijective pairs (`124 -> ~237`) and `10x`-ing 2nd-order nested JSON escapes (`8 -> ~83`).
+2. **Zero-Extra-H2D `uint8` Continuation-Window Smooth Prefix Ramp (`[128, 4096)`, `0.25 -> 1.00`)** (adapts `sr-33` `#8720482` & `sr-52` `#ebba945`): replaces the hard `8,192`-token (`25%` of 32K) primary continuation zero mask and `2,048`-token extra crop zero mask with a 1-byte `torch.uint8` `StageLoader` validity slot (`0` extra H2D DMA bytes), full-segment `cats_mmap` copy, and overlap-safe extra-window ramp.
+3. **Vectorized `ToolArgsTokenTagger` Byte Join (`pb_obj`) + No-Op Stage 2->3 Transition Elimination** (adapts `sr-50` `#eb55c40c`): `100%` SHA256 bit-exact `b"".join(pb_obj[body_ids].tolist())` speedup across startup pretag + fork-MP extra workers, and collapses `(T2, B2) == (T3, B3)` to avoid redundant `t_frac=0.65` `StageLoader` teardown/device sync and `cursor_state` extra-step jump.
