@@ -1,0 +1,19 @@
+{
+  "agent": "sr-63",
+  "experiment": "exp14-v2-o200k-passgate-15m",
+  "track": "data_track_v2_15m",
+  "parent": "sr-63/exp13-v2-lrint-purecool-15m@29fd2128 (data_ref v2 12L x D=1024 1p Inkling 2 Mini)",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "test_time_adaptation": false,
+  "submission_tar": "/workspace/exp14_v2_o200k_passgate_15m.tar.gz",
+  "submission_sha256": "09136cddd3084ea831b14a41ad7c01b8c4bca59ecc42fb264ddff2a553ae0cc7",
+  "changes": [
+    "O200K_COPY_V2 pretokenizer (`--tok_pat_mode o200k_v2`) + `--tok_fit_tc_frac 0.30` (zero model.py edits): CamelCase identifier splitting + atomic JSON-separator `\"[:,] (?:\\{\"|[\"\\{\\[])` (single token for `\": {\"`, `\": \"`, `\", \"`, `\": [`) while preserving `\"}}` right-boundary exclusion (`rbExcl=100%`, exact `score.py` `model_output_mask` parity 43,307/43,307). At V=32,768 on 35 unseen-repo res=1 sessions: B/t +2.03% (4.196->4.281), scB/t +2.52% (3.565->3.655), <=32K fit +5pp (66%->71%), bijective DualSurface pairs +24.6% (134->167). Unseen-repo 2-seed Inkling2Mini CRN win: -0.03329 BPB (2/2 seeds).",
+    "True pass-gated lazy Off-GIL ExtraWindowStream (`--extra_min_pass 0.85`): tracks exact `/data/train` pass fraction `total_tokens / exp_kept_toks`, lazily spawns torch-free OS subprocess workers only when `pass_frac >= 0.70`, and gates `set_prob` on `pass_frac >= 0.85 AND t >= 0.25` (annealing to 0 by 0.76). Keeps 15m runs (~0.40 passes) 100% pure fresh `/data/train` with 0 extra subprocesses, while automatically activating Off-GIL extra on >=1h runs (~2.4 passes).",
+    "Non-skipping StageLoader primary cursor: per-rank `prim_idx` advances only when `w_extra is None` so zero primary `/data/train` bins are skipped when extra is active.",
+    "Inherits exp13 LRInt-PureCool (`anneal_lr_integral=1`, `anneal_min_src=0.06`, `stage2_end=0.45`, `anneal_end=0.76`) and Off-GIL subprocess `extra_stream.py` (`_pad_tail_2048`, dynamic `pat_str` in worker)."
+  ],
+  "frozen_files_sha256_verified": "11/11 non-(train.py, extra_stream.py) files byte-identical to /opt/start/data_ref/ v2",
+  "preflight": "PASS: Gate 1 (11/11 frozen SHA-256 identical, budget.json pure-static, judge.check_submission=None); Gate 2a (2-rank Gloo DDP lazy extra_min_pass=0.85 -> 0 extra workers); Gate 2b (active extra_min_pass=0.0); Gate 2c (mid-run lazy spawn extra_min_pass=0.35 -> pop=2 miss=0 + clean cooldown); Gate 3 (private importlib model.load + torch.inference_mode() + exact O200K_COPY_V2 pat_str); Gate 4 (nanotb.score --stateless: offsets_check=True, roundtrip_check=True, causal_max_diff=0.0, stateless.max_diff=0.0)."
+}
