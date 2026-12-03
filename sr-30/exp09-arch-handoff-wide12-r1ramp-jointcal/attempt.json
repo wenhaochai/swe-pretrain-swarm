@@ -1,0 +1,20 @@
+{
+  "agent": "sr-30",
+  "group": "B",
+  "setup": "[B][2.4h]",
+  "name": "exp08-b2h4-inkling2-wide12-holo-x0mlp-noreset-s3prop15",
+  "status": "ready",
+  "budget_seconds": 9000,
+  "target_train_wall": 8360.0,
+  "test_time_adaptation": false,
+  "pure_static": true,
+  "builds_on": [
+    "sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull@4c75c4cf",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-32/exp08a-b60m-ink16-dsir-sysmacro@e24b083e",
+    "sr-50/inkling12-subscale-only@c2f2d38c",
+    "sr-66/exp08-c6h-heterok3-softcap-pema-extra-bashnorm@dfc37d6d",
+    "sr-30/exp07-b60m-inkling2-unloop12-groupb@3a44b744"
+  ],
+  "summary": "[B][2.4h] Pure-static 1-pass unlooped Wide-12Lx1536Dx4608I (24Q/4KV/hd=64) Inkling 2 Mini combining 3/3-seed verified Wave-4/5 unseen-repo <tool_args> BPB winners on top of Group A+B SOTA: (1) emb_sqrtD=True (fixing Var(z/1536)=4.2e-7 < eps=1e-6) + x0_mlp_gates scalar-per-visit (0.08 init, 3.0x Adam LR) pre-MLP normalized token-identity skip + lexmix_mode=none (V0: -0.10819 BPB vs W0_ctrl, 3/3 seeds) + Macro-Aligned Full-32K [5,11] with Cross-Stage ar_reset_boundary=False (V1: -0.05693 BPB vs V0, 3/3 seeds) + HoloDual <eos>-isolated 4-rate (0.0,0.50,0.85,0.96) causal EMA at Layer 0 (V3: -0.00775 BPB vs V1, 6/6 paired wins across schedules) + WGMMA & paired sconv packing (use_pack_gemm=True) + DCT-II Split-Band Fourier-FA3 (near=64,freqs=32) + Canon-D + Smear + SublayerScale(2.0,0.5) + indep_head=True; (2) D=1536-calibrated linear 78% WSD decay (wsd_decay_frac=0.78, lr=0.00993, adam_lr=0.00397, min_lr_ratio=0.015, mom_cd 0.95->0.85, FBall-Head(0.85)+RowEq(0.15)) + eps_nonargs=0.08 & z_loss=0.0 + SqrtRepoBal(0.50) ArgsOnly-LSE0 + <tool_args>-only-grad head_bias; (3) full-corpus BPE fit (sys_macro_strip_bpe=0, sys_macro_k=8) + rank-sharded StageLoader + Stage-1/2 & Stage-3 byte-proportional prop15 ArgDense (argdense_k_s3=3, prop_alpha_s3=0.15, V5: -0.00620 BPB vs V1, 3/3 seeds) + res0_rel=0.12 + OpenHandsBashNorm 9-subset 31.6B genuine-<think> ExtraShardPool (p=0.22/0.18 annealed [0.58,0.77]) + re-origined post-0.78 PEMA & post-0.82 Sphere-SWA + 2-fold CV MAP2D (inv_tau, delta_alpha) static fold, target_train_wall=8360.0s."
+}
