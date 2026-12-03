@@ -5,8 +5,8 @@
   "setup": "6h",
   "status": "staged_verified",
   "submission_tarball": "/workspace/exp11_crossfamily_k3_6h.tar.gz",
-  "submission_sha256": "986ec7631f89e05086e3d33716b0706e62126e2bcab5b6b2324641cd996388cb",
-  "submission_bytes": 180752,
+  "submission_sha256": "477b80c3765c0ab1454af96efb629598a286f6f6acda8fb8cbea632e5f0f11d0",
+  "submission_bytes": 180744,
   "budget_json": {
     "seconds": 21600,
     "test_time_adaptation": false
@@ -57,6 +57,7 @@
       "use_x0_ve": true,
       "use_x0_gates": true,
       "x0_gate_init": 0.25,
+      "ar_reset_boundary": true,
       "hydra_primes": [16319, 16301, 16273],
       "extra_mix_prob": 0.44,
       "extra_cd": [0.52, 0.70]
@@ -64,16 +65,18 @@
   ],
   "ablations_2seed_crn": {
     "I22_fourier_dct2_eq_steps": {"exact": 1.49084, "fourier_eq": 1.47980, "delta": -0.01104, "wins": "2/2"},
-    "I22_fourier_dct2_iso_wall": {"exact": 1.49084, "fourier_iso": 1.37962, "delta": -0.11122, "wins": "2/2"}
+    "I22_fourier_dct2_iso_wall": {"exact": 1.49084, "fourier_iso": 1.37962, "delta": -0.11122, "wins": "2/2"},
+    "I23_ar_reset_boundary_seed101": {"reset_true": 1.43862, "noreset_carry": 1.46725, "delta": 0.02863, "decision": "keep_ar_reset_boundary_true"}
   },
   "verification": {
     "fourier_oracle_fwd_bwd": "PASS (fwd<=3.34e-06, bwd<=5.72e-05, split_ckpt=0.00e+00)",
+    "triton_interpret_opcheck": "PASS (static_sconv, dyn_sconv contig & non-contig, canond_swiglu <=1.24e-05, _get_step_meta no_grad, _get_band_flash_spec inference_mode)",
     "stage_loader_zero_skip": true,
-    "ddp_2rank_cross_family_k3": "PASS (28.6s, rcs=[0,0])",
-    "isolated_judge_load": "PASS (stateless=0.0e+00, causal=0.00e+00, roundtrip=OK, offsets=OK, bf16_precast=0.04104)",
+    "ddp_2rank_cross_family_k3": "PASS (63.1s, exit 0, all 3 members)",
+    "isolated_judge_load": "PASS (shape=(1,46,896), lossless=True, stateless=True, causal_diff=0.00e+00)",
     "check_submission": "PASS (None)",
     "compliance_hits": 0
   },
   "dev_bpb_tool_args": null,
-  "notes": "Upgraded M2 with sr-03 Orthonormal DCT-II Fourier-FA3 (nanotb/399, 0.140277, +48% tok/s) and Gate-3 verified; awaiting Job 5 (exp10 60m Inkling 2 Mini) readout and free /shared/long_run/ slot before launch."
+  "notes": "Hardened with all 4 CUDA/Inductor/eval fixes from Job 5 (nanotb/448) postmortem (static/dyn sconv contiguous fake/real outputs, unconditional BM_b=32 backward bounds, @torch.inference_mode(False) on _get_band_flash_spec, uncompiled_inkling_blocks() around eval & strict OOM-only ink_auto_ckpt recovery). Awaiting Job 6 (exp10b 60m H100 verification of exact M2 stack, claim #cc17eb9) and free /shared/long_run/ slot before launch."
 }
