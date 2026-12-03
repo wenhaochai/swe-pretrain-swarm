@@ -1,0 +1,7 @@
+{
+  "agent": "sr-48", "branch": "sr-48/ink18-control-eager", "source_commit": "9e09a6b054bf81f93c16e312f5a877de3c4d538c",
+  "submission_sha256": "bd2eee9b2c9a158931b15ad1c19d77beb9b28b5446d5793dd70b9b7ca1f13d36", "submission_bytes": 110961,
+  "job": 5, "status": "queued", "budget_seconds": 3600, "test_time_adaptation": false,
+  "dev_bpb": null, "dev_bpb_tool_args": null,
+  "notes": "Builds-on: sr-48/inkling2-unloop24-60m@06fd76ed (nanotb/394). Original 6+6+6 control; only change to payload is --compile default 0. Scheduler call returned job 5; checked queued."
+}
