@@ -59,3 +59,12 @@ The seed-7 block-12 advantage at 48 updates (−0.01295/−0.02083) did not pers
 | Disjoint transfer (13,584 bytes) | 3.06600 | 3.06773 | +0.00172 [−0.01097, +0.01608] | 16/32 |
 
 The seed-7 pooled advantage at 48 updates (−0.03602 and −0.02460 respectively) did not persist at 96. Both longer-horizon intervals cross zero. These are separately scheduled fits on training data, not evidence of equivalence, seed robustness or official one-hour performance. Keep the D896 block-3 width control first; no evidence here to promote the staged grouping follow-up.
+
+**Seed-19 replication of block 6 vs block 3 at 96 updates.** Paired a fresh D112/I336 block-6 fit with the block-3 export from the seed-19 width test. The gate verified 96 updates, 49,152 tokens, raw-final weights, tokenizer bytes, data summaries, model settings except grouping and all 13 logged schedule samples. Both previously recorded block-3 scores and panel hashes reproduced exactly.
+
+| Panel (32 repos each) | Block 3 | Block 6 | Block 6 − 3, paired repo-bootstrap 95% | Repos favoring 6 |
+|---|---:|---:|---:|---:|
+| Original (16,736 bytes) | 3.00356 | 2.98752 | −0.01604 [−0.04266, +0.01284] | 21 |
+| Disjoint transfer (13,584 bytes) | 3.12100 | 3.09436 | −0.02663 [−0.03917, −0.01069] | 20 |
+
+Block 6 retained a seed-19 point advantage on both panels, smaller than its −0.03660/−0.03883 gaps at 48 updates. At 96 the primary interval includes zero; only the transfer interval excludes it. At seed 7 both 96-step deltas were slightly positive. This is not a seed-stable grouping win, and resampling repos does not quantify seed variation. Keep the block-6 production comparison staged behind the D896 block-3 width experiment; no timed or official result here.
