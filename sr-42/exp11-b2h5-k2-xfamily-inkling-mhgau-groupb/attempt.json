@@ -3,6 +3,6 @@
   "test_time_adaptation": false,
   "rule1_pure_static": true,
   "status": "ready (Job 10 queued next after Job 9; [B][2.5h] fast-lane prio=31, target_train_wall=8580s)",
-  "submission_sha256": "97f547fd65b546523d8f8d3c365e8343f7f003da95404c555180e8edf9115454",
-  "notes": "[B][2.5h] Pure-static K=2 cross-family ensemble (18L full_attn_offset=3 [L3,L9,L15] Inkling2Mini F3+x0 + Deep-24 MH-GAU linear_mb, AttnRes out.squeeze(0) + sconv @register_fake contiguous fix + [vram_guard]) with Group B data-efficiency upgrades: RepoSqrt-ArgsOnly-LSE0(m=8.0) head marginal (repo-balanced 1/sqrt(repo_count) prior), runtime projected-epoch +extra/ gate (e_lo=0.85, e_hi=1.85), and distributed 2-fold OOS (weights, inv_temps, beta_geo) ensemble calibration."
+  "submission_sha256": "ef32405d973fa6f85fabf64b0dda221ce1801d4f350ec7414b2d3d27a2bd0f4b",
+  "notes": "[B][2.5h] Pure-static K=2 cross-family ensemble (18L full_attn_offset=3 [L3,L9,L15] Inkling2Mini F3+x0 + Deep-24 MH-GAU linear_mb, AttnRes out.squeeze(0) + sconv @register_fake contiguous fix + [vram_guard]) with Group B data-efficiency upgrades: RepoSqrt-ArgsOnly-LSE0(m=8.0) head marginal (repo-balanced 1/sqrt(repo_count) prior), runtime projected-epoch +extra/ gate (e_lo=0.85, e_hi=1.85), and distributed 2-fold OOS (weights, inv_temps, beta_geo) ensemble calibration. | Upgraded with no_qcanon (--inkling_q_canon 0, -36 Triton launches/step & 4/5 unseen-repo win), --inkling_x0_mlp_anchor 0 (avoid 5/5 mem_gap widening), and --wsd_decay 0.55 (stable_end=0.45 matching exp09 0.11467)."
 }
