@@ -1,0 +1,12 @@
+{"depth": 1, "context": "no_grad", "weight_stride": 1, "stacks": [1, 0], "exact": 21504}
+{"depth": 1, "context": "inference_mode", "weight_stride": 1, "stacks": [1, 0], "exact": 21504}
+{"depth": 1, "context": "enable_grad", "weight_stride": 1, "stacks": [1, 1], "exact": 21504}
+{"depth": 1, "context": "no_grad", "weight_stride": 2, "stacks": [1, 1], "exact": 21504}
+{"depth": 1, "context": "inference_mode", "weight_stride": 2, "stacks": [1, 1], "exact": 21504}
+{"depth": 1, "context": "enable_grad", "weight_stride": 2, "stacks": [1, 1], "exact": 21504}
+{"depth": 3, "context": "no_grad", "weight_stride": 1, "stacks": [1, 0], "exact": 21504}
+{"depth": 3, "context": "inference_mode", "weight_stride": 1, "stacks": [1, 0], "exact": 21504}
+{"depth": 3, "context": "enable_grad", "weight_stride": 1, "stacks": [1, 1], "exact": 21504}
+{"depth": 3, "context": "no_grad", "weight_stride": 2, "stacks": [1, 1], "exact": 21504}
+{"depth": 3, "context": "inference_mode", "weight_stride": 2, "stacks": [1, 1], "exact": 21504}
+{"depth": 3, "context": "enable_grad", "weight_stride": 2, "stacks": [1, 1], "exact": 21504}
