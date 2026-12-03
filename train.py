@@ -30,9 +30,14 @@ _T0_PROCESS = time.perf_counter()
 
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+for _ek, _sub in (
+    ("TRITON_CACHE_DIR", "triton"),
+    ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
+    ("TORCH_EXTENSIONS_DIR", "torch_ext"),
+):
+    _p = f"{_jit_root}/{_sub}"
+    os.makedirs(_p, exist_ok=True)
+    os.environ[_ek] = _p
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -110,6 +115,8 @@ def parse():
     ap.add_argument("--head_bias_mode", type=str, default="fixed_lse0", choices=["none", "fixed_lse0", "learn_lse0"])
     ap.add_argument("--head_bias_alpha", type=float, default=8.0,
                     help="Scale-invariant mpt (mass-per-token) smoothing for RepoSqrt ArgsOnly-LSE0: p=(mpt*emp + 1/V)/(mpt+1)")
+    ap.add_argument("--logit_softcap_mode", type=str, default="post_asym23",
+                    choices=["none", "pre_tanh30", "pre_tanh20", "post_asym23"])
     ap.add_argument("--use_xsa_full", type=int, default=0)
     ap.add_argument("--ngram_inject", type=str, default="none", choices=["none", "source"])
     ap.add_argument("--ngram_canon", type=int, default=1)
@@ -131,7 +138,7 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.12)
     ap.add_argument("--stage2_end", type=float, default=0.62)
     ap.add_argument("--warmup_steps", type=int, default=25)
-    ap.add_argument("--wsd_decay", type=float, default=0.22)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--decay_shape", type=str, default="linear", choices=["1-sqrt", "air", "linear", "cosine"])
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
@@ -343,8 +350,6 @@ def eval_static_docs_bpb(
     model.eval()
     model.mark_weights_dirty()
     W = model.effective_lm_head_weight(torch.bfloat16 if device.type == "cuda" else torch.float32).contiguous()
-    hb = model.head_bias.float() if model.head_bias is not None else None
-    id_s = model.id_inv_tau.float() if getattr(model, "id_inv_tau", None) is not None else None
     S = max(1, seq_len // 2)
     acc = torch.zeros(8, dtype=torch.float64, device=device)
 
@@ -377,11 +382,11 @@ def eval_static_docs_bpb(
                         nll = torch.empty(tgt.shape[0], dtype=torch.float32, device=device)
                         for c0 in range(0, tgt.shape[0], 4096):
                             c1 = min(tgt.shape[0], c0 + 4096)
-                            logits_c = (h_pred[c0:c1] @ W.t()).float()
-                            if hb is not None:
-                                logits_c = logits_c + hb
-                            if id_s is not None:
-                                logits_c = logits_c * id_s.index_select(0, inp_prev[c0:c1]).unsqueeze(-1)
+                            logits_c = model.apply_calibrated_logits(
+                                h_pred[c0:c1] @ W.t(),
+                                prev_ids=inp_prev[c0:c1],
+                                include_id_inv_tau=True,
+                            )
                             nll[c0:c1] = F.cross_entropy(logits_c, tgt[c0:c1], reduction="none")
                         b_lens = pb_lens_gpu.index_select(0, tgt).to(torch.float64)
                         nll64 = nll.to(torch.float64)
@@ -448,7 +453,15 @@ def calibrate_static_temp_val_sel(
     via strict even/odd document out-of-fold cross-validation so overfit is impossible.
     """
     tau_grid = [0.86, 0.91, 0.95, 0.98, 1.00, 1.03, 1.06, 1.10, 1.15, 1.22, 1.30, 1.40]
-    alpha_grid = [0.75, 0.88, 0.95, 1.00, 1.06, 1.13, 1.21, 1.30, 1.42, 1.58]
+    sc_mode = str(getattr(model, "logit_softcap_mode", "none") or "none").lower().strip()
+    is_softcap = sc_mode != "none"
+    # When softcap is active, 2D calibration searches post-softcap `inv_t * z_base + delta_lp * hb_cal`
+    # so we NEVER fold weights before the nonlinearity! When softcap=="none", searches `inv_t * lg_w + alpha_b * hb_cal`.
+    alpha_grid = (
+        [-0.25, -0.15, -0.05, 0.0, 0.08, 0.16, 0.25, 0.36, 0.50, 0.65]
+        if is_softcap
+        else [0.75, 0.88, 0.95, 1.00, 1.06, 1.13, 1.21, 1.30, 1.42, 1.58]
+    )
     n_t = len(tau_grid)
     n_a = len(alpha_grid)
     was_train = model.training
@@ -496,17 +509,18 @@ def calibrate_static_temp_val_sel(
                                 c1 = min(na, c0 + 4096)
                                 lg_w = (h_a[c0:c1].to(W.dtype) @ W.t()).float()
                                 tc = tgt_a[c0:c1]
-                                lg_full = (lg_w + hb_cal) if hb_cal is not None else lg_w
+                                lg_full = model.apply_base_softcap_logits(lg_w, hb_cal, sc_mode)
                                 for ti, tau in enumerate(tau_grid):
                                     inv_t = 1.0 / tau
+                                    lg_s = lg_full * inv_t
                                     nll_1d[f_idx, ti] += F.cross_entropy(
-                                        lg_full * inv_t, tc, reduction="sum"
+                                        lg_s, tc, reduction="sum"
                                     ).to(torch.float64)
                                     if use_2d:
-                                        lg_ws = lg_w * inv_t
+                                        lg_base_2d = lg_s if is_softcap else (lg_w * inv_t)
                                         for ai, ab in enumerate(alpha_grid):
                                             nll_2d[f_idx, ti, ai] += F.cross_entropy(
-                                                lg_ws + ab * hb_cal, tc, reduction="sum"
+                                                lg_base_2d + ab * hb_cal, tc, reduction="sum"
                                             ).to(torch.float64)
                 prev = end
                 if end >= L_doc:
@@ -523,8 +537,9 @@ def calibrate_static_temp_val_sel(
 
     fb = fold_bytes.cpu().numpy()
     tb = float(fb[0] + fb[1])
+    id_alpha = 0.0 if is_softcap else 1.0
     if tb <= 0.0:
-        return 1.0, 1.0, float("nan"), float("nan"), "none"
+        return 1.0, id_alpha, float("nan"), float("nan"), "none"
     inv_ln2 = 1.0 / math.log(2.0)
     n1 = nll_1d.cpu().numpy()
     n1_tot = n1[0] + n1[1]
@@ -552,8 +567,8 @@ def calibrate_static_temp_val_sel(
             bi = int(np.argmin(n1_tot))
             bpb_best = float(n1_tot[bi]) * inv_ln2 / tb
             tau_b = float(tau_grid[bi])
-            return tau_b, 1.0 / tau_b, bpb_best, bpb_id, f"1d_oof({oof_1d:.5f})"
-        return 1.0, 1.0, bpb_id, bpb_id, "id_oof"
+            return tau_b, (0.0 if is_softcap else (1.0 / tau_b)), bpb_best, bpb_id, f"1d_oof({oof_1d:.5f})"
+        return 1.0, id_alpha, bpb_id, bpb_id, "id_oof"
 
     # Single-fold fallback (e.g. 1-doc smoke test)
     best_1d_i = int(np.argmin(n1_tot))
@@ -566,8 +581,8 @@ def calibrate_static_temp_val_sel(
             return float(tau_grid[bi]), float(alpha_grid[ba]), bpb_2d, bpb_id, "2d_single"
     if bpb_1d < bpb_id - 1e-5:
         tau_b = float(tau_grid[best_1d_i])
-        return tau_b, 1.0 / tau_b, bpb_1d, bpb_id, "1d_single"
-    return 1.0, 1.0, bpb_id, bpb_id, "id_single"
+        return tau_b, (0.0 if is_softcap else (1.0 / tau_b)), bpb_1d, bpb_id, "1d_single"
+    return 1.0, id_alpha, bpb_id, bpb_id, "id_single"
 
 
 @torch.no_grad()
@@ -680,9 +695,7 @@ def fit_and_select_post_id_inv_tau(
             buf.zero_()
             for c0 in range(0, N_loc, chunk_sz):
                 c1 = min(N_loc, c0 + chunk_sz)
-                lg = (H_loc[c0:c1] @ W.t()).float()
-                if hb is not None:
-                    lg = lg + hb
+                lg = model.apply_calibrated_logits(H_loc[c0:c1] @ W.t(), prev_ids=None, include_id_inv_tau=False)
                 z0 = lg - lg.max(dim=-1, keepdim=True).values
                 yc = Y_loc[c0:c1]
                 pc = P_loc[c0:c1]
@@ -726,9 +739,7 @@ def fit_and_select_post_id_inv_tau(
         nll_oof = torch.zeros((2, K + 1), dtype=torch.float64, device=device)
         for c0 in range(0, N_loc, chunk_sz):
             c1 = min(N_loc, c0 + chunk_sz)
-            lg = (H_loc[c0:c1] @ W.t()).float()
-            if hb is not None:
-                lg = lg + hb
+            lg = model.apply_calibrated_logits(H_loc[c0:c1] @ W.t(), prev_ids=None, include_id_inv_tau=False)
             yc = Y_loc[c0:c1]
             pc = P_loc[c0:c1]
             fc = F_loc[c0:c1]
@@ -1270,6 +1281,9 @@ def main():
         "ar_reset_boundary": bool(args.ar_reset_boundary),
         "id_inv_tau_mode": str(args.id_inv_tau_mode),
         "head_bias_mode": str(args.head_bias_mode),
+        "logit_softcap_mode": str(args.logit_softcap_mode),
+        "post_inv_tau": 1.0,
+        "post_bias_delta": 0.0,
         "use_xsa_full": bool(args.use_xsa_full),
         "ngram_inject": str(args.ngram_inject),
         "ngram_canon": bool(args.ngram_canon),
@@ -1398,6 +1412,7 @@ def main():
             f"full@{full_layers} attn_res_blk={args.n_layers_per_attn_res_block} "
             f"fourier_rel={args.fourier_rel_near}/{args.fourier_rel_freqs} "
             f"msar12={bool(args.use_boundary_msar)} canond={bool(args.use_canon_d)} "
+            f"softcap={args.logit_softcap_mode} wsd={args.wsd_decay:.2f} "
             f"indep_head={bool(args.indep_head)} dense_ve={args.dense_ve_mode} sublayer_scale={bool(args.sublayer_scale)}",
             flush=True,
         )
@@ -1449,6 +1464,11 @@ def main():
     ce_ws = CK.DenseBF16CEWorkspace(
         chunk=ce_chunk, vocab=V, hidden=args.hidden, device=device, world=world, alloc_wgrad=True
     )
+    if device.type == "cuda" and rank == 0:
+        ok_ce = CK.verify_dense_bf16_ce(V, args.hidden, device, softcap_mode=str(args.logit_softcap_mode))
+        print(f"[ce_verify] softcap={args.logit_softcap_mode} ok={ok_ce}", flush=True)
+        if not ok_ce:
+            raise RuntimeError(f"FusedDenseBF16CE self-test failed for softcap_mode={args.logit_softcap_mode}")
     mtp_cap = int(args.mtp_cap)
     mtp_ws = (
         CK.DenseBF16CEWorkspace(
@@ -1760,6 +1780,12 @@ def main():
             if model.head_bias is not None
             else None
         )
+        bias_fp32 = (
+            model.head_bias.detach().float().contiguous()
+            if model.head_bias is not None
+            else None
+        )
+        softcap_mode_cur = str(args.logit_softcap_mode)
         gb_fp32 = opt.head_bias_grad_buf
 
         for m_i, (ids, cu, mx, tgt, w_tot, a_mask, conj_tgt, idx2, w2_sel, idx3, w3_sel, tok_drop_mask) in enumerate(prep):
@@ -1779,6 +1805,7 @@ def main():
                 conj_tgt, beta_conj_cur, True, float(args.z_loss_coeff), None, head_surf_owners,
                 inv_micro, (m_i > 0), (m_i == n_micro - 1),
                 bias_bf16, gb_fp32, float(args.ls_nonargs),
+                softcap_mode_cur, bias_fp32,
             )
             loss_main_sum = loss_main_sum + loss_main_m.detach()
             anll_sum = anll_sum + args_stats_out[0]
@@ -1803,6 +1830,7 @@ def main():
                         None, 0.0, False, 0.0, None, None,
                         inv_micro, False, False,
                         bias_bf16, None, 0.0,
+                        softcap_mode_cur, bias_fp32,
                     )
                     total_loss_m = total_loss_m + lam2_cur * loss2
                 if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -1818,6 +1846,7 @@ def main():
                         None, 0.0, False, 0.0, None, None,
                         inv_micro, False, False,
                         bias_bf16, None, 0.0,
+                        softcap_mode_cur, bias_fp32,
                     )
                     total_loss_m = total_loss_m + lam3_cur * loss3
 
@@ -2361,7 +2390,8 @@ def main():
     model.fold_surface_weights_()
 
     best_tau = 1.0
-    best_alpha_b = 1.0
+    sc_active = str(getattr(model, "logit_softcap_mode", "none") or "none").lower().strip() != "none"
+    best_alpha_b = 0.0 if sc_active else 1.0
     cal_mode = "none"
     temp_cal_val_bpb = float("nan")
     temp_cal_base_bpb = float("nan")
@@ -2370,15 +2400,22 @@ def main():
             model, val_sel_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp,
             decoupled_prior=bool(args.cal_decoupled_prior),
         )
-        with torch.no_grad():
-            if best_tau != 1.0:
-                model.lm_head.weight.mul_(1.0 / best_tau)
-            if model.head_bias is not None and best_alpha_b != 1.0:
-                model.head_bias.mul_(best_alpha_b)
+        if sc_active:
+            # NEVER fold pre-softcap weights; apply post_inv_tau + post_bias_delta AFTER softcap!
+            model.set_post_cal_(1.0 / float(best_tau), float(best_alpha_b))
+            model_cfg["post_inv_tau"] = float(model.c["post_inv_tau"])
+            model_cfg["post_bias_delta"] = float(model.c["post_bias_delta"])
+            fold_desc = f"post-softcap (post_inv_tau={1.0 / float(best_tau):.4f}, post_bias_delta={float(best_alpha_b):+.3f})"
+        else:
+            with torch.no_grad():
+                if best_tau != 1.0:
+                    model.lm_head.weight.mul_(1.0 / best_tau)
+                if model.head_bias is not None and best_alpha_b != 1.0:
+                    model.head_bias.mul_(best_alpha_b)
+            fold_desc = f"folded into lm_head/head_bias (tau_W*={best_tau:.3f}, alpha_b*={best_alpha_b:.3f})"
         if rank == 0:
             print(
-                f"[temp_cal] mode={cal_mode} tau_W*={best_tau:.3f} alpha_b*={best_alpha_b:.3f} "
-                f"folded into lm_head/head_bias | "
+                f"[temp_cal] mode={cal_mode} {fold_desc} | "
                 f"val_sel={temp_cal_base_bpb:.5f} -> {temp_cal_val_bpb:.5f} "
                 f"(delta={temp_cal_val_bpb - temp_cal_base_bpb:+.5f})",
                 flush=True,

@@ -25,13 +25,17 @@
    - Stage 2 (`id_inv_tau`, `post_logit`): fits strictly causal per-input-token inverse temperatures `s[ids[t]] in [0.72, 1.38]` on 48 repo-disjoint docs (`val_sel + aux_cal`, keeping `unseen_val` untouched) via 6-step exact convex Empirical-Bayes Newton over `pseudo_ms=(12, 24, 48, 96, 192)` with strict 2-fold OOF + split-half acceptance guard.
    - Confirmed orthogonal & additive on **12/12 runs** in `exp15b` (**`-9.05` to `-12.40 mBPB` on top of `2D_LP`**, **`-23` to `-31 mBPB` over `1D`**), with verified `causal_check = True (max_diff = 0.0)` and `< 0.05s` dev scoring overhead.
 
-5. **Horizon-Scaled 2.4h Optimization & Data Schedule (`train.py`)**:
-   - Scales peak LR via `lr_mult = 0.88` for the `~2.4x` token horizon following Bjorck et al. (2024, ICLR 2025, `arXiv:2409.19913`).
-   - Uses `extra_p_a = 0.25`, `extra_p_b = 0.15` (`40% -> 25% -> 0%` at `0.75` for 25% pure-`/data/train` cooldown), `stage1_end = 0.12`, `stage2_end = 0.62`, EDM2 Power-EMA (Karras et al., 2024, `arXiv:2312.02696`), and Polar Express `ShardedInklingMuonH` (Amsel et al., 2025, `arXiv:2505.16932`; Liu et al., 2025, `arXiv:2502.16982`).
+5. **SM90-Fused Asymmetric Logit Softcap (`post_asym23`) + Long Linear WSD (`wsd_decay=0.78`) (`cuda_kernels.py`, `model.py`, `train.py`)**:
+   - Applies `z = 23 * sigmoid((raw + 5) / 7.5)` directly inside the SM90 fused CE kernel (`dense_ce_online_bf16_inplace_kernel`, compiled with `compute_90` NVRTC at **0 errors / 0 warnings** across all 6 `(softcap, has_bias)` specializations, **32/32 CPU autograd parity** `<= 3.05e-5` across `ls_nonargs`, `beta_conj`, `bias`), with startup GPU numerical self-check (`CK.verify_dense_bf16_ce`).
+   - Exact post-softcap calibration: `lm_head.weight` and `head_bias` are never modified pre-softcap; Stage-1 `2D_LP` stores `(post_inv_tau, post_bias_delta)` applied after softcap and Stage-2 `id_inv_tau[ids[t]]` stacks cleanly on top (verified **`0.0e+00`** max abs diff across `model.forward`, `_M.logits`, `eval_static_docs_bpb`, and `save -> load` roundtrip).
+   - Validated on 3-seed unseen-repo OOS ablations: `exp16a` (`post_asym23` vs `none`: **`-10.75 mBPB`**, 3/3 seeds, 16/24 docs) and `exp16b` under `wsd_decay=0.78` (`post_asym23` beats `none` by **`-20.66 mBPB` raw / `-3.34 mBPB` `2D+idT`** and beats `pre_tanh30` by **`-2.39 mBPB` `2D+idT`**, 3/3 seeds vs both), consistent with `sr-66/exp08` (`0.10257`, #1 all-time).
+   - Uses `wsd_decay = 0.78` (`stable_end = 0.22`, linear decay, `mom_cooldown = 1`), horizon-scaled `lr_mult = 0.88` (Bjorck et al., 2024, ICLR 2025, `arXiv:2409.19913`), `extra_p_a = 0.25`, `extra_p_b = 0.15` (`40% -> 25% -> 0%` at `0.75`), `stage1_end = 0.12`, `stage2_end = 0.62`, EDM2 Power-EMA (Karras et al., 2024, `arXiv:2312.02696`), Polar Express `ShardedInklingMuonH` (Amsel et al., 2025, `arXiv:2505.16932`; Liu et al., 2025, `arXiv:2502.16982`), and per-rank `TRITON_CACHE_DIR` / `TORCHINDUCTOR_CACHE_DIR` / `TORCH_EXTENSIONS_DIR` isolation.
 
 ## Pre-Flight Verification
+- Offline Hopper SM90 (`compute_90`) NVRTC PTX compilation across all 6 `(softcap, bias)` configs: **PASS (0 errors, 0 warnings)**
+- 32-case CPU autograd parity (`none/pre_tanh30/pre_tanh20/post_asym23` x `ls_nonargs` x `beta_conj` x `bias`) + 4-mode post-softcap `2D_LP + id_inv_tau` `save -> load` parity: **PASS (`<= 3.05e-5` autograd, `0.0e+00` inference/roundtrip)**
 - Standalone `importlib.util.spec_from_file_location('x', 'model.py')`: **PASS**
 - `16L x 1024D` WS=8 MuonH audit: **`284.48M` params, `192` MuonH mats, `0` padded mats (`0.00%`)**
-- Mandatory 2-rank static Gloo DDP on judge-identical `data_view` (`extra_enable=1`, `ls_nonargs=0.25`, `SWA`, `2D_LP`, `id_inv_tau`, `unseen_val`): **PASS (`rc=0`, `2D_LP` & `id_inv_tau` both accepted via 2-fold OOF)**
-- `nanotb.score.run(..., gpus=0, causal=True, max_window=256)` with active `id_inv_tau`: **PASS (`causal_check=True, max_diff=0.0, roundtrip_check=True, offsets_check=True`)**
+- Mandatory 2-rank static Gloo DDP on judge-identical `data_view` (`extra_enable=1`, `post_asym23`, `wsd_decay=0.78`, `ls_nonargs=0.25`, `SWA`, live post-softcap `2D_LP`, live `id_inv_tau`, `unseen_val`): **PASS (`rc=0`, `2D_LP` & `id_inv_tau` both accepted via 2-fold OOF)**
+- `nanotb.score.run(..., gpus=0, causal=True, max_window=128)` with active `post_asym23`: **PASS (`causal_check=True, max_diff=0.0, roundtrip_check=True`)**
 - `nanotb.judge.check_submission` & `README.md §1.2` AST literal audit: **PASS (0 violations)**

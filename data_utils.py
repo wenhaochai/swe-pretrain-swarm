@@ -79,10 +79,10 @@ re_inst = re.compile(rb'"instance_id"\s*:\s*"([^"]*)"')
 re_lang = re.compile(rb'"language"\s*:\s*"([^"]*)"')
 re_src = re.compile(rb'"task_source"\s*:\s*"([^"]*)"')
 
-def iter_chunks(file_path):
+def iter_chunks(fpath):
     try:
         import pyarrow as pa
-        with pa.input_stream(file_path, compression="gzip", buffer_size=16777216) as s:
+        with pa.input_stream(fpath, compression="gzip", buffer_size=16777216) as s:
             while True:
                 buf = s.read(16777216)
                 if not buf:
@@ -91,7 +91,7 @@ def iter_chunks(file_path):
         return
     except Exception:
         pass
-    with open(file_path, "rb") as fp:
+    with open(fpath, "rb") as fp:
         dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
         while True:
             buf = fp.read(4194304)

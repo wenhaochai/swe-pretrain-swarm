@@ -106,6 +106,9 @@ CONFIG = dict(
     use_canon_d=False,
     ar_reset_boundary=True,
     head_bias_mode="none",  # "none" | "fixed_lse0" | "learn_lse0"
+    logit_softcap_mode="none",  # "none" | "pre_tanh30" | "pre_tanh20" | "post_asym23"
+    post_inv_tau=1.0,
+    post_bias_delta=0.0,
     id_inv_tau_mode="none",  # "none" | "post_logit"
     use_xsa_full=False,
     ngram_inject="none",  # "none" | "source"
@@ -1282,6 +1285,7 @@ class Inkling2Mini(nn.Module):
         self.lm_head = nn.Linear(D, V, bias=False)
 
         self.head_bias_mode = str(self.c.get("head_bias_mode", "none"))
+        self.logit_softcap_mode = str(self.c.get("logit_softcap_mode", "none"))
         if self.head_bias_mode == "fixed_lse0":
             self.register_buffer("head_bias", torch.zeros(V, dtype=torch.float32))
         elif self.head_bias_mode == "learn_lse0":
@@ -1664,16 +1668,57 @@ class Inkling2Mini(nn.Module):
         final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
         return rms_norm_f32(final_h, self.norm, eps).to(dt)
 
+    @staticmethod
+    def apply_base_softcap_logits(
+        raw_w: torch.Tensor,
+        head_bias: torch.Tensor | None,
+        softcap_mode: str,
+    ) -> torch.Tensor:
+        """Exact FP32 base logits (softcap + head_bias) matching FusedDenseBF16CE."""
+        x = raw_w.float()
+        hb = head_bias.float() if head_bias is not None else None
+        m = str(softcap_mode or "none").lower().strip()
+        if m == "pre_tanh30":
+            z = 30.0 * torch.tanh(x * (1.0 / 30.0))
+            return (z + hb) if hb is not None else z
+        if m == "pre_tanh20":
+            z = 20.0 * torch.tanh(x * (1.0 / 20.0))
+            return (z + hb) if hb is not None else z
+        if m == "post_asym23":
+            raw = (x + hb) if hb is not None else x
+            return 23.0 * torch.sigmoid(((raw + 5.0) * (1.0 / 7.5)).clamp(-80.0, 80.0))
+        return (x + hb) if hb is not None else x
+
+    def apply_calibrated_logits(
+        self,
+        raw_w: torch.Tensor,
+        prev_ids: torch.Tensor | None = None,
+        include_id_inv_tau: bool = True,
+    ) -> torch.Tensor:
+        """Exact FP32 post-softcap calibrated logits (base -> post_inv_tau + post_bias_delta -> id_inv_tau)."""
+        hb = self.head_bias.float() if self.head_bias is not None else None
+        logits = self.apply_base_softcap_logits(raw_w, hb, self.logit_softcap_mode)
+        post_it = float(self.c.get("post_inv_tau", 1.0))
+        post_bd = float(self.c.get("post_bias_delta", 0.0))
+        if post_it != 1.0:
+            logits = logits * post_it
+        if post_bd != 0.0 and hb is not None:
+            logits = logits + post_bd * hb
+        if include_id_inv_tau and self.id_inv_tau is not None and prev_ids is not None:
+            logits = logits * self.id_inv_tau.index_select(0, prev_ids).float().unsqueeze(-1)
+        return logits
+
+    def set_post_cal_(self, post_inv_tau: float, post_bias_delta: float = 0.0):
+        self.c["post_inv_tau"] = float(post_inv_tau)
+        self.c["post_bias_delta"] = float(post_bias_delta)
+
     def forward(self, ids_2d: torch.Tensor, num_passes: int | None = None) -> torch.Tensor:
         B, T = ids_2d.shape
+        ids_flat = ids_2d.reshape(-1)
         cu, mx = doc_boundaries(ids_2d, eos_id=int(self.c.get("eos_id", EOS_ID)))
-        h = self.hidden(ids_2d.reshape(-1), cu, mx, num_passes=num_passes)
+        h = self.hidden(ids_flat, cu, mx, num_passes=num_passes)
         W = self.effective_lm_head_weight(h.dtype)
-        logits = (h @ W.t()).float()
-        if self.head_bias is not None:
-            logits = logits + self.head_bias.float()
-        if self.id_inv_tau is not None:
-            logits = logits * self.id_inv_tau[ids_2d.reshape(-1)].float().unsqueeze(-1)
+        logits = self.apply_calibrated_logits(h @ W.t(), prev_ids=ids_flat, include_id_inv_tau=True)
         return logits.view(B, T, -1)
 
 
@@ -1728,27 +1773,42 @@ class _M:
             self._W_cache = self.model.effective_lm_head_weight(h.dtype).contiguous()
             self._W_cache_dt = h.dtype
         W_t = self._W_cache.t()
-        if self.model.head_bias is not None:
-            if self._b_cache is None or self._b_cache_dt != h.dtype:
-                self._b_cache = self.model.head_bias.to(h.dtype).contiguous()
-                self._b_cache_dt = h.dtype
-            b = self._b_cache
-        else:
-            b = None
-        id_sc = (
-            self.model.id_inv_tau[ids_flat].to(h.dtype).unsqueeze(-1)
-            if self.model.id_inv_tau is not None
-            else None
-        )
-        # Native-BF16 scoring logits (sr-54 #e29c1f6): nanotb.bpb upcasts in 2048-row chunks; halves HBM bandwidth
+        sc_mode = str(self.model.logit_softcap_mode or "none").lower().strip()
+        post_it = float(self.model.c.get("post_inv_tau", 1.0))
+        post_bd = float(self.model.c.get("post_bias_delta", 0.0))
+        has_id_s = self.model.id_inv_tau is not None
         out = torch.empty(B * T, self._W_cache.shape[0], dtype=h.dtype, device=self.device)
-        for i in range(0, B * T, 4096):
-            if b is not None:
-                torch.addmm(b, h[i : i + 4096], W_t, out=out[i : i + 4096])
+
+        if sc_mode == "none" and post_it == 1.0 and post_bd == 0.0:
+            if self.model.head_bias is not None:
+                if self._b_cache is None or self._b_cache_dt != h.dtype:
+                    self._b_cache = self.model.head_bias.to(h.dtype).contiguous()
+                    self._b_cache_dt = h.dtype
+                b = self._b_cache
             else:
-                torch.mm(h[i : i + 4096], W_t, out=out[i : i + 4096])
-            if id_sc is not None:
-                out[i : i + 4096].mul_(id_sc[i : i + 4096])
+                b = None
+            id_sc = self.model.id_inv_tau.index_select(0, ids_flat).to(h.dtype).unsqueeze(-1) if has_id_s else None
+            # Native-BF16 scoring logits (sr-54 #e29c1f6): nanotb.bpb upcasts in 2048-row chunks; halves HBM bandwidth
+            for i in range(0, B * T, 4096):
+                j = min(B * T, i + 4096)
+                if b is not None:
+                    torch.addmm(b, h[i:j], W_t, out=out[i:j])
+                else:
+                    torch.mm(h[i:j], W_t, out=out[i:j])
+                if id_sc is not None:
+                    out[i:j].mul_(id_sc[i:j])
+            return out.view(B, T, -1)
+
+        # Exact FP32 post-softcap + post-calibration path in bounded 2048-row chunks (0.0 parity vs train/cal)
+        for i in range(0, B * T, 2048):
+            j = min(B * T, i + 2048)
+            raw_w = torch.mm(h[i:j], W_t)
+            lg = self.model.apply_calibrated_logits(
+                raw_w,
+                prev_ids=ids_flat[i:j] if has_id_s else None,
+                include_id_inv_tau=has_id_s,
+            )
+            out[i:j].copy_(lg.to(h.dtype))
         return out.view(B, T, -1)
 
 
