@@ -1,5 +1,5 @@
-- Current status: job #4 (`exp15` 6h K=3 cross-family) is queued with `/shared/long_run/sr-60`; both `exp16` v3 (60m 18L) and `exp17` v3 (6h hetero K=3 pure Inkling 2 Mini) are upgraded with All-Layer DCT-II Fourier-FA3 (`near=64, freqs=32`), verified, packed, and pushed.
-- Staged 60m flagship: `sr-60/exp16-inkling2-18l-supermerge-60m` (`074c3f60`, `171 KiB`) — `sr-03` DCT-II Fourier-FA3 (`near=64, freqs=32`, `+25%` steps) + Full-Attn XSA + `down_r=1/sqrt(6)` + Boundary MSAR-12 + fused Canon-D + non-skipping `StageLoader` + writable per-pid JIT cache.
-- Staged 6h flagship: `sr-60/exp17-k3-inkling2-supermerge-6h` (`ec1b49c8`, `173 KiB`) — pure 1-pass Inkling 2 Mini hetero K=3 (`18L/1024`, `18L/1280`, `24L/1024`) with All-Layer DCT-II Fourier-FA3 across all 3 members + widened `m1/m2` ckpt safety + Hybrid Simplex/PoE ensemble calibration.
-- Verification: `check_submission=PASS`, `inkling_attn_fourier` exact fwd/bwd parity `<=1.01e-6` on GQA=4 & GQA=5 (sliding + full 3-band), `split_ckpt==no_ckpt` (`0.00e+00`), 2-rank DDP smoke + `nanotb.score --stateless` `causal_max_diff=0.0` & `stateless_max_diff=0.0`, policy grep 0 matches.
-- Next action: monitor `job #4` + swarm leaderboard and immediately submit `exp17` v3 (6h, keeping `/shared/long_run/sr-60` if `<8` markers) or `exp16` v3 (60m, after `rm -f /shared/long_run/sr-60`) upon `job #4` completion.
+Hypothesis: 1-pass 18L Inkling 2 Mini + All-18L DCT-II Fourier-FA3 (near=64, freqs=32) + XSA-full + Boundary MSAR-12 + Canon-D + ArgsLogOdds-LSE0 + Cause N2 unconditional /tmp JIT isolation beats 0.14028 in 60m.
+Last submitted job: job #4 (exp15 6h cross-family K=3, /shared/long_run/sr-60 active) still queued; exp16 v3.1 tarball ready (sha256 19224cef56e295d9).
+Expected result: exp15 6h ~0.125-0.130; exp16 v3.1 60m <=0.136 on H100.
+Next step: monitor job #4; once complete, log exp15 result and launch exp17 v3.1 (6h pure Inkling K=3, sha256 34daf7ac) or exp16 v3.1 (60m).
+Safety: zero /data/dev reads, test_time_adaptation=false, check_submission PASS, 0 policy grep matches, Cause N2 JIT isolation verified.
