@@ -1,14 +1,11 @@
 """Check whole sharded optimizer updates after substituting only the tested pack loop."""
 import argparse
-import ast
 import copy
-import inspect
 import os
 from pathlib import Path
 import sys
 import tempfile
-import textwrap
-from types import MethodType
+from types import ModuleType
 
 import torch
 import torch.distributed as dist
@@ -17,18 +14,16 @@ import torch.distributed as dist
 def worker(rank, source, store):
     sys.path[:0]=[str(source),str(Path(__file__).resolve().parent)]
     import optim_zero1 as oz
-    from test_grad_pack import selective
+    from emit_selective_pack import render
+    patched=ModuleType('selective_optim_zero1');exec(compile(render((source/'optim_zero1.py').read_bytes()),'<selective-optimizer>','exec'),patched.__dict__)
     torch.set_num_threads(1);os.environ['NANOTB_CPU_BF16_TEST']='1'
     dist.init_process_group('gloo',init_method='file://'+store,rank=rank,world_size=2)
     try:
         torch.manual_seed(53)
         net=torch.nn.Module();net.embed=torch.nn.Embedding(16,4);net.lm_head=torch.nn.Linear(4,16,bias=False)
         net.layers=torch.nn.ModuleList([torch.nn.Linear(4,8),torch.nn.Linear(8,4),torch.nn.Linear(4,8)])
-        models=[net,copy.deepcopy(net)];opts=[oz.ShardedInklingMuonH(m,rank,2) for m in models]
-        tree=ast.parse(textwrap.dedent(inspect.getsource(oz.ShardedInklingMuonH.step)));body=tree.body[0].body
-        i,=[i for i,n in enumerate(body) if isinstance(n,ast.For) and ast.unparse(n.iter)=='self.groups.items()']
-        body[i]=ast.parse('selective(self)').body[0];ns=dict(vars(oz),selective=selective);exec(compile(ast.fix_missing_locations(tree),'<selective-step>','exec'),ns)
-        opts[1].step=MethodType(ns['step'],opts[1]);assert all(any(o.has_padding.values()) for o in opts)
+        models=[net,copy.deepcopy(net)];opts=[mod.ShardedInklingMuonH(m,rank,2) for m,mod in zip(models,(oz,patched))]
+        assert all(any(o.has_padding.values()) for o in opts)
         for step in range(4):
             for opt in opts:
                 torch.manual_seed(170+step*2+rank);opt.zero_grads()
