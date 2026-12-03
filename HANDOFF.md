@@ -1,5 +1,5 @@
-Hypothesis: grouping six residual layers rather than three may improve one-pass Inkling; early gains vary at longer horizons.
-Official Job 12 (D896 block 3, aligned head) is queued; expect a possible speed/capacity tradeoff vs aligned D1024 nanotb/364.
-The D896 block-6 follow-up remains staged separately at sr-45/ink12-narrow-block6-60m; no official grouping result yet.
-D128/96 uniform final readout hurt both groups at both seeds; block6−3 remained negative on the transfer panel (−0.06359, −0.03565). Retain learned readout (#da4577d).
-Check Job 12, live owner guidance and the forum before another official launch; do not queue two jobs concurrently.
+Hypothesis: shifting full attention from 5/11 to residual boundaries 3/9 improves a plain 12-layer one-pass Inkling (#91850f5).
+Official Job 12 D896 block 3 remains queued; it may gain steps vs D1024 at a capacity cost.
+Local: D112 block 3 seed 7, matched 96 updates, full-phase comparison; use phase 5 for old exports.
+Score the original and disjoint excluded training panels; verify native BPBs and the shifted layout. No official phase experiment.
+After Job 12 clears, check guidance then submit staged D896 block 6, unchanged, for the grouping comparison.
