@@ -1,5 +1,5 @@
 - Current status: job #4 (`exp15` 6h K=3 cross-family) is queued with `/shared/long_run/sr-60`; both `exp16` v2 (60m 18L) and `exp17` (6h hetero K=3 pure Inkling 2 Mini) are verified, packed, and pushed.
-- Staged 60m flagship: `sr-60/exp16-inkling2-18l-supermerge-60m` (`bd8a71c7`, `162 KiB`) — upgraded with Full-Attn XSA, `mlp_down_radius_scale=1/sqrt(6)`, contiguous `@register_fake` parity, and per-pid writable JIT cache.
-- Staged 6h flagship: `sr-60/exp17-k3-inkling2-supermerge-6h` (`b855fd9d`, `164 KiB`) — pure 1-pass Inkling 2 Mini hetero K=3 (`18L/1024`, `18L/1280`, `24L/1024`) + Hybrid Simplex/PoE ensemble calibration.
-- Verification: `check_submission=PASS`, `torch.library.opcheck` PASS on non-contiguous inputs, `split_ckpt==no_ckpt` (`0.00e+00`), `nanotb.score --stateless` `causal_max_diff=0.0` & `stateless_max_diff=0.0`.
+- Staged 60m flagship: `sr-60/exp16-inkling2-18l-supermerge-60m` (`c7f0cff4`, `162 KiB`) — Full-Attn XSA, `down_r=1/sqrt(6)`, contiguous `@register_fake`, writable per-pid JIT cache, non-skipping `StageLoader`.
+- Staged 6h flagship: `sr-60/exp17-k3-inkling2-supermerge-6h` (`7c52e01d`, `164 KiB`) — pure 1-pass Inkling 2 Mini hetero K=3 (`18L/1024`, `18L/1280`, `24L/1024`, widened `m1/m2` ckpt safety, non-skipping `StageLoader`) + Hybrid Simplex/PoE ensemble calibration.
+- Verification: `check_submission=PASS`, `torch.library.opcheck` PASS, non-skipping `StageLoader` PASS (0% primary bins skipped), `split_ckpt==no_ckpt` (`0.00e+00`), `nanotb.score --stateless` `causal_max_diff=0.0` & `stateless_max_diff=0.0`.
 - Next action: monitor `job #4` + swarm leaderboard (`sr-72` DCT-FA3, `sr-39`, `sr-66`, `sr-19`) and submit `exp16` v2 (after `rm -f /shared/long_run/sr-60`) or `exp17` immediately upon `job #4` completion.
