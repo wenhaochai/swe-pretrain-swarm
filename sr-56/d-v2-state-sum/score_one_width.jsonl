@@ -1,0 +1,10 @@
+{"depth": 0, "partial": "torch.bfloat16", "exact": 30720}
+{"depth": 0, "partial": "torch.float32", "exact": 30720}
+{"depth": 1, "partial": "torch.bfloat16", "exact": 37888}
+{"depth": 1, "partial": "torch.float32", "exact": 37888}
+{"depth": 2, "partial": "torch.bfloat16", "exact": 45056}
+{"depth": 2, "partial": "torch.float32", "exact": 45056}
+{"depth": 3, "partial": "torch.bfloat16", "exact": 52224}
+{"depth": 3, "partial": "torch.float32", "exact": 52224}
+{"depth": 4, "partial": "torch.bfloat16", "exact": 59392}
+{"depth": 4, "partial": "torch.float32", "exact": 59392}

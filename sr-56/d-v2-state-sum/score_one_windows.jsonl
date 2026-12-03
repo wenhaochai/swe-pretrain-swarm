@@ -1,0 +1,2 @@
+{"inference": false, "window_lengths": [12, 9], "calls_per_window": 22, "histogram": {"1": 5, "2": 6, "3": 5, "4": 6}, "aux_bytes_per_row": 488, "exact_logits": 2688, "exact_token_bits": 14}
+{"inference": true, "window_lengths": [12, 9], "calls_per_window": 22, "histogram": {"1": 5, "2": 6, "3": 5, "4": 6}, "aux_bytes_per_row": 488, "exact_logits": 2688, "exact_token_bits": 14}
