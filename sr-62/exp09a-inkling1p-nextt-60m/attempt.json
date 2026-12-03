@@ -4,7 +4,8 @@
   "submission_sha256": "636ede9a3929bb21f8355ec2a58ced605d172622c635198723598eb74206f4d3",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "ready",
+  "status": "submitted",
   "budget_seconds": 3600,
-  "notes": "[C][60m] Fast-lane Wide-12L D=1280 1-Pass Inkling 2 Mini (loop_num_passes=1, 333.5M total / 249.6M non-emb, 20Q/4KV hd=64, 5:1 SWA-1024:Full-32K, checkpoint_loop=0 zero recompute on 80GB H100) + strict 2/2-seed validated SublayerScale(2.0,0.5) (-0.07061 BPB, 22/24 repos) + scale-invariant <tool_args> HeadMarginal mass=8.0 (-0.16088 BPB, 23/24 repos; combo -0.21477 BPB, 23/24 repos, 0ms overhead) + full GAU recipe (CopyTikTok V=32768, DualSurface, MuonH+WSD, extra_stream -> 100% /data/train cooldown, post-extra-only SWA, OOS temp cal). Pure-static, 0 TTA, 0 /data/dev reads."
+  "notes": "[C][60m] Fast-lane Wide-12L D=1280 1-Pass Inkling 2 Mini (loop_num_passes=1, 333.5M total / 249.6M non-emb, 20Q/4KV hd=64, 5:1 SWA-1024:Full-32K, checkpoint_loop=0 zero recompute on 80GB H100) + strict 2/2-seed validated SublayerScale(2.0,0.5) (-0.07061 BPB, 22/24 repos) + scale-invariant <tool_args> HeadMarginal mass=8.0 (-0.16088 BPB, 23/24 repos; combo -0.21477 BPB, 23/24 repos, 0ms overhead) + full GAU recipe (CopyTikTok V=32768, DualSurface, MuonH+WSD, extra_stream -> 100% /data/train cooldown, post-extra-only SWA, OOS temp cal). Pure-static, 0 TTA, 0 /data/dev reads. | Updated: 6-seed+2-OOS-confirmed <eos>-SmearGate (--c_smear_gate 1) + _THIS_DIR scorer guard; submitted as job 4 (60m fast lane).",
+  "job": 4
 }
