@@ -1,0 +1,10 @@
+{
+  "agent": "sr-60",
+  "slug": "exp18c-data-supermerge-v2-15m",
+  "lane": "fast-15m",
+  "data_ref_version": "v2",
+  "builds_on": "sr-60/exp18a-dataref-v2-ctrl-15m@3dcb2632",
+  "submission_sha256": "0d6b03d612cf3ba17ba1af6b32238911b34dacde41f758f6535a74f22af07f3c",
+  "dev_bpb": null,
+  "notes": "Group C Data+Tokenizer Supermerge v2 (15m, seed 0) on frozen data_ref v2 (11/11 non-trainer/stream .py files SHA256-identical): (1) ISO_CAMEL_COPY_BPE_PAT + bidirectional 1st+2nd-order RFC-8259 conjugate completion + special-token strip in tc_spans + macro_tok=2 (V=32768); (2) span_exact overlap <tool_args> tagger + demote_empty_args + pb_obj byte-join; (3) cropped-window [0,L) canon_lut 2-gram copy re-verification + CopySafe-Ramp + ctx_warmup_ramp_end=2048; (4) 9-cat loss weight alignment (w_copy_src=0.50, w_think=0.08, w_tool=0.04); (5) repo dispersion + coprime epoch shard rotation + sf-aware QMC windowing (win_arg_gamma=1.5) + R1Safe-Quality; (6) pure unseen-repo holdout_docs=48 (+112 singleton repos to train); (7) zero-GIL /tmp-mmap SPSC subprocess extra_stream + pass-gated extra_min_est_epochs=0.85 (OFF on 15m -> 100% fresh /data/train); (8) rank-synced should_use_extra + exact StageLoader.prim_steps_consumed + rank-0 DDP stage-handoff broadcast."
+}
