@@ -1,0 +1,76 @@
+
+
+
+
+
+
+{
+  "rows": [
+    {
+      "fit_seed": 4917,
+      "T": 16384,
+      "scores": {
+        "ref": 10.183873110138807,
+        "greedy": 10.280481595881247,
+        "first_only": 10.21091817086928,
+        "locked": 10.188585500065399
+      },
+      "delta": {
+        "greedy": 0.09660848574243985,
+        "first_only": 0.02704506073047419,
+        "locked": 0.004712389926591953
+      }
+    },
+    {
+      "fit_seed": 4917,
+      "T": 32768,
+      "scores": {
+        "ref": 10.366108344695302,
+        "greedy": 10.464402517773134,
+        "first_only": 10.382121106167505,
+        "locked": 10.378624296340575
+      },
+      "delta": {
+        "greedy": 0.09829417307783217,
+        "first_only": 0.01601276147220254,
+        "locked": 0.012515951645273304
+      }
+    },
+    {
+      "fit_seed": 4921,
+      "T": 16384,
+      "scores": {
+        "ref": 10.308143481976867,
+        "greedy": 10.400382498229483,
+        "first_only": 10.344696627299744,
+        "locked": 10.312009644687663
+      },
+      "delta": {
+        "greedy": 0.09223901625261632,
+        "first_only": 0.0365531453228769,
+        "locked": 0.003866162710796317
+      }
+    },
+    {
+      "fit_seed": 4921,
+      "T": 32768,
+      "scores": {
+        "ref": 10.47980981419459,
+        "greedy": 10.571994877021076,
+        "first_only": 10.496592615443154,
+        "locked": 10.479530307469275
+      },
+      "delta": {
+        "greedy": 0.09218506282648598,
+        "first_only": 0.016782801248563572,
+        "locked": -0.0002795067253149597
+      }
+    }
+  ],
+  "gates": {
+    "greedy": false,
+    "first_only": false,
+    "locked": false
+  },
+  "scope": "Same paired session-disjoint TRAIN panels and allocated positions; static count models fit to all four nominal epochs, including repeated occurrences. Not neural BPB."
+}
