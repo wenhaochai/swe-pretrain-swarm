@@ -1,0 +1,22 @@
+{
+  "counts": {
+    "sessions": 64,
+    "mismatch_sessions": 0,
+    "tokens": 5078110,
+    "calls_with_args": 2339,
+    "argument_bytes": 1160920,
+    "judge_tokens": 587556,
+    "train_tokens": 587556,
+    "both": 587556,
+    "train_only": 0,
+    "judge_only": 0
+  },
+  "repos": 54,
+  "vocabulary": 1024,
+  "tokenizer_sha256": "05decd79378588110b5348b188dca41aa497a2609ad4f62e571626f2b56f1249",
+  "production_files": {
+    "atomic_tagger.py": "9565e0464d979738dced604cbf3027bfec0e822eb2ec790a8204652c4c2e971a",
+    "train.py": "a102d639c9156741dd9e07314defc1398a35e06723f884ef26096482b62a3d71",
+    "model.py": "c0898b26c400a8f664f177fced64fcb18aad812ac616455fbdf60ac72d2ff883"
+  }
+}
