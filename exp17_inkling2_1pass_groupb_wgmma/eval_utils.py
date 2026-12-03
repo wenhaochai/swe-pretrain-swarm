@@ -416,10 +416,12 @@ def _accum_newton_id_stats_(
     beta0: float,
     g_buf: torch.Tensor,
     h_buf: torch.Tensor,
+    w_obs: torch.Tensor = None,
     chunk_rows: int = 2048,
 ) -> float:
     """Accumulate 1-step Newton gradient/Hessian sufficient stats per input token ID in FP64.
-    Strictly causal: `x_in[t]` scales logits predicting `tgt[t]`. Returns total Hessian sum.
+    Strictly causal: `x_in[t]` scales logits predicting `tgt[t]`. Optional `w_obs` applies
+    per-(repo, x_id) effective observation capping (`min(1.0, C / count[repo, x_id])`).
     """
     n_rows = int(logits_f32.shape[0])
     h_sum_val = 0.0
@@ -436,6 +438,10 @@ def _accum_newton_id_stats_(
         zt = lg.gather(1, yt.unsqueeze(1)).squeeze(1)
         g_tok = (Ez - zt).double()
         h_tok = var.double()
+        if w_obs is not None:
+            wc = w_obs[s0:s1]
+            g_tok = g_tok * wc
+            h_tok = h_tok * wc
         g_buf.index_add_(0, xi, g_tok)
         h_buf.index_add_(0, xi, h_tok)
         h_sum_val += float(h_tok.sum().item())
@@ -507,6 +513,7 @@ def calibrate_dual_id_inv_tau(
     world: int,
     repo_ids=None,
     prior_n: float = 64.0,
+    rcap: float = 8.0,
     min_fold_gain: float = 1e-4,
     min_full_gain: float = 2e-4,
     smoke_mode: bool = False,
@@ -514,8 +521,9 @@ def calibrate_dual_id_inv_tau(
     """Split-half repo-disjoint OOS-gated Dual-Stage Flat-EB per-input-ID inverse temperature (`id_inv_tau[x_t]`).
 
     Pure-static `[V]` FP32 buffers (strictly causal: `x_t` scales logits predicting `x_{t+1}`; zero runtime state).
-    Independently OOS-gates Stage 1 (per-member `member_id_inv_tau` prior to mixing) and Stage 2 (post-ensemble
-    `ens_id_inv_tau` after mixing) across strictly disjoint repo folds so neither stage can ever regress OOS BPB.
+    Applies per-(repo, x_id) effective observation capping (`wc = min(1.0, rcap / count[repo, x_id])`, `rcap=8.0`,
+    4/4 seeds win on unseen 4th-split /data/train repos; ref sr-68 #1cedc5f) so boilerplate repos never hijack
+    per-token temperatures. Independently OOS-gates Stage 1 and Stage 2 across strictly disjoint repo folds.
     Uses compact `[2, V]` FP64 sufficient-statistic `all_reduce` (~512 KB) across ranks (zero `[N, V]` gathering).
     """
     t0 = time.perf_counter()
@@ -526,7 +534,7 @@ def calibrate_dual_id_inv_tau(
     T_win = runner.context
     stride = max(1, T_win // 2)
     filt_val = _filter_docs_with_args(val_doc_ids, cats_np, offs, T_win, stride, max_windows=2)
-    eval_docs = list(filt_val)[: (4 if smoke_mode else 24)]
+    eval_docs = list(filt_val)[: (4 if smoke_mode else 32)]
     if len(eval_docs) < 2 or n_m < 1:
         return None, None, {"enabled": False, "reason": "too_few_docs", "val_docs": len(eval_docs)}
 
@@ -548,12 +556,41 @@ def calibrate_dual_id_inv_tau(
         for i, d in enumerate(eval_docs):
             doc_fold[d] = i % 2
 
+    # Precompute exact per-(repo, x_id) <tool_args> counts on CPU (identical across all ranks, 0 all_reduce,
+    # strictly within-fold because every repo belongs exclusively to fold 0 or fold 1).
+    rcap_f = float(rcap) if (rcap is not None and float(rcap) > 0.0) else 0.0
+    repo_x_counts = {}
+    if rcap_f > 0.0:
+        for doc in eval_docs:
+            r_id = int(repo_ids[doc]) if (repo_ids is not None and doc < len(repo_ids)) else int(doc)
+            lo, hi = int(offs[doc, 0]), int(offs[doc, 1])
+            nw = 0
+            c_map = repo_x_counts.setdefault(r_id, {})
+            for w_lo, w_hi, sc_start in _iter_doc_windows(lo, hi, T_win, stride):
+                if nw >= 2:
+                    break
+                if w_hi - w_lo < 4:
+                    continue
+                tags = np.asarray(cats_np[w_lo + 1 : w_hi], dtype=np.uint8) & 0x0F
+                mask_np = (tags == 6) | (tags == 7)
+                if sc_start > 0:
+                    mask_np[: max(0, sc_start - 1)] = False
+                qi = np.flatnonzero(mask_np)
+                if len(qi) > 0:
+                    x_arr = np.asarray(toks_np[w_lo:w_hi], dtype=np.int64)[qi]
+                    u_ids, u_cnts = np.unique(x_arr, return_counts=True)
+                    for uid, ucnt in zip(u_ids.tolist(), u_cnts.tolist()):
+                        c_map[uid] = c_map.get(uid, 0) + int(ucnt)
+                nw += 1
+
     my_docs = eval_docs[rank::world]
     inv_ln2 = 1.0 / math.log(2.0)
 
     def _iter_arg_slices():
         for doc in my_docs:
             fold = doc_fold[doc]
+            r_id = int(repo_ids[doc]) if (repo_ids is not None and doc < len(repo_ids)) else int(doc)
+            c_map = repo_x_counts.get(r_id) if rcap_f > 0.0 else None
             lo, hi = int(offs[doc, 0]), int(offs[doc, 1])
             nw = 0
             for w_lo, w_hi, sc_start in _iter_doc_windows(lo, hi, T_win, stride):
@@ -569,12 +606,23 @@ def calibrate_dual_id_inv_tau(
                 if len(qi) == 0:
                     nw += 1
                     continue
-                ids = torch.from_numpy(np.asarray(toks_np[w_lo:w_hi], dtype=np.int64)).to(device)
+                ids_np = np.asarray(toks_np[w_lo:w_hi], dtype=np.int64)
+                ids = torch.from_numpy(ids_np).to(device)
                 pos = torch.from_numpy(qi).to(device=device, dtype=torch.long)
                 x_in = ids.index_select(0, pos)
                 tgt = ids.index_select(0, pos + 1)
+                if c_map is not None:
+                    x_slice = ids_np[qi]
+                    w_np = np.fromiter(
+                        (1.0 if c_map[int(x)] <= rcap_f else (rcap_f / float(c_map[int(x)])) for x in x_slice),
+                        dtype=np.float64,
+                        count=len(x_slice),
+                    )
+                    w_obs = torch.from_numpy(w_np).to(device=device, dtype=torch.float64)
+                else:
+                    w_obs = None
                 b_cnt = int(ctok.pb_lens[tgt.detach().cpu().numpy()].sum())
-                yield fold, ids, pos, x_in, tgt, b_cnt
+                yield fold, ids, pos, x_in, tgt, w_obs, b_cnt
                 nw += 1
 
     # Pass 1A: Per-member 1-step Newton sufficient stats `(g_sum, h_sum)` around `beta0 = 1/ens_temps[m]`
@@ -585,8 +633,8 @@ def calibrate_dual_id_inv_tau(
     fold_bytes = torch.zeros(2, dtype=torch.float64, device=device)
 
     with torch.no_grad():
-        for fold, ids, pos, x_in, tgt, b_cnt in _iter_arg_slices():
-            fold_toks[fold] += float(x_in.numel())
+        for fold, ids, pos, x_in, tgt, w_obs, b_cnt in _iter_arg_slices():
+            fold_toks[fold] += float(w_obs.sum().item()) if w_obs is not None else float(x_in.numel())
             fold_bytes[fold] += float(b_cnt)
             for m_idx in range(n_m):
                 out_m = runner._run_one_seq(m_idx, ids)
@@ -594,7 +642,7 @@ def calibrate_dual_id_inv_tau(
                 del out_m
                 beta0 = 1.0 / float(ens_temps[m_idx])
                 h1_tot[m_idx, fold] += _accum_newton_id_stats_(
-                    q_lg, x_in, tgt, beta0, g1[m_idx, fold], h1[m_idx, fold]
+                    q_lg, x_in, tgt, beta0, g1[m_idx, fold], h1[m_idx, fold], w_obs=w_obs
                 )
                 del q_lg
 
@@ -631,18 +679,21 @@ def calibrate_dual_id_inv_tau(
             )
         )
 
-    # Pass 1B: Split-half OOS evaluation of Stage 1 + simultaneous Stage 2 Newton stats (both scalar & Stage-1 bases)
+    # Pass 1B: Split-half OOS evaluation of Stage 1 + strictly zero-leakage Stage 2 Newton stats
     nll_s0 = torch.zeros(2, dtype=torch.float64, device=device)
     nll_s1_oos = torch.zeros(2, dtype=torch.float64, device=device)
     g2_s0 = torch.zeros((2, V), dtype=torch.float64, device=device)
     h2_s0 = torch.zeros((2, V), dtype=torch.float64, device=device)
     h2_tot_s0 = torch.zeros(2, dtype=torch.float64, device=device)
-    g2_s1 = torch.zeros((2, V), dtype=torch.float64, device=device)
-    h2_s1 = torch.zeros((2, V), dtype=torch.float64, device=device)
-    h2_tot_s1 = torch.zeros(2, dtype=torch.float64, device=device)
+    g2_s1_oos = torch.zeros((2, V), dtype=torch.float64, device=device)
+    h2_s1_oos = torch.zeros((2, V), dtype=torch.float64, device=device)
+    h2_tot_s1_oos = torch.zeros(2, dtype=torch.float64, device=device)
+    g2_s1_full = torch.zeros(V, dtype=torch.float64, device=device)
+    h2_s1_full = torch.zeros(V, dtype=torch.float64, device=device)
+    h2_tot_s1_full = torch.zeros(1, dtype=torch.float64, device=device)
 
     with torch.no_grad():
-        for fold, ids, pos, x_in, tgt, _ in _iter_arg_slices():
+        for fold, ids, pos, x_in, tgt, w_obs, _ in _iter_arg_slices():
             q_list = []
             for m_idx in range(n_m):
                 out_m = runner._run_one_seq(m_idx, ids)
@@ -655,22 +706,29 @@ def calibrate_dual_id_inv_tau(
                 qc = [q[s0:s1] for q in q_list]
                 xc = x_in[s0:s1]
                 yc = tgt[s0:s1]
+                wc = w_obs[s0:s1] if w_obs is not None else None
                 lp_sc = _mix_chunked_logprobs(qc, xc, ens_weights, ens_temps, ens_beta_geom, member_id_inv_tau=None)
                 nll_s0[fold] += float((-lp_sc.gather(1, yc.unsqueeze(1)).squeeze(1)).double().sum().item())
-                h2_tot_s0[fold] += _accum_newton_id_stats_(lp_sc, xc, yc, 1.0, g2_s0[fold], h2_s0[fold], chunk_rows=2048)
+                h2_tot_s0[fold] += _accum_newton_id_stats_(lp_sc, xc, yc, 1.0, g2_s0[fold], h2_s0[fold], w_obs=wc, chunk_rows=2048)
                 del lp_sc
 
                 lp_oos = _mix_chunked_logprobs(qc, xc, ens_weights, ens_temps, ens_beta_geom, member_id_inv_tau=oos_m_beta)
                 nll_s1_oos[fold] += float((-lp_oos.gather(1, yc.unsqueeze(1)).squeeze(1)).double().sum().item())
+                h2_tot_s1_oos[fold] += _accum_newton_id_stats_(lp_oos, xc, yc, 1.0, g2_s1_oos[fold], h2_s1_oos[fold], w_obs=wc, chunk_rows=2048)
                 del lp_oos
 
                 lp_full = _mix_chunked_logprobs(qc, xc, ens_weights, ens_temps, ens_beta_geom, member_id_inv_tau=m_beta_full)
-                h2_tot_s1[fold] += _accum_newton_id_stats_(lp_full, xc, yc, 1.0, g2_s1[fold], h2_s1[fold], chunk_rows=2048)
+                h2_tot_s1_full[0] += _accum_newton_id_stats_(lp_full, xc, yc, 1.0, g2_s1_full, h2_s1_full, w_obs=wc, chunk_rows=2048)
                 del lp_full
             del q_list
 
     if use_dist:
-        for t_red in (nll_s0, nll_s1_oos, g2_s0, h2_s0, h2_tot_s0, g2_s1, h2_s1, h2_tot_s1):
+        for t_red in (
+            nll_s0, nll_s1_oos,
+            g2_s0, h2_s0, h2_tot_s0,
+            g2_s1_oos, h2_s1_oos, h2_tot_s1_oos,
+            g2_s1_full, h2_s1_full, h2_tot_s1_full,
+        ):
             dist.all_reduce(t_red, op=dist.ReduceOp.SUM)
 
     s1_gain_f0 = float((nll_s0[0] - nll_s1_oos[0]).item()) / b0_f * inv_ln2
@@ -678,30 +736,33 @@ def calibrate_dual_id_inv_tau(
     s1_gain_all = float((nll_s0.sum() - nll_s1_oos.sum()).item()) / b_all * inv_ln2
     accept_s1 = (min(s1_gain_f0, s1_gain_f1) >= float(min_fold_gain)) and (s1_gain_all >= float(min_full_gain))
 
-    active_m_beta = m_beta_full if accept_s1 else None
-    g2_act, h2_act, h2_tot_act = (g2_s1, h2_s1, h2_tot_s1) if accept_s1 else (g2_s0, h2_s0, h2_tot_s0)
+    if accept_s1:
+        ens_beta_f0 = _solve_flat_eb_id_inv_tau(g2_s1_oos[0], h2_s1_oos[0], float(h2_tot_s1_oos[0].item()), t0_f, 1.0, prior_n)
+        ens_beta_f1 = _solve_flat_eb_id_inv_tau(g2_s1_oos[1], h2_s1_oos[1], float(h2_tot_s1_oos[1].item()), t1_f, 1.0, prior_n)
+        ens_beta_full = _solve_flat_eb_id_inv_tau(g2_s1_full, h2_s1_full, float(h2_tot_s1_full[0].item()), t_all, 1.0, prior_n)
+    else:
+        ens_beta_f0 = _solve_flat_eb_id_inv_tau(g2_s0[0], h2_s0[0], float(h2_tot_s0[0].item()), t0_f, 1.0, prior_n)
+        ens_beta_f1 = _solve_flat_eb_id_inv_tau(g2_s0[1], h2_s0[1], float(h2_tot_s0[1].item()), t1_f, 1.0, prior_n)
+        ens_beta_full = _solve_flat_eb_id_inv_tau(
+            g2_s0[0] + g2_s0[1],
+            h2_s0[0] + h2_s0[1],
+            float((h2_tot_s0[0] + h2_tot_s0[1]).item()),
+            t_all,
+            1.0,
+            prior_n,
+        )
 
-    ens_beta_f0 = _solve_flat_eb_id_inv_tau(g2_act[0], h2_act[0], float(h2_tot_act[0].item()), t0_f, 1.0, prior_n)
-    ens_beta_f1 = _solve_flat_eb_id_inv_tau(g2_act[1], h2_act[1], float(h2_tot_act[1].item()), t1_f, 1.0, prior_n)
-    ens_beta_full = _solve_flat_eb_id_inv_tau(
-        g2_act[0] + g2_act[1],
-        h2_act[0] + h2_act[1],
-        float((h2_tot_act[0] + h2_tot_act[1]).item()),
-        t_all,
-        1.0,
-        prior_n,
-    )
-
-    # Pass 2: Split-half OOS evaluation of Stage 2 (`ens_id_inv_tau`) on top of accepted Stage 1 (or scalar base)
+    # Pass 2: Strictly out-of-fold split-half OOS evaluation of Stage 2 (`ens_id_inv_tau`)
     nll_s2_base = torch.zeros(2, dtype=torch.float64, device=device)
     nll_s2_oos = torch.zeros(2, dtype=torch.float64, device=device)
     with torch.no_grad():
-        for fold, ids, pos, x_in, tgt, _ in _iter_arg_slices():
+        for fold, ids, pos, x_in, tgt, _, _ in _iter_arg_slices():
             q_list = []
             for m_idx in range(n_m):
                 out_m = runner._run_one_seq(m_idx, ids)
                 q_list.append(out_m.index_select(0, pos).float())
                 del out_m
+            oos_m_beta = (m_beta_f1 if fold == 0 else m_beta_f0) if accept_s1 else None
             oos_ens_b = ens_beta_f1 if fold == 0 else ens_beta_f0
             n_rows = int(x_in.numel())
             for s0 in range(0, n_rows, 2048):
@@ -709,7 +770,7 @@ def calibrate_dual_id_inv_tau(
                 qc = [q[s0:s1] for q in q_list]
                 xc = x_in[s0:s1]
                 yc = tgt[s0:s1]
-                lp_base = _mix_chunked_logprobs(qc, xc, ens_weights, ens_temps, ens_beta_geom, member_id_inv_tau=active_m_beta)
+                lp_base = _mix_chunked_logprobs(qc, xc, ens_weights, ens_temps, ens_beta_geom, member_id_inv_tau=oos_m_beta)
                 nll_s2_base[fold] += float((-lp_base.gather(1, yc.unsqueeze(1)).squeeze(1)).double().sum().item())
                 lp_s2 = F.log_softmax(lp_base * oos_ens_b.index_select(0, xc).unsqueeze(-1), dim=-1)
                 nll_s2_oos[fold] += float((-lp_s2.gather(1, yc.unsqueeze(1)).squeeze(1)).double().sum().item())
@@ -731,6 +792,7 @@ def calibrate_dual_id_inv_tau(
     report = {
         "enabled": bool(accept_s1 or accept_s2),
         "prior_n": float(prior_n),
+        "rcap": float(rcap_f),
         "val_docs": len(eval_docs),
         "fold_bytes": [int(b0_f), int(b1_f)],
         "stage1_accept": bool(accept_s1),
