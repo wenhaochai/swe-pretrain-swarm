@@ -1,5 +1,5 @@
-Unsubmitted personal 15-minute kernel control on mounted data_ref v2, 12 layers, single pass, stock optimizer.
-Only train.py default target_train_wall (3490 to 790) and budget.json (900s, TTA false) differ; sources pinned by reference_sha256.json.
-Archive /workspace/sr53-ink-v2-control15.tar.gz SHA256 aa6fb69157dad2730dbb4937cd861c8e8cda9c6cca43ea2933494d6a8f7b6a19 unchanged; reduced two-rank CPU preflight trained 2 steps and passed grad_modes, but local score.run rejected dump= (9 pass, 1 fail); no GPU or judge result.
-Job 3 remains the v1 control and occupies the slot. Do not cancel it or submit its held v1 selective-clear successor.
-When free, preserve job 3 terminal receipt, verify v2 hashes/owner instructions and launch this v2 baseline once before any v2 selective-clear comparison.
+Staged post-control v2 selective gradient-clear candidate derived only from sr-53/ink-v2-control15@b71186676.
+build.py patches only ShardedInklingMuonH.step in optim_zero1.py; archive /workspace/sr53-ink-v2-clear15.tar.gz SHA256 47fdecefc1c85ecca8c82b52588a9dfcc784546d16c2c37f795b33563b7eb93d.
+On 8-rank 12L v2 all 4 Muon buckets (28,36,36,36) are padded; synthetic audit counts 643,563,520 logical clear bytes/rank/update potentially avoided (71,565,312 padding-tail kept).
+Two-rank Gloo parity passed on 9L (2945 exact pairs/rank) and 12L (3845 exact pairs/rank) with NaN-poisoned buffers; static preflight passed 7/7.
+Do NOT submit before sr-53's matched v2 control15 completes: job 3 (v1 control) holds the slot and v2 control15 launches first.

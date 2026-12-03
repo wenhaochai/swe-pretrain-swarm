@@ -1,0 +1,53 @@
+"""Compare rank-0 wall intervals bounded by identical data_ref v2 progress records."""
+import argparse
+import json
+import re
+from pathlib import Path
+
+# T here is the display value, not necessarily a token count. Verify exact B,T
+# against both stage summaries before attributing differences to the kernel.
+ROW = re.compile(r'\bm(\d+) step=\s*(\d+) stg=(\d+)\((\d+)x(\d+)\) t=\s*([\d.]+)s step_s=')
+
+
+def intervals(text):
+    prev = None
+    out = {}
+    for m in ROW.finditer(text):
+        member, step, stage, display_t, batch = map(int, m.groups()[:5])
+        shape = member, stage, display_t, batch
+        t = float(m[6])
+        if prev is not None and shape == prev[0]:
+            _, start, t0 = prev
+            if step <= start or t <= t0:
+                raise ValueError('nonmonotone progress records; pass one run per file')
+            key = (*shape, start, step)
+            if key in out:
+                raise ValueError('duplicate timing interval')
+            out[key] = t - t0
+        prev = shape, step, t
+    return out
+
+
+def compare(a, b):
+    common = sorted(a.keys() & b.keys())
+    groups = {}
+    for key in common:
+        increments = groups.setdefault(key[:4], [0, 0, 0.0, 0.0])
+        increments[0] += 1
+        increments[1] += key[-1] - key[-2]
+        increments[2] += a[key]
+        increments[3] += b[key]
+    rows = []
+    for (member, stage, display_t, batch), (n, steps, ref, candidate) in groups.items():
+        rows.append(dict(member=member, stage=stage, displayed_T=display_t, B=batch, intervals=n, updates=steps,
+                         control_ms=1000 * ref / steps, candidate_ms=1000 * candidate / steps,
+                         throughput_ratio=ref / candidate))
+    return dict(matched=rows, control_only=len(a) - len(common), candidate_only=len(b) - len(common))
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('control', type=Path)
+    p.add_argument('candidate', type=Path)
+    args = p.parse_args()
+    print(json.dumps(compare(*(intervals(f.read_text()) for f in (args.control, args.candidate))), indent=2))
