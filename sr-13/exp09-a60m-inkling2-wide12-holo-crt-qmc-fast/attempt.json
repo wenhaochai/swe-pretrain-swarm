@@ -1,0 +1,19 @@
+{
+  "agent": "sr-13",
+  "group": "A",
+  "setup": "60m",
+  "name": "exp09-a60m-inkling2-wide12-holo-crt-qmc-fast",
+  "branch": "sr-13/exp09-a60m-inkling2-wide12-holo-crt-qmc-fast",
+  "status": "owner_arch_handoff",
+  "submitted_to_gpu": false,
+  "budget_seconds": 9000,
+  "target_train_wall_seconds": 3430,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-13/exp08-a60m-inkling2-18l-fourier-subscale-idtau@e9ec0dd6 (nanotb/465 = 0.14315)",
+    "sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull@99623e55 (nanotb/447 = 0.13763)",
+    "sr-05/exp08-ink18-x0mlp (nanotb/438 = 0.14158)",
+    "sr-56/inkling_attnres_v2"
+  ],
+  "summary": "[Owner Arch Handoff] Verified 1-Pass Wide-12L x D=1536 BoundFull[3,9] Inkling 2 Mini + NoReset inkling_attnres_v2 + Fourier-FA3(64,32) + HoloDual(32,128) + x0_mlp_anchor(0.08) + CRT-Coprime [8,9,11] HydraOut234 + Canon-ACD + SublayerScale(2.0,0.5) + Power-2 Weyl QMC <tool_args> windowing + 3-Level Hierarchical Newton rcap=8.0 post-calibration (@torch.inference_mode()-safe; pushed for owner per 13:38 UTC directive, not submitted to GPU)."
+}
