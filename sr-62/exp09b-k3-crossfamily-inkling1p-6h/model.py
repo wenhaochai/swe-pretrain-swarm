@@ -25,12 +25,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt
 
+import inkling_attn_fourier as IAFOU
 import inkling_attn_fused as IAF
 import inkling_attnres as IAR
 import inkling_dyn_sconv as IDS
 import inkling_msg_gate as IMG
 import inkling_sconv as ISC
-import inkling_split_band_attn as SBA
 import inkling_static_sconv as ISS
 import lexical as LEX
 from short_decode import decode as _short_decode
@@ -1374,6 +1374,8 @@ INKLING_CONFIG = dict(
     sliding_window_size=1024,
     d_rel=16,
     rel_extent=1024,
+    fourier_near=64,
+    fourier_nfreq=32,
     log_scaling_n_floor=8192,
     log_scaling_alpha=0.1,
     qk_l2_clip_threshold=16.0,
@@ -1749,6 +1751,8 @@ class InklingBlock(nn.Module):
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
+        self.fourier_near = int(c.get("fourier_near", 64))
+        self.fourier_nfreq = int(c.get("fourier_nfreq", 32))
         self.qk_clip = c["qk_l2_clip_threshold"]
         self.rel_clip = c["rel_l2_clip_threshold"]
         self.gate_cap = c["mlp_gate_softcap"]
@@ -1888,14 +1892,30 @@ class InklingBlock(nn.Module):
 
     def _forward_attn(self, q, k, v, rel_states, sinks, meta):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
+        use_fourier = (self.fourier_near < self.rel_ext) and (self.fourier_nfreq > 0)
         use_triton_attn = q.is_cuda or (os.environ.get("NANOTB_INKLING_TRITON_TEST", "0") == "1")
         if use_triton_attn and q.shape[0] > 0:
-            return SBA.inkling_split_band_attn(
+            if use_fourier:
+                IAFOU.FourierCfg.NEAR = self.fourier_near
+                IAFOU.FourierCfg.NFREQ = self.fourier_nfreq
+                return IAFOU.inkling_attn_fourier(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                )
+            return IAF.inkling_attn_fused(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
             )
+        p_eff = (
+            IAFOU.projected_rel_proj(
+                self.rel_proj.weight, self.rel_ext, self.window, self.is_sliding,
+                near=self.fourier_near, nfreq=self.fourier_nfreq,
+            )
+            if use_fourier
+            else self.rel_proj.weight
+        )
         return inkling_attn_ref(
-            q, k, v, rel_states, self.rel_proj.weight, sinks,
+            q, k, v, rel_states, p_eff, sinks,
             cu_seqlens, self.is_sliding, self.window, self.rel_ext,
         )
 

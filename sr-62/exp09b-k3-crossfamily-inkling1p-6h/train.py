@@ -178,7 +178,7 @@ def parse():
     # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Fused SM90 Asymmetric Sigmoid Softcap + Speedrun Wall-Clock Controller
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--logit_softcap", type=int, default=0)
+    ap.add_argument("--logit_softcap", type=int, default=1)
     ap.add_argument("--system_body_macros", type=int, default=1)
     # Group [B] Zero-Eval-Cost Anti-Memorization Controls (`0.000s` inference overhead)
     ap.add_argument("--use_in_surface", type=int, default=1)
@@ -188,27 +188,30 @@ def parse():
     ap.add_argument("--conj_end", type=float, default=0.92)
     ap.add_argument("--unbiased_mtp", type=int, default=1)
     ap.add_argument("--swa_enable", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.80)
-    ap.add_argument("--swa_every", type=int, default=8)
+    ap.add_argument("--swa_start", type=float, default=0.84)
+    ap.add_argument("--swa_every", type=int, default=16)
+    ap.add_argument("--pema_enable", type=int, default=1)
+    ap.add_argument("--pema_start", type=float, default=0.77)
+    ap.add_argument("--pema_every", type=int, default=16)
     ap.add_argument("--temp_cal", type=int, default=1)
     ap.add_argument("--beta_geo_cal", type=int, default=1)
     ap.add_argument("--val_docs", type=int, default=48)
     ap.add_argument("--seen_eval_docs", type=int, default=16)
     ap.add_argument("--eval_milestones", type=str, default="1500,3000,4500")
     ap.add_argument("--target_train_wall", type=float, default=21150.0)
-    # 6h Flagship K=3 Cross-Family Ensemble: Deep MHGAU + Wide MHGAU + Wide-12L 1-Pass Inkling 2 Mini
+    # 6h Flagship K=3 Cross-Family Ensemble: Deep-24L MHGAU + Zero-Pad Wide-16L MHGAU + 18Lx1p DCT-II FA3 Inkling 2 Mini
     ap.add_argument("--k_members", type=int, default=3)
-    ap.add_argument("--wall_fracs", type=str, default="0.33,0.33,0.34")
+    ap.add_argument("--wall_fracs", type=str, default="0.38,0.32,0.30")
     ap.add_argument("--member_a_wall", type=float, default=0.0)
     ap.add_argument("--b_arch", type=str, default="mhgau", choices=["mhgau", "inkling_2_mini"])
     ap.add_argument("--b_layers", type=int, default=16)
-    ap.add_argument("--b_hidden", type=int, default=1280)
-    ap.add_argument("--b_mlp_dim", type=int, default=3200)
-    ap.add_argument("--b_heads", type=int, default=20)
-    ap.add_argument("--b_kv_heads", type=int, default=20)
+    ap.add_argument("--b_hidden", type=int, default=1024)
+    ap.add_argument("--b_mlp_dim", type=int, default=4096)
+    ap.add_argument("--b_heads", type=int, default=16)
+    ap.add_argument("--b_kv_heads", type=int, default=16)
     ap.add_argument("--b_window_schedule", type=str, default="2048,4096,8192,-1")
     ap.add_argument("--b_rope_theta", type=float, default=500000.0)
-    ap.add_argument("--b_lr_mult", type=float, default=0.85)
+    ap.add_argument("--b_lr_mult", type=float, default=0.9306)
     ap.add_argument("--b_seed_offset", type=int, default=1295)
     ap.add_argument("--b_extra_seed_offset", type=int, default=6289)
     # Per-member disjoint runtime-discovered extra-mix diversity (0 hardcoded subset names; all anneal to 100% /data/train)
@@ -218,12 +221,12 @@ def parse():
     ap.add_argument("--b_extra_p_b", type=float, default=0.18)
     ap.add_argument("--c_extra_p_a", type=float, default=0.25)
     ap.add_argument("--c_extra_p_b", type=float, default=0.05)
-    # Member C / Wide-12L D=1280 1-Pass Inkling 2 Mini (333.5M total / 249.6M non-emb; 0 ckpt recompute on 80 GB H100)
+    # Member C / H100-Proven 18Lx1p D=1024 DCT-II Split-Band FA3 Inkling 2 Mini (309M; BoundFull[3,9,15]; ckpt=0 @ 53.4 GiB)
     ap.add_argument("--c_arch", type=str, default="inkling_2_mini", choices=["mhgau", "inkling_2_mini"])
-    ap.add_argument("--c_layers", type=int, default=12)
-    ap.add_argument("--c_hidden", type=int, default=1280)
-    ap.add_argument("--c_mlp_dim", type=int, default=3840)
-    ap.add_argument("--c_heads", type=int, default=20)
+    ap.add_argument("--c_layers", type=int, default=18)
+    ap.add_argument("--c_hidden", type=int, default=1024)
+    ap.add_argument("--c_mlp_dim", type=int, default=3072)
+    ap.add_argument("--c_heads", type=int, default=16)
     ap.add_argument("--c_kv_heads", type=int, default=4)
     ap.add_argument("--c_loop_start", type=int, default=3)
     ap.add_argument("--c_loop_end", type=int, default=9)
@@ -232,7 +235,9 @@ def parse():
     ap.add_argument("--c_sliding_window", type=int, default=1024)
     ap.add_argument("--c_d_rel", type=int, default=16)
     ap.add_argument("--c_rel_extent", type=int, default=1024)
-    ap.add_argument("--c_full_attn_offset", type=int, default=5)
+    ap.add_argument("--c_fourier_near", type=int, default=64)
+    ap.add_argument("--c_fourier_nfreq", type=int, default=32)
+    ap.add_argument("--c_full_attn_offset", type=int, default=3)
     ap.add_argument("--c_unit_sconv", type=int, default=0)
     ap.add_argument("--c_canon_d", type=int, default=0)
     ap.add_argument("--c_canon_q_post", type=int, default=0)
@@ -243,7 +248,7 @@ def parse():
     ap.add_argument("--c_post_attn_scale_init", type=float, default=2.0)
     ap.add_argument("--c_post_mlp_scale_init", type=float, default=0.5)
     ap.add_argument("--c_checkpoint_loop", type=int, default=0)
-    ap.add_argument("--c_lr_mult", type=float, default=0.85)
+    ap.add_argument("--c_lr_mult", type=float, default=0.88)
     ap.add_argument("--c_seed_offset", type=int, default=3037)
     ap.add_argument("--c_extra_seed_offset", type=int, default=11773)
     ap.add_argument("--use_head_bias", type=int, default=1)
@@ -256,8 +261,9 @@ def parse():
     ap.add_argument("--extra_b_subsets", type=str, default="")
     ap.add_argument("--extra_p_a", type=float, default=0.35)
     ap.add_argument("--extra_p_b", type=float, default=0.25)
-    ap.add_argument("--extra_mid_start", type=float, default=0.62)
-    ap.add_argument("--extra_cool_start", type=float, default=0.78)
+    ap.add_argument("--extra_start", type=float, default=0.0)
+    ap.add_argument("--extra_mid_start", type=float, default=0.56)
+    ap.add_argument("--extra_cool_start", type=float, default=0.76)
     ap.add_argument("--extra_cool_p_a", type=float, default=0.0)
     ap.add_argument("--extra_b_res0_prob", type=float, default=0.0)
     ap.add_argument("--extra_b_unk_prob", type=float, default=0.5)
@@ -3569,26 +3575,27 @@ def _run_main():
             ).to(device=device, dtype=torch.long)
 
         if not args.smem_ce and device.type == "cuda":
-            CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size, int(use_logit_softcap))] = None
+            CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size, 0)] = None
+            CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size, 1)] = None
         if args.smem_ce:
-            cand_hiddens = {int(args.hidden)}
-            if str(args.arch) == "inkling_2_mini":
-                cand_hiddens.add(int(args.c_hidden))
+            cand_pairs = set()
+            cand_pairs.add((int(args.c_hidden if str(args.arch) == "inkling_2_mini" else args.hidden), bool(use_logit_softcap and str(args.arch) != "inkling_2_mini")))
             if int(args.k_members) >= 2:
-                cand_hiddens.add(int(args.b_hidden))
+                cand_pairs.add((int(args.b_hidden), bool(use_logit_softcap and str(args.b_arch) != "inkling_2_mini")))
             if int(args.k_members) >= 3:
-                cand_hiddens.add(int(args.c_hidden))
+                cand_pairs.add((int(args.c_hidden), bool(use_logit_softcap and str(args.c_arch) != "inkling_2_mini")))
             smem_ok = True
-            for h_dim in sorted(cand_hiddens):
+            for h_dim, sc_flag in sorted(cand_pairs):
                 smem_ok = bool(smem_ok) and bool(
-                    CK.verify_dense_bf16_ce(ctok.vocab_size, h_dim, device, logit_softcap=use_logit_softcap)
+                    CK.verify_dense_bf16_ce(ctok.vocab_size, h_dim, device, logit_softcap=sc_flag)
                 )
             if use_ddp and dist.is_initialized() and device.type == "cuda":
                 v_ok = torch.tensor(int(smem_ok), dtype=torch.int32, device=device)
                 dist.all_reduce(v_ok, op=dist.ReduceOp.MIN)
                 smem_ok = bool(v_ok.item())
             if not smem_ok and device.type == "cuda":
-                CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size, int(use_logit_softcap))] = None
+                CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size, 0)] = None
+                CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size, 1)] = None
         else:
             smem_ok = False
 
@@ -3694,6 +3701,8 @@ def _run_main():
                 "sliding_window_size": int(args.c_sliding_window),
                 "d_rel": int(args.c_d_rel),
                 "rel_extent": int(args.c_rel_extent),
+                "fourier_near": int(args.c_fourier_near),
+                "fourier_nfreq": int(args.c_fourier_nfreq),
                 "full_attn_offset": int(args.c_full_attn_offset),
                 "unit_sconv": bool(args.c_unit_sconv),
                 "canon_d": bool(args.c_canon_d),
@@ -3937,6 +3946,7 @@ def _run_main():
                     target_profile=extra_profile,
                     p_a_plateau=m_extra_p_a,
                     p_b_plateau=m_extra_p_b,
+                    start_frac=float(args.extra_start),
                     mid_start=args.extra_mid_start,
                     cool_start=args.extra_cool_start,
                     cool_p_a=args.extra_cool_p_a,
@@ -3958,6 +3968,8 @@ def _run_main():
                     extra_mgr = None
 
             # 6. Build member model (`MHGAU` or `Inkling2Mini`) + DualSurface + ZeRO-1 MuonH
+            m_use_softcap = bool(use_logit_softcap and not is_inkling)
+            m_head_bias_t = None if m_use_softcap else head_bias_t
             if is_inkling:
                 mcfg = dict(
                     M.INKLING_CONFIG,
@@ -3976,7 +3988,9 @@ def _run_main():
                     sliding_window_size=int(mspec.get("sliding_window_size", 1024)),
                     d_rel=int(mspec.get("d_rel", 16)),
                     rel_extent=int(mspec.get("rel_extent", 1024)),
-                    full_attn_offset=int(mspec.get("full_attn_offset", 5)),
+                    fourier_near=int(mspec.get("fourier_near", 64)),
+                    fourier_nfreq=int(mspec.get("fourier_nfreq", 32)),
+                    full_attn_offset=int(mspec.get("full_attn_offset", 3)),
                     unit_sconv=bool(mspec.get("unit_sconv", False)),
                     canon_d=bool(mspec.get("canon_d", False)),
                     canon_q_post=bool(mspec.get("canon_q_post", False)),
@@ -3992,14 +4006,14 @@ def _run_main():
                     loop_gate_rank=int(mspec.get("loop_gate_rank", 32)),
                     checkpoint_loop=bool(mspec.get("checkpoint_loop", True)),
                     seq_len=T_final,
-                    logit_softcap=use_logit_softcap,
+                    logit_softcap=m_use_softcap,
                     logit_scale=1.0,
-                    use_head_bias=(head_bias_t is not None),
+                    use_head_bias=(m_head_bias_t is not None),
                 )
                 model = M.Inkling2Mini(mcfg).to(device)
                 model.reset_parameters(m_seed)
-                if head_bias_t is not None and getattr(model, "head_bias", None) is not None:
-                    model.head_bias.copy_(head_bias_t)
+                if m_head_bias_t is not None and getattr(model, "head_bias", None) is not None:
+                    model.head_bias.copy_(m_head_bias_t)
                 fa3_glob = fa3_win = False
             else:
                 mcfg = dict(
@@ -4038,14 +4052,14 @@ def _run_main():
                     ctw0_bias_init=float(args.ctw0_bias_init),
                     holo_gammas=holo_gammas,
                     atom_init=float(args.atom_init),
-                    logit_softcap=use_logit_softcap,
+                    logit_softcap=m_use_softcap,
                     logit_scale=1.0,
-                    use_head_bias=(head_bias_t is not None),
+                    use_head_bias=(m_head_bias_t is not None),
                 )
                 model = M.MHGAU(mcfg).to(device)
                 model.reset_parameters(m_seed)
-                if head_bias_t is not None and getattr(model, "head_bias", None) is not None:
-                    model.head_bias.copy_(head_bias_t)
+                if m_head_bias_t is not None and getattr(model, "head_bias", None) is not None:
+                    model.head_bias.copy_(m_head_bias_t)
                 _, fa3_glob, fa3_win = M.get_fa3_caps(mcfg["heads"], mcfg["kv_heads"], mcfg["head_dim"])
 
             if args.use_in_surface and surf_rows_all is not None:
@@ -4177,7 +4191,8 @@ def _run_main():
 
             def run_step(
                 batch_tuple, lr_cur: float, adam_lr_cur: float, af_cur: float, mom_cd_cur: float,
-                t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None, do_swa_snap: bool = False,
+                t_frac_cur: float = 0.0, batch_mult: float = 1.0, prof_tag=None,
+                do_swa_snap: bool = False, do_pema_snap: bool = False, pema_t_val: float = 0.0,
             ):
                 ids, cu, mx, pos_ids, doc_keep, tgt, cat_tgt, valid = batch_tuple
                 do_prof = (prof_tag is not None) and (rank == 0) and (device.type == "cuda")
@@ -4276,7 +4291,7 @@ def _run_main():
                 loss_main = CK.FusedDenseBF16CE.apply(
                     h, opt.head_act, tgt, w_tot, a_mask,
                     w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
-                    conj_tgt, beta_conj_cur, True, use_logit_softcap, model.head_bias,
+                    conj_tgt, beta_conj_cur, True, m_use_softcap, model.head_bias,
                 )
 
                 total_loss = loss_main
@@ -4297,7 +4312,7 @@ def _run_main():
                         loss2 = CK.FusedDenseBF16CE.apply(
                             z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
                             w_stats[1], None, 8.0, mtp_ws, None, None, None,
-                            None, 0.0, False, use_logit_softcap, model.head_bias,
+                            None, 0.0, False, m_use_softcap, model.head_bias,
                         )
                         total_loss = total_loss + lam2_cur * loss2
                     if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -4310,7 +4325,7 @@ def _run_main():
                         loss3 = CK.FusedDenseBF16CE.apply(
                             z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
                             w_stats[2], None, 8.0, mtp_ws, None, None, None,
-                            None, 0.0, False, use_logit_softcap, model.head_bias,
+                            None, 0.0, False, m_use_softcap, model.head_bias,
                         )
                         total_loss = total_loss + lam3_cur * loss3
                 if do_prof:
@@ -4351,9 +4366,11 @@ def _run_main():
                 )
                 eff_swa_start = float(args.swa_start)
                 if bool(args.swa_post_extra_only) and extra_mgr is not None:
-                    eff_swa_start = max(eff_swa_start, float(args.extra_cool_start))
-                if args.swa_enable and do_swa_snap and lr_cur > 0.0 and t_frac_cur >= eff_swa_start:
+                    eff_swa_start = max(eff_swa_start, float(args.extra_cool_start) + 0.06)
+                if args.swa_enable and do_swa_snap and lr_cur > 0.0 and (smoke_small or t_frac_cur >= eff_swa_start):
                     opt.swa_update()
+                if args.pema_enable and do_pema_snap and lr_cur > 0.0 and pema_t_val > 0.0:
+                    opt.pema_update(pema_t_val)
 
                 if mtp_active:
                     if mtp_work is not None:
@@ -4414,6 +4431,7 @@ def _run_main():
                 mtp_flat_buf.zero_()
             opt.reset_from_model()
             opt.swa_free()
+            opt.pema_free()
             opt.swa_count = 0
             opt.zero_grads()
 
@@ -4499,7 +4517,13 @@ def _run_main():
             last_sync_step = 0
             last_sync_tot = 0.0
             finalized_in_clock = False
-            swa_info = {"enabled": bool(args.swa_enable), "selected_alpha": 0.0, "swa_snapshots": 0}
+            pema_start_eff = 0.0 if smoke_small else (
+                max(float(args.pema_start), float(args.extra_cool_start) + 0.01)
+                if (bool(args.swa_post_extra_only) and extra_mgr is not None)
+                else float(args.pema_start)
+            )
+            pema_base_tokens = 0
+            swa_info = {"enabled": bool(args.swa_enable or args.pema_enable), "selected": "live", "selected_alpha": 0.0, "swa_snapshots": 0}
             temp_cal_info = {"enabled": bool(args.temp_cal), "best_tau": 1.0, "logit_scale": 1.0}
             member_lp_arr = None
             member_val_bytes = 0
@@ -4544,14 +4568,22 @@ def _run_main():
                 adam_lr_cur = peak_adam_lr * ratio
 
                 prof_tag = f"stage=S{cur_stage_idx+1} T={cur_T} B={cur_B}" if stage_steps == 25 else None
+                if (not smoke_small) and (pema_base_tokens == 0) and (t_frac_sched >= pema_start_eff):
+                    pema_base_tokens = max(0, total_tokens - cur_B * cur_T)
+                pema_t_rel = float(max(1, total_tokens - pema_base_tokens))
                 do_swa_snap = bool(args.swa_enable) and (
                     (step % max(1, int(args.swa_every)) == 0)
+                    or (args.max_steps > 0 and step >= args.max_steps - 1)
+                )
+                do_pema_snap = bool(args.pema_enable) and (
+                    smoke_small
+                    or (t_frac_sched >= pema_start_eff and (step % max(1, int(args.pema_every)) == 0))
                     or (args.max_steps > 0 and step >= args.max_steps - 1)
                 )
                 loss, st = run_step(
                     batch_cur, lr_cur, adam_lr_cur, af_cur, mom_cd_cur,
                     t_frac_cur=t_frac_sched, batch_mult=cur_batch_mult, prof_tag=prof_tag,
-                    do_swa_snap=do_swa_snap,
+                    do_swa_snap=do_swa_snap, do_pema_snap=do_pema_snap, pema_t_val=pema_t_rel,
                 )
 
                 should_finalize_now = (not finalized_in_clock) and (
@@ -4592,30 +4624,50 @@ def _run_main():
                     if args.swa_enable and cur_swa_cnt == 0 and lr_cur > 0.0:
                         opt.swa_update()
                         cur_swa_cnt = int(opt.swa_count)
+                    if args.pema_enable and lr_cur > 0.0 and (smoke_small or t_frac_sched >= pema_start_eff):
+                        opt.pema_update(pema_t_rel)
                     opt.sync_fp32_to_model()
                     t_swa0 = time.perf_counter()
                     bpb_live, val_b = eval_docs_tool_args_bpb(
                         model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
                     )
-                    cand_scores = {"0.0": round(bpb_live, 6)}
+                    cand_scores = {"live": round(bpb_live, 6)}
+                    best_cand = "live"
                     best_alpha = 0.0
                     best_bpb = bpb_live
-                    if args.swa_enable and cur_swa_cnt >= 1 and len(val_eval_docs) > 0 and val_b > 0:
-                        alphas_try = (0.5, 1.0) if smoke_small else (0.5, 0.75, 1.0)
+                    has_swa = bool(args.swa_enable) and (cur_swa_cnt >= 1)
+                    pema_names = [nm for nm in ("pema20", "pema15") if nm in opt._pema] if bool(args.pema_enable) else []
+                    if (has_swa or pema_names) and len(val_eval_docs) > 0 and val_b > 0:
                         live_bak = None
-                        for a_try in alphas_try:
-                            live_bak = opt.sync_swa_to_model(alpha=a_try, live_adam_backup=live_bak)
-                            bpb_a, _ = eval_docs_tool_args_bpb(
+                        if has_swa:
+                            alphas_try = (0.5, 1.0) if smoke_small else (0.5, 0.75, 1.0)
+                            for a_try in alphas_try:
+                                live_bak = opt.sync_swa_to_model(alpha=a_try, live_adam_backup=live_bak)
+                                bpb_a, _ = eval_docs_tool_args_bpb(
+                                    model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
+                                )
+                                cname = f"swa_{a_try}"
+                                cand_scores[cname] = round(bpb_a, 6)
+                                if bpb_a < best_bpb - 1e-5:
+                                    best_bpb = bpb_a
+                                    best_cand = cname
+                                    best_alpha = float(a_try)
+                        for p_name in pema_names:
+                            live_bak = opt.sync_pema_to_model(p_name, alpha=1.0, live_adam_backup=live_bak)
+                            bpb_p, _ = eval_docs_tool_args_bpb(
                                 model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world
                             )
-                            cand_scores[str(a_try)] = round(bpb_a, 6)
-                            if bpb_a < best_bpb - 1e-5:
-                                best_bpb = bpb_a
-                                best_alpha = float(a_try)
-                        if best_alpha > 0.0:
-                            opt.sync_swa_to_model(alpha=best_alpha, live_adam_backup=live_bak)
-                        else:
+                            cand_scores[p_name] = round(bpb_p, 6)
+                            if bpb_p < best_bpb - 1e-5:
+                                best_bpb = bpb_p
+                                best_cand = p_name
+                                best_alpha = 1.0
+                        if best_cand == "live":
                             opt.restore_live_model(live_bak)
+                        elif best_cand.startswith("swa_"):
+                            opt.sync_swa_to_model(alpha=float(best_cand[4:]), live_adam_backup=live_bak)
+                        else:
+                            opt.sync_pema_to_model(best_cand, alpha=1.0, live_adam_backup=live_bak)
                         del live_bak
                     if (args.temp_cal or k_members >= 2) and len(val_eval_docs) > 0 and val_b > 0:
                         t_tc0 = time.perf_counter()
@@ -4657,8 +4709,10 @@ def _run_main():
                     }
                     milestone_log.append(fin_rec)
                     swa_info = {
-                        "enabled": bool(args.swa_enable),
+                        "enabled": bool(args.swa_enable or args.pema_enable),
                         "swa_snapshots": int(cur_swa_cnt),
+                        "pema_snapshots": {k: int(v["count"]) for k, v in opt._pema.items()},
+                        "selected": best_cand,
                         "selected_alpha": best_alpha,
                         "live_bpb": round(bpb_live, 6),
                         "selected_bpb": round(best_bpb, 6),
@@ -4668,6 +4722,7 @@ def _run_main():
                         "eval_s": round(time.perf_counter() - t_swa0, 2),
                     }
                     opt.swa_free()
+                    opt.pema_free()
                     if rank == 0 and k_members >= 2 and member_idx == k_members - 1:
                         all_lps = [r["lp_arr"] for r in member_records] + [member_lp_arr]
                         v_bytes_cal = int(member_val_bytes or (member_records[0]["val_bytes"] if member_records else 0))

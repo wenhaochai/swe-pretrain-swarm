@@ -822,6 +822,7 @@ class ExtraCurriculumManager:
         target_profile: dict = None,
         p_a_plateau: float = 0.25,
         p_b_plateau: float = 0.35,
+        start_frac: float = 0.0,
         mid_start: float = 0.62,
         cool_start: float = 0.78,
         cool_p_a: float = 0.0,
@@ -834,6 +835,7 @@ class ExtraCurriculumManager:
         self.world = max(1, int(world))
         self.p_a_plateau = float(p_a_plateau)
         self.p_b_plateau = float(p_b_plateau)
+        self.start_frac = max(0.0, float(start_frac))
         self.mid_start = float(mid_start)
         self.cool_start = float(cool_start)
         self.cool_p_a = float(cool_p_a)
@@ -935,6 +937,8 @@ class ExtraCurriculumManager:
         elif act_b:
             pa0, pb0 = 0.0, min(0.65, self.p_a_plateau + self.p_b_plateau)
         else:
+            return 0.0, 0.0
+        if tf < self.start_frac:
             return 0.0, 0.0
         if tf < self.mid_start:
             pa, pb = pa0, pb0
