@@ -1,0 +1,37 @@
+[
+  {
+    "mode": "split",
+    "saved_union_bytes": 75068396,
+    "cached_bytes": 0,
+    "backward_mm_flops": 4174970880,
+    "cached_ops": 0
+  },
+  {
+    "mode": "down",
+    "saved_union_bytes": 75461612,
+    "cached_bytes": 393216,
+    "backward_mm_flops": 4023975936,
+    "cached_ops": 6
+  },
+  {
+    "mode": "down_square",
+    "saved_union_bytes": 76248044,
+    "cached_bytes": 1179648,
+    "backward_mm_flops": 3923312640,
+    "cached_ops": 18
+  },
+  {
+    "mode": "gemms",
+    "saved_union_bytes": 78607340,
+    "cached_bytes": 3538944,
+    "backward_mm_flops": 3621322752,
+    "cached_ops": 30
+  },
+  {
+    "mode": "post",
+    "saved_union_bytes": 108202988,
+    "cached_bytes": 0,
+    "backward_mm_flops": 3621322752,
+    "cached_ops": 0
+  }
+]

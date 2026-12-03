@@ -5,7 +5,7 @@ from pathlib import Path
 import runpy
 import sys
 import torch
-from torch.utils.checkpoint import checkpoint, create_selective_checkpoint_contexts
+from torch.utils.checkpoint import CheckpointPolicy, checkpoint, create_selective_checkpoint_contexts
 
 
 spec = importlib.util.spec_from_file_location('m', Path(sys.argv[1]) / 'model.py')
@@ -14,7 +14,7 @@ DotWork = runpy.run_path(sys.argv[2])['DotWork']
 torch.set_num_threads(1)
 rows = []
 ref = []
-for mode in ('split', 'gemms', 'post'):
+for mode in ('split', 'down', 'down_square', 'gemms', 'post'):
     torch.manual_seed(55)
     model = m.Inkling2Mini(dict(hidden=128, inter=384, heads=4, kv_heads=1, head_dim=32, d_rel=16,
         rel_extent=64, sliding_window_size=64, loop_num_passes=1, vocab=256, loop_gate_rank=16, eos_id=255))
@@ -24,9 +24,15 @@ for mode in ('split', 'gemms', 'post'):
         if fn is m._block_post:
             if mode == 'post':
                 return fn(*args)
-            if mode == 'gemms':
+            if mode != 'split':
+                def policy(ctx, op, *inputs, **kw):
+                    if op == torch.ops.aten.mm.default:
+                        k, n = inputs[1].shape
+                        if mode == 'gemms' or k > n or (mode == 'down_square' and k == n):
+                            return CheckpointPolicy.MUST_SAVE
+                    return CheckpointPolicy.PREFER_RECOMPUTE
                 def contexts():
-                    pair = create_selective_checkpoint_contexts([torch.ops.aten.mm.default])
+                    pair = create_selective_checkpoint_contexts(policy)
                     caches.append(pair[0].storage)
                     return pair
                 kwargs['context_fn'] = contexts
