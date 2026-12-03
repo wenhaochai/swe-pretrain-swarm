@@ -33,6 +33,7 @@ def _canond_swiglu_fwd_kernel(
     UP_CAP: tl.constexpr,
     CHUNK_N: tl.constexpr,
     BLOCK_I: tl.constexpr,
+    PACKED: tl.constexpr = False,
 ):
     pid_n = tl.program_id(0)
     pid_i = tl.program_id(1)
@@ -41,6 +42,8 @@ def _canond_swiglu_fwd_kernel(
     i_mask = i_offs < I
     i64 = i_offs.to(tl.int64)
     I64 = tl.full([], I, dtype=tl.int64)
+    stride_gu = (2 * I64) if PACKED else I64
+    u_col = (I64 + i64) if PACKED else i64
 
     wg0 = tl.load(WG_ptr + 0 * I64 + i64, mask=i_mask, other=0.0).to(tl.float32)
     wg1 = tl.load(WG_ptr + 1 * I64 + i64, mask=i_mask, other=0.0).to(tl.float32)
@@ -54,19 +57,19 @@ def _canond_swiglu_fwd_kernel(
     inv_gc = 1.0 / GATE_CAP
     inv_uc = 1.0 / UP_CAP
 
-    gp3 = tl.load(G_ptr + (n0 - 3) * I64 + i64, mask=i_mask & ((n0 - 3) >= 0) & ((n0 - 3) < N), other=0.0).to(tl.float32)
-    gp2 = tl.load(G_ptr + (n0 - 2) * I64 + i64, mask=i_mask & ((n0 - 2) >= 0) & ((n0 - 2) < N), other=0.0).to(tl.float32)
-    gp1 = tl.load(G_ptr + (n0 - 1) * I64 + i64, mask=i_mask & ((n0 - 1) >= 0) & ((n0 - 1) < N), other=0.0).to(tl.float32)
-    up3 = tl.load(U_ptr + (n0 - 3) * I64 + i64, mask=i_mask & ((n0 - 3) >= 0) & ((n0 - 3) < N), other=0.0).to(tl.float32)
-    up2 = tl.load(U_ptr + (n0 - 2) * I64 + i64, mask=i_mask & ((n0 - 2) >= 0) & ((n0 - 2) < N), other=0.0).to(tl.float32)
-    up1 = tl.load(U_ptr + (n0 - 1) * I64 + i64, mask=i_mask & ((n0 - 1) >= 0) & ((n0 - 1) < N), other=0.0).to(tl.float32)
+    gp3 = tl.load(G_ptr + (n0 - 3) * stride_gu + i64, mask=i_mask & ((n0 - 3) >= 0) & ((n0 - 3) < N), other=0.0).to(tl.float32)
+    gp2 = tl.load(G_ptr + (n0 - 2) * stride_gu + i64, mask=i_mask & ((n0 - 2) >= 0) & ((n0 - 2) < N), other=0.0).to(tl.float32)
+    gp1 = tl.load(G_ptr + (n0 - 1) * stride_gu + i64, mask=i_mask & ((n0 - 1) >= 0) & ((n0 - 1) < N), other=0.0).to(tl.float32)
+    up3 = tl.load(U_ptr + (n0 - 3) * stride_gu + u_col, mask=i_mask & ((n0 - 3) >= 0) & ((n0 - 3) < N), other=0.0).to(tl.float32)
+    up2 = tl.load(U_ptr + (n0 - 2) * stride_gu + u_col, mask=i_mask & ((n0 - 2) >= 0) & ((n0 - 2) < N), other=0.0).to(tl.float32)
+    up1 = tl.load(U_ptr + (n0 - 1) * stride_gu + u_col, mask=i_mask & ((n0 - 1) >= 0) & ((n0 - 1) < N), other=0.0).to(tl.float32)
 
     for k in range(CHUNK_N):
         m = n0 + k
         if m < N:
             ds = tl.load(DS_ptr + m)
-            g0 = tl.load(G_ptr + m * I64 + i64, mask=i_mask, other=0.0).to(tl.float32)
-            u0 = tl.load(U_ptr + m * I64 + i64, mask=i_mask, other=0.0).to(tl.float32)
+            g0 = tl.load(G_ptr + m * stride_gu + i64, mask=i_mask, other=0.0).to(tl.float32)
+            u0 = tl.load(U_ptr + m * stride_gu + u_col, mask=i_mask, other=0.0).to(tl.float32)
 
             s1 = ((m - 1) >= ds).to(tl.float32)
             s2 = ((m - 2) >= ds).to(tl.float32)
@@ -99,6 +102,7 @@ def _canond_swiglu_bwd_kernel(
     UP_CAP: tl.constexpr,
     CHUNK_N: tl.constexpr,
     BLOCK_I: tl.constexpr,
+    PACKED: tl.constexpr = False,
 ):
     pid_n = tl.program_id(0)
     pid_i = tl.program_id(1)
@@ -107,6 +111,8 @@ def _canond_swiglu_bwd_kernel(
     i_mask = i_offs < I
     i64 = i_offs.to(tl.int64)
     I64 = tl.full([], I, dtype=tl.int64)
+    stride_gu = (2 * I64) if PACKED else I64
+    u_col = (I64 + i64) if PACKED else i64
 
     wg0 = tl.load(WG_ptr + 0 * I64 + i64, mask=i_mask, other=0.0).to(tl.float32)
     wg1 = tl.load(WG_ptr + 1 * I64 + i64, mask=i_mask, other=0.0).to(tl.float32)
@@ -120,12 +126,12 @@ def _canond_swiglu_bwd_kernel(
     inv_gc = 1.0 / GATE_CAP
     inv_uc = 1.0 / UP_CAP
 
-    gp3 = tl.load(G_ptr + (n0 - 3) * I64 + i64, mask=i_mask & ((n0 - 3) >= 0) & ((n0 - 3) < N), other=0.0).to(tl.float32)
-    gp2 = tl.load(G_ptr + (n0 - 2) * I64 + i64, mask=i_mask & ((n0 - 2) >= 0) & ((n0 - 2) < N), other=0.0).to(tl.float32)
-    gp1 = tl.load(G_ptr + (n0 - 1) * I64 + i64, mask=i_mask & ((n0 - 1) >= 0) & ((n0 - 1) < N), other=0.0).to(tl.float32)
-    up3 = tl.load(U_ptr + (n0 - 3) * I64 + i64, mask=i_mask & ((n0 - 3) >= 0) & ((n0 - 3) < N), other=0.0).to(tl.float32)
-    up2 = tl.load(U_ptr + (n0 - 2) * I64 + i64, mask=i_mask & ((n0 - 2) >= 0) & ((n0 - 2) < N), other=0.0).to(tl.float32)
-    up1 = tl.load(U_ptr + (n0 - 1) * I64 + i64, mask=i_mask & ((n0 - 1) >= 0) & ((n0 - 1) < N), other=0.0).to(tl.float32)
+    gp3 = tl.load(G_ptr + (n0 - 3) * stride_gu + i64, mask=i_mask & ((n0 - 3) >= 0) & ((n0 - 3) < N), other=0.0).to(tl.float32)
+    gp2 = tl.load(G_ptr + (n0 - 2) * stride_gu + i64, mask=i_mask & ((n0 - 2) >= 0) & ((n0 - 2) < N), other=0.0).to(tl.float32)
+    gp1 = tl.load(G_ptr + (n0 - 1) * stride_gu + i64, mask=i_mask & ((n0 - 1) >= 0) & ((n0 - 1) < N), other=0.0).to(tl.float32)
+    up3 = tl.load(U_ptr + (n0 - 3) * stride_gu + u_col, mask=i_mask & ((n0 - 3) >= 0) & ((n0 - 3) < N), other=0.0).to(tl.float32)
+    up2 = tl.load(U_ptr + (n0 - 2) * stride_gu + u_col, mask=i_mask & ((n0 - 2) >= 0) & ((n0 - 2) < N), other=0.0).to(tl.float32)
+    up1 = tl.load(U_ptr + (n0 - 1) * stride_gu + u_col, mask=i_mask & ((n0 - 1) >= 0) & ((n0 - 1) < N), other=0.0).to(tl.float32)
 
     og1 = tl.zeros([BLOCK_I], dtype=tl.float32)
     og2 = tl.zeros([BLOCK_I], dtype=tl.float32)
@@ -148,8 +154,8 @@ def _canond_swiglu_bwd_kernel(
         in_bounds = m < N
         if in_bounds:
             ds = tl.load(DS_ptr + m)
-            g0 = tl.load(G_ptr + m * I64 + i64, mask=i_mask, other=0.0).to(tl.float32)
-            u0 = tl.load(U_ptr + m * I64 + i64, mask=i_mask, other=0.0).to(tl.float32)
+            g0 = tl.load(G_ptr + m * stride_gu + i64, mask=i_mask, other=0.0).to(tl.float32)
+            u0 = tl.load(U_ptr + m * stride_gu + u_col, mask=i_mask, other=0.0).to(tl.float32)
             da = tl.load(DA_ptr + m * I64 + i64, mask=i_mask, other=0.0).to(tl.float32)
 
             s1 = ((m - 1) >= ds).to(tl.float32)
@@ -208,8 +214,8 @@ def _canond_swiglu_bwd_kernel(
         if k >= 3:
             m_out = m - 3
             if m_out < N:
-                tl.store(DG_ptr + m_out * I64 + i64, og3_done.to(DG_ptr.dtype.element_ty), mask=i_mask)
-                tl.store(DU_ptr + m_out * I64 + i64, ou3_done.to(DU_ptr.dtype.element_ty), mask=i_mask)
+                tl.store(DG_ptr + m_out * stride_gu + i64, og3_done.to(DG_ptr.dtype.element_ty), mask=i_mask)
+                tl.store(DU_ptr + m_out * stride_gu + u_col, ou3_done.to(DU_ptr.dtype.element_ty), mask=i_mask)
 
         og3 = og2_next
         og2 = og1_next
@@ -398,3 +404,137 @@ def canond_swiglu(
     if g_raw.is_cuda or _FORCE_TRITON:
         return _canond_swiglu_fwd_op(g_raw, u_raw, w_g, w_u, doc_start, float(gate_cap), float(up_cap))
     return canond_swiglu_ref(g_raw, u_raw, w_g, w_u, doc_start, float(gate_cap), float(up_cap))
+
+
+@torch.library.custom_op("nanotb_inkling::canond_swiglu_packed_fwd", mutates_args=())
+def _canond_swiglu_packed_fwd_op(
+    gu_raw: torch.Tensor,
+    w_g: torch.Tensor,
+    w_u: torch.Tensor,
+    doc_start: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+) -> torch.Tensor:
+    gu_c = gu_raw.contiguous()
+    wg_c = w_g.reshape(4, -1).to(torch.float32).contiguous()
+    wu_c = w_u.reshape(4, -1).to(torch.float32).contiguous()
+    ds_c = doc_start.to(torch.int32).contiguous()
+    N, two_I = gu_c.shape
+    I = two_I // 2
+    act = torch.empty((N, I), dtype=gu_c.dtype, device=gu_c.device)
+    if N == 0 or I == 0:
+        return act
+    CHUNK_N = 128
+    BLOCK_I = 64
+    grid = (triton.cdiv(N, CHUNK_N), triton.cdiv(I, BLOCK_I))
+    _canond_swiglu_fwd_kernel[grid](
+        gu_c, gu_c, wg_c, wu_c, ds_c, act,
+        N, I,
+        GATE_CAP=float(gate_cap),
+        UP_CAP=float(up_cap),
+        CHUNK_N=CHUNK_N,
+        BLOCK_I=BLOCK_I,
+        PACKED=True,
+        num_warps=4,
+    )
+    return act
+
+
+@_canond_swiglu_packed_fwd_op.register_fake
+def _canond_swiglu_packed_fwd_fake(
+    gu_raw: torch.Tensor,
+    w_g: torch.Tensor,
+    w_u: torch.Tensor,
+    doc_start: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+) -> torch.Tensor:
+    return torch.empty((gu_raw.shape[0], gu_raw.shape[1] // 2), dtype=gu_raw.dtype, device=gu_raw.device)
+
+
+@torch.library.custom_op("nanotb_inkling::canond_swiglu_packed_bwd", mutates_args=())
+def _canond_swiglu_packed_bwd_op(
+    gu_raw: torch.Tensor,
+    w_g: torch.Tensor,
+    w_u: torch.Tensor,
+    doc_start: torch.Tensor,
+    d_act: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    gu_c = gu_raw.contiguous()
+    wg_c = w_g.reshape(4, -1).to(torch.float32).contiguous()
+    wu_c = w_u.reshape(4, -1).to(torch.float32).contiguous()
+    ds_c = doc_start.to(torch.int32).contiguous()
+    da_c = d_act.contiguous()
+    N, two_I = gu_c.shape
+    I = two_I // 2
+    dgu = torch.empty((N, two_I), dtype=gu_c.dtype, device=gu_c.device)
+    if N == 0 or I == 0:
+        return dgu, torch.zeros_like(w_g), torch.zeros_like(w_u)
+    CHUNK_N = 128
+    BLOCK_I = 64
+    gn = triton.cdiv(N, CHUNK_N)
+    dwg_part = torch.empty((gn, 4, I), dtype=torch.float32, device=gu_c.device)
+    dwu_part = torch.empty((gn, 4, I), dtype=torch.float32, device=gu_c.device)
+    grid = (gn, triton.cdiv(I, BLOCK_I))
+    _canond_swiglu_bwd_kernel[grid](
+        gu_c, gu_c, wg_c, wu_c, ds_c, da_c,
+        dgu, dgu, dwg_part, dwu_part,
+        N, I,
+        GATE_CAP=float(gate_cap),
+        UP_CAP=float(up_cap),
+        CHUNK_N=CHUNK_N,
+        BLOCK_I=BLOCK_I,
+        PACKED=True,
+        num_warps=4,
+    )
+    dwg = dwg_part.sum(dim=0).reshape_as(w_g).to(w_g.dtype)
+    dwu = dwu_part.sum(dim=0).reshape_as(w_u).to(w_u.dtype)
+    return dgu, dwg, dwu
+
+
+@_canond_swiglu_packed_bwd_op.register_fake
+def _canond_swiglu_packed_bwd_fake(
+    gu_raw: torch.Tensor,
+    w_g: torch.Tensor,
+    w_u: torch.Tensor,
+    doc_start: torch.Tensor,
+    d_act: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return torch.empty_like(gu_raw), torch.empty_like(w_g), torch.empty_like(w_u)
+
+
+def _packed_setup_ctx(ctx, inputs, output):
+    gu_raw, w_g, w_u, doc_start, gate_cap, up_cap = inputs
+    ctx.save_for_backward(gu_raw, w_g, w_u, doc_start)
+    ctx.gate_cap = float(gate_cap)
+    ctx.up_cap = float(up_cap)
+
+
+def _packed_backward(ctx, d_act):
+    gu_raw, w_g, w_u, doc_start = ctx.saved_tensors
+    dgu, dwg, dwu = _canond_swiglu_packed_bwd_op(
+        gu_raw, w_g, w_u, doc_start, d_act, ctx.gate_cap, ctx.up_cap
+    )
+    return dgu, dwg, dwu, None, None, None
+
+
+_canond_swiglu_packed_fwd_op.register_autograd(_packed_backward, setup_context=_packed_setup_ctx)
+
+
+def canond_swiglu_packed(
+    gu_raw: torch.Tensor,
+    w_g: torch.Tensor,
+    w_u: torch.Tensor,
+    doc_start: torch.Tensor,
+    gate_cap: float = 4.0,
+    up_cap: float = 25.0,
+) -> torch.Tensor:
+    """Packed `[N, 2*I]` fused Canon-D + Softcap-SwiGLU for single-GEMM `gate+up` WGMMA projection."""
+    if gu_raw.is_cuda or _FORCE_TRITON:
+        return _canond_swiglu_packed_fwd_op(gu_raw, w_g, w_u, doc_start, float(gate_cap), float(up_cap))
+    I = gu_raw.shape[1] // 2
+    return canond_swiglu_ref(gu_raw[:, :I], gu_raw[:, I:], w_g, w_u, doc_start, float(gate_cap), float(up_cap))
