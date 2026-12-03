@@ -12,7 +12,8 @@ import time
 import numpy as np
 import torch
 
-sys.path.insert(0, "/workspace/group_b_phase3")
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
 sys.path.insert(0, "/opt/start/arch/inkling_2_mini")
 
 import inkling_ref_data_bridge as B
@@ -265,6 +266,194 @@ def test_args_logodds_lse0_prior():
     )
 
 
+def test_g1_weights_and_cooldown_anneal():
+    assert B.DEFAULT_CAT_WEIGHTS == B.G1_CAT_WEIGHTS
+    assert B.G1_CAT_WEIGHTS[6] == 3.00 and B.G1_CAT_WEIGHTS[7] == 1.20
+    br = B.InklingRefDataBridge(
+        tokens_bin_path="/data/train/tokens.bin",
+        tok_json_path="/data/tokenizer/tokenizer.json",
+        B=1,
+        T=1024,
+        rank=0,
+        world_size=1,
+        extra_base_prob=0.0,
+        enable_r1safe_meta=False,
+        prefetch_depth=2,
+        seed=17,
+    )
+    try:
+        br.set_progress(0.50)
+        _x0, _y0, w0, _cu0, _mx0 = br._make_batch()
+        br.set_progress(1.00)
+        _x1, _y1, w1, _cu1, _mx1 = br._make_batch()
+        # Non-args weights at tf=1.0 should be strictly annealed (<= 0.55 * 0.40 = 0.22),
+        # whereas at tf=0.50 non-args values include 0.25..0.40
+        w0_non = w0[(w0 > 0.0) & (w0 < 1.0)]
+        w1_non = w1[(w1 > 0.0) & (w1 < 1.0)]
+        assert float(w0_non.max()) >= 0.249 and float(w1_non.max()) <= 0.221, (
+            f"Cooldown non-args anneal mismatch: tf=0.5 max={float(w0_non.max()):.3f}, tf=1.0 max={float(w1_non.max()):.3f}"
+        )
+        print(
+            f"[PASS] G1 (3.00/1.20) + cooldown non-args anneal 0.55x "
+            f"(non-arg max: tf=0.50 -> {float(w0_non.max()):.3f}, tf=1.00 -> {float(w1_non.max()):.3f})"
+        )
+    finally:
+        br.close()
+
+
+def test_distributed_map_cv_exact_parity():
+    import torch.nn.functional as F
+
+    torch.manual_seed(7)
+    N_A, N_B, D, V = 600, 600, 32, 128
+    W = torch.randn(V, D) * 0.4
+    b0 = torch.randn(V) * 0.1
+    H_A = torch.randn(N_A, D)
+    H_B = torch.randn(N_B, D)
+
+    # True distribution has shifted temperature (beta_true=0.78) and residual bias db_true
+    beta_true = 0.78
+    db_true = torch.randn(V) * 0.7
+    db_true -= db_true.mean()
+    probs_A = torch.softmax((H_A @ W.t() + b0) * beta_true + db_true, dim=-1)
+    probs_B = torch.softmax((H_B @ W.t() + b0) * beta_true + db_true, dim=-1)
+    Y_A = torch.multinomial(probs_A, 1).squeeze(-1)
+    Y_B = torch.multinomial(probs_B, 1).squeeze(-1)
+
+    # 1. Exact parity of zero-autograd L-BFGS solver vs PyTorch autograd L-BFGS at mu=2.0
+    mu = 2.0
+    beta_ours, db_ours = B.solve_distributed_map_tau_bias(H_A, Y_A, W, b0, mu=mu, max_iter=35)
+    Z_A = H_A @ W.t() + b0
+    beta_ref = torch.tensor([1.0], dtype=torch.float64, requires_grad=True)
+    db_ref = torch.zeros(V, dtype=torch.float64, requires_grad=True)
+    opt = torch.optim.LBFGS([beta_ref, db_ref], lr=1.0, max_iter=60, line_search_fn="strong_wolfe")
+    Z_A64 = Z_A.double()
+    def _cl():
+        opt.zero_grad()
+        loss = F.cross_entropy(Z_A64 * beta_ref + db_ref, Y_A, reduction="sum") + 0.5 * mu * (db_ref * db_ref).sum()
+        loss.backward()
+        return loss
+    opt.step(_cl)
+    db_ref_c = (db_ref.detach() - db_ref.detach().mean()).float()
+    b_diff = abs(beta_ours - float(beta_ref.item()))
+    db_diff = float((db_ours - db_ref_c).abs().max().item())
+    assert b_diff < 1e-3 and db_diff < 2e-3, f"MAP parity mismatch: beta_diff={b_diff:.2e}, db_max_diff={db_diff:.2e}"
+
+    # 2. End-to-end 2-fold CV selection recovers both beta and db with strong CV BPB gain
+    beta_full, db_full, info = B.calibrate_head_map_cv(
+        H_A, Y_A, N_A * 3, H_B, Y_B, N_B * 3, W, b0,
+        mu_grid=(None, 0.5, 2.0, 10.0), min_total_bytes=256,
+    )
+    assert info["active_tau"] is True and info["active_db"] is True, f"Expected active MAP calibration, got {info}"
+    assert info["delta_vs_tau"] < -0.02, f"Expected strong MAP gain over tau_only, got {info}"
+    assert db_full is not None and abs(float(db_full.mean().item())) < 1e-5
+    print(
+        f"[PASS] Round-18 J8 distributed MAP CV parity (b_diff={b_diff:.2e}, db_diff={db_diff:.2e}, "
+        f"beta*={beta_full:.3f}, delta_vs_id={info['delta_vs_id']:+.4f}, delta_vs_tau={info['delta_vs_tau']:+.4f})"
+    )
+
+
+def _ddp_map_worker(rank, world, port, out_q):
+    import torch.distributed as dist
+
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    os.environ["GLOO_SOCKET_IFNAME"] = "lo"
+    dist.init_process_group("gloo", rank=rank, world_size=world)
+    try:
+        torch.manual_seed(11)
+        N_A, N_B, D, V = 400, 400, 32, 128
+        W = torch.randn(V, D) * 0.4
+        b0 = torch.randn(V) * 0.1
+        H_A = torch.randn(N_A, D)
+        H_B = torch.randn(N_B, D)
+        db_true = torch.randn(V) * 0.7
+        db_true -= db_true.mean()
+        Y_A = torch.multinomial(torch.softmax((H_A @ W.t() + b0) * 0.75 + db_true, -1), 1).squeeze(-1)
+        Y_B = torch.multinomial(torch.softmax((H_B @ W.t() + b0) * 0.75 + db_true, -1), 1).squeeze(-1)
+
+        slA = slice(rank * 200, (rank + 1) * 200)
+        slB = slice(rank * 200, (rank + 1) * 200)
+        beta1, db1, info1 = B.calibrate_head_map_cv(
+            H_A[slA], Y_A[slA], 600, H_B[slB], Y_B[slB], 600, W, b0,
+            mu_grid=(None, 1.0, 2.0, 5.0), min_total_bytes=128,
+        )
+        # Asymmetric empty-rank sharding: rank 0 holds all fold A, rank 1 holds all fold B
+        HA2, YA2, bA2 = (H_A, Y_A, 1200) if rank == 0 else (None, None, 0)
+        HB2, YB2, bB2 = (None, None, 0) if rank == 0 else (H_B, Y_B, 1200)
+        beta2, db2, info2 = B.calibrate_head_map_cv(
+            HA2, YA2, bA2, HB2, YB2, bB2, W, b0,
+            mu_grid=(None, 1.0, 2.0, 5.0), min_total_bytes=128,
+        )
+        out_q.put((rank, beta1, db1.cpu().numpy(), info1, beta2, db2.cpu().numpy(), info2))
+    finally:
+        dist.destroy_process_group()
+
+
+def test_distributed_map_cv_2rank_ddp():
+    import torch.multiprocessing as mp
+
+    ctx = mp.get_context("spawn")
+    q = ctx.Queue()
+    procs = [ctx.Process(target=_ddp_map_worker, args=(r, 2, 29677, q)) for r in range(2)]
+    for p in procs:
+        p.start()
+    rows = sorted([q.get(timeout=60) for _ in range(2)], key=lambda x: x[0])
+    for p in procs:
+        p.join(timeout=60)
+        assert p.exitcode == 0, f"DDP worker exited with code {p.exitcode}"
+    r0, r1 = rows
+    assert r0[1] == r1[1] and np.array_equal(r0[2], r1[2]), "Even-sharded DDP rank mismatch!"
+    assert r0[4] == r1[4] and np.array_equal(r0[5], r1[5]), "Asymmetric empty-rank DDP mismatch!"
+    assert abs(r0[1] - r0[4]) < 1e-6 and float(np.abs(r0[2] - r0[5]).max()) < 1e-6, (
+        f"Sharding invariance mismatch: beta={r0[1]} vs {r0[4]}, db={float(np.abs(r0[2]-r0[5]).max())}"
+    )
+    print(
+        f"[PASS] 2-rank Gloo DDP calibrate_head_map_cv bit-exact & empty-rank sharding-invariant "
+        f"(beta*={r0[1]:.4f}, delta_vs_tau={r0[3]['delta_vs_tau']:+.4f})"
+    )
+
+
+def test_nonargs_label_smoothing_exact_parity():
+    import torch.nn.functional as F
+
+    torch.manual_seed(17)
+    N, V, D = 128, 512, 64
+    h0 = torch.randn(N, D) * 0.4
+    W0 = torch.randn(V, D) * 0.06
+    b0 = torch.randn(V) * 0.2
+    tgt = torch.randint(0, V, (N,))
+    w = torch.rand(N) * 2.0
+    is_args = torch.rand(N) > 0.7
+
+    for dt, tol in ((torch.float32, 1e-5), (torch.bfloat16, 2e-3)):
+        h1 = h0.to(dt).clone().requires_grad_(True)
+        W1 = W0.to(dt).clone().requires_grad_(True)
+        b1 = b0.to(dt).clone().requires_grad_(True)
+        z1 = (h1.float() @ W1.float().t()) + b1.float()
+        base1 = (F.cross_entropy(z1, tgt, reduction="none") * w).sum() / w.sum()
+        loss1 = base1 + B.nonargs_label_smoothing_term(h1, W1, tgt, w, is_args, eps_nonargs=0.05, head_bias=b1)
+        loss1.backward()
+
+        h2 = h0.to(dt).clone().requires_grad_(True)
+        W2 = W0.to(dt).clone().requires_grad_(True)
+        b2 = b0.to(dt).clone().requires_grad_(True)
+        z2 = (h2.float() @ W2.float().t()) + b2.float()
+        logp2 = F.log_softmax(z2, dim=-1)
+        nll2 = F.nll_loss(logp2, tgt, reduction="none")
+        eps_m = (~is_args).float() * 0.05
+        nll2 = (1.0 - eps_m) * nll2 + eps_m * (-logp2.mean(dim=-1))
+        loss2 = (nll2 * w).sum() / w.sum()
+        loss2.backward()
+
+        l_err = abs(loss1.item() - loss2.item())
+        gh_err = (h1.grad.float() - h2.grad.float()).abs().max().item()
+        gw_err = (W1.grad.float() - W2.grad.float()).abs().max().item()
+        gb_err = (b1.grad.float() - b2.grad.float()).abs().max().item()
+        assert max(l_err, gh_err, gw_err, gb_err) < tol, (dt, l_err, gh_err, gw_err, gb_err)
+    print("[PASS] Round-19 K5 O(N*D) nonargs_label_smoothing_term FP32 & BF16 exact autograd parity")
+
+
 if __name__ == "__main__":
     test_doc_boundaries_and_chunked_ce_parity()
     test_atomic_primary_meta_hotswap()
@@ -273,4 +462,8 @@ if __name__ == "__main__":
     test_extra_pool_8gpu_disjointness()
     test_gold7_auto_discovery()
     test_args_logodds_lse0_prior()
+    test_g1_weights_and_cooldown_anneal()
+    test_distributed_map_cv_exact_parity()
+    test_distributed_map_cv_2rank_ddp()
+    test_nonargs_label_smoothing_exact_parity()
     print("ALL PHASE-3 INKLING BRIDGE E2E TESTS PASSED!")

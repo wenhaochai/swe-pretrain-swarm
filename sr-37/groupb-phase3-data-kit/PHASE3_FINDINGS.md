@@ -204,11 +204,63 @@ Evaluated via **zero-leakage 2-fold repo-disjoint CV across all 60 unseen valida
 - **Mechanism & Super-Additive Synergy**: Because training optimizes a mixed `~53%` `<tool_args>` / `~47%` non-args loss, `head_bias` finishes at a compromise marginal where `∂L_args/∂b_i = E_i - O_i != 0`. A post-hoc Empirical-Bayes damped Newton update `Δb_i = α ln[(O_i+λ)/(E_i+λ)]` (zero-mean centered, clamped `[-4, 4]`) corrects the `<tool_args>` marginal fixed point with **`0.000s` inference overhead** (pure-static Group B). It gains **more** AFTER `inv_tau` (`-0.01767` vs `-0.01340` before `inv_tau`), improves **both** `synth` (`-0.0326`) and `copy` (`-0.0393`), and even transfers when fit strictly on seen `train_docs` (`H9 = -0.01894, 3/3`).
 - **Built-In 2-Fold Repo-Disjoint CV Guard (`exp12/train.py::calibrate_head_resbias_cv_unseen`)**: Splits `val_eval_docs` (`48` distinct held-out singleton repos) into 2 repo-disjoint DDP-balanced folds, selects `(α*, λ*)` among `{identity, (0.50, 1), (0.50, 5), (0.35, 5), (0.50, 15), (0.75, 2)}` ONLY if 2-fold CV strictly beats `inv_tau`-only by `>= 5e-5` BPB, refits `db_full` on all `48` repos, broadcasts bit-identical across ranks (`max_rank_diff = 0.0`), and folds into `model.head_bias`.
 
+### C. Round-18 Upgrade: Exact Joint Convex MAP `L-BFGS` `(beta*, db*)` Beats 1-Step Empirical-Bayes by `-0.01948` BPB (`3/3`, Total `-0.05820` Over `inv_tau`!)
+
+Across 15 zero-eval-cost post-hoc static head transforms on the exact same 3-seed `G1` checkpoints (2-fold repo-disjoint CV across all 60 unseen repos):
+
+| Arm | Post-Hoc Static Head Calibration (`0.000s` score cost) | `2-Fold CV args` | `vs J0 (raw)` | `vs J1 (inv_tau)` | `syn` | `cpy` | `all` |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `J0_raw` | Uncalibrated `G1` | `2.96853` | `0.00000` | `+0.10242` | `2.7301` | `3.4101` | `3.14828` |
+| `J1_tau_unclipped` | Exact 1D Newton `inv_tau` (`beta*`) | `2.86610` | `-0.10242 (3/3)` | `0.00000` | `2.6476` | `3.2709` | `3.03222` |
+| `J2_tau_eb1_a50_l1` | Round-17 1-step EB `(alpha=0.50, lam=1.0)` | `2.82738` | `-0.14115 (3/3)` | `-0.03873 (3/3)` | `2.6109` | `3.2284` | `3.04150` |
+| `J3_tau_eb2_a50_l1` | 2-step EB `(alpha=0.50, lam=1.0)` | `2.81785` | `-0.15068 (3/3)` | `-0.04826 (3/3)` | `2.6024` | `3.2170` | `3.06799` |
+| **`J8_joint_l2_2.0`** | **Exact Joint Convex MAP `L-BFGS`: `min_{beta,db} sum CE(beta*z + db) + (mu/2)||db||^2` (`mu=2.0`)** | **`2.80790`** | **`-0.16062 (3/3)`** | **`-0.05820 (3/3)`** | **`2.5979`** | **`3.1969`** | `3.05865` |
+| `J9_joint_l2_5.0` | Joint Convex MAP (`mu=5.0`) | `2.82062` | `-0.14790 (3/3)` | `-0.04548 (3/3)` | `2.6087` | `3.2131` | `3.03170` |
+| `J13_lowrank_r8` | Rank-8 `lm_head` shift (`dW = A B^T`) | `2.82044` | `-0.14808 (3/3)` | `-0.04566 (3/3)` | `2.6119` | `3.2067` | `3.07290` |
+| `J12_diag_h_l2g200` | Diagonal hidden scaling `g * h` | `2.83028` | `-0.13825 (3/3)` | `-0.03583 (3/3)` | `2.6148` | `3.2295` | `3.05139` |
+
+- **Key Result**: Because `min_{beta, db} sum_t CE(beta * z_t + db, y_t) + (mu/2) ||db||_2^2` is **strictly jointly convex**, a zero-autograd distributed two-loop `L-BFGS` solver (`head_cal.py` & `inkling_ref_data_bridge.py::calibrate_head_map_cv`) converges to the exact global optimum in `~25` iterations, beats 1-step EB (`J2`) by **`-0.01948` BPB (`3/3`)**, beats diagonal/low-rank `lm_head` transforms (`J12, J13`), and selects `mu*` from `(None, 1.0, 2.0, 5.0, 15.0, 50.0)` via zero-leakage 2-fold repo-disjoint CV in a single pass (`~4–8 s` on 8xH100, bit-exact across ranks, `0.000s` inference overhead).
+
+### D. Round-19 Major Training-Time Breakthrough: Non-Args-Only Label Smoothing (`K5_G1_ls_nonargs05`, `-0.04387` BPB `3/3` EVEN AFTER Exact `J8` MAP CV!)
+
+Tested 6 training-time interventions on top of `G1` across 3 exact-CRN seeds `[101, 202, 303]`, evaluating **raw**, **2-fold CV exact Newton `inv_tau`**, and **2-fold CV exact `J8` MAP (`mu=2.0`)** so temperature/marginal calibration illusions cannot masquerade as real representation gains:
+
+| Arm | Training-Time Intervention on Top of `G1` | `Raw args` | `2-Fold CV tau` | `2-Fold CV J8 MAP` | `syn` | `cpy` | `all` | `tau*` | `mem_gap` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `K0_G1_ctrl` | `G1` (`3.00/1.20`, `ann55`, `logodds=0.50`) | `2.96853` | `2.86610` | `2.80790` | `2.5979` | `3.1969` | `3.0587` | `0.761` | `+0.983` |
+| **`K5_G1_ls_nonargs05`** | **Label smoothing `eps=0.05` strictly on non-args (`cat<6`), exact CE (`eps=0`) on `<tool_args>`** | **`2.85760` (`-0.11092 3/3`)** | **`2.80658` (`-0.05952 3/3`)** | **`2.76403` (`-0.04387 3/3`)** | **`2.5625`** | **`3.1374`** | **`3.0202`** | **`0.832`** | **`+0.962`** |
+| `K2_G1_ann25_s60` | Stronger earlier non-args anneal (`start=0.60, min=0.25`) | `2.96022` (`-0.00830 3/3`) | `2.85726` (`-0.00885 3/3`) | `2.80448` (`-0.00342 3/3`) | `2.5948` | `3.1928` | `3.0724` | `0.761` | `+0.983` |
+| `K1_G1_ann35` | Stronger cooldown non-args anneal (`start=0.70, min=0.35`) | `2.96536` (`-0.00317 3/3`) | `2.86242` (`-0.00369 3/3`) | `2.80629` (`-0.00161 3/3`) | `2.5964` | `3.1951` | `3.0619` | `0.761` | `+0.983` |
+| `K6_G1_logodds75` | Stronger `ArgsLogOdds-LSE0` init (`scale=0.75`) | `2.96669` (`-0.00183 3/3`) | `2.86330` (`-0.00280 2/3`) | `2.80573` (`-0.00218 2/3`) | `2.5961` | `3.1941` | `3.0593` | `0.761` | `+0.991` |
+| `K4_G1_zloss1e-4` | PaLM `z_loss = 1e-4` (corroborates `nanotb/384` no-win) | `2.96624` (`-0.00228 3/3`) | `2.86566` (`-0.00044 2/3`) | `2.80737` (`-0.00053 2/3`) | `2.5983` | `3.1947` | `3.0590` | `0.763` | `+0.981` |
+| `K3_G1_focal25_args` | **FALSIFIED**: Focal loss `gamma=0.25` on `<tool_args>` | `2.96254` (`-0.00599 3/3`) | `2.87112` (`+0.00501 0/3`) | `2.81403` (`+0.00613 0/3`) | `2.6037` | `3.2036` | `3.0679` | `0.773` | `+0.983` |
+
+- **Exact Zero-Overhead `O(N*D)` Implementation**: Using the algebraic identity `(1 - eps) * CE(z, y) + eps * (-mean_v log softmax(z)_v) == CE(z, y) + eps * (<h, W_y - W_bar> + b_y - b_bar)` (verified to `3.55e-15` in FP64 and `<1.1e-8` grad parity across all 24 `DualSurface x HeadBias x HomoConj x ls_nonargs` configs in `exp12/cuda_kernels.py::FusedDenseBF16CE` and `inkling_ref_data_bridge.py::nonargs_label_smoothing_term`), `K5` requires **zero CUDA kernel edits**, **zero `N x V` memory**, `~0.1 ms/step` compute, and **`0.000s` inference overhead**.
+- **Why `K5` works (and why `K3` Focal & `K4` z-loss fail)**: Smoothing strictly on non-arg tokens (`cat < 6`) saturates non-arg logit margins at finite values so boilerplate/tool-output memorization stops consuming trunk capacity and inflating logit norms (`tau*: 0.761 -> 0.832`, `mem_gap: +0.983 -> +0.962`), improving **`syn` (`-0.0354`), `cpy` (`-0.0595`), AND even all-token BPB (`3.0587 -> 3.0202`)**! By contrast, `K3` Focal distorts `<tool_args>` calibration (`-0.006` raw illusion that reverses to **`+0.00613` WORSE `0/3`** after MAP CV!).
+
+### E. Round-20 Dose-Response, Causal Mechanism Proof (`alltok` Falsified `0/3`), & Additive `K2` Stacking (`-0.05350` to `-0.0573` MAP BPB vs `G1`, `3/3`!)
+
+3-seed exact-CRN (`[101, 202, 303]`) dose-response on `ls_nonargs` (`0.02 -> 0.05 -> 0.10 -> 0.15`), direct mechanism control (`L4_ls05_alltok` smoothing ALL tokens including `<tool_args>`), and stacking with `K2` (`ann_start=0.60, ann_min=0.25`):
+
+| Arm | Intervention | `Raw args` | `2-Fold CV tau` | `2-Fold CV J8 MAP` | `Δ MAP vs L0` | `Δ MAP vs G1` | `syn` | `cpy` | `tau*` | `mg` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `L0_K5_ls05` | `ls_nonargs=0.05` (non-args `cat<6` ONLY) | `2.85760` | `2.80658` | `2.76405` | `0.00000` | `-0.04385` | `2.5625` | `3.1373` | `0.832` | `+0.962` |
+| `L1_ls02` | `ls_nonargs=0.02` | `2.87858` | `2.81636` | `2.77080` | `+0.00674 (0/3)` | `-0.03710` | `2.5666` | `3.1491` | `0.814` | `+0.975` |
+| `L2_ls10` | `ls_nonargs=0.10` | `2.83558` | `2.79740` | `2.75908` | `-0.00498 (3/3)` | `-0.04882` | `2.5570` | `3.1334` | `0.854` | `+0.950` |
+| **`L3_ls15`** | **`ls_nonargs=0.15` (monotonically climbing!)** | **`2.81895`** | **`2.79017`** | **`2.75440`** | **`-0.00965 (3/3)`** | **`-0.05350`** | **`2.5513`** | **`3.1307`** | **`0.872`** | **`+0.939`** |
+| `L4_ls05_alltok` | **FALSIFIED CONTROL**: `eps=0.05` on **ALL** tokens (incl. `<tool_args>`) | `2.83106` | `2.81356` | `2.77766` | **`+0.01361 (0/3)`** | `-0.03024` | `2.5773` | `3.1488` | `0.895` | `+0.938` |
+| `L5_ls05_ann25_s60` | `ls_nonargs=0.05` + `K2` (`ann_start=0.60, min=0.25`) | `2.85455` | `2.79966` | `2.76062` | `-0.00344 (3/3)` | `-0.04728` | `2.5589` | `3.1342` | `0.827` | `+0.967` |
+| **`L6_ls10_ann25_s60`** | **`ls_nonargs=0.10` + `K2` (`ann_start=0.60, min=0.25`)** | **`2.83407`** | **`2.79111`** | **`2.75530`** | **`-0.00875 (3/3)`** | **`-0.05260`** | **`2.5529`** | **`3.1302`** | **`0.846`** | **`+0.955`** |
+
+- **Decisive Mechanism Proof (`L4_ls05_alltok` vs `L0_K5_ls05`)**: Standard uniform label smoothing on ALL tokens looks `-0.02654` better on raw BPB ONLY because it softens temperature (`tau*=0.895`), then **LOSES `0/3` on BOTH `inv_tau` (`+0.00698`) AND `J8 MAP` (`+0.01361`, `syn +0.0148`, `cpy +0.0115`)**! Keeping exact unsmoothed CE (`eps=0`) on `<tool_args>` while smoothing strictly non-args (`cat < 6`) is the exact causal mechanism.
+- **100% Additive `K2` Stacking**: `K2` (`ann_start=0.60, min=0.25`) adds `-0.00344 (3/3)` on top of `ls=0.05` (`L5 vs L0`) and **`-0.00378 (3/3)` on top of `ls=0.10` (`L6 vs L2`, `tau -0.00629`)** — completely orthogonal to `ls_nonargs`.
+- **Monotonic Climb Through `0.15`**: `0.00 -> 0.02 -> 0.05 -> 0.10 -> 0.15` improves **`3/3` at every step** (`-0.05350` MAP BPB vs `G1`, `mg +0.983 -> +0.939`); Round-21 (`run_phase3_round21.py`) maps the upper turning point (`0.15..0.45`) plus `nocopysrc`, unigram target, and cooldown-0 annealing.
+
 ---
 
-## 5. `exp12_inkling2_1pass_groupb_z2_b60m` v3 Production Upgrade Summary (`sr-37/exp12-b60m-inkling2-unloop18-z2-logodds`)
+## 5. `exp12_inkling2_1pass_groupb_z2_b60m` v5 Production Upgrade Summary (`sr-37/exp12-b60m-inkling2-unloop18-z2-logodds`)
 
-- **Group B Data Stack**: `G1` (`--args_logodds_scale 0.50`, `--w_args_synth 3.00`, `--w_args_copy 1.20`, `--asym_keep_cooldown 1`, `--anneal_start 0.70`, `--anneal_min 0.55`, `Z2` intra-doc `k=3` to `1.00`, `Gold-7` `allow_split_tool=0`, `--extra_min_primary_epochs 0.85`, `--unbiased_mtp 0`, `stage3_double_batch=0`, post-extra `swa_start=0.85`/`pema_start=0.85`).
-- **Post-Hoc Pure-Static Calibration (`0.000s` score cost)**: Widened `inv_tau` (`0.80..1.18`) + **2-fold repo-disjoint CV `calibrate_head_resbias_cv_unseen`** (`--val_docs 48`).
-- **Group D Kernel & Speed Stack**: `sr-54` repaired `inkling_static_sconv.py` (`c59db960`, reverse-tap `dx` + full-`N` `dw`), `sr-56` `#3e3276d` `inkling_attnres.py:277` `out.squeeze(0)` (`-2.75 GiB`/step), `_InklingTritonAttn.SPLIT_FAR = True`, and **`--checkpoint_loop 0` (`no_ckpt`) with synchronized 8-rank `64.0 GiB` CUDA HBM preflight fallback (`no_ckpt -> split_ckpt -> std_ckpt`)** targeting `~560–590 ms/step` (`~5,600` steps in `1 h` on `18L x 1p`).
-- **Verified E2E**: 2-rank loopback Gloo DDP training + 2-rank DDP active `calibrate_head_resbias_cv_unseen` (`max_rank_diff=0.0`, `delta_cv_bpb=-0.499133` on smoke) + isolated `importlib.util.spec_from_file_location` (`rel_proj=float32`) + `judge.check_submission` + official `nanotb.score.worker` (`causal.ok=True`, `max_diff=0.0`, `roundtrip_failures=[]`, `offset_failures=[]`).
+- **Group B Data & Loss Stack**: `G1` (`--args_logodds_scale 0.50`, `--w_args_synth 3.00`, `--w_args_copy 1.20`, `--asym_keep_cooldown 1`, `Z2` intra-doc `k=3` to `1.00`, `Gold-7` `allow_split_tool=0`, `--extra_min_primary_epochs 0.85`, `--unbiased_mtp 0`, `--stage3_double_batch 0`, post-extra `swa_start=0.85`/`pema_start=0.85`) + **exact `O(N*D)` `--ls_nonargs`** inside `FusedDenseBF16CE` (verified `<1.1e-8` across all 24 `DualSurface x HeadBias x HomoConj x ls_nonargs` configs, hidden-eval auto-disabled if corpus has zero `<tool_args>`).
+- **Post-Hoc Pure-Static Calibration (`0.000s` score cost)**: Widened `inv_tau` (`0.80..1.18`) + **Round-18 `J8` Distributed Exact Joint Convex MAP `L-BFGS`** (`head_cal.py`, 2-fold repo-disjoint CV over `mu in {None, 1, 2, 5, 15, 50}`, `--val_docs 48`, bit-exact broadcast across ranks).
+- **Group D Kernel, Eval Speed, & Container Safety Stack**: `sr-54` `inkling_static_sconv.py` (`c59db960`), `sr-56` `inkling_attnres.py:277` `out.squeeze(0)`, `_InklingTritonAttn.SPLIT_FAR = True`, **`precast_eval_bf16_()`** in `model.py::load()` (CUDA-only, keeps FP32 `rel_proj`/`sconv`/`lm_head`, verified `0.000e+00` bit-exact diff), **`--checkpoint_loop 0` (`no_ckpt`)** with synchronized 8-rank `64.0 GiB` HBM preflight fallback (`no_ckpt -> split_ckpt -> std_ckpt`), and **N2 (`nanotb/394`) forced per-rank `/tmp/nanotb_jit_<pid>_r<rank>`** `TMPDIR` + `tempfile.tempdir` + `TORCHINDUCTOR_CACHE_DIR` override before `import torch`.
+- **Verified E2E**: **N1 (`--max_steps 0` wall-clock mode)** 2-rank loopback Gloo DDP smoke (`rank0=0, rank1=0`, stage 1->2 handoff + finalization), `precast_eval_bf16_` bit-exactness (`max_diff=0.0`), `FusedDenseBF16CE` 24/24 exact grad parity (`<1.1e-8`), `judge.check_submission == None`, and official `nanotb.score.load_model` (`causal_diff=0.0`, `roundtrip/offset` exact).
