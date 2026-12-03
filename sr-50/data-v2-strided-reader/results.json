@@ -1,0 +1,234 @@
+{
+  "synthetic_checks": 240,
+  "panel_subsets": [
+    "a",
+    "b1",
+    "b3",
+    "b4"
+  ],
+  "panel_digests": {
+    "a": "4487374a7241046ee6ba7ceb73985031a944a456d421861e5a67492ade6a67bc",
+    "b1": "44feb7bb0137289719425f5185fa8953ce9f8f3b28dc5a1bc5b81c99de5aaca8",
+    "b3": "39bdf3255877ec385f6373e88fcd7d56b20ed093ae9624dcd1095935a6d65efa",
+    "b4": "b8ab84fd93c515e6f79762ecf0c74b0cabe9eaeab770fd36a3408301ff935c32"
+  },
+  "panel_selected_lines": 64,
+  "panel_selected_bytes": 12506887,
+  "panel_decompressed_lines": 854,
+  "panel_decompressed_bytes": 159004556,
+  "mean_decompressed_line_bytes": 186188.0,
+  "feeder_cpu_decomposition": {
+    "n_kept_docs": 96,
+    "cpu_s": {
+      "reader_iter": 1.90753,
+      "encode": 0.699909,
+      "tag_slice": 0.57865,
+      "total": 3.186089
+    },
+    "share_pct": {
+      "reader_iter": 59.87,
+      "encode": 21.97,
+      "tag_slice": 18.16
+    }
+  },
+  "reader_summary": {
+    "native_pa_buffered": {
+      "mean_cpu_s": 0.570401,
+      "mean_wall_s": 0.886205,
+      "rel_cpu_pct_vs_native": 0.0,
+      "cpus": [
+        0.569971,
+        0.56938,
+        0.571806,
+        0.570449
+      ],
+      "walls": [
+        0.900959,
+        0.864447,
+        0.889931,
+        0.889484
+      ]
+    },
+    "pa_chunk_find_only": {
+      "mean_cpu_s": 0.564721,
+      "mean_wall_s": 0.82875,
+      "rel_cpu_pct_vs_native": -1.0,
+      "cpus": [
+        0.565138,
+        0.565327,
+        0.56307,
+        0.565348
+      ],
+      "walls": [
+        0.841182,
+        0.885318,
+        0.756088,
+        0.832414
+      ]
+    },
+    "pa_chunk_count_skip": {
+      "mean_cpu_s": 0.613536,
+      "mean_wall_s": 0.903169,
+      "rel_cpu_pct_vs_native": 7.56,
+      "cpus": [
+        0.612793,
+        0.615196,
+        0.613273,
+        0.612882
+      ],
+      "walls": [
+        0.955988,
+        0.925343,
+        0.847402,
+        0.883943
+      ]
+    },
+    "stdlib_zlib_chunk": {
+      "mean_cpu_s": 1.284069,
+      "mean_wall_s": 1.84045,
+      "rel_cpu_pct_vs_native": 125.12,
+      "cpus": [
+        1.285191,
+        1.284845,
+        1.283823,
+        1.282417
+      ],
+      "walls": [
+        1.904701,
+        1.929923,
+        1.779935,
+        1.747241
+      ]
+    }
+  },
+  "reader_runs": [
+    {
+      "block": 0,
+      "reverse_subsets": false,
+      "arm": "native_pa_buffered",
+      "cpu_s": 0.5699705230000003,
+      "wall_s": 0.900959396007238,
+      "selected_lines": 64
+    },
+    {
+      "block": 0,
+      "reverse_subsets": false,
+      "arm": "pa_chunk_find_only",
+      "cpu_s": 0.5651383719999998,
+      "wall_s": 0.8411824609938776,
+      "selected_lines": 64
+    },
+    {
+      "block": 0,
+      "reverse_subsets": false,
+      "arm": "pa_chunk_count_skip",
+      "cpu_s": 0.612792713000001,
+      "wall_s": 0.9559879629960051,
+      "selected_lines": 64
+    },
+    {
+      "block": 0,
+      "reverse_subsets": false,
+      "arm": "stdlib_zlib_chunk",
+      "cpu_s": 1.2851909760000009,
+      "wall_s": 1.9047013020026498,
+      "selected_lines": 64
+    },
+    {
+      "block": 1,
+      "reverse_subsets": false,
+      "arm": "stdlib_zlib_chunk",
+      "cpu_s": 1.2848448109999993,
+      "wall_s": 1.9299234470090596,
+      "selected_lines": 64
+    },
+    {
+      "block": 1,
+      "reverse_subsets": false,
+      "arm": "pa_chunk_count_skip",
+      "cpu_s": 0.6151957019999976,
+      "wall_s": 0.9253433619887801,
+      "selected_lines": 64
+    },
+    {
+      "block": 1,
+      "reverse_subsets": false,
+      "arm": "pa_chunk_find_only",
+      "cpu_s": 0.5653273609999978,
+      "wall_s": 0.8853180220030481,
+      "selected_lines": 64
+    },
+    {
+      "block": 1,
+      "reverse_subsets": false,
+      "arm": "native_pa_buffered",
+      "cpu_s": 0.5693802550000022,
+      "wall_s": 0.8644465419929475,
+      "selected_lines": 64
+    },
+    {
+      "block": 2,
+      "reverse_subsets": true,
+      "arm": "native_pa_buffered",
+      "cpu_s": 0.5718062510000017,
+      "wall_s": 0.8899309080006788,
+      "selected_lines": 64
+    },
+    {
+      "block": 2,
+      "reverse_subsets": true,
+      "arm": "pa_chunk_find_only",
+      "cpu_s": 0.5630699780000015,
+      "wall_s": 0.756087823989219,
+      "selected_lines": 64
+    },
+    {
+      "block": 2,
+      "reverse_subsets": true,
+      "arm": "pa_chunk_count_skip",
+      "cpu_s": 0.613272834,
+      "wall_s": 0.8474017410044326,
+      "selected_lines": 64
+    },
+    {
+      "block": 2,
+      "reverse_subsets": true,
+      "arm": "stdlib_zlib_chunk",
+      "cpu_s": 1.2838226820000003,
+      "wall_s": 1.779934999998659,
+      "selected_lines": 64
+    },
+    {
+      "block": 3,
+      "reverse_subsets": true,
+      "arm": "stdlib_zlib_chunk",
+      "cpu_s": 1.2824174480000003,
+      "wall_s": 1.747241147008026,
+      "selected_lines": 64
+    },
+    {
+      "block": 3,
+      "reverse_subsets": true,
+      "arm": "pa_chunk_count_skip",
+      "cpu_s": 0.6128820270000013,
+      "wall_s": 0.8839433170069242,
+      "selected_lines": 64
+    },
+    {
+      "block": 3,
+      "reverse_subsets": true,
+      "arm": "pa_chunk_find_only",
+      "cpu_s": 0.5653482079999996,
+      "wall_s": 0.8324135599978035,
+      "selected_lines": 64
+    },
+    {
+      "block": 3,
+      "reverse_subsets": true,
+      "arm": "native_pa_buffered",
+      "cpu_s": 0.5704486230000008,
+      "wall_s": 0.8894841199944494,
+      "selected_lines": 64
+    }
+  ]
+}

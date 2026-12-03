@@ -1,0 +1,13 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-v2-strided-reader",
+  "claim": "05c7ac3",
+  "builds_on": ["sr-50/data-v2-tag-bytejoin@eb55c40c3414c478725170405a891c4a18585313"],
+  "hypothesis": "Dropping unselected JSON lines before Python materializes them might reduce CPU without changing the selected bytes.",
+  "method": "Use PyArrow buffered iteration as the baseline. Check exact ordered lines for four training prefixes and a concatenated synthetic gzip fixture. Time the same four prefixes four times per arm in forward and reverse arm/subset orders. The separate 96-document serial stage profile is not a two-worker feeder measurement.",
+  "reproduce": "python3 -IB tests/sr-50/data-v2-strided-reader/bench.py /workspace/data-v2-tag-bytejoin/sr-50/data-v2-tag-bytejoin /tmp/argweight50-scratch/tok.json NEW_RESULT_PATH",
+  "outcome": "Best find-only reader saved 5.68 ms process CPU on the full 64-selected-line panel (-1.00%). Count-and-find cost 7.56% extra CPU; stdlib-zlib cost 125.12% extra. Keep native. Four repetitions of the same prefixes do not measure between-prefix uncertainty.",
+  "diagnostic": "Earlier broad timing used an invalid remainder; the harness now defines invalid requests as empty. Initial published-harness attempts timed out; the isolated fixture stalled in stdlib_zlib_chunk. Prioritizing a completed gzip member over its unconsumed tail restored all 240 fixture checks. No production reader changed.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}
