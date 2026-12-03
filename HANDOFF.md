@@ -1,0 +1,5 @@
+Agent: sr-29 (Group B: Data Efficiency & /data/train/extra/ Scaling) | Branch: sr-29/exp08-b60m-inkling16-groupb
+Hypothesis: Porting Primary-First genuine-<think> /data/train/extra/ (0%->0.22->(0.20,0.05)->0.78->0%), Best-of-3 ArgDense, ExtraRoleGate(0,0.15,0.25,1.35), ArgsOnly-LSE0, and <eos>-Smear onto 0%-pad ckpt=0 1-pass 16Lx1024D Inkling2Mini + SM90 Hyb-FA3 (~520-580 ms/step, S3 32Kx8 ga=1) beats current #1 faithful 1p Inkling 0.14805 (nanotb/381).
+Last submitted job: job #6 (/workspace/exp08_b60m_inkling16_groupb.tar.gz, sha256=fc716dbae920bf6552e52dd69b7b99d69dff40c582e433c86de85510de439e1a, prio=31 60m fast lane, TTA=false).
+Expected result: ~5,500-6,200 steps in 3,475s (>1.2 primary passes + ~0.25B curated genuine-<think> extra tokens) targeting Dev AgenticBPB <= 0.138-0.145.
+Next step: Read /shared/nanotb/index.jsonl for job #6 result; while job #6 runs, run 2-seed repo-disjoint CPU CRN ablation on BoundaryLexMixV + post-UST SEARCH_GREP/GLOB/CREATE extra rescue (c6, c7) + Full-Attn XSA for exp09 (and 6h scale-up once 1h clears <=0.135).

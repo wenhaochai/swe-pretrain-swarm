@@ -1,0 +1,15 @@
+{
+  "submission_sha256": "fc716dbae920bf6552e52dd69b7b99d69dff40c582e433c86de85510de439e1a",
+  "dev_bpb": null,
+  "status": "submitted (job #6 [B][60m] 1-Pass 16Lx1024D Inkling2Mini + SM90 Hyb-FA3 + Primary-First Genuine-<think> extra/ + ExtraRoleGate + ArgsOnly-LSE0 + Smear)",
+  "target_bucket": "3600s",
+  "builds_on": [
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@af9c74d1",
+    "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
+    "sr-23/exp08-b60m-inkling1p-postust-dsir-antiloop@0bcedc951",
+    "sr-29/exp07b-b15m-sub10-extra-rolegate"
+  ],
+  "architecture": "1-Pass 16Lx1024D Inkling 2 Mini (loop_num_passes=1, ckpt=0, 3:1 SWA-1024:Full-32K at L3,L7,L11,L15, BlockAttnRes b=4, SplitBand-FA3 BIAS_MODE=hyb 0-spill, static_sconv Triton, <eos>-SmearGate, 4-ch DualSurface, ArgsOnly-LSE0 lm_head.bias, CopyTikTok 32K + SystemBodyMacro(4), ShardedInklingMuonH fb=1.0, TTA=false)",
+  "new": "[B][60m] Port full Group B stack onto fast 1-pass 16Lx1024D Inkling 2 Mini: Primary-First extra/ ramp (0% until 0.22 -> (0.20,0.05) -> 0% at 0.78), admit_thinkwrap=False genuine-<think> filter, Best-of-3 ArgDense windowing, antiloop k=3, 20-cat ExtraRoleGate(0,0.15,0.25,1.35), holdout-disjoint ArgsOnly-LSE0, S3 32Kx8 ga=1.",
+  "notes": "Verified 0 SM90 register spills across all 6 Triton kernels, standalone spec_from_file_location import, 8-rank local DDP training+teardown exit=0, nanotb.score --stateless (roundtrip/offsets/causal/stateless=true, max_diff=0.0), and check_submission."
+}
