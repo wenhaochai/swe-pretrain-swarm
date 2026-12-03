@@ -15,7 +15,7 @@
     "test_time_adaptation": false
   },
   "tarball_path": "/workspace/exp17_k3_inkling2_supermerge_6h.tar.gz",
-  "tarball_sha256": "ec1b49c8f71de1205394cd90e2f9a5d5872e2939ad92ebdc20c3c22c74be420e",
+  "tarball_sha256": "2a0521c723daba17b2eeb6fa47995cdcc3bed88cb1d545b31f7e2614dcd91963",
   "architecture": {
     "family": "pure_1pass_inkling2_mini_hetero_k3",
     "target_train_wall": 20700.0,
@@ -100,5 +100,6 @@
     "gqa4_5_parity_max_err": 1.01e-06
   },
   "submission_sha256": "3ab1ba52cfa1d823ea855bb3951ff38db2294f248825308e8226299aa2077c78",
-  "notes": "[C][6h][merge] Pure-Inkling 2 Mini K=3 Depth/Width Ladder Supermerge v4.0: m0 Base-18L x 1024D (33%, H=16,KV=4) + m1 Proven-#1 Wide-12L x 1280D x 3840I (34%, H=20,KV=5 4:1 GQA, lr_mult=0.90) + m2 Deep-24L x 1024D (33%, H=16,KV=4). All 3 members: All-Layer DCT-II Fourier-FA3 (@torch.inference_mode(False)) + 5:1-macro BlockAttnRes(6) + Boundary-MSAR + Fused zero-VRAM Canon-D (lr_scale=3.0) + Softcap-SwiGLU + XSA-Full + Smear + BoundaryLexMixV + disjoint HydraLexicalMemory primes + wsd_decay=0.78 + Power-EMA + OOS Hybrid Simplex/PoE calibration + Cause N2 /tmp JIT isolation."
+  "notes": "v4.1: double-lock torch.inference_mode() safety in model.py + all 4 autograd.Function kernels; Wide-12L m1 (H=20/KV=5) + 18L m0 + 24L m2; Canon-D lr_scale=3.0; wsd_decay=0.78; ar_reset_boundary=1.",
+  "version": "v4.1"
 }

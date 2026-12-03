@@ -613,16 +613,17 @@ class _FourierSplitBandAttn(torch.autograd.Function):
             out.index_copy_(0, far_q_idx, out_f)
             lse.index_copy_(0, far_q_idx, lse_f)
 
-        ctx.save_for_backward(
-            q, k, v, r, P_near, sinks_f, out, lse, q_e, ke_step,
-            doc_start, doc_end, kv_lo_bwd, q_hi_bwd, rng_mid, unused_mid, rng_far, unused_far,
-        )
-        ctx.mid_pack = mid_pack if has_mid else None
-        ctx.far_pack = far_pack if has_far else None
-        ctx.cfg = (
-            near_win, mid_hi, win_left, mid_kind, mid_lse_hm, far_kind, far_lse_hm,
-            rel_states.dtype, w_near.dtype, sinks.dtype,
-        )
+        if any(ctx.needs_input_grad) and not torch.is_inference_mode_enabled():
+            ctx.save_for_backward(
+                q, k, v, r, P_near, sinks_f, out, lse, q_e, ke_step,
+                doc_start, doc_end, kv_lo_bwd, q_hi_bwd, rng_mid, unused_mid, rng_far, unused_far,
+            )
+            ctx.mid_pack = mid_pack if has_mid else None
+            ctx.far_pack = far_pack if has_far else None
+            ctx.cfg = (
+                near_win, mid_hi, win_left, mid_kind, mid_lse_hm, far_kind, far_lse_hm,
+                rel_states.dtype, w_near.dtype, sinks.dtype,
+            )
         return out
 
     @staticmethod
