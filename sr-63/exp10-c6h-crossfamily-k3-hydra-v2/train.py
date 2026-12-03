@@ -207,7 +207,8 @@ def parse():
     ap.add_argument("--hydra_dim", type=int, default=160)
     ap.add_argument("--hydra_prime_offset", type=int, default=0)
     ap.add_argument("--use_boundary_msar", type=int, default=1)
-    ap.add_argument("--ar_reset_boundary", type=int, default=0)
+    ap.add_argument("--ar_reset_boundary", type=int, default=1)
+    ap.add_argument("--swa_period", type=int, default=6)
     ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--fourier_rel_near", type=int, default=64)
     ap.add_argument("--fourier_rel_freqs", type=int, default=32)
@@ -223,12 +224,12 @@ def parse():
     ap.add_argument("--z_loss", type=float, default=0.0)
     ap.add_argument("--use_extra", type=int, default=1)
     ap.add_argument("--extra_mode", type=str, default="nine_sub_anneal")
-    ap.add_argument("--extra_s1", type=str, default="0.38,0.20,0.20,0.22")
+    ap.add_argument("--extra_s1", type=str, default="0.68,0.12,0.10,0.10")
     ap.add_argument("--extra_s2", type=str, default="1.00,0.00,0.00,0.00")
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
     ap.add_argument("--extra_anneal_end", type=float, default=0.76)
-    ap.add_argument("--extra_min_primary_epochs", type=float, default=1.00)
-    ap.add_argument("--extra_ramp_epochs", type=float, default=0.20)
+    ap.add_argument("--extra_min_primary_epochs", type=float, default=0.35)
+    ap.add_argument("--extra_ramp_epochs", type=float, default=0.15)
     ap.add_argument("--extra_max_docs_per_shard", type=int, default=0)
     ap.add_argument("--extra_max_toks_per_shard", type=int, default=260000000)
     ap.add_argument("--use_system_bodies", type=int, default=1)
@@ -273,7 +274,8 @@ DEFAULT_K2_MEMBERS = [
         "loop_passes": 1,
         "loop_start": 0,
         "loop_end": 12,
-        "attn_res_block": 3,
+        "attn_res_block": 4,
+        "swa_period": 4,
         "full_attn_offset": 3,
         "fourier_rel_near": 64,
         "fourier_rel_freqs": 32,
@@ -292,7 +294,7 @@ DEFAULT_K2_MEMBERS = [
         "hydra_dim": 160,
         "hydra_prime_offset": 0,
         "use_boundary_msar": 1,
-        "ar_reset_boundary": 0,
+        "ar_reset_boundary": 1,
         "indep_head": 1,
         "sublayer_scale": 1,
         "emb_wd": 0.01,
@@ -301,9 +303,9 @@ DEFAULT_K2_MEMBERS = [
         "budget_frac": 0.35,
     },
     {
-        "name": "m1_inkling2_deep18_d1024_m3072",
+        "name": "m1_inkling2_16l_d1024_m3072",
         "arch": "inkling_2_mini",
-        "layers": 18,
+        "layers": 16,
         "hidden": 1024,
         "mlp_dim": 3072,
         "heads": 16,
@@ -315,8 +317,9 @@ DEFAULT_K2_MEMBERS = [
         "sconv_kernel": 4,
         "loop_passes": 1,
         "loop_start": 0,
-        "loop_end": 18,
-        "attn_res_block": 3,
+        "loop_end": 16,
+        "attn_res_block": 4,
+        "swa_period": 4,
         "full_attn_offset": 3,
         "fourier_rel_near": 64,
         "fourier_rel_freqs": 32,
@@ -335,7 +338,7 @@ DEFAULT_K2_MEMBERS = [
         "hydra_dim": 160,
         "hydra_prime_offset": 4,
         "use_boundary_msar": 1,
-        "ar_reset_boundary": 0,
+        "ar_reset_boundary": 1,
         "indep_head": 1,
         "sublayer_scale": 1,
         "emb_wd": 0.01,
@@ -3862,13 +3865,15 @@ def _run_main():
                 m_ls = int(m_spec.get("loop_start", args.loop_start))
                 m_le = int(m_spec.get("loop_end", args.loop_end))
                 m_lp = int(m_spec.get("loop_passes", args.loop_passes))
+                m_sp = int(m_spec.get("swa_period", args.swa_period))
+                m_fo = int(m_spec.get("full_attn_offset", args.full_attn_offset))
                 for l_i in range(m_ls):
-                    layer_windows.append(-1 if ((l_i + 1) % 6 == 0) else m_sw)
+                    layer_windows.append(-1 if ((l_i % m_sp) == m_fo) else m_sw)
                 for _ in range(m_lp):
                     for l_i in range(m_ls, m_le):
-                        layer_windows.append(-1 if ((l_i + 1) % 6 == 0) else m_sw)
+                        layer_windows.append(-1 if ((l_i % m_sp) == m_fo) else m_sw)
                 for l_i in range(m_le, m_layers):
-                    layer_windows.append(-1 if ((l_i + 1) % 6 == 0) else m_sw)
+                    layer_windows.append(-1 if ((l_i % m_sp) == m_fo) else m_sw)
             else:
                 for l_i in range(m_layers):
                     if win_sched:
@@ -3939,6 +3944,7 @@ def _run_main():
                     hydra_prime_offset=int(m_spec.get("hydra_prime_offset", args.hydra_prime_offset)),
                     use_boundary_msar=bool(int(m_spec.get("use_boundary_msar", args.use_boundary_msar))),
                     ar_reset_boundary=bool(int(m_spec.get("ar_reset_boundary", args.ar_reset_boundary))),
+                    swa_period=int(m_spec.get("swa_period", args.swa_period)),
                     full_attn_offset=int(m_spec.get("full_attn_offset", args.full_attn_offset)),
                     fourier_rel_near=int(m_spec.get("fourier_rel_near", args.fourier_rel_near)),
                     fourier_rel_freqs=int(m_spec.get("fourier_rel_freqs", args.fourier_rel_freqs)),

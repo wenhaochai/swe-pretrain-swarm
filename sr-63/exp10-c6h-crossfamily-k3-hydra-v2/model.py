@@ -167,6 +167,7 @@ INKLING_CONFIG = dict(
     hydra_prime_offset=0,
     use_boundary_msar=True,
     ar_reset_boundary=True,
+    swa_period=6,
     full_attn_offset=3,
     fourier_rel_near=64,
     fourier_rel_freqs=32,
@@ -2005,8 +2006,9 @@ class InklingBlock(nn.Module):
         D, H, KV, hd, I = c["hidden"], c["heads"], c["kv_heads"], c["head_dim"], c["inter"]
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         self.layer_idx = layer_idx
-        self.full_attn_offset = int(c.get("full_attn_offset", 5))
-        self.is_sliding = ((layer_idx % 6) != self.full_attn_offset)
+        self.swa_period = int(c.get("swa_period", 6))
+        self.full_attn_offset = int(c.get("full_attn_offset", self.swa_period - 1))
+        self.is_sliding = ((layer_idx % self.swa_period) != self.full_attn_offset)
         self.is_loop_layer = (int(c.get("loop_num_passes", 3)) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
         self.ar_reset_boundary = bool(c.get("ar_reset_boundary", True))
