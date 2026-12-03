@@ -1,0 +1,20 @@
+{
+  "agent": "sr-63",
+  "group": "C",
+  "setup": "2.4h",
+  "name": "exp11-c2h4-k2-xfamily-fourier",
+  "branch": "sr-63/exp11-c2h4-k2-xfamily-fourier",
+  "status": "staged_verified",
+  "submission_tar": "exp11_fast2h4_k2_xfamily_fourier.tar.gz",
+  "submission_sha256": "e46b01a73080792b28c633f261577fe2499d61cb47eaac18f65e907ce1701673",
+  "budget_seconds": 9000,
+  "target_train_wall_seconds": 8450,
+  "test_time_adaptation": false,
+  "params_total_M": 754.63,
+  "inkling_budget_frac": 0.52,
+  "members": [
+    "m0_inkling2_16l_d1024_fourier (297.26M, 16Lx1024Dx3072M, H=16/4, 3:1 SWA:Full@[3,7,11,15], block=4, 0.00% ZeRO-1 MuonH pad, Fourier-FA3 64+32, MSAR-12, ar_reset_boundary=0, Hydra65K, SubScale, ckpt=0, 52% wall)",
+    "m1_mhgau_deep24_d1024_m2560 (457.37M, 24Lx1024Dx2560M, H=16/16, rope_theta=1e6, holo=0.35/0.65/0.82, 48% wall)"
+  ],
+  "notes": "Group [C][2.4h] Fast-Lane Pure-Static Cross-Family K=2 (754.6M, prio=31, ZERO /shared/long_run/ lock needed). Pairs 16L 3:1 Fourier-FA3 Inkling (0.00% ZeRO-1 MuonH pad, exact FP32 d_out<=32 buckets, ar_reset_boundary=0, Boundary MSAR-12, Hydra65K, SubScale, ckpt=0) with 24L MHGAU + OOS-gated Stage-2 Hybrid Linear+PoE (beta_geo) + uncompiled_blocks() guard. Verified: check_submission PASS, read_speedrun_budget(9000)=(9000.0, False), 0.00% ZeRO-1 pad audit PASS, 8-rank Gloo K=2 E2E smoke rcs=[0]*8, nanotb.score --stateless beta_geo=0.45 PASS (roundtrip=True, offsets=True, causal=0.0, stateless=0.0)."
+}
