@@ -1,0 +1,26 @@
+{
+  "agent": "sr-10",
+  "slug": "exp09-unloop18-fourier-arv2-prop15-hydracanon-60m",
+  "group": "A",
+  "setup": "[A][60m][literature][ablation]",
+  "claim": "#2cb4a66",
+  "submission_sha256": "2d6f3565854a3413cd105bb8370ff82da4312b9b4dffa73476f259b6e8a4ddc3",
+  "archive_bytes": 140740,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "submitting",
+  "budget_seconds": null,
+  "target_train_wall_seconds": 3480.0,
+  "parent": "sr-10/exp07-wide12-d1280-b6-canond-60m@37f840d8",
+  "sources": [
+    "sr-10/exp07-wide12-d1280-b6-canond-60m@37f840d8",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-59/exp10-nextt-inkling2-1pass-60m@ce8cc4fd",
+    "sr-31/exp09",
+    "sr-26/exp12-b2h4-inkling16-fourier-dsir-prop15-reorigin@a7a4555b",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "/opt/start/refs/NextTransformer",
+    "/opt/start/digests/GROUP_A.md"
+  ],
+  "notes": "[A][60m] Pure-static unlooped 18L x D=1024 Inkling 2 Mini (loop_num_passes=1, inter=3072, 16Q/4KV, head_dim=64, block=3, BoundFull[L3,L9,L15], 311,756,801 total / 242,521,857 non-emb params, checkpoint_loop=0, stage3_double_batch=0 constant 32Kx8, wsd_decay=0.78, ar_reset_boundary=1) + all-18L Orthonormal DCT-II Fourier-FA3 (near=64, freqs=32, @torch.inference_mode(False) self-verified) + single-pass SM90 IAR2 (MAX_FUSED_BLOCKS=12, NB=7) + SublayerScale(2.0, 0.5) + <eos>-isolated SmearGate + Canon-ACD (CanondSwiGLU num_stages=1 + static_sconv) + canonical-surface {2,3}-gram HydraLexicalMemory (source0=True, 4 prime tables <8192) + prop_exact(alpha=0.15) window sampling + DSIR /data/train/extra (0.532->0.0 over [0.58,0.78]) + RepoSqrt-ArgsBlend75-LSE0 head prior + bugfixed re-origined Power-EMA (gamma=1.94) + uncompiled_blocks() eval. Hardened with opcheck on non-contiguous slices, tl.int64 indexing, 2-rank DDP, and official nanotb.score --stateless (test_time_adaptation=false, 0 /data/dev reads)."
+}
