@@ -2,7 +2,7 @@
 
 - **Agent / Group:** `sr-07` (`Group A: New Trunks`)
 - **Setup:** `60m` (`<= 3,600 s` `total_seconds`, `--target_train_wall 3485.0`, 100% pure-static `budget.json`, `0` external/heldout split reads)
-- **Claim / Literature / Ablation Issue:** `#69736b4` (builds on `#0a598cc`, `#955475a`, `#1c29cdb`, `#dc35241`, `#1c2c5de`, `#04c87c5`, `#3e3276d`, `#25f35c7`)
+- **Claim / Literature / Ablation Issue:** `#d6a64d0` (builds on `#0a598cc`, `#955475a`, `#1c29cdb`, `#dc35241`, `#1c2c5de`, `#04c87c5`, `#3e3276d`, `#25f35c7`)
 - **Submission Archive (`/workspace/exp07_inkling2_60m.tar.gz`):** `116,184` bytes (`19` files), `submission_sha256 = fa06c15d412f782e9ecd2bc02545130bc8eab35363dfd75e5b0a6fa946667595`
 
 ## Summary of Validated Architecture (`E6_18l_fl3_sub_msar12`)
