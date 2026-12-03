@@ -50,7 +50,7 @@ def check(rank, path):
         for n_docs in (1, 5):
             ends=np.r_[0,np.cumsum([len(x) for x in seqs[:n_docs]])]
             args=(model,tok,np.concatenate(seqs[:n_docs]),np.concatenate(tags[:n_docs]),np.column_stack((ends[:-1],ends[1:])),list(range(n_docs)),window,torch.device('cpu'))
-            blocks=[]; packet=T.InputIdFit(v,'cpu'); add=packet.add
+            blocks=[]; packet=T.InputIdFit(tok.pb_lens,'cpu'); add=packet.add
             def audit(z,p,y):
                 blocks.append((p.tolist(),y.tolist()))
                 assert 0 < len(z) <= T.HEAD_TILE
@@ -67,18 +67,24 @@ def check(rank, path):
             assert [(p,y) for ps,ys_ in blocks for p,y in zip(ps,ys_)] == local
             if blocks: assert max(len(p) for p,_ in blocks)==T.HEAD_TILE
             frozen, info = packet.finish(True)
-            single=T.InputIdFit(v,'cpu'); T.eval_static_val_bpb(*args,0,1,False,max_windows=1,id_fit=single)
+            single=T.InputIdFit(tok.pb_lens,'cpu'); T.eval_static_val_bpb(*args,0,1,False,max_windows=1,id_fit=single)
             assert (frozen,info)==single.finish(False) and info['verified_docs']==n_docs
             if n_docs < 4:
                 assert frozen is None; continue
             p,y=torch.tensor(ids),torch.tensor(ys); z=head(embed[p]).detach().double()
             losses=torch.stack([F.cross_entropy(z*s,y,reduction='none') for s in T.ID_GRID]); base=int(losses.sum(1).argmin())
-            curves=(64*losses.mean(1,keepdim=True)).expand(-1,v).clone(); curves.index_add_(1,p,losses)
+            lengths=tok.pb_lens
+            def bucket(n): return 0 if n==0 else 1 if n==1 else 2 if n==2 else 3 if n<5 else 4
+            groups=torch.tensor([bucket(n) for n in lengths]); curves=torch.empty(len(T.ID_GRID),v,dtype=torch.float64)
+            for i in range(v):
+                same=groups[p]==groups[i]
+                prior=(losses[:,same].sum(1)+256*losses.mean(1))/(same.sum()+256)
+                curves[:,i]=losses[:,p==i].sum(1)+64*prior
             chosen=curves.argmin(0).tolist(); want=[[i,T.ID_GRID[k]] for i,k in enumerate(chosen) if k!=base]
             assert frozen==dict(base=T.ID_GRID[base],overrides=want) and want and info['targets']==len(y)
             if rank==0: print('Distributed/serial/dense agreement:',info,'overrides:',want)
         for n,bad in [(0,False),(255,False),(256,True)]:
-            packet=T.InputIdFit(v,'cpu'); packet.docs.fill_(2)
+            packet=T.InputIdFit(tok.pb_lens,'cpu'); packet.docs.fill_(2)
             if rank==0:
                 packet.packet[-1,0]=n
                 if bad: packet.packet[4,1]=torch.nan
@@ -88,7 +94,7 @@ def check(rank, path):
 
 def memory_and_rounding():
     torch.manual_seed(17); v=32768; n=T.HEAD_TILE
-    fit=T.InputIdFit(v,'cpu'); ptr=fit.packet.data_ptr(); p=torch.arange(n); ids=p*2
+    fit=T.InputIdFit(np.ones(v, dtype=np.int32),'cpu'); ptr=fit.packet.data_ptr(); p=torch.arange(n); ids=p*2
     class Bound(TorchDispatchMode):
         def __torch_dispatch__(self, func, types, args=(), kwargs=None):
             out = func(*args, **(kwargs or {}))
@@ -112,6 +118,13 @@ def memory_and_rounding():
 
 
 if __name__=='__main__':
+    # With exact integer losses, an absent ID must inherit its distinctive group,
+    # while an entirely empty group must fall back to global.
+    fit=T.InputIdFit([1,2,2,3,4,5,0], 'cpu'); fit.docs.fill_(5)
+    fit.packet[-1,:2]=torch.tensor([1000,400]); fit.packet[:-1,:2]=10000
+    fit.packet[0,:2]=torch.tensor([0,400]); fit.packet[1,:2]=torch.tensor([1000,0])
+    frozen,_=fit.finish(False)
+    assert frozen=={'base':T.ID_GRID[0],'overrides':[[1,T.ID_GRID[1]],[2,T.ID_GRID[1]]]}
     memory_and_rounding()
     with TemporaryDirectory() as d:
         torch.multiprocessing.start_processes(check,args=(str(Path(d)/'init'),),nprocs=2,start_method='fork')

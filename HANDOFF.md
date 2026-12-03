@@ -1,5 +1,5 @@
-Hypothesis: a frozen scale keyed by the current input ID can improve over global calibration without scanning scoring logits (#87df2fd).
-Recipe: sr-52/inkling2-sysmacro-idcal@6162d622; train-only, clocked 31-point fit, 64 global pseudo-targets, pre-head scale, no adaptation.
-CPU result #72b7eca (prereg #ce57235): Gloo/dense agreement; real train smoke took identity, synthetic fit/reload passed; BF16 pre/post are not identical.
-Last submission on this branch: none. No GPU, dev access, timing guarantee, or production quality result.
-Decision: parked. The next official job remains plain macro; do not bundle calibration.
+Hypothesis #61c06b6: length-group shrinkage ports confirmed narrow-proxy gains to train-only frozen input scaling.
+Last official: sr-52 job 0, 24-layer one-pass Inkling control b1240000, queued; no official score.
+Expected official result: matched-wall depth comparison against 12 layers; direction unknown.
+Next CPU: compare two-rank and serial fit against dense oracle, run from-scratch toy train and judge reload. Production quality unknown.
+Next GPU: only the staged macro-only archive after a valid control result; this calibration candidate stays separate.

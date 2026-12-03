@@ -1,0 +1,8 @@
+{
+  "job": null,
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "preregistration": "#61c06b6",
+  "builds_on": ["sr-52/inkling2-sysmacro-idcal@fe4ee6b2", "sr-52/inkling2-length-backoff@96d5425d"],
+  "notes": "Isolated production-size recipe, not submitted. Fit on reserved training sessions only: global 256-pseudotarget prior per piece-length group (0,1,2,3-4,5+ bytes); group 64-pseudotarget prior per input ID. Unseen IDs inherit their group. Identity gates, frozen pre-head scoring and checkpoint schema inherited from input-ID fit. No data-derived artifacts shipped."
+}

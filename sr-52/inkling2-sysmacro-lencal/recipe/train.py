@@ -170,7 +170,7 @@ def parse():
     ap.add_argument("--swa_k", type=int, default=8)
     ap.add_argument("--swa_start", type=float, default=0.80)
     ap.add_argument("--holdout_docs", type=int, default=48)
-    ap.add_argument("--calibration", choices=("input_id", "none"), default="input_id")
+    ap.add_argument("--calibration", choices=("length_id", "none"), default="length_id")
     ap.add_argument("--post_reserve_s", type=float, default=10.0)
     ap.add_argument("--target_train_wall", type=float, default=3420.0)
     ap.add_argument("--max_steps", type=int, default=0)   # 0 = clock-governed 1-hour run (total wall + score <= 3600 s)
@@ -2014,7 +2014,9 @@ def labels_agree(ctok, session, sf, end, arg_rel):
 
 class InputIdFit:
     """One fixed-size sum/count packet per rank, independent of target count."""
-    def __init__(self, vocab, device):
+    def __init__(self, piece_lengths, device):
+        self.groups = torch.as_tensor(np.digitize(piece_lengths, [1, 2, 3, 5]), device=device)
+        vocab = len(piece_lengths)
         self.docs = torch.zeros((), dtype=torch.int64, device=device)
         self.packet = torch.zeros(len(ID_GRID) + 1, vocab, dtype=torch.float64, device=device)
 
@@ -2043,9 +2045,16 @@ class InputIdFit:
             return None, info
         total = losses.sum(1)
         base = int(total.argmin())
-        # Pooled 64 pseudo-targets per ID, not independent rank-local priors.
-        choices = losses.add_((64 / n) * total[:, None]).argmin(0)
-        changed = ((counts > 0) & (choices != base)).nonzero().flatten()
+        # After all-reduce, smooth each length group with 256 global targets,
+        # then each ID (including absent IDs) with 64 targets from its group.
+        grouped = self.packet.new_zeros((len(ID_GRID) + 1, 5))
+        grouped.index_add_(1, self.groups, self.packet)
+        prior = (grouped[:-1] + (256 / n) * total[:, None]) / (grouped[-1] + 256)
+        choices = torch.empty_like(self.groups)
+        for lo in range(0, len(choices), 1024):
+            sl = slice(lo, lo + 1024)
+            choices[sl] = (losses[:, sl] + 64 * prior[:, self.groups[sl]]).argmin(0)
+        changed = (choices != base).nonzero().flatten()
         overrides = [[i, ID_GRID[k]] for i, k in zip(changed.tolist(), choices[changed].tolist())]
         info.update(global_scale=ID_GRID[base], changed_ids=len(overrides))
         return dict(base=ID_GRID[base], overrides=overrides), info
@@ -3250,7 +3259,8 @@ def _run_main():
         if go and len(cal_docs) >= 4 and swa_info["winner"] != "load_failed" and args.calibration != "none":
             before = clock.total()
             clock.start()
-            fit = InputIdFit(mcfg["vocab"], device)
+            assert mcfg["vocab"] == len(ctok.pb_lens)
+            fit = InputIdFit(ctok.pb_lens, device)
             eval_static_val_bpb(model, ctok, toks, cats_mmap, offs, cal_docs,
                                 max_local_toks, device, rank, world, use_ddp, max_windows=1, id_fit=fit)
             frozen, info = fit.finish(use_ddp)
