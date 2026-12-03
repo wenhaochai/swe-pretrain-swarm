@@ -1,0 +1,38 @@
+{
+  "seed": 41502,
+  "steps": 32,
+  "train_args": 1527,
+  "train_nonargs": 4585,
+  "stream_sha": "9c9cb0842b8cdec27d6c66cfda6e8e26b24a879e46a6fba406d2baacd0b330e0",
+  "panel": "A",
+  "rows": [
+    16,
+    32
+  ],
+  "arg_tokens": 776,
+  "arg_bytes": 1795,
+  "held_sha": "1e90aab1245ccfda0e5c7dd2b711062192806837cc2a48930d73acb33a98462e",
+  "arm": "carry",
+  "init_sha": "bb8a1a4d1e65f4bce59317f2088675eccd22a061ac88c220638f13e1f4974759",
+  "cfg_sha": "59bedde5704d2a6e7e2631591a07ee10414be3096331165694a36508ab424315",
+  "params": 568896,
+  "optimizer_sha": "757e2d3763645b829ba7fd373892885934172771ee51694496847932b9471f67",
+  "commit": "95b326e3a908bf1c24b399d8a4daf24a4b82193d",
+  "code_sha": "827360e6943740ada327057d1c77e7a125c1583c7c69c3774d91d1df3bb9ea33",
+  "input_sha": "32ee7605aa3fa8f2e7a4487905556b57838ace8867ae251d331f0ebbc0e47304",
+  "mid_grad_min": 0.00025342521257698536,
+  "unvisited_grad_max": 2.659345409483649e-05,
+  "weighted_training_loss_checkpoints": [
+    7.4223175048828125,
+    5.8418755531311035,
+    5.4804582595825195,
+    4.859549522399902,
+    3.9963204860687256
+  ],
+  "arg_bits": 5265.778279280637,
+  "local_arg_bpb": 2.9335812140839206,
+  "elapsed_s": 26.613074116998177,
+  "torch_version": "2.10.0+cu128",
+  "transfer_worker_sha": "34c78f80c7f3734232b6d8b2dc3293f63f69086b3ee4bb0ab9a5d7cf098fc5d2",
+  "patch_sha": "8375f27ab76e64ce8cb4ddaab8be68db707a2cec1d4e052ec9ae0f949fe64dc0"
+}
