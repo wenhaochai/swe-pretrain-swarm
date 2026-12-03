@@ -2143,6 +2143,7 @@ class StageLoader:
         self.ep_step = min(n_ep_steps - 1, max(0, int(round(float(start_frac) * n_ep_steps))))
         self._init_ep = self._cur_ep
         self._init_ep_step = self.ep_step
+        self.prim_bins_consumed = 0
 
         self._pin = torch.cuda.is_available()
         self._slots = []
@@ -2186,12 +2187,22 @@ class StageLoader:
         )
         self._cur_ep = ep
         self.n_ep_steps = max(1, len(self._perm) // self.B)
+        # Rank-owned serpentine primary bin stream (strict without-replacement; never skipped on extra pop)
+        self._my_perm = [
+            int(self._perm[s * self.B + self.lo + j])
+            for s in range(self.n_ep_steps)
+            for j in range(self.bl)
+        ]
 
     def cursor_state(self, steps_consumed: int):
-        """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial cursor."""
+        """Computes exact `(cur_ep, ep_frac)` from actual primary bins consumed (zero extra-pop skips)."""
         ep = self._init_ep
         pos = self._init_ep_step
-        rem = int(steps_consumed)
+        rem = (
+            int(self.prim_bins_consumed // max(1, self.bl))
+            if self._started
+            else int(steps_consumed)
+        )
         while rem > 0:
             key = (self.T, ep)
             if key not in self.epoch_cache:
@@ -2234,8 +2245,9 @@ class StageLoader:
             self._thr = None
 
     def _run(self):
-        ep = self._cur_ep
-        pos = self.ep_step
+        prim_ep = self._cur_ep
+        self._load_epoch(prim_ep)
+        prim_idx = min(len(self._my_perm), max(0, int(self.ep_step) * self.bl))
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
@@ -2253,17 +2265,12 @@ class StageLoader:
                 if slot_idx is None:
                     break
 
-                self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
                 p_ex = (
                     float(self.extra_p_ref[0])
                     if (self.extra_engine is not None and self.extra_p_ref is not None)
                     else 0.0
                 )
+                prim_used = 0
                 for j in range(self.bl):
                     used_ex = False
                     if p_ex > 0.0 and ex_rng.random() < p_ex:
@@ -2272,7 +2279,13 @@ class StageLoader:
                             ids_2d[j], cats_2d[j], elig_2d[j] = ex_bin
                             used_ex = True
                     if not used_ex:
-                        b_idx = int(self._perm[base + j])
+                        if prim_idx >= len(self._my_perm):
+                            prim_ep += 1
+                            prim_idx = 0
+                            self._load_epoch(prim_ep)
+                        b_idx = int(self._my_perm[prim_idx])
+                        prim_idx += 1
+                        prim_used += 1
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
                         )
@@ -2293,14 +2306,13 @@ class StageLoader:
                 sl["cat"].numpy()[:] = cat_tgt_flat
                 sl["val"].numpy()[:] = valid_flat
 
-                item = (slot_idx, cu_len, mx)
+                item = (slot_idx, cu_len, mx, prim_used)
                 while not self._stop_evt.is_set():
                     try:
                         self.q.put(item, timeout=0.2)
                         break
                     except queue.Full:
                         continue
-                pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -2317,7 +2329,8 @@ class StageLoader:
         item = self.q.get()
         if isinstance(item, BaseException):
             raise item
-        slot_idx, cu_len, mx = item
+        slot_idx, cu_len, mx, prim_used = item
+        self.prim_bins_consumed += int(prim_used)
         sl = self._slots[slot_idx]
         if device.type == "cuda":
             out = (
