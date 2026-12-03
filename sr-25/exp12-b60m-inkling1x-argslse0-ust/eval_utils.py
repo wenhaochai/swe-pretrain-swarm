@@ -204,6 +204,8 @@ def eval_windows_fast_bf16(
         W_use = lexical.compose_vocab(W_head, model._head_surface_rows, variant=model._surface_variant)
     else:
         W_use = W_head
+    hb = getattr(model, "head_bias", None)
+    hb_f32 = hb.detach().to(device=device, dtype=torch.float32) if hb is not None else None
     tot_bits = torch.zeros(1, dtype=torch.float64, device=device)
     try:
         for w_i in range(rank, len(windows), world):
@@ -216,6 +218,8 @@ def eval_windows_fast_bf16(
             h_sel = h.index_select(0, sel_rel + (sf - 1))
             tgt_sel = ids_flat.index_select(0, sel_rel + sf)
             logits_sel = F.linear(h_sel.to(W_use.dtype), W_use).float()
+            if hb_f32 is not None:
+                logits_sel.add_(hb_f32)
             nll_bits = F.cross_entropy(logits_sel, tgt_sel, reduction="sum") / ln2
             tot_bits[0] += float(nll_bits.double().item())
         if use_ddp and world > 1:
@@ -348,6 +352,8 @@ def calibrate_folded_head_temp(
         applied = bool((base_bpb - best_bpb) >= float(min_gain_bpb) and abs(best_tau - 1.0) >= 0.015)
     if applied:
         model.lm_head.weight.mul_(1.0 / best_tau)
+        if getattr(model, "head_bias", None) is not None:
+            model.head_bias.mul_(1.0 / best_tau)
         model.mark_weights_dirty()
         return best_tau, base_bpb, best_bpb, True
     return 1.0, base_bpb, base_bpb, False

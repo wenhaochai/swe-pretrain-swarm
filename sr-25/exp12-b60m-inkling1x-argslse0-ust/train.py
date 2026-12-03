@@ -23,6 +23,7 @@ import datetime
 import gc
 import json
 import math
+import shutil
 import sys
 import time
 import traceback
@@ -86,6 +87,16 @@ def parse_args():
     ap.add_argument("--use_smear", type=int, default=1)
     ap.add_argument("--use_blexmixv", type=int, default=1)
     ap.add_argument("--ve_gate_init_bias", type=float, default=-1.5)
+    ap.add_argument("--use_canon_d", type=int, default=0)
+    ap.add_argument("--head_bias_mode", choices=("none", "fixed_lse0", "learn_lse0"), default="learn_lse0")
+    ap.add_argument("--head_bias_alpha", type=float, default=1.0)
+    ap.add_argument("--head_bias_temp", type=float, default=1.0)
+    ap.add_argument("--head_bias_repo_sqrt", type=int, default=1)
+    ap.add_argument("--use_xsa_full", type=int, default=0)
+    ap.add_argument("--sublayer_scale", type=int, default=0)
+    ap.add_argument("--attn_scale_init", type=float, default=2.0)
+    ap.add_argument("--mlp_scale_init", type=float, default=0.5)
+    ap.add_argument("--mlp_down_radius_scale", type=float, default=1.0)
     ap.add_argument("--indep_head", type=int, default=0)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
     # Schedule & Optimizer (`MuonH` + `linear` WSD + schedule-coupled `AdamC`)
@@ -121,7 +132,7 @@ def parse_args():
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
     ap.add_argument("--golden_part_tile", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=1024)
+    ap.add_argument("--ctx_warmup", type=int, default=128)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--work_match_block", type=int, default=64)
     # Category Weights + Context-Only `HomoConj` + Detached `TF-MTP-{2,3}`
@@ -146,9 +157,9 @@ def parse_args():
     ap.add_argument("--unbiased_mtp", type=int, default=1)
     # Group B Persistent `ExtraStream` + Per-Seq Intra-Batch Mix + `DualSurface`
     ap.add_argument("--extra_stream", type=int, default=1)
-    ap.add_argument("--extra_p_max", type=float, default=0.58)
-    ap.add_argument("--extra_anneal_start", type=float, default=0.60)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.80)
+    ap.add_argument("--extra_p_max", type=float, default=0.45)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.58)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.78)
     ap.add_argument("--extra_reservoir", type=int, default=768)
     ap.add_argument("--est_tok_per_s", type=float, default=500000.0)
     ap.add_argument("--use_pdlw", type=int, default=0)
@@ -191,8 +202,8 @@ def parse_args():
     ap.add_argument("--eval_at_mtoks", default="")
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--target_train_wall", type=float, default=3475.0)
-    ap.add_argument("--post_reserve_s", type=float, default=22.0)
+    ap.add_argument("--target_train_wall", type=float, default=3465.0)
+    ap.add_argument("--post_reserve_s", type=float, default=25.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=100)
@@ -456,10 +467,16 @@ def main():
                         k: src[k]
                         for k in (
                             "name", "tier", "weight", "compat", "ctrl_slot",
-                            "unwrap_json_tr", "mask_empty_args", "alias_map",
+                            "unwrap_json_tr", "mask_empty_args", "path_mode", "sub_root_dir",
+                            "replace_any_sys", "alias_map",
                         )
                         if k in src
                     }
+                    | (
+                        {"ust_roles": [r["role"] for r in src["role_trans"]["rules"]]}
+                        if src.get("role_trans")
+                        else {}
+                    )
                     for src in extra_cfg.get("sources", [])
                 ]
                 sel_stats["extra_rejected"] = list(extra_cfg.get("rejected", []))
@@ -626,12 +643,88 @@ def main():
             use_smear=bool(args.use_smear),
             use_blexmixv=bool(args.use_blexmixv),
             ve_gate_init_bias=float(args.ve_gate_init_bias),
+            use_canon_d=bool(args.use_canon_d),
+            head_bias_mode=str(args.head_bias_mode),
+            use_xsa_full=bool(args.use_xsa_full),
+            sublayer_scale=bool(args.sublayer_scale),
+            attn_scale_init=float(args.attn_scale_init),
+            mlp_scale_init=float(args.mlp_scale_init),
+            mlp_down_radius_scale=float(args.mlp_down_radius_scale),
             indep_head=bool(args.indep_head),
             emb_sqrtD=bool(args.emb_sqrtD),
             seq_len=T_final,
         )
         model = M.Inkling2Mini(mcfg, skip_init=True).to(device)
         model.init_weights(args.seed)
+
+        hb_active_vocab = 0
+        if str(args.head_bias_mode) in ("fixed_lse0", "learn_lse0"):
+            hb_ok = torch.zeros(1, dtype=torch.int64, device=device)
+            hb_vec = torch.zeros(ctok.vocab_size, dtype=torch.float32, device=device)
+            hb_err = [""]
+            if rank == 0:
+                try:
+                    V_hb = int(ctok.vocab_size)
+                    doc_slices = []
+                    repo_tot = {}
+                    raw_tot = 0
+                    for d_i in range(len(offs)):
+                        if d_i in holdout_set:
+                            continue
+                        s_d, e_d = int(offs[d_i, 0]), int(offs[d_i, 1])
+                        if e_d - s_d <= 1:
+                            continue
+                        t_doc = toks[s_d + 1 : e_d]
+                        c_doc = cats_mmap[s_d + 1 : e_d]
+                        m_doc = (
+                            (c_doc == 6) | (c_doc == 7) | (c_doc == 9) | (c_doc == 12) | (c_doc == 13)
+                        )
+                        if not np.any(m_doc):
+                            continue
+                        a_toks = np.asarray(t_doc[m_doc], dtype=np.int64)
+                        a_toks = a_toks[(a_toks >= 0) & (a_toks < V_hb)]
+                        if a_toks.size == 0:
+                            continue
+                        r_id = int(repo_ids[d_i]) if d_i < len(repo_ids) else d_i
+                        n_a = int(a_toks.size)
+                        raw_tot += n_a
+                        repo_tot[r_id] = repo_tot.get(r_id, 0) + n_a
+                        doc_slices.append((r_id, a_toks))
+                    cnts = np.zeros(V_hb, dtype=np.float64)
+                    if bool(args.head_bias_repo_sqrt) and doc_slices:
+                        w_sum = 0.0
+                        for r_id, a_toks in doc_slices:
+                            wr = 1.0 / math.sqrt(max(256.0, float(repo_tot[r_id])))
+                            cnts += wr * np.bincount(a_toks, minlength=V_hb)
+                            w_sum += wr * float(a_toks.size)
+                        if w_sum > 0.0 and raw_tot > 0:
+                            cnts *= (float(raw_tot) / w_sum)
+                    else:
+                        for _r_id, a_toks in doc_slices:
+                            cnts += np.bincount(a_toks, minlength=V_hb)
+                    hb_active_vocab = int((cnts > 0.0).sum())
+                    alpha_hb = max(1e-6, float(args.head_bias_alpha))
+                    tot_hb = max(1.0, float(cnts.sum()))
+                    lp = np.log((cnts + alpha_hb) / (tot_hb + alpha_hb * V_hb))
+                    if abs(float(args.head_bias_temp) - 1.0) > 1e-6:
+                        lp = lp * float(args.head_bias_temp)
+                    lp_max = float(lp.max())
+                    lse0 = lp_max + math.log(float(np.exp(lp - lp_max).sum()))
+                    lp = lp - lse0
+                    hb_vec.copy_(torch.from_numpy(lp.astype(np.float32)).to(device=device))
+                    hb_ok[0] = 1
+                except BaseException as exc:
+                    traceback.print_exc()
+                    hb_err[0] = repr(exc)
+            if use_ddp:
+                dist.broadcast(hb_ok, src=0)
+                if int(hb_ok[0].item()) == 1:
+                    dist.broadcast(hb_vec, src=0)
+                else:
+                    dist.broadcast_object_list(hb_err, src=0)
+            if int(hb_ok[0].item()) != 1:
+                raise RuntimeError(f"Rank-0 ArgsOnly-LSE0 head_bias init failed: {hb_err[0]}")
+            model.set_head_bias_(hb_vec)
 
         emb_is_owner = None
         head_is_owner = None
@@ -862,12 +955,16 @@ def main():
 
             h = model.hidden(ids, cu, mx)
             surf_owners_head = model.head_surf_owners
+            hb_param = model.head_bias
+            bias_act = hb_param.detach().to(dtype=opt.head_act.dtype) if hb_param is not None else None
+            gb_buf = opt.head_bias_grad_buf if (hb_param is not None and isinstance(hb_param, torch.nn.Parameter)) else None
 
             loss_main = CK.FusedDenseBF16CE.apply(
                 h, opt.head_act, tgt, w_tot, a_mask,
                 w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
                 conj_tgt, beta_conj_cur, True,
                 float(args.z_loss), None, surf_owners_head,
+                1.0, False, True, bias_act, gb_buf,
             )
 
             total_loss = loss_main
@@ -890,6 +987,7 @@ def main():
                         w_stats[1], None, 8.0, mtp_ws, None, None, None,
                         None, 0.0, False,
                         0.0, None, surf_owners_head,
+                        1.0, False, True, bias_act, None,
                     )
                     total_loss = total_loss + lam2_cur * loss2
                 if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -904,6 +1002,7 @@ def main():
                         w_stats[2], None, 8.0, mtp_ws, None, None, None,
                         None, 0.0, False,
                         0.0, None, surf_owners_head,
+                        1.0, False, True, bias_act, None,
                     )
                     total_loss = total_loss + lam3_cur * loss3
 
@@ -995,7 +1094,8 @@ def main():
             print(
                 f"[setup] wall={setup_s}s arch=Inkling2Mini({args.layers}Lx{args.hidden}D,inter={args.inter},"
                 f"{args.heads}Q/{args.kv_heads}KV,block={args.n_layers_per_attn_res_block},passes={args.loop_num_passes},"
-                f"blexmixv={model.num_ve}) "
+                f"blexmixv={model.num_ve},canond={bool(args.use_canon_d)},hb={args.head_bias_mode}[{hb_active_vocab}],"
+                f"xsa={bool(args.use_xsa_full)},subsc={bool(args.sublayer_scale)}) "
                 f"params={pc['total_params'] / 1e6:.1f}M(non_emb={pc['non_embed_params'] / 1e6:.1f}M,muon={len(opt.muon_params)}) "
                 f"sub10={sub10_active} fit={fit_s}s retok={retok_stats['retok_s']}s pretag={pretag_s}s "
                 f"meta={round(meta_s, 2)}s docs={len(offs)} toks={total_toks:,} vocab={ctok.vocab_size}+{n_ctrl_eff} "
@@ -1324,9 +1424,12 @@ def main():
                 cfg_out = {
                     "model": mcfg,
                     "group_b": {
-                        "arch": "inkling_2_mini_1pass_blexmixv",
+                        "arch": "inkling_2_mini_1pass_blexmixv_argslse0_ust",
                         "use_blexmixv": bool(args.use_blexmixv),
                         "num_ve": int(model.num_ve),
+                        "head_bias_mode": str(args.head_bias_mode),
+                        "head_bias_repo_sqrt": bool(args.head_bias_repo_sqrt),
+                        "use_canon_d": bool(args.use_canon_d),
                         "indep_head": bool(args.indep_head),
                         "one_win_per_sess": bool(args.one_win_per_sess),
                         "ctx_warmup": int(args.ctx_warmup),
@@ -1428,6 +1531,11 @@ def main():
         if cpe_obj is not None:
             try:
                 cpe_obj.close(unlink=(rank == 0))
+            except Exception:
+                pass
+        if rank == 0 and tmp_retok_dir and os.path.isdir(tmp_retok_dir):
+            try:
+                shutil.rmtree(tmp_retok_dir, ignore_errors=True)
             except Exception:
                 pass
         if use_ddp and dist.is_initialized():

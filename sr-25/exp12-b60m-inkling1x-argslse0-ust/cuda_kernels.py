@@ -306,7 +306,11 @@ class DenseBF16CEWorkspace:
         self.world = max(1, int(world))
         self.head_per_rank = (self.vocab + self.world - 1) // self.world
         self.vocab_pad = self.head_per_rank * self.world
-        act_dt = torch.bfloat16 if device.type == "cuda" else torch.float32
+        act_dt = (
+            torch.bfloat16
+            if (device.type == "cuda" or os.environ.get("NANOTB_CPU_BF16_TEST", "0") == "1")
+            else torch.float32
+        )
         self.buf_bf16 = torch.empty((chunk, vocab), dtype=act_dt, device=device)
         self.w_losses = torch.empty((chunk,), dtype=torch.float32, device=device)
         self.ta_losses = torch.empty((chunk,), dtype=torch.float32, device=device)
@@ -364,6 +368,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
         z_loss_coeff: float = 0.0, tok_nll_out=None, surf_owners=None,
         grad_scale: float = 1.0, accum_wgrad: bool = False, launch_rs: bool = True,
+        bias_bf16=None, gb_fp32=None,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
@@ -394,6 +399,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         else:
             W_use = W_bf16
         W_t = W_use.t()
+        b_use = bias_bf16.to(dtype=ws.buf_bf16.dtype) if bias_bf16 is not None else None
         for i in range(0, N, chunk):
             m = min(chunk, N - i)
             hc = h[i:i + m]
@@ -403,7 +409,10 @@ class FusedDenseBF16CE(torch.autograd.Function):
             rn_c = ws.raw_nll[:m]
             ct_c = conj_tgt[i:i + m] if (b_conj_val > 0.0 and conj_tgt is not None) else ws.dummy_conj[:m]
 
-            torch.mm(hc, W_t, out=buf_c)
+            if b_use is not None:
+                torch.addmm(b_use, hc, W_t, out=buf_c)
+            else:
+                torch.mm(hc, W_t, out=buf_c)
             if kern_info is not None:
                 kern, smem_elems = kern_info
                 kern(
@@ -462,6 +471,9 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 g_f.mul_((wc * inv_w)[:, None])
                 buf_c.copy_(g_f.to(buf_c.dtype))
 
+            if gb_fp32 is not None:
+                gb_fp32.add_(buf_c.float().sum(dim=0))
+
             torch.mm(buf_c, W_use, out=gh[i:i + m])
 
             if compute_wgrad:
@@ -519,6 +531,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
             None, None, None, None, None, None, None,
             None, None, None, None, None, None, None,
             None, None, None, None, None, None,
+            None, None,
         )
 
 

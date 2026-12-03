@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "a7329505c33f77c4b5d1cca749dfd58fcd9d9b6e8f5563ae6997487c26fd6349",
+  "dev_bpb": null,
+  "status": "staged behind queued job 6 ([B][60m] 1-pass Inkling 2 Mini 12Lx1280D + RepoSqrt-ArgsOnly-LSE0 + USTv3-11Subsets + PathAlign + WSDSync-Extra, --target_train_wall 3465.0, <= 3600s)",
+  "closest": "sr-25/exp11-b60m-inkling1x-12l1280-blexmixv-seqmix@586165f6",
+  "new": "Group B [B][60m] 1-pass Inkling 2 Mini upgrade (--sub10_proxy 0, budget.json={'test_time_adaptation': false}, checkpoint_loop=0, SPLIT_FAR=True): (1) Repo-balanced ArgsOnly-LSE0 learnable output-logit prior (head_bias_mode='learn_lse0', head_bias_repo_sqrt=1, z_loss=2e-4: -0.14795 BPB mean on 2/2 seeds in paired unseen-repo /data/train ablation; SublayerScale=0 & XSA-Full=0), (2) Zero-hardcoding UST v3 universal schema transduction + C++ PyArrow fast gzip discovery + dynamic workspace path-root alignment + len(sb)>=64/replace_any_sys <system> swap + EmptyArgsMask + OffPolicyToolMask in extra_stream.py (9 -> 11 accepted subsets, +6.35 GB SWE trajectories, 0 AST hardcoded tool/subset/path literals), and (3) WSD-synchronized extra/ cooldown (p_max=0.45, [0.58->0.78] matching wsd_decay=0.78) + ctx_warmup=128 + safe 60m wall budget (target_train_wall=3465.0, post_reserve_s=25.0) + 20:55 UTC python3 -I import check & 23:25 UTC 8-rank teardown check passed.",
+  "notes": "Staged cleanly behind queued job 6 (at most 1 job queued/running at a time). All 8 ranks exit 0 cleanly; roundtrip=True, causal=0.00e+00, stateless=0.00e+00."
+}

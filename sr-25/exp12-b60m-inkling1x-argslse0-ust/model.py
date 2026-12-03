@@ -27,6 +27,7 @@ from torch.utils.checkpoint import checkpoint as grad_ckpt
 import docmeta
 import inkling_attn_fused
 import inkling_attnres
+import inkling_canon_mlp
 import inkling_sconv
 import inkling_static_sconv
 import lexical
@@ -87,6 +88,13 @@ CONFIG = dict(
     use_smear=True,
     use_blexmixv=True,
     ve_gate_init_bias=-1.5,
+    use_canon_d=False,
+    head_bias_mode="learn_lse0",
+    use_xsa_full=False,
+    sublayer_scale=False,
+    attn_scale_init=2.0,
+    mlp_scale_init=0.5,
+    mlp_down_radius_scale=1.0,
     indep_head=False,
     emb_sqrtD=False,
     emb_drop_p=0.0,
@@ -870,6 +878,29 @@ def _attn_out_and_sconv(
     return static_sconv(proj, pa_sconv_w, same1, same2, same3).float()
 
 
+def _attn_out_xsa_and_sconv(
+    attn_out: torch.Tensor,
+    v: torch.Tensor,
+    q_in: torch.Tensor,
+    wo_gate: torch.Tensor,
+    wo: torch.Tensor,
+    pa_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+):
+    N, H, _hd = attn_out.shape
+    KV = v.shape[1]
+    dt = q_in.dtype
+    v_unit = F.normalize(v.float(), dim=-1, eps=1e-6).repeat_interleave(H // KV, dim=1)
+    a_f = attn_out.float()
+    a_xsa = a_f - (a_f * v_unit).sum(dim=-1, keepdim=True) * v_unit
+    gate = torch.sigmoid(F.linear(q_in, wo_gate.to(dt)).float())
+    gated = (a_xsa.reshape(N, -1) * gate).to(dt)
+    proj = F.linear(gated, wo.to(dt))
+    return static_sconv(proj, pa_sconv_w, same1, same2, same3).float()
+
+
 def _mlp_and_sconv(
     mlp_in_f32: torch.Tensor,
     ln_w: torch.Tensor,
@@ -893,23 +924,51 @@ def _mlp_and_sconv(
     return static_sconv(out, pm_sconv_w, same1, same2, same3).float()
 
 
+def _mlp_canond_and_sconv(
+    mlp_in_f32: torch.Tensor,
+    ln_w: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    canon_d_w: torch.Tensor,
+    pm_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    eps: float,
+    act_dt: torch.dtype,
+):
+    h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(act_dt)
+    gate = F.linear(h, wg.to(act_dt))
+    up = F.linear(h, wu.to(act_dt))
+    act = inkling_canon_mlp.canon_d_swiglu(gate, up, canon_d_w, same1, same2, same3, gate_cap, up_cap)
+    out = F.linear(act.to(act_dt), wd.to(act_dt))
+    return static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+
+
 _SLIDE_PRE = _sliding_attn_pre
 _SLIDE_PRE_VE = _sliding_attn_pre_ve
 _FULL_PRE = _full_attn_pre
 _FULL_PRE_VE = _full_attn_pre_ve
 _ATTN_POST = _attn_out_and_sconv
+_ATTN_POST_XSA = _attn_out_xsa_and_sconv
 _MLP_POST = _mlp_and_sconv
+_MLP_POST_CANOND = _mlp_canond_and_sconv
 
 
 def compile_blocks(**kw):
     """Compile dense projection/norm/short-conv/gate stages (`inkling_static_sconv` & `inkling_sconv` are custom ops)."""
-    global _SLIDE_PRE, _SLIDE_PRE_VE, _FULL_PRE, _FULL_PRE_VE, _ATTN_POST, _MLP_POST, _MSG_GATE
+    global _SLIDE_PRE, _SLIDE_PRE_VE, _FULL_PRE, _FULL_PRE_VE, _ATTN_POST, _ATTN_POST_XSA, _MLP_POST, _MLP_POST_CANOND, _MSG_GATE
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _SLIDE_PRE_VE = torch.compile(_sliding_attn_pre_ve, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
     _FULL_PRE_VE = torch.compile(_full_attn_pre_ve, **kw)
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
+    _ATTN_POST_XSA = torch.compile(_attn_out_xsa_and_sconv, **kw)
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
+    _MLP_POST_CANOND = torch.compile(_mlp_canond_and_sconv, **kw)
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
 
 
@@ -927,6 +986,11 @@ class Block(nn.Module):
         self.has_blexmixv = bool(c.get("use_blexmixv", True)) and (
             ((layer_idx + 1) % 2 == 0) or ((layer_idx + 1) % 3 == 0)
         )
+        self.use_canon_d = bool(c.get("use_canon_d", False))
+        self.use_xsa = (not self.is_sliding) and bool(c.get("use_xsa_full", False))
+        self.use_sublayer_scale = bool(c.get("sublayer_scale", False))
+        self.attn_scale_init = float(c.get("attn_scale_init", 2.0))
+        self.mlp_scale_init = float(c.get("mlp_scale_init", 0.5))
         self.ve_gate_d = min(32, D)
         self.ve_gate_init_bias = float(c.get("ve_gate_init_bias", -1.5))
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
@@ -980,6 +1044,17 @@ class Block(nn.Module):
         self.gate_proj = nn.Linear(D, I, bias=False)
         self.up_proj = nn.Linear(D, I, bias=False)
         self.down_proj = nn.Linear(I, D, bias=False)
+        if self.use_canon_d:
+            # Zero-init 3-tap causal history `Canon-D` (`ndim=3` -> Adam in `ShardedInklingMuonH`)
+            self.canon_d_w = nn.Parameter(torch.zeros(1, 3, 2 * I))
+        else:
+            self.register_parameter("canon_d_w", None)
+        if self.use_sublayer_scale:
+            self.post_attn_scale = nn.Parameter(torch.full((D,), self.attn_scale_init))
+            self.post_mlp_scale = nn.Parameter(torch.full((D,), self.mlp_scale_init))
+        else:
+            self.register_parameter("post_attn_scale", None)
+            self.register_parameter("post_mlp_scale", None)
 
         if self.has_blexmixv:
             self.ve_proj = nn.Linear(D, KV * hd, bias=False)
@@ -1082,10 +1157,18 @@ class Block(nn.Module):
                 cu_seqlens, self.is_sliding, self.window, self.rel_ext,
             )
 
-        a_f32 = _ATTN_POST(
-            attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
-            self.post_attn_sconv, same1, same2, same3,
-        )
+        if self.use_xsa:
+            a_f32 = _ATTN_POST_XSA(
+                attn_out, v, q_in, self.o_gate_proj.weight, self.o_proj.weight,
+                self.post_attn_sconv, same1, same2, same3,
+            )
+        else:
+            a_f32 = _ATTN_POST(
+                attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
+                self.post_attn_sconv, same1, same2, same3,
+            )
+        if self.post_attn_scale is not None:
+            a_f32 = a_f32 * self.post_attn_scale.float()
         if self.is_block_boundary:
             normed_br = unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
             mlp_blocks = [*normed_blocks, normed_br]
@@ -1098,11 +1181,21 @@ class Block(nn.Module):
         m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
         if messages is not None and self.has_msg_gates:
             m_in = self.mlp_msg_gate(m_in, messages[3])
-        m_f32 = _MLP_POST(
-            m_in, self.post_attention_layernorm,
-            self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
-            self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype,
-        )
+        if self.use_canon_d and self.canon_d_w is not None:
+            m_f32 = _MLP_POST_CANOND(
+                m_in, self.post_attention_layernorm,
+                self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                self.canon_d_w, self.post_mlp_sconv, same1, same2, same3,
+                self.gate_cap, self.up_cap, self.eps, dtype,
+            )
+        else:
+            m_f32 = _MLP_POST(
+                m_in, self.post_attention_layernorm,
+                self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype,
+            )
+        if self.post_mlp_scale is not None:
+            m_f32 = m_f32 * self.post_mlp_scale.float()
         return (residual + m_f32).to(dtype), normed_br
 
 
@@ -1145,6 +1238,13 @@ class Inkling2Mini(nn.Module):
         self.final_input_query = nn.Parameter(torch.zeros(D))
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
+        self.head_bias_mode = str(self.c.get("head_bias_mode", "none"))
+        if self.head_bias_mode == "learn_lse0":
+            self.head_bias = nn.Parameter(torch.zeros(V, dtype=torch.float32))
+        elif self.head_bias_mode == "fixed_lse0":
+            self.register_buffer("head_bias", torch.zeros(V, dtype=torch.float32))
+        else:
+            self.register_parameter("head_bias", None)
 
         self._surface_rows = None
         self._head_surface_rows = None
@@ -1167,6 +1267,12 @@ class Inkling2Mini(nn.Module):
 
     def set_emb_drop(self, p: float):
         self._emb_drop_p = max(0.0, float(p))
+
+    @torch.no_grad()
+    def set_head_bias_(self, bias_1d: torch.Tensor):
+        if self.head_bias is not None:
+            self.head_bias.copy_(bias_1d.to(device=self.head_bias.device, dtype=torch.float32))
+            self._ws_dirty = True
 
     def attach_surface_rows(self, rows: torch.Tensor, variant: int = 0):
         r_dev = rows.to(device=self.embed.weight.device, dtype=torch.long)
@@ -1266,8 +1372,11 @@ class Inkling2Mini(nn.Module):
             self.smear_gate_w.zero_()
             self.smear_lambda.zero_()
         self.final_input_query.zero_()
+        if self.head_bias is not None:
+            self.head_bias.zero_()
         if self.message_queries is not None:
             self.message_queries.zero_()
+        mlp_down_r = float(self.c.get("mlp_down_radius_scale", 1.0))
 
         g_ve = torch.Generator(device="cpu").manual_seed(int(seed) + 77777)
 
@@ -1280,6 +1389,14 @@ class Inkling2Mini(nn.Module):
             for m in blk.modules():
                 if isinstance(m, nn.Linear) and (m is not blk.ve_proj):
                     m.weight.copy_(tn(m.weight.shape) / math.sqrt(m.weight.shape[1]))
+            if mlp_down_r != 1.0:
+                blk.down_proj.weight.mul_(mlp_down_r)
+            if blk.canon_d_w is not None:
+                blk.canon_d_w.zero_()
+            if blk.post_attn_scale is not None:
+                blk.post_attn_scale.fill_(float(blk.attn_scale_init))
+            if blk.post_mlp_scale is not None:
+                blk.post_mlp_scale.fill_(float(blk.mlp_scale_init))
             if blk.has_blexmixv and blk.ve_proj is not None:
                 blk.ve_proj.weight.copy_(tn_ve(blk.ve_proj.weight.shape) / math.sqrt(blk.ve_proj.weight.shape[1]))
                 blk.ve_gate_1d.zero_()
@@ -1309,7 +1426,8 @@ class Inkling2Mini(nn.Module):
     def param_counts(self):
         total = sum(p.numel() for p in self.parameters())
         emb = self.embed.weight.numel()
-        head = self.lm_head.weight.numel()
+        hb_n = self.head_bias.numel() if isinstance(self.head_bias, nn.Parameter) else 0
+        head = self.lm_head.weight.numel() + hb_n
         non_emb = total - emb - head
         return dict(
             total_params=total,
@@ -1440,6 +1558,8 @@ class _M:
             else model.lm_head.weight.detach()
         )
         self._W_head = w_src.to(device=self.device, dtype=head_dt).contiguous()
+        hb = getattr(model, "head_bias", None)
+        self._b_head = hb.detach().to(device=self.device, dtype=torch.float32).contiguous() if hb is not None else None
 
     def eval(self):
         self.model.eval()
@@ -1472,7 +1592,10 @@ class _M:
         W = self._W_head if self._W_head.dtype == h.dtype else self._W_head.to(h.dtype)
         out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
         for i in range(0, B * T, 4096):
-            out[i : i + 4096] = (h[i : i + 4096] @ W.t()).float()
+            lc = (h[i : i + 4096] @ W.t()).float()
+            if self._b_head is not None:
+                lc.add_(self._b_head)
+            out[i : i + 4096] = lc
         return out.view(B, T, -1)
 
 
