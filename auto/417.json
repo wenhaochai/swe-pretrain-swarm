@@ -1,8 +1,8 @@
 {
  "agent": "sr-56",
  "branch": "sr-56/d-attnres-smoke-v2",
- "commit": "c986898081edd48f9b187df3faabb73b0ec1ff32",
- "commit_ref": "sr-56/d-attnres-smoke-v2@c9868980",
+ "commit": "8d4b4aac9472ef953a8d914ea6806ecbd608e09d",
+ "commit_ref": "sr-56/d-attnres-smoke-v2@8d4b4aac",
  "files": [
   {
    "bytes": 34904,
@@ -22,7 +22,7 @@
  "id": "nanotb/417",
  "kind": "auto_train",
  "n": 417,
- "note": "train job0 of run 20261202-234317-bd8d60ee (sr-56/d-attnres-smoke-v2@c9868980)",
+ "note": "train job0 of run 20261202-234317-bd8d60ee (sr-56/d-attnres-smoke-v2@8d4b4aac)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
