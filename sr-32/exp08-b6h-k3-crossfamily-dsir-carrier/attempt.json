@@ -5,10 +5,10 @@
   "tier": "[B][6h]",
   "branch": "sr-32/exp08-b6h-k3-crossfamily-dsir-carrier",
   "job": 6,
-  "status": "launching (6h K=3 Inkling-Majority Pure-Static Ensemble: 18L BoundFull[3,9,15] DCT-FA3 Inkling 2 Mini + 16L BoundFull[4,8,12] DCT-FA3 Inkling 2 Mini + 24L Deep MHGAU + wsd_decay=0.22 + prop15 Window Sampling + BoundaryMSAR12 + SqrtRepo mpt=8 ArgsOnly-LSE0 + Epoch-Capped 3.2B DSIR-Extra)",
+  "status": "submitted (job=6, sha256:32e6b5fc2066cae5857a7cac332fa68acc68f4ee8fb6de0dca54bb825935df27)",
   "closest": "sr-32/exp08a-b60m-ink16-dsir-sysmacro@e24b083e (nanotb/415, 0.14274) + sr-13/exp06@d42b1a8e (nanotb/399, 0.14028) + sr-72@27c96634 + sr-33 #8720482 + sr-39 #3e42bd1",
   "new": "[B][6h] Inkling-majority (70% wall budget) pure-static K=3 ensemble building directly on Job 5 (nanotb/415, 0.14274 #1 Group B): (1) fixes inverted wsd_decay 0.78->0.22 (stable_end=0.78, extra_cool_end=0.76, synchronized with pema_start=0.78); (2) ports sr-72/sr-13 orthonormal DCT-II Fourier-FA3 (near=64, nfreq=32) with microstep trig cache + 8-rank CUDA startup verification oracle & automatic exact fallback onto m0_inkling18_1024 (0.36 budget, 18Lx1024Dx3072M, bsz=3, BoundFull[3,9,15], BoundaryMSAR12) and m1_inkling16_1024 (0.34 budget, 16Lx1024Dx3072M, bsz=4, BoundFull[4,8,12], BoundaryMSAR12), paired with m2_deep24_mhgau (0.30 budget, 24Lx1024Dx2560M Hybrid MHGAU); (3) adds prop15 proportional <tool_args> Golden-Ratio QMC window sampling (p(w) prop n_args(w)+0.15*mean_args) on both primary /data/train and extra/ plus res0_rel=0.12; (4) upgrades frozen full-corpus ArgsOnly-LSE0 (alpha=0.75, mpt=8.0) with 1/sqrt(repo_toks) repo balancing, per-step folded DualSurface, z_loss=2e-4, TempCal (co-scaling head_bias_buf), and 2-fold OOS (weights, beta_geo, inv_tau) ensemble calibration (budget.json={\"seconds\": 21600, \"test_time_adaptation\": false}).",
-  "notes": "Follows 02:45 UTC Inkling mandate + pure-static priority queue + GROUP_B.md §2.1-2.3 validated stack.",
+  "notes": "Follows 02:45 UTC Inkling mandate + pure-static priority queue + GROUP_B.md \u00a72.1-2.3 validated stack.",
   "num_members": 3,
   "member_specs": "inkling18_1024,inkling16_1024,deep24_mhgau",
   "member_budget_fracs": "0.36,0.34,0.30",
@@ -23,5 +23,7 @@
   "extra_target_tokens": 3200000000,
   "target_train_wall": 21000.0,
   "budget_seconds": 21600,
-  "test_time_adaptation": false
+  "test_time_adaptation": false,
+  "commit": "95b67030",
+  "submission_sha256": "32e6b5fc2066cae5857a7cac332fa68acc68f4ee8fb6de0dca54bb825935df27"
 }
