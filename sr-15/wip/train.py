@@ -1,29 +1,38 @@
-"""Group A (`sr-15/exp10-a60m-inkling2-wide16-msar12-canond-argslse0`): Unlooped Wide-16L + `MSAR-12` + `Canon-D` + `<tool_args>` `lse=0` Prior `60m` Trainer.
+"""Group A (`sr-15/exp11`): Unlooped Wide-16L `FA3SinkAttn` + `Carrier-RoPE` + `x0_ve` + `AtomBridge` + `DualSurface` + `MSAR-12` + `Canon-D@3.0x` + `<tool_args>` `lse=0` Prior `60m` Trainer.
 
 Faithful scaled unlooped Inkling 2 Mini (`/opt/start/arch/inkling_2_mini`, Apache-2.0) on `/data/train` + `/data/train/extra/` ONLY with:
-  - 60-run (`15` arms x `4` seeds) unseen-repo validated incremental stack (`-0.04065` BPB total over `exp09`, `4/4` seeds):
-    1. Boundary `MSAR-12` (`--use_boundary_msar 1`, `-0.01944` BPB `4/4` seeds, `+61,440` FP32 scalar params)
-    2. `NextTransformer` `Canon-D` (`--use_canon_d 1`, `-0.01310` BPB `4/4` seeds alone, `-0.04026` BPB stacked `4/4` seeds):
-       unit-gain zero-init `<eos>`-isolated 4-tap causal depthwise conv (`inkling_static_sconv.unit_sconv` + `_GateUpCombined`)
-       on `[gate, up]` (`+491,520` FP32 scalar params = `+0.15%`, exact step-0 identity)
-    3. `<tool_args>` `lse=0` Laplace log-marginal `head_bias` (`--use_args_lse0_prior 1 --args_prior_mpt 8.0`, `-0.03358` BPB `4/4` seeds)
+  - Native Hopper SM90 `FA3SinkAttn` (`inkling_fa3_attn.py`): exact single-pass FlashAttention-3 composition with
+    Inkling's per-token `sinks` (`v_sink = 0`) + orthogonal `head_dim` split (`[0:32]` `<eos>`-isolated `Carrier-RoPE`
+    on SWA-1024 / `NoPE` on Full-32K; `[32:64]` `100% NoPE` + `(2-gram, 3-gram)` `AtomBridge` induction prior + `x0_ve`).
+  - Unseen-repo CRN validated incremental stack (`R3 + R4 + R5`, `4` paired seeds, zero `/data/dev` reads):
+    1. Boundary `MSAR-12` (`--use_boundary_msar 1`) + `Canon-D@3.0x` (`--use_canon_d 1 --canon_d_lr_scale 3.0`)
+    2. `<tool_args>` `lse=0` Laplace log-marginal `head_bias` (`--use_args_lse0_prior 1 --args_prior_mpt 8.0`)
        computed strictly on repo-disjoint native `/data/train` docs with SM90 `HAS_HEAD_BIAS` FP32 `read_pair` in 64 KiB BF16 SMEM CE
-    4. Post-tournament unseen-repo convex `inv_tau` readout calibration (`--calibrate_inv_tau 1`, `4/4` OOS wins)
+    3. Compile-away 4-channel subword `DualSurface` (`InSurface` + `SurfHead` + composed `MTP-{2,3}`, folded before save -> `0.000 ms` score cost)
+    4. Post-tournament unseen-repo convex `inv_tau` readout calibration (`--calibrate_inv_tau 1`)
   - Zero-padding 8-GPU `ShardedInklingMuonH` geometry (`L=16, loop_passes=1, D=1280, inter=3840, H=20/KV=4x64, full_attn_every=4, block=4`:
-    `0.0%` bucket padding across all 8 canonical 2D buckets, `4` global `Full-32K` retrieval layers `L3,L7,L11,L15`)
+    `0.0%` bucket padding across all canonical 2D buckets, `4` global `Full-32K` retrieval layers `L3,L7,L11,L15`)
   - Pre-CUDA 64-worker forked fused setup + `system_bodies` macros + `--repo_norm_q 0` + leak-guarded `ExtraCorpusPool` (`ab_anneal` `[0.58, 0.76]`)
-  - Constant-`N_loc` (`32,768`) 3-Stage schedule (`16Kx16x1 -> 32Kx8x1 -> 32Kx8x2`) + Linear WSD + Post-Extra Sphere-SWA (`[0.82, 0.985]`)
+  - Constant-`N_loc` (`32,768`) 3-Stage schedule (`16Kx16x1 -> 32Kx8x1 -> 32Kx8x2`) + Linear WSD + Post-Extra Sphere-SWA / PEMA tournament
   - Zero external lookup bonuses, zero test-time adaptation, and strict train-split-only data access.
 """
 import os
+import tempfile
 
-# Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid shared-FS lock races
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
-os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+# Per-process, per-rank isolated /tmp JIT caches + TMPDIR BEFORE `import torch` / `triton`
+# (avoids shared-FS lock races & overlayfs EPERM in Inductor cpp_builder, Cause N2)
+if not os.environ.get("_NANOTB_JIT_INIT"):
+    _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+    _jit_root = f"/tmp/nanotb_jit_{os.getpid()}_r{_local_rank_env}"
+    for _sub in ("tmp", "triton", "inductor", "torch_ext"):
+        os.makedirs(f"{_jit_root}/{_sub}", mode=0o755, exist_ok=True)
+    os.environ["TMPDIR"] = f"{_jit_root}/tmp"
+    tempfile.tempdir = f"{_jit_root}/tmp"
+    os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    os.environ["_NANOTB_JIT_INIT"] = "1"
 
 import argparse
 import collections
@@ -127,18 +136,30 @@ def parse():
     ap.add_argument("--checkpoint_loop", type=int, default=0)
     ap.add_argument("--split_checkpoint_loop", type=int, default=1)
     ap.add_argument("--indep_head_init", type=int, default=1)
+    ap.add_argument("--attn_mode", type=str, default="fa3_carrier", choices=["rel_bias", "fa3_p_rope", "fa3_carrier"])
+    ap.add_argument("--rope_theta", type=float, default=10000.0)
+    ap.add_argument("--use_x0_ve", type=int, default=1)
+    ap.add_argument("--use_atom_bridge", type=int, default=1)
     ap.add_argument("--use_smear", type=int, default=0)
     ap.add_argument("--use_boundary_msar", type=int, default=1)
     ap.add_argument("--use_canon_d", type=int, default=1)
+    ap.add_argument("--use_canon_ac", type=int, default=0)
     ap.add_argument("--canon_d_lr_scale", type=float, default=3.0)
+    ap.add_argument("--attn_o_radius_scale", type=float, default=1.0)
+    ap.add_argument("--mlp_down_radius_scale", type=float, default=1.0)
+    ap.add_argument("--use_hydra_mem", type=int, default=0)
+    ap.add_argument("--hydra_rows", type=int, default=8192)
+    ap.add_argument("--hydra_head_dim", type=int, default=64)
+    ap.add_argument("--hydra_heads", type=int, default=2)
+    ap.add_argument("--hydra_source0", type=int, default=1)
     ap.add_argument("--use_args_lse0_prior", type=int, default=1)
     ap.add_argument("--args_prior_mpt", type=float, default=8.0)
     ap.add_argument("--calibrate_inv_tau", type=int, default=1)
     ap.add_argument("--inv_tau_min", type=float, default=0.92)
     ap.add_argument("--inv_tau_max", type=float, default=1.08)
-    ap.add_argument("--use_in_surface", type=int, default=0)
-    ap.add_argument("--use_surf_head", type=int, default=0)
-    ap.add_argument("--head_row_eq", type=float, default=0.0)
+    ap.add_argument("--use_in_surface", type=int, default=1)
+    ap.add_argument("--use_surf_head", type=int, default=1)
+    ap.add_argument("--head_row_eq", type=float, default=0.05)
     # Constant-N_loc Progressive Schedule + Bit-Exact Stage-3 grad_accum=2 + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage3_double_batch", type=int, default=1)
@@ -146,7 +167,7 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.78)
+    ap.add_argument("--wsd_decay", type=float, default=0.22)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
@@ -210,9 +231,10 @@ def parse():
     ap.add_argument("--swa_k", type=int, default=8)
     ap.add_argument("--swa_start", type=float, default=0.82)
     ap.add_argument("--pema_enable", type=int, default=1)
-    ap.add_argument("--pema_start", type=float, default=0.15)
-    ap.add_argument("--pema_gamma", type=float, default=6.94)
-    ap.add_argument("--pema_every", type=int, default=4)
+    ap.add_argument("--pema_start", type=float, default=0.76)
+    ap.add_argument("--pema_gamma", type=float, default=3.0)
+    ap.add_argument("--pema_reorigin", type=int, default=1)
+    ap.add_argument("--pema_every", type=int, default=2)
     ap.add_argument("--holdout_docs", type=int, default=48)
     ap.add_argument("--curve_equal_step", type=int, default=3349)
     ap.add_argument("--post_reserve_s", type=float, default=16.0)
@@ -2710,9 +2732,21 @@ def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len:
         checkpoint_loop=bool(args.checkpoint_loop),
         split_checkpoint_loop=bool(args.split_checkpoint_loop),
         indep_head_init=bool(args.indep_head_init),
+        attn_mode=str(args.attn_mode),
+        rope_theta=float(args.rope_theta),
+        use_x0_ve=bool(args.use_x0_ve),
+        use_atom_bridge=bool(args.use_atom_bridge),
         use_smear=bool(args.use_smear),
         use_boundary_msar=bool(args.use_boundary_msar),
         use_canon_d=bool(args.use_canon_d),
+        use_canon_ac=bool(args.use_canon_ac),
+        attn_o_radius_scale=float(args.attn_o_radius_scale),
+        mlp_down_radius_scale=float(args.mlp_down_radius_scale),
+        use_hydra_mem=bool(args.use_hydra_mem),
+        hydra_rows=int(args.hydra_rows),
+        hydra_head_dim=int(args.hydra_head_dim),
+        hydra_heads=int(args.hydra_heads),
+        hydra_source0=bool(args.hydra_source0),
         use_head_bias=bool(args.use_args_lse0_prior),
         emb_drop=float(args.emb_drop),
     )
@@ -2746,6 +2780,13 @@ def run_peak_gpu_preflight(args, max_local_toks: int, T_final: int, device: torc
     pf_cfg = _build_inkling_cfg(args, V_pf, bos_pf, eos_pf, T_final)
     pf_model = M.Inkling2Mini(pf_cfg).to(device)
     pf_model.train()
+    surf_pf = None
+    if bool(args.use_in_surface) or bool(args.use_surf_head):
+        surf_pf = torch.arange(V_pf, device=device, dtype=torch.long).unsqueeze(1).expand(V_pf, 3).contiguous()
+        pf_model.set_surface_rows(
+            surf_pf if bool(args.use_in_surface) else None,
+            surf_pf if bool(args.use_surf_head) else None,
+        )
 
     N_loc = int(max_local_toks)
     B_loc = max(1, N_loc // max(1, T_final))
@@ -2762,6 +2803,8 @@ def run_peak_gpu_preflight(args, max_local_toks: int, T_final: int, device: torc
         chunk=ce_chunk_pf, vocab=V_pf, hidden=int(args.hidden), device=device, world=1, alloc_wgrad=True,
         head_bias=pf_model.head_bias,
     )
+    if surf_pf is not None and bool(args.use_surf_head):
+        ce_ws_pf.set_surface_rows(surf_pf)
     W_pf = pf_model.lm_head.weight.detach().to(torch.bfloat16).requires_grad_(True)
 
     h_pf = pf_model.hidden(ids_pf.reshape(-1), cu_pf, mx_pf)
@@ -2895,19 +2938,19 @@ def _run_main():
 
             try:
                 pf_oom, pf_peak = _run_pf_synced()
-                if (pf_oom or pf_peak > 68.0) and not bool(args.checkpoint_loop):
+                if (pf_oom or pf_peak > 65.0) and not bool(args.checkpoint_loop):
                     if rank == 0:
                         print(
-                            f"[preflight] peak={pf_peak:.2f}GiB (oom={pf_oom}) > 68GiB uncheckpointed; "
+                            f"[preflight] peak={pf_peak:.2f}GiB (oom={pf_oom}) > 65GiB uncheckpointed; "
                             f"enabling --checkpoint_loop 1 (split_ckpt={int(bool(args.split_checkpoint_loop))})",
                             flush=True,
                         )
                     args.checkpoint_loop = 1
                     pf_oom, pf_peak = _run_pf_synced()
-                if (pf_oom or pf_peak > 72.0) and bool(args.split_checkpoint_loop):
+                if (pf_oom or pf_peak > 70.0) and bool(args.split_checkpoint_loop):
                     if rank == 0:
                         print(
-                            f"[preflight] peak={pf_peak:.2f}GiB (oom={pf_oom}) > 72GiB with split_ckpt; "
+                            f"[preflight] peak={pf_peak:.2f}GiB (oom={pf_oom}) > 70GiB with split_ckpt; "
                             f"falling back to full block checkpointing (--split_checkpoint_loop 0)",
                             flush=True,
                         )
@@ -2922,6 +2965,9 @@ def _run_main():
                         print(f"[warn] Inductor C++ compiler unavailable ({pf_exc}); falling back to eager+Triton", flush=True)
                     M._SLIDE_PRE = M._sliding_attn_pre
                     M._FULL_PRE = M._full_attn_pre
+                    M._SLIDE_PRE_FA3 = M._sliding_attn_pre_fa3
+                    M._FULL_PRE_FA3 = M._full_attn_pre_fa3
+                    M._HYDRA_MEM = M._hydra_mem_fn
                     M._ATTN_POST = M._attn_out_and_sconv
                     M._MLP_POST = M._mlp_and_sconv
                     M._MLP_POST_NORMED = M._mlp_and_sconv_prenormed
@@ -3146,7 +3192,7 @@ def _run_main():
         if model.head_bias is not None and head_bias_np is not None:
             model.head_bias.copy_(torch.from_numpy(np.asarray(head_bias_np, dtype=np.float32)).to(device=device))
         if args.use_in_surface or args.use_surf_head:
-            special_ids_set = set(ctok.special_to_id.values())
+            special_ids_set = set(ctok.special_tokens.values()) | set(ctok.system_bodies.values())
             surf_rows = LEX.surface_rows(
                 ctok.pb[:ctok.vocab_size], canonical=tagger.canon_lut, specials=special_ids_set
             ).to(device=device, dtype=torch.long)
@@ -3353,7 +3399,12 @@ def _run_main():
                 total_loss_m = loss_main_m
                 if mtp_active:
                     W_det = opt.head_act.detach()
-                    emb_det = model.embed.weight.detach().to(h_m.dtype)
+                    emb_w_det = model.embed.weight.detach().to(h_m.dtype)
+                    emb_det = (
+                        LEX.compose_vocab(emb_w_det, model.surface_rows)
+                        if model.surface_rows is not None
+                        else emb_w_det
+                    )
                     if lam2_cur > 0.0 and idx2_m is not None and idx2_m.numel() > 0:
                         m2 = idx2_m.numel()
                         h2_in = h_m.index_select(0, idx2_m)
@@ -3502,12 +3553,16 @@ def _run_main():
                 f"workers={retok_stats['workers']},sys_macros={retok_stats['n_system_macros']}) "
                 f"Inkling2Mini L={args.layers}->{len(logical_windows)}v(full={n_full_vis},every={args.full_attn_every}) "
                 f"D={args.hidden} I={args.mlp_dim} H={args.heads}/{args.kv_heads}x{args.head_dim} "
+                f"attn={args.attn_mode} ve={int(bool(args.use_x0_ve))} atom={int(bool(args.use_atom_bridge))} "
+                f"dualsurf=({int(bool(args.use_in_surface))},{int(bool(args.use_surf_head))},req={args.head_row_eq}) "
                 f"indep_head={int(bool(args.indep_head_init))} msar12={int(bool(args.use_boundary_msar))} "
-                f"canon_d={int(bool(args.use_canon_d))} args_lse0={int(bool(args.use_args_lse0_prior))} ckpt={int(bool(args.checkpoint_loop))} "
+                f"canon=({int(bool(args.use_canon_d))},{int(bool(args.use_canon_ac))},lr={args.canon_d_lr_scale}) "
+                f"sub_r=({args.attn_o_radius_scale},{args.mlp_down_radius_scale}) "
+                f"hydra={int(bool(args.use_hydra_mem))} args_lse0={int(bool(args.use_args_lse0_prior))} ckpt={int(bool(args.checkpoint_loop))} "
                 f"params={p_counts['total_params']/1e6:.2f}M(non_emb={p_counts['non_embed_params']/1e6:.2f}M,"
                 f"logical={p_counts['logical_non_embed_activations']/1e6:.2f}M,+mtp={n_mtp_p/1e6:.2f}M) "
                 f"repo_norm_q={int(bool(args.repo_norm_q))} extra={int(bool(extra_pool and extra_pool.enabled))} "
-                f"pema=({args.pema_enable},g={args.pema_gamma}) swa=({args.swa_k}@{args.swa_start}) "
+                f"wsd={args.wsd_decay} pema=({args.pema_enable}@{args.pema_start},g={args.pema_gamma},re={args.pema_reorigin}) swa=({args.swa_k}@{args.swa_start}) "
                 f"train_budget={m_budget_s:.1f}s smem_ce={smem_ok} stages={stages}",
                 flush=True,
             )
@@ -3608,7 +3663,9 @@ def _run_main():
                 and t_frac_sched >= float(args.pema_start)
                 and (step % max(1, int(args.pema_every)) == 0)
             ):
-                opt.pema_update(t_frac_sched, gamma=float(args.pema_gamma))
+                opt.pema_update(
+                    t_frac_sched, gamma=float(args.pema_gamma), reorigin=bool(args.pema_reorigin)
+                )
 
             go = clock.stop()
 
@@ -3801,7 +3858,7 @@ def _run_main():
         if swa_k > 0 and opt.swa_count > 0:
             opt.swa_update()
         if args.pema_enable and opt.pema_count > 0:
-            opt.pema_update(1.0, gamma=float(args.pema_gamma))
+            opt.pema_update(1.0, gamma=float(args.pema_gamma), reorigin=bool(args.pema_reorigin))
         opt.sync_fp32_to_model()
 
         swa_info = {

@@ -135,6 +135,14 @@ def compile_optim_helpers(**kw):
     _adamh_sh2_c = torch.compile(_adamh_sharded_part2, **kw)
 
 
+def uncompile_optim_helpers():
+    global _muon_shard_c_row, _muon_shard_c_col, _adamh_sh1_c, _adamh_sh2_c
+    _muon_shard_c_row = _muon_shard_step_row
+    _muon_shard_c_col = _muon_shard_step_col
+    _adamh_sh1_c = _adamh_sharded_part1
+    _adamh_sh2_c = _adamh_sharded_part2
+
+
 enable_compiled_helpers = compile_optim_helpers
 
 
@@ -296,11 +304,13 @@ class ShardedInklingMuonH:
             p for p in model.parameters()
             if id(p) not in seen_muon and id(p) != head_id and id(p) not in emb_id_set
         ]
-        canon_ids = (
-            {id(blk.canon_d) for blk in model.layers if getattr(blk, "canon_d", None) is not None}
-            if self.canon_d_lr_scale != 1.0
-            else set()
-        )
+        canon_ids = set()
+        if self.canon_d_lr_scale != 1.0:
+            for blk in model.layers:
+                for attr in ("canon_d", "canon_a", "canon_c", "k_carrier", "ve_gate_w", "ve_gate_b"):
+                    p_c = getattr(blk, attr, None)
+                    if p_c is not None:
+                        canon_ids.add(id(p_c))
         if canon_ids:
             base_non_2d = [p for p in all_non_2d if id(p) not in canon_ids]
             canon_non_2d = [p for p in all_non_2d if id(p) in canon_ids]
@@ -507,8 +517,13 @@ class ShardedInklingMuonH:
             acc.lerp_(p.detach().float(), w)
 
     @torch.no_grad()
-    def pema_update(self, t_frac: float, gamma: float = 6.94):
-        """Continuous-time EDM2 Power-EMA (`Karras et al. 2024`, `gamma=6.94`) on ZeRO-1 FP32 shards (`0` comm)."""
+    def pema_update(self, t_frac: float, gamma: float = 3.0, reorigin: bool = True):
+        """Karras Power-EMA on ZeRO-1 FP32 shards (`0` comm).
+
+        When `reorigin=True` (default), uses exact discrete polynomial telescoping weights
+        `w_j = (j^(g+1) - (j-1)^(g+1)) / K^(g+1)` (`beta_k = ((k-1)/k)^(g+1)`), eliminating both
+        the non-zero `pema_start` snap-0 freeze `(t_0/1)^(g+1)` and end-of-run `t_prev -> 1.0` spikes.
+        """
         t_cur = max(1e-5, float(t_frac))
         if self.pema_count == 0 or self._pema_P_sh is None:
             self._pema_P_sh = {k: v.detach().float().clone() for k, v in self.P_sh.items()}
@@ -517,10 +532,14 @@ class ShardedInklingMuonH:
             self.pema_count = 1
             self._pema_last_t = t_cur
             return
-        t_prev = min(float(self._pema_last_t), t_cur)
-        beta = (t_prev / t_cur) ** (float(gamma) + 1.0)
+        k_next = self.pema_count + 1
+        if reorigin:
+            beta = (float(self.pema_count) / float(k_next)) ** (float(gamma) + 1.0)
+        else:
+            t_prev = min(float(self._pema_last_t), t_cur)
+            beta = (t_prev / t_cur) ** (float(gamma) + 1.0)
         w = max(0.0, min(1.0, 1.0 - beta))
-        self.pema_count += 1
+        self.pema_count = k_next
         self._pema_last_t = t_cur
         if w <= 0.0:
             return
@@ -613,12 +632,7 @@ class ShardedInklingMuonH:
         for p, bak, avg_p in zip(self.adam_params, live_adam_backup, src_adam):
             bak_f = bak.float()
             bl_p = avg_p.float() if a >= 1.0 else torch.lerp(bak_f, avg_p.float(), a)
-            if sphere_reproject and p.ndim == 2 and p is not self.emb:
-                r_p_live = bak_f.norm()
-                r_p_avg = bl_p.norm().clamp_min(1e-12)
-                p.copy_((bl_p * (r_p_live / r_p_avg)).to(p.dtype))
-            else:
-                p.copy_(bl_p.to(p.dtype))
+            p.copy_(bl_p.to(p.dtype))
         return live_adam_backup
 
     @torch.no_grad()
