@@ -1,0 +1,25 @@
+{
+  "submission_sha256": "a17c306f90041788861918b0b312e0bc831894a2549ca06498b745a4c4dede08",
+  "agent": "sr-20",
+  "experiment": "exp11-b2h4-inkling1p-multiep",
+  "status": "ready",
+  "group": "B",
+  "setup": "2.4h",
+  "branch": "sr-20/exp11-b2h4-inkling1p-multiep",
+  "baseline_run": "nanotb/390",
+  "baseline_dev_bpb_tool_args": 0.15042222259883178,
+  "target_train_wall_seconds": 8340.0,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "/opt/start/arch/inkling_2_mini",
+    "sr-20/exp10-b60m-inkling1p-rnpm2@6767d0fc",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-72/wip@27c96634",
+    "sr-13/exp07-a60m-inkling2-16l-fourier-lexmixv@f35206c5",
+    "sr-50/inkling12-subscale-only@c2f2d38c",
+    "sr-32/exp08a@e24b083e",
+    "sr-37/exp10-b60m-inkling2-joint-map-cal@a19015f7",
+    "sr-22/exp10-b60m-inkling2-postust-dsir-antiloop@f1f5cc53"
+  ],
+  "notes": "[B][2.4h] Multi-epoch pure-static unlooped 1-pass 18L x 1024D Inkling 2 Mini (inter=3072, blk_sz=3, ar_reset_boundary=1, full_attn_every=6 offset=3 -> [L3,L9,L15] Full-32K on BlockAttnRes resets, SublayerScale(2.0,0.5), wsd_decay=0.78, All-18L Orthonormal DCT-II Split-Band FA3 near=64/freqs=32 with hyb 2-tile near Triton + _BOUNDS_CACHE trig caching + 8-rank self_check fallback, Boundary MSAR-12, Full-32K BoundaryLexMixV, <eos>-isolated Smear) + full-trajectory multi-window tiling (main_one_win=0, cool_one_win=0) + unstripped CopyTikTok BPE (sys_macro_strip_bpe=0) + exact sync-free FP32 ls_nonargs=0.06 + Sqrt-Repo JM head_bias (lr_scale=0.50) + 2-fold repo-disjoint J8 joint convex MAP (beta*, db*) calibration (val_sel_docs=32, 0.000s eval overhead) + pass-gated Post-UST 13-subset DSIR + AntiLoop extra/ curriculum (pass_start=0.85->1.15, p_a=0.22, p_b=0.20, cool=0.74, w_sys_pass2=0.0, stage3_double=0, target_train_wall=8340s in <=9000s default slot)."
+}
