@@ -71,6 +71,8 @@ CONFIG = dict(
     sconv_kernel_size=4,
     sconv_init_std=0.02,
     n_layers_per_attn_res_block=6,
+    full_attn_every=6,
+    full_attn_offset=5,
     mlp_gate_softcap=4.0,
     mlp_up_softcap=25.0,
     loop_start=0,
@@ -850,7 +852,9 @@ class Block(nn.Module):
         D, H, KV, hd, I = c["hidden"], c["heads"], c["kv_heads"], c["head_dim"], c["inter"]
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         self.layer_idx = layer_idx
-        self.is_sliding = ((layer_idx + 1) % 6 != 0)
+        full_every = max(1, int(c.get("full_attn_every", 6)))
+        full_off = int(c.get("full_attn_offset", full_every - 1)) % full_every
+        self.is_sliding = (layer_idx % full_every != full_off)
         self.is_loop_layer = (int(c["loop_num_passes"]) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
