@@ -1,0 +1,27 @@
+46211 original 208 half minus same arg BPB/wins, other BPT/wins -0.0072877 13 0.0544584 0
+46211 original 208 double minus same arg BPB/wins, other BPT/wins 0.0092643 2 -0.0346359 14
+46211 original 224 half minus same arg BPB/wins, other BPT/wins -0.0039073 12 0.0651363 0
+46211 original 224 double minus same arg BPB/wins, other BPT/wins 0.0101118 1 -0.0474085 14
+46211 original 256 half minus same arg BPB/wins, other BPT/wins -0.0053161 12 0.1263487 0
+46211 original 256 half minus constant_half arg BPB/wins, other BPT/wins 0.0208703 4 -0.1151779 14
+46211 transfer 208 half minus same arg BPB/wins, other BPT/wins -0.0045997 27 0.0700745 1
+46211 transfer 208 double minus same arg BPB/wins, other BPT/wins 0.0071998 4 -0.0431848 31
+46211 transfer 224 half minus same arg BPB/wins, other BPT/wins -0.0006814 20 0.0722018 0
+46211 transfer 224 double minus same arg BPB/wins, other BPT/wins 0.0054862 4 -0.0515141 32
+46211 half final transfer deletion range -0.004788865687084358 -0.0038259045786138944 reversals 0
+46211 transfer 256 half minus same arg BPB/wins, other BPT/wins -0.0043065 25 0.1413409 0
+46211 transfer 256 half minus constant_half arg BPB/wins, other BPT/wins -0.0050788 17 -0.1277587 32
+46212 original 208 half minus same arg BPB/wins, other BPT/wins 0.0009404 7 0.0650949 0
+46212 original 208 double minus same arg BPB/wins, other BPT/wins 0.0022191 6 -0.0576761 14
+46212 original 224 half minus same arg BPB/wins, other BPT/wins -0.0068215 14 0.1065014 0
+46212 original 224 double minus same arg BPB/wins, other BPT/wins 0.0058364 4 -0.0550241 14
+46212 original 256 half minus same arg BPB/wins, other BPT/wins -0.0049077 9 0.1388171 0
+46212 original 256 half minus constant_half arg BPB/wins, other BPT/wins -0.0059682 6 -0.1390461 14
+46212 transfer 208 half minus same arg BPB/wins, other BPT/wins 0.002207 14 0.0716254 0
+46212 transfer 208 double minus same arg BPB/wins, other BPT/wins 0.0015003 14 -0.0575266 32
+46212 transfer 224 half minus same arg BPB/wins, other BPT/wins -0.0022747 22 0.116447 0
+46212 transfer 224 double minus same arg BPB/wins, other BPT/wins 0.0013287 16 -0.0598496 32
+46212 half final transfer deletion range -0.0010414538821044573 0.00032085581769844047 reversals 2
+46212 transfer 256 half minus same arg BPB/wins, other BPT/wins -0.0003335 20 0.1406632 0
+46212 transfer 256 half minus constant_half arg BPB/wins, other BPT/wins -0.002214 16 -0.1518548 32
+Partial study: baseline and half complete through 256, double through 224 only; 552 archived control sums reproduced.
