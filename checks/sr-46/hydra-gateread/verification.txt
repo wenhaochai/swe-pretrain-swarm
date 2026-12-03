@@ -1,0 +1,1 @@
+Passed 768 full-distribution queries, ties, 120-logit gaps, exact point masses, prefix/row and chunk/pack invariance; max finite log-probability error 6.3602913e-06.
