@@ -304,6 +304,8 @@ class ShardedInklingMuonH:
             off += n
         emb_tot_n = sum(p.numel() for p in emb_group_params)
         self._adam_clip_slices = [self.adam_flat_buf[:emb_tot_n], self.adam_flat_buf[emb_tot_n:]]
+        hb = getattr(model, "head_bias", None)
+        self.head_bias_grad_buf = hb.grad if isinstance(hb, torch.nn.Parameter) else None
 
         n_all = sum(p.numel() for p in model.parameters())
         assert sum(p.numel() for p in self.muon_params + [self.head] + self.adam_params) == n_all, (

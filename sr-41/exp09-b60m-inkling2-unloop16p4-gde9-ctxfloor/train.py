@@ -95,9 +95,14 @@ def parse():
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--loop_ckpt", type=str, default="auto", choices=["auto", "split", "full", "none"])
     ap.add_argument("--use_smear", type=int, default=1)
-    ap.add_argument("--sublayer_scale", type=int, default=0)
+    ap.add_argument("--sublayer_scale", type=int, default=1)
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
+    ap.add_argument("--mlp_down_radius_scale", type=float, default=0.408248290463863)
+    ap.add_argument("--use_xsa_full", type=int, default=0)
+    ap.add_argument("--lexmix_mode", type=str, default="none", choices=["none", "all", "full"])
+    ap.add_argument("--lexmix_gate_dim", type=int, default=32)
+    ap.add_argument("--lexmix_gate_bias", type=float, default=-1.5)
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
     ap.add_argument("--use_pve6", type=int, default=0)
@@ -164,6 +169,8 @@ def parse():
     ap.add_argument("--extra_sys_scale", type=float, default=0.00)
     ap.add_argument("--head_marginal", type=str, default="args_only", choices=["none", "args_only", "loss_weighted"])
     ap.add_argument("--head_marginal_mass", type=float, default=8.0)
+    ap.add_argument("--head_marginal_lse0", type=int, default=0)
+    ap.add_argument("--head_marginal_learn", type=int, default=0)
     # Two-Phase Anti-Memorization Data Curriculum (`R1Safe-Quality`) + IBD-Mask
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--ctx_warmup", type=int, default=-1)
@@ -953,10 +960,16 @@ def main():
         "sublayer_scale": bool(args.sublayer_scale),
         "attn_scale_init": float(args.attn_scale_init),
         "mlp_scale_init": float(args.mlp_scale_init),
+        "mlp_down_radius_scale": float(args.mlp_down_radius_scale),
+        "use_xsa_full": bool(args.use_xsa_full),
+        "lexmix_mode": str(args.lexmix_mode),
+        "lexmix_gate_dim": int(args.lexmix_gate_dim),
+        "lexmix_gate_bias": float(args.lexmix_gate_bias),
         "indep_head": bool(args.indep_head),
         "emb_sqrtD": bool(args.emb_sqrtD),
         "use_pve6": bool(args.use_pve6),
         "use_head_bias": (str(args.head_marginal) != "none"),
+        "head_bias_learn": bool(args.head_marginal_learn) and (str(args.head_marginal) != "none"),
         "eps": 1e-6,
         "seq_len": int(args.seq_len),
     }
@@ -1011,7 +1024,8 @@ def main():
             alpha = hm_mass / float(V)
             probs = (counts + alpha) / (tot_c + hm_mass)
             bias = np.log(probs)
-            bias -= float(bias.mean())
+            if not bool(args.head_marginal_lse0):
+                bias -= float(bias.mean())
             return bias.astype(np.float32), tot_c, n_docs_used
 
         hb_np, hm_tot, hm_docs = _rank0_call_and_bcast(
@@ -1438,7 +1452,7 @@ def main():
                 ce_ws, opt.g_head_sh, head_works, args_stats_out,
                 conj_tgt, beta_conj_cur, True, float(args.z_loss_coeff), None, head_surf_owners,
                 inv_micro, (m_i > 0), (m_i == n_micro - 1),
-                tau_rows, float(args.floor_temp), model.head_bias,
+                tau_rows, float(args.floor_temp), model.head_bias, opt.head_bias_grad_buf,
             )
             loss_main_sum = loss_main_sum + loss_main_m.detach()
             anll_sum = anll_sum + args_stats_out[0]
