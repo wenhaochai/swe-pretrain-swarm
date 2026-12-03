@@ -1,0 +1,5 @@
+{
+  "treatment": "Replace the latter two learned trigram heads by two more bigram heads indexed with their original distinct multipliers and prime table sizes. Retain the first two heads, all parameter tensors and initialization, .002 projection rate, minibatches, masks and 256 updates. Check all four actual lookup rows against scalar bigram hashes, including segment breaks. This changes key reuse and collisions as well as lexical context.",
+  "primary": "Pooled whole-session argument BPB difference at update 256: orders (2,2) minus (2,3), both at full projection LR .002. Negative favors (2,2). All same 32 complete train-corpus sessions and both fixed seeds 46211/46212; no exclusions, tuning or substitutions.",
+  "secondary": "Other predictable non-EOS BPT and same-session first-argument crop BPB/BPT. Report seed results, pooled repository wins and descriptive paired repository percentile intervals (10000 common draws, RNG 46246). Require exact age-zero score parity, exposure, both whole-session seals and ordered shards. No dev reads, official dispatch, or H100 speed claim."
+}
