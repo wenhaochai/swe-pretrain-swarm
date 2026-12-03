@@ -9,6 +9,7 @@
 1. **Exact Zero-Padding `16L x 1024D` `4x4` Inkling Geometry (`model.py`, `train.py`)**:
    - Moves from `18L` (`3` full layers, `4` padded MuonH matrices) to `16L` (`4` full-32K layers `@ [3,7,11,15]` per `DIGEST_02.draft.md §8` >=4 global-copy-layer guardrail; `4x4` AttnRes blocks; `DenseVE-b4` on 8 layers `[0,3,4,7,8,11,12,15]`, Zhou et al., 2024, `arXiv:2410.17897`).
    - Every MuonH shape bucket (`(1024,1024):48`, `(256,1024):56`, `(16,1024):24`, `(1024,16):16`, `(3072,1024):32`, `(1024,3072):16`) is an exact multiple of 8 (`0.00%` padding), yielding ~11% faster step time for the `2.4h` horizon (`~17,000+` steps / `~4.5B+` tokens).
+   - Packs `(wq, wk, wv, wsink, wrel)` into 1 wide GEMM in `_sliding_attn_pre` (12/16 layers) and `(wq, wsink, wrel)` into 1 wide GEMM in `_full_attn_pre` (4/16 layers) with zero parameter, checkpoint, MuonH-shard, or Triton-kernel changes (verified forward parity `1.53e-5` FP32 BLAS associativity, autograd backward exact, `causal_check=True, max_diff=0.0`).
    - Disables `use_xsa_full` (`0/7` on GPU) and `z_loss_coeff=0.0` (`0/11` on GPU), and wraps all variable-length eval/calibration calls in `M.uncompiled_blocks()` to eliminate `torch.compile` recompilation stalls.
    - Keeps `ar_reset_boundary=True` after `exp15b` (`4x3`-seed OOS) proved `True` beats `False` by **`-7.56 mBPB`** (`2D_LP`) / **`-6.21 mBPB`** (`2D+idT`).
 

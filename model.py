@@ -695,21 +695,33 @@ def _sliding_attn_pre(
 ):
     N = q_in.shape[0]
     dt = q_in.dtype
-    q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
+    if q_in is k_in and q_in is v_in:
+        q_dim = H * hd
+        kv_dim = KV * hd
+        rel_dim = H * d_rel
+        w_cat = torch.cat((wq.to(dt), wk.to(dt), wv.to(dt), wsink.to(dt), wrel.to(dt)), dim=0)
+        q_raw_2d, k_raw, v_raw, sinks_dt, rel_raw_2d = F.linear(q_in, w_cat).split(
+            (q_dim, kv_dim, kv_dim, H, rel_dim), dim=-1
+        )
+        q_raw = q_raw_2d.reshape(N, H, hd)
+        sinks = sinks_dt.float()
+        rel_raw = rel_raw_2d.reshape(N, H, d_rel)
+    else:
+        q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
+        k_raw = F.linear(k_in, wk.to(dt))
+        v_raw = F.linear(v_in, wv.to(dt))
+        sinks = F.linear(q_in, wsink.to(dt)).float()
+        rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
     q = scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip)
 
-    k_raw = F.linear(k_in, wk.to(dt))
     k_conv = static_sconv(k_raw, k_sconv_w, same1, same2, same3).view(N, KV, hd)
     k = l2_clip(k_conv, qk_clip)
 
-    v_raw = F.linear(v_in, wv.to(dt))
     v_conv = static_sconv(v_raw, v_sconv_w, same1, same2, same3).view(N, KV, hd)
     if ve_add is not None:
         v_conv = v_conv.float() + ve_add
     v = unweighted_rms_norm_f32(v_conv, eps).to(dt)
 
-    sinks = F.linear(q_in, wsink.to(dt)).float()
-    rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
     rel_states = scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip)
     return q, k, v, rel_states, sinks
 
@@ -745,7 +757,11 @@ def _full_attn_pre(
     N = q_in.shape[0]
     dt = q_in.dtype
     ls = log_scale[:, None, None]
-    q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
+    q_dim = H * hd
+    rel_dim = H * d_rel
+    wq_cat = torch.cat((wq.to(dt), wsink.to(dt), wrel.to(dt)), dim=0)
+    q_raw_2d, sinks_dt, rel_raw_2d = F.linear(q_in, wq_cat).split((q_dim, H, rel_dim), dim=-1)
+    q_raw = q_raw_2d.reshape(N, H, hd)
     q = (scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip).float() * ls).to(dt)
 
     k_raw = F.linear(k_in, wk.to(dt))
@@ -758,8 +774,8 @@ def _full_attn_pre(
         v_conv = v_conv.float() + ve_add
     v = unweighted_rms_norm_f32(v_conv, eps).to(dt)
 
-    sinks = F.linear(q_in, wsink.to(dt)).float()
-    rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
+    sinks = sinks_dt.float()
+    rel_raw = rel_raw_2d.reshape(N, H, d_rel)
     rel_states = (scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip).float() * ls).to(dt)
     return q, k, v, rel_states, sinks
 
