@@ -1,0 +1,98 @@
+{
+  "status": "complete",
+  "sources": [
+    [
+      "a",
+      2
+    ],
+    [
+      "b1",
+      4
+    ],
+    [
+      "b3",
+      2
+    ],
+    [
+      "b4",
+      4
+    ]
+  ],
+  "docs_by_rank": {
+    "1": 24,
+    "6": 24
+  },
+  "category_counts": [
+    1069178,
+    96,
+    40970,
+    349059,
+    35425,
+    29158,
+    36204,
+    216084,
+    163306
+  ],
+  "positions": 1939480,
+  "category_sha256": "d48d952a01c141fe3d4986bdb7ee9b3ba24e106f83f727bd4568d1fc0dbab415",
+  "table_pointer_bytes": 262144,
+  "table_build_wall_s": 0.0009572060007485561,
+  "runs": [
+    {
+      "arm": "native",
+      "reverse": false,
+      "wall": 1.1925225000013597,
+      "cpu": 0.3541277369999998,
+      "positions": 1939480
+    },
+    {
+      "arm": "candidate",
+      "reverse": false,
+      "wall": 0.9152141259983182,
+      "cpu": 0.2726375489999997,
+      "positions": 1939480
+    },
+    {
+      "arm": "candidate",
+      "reverse": false,
+      "wall": 0.9875321379950037,
+      "cpu": 0.27542211100000014,
+      "positions": 1939480
+    },
+    {
+      "arm": "native",
+      "reverse": false,
+      "wall": 1.552764711996133,
+      "cpu": 0.35364278999999943,
+      "positions": 1939480
+    },
+    {
+      "arm": "native",
+      "reverse": true,
+      "wall": 1.156588149999152,
+      "cpu": 0.3571462030000001,
+      "positions": 1939480
+    },
+    {
+      "arm": "candidate",
+      "reverse": true,
+      "wall": 0.9083189880038844,
+      "cpu": 0.26949740700000024,
+      "positions": 1939480
+    },
+    {
+      "arm": "candidate",
+      "reverse": true,
+      "wall": 0.9810387640027329,
+      "cpu": 0.2742962379999998,
+      "positions": 1939480
+    },
+    {
+      "arm": "native",
+      "reverse": true,
+      "wall": 1.208422273004544,
+      "cpu": 0.3592407479999995,
+      "positions": 1939480
+    }
+  ]
+}
