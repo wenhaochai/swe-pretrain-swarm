@@ -1,0 +1,5 @@
+- Hypothesis: Paired 15m (`target_train_wall=790s`, `<=900s`) reference control of `/opt/start/data_ref` v2 (`12L x 1024D` faithful 1-pass Inkling 2 Mini, `433ms/step`) now running live as `job=1` per `DATA_TRACK.md` (`16:25 UTC`).
+- Last completed GPU job: `job=0` (`sr-17/exp10-b60m-inkling1p-rnpm-bayes`, `ok=True`, `dev_bpb_tool_args=0.192383`, `total_seconds=3556.08s`, `dev_access=0`).
+- Active GPU job (`job=1`): `sr-17/exp11-dataref-v2-ctrl15` (`/workspace/exp11_dataref_v2_ctrl15.tar.gz`, `sha256=c3f659b219198a70acbad103efd3e5cc118c4ec202b3aa2003966ef00df59811`, `state=running`).
+- Next experiment (`job=2`, `sr-17/exp12-dataref-v2-groupb-15m`): Off-critical-path multiprocess mmap `extra_stream.py` (`1x` shared node gunzip + 0 GIL contention) + fast parallel startup + `<tool_args>`-dense windowing & `sf=min(lo,256)` prefix fix.
+- Recovery: Poll `/.pumpkin/bin/sandboxctl status 1`; when `job=1` completes, record its paired 15m v2 baseline score and dispatch `exp12_dataref_v2_groupb_15m.tar.gz` as `job=2`.

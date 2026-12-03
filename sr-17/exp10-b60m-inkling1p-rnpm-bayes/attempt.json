@@ -6,9 +6,9 @@
   "job": 0,
   "submission_dir": "/workspace/exp10_b60m_inkling1p_rnpm_bayes",
   "submission_sha256": "8f3c7d30ef7c1f1af79d6c6fe7e4f110a105b577c54e8a468adf0313570cad79",
-  "status": "running",
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
+  "status": "completed",
+  "dev_bpb": 0.19821439706314006,
+  "dev_bpb_tool_args": 0.1923830484419758,
   "test_time_adaptation": false,
   "closest": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26, sr-67/exp08-inkling2-nexttf-60m@a072baa3, sr-17/exp09-b60m-deep24-extra-rnpm@e191e23a",
   "builds_on": [
@@ -16,6 +16,11 @@
     "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
     "sr-17/exp09-b60m-deep24-extra-rnpm@e191e23a"
   ],
-  "new": "[B][60m] 1-Pass 16Lx1024D Inkling 2 Mini (3:1 SWA-1024:Full-32K, block=4 AttnRes, SmearGate, SublayerScale, BoundaryMSAR12, Canon-D, DualSurface) + All-16L Orthonormal DCT-II Split-Band FA3 (near=64, freqs=32) + Norm-Preserving ShardedInklingMuonH (lr_cool_start=0.76) + Zero-Hardcoding (§1.2) Runtime /data/train/extra/ RNPM & Structural Transduction & cat=20 Empty-Args Mask + R1Safe-Quality + Best-of-3 Window Phase + Learnable ArgsLogOdds-LSE0 head_bias + CtxFloor + Post-Extra PEMA/Sphere-SWA/BEMA Sharded Tournament + 2-Fold Guarded 2D (1/tau*, delta_pmi*) Folded Readout Calibration.",
-  "notes": "Live 8xH100 job=0. Passed 5 local gates: Fourier-DCT-II SWA+Full fwd/bwd parity (<5e-5), 8-rank gloo DDP E2E ([0]*8, extra active, post_s=4.49s), Spec 8.2 isolated /tmp import (0.00e+00 causal/state diff), nanotb.score --stateless, pack.py + check_submission + §1.2 zero-hardcode scan."
+  "new": "[B][60m] 1-Pass 16Lx1024D Inkling 2 Mini (3:1 SWA-1024:Full-32K, block=4 AttnRes, SmearGate, SublayerScale, BoundaryMSAR12, Canon-D, DualSurface) + All-16L Orthonormal DCT-II Split-Band FA3 (near=64, freqs=32) + Norm-Preserving ShardedInklingMuonH (lr_cool_start=0.76) + Zero-Hardcoding (\u00a71.2) Runtime /data/train/extra/ RNPM & Structural Transduction & cat=20 Empty-Args Mask + R1Safe-Quality + Best-of-3 Window Phase + Learnable ArgsLogOdds-LSE0 head_bias + CtxFloor + Post-Extra PEMA/Sphere-SWA/BEMA Sharded Tournament + 2-Fold Guarded 2D (1/tau*, delta_pmi*) Folded Readout Calibration.",
+  "notes": "Completed cleanly (ok=True, dev_access=0, causal=True, stateless=True, roundtrip=True): dev_bpb_tool_args=0.192383, dev_bpb=0.198214, steps=5756, total_seconds=3556.08s (score=37.89s). Superseded by owner-released faithful Inkling 2 Mini data_ref v2 (0.14013 in 3553s); pivoted to Group B on data_ref v2.",
+  "dev_bpb_tool_call": 0.17104100506457542,
+  "dev_bpb_reply": 0.39604585992174574,
+  "train_wall_seconds": 3518.178753129905,
+  "score_seconds": 37.89181802049279,
+  "total_seconds": 3556.080278925365
 }
