@@ -1,0 +1,8 @@
+{"fixed_hidden": true, "n": 4095, "inference": false, "exact": 524160, "casts": [1, 0]}
+{"fixed_hidden": true, "n": 4095, "inference": true, "exact": 524160, "casts": [1, 0]}
+{"fixed_hidden": true, "n": 4096, "inference": false, "exact": 524288, "casts": [1, 0]}
+{"fixed_hidden": true, "n": 4096, "inference": true, "exact": 524288, "casts": [1, 0]}
+{"fixed_hidden": true, "n": 4097, "inference": false, "exact": 524416, "casts": [2, 0]}
+{"fixed_hidden": true, "n": 4097, "inference": true, "exact": 524416, "casts": [2, 0]}
+{"fixed_hidden": false, "inference": false, "window_lengths": [16, 13], "exact": 3712, "token_bits": 20}
+{"fixed_hidden": false, "inference": true, "window_lengths": [16, 13], "exact": 3712, "token_bits": 20}
