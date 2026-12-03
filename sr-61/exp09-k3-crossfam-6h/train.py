@@ -17,8 +17,15 @@ import tempfile
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _tmp_base = "/tmp" if (os.path.isdir("/tmp") and os.access("/tmp", os.W_OK)) else None
 _jit_root = tempfile.mkdtemp(prefix=f"nanotb_jit_{os.getuid()}_r{_local_rank_env}_", dir=_tmp_base)
+try:
+    os.chmod(_jit_root, 0o755)
+except OSError:
+    pass
+for _sub_d in ("triton", "inductor", "torch_ext"):
+    os.makedirs(os.path.join(_jit_root, _sub_d), exist_ok=True)
 atexit.register(shutil.rmtree, _jit_root, True)
 os.environ["TMPDIR"] = _jit_root
+tempfile.tempdir = _jit_root
 os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
 os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
@@ -81,7 +88,7 @@ DEFAULT_CROSSFAM_SPECS = [
         "layers": 24, "hidden": 1024, "mlp_dim": 2560, "heads": 16, "kv_heads": 16, "head_dim": 64,
         "rope_dim": 32, "gate_groups": 2, "window_schedule": [1024, 2048, 4096, -1], "rope_theta": 1000000.0,
         "logit_softcap": 0, "z_loss_weight": 2e-4,
-        "time_frac": 0.36, "seed_delta": 0,
+        "time_frac": 0.34, "seed_delta": 0,
     },
     {
         "name": "m1_mhgau_wide16_d1024",
@@ -92,15 +99,15 @@ DEFAULT_CROSSFAM_SPECS = [
         "time_frac": 0.32, "seed_delta": 1009,
     },
     {
-        "name": "m2_inkling_fourier_hydra_18l_d1024",
+        "name": "m2_inkling_fourier_hydra_wide12_d1536",
         "arch_family": "inkling_hydra",
-        "layers": 18, "hidden": 1024, "mlp_dim": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
-        "attn_res_block": 6, "loop_passes": 1, "loop_start": 6, "loop_end": 12,
-        "full_attn_mod": 3, "ar_reset_boundary": 1,
+        "layers": 12, "hidden": 1536, "mlp_dim": 4608, "heads": 24, "kv_heads": 4, "head_dim": 64,
+        "attn_res_block": 3, "loop_passes": 1, "loop_start": 3, "loop_end": 9,
+        "full_attn_mod": 3, "ar_reset_boundary": 0, "stage3_double_batch": 0,
         "fourier_rel_near": 64, "fourier_rel_freqs": 32,
         "logit_softcap": 0, "z_loss_weight": 2e-4,
         "hydra_primes": "16381,16411,32749,32771,24593,49157", "hydra_dim": 64, "use_hydra_canon": 0,
-        "time_frac": 0.32, "seed_delta": 2027,
+        "time_frac": 0.34, "seed_delta": 2027,
     },
 ]
 from source_bytes import PackedBytes
@@ -221,6 +228,7 @@ def parse():
     ap.add_argument("--tok_fit_max_mb", type=float, default=64.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
     ap.add_argument("--sys_macro_enable", type=int, default=1)
+    ap.add_argument("--sys_macro_strip_bpe", type=int, default=0)
     ap.add_argument("--retok_max_s", type=float, default=135.0)
     # 9-Category Transducer-Canonicalized Copy/Hindsight Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
     ap.add_argument("--w_args", type=float, default=1.00)
@@ -828,6 +836,7 @@ def fit_copy_tokenizer(
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
     sys_macro_enable: bool = True,
+    sys_macro_strip_bpe: bool = False,
     data_dir: str = "",
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
@@ -951,7 +960,11 @@ def fit_copy_tokenizer(
                     if len(sys_probe_texts) < 4:
                         sys_probe_texts.append(s_pre)
         # Also sample `<data_dir>/train/extra/*/sessions.jsonl.gz` (never lists `<data_dir>` root -> `dev_access == 0`)
-        extra_dir = os.path.join(data_dir, "train", "extra") if data_dir else ""
+        extra_dir = ""
+        if data_dir:
+            _ex_tr = os.path.join(data_dir, "train", "extra")
+            _ex_direct = os.path.join(data_dir, "extra")
+            extra_dir = _ex_tr if os.path.isdir(_ex_tr) else (_ex_direct if os.path.isdir(_ex_direct) else "")
         if extra_dir and os.path.isdir(extra_dir):
             import gzip
             try:
@@ -986,9 +999,10 @@ def fit_copy_tokenizer(
     chunks = []
     for s in texts:
         sc = s
-        for mb in macro_bodies:
-            if mb in sc:
-                sc = sc.replace(mb, "\n")
+        if sys_macro_strip_bpe:
+            for mb in macro_bodies:
+                if mb in sc:
+                    sc = sc.replace(mb, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -3023,6 +3037,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
             max_mb=args.tok_fit_max_mb,
             tc_frac=args.tok_fit_tc_frac,
             sys_macro_enable=bool(args.sys_macro_enable),
+            sys_macro_strip_bpe=bool(args.sys_macro_strip_bpe),
             data_dir=args.data,
         )
         ctok.save(os.path.join(args.out, "custom_tok.json"))
