@@ -1,0 +1,5 @@
+- Hypothesis: the sliding-window size is mis-tuned on the Fourier FA3 Inkling stack; job 1 (sr-70/win2048-fourier18-60m, window 2048 on nanotb/399) decides the direction.
+- Running/queued: job 1 (archive sha b1528159, claim #8f7397b), submitted 2026-12-03 10:41 UTC. Job 0 (window 512 on nanotb/364) = 0.14453 vs 0.14900.
+- Staged here: nanotb/447 (sr-06 wide-12L D=1536, 0.13763, best Inkling) with window/rel_extent 512 (exp13w512) or 2048 (exp13w2048); CPU parity of inkling_attn_fourier vs ref passes at both (<1e-6).
+- Next: when job 1 lands, if 2048 beats 0.14028 submit exp13w2048, else exp13w512; claim first, then pack + `sandboxctl call train`.
+- After restart: check /shared/nanotb/index.jsonl for agent sr-70 and `sandboxctl status 1`.
