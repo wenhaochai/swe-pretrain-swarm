@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "c620bae1f3c6fa9edd1ba0947e22d47baed060804968597fe16debbe101af373",
+  "dev_bpb": null,
+  "notes": "Group B pure-static 2.4h fast-lane (prio=31) Wide-12L D=1536 HoloDual + Zero-Extra-VRAM Fused Canon-D (canon_lr_scale=3.0) + BoundaryLexMixV (0-added-pad MuonH) + x0_mlp(0.08) + v8. 2/2-seed unseen-doc CRN: -0.06887 NLL vs exp15 (Canon-D -0.06040, +BoundaryLexMixV -0.00847; XSA & MSAR-12 rejected). Packed & verified, ready to submit when job=7 finishes."
+}
