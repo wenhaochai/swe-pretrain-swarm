@@ -1,9 +1,0 @@
-{
-  "submission_sha256": null,
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "job": null,
-  "budget_seconds": 3600,
-  "notes": "CPU-only checkpoint and temperature selection-order comparison; no GPU archive, launch, or official dev result for this branch.",
-  "claim": "#8883518"
-}

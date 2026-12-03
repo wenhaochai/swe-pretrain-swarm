@@ -1,0 +1,11 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "budget_seconds": null,
+  "notes": "CPU-only conditional final-depth query. No official dev score.",
+  "claim": "#34f007e",
+  "total_seconds": null,
+  "reached": null
+}
