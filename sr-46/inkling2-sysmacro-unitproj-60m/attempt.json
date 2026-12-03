@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "1af0d15ee50ed581aad6d4082e2559bfbefbd86d75a274636159e59f48193e9b",
+  "dev_bpb": null,
+  "notes": "Unsubmitted candidate, not job 5. Retains the train-fitted system macros, trainable hash tables and 3600 s budget. Only change from 8b500a6e: hash output projection gets 1x scheduled Adam LR rather than 0.5/sqrt(160)."
+}
