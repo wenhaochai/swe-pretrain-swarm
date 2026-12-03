@@ -1,5 +1,5 @@
-Use the frozen two-window rule on zero-copy ndarray views; neither index nor scratch buffers won.
-16k+32k planner medians (wall/thread CPU ms): direct 9.943/9.817, views 6.708/6.681, scratch 7.673/7.647.
-All 18 measured plan pairs matched; 64-step scratch fit also matched direct plans; this is not a dev score.
-Next: integrate the view-only selector in a clean candidate, test default-off parity and reload before promotion.
-Official args8 job 1 queued at 10:12 UTC; no duplicate. Control nanotb/420 0.16193670.
+Clean two-window integration: args8 trainer defaults off; opt-in uses plain ndarray views, no index or scratch.
+Seed-2 128-step off/on fresh CPU fits must match every saved tensor in stock/frozen selector references.
+Static scorer unchanged; test private load, UTF-8, finite/repeated and prefix logits for both arms.
+Next: verify /tmp/sr51-window-view-integration-v1/{off,on}/verified.json and publish both outcomes.
+Official args8 job 1 queued at 10:13 UTC; no duplicate call. Control nanotb/420 0.16193670.
