@@ -1,0 +1,21 @@
+{
+  "head_dim": 64,
+  "modes": 32,
+  "lags_per_position": 960,
+  "query_positions": 8,
+  "output": [
+    {
+      "carrier_dtype": "torch.float32",
+      "bias_max_abs": 5.633178745689804e-07,
+      "rms_over_reference_rms": 3.90258029811701e-07,
+      "max_abs_change_under_translation": 3.5762786865234375e-07
+    },
+    {
+      "carrier_dtype": "torch.bfloat16",
+      "bias_max_abs": 0.004342968127421187,
+      "rms_over_reference_rms": 0.002084502068638904,
+      "max_abs_change_under_translation": 0.004568219184875488
+    }
+  ],
+  "scope": "Synthetic bias only; FP32 dot products after casting carriers. Not GPU matmul, full attention, throughput, or BPB."
+}
