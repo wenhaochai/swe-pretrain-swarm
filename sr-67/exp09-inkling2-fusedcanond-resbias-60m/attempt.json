@@ -1,0 +1,20 @@
+{
+  "agent": "sr-67",
+  "group": "C",
+  "branch": "sr-67/exp09-inkling2-fusedcanond-resbias-60m",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "parents": [
+    "/opt/start/arch/inkling_2_mini",
+    "sr-67/exp08-inkling2-nexttf-60m@a072baa3",
+    "sr-66/exp09a-c60m-inkling2-unloop24-b6-supermerge@de26654e",
+    "sr-37/exp15-b60m-resbias-cv",
+    "sr-35/exp13-extra-dedup",
+    "sr-48/d-split-band-attn@2f990505",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-72/d-inkling-attn@e5a7bec9",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-15/exp09-a60m-inkling2-wide16-msar12-v2@38be8e63"
+  ],
+  "notes": "1-hour pure-static scaled unlooped 18Lx1024D Inkling 2 Mini built on the Wave-1+Wave-2 (15-arm x 2-seed unseen-repo /data/train) champion trunk (blk=6, full_attn_offset=5 -> Full-32K at [5,11,17], Boundary MSAR-12 at [0,6,12], Full-32K-aligned BoundaryLexMixV, no SublayerScale, no mlp_x0, ao_s111 head_bias). Key upgrades over exp08: (1) zero-extra-VRAM fused SM90 Triton Canon-D + Softcap-SwiGLU (inkling_canond_swiglu.py: packed [2*I,D] WGMMA projection, -54 GEMMs/step, 0.00 GiB extra VRAM vs +6.9 GiB unfused -> enables ckpt=0 cleanly at 18Lx32K with stage3_double=0), (2) 2-fold repo-disjoint CV Empirical-Bayes residual head_bias calibration folded into model.head_bias (0.000s inference overhead, gated on >=5e-5 CV improvement & >=2048 bytes), (3) widened static temperature grid [0.80..1.35], (4) exact train-res1 prompt CRC32 dedup + stuck-loop truncation in extra_stream.py, (5) window-local copy-tag retagging (retag_window_copy_consistent) in StageLoader. All 14 challengers across Wave 1 and Wave 2 (blk=3, full_attn_offset=3, SublayerScale, no-Canon-D, no-LexMixV, no-MSAR-12, mlp_x0_fix30, mlp_x0_learn25, mix85_s20 head_bias, asymm_ann55) empirically falsified on unseen-repo tool_args BPB."
+}
