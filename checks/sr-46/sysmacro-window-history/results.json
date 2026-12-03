@@ -1,0 +1,264 @@
+{
+  "plan_sha": "5144218b2f641f08e2c93c06b438091712f0bf1205fe2e0985f461f0b5d0d653",
+  "sources": {
+    "/workspace/inkling2-hydra-sysmacro46/model.py": "25d4b3827fa76a84f7cf058d46d240b304cb84697c2d18ddf9883f0550155b52",
+    "/workspace/inkling2-hydra-sysmacro46/source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+    "/workspace/inkling2-hydra-sysmacro46/train.py": "dfae342ea69d811681cb93fec8519a9372fd8853a32800e4cc1c76bc1ee7011f",
+    "/task/nanotb/bpb.py": "59a3976ed22f5df8839bb932986cf31724342754b158f6a76f1bca0679fb6c10",
+    "/task/nanotb/score.py": "818a91e8cc39be1da9935b0c72911442623cc14e46e7c56ead5b69ca885c0409",
+    "/task/nanotb/appl.py": "bdc41c3ef1f3c24884cea07de78ab176fcc408fbcbaf03c3aef26c05eb9c84b3"
+  },
+  "stage": "complete",
+  "elapsed_seconds": 39.521,
+  "tokenizer": {
+    "vocab_padded": 14592,
+    "pieces": 14559,
+    "specials": 12,
+    "macros": 1,
+    "eos": 14560,
+    "ordered_piece_digest": "f7a2e3aeed7fceee4d406e2e0377cad22d38c60311da037324cc591a5a484e1b"
+  },
+  "docs": [
+    {
+      "before": {
+        "tokens": 15062,
+        "windows": 1,
+        "forward_positions": 15062
+      },
+      "after": {
+        "tokens": 13043,
+        "windows": 1,
+        "forward_positions": 13043
+      },
+      "matched": true,
+      "arg_bytes": 3816,
+      "arg_targets": 1134,
+      "earlier": 0,
+      "same": 1134,
+      "later": 0,
+      "history_gained": 0,
+      "history_lost": 0
+    },
+    {
+      "before": {
+        "tokens": 15421,
+        "windows": 1,
+        "forward_positions": 15421
+      },
+      "after": {
+        "tokens": 13402,
+        "windows": 1,
+        "forward_positions": 13402
+      },
+      "matched": true,
+      "arg_bytes": 5672,
+      "arg_targets": 1640,
+      "earlier": 0,
+      "same": 1640,
+      "later": 0,
+      "history_gained": 0,
+      "history_lost": 0
+    },
+    {
+      "before": {
+        "tokens": 65604,
+        "windows": 4,
+        "forward_positions": 114756
+      },
+      "after": {
+        "tokens": 63585,
+        "windows": 3,
+        "forward_positions": 96353
+      },
+      "matched": true,
+      "arg_bytes": 27587,
+      "arg_targets": 7410,
+      "earlier": 981,
+      "same": 1881,
+      "later": 4548,
+      "history_gained": 15852633,
+      "history_lost": 9182412
+    },
+    {
+      "before": {
+        "tokens": 11254,
+        "windows": 1,
+        "forward_positions": 11254
+      },
+      "after": {
+        "tokens": 9235,
+        "windows": 1,
+        "forward_positions": 9235
+      },
+      "matched": true,
+      "arg_bytes": 3709,
+      "arg_targets": 1089,
+      "earlier": 0,
+      "same": 1089,
+      "later": 0,
+      "history_gained": 0,
+      "history_lost": 0
+    },
+    {
+      "before": {
+        "tokens": 28149,
+        "windows": 1,
+        "forward_positions": 28149
+      },
+      "after": {
+        "tokens": 26130,
+        "windows": 1,
+        "forward_positions": 26130
+      },
+      "matched": true,
+      "arg_bytes": 7226,
+      "arg_targets": 2320,
+      "earlier": 0,
+      "same": 2320,
+      "later": 0,
+      "history_gained": 0,
+      "history_lost": 0
+    },
+    {
+      "before": {
+        "tokens": 62916,
+        "windows": 3,
+        "forward_positions": 95684
+      },
+      "after": {
+        "tokens": 60897,
+        "windows": 3,
+        "forward_positions": 93665
+      },
+      "matched": true,
+      "arg_bytes": 26955,
+      "arg_targets": 7672,
+      "earlier": 379,
+      "same": 2757,
+      "later": 4536,
+      "history_gained": 6209536,
+      "history_lost": 9158184
+    },
+    {
+      "before": {
+        "tokens": 52395,
+        "windows": 3,
+        "forward_positions": 85163
+      },
+      "after": {
+        "tokens": 50376,
+        "windows": 3,
+        "forward_positions": 83144
+      },
+      "matched": true,
+      "arg_bytes": 12253,
+      "arg_targets": 3913,
+      "earlier": 411,
+      "same": 1328,
+      "later": 2174,
+      "history_gained": 6073611,
+      "history_lost": 4389306
+    },
+    {
+      "before": {
+        "tokens": 47468,
+        "windows": 2,
+        "forward_positions": 63852
+      },
+      "after": {
+        "tokens": 45449,
+        "windows": 2,
+        "forward_positions": 61833
+      },
+      "matched": true,
+      "arg_bytes": 7642,
+      "arg_targets": 2402,
+      "earlier": 123,
+      "same": 894,
+      "later": 1385,
+      "history_gained": 2015232,
+      "history_lost": 2796315
+    },
+    {
+      "before": {
+        "tokens": 22441,
+        "windows": 1,
+        "forward_positions": 22441
+      },
+      "after": {
+        "tokens": 20422,
+        "windows": 1,
+        "forward_positions": 20422
+      },
+      "matched": true,
+      "arg_bytes": 8270,
+      "arg_targets": 2139,
+      "earlier": 0,
+      "same": 2139,
+      "later": 0,
+      "history_gained": 0,
+      "history_lost": 0
+    },
+    {
+      "before": {
+        "tokens": 12701,
+        "windows": 1,
+        "forward_positions": 12701
+      },
+      "after": {
+        "tokens": 10682,
+        "windows": 1,
+        "forward_positions": 10682
+      },
+      "matched": true,
+      "arg_bytes": 4868,
+      "arg_targets": 1300,
+      "earlier": 0,
+      "same": 1300,
+      "later": 0,
+      "history_gained": 0,
+      "history_lost": 0
+    },
+    {
+      "before": {
+        "tokens": 18409,
+        "windows": 1,
+        "forward_positions": 18409
+      },
+      "after": {
+        "tokens": 16390,
+        "windows": 1,
+        "forward_positions": 16390
+      },
+      "matched": true,
+      "arg_bytes": 6665,
+      "arg_targets": 2191,
+      "earlier": 0,
+      "same": 2191,
+      "later": 0,
+      "history_gained": 0,
+      "history_lost": 0
+    },
+    {
+      "before": {
+        "tokens": 103589,
+        "windows": 6,
+        "forward_positions": 185509
+      },
+      "after": {
+        "tokens": 101570,
+        "windows": 6,
+        "forward_positions": 183490
+      },
+      "matched": true,
+      "arg_bytes": 20280,
+      "arg_targets": 6590,
+      "earlier": 432,
+      "same": 949,
+      "later": 5209,
+      "history_gained": 6456036,
+      "history_lost": 10516971
+    }
+  ],
+  "script_sha256": "c41f378c50205ebed09992f7053c0b9638d02ef86cb00b77d7f25e50221a5a7b"
+}
