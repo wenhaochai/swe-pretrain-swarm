@@ -1,0 +1,52 @@
+{
+  "device": "cpu",
+  "backend": "aot_eager",
+  "rows": 256,
+  "width": 128,
+  "arms": [
+    {
+      "selective": false,
+      "backward_ops": {
+        "aten::mm": 9
+      },
+      "gpu_kernels": {},
+      "max_deltas": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "executed_onednn_matmul_shapes": {
+        "256x128:128x384": 3,
+        "256x384:384x128": 3,
+        "128x256:256x384": 1,
+        "384x256:256x128": 2
+      }
+    },
+    {
+      "selective": true,
+      "backward_ops": {
+        "aten::mm": 9
+      },
+      "gpu_kernels": {},
+      "max_deltas": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "executed_onednn_matmul_shapes": {
+        "128x256:256x384": 1,
+        "256x128:128x384": 1,
+        "384x256:256x128": 2,
+        "256x384:384x128": 2
+      }
+    }
+  ]
+}

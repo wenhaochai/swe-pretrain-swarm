@@ -1,0 +1,40 @@
+{
+  "device": "cpu",
+  "backend": "aot_eager",
+  "rows": 64,
+  "width": 32,
+  "arms": [
+    {
+      "selective": false,
+      "backward_ops": {
+        "aten::mm": 9
+      },
+      "gpu_kernels": {},
+      "max_deltas": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "selective": true,
+      "backward_ops": {
+        "aten::mm": 9
+      },
+      "gpu_kernels": {},
+      "max_deltas": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ]
+}
