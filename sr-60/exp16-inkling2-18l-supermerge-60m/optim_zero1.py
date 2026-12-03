@@ -1108,17 +1108,30 @@ class ShardedInklingMuonH:
         hydra_emb_list = [e.weight for e in hydra_mod.tables] if hydra_mod is not None else []
         hydra_proj_list = [hydra_mod.proj.weight] if hydra_mod is not None else []
         self.emb_params = [model.embed.weight] + ve_embeds_list + hydra_emb_list
-        self.non_2d = [p for p in model.parameters() if p.ndim != 2] + ve_gates_list + hydra_proj_list
+        canon_fast = [
+            p for n, p in model.named_parameters()
+            if p.ndim != 2 and (n.endswith(".mlp_gate_canon") or n.endswith(".mlp_up_canon"))
+        ]
+        canon_fast_ids = {id(p) for p in canon_fast}
+        other_non_2d = [
+            p for p in model.parameters()
+            if p.ndim != 2 and id(p) not in canon_fast_ids
+        ] + ve_gates_list + hydra_proj_list
+        self.non_2d = other_non_2d + canon_fast
 
         if self.emb_wd > 0.0:
             self._adam_groups_spec = [
                 {"params": self.emb_params, "lr": 0.0, "lr_scale": 1.0, "weight_decay": self.emb_wd, "base_wd": self.emb_wd},
-                {"params": self.non_2d, "lr": 0.0, "lr_scale": 1.0, "weight_decay": 0.0, "base_wd": 0.0},
+                {"params": other_non_2d, "lr": 0.0, "lr_scale": 1.0, "weight_decay": 0.0, "base_wd": 0.0},
             ]
         else:
             self._adam_groups_spec = [
-                {"params": self.emb_params + self.non_2d, "lr": 0.0, "lr_scale": 1.0, "weight_decay": 0.0, "base_wd": 0.0},
+                {"params": self.emb_params + other_non_2d, "lr": 0.0, "lr_scale": 1.0, "weight_decay": 0.0, "base_wd": 0.0},
             ]
+        if canon_fast:
+            self._adam_groups_spec.append(
+                {"params": canon_fast, "lr": 0.0, "lr_scale": 3.0, "weight_decay": 0.0, "base_wd": 0.0}
+            )
 
         self.adam_params = self.emb_params + self.non_2d
         self.adam_flat_numel = sum(p.numel() for p in self.adam_params)

@@ -1,5 +1,5 @@
-Hypothesis: 1-pass 18L Inkling 2 Mini + All-18L DCT-II Fourier-FA3 (near=64, freqs=32, @inference_mode(False) oracle) + XSA-full + Boundary MSAR-12 + Canon-D + ArgsLogOdds-LSE0 + Cause N2 JIT isolation beats 0.14028 in 60m.
-Last submitted job: job #4 (exp15 6h cross-family K=3, /shared/long_run/sr-60 active) still queued; exp16 v3.2 tarball ready (sha256 f31621cf3fe2c0d4).
-Expected result: exp15 6h ~0.125-0.130; exp16 v3.2 60m <=0.136 on H100.
-Next step: monitor job #4; once complete, log exp15 result and launch exp17 v3.2 (6h pure Inkling K=3, sha256 b31dfede) or exp16 v3.2 (60m).
-Safety: zero /data/dev reads, test_time_adaptation=false, check_submission PASS, 0 policy grep matches, Cause N2 + inference_mode(False) verified.
+1. Hypothesis: Pure-Inkling 18L x 1024D supermerge v4.0 (All-18L DCT-II Fourier-FA3 + BlockAttnRes-6 + Boundary-MSAR + Fused Canon-D w/ lr_scale=3.0 + XSA-Full + Smear + BoundaryLexMixV + HydraLexicalMemory) pushes 60m Inkling well past 0.13787.
+2. Status: Staged & verified at /workspace/exp16_inkling2_18l_supermerge_60m.tar.gz (174,904 B, sha256 08b79ee2..., budget.json={"test_time_adaptation":false}); waiting on queued job #4 (exp15 6h).
+3. Verification: py_compile, 0 policy grep matches, isolated spec_from_file_location model.py import, @torch.inference_mode(False) guard, real ShardedInklingMuonH.step() canon_lr=3x check, and nanotb.judge.check_submission PASS.
+4. Builds-on: sr-60/exp16-inkling2-18l-supermerge-60m@ce6ee990 + sr-10/exp07-wide12-d1280-b6-canond-60m (Canon-D lr_scale=3.0).
+5. Next step: Poll job #4; launch exp17 v4.0 (6h K=3 pure-Inkling) or exp16 v4.0 (60m fast-lane after removing /shared/long_run/sr-60) immediately upon job #4 completion.

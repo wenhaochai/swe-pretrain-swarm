@@ -6,7 +6,7 @@
   "status": "staged_verified_v3_fourier_fa3",
   "job": null,
   "submission_tar": "/workspace/exp16_inkling2_18l_supermerge_60m.tar.gz",
-  "submission_sha256": "dfc9ddce3dbd92804e1ffef201ea8f264fda5ae6ec6033bb031b55b008db0cf9",
+  "submission_sha256": "08b79ee2097fec4d962e7ac5a564b30afaf4bd1003e897d9c0130cad630caff7",
   "budget": {
     "test_time_adaptation": false
   },
@@ -89,5 +89,6 @@
     "near_win": 64,
     "nfreq": 32,
     "gqa4_5_parity_max_err": 1.01e-06
-  }
+  },
+  "notes": "[C][60m][merge] Pure-Inkling 2 Mini 1-pass 18L x 1024D supermerge v4.0: All-18L DCT-II Fourier-FA3 (near=64, freqs=32, @torch.inference_mode(False)) + 5:1-macro BlockAttnRes(6) + Boundary-MSAR + Fused zero-VRAM Canon-D (lr_scale=3.0) + Softcap-SwiGLU + XSA-Full + Smear + BoundaryLexMixV + HydraLexicalMemory + wsd_decay=0.78 + Power-EMA + Cause N2 /tmp JIT isolation."
 }
