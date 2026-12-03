@@ -16,13 +16,14 @@ p=argparse.ArgumentParser();p.add_argument('--code',type=Path,required=True);p.a
 interaction.add_argument('--head-width-interaction', action='store_true', help='four arms in order: wide aligned, wide independent, narrow aligned, narrow independent')
 interaction.add_argument('--group-width-interaction', action='store_true', help='four arms in order: D128 block 3, D128 block 6, D112 block 3, D112 block 6')
 interaction.add_argument('--uniform-final-readout', action='store_true', help='two arms: block 3, block 6; compare native versus uniform final depth readout')
+interaction.add_argument('--argument-weight-interaction', action='store_true', help='(synth,copy) in order: (1.24,.96), (1.24,1), (1,.96), (1,1)')
 a=p.parse_args()
 if a.uniform_final_readout:
     assert len(a.arms)==2
     configs=[json.loads((arm/'config.json').read_text())['model'] for arm in a.arms]
     assert [(m['hidden'],m['n_layers_per_attn_res_block']) for m in configs]==[(128,3),(128,6)]
     a.arms=a.arms*2
-assert not (a.head_width_interaction or a.group_width_interaction) or len(a.arms)==4
+assert not (a.head_width_interaction or a.group_width_interaction or a.argument_weight_interaction) or len(a.arms)==4
 if a.group_width_interaction:
     configs=[json.loads((arm/'config.json').read_text())['model'] for arm in a.arms]
     assert [(m['hidden'],m['n_layers_per_attn_res_block']) for m in configs] == [(128,3),(128,6),(112,3),(112,6)]
@@ -133,6 +134,9 @@ if a.uniform_final_readout:
     effects=[('native_group_gap',native),('uniform_group_gap',uniform),('change_in_group_gap',uniform-native),
              ('uniform_cost_block3',bt[:,2]-bt[:,0]),('uniform_cost_block6',bt[:,3]-bt[:,1])]
     o['readouts']=['native','native','uniform','uniform']
+elif a.argument_weight_interaction:
+    premium=bt[:,1]-bt[:,0]; flat=bt[:,3]-bt[:,2]
+    effects=[('copy_at_1p24',premium),('copy_at_1',flat),('premium_minus_flat',premium-flat)]
 elif a.head_width_interaction or a.group_width_interaction:
     wide=bt[:,1]-bt[:,0]; narrow=bt[:,3]-bt[:,2]
     effects=([('head_wide',wide),('head_narrow',narrow),('head_narrow_minus_wide',narrow-wide)] if a.head_width_interaction else
