@@ -1,1 +1,130 @@
-{"claim":"8b0676d","status":"prepared","seeds":[307,431],"official":false}
+{
+  "claim": "8b0676d",
+  "status": "failed_replication_gate",
+  "seeds": [
+    307,
+    431
+  ],
+  "official": false,
+  "rows": [
+    {
+      "seed": 307,
+      "arm": "stock",
+      "bpb": 3.1189833990621603,
+      "extra": 75,
+      "changed": 0,
+      "pairs": 64,
+      "train_args": [
+        23386,
+        60611
+      ],
+      "eval_args": [
+        7165,
+        17363
+      ],
+      "eval_repos": 32
+    },
+    {
+      "seed": 307,
+      "arm": "alternate",
+      "bpb": 3.097950630108067,
+      "extra": 75,
+      "changed": 75,
+      "pairs": 64,
+      "train_args": [
+        23578,
+        61007
+      ],
+      "eval_args": [
+        7165,
+        17363
+      ],
+      "eval_repos": 32
+    },
+    {
+      "seed": 307,
+      "arm": "sibling",
+      "bpb": 3.089707172465354,
+      "extra": 75,
+      "changed": 75,
+      "pairs": 64,
+      "train_args": [
+        23445,
+        60921
+      ],
+      "eval_args": [
+        7165,
+        17363
+      ],
+      "eval_repos": 32
+    },
+    {
+      "seed": 431,
+      "arm": "stock",
+      "bpb": 3.128778620851844,
+      "extra": 35,
+      "changed": 0,
+      "pairs": 64,
+      "train_args": [
+        23366,
+        59558
+      ],
+      "eval_args": [
+        7165,
+        17363
+      ],
+      "eval_repos": 32
+    },
+    {
+      "seed": 431,
+      "arm": "alternate",
+      "bpb": 3.115313565249475,
+      "extra": 35,
+      "changed": 35,
+      "pairs": 64,
+      "train_args": [
+        23119,
+        58993
+      ],
+      "eval_args": [
+        7165,
+        17363
+      ],
+      "eval_repos": 32
+    },
+    {
+      "seed": 431,
+      "arm": "sibling",
+      "bpb": 3.100452909511064,
+      "extra": 35,
+      "changed": 35,
+      "pairs": 64,
+      "train_args": [
+        23229,
+        59330
+      ],
+      "eval_args": [
+        7165,
+        17363
+      ],
+      "eval_repos": 32
+    }
+  ],
+  "comparisons": {
+    "alternate_minus_sibling": {
+      "deltas": [
+        0.008243457642712837,
+        0.014860655738410777
+      ],
+      "mean": 0.011552056690561807
+    },
+    "alternate_minus_stock": {
+      "deltas": [
+        -0.02103276895409323,
+        -0.013465055602369436
+      ],
+      "mean": -0.017248912278231332
+    }
+  },
+  "recovery": "Initial launcher stopped by background time limit after four completed arms. Reran only remaining two independent seed-431 arms with identical fixture and plans."
+}
