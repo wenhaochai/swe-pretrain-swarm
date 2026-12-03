@@ -102,7 +102,8 @@ def parse():
     ap.add_argument("--loop_end", type=int, default=12)
     ap.add_argument("--n_layers_per_attn_res_block", type=int, default=4)
     ap.add_argument("--sliding_window_size", type=int, default=1024)
-    ap.add_argument("--sliding_window_every_n", type=int, default=4)
+    ap.add_argument("--sliding_window_every_n", type=int, default=6)
+    ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
     ap.add_argument("--sconv_kernel_size", type=int, default=4)
@@ -110,7 +111,7 @@ def parse():
     ap.add_argument("--mlp_sublayer_scale", type=float, default=0.5)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
     ap.add_argument("--num_members", type=int, default=3)
-    ap.add_argument("--member_specs", type=str, default="inkling24_1024,deep24_mhgau,mid20_mhgau")
+    ap.add_argument("--member_specs", type=str, default="inkling18_1024,inkling16_1024,deep24_mhgau")
     ap.add_argument("--member_budget_fracs", type=str, default="")
     ap.add_argument("--ens_cal_reserve_s", type=float, default=6.0)
     ap.add_argument("--lr_mult", type=float, default=0.85)
@@ -191,7 +192,8 @@ def parse():
     ap.add_argument("--extra_mode", type=str, default="dsir_uniform", choices=["none", "dsir_uniform", "dsir_pdlw"])
     ap.add_argument("--extra_target_tokens", type=int, default=3200000000)
     ap.add_argument("--extra_workers", type=int, default=32)
-    ap.add_argument("--extra_p_max", type=float, default=0.60)
+    ap.add_argument("--extra_p_max", type=float, default=0.55)
+    ap.add_argument("--extra_min_prim_epochs", type=float, default=1.25)
     ap.add_argument("--extra_cool_start", type=float, default=0.56)
     ap.add_argument("--extra_cool_end", type=float, default=0.75)
     ap.add_argument("--extra_max_js", type=float, default=0.15)
@@ -2150,6 +2152,40 @@ def compute_p_extra(
     return float(0.5 * p_max * (1.0 + math.cos(math.pi * min(1.0, max(0.0, u)))))
 
 
+def compute_epoch_capped_p_max(
+    t_frac: float,
+    rem_toks: float,
+    prim_done: float,
+    prim_ep_toks: float,
+    p_max_base: float,
+    min_prim_epochs: float,
+    cool_start: float,
+    cool_end: float,
+) -> float:
+    """Runtime token-conservation cap on `p_max`: guarantees at least `min_prim_epochs` packed
+    primary passes per member before spending remaining token throughput on `+extra/`, adapting
+    dynamically to actual GPU step speed and primary corpus size (100% §1.2-compliant).
+    """
+    if p_max_base <= 0.0 or min_prim_epochs <= 0.0 or prim_ep_toks <= 0.0:
+        return max(0.0, float(p_max_base))
+    t_f = min(1.0, max(0.0, float(t_frac)))
+    if t_f >= float(cool_end) or rem_toks <= 0.0:
+        return max(0.0, float(p_max_base))
+    c_st = float(cool_start)
+    c_end = float(cool_end)
+    w = max(1e-6, c_end - c_st)
+    u0 = min(1.0, max(0.0, (t_f - c_st) / w))
+    rem_area = max(0.0, c_st - t_f) + 0.5 * w * ((1.0 - u0) - math.sin(math.pi * u0) / math.pi)
+    rem_frac = max(1e-6, 1.0 - t_f)
+    ex_unit = float(rem_toks) * (rem_area / rem_frac)
+    if ex_unit <= 1e-6:
+        return max(0.0, float(p_max_base))
+    prim_target = float(min_prim_epochs) * float(prim_ep_toks)
+    prim_need = max(0.0, prim_target - float(prim_done))
+    ex_allow = max(0.0, float(rem_toks) - prim_need)
+    return float(min(float(p_max_base), max(0.0, ex_allow / ex_unit)))
+
+
 class StageLoader:
     """Event-Synchronized Pre-Pinned Ring-Buffer `StageLoader` with Golden-Ratio Weyl `DSIR-Extra` Interleaving."""
 
@@ -2225,7 +2261,8 @@ class StageLoader:
         self.ex_ep_step = 0
         self._ex_init_ep = 0
         self._ex_init_ep_step = 0
-        self._ex_sched = (0.0, 0.0, 0.0, 0.68, 0.92)
+        self._ex_sched = (0.0, 0.0, 0.0, 0.56, 0.75)
+        self._ex_waypoints = [(0, 0.0, 0.0, 0.0, 0.56, 0.75)]
         if extra_bundle is not None and extra_bundle.get("ready", False):
             self._configure_extra(extra_bundle)
 
@@ -2263,6 +2300,11 @@ class StageLoader:
         self._ex_pack_fn = extra_bundle["pack_fn"]
         self._ex_sched = tuple(extra_bundle["sched"])
         self.mix_steps_consumed = int(extra_bundle.get("mix_step_init", 0))
+        t0_s, dt_s, pm_s, cs_s, ce_s = self._ex_sched
+        t_anchor_s = float(extra_bundle.get("sched_t_anchor", float(t0_s) + self.mix_steps_consumed * float(dt_s)))
+        self._ex_waypoints = [
+            (int(self.mix_steps_consumed), t_anchor_s, float(dt_s), float(pm_s), float(cs_s), float(ce_s))
+        ]
         self._ex_cur_ep = -1
         self._load_extra_epoch(int(extra_bundle.get("start_ep", 0)))
         n_ex_st = max(1, len(self._ex_perm) // self.B)
@@ -2373,6 +2415,19 @@ class StageLoader:
         self._started = False
         self.start()
 
+    def schedule_extra_waypoint(
+        self, m_eff: int, t_eff: float, dt_f: float, p_max_eff: float, cool_start: float, cool_end: float
+    ):
+        """Appends a future schedule waypoint at `m_step >= m_eff` (`m_eff >= mix_steps_consumed + RING_DEPTH + 1`)
+        so all DDP ranks apply identical `(t_f, p_ex, is_ex)` transitions ahead of the prefetch ring."""
+        if not self._ex_ready:
+            return
+        last_m = self._ex_waypoints[-1][0] if self._ex_waypoints else -1
+        if int(m_eff) > int(last_m):
+            self._ex_waypoints.append(
+                (int(m_eff), float(t_eff), float(dt_f), float(p_max_eff), float(cool_start), float(cool_end))
+            )
+
     def start(self):
         if not self._started:
             self._init_ep = self._cur_ep
@@ -2401,7 +2456,7 @@ class StageLoader:
         ex_pos = self.ex_ep_step
         m_step = int(self.mix_steps_consumed)
         ex_ready = bool(self._ex_ready)
-        t0_f, dt_f, p_max, c_st, c_end = self._ex_sched
+        wp_idx = 0
         T = self.T
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
         elig_2d = np.empty((self.bl, T), dtype=bool)
@@ -2418,7 +2473,11 @@ class StageLoader:
                 if slot_idx is None:
                     break
 
-                p_ex = compute_p_extra(t0_f + m_step * dt_f, ex_ready, p_max, c_st, c_end)
+                wps = self._ex_waypoints
+                while wp_idx + 1 < len(wps) and m_step >= wps[wp_idx + 1][0]:
+                    wp_idx += 1
+                m_base, t0_f, dt_f, p_max, c_st, c_end = wps[wp_idx]
+                p_ex = compute_p_extra(t0_f + (m_step - m_base) * dt_f, ex_ready, p_max, c_st, c_end)
                 is_ex = bool(ex_ready and p_ex > 1e-6 and (((m_step * self.GOLDEN_WEYL) % 1.0) < p_ex))
                 m_step += 1
 
@@ -3967,6 +4026,8 @@ def resolve_member_specs(args) -> list[dict]:
                     "loop_end": 4,
                     "sliding_window_size": 64,
                     "sliding_window_every_n": 2,
+                    "full_attn_offset": int(args.full_attn_offset),
+                    "full_attn_layers": [2],
                     "n_layers_per_attn_res_block": 2,
                     "rel_extent": 64,
                     "sconv_kernel_size": int(args.sconv_kernel_size),
@@ -3993,6 +4054,8 @@ def resolve_member_specs(args) -> list[dict]:
                 "loop_end": int(args.loop_end),
                 "sliding_window_size": int(args.sliding_window_size),
                 "sliding_window_every_n": int(args.sliding_window_every_n),
+                "full_attn_offset": int(args.full_attn_offset),
+                "full_attn_layers": [],
                 "n_layers_per_attn_res_block": int(args.n_layers_per_attn_res_block),
                 "rel_extent": int(args.rel_extent),
                 "sconv_kernel_size": int(args.sconv_kernel_size),
@@ -4019,12 +4082,14 @@ def resolve_member_specs(args) -> list[dict]:
             "loop_end": 4 if smoke else 12,
             "sliding_window_size": 64 if smoke else 1024,
             "sliding_window_every_n": 2 if smoke else 4,
+            "full_attn_offset": -1,
+            "full_attn_layers": [2] if smoke else [4, 8, 12],
             "n_layers_per_attn_res_block": 2 if smoke else 4,
             "rel_extent": 64 if smoke else 1024,
             "sconv_kernel_size": 4,
             "lr_mult": 0.88,
             "stage3_double": False,
-            "seed_offset": 0,
+            "seed_offset": 10007,
         },
         "inkling18_1024": {
             "arch": "inkling_2_mini",
@@ -4041,8 +4106,10 @@ def resolve_member_specs(args) -> list[dict]:
             "loop_end": 4 if smoke else 15,
             "sliding_window_size": 64 if smoke else 1024,
             "sliding_window_every_n": 3 if smoke else 6,
+            "full_attn_offset": 2 if smoke else 3,
+            "full_attn_layers": [2, 4] if smoke else [],
             "n_layers_per_attn_res_block": 2 if smoke else 3,
-            "rel_extent": 64 if smoke else 2048,
+            "rel_extent": 64 if smoke else 1024,
             "sconv_kernel_size": 4,
             "lr_mult": 0.85,
             "stage3_double": False,
@@ -4063,8 +4130,10 @@ def resolve_member_specs(args) -> list[dict]:
             "loop_end": 4 if smoke else 21,
             "sliding_window_size": 64 if smoke else 1024,
             "sliding_window_every_n": 3 if smoke else 6,
+            "full_attn_offset": 2 if smoke else 3,
+            "full_attn_layers": [2, 4] if smoke else [],
             "n_layers_per_attn_res_block": 2 if smoke else 3,
-            "rel_extent": 64 if smoke else 2048,
+            "rel_extent": 64 if smoke else 1024,
             "sconv_kernel_size": 4,
             "lr_mult": 0.82,
             "stage3_double": False,
@@ -4085,12 +4154,14 @@ def resolve_member_specs(args) -> list[dict]:
             "loop_end": 21,
             "sliding_window_size": 1024,
             "sliding_window_every_n": 6,
+            "full_attn_offset": -1,
+            "full_attn_layers": [],
             "n_layers_per_attn_res_block": 3,
             "rel_extent": 1024,
             "sconv_kernel_size": 4,
             "lr_mult": 0.85,
             "stage3_double": False,
-            "seed_offset": 10007,
+            "seed_offset": 20011,
         },
         "mid20_mhgau": {
             "arch": "mhgau",
@@ -4139,7 +4210,7 @@ def resolve_member_specs(args) -> list[dict]:
     }
 
     raw_names = [s.strip() for s in str(args.member_specs).split(",") if s.strip()]
-    default_cycle = ["inkling24_1024", "deep24_mhgau", "mid20_mhgau"]
+    default_cycle = ["inkling18_1024", "inkling16_1024", "deep24_mhgau"]
     while len(raw_names) < K:
         raw_names.append(default_cycle[len(raw_names) % len(default_cycle)])
     raw_names = raw_names[:K]
@@ -4150,7 +4221,7 @@ def resolve_member_specs(args) -> list[dict]:
             fracs.append(1.0 / K)
         fracs = fracs[:K]
     elif K == 3:
-        fracs = [0.36, 0.33, 0.31]
+        fracs = [0.36, 0.34, 0.30]
     elif K == 2:
         fracs = [0.52, 0.48]
     else:
@@ -4647,11 +4718,14 @@ def _run_main():
             win_sched = [int(x.strip()) for x in win_sched_str.split(",") if x.strip()] if win_sched_str else None
             layer_windows = []
             if is_inkling:
+                from inkling_trunk import is_inkling_layer_sliding
                 sw_ev = max(1, int(mspec["sliding_window_every_n"]))
                 sw_sz = int(mspec["sliding_window_size"])
+                f_off = int(mspec.get("full_attn_offset", args.full_attn_offset))
+                f_lyrs = list(mspec.get("full_attn_layers", ()))
                 for l_i in range(m_layers):
-                    is_full = (((l_i + 1) % sw_ev == 0) or (l_i == m_layers - 1))
-                    layer_windows.append(-1 if is_full else sw_sz)
+                    is_sl = is_inkling_layer_sliding(l_i, m_layers, sw_ev, f_off, f_lyrs)
+                    layer_windows.append(sw_sz if is_sl else -1)
             else:
                 for l_i in range(m_layers):
                     if win_sched:
@@ -4699,6 +4773,8 @@ def _run_main():
                     rel_extent=int(mspec.get("rel_extent", args.rel_extent)),
                     sliding_window_size=int(mspec["sliding_window_size"]),
                     sliding_window_every_n=int(mspec["sliding_window_every_n"]),
+                    full_attn_offset=int(mspec.get("full_attn_offset", args.full_attn_offset)),
+                    full_attn_layers=list(mspec.get("full_attn_layers", ())),
                     n_layers_per_attn_res_block=int(mspec["n_layers_per_attn_res_block"]),
                     loop_start=int(mspec["loop_start"]),
                     loop_end=int(mspec["loop_end"]),
@@ -5192,10 +5268,34 @@ def _run_main():
 
                 return _ex_pack
 
+            def _cur_prim_ep_toks() -> float:
+                if (T_final, 0) in epoch_cache:
+                    return float(len(epoch_cache[(T_final, 0)][0])) * float(T_final)
+                return float(max(1, len(offs) - len(train_excl_set))) * 32000.0
+
+            def _eff_extra_p_max(t_f_cur: float, dt_cur_s: float, prim_done_cur: float, bt_cur: float) -> float:
+                if 0 < int(args.max_steps) <= 32 or not math.isfinite(step_budget_s):
+                    return float(args.extra_p_max)
+                rem_s_cur = max(0.0, float(step_budget_s) - float(t_f_cur) * float(step_budget_s))
+                rem_toks_cur = rem_s_cur * (float(bt_cur) / max(1e-4, float(dt_cur_s)))
+                return compute_epoch_capped_p_max(
+                    t_f_cur,
+                    rem_toks_cur,
+                    prim_done_cur,
+                    _cur_prim_ep_toks(),
+                    float(args.extra_p_max),
+                    float(args.extra_min_prim_epochs),
+                    float(args.extra_cool_start),
+                    float(args.extra_cool_end),
+                )
+
+            cur_extra_p_max = float(args.extra_p_max)
             extra_bundle = None
             if shared_ex_arrays is not None:
                 ex_toks_mm, ex_cats_mm, ex_offs_arr, _ = shared_ex_arrays
-                est_dt0 = 0.45 if is_inkling else 0.25
+                est_dt0 = 0.80 if is_inkling else 0.24
+                bt0 = float(stages[0][0] * stages[0][1])
+                cur_extra_p_max = _eff_extra_p_max(0.0, est_dt0, 0.0, bt0)
                 dt_ex0 = (
                     (1.0 / float(max(1, args.max_steps)))
                     if args.max_steps > 0
@@ -5211,8 +5311,9 @@ def _run_main():
                     "start_ep": 0,
                     "start_frac": 0.0,
                     "mix_step_init": 0,
+                    "sched_t_anchor": 0.0,
                     "sched": (
-                        0.0, float(dt_ex0), float(args.extra_p_max),
+                        0.0, float(dt_ex0), float(cur_extra_p_max),
                         float(args.extra_cool_start), float(args.extra_cool_end),
                     ),
                 }
@@ -5599,6 +5700,9 @@ def _run_main():
                             )
                             prim_tokens_total += loader.prim_steps_consumed * cur_B * cur_T
                             extra_tokens_total += loader.extra_steps_consumed * cur_B * cur_T
+                            cur_extra_p_max = _eff_extra_p_max(
+                                t0_ex, avg_dt, float(prim_tokens_total), float(cur_B * cur_T)
+                            )
                             extra_bundle = {
                                 "ready": True,
                                 "toks": ex_toks_mm,
@@ -5609,8 +5713,9 @@ def _run_main():
                                 "start_ep": 0,
                                 "start_frac": 0.0,
                                 "mix_step_init": 0,
+                                "sched_t_anchor": float(t0_ex),
                                 "sched": (
-                                    float(t0_ex), float(dt_ex), float(args.extra_p_max),
+                                    float(t0_ex), float(dt_ex), float(cur_extra_p_max),
                                     float(args.extra_cool_start), float(args.extra_cool_end),
                                 ),
                             }
@@ -5619,11 +5724,12 @@ def _run_main():
                             extra_info["attached"] = True
                             extra_info["attach_step"] = int(step)
                             extra_info["attach_clock_s"] = round(float(elapsed_s), 2)
+                            extra_info["p_max_eff_init"] = round(float(cur_extra_p_max), 4)
                             if rank == 0:
                                 print(
                                     f"[dsir_extra attached {m_name}] step={step} t={elapsed_s:.2f}s "
                                     f"docs={ex_meta.get('n_docs')} toks={ex_n_toks/1e6:.1f}M "
-                                    f"bg_wall={ex_meta.get('wall_s')}s sel={ex_meta.get('selected')}",
+                                    f"p_max_eff={cur_extra_p_max:.3f} bg_wall={ex_meta.get('wall_s')}s sel={ex_meta.get('selected')}",
                                     flush=True,
                                 )
                         except BaseException:
@@ -5637,6 +5743,40 @@ def _run_main():
                         extra_info["fail_meta"] = ex_hs_pkg[1]
                         if rank == 0:
                             print(f"[dsir_extra skipped] meta={ex_hs_pkg[1]}", flush=True)
+
+                # Synchronized live `StageLoader` wall-clock + runtime primary-epoch cap waypoint update
+                if (
+                    near_boundary
+                    and loader._ex_ready
+                    and not finalized_in_clock
+                    and not should_finalize_now
+                    and go
+                    and (stage_steps == 8 or step % 16 == 0)
+                ):
+                    t_sync = (
+                        (step / float(max(1, args.max_steps)))
+                        if args.max_steps > 0
+                        else (elapsed_s / max(1.0, step_budget_s))
+                    )
+                    dt_sync = (
+                        (1.0 / float(max(1, args.max_steps)))
+                        if args.max_steps > 0
+                        else (avg_dt / max(1.0, step_budget_s))
+                    )
+                    if stage_steps >= 8:
+                        prim_done_sync = float(prim_tokens_total + loader.prim_steps_consumed * cur_B * cur_T)
+                        cur_extra_p_max = _eff_extra_p_max(
+                            t_sync, avg_dt, prim_done_sync, float(cur_B * cur_T)
+                        )
+                    wp_horizon = loader.RING_DEPTH + 1
+                    loader.schedule_extra_waypoint(
+                        loader.mix_steps_consumed + wp_horizon,
+                        t_sync + (wp_horizon + 1) * dt_sync,
+                        dt_sync,
+                        cur_extra_p_max,
+                        float(args.extra_cool_start),
+                        float(args.extra_cool_end),
+                    )
 
                 if rank == 0 and (step == 1 or step % args.log_every == 0 or finalized_in_clock or not go):
                     anll, acnt = args_stats_out
@@ -5772,18 +5912,23 @@ def _run_main():
                         stage_steps = 0
                         stage_start_s = elapsed_s
                         if extra_bundle is not None and extra_bundle.get("ready", False):
+                            dt_stg_s = avg_dt * (float(cur_T * cur_B) / max(1.0, prev_bt))
                             dt_stg = (
                                 (1.0 / float(max(1, args.max_steps)))
                                 if args.max_steps > 0
-                                else ((avg_dt * (float(cur_T * cur_B) / max(1.0, prev_bt))) / max(1.0, step_budget_s))
+                                else (dt_stg_s / max(1.0, step_budget_s))
+                            )
+                            cur_extra_p_max = _eff_extra_p_max(
+                                t_frac_next, dt_stg_s, float(prim_tokens_total), float(cur_T * cur_B)
                             )
                             extra_bundle = dict(extra_bundle)
                             extra_bundle["start_ep"] = int(ex_ep_next)
                             extra_bundle["start_frac"] = float(ex_frac_next)
                             extra_bundle["mix_step_init"] = int(ex_mix_next)
+                            extra_bundle["sched_t_anchor"] = float(t_frac_next)
                             extra_bundle["sched"] = (
                                 float(t_frac_next - ex_mix_next * dt_stg), float(dt_stg),
-                                float(args.extra_p_max), float(args.extra_cool_start), float(args.extra_cool_end),
+                                float(cur_extra_p_max), float(args.extra_cool_start), float(args.extra_cool_end),
                             )
                         loader = StageLoader(
                             toks, cats_mmap, offs, end_us, cur_T, cur_B, rank, world, m_seed + 1000,

@@ -166,22 +166,19 @@ if _HAS_TRITON:
                 mask=mc2, other=0.0,
             ).to(tl.float32) * inv_sqrt5
 
-            dx = gm + gm * w0[None, :]
-            dw0 += tl.sum(gm * xm, axis=0)
-
-            v1 = rows + 1 < N
-            n1 = tl.minimum(rows + 1, N - 1)
-            g1 = tl.load(
-                DY_ptr + n1[:, None].to(tl.int64) * stride_gn + cols[None, :],
-                mask=v1[:, None] & mask_c[None, :], other=0.0,
+            v3 = rows + 3 < N
+            n3 = tl.minimum(rows + 3, N - 1)
+            g3 = tl.load(
+                DY_ptr + n3[:, None].to(tl.int64) * stride_gn + cols[None, :],
+                mask=v3[:, None] & mask_c[None, :], other=0.0,
             ).to(tl.float32) * inv_sqrt5
             if USE_DOC_START:
-                ds1 = tl.load(DS_ptr + n1, mask=v1, other=N)
-                s1 = tl.where(v1 & (rows >= ds1), 1.0, 0.0)
+                ds3 = tl.load(DS_ptr + n3, mask=v3, other=N)
+                s3 = tl.where(v3 & (rows >= ds3), 1.0, 0.0)
             else:
-                s1 = tl.load(S1_ptr + rows.to(tl.int64) * stride_s1, mask=v1, other=0.0).to(tl.float32)
-            dx = dx + (g1 * w1[None, :]) * s1[:, None]
-            dw1 += tl.sum(g1 * (xm * s1[:, None]), axis=0)
+                s3 = tl.load(S3_ptr + rows.to(tl.int64) * stride_s3, mask=v3, other=0.0).to(tl.float32)
+            dx = (g3 * w3[None, :]) * s3[:, None]
+            dw3 += tl.sum(g3 * (xm * s3[:, None]), axis=0)
 
             v2 = rows + 2 < N
             n2 = tl.minimum(rows + 2, N - 1)
@@ -197,19 +194,22 @@ if _HAS_TRITON:
             dx = dx + (g2 * w2[None, :]) * s2[:, None]
             dw2 += tl.sum(g2 * (xm * s2[:, None]), axis=0)
 
-            v3 = rows + 3 < N
-            n3 = tl.minimum(rows + 3, N - 1)
-            g3 = tl.load(
-                DY_ptr + n3[:, None].to(tl.int64) * stride_gn + cols[None, :],
-                mask=v3[:, None] & mask_c[None, :], other=0.0,
+            v1 = rows + 1 < N
+            n1 = tl.minimum(rows + 1, N - 1)
+            g1 = tl.load(
+                DY_ptr + n1[:, None].to(tl.int64) * stride_gn + cols[None, :],
+                mask=v1[:, None] & mask_c[None, :], other=0.0,
             ).to(tl.float32) * inv_sqrt5
             if USE_DOC_START:
-                ds3 = tl.load(DS_ptr + n3, mask=v3, other=N)
-                s3 = tl.where(v3 & (rows >= ds3), 1.0, 0.0)
+                ds1 = tl.load(DS_ptr + n1, mask=v1, other=N)
+                s1 = tl.where(v1 & (rows >= ds1), 1.0, 0.0)
             else:
-                s3 = tl.load(S3_ptr + rows.to(tl.int64) * stride_s3, mask=v3, other=0.0).to(tl.float32)
-            dx = dx + (g3 * w3[None, :]) * s3[:, None]
-            dw3 += tl.sum(g3 * (xm * s3[:, None]), axis=0)
+                s1 = tl.load(S1_ptr + rows.to(tl.int64) * stride_s1, mask=v1, other=0.0).to(tl.float32)
+            dx = dx + (g1 * w1[None, :]) * s1[:, None]
+            dw1 += tl.sum(g1 * (xm * s1[:, None]), axis=0)
+
+            dx = dx + (gm + gm * w0[None, :])
+            dw0 += tl.sum(gm * xm, axis=0)
 
             tl.store(
                 DX_ptr + rows[:, None].to(tl.int64) * stride_dxn + cols[None, :],
@@ -274,7 +274,7 @@ def static_sconv_fwd_op(
 ) -> torch.Tensor:
     N, C = x.shape
     if N == 0 or C == 0:
-        return x.clone()
+        return x.contiguous().clone()
     if not _use_triton(x):
         return _cpu_fwd_same(x, w3, same1, same2, same3)
     x2 = _prep_2d(x)
@@ -296,7 +296,7 @@ def static_sconv_fwd_op(
 
 @static_sconv_fwd_op.register_fake
 def _(x, w3, same1, same2, same3):
-    return torch.empty_like(x)
+    return torch.empty((x.shape[0], x.shape[1]), dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr54::static_sconv_bwd", mutates_args=())
@@ -337,7 +337,7 @@ def static_sconv_bwd_op(
 
 @static_sconv_bwd_op.register_fake
 def _(gy, x, w3, same1, same2, same3):
-    return torch.empty_like(x), torch.empty_like(w3).contiguous()
+    return torch.empty((x.shape[0], x.shape[1]), dtype=x.dtype, device=x.device), torch.empty_like(w3).contiguous()
 
 
 def _setup_same(ctx, inputs, output):
@@ -358,7 +358,7 @@ static_sconv_fwd_op.register_autograd(_backward_same, setup_context=_setup_same)
 def static_sconv_ds_fwd_op(x: torch.Tensor, w3: torch.Tensor, doc_start: torch.Tensor) -> torch.Tensor:
     N, C = x.shape
     if N == 0 or C == 0:
-        return x.clone()
+        return x.contiguous().clone()
     ds = doc_start.contiguous() if doc_start.dtype == torch.int32 else doc_start.to(torch.int32).contiguous()
     if not _use_triton(x):
         idx = torch.arange(N, device=x.device, dtype=torch.int32)
@@ -382,7 +382,7 @@ def static_sconv_ds_fwd_op(x: torch.Tensor, w3: torch.Tensor, doc_start: torch.T
 
 @static_sconv_ds_fwd_op.register_fake
 def _(x, w3, doc_start):
-    return torch.empty_like(x)
+    return torch.empty((x.shape[0], x.shape[1]), dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr54::static_sconv_ds_bwd", mutates_args=())
@@ -420,7 +420,7 @@ def static_sconv_ds_bwd_op(
 
 @static_sconv_ds_bwd_op.register_fake
 def _(gy, x, w3, doc_start):
-    return torch.empty_like(x), torch.empty_like(w3).contiguous()
+    return torch.empty((x.shape[0], x.shape[1]), dtype=x.dtype, device=x.device), torch.empty_like(w3).contiguous()
 
 
 def _setup_ds(ctx, inputs, output):

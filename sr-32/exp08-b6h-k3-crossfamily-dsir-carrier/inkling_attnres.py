@@ -1009,7 +1009,7 @@ def block_attn_res_rms_norm_3way(
         q2 = query_3.squeeze(1)
         w3 = torch.stack([q_ln_w, k_ln_w, v_ln_w], dim=0)
         y = _BlockAttnResNQFn.apply(partial, q2, w3, eps, out_dtype, *normed_blocks)
-        return y[0], y[1], y[2]
+        return y.unbind(0)
     qh, kh, vh = _ref_block_attn_res(normed_blocks, partial, query_3, eps)
     D = partial.shape[-1]
     return (

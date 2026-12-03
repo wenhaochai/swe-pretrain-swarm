@@ -71,6 +71,8 @@ INKLING_CONFIG = dict(
     rel_extent=1024,
     sliding_window_size=1024,
     sliding_window_every_n=6,
+    full_attn_offset=-1,
+    full_attn_layers=(),
     sconv_kernel_size=4,
     sconv_init_std=0.02,
     n_layers_per_attn_res_block=3,
@@ -82,7 +84,7 @@ INKLING_CONFIG = dict(
     attn_sublayer_scale=2.0,
     mlp_sublayer_scale=0.5,
     mlp_down_radius_scale=0.408248290463863,
-    use_xsa_full=True,
+    use_xsa_full=False,
     mlp_gate_softcap=4.0,
     mlp_up_softcap=25.0,
     log_scaling_alpha=0.1,
@@ -443,6 +445,21 @@ class MessageGate(nn.Module):
         )
 
 
+def is_inkling_layer_sliding(
+    layer_idx: int,
+    n_layers_tot: int,
+    sw_every: int,
+    full_attn_offset: int = -1,
+    full_attn_layers=(),
+) -> bool:
+    if full_attn_layers:
+        return int(layer_idx) not in {int(x) for x in full_attn_layers}
+    sw_ev = max(1, int(sw_every))
+    if int(full_attn_offset) >= 0:
+        return (int(layer_idx) % sw_ev) != int(full_attn_offset)
+    return (((int(layer_idx) + 1) % sw_ev != 0) and (int(layer_idx) != int(n_layers_tot) - 1))
+
+
 class InklingBlock(nn.Module):
     def __init__(self, c: dict, layer_idx: int):
         super().__init__()
@@ -451,7 +468,13 @@ class InklingBlock(nn.Module):
         self.layer_idx = layer_idx
         sw_every = max(1, int(c.get("sliding_window_every_n", 6)))
         n_layers_tot = int(c["layers"])
-        self.is_sliding = (((layer_idx + 1) % sw_every != 0) and (layer_idx != n_layers_tot - 1))
+        self.is_sliding = is_inkling_layer_sliding(
+            layer_idx,
+            n_layers_tot,
+            sw_every,
+            int(c.get("full_attn_offset", -1)),
+            c.get("full_attn_layers", ()),
+        )
         self.use_xsa = bool(c.get("use_xsa_full", False)) and (not self.is_sliding)
         self.is_loop_layer = (c["loop_start"] <= layer_idx < c["loop_end"])
         self.has_msg_gates = bool(self.is_loop_layer and int(c.get("loop_num_passes", 1)) > 1)
