@@ -34,8 +34,8 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
 from nanotb import clock
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
-import model as M
-import optim_zero1 as OZ
+import inkling_model as M
+import inkling_optim as OZ
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
