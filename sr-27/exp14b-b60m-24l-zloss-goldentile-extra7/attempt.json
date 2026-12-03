@@ -1,8 +1,8 @@
 {
   "submission_sha256": "95d95cfbcd3603a425fd5b6bac47256c155197889a212460f93f0788da94a2d8",
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "status": "submitted_job8",
+  "dev_bpb": 0.12738614012277222,
+  "dev_bpb_tool_args": 0.12491930995388272,
+  "status": "completed_nanotb_384",
   "group": "B",
   "budget_tier": "60m",
   "seed": 0,
