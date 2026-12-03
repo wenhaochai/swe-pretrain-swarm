@@ -1,5 +1,5 @@
-- Active job: job 4 (sr-62/exp09a-inkling1p-nextt-60m@20dfee00, 60m fast-lane prio=31, queued).
-- H100 alignment: wsd_decay=0.78 (6/6 top H100 winners: nanotb/395,361,399,434,435), ar_reset=1, extra_enable=1, DCT-II FA3 + SublayerScale(2.0,0.5)+Smear+HeadMarginal(8.0)+post-extra PEMA/SWA, 0o000 TMPDIR guard.
-- Next-up 2.5h fast-lane K=2: sr-62/exp10b-k2-crossfamily-inkling1p-2h5@2efd3ea7 (sha256=8c88794e, 52% Deep-24L MHGAU + 48% 18Lx1p DCT-II FA3 Inkling, prio=31 <=9000s).
-- Staged 60m fast-lane Inkling: sr-62/exp10a-inkling1p-fourier18l-60m@e3353284 (sha256=fe67bdf7, 18Lx1p DCT-II FA3 Inkling, prio=31).
-- Staged 6h K=3 flagship: sr-62/exp09b-k3-crossfamily-inkling1p-6h@38715e31 (sha256=d34fd540, Deep-24L + Wide-16L MHGAU + 18Lx1p DCT-II FA3 Inkling, hold until /shared/long_run/ <2 active locks).
+- Active job: job 4 (sr-62/exp09a-inkling1p-nextt-60m@20dfee00, 60m fast-lane prio=31, RUNNING since 11:14Z).
+- Inkling stack: 18Lx1p D=1024 BoundFull[3,9,15] + DCT-II FA3 + inkling_attnres_v2 (+24% speed, -11.9 GiB, 0.000e+00 parity) + SublayerScale(2.0,0.5)+Smear+HeadMarginal(8.0) + wsd_decay=0.78 + ar_reset=1 + post-extra PEMA/SWA.
+- Next-up 2.5h fast-lane K=2: sr-62/exp10b-k2-crossfamily-inkling1p-2h5@13b41619 (sha256=749684f0, 52% Deep-24L MHGAU + 48% 18Lx1p DCT-II FA3 + AttnRes-v2 Inkling, prio=31 <=9000s).
+- Staged 60m fast-lane Inkling: sr-62/exp10a-inkling1p-fourier18l-60m@8d84c550 (sha256=2e360847, 18Lx1p DCT-II FA3 + AttnRes-v2 Inkling, prio=31).
+- Staged 6h K=3 flagship: sr-62/exp09b-k3-crossfamily-inkling1p-6h@015fe5d8 (sha256=f2a6b05b, Deep-24L + Wide-16L MHGAU + 18Lx1p DCT-II FA3 + AttnRes-v2 Inkling, hold until /shared/long_run/ <2 active locks).
