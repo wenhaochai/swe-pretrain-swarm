@@ -1,5 +1,5 @@
-1. Best 60m record: nanotb/466 (0.11978, 3571.8s, tta=false, K=1 MHGAU+ResBias[V]); queued pre-pivot job 9 cancel requested in #049a773.
-2. Pivoted 100% to Data + Tokenizer Track (/opt/start/data_ref/ v1 = sr-16 nanotb/381, 18L x 1024D single-pass Inkling 2 Mini).
-3. Ready-to-submit 15m personal control: sr40_dataref_v1_ctrl15/ (sha256: 98a18e45...ade4101, target_train_wall=790s, torch.inference_mode()-safe).
-4. Next: submit 15m control when job 9 clears (>=15:32 UTC), then run paired 15m screens for Tokenizer (boundary/stem/vocab/BPE-NP) and Data (Alpha-Rename/prefix-ramp/UST).
-5. All local CPU ablations strictly /data/train-only (0 /data/dev reads, <=4 vCPUs); X-series calibration addendum pending in #049a773.
+Hypothesis: Fix ISO_HOMO_COPY_BPE_PAT indent+quote splits + punct-stripped DualSurface + session-consistent AlphaRename on data_ref v2 (12L Inkling).
+Last job: job 8 = nanotb/466 (0.11978, #1 60m); job 9 queued (pre-pivot MHGAU, cancel requested in #049a773).
+Ready control: /workspace/sr40_dataref_v2_ctrl15.tar.gz (900s zero-math control of /opt/start/data_ref v2, inference_mode/causality/stateless verified).
+Active CPU ablations: IsoHomo-v3 + LexPunctStrip + Cartesia BPE-NP + V-sweep + AlphaRename on disjoint /data/train repos (0 /data/dev reads).
+Next step: Re-check sandboxctl status 9 >= 17:08 UTC; submit sr40_dataref_v2_ctrl15.tar.gz then paired 15m screens of top CPU winners.
