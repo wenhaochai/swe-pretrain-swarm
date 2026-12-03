@@ -1,0 +1,124 @@
+{
+  "sessions": 24,
+  "windows": 50,
+  "vocab": 14592,
+  "source_sha": {
+    "run.py": "a3661d9cec92b5d0d5b2c3bf3861413ae7cf340ef22a5192a4c960b5b11000df",
+    "model.py": "450c2efd6184012451852c30267c50a15ccb26153f1f383ffb72c6618e920b62"
+  },
+  "max_abs_session_replay_bits": 0.0,
+  "wins_ties_losses": {
+    "arg": {
+      "additive vs raw": [
+        24,
+        0,
+        0
+      ],
+      "tilt vs raw": [
+        24,
+        0,
+        0
+      ],
+      "gate vs raw": [
+        24,
+        0,
+        0
+      ],
+      "tilt vs additive": [
+        0,
+        0,
+        24
+      ],
+      "gate vs additive": [
+        0,
+        0,
+        24
+      ],
+      "gate vs tilt": [
+        24,
+        0,
+        0
+      ]
+    },
+    "other": {
+      "additive vs raw": [
+        24,
+        0,
+        0
+      ],
+      "tilt vs raw": [
+        24,
+        0,
+        0
+      ],
+      "gate vs raw": [
+        24,
+        0,
+        0
+      ],
+      "tilt vs additive": [
+        0,
+        0,
+        24
+      ],
+      "gate vs additive": [
+        1,
+        0,
+        23
+      ],
+      "gate vs tilt": [
+        24,
+        0,
+        0
+      ]
+    }
+  },
+  "arg": {
+    "denominator": 387815,
+    "targets": 123546,
+    "bits": {
+      "raw": 1154645.4605583467,
+      "additive": 415011.5394110733,
+      "tilt": 974078.4731750948,
+      "gate": 418561.36975597695
+    },
+    "rate": {
+      "raw": 2.977309955928334,
+      "additive": 1.0701276108739304,
+      "tilt": 2.5117091220687566,
+      "gate": 1.079281022539038
+    },
+    "history_mass_sum": {
+      "additive": 92619.36734984742,
+      "gate": 89110.17631561506
+    },
+    "mean_history_mass_per_target": {
+      "additive": 0.7496751602629581,
+      "gate": 0.7212712375602209
+    }
+  },
+  "other": {
+    "denominator": 787845,
+    "targets": 787845,
+    "bits": {
+      "raw": 7886511.98727781,
+      "additive": 4251710.594086601,
+      "tilt": 7041351.94530175,
+      "gate": 4259900.618244801
+    },
+    "rate": {
+      "raw": 10.010232961150747,
+      "additive": 5.396633340424324,
+      "tilt": 8.937483826516319,
+      "gate": 5.407028816892664
+    },
+    "history_mass_sum": {
+      "additive": 545535.4220431289,
+      "gate": 526371.9030729473
+    },
+    "mean_history_mass_per_target": {
+      "additive": 0.692440038387156,
+      "gate": 0.6681160673393209
+    }
+  }
+}
