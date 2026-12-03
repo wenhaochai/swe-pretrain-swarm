@@ -1,5 +1,5 @@
-Hypothesis: late averaging improves tool-argument BPB on the plain 12-layer Inkling trunk (#8a48eb1).
-Job 12 D896 block 3 remains queued; expect possible throughput vs capacity tradeoff.
-Local: seeds 7/19 D112 block3/96; raw, plain SWA, and norm-restored SWA from each trajectory; exact raw weights and scores reproduced.
-Plain minus raw original/disjoint: +0.00229/+0.00462 (7), +0.01349/+0.00940 (19). Keep raw eligible; leave official selection unchanged.
-Once Job 12 clears, verify guidance and submit the unchanged D896 block-6 grouping comparison if appropriate.
+Hypothesis: removing the early alternative-token CE target improves exact argument prediction (#3206c6c).
+Job 12 D896 block 3 remains queued; may buy more updates than aligned D1024.
+Local: D112/I336 block3, 96 matched updates, raw final; change beta_conj_max from .10 to zero only.
+Compare on original and disjoint excluded train-repo panels at seeds 7 and 19. Do not use local exports for official training.
+After Job 12 clears, check live guidance before submitting staged D896 block 6 unchanged.
