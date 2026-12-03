@@ -5,7 +5,7 @@
   "lane": "6h-long",
   "budget_seconds": 21600,
   "submission_tar": "/workspace/exp09b_6h_k3_crossfamily_inkling1p.tar.gz",
-  "submission_sha256": "4e1380cfde60a6048922808c6a8bf06fd987d79487a25203366b00821c33d0b6",
+  "submission_sha256": "9742baf2d9efe9441a042acc3d9a86c30df2fe77b626848cdd85cf8a9f3b6295",
   "builds_on": [
     "sr-62/exp09a-inkling1p-nextt-60m@20dfee00",
     "sr-72/wip@27c96634",
