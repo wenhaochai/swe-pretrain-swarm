@@ -50,7 +50,8 @@ except Exception:
 
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
-_PAD_STRIDE = 2048
+_PAD_STRIDE = 64
+_OPEN_BINS = 8
 _GOLDEN = 0.6180339887498949
 _TOOL_NAME_RE = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
 _SYS_BODY_RE = re.compile(
@@ -151,11 +152,17 @@ def canon_repo_key(s: str) -> str:
     return _CANON_RE.sub("_", s).strip("_")
 
 
-def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
+def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int, bos_id: int = -1) -> None:
+    """Exact `_PAD_STRIDE`-spaced `<eos>` tail padding (<=32 varlen segments, zero consecutive-EOS explosion)."""
     if pos < T:
-        ids[pos:T] = eos_id
-        for p in range(pos + _PAD_STRIDE - 1, T, _PAD_STRIDE):
-            ids[p] = eos_id
+        if bos_id >= 0:
+            ids[pos:T] = bos_id
+        if pos > 0 and int(ids[pos - 1]) != eos_id:
+            ids[pos] = eos_id
+            pos += 1
+        first_tile_end = ((pos // _PAD_STRIDE) + 1) * _PAD_STRIDE - 1
+        if first_tile_end < T:
+            ids[first_tile_end:T:_PAD_STRIDE] = eos_id
 
 
 def _open_gz_lines(path: str):
@@ -262,6 +269,25 @@ def auto_discover_subsets(
             prim_path = p
             break
 
+    sub_targets = []
+    for sub in sorted(os.listdir(extra_dir)):
+        sub_dir = os.path.join(extra_dir, sub)
+        if not os.path.isdir(sub_dir):
+            continue
+        for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
+            p = os.path.join(sub_dir, fn)
+            if os.path.isfile(p):
+                sub_targets.append((sub, p))
+                break
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=8) as _pool:
+        prim_fut = _pool.submit(_sample_gz_lines, prim_path, primary_sample_lines) if prim_path is not None else None
+        sub_futs = [(sub, gz_path, _pool.submit(_sample_gz_lines, gz_path, subset_sample_lines)) for sub, gz_path in sub_targets]
+        prim_raw = prim_fut.result() if prim_fut is not None else []
+        sub_samples = [(sub, gz_path, fut.result()) for sub, gz_path, fut in sub_futs]
+
     prim_tools = set()
     prim_tool_counts = {}
     prim_tc_tot = 0
@@ -272,9 +298,9 @@ def auto_discover_subsets(
     prim_tc_docs = 0
     prim_empty = 0
     prim_args_dens_sum = 0.0
-    if prim_path is not None:
+    if prim_raw:
         prim_objs = []
-        for raw in _sample_gz_lines(prim_path, primary_sample_lines):
+        for raw in prim_raw:
             try:
                 prim_objs.append(json.loads(raw))
             except Exception:
@@ -317,19 +343,7 @@ def auto_discover_subsets(
     info["require_tool_call"] = bool(prim_tc_rate >= 0.50)
 
     cands = []
-    for sub in sorted(os.listdir(extra_dir)):
-        sub_dir = os.path.join(extra_dir, sub)
-        if not os.path.isdir(sub_dir):
-            continue
-        gz_path = None
-        for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
-            p = os.path.join(sub_dir, fn)
-            if os.path.isfile(p):
-                gz_path = p
-                break
-        if gz_path is None:
-            continue
-        lines = _sample_gz_lines(gz_path, subset_sample_lines)
+    for sub, gz_path, lines in sub_samples:
         if not lines:
             continue
         n_tot = 0
@@ -895,6 +909,7 @@ class ExtraWindowStream:
                     pickle.dump(cfg, f, protocol=pickle.HIGHEST_PROTOCOL)
                 self._cfg_path = cfg_path
                 worker_env = dict(os.environ)
+                worker_env["CUDA_VISIBLE_DEVICES"] = ""
                 worker_env["OMP_NUM_THREADS"] = "1"
                 worker_env["MKL_NUM_THREADS"] = "1"
                 worker_env["OPENBLAS_NUM_THREADS"] = "1"
@@ -1147,7 +1162,7 @@ class ExtraWindowStream:
         except Exception:
             return
 
-    def _make_window_elig_u8(self, T: int, off: int, ov_hard: int) -> np.ndarray:
+    def _make_window_elig_u8(self, T: int, off: int, ov_hard: int, w_cats: np.ndarray = None) -> np.ndarray:
         w_elig = np.full(T, 255, dtype=np.uint8)
         if off <= 0 and ov_hard <= 0:
             return w_elig
@@ -1156,7 +1171,11 @@ class ExtraWindowStream:
             w_elig[:w_lo] = 0
             w_hi = min(T, max(w_lo, (self.prefix_ramp_end * T) // 32768))
             if w_hi > w_lo:
-                w_elig[w_lo:w_hi] = np.linspace(64.0, 255.0, w_hi - w_lo).round().astype(np.uint8)
+                ramp = np.linspace(64.0, 255.0, w_hi - w_lo).round().astype(np.uint8)
+                if w_cats is not None and off > 0:
+                    # CopySafe: mask args_copy (cat==7) inside continuation prefix whose antecedent may precede `off`
+                    ramp[w_cats[w_lo:w_hi] == 7] = 0
+                w_elig[w_lo:w_hi] = ramp
         else:
             sf_leg = min(max(1, T // 2), max(int(ov_hard), min(2048, T // 4) if off > 0 else 0))
             if sf_leg > 0:
@@ -1167,19 +1186,21 @@ class ExtraWindowStream:
         uniq_subs = sorted(set(sched))
         iters = {sub: self._iter_subset_docs(sub) for sub in uniq_subs}
         sched_pos = (self.rank + wid) % len(sched)
-        pack_ids = None
-        pack_cats = None
-        pack_elig = None
-        pack_pos = 0
+        open_bins = []
         pack_T = 0
         doc_seq = wid * 1000003
 
+        def _new_bin(T: int):
+            return [
+                np.full(T, self.bos_id, dtype=np.int64),
+                np.zeros(T, dtype=np.uint8),
+                np.zeros(T, dtype=np.uint8),
+                0,
+            ]
+
         def _reset_pack(T: int):
-            nonlocal pack_ids, pack_cats, pack_elig, pack_pos, pack_T
-            pack_ids = np.full(T, self.bos_id, dtype=np.int64)
-            pack_cats = np.zeros(T, dtype=np.uint8)
-            pack_elig = np.zeros(T, dtype=np.uint8)
-            pack_pos = 0
+            nonlocal open_bins, pack_T
+            open_bins = []
             pack_T = T
 
         def _emit_window(ids_1d, cats_1d, elig_1d):
@@ -1193,7 +1214,7 @@ class ExtraWindowStream:
                     time.sleep(0.02)
                     continue
                 T = int(self._target_T)
-                if pack_ids is None or pack_T != T:
+                if pack_T != T:
                     _reset_pack(T)
 
                 sub = sched[sched_pos]
@@ -1230,22 +1251,36 @@ class ExtraWindowStream:
                     for off, ov_hard in offs_list:
                         w_ids = ids[off : off + T].copy()
                         w_cats = self._tag_doc_slice(ids, off, off + T)
-                        w_elig = self._make_window_elig_u8(T, off, ov_hard)
+                        w_elig = self._make_window_elig_u8(T, off, ov_hard, w_cats)
                         _emit_window(w_ids, w_cats, w_elig)
                 else:
                     cats = self._tag_doc_slice(ids, 0, L)
-                    if pack_pos + L > T and pack_pos > 0:
-                        _pad_tail_2048(pack_ids, pack_pos, T, self.eos_id)
-                        _emit_window(pack_ids, pack_cats, pack_elig)
-                        _reset_pack(T)
-                    pack_ids[pack_pos : pack_pos + L] = ids
-                    pack_cats[pack_pos : pack_pos + L] = cats
-                    pack_elig[pack_pos : pack_pos + L] = 255
-                    pack_pos += L
-                    if pack_pos >= T - 256:
-                        _pad_tail_2048(pack_ids, pack_pos, T, self.eos_id)
-                        _emit_window(pack_ids, pack_cats, pack_elig)
-                        _reset_pack(T)
+                    best_i = -1
+                    best_rem = T + 1
+                    for bi, b in enumerate(open_bins):
+                        rem = T - b[3]
+                        if rem >= L and rem < best_rem:
+                            best_rem = rem
+                            best_i = bi
+                    if best_i < 0:
+                        if len(open_bins) >= _OPEN_BINS:
+                            full_i = max(range(len(open_bins)), key=lambda i: open_bins[i][3])
+                            fb = open_bins.pop(full_i)
+                            _pad_tail_2048(fb[0], fb[3], T, self.eos_id, self.bos_id)
+                            _emit_window(fb[0], fb[1], fb[2])
+                        open_bins.append(_new_bin(T))
+                        best_i = len(open_bins) - 1
+                    b = open_bins[best_i]
+                    bp = b[3]
+                    b[0][bp : bp + L] = ids
+                    b[1][bp : bp + L] = cats
+                    b[2][bp : bp + L] = 255
+                    bp += L
+                    b[3] = bp
+                    if bp >= T - 256:
+                        open_bins.pop(best_i)
+                        _pad_tail_2048(b[0], bp, T, self.eos_id, self.bos_id)
+                        _emit_window(b[0], b[1], b[2])
         except BaseException:
             return
 
@@ -1307,21 +1342,23 @@ def _run_subprocess_worker(cfg_path: str, wid: int, init_T: int) -> None:
     uniq_subs = sorted(set(sched))
     iters = {sub: s._iter_subset_docs(sub) for sub in uniq_subs}
     sched_pos = (s.rank + wid) % len(sched)
-    pack_ids = None
-    pack_cats = None
-    pack_elig = None
-    pack_pos = 0
+    open_bins = []
     pack_T = 0
     doc_seq = wid * 1000003
     last_r = 0
     last_k = 0
 
+    def _new_bin(T: int):
+        return [
+            np.full(T, s.bos_id, dtype=np.uint32),
+            np.zeros(T, dtype=np.uint8),
+            np.zeros(T, dtype=np.uint8),
+            0,
+        ]
+
     def _reset_pack(T: int):
-        nonlocal pack_ids, pack_cats, pack_elig, pack_pos, pack_T
-        pack_ids = np.full(T, s.bos_id, dtype=np.uint32)
-        pack_cats = np.zeros(T, dtype=np.uint8)
-        pack_elig = np.zeros(T, dtype=np.uint8)
-        pack_pos = 0
+        nonlocal open_bins, pack_T
+        open_bins = []
         pack_T = T
 
     def _write_pkt(ids_u32: np.ndarray, cats_u8: np.ndarray, elig_u8: np.ndarray) -> bool:
@@ -1346,7 +1383,7 @@ def _run_subprocess_worker(cfg_path: str, wid: int, init_T: int) -> None:
     try:
         while not s._stop_evt.is_set():
             T = int(target_T_box[0])
-            if pack_ids is None or pack_T != T:
+            if pack_T != T:
                 _reset_pack(T)
 
             sub = sched[sched_pos]
@@ -1384,25 +1421,39 @@ def _run_subprocess_worker(cfg_path: str, wid: int, init_T: int) -> None:
                         break
                     w_ids = ids[off : off + T].astype(np.uint32)
                     w_cats = s._tag_doc_slice(ids, off, off + T)
-                    w_elig = s._make_window_elig_u8(T, off, ov_hard)
+                    w_elig = s._make_window_elig_u8(T, off, ov_hard, w_cats)
                     if not _write_pkt(w_ids, w_cats, w_elig):
                         return
             else:
                 cats = s._tag_doc_slice(ids, 0, L)
-                if pack_pos + L > T and pack_pos > 0:
-                    _pad_tail_2048(pack_ids, pack_pos, T, s.eos_id)
-                    if not _write_pkt(pack_ids, pack_cats, pack_elig):
+                best_i = -1
+                best_rem = T + 1
+                for bi, b in enumerate(open_bins):
+                    rem = T - b[3]
+                    if rem >= L and rem < best_rem:
+                        best_rem = rem
+                        best_i = bi
+                if best_i < 0:
+                    if len(open_bins) >= _OPEN_BINS:
+                        full_i = max(range(len(open_bins)), key=lambda i: open_bins[i][3])
+                        fb = open_bins.pop(full_i)
+                        _pad_tail_2048(fb[0], fb[3], T, s.eos_id, s.bos_id)
+                        if not _write_pkt(fb[0], fb[1], fb[2]):
+                            return
+                    open_bins.append(_new_bin(T))
+                    best_i = len(open_bins) - 1
+                b = open_bins[best_i]
+                bp = b[3]
+                b[0][bp : bp + L] = ids.astype(np.uint32, copy=False)
+                b[1][bp : bp + L] = cats
+                b[2][bp : bp + L] = 255
+                bp += L
+                b[3] = bp
+                if bp >= T - 256:
+                    open_bins.pop(best_i)
+                    _pad_tail_2048(b[0], bp, T, s.eos_id, s.bos_id)
+                    if not _write_pkt(b[0], b[1], b[2]):
                         return
-                    _reset_pack(T)
-                pack_ids[pack_pos : pack_pos + L] = ids.astype(np.uint32, copy=False)
-                pack_cats[pack_pos : pack_pos + L] = cats
-                pack_elig[pack_pos : pack_pos + L] = 255
-                pack_pos += L
-                if pack_pos >= T - 256:
-                    _pad_tail_2048(pack_ids, pack_pos, T, s.eos_id)
-                    if not _write_pkt(pack_ids, pack_cats, pack_elig):
-                        return
-                    _reset_pack(T)
     except BaseException:
         return
 
