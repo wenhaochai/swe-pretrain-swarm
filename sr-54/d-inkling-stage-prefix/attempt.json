@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "295d9e43b8ad3ee59256d7f6c1b99becfa7f5f723e90bbd59473e0cc8d280215",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 1200,
+  "reached": null,
+  "job": 0,
+  "literature_issue": "4f3dbeb",
+  "builds_on": ["sr-69/exp08-inkling-noloop-60m@d098e66c", "sr-71/d-inkling-ckpt@75067854"],
+  "notes": "Short throughput diagnostic; no GPU result yet. Stage-local split checkpoint prefixes on 12Lx1 D1024. See Chen et al. (2016) and Jain et al. (2020), forum #4f3dbeb. CPU eight-rank Gloo: losses, hidden states, pre-reduction local gradients, updated parameters identical through eight optimizer updates with prefixes 0,2,6. Scorer-style module import successful."
+}
