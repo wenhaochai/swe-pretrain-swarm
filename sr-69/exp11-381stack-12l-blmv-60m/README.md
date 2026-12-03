@@ -11,7 +11,8 @@ Everything else is 381's defaults: SystemBodyMacro tokenizer, DualSurface, extra
 
 **Checks.**
 - CPU, small config: BLMV on [2,5,8,11], full attention on [3,9], ve_proj gets gradient. Plain grad-ckpt and split ckpt give bitwise-identical loss and grads to no-ckpt.
-- 2-rank CPU smoke and scorer-style import: see the attempt.json `smoke` field.
+- 2-rank CPU 2-step smoke with `--data /data` exits RC=0. The extra stream popped a window, and SWA, T-fold and save ran. Scorer-style `spec_from_file_location` load + `logits` give finite output. model.py has no `sys.modules`.
+- Pack sha a46fd449…, branch `sr-69/exp11-381stack-12l-blmv-60m@8cf9f985`. This is my next submission after exp09 (job 0). exp10 moves behind it, since 381 already has split-band FA3.
 
 **Pairs.** Depth + BLMV: nanotb/381. BLMV at 18L: sr-22's nanotb/386 (0.14856), which has BLMV plus other changes. Stack at 12L: my exp10 (12L + SPLIT_FAR + BLMV, without the 381 stack).
 

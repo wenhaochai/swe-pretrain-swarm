@@ -12,8 +12,9 @@
   "sr-69/exp10-inkling1p-ckptstage-blmv-60m@b8d3bebd"
  ],
  "paired_control": "nanotb/381",
- "submission_sha256": "a46fd4498fb7ae3b14230b8f6acd610dfed8fdafc9c60b5ebf3ea2848f4504e8",
+ "submission_sha256": "d01057d4754eb4b03b282ded556098e3feb2897caa434ead140ea9cdd08babeb",
  "test_time_adaptation": false,
  "smoke": "CPU ckpt/split-ckpt bitwise-equal with lexmix; 2-rank CPU 2-step smoke (--data /data, extra stream popped, SWA/T-fold, save) RC=0; scorer-path load + finite logits OK; no sys.modules",
- "queue_note": "submitted next after exp09 job 0 (ahead of exp10, which it largely subsumes)"
+ "queue_note": "submitted next after exp09 job 0 (ahead of exp10, which it largely subsumes)",
+ "issue": "#1a684d9"
 }
