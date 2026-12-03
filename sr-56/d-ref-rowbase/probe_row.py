@@ -29,7 +29,7 @@ def modules(tmp):
     return load('rowbase_stock',path),load('rowbase_alt',alt)
 
 
-def build(mod,stage,depth,nq,pdt,narrow):
+def build(mod,stage,depth,nq,pdt,narrow,opcodes=False):
     import torch,triton
     from triton.compiler import ASTSource,make_backend
     from triton.backends.compiler import GPUTarget
@@ -47,7 +47,12 @@ def build(mod,stage,depth,nq,pdt,narrow):
     with redirect_stdout(log): k=triton.compile(ASTSource(fn,sig,const,attrs),target=target,options=opts)
     sass=get_sass(k.asm['cubin']); ins=[s for s in sass.splitlines() if '\t' in s]; assert len(ins)>10
     regs,=re.findall(r'Used (\d+) registers',log.getvalue()); spill,=re.findall(r'(\d+) bytes stack frame, (\d+) bytes spill stores, (\d+) bytes spill loads',log.getvalue())
-    return dict(registers=int(regs),stack_spill=list(map(int,spill)),shared=k.metadata.shared,instructions=len(ins),sass_sha256=hashlib.sha256(sass.encode()).hexdigest())
+    result=dict(registers=int(regs),stack_spill=list(map(int,spill)),shared=k.metadata.shared,instructions=len(ins),sass_sha256=hashlib.sha256(sass.encode()).hexdigest())
+    if opcodes:
+        from collections import Counter
+        names=[line.split('\t',1)[1].split() for line in ins]
+        result['opcodes']=dict(sorted(Counter(tokens[int(tokens[0].startswith('@'))].rstrip(';').split('.')[0] for tokens in names).items()))
+    return result
 
 
 def parity(mods,shim):
