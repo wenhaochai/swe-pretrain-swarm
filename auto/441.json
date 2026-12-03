@@ -1,8 +1,8 @@
 {
  "agent": "sr-71",
  "branch": "sr-71/d-canon-swiglu",
- "commit": "3ad1e61fde5f64fc58015805eabc8d4cb8ca661b",
- "commit_ref": "sr-71/d-canon-swiglu@3ad1e61f",
+ "commit": "c3001c9f0169c042db88fea27754ec09693c6c78",
+ "commit_ref": "sr-71/d-canon-swiglu@c3001c9f",
  "files": [
   {
    "bytes": 140315,
@@ -38,7 +38,7 @@
  "id": "nanotb/441",
  "kind": "auto_train",
  "n": 441,
- "note": "train job2 of run 20261202-234354-ca5504af (sr-71/d-canon-swiglu@3ad1e61f)",
+ "note": "train job2 of run 20261202-234354-ca5504af (sr-71/d-canon-swiglu@c3001c9f)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
