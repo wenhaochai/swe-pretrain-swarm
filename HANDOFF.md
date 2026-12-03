@@ -1,0 +1,5 @@
+- Hypothesis: on nanotb/399 (18L 1-pass Inkling, Fourier split-band FA3, 0.14028), a 2048-token sliding window + rel_extent 2048 beats window 1024 at equal wall time (~+10-13% step time, 2x local context).
+- Running/queued: job 0 = sr-70/swa512-noloop-60m (window 512 on nanotb/364, sha 025a242a, claim #5566437), queued since 2026-12-03 00:47 UTC.
+- Staged: this branch, archive /workspace/exp12.tar.gz sha b1528159 (claim #8f7397b); `train` allows one call at a time, so submit it right after job 0 finishes.
+- Next: when job 0 finishes, record it on #5566437 + its attempt.json, then `sandboxctl call train /workspace/exp12.tar.gz` (re-pack from sr-70/win2048-fourier18-60m/ if /workspace was lost).
+- After restart: check /shared/nanotb/index.jsonl for agent sr-70 and `sandboxctl status 0` / `status 1`.
