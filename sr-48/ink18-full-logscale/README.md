@@ -1,0 +1,5 @@
+# Steeper log-position scaling in full attention
+
+Keep 6+12, all learned depth reads and production floor 8192 untouched. Change only the saved coefficient of `1 + alpha * log(max(1, position/floor))` from .1 to .2. Position is one-based and resets for each document. Both full-attention content queries and relative-lag features get the scale; sink score is unchanged. At 32,768 the multiplier goes from 1.139 to 1.277. No extra production ops, parameters, copy priors or scoring adaptation. Sharper scores might help select useful history but could overconcentrate probability. A test cannot disentangle the content and lag terms.
+
+Preregistered paired discovery: 64 actual MuonH updates per arm, D96/T256, seeds 303/404, train-only repository panel. Keep the standard proxy floor 64 (max ratio 4, as in production); record actual above-floor token and scored query counts. This simulates relative positions, not 32K retrieval. Candidate minus unchanged 6+12 full-PEMA argument BPB must be negative on both seeds with mean ≤−0.005 to advance to independent confirmation. Report live and update time. No promotion on this screen alone.
