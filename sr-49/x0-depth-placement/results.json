@@ -1,0 +1,238 @@
+{
+  "layers": {
+    "early": [
+      0,
+      1,
+      2
+    ],
+    "late": [
+      3,
+      4,
+      5
+    ]
+  },
+  "rows": {
+    "101": {
+      "arms": {
+        "base": {
+          "gain_drift": 0.0,
+          "equal_session_nats": 5.563493275543837,
+          "pooled_nats": 5.688083001800547,
+          "targets": 6988,
+          "sessions": 24,
+          "affected_train_exposures": 13931,
+          "initial": "d74387a837b76c77814db7edcaf5d8e27f82e3710eb4ca435e1aaf0c3bd5a977",
+          "stream": "5460e8c9fa8f9e28dd7d0ec389e87f372150b03af49ded30a9685e833cd05433"
+        },
+        "anchor": {
+          "gain_drift": 0.0,
+          "equal_session_nats": 5.540982623715938,
+          "pooled_nats": 5.661065941724476,
+          "targets": 6988,
+          "sessions": 24,
+          "affected_train_exposures": 13931,
+          "initial": "d74387a837b76c77814db7edcaf5d8e27f82e3710eb4ca435e1aaf0c3bd5a977",
+          "stream": "5460e8c9fa8f9e28dd7d0ec389e87f372150b03af49ded30a9685e833cd05433"
+        },
+        "early": {
+          "gain_drift": 0.0,
+          "equal_session_nats": 5.551776210950702,
+          "pooled_nats": 5.672495461186329,
+          "targets": 6988,
+          "sessions": 24,
+          "affected_train_exposures": 13931,
+          "initial": "d74387a837b76c77814db7edcaf5d8e27f82e3710eb4ca435e1aaf0c3bd5a977",
+          "stream": "5460e8c9fa8f9e28dd7d0ec389e87f372150b03af49ded30a9685e833cd05433"
+        },
+        "late": {
+          "gain_drift": 0.0,
+          "equal_session_nats": 5.553485451841152,
+          "pooled_nats": 5.673096560327732,
+          "targets": 6988,
+          "sessions": 24,
+          "affected_train_exposures": 13931,
+          "initial": "d74387a837b76c77814db7edcaf5d8e27f82e3710eb4ca435e1aaf0c3bd5a977",
+          "stream": "5460e8c9fa8f9e28dd7d0ec389e87f372150b03af49ded30a9685e833cd05433"
+        }
+      },
+      "delta": {
+        "late-early": {
+          "equal_session_nats": 0.0017092408904506584,
+          "pooled_nats": 0.0006010991414031608
+        },
+        "early-base": {
+          "equal_session_nats": -0.011717064593135262,
+          "pooled_nats": -0.015587540614218298
+        },
+        "late-base": {
+          "equal_session_nats": -0.010007823702684604,
+          "pooled_nats": -0.014986441472815137
+        },
+        "early-anchor": {
+          "equal_session_nats": 0.010793587234763535,
+          "pooled_nats": 0.011429519461852777
+        },
+        "late-anchor": {
+          "equal_session_nats": 0.012502828125214194,
+          "pooled_nats": 0.012030618603255938
+        }
+      }
+    },
+    "202": {
+      "arms": {
+        "base": {
+          "gain_drift": 0.0,
+          "equal_session_nats": 5.570795948915301,
+          "pooled_nats": 5.706408919602884,
+          "targets": 6988,
+          "sessions": 24,
+          "affected_train_exposures": 13327,
+          "initial": "3f4c92387b6e3ea8ddc74d6b605799a60771bdc77913d5334c4b5d44e4014f64",
+          "stream": "a96fc62f3a367a14e7ce0a5a8c3d52869dcb6812bedee8eae38cfcd888ea9afb"
+        },
+        "anchor": {
+          "gain_drift": 0.0,
+          "equal_session_nats": 5.559431931147635,
+          "pooled_nats": 5.694775094857635,
+          "targets": 6988,
+          "sessions": 24,
+          "affected_train_exposures": 13327,
+          "initial": "3f4c92387b6e3ea8ddc74d6b605799a60771bdc77913d5334c4b5d44e4014f64",
+          "stream": "a96fc62f3a367a14e7ce0a5a8c3d52869dcb6812bedee8eae38cfcd888ea9afb"
+        },
+        "late": {
+          "gain_drift": 0.0,
+          "equal_session_nats": 5.564329970146427,
+          "pooled_nats": 5.700649007279522,
+          "targets": 6988,
+          "sessions": 24,
+          "affected_train_exposures": 13327,
+          "initial": "3f4c92387b6e3ea8ddc74d6b605799a60771bdc77913d5334c4b5d44e4014f64",
+          "stream": "a96fc62f3a367a14e7ce0a5a8c3d52869dcb6812bedee8eae38cfcd888ea9afb"
+        },
+        "early": {
+          "gain_drift": 0.0,
+          "equal_session_nats": 5.565988783785092,
+          "pooled_nats": 5.7018897965455535,
+          "targets": 6988,
+          "sessions": 24,
+          "affected_train_exposures": 13327,
+          "initial": "3f4c92387b6e3ea8ddc74d6b605799a60771bdc77913d5334c4b5d44e4014f64",
+          "stream": "a96fc62f3a367a14e7ce0a5a8c3d52869dcb6812bedee8eae38cfcd888ea9afb"
+        }
+      },
+      "delta": {
+        "late-early": {
+          "equal_session_nats": -0.0016588136386648245,
+          "pooled_nats": -0.001240789266031328
+        },
+        "early-base": {
+          "equal_session_nats": -0.004807165130209512,
+          "pooled_nats": -0.0045191230573307095
+        },
+        "late-base": {
+          "equal_session_nats": -0.006465978768874336,
+          "pooled_nats": -0.0057599123233620375
+        },
+        "early-anchor": {
+          "equal_session_nats": 0.006556852637457311,
+          "pooled_nats": 0.007114701687918945
+        },
+        "late-anchor": {
+          "equal_session_nats": 0.004898038998792487,
+          "pooled_nats": 0.005873912421887617
+        }
+      }
+    },
+    "303": {
+      "arms": {
+        "base": {
+          "gain_drift": 0.0,
+          "equal_session_nats": 5.582113382868424,
+          "pooled_nats": 5.704921378636264,
+          "targets": 6988,
+          "sessions": 24,
+          "affected_train_exposures": 14659,
+          "initial": "42f0f99aee9ee59855c668aef6618d1e02639b99315aabeb1b6518f18fe3f3b4",
+          "stream": "722331cbde9848a111e31aab23b122cd50c89321e497aa0d10a0b618fe70d82e"
+        },
+        "anchor": {
+          "gain_drift": 0.0,
+          "equal_session_nats": 5.571490775024679,
+          "pooled_nats": 5.6946435959841235,
+          "targets": 6988,
+          "sessions": 24,
+          "affected_train_exposures": 14659,
+          "initial": "42f0f99aee9ee59855c668aef6618d1e02639b99315aabeb1b6518f18fe3f3b4",
+          "stream": "722331cbde9848a111e31aab23b122cd50c89321e497aa0d10a0b618fe70d82e"
+        },
+        "early": {
+          "gain_drift": 0.0,
+          "equal_session_nats": 5.585565425180633,
+          "pooled_nats": 5.708298400272607,
+          "targets": 6988,
+          "sessions": 24,
+          "affected_train_exposures": 14659,
+          "initial": "42f0f99aee9ee59855c668aef6618d1e02639b99315aabeb1b6518f18fe3f3b4",
+          "stream": "722331cbde9848a111e31aab23b122cd50c89321e497aa0d10a0b618fe70d82e"
+        },
+        "late": {
+          "gain_drift": 0.0,
+          "equal_session_nats": 5.578919241220919,
+          "pooled_nats": 5.703043549985832,
+          "targets": 6988,
+          "sessions": 24,
+          "affected_train_exposures": 14659,
+          "initial": "42f0f99aee9ee59855c668aef6618d1e02639b99315aabeb1b6518f18fe3f3b4",
+          "stream": "722331cbde9848a111e31aab23b122cd50c89321e497aa0d10a0b618fe70d82e"
+        }
+      },
+      "delta": {
+        "late-early": {
+          "equal_session_nats": -0.006646183959714058,
+          "pooled_nats": -0.005254850286775081
+        },
+        "early-base": {
+          "equal_session_nats": 0.0034520423122090804,
+          "pooled_nats": 0.003377021636342903
+        },
+        "late-base": {
+          "equal_session_nats": -0.0031941416475049778,
+          "pooled_nats": -0.0018778286504321784
+        },
+        "early-anchor": {
+          "equal_session_nats": 0.014074650155953883,
+          "pooled_nats": 0.013654804288483646
+        },
+        "late-anchor": {
+          "equal_session_nats": 0.007428466196239825,
+          "pooled_nats": 0.008399954001708565
+        }
+      }
+    }
+  },
+  "means": {
+    "late-early": {
+      "equal_session_nats": -0.002198585569309408,
+      "pooled_nats": -0.0019648468038010827
+    },
+    "early-base": {
+      "equal_session_nats": -0.004357395803711898,
+      "pooled_nats": -0.005576547345068701
+    },
+    "late-base": {
+      "equal_session_nats": -0.006555981373021306,
+      "pooled_nats": -0.007541394148869784
+    },
+    "early-anchor": {
+      "equal_session_nats": 0.010475030009391576,
+      "pooled_nats": 0.010733008479418457
+    },
+    "late-anchor": {
+      "equal_session_nats": 0.008276444440082168,
+      "pooled_nats": 0.008768161675617373
+    }
+  },
+  "gate": false,
+  "scope": "T128 TRAIN NLL; late placement includes sole global-attention block. Base and all-layer anchor from published paired runs."
+}

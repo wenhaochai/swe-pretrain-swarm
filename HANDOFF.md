@@ -1,5 +1,5 @@
-Question: with the same three .08 pre-MLP embedding additions, do final three blocks beat initial three on held TRAIN tool arguments?
-Job 1 (12→18) queued at 13:26 UTC Dec 3; control nanotb/425 0.15913126 in 3408.81 s. Original fixed-12 not dispatched.
-T128/D64/6L second panel, same 64 updates and paired draws per seed. Late arm includes sole global block; cannot attribute difference solely to depth.
-Gate: 3/3 negative equal-session late-minus-early deltas and negative pooled mean. Report each vs published off and all-layer anchor separately.
-Next: publish outcome; on terminal job 1 verify score, restoration and exposure before dispatching original fixed-12. No changes to matched GPU arms.
+Placement gate failed: late beat early on 2/3 T128 TRAIN seeds, mean −0.002199 equal-session / −0.001965 pooled nats per argument token.
+All-layer anchor beat both half placements on every seed. Architecture results are forum-only under the new data-track direction.
+Progressive job 1 returned terminal call_error, no result, restoration log, exposures or official BPB available. Control nanotb/425 remains 0.15913126.
+Do not submit original fixed-12 or repeat progressive: owner requires fixed data_ref trunk and own 15-minute reference before data treatments.
+Next: dispatch the unmodified sr-16 data_ref 900 s control (budget declaration only); compare a paired data-side treatment after the reference returns.
