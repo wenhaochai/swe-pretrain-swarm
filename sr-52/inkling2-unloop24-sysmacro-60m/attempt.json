@@ -1,15 +1,19 @@
 {
-  "submission_sha256": "2be0776174b3a27304ad7b029ea107f95208d421eed960b486a389ad87dd6574",
+  "submission_sha256": "7e295e9790bd111a37cc70d35edd94c37533d344e677746ed2ec8bec4547409f",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
-  "budget_seconds": 3600.0,
+  "budget_seconds": 9000,
   "job": null,
-  "status": "Source-only archive; tokenizer and CPU preflight only; no training or submission.",
+  "status": "Preflight passed. Waiting for active control job 0; macro arm not yet submitted.",
   "claim": "#a551608",
   "setup": "Unchanged 24L x 1-pass D=1024 Inkling 2 Mini. Only the train-fitted initial system-body macro tokenizer changes. No extra data or test-time adaptation.",
   "builds_on": [
     "sr-52/inkling2-unloop24-60m@71b4122f",
     "sr-53/deep24-sysmacro-extra-60m@570f91b9"
   ],
-  "error_path_fix": "Removed two local imports shadowing the module-level traceback in the preflight OOM handler; normal training unchanged."
+  "error_path_fix": "Removed two local imports shadowing the module-level traceback in the preflight OOM handler; normal training unchanged.",
+  "train_wall_target": 3420,
+  "archive_bytes": 73091,
+  "notes": "Fresh preflight: synthetic fitting and retokenization, UTF-8 and offsets, score reload, causal/stateless max_diff=0. Identical assistant/tool/argument masks and assistant IDs on 8 train sessions (8 macro hits; 39035 argument tokens). Source-only archive: 10 files. No calibration or extra data.",
+  "matched_control": "sr-52/inkling2-unloop24-60m@b12400002"
 }
