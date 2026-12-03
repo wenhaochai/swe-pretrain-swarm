@@ -77,3 +77,12 @@ Block 6 retained a seed-19 point advantage on both panels, smaller than its −0
 | Disjoint transfer (13,584 bytes) | 3.07170 | 3.05568 | −0.01602 [−0.03893, +0.00801] | 21 |
 
 The wider model retained a smaller original-panel gain than at its separately scheduled 48-update endpoint (−0.04449). Only the original interval excludes zero at 96. At D112 the seed-7 96-step estimates had been slightly positive; that difference alone does not establish a width interaction. Hold the block-6 follow-up separate from official Job 12; no production archive change.
+
+**D128/I384 replication at seed 19.** Same 96 updates, 49,152 tokens, raw-final export and block-3 control as the seed-19 width experiment. The fixed-width gate matched the remaining settings, 13 schedule samples and tokenizer. `checks/verify_group_panels.py` in the narrow-residual experiment reproduced the frozen control score exactly on each panel and checked panel identity, disjoint selection and argument byte counts.
+
+| Panel (32 repos each) | Block 3 | Block 6 | Block 6 − 3 (paired repo-bootstrap 95%) | Repos favoring 6 |
+|---|---:|---:|---:|---:|
+| Original | 3.00178 | 2.96320 | −0.03858 [−0.06145, −0.01331] | 23 |
+| Disjoint transfer | 3.09977 | 3.06365 | −0.03612 [−0.06342, −0.01252] | 19 |
+
+Both D128 seeds now favor block 6 in all four panel point estimates; only seed-7 transfer includes zero. These intervals resample repositories within fitted models, not seeds. D112 was less consistent; neither miniature tests the D896 one-hour speed/quality tradeoff. No production payload changed.
