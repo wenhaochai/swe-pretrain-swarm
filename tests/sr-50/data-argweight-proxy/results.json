@@ -1,0 +1,407 @@
+{
+  "tokenizer_sha256": "2aa59302a5ab2fb5a7c16fc770bbbdb09d28efb989302838a7c7d1aad1abf937",
+  "torch_version": "2.10.0+cu128",
+  "numpy_version": "2.5.5",
+  "python_version": "3.12.11 (main, Aug 14 2025, 16:21:23) [Clang 20.1.4 ]",
+  "split": {
+    "native_rows": 48035,
+    "fit_candidate_indices": 5600,
+    "excluded_fit_discovery_repos": 1790,
+    "selected_extra_streams": [
+      "a",
+      "b1",
+      "b3",
+      "b4"
+    ],
+    "held_fit_repo_overlap": 0,
+    "held_train_repo_overlap": 0,
+    "held_indices": [
+      27352,
+      33018,
+      27816,
+      34153,
+      29114,
+      5189,
+      41202,
+      11066,
+      35525,
+      32637,
+      2060,
+      40037,
+      47126,
+      32048,
+      12353,
+      944,
+      29774,
+      32156,
+      41649,
+      38543,
+      17278,
+      13128,
+      33601,
+      43485,
+      29259,
+      9111,
+      27566,
+      31360,
+      40434,
+      3341,
+      13454,
+      43124
+    ],
+    "train_indices": [
+      24842,
+      6909,
+      39280,
+      7615,
+      29456,
+      20097,
+      12734,
+      39719,
+      21281,
+      17043,
+      11799,
+      26454,
+      37942,
+      19996,
+      5396,
+      40727,
+      42869,
+      19663,
+      23740,
+      17774,
+      22791,
+      37196,
+      15493,
+      10360,
+      45085,
+      3574,
+      37868,
+      11473,
+      21194,
+      28654,
+      40002,
+      25261,
+      9170,
+      42776,
+      19352,
+      32430,
+      15528,
+      25333,
+      39888,
+      46734,
+      20732,
+      21072,
+      11315,
+      3146,
+      37805,
+      16846,
+      41506,
+      27488,
+      3774,
+      38517,
+      43061,
+      23385,
+      14056,
+      16917,
+      29351,
+      31627,
+      28737,
+      24370,
+      13559,
+      19291,
+      677,
+      41747,
+      34930,
+      31510,
+      5296,
+      19780,
+      11101,
+      34445,
+      26246,
+      31228,
+      18969,
+      30620,
+      11061,
+      43506,
+      11110,
+      2484,
+      16382,
+      1111,
+      38530,
+      19688,
+      32633,
+      30386,
+      2418,
+      36496,
+      39785,
+      46726,
+      47841,
+      8840,
+      3543,
+      4169,
+      18603,
+      32494,
+      16793,
+      15786,
+      32220,
+      8414,
+      39260,
+      19678,
+      23222,
+      78,
+      36991,
+      34832,
+      43385,
+      16355,
+      37822,
+      8381,
+      10413,
+      24220,
+      42380,
+      27632,
+      9087,
+      15933,
+      47859,
+      39398,
+      44783,
+      42767,
+      23218,
+      45743,
+      9891,
+      36640,
+      38112,
+      21797,
+      37938,
+      36439,
+      27222,
+      22892,
+      19200,
+      15406
+    ],
+    "held_key_sha256": "afdbb56f308e1e3e19e34caffec03d9ec8172cb7047d6a12cbeb114e960a1022",
+    "fit_exclusion_key_sha256": "ba6d4771f32f9213d90a1da76f77d7a79b3a9588ccfaf3bba4a03514ba91a079"
+  },
+  "held_windows": 256,
+  "held_plan_sha256": "c4f5467bf18ac922625c3b371fc49a0eb236bc12a7728a89d941baf1c95a9297",
+  "control_lut": [
+    0.10999999940395355,
+    0.03999999910593033,
+    0.2800000011920929,
+    0.20000000298023224,
+    0.2800000011920929,
+    0.36000001430511475,
+    1.2400000095367432,
+    0.9599999785423279,
+    0.41999998688697815
+  ],
+  "seeds": {
+    "50382": {
+      "stream_sha256": "82c16327fd252b374e988a0d971e9345df91bfcc6c9642c0fa141bfb4de72dd0",
+      "updates": 192,
+      "input_tokens": 24576,
+      "valid_targets": 24192,
+      "train_category_counts": [
+        6712,
+        0,
+        433,
+        2708,
+        196,
+        848,
+        2003,
+        9746,
+        1546
+      ],
+      "arms": {
+        "control": {
+          "all": {
+            "targets": 32512,
+            "arg_raw_bytes": 8992,
+            "nll_nats": 269221.8486877531,
+            "nats_per_target": 8.280691704224688
+          },
+          "arg": {
+            "targets": 2615,
+            "arg_raw_bytes": 8992,
+            "nll_nats": 18919.99365104735,
+            "nats_per_target": 7.2351792164617015
+          },
+          "copy": {
+            "targets": 2226,
+            "arg_raw_bytes": 7548,
+            "nll_nats": 15745.755047038198,
+            "nats_per_target": 7.07356471115822
+          },
+          "synth": {
+            "targets": 389,
+            "arg_raw_bytes": 1444,
+            "nll_nats": 3174.2386040091515,
+            "nats_per_target": 8.15999641133458
+          },
+          "short": {
+            "targets": 1205,
+            "arg_raw_bytes": 1953,
+            "nll_nats": 6694.922131642699,
+            "nats_per_target": 5.555951976466971
+          },
+          "wide": {
+            "targets": 1410,
+            "arg_raw_bytes": 7039,
+            "nll_nats": 12225.07151940465,
+            "nats_per_target": 8.670263488939469
+          },
+          "arg_bpb": 3.0355628351886885,
+          "argument_bearing_repos": 27
+        },
+        "treatment": {
+          "all": {
+            "targets": 32512,
+            "arg_raw_bytes": 8992,
+            "nll_nats": 269208.37265971303,
+            "nats_per_target": 8.280277210252
+          },
+          "arg": {
+            "targets": 2615,
+            "arg_raw_bytes": 8992,
+            "nll_nats": 18956.227682977915,
+            "nats_per_target": 7.249035442821382
+          },
+          "copy": {
+            "targets": 2226,
+            "arg_raw_bytes": 7548,
+            "nll_nats": 15779.323593616486,
+            "nats_per_target": 7.088644920762123
+          },
+          "synth": {
+            "targets": 389,
+            "arg_raw_bytes": 1444,
+            "nll_nats": 3176.904089361429,
+            "nats_per_target": 8.166848558769741
+          },
+          "short": {
+            "targets": 1205,
+            "arg_raw_bytes": 1953,
+            "nll_nats": 6811.02504375577,
+            "nats_per_target": 5.652302940876157
+          },
+          "wide": {
+            "targets": 1410,
+            "arg_raw_bytes": 7039,
+            "nll_nats": 12145.202639222145,
+            "nats_per_target": 8.61361889306535
+          },
+          "arg_bpb": 3.0413762980643155,
+          "argument_bearing_repos": 27
+        }
+      },
+      "init_sha256": "554095fe3aaabc86e9b416337ca9b45ec1c0e13e6156eaa738eb289ce90977cb",
+      "delta_arg_bpb": 0.005813462875627007,
+      "adequate_support": true
+    },
+    "50383": {
+      "stream_sha256": "78e30fa2de4d0c03b884fd70b4f7d2f7692352877ded5ecc4145ee263091f554",
+      "updates": 192,
+      "input_tokens": 24576,
+      "valid_targets": 24192,
+      "train_category_counts": [
+        6621,
+        0,
+        315,
+        2465,
+        390,
+        946,
+        2163,
+        9965,
+        1327
+      ],
+      "arms": {
+        "control": {
+          "all": {
+            "targets": 32512,
+            "arg_raw_bytes": 8992,
+            "nll_nats": 269207.9567863643,
+            "nats_per_target": 8.280264418871933
+          },
+          "arg": {
+            "targets": 2615,
+            "arg_raw_bytes": 8992,
+            "nll_nats": 18941.87124463916,
+            "nats_per_target": 7.2435454090398315
+          },
+          "copy": {
+            "targets": 2226,
+            "arg_raw_bytes": 7548,
+            "nll_nats": 15785.1386038661,
+            "nats_per_target": 7.091257234441195
+          },
+          "synth": {
+            "targets": 389,
+            "arg_raw_bytes": 1444,
+            "nll_nats": 3156.732640773058,
+            "nats_per_target": 8.114993935149249
+          },
+          "short": {
+            "targets": 1205,
+            "arg_raw_bytes": 1953,
+            "nll_nats": 6768.760507494211,
+            "nats_per_target": 5.617228636924657
+          },
+          "wide": {
+            "targets": 1410,
+            "arg_raw_bytes": 7039,
+            "nll_nats": 12173.110737144947,
+            "nats_per_target": 8.633411870315566
+          },
+          "arg_bpb": 3.03907292146332,
+          "argument_bearing_repos": 27
+        },
+        "treatment": {
+          "all": {
+            "targets": 32512,
+            "arg_raw_bytes": 8992,
+            "nll_nats": 269143.72524017096,
+            "nats_per_target": 8.278288793066283
+          },
+          "arg": {
+            "targets": 2615,
+            "arg_raw_bytes": 8992,
+            "nll_nats": 18970.752495527267,
+            "nats_per_target": 7.254589864446374
+          },
+          "copy": {
+            "targets": 2226,
+            "arg_raw_bytes": 7548,
+            "nll_nats": 15810.777206480503,
+            "nats_per_target": 7.102775025373092
+          },
+          "synth": {
+            "targets": 389,
+            "arg_raw_bytes": 1444,
+            "nll_nats": 3159.9752890467644,
+            "nats_per_target": 8.123329791893996
+          },
+          "short": {
+            "targets": 1205,
+            "arg_raw_bytes": 1953,
+            "nll_nats": 6867.330012947321,
+            "nats_per_target": 5.699029056387818
+          },
+          "wide": {
+            "targets": 1410,
+            "arg_raw_bytes": 7039,
+            "nll_nats": 12103.422482579947,
+            "nats_per_target": 8.583987576297835
+          },
+          "arg_bpb": 3.0437066889712097,
+          "argument_bearing_repos": 27
+        }
+      },
+      "init_sha256": "7d77f6b76d27bdc93a9a77a9c8c58a9f0f9ea4a42cc4d7f523cc78438d857890",
+      "delta_arg_bpb": 0.004633767507889797,
+      "adequate_support": true
+    }
+  },
+  "mean_delta_arg_bpb": 0.005223615191758402,
+  "decision": "unfavorable",
+  "elapsed_seconds": 252.2
+}
