@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "6ef58535066079480c8042475634ef32f5201f11e1042c71489fa3d32c104045",
+  "dev_bpb": null,
+  "notes": "1-factor Merge-Tree Escape-Isomorphic 2-Stage SuperBPE tokenizer (+54% ASCII regex)"
+}

@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "53bf55fb28d358bc64a11e780e2167f9842be2b8d0b2f96eddf88ab9108b2496",
+  "dev_bpb": null,
+  "notes": "ctx_warmup=2048 + O(L log U) window-local orphan cat=7->6 retagging + sharpened dead/src cooldown"
+}
