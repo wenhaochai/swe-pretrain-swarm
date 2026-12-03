@@ -1,0 +1,1 @@
+{"submission_sha256":null,"dev_bpb":null,"notes":"#62b3b77: preflight each distinct stage shape before training; CPU training and injected failure-path test, no official job."}
