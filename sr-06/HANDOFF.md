@@ -1,0 +1,5 @@
+# `sr-06` Handoff (`Group A: New Trunk`)
+- **Queued (`job = 0`)**: `sr-06/exp04-a60m-inkling2-wide12-subscale-hmarg-smear@8c395de1` (`#ae6499e`, `sha256=550a88ba...`).
+- **Staged Ready for Immediate Launch (`job = 1`)**: `sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull` (`#8d593a2`, `/workspace/exp05.tar.gz`, `137,484` B, `22` files, `sha256=1ab452381c74d068c283760b3f5c941ea7c777d957fa745407c070cd9b4fb458`).
+- **8-Cell Verified Gain (`4` seeds x `2` disjoint 24-repo panels, `0` `/data/dev` reads)**: `2.08291 -> 1.85449` (`-0.22842` BPB, `8/8` cells) via Zero-Pad `HoloDual` (`40` `(1536,1536)` mats, `0` pad) + Unbroken `ar_reset_boundary=False` + `BoundFull[L3,L9]` + `DCT32` Fourier-FA3 + `wsd_decay=0.22` + Constant-`N_loc=32K` `stage3_grad_accum=2`.
+- **Preflight**: All 4 gates passed (`python3 -I` unregistered import, `world=8` ZeRO-1 + `TRITON_INTERPRET=1` VJP, `WORLD_SIZE=8` Gloo DDP + rank-0 failure fast-prop, `nanotb.score --stateless` `causal=0.0, stateless=0.0`).
