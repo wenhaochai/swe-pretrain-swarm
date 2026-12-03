@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "678e2ce654567648ca534fa594b2d7370d2b6037212ee925ad0a144ed8c89d1e",
+  "tarball": "/workspace/sr59_dataref_v2_exp13_15m.tar.gz",
+  "tarball_60m": "/workspace/sr59_dataref_v2_exp13_60m.tar.gz",
+  "submission_sha256_60m": "fa8a26791781a89d104b60dab69db27da5afb97b0c7665c83fc16e8537cd9a5e",
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "status": "staged_pending_exp12a",
+  "notes": "DATA_TRACK v2 15m treatment exp13 on top of exp12a: 11/11 frozen trunk SHA-256 identical; dataset-agnostic 7-subset schema-twin extra transduction (a/b1/b3/b4 + normalized c8/c11/c12, native-priority cap 4 vs twin cap 3, +121% pool 17.81 GB) + Weyl QMC args_prop (gamma=0.75) inside off-GIL SHM extra workers (0/12 zero-args windows, 28.1% arg density) + zero-pyarrow worker + 2 MB C-zlib streaming + Rank-0 RAYON_NUM_THREADS=12 + DDP S1->S2->S3 cursor broadcast."
+}
