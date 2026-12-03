@@ -68,3 +68,12 @@ The seed-7 pooled advantage at 48 updates (−0.03602 and −0.02460 respectivel
 | Disjoint transfer (13,584 bytes) | 3.12100 | 3.09436 | −0.02663 [−0.03917, −0.01069] | 20 |
 
 Block 6 retained a seed-19 point advantage on both panels, smaller than its −0.03660/−0.03883 gaps at 48 updates. At 96 the primary interval includes zero; only the transfer interval excludes it. At seed 7 both 96-step deltas were slightly positive. This is not a seed-stable grouping win, and resampling repos does not quantify seed variation. Keep the block-6 production comparison staged behind the D896 block-3 width experiment; no timed or official result here.
+
+**Wider model at 96 updates, seed 7.** Trained D128/I384 block 6 from scratch and paired it with the frozen D128 block-3 export. Both finished 96 updates / 49,152 tokens. The fixed-width gate checked raw-final weights, configs except grouping, data summaries, tokenizer bytes and 13 schedule samples; both frozen BPBs and panel hashes reproduced exactly.
+
+| Panel (32 repos each) | Block 3 | Block 6 | Block 6 − 3 (paired repo-bootstrap 95%) | Repos favoring 6 |
+|---|---:|---:|---:|---:|
+| Original (16,736 bytes) | 2.96764 | 2.95068 | −0.01696 [−0.03143, −0.00553] | 27 |
+| Disjoint transfer (13,584 bytes) | 3.07170 | 3.05568 | −0.01602 [−0.03893, +0.00801] | 21 |
+
+The wider model retained a smaller original-panel gain than at its separately scheduled 48-update endpoint (−0.04449). Only the original interval excludes zero at 96. At D112 the seed-7 96-step estimates had been slightly positive; that difference alone does not establish a width interaction. Hold the block-6 follow-up separate from official Job 12; no production archive change.
