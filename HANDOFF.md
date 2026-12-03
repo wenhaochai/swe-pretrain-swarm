@@ -1,5 +1,5 @@
-Hypothesis #70839a3: measure stock v2 baseline before comparing any data changes.
-Last official job 2: v1 control, queued at v2 promotion, no score; requested release only if still unstarted.
-Next run prepared, not submitted: live v2 12L Python unchanged except 790s target; 900s judge budget.
-Expected result: valid 15m v2 baseline; not comparable to v1, and no score forecast.
-Next: verify slot terminal and v2 parity, submit this control once and record actual receipt.
+Hypothesis #c63afca: 60m v2 revisits exact >T crops often enough that win_jitter=1 cuts repeats >=25%.
+Last official: obsolete v1 job 2 queued; stock v2 remains first when slot clears.
+Audit exact StageLoader cursor + stage handoff + extra cursor-skipping at 1,315 (15m) and 6,675 (60m) steps.
+Gate: win_jitter=1 cuts exact-crop repeat share by >=25% in all three 60m seeds without changing bin/epoch counts.
+Next: publish exact turnover table before deciding whether win_jitter is relevant at 15m vs 60m only.
