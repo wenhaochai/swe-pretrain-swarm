@@ -1,1 +1,172 @@
-{"claim":"17d1969","status":"prepared","official":false}
+{
+  "claim": "17d1969",
+  "status": "passed_sizing_only",
+  "official": false,
+  "smallest_tested_kib": 1024,
+  "panels": [
+    {
+      "panel": 0,
+      "weight": 4,
+      "n": 128,
+      "quantiles_bytes": [
+        94369,
+        243113,
+        359208,
+        385240
+      ],
+      "rows": [
+        {
+          "kib": 64,
+          "fit": 34,
+          "sent": 5,
+          "detaches": 8,
+          "passed": false
+        },
+        {
+          "kib": 256,
+          "fit": 123,
+          "sent": 96,
+          "detaches": 4,
+          "passed": false
+        },
+        {
+          "kib": 1024,
+          "fit": 128,
+          "sent": 128,
+          "detaches": 0,
+          "passed": true
+        },
+        {
+          "kib": 4096,
+          "fit": 128,
+          "sent": 128,
+          "detaches": 0,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "panel": 1,
+      "weight": 4,
+      "n": 128,
+      "quantiles_bytes": [
+        197565,
+        539367,
+        663723,
+        819484
+      ],
+      "rows": [
+        {
+          "kib": 64,
+          "fit": 0,
+          "sent": 0,
+          "detaches": 8,
+          "passed": false
+        },
+        {
+          "kib": 256,
+          "fit": 89,
+          "sent": 25,
+          "detaches": 8,
+          "passed": false
+        },
+        {
+          "kib": 1024,
+          "fit": 128,
+          "sent": 128,
+          "detaches": 0,
+          "passed": true
+        },
+        {
+          "kib": 4096,
+          "fit": 128,
+          "sent": 128,
+          "detaches": 0,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "panel": 2,
+      "weight": 2,
+      "n": 128,
+      "quantiles_bytes": [
+        99652,
+        249254,
+        322221,
+        409541
+      ],
+      "rows": [
+        {
+          "kib": 64,
+          "fit": 23,
+          "sent": 4,
+          "detaches": 8,
+          "passed": false
+        },
+        {
+          "kib": 256,
+          "fit": 123,
+          "sent": 111,
+          "detaches": 2,
+          "passed": false
+        },
+        {
+          "kib": 1024,
+          "fit": 128,
+          "sent": 128,
+          "detaches": 0,
+          "passed": true
+        },
+        {
+          "kib": 4096,
+          "fit": 128,
+          "sent": 128,
+          "detaches": 0,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "panel": 3,
+      "weight": 2,
+      "n": 128,
+      "quantiles_bytes": [
+        179503,
+        317771,
+        391630,
+        443845
+      ],
+      "rows": [
+        {
+          "kib": 64,
+          "fit": 0,
+          "sent": 0,
+          "detaches": 8,
+          "passed": false
+        },
+        {
+          "kib": 256,
+          "fit": 112,
+          "sent": 38,
+          "detaches": 7,
+          "passed": false
+        },
+        {
+          "kib": 1024,
+          "fit": 128,
+          "sent": 128,
+          "detaches": 0,
+          "passed": true
+        },
+        {
+          "kib": 4096,
+          "fit": 128,
+          "sent": 128,
+          "detaches": 0,
+          "passed": true
+        }
+      ]
+    }
+  ]
+}
