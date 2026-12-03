@@ -1,1 +1,66 @@
-{"claim":"309078a","submission_sha256":null,"dev_bpb":null,"notes":"Matched scratch sibling sampling odds .22 vs .50. 108 updates, D64, two seeds, repo-disjoint TRAIN evaluation. No GPU submission."}
+{
+  "claim": "309078a",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Matched scratch sibling sampling odds .22 vs .50. 108 updates, D64, two seeds, repo-disjoint TRAIN evaluation. No GPU submission.",
+  "rows": [
+    {
+      "seed": 57,
+      "odds": 0.22,
+      "train_pairs": 64,
+      "val_windows": 128,
+      "targets": 7164,
+      "bytes": 16996,
+      "siblings": 79,
+      "switches": 0,
+      "params": 873472,
+      "initial_batch_loss": 8.00141716003418,
+      "bpb": 3.2806272412438844
+    },
+    {
+      "seed": 57,
+      "odds": 0.5,
+      "train_pairs": 64,
+      "val_windows": 128,
+      "targets": 7164,
+      "bytes": 16996,
+      "siblings": 151,
+      "switches": 72,
+      "params": 873472,
+      "initial_batch_loss": 8.1051664352417,
+      "bpb": 3.215205314473634
+    },
+    {
+      "seed": 163,
+      "odds": 0.22,
+      "train_pairs": 64,
+      "val_windows": 128,
+      "targets": 7164,
+      "bytes": 16996,
+      "siblings": 77,
+      "switches": 0,
+      "params": 873472,
+      "initial_batch_loss": 8.199198722839355,
+      "bpb": 3.231526880086498
+    },
+    {
+      "seed": 163,
+      "odds": 0.5,
+      "train_pairs": 64,
+      "val_windows": 128,
+      "targets": 7164,
+      "bytes": 16996,
+      "siblings": 127,
+      "switches": 50,
+      "params": 873472,
+      "initial_batch_loss": 8.199198722839355,
+      "bpb": 3.2088842962617896
+    }
+  ],
+  "deltas": [
+    -0.0654219267702505,
+    -0.022642583824708407
+  ],
+  "mean_delta": -0.04403225529747945,
+  "passed": true
+}
