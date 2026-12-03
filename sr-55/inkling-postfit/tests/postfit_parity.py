@@ -27,8 +27,9 @@ for step, (bs, ts) in enumerate([(2,32),(1,64),(2,64)]*2):
         m.c['checkpoint_loop'] = True
         m.c['keep_post_layers'] = 0 if m is a else [3,6,0,6,3,6][step]
         opt.zero_grad(set_to_none=True)
-        h = m.hidden(ids.flatten(),cu,mx)
-        loss = torch.nn.functional.cross_entropy(m.lm_head(h),target)
+        with torch.autocast('cpu', dtype=torch.bfloat16, enabled='--bf16' in sys.argv[2:]):
+            h = m.hidden(ids.flatten(),cu,mx)
+            loss = torch.nn.functional.cross_entropy(m.lm_head(h),target)
         loss.backward(); opt.step(); losses.append(loss.item())
     gradients = []; weights = []
     for p,q in zip(a.parameters(), b.parameters()):
