@@ -1,5 +1,5 @@
 Hypothesis: 6h K=3 Cross-Family Flagship (34% 18L Inkling2Mini FA3-SplitBand-hyb ckpt=0 291M + 33% 24L Deep24-MHGAU 458M + 33% 16Lx1280D Wide-MHGAU 483M) with SqrtRepo-ArgsLSE0, 0.85..1.85 epoch-gated +extra/, and Split-A/Split-B calibration pushes below 0.105 toward <=0.100.
 Last submitted job: Job 3 (queued, sr-57/exp09-inkling2-unloop24-supermerge-60m); Job 4 next will be exp11 (2.5h fast-queue K=2).
 Current branch state: exp12 staged & verified (2-rank DDP K=3 smoke, isolated python3 -I -B scorer _EnsembleM K=3 load/logits stateless=0 causal=0, meta-device production shapes verified, budget.json={"seconds": 21600}, check_submission=None).
-Tarball: /workspace/exp12.tar.gz (sha256 d664920e344bf9da02de6b027d1061d58a5735a92c077eeb5bd3ff17ecfd9857, WITH budget.json={"seconds": 21600}; touch /shared/long_run/sr-57 ONLY before submitting Job 5).
+Tarball: /workspace/exp12.tar.gz (sha256 5cdff818b2984c573b64b0de2cea7eb29af0a4934347b92947c1c0b480971589, WITH budget.json={"seconds": 21600}; touch /shared/long_run/sr-57 ONLY before submitting Job 5).
 Next step: Submit Job 4 (exp11, NO long_run marker) when Job 3 clears, validate H100 18L Inkling speed/VRAM, then touch /shared/long_run/sr-57 and submit Job 5 (exp12).

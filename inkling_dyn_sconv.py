@@ -282,7 +282,7 @@ def _launch_fwd(x: torch.Tensor, dyn_w: torch.Tensor, static_w3: torch.Tensor,
     xc = x.contiguous()
     dwc = dyn_w.float().contiguous()
     stc = static_w3.float().reshape(4, C).contiguous()
-    out = torch.empty_like(xc)
+    out = torch.empty(xc.shape, dtype=xc.dtype, device=xc.device)
     BLOCK_N = 32
     BLOCK_HD = min(64, max(16, triton.next_power_of_2(hd)))
     grid = (triton.cdiv(N, BLOCK_N), num_heads, triton.cdiv(hd, BLOCK_HD))
@@ -320,7 +320,7 @@ def _launch_bwd(gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, static_w
     BLOCK_HD = min(64, max(16, triton.next_power_of_2(hd)))
     num_n = triton.cdiv(N, BLOCK_N)
     num_d = triton.cdiv(hd, BLOCK_HD)
-    dx = torch.empty_like(xc)
+    dx = torch.empty(xc.shape, dtype=xc.dtype, device=xc.device)
     d_dyn_part = torch.empty((num_d, N, num_heads, 4), dtype=torch.float32, device=x.device)
     d_st_part = torch.empty((num_n, 4, C), dtype=torch.float32, device=x.device)
     has_ds = doc_start is not None
@@ -354,7 +354,7 @@ def dyn_sconv_fwd(x: torch.Tensor, dyn_w: torch.Tensor, static_w3: torch.Tensor,
 
 @dyn_sconv_fwd.register_fake
 def _(x, dyn_w, static_w3, same1, same2, same3, num_heads):
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr56::dyn_sconv_bwd", mutates_args=())
@@ -368,7 +368,7 @@ def dyn_sconv_bwd(gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, static
 
 @dyn_sconv_bwd.register_fake
 def _(gy, x, dyn_w, static_w3, same1, same2, same3, num_heads):
-    return torch.empty_like(x), torch.empty_like(dyn_w), torch.empty_like(static_w3)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device), torch.empty(dyn_w.shape, dtype=dyn_w.dtype, device=dyn_w.device), torch.empty(static_w3.shape, dtype=static_w3.dtype, device=static_w3.device)
 
 
 def _setup_same(ctx, inputs, output):
@@ -402,7 +402,7 @@ def dyn_sconv_doc_fwd(x: torch.Tensor, dyn_w: torch.Tensor, static_w3: torch.Ten
 
 @dyn_sconv_doc_fwd.register_fake
 def _(x, dyn_w, static_w3, doc_start, num_heads):
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr56::dyn_sconv_doc_bwd", mutates_args=())
@@ -421,7 +421,7 @@ def dyn_sconv_doc_bwd(gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, st
 
 @dyn_sconv_doc_bwd.register_fake
 def _(gy, x, dyn_w, static_w3, doc_start, num_heads):
-    return torch.empty_like(x), torch.empty_like(dyn_w), torch.empty_like(static_w3)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device), torch.empty(dyn_w.shape, dtype=dyn_w.dtype, device=dyn_w.device), torch.empty(static_w3.shape, dtype=static_w3.dtype, device=static_w3.device)
 
 
 def _setup_doc(ctx, inputs, output):

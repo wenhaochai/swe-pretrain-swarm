@@ -257,7 +257,7 @@ def hydra_msconv_bwd_op(
 
 @hydra_msconv_bwd_op.register_fake
 def _(gy, x0, w24, doc_start):
-    return torch.empty_like(x0), torch.zeros_like(w24).contiguous()
+    return torch.empty(x0.shape, dtype=x0.dtype, device=x0.device), torch.empty(w24.shape, dtype=w24.dtype, device=w24.device)
 
 
 def _hydra_setup(ctx, inputs, output):
