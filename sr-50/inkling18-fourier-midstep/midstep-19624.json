@@ -1,0 +1,27 @@
+{
+  "arm": "midstep",
+  "seed": 19624,
+  "panel": "B",
+  "input_sha256": "32ee7605aa3fa8f2e7a4487905556b57838ace8867ae251d331f0ebbc0e47304",
+  "source_sha256": "80da07889456017b0a9f2156225ec5b2fc5ef6b5dc935b8c0e3d99403f232ef2",
+  "init_sha256": "d9326a9894428f6e14132fd550bb437d171fb99ebe9dafa9c88e27fb54ee8da6",
+  "stream_sha256": "c91f4c0d800653d17ddb1c4cd773f33d3e9e249094821e7b8790ccdef4712387",
+  "steps": 64,
+  "sampled_args": 3091,
+  "sampled_context": 21421,
+  "n_params": 1227745,
+  "swa_steps": [
+    48,
+    52,
+    56,
+    60,
+    64
+  ],
+  "arg_tokens": 2969,
+  "raw_utf8_bytes": 7111,
+  "arg_bits": 15142.29712927046,
+  "span_bpb": 2.129418805972502,
+  "max_relative_live_radius_drift": 0.07119572162628174,
+  "seconds": 55.25534134099871,
+  "torch_version": "2.10.0+cu128"
+}
