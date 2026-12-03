@@ -40,10 +40,6 @@ COPY_BPE_PAT = ISO_HOMO_COPY_BPE_PAT
 
 DEFAULT_TOKENIZER_PATHS = (
     "/data/tokenizer/tokenizer.json",
-    "/task/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/nanotb_public/dev/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/nanotb/tokenizer/tokenizer.json",
-    "<root>/marin_store_big/synth_analysis/<private>/tokenizer/tokenizer.json",
 )
 
 CONFIG = dict(
@@ -77,7 +73,7 @@ CONFIG = dict(
     holo_gammas=(0.35, 0.65, 0.82),
     atom_init=0.25,
     use_k_ro_bias=True,
-    use_mlp_x0=True,
+    use_mlp_x0=False,
     window_schedule=(1024, 2048, 4096, 8192, 2048, -1),
     window_pattern="SSSL",
     short_window=2048,

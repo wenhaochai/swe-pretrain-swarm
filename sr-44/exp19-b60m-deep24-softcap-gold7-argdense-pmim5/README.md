@@ -40,10 +40,12 @@
 | #20 | `mhgau_softcap_hb0` | `23 * sig((raw+5)/7.5)` | `0.0` | `1.88498` | `1.23029` | `[1.91374, 1.85623]` |
 | Ref | `exp18` (Inkling) | None | `log p_arg` (LSE0) | `1.90869` | `1.21562` | `[1.91850, 1.89887]` |
 
-**Key Wave-4 Takeaways:**
+**Key Wave-4 & Wave-5 Takeaways (24-Arm 2-Seed Controlled Ablation):**
 - Convex cap-radius curve `15 (1.850) -> 20 (1.823) -> 30 (1.814, optimum) -> 40 (1.815) -> inf (1.825)` confirms `cap = 30` as the exact sweet spot.
 - PMI scale sweep `0.00 (1.823) -> 0.20 (1.81330, spread 0.0019!) -> 0.35 (1.81372) -> 0.50 (1.836)` selects `--pmi_head_bias_scale 0.25` (low-variance optimum for `V = 32,768`).
 - **`SmearGate` on MHGAU falsified (`+0.03335` worse on 2/2 seeds):** smearing `prev_x0` into `x0` blurs exact current-token lexical identity inside MHGAU's `ve_all` value-embedding skip connections.
+- **Wave-5 `use_mlp_x0=1` falsified (`+0.00650 arg_bpb / +0.00356 all_bpb` worse on 2/2 seeds: `[1.82371, 1.81589]` mean `1.81980` vs `1.81330`):** MHGAU already injects `x0` before GAU attention and `ve_all` value skips; re-injecting `0.1 * x0` before SwiGLU dilutes the attention output. Set `--use_mlp_x0 0` (matching `#1/#2/#3` `60m` and `#1 overall`).
+- **Wave-5 context-only smooth loss floor (`tau_ctx = 0.35`) rejected:** mixed across seeds (`[1.81622, 1.80739]`, mean `1.81181`) while degrading context `all_bpb` by `+0.03037` (`1.17610` vs `1.14573`); exact proper CE retained across all tokens.
 - **Fixed silent `extra_engine.py` `ArgDense-K=3` bug:** `_PDLW_LUT_ALIGNED` remapped `cat 6 -> 11` before `ArgDense-K=3` checked `is_arg = (full_cats == 6) | (full_cats == 7)`, blinding `ArgDense-K=3` to all `synth_args` on aligned subsets (`a, c8, c11, c12 = 55%` of active extra weight). Fixed to include `cats 10, 11` + aligned `--pdlw_synth_aligned 0.65` / `mtp_cat_lut[11] = 0.55`.
 
 ## Full `exp19` Stack (`<= 3600s` Pure-Static)

@@ -120,7 +120,7 @@ def parse():
     ap.add_argument("--holo_gammas", type=str, default="0.35,0.65,0.82")
     ap.add_argument("--atom_init", type=float, default=0.25)
     ap.add_argument("--use_k_ro_bias", type=int, default=1)
-    ap.add_argument("--use_mlp_x0", type=int, default=1)
+    ap.add_argument("--use_mlp_x0", type=int, default=0)
     # 3-Stage Native-32K Critical-Batch + SDE Step/Beta2 Scaling + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage3_double_batch", type=int, default=-1)
