@@ -21,9 +21,9 @@ class Holder:
     def __init__(self,t): self.tensor=t.detach()
 
 
-def run(budget,policy,n,site='mlp'):
-    torch.manual_seed(5657); d=64
-    cfg=dict(M.CONFIG,loop_num_passes=1,hidden=d,inter=3*d,heads=4,kv_heads=2,head_dim=16,d_rel=8,
+def run(budget,policy,n,site='mlp',d=64):
+    torch.manual_seed(5657); assert d%16==0
+    cfg=dict(M.CONFIG,loop_num_passes=1,hidden=d,inter=3*d,heads=4,kv_heads=2,head_dim=d//4,d_rel=8,
              rel_extent=32,sliding_window_size=32,vocab=256,checkpoint_loop=policy!='off',split_checkpoint_loop=policy=='split')
     net=M.Inkling2Mini(cfg); net.init_weights(5657)
     ids=torch.randint(0,256,(n,)); cu=torch.tensor([0,n//2,n],dtype=torch.int32); dy=torch.randn(n,d)

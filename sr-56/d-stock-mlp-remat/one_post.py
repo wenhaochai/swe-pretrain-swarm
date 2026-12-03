@@ -14,7 +14,7 @@ from live_trunk import M, run, torch
 CORE=tuple(range(M.CONFIG['loop_start'],M.CONFIG['loop_end']))
 
 
-def measure(n,budgets,post):
+def measure(n,budgets,post,d=64):
     checkpoint=M.grad_ckpt; offered=Counter(); post_entries=Counter(); old_post=M._block_post
     def counted(blk,*args):
         post_entries[blk.layer_idx]+=1
@@ -25,7 +25,7 @@ def measure(n,budgets,post):
         if fn is counted and blk.layer_idx not in post: return fn(blk,*args)
         return checkpoint(fn,blk,*args,use_reentrant=False)
     with patch.object(M,'_block_post',counted), patch.object(M,'grad_ckpt',choose):
-        r=run(budgets,'split',n,'joint')
+        r=run(budgets,'split',n,'joint',d)
     assert offered=={(i,b):1 for i in CORE for b in (True,False)}
     assert post_entries=={i:1+int(i in post) for i in range(M.CONFIG['layers'])}
     r.update(post_layers=post,post_entries=sum(post_entries.values())); return r
