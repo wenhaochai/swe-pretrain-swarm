@@ -15,7 +15,7 @@ Group B (`sr-18/exp08`):
     before `torch.save` for `0.000 s` scoring overhead and `0.0` bitwise logit diff.
   - Sqrt-Repo-Balanced `<tool_args>` `lse=0` Readout Prior (`head_bias`) + post-tournament `1/tau*` & 6-step exact
     convex-Newton post-logit `id_inv_tau[ids[t]]` calibration, evaluated via exact FP32 chunked `torch.mm` logits.
-  - Pure static `CustomTikTok` (`V=32,768`) with post-BPE `system_bodies` prefix macros (`test_time_adaptation=false`).
+  - Pure static `CustomTikTok` (`V=32,768`) with post-BPE `system_bodies` prefix macros (stateless across calls and windows).
 
 Spec 8.2 interface: load(out_dir, device) -> M with tokenize / detokenize / token_offsets / bos_id / context / logits.
 """
@@ -41,6 +41,7 @@ if _THIS_DIR not in sys.path:
 
 import inkling_attn_fourier as IAFO
 import inkling_attnres as IAR
+import inkling_attnres_v2 as IAR2
 import inkling_sconv as ISC
 import inkling_split_band_attn as ISBA
 import inkling_static_sconv as ISS
@@ -109,6 +110,7 @@ CONFIG = dict(
     smear_bias_init=-2.0,
     use_msar=True,
     msar_lags=(1, 4, 12),
+    use_attnres_v2=True,
     use_id_inv_tau=False,
     id_inv_tau_mode="post_logit",
     mlp_gate_softcap=4.0,
@@ -872,19 +874,46 @@ def _mlp_and_sconv(
     return res * pm_scale.float() if pm_scale is not None else res
 
 
+def _mlp_normed_and_sconv(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    pm_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    eval_wgu: torch.Tensor | None = None,
+    pm_scale: torch.Tensor | None = None,
+):
+    if eval_wgu is not None and not torch.is_grad_enabled():
+        gate, up = F.linear(h, eval_wgu.to(h.dtype)).chunk(2, dim=-1)
+    else:
+        gate, up = _GateUp.apply(h, wg.to(h.dtype), wu.to(h.dtype))
+    gate, up = gate.float(), up.float()
+    act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(h.dtype)
+    out = F.linear(act, wd.to(h.dtype))
+    res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+    return res * pm_scale.float() if pm_scale is not None else res
+
+
 _SLIDE_PRE = _sliding_attn_pre
 _FULL_PRE = _full_attn_pre
 _ATTN_POST = _attn_out_and_sconv
 _MLP_POST = _mlp_and_sconv
+_MLP_POST_NORMED = _mlp_normed_and_sconv
 
 
 def compile_blocks(**kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _SMEAR, _MSAR_BOUND
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE, _SMEAR, _MSAR_BOUND
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
+    _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
     _SMEAR = torch.compile(_smear_fn, **kw)
     _MSAR_BOUND = torch.compile(_msar_bound_fn, **kw)
@@ -893,19 +922,20 @@ def compile_blocks(**kw):
 @contextlib.contextmanager
 def uncompiled_blocks():
     """Temporarily restore eager block helpers during inference/calibration (`0` Inductor eval/shape recompiles)."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _SMEAR, _MSAR_BOUND
-    saved = (_SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _SMEAR, _MSAR_BOUND)
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE, _SMEAR, _MSAR_BOUND
+    saved = (_SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE, _SMEAR, _MSAR_BOUND)
     _SLIDE_PRE = _sliding_attn_pre
     _FULL_PRE = _full_attn_pre
     _ATTN_POST = _attn_out_and_sconv
     _MLP_POST = _mlp_and_sconv
+    _MLP_POST_NORMED = _mlp_normed_and_sconv
     _MSG_GATE = _msg_gate_fn
     _SMEAR = _smear_fn
     _MSAR_BOUND = _msar_bound_fn
     try:
         yield
     finally:
-        _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _SMEAR, _MSAR_BOUND = saved
+        _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE, _SMEAR, _MSAR_BOUND = saved
 
 
 class Block(nn.Module):
@@ -934,6 +964,7 @@ class Block(nn.Module):
         self.eps = c["eps"]
         self.use_canon_q = bool(c.get("canon_q", False))
         self.pack_proj = bool(c.get("pack_proj", True))
+        self.use_ar2 = bool(c.get("use_attnres_v2", True)) and (IAR2 is not None)
         self._eval_wgu = None
         self._eval_wqkv = None
         self._eval_wkv_sconv = None
@@ -1036,16 +1067,21 @@ class Block(nn.Module):
         dtype = hidden_states.dtype
         ve_add = self._compute_ve_add(ve_tok)
         if self.is_sliding:
-            h_in = hidden_states if self.attn_res_query is None else _BLOCK_AR(
-                normed_blocks, hidden_states, self.attn_res_query, self.eps
-            )
-            if messages is None:
-                q_in = k_in = v_in = rms_norm_f32(h_in, self.input_layernorm, self.eps).to(dtype)
+            if messages is None and self.use_ar2:
+                q_in = k_in = v_in = IAR2.block_attn_res_rms_norm(
+                    normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype
+                )
             else:
-                qm, km, vm, mm = messages
-                q_in = rms_norm_f32(self.q_msg_gate(h_in, qm), self.input_layernorm, self.eps).to(dtype)
-                k_in = rms_norm_f32(self.k_msg_gate(h_in, km), self.input_layernorm, self.eps).to(dtype)
-                v_in = rms_norm_f32(self.v_msg_gate(h_in, vm), self.input_layernorm, self.eps).to(dtype)
+                h_in = hidden_states if self.attn_res_query is None else _BLOCK_AR(
+                    normed_blocks, hidden_states, self.attn_res_query, self.eps
+                )
+                if messages is None:
+                    q_in = k_in = v_in = rms_norm_f32(h_in, self.input_layernorm, self.eps).to(dtype)
+                else:
+                    qm, km, vm, mm = messages
+                    q_in = rms_norm_f32(self.q_msg_gate(h_in, qm), self.input_layernorm, self.eps).to(dtype)
+                    k_in = rms_norm_f32(self.k_msg_gate(h_in, km), self.input_layernorm, self.eps).to(dtype)
+                    v_in = rms_norm_f32(self.v_msg_gate(h_in, vm), self.input_layernorm, self.eps).to(dtype)
             q, k, v, rel_states, sinks = _SLIDE_PRE(
                 q_in, k_in, v_in,
                 self.q_proj.weight, self.q_sconv, self.q_scale,
@@ -1057,18 +1093,25 @@ class Block(nn.Module):
                 ve_add, self.pack_proj, self._eval_wqkv, self._eval_wkv_sconv,
             )
         else:
-            if self.attn_res_query is None:
-                qh = kh = vh = hidden_states
+            if messages is None and self.use_ar2:
+                q_in, k_in, v_in = IAR2.block_attn_res_rms_norm_3way(
+                    normed_blocks, hidden_states, self.attn_res_query,
+                    self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm,
+                    self.eps, dtype,
+                )
             else:
-                qh, kh, vh = _BLOCK_AR(normed_blocks, hidden_states, self.attn_res_query, self.eps)
-            if messages is not None:
-                qm, km, vm, mm = messages
-                qh = self.q_msg_gate(qh, qm)
-                kh = self.k_msg_gate(kh, km)
-                vh = self.v_msg_gate(vh, vm)
-            q_in = rms_norm_f32(qh, self.q_input_layernorm, self.eps).to(dtype)
-            k_in = rms_norm_f32(kh, self.k_input_layernorm, self.eps).to(dtype)
-            v_in = rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
+                if self.attn_res_query is None:
+                    qh = kh = vh = hidden_states
+                else:
+                    qh, kh, vh = _BLOCK_AR(normed_blocks, hidden_states, self.attn_res_query, self.eps)
+                if messages is not None:
+                    qm, km, vm, mm = messages
+                    qh = self.q_msg_gate(qh, qm)
+                    kh = self.k_msg_gate(kh, km)
+                    vh = self.v_msg_gate(vh, vm)
+                q_in = rms_norm_f32(qh, self.q_input_layernorm, self.eps).to(dtype)
+                k_in = rms_norm_f32(kh, self.k_input_layernorm, self.eps).to(dtype)
+                v_in = rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
             q, k, v, rel_states, sinks = _FULL_PRE(
                 q_in, k_in, v_in,
                 self.q_proj.weight, self.q_sconv, self.q_scale,
@@ -1123,7 +1166,11 @@ class Block(nn.Module):
             self.post_attn_sconv, same1, same2, same3, pa_sc,
         )
         if self.is_block_boundary:
-            normed_br = unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
+            normed_br = (
+                IAR2.unweighted_rms_norm_bf16(block_residual, self.eps, dtype)
+                if self.use_ar2
+                else unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
+            )
             if self.msar_w is not None:
                 normed_br = _MSAR_BOUND(normed_br, self.msar_w, eff_start, self.msar_lags, self.eps)
             mlp_blocks = [*normed_blocks, normed_br]
@@ -1133,15 +1180,27 @@ class Block(nn.Module):
             mlp_blocks = normed_blocks
             residual = block_residual.float() + a_f32
 
-        m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
-        if messages is not None:
-            m_in = self.mlp_msg_gate(m_in, messages[3])
-        m_f32 = _MLP_POST(
-            m_in, self.post_attention_layernorm,
-            self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
-            self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps,
-            self._eval_wgu, pm_sc,
-        )
+        if messages is None and self.use_ar2:
+            mlp_dt = torch.bfloat16 if residual.is_cuda else dtype
+            h_mlp = IAR2.block_attn_res_rms_norm(
+                mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, mlp_dt
+            )
+            m_f32 = _MLP_POST_NORMED(
+                h_mlp,
+                self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap,
+                self._eval_wgu, pm_sc,
+            )
+        else:
+            m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
+            if messages is not None:
+                m_in = self.mlp_msg_gate(m_in, messages[3])
+            m_f32 = _MLP_POST(
+                m_in, self.post_attention_layernorm,
+                self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps,
+                self._eval_wgu, pm_sc,
+            )
         return (residual + m_f32).to(dtype), normed_br
 
     def forward_split_ckpt(
@@ -1217,6 +1276,7 @@ class Inkling2Mini(nn.Module):
         else:
             self.register_buffer("id_inv_tau", None, persistent=False)
         self.id_inv_tau_mode = str(self.c.get("id_inv_tau_mode", "post_logit"))
+        self.use_ar2 = bool(self.c.get("use_attnres_v2", True)) and (IAR2 is not None)
         self.emb_drop_p = float(self.c.get("emb_drop", 0.0))
         self.embed_surface_rows = None
         self.head_surface_rows = None
@@ -1355,7 +1415,11 @@ class Inkling2Mini(nn.Module):
             x_emb = self.embed(ids)
         if self.training and self.emb_drop_p > 0.0:
             x_emb = F.dropout(x_emb, p=self.emb_drop_p, training=True)
-        x0 = rms_norm(x_emb, self.embed_norm, eps).to(act_dt)
+        x0 = (
+            IAR2.rms_norm_bf16(x_emb, self.embed_norm, eps, act_dt)
+            if self.use_ar2
+            else rms_norm(x_emb, self.embed_norm, eps).to(act_dt)
+        )
         if self.smear_proj is not None:
             x0 = _SMEAR(
                 x0,
@@ -1431,8 +1495,10 @@ class Inkling2Mini(nn.Module):
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
 
-        final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
         out_dt = torch.bfloat16 if hidden_states.is_cuda else torch.float32
+        if self.use_ar2:
+            return IAR2.block_attn_res_rms_norm(normed_blocks, hidden_states, self.final_input_query, self.norm, eps, out_dt)
+        final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
         return rms_norm_f32(final_h, self.norm, eps).to(out_dt)
 
 
