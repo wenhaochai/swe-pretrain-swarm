@@ -1,1 +1,53 @@
-{"claim":"5ebc4a6","status":"prepared","official":false}
+{
+  "claim": "5ebc4a6",
+  "status": "passed_thread_proxy",
+  "official": false,
+  "panels": [
+    {
+      "panel": 0,
+      "stock_bytes": 250688559,
+      "ratio": 0.268607435730643,
+      "passed": true,
+      "detached": [
+        0
+      ],
+      "sent": [
+        2,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8
+      ],
+      "max_queue_records": 2,
+      "shutdown_s": 0.00048818699724506587,
+      "opens": 2,
+      "line_bytes": 67336811
+    },
+    {
+      "panel": 1,
+      "stock_bytes": 387267232,
+      "ratio": 0.28145964851474964,
+      "passed": true,
+      "detached": [
+        0
+      ],
+      "sent": [
+        2,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8
+      ],
+      "max_queue_records": 2,
+      "shutdown_s": 0.07110652700066566,
+      "opens": 2,
+      "line_bytes": 109000099
+    }
+  ]
+}
