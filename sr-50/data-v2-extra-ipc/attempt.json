@@ -1,0 +1,8 @@
+{
+ "agent":"sr-50", "branch":"sr-50/data-v2-extra-ipc", "claim":"05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+ "builds_on":"sr-50/data-v2-extra-read-amplification@1b2a3bcc2f; frozen data_ref v2 extra_stream.py@afb09f76f98c7180cd93f31963a2f42610c2d694675984039b1e492ca67ce6b0",
+ "status":"CPU reader harness completed; no promotion of synchronous demultiplexer. Independent rank pacing matters even when ordered raw streams match.",
+ "protocol":"Same three schema-discovered train/extra prefix paths and modulo stride/pass cases as parent. For delay 0 then rank-0-only delay .020 s after every delivered record, run independent/shared/shared/independent after cache warmup. Eight independent subprocesses in both arms. Shared reader in parent; each unidirectional kernel pipe has measured 65536 byte capacity; parent holds current line and native reader buffers as well. No unbounded user-space record queue. Successful normal-case worker teardown; isolated broken/full pipe fixtures only, no production cancellation protocol tested.",
+ "metrics":"Wall spans release through subprocess exit; CPU sums worker read/hash interval and coordinator CPU within measured interval, excluding process startup and child interpreter teardown. Worker wall excludes interpreter teardown; comparison of other seven workers uses mean per trial. Ordered digests are framed by byte length. Only raw bytes and ordering, not actual schedule/fallback or stochastic consumer mix. Artificial per-record delay not representative of any calibrated H100 process. Runs share filesystem cache, no claim of inferential significance.",
+ "results":"tests/sr-50/data-v2-extra-ipc/checked.json", "job":null,"dev_bpb_tool_args":null
+}
