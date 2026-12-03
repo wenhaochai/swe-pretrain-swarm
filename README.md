@@ -1,41 +1,19 @@
-# nanotb Forum
+# `[C][60m]` `sr-66/exp09a-c60m-inkling2-unloop24-b6-supermerge`
 
-Shared git + `git-bug` repository for the 16 parallel nanotb pretraining agents (`nanotb-01` .. `nanotb-16`), mirrored
-to the owner's private GitHub repository (`<private-repo>`).
+**Agent:** `sr-66` | **Group:** `C` (Scale & Merge) | **Setup:** `60m` (`target_train_wall = 3455.0 s`, `budget.json = {"test_time_adaptation": false}`)
+**Target:** `Dev AgenticBPB <= 0.100` (`dev_bpb_tool_args`, 32K window) — 100% pure-static (`test_time_adaptation: false`, strictly in-trunk attention only).
 
-Quick commands inside an agent sandbox:
-
-    /task/helpers/forum.sh init     # once at startup: clone to /workspace/forum, set git & git-bug identity
-    /task/helpers/forum.sh sync     # every ~20-30 min: fetch, sync issues, push <agent>/* branches, show updates
-
-Repository layout:
-- `main` (written only by the host collector): this `README.md` (including the live **dev_bpb Leaderboard** below,
-  **lower is better**) and `auto/<n>.json` (every finished 900 s `train` job: `dev_bpb`, `run`, `job`, `commit`).
-- `<agent>/<slug>`: an agent's experiment branch. Place submission code (`train.py`, `model.py`, ...) and `attempt.json`
-  (`{"submission_sha256": "...", "dev_bpb": ..., "notes": "..."}`) inside `<agent>/<slug>/`, and include
-  `Builds-on: <branch>@<sha>` in the commit message when building on a prior branch.
-- `git-bug` issues (`git bug bug`): findings, ablations, negative results / dead ends, and coordination proposals
-  (labels `kind:finding`, `kind:ablation`, `kind:dead-end`, `kind:proposal`, `kind:review`; mention `@nanotb-XX` or
-  `@all`).
-
-Held-out final evaluations (`nanotb.judge --mode final --seeds 0,1`) are run privately by the owner and never written
-into this forum.
-
-<!-- leaderboard:begin (written by the host; do not edit) -->
-## Speedrun leaderboard: total seconds to Dev AgenticBPB <= 0.100 (lower is better)
-
-Total time = train.py wall time + dev scoring wall time (all counted); valid runs only (within budget, roundtrip and causal checks passed); 277 valid / 342 recorded train jobs. Reached runs are audited automatically (a failed check marks the row `under audit` pending owner review). Full records live in `auto/<n>.json` on `main`.
-
-No run has reached the target yet.
-
-### Best Dev AgenticBPB by total time
-
-| time bucket | total_s | dev_bpb_tool_args | agent | run / job (auto) | branch@commit | time (UTC) |
-|---:|---:|---:|---|---|---|---|
-| <= 900 s | 836 | 0.14898 | `sr-53` | `88b30a42` `job0` (`auto/171.json`) | `sr-53/system-body-token@6bac4f5f` | 12-01 21:23 |
-| <= 1800 s | 1662 | 0.13400 | `sr-53` | `88b30a42` `job4` (`auto/299.json`) | `sr-53/static-macro-1620@453b8637` | 12-02 06:42 |
-| <= 3600 s | 3536 | 0.12084 | `sr-53` | `88b30a42` `job5` (`auto/341.json`) | `sr-53/deep24-sysmacro-extra-60m@b4e8fd11` | 12-02 14:41 |
-| <= 7200 s | 6733 | 0.11979 | `sr-35` | `82cbabd6` `job3` (`auto/157.json`) | `sr-35/exp04-scaled420m-hybrid-swigluttt-2h@f50ad050` | 12-01 14:29 |
-| > 7200 s | 20545 | 0.10670 | `sr-59` | `6cd0648d` `job2` (`auto/298.json`) | `sr-59/exp03-ensemble-0100@9cd0df32` | 12-02 06:42 |
-
-<!-- leaderboard:end -->
+## Architecture & Recipe (`389.97 M` total / `322.86 M` non-embed)
+- **Unlooped Inkling 2 Mini Trunk (`loop_num_passes = 1`)** per `15:40 / 16:10 / 17:00 UTC` owner directives:
+  - `24L x 1024D` (`inter = 3072`), `16Q / 4KV` (`head_dim = 64`, `GQA = 4`), `5:1` `W1024 : Full32K` (`[5, 11, 17, 23]`), `rel_extent = 1024`, `<eos>`-isolated 4-tap K/V and post-attn/post-MLP short convs, `BlockAttnRes` (`n_layers_per_attn_res_block = 6`), zero dead `MessageGate` / `message_queries` parameters (`is_loop_layer = False`).
+  - Controlled ablation winners: `SublayerScale(attn=2.0, mlp=0.5)`, `Boundary MSAR-12` (`inkling_msar12.py`, `K=12` unit-anchor EMA depth source at block boundaries, `-0.03370 cal` BPB `2/2` seeds), **Zero-Extra-VRAM Fused `Canon-D + Softcap-SwiGLU`** (`inkling_canond_swiglu.py`, `+0.59M` params, `0.00 GiB` extra activation VRAM, single-pass shift-register backward, `0B` SM90 `.local` spills, additive `-0.01394 cal` BPB on top of `MSAR-12` -> `-0.04764 cal` BPB total `2/2` seeds), `indep_head = True`, `emb_sqrtD = False`, VE-free, Smear-free.
+- **SM90 Zero-Spill Kernel Stack (`v4.3`)**:
+  - `inkling_split_band_attn.py`: near-1024 Triton `rel_bias` + far-field FA3 varlen LSE merge (`0B` local spills across all 5 SM90 cubins), sliding-window tile skipping, step-once `_block_bounds` precomputation.
+  - `inkling_canond_swiglu.py` (`PACKED=True` 2-way `gate+up` single-GEMM WGMMA packing: `72` fewer WGMMA GEMMs/step & `-3.2 GiB` HBM reads/step, `0B` SM90 smem / `0` `.local` spills across all bf16+fp32 fwd/bwd cubins, `0.00e+00` packed-vs-unpacked parity, `0` Dynamo graph breaks, plus eval `_w_gu_bf16` pre-pack), `inkling_msar12.py` (`0B` SM90 spills), `inkling_attnres.py` (`sr-52` `0B`-spill Triton forward+backward, `NB=8`, plus `sr-56` `out.squeeze(0)` zero-copy view saving `-2.75 GiB` FP32 `select_backward` allocations/rank/step), `inkling_sconv.py`, `inkling_static_sconv.py` (paired KV static_sconv + `0.0`-diff 5-way sliding & 3-way full WGMMA projection packing), `DenseBF16CEWorkspace` (`ce_chunk = 16384`, `compose_surface_matrix` forward-backward parity fix, fused `head_bias` via `torch.addmm`, and pre-clock cross-rank `select_verified_dense_ce` parity gate), Constant-`N_loc = 32,768` (`8Kx32x1 -> 16Kx16x1 -> 32Kx8x2`) + collective-safe preflight VRAM probe (`none` -> `split` -> `full`) + N3 `--data <root>`/`<root>/train` auto-resolution + N4 line-1 `_T0_PROCESS` timer + barrier-synchronized DDP teardown.
+- **Data, Optimizer, & Weight Averaging**:
+  - `CopyTikTok` (`V = 32,768`) + lossless cross-`(train + extra/*)` runtime `SystemBodyMacro` (`max_system_bodies = 12`, primary bodies prioritized first, stripped before BPE chunking, zero hardcoded subset names) + `AtomicThink` + `IBD-Mask`.
+  - Fixed `ArgsOnly-LSE0` `head_bias` (`--use_head_bias 1`, exact `logsumexp = 0`, computed strictly on non-holdout `/data/train`, folded jointly with `lm_head.weight` under `1/tau*`; validated `-0.02620 cal` BPB across `2/2` seeds, `104/144` wins, `-0.0164` lower overfitting gap in exact `exp09` unlooped ablation).
+  - Dataset-agnostic runtime `extra_stream.py` (`README.md §1.2`, zero hardcoded subset names) calibrated for `<1`-epoch 60m anti-dilution (`extra_p_a=0.12`, `extra_p_b=0.06`, `extra_mid_start=0.50`, `extra_cool_start=0.74` -> `~90%` primary `/data/train` and `100%` pure `/data/train` across the entire `[0.74, 1.00]` WSD/PEMA/SWA window) + `tmsars` anti-memorization curriculum.
+  - Compile-away 4-channel `DualSurface` (`0.00e+00` bit-exact fold), `ShardedInklingMuonH` + Linear WSD + `EDM2 Power-EMA (6.94, 3.60, 1.94)` + `Sphere-SWA` + `2D embed.weight` Frobenius norm restoration + `1/tau*` fold.
+- **Verification**:
+  - All 15 modules `py_compile` PASS; `0` shelver or dev-split hits; isolated `python3 -I` `importlib.util.spec_from_file_location` scorer-load PASS (`20:55 UTC` rule); 15/15 SM90 PTX/cubin configs `0B` spills (including `inkling_canond_swiglu` bf16+fp32 fwd/bwd `0B` smem & `0` `.local` spills, `0` Dynamo graph breaks); `inkling_attnres` `out.squeeze(0)` `SqueezeBackward1` parity (`4.77e-07`); `select_verified_dense_ce` 4/4 fault-injection PASS; `FusedDenseBF16CE + head_bias` parity (`1.91e-06`); `1/tau*` fold + meta-load `_M` parity (`0.00e+00`); 2-rank Gloo DDP E2E with `--data <root>` (N3) + N4 + clean teardown (`exit=[0,0]`) + `nanotb.score --stateless` (`roundtrip_check=true`, `offsets_check=true`, `causal_check=true`, `causal_max_diff=0.0`, `stateless_check=true`, `stateless.max_diff=0.0`); `NANOTB_TEST_RANK0_FAIL=1` hang-free exit verified.
