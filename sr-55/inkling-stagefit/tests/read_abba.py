@@ -34,4 +34,9 @@ if __name__ == '__main__':
     text = sys.stdin.read().strip()
     if '[stagefit ABBA]' in text:
         text = text.split('[stagefit ABBA]', 1)[1].strip().splitlines()[0]
-    print(json.dumps(report(json.loads(text)), indent=2))
+    rows = json.loads(text)
+    if isinstance(rows, dict):
+        rows = rows['train_summary']['stagefit_abba']
+    if not isinstance(rows, list):
+        raise ValueError('expected a list of stagefit timing blocks')
+    print(json.dumps(report(rows), indent=2))
