@@ -1,0 +1,13 @@
+{
+  "agent": "sr-30",
+  "group": "B",
+  "track": "data_ref_v2_15m_control",
+  "branch": "sr-30/exp11-dataref-v2-ctrl15",
+  "parent_ref": "/opt/start/data_ref v2 (12L x 1024D single-pass Inkling 2 Mini + nanotb/463 SPLIT_FAR kernels, 0.14013 @ 1h)",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "test_time_adaptation": false,
+  "trunk_changes": "none (12/12 non-train.py .py files SHA-256 byte-identical to /opt/start/data_ref v2)",
+  "optimizer_changes": "none (exact frozen /opt/start/data_ref v2 ShardedInklingMuonH + WSD + Power-EMA + SWA + 1/tau*)",
+  "data_changes": "none (exact zero-math-diff 15-minute personal control for paired Group B data screening; only per-PID/per-rank /tmp TMPDIR/JIT dirs and --data root/subdir resolution)"
+}
