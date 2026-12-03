@@ -1,0 +1,5 @@
+Hypothesis: Archiving 5-gate-verified pre-pivot 12Lx1024D Canon-D + MSAR-12 + BlockAttnRes-v2 + Group B data synergy for Owner/Group D without GPU submission per DATA_TRACK.md, while pivoting 100% of sr-17 GPU runs onto frozen /opt/start/data_ref v1.
+Active GPU job: job=0 queued near front of 8xH100 queue (pre-pivot sr-17/exp10-b60m-inkling1p-rnpm-bayes@e3a212356, sha256=8f3c7d30..., kept by owner sweep because of Group B data engine).
+Preflight verified: exp11-arch-handoff passed 8-rank gloo DDP [0]*8, Spec 8.2 causal/stateless diff=0.0, nanotb.score --stateless, pack.py (0.1399 MiB), check_submission==None, zero /data/dev reads.
+Key guards applied: Strict DATA_TRACK.md compliance (zero trunk/optimizer/LR mutations on GPU submissions); Cause-N4 per-rank /tmp TMPDIR isolation; <=1 active GPU job; zero /data/dev reads.
+Next step: Build, 5-gate verify, push, and pack /workspace/exp11_dataref_v1_ctrl15 (sr-17/exp11-dataref-v1-ctrl15, 15m paired reference control of /opt/start/data_ref v1 with target_train_wall=790.0s) to submit immediately as job=1 when job=0 finishes.

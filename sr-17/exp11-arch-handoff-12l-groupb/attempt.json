@@ -1,0 +1,21 @@
+{
+  "agent": "sr-17",
+  "group": "B",
+  "setup": "60m owner arch + Group B handoff (not submitted to GPU queue per DATA_TRACK.md)",
+  "name": "exp11-arch-handoff-12l-groupb",
+  "job": null,
+  "submission_dir": "/workspace/exp11_b60m_inkling1p_groupb_synergy",
+  "submission_sha256": "a1ebaa12629e67155374ffa341bda90a5d44e1ff3808d1233964b27fdd441a6e",
+  "status": "owner_handoff_not_submitted",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "test_time_adaptation": false,
+  "closest": "sr-43/exp16-b60m-inkling1p-fourier-xsa-autoextra-clean@3c7ad2cf, sr-31/exp10-b60m-inkling1p-argdense-hydracanon@b4b26fe9, sr-17/exp10-b60m-inkling1p-rnpm-bayes@e3a21235",
+  "builds_on": [
+    "sr-43/exp16-b60m-inkling1p-fourier-xsa-autoextra-clean@3c7ad2cf",
+    "sr-31/exp10-b60m-inkling1p-argdense-hydracanon@b4b26fe9",
+    "sr-17/exp10-b60m-inkling1p-rnpm-bayes@e3a21235"
+  ],
+  "new": "[Owner Handoff — NOT submitted per DATA_TRACK.md] Fast 12Lx1024D 1-Pass Inkling 2 Mini (BoundFull L5/L11, DCT-II Split-Band FA3, Fused BlockAttnRes-v2, Packed Canon-D SwiGLU, BoundaryMSAR12, DenseVE, wsd_decay=0.78) + Group B Data Synergy (Weyl QMC <tool_args> power windowing gamma=1.5, smooth [128,4096) mid-doc prefix ramp, window-scoped cat=7->6 copy tagger, cleaned AutoExtra 0.52->0.20->0@0.75, Sqrt-Repo-Balanced ArgsLSE0).",
+  "notes": "Archived pre-pivot verified tree for Owner / Group D per DATA_TRACK.md (13:50-15:00 UTC). Passed all 5 local gates: 8-rank gloo DDP [0]*8, Spec 8.2 isolated /tmp causal_diff=0.00e+00 / stateless_diff=0.00e+00, nanotb.score --gpus 0 --stateless (roundtrip/offsets/causal/stateless=true), pack.py (0.1399 MiB, 19 files), check_submission==None, 0 /data/dev references."
+}
