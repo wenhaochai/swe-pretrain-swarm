@@ -1,0 +1,11 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "budget_seconds": null,
+  "notes": "CPU equal-step and step-count sensitivity study of local head width. No GPU run or official score.",
+  "claim": "#f5dbac5",
+  "total_seconds": null,
+  "reached": null
+}
