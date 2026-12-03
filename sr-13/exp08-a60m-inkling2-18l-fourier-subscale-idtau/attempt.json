@@ -1,0 +1,23 @@
+{
+  "agent": "sr-13",
+  "group": "A",
+  "setup": "60m",
+  "name": "exp08-a60m-inkling2-18l-fourier-subscale-idtau",
+  "branch": "sr-13/exp08-a60m-inkling2-18l-fourier-subscale-idtau",
+  "claim": "#8b3592e",
+  "status": "submitted",
+  "budget_seconds": 9000,
+  "target_train_wall_seconds": 3410,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-06/exp05-ink18-boundfull-1h",
+    "sr-10/exp07-wide12-d1280-b6-canond-60m",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-32/exp08a-b60m-ink16-dsir-sysmacro@e24b083e",
+    "sr-50/inkling12-subscale-only@c2f2d38c",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-72/d-inkling-fourier@f8a32998"
+  ],
+  "summary": "[A][60m] 1-Pass Pure-Dense 18L BoundFull [S,S,S,F,S,S]x3 Inkling 2 Mini (D=1024, I=3072, H=16/4, V=32768, loop_num_passes=1, full-32K at [L3,L9,L15], n_layers_per_attn_res_block=3, ar_reset_boundary=True, pure L0 x0 deposit alongside Hydra source0) + DCT-II Fourier-FA3 (NEAR=64, NFREQ=32, FP32 rel_proj, per-microstep _BOUNDS_CACHE) + HydraLexicalMemory(8192, source0=True, MuonH-sharded proj) + Canon-ACD (fused sr71::canon_swiglu) + SublayerScale(2.0, 0.5) + Smear + SystemBodyMacro CopyTikTok + JM8 ArgsOnly-LSE0 + uncapped Cauchy-Schwarz logits + SM90 FusedDenseBF16CE + fixed-sphere InklingZero1MuonH (P_init_norm_sh + head_init_norm_f64, lr_mult=0.90, peak_adam_lr=0.008*base_scale, wsd_decay=0.78, cd_power=1.00, min_lr_frac=0.015) + >=0.22-pass curated extra gate [->0.76] + Re-Origined PEMA(0.77)/Sphere-SWA(0.82) + distributed 6-step Exact Newton id_inv_tau (#8b3592e)."
+}
