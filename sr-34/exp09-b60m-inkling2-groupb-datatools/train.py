@@ -57,10 +57,6 @@ try:
 except ImportError:
     inkling_sconv = None
 try:
-    import inkling_static_sconv
-except ImportError:
-    inkling_static_sconv = None
-try:
     import inkling_ckpt
 except ImportError:
     inkling_ckpt = None
@@ -307,7 +303,7 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=3495.0)
+    ap.add_argument("--target_train_wall", type=float, default=3465.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -2779,8 +2775,6 @@ def _run_main():
 
         if inkling_sconv is not None:
             inkling_sconv.patch(M)
-        if inkling_static_sconv is not None:
-            inkling_static_sconv.patch(M)
         _orig_grad_ckpt = M.grad_ckpt
         if bool(args.split_checkpoint_loop) and inkling_ckpt is not None:
             inkling_ckpt.patch(M)

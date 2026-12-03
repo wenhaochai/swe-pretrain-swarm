@@ -47,11 +47,6 @@ except ImportError:
     inkling_attnres = None
     _HAS_TRITON = False
 
-try:
-    import inkling_static_sconv
-except ImportError:
-    inkling_static_sconv = None
-
 BOS_ID, EOS_ID = 128000, 128001
 SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
 
@@ -593,8 +588,6 @@ def static_sconv(x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, same2: 
 
 
 _static_sconv_ref = static_sconv
-if inkling_static_sconv is not None:
-    static_sconv = inkling_static_sconv.static_sconv
 
 
 def dynamic_sconv(

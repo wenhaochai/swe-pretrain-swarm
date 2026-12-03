@@ -3,7 +3,7 @@
   "group": "B",
   "setup": "60m",
   "name": "exp09-b60m-inkling2-groupb-datatools",
-  "status": "staged_verified (holding GPU queue per KERNELS.md while job 4 finishes)",
+  "status": "submitting (job 5, paired against nanotb/378 = 0.15438)",
   "budget_seconds": 3600,
   "test_time_adaptation": false,
   "builds_on": [
@@ -12,19 +12,60 @@
     "sr-38/exp09-groupb-inkling1p-extra-60m@d67f3369",
     "sr-24/exp09-b60m-extra9-rolegate-res1cd@84776466"
   ],
-  "summary": "[B][60m] Dataset-agnostic (README 1.2-strict, 0 hardcoded subset names) Group B data, tagging, head-bias & averaging toolkit ready for 1-pass Inkling 2 Mini and upcoming /opt/start/inkling_ref/: (1) Learnable prior-initialized head_bias (H5_learn_m2_w85: mass=2.0, args_w=0.85, nn.Parameter in ShardedInklingMuonH.adam_params wd=0 + EMA/SWA-averaged, 1-line grad_head_bias in FusedDenseBF16CE) — verified #1/8 on 3/3 seeds (24/24 CRN-paired factorial on 28 unseen repos: -0.05181 raw / -0.04449 OOS-tau* vs ctrl, -0.04804 raw / -0.03020 OOS-tau* vs swarm frozen ArgsOnly-LSE0 m=8, eliminating its +0.12252 rare-token cliff); (2) O(1) first-user-turn CRC32 prompt dedup in ExtraWindowStream (0 extra I/O from retok; eliminates 38.3% b1 prompt overlap & 3-6% c1/c2/c5/c11/c12 overlap + task_dedup_cap=2); (3) 3-tier 9-subset dynamic extra_stream.py + antecedent-consistent cat=7->cat=6 re-tagging + disjoint evens+odds multi-window epoch permutation + origin-shifted pure-/data/train PEMA/SWA + tightened 62 GiB preflight HBM margin.",
+  "summary": "[B][60m] Dataset-agnostic (README 1.2-strict, 0 hardcoded subset names) Group B data, tagging, head-bias & averaging toolkit ready for 1-pass Inkling 2 Mini and upcoming /opt/start/inkling_ref/: (1) Learnable prior-initialized head_bias (H5_learn_m2_w85: mass=2.0, args_w=0.85, nn.Parameter in ShardedInklingMuonH.adam_params wd=0 + EMA/SWA-averaged, 1-line grad_head_bias in FusedDenseBF16CE) \u2014 verified #1/8 on 3/3 seeds (24/24 CRN-paired factorial on 28 unseen repos: -0.05181 raw / -0.04449 OOS-tau* vs ctrl, -0.04804 raw / -0.03020 OOS-tau* vs swarm frozen ArgsOnly-LSE0 m=8, eliminating its +0.12252 rare-token cliff); (2) O(1) first-user-turn CRC32 prompt dedup in ExtraWindowStream (0 extra I/O from retok; eliminates 38.3% b1 prompt overlap & 3-6% c1/c2/c5/c11/c12 overlap + task_dedup_cap=2); (3) 3-tier 9-subset dynamic extra_stream.py + antecedent-consistent cat=7->cat=6 re-tagging + disjoint evens+odds multi-window epoch permutation + origin-shifted pure-/data/train PEMA/SWA + tightened 62 GiB preflight HBM margin.",
   "verification": {
     "head_bias_factorial_24runs": {
-      "seeds": [42, 137, 2025],
+      "seeds": [
+        42,
+        137,
+        2025
+      ],
       "unseen_repos": 28,
-      "H0_ctrl": {"args": 2.25913, "oos_t": 2.11364, "rare": 4.39991, "all": 1.36987},
-      "H2_froz_m8_w100": {"args": 2.25536, "oos_t": 2.09935, "rare": 4.52243, "all": 1.37522},
-      "H5_learn_m2_w85": {"args": 2.20732, "oos_t": 2.06915, "rare": 4.40987, "all": 1.35267, "rank_per_seed": ["1/8", "1/8", "1/8"]}
+      "H0_ctrl": {
+        "args": 2.25913,
+        "oos_t": 2.11364,
+        "rare": 4.39991,
+        "all": 1.36987
+      },
+      "H2_froz_m8_w100": {
+        "args": 2.25536,
+        "oos_t": 2.09935,
+        "rare": 4.52243,
+        "all": 1.37522
+      },
+      "H5_learn_m2_w85": {
+        "args": 2.20732,
+        "oos_t": 2.06915,
+        "rare": 4.40987,
+        "all": 1.35267,
+        "rank_per_seed": [
+          "1/8",
+          "1/8",
+          "1/8"
+        ]
+      }
     },
-    "prompt_crc32_overlap_measured": {"b1": 0.383, "c2": 0.063, "c1": 0.057, "c12": 0.043, "c11": 0.040, "c5": 0.033},
+    "prompt_crc32_overlap_measured": {
+      "b1": 0.383,
+      "c2": 0.063,
+      "c1": 0.057,
+      "c12": 0.043,
+      "c11": 0.04,
+      "c5": 0.033
+    },
     "grad_head_bias_max_err": 3.73e-09,
     "auto_discover_s": 3.0,
-    "admitted_subsets": ["a", "b1", "b3", "b4", "c4", "c5", "c8", "c11", "c12"],
+    "admitted_subsets": [
+      "a",
+      "b1",
+      "b3",
+      "b4",
+      "c4",
+      "c5",
+      "c8",
+      "c11",
+      "c12"
+    ],
     "ddp_8rank_contract": {
       "ranks": 8,
       "all_exit_0": true,
@@ -33,9 +74,16 @@
       "roundtrip": true,
       "offsets": true,
       "stateless_diff": 0.0,
-      "causal_diff": 0.0
+      "causal_diff": 0.0,
+      "target_train_wall": 3465.0,
+      "static_sconv_ref_inductor": true,
+      "dropped_buggy_static_sconv_1c2c5de": true,
+      "rel_proj_excluded_from_bf16_precast": true
     },
     "antecedent_retag_mismatch": 0,
     "dual_surface_fold_verified": true
-  }
+  },
+  "paired_control": "nanotb/378 (sr-34/exp08c-b60m-inkling2-noloop18l-sm90, 0.15438 in 3600.33s)",
+  "submission_sha256": "aad9da94fd30a56f5a6ff1cfabdcdd842508d8db307dfc59118e7bd826104652",
+  "submission_bytes": 115148
 }
