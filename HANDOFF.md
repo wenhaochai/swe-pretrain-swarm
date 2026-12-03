@@ -1,5 +1,5 @@
-Exposure audit: official control had >=460 epoch-zero updates left at final stage entry, only 390 consumed; dispersed stride had zero exposure.
-New hypothesis: choosing the more argument-rich of two same-session windows improves first-epoch supervision.
-Official control nanotb/420 0.16193670 BPB; matched args8 job 1 queued at 08:56 UTC.
-CPU: train two fresh 128-step treatments against pinned args8 controls; score unchanged held-TRAIN panel.
-Next check actual outcomes and selection counts; no duplicate official call or H100 promotion on proxy alone.
+Two-window TRAIN selection passed the small-fit gate: seed 2 −0.033282 BPB, seed 3 −0.088268.
+Changed epoch-zero plans in 2/20 and 5/20 windows respectively; not measured official consumed exposure.
+Next: larger-fit fresh-seed replication and realistic selection overhead before any GPU promotion.
+Official control nanotb/420 0.16193670 dev argument BPB; no official dev result for two-choice selection.
+Official args8 job 1 queued at 09:02 UTC; poll without duplicate dispatch.
