@@ -1,0 +1,180 @@
+
+
+
+{
+  "full": 668349,
+  "rows": [
+    {
+      "T": 16384,
+      "spread": false,
+      "epochs": 1,
+      "positions": 2048000,
+      "exposures": 209064,
+      "unique": 209064,
+      "coverage": 0.3128066324629797
+    },
+    {
+      "T": 16384,
+      "spread": false,
+      "epochs": 2,
+      "positions": 4096000,
+      "exposures": 424053,
+      "unique": 318916,
+      "coverage": 0.47716986185361243
+    },
+    {
+      "T": 16384,
+      "spread": false,
+      "epochs": 3,
+      "positions": 6144000,
+      "exposures": 633736,
+      "unique": 402536,
+      "coverage": 0.6022841359828472
+    },
+    {
+      "T": 16384,
+      "spread": false,
+      "epochs": 4,
+      "positions": 8192000,
+      "exposures": 841092,
+      "unique": 459950,
+      "coverage": 0.6881883566819131
+    },
+    {
+      "T": 16384,
+      "spread": true,
+      "epochs": 1,
+      "positions": 2048000,
+      "exposures": 209064,
+      "unique": 209064,
+      "coverage": 0.3128066324629797
+    },
+    {
+      "T": 16384,
+      "spread": true,
+      "epochs": 2,
+      "positions": 4096000,
+      "exposures": 407530,
+      "unique": 325161,
+      "coverage": 0.4865137824699371
+    },
+    {
+      "T": 16384,
+      "spread": true,
+      "epochs": 3,
+      "positions": 6144000,
+      "exposures": 634241,
+      "unique": 430741,
+      "coverage": 0.644485141744807
+    },
+    {
+      "T": 16384,
+      "spread": true,
+      "epochs": 4,
+      "positions": 8192000,
+      "exposures": 844148,
+      "unique": 487890,
+      "coverage": 0.7299928630101937
+    },
+    {
+      "T": 32768,
+      "spread": false,
+      "epochs": 1,
+      "positions": 3670016,
+      "exposures": 405691,
+      "unique": 405691,
+      "coverage": 0.6070047235800458
+    },
+    {
+      "T": 32768,
+      "spread": false,
+      "epochs": 2,
+      "positions": 7340032,
+      "exposures": 797383,
+      "unique": 514065,
+      "coverage": 0.7691565334877437
+    },
+    {
+      "T": 32768,
+      "spread": false,
+      "epochs": 3,
+      "positions": 11010048,
+      "exposures": 1200296,
+      "unique": 578010,
+      "coverage": 0.8648325949466521
+    },
+    {
+      "T": 32768,
+      "spread": false,
+      "epochs": 4,
+      "positions": 14680064,
+      "exposures": 1601864,
+      "unique": 606413,
+      "coverage": 0.9073298531156626
+    },
+    {
+      "T": 32768,
+      "spread": true,
+      "epochs": 1,
+      "positions": 3670016,
+      "exposures": 405691,
+      "unique": 405691,
+      "coverage": 0.6070047235800458
+    },
+    {
+      "T": 32768,
+      "spread": true,
+      "epochs": 2,
+      "positions": 7340032,
+      "exposures": 795905,
+      "unique": 531461,
+      "coverage": 0.7951848510284297
+    },
+    {
+      "T": 32768,
+      "spread": true,
+      "epochs": 3,
+      "positions": 11010048,
+      "exposures": 1207545,
+      "unique": 598345,
+      "coverage": 0.8952583156404812
+    },
+    {
+      "T": 32768,
+      "spread": true,
+      "epochs": 4,
+      "positions": 14680064,
+      "exposures": 1603439,
+      "unique": 621418,
+      "coverage": 0.9297806984075685
+    }
+  ],
+  "gains": [
+    {
+      "T": 16384,
+      "epochs": 2,
+      "delta_unique": 6245,
+      "delta_fraction": 0.009343920616324664
+    },
+    {
+      "T": 16384,
+      "epochs": 4,
+      "delta_unique": 27940,
+      "delta_fraction": 0.04180450632828059
+    },
+    {
+      "T": 32768,
+      "epochs": 2,
+      "delta_unique": 17396,
+      "delta_fraction": 0.02602831754068602
+    },
+    {
+      "T": 32768,
+      "epochs": 4,
+      "delta_unique": 15005,
+      "delta_fraction": 0.022450845291905885
+    }
+  ],
+  "gate": true,
+  "scope": "Unique original argument-token positions, same complete epochs, unsharded TRAIN panel. Not equal wall time or neural BPB."
+}
