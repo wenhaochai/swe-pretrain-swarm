@@ -1385,6 +1385,10 @@ class Inkling2Mini(nn.Module):
             self.register_buffer("head_bias", torch.zeros(V, dtype=torch.float32))
         else:
             self.register_parameter("head_bias", None)
+        if bool(self.c.get("has_id_inv_tau", False)):
+            self.register_buffer("id_inv_tau", torch.ones(V, dtype=torch.float32))
+        else:
+            self.register_buffer("id_inv_tau", None)
 
         self._surface_rows = None
         self._head_surface_rows = None
@@ -1417,6 +1421,13 @@ class Inkling2Mini(nn.Module):
         if self.head_bias is not None:
             self.head_bias.copy_(bias_1d.to(device=self.head_bias.device, dtype=torch.float32))
             self._ws_dirty = True
+
+    @torch.no_grad()
+    def set_id_inv_tau_(self, tau_1d: torch.Tensor):
+        t_clean = tau_1d.detach().to(device=self.lm_head.weight.device, dtype=torch.float32).contiguous()
+        self.register_buffer("id_inv_tau", t_clean, persistent=True)
+        self.c["has_id_inv_tau"] = True
+        self._ws_dirty = True
 
     def attach_surface_rows(self, rows: torch.Tensor, variant: int = 0):
         r_dev = rows.to(device=self.embed.weight.device, dtype=torch.long)
@@ -1742,6 +1753,12 @@ class _M:
         self._W_head = w_src.to(device=self.device, dtype=head_dt).contiguous()
         hb = getattr(model, "head_bias", None)
         self._b_head = hb.detach().to(device=self.device, dtype=torch.float32).contiguous() if hb is not None else None
+        id_tau = getattr(model, "id_inv_tau", None)
+        self._id_inv_tau = (
+            id_tau.detach().to(device=self.device, dtype=torch.float32).contiguous()
+            if id_tau is not None
+            else None
+        )
 
     def eval(self):
         self.model.eval()
@@ -1770,11 +1787,14 @@ class _M:
         if B * T == 0:
             return torch.empty(B, T, self._W_head.shape[0], dtype=torch.float32, device=self.device)
         cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
-        h = self.model.hidden(ids.reshape(-1), cu, mx, num_passes=self.num_passes)
+        ids_flat = ids.reshape(-1)
+        h = self.model.hidden(ids_flat, cu, mx, num_passes=self.num_passes)
         W = self._W_head if self._W_head.dtype == h.dtype else self._W_head.to(h.dtype)
+        V = W.shape[0]
         Wt = W.t()
         use_mm_f32 = (h.is_cuda and h.dtype in (torch.bfloat16, torch.float16))
-        out = torch.empty(B * T, W.shape[0], dtype=torch.float32, device=self.device)
+        out = torch.empty(B * T, V, dtype=torch.float32, device=self.device)
+        id_tau = self._id_inv_tau
         for i in range(0, B * T, 4096):
             hi = h[i : i + 4096]
             lc = (
@@ -1784,6 +1804,8 @@ class _M:
             )
             if self._b_head is not None:
                 lc.add_(self._b_head)
+            if id_tau is not None:
+                lc.mul_(id_tau.index_select(0, ids_flat[i : i + 4096].clamp(0, V - 1)).unsqueeze(-1))
             out[i : i + 4096] = lc
         return out.view(B, T, -1)
 
@@ -1791,7 +1813,9 @@ class _M:
 class _EnsembleM:
     """Pure-static, strictly causal and stateless Spec §8.2 K-member Inkling2Mini ensemble wrapper."""
 
-    def __init__(self, wraps: list, weights: list, beta_geo: float, tok, device, context: int):
+    def __init__(
+        self, wraps: list, weights: list, beta_geo: float, tok, device, context: int, ens_id_inv_tau: torch.Tensor = None
+    ):
         assert len(wraps) >= 1
         self.wraps = list(wraps)
         self.tok = tok
@@ -1822,6 +1846,11 @@ class _EnsembleM:
         self._w_vec = torch.tensor(
             self.weights, dtype=torch.float32, device=self.device
         ).view(-1, 1, 1)
+        self._ens_id_inv_tau = (
+            ens_id_inv_tau.detach().to(device=self.device, dtype=torch.float32).contiguous()
+            if ens_id_inv_tau is not None
+            else None
+        )
 
     def eval(self):
         for wk in self.wraps:
@@ -1839,7 +1868,7 @@ class _EnsembleM:
 
     @torch.no_grad()
     def logits(self, ids):
-        if len(self.active_wraps) == 1:
+        if len(self.active_wraps) == 1 and self._ens_id_inv_tau is None:
             return self.active_wraps[0].logits(ids)
         ids = ids.to(self.device, dtype=torch.long)
         B, T = ids.shape
@@ -1852,18 +1881,23 @@ class _EnsembleM:
         hs = []
         Wts = []
         bs = []
+        id_taus = []
         for wk in self.active_wraps:
             hk = wk.model.hidden(ids_flat, cu, mx, num_passes=wk.num_passes)
             Wk = wk._W_head if wk._W_head.dtype == hk.dtype else wk._W_head.to(hk.dtype)
             hs.append(hk)
             Wts.append(Wk.t())
             bs.append(wk._b_head)
+            id_taus.append(wk._id_inv_tau)
         use_mm_f32 = (hs[0].is_cuda and hs[0].dtype in (torch.bfloat16, torch.float16))
         out = torch.empty(B * T, V, dtype=torch.float32, device=self.device)
         b_geo = self.beta_geo
+        ens_tau = self._ens_id_inv_tau
+        need_ids_chunk = ens_tau is not None or any(t_k is not None for t_k in id_taus)
         for i in range(0, B * T, 4096):
+            ids_chunk = ids_flat[i : i + 4096].clamp(0, V - 1) if need_ids_chunk else None
             lps = []
-            for hk, Wt_k, b_k in zip(hs, Wts, bs):
+            for hk, Wt_k, b_k, tau_k in zip(hs, Wts, bs, id_taus):
                 hi = hk[i : i + 4096]
                 raw_k = (
                     torch._C._VariableFunctions.mm(hi, Wt_k, out_dtype=torch.float32)
@@ -1872,14 +1906,19 @@ class _EnsembleM:
                 )
                 if b_k is not None:
                     raw_k.add_(b_k)
+                if tau_k is not None:
+                    raw_k.mul_(tau_k.index_select(0, ids_chunk).unsqueeze(-1))
                 lps.append(F.log_softmax(raw_k, dim=-1))
             lp_stack = torch.stack(lps, dim=0)
             lp_lin = torch.logsumexp(lp_stack + self._log_w, dim=0)
             if b_geo > 0.0:
                 lp_poe = (lp_stack * self._w_vec).sum(dim=0)
-                out[i : i + 4096] = (1.0 - b_geo) * lp_lin + b_geo * lp_poe
+                z_ens = (1.0 - b_geo) * lp_lin + b_geo * lp_poe
             else:
-                out[i : i + 4096] = lp_lin
+                z_ens = lp_lin
+            if ens_tau is not None:
+                z_ens = z_ens * ens_tau.index_select(0, ids_chunk).unsqueeze(-1)
+            out[i : i + 4096] = z_ens
         return out.view(B, T, V)
 
 
@@ -1929,6 +1968,12 @@ def load(out_dir, device):
             "weights",
             [float(m_spec.get("weight", 1.0 / len(wraps))) for m_spec in ens_cfg["members"]],
         )
+        ens_tau = None
+        ens_tau_ckpt = ens_cfg.get("id_inv_tau_ckpt")
+        if ens_tau_ckpt:
+            ens_tau_p = os.path.join(out_dir, str(ens_tau_ckpt))
+            if os.path.isfile(ens_tau_p):
+                ens_tau = torch.load(ens_tau_p, map_location=torch.device(device), weights_only=True)
         return _EnsembleM(
             wraps,
             ens_weights,
@@ -1936,6 +1981,7 @@ def load(out_dir, device):
             tok,
             device,
             seq_len,
+            ens_id_inv_tau=ens_tau,
         )
     model = _load_inkling_ckpt(os.path.join(out_dir, "model.pt"), cfg["model"], device)
     return _M(model, tok, device, cfg["model"]["seq_len"])

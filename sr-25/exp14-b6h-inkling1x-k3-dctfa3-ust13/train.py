@@ -790,9 +790,15 @@ def main():
             return out_txt
 
         unseen_txts = _decode_raw_docs(unseen_raw_idxs or []) if sub10_active else _decode_work_docs(holdout_docs)
+        unseen_doc_rids = (
+            list(range(len(unseen_raw_idxs or [])))
+            if sub10_active
+            else [int(repo_ids[int(d_i)]) if int(d_i) < len(repo_ids) else int(d_i) for d_i in holdout_docs]
+        )
         unseen_wins, unseen_bytes, unseen_split_bytes = EU.encode_eval_windows(
             unseen_txts, ctok, args.seq_len, smoke_mode=smoke_mode,
             eval_sink_bos=bool(args.eval_sink_bos), return_split_bytes=True,
+            doc_repo_ids=unseen_doc_rids,
         )
         seen_wins, seen_bytes = EU.encode_eval_windows(
             _decode_work_docs(seen_docs), ctok, args.seq_len, smoke_mode=smoke_mode, eval_sink_bos=bool(args.eval_sink_bos)
@@ -1794,6 +1800,8 @@ def main():
                 )
                 if cal_applied:
                     chosen_unseen = post_cal_unseen
+            mcfg["head_bias_mode"] = str(model.c.get("head_bias_mode", mcfg["head_bias_mode"]))
+            mcfg["has_id_inv_tau"] = bool(getattr(model, "id_inv_tau", None) is not None)
 
             chosen_seen = EU.eval_windows_wrapper_bpb(
                 model, ctok, seen_wins, seen_bytes, T_final, device, rank, world, use_ddp
@@ -1851,6 +1859,7 @@ def main():
                 "chosen": chosen_tag,
                 "cal_tau": round(float(cal_tau), 4),
                 "cal_applied": bool(cal_applied),
+                "has_id_inv_tau": bool(mcfg["has_id_inv_tau"]),
                 "pre_cal_unseen_bpb": round(pre_cal_unseen, 5) if math.isfinite(pre_cal_unseen) else None,
                 "final_unseen_bpb": round(final_unseen, 5) if math.isfinite(final_unseen) else None,
                 "best_swa_unseen_bpb": round(best_swa_unseen, 5) if math.isfinite(best_swa_unseen) else None,
@@ -1889,9 +1898,10 @@ def main():
         if not member_entries:
             raise RuntimeError("No ensemble members completed training.")
 
-        # 9. 2-Fold Session/Repo-Disjoint OOS Hybrid Linear/PoE `(weights, beta_geo)` Calibration (`K >= 2`)
+        # 9. 2-Fold Session/Repo-Disjoint OOS Hybrid Linear/PoE `(weights, beta_geo)` + `ens_id_inv_tau` Calibration (`K >= 2`)
         n_done = len(member_entries)
         ens_cal = None
+        ens_id_inv_tau_cpu = None
         if n_done >= 2 and len(member_lp_caches) == n_done and unseen_wins and unseen_bytes > 0.0:
             cal_res = EU.calibrate_ensemble_2fold_oos(
                 member_lp_caches, unseen_wins, unseen_split_bytes,
@@ -1902,6 +1912,7 @@ def main():
             ens_beta_geo = float(cal_res["beta_geo"])
             ens_oos_bpb = float(cal_res["oos_bpb"])
             unif_bpb = float(cal_res["unif_bpb"])
+            ens_id_inv_tau_cpu = cal_res.get("ens_id_inv_tau")
             ens_applied = bool(
                 math.isfinite(unif_bpb)
                 and math.isfinite(ens_oos_bpb)
@@ -1917,6 +1928,7 @@ def main():
                 "unif_bpb": cal_res["unif_bpb"],
                 "full_bpb": cal_res["full_bpb"],
                 "member_bpbs": cal_res["member_bpbs"],
+                "s2_id_inv_tau": cal_res.get("s2_report"),
                 "applied": ens_applied,
             }
             if rank == 0:
@@ -1995,11 +2007,15 @@ def main():
                     },
                 }
                 if n_done >= 2:
-                    cfg_out["ensemble"] = {
+                    ens_dict = {
                         "weights": [round(float(m_e.get("weight", 1.0 / n_done)), 6) for m_e in member_entries],
                         "beta_geo": (float(ens_cal["beta_geo"]) if ens_cal is not None else 0.0),
                         "members": member_entries,
                     }
+                    if ens_id_inv_tau_cpu is not None:
+                        torch.save(ens_id_inv_tau_cpu, os.path.join(args.out, "ens_id_inv_tau.pt"))
+                        ens_dict["id_inv_tau_ckpt"] = "ens_id_inv_tau.pt"
+                    cfg_out["ensemble"] = ens_dict
                 with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
                     json.dump(cfg_out, f, indent=2)
 
