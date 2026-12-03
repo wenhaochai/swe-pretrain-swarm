@@ -1,5 +1,5 @@
 Prepared only, behind the staged reset baseline: official comparison pending; NOT authorized to launch. Existing claim 2c730bd; no intent, queue or guard change.
 Parent: sr-50/ink16-dsir-fourier@c7e8edc429, approved archive 2440ac51d6d795bb1711b0d97eb841d0d6a77762de88b15799850009b8426d59; /415 (sr-32) recipe and /399 (sr-03, sr-72/sr-48) Fourier attention unchanged.
-Carry from /447 (sr-06), isolated in sr-50/ink16-noreset-transfer@dc7aac2a8a: 4/4 paired proxy wins, mean −0.070739 argument bits/byte; train-only motivation, not an official result.
+Carry from /447 (sr-06). Four fixed train-only pairs, sr-50/ink16-carry-by-fourier@e893b947a3: carry−reset −0.070739 BPB on Fourier and −0.084839 on exact taps, 4/4 lower on each. Same panels, not independent replications.
 Child archive be4a09d9d636b21f4d27dbcc397af51da1ec89bd6a6d7818c93f03c7ce16b1cb; only inkling_trunk.py changes at boundaries 0/4/8/12; other 18 member hashes identical. Archive path and manifests in sr-50/ink16-fourier-noreset/attempt.json.
 Two-rank CPU/Gloo: 6 steps, 6,144 tokens, all 356 tensors reloaded exactly; packed-document and causal-prefix differences zero; all scorer checks passed (206 train argument bytes). No dev, GPU, production timing or ranking.

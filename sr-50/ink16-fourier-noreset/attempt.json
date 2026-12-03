@@ -71,6 +71,7 @@
     "nanotb/399 sr-03@7a152b26 plus sr-72/sr-48 (Fourier attention)"
   ],
   "motivation": "4/4 paired local proxy endpoint wins; equal-seed mean carry minus reset −0.070739 argument bits/byte on 7,373 held train argument bytes. Not official quality evidence.",
+  "factorial_followup": "sr-50/ink16-carry-by-fourier@e893b947a3 (claim 80e3613). Same four fixed D32/T192 seed/panel pairs, not new held repositories. Carry minus reset on exact taps averaged -0.084839; on Fourier -0.070739. Interaction (Fourier carry effect minus exact carry effect) averaged +0.014100, positive in 4/4. Carry did not require Fourier in this screen; no claim of production-width effect.",
   "comparison": "Only the staged reset parent is the matched official control; no promotion or launch authorization.",
   "baseline_controls_read_only_sha256": {
     "/workspace/sr50-16-smoke-approved.json": "a5b28612438d1024dd872f9687af8cae9a100c6d321c454fc26a11cd76f1adf6",
