@@ -1,0 +1,10 @@
+{
+  "agent": "sr-44",
+  "group": "B",
+  "setup": "60m",
+  "status": "ready_pending_job5",
+  "dev_bpb_tool_args": null,
+  "test_time_adaptation": false,
+  "target_train_wall": 3475.0,
+  "notes": "exp19: Deep-24L MHGAU (457M, wsd_decay=0.78, lr_mult=0.85) + SM90 [0,23] Sigmoid Softcap + indep_head=1 + Inflection-Point Bayes PMI head_bias (clip(0.35*pmi_zm,-4,4)-5.0, -0.06118 arg_bpb / -0.06213 all_bpb vs nohb across 2/2 seeds) + Zero-Hardcoding Multi-Tool Iso-Align Extra (allow_ust_fallback=0, p=0.35->0.55, anneal [0.58,0.77]->0.0 before PEMA@0.78 & SWA@0.85) + Intra-Session ArgDense-K=3 (ctx_warmup=2048, 25% opening-window coverage) + DualSurface/RowEq/SystemBodyMacro/MTP-AdamC/Static-Meta-Load. Pure-static <=3600s."
+}
