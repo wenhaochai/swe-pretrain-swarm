@@ -1,0 +1,429 @@
+{
+  "script_sha256": "35e177a20f7506ac09f7da64911ef8ac4bbce1b8d27d43ee68039456b0f46b7c",
+  "archive_sha256": "f4e9a6b1a82b5b81c4eb7788044779911df7cb8ab64c47f73a9479f1386224df",
+  "archive_script_sha256": "157d88e19b37f1bed6ec774ab1b2a337c5068ab5e31b30b00ae0b2942919b85e",
+  "stage_sha256": "30630ff31888744af4c212497032896e87a0b02d3fa6ead4208c00659195799a",
+  "fit_repos": 48,
+  "test_repos": 16,
+  "fit_windows": 384,
+  "test_windows": 128,
+  "test_argument_bytes": 9059,
+  "steps": 32,
+  "batch": 2,
+  "context": 96,
+  "seeds": [
+    46111,
+    46112
+  ],
+  "excluded_prefix_repos": 512,
+  "runs": {
+    "46111": {
+      "schedule_sha256": "36df52cf8c0d22845d99028b37af227efd4c3f6a5a9b79f3cf3ec04a26530d98",
+      "common_initialization_exact": true,
+      "initial_logits_exact": true,
+      "inventory": {
+        "H2a": {
+          "trainable": 763648,
+          "total": 776320,
+          "canon_d": 0,
+          "table_shapes": [
+            [
+              4093,
+              40
+            ],
+            [
+              4091,
+              40
+            ],
+            [
+              4079,
+              40
+            ],
+            [
+              4073,
+              40
+            ]
+          ]
+        },
+        "H2a_plus_CanonD": {
+          "trainable": 768256,
+          "total": 780928,
+          "canon_d": 4608,
+          "table_shapes": [
+            [
+              4093,
+              40
+            ],
+            [
+              4091,
+              40
+            ],
+            [
+              4079,
+              40
+            ],
+            [
+              4073,
+              40
+            ]
+          ]
+        }
+      },
+      "common_raw_gradients_exact": true,
+      "step0_canon_grad_norms": {
+        "layers.0.canon_d_gate": 0.18237075209617615,
+        "layers.0.canon_d_up": 0.17165975272655487,
+        "layers.1.canon_d_gate": 0.11148054897785187,
+        "layers.1.canon_d_up": 0.10571915656328201,
+        "layers.2.canon_d_gate": 0.10006725788116455,
+        "layers.2.canon_d_up": 0.09358415007591248,
+        "layers.3.canon_d_gate": 0.08841525763273239,
+        "layers.3.canon_d_up": 0.08259154856204987,
+        "layers.4.canon_d_gate": 0.0714457631111145,
+        "layers.4.canon_d_up": 0.06663685292005539,
+        "layers.5.canon_d_gate": 0.05441238358616829,
+        "layers.5.canon_d_up": 0.05974743142724037
+      },
+      "step0_preclip_norms": {
+        "H2a": 7.852056980133057,
+        "H2a_plus_CanonD": 7.8607001304626465
+      },
+      "step0_canon_update_norms": {
+        "layers.0.canon_d_gate": 0.039189551025629044,
+        "layers.0.canon_d_up": 0.03918891027569771,
+        "layers.1.canon_d_gate": 0.03918808698654175,
+        "layers.1.canon_d_up": 0.039185963571071625,
+        "layers.2.canon_d_gate": 0.03918681666254997,
+        "layers.2.canon_d_up": 0.03918696567416191,
+        "layers.3.canon_d_gate": 0.03918791562318802,
+        "layers.3.canon_d_up": 0.039188314229249954,
+        "layers.4.canon_d_gate": 0.03918428346514702,
+        "layers.4.canon_d_up": 0.039186377078294754,
+        "layers.5.canon_d_gate": 0.039185769855976105,
+        "layers.5.canon_d_up": 0.03918372094631195
+      },
+      "step0_max_common_parameter_difference": 5.513429641723633e-07,
+      "sampled_argument_bytes": 4600,
+      "sampled_total_bytes": 6144,
+      "sampled_loss_weight_mass": 19944,
+      "H2a": {
+        "bits": 28901.951740791705,
+        "bpb": 3.190413041261917,
+        "per_repo_bits": [
+          1517.8321835005022,
+          1679.7706577972403,
+          1933.7578139924085,
+          1847.969275024463,
+          1768.1161701957326,
+          1823.602557168998,
+          1811.3012157135186,
+          2103.569763018153,
+          1959.225547214969,
+          1772.6343479143811,
+          1484.7491275487705,
+          2032.2554944535862,
+          1979.9895344919944,
+          1723.4643875588572,
+          1712.13553262261,
+          1751.5781325755197
+        ],
+        "table_params": 653440,
+        "proj_params": 5120
+      },
+      "H2a_plus_CanonD": {
+        "bits": 28687.972455320483,
+        "bpb": 3.166792411449441,
+        "per_repo_bits": [
+          1509.098364980113,
+          1664.6451721841622,
+          1916.552590961026,
+          1831.4873529139713,
+          1761.4998914607495,
+          1821.501748866266,
+          1791.2170266468179,
+          2093.063129639955,
+          1955.1886704475037,
+          1744.3430670560465,
+          1479.3673130224302,
+          2006.4905440169814,
+          1961.3691596347392,
+          1700.3828726206534,
+          1700.3673959878938,
+          1751.3981548811748
+        ],
+        "table_params": 653440,
+        "proj_params": 5120
+      },
+      "control_exact": true,
+      "causal_prefix_eos_and_window_isolation": true,
+      "per_repo_delta_bits": [
+        -8.73381852038915,
+        -15.125485613078126,
+        -17.205223031382502,
+        -16.481922110491723,
+        -6.616278734983098,
+        -2.1008083027318207,
+        -20.084189066700674,
+        -10.506633378197876,
+        -4.036876767465401,
+        -28.29128085833463,
+        -5.381814526340349,
+        -25.76495043660475,
+        -18.62037485725523,
+        -23.08151493820378,
+        -11.768136634716257,
+        -0.17997769434487054
+      ],
+      "delta_bpb": -0.023620629812476146,
+      "repo_wins": 16,
+      "repo_ties": 0
+    },
+    "46112": {
+      "schedule_sha256": "b4bd4dfb0cb087672d922af9c2ee911e37c8a0d76873c42bbf68ac085b4c3343",
+      "common_initialization_exact": true,
+      "initial_logits_exact": true,
+      "inventory": {
+        "H2a": {
+          "trainable": 763648,
+          "total": 776320,
+          "canon_d": 0,
+          "table_shapes": [
+            [
+              4093,
+              40
+            ],
+            [
+              4091,
+              40
+            ],
+            [
+              4079,
+              40
+            ],
+            [
+              4073,
+              40
+            ]
+          ]
+        },
+        "H2a_plus_CanonD": {
+          "trainable": 768256,
+          "total": 780928,
+          "canon_d": 4608,
+          "table_shapes": [
+            [
+              4093,
+              40
+            ],
+            [
+              4091,
+              40
+            ],
+            [
+              4079,
+              40
+            ],
+            [
+              4073,
+              40
+            ]
+          ]
+        }
+      },
+      "common_raw_gradients_exact": true,
+      "step0_canon_grad_norms": {
+        "layers.0.canon_d_gate": 0.177110955119133,
+        "layers.0.canon_d_up": 0.15066058933734894,
+        "layers.1.canon_d_gate": 0.11007269471883774,
+        "layers.1.canon_d_up": 0.1107185035943985,
+        "layers.2.canon_d_gate": 0.09893226623535156,
+        "layers.2.canon_d_up": 0.09677772969007492,
+        "layers.3.canon_d_gate": 0.11139456927776337,
+        "layers.3.canon_d_up": 0.10658714175224304,
+        "layers.4.canon_d_gate": 0.06319398432970047,
+        "layers.4.canon_d_up": 0.06445325165987015,
+        "layers.5.canon_d_gate": 0.05737397074699402,
+        "layers.5.canon_d_up": 0.059246912598609924
+      },
+      "step0_preclip_norms": {
+        "H2a": 7.374781131744385,
+        "H2a_plus_CanonD": 7.384017467498779
+      },
+      "step0_canon_update_norms": {
+        "layers.0.canon_d_gate": 0.03918975591659546,
+        "layers.0.canon_d_up": 0.03918907418847084,
+        "layers.1.canon_d_gate": 0.039188433438539505,
+        "layers.1.canon_d_up": 0.03918958082795143,
+        "layers.2.canon_d_gate": 0.039188869297504425,
+        "layers.2.canon_d_up": 0.03918740153312683,
+        "layers.3.canon_d_gate": 0.039187878370285034,
+        "layers.3.canon_d_up": 0.039182376116514206,
+        "layers.4.canon_d_gate": 0.03918692097067833,
+        "layers.4.canon_d_up": 0.03918677940964699,
+        "layers.5.canon_d_gate": 0.03918822854757309,
+        "layers.5.canon_d_up": 0.03918546438217163
+      },
+      "step0_max_common_parameter_difference": 6.258487701416016e-07,
+      "sampled_argument_bytes": 4608,
+      "sampled_total_bytes": 6144,
+      "sampled_loss_weight_mass": 19968,
+      "H2a": {
+        "bits": 27863.34528725553,
+        "bpb": 3.0757639129325014,
+        "per_repo_bits": [
+          1596.5108282870337,
+          1544.5503085459718,
+          1779.4972616590026,
+          1841.8714160627176,
+          1729.9353789835252,
+          1867.2810002741908,
+          1679.2741852030313,
+          2054.5364598620267,
+          1879.6441930327805,
+          1715.3162888691609,
+          1330.922991653628,
+          1968.6037680243262,
+          1855.8556592226978,
+          1639.2471951677874,
+          1604.0159513698422,
+          1776.2824010378072
+        ],
+        "table_params": 653440,
+        "proj_params": 5120
+      },
+      "H2a_plus_CanonD": {
+        "bits": 27686.795544873363,
+        "bpb": 3.056275035310008,
+        "per_repo_bits": [
+          1581.2024134778505,
+          1526.4750416222264,
+          1765.1964968988516,
+          1830.346023889107,
+          1719.7844704572817,
+          1856.6197694123616,
+          1667.821583568511,
+          2042.2747241407294,
+          1877.6363345380278,
+          1694.8516647841998,
+          1323.2292125889167,
+          1969.4119861315048,
+          1843.988162578146,
+          1622.1224522347936,
+          1596.7835784537467,
+          1769.0516300971087
+        ],
+        "table_params": 653440,
+        "proj_params": 5120
+      },
+      "control_exact": true,
+      "causal_prefix_eos_and_window_isolation": true,
+      "per_repo_delta_bits": [
+        -15.308414809183205,
+        -18.075266923745403,
+        -14.300764760150969,
+        -11.525392173610499,
+        -10.150908526243484,
+        -10.661230861829154,
+        -11.452601634520306,
+        -12.261735721297327,
+        -2.0078584947527816,
+        -20.464624084961088,
+        -7.693779064711407,
+        0.8082181071786181,
+        -11.867496644551693,
+        -17.12474293299374,
+        -7.232372916095528,
+        -7.230770940698449
+      ],
+      "delta_bpb": -0.019488877622493295,
+      "repo_wins": 15,
+      "repo_ties": 0
+    }
+  },
+  "per_repo_argument_bytes": [
+    571,
+    576,
+    564,
+    576,
+    576,
+    576,
+    576,
+    576,
+    542,
+    576,
+    474,
+    576,
+    576,
+    576,
+    576,
+    572
+  ],
+  "per_repo_windows": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8
+  ],
+  "fit_argument_bytes": 27621,
+  "packed_tensor_sha256": {
+    "train": [
+      "0d58083cee686442ac6acad0078e4a93d4abe2c0f774947ecab0f5ec6e84220b",
+      "af6b29cb508843a485791142f38d101b8b253bdac24dfebda883931c79bc8003",
+      "a031e1bb54323de430cb70cb5bd6a2abd0e7b7d19b0c5c0455365faec23d916e"
+    ],
+    "eval": [
+      "d2a80033364950e883ef2b925b875059707591044174857365937e38863b6a50",
+      "5732facec225061a54d05e3904cb31c106b2ea80260f4a2dda8ec5448b95b98f",
+      "b9822a5870cd672d82a9ea139294f15571c925bc5274b2d2b0939a79cbf5557d"
+    ]
+  },
+  "cpu": 32,
+  "last_allowed_cpu": 95,
+  "torch_version": "2.10.0+cu128",
+  "numpy_version": "2.5.5",
+  "config": {
+    "vocab": 258,
+    "bos_id": 256,
+    "eos_id": 257,
+    "hidden": 32,
+    "inter": 96,
+    "layers": 6,
+    "heads": 4,
+    "kv_heads": 2,
+    "head_dim": 8,
+    "sliding_window_size": 32,
+    "d_rel": 4,
+    "rel_extent": 32,
+    "qk_l2_clip_threshold": 5.656854,
+    "rel_l2_clip_threshold": 4.0,
+    "n_layers_per_attn_res_block": 3,
+    "full_attn_every_n": 6,
+    "loop_start": 3,
+    "loop_end": 6,
+    "loop_num_passes": 1,
+    "loop_gate_rank": 8,
+    "checkpoint_loop": false,
+    "split_checkpoint_loop": false
+  },
+  "mean_bpb": {
+    "H2a": 3.133088477097209,
+    "H2a_plus_CanonD": 3.1115337233797247
+  },
+  "mean_delta_bpb": -0.02155475371748472,
+  "seed_averaged_repo_wins": 16,
+  "seed_averaged_repo_ties": 0,
+  "dev_events": 0,
+  "seconds": 106.89880040893331
+}
