@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "e09fdd971d90060b5f9568a0f153bbf9982c53d2e80122d7ce5a13a1594a3a1a",
+  "submission_sha256": "c418b4c9de045ce95beea869d92f2bef699d08b9790937fcd0284b69d90aadb1",
   "job_id": null,
   "budget_seconds": 3600,
   "dev_bpb": null,
@@ -12,5 +12,5 @@
     "sr-16/exp08-a60m-inkling2-boundfull-unloop@af9c74d1",
     "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950"
   ],
-  "notes": "Group C [C][60m fast-queue, NO budget.json] exp10 (Upgraded 18L x 1p Inkling2Mini Super-Merge): Combines (1) SM90 FA3 far-band + zero-atomic BIAS_MODE=hyb SplitBand attention (fixed model.py Triton import + 11-arg signature, offline SM90 cubin 0 spills), (2) 18L x 1p uncheckpointed ckpt=0 via vram_guard (<=64 GiB with automatic partial split_ckpt fallback) + q_canon=0 (~490-530 ms/step), (3) SqrtRepo-ArgsLSE0 (--head_marginal_repo_sqrt 1, symmetric 1/sqrt(repo_count) weighting), (4) 0.85..1.85 projected-primary-epoch gate on +extra/ stream (--extra_epoch_gate 1) preventing <1-epoch primary starvation, plus F3 Unbroken Residual Highway, Canon-D g=3.0, HydraMSConvSource {4,8,12}, all-18L LexMixV, Block AttnRes-v2, linear WSD (0.80), and 32Kx8 S3. Verified: 2-rank Gloo DDP smoke, isolated python3 -I -B scorer load()+logits() (stateless=0.0, causal=0.0, _HAS_INKLING_TRITON=True), check_submission=None, 0 banned/dev hits."
+  "notes": "Group C [C][60m fast-queue, NO budget.json] exp10 (Upgraded 18L x 1p Inkling2Mini Super-Merge): Combines (1) SM90 FA3 far-band + zero-atomic BIAS_MODE=hyb SplitBand attention (fixed model.py Triton import + 11-arg signature, offline SM90 cubin 0 spills), (2) 18L x 1p uncheckpointed ckpt=0 via vram_guard (<=64 GiB with automatic partial split_ckpt fallback) + q_canon=0 (~490-530 ms/step), (3) SqrtRepo-ArgsLSE0 (--head_marginal_repo_sqrt 1, symmetric 1/sqrt(repo_count) weighting), (4) 0.85..1.85 projected-primary-epoch gate on +extra/ stream (--extra_epoch_gate 1) preventing <1-epoch primary starvation, plus F3 Unbroken Residual Highway, Canon-D g=3.0, HydraMSConvSource {4,8,12}, all-18L LexMixV, Block AttnRes-v2, linear WSD (0.80), and 32Kx8 S3. Verified: 2-rank Gloo DDP smoke, isolated python3 -I -B scorer load()+logits() (stateless=0.0, causal=0.0, _HAS_INKLING_TRITON=True), check_submission=None, 0 banned/dev hits. Patched all custom-op @register_fake & dyn_sconv allocations to contiguous torch.empty (opcheck PASS on sliced & transposed non-contiguous inputs)."
 }
