@@ -517,6 +517,29 @@ def resolve_ensemble_specs(args):
     raw = str(getattr(args, "ensemble_specs", "") or "").strip()
     if not raw:
         return [{"name": "single", "seed_offset": 0, "budget_frac": 1.0}]
+    if raw.lower() == "hetero2":
+        return [
+            {
+                "name": "fast16_d1024",
+                "layers": 16, "hidden": 1024, "inter": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
+                "n_layers_per_attn_res_block": 4, "sliding_window_size": 512, "rel_extent": 512,
+                "full_attn_every": 4, "full_attn_offset": 3,
+                "loop_start": 0, "loop_end": 16, "loop_num_passes": 1,
+                "extra_mid_start": 0.55, "extra_cool_start": 0.73,
+                "seed_offset": 0, "budget_frac": 0.50,
+            },
+            {
+                "name": "wide12_d1536",
+                "layers": 12, "hidden": 1536, "inter": 4608, "heads": 24, "kv_heads": 6, "head_dim": 64,
+                "n_layers_per_attn_res_block": 4, "sliding_window_size": 512, "rel_extent": 512,
+                "full_attn_every": 4, "full_attn_offset": 3,
+                "loop_start": 0, "loop_end": 12, "loop_num_passes": 1,
+                "emb_sqrtD": 1, "lr_mult": 0.86,
+                "extra_mid_start": 0.60, "extra_cool_start": 0.78,
+                "pema2_start": 0.80, "pema3_start": 0.84,
+                "seed_offset": 101, "budget_frac": 0.50,
+            },
+        ]
     if raw.lower() == "hetero3":
         return [
             {
