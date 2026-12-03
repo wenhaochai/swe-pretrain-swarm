@@ -109,11 +109,14 @@ def parse():
     ap.add_argument("--hydra_embed_dim", type=int, default=128)
     ap.add_argument("--hydra_canon_ids", type=int, default=1)
     ap.add_argument("--use_split_band_attn", type=int, default=1)
+    ap.add_argument("--fourier_rel_near", type=int, default=64, help="Exact near-band taps for DCT-II Split-Band FA3 (0=disabled, 64=H100 optimal)")
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32, help="Orthonormal DCT-II cosine modes for mid-band [near, 1024) FA3 (hd_aug=64+2*32=128)")
     ap.add_argument("--use_lexmix_v", type=int, default=1)
     ap.add_argument("--lexmix_every", type=int, default=6)
     ap.add_argument("--lexmix_gate_dim", type=int, default=32)
     ap.add_argument("--lexmix_gate_bias", type=float, default=-1.5)
     ap.add_argument("--use_boundary_msar", type=int, default=1)
+    ap.add_argument("--use_full_xsa", type=int, default=1, help="Exact per-head Value-Self-Exclusion on Full-32K layers (Wave 3A: 2/2 seeds -0.00238 BPB, 0 params)")
     ap.add_argument("--mlp_x0_scale", type=float, default=0.0)
     ap.add_argument("--mlp_x0_learnable", type=int, default=0)
     ap.add_argument("--use_args_head_bias", type=int, default=1)
@@ -1221,11 +1224,14 @@ def main():
         "hydra_embed_dim": int(args.hydra_embed_dim),
         "hydra_canon_ids": bool(args.hydra_canon_ids),
         "use_split_band_attn": bool(args.use_split_band_attn),
+        "fourier_rel_near": int(args.fourier_rel_near),
+        "fourier_rel_freqs": int(args.fourier_rel_freqs),
         "use_lexmix_v": bool(args.use_lexmix_v),
         "lexmix_every": int(args.lexmix_every),
         "lexmix_gate_dim": int(args.lexmix_gate_dim),
         "lexmix_gate_bias": float(args.lexmix_gate_bias),
         "use_boundary_msar": bool(args.use_boundary_msar),
+        "use_full_xsa": bool(args.use_full_xsa),
         "mlp_x0_scale": float(args.mlp_x0_scale),
         "mlp_x0_learnable": bool(args.mlp_x0_learnable),
         "eps": 1e-6,

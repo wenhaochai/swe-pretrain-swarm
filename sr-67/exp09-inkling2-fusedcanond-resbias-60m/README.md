@@ -1,7 +1,7 @@
 # `sr-67/exp09-inkling2-fusedcanond-resbias-60m` — Pure-Static 18L Inkling 2 Mini (1h)
 
 ## 1. Summary & Hypothesis
-Pure-static (`test_time_adaptation: false`, `seconds: 3600`) unlooped 1-pass Inkling 2 Mini (`18L x 1024D`, `I=2816`, `H=8/KV=2`, `head_dim=128`, `d_rel=16`, `window=1024`, `rel_extent=1024`, `blk=6`, `full_attn_offset=5` -> Full-32K at `[5, 11, 17]`, norm-preserving MuonH + linear WSD + `DualSurface` folded into `lm_head`).
+Pure-static (`test_time_adaptation: false`, `seconds: 3600`) unlooped 1-pass Inkling 2 Mini (`18L x 1024D`, `I=3072`, `H=16/KV=4`, `head_dim=64`, `d_rel=16`, `window=1024`, `rel_extent=1024`, `blk=6`, `full_attn_offset=5` -> Full-32K at `[5, 11, 17]`, All-Layer Orthonormal DCT-II Split-Band FA3 `near=64, freqs=32`, norm-preserving MuonH + linear WSD + `DualSurface` folded into `lm_head`).
 
 Upgrades over `sr-67/exp08-inkling2-nexttf-60m` (every trunk/loss/prior decision gated by 15-arm × 2-seed repo-disjoint unseen-repo `/data/train` ablations):
 
@@ -17,6 +17,12 @@ Upgrades over `sr-67/exp08-inkling2-nexttf-60m` (every trunk/loss/prior decision
    - Exact train-`res1` user-prompt CRC32 dedup on `/data/train/extra` (`--extra_dedup_train_res1 1`; verified `25/25` exact raw-JSON vs decoded-text CRC32 parity on real `extra/{a,b1,b2}`), wrapped in rank-0 `try/except` before DDP broadcast.
    - Verbatim stuck-loop truncation (`AAA` / `ABABAB` repeated tool calls) in `extra_stream.py`.
    - Window-local copy-tag retagging (`retag_window_copy_consistent` wired via `canon_lut=tagger.canon_lut` in `StageLoader`) so targets whose copy source fell outside the active `32K` window are not mislabeled as copyable.
+5. **Exact Per-Head Value-Self-Exclusion (`use_full_xsa=1`, Wave 3A Winner)**:
+   - On Full-32K layers (`[5, 11, 17]`), projects out the self-value direction `out - <out, v_hat> v_hat` in FP32 with zero GQA `repeat_interleave` allocation (`0` extra params, `<0.2%` FLOPs).
+   - Verified on Wave 3 Part A unseen-repo ablation (`2/2` seeds, `-0.00238` `tool_args` BPB: `3.09169` vs `3.09407`), strictly causal (`max_diff=0.0`) and stateless (`max_diff=0.0`).
+6. **All-18-Layer Orthonormal DCT-II Split-Band FlashAttention-3 (`inkling_attn_fourier.py`, `--fourier_rel_near 64 --fourier_rel_freqs 32`)**:
+   - Exact `64`-tap Triton near-band (`2` tiles vs `17`) + rank-`32` orthonormal DCT-II mid-band `[64, 1024)` via native `hd_aug=128` SM90 FA3 + far-band `[1024, 32768)` via `hd=64` SM90 FA3 with one-time numerical oracle verification.
+   - Proven on H100 (`sr-03` `#399`, `5,994` steps in 1h, `0.14028`) and independently verified lossless on our Wave 3A unseen-repo ablation (`3.09196` vs `3.09407`, `-0.00212` `tool_args`, `-0.00917` `all`).
 
 ## 2. Unseen-Repo `/data/train` Ablations (239 Train Repos vs 79 Unseen Val Repos)
 All arms trained with exact `Inkling2Mini` + `ShardedInklingMuonH` + SWA (`12L x 64D, V=2048, T=128, steps=50`, 2 seeds `[1337, 2027]`):

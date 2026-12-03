@@ -28,6 +28,7 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as _torch_ckpt
 
 import docmeta as _docmeta_mod
+import inkling_attn_fourier as _fourier_attn_mod
 import inkling_attn_fused as _attn_fused_mod
 import inkling_attnres as _attnres_mod
 import inkling_canond_swiglu as _canond_swiglu_mod
@@ -102,6 +103,8 @@ CONFIG = dict(
     hydra_embed_dim=128,
     hydra_canon_ids=True,
     use_split_band_attn=True,
+    fourier_rel_near=0,
+    fourier_rel_freqs=32,
     use_pve6=False,
     pve_layers=(1, 3, 5, 7, 9, 11),
     pve_gate_dim=32,
@@ -110,6 +113,7 @@ CONFIG = dict(
     lexmix_gate_dim=32,
     lexmix_gate_bias=-1.5,
     use_boundary_msar=False,
+    use_full_xsa=False,
     mlp_x0_scale=0.0,
     mlp_x0_learnable=False,
     eps=1e-6,
@@ -1070,6 +1074,12 @@ class Block(nn.Module):
         else:
             self.register_parameter("msar_w12", None)
 
+        # Optional Exact Per-Head Value-Self-Exclusion (XSA) on Full-32K layers (Wave 3A: 2/2 seeds -0.00238 BPB, 0 params):
+        self.use_full_xsa = bool(c.get("use_full_xsa", False)) and (not self.is_sliding)
+        # Optional All-Layer Orthonormal DCT-II Split-Band FA3 (near exact Triton + mid/far FA3)
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 0))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 32))
+
     def _compute_ve_add(self, v_in: torch.Tensor, ve_tok: torch.Tensor | None, pass_idx: int):
         if ve_tok is None or not self.has_pve:
             return None
@@ -1147,22 +1157,49 @@ class Block(nn.Module):
 
     def forward_attn(self, q, k, v, rel_states, sinks, meta):
         doc_start, doc_end, _, _, _, _, cu_seqlens, sl_bounds, fl_bounds = meta
+        use_fourier = (
+            self.fourier_rel_near > 0
+            and self.fourier_rel_near < self.rel_ext
+            and self.fourier_rel_freqs > 0
+        )
         if q.is_cuda:
-            if (not self.is_sliding) and self.use_split_band_attn:
-                return _split_band_mod.inkling_split_band_attn(
+            if use_fourier:
+                out = _fourier_attn_mod.inkling_attn_fourier(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    self.fourier_rel_near, self.fourier_rel_freqs,
+                )
+            elif (not self.is_sliding) and self.use_split_band_attn:
+                out = _split_band_mod.inkling_split_band_attn(
                     q, k, v, rel_states, self.rel_proj.weight, sinks,
                     doc_start, doc_end, False, self.window, self.rel_ext,
                 )
-            bounds = sl_bounds if self.is_sliding else fl_bounds
-            return _attn_fused_mod.inkling_attn_fused(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
-                doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
-                bounds=bounds,
+            else:
+                bounds = sl_bounds if self.is_sliding else fl_bounds
+                out = _attn_fused_mod.inkling_attn_fused(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    bounds=bounds,
+                )
+        else:
+            w_rel = (
+                _fourier_attn_mod.projected_rel_proj(
+                    self.rel_proj.weight, self.fourier_rel_near, self.fourier_rel_freqs
+                )
+                if use_fourier
+                else self.rel_proj.weight
             )
-        return inkling_attn_ref(
-            q, k, v, rel_states, self.rel_proj.weight, sinks,
-            cu_seqlens, self.is_sliding, self.window, self.rel_ext,
-        )
+            out = inkling_attn_ref(
+                q, k, v, rel_states, w_rel, sinks,
+                cu_seqlens, self.is_sliding, self.window, self.rel_ext,
+            )
+        if self.use_full_xsa:
+            N_t = out.shape[0]
+            G_q = self.H // self.KV
+            out_f = out.float().view(N_t, self.KV, G_q, self.hd)
+            v_hat = F.normalize(v.float(), dim=-1, eps=1e-6).unsqueeze(2)
+            out = (out_f - (out_f * v_hat).sum(dim=-1, keepdim=True) * v_hat).view(N_t, self.H, self.hd).to(out.dtype)
+        return out
 
     def forward_post(self, attn_out, q_in, hidden_states, normed_blocks: list[torch.Tensor], messages, meta, x0=None):
         doc_start, _, _, same1, same2, same3, _, _, _ = meta
@@ -1587,17 +1624,24 @@ class Inkling2Mini(nn.Module):
             cu_seqlens, N, int(self.c["log_scaling_n_floor"]), float(self.c["log_scaling_alpha"])
         )
         if ids_flat.is_cuda:
+            f_near = int(self.c.get("fourier_rel_near", 0))
+            f_freqs = int(self.c.get("fourier_rel_freqs", 32))
+            use_fourier = (0 < f_near < int(self.c["rel_extent"])) and (f_freqs > 0)
             use_sb = bool(self.c.get("use_split_band_attn", True))
-            if use_sb:
-                doc_start._sr48_pack = {}
-            sl_bounds, fl_bounds = _attn_fused_mod.precompute_step_bounds(
-                doc_start,
-                doc_end,
-                N,
-                int(self.c["sliding_window_size"]),
-                need_bwd=torch.is_grad_enabled(),
-                need_full=(not use_sb),
-            )
+            if use_fourier or use_sb:
+                doc_start._split_band_pack = {}
+                doc_start._sr48_pack = doc_start._split_band_pack
+            if use_fourier:
+                sl_bounds = fl_bounds = None
+            else:
+                sl_bounds, fl_bounds = _attn_fused_mod.precompute_step_bounds(
+                    doc_start,
+                    doc_end,
+                    N,
+                    int(self.c["sliding_window_size"]),
+                    need_bwd=torch.is_grad_enabled(),
+                    need_full=(not use_sb),
+                )
         else:
             sl_bounds = fl_bounds = None
         meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, sl_bounds, fl_bounds)
