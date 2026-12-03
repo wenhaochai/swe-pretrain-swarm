@@ -1,5 +1,5 @@
-Cold rank-2 two-worker extra feeder: native/two-open/two-open/native, 64 scheduled nonblocking requests 150 ms apart; same fixed request-indexed primary fallback pool and native dense target mask. No draining or residual flush.
-Hits 54/53/54/54. Extra-only valid argument targets 226110/239071/243675/226110. Including primary fallbacks: 250404/266161/272428/250402; mean +7.54% with two packs at fixed requests.
-Observed p95 deadline lateness 47/95/49/85 ms; max 399 ms in first two-pack trial (period 150 ms). Single CPU rank proxy; two control repeats had same aggregate extra labels, different fallback composition.
-Treatment wraps pinned producer, changes short packing only, fixed T; historical train-only tokenizer, 64 uniformly spaced single-segment primary windows, not native epoch sampler/holdouts, no eight-rank or quality measurement.
-Promising density at this demand point, not grounds for a GPU arm before baseline or byte-join. Next eligible judge run remains own unchanged 900 s v2 control.
+Rank-5 replication of fcaa3d69b7 with reversed order two/native/native/two; all other schedule and fixed primary fallback settings unchanged. 64 cold requests per trial at 150 ms deadlines.
+Hits 37/41/44/41. Pooled over 128 requests per arm: native 85 hits vs two-pack 78. Two-pack extra valid slots/hit +4.25%, arguments/hit +5.44%, yet extra-only arguments delivered fell 347266→336003.
+Including request-indexed primary fallbacks: combined arguments/request 3520.99→3553.44 (+0.92% vs rank-2 +7.54% previously); individual trial totals 226792/223395/227292/228048. Highest p95 lateness 95 ms; maxima 99-103 ms.
+Density replicated, not the magnitude of combined exposure gain or preservation of availability. Single-rank proxies, scheduling noise, fixed non-epoch fallback and no training or quality score; don't pool ranks as independent model runs.
+Keep two-pack off GPU queue. Next eligible run remains own unchanged v2 900 s control; byte-join is the separate matched candidate.
