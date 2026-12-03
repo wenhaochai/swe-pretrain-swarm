@@ -1,0 +1,69 @@
+Seed 46211 elapsed seconds 418.3 fresh arg bytes/targets/other targets 7456 2791 29913
+age 96 arm: pooled arg BPB / other non-EOS BPT
+raw 1.7725583 6.4968633
+w0.2 1.3450932 4.7437875
+w0.8 1.2477847 4.2838040
+conflict_only 1.2365324 4.2140034
+agree_only 1.2821391 4.3095995
+arm - comparator: delta arg BPB (wins/ties/losses); delta other BPT (wins/ties/losses)
+conflict_only - w0.2 -0.1085608 31/0/1 -0.5297842 32/0/0
+conflict_only - w0.8 -0.0112523 24/7/1 -0.0698007 32/0/0
+agree_only - w0.2 -0.0629541 25/7/0 -0.4341880 32/0/0
+agree_only - w0.8 +0.0343544 5/0/27 +0.0257955 9/0/23
+conflict_only - agree_only -0.0456067 30/0/2 -0.0955962 32/0/0
+conflict_only arg_bits vs .8: downweighted misses/hits 50 9 bits saved/cost 100.000000 16.102757 net rate and analytic interval -0.0112523 [-0.0134120, -0.0109979]
+conflict_only other_bits vs .8: downweighted misses/hits 1385 362 bits saved/cost 2770.000000 682.052167 net rate and analytic interval -0.0698007 [-0.0926019, -0.0683984]
+agree_only arg_bits vs .8: downweighted misses/hits 177 559 bits saved/cost 354.000000 610.146611 net rate and analytic interval +0.0343544 [-0.0474785, +0.1024678]
+agree_only other_bits vs .8: downweighted misses/hits 2764 5139 bits saved/cost 5528.000000 6299.620343 net rate and analytic interval +0.0257955 [-0.1848026, +0.1587938]
+age 256 arm: pooled arg BPB / other non-EOS BPT
+raw 1.3995599 5.2741594
+w0.2 1.0045372 4.0556742
+w0.8 0.9239272 3.7585739
+conflict_only 0.9122392 3.6859615
+agree_only 0.9463474 3.7315461
+arm - comparator: delta arg BPB (wins/ties/losses); delta other BPT (wins/ties/losses)
+conflict_only - w0.2 -0.0922980 31/0/1 -0.3697127 32/0/0
+conflict_only - w0.8 -0.0116881 25/7/0 -0.0726124 32/0/0
+agree_only - w0.2 -0.0581898 25/7/0 -0.3241281 32/0/0
+agree_only - w0.8 +0.0224202 9/0/23 -0.0270279 23/0/9
+conflict_only - agree_only -0.0341082 28/0/4 -0.0455846 28/0/4
+conflict_only arg_bits vs .8: downweighted misses/hits 50 9 bits saved/cost 100.000000 12.853865 net rate and analytic interval -0.0116881 [-0.0134120, -0.0109979]
+conflict_only other_bits vs .8: downweighted misses/hits 1385 362 bits saved/cost 2770.000000 597.943933 net rate and analytic interval -0.0726124 [-0.0926019, -0.0683984]
+agree_only arg_bits vs .8: downweighted misses/hits 177 559 bits saved/cost 354.000000 521.164743 net rate and analytic interval +0.0224202 [-0.0474785, +0.1024678]
+agree_only other_bits vs .8: downweighted misses/hits 2764 5139 bits saved/cost 5528.000000 4719.515482 net rate and analytic interval -0.0270279 [-0.1848026, +0.1587938]
+Seed 46212 elapsed seconds 424.7 fresh arg bytes/targets/other targets 7456 2791 29913
+age 96 arm: pooled arg BPB / other non-EOS BPT
+raw 1.7754496 6.2678553
+w0.2 1.3463450 4.7306290
+w0.8 1.2486625 4.3008855
+conflict_only 1.2373761 4.2298039
+agree_only 1.2821613 4.3206271
+arm - comparator: delta arg BPB (wins/ties/losses); delta other BPT (wins/ties/losses)
+conflict_only - w0.2 -0.1089689 31/0/1 -0.5008251 32/0/0
+conflict_only - w0.8 -0.0112864 24/7/1 -0.0710816 32/0/0
+agree_only - w0.2 -0.0641837 25/7/0 -0.4100019 32/0/0
+agree_only - w0.8 +0.0334988 5/0/27 +0.0197417 11/0/21
+conflict_only - agree_only -0.0447852 30/0/2 -0.0908232 32/0/0
+conflict_only arg_bits vs .8: downweighted misses/hits 50 9 bits saved/cost 100.000000 15.848648 net rate and analytic interval -0.0112864 [-0.0134120, -0.0109979]
+conflict_only other_bits vs .8: downweighted misses/hits 1385 362 bits saved/cost 2770.000000 643.736645 net rate and analytic interval -0.0710816 [-0.0926019, -0.0683984]
+agree_only arg_bits vs .8: downweighted misses/hits 177 559 bits saved/cost 354.000000 603.767043 net rate and analytic interval +0.0334988 [-0.0474785, +0.1024678]
+agree_only other_bits vs .8: downweighted misses/hits 2764 5139 bits saved/cost 5528.000000 6118.532149 net rate and analytic interval +0.0197417 [-0.1848026, +0.1587938]
+age 256 arm: pooled arg BPB / other non-EOS BPT
+raw 1.3805512 4.9849796
+w0.2 1.0052653 3.8917230
+w0.8 0.9270695 3.6329385
+conflict_only 0.9154256 3.5584764
+agree_only 0.9487539 3.5959024
+arm - comparator: delta arg BPB (wins/ties/losses); delta other BPT (wins/ties/losses)
+conflict_only - w0.2 -0.0898397 31/0/1 -0.3332467 32/0/0
+conflict_only - w0.8 -0.0116439 24/7/1 -0.0744621 32/0/0
+agree_only - w0.2 -0.0565114 25/7/0 -0.2958206 32/0/0
+agree_only - w0.8 +0.0216844 10/0/22 -0.0370360 27/0/5
+conflict_only - agree_only -0.0333283 28/0/4 -0.0374260 27/0/5
+conflict_only arg_bits vs .8: downweighted misses/hits 50 9 bits saved/cost 100.000000 13.183237 net rate and analytic interval -0.0116439 [-0.0134120, -0.0109979]
+conflict_only other_bits vs .8: downweighted misses/hits 1385 362 bits saved/cost 2770.000000 542.616030 net rate and analytic interval -0.0744621 [-0.0926019, -0.0683984]
+agree_only arg_bits vs .8: downweighted misses/hits 177 559 bits saved/cost 354.000000 515.678712 net rate and analytic interval +0.0216844 [-0.0474785, +0.1024678]
+agree_only other_bits vs .8: downweighted misses/hits 2764 5139 bits saved/cost 5528.000000 4420.140761 net rate and analytic interval -0.0370360 [-0.1848026, +0.1587938]
+Fresh selection audit {'range': [1800, 3000], 'scanned': 78, 'original_repos': 166, 'old_transfer_repos': 32, 'diag_repo_keys': 12, 'diag_repo_values': 12, 'diag_alias_union': 24, 'original_alias_union': 332, 'old_transfer_alias_union': 64, 'fresh_alias_union': 64, 'fresh_repos': 32, 'fresh_repo_keys': 32, 'alias_overlap_counts': [0, 0, 0]}
+Counts by bucket/confidence (rows,hits) {('arg_bits', 'inactive'): (1667, 0), ('arg_bits', 'first'): (677, 550), ('arg_bits', 'agree'): (388, 372), ('arg_bits', 'conflict'): (59, 9), ('other_bits', 'inactive'): (12923, 0), ('other_bits', 'first'): (6156, 4777), ('other_bits', 'agree'): (9087, 8682), ('other_bits', 'conflict'): (1747, 362)}
+PASS: 336 exact historical per-repo bit sums; both age/seed panels and confidence decompositions verified.
