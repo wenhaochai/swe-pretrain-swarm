@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "3dd02bc7257b8720265e1fecf6ac4569ea29d87556976b900894b31aff7bfe5a",
+  "dev_bpb": null,
+  "status": "prepared",
+  "notes": "Mandatory own 15-minute data reference control. Identical auto/381 Python except target_train_wall=790 (same 110s margin as 3490 of 3600). No treatment, no adaptation. Compare subsequent data-only variation at identical targets."
+}
