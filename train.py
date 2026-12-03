@@ -13,6 +13,10 @@ Core `[B][60m]` features (`job 10` controlled trunk switch vs `job 9` `MHGAU`):
   4. `ShardedInklingMuonH` + `RowEq-AdamH(0.12)` + `emb_wd=0.0` + `SysBodyMacro` (`sr-53`) + `DualSurface`
      + `20`-cat `ExtraRoleGate` (`sr-29`) + Multi-Horizon `Sphere-SWA` + EDM2 `Power-EMA` + folded `1/tau*`.
 """
+import time
+
+_T0_WALL = time.perf_counter()
+
 import os
 import tempfile
 
@@ -66,10 +70,10 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
-    # VE-Free D=1024 Inkling 2 Mini trunk architecture (18L unlooped 5:1 + Group D 5-kernel SM90 stack)
+    # VE-Free D=1024 Inkling 2 Mini trunk architecture (16L block=4 BoundFull[3,7,11,15] + DCT-FA3 + AttnRes-v2 + HydraMem(src0))
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    ap.add_argument("--layers", type=int, default=18)
+    ap.add_argument("--layers", type=int, default=16)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--mlp_dim", type=int, default=3072)
     ap.add_argument("--heads", type=int, default=16)
@@ -79,26 +83,35 @@ def parse():
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
     ap.add_argument("--sconv_kernel", type=int, default=4)
-    ap.add_argument("--attn_res_block", type=int, default=3)
-    ap.add_argument("--loop_start", type=int, default=3)
-    ap.add_argument("--loop_end", type=int, default=15)
+    ap.add_argument("--attn_res_block", type=int, default=4)
+    ap.add_argument("--loop_start", type=int, default=4)
+    ap.add_argument("--loop_end", type=int, default=12)
     ap.add_argument("--loop_passes", type=int, default=1)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
     ap.add_argument("--no_ckpt_max_gib", type=float, default=66.0)
     ap.add_argument("--use_split_ckpt", type=int, default=1)
     ap.add_argument("--split_far", type=int, default=1)
+    ap.add_argument("--full_attn_period", type=int, default=4)
     ap.add_argument("--full_attn_offset", type=int, default=3)
+    ap.add_argument("--use_lexmix_v", type=int, default=0)
+    ap.add_argument("--ve_every", type=int, default=3)
+    ap.add_argument("--ve_bias_init", type=float, default=-3.0)
     ap.add_argument("--use_fourier", type=int, default=1)
     ap.add_argument("--fourier_near", type=int, default=64)
     ap.add_argument("--fourier_nfreq", type=int, default=32)
+    ap.add_argument("--use_hydra_mem", type=int, default=1)
+    ap.add_argument("--hydra_source0", type=int, default=1)
+    ap.add_argument("--hydra_rows", type=int, default=8192)
+    ap.add_argument("--hydra_head_dim", type=int, default=64)
+    ap.add_argument("--hydra_heads", type=int, default=2)
     ap.add_argument("--indep_head_init", type=int, default=1)
     ap.add_argument("--use_smear", type=int, default=1)
     ap.add_argument("--sublayer_scale", type=int, default=1)
     ap.add_argument("--attn_res_scale", type=float, default=2.0)
     ap.add_argument("--mlp_res_scale", type=float, default=0.5)
-    ap.add_argument("--mlp_x0_scale", type=float, default=0.25)
-    ap.add_argument("--mlp_x0_learnable", type=int, default=1)
+    ap.add_argument("--mlp_x0_scale", type=float, default=0.0)
+    ap.add_argument("--mlp_x0_learnable", type=int, default=0)
     ap.add_argument("--v_x0_scale", type=float, default=0.0)
     ap.add_argument("--v_x0_learnable", type=int, default=0)
     ap.add_argument("--ar_reset_boundary", type=int, default=1)
@@ -864,7 +877,7 @@ def _lookup_embed_det(model: M.Inkling2Mini, ids_1d: torch.Tensor, emb_surf_owne
 
 
 def main():
-    t_wall0 = time.perf_counter()
+    t_wall0 = _T0_WALL
     args = parse()
     rank, world, local, device, use_ddp = _init_ddp()
 
@@ -1223,15 +1236,29 @@ def main():
         v_x0_scale=float(args.v_x0_scale),
         v_x0_learnable=bool(args.v_x0_learnable),
         ar_reset_boundary=bool(args.ar_reset_boundary),
+        full_attn_period=int(args.full_attn_period),
         full_attn_offset=int(args.full_attn_offset),
+        use_lexmix_v=bool(args.use_lexmix_v),
+        ve_every=int(args.ve_every),
+        ve_bias_init=float(args.ve_bias_init),
         use_fourier=bool(args.use_fourier),
         fourier_near=int(args.fourier_near),
         fourier_nfreq=int(args.fourier_nfreq),
+        use_hydra_mem=bool(args.use_hydra_mem),
+        hydra_source0=bool(args.hydra_source0),
+        hydra_rows=int(args.hydra_rows),
+        hydra_head_dim=int(args.hydra_head_dim),
+        hydra_heads=int(args.hydra_heads),
         use_head_bias=(args.head_marginal != "none"),
         eps=1e-6,
     )
 
     M.patch_train_kernels(use_split_ckpt=bool(args.use_split_ckpt), split_far=bool(args.split_far))
+    if device.type == "cuda":
+        if getattr(M, "_AR2", None) is None:
+            raise RuntimeError("CUDA training requires inkling_attnres_v2 (_AR2)")
+        if bool(args.use_fourier) and getattr(M, "_FOURIER_ATTN", None) is None:
+            raise RuntimeError("CUDA Fourier attention requires inkling_attn_fourier (_FOURIER_ATTN)")
     if bool(args.compile) and device.type == "cuda":
         if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "config"):
             torch._dynamo.config.recompile_limit = max(64, int(getattr(torch._dynamo.config, "recompile_limit", 8)))
