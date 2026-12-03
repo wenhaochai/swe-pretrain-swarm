@@ -1,5 +1,5 @@
 {
-  "status": "submitted_60m_job7",
+  "status": "completed_60m_job7",
   "builds_on": "sr-64/exp09-tri-arch-inkling-mhgau@933fbf94",
   "budget_seconds": 3600,
   "test_time_adaptation": false,
@@ -90,5 +90,34 @@
   "notes": "exp09 v3 (1.248B phys, 0.00% ZeRO-1 Muon pad on both Inkling members): 11-arm x 2-seed repo-disjoint /data/train ablation establishes Canon-QD + HydraFixed + Boundary-MSAR12 (x0_mlp=OFF) as the undisputed 2/2-seed champion (-0.22136 BPB HydraFixed fix + -0.09648 BPB super-additive Boundary-MSAR12; x0_mlp falsified 0/2 at +0.01395). Upgraded to single-pass SM90 inkling_attnres_v2 (NB_max=7<=12), ArgsOnly-LSE0 HeadMarginal, window-scoped 24-bit antecedent tagging, sliding far-pack skip, and CUDA fast-kernel + bf16 scorer precast with _THIS_DIR sys.path & is_floating_point() guards. Staged ready to submit once job 6 completes.",
   "job": 7,
   "active_mode": "single_inkling_unloop (16L x 1280D, 418.2M, 0.00% Muon pad)",
-  "submission_sha256_6h_staged": "d95bef52893415fac773eacd2d1100286b878ed0e605bf121e0de76e1735bb7d"
+  "submission_sha256_6h_staged": "d95bef52893415fac773eacd2d1100286b878ed0e605bf121e0de76e1735bb7d",
+  "job7_result": {
+    "ok": true,
+    "reached": false,
+    "over_budget": false,
+    "killed": false,
+    "dev_access": [],
+    "causal_check": true,
+    "causal_max_diff": 0.0,
+    "stateless_check": true,
+    "stateless_max_diff": 0.0,
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "test_time_adaptation": false,
+    "dev_bpb": 0.158151597269152,
+    "dev_bpb_tool_args": 0.1561783728261595,
+    "dev_bpb_tool_call": 0.14001366747625224,
+    "dev_bpb_reply": 0.2902018464373672,
+    "dev_bpb_all": 0.31211372934321907,
+    "total_seconds": 3535.352951800218,
+    "train_wall_seconds": 3480.9515238350723,
+    "score_seconds": 54.38441532920115,
+    "steps": 3598,
+    "tokens": 943194112,
+    "mean_step_s": 0.9222,
+    "unseen_val_bpb": 0.16067,
+    "seen_train_bpb": 0.133378,
+    "mem_gap_bpb": 0.027291,
+    "conclusion": "60m single_inkling_unloop (418.2M 16Lx1280D) ran cleanly at 0.28M tok/s (0.943B toks, 0.15618 dev_bpb_tool_args), confirming throughput/quality gap vs MHGAU (~2x tok/s, ~0.130-0.132 in 60m) and validating pivot to pure HYBRID-W MHGAU K=3 in exp10 (#6de9838)."
+  }
 }
