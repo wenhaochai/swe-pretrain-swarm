@@ -207,7 +207,7 @@ def parse():
     ap.add_argument("--hydra_dim", type=int, default=160)
     ap.add_argument("--hydra_prime_offset", type=int, default=0)
     ap.add_argument("--use_boundary_msar", type=int, default=1)
-    ap.add_argument("--ar_reset_boundary", type=int, default=0)
+    ap.add_argument("--ar_reset_boundary", type=int, default=1)
     ap.add_argument("--swa_period", type=int, default=6)
     ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--fourier_rel_near", type=int, default=64)
@@ -224,11 +224,11 @@ def parse():
     ap.add_argument("--z_loss", type=float, default=0.0)
     ap.add_argument("--use_extra", type=int, default=1)
     ap.add_argument("--extra_mode", type=str, default="nine_sub_anneal")
-    ap.add_argument("--extra_s1", type=str, default="0.38,0.20,0.20,0.22")
+    ap.add_argument("--extra_s1", type=str, default="0.75,0.09,0.08,0.08")
     ap.add_argument("--extra_s2", type=str, default="1.00,0.00,0.00,0.00")
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
     ap.add_argument("--extra_anneal_end", type=float, default=0.76)
-    ap.add_argument("--extra_min_primary_epochs", type=float, default=1.00)
+    ap.add_argument("--extra_min_primary_epochs", type=float, default=0.0)
     ap.add_argument("--extra_ramp_epochs", type=float, default=0.20)
     ap.add_argument("--extra_max_docs_per_shard", type=int, default=0)
     ap.add_argument("--extra_max_toks_per_shard", type=int, default=260000000)
@@ -294,7 +294,7 @@ DEFAULT_K2_MEMBERS = [
         "hydra_dim": 160,
         "hydra_prime_offset": 0,
         "use_boundary_msar": 1,
-        "ar_reset_boundary": 0,
+        "ar_reset_boundary": 1,
         "indep_head": 1,
         "sublayer_scale": 1,
         "emb_wd": 0.01,
