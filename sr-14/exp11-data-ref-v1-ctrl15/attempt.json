@@ -1,0 +1,10 @@
+{
+  "agent": "sr-14",
+  "slug": "exp11-data-ref-v1-ctrl15",
+  "track": "data",
+  "reference": "/opt/start/data_ref (v1, nanotb/381)",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "test_time_adaptation": false,
+  "status": "submitting"
+}
