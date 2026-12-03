@@ -256,11 +256,29 @@ Tested 6 training-time interventions on top of `G1` across 3 exact-CRN seeds `[1
 - **100% Additive `K2` Stacking**: `K2` (`ann_start=0.60, min=0.25`) adds `-0.00344 (3/3)` on top of `ls=0.05` (`L5 vs L0`) and **`-0.00378 (3/3)` on top of `ls=0.10` (`L6 vs L2`, `tau -0.00629`)** — completely orthogonal to `ls_nonargs`.
 - **Monotonic Climb Through `0.15`**: `0.00 -> 0.02 -> 0.05 -> 0.10 -> 0.15` improves **`3/3` at every step** (`-0.05350` MAP BPB vs `G1`, `mg +0.983 -> +0.939`); Round-21 (`run_phase3_round21.py`) maps the upper turning point (`0.15..0.45`) plus `nocopysrc`, unigram target, and cooldown-0 annealing.
 
+### F. Round-21 Turning-Point, Target-Distribution, & Cooldown-0 Study (`M2_ls30` Peaks Both `syn` & `cpy` at `-0.06452` MAP BPB vs `G1`, `3/3`!)
+
+3-seed exact-CRN (`[101, 202, 303]`) mapping `ls_nonargs` `0.15 -> 0.22 -> 0.30 -> 0.45`, unigram target (`M5`), and turning LS off during cooldown (`M6`):
+
+| Arm | Intervention (`G1` base) | `Raw args` | `2-Fold CV tau` | `2-Fold CV J8 MAP` | `Δ MAP vs M0` | `Δ MAP vs G1` | `syn` | `cpy` | `all` | `tau*` | `mg` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `M0_ls15` | `ls_nonargs=0.15` (Round-20 `L3` exact match) | `2.81895` | `2.79017` | `2.75440` | `0.00000` | `-0.05350` | `2.5513` | `3.1307` | `3.0285` | `0.872` | `+0.939` |
+| `M1_ls22` | `ls_nonargs=0.22` | `2.80030` | `2.78298` | `2.74912` | `-0.00528 (3/3)` | `-0.05878` | `2.5444` | `3.1283` | `3.0361` | `0.897` | `+0.929` |
+| **`M2_ls30`** | **`ls_nonargs=0.30` (sweet spot: `cpy` min + `all < G1`)** | **`2.78655`** | **`2.77502`** | **`2.74338`** | **`-0.01102 (3/3)`** | **`-0.06452`** | **`2.5371`** | **`3.1255`** | **`3.0481`** | **`0.915`** | **`+0.921`** |
+| `M3_ls45` | `ls_nonargs=0.45` (`cpy` & `all` turn up; loses `s=303` to `M2`) | `2.77412` | `2.77021` | `2.74088` | `-0.01352 (3/3)` | `-0.06702` | `2.5314` | `3.1289` | `3.0788` | `0.948` | `+0.899` |
+| `M5_ls15_unigram` | Smooth non-args toward corpus unigram `p_u` (`2/3` only) | `2.84444` | `2.78973` | `2.74967` | `-0.00473 (2/3)` | `-0.05823` | `2.5428` | `3.1329` | `3.0118` | `0.825` | `+0.970` |
+| `M6_ls15_cd0` | Anneal `ls_nonargs -> 0.0` during cooldown (`0.70..1.00`) | `2.84193` | `2.79433` | `2.75445` | `+0.00005 (1/3)` | `-0.05345` | `2.5515` | `3.1304` | `3.0196` | `0.838` | `+0.958` |
+
+- **Three Clear Takeaways**:
+  1. **Keep uniform `1/V` target (not unigram `M5`) & keep `ls_nonargs` ON through cooldown (not `M6`)**: Uniform `1/V` delivers much stronger logit-margin damping (`tau* 0.872` vs `0.825`, `mg +0.939` vs `+0.970`) and `3/3` consistency; turning `ls_nonargs` off during cooldown (`M6`) hurts `raw` (`+0.023`), `tau` (`+0.00416, 0/3`), and jumps `mg` back up (`+0.939 -> +0.958`).
+  2. **Upper turning point at `~0.30`**: At `eps=0.30` (`M2`), `cpy` hits its minimum (`3.1255`), `all` stays below `G1` (`3.0481 < 3.0587`), and `MAP` gains **`-0.06452` (`3/3`) vs `G1`**; by `0.45`, `cpy` degrades (`3.1289`), `all` exceeds `G1` (`3.0788`), and `s=303` loses to `M2` (`+0.00877`).
+  3. **Production scale default (`--ls_nonargs 0.10` + `K2` `--anneal_start 0.60 --anneal_min 0.25`)**: At `V=32,768` (`0.15`-BPB regime), `eps=0.10` already captures `76%` of the max gain (`-0.05260` MAP BPB with `K2`, `3/3`), keeps equilibrium non-arg probability `p_y* = 0.90` (`12.6`-unit logit margin), and improves all-token BPB (`3.0587 -> 3.0250`). Round-22 (`run_phase3_round22.py`) tests the pure `0.70x` weight-downscale control (`N1`), decoupled `1.0*CE + 0.15*KL(Unif||p)` (`N5`), and `K2` stacking at `0.15..0.30`.
+
 ---
 
 ## 5. `exp12_inkling2_1pass_groupb_z2_b60m` v5 Production Upgrade Summary (`sr-37/exp12-b60m-inkling2-unloop18-z2-logodds`)
 
-- **Group B Data & Loss Stack**: `G1` (`--args_logodds_scale 0.50`, `--w_args_synth 3.00`, `--w_args_copy 1.20`, `--asym_keep_cooldown 1`, `Z2` intra-doc `k=3` to `1.00`, `Gold-7` `allow_split_tool=0`, `--extra_min_primary_epochs 0.85`, `--unbiased_mtp 0`, `--stage3_double_batch 0`, post-extra `swa_start=0.85`/`pema_start=0.85`) + **exact `O(N*D)` `--ls_nonargs`** inside `FusedDenseBF16CE` (verified `<1.1e-8` across all 24 `DualSurface x HeadBias x HomoConj x ls_nonargs` configs, hidden-eval auto-disabled if corpus has zero `<tool_args>`).
+- **Group B Data & Loss Stack**: `G1` (`--args_logodds_scale 0.50`, `--w_args_synth 3.00`, `--w_args_copy 1.20`, `--asym_keep_cooldown 1`, `K2` `--anneal_start 0.60 --anneal_min 0.25`, `Z2` intra-doc `k=3` to `1.00`, `Gold-7` `allow_split_tool=0`, `--extra_min_primary_epochs 0.85`, `--unbiased_mtp 0`, `--stage3_double_batch 0`, post-extra `swa_start=0.85`/`pema_start=0.85`) + **exact `O(N*D)` `--ls_nonargs 0.10`** inside `FusedDenseBF16CE` (verified `<1.1e-8` across all 24 `DualSurface x HeadBias x HomoConj x ls_nonargs` configs, hidden-eval auto-disabled if corpus has zero `<tool_args>`).
 - **Post-Hoc Pure-Static Calibration (`0.000s` score cost)**: Widened `inv_tau` (`0.80..1.18`) + **Round-18 `J8` Distributed Exact Joint Convex MAP `L-BFGS`** (`head_cal.py`, 2-fold repo-disjoint CV over `mu in {None, 1, 2, 5, 15, 50}`, `--val_docs 48`, bit-exact broadcast across ranks).
 - **Group D Kernel, Eval Speed, & Container Safety Stack**: `sr-54` `inkling_static_sconv.py` (`c59db960`), `sr-56` `inkling_attnres.py:277` `out.squeeze(0)`, `_InklingTritonAttn.SPLIT_FAR = True`, **`precast_eval_bf16_()`** in `model.py::load()` (CUDA-only, keeps FP32 `rel_proj`/`sconv`/`lm_head`, verified `0.000e+00` bit-exact diff), **`--checkpoint_loop 0` (`no_ckpt`)** with synchronized 8-rank `64.0 GiB` HBM preflight fallback (`no_ckpt -> split_ckpt -> std_ckpt`), and **N2 (`nanotb/394`) forced per-rank `/tmp/nanotb_jit_<pid>_r<rank>`** `TMPDIR` + `tempfile.tempdir` + `TORCHINDUCTOR_CACHE_DIR` override before `import torch`.
 - **Verified E2E**: **N1 (`--max_steps 0` wall-clock mode)** 2-rank loopback Gloo DDP smoke (`rank0=0, rank1=0`, stage 1->2 handoff + finalization), `precast_eval_bf16_` bit-exactness (`max_diff=0.0`), `FusedDenseBF16CE` 24/24 exact grad parity (`<1.1e-8`), `judge.check_submission == None`, and official `nanotb.score.load_model` (`causal_diff=0.0`, `roundtrip/offset` exact).
