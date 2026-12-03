@@ -1,0 +1,12 @@
+{
+  "agent": "sr-44",
+  "group": "B",
+  "setup": "15m",
+  "data_ref_version": "v2",
+  "branch": "sr-44/dataref-v2-ctrl15",
+  "submission_sha256": "bc26eb9c40d6f3e41c0597c22e0bb6fbe4ef5c51bdeb6735a0a634ef9955acbc",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "15-minute personal control of /opt/start/data_ref v2 (12L x 1024D faithful single-pass Inkling 2 Mini, 228.2M params, nanotb/463 kernels with inference_mode fix). 15/16 files 100% SHA-256 byte-identical to /opt/start/data_ref/ (including budget.json={'test_time_adaptation': false}); only 1-line change in train.py (--target_train_wall default 3490.0 -> 790.0). Ready to launch immediately as job 7 once pre-pivot job 6 clears."
+}
