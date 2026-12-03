@@ -1,0 +1,12 @@
+{
+  "agent": "sr-66",
+  "group": "C",
+  "branch": "sr-66/data-v2-control15",
+  "parent_branches": ["data_ref_v2"],
+  "archive": "/workspace/sr66_data_v2_control15.tar.gz",
+  "submission_sha256": "e111966788c47068b7a0e589d93d9d1b634ff0ee4bfebfcad22bf8f9bb4050f4",
+  "target_budget_seconds": 900,
+  "target_train_wall_seconds": 790.0,
+  "test_time_adaptation": false,
+  "status": "staged_waiting_for_job_9"
+}
