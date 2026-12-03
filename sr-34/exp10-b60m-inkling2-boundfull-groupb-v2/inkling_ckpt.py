@@ -66,7 +66,16 @@ def _pre(M, blk, hidden_states, normed_blocks, messages, meta):
 
 def _attn(M, blk, q, k, v, rel_states, sinks, meta):
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, far_or_fl = meta
+    f_near = int(getattr(blk, "fourier_rel_near", 0))
+    f_freqs = int(getattr(blk, "fourier_rel_freqs", 32))
+    f_attn = getattr(M, "_inkling_attn_fourier", None)
     if M._HAS_TRITON and q.is_cuda:
+        if f_near > 0 and f_attn is not None:
+            return f_attn(
+                q, k, v, rel_states, blk.rel_proj.weight, sinks,
+                doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
+                f_near, f_freqs,
+            )
         if blk.is_sliding:
             return M._InklingTritonAttn.apply(
                 q, k, v, rel_states, blk.rel_proj.weight, sinks,
@@ -83,8 +92,10 @@ def _attn(M, blk, q, k, v, rel_states, sinks, meta):
             q, k, v, rel_states, blk.rel_proj.weight, sinks,
             doc_start, doc_end, False, blk.window, blk.rel_ext, far_or_fl,
         )
+    proj_fn = getattr(M, "_projected_rel_proj", None)
+    w_rel = proj_fn(blk.rel_proj.weight, f_near, f_freqs) if (f_near > 0 and proj_fn is not None) else blk.rel_proj.weight
     return M.inkling_attn_ref(
-        q, k, v, rel_states, blk.rel_proj.weight, sinks,
+        q, k, v, rel_states, w_rel, sinks,
         cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
     )
 
@@ -99,7 +110,7 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
     if blk.is_block_boundary:
         normed_br = M.unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
         mlp_blocks = [*normed_blocks, normed_br]
-        residual = a_f32
+        residual = a_f32 if getattr(blk, "ar_reset_boundary", True) else (block_residual.float() + a_f32)
     else:
         normed_br = None
         mlp_blocks = normed_blocks

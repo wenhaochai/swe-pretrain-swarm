@@ -57,6 +57,15 @@ try:
 except ImportError:
     _INKLING_SB = None
 
+try:
+    from inkling_attn_fourier import (
+        inkling_attn_fourier as _inkling_attn_fourier,
+        projected_rel_proj as _projected_rel_proj,
+    )
+except ImportError:
+    _inkling_attn_fourier = None
+    _projected_rel_proj = None
+
 BOS_ID, EOS_ID = 128000, 128001
 SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
 
@@ -111,6 +120,9 @@ CONFIG = dict(
     full_attn_every=6,
     full_attn_offset=3,
     use_split_band=True,
+    fourier_rel_near=64,
+    fourier_rel_freqs=32,
+    ar_reset_boundary=False,
     use_smear=True,
     indep_head=True,
     sublayer_scale=True,
@@ -923,6 +935,9 @@ class Block(nn.Module):
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 0))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 32))
+        self.ar_reset_boundary = bool(c.get("ar_reset_boundary", True))
         self.qk_clip = c["qk_l2_clip_threshold"]
         self.rel_clip = c["rel_l2_clip_threshold"]
         self.gate_cap = c["mlp_gate_softcap"]
@@ -1034,7 +1049,13 @@ class Block(nn.Module):
             )
 
         if _HAS_TRITON and q.is_cuda:
-            if self.is_sliding:
+            if self.fourier_rel_near > 0 and _inkling_attn_fourier is not None:
+                attn_out = _inkling_attn_fourier(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    self.fourier_rel_near, self.fourier_rel_freqs,
+                )
+            elif self.is_sliding:
                 attn_out = _InklingTritonAttn.apply(
                     q, k, v, rel_states, self.rel_proj.weight, sinks,
                     doc_start, doc_end, True, self.window, self.rel_ext,
@@ -1053,8 +1074,13 @@ class Block(nn.Module):
                     far_or_fl,
                 )
         else:
+            w_rel = (
+                _projected_rel_proj(self.rel_proj.weight, self.fourier_rel_near, self.fourier_rel_freqs)
+                if (self.fourier_rel_near > 0 and _projected_rel_proj is not None)
+                else self.rel_proj.weight
+            )
             attn_out = inkling_attn_ref(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
+                q, k, v, rel_states, w_rel, sinks,
                 cu_seqlens, self.is_sliding, self.window, self.rel_ext,
             )
 
@@ -1065,7 +1091,7 @@ class Block(nn.Module):
         if self.is_block_boundary:
             normed_br = unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
             mlp_blocks = [*normed_blocks, normed_br]
-            residual = a_f32
+            residual = a_f32 if self.ar_reset_boundary else (block_residual.float() + a_f32)
         else:
             normed_br = None
             mlp_blocks = normed_blocks
@@ -1229,8 +1255,15 @@ class Inkling2Mini(nn.Module):
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
             cu_seqlens, ids.numel(), self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
         )
+        doc_start._split_band_pack = {}
         act_dt = torch.bfloat16 if ids.is_cuda else torch.float32
-        if _HAS_TRITON and ids.is_cuda:
+        use_fourier_cuda = (
+            _HAS_TRITON
+            and ids.is_cuda
+            and int(self.c.get("fourier_rel_near", 0)) > 0
+            and _inkling_attn_fourier is not None
+        )
+        if _HAS_TRITON and ids.is_cuda and not use_fourier_cuda:
             if _INKLING_SB is not None and bool(self.c.get("use_split_band", True)):
                 bounds_sl = inkling_attn_fused.precompute_sliding_bounds(
                     doc_start, doc_end, ids.numel(), self.c["sliding_window_size"], torch.is_grad_enabled()

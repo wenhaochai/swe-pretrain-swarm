@@ -704,6 +704,7 @@ def auto_discover_subsets(
     primary_sample_lines: int = 96,
     subset_sample_lines: int = 48,
     allow_rolegate: bool = False,
+    allow_think_wrap: bool = False,
     primary_texts=None,
 ) -> dict:
     """Dataset-agnostic runtime discovery + 3-tier classification of `<train_dir>/extra/*` subsets."""
@@ -1020,6 +1021,8 @@ def auto_discover_subsets(
         if info["require_tool_call"] and tc_doc_r < 0.50 * prim_tc_rate:
             continue
         needs_think_wrap = bool(info["require_think"] and think_r < 0.50 * prim_think_rate)
+        if needs_think_wrap and not allow_think_wrap:
+            continue
 
         exact_r = tc_exact / max(1, tc_tot) if tc_tot > 0 else (0.0 if prim_tool_set else 1.0)
         canon_r = tc_canon / max(1, tc_tot) if tc_tot > 0 else (0.0 if prim_tool_set else 1.0)

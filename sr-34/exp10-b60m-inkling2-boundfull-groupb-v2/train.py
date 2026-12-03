@@ -5,14 +5,20 @@
 + Group B Data v2.2: Dataset-Agnostic Pass-Gated `/data/train/extra/` Streaming (`extra_stream.py` with dynamic `think_wrap`, local `antiloop`, O(1) prompt-CRC32 dedup, antecedent-consistent `cat=7->6`, disjoint epochs).
 """
 import os
+import tempfile
 
-# Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
+# Compliance Fix #5 + N3 Overlay EPERM Guard: Force per-rank local /tmp TMPDIR & JIT caches BEFORE `import torch`/`triton`
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_jit_root = f"/tmp/nanotb_jit_{os.getpid()}_r{_local_rank_env}"
+_jit_tmp = f"{_jit_root}/tmp"
+for _d in (_jit_root, _jit_tmp, f"{_jit_root}/triton", f"{_jit_root}/inductor", f"{_jit_root}/torch_ext"):
+    os.makedirs(_d, mode=0o755, exist_ok=True)
+os.environ["TMPDIR"] = _jit_tmp
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+tempfile.tempdir = _jit_tmp
 
 import argparse
 import collections
@@ -27,7 +33,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -136,6 +141,12 @@ def parse():
                     help="5:1 Full-32K placement: 3=BlockAttnRes l%%3==0 boundaries (L3,L9,L15[,L21]), 5=stock (L5,L11,L17[,L23])")
     ap.add_argument("--use_split_band", type=int, default=1,
                     help="1=SplitBand-FA3 (Near W=1024 Triton + Far >=1024 SM90 FA3) on Full-32K layers")
+    ap.add_argument("--fourier_rel_near", type=int, default=64,
+                    help=">0 enables All-18L Orthonormal DCT-II Split-Band FA3 (near=64 exact Triton + mid/far SM90 FA3)")
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32,
+                    help="Number of orthonormal DCT-II modes on [near, rel_ext) for Fourier-FA3 (32 -> hd_aug=128)")
+    ap.add_argument("--ar_reset_boundary", type=int, default=0,
+                    help="0=keep block_residual across BlockAttnRes boundaries (-0.041 BPB 3/3 seeds); 1=stock reset")
     ap.add_argument("--use_smear", type=int, default=1,
                     help="1=enable <eos>-isolated Pre-Layer-0 SmearGate (sr-11 #07fe188)")
     ap.add_argument("--indep_head", type=int, default=1)
@@ -166,7 +177,8 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.12)
     ap.add_argument("--stage2_end", type=float, default=0.65)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.78)
+    ap.add_argument("--wsd_decay", type=float, default=0.22,
+                    help="Tail cooldown fraction (stable_end = 1.0 - wsd_decay; 0.22 -> decay from t=0.78)")
     ap.add_argument("--wsd_shape", type=str, default="linear",
                     help="WSD decay curve: 'linear' (verified on #381 0.14805) or '1msqrt'")
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
@@ -183,11 +195,14 @@ def parse():
     ap.add_argument("--adaptive_multi_win", type=int, default=0)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--prop_arg_windows", type=int, default=1,
+                    help="1=exact proportional arg-dense window sampling p(w) ~ n_args(w) + alpha*mean on >T sessions")
+    ap.add_argument("--prop_arg_alpha", type=float, default=0.15)
     ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
-    ap.add_argument("--res0_rel", type=float, default=0.16)
+    ap.add_argument("--res0_rel", type=float, default=0.12)
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--uninvert_sampler", type=int, default=1,
                     help="1=drop /mean_q[repo] inversion in compute_selection_plan so res0_rel applies to res0-only repos")
@@ -200,15 +215,19 @@ def parse():
     ap.add_argument("--extra_subsets", type=str, default="auto")
     ap.add_argument("--extra_start_frac", type=float, default=0.25)
     ap.add_argument("--extra_ramp_frac", type=float, default=0.05)
-    ap.add_argument("--extra_p_max", type=float, default=0.30)
+    ap.add_argument("--extra_p_max", type=float, default=0.35)
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
     ap.add_argument("--extra_anneal_end", type=float, default=0.76)
     ap.add_argument("--extra_workers", type=int, default=2)
     ap.add_argument("--extra_stride", type=int, default=4)
     ap.add_argument("--extra_require_res1", type=int, default=1)
     ap.add_argument("--extra_require_think", type=int, default=1)
-    ap.add_argument("--extra_allow_rolegate", type=int, default=0,
-                    help="0=auto-skip single-tool RoleGate subsets when >=2 multi-tool subsets exist (1=include RoleGate)")
+    ap.add_argument("--extra_allow_rolegate", type=int, default=1,
+                    help="1=include genuine-<think> single-tool OpenHandsBashNorm subsets (RoleGate=True)")
+    ap.add_argument("--extra_allow_think_wrap", type=int, default=0,
+                    help="0=reject non-<think> subsets when primary uses <think> (falsified 3/3 studies)")
+    ap.add_argument("--sys_macro_strip_bpe", type=int, default=0,
+                    help="0=fit BPE before SysMacro body stripping (preserves tool-schema JSON merges, -0.036 BPB)")
     ap.add_argument("--fball_final_scale", type=float, default=1.0,
                     help="Norm-preserving ShardedInklingMuonH final radius (1.0 verified on #381)")
     ap.add_argument("--use_in_surface", type=int, default=1,
@@ -669,6 +688,7 @@ def fit_copy_tokenizer(
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
     extra_paths=(),
+    strip_sys_macro_bpe: bool = False,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -824,9 +844,10 @@ def fit_copy_tokenizer(
     chunks = []
     for s in texts:
         sc = s
-        for bd in bodies:
-            if bd in sc:
-                sc = sc.replace(bd, "\n")
+        if strip_sys_macro_bpe:
+            for bd in bodies:
+                if bd in sc:
+                    sc = sc.replace(bd, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -1849,10 +1870,15 @@ def build_eval_aligned_bins(
     epoch: int = 0,
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
+    cats_mmap: np.ndarray = None,
+    prop_arg_windows: bool = False,
+    prop_arg_alpha: float = 0.15,
+    prop_win_cache: dict = None,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`).
-    When `win_jitter=True`, shifts `>T` window boundaries deterministically per-(session, epoch) to break
-    fixed `16,384`-stride boundary memorization across passes.
+    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Eval-Aligned FFD (`L=T, S=T//2`).
+    When `prop_arg_windows=True` and `cats_mmap` is available, samples each `>T` session's window
+    proportionally to `p(w) ~ n_args(w) + prop_arg_alpha * mean(n_args)` (Bayes-optimal under
+    micro-averaged `<tool_args>` BPB; falls back gracefully to disjoint rotation if `mean == 0`).
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
@@ -1861,6 +1887,9 @@ def build_eval_aligned_bins(
     full_bins = []
     short_segs = []
     ep_i = int(epoch)
+    alpha_f = max(0.0, float(prop_arg_alpha))
+    use_prop = bool(prop_arg_windows and cats_mmap is not None)
+    cdf_cache = prop_win_cache.setdefault((int(T), int(warm), round(alpha_f, 4)), {}) if (use_prop and prop_win_cache is not None) else None
     for s_idx in sess_indices:
         s_idx = int(s_idx)
         slo = int(offs[s_idx, 0])
@@ -1876,7 +1905,48 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            if win_jitter and ep_i >= 1 and (n - T) > 1:
+            picked_prop = False
+            if use_prop and n_win >= 2:
+                cdf = cdf_cache.get(s_idx) if cdf_cache is not None else None
+                if cdf is None:
+                    counts = np.empty(n_win, dtype=np.float64)
+                    for w_i in range(n_win):
+                        if w_i == 0:
+                            lo_i, sf_i = 0, 0
+                        elif w_i == n_win - 1:
+                            lo_i, sf_i = n - T, warm
+                        else:
+                            lo_i, sf_i = w_i * S, warm
+                        seg_c = cats_mmap[slo + lo_i + sf_i : slo + lo_i + T]
+                        counts[w_i] = float(np.count_nonzero((seg_c == 6) | (seg_c == 7)))
+                    mean_c = float(counts.mean())
+                    if mean_c > 0.0:
+                        wts = counts + alpha_f * mean_c
+                        cdf = np.cumsum(wts) / float(wts.sum())
+                        cdf[-1] = 1.0
+                    else:
+                        cdf = False
+                    if cdf_cache is not None:
+                        cdf_cache[s_idx] = cdf
+                if cdf is not False:
+                    z = (((hv + 1) * 0x9E3779B97F4A7C15) ^ ((ep_i + 1) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
+                    z = ((z ^ (z >> 30)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+                    z = z ^ (z >> 31)
+                    u = (z & 0x1FFFFFFFFFFFFF) / float(1 << 53)
+                    w = int(np.searchsorted(cdf, u, side="right"))
+                    if w >= n_win:
+                        w = n_win - 1
+                    if w == 0:
+                        full_bins.append([(s_idx, slo, slo + T, 0)])
+                    elif w == n_win - 1:
+                        full_bins.append([(s_idx, shi - T, shi, warm)])
+                    else:
+                        lo = w * S
+                        full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
+                    picked_prop = True
+            if picked_prop:
+                pass
+            elif win_jitter and ep_i >= 1 and (n - T) > 1:
                 z = (((hv + 1) * 0x9E3779B97F4A7C15) ^ ((ep_i + 1) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
                 z = ((z ^ (z >> 30)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
                 if (z & 3) == 0:
@@ -2017,6 +2087,10 @@ def pack_epoch_sharded_bins(
     layer_windows=None,
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
+    cats_mmap: np.ndarray = None,
+    prop_arg_windows: bool = False,
+    prop_arg_alpha: float = 0.15,
+    prop_win_cache: dict = None,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -2028,6 +2102,8 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
+                cats_mmap=cats_mmap, prop_arg_windows=prop_arg_windows,
+                prop_arg_alpha=prop_arg_alpha, prop_win_cache=prop_win_cache,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -2039,6 +2115,8 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
+                        cats_mmap=cats_mmap, prop_arg_windows=prop_arg_windows,
+                        prop_arg_alpha=prop_arg_alpha, prop_win_cache=prop_win_cache,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2478,7 +2556,7 @@ def clock_wsd_schedule(
     t_frac: float,
     peak_lr: float,
     warmup_steps: int = 30,
-    wsd_decay: float = 0.78,
+    wsd_decay: float = 0.22,
     min_lr_frac: float = 0.015,
     anneal_start: float = 0.68,
     anneal_min: float = 0.30,
@@ -2690,6 +2768,9 @@ def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, 
         full_attn_every=int(args.full_attn_every),
         full_attn_offset=int(args.full_attn_offset),
         use_split_band=bool(args.use_split_band),
+        fourier_rel_near=int(args.fourier_rel_near),
+        fourier_rel_freqs=int(args.fourier_rel_freqs),
+        ar_reset_boundary=bool(args.ar_reset_boundary),
         use_smear=bool(args.use_smear),
         indep_head=bool(args.indep_head),
         sublayer_scale=bool(args.sublayer_scale),
@@ -2758,8 +2839,6 @@ def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, 
     del loss_pf, h_pf, ids_pf, cu_pf, tgt_pf, wt_pf, am_pf, ws_pf, hw_pf, as_pf, ce_ws_pf, opt_pf, mdl_pf
     gc.collect()
     torch.cuda.empty_cache()
-    if use_ddp:
-        dist.barrier()
     return peak_gib, dt
 
 
@@ -2941,7 +3020,11 @@ def _run_main():
             try:
                 os.makedirs(args.out, exist_ok=True)
                 extra_disc_info_pre = (
-                    ES.auto_discover_subsets(train_dir, allow_rolegate=bool(args.extra_allow_rolegate))
+                    ES.auto_discover_subsets(
+                        train_dir,
+                        allow_rolegate=bool(args.extra_allow_rolegate),
+                        allow_think_wrap=bool(args.extra_allow_think_wrap),
+                    )
                     if (int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None)
                     else None
                 )
@@ -2961,6 +3044,7 @@ def _run_main():
                     max_mb=args.tok_fit_max_mb,
                     tc_frac=args.tok_fit_tc_frac,
                     extra_paths=extra_tok_paths,
+                    strip_sys_macro_bpe=bool(args.sys_macro_strip_bpe),
                 )
                 ctok.save(tok_out_tmp)
             except BaseException as exc:
@@ -3711,6 +3795,7 @@ def _run_main():
                 else None
             )
             phase_box = {"p2": (not use_two_phase)}
+            prop_win_cache = {}
 
             def pack_fn(T_stage: int, ep: int):
                 cw = min(int(args.ctx_warmup), T_stage // 4)
@@ -3725,6 +3810,10 @@ def _run_main():
                     layer_windows=m_layer_windows,
                     win_jitter=bool(args.win_jitter),
                     adaptive_multi_win=bool(args.adaptive_multi_win),
+                    cats_mmap=cats_mmap,
+                    prop_arg_windows=bool(args.prop_arg_windows),
+                    prop_arg_alpha=float(args.prop_arg_alpha),
+                    prop_win_cache=prop_win_cache,
                 )
 
             epoch_cache = {}
@@ -3758,6 +3847,9 @@ def _run_main():
                 full_attn_every=full_every_m,
                 full_attn_offset=full_off_m,
                 use_split_band=bool(args.use_split_band),
+                fourier_rel_near=int(args.fourier_rel_near),
+                fourier_rel_freqs=int(args.fourier_rel_freqs),
+                ar_reset_boundary=bool(args.ar_reset_boundary),
                 use_smear=bool(args.use_smear),
                 indep_head=bool(args.indep_head),
                 sublayer_scale=bool(args.sublayer_scale),
@@ -4325,6 +4417,17 @@ def _run_main():
                     # Zero-comm shard-local Dense Cooldown SWA + Dual-Horizon EMA + Extra WSD Anneal + Gap Probe
                     t_sync_frac = (step / float(max(1, m_max_steps))) if m_max_steps > 0 else (elapsed_s / max(1.0, m_budget_s))
                     if extra_stream is not None and not extra_stopped:
+                        # Dataset-agnostic runtime projected-epoch scaling of extra_p_max (prevents <1ep primary starvation)
+                        _ep_bins = max(1, len(loader.bins)) if hasattr(loader, "bins") else 1
+                        _ep_steps = max(1.0, float(_ep_bins) / float(max(1, cur_B)))
+                        _proj_steps = (
+                            float(m_max_steps)
+                            if m_max_steps > 0
+                            else (float(step) / max(1e-3, float(t_sync_frac)))
+                        )
+                        _est_passes = _proj_steps / _ep_steps
+                        _pass_scale = min(1.0, max(0.0, (_est_passes - 0.85) / 0.85))
+                        _eff_p_max = float(args.extra_p_max) * _pass_scale
                         ex_s0 = float(args.extra_start_frac)
                         ex_sr = max(0.0, float(args.extra_ramp_frac))
                         ex_a0 = float(args.extra_anneal_start)
@@ -4343,13 +4446,13 @@ def _run_main():
                             extra_stream.set_prob(0.0)
                         elif ex_sr > 1e-6 and t_sync_frac < ex_s0 + ex_sr:
                             u_r = min(1.0, max(0.0, (t_sync_frac - ex_s0) / ex_sr))
-                            extra_stream.set_prob(float(args.extra_p_max) * u_r)
+                            extra_stream.set_prob(_eff_p_max * u_r)
                         elif t_sync_frac > ex_a0:
                             u_ex = min(1.0, max(0.0, (t_sync_frac - ex_a0) / (ex_a1 - ex_a0)))
-                            p_ex = float(args.extra_p_max) * 0.5 * (1.0 + math.cos(math.pi * u_ex))
+                            p_ex = _eff_p_max * 0.5 * (1.0 + math.cos(math.pi * u_ex))
                             extra_stream.set_prob(p_ex)
                         else:
-                            extra_stream.set_prob(float(args.extra_p_max))
+                            extra_stream.set_prob(_eff_p_max)
                     if swa_every > 0 and (step % swa_every == 0) and t_sync_frac >= swa_start:
                         opt.update_swa(include_late=(t_sync_frac >= swa_late_start))
                     if ema_every > 0 and (step % ema_every == 0) and t_sync_frac >= ema_start:
