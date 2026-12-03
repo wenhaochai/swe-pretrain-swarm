@@ -1,0 +1,79 @@
+{
+  "fit": {
+    "treatment": "single-query-padded-div",
+    "fit_nll": [
+      5.979236602783203,
+      6.156036853790283,
+      5.784152030944824
+    ],
+    "held_train_bpb": [
+      8.572270057718585,
+      8.115463982189018,
+      8.301598313380318,
+      7.807208650548643
+    ],
+    "mix_calls": {
+      "one": 99,
+      "stock-three": 9
+    },
+    "probe_arg_bytes": 225
+  },
+  "offline_sm90": [
+    {
+      "kernel": "_ar1_fwd_kernel",
+      "depth": 0,
+      "width": 1024,
+      "rows": 8,
+      "cubin_bytes": 17976
+    },
+    {
+      "kernel": "_ar1_padded_fwd",
+      "depth": 0,
+      "width": 1024,
+      "rows": 8,
+      "cubin_bytes": 18232
+    },
+    {
+      "kernel": "_ar1_fwd_kernel",
+      "depth": 1,
+      "width": 1024,
+      "rows": 8,
+      "cubin_bytes": 21688
+    },
+    {
+      "kernel": "_ar1_padded_fwd",
+      "depth": 1,
+      "width": 1024,
+      "rows": 8,
+      "cubin_bytes": 22072
+    },
+    {
+      "kernel": "_ar1_fwd_kernel",
+      "depth": 2,
+      "width": 1024,
+      "rows": 8,
+      "cubin_bytes": 25784
+    },
+    {
+      "kernel": "_ar1_padded_fwd",
+      "depth": 2,
+      "width": 1024,
+      "rows": 8,
+      "cubin_bytes": 26680
+    },
+    {
+      "kernel": "_ar1_fwd_kernel",
+      "depth": 4,
+      "width": 1024,
+      "rows": 8,
+      "cubin_bytes": 33720
+    },
+    {
+      "kernel": "_ar1_padded_fwd",
+      "depth": 4,
+      "width": 1024,
+      "rows": 8,
+      "cubin_bytes": 34488
+    }
+  ]
+}
