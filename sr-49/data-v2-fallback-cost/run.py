@@ -9,14 +9,14 @@ from unittest.mock import patch
 HERE=Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location('plan',HERE.parent/'data-v2-schedule-buffer/run.py');p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p);m=p.m
 
-def run(info,seq,expected,sizes,period,cap,counts):
+def run(info,seq,expected,sizes,period,cap,counts,source_only=False):
     sources={s:m.routed(p.stream(info,0),s,[v[r] for r in range(m.WORLD)]) for s,v in sizes.items()};queues=defaultdict(deque);depth=Counter();peak=0;pos=Counter();used=Counter();det=set();readers={};tick=done=dropped=replay_bytes=0
     while done<sum(map(len,seq.values())):
         for (r,w),plan in seq.items():
             i=pos[r,w]
             if i==len(plan) or (r==0 and tick%period):continue
             s=plan[i];k=(r,s)
-            if r in det:
+            if (k if source_only else r) in det:
                 start=counts['bytes']
                 if k not in readers:
                     readers[k]=p.stream(info,r)._iter_subset_docs(s)
@@ -26,10 +26,12 @@ def run(info,seq,expected,sizes,period,cap,counts):
             else:
                 for dest,txt in sources[s]:
                     if dest==r:data=txt.encode();break
-                    if dest in det:continue
+                    key=(dest,s) if source_only else dest
+                    if key in det:continue
                     if cap is not None and depth[dest]==cap:
-                        det.add(dest);dropped+=depth[dest];depth[dest]=0
-                        for sub in sizes:queues[dest,sub].clear()
+                        det.add(key)
+                        for sub in ([s] if source_only else sizes):
+                            q=queues[dest,sub];depth[dest]-=len(q);dropped+=len(q);q.clear()
                         continue
                     queues[dest,s].append(txt.encode());depth[dest]+=1;peak=max(peak,depth[dest])
                 else:raise AssertionError('source exhausted')

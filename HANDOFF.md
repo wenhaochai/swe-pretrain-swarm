@@ -1,5 +1,5 @@
-V2 cap-triggered fallback cost: six CPU cells verified all 384 scheduled TRAIN doc digests. Independent stock 1618473678 decompressed bytes, unbounded shared 249671391 at both rank-zero periods.
-Cap 4 detached 7/8 ranks in both interleaves; 1397064250 fallback bytes, total exactly stock. Do not use cap 4 for whole-rank fallback.
-Cap 16 detached none in lockstep (249671391 bytes); one under 4x skew (447689101 total, 27.7% of stock). Finite prefix only; no GPU speedup. Next test longer traces or per-source rather than whole-rank fallback.
-Job 2 (retired v1 control) queued at 16:45 UTC Dec 3. No concurrent dispatch or v1 treatment. Monitor 17db78da targets v2 baseline.
+V2 overflow: detach only the affected source/rank at the same aggregate per-rank cap. All four whole-rank controls reproduced; all four source-only cases matched 384 ordered stock TRAIN documents.
+Cap 4, lockstep / 4x skew: 1459.42/1481.77 MB decompressed vs 1618.47 MB both whole-rank. Still costly. Cap 16: 249.67 MB tie in lockstep; 405.41 vs 447.69 MB under skew.
+Gate passed on same finite prefixes only, not measured wall time/BPB. Next: check cap 16 on longer prefixes before proposing changes to production.
+Job 2 (retired v1 control) queued at 16:50 UTC Dec 3. No concurrent dispatch or v1 treatment. Monitor 17db78da targets v2 baseline.
 Free slot and no newer dispatch: verify owner version and v2 900 s archive /workspace/.claude-code/tmp/tmp.vEY8DvDdcW/ref-v2.tar.gz SHA256 fe41b0578d29714c55c9b61dba8fd9e980a43747d80951864e6c338d48e0060d, submit control once.

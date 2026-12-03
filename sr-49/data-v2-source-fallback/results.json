@@ -1,0 +1,55 @@
+{
+  "stock_bytes": 1618473678,
+  "rows": [
+    {
+      "period": 1,
+      "cap": 4,
+      "detached": 21,
+      "discarded": 47,
+      "peak": 4,
+      "verified": 384,
+      "total_bytes": 1459416706,
+      "fallback_bytes": 1218752707,
+      "whole_bytes": 1618473678,
+      "delta_bytes": -159056972
+    },
+    {
+      "period": 1,
+      "cap": 16,
+      "detached": 0,
+      "discarded": 0,
+      "peak": 15,
+      "verified": 384,
+      "total_bytes": 249671391,
+      "fallback_bytes": 0,
+      "whole_bytes": 249671391,
+      "delta_bytes": 0
+    },
+    {
+      "period": 4,
+      "cap": 4,
+      "detached": 22,
+      "discarded": 50,
+      "peak": 4,
+      "verified": 384,
+      "total_bytes": 1481773839,
+      "fallback_bytes": 1241109840,
+      "whole_bytes": 1618473678,
+      "delta_bytes": -136699839
+    },
+    {
+      "period": 4,
+      "cap": 16,
+      "detached": 3,
+      "discarded": 13,
+      "peak": 16,
+      "verified": 384,
+      "total_bytes": 405410254,
+      "fallback_bytes": 155738863,
+      "whole_bytes": 447689101,
+      "delta_bytes": -42278847
+    }
+  ],
+  "gate": true,
+  "scope": "Detached counts rank/source pairs; per-rank cap is shared across sources. Same TRAIN prefixes; decompressed bytes, not disk IO, GPU speed or BPB."
+}
