@@ -1,29 +1,52 @@
-"""Group B (`sr-18/exp07-b60m-inkling2-unloop12w1280-dualsurf-ve-hyb`): Data-Efficient 1-Pass Wide Inkling 2 (`12L x 1280D`) `60m` Trainer.
+"""Group B (`sr-18/exp08`): Data-Efficient 1-Pass Inkling 2 Mini (`18L x 1024D`, `[B][2.4h]`) Trainer.
 
-Pure-static causal language model trained strictly from scratch on `--data/train` (including `--data/train/extra` when present):
-  - Zero-overlap wide-residual 1-pass Inkling (`12L x 1280D`, `I=3840`, `H16/KV4`, `hd=64`, `loop_num_passes=1`, `canon_q=False`,
-    `indep_head=True`, `SublayerScale(2.0, 0.5)`, `DenseVE-b3`, `BIAS_MODE="hyb"` + `SPLIT_FAR=True` + `precompute_step_bounds`
-    from `sr-72@a3f0ccec`, inlined `_GateUp`, SMEM `FusedDenseBF16CE`)
-  - Compile-away 4-channel subword `DualSurface` (`InSurface` + `SurfHead` across `[0:D/2, D/2:3D/4, 3D/4:7D/8, 7D/8:D]`,
-    folded bit-exactly into `embed.weight` & `lm_head.weight` before save for `0.000 s` scoring overhead)
-  - `SystemBodyMacro` BPE de-pollution (`<=12` frequent system bodies stripped before BPE merge training)
-  - Sqrt-repo-balanced `<tool_args>` `lse=0` Readout Prior (`head_bias`) + post-tournament `1/tau*` readout temperature calibration
-  - Margin-Preserving Stratum Selection (`MP-OSC`) + `repo_norm_q=0` + Stage-3 `res0_rel` sharpening (`0.24 -> 0.05`)
-  - Overlapped runtime structural `extra/` discovery + per-rank async `ExtraWindowStreamer` (`extra_prob_max=0.22 -> 0.0` over `[0, 0.65]`)
-  - Constant-`N_loc` (`32,768`) 3-Stage schedule (`16Kx16x1 -> 32Kx8x1 -> 32Kx8x2`), re-origined `Power-EMA` (`pema_start=0.68`) + SWA tournament.
+Pure-static causal language model (`"test_time_adaptation": false`) trained strictly from scratch on `/data/train`
+(including `/data/train/extra` when present, zero `/data/dev` access, zero copy/pointer/TTA modules):
+  - 1-pass Inkling 2 Mini (`18L x 1024D`, `I=3072`, `H8/KV2`, `hd=128`, `loop_num_passes=1`, `canon_q=True`,
+    `indep_head=True`, `SublayerScale(2.0, 0.5)`, `DenseVE-b3` at `[L0, L3, L6, L9, L12, L15]`,
+    `swa_period=6, full_attn_offset=3` -> `Full@[L3, L9, L15]`, all-`18L` Orthonormal DCT-II Split-Band FA3
+    `fourier_rel_near=64, fourier_rel_freqs=32`, `n_layers_per_attn_res_block=3`, `ar_reset_boundary=False`
+    Full-History BlockAttnRes, packed QKV/Q+sink+rel/`_GateUp`, SMEM `FusedDenseBF16CE`)
+  - Compile-away 4-channel subword `DualSurface` + `RowEq(0.15)` (folded into `embed` & `lm_head` before save)
+  - `SystemBodyMacro` BPE (`V=32,768`, `sys_macro_strip_bpe=0`) + Sqrt-Repo-Balanced `<tool_args>` `lse=0` Readout Prior
+  - `UST-13` zero-hardcoding `<think>`-resolved `extra/` discovery + `mask_unmapped_and_loop_cats(loop_k=3)` +
+    primary-epoch (`>= 0.85`) gate + `PropExact` `<tool_args>`-proportional window sampling
+  - `--wsd_decay 0.22` (`78%` peak-LR plateau) + re-origined `Power-EMA` (`pema_start=0.78`) + SWA tournament +
+    post-tournament `1/tau*` & 6-step exact convex-Newton `post_logit` `id_inv_tau[ids[t]]` calibration.
 """
+import atexit
 import os
+import shutil
+import tempfile
+import time
 
-# Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid shared-FS lock races
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+T0 = time.perf_counter()
+
+# Forced per-rank isolated JIT/temp dirs BEFORE `import torch` / `triton` (`nanotb/394` & shared-FS lock safety)
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+_rank_env_early = os.environ.get("RANK", os.environ.get("LOCAL_RANK", "0"))
+_jit_parent = "/dev/shm" if (os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK)) else "/tmp"
+_jit_root = f"{_jit_parent}/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_rank_env_early}"
+for _sub in ("", "tmp", "triton", "inductor", "torch_ext"):
+    os.makedirs(os.path.join(_jit_root, _sub) if _sub else _jit_root, exist_ok=True)
+os.environ["TMPDIR"] = os.path.join(_jit_root, "tmp")
+os.environ["TRITON_CACHE_DIR"] = os.path.join(_jit_root, "triton")
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = os.path.join(_jit_root, "inductor")
+os.environ["TORCH_EXTENSIONS_DIR"] = os.path.join(_jit_root, "torch_ext")
+tempfile.tempdir = os.environ["TMPDIR"]
+
+
+def _cleanup_jit_root(path: str):
+    if path and os.path.isdir(path):
+        shutil.rmtree(path, ignore_errors=True)
+
+
+atexit.register(_cleanup_jit_root, _jit_root)
 
 import argparse
-import atexit
 import collections
 from datetime import timedelta
 import hashlib
@@ -33,13 +56,10 @@ import math
 import multiprocessing
 import queue
 import re
-import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import threading
-import time
 import traceback
 import warnings
 
@@ -61,7 +81,6 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
     if _p and os.path.isdir(os.path.join(_p, "nanotb")) and _p not in sys.path:
         sys.path.append(_p)
 
-from nanotb import clock
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 from bpe_buffer import worker_encoder
 import cuda_kernels as CK
@@ -96,6 +115,48 @@ CANONICAL_SPECIALS = [
 ]
 
 
+def _resolve_data_paths(data_arg: str):
+    """Accepts either `--data /data` (containing `train/` and `tokenizer/`) or `--data /data/train` directly."""
+    d_abs = os.path.abspath(data_arg)
+    cand_train = os.path.join(d_abs, "train")
+    if os.path.isdir(cand_train) and (
+        os.path.isfile(os.path.join(cand_train, "tokens.bin"))
+        or os.path.isdir(os.path.join(cand_train, "shards"))
+    ):
+        return d_abs, cand_train
+    if os.path.isfile(os.path.join(d_abs, "tokens.bin")) or os.path.isdir(os.path.join(d_abs, "shards")):
+        parent = os.path.dirname(d_abs) if os.path.basename(d_abs) == "train" else d_abs
+        return parent, d_abs
+    return d_abs, cand_train
+
+
+def _read_run_budget_seconds(out_dir: str, default_s: float = 9000.0) -> float:
+    """Self-contained budget reader (`nanotb/391` & `nanotb/409` safe)."""
+    for env_k in ("NANOTB_BUDGET_SECONDS", "TRAIN_BUDGET_SECONDS"):
+        v_env = os.environ.get(env_k)
+        if v_env:
+            try:
+                val = float(v_env)
+                if val > 0.0:
+                    return val
+            except ValueError:
+                pass
+    for p_cand in (
+        os.path.join(out_dir, "budget.json") if out_dir else "",
+        os.path.join(HERE, "budget.json"),
+    ):
+        if p_cand and os.path.isfile(p_cand):
+            try:
+                with open(p_cand, "r", encoding="utf-8") as f:
+                    bj = json.load(f)
+                for k in ("train_seconds", "budget_seconds", "wall_seconds", "seconds"):
+                    if k in bj and bj[k] is not None and float(bj[k]) > 0.0:
+                        return float(bj[k])
+            except Exception:
+                pass
+    return float(default_s)
+
+
 def parse():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", required=True)
@@ -105,7 +166,7 @@ def parse():
     ap.add_argument("--lr_mult", type=float, default=1.00)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    # Unlooped 1-Pass Inkling 2 Mini (`18L x 1024D`, `I=3072`, `loop_passes=1`, `DualSurface+RowEq`, `DenseVE-b3`)
+    # Unlooped 1-Pass Inkling 2 Mini (`18L x 1024D`, `I=3072`, `H16/KV4 x 64`, DCT-II Split-Band FA3, Full-History AttnRes)
     ap.add_argument("--layers", type=int, default=18)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--mlp_dim", type=int, default=3072)
@@ -113,58 +174,73 @@ def parse():
     ap.add_argument("--kv_heads", type=int, default=4)
     ap.add_argument("--head_dim", type=int, default=64)
     ap.add_argument("--sliding_window", type=int, default=1024)
+    ap.add_argument("--swa_period", type=int, default=6)
+    ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
+    ap.add_argument("--fourier_rel_near", type=int, default=64)
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--sconv_kernel", type=int, default=4)
-    ap.add_argument("--canon_q", type=int, default=0)
+    ap.add_argument("--canon_q", type=int, default=1)
     ap.add_argument("--indep_head", type=int, default=0)
-    ap.add_argument("--sublayer_scale", type=int, default=0)
+    ap.add_argument("--sublayer_scale", type=int, default=1)
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
     ap.add_argument("--dense_ve_mode", type=str, default="b3")
+    ap.add_argument("--pack_proj", type=int, default=0)
+    ap.add_argument("--ar_reset_boundary", type=int, default=0)
+    ap.add_argument("--use_smear", type=int, default=0)
+    ap.add_argument("--use_msar", type=int, default=0)
     ap.add_argument("--dual_surface", type=int, default=1)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--tau_calibrate", type=int, default=1)
+    ap.add_argument("--post_id_inv_tau", type=int, default=1)
+    ap.add_argument("--post_tau_steps", type=int, default=6)
     ap.add_argument("--loop_passes", type=int, default=1)
     ap.add_argument("--loop_start", type=int, default=18)
     ap.add_argument("--loop_end", type=int, default=18)
-    ap.add_argument("--attn_res_block", type=int, default=6)
+    ap.add_argument("--attn_res_block", type=int, default=3)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
     ap.add_argument("--split_checkpoint_loop", type=int, default=0)
-    # Constant-N_loc 3-Stage Progressive Schedule + Clock-WSD + MomCooldown (`~4,650` steps at `stage3_double_batch=0`)
+    # Constant-N_loc 3-Stage Progressive Schedule + Fixed `wsd_decay=0.22` (`78%` Peak-LR Plateau) + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage3_double_batch", type=int, default=0)
-    ap.add_argument("--stage3_grad_accum", type=int, default=2)
+    ap.add_argument("--stage3_grad_accum", type=int, default=1)
     ap.add_argument("--stage1_end", type=float, default=0.16)
     ap.add_argument("--stage2_end", type=float, default=0.65)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.78)
+    ap.add_argument("--wsd_decay", type=float, default=0.22)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
-    # Group B: MP-OSC + `/mean_q` + GoldenPartTile (`max_wins_per_sess=2`) + Runtime `extra/` Streaming
+    # Group B Data Engine v3: MP-OSC + `PropExact` Window Sampling + `UST-13` `extra/` Streaming
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
     ap.add_argument("--max_wins_per_sess", type=int, default=2)
+    ap.add_argument("--win_sample_mode", type=str, default="prop_exact", choices=("rot", "prop_exact"))
+    ap.add_argument("--prop_exact_alpha", type=float, default=0.10)
     ap.add_argument("--ctx_warmup", type=int, default=2048)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
-    ap.add_argument("--res0_rel", type=float, default=0.24)
-    ap.add_argument("--res0_rel_stage3", type=float, default=0.05)
+    ap.add_argument("--res0_rel", type=float, default=0.12)
+    ap.add_argument("--res0_rel_stage3", type=float, default=0.10)
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--repo_norm_q", type=int, default=0)
     ap.add_argument("--mp_osc", type=int, default=1)
     ap.add_argument("--extra_enable", type=int, default=1)
-    ap.add_argument("--extra_prob_max", type=float, default=0.22)
-    ap.add_argument("--extra_end_frac", type=float, default=0.65)
-    ap.add_argument("--extra_probe_lines", type=int, default=256)
-    ap.add_argument("--extra_timeout_s", type=float, default=35.0)
+    ap.add_argument("--extra_prob_max", type=float, default=0.45)
+    ap.add_argument("--extra_plateau_frac", type=float, default=0.58)
+    ap.add_argument("--extra_end_frac", type=float, default=0.76)
+    ap.add_argument("--extra_min_primary_epochs", type=float, default=0.85)
+    ap.add_argument("--extra_probe_lines", type=int, default=128)
+    ap.add_argument("--extra_timeout_s", type=float, default=55.0)
+    ap.add_argument("--extra_loop_k", type=int, default=3)
     ap.add_argument("--meta_timeout_s", type=float, default=95.0)
-    # CustomTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`) + system_bodies macros
+    # CustomTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`) + system_bodies macros (`strip_sys_bpe=0`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--use_system_macros", type=int, default=1)
     ap.add_argument("--sys_macro_strip_bpe", type=int, default=0)
@@ -184,32 +260,34 @@ def parse():
     ap.add_argument("--w_user", type=float, default=0.28)
     ap.add_argument("--w_sys", type=float, default=0.04)
     ap.add_argument("--w_tool", type=float, default=0.22)
+    ap.add_argument("--ls_nonargs", type=float, default=0.0)
     ap.add_argument("--args_prior_scale", type=float, default=0.25)
     ap.add_argument("--args_prior_repo_bal", type=int, default=1)
-    ap.add_argument("--anneal_start", type=float, default=0.68)
+    ap.add_argument("--anneal_start", type=float, default=0.72)
     ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
-    # SMEM CE + Regularization + Hyperball SWA + Wall-Clock Controller
+    # SMEM CE + Regularization + Hyperball SWA/PEMA + Clock-Free `[B][2.4h]` Wall Controller
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--emb_drop", type=float, default=0.0)
     ap.add_argument("--head_drop", type=float, default=0.0)
     ap.add_argument("--emb_wd", type=float, default=0.04)
-    ap.add_argument("--swa_k", type=int, default=8)
-    ap.add_argument("--swa_start", type=float, default=0.68)
+    ap.add_argument("--swa_k", type=int, default=6)
+    ap.add_argument("--swa_start", type=float, default=0.78)
     ap.add_argument("--pema_enable", type=int, default=1)
-    ap.add_argument("--pema_start", type=float, default=0.68)
+    ap.add_argument("--pema_start", type=float, default=0.78)
     ap.add_argument("--pema_gamma", type=float, default=6.94)
     ap.add_argument("--pema_every", type=int, default=4)
-    ap.add_argument("--holdout_docs", type=int, default=48)
+    ap.add_argument("--holdout_docs", type=int, default=64)
     ap.add_argument("--curve_equal_step", type=int, default=3349)
-    ap.add_argument("--post_reserve_s", type=float, default=18.0)
-    ap.add_argument("--target_train_wall", type=float, default=3495.0)
+    ap.add_argument("--telemetry_1h_s", type=float, default=3420.0)
+    ap.add_argument("--post_reserve_s", type=float, default=55.0)
+    ap.add_argument("--target_train_wall", type=float, default=8460.0)
     ap.add_argument("--max_steps", type=int, default=0)
-    ap.add_argument("--step_wall_cap", type=float, default=8400.0)
+    ap.add_argument("--step_wall_cap", type=float, default=8700.0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--preflight", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -1612,6 +1690,42 @@ class GoldenEpochResampler:
         return keep
 
 
+def build_arg_block_cumsum(cats_mmap: np.ndarray, block: int = 256) -> np.ndarray:
+    """Fast chunked `O(N)` builder for `int32` block-256 cumulative `<tool_args>` counts (`~26 MB` for `1.7B` toks)."""
+    n_tot = int(len(cats_mmap))
+    blk = max(1, int(block))
+    n_blk = (n_tot + blk - 1) // blk
+    cs = np.zeros(n_blk + 1, dtype=np.int64)
+    if n_tot == 0:
+        return cs
+    chunk_blks = 65536  # 16M uint8 tokens per sequential read
+    pos_b = 0
+    acc = 0
+    while pos_b < n_blk:
+        end_b = min(n_blk, pos_b + chunk_blks)
+        lo_t = pos_b * blk
+        hi_t = min(n_tot, end_b * blk)
+        sl = np.asarray(cats_mmap[lo_t:hi_t], dtype=np.uint8)
+        is_arg = ((sl == 6) | (sl == 7)).astype(np.uint8)
+        rem = (end_b - pos_b) * blk - len(is_arg)
+        if rem > 0:
+            is_arg = np.pad(is_arg, (0, rem), mode="constant")
+        blk_cnts = is_arg.reshape(end_b - pos_b, blk).sum(axis=1, dtype=np.int64)
+        c_loc = np.cumsum(blk_cnts, dtype=np.int64) + acc
+        cs[pos_b + 1:end_b + 1] = c_loc
+        acc = int(c_loc[-1])
+        pos_b = end_b
+    return cs
+
+
+def _approx_arg_count(arg_blk_cs: np.ndarray, a_lo: int, a_hi: int, block: int = 256) -> float:
+    if a_hi <= a_lo or arg_blk_cs is None or len(arg_blk_cs) <= 1:
+        return 0.0
+    b0 = max(0, int(a_lo) // block)
+    b1 = min(len(arg_blk_cs) - 1, (int(a_hi) + block - 1) // block)
+    return float(max(0, int(arg_blk_cs[b1]) - int(arg_blk_cs[b0])))
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
@@ -1621,12 +1735,17 @@ def build_eval_aligned_bins(
     ctx_warmup: int = 8192,
     epoch: int = 0,
     max_wins_per_sess: int = 2,
+    win_sample_mode: str = "rot",
+    prop_exact_alpha: float = 0.10,
+    arg_blk_cs: np.ndarray = None,
 ):
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
     mw = max(1, int(max_wins_per_sess))
+    use_prop = (str(win_sample_mode) == "prop_exact") and (arg_blk_cs is not None)
+    alpha_pe = max(1e-4, float(prop_exact_alpha))
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1645,8 +1764,42 @@ def build_eval_aligned_bins(
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
             k_emit = min(mw, max(1, n_win // 2)) if (mw > 1 and n >= 2 * T and n_win >= 3) else 1
-            step_w = max(2, n_win // k_emit) if k_emit > 1 else 1
             seen_w = set()
+            if use_prop and n_win > k_emit:
+                w_spans = []
+                w_cnts = np.empty(n_win, dtype=np.float64)
+                for w_i in range(n_win):
+                    if w_i == 0:
+                        w_lo, w_hi, w_sf = slo, slo + T, 0
+                    elif w_i == n_win - 1:
+                        w_lo, w_hi, w_sf = shi - T, shi, warm
+                    else:
+                        off_w = w_i * S
+                        w_lo, w_hi, w_sf = slo + off_w, slo + off_w + T, warm
+                    w_spans.append((w_lo, w_hi, w_sf))
+                    w_cnts[w_i] = _approx_arg_count(arg_blk_cs, w_lo + w_sf, w_hi)
+                mean_c = float(w_cnts.mean())
+                wts = w_cnts + alpha_pe * max(1.0, mean_c)
+                wt_sum = float(wts.sum())
+                if wt_sum > 0.0:
+                    cdf = np.cumsum(wts) / wt_sum
+                    cdf[-1] = 1.0
+                    u_base = ((hv * 0.6180339887498949) + float(epoch) * 0.3819660112501051) % 1.0
+                    for j_w in range(k_emit):
+                        q_u = (u_base + (j_w + 0.5) / float(k_emit)) % 1.0
+                        w = min(n_win - 1, max(0, int(np.searchsorted(cdf, q_u, side="right"))))
+                        tries = 0
+                        while w in seen_w and tries < n_win:
+                            w = (w + 1) % n_win
+                            tries += 1
+                        if w in seen_w:
+                            continue
+                        seen_w.add(w)
+                        w_lo, w_hi, w_sf = w_spans[w]
+                        full_bins.append([(s_idx, w_lo, w_hi, w_sf)])
+                    continue
+
+            step_w = max(2, n_win // k_emit) if k_emit > 1 else 1
             for j_w in range(k_emit):
                 w = (int(epoch) * k_emit + hv + j_w * step_w) % n_win
                 if w in seen_w:
@@ -1740,6 +1893,9 @@ def pack_epoch_sharded_bins(
     epoch: int,
     layer_windows=None,
     max_wins_per_sess: int = 2,
+    win_sample_mode: str = "rot",
+    prop_exact_alpha: float = 0.10,
+    arg_blk_cs: np.ndarray = None,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1751,6 +1907,7 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 max_wins_per_sess=max_wins_per_sess,
+                win_sample_mode=win_sample_mode, prop_exact_alpha=prop_exact_alpha, arg_blk_cs=arg_blk_cs,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1762,6 +1919,7 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         max_wins_per_sess=max_wins_per_sess,
+                        win_sample_mode=win_sample_mode, prop_exact_alpha=prop_exact_alpha, arg_blk_cs=arg_blk_cs,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -1884,33 +2042,18 @@ here, train_dir, extra_dir, out_json, probe_lines = sys.argv[1], sys.argv[2], sy
 sys.path.insert(0, here)
 import group_b_data_engine as gb
 
-meta_max = 256 if probe_lines <= 64 else 12000
-probe_full = 32 if probe_lines <= 64 else 96
-probe_ex = 16 if probe_lines <= 64 else 32
+meta_max = 256 if probe_lines <= 64 else 600
+probe_full = 32 if probe_lines <= 64 else 128
+probe_ex = 16 if probe_lines <= 64 else 24
 prof = gb.discover_primary_profile(train_dir, probe_full_docs=probe_full, meta_max_docs=meta_max)
 all_sigs = gb.discover_extra_subsets(extra_dir, prof, probe_docs=probe_ex, meta_scan_docs=probe_lines)
 admitted = [s for s in all_sigs if s.admitted]
 rejected = [s for s in all_sigs if not s.admitted]
 
-prof_d = {
-    "modal_system_block": prof.modal_system_block,
-    "system_blocks": list(prof.system_blocks),
-    "primary_tools": {k: sorted(v) for k, v in prof.primary_tools.items()},
-    "bash_tool_name": prof.bash_tool_name,
-    "editor_tool_name": prof.editor_tool_name,
-    "finish_tool_name": prof.finish_tool_name,
-    "ws_root": prof.ws_root,
-    "ws_ver_suffix": prof.ws_ver_suffix,
-    "ext_to_stratum": dict(prof.ext_to_stratum),
-    "primary_obs_prefixes": sorted(prof.primary_obs_prefixes),
-    "primary_eof_markers": sorted(prof.primary_eof_markers),
-    "r2_repos": sorted(prof.r2_repos),
-    "r1_deficit_repos": sorted(prof.r1_deficit_repos),
-    "all_primary_repos": sorted(prof.all_primary_repos),
-    "stratum_token_share": dict(prof.stratum_token_share),
-    "stratum_res1_share": dict(prof.stratum_res1_share),
-    "median_res1_len": float(prof.median_res1_len),
-}
+prof_d = dataclasses.asdict(prof)
+prof_d["primary_tools"] = {k: sorted(v) for k, v in prof.primary_tools.items()}
+for _sk in ("primary_obs_prefixes", "primary_eof_markers", "r2_repos", "r1_deficit_repos", "all_primary_repos"):
+    prof_d[_sk] = sorted(prof_d.get(_sk, ()))
 sigs_d = [dataclasses.asdict(s) for s in admitted]
 
 with open(out_json, "w", encoding="utf-8") as f:
@@ -2016,9 +2159,22 @@ def _retag_extra_slice_copy(ids_sl: np.ndarray, cats_sl: np.ndarray, sf_sl: int,
 
 
 class ExtraWindowStreamer:
-    """Zero-import-stall per-rank daemon thread streaming C `gzip -dc` `extra/` subsets with GIL-free Rust BPE + NumPy tagging."""
+    """Zero-import-stall per-rank daemon thread streaming C `gzip -dc` `extra/` subsets with GIL-free Rust BPE + UST-13 tagging."""
 
-    def __init__(self, ctok, tagger, disc_result: dict, holdout_repos, rank: int, world: int, seed: int, max_T: int):
+    def __init__(
+        self,
+        ctok,
+        tagger,
+        disc_result: dict,
+        holdout_repos,
+        rank: int,
+        world: int,
+        seed: int,
+        max_T: int,
+        loop_k: int = 3,
+        win_sample_mode: str = "prop_exact",
+        prop_exact_alpha: float = 0.10,
+    ):
         self.max_T = int(max_T)
         self.seg_q = queue.Queue(maxsize=8)
         self._leftover = collections.deque()
@@ -2029,27 +2185,17 @@ class ExtraWindowStreamer:
         admitted = disc_result.get("admitted", []) if disc_result else []
         if not admitted or ctok is None or tagger is None:
             return
-        pd = disc_result["profile"]
-        self._prof = gb.PrimaryProfile(
-            modal_system_block=pd["modal_system_block"],
-            system_blocks=list(pd["system_blocks"]),
-            primary_tools={k: set(v) for k, v in pd["primary_tools"].items()},
-            bash_tool_name=pd["bash_tool_name"],
-            editor_tool_name=pd["editor_tool_name"],
-            finish_tool_name=pd["finish_tool_name"],
-            ws_root=pd["ws_root"],
-            ws_ver_suffix=pd["ws_ver_suffix"],
-            ext_to_stratum=dict(pd["ext_to_stratum"]),
-            primary_obs_prefixes=set(pd["primary_obs_prefixes"]),
-            primary_eof_markers=set(pd["primary_eof_markers"]),
-            r2_repos=set(pd["r2_repos"]),
-            r1_deficit_repos=set(pd["r1_deficit_repos"]),
-            all_primary_repos=set(pd["all_primary_repos"]),
-            stratum_token_share=dict(pd["stratum_token_share"]),
-            stratum_res1_share=dict(pd["stratum_res1_share"]),
-            median_res1_len=float(pd["median_res1_len"]),
-        )
-        self._sigs = [gb.ExtraSubsetSignature(**dict(sd)) for sd in admitted]
+        pd = dict(disc_result["profile"])
+        pd["primary_tools"] = {k: set(v) for k, v in pd.get("primary_tools", {}).items()}
+        for _sk in ("primary_obs_prefixes", "primary_eof_markers", "r2_repos", "r1_deficit_repos", "all_primary_repos"):
+            pd[_sk] = set(pd.get(_sk, ()))
+        valid_prof_keys = {f.name for f in dataclasses.fields(gb.PrimaryProfile)}
+        self._prof = gb.PrimaryProfile(**{k: v for k, v in pd.items() if k in valid_prof_keys})
+        valid_sig_keys = {f.name for f in dataclasses.fields(gb.ExtraSubsetSignature)}
+        self._sigs = [
+            gb.ExtraSubsetSignature(**{k: v for k, v in dict(sd).items() if k in valid_sig_keys})
+            for sd in admitted
+        ]
         self._holdout_canon = {gb.canon_repo_key(r) for r in (holdout_repos or []) if r}
         self._holdout_canon.discard("")
         self._dom_stratum = (
@@ -2058,12 +2204,16 @@ class ExtraWindowStreamer:
             else ""
         )
         self._enc = worker_encoder(ctok)
+        self._pb_lens = np.asarray(ctok.pb_lens, dtype=np.int64)
         self._tagger = tagger
         self._bos_id = int(ctok.bos_id)
         self._eos_id = int(ctok.eos_id)
         self._rank = int(rank)
         self._world = int(world)
         self._seed = int(seed)
+        self._loop_k = int(loop_k)
+        self._win_sample_mode = str(win_sample_mode)
+        self._prop_exact_alpha = max(1e-4, float(prop_exact_alpha))
         self._thr = threading.Thread(target=self._producer_loop, daemon=True)
         self._thr.start()
 
@@ -2085,12 +2235,17 @@ class ExtraWindowStreamer:
         hold = self._holdout_canon
         dom_stratum = self._dom_stratum
         enc = self._enc
+        pb_lens = self._pb_lens
         tagger = self._tagger
         canon_lut = tagger.canon_lut
         bos_id, eos_id = self._bos_id, self._eos_id
         max_T = self.max_T
+        S_ex = max(1, max_T // 2)
         warm = min(2048, max(64, max_T // 4))
         char_cap = max(131072, max_T * 10)
+        loop_k = self._loop_k
+        use_prop_ex = self._win_sample_mode == "prop_exact"
+        alpha_ex = self._prop_exact_alpha
 
         weights = np.array([max(0.05, float(s.mixture_weight)) for s in sigs], dtype=np.float64)
         weights /= weights.sum()
@@ -2169,10 +2324,50 @@ class ExtraWindowStreamer:
                                 cats = tagger.tag_session_slice(
                                     ids_no_eos, 0, n_i, mask_empty_args=True, foreign_eof_b=fe_b
                                 )
-                                if not np.any((cats == 6) | (cats == 7)):
+                                cats = gb.mask_unmapped_and_loop_cats(
+                                    norm_s, ids_body, cats, pb_lens, prof, bos_offset=1, loop_k=loop_k
+                                )
+                                is_arg_tok = (cats == 6) | (cats == 7)
+                                if not np.any(is_arg_tok):
                                     continue
                                 if n_i <= max_T:
                                     if not self._put_seg(arr, cats, 0):
+                                        break
+                                elif use_prop_ex:
+                                    n_win = (n_i - max_T + S_ex - 1) // S_ex + 1
+                                    k_ex = 2 if (n_i >= 2 * max_T and n_win >= 2) else 1
+                                    w_spans = []
+                                    w_cnts = np.empty(n_win, dtype=np.float64)
+                                    for w_i in range(n_win):
+                                        if w_i == 0:
+                                            w_lo, w_hi, w_sf = 0, max_T, 0
+                                        elif w_i == n_win - 1:
+                                            w_lo, w_hi, w_sf = n_i - max_T, n_i, warm
+                                        else:
+                                            off_w = w_i * S_ex
+                                            w_lo, w_hi, w_sf = off_w, off_w + max_T, warm
+                                        w_spans.append((w_lo, w_hi, w_sf))
+                                        w_cnts[w_i] = float(np.sum(is_arg_tok[w_lo + w_sf:w_hi]))
+                                    wts = w_cnts + alpha_ex * max(1.0, float(w_cnts.mean()))
+                                    probs = wts / max(1e-12, float(wts.sum()))
+                                    chosen = (
+                                        rng.choice(n_win, size=k_ex, replace=False, p=probs)
+                                        if n_win > k_ex
+                                        else np.arange(n_win, dtype=np.int64)
+                                    )
+                                    stop_outer = False
+                                    for w_sel in sorted(int(x) for x in chosen):
+                                        w_lo, w_hi, w_sf = w_spans[w_sel]
+                                        sl_arr = arr[w_lo:w_hi]
+                                        sl_cats = (
+                                            _retag_extra_slice_copy(sl_arr, cats[w_lo:w_hi], w_sf, canon_lut)
+                                            if w_lo > 0
+                                            else cats[w_lo:w_hi]
+                                        )
+                                        if not self._put_seg(sl_arr, sl_cats, w_sf):
+                                            stop_outer = True
+                                            break
+                                    if stop_outer:
                                         break
                                 else:
                                     if not self._put_seg(arr[:max_T], cats[:max_T], 0):
@@ -2644,6 +2839,82 @@ def _filter_docs_with_args(doc_ids, cats_mmap: np.ndarray, offs: np.ndarray, T_w
     return kept
 
 
+def _split_holdout_repo_disjoint(
+    holdout_docs,
+    meta,
+    cats_mmap: np.ndarray,
+    offs: np.ndarray,
+    T_w: int,
+    smoke_mode: bool,
+):
+    """Partitions unseen-repo `holdout_docs` into strictly repo-disjoint `(val_curve_docs, aux_fit_docs)`."""
+    if not holdout_docs:
+        return [], [], {"n_val": 0, "n_aux": 0, "repo_overlap": 0}
+    max_w = 1 if smoke_mode else 2
+    filt = _filter_docs_with_args(holdout_docs, cats_mmap, offs, T_w, max(1, T_w // 2), max_windows=max_w)
+    if len(filt) < 4:
+        filt = [int(d) for d in holdout_docs]
+
+    by_repo = collections.defaultdict(list)
+    repos_arr = meta[1] if (meta is not None and len(meta) >= 2 and meta[1] is not None) else None
+    for d in filt:
+        rk = ""
+        if repos_arr is not None and 0 <= d < len(repos_arr) and repos_arr[d]:
+            rk = str(repos_arr[d]).strip().lower()
+        if not rk:
+            rk = f"__doc_{int(d)}"
+        by_repo[rk].append(int(d))
+
+    groups = sorted(by_repo.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    val_cap = 4 if smoke_mode else 24
+    aux_cap = 4 if smoke_mode else 32
+    val_docs = []
+    aux_docs = []
+    val_repos = set()
+    aux_repos = set()
+    for rk, g_docs in groups:
+        if not val_docs:
+            take = g_docs[:val_cap]
+            if take:
+                val_docs.extend(take)
+                val_repos.add(rk)
+            continue
+        if len(groups) >= 2 and not aux_docs and len(aux_docs) < aux_cap:
+            take = g_docs[:aux_cap]
+            if take:
+                aux_docs.extend(take)
+                aux_repos.add(rk)
+            continue
+        v_fill = len(val_docs) / float(max(1, val_cap))
+        a_fill = len(aux_docs) / float(max(1, aux_cap))
+        if len(val_docs) < val_cap and (v_fill <= a_fill or len(aux_docs) >= aux_cap):
+            rem = val_cap - len(val_docs)
+            val_docs.extend(g_docs[:rem])
+            val_repos.add(rk)
+        elif len(aux_docs) < aux_cap:
+            rem = aux_cap - len(aux_docs)
+            aux_docs.extend(g_docs[:rem])
+            aux_repos.add(rk)
+
+    overlap = len(val_repos & aux_repos)
+    assert overlap == 0, f"Repo-disjoint holdout split violated: overlap={overlap}"
+    return val_docs, aux_docs, {
+        "n_holdout": int(len(holdout_docs)),
+        "n_filtered": int(len(filt)),
+        "n_val": int(len(val_docs)),
+        "n_aux": int(len(aux_docs)),
+        "n_val_repos": int(len(val_repos)),
+        "n_aux_repos": int(len(aux_repos)),
+        "repo_overlap": int(overlap),
+    }
+
+
+def _head_weight_fp32_eval(mdl: M.Inkling2Mini, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+    w = mdl.effective_head_weight()
+    w_f32 = w.to(torch.bfloat16).float() if device.type == "cuda" else w.float()
+    return w_f32, mdl.head_bias.float()
+
+
 @torch.no_grad()
 def eval_static_val_bpb(
     mdl: M.Inkling2Mini,
@@ -2659,7 +2930,7 @@ def eval_static_val_bpb(
     use_ddp: bool,
     max_windows: int = 2,
 ) -> float:
-    """Evaluates unseen-repo `dev_bpb_tool_args` proxy at constant `fixed_N_loc` (zero `torch.compile` recompilations!)."""
+    """Evaluates unseen-repo `dev_bpb_tool_args` proxy at constant `fixed_N_loc` matching `_M.logits` FP32 readout."""
     if not doc_ids_eval:
         return 0.0
     pb_lens = np.asarray(ctok.pb_lens, dtype=np.int64)
@@ -2698,24 +2969,32 @@ def eval_static_val_bpb(
     pad_np = np.empty(eval_len, dtype=np.int64)
     tot_nll = 0.0
     tot_bytes = 0
-    W_bf16 = mdl.effective_head_weight().to(torch.bfloat16 if device.type == "cuda" else torch.float32)
-    hb_bf16 = mdl.head_bias.to(W_bf16.dtype)
+    W_f32, hb_f32 = _head_weight_fp32_eval(mdl, device)
+    id_tau = mdl.id_inv_tau
+    id_tau_mode = getattr(mdl, "id_inv_tau_mode", "post_logit")
 
-    for w_len, a_lo, a_hi, arg_rel in local_windows:
-        pad_np.fill(bos_id)
-        pad_np[:w_len] = toks[a_lo:a_hi]
-        _pad_tail_2048(pad_np, w_len, eval_len, eos_id)
-        ids_1d = torch.from_numpy(pad_np).to(device=device, dtype=torch.long)
-        cu, mx = M.doc_boundaries(ids_1d.view(1, eval_len), eos_id=eos_id)
-        h = mdl.hidden(ids_1d, cu, mx)
+    with M.uncompiled_blocks():
+        for w_len, a_lo, a_hi, arg_rel in local_windows:
+            pad_np.fill(bos_id)
+            pad_np[:w_len] = toks[a_lo:a_hi]
+            _pad_tail_2048(pad_np, w_len, eval_len, eos_id)
+            ids_1d = torch.from_numpy(pad_np).to(device=device, dtype=torch.long)
+            cu, mx = M.doc_boundaries(ids_1d.view(1, eval_len), eos_id=eos_id)
+            h = mdl.hidden(ids_1d, cu, mx)
 
-        pred_idx = torch.from_numpy(arg_rel - 1).to(device=device, dtype=torch.long)
-        tgt_np = np.asarray(toks[a_lo + arg_rel], dtype=np.int64)
-        tgt_t = torch.from_numpy(tgt_np).to(device=device, dtype=torch.long)
-        h_arg = h.index_select(0, pred_idx)
-        logits_arg = F.linear(h_arg, W_bf16, hb_bf16).float()
-        tot_nll += float(F.cross_entropy(logits_arg, tgt_t, reduction="sum").item())
-        tot_bytes += int(pb_lens[tgt_np].sum())
+            pred_idx = torch.from_numpy(arg_rel - 1).to(device=device, dtype=torch.long)
+            tgt_np = np.asarray(toks[a_lo + arg_rel], dtype=np.int64)
+            tgt_t = torch.from_numpy(tgt_np).to(device=device, dtype=torch.long)
+            h_arg = h.index_select(0, pred_idx)
+            if id_tau is not None and id_tau.numel() > 0 and id_tau_mode == "pre_head":
+                x_idx = ids_1d.index_select(0, pred_idx)
+                h_arg = h_arg * id_tau.index_select(0, x_idx).to(h_arg.dtype).unsqueeze(-1)
+            logits_arg = F.linear(h_arg.float(), W_f32, hb_f32)
+            if id_tau is not None and id_tau.numel() > 0 and id_tau_mode == "post_logit":
+                x_idx = ids_1d.index_select(0, pred_idx)
+                logits_arg = logits_arg * id_tau.index_select(0, x_idx).float().unsqueeze(-1)
+            tot_nll += float(F.cross_entropy(logits_arg, tgt_t, reduction="sum").item())
+            tot_bytes += int(pb_lens[tgt_np].sum())
 
     t_vec = torch.tensor([tot_nll, float(tot_bytes)], dtype=torch.float64, device=device)
     if use_ddp and world > 1:
@@ -2779,26 +3058,26 @@ def calibrate_readout_tau(
     nll_sums = [0.0] * n_t
     tot_bytes = 0
     pad_np = np.empty(eval_len, dtype=np.int64)
-    W_ev = mdl.effective_head_weight().to(torch.bfloat16 if device.type == "cuda" else torch.float32)
-    hb_ev = mdl.head_bias.to(W_ev.dtype)
+    W_f32, hb_f32 = _head_weight_fp32_eval(mdl, device)
 
-    for w_len, a_lo, a_hi, arg_rel in local_windows:
-        pad_np.fill(bos_id)
-        pad_np[:w_len] = toks[a_lo:a_hi]
-        _pad_tail_2048(pad_np, w_len, eval_len, eos_id)
-        ids_1d = torch.from_numpy(pad_np).to(device=device, dtype=torch.long)
-        cu, mx = M.doc_boundaries(ids_1d.view(1, eval_len), eos_id=eos_id)
-        h = mdl.hidden(ids_1d, cu, mx)
+    with M.uncompiled_blocks():
+        for w_len, a_lo, a_hi, arg_rel in local_windows:
+            pad_np.fill(bos_id)
+            pad_np[:w_len] = toks[a_lo:a_hi]
+            _pad_tail_2048(pad_np, w_len, eval_len, eos_id)
+            ids_1d = torch.from_numpy(pad_np).to(device=device, dtype=torch.long)
+            cu, mx = M.doc_boundaries(ids_1d.view(1, eval_len), eos_id=eos_id)
+            h = mdl.hidden(ids_1d, cu, mx)
 
-        pred_idx = torch.from_numpy(arg_rel - 1).to(device=device, dtype=torch.long)
-        tgt_np = np.asarray(toks[a_lo + arg_rel], dtype=np.int64)
-        tgt_t = torch.from_numpy(tgt_np).to(device=device, dtype=torch.long)
-        h_arg = h.index_select(0, pred_idx)
-        base_logits = F.linear(h_arg, W_ev, hb_ev).float()
-        for t_i, tau in enumerate(taus):
-            scaled = base_logits if abs(tau - 1.0) < 1e-9 else (base_logits * (1.0 / float(tau)))
-            nll_sums[t_i] += float(F.cross_entropy(scaled, tgt_t, reduction="sum").item())
-        tot_bytes += int(pb_lens[tgt_np].sum())
+            pred_idx = torch.from_numpy(arg_rel - 1).to(device=device, dtype=torch.long)
+            tgt_np = np.asarray(toks[a_lo + arg_rel], dtype=np.int64)
+            tgt_t = torch.from_numpy(tgt_np).to(device=device, dtype=torch.long)
+            h_arg = h.index_select(0, pred_idx)
+            base_logits = F.linear(h_arg.float(), W_f32, hb_f32)
+            for t_i, tau in enumerate(taus):
+                scaled = base_logits if abs(tau - 1.0) < 1e-9 else (base_logits * (1.0 / float(tau)))
+                nll_sums[t_i] += float(F.cross_entropy(scaled, tgt_t, reduction="sum").item())
+            tot_bytes += int(pb_lens[tgt_np].sum())
 
     t_vec = torch.tensor([*nll_sums, float(tot_bytes)], dtype=torch.float64, device=device)
     if use_ddp and world > 1:
@@ -2813,6 +3092,283 @@ def calibrate_readout_tau(
     bpb_1 = bpbs[idx_1]
     best_i = int(np.argmin(bpbs))
     return float(taus[best_i]), float(bpb_1), float(bpbs[best_i]), tau_dict
+
+
+@torch.no_grad()
+def fit_and_select_post_id_inv_tau(
+    mdl: M.Inkling2Mini,
+    ctok: M.CustomTikTok,
+    toks: np.ndarray,
+    cats_mmap: np.ndarray,
+    offs: np.ndarray,
+    aux_fit_docs,
+    val_eval_docs,
+    fixed_N_loc: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    max_windows: int = 2,
+    pseudo_ms: tuple = (24.0, 48.0, 96.0, 192.0),
+    n_newton: int = 6,
+    min_count: int = 3,
+    alpha_min: float = 0.55,
+    alpha_max: float = 1.85,
+    max_step: float = 0.25,
+    min_gain_full: float = 2e-4,
+    min_gain_half: float = 1e-4,
+):
+    """Fits exact separable convex-Newton `post_logit` `id_inv_tau[ids[t]]` on unseen-repo `aux_fit_docs`
+    with empirical-Bayes Fisher-curvature shrinkage `0.5 * (m * H_bar) * (alpha_v - 1)^2` and selects `m`
+    via split-half OOS gating on repo-disjoint unseen-repo `val_eval_docs`.
+    """
+    if not aux_fit_docs or not val_eval_docs or int(n_newton) <= 0:
+        return False, None, {"enabled": False, "reason": "no_docs_or_steps"}
+
+    t0 = time.perf_counter()
+    V = int(ctok.vocab_size)
+    pb_lens = np.asarray(ctok.pb_lens, dtype=np.int64)
+    T_w = int(mdl.c["seq_len"])
+    eval_len = max(T_w, int(fixed_N_loc))
+    stride = max(1, T_w // 2)
+    bos_id, eos_id = int(ctok.bos_id), int(ctok.eos_id)
+    W_f32, hb_f32 = _head_weight_fp32_eval(mdl, device)
+
+    def _collect_windows(doc_list, with_parity: bool = False):
+        wins = []
+        for d_ord, d in enumerate(doc_list):
+            lo, hi = int(offs[d, 0]), int(offs[d, 1])
+            L = hi - lo
+            if L < 4:
+                continue
+            pos = 0
+            prev_end = 0
+            w_cnt = 0
+            while pos < L and w_cnt < max_windows:
+                end = min(L, pos + T_w)
+                w_len = end - pos
+                sf = max(1, prev_end - pos)
+                if sf < w_len:
+                    w_cats = cats_mmap[lo + pos:lo + end]
+                    arg_rel = np.flatnonzero(((w_cats == 6) | (w_cats == 7)) & (np.arange(w_len) >= sf))
+                    if len(arg_rel) > 0:
+                        if with_parity:
+                            wins.append((w_len, int(d_ord & 1), int(lo + pos), int(lo + end), arg_rel))
+                        else:
+                            wins.append((w_len, int(lo + pos), int(lo + end), arg_rel))
+                if end >= L:
+                    break
+                prev_end = end
+                pos += stride
+                w_cnt += 1
+        wins.sort(key=lambda x: -x[0])
+        return wins
+
+    fit_windows = _collect_windows(aux_fit_docs, with_parity=False)
+    val_windows = _collect_windows(val_eval_docs, with_parity=True)
+    if not fit_windows or not val_windows:
+        return False, None, {"enabled": False, "reason": "empty_windows"}
+
+    local_fit = fit_windows[rank::world]
+    pad_np = np.empty(eval_len, dtype=np.int64)
+    h_chunks = []
+    x_chunks = []
+    y_chunks = []
+    with M.uncompiled_blocks():
+        for w_len, a_lo, a_hi, arg_rel in local_fit:
+            pad_np.fill(bos_id)
+            pad_np[:w_len] = toks[a_lo:a_hi]
+            _pad_tail_2048(pad_np, w_len, eval_len, eos_id)
+            ids_1d = torch.from_numpy(pad_np).to(device=device, dtype=torch.long)
+            cu, mx = M.doc_boundaries(ids_1d.view(1, eval_len), eos_id=eos_id)
+            h = mdl.hidden(ids_1d, cu, mx)
+            pred_idx = torch.from_numpy(arg_rel - 1).to(device=device, dtype=torch.long)
+            tgt_np = np.asarray(toks[a_lo + arg_rel], dtype=np.int64)
+            h_chunks.append(h.index_select(0, pred_idx).float())
+            x_chunks.append(ids_1d.index_select(0, pred_idx))
+            y_chunks.append(torch.from_numpy(tgt_np).to(device=device, dtype=torch.long))
+
+    D = int(mdl.c["hidden"])
+    if h_chunks:
+        H_loc = torch.cat(h_chunks, dim=0)
+        x_loc = torch.cat(x_chunks, dim=0)
+        y_loc = torch.cat(y_chunks, dim=0)
+    else:
+        H_loc = torch.empty((0, D), dtype=torch.float32, device=device)
+        x_loc = torch.empty((0,), dtype=torch.long, device=device)
+        y_loc = torch.empty((0,), dtype=torch.long, device=device)
+    del h_chunks, x_chunks, y_chunks
+
+    # Step 0 at alpha = 1.0: exact token counts, gradients g0, and Fisher curvatures h0
+    stat0 = torch.zeros((3, V), dtype=torch.float64, device=device)
+    chunk_n = 1024
+    for i in range(0, H_loc.shape[0], chunk_n):
+        j = min(H_loc.shape[0], i + chunk_n)
+        xc = x_loc[i:j]
+        yc = y_loc[i:j]
+        z = F.linear(H_loc[i:j], W_f32, hb_f32)
+        p = torch.softmax(z, dim=-1)
+        ez = (p * z).sum(dim=-1)
+        var_z = ((p * z.square()).sum(dim=-1) - ez.square()).clamp(min=0.0)
+        zy = z.gather(1, yc.unsqueeze(1)).squeeze(1)
+        stat0[0].index_add_(0, xc, torch.ones_like(ez, dtype=torch.float64))
+        stat0[1].index_add_(0, xc, (ez - zy).to(torch.float64))
+        stat0[2].index_add_(0, xc, var_z.to(torch.float64))
+    if use_ddp and world > 1:
+        dist.all_reduce(stat0, op=dist.ReduceOp.SUM)
+
+    cnt_v = stat0[0]
+    n_fit_toks = float(cnt_v.sum().item())
+    act_v = cnt_v >= float(max(1, int(min_count)))
+    n_act_ids = int(act_v.sum().item())
+    if n_fit_toks < 16.0 or n_act_ids == 0:
+        return False, None, {
+            "enabled": False,
+            "reason": "insufficient_fit_tokens",
+            "fit_toks": int(n_fit_toks),
+            "active_ids": int(n_act_ids),
+        }
+
+    h_bar = max(1e-4, float(stat0[2].sum().item()) / n_fit_toks)
+    K = len(pseudo_ms)
+    ms_t = torch.tensor([float(m) for m in pseudo_ms], dtype=torch.float64, device=device).unsqueeze(1)
+    prior_prec = ms_t * h_bar  # [K, 1]
+    alpha_mat = torch.ones((K, V), dtype=torch.float64, device=device)
+
+    # Newton iteration 0 uses stat0 directly
+    g0_mat = stat0[1].unsqueeze(0).expand(K, V)
+    h0_mat = stat0[2].unsqueeze(0).expand(K, V)
+    step0 = (g0_mat / (h0_mat + prior_prec).clamp(min=1e-6)).clamp(min=-max_step, max=max_step)
+    alpha_mat = torch.where(act_v.unsqueeze(0), (alpha_mat - step0).clamp(min=alpha_min, max=alpha_max), 1.0)
+
+    if H_loc.shape[0] > 0:
+        row_act = act_v.index_select(0, x_loc)
+        H_act = H_loc[row_act]
+        x_act = x_loc[row_act]
+        y_act = y_loc[row_act]
+    else:
+        H_act = H_loc
+        x_act = x_loc
+        y_act = y_loc
+    del H_loc, x_loc, y_loc
+
+    gh_buf = torch.empty((2, K, V), dtype=torch.float64, device=device)
+    for _ in range(1, int(n_newton)):
+        gh_buf.zero_()
+        alpha_f32 = alpha_mat.float()
+        for i in range(0, H_act.shape[0], chunk_n):
+            j = min(H_act.shape[0], i + chunk_n)
+            xc = x_act[i:j]
+            yc = y_act[i:j]
+            z = F.linear(H_act[i:j], W_f32, hb_f32)
+            zy = z.gather(1, yc.unsqueeze(1)).squeeze(1)
+            for k_i in range(K):
+                ak = alpha_f32[k_i].index_select(0, xc).unsqueeze(1)
+                p = torch.softmax(z * ak, dim=-1)
+                ez = (p * z).sum(dim=-1)
+                var_z = ((p * z.square()).sum(dim=-1) - ez.square()).clamp(min=0.0)
+                gh_buf[0, k_i].index_add_(0, xc, (ez - zy).to(torch.float64))
+                gh_buf[1, k_i].index_add_(0, xc, var_z.to(torch.float64))
+        if use_ddp and world > 1:
+            dist.all_reduce(gh_buf, op=dist.ReduceOp.SUM)
+        grad_m = gh_buf[0] + prior_prec * (alpha_mat - 1.0)
+        hess_m = (gh_buf[1] + prior_prec).clamp(min=1e-6)
+        delta_m = (grad_m / hess_m).clamp(min=-max_step, max=max_step)
+        alpha_mat = torch.where(act_v.unsqueeze(0), (alpha_mat - delta_m).clamp(min=alpha_min, max=alpha_max), 1.0)
+    del H_act, x_act, y_act, gh_buf
+
+    # Single-forward split-half OOS evaluation on repo-disjoint unseen-repo `val_eval_docs`
+    local_val = val_windows[rank::world]
+    nll_par = torch.zeros((2, K + 1), dtype=torch.float64, device=device)
+    bytes_par = torch.zeros((2,), dtype=torch.float64, device=device)
+    alpha_ev = alpha_mat.float()
+    with M.uncompiled_blocks():
+        for w_len, d_par, a_lo, a_hi, arg_rel in local_val:
+            pad_np.fill(bos_id)
+            pad_np[:w_len] = toks[a_lo:a_hi]
+            _pad_tail_2048(pad_np, w_len, eval_len, eos_id)
+            ids_1d = torch.from_numpy(pad_np).to(device=device, dtype=torch.long)
+            cu, mx = M.doc_boundaries(ids_1d.view(1, eval_len), eos_id=eos_id)
+            h = mdl.hidden(ids_1d, cu, mx)
+            pred_idx = torch.from_numpy(arg_rel - 1).to(device=device, dtype=torch.long)
+            x_idx = ids_1d.index_select(0, pred_idx)
+            tgt_np = np.asarray(toks[a_lo + arg_rel], dtype=np.int64)
+            tgt_t = torch.from_numpy(tgt_np).to(device=device, dtype=torch.long)
+            base_z = F.linear(h.index_select(0, pred_idx).float(), W_f32, hb_f32)
+            nll_par[d_par, 0] += float(F.cross_entropy(base_z, tgt_t, reduction="sum").item())
+            for k_i in range(K):
+                ak = alpha_ev[k_i].index_select(0, x_idx).unsqueeze(1)
+                nll_par[d_par, k_i + 1] += float(F.cross_entropy(base_z * ak, tgt_t, reduction="sum").item())
+            bytes_par[d_par] += float(pb_lens[tgt_np].sum())
+
+    ev_pack = torch.cat([nll_par.reshape(-1), bytes_par], dim=0)
+    if use_ddp and world > 1:
+        dist.all_reduce(ev_pack, op=dist.ReduceOp.SUM)
+    nll_all = ev_pack[: 2 * (K + 1)].view(2, K + 1)
+    b_even = float(ev_pack[-2].item())
+    b_odd = float(ev_pack[-1].item())
+    b_tot = b_even + b_odd
+    if b_tot <= 0.0:
+        return False, None, {"enabled": False, "reason": "zero_val_bytes"}
+
+    ln2 = math.log(2.0)
+    base_full = float((nll_all[0, 0] + nll_all[1, 0]).item()) / (b_tot * ln2)
+    base_even = float(nll_all[0, 0].item()) / (b_even * ln2) if b_even > 0.0 else base_full
+    base_odd = float(nll_all[1, 0].item()) / (b_odd * ln2) if b_odd > 0.0 else base_full
+
+    m_grid = {}
+    best_k = -1
+    best_gain = 0.0
+    best_bpb = base_full
+    for k_i, m_val in enumerate(pseudo_ms):
+        c_full = float((nll_all[0, k_i + 1] + nll_all[1, k_i + 1]).item()) / (b_tot * ln2)
+        c_even = float(nll_all[0, k_i + 1].item()) / (b_even * ln2) if b_even > 0.0 else c_full
+        c_odd = float(nll_all[1, k_i + 1].item()) / (b_odd * ln2) if b_odd > 0.0 else c_full
+        g_full = base_full - c_full
+        g_even = base_even - c_even
+        g_odd = base_odd - c_odd
+        a_act = alpha_ev[k_i][act_v]
+        m_grid[f"{int(round(m_val))}"] = {
+            "bpb": round(c_full, 6),
+            "g_full": round(g_full, 6),
+            "g_even": round(g_even, 6),
+            "g_odd": round(g_odd, 6),
+            "a_min": round(float(a_act.min().item()), 4),
+            "a_max": round(float(a_act.max().item()), 4),
+        }
+        pass_even = (b_even <= 0.0) or (g_even >= min_gain_half)
+        pass_odd = (b_odd <= 0.0) or (g_odd >= min_gain_half)
+        if g_full >= min_gain_full and pass_even and pass_odd and g_full > best_gain:
+            best_k = k_i
+            best_gain = g_full
+            best_bpb = c_full
+
+    dt_s = round(time.perf_counter() - t0, 2)
+    if best_k >= 0:
+        best_alpha = alpha_ev[best_k].contiguous()
+        a_act = best_alpha[act_v]
+        return True, best_alpha, {
+            "enabled": True,
+            "m": float(pseudo_ms[best_k]),
+            "base_bpb": round(base_full, 6),
+            "best_bpb": round(best_bpb, 6),
+            "gain": round(best_gain, 6),
+            "fit_toks": int(round(n_fit_toks)),
+            "active_ids": int(n_act_ids),
+            "h_bar": round(h_bar, 4),
+            "a_range": [round(float(a_act.min().item()), 4), round(float(a_act.max().item()), 4)],
+            "fit_s": dt_s,
+            "grid": m_grid,
+        }
+    return False, None, {
+        "enabled": False,
+        "base_bpb": round(base_full, 6),
+        "fit_toks": int(round(n_fit_toks)),
+        "active_ids": int(n_act_ids),
+        "h_bar": round(h_bar, 4),
+        "fit_s": dt_s,
+        "grid": m_grid,
+    }
 
 
 
@@ -2966,10 +3522,11 @@ def _fused_worker_merge(task):
 def run_pre_cuda_fused_setup(args, rank: int, t_start_epoch: float):
     """Pre-CUDA 64-worker forked fused setup on rank 0 while ranks 1..7 sleep at 0% CPU."""
     global _FUSED_SETUP_CTX
-    train_dir = os.path.join(args.data, "train")
+    data_root, train_dir = _resolve_data_paths(args.data)
     tok_src_path = M.resolve_tokenizer_path(
-        os.path.join(args.data, "tokenizer", "tokenizer.json"),
-        os.path.join(args.data, "tokenizer.json"),
+        os.path.join(data_root, "tokenizer", "tokenizer.json"),
+        os.path.join(data_root, "tokenizer.json"),
+        os.path.join(train_dir, "tokenizer.json"),
     )
     src_toks, src_offs = load_source_tokens(train_dir)
     src_dec = SourceDecoder(tok_src_path)
@@ -3181,8 +3738,12 @@ def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len:
         head_dim=hd,
         seq_len=int(seq_len),
         sliding_window_size=int(args.sliding_window),
+        swa_period=int(args.swa_period),
+        full_attn_offset=int(args.full_attn_offset),
         d_rel=d_rel,
         rel_extent=int(args.rel_extent),
+        fourier_rel_near=int(args.fourier_rel_near),
+        fourier_rel_freqs=int(args.fourier_rel_freqs),
         qk_l2_clip_threshold=round(2.0 * math.sqrt(hd), 6),
         rel_l2_clip_threshold=round(2.0 * math.sqrt(d_rel), 6),
         sconv_kernel_size=int(args.sconv_kernel),
@@ -3192,6 +3753,12 @@ def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len:
         attn_scale_init=float(args.attn_scale_init),
         mlp_scale_init=float(args.mlp_scale_init),
         dense_ve_mode=str(args.dense_ve_mode),
+        pack_proj=bool(args.pack_proj),
+        ar_reset_boundary=bool(args.ar_reset_boundary),
+        use_smear=bool(args.use_smear),
+        use_msar=bool(args.use_msar),
+        use_id_inv_tau=False,
+        id_inv_tau_mode="post_logit",
         loop_num_passes=int(args.loop_passes),
         loop_start=int(args.loop_start),
         loop_end=int(args.loop_end),
@@ -3222,7 +3789,7 @@ def _build_norm_swa_state_dict(plain_swa_sd: dict, raw_final_sd: dict) -> dict:
 
 def run_peak_gpu_preflight(args, max_local_toks: int, T_final: int, device: torch.device, rank: int, world: int, use_ddp: bool):
     """KNOWN_FAILURES.md #6: runs a peak-shape `(N_loc = max_local_toks)` fwd+CE+bwd BEFORE CPU BPE/retok setup,
-    both verifying HBM headroom in `<10s` and pre-compiling Inductor/Triton graphs outside `clock`.
+    both verifying HBM headroom in `<10s` and pre-compiling Inductor/Triton graphs before the timed training loop.
     """
     t0 = time.perf_counter()
     torch.cuda.reset_peak_memory_stats(device)
@@ -3255,7 +3822,8 @@ def run_peak_gpu_preflight(args, max_local_toks: int, T_final: int, device: torc
 
     h_pf = pf_model.hidden(ids_pf.reshape(-1), cu_pf, mx_pf)
     loss_pf = CK.FusedDenseBF16CE.apply(
-        h_pf, W_pf, tgt_pf, w_pf, am_pf, w_sum_pf, None, 1.0, ce_ws_pf, None, None, None, None, 0.0, True
+        h_pf, W_pf, tgt_pf, w_pf, am_pf, w_sum_pf, None, 1.0, ce_ws_pf, None, None, None, None, 0.0, True,
+        1.0, False, True, pf_model.head_bias, float(args.ls_nonargs),
     )
     loss_pf.backward()
     torch.cuda.synchronize(device)
@@ -3303,8 +3871,9 @@ def _run_main():
         # 0b. Launch Rank-0 runtime `extra/` structural discovery BEFORE CUDA init (100% overlapped with NCCL + preflight!)
         if rank_env == 0 and int(args.extra_enable) > 0:
             ex_probe = 64 if smoke_mode else int(args.extra_probe_lines)
+            _, train_dir_main = _resolve_data_paths(args.data)
             extra_disc = AsyncExtraDiscovery(
-                os.path.join(args.data, "train"), probe_lines=ex_probe, timeout_s=float(args.extra_timeout_s)
+                train_dir_main, probe_lines=ex_probe, timeout_s=float(args.extra_timeout_s)
             )
             atexit.register(extra_disc.cleanup_tmp)
 
@@ -3346,7 +3915,7 @@ def _run_main():
         # Constant-N_loc (`32,768` tok/GPU) 3-stage schedule:
         # S1: (16384, 16, 1) -> N_loc=32768, global=262,144 tok/step
         # S2: (32768,  8, 1) -> N_loc=32768, global=262,144 tok/step
-        # S3: (32768,  8, 2) -> N_loc=32768, global=524,288 tok/step (0 OOM, 0 recompiles!)
+        # S3: (32768,  8, 1) -> N_loc=32768, global=262,144 tok/step (0 OOM, 0 recompiles!)
         if args.prog_3stage and T_final >= 512 and (args.max_steps == 0 or args.max_steps >= 6):
             T1 = max(128, T_final // 2)
             B1 = B_final * 2
@@ -3363,13 +3932,15 @@ def _run_main():
 
         max_local_toks = max((B_s // world) * T_s for (T_s, B_s, _, _) in stages)
 
+        if device.type == "cuda" and not M._HAS_TRITON:
+            raise RuntimeError("Triton is required on CUDA for Inkling 2 Mini split-band attention")
         if not args.smem_ce and device.type == "cuda":
             CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), int(ctok.vocab_size))] = None
         if args.compile and device.type == "cuda":
             M.compile_blocks()
             OZ.compile_optim_helpers()
 
-        # 2. Peak-shape GPU preflight + Inductor/Triton kernel pre-compilation outside `clock`
+        # 2. Peak-shape GPU preflight + Inductor/Triton kernel pre-compilation outside timed loop
         if device.type == "cuda" and args.preflight and not smoke_mode:
             try:
                 pf_oom = 0
@@ -3397,6 +3968,8 @@ def _run_main():
                     M._ATTN_POST = M._attn_out_and_sconv
                     M._MLP_POST = M._mlp_and_sconv
                     M._MSG_GATE = M._msg_gate_fn
+                    M._SMEAR = M._smear_fn
+                    M._MSAR_BOUND = M._msar_bound_fn
                     OZ._muon_shard_c_row = OZ._muon_shard_step_row
                     OZ._muon_shard_c_col = OZ._muon_shard_step_col
                     OZ._adamh_sh1_c = OZ._adamh_sharded_part1
@@ -3473,13 +4046,17 @@ def _run_main():
                     mp_osc=bool(args.mp_osc),
                 )
                 sel_stats["stage3_mp_max_drift"] = sel_stats_s3.get("mp_max_drift", 0.0)
+                val_curve_docs, aux_fit_docs, holdout_split_stats = _split_holdout_repo_disjoint(
+                    holdout_docs, meta, cats_mmap, offs, args.seq_len, smoke_mode
+                )
+                sel_stats["holdout_split"] = holdout_split_stats
                 extra_disc_res, extra_disc_s, extra_disc_err = (
                     extra_disc.join() if extra_disc is not None else (None, 0.0, None)
                 )
                 val_doc_ids = list(holdout_docs)
                 plan_pkg = (
                     shard_of, n_prompts, eff_shards,
-                    holdout_docs, holdout_repo_keys, val_doc_ids,
+                    holdout_docs, holdout_repo_keys, val_doc_ids, val_curve_docs, aux_fit_docs,
                     p_inc, p_inc_s3, repo_ids, sel_stats, meta_s, meta_err,
                     extra_disc_res, extra_disc_s, extra_disc_err,
                 )
@@ -3494,7 +4071,7 @@ def _run_main():
                 repo_ids = np.zeros(n_d, dtype=np.int32)
                 plan_pkg = (
                     shard_of, 1, 1,
-                    holdout_docs, [], val_doc_ids,
+                    holdout_docs, [], val_doc_ids, [], [],
                     p_inc, p_inc_s3, repo_ids,
                     {"fallback": True}, 0.0, f"plan_fallback:{exc!r}",
                     None, 0.0, None,
@@ -3508,29 +4085,33 @@ def _run_main():
             plan_pkg = obj_list[0]
         (
             shard_of, n_prompts, eff_shards,
-            holdout_docs, holdout_repo_keys, val_doc_ids,
+            holdout_docs, holdout_repo_keys, val_doc_ids, val_curve_docs, aux_fit_docs,
             p_inc, p_inc_s3, repo_ids, sel_stats, meta_s, meta_err,
             extra_disc_res, extra_disc_s, extra_disc_err,
         ) = plan_pkg
         holdout_set = set(holdout_docs)
 
-        # 4. Build logical attention-area cost model (`5:1` sliding-1024 : full-32K) + StageLoader cache + ExtraWindowStreamer
+        # 4. Build logical attention-area cost model (`5:1` sliding-1024 : full-32K at `[L3, L9, L15]`) + StageLoader cache + ExtraWindowStreamer
         mcfg = _build_inkling_cfg(args, ctok.vocab_size, ctok.bos_id, ctok.eos_id, T_final)
         logical_windows = []
         sw = int(mcfg["sliding_window_size"])
+        swa_p = max(1, int(mcfg["swa_period"]))
+        raw_fo = int(mcfg["full_attn_offset"])
+        full_off = (swa_p - 1) if raw_fo < 0 else (raw_fo % swa_p)
         ls_i, le_i, n_lp = int(mcfg["loop_start"]), int(mcfg["loop_end"]), int(mcfg["loop_num_passes"])
         if n_lp > 1 and le_i > ls_i:
             for l_i in range(ls_i):
-                logical_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw)
+                logical_windows.append(-1 if ((l_i % swa_p) == full_off) else sw)
             for _ in range(n_lp):
                 for l_i in range(ls_i, le_i):
-                    logical_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw)
+                    logical_windows.append(-1 if ((l_i % swa_p) == full_off) else sw)
             for l_i in range(le_i, int(mcfg["layers"])):
-                logical_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw)
+                logical_windows.append(-1 if ((l_i % swa_p) == full_off) else sw)
         else:
             for l_i in range(int(mcfg["layers"])):
-                logical_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw)
+                logical_windows.append(-1 if ((l_i % swa_p) == full_off) else sw)
 
+        arg_blk_cs = build_arg_block_cumsum(cats_mmap) if str(args.win_sample_mode) == "prop_exact" else None
         resampler = GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed + 777)
         resampler_s3 = GoldenEpochResampler(p_inc_s3, repo_ids, holdout_set, seed=args.seed + 1777)
 
@@ -3543,6 +4124,9 @@ def _run_main():
                 epoch=ep,
                 layer_windows=logical_windows,
                 max_wins_per_sess=int(args.max_wins_per_sess),
+                win_sample_mode=str(args.win_sample_mode),
+                prop_exact_alpha=float(args.prop_exact_alpha),
+                arg_blk_cs=arg_blk_cs,
             )
 
         def pack_fn_s3(T_stage: int, ep: int):
@@ -3554,6 +4138,9 @@ def _run_main():
                 epoch=ep,
                 layer_windows=logical_windows,
                 max_wins_per_sess=int(args.max_wins_per_sess),
+                win_sample_mode=str(args.win_sample_mode),
+                prop_exact_alpha=float(args.prop_exact_alpha),
+                arg_blk_cs=arg_blk_cs,
             )
 
         epoch_cache = {}
@@ -3565,10 +4152,14 @@ def _run_main():
                 epoch_cache[(T_s, 0)] = pack_fn(T_s, 0)
         if len(stages) >= 3:
             epoch_cache_s3[(stages[-1][0], 0)] = pack_fn_s3(stages[-1][0], 0)
+        ep0_T = stages[0][0]
+        primary_ep_toks = max(1, len(epoch_cache[(ep0_T, 0)]) * int(ep0_T))
 
         n_extra_admitted = len(extra_disc_res.get("admitted", [])) if extra_disc_res else 0
-        extra_prob_ref = [float(args.extra_prob_max) if (int(args.extra_enable) > 0 and n_extra_admitted > 0) else 0.0]
-        if extra_prob_ref[0] > 0.0:
+        want_extra = (int(args.extra_enable) > 0) and (n_extra_admitted > 0) and (float(args.extra_prob_max) > 0.0)
+        init_extra_p = float(args.extra_prob_max) if (want_extra and (smoke_mode or float(args.extra_min_primary_epochs) <= 0.0)) else 0.0
+        extra_prob_ref = [init_extra_p]
+        if want_extra:
             extra_streamer = ExtraWindowStreamer(
                 ctok,
                 tagger,
@@ -3578,6 +4169,9 @@ def _run_main():
                 world=world,
                 seed=args.seed,
                 max_T=T_final,
+                loop_k=int(args.extra_loop_k),
+                win_sample_mode=str(args.win_sample_mode),
+                prop_exact_alpha=float(args.prop_exact_alpha),
             )
             atexit.register(extra_streamer.stop)
 
@@ -3761,6 +4355,9 @@ def _run_main():
         peak_mtp_lr = 0.003 * base_scale
         head_works = []
 
+        has_args_cats = int(probe_counts[6] + probe_counts[7]) > 0
+        ls_nonargs_eff = float(args.ls_nonargs) if (has_args_cats and float(args.ls_nonargs) > 0.0) else 0.0
+
         def compute_aux_schedules(t_frac: float, af_cur: float):
             if t_frac <= args.anneal_start:
                 af_dead = 1.0
@@ -3881,7 +4478,7 @@ def _run_main():
                     ce_ws, opt.g_head_sh, head_works, args_stats_out,
                     conj_tgt_m, beta_conj_cur, True,
                     inv_micro, (m_i > 0), (m_i == n_micro - 1),
-                    model.head_bias,
+                    model.head_bias, ls_nonargs_eff,
                 )
                 loss_main_sum = loss_main_sum + loss_main_m.detach()
                 anll_sum = anll_sum + args_stats_out[0]
@@ -3904,7 +4501,7 @@ def _run_main():
                             z2, W_det, tgt2, w2_sel_m, mtp_zero_amask[:m2],
                             w_stats[1], None, 8.0 * inv_micro, mtp_ws, None, None, None,
                             None, 0.0, False, inv_micro, False, False,
-                            model.head_bias,
+                            model.head_bias, 0.0,
                         )
                         total_loss_m = total_loss_m + lam2_cur * loss2
                     if lam3_cur > 0.0 and idx3_m is not None and idx3_m.numel() > 0:
@@ -3918,7 +4515,7 @@ def _run_main():
                             z3, W_det, tgt3, w3_sel_m, mtp_zero_amask[:m3],
                             w_stats[2], None, 8.0 * inv_micro, mtp_ws, None, None, None,
                             None, 0.0, False, inv_micro, False, False,
-                            model.head_bias,
+                            model.head_bias, 0.0,
                         )
                         total_loss_m = total_loss_m + lam3_cur * loss3
                 if do_prof and m_i == n_micro - 1:
@@ -3966,7 +4563,7 @@ def _run_main():
                 )
             return loss_main_sum, st
 
-        # 6. Unclocked warmup across distinct `N_loc` shapes BEFORE `clock.init()` (CPU `init_sd` saves ~1.4 GiB HBM!)
+        # 6. Warmup across distinct `N_loc` shapes before training timer starts (CPU `init_sd` saves ~1.4 GiB HBM!)
         init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
         seen_nloc = set()
@@ -4014,45 +4611,54 @@ def _run_main():
         if use_ddp:
             dist.barrier()
 
-        # 7. Initialize wall-clock budget controller
-        clock.init(args.out)
-        raw_budget_s = float(clock.budget_seconds())
-        reserve_s = 0.0 if smoke_mode else float(args.post_reserve_s)
-        if args.target_train_wall > 0.0:
-            wall_so_far = time.perf_counter() - t_wall0
-            tw_t = torch.tensor([wall_so_far], dtype=torch.float32, device=device)
-            if use_ddp:
-                dist.broadcast(tw_t, src=0)
-            wall_so_far = float(tw_t.item())
-            m_budget_s = min(
-                max(20.0, raw_budget_s - reserve_s),
-                max(20.0, float(args.target_train_wall) - wall_so_far - reserve_s),
-            )
-        else:
-            m_budget_s = max(20.0, raw_budget_s - reserve_s)
+        # 7. Initialize clock-free `[B][2.4h]` wall-time budget controller (uses line-1 `T0` + `budget.json`)
+        raw_budget_s = _read_run_budget_seconds(args.out, default_s=9000.0)
+        eff_total_wall_s = (
+            min(raw_budget_s, float(args.target_train_wall))
+            if float(args.target_train_wall) > 0.0
+            else raw_budget_s
+        )
+        reserve_s = 0.0 if smoke_mode else min(float(args.post_reserve_s), 0.25 * eff_total_wall_s)
+        tw_t = torch.zeros(1, dtype=torch.float32, device=device)
+        if rank == 0:
+            tw_t[0] = float(time.perf_counter() - T0)
+        if use_ddp:
+            dist.broadcast(tw_t, src=0)
+        wall_so_far = float(tw_t.item())
+        m_budget_s = max(0.5, eff_total_wall_s - wall_so_far - reserve_s)
+
+        if not val_curve_docs and val_doc_ids:
+            val_curve_docs = _filter_docs_with_args(
+                val_doc_ids, cats_mmap, offs, T_final, max(1, T_final // 2), max_windows=1 if smoke_mode else 2
+            )[: (4 if smoke_mode else 16)]
+            if not val_curve_docs:
+                val_curve_docs = list(val_doc_ids[: min(8, len(val_doc_ids))])
 
         if rank == 0:
             p_counts = model.param_counts()
             n_mtp_p = sum(p.numel() for p in mtp_params)
             admitted_names = [s["name"] for s in extra_disc_res.get("admitted", [])] if extra_disc_res else []
             print(
-                f"[setup] wall={time.perf_counter()-t_wall0:.1f}s (tok_fit={t_tok_fit:.1f}s,retok={retok_stats['retok_s']:.1f}s,"
+                f"[setup] wall={time.perf_counter()-T0:.1f}s (tok_fit={t_tok_fit:.1f}s,retok={retok_stats['retok_s']:.1f}s,"
                 f"extra_disc={extra_disc_s:.1f}s[{len(admitted_names)}],workers={retok_stats['workers']},sys_macros={retok_stats['n_system_macros']}) "
                 f"Inkling2Mini L={args.layers}x{args.loop_passes}p D={args.hidden} I={args.mlp_dim} H={args.heads}/{args.kv_heads}x{args.head_dim} "
                 f"canon_q={int(bool(args.canon_q))} params={p_counts['total_params']/1e6:.2f}M(non_emb={p_counts['non_embed_params']/1e6:.2f}M,"
                 f"logical={p_counts['logical_non_embed_activations']/1e6:.2f}M,+mtp={n_mtp_p/1e6:.2f}M) "
-                f"mp_osc=({int(bool(args.mp_osc))},strata={sel_stats.get('n_strata', 1)},drift={sel_stats.get('mp_max_drift', 0.0):.1e}) "
-                f"extra_p0={extra_prob_ref[0]:.2f} train_budget={m_budget_s:.1f}s smem_ce={smem_ok} stages={stages}",
+                f"mp_osc=({int(bool(args.mp_osc))},strata={sel_stats.get('n_strata', 1)},drift={sel_stats.get('mp_max_drift', 0.0):.1e},"
+                f"holdout_val={len(val_curve_docs)},holdout_aux={len(aux_fit_docs)}) "
+                f"extra_p0={extra_prob_ref[0]:.2f} prim_ep_toks={primary_ep_toks/1e6:.1f}M "
+                f"train_budget={m_budget_s:.1f}s(tot={eff_total_wall_s:.0f}s) smem_ce={smem_ok} stages={stages}",
                 flush=True,
             )
 
-        ctrl_t = torch.zeros(2, dtype=torch.float32, device=device)
+        loop_t0 = time.perf_counter()
+        ctrl_t = torch.zeros(3, dtype=torch.float32, device=device)
         if rank == 0:
-            ctrl_t[0] = float(clock.total())
-            ctrl_t[1] = time.perf_counter() - t_wall0
+            ctrl_t[0] = 0.0
+            ctrl_t[1] = float(time.perf_counter() - T0)
+            ctrl_t[2] = 0.0
         if use_ddp:
             dist.broadcast(ctrl_t, src=0)
-        member_clock0 = float(ctrl_t[0].item())
         real_wall_cur = float(ctrl_t[1].item())
         wall_t = torch.zeros(1, dtype=torch.float32, device=device)
         cap_hit = False
@@ -4062,12 +4668,15 @@ def _run_main():
         stage_micro_steps = 0
         stage_start_s = 0.0
         total_tokens = 0
+        primary_toks_seen = 0.0
         stage_log = []
         step_curve = []
         elapsed_s = 0.0
         avg_dt = 0.45
         last_sync_step = 0
         last_sync_tot = 0.0
+        rb_snap = None
+        n_rollbacks = 0
 
         swa_k = max(0, int(args.swa_k))
         swa_milestones = (
@@ -4077,18 +4686,12 @@ def _run_main():
         )
         swa_next_i = 0
 
-        val_curve_docs = (
-            _filter_docs_with_args(
-                val_doc_ids, cats_mmap, offs, T_final, max(1, T_final // 2), max_windows=1 if smoke_mode else 2
-            )[: (4 if smoke_mode else 16)]
-            if val_doc_ids else []
-        )
-        if not val_curve_docs and val_doc_ids:
-            val_curve_docs = list(val_doc_ids[: min(8, len(val_doc_ids))])
         curve_milestones = [0.25, 0.50, 0.75] if (not smoke_mode and bool(val_curve_docs)) else []
         curve_next_i = 0
         eq_step_target = int(args.curve_equal_step) if (not smoke_mode and bool(val_curve_docs) and int(args.curve_equal_step) > 0) else 0
         eq_step_done = False
+        telemetry_1h_target = float(args.telemetry_1h_s) if (not smoke_mode and bool(val_curve_docs) and float(args.telemetry_1h_s) > 0.0) else 0.0
+        telemetry_1h_done = False
         val_curve = []
 
         # 8. Timed training loop
@@ -4098,27 +4701,37 @@ def _run_main():
             stage_micro_steps += cur_grad_accum
             step_toks = cur_B * cur_T * cur_grad_accum
             total_tokens += step_toks
+            primary_toks_seen += float(step_toks) * max(0.0, 1.0 - float(extra_prob_ref[0]))
             if step == 1:
                 micro_cur = first_micro_batches
                 first_micro_batches = None
             else:
                 micro_cur = [loader.next(device) for _ in range(cur_grad_accum)]
 
-            clock.start()
-
             if args.max_steps > 0:
                 t_frac_sched = step_clock_frac((step - 0.5) / float(max(1, args.max_steps)))
             else:
                 est_tot = last_sync_tot + (step - 1 - last_sync_step) * avg_dt
-                t_frac_sched = min(1.0, est_tot / max(1.0, m_budget_s))
+                t_frac_sched = min(1.0, est_tot / max(1e-3, m_budget_s))
 
             if extra_streamer is not None and int(args.extra_enable) > 0:
                 ex_end = max(1e-4, float(args.extra_end_frac))
-                if t_frac_sched >= ex_end:
+                ex_plat = min(ex_end - 1e-4, max(0.0, float(args.extra_plateau_frac)))
+                prim_ep_cur = primary_toks_seen / float(primary_ep_toks)
+                min_prim_ep = 0.0 if smoke_mode else max(0.0, float(args.extra_min_primary_epochs))
+                if t_frac_sched >= ex_end or prim_ep_cur < min_prim_ep:
                     extra_prob_ref[0] = 0.0
                 else:
-                    c_prog = min(1.0, max(0.0, t_frac_sched / ex_end))
-                    extra_prob_ref[0] = float(args.extra_prob_max) * 0.5 * (1.0 + math.cos(math.pi * c_prog))
+                    ramp_in = (
+                        1.0
+                        if min_prim_ep <= 0.0
+                        else min(1.0, max(0.05, (prim_ep_cur - min_prim_ep) / 0.15))
+                    )
+                    if t_frac_sched <= ex_plat:
+                        decay_out = 1.0
+                    else:
+                        decay_out = max(0.0, 1.0 - (t_frac_sched - ex_plat) / max(1e-6, ex_end - ex_plat))
+                    extra_prob_ref[0] = float(args.extra_prob_max) * ramp_in * decay_out
 
             lr_cur, af_cur, mom_cd_cur = clock_wsd_schedule(
                 step=step,
@@ -4152,52 +4765,79 @@ def _run_main():
             ):
                 opt.pema_update(t_frac_sched, gamma=float(args.pema_gamma), t0=float(args.pema_start))
 
-            go = clock.stop()
-
+            est_elapsed_after = last_sync_tot + (step - last_sync_step) * avg_dt
+            est_real_wall = wall_so_far + est_elapsed_after
             next_swa_frac = swa_milestones[swa_next_i] if swa_next_i < len(swa_milestones) else 2.0
             next_curve_frac = curve_milestones[curve_next_i] if curve_next_i < len(curve_milestones) else 2.0
             near_boundary = (
                 step <= 4
                 or (step % 8 == 0)
                 or (eq_step_target > 0 and step == eq_step_target)
-                or (not go)
+                or (telemetry_1h_target > 0.0 and (not telemetry_1h_done) and est_real_wall >= telemetry_1h_target - 15.0)
                 or (cur_stage_idx + 1 < len(stages) and abs(t_frac_sched - cur_end_frac) < 0.025)
                 or (swa_next_i < len(swa_milestones) and t_frac_sched >= next_swa_frac - 0.015)
                 or (curve_next_i < len(curve_milestones) and t_frac_sched >= next_curve_frac - 0.015)
-                or (args.max_steps == 0 and elapsed_s >= max(0.0, m_budget_s - 24.0))
+                or (args.max_steps == 0 and est_elapsed_after >= max(0.0, m_budget_s - 24.0))
             )
             if near_boundary:
                 if rank == 0:
-                    ctrl_t[0] = float(clock.total()) - member_clock0
-                    ctrl_t[1] = time.perf_counter() - t_wall0
+                    ctrl_t[0] = float(time.perf_counter() - loop_t0)
+                    ctrl_t[1] = float(time.perf_counter() - T0)
+                    ctrl_t[2] = 0.0 if math.isfinite(float(loss.item())) else 1.0
                 if use_ddp:
                     dist.broadcast(ctrl_t, src=0)
                 new_tot = float(ctrl_t[0].item())
                 real_wall_cur = float(ctrl_t[1].item())
+                bad_loss = float(ctrl_t[2].item()) > 0.5
                 if step > last_sync_step:
                     avg_dt = max(1e-4, (new_tot - last_sync_tot) / float(step - last_sync_step))
                 last_sync_tot = new_tot
                 last_sync_step = step
                 elapsed_s = new_tot
 
+                if bad_loss and rb_snap is not None and n_rollbacks < 3:
+                    p_snap, h_snap, a_snap, rb_step = rb_snap
+                    with torch.no_grad():
+                        for k_g, v_g in p_snap.items():
+                            opt.P_sh[k_g].copy_(v_g.to(device=device))
+                            opt.buf_sh[k_g].zero_()
+                        opt.head_sh.copy_(h_snap.to(device=device))
+                        opt.h_mu_sh.zero_()
+                        for p_dst, p_src in zip(opt.adam_params, a_snap):
+                            p_dst.copy_(p_src.to(device=device))
+                        opt.sync_fp32_to_model()
+                        if opt._param_copy_dsts:
+                            torch._foreach_copy_(opt._param_copy_dsts, opt._param_copy_srcs)
+                    n_rollbacks += 1
+                    if rank == 0:
+                        print(f"[warn] non-finite loss at step={step}; rolled back to step={rb_step} (#{n_rollbacks})", flush=True)
+                elif (not bad_loss) and (not smoke_mode) and (step % 250 == 0):
+                    rb_snap = (
+                        {k_g: v_g.detach().cpu().clone() for k_g, v_g in opt.P_sh.items()},
+                        opt.head_sh.detach().cpu().clone(),
+                        [p_a.detach().cpu().clone() for p_a in opt.adam_params],
+                        int(step),
+                    )
+
                 if args.max_steps > 0 and args.step_wall_cap > 0 and not cap_hit:
                     if rank == 0:
-                        wall_t[0] = time.perf_counter() - t_wall0
+                        wall_t[0] = float(time.perf_counter() - T0)
                     if use_ddp:
                         dist.broadcast(wall_t, src=0)
                     cap_hit = float(wall_t.item()) >= args.step_wall_cap
                     if cap_hit and rank == 0:
                         print(f"[warn] step_wall_cap {args.step_wall_cap:.0f}s hit at step {step}/{args.max_steps}", flush=True)
 
-                t_sync_frac = step_clock_frac(step / float(max(1, args.max_steps))) if args.max_steps > 0 else (elapsed_s / max(1.0, m_budget_s))
-                if swa_next_i < len(swa_milestones) and t_sync_frac >= swa_milestones[swa_next_i]:
+                t_sync_frac = step_clock_frac(step / float(max(1, args.max_steps))) if args.max_steps > 0 else (elapsed_s / max(1e-3, m_budget_s))
+                if (not bad_loss) and swa_next_i < len(swa_milestones) and t_sync_frac >= swa_milestones[swa_next_i]:
                     opt.swa_update()
                     while swa_next_i < len(swa_milestones) and t_sync_frac >= swa_milestones[swa_next_i]:
                         swa_next_i += 1
 
                 hit_frac_curve = (curve_next_i < len(curve_milestones) and t_sync_frac >= curve_milestones[curve_next_i])
                 hit_eq_step = (eq_step_target > 0 and (not eq_step_done) and step == eq_step_target)
-                if (hit_frac_curve or hit_eq_step) and val_curve_docs:
+                hit_1h_wall = (telemetry_1h_target > 0.0 and (not telemetry_1h_done) and real_wall_cur >= telemetry_1h_target)
+                if (not bad_loss) and (hit_frac_curve or hit_eq_step or hit_1h_wall) and val_curve_docs:
                     t_ev0 = time.perf_counter()
                     opt.sync_fp32_to_model()
                     model.eval()
@@ -4209,12 +4849,21 @@ def _run_main():
                     model.train()
                     if opt._param_copy_dsts:
                         torch._foreach_copy_(opt._param_copy_dsts, opt._param_copy_srcs)
+                    tags_hit = []
+                    if hit_frac_curve:
+                        tags_hit.append("frac")
+                    if hit_eq_step:
+                        tags_hit.append("eq3349")
+                    if hit_1h_wall:
+                        tags_hit.append("wall_1h")
                     pt = {
-                        "tag": "eq3349" if (hit_eq_step and not hit_frac_curve) else ("frac+eq3349" if hit_eq_step else "frac"),
+                        "tag": "+".join(tags_hit),
                         "frac": round(float(t_sync_frac), 3),
                         "step": int(step),
                         "tokens_b": round(total_tokens / 1e9, 4),
+                        "prim_ep": round(primary_toks_seen / float(primary_ep_toks), 3),
                         "clock_s": round(elapsed_s, 1),
+                        "wall_s": round(real_wall_cur, 1),
                         "val_bpb": round(vbpb_c, 6),
                         "eval_s": round(time.perf_counter() - t_ev0, 2),
                     }
@@ -4223,15 +4872,26 @@ def _run_main():
                         print(f"[curve] {pt}", flush=True)
                     if hit_eq_step:
                         eq_step_done = True
+                    if hit_1h_wall:
+                        telemetry_1h_done = True
                     while curve_next_i < len(curve_milestones) and t_sync_frac >= curve_milestones[curve_next_i]:
                         curve_next_i += 1
             else:
                 elapsed_s = last_sync_tot + (step - last_sync_step) * avg_dt
+                real_wall_cur = wall_so_far + elapsed_s
 
-            if rank == 0 and (step == 1 or step % args.log_every == 0 or not go):
+            stop_wall = (
+                args.max_steps == 0
+                and (
+                    elapsed_s >= m_budget_s
+                    or real_wall_cur >= eff_total_wall_s - reserve_s
+                )
+            )
+
+            if rank == 0 and (step == 1 or step % args.log_every == 0 or stop_wall):
                 anll, acnt = args_stats_out
                 args_nll = float((anll / acnt.clamp(min=1.0)).item())
-                tot_r0 = max(0.0, float(clock.total()) - member_clock0)
+                tot_r0 = max(0.0, float(time.perf_counter() - loop_t0))
                 stg_dt = max(1e-6, tot_r0 - stage_start_s)
                 stg_step_s = stg_dt / max(1, stage_steps)
                 stg_tok_s = (stage_steps * step_toks) / stg_dt
@@ -4241,25 +4901,20 @@ def _run_main():
                     "clock_s": round(tot_r0, 2),
                     "loss": round(float(loss.item()), 5),
                     "args_nll": round(args_nll, 5),
+                    "extra_p": round(float(extra_prob_ref[0]), 3),
                 })
                 t_lbl = f"{cur_T // 1024}K" if cur_T >= 1024 else str(cur_T)
                 print(
                     f"step={step:4d} stg={cur_stage_idx+1}({t_lbl}x{cur_B}x{cur_grad_accum}) "
-                    f"toks={total_tokens/1e9:.3f}B t={tot_r0:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "
+                    f"toks={total_tokens/1e9:.3f}B(ep={primary_toks_seen/primary_ep_toks:.2f},ex={extra_prob_ref[0]:.2f}) "
+                    f"t={tot_r0:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "
                     f"loss={float(loss.item()):.4f} args_nll={args_nll:.4f} "
                     f"lr={lr_cur:.5f} af={af_cur:.2f} mcd={mom_cd_cur:.2f} "
                     f"gn=({float(st['gnorm_muon']):.2f},{float(st['gnorm_head']):.2f})",
                     flush=True,
                 )
 
-            stop_wall = (
-                args.max_steps == 0
-                and (
-                    elapsed_s >= m_budget_s
-                    or (args.target_train_wall > 0.0 and real_wall_cur >= float(args.target_train_wall) - reserve_s)
-                )
-            )
-            if not go or stop_wall or cap_hit or (args.max_steps > 0 and step >= args.max_steps):
+            if stop_wall or cap_hit or (args.max_steps > 0 and step >= args.max_steps):
                 stg_dt = max(1e-6, elapsed_s - stage_start_s)
                 stage_log.append({
                     "stage": cur_stage_idx + 1,
@@ -4273,19 +4928,20 @@ def _run_main():
                 })
                 break
 
-            t_frac_next = step_clock_frac(step / float(max(1, args.max_steps))) if args.max_steps > 0 else (elapsed_s / max(1.0, m_budget_s))
+            t_frac_next = step_clock_frac(step / float(max(1, args.max_steps))) if args.max_steps > 0 else (elapsed_s / max(1e-3, m_budget_s))
             if cur_stage_idx + 1 < len(stages) and t_frac_next >= cur_end_frac:
                 if args.max_steps == 0 and not near_boundary:
                     if rank == 0:
-                        ctrl_t[0] = float(clock.total()) - member_clock0
-                        ctrl_t[1] = time.perf_counter() - t_wall0
+                        ctrl_t[0] = float(time.perf_counter() - loop_t0)
+                        ctrl_t[1] = float(time.perf_counter() - T0)
+                        ctrl_t[2] = 0.0
                     if use_ddp:
                         dist.broadcast(ctrl_t, src=0)
                     elapsed_s = float(ctrl_t[0].item())
                     real_wall_cur = float(ctrl_t[1].item())
                     last_sync_tot = elapsed_s
                     last_sync_step = step
-                    t_frac_next = elapsed_s / max(1.0, m_budget_s)
+                    t_frac_next = elapsed_s / max(1e-3, m_budget_s)
                 if t_frac_next >= cur_end_frac:
                     ep_next, frac_next = loader.cursor_state(stage_micro_steps)
                     stg_dt = max(1e-6, elapsed_s - stage_start_s)
@@ -4308,7 +4964,8 @@ def _run_main():
                     stage_micro_steps = 0
                     stage_start_s = elapsed_s
                     is_final_cooldown_stage = (len(stages) >= 3) and (cur_stage_idx == len(stages) - 1)
-                    if is_final_cooldown_stage and extra_streamer is not None:
+                    stop_extra_on_s3 = is_final_cooldown_stage and (cur_end_frac >= 2.0) and (float(args.extra_end_frac) <= float(args.stage2_end) + 1e-6)
+                    if stop_extra_on_s3 and extra_streamer is not None:
                         extra_prob_ref[0] = 0.0
                         extra_streamer.stop()
                     loader = StageLoader(
@@ -4318,7 +4975,7 @@ def _run_main():
                         (pack_fn_s3 if is_final_cooldown_stage else pack_fn),
                         start_ep=ep_next, start_frac=frac_next,
                         offs=offs, canon_lut=tagger.canon_lut,
-                        extra_streamer=(None if is_final_cooldown_stage else extra_streamer),
+                        extra_streamer=(None if stop_extra_on_s3 else extra_streamer),
                         extra_prob_ref=extra_prob_ref,
                     )
                     if rank == 0:
@@ -4329,6 +4986,7 @@ def _run_main():
                         )
 
         # 9. Stop background loader & extra streamer + run ZeRO-1 `{raw_final, plain_swa, norm_swa, norm_pema}` OOS tournament
+        rb_snap = None
         loader.stop()
         loader = None
         extra_bins_local = int(extra_streamer.bins_served) if extra_streamer is not None else 0
@@ -4341,7 +4999,7 @@ def _run_main():
         extra_bins_total = int(ex_bins_t.item())
         if device.type == "cuda":
             torch.cuda.synchronize()
-        t_train_done = max(0.0, float(clock.total()) - member_clock0) if rank == 0 else elapsed_s
+        t_train_done = max(0.0, float(time.perf_counter() - loop_t0)) if rank == 0 else elapsed_s
 
         del ce_ws
         if mtp_ws is not None:
@@ -4444,7 +5102,31 @@ def _run_main():
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-        # 9b. Post-tournament 6-point readout temperature `1/tau*` calibration + zero-cost DualSurface fold
+        # 9b. Zero-cost DualSurface fold FIRST, then scalar `1/tau*` + 6-step convex-Newton `post_logit` `id_inv_tau`
+        if surf_rows is not None:
+            with torch.no_grad(), M.uncompiled_blocks():
+                probe_len = min(64, int(mcfg["seq_len"]))
+                probe_ids = torch.arange(probe_len, device=device, dtype=torch.long) % int(ctok.vocab_size)
+                probe_cu = torch.tensor([0, probe_len], device=device, dtype=torch.int32)
+                h_pre = model.hidden(probe_ids, probe_cu, probe_len)
+                W_pre, hb_pre = _head_weight_fp32_eval(model, device)
+                log_pre = F.linear(h_pre.float(), W_pre, hb_pre)
+
+                LEX.fold_surface_rows_(model.embed.weight, surf_rows)
+                LEX.fold_surface_rows_(model.lm_head.weight, surf_rows)
+                model.embed_surface_rows = None
+                model.head_surface_rows = None
+
+                h_post = model.hidden(probe_ids, probe_cu, probe_len)
+                W_post, hb_post = _head_weight_fp32_eval(model, device)
+                log_post = F.linear(h_post.float(), W_post, hb_post)
+                fold_diff = float((log_pre - log_post).abs().max().item())
+                surf_stats["fold_max_abs_diff"] = fold_diff
+                if fold_diff > 1e-3:
+                    raise RuntimeError(f"DualSurface fold mismatch: max_abs_diff={fold_diff}")
+                if rank == 0:
+                    print(f"[dual_surface] folded into embed & lm_head | stats={surf_stats}", flush=True)
+
         tau_info = {"enabled": False, "tau": 1.0, "gain": 0.0}
         if int(args.tau_calibrate) > 0 and val_curve_docs:
             max_w_tau = 1 if smoke_mode else 2
@@ -4477,48 +5159,65 @@ def _run_main():
             if rank == 0:
                 print(f"[tau_cal] {tau_info}", flush=True)
 
-        if surf_rows is not None:
-            with torch.no_grad():
-                probe_len = min(64, int(mcfg["seq_len"]))
-                probe_ids = torch.arange(probe_len, device=device, dtype=torch.long) % int(ctok.vocab_size)
-                probe_cu = torch.tensor([0, probe_len], device=device, dtype=torch.int32)
-                h_pre = model.hidden(probe_ids, probe_cu, probe_len)
-                W_pre = model.effective_head_weight().to(h_pre.dtype)
-                log_pre = F.linear(h_pre, W_pre, model.head_bias.to(h_pre.dtype)).float()
-
-                LEX.fold_surface_rows_(model.embed.weight, surf_rows)
-                LEX.fold_surface_rows_(model.lm_head.weight, surf_rows)
-                model.embed_surface_rows = None
-                model.head_surface_rows = None
-
-                h_post = model.hidden(probe_ids, probe_cu, probe_len)
-                W_post = model.effective_head_weight().to(h_post.dtype)
-                log_post = F.linear(h_post, W_post, model.head_bias.to(h_post.dtype)).float()
-                fold_diff = float((log_pre - log_post).abs().max().item())
-                surf_stats["fold_max_abs_diff"] = fold_diff
-                if fold_diff > 1e-3:
-                    raise RuntimeError(f"DualSurface fold mismatch: max_abs_diff={fold_diff}")
-                if rank == 0:
-                    print(f"[dual_surface] folded into embed & lm_head | stats={surf_stats}", flush=True)
+        id_tau_info = {"enabled": False}
+        if int(args.post_id_inv_tau) > 0 and int(args.post_tau_steps) > 0 and aux_fit_docs and val_curve_docs:
+            max_w_it = 1 if smoke_mode else 2
+            accepted_it, best_alpha_it, id_tau_info = fit_and_select_post_id_inv_tau(
+                model, ctok, toks, cats_mmap, offs,
+                aux_fit_docs=aux_fit_docs,
+                val_eval_docs=val_curve_docs,
+                fixed_N_loc=max_local_toks,
+                device=device, rank=rank, world=world, use_ddp=use_ddp,
+                max_windows=max_w_it,
+                n_newton=int(args.post_tau_steps),
+            )
+            if accepted_it and best_alpha_it is not None:
+                mcfg["use_id_inv_tau"] = True
+                mcfg["id_inv_tau_mode"] = "post_logit"
+                model.c["use_id_inv_tau"] = True
+                model.c["id_inv_tau_mode"] = "post_logit"
+                model.id_inv_tau_mode = "post_logit"
+                model.register_buffer("id_inv_tau", best_alpha_it.to(device=device, dtype=torch.float32), persistent=True)
+                val_curve.append({
+                    "tag": "post_id_inv_tau",
+                    "frac": 1.0,
+                    "step": int(step),
+                    "tokens_b": round(total_tokens / 1e9, 4),
+                    "clock_s": round(t_train_done, 1),
+                    "val_bpb": id_tau_info["best_bpb"],
+                    "m": id_tau_info["m"],
+                    "gain": id_tau_info["gain"],
+                })
+            if rank == 0:
+                print(f"[post_id_inv_tau] {id_tau_info}", flush=True)
 
         # 10. Collective-safe atomic checkpoint save on rank 0, then barrier + destroy_process_group
         save_err = None
         if rank == 0:
             cfg_tmp = None
+            pt_tmp = None
             try:
                 os.makedirs(args.out, exist_ok=True)
                 ctok.save(os.path.join(args.out, "custom_tok.json"))
-                torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
+                with tempfile.NamedTemporaryFile(
+                    mode="wb", dir=args.out, prefix=".model-", suffix=".pt", delete=False
+                ) as f_pt:
+                    pt_tmp = f_pt.name
+                torch.save(model.state_dict(), pt_tmp)
+                os.replace(pt_tmp, os.path.join(args.out, "model.pt"))
+                pt_tmp = None
+
                 mean_step_s = t_train_done / max(1, step)
                 overall_tok_s = total_tokens / max(1e-6, t_train_done)
                 cfg_out = {
                     "model": mcfg,
                     "tokenizer_path": tok_src_path,
                     "train_summary": {
-                        "wall_s": round(time.perf_counter() - t_wall0, 2),
+                        "wall_s": round(time.perf_counter() - T0, 2),
                         "clock_s": round(t_train_done, 3),
                         "steps": int(step),
                         "total_tokens": int(total_tokens),
+                        "primary_epochs": round(primary_toks_seen / float(primary_ep_toks), 4),
                         "mean_step_s": round(mean_step_s, 5),
                         "tokens_per_s": int(round(overall_tok_s)),
                         "tok_fit_s": round(t_tok_fit, 2),
@@ -4527,8 +5226,11 @@ def _run_main():
                         "meta_s": round(meta_s, 2),
                         "n_system_macros": int(retok_stats["n_system_macros"]),
                         "repo_norm_q": bool(args.repo_norm_q),
+                        "win_sample_mode": str(args.win_sample_mode),
+                        "ls_nonargs": float(ls_nonargs_eff),
                         "triton_attn": bool(M._HAS_TRITON),
                         "smem_ce": bool(smem_ok),
+                        "n_rollbacks": int(n_rollbacks),
                         "conj_stats": conj_stats,
                         "selection": sel_stats,
                         "extra_admitted": [s["name"] for s in extra_disc_res.get("admitted", [])] if extra_disc_res else [],
@@ -4543,6 +5245,7 @@ def _run_main():
                         "probe_counts": [int(x) for x in probe_counts.tolist()],
                         "dual_surface": surf_stats,
                         "tau_calibration": tau_info,
+                        "post_id_inv_tau": id_tau_info,
                         "stages": stage_log,
                         "swa": swa_info,
                         "val_curve": val_curve,
@@ -4555,19 +5258,22 @@ def _run_main():
                     cfg_tmp = f_cfg.name
                     json.dump(cfg_out, f_cfg, indent=2)
                 os.replace(cfg_tmp, os.path.join(args.out, "config.json"))
+                cfg_tmp = None
                 print(
                     f"[done] Inkling2Mini steps={step} total_toks={total_tokens/1e9:.3f}B "
-                    f"clock={t_train_done:.1f}s wall={time.perf_counter()-t_wall0:.1f}s tournament={swa_info}",
+                    f"clock={t_train_done:.1f}s wall={time.perf_counter()-T0:.1f}s tournament={swa_info} "
+                    f"tau={tau_info.get('tau', 1.0)} id_tau={id_tau_info.get('enabled', False)}",
                     flush=True,
                 )
             except BaseException as exc:
                 traceback.print_exc()
                 save_err = repr(exc)
-                if cfg_tmp is not None:
-                    try:
-                        os.unlink(cfg_tmp)
-                    except OSError:
-                        pass
+                for p_clean in (pt_tmp, cfg_tmp):
+                    if p_clean is not None:
+                        try:
+                            os.unlink(p_clean)
+                        except OSError:
+                            pass
         if use_ddp:
             err_box = [save_err]
             dist.broadcast_object_list(err_box, src=0)
