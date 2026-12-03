@@ -1,0 +1,63 @@
+{
+  "native": {
+    "docs": 192,
+    "repos": 141,
+    "argument_bytes": 2828913,
+    "distinct_arguments": 5895
+  },
+  "extra": {
+    "docs": 192,
+    "repos": 134,
+    "argument_bytes": 4437103,
+    "distinct_arguments": 7968
+  },
+  "panels": [
+    {
+      "raw_start": 4032,
+      "docs": 156,
+      "repos": 82,
+      "by_min_bytes": {
+        "0": {
+          "total": 2543769,
+          "native": 695,
+          "extra": 441,
+          "both": 441,
+          "native_frac": 0.0002732166324851038,
+          "extra_frac": 0.00017336479845457664
+        },
+        "64": {
+          "total": 2541668,
+          "native": 0,
+          "extra": 0,
+          "both": 0,
+          "native_frac": 0.0,
+          "extra_frac": 0.0
+        }
+      }
+    },
+    {
+      "raw_start": 5056,
+      "docs": 175,
+      "repos": 84,
+      "by_min_bytes": {
+        "0": {
+          "total": 2403450,
+          "native": 292,
+          "extra": 250,
+          "both": 190,
+          "native_frac": 0.00012149202188520668,
+          "extra_frac": 0.00010401714202500572
+        },
+        "64": {
+          "total": 2401054,
+          "native": 0,
+          "extra": 0,
+          "both": 0,
+          "native_frac": 0.0,
+          "extra_frac": 0.0
+        }
+      }
+    }
+  ],
+  "scope": "Whole-argument occurrence-byte coverage. Equal donor docs, not bytes; same held fold across panels. Ideal weighted extra document draws, not packed batches or BPB."
+}
