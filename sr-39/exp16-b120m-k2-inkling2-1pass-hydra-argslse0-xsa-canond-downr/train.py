@@ -128,6 +128,7 @@ def parse():
     ap.add_argument("--use_canon_d", type=int, default=1)
     ap.add_argument("--use_xsa_full", type=int, default=1)
     ap.add_argument("--use_q_sconv", type=int, default=0)
+    ap.add_argument("--ckpt_above_nloc_18l", type=int, default=32768)
     ap.add_argument("--unet_skips", type=int, default=1)
     ap.add_argument("--global_shift_nope", type=int, default=1)
     ap.add_argument("--diag_beta_low", type=float, default=0.05)
@@ -3837,6 +3838,11 @@ def _run_main():
                     use_canon_d=bool(args.use_canon_d),
                     use_xsa_full=bool(args.use_xsa_full),
                     use_q_sconv=bool(args.use_q_sconv),
+                    ckpt_above_nloc=(
+                        int(args.ckpt_above_nloc_18l)
+                        if (m_layers <= 18 and m_hidden <= 1024 and int(spec.get("loop_num_passes", 1)) == 1)
+                        else 0
+                    ),
                 )
                 model = M.build_member(mcfg, init_weights=False).to(device)
                 model.init_weights(m_seed)
