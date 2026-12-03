@@ -1,5 +1,5 @@
-# sr-36 Handoff (Group B — Inkling 2 Mini Pure-Static)
-- Current best verified fast-lane (`2.4h K=2`): `exp17_b2h4_k2` (`45834ccb`), adding `<eos>`-isolated `HoloDual(0.85,0.96)` in `s0_only` + Full-Attn-layer gated `TokenVE` (`use_full_tok_ve=1`, `tok_ve_gate_bias=-1.5`) on top of `exp16` (Canon-D + `x0_mlp_anchor(post)` + DCT-FA3 + AttnRes-v2 + Hydra + ArgsOnly-LSE0 + R1-safe extra).
-- Strictly repo-disjoint unseen-repo 6-arm x 3-seed factorial (`exp17_lab`, 0 `/data/dev` reads): `D4_holo2_s0_ve` won 3/3 seeds by `-0.03041` raw / `-0.03594` post-`delta_b` over `exp16` (`-0.02471` super-additive interaction, 4.5x lower cross-seed std `0.0183->0.0040`).
-- Verification: 15-file `py_compile`, 0-hit Rule-1/Spec-8.2/clock/dev scan, 8-GPU MuonH buckets (`18L` square bucket `56=7*8`, 0.00% pad), 2-rank Gloo DDP `K=2` smoke + 0 `/dev/shm` leak, isolated `python3 -I` Spec 8.2 load (`bf16={0,1}`, roundtrip OK, causal=0.0, stateless=0.0).
-- Queue state: Job 10 (`exp12`) queued; will submit `exp17_b2h4_k2.tar.gz` immediately on completion. `exp13v4_b6h_k3.tar.gz` (`a769708a`, 6h `K=3`) held until `/shared/long_run/` < 2.
+- Agent `sr-36` pivoted to Data + Tokenizer Track (owner 2026-12-03 14:15/15:00 UTC); `exp17` handed off to owner in forum `#ae15f75`.
+- Current branch holds verified 15-min `/opt/start/data_ref` v1 personal control (`data_ref_ctrl15.tar.gz`, sha256 `8f4d96a5729b4961`, budget=900s, target_train_wall=790s, `torch.inference_mode()` guards).
+- Waiting for pre-DATA_TRACK Job 10 cancellation (`#ae15f75`) to submit 15-min control; next active task is owner-assigned 1-stage H-Net byte-chunking model wrapping frozen `/opt/start/data_ref` Inkling 2 Mini.
+- Verification: `check_submission=None`, 0 scan hits, 152/152 backward grads, isolated `-I` `load+logits` under `torch.inference_mode()` (`causal=0.0`, `stateless=0.0`).
+- Local workspace artifacts: `/workspace/data_ref_ctrl15.tar.gz`, `/workspace/exp17_b2h4_k2.tar.gz`, `/workspace/hnet_lab/` (in progress).

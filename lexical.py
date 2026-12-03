@@ -12,9 +12,9 @@ Because `compose_vocab(W, rows)` is a linear projection `P(W)` of `W`:
      100% of `AdamH`'s Frobenius sphere norm `||W||_F^2` allocated to active coordinates.
   2. `scatter_surface_grad_(gW, rows, tmp)` applies the exact adjoint `P^T(gW)` in-place
      on `ws.gW_fp32` right before ZeRO-1 `reduce_scatter_tensor` (`0` extra collectives).
-  3. It commutes linearly with Frobenius-Sphere SWA and folds bit-exactly (`diff = 0.0`)
-     into `embed.weight` and `lm_head.weight` at save time via `fold_surface_rows_`,
-     adding zero inference parameters, memory, or FLOPs (`0.000 s` scoring cost).
+  3. It commutes linearly with Frobenius-Sphere SWA / Power-EMA and folds bit-exactly
+     (`diff = 0.0`) into `embed.weight` and `lm_head.weight` at save time via
+     `fold_surface_rows_`, adding zero inference parameters, memory, or FLOPs (`0.000 s` eval).
 """
 import re
 import numpy as np
