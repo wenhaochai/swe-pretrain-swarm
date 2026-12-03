@@ -41,7 +41,7 @@ def worker(arm,s,path):
     assert o.t==32 and cnt==p['train_args'];o.sync_fp32_to_model(mode='raw');m.eval();bits=0.;nt=0;tag=p['panel']
     with torch.no_grad():
         for row,mask in zip(d[tag][sel],d[tag+'mask'][sel],strict=True):
-            x=torch.from_numpy(row);pos=torch.from_numpy(np.flatnonzero(mask));h=m.hidden(x,cu,192);bits+=F.cross_entropy(m.lm_head(h[pos-1]).float(),x[pos],reduction='none').double().sum().item()/math.log(2);nt+=len(pos)
+            x=torch.from_numpy(row);pos=torch.from_numpy(np.flatnonzero(mask));h=m.hidden(x,cu,192);bits+=F.cross_entropy(m.lm_head(h[pos-1].float()),x[pos],reduction='none').double().sum().item()/math.log(2);nt+=len(pos)
     assert nt==p['arg_tokens'] and math.isfinite(bits);return dict(**p,arm=arm,init_sha=dig.hexdigest(),cfg_sha=H(json.dumps(c,sort_keys=True).encode()),params=m.param_counts()['total_params'],optimizer_sha=H((src/'optim_zero1.py').read_bytes()),commit=commit,code_sha=H(Path(__file__).read_bytes()),input_sha=INPUT,mid_grad_min=min(probe),unvisited_grad_max=tail,weighted_training_loss_checkpoints=log,arg_bits=bits,local_arg_bpb=bits/p['arg_bytes'],elapsed_s=time.monotonic()-start,torch_version=str(torch.__version__))
 
 def publish(files,msg):
