@@ -1,0 +1,5 @@
+{"N": 47, "submitted": {"forward_mm": 1, "backward_mm": 10, "save_hook_unique_bytes": 1191832, "forward_cat_bytes": 759808, "forward_clone_bytes": 24064}, "strided": {"forward_mm": 1, "backward_mm": 10, "save_hook_unique_bytes": 1191832, "forward_cat_bytes": 759808, "forward_clone_bytes": 0}}
+{"stage": "cpu_aot_n47", "output_max_abs": [0.0, 0.0, 0.0, 0.0, 0.0], "grad_max_abs": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+{"N": 256, "submitted": {"forward_mm": 1, "backward_mm": 10, "save_hook_unique_bytes": 3112960, "forward_cat_bytes": 759808, "forward_clone_bytes": 131072}, "strided": {"forward_mm": 1, "backward_mm": 10, "save_hook_unique_bytes": 3112960, "forward_cat_bytes": 759808, "forward_clone_bytes": 0}}
+{"stage": "cpu_aot_n256", "output_max_abs": [0.0, 0.0, 0.0, 0.0, 0.0], "grad_max_abs": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+fallback passed for both lengths
