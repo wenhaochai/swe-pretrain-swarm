@@ -1,0 +1,329 @@
+{
+ "cases": [
+  {
+   "n": 129,
+   "d": 1024,
+   "depth": 1,
+   "scale": 1.0,
+   "arms": {
+    "flat": {
+     "changed": 796,
+     "count": 1024,
+     "max_abs": 2.86102294921875e-06,
+     "rel_l2": 1.399668008161825e-07
+    },
+    "states-before-rows-flat": {
+     "changed": 729,
+     "count": 1024,
+     "max_abs": 1.9073486328125e-06,
+     "rel_l2": 1.2174753294402763e-07
+    },
+    "states-before-rows-grouped": {
+     "changed": 729,
+     "count": 1024,
+     "max_abs": 1.9073486328125e-06,
+     "rel_l2": 1.2174753294402763e-07
+    },
+    "rows-before-states-flat": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    },
+    "rows-before-states-grouped": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    }
+   }
+  },
+  {
+   "n": 129,
+   "d": 1024,
+   "depth": 2,
+   "scale": 1.0,
+   "arms": {
+    "flat": {
+     "changed": 762,
+     "count": 1024,
+     "max_abs": 2.384185791015625e-06,
+     "rel_l2": 1.391082662394183e-07
+    },
+    "states-before-rows-flat": {
+     "changed": 709,
+     "count": 1024,
+     "max_abs": 2.86102294921875e-06,
+     "rel_l2": 1.322128895253627e-07
+    },
+    "states-before-rows-grouped": {
+     "changed": 709,
+     "count": 1024,
+     "max_abs": 2.86102294921875e-06,
+     "rel_l2": 1.322128895253627e-07
+    },
+    "rows-before-states-flat": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    },
+    "rows-before-states-grouped": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    }
+   }
+  },
+  {
+   "n": 129,
+   "d": 1024,
+   "depth": 4,
+   "scale": 0.001,
+   "arms": {
+    "flat": {
+     "changed": 801,
+     "count": 1024,
+     "max_abs": 2.86102294921875e-06,
+     "rel_l2": 1.50910409502103e-07
+    },
+    "states-before-rows-flat": {
+     "changed": 776,
+     "count": 1024,
+     "max_abs": 2.384185791015625e-06,
+     "rel_l2": 1.4094639766426553e-07
+    },
+    "states-before-rows-grouped": {
+     "changed": 776,
+     "count": 1024,
+     "max_abs": 2.384185791015625e-06,
+     "rel_l2": 1.4094639766426553e-07
+    },
+    "rows-before-states-flat": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    },
+    "rows-before-states-grouped": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    }
+   }
+  },
+  {
+   "n": 129,
+   "d": 1024,
+   "depth": 4,
+   "scale": 1.0,
+   "arms": {
+    "flat": {
+     "changed": 787,
+     "count": 1024,
+     "max_abs": 2.86102294921875e-06,
+     "rel_l2": 1.4173454587762535e-07
+    },
+    "states-before-rows-flat": {
+     "changed": 767,
+     "count": 1024,
+     "max_abs": 2.384185791015625e-06,
+     "rel_l2": 1.4342390386445913e-07
+    },
+    "states-before-rows-grouped": {
+     "changed": 767,
+     "count": 1024,
+     "max_abs": 2.384185791015625e-06,
+     "rel_l2": 1.4342390386445913e-07
+    },
+    "rows-before-states-flat": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    },
+    "rows-before-states-grouped": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    }
+   }
+  }
+ ],
+ "synthetic_length_controls": [
+  {
+   "n": 127,
+   "d": 1024,
+   "states": 5,
+   "flat_vs_grouped": {
+    "states-before-rows": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    },
+    "rows-before-states": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    }
+   }
+  },
+  {
+   "n": 128,
+   "d": 1024,
+   "states": 5,
+   "flat_vs_grouped": {
+    "states-before-rows": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    },
+    "rows-before-states": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    }
+   }
+  },
+  {
+   "n": 129,
+   "d": 1024,
+   "states": 5,
+   "flat_vs_grouped": {
+    "states-before-rows": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    },
+    "rows-before-states": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    }
+   }
+  },
+  {
+   "n": 130,
+   "d": 1024,
+   "states": 5,
+   "flat_vs_grouped": {
+    "states-before-rows": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    },
+    "rows-before-states": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    }
+   }
+  },
+  {
+   "n": 136,
+   "d": 1024,
+   "states": 5,
+   "flat_vs_grouped": {
+    "states-before-rows": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    },
+    "rows-before-states": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    }
+   }
+  },
+  {
+   "n": 255,
+   "d": 1024,
+   "states": 5,
+   "flat_vs_grouped": {
+    "states-before-rows": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    },
+    "rows-before-states": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    }
+   }
+  },
+  {
+   "n": 256,
+   "d": 1024,
+   "states": 5,
+   "flat_vs_grouped": {
+    "states-before-rows": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    },
+    "rows-before-states": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    }
+   }
+  },
+  {
+   "n": 257,
+   "d": 1024,
+   "states": 5,
+   "flat_vs_grouped": {
+    "states-before-rows": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    },
+    "rows-before-states": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    }
+   }
+  },
+  {
+   "n": 513,
+   "d": 1024,
+   "states": 5,
+   "flat_vs_grouped": {
+    "states-before-rows": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    },
+    "rows-before-states": {
+     "changed": 0,
+     "count": 1024,
+     "max_abs": 0.0,
+     "rel_l2": 0.0
+    }
+   }
+  }
+ ]
+}
