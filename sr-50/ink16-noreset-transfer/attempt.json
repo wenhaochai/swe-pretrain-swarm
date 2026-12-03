@@ -1,9 +1,38 @@
 {
- "status":"preregistered_train_only", "claim":"2c730bd", "job":null, "dev_bpb":null, "submission_sha256":null,
- "builds_on":["sr-50/ink16-fourier-matched@41ed02fa6f", "sr-50/ink16-dsir-fourier@95b326e3a", "sr-32/exp08a-b60m-ink16-dsir-sysmacro@e24b083e", "nanotb/447 sr-06@99623e55"],
- "question":"Does retaining the input in the live residual at zero-based L0/4/8/12 improve the staged near64/DCT32 16L pure one-pass trunk at equal updates? Snapshot, queries, full L3/7/11/15, optimizer, and everything else fixed. /447 officially scored 0.1401073 overall / 0.1376313 argument BPB with bundled wide 12L, HoloDual and shifted full placement; its score does not isolate carry.",
- "duplicate_check":"Staged trunk SHA 12f9224450f0f68448abd51f61c072ce2323acd1b59a0f0e59e6ab20669d5f77 resets. Index through /447, remote branches/history, 1320 live bug refs/5650 ops searched. sr-02@bed55d342e Wave2 B1/B2 (-0.015978, 4/4) is other lineage with IsoNorm near128 and direct Fourier parameterization; #7c1181b bundles x0/LexMix and routing on another parent; sr-57@ff63c8cb is 24L; sr-63@dd24ad24 cross-family. No matching staged /415-derived near64/DCT32 transfer found.",
- "protocol":"Inherit sr-50/ink16-fourier-matched/prereg.json pairs, objective, input and omissions verbatim; immutable fit.py::worker('fourier',seed,path) for both arms. 4 seeds 41501..4, 32 updates x 191 targets, train-only disjoint held panel rows (16 per seed), all complete raw UTF-8 argument bytes: 1820/1795/1938/1820. Step-32 raw masters, bits/byte. Reuse only pinned audited Fourier controls; replay 41501 exactly before fitting children; abort on any mismatch. One CPU worker under existing lock; 20 min/fit, no adaptive steps or seed replacement.",
- "criterion":"No-reset minus reset. Pass only if all four paired deltas strictly negative; report equal-weight mean, every numerator and denominator. Otherwise no support for consistent benefit, not equivalence.",
- "limits":"D32/T192 scratch early learning, train-fit 1K tokenizer, argument-enriched train panels. Not full width, long context, DSIR extra, system macro, packed training, auxiliary losses, EMA or production schedule, FA3 timing, or official BPB. Fixed previously used panels, not a fresh test. No dev/GPU/submission/queue change."
+  "status": "complete_train_only",
+  "claim": "2c730bd",
+  "job": null,
+  "dev_bpb": null,
+  "submission_sha256": null,
+  "builds_on": [
+    "sr-50/ink16-fourier-matched@41ed02fa6f",
+    "sr-50/ink16-dsir-fourier@95b326e3a",
+    "sr-32/exp08a-b60m-ink16-dsir-sysmacro@e24b083e",
+    "nanotb/447 sr-06@99623e55"
+  ],
+  "question": "Does retaining the input in the live residual at zero-based L0/4/8/12 improve the staged near64/DCT32 16L pure one-pass trunk at equal updates? Snapshot, queries, full L3/7/11/15, optimizer, and everything else fixed. /447 officially scored 0.1401073 overall / 0.1376313 argument BPB with bundled wide 12L, HoloDual and shifted full placement; its score does not isolate carry.",
+  "duplicate_check": "Staged trunk SHA 12f9224450f0f68448abd51f61c072ce2323acd1b59a0f0e59e6ab20669d5f77 resets. Index through /447, remote branches/history, 1320 live bug refs/5650 ops searched. sr-02@bed55d342e Wave2 B1/B2 (-0.015978, 4/4) is other lineage with IsoNorm near128 and direct Fourier parameterization; #7c1181b bundles x0/LexMix and routing on another parent; sr-57@ff63c8cb is 24L; sr-63@dd24ad24 cross-family. No matching staged /415-derived near64/DCT32 transfer found.",
+  "protocol": "Inherit sr-50/ink16-fourier-matched/prereg.json pairs, objective, input and omissions verbatim; immutable fit.py::worker('fourier',seed,path) for both arms. 4 seeds 41501..4, 32 updates x 191 targets, train-only disjoint held panel rows (16 per seed), all complete raw UTF-8 argument bytes: 1820/1795/1938/1820. Step-32 raw masters, bits/byte. Reuse only pinned audited Fourier controls; replay 41501 exactly before fitting children; abort on any mismatch. One CPU worker under existing lock; 20 min/fit, no adaptive steps or seed replacement.",
+  "criterion": "No-reset minus reset. Pass only if all four paired deltas strictly negative; report equal-weight mean, every numerator and denominator. Otherwise no support for consistent benefit, not equivalence.",
+  "limits": "D32/T192 scratch early learning, train-fit 1K tokenizer, argument-enriched train panels. Not full width, long context, DSIR extra, system macro, packed training, auxiliary losses, EMA or production schedule, FA3 timing, or official BPB. Fixed previously used panels, not a fresh test. No dev/GPU/submission/queue change.",
+  "prereg_commit": "c442880baec8b998444565316f92611874984da9",
+  "verified_reset_replay": "Seed 41501 matched all original worker fields except elapsed time bit-for-bit. For every seed pinned immutable source, worker, stream, eval masks, config, init, optimizer, version, counts verified. No new fit selection.",
+  "new_fits": {
+    "reset_control_replay": 1,
+    "boundary_carry": 4
+  },
+  "primary_metric": "Equal-weight mean over 4 paired endpoint argument BPBs",
+  "mean_delta": -0.07073924613829996,
+  "wins": 4,
+  "gate": true,
+  "held_argument_utf8_bytes": 7373,
+  "held_argument_tokens": 3063,
+  "held_windows": 64,
+  "artifacts": {
+    "pairs_and_raw_bit_sums": "results.json",
+    "per_window_byte_denominators": "denominators.json",
+    "boundary_output_and_gradient_tests": "test_boundary.py / boundary_checks.json",
+    "isolated_source_change": "boundary.patch"
+  },
+  "conclusion": "Supports a consistent early-learning benefit in this fixed reduced proxy, not a causal decomposition of /447 or a production ranking. No GPU candidate or queue changes."
 }
