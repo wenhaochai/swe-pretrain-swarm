@@ -15,7 +15,13 @@ from nanotb.score import load_model, assistant_spans, tool_call_spans, tool_args
 p=argparse.ArgumentParser();p.add_argument('--code',type=Path,required=True);p.add_argument('--fit',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('arms',nargs='+',type=Path);p.add_argument('--fresh-middle',action='store_true');p.add_argument('--compare-context', type=int);p.add_argument('--repeat-loss',action='store_true');p.add_argument('--skip-middle-sha256', help='exclude the first 32 eligible middle-call repos after checking their panel digest');interaction=p.add_mutually_exclusive_group()
 interaction.add_argument('--head-width-interaction', action='store_true', help='four arms in order: wide aligned, wide independent, narrow aligned, narrow independent')
 interaction.add_argument('--group-width-interaction', action='store_true', help='four arms in order: D128 block 3, D128 block 6, D112 block 3, D112 block 6')
+interaction.add_argument('--uniform-final-readout', action='store_true', help='two arms: block 3, block 6; compare native versus uniform final depth readout')
 a=p.parse_args()
+if a.uniform_final_readout:
+    assert len(a.arms)==2
+    configs=[json.loads((arm/'config.json').read_text())['model'] for arm in a.arms]
+    assert [(m['hidden'],m['n_layers_per_attn_res_block']) for m in configs]==[(128,3),(128,6)]
+    a.arms=a.arms*2
 assert not (a.head_width_interaction or a.group_width_interaction) or len(a.arms)==4
 if a.group_width_interaction:
     configs=[json.loads((arm/'config.json').read_text())['model'] for arm in a.arms]
@@ -24,6 +30,13 @@ assert not a.skip_middle_sha256 or a.fresh_middle
 assert a.compare_context is None or 64 <= a.compare_context < 256
 assert len({hashlib.sha256((d/'custom_tok.json').read_bytes()).digest() for d in a.arms})==1
 models=[load_model(str(a.code),str(d),'cpu').eval() for d in a.arms]; n=len(models)
+if a.uniform_final_readout:
+    with torch.no_grad():
+        for native,uniform in zip(models[:2],models[2:]):
+            q=native.model.final_input_query
+            assert torch.equal(q,uniform.model.final_input_query) and q.count_nonzero()>0
+            uniform.model.final_input_query.zero_()
+            assert q.count_nonzero()>0 and uniform.model.final_input_query.count_nonzero()==0
 with gzip.open(a.fit/'train/sessions.jsonl.gz','rt') as f: excluded={json.loads(line)['repo_key'] for line in f}
 # Reserve the original first-short-argument panel: use different repos for the follow-up.
 with gzip.open('/data/train/sessions.jsonl.gz','rt') as f:
@@ -114,13 +127,19 @@ with torch.inference_mode(),gzip.open('/data/train/sessions.jsonl.gz','rt') as f
         if len(results)==32:break
 assert len(results)==32
 sizes=np.asarray([x[0] for x in results]);bits=np.asarray([x[1] for x in results]);rng=np.random.default_rng(45);reps=rng.integers(0,len(sizes),(10000,len(sizes)));bs=sizes.sum(1);bt=bits.sum(1);ratio=bt.sum(0)/bs.sum();delta=bt-bt[:,0:1];boots=delta[reps].sum(1)/bs[reps].sum(1)[:,None];o=dict(arms=[str(x) for x in a.arms],repos=len(results),arg_bytes=int(bs.sum()),slice_bytes=sizes.sum(0).tolist(),bpb=ratio.tolist(),first_last_bpb=(bits.sum(0)/sizes.sum(0)[:,None]).tolist(),delta_vs_first=(ratio-ratio[0]).tolist(),wins=(delta<0).sum(0).tolist(),paired_repo_bootstrap_95=np.quantile(boots,[.025,.975],axis=0).T.tolist())
-if a.head_width_interaction or a.group_width_interaction:
+effects=[]
+if a.uniform_final_readout:
+    native=bt[:,1]-bt[:,0]; uniform=bt[:,3]-bt[:,2]
+    effects=[('native_group_gap',native),('uniform_group_gap',uniform),('change_in_group_gap',uniform-native),
+             ('uniform_cost_block3',bt[:,2]-bt[:,0]),('uniform_cost_block6',bt[:,3]-bt[:,1])]
+    o['readouts']=['native','native','uniform','uniform']
+elif a.head_width_interaction or a.group_width_interaction:
     wide=bt[:,1]-bt[:,0]; narrow=bt[:,3]-bt[:,2]
     effects=([('head_wide',wide),('head_narrow',narrow),('head_narrow_minus_wide',narrow-wide)] if a.head_width_interaction else
              [('group_wide',wide),('group_narrow',narrow),('group_wide_minus_narrow',wide-narrow)])
-    for key,d in effects:
-        draws=d[reps].sum(1)/bs[reps].sum(1)
-        o[key]=dict(delta=float(d.sum()/bs.sum()), interval95=np.quantile(draws,[.025,.975]).tolist(), negative_repos=int((d<0).sum()))
+for key,d in effects:
+    draws=d[reps].sum(1)/bs[reps].sum(1)
+    o[key]=dict(delta=float(d.sum()/bs.sum()), interval95=np.quantile(draws,[.025,.975]).tolist(), negative_repos=int((d<0).sum()))
 if a.fresh_middle:o['middle_bpb']=o.pop('first_last_bpb')[0]
 if a.compare_context is not None:
     short=np.asarray(short_totals); cost=short-bt
