@@ -1,6 +1,6 @@
 {
   "submission_sha256": null,
   "dev_bpb": null,
-  "status": "cpu_training",
-  "notes": "Claim c3e135c, follow-up to 00cb6c0. Width 64, B2, T384; seeds 56/57 panel A, 58/59 B, 100 updates, four strict wins. No production submission. Model motivation: LayerScale, Touvron et al. (2021), cited on c3e135c. Verified live CPU updates. No old evaluation byte or token changes; exact argument upweights corrected in this study."
+  "status": "completed_cpu_only",
+  "notes": "Builds-on: sr-50/inkling12-subscale-only@c217c8289 vs sr-69/exp08-inkling-noloop-60m@d098e66c; CPU harness fae827c3c. Follow-up c3e135c to 00cb6c0; LayerScale motivation, Touvron et al. (2021). T384 gain met the four-win criterion: 4/4, mean gain minus parent -0.020596 exact argument BPB. No GPU submission or dev measurement."
 }

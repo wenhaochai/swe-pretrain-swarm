@@ -1,5 +1,5 @@
-Hypothesis: the 12-layer attention/FFN gain advantage persists with 384-token training and scoring windows; prior 96-token study 00cb6c0.
-Builds-on: sr-50/inkling12-subscale-only@c217c8289 versus sr-69/exp08-inkling-noloop-60m@d098e66c; CPU harness fae827c3c.
-Claim c3e135c: fixed seeds 56–59, 100 matched updates, two fresh train-only panels, four strict wins required.
-No GPU job for this branch; no dev, production archive, or parent branch changes.
-Recovery: seeds 56–57 complete; seed 58 interrupted before endpoint. Run resume.py on saved /tmp/sr50-ctx384-out windows; validate and publish all four via publish.py.
+Hypothesis tested: 12-layer one-pass attention/FFN gains at T384 (train and score), independent follow-up to 96-token study 00cb6c0.
+Result: T384 gain met the preregistered threshold: 4/4 strict wins, mean gain minus parent -0.020596 argument BPB.
+Seeds 56–59: -0.025109, -0.008358, -0.009556, -0.039360; 100 matched CPU steps each, 76,600 real tokens/arm, distinct processes.
+Context: 383 real tokens + BOS, no padding; median real pre-argument tokens train/A/B = 335/336/334. No GPU job, dev access, or archive change.
+Next: interpret as a reduced-width short-call proxy only; issue c3e135c, results.json, panel.json and short_audit.json. No pending CPU fits.
