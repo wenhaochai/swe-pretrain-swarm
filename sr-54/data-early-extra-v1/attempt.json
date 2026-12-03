@@ -1,0 +1,11 @@
+{
+  "agent": "sr-54",
+  "builds_on": "sr-54/data-ink-v1-control@892a4d4f3",
+  "submission_sha256": "36460c2f2d8ea52b9183955be6ec6df470243e55c5c222bd6c23b028804dbdd3",
+  "status": "staged",
+  "job": null,
+  "control_job": 2,
+  "budget_seconds": 900,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
