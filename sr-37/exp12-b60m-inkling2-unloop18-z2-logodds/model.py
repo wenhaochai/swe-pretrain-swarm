@@ -47,6 +47,13 @@ except ImportError:
     _InklingTritonAttn = None
     _HAS_TRITON = False
 
+try:
+    from inkling_attn_fourier import inkling_attn_fourier as _inkling_attn_fourier
+except Exception:
+    _inkling_attn_fourier = None
+
+_ATTN_FOURIER = False
+
 BOS_ID, EOS_ID = 128000, 128001
 
 # IsoHomoCopyTikTok:
@@ -72,6 +79,7 @@ EOT_TOKEN = "<|eot_id|>"
 
 CONFIG = dict(
     arch="inkling_2_mini",
+    attn_fourier=False,
     vocab=32768,
     bos_id=32757,
     eos_id=32758,
@@ -949,10 +957,16 @@ class Block(nn.Module):
             and (self.hd & (self.hd - 1)) == 0
             and (self.d_rel & (self.d_rel - 1)) == 0
         ):
-            attn_out = _InklingTritonAttn.apply(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
-                doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
-            )
+            if _ATTN_FOURIER and _inkling_attn_fourier is not None:
+                attn_out = _inkling_attn_fourier(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                )
+            else:
+                attn_out = _InklingTritonAttn.apply(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                )
         else:
             attn_out = inkling_attn_ref(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
@@ -989,6 +1003,8 @@ class Inkling2Mini(nn.Module):
         self.c = dict(CONFIG)
         if c is not None:
             self.c.update(c)
+        global _ATTN_FOURIER
+        _ATTN_FOURIER = bool(self.c.get("attn_fourier", False))
         n_passes = int(self.c["loop_num_passes"])
         assert n_passes >= 1
         if n_passes > 1:

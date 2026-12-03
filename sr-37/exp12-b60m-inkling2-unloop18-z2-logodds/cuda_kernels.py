@@ -338,6 +338,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         ws: DenseBF16CEWorkspace, g_head_sh, head_works_list, args_stats_out,
         conj_tgt=None, beta_conj: float = 0.0, compute_wgrad: bool = True,
         head_bias_bf16=None, head_bias_grad=None, ls_nonargs: float = 0.0,
+        args_only_hb_grad: bool = False,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
@@ -418,7 +419,14 @@ class FusedDenseBF16CE(torch.autograd.Function):
             torch.mm(buf_c, W_bf16, out=gh[i:i + m])
 
             if compute_wgrad and head_bias_grad is not None:
-                head_bias_grad.add_(buf_c.sum(dim=0, dtype=torch.float32))
+                if args_only_hb_grad:
+                    am_row = (a_mask[i:i + m] > 0).to(buf_c.dtype).unsqueeze(0)
+                    if ws.use_mm_fp32_out and buf_c.dtype != torch.float32:
+                        head_bias_grad.add_(torch.mm(am_row, buf_c, out_dtype=torch.float32).squeeze(0))
+                    else:
+                        head_bias_grad.add_(torch.mm(am_row, buf_c).squeeze(0).float())
+                else:
+                    head_bias_grad.add_(buf_c.sum(dim=0, dtype=torch.float32))
 
             if compute_wgrad:
                 if ws.use_mm_fp32_out and kern_info is not None:
@@ -482,13 +490,13 @@ class FusedDenseBF16CE(torch.autograd.Function):
                     if ac is not None:
                         ws.gW_fp32.index_add_(0, ct_safe, ac[:, None] * hc_f)
                     h_bar_acc = h_bar_acc + (we_c[:, None] * hc_f).sum(dim=0)
-                    if head_bias_grad is not None:
+                    if head_bias_grad is not None and not args_only_hb_grad:
                         head_bias_grad.scatter_add_(0, tc, ay)
                         if ac is not None:
                             head_bias_grad.scatter_add_(0, ct_safe, ac)
             if compute_wgrad:
                 ws.gW_fp32.sub_(h_bar_acc[None, :] / float(V))
-                if head_bias_grad is not None:
+                if head_bias_grad is not None and not args_only_hb_grad:
                     head_bias_grad.sub_(we.sum() / float(V))
 
         if compute_wgrad:
@@ -522,7 +530,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
             gh * go.to(gh.dtype),
             None, None, None, None, None, None, None,
             None, None, None, None, None, None, None,
-            None, None, None,
+            None, None, None, None,
         )
 
 

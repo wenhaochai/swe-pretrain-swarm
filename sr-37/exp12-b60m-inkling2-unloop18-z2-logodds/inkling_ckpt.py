@@ -67,6 +67,11 @@ def _pre(M, blk, hidden_states, normed_blocks, messages, meta):
 def _attn(M, blk, q, k, v, rel_states, sinks, meta):
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
     if M._HAS_TRITON and q.is_cuda:
+        if getattr(M, "_ATTN_FOURIER", False) and getattr(M, "_inkling_attn_fourier", None) is not None:
+            return M._inkling_attn_fourier(
+                q, k, v, rel_states, blk.rel_proj.weight, sinks,
+                doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
+            )
         return M._InklingTritonAttn.apply(
             q, k, v, rel_states, blk.rel_proj.weight, sinks,
             doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,

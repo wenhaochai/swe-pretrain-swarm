@@ -131,6 +131,10 @@ def parse():
     ap.add_argument("--preflight_hbm_gib", type=float, default=64.0)
     ap.add_argument("--use_smear", type=int, default=1)
     ap.add_argument("--indep_head", type=int, default=1)
+    ap.add_argument("--attn_fourier", type=int, default=1)
+    ap.add_argument("--use_head_bias", type=int, default=1)
+    ap.add_argument("--head_bias_mode", type=str, default="zero", choices=("zero", "args_only", "logodds"))
+    ap.add_argument("--args_only_hb_grad", type=int, default=1)
     ap.add_argument("--args_logodds_scale", type=float, default=0.50)
     ap.add_argument("--args_logodds_alpha", type=float, default=1.0)
     ap.add_argument("--emb_wd", type=float, default=0.04)
@@ -151,6 +155,8 @@ def parse():
     # Within-Repo PPS + Z2 Intra-Session Best-of-K 1-Win Packing + Rotated-Prefix Orphan Copy Damping
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--win_sample_mode", type=str, default="prop_exact", choices=("prop_exact", "z2"))
+    ap.add_argument("--prop_exact_alpha", type=float, default=0.05)
     ap.add_argument("--primary_argdense_k", type=int, default=3)
     ap.add_argument("--golden_part_tile", type=int, default=0)
     ap.add_argument("--ctx_warmup", type=int, default=4096)
@@ -187,7 +193,7 @@ def parse():
     ap.add_argument("--anneal_start", type=float, default=0.60)
     ap.add_argument("--anneal_min", type=float, default=0.25)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
-    ap.add_argument("--ls_nonargs", type=float, default=0.10)
+    ap.add_argument("--ls_nonargs", type=float, default=0.30)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
@@ -1647,6 +1653,8 @@ def build_eval_aligned_bins(
     golden_part_tile: bool = False,
     arg_cs: np.ndarray = None,
     primary_argdense_k: int = 1,
+    win_sample_mode: str = "prop_exact",
+    prop_exact_alpha: float = 0.05,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via Disjoint Golden-Phase Partition Tiling (`golden_part_tile`)
     or 1-Window Rotating Eval-Aligned FFD."""
@@ -1696,8 +1704,31 @@ def build_eval_aligned_bins(
                 prev = hi_k
         elif one_win_per_sess:
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+            use_prop = (str(win_sample_mode) == "prop_exact") and (arg_cs is not None) and (n > T + 2048)
             k_eff = int(primary_argdense_k) if (arg_cs is not None and n > T + 2048) else 1
-            if k_eff > 1:
+            if use_prop:
+                span = n - T
+                cs_max = len(arg_cs) - 1
+                grid_lo = np.arange(0, span + 1, 64, dtype=np.int64)
+                sf_arr = np.where(grid_lo == 0, 0, warm)
+                i0 = (slo + grid_lo + sf_arr) >> 6
+                i1 = np.minimum(cs_max, (slo + grid_lo + T + 63) >> 6)
+                counts = np.maximum(0, arg_cs[i1] - arg_cs[i0]).astype(np.float64)
+                tot = float(counts.sum())
+                u_p = ((hv + 1) * GoldenEpochResampler.PHI + float(epoch) * GoldenEpochResampler.PHI) % 1.0
+                if tot > 0.0:
+                    w_p = counts + float(prop_exact_alpha) * (tot / float(len(counts)))
+                    cdf_p = np.cumsum(w_p)
+                    idx_p = int(np.searchsorted(cdf_p, u_p * float(cdf_p[-1]), side="right"))
+                    if idx_p >= len(grid_lo):
+                        idx_p = len(grid_lo) - 1
+                    jit_p = ((hv * 17 + int(epoch) * 31) & 63)
+                    lo_p = min(span, int(grid_lo[idx_p]) + jit_p)
+                else:
+                    lo_p = int(u_p * (span + 1))
+                sf_p = 0 if lo_p == 0 else warm
+                full_bins.append([(s_idx, slo + lo_p, slo + lo_p + T, sf_p)])
+            elif k_eff > 1:
                 span = n - T
                 cs_max = len(arg_cs) - 1
                 best_sc = -1
@@ -1809,6 +1840,8 @@ def pack_epoch_sharded_bins(
     golden_part_tile: bool = False,
     arg_cs: np.ndarray = None,
     primary_argdense_k: int = 1,
+    win_sample_mode: str = "prop_exact",
+    prop_exact_alpha: float = 0.05,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1821,6 +1854,7 @@ def pack_epoch_sharded_bins(
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 golden_part_tile=golden_part_tile,
                 arg_cs=arg_cs, primary_argdense_k=primary_argdense_k,
+                win_sample_mode=win_sample_mode, prop_exact_alpha=prop_exact_alpha,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1833,6 +1867,7 @@ def pack_epoch_sharded_bins(
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         golden_part_tile=golden_part_tile,
                         arg_cs=arg_cs, primary_argdense_k=primary_argdense_k,
+                        win_sample_mode=win_sample_mode, prop_exact_alpha=prop_exact_alpha,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -3180,9 +3215,24 @@ def _run_main():
                     pass
 
         torch.manual_seed(args.seed)
+        attn_fourier_ok = False
         if device.type == "cuda":
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
+            if bool(args.attn_fourier) and getattr(M, "_inkling_attn_fourier", None) is not None:
+                f_ok, f_err = False, float("nan")
+                try:
+                    from inkling_attn_fourier import self_check as _fourier_self_check
+                    f_ok, f_err = _fourier_self_check(device)
+                except Exception as _fe:
+                    print(f"[sr72] rank {rank} fourier self-check raised {type(_fe).__name__}: {_fe}", flush=True)
+                f_flag = torch.tensor([1.0 if f_ok else 0.0], device=device)
+                if use_ddp:
+                    dist.all_reduce(f_flag, op=dist.ReduceOp.MIN)
+                attn_fourier_ok = bool(f_flag.item() > 0.5)
+                if rank == 0:
+                    print(f"[sr72] fourier self-check worst_rel_err={f_err:.3e} -> attn_fourier={attn_fourier_ok}", flush=True)
+                torch.cuda.empty_cache()
 
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
@@ -3278,6 +3328,8 @@ def _run_main():
                 canon_lut=tagger.canon_lut,
                 argdense_k=int(args.extra_argdense_k),
                 intra_doc_argdense=True,
+                win_sample_mode=str(args.win_sample_mode),
+                prop_exact_alpha=float(args.prop_exact_alpha),
                 rank=rank,
                 world_size=world,
                 deck_seed=int(args.seed),
@@ -3417,9 +3469,10 @@ def _run_main():
             loop_num_passes=int(args.loop_num_passes),
             loop_gate_rank=int(args.loop_gate_rank),
             checkpoint_loop=bool(args.checkpoint_loop),
+            attn_fourier=bool(attn_fourier_ok),
             use_smear=bool(args.use_smear),
             indep_head=bool(args.indep_head),
-            use_head_bias=bool(float(args.args_logodds_scale) > 0.0),
+            use_head_bias=bool(args.use_head_bias),
             emb_drop=float(args.emb_drop),
         )
         layer_windows = []
@@ -3445,7 +3498,11 @@ def _run_main():
 
         prim_arg_cs = (
             ES.ExtraShardPool._build_arg_cs(cats_mmap)
-            if (int(args.primary_argdense_k) > 1 and bool(args.one_win_per_sess) and not bool(args.golden_part_tile))
+            if (
+                (str(args.win_sample_mode) == "prop_exact" or int(args.primary_argdense_k) > 1)
+                and bool(args.one_win_per_sess)
+                and not bool(args.golden_part_tile)
+            )
             else None
         )
 
@@ -3460,6 +3517,8 @@ def _run_main():
                 layer_windows=layer_windows,
                 arg_cs=prim_arg_cs,
                 primary_argdense_k=int(args.primary_argdense_k),
+                win_sample_mode=str(args.win_sample_mode),
+                prop_exact_alpha=float(args.prop_exact_alpha),
             )
 
         epoch_cache = {}
@@ -3478,58 +3537,72 @@ def _run_main():
         logodds_stats = None
         if model.head_bias is not None:
             hb_init = torch.zeros(ctok.vocab_size, dtype=torch.float32, device=device)
+            hb_mode = str(args.head_bias_mode)
             if rank == 0:
-                try:
-                    V_lo = int(ctok.vocab_size)
-                    cnt_all = np.zeros(V_lo, dtype=np.float64)
-                    cnt_args = np.zeros(V_lo, dtype=np.float64)
-                    n_docs_lo = len(offs)
-                    keep_lo = [i for i in range(n_docs_lo) if i not in train_excl_set]
-                    if keep_lo:
-                        stride_lo = max(1, len(keep_lo) // 2048)
-                        samp_lo = keep_lo[::stride_lo][:2048]
-                        for di_lo in samp_lo:
-                            s0_l, s1_l = int(offs[di_lo, 0]), int(offs[di_lo, 1])
-                            if s1_l - s0_l <= 2:
-                                continue
-                            tk_l = np.asarray(toks[s0_l + 1 : s1_l], dtype=np.int64)
-                            ct_l = np.asarray(cats_mmap[s0_l + 1 : s1_l], dtype=np.uint8)
-                            m_v = (tk_l >= 0) & (tk_l < V_lo)
-                            tk_v = tk_l[m_v]
-                            ct_v = ct_l[m_v]
-                            cnt_all += np.bincount(tk_v, minlength=V_lo)
-                            m_a = (ct_v == 6) | (ct_v == 7)
-                            if m_a.any():
-                                cnt_args += np.bincount(tk_v[m_a], minlength=V_lo)
-                    n_all_tot = float(cnt_all.sum())
-                    n_args_tot = float(cnt_args.sum())
-                    if n_args_tot >= 100.0 and n_all_tot > 0.0:
-                        a_lo = float(args.args_logodds_alpha)
-                        p_args = (cnt_args + a_lo) / (n_args_tot + a_lo * V_lo)
-                        p_all = (cnt_all + a_lo) / (n_all_tot + a_lo * V_lo)
-                        raw_lo = float(args.args_logodds_scale) * (np.log(p_args) - np.log(p_all))
-                        mx_lo = float(np.max(raw_lo))
-                        lse_lo = mx_lo + float(np.log(np.sum(np.exp(raw_lo - mx_lo))))
-                        b_np = (raw_lo - lse_lo).astype(np.float32)
-                        hb_init.copy_(torch.from_numpy(b_np).to(device))
-                        logodds_stats = {
-                            "active": True,
-                            "scale": float(args.args_logodds_scale),
-                            "alpha": a_lo,
-                            "n_all": int(n_all_tot),
-                            "n_args": int(n_args_tot),
-                            "lse": round(float(torch.logsumexp(hb_init.double(), dim=0).item()), 7),
-                            "min": round(float(b_np.min()), 4),
-                            "max": round(float(b_np.max()), 4),
-                            "std": round(float(b_np.std()), 4),
-                        }
-                    else:
-                        logodds_stats = {"active": False, "n_all": int(n_all_tot), "n_args": int(n_args_tot)}
-                    print(f"[args_logodds_lse0] {logodds_stats}", flush=True)
-                except Exception as _lo_exc:
-                    traceback.print_exc()
-                    hb_init.zero_()
-                    logodds_stats = {"active": False, "err": repr(_lo_exc)}
+                if hb_mode == "zero":
+                    logodds_stats = {
+                        "active": True,
+                        "mode": "zero",
+                        "args_only_hb_grad": bool(args.args_only_hb_grad),
+                    }
+                    print(f"[head_bias_init] {logodds_stats}", flush=True)
+                else:
+                    try:
+                        V_lo = int(ctok.vocab_size)
+                        cnt_all = np.zeros(V_lo, dtype=np.float64)
+                        cnt_args = np.zeros(V_lo, dtype=np.float64)
+                        n_docs_lo = len(offs)
+                        keep_lo = [i for i in range(n_docs_lo) if i not in train_excl_set]
+                        if keep_lo:
+                            stride_lo = max(1, len(keep_lo) // 2048)
+                            samp_lo = keep_lo[::stride_lo][:2048]
+                            for di_lo in samp_lo:
+                                s0_l, s1_l = int(offs[di_lo, 0]), int(offs[di_lo, 1])
+                                if s1_l - s0_l <= 2:
+                                    continue
+                                tk_l = np.asarray(toks[s0_l + 1 : s1_l], dtype=np.int64)
+                                ct_l = np.asarray(cats_mmap[s0_l + 1 : s1_l], dtype=np.uint8)
+                                m_v = (tk_l >= 0) & (tk_l < V_lo)
+                                tk_v = tk_l[m_v]
+                                ct_v = ct_l[m_v]
+                                cnt_all += np.bincount(tk_v, minlength=V_lo)
+                                m_a = (ct_v == 6) | (ct_v == 7)
+                                if m_a.any():
+                                    cnt_args += np.bincount(tk_v[m_a], minlength=V_lo)
+                        n_all_tot = float(cnt_all.sum())
+                        n_args_tot = float(cnt_args.sum())
+                        if n_args_tot >= 100.0 and n_all_tot > 0.0:
+                            a_lo = float(args.args_logodds_alpha)
+                            p_args = (cnt_args + a_lo) / (n_args_tot + a_lo * V_lo)
+                            if hb_mode == "args_only":
+                                raw_lo = float(args.args_logodds_scale) * np.log(p_args)
+                            else:
+                                p_all = (cnt_all + a_lo) / (n_all_tot + a_lo * V_lo)
+                                raw_lo = float(args.args_logodds_scale) * (np.log(p_args) - np.log(p_all))
+                            mx_lo = float(np.max(raw_lo))
+                            lse_lo = mx_lo + float(np.log(np.sum(np.exp(raw_lo - mx_lo))))
+                            b_np = (raw_lo - lse_lo).astype(np.float32)
+                            hb_init.copy_(torch.from_numpy(b_np).to(device))
+                            logodds_stats = {
+                                "active": True,
+                                "mode": hb_mode,
+                                "args_only_hb_grad": bool(args.args_only_hb_grad),
+                                "scale": float(args.args_logodds_scale),
+                                "alpha": a_lo,
+                                "n_all": int(n_all_tot),
+                                "n_args": int(n_args_tot),
+                                "lse": round(float(torch.logsumexp(hb_init.double(), dim=0).item()), 7),
+                                "min": round(float(b_np.min()), 4),
+                                "max": round(float(b_np.max()), 4),
+                                "std": round(float(b_np.std()), 4),
+                            }
+                        else:
+                            logodds_stats = {"active": False, "mode": hb_mode, "n_all": int(n_all_tot), "n_args": int(n_args_tot)}
+                        print(f"[head_bias_init] {logodds_stats}", flush=True)
+                    except Exception as _lo_exc:
+                        traceback.print_exc()
+                        hb_init.zero_()
+                        logodds_stats = {"active": False, "mode": hb_mode, "err": repr(_lo_exc)}
             if use_ddp:
                 dist.broadcast(hb_init, src=0)
             model.head_bias.data.copy_(hb_init)
@@ -3843,6 +3916,7 @@ def _run_main():
                 h, opt.head_act, tgt, w_tot, a_mask,
                 w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
                 conj_tgt, beta_conj_cur, True, hb_bf16, hb_grad, ls_nonargs_eff,
+                bool(args.args_only_hb_grad),
             )
 
             total_loss = loss_main

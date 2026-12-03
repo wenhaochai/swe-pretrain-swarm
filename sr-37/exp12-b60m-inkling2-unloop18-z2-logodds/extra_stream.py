@@ -2198,6 +2198,8 @@ class ExtraShardPool:
         canon_lut: Optional[np.ndarray] = None,
         argdense_k: int = 1,
         intra_doc_argdense: bool = True,
+        win_sample_mode: str = "prop_exact",
+        prop_exact_alpha: float = 0.05,
         rank: int = 0,
         world_size: int = 1,
         deck_seed: Optional[int] = None,
@@ -2209,6 +2211,8 @@ class ExtraShardPool:
         self.canon_lut = np.asarray(canon_lut, dtype=np.int64) if canon_lut is not None else None
         self.argdense_k = max(1, int(argdense_k))
         self.intra_doc_argdense = bool(intra_doc_argdense)
+        self.win_sample_mode = str(win_sample_mode)
+        self.prop_exact_alpha = max(0.0, float(prop_exact_alpha))
         self.world_size = max(1, int(world_size))
         self.rank = int(rank) % self.world_size
         self._deck_seed = int(seed if deck_seed is None else deck_seed)
@@ -2262,6 +2266,28 @@ class ExtraShardPool:
         if i1 <= i0:
             return 0.0
         return float(cs[i1] - cs[i0]) / float(max(64, (i1 - i0) << 6))
+
+    def _sample_prop_lo(self, sh: dict, a: int, dlen: int, T: int, alpha: float) -> int:
+        """Exact `PropExact` window start sampling (`p(s) ~ n_args(s) + alpha * mean`) via block-64 `arg_cs`."""
+        span = dlen - T
+        if span <= 0:
+            return a
+        cs = sh["arg_cs"]
+        cs_max = len(cs) - 1
+        grid_lo = np.arange(0, span + 1, 64, dtype=np.int64)
+        i0 = (a + grid_lo) >> 6
+        i1 = np.minimum(cs_max, (a + grid_lo + T + 63) >> 6)
+        counts = np.maximum(0, cs[i1] - cs[i0]).astype(np.float64)
+        tot = float(counts.sum())
+        if tot <= 0.0:
+            return a + int(self._rng.integers(0, span + 1))
+        w = counts + float(alpha) * (tot / float(len(counts)))
+        cdf = np.cumsum(w)
+        idx = int(np.searchsorted(cdf, float(self._rng.random()) * float(cdf[-1]), side="right"))
+        if idx >= len(grid_lo):
+            idx = len(grid_lo) - 1
+        jit = int(self._rng.integers(0, 64))
+        return a + min(span, int(grid_lo[idx]) + jit)
 
     def mount_shards(self, meta_list: Sequence[dict]) -> int:
         added = 0
@@ -2468,7 +2494,9 @@ class ExtraShardPool:
                             ids, cats, elig, pos, sh, a, b, 0, orphan_damp, orphan_prefix, off, clut
                         )
                     elif pos == 0:
-                        if eff_k > 1 and dlen >= T + 2048:
+                        if self.win_sample_mode == "prop_exact" and dlen >= T + 2048:
+                            lo = self._sample_prop_lo(sh, a, dlen, T, self.prop_exact_alpha)
+                        elif eff_k > 1 and dlen >= T + 2048:
                             best_lo = a
                             best_dens = -1.0
                             slack = dlen - T + 1
