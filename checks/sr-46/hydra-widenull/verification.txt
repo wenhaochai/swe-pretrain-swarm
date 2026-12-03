@@ -1,0 +1,19 @@
+Baseline README is the known pre-results version; the published README adds a postscript.
+Authenticated all 83 non-README widefit files: commit e2f5b4b96d093d39266ddc78184ed93d8d139644, subtree 258bf48a6852ee857211bfa81120b788f5392a6c.
+Baseline schedules, counts, scores and 64 ordered shards validated; candidate source delta and plan exact.
+Zero-valued source projection, post-clip gradient audit: {'seed': 46211, 'lr': 0.0, 'steps': 256, 'nonzero_grads': 256, 'max_postclip_grad': 0.44831786554806746, 'nonzero_weights': 0, 'source': 'source'}
+Zero-valued source projection, post-clip gradient audit: {'seed': 46212, 'lr': 0.0, 'steps': 256, 'nonzero_grads': 256, 'max_postclip_grad': 0.4474842232641179, 'nonzero_weights': 0, 'source': 'source'}
+Widenull records verified, including exact initialization parity, zero dev events, exposure and projection audit.
+Age 256. Delta = widenull minus widefit (negative favors widenull). 95% paired repository percentile CI, 10,000 common draws, RNG 46246, seeds fixed.
+PRIMARY whole-session argument BPB | pooled | widefit 3.42632159 widenull 3.43342403 delta +0.00710244 | W/T/L 0/0/32 | CI [+0.00651055, +0.00775760]
+whole-session argument BPB | 46211 | widefit 3.42724179 widenull 3.43659878 delta +0.00935698 | W/T/L 0/0/32 | CI [+0.00841453, +0.01056575]
+whole-session argument BPB | 46212 | widefit 3.42540138 widenull 3.43024928 delta +0.00484791 | W/T/L 2/0/30 | CI [+0.00384297, +0.00592266]
+whole-session other BPT | pooled | widefit 7.54040684 widenull 7.56329632 delta +0.02288947 | W/T/L 0/0/32 | CI [+0.02140647, +0.02438939]
+whole-session other BPT | 46211 | widefit 7.52566576 widenull 7.55407341 delta +0.02840765 | W/T/L 0/0/32 | CI [+0.02625791, +0.03056042]
+whole-session other BPT | 46212 | widefit 7.55514793 widenull 7.57251922 delta +0.01737129 | W/T/L 0/0/32 | CI [+0.01613563, +0.01873816]
+same-session crop argument BPB | pooled | widefit 2.46872152 widenull 2.47890977 delta +0.01018825 | W/T/L 0/0/32 | CI [+0.00874851, +0.01165577]
+same-session crop argument BPB | 46211 | widefit 2.42649411 widenull 2.44162448 delta +0.01513037 | W/T/L 0/0/32 | CI [+0.01287840, +0.01748493]
+same-session crop argument BPB | 46212 | widefit 2.51094892 widenull 2.51619506 delta +0.00524613 | W/T/L 7/0/25 | CI [+0.00308416, +0.00742628]
+same-session crop other BPT | pooled | widefit 6.71124465 widenull 6.75072119 delta +0.03947654 | W/T/L 1/0/31 | CI [+0.03519791, +0.04316414]
+same-session crop other BPT | 46211 | widefit 6.99211265 widenull 7.03493185 delta +0.04281919 | W/T/L 0/0/32 | CI [+0.03897862, +0.04624557]
+same-session crop other BPT | 46212 | widefit 6.43037665 widenull 6.46651053 delta +0.03613388 | W/T/L 1/0/31 | CI [+0.03073842, +0.04091460]
