@@ -1,0 +1,60 @@
+{
+  "default": {
+    "a": 2,
+    "b1": 4,
+    "b3": 2,
+    "b4": 4
+  },
+  "fitted": {
+    "a": 4,
+    "b1": 4,
+    "b3": 1,
+    "b4": 1
+  },
+  "panels": [
+    {
+      "default_tv": 0.28007484670029337,
+      "fit_tv": 0.2408782555259506,
+      "delta_tv": -0.039196591174342765
+    },
+    {
+      "default_tv": 0.30448386671455474,
+      "fit_tv": 0.2813531804686455,
+      "delta_tv": -0.02313068624590925
+    },
+    {
+      "default_tv": 0.2856745743823104,
+      "fit_tv": 0.2462850160432821,
+      "delta_tv": -0.039389558339028324
+    }
+  ],
+  "eligible_docs": {
+    "a": [
+      256,
+      256,
+      256
+    ],
+    "b1": [
+      153,
+      140,
+      143
+    ],
+    "b3": [
+      81,
+      87,
+      93
+    ],
+    "b4": [
+      163,
+      145,
+      143
+    ],
+    "native_eligible": [
+      156,
+      137,
+      140
+    ]
+  },
+  "both_held_improved": true,
+  "scope": "First block fit only. Held blocks disjoint file rows, not independent repositories. Ideal weighted document draws, not delivered windows, BPB or GPU evidence."
+}
