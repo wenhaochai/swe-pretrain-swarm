@@ -23,8 +23,8 @@ def _taps(dyn_w, static_w3, N, C, KV):
 def dyn_sconv_fwd(x: torch.Tensor, dyn_w: torch.Tensor, static_w3: torch.Tensor, same1: torch.Tensor,
                   same2: torch.Tensor, same3: torch.Tensor, num_heads: int) -> torch.Tensor:
     N, C = x.shape
-    xf = x.float()
-    w = _taps(dyn_w, static_w3, N, C, num_heads)
+    xf = x.float().contiguous()
+    w = _taps(dyn_w, static_w3.contiguous(), N, C, num_heads)
     y = xf * w[0]
     if N > 1:
         y = y + F.pad(xf[:-1] * same1, (0, 0, 1, 0)) * w[1]
@@ -45,9 +45,9 @@ def dyn_sconv_bwd(gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, static
                   same2: torch.Tensor, same3: torch.Tensor,
                   num_heads: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     N, C = x.shape
-    xf = x.float()
-    g = gy.float() * (1.0 / 3.0)
-    w = _taps(dyn_w, static_w3, N, C, num_heads)
+    xf = x.float().contiguous()
+    g = (gy.float() * (1.0 / 3.0)).contiguous()
+    w = _taps(dyn_w, static_w3.contiguous(), N, C, num_heads)
     dx = g + g * w[0]
     dw = torch.empty(4, N, C, dtype=torch.float32, device=x.device)   # d(loss)/d(tap weight) per token
     torch.mul(g, xf, out=dw[0])
@@ -59,7 +59,7 @@ def dyn_sconv_bwd(gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, static
         else:
             dw[lag] = 0
     d_dyn = dw.view(4, N, num_heads, C // num_heads).sum(-1).permute(1, 2, 0).reshape(dyn_w.shape)
-    d_st = dw.sum(1).view(static_w3.shape).to(static_w3.dtype)
+    d_st = dw.sum(1).reshape(static_w3.shape).to(static_w3.dtype)
     return dx.to(x.dtype).contiguous(), d_dyn.to(dyn_w.dtype).contiguous(), d_st.contiguous()
 
 
@@ -67,8 +67,8 @@ def dyn_sconv_bwd(gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, static
 def _(gy, x, dyn_w, static_w3, same1, same2, same3, num_heads):
     return (
         torch.empty((x.shape[0], x.shape[1]), dtype=x.dtype, device=x.device),
-        torch.empty_like(dyn_w).contiguous(),
-        torch.empty_like(static_w3).contiguous(),
+        torch.empty(dyn_w.shape, dtype=dyn_w.dtype, device=dyn_w.device),
+        torch.empty(static_w3.shape, dtype=static_w3.dtype, device=static_w3.device),
     )
 
 

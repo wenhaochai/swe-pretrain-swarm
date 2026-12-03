@@ -1,7 +1,8 @@
 """Unified Pure-Static Group B Trainer (`sr-32/exp08`):
   - Single-Member `[B][60m]` 1-Pass `Inkling 2 Mini` (`18L x 1024D x 3072M`, `loop_num_passes=1`, `5:1` sliding-1024:full-32K,
     K/V causal short-conv, input-conditioned relative-lag bias, `6`-block `BlockAttnRes`, `SublayerScale(2.0, 0.5)`)
-  - Cross-Family `[B][6h]` `K=3` Ensemble (`1-Pass Inkling 2 Mini` + `Deep-24L MHGAU` + `Wide-16L 1280D MHGAU`)
+  - Cross-Family `[B][6h]` `K=3` Inkling-Majority Ensemble (`1-Pass 18L Inkling 2 Mini` + `1-Pass 16L Inkling 2 Mini` +
+    `Deep-24L MHGAU`, `70%` Inkling + `<eos>`-isolated `BoundaryMSAR12` + Full-Corpus `mpt=8.0` `ArgsOnly-LSE0`)
     with In-Clock Unseen-Repo OOS Simplex + Hybrid Geometric/Mixture Log-Pool Calibration (`w*, beta_geo*, inv_tau*`)
   - Full §1.2-Compliant Group B Stack: Unified Primary/Extra `SystemBodyMacro` + `IsoHomoCopyTikTok` (`V=32,768`) +
     Dynamic Schema-Importance Resampled Extra Streaming (`DSIR-Extra`, `dsir_uniform`) + `DualSurface` + `RowEq-AdamH` +
@@ -10,12 +11,15 @@
 import os
 import gc
 
-# Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+# Compliance Fix #5: Force per-process + per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton`
+# (overrides any container-inherited shared TORCHINDUCTOR_CACHE_DIR to prevent `nanotb/394` CxxBuild PermissionError)
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
+for _jit_sub in ("triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_jit_root}/{_jit_sub}", exist_ok=True)
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -109,6 +113,7 @@ def parse():
     ap.add_argument("--sconv_kernel_size", type=int, default=4)
     ap.add_argument("--attn_sublayer_scale", type=float, default=2.0)
     ap.add_argument("--mlp_sublayer_scale", type=float, default=0.5)
+    ap.add_argument("--use_boundary_msar", type=int, default=1)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
     ap.add_argument("--num_members", type=int, default=3)
     ap.add_argument("--member_specs", type=str, default="inkling18_1024,inkling16_1024,deep24_mhgau")
@@ -236,6 +241,7 @@ def parse():
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--z_loss", type=float, default=2e-4)
     ap.add_argument("--args_prior_alpha", type=float, default=0.75)
+    ap.add_argument("--args_prior_mpt", type=float, default=8.0)
     ap.add_argument("--args_prior_smooth", type=float, default=64.0)
     ap.add_argument("--ema_enable", type=int, default=1)
     ap.add_argument("--ema_start", type=float, default=0.85)
@@ -4398,9 +4404,9 @@ def _run_main():
 
         # 4b. Async Background `DSIR-Extra` Discovery + Reservoir Sampling + Tokenization (`0.00s` GPU wait!)
         extra_root = (
-            os.path.join(args.data, "extra")
-            if os.path.isfile(os.path.join(args.data, "tokens.bin"))
-            else os.path.join(args.data, "train", "extra")
+            os.path.join(args.data, "train", "extra")
+            if os.path.isdir(os.path.join(args.data, "train"))
+            else os.path.join(args.data, "extra")
         )
         extra_out_dir = os.path.join(retok_tmp_dir, "dsir_extra")
         extra_ready_path = os.path.join(extra_out_dir, "extra_ready.json")
@@ -4783,6 +4789,7 @@ def _run_main():
                     checkpoint_loop=bool(args.checkpoint_loop),
                     attn_sublayer_scale=float(args.attn_sublayer_scale),
                     mlp_sublayer_scale=float(args.mlp_sublayer_scale),
+                    use_boundary_msar=bool(args.use_boundary_msar),
                 )
                 model = M.Inkling2Mini(mcfg).to(device)
                 model.reset_parameters(m_seed)
@@ -5382,36 +5389,42 @@ def _run_main():
                     if shared_args_prior_buf is None:
                         t_pr0 = time.perf_counter()
                         V_pr = int(ctok.vocab_size)
+                        eos_pr = int(ctok.eos_id)
                         cnt_loc = np.zeros(V_pr, dtype=np.int64)
                         n_docs_tot = len(offs)
                         tr_docs_pr = [d_p for d_p in range(n_docs_tot) if d_p not in train_excl_set]
-                        max_pr_docs = min(len(tr_docs_pr), 4096 if device.type == "cuda" else 128)
+                        max_pr_docs = len(tr_docs_pr) if device.type == "cuda" else min(len(tr_docs_pr), 256)
                         if max_pr_docs > 0:
                             stride_pr = max(1, len(tr_docs_pr) // max_pr_docs)
-                            sub_pr = tr_docs_pr[::stride_pr][:max_pr_docs]
+                            sub_pr = tr_docs_pr if stride_pr == 1 else tr_docs_pr[::stride_pr][:max_pr_docs]
                             for d_p in sub_pr[rank::world]:
                                 sp_lo, sp_hi = int(offs[d_p, 0]), int(offs[d_p, 1])
                                 if sp_hi <= sp_lo:
                                     continue
                                 c_sp = cats_mmap[sp_lo:sp_hi]
-                                m_sp = (c_sp == 6) | (c_sp == 7)
+                                m_sp = (
+                                    (c_sp == 6) | (c_sp == 7) | (c_sp == 9) | (c_sp == 11) | (c_sp == 12)
+                                )
                                 if np.any(m_sp):
-                                    cnt_loc += np.bincount(
-                                        np.asarray(toks[sp_lo:sp_hi][m_sp], dtype=np.int64), minlength=V_pr
-                                    )[:V_pr]
+                                    t_sp = np.asarray(toks[sp_lo:sp_hi][m_sp], dtype=np.int64)
+                                    if eos_pr >= 0:
+                                        t_sp = t_sp[t_sp != eos_pr]
+                                    if len(t_sp) > 0:
+                                        cnt_loc += np.bincount(t_sp, minlength=V_pr)[:V_pr]
                         cnt_t = torch.from_numpy(cnt_loc).to(device=device, dtype=torch.float64)
                         if use_ddp and world > 1:
                             dist.all_reduce(cnt_t, op=dist.ReduceOp.SUM)
                         tot_pr = float(cnt_t.sum().item())
                         if tot_pr > 0.0:
-                            sm_pr = max(1.0, float(args.args_prior_smooth))
+                            mpt_pr = max(0.5, float(args.args_prior_mpt))
                             al_pr = float(args.args_prior_alpha)
-                            log_p = al_pr * torch.log((cnt_t + sm_pr) / (tot_pr + sm_pr * V_pr))
+                            sc_pr = cnt_t * (mpt_pr * float(V_pr) / tot_pr)
+                            log_p = al_pr * torch.log(sc_pr + 1.0)
                             log_p = (log_p - torch.logsumexp(log_p, dim=0)).to(dtype=torch.float32)
                             shared_args_prior_buf = log_p
                             if rank == 0:
                                 print(
-                                    f"[args_lse0_prior] alpha={al_pr:.2f} smooth={sm_pr:.1f} "
+                                    f"[args_lse0_prior] alpha={al_pr:.2f} mpt={mpt_pr:.1f} docs={max_pr_docs:,} "
                                     f"args_toks={int(tot_pr):,} min={float(log_p.min()):.2f} "
                                     f"max={float(log_p.max()):.2f} dt={time.perf_counter()-t_pr0:.3f}s",
                                     flush=True,

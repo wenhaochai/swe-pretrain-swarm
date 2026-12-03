@@ -16,6 +16,14 @@ import os
 import re
 import sys
 
+_score_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_score_jit_root = f"/tmp/nanotb_score_jit_{os.getuid()}_p{os.getpid()}_r{_score_rank_env}"
+for _score_sub in ("triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_score_jit_root}/{_score_sub}", exist_ok=True)
+os.environ["TRITON_CACHE_DIR"] = f"{_score_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_score_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_score_jit_root}/torch_ext"
+
 import numpy as np
 import torch
 import torch.nn as nn

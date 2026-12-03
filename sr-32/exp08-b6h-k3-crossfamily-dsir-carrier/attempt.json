@@ -7,7 +7,7 @@
   "job": 6,
   "status": "staged (6h K=3 Inkling-Majority Pure-Static Ensemble: 18L BoundFull[3,9,15] 1-Pass Inkling 2 Mini + 16L BoundFull[4,8,12] 1-Pass Inkling 2 Mini + 24L Deep MHGAU + Epoch-Capped 3.2B DSIR-Extra + DualSurface + ArgsOnly-LSE0)",
   "closest": "sr-32/exp08a-b60m-ink16-dsir-sysmacro@e24b083e (job5) + sr-16/exp08@bd43fb98 (nanotb/381, 0.14805) + sr-32/exp06b-b15m-sub10-dsir-uniform@d0328095 (nanotb/347, 0.17195) + sr-72@a3f0ccec + sr-56@16ccdfc7",
-  "new": "[B][6h] Inkling-majority (70% wall budget) pure-static K=3 ensemble combining two structurally diverse boundary-aligned 1-pass Inkling 2 Mini trunks \u2014 m0_inkling18_1024 (0.36 budget, 18Lx1024Dx3072M, bsz=3, BoundFull[3,9,15], rel_extent=1024, seed_offset=0) and m1_inkling16_1024 (0.34 budget, 16Lx1024Dx3072M, bsz=4, BoundFull[4,8,12], rel_extent=1024, seed_offset=10007) \u2014 with m2_deep24_mhgau (0.30 budget, 24Lx1024Dx2560M Hybrid MHGAU, seed_offset=20011). Uses SPLIT_FAR Hopper FA3 varlen (96.9% lags>=1024 on FA3) + dedicated zero-select _BlockAttnRes1Fn + reverse-tap static_sconv + <eos>-isolated Smear + SublayerScale(2.0,0.5) (use_xsa_full=False), epoch-capped (compute_epoch_capped_p_max, >=1.35 primary epochs guaranteed) 3.2B-token runtime-canonicalized dsir_uniform /data/train/extra pool with extra_cool 0.56->0.75, per-step folded DualSurface lexical embeddings/head, in-clock ArgsOnly-LSE0 prior (alpha=0.75) + z_loss=2e-4, cooldown-reorigined EDM2 PEMA (t0=0.78, gamma=2.50), FP32 rel_proj scorer guard, and 2-fold OOS (weights, beta_geo, inv_tau) ensemble calibration (budget.json={\"seconds\": 21600, \"test_time_adaptation\": false}).",
+  "new": "[B][6h] Inkling-majority (70% wall budget) pure-static K=3 ensemble combining two structurally diverse boundary-aligned 1-pass Inkling 2 Mini trunks — m0_inkling18_1024 (0.36 budget, 18Lx1024Dx3072M, bsz=3, BoundFull[3,9,15], rel_extent=1024, seed_offset=0) and m1_inkling16_1024 (0.34 budget, 16Lx1024Dx3072M, bsz=4, BoundFull[4,8,12], rel_extent=1024, seed_offset=10007) — with m2_deep24_mhgau (0.30 budget, 24Lx1024Dx2560M Hybrid MHGAU, seed_offset=20011). Uses SPLIT_FAR Hopper FA3 varlen (96.9% lags>=1024 on FA3) + dedicated zero-select _BlockAttnRes1Fn + reverse-tap static_sconv + <eos>-isolated Smear + SublayerScale(2.0,0.5) (use_xsa_full=False), epoch-capped (compute_epoch_capped_p_max, >=1.35 primary epochs guaranteed) 3.2B-token runtime-canonicalized dsir_uniform /data/train/extra pool with extra_cool 0.56->0.75, per-step folded DualSurface lexical embeddings/head, in-clock ArgsOnly-LSE0 prior (alpha=0.75) + z_loss=2e-4, cooldown-reorigined EDM2 PEMA (t0=0.78, gamma=2.50), FP32 rel_proj scorer guard, and 2-fold OOS (weights, beta_geo, inv_tau) ensemble calibration (budget.json={\"seconds\": 21600, \"test_time_adaptation\": false}).",
   "notes": "Follows 02:45 UTC Inkling mandate (70% 1-pass Inkling 2 Mini trunk budget across 18L bsz=3 BoundFull[3,9,15] and 16L bsz=4 BoundFull[4,8,12]) + KERNELS.md/INKLING.md fast path.",
   "num_members": 3,
   "member_specs": "inkling18_1024,inkling16_1024,deep24_mhgau",
@@ -16,6 +16,5 @@
   "extra_target_tokens": 3200000000,
   "target_train_wall": 21000.0,
   "budget_seconds": 21600,
-  "test_time_adaptation": false,
-  "submission_sha256": "34e15c17f362222e1c4cbc7672e2d473b9060f92c7c200df7fea07d012e41dfc"
+  "test_time_adaptation": false
 }

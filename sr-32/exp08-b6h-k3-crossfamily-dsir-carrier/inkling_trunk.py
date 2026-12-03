@@ -29,6 +29,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import lexical as LEX
+from inkling_msar12 import unit_msar_12tap
 from inkling_sconv import dynamic_sconv
 from inkling_static_sconv import static_sconv
 from inkling_attnres import (
@@ -94,6 +95,8 @@ INKLING_CONFIG = dict(
     emb_drop=0.0,
     use_smear=True,
     use_x0_mlp=False,
+    use_boundary_msar=True,
+    msar_bstride=0,
 )
 
 
@@ -478,7 +481,18 @@ class InklingBlock(nn.Module):
         self.use_xsa = bool(c.get("use_xsa_full", False)) and (not self.is_sliding)
         self.is_loop_layer = (c["loop_start"] <= layer_idx < c["loop_end"])
         self.has_msg_gates = bool(self.is_loop_layer and int(c.get("loop_num_passes", 1)) > 1)
-        self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
+        b_sz = int(c["n_layers_per_attn_res_block"])
+        self.is_block_boundary = (layer_idx % b_sz == 0)
+        n_boundaries = (int(c["layers"]) + b_sz - 1) // b_sz
+        msar_bstride = int(c.get("msar_bstride", 0)) or max(1, (n_boundaries + 3) // 4)
+        use_msar = bool(c.get("use_boundary_msar", True)) and self.is_block_boundary and ((layer_idx // b_sz) % msar_bstride == 0)
+        if use_msar:
+            w_msar = torch.zeros((12, 1, D), dtype=torch.float32)
+            for r in range(1, 12):
+                w_msar[r].fill_(0.5 ** r)
+            self.msar_w12 = nn.Parameter(w_msar)
+        else:
+            self.register_parameter("msar_w12", None)
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
@@ -664,10 +678,21 @@ def _ckpt_post(blk: InklingBlock, attn_out, q_in, hidden_states: torch.Tensor, n
             if use_triton_ar
             else unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
         )
-        mlp_blocks = [*normed_blocks, normed_br]
+        if blk.msar_w12 is not None:
+            u_msar = unit_msar_12tap(normed_br, blk.msar_w12, doc_start, doc_end)
+            normed_br_msar = (
+                _triton_unweighted_rms_norm_bf16(u_msar, blk.eps, out_dtype=dtype)
+                if use_triton_ar
+                else unweighted_rms_norm_f32(u_msar, blk.eps).to(dtype)
+            )
+            mlp_blocks = [*normed_blocks, normed_br, normed_br_msar]
+        else:
+            normed_br_msar = None
+            mlp_blocks = [*normed_blocks, normed_br]
         residual = a_f32
     else:
         normed_br = None
+        normed_br_msar = None
         mlp_blocks = normed_blocks
         residual = block_residual.float() + a_f32
 
@@ -700,7 +725,7 @@ def _ckpt_post(blk: InklingBlock, attn_out, q_in, hidden_states: torch.Tensor, n
             blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps,
             blk.mlp_sub_scale,
         )
-    return (residual + m_f32).to(dtype), normed_br
+    return (residual + m_f32).to(dtype), normed_br, normed_br_msar
 
 
 def split_block(blk: InklingBlock, hidden_states: torch.Tensor, normed_blocks: list, messages, meta):
@@ -882,6 +907,10 @@ class Inkling2Mini(nn.Module):
             blk.mlp_res_query.zero_()
             if blk.x0_mlp_gate is not None:
                 blk.x0_mlp_gate.zero_()
+            if blk.msar_w12 is not None:
+                blk.msar_w12.zero_()
+                for r in range(1, 12):
+                    blk.msar_w12[r].fill_(0.5 ** r)
             if blk.is_sliding:
                 blk.input_layernorm.fill_(1.0)
                 blk.k_sconv.copy_(tn(blk.k_sconv.shape) * sconv_std)
@@ -973,9 +1002,9 @@ class Inkling2Mini(nn.Module):
         )
 
         for blk in self.layers[:loop_start]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            new_h, nbr, nbr_msar = blk(hidden_states, normed_blocks, None, meta)
             if nbr is not None:
-                normed_blocks = [*normed_blocks, nbr]
+                normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
             hidden_states = new_h
 
         pre_loop_hidden = hidden_states
@@ -984,16 +1013,17 @@ class Inkling2Mini(nn.Module):
 
         for blk in self.layers[loop_start:loop_end]:
             if use_ckpt:
-                new_h, nbr = split_block(blk, hidden_states, normed_blocks, None, meta)
+                new_h, nbr, nbr_msar = split_block(blk, hidden_states, normed_blocks, None, meta)
             else:
-                new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+                new_h, nbr, nbr_msar = blk(hidden_states, normed_blocks, None, meta)
             if nbr is not None:
-                normed_blocks = [*normed_blocks, nbr]
+                normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
             hidden_states = new_h
 
         if n_passes > 1 and self.message_queries is not None:
+            skip_k = 2 if (self.layers[loop_start].msar_w12 is not None) else 1
             for _ in range(1, n_passes):
-                prev_blocks = normed_blocks[num_pre_loop_blocks + 1:]
+                prev_blocks = normed_blocks[num_pre_loop_blocks + skip_k:]
                 prev_hidden = hidden_states
                 hidden_states = pre_loop_hidden
                 normed_blocks = list(pre_loop_blocks)
@@ -1005,17 +1035,17 @@ class Inkling2Mini(nn.Module):
                 for li, blk in enumerate(self.layers[loop_start:loop_end]):
                     msgs_i = all_msgs[li].unbind(0)
                     if use_ckpt:
-                        new_h, nbr = split_block(blk, hidden_states, normed_blocks, msgs_i, meta)
+                        new_h, nbr, nbr_msar = split_block(blk, hidden_states, normed_blocks, msgs_i, meta)
                     else:
-                        new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta)
+                        new_h, nbr, nbr_msar = blk(hidden_states, normed_blocks, msgs_i, meta)
                     if nbr is not None:
-                        normed_blocks = [*normed_blocks, nbr]
+                        normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
                     hidden_states = new_h
 
         for blk in self.layers[loop_end:]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            new_h, nbr, nbr_msar = blk(hidden_states, normed_blocks, None, meta)
             if nbr is not None:
-                normed_blocks = [*normed_blocks, nbr]
+                normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
             hidden_states = new_h
 
         out_dt = torch.bfloat16 if (hidden_states.is_cuda or os.environ.get("NANOTB_CPU_BF16_TEST") == "1") else torch.float32
