@@ -1,5 +1,5 @@
-Rank-5 replication of fcaa3d69b7 with reversed order two/native/native/two; all other schedule and fixed primary fallback settings unchanged. 64 cold requests per trial at 150 ms deadlines.
-Hits 37/41/44/41. Pooled over 128 requests per arm: native 85 hits vs two-pack 78. Two-pack extra valid slots/hit +4.25%, arguments/hit +5.44%, yet extra-only arguments delivered fell 347266→336003.
-Including request-indexed primary fallbacks: combined arguments/request 3520.99→3553.44 (+0.92% vs rank-2 +7.54% previously); individual trial totals 226792/223395/227292/228048. Highest p95 lateness 95 ms; maxima 99-103 ms.
-Density replicated, not the magnitude of combined exposure gain or preservation of availability. Single-rank proxies, scheduling noise, fixed non-epoch fallback and no training or quality score; don't pool ranks as independent model runs.
-Keep two-pack off GPU queue. Next eligible run remains own unchanged v2 900 s control; byte-join is the separate matched candidate.
+Read-only accounting on the eight published paced trials. Per rank/arm pool two 64-request trials, split combined counts by source; exact rational midpoint decomposition by extra density, fallback density and hit-count shift, for all/synth/copy.
+Rank 5: net +4153 valid argument targets = +18113 extra density -1321 fallback density -12640 hit shift (components rounded). Net by role: -701 synth, +4854 copy. Extras alone -11263, seven more misses; with a common fallback density f, delta=-11263+7f, break-even 1609 args/miss.
+Rank 2: net +37783 (+4507 synth, +33276 copy). Extras alone +30526 with one additional miss, so no nonnegative common fallback density flips that conditional sign.
+Common fallback density is a counterfactual holding observed hits/extra contents fixed, not the two observed request-indexed fallback samples. Accounting identity, not independent evidence, causal attribution, real trainer coverage or BPB.
+Do not promote two-pack on these results. Next eligible judge run remains own unchanged 900 s v2 control, with byte-join alone the matched candidate.

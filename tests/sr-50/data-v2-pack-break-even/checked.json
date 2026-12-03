@@ -1,0 +1,84 @@
+{
+  "2": {
+    "all": {
+      "delta": 37783,
+      "extra_density": 34875.43354101765,
+      "fallback_density": 4712.754761904762,
+      "hit_shift": -1805.188302922415,
+      "extra_total_delta": 30526,
+      "additional_misses": 1,
+      "common_fallback_break_even": -30526.0,
+      "observed_fallback_per_miss": [
+        2429.3,
+        2659.190476190476
+      ]
+    },
+    "synth": {
+      "delta": 4507,
+      "extra_density": 4343.014884042921,
+      "fallback_density": 293.93095238095236,
+      "hit_shift": -129.9458364238738,
+      "extra_total_delta": 3774,
+      "additional_misses": 1,
+      "common_fallback_break_even": -3774.0,
+      "observed_fallback_per_miss": [
+        431.9,
+        446.23809523809524
+      ]
+    },
+    "copy": {
+      "delta": 33276,
+      "extra_density": 30532.418656974733,
+      "fallback_density": 4418.823809523809,
+      "hit_shift": -1675.2424664985413,
+      "extra_total_delta": 26752,
+      "additional_misses": 1,
+      "common_fallback_break_even": -26752.0,
+      "observed_fallback_per_miss": [
+        1997.4,
+        2212.9523809523807
+      ]
+    }
+  },
+  "5": {
+    "all": {
+      "delta": 4153,
+      "extra_density": 18113.24592760181,
+      "fallback_density": -1320.5783720930233,
+      "hit_shift": -12639.667555508786,
+      "extra_total_delta": -11263,
+      "additional_misses": 7,
+      "common_fallback_break_even": 1609.0,
+      "observed_fallback_per_miss": [
+        2405.139534883721,
+        2376.74
+      ]
+    },
+    "synth": {
+      "delta": -701,
+      "extra_density": 2098.8892911010557,
+      "fallback_density": -1624.1909302325582,
+      "hit_shift": -1175.6983608684977,
+      "extra_total_delta": -1946,
+      "additional_misses": 7,
+      "common_fallback_break_even": 278.0,
+      "observed_fallback_per_miss": [
+        427.3488372093023,
+        392.42
+      ]
+    },
+    "copy": {
+      "delta": 4854,
+      "extra_density": 16014.356636500754,
+      "fallback_density": 303.6125581395349,
+      "hit_shift": -11463.969194640289,
+      "extra_total_delta": -9317,
+      "additional_misses": 7,
+      "common_fallback_break_even": 1331.0,
+      "observed_fallback_per_miss": [
+        1977.7906976744187,
+        1984.32
+      ]
+    }
+  }
+}
