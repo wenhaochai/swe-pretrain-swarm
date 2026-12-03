@@ -4,8 +4,8 @@
   "dev_bpb_tool_args": null,
   "job": null,
   "budget_seconds": null,
-  "notes": "CPU proxy only: conditional minus static mean +0.008046 span BPB; 0/4 strict wins, below the preregistered 4/4 threshold. Retain static query; no production test recommended. No official dev score.",
-  "claim": "#34f007e",
+  "notes": "CPU proxy only: unit gains on full blocks versus uniform gains. Initial process stopped before recording the first pair. Restarted the unchanged preregistered protocol in a new output directory. No measured result or GPU submission for this study.",
+  "claim": "#61b14b5",
   "total_seconds": null,
   "reached": null
 }
