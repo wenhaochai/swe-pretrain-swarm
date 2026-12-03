@@ -18,6 +18,8 @@ import sys
 
 import numpy as np
 import torch
+if not torch.cuda.is_available():
+    torch.set_flush_denormal(True)
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt

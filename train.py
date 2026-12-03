@@ -44,6 +44,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import torch
+if not torch.cuda.is_available():
+    torch.set_flush_denormal(True)
 import torch._dynamo
 import torch.distributed as dist
 import torch.nn.functional as F
@@ -2452,7 +2454,11 @@ def compute_selection_plan(
         return np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.int32), {"n_tot": 0}
 
     lens = (offs[:, 1] - offs[:, 0]).astype(np.int64)
-    eff_L = np.minimum(lens, T).astype(np.float64) if one_win_per_sess else lens.astype(np.float64)
+    if one_win_per_sess:
+        n_ch_est = np.maximum(1, lens // max(1, 3 * int(T)))
+        eff_L = np.where(lens <= T, lens, n_ch_est * int(T)).astype(np.float64)
+    else:
+        eff_L = lens.astype(np.float64)
     eff_L = np.maximum(eff_L, 1.0)
     is_hold = np.array([i in holdout_set for i in range(N)], dtype=bool)
     eff_L_train = np.where(is_hold, 0.0, eff_L)
@@ -2794,39 +2800,62 @@ def build_eval_aligned_bins(
                     short_segs.append((-(seg_len + jit), seg_len, s_idx, slo + lo, slo + hi, sf))
                 cur = hi
         elif one_win_per_sess:
-            n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if (sess_hashes is not None and s_idx < n_sh) else s_idx
-            if arg_blk_ps is not None and int(argdense_k) > 1 and n_win > 1:
-                k_cand = int(argdense_k)
-                base_h = ((int(seed) & 0xFFFFFFFF) << 32) ^ ((int(epoch) & 0xFFFF) << 48) ^ (hv & 0x7FFFFFFF)
-                best_w = 0
-                best_sc = -1
-                max_bi = len(arg_blk_ps) - 1
-                for c_j in range(k_cand):
-                    wc = _splitmix64_u64(base_h + c_j * 0x9E3779B97F4A7C15) % n_win
-                    if wc == 0:
-                        sup_lo, sup_hi = slo, slo + T
-                    elif wc == n_win - 1:
-                        sup_lo, sup_hi = shi - T + warm, shi
-                    else:
-                        sup_lo = slo + wc * S + warm
-                        sup_hi = slo + wc * S + T
-                    b0_i = min(max_bi, sup_lo >> 8)
-                    b1_i = min(max_bi, max(b0_i, sup_hi >> 8))
-                    sc = int(arg_blk_ps[b1_i] - arg_blk_ps[b0_i])
-                    if sc > best_sc:
-                        best_sc = sc
-                        best_w = wc
-                w = best_w
-            else:
-                w = (int(epoch) + hv) % n_win
-            if w == 0:
-                full_bins.append([(s_idx, slo, slo + T, 0)])
-            elif w == n_win - 1:
-                full_bins.append([(s_idx, shi - T, shi, warm)])
-            else:
-                lo = w * S
-                full_bins.append([(s_idx, slo + lo, slo + lo + T, warm)])
+            n_chunks = max(1, n // max(1, 3 * T)) if (arg_blk_ps is not None and int(argdense_k) > 1) else 1
+            for c_idx in range(n_chunks):
+                if n_chunks == 1:
+                    c_slo, c_shi = slo, shi
+                    w0_warm = 0
+                else:
+                    t_lo = slo + (c_idx * n) // n_chunks
+                    t_hi = slo + ((c_idx + 1) * n) // n_chunks
+                    c_slo = slo if c_idx == 0 else max(slo, t_lo - warm)
+                    c_shi = t_hi
+                    w0_warm = 0 if c_idx == 0 else (t_lo - c_slo)
+                c_n = c_shi - c_slo
+                if c_n <= T:
+                    if c_n == T:
+                        full_bins.append([(s_idx, c_slo, c_shi, w0_warm)])
+                    elif c_n > w0_warm:
+                        jit = int(jit_rng.integers(0, jit_max)) if jit_rng is not None else 0
+                        short_segs.append((-(c_n + jit), c_n, s_idx, c_slo, c_shi, w0_warm))
+                    continue
+                n_win = (c_n - T + S - 1) // S + 1
+                if arg_blk_ps is not None and int(argdense_k) > 1 and n_win > 1:
+                    k_cand = int(argdense_k)
+                    base_h = (
+                        ((int(seed) & 0xFFFFFFFF) << 32)
+                        ^ ((int(epoch) & 0xFFFF) << 48)
+                        ^ (((hv + c_idx * 0x517CC1B7) & 0x7FFFFFFF))
+                    )
+                    best_w = 0
+                    best_sc = -1
+                    max_bi = len(arg_blk_ps) - 1
+                    for c_j in range(k_cand):
+                        wc = _splitmix64_u64(base_h + c_j * 0x9E3779B97F4A7C15) % n_win
+                        if wc == 0:
+                            sup_lo, sup_hi = c_slo + w0_warm, c_slo + T
+                        elif wc == n_win - 1:
+                            sup_lo, sup_hi = c_shi - T + warm, c_shi
+                        else:
+                            sup_lo = c_slo + wc * S + warm
+                            sup_hi = c_slo + wc * S + T
+                        b0_i = min(max_bi, sup_lo >> 8)
+                        b1_i = min(max_bi, max(b0_i, sup_hi >> 8))
+                        sc = int(arg_blk_ps[b1_i] - arg_blk_ps[b0_i])
+                        if sc > best_sc:
+                            best_sc = sc
+                            best_w = wc
+                    w = best_w
+                else:
+                    w = (int(epoch) + hv + c_idx) % n_win
+                if w == 0:
+                    full_bins.append([(s_idx, c_slo, c_slo + T, w0_warm)])
+                elif w == n_win - 1:
+                    full_bins.append([(s_idx, c_shi - T, c_shi, warm)])
+                else:
+                    lo = w * S
+                    full_bins.append([(s_idx, c_slo + lo, c_slo + lo + T, warm)])
         else:
             lo, prev = 0, 0
             while True:
