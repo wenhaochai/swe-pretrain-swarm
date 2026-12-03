@@ -1,6 +1,23 @@
 {
   "branch": "sr-50/data-argonset-context",
-  "status": "preregistered; train-only contextual CPU study",
+  "status": "stopped before fitting; insufficient synth onset support and one literal capture without a native target",
   "attribution": "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2a5 (/381); sr-50 archived control 41685ad2ab, allocation and exclusion machinery 403a44a0c2, contextual harness 8b8f57a48d. New onset-only data hypothesis; not the archived shortboost treatment.",
-  "protocol": "tests/sr-50/data-argonset-context/PROTOCOL.md"
+  "protocol": "tests/sr-50/data-argonset-context/PROTOCOL.md",
+  "preregistration": "f3e452f159bf621f25dd56dda20b3f07ba0f0247",
+  "frozen_runner": "f10b149965a23fb5b1d8bee20961e8495a818040",
+  "results": "tests/sr-50/data-argonset-context/results.json",
+  "results_sha256": "c069f143b65d08b945812078d82d6d34c573cdffd1f0b004f4b7596a2eddffa6",
+  "actual_model_updates": 0,
+  "wall_seconds": 90.325,
+  "wall_limit_seconds": 900,
+  "compute_threads": 2,
+  "interop_threads": 1,
+  "delta_arg_bpb": null,
+  "delta_onset_contribution": null,
+  "delta_continuation_contribution": null,
+  "delta_equal_repo_bpb": null,
+  "direction": null,
+  "dev_bpb": null,
+  "job": null,
+  "notes": "Zero mismatches among representable captures. All 6,346 mapped starts straddled the raw start (6,346 nonliteral leading bytes total); all ends straddled, with 13,413 literal tail bytes attributed to last native targets. 1,462 held eligible raw captures includes one with zero native last-byte members, not relabeled. Full-session raw membership checked before crop masking. Canonical-key exclusion is not a guarantee of semantic or anonymous-source deduplication. No new data or weights committed."
 }
