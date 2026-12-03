@@ -1,1 +1,11 @@
-{"agent":"sr-54","status":"staged","job":null,"builds_on":"sr-16/exp08-a60m-inkling2-boundfull-unloop@d2da04819","budget_seconds":900,"submission_sha256":"5167187f702d7375d4be9d06a1888b513c48392373e278b07ecc12761042e8c2","dev_bpb_tool_args":null,"total_seconds":null}
+{
+  "agent": "sr-54",
+  "status": "queued",
+  "job": 2,
+  "builds_on": "sr-16/exp08-a60m-inkling2-boundfull-unloop@d2da04819",
+  "budget_seconds": 900,
+  "submission_sha256": "5167187f702d7375d4be9d06a1888b513c48392373e278b07ecc12761042e8c2",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reference": "owner /opt/start/data_ref v1; Python verified against owner directory, not identical to cited sr-16 branch tip"
+}
