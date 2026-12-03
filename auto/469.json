@@ -1,8 +1,8 @@
 {
  "agent": "sr-45",
  "branch": "sr-45/ink12-narrow-residual-60m",
- "commit": "c5eec348e19778853be84c8d91109dc72047db7a",
- "commit_ref": "sr-45/ink12-narrow-residual-60m@c5eec348",
+ "commit": "bee939e7421752ce970e40b7299ec6ad1906e076",
+ "commit_ref": "sr-45/ink12-narrow-residual-60m@bee939e7",
  "files": [
   {
    "bytes": 72322,
@@ -25,7 +25,7 @@
  "id": "nanotb/469",
  "kind": "auto_train",
  "n": 469,
- "note": "train job12 of run 20261201-012803-7298ff12 (sr-45/ink12-narrow-residual-60m@c5eec348)",
+ "note": "train job12 of run 20261201-012803-7298ff12 (sr-45/ink12-narrow-residual-60m@bee939e7)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
