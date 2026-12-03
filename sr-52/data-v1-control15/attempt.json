@@ -5,6 +5,16 @@
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
-  "status": "prepared",
-  "notes": "Own v1 data reference at 15 minutes, no treatment; 790s target/900s cap, reference Python parity verified except trainer wall target."
+  "status": "queued",
+  "notes": "Own v1 data reference at 15 minutes, no treatment; 790s target/900s cap, reference Python parity verified except trainer wall target.",
+  "job": 2,
+  "source_commit": "e9ec03a5",
+  "receipt": {
+    "kind": "call",
+    "job": 2,
+    "remaining": {
+      "calls": null,
+      "seconds": null
+    }
+  }
 }
