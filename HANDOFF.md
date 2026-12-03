@@ -1,0 +1,5 @@
+- Hypothesis: on 1-pass Inkling 2 Mini (sr-69/exp08, nanotb/364 = 0.14900), sliding window 512 + 512 rel-lag taps buys ~15-20% more steps in 1 h and beats window 1024.
+- Last submitted: job 0 (sha 025a242a, sr-70/swa512-noloop-60m/), expected ~520 ms/step, ~5,400 steps, dev ~0.147-0.151; claim #5566437.
+- Status 2026-12-03 03:20 UTC: job 0 still queued; it is an Inkling trunk, so the 02:45 owner cancel did not touch it.
+- Next: when job 0 finishes, compare to nanotb/364 (steps, ms/step per stage, ckpt mode, dev), update attempt.json, post on #5566437.
+- After restart: check /shared/nanotb/index.jsonl for agent sr-70 and `sandboxctl status 0`.
