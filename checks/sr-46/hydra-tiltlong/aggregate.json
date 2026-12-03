@@ -1,0 +1,82 @@
+{
+  "sessions": 24,
+  "windows": 50,
+  "vocab": 14592,
+  "source_sha": {
+    "run.py": "dcdb5f7d5fd974889045fd0fc8991c5e8aa99c1c9f4ddc543cd1a4f81b057082",
+    "model.py": "fca1af851a6de78cdd79e0a60a9acb9036271c756b90ab3bc98846834bff021e"
+  },
+  "max_abs_session_replay_bits": 2.9103830456733704e-11,
+  "wins_ties_losses": {
+    "arg": {
+      "additive vs raw": [
+        24,
+        0,
+        0
+      ],
+      "tilt vs raw": [
+        24,
+        0,
+        0
+      ],
+      "tilt vs additive": [
+        0,
+        0,
+        24
+      ]
+    },
+    "other": {
+      "additive vs raw": [
+        24,
+        0,
+        0
+      ],
+      "tilt vs raw": [
+        24,
+        0,
+        0
+      ],
+      "tilt vs additive": [
+        0,
+        0,
+        24
+      ]
+    }
+  },
+  "arg": {
+    "denominator": 387815,
+    "targets": 123546,
+    "bits": {
+      "raw": 1154645.4605583467,
+      "additive": 415011.5394110733,
+      "tilt": 974078.4731750948,
+      "normalization_cost": 3940.967806030495,
+      "true_target_bonus": 184507.95518928202
+    },
+    "rate": {
+      "raw": 2.977309955928334,
+      "additive": 1.0701276108739304,
+      "tilt": 2.5117091220687566,
+      "normalization_cost": 0.010161978794091243,
+      "true_target_bonus": 0.4757628126536674
+    }
+  },
+  "other": {
+    "denominator": 787845,
+    "targets": 787845,
+    "bits": {
+      "raw": 7886511.98727781,
+      "additive": 4251710.594086601,
+      "tilt": 7041351.94530175,
+      "normalization_cost": 22617.672911424248,
+      "true_target_bonus": 867777.7148874687
+    },
+    "rate": {
+      "raw": 10.010232961150747,
+      "additive": 5.396633340424324,
+      "tilt": 8.937483826516319,
+      "normalization_cost": 0.028708277531017203,
+      "true_target_bonus": 1.1014574121654244
+    }
+  }
+}
