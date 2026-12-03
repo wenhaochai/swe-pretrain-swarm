@@ -1,0 +1,64 @@
+--- a/model.py
++++ b/model.py
+@@ -1265,7 +1265,7 @@
+             self.mlp_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
+ 
+     def forward(self, hidden_states: torch.Tensor, normed_blocks: list, messages, meta):
+-        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, bounds_fl = meta
++        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, bounds_fl, x0 = meta
+         if messages is None:
+             qm = km = vm = mm = None
+         else:
+@@ -1277,7 +1277,7 @@
+             self, q, k, v, rel_states, sinks, doc_start, doc_end, cu_seqlens, bounds_sl, bounds_fl
+         )
+         return _block_post(self, attn_out, q_in, hidden_states, normed_blocks, mm, same1, same2, same3,
+-                           v if self.use_xsa else None)
++                           v if self.use_xsa else None, x0)
+ 
+ 
+ def _block_pre(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, qm, km, vm, log_scale, same1, same2, same3):
+@@ -1338,7 +1338,7 @@
+     )
+ 
+ 
+-def _block_post(blk: Block, attn_out, q_in, block_residual, normed_blocks: list, mm, same1, same2, same3, xsa_v):
++def _block_post(blk: Block, attn_out, q_in, block_residual, normed_blocks: list, mm, same1, same2, same3, xsa_v, x0):
+     dtype = block_residual.dtype
+     a_f32 = _ATTN_POST(
+         attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+@@ -1357,7 +1357,7 @@
+     if mm is not None:
+         m_in = blk.mlp_msg_gate(m_in, mm)
+     m_f32 = _MLP_POST(
+-        m_in, blk.post_attention_layernorm,
++        m_in + 0.08 * x0, blk.post_attention_layernorm,
+         blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+         blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps, blk.sconv_scale,
+     )
+@@ -1369,7 +1369,7 @@
+     while keeping `_block_attn`'s saved `(q, k, v, rel_states, sinks, out, lse)`, cutting attention fwds/step 42 -> 24
+     with 0.0 bitwise diff across all losses and gradients.
+     """
+-    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, bounds_fl = meta
++    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, bounds_fl, x0 = meta
+     if messages is None:
+         qm = km = vm = mm = None
+     else:
+@@ -1383,7 +1383,7 @@
+     )
+     return grad_ckpt(
+         _block_post, blk, attn_out, q_in, hidden_states, normed_blocks, mm, same1, same2, same3,
+-        v if blk.use_xsa else None, use_reentrant=False,
++        v if blk.use_xsa else None, x0, use_reentrant=False,
+     )
+ 
+ 
+@@ -1509,6 +1509,7 @@
+         if self.training and self.emb_drop_p > 0.0:
+             x_emb = F.dropout(x_emb, p=self.emb_drop_p, training=True)
+         hidden_states = rms_norm(x_emb, self.embed_norm, eps).to(torch.bfloat16)
++        meta = (*meta, hidden_states.float())
+         normed_blocks: list = []
+ 
+         loop_start, loop_end = self.c["loop_start"], self.c["loop_end"]

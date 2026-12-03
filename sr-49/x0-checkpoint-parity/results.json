@@ -1,0 +1,26 @@
+{
+  "model_sha256": "9db485330ae5bf053ebd5019c4877c992a08ade4a4216da90018524c367a9b15",
+  "document_lengths": [
+    1,
+    20,
+    33
+  ],
+  "plain_logit_contrast": 1.4736530780792236,
+  "checkpoint_paths": {
+    "ordinary": {
+      "logits_max_abs": 0.0,
+      "gradient_max_abs": 0.0,
+      "gradient_tensors": 264
+    },
+    "whole": {
+      "logits_max_abs": 0.0,
+      "gradient_max_abs": 0.0,
+      "gradient_tensors": 264
+    },
+    "split": {
+      "logits_max_abs": 0.0,
+      "gradient_max_abs": 0.0,
+      "gradient_tensors": 264
+    }
+  }
+}
