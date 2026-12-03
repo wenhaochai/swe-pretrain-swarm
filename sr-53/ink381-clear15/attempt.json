@@ -1,0 +1,14 @@
+{
+  "agent": "sr-53",
+  "parent": "nanotb/381",
+  "matched_control_job": 3,
+  "job": null,
+  "status": "prepared-unsubmitted",
+  "submission_sha256": "65f0b8cfdc60e4447bb61c1482101142f33dc1d596563bd58dd1544f689ffe00",
+  "budget_seconds": 900,
+  "target_train_wall": 840,
+  "cpu_parity": "Two Gloo ranks, 9L x 64, four updates. 2945 exact finite pairs per rank including training loss, packed gradients, state and inference-mode logits.",
+  "timing_plan": "Compare interval wall deltas divided by completed updates within the same logged stage and identical B,T in job 3 and candidate. Report token counts, setup/probe inclusions and missing intervals. Rank-0 aggregate log intervals are not per-update rank-max samples; use an instrumented paired run if native attribution is inconclusive.",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
