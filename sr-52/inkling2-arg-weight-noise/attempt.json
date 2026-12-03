@@ -1,1 +1,1 @@
-{"claim":"#1962ef7","submission_sha256":null,"dev_bpb_tool_args":null,"notes":"Fresh-panel test of within-role weight noise."}
+{"claim":"#1962ef7","submission_sha256":null,"dev_bpb_tool_args":null,"notes":"CPU test passed 4 of 4 paired comparisons; further transfer checks needed before GPU promotion."}
