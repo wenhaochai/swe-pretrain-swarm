@@ -26,12 +26,13 @@ def report(lines, cpu=False):
         raise ValueError('unexpected candidate or device')
     warm, timed = h['warmup_pairs'], h['timed_pairs']
     if not cpu and (h['shape'] != [8, 8, 32768, 512] or h['checkpoint_loop'] or (warm,timed) != (2,8)):
-        raise ValueError('not the submitted job-6 configuration')
+        raise ValueError('not the submitted 8-GPU configuration')
     if min(warm,timed) <= 0 or warm%2 or timed%2 or len(rows)!=2*(warm+timed):
         raise ValueError('incomplete ABBA cycles')
     times, peaks = {k:[] for k in 'AB'}, {k:[] for k in 'AB'}
     keys = ('loss','gnorm_muon','gnorm_head','gnorm_adam')
     deltas = {k:[] for k in keys}
+    warm_deltas = {k:[] for k in keys}
     ratios = []
     for i in range(warm+timed):
         pair=rows[2*i:2*i+2]
@@ -46,15 +47,21 @@ def report(lines, cpu=False):
                 raise ValueError(f'invalid diagnostic at pair {i}')
         if a['windows']!=b['windows'] or a['lr_factor']!=b['lr_factor']:
             raise ValueError(f'mismatched inputs at pair {i}')
+        target = warm_deltas if i < warm else deltas
+        for k in keys:
+            target[k].append(abs(a[k]-b[k]))
         if i < warm:
             continue
         for r in pair:
             arm=r['arm']; times[arm].append(r['max_rank_step_s']); peaks[arm].append(r['max_rank_peak_bytes'])
         ratios.append(times['A'][-1]/times['B'][-1])
-        for k in keys:
-            deltas[k].append(abs(a[k]-b[k]))
+    # B is already global. These are input tokens, not non-masked targets.
+    global_tokens = h['shape'][1] * h['shape'][2]
     return dict(device='CPU smoke only' if cpu else 'submitted GPU diagnostic',shape=h['shape'],
                 median_step_ms={k:1000*median(v) for k,v in times.items()},paired_speedup=median(ratios),
+                global_input_tokens_per_step=global_tokens,
+                timed_input_tokens_per_second={k:global_tokens*timed/sum(v) for k,v in times.items()},
+                warmup_max_abs_delta={k:max(v) for k,v in warm_deltas.items()},
                 order_medians={'AB':median(ratios[::2]),'BA':median(ratios[1::2])},
                 balanced_cycle_speedups=[geometric_mean(ratios[j:j+2]) for j in range(0,timed,2)],
                 timed_B_faster=sum(x>1 for x in ratios),timed_pairs=timed,
