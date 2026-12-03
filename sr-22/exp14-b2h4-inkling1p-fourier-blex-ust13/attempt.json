@@ -1,0 +1,25 @@
+{
+  "submission_sha256": "b087874a47a1ac95352e5feade1f04afcf11c93838e6114513f5587c385a8541",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "target_total_seconds": 8505.0,
+  "reached": false,
+  "status": "submitting",
+  "literature_issue": "5b7a469",
+  "closest": "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
+  "builds_on": [
+    "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-72/d-inkling-fourier@f8a32998",
+    "sr-32/exp08a-b60m-ink16-dsir-sysmacro@e24b083e",
+    "sr-50/inkling12-subscale-only@c2f2d38c",
+    "sr-07/exp07-a60m-ink18-msar12-canond-blex@0a8b8781",
+    "sr-10/exp07-wide12-d1280-b6-canond-60m@37f840d8",
+    "sr-66/exp08@dfc37d6d"
+  ],
+  "new": "[B][2.4h] Fast-Lane (<=9000s, 0 long_run lock) Single-Model Pure-Static 18Lx1024D 1p Inkling 2 Mini (~15.5K steps / ~4.06B tok): Orthonormal DCT-II Fourier-FA3(near=64, freqs=32) + BoundFull[3,9,15] + ar_reset_boundary=1 + wsd_decay=0.78 + SublayerScale(2.0,0.5) + BoundFull-Aligned BoundaryLexMixV[3,6,9,12,15,17] + Boundary MSAR-12[0,3,6,9,12,15] + Pre-SwiGLU Canon-D (fused W_gu weight-cat, 3x LR) + Unstripped-BPE SystemBodyMacro (--sys_macro_strip_bpe 0, #f5beba1) + Group-B Multi-Epoch Data Stack v2.6 (one_win=1 + O(1) epoch-jittered primary & extra argdense_k=3 + prop15 + 89.1%->90.8% res==1 + pass-gated min_pass=0.85 genuine-think UST-13 with antiloop_k=3 & E_proj p=0.36->0.52->0.0 at 0.76 + JM eps=0.20 SqrtRepo-ArgsLSE0 + Args-Only-Grad learnable head_bias + post-extra [0.77,1.00] Re-Origined PEMA/Sphere-SWA + 1/tau* fold + precast_eval_bf16_()).",
+  "notes": "Packed sha256=b087874a47a1ac95352e5feade1f04afcf11c93838e6114513f5587c385a8541 (148,634 bytes, 18 files). Passed all 7 SM90 kernel verification suites (0B register spills across all 10 custom Triton kernels, max_err<1e-5 DCT-FA3 fwd+bwd) and all 5 end-to-end preflight suites (judge.check_submission=None, budget=(9000.0, False), 2-rank failure clean exit, 8-rank DDP train+SWA/PEMA+tau, stateless FP32 & CPU_BF16_PRECAST scorer).",
+  "job": null
+}
