@@ -3,6 +3,8 @@
   "group": "A",
   "campaign": "speedrun",
   "branch": "sr-02/exp09-a-inkling2-fourier-lse0-60m",
+  "commit": "e04a7c7a",
+  "job": 1,
   "parent_run": "sr-02/exp08-a-inkling2-unloop-60m@7614d477 (auto/443) / sr-06/exp05@99623e55 (auto/447, 0.13763)",
   "parent_bpb": 0.137631,
   "builds_on_commit": "sr-02/exp08-a-inkling2-unloop-60m@7614d477",
@@ -33,5 +35,5 @@
     "causal_max_diff": 0.0,
     "stateless_max_diff": 0.0
   },
-  "status": "submitting_job_1"
+  "status": "queued_job_1"
 }
