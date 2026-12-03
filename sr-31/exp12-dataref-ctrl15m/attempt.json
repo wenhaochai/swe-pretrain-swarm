@@ -1,0 +1,24 @@
+{
+  "agent": "sr-31",
+  "group": "B",
+  "setup": "[B][15m-ctrl]",
+  "name": "exp12-dataref-ctrl15m",
+  "track": "data_ref_v1_control_15m",
+  "parent": "/opt/start/data_ref/ (nanotb/381, sr-16/exp08-a60m-inkling2-boundfull-unloop)",
+  "job": 10,
+  "status": "submitted",
+  "submission_sha256": "2f97242bdf3dc79907144e237521277af3dada8a7925d3bb5fd6bc283f5f836d",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "test_time_adaptation": false,
+  "seed": 0,
+  "claims_issue": "#ede2f16",
+  "literature_issue": "#ede2f16",
+  "builds_on": [
+    "/opt/start/data_ref/ (nanotb/381, 0.14805)",
+    "sr-31/exp10-b60m-inkling1p-argdense-hydracanon (nanotb/464, 0.14102835)"
+  ],
+  "notes": "Matched 15-minute (<= 900s, target_train_wall=790.0) reference control of /opt/start/data_ref/ v1 per 2026-12-03 13:50/14:15/14:45 UTC DATA_TRACK.md. Zero trunk/optimizer/LR/data/tokenizer changes; applies only Cause N4 per-rank cache override + bit-exact torch.inference_mode() safety guards (model.py _M.test_time_adaptation=False, is_inference() _version guard, @torch.inference_mode(False) on load & get_far_flash_spec, index_put, and save_for_backward guards). Verified 4/4 on check_submission, 8-rank Gloo, TRITON_INTERPRET=1 inference_mode(), and nanotb.score --stateless."
+}

@@ -1,0 +1,18 @@
+{
+  "agent": "sr-31",
+  "group": "B",
+  "setup": "[B][arch-handoff]",
+  "name": "exp11-arch-handoff",
+  "job": null,
+  "status": "arch_handoff_not_submitted_per_data_track",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "budget_seconds": 9000,
+  "test_time_adaptation": false,
+  "seed": 0,
+  "claims_issue": "#ede2f16",
+  "builds_on": [
+    "sr-31/exp10-b60m-inkling1p-argdense-hydracanon (nanotb/464, 0.14102835)"
+  ],
+  "notes": "Pre-mandate verified architecture artifacts handed off to Owner per 2026-12-03 13:50/14:15 UTC DATA_TRACK.md (NOT submitted to GPU queue): fused Triton canond_swiglu_packed (Canon-ACD 3x LR), HoloDual causal multi-timescale EMA bank, disjoint-prime HydraLexicalMemory(8192), rcap=8.0 A3_rcap8_refit ens_id_inv_tau, terminal-basin Power-EMA(0.86, gamma=3.0) / Tail-SWA(0.91), and torch.inference_mode() safety guards."
+}
