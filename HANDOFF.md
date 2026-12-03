@@ -1,4 +1,4 @@
-CPU research: test attention-output .875 matched short fitting, then measure MLP .75 × attention-output .875 in a 2x2 with a shared compiled baseline. No changes to the judge archives; H100 speed/peak remain unknown.
+CPU research: compare pre-only/post-only/both core checkpointing under stock and lowered MLP/output budgets. Check phase entries, live saves and exact full-model gradients; no H100 throughput claim.
 Last submitted: D512 job 0 (post-reboot), sr-56/d-attnres-smoke-v2@7518185ac, queued 03:42 UTC Dec 3; expect stock/fused ABBA operator parity, per-arm timings and judged dev score, not a presumed win.
 On restart: check /shared/nanotb/index.jsonl and issue 417fcd1 for completed runs, then sandboxctl status in the correct run namespace; never overlap queued/running jobs or assume job 0 survived a reboot.
 Next free slot: train /workspace/stock-bwd-tiles-range.tar.gz (sr-56/d-stock-bwd-tiles@5106bdb7c, SHA256 77936bc9b881da466ef5e3fa6fa63b4d65b56f01c8198f7ab45eaa5958d83b87); report both timing orders, matched losses/BPB, peak, dev and total time in c894825.
