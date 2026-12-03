@@ -21,7 +21,11 @@ def report(rows):
         if len(blocks) == 8:
             split, retained = [statistics.geometric_mean(blocks[k] for k in ks)
                                for ks in ((0, 3, 4, 7), (1, 2, 5, 6))]
+            # Stage-local update 20 is profiled only in slot 1. This later
+            # complete cycle is a sensitivity check, not the primary ratio.
+            later = statistics.geometric_mean(blocks[k] for k in (4, 7)) / statistics.geometric_mean(blocks[k] for k in (5, 6))
             row.update(split_ms=split, retained_ms=retained, speed_ratio=split / retained,
+                       unprofiled_cycle_speed_ratio=later,
                        split_tokens_s=262144000 / split, retained_tokens_s=262144000 / retained)
     return result
 
