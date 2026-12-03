@@ -1,0 +1,118 @@
+
+
+
+{
+  "rows": [
+    {
+      "rank": 0,
+      "requests": 27,
+      "hits": 27,
+      "misses": 0,
+      "args": 116829,
+      "first_request_offset_s": 20.784,
+      "min_request_depth": 7,
+      "max_lateness_s": 0.3555165829893667,
+      "produced": 35
+    },
+    {
+      "rank": 1,
+      "requests": 32,
+      "hits": 32,
+      "misses": 0,
+      "args": 138002,
+      "first_request_offset_s": 15.588,
+      "min_request_depth": 6,
+      "max_lateness_s": 0.22636839299229905,
+      "produced": 41
+    },
+    {
+      "rank": 2,
+      "requests": 33,
+      "hits": 33,
+      "misses": 0,
+      "args": 149298,
+      "first_request_offset_s": 15.588,
+      "min_request_depth": 7,
+      "max_lateness_s": 0.28633690999413375,
+      "produced": 41
+    },
+    {
+      "rank": 3,
+      "requests": 39,
+      "hits": 39,
+      "misses": 0,
+      "args": 155982,
+      "first_request_offset_s": 17.32,
+      "min_request_depth": 5,
+      "max_lateness_s": 0.17820326099172235,
+      "produced": 47
+    },
+    {
+      "rank": 4,
+      "requests": 26,
+      "hits": 26,
+      "misses": 0,
+      "args": 109951,
+      "first_request_offset_s": 17.32,
+      "min_request_depth": 7,
+      "max_lateness_s": 0.19021139400138054,
+      "produced": 34
+    },
+    {
+      "rank": 5,
+      "requests": 21,
+      "hits": 21,
+      "misses": 0,
+      "args": 94154,
+      "first_request_offset_s": 20.784,
+      "min_request_depth": 6,
+      "max_lateness_s": 0.2543349799962016,
+      "produced": 30
+    },
+    {
+      "rank": 6,
+      "requests": 35,
+      "hits": 35,
+      "misses": 0,
+      "args": 121579,
+      "first_request_offset_s": 19.052,
+      "min_request_depth": 6,
+      "max_lateness_s": 0.3267300229927059,
+      "produced": 43
+    },
+    {
+      "rank": 7,
+      "requests": 26,
+      "hits": 26,
+      "misses": 0,
+      "args": 102189,
+      "first_request_offset_s": 17.32,
+      "min_request_depth": 7,
+      "max_lateness_s": 0.49920587199449074,
+      "produced": 34
+    }
+  ],
+  "burst": {
+    "requests": 239,
+    "hits": 239,
+    "misses": 0,
+    "args": 987984,
+    "produced": 305,
+    "unconsumed": 66,
+    "minimum_depth": 5
+  },
+  "smooth": {
+    "requests": 239,
+    "hits": 239,
+    "misses": 0,
+    "args": 1000352,
+    "produced": 307,
+    "unconsumed": 68,
+    "minimum_depth": 7
+  },
+  "largest_requested_burst": 4,
+  "multi_request_bursts": 59,
+  "max_advance_s": 1.2990000000000066,
+  "gate": true,
+  "scope": "All ranks cap12, modeled requests grouped at earliest of each four logical ticks. Probabilities still from original logical ticks to preserve draws; this is a timing stress test, not actual StageLoader behavior. Two live producers per rank, no GPU/actual training. Historical cap40 comparison is smooth demand."
+}
