@@ -447,6 +447,7 @@ def _tag_full_session_np(
 
     full_cat = np.zeros(n_ids, dtype=np.uint8)
     eot_ptr = 0
+    asst_spans = []
 
     for p in sh_positions.tolist():
         if p >= n_ids:
@@ -465,42 +466,9 @@ def _tag_full_session_np(
                 continue
 
             body_end = q if has_eot else (q + 1)
-            turn_len = q - c_start + 1
-            loc_cat = np.full(turn_len, 4, dtype=np.uint8)
-
+            full_cat[c_start:q + 1] = 4
             if body_end > c_start:
-                body_ids = ids_no_eos[c_start:body_end]
-                b_raw = b"".join(pb[t] for t in body_ids.tolist())
-                lens = pb_lens[body_ids]
-                ends = np.cumsum(lens, dtype=np.int64)
-                last_b = ends - 1
-                valid_tok = lens > 0
-
-                pos = 1 if b_raw.startswith(b"\n") else 0
-                if b_raw.startswith(b"<think>", pos):
-                    mt = _THINK_B.match(b_raw, pos)
-                    pos = mt.end() if mt else len(b_raw)
-
-                body_cat = loc_cat[:len(body_ids)]
-                body_cat[valid_tok & (last_b < pos)] = 3
-
-                tc_spans = [(m.start(), m.end()) for m in _TOOL_B.finditer(b_raw, pos)]
-                arg_spans = [(m.start(1), m.end(1)) for m in _ARGS_B.finditer(b_raw, pos)]
-                is_sc = valid_tok & (last_b >= pos)
-                if tc_spans:
-                    ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
-                    te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
-                    jt = np.searchsorted(ts_arr, last_b, side="right") - 1
-                    is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
-                    body_cat[is_tc] = 5
-                if arg_spans:
-                    s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
-                    e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
-                    j = np.searchsorted(s_arr, last_b, side="right") - 1
-                    is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
-                    body_cat[is_arg] = 6
-
-            full_cat[c_start:q + 1] = loc_cat
+                asst_spans.append((c_start, body_end))
 
         elif _match_role(ids_no_eos, p, user_ids, eh_id):
             c_start = p + 2 + len(user_ids)
@@ -517,6 +485,53 @@ def _tag_full_session_np(
             q = int(eots[eot_ptr]) if eot_ptr < len(eots) else (n_ids - 1)
             if q >= c_start:
                 full_cat[c_start:q + 1] = 1
+
+    if asst_spans:
+        all_asst_ids = (
+            ids_no_eos[asst_spans[0][0]:asst_spans[0][1]]
+            if len(asst_spans) == 1
+            else np.concatenate([ids_no_eos[cs:be] for cs, be in asst_spans])
+        )
+        pb_arr = pb if isinstance(pb, np.ndarray) else np.asarray(pb, dtype=object)
+        b_all = b"".join(pb_arr[all_asst_ids].tolist())
+        all_lens = pb_lens[all_asst_ids]
+        all_cum = np.empty(len(all_asst_ids) + 1, dtype=np.int64)
+        all_cum[0] = 0
+        np.cumsum(all_lens, out=all_cum[1:])
+        tok_off = 0
+        for c_start, body_end in asst_spans:
+            n_t = body_end - c_start
+            b0 = int(all_cum[tok_off])
+            b1 = int(all_cum[tok_off + n_t])
+            lens = all_lens[tok_off:tok_off + n_t]
+            last_b = (all_cum[tok_off + 1:tok_off + n_t + 1] - b0) - 1
+            valid_tok = lens > 0
+
+            pos = b0 + 1 if (b1 > b0 and b_all[b0] == 10) else b0
+            if b1 - pos >= 7 and b_all[pos:pos + 7] == b"<think>":
+                mt = _THINK_B.match(b_all, pos, b1)
+                pos = mt.end() if mt else b1
+            pos_loc = pos - b0
+
+            body_cat = full_cat[c_start:body_end]
+            body_cat[valid_tok & (last_b < pos_loc)] = 3
+
+            tc_spans = [(m.start() - b0, m.end() - b0) for m in _TOOL_B.finditer(b_all, pos, b1)]
+            arg_spans = [(m.start(1) - b0, m.end(1) - b0) for m in _ARGS_B.finditer(b_all, pos, b1)]
+            is_sc = valid_tok & (last_b >= pos_loc)
+            if tc_spans:
+                ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
+                te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
+                jt = np.searchsorted(ts_arr, last_b, side="right") - 1
+                is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
+                body_cat[is_tc] = 5
+            if arg_spans:
+                s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
+                e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
+                j = np.searchsorted(s_arr, last_b, side="right") - 1
+                is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
+                body_cat[is_arg] = 6
+            tok_off += n_t
 
     arg_pos = np.flatnonzero(full_cat == 6)
     arg_pos = arg_pos[arg_pos >= 1]
@@ -732,6 +747,7 @@ class _LiteCopyTokenizer:
             if idx < self.vocab_size:
                 self.pb[idx] = body_s.encode("utf-8")
         self.pb_lens = np.array([len(b) for b in self.pb], dtype=np.int32)
+        self.pb_obj = np.asarray(self.pb, dtype=object)
 
     def token_to_id(self, s: str):
         if s in self.special_tokens:
@@ -1418,7 +1434,7 @@ def _worker_main(cfg_path: str):
                         if len(body_u16) < 32:
                             continue
                         cats_body = _tag_full_session_np(
-                            body_u16, tok.pb, tok.pb_lens,
+                            body_u16, tok.pb_obj, tok.pb_lens,
                             sh_id, eh_id, eot_id, asst_ids, user_ids, sys_ids,
                             canon_lut, tag_enabled,
                         )
