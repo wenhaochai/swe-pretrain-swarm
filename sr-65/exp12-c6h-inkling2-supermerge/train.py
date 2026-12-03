@@ -8,7 +8,7 @@ import os
 
 # Compliance Fix #5: Per-job/PID/rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS/tmp lock or permission races
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_tag = os.environ.get("SLURM_JOB_ID", str(os.getpid()))
+_jit_tag = f"{os.environ.get('SLURM_JOB_ID', 'local')}_{os.getpid()}"
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{_jit_tag}_r{_local_rank_env}"
 for _jit_sub in ("triton", "inductor", "torch_ext"):
     os.makedirs(f"{_jit_root}/{_jit_sub}", exist_ok=True)
