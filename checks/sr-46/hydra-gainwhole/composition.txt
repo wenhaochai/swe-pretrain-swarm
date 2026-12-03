@@ -1,0 +1,4 @@
+arg_bits actual crop delta / crop delta under whole weights / composition term -0.01426143 -0.01725428 -0.00299285
+  effective number of repos crop/whole (1/sum(weight^2)), max repo shares 28.63496 19.48819 0.06497 0.08794
+other_bits actual crop delta / crop delta under whole weights / composition term -0.17271008 -0.17982039 -0.00711032
+  effective number of repos crop/whole (1/sum(weight^2)), max repo shares 31.94436 20.24750 0.03327 0.09387
