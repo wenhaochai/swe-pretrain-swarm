@@ -1,1 +1,151 @@
-{"claim":"749f4e2","status":"prepared","official":false}
+{
+  "claim": "749f4e2",
+  "status": "mixed_failed_all_cells",
+  "official": false,
+  "cells": [
+    {
+      "seed": 0,
+      "steps": 64,
+      "stock": {
+        "tokens": 16396915,
+        "sibling_tokens": 4214160,
+        "tasks": 1026,
+        "repos": 716,
+        "missing_task": 0,
+        "missing_repo": 0
+      },
+      "candidate": {
+        "tokens": 16407483,
+        "sibling_tokens": 4229332,
+        "tasks": 1034,
+        "repos": 732,
+        "missing_task": 0,
+        "missing_repo": 0
+      },
+      "sibling_lift": 0.0007591612613368492,
+      "task_ratio": 1.0077972709551657,
+      "repo_ratio": 1.0223463687150838,
+      "passed": false
+    },
+    {
+      "seed": 0,
+      "steps": 128,
+      "stock": {
+        "tokens": 32853669,
+        "sibling_tokens": 8128731,
+        "tasks": 2042,
+        "repos": 1163,
+        "missing_task": 0,
+        "missing_repo": 0
+      },
+      "candidate": {
+        "tokens": 32843484,
+        "sibling_tokens": 9071401,
+        "tasks": 2041,
+        "repos": 1197,
+        "missing_task": 0,
+        "missing_repo": 0
+      },
+      "sibling_lift": 0.02877861545772087,
+      "task_ratio": 0.9995102840352595,
+      "repo_ratio": 1.0292347377472055,
+      "passed": true
+    },
+    {
+      "seed": 57,
+      "steps": 64,
+      "stock": {
+        "tokens": 16449250,
+        "sibling_tokens": 3822641,
+        "tasks": 1031,
+        "repos": 714,
+        "missing_task": 0,
+        "missing_repo": 0
+      },
+      "candidate": {
+        "tokens": 16433128,
+        "sibling_tokens": 4525040,
+        "tasks": 1030,
+        "repos": 741,
+        "missing_task": 0,
+        "missing_repo": 0
+      },
+      "sibling_lift": 0.04297085687987265,
+      "task_ratio": 0.9990300678952473,
+      "repo_ratio": 1.0378151260504203,
+      "passed": true
+    },
+    {
+      "seed": 57,
+      "steps": 128,
+      "stock": {
+        "tokens": 32892697,
+        "sibling_tokens": 7512967,
+        "tasks": 2052,
+        "repos": 1151,
+        "missing_task": 0,
+        "missing_repo": 0
+      },
+      "candidate": {
+        "tokens": 32870932,
+        "sibling_tokens": 8998328,
+        "tasks": 2040,
+        "repos": 1184,
+        "missing_task": 0,
+        "missing_repo": 0
+      },
+      "sibling_lift": 0.04533891244611271,
+      "task_ratio": 0.9941520467836257,
+      "repo_ratio": 1.0286707211120765,
+      "passed": true
+    },
+    {
+      "seed": 149,
+      "steps": 64,
+      "stock": {
+        "tokens": 16458472,
+        "sibling_tokens": 4065282,
+        "tasks": 1030,
+        "repos": 716,
+        "missing_task": 0,
+        "missing_repo": 0
+      },
+      "candidate": {
+        "tokens": 16434904,
+        "sibling_tokens": 4534111,
+        "tasks": 1027,
+        "repos": 729,
+        "missing_task": 0,
+        "missing_repo": 0
+      },
+      "sibling_lift": 0.0288806282313811,
+      "task_ratio": 0.9970873786407767,
+      "repo_ratio": 1.0181564245810055,
+      "passed": true
+    },
+    {
+      "seed": 149,
+      "steps": 128,
+      "stock": {
+        "tokens": 32925089,
+        "sibling_tokens": 7712392,
+        "tasks": 2039,
+        "repos": 1149,
+        "missing_task": 0,
+        "missing_repo": 0
+      },
+      "candidate": {
+        "tokens": 32876873,
+        "sibling_tokens": 9312004,
+        "tasks": 2033,
+        "repos": 1180,
+        "missing_task": 0,
+        "missing_repo": 0
+      },
+      "sibling_lift": 0.04899815575183858,
+      "task_ratio": 0.9970573810691515,
+      "repo_ratio": 1.0269799825935597,
+      "passed": true
+    }
+  ]
+}
