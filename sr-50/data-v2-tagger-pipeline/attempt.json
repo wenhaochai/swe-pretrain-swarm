@@ -1,0 +1,11 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-v2-tagger-pipeline",
+  "builds_on": ["sr-50/data-v2-tag-bytejoin@eb55c40c3414c478725170405a891c4a18585313", "sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa"],
+  "claim": "05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+  "scope": "CPU-only read/filter/encode/full-tag serial panel. No new runtime, no archive or GPU submission for this branch.",
+  "method": "Run tests/sr-50/data-v2-tagger-pipeline/pipeline.py as python -IB script RUNTIME TRAIN_PANEL_TOKENIZER NEW_OUTPUT once per arm in control, bytejoin, bytejoin, control order. Each process loads the exact published trainer, warms on the same panel once, and repeats once with process CPU and elapsed timers. Exclude imports, tokenizer initialization, discovery and result hashing. Include reader initialization, gzip scanning, native filtering/encoding, full-document tagging and accumulation of label arrays. No held-repo exclusions. Check original label digest after warm and measured panels.",
+  "limits": "One serial fixed prefix panel of four train/extra sources, two rank proxies, two samples per arm. Not asynchronous window production, queue availability, optimizer steps or scoring. Results in tests/sr-50/data-v2-tagger-pipeline/checked.json.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}

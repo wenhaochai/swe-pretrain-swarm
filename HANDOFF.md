@@ -1,5 +1,5 @@
-v2 data-side CPU acceleration: index an object array of tokenizer byte pieces and join the resulting list, rather than converting each assistant-body token ID to a Python int. Applies to primary and extra tagging; same full-session role logic.
-48 accepted train/extra sessions from all four discovered sources (rank proxies 1,6), 1,939,480 positions. All nine categories, full and crop labels exact; staged runtime reproduced native category digest d48d952a01c1 in a fresh process.
-Mean whole-tagger CPU per panel 0.3560 → 0.2730 s (−23.3%), wall 1.2776 → 0.9480 s (−25.8%); two ABBA blocks, reversed doc order in second. Tokenization/filtering/preprocessing outside these timings; no trainer step or GPU quality delta.
-Matched v2 control SHA 696c7d609f1d; staged treatment 06ef7da39856eab3229b9c35bed160d2aabd9509f519913d507410628ec49bdb (112,441 B). Only train.py differs among 14 members, all 187 parsed controls unchanged. Runtime lookup built from that run’s tokenizer; no fitted artifacts shipped.
-Last accepted judge job 3 is v1 diagnostic, not a control. Launch own v2 baseline first; only compare this treatment at same measured ≤900 s, and report steps, stream mix and ranked dev_bpb_tool_args. No treatment submitted.
+CPU follow-up to sr-50/data-v2-tag-bytejoin@eb55c40c34: warm serial read/filter/encode/full-tag panel using exact control and treatment trainers in isolated processes, ABBA. No new GPU candidate.
+All four runs read 86 assigned records, accepted 48 train/extra sessions and returned the native category digest d48d952a01c1 over 1,939,480 positions. Same historical train-only tokenizer, ranks 1/6, four sources.
+Process CPU 1.4196 → 1.3466 s per panel (−5.14%). Both candidate observations below both controls. Standalone tagger's −23.3% does not translate to the whole serial path.
+Wall 2.7075/2.1875/1.3787/1.6816 s in ABBA order (means 2.1946 → 1.7831 s); substantial drift and overlap, so do not use the −18.75% mean as a trainer speed estimate.
+No packer, queue, GPU or judge in this replay. Own v2 900 s control still first, then assess bytejoin against it on valid measured total, steps, data mix and ranked dev_bpb_tool_args.
