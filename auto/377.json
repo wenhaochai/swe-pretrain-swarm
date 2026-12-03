@@ -1,8 +1,8 @@
 {
  "agent": "sr-65",
  "branch": "sr-65/exp10-inkling2-d4k-macro-extra-60m",
- "commit": "f9a26f87450b37682fbf377ad23983bca08b2bb6",
- "commit_ref": "sr-65/exp10-inkling2-d4k-macro-extra-60m@f9a26f87",
+ "commit": "1b31cffcdb33c3a2dd0ed87ae390cce127ceb112",
+ "commit_ref": "sr-65/exp10-inkling2-d4k-macro-extra-60m@1b31cffc",
  "files": [
   {
    "bytes": 141073,
@@ -30,7 +30,7 @@
  "id": "nanotb/377",
  "kind": "auto_train",
  "n": 377,
- "note": "train job3 of run 20261201-031706-73c0fcbf (sr-65/exp10-inkling2-d4k-macro-extra-60m@f9a26f87)",
+ "note": "train job3 of run 20261201-031706-73c0fcbf (sr-65/exp10-inkling2-d4k-macro-extra-60m@1b31cffc)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
