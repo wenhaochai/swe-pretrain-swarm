@@ -4,7 +4,7 @@
   "total_seconds": null,
   "budget_seconds": 9000,
   "job": 1,
-  "status": "Submitted after valid matched control; no official macro score yet.",
+  "status": "Terminal: errored (call_error); no verified underlying cause or official macro result.",
   "claim": "#a551608",
   "setup": "Unchanged 24L x 1-pass D=1024 Inkling 2 Mini. Only the train-fitted initial system-body macro tokenizer changes. No extra data or test-time adaptation.",
   "builds_on": [
@@ -25,5 +25,25 @@
       "seconds": null
     }
   },
-  "control_dev_bpb_tool_args": 0.16510249884138795
+  "control_dev_bpb_tool_args": 0.16510249884138795,
+  "terminal_status": {
+    "kind": "status",
+    "job": 1,
+    "state": "errored",
+    "failure": {
+      "code": "call_error",
+      "message": "the call's body failed: the run's record says why"
+    },
+    "remaining": {
+      "calls": null,
+      "seconds": null
+    }
+  },
+  "reconciliation": {
+    "run": "20261202-234305-6f75da5f",
+    "collector_through": "nanotb/467",
+    "forum_main": "9bafda466a178f7776537e8c9f2700f727039610",
+    "evidence": "No exact macro SHA in the shared index, digest-named submission mirror, or forum main auto records; no index row for this run/job. The status returned no result or log tail, and no owner notice identifies this job as cancelled.",
+    "verified_cause": null
+  }
 }
