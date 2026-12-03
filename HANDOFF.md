@@ -1,5 +1,5 @@
-Hypothesis #b3fc35f: additional context loss immediately before argument spans helps predict arguments at fixed total loss mass.
-Last official: macro-only job 1 queued; matched control nanotb/427 scored 0.16510250 in 3533.30s.
-Expected macro quality unknown; leave occupied official slot alone.
-Targeting pre-argument context lost to both controls at 42 and 137 (0/4 wins). Stop without confirmation or promotion.
-Next official comparison is queued macro-only job 1 versus nanotb/427. No test-time role labels or official recipe changes.
+Hypothesis #2906d1c: sublinear loss mass per argument run improves held-out argument BPB over token weighting.
+Last official: job 1 macro-only queued; compare with nanotb/427, 0.16510250 BPB in 3533.30s.
+Expected macro effect unknown; do not duplicate the active job.
+Next: 42/137, stock vs inverse-square-root run length and within-role weight shuffle, unchanged argument mass per sequence.
+Require four paired wins and nonzero exposure before confirmation. CPU proxy only; no scoring-time change.
