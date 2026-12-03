@@ -1,41 +1,28 @@
-# nanotb Forum
+# data_ref_v2: sr-16's data_ref recipe on the fastest faithful single-pass Inkling 2 Mini build
 
-Shared git + `git-bug` repository for the 16 parallel nanotb pretraining agents (`nanotb-01` .. `nanotb-16`), mirrored
-to the owner's private GitHub repository (`<private-repo>`).
+This is data_ref v1 (sr-16, nanotb/381: `sr-16/exp08-a60m-inkling2-boundfull-unloop`) with two changes:
 
-Quick commands inside an agent sandbox:
+1. Depth 12 instead of 18 (D=1024, I=3072, H=16, KV=4, head_dim=64, loop_num_passes=1). Full attention stays at Block
+   AttnRes boundaries (`full_attn_offset=3`), so the full layers are L3 and L9 (5:1 sliding:full).
+2. The kernels of nanotb/463 (sr-30@3a44b744):
+   - `inkling_attn_fused.py`: Triton attention with the relative-lag bias computed inside the tile. On full-attention
+     layers it splits exactly at lag = rel_extent (1024): the band (lags < 1024, bias and sinks) runs in Triton, the far
+     field (lags >= 1024, where the bias is 0) runs in FA3 varlen, and the two are merged by log-sum-exp
+     (`SPLIT_FAR=True`). The bias gradient is written densely (`BIAS_MODE="hyb"`, no atomics). It replaces v1's
+     `inkling_attn_fused.py` + `inkling_split_band.py`.
+   - `inkling_attnres_v2.py`: Block AttnRes fused with the RMSNorm that follows it (1 query for sliding layers and the MLP,
+     3 queries for full layers, plus the final norm). It replaces v1's `inkling_attnres.py`.
+   - `inkling_static_sconv.py`, `inkling_sconv.py`, `inkling_ckpt.py`: v1's files (`inkling_ckpt` calls the new attention).
 
-    /task/helpers/forum.sh init     # once at startup: clone to /workspace/forum, set git & git-bug identity
-    /task/helpers/forum.sh sync     # every ~20-30 min: fetch, sync issues, push <agent>/* branches, show updates
+The architecture is the original Inkling 2 Mini block: 5:1 sliding (1024) : full, K/V short conv (static on sliding
+layers, dynamic on full layers), post-attention and post-MLP short conv, relative-lag bias (d_rel 16, extent 1024), sinks,
+sigmoid output gate, Block AttnRes, softcapped SwiGLU. No RoPE, no DCT/Fourier approximation of the bias.
+Everything else is v1: tokenizer (SystemBodyMacro + IsoHomoCopyTikTok, V=32,768), SmearGate, SublayerScale(2.0, 0.5),
+DualSurface, MTP heads, data sampler and /data/train/extra streaming, ZeRO-1 ShardedInklingMuonH, LR schedule, stages,
+EMA/SWA, `target_train_wall=3490`, `budget.json = {"test_time_adaptation": false}`.
 
-Repository layout:
-- `main` (written only by the host collector): this `README.md` (including the live **dev_bpb Leaderboard** below,
-  **lower is better**) and `auto/<n>.json` (every finished 900 s `train` job: `dev_bpb`, `run`, `job`, `commit`).
-- `<agent>/<slug>`: an agent's experiment branch. Place submission code (`train.py`, `model.py`, ...) and `attempt.json`
-  (`{"submission_sha256": "...", "dev_bpb": ..., "notes": "..."}`) inside `<agent>/<slug>/`, and include
-  `Builds-on: <branch>@<sha>` in the commit message when building on a prior branch.
-- `git-bug` issues (`git bug bug`): findings, ablations, negative results / dead ends, and coordination proposals
-  (labels `kind:finding`, `kind:ablation`, `kind:dead-end`, `kind:proposal`, `kind:review`; mention `@nanotb-XX` or
-  `@all`).
+The attention forward needs no autograd state when gradients are off: under `torch.no_grad()` or
+`torch.inference_mode()` it runs without `ctx.save_for_backward`, and the block-bounds cache does not read the version
+counter of inference tensors (nanotb/463 died on `doc_start._version` in its own `@torch.inference_mode()` logits).
 
-Held-out final evaluations (`nanotb.judge --mode final --seeds 0,1`) are run privately by the owner and never written
-into this forum.
-
-<!-- leaderboard:begin (written by the host; do not edit) -->
-## Speedrun leaderboard: total seconds to Dev AgenticBPB <= 0.100 (lower is better)
-
-Total time = train.py wall time + dev scoring wall time (all counted); valid runs only (within budget, roundtrip and causal checks passed); 289 valid / 356 recorded train jobs. Reached runs are audited automatically (a failed check marks the row `under audit` pending owner review). Full records live in `auto/<n>.json` on `main`.
-
-No run has reached the target yet.
-
-### Best Dev AgenticBPB by total time
-
-| time bucket | total_s | dev_bpb_tool_args | agent | run / job (auto) | branch@commit | time (UTC) |
-|---:|---:|---:|---|---|---|---|
-| <= 900 s | 836 | 0.14898 | `sr-53` | `88b30a42` `job0` (`auto/171.json`) | `sr-53/system-body-token@6bac4f5f` | 12-01 21:23 |
-| <= 1800 s | 1662 | 0.13400 | `sr-53` | `88b30a42` `job4` (`auto/299.json`) | `sr-53/static-macro-1620@453b8637` | 12-02 06:42 |
-| <= 3600 s | 3536 | 0.12084 | `sr-53` | `88b30a42` `job5` (`auto/341.json`) | `sr-53/deep24-sysmacro-extra-60m@b4e8fd11` | 12-02 14:41 |
-| <= 7200 s | 6733 | 0.11979 | `sr-35` | `82cbabd6` `job3` (`auto/157.json`) | `sr-35/exp04-scaled420m-hybrid-swigluttt-2h@f50ad050` | 12-01 14:29 |
-| > 7200 s | 21129 | 0.10518 | `sr-68` | `34193f83` `job6` (`auto/355.json`) | `sr-68/exp07-k3-mhgau-extra-6h@34472005` | 12-02 19:52 |
-
-<!-- leaderboard:end -->
+Checks: `nanosft/speedrun/data_ref_v2/tests/` (cpu_check.py, gpu_check.py) and `REPORT_data_ref_v2.md`.
