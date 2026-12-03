@@ -1,0 +1,22 @@
+{
+  "agent": "sr-13",
+  "group": "A",
+  "setup": "60m",
+  "name": "exp07-a60m-inkling2-16l-fourier-lexmixv",
+  "branch": "sr-13/exp07-a60m-inkling2-16l-fourier-lexmixv",
+  "claim": "#dcf3d5e",
+  "status": "submitted",
+  "budget_seconds": 9000,
+  "target_train_wall_seconds": 3415,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-13/exp06-a60m-mh64-300m-hybrid-extra@#d3dde66",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-72/d-inkling-fourier@f8a32998",
+    "sr-54/d-sconv-ce-stage-repair@4fa0dae8",
+    "sr-56/d-single-view-abba@7b0c7cca",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950"
+  ],
+  "summary": "[A][60m] 1-Pass Pure-Dense 16L [S,S,S,F]x4 Inkling 2 Mini (D=1024, I=3072, H=16/4, V=32768, 286.14M total / 219.03M non-embed params, 0.00% ZeRO-1 MuonH bucket padding) + sr-72 DCT-II Fourier-FA3 (NEAR=64, NFREQ=32) + All-16L V-Normed LexMixV(ve_gate_b=-1.5) upstream of v_sconv + unweighted_rms_norm + JM8-tanh30 ArgsOnly-LSE0 readout + Bilateral Compile-Away DualSurface + stage3_accum=1 + >=1.0-pass extra gate (selected after winning 9-arm x 2-seed unseen-repo ablation by -0.04746 BPB, #dcf3d5e)."
+}
