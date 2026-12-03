@@ -468,7 +468,8 @@ def build_eval_aligned_bins(
     argdense_k: int = 1,
     arg_blk_psum: np.ndarray = None,
     argdense_mode: str = "qmc_prop",
-    argdense_alpha: float = 0.15,
+    argdense_alpha: float = 0.02,
+    argdense_gamma: float = 2.0,
 ):
     if sess_indices is None:
         sess_indices = range(len(offs))
@@ -555,16 +556,19 @@ def build_eval_aligned_bins(
                 if tot_c <= 0:
                     w = base_w
                 else:
-                    mean_c = float(tot_c) / float(n_win)
-                    floor_w = max(0.0, float(argdense_alpha)) * mean_c
-                    tot_w = float(tot_c) + float(n_win) * floor_w
+                    g_pow = max(0.25, float(argdense_gamma))
+                    pows = [(float(c_i) ** g_pow) if c_i > 0 else 0.0 for c_i in cnts]
+                    tot_p = sum(pows)
+                    mean_p = tot_p / float(n_win)
+                    floor_w = max(0.0, float(argdense_alpha)) * mean_p
+                    tot_w = tot_p + float(n_win) * floor_w
                     u0 = float((hv * 2654435761) & 0x7FFFFFFF) / 2147483648.0
                     u_qmc = (u0 + float(epoch) * 0.6180339887498949) % 1.0
                     u_tgt = u_qmc * tot_w
                     acc = 0.0
                     w = n_win - 1
-                    for w_c, c_i in enumerate(cnts):
-                        acc += float(c_i) + floor_w
+                    for w_c, p_i in enumerate(pows):
+                        acc += p_i + floor_w
                         if acc >= u_tgt:
                             w = w_c
                             break
@@ -686,7 +690,8 @@ def pack_epoch_sharded_bins(
     argdense_k: int = 1,
     arg_blk_psum: np.ndarray = None,
     argdense_mode: str = "qmc_prop",
-    argdense_alpha: float = 0.15,
+    argdense_alpha: float = 0.02,
+    argdense_gamma: float = 2.0,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -700,6 +705,7 @@ def pack_epoch_sharded_bins(
                 golden_part_tile=golden_part_tile, interior_sink_bos=interior_sink_bos,
                 argdense_k=argdense_k, arg_blk_psum=arg_blk_psum,
                 argdense_mode=argdense_mode, argdense_alpha=argdense_alpha,
+                argdense_gamma=argdense_gamma,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -713,6 +719,7 @@ def pack_epoch_sharded_bins(
                         golden_part_tile=golden_part_tile, interior_sink_bos=interior_sink_bos,
                         argdense_k=argdense_k, arg_blk_psum=arg_blk_psum,
                         argdense_mode=argdense_mode, argdense_alpha=argdense_alpha,
+                        argdense_gamma=argdense_gamma,
                     )
                 )
             shard_bounds.append(len(all_bins))

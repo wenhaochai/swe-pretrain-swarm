@@ -36,6 +36,7 @@ import json
 import math
 import shutil
 import sys
+import tempfile
 import time
 import traceback
 import warnings
@@ -114,7 +115,11 @@ def parse_args():
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
     ap.add_argument("--mlp_down_radius_scale", type=float, default=1.0)
     ap.add_argument("--indep_head", type=int, default=1)
-    ap.add_argument("--emb_sqrtD", type=int, default=0)
+    ap.add_argument("--emb_sqrtD", type=int, default=1)
+    ap.add_argument("--use_holo_dual", type=int, default=0)
+    ap.add_argument("--ar_reset_boundary", type=int, default=-1)
+    ap.add_argument("--use_x0_mlp_anchor", type=int, default=1)
+    ap.add_argument("--x0_mlp_init", type=float, default=0.08)
     # Schedule & Optimizer (`MuonH` + `linear` WSD `wsd_decay=0.78 -> stable_end=0.22` + schedule-coupled `AdamC`)
     ap.add_argument("--lr_mult", type=float, default=0.88)
     ap.add_argument("--warmup", type=int, default=30)
@@ -144,13 +149,14 @@ def parse_args():
     ap.add_argument("--retok_max_s", type=float, default=120.0)
     ap.add_argument("--tier_a_frac", type=float, default=0.80)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
-    ap.add_argument("--res0_rel", type=float, default=0.12)
+    ap.add_argument("--res0_rel", type=float, default=0.10)
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
     ap.add_argument("--golden_part_tile", type=int, default=0)
     ap.add_argument("--argdense_k", type=int, default=3)
     ap.add_argument("--argdense_mode", choices=("off", "bestk", "qmc_prop"), default="qmc_prop")
-    ap.add_argument("--argdense_alpha", type=float, default=0.15)
+    ap.add_argument("--argdense_alpha", type=float, default=0.02)
+    ap.add_argument("--argdense_gamma", type=float, default=2.0)
     ap.add_argument("--ctx_warmup", type=int, default=1024)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--work_match_block", type=int, default=64)
@@ -242,8 +248,12 @@ def build_member_specs(args, eff_target_wall: float) -> list:
     if preset != "single" and int(args.max_steps) == 0 and float(eff_target_wall) < 2400.0:
         preset = "single"
     tiny_smoke = (int(args.hidden) < 256 or int(args.seq_len) < 2048)
+    x0_on = bool(args.use_x0_mlp_anchor)
+    x0_init = float(args.x0_mlp_init)
     if preset == "single":
         l_n = int(args.layers)
+        holo_on = bool(args.use_holo_dual)
+        ar_rst = (not holo_on) if int(args.ar_reset_boundary) < 0 else bool(args.ar_reset_boundary)
         return [{
             "name": f"m0_{l_n}l{int(args.hidden)}",
             "ckpt": "model.pt",
@@ -265,6 +275,10 @@ def build_member_specs(args, eff_target_wall: float) -> list:
             "loop_start": min(l_n, max(0, int(args.loop_start))),
             "loop_end": min(l_n, max(int(args.loop_start), int(args.loop_end))),
             "use_canon_d": bool(args.use_canon_d),
+            "use_holo_dual": holo_on,
+            "ar_reset_boundary": ar_rst,
+            "use_x0_mlp_anchor": x0_on,
+            "x0_mlp_init": x0_init,
             "lr_mult": float(args.lr_mult),
             "seed_off": 0,
             "stride_offset": int(args.extra_stride_offset),
@@ -275,98 +289,114 @@ def build_member_specs(args, eff_target_wall: float) -> list:
         w1 = min(256, max(64, int(args.seq_len) // 2))
         specs = [
             {
-                "name": "m0_tiny_4l128",
+                "name": "m0_tiny_4l128_holodual",
                 "ckpt": "member_0.pt",
-                "frac": 0.52 if preset == "k2_2h30m" else 0.36,
+                "frac": 0.54 if preset == "k2_2h30m" else 0.38,
                 "layers": 4, "hidden": 128, "inter": 384, "heads": 4, "kv_heads": 2, "head_dim": 32,
-                "d_rel": 16, "rel_extent": w0, "fourier_rel_near": min(32, w0 // 2), "fourier_rel_freqs": 8,
-                "sliding_window_size": w0, "full_attn_every": 2, "full_attn_offset": 0,
+                "d_rel": 32, "rel_extent": w0, "fourier_rel_near": min(32, w0 // 2), "fourier_rel_freqs": 8,
+                "sliding_window_size": w0, "full_attn_every": 2, "full_attn_offset": 1,
                 "n_layers_per_attn_res_block": 2, "loop_start": 2, "loop_end": 4,
-                "use_canon_d": False, "lr_mult": float(args.lr_mult),
+                "use_canon_d": False, "use_holo_dual": True, "ar_reset_boundary": False,
+                "use_x0_mlp_anchor": x0_on, "x0_mlp_init": x0_init,
+                "lr_mult": float(args.lr_mult),
                 "seed_off": 0, "stride_offset": 0, "start_ep": 0,
             },
             {
-                "name": "m1_tiny_6l192_canond",
+                "name": "m1_tiny_6l192_canond_blk3",
                 "ckpt": "member_1.pt",
-                "frac": 0.48 if preset == "k2_2h30m" else 0.34,
+                "frac": 0.46 if preset == "k2_2h30m" else 0.33,
                 "layers": 6, "hidden": 192, "inter": 512, "heads": 6, "kv_heads": 3, "head_dim": 32,
-                "d_rel": 16, "rel_extent": w1, "fourier_rel_near": min(32, w1 // 2), "fourier_rel_freqs": 8,
-                "sliding_window_size": w1, "full_attn_every": 2, "full_attn_offset": 0,
-                "n_layers_per_attn_res_block": 2, "loop_start": 2, "loop_end": 4,
-                "use_canon_d": True, "lr_mult": float(args.lr_mult),
+                "d_rel": 32, "rel_extent": w1, "fourier_rel_near": min(32, w1 // 2), "fourier_rel_freqs": 8,
+                "sliding_window_size": w1, "full_attn_every": 3, "full_attn_offset": 2,
+                "n_layers_per_attn_res_block": 3, "loop_start": 3, "loop_end": 6,
+                "use_canon_d": True, "use_holo_dual": False, "ar_reset_boundary": True,
+                "use_x0_mlp_anchor": x0_on, "x0_mlp_init": x0_init,
+                "lr_mult": float(args.lr_mult),
                 "seed_off": 101, "stride_offset": 1, "start_ep": 1,
             },
         ]
         if preset == "k3_6h":
             specs.append({
-                "name": "m2_tiny_4l192_canond",
+                "name": "m2_tiny_6l160_canond",
                 "ckpt": "member_2.pt",
-                "frac": 0.30,
-                "layers": 4, "hidden": 192, "inter": 576, "heads": 6, "kv_heads": 3, "head_dim": 32,
-                "d_rel": 16, "rel_extent": w1, "fourier_rel_near": min(32, w1 // 2), "fourier_rel_freqs": 8,
-                "sliding_window_size": w1, "full_attn_every": 2, "full_attn_offset": 0,
-                "n_layers_per_attn_res_block": 2, "loop_start": 2, "loop_end": 4,
-                "use_canon_d": True, "lr_mult": float(args.lr_mult),
+                "frac": 0.29,
+                "layers": 6, "hidden": 160, "inter": 480, "heads": 5, "kv_heads": 1, "head_dim": 32,
+                "d_rel": 32, "rel_extent": w1, "fourier_rel_near": min(32, w1 // 2), "fourier_rel_freqs": 8,
+                "sliding_window_size": w1, "full_attn_every": 3, "full_attn_offset": 2,
+                "n_layers_per_attn_res_block": 3, "loop_start": 3, "loop_end": 6,
+                "use_canon_d": True, "use_holo_dual": False, "ar_reset_boundary": True,
+                "use_x0_mlp_anchor": x0_on, "x0_mlp_init": x0_init,
+                "lr_mult": float(args.lr_mult),
                 "seed_off": 202, "stride_offset": 2, "start_ep": 2,
             })
         return specs
     if preset == "k2_2h30m":
         return [
             {
-                "name": "m0_16l1024_boundfull4",
+                "name": "m0_12l1536_holodual_noreset",
                 "ckpt": "member_0.pt",
-                "frac": 0.52,
-                "layers": 16, "hidden": 1024, "inter": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
-                "d_rel": 16, "rel_extent": 1024, "fourier_rel_near": 64, "fourier_rel_freqs": 32,
-                "sliding_window_size": 1024, "full_attn_every": 4, "full_attn_offset": 2,
-                "n_layers_per_attn_res_block": 2, "loop_start": 2, "loop_end": 14,
-                "use_canon_d": False, "lr_mult": float(args.lr_mult),
+                "frac": 0.54,
+                "layers": 12, "hidden": 1536, "inter": 4096, "heads": 24, "kv_heads": 8, "head_dim": 64,
+                "d_rel": 32, "rel_extent": 1024, "fourier_rel_near": 64, "fourier_rel_freqs": 32,
+                "sliding_window_size": 1024, "full_attn_every": 4, "full_attn_offset": 3,
+                "n_layers_per_attn_res_block": 2, "loop_start": 4, "loop_end": 12,
+                "use_canon_d": False, "use_holo_dual": True, "ar_reset_boundary": False,
+                "use_x0_mlp_anchor": x0_on, "x0_mlp_init": x0_init,
+                "lr_mult": float(args.lr_mult),
                 "seed_off": 0, "stride_offset": int(args.extra_stride_offset), "start_ep": 0,
             },
             {
-                "name": "m1_12l1280_canond_w2048",
+                "name": "m1_12l1280_canond_blk6_w2048",
                 "ckpt": "member_1.pt",
-                "frac": 0.48,
-                "layers": 12, "hidden": 1280, "inter": 3840, "heads": 20, "kv_heads": 4, "head_dim": 64,
-                "d_rel": 16, "rel_extent": 2048, "fourier_rel_near": 128, "fourier_rel_freqs": 32,
-                "sliding_window_size": 2048, "full_attn_every": 4, "full_attn_offset": 2,
-                "n_layers_per_attn_res_block": 2, "loop_start": 2, "loop_end": 10,
-                "use_canon_d": True, "lr_mult": float(args.lr_mult),
+                "frac": 0.46,
+                "layers": 12, "hidden": 1280, "inter": 3840, "heads": 20, "kv_heads": 5, "head_dim": 64,
+                "d_rel": 32, "rel_extent": 2048, "fourier_rel_near": 128, "fourier_rel_freqs": 32,
+                "sliding_window_size": 2048, "full_attn_every": 6, "full_attn_offset": 5,
+                "n_layers_per_attn_res_block": 6, "loop_start": 6, "loop_end": 12,
+                "use_canon_d": True, "use_holo_dual": False, "ar_reset_boundary": True,
+                "use_x0_mlp_anchor": x0_on, "x0_mlp_init": x0_init,
+                "lr_mult": float(args.lr_mult),
                 "seed_off": 101, "stride_offset": int(args.extra_stride_offset) + 1, "start_ep": 3,
             },
         ]
     return [
         {
-            "name": "m0_24l1024_dctfa3",
+            "name": "m0_12l1536_holodual_noreset",
             "ckpt": "member_0.pt",
-            "frac": 0.36,
-            "layers": 24, "hidden": 1024, "inter": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
-            "d_rel": 16, "rel_extent": 1024, "fourier_rel_near": 64, "fourier_rel_freqs": 32,
-            "sliding_window_size": 1024, "full_attn_every": 6, "full_attn_offset": 3,
-            "n_layers_per_attn_res_block": 3, "loop_start": 3, "loop_end": 21,
-            "use_canon_d": False, "lr_mult": float(args.lr_mult),
+            "frac": 0.38,
+            "layers": 12, "hidden": 1536, "inter": 4096, "heads": 24, "kv_heads": 8, "head_dim": 64,
+            "d_rel": 32, "rel_extent": 1024, "fourier_rel_near": 64, "fourier_rel_freqs": 32,
+            "sliding_window_size": 1024, "full_attn_every": 4, "full_attn_offset": 3,
+            "n_layers_per_attn_res_block": 2, "loop_start": 4, "loop_end": 12,
+            "use_canon_d": False, "use_holo_dual": True, "ar_reset_boundary": False,
+            "use_x0_mlp_anchor": x0_on, "x0_mlp_init": x0_init,
+            "lr_mult": float(args.lr_mult),
             "seed_off": 0, "stride_offset": int(args.extra_stride_offset), "start_ep": 0,
         },
         {
-            "name": "m1_16l1280_w2048",
+            "name": "m1_12l1280_canond_blk6_w2048",
             "ckpt": "member_1.pt",
-            "frac": 0.34,
-            "layers": 16, "hidden": 1280, "inter": 3840, "heads": 20, "kv_heads": 4, "head_dim": 64,
-            "d_rel": 16, "rel_extent": 2048, "fourier_rel_near": 128, "fourier_rel_freqs": 32,
-            "sliding_window_size": 2048, "full_attn_every": 4, "full_attn_offset": 2,
-            "n_layers_per_attn_res_block": 2, "loop_start": 2, "loop_end": 14,
-            "use_canon_d": False, "lr_mult": float(args.lr_mult),
+            "frac": 0.33,
+            "layers": 12, "hidden": 1280, "inter": 3840, "heads": 20, "kv_heads": 5, "head_dim": 64,
+            "d_rel": 32, "rel_extent": 2048, "fourier_rel_near": 128, "fourier_rel_freqs": 32,
+            "sliding_window_size": 2048, "full_attn_every": 6, "full_attn_offset": 5,
+            "n_layers_per_attn_res_block": 6, "loop_start": 6, "loop_end": 12,
+            "use_canon_d": True, "use_holo_dual": False, "ar_reset_boundary": True,
+            "use_x0_mlp_anchor": x0_on, "x0_mlp_init": x0_init,
+            "lr_mult": float(args.lr_mult),
             "seed_off": 101, "stride_offset": int(args.extra_stride_offset) + 1, "start_ep": 3,
         },
         {
-            "name": "m2_16l1024_canond_w2048",
+            "name": "m2_18l1024_canond_blk3_boundfull",
             "ckpt": "member_2.pt",
-            "frac": 0.30,
-            "layers": 16, "hidden": 1024, "inter": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
-            "d_rel": 16, "rel_extent": 2048, "fourier_rel_near": 128, "fourier_rel_freqs": 32,
-            "sliding_window_size": 2048, "full_attn_every": 4, "full_attn_offset": 2,
-            "n_layers_per_attn_res_block": 2, "loop_start": 2, "loop_end": 14,
-            "use_canon_d": True, "lr_mult": float(args.lr_mult),
+            "frac": 0.29,
+            "layers": 18, "hidden": 1024, "inter": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
+            "d_rel": 32, "rel_extent": 1024, "fourier_rel_near": 64, "fourier_rel_freqs": 32,
+            "sliding_window_size": 1024, "full_attn_every": 6, "full_attn_offset": 5,
+            "n_layers_per_attn_res_block": 3, "loop_start": 6, "loop_end": 18,
+            "use_canon_d": True, "use_holo_dual": False, "ar_reset_boundary": True,
+            "use_x0_mlp_anchor": x0_on, "x0_mlp_init": x0_init,
+            "lr_mult": float(args.lr_mult),
             "seed_off": 202, "stride_offset": int(args.extra_stride_offset) + 2, "start_ep": 6,
         },
     ]
@@ -383,16 +413,29 @@ def main():
     smoke_mode = (0 < args.max_steps <= 16 and args.seq_len < 8192)
 
     # Launch Rank-0 C++ Arrow/streaming metadata scan BEFORE `dist.init_process_group` to overlap with NCCL + compile
-    train_dir = (
-        args.data
-        if os.path.isfile(os.path.join(args.data, "tokens.bin"))
-        else os.path.join(args.data, "train")
+    train_cand = os.path.join(args.data, "train")
+    if os.path.isfile(os.path.join(args.data, "tokens.bin")):
+        train_dir = args.data
+    elif os.path.isdir(train_cand):
+        train_dir = train_cand
+    else:
+        train_dir = args.data
+    data_root = os.path.dirname(train_dir) if os.path.basename(train_dir) == "train" else args.data
+    src_tok_path = M.resolve_tokenizer_path(
+        os.path.join(data_root, "tokenizer", "tokenizer.json"),
+        os.path.join(data_root, "tokenizer.json"),
+        os.path.join(args.data, "tokenizer"),
+        train_dir,
+    )
+    has_prebuilt_tokens = (
+        os.path.isfile(os.path.join(train_dir, "tokens.bin"))
+        and os.path.isfile(os.path.join(train_dir, "offsets.npy"))
     )
     meta_scanner = None
     src_toks_pre = None
     src_offs_pre = None
-    if rank == 0:
-        src_toks_pre, src_offs_pre = SF.load_source_tokens(train_dir)
+    if rank == 0 and has_prebuilt_tokens:
+        src_toks_pre, src_offs_pre = SF.load_source_tokens(train_dir, src_tok_path=src_tok_path)
         scan_max_lines = (
             min(len(src_offs_pre), max(256, args.max_steps * args.batch * 12))
             if smoke_mode
@@ -433,6 +476,7 @@ def main():
         env_res = 180.0 if env_budget >= 3600.0 else 95.0
         eff_target_wall = min(eff_target_wall, max(45.0, env_budget - env_res))
 
+    tmp_raw_src_dir = None
     tmp_retok_dir = None
     active_loader = None
     extra_pool = None
@@ -441,15 +485,40 @@ def main():
 
     try:
         # 1. Source corpus strictly from `--data/train` (never read any non-train split)
-        data_root = os.path.dirname(train_dir) if os.path.basename(train_dir) == "train" else args.data
-        src_tok_path = M.resolve_tokenizer_path(
-            os.path.join(data_root, "tokenizer", "tokenizer.json"),
-            os.path.join(data_root, "tokenizer.json"),
-            os.path.join(args.data, "tokenizer"),
-            train_dir,
-        )
         src_dec = SF.SourceDecoder(src_tok_path)
-        src_toks, src_offs = (src_toks_pre, src_offs_pre) if rank == 0 else SF.load_source_tokens(train_dir)
+        if has_prebuilt_tokens:
+            src_toks, src_offs = (
+                (src_toks_pre, src_offs_pre)
+                if rank == 0
+                else SF.load_source_tokens(train_dir, src_tok_path=src_tok_path)
+            )
+        else:
+            if rank == 0:
+                try:
+                    shm_raw_base = "/dev/shm" if os.path.isdir("/dev/shm") else tempfile.gettempdir()
+                    tmp_raw_src_dir = tempfile.mkdtemp(prefix="nanotb_rawsrc_", dir=shm_raw_base)
+                    SF.build_raw_jsonl_token_cache(train_dir, src_tok_path, out_cache_dir=tmp_raw_src_dir)
+                    raw_src_pkg = [True, "", tmp_raw_src_dir]
+                except BaseException as exc:
+                    traceback.print_exc()
+                    raw_src_pkg = [False, repr(exc), ""]
+            else:
+                raw_src_pkg = [False, "", ""]
+            if use_ddp:
+                dist.broadcast_object_list(raw_src_pkg, src=0)
+            if not raw_src_pkg[0]:
+                raise RuntimeError(f"Rank-0 raw JSONL token cache build failed: {raw_src_pkg[1]}")
+            tmp_raw_src_dir = str(raw_src_pkg[2])
+            src_toks, src_offs = SF.load_source_tokens(tmp_raw_src_dir, src_tok_path=src_tok_path)
+            if rank == 0:
+                scan_max_lines = (
+                    min(len(src_offs), max(256, args.max_steps * args.batch * 12))
+                    if smoke_mode
+                    else len(src_offs)
+                )
+                meta_scanner = SF.AsyncMetadataScanner(
+                    train_dir, len(src_offs), timeout_s=float(args.meta_timeout_s), max_lines=scan_max_lines
+                )
 
         k_hold = min(6, max(2, len(src_offs) // 16)) if smoke_mode else int(args.holdout_docs)
 
@@ -702,6 +771,7 @@ def main():
                 primary_prompt_fps=primary_prompt_fps,
                 stride_offset=int(args.extra_stride_offset),
                 argdense_alpha=(float(args.argdense_alpha) if args.argdense_mode != "off" else -1.0),
+                argdense_gamma=float(args.argdense_gamma),
             )
 
         # Pre-encode window-sharded `val_unseen` & `train_seen` probes once before `clock.init()`
@@ -952,12 +1022,14 @@ def main():
             os.makedirs(args.out, exist_ok=True)
             ex_names = [f"{s['name']}(t{s['tier']},w={s['weight']},c={s['ctrl_slot']})" for s in extra_cfg.get("sources", [])]
             spec_str = ",".join(
-                f"{sp['name']}:{sp['layers']}Lx{sp['hidden']}D(f={sp['frac']:.2f},cd={sp['use_canon_d']},w={sp['sliding_window_size']})"
+                f"{sp['name']}:{sp['layers']}Lx{sp['hidden']}D("
+                f"f={sp['frac']:.2f},cd={sp['use_canon_d']},holo={sp.get('use_holo_dual', False)},"
+                f"rst={sp.get('ar_reset_boundary', True)},w={sp['sliding_window_size']})"
                 for sp in member_specs
             )
             print(
                 f"[setup] wall={setup_s}s preset={args.ensemble_preset}(K={n_members}:[{spec_str}]) "
-                f"wsd_decay={args.wsd_decay} argdense={args.argdense_mode}@{args.argdense_alpha} "
+                f"wsd_decay={args.wsd_decay} argdense={args.argdense_mode}@{args.argdense_alpha}^g{args.argdense_gamma} "
                 f"hb={args.head_bias_mode}[{hb_active_vocab}] ls_na={args.ls_nonargs} "
                 f"sub10={sub10_active} fit={fit_s}s retok={retok_stats['retok_s']}s pretag={pretag_s}s "
                 f"meta={round(meta_s, 2)}s docs={len(offs)} toks={total_toks:,} vocab={ctok.vocab_size}+{n_ctrl_eff} "
@@ -1016,6 +1088,10 @@ def main():
             m_near = int(spec["fourier_rel_near"])
             m_freqs = int(spec["fourier_rel_freqs"])
             m_canon_d = bool(spec["use_canon_d"])
+            m_holo = bool(spec.get("use_holo_dual", False))
+            m_ar_reset = bool(spec.get("ar_reset_boundary", not m_holo))
+            m_x0_mlp = bool(spec.get("use_x0_mlp_anchor", bool(args.use_x0_mlp_anchor)))
+            m_x0_init = float(spec.get("x0_mlp_init", float(args.x0_mlp_init)))
             m_full_every = max(1, int(spec["full_attn_every"]))
             m_full_offset = int(spec["full_attn_offset"]) % m_full_every
             m_lr_mult = float(spec["lr_mult"])
@@ -1031,6 +1107,7 @@ def main():
                 extra_pool.set_member(
                     m_stride_off,
                     argdense_alpha=(float(args.argdense_alpha) if args.argdense_mode != "off" else -1.0),
+                    argdense_gamma=float(args.argdense_gamma),
                 )
 
             layer_windows = [
@@ -1048,6 +1125,7 @@ def main():
                     interior_sink_bos=bool(args.interior_sink_bos),
                     argdense_k=int(args.argdense_k), arg_blk_psum=arg_blk_psum,
                     argdense_mode=str(args.argdense_mode), argdense_alpha=float(args.argdense_alpha),
+                    argdense_gamma=float(args.argdense_gamma),
                 )
 
             epoch_cache = {}
@@ -1076,6 +1154,8 @@ def main():
                 kv_heads=m_kv_heads,
                 head_dim=m_head_dim,
                 d_rel=m_d_rel,
+                qk_l2_clip_threshold=2.0 * math.sqrt(float(m_head_dim)),
+                rel_l2_clip_threshold=2.0 * math.sqrt(float(m_d_rel)),
                 rel_extent=m_rel_ext,
                 fourier_rel_near=m_near,
                 fourier_rel_freqs=m_freqs,
@@ -1091,6 +1171,10 @@ def main():
                 use_blexmixv=bool(args.use_blexmixv),
                 ve_gate_init_bias=float(args.ve_gate_init_bias),
                 use_canon_d=m_canon_d,
+                use_holo_dual=m_holo,
+                ar_reset_boundary=m_ar_reset,
+                use_x0_mlp_anchor=m_x0_mlp,
+                x0_mlp_init=m_x0_init,
                 head_bias_mode=str(args.head_bias_mode),
                 use_xsa_full=bool(args.use_xsa_full),
                 sublayer_scale=bool(args.sublayer_scale),
@@ -1401,19 +1485,24 @@ def main():
                 loop_budget_s = min(loop_budget_s, max(2.0, rem_clk * share_ratio))
 
             p_extra_peak = 0.0
+            m_tok_rate_scale = (
+                ((12.0 / float(max(1, m_layers))) ** 0.55)
+                * ((1024.0 / float(max(256, m_hidden))) ** 0.55)
+            )
             if bool(extra_cfg.get("enabled", False)):
                 p_extra_peak = ES.choose_adaptive_p_extra_peak(
                     primary_res1_toks, max(60.0, loop_budget_s),
                     explicit_p_max=float(args.extra_p_max),
-                    est_tok_per_s=float(args.est_tok_per_s),
+                    est_tok_per_s=float(args.est_tok_per_s) * m_tok_rate_scale,
                 )
 
             if rank == 0:
                 print(
                     f"[member {m_idx + 1}/{n_members}:{spec['name']}] warm={warm_s:.1f}s loop_bgt={loop_budget_s:.1f}s "
                     f"arch=Inkling2Mini({m_layers}Lx{m_hidden}D,inter={m_inter},{m_heads}Q/{m_kv_heads}KV,"
-                    f"block={m_block},passes={args.loop_num_passes},sw={m_sw},dct={m_near}/{m_freqs},"
-                    f"blexmixv={model.num_ve},canond={m_canon_d},ckpt={bool(mcfg['checkpoint_loop'])}) "
+                    f"block={m_block},passes={args.loop_num_passes},sw={m_sw},dct={m_near}/{m_freqs}/d{m_d_rel},"
+                    f"blexmixv={model.num_ve},canond={m_canon_d},holo={m_holo},ar_rst={m_ar_reset},"
+                    f"x0={m_x0_mlp},ckpt={bool(mcfg['checkpoint_loop'])}) "
                     f"params={pc['total_params'] / 1e6:.1f}M(non_emb={pc['non_embed_params'] / 1e6:.1f}M) "
                     f"lr_mult={m_lr_mult:.2f} p_ex={p_extra_peak:.2f} stride_off={m_stride_off} smem_ce={smem_ok}",
                     flush=True,
@@ -1741,7 +1830,12 @@ def main():
                 "sliding_window_size": m_sw,
                 "fourier_rel_near": m_near,
                 "fourier_rel_freqs": m_freqs,
+                "d_rel": m_d_rel,
+                "n_layers_per_attn_res_block": m_block,
                 "use_canon_d": m_canon_d,
+                "use_holo_dual": m_holo,
+                "ar_reset_boundary": m_ar_reset,
+                "use_x0_mlp_anchor": m_x0_mlp,
                 "num_ve": int(model.num_ve),
                 "total_params": int(pc["total_params"]),
                 "non_embed_params": int(pc["non_embed_params"]),
@@ -1860,7 +1954,11 @@ def main():
                         "wsd_decay": round(float(args.wsd_decay), 4),
                         "argdense_mode": str(args.argdense_mode),
                         "argdense_alpha": round(float(args.argdense_alpha), 4),
+                        "argdense_gamma": round(float(args.argdense_gamma), 4),
                         "argdense_k": int(args.argdense_k),
+                        "res0_rel": round(float(args.res0_rel), 4),
+                        "emb_sqrtD": bool(args.emb_sqrtD),
+                        "use_x0_mlp_anchor": bool(args.use_x0_mlp_anchor),
                         "ls_nonargs": round(float(args.ls_nonargs), 4),
                         "use_blexmixv": bool(args.use_blexmixv),
                         "head_bias_mode": str(args.head_bias_mode),
@@ -1965,6 +2063,11 @@ def main():
         if rank == 0 and tmp_retok_dir and os.path.isdir(tmp_retok_dir):
             try:
                 shutil.rmtree(tmp_retok_dir, ignore_errors=True)
+            except Exception:
+                pass
+        if rank == 0 and tmp_raw_src_dir and os.path.isdir(tmp_raw_src_dir):
+            try:
+                shutil.rmtree(tmp_raw_src_dir, ignore_errors=True)
             except Exception:
                 pass
         if use_ddp and dist.is_initialized():

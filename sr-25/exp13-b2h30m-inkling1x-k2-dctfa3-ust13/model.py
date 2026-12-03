@@ -18,6 +18,18 @@ _MODEL_DIR = os.path.dirname(os.path.abspath(__file__))
 if _MODEL_DIR not in sys.path:
     sys.path.insert(0, _MODEL_DIR)
 
+_lr_env = os.environ.get("LOCAL_RANK", "0")
+_eval_jit = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_lr_env}"
+for _ek, _esub in (
+    ("TRITON_CACHE_DIR", "triton"),
+    ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
+    ("TORCH_EXTENSIONS_DIR", "torch_ext"),
+):
+    if not os.environ.get(_ek, "").startswith("/tmp/nanotb_jit_"):
+        _ep = f"{_eval_jit}/{_esub}"
+        os.makedirs(_ep, mode=0o755, exist_ok=True)
+        os.environ[_ek] = _ep
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -29,6 +41,7 @@ import inkling_attn_fourier
 import inkling_attn_fused
 import inkling_attnres
 import inkling_canon_mlp
+from inkling_holo_ema import HOLO_GAMMAS, holo_ema_bank
 import inkling_sconv
 import inkling_split_band_attn
 import inkling_static_sconv
@@ -93,6 +106,10 @@ CONFIG = dict(
     use_blexmixv=True,
     ve_gate_init_bias=-1.5,
     use_canon_d=False,
+    use_holo_dual=False,
+    ar_reset_boundary=True,
+    use_x0_mlp_anchor=False,
+    x0_mlp_init=0.08,
     head_bias_mode="learn_lse0",
     use_xsa_full=False,
     sublayer_scale=False,
@@ -979,8 +996,12 @@ def _mlp_and_sconv(
     up_cap: float,
     eps: float,
     act_dt: torch.dtype,
+    x0_f32: torch.Tensor = None,
+    x0_gate: torch.Tensor = None,
 ):
     I = wg.shape[0]
+    if x0_gate is not None and x0_f32 is not None:
+        mlp_in_f32 = mlp_in_f32 + x0_gate.float() * x0_f32
     h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(act_dt)
     gu = F.linear(h, torch.cat((wg, wu), dim=0).to(act_dt)).float()
     gate = gu[:, :I]
@@ -1005,8 +1026,12 @@ def _mlp_canond_and_sconv(
     up_cap: float,
     eps: float,
     act_dt: torch.dtype,
+    x0_f32: torch.Tensor = None,
+    x0_gate: torch.Tensor = None,
 ):
     I = wg.shape[0]
+    if x0_gate is not None and x0_f32 is not None:
+        mlp_in_f32 = mlp_in_f32 + x0_gate.float() * x0_f32
     h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(act_dt)
     gu = F.linear(h, torch.cat((wg, wu), dim=0).to(act_dt))
     gate = gu[:, :I].contiguous()
@@ -1052,7 +1077,9 @@ class Block(nn.Module):
         self.is_loop_layer = (c["loop_start"] <= layer_idx < c["loop_end"])
         self.has_msg_gates = bool(self.is_loop_layer and int(c.get("loop_num_passes", 1)) > 1)
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
-        # `BoundaryLexMixV` (`nanotb/351` `-0.00565` BPB): 8 active layers (`[1,2,3,5,7,8,9,11]` at 12L -> 24+8=32 `(256,D)` Muon matrices, `0%` ZeRO-1 padding)
+        self.ar_reset_boundary = bool(c.get("ar_reset_boundary", not bool(c.get("use_holo_dual", False))))
+        self.use_holo_dual = bool(c.get("use_holo_dual", False)) and (layer_idx == 0)
+        # `BoundaryLexMixV` (`nanotb/351` `-0.00565` BPB): 8 active layers (`[1,2,3,5,7,8,9,11]` at 12L -> 24+8=32 `(KV*hd,D)` Muon matrices, `0%` ZeRO-1 padding)
         self.has_blexmixv = bool(c.get("use_blexmixv", True)) and (
             ((layer_idx + 1) % 2 == 0) or ((layer_idx + 1) % 3 == 0)
         )
@@ -1073,6 +1100,14 @@ class Block(nn.Module):
         self.gate_cap = c["mlp_gate_softcap"]
         self.up_cap = c["mlp_up_softcap"]
         self.eps = c["eps"]
+
+        if self.use_holo_dual:
+            self.holo_projs = nn.ModuleList([nn.Linear(D, D, bias=False) for _ in range(len(HOLO_GAMMAS))])
+            self.holo_gate = nn.Parameter(torch.zeros(D))
+        else:
+            self.holo_projs = None
+            self.register_parameter("holo_gate", None)
+        self._eval_holo_cat = None
 
         if layer_idx > 0:
             if self.is_sliding:
@@ -1144,7 +1179,16 @@ class Block(nn.Module):
             self.v_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
             self.mlp_msg_gate = MessageGate(D, c["loop_gate_rank"], self.eps)
 
-    def forward(self, hidden_states: torch.Tensor, normed_blocks: list[torch.Tensor], messages, meta, ve_l=None):
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        normed_blocks: list[torch.Tensor],
+        messages,
+        meta,
+        ve_l=None,
+        x0_f32: torch.Tensor = None,
+        x0_gate: torch.Tensor = None,
+    ):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
@@ -1253,7 +1297,7 @@ class Block(nn.Module):
         if self.is_block_boundary:
             normed_br = unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
             mlp_blocks = [*normed_blocks, normed_br]
-            residual = a_f32
+            residual = a_f32 if self.ar_reset_boundary else (block_residual.float() + a_f32)
         else:
             normed_br = None
             mlp_blocks = normed_blocks
@@ -1267,13 +1311,13 @@ class Block(nn.Module):
                 m_in, self.post_attention_layernorm,
                 self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
                 self.canon_d_w, self.post_mlp_sconv, same1, same2, same3,
-                self.gate_cap, self.up_cap, self.eps, dtype,
+                self.gate_cap, self.up_cap, self.eps, dtype, x0_f32, x0_gate,
             )
         else:
             m_f32 = _MLP_POST(
                 m_in, self.post_attention_layernorm,
                 self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
-                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype,
+                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype, x0_f32, x0_gate,
             )
         if self.post_mlp_scale is not None:
             m_f32 = m_f32 * self.post_mlp_scale.float()
@@ -1323,6 +1367,14 @@ class Inkling2Mini(nn.Module):
             self.message_queries = nn.Parameter(torch.zeros(num_loop, 4, D))
         else:
             self.register_parameter("message_queries", None)
+        self.use_x0_mlp_anchor = bool(self.c.get("use_x0_mlp_anchor", False))
+        if self.use_x0_mlp_anchor:
+            num_loop_v = int(self.c["loop_end"]) - int(self.c["loop_start"])
+            total_visits = int(self.c["layers"]) + (int(self.c["loop_num_passes"]) - 1) * num_loop_v
+            x0_init = float(self.c.get("x0_mlp_init", 0.08))
+            self.x0_mlp_gates = nn.Parameter(torch.full((total_visits,), x0_init, dtype=torch.float32))
+        else:
+            self.register_parameter("x0_mlp_gates", None)
         self.final_input_query = nn.Parameter(torch.zeros(D))
         self.norm = nn.Parameter(torch.ones(D))
         self.lm_head = nn.Linear(D, V, bias=False)
@@ -1347,10 +1399,14 @@ class Inkling2Mini(nn.Module):
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
+        if len(self.layers) > 0:
+            self.layers[0]._eval_holo_cat = None
 
     def load_state_dict(self, state_dict, strict: bool = True, assign: bool = False):
         res = super().load_state_dict(state_dict, strict=strict, assign=assign)
         self._ws_dirty = True
+        if len(self.layers) > 0:
+            self.layers[0]._eval_holo_cat = None
         return res
 
     def set_emb_drop(self, p: float):
@@ -1464,6 +1520,8 @@ class Inkling2Mini(nn.Module):
             self.head_bias.zero_()
         if self.message_queries is not None:
             self.message_queries.zero_()
+        if self.x0_mlp_gates is not None:
+            self.x0_mlp_gates.fill_(float(self.c.get("x0_mlp_init", 0.08)))
         mlp_down_r = float(self.c.get("mlp_down_radius_scale", 1.0))
 
         g_ve = torch.Generator(device="cpu").manual_seed(int(seed) + 77777)
@@ -1473,10 +1531,24 @@ class Inkling2Mini(nn.Module):
             nn.init.trunc_normal_(t, 0.0, 1.0, -3.0, 3.0, generator=g_ve)
             return t.to(dev)
 
+        g_holo = torch.Generator(device="cpu").manual_seed(int(seed) + 55555)
+
+        def tn_holo(shape):
+            t = torch.empty(shape, dtype=torch.float32)
+            nn.init.trunc_normal_(t, 0.0, 1.0, -3.0, 3.0, generator=g_holo)
+            return t.to(dev)
+
         for blk in self.layers:
+            holo_set = set(blk.holo_projs) if blk.holo_projs is not None else set()
             for m in blk.modules():
-                if isinstance(m, nn.Linear) and (m is not blk.ve_proj):
+                if isinstance(m, nn.Linear) and (m is not blk.ve_proj) and (m not in holo_set):
                     m.weight.copy_(tn(m.weight.shape) / math.sqrt(m.weight.shape[1]))
+            if blk.holo_projs is not None:
+                holo_fan_in = float(len(blk.holo_projs) * D)
+                for hm in blk.holo_projs:
+                    hm.weight.copy_(tn_holo(hm.weight.shape) / math.sqrt(holo_fan_in))
+                blk.holo_gate.zero_()
+            blk._eval_holo_cat = None
             if mlp_down_r != 1.0:
                 blk.down_proj.weight.mul_(mlp_down_r)
             if blk.canon_d_w is not None:
@@ -1546,6 +1618,7 @@ class Inkling2Mini(nn.Module):
 
         raw = self.embed_tokens(ids)
         x_norm = rms_norm_f32(raw, self.embed_norm, eps).to(act_dt)
+        x0_f32 = x_norm.float() if self.x0_mlp_gates is not None else None
         if self.use_blexmixv and self._ve_indices:
             w_ve_cat = torch.cat([self.layers[i].ve_proj.weight.to(act_dt) for i in self._ve_indices], dim=0)
             ve_cat = F.linear(x_norm, w_ve_cat).view(
@@ -1562,12 +1635,27 @@ class Inkling2Mini(nn.Module):
         else:
             hidden_states = x_norm
 
-        normed_blocks: list[torch.Tensor] = []
+        b0 = self.layers[0]
+        if b0.holo_projs is not None:
+            hb = holo_ema_bank(hidden_states, doc_start, doc_end, cu_seqlens)
+            w_holo = (
+                b0._eval_holo_cat
+                if (not self.training and b0._eval_holo_cat is not None)
+                else torch.cat([m.weight for m in b0.holo_projs], dim=1)
+            ).to(act_dt)
+            hp = F.linear(hb, w_holo).float()
+            hidden_states = (hidden_states.float() + b0.holo_gate.float() * hp).to(act_dt)
+            normed_blocks: list[torch.Tensor] = [unweighted_rms_norm_f32(hp, eps).to(act_dt)]
+        else:
+            normed_blocks: list[torch.Tensor] = []
         loop_start, loop_end = self.c["loop_start"], self.c["loop_end"]
+        visit_idx = 0
 
         for blk in self.layers[:loop_start]:
             ve_l = ve_cat[:, blk._ve_slot] if (ve_cat is not None and blk._ve_slot >= 0) else None
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_l)
+            xg = self.x0_mlp_gates[visit_idx] if self.x0_mlp_gates is not None else None
+            visit_idx += 1
+            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_l, x0_f32, xg)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1579,10 +1667,12 @@ class Inkling2Mini(nn.Module):
 
         for blk in self.layers[loop_start:loop_end]:
             ve_l = ve_cat[:, blk._ve_slot] if (ve_cat is not None and blk._ve_slot >= 0) else None
+            xg = self.x0_mlp_gates[visit_idx] if self.x0_mlp_gates is not None else None
+            visit_idx += 1
             if use_ckpt:
-                new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, ve_l, use_reentrant=False)
+                new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, ve_l, x0_f32, xg, use_reentrant=False)
             else:
-                new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_l)
+                new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_l, x0_f32, xg)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1596,17 +1686,21 @@ class Inkling2Mini(nn.Module):
             for li, blk in enumerate(self.layers[loop_start:loop_end]):
                 msgs_i = all_msgs[li].unbind(0)
                 ve_l = ve_cat[:, blk._ve_slot] if (ve_cat is not None and blk._ve_slot >= 0) else None
+                xg = self.x0_mlp_gates[visit_idx] if self.x0_mlp_gates is not None else None
+                visit_idx += 1
                 if use_ckpt:
-                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, ve_l, use_reentrant=False)
+                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, ve_l, x0_f32, xg, use_reentrant=False)
                 else:
-                    new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta, ve_l)
+                    new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta, ve_l, x0_f32, xg)
                 if nbr is not None:
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
 
         for blk in self.layers[loop_end:]:
             ve_l = ve_cat[:, blk._ve_slot] if (ve_cat is not None and blk._ve_slot >= 0) else None
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_l)
+            xg = self.x0_mlp_gates[visit_idx] if self.x0_mlp_gates is not None else None
+            visit_idx += 1
+            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, ve_l, x0_f32, xg)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1805,6 +1899,9 @@ def _load_inkling_ckpt(ckpt_path: str, m_cfg: dict, device) -> Inkling2Mini:
     with torch.device("meta"):
         net = Inkling2Mini(m_cfg, skip_init=True)
     net.load_state_dict(sd, assign=True)
+    b0 = net.layers[0]
+    if b0.holo_projs is not None:
+        b0._eval_holo_cat = torch.cat([m.weight for m in b0.holo_projs], dim=1).contiguous()
     net.eval()
     return net
 

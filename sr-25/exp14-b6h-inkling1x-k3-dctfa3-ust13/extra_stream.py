@@ -1943,7 +1943,8 @@ class RankExtraPool:
         use_pdlw: bool = False,
         primary_prompt_fps: set = None,
         stride_offset: int = 0,
-        argdense_alpha: float = 0.15,
+        argdense_alpha: float = 0.02,
+        argdense_gamma: float = 2.0,
     ):
         self.sources = list(sources)
         self.ctok = ctok
@@ -1952,6 +1953,7 @@ class RankExtraPool:
         self.primary_prompt_fps = set(primary_prompt_fps) if primary_prompt_fps else set()
         self.stride_offset = int(stride_offset)
         self.argdense_alpha = float(argdense_alpha)
+        self.argdense_gamma = float(argdense_gamma)
         self.holdout_repo_keys = (
             {str(r) for r in holdout_repo_keys if r}
             | {canon_repo_key(r) for r in holdout_repo_keys if r}
@@ -2026,11 +2028,13 @@ class RankExtraPool:
             self._thr = threading.Thread(target=self._fill_loop, daemon=True)
             self._thr.start()
 
-    def set_member(self, stride_offset: int, argdense_alpha: float = None):
+    def set_member(self, stride_offset: int, argdense_alpha: float = None, argdense_gamma: float = None):
         with self._lock:
             self.stride_offset = int(stride_offset)
             if argdense_alpha is not None:
                 self.argdense_alpha = float(argdense_alpha)
+            if argdense_gamma is not None:
+                self.argdense_gamma = float(argdense_gamma)
 
     def stats_dict(self) -> dict:
         with self._lock:
@@ -2373,14 +2377,17 @@ class RankExtraPool:
                     if tot_c <= 0:
                         w = int(rng.integers(0, n_win))
                     else:
-                        mean_c = float(tot_c) / float(n_win)
-                        floor_w = max(0.0, float(self.argdense_alpha)) * mean_c
-                        tot_w = float(tot_c) + float(n_win) * floor_w
+                        g_pow = max(0.25, float(self.argdense_gamma))
+                        pows = [(float(c_i) ** g_pow) if c_i > 0 else 0.0 for c_i in cnts]
+                        tot_p = sum(pows)
+                        mean_p = tot_p / float(n_win)
+                        floor_w = max(0.0, float(self.argdense_alpha)) * mean_p
+                        tot_w = tot_p + float(n_win) * floor_w
                         u_tgt = float(rng.random()) * tot_w
                         acc = 0.0
                         w = n_win - 1
-                        for w_c, c_i in enumerate(cnts):
-                            acc += float(c_i) + floor_w
+                        for w_c, p_i in enumerate(pows):
+                            acc += p_i + floor_w
                             if acc >= u_tgt:
                                 w = w_c
                                 break

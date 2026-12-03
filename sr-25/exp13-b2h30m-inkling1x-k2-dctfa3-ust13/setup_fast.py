@@ -1146,9 +1146,98 @@ def pretag_corpus_parallel(
     return cats_mmap, round(time.perf_counter() - t0, 2)
 
 
-def load_source_tokens(split_dir: str):
-    toks = np.memmap(os.path.join(split_dir, "tokens.bin"), dtype=np.uint32, mode="r")
-    off = np.load(os.path.join(split_dir, "offsets.npy"))
+def build_raw_jsonl_token_cache(split_dir: str, src_tok_path: str, out_cache_dir: str = None) -> str:
+    """Fallback builder when `<split_dir>/tokens.bin` is absent: streams JSONL(.gz) text and writes `(tokens.bin, offsets.npy)`."""
+    from tokenizers import Tokenizer
+
+    if out_cache_dir is None:
+        out_cache_dir = tempfile.mkdtemp(prefix="nanotb_src_tok_")
+    os.makedirs(out_cache_dir, exist_ok=True)
+    tok = Tokenizer.from_file(src_tok_path)
+    bos_id = tok.token_to_id("<|begin_of_text|>")
+    eos_id = tok.token_to_id("<|end_of_text|>")
+    if bos_id is None:
+        bos_id = M.BOS_ID
+    if eos_id is None:
+        eos_id = M.EOS_ID
+
+    cand_files = []
+    for fn in ("sessions.jsonl.gz", "sessions.jsonl", "traces.jsonl.gz", "traces.jsonl"):
+        p = os.path.join(split_dir, fn)
+        if os.path.isfile(p):
+            cand_files = [p]
+            break
+    if not cand_files:
+        cand_files = sorted(
+            os.path.join(split_dir, fn)
+            for fn in os.listdir(split_dir)
+            if fn.endswith(".jsonl.gz") or fn.endswith(".jsonl")
+        )
+    if not cand_files:
+        raise FileNotFoundError(f"Neither tokens.bin nor *.jsonl(.gz) found in {split_dir}")
+
+    bin_path = os.path.join(out_cache_dir, "tokens.bin")
+    offs_list = []
+    cur = 0
+    batch_texts = []
+
+    def flush_batch(fp_out):
+        nonlocal cur
+        if not batch_texts:
+            return
+        encs = tok.encode_batch(batch_texts, add_special_tokens=False)
+        chunks = []
+        for enc in encs:
+            ids = enc.ids
+            if not ids or ids[0] != bos_id:
+                ids = [bos_id] + list(ids)
+            if ids[-1] != eos_id:
+                ids = list(ids) + [eos_id]
+            arr = np.asarray(ids, dtype=np.uint32)
+            offs_list.append((cur, cur + len(arr)))
+            cur += len(arr)
+            chunks.append(arr)
+        np.concatenate(chunks).tofile(fp_out)
+        batch_texts.clear()
+
+    with open(bin_path, "wb") as fp_out:
+        for p in cand_files:
+            op = gzip.open if p.endswith(".gz") else open
+            with op(p, "rt", encoding="utf-8", errors="replace") as f_in:
+                for line in f_in:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    row = json.loads(line)
+                    txt = row.get("text")
+                    if isinstance(txt, str) and txt:
+                        batch_texts.append(txt)
+                        if len(batch_texts) >= 256:
+                            flush_batch(fp_out)
+        flush_batch(fp_out)
+
+    offs_arr = np.asarray(offs_list, dtype=np.int64).reshape(-1, 2)
+    np.save(os.path.join(out_cache_dir, "offsets.npy"), offs_arr)
+    return out_cache_dir
+
+
+def load_source_tokens(split_dir: str, src_tok_path: str = None):
+    bin_p = os.path.join(split_dir, "tokens.bin")
+    off_p = os.path.join(split_dir, "offsets.npy")
+    if os.path.isfile(bin_p) and os.path.isfile(off_p):
+        toks = np.memmap(bin_p, dtype=np.uint32, mode="r")
+        off = np.load(off_p)
+        return toks, off
+    if src_tok_path is None:
+        parent = os.path.dirname(os.path.abspath(split_dir))
+        src_tok_path = M.resolve_tokenizer_path(
+            os.path.join(parent, "tokenizer", "tokenizer.json"),
+            os.path.join(parent, "tokenizer.json"),
+            os.path.join(split_dir, "tokenizer.json"),
+        )
+    cache_dir = build_raw_jsonl_token_cache(split_dir, src_tok_path)
+    toks = np.memmap(os.path.join(cache_dir, "tokens.bin"), dtype=np.uint32, mode="r")
+    off = np.load(os.path.join(cache_dir, "offsets.npy"))
     return toks, off
 
 
