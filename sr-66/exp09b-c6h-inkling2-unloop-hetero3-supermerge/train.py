@@ -2051,6 +2051,13 @@ def main():
             run_step([probe_b32], 1e-6, 1e-6, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
             if device.type == "cuda":
                 torch.cuda.synchronize()
+            if rank == 0 and int(args.fourier_rel_near) > 0:
+                try:
+                    _fcache = getattr(M._fourier_attn_mod, "_BAND_FLASH_SPEC_CACHE", {})
+                    _fsum = {f"H{k[1]}_KV{k[2]}_v{k[3]}_qk{k[4]}_{'win' if k[5] else 'full'}": v[0] for k, v in _fcache.items()}
+                    print(f"[fourier_fa3] specs={_fsum}", flush=True)
+                except Exception:
+                    pass
             del probe_b32
 
             # Collective-safe, deadlock-free preflight VRAM probe & warmup if any stage has `N_loc > base_nloc`
