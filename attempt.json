@@ -1,10 +1,11 @@
 {
   "submission_sha256": "4eab1cb057fe2b2bbffb2109296a15b1529be0e832336fbff4211e51c3d0929f",
-  "job_id": null,
+  "job_id": 4,
+  "submitted_utc": "2026-12-03T05:00:42Z",
   "budget_seconds": 9000,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "staged_verified_fastqueue_k2_crossfamily_18l_hyb_ckpt0_awaiting_slot",
+  "status": "queued_fastqueue_k2_crossfamily_18l_hyb_ckpt0",
   "builds_on": [
     "sr-57/exp11-cross-family-inkling-mhgau@0093f467",
     "sr-57/exp10-inkling2-unloop24-nextt-60m@197beec2",

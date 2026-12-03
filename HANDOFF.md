@@ -1,5 +1,5 @@
-Hypothesis: 2.5h fast-queue K=2 Cross-Family (50% 18L Inkling2Mini FA3-SplitBand-hyb ckpt=0 + 50% 24L Deep24-MHGAU) with SqrtRepo-ArgsLSE0, 0.85..1.85 epoch-gated +extra/, and Split-A/Split-B calibration beats #1 <=2.5h (<0.11467).
-Last submitted job: Job 3 (queued, sr-57/exp09-inkling2-unloop24-supermerge-60m; expected ~0.145-0.149 in 60m).
-Current branch state: exp11 upgraded & verified (2-rank DDP K=2 smoke, isolated python3 -I -B scorer _EnsembleM load/logits stateless=0 causal=0, SM90 cubin 0 spills, check_submission=None).
-Tarball: /workspace/exp11.tar.gz (sha256 4eab1cb057fe2b2bbffb2109296a15b1529be0e832336fbff4211e51c3d0929f, NO budget.json, <=9000s fast queue).
-Next step: Submit Job 4 (/workspace/exp11.tar.gz) as soon as Job 3 finishes (next N9-safe status check >= 04:56 UTC), then launch Job 5 (exp12 6h K=3 Cross-Family flagship).
+Hypothesis: 2.5h fast-queue K=2 Cross-Family (50% 18L Inkling2Mini FA3-SplitBand-hyb ckpt=0 + 50% 24L Deep24-MHGAU with Triton canon_sconv_triton kv_sconv) with SqrtRepo-ArgsLSE0, 0.85..1.85 epoch-gated +extra/, and Split-A/Split-B calibration beats #1 <=2.5h (<0.11467).
+Last submitted job: Job 4 (queued 2026-12-03T05:00:42Z, sr-57/exp11-cross-family-inkling-mhgau, /workspace/exp11.tar.gz sha256 4eab1cb057fe2b2bbffb2109296a15b1529be0e832336fbff4211e51c3d0929f, NO budget.json, <=9000s fast queue; expected ~0.109-0.113).
+Prior job: Job 3 (exp09) failed at 107.37s with 64 GiB OOM in inkling_attn_ref due to old _HAS_INKLING_TRITON=False import bug (already fixed & verified _HAS_INKLING_TRITON=True in exp10/exp11/exp12).
+Current branch state: exp11 pushed with canon_sconv_triton MHGAU kv_sconv (~33 GiB VRAM saved), inter-member torch._dynamo.reset(), opcheck-verified custom ops, and isolated python3 -I -B scorer PASS.
+Next step: Monitor Job 4 (N9-safe status check >= 05:31 UTC), validate H100 18L Inkling + 24L MHGAU speed/VRAM, then touch /shared/long_run/sr-57 and submit Job 5 (exp12 6h K=3 Cross-Family flagship toward <=0.100).
