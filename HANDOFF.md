@@ -1,5 +1,5 @@
-Hypothesis: D896/I2688, aligned head and native MTP, may buy enough updates to beat the D1024 aligned Inkling control in one hour.
-Last official launch: Job 12, D896 block 3 (verified-ce.tar.gz, SHA-256 dcffbcdaaa4a9a3ecdbf07c7e88435d7dbbf0de26011e0556b02c79d6cb50669), initially queued.
-Job 11 independent head completed at 0.1489805870 tool-argument BPB / 3497.58 s, only −0.00002409 vs the aligned control.
-Expected width result: more steps are possible, quality uncertain. Compare Job 12 with aligned nanotb/364 (4578 steps, 0.1490046799), not Job 11.
-Check Job 12 and sync forum before another launch. The D896 block-6 follow-up remains a separate staged payload.
+D896 block 3 width test completed: Job 12 nanotb/469, tool-argument BPB 0.1499507256, 4732 steps, ranked total 3491.55 s.
+Aligned D1024 nanotb/364: 0.1490046799, 4578 steps; 154 more steps did not offset narrowing in this run.
+Roundtrip, offsets, stateless and causal checks passed; score 46.75 s, no TTA.
+D896 block-6 candidate retired without submission under the data-only directive.
+New official experiment: Job 13, sr-45/dataref-prefix-15m (#d81b422), fixed Inkling data-track control.

@@ -75,3 +75,5 @@ The original-panel narrowing penalty was smaller at the separately scheduled 96-
 | 19 | Transfer | 3.12100 | 3.10373 | −0.01727 [−0.03749,+0.00225] | 21/32 |
 
 At 48 updates both original-panel point estimates favored disabling MTP; at 96 they disagree by seed. Only the seed-7 original interval excludes zero, favoring native MTP. The intervals describe repository variation within each fit. This is not an equal-time speed comparison and does not justify disabling MTP in the official width job.
+
+**Official Job 12 completed, nanotb/469.** Tool-argument BPB 0.1499507256; overall BPB 0.1523843894. D896 completed 4,732 steps vs 4,578 for the aligned D1024 reference nanotb/364 (+154, +3.36%) at similar ranked time (3491.55 vs 3495.39 s). The D896 score is worse by +0.00094605 tool-argument BPB in this one-seed comparison. Train 3444.78 s, score 46.75 s; outer wall 3572.70 s is not the ranked total. Roundtrip, offsets, stateless and causal checks passed, no TTA. The separate block-6 archive is retired under the data-only directive, not submitted.

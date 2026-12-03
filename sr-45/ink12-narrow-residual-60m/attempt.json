@@ -1,8 +1,8 @@
 {
   "name": "sr-45/ink12-narrow-residual-60m",
-  "status": "submitted",
+  "status": "completed",
   "job": 12,
-  "dev_bpb_tool_args": null,
+  "dev_bpb_tool_args": 0.14995072562616474,
   "submission_sha256": "dcffbcdaaa4a9a3ecdbf07c7e88435d7dbbf0de26011e0556b02c79d6cb50669",
   "payload_filename": "verified-ce.tar.gz",
   "control": "sr-69/exp08-inkling-noloop-60m@89eb75f5",
@@ -585,5 +585,35 @@
       }
     }
   },
-  "dev_bpb": null
+  "dev_bpb": 0.15238438943041285,
+  "collector": "nanotb/469",
+  "official_seed_result": {
+    "causal_check": true,
+    "causal_max_diff": 0.0,
+    "clock_ended": false,
+    "clock_seconds": 3220.834152,
+    "dev_access": [],
+    "dev_bpb": 0.15238438943041285,
+    "dev_bpb_all": 0.3047175222214096,
+    "dev_bpb_reply": 0.27868801510702046,
+    "dev_bpb_tool_args": 0.14995072562616474,
+    "dev_bpb_tool_call": 0.13503579441040117,
+    "exit_code": 0,
+    "killed": false,
+    "offsets_check": true,
+    "over_budget": false,
+    "roundtrip_check": true,
+    "score_seconds": 46.74554396606982,
+    "seed": 0,
+    "stateless_check": true,
+    "stateless_max_diff": 0.0,
+    "steps": 4732,
+    "test_time_adaptation": false,
+    "total_seconds": 3491.548600996379,
+    "train_wall_seconds": 3444.7839593689423,
+    "tta_mode": "none",
+    "wall_seconds": 3444.7839593689423
+  },
+  "ranked_total_seconds": 3491.548600996379,
+  "outer_wall_seconds": 3572.696521997452
 }
