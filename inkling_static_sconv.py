@@ -288,7 +288,7 @@ def static_sconv_fwd_op(
         return _cpu_fwd_same(x, w3, same1, same2, same3)
     x2 = _prep_2d(x)
     w_c = w3.reshape(4, C).contiguous()
-    out = torch.empty_like(x2)
+    out = torch.empty((N, C), dtype=x2.dtype, device=x2.device)
     s1_p, st1 = _safe_mask_ptr(same1, x2)
     s2_p, st2 = _safe_mask_ptr(same2, x2)
     s3_p, st3 = _safe_mask_ptr(same3, x2)
@@ -377,7 +377,7 @@ def static_sconv_ds_fwd_op(x: torch.Tensor, w3: torch.Tensor, doc_start: torch.T
         return _cpu_fwd_same(x, w3, s1, s2, s3)
     x2 = _prep_2d(x)
     w_c = w3.reshape(4, C).contiguous()
-    out = torch.empty_like(x2)
+    out = torch.empty((N, C), dtype=x2.dtype, device=x2.device)
     bn, bc, nw, ns = FWD_CFG
     grid = (triton.cdiv(N, bn), triton.cdiv(C, bc))
     _static_sconv_fwd_kernel[grid](
@@ -472,7 +472,7 @@ def canon_sconv_ds_fwd_op(x: torch.Tensor, w3: torch.Tensor, doc_start: torch.Te
         return _cpu_fwd_same(x, w3, s1, s2, s3, scale=1.0)
     x2 = _prep_2d(x)
     w_c = w3.reshape(4, C).contiguous()
-    out = torch.empty_like(x2)
+    out = torch.empty((N, C), dtype=x2.dtype, device=x2.device)
     bn, bc, nw, ns = FWD_CFG
     grid = (triton.cdiv(N, bn), triton.cdiv(C, bc))
     _static_sconv_fwd_kernel[grid](

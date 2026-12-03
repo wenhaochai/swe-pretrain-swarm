@@ -27,6 +27,7 @@ if _HERE not in sys.path:
 
 import inkling_ckpt as _inkling_ckpt
 from inkling_dyn_sconv import dyn_sconv_triton
+from inkling_hydra_msconv import hydra_msconv
 from inkling_static_sconv import static_sconv_triton, canon_sconv_triton
 import lexical as LEX
 from short_decode import decode as _short_decode
@@ -1494,7 +1495,12 @@ INKLING_CONFIG = dict(
     lexmix_layers=[2, 5, 8, 11, 14, 17, 20, 23],
     use_smear=True,
     use_q_canon=True,
+    q_canon_gain=1.0,
     use_canon_d=True,
+    canon_d_gain=3.0,
+    use_hydra_source=True,
+    hydra_source_init_std=0.02,
+    reset_boundary=False,
     pack_mlp_fwd=True,
     use_hydra=True,
     hydra_dim=64,
@@ -1847,12 +1853,14 @@ def _sliding_attn_pre(
     qk_clip: float,
     rel_clip: float,
     eps: float,
+    q_canon_gain: float = 1.0,
 ):
     N = q_in.shape[0]
     act_dt = q_in.dtype
     q_raw = F.linear(q_in, wq.to(act_dt))
     if q_canon_w is not None:
-        q_raw = canon_sconv_triton(q_raw, q_canon_w, doc_start)
+        qc_w = q_canon_w if q_canon_gain == 1.0 else (q_canon_w * q_canon_gain)
+        q_raw = canon_sconv_triton(q_raw, qc_w, doc_start)
     q = scaled_l2_clip(q_raw.view(N, H, hd), q_scale.view(H, hd), qk_clip)
 
     k_raw = F.linear(k_in, wk.to(act_dt))
@@ -1906,13 +1914,15 @@ def _full_attn_pre(
     qk_clip: float,
     rel_clip: float,
     eps: float,
+    q_canon_gain: float = 1.0,
 ):
     N = q_in.shape[0]
     act_dt = q_in.dtype
     ls = log_scale[:, None, None]
     q_raw = F.linear(q_in, wq.to(act_dt))
     if q_canon_w is not None:
-        q_raw = canon_sconv_triton(q_raw, q_canon_w, doc_start)
+        qc_w = q_canon_w if q_canon_gain == 1.0 else (q_canon_w * q_canon_gain)
+        q_raw = canon_sconv_triton(q_raw, qc_w, doc_start)
     q = (scaled_l2_clip(q_raw.view(N, H, hd), q_scale.view(H, hd), qk_clip).float() * ls).to(act_dt)
 
     k_raw = F.linear(k_in, wk.to(act_dt))
@@ -1970,11 +1980,13 @@ def _mlp_normed_and_sconv(
     gate_cap: float,
     up_cap: float,
     pack_mlp_fwd: bool,
+    canon_d_gain: float = 1.0,
 ):
     act_dt = h.dtype
     if canon_d_w is not None:
         gu = _GateUpCat.apply(h, wg.to(act_dt), wu.to(act_dt))
-        gu = canon_sconv_triton(gu, canon_d_w, doc_start)
+        cd_w = canon_d_w if canon_d_gain == 1.0 else (canon_d_w * canon_d_gain)
+        gu = canon_sconv_triton(gu, cd_w, doc_start)
         gate_t, up_t = gu.split((wg.size(0), wu.size(0)), dim=1)
         gate = gate_t.float()
         up = up_t.float()
@@ -2003,12 +2015,34 @@ def _mlp_and_sconv(
     up_cap: float,
     eps: float,
     pack_mlp_fwd: bool,
+    canon_d_gain: float = 1.0,
 ):
     act_dt = torch.bfloat16 if mlp_in_f32.is_cuda else torch.float32
     h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(act_dt)
     return _mlp_normed_and_sconv(
-        h, wg, wu, wd, canon_d_w, pm_sconv_w, doc_start, gate_cap, up_cap, pack_mlp_fwd
+        h, wg, wu, wd, canon_d_w, pm_sconv_w, doc_start, gate_cap, up_cap, pack_mlp_fwd, canon_d_gain
     )
+
+
+def _hydra_post_fn(cat_f32: torch.Tensor, proj_w: torch.Tensor, eps: float, act_dt: torch.dtype) -> torch.Tensor:
+    cat_n = unweighted_rms_norm_f32(cat_f32, eps).to(act_dt)
+    proj_out = F.linear(cat_n, proj_w.to(act_dt))
+    return unweighted_rms_norm_f32(proj_out, eps).to(act_dt)
+
+
+class HydraMSConvSource(nn.Module):
+    """Fused `<eos>`-isolated `{4, 8, 12}`-tap multi-scale conv source prepended as `normed_blocks[0]`."""
+
+    def __init__(self, width: int, eps: float = 1e-6):
+        super().__init__()
+        self.width = int(width)
+        self.eps = float(eps)
+        self.taps24 = nn.Parameter(torch.zeros((24, 1, self.width), dtype=torch.float32))
+        self.proj = nn.Linear(self.width * 3, self.width, bias=False, dtype=torch.float32)
+
+    def forward(self, x0: torch.Tensor, doc_start: torch.Tensor, act_dt: torch.dtype) -> torch.Tensor:
+        cat_f32 = hydra_msconv(x0, self.taps24, doc_start)
+        return _HYDRA_POST(cat_f32, self.proj.weight, self.eps, act_dt)
 
 
 _SLIDE_PRE = _sliding_attn_pre
@@ -2017,11 +2051,12 @@ _APPLY_VE = _apply_ve_fn
 _ATTN_POST = _attn_out_and_sconv
 _MLP_POST = _mlp_and_sconv
 _MLP_POST_NORMED = _mlp_normed_and_sconv
+_HYDRA_POST = _hydra_post_fn
 _INKLING_COMPILED = False
 
 
 def reset_inkling_compiled():
-    global _SLIDE_PRE, _FULL_PRE, _APPLY_VE, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE, _INKLING_COMPILED
+    global _SLIDE_PRE, _FULL_PRE, _APPLY_VE, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE, _HYDRA_POST, _INKLING_COMPILED
     _SLIDE_PRE = _sliding_attn_pre
     _FULL_PRE = _full_attn_pre
     _APPLY_VE = _apply_ve_fn
@@ -2029,12 +2064,13 @@ def reset_inkling_compiled():
     _MLP_POST = _mlp_and_sconv
     _MLP_POST_NORMED = _mlp_normed_and_sconv
     _MSG_GATE = _msg_gate_fn
+    _HYDRA_POST = _hydra_post_fn
     _INKLING_COMPILED = False
 
 
 def compile_inkling_blocks(**kw):
     """Compile fixed-shape dense projection/norm/short-conv/gate stages; custom Triton ops run opaquely."""
-    global _SLIDE_PRE, _FULL_PRE, _APPLY_VE, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE, _INKLING_COMPILED
+    global _SLIDE_PRE, _FULL_PRE, _APPLY_VE, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE, _HYDRA_POST, _INKLING_COMPILED
     if _INKLING_COMPILED or not torch.cuda.is_available():
         return
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
@@ -2044,6 +2080,7 @@ def compile_inkling_blocks(**kw):
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
     _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
+    _HYDRA_POST = torch.compile(_hydra_post_fn, **kw)
     _INKLING_COMPILED = True
 
 
@@ -2058,6 +2095,9 @@ class InklingBlock(nn.Module):
         self.is_sliding = (layer_idx % 6 != full_off)
         self.is_loop_layer = (n_passes > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
+        self.reset_boundary = bool(c.get("reset_boundary", True))
+        self.q_canon_gain = float(c.get("q_canon_gain", 1.0))
+        self.canon_d_gain = float(c.get("canon_d_gain", 1.0))
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
@@ -2067,7 +2107,7 @@ class InklingBlock(nn.Module):
         self.up_cap = c["mlp_up_softcap"]
         self.eps = c["eps"]
 
-        if layer_idx > 0:
+        if layer_idx > 0 or bool(c.get("use_hydra_source", False)):
             if self.is_sliding:
                 self.attn_res_query = nn.Parameter(torch.zeros(D))
             else:
@@ -2176,6 +2216,7 @@ class InklingBlock(nn.Module):
                 doc_start,
                 x0, w_ve, self.ve_gate_w, self.ve_gate_b,
                 self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
+                self.q_canon_gain,
             )
         else:
             if messages is None or self.q_msg_gate is None:
@@ -2205,6 +2246,7 @@ class InklingBlock(nn.Module):
                 log_scale, doc_start,
                 x0, w_ve, self.ve_gate_w, self.ve_gate_b,
                 self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
+                self.q_canon_gain,
             )
         if ve is not None and ve_gate is not None:
             v = _APPLY_VE(v, v_in, ve, ve_gate)
@@ -2232,12 +2274,12 @@ class InklingBlock(nn.Module):
         )
         if self.post_attn_scale is not None:
             a_f32 = a_f32 * self.post_attn_scale.float()
-        if self.is_block_boundary:
+        if self.reset_boundary and self.is_block_boundary:
             normed_br = _UNWEIGHTED_RMS_NORM(block_residual, self.eps, dtype)
             mlp_blocks = [*normed_blocks, normed_br]
             residual = a_f32
         else:
-            normed_br = None
+            normed_br = _UNWEIGHTED_RMS_NORM(block_residual, self.eps, dtype) if self.is_block_boundary else None
             mlp_blocks = normed_blocks
             residual = block_residual.float() + a_f32
 
@@ -2249,7 +2291,7 @@ class InklingBlock(nn.Module):
                 mlp_h,
                 self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
                 self.canon_d, self.post_mlp_sconv, doc_start,
-                self.gate_cap, self.up_cap, self.pack_mlp_fwd,
+                self.gate_cap, self.up_cap, self.pack_mlp_fwd, self.canon_d_gain,
             )
         else:
             m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
@@ -2258,7 +2300,7 @@ class InklingBlock(nn.Module):
                 m_in, self.post_attention_layernorm,
                 self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
                 self.canon_d, self.post_mlp_sconv, doc_start,
-                self.gate_cap, self.up_cap, self.eps, self.pack_mlp_fwd,
+                self.gate_cap, self.up_cap, self.eps, self.pack_mlp_fwd, self.canon_d_gain,
             )
         if self.post_mlp_scale is not None:
             m_f32 = m_f32 * self.post_mlp_scale.float()
@@ -2305,6 +2347,10 @@ class Inkling2Mini(nn.Module):
             )
         else:
             self.hydra = None
+        if bool(self.c.get("use_hydra_source", False)):
+            self.hydra_source = HydraMSConvSource(D, eps=float(self.c["eps"]))
+        else:
+            self.hydra_source = None
         self.layers = nn.ModuleList([InklingBlock(self.c, i) for i in range(int(self.c["layers"]))])
         if n_passes > 1:
             self.message_queries = nn.Parameter(torch.zeros(num_loop, 4, D))
@@ -2390,6 +2436,12 @@ class Inkling2Mini(nn.Module):
                 tn(self.hydra.proj.weight.shape) / math.sqrt(self.hydra.proj.weight.shape[1])
             )
             self.hydra.gate.zero_()
+        if self.hydra_source is not None:
+            hs_std = float(self.c.get("hydra_source_init_std", 0.02))
+            self.hydra_source.taps24.copy_(tn(self.hydra_source.taps24.shape) * hs_std)
+            self.hydra_source.proj.weight.copy_(
+                tn(self.hydra_source.proj.weight.shape) / math.sqrt(self.hydra_source.proj.weight.shape[1])
+            )
         self.norm.fill_(1.0)
         self.final_input_query.zero_()
         if self.message_queries is not None:
@@ -2445,7 +2497,10 @@ class Inkling2Mini(nn.Module):
         emb = self.embed.weight.numel()
         head = self.lm_head.weight.numel()
         ve = sum(e.weight.numel() for e in self.ve_embeds)
-        hydra_p = sum(p.numel() for p in self.hydra.parameters()) if self.hydra is not None else 0
+        hydra_p = (
+            (sum(p.numel() for p in self.hydra.parameters()) if self.hydra is not None else 0)
+            + (sum(p.numel() for p in self.hydra_source.parameters()) if self.hydra_source is not None else 0)
+        )
         non_emb = total - emb - head - ve
         loop_s, loop_e, n_passes = int(self.c["loop_start"]), int(self.c["loop_end"]), int(self.c["loop_num_passes"])
         loop_layer_params = sum(p.numel() for blk in self.layers[loop_s:loop_e] for p in blk.parameters())
@@ -2507,7 +2562,9 @@ class Inkling2Mini(nn.Module):
         if self.hydra is not None and n_toks > 1:
             h_init = h_init + self.hydra(ids, doc_start, act_dt)
         hidden_states = h_init.to(act_dt)
-        normed_blocks: list = []
+        normed_blocks: list = (
+            [self.hydra_source(x0, doc_start, act_dt)] if self.hydra_source is not None else []
+        )
 
         KV, hd = int(self.c["kv_heads"]), int(self.c["head_dim"])
         ve_cache = {}
@@ -2925,6 +2982,7 @@ _INKLING_BF16_PRECAST_SUFFIXES = (
     ".up_proj.weight",
     ".down_proj.weight",
     ".w_ve.weight",
+    "hydra_source.proj.weight",
 )
 
 

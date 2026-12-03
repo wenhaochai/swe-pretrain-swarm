@@ -118,7 +118,11 @@ def parse():
     ap.add_argument("--inkling_mlp_subscale", type=float, default=0.5)
     ap.add_argument("--inkling_smear", type=int, default=1)
     ap.add_argument("--inkling_q_canon", type=int, default=1)
-    ap.add_argument("--inkling_canon_d", type=int, default=0)
+    ap.add_argument("--inkling_q_canon_gain", type=float, default=1.0)
+    ap.add_argument("--inkling_canon_d", type=int, default=1)
+    ap.add_argument("--inkling_canon_d_gain", type=float, default=3.0)
+    ap.add_argument("--inkling_hydra_source", type=int, default=1)
+    ap.add_argument("--inkling_reset_boundary", type=int, default=0)
     ap.add_argument("--inkling_pack_mlp", type=int, default=1)
     ap.add_argument("--inkling_hydra", type=int, default=0)
     ap.add_argument("--inkling_hydra_dim", type=int, default=64)
@@ -243,7 +247,7 @@ def parse():
     ap.add_argument("--swa_every", type=int, default=16)
     ap.add_argument("--temp_cal", type=int, default=1)
     ap.add_argument("--val_docs", type=int, default=32)
-    ap.add_argument("--seen_eval_docs", type=int, default=16)
+    ap.add_argument("--seen_eval_docs", type=int, default=0)
     ap.add_argument("--eval_milestones", type=str, default="")
     ap.add_argument("--target_train_wall", type=float, default=8580.0)
     ap.add_argument("--max_steps", type=int, default=0)
@@ -3525,7 +3529,11 @@ def _run_main():
                     mlp_subscale_init=float(args.inkling_mlp_subscale),
                     use_smear=bool(args.inkling_smear),
                     use_q_canon=bool(args.inkling_q_canon),
+                    q_canon_gain=float(args.inkling_q_canon_gain),
                     use_canon_d=bool(args.inkling_canon_d),
+                    canon_d_gain=float(args.inkling_canon_d_gain),
+                    use_hydra_source=bool(args.inkling_hydra_source),
+                    reset_boundary=bool(args.inkling_reset_boundary),
                     pack_mlp_fwd=bool(args.inkling_pack_mlp),
                     use_hydra=bool(args.inkling_hydra),
                     hydra_dim=int(args.inkling_hydra_dim),
@@ -4169,7 +4177,7 @@ def _run_main():
                     f"({retok_stats['n_docs']}/{retok_stats['n_total_docs']} docs, {retok_stats['total_toks']/1e9:.3f}B toks) "
                     f"meta={meta_s:.1f}s(err={meta_err}) V={ctok.vocab_size} conj={conj_stats} "
                     f"params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
-                    f"ink=(L={args.inkling_layers}x{args.inkling_loop_passes}p,sub={args.inkling_subscale},qc={args.inkling_q_canon},cd={args.inkling_canon_d},hy={args.inkling_hydra},pk={args.inkling_pack_mlp},de={args.demote_empty_args},hm={hm_info}) "
+                    f"ink=(L={args.inkling_layers}x{args.inkling_loop_passes}p,sub={args.inkling_subscale},qc={args.inkling_q_canon}x{args.inkling_q_canon_gain:g},cd={args.inkling_canon_d}x{args.inkling_canon_d_gain:g},hs={args.inkling_hydra_source},rb={args.inkling_reset_boundary},hy={args.inkling_hydra},pk={args.inkling_pack_mlp},de={args.demote_empty_args},hm={hm_info}) "
                     f"kv_sconv={args.kv_sconv}(taps={args.kv_sconv_taps}) cp={args.completep_alpha}/{args.completep_ref_layers} "
                     f"emb_drop={args.emb_drop} wd_emb={args.wd_emb} neftune={args.neftune_noise} "
                     f"FA3=(glob={fa3_glob},win={fa3_win}) triton_trunk={M.TK._HAS_TRITON} "
@@ -4187,6 +4195,10 @@ def _run_main():
             if not clock_inited:
                 clock.init(base_args.out)
                 clock_raw_budget_s = float(clock.budget_seconds())
+                if use_ddp:
+                    rb_t = torch.tensor([clock_raw_budget_s if math.isfinite(clock_raw_budget_s) else -1.0], dtype=torch.float64, device=device)
+                    dist.broadcast(rb_t, src=0)
+                    clock_raw_budget_s = float(rb_t.item()) if float(rb_t.item()) >= 0.0 else float("inf")
                 clock_inited = True
                 clock_offset_s = 0.0
             else:

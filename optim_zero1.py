@@ -1059,8 +1059,10 @@ class ShardedInklingMuonH:
         hydra_mod = getattr(model, "hydra", None)
         hydra_emb_list = [hydra_mod.table.weight] if hydra_mod is not None else []
         hydra_proj_list = [hydra_mod.proj.weight] if hydra_mod is not None else []
+        hydra_src = getattr(model, "hydra_source", None)
+        hydra_src_proj = [hydra_src.proj.weight] if hydra_src is not None else []
         self.emb_params = [model.embed.weight] + ve_embeds_list + hydra_emb_list
-        self.non_2d = [p for p in model.parameters() if p.ndim != 2] + ve_gates_list + hydra_proj_list
+        self.non_2d = [p for p in model.parameters() if p.ndim != 2] + ve_gates_list + hydra_proj_list + hydra_src_proj
 
         # Guard: ensure every trainable model parameter belongs to exactly one optimizer partition
         _covered = (
