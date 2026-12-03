@@ -1,0 +1,11 @@
+Second panel: separate calibration and test repos from the first experiment, unchanged code and 108 updates. Fits were recomputed on this panel. Both seed deltas versus global were negative; input-ID won only 1 of 4 panel/seed pairs vs the more expensive logit-gap rule across the full study.
+
+
+
+seed=42 initial_panel=True
+n=1411 bytes=4020 global_scale=0.90 cal_seen_test=1046 changed_rows=469 global_bpb=2.3574336 id_bpb=2.3505700 delta=-0.0068636 prehead_maxdiff=4.2915344e-06
+
+
+
+seed=137 initial_panel=True
+n=1411 bytes=4020 global_scale=0.85 cal_seen_test=1046 changed_rows=442 global_bpb=2.3705408 id_bpb=2.3660155 delta=-0.0045253 prehead_maxdiff=5.7220459e-06
