@@ -10,3 +10,12 @@ Only the post-attention and post-MLP four-tap convolutions start with zero weigh
 | Disjoint (13,584 bytes) | 3.06600 | 3.06290 | −0.00310 [−0.02360,+0.01600] |
 
 Both native scores reproduced exactly. Despite 18/32 repository wins on each panel, the pooled changes had opposite signs, with both intervals spanning zero. No evidence to replace native initialization in the timed comparison. Single-seed, short-context diagnostic only.
+
+**Seed 19 replication.** All 313 untreated initial state tensors again matched bitwise; only the 24 intended banks changed. The fit and both frozen control scores passed the same gates.
+
+| Panel | Native BPB | Zero BPB | Zero − native [paired repo-bootstrap 95%] | Repos favoring zero |
+|---|---:|---:|---:|---:|
+| Original | 3.00356 | 2.99880 | −0.00476 [−0.02183,+0.01023] | 16/32 |
+| Disjoint | 3.12100 | 3.12644 | +0.00544 [−0.00721,+0.02028] | 17/32 |
+
+Both panel directions reversed relative to seed 7, and all four intervals span zero. Close the local test and retain native random initialization for the timed grouping comparison. This does not establish equivalence at full scale.
