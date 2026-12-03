@@ -1,0 +1,11 @@
+--- a/sr-50/ink16-dsir-fourier/inkling_trunk.py
++++ b/sr-50/ink16-dsir-fourier/inkling_trunk.py
+@@ -560,7 +560,7 @@
+     if blk.is_block_boundary:
+         normed_br = unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
+         mlp_blocks = [*normed_blocks, normed_br]
+-        residual = a_f32
++        residual = block_residual.float() + a_f32
+     else:
+         normed_br = None
+         mlp_blocks = normed_blocks
