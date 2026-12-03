@@ -677,6 +677,39 @@ class AsyncExtraCorpusBuilder:
             traceback.print_exc()
 
 
+_ARG_BLK_PSUM_CACHE = {}
+
+
+def _build_extra_arg_blk_psum(cats_path: str, c_mm):
+    """Cached O(1)-query block-256 prefix sum of `<tool_args>` tokens (`cats in {6,7}`) for Data-v2.6 `prop_argdense` on `extra/`."""
+    n_toks = int(len(c_mm))
+    key = (str(cats_path), n_toks)
+    cached = _ARG_BLK_PSUM_CACHE.get(key)
+    if cached is not None:
+        return cached
+    n_blk = (n_toks + 255) // 256
+    psum = np.zeros(n_blk + 1, dtype=np.int64)
+    if n_toks > 0:
+        chunk_blks = 65536
+        blk_off = 0
+        while blk_off < n_blk:
+            b_hi = min(n_blk, blk_off + chunk_blks)
+            t_lo = blk_off * 256
+            t_hi = min(n_toks, b_hi * 256)
+            sl = np.asarray(c_mm[t_lo:t_hi], dtype=np.uint8)
+            is_arg = ((sl == 6) | (sl == 7)).astype(np.int64)
+            pad = (b_hi - blk_off) * 256 - len(is_arg)
+            if pad > 0:
+                is_arg = np.pad(is_arg, (0, pad))
+            psum[blk_off + 1 : b_hi + 1] = is_arg.reshape(-1, 256).sum(axis=1)
+            blk_off = b_hi
+        np.cumsum(psum, out=psum)
+    if len(_ARG_BLK_PSUM_CACHE) > 64:
+        _ARG_BLK_PSUM_CACHE.clear()
+    _ARG_BLK_PSUM_CACHE[key] = psum
+    return psum
+
+
 def poll_extra_sources(extra_builder, core_toks, core_cats, use_ddp: bool, world: int, rank: int):
     """Deadlock-free DDP sync (`00:45 UTC` rule): gathers ready extra snapshots across all ranks and returns `(toks_sources, cats_sources, extra_entries)`."""
     try:
@@ -722,6 +755,7 @@ def poll_extra_sources(extra_builder, core_toks, core_cats, use_ddp: bool, world
                 "sub": str(s["sub"]),
                 "offs": offs_arr,
                 "tiers": tiers_arr,
+                "arg_blk_psum": _build_extra_arg_blk_psum(s["cats_path"], c_mm),
                 "n_docs": int(len(offs_arr)),
                 "n_r0": int(s.get("n_r0", 0)),
                 "n_r1": int(s.get("n_r1", 0)),
@@ -734,13 +768,58 @@ def poll_extra_sources(extra_builder, core_toks, core_cats, use_ddp: bool, world
     return toks_sources, cats_sources, extra_entries
 
 
-def _doc_segments_extra(s_idx: int, lo: int, hi: int, src_id: int, T: int, ctx_warmup: int, win_mode: str, one_win_per_sess: bool, rng):
+def _doc_segments_extra(s_idx: int, lo: int, hi: int, src_id: int, T: int, ctx_warmup: int, win_mode: str, one_win_per_sess: bool, rng, arg_blk_psum=None):
     """Generates length-`<=T` 5-tuple segments `(s_idx, a_lo, a_hi, sf, src_id)` for one extra document."""
     n = hi - lo
     if n <= 1:
         return []
     if n <= T:
         return [(s_idx, lo, hi, 0, src_id)]
+    if win_mode == "prop_argdense":
+        max_start = n - T
+        warm_ad = min(max(0, int(ctx_warmup)), T // 4)
+        n_psum = (len(arg_blk_psum) - 1) if arg_blk_psum is not None else 0
+        if arg_blk_psum is not None and n_psum > 0 and max_start > 0:
+            cands = np.arange(0, max_start + 1, 256, dtype=np.int64)
+            if int(cands[-1]) < max_start:
+                cands = np.append(cands, max_start)
+            sf_arr = np.where(cands == 0, 0, np.minimum(cands, warm_ad))
+            b_a = np.minimum(n_psum, (lo + cands + sf_arr) >> 8)
+            b_b = np.minimum(n_psum, (lo + cands + T) >> 8)
+            n_args = (arg_blk_psum[b_b] - arg_blk_psum[b_a]).astype(np.float64)
+            mean_a = float(n_args.mean())
+            if mean_a > 0.0:
+                w = n_args + 0.15 * mean_a
+                cdf = np.cumsum(w)
+                u = float(rng.random()) * float(cdf[-1])
+                pick_i = min(len(cands) - 1, int(np.searchsorted(cdf, u, side="right")))
+            else:
+                pick_i = int(rng.integers(0, len(cands)))
+            base_lo = int(cands[pick_i])
+            jit_hi = min(255, max_start - base_lo)
+            pos = base_lo + (int(rng.integers(0, jit_hi + 1)) if jit_hi > 0 else 0)
+        else:
+            pos = int(rng.integers(0, max_start + 1)) if max_start > 0 else 0
+        sf = 0 if pos == 0 else min(pos, warm_ad)
+        return [(s_idx, lo + pos, lo + pos + T, sf, src_id)]
+    if win_mode == "argdense":
+        max_start = n - T
+        warm_ad = min(max(0, int(ctx_warmup)), T // 4)
+        n_psum = (len(arg_blk_psum) - 1) if arg_blk_psum is not None else 0
+        best_pos = int(rng.integers(0, max_start + 1)) if max_start > 0 else 0
+        if arg_blk_psum is not None and n_psum > 0 and max_start > 0:
+            best_cnt = -1
+            for _ in range(3):
+                cand = int(rng.integers(0, max_start + 1))
+                sf_c = 0 if cand == 0 else min(cand, warm_ad)
+                ba = min(n_psum, (lo + cand + sf_c) >> 8)
+                bb = min(n_psum, (lo + cand + T) >> 8)
+                cnt = int(arg_blk_psum[bb] - arg_blk_psum[ba])
+                if cnt > best_cnt:
+                    best_cnt = cnt
+                    best_pos = cand
+        sf = 0 if best_pos == 0 else min(best_pos, warm_ad)
+        return [(s_idx, lo + best_pos, lo + best_pos + T, sf, src_id)]
     if win_mode == "golden_part":
         S = max(1, T // 2)
         warm_p = min(max(128, int(ctx_warmup), T // 8), T // 4)
@@ -845,6 +924,7 @@ def _pack_from_single_entry(ent: dict, target_bins: int, T: int, ep: int, seed: 
     visits = 0
     offs = ent["offs"]
     src_id = ent["src_id"]
+    arg_blk_psum = ent.get("arg_blk_psum")
     while len(bins) < target_bins and visits < max_visits:
         d_idx = int(perm[cursor % nd])
         cursor += 1
@@ -852,7 +932,7 @@ def _pack_from_single_entry(ent: dict, target_bins: int, T: int, ep: int, seed: 
         lo = int(offs[d_idx, 0])
         hi = int(offs[d_idx, 1])
         segs = _doc_segments_extra(
-            d_idx, lo, hi, src_id, T, ctx_warmup, win_mode, one_win_per_sess, rng
+            d_idx, lo, hi, src_id, T, ctx_warmup, win_mode, one_win_per_sess, rng, arg_blk_psum=arg_blk_psum
         )
         for seg in segs:
             L = seg[2] - seg[1]
