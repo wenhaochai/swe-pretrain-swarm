@@ -1,0 +1,23 @@
+{
+  "scope": "sampled held TRAIN",
+  "seeds": [
+    {
+      "seed": 0,
+      "control": 3.854370956292346,
+      "treatment": 3.8435968541613468,
+      "delta": -0.010774102130999275,
+      "wins": 27,
+      "bytes": 952748
+    },
+    {
+      "seed": 1,
+      "control": 3.869537380995684,
+      "treatment": 3.883151409903764,
+      "delta": 0.013614028908079945,
+      "wins": 21,
+      "bytes": 952748
+    }
+  ],
+  "mean_delta": 0.001419963388540335,
+  "passed": false
+}
