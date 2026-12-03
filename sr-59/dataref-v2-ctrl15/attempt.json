@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "758bd87f672182efa9e7dd4a52dce0fbd38dfea69e2e232e44204e89e25326d9",
+  "tarball": "/workspace/sr59_dataref_v2_ctrl15.tar.gz",
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "status": "staged_pending_job6",
+  "notes": "Personal 15m data_ref v2 control (11/11 frozen trunk files SHA-256 identical to /opt/start/data_ref v2, target_train_wall=790s, budget=900s)."
+}
