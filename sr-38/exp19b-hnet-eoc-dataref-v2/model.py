@@ -100,25 +100,111 @@ class ByteTokenizer:
         return list(raw)
 
     def decode(self, ids) -> str:
-        bs = bytes(int(i) for i in ids if 0 <= int(i) < 256)
-        return bs.decode("utf-8", errors="strict")
+        if not len(ids):
+            return ""
+        try:
+            return bytes(ids).decode("utf-8", errors="strict")
+        except (ValueError, TypeError):
+            arr = np.asarray(ids, dtype=np.int64)
+            valid = arr[(arr >= 0) & (arr < 256)]
+            return valid.astype(np.uint8).tobytes().decode("utf-8", errors="strict")
 
     def token_offsets(self, text: str):
         raw = text.encode("utf-8")
         n = len(raw)
         if n == 0:
-            return []
+            return np.empty((0, 2), dtype=np.int64)
         if n == len(text):
             # Fast ASCII path: byte i <-> char (i, i + 1)
             idx = np.arange(n, dtype=np.int64)
-            return np.stack((idx, idx + 1), axis=1).tolist()
+            return np.stack((idx, idx + 1), axis=1)
         # General exact UTF-8 path:
         # Every leading byte (b & 0xC0) != 0x80 starts a new Unicode codepoint.
         # Every byte belonging to codepoint c gets offset (c, c + 1), guaranteeing
         # offsets[:, 1] > offsets[:, 0] on every byte (required by nanotb.score.model_output_mask).
         arr = np.frombuffer(raw, dtype=np.uint8)
         ci = np.cumsum((arr & 0xC0) != 0x80, dtype=np.int64) - 1
-        return np.stack((ci, ci + 1), axis=1).tolist()
+        return np.stack((ci, ci + 1), axis=1)
+
+
+class TiktokenMicroTokenizer:
+    """Fast Rust-backed byte-level BPE micro-atom tokenizer via tiktoken (~8x faster than HF)."""
+
+    def __init__(self, pat_str: str, vocab_bytes: list, special_tokens: dict):
+        import tiktoken
+
+        self.pat_str = str(pat_str)
+        self.special_tokens = {str(k): int(v) for k, v in special_tokens.items()}
+        self.n_base = len(vocab_bytes)
+        self.vocab_size = self.n_base + len(self.special_tokens)
+        ranks = {b: i for i, b in enumerate(vocab_bytes)}
+        self._enc = tiktoken.Encoding(
+            name="hnet_micro_bpe",
+            pat_str=self.pat_str,
+            mergeable_ranks=ranks,
+            special_tokens=self.special_tokens,
+        )
+        # Exact UTF-8 byte length per token ID (0 for specials) for O(N) vectorized offsets
+        id_lens = [len(b) for b in vocab_bytes] + [0] * len(self.special_tokens)
+        self.id_lens = np.asarray(id_lens, dtype=np.int64)
+
+    @classmethod
+    def from_file(cls, path: str):
+        import base64
+
+        with open(path, "r", encoding="utf-8") as f:
+            obj = json.load(f)
+        if obj.get("format") != "tiktoken_bpe":
+            return None
+        vocab_bytes = [base64.b64decode(s) for s in obj["vocab_b64"]]
+        return cls(obj["pat_str"], vocab_bytes, obj["special_tokens"])
+
+    def encode(self, text: str):
+        return self._enc.encode_ordinary(text)
+
+    def decode(self, ids) -> str:
+        nb = self.n_base
+        clean = [int(i) for i in ids if 0 <= int(i) < nb]
+        return self._enc.decode(clean)
+
+    def encode_with_byte_starts(self, text: str):
+        ids = np.asarray(self._enc.encode_ordinary(text), dtype=np.uint16)
+        if len(ids) == 0:
+            return ids, np.empty(0, dtype=np.int64)
+        tlens = self.id_lens[ids]
+        ends = np.cumsum(tlens, dtype=np.int64)
+        starts = ends - tlens
+        return ids, starts
+
+    def token_offsets(self, text: str):
+        ids = self._enc.encode_ordinary(text)
+        n = len(ids)
+        if n == 0:
+            return np.empty((0, 2), dtype=np.int64)
+        tlens = self.id_lens[np.asarray(ids, dtype=np.int64)]
+        ends = np.cumsum(tlens, dtype=np.int64)
+        starts = ends - tlens
+        raw = text.encode("utf-8")
+        if len(raw) == len(text):
+            out = np.empty((n, 2), dtype=np.int64)
+            out[:, 0] = starts
+            out[:, 1] = ends
+            return out
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        ci = np.cumsum((arr & 0xC0) != 0x80, dtype=np.int64) - 1
+        out = np.empty((n, 2), dtype=np.int64)
+        out[:, 0] = ci[starts]
+        out[:, 1] = ci[ends - 1] + 1
+        return out
+
+
+def load_micro_tokenizer(path: str):
+    tok = TiktokenMicroTokenizer.from_file(path)
+    if tok is not None:
+        return tok
+    from tokenizers import Tokenizer
+
+    return Tokenizer.from_file(path)
 
 
 def _rms_norm(x: torch.Tensor, w: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
@@ -163,6 +249,54 @@ def doc_boundaries_from_ids(ids: torch.Tensor, bos_id: int, eos_id: int):
     cu = torch.cat([pos, torch.tensor([N], dtype=torch.int32, device=dev)])
     mx = int((cu[1:] - cu[:-1]).max().item()) if cu.numel() > 1 else T
     return cu, mx
+
+
+def _outer_dwconv_prep_eager(
+    u: torch.Tensor,
+    dw_w: torch.Tensor,
+    ema_decay: torch.Tensor,
+    not_doc_start: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+):
+    N = u.shape[0]
+    uf = u.float()
+    c = uf * dw_w[0].float()
+    if N > 1:
+        c = c + F.pad(uf[:-1] * same1, (0, 0, 1, 0)) * dw_w[1].float()
+    if N > 2:
+        c = c + F.pad(uf[:-2] * same2, (0, 0, 2, 0)) * dw_w[2].float()
+    if N > 3:
+        c = c + F.pad(uf[:-3] * same3, (0, 0, 3, 0)) * dw_w[3].float()
+    c = F.silu(c)
+    lam = torch.sigmoid(ema_decay.float()).unsqueeze(0)
+    a_scan = lam * not_doc_start
+    b_scan = (1.0 - lam) * c
+    return c, a_scan, b_scan
+
+
+def _outer_mix_gate_eager(y_ema: torch.Tensor, c: torch.Tensor, v: torch.Tensor, ema_alpha: torch.Tensor, dt: torch.dtype):
+    alpha = torch.sigmoid(ema_alpha.float()).unsqueeze(0)
+    return ((alpha * y_ema + (1.0 - alpha) * c) * F.silu(v.float())).to(dt)
+
+
+def _outer_swiglu_act_eager(g_pre: torch.Tensor, up: torch.Tensor, dt: torch.dtype):
+    return (F.silu(g_pre.float()) * up.float()).to(dt)
+
+
+_OUTER_DWCONV_CUDA = None
+_OUTER_MIX_CUDA = None
+_OUTER_SWIGLU_CUDA = None
+
+
+def _get_outer_cuda_fns():
+    global _OUTER_DWCONV_CUDA, _OUTER_MIX_CUDA, _OUTER_SWIGLU_CUDA
+    if _OUTER_DWCONV_CUDA is None:
+        _OUTER_DWCONV_CUDA = torch.compile(_outer_dwconv_prep_eager, dynamic=True)
+        _OUTER_MIX_CUDA = torch.compile(_outer_mix_gate_eager, dynamic=True)
+        _OUTER_SWIGLU_CUDA = torch.compile(_outer_swiglu_act_eager, dynamic=True)
+    return _OUTER_DWCONV_CUDA, _OUTER_MIX_CUDA, _OUTER_SWIGLU_CUDA
 
 
 # ==============================================================================
@@ -220,39 +354,27 @@ class OuterCausalBlock(nn.Module):
         same2: torch.Tensor,
         same3: torch.Tensor,
     ) -> torch.Tensor:
-        N = x.shape[0]
         dt = x.dtype
         h = _rms_norm(x, self.norm1, self.eps)
         uv = F.linear(h, self.in_proj.weight.to(dt))
         u, v = uv.chunk(2, dim=-1)
 
-        # Exact causal 4-tap depthwise conv with document-boundary masking
-        uf = u.float()
-        w0, w1, w2, w3 = self.dw_w[0].float(), self.dw_w[1].float(), self.dw_w[2].float(), self.dw_w[3].float()
-        c = uf * w0
-        if N > 1:
-            c = c + F.pad(uf[:-1] * same1, (0, 0, 1, 0)) * w1
-        if N > 2:
-            c = c + F.pad(uf[:-2] * same2, (0, 0, 2, 0)) * w2
-        if N > 3:
-            c = c + F.pad(uf[:-3] * same3, (0, 0, 3, 0)) * w3
-        c = F.silu(c)
+        if x.is_cuda and not torch.is_inference_mode_enabled():
+            dw_fn, mix_fn, swiglu_fn = _get_outer_cuda_fns()
+        else:
+            dw_fn, mix_fn, swiglu_fn = _outer_dwconv_prep_eager, _outer_mix_gate_eager, _outer_swiglu_act_eager
 
-        # Multi-timescale causal gated EMA with exact doc_start reset
-        lam = torch.sigmoid(self.ema_decay.float()).unsqueeze(0)  # [1, D]
-        a_scan = (lam * not_doc_start).contiguous()                # [N, D]
-        b_scan = ((1.0 - lam) * c).contiguous()                    # [N, D]
-        y_ema = causal_linear_scan(a_scan, b_scan)                 # [N, D] fp32
-
-        alpha = torch.sigmoid(self.ema_alpha.float()).unsqueeze(0)
-        mixed = (alpha * y_ema + (1.0 - alpha) * c) * F.silu(v.float())
-        x = x + F.linear(mixed.to(dt), self.out_proj.weight.to(dt))
+        # Exact causal 4-tap depthwise conv + multi-timescale EMA scan prep (doc-isolated)
+        c, a_scan, b_scan = dw_fn(u, self.dw_w, self.ema_decay, not_doc_start, same1, same2, same3)
+        y_ema = causal_linear_scan(a_scan.contiguous(), b_scan.contiguous())  # [N, D] fp32
+        mixed = mix_fn(y_ema, c, v, self.ema_alpha, dt)
+        x = x + F.linear(mixed, self.out_proj.weight.to(dt))
 
         # SwiGLU FFN
         h2 = _rms_norm(x, self.norm2, self.eps)
-        g = F.silu(F.linear(h2, self.w_gate.weight.to(dt)).float())
-        up = F.linear(h2, self.w_up.weight.to(dt)).float()
-        x = x + F.linear((g * up).to(dt), self.w_down.weight.to(dt))
+        g_pre = F.linear(h2, self.w_gate.weight.to(dt))
+        up = F.linear(h2, self.w_up.weight.to(dt))
+        x = x + F.linear(swiglu_fn(g_pre, up, dt), self.w_down.weight.to(dt))
         return x
 
 
@@ -445,11 +567,13 @@ class HNetInkling2Mini(nn.Module):
             self.router_k.weight.copy_(_tn(self.router_k.weight.shape) / math.sqrt(Db))
         else:
             self.router_w1.weight.copy_(_tn(self.router_w1.weight.shape) / math.sqrt(2 * Db))
-            self.router_w2.weight.copy_(_tn(self.router_w2.weight.shape) / math.sqrt(self.router_w2.weight.shape[1]))
-            # Calibrate bias so P(logit >= 0) ~= 1/target_ratio at step 0 (std(SiLU(N(0,1))) ~= 0.60)
+            w2 = _tn(self.router_w2.weight.shape) * (0.5 / math.sqrt(self.router_w2.weight.shape[1]))
+            w2.sub_(w2.mean(dim=-1, keepdim=True))
+            self.router_w2.weight.copy_(w2)
+            # Calibrate bias so P(logit >= 0) ~= 1/target_ratio at step 0 with zero-centered w2
             p0 = max(0.05, min(0.95, 1.0 / max(1.1, self.target_ratio)))
             z_q = float(torch.erfinv(torch.tensor(2.0 * p0 - 1.0)).item()) * math.sqrt(2.0)
-            self.router_b2.fill_(0.60 * z_q)
+            self.router_b2.fill_(0.25 * z_q)
 
     def param_counts(self):
         tot = sum(p.numel() for p in self.parameters())
@@ -657,7 +781,7 @@ class _M:
         self.eos_id = int(model.c.get("eos_id", EOS_ID))
         self.context = int(context)
         self.temp = float(temp)
-        self._is_byte = isinstance(tok, ByteTokenizer)
+        self._is_native = isinstance(tok, (ByteTokenizer, TiktokenMicroTokenizer))
         self._head_cache = None
 
     def eval(self):
@@ -665,23 +789,27 @@ class _M:
         return self
 
     def tokenize(self, text: str):
-        if self._is_byte:
+        if self._is_native:
             return self.tok.encode(text)
         return self.tok.encode(text, add_special_tokens=False).ids
 
     def token_offsets(self, text: str):
-        if self._is_byte:
+        if self._is_native:
             return self.tok.token_offsets(text)
         return self.tok.encode(text, add_special_tokens=False).offsets
 
     def detokenize(self, ids):
-        if self._is_byte:
+        if self._is_native:
             return self.tok.decode(ids)
         return self.tok.decode([int(i) for i in ids], skip_special_tokens=False)
 
     def _get_head_w(self, dtype: torch.dtype) -> torch.Tensor:
         w = self.model.lm_head.weight
-        key = (int(w.data_ptr()), int(w._version), dtype, w.device)
+        try:
+            ver = int(w._version)
+        except RuntimeError:
+            ver = -1
+        key = (id(w), int(w.data_ptr()), ver, dtype, w.device)
         if self._head_cache is not None and self._head_cache[0] == key:
             return self._head_cache[1]
         wc = w.to(dtype).contiguous()
@@ -718,8 +846,7 @@ def load(out_dir: str, device):
             eos_id=int(m_cfg.get("eos_id", EOS_ID)),
         )
     else:
-        from tokenizers import Tokenizer
-        tok = Tokenizer.from_file(os.path.join(out_dir, "tokenizer.json"))
+        tok = load_micro_tokenizer(os.path.join(out_dir, "tokenizer.json"))
 
     with torch.device("meta"):
         model = HNetInkling2Mini(m_cfg)

@@ -353,4 +353,9 @@ class _CausalLinearScanFn(torch.autograd.Function):
 
 def causal_linear_scan(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     """Differentiable causal linear recurrence y[t] = a[t] * y[t-1] + b[t] in FP32."""
+    if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():
+        use_triton = _HAS_TRITON and (
+            b.is_cuda or os.environ.get("TRITON_INTERPRET", "0") == "1"
+        )
+        return _triton_scan_fwd(a, b) if use_triton else _cpu_scan_fwd(a, b)
     return _CausalLinearScanFn.apply(a, b)

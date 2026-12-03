@@ -69,7 +69,8 @@ def parse_args():
     ap.add_argument("--ratio_loss_weight", type=float, default=0.03)
     ap.add_argument("--trunk_bucket", type=int, default=2048)
     ap.add_argument("--checkpoint_outer", type=int, default=1)
-    ap.add_argument("--train_seq_len", type=int, default=65536)
+    ap.add_argument("--train_seq_len", type=int, default=131072)
+    ap.add_argument("--grad_accum", type=int, default=4)
     ap.add_argument("--eval_seq_len", type=int, default=131072)
 
     # Exact data_ref v2 optimizer & WSD/SWA/PEMA schedule constants (frozen per DATA_TRACK.md)
@@ -144,6 +145,8 @@ class _ChunkedWeightedCE(torch.autograd.Function):
         head_works: list,
         use_ddp: bool,
         is_gloo: bool,
+        zero_gW: bool = True,
+        do_sync: bool = True,
     ):
         N, D = h.shape
         V = W_act.shape[0]
@@ -168,6 +171,8 @@ class _ChunkedWeightedCE(torch.autograd.Function):
         ctx.head_works = head_works
         ctx.use_ddp = bool(use_ddp)
         ctx.is_gloo = bool(is_gloo)
+        ctx.zero_gW = bool(zero_gW)
+        ctx.do_sync = bool(do_sync)
         return loss
 
     @staticmethod
@@ -177,7 +182,8 @@ class _ChunkedWeightedCE(torch.autograd.Function):
         V = ctx.V
         chunk = ctx.chunk
         gW_pad = ctx.gW_fp32_pad
-        gW_pad.zero_()
+        if ctx.zero_gW:
+            gW_pad.zero_()
         gW_v = gW_pad[:V]
         dh = torch.empty_like(h)
         scale = grad_out.float() / denom
@@ -196,7 +202,7 @@ class _ChunkedWeightedCE(torch.autograd.Function):
                 dh[i:j] = torch.matmul(p_dt, W_dt)
                 gW_v.addmm_(probs.t(), hc.float())
 
-            if ctx.use_ddp:
+            if ctx.use_ddp and ctx.do_sync:
                 if ctx.is_gloo:
                     dist.all_reduce(gW_pad, op=dist.ReduceOp.AVG)
                 else:
@@ -205,7 +211,7 @@ class _ChunkedWeightedCE(torch.autograd.Function):
                     )
                     ctx.head_works.append(wk)
 
-        return dh, None, None, None, None, None, None, None, None, None, None
+        return dh, None, None, None, None, None, None, None, None, None, None, None, None
 
 
 # ==============================================================================
@@ -246,7 +252,23 @@ def wsd_schedule(
 # ==============================================================================
 # Optional Fast Micro-Atom BPE Tokenizer Fit (strictly from --data_dir, exp19c)
 # ==============================================================================
+_GPT2_PAT = r"""'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"""
+
+
+def _bytelevel_unicode_to_bytes():
+    bs = list(range(ord("!"), ord("~") + 1)) + list(range(ord("¡"), ord("¬") + 1)) + list(range(ord("®"), ord("ÿ") + 1))
+    cs = bs[:]
+    n = 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + n)
+            n += 1
+    return {chr(c): bytes([b]) for b, c in zip(bs, cs)}
+
+
 def fit_micro_tokenizer(train_dir: str, out_path: str, vocab_size: int, max_docs: int = 400):
+    import base64
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
     gz_path = find_primary_gz(train_dir)
@@ -262,7 +284,7 @@ def fit_micro_tokenizer(train_dir: str, out_path: str, vocab_size: int, max_docs
                 continue
             txt = obj.get("text") or ""
             if len(txt) >= 128:
-                # Cap individual doc slice to 16 KB so BPE fit finishes in ~3-5s
+                # Cap individual doc slice to 16 KB so BPE fit finishes in ~4-6s
                 texts.append(txt[:16384])
             if len(texts) >= max_docs:
                 break
@@ -270,7 +292,7 @@ def fit_micro_tokenizer(train_dir: str, out_path: str, vocab_size: int, max_docs
     # Round vocab to multiple of 8 for zero shard padding on 8 GPUs
     vocab_size = ((int(vocab_size) + 7) // 8) * 8
     tok = Tokenizer(models.BPE(byte_fallback=False))
-    tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=True)
     tok.decoder = decoders.ByteLevel()
     specials = ["<|bos|>", "<|eos|>", "<|pad|>"]
     trainer = trainers.BpeTrainer(
@@ -278,11 +300,54 @@ def fit_micro_tokenizer(train_dir: str, out_path: str, vocab_size: int, max_docs
         min_frequency=2,
         special_tokens=specials,
         initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+        show_progress=False,
     )
     tok.train_from_iterator(texts, trainer=trainer)
+
+    # Export to fast Rust tiktoken_bpe format (~8x faster encoding + exact O(N) NumPy byte offsets)
+    u2b = _bytelevel_unicode_to_bytes()
+    raw_j = json.loads(tok.to_str())
+    vocab = raw_j["model"]["vocab"]
+    special_set = {s["content"] for s in raw_j.get("added_tokens", [])}
+    non_spec = sorted([(tid, sym) for sym, tid in vocab.items() if sym not in special_set])
+    vocab_b64 = []
+    seen_bytes = set()
+    for _, sym in non_spec:
+        bseq = b"".join(u2b[ch] for ch in sym)
+        if bseq in seen_bytes:
+            continue
+        seen_bytes.add(bseq)
+        vocab_b64.append(base64.b64encode(bseq).decode("ascii"))
+    # Ensure all 256 single bytes exist in base vocab for 100% lossless UTF-8 coverage
+    for b in range(256):
+        bs1 = bytes([b])
+        if bs1 not in seen_bytes:
+            seen_bytes.add(bs1)
+            vocab_b64.append(base64.b64encode(bs1).decode("ascii"))
+    # Pad/trim so total vocab (base + specials) is an exact multiple of 8
+    n_base = len(vocab_b64)
+    bos_id = n_base
+    eos_id = n_base + 1
+    pad_id = n_base + 2
+    spec_map = {"<|bos|>": bos_id, "<|eos|>": eos_id, "<|pad|>": pad_id}
+    tot_v = n_base + len(spec_map)
+    extra_pad = (-tot_v) % 8
+    for k in range(extra_pad):
+        spec_map[f"<|r{k}|>"] = tot_v + k
+    tot_v += extra_pad
+
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    tok.save(out_path)
-    return tok.get_vocab_size(), tok.token_to_id("<|bos|>"), tok.token_to_id("<|eos|>"), tok.token_to_id("<|pad|>")
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "format": "tiktoken_bpe",
+                "pat_str": _GPT2_PAT,
+                "vocab_b64": vocab_b64,
+                "special_tokens": spec_map,
+            },
+            f,
+        )
+    return tot_v, bos_id, eos_id, pad_id
 
 
 # ==============================================================================
@@ -306,7 +371,7 @@ def eval_val_docs_bpb(model: M.HNetInkling2Mini, val_encoded: list, device: torc
     bos_id = int(model.c["bos_id"])
     eos_id = int(model.c["eos_id"])
 
-    for ids_np, cats_np, n_utf8_bytes in val_encoded:
+    for ids_np, cats_np, n_utf8_bytes, n_args_bytes in val_encoded:
         L = min(len(ids_np), eval_win)
         if L < 8:
             continue
@@ -345,12 +410,16 @@ def eval_val_docs_bpb(model: M.HNetInkling2Mini, val_encoded: list, device: torc
                 cal_tgts.append(tc[valid][:take].cpu())
                 cal_kept += take
 
-        # Approximate byte count in slice [0..L)
+        # Byte counts in slice [0..L) (exact for byte mode, proportional for micro-atom mode)
         frac = float(L) / float(max(1, len(ids_np)))
         tot_nll += doc_nll
         tot_bytes += max(1, int(round(n_utf8_bytes * frac)))
         args_nll += doc_a_nll
-        args_bytes += doc_a_cnt
+        tot_a_tok = int((cats_np == 6).sum())
+        if doc_a_cnt > 0 and tot_a_tok > 0 and n_args_bytes > 0:
+            args_bytes += max(1, int(round(n_args_bytes * (float(doc_a_cnt) / float(tot_a_tok)))))
+        else:
+            args_bytes += doc_a_cnt
 
     bpb_all = (tot_nll / math.log(2.0)) / float(max(1, tot_bytes))
     bpb_args = (args_nll / math.log(2.0)) / float(max(1, args_bytes)) if args_bytes > 0 else bpb_all
@@ -441,8 +510,7 @@ def main():
         if use_ddp:
             dist.broadcast_object_list(meta_tok, src=0)
         vocab_size, bos_id, eos_id, pad_id = [int(x) for x in meta_tok]
-        from tokenizers import Tokenizer
-        tok_obj = Tokenizer.from_file(tok_json_path)
+        tok_obj = M.load_micro_tokenizer(tok_json_path)
 
     # 2. Build model config (EXACT frozen data_ref v2 12L x 1024D trunk + H-Net outer)
     trunk_cfg = dict(M.DATA_REF_V2_TRUNK_CONFIG)
@@ -500,9 +568,10 @@ def main():
 
     # Dimensionless epoch-scaled decoupled WD matching data_ref v2
     train_T = int(args.train_seq_len)
-    # Estimate ~2.0 GB resolved primary corpus for epoch WD scaling
-    est_ep_toks = max(float(world * train_T * 100), 2.0e9 if args.tokenizer_type == "byte" else 8.0e8)
-    steps_per_ep_est = max(1.0, est_ep_toks / float(max(1, world * train_T)))
+    grad_accum = max(1, int(args.grad_accum))
+    # Estimate ~3.8 GB kept primary corpus for exact data_ref v2 epoch WD scaling (0.45 e-folds/ep)
+    est_ep_toks = max(float(world * train_T * grad_accum * 100), 3.8e9 if args.tokenizer_type == "byte" else 1.5e9)
+    steps_per_ep_est = max(1.0, est_ep_toks / float(max(1, world * train_T * grad_accum)))
     wd_efolds = float(args.wd_efolds_per_epoch)
     m_muon_wd = wd_efolds / max(1e-9, peak_lr * steps_per_ep_est) if wd_efolds > 0.0 else 0.0
     m_head_wd = m_muon_wd
@@ -536,7 +605,9 @@ def main():
         for txt in raw_val_docs:
             enc = _encode_doc_with_cats(txt, tok_obj, tag_utf8_bytes, bos_id, eos_id)
             if enc is not None:
-                val_encoded.append((enc[0], enc[1], len(txt.encode("utf-8", errors="ignore"))))
+                raw_b = txt.encode("utf-8", errors="ignore")
+                n_args_b = int((tag_utf8_bytes(raw_b) == 6).sum())
+                val_encoded.append((enc[0], enc[1], len(raw_b), n_args_b))
         print(
             f"[val] collected {len(val_encoded)} repo-disjoint internal val docs "
             f"({len(val_repos)} repos) in {time.perf_counter() - t_v0:.2f}s",
@@ -601,7 +672,8 @@ def main():
     if rank == 0:
         print(
             f"[init] HNetInkling2Mini mode={args.hnet_mode} tok={args.tokenizer_type}(V={vocab_size}) "
-            f"R={args.target_ratio} T={train_T} world={world} dev={device} "
+            f"R={args.target_ratio} T={train_T} ga={grad_accum} world={world} "
+            f"global_toks/step={world*train_T*grad_accum:,} dev={device} "
             f"params={pc['total_params']/1e6:.2f}M (trunk={pc['trunk_params']/1e6:.2f}M, "
             f"outer={pc['outer_params']/1e6:.2f}M, emb+head={(pc['embed_params']+pc['lm_head_params'])/1e6:.2f}M) "
             f"peak_lr={peak_lr:.5f} adam_lr={peak_adam_lr:.5f} wd_muon={m_muon_wd:.4f} "
@@ -652,7 +724,7 @@ def main():
 
         while True:
             step += 1
-            total_toks += world * train_T
+            total_toks += world * train_T * grad_accum
 
             if int(args.max_steps) > 0:
                 t_frac = (step - 0.5) / float(max(1, int(args.max_steps)))
@@ -680,34 +752,61 @@ def main():
                 u_d = min(1.0, max(0.0, (t_frac - args.drop_anneal_start) / max(1e-6, 1.0 - args.drop_anneal_start)))
                 head_drop_cur = float(args.head_drop) * (1.0 - u_d)
 
-            inp, cu, tgt, cat_t, valid = _next_batch(p_extra_cur, rng_mix)
             w_lut = af_cur * w_ctx_lut + w_args_lut
-            w_tok = w_lut.index_select(0, cat_t) * valid.float()
-            w_sum = w_tok.sum()
+            mbs = []
+            w_sum_tot = torch.zeros((), dtype=torch.float32, device=device)
+            for _ in range(grad_accum):
+                inp, cu, tgt, cat_t, valid = _next_batch(p_extra_cur, rng_mix)
+                w_tok = w_lut.index_select(0, cat_t) * valid.float()
+                w_sum_tot.add_(w_tok.sum())
+                mbs.append((inp, cu, tgt, w_tok))
             if use_ddp:
-                dist.all_reduce(w_sum, op=dist.ReduceOp.AVG)
+                dist.all_reduce(w_sum_tot, op=dist.ReduceOp.AVG)
 
             opt.zero_grads()
             head_works.clear()
 
-            h, ratio_loss, h_stats = model.forward_hidden(inp, cu, return_aux=True)
-            last_stats = h_stats
-            if head_drop_cur > 0.0 and model.training:
-                h = F.dropout(h, p=head_drop_cur, training=True)
+            lv = 0.0
+            r_sum = 0.0
+            m_sum = 0
+            rl_sum = 0.0
+            f_sum = 0.0
+            g_sum = 0.0
+            inv_ga = 1.0 / float(grad_accum)
+            for ga, (inp, cu, tgt, w_tok) in enumerate(mbs):
+                h, ratio_loss, h_stats = model.forward_hidden(inp, cu, return_aux=True)
+                if head_drop_cur > 0.0 and model.training:
+                    h = F.dropout(h, p=head_drop_cur, training=True)
 
-            loss_ce = _ChunkedWeightedCE.apply(
-                h, opt.head_act, tgt, w_tok, w_sum, ce_chunk,
-                gW_fp32_pad, opt.g_head_sh, head_works, use_ddp, is_gloo,
-            )
-            total_loss = loss_ce + float(args.ratio_loss_weight) * ratio_loss
-            total_loss.backward()
+                loss_ce = _ChunkedWeightedCE.apply(
+                    h, opt.head_act, tgt, w_tok, w_sum_tot, ce_chunk,
+                    gW_fp32_pad, opt.g_head_sh, head_works, use_ddp, is_gloo,
+                    (ga == 0), (ga == grad_accum - 1),
+                )
+                total_loss = loss_ce + (float(args.ratio_loss_weight) * inv_ga) * ratio_loss
+                total_loss.backward()
+
+                lv += float(loss_ce.detach().item())
+                r_sum += float(h_stats["R_emp"])
+                m_sum += int(h_stats["M"])
+                rl_sum += float(h_stats["ratio_loss"])
+                f_sum += float(h_stats["F_rate"])
+                g_sum += float(h_stats["G_rate"])
+
+            h_stats = {
+                "M": int(round(m_sum * inv_ga)),
+                "R_emp": r_sum * inv_ga,
+                "F_rate": f_sum * inv_ga,
+                "G_rate": g_sum * inv_ga,
+                "ratio_loss": rl_sum * inv_ga,
+            }
+            last_stats = h_stats
 
             opt.step(
                 lr_cur, adam_lr_cur, gW_fp32_pad, head_works,
                 mom_cd_frac=mom_cd_cur, batch_mult=1.0, fball_radius_scale=1.0,
             )
 
-            lv = float(loss_ce.detach().item())
             loss_ema = lv if step == 1 else (0.95 * loss_ema + 0.05 * lv)
 
             # Periodic wall-clock sync, phase-2 transition, extra/ lifecycle, SWA & Power-EMA

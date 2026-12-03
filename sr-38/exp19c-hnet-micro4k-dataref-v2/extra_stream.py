@@ -114,6 +114,12 @@ def _encode_doc_with_cats(txt: str, tok_obj, tag_fn, bos_id: int, eos_id: int):
     if tok_obj is None:
         ids = np.frombuffer(b_raw, dtype=np.uint8).astype(np.uint16)
         cats = byte_cats
+    elif hasattr(tok_obj, "encode_with_byte_starts"):
+        ids, offs = tok_obj.encode_with_byte_starts(txt)
+        if len(ids) == 0:
+            return None
+        offs = np.clip(offs, 0, len(byte_cats) - 1)
+        cats = byte_cats[offs]
     else:
         enc = tok_obj.encode(txt, add_special_tokens=False)
         ids = np.asarray(enc.ids, dtype=np.uint16)
@@ -371,8 +377,8 @@ def _extra_worker_main(cfg: dict, free_q, ready_q, stop_evt):
 
     tok_obj = None
     if cfg.get("tok_json_path"):
-        from tokenizers import Tokenizer
-        tok_obj = Tokenizer.from_file(cfg["tok_json_path"])
+        from model import load_micro_tokenizer
+        tok_obj = load_micro_tokenizer(cfg["tok_json_path"])
 
     shm_ids = shared_memory.SharedMemory(name=cfg["shm_ids_name"])
     shm_cats = shared_memory.SharedMemory(name=cfg["shm_cats_name"])
@@ -494,8 +500,8 @@ def _primary_worker_main(cfg: dict, free_q, ready_q, stop_evt, res0_p_val):
 
     tok_obj = None
     if cfg.get("tok_json_path"):
-        from tokenizers import Tokenizer
-        tok_obj = Tokenizer.from_file(cfg["tok_json_path"])
+        from model import load_micro_tokenizer
+        tok_obj = load_micro_tokenizer(cfg["tok_json_path"])
 
     shm_ids = shared_memory.SharedMemory(name=cfg["shm_ids_name"])
     shm_cats = shared_memory.SharedMemory(name=cfg["shm_cats_name"])
