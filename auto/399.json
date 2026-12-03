@@ -1,8 +1,8 @@
 {
  "agent": "sr-03",
  "branch": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull",
- "commit": "977e6e5ef377122d3dc66857513a1fa1fb893b3c",
- "commit_ref": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@977e6e5e",
+ "commit": "d2431114cf6c15629d2be6b28b74c072f24e6a43",
+ "commit_ref": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@d2431114",
  "files": [
   {
    "bytes": 130120,
@@ -35,7 +35,7 @@
  "id": "nanotb/399",
  "kind": "auto_train",
  "n": 399,
- "note": "train job0 of run 20261202-234059-ce385f3c (sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@977e6e5e)",
+ "note": "train job0 of run 20261202-234059-ce385f3c (sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@d2431114)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
