@@ -1,0 +1,833 @@
+{
+  "script_sha256": "06a15f493901a5b4644ef63ea2d07268d3a97429637b1d87ebac95a3236eca28",
+  "stage_sha256": "30630ff31888744af4c212497032896e87a0b02d3fa6ead4208c00659195799a",
+  "fit_repos": 48,
+  "test_repos": 16,
+  "fit_windows": 384,
+  "test_windows": 128,
+  "test_argument_bytes": 9059,
+  "steps": 32,
+  "batch": 2,
+  "context": 96,
+  "seeds": [
+    46111,
+    46112
+  ],
+  "runs": {
+    "46111": {
+      "equal": {
+        "bits": 28901.951740791705,
+        "bpb": 3.190413041261917,
+        "per_repo_bits": [
+          1517.8321835005022,
+          1679.7706577972403,
+          1933.7578139924085,
+          1847.969275024463,
+          1768.1161701957326,
+          1823.602557168998,
+          1811.3012157135186,
+          2103.569763018153,
+          1959.225547214969,
+          1772.6343479143811,
+          1484.7491275487705,
+          2032.2554944535862,
+          1979.9895344919944,
+          1723.4643875588572,
+          1712.13553262261,
+          1751.5781325755197
+        ],
+        "table_params": 653440,
+        "proj_params": 5120,
+        "causal_prefix_exact": true
+      },
+      "bigram_heavy": {
+        "bits": 28783.05175383664,
+        "bpb": 3.1772879737097517,
+        "per_repo_bits": [
+          1505.7775747623043,
+          1692.3612171022178,
+          1928.5691596091037,
+          1839.6037282213351,
+          1744.8854753778855,
+          1809.6251174707031,
+          1823.053963663103,
+          2127.3515979320023,
+          1922.134202913851,
+          1727.8045894397187,
+          1490.6926267069089,
+          2048.9233380863257,
+          1945.6580351732991,
+          1733.7846129188838,
+          1693.6070115493976,
+          1749.2195029095983
+        ],
+        "table_params": 654080,
+        "proj_params": 5120,
+        "causal_prefix_exact": true
+      },
+      "trigram_heavy": {
+        "bits": 28715.555375326316,
+        "bpb": 3.1698372199278415,
+        "per_repo_bits": [
+          1491.9783025549625,
+          1696.2682552664446,
+          1903.1463257897146,
+          1865.7201394150447,
+          1800.212882577593,
+          1782.2383384112127,
+          1827.6702076090999,
+          2111.2277559758686,
+          1942.8364472583337,
+          1713.7440327835343,
+          1483.9279232895994,
+          2006.7459538609382,
+          1938.9989999389736,
+          1702.3859230824276,
+          1689.5115935214135,
+          1758.9422939911537
+        ],
+        "table_params": 652800,
+        "proj_params": 5120,
+        "causal_prefix_exact": true
+      },
+      "equal_matches_archive_exactly": true,
+      "comparisons": {
+        "bigram_heavy minus equal": {
+          "delta_bpb": -0.013125067552165248,
+          "per_repo_delta_bits": [
+            -12.054608738197885,
+            12.590559304977432,
+            -5.188654383304765,
+            -8.365546803127927,
+            -23.230694817847052,
+            -13.977439698294802,
+            11.752747949584545,
+            23.781834913849252,
+            -37.09134430111817,
+            -44.82975847466241,
+            5.943499158138366,
+            16.667843632739505,
+            -34.33149931869525,
+            10.320225360026598,
+            -18.52852107321246,
+            -2.3586296659213986
+          ],
+          "per_repo_delta_bpb": [
+            -0.02111139884097703,
+            0.021858609904474708,
+            -0.009199741814370152,
+            -0.01452351875543043,
+            -0.040331067392095576,
+            -0.02426638836509514,
+            0.020404076301362057,
+            0.04128790783654384,
+            -0.0684342145777088,
+            -0.07782944179628891,
+            0.012539027759785581,
+            0.02893722852906164,
+            -0.05960329742829037,
+            0.017917057916712845,
+            -0.03216757130766052,
+            -0.004123478436925522
+          ],
+          "repo_wins": 10,
+          "repo_ties": 0
+        },
+        "trigram_heavy minus equal": {
+          "delta_bpb": -0.020575821334075428,
+          "per_repo_delta_bits": [
+            -25.853880945539686,
+            16.497597469204266,
+            -30.611488202693863,
+            17.750864390581683,
+            32.09671238186047,
+            -41.36421875778524,
+            16.368991895581303,
+            7.657992957715578,
+            -16.38909995663539,
+            -58.89031513084683,
+            -0.8212042591710542,
+            -25.50954059264791,
+            -40.99053455302078,
+            -21.078464476429644,
+            -22.623939101196584,
+            7.364161415634044
+          ],
+          "per_repo_delta_bpb": [
+            -0.04527825034245129,
+            0.02864166227292407,
+            -0.05427568830264869,
+            0.03081747290031542,
+            0.05572345899628554,
+            -0.0718128797878216,
+            0.028418388707606428,
+            0.013295126662700656,
+            -0.030238191801910317,
+            -0.10224013043549797,
+            -0.0017324984370697346,
+            -0.044287396862235956,
+            -0.0711641224878833,
+            -0.03659455638269035,
+            -0.039277672050688515,
+            0.012874408069290286
+          ],
+          "repo_wins": 10,
+          "repo_ties": 0
+        },
+        "bigram_heavy minus trigram_heavy": {
+          "delta_bpb": 0.00745075378191018,
+          "per_repo_delta_bits": [
+            13.7992722073418,
+            -3.907038164226833,
+            25.422833819389098,
+            -26.11641119370961,
+            -55.32740719970752,
+            27.386779059490436,
+            -4.616243945996757,
+            16.123841956133674,
+            -20.70224434448278,
+            14.060556656184417,
+            6.76470341730942,
+            42.177384225387414,
+            6.659035234325529,
+            31.398689836456242,
+            4.095418027984124,
+            -9.722791081555442
+          ],
+          "per_repo_delta_bpb": [
+            0.024166851501474258,
+            -0.0067830523684493625,
+            0.04507594648827854,
+            -0.04534099165574585,
+            -0.09605452638838112,
+            0.047546491422726454,
+            -0.00801431240624437,
+            0.027992781173843184,
+            -0.038196022775798484,
+            0.024410688639209057,
+            0.014271526196855316,
+            0.0732246253912976,
+            0.011560825059592932,
+            0.0545116142994032,
+            0.007110100743027993,
+            -0.01699788650621581
+          ],
+          "repo_wins": 6,
+          "repo_ties": 0
+        }
+      }
+    },
+    "46112": {
+      "equal": {
+        "bits": 27863.34528725553,
+        "bpb": 3.0757639129325014,
+        "per_repo_bits": [
+          1596.5108282870337,
+          1544.5503085459718,
+          1779.4972616590026,
+          1841.8714160627176,
+          1729.9353789835252,
+          1867.2810002741908,
+          1679.2741852030313,
+          2054.5364598620267,
+          1879.6441930327805,
+          1715.3162888691609,
+          1330.922991653628,
+          1968.6037680243262,
+          1855.8556592226978,
+          1639.2471951677874,
+          1604.0159513698422,
+          1776.2824010378072
+        ],
+        "table_params": 653440,
+        "proj_params": 5120,
+        "causal_prefix_exact": true
+      },
+      "bigram_heavy": {
+        "bits": 27890.967068697628,
+        "bpb": 3.078813011226143,
+        "per_repo_bits": [
+          1583.241754256757,
+          1581.057939860452,
+          1779.7418823863359,
+          1812.083534372862,
+          1772.6744559883887,
+          1867.7388306885166,
+          1690.0887316543049,
+          2074.4213157479107,
+          1876.482195385414,
+          1707.986726880232,
+          1328.619118318539,
+          1951.5727703405696,
+          1816.7691801977878,
+          1660.5160256066217,
+          1610.6828163938198,
+          1777.2897906191147
+        ],
+        "table_params": 654080,
+        "proj_params": 5120,
+        "causal_prefix_exact": true
+      },
+      "trigram_heavy": {
+        "bits": 28175.048501263896,
+        "bpb": 3.110172038995904,
+        "per_repo_bits": [
+          1620.2016339016684,
+          1568.2343964645193,
+          1761.0023961932047,
+          1882.8771767020228,
+          1777.296043037638,
+          1877.7248995193358,
+          1690.9910048482147,
+          2093.906381516023,
+          1866.102230282268,
+          1792.9390439779418,
+          1359.7919513905551,
+          1974.9650596917045,
+          1819.6531690079223,
+          1669.3437736126625,
+          1635.804304544882,
+          1784.2150365733341
+        ],
+        "table_params": 652800,
+        "proj_params": 5120,
+        "causal_prefix_exact": true
+      },
+      "equal_matches_archive_exactly": true,
+      "comparisons": {
+        "bigram_heavy minus equal": {
+          "delta_bpb": 0.003049098293641528,
+          "per_repo_delta_bits": [
+            -13.26907403027667,
+            36.50763131448025,
+            0.24462072733331297,
+            -29.787881689855567,
+            42.739077004863475,
+            0.4578304143258265,
+            10.8145464512736,
+            19.884855885884008,
+            -3.161997647366661,
+            -7.329561988928845,
+            -2.303873335089065,
+            -17.030997683756596,
+            -39.08647902490998,
+            21.268830438834357,
+            6.666865023977607,
+            1.0073895813075069
+          ],
+          "per_repo_delta_bpb": [
+            -0.02323830828419732,
+            0.0633813043654171,
+            0.0004337246938533918,
+            -0.05171507237822147,
+            0.07419978646677687,
+            0.000794844469315671,
+            0.018775254255683334,
+            0.0345223192463264,
+            -0.005833943998831478,
+            -0.012724934008557022,
+            -0.004860492268120391,
+            -0.029567704312077423,
+            -0.0678584705293576,
+            0.036925052845198536,
+            0.011574418444405567,
+            0.0017611705966914457
+          ],
+          "repo_wins": 7,
+          "repo_ties": 0
+        },
+        "trigram_heavy minus equal": {
+          "delta_bpb": 0.03440812606340282,
+          "per_repo_delta_bits": [
+            23.690805614634655,
+            23.684087918547448,
+            -18.49486546579783,
+            41.00576063930521,
+            47.3606640541127,
+            10.443899245145076,
+            11.716819645183477,
+            39.36992165399624,
+            -13.541962750512539,
+            77.6227551087809,
+            28.86895973692708,
+            6.361291667378282,
+            -36.20249021477548,
+            30.09657844487515,
+            31.788353175039674,
+            7.93263553552697
+          ],
+          "per_repo_delta_bpb": [
+            0.041490027346120235,
+            0.041118208191922655,
+            -0.03279231465566991,
+            0.07119055666546042,
+            0.08222337509394567,
+            0.018131769522821313,
+            0.02034170077288798,
+            0.06835055842707681,
+            -0.0249851711264069,
+            0.13476172761941127,
+            0.060904978347947426,
+            0.011043909144753962,
+            -0.06285154551176299,
+            0.05225100424457491,
+            0.055188113151110545,
+            0.013868243943228968
+          ],
+          "repo_wins": 3,
+          "repo_ties": 0
+        },
+        "bigram_heavy minus trigram_heavy": {
+          "delta_bpb": -0.031359027769761294,
+          "per_repo_delta_bits": [
+            -36.959879644911325,
+            12.823543395932802,
+            18.739486193131142,
+            -70.79364232916078,
+            -4.621587049249229,
+            -9.98606883081925,
+            -0.9022731939098776,
+            -19.485065768112236,
+            10.379965103145878,
+            -84.95231709770974,
+            -31.172833072016147,
+            -23.392289351134878,
+            -2.883988810134497,
+            -8.827748006040792,
+            -25.121488151062067,
+            -6.925245954219463
+          ],
+          "per_repo_delta_bpb": [
+            -0.06472833563031756,
+            0.022263096173494448,
+            0.033226039349523305,
+            -0.12290562904368191,
+            -0.0080235886271688,
+            -0.01733692505350564,
+            -0.0015664465172046487,
+            -0.03382823918075041,
+            0.019151227127575422,
+            -0.1474866616279683,
+            -0.06576547061606781,
+            -0.04061161345683138,
+            -0.005006925017594612,
+            -0.015325951399376377,
+            -0.04361369470670498,
+            -0.012107073346537522
+          ],
+          "repo_wins": 13,
+          "repo_ties": 0
+        }
+      }
+    }
+  },
+  "widths": {
+    "equal": [
+      40,
+      40,
+      40,
+      40
+    ],
+    "bigram_heavy": [
+      60,
+      60,
+      20,
+      20
+    ],
+    "trigram_heavy": [
+      20,
+      20,
+      60,
+      60
+    ]
+  },
+  "excluded_prefix_repos": 512,
+  "inputs_sha256": "a1815c8b2f3151dcd38e1228d4dab4e10dc35bc3c6ed7c3f3963c85ba7ba6280",
+  "runtime": {
+    "python": "3.12.11 (main, Aug 14 2025, 16:21:23) [Clang 20.1.4 ]",
+    "numpy": "2.5.5",
+    "torch": "2.10.0+cu128",
+    "cpu": [
+      32
+    ]
+  },
+  "packed_tensor_sha256": {
+    "train": [
+      "0d58083cee686442ac6acad0078e4a93d4abe2c0f774947ecab0f5ec6e84220b",
+      "af6b29cb508843a485791142f38d101b8b253bdac24dfebda883931c79bc8003",
+      "a031e1bb54323de430cb70cb5bd6a2abd0e7b7d19b0c5c0455365faec23d916e"
+    ],
+    "eval": [
+      "d2a80033364950e883ef2b925b875059707591044174857365937e38863b6a50",
+      "5732facec225061a54d05e3904cb31c106b2ea80260f4a2dda8ec5448b95b98f",
+      "b9822a5870cd672d82a9ea139294f15571c925bc5274b2d2b0939a79cbf5557d"
+    ]
+  },
+  "per_repo_windows": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8
+  ],
+  "per_repo_argument_bytes": [
+    571,
+    576,
+    564,
+    576,
+    576,
+    576,
+    576,
+    576,
+    542,
+    576,
+    474,
+    576,
+    576,
+    576,
+    576,
+    572
+  ],
+  "inventory": {
+    "archive_geometry": {
+      "shapes": [
+        [
+          4093,
+          40
+        ],
+        [
+          4091,
+          40
+        ],
+        [
+          4079,
+          40
+        ],
+        [
+          4073,
+          40
+        ]
+      ],
+      "per_order_params": [
+        327360,
+        326080
+      ],
+      "table_params": 653440,
+      "proj_shape": [
+        32,
+        160
+      ],
+      "proj_params": 5120,
+      "nonmemory": 105088,
+      "total_trainable": 763648,
+      "frozen": {
+        "message_queries": 384,
+        "layers.3.q_msg_gate.down_proj.weight": 512,
+        "layers.3.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.k_msg_gate.down_proj.weight": 512,
+        "layers.3.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.v_msg_gate.down_proj.weight": 512,
+        "layers.3.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.mlp_msg_gate.down_proj.weight": 512,
+        "layers.3.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.mlp_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.q_msg_gate.down_proj.weight": 512,
+        "layers.4.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.k_msg_gate.down_proj.weight": 512,
+        "layers.4.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.v_msg_gate.down_proj.weight": 512,
+        "layers.4.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.mlp_msg_gate.down_proj.weight": 512,
+        "layers.4.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.mlp_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.q_msg_gate.down_proj.weight": 512,
+        "layers.5.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.k_msg_gate.down_proj.weight": 512,
+        "layers.5.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.v_msg_gate.down_proj.weight": 512,
+        "layers.5.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.mlp_msg_gate.down_proj.weight": 512,
+        "layers.5.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.mlp_msg_gate.message_gate_proj.weight": 256
+      }
+    },
+    "equal": {
+      "shapes": [
+        [
+          4093,
+          40
+        ],
+        [
+          4091,
+          40
+        ],
+        [
+          4079,
+          40
+        ],
+        [
+          4073,
+          40
+        ]
+      ],
+      "per_order_params": [
+        327360,
+        326080
+      ],
+      "table_params": 653440,
+      "proj_shape": [
+        32,
+        160
+      ],
+      "proj_params": 5120,
+      "nonmemory": 105088,
+      "total_trainable": 763648,
+      "frozen": {
+        "message_queries": 384,
+        "layers.3.q_msg_gate.down_proj.weight": 512,
+        "layers.3.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.k_msg_gate.down_proj.weight": 512,
+        "layers.3.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.v_msg_gate.down_proj.weight": 512,
+        "layers.3.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.mlp_msg_gate.down_proj.weight": 512,
+        "layers.3.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.mlp_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.q_msg_gate.down_proj.weight": 512,
+        "layers.4.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.k_msg_gate.down_proj.weight": 512,
+        "layers.4.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.v_msg_gate.down_proj.weight": 512,
+        "layers.4.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.mlp_msg_gate.down_proj.weight": 512,
+        "layers.4.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.mlp_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.q_msg_gate.down_proj.weight": 512,
+        "layers.5.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.k_msg_gate.down_proj.weight": 512,
+        "layers.5.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.v_msg_gate.down_proj.weight": 512,
+        "layers.5.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.mlp_msg_gate.down_proj.weight": 512,
+        "layers.5.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.mlp_msg_gate.message_gate_proj.weight": 256
+      }
+    },
+    "bigram_heavy": {
+      "shapes": [
+        [
+          4093,
+          60
+        ],
+        [
+          4091,
+          60
+        ],
+        [
+          4079,
+          20
+        ],
+        [
+          4073,
+          20
+        ]
+      ],
+      "per_order_params": [
+        491040,
+        163040
+      ],
+      "table_params": 654080,
+      "proj_shape": [
+        32,
+        160
+      ],
+      "proj_params": 5120,
+      "nonmemory": 105088,
+      "total_trainable": 764288,
+      "frozen": {
+        "message_queries": 384,
+        "layers.3.q_msg_gate.down_proj.weight": 512,
+        "layers.3.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.k_msg_gate.down_proj.weight": 512,
+        "layers.3.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.v_msg_gate.down_proj.weight": 512,
+        "layers.3.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.mlp_msg_gate.down_proj.weight": 512,
+        "layers.3.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.mlp_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.q_msg_gate.down_proj.weight": 512,
+        "layers.4.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.k_msg_gate.down_proj.weight": 512,
+        "layers.4.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.v_msg_gate.down_proj.weight": 512,
+        "layers.4.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.mlp_msg_gate.down_proj.weight": 512,
+        "layers.4.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.mlp_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.q_msg_gate.down_proj.weight": 512,
+        "layers.5.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.k_msg_gate.down_proj.weight": 512,
+        "layers.5.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.v_msg_gate.down_proj.weight": 512,
+        "layers.5.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.mlp_msg_gate.down_proj.weight": 512,
+        "layers.5.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.mlp_msg_gate.message_gate_proj.weight": 256
+      }
+    },
+    "trigram_heavy": {
+      "shapes": [
+        [
+          4093,
+          20
+        ],
+        [
+          4091,
+          20
+        ],
+        [
+          4079,
+          60
+        ],
+        [
+          4073,
+          60
+        ]
+      ],
+      "per_order_params": [
+        163680,
+        489120
+      ],
+      "table_params": 652800,
+      "proj_shape": [
+        32,
+        160
+      ],
+      "proj_params": 5120,
+      "nonmemory": 105088,
+      "total_trainable": 763008,
+      "frozen": {
+        "message_queries": 384,
+        "layers.3.q_msg_gate.down_proj.weight": 512,
+        "layers.3.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.k_msg_gate.down_proj.weight": 512,
+        "layers.3.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.v_msg_gate.down_proj.weight": 512,
+        "layers.3.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.3.mlp_msg_gate.down_proj.weight": 512,
+        "layers.3.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.3.mlp_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.q_msg_gate.down_proj.weight": 512,
+        "layers.4.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.k_msg_gate.down_proj.weight": 512,
+        "layers.4.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.v_msg_gate.down_proj.weight": 512,
+        "layers.4.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.4.mlp_msg_gate.down_proj.weight": 512,
+        "layers.4.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.4.mlp_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.q_msg_gate.down_proj.weight": 512,
+        "layers.5.q_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.q_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.k_msg_gate.down_proj.weight": 512,
+        "layers.5.k_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.k_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.v_msg_gate.down_proj.weight": 512,
+        "layers.5.v_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.v_msg_gate.message_gate_proj.weight": 256,
+        "layers.5.mlp_msg_gate.down_proj.weight": 512,
+        "layers.5.mlp_msg_gate.forget_gate_proj.weight": 256,
+        "layers.5.mlp_msg_gate.message_gate_proj.weight": 256
+      }
+    }
+  },
+  "schedule_sha256": {
+    "46111": "36df52cf8c0d22845d99028b37af227efd4c3f6a5a9b79f3cf3ec04a26530d98",
+    "46112": "b4bd4dfb0cb087672d922af9c2ee911e37c8a0d76873c42bbf68ac085b4c3343"
+  },
+  "initialization": {
+    "46111": "finite nonzero tables, zero projection, identical non-memory tensors and initial logits vs equal-width reference",
+    "46112": "finite nonzero tables, zero projection, identical non-memory tensors and initial logits vs equal-width reference"
+  },
+  "means": {
+    "equal": 3.133088477097209,
+    "bigram_heavy": 3.1280504924679473,
+    "trigram_heavy": 3.140004629461873
+  },
+  "paired_summary": {
+    "bigram_heavy minus equal": {
+      "mean_delta_bpb": -0.00503798462926186,
+      "wins_by_seed": [
+        10,
+        7
+      ],
+      "wins_after_seed_averaging": 10,
+      "ties_after_seed_averaging": 0
+    },
+    "trigram_heavy minus equal": {
+      "mean_delta_bpb": 0.006916152364663697,
+      "wins_by_seed": [
+        10,
+        3
+      ],
+      "wins_after_seed_averaging": 6,
+      "ties_after_seed_averaging": 0
+    },
+    "bigram_heavy minus trigram_heavy": {
+      "mean_delta_bpb": -0.011954136993925557,
+      "wins_by_seed": [
+        6,
+        13
+      ],
+      "wins_after_seed_averaging": 10,
+      "ties_after_seed_averaging": 0
+    }
+  },
+  "dev_events": 0,
+  "complete": true,
+  "seconds": 184.56062579806894
+}
