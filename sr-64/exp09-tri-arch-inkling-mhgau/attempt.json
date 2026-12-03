@@ -1,12 +1,12 @@
 {
-  "status": "staged_pending_job6",
-  "builds_on": "sr-64/exp09-tri-arch-inkling-mhgau@c292eb71",
-  "budget_seconds": 21600,
+  "status": "submitted_60m_job7",
+  "builds_on": "sr-64/exp09-tri-arch-inkling-mhgau@933fbf94",
+  "budget_seconds": 3600,
   "test_time_adaptation": false,
   "ensemble_mode": "auto (tri_k3 @ 6h / single_inkling_unloop @ 60m)",
   "total_params_B": 1.2475,
-  "submission_sha256": "b46bee387d1df52e5b71c0b32c30f99bfedabf00bd097236fb90720160b8e8c8",
-  "submission_sha256_60m": "ae397700b1924046a3e0ac8db857d49da3244637908f96d389d76dc25f1f7b3e",
+  "submission_sha256": "dc4ea4e8ca1336ed4844f0679dd0f8cfcb4fcc55f21cf2dfb7124f03d5460bff",
+  "submission_sha256_60m": "dc4ea4e8ca1336ed4844f0679dd0f8cfcb4fcc55f21cf2dfb7124f03d5460bff",
   "members": [
     {
       "tag": "m0_mhgau24L",
@@ -56,6 +56,15 @@
       "B5_full_002_delta_vs_B2_bpb": 0.01395,
       "B5_wins_vs_B2": "0/2 (x0_mlp REJECTED)",
       "B6_full_unit_delta_vs_B2_bpb": 0.00649
+    },
+    "part3_mtp_hydra_cap_zloss": {
+      "C0_v3_nomtp_mean": 2.12341,
+      "C1_v3_mtp_mean": 2.11583,
+      "C1_delta_vs_C0_bpb": -0.00758,
+      "C1_wins": "2/2 (KEEP MTP ON)",
+      "C2_hydra_unit_delta": -0.0011,
+      "C3_tanh30_delta": -0.00058,
+      "C4_zloss_1e4_delta": -0.00266
     }
   },
   "audits": {
@@ -69,7 +78,17 @@
     "ddp_2rank_60m_causal_max_diff": 0.0,
     "ddp_2rank_60m_stateless_max_diff": 0.0,
     "ddp_2rank_6h_tri_k3_causal_max_diff": 0.0,
-    "ddp_2rank_6h_tri_k3_stateless_max_diff": 0.0
+    "ddp_2rank_6h_tri_k3_stateless_max_diff": 0.0,
+    "msar12_triton_interpret_max_diff": 0.0,
+    "attnres_v2_10src_triton_interpret_max_diff": 0.0,
+    "ckpt_24L_split_block_fwd_bwd_max_diff": 0.0,
+    "eff_target_wall_60m": 3450.0,
+    "eff_target_wall_6h": 21100.0,
+    "ddp_destroy_before_tmp_cleanup": true,
+    "layer_windows_full_attn_every_exact": true
   },
-  "notes": "exp09 v3 (1.248B phys, 0.00% ZeRO-1 Muon pad on both Inkling members): 11-arm x 2-seed repo-disjoint /data/train ablation establishes Canon-QD + HydraFixed + Boundary-MSAR12 (x0_mlp=OFF) as the undisputed 2/2-seed champion (-0.22136 BPB HydraFixed fix + -0.09648 BPB super-additive Boundary-MSAR12; x0_mlp falsified 0/2 at +0.01395). Upgraded to single-pass SM90 inkling_attnres_v2 (NB_max=7<=12), ArgsOnly-LSE0 HeadMarginal, window-scoped 24-bit antecedent tagging, sliding far-pack skip, and CUDA fast-kernel + bf16 scorer precast with _THIS_DIR sys.path & is_floating_point() guards. Staged ready to submit once job 6 completes."
+  "notes": "exp09 v3 (1.248B phys, 0.00% ZeRO-1 Muon pad on both Inkling members): 11-arm x 2-seed repo-disjoint /data/train ablation establishes Canon-QD + HydraFixed + Boundary-MSAR12 (x0_mlp=OFF) as the undisputed 2/2-seed champion (-0.22136 BPB HydraFixed fix + -0.09648 BPB super-additive Boundary-MSAR12; x0_mlp falsified 0/2 at +0.01395). Upgraded to single-pass SM90 inkling_attnres_v2 (NB_max=7<=12), ArgsOnly-LSE0 HeadMarginal, window-scoped 24-bit antecedent tagging, sliding far-pack skip, and CUDA fast-kernel + bf16 scorer precast with _THIS_DIR sys.path & is_floating_point() guards. Staged ready to submit once job 6 completes.",
+  "job": 7,
+  "active_mode": "single_inkling_unloop (16L x 1280D, 418.2M, 0.00% Muon pad)",
+  "submission_sha256_6h_staged": "d95bef52893415fac773eacd2d1100286b878ed0e605bf121e0de76e1735bb7d"
 }

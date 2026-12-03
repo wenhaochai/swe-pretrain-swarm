@@ -4232,17 +4232,18 @@ def _run_main():
             if m_is_inkling:
                 holo_gammas = ()
                 sw_i = int(mspec.get("sliding_window_size", args.ink_sliding_window))
+                fe_i = max(1, int(mspec.get("full_attn_every", args.ink_full_every)))
                 ls_i = int(mspec.get("loop_start", args.ink_loop_start))
                 le_i = int(mspec.get("loop_end", args.ink_loop_end))
                 nlp_i = int(mspec.get("loop_num_passes", args.ink_loop_passes))
                 layer_windows = []
                 for l_i in range(ls_i):
-                    layer_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw_i)
+                    layer_windows.append(-1 if ((l_i + 1) % fe_i == 0) else sw_i)
                 for _ in range(nlp_i):
                     for l_i in range(ls_i, le_i):
-                        layer_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw_i)
+                        layer_windows.append(-1 if ((l_i + 1) % fe_i == 0) else sw_i)
                 for l_i in range(le_i, m_layers):
-                    layer_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw_i)
+                    layer_windows.append(-1 if ((l_i + 1) % fe_i == 0) else sw_i)
             else:
                 m_win_str = str(mspec.get("window_schedule") or args.window_schedule or "")
                 win_sched = [int(x.strip()) for x in m_win_str.split(",") if x.strip()] if m_win_str else None
@@ -4788,7 +4789,7 @@ def _run_main():
                 float(args.target_train_wall)
                 if float(args.target_train_wall) > 0.0
                 else (
-                    max(120.0, raw_budget_s * 0.945 - 60.0)
+                    max(120.0, raw_budget_s - max(150.0, min(500.0, raw_budget_s * 0.025 + 60.0)))
                     if (float(args.target_train_wall) < 0.0 and math.isfinite(raw_budget_s))
                     else 0.0
                 )
@@ -5452,12 +5453,12 @@ def _run_main():
                 dist.barrier()
             except Exception:
                 pass
-        _cleanup_retok_dir(retok_tmp_dir, rank)
         if use_ddp and dist.is_initialized():
             try:
                 dist.destroy_process_group()
             except Exception:
                 pass
+        _cleanup_retok_dir(retok_tmp_dir, rank)
 
 
 def main():
