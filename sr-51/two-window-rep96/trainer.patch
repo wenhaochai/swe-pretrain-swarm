@@ -1,0 +1,58 @@
+--- stock/train.py
++++ candidate/train.py
+@@ -1412,6 +1412,7 @@
+     one_win_per_sess: bool = True,
+     sess_hashes: np.ndarray = None,
+     ctx_warmup: int = 8192,
++    choice=None,
+     epoch: int = 0,
+ ):
+     if sess_indices is None:
+@@ -1436,6 +1437,11 @@
+             n_win = (n - T + S - 1) // S + 1
+             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+             w = (int(epoch) + hv) % n_win
++            if choice is not None:
++                from pick import choose
++                stock_w = w
++                w = choose(w,n_win,slo,shi,T,warm,*choice)
++                print(f'[window] epoch={epoch} changed={int(w!=stock_w)}',flush=True)
+             if w == 0:
+                 full_bins.append([(s_idx, slo, slo + T, 0)])
+             elif w == n_win - 1:
+@@ -1522,7 +1528,7 @@
+     one_win_per_sess: bool,
+     ctx_warmup: int,
+     epoch: int,
+-    layer_windows=None,
++    layer_windows=None, choice=None,
+ ):
+     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
+     all_bins = []
+@@ -1532,7 +1538,7 @@
+         if len(s_idx) > 0:
+             all_bins = build_eval_aligned_bins(
+                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
+-                sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
++                sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch, choice=choice,
+             )
+         shard_bounds = [0, len(all_bins)]
+     else:
+@@ -1542,7 +1548,7 @@
+                 all_bins.extend(
+                     build_eval_aligned_bins(
+                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
+-                        sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
++                        sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch, choice=choice,
+                     )
+                 )
+             shard_bounds.append(len(all_bins))
+@@ -2422,7 +2428,7 @@
+                 one_win_per_sess=bool(args.one_win_per_sess),
+                 ctx_warmup=cw,
+                 epoch=ep,
+-                layer_windows=logical_windows,
++                layer_windows=logical_windows, choice=(cats_mmap,toks,ctok.eos_id),
+             )
+ 
+         epoch_cache = {}

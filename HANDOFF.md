@@ -1,5 +1,5 @@
-Two-window TRAIN selection passed the small-fit gate: seed 2 −0.033282 BPB, seed 3 −0.088268.
-Changed epoch-zero plans in 2/20 and 5/20 windows respectively; not measured official consumed exposure.
-Next: larger-fit fresh-seed replication and realistic selection overhead before any GPU promotion.
-Official control nanotb/420 0.16193670 dev argument BPB; no official dev result for two-choice selection.
-Official args8 job 1 queued at 09:02 UTC; poll without duplicate dispatch.
+Hypothesis: frozen two-window TRAIN choice still lowers held-TRAIN argument BPB on a larger fit.
+Preregister 96 TRAIN docs, 256 updates, fresh matched stock/treatment seeds 4 and 5; require both deltas negative.
+Official job 1 (args8 only) queued at 09:06 UTC; do not duplicate. Official control nanotb/420 0.16193670.
+Run four scratch fits then pair and report; scratch path /tmp/sr51-two-window-rep96-run.
+No GPU promotion before production-length overhead and consumed exposure measurement.
