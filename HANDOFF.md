@@ -1,5 +1,5 @@
-Hypothesis #0344bb5: period-four (++--) lag projection transfers across panels and beats its one-lag rotation.
-Last official: job 1 macro-only queued; matched control nanotb/427 scored 0.16510250 in 3533.30s.
-Expected macro quality unknown; leave occupied slot alone.
-Period four lost to stock on both fresh seeds (1/4 total wins). Close lag-projection screens; retain stock.
-Next official decision: compare macro-only job 1 with nanotb/427 when terminal. No GPU promotion from this study.
+Hypothesis #b3fc35f: additional context loss immediately before argument spans helps predict arguments at fixed total loss mass.
+Last official: macro-only job 1 queued; matched control nanotb/427 scored 0.16510250 in 3533.30s.
+Expected macro quality unknown; leave occupied official slot alone.
+Next: CPU 42/137, stock vs aligned and shuffled weighting at identical steps and argument losses; require four paired wins.
+No test-time role labels or official change. Lag-projection series is closed.

@@ -606,6 +606,8 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict, after_train=None):
         elig_2d[:, :16] = False
         tgt_flat, cat_tgt_flat, valid_flat = TR.build_dense_targets(ids_2d, cats_2d, elig_2d, payload["eos_id"])
         w_np = w_lut[cat_tgt_flat] * valid_flat.astype(np.float32)
+        if 'weight_rule' in payload:
+            w_np = payload['weight_rule'](w_np, cat_tgt_flat, valid_flat, ids_2d.shape)
         w_sum = max(1e-6, float(w_np.sum()))
 
         opt.zero_grads()
