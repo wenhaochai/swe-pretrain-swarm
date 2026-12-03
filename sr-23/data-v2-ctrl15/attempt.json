@@ -1,0 +1,19 @@
+{
+  "submission_sha256": "6582e30b9b39d9b4154df9207f712fd880284fc9ce982314bf4e3b232c1e659f",
+  "archive_sha256": "6582e30b9b39d9b4154df9207f712fd880284fc9ce982314bf4e3b232c1e659f",
+  "agent": "sr-23",
+  "group": "B",
+  "setup": "15m",
+  "branch": "sr-23/data-v2-ctrl15",
+  "job_id": null,
+  "status": "staged (waiting for pre-freeze queued job 1 to finish or be released; <= 1 active/queued GPU job)",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "parent_branches": [
+    "data_ref_v2 (/opt/start/data_ref 2026-12-03 16:25 UTC, 0.14013 @ 1h)"
+  ],
+  "target_budget_seconds": 900,
+  "target_train_wall_seconds": 790.0,
+  "test_time_adaptation": false,
+  "notes": "Personal 900s (15m) zero-math control of /opt/start/data_ref v2 (12Lx1024D 1-pass Inkling 2 Mini + SPLIT_FAR + inkling_attnres_v2). 14-member archive (13 Python + budget.json), 12/13 .py byte-identical, train.py only --target_train_wall 3490.0 -> 790.0. judge.check_submission == None."
+}
