@@ -1417,6 +1417,16 @@ def pick_unseen_holdout_docs(
                 i for i in range(n)
                 if repos[i] and rc[repos[i]] == 1 and res_arr[i] == 1 and min_l <= lens[i] <= max_l
             ]
+        sing_r1_n = len(singletons)
+        sing_all_n = sum(
+            1 for i in range(n) if repos[i] and rc[repos[i]] == 1 and min_l <= lens[i] <= max_l
+        )
+        if has_real_repos and sing_all_n >= 16:
+            # Preserve >=75% of rare singleton (rc==1) repositories in training (`always_list`)
+            # and keep holdout 100% pure unseen-repo (`rc==1`, zero `rc==2` training-repo leakage).
+            sing_pool_n = sing_r1_n if (prefer_res1 and sing_r1_n >= 16) else sing_all_n
+            cap_unseen = max(min(24, sing_pool_n // 2), sing_pool_n // 4)
+            k_holdout = min(k_holdout, cap_unseen)
         if len(singletons) < k_holdout:
             seen = set(singletons)
             extra_s = [
@@ -2059,7 +2069,10 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
 
 
 def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: int, bos_id: int, eos_id: int):
-    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` (`100%` bit-exact to `assemble_and_tag_bin`)."""
+    """Zero-regex O(memcpy) bin assembly with CopySafe Linear Prefix Ramp (`W1_copysafe_ramp`):
+    supervises non-copy (`cat != 7`) tokens across `[min_warm, sf)` with linear weight ramp `q/16` (`q=4..15`),
+    while keeping `cat == 7` (`args_copy`, whose antecedent may precede `a_lo`) masked (`elig=False`) before `sf`.
+    """
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
@@ -2067,9 +2080,26 @@ def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: 
     for s_idx, a_lo, a_hi, sf in segs:
         L = a_hi - a_lo
         ids[pos:pos + L] = toks[a_lo:a_hi]
-        if sf < L and s_idx >= 0:
-            elig_tgt[pos + sf:pos + L] = True
-            cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
+        if s_idx >= 0:
+            if sf <= 0:
+                if L > 0:
+                    elig_tgt[pos:pos + L] = True
+                    cats[pos:pos + L] = cats_mmap[a_lo:a_hi]
+            else:
+                min_warm = min(max(8, T >> 4), sf, L)
+                if min_warm < L:
+                    raw_c = np.array(cats_mmap[a_lo + min_warm:a_hi], dtype=np.uint8, copy=True)
+                    r_len = min(sf, L) - min_warm
+                    if r_len > 0:
+                        el_slice = np.ones(L - min_warm, dtype=bool)
+                        pref_base = raw_c[:r_len] & 0x0F
+                        el_slice[:r_len] = (pref_base != 7)
+                        q = np.linspace(4, 15, r_len, dtype=np.uint8)
+                        raw_c[:r_len] = (q << 4) | pref_base
+                        elig_tgt[pos + min_warm:pos + L] = el_slice
+                    else:
+                        elig_tgt[pos + min_warm:pos + L] = True
+                    cats[pos + min_warm:pos + L] = raw_c
         elif sf < L:
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = 6
@@ -3088,36 +3118,30 @@ def _run_main():
         if not args.smem_ce and device.type == "cuda":
             CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size)] = None
 
-        # Shared 9-Category LUTs (`0:tool_dead, 1:sys, 2:user, 3:think_dead, 4:reply, 5:tc_shell, 6:args_synth, 7:args_copy, 8:copy_src`)
-        w_dead_lut = torch.tensor(
-            [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0],
-            dtype=torch.float32, device=device,
-        )
-        w_ctx_lut = torch.tensor(
-            [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0],
-            dtype=torch.float32, device=device,
-        )
-        w_src_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src],
-            dtype=torch.float32, device=device,
-        )
-        w_synth_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            dtype=torch.float32, device=device,
-        )
-        w_copy_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            dtype=torch.float32, device=device,
-        )
-        mtp_cat_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0],
-            dtype=torch.float32, device=device,
-        )
-        # Context-only HomoConj (cat 6/7 <tool_args> stay 100% Bayes-calibrated; credits sr-26 #ec98d22)
-        conj_cat_lut = torch.tensor(
+        # Shared 256-Entry `(q << 4) | base_cat` LUTs (`q=0` -> `1.0`, `q=1..15` -> `q/16.0` prefix ramp;
+        # `0:tool_dead, 1:sys, 2:user, 3:think_dead, 4:reply, 5:tc_shell, 6:args_synth, 7:args_copy, 8:copy_src`)
+        _q_scales = torch.ones(16, 1, dtype=torch.float32, device=device)
+        for _q in range(1, 16):
+            _q_scales[_q, 0] = float(_q) / 16.0
+
+        def _expand_lut_256(vals9):
+            v16 = torch.zeros(1, 16, dtype=torch.float32, device=device)
+            v16[0, :9] = torch.tensor(vals9, dtype=torch.float32, device=device)
+            return (_q_scales * v16).reshape(-1)
+
+        w_dead_lut = _expand_lut_256([args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0])
+        w_ctx_lut = _expand_lut_256([0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0])
+        w_src_lut = _expand_lut_256([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src])
+        w_synth_lut = _expand_lut_256([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+        w_copy_lut = _expand_lut_256([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+        mtp_cat_lut = _expand_lut_256([0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0])
+        # Context-only HomoConj (cat 6/7 <tool_args> stay 100% Bayes-calibrated across all q=0..15; credits sr-26 #ec98d22)
+        _conj16 = torch.zeros(16, dtype=torch.bool, device=device)
+        _conj16[:9] = torch.tensor(
             [True, False, True, True, False, False, False, False, True],
             dtype=torch.bool, device=device,
         )
+        conj_cat_lut = _conj16.repeat(16)
         phi_lut_gpu = torch.from_numpy(tagger.phi_arr).to(device=device, dtype=torch.long)
         n_conj_pairs = int(np.sum(tagger.phi_arr >= 0))
         conj_stats = tagger.conj_stats
@@ -3691,7 +3715,8 @@ def _run_main():
                     + w7_cur * w_copy_lut
                 )
                 w_tot = w_lut_cur.index_select(0, cat_idx) * vf
-                a_mask = ((cat_tgt == 6) | (cat_tgt == 7)).to(torch.float32) * vf
+                base_cat_tgt = cat_tgt & 15
+                a_mask = ((base_cat_tgt == 6) | (base_cat_tgt == 7)).to(torch.float32) * vf
 
                 if beta_conj_cur > 0.0:
                     raw_phi = phi_lut_gpu.index_select(0, tgt)

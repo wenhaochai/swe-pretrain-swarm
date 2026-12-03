@@ -81,6 +81,23 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int, bos_id: int =
             ids[pos + _PAD_STRIDE - 1 : T : _PAD_STRIDE] = eos_id
 
 
+def _apply_copysafe_crop_ramp(w_cats: np.ndarray, w_elig: np.ndarray, T: int, off: int) -> None:
+    """Apply `train.py:assemble_and_tag_bin_fast` CopySafe Linear Prefix Ramp to cropped (`off > 0`) extra windows."""
+    if off <= 0 or T <= 0:
+        return
+    sf = min(8192, T >> 2, off, T)
+    min_warm = min(max(8, T >> 4), sf, T)
+    if min_warm > 0:
+        w_elig[:min_warm] = False
+        w_cats[:min_warm] = 0
+    r_len = sf - min_warm
+    if r_len > 0:
+        pref_base = w_cats[min_warm:sf] & 0x0F
+        w_elig[min_warm:sf] = (pref_base != 7)
+        q = np.linspace(4, 15, r_len, dtype=np.uint8)
+        w_cats[min_warm:sf] = (q << 4) | pref_base
+
+
 def _open_gz_lines(path: str):
     """Yield raw byte lines from a .jsonl.gz file using C++ pyarrow zlib when available."""
     if _HAS_PA:
@@ -759,8 +776,7 @@ def _mp_worker_entry(
                 w_cats = _tag_doc_slice(ids, off, off + T)
                 w_elig = np.ones(T, dtype=bool)
                 if off > 0:
-                    sf = min(2048, T // 4)
-                    w_elig[:sf] = False
+                    _apply_copysafe_crop_ramp(w_cats, w_elig, T, off)
                 _emit_window(w_ids, w_cats, w_elig, T, gen)
             else:
                 cats = _tag_doc_slice(ids, 0, L)
@@ -1344,8 +1360,7 @@ class ExtraWindowStream:
                     w_cats = self._tag_doc_slice(ids, off, off + T)
                     w_elig = np.ones(T, dtype=bool)
                     if off > 0:
-                        sf = min(2048, T // 4)
-                        w_elig[:sf] = False
+                        _apply_copysafe_crop_ramp(w_cats, w_elig, T, off)
                     _emit_window(w_ids, w_cats, w_elig)
                 else:
                     cats = self._tag_doc_slice(ids, 0, L)

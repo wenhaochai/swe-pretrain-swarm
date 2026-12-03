@@ -1,10 +1,11 @@
 {
   "agent": "sr-28",
   "campaign": "speedrun",
-  "branch": "sr-28/data-v2-exp01-fast-extra-15m",
+  "branch": "sr-28/data-v2-exp02-copysafe-holdout-15m",
   "parent_commits": [
+    "sr-28/data-v2-exp01-fast-extra-15m@5ec1eb407",
     "sr-28/data-v2-ctrl15m@57dca9f9b",
     "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2"
   ],
-  "hypothesis": "[B][Data Track v2][15m][#c536f8b] Single-factor data pipeline speedup & fix on frozen data_ref v2 (all 12/12 non-data .py files SHA-256 identical to /opt/start/data_ref/ v2): (1) Move /data/train/extra gzip+CopyTikTok+ToolArgsTokenTagger off the Python GIL critical path via torch-free 'spawn' worker processes + POSIX-semaphore /dev/shm SharedMemory ring buffer (max_queue=48, main-thread dispatch stall 50.10ms -> 0.26ms, 196x lower, 16.5 windows/s/rank); (2) Fix extra_stream._pad_tail_2048 consecutive-<eos> bug (ids[pos:T]=eos_id created up to 20,385 1-token varlen cu_seqlens segments per 32K window fed into all 12 SPLIT_FAR FA3 layers -> max 10 segments via bos_id + 2048-stride eos_id, 100% bit-exact on ids/cats/elig); (3) Pre-warm ExtraWindowStream at the target_T active at extra_start_frac (preserving all 48 pre-warmed 32K windows across the t=0.12 Stage 1->2 boundary) + preserve 100% of primary Tier-A bins in StageLoader when extra windows are popped."
+  "hypothesis": "[B][Data Track v2][15m][#c536f8b] Layer Wave-2 4/4-verified CopySafe Linear Prefix Ramp (-0.01768 BPB, 4/4 panel wins; Dawid 1984 Prequential Analysis; Muennighoff et al. 2023) + Singleton-Preserving Pure-Unseen Holdout onto exp01 on frozen data_ref v2 (11/11 non-data .py SHA-256 identical to /opt/start/data_ref/ v2): (1) Supervise non-copy (base_cat != 7) tokens across [min_warm, sf) ([2048, 8192) on 32K) with linear weight ramp q/16 (q=4..15 encoded in 256-entry uint8 LUTs for CE + HomoConj + TF-MTP-{2,3}) while masking base_cat == 7 (args_copy whose >=32B antecedent preceded the cropped window start) in both train.py and extra_stream.py; (2) Cap pick_unseen_holdout_docs dynamically to <=25% of eligible rc==1 singleton repositories, restoring >=75% (+102) rare singleton resolved==1 repos to always_list training and eliminating rc==2 seen-repo leakage in val_doc_ids."
 }
