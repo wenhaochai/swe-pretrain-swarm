@@ -1,5 +1,5 @@
-Hypothesis: park Inkling layers 6..11 early to see more tokens at matched wall; equal-data gains are unproven.
-Last GPU submission: sr-49 job 0, one-hour full-depth macro control, still queued at 03:36 UTC Dec 3; expect a baseline, not a guaranteed target hit.
-Preferred unsubmitted treatment: sr-49/ink18-preflight-recovery, ink18-progressive-pffix.tar.gz SHA256 ddafb12c754c2703549b8566e777ef8039c482a74e9fd25433453a22ff4dd5c4; supersedes the old unsubmitted archive.
+Hypothesis: the full-depth baseline can recover from a peak probe OOM if the local traceback binding is removed.
+Last GPU submission: sr-49 job 0, unchanged 18-layer control; queued at 03:57 UTC Dec 3. This branch has no accepted job.
+Contingency only: ink18-control-pffix.tar.gz SHA256 05617ae0f0e3151f2324ad27919c73029cd797bc1b164186bd0ec8218a554854. Identical to job 0 except two local traceback imports removed.
 Evidence: T128 matched visits 4/4 wins but equal-data 2/4; T512 trial at 2f9f34e7 timed out (124) with zero completed rows; no T512 BPB.
-Next: inspect job 0 result/memory. If successful and slot free, dispatch corrected progressive once. If OOM handler fails, rerun a repaired full-depth control first; never cancel just for this conditional issue.
+Next: inspect actual job 0 outcome. Retry this control only if its preflight handler failed and the slot is free. If successful and viable, dispatch progressive from sr-49/ink18-preflight-recovery instead.
