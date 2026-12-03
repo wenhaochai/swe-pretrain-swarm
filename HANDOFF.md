@@ -1,5 +1,5 @@
-Hypothesis #ebbfa1d: a twofold prior on the latest source helps the final Block AttnRes read.
-Last official: macro-only job 1 queued at 11:47 UTC; control nanotb/427 scored 0.16510250 in 3533.30s.
-Expected macro effect unknown; no source-prior change in the official run.
-Result: latest prior lost to stock and earliest at both seeds; 0/4 wins. Earliest also lost to stock twice.
-Next: keep stock final readout and reconcile macro job 1 by archive digest when terminal.
+Hypothesis #f168d99: shorter sliding attention helps at equal updates, not just via faster updates.
+Last official: macro-only job 1 queued at 11:49 UTC; nanotb/427 control 0.16510250 in 3533.30s.
+Expected macro effect unknown; leave its slot untouched.
+Next: scratch 12L/108 updates; stock W24/E24 vs W24/E12 vs W12/E12 (sliding only), seeds 42/137.
+Require short to beat both controls twice on held-out TRAIN repos; compact-extent parity first, no throughput claims.
