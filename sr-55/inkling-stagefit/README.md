@@ -10,4 +10,6 @@ Read the pilot in this order:
 
 Preflight timing is not training timing. The inherited probe inserts EOS at `T // 2` in each synthetic window, so `doc_boundaries` gives maximum document lengths 8,193 at T=16K and 16,385 at T=32K. At S2, summing `L*(L+1)/2` over probe segments gives 268,451,841 valid query/key pairs per full-attention head versus 536,887,296 for one unbroken 32K window. This counts valid pairs, not executed tiles, HBM usage, or step time. Use actual training blocks to measure speed; no assumption about train or dev document lengths is needed.
 
+One timed update is instrumented asymmetrically in both pilots. The inherited rank-0 CUDA event profiler runs at stage-local update 20, inside retained slot 1 (updates 17–24). Dropping update 17 does not drop update 20. The median of seven limits the influence of one slow observation, but it need not remove it. Keep the full predeclared ratio primary. If it is marginal, inspect the later complete, unprofiled ABBA cycle (stagefit slots 4–7) or eight-block group (postfit slots 8–15) as a sensitivity check, not an alternate primary estimate. The archived block medians do not permit subtracting profiler overhead.
+
 The accepted payload is the 320-update pilot, not the analysis scripts in `tests/`. The staged 176-update postfit successor is a separate experiment on the 32K × 2 local shape.
