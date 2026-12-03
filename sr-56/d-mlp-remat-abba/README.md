@@ -6,4 +6,6 @@ Production gates: common checkpoint policy and 62 GiB peak-allocation ceiling in
 
 CPU evidence: at N768/D1024/I3072, all seven operator comparisons were exact; unique graph saves were 45,616,128 vs 39,324,672 bytes. Two-rank Gloo matched all 11 losses, 5.990559020123018 TRAIN argument BPB over 236 predictable bytes, and both local state hashes. A fresh two-update fit passed private scorer reload, Unicode roundtrip/offsets, prefix causality and call independence. Injected remote-only VJP and state errors were rejected. These are AOT/eager controls, not H100 speed, allocator peak or dev quality.
 
+Independent eight-rank Gloo replay: all four blocks matched all 11 losses, all eight local state digests against their own stock references, and 5.656970298583577 TRAIN argument BPB on 1,530 bytes. Two fresh candidate updates and private scorer reload passed. CPU times are not production throughput measurements.
+
 Reproduce: `RANKS=2 bash check_trainer.sh` (or `RANKS=8`); diagnostics are outside `job/`. Archive SHA-256 `54982ec289cdc1d71187d5c92ac666250bbae729a5a535d5fe574235c2e87e82`, 77,414 bytes, 13 files. Use only after the tiles-only and single-view screens; do not enqueue alongside an active job.

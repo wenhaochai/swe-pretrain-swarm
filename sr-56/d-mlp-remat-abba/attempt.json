@@ -5,5 +5,5 @@
   "dev_bpb": null,
   "total_seconds": null,
   "reached": null,
-  "notes": "MLP compilation budget 1/.75/.75/1. CPU operator exact; two-rank matched training and state-digest control passed. Native CUDA and judged dev not measured."
+  "notes": "MLP compilation budget 1/.75/.75/1. CPU operator exact; two-rank matched training and state-digest control passed. Native CUDA and judged dev not measured. Independent eight-rank CPU replay passed with zero loss/BPB gaps, matching state on 8/8 ranks, fresh fit and private reload."
 }
