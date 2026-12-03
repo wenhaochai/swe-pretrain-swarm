@@ -5,21 +5,25 @@
 - Quality stack: `Boundary MSAR-12` (`L0/L6/L12`) + Zero-VRAM Fused `Canon-D` + `ArgsLogOdds-LSE0` (`s=0.50`, `alpha=1.0`, `wd=0.0`) learnable `head_bias` + `G1` asymmetric `<tool_args>` weighting (`w_syn=2.60, w_cpy=1.25`) + `Hydra` n-gram + `Smear` + `BiLex-V` + `DualSurface` + `RowEq-AdamH(0.15)` + `AdamC(wd_emb=0.04)` + `+extra/` (`ExtraRoleGate`) + Karras `Power-EMA`/`Sphere-SWA` + Folded `1/tau*` + 2-fold repo-disjoint CV Empirical-Bayes residual `head_bias` calibration (`0.000s` inference cost, pure static).
 """
 import os
+import tempfile
 
-# Compliance Fix #5: Per-rank/per-process isolated writable /tmp JIT caches BEFORE `import torch` / `triton`
-# Prevents both GPFS lock races and cross-run/cross-rank Inductor PermissionError on header_CxxBuild.
+# Cause N2 Compliance Fix: unconditionally force per-job/PID/rank /tmp TMPDIR & JIT caches BEFORE `import torch` / `triton`
+# Prevents fuse-overlayfs PermissionError on Inductor cpp_builder and cross-rank Triton cache lock races.
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}_p{os.getpid()}"
+_jit_tag = f"{os.environ.get('SLURM_JOB_ID', 'local')}_{os.getpid()}"
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{_jit_tag}_r{_local_rank_env}"
+_tmp_dir = f"{_jit_root}/tmp"
+os.makedirs(_tmp_dir, exist_ok=True)
+os.environ["TMPDIR"] = _tmp_dir
+tempfile.tempdir = _tmp_dir
 for _k_jit, _sub_jit in (
     ("TRITON_CACHE_DIR", "triton"),
     ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
     ("TORCH_EXTENSIONS_DIR", "torch_ext"),
 ):
-    _cur_jit = os.environ.get(_k_jit, "")
-    if not _cur_jit or not os.access(_cur_jit, os.W_OK):
-        _p_jit = f"{_jit_root}/{_sub_jit}"
-        os.makedirs(_p_jit, exist_ok=True)
-        os.environ[_k_jit] = _p_jit
+    _p_jit = f"{_jit_root}/{_sub_jit}"
+    os.makedirs(_p_jit, exist_ok=True)
+    os.environ[_k_jit] = _p_jit
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
