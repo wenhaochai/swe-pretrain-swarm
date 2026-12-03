@@ -1,0 +1,30 @@
+{
+  "entries": 475,
+  "successful": 371,
+  "nearest_other_distance": 4,
+  "candidates": [
+    {
+      "id": "nanotb/381",
+      "branch": "sr-16/exp08-a60m-inkling2-boundfull-unloop",
+      "different": [],
+      "stock_attnres": true,
+      "steps": 4794,
+      "argument_bpb": 0.14805343187149686,
+      "total_seconds": 3572.87488658214
+    },
+    {
+      "id": "nanotb/475",
+      "branch": "sr-12/data-v1-control15",
+      "different": [
+        "budget.json",
+        "inkling_split_band.py",
+        "model.py",
+        "train.py"
+      ],
+      "stock_attnres": true,
+      "steps": 855,
+      "argument_bpb": 0.25465064140853194,
+      "total_seconds": 870.6235310006887
+    }
+  ]
+}
