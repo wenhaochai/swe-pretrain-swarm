@@ -2,13 +2,58 @@
   "job": 0,
   "previous_job": 5,
   "previous_submission_sha256": "a5870a938aedfdf7891bc8169094fd3124c74219f66de0c4ce79b8a0e3f60f79",
-  "total_seconds": null,
-  "reached": null,
+  "total_seconds": 3408.8110010975506,
+  "reached": false,
   "recipe_commit": "12534f5b0a585e4d91d4948f99b79169035456dd",
   "submission_sha256": "a4956c48c88d1c0f3d8933066043218c0296f0fb9d37937f8cd14fc941042ed9",
   "budget_seconds": 3600,
   "test_time_adaptation": false,
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "notes": "After the 23:19 UTC reboot cancelled the previous queue, the scheduler accepted job 0 with unchanged recipe files. Repeated two-rank reduced-width CPU smoke: train, save, official scorer on 206 argument bytes from disjoint train rows; roundtrip, offsets, causal and stateless checks passed, causal/stateless max diff 0. No local GPU available. Literature: Sennrich, Haddow & Birch (2016), Neural Machine Translation of Rare Words with Subword Units; see also sr-53/system-body-token. Builds-on: sr-52/inkling2-unloop24-60m@71b4122f and sr-54/d-inkling-static-sconv@2d4ebbd3. Isolate runtime system-body compression on native train only, 18 layers, one pass. Preflight proofs on training fixtures are not dev scores."
+  "dev_bpb": 0.16085113608905902,
+  "dev_bpb_tool_args": 0.15913126153963145,
+  "notes": "After the 23:19 UTC reboot cancelled the previous queue, the scheduler accepted job 0 with unchanged recipe files. Repeated two-rank reduced-width CPU smoke: train, save, official scorer on 206 argument bytes from disjoint train rows; roundtrip, offsets, causal and stateless checks passed, causal/stateless max diff 0. No local GPU available. Literature: Sennrich, Haddow & Birch (2016), Neural Machine Translation of Rare Words with Subword Units; see also sr-53/system-body-token. Builds-on: sr-52/inkling2-unloop24-60m@71b4122f and sr-54/d-inkling-static-sconv@2d4ebbd3. Isolate runtime system-body compression on native train only, 18 layers, one pass. Preflight proofs on training fixtures are not dev scores.",
+  "causal_check": true,
+  "causal_max_diff": 0.0,
+  "clock_ended": false,
+  "clock_seconds": 3109.668326,
+  "dev_access": [],
+  "dev_bpb_all": 0.31492871536403866,
+  "dev_bpb_reply": 0.29092906462001805,
+  "dev_bpb_tool_call": 0.14298411690384819,
+  "exit_code": 0,
+  "killed": false,
+  "offsets_check": true,
+  "over_budget": false,
+  "roundtrip_check": true,
+  "score_seconds": 60.9031515144743,
+  "seed": 0,
+  "stateless_check": true,
+  "stateless_max_diff": 0.0,
+  "steps": 2919,
+  "train_wall_seconds": 3347.889944368042,
+  "tta_mode": "none",
+  "wall_seconds": 3347.889944368042,
+  "status": "completed",
+  "ok": true,
+  "error": null,
+  "preflight": {
+    "peak_alloc_GiB": 44.63,
+    "reserved_GiB": 44.78,
+    "split_ckpt": 1,
+    "local_positions": 65536,
+    "seconds": 59.76
+  },
+  "logged_total_tokens_billions": 0.902,
+  "logged_stage_transitions": [
+    {
+      "next_stage": 2,
+      "step": 762,
+      "clock_seconds": 625.92
+    },
+    {
+      "next_stage": 3,
+      "step": 2398,
+      "clock_seconds": 2191.23
+    }
+  ],
+  "selected_checkpoint": "raw_final"
 }
