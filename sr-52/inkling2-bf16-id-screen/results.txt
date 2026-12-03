@@ -1,0 +1,15 @@
+Claim #5f57e8b: BF16 head only; CPU model trunk trained from scratch in FP32. 24 train calibration repositories, separate 24 test repositories, same target rows and grid for both policies. No official GPU or dev score.
+seed=42
+
+
+
+global targets=1351 bytes=3822 pre=2.2093892 post=2.2094468 pre_minus_post=-0.0000576 top_changed=5
+id targets=1351 bytes=3822 pre=2.1999108 post=2.2000110 pre_minus_post=-0.0001002 top_changed=4
+primary_id_minus_global=-0.0094784
+seed=137
+
+
+
+global targets=1351 bytes=3822 pre=2.2245720 post=2.2246066 pre_minus_post=-0.0000346 top_changed=3
+id targets=1351 bytes=3822 pre=2.2176588 post=2.2177381 pre_minus_post=-0.0000793 top_changed=2
+primary_id_minus_global=-0.0069131
