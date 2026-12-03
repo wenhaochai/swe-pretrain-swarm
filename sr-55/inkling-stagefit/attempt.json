@@ -1,11 +1,11 @@
 {
   "submission_sha256": "94ac722a46dad7d31bc851e824126cfbc524d9b73f81cf934af3743d65350d0f",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": 1800,
-  "reached": null,
-  "status": "running",
-  "status_observed_utc": "2026-12-03T07:12:19Z",
+  "dev_bpb_tool_args": 0.5018001122355956,
+  "total_seconds": 498.530316085089,
+  "budget_seconds": 1800.0,
+  "reached": false,
+  "status": "completed",
+  "status_observed_utc": "2026-12-03T07:19:06Z",
   "builds_on": "sr-69/exp08-inkling-noloop-60m@d098e66c",
   "notes": "Literature #63ba67e: Chen et al. 2016; Jain et al. 2020. 320-step throughput pilot, matched ABBA slots within S1/S2. S3 checkpointed under the parent memory policy. No claim from unmeasured CUDA performance.",
   "cpu_parity": [
@@ -77,5 +77,170 @@
     "repeat_max_diff": 0.0,
     "roundtrip": true
   },
-  "followup": "tests/selective-results.json: CPU eager D128 N256; pre-only checkpoint eliminates 84.3% of counted replay mm/bmm FLOPs at 74.1% of extra end-forward saved bytes compared to disabling both checkpoints. No GPU performance prediction."
+  "followup": "tests/selective-results.json: CPU eager D128 N256; pre-only checkpoint eliminates 84.3% of counted replay mm/bmm FLOPs at 74.1% of extra end-forward saved bytes compared to disabling both checkpoints. No GPU performance prediction.",
+  "score_seconds": 48.124949811259285,
+  "train_wall_seconds": 450.3982655911241,
+  "budget_declared": true,
+  "ok": true,
+  "over_budget": false,
+  "killed": false,
+  "roundtrip_check": true,
+  "causal_check": true,
+  "steps": 320,
+  "stage_updates": [
+    79,
+    183,
+    58
+  ],
+  "setup_wall_seconds": 194.8,
+  "small_probe_seconds": [
+    26.62,
+    4.22
+  ],
+  "small_probe_max_allocated_gib": [
+    35.93,
+    35.93
+  ],
+  "small_probe_admitted": [
+    true,
+    true
+  ],
+  "largest_no_checkpoint_peak_gib": 69.29,
+  "largest_split_peak_gib": 40.27,
+  "stagefit_abba": [
+    {
+      "stage": 1,
+      "slot": 0,
+      "saved": false,
+      "ms": 539.1027389559895
+    },
+    {
+      "stage": 1,
+      "slot": 1,
+      "saved": true,
+      "ms": 517.8757950197905
+    },
+    {
+      "stage": 1,
+      "slot": 2,
+      "saved": true,
+      "ms": 517.677886877209
+    },
+    {
+      "stage": 1,
+      "slot": 3,
+      "saved": false,
+      "ms": 538.6868061032146
+    },
+    {
+      "stage": 1,
+      "slot": 4,
+      "saved": false,
+      "ms": 537.9892750643194
+    },
+    {
+      "stage": 1,
+      "slot": 5,
+      "saved": true,
+      "ms": 517.5144700333476
+    },
+    {
+      "stage": 1,
+      "slot": 6,
+      "saved": true,
+      "ms": 516.8498249258846
+    },
+    {
+      "stage": 1,
+      "slot": 7,
+      "saved": false,
+      "ms": 537.9445150028914
+    },
+    {
+      "stage": 2,
+      "slot": 0,
+      "saved": false,
+      "ms": 645.8112609107047
+    },
+    {
+      "stage": 2,
+      "slot": 1,
+      "saved": true,
+      "ms": 625.7790881209075
+    },
+    {
+      "stage": 2,
+      "slot": 2,
+      "saved": true,
+      "ms": 624.401010805741
+    },
+    {
+      "stage": 2,
+      "slot": 3,
+      "saved": false,
+      "ms": 628.4601450897753
+    },
+    {
+      "stage": 2,
+      "slot": 4,
+      "saved": false,
+      "ms": 646.6651030350477
+    },
+    {
+      "stage": 2,
+      "slot": 5,
+      "saved": true,
+      "ms": 625.1847438979894
+    },
+    {
+      "stage": 2,
+      "slot": 6,
+      "saved": true,
+      "ms": 625.3866509068757
+    },
+    {
+      "stage": 2,
+      "slot": 7,
+      "saved": false,
+      "ms": 645.9020848851651
+    }
+  ],
+  "stagefit_report": {
+    "1": {
+      "observed_slots": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "split_ms": 538.4306136253234,
+      "retained_ms": 517.4793506450147,
+      "speed_ratio": 1.040487147852748,
+      "unprofiled_cycle_speed_ratio": 1.0401886612867757,
+      "split_tokens_s": 486866.81879945553,
+      "retained_tokens_s": 506578.66767678614
+    },
+    "2": {
+      "observed_slots": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "split_ms": 641.6635453973033,
+      "retained_ms": 625.1876717932624,
+      "speed_ratio": 1.0263534844773605,
+      "unprofiled_cycle_speed_ratio": 1.0335811173410825,
+      "split_tokens_s": 408538.09115443274,
+      "retained_tokens_s": 419304.49339808157
+    }
+  }
 }
