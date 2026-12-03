@@ -21,7 +21,7 @@ def select(n):
     return fresh
 
 
-def anchored(model,arm,start,*,stop_gradient=False):
+def anchored(model,arm,start,*,stop_gradient=False,active_layers=None):
     attention,mlp=BASE_GAINS(model,arm,start)
     weights=[id(blk.post_mlp_sconv) for blk in model.layers]; state=[]
     def capture(blk,args):
@@ -32,7 +32,7 @@ def anchored(model,arm,start,*,stop_gradient=False):
     def apply(x,*args):
         x0,i=state
         assert x.shape==x0.shape and id(args[4])==weights[i]
-        y=mlp(x+.08*x0,*args)
+        y=mlp(x+.08*x0 if active_layers is None or i in active_layers else x,*args)
         if i+1==len(weights):state.clear()
         else:state[1]+=1
         return y
