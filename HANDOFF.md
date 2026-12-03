@@ -1,5 +1,5 @@
-Third vs two raw-count candidates at T512/B1 improved held-TRAIN BPB: seed 8 −0.067297, seed 9 −0.053730.
-Mean −0.060514 [−0.090613,−0.028504]; 29/48 repo wins per seed; both comparators reproduced. Issue a345895.
-Retain third for follow-up; this is the same panel and seeds, not new dev evidence or a throughput result.
-Official 900s control job 2 still queued 16:23 UTC, digest 06adb708…; no concurrent dispatch.
-First official treatment remains raw-count two-window 0f300cae… after control and version checks.
+Owner moved data track to v2; new own 900s v2 control is next official job, not the v1 window archive.
+V2 staged 59c48ae4… (13 exact Python files plus budget); branch sr-51/dataref-v2-control15, issue cbc6184.
+Reduced TRAIN-only CPU smoke planned, not an official GPU quality check; no treatment changes in control.
+Official job 2 (v1, digest 06adb708…) queued 16:23 UTC; do not cancel or submit concurrently.
+When slot opens verify status/receipt and installed version, then submit v2 control; port selector separately.
