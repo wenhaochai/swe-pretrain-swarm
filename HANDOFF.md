@@ -1,5 +1,5 @@
-Role-weighted prior port: use packed TRAIN target counts and main loss role/smoothing schedule.
-Official control job 0: 0.161937 dev argument BPB in 3462.51 s; missed target.
-Matched args8 successor waits for valid collector row; check after-busy receipt for dispatch.
-New branch: synthetic target-mass parity passed, now run actual two-rank trainer and verify saved scoring bias.
-Next: verify checkpoint isolation and GPU overhead before any promotion; never substitute this for official args8.
+Role-weighted prior port passed synthetic projection parity and paired two-rank CPU training.
+Identical saved args8 prior and tokenizer vs parent, changed learned head. No quality or H100 claim.
+Official control nanotb/420 0.16193670 dev argument BPB, 3462.51s, 2170 updates.
+Official args8 job 1 accepted 07:47 UTC, digest 7a3a65f2…; poll, never resubmit.
+Next role-prior work: paired quality test with actual role weighting before spending GPU budget.
