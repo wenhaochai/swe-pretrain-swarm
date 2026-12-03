@@ -1,5 +1,5 @@
-Hypothesis: fixed .08 embedding before MLP RMSNorm still improves held argument NLL at T512, including late targets.
-Job 1 (12→18) queued 10:40 UTC Dec 3; control nanotb/425 0.15913126 in 3408.81 s. No parallel GPU submission.
-CPU test: second replication panel, D64, 64 updates of four T512 crops vs T128 in earlier studies; within-pair streams matched, not across context lengths.
-Gate: three negative equal-session deltas and negative mean pooled delta over all targets. Report target positions 128–511 separately, not as a substitute gate.
-Next: publish measured outcomes; on job 1 completion verify score, restoration and stage exposure before dispatching the original fixed-12.
+T512 fixed .08 embedding anchor test stopped at the 7200 s CPU limit; seed 101 is the only complete pair. No restart.
+GPU job 1 (12→18) queued at 12:42 UTC Dec 3; control nanotb/425 0.15913126 in 3408.81 s. Fixed-12 not submitted.
+Seed 101: 24 held TRAIN sessions, 11650 argument targets; anchor minus baseline −0.004834 equal-session / −0.007405 pooled nats/token.
+Positions 128–511: 9080 targets, −0.000850 equal-session / −0.005207 pooled. Three-seed gate unevaluated; no GPU promotion or official BPB claim.
+Next: on terminal job 1 verify official result, restoration and exposure before dispatching original fixed-12; keep matched depth archives unchanged.

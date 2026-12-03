@@ -1,0 +1,38 @@
+{
+  "101": {
+    "base": {
+      "tail_equal_session_nats": 5.147538948093479,
+      "tail_pooled_nats": 5.365016584849141,
+      "tail_targets": 9080,
+      "tail_sessions": 24,
+      "gain_drift": 0.0,
+      "equal_session_nats": 5.176211550120315,
+      "pooled_nats": 5.368320524003437,
+      "targets": 11650,
+      "sessions": 24,
+      "affected_train_exposures": 19492,
+      "initial": "d74387a837b76c77814db7edcaf5d8e27f82e3710eb4ca435e1aaf0c3bd5a977",
+      "stream": "e288a06565060c3595b6e1aed19650020fc1600c4ce46991ce29bef1f170a166"
+    },
+    "anchor": {
+      "tail_equal_session_nats": 5.1466887127591034,
+      "tail_pooled_nats": 5.3598099743865335,
+      "tail_targets": 9080,
+      "tail_sessions": 24,
+      "gain_drift": 0.0,
+      "equal_session_nats": 5.171377834570818,
+      "pooled_nats": 5.360915125237514,
+      "targets": 11650,
+      "sessions": 24,
+      "affected_train_exposures": 19492,
+      "initial": "d74387a837b76c77814db7edcaf5d8e27f82e3710eb4ca435e1aaf0c3bd5a977",
+      "stream": "e288a06565060c3595b6e1aed19650020fc1600c4ce46991ce29bef1f170a166"
+    },
+    "delta": {
+      "equal_session_nats": -0.004833715549496631,
+      "pooled_nats": -0.007405398765922833,
+      "tail_equal_session_nats": -0.0008502353343757818,
+      "tail_pooled_nats": -0.005206610462607841
+    }
+  }
+}
