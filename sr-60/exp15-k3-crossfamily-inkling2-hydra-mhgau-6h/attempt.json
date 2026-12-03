@@ -3,8 +3,8 @@
   "group": "C",
   "setup": "6h",
   "name": "exp15-k3-crossfamily-inkling2-hydra-mhgau-6h",
-  "status": "submitting",
-  "job": null,
+  "status": "submitted",
+  "job": 4,
   "submission_sha256": "61457d6b7228a422210baed606d4d41099e07ae180f82e9232544c9097b45d66",
   "budget_seconds": 21600,
   "test_time_adaptation": false,
@@ -20,5 +20,6 @@
   "submission_bytes": 153679,
   "tarball_sha256": "5a8eac8ae017e9ba2a21abb12e0e74b7febf23e66e3b629cda3154d4ea8df6c6",
   "tarball_bytes": 153679,
-  "wsd_fix": "Fixed clock_wsd_schedule stable_end=wsd_decay (0.78) instead of 1-wsd_decay (0.22) discovered in job #3 train.log"
+  "wsd_fix": "Fixed clock_wsd_schedule stable_end=wsd_decay (0.78) instead of 1-wsd_decay (0.22) discovered in job #3 train.log",
+  "long_run_marker": "/shared/long_run/sr-60"
 }

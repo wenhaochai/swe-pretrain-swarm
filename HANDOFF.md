@@ -1,5 +1,5 @@
-Branch: sr-60/exp15-k3-crossfamily-inkling2-hydra-mhgau-6h (6h K=3 Cross-Family: 70% Inkling 2 Mini + Hydra, 30% MH-GAU++).
-Latest fix: fixed critical clock_wsd_schedule bug (stable_end=wsd_decay=0.78, not 1-wsd_decay=0.22) caught from job #3 train.log.
-Also includes: full_attn_offset=3 (L3,9,15,21 & L3,9,15), out.squeeze(0) zero-copy AttnRes, Canon-Q/MLP OFF, SplitBand-FA3, repaired static_sconv.
+Branch: sr-60/exp15-k3-crossfamily-inkling2-hydra-mhgau-6h (job #4 submitted on 6.5h long lane, marker /shared/long_run/sr-60).
+Model: K=3 Cross-Family (35% 24Lx1024D Inkling2+Hydra, 35% 18Lx1280D Inkling2+Hydra, 30% 24Lx1024D MH-GAU++), pure-static TTA=false.
+Key fixes: clock_wsd_schedule stable_end=0.78 (fixed 1-wsd_decay=0.22 bug from job #3), full_attn_offset=3, out.squeeze(0) AttnRes, Canon-Q/MLP OFF.
 Tarball: /workspace/exp15_k3_crossfamily_inkling2_hydra_mhgau_6h.tar.gz (sha256=5a8eac8a..., 151K), budget={"seconds":21600,"test_time_adaptation":false}.
-Next: submitting as job #4 on 6.5h long lane (3/8 markers active); record job #3 (0.154524) + WSD root-cause postmortem on exp11b branch.
+Next: monitor job #4; design next-gen 1h Inkling 2 Mini flagship (FA3 Carrier/SplitBand + WSD fix + BoundaryLexMixV + Hydra + full_attn_offset=3).
