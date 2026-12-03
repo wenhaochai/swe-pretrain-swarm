@@ -4,13 +4,14 @@
   "setup": "long_6h_k3_xfamily",
   "name": "exp09-c-xfamily-mhgau-inkling-hydra",
   "job": null,
-  "status": "staged_v2.1_preflight_passed",
-  "submission_sha256": "7f86c52a53c89b4e1c4b6bf47f577766611e29bbe406def02e9b15d2d1661d92",
+  "status": "staged_v2.2_preflight_passed",
+  "submission_sha256": "4a7316b5ae0433736a986eabd03f768ddad26bf34fa2bc6fc230fc4cdf4654ba",
   "budget_seconds": 21600,
   "test_time_adaptation": false,
   "builds_on": [
     "sr-68/exp07-k3-mhgau-extra-6h@69ac8875",
     "sr-68/exp08-c60m-inkling2-hydra-subscale@dce10453",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@nanotb/399",
     "sr-16/exp08@nanotb/381",
     "sr-22/exp13@nanotb/386",
     "sr-46/inkling2-blexmixv-eq3349@83ffa107",
@@ -18,5 +19,5 @@
     "sr-53/static-dualsurf-head-marginal@7fc43c33",
     "sr-54/static-meta-load@3670bc09"
   ],
-  "notes": "[C][6h-k3 / 2.4h-fast] Cross-Family Pure-Static Speedrun Ensemble v2.1 (67% 1-pass Inkling2-Hydra + 33% MHGAU-exp10, ALL 3 members ckpt=0 on 8xH100, Cause N2 JIT/TMPDIR hardened): M0 (33% wall) = MHGAU-24L x 1024D x 2560M (GoldenPartTile + tau_ctx=0.35 + z_loss=2e-4 + ArgsOnly-LSE0(8.0) + k_ro_bias + mlp_x0_mode=1 + ExtraDSIR + PEMA/Sphere-SWA); M1 (34% wall) = 1-pass Inkling2-Hydra(2,3) 18L x 1024D x 3072I (H=16, KV=4, blk=3, full_attn_offset=3 [L3,L9,L15], ngram_prime_offset=0, SplitBand-FA3 Hopper native + self-verified fallback, ckpt=0 [PF_SAFE_GB=66.0], stage3_double_batch=0, BoundaryLexMixV, <eos>-Smear, SublayerScale(2.0,0.5), DualSurface, Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0), asym23, z_loss=2e-4, ExtraCurated, PEMA/SWA); M2 (33% wall) = 1-pass Wide Inkling2-Hydra(2,3,4) 12L x 1280D x 3584I (H=20, KV=4, blk=3, full_attn_offset=3 [L3,L9], disjoint Hydra primes ngram_prime_offset=8, SplitBand-FA3, ckpt=0, stage3_double_batch=0, same full training stack). v2.1 hardening: per-PID/rank /tmp/nanotb_jit_{pid}_r{rank} TMPDIR + tempfile.tempdir + Triton/Inductor/torch_ext isolation before import torch, synchronized 8-rank eager fallback on Triton/Inductor compile failure, CPU init_sd offload, and _reset_member_compile_state() between sequential K=3 members. Verified: py_compile (26/26), 0 banned substrings/dev reads/sys.modules, 2-rank DDP --max_steps 0 production wall-clock E2E PASS (M0->M1 retok+meta_cache+holdout reuse, stages 1->2->3, K=2 cal, clean destroy_process_group), and K=3 isolated spec_from_file_location('x','model.py') scorer PASS (families=['mhgau','inkling2','inkling2'], roundtrip=OK, offsets=OK, causal_diff=0.000e+00, stateless_diff=0.000e+00)."
+  "notes": "[C][6h-k3 / 2.4h-fast] Cross-Family Pure-Static Speedrun Ensemble v2.2 (67% 1-pass Inkling2-Hydra + 33% MHGAU-exp10, ALL 3 members ckpt=0 on 8xH100, Cause N2 JIT/TMPDIR hardened): M0 (33% wall) = MHGAU-24L x 1024D x 2560M (GoldenPartTile + tau_ctx=0.35 + z_loss=2e-4 + ArgsOnly-LSE0(8.0) + k_ro_bias + mlp_x0_mode=1 + ExtraDSIR + PEMA/Sphere-SWA); M1 (34% wall) = 1-pass Inkling2-Hydra(2,3) 18L x 1024D x 3072I (H=16, KV=4, blk=3, full_attn_offset=3 [L3,L9,L15], ngram_prime_offset=0, All-Layer Orthonormal DCT-II Split-Band FA3 [fourier_rel_near=64, fourier_rel_freqs=32; +36% steps/hr on 8xH100 from nanotb/399], Best-of-3 <tool_args>-Dense Window Selection [argdense_k=3; -0.12425 OOS BPB on 2/2 seeds, 3.01x <tool_args> density, O(1) 256-tok block prefix sum, deterministic with replacement], ckpt=0 [PF_SAFE_GB=66.0], stage3_double_batch=0, stage_steps==1 timing sync, BoundaryLexMixV, <eos>-Smear, SublayerScale(2.0,0.5), DualSurface, Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0), asym23, z_loss=2e-4, ExtraCurated, PEMA/SWA); M2 (33% wall) = 1-pass Wide Inkling2-Hydra(2,3,4) 12L x 1280D x 3584I (H=20, KV=4, blk=3, full_attn_offset=3 [L3,L9], disjoint Hydra primes ngram_prime_offset=8, All-Layer DCT-II Split-Band FA3 [64,32], argdense_k=3, ckpt=0, stage3_double_batch=0, same full training stack). Unseen-repo 2-seed ablation (260 real /data/train docs, 24 unseen repos, 0 /data/dev reads): A0_v21_ctrl=2.20946 vs A1_argdense3=2.08522 (-0.12425, 2/2 KEEP), A2_tight85=2.18808 (-0.02139, 2/2; kept tier_a_frac=0.75/res0_rel=0.16 at 6h scale to preserve 0.986B primary pool), A3_hb_mass4=2.21428 (+0.00482, 0/2 REJECT), A4_zloss0=2.20962 (+0.00016, 1/2 REJECT), A5_k3_tight85 seed42=2.07899 (-0.14392). Verified: py_compile (27/27), 0 banned substrings/dev reads/sys.modules, Fourier-FA3 fwd/bwd parity <=5.25e-6/1.0e-4 on H=16 & H=20, 8-rank Gloo DDP K=3 smoke PASS (clean destroy_process_group, M1+M2 retok/meta_cache reuse, K=3 cal), and K=3 isolated spec_from_file_location('x','model.py') scorer PASS (roundtrip=OK, offsets=OK, causal_diff=0.00e+00, stateless_diff=0.00e+00)."
 }

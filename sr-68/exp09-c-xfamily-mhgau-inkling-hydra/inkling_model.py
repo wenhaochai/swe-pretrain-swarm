@@ -40,17 +40,20 @@ if _HERE not in sys.path:
 
 import inkling_dyn_sconv as _inkling_sconv
 import lexical as LEX
+from inkling_attn_fourier import projected_rel_proj as _projected_rel_proj
 from inkling_static_sconv import static_sconv
 
 try:
     import triton
     import triton.language as tl
+    from inkling_attn_fourier import inkling_attn_fourier
     from inkling_attn_fused import InklingAttnFused, _block_bounds as _sl_block_bounds, inkling_attn_fused
     from inkling_attnres import block_attn_res as _fused_block_attn_res
     from inkling_msg_gate import msg_gate_fused, msg_gate_rms_norm, sliding_qkv_msg_gate_norm
     from inkling_split_band_attn import SplitBandInklingAttn, inkling_split_band_attn
     _HAS_TRITON = True
 except ImportError:
+    inkling_attn_fourier = None
     InklingAttnFused = None
     _sl_block_bounds = None
     inkling_attn_fused = None
@@ -82,6 +85,7 @@ def precompute_sliding_bounds(doc_start: torch.Tensor, doc_end: torch.Tensor, n_
     near_key = ("near", window, need_bwd, SplitBandInklingAttn.FWD_TILE[:2], SplitBandInklingAttn.BWD_TILE[:2])
     pack[near_key] = (sl_fwd, kv_lo_bwd, q_hi_bwd)
     doc_start._sr48_pack = pack
+    doc_start._split_band_pack = {}
     return (sl_fwd, sl_bwd)
 
 BOS_ID, EOS_ID = 128000, 128001
@@ -118,6 +122,8 @@ CONFIG = dict(
     sliding_window_size=1024,
     d_rel=16,
     rel_extent=1024,
+    fourier_rel_near=0,
+    fourier_rel_freqs=32,
     log_scaling_n_floor=8192,
     log_scaling_alpha=0.1,
     qk_l2_clip_threshold=16.0,     # 2 * sqrt(head_dim=64)
@@ -1471,6 +1477,8 @@ class Block(nn.Module):
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 0))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 32))
         self.qk_clip = c["qk_l2_clip_threshold"]
         self.rel_clip = c["rel_l2_clip_threshold"]
         self.gate_cap = c["mlp_gate_softcap"]
@@ -1654,7 +1662,14 @@ def _block_pre(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, qm,
 
 
 def _block_attn(blk: Block, q, k, v, rel_states, sinks, doc_start, doc_end, cu_seqlens, bounds_sl, bounds_fl):
+    use_fourier = (blk.fourier_rel_near > 0) and (blk.fourier_rel_near < blk.rel_ext)
     if _use_triton_kernels(q):
+        if use_fourier and inkling_attn_fourier is not None:
+            return inkling_attn_fourier(
+                q, k, v, rel_states, blk.rel_proj.weight, sinks,
+                doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
+                blk.fourier_rel_near, blk.fourier_rel_freqs,
+            )
         if blk.is_sliding:
             return inkling_attn_fused(
                 q, k, v, rel_states, blk.rel_proj.weight, sinks,
@@ -1664,8 +1679,13 @@ def _block_attn(blk: Block, q, k, v, rel_states, sinks, doc_start, doc_end, cu_s
             q, k, v, rel_states, blk.rel_proj.weight, sinks,
             doc_start, doc_end, False, blk.window, blk.rel_ext,
         )
+    w_rel = (
+        _projected_rel_proj(blk.rel_proj.weight, blk.fourier_rel_near, blk.fourier_rel_freqs)
+        if use_fourier
+        else blk.rel_proj.weight
+    )
     return inkling_attn_ref(
-        q, k, v, rel_states, blk.rel_proj.weight, sinks,
+        q, k, v, rel_states, w_rel, sinks,
         cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
     )
 
@@ -1931,9 +1951,14 @@ class Inkling2Mini(nn.Module):
             cu_seqlens, n_toks, self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
         )
         if _use_triton_kernels(ids):
-            bounds_sl = precompute_sliding_bounds(
-                doc_start, doc_end, n_toks, int(self.c["sliding_window_size"]), torch.is_grad_enabled()
-            )
+            doc_start._split_band_pack = {}
+            _f_near = int(self.c.get("fourier_rel_near", 0))
+            if _f_near > 0 and _f_near < int(self.c["rel_extent"]) and inkling_attn_fourier is not None:
+                bounds_sl = None
+            else:
+                bounds_sl = precompute_sliding_bounds(
+                    doc_start, doc_end, n_toks, int(self.c["sliding_window_size"]), torch.is_grad_enabled()
+                )
             bounds_fl = None
         else:
             bounds_sl = None

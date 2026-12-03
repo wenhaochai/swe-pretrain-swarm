@@ -114,6 +114,8 @@ def parse(argv=None):
     ap.add_argument("--sliding_window", type=int, default=1024)
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
+    ap.add_argument("--fourier_rel_near", type=int, default=64)
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--sconv_kernel", type=int, default=4)
     ap.add_argument("--loop_passes", type=int, default=1)
     ap.add_argument("--loop_start", type=int, default=3)
@@ -160,6 +162,7 @@ def parse(argv=None):
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD + Orphan Copy Damping
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--argdense_k", type=int, default=3)
     ap.add_argument("--ctx_warmup", type=int, default=128)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
@@ -1518,6 +1521,34 @@ class GoldenEpochResampler:
         return keep
 
 
+def build_arg_block_csum(cats_arr, blk: int = 256) -> np.ndarray:
+    """O(1) block prefix sum of `<tool_args>` tokens (`cat in {6, 7}`) across memmap or DualCorpusView."""
+    n = int(len(cats_arr))
+    blk = max(1, int(blk))
+    n_blks = (n + blk - 1) // blk
+    csum = np.zeros(n_blks + 1, dtype=np.int32)
+    if n <= 0:
+        return csum
+    chunk_blks = 65536  # 16M tokens per chunk (<32 MB temp RAM)
+    chunk_toks = chunk_blks * blk
+    acc = 0
+    b_pos = 0
+    for lo in range(0, n, chunk_toks):
+        hi = min(n, lo + chunk_toks)
+        sl = np.asarray(cats_arr[lo:hi], dtype=np.uint8)
+        is_arg = (sl == 6) | (sl == 7)
+        rem = len(is_arg) % blk
+        if rem:
+            is_arg = np.pad(is_arg, (0, blk - rem), constant_values=False)
+        bc = is_arg.reshape(-1, blk).sum(axis=1, dtype=np.int32)
+        c_bc = np.cumsum(bc, dtype=np.int32) + acc
+        nb = len(bc)
+        csum[b_pos + 1 : b_pos + 1 + nb] = c_bc
+        acc = int(c_bc[-1])
+        b_pos += nb
+    return csum
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
@@ -1526,11 +1557,16 @@ def build_eval_aligned_bins(
     sess_hashes: np.ndarray = None,
     ctx_warmup: int = 8192,
     epoch: int = 0,
+    arg_csum: np.ndarray = None,
+    arg_blk: int = 256,
+    argdense_k: int = 1,
 ):
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
+    k_arg = int(argdense_k) if (arg_csum is not None and int(argdense_k) > 1) else 1
+    n_cs = (len(arg_csum) - 1) if arg_csum is not None else 0
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1548,7 +1584,30 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            w = (int(epoch) + hv) % n_win
+            if k_arg <= 1 or n_win <= 1:
+                w = (int(epoch) + hv) % n_win
+            else:
+                best_w = (int(epoch) + hv) % n_win
+                best_cnt = -1
+                h0 = (hv ^ ((int(epoch) * 0x9E3779B1) & 0x7FFFFFFF)) & 0x7FFFFFFF
+                for j in range(k_arg):
+                    hj = ((h0 + j * 0x517CC1B7) * 0x27D4EB2D) & 0x7FFFFFFF
+                    cw = (hj ^ (hj >> 15)) % n_win
+                    if cw == 0:
+                        c_lo, c_hi, c_sf = slo, slo + T, 0
+                    elif cw == n_win - 1:
+                        c_lo, c_hi, c_sf = shi - T, shi, warm
+                    else:
+                        c_lo = slo + cw * S
+                        c_hi = c_lo + T
+                        c_sf = warm
+                    b0 = min(n_cs, (c_lo + c_sf) // arg_blk)
+                    b1 = min(n_cs, c_hi // arg_blk)
+                    cnt = int(arg_csum[b1]) - int(arg_csum[b0])
+                    if cnt > best_cnt:
+                        best_cnt = cnt
+                        best_w = cw
+                w = best_w
             if w == 0:
                 full_bins.append([(s_idx, slo, slo + T, 0)])
             elif w == n_win - 1:
@@ -1636,6 +1695,9 @@ def pack_epoch_sharded_bins(
     ctx_warmup: int,
     epoch: int,
     layer_windows=None,
+    arg_csum: np.ndarray = None,
+    arg_blk: int = 256,
+    argdense_k: int = 1,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1646,6 +1708,7 @@ def pack_epoch_sharded_bins(
             all_bins = build_eval_aligned_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                arg_csum=arg_csum, arg_blk=arg_blk, argdense_k=argdense_k,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1656,6 +1719,7 @@ def pack_epoch_sharded_bins(
                     build_eval_aligned_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
+                        arg_csum=arg_csum, arg_blk=arg_blk, argdense_k=argdense_k,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2406,6 +2470,8 @@ def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len:
         sliding_window_size=int(args.sliding_window),
         d_rel=d_rel,
         rel_extent=int(args.rel_extent),
+        fourier_rel_near=int(args.fourier_rel_near),
+        fourier_rel_freqs=int(args.fourier_rel_freqs),
         qk_l2_clip_threshold=round(2.0 * math.sqrt(hd), 6),
         rel_l2_clip_threshold=round(2.0 * math.sqrt(d_rel), 6),
         sconv_kernel_size=int(args.sconv_kernel),
@@ -3159,6 +3225,10 @@ def _run_main(argv=None):
                 print(f"[extra_plan_err] {mix_pkg[3]}", flush=True)
             return False
 
+        arg_blk = 256
+        base_arg_csum = build_arg_block_csum(base_cats, blk=arg_blk) if int(args.argdense_k) > 1 else None
+        arg_csum_box = [base_arg_csum]
+
         def pack_fn(T_stage: int, ep: int):
             cw = min(int(args.ctx_warmup), T_stage // 4)
             return pack_epoch_sharded_bins(
@@ -3167,6 +3237,9 @@ def _run_main(argv=None):
                 ctx_warmup=cw,
                 epoch=ep,
                 layer_windows=logical_windows,
+                arg_csum=arg_csum_box[0],
+                arg_blk=arg_blk,
+                argdense_k=int(args.argdense_k),
             )
 
         epoch_cache = {}
@@ -3758,6 +3831,7 @@ def _run_main(argv=None):
             next_curve_frac = curve_milestones[curve_next_i] if curve_next_i < len(curve_milestones) else 2.0
             near_boundary = (
                 step <= 4
+                or (stage_steps == 1)
                 or (step % 8 == 0)
                 or (not go)
                 or (cur_stage_idx + 1 < len(stages) and abs(t_frac_sched - cur_end_frac) < 0.025)
@@ -3934,6 +4008,8 @@ def _run_main(argv=None):
                                 ext_cats_mm = np.memmap(ex_u8_p, dtype=np.uint8, mode="r", shape=(int(ex_tot_toks),))
                                 toks = EC.DualCorpusView(base_toks, ext_toks_mm)
                                 cats_mmap = EC.DualCorpusView(base_cats, ext_cats_mm)
+                                if int(args.argdense_k) > 1:
+                                    arg_csum_box[0] = build_arg_block_csum(cats_mmap, blk=arg_blk)
                                 offs = np.concatenate([base_offs, ex_rel_offs + len(base_toks)], axis=0)
                                 prompt_hashes = np.concatenate([base_prompt_hashes, ex_ph])
                                 sess_hashes = np.concatenate([base_sess_hashes, ex_sh])
@@ -3967,6 +4043,7 @@ def _run_main(argv=None):
                             except Exception as _mnt_exc:
                                 traceback.print_exc()
                                 toks, cats_mmap, offs = base_toks, base_cats, base_offs
+                                arg_csum_box[0] = base_arg_csum
                                 prompt_hashes, sess_hashes, shard_of = base_prompt_hashes, base_sess_hashes, base_shard_of
                                 extra_mounted = False
                                 extra_pending = False

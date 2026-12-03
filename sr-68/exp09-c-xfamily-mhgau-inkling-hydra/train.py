@@ -43,11 +43,18 @@ import train_mhgau as TM
 
 
 def _reset_member_compile_state():
-    """Clear compiled hooks, Dynamo caches, and unused CUDA segments between heterogeneous members."""
+    """Clear compiled hooks, Dynamo caches, Fourier buffers, and unused CUDA segments between heterogeneous members."""
     try:
         TI.M.uncompile_blocks()
         TI.OZ.uncompile_optim_helpers()
         TM.OZ.uncompile_optim_helpers()
+    except Exception:
+        pass
+    try:
+        import inkling_attn_fourier as _IAF
+        _IAF._FourierSplitBandAttn._DLOG_BUF.clear()
+        _IAF._DCT_BASIS_CACHE.clear()
+        _IAF._DCT_CARRIER_CACHE.clear()
     except Exception:
         pass
     try:
@@ -77,6 +84,9 @@ def parse_args():
     ap.add_argument("--ink_mlp_dim", type=int, default=3072)
     ap.add_argument("--ink_attn_res_block", type=int, default=3)
     ap.add_argument("--ink_full_attn_offset", type=int, default=3)
+    ap.add_argument("--ink_fourier_rel_near", type=int, default=64)
+    ap.add_argument("--ink_fourier_rel_freqs", type=int, default=32)
+    ap.add_argument("--ink_argdense_k", type=int, default=3)
     ap.add_argument("--ink_ngram_mem", type=int, default=1)
     ap.add_argument("--ink_ngram_init_std", type=float, default=0.01)
     ap.add_argument("--ink_use_smear", type=int, default=1)
@@ -413,6 +423,9 @@ def main():
             "--head_dim", str(32 if smoke else 64),
             "--attn_res_block", str(3 if smoke else args.ink_attn_res_block),
             "--full_attn_offset", str(int(args.ink_full_attn_offset)),
+            "--fourier_rel_near", str(int(args.ink_fourier_rel_near)),
+            "--fourier_rel_freqs", str(int(args.ink_fourier_rel_freqs)),
+            "--argdense_k", str(int(args.ink_argdense_k)),
             "--loop_passes", "1",
             "--ngram_mem", str(int(args.ink_ngram_mem)),
             "--ngram_orders", "2,3",
@@ -489,6 +502,9 @@ def main():
                 "--head_dim", str(32 if smoke else 64),
                 "--attn_res_block", str(3 if smoke else args.ink_attn_res_block),
                 "--full_attn_offset", str(int(args.ink_full_attn_offset)),
+                "--fourier_rel_near", str(int(args.ink_fourier_rel_near)),
+                "--fourier_rel_freqs", str(int(args.ink_fourier_rel_freqs)),
+                "--argdense_k", str(int(args.ink_argdense_k)),
                 "--loop_passes", "1",
                 "--ngram_mem", str(int(args.ink_ngram_mem)),
                 "--ngram_orders", "2,3,4",
