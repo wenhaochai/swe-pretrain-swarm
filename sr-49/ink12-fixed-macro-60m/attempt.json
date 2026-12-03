@@ -1,0 +1,21 @@
+{
+  "status": "prepared_not_submitted",
+  "job": null,
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "submission_sha256": "a00bd2d1635d2299f449a7463c07b918805629993f6495adefdcb31a5bce0b4a",
+  "control": {
+    "job": 0,
+    "dev_bpb_tool_args": 0.15913126153963145,
+    "total_seconds": 3408.8110010975506,
+    "stage_steps": [
+      762,
+      1636,
+      521
+    ],
+    "input_positions": 901775360
+  },
+  "comparison": "Job 1 starts at 12 of 18 layers then restores the middle group. This arm allocates 12 physical layers, trains and scores at 12, with two 5:1 attention groups. Same from-scratch seed, not identical initial weights: constructing fewer modules changes RNG order. Depth-dependent optimizer grouping and checkpointing follow the physical model.",
+  "decision": "Compare official tool-argument BPB and total seconds under 3600s; report positions and scoring time separately. Only consider dispatch after job 1 completes and current leaderboard and owner direction are checked.",
+  "evidence": "CPU T128 fixed versus growth 50fa0769b: fixed won all four paired folds at equal examples and equal block visits; not a dev or GPU result. Control stage counts inferred from post-update transition log at steps 762 and 2398 and final step 2919."
+}
