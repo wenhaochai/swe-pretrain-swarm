@@ -1,0 +1,367 @@
+{
+  "fixture_slices_verified": 100,
+  "panel48_sha256": "d48d952a01c141fe3d4986bdb7ee9b3ba24e106f83f727bd4568d1fc0dbab415",
+  "cropped_long_docs": 64,
+  "cropped_mean_body_len": 58816.0625,
+  "cropped_mean_offset": 12100.859375,
+  "asst_turns_skipped": 626,
+  "asst_turns_total": 3648,
+  "asst_body_tokens_skipped": 187737,
+  "asst_body_tokens_total": 1502306,
+  "crop_factorial_summary": {
+    "native": {
+      "mean_cpu": 0.8022847077500006,
+      "mean_wall": 6.6248420194933715
+    },
+    "skip": {
+      "mean_cpu": 0.7261827617500005,
+      "mean_wall": 5.90033416350343
+    },
+    "bytejoin": {
+      "mean_cpu": 0.6295326987499994,
+      "mean_wall": 5.023177950501122
+    },
+    "bytejoin_skip": {
+      "mean_cpu": 0.5505623752499984,
+      "mean_wall": 4.40029627650074
+    }
+  },
+  "crop_factorial_runs": [
+    {
+      "block": 0,
+      "reverse": false,
+      "arm": "native",
+      "cpu": 0.7858454259999998,
+      "wall": 6.597712759990827,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 0,
+      "reverse": false,
+      "arm": "skip",
+      "cpu": 0.7337399970000007,
+      "wall": 6.1057982410129625,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 0,
+      "reverse": false,
+      "arm": "bytejoin",
+      "cpu": 0.6528147080000011,
+      "wall": 4.80301714601228,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 0,
+      "reverse": false,
+      "arm": "bytejoin_skip",
+      "cpu": 0.540100105999997,
+      "wall": 4.287595942005282,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 1,
+      "reverse": false,
+      "arm": "bytejoin_skip",
+      "cpu": 0.5432002779999969,
+      "wall": 4.301786424999591,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 1,
+      "reverse": false,
+      "arm": "bytejoin",
+      "cpu": 0.6255464739999965,
+      "wall": 4.904663881010492,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 1,
+      "reverse": false,
+      "arm": "skip",
+      "cpu": 0.7073275619999997,
+      "wall": 5.494544136003242,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 1,
+      "reverse": false,
+      "arm": "native",
+      "cpu": 0.7802914160000007,
+      "wall": 6.213297462993069,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 2,
+      "reverse": true,
+      "arm": "native",
+      "cpu": 0.829263405999999,
+      "wall": 6.794018150991178,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 2,
+      "reverse": true,
+      "arm": "skip",
+      "cpu": 0.7551975290000001,
+      "wall": 6.39661231500213,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 2,
+      "reverse": true,
+      "arm": "bytejoin",
+      "cpu": 0.6305080180000004,
+      "wall": 5.197932615992613,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 2,
+      "reverse": true,
+      "arm": "bytejoin_skip",
+      "cpu": 0.5676768459999977,
+      "wall": 4.598875304000103,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 3,
+      "reverse": true,
+      "arm": "bytejoin_skip",
+      "cpu": 0.551272271000002,
+      "wall": 4.412927434997982,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 3,
+      "reverse": true,
+      "arm": "bytejoin",
+      "cpu": 0.6092615949999995,
+      "wall": 5.187098158989102,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 3,
+      "reverse": true,
+      "arm": "skip",
+      "cpu": 0.7084659590000015,
+      "wall": 5.6043819619953865,
+      "out_tokens": 2097152
+    },
+    {
+      "block": 3,
+      "reverse": true,
+      "arm": "native",
+      "cpu": 0.8137385830000028,
+      "wall": 6.894339703998412,
+      "out_tokens": 2097152
+    }
+  ],
+  "feeder_abba_summary": {
+    "bytejoin": {
+      "1": {
+        "cpus": [
+          2.462779057,
+          2.6310080210000004
+        ],
+        "walls": [
+          10.499314105996746,
+          17.695190027996432
+        ],
+        "mean_cpu": 2.546893539,
+        "mean_wall": 14.097252066996589
+      },
+      "6": {
+        "cpus": [
+          2.3850047199999995,
+          2.515082991
+        ],
+        "walls": [
+          10.89544284400472,
+          13.70237281601294
+        ],
+        "mean_cpu": 2.4500438554999997,
+        "mean_wall": 12.29890783000883
+      }
+    },
+    "bytejoin_skip": {
+      "1": {
+        "cpus": [
+          2.2536426640000005,
+          2.445429867
+        ],
+        "walls": [
+          3.6940718300029403,
+          5.201298568004859
+        ],
+        "mean_cpu": 2.3495362655000003,
+        "mean_wall": 4.4476851990038995
+      },
+      "6": {
+        "cpus": [
+          2.1508319289999998,
+          2.316637473
+        ],
+        "walls": [
+          3.419553095998708,
+          6.3890733440057375
+        ],
+        "mean_cpu": 2.233734701,
+        "mean_wall": 4.904313220002223
+      }
+    }
+  },
+  "feeder_abba_runs": [
+    {
+      "mode": "bytejoin",
+      "ranks": {
+        "1": {
+          "cpu": 2.462779057,
+          "wall": 10.499314105996746,
+          "eligible_categories": [
+            943457,
+            62,
+            26910,
+            262871,
+            33660,
+            29612,
+            36604,
+            229594,
+            154540
+          ],
+          "unique_windows": 64
+        },
+        "6": {
+          "cpu": 2.3850047199999995,
+          "wall": 10.89544284400472,
+          "eligible_categories": [
+            961634,
+            66,
+            30847,
+            294191,
+            32995,
+            29780,
+            33964,
+            199051,
+            154610
+          ],
+          "unique_windows": 64
+        }
+      },
+      "trial": 0
+    },
+    {
+      "mode": "bytejoin_skip",
+      "ranks": {
+        "1": {
+          "cpu": 2.2536426640000005,
+          "wall": 3.6940718300029403,
+          "eligible_categories": [
+            941841,
+            64,
+            27643,
+            262029,
+            34252,
+            29190,
+            36923,
+            225955,
+            151645
+          ],
+          "unique_windows": 64
+        },
+        "6": {
+          "cpu": 2.1508319289999998,
+          "wall": 3.419553095998708,
+          "eligible_categories": [
+            961634,
+            66,
+            30847,
+            294191,
+            32995,
+            29780,
+            33964,
+            199051,
+            154610
+          ],
+          "unique_windows": 64
+        }
+      },
+      "trial": 1
+    },
+    {
+      "mode": "bytejoin_skip",
+      "ranks": {
+        "1": {
+          "cpu": 2.445429867,
+          "wall": 5.201298568004859,
+          "eligible_categories": [
+            941841,
+            64,
+            27643,
+            262029,
+            34252,
+            29190,
+            36923,
+            225955,
+            151645
+          ],
+          "unique_windows": 64
+        },
+        "6": {
+          "cpu": 2.316637473,
+          "wall": 6.3890733440057375,
+          "eligible_categories": [
+            961634,
+            66,
+            30847,
+            294191,
+            32995,
+            29780,
+            33964,
+            199051,
+            154610
+          ],
+          "unique_windows": 64
+        }
+      },
+      "trial": 2
+    },
+    {
+      "mode": "bytejoin",
+      "ranks": {
+        "1": {
+          "cpu": 2.6310080210000004,
+          "wall": 17.695190027996432,
+          "eligible_categories": [
+            943457,
+            62,
+            26910,
+            262871,
+            33660,
+            29612,
+            36604,
+            229594,
+            154540
+          ],
+          "unique_windows": 64
+        },
+        "6": {
+          "cpu": 2.515082991,
+          "wall": 13.70237281601294,
+          "eligible_categories": [
+            953762,
+            68,
+            31582,
+            291428,
+            33336,
+            29514,
+            34597,
+            198751,
+            154057
+          ],
+          "unique_windows": 64
+        }
+      },
+      "trial": 3
+    }
+  ]
+}
