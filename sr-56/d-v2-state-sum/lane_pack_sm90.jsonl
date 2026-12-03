@@ -1,0 +1,14 @@
+{"dtype": "torch.bfloat16", "mask": 1, "cubin_bytes": 6440, "shared": 0}
+{"dtype": "torch.bfloat16", "mask": 2, "cubin_bytes": 6568, "shared": 0}
+{"dtype": "torch.bfloat16", "mask": 3, "cubin_bytes": 7720, "shared": 0}
+{"dtype": "torch.bfloat16", "mask": 4, "cubin_bytes": 6568, "shared": 0}
+{"dtype": "torch.bfloat16", "mask": 5, "cubin_bytes": 7720, "shared": 0}
+{"dtype": "torch.bfloat16", "mask": 6, "cubin_bytes": 7848, "shared": 0}
+{"dtype": "torch.bfloat16", "mask": 7, "cubin_bytes": 8488, "shared": 0}
+{"dtype": "torch.float32", "mask": 1, "cubin_bytes": 6440, "shared": 0}
+{"dtype": "torch.float32", "mask": 2, "cubin_bytes": 6568, "shared": 0}
+{"dtype": "torch.float32", "mask": 3, "cubin_bytes": 7336, "shared": 0}
+{"dtype": "torch.float32", "mask": 4, "cubin_bytes": 6696, "shared": 0}
+{"dtype": "torch.float32", "mask": 5, "cubin_bytes": 7336, "shared": 0}
+{"dtype": "torch.float32", "mask": 6, "cubin_bytes": 7336, "shared": 0}
+{"dtype": "torch.float32", "mask": 7, "cubin_bytes": 8104, "shared": 0}

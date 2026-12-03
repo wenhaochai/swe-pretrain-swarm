@@ -1,0 +1,2 @@
+{"device": "cpu", "dtype": "torch.bfloat16", "masks": 7, "strides": [[130, 2], [1, 11], [0, 1]], "exact": 15015}
+{"device": "cpu", "dtype": "torch.float32", "masks": 7, "strides": [[130, 2], [1, 11], [0, 1]], "exact": 15015}
