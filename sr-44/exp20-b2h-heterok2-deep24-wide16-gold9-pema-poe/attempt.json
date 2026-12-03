@@ -4,7 +4,7 @@
   "setup": "2h (<=7200s fast-lane)",
   "branch": "sr-44/exp20-b2h-heterok2-deep24-wide16-gold9-pema-poe",
   "status": "staged_ready_after_job_6",
-  "submission_sha256": "8c655d6335b129d0924b4a72085c7d83893b381ba69c81396683f0a208f0ad91",
+  "submission_sha256": "7977cf207dae7eb2470e54f6fb4f69b5f0550acc1031e66dc9023bc8580404e6",
   "archive_bytes": 146741,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
@@ -15,5 +15,5 @@
     "sr-66/exp08-c6h-heterok3-softcap-pema-extra-bashnorm@dfc37d6d",
     "sr-53/deep24-sysmacro-extra-60m@570f91b9"
   ],
-  "notes": "Group [B][<=7200s] pure-static Hetero K=2 MHGAU (m0: Deep-24L 24x1024x2560 457.4M win=1024,2048,4096,8192,2048,-1 lr_mult=0.85 52% wall; m1: Wide-16L 16x1024x4096 402.8M win=2048,4096,8192,-1 lr_mult=0.93 48% wall; 0.0% Muon padding, Stage-3 32K/GPU HBM-safe, target_train_wall=7085s, post_reserve_s=55s, no long-run token required). Dataset-agnostic Gold-9 extra corpus calibration (exact 9 subsets: b4,c12,c11,c8,c5,c4,b3,b1,a; 82% multi-tool / 18% c4+c5 via full-coverage DSIR anchor + tool_cov_mult damping; all 11 dirty subsets rejected) + zero-hardcoding strip_empty_arg_turns (0/7005 empty-arg stubs surviving across Gold-9, 100% off-policy post-submit review loops stripped) + complementary K=2 subset partitioning (b4,c12 shared anchors + disjoint subsets across m0/m1) + Weyl QMC eval-aligned arg-dense windowing + 2-stage CV-gated 2D post-softcap calibration (logit_scale + persistent FP32 post_pmi_bias) + 2-stage 50/50 OOS-gated Hybrid Linear+PoE (beta_geo) + per-rank JIT cache override. Verified via live Gold-9 calibration, py_compile, judge.check_submission, and 2-rank DDP K=2 smoke + causal check (causal_err=0.0)."
+  "notes": "exp20 (Group B, <=7200s fast-lane Hetero K=2 targeting #1 <=7200s <0.11935): Member 0 Deep24 (dim=768, layers=24, heads=12, rope=32, mlp=2048, seed=1337, wsd_decay=0.78) + Member 1 Wide16 (dim=1024, layers=16, heads=16, rope=32, mlp=2816, seed=2337, wsd_decay=0.78); 30*tanh(z/30) logit softcap; Gold-9 calibrated ExtraCorpusEngine (p_extra=0.22->0.08, argdense 0.72, exact dual-surface RFC-8259 alignment, repo-diversity DSIR); PEMA (0.992/0.997); Dual-Stage Flat-EB A3_rcap8_refit id_inv_tau (Stage A per-member + Stage B zero-leakage Hybrid Linear+PoE + Stage C post-ensemble id_inv_tau) + @torch.inference_mode() scoring."
 }
