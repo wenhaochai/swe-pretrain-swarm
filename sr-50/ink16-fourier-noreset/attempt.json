@@ -1,0 +1,88 @@
+{
+  "branch": "sr-50/ink16-fourier-noreset",
+  "status": "prepared behind staged reset baseline; official comparison pending; not authorized to launch",
+  "claim": "2c730bd",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "submission_sha256": "be4a09d9d636b21f4d27dbcc397af51da1ec89bd6a6d7818c93f03c7ce16b1cb",
+  "archive_bytes": 168194,
+  "archive_path": "artifacts/sr-50/ink16-fourier-noreset/sr50-16-dsir-fourier-noreset.tar.gz",
+  "archive_members_sha256": {
+    "atomic_tagger.py": "b9adfbab18b4bddd51df69a7a624a5b822c76e24252b491308701bf5183648f5",
+    "balanced.py": "08971a784c0fb5dd950b5884832febcb0de941920b983baee38b5ffaf0e8a76d",
+    "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+    "cuda_kernels.py": "63d6ced27485ca11c7edf454bbedc8c0d35a08399f02a369c6b601a770700a6c",
+    "dsir_extra.py": "76f6564735e8f6ab29ac3d22bffcc300c5e732b7ec7083294d97baecaeee2ca9",
+    "inkling_attn_fourier.py": "ea2d6da5a281c4538a61437d7831c3826545f3d0aa24c99e858c1a816354fe0c",
+    "inkling_attn_fused.py": "7a68fd6a3311e04184c6356b865a79acf0f65e9921e3e4f7dbb0d13549b2f8d9",
+    "inkling_attnres.py": "f7cb5d7e12a8f30ccb6e15dbe93081d3c1dc31be4d3876e0beb8580fa36c25e5",
+    "inkling_sconv.py": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+    "inkling_split_band_attn.py": "093ec133297a5c0843e53e13997dd4ea9d2a7532f24ebad758780574df51d00d",
+    "inkling_static_sconv.py": "0b218160f74a0f4b5c0647eecf9fb7e31eb8bf8113340d92e83000b0c6d50896",
+    "inkling_trunk.py": "b725c0646cc999d865dac4d06112e6891196f5d25f8c60e59a571cb5e7b11efe",
+    "lexical.py": "28727d1eec4f4075f1ae5727006190a83d3d73fe96409af0300e7abe193a9472",
+    "model.py": "cad173458bfd479f52da7152b083ba3a81a5d2891d239045ffa2d1452db94f82",
+    "optim_zero1.py": "757e2d3763645b829ba7fd373892885934172771ee51694496847932b9471f67",
+    "short_decode.py": "1db39f5de1a0a2be5ec817a4a4bcb35f876dd487a079847e3b1ef2d6462911c3",
+    "source_bytes.py": "077f4bb858eb4a3d7102e4d3bcf8befedcb4f19b50ca48775f11a465d888b81a",
+    "train.py": "a8a33859152e460d9e2c4fc581ac504cf2d6c76424e12178661847eb2efc77f8",
+    "triton_kernels.py": "3244f643a4815c7a2e8edc32c6f0c61a518b94e73bd66a79b4fbc8ded1285945"
+  },
+  "parent": {
+    "branch": "sr-50/ink16-dsir-fourier",
+    "commit": "c7e8edc429481ebc94c4988563b54984b07eb555",
+    "archive_path": "/workspace/sr50-16-dsir-fourier.tar.gz",
+    "archive_sha256": "2440ac51d6d795bb1711b0d97eb841d0d6a77762de88b15799850009b8426d59",
+    "guard_report_commit": "23b7937b7b622f22aed6f79dcf9d676fbd41a5cf",
+    "archive_members_sha256": {
+      "atomic_tagger.py": "b9adfbab18b4bddd51df69a7a624a5b822c76e24252b491308701bf5183648f5",
+      "balanced.py": "08971a784c0fb5dd950b5884832febcb0de941920b983baee38b5ffaf0e8a76d",
+      "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+      "cuda_kernels.py": "63d6ced27485ca11c7edf454bbedc8c0d35a08399f02a369c6b601a770700a6c",
+      "dsir_extra.py": "76f6564735e8f6ab29ac3d22bffcc300c5e732b7ec7083294d97baecaeee2ca9",
+      "inkling_attn_fourier.py": "ea2d6da5a281c4538a61437d7831c3826545f3d0aa24c99e858c1a816354fe0c",
+      "inkling_attn_fused.py": "7a68fd6a3311e04184c6356b865a79acf0f65e9921e3e4f7dbb0d13549b2f8d9",
+      "inkling_attnres.py": "f7cb5d7e12a8f30ccb6e15dbe93081d3c1dc31be4d3876e0beb8580fa36c25e5",
+      "inkling_sconv.py": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+      "inkling_split_band_attn.py": "093ec133297a5c0843e53e13997dd4ea9d2a7532f24ebad758780574df51d00d",
+      "inkling_static_sconv.py": "0b218160f74a0f4b5c0647eecf9fb7e31eb8bf8113340d92e83000b0c6d50896",
+      "inkling_trunk.py": "12f9224450f0f68448abd51f61c072ce2323acd1b59a0f0e59e6ab20669d5f77",
+      "lexical.py": "28727d1eec4f4075f1ae5727006190a83d3d73fe96409af0300e7abe193a9472",
+      "model.py": "cad173458bfd479f52da7152b083ba3a81a5d2891d239045ffa2d1452db94f82",
+      "optim_zero1.py": "757e2d3763645b829ba7fd373892885934172771ee51694496847932b9471f67",
+      "short_decode.py": "1db39f5de1a0a2be5ec817a4a4bcb35f876dd487a079847e3b1ef2d6462911c3",
+      "source_bytes.py": "077f4bb858eb4a3d7102e4d3bcf8befedcb4f19b50ca48775f11a465d888b81a",
+      "train.py": "a8a33859152e460d9e2c4fc581ac504cf2d6c76424e12178661847eb2efc77f8",
+      "triton_kernels.py": "3244f643a4815c7a2e8edc32c6f0c61a518b94e73bd66a79b4fbc8ded1285945"
+    }
+  },
+  "production_diff": {
+    "unchanged_members": 18,
+    "changed": "inkling_trunk.py",
+    "patch_sha256": "8375f27ab76e64ce8cb4ddaab8be68db707a2cec1d4e052ec9ae0f949fe64dc0",
+    "description": "Only retain the incoming residual on zero-based block boundaries 0/4/8/12. Snapshot, nonboundary layers, full-attention placement, trainer and budget unchanged."
+  },
+  "attribution": [
+    "sr-50/ink16-noreset-transfer@dc7aac2a8a (verified patch; claim 2c730bd)",
+    "sr-50/ink16-fourier-matched@41ed02fa6f (matched controls)",
+    "nanotb/447 sr-06@99623e55 (bundled carry donor)",
+    "nanotb/415 sr-32@e24b083e (16L DSIR recipe)",
+    "nanotb/399 sr-03@7a152b26 plus sr-72/sr-48 (Fourier attention)"
+  ],
+  "motivation": "4/4 paired local proxy endpoint wins; equal-seed mean carry minus reset −0.070739 argument bits/byte on 7,373 held train argument bytes. Not official quality evidence.",
+  "comparison": "Only the staged reset parent is the matched official control; no promotion or launch authorization.",
+  "baseline_controls_read_only_sha256": {
+    "/workspace/sr50-16-smoke-approved.json": "a5b28612438d1024dd872f9687af8cae9a100c6d321c454fc26a11cd76f1adf6",
+    "/workspace/sr50-checks/slot16.py": "a11dca59cdaea412b5fab76e124592b65e2db3e76e9bf16b6df47d8c44609f25"
+  },
+  "notes": "The 19 ordered production members and their modes match the approved archive; 18 are byte-identical. The complete unified diff of the 19th matches the pinned transfer patch byte-for-byte. The archive excludes tests, metadata and fixture data.",
+  "preflight": {
+    "report": "tests/sr-50/ink16-fourier-noreset/train_score_report.json",
+    "report_sha256": "4ca77cd3f804abc1c28127856aa84a3a06b30fc97844c21c2373f72cc5149dda",
+    "driver": "tests/sr-50/ink16-fourier-noreset/train_score_smoke.py",
+    "derived_from": "tests/sr-50/ink16-dsir-fourier/train_score_smoke.py at c7e8edc429481ebc94c4988563b54984b07eb555",
+    "result": "Passed: isolated two-rank CPU/Gloo trainer, six steps and 6,144 tokens; strict actual checkpoint reload and packed document isolation; real scorer offsets, roundtrip, causality and statelessness checks on two disjoint train clips (206 argument bytes).",
+    "limitations": "Reduced width, stages, context, vocabulary, corpus and step count. CPU projected dense reference only: no far offsets >=1024, CUDA/FA3/Triton, NCCL, compiled path, production memory/throughput or ranked dev quality. The tiny fixture has no internal validation docs: raw weights scored; EMA/Sphere-SWA/PEMA arm selection and temperature calibration not exercised. Scorer uses one CPU worker; no TTA."
+  }
+}

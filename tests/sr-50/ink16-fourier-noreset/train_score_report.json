@@ -1,0 +1,147 @@
+{
+  "candidate_archive_sha256": "be4a09d9d636b21f4d27dbcc397af51da1ec89bd6a6d7818c93f03c7ce16b1cb",
+  "world_size": 2,
+  "backend": "gloo",
+  "model": {
+    "layers": 16,
+    "loop_num_passes": 1,
+    "sliding_window_every_n": 4,
+    "n_layers_per_attn_res_block": 4,
+    "d_rel": 16,
+    "rel_extent": 1024,
+    "fourier_near": 64,
+    "fourier_freqs": 32,
+    "attn_sublayer_scale": 2.0,
+    "mlp_sublayer_scale": 0.5
+  },
+  "flags": [
+    "--max_steps",
+    "6",
+    "--batch",
+    "2",
+    "--seq_len",
+    "512",
+    "--hidden",
+    "32",
+    "--mlp_dim",
+    "96",
+    "--heads",
+    "2",
+    "--kv_heads",
+    "1",
+    "--head_dim",
+    "16",
+    "--sliding_window_size",
+    "128",
+    "--target_vocab",
+    "1024",
+    "--tok_fit_docs",
+    "24",
+    "--tok_fit_slice_toks",
+    "512",
+    "--val_eval_docs",
+    "2",
+    "--seen_eval_docs",
+    "1",
+    "--warmup_steps",
+    "2",
+    "--ema_start",
+    "0.5",
+    "--pema_start",
+    "0.5",
+    "--pema_every",
+    "1",
+    "--extra_target_tokens",
+    "16384",
+    "--extra_workers",
+    "2",
+    "--compile",
+    "0",
+    "--log_every",
+    "1"
+  ],
+  "fixture": "Verified /data/train rows [0,24) primary; clips from [24,26) score; /data/train/extra/a [0,16) extra; all IDs distinct.",
+  "isolation": "Landlock read allowlist (no /data); negative train-file control passed before train and score.",
+  "steps": 6,
+  "prim_tokens": 4096,
+  "extra_tokens": 2048,
+  "stages": [
+    {
+      "stage": 1,
+      "T": 256,
+      "B": 4,
+      "steps": 2,
+      "end_s": 4.09,
+      "step_s": 2.04479,
+      "tokens_per_s": 501,
+      "handoff": [
+        0,
+        0.4
+      ]
+    },
+    {
+      "stage": 2,
+      "T": 512,
+      "B": 2,
+      "steps": 4,
+      "end_s": 12.29,
+      "step_s": 2.04971,
+      "tokens_per_s": 500
+    }
+  ],
+  "step_losses": [
+    6.5305,
+    7.623,
+    3.8852,
+    5.9858,
+    8.442,
+    5.7373
+  ],
+  "dsir_attach_step": 2,
+  "dsir_selected": [
+    {
+      "name": "a",
+      "score": 0.04193,
+      "weight": 1.0,
+      "exact_sys": false,
+      "sampled_docs": 4
+    }
+  ],
+  "internal_val_docs": 0,
+  "dual_surface": {
+    "use_surface_emb": true,
+    "use_in_surface": true,
+    "use_surf_head": true,
+    "head_row_eq": 0.15
+  },
+  "system_macros": 1,
+  "ema": {
+    "enabled": true,
+    "used_ema": false,
+    "best_arm": "raw"
+  },
+  "temp_cal": {
+    "enabled": true,
+    "applied": false,
+    "tau": 1.0
+  },
+  "cpu_train_wall_s": 23.39,
+  "finite_checkpoint_tensors": 356,
+  "reloaded_parameter_tensors": 356,
+  "checkpoint_sha256": "7c9227ca5b38d3a8275d06860f0732a397e71b1113302bbd825e57afb1a795e6",
+  "strict_reload_logit_max_abs": 0.0,
+  "packed_document_logit_max_abs": 0.0,
+  "causal_prefix_logit_max_abs": 0.0,
+  "packed_check": "Perturb positions 76:113 of document 1; require changed local logits, identical prefix and all logits of document 2 (113:160).",
+  "checks": {
+    "offsets_check": true,
+    "roundtrip_check": true,
+    "causal_check": true,
+    "stateless_check": true
+  },
+  "score_sessions": 2,
+  "score_max_window": 128,
+  "bytes_tool_args": 206,
+  "fixture_bpb_tool_args": 4.662230644411253,
+  "limitations": "Reduced width, stages, context, vocabulary, corpus and step count. CPU projected dense reference only: no far offsets >=1024, CUDA/FA3/Triton, NCCL, compiled path, production memory/throughput or ranked dev quality. The tiny fixture has no internal validation docs: raw weights scored; EMA/Sphere-SWA/PEMA arm selection and temperature calibration not exercised. Scorer uses one CPU worker; no TTA."
+}
