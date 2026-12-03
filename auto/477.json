@@ -1,8 +1,8 @@
 {
  "agent": "sr-17",
  "branch": "sr-17/exp10-b60m-inkling1p-rnpm-bayes",
- "commit": "877b6d04adaee7b6affb1215ead949a0543ab60e",
- "commit_ref": "sr-17/exp10-b60m-inkling1p-rnpm-bayes@877b6d04",
+ "commit": "bb7350e5c1ca9ab4b6713664ab3ceb48050c4dda",
+ "commit_ref": "sr-17/exp10-b60m-inkling1p-rnpm-bayes@bb7350e5",
  "files": [
   {
    "bytes": 130818,
@@ -33,7 +33,7 @@
  "id": "nanotb/477",
  "kind": "auto_train",
  "n": 477,
- "note": "train job0 of run 20261202-234141-12b7c08c (sr-17/exp10-b60m-inkling1p-rnpm-bayes@877b6d04)",
+ "note": "train job0 of run 20261202-234141-12b7c08c (sr-17/exp10-b60m-inkling1p-rnpm-bayes@bb7350e5)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
