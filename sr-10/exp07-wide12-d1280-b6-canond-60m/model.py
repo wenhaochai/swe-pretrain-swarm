@@ -1398,6 +1398,20 @@ class _M:
         return out.view(B, T, -1)
 
 
+_BF16_SCORE_WEIGHT_SUFFIXES = (
+    ".q_proj.weight",
+    ".k_proj.weight",
+    ".v_proj.weight",
+    ".sink_proj.weight",
+    ".rel_linear.weight",
+    ".o_gate_proj.weight",
+    ".o_proj.weight",
+    ".gate_proj.weight",
+    ".up_proj.weight",
+    ".down_proj.weight",
+)
+
+
 def load(out_dir: str, device, num_passes=None):
     dev = torch.device(device)
     with open(os.path.join(out_dir, "config.json"), "r", encoding="utf-8") as f:
@@ -1413,9 +1427,16 @@ def load(out_dir: str, device, num_passes=None):
     with torch.device("meta"):
         model = Inkling2Mini(cfg["model"])
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=dev, weights_only=True)
+    is_cuda = (dev.type == "cuda")
     for k, v in list(sd.items()):
-        if torch.is_tensor(v) and (v.device != dev or v.dtype != torch.float32 or not v.is_contiguous()):
-            sd[k] = v.to(device=dev, dtype=torch.float32).contiguous()
+        if torch.is_tensor(v):
+            tgt_dt = (
+                torch.bfloat16
+                if (is_cuda and k.startswith("layers.") and k.endswith(_BF16_SCORE_WEIGHT_SUFFIXES))
+                else torch.float32
+            )
+            if v.device != dev or v.dtype != tgt_dt or not v.is_contiguous():
+                sd[k] = v.to(device=dev, dtype=tgt_dt).contiguous()
     model.load_state_dict(sd, strict=True, assign=True)
     model.eval()
     return _M(model, tok, dev, int(cfg["model"]["seq_len"]), num_passes=num_passes)

@@ -329,8 +329,37 @@ def _far_band_ref_bwd(do_far, q_far, k_far, v_far, out_tot_far, lse_tot_far, del
     return dq_far, dk_far, dv_far
 
 
+_FA3 = None
+
+
+def _fa3_iface():
+    global _FA3
+    if _FA3 is None:
+        _FA3 = False
+        try:
+            import os
+            os.environ.setdefault("HF_HUB_OFFLINE", "1")
+            os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+            from kernels import get_kernel
+            try:
+                mod = get_kernel("kernels-community/flash-attn3", version=1)
+            except Exception:
+                if "HF_HOME" not in os.environ:
+                    for cand in ("/root/.cache/huggingface", "/tmp/huggingface"):
+                        if os.path.isdir(cand):
+                            os.environ["HF_HOME"] = cand
+                            break
+                    mod = get_kernel("kernels-community/flash-attn3", version=1)
+                else:
+                    raise
+            _FA3 = mod.flash_attn_interface
+        except Exception:
+            _FA3 = False
+    return _FA3 or None
+
+
 class SplitBandInklingAttn(torch.autograd.Function):
-    # Hopper sm_90 verified tiles (`sr-72/d-inkling-attn@e5a7bec9`, N5(a): backward BM=32 mandatory on sm_90).
+    # Hopper sm_90 verified tiles (`sr-72/d-inkling-attn@a3f0ccec`, N5(a): backward BM=32 mandatory on sm_90).
     FWD_TILE = (64, 64, 8, 2)
     BWD_TILE = (32, 64, 8, 2)
     N_SLOTS = 64
@@ -339,18 +368,26 @@ class SplitBandInklingAttn(torch.autograd.Function):
     def _get_step_meta(doc_start, doc_end, N: int, is_sliding: bool, window: int, rel_ext: int):
         near_win = window if is_sliding else rel_ext
         pack = getattr(doc_start, "_sr48_pack", None)
-        key = (near_win, rel_ext, SplitBandInklingAttn.FWD_TILE[:2], SplitBandInklingAttn.BWD_TILE[:2])
-        if isinstance(pack, dict) and key in pack:
-            kv_lo_fwd, kv_lo_bwd, q_hi_bwd, far_pack = pack[key]
-            return kv_lo_fwd, kv_lo_bwd, q_hi_bwd, (None if is_sliding else far_pack)
-        BM_f, BN_f = SplitBandInklingAttn.FWD_TILE[:2]
-        BM_b, BN_b = SplitBandInklingAttn.BWD_TILE[:2]
-        kv_lo_fwd, _ = _block_bounds(doc_start, doc_end, N, True, near_win, BM_f, BN_f)
-        kv_lo_bwd, q_hi_bwd = _block_bounds(doc_start, doc_end, N, True, near_win, BM_b, BN_b)
-        far_pack = _build_far_pack(doc_start, doc_end, N, rel_ext)
-        if isinstance(pack, dict):
-            pack[key] = (kv_lo_fwd, kv_lo_bwd, q_hi_bwd, far_pack)
-        return kv_lo_fwd, kv_lo_bwd, q_hi_bwd, (None if is_sliding else far_pack)
+        near_key = ("near", near_win, SplitBandInklingAttn.FWD_TILE[:2], SplitBandInklingAttn.BWD_TILE[:2])
+        if isinstance(pack, dict) and near_key in pack:
+            kv_lo_fwd, kv_lo_bwd, q_hi_bwd = pack[near_key]
+        else:
+            BM_f, BN_f = SplitBandInklingAttn.FWD_TILE[:2]
+            BM_b, BN_b = SplitBandInklingAttn.BWD_TILE[:2]
+            kv_lo_fwd, _ = _block_bounds(doc_start, doc_end, N, True, near_win, BM_f, BN_f)
+            kv_lo_bwd, q_hi_bwd = _block_bounds(doc_start, doc_end, N, True, near_win, BM_b, BN_b)
+            if isinstance(pack, dict):
+                pack[near_key] = (kv_lo_fwd, kv_lo_bwd, q_hi_bwd)
+        if is_sliding:
+            return kv_lo_fwd, kv_lo_bwd, q_hi_bwd, None
+        far_key = ("far", rel_ext)
+        if isinstance(pack, dict) and far_key in pack:
+            far_pack = pack[far_key]
+        else:
+            far_pack = _build_far_pack(doc_start, doc_end, N, rel_ext)
+            if isinstance(pack, dict):
+                pack[far_key] = far_pack
+        return kv_lo_fwd, kv_lo_bwd, q_hi_bwd, far_pack
 
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
@@ -382,7 +419,7 @@ class SplitBandInklingAttn(torch.autograd.Function):
         if is_sliding or far_pack is None:
             ctx.has_far = False
             ctx.save_for_backward(q, k, v, r, P, sinks_f, out_near, lse_near, doc_start, doc_end, kv_lo_bwd, q_hi_bwd)
-            ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, 0, False)
+            ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, 0, 0)
             ctx.tile = SplitBandInklingAttn.BWD_TILE
             return out_near
 
@@ -391,11 +428,26 @@ class SplitBandInklingAttn(torch.autograd.Function):
         k_far = k.index_select(0, far_kv_idx)
         v_far = v.index_select(0, far_kv_idx)
         use_cuda_fa = q.is_cuda and (q.dtype in (torch.bfloat16, torch.float16))
+        fa_mode = 0
         if use_cuda_fa:
-            out_far, lse_fa, rng_state, unused, _ = torch.ops.aten._flash_attention_forward(
-                q_far, k_far, v_far, cu_far, cu_far, max_far, max_far, 0.0, True, False, scale=sm_scale
-            )
-            lse_far = lse_fa.transpose(0, 1)  # [N_far, H]
+            fa3 = _fa3_iface() if HD in (64, 96, 128, 192, 256) else None
+            if fa3 is not None:
+                out_far, lse_fa = fa3._flash_attn_forward(
+                    q_far, k_far, v_far, None, None, None, None, cu_far, cu_far, None, None, None, max_far, max_far,
+                    None, None, None, None, None, None, None, None, None, sm_scale,
+                    causal=True, window_size_left=-1, window_size_right=0, attention_chunk=0, softcap=0.0,
+                    num_splits=1, pack_gqa=None, sm_margin=0,
+                )[:2]
+                lse_far = lse_fa.transpose(0, 1)  # [N_far, H]
+                rng_state = torch.empty((0,), dtype=torch.uint8, device=q.device)
+                unused = torch.empty((0,), dtype=torch.uint8, device=q.device)
+                fa_mode = 2
+            else:
+                out_far, lse_fa, rng_state, unused, _ = torch.ops.aten._flash_attention_forward(
+                    q_far, k_far, v_far, cu_far, cu_far, max_far, max_far, 0.0, True, False, scale=sm_scale
+                )
+                lse_far = lse_fa.transpose(0, 1)  # [N_far, H]
+                fa_mode = 1
         else:
             out_far, lse_far = _far_band_ref_fwd(q_far, k_far, v_far, cu_far, sm_scale)
             rng_state = torch.empty((0,), dtype=torch.uint8, device=q.device)
@@ -418,14 +470,14 @@ class SplitBandInklingAttn(torch.autograd.Function):
             q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo_bwd, q_hi_bwd,
             far_q_idx, far_kv_idx, cu_far, rng_state, unused,
         )
-        ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, max_far, use_cuda_fa)
+        ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, max_far, fa_mode)
         ctx.tile = SplitBandInklingAttn.BWD_TILE
         return out
 
     @staticmethod
     def backward(ctx, dout):
         saved = ctx.saved_tensors
-        near_win, rel_ext, r_dtype, p_dtype, s_dtype, max_far, use_cuda_fa = ctx.cfg
+        near_win, rel_ext, r_dtype, p_dtype, s_dtype, max_far, fa_mode = ctx.cfg
         if ctx.has_far:
             (q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo_bwd, q_hi_bwd,
              far_q_idx, far_kv_idx, cu_far, rng_state, unused) = saved
@@ -467,7 +519,17 @@ class SplitBandInklingAttn(torch.autograd.Function):
             v_far = v.index_select(0, far_kv_idx)
             do_far = do.index_select(0, far_q_idx)
             out_tot_far = out.index_select(0, far_q_idx)
-            if use_cuda_fa:
+            if fa_mode == 2:
+                fa3 = _fa3_iface()
+                lse_tot_fa = lse.index_select(0, far_q_idx).transpose(0, 1).contiguous()
+                dq_far = torch.empty_like(q_far)
+                dk_far = torch.empty_like(k_far)
+                dv_far = torch.empty_like(v_far)
+                fa3._flash_attn_backward(
+                    do_far, q_far, k_far, v_far, out_tot_far, lse_tot_fa, cu_far, cu_far, None, None,
+                    max_far, max_far, dq_far, dk_far, dv_far, sm_scale, True, -1, 0, 0.0, False, 0,
+                )
+            elif fa_mode == 1:
                 lse_tot_fa = lse.index_select(0, far_q_idx).transpose(0, 1).contiguous()
                 dq_far, dk_far, dv_far = torch.ops.aten._flash_attention_backward(
                     do_far, q_far, k_far, v_far, out_tot_far, lse_tot_fa,
@@ -479,9 +541,9 @@ class SplitBandInklingAttn(torch.autograd.Function):
                 dq_far, dk_far, dv_far = _far_band_ref_bwd(
                     do_far, q_far, k_far, v_far, out_tot_far, lse_tot_far, delta_tot_far, cu_far, sm_scale
                 )
-            dq.index_copy_(0, far_q_idx, (dq.index_select(0, far_q_idx).float() + dq_far.float()).to(q.dtype))
-            dk.index_copy_(0, far_kv_idx, (dk.index_select(0, far_kv_idx).float() + dk_far.float()).to(k.dtype))
-            dv.index_copy_(0, far_kv_idx, (dv.index_select(0, far_kv_idx).float() + dv_far.float()).to(v.dtype))
+            dq = dq.float().index_add_(0, far_q_idx, dq_far.float()).to(q.dtype)
+            dk = dk.float().index_add_(0, far_kv_idx, dk_far.float()).to(k.dtype)
+            dv = dv.float().index_add_(0, far_kv_idx, dv_far.float()).to(v.dtype)
 
         return dq, dk, dv, dr.to(r_dtype), dP, dsinks.to(s_dtype), None, None, None, None, None
 

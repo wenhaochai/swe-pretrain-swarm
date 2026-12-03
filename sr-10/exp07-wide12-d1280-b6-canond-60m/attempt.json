@@ -3,10 +3,10 @@
   "slug": "exp07-wide12-d1280-b6-canond-60m",
   "group": "A",
   "setup": "[A][60m][literature][ablation]",
-  "submission_sha256": "328751afc447a16db0c736cd66aaf040bc6d6f739fac905de1d7ec1593d3e9a9",
+  "submission_sha256": "c05527df113f3fdf8f8ae5a318c8358b5598b4531c812a77133db9304137f883",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "status": "running_job1",
+  "status": "queued_job0_post_reboot",
   "budget_seconds": 3600,
   "parent": "sr-10/exp04-groupA-inkling2mini-trunk-60m@89b319db",
   "sources": [
@@ -15,8 +15,9 @@
     "sr-56/d-inkling-1pass-kernels@9525a24f",
     "sr-54/d-inkling-static-sconv@dc8ba02",
     "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-63/exp09@c577e13d",
     "/opt/start/refs/NextTransformer",
     "/opt/start/digests/KERNELS.md"
   ],
-  "notes": "[A][60m][literature][ablation] Unlooped Wide-12L x D=1280 Inkling 2 Mini (layers=12, loop_num_passes=1, hidden=1280, inter=3840, heads=20, kv_heads=5 [4:1 GQA -> 5 algebraic NorMuonH buckets], head_dim=64, d_rel=16, rel_extent=1024, sconv=4, 335.8M total / 251.9M non-emb params, checkpoint_loop=0) + 2-seed unseen-repo /data/train validated 5:1-Macro-Aligned BlockAttnRes (block=6: -0.07189 BPB [2/2 seeds] vs block=3) + NextTransformer Pre-SwiGLU Canon-D (<eos>-isolated zero-init 4-tap unit_sconv on [gate; up] w/ lr_scale=3.0: -0.01932 BPB [2/2 seeds] on top of block=6, -0.09121 BPB cumulative vs block=3; 12L 48st beats equal-wall 18L 32st by -0.32508 BPB [2/2 seeds]) + Smear (#07fe188) + #33e57c7 scale-consistent embed/head init + SM90 kernels (inkling_split_band_attn, inkling_attnres_v2 direct calls, inkling_static_sconv + unit_sconv, inkling_dyn_sconv, 5-way sliding QKV/sink/rel & [wg;wu] GEMM packing, pure-BF16 SMEM FusedDenseBF16CE) + full GAU++ recipe (CopyTikTok V=32768 + SystemBodyMacro, DualSurface, RowEq-AdamH, BurstClamp-Affine, 2-tier Trajectory-DSIR /data/train/extra, HomoConj-CE + TF-MTP-{2,3}, 3-stage critical-batch native-32K schedule + EDM2 Power-EMA + swa_wide + OOS 1/tau* folding). Pure-static causal LM (causal_max_diff=0.0, stateless_max_diff=0.0, test_time_adaptation=false, 0 /data/dev reads)."
+  "notes": "[A][60m][literature][ablation] Unlooped Wide-12L x D=1280 Inkling 2 Mini (layers=12, loop_num_passes=1, hidden=1280, inter=3840, heads=20, kv_heads=5 [4:1 GQA -> 5 algebraic NorMuonH buckets], head_dim=64, d_rel=16, rel_extent=1024, sconv=4, 335.8M total / 251.9M non-emb params, checkpoint_loop=0) + 2-seed unseen-repo /data/train validated 5:1-Macro-Aligned BlockAttnRes (block=6: -0.07189 BPB [2/2 seeds] vs block=3) + NextTransformer Pre-SwiGLU Canon-D (<eos>-isolated zero-init 4-tap unit_sconv on [gate; up] w/ lr_scale=3.0: -0.01932 BPB [2/2 seeds] on top of block=6, -0.09121 BPB cumulative vs block=3; 12L 48st beats equal-wall 18L 32st by -0.32508 BPB [2/2 seeds]) + Smear (#07fe188) + #33e57c7 scale-consistent embed/head init + SM90 kernels (inkling_split_band_attn, inkling_attnres_v2 direct calls, inkling_static_sconv + unit_sconv, inkling_dyn_sconv, 5-way sliding QKV/sink/rel & [wg;wu] GEMM packing, pure-BF16 SMEM FusedDenseBF16CE) + full GAU++ recipe (CopyTikTok V=32768 + SystemBodyMacro, DualSurface, RowEq-AdamH, BurstClamp-Affine, 2-tier Trajectory-DSIR /data/train/extra, HomoConj-CE + TF-MTP-{2,3}, 3-stage critical-batch native-32K schedule + EDM2 Power-EMA + swa_wide + OOS 1/tau* folding). Pure-static causal LM (causal_max_diff=0.0, stateless_max_diff=0.0, test_time_adaptation=false, 0 /data/dev reads). Post-reboot resubmission (sr-10 job 0, replacing cancelled nanotb/352): fortified retok rank-0 broadcast fallback (23:25 UTC guard), unregistered spec_from_file_location load verified (20:55 UTC guard), Stage-3-only split_block checkpointing (keeps S1/S2 uncheckpointed + S3 2x batch), lazy per-step far_pack + Hopper FA3 varlen far-field, and CUDA BF16 trunk Linear pre-cast in model.load (excluding FP32 rel_proj & k/v_sconv_proj)."
 }
