@@ -1,17 +1,16 @@
-"""Unlooped Inkling 2 Mini (18L x 1024D, 1-pass, DCT-II Fourier-FA3, BoundFull[3,9,15], FullHistory-AR, DualSurface).
+"""Unlooped Inkling 2 Mini (18L x 1024D, 1-pass, DCT-II Fourier-FA3, BoundFull[3,9,15], Smear+MSAR12, DualSurface).
 
 Group B (`sr-18/exp08`):
   - Unlooped 1-pass (`loop_num_passes=1`) Inkling 2 Mini (`L=18, D=1024, I=3072, H=16, KV=4, hd=64`):
       * All-18-layer Orthonormal DCT-II Split-Band FlashAttention-3 (`inkling_attn_fourier`, `near=64, freqs=32`),
         sharing `doc_start._split_band_pack` across all 18 layers (`projected_rel_proj` on CPU fallback).
       * Boundary-aligned 5:1 `sliding-1024 : full-32K` (`swa_period=6, full_attn_offset=3` -> `Full@[L3, L9, L15]`)
-        aligned with `n_layers_per_attn_res_block=3` (`6` summary boundaries -> `KP=8` throughout).
-      * Full-History `BlockAttnRes` (`ar_reset_boundary=False`: preserves unnormed residual stream across block
-        boundaries while appending normed boundary summaries to `normed_blocks`).
+        aligned with `n_layers_per_attn_res_block=3` (`6` summary boundaries -> `KP=8` throughout) and boundary-reset
+        `BlockAttnRes` (`ar_reset_boundary=True`, 3-query fused `inkling_attnres`).
       * `SublayerScale(2.0, 0.5)` (`post_attn_scale=2.0, post_mlp_scale=0.5`) and `DenseVE-b3` (`x0` value residual +
         zero-init `tanh` gate at `[L0, L3, L6, L9, L12, L15]`).
-      * Configurable `<eos>`-isolated `SmearGate` (`use_smear`) and `KP=8`-preserving In-Slot Boundary `MSAR-12`
-        (`use_msar`) for controlled multi-seed ablation.
+      * `<eos>`-isolated `SmearGate` (`use_smear=True`) and `KP=8`-preserving In-Slot Boundary `MSAR-12`
+        (`use_msar=True, msar_lags=(1, 4, 12)`).
   - Compile-away 4-channel subword `DualSurface` (`InSurface` + `SurfHead`) + `RowEq-AdamH(0.15)` folded in-place
     before `torch.save` for `0.000 s` scoring overhead and `0.0` bitwise logit diff.
   - Sqrt-Repo-Balanced `<tool_args>` `lse=0` Readout Prior (`head_bias`) + post-tournament `1/tau*` & 6-step exact
@@ -103,12 +102,12 @@ CONFIG = dict(
     mlp_scale_init=0.5,
     dense_ve_mode="b3",
     n_layers_per_attn_res_block=3,
-    ar_reset_boundary=False,
+    ar_reset_boundary=True,
     pack_proj=False,
-    use_smear=False,
+    use_smear=True,
     smear_max=0.20,
     smear_bias_init=-2.0,
-    use_msar=False,
+    use_msar=True,
     msar_lags=(1, 4, 12),
     use_id_inv_tau=False,
     id_inv_tau_mode="post_logit",

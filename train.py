@@ -1,16 +1,16 @@
 """Group B (`sr-18/exp08`): Data-Efficient 1-Pass Inkling 2 Mini (`18L x 1024D`, `[B][2.4h]`) Trainer.
 
 Pure-static causal language model (`"test_time_adaptation": false`) trained strictly from scratch on `/data/train`
-(including `/data/train/extra` when present, zero `/data/dev` access, zero copy/pointer/TTA modules):
-  - 1-pass Inkling 2 Mini (`18L x 1024D`, `I=3072`, `H8/KV2`, `hd=128`, `loop_num_passes=1`, `canon_q=True`,
-    `indep_head=True`, `SublayerScale(2.0, 0.5)`, `DenseVE-b3` at `[L0, L3, L6, L9, L12, L15]`,
+(including `/data/train/extra` when present, strictly train-split-only):
+  - 1-pass Inkling 2 Mini (`18L x 1024D`, `I=3072`, `H16/KV4`, `hd=64`, `loop_num_passes=1`, `canon_q=False`,
+    `indep_head=False`, `SublayerScale(2.0, 0.5)`, `DenseVE-b3` at `[L0, L3, L6, L9, L12, L15]`,
     `swa_period=6, full_attn_offset=3` -> `Full@[L3, L9, L15]`, all-`18L` Orthonormal DCT-II Split-Band FA3
-    `fourier_rel_near=64, fourier_rel_freqs=32`, `n_layers_per_attn_res_block=3`, `ar_reset_boundary=False`
-    Full-History BlockAttnRes, packed QKV/Q+sink+rel/`_GateUp`, SMEM `FusedDenseBF16CE`)
+    `fourier_rel_near=64, fourier_rel_freqs=32`, `n_layers_per_attn_res_block=3`, `ar_reset_boundary=True`,
+    `<eos>`-isolated `SmearGate`, `KP=8` In-Slot Boundary `MSAR-12`, SMEM `FusedDenseBF16CE`)
   - Compile-away 4-channel subword `DualSurface` + `RowEq(0.15)` (folded into `embed` & `lm_head` before save)
   - `SystemBodyMacro` BPE (`V=32,768`, `sys_macro_strip_bpe=0`) + Sqrt-Repo-Balanced `<tool_args>` `lse=0` Readout Prior
   - `UST-13` zero-hardcoding `<think>`-resolved `extra/` discovery + `mask_unmapped_and_loop_cats(loop_k=3)` +
-    primary-epoch (`>= 0.85`) gate + `PropExact` `<tool_args>`-proportional window sampling
+    primary-epoch (`>= 0.85`) gate + `PropExact(alpha=0.10)` `<tool_args>`-proportional window sampling
   - `--wsd_decay 0.22` (`78%` peak-LR plateau) + re-origined `Power-EMA` (`pema_start=0.78`) + SWA tournament +
     post-tournament `1/tau*` & 6-step exact convex-Newton `post_logit` `id_inv_tau[ids[t]]` calibration.
 """
@@ -166,7 +166,7 @@ def parse():
     ap.add_argument("--lr_mult", type=float, default=1.00)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    # Unlooped 1-Pass Inkling 2 Mini (`18L x 1024D`, `I=3072`, `H16/KV4 x 64`, DCT-II Split-Band FA3, Full-History AttnRes)
+    # Unlooped 1-Pass Inkling 2 Mini (`18L x 1024D`, `I=3072`, `H16/KV4 x 64`, DCT-II Split-Band FA3, Smear + Boundary MSAR-12)
     ap.add_argument("--layers", type=int, default=18)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--mlp_dim", type=int, default=3072)
@@ -181,16 +181,16 @@ def parse():
     ap.add_argument("--fourier_rel_near", type=int, default=64)
     ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--sconv_kernel", type=int, default=4)
-    ap.add_argument("--canon_q", type=int, default=1)
+    ap.add_argument("--canon_q", type=int, default=0)
     ap.add_argument("--indep_head", type=int, default=0)
     ap.add_argument("--sublayer_scale", type=int, default=1)
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
     ap.add_argument("--dense_ve_mode", type=str, default="b3")
     ap.add_argument("--pack_proj", type=int, default=0)
-    ap.add_argument("--ar_reset_boundary", type=int, default=0)
-    ap.add_argument("--use_smear", type=int, default=0)
-    ap.add_argument("--use_msar", type=int, default=0)
+    ap.add_argument("--ar_reset_boundary", type=int, default=1)
+    ap.add_argument("--use_smear", type=int, default=1)
+    ap.add_argument("--use_msar", type=int, default=1)
     ap.add_argument("--dual_surface", type=int, default=1)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--tau_calibrate", type=int, default=1)

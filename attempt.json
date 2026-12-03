@@ -1,24 +1,18 @@
 {
+  "submission_sha256": "83bf82eddb9f6a78bdb8b58e84cb16315c67751e6558e8c191cb21a42f468cbb",
   "agent": "sr-18",
   "group": "B",
-  "setup": "60m",
+  "setup": "2.4h",
   "seed": 0,
   "status": "staged_ready",
-  "literature_issue": "#f5beba1",
+  "literature_issue": "#b67b12c",
   "test_time_adaptation": false,
+  "closest": "sr-32/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
   "parent_commits": [
-    "sr-18/exp06-b60m-inkling2-unloop12w1280-mposc-extra9",
-    "sr-16/exp08-a60m-inkling2-1p-veb3-dualsurf@759889d2",
-    "sr-03/exp06-a60m-inkling2-loop-dualsurf@d2ac95d6",
-    "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
-    "sr-72/d-inkling-attn@a97ef453"
+    "sr-18/exp07-b60m-inkling2-unloop18-dualsurf-ve-hyb@f29f2c26a",
+    "sr-32/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26"
   ],
-  "hypothesis": "[B][60m] Pure-static unlooped 1-pass 18L x 1024D Inkling 2 Mini (H=16, KV=4, hd=64, inter=3072, block=6, full_attn={5,11,17}, cap=0 linear readout, stage3_double_batch=0 targeting ~4,680 optimizer steps in target_train_wall=3495s with fixed 3-stage s3_ga=1 cooldown activation) combining our 2-seed repo-disjoint validated Group B + lexical/readout stack (#f5beba1, #d0855d5): (1) encode-only system-prompt macros with --sys_macro_strip_bpe 0 (-0.03649 <tool_args> BPB, 2/2 seeds vs strip_sys_bpe=1); (2) super-additive DenseVE-b3 + DualSurface + ShardedInklingMuonH(head_row_eq=0.15, emb_wd=0.04) folded at zero scoring cost (-0.02821 <tool_args> BPB, 2/2 seeds); (3) Sqrt-Repo-Balanced <tool_args> lse=0 readout prior (scale=0.25) + post-tournament 1/tau* readout calibration (-0.00318 <tool_args> BPB, 2/2 seeds); and (4) UST-13 extra/ streaming (0.22 -> 0.0 over [0.0, 0.65]) + MP-OSC (res0_rel 0.24 -> 0.05 in Stage 3) + post-extra re-origined 4-way Power-EMA/Sphere-SWA tournament (0.68 -> 1.0).",
-  "literature": [
-    "Xie et al., 2023 — Data Selection for Language Models via Importance Resampling (DSIR), NeurIPS 2023 (arXiv:2302.03169)",
-    "Menon et al., 2021 — Long-Tail Learning via Logit Adjustment, ICLR 2021 (arXiv:2007.07314)",
-    "Guo et al., 2017 — On Calibration of Modern Neural Networks, ICML 2017 (arXiv:1706.04599)",
-    "Karras et al., 2024 — Analyzing and Improving the Training Dynamics of Diffusion Models (Power-EMA), CVPR 2024 (arXiv:2312.02696)"
-  ],
-  "notes": "100% pure-static causal LM (budget.json={\"test_time_adaptation\": false}, <= 64 MiB, strictly train-split-only). Falsified switches (--indep_head 1: +0.02648, --sublayer_scale 1 at off=5: +0.00516) disabled. Verified via 8-rank Gloo DDP smoke test (ALL_RCS=[0]*8, DualSurface fold_max_abs_diff=0.0) and official python3 -m nanotb.score --stateless --gpus 0 (roundtrip_check=True, offsets_check=True, causal_max_diff=0.0, stateless_max_diff=0.0)."
+  "hypothesis": "[B][2.4h] Pure-static unlooped 1-pass 18L x 1024D Inkling 2 Mini (H=16, KV=4, hd=64, I=3072, DCT-FA3 near=64 freqs=32 hd_qk=128, BoundFull[3,9,15], n_layers_per_attn_res_block=3, ar_reset_boundary=True, SublayerScale(2.0, 0.5), DenseVE-b3, <eos>-isolated SmearGate, KP=8 In-Slot Boundary MSAR-12 lags=(1,4,12), M.uncompiled_blocks() zero-recompile guard) trained for target_train_wall=8460.0s (<=9000s fast lane, wsd_decay=0.22) with our 9-arm x 2-seed repo-disjoint validated Group B stack (#b67b12c): PropExact(alpha=0.10) Golden-Ratio <tool_args>-proportional window sampling (-0.33690 BPB, 2/2 seeds), MP-OSC + UST-13 extra/ ramp (0.45 -> 0.0 by t_frac=0.76 prior to [0.78, 1.00] WSD cooldown + SWA/PEMA), folded 4-Ch DualSurface + RowEq-AdamH(0.15), Sqrt-Repo-Balanced <tool_args> lse=0 prior (scale=0.25), post-tournament 1/tau*, and 6-step exact convex-Newton post_logit id_inv_tau (-0.06403 additional OOS BPB, 2/2 seeds; unified A8 = 1.99358 vs A0 = 2.50215, -0.50857 BPB).",
+  "notes": "Builds-on: sr-18/exp07-b60m-inkling2-unloop18-dualsurf-ve-hyb@f29f2c26a (#f5beba1), sr-32/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26 (nanotb/399, 0.14028), sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26 (nanotb/401, 0.14563). Falsified switches disabled: ar_reset_boundary=0 (+0.01637 pre-tau / +0.00920 post-cal worse across 2/2 seeds, matching nanotb/423 regression), canon_q=1 (+0.00023 null), indep_head=1 (+0.02648), pack_proj=1, sys_macro_strip_bpe=1 (+0.03649). Passed all 6 pre-submission verification gates (Gate 4A, Gate 0, Gate 1a/1b official nanotb.score --stateless --gpus 0 with causal_max_diff=0.0 and stateless_max_diff=0.0, Gate 2 timed loop steps>=1, Gate 3 8-rank Gloo DDP fold_max_abs_diff=0.0)."
 }
