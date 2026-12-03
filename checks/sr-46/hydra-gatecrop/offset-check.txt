@@ -1,0 +1,13 @@
+{
+  "crop_nonzero_char_start": 32,
+  "crop_reparse_different_repos": 6,
+  "crop_reparse_different_targets": 319,
+  "crop_right_clipped": 31,
+  "different_native_offsets": 0,
+  "nonzero_token_start": 0,
+  "offset_rows": 260461,
+  "partial_token_window": 0,
+  "qualified": 32,
+  "verified_literal_bytes": 7819,
+  "verified_shifted_arg_targets": 3095
+}
