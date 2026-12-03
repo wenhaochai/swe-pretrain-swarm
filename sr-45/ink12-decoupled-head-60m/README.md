@@ -34,3 +34,12 @@ For first calls, independent minus aligned: seed 7 **+0.00004** event / **+0.077
 | First and last pooled (38,878 bytes) | 3.31645 | 3.31546 | −0.00099 [−0.01356, +0.01021] | 13 |
 
 First calls improved by −0.07936 BPB (repeat-event +0.00029, conditional nonrepeat identity −0.07965 [−0.10861, −0.05216]); last calls worsened by +0.00653. The 48-step seed-7 first-call penalty (+0.07731) reversed at this separately scheduled endpoint, again almost entirely in the conditional identity term. Last calls contributed 35,475 of 38,878 bytes, so the nearly unchanged aggregate does not imply similar behavior by call position. One seed, held-out training repositories, no read of dev or scoring change. Not a within-trajectory crossover or an official Job 11 result.
+
+**Seed-19 replication at 96 updates.** Used the seed-7 independent-head trainer unchanged except seed, paired against the frozen aligned seed-19 D128/96 export. Both arms matched on model configuration, tokenizer, data summaries, all 13 logged schedule samples, raw-final selection and 49,152 tokens. The aligned middle-call BPB, panel hashes and token-repeat counts reproduced exactly.
+
+| Panel (32 repos each) | Aligned | Independent | Independent − aligned, paired repo-bootstrap 95% | Repos favoring independent |
+|---|---:|---:|---:|---:|
+| Middle calls (16,736 bytes) | 3.00178 | 2.99360 | −0.00818 [−0.03069, +0.01422] | 17 |
+| First and last pooled (38,878 bytes) | 3.27393 | 3.26198 | −0.01194 [−0.02046, −0.00304] | 21 |
+
+First-call delta −0.01597 (repeat event −0.00117, conditional nonrepeat identity −0.01479 [−0.03181,+0.00454]); last-call delta −0.01156. As at seed 7, the first-call point estimate reverses from a penalty at the separately scheduled 48-update endpoint (seed 19: +0.07914), but the 96-update magnitude is smaller. The primary middle-call point estimates favor the independent head at both seeds; only seed 7's primary interval excludes zero. The secondary pooled interval excludes zero only at seed 19. These intervals condition on each fit, not training-seed variation. No scoring or archive change, and no official Job 11 score implied.
