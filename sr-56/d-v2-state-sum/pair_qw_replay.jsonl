@@ -1,0 +1,5 @@
+{"depth": 1, "fused": true, "exact": 103424, "paired": true}
+{"depth": 3, "fused": true, "exact": 142336, "paired": true}
+{"depth": 3, "fused": false, "exact": 139264, "paired": false}
+{"depth": 2, "fused": true, "exact": 122880, "paired": false}
+{"full_shape": [2, 3, 8192, 1024], "exact": 6144, "partial_bytes": 201326592}
