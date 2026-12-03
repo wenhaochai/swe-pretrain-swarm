@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import traceback
+import zlib
 
 import numpy as np
 import pyarrow as pa
@@ -16,6 +17,41 @@ import torch
 import torch.distributed as dist
 
 _WS_REPO_RE = re.compile(r"/workspace/([A-Za-z0-9_.\-]+)")
+_USER_HDR = "<|start_header_id|>user<|end_header_id|>"
+_EOT_TAG = "<|eot_id|>"
+_TC_SPAN_RE = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
+
+
+def extract_first_user_prompt_crc32(txt: str) -> int:
+    """Compute a whitespace-normalized CRC32 of the first user turn (for dynamic train-vs-extra prompt dedup)."""
+    p0 = txt.find(_USER_HDR)
+    if p0 < 0:
+        return 0
+    s = p0 + len(_USER_HDR)
+    p1 = txt.find(_EOT_TAG, s)
+    seg = txt[s:p1] if p1 > s else txt[s:s + 2048]
+    norm = " ".join(seg[:1024].split())
+    if len(norm) < 40:
+        return 0
+    return zlib.crc32(norm.encode("utf-8", errors="ignore")) & 0xFFFFFFFF
+
+
+def has_consecutive_tc_loop(txt: str, min_repeat: int = 3) -> bool:
+    """Return True if a trajectory emits `min_repeat` consecutive identical `<tool_call>` payloads."""
+    if min_repeat < 2 or txt.count("<tool_call>") < min_repeat:
+        return False
+    prev = None
+    run = 0
+    for m in _TC_SPAN_RE.finditer(txt):
+        cur = m.group(1).strip()
+        if cur == prev:
+            run += 1
+            if run >= min_repeat:
+                return True
+        else:
+            prev = cur
+            run = 1
+    return False
 
 
 def extract_repo_key_from_text(txt: str) -> str:
@@ -360,6 +396,8 @@ class AsyncExtraCorpusBuilder:
         mask_empty_args: bool = True,
         smoke_mode: bool = False,
         sub_modes: dict = None,
+        train_prompt_hashes: set = None,
+        drop_tc_loops: bool = True,
     ):
         self.extra_dir = extra_dir
         self.subsets = [s.strip() for s in subsets if s and s.strip()]
@@ -381,6 +419,8 @@ class AsyncExtraCorpusBuilder:
         self.mask_empty_args = bool(mask_empty_args)
         self.smoke_mode = bool(smoke_mode)
         self.sub_modes = dict(sub_modes or {})
+        self.train_prompt_hashes = set(train_prompt_hashes or ())
+        self.drop_tc_loops = bool(drop_tc_loops)
 
         if not self.subsets:
             self.sub = None
@@ -444,8 +484,12 @@ class AsyncExtraCorpusBuilder:
         n_seen = 0
         n_r2_pass = 0
         n_kept = 0
+        n_prompt_dup = 0
+        n_tc_loop = 0
         bos_id = int(self.ctok.bos_id)
         eos_id = int(self.ctok.eos_id)
+        train_prompt_hashes = self.train_prompt_hashes
+        drop_tc_loops = self.drop_tc_loops
         mcfg = self.sub_modes.get(sub)
         if mcfg is None:
             probed = _probe_extra_subset(self.gz_path)
@@ -491,6 +535,8 @@ class AsyncExtraCorpusBuilder:
                 "n_r1": n_r1,
                 "n_toks": int(cur_off),
                 "n_seen": int(n_seen),
+                "n_prompt_dup": int(n_prompt_dup),
+                "n_tc_loop": int(n_tc_loop),
                 "done": bool(done),
                 "wall_s": round(time.perf_counter() - t0, 1),
             }
@@ -598,6 +644,14 @@ class AsyncExtraCorpusBuilder:
                                     doc_tier = 2
                             txt = obj.get("text", "")
                             if not txt or len(txt) < 256:
+                                continue
+                            if train_prompt_hashes:
+                                h_u = extract_first_user_prompt_crc32(txt)
+                                if h_u and h_u in train_prompt_hashes:
+                                    n_prompt_dup += 1
+                                    continue
+                            if drop_tc_loops and has_consecutive_tc_loop(txt, min_repeat=3):
+                                n_tc_loop += 1
                                 continue
                             if txt.startswith("<|begin_of_text|>"):
                                 txt = txt[len("<|begin_of_text|>"):]

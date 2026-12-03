@@ -787,6 +787,7 @@ class Inkling2Mini(nn.Module):
             self.hydra_emb4 = nn.Parameter(torch.empty(primes[2], hdim))
             self.hydra_proj = nn.Linear(3 * hdim, D, bias=False)
             self.hydra_gate_out = nn.Parameter(torch.full((D,), float(self.c.get("hydra_gate_init", 0.25))))
+            self.register_buffer("hydra_id_map", torch.arange(self.c["vocab"], dtype=torch.int32))
         else:
             self._hydra_primes = ()
             self._hydra_dim = 0
@@ -795,6 +796,7 @@ class Inkling2Mini(nn.Module):
             self.register_parameter("hydra_emb4", None)
             self.hydra_proj = None
             self.register_parameter("hydra_gate_out", None)
+            self.hydra_id_map = None
         self.lm_head = nn.Linear(D, self.c["vocab"], bias=False)
         self.register_buffer("surface_rows", None, persistent=False)
         self.register_buffer("head_surface_rows", None, persistent=False)
@@ -804,6 +806,10 @@ class Inkling2Mini(nn.Module):
             self.head_bias = None
         if init_weights:
             self.reset_parameters(int(self.c.get("init_seed", 1337)))
+
+    def set_hydra_id_map(self, id_map: torch.Tensor):
+        if self.use_hydra_out and self.hydra_id_map is not None:
+            self.hydra_id_map.copy_(id_map.to(device=self.hydra_id_map.device, dtype=torch.int32))
 
     def enable_head_bias(self):
         if self.head_bias is None:
@@ -949,6 +955,8 @@ class Inkling2Mini(nn.Module):
     ) -> torch.Tensor:
         N = ids.numel()
         t0 = ids.to(torch.int64)
+        if self.hydra_id_map is not None:
+            t0 = self.hydra_id_map.index_select(0, t0).to(torch.int64)
         if N > 1:
             m1 = F.pad(same1.squeeze(-1), (1, 0), value=0.0)
             t1 = F.pad(t0[:-1], (1, 0), value=0)

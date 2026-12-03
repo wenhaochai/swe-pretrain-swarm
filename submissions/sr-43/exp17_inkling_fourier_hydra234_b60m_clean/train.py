@@ -114,6 +114,7 @@ def parse():
     ap.add_argument("--use_hydra_out", type=int, default=1)
     ap.add_argument("--hydra_dim", type=int, default=64)
     ap.add_argument("--hydra_gate_init", type=float, default=0.25)
+    ap.add_argument("--hydra_canon_ids", type=int, default=1)
     ap.add_argument("--lexmix_mode", type=str, default="boundary8")
     ap.add_argument("--lexmix_gate_dim", type=int, default=32)
     ap.add_argument("--lexmix_gate_bias", type=float, default=-1.5)
@@ -228,11 +229,14 @@ def parse():
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--use_head_bias", type=int, default=1)
     ap.add_argument("--head_bias_mass", type=float, default=8.0)
+    ap.add_argument("--head_bias_repo_balance", type=int, default=1)
     ap.add_argument("--lr_sched", type=str, default="wsd", choices=["wsd", "air"])
     ap.add_argument("--air_alpha", type=float, default=0.125)
     ap.add_argument("--adamc", type=int, default=1)
     ap.add_argument("--extra_excl_nonsub10", type=int, default=0)
     ap.add_argument("--extra_mask_empty_args", type=int, default=1)
+    ap.add_argument("--extra_prompt_dedup", type=int, default=1)
+    ap.add_argument("--extra_drop_tc_loops", type=int, default=1)
     ap.add_argument("--temp_cal", type=int, default=1)
     ap.add_argument("--swa_k", type=int, default=64)
     ap.add_argument("--swa_start", type=float, default=0.84)
@@ -893,6 +897,8 @@ def retokenize_corpus_parallel(
     my_docs = doc_indices[bounds[rank]:bounds[rank + 1]]
     shard_path = os.path.join(tmp_dir, f"shard_{rank}.u16")
     my_lens = []
+    my_prompt_hashes = set()
+    collect_prompt_hashes = bool(getattr(args, "extra_prompt_dedup", 1))
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
     bs_enc = 64
 
@@ -905,6 +911,10 @@ def retokenize_corpus_parallel(
                 s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
                 texts.append(s)
                 flags.append((hb, he))
+                if collect_prompt_hashes:
+                    h_u = ES.extract_first_user_prompt_crc32(s)
+                    if h_u:
+                        my_prompt_hashes.add(h_u)
             enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
             parts = []
             for ids, (hb, he) in zip(enc_list, flags):
@@ -927,8 +937,18 @@ def retokenize_corpus_parallel(
     if use_ddp:
         all_lens = [None] * world
         dist.all_gather_object(all_lens, my_lens)
+        if collect_prompt_hashes:
+            all_ph = [None] * world
+            dist.all_gather_object(all_ph, list(my_prompt_hashes))
+            train_prompt_hashes = set()
+            for ph_part in all_ph:
+                if ph_part:
+                    train_prompt_hashes.update(ph_part)
+        else:
+            train_prompt_hashes = set()
     else:
         all_lens = [my_lens]
+        train_prompt_hashes = my_prompt_hashes if collect_prompt_hashes else set()
 
     shard_toks = [int(sum(ls)) for ls in all_lens]
     total_toks = sum(shard_toks)
@@ -979,7 +999,8 @@ def retokenize_corpus_parallel(
         "cal_mb_s_per_rank": round(cal_mb_s, 2),
         "threads_per_rank": int(threads_per_rank),
         "tmp_dir": tmp_dir,
-    }
+        "n_prompt_hashes": int(len(train_prompt_hashes)),
+    }, train_prompt_hashes
 
 
 # --------- exact 9-category escape-aware prequential + hindsight copy-source tagger (`merged_cats.u8`)
@@ -2625,7 +2646,7 @@ def _run_main():
         t_tok_fit = time.perf_counter() - t_tok0
 
         # 3. Multi-rank parallel corpus re-tokenization + 9-category transducer-canonicalized pre-tagging
-        toks, offs, doc_indices, retok_tmp_dir, retok_stats = retokenize_corpus_parallel(
+        toks, offs, doc_indices, retok_tmp_dir, retok_stats, train_prompt_hashes = retokenize_corpus_parallel(
             src_toks, src_offs, src_dec, ctok, args, rank, world, use_ddp
         )
         tagger = ToolArgsTokenTagger(ctok)
@@ -2865,6 +2886,8 @@ def _run_main():
                     mask_empty_args=bool(args.extra_mask_empty_args),
                     smoke_mode=smoke_mode,
                     sub_modes=ex_sub_modes,
+                    train_prompt_hashes=(train_prompt_hashes if bool(args.extra_prompt_dedup) else None),
+                    drop_tc_loops=bool(args.extra_drop_tc_loops),
                 )
                 if rank == 0:
                     print(
@@ -3429,9 +3452,12 @@ def _run_main():
                     model.head_surface_rows = s_rows
                     lexical.zero_non_owner_(model.lm_head.weight, s_rows)
                     surf_rows_head = s_rows
+                if bool(args.use_hydra_out) and bool(args.hydra_canon_ids) and hasattr(model, "set_hydra_id_map"):
+                    model.set_hydra_id_map(s_rows[:, 0])
                 if rank == 0:
                     print(
                         f"[lexical m{m_idx}] DualSurface(in={bool(args.surface_emb)},head={bool(args.use_surf_head)},"
+                        f"hydra_canon={bool(args.use_hydra_out and args.hydra_canon_ids)},"
                         f"row_eq={args.head_row_eq}) cardinalities="
                         f"{[int(torch.unique(s_rows[:, j]).numel()) for j in range(3)]}",
                         flush=True,
@@ -3443,8 +3469,28 @@ def _run_main():
                     model.enable_head_bias()
                 elif getattr(model, "head_bias", None) is None:
                     model.register_buffer("head_bias", torch.zeros(ctok.vocab_size, dtype=torch.float32, device=device))
-                local_hb = np.zeros(ctok.vocab_size, dtype=np.int64)
+                use_hb_rbal = bool(args.head_bias_repo_balance) and (repo_ids is not None) and (len(repo_ids) == len(offs))
+                repo_hb_w = None
+                if use_hb_rbal:
+                    n_hb_repos = int(np.max(repo_ids)) + 1 if len(repo_ids) > 0 else 1
+                    local_r_args = np.zeros(n_hb_repos, dtype=np.int64)
+                    for di in train_doc_ids[rank::world]:
+                        slo, shi = int(offs[di, 0]), int(offs[di, 1])
+                        if shi - slo < 2:
+                            continue
+                        tgt_hb = np.asarray(toks[slo + 1 : shi], dtype=np.int64)
+                        c_hb = np.asarray(cats_mmap[slo + 1 : shi], dtype=np.uint8)
+                        n_m = int(np.count_nonzero(((c_hb == 6) | (c_hb == 7)) & (tgt_hb != ctok.eos_id) & (tgt_hb < ctok.vocab_size)))
+                        if n_m > 0:
+                            local_r_args[int(repo_ids[di])] += n_m
+                    r_args_t = torch.from_numpy(local_r_args).to(device=device, dtype=torch.float64)
+                    if use_ddp and world > 1:
+                        dist.all_reduce(r_args_t, op=dist.ReduceOp.SUM)
+                    r_args_np = r_args_t.cpu().numpy()
+                    repo_hb_w = 1.0 / np.sqrt(np.maximum(1.0, r_args_np))
+                local_hb = np.zeros(ctok.vocab_size, dtype=np.float64)
                 n_hb_docs = 0
+                n_hb_raw_toks = 0
                 for di in train_doc_ids[rank::world]:
                     slo, shi = int(offs[di, 0]), int(offs[di, 1])
                     if shi - slo < 2:
@@ -3453,10 +3499,15 @@ def _run_main():
                     c_hb = np.asarray(cats_mmap[slo + 1 : shi], dtype=np.uint8)
                     m_hb = ((c_hb == 6) | (c_hb == 7)) & (tgt_hb != ctok.eos_id) & (tgt_hb < ctok.vocab_size)
                     if np.any(m_hb):
-                        local_hb += np.bincount(tgt_hb[m_hb], minlength=ctok.vocab_size)
+                        bc = np.bincount(tgt_hb[m_hb], minlength=ctok.vocab_size)
+                        n_hb_raw_toks += int(bc.sum())
+                        if repo_hb_w is not None:
+                            local_hb += bc.astype(np.float64) * float(repo_hb_w[int(repo_ids[di])])
+                        else:
+                            local_hb += bc.astype(np.float64)
                     n_hb_docs += 1
                 cnt_hb = torch.from_numpy(local_hb).to(device=device, dtype=torch.float64)
-                doc_hb = torch.tensor([float(n_hb_docs)], device=device, dtype=torch.float64)
+                doc_hb = torch.tensor([float(n_hb_docs), float(n_hb_raw_toks)], device=device, dtype=torch.float64)
                 if use_ddp and world > 1:
                     dist.all_reduce(cnt_hb, op=dist.ReduceOp.SUM)
                     dist.all_reduce(doc_hb, op=dist.ReduceOp.SUM)
@@ -3473,9 +3524,10 @@ def _run_main():
                     model.head_bias.fill_(-math.log(max(1.0, V_hb)))
                 head_bias_info = {
                     "enabled": True,
+                    "repo_balance": bool(use_hb_rbal),
                     "mass": float(mass_hb),
-                    "n_docs": int(round(float(doc_hb.item()))),
-                    "n_arg_toks": int(round(tot_hb)),
+                    "n_docs": int(round(float(doc_hb[0].item()))),
+                    "n_arg_toks": int(round(float(doc_hb[1].item()))),
                     "lse": round(float(torch.logsumexp(model.head_bias.float(), dim=0).item()), 6),
                     "min": round(float(model.head_bias.min().item()), 4),
                     "max": round(float(model.head_bias.max().item()), 4),
