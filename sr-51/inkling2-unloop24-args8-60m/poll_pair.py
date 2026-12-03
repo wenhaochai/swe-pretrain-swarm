@@ -20,9 +20,9 @@ def poll():
         rec=json.loads(data['stdout']);assert rec['kind']=='call' and type(rec['job']) is int
         s=status(rec['job']);print(json.dumps(s),flush=True)
         if s.get('state')=='completed' and (s.get('returned') or {}).get('submission_sha256')==DIGESTS['args8']:
-            print(inspect([x for x in rows() if x['source']['digest']=='sha256:'+DIGESTS['args8']], 'args8',rec['job']))
+            print(inspect([x for x in rows() if (x.get('source') or {}).get('digest')=='sha256:'+DIGESTS['args8']], 'args8',rec['job']))
         return
     s=status(0);readings=rows() if s.get('state')=='completed' else [];action=next_action(s,readings,0);print('control',s.get('state'),action,flush=True)
-    if readings:print(inspect([x for x in readings if x['source']['digest']=='sha256:'+DIGESTS['control']], 'control',0))
+    if readings:print(inspect([x for x in readings if (x.get('source') or {}).get('digest')=='sha256:'+DIGESTS['control']], 'control',0))
     if action=='launch':run(state,base/'control_receipt.json')
 if __name__=='__main__':poll()
