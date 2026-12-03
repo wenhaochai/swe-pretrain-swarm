@@ -4253,6 +4253,11 @@ def _run_main():
                     require_think=bool(args.extra_require_think),
                     lang_sorted_stride=int(args.extra_stride),
                     n_workers=int(args.extra_workers),
+                    ctx_warmup=int(args.ctx_warmup),
+                    orphan_damp=bool(args.orphan_damp),
+                    orphan_prefix=int(args.orphan_prefix),
+                    prop_arg_windows=bool(args.prop_arg_windows),
+                    prop_arg_alpha=float(args.prop_arg_alpha),
                 )
                 if _es.start():
                     ex_p0 = 0.0 if float(args.extra_start_frac) > 0.0 else float(args.extra_p_max)

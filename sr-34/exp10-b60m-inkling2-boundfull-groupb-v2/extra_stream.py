@@ -1298,6 +1298,11 @@ class ExtraWindowStream:
         require_think: bool = True,
         lang_sorted_stride: int = 2,
         n_workers: int = 2,
+        ctx_warmup: int = 128,
+        orphan_damp: bool = True,
+        orphan_prefix: int = 4096,
+        prop_arg_windows: bool = True,
+        prop_arg_alpha: float = 0.15,
     ):
         self.train_dir = train_dir
         self.extra_dir = os.path.join(train_dir, "extra")
@@ -1312,6 +1317,11 @@ class ExtraWindowStream:
         self.require_think = bool(require_think)
         self.require_tool_call = True
         self.lang_sorted_stride = max(1, int(lang_sorted_stride))
+        self.ctx_warmup = max(0, int(ctx_warmup))
+        self.orphan_damp = bool(orphan_damp)
+        self.orphan_prefix = max(0, int(orphan_prefix))
+        self.prop_arg_windows = bool(prop_arg_windows)
+        self.prop_arg_alpha = max(0.0, float(prop_arg_alpha))
         self.exclude_repos = set(exclude_repos_canon or ())
         self.exclude_prompt_crcs = set(int(x) for x in (exclude_prompt_crcs or ()) if int(x) != 0)
         self.task_dedup_cap = max(0, int(task_dedup_cap))
@@ -1741,17 +1751,50 @@ class ExtraWindowStream:
                 return
             doc_seq += 1
             if L >= T:
+                cats_full = self._tag_doc_slice(ids, 0, L, role_gate=role_gate)
                 if L == T:
                     off = 0
+                elif self.prop_arg_windows and (not role_gate):
+                    # Exact O(L) prefix-sum proportional arg-dense window sampling (`prop15`):
+                    # p(w) ~ n_args(w) + prop_arg_alpha * mean(n_args) over stride-(T//2) + EOF windows.
+                    S = max(1, T // 2)
+                    n_w = ((L - T) + S - 1) // S + 1
+                    offs = [0]
+                    for w_i in range(1, n_w - 1):
+                        offs.append(w_i * S)
+                    if n_w > 1:
+                        offs.append(L - T)
+                    is_arg = ((cats_full == 6) | (cats_full == 7)).astype(np.int64)
+                    cs = np.empty(L + 1, dtype=np.int64)
+                    cs[0] = 0
+                    np.cumsum(is_arg, out=cs[1:])
+                    warm = min(self.ctx_warmup, T // 4)
+                    counts = np.empty(len(offs), dtype=np.float64)
+                    for wi, o_i in enumerate(offs):
+                        sf_i = 0 if o_i == 0 else warm
+                        counts[wi] = float(cs[o_i + T] - cs[o_i + sf_i])
+                    tot_c = float(counts.sum())
+                    if tot_c > 0.0:
+                        mean_c = tot_c / float(len(offs))
+                        probs = counts + self.prop_arg_alpha * mean_c
+                        probs /= float(probs.sum())
+                        off = offs[int(rng_w.choice(len(offs), p=probs))]
+                    else:
+                        phase = ((doc_seq * _GOLDEN) + 0.13 * self.rank) % 1.0
+                        off = int(phase * (L - T))
                 else:
                     phase = ((doc_seq * _GOLDEN) + 0.13 * self.rank) % 1.0
                     off = int(phase * (L - T))
                 w_ids = ids[off : off + T].copy()
-                w_cats = self._tag_doc_slice(ids, off, off + T, role_gate=role_gate)
+                w_cats = cats_full[off : off + T].copy()
                 w_elig = np.ones(T, dtype=bool)
                 if off > 0:
-                    sf = min(2048, T // 4)
+                    sf = min(self.ctx_warmup, T // 4)
                     w_elig[:sf] = False
+                    if self.orphan_damp and sf > 0 and self.orphan_prefix > sf:
+                        damp_end = min(T, self.orphan_prefix)
+                        pref = w_cats[sf:damp_end]
+                        pref[pref == 7] = 9
                 _emit_window(w_ids, w_cats, w_elig)
             else:
                 cats = self._tag_doc_slice(ids, 0, L, role_gate=role_gate)
