@@ -1,0 +1,11 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "budget_seconds": null,
+  "notes": "Paired CPU study of energy-matched sliding value tap initialization. No result or GPU submission for this study.",
+  "claim": "#0beb398",
+  "total_seconds": null,
+  "reached": null
+}
