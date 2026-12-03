@@ -30,3 +30,12 @@ The original-panel direction repeated with a smaller loss; the transfer directio
 | 19 transfer | −0.00704 [−0.02029,+0.00511] | +0.00089 [−0.00945,+0.00932] |
 
 No consistent improvement from removing the synth premium. Increasing the copy coefficient at synth=1 worsened every point estimate, but only two intervals exclude zero. These are conditional effects: the (1.24,1) corner was not trained, so there is no factorial interaction estimate. No change to either official payload.
+
+**Complete 2×2, seed 7.** With equal and bridge exports supplied as fifth and sixth arguments, `probe.sh` trains the missing `(1.24,1)` arm. Matched 96 updates / 49,152 tokens and all 13 logged schedules against the other three exports. All six previous scores and both panel digests reproduced. The contrast below is the increase in BPB when raising the copy weight from .96 to 1; the final column subtracts the two increases using the same resampled repositories in all four models.
+
+| Panel | Copy change at synth=1.24 [95%] | Copy change at synth=1 [95%] | Difference [95%] |
+|---|---:|---:|---:|
+| Original | +0.03037 [+0.01682,+0.04313] | +0.01648 [−0.00089,+0.03583] | +0.01388 [−0.00817,+0.03446] |
+| Disjoint transfer | +0.03011 [+0.01764,+0.04316] | +0.02933 [+0.01459,+0.04239] | +0.00078 [−0.01773,+0.02078] |
+
+Raising the copy weight alone from the native recipe worsened both panels at this seed. There is no clear evidence that the effect depends on the synth premium; intervals including zero do not prove additivity. Seed 19 still lacks this fourth arm. Keep both official payloads unchanged.
