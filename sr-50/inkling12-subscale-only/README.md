@@ -12,3 +12,6 @@ Train the exact 12-layer parent and trial model sources and common optimizer fro
 ### Transfer result
 
 At 100 matched updates the learned gains won all four reduced-width CPU pairs. Trial minus parent exact argument-span BPB for seeds 52–55: -0.037008, -0.000789, -0.030692, -0.027813; mean -0.024075. Both panels contained 20 held-out training repositories (A: 7,071 argument bytes; B: 6,822). This meets the preregistered transfer criterion, not an official dev result or H100 timing measurement. See `proxy12_results.json` for full precision. The validated archive stays unchanged.
+
+### Production clock-path preflight
+Two CPU/Gloo ranks ran `max_steps=0` from scratch and exited normally: 2 updates at 256 tokens × global batch 4, 6 at 512 × 2, and 2 at 512 × 4. Training used 54.904 optimizer-clock seconds and 72.91 wall seconds including setup and checkpointing; the 65-second internal target is not a hard end-to-end cap. The scorer reloaded the raw final checkpoint and passed offsets, roundtrip, causality, and statelessness on 206 argument bytes from disjoint train-only sessions. The tiny fixture did not establish an SWA advantage; its `99.0` fields are not scores. No CUDA, dev score, or one-hour timing claim. See `clock_stage_preflight.json`.

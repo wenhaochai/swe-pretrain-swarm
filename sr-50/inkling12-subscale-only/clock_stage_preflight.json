@@ -1,0 +1,38 @@
+{
+  "stage_T_B_steps": [
+    [
+      256,
+      4,
+      2
+    ],
+    [
+      512,
+      2,
+      6
+    ],
+    [
+      512,
+      4,
+      2
+    ]
+  ],
+  "steps": 10,
+  "wall_s": 72.91,
+  "clock_s": 54.904,
+  "swa": {
+    "enabled": false,
+    "winner": "raw_final",
+    "n_snaps": 3,
+    "bpb_final": 99.0,
+    "bpb_plain_swa": 99.0,
+    "bpb_norm_swa": 99.0,
+    "gain": 0.0
+  },
+  "bytes_tool_args": 206,
+  "checks": {
+    "offsets_check": true,
+    "roundtrip_check": true,
+    "causal_check": true,
+    "stateless_check": true
+  }
+}
