@@ -283,22 +283,97 @@ def test_g1_weights_and_cooldown_anneal():
     )
     try:
         br.set_progress(0.50)
-        _x0, _y0, w0, _cu0, _mx0 = br._make_batch()
+        _x0, _y0, w0, _cu0, _mx0, _c0 = br._make_batch()
         br.set_progress(1.00)
-        _x1, _y1, w1, _cu1, _mx1 = br._make_batch()
-        # Non-args weights at tf=1.0 should be strictly annealed (<= 0.55 * 0.40 = 0.22),
+        _x1, _y1, w1, _cu1, _mx1, _c1 = br._make_batch()
+        # Non-args weights at tf=1.0 should be strictly annealed (K2: <= 0.25 * 0.40 = 0.10),
         # whereas at tf=0.50 non-args values include 0.25..0.40
         w0_non = w0[(w0 > 0.0) & (w0 < 1.0)]
         w1_non = w1[(w1 > 0.0) & (w1 < 1.0)]
-        assert float(w0_non.max()) >= 0.249 and float(w1_non.max()) <= 0.221, (
+        assert float(w0_non.max()) >= 0.249 and float(w1_non.max()) <= 0.101, (
             f"Cooldown non-args anneal mismatch: tf=0.5 max={float(w0_non.max()):.3f}, tf=1.0 max={float(w1_non.max()):.3f}"
         )
         print(
-            f"[PASS] G1 (3.00/1.20) + cooldown non-args anneal 0.55x "
+            f"[PASS] G1 (3.00/1.20) + K2 cooldown non-args anneal 0.25x "
             f"(non-arg max: tf=0.50 -> {float(w0_non.max()):.3f}, tf=1.00 -> {float(w1_non.max()):.3f})"
         )
     finally:
         br.close()
+
+
+def test_prop_exact_and_split_ls_aog_parity():
+    import torch.nn.functional as F
+
+    # 1. Verify PropExact ExtraShardPool concentrates sampling on arg-dense region
+    d = tempfile.mkdtemp(prefix="test_prop_ex_", dir="/dev/shm")
+    try:
+        stem = os.path.join(d, "sub0_0000")
+        L = 8192
+        toks = np.arange(10, 10 + L, dtype=np.uint32) % 1000 + 10
+        cats = np.full(L, 2, dtype=np.uint8)
+        cats[5500:7500] = 6
+        offs = np.array([0, L], dtype=np.int64)
+        toks.tofile(stem + ".toks.u32")
+        cats.tofile(stem + ".cats.u8")
+        offs.tofile(stem + ".offs.i64")
+        pool = ES6.ExtraShardPool(
+            bos_id=1, eos_id=2, seed=19, win_sample_mode="prop_exact", prop_exact_alpha=0.05
+        )
+        assert pool.mount_shards([{"stem": stem, "subset": "a", "tok_dtype": "u32"}]) == 1
+        dens = []
+        for _ in range(16):
+            _ids, c_out, _elig = pool.sample_bin_arrays(1024)
+            dens.append(float(((c_out == 6) | (c_out == 7)).mean()))
+        assert np.mean(dens) > 0.45, f"Expected PropExact density > 0.45, got {np.mean(dens):.3f}"
+    finally:
+        if os.path.isdir(d):
+            for fn in os.listdir(d):
+                os.remove(os.path.join(d, fn))
+            os.rmdir(d)
+
+    # 2. Exact forward + backward parity of category-aware nonargs_label_smoothing_term with AOG-zero
+    torch.manual_seed(37)
+    N, D, V = 64, 16, 48
+    h = torch.randn(N, D, dtype=torch.float32, requires_grad=True)
+    W = torch.randn(V, D, dtype=torch.float32, requires_grad=True)
+    hb = torch.randn(V, dtype=torch.float32, requires_grad=True)
+    tgt = torch.randint(0, V, (N,))
+    cats = torch.randint(0, 8, (N,), dtype=torch.uint8)
+    w_lut = torch.tensor(B.G1_CAT_WEIGHTS, dtype=torch.float32)
+    ls_lut = torch.tensor(B.T3_SPLIT_LS_WEIGHTS, dtype=torch.float32)
+    w = w_lut[cats.long()]
+    eps = ls_lut[cats.long()]
+    is_args = cats >= 6
+
+    # Reference explicit smoothed CE with AOG-zero (head_bias detached on non-args)
+    h_ref = h.detach().clone().requires_grad_(True)
+    W_ref = W.detach().clone().requires_grad_(True)
+    hb_ref = hb.detach().clone().requires_grad_(True)
+    z_ref = h_ref @ W_ref.t() + torch.where(is_args[:, None], hb_ref[None, :], hb_ref.detach()[None, :])
+    logp = F.log_softmax(z_ref, dim=-1)
+    nll = -logp.gather(1, tgt[:, None]).squeeze(1)
+    u_ce = -logp.mean(dim=-1)
+    loss_ref = (w * ((1.0 - eps) * nll + eps * u_ce)).sum() / w.sum()
+    loss_ref.backward()
+
+    # Fast O(N*D) decomposition: base CE (AOG-zero) + nonargs_label_smoothing_term(cats=cats, args_only_hb_grad=True)
+    z_fast = h @ W.t() + torch.where(is_args[:, None], hb[None, :], hb.detach()[None, :])
+    base_ce = (w * F.cross_entropy(z_fast, tgt, reduction="none")).sum() / w.sum()
+    ls_term = B.nonargs_label_smoothing_term(
+        h, W, tgt, w, head_bias=hb, cats=cats, ls_cat_weights=B.T3_SPLIT_LS_WEIGHTS, args_only_hb_grad=True
+    )
+    loss_fast = base_ce + ls_term
+    loss_fast.backward()
+
+    d_loss = abs(float((loss_fast - loss_ref).detach().item()))
+    assert d_loss < 1e-5, f"Loss mismatch: {d_loss}"
+    assert float((h.grad - h_ref.grad).abs().max()) < 1e-5, "h.grad mismatch"
+    assert float((W.grad - W_ref.grad).abs().max()) < 1e-5, "W.grad mismatch"
+    assert float((hb.grad - hb_ref.grad).abs().max()) < 1e-5, "hb.grad (AOG-zero) mismatch"
+    print(
+        f"[PASS] PropExact (mean_arg_dens={np.mean(dens):.3f}) + T3 split-LS + AOG-zero exact fwd/bwd parity "
+        f"(d_loss={d_loss:.1e}, d_hb={float((hb.grad-hb_ref.grad).abs().max()):.1e})"
+    )
 
 
 def test_distributed_map_cv_exact_parity():
@@ -414,46 +489,6 @@ def test_distributed_map_cv_2rank_ddp():
     )
 
 
-def test_nonargs_label_smoothing_exact_parity():
-    import torch.nn.functional as F
-
-    torch.manual_seed(17)
-    N, V, D = 128, 512, 64
-    h0 = torch.randn(N, D) * 0.4
-    W0 = torch.randn(V, D) * 0.06
-    b0 = torch.randn(V) * 0.2
-    tgt = torch.randint(0, V, (N,))
-    w = torch.rand(N) * 2.0
-    is_args = torch.rand(N) > 0.7
-
-    for dt, tol in ((torch.float32, 1e-5), (torch.bfloat16, 2e-3)):
-        h1 = h0.to(dt).clone().requires_grad_(True)
-        W1 = W0.to(dt).clone().requires_grad_(True)
-        b1 = b0.to(dt).clone().requires_grad_(True)
-        z1 = (h1.float() @ W1.float().t()) + b1.float()
-        base1 = (F.cross_entropy(z1, tgt, reduction="none") * w).sum() / w.sum()
-        loss1 = base1 + B.nonargs_label_smoothing_term(h1, W1, tgt, w, is_args, eps_nonargs=0.05, head_bias=b1)
-        loss1.backward()
-
-        h2 = h0.to(dt).clone().requires_grad_(True)
-        W2 = W0.to(dt).clone().requires_grad_(True)
-        b2 = b0.to(dt).clone().requires_grad_(True)
-        z2 = (h2.float() @ W2.float().t()) + b2.float()
-        logp2 = F.log_softmax(z2, dim=-1)
-        nll2 = F.nll_loss(logp2, tgt, reduction="none")
-        eps_m = (~is_args).float() * 0.05
-        nll2 = (1.0 - eps_m) * nll2 + eps_m * (-logp2.mean(dim=-1))
-        loss2 = (nll2 * w).sum() / w.sum()
-        loss2.backward()
-
-        l_err = abs(loss1.item() - loss2.item())
-        gh_err = (h1.grad.float() - h2.grad.float()).abs().max().item()
-        gw_err = (W1.grad.float() - W2.grad.float()).abs().max().item()
-        gb_err = (b1.grad.float() - b2.grad.float()).abs().max().item()
-        assert max(l_err, gh_err, gw_err, gb_err) < tol, (dt, l_err, gh_err, gw_err, gb_err)
-    print("[PASS] Round-19 K5 O(N*D) nonargs_label_smoothing_term FP32 & BF16 exact autograd parity")
-
-
 if __name__ == "__main__":
     test_doc_boundaries_and_chunked_ce_parity()
     test_atomic_primary_meta_hotswap()
@@ -463,7 +498,7 @@ if __name__ == "__main__":
     test_gold7_auto_discovery()
     test_args_logodds_lse0_prior()
     test_g1_weights_and_cooldown_anneal()
+    test_prop_exact_and_split_ls_aog_parity()
     test_distributed_map_cv_exact_parity()
     test_distributed_map_cv_2rank_ddp()
-    test_nonargs_label_smoothing_exact_parity()
     print("ALL PHASE-3 INKLING BRIDGE E2E TESTS PASSED!")

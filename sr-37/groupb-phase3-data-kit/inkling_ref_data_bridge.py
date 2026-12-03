@@ -67,6 +67,13 @@ import extra_stream_v6 as ES6
 SWEET_W48_CAT_WEIGHTS = (0.25, 0.25, 0.35, 0.40, 0.40, 0.40, 1.85, 1.85)
 G1_CAT_WEIGHTS = (0.25, 0.25, 0.35, 0.40, 0.40, 0.40, 3.00, 1.20)
 DEFAULT_CAT_WEIGHTS = G1_CAT_WEIGHTS
+# Category-aware non-args label smoothing (`cat 0..7`, Round-27 `T3_split_ls_45_20` champion):
+#   Heavy smoothing (`0.45`) on pure conditioning context (`cat 0,1,2` = sys/user/obs) prevents LM-head
+#   memorization of verbose tool outputs; moderate (`0.20`) on assistant non-args (`cat 3,4,5` = think/reply/tc)
+#   keeps the `<think> -> <tool_call> -> <tool_args>` transition sharp; exact `0.0` on `<tool_args>` (`cat 6,7`).
+T3_SPLIT_LS_WEIGHTS = (0.45, 0.45, 0.45, 0.20, 0.20, 0.20, 0.0, 0.0)
+S7_UNIFORM_LS_WEIGHTS = (0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.0, 0.0)
+DEFAULT_LS_WEIGHTS = T3_SPLIT_LS_WEIGHTS
 # Optional two-phase Context->Args curriculum (`V1_ctx2args_curr`, -0.02777 vs U0 / -0.20802 vs U4, 3/3):
 # pass `early_cat_weights=EARLY_CTX_CAT_WEIGHTS, cat_weights=LATE_ARGS_CAT_WEIGHTS, early_cat_end_frac=0.40`.
 EARLY_CTX_CAT_WEIGHTS = (0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 1.35, 1.00)
@@ -267,11 +274,13 @@ class InklingRefDataBridge:
         early_cat_end_frac: float = 0.0,
         primary_argdense_k: int = 3,
         extra_argdense_k: int = 3,
+        win_sample_mode: str = "prop_exact",
+        prop_exact_alpha: float = 0.05,
         sampling_mode: str = "intra_deck",
         cool_start_frac: float = 0.70,
         argdense_off_frac: float = 1.0,
-        anneal_non_args_start: float = 0.70,
-        anneal_non_args_min: float = 0.55,
+        anneal_non_args_start: float = 0.60,
+        anneal_non_args_min: float = 0.25,
         extra_root: str = "/data/train/extra",
         extra_subsets: Optional[Sequence[str]] = None,
         extra_base_prob: float = 0.35,
@@ -300,6 +309,10 @@ class InklingRefDataBridge:
         self.anneal_non_args_min = float(anneal_non_args_min)
         self.primary_argdense_k = max(1, int(primary_argdense_k))
         self.extra_argdense_k = max(1, int(extra_argdense_k))
+        if win_sample_mode not in ("prop_exact", "argdense_k"):
+            raise ValueError(f"Unsupported win_sample_mode={win_sample_mode!r}; expected 'prop_exact' or 'argdense_k'")
+        self.win_sample_mode = str(win_sample_mode)
+        self.prop_exact_alpha = max(0.0, float(prop_exact_alpha))
         if sampling_mode not in ("intra_deck", "cross_wr"):
             raise ValueError(f"Unsupported sampling_mode={sampling_mode!r}; expected 'intra_deck' or 'cross_wr'")
         self.sampling_mode = str(sampling_mode)
@@ -386,6 +399,8 @@ class InklingRefDataBridge:
                 seed=int(seed) + 31337 * self.rank,
                 argdense_k=self.extra_argdense_k,
                 intra_doc_argdense=(self.sampling_mode == "intra_deck"),
+                win_sample_mode=self.win_sample_mode,
+                prop_exact_alpha=self.prop_exact_alpha,
                 rank=self.rank,
                 world_size=self.world_size,
                 deck_seed=int(seed),
@@ -571,13 +586,13 @@ class InklingRefDataBridge:
         in_cool: bool,
         cat_w: np.ndarray,
         want_copy: bool,
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Draw primary `(T+1)` window, tag on-the-fly, and return `(x, y, w_y)`.
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Draw primary `(T+1)` window, tag on-the-fly, and return `(x, y, w_y, cats_y)`.
 
-        In default `sampling_mode="intra_deck"` (Phase-3 Round-6/7 verified `W3`): draws the session
-        unbiased from the global DDP-sharded weighted without-replacement epoch deck FIRST, then runs
-        `best-of-K` phase selection INSIDE that session when `dlen >= T + 2048` (zero cross-session bias,
-        hot page-cache locality -> 2.75x faster `32K` batching).
+        In default `sampling_mode="intra_deck"` + `win_sample_mode="prop_exact"` (Phase-3 Rounds 24–27):
+        draws the session unbiased from the global DDP-sharded weighted without-replacement epoch deck
+        FIRST, then inside long sessions (`dlen >= T + 2048`) samples start `s` with exact proportional
+        arg-density `p(s) ~ n_args(s) + alpha * mean(n_args)` (or `best-of-K` when `win_sample_mode="argdense_k"`).
         """
         need = self.T + 1
         if self.sampling_mode == "intra_deck" and self.offsets is not None and self._deck_body is not None:
@@ -585,7 +600,39 @@ class InklingRefDataBridge:
             a = int(self.offsets[idx, 0])
             b = int(self.offsets[idx, 1])
             dlen = b - a
-            if k_best > 1 and dlen >= need + 2048:
+            if self.win_sample_mode == "prop_exact" and dlen >= need + 2048:
+                # Cap full-session scan at 524,288 tokens for bounded CPU latency on monster sessions
+                if dlen > 524288:
+                    sub_off = int(self._rng.integers(0, dlen - 524288 + 1))
+                    sess = np.asarray(self.data[a + sub_off : a + sub_off + 524288], dtype=np.int64)
+                else:
+                    sess = np.asarray(self.data[a:b], dtype=np.int64)
+                slen = len(sess)
+                span = slen - need
+                cats_fast = self.tagger.tag_window(sess, promote_copy=False)
+                is_arg = ((cats_fast == 6) | (cats_fast == 7)).astype(np.int32)
+                arg_cs = np.empty(slen + 1, dtype=np.int64)
+                arg_cs[0] = 0
+                np.cumsum(is_arg, out=arg_cs[1:])
+                grid_lo = np.arange(0, span + 1, 64, dtype=np.int64)
+                counts = (arg_cs[grid_lo + need] - arg_cs[grid_lo]).astype(np.float64)
+                tot = float(counts.sum())
+                if tot > 0.0:
+                    pw = counts + self.prop_exact_alpha * (tot / float(len(counts)))
+                    cdf = np.cumsum(pw)
+                    g_idx = int(np.searchsorted(cdf, float(self._rng.random()) * float(cdf[-1]), side="right"))
+                    if g_idx >= len(grid_lo):
+                        g_idx = len(grid_lo) - 1
+                    lo_rel = min(span, int(grid_lo[g_idx]) + int(self._rng.integers(0, 64)))
+                else:
+                    lo_rel = int(self._rng.integers(0, span + 1))
+                seq = sess[lo_rel : lo_rel + need]
+                cats_y = (
+                    self.tagger.tag_window(seq, promote_copy=True)[1:]
+                    if want_copy
+                    else cats_fast[lo_rel + 1 : lo_rel + need]
+                )
+            elif k_best > 1 and dlen >= need + 2048:
                 best = None
                 best_dens = -1.0
                 slack = dlen - need + 1
@@ -637,12 +684,13 @@ class InklingRefDataBridge:
 
         x = seq[:-1]
         y = seq[1:]
-        w_y = cat_w[np.minimum(cats_y, len(cat_w) - 1)].copy()
+        cats_y_u8 = np.asarray(cats_y, dtype=np.uint8)
+        w_y = cat_w[np.minimum(cats_y_u8, len(cat_w) - 1)].copy()
         # Mask cross-document `EOS -> BOS` transitions cleanly
         w_y[x == self.eos_id] = np.float32(0.0)
-        return x, y, w_y
+        return x, y, w_y, cats_y_u8
 
-    def _sample_extra_window(self, k_best: int, cat_w: np.ndarray) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    def _sample_extra_window(self, k_best: int, cat_w: np.ndarray) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
         if self.pool is None or not self.pool.has_shards():
             return None
         res = self.pool.sample_bin_arrays(self.T + 1, argdense_k=k_best)
@@ -651,13 +699,13 @@ class InklingRefDataBridge:
         ids, cats, elig = res
         x = ids[:-1]
         y = ids[1:]
-        cats_y = cats[1:]
+        cats_y = np.asarray(cats[1:], dtype=np.uint8)
         elig_y = elig[1:]
         w_y = cat_w[np.minimum(cats_y, len(cat_w) - 1)].copy()
         w_y = np.where(elig_y & (x != self.eos_id), w_y, np.float32(0.0))
-        return x, y, w_y
+        return x, y, w_y, cats_y
 
-    def _make_batch(self) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int]:
+    def _make_batch(self) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int, torch.Tensor]:
         with self._lock:
             tf = self._t_frac
         in_cool = tf >= self.cool_start_frac
@@ -687,13 +735,14 @@ class InklingRefDataBridge:
         xs = np.empty((self.B, self.T), dtype=np.int64)
         ys = np.empty((self.B, self.T), dtype=np.int64)
         ws = np.empty((self.B, self.T), dtype=np.float32)
+        cs = np.empty((self.B, self.T), dtype=np.uint8)
         for b in range(self.B):
             sample = None
             if p_ex > 0.0 and float(self._rng.random()) < p_ex:
                 sample = self._sample_extra_window(e_k, cat_w)
             if sample is None:
                 sample = self._sample_primary_window(p_k, in_cool=in_cool, cat_w=cat_w, want_copy=want_copy)
-            xs[b], ys[b], ws[b] = sample
+            xs[b], ys[b], ws[b], cs[b] = sample
 
         # Precompute exact `doc_boundaries` (`cu_seqlens` int32, `max_len` int) in NumPy (~0.08 ms)
         # bit-for-bit identical to `/opt/start/arch/inkling_2_mini/model.py:doc_boundaries`.
@@ -710,12 +759,14 @@ class InklingRefDataBridge:
         yt = torch.from_numpy(ys)
         wt = torch.from_numpy(ws)
         cut = torch.from_numpy(cu_np)
+        ct = torch.from_numpy(cs)
         if torch.cuda.is_available():
             xt = xt.pin_memory()
             yt = yt.pin_memory()
             wt = wt.pin_memory()
             cut = cut.pin_memory()
-        return xt, yt, wt, cut, mx
+            ct = ct.pin_memory()
+        return xt, yt, wt, cut, mx, ct
 
     def _prefetch_loop(self) -> None:
         while not self._stop:
@@ -729,7 +780,7 @@ class InklingRefDataBridge:
 
     def next_batch(self, device: Optional[torch.device] = None) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Standard `(x, y, w)` batch getter (shapes `(B, T)`)."""
-        x, y, w, _cu, _mx = self._q.get()
+        x, y, w, _cu, _mx, _c = self._q.get()
         if device is not None:
             return (
                 x.to(device, non_blocking=True),
@@ -750,10 +801,20 @@ class InklingRefDataBridge:
         and updates `self.uniq` via `compute_global_uniq_bitmap` for deadlock-free `sparse_embed_reduce=1`.
         Uses background-precomputed `(cu, mx)` by default (zero CPU stall, zero GPU-CPU sync).
         """
-        x, _y, w, cu, mx = self._q.get()
-        # In `inkling_2_mini/train.py`, `tgt = torch.roll(ids, -1)` predicts `x[:, t+1]` from `x[:, t]`
-        # and masks the final column `t = T - 1` (`w[:, -1] = 0`). Since `x[:, t+1] == y[:, t]` for all
-        # `t < T - 1`, `w[:, :-1]` aligns 1-to-1 with `tgt`!
+        ids_flat, cu_dev, mx, w_flat, _cats_flat = self.next_inkling_rich(
+            device, doc_boundaries_fn=doc_boundaries_fn, group=group
+        )
+        return ids_flat, cu_dev, mx, w_flat
+
+    def next_inkling_rich(
+        self,
+        device: torch.device,
+        doc_boundaries_fn: Optional[Callable[[torch.Tensor], Tuple[torch.Tensor, int]]] = None,
+        group=None,
+    ) -> Tuple[torch.Tensor, torch.Tensor, int, torch.Tensor, torch.Tensor]:
+        """Rich drop-in returning `(ids_flat, cu, mx, w_flat, cats_flat)` where `cats_flat` (`uint8` `0..7`)
+        feeds exact `is_args = (cats_flat >= 6)` (`AOG-zero`) and category-aware `nonargs_label_smoothing_term`."""
+        x, _y, w, cu, mx, c = self._q.get()
         w_ink = w.clone()
         w_ink[:, -1] = 0.0
         if doc_boundaries_fn is not None:
@@ -761,8 +822,9 @@ class InklingRefDataBridge:
         ids_flat = x.reshape(-1).to(device, non_blocking=True)
         cu_dev = cu.to(device, non_blocking=True)
         w_flat = w_ink.reshape(-1).to(device, non_blocking=True)
+        cats_flat = c.reshape(-1).to(device, non_blocking=True)
         self.uniq = compute_global_uniq_bitmap(ids_flat, None, self.vocab_size, group=group)
-        return ids_flat, cu_dev, int(mx), w_flat
+        return ids_flat, cu_dev, int(mx), w_flat, cats_flat
 
     def close(self) -> None:
         self._stop = True
@@ -1240,38 +1302,58 @@ def nonargs_label_smoothing_term(
     W: torch.Tensor,
     tgt: torch.Tensor,
     w: torch.Tensor,
-    is_args: torch.Tensor,
-    eps_nonargs: float = 0.05,
+    is_args: Optional[torch.Tensor] = None,
+    eps_nonargs: float = 0.30,
     head_bias: Optional[torch.Tensor] = None,
     denom: Optional[torch.Tensor] = None,
     min_denom: float = 1.0,
+    cats: Optional[torch.Tensor] = None,
+    ls_cat_weights: Optional[Sequence[float]] = None,
+    args_only_hb_grad: bool = True,
 ) -> torch.Tensor:
-    """Exact O(N*D) zero-materialization additive loss term for Round-19 `K5` non-args label smoothing.
+    """Exact O(N*D) zero-materialization additive loss term for Round-19–27 non-args label smoothing.
 
     Algebraic identity:
-      (1 - eps) * CE(z, y) + eps * (-mean_v log softmax(z)_v) == CE(z, y) + eps * (z_y - mean_v z_v)
+      (1 - eps_t) * CE(z_t, y_t) + eps_t * (-mean_v log softmax(z_t)_v) == CE(z_t, y_t) + eps_t * (z_{t,y_t} - mean_v z_t)
     where z_t = h_t @ W.T + b, so z_{t,y} - mean_v z_t = <h_t, W_{y_t} - W_bar> + (b_{y_t} - b_bar).
-    Applied strictly on non-arg tokens (`~is_args`) while keeping exact unsmoothed CE on `<tool_args>`:
-      loss = base_ce_loss + nonargs_label_smoothing_term(h, W, tgt, w, is_args, eps_nonargs=0.05, ...)
+
+    Supports BOTH:
+      - Category-aware smoothing (Round-27 `T3_split_ls_45_20` champion): pass `cats` (`0..7`) +
+        `ls_cat_weights=T3_SPLIT_LS_WEIGHTS` (`0.45` ctx `cat 0..2`, `0.20` asst `cat 3..5`, `0.0` args `cat 6..7`).
+      - Uniform non-args smoothing (`S7_stack_aog0_ls30`): pass `is_args` + scalar `eps_nonargs=0.30`.
+
+    When `args_only_hb_grad=True` (Round-23/26b `AOG-zero`), `head_bias` is detached inside this non-arg
+    term so non-arg label smoothing contributes ZERO gradient to `head_bias`.
     Composes directly with stock `ChunkedCE` (zero `N x V` allocation, zero `[V, D]` FP32 weight copy).
     """
-    eps = float(eps_nonargs)
-    if eps <= 0.0 or h.numel() == 0:
+    if h.numel() == 0:
         return h.new_zeros((), dtype=torch.float32)
     h2 = h.reshape(-1, h.shape[-1]).float()
     tgt1 = tgt.reshape(-1).long()
     w1 = w.reshape(-1).float()
-    if is_args.dtype == torch.bool:
-        nonarg = (~is_args.reshape(-1)).float()
+    if cats is not None:
+        lut_vals = ls_cat_weights if ls_cat_weights is not None else DEFAULT_LS_WEIGHTS
+        lut_t = torch.tensor(lut_vals, dtype=torch.float32, device=h.device)
+        c1 = cats.reshape(-1).long().clamp(0, len(lut_vals) - 1)
+        eps_vec = lut_t.index_select(0, c1)
+        we = w1 * eps_vec
     else:
-        nonarg = (1.0 - is_args.reshape(-1).float()).clamp(min=0.0)
-    we = w1 * nonarg * eps
+        eps = float(eps_nonargs)
+        if eps <= 0.0:
+            return h.new_zeros((), dtype=torch.float32)
+        if is_args is None:
+            raise ValueError("Provide either `cats` or `is_args` to nonargs_label_smoothing_term")
+        if is_args.dtype == torch.bool:
+            nonarg = (~is_args.reshape(-1)).float()
+        else:
+            nonarg = (1.0 - is_args.reshape(-1).float()).clamp(min=0.0)
+        we = w1 * nonarg * eps
     d = denom.float().clamp(min=float(min_denom)) if denom is not None else w1.sum().clamp(min=float(min_denom))
     W_bar = W.mean(dim=0, dtype=torch.float32)
     W_y = W.index_select(0, tgt1).float()
     z_diff = (h2 * (W_y - W_bar)).sum(dim=-1)
     if head_bias is not None:
-        b_f = head_bias.float()
+        b_f = (head_bias.detach() if args_only_hb_grad else head_bias).float()
         z_diff = z_diff + (b_f.index_select(0, tgt1) - b_f.mean())
     return (we * z_diff).sum() / d
 
