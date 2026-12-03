@@ -6,12 +6,12 @@ Compile-Away `DualSurface`, `RowEq-AdamH` (`logit_softcap=0`), `CtxHomoConj`, `U
 """
 import os
 
-# Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
+# Compliance Fix #5: Forced per-PID/rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -131,6 +131,7 @@ def parse():
     ap.add_argument("--stage2_end", type=float, default=0.55)
     ap.add_argument("--warmup_steps", type=int, default=30)
     ap.add_argument("--wsd_decay", type=float, default=0.65)
+    ap.add_argument("--c_wsd_decay", type=float, default=0.22)
     ap.add_argument("--lr_sched", type=str, default="wsd")
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
@@ -238,6 +239,7 @@ def parse():
     ap.add_argument("--c_fourier_near", type=int, default=64)
     ap.add_argument("--c_fourier_nfreq", type=int, default=32)
     ap.add_argument("--c_full_attn_offset", type=int, default=3)
+    ap.add_argument("--c_ar_reset_boundary", type=int, default=0)
     ap.add_argument("--c_unit_sconv", type=int, default=0)
     ap.add_argument("--c_canon_d", type=int, default=0)
     ap.add_argument("--c_canon_q_post", type=int, default=0)
@@ -2277,6 +2279,8 @@ def eval_docs_tool_args_bpb(
     device = model.embed.weight.device
     was_training = model.training
     model.eval()
+    _unc_cm = M.uncompiled_blocks()
+    _unc_cm.__enter__()
     try:
         T = int(model.c["seq_len"])
         S = max(1, T // 2)
@@ -2361,6 +2365,7 @@ def eval_docs_tool_args_bpb(
             return 99.0, 0
         return (all_nll / math.log(2.0)) / float(all_bytes), all_bytes
     finally:
+        _unc_cm.__exit__(None, None, None)
         if was_training:
             model.train()
 
@@ -2394,6 +2399,8 @@ def collect_val_target_logprobs(
     device = model.embed.weight.device
     was_training = model.training
     model.eval()
+    _unc_cm = M.uncompiled_blocks()
+    _unc_cm.__enter__()
     try:
         T = int(model.c["seq_len"])
         S = max(1, T // 2)
@@ -2497,6 +2504,7 @@ def collect_val_target_logprobs(
             out_bytes = int(b_box[0])
         return out_arr, out_bytes
     finally:
+        _unc_cm.__exit__(None, None, None)
         if was_training:
             model.train()
 
@@ -3599,6 +3607,53 @@ def _run_main():
         else:
             smem_ok = False
 
+        # Runtime CUDA self-check for DCT-II Split-Band FA3 (sr-72@27c96634): all-reduce MIN across ranks, exact fallback on fail
+        has_inkling_fourier = (
+            int(args.c_fourier_nfreq) > 0
+            and int(args.c_fourier_near) < int(args.c_rel_extent)
+            and (
+                str(args.arch) == "inkling_2_mini"
+                or (int(args.k_members) >= 2 and str(args.b_arch) == "inkling_2_mini")
+                or (int(args.k_members) >= 3 and str(args.c_arch) == "inkling_2_mini")
+            )
+        )
+        if has_inkling_fourier and device.type == "cuda":
+            fourier_ok, fourier_err = False, float("nan")
+            try:
+                import inkling_attn_fourier as _IAF_CHK
+                _IAF_CHK.FourierCfg.NEAR = int(args.c_fourier_near)
+                _IAF_CHK.FourierCfg.NFREQ = int(args.c_fourier_nfreq)
+                n_chk = min(8192, max(2048, int(args.seq_len)))
+                fourier_ok, fourier_err = _IAF_CHK.self_check(
+                    device,
+                    N=n_chk,
+                    H=int(args.c_heads),
+                    KV=int(args.c_kv_heads),
+                    HD=int(args.head_dim),
+                    rel_ext=int(args.c_rel_extent),
+                    sliding_window=min(int(args.c_sliding_window), n_chk),
+                )
+            except Exception as _e:
+                print(f"[fourier] rank {rank} self_check raised {type(_e).__name__}: {_e}", flush=True)
+            f_ok_t = torch.tensor(int(bool(fourier_ok)), dtype=torch.int32, device=device)
+            if use_ddp and dist.is_initialized():
+                dist.all_reduce(f_ok_t, op=dist.ReduceOp.MIN)
+            if not bool(f_ok_t.item()):
+                if rank == 0:
+                    print(
+                        f"[fourier] self_check FAILED (worst_rel_err={fourier_err:.3e}); "
+                        f"falling back to exact inkling_attn_fused",
+                        flush=True,
+                    )
+                args.c_fourier_nfreq = 0
+            elif rank == 0:
+                print(
+                    f"[fourier] self_check PASS (worst_rel_err={fourier_err:.3e}, "
+                    f"near={args.c_fourier_near}, nfreq={args.c_fourier_nfreq})",
+                    flush=True,
+                )
+            torch.cuda.empty_cache()
+
         # Shared 10-Category LUTs (`0..8` + `9:args_copy_orphan` in rotated window prefixes `sf > 0`)
         orphan_w = float(args.orphan_scale) if args.orphan_damp else 1.0
         w_dead_lut = torch.tensor(
@@ -3704,6 +3759,8 @@ def _run_main():
                 "fourier_near": int(args.c_fourier_near),
                 "fourier_nfreq": int(args.c_fourier_nfreq),
                 "full_attn_offset": int(args.c_full_attn_offset),
+                "ar_reset_boundary": bool(args.c_ar_reset_boundary),
+                "wsd_decay": float(args.c_wsd_decay),
                 "unit_sconv": bool(args.c_unit_sconv),
                 "canon_d": bool(args.c_canon_d),
                 "canon_q_post": bool(args.c_canon_q_post),
@@ -3991,6 +4048,7 @@ def _run_main():
                     fourier_near=int(mspec.get("fourier_near", 64)),
                     fourier_nfreq=int(mspec.get("fourier_nfreq", 32)),
                     full_attn_offset=int(mspec.get("full_attn_offset", 3)),
+                    ar_reset_boundary=bool(mspec.get("ar_reset_boundary", True)),
                     unit_sconv=bool(mspec.get("unit_sconv", False)),
                     canon_d=bool(mspec.get("canon_d", False)),
                     canon_q_post=bool(mspec.get("canon_q_post", False)),
@@ -4553,7 +4611,7 @@ def _run_main():
                     t_frac=t_frac_sched,
                     peak_lr=peak_lr,
                     warmup_steps=args.warmup_steps,
-                    wsd_decay=args.wsd_decay,
+                    wsd_decay=float(mspec.get("wsd_decay", args.wsd_decay)),
                     min_lr_frac=args.min_lr_frac,
                     anneal_start=args.anneal_start,
                     anneal_min=anneal_min,

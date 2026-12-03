@@ -8,6 +8,7 @@ Group B (Data efficiency & anti-memorization, `sr-26/exp04-dualsurf-roweq-static
     (`diff = 0.0`) into `embed.weight` and `lm_head.weight` before checkpoint save (`0.000 s` scoring overhead).
 """
 import base64
+import contextlib
 import inspect
 import json
 import math
@@ -1738,6 +1739,31 @@ def compile_inkling_blocks(**kw):
     _INKLING_COMPILED = True
 
 
+@contextlib.contextmanager
+def uncompiled_blocks():
+    """Temporarily run MHGAU & Inkling block helpers eagerly during variable-length eval (`0` Inductor recompiles)."""
+    global _PRE, _POST
+    global _INK_SLIDE_PRE, _INK_FULL_PRE, _INK_ATTN_POST, _INK_MLP_POST, _INK_MSG_GATE, _INK_MSG_AR_ALL
+    saved = (
+        _PRE, _POST,
+        _INK_SLIDE_PRE, _INK_FULL_PRE, _INK_ATTN_POST, _INK_MLP_POST, _INK_MSG_GATE, _INK_MSG_AR_ALL,
+    )
+    _PRE, _POST = gau_pre, gau_post
+    _INK_SLIDE_PRE = _ink_sliding_attn_pre
+    _INK_FULL_PRE = _ink_full_attn_pre
+    _INK_ATTN_POST = _ink_attn_out_and_sconv
+    _INK_MLP_POST = _ink_mlp_and_sconv
+    _INK_MSG_GATE = _ink_msg_gate_fn
+    _INK_MSG_AR_ALL = _ink_message_attn_res_all
+    try:
+        yield
+    finally:
+        (
+            _PRE, _POST,
+            _INK_SLIDE_PRE, _INK_FULL_PRE, _INK_ATTN_POST, _INK_MLP_POST, _INK_MSG_GATE, _INK_MSG_AR_ALL,
+        ) = saved
+
+
 class InklingBlock(nn.Module):
     def __init__(self, c: dict, layer_idx: int):
         super().__init__()
@@ -1748,6 +1774,7 @@ class InklingBlock(nn.Module):
         self.is_sliding = ((layer_idx - full_off) % 6 != 0)
         self.is_loop_layer = (c["loop_start"] <= layer_idx < c["loop_end"]) and (int(c["loop_num_passes"]) > 1)
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
+        self.ar_reset_boundary = bool(c.get("ar_reset_boundary", True))
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
@@ -1930,7 +1957,7 @@ class InklingBlock(nn.Module):
         if self.is_block_boundary:
             normed_br = _ink_unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
             mlp_blocks = [*normed_blocks, normed_br]
-            residual = a_f32
+            residual = a_f32 if self.ar_reset_boundary else (block_residual.float() + a_f32)
         else:
             normed_br = None
             mlp_blocks = normed_blocks
