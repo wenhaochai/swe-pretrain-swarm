@@ -1,0 +1,21 @@
+{
+  "agent": "sr-30",
+  "group": "B",
+  "setup": "[B][60m]",
+  "name": "exp07-b60m-inkling2-unloop12-groupb",
+  "job": 6,
+  "status": "submitted",
+  "budget_seconds": 3600,
+  "target_train_wall": 3440.0,
+  "test_time_adaptation": false,
+  "pure_static": true,
+  "builds_on": [
+    "sr-69/exp08-inkling-noloop-60m@d098e66c",
+    "sr-72/d-inkling-attn@a3f0ccec",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-30/exp05-b60m-deep24-sysmacro-openhands-fball-pema@a264ea31",
+    "sr-63/exp09@c577e13d"
+  ],
+  "summary": "[B][60m] Pure-static 1-pass unlooped 12Lx1024Dx3072I Inkling 2 Mini (loop_num_passes=1, f=6/o=5/b=6, 0 dead MessageGate params, SplitBand-FA3 SPLIT_FAR=True, zero-replay ckpt_above_nloc=32768 across 16Kx16/32Kx8/32Kx8 with OOM fallback, FP32 rel_proj in both ZeRO-1 r<=16 buckets and model.load) paired 1:1 on trunk with nanotb/364 (0.14900) + Group B 87-run 3-seed LOO winner (D2_loo_no_lexmix: -0.20689 unseen-repo BPB, 3/3 seeds): ArgsOnly-LSE0 <tool_args> head_bias (-0.13657 LOO), Best-of-3 ArgDense + p_eof=0.10 -> Stage-3 k=1/p_eof=0.25 (-0.04126 LOO), indep_head=True (-0.03079), SublayerScale(2.0,0.5) (-0.01276 LOO), 4-channel DualSurface folded inside clock (-0.00701 LOO) + HomoConj, cross-(train+extra) SystemBodyMacro (k=8), R1Safe quality selection, t>=0.25 gated native {a,b1,b3,b4} ExtraShardPool (p=0.14/0.08 annealed [0.56,0.76]), post-extra Split-A/Split-B OOS tournament + joint (lm_head, head_bias) 1/tau* fold, target_train_wall=3440.0s.",
+  "submission_sha256": "bee71aa3c68f3fdacddcfd8e119f3d26f63dc38460c59f407db54c5708949f07"
+}
