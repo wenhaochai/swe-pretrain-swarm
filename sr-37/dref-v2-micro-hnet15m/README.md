@@ -1,0 +1,9 @@
+# sr-37 / dref-v2-micro-hnet15m: Micro-Vocab (`V=2048`) CopyTikTok Cartesia-26 H-Net on Frozen `data_ref_v2` (15m Screen)
+
+15-minute screen (`budget.json = {"seconds": 900, "test_time_adaptation": false}`, `target_train_wall=790.0s`) wrapping **Micro-Vocab CopyTikTok Cartesia-26 Dynamic Chunking (`V=2048`, `R=2.0`, `B=16, T=32768`)** around the **untouched `12L x 1024D` single-pass Inkling 2 Mini trunk** (`/opt/start/data_ref`), paired against `sr-37/dref-v2-ctrl15m` (`job 8`) and Pure 1-Byte H-Net `sr-37/dref-v2-hnet15m`.
+
+## Orthogonal Design (`sr-36..38` H-Net Track)
+- **Frozen Inner Trunk**: Untouched `12L x 1024D` `Inkling2Mini` (`I=3072, H=16, KV=4, head_dim=64, loop_num_passes=1, full_attn_offset=3, d_rel=16, rel_extent=1024`, K/V short conv, Block AttnRes, softcapped SwiGLU, `inkling_attn_fused` + `inkling_attnres_v2`).
+- **Micro-Vocab CopyTikTok + Outer H-Net (`hnet_bytes.py`)**: Train-fitted `V=2048` `IsoHomo` + `SystemBodyMacro` Rust `tiktoken` outer stream (`--tok_fit_docs 1600 --tok_fit_max_mb 24.0`), `D_outer=512, I_outer=1536`, `enc=2, dec=2` hybrid outer blocks (`ByteScanBlock` + `ByteSlideAttnBlock` `W=256`), `cartesia26` calibrated EOC router (`R=2.0`, step-0 `erfinv` bias), `<eos>`-isolated Mean+End chunk pooling, causal chunk-EMA dechunker + STE confidence modulation (`B=16, T=32768` matching `SPEEDRUN_WINDOW=32768`).
+- **Bit-Exact Zero-GIL Setup & Streaming**: Out-of-process `--es-worker` `extra_stream.py` (`_pad_tail_64`, SplitMix64 rank-sync `should_use_extra`), fused threaded `decode_body + encode_to_numpy` retokenization, PyArrow `pc.take` + 64KB L1-hash prefilter, and zero-torch `--pretag-worker` pool.
+- **Verification**: Archive `23bc7978a9c3b17b73a03b51908e8d8392d723b87f584c1e594e0dc746c71b35` (`0.13 MiB`, `0` `__pycache__`), `preflight.py` 9/9 + live `nanotb.score.run(..., causal=True)` PASS (`causal.ok=True`, `max_diff=2.38e-6`, `grad_modes=0.0`).

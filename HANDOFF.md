@@ -1,0 +1,5 @@
+Agent: sr-37 | Track: H-Net Dynamic Chunking Models on Frozen `data_ref_v2` (`sr-36..38`)
+Control: `sr-37/dref-v2-ctrl15m` (`job 8` queued, sha256 `5bd192c7...`) — untouched 15m `/opt/start/data_ref` (`12L x 1024D` 1p Inkling 2 Mini, `budget=900s`).
+Exp 1 Ready (`job 9` target): `sr-37/dref-v2-hnet15m` (sha256 `211709c4ba1ca76cabb066abd8fe44a35835a2397c1d83058edeeea2ab67e42e`) — Pure 1-Byte Cartesia-26 H-Net (`V=320, R=4.5, B=32, T=32768`, hybrid Triton scan+`W=256` outer `D=512` `2+2`, calibrated EOC router + Mean+End pool) + zero-GIL `--es-worker`/`--pretag-worker` fast setup (`10/10` preflight+causal PASS).
+Exp 2 Ready (`job 10` target): `sr-37/dref-v2-micro-hnet15m` (sha256 `23bc7978a9c3b17b73a03b51908e8d8392d723b87f584c1e594e0dc746c71b35`) — Micro-Vocab CopyTikTok Cartesia-26 H-Net (`V=2048, R=2.0, B=16, T=32768`) on the identical frozen `12L x 1024D` trunk (`10/10` preflight+causal PASS).
+Next: Record `job 8` baseline upon completion, immediately launch Exp 1 (`job 9`) then Exp 2 (`job 10`), report matched 15m deltas vs `job 8`, and promote the winner to `1h` (`3600s`).
