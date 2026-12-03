@@ -1,5 +1,5 @@
-1. Builds-on: sr-54/kernel-v2-control@5282edcc9; offline compiler diagnostic, not a trainer to submit.
-2. Reproduce: OMP_NUM_THREADS=1 python3 -I -B sr-54/kernel-v2-cut-trace/trace.py (no training data or GPU).
-3. check_shapes.py: default 8-rank S1/S2/S3 all have N32768 per rank. trace.py --opaque: lowering 1→.75 saved 192 MiB per normalized MLP at that shape (786.39→594.39 MiB, no projection replay). N65536 is a sensitivity test, NOT stock S3.
-4. check_partition_scope.py --opaque: both arms saved 596596 bytes on the reduced CPU shape; zero relative L2 for output, six gradients and inference. Without --opaque the decomposed reference gives different results. Saved storage includes referenced inputs, not peak allocation.
-5. Next GPU slot remains the unchanged v2 control; real CUDA routing, parity and update speed are not verified here.
+1. Builds-on: sr-54/kernel-v2-cut-trace@25ca96191; paired compiler diagnostic, staged only AFTER the unchanged personal v2 control.
+2. job/ is a 900 s, no-TTA v2 trainer; pack.json and attempt.json record archive digest and null job/results.
+3. Baseline uses stock compiled normalized MLP, candidate uses backend budget .75; preflight policy remains shared.
+4. Check rank-max region/logits gates, warmup dispatch, setup seconds and complete paired timing cycles; do not attribute mixed BPB to either arm.
+5. Judge structure, pack syntax and archive contents checked. No CUDA execution, peak, timing or official result yet.
