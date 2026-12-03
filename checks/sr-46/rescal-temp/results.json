@@ -1,0 +1,669 @@
+{
+  "fit": {
+    "counts": {
+      "arg_present": {
+        "windows": 180,
+        "arg_tokens": 9785,
+        "arg_bytes": 11994,
+        "nonarg_tokens": 1548
+      },
+      "arg_absent": {
+        "windows": 180,
+        "arg_tokens": 0,
+        "arg_bytes": 0,
+        "nonarg_tokens": 11340
+      },
+      "total": {
+        "windows": 360,
+        "arg_tokens": 9785,
+        "arg_bytes": 11994,
+        "nonarg_tokens": 12888
+      }
+    },
+    "docs": 90,
+    "repos": 70,
+    "selection_sha256": "d97957786ed1f67f212ca2d99e9ebd38d522b1a1c308ff20f446b931981c4ec1"
+  },
+  "check": {
+    "counts": {
+      "arg_present": {
+        "windows": 96,
+        "arg_tokens": 4630,
+        "arg_bytes": 5743,
+        "nonarg_tokens": 1418
+      },
+      "arg_absent": {
+        "windows": 96,
+        "arg_tokens": 0,
+        "arg_bytes": 0,
+        "nonarg_tokens": 6048
+      },
+      "total": {
+        "windows": 192,
+        "arg_tokens": 4630,
+        "arg_bytes": 5743,
+        "nonarg_tokens": 7466
+      }
+    },
+    "docs": 6,
+    "repos": 6,
+    "selection_sha256": "888ced1f328f1b35d8725508fb93cbc536b749123c1549bb66d61c72e656d1f7"
+  },
+  "repos": {
+    "repo_4": {
+      "windows": 32,
+      "arg_tokens": 763,
+      "arg_bytes": 1016,
+      "nonarg_tokens": 1253
+    },
+    "repo_2": {
+      "windows": 32,
+      "arg_tokens": 852,
+      "arg_bytes": 941,
+      "nonarg_tokens": 1164
+    },
+    "repo_9": {
+      "windows": 32,
+      "arg_tokens": 868,
+      "arg_bytes": 1017,
+      "nonarg_tokens": 1148
+    },
+    "repo_0": {
+      "windows": 32,
+      "arg_tokens": 686,
+      "arg_bytes": 909,
+      "nonarg_tokens": 1330
+    },
+    "repo_6": {
+      "windows": 32,
+      "arg_tokens": 659,
+      "arg_bytes": 766,
+      "nonarg_tokens": 1357
+    },
+    "repo_11": {
+      "windows": 32,
+      "arg_tokens": 802,
+      "arg_bytes": 1094,
+      "nonarg_tokens": 1214
+    }
+  },
+  "models": {
+    "4601-main_only": {
+      "fit": {
+        "beta": 1.0179215211901464,
+        "temperature": 0.9823940050219268,
+        "fit_arg_nats_raw": 3.5576895748100177,
+        "fit_arg_nats_temp": 3.5571924897970675,
+        "fit_mean_derivative": -4.6149053143058494e-10
+      },
+      "checkpoint_sha256": "92b914cb5e3943248161493d87184cbde2daf6a295330bd4d95b8ccbab4b39b8",
+      "scores": {
+        "arg_present": {
+          "raw": {
+            "arg_bits": 23942.725301406896,
+            "nonarg_bits": 6755.452499971547,
+            "all_bits": 30698.177801378446,
+            "nonarg_bits_per_token": 4.76407087445102,
+            "arg_bits_per_literal_byte": 4.169027564235921
+          },
+          "temp": {
+            "arg_bits": 23940.98980450556,
+            "nonarg_bits": 6728.888961252332,
+            "all_bits": 30669.87876575789,
+            "nonarg_bits_per_token": 4.745337772392335,
+            "arg_bits_per_literal_byte": 4.168725370800202
+          },
+          "residual": {
+            "arg_bits": 23184.546670081167,
+            "nonarg_bits": 7268.845485156561,
+            "all_bits": 30453.39215523773,
+            "nonarg_bits_per_token": 5.126125165836785,
+            "arg_bits_per_literal_byte": 4.0370096935540944
+          },
+          "temp_refit_residual": {
+            "arg_bits": 23175.11773773645,
+            "nonarg_bits": 7237.99347055301,
+            "all_bits": 30413.111208289458,
+            "nonarg_bits_per_token": 5.104367750742602,
+            "arg_bits_per_literal_byte": 4.035367880504345
+          }
+        },
+        "arg_absent": {
+          "raw": {
+            "arg_bits": 0.0,
+            "nonarg_bits": 30396.16782389952,
+            "all_bits": 30396.16782389952,
+            "nonarg_bits_per_token": 5.025821399454285,
+            "arg_bits_per_literal_byte": null
+          },
+          "temp": {
+            "arg_bits": 0.0,
+            "nonarg_bits": 30382.332770271703,
+            "all_bits": 30382.332770271703,
+            "nonarg_bits_per_token": 5.023533857518469,
+            "arg_bits_per_literal_byte": null
+          },
+          "residual": {
+            "arg_bits": 0.0,
+            "nonarg_bits": 30799.79995521584,
+            "all_bits": 30799.79995521584,
+            "nonarg_bits_per_token": 5.0925595164047355,
+            "arg_bits_per_literal_byte": null
+          },
+          "temp_refit_residual": {
+            "arg_bits": 0.0,
+            "nonarg_bits": 30776.59614560738,
+            "all_bits": 30776.59614560738,
+            "nonarg_bits_per_token": 5.088722907673177,
+            "arg_bits_per_literal_byte": null
+          }
+        },
+        "total": {
+          "raw": {
+            "arg_bits": 23942.725301406896,
+            "nonarg_bits": 37151.620323871066,
+            "all_bits": 61094.34562527796,
+            "nonarg_bits_per_token": 4.976107731565907,
+            "arg_bits_per_literal_byte": 4.169027564235921
+          },
+          "temp": {
+            "arg_bits": 23940.98980450556,
+            "nonarg_bits": 37111.22173152405,
+            "all_bits": 61052.2115360296,
+            "nonarg_bits_per_token": 4.970696722679353,
+            "arg_bits_per_literal_byte": 4.168725370800202
+          },
+          "residual": {
+            "arg_bits": 23184.546670081167,
+            "nonarg_bits": 38068.64544037239,
+            "all_bits": 61253.192110453565,
+            "nonarg_bits_per_token": 5.098934562064344,
+            "arg_bits_per_literal_byte": 4.0370096935540944
+          },
+          "temp_refit_residual": {
+            "arg_bits": 23175.11773773645,
+            "nonarg_bits": 38014.589616160396,
+            "all_bits": 61189.70735389685,
+            "nonarg_bits_per_token": 5.091694296297937,
+            "arg_bits_per_literal_byte": 4.035367880504345
+          }
+        },
+        "repo_4": {
+          "raw": {
+            "arg_bits": 3894.574860109342,
+            "nonarg_bits": 6018.254481099288,
+            "all_bits": 9912.82934120863,
+            "nonarg_bits_per_token": 4.803076201994643,
+            "arg_bits_per_literal_byte": 3.833242972548565
+          },
+          "temp": {
+            "arg_bits": 3894.4543364519377,
+            "nonarg_bits": 6010.692910279272,
+            "all_bits": 9905.147246731209,
+            "nonarg_bits_per_token": 4.797041428794311,
+            "arg_bits_per_literal_byte": 3.8331243469015135
+          },
+          "residual": {
+            "arg_bits": 3740.2661586745853,
+            "nonarg_bits": 6148.08710314667,
+            "all_bits": 9888.353261821256,
+            "nonarg_bits_per_token": 4.9066936178345335,
+            "arg_bits_per_literal_byte": 3.6813643294041194
+          },
+          "temp_refit_residual": {
+            "arg_bits": 3738.9700328811937,
+            "nonarg_bits": 6139.860920442376,
+            "all_bits": 9878.83095332357,
+            "nonarg_bits_per_token": 4.900128428126397,
+            "arg_bits_per_literal_byte": 3.6800886150405447
+          }
+        },
+        "repo_2": {
+          "raw": {
+            "arg_bits": 4586.221217590021,
+            "nonarg_bits": 6094.717036773799,
+            "all_bits": 10680.93825436382,
+            "nonarg_bits_per_token": 5.236011199977491,
+            "arg_bits_per_literal_byte": 4.873773876291202
+          },
+          "temp": {
+            "arg_bits": 4590.285232488866,
+            "nonarg_bits": 6095.047074748476,
+            "all_bits": 10685.332307237342,
+            "nonarg_bits_per_token": 5.236294737756423,
+            "arg_bits_per_literal_byte": 4.878092701901027
+          },
+          "residual": {
+            "arg_bits": 4483.607588327948,
+            "nonarg_bits": 6250.819855654418,
+            "all_bits": 10734.427443982366,
+            "nonarg_bits_per_token": 5.370120150905857,
+            "arg_bits_per_literal_byte": 4.764726448807596
+          },
+          "temp_refit_residual": {
+            "arg_bits": 4485.869359751163,
+            "nonarg_bits": 6247.79202543511,
+            "all_bits": 10733.661385186273,
+            "nonarg_bits_per_token": 5.367518922195112,
+            "arg_bits_per_literal_byte": 4.767130031616539
+          }
+        },
+        "repo_9": {
+          "raw": {
+            "arg_bits": 4600.997377137653,
+            "nonarg_bits": 5543.799472671181,
+            "all_bits": 10144.796849808834,
+            "nonarg_bits_per_token": 4.8290936173093915,
+            "arg_bits_per_literal_byte": 4.524087883124536
+          },
+          "temp": {
+            "arg_bits": 4603.40035242261,
+            "nonarg_bits": 5534.5069270186505,
+            "all_bits": 10137.90727944126,
+            "nonarg_bits_per_token": 4.820999065347256,
+            "arg_bits_per_literal_byte": 4.526450690681033
+          },
+          "residual": {
+            "arg_bits": 4487.035788547531,
+            "nonarg_bits": 5683.873578703305,
+            "all_bits": 10170.909367250835,
+            "nonarg_bits_per_token": 4.951109389114377,
+            "arg_bits_per_literal_byte": 4.412031257175547
+          },
+          "temp_refit_residual": {
+            "arg_bits": 4487.213111431685,
+            "nonarg_bits": 5673.114699037518,
+            "all_bits": 10160.327810469204,
+            "nonarg_bits_per_token": 4.941737542715608,
+            "arg_bits_per_literal_byte": 4.412205615960359
+          }
+        },
+        "repo_0": {
+          "raw": {
+            "arg_bits": 3410.9083185423856,
+            "nonarg_bits": 6599.6396924898745,
+            "all_bits": 10010.548011032259,
+            "nonarg_bits_per_token": 4.962135107135244,
+            "arg_bits_per_literal_byte": 3.752374387835408
+          },
+          "temp": {
+            "arg_bits": 3406.3048608615454,
+            "nonarg_bits": 6589.922805228759,
+            "all_bits": 9996.227666090303,
+            "nonarg_bits_per_token": 4.954829176863728,
+            "arg_bits_per_literal_byte": 3.7473100779554955
+          },
+          "residual": {
+            "arg_bits": 3284.679103416715,
+            "nonarg_bits": 6763.748921701822,
+            "all_bits": 10048.428025118537,
+            "nonarg_bits_per_token": 5.085525505038964,
+            "arg_bits_per_literal_byte": 3.613508364594846
+          },
+          "temp_refit_residual": {
+            "arg_bits": 3279.3060431727667,
+            "nonarg_bits": 6751.242143788208,
+            "all_bits": 10030.548186960974,
+            "nonarg_bits_per_token": 5.076121912622712,
+            "arg_bits_per_literal_byte": 3.6075974072307666
+          }
+        },
+        "repo_6": {
+          "raw": {
+            "arg_bits": 3320.47251627859,
+            "nonarg_bits": 6817.330157187534,
+            "all_bits": 10137.802673466123,
+            "nonarg_bits_per_token": 5.023824728951756,
+            "arg_bits_per_literal_byte": 4.334820517334974
+          },
+          "temp": {
+            "arg_bits": 3318.4509746076583,
+            "nonarg_bits": 6809.286586414348,
+            "all_bits": 10127.737561022008,
+            "nonarg_bits_per_token": 5.017897263385665,
+            "arg_bits_per_literal_byte": 4.332181428991721
+          },
+          "residual": {
+            "arg_bits": 3208.49718954783,
+            "nonarg_bits": 7021.437296167762,
+            "all_bits": 10229.934485715592,
+            "nonarg_bits_per_token": 5.174235295628417,
+            "arg_bits_per_literal_byte": 4.1886386286525195
+          },
+          "temp_refit_residual": {
+            "arg_bits": 3206.030833023598,
+            "nonarg_bits": 7010.84648448374,
+            "all_bits": 10216.877317507338,
+            "nonarg_bits_per_token": 5.166430718116241,
+            "arg_bits_per_literal_byte": 4.18541884206736
+          }
+        },
+        "repo_11": {
+          "raw": {
+            "arg_bits": 4129.551011748906,
+            "nonarg_bits": 6077.879483649386,
+            "all_bits": 10207.430495398292,
+            "nonarg_bits_per_token": 5.006490513714486,
+            "arg_bits_per_literal_byte": 3.7747267017814496
+          },
+          "temp": {
+            "arg_bits": 4128.094047672937,
+            "nonarg_bits": 6071.7654278345335,
+            "all_bits": 10199.85947550747,
+            "nonarg_bits_per_token": 5.0014542239164195,
+            "arg_bits_per_literal_byte": 3.7733949247467438
+          },
+          "residual": {
+            "arg_bits": 3980.4608415665575,
+            "nonarg_bits": 6200.67868499842,
+            "all_bits": 10181.139526564977,
+            "nonarg_bits_per_token": 5.107643068367727,
+            "arg_bits_per_literal_byte": 3.6384468387262867
+          },
+          "temp_refit_residual": {
+            "arg_bits": 3977.728357476043,
+            "nonarg_bits": 6191.733342973441,
+            "all_bits": 10169.461700449483,
+            "nonarg_bits_per_token": 5.100274582350446,
+            "arg_bits_per_literal_byte": 3.635949138460734
+          }
+        }
+      },
+      "exact_replay": true
+    },
+    "4602-main_only": {
+      "fit": {
+        "beta": 1.0477286980531062,
+        "temperature": 0.954445556238179,
+        "fit_arg_nats_raw": 3.56599340489208,
+        "fit_arg_nats_temp": 3.562632472548057,
+        "fit_mean_derivative": 2.0218201994793142e-09
+      },
+      "checkpoint_sha256": "9ef5a0c0ff5cf6012a0d5a1818f6bb2cdaba0275e3c33d55eb83098df85a63a2",
+      "scores": {
+        "arg_present": {
+          "raw": {
+            "arg_bits": 23968.202328937376,
+            "nonarg_bits": 7339.5315017639605,
+            "all_bits": 31307.73383070133,
+            "nonarg_bits_per_token": 5.175974260764429,
+            "arg_bits_per_literal_byte": 4.17346375220919
+          },
+          "temp": {
+            "arg_bits": 23950.504225470413,
+            "nonarg_bits": 7296.099001481231,
+            "all_bits": 31246.60322695165,
+            "nonarg_bits_per_token": 5.145344852948682,
+            "arg_bits_per_literal_byte": 4.170382069557794
+          },
+          "residual": {
+            "arg_bits": 23327.661283044807,
+            "nonarg_bits": 7810.9743807849045,
+            "all_bits": 31138.635663829707,
+            "nonarg_bits_per_token": 5.5084445562658,
+            "arg_bits_per_literal_byte": 4.061929528651368
+          },
+          "temp_refit_residual": {
+            "arg_bits": 23304.792607170984,
+            "nonarg_bits": 7748.090400323041,
+            "all_bits": 31052.88300749402,
+            "nonarg_bits_per_token": 5.464097602484514,
+            "arg_bits_per_literal_byte": 4.057947519967088
+          }
+        },
+        "arg_absent": {
+          "raw": {
+            "arg_bits": 0.0,
+            "nonarg_bits": 30777.744911076083,
+            "all_bits": 30777.744911076083,
+            "nonarg_bits_per_token": 5.088912849053585,
+            "arg_bits_per_literal_byte": null
+          },
+          "temp": {
+            "arg_bits": 0.0,
+            "nonarg_bits": 30711.157198795503,
+            "all_bits": 30711.157198795503,
+            "nonarg_bits_per_token": 5.07790297599132,
+            "arg_bits_per_literal_byte": null
+          },
+          "residual": {
+            "arg_bits": 0.0,
+            "nonarg_bits": 31293.98493986566,
+            "all_bits": 31293.98493986566,
+            "nonarg_bits_per_token": 5.174269996670909,
+            "arg_bits_per_literal_byte": null
+          },
+          "temp_refit_residual": {
+            "arg_bits": 0.0,
+            "nonarg_bits": 31232.036070997307,
+            "all_bits": 31232.036070997307,
+            "nonarg_bits_per_token": 5.164027128141089,
+            "arg_bits_per_literal_byte": null
+          }
+        },
+        "total": {
+          "raw": {
+            "arg_bits": 23968.202328937376,
+            "nonarg_bits": 38117.276412840045,
+            "all_bits": 62085.478741777406,
+            "nonarg_bits_per_token": 5.105448220310748,
+            "arg_bits_per_literal_byte": 4.17346375220919
+          },
+          "temp": {
+            "arg_bits": 23950.504225470413,
+            "nonarg_bits": 38007.25620027674,
+            "all_bits": 61957.76042574714,
+            "nonarg_bits_per_token": 5.090712054684802,
+            "arg_bits_per_literal_byte": 4.170382069557794
+          },
+          "residual": {
+            "arg_bits": 23327.661283044807,
+            "nonarg_bits": 39104.95932065057,
+            "all_bits": 62432.62060369536,
+            "nonarg_bits_per_token": 5.237738992854348,
+            "arg_bits_per_literal_byte": 4.061929528651368
+          },
+          "temp_refit_residual": {
+            "arg_bits": 23304.792607170984,
+            "nonarg_bits": 38980.12647132034,
+            "all_bits": 62284.91907849133,
+            "nonarg_bits_per_token": 5.221018814803153,
+            "arg_bits_per_literal_byte": 4.057947519967088
+          }
+        },
+        "repo_4": {
+          "raw": {
+            "arg_bits": 3852.3174473475137,
+            "nonarg_bits": 6149.623364875809,
+            "all_bits": 10001.940812223322,
+            "nonarg_bits_per_token": 4.907919684657469,
+            "arg_bits_per_literal_byte": 3.7916510308538522
+          },
+          "temp": {
+            "arg_bits": 3845.587426467525,
+            "nonarg_bits": 6125.782071947921,
+            "all_bits": 9971.369498415446,
+            "nonarg_bits_per_token": 4.888892315999938,
+            "arg_bits_per_literal_byte": 3.7850269945546504
+          },
+          "residual": {
+            "arg_bits": 3721.3134468000753,
+            "nonarg_bits": 6295.568711039362,
+            "all_bits": 10016.882157839436,
+            "nonarg_bits_per_token": 5.024396417429658,
+            "arg_bits_per_literal_byte": 3.662710085433145
+          },
+          "temp_refit_residual": {
+            "arg_bits": 3714.7569924451723,
+            "nonarg_bits": 6274.176810675483,
+            "all_bits": 9988.933803120655,
+            "nonarg_bits_per_token": 5.007323871249388,
+            "arg_bits_per_literal_byte": 3.6562568823279253
+          }
+        },
+        "repo_2": {
+          "raw": {
+            "arg_bits": 4567.281552362401,
+            "nonarg_bits": 6153.5479840310145,
+            "all_bits": 10720.829536393416,
+            "nonarg_bits_per_token": 5.286553250885751,
+            "arg_bits_per_literal_byte": 4.853646708142828
+          },
+          "temp": {
+            "arg_bits": 4577.088296388014,
+            "nonarg_bits": 6152.733629152895,
+            "all_bits": 10729.82192554091,
+            "nonarg_bits_per_token": 5.285853633292866,
+            "arg_bits_per_literal_byte": 4.864068327723713
+          },
+          "residual": {
+            "arg_bits": 4498.500509047033,
+            "nonarg_bits": 6339.282402010347,
+            "all_bits": 10837.78291105738,
+            "nonarg_bits_per_token": 5.446118902070745,
+            "arg_bits_per_literal_byte": 4.780553144577081
+          },
+          "temp_refit_residual": {
+            "arg_bits": 4506.015010300798,
+            "nonarg_bits": 6333.695705497938,
+            "all_bits": 10839.710715798736,
+            "nonarg_bits_per_token": 5.441319334620222,
+            "arg_bits_per_literal_byte": 4.788538799469499
+          }
+        },
+        "repo_9": {
+          "raw": {
+            "arg_bits": 4543.442136281183,
+            "nonarg_bits": 5714.006783863378,
+            "all_bits": 10257.448920144558,
+            "nonarg_bits_per_token": 4.9773578256649635,
+            "arg_bits_per_literal_byte": 4.467494725940199
+          },
+          "temp": {
+            "arg_bits": 4544.596759220993,
+            "nonarg_bits": 5690.595282158332,
+            "all_bits": 10235.192041379327,
+            "nonarg_bits_per_token": 4.956964531496805,
+            "arg_bits_per_literal_byte": 4.468630048398223
+          },
+          "residual": {
+            "arg_bits": 4451.513546879651,
+            "nonarg_bits": 5845.666407772333,
+            "all_bits": 10297.179954651983,
+            "nonarg_bits_per_token": 5.092043909209349,
+            "arg_bits_per_literal_byte": 4.377102799291692
+          },
+          "temp_refit_residual": {
+            "arg_bits": 4450.259335193079,
+            "nonarg_bits": 5821.357310554256,
+            "all_bits": 10271.616645747334,
+            "nonarg_bits_per_token": 5.0708687374166,
+            "arg_bits_per_literal_byte": 4.375869552795555
+          }
+        },
+        "repo_0": {
+          "raw": {
+            "arg_bits": 3552.1497206148915,
+            "nonarg_bits": 6768.841972993303,
+            "all_bits": 10320.991693608197,
+            "nonarg_bits_per_token": 5.089354866912258,
+            "arg_bits_per_literal_byte": 3.907755468223203
+          },
+          "temp": {
+            "arg_bits": 3545.7187215844006,
+            "nonarg_bits": 6743.149629246336,
+            "all_bits": 10288.868350830737,
+            "nonarg_bits_per_token": 5.070037315222809,
+            "arg_bits_per_literal_byte": 3.9006806618090217
+          },
+          "residual": {
+            "arg_bits": 3421.0053397016386,
+            "nonarg_bits": 6955.663486042475,
+            "all_bits": 10376.668825744113,
+            "nonarg_bits_per_token": 5.229822169956748,
+            "arg_bits_per_literal_byte": 3.763482221893992
+          },
+          "temp_refit_residual": {
+            "arg_bits": 3412.8160151581933,
+            "nonarg_bits": 6926.3742979522785,
+            "all_bits": 10339.190313110472,
+            "nonarg_bits_per_token": 5.20780022402427,
+            "arg_bits_per_literal_byte": 3.7544730639804107
+          }
+        },
+        "repo_6": {
+          "raw": {
+            "arg_bits": 3322.1797802714905,
+            "nonarg_bits": 7058.519326941904,
+            "all_bits": 10380.699107213395,
+            "nonarg_bits_per_token": 5.2015617737228474,
+            "arg_bits_per_literal_byte": 4.337049321503251
+          },
+          "temp": {
+            "arg_bits": 3315.1008942180615,
+            "nonarg_bits": 7038.069143939166,
+            "all_bits": 10353.170038157226,
+            "nonarg_bits_per_token": 5.186491631495332,
+            "arg_bits_per_literal_byte": 4.327807955898253
+          },
+          "residual": {
+            "arg_bits": 3227.5960443678414,
+            "nonarg_bits": 7261.78272606679,
+            "all_bits": 10489.37877043463,
+            "nonarg_bits_per_token": 5.351350571898887,
+            "arg_bits_per_literal_byte": 4.213571859488043
+          },
+          "temp_refit_residual": {
+            "arg_bits": 3221.408561936065,
+            "nonarg_bits": 7237.247189310312,
+            "all_bits": 10458.655751246377,
+            "nonarg_bits_per_token": 5.33326985210782,
+            "arg_bits_per_literal_byte": 4.205494206182852
+          }
+        },
+        "repo_11": {
+          "raw": {
+            "arg_bits": 4130.831692059895,
+            "nonarg_bits": 6272.736980134632,
+            "all_bits": 10403.568672194528,
+            "nonarg_bits_per_token": 5.166999159913206,
+            "arg_bits_per_literal_byte": 3.7758973419194657
+          },
+          "temp": {
+            "arg_bits": 4122.412127591421,
+            "nonarg_bits": 6256.926443832085,
+            "all_bits": 10379.338571423505,
+            "nonarg_bits_per_token": 5.153975653897929,
+            "arg_bits_per_literal_byte": 3.768201213520495
+          },
+          "residual": {
+            "arg_bits": 4007.7323962485666,
+            "nonarg_bits": 6406.995587719256,
+            "all_bits": 10414.727983967821,
+            "nonarg_bits_per_token": 5.277591093673193,
+            "arg_bits_per_literal_byte": 3.663375133682419
+          },
+          "temp_refit_residual": {
+            "arg_bits": 3999.536692137674,
+            "nonarg_bits": 6387.275157330079,
+            "all_bits": 10386.811849467753,
+            "nonarg_bits_per_token": 5.261346917075848,
+            "arg_bits_per_literal_byte": 3.6558836308388245
+          }
+        }
+      },
+      "exact_replay": true
+    }
+  },
+  "inverse_temperature_bounds": [
+    0.0625,
+    8.0
+  ],
+  "bisections": 32,
+  "experiment_sha256": "8aa09e3e0d426d0d8d316639b9940d2313b9f01ff42469c897c1ac7f74050aa9",
+  "reference_sha256": "d60a38189c388091e82daf20f734db7d04d75e1476660b305c506413748d6538",
+  "cpu": 34,
+  "torch": "2.10.0+cu128",
+  "numpy": "2.5.5",
+  "seconds": 63.5177334130276
+}

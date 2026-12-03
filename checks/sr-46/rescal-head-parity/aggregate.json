@@ -1,0 +1,98 @@
+{
+  "status": "pass",
+  "seed": 4605,
+  "device": "cpu",
+  "torch": "2.10.0+cu128",
+  "source_sha256": {
+    "model.py": "25d4b3827fa76a84f7cf058d46d240b304cb84697c2d18ddf9883f0550155b52",
+    "inkling_attn_fused.py": "a2b4dfac45228ee62056b6f47f08f31e273bce0ac56dc58c1b60b86233abefa8",
+    "inkling_attnres.py": "f91090c6adf28850ab3396275995d1fe7bb36477d205428e8647c40f41275f37",
+    "inkling_sconv.py": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+    "score.py": "818a91e8cc39be1da9935b0c72911442623cc14e46e7c56ead5b69ca885c0409",
+    "appl.py": "bdc41c3ef1f3c24884cea07de78ab176fcc408fbcbaf03c3aef26c05eb9c84b3",
+    "bpb.py": "59a3976ed22f5df8839bb932986cf31724342754b158f6a76f1bca0679fb6c10",
+    "parity.py": "12e3cba13d1df4db904ab8e945a999f9f7791b31e2aa39cb5423224e340c8fff"
+  },
+  "model_overrides": {
+    "vocab": 265,
+    "bos_id": 258,
+    "eos_id": 259,
+    "layers": 2,
+    "hidden": 32,
+    "inter": 64,
+    "heads": 2,
+    "kv_heads": 1,
+    "head_dim": 16,
+    "d_rel": 8,
+    "rel_extent": 32,
+    "ngram_rows": 31,
+    "ngram_dim": 16,
+    "sliding_window_size": 32,
+    "seq_len": 48
+  },
+  "head_dtype": "torch.float32",
+  "cuda_mm_fp32_out": false,
+  "sessions": [
+    {
+      "tokens": 164,
+      "selected": 22,
+      "windows": 6,
+      "empty_windows": 3,
+      "literal_bos": true
+    },
+    {
+      "tokens": 56,
+      "selected": 11,
+      "windows": 2,
+      "empty_windows": 0,
+      "literal_bos": false
+    },
+    {
+      "tokens": 72,
+      "selected": 0,
+      "windows": 2,
+      "empty_windows": 2,
+      "literal_bos": true
+    }
+  ],
+  "chunk_sizes": [
+    1,
+    3,
+    8,
+    1024
+  ],
+  "max_projected_rows_per_chunk": {
+    "1": 1,
+    "3": 3,
+    "8": 8,
+    "1024": 11
+  },
+  "observed_mass": 33,
+  "expected_mass": 33.0,
+  "bias_range": [
+    -0.14222760498523712,
+    0.8324660062789917
+  ],
+  "max_abs_error": {
+    "logits": 7.152557373046875e-07,
+    "probability": 6.073925667982039e-08,
+    "expected": 5.7925188534646566e-08,
+    "bias": 2.9802322387695312e-08,
+    "judge_bits": 8.777382820568391e-07,
+    "frozen_logits": 0.0
+  },
+  "absolute_tolerances": {
+    "logits": 4e-06,
+    "probability": 5e-07,
+    "expected": 3e-06,
+    "bias": 6e-07,
+    "judge_bits": 4e-06,
+    "frozen_logits": 4e-06
+  },
+  "calibrated_checks_max_abs": {
+    "suffix": 0.0,
+    "post_eos_vs_fresh": 0.0,
+    "batch_isolation": 0.0,
+    "replay_after_interleaving": 0.0
+  }
+}
