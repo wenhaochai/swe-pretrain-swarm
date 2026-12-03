@@ -1,0 +1,19 @@
+{
+  "agent": "sr-12",
+  "branch": "sr-12/exp12-v2-res1-emadenom-extcd-15m",
+  "builds_on": [
+    "sr-26/exp13-dataref-v2-ctrl15@044d816f",
+    "sr-12/data-v1-control15@d24386ca"
+  ],
+  "reference": "/opt/start/data_ref (v2: 12Lx1024D single-pass Inkling 2 Mini, 0.14013 at 1h; 15m v2 control nanotb/489 = 0.21611225)",
+  "track": "data_and_tokenizer",
+  "role": "15m_treatment_screen_v2",
+  "control_v2_bpb_tool_args": 0.21611225,
+  "control_v1_bpb_tool_args": 0.25465064,
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "seed": 0,
+  "test_time_adaptation": false,
+  "hypothesis": "On frozen /opt/start/data_ref v2 (13/13 non-train.py code+budget files SHA-256 bit-identical to nanotb/489 = 0.21611225), eliminating the 42.8% failed resolved==0 Epoch-0 contamination via post-PPS pure_res1_select=1 (preserving repo_alpha=0.50 & dup_rel=0.22), pausing rather than skipping primary bins during extra injection (zero_skip_loader=1), stabilizing cross-batch gradient scale via zero-collective GPU EMA CE denominator (ema_loss_denom=0.92) + synthesized <tool_args> tilt (1.42/0.68 -> Bayes 1.00), and completing /data/train/extra cooldown at t=0.68 (~5.8x Muon momentum horizon before ema_start=0.77) lowers 15m dev_bpb_tool_args below paired seed-0 v2 control 0.21611 (paired 3-seed holdout ablation: 2.30758 -> 2.04992, -0.25767 BPB, 3/3 seeds).",
+  "submission_sha256": "d2718f33909313370976a7a2e8a45b5177a9a35cc3b06008a0d808b74a2e043b"
+}
