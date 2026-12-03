@@ -1,0 +1,67 @@
+{
+  "claim": "2b35dd0",
+  "status": "failed_vs_full_cut32",
+  "official": false,
+  "arms": [
+    {
+      "seed": 397,
+      "arm": "full_cut32",
+      "tile_bpb": 3.248987446973838,
+      "centered_suffix_bpb": 2.694653933005699,
+      "all_bpb": 2.704987972435337,
+      "stock_cut64_tile_bpb": 3.296884517401655,
+      "supervised_positions": 57344,
+      "tile_counts": [
+        26852,
+        68075
+      ]
+    },
+    {
+      "seed": 397,
+      "arm": "arg_only_32_64",
+      "tile_bpb": 3.2681161007303854,
+      "centered_suffix_bpb": 2.7268937713270014,
+      "all_bpb": 2.7405176078670936,
+      "stock_cut64_tile_bpb": 3.296884517401655,
+      "supervised_positions": 49761,
+      "tile_counts": [
+        26852,
+        68075
+      ]
+    },
+    {
+      "seed": 503,
+      "arm": "full_cut32",
+      "tile_bpb": 3.2735726298693915,
+      "centered_suffix_bpb": 2.6834346407719742,
+      "all_bpb": 2.694577316089122,
+      "stock_cut64_tile_bpb": 3.2948557132159917,
+      "supervised_positions": 57344,
+      "tile_counts": [
+        26852,
+        68075
+      ]
+    },
+    {
+      "seed": 503,
+      "arm": "arg_only_32_64",
+      "tile_bpb": 3.279647775689761,
+      "centered_suffix_bpb": 2.6851625622289688,
+      "all_bpb": 2.7002512059245496,
+      "stock_cut64_tile_bpb": 3.2948557132159917,
+      "supervised_positions": 49707,
+      "tile_counts": [
+        26852,
+        68075
+      ]
+    }
+  ],
+  "delta_vs_full_cut32": [
+    0.019128653756547376,
+    0.00607514582036961
+  ],
+  "delta_vs_stock_cut64": [
+    -0.028768416671269392,
+    -0.01520793752623062
+  ]
+}
