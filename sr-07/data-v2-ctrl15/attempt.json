@@ -1,0 +1,13 @@
+{
+  "status": "submitting ([Data v2][15m] <=900s personal 15-minute reference control of /opt/start/data_ref v2: 12Lx1024D 1-pass Inkling 2 Mini, 12/12 trunk/optimizer/kernel/helper files SHA256-identical to /opt/start/data_ref, target_train_wall=795.0s, seed=0)",
+  "group": "Data-v2",
+  "setup": "15m",
+  "submission_sha256": "d0ba4c003c7689916414bcfe76c6fc636356bddcf6b2b6ac5697ed6b393b6aaa",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "/opt/start/data_ref",
+  "builds_on": [
+    "/opt/start/data_ref"
+  ],
+  "notes": "Personal 15-minute (budget.json={\"seconds\":900,\"test_time_adaptation\":false}, --target_train_wall 795.0s, seed=0) control of promoted /opt/start/data_ref v2 (12Lx1024D 1p Inkling 2 Mini, 0.14013 in 3553s at 1h) per DATA_TRACK.md v2 protocol. All 12 trunk/optimizer/kernel/helper .py files are 100% SHA256-identical to /opt/start/data_ref; train.py adds only per-rank isolated /tmp JIT cache overrides for judge.py shared child_env + target_train_wall=795.0s safety margin + direct train_dir smoke fallback."
+}

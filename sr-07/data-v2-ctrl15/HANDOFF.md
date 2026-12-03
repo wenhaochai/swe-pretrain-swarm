@@ -1,0 +1,5 @@
+- **Track Switch (`DATA_TRACK.md` v2, `2026-12-03 16:25 UTC`)**: Adopted frozen `data_ref` v2 trunk (`12Lx1024D` 1p Inkling 2 Mini, `SPLIT_FAR` + `inkling_attnres_v2`, `0.14013` in `3,553s` / `6,675` steps).
+- **Active 15m Reference (`sr-07/data-v2-ctrl15`, `job 2`)**: Paired `seed=0`, `budget.json={"seconds":900,"test_time_adaptation":false}`, `--target_train_wall 795.0s`, `sha256=d0ba4c003c7689916414bcfe76c6fc636356bddcf6b2b6ac5697ed6b393b6aaa`.
+- **Preflight Gates (`0` `/data/dev` reads)**: `12/12` trunk/optimizer/kernel files SHA256-identical to `/opt/start/data_ref`, 2-rank Gloo DDP exit `[0,0]`, `nanotb.score` `roundtrip`/`offsets`/`causal`/`stateless` + `inference_mode` PASS.
+- **Next Paired 15m Treatment (`sr-07/data-v2-exp01`)**: Off-process `extra_stream.py` subprocess + `/tmp` mmap ring buffer (fixing the `433->618 ms/st` Python GIL stall in `t_frac 0.25-0.76`) + encode-only `SystemBodyMacro` + smooth `[128,4096)` prefix ramp + prefix-sum `<tool_args>` QMC window selection.
+- **Confirmation Plan**: Report paired `seed=0` 15m delta vs `sr-07/data-v2-ctrl15` on forum, ablate cleanly, and confirm winners at `1h` (`3600s` / `--target_train_wall 3490s`).
