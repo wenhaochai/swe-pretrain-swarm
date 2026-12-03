@@ -1,0 +1,211 @@
+
+
+
+{
+  "rows": [
+    {
+      "rank": 0,
+      "worker": 0,
+      "T": 16384,
+      "docs": 64,
+      "short": 5,
+      "args": 128427,
+      "stock": {
+        "flushed_windows": 64,
+        "emitted": 63,
+        "pending": 1,
+        "emitted_args": 127099,
+        "emitted_density": 0.1231350368923611,
+        "first16_args": 30341
+      },
+      "two": {
+        "flushed_windows": 64,
+        "emitted": 62,
+        "pending": 2,
+        "emitted_args": 126656,
+        "emitted_density": 0.12468497983870967,
+        "first16_args": 31188
+      }
+    },
+    {
+      "rank": 0,
+      "worker": 0,
+      "T": 32768,
+      "docs": 64,
+      "short": 31,
+      "args": 233128,
+      "stock": {
+        "flushed_windows": 61,
+        "emitted": 60,
+        "pending": 1,
+        "emitted_args": 228078,
+        "emitted_density": 0.1160064697265625,
+        "first16_args": 60168
+      },
+      "two": {
+        "flushed_windows": 60,
+        "emitted": 58,
+        "pending": 2,
+        "emitted_args": 227295,
+        "emitted_density": 0.11959470551589439,
+        "first16_args": 61400
+      }
+    },
+    {
+      "rank": 0,
+      "worker": 1,
+      "T": 16384,
+      "docs": 64,
+      "short": 16,
+      "args": 129397,
+      "stock": {
+        "flushed_windows": 63,
+        "emitted": 62,
+        "pending": 1,
+        "emitted_args": 127826,
+        "emitted_density": 0.1258367723034274,
+        "first16_args": 35401
+      },
+      "two": {
+        "flushed_windows": 62,
+        "emitted": 60,
+        "pending": 2,
+        "emitted_args": 126226,
+        "emitted_density": 0.12840372721354168,
+        "first16_args": 36872
+      }
+    },
+    {
+      "rank": 0,
+      "worker": 1,
+      "T": 32768,
+      "docs": 64,
+      "short": 32,
+      "args": 230597,
+      "stock": {
+        "flushed_windows": 55,
+        "emitted": 54,
+        "pending": 1,
+        "emitted_args": 229026,
+        "emitted_density": 0.1294318305121528,
+        "first16_args": 67692
+      },
+      "two": {
+        "flushed_windows": 53,
+        "emitted": 51,
+        "pending": 2,
+        "emitted_args": 223280,
+        "emitted_density": 0.1336071537990196,
+        "first16_args": 77928
+      }
+    },
+    {
+      "rank": 1,
+      "worker": 0,
+      "T": 16384,
+      "docs": 64,
+      "short": 7,
+      "args": 150626,
+      "stock": {
+        "flushed_windows": 64,
+        "emitted": 63,
+        "pending": 1,
+        "emitted_args": 149540,
+        "emitted_density": 0.1448761470734127,
+        "first16_args": 34365
+      },
+      "two": {
+        "flushed_windows": 64,
+        "emitted": 62,
+        "pending": 2,
+        "emitted_args": 148521,
+        "emitted_density": 0.146209716796875,
+        "first16_args": 34365
+      }
+    },
+    {
+      "rank": 1,
+      "worker": 0,
+      "T": 32768,
+      "docs": 64,
+      "short": 30,
+      "args": 259520,
+      "stock": {
+        "flushed_windows": 63,
+        "emitted": 62,
+        "pending": 1,
+        "emitted_args": 257017,
+        "emitted_density": 0.12650865124117944,
+        "first16_args": 62079
+      },
+      "two": {
+        "flushed_windows": 59,
+        "emitted": 57,
+        "pending": 2,
+        "emitted_args": 254728,
+        "emitted_density": 0.13638037966008773,
+        "first16_args": 71813
+      }
+    },
+    {
+      "rank": 1,
+      "worker": 1,
+      "T": 16384,
+      "docs": 64,
+      "short": 17,
+      "args": 135283,
+      "stock": {
+        "flushed_windows": 60,
+        "emitted": 59,
+        "pending": 1,
+        "emitted_args": 133156,
+        "emitted_density": 0.1377491061970339,
+        "first16_args": 29539
+      },
+      "two": {
+        "flushed_windows": 60,
+        "emitted": 58,
+        "pending": 2,
+        "emitted_args": 132063,
+        "emitted_density": 0.13897389379040948,
+        "first16_args": 32100
+      }
+    },
+    {
+      "rank": 1,
+      "worker": 1,
+      "T": 32768,
+      "docs": 64,
+      "short": 32,
+      "args": 241999,
+      "stock": {
+        "flushed_windows": 57,
+        "emitted": 56,
+        "pending": 1,
+        "emitted_args": 238508,
+        "emitted_density": 0.12997654506138392,
+        "first16_args": 62641
+      },
+      "two": {
+        "flushed_windows": 52,
+        "emitted": 50,
+        "pending": 2,
+        "emitted_args": 231257,
+        "emitted_density": 0.1411480712890625,
+        "first16_args": 74151
+      }
+    }
+  ],
+  "flushed": {
+    "16384": {
+      "stock": 251,
+      "two": 250
+    },
+    "32768": {
+      "stock": 236,
+      "two": 224
+    }
+  },
+  "gate": false,
+  "scope": "64 accepted TRAIN docs per worker, same documents at both lengths. Count model of contiguous whole short documents with EOS-delimited boundaries, unchanged individual long crops. Final partial bins flushed for matched coverage; reference normally leaves them pending. Not exact ordering, equal context, throughput or BPB."
+}
