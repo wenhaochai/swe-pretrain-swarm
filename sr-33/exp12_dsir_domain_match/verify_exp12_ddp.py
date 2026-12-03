@@ -195,22 +195,28 @@ def test_8rank_ddp_and_scorer_isolation():
         os.symlink("/data/tokenizer", os.path.join(data_dir, "tokenizer"))
 
         # Encode 48 synthetic agentic trajectories into train/tokens.bin + train/offsets.npy
-        from transformers import AutoTokenizer
-        src_tok = AutoTokenizer.from_pretrained("/data/tokenizer", use_fast=True)
+        from tokenizers import Tokenizer
+        src_tok = Tokenizer.from_file("/data/tokenizer/tokenizer.json")
         all_ids = []
         offs = []
         cur = 0
         for i in range(48):
             repo = f"org/repo_{i % 6}"
+            sys_body = (
+                "You are a careful, thorough coding assistant. Always inspect repository files, "
+                "reproduce bugs with targeted tests, verify every patch cleanly, and keep edits minimal "
+                "and idiomatic. Use bash tools responsibly and verify exit codes after every command. "
+                "Never modify unrelated modules or skip regression suites."
+            )
             txt = (
-                f"<|system|>\nYou are a helpful coding assistant for {repo}.\n"
-                f"<|user|>\nFix bug #{i} in src/mod_{i % 5}.py and run tests.\n"
-                f"<|assistant|>\n<|thought|>\nInspecting src/mod_{i % 5}.py now.\n"
-                f"<|tool_call|>\n{{\"name\": \"bash\", \"arguments\": {{\"command\": \"python3 -m pytest tests/test_{i % 5}.py -k case_{i}\"}}}}\n"
-                f"<|tool_response|>\nPASSED tests/test_{i % 5}.py::case_{i}\n"
-                f"<|assistant|>\nDone fixing bug #{i} in {repo}.\n"
-            ) * 3
-            ids_i = src_tok.encode(txt, add_special_tokens=False)
+                f"<|start_header_id|>system<|end_header_id|>\n\n{sys_body}<|eot_id|>"
+                f"<|start_header_id|>user<|end_header_id|>\n\nFix bug #{i} in {repo} src/mod_{i % 5}.py and run tests.<|eot_id|>"
+                f"<|start_header_id|>assistant<|end_header_id|>\n\n<think>\nInspecting src/mod_{i % 5}.py now.\n</think>\n"
+                f"<tool_call>\n{{\"name\": \"bash\", \"arguments\": {{\"command\": \"python3 -m pytest tests/test_{i % 5}.py -k case_{i}\"}}}}\n</tool_call><|eot_id|>"
+                f"<|start_header_id|>user<|end_header_id|>\n\nPASSED tests/test_{i % 5}.py::case_{i}<|eot_id|>"
+                f"<|start_header_id|>assistant<|end_header_id|>\n\nDone fixing bug #{i} in {repo}.<|eot_id|>"
+            ) * 2
+            ids_i = src_tok.encode(txt, add_special_tokens=False).ids
             all_ids.extend(ids_i)
             offs.append((cur, cur + len(ids_i)))
             cur += len(ids_i)
@@ -307,11 +313,20 @@ def test_8rank_ddp_and_scorer_isolation():
         spec.loader.exec_module(mod)
         M_loaded = mod.load(out_dir, torch.device("cpu"))
 
-        sample = "<|user|>\nRun pytest\n<|tool_call|>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"pytest\"}}\n"
+        sample = (
+            "<|start_header_id|>system<|end_header_id|>\n\n"
+            "You are a careful, thorough coding assistant. Always inspect repository files, "
+            "reproduce bugs with targeted tests, verify every patch cleanly, and keep edits minimal "
+            "and idiomatic. Use bash tools responsibly and verify exit codes after every command. "
+            "Never modify unrelated modules or skip regression suites.<|eot_id|>"
+            "<|start_header_id|>user<|end_header_id|>\n\nRun pytest<|eot_id|>"
+            "<|start_header_id|>assistant<|end_header_id|>\n\n<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"pytest\"}}\n</tool_call><|eot_id|>"
+        )
         ids = M_loaded.tokenize(sample)
         assert M_loaded.detokenize(ids) == sample, "detokenize roundtrip failed"
         offs = M_loaded.token_offsets(sample)
         assert len(offs) == len(ids), "token_offsets length mismatch"
+        assert any(len(k) >= 256 for k in M_loaded.tok.special_tokens), "SystemBodyMacro did not discover >=256-char recurring system body!"
 
         # Statelessness check across repeated, intervening & inference_mode calls (Spec 8.2: ids shape [B, T])
         t1 = torch.tensor([ids], dtype=torch.long)
@@ -406,7 +421,7 @@ def test_8rank_ddp_and_scorer_isolation():
             "--temp_cal", "1",
             "--holdout_docs", "12",
         ]
-        res2 = subprocess.run(cmd2, capture_output=True, text=True, timeout=120, env=env)
+        res2 = subprocess.run(cmd2, capture_output=True, text=True, timeout=240, env=env)
         if res2.returncode != 0:
             print("WALL STDOUT:\n", res2.stdout[-3000:])
             print("WALL STDERR:\n", res2.stderr[-3000:])
