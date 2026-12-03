@@ -19,6 +19,7 @@ os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
 os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("RAYON_NUM_THREADS", "12" if str(_local_rank_env) == "0" else "2")
 
 import argparse
 import collections
@@ -717,6 +718,11 @@ def fit_copy_tokenizer(
     overflow = []
     seen_repos = set()
     raw_bytes = 0
+    if len(src_toks) > 0 and len(cand_idxs) > 16:
+        for _pi in sorted(cand_idxs):
+            _ps = int(src_offs[_pi, 0])
+            if 0 <= _ps < len(src_toks):
+                _ = int(src_toks[_ps])
     for k_i, idx in enumerate(cand_idxs):
         slo, shi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
         L = shi - slo
@@ -907,7 +913,15 @@ def fit_copy_tokenizer(
         special_tokens=[],
         initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
     )
-    tok.train_from_iterator(chunks, trainer=trainer)
+    _prev_tp_env = os.environ.get("TOKENIZERS_PARALLELISM")
+    os.environ["TOKENIZERS_PARALLELISM"] = "true"
+    try:
+        tok.train_from_iterator(chunks, trainer=trainer)
+    finally:
+        if _prev_tp_env is None:
+            os.environ.pop("TOKENIZERS_PARALLELISM", None)
+        else:
+            os.environ["TOKENIZERS_PARALLELISM"] = _prev_tp_env
 
     u2b = _bytes_to_unicode()
     rt = json.loads(tok.to_str())
@@ -4679,6 +4693,10 @@ def _run_main():
                         t_frac_next = elapsed_s / max(1.0, m_budget_s)
                     if t_frac_next >= cur_end_frac:
                         ep_next, frac_next = loader.cursor_state(stage_steps)
+                        if use_ddp:
+                            _cur_sync = [int(ep_next), float(frac_next)]
+                            dist.broadcast_object_list(_cur_sync, src=0)
+                            ep_next, frac_next = int(_cur_sync[0]), float(_cur_sync[1])
                         stg_dt = max(1e-6, elapsed_s - stage_start_s)
                         stage_log.append({
                             "stage": cur_stage_idx + 1,
