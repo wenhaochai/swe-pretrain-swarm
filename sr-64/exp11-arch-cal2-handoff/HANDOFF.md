@@ -1,0 +1,5 @@
+Owner Arch + Calibration Handoff (`sr-64/exp11-arch-cal2-handoff`, archived unsubmitted per `DATA_TRACK.md`):
+1. Multi-Hash Coprime `CRT-K4` `{2,3,4}`-gram `HydraOut` (`model.py`, `inkling_arch.py`): `K=4` coprime prime tables/order (`131K` rows) -> `-0.1050` BPB on `MHGAU` (`3/3` seeds) and `-0.0666` BPB on `Inkling2Mini` (`3/3` seeds) vs `K=1`.
+2. Repo-Capped (`--cal_rcap=2.0`) 6-Stage 2-Fold OOS Readout Cal 2.0 (`train.py`, `model.py`): `2D_LP + delta_b[V] + s1[t] + s2[t-1] + s3[t-2] + s_big` with 3-Level Hierarchical EB (`1.0 -> ByteLen(5) -> CanonSubword -> TokenID`, `13/13` wins) -> `-0.0446` BPB single-model (`6/6`).
+3. Stage 3 Context-Conditioned Ensemble Weights `ctx_w(ids[t])` + Stage 4 Post-Ensemble Static Cal (`ens_delta_b + ens_s1 + ens_s2 + ens_s3` w/ 3-Level Hier-EB): `-0.0252` BPB additional on `K=3` ensemble (`0` trunk FLOPs, `causal=0.0`, `stateless=0.0`).
+4. Hyperspherical `ShardedSplitMuonH` `linear` WSD `wsd_decay=0.78` (`-0.0138` BPB vs `0.55`, `3/3` seeds); `sr-64` now pivoted 100% to `/opt/start/data_ref` v2 Data + Tokenizer Track.

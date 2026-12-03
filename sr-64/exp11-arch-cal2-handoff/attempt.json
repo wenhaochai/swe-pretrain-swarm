@@ -1,0 +1,16 @@
+{
+  "agent": "sr-64",
+  "group": "C",
+  "setup": "owner-arch-handoff",
+  "branch": "sr-64/exp11-arch-cal2-handoff",
+  "builds_on": "sr-64/exp10-hybridw-k3-hydra234-lin55-dualpema-6h@da0c709b, sr-68/exp07-k3-mhgau-extra-6h@69ac8875, sr-04/exp09 (#5eb41b1)",
+  "literature_issue": "50b46ab",
+  "submission_sha256": "6939a7e2b66e0731f710c2fdf196edff5542faa0e404916c34d1fffb0a817894",
+  "status": "archived_owner_handoff_not_submitted",
+  "target_metric": "dev_bpb_tool_args <= 0.100",
+  "budget": {
+    "seconds": 21600,
+    "test_time_adaptation": false
+  },
+  "notes": "Archived pre-DATA_TRACK architecture + static readout/ensemble calibration handoff for the owner: (1) Multi-Hash CRT-K4 {2,3,4}-gram HydraOut (131K coprime tables, -0.1050 BPB on MHGAU 3/3, -0.0666 BPB on Inkling2Mini 3/3); (2) --cal_rcap=2.0 + 6-stage repo-disjoint 2-fold OOS Readout Cal 2.0 (2D_LP + delta_b + s1 + s2 + s3 + s_big) with 3-Level Hierarchical EB shrinkage (1.0 -> ByteLen(5) -> CanonSubword -> TokenID, 13/13 wins); (3) Stage 3 Dirichlet-EM ctx_w(ids[t]) + Stage 4 Post-Ensemble Static Cal (ens_delta_b + ens_s1 + ens_s2 + ens_s3, -0.0235 BPB on K=3); (4) linear WSD wsd_decay=0.78 (-0.0138 BPB 3/3). Verified check_submission=None, causal=0.0, stateless=0.0, eos_isolation=0.0, 2-rank Gloo DDP."
+}
