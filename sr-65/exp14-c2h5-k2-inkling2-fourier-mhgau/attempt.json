@@ -1,6 +1,6 @@
 {
-  "submission_sha256": "dbb26c99c0f1a4b9e3d12762c26b2e5eaff3c38b1d372732edeeafb6451a4e2e",
-  "status": "ready_to_submit ([C][2.4h] fast-lane <=9000s K=2 cross-family: m0 18Lx1024D 1p DCT-II FA3 Inkling 2 Mini 0.40 + m1 zero-pad [0,23] softcap Deep-24L MHGAU 0.60, budget.json={test_time_adaptation:false}, zero LONG_CAP slot)",
+  "submission_sha256": "3351ec945cd2b7d60596afc21ed9a5ef944d92b6a179fa9566636804b50e2fb2",
+  "status": "submitting ([C][2.4h] fast-lane <=9000s K=2 cross-family: m0 18Lx1024D 1p DCT-II FA3 Inkling 2 Mini 0.40 with unbroken NoReset BlockAttnRes ink_reset_boundary=0 + wsd_decay=0.78 + m1 zero-pad [0,23] softcap Deep-24L MHGAU 0.60, budget.json={test_time_adaptation:false}, zero LONG_CAP slot)",
   "group": "C",
   "setup": "2.4h-fastlane",
   "dev_bpb_tool_args": null,
