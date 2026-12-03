@@ -1,6 +1,6 @@
 {
   "claim": "3441f4baaa35ee1ab790df79eebe5a519e6dc7923e74bbde5085737598804013",
-  "status": "active_cpu_fits",
+  "status": "completed_cpu_only",
   "submission_sha256": null,
   "dev_bpb": null,
   "notes": "Builds-on: sr-50/inkling12-gains-matched-t96@21b9ce1aaeb2194e86aba5b49dd2688923eb7889 and sr-50/inkling12-gains-ctx384@4ed22ecf1e50dcec5b4d701b61402ac6794ae092. full_endpoints.json is the latter's byte-identical published results.json. Their harnesses differ only in post-SWA isolation tests/metadata. Prior 16 endpoints validated before fits. Related but distinct: sr-52/inkling2-prefix-training tests T192 training, different arms/seeds/panels.",
@@ -9,5 +9,104 @@
   "design": "Exact frozen 640 training, 60 A, 60 B. Fresh one-thread CPU fit for each parent and gain; seeds 56/57 A, 58/59 B. 12 layers, one pass, width 64, 100 updates B2, matched init/stream, inherited optimizer, normalized SWA steps 78/82/86/90/94/98. 76800 input slots, 19000 supervised targets/fit, all argument labels retained. T96 replay independently hashes all retained labels and weights; actual runtime input hash equals full T384 stream. Only output gather/weighting differs from full T384 training.",
   "analysis": "Four strictly negative gain-minus-parent restricted deltas required. Always report all eight endpoints, four deltas and arithmetic means. Full-minus-restricted and restricted-minus-short reported per arm and in gain deltas, per seed and mean. All historical endpoints known: exploratory interactions, not prospective tests. Full vs restricted isolates removing prefix supervision (and its normalization/readout cost) with fixed input and model. Restricted vs short changes train+score context, BOS vs real predictor for target 289 and compute. Not official dev, matched FLOPs or a production forecast.",
   "recovery": "python3 -I sr-50/inkling12-prefix-loss-control/experiment.py resume from this branch. Local cache /tmp/sr50-ctx384-out/windows.npz or original train-only study.prep with SHA gate. Atomic validated per-arm JSON; resume skips completed arms. Only scalar metadata/results leave machine. Driver pushes each completed pair then final results and claim comment.",
-  "fit_source_commit": "cbdf890b406f7303174f1bd3db825f37fec1ae3a"
+  "fit_source_commit": "cbdf890b406f7303174f1bd3db825f37fec1ae3a",
+  "results": {
+    "pairs": [
+      {
+        "seed": 56,
+        "panel": "A",
+        "restricted": {
+          "parent": 2.077569056923131,
+          "gain": 2.0443432438343563,
+          "delta": -0.033225813088774814
+        },
+        "full_minus_restricted": {
+          "parent": -0.121516228083562,
+          "gain": -0.11339918510715474,
+          "delta": 0.008117042976407252
+        },
+        "restricted_minus_short": {
+          "parent": 0.0043489288960123496,
+          "gain": -0.012295171217110212,
+          "delta": -0.016644100113122562
+        }
+      },
+      {
+        "seed": 57,
+        "panel": "A",
+        "restricted": {
+          "parent": 2.0633890837036213,
+          "gain": 2.0402418763652697,
+          "delta": -0.023147207338351627
+        },
+        "full_minus_restricted": {
+          "parent": -0.1402560351403983,
+          "gain": -0.1254668925820559,
+          "delta": 0.014789142558342405
+        },
+        "restricted_minus_short": {
+          "parent": -0.0004161200927934594,
+          "gain": -0.0070734984194094075,
+          "delta": -0.006657378326615948
+        }
+      },
+      {
+        "seed": 58,
+        "panel": "B",
+        "restricted": {
+          "parent": 1.9663571344016633,
+          "gain": 1.9303486188479446,
+          "delta": -0.036008515553718645
+        },
+        "full_minus_restricted": {
+          "parent": -0.1270966562341791,
+          "gain": -0.10064409133721042,
+          "delta": 0.026452564896968678
+        },
+        "restricted_minus_short": {
+          "parent": 0.0020235371800880753,
+          "gain": -0.024106907089882057,
+          "delta": -0.026130444269970132
+        }
+      },
+      {
+        "seed": 59,
+        "panel": "B",
+        "restricted": {
+          "parent": 1.9967346693142862,
+          "gain": 1.982007291525194,
+          "delta": -0.014727377789092166
+        },
+        "full_minus_restricted": {
+          "parent": -0.10979582399381749,
+          "gain": -0.1344287059319884,
+          "delta": -0.024632881938170925
+        },
+        "restricted_minus_short": {
+          "parent": 0.002737314084124476,
+          "gain": 0.0028715274003487945,
+          "delta": 0.00013421331622431865
+        }
+      }
+    ],
+    "means": {
+      "restricted": {
+        "parent": 2.0260124860856754,
+        "gain": 1.999235257643191,
+        "delta": -0.026777228442484313
+      },
+      "full_minus_restricted": {
+        "parent": -0.12466618586298922,
+        "gain": -0.11848471873960237,
+        "delta": 0.006181467123386852
+      },
+      "restricted_minus_short": {
+        "parent": 0.0021734150168578603,
+        "gain": -0.01015101233151322,
+        "delta": -0.012324427348371081
+      }
+    },
+    "strict_wins": 4,
+    "criterion_met": true
+  }
 }

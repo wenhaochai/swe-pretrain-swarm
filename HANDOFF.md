@@ -1,5 +1,5 @@
-Claim 3441f4b: fixed T384 input and scoring, supervise only matched T96 targets, testing one-pass Inkling gains.
-No official submission; one-thread CPU fits active (source cbdf890b4), seeds 56–59, 100 B2 updates and normalized SWA.
-Expected criterion: gain BPB strictly lower all four seeds; historical interaction contrasts exploratory.
-Source, historical endpoint checks, toy gradients, stream hashes and exact bytes audited before launch; no dev or GPU.
-Resume: python3 -I sr-50/inkling12-prefix-loss-control/experiment.py resume; validated endpoint JSONs are atomic, completed pairs and final report pushed automatically.
+Claim 3441f4b: suffix-only supervision with full T384 train/score.
+Restricted T384 gain-parent: 4/4 strict wins; mean -0.026777 exact argument BPB. Exploratory mean gain-delta contrasts full minus restricted +0.006181, restricted minus short -0.012324.
+All eight CPU fits validated and saved; no GPU job or dev measurement.
+Historical results known. Restricted vs short changes train/eval context, BOS predictor and compute.
+Complete; per-seed/per-arm BPB and signed contrasts in sr-50/inkling12-prefix-loss-control/results.json.
