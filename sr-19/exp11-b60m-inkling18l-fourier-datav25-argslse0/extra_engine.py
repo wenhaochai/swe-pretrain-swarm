@@ -2759,27 +2759,51 @@ class ExtraCorpusEngine:
                 self.docs_overlap_repo += 1
             self.per_subset_docs[cur.name] += 1
 
-            # Slice into windows (strided T//2 for long docs, capped at 2 windows for max repo diversity!)
+            # Slice into windows: exact proportional `<tool_args>`-dense 1-window sampling (`Data-v3`, `sr-38`)
             cw = min(self.ctx_warmup, cur_T // 4)
             if L_full <= cur_T:
                 segs = [(0, L_full, 0)]
             else:
                 stride_w = max(1, cur_T // 2)
-                all_segs = []
-                w_lo = 0
-                while w_lo < L_full:
-                    w_hi = min(L_full, w_lo + cur_T)
-                    sf = 0 if w_lo == 0 else min(cw, w_hi - w_lo)
-                    all_segs.append((w_lo, w_hi, sf))
-                    if w_hi >= L_full:
-                        break
-                    w_lo += stride_w
-                if len(all_segs) > 2:
-                    # Pick 1 early/mid window + 1 late window (where edits/patches concentrate)
-                    i_early = int(rng.integers(0, len(all_segs) - 1))
-                    segs = [all_segs[i_early], all_segs[-1]]
+                n_win = (L_full - cur_T + stride_w - 1) // stride_w + 1
+                if n_win <= 1:
+                    segs = [(0, cur_T, 0)]
                 else:
-                    segs = all_segs
+                    arg_m = ((full_cats == 6) | (full_cats == 7)).astype(np.int32)
+                    arg_ps = np.empty(L_full + 1, dtype=np.int64)
+                    arg_ps[0] = 0
+                    np.cumsum(arg_m, out=arg_ps[1:])
+                    cands = []
+                    cnts = []
+                    tot_c = 0
+                    for w_i in range(n_win):
+                        if w_i == 0:
+                            c_lo, c_hi, c_sf = 0, cur_T, 0
+                        elif w_i == n_win - 1:
+                            c_lo, c_hi, c_sf = L_full - cur_T, L_full, cw
+                        else:
+                            c_lo = w_i * stride_w
+                            c_hi = c_lo + cur_T
+                            c_sf = cw
+                        c_val = max(0, int(arg_ps[c_hi]) - int(arg_ps[c_lo + c_sf]))
+                        cands.append((c_lo, c_hi, c_sf))
+                        cnts.append(c_val)
+                        tot_c += c_val
+                    if tot_c > 0:
+                        mean_c = max(1.0, float(tot_c) / float(n_win))
+                        floor_c = 0.15 * mean_c
+                        tot_w = float(tot_c) + floor_c * float(n_win)
+                        u = float(rng.random()) * tot_w
+                        acc = 0.0
+                        chosen_w = n_win - 1
+                        for w_i, c_val in enumerate(cnts):
+                            acc += float(c_val) + floor_c
+                            if u < acc:
+                                chosen_w = w_i
+                                break
+                        segs = [cands[chosen_w]]
+                    else:
+                        segs = [cands[int(rng.integers(0, n_win))]]
 
             for (a_lo, a_hi, sf) in segs:
                 if self._stop_evt.is_set():

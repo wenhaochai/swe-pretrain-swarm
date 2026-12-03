@@ -1,21 +1,29 @@
-"""Group [B] Pure-Static Data-Efficiency Trainer (`sr-44/exp17-b60m-inkling1p-24l-lexmix-argsghb-ust15`):
-Unlooped `24L x 1-pass` `D=1024` `Inkling 2 Mini` (`~323.2M` unique physical non-emb / `~390.4M` total, `4x` 5:1 cycles, `block=6` BlockAttnRes aligned to Full-32K `[5,11,17,23]`)
-+ 8xH100-Proven `BoundaryLexMixV` (`--use_lexmix 1`, `sr-46/sr-69`, `nanotb/351: -0.0057`, full-attn block-exit layers `[5,11,17,23]` while keeping 100% of 20 sliding layers on 5-way WGMMA packing + paired KV sconv)
-+ Zero-Param Full-Attn Exclusive Self-Attention (`XSA`, `arXiv:2603.09078`, global layers `[5,11,17,23]`, mirrored in `inkling_ckpt.py` for bit-exact split-checkpoint parity)
-+ Args-Only-Grad Learnable `head_bias` (`--learn_head_bias 1`, `--head_bias_lr_scale 0.15`, initialized from sqrt-repo-balanced `<tool_args>`-only `lse=0` prior, zero-alloc GEMV in `FusedDenseBF16CE`, 3/3 OOS win vs frozen A1 & all-token-grad A2)
-+ Zero-Hardcoding UST v4.5 (`extra_engine.py`): 13/13 genuine `<think>` subsets (4 foreign-schema UST subsets at 98.3%-100%), Period-1/2 `<tool_call>` death-loop truncation (`0/301` Primary FP), intra-extra `task_dedup_cap=2`, `wrap_think` disabled (2/2 falsified)
-+ Packed 5-way WGMMA + `gate_proj + up_proj` GEMM + CUDA BF16 Trunk Precast in `model.load()` + Isolated Scorer `_THIS_DIR` Import Guard
-+ `SublayerScale(2.0, 0.5)` + Uncheckpointed Default (`checkpoint_loop=0`) with Collective-Safe 3-Level Warmup HBM Preflight Guard (`0 -> 1 -> 2`)
-+ Scale-Decoupled `LexSym` Init (`embed=z/D, lm_head=z/sqrt(D)`) + Proven 4-Kernel Group D SM90 Stack + `SystemBodyMacro` + `EmptyArgsMask` + Disjoint `GoldenPartTile` + `MTP-AdamC` + Compile-Away `DualSurface` + `RowEq-AdamH` + Post-Extra `Power-EMA`/`Sphere-SWA` OOS Gate (`0.78+`) + Folded `1/tau*`.
+"""Group [B] Pure-Static Data-Efficiency Trainer (`sr-19/exp11-b60m-inkling18l-fourier-datav25-argslse0`):
+Unlooped `18L x 1-pass` `D=1024` `Inkling 2 Mini` (`BoundFull[3,9,15]`, `n_layers_per_attn_res_block=3`, `ar_reset_boundary=1`)
++ SM90 DCT-II Split-Band FA3 (`inkling_attn_fourier.py`, `near=64, nfreq=32`, step-cached `_split_band_pack`) + `sr54::static_sconv_fwd`
++ `SublayerScale(2.0, 0.5)` + `<eos>`-SmearGate + `DenseVE-b3` + zero-spill `BoundaryMSAR-12` on `[3, 9, 15]` (`W <= 32`)
++ Data-v3 (`prop_exact` `p(w) prop n_args(w) + 0.15*mean(n_args)` on primary + `extra/`, `tight85` ~84% `res==1`, two-phase cooldown `0.76`, `--sys_macro_strip_bpe 0`)
++ Pass-Gated 13-Subset UST v4.5 (`p_floor=0.30 -> p_max=0.50` over true sampled `primary_pass in [0.50, 1.30]`, cosine -> `0.0` by `0.76`)
++ Proven `wsd_decay=0.78` (`stable_end=0.22`) + `z_loss=0.0` + Re-origined `Power-EMA` (`0.78`) & `Sphere-SWA` (`0.84`)
++ Frozen `RepoSqrt ArgsOnly-LSE0` `head_bias` + 2-Fold Repo-Disjoint Guarded `(inv_tau*, delta_pmi*)` Calibration.
 """
 import os
+import tempfile
+import time
 
-# Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_T0_IMPORT = time.perf_counter()
+
+# Crash Guards N1-N6: Forced per-rank isolated /tmp JIT + tempfile caches BEFORE `import torch` / `triton`
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
+_tmp_root = f"{_jit_root}/tmp"
+for _d in (_tmp_root, f"{_jit_root}/triton", f"{_jit_root}/inductor", f"{_jit_root}/torch_ext"):
+    os.makedirs(_d, mode=0o755, exist_ok=True)
+os.environ["TMPDIR"] = _tmp_root
+tempfile.tempdir = _tmp_root
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -31,9 +39,7 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
-import time
 import traceback
 import warnings
 from concurrent.futures import ThreadPoolExecutor
@@ -109,20 +115,27 @@ def parse():
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
     ap.add_argument("--sconv_kernel_size", type=int, default=4)
-    ap.add_argument("--n_layers_per_attn_res_block", type=int, default=6)
+    ap.add_argument("--n_layers_per_attn_res_block", type=int, default=3)
+    ap.add_argument("--full_attn_every", type=int, default=6)
+    ap.add_argument("--full_attn_offset", type=int, default=3)
+    ap.add_argument("--ar_reset_boundary", type=int, default=1)
+    ap.add_argument("--use_fourier_rel", type=int, default=1)
+    ap.add_argument("--fourier_rel_near", type=int, default=64)
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--loop_start", type=int, default=4)
     ap.add_argument("--loop_end", type=int, default=14)
     ap.add_argument("--loop_num_passes", type=int, default=1)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
     ap.add_argument("--use_smear", type=int, default=1)
-    ap.add_argument("--use_sublayer_scale", type=int, default=0)
-    ap.add_argument("--post_attn_scale_init", type=float, default=1.0)
-    ap.add_argument("--post_mlp_scale_init", type=float, default=1.0)
+    ap.add_argument("--use_sublayer_scale", type=int, default=1)
+    ap.add_argument("--post_attn_scale_init", type=float, default=2.0)
+    ap.add_argument("--post_mlp_scale_init", type=float, default=0.5)
     ap.add_argument("--use_q_canon", type=int, default=0)
     ap.add_argument("--use_canon_d", type=int, default=0)
     ap.add_argument("--use_dense_ve", type=int, default=1)
     ap.add_argument("--use_boundary_msar", type=int, default=1)
+    ap.add_argument("--msar_mode", type=str, default="full", choices=("full", "all"))
     ap.add_argument("--use_lexmix", type=int, default=1)
     ap.add_argument("--use_xsa_full", type=int, default=0)
     ap.add_argument("--indep_head", type=int, default=1)
@@ -141,23 +154,32 @@ def parse():
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
-    # Within-Repo PPS + Disjoint Golden-Phase Partition Tiling + Rotated-Prefix Orphan Copy Damping
+    # Data-v3: Proportional Arg-Dense 1-Window (`prop_exact`) + `tight85` + Two-Phase Pure-Target Cooldown
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--golden_part_tile", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=4096)
+    ap.add_argument("--golden_part_tile", type=int, default=0)
+    ap.add_argument("--argdense_prop_alpha", type=float, default=0.15)
+    ap.add_argument("--argdense_k", type=int, default=3)
+    ap.add_argument("--ctx_warmup", type=int, default=1024)
     ap.add_argument("--orphan_damp", type=int, default=1)
     ap.add_argument("--orphan_prefix", type=int, default=4096)
     ap.add_argument("--orphan_scale", type=float, default=0.42)
     ap.add_argument("--work_match_block", type=int, default=64)
-    ap.add_argument("--tier_a_frac", type=float, default=0.75)
-    ap.add_argument("--repo_alpha", type=float, default=0.50)
-    ap.add_argument("--res0_rel", type=float, default=0.16)
-    ap.add_argument("--dup_rel", type=float, default=0.22)
+    ap.add_argument("--tier_a_frac", type=float, default=0.50)
+    ap.add_argument("--repo_alpha", type=float, default=0.25)
+    ap.add_argument("--res0_rel", type=float, default=0.12)
+    ap.add_argument("--dup_rel", type=float, default=0.35)
+    ap.add_argument("--two_phase_curr", type=int, default=1)
+    ap.add_argument("--cool_phase_start", type=float, default=0.76)
+    ap.add_argument("--cool_tier_a_frac", type=float, default=0.48)
+    ap.add_argument("--cool_repo_alpha", type=float, default=0.35)
+    ap.add_argument("--cool_res0_rel", type=float, default=0.10)
+    ap.add_argument("--cool_dup_rel", type=float, default=0.15)
     ap.add_argument("--meta_timeout_s", type=float, default=260.0)
-    # IsoHomoCopyTikTok Repo-Stratified Fast BPE + Runtime SystemBodyMacro (`V=32,768`)
+    # IsoHomoCopyTikTok Repo-Stratified Fast BPE + Encode-Only SystemBodyMacro (`--sys_macro_strip_bpe 0`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--sys_body_macro", type=int, default=1)
+    ap.add_argument("--sys_macro_strip_bpe", type=int, default=0)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
@@ -187,7 +209,7 @@ def parse():
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
-    ap.add_argument("--z_loss", type=float, default=2e-4)
+    ap.add_argument("--z_loss", type=float, default=0.0)
     ap.add_argument(
         "--head_marginal",
         type=str,
@@ -197,30 +219,31 @@ def parse():
     ap.add_argument("--head_marginal_mass", type=float, default=8.0)
     ap.add_argument("--head_marginal_center", type=str, default="lse0", choices=("lse0", "mean0"))
     ap.add_argument("--head_marginal_repo_balance", type=int, default=1)
-    ap.add_argument("--learn_head_bias", type=int, default=1)
+    ap.add_argument("--learn_head_bias", type=int, default=0)
     ap.add_argument("--head_bias_lr_scale", type=float, default=0.15)
     ap.add_argument("--ctx_only_conj", type=int, default=1)
     ap.add_argument("--conj_end", type=float, default=0.92)
     ap.add_argument("--unbiased_mtp", type=int, default=1)
     ap.add_argument("--swa_enable", type=int, default=1)
-    ap.add_argument("--swa_start", type=float, default=0.85)
+    ap.add_argument("--swa_start", type=float, default=0.84)
     ap.add_argument("--swa_every", type=int, default=8)
     ap.add_argument("--pema_enable", type=int, default=1)
     ap.add_argument("--pema_start", type=float, default=0.78)
     ap.add_argument("--pema_gamma", type=float, default=3.50)
     ap.add_argument("--pema_every", type=int, default=4)
     ap.add_argument("--temp_cal", type=int, default=1)
+    ap.add_argument("--pmi_cal", type=int, default=1)
     ap.add_argument("--val_docs", type=int, default=32)
     ap.add_argument("--seen_eval_docs", type=int, default=0)
     ap.add_argument("--eval_milestones", type=str, default="")
-    ap.add_argument("--target_train_wall", type=float, default=3475.0)
-    # Zero-Hardcoding Async Extra Engine v2 (DocDSIR-Density + Native-Uniform/Aligned-Damped PDLW + Schema Alignment)
+    ap.add_argument("--target_train_wall", type=float, default=3480.0)
+    # Zero-Hardcoding Async Extra Engine v2 (DocDSIR-Density + Pass-Gated UST v4.5 + Prop-Exact 1-Win)
     ap.add_argument("--sub10", type=int, default=0)
     ap.add_argument("--use_extra", type=int, default=1)
-    ap.add_argument("--extra_mix_prob", type=float, default=0.45)
-    ap.add_argument("--extra_mix_floor", type=float, default=0.15)
-    ap.add_argument("--extra_pass_start", type=float, default=0.80)
-    ap.add_argument("--extra_pass_full", type=float, default=2.0)
+    ap.add_argument("--extra_mix_prob", type=float, default=0.50)
+    ap.add_argument("--extra_mix_floor", type=float, default=0.30)
+    ap.add_argument("--extra_pass_start", type=float, default=0.50)
+    ap.add_argument("--extra_pass_full", type=float, default=1.30)
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
     ap.add_argument("--extra_anneal_end", type=float, default=0.76)
     ap.add_argument("--extra_res1_only", type=int, default=1)
@@ -230,7 +253,7 @@ def parse():
     ap.add_argument("--extra_stride", type=int, default=4)
     ap.add_argument("--extra_use_pdlw", type=int, default=1)
     ap.add_argument("--extra_doc_density_filter", type=int, default=1)
-    ap.add_argument("--extra_aligned_synth_scale", type=float, default=0.65)
+    ap.add_argument("--extra_aligned_synth_scale", type=float, default=1.0)
     ap.add_argument("--extra_task_dedup_cap", type=int, default=2)
     ap.add_argument("--extra_sub10_match", type=int, default=0)
     ap.add_argument("--max_steps", type=int, default=0)
@@ -665,6 +688,7 @@ def fit_copy_tokenizer(
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
     use_sys_macro: bool = True,
+    strip_sys_bpe: bool = False,
     extra_root: str = "",
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
@@ -803,7 +827,7 @@ def fit_copy_tokenizer(
     chunks = []
     for s in texts:
         sc = s
-        if sys_body_set:
+        if strip_sys_bpe and sys_body_set:
             start_sh = sc.find(M.SYSTEM_HEADER)
             if 0 <= start_sh <= 64:
                 b_cand = _extract_sys_body_candidate(sc)
@@ -1644,24 +1668,84 @@ class GoldenEpochResampler:
         return keep
 
 
+def _splitmix64_u01(x: int) -> float:
+    z = (int(x) + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    z = (z ^ (z >> 31)) & 0xFFFFFFFFFFFFFFFF
+    return float(z >> 11) * (1.0 / float(1 << 53))
+
+
+def build_arg_cumsum(cats_mmap: np.ndarray, blk: int = 256) -> tuple[np.ndarray, int]:
+    """Block-quantized `<tool_args>` (`cat in {6, 7}`) prefix sum (~35ms on 0.65B u8 mmap) for O(1) `prop_exact` draws."""
+    blk = max(1, int(blk))
+    n = int(len(cats_mmap))
+    n_blk = (n + blk - 1) // blk
+    csum = np.zeros(n_blk + 1, dtype=np.int32)
+    chunk_blks = max(1, (16 << 20) // blk)
+    acc = 0
+    b_idx = 0
+    while b_idx < n_blk:
+        b_end = min(n_blk, b_idx + chunk_blks)
+        p0 = b_idx * blk
+        p1 = min(n, b_end * blk)
+        sl = np.asarray(cats_mmap[p0:p1], dtype=np.uint8)
+        is_arg = (sl == 6) | (sl == 7)
+        rem = (b_end - b_idx) * blk - len(is_arg)
+        if rem > 0:
+            is_arg = np.pad(is_arg, (0, rem), constant_values=False)
+        blk_cnts = is_arg.reshape(b_end - b_idx, blk).sum(axis=1, dtype=np.int32)
+        np.cumsum(blk_cnts, out=csum[b_idx + 1 : b_end + 1])
+        csum[b_idx + 1 : b_end + 1] += acc
+        acc = int(csum[b_end])
+        b_idx = b_end
+    return csum, blk
+
+
+def _calc_effective_prim_toks(
+    offs: np.ndarray, p_inc: np.ndarray, train_excl_set: set, T_final: int, one_win_eff: bool
+) -> float:
+    """True expected primary tokens per epoch (accounting for `p_inc` downweighting + `1-win` `min(L, T)` cap)."""
+    if len(offs) == 0:
+        return 1.0
+    lens = (offs[:, 1] - offs[:, 0]).astype(np.float64)
+    if one_win_eff:
+        lens = np.minimum(lens, float(T_final))
+    p_arr = np.asarray(p_inc, dtype=np.float64)
+    if train_excl_set:
+        mask = np.ones(len(offs), dtype=bool)
+        for d in train_excl_set:
+            if 0 <= int(d) < len(offs):
+                mask[int(d)] = False
+        return max(1.0, float(np.sum(lens[mask] * p_arr[mask])))
+    return max(1.0, float(np.sum(lens * p_arr)))
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
     sess_indices=None,
     one_win_per_sess: bool = True,
     sess_hashes: np.ndarray = None,
-    ctx_warmup: int = 4096,
+    ctx_warmup: int = 1024,
     epoch: int = 0,
     golden_part_tile: bool = False,
+    arg_csum: np.ndarray = None,
+    arg_blk: int = 256,
+    prop_alpha: float = 0.15,
+    argdense_k: int = 1,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via Disjoint Golden-Phase Partition Tiling (`golden_part_tile`)
-    or 1-Window Rotating Eval-Aligned FFD."""
+    """Packs `<=T` sessions intact and `>T` sessions via `prop_exact` (`p(w) prop n_args(w) + alpha*mean(n_args)`),
+    Disjoint Golden-Phase Partition Tiling (`golden_part_tile`), or 1-Window Rotating Eval-Aligned FFD."""
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm_tile = min(max(0, int(ctx_warmup)), T // 8)
     stride_tile = max(1, T - warm_tile)
     warm = min(max(0, int(ctx_warmup)), T // 4)
+    use_prop = (arg_csum is not None) and (len(arg_csum) > 1) and (float(prop_alpha) >= 0.0 or int(argdense_k) > 1)
+    csum_max_idx = (len(arg_csum) - 1) if use_prop else 0
+    blk_q = max(1, int(arg_blk))
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1703,7 +1787,46 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            w = (int(epoch) + hv) % n_win
+            if use_prop and n_win > 1:
+                # Candidate start offsets matching eval-aligned stride S
+                w_los = [0] + [wi * S for wi in range(1, n_win - 1)] + [n - T]
+                counts = []
+                tot_c = 0.0
+                for wi, lo_w in enumerate(w_los):
+                    sf_w = 0 if wi == 0 else warm
+                    b0 = min(csum_max_idx, (slo + lo_w + sf_w) // blk_q)
+                    b1 = min(csum_max_idx, (slo + lo_w + T + blk_q - 1) // blk_q)
+                    c_w = float(max(0, int(arg_csum[b1]) - int(arg_csum[b0])))
+                    counts.append(c_w)
+                    tot_c += c_w
+                if float(prop_alpha) >= 0.0 and tot_c > 0.0:
+                    floor_w = float(prop_alpha) * max(1.0, tot_c / float(n_win))
+                    wts = [c_w + floor_w for c_w in counts]
+                    w_sum = sum(wts)
+                    u_draw = _splitmix64_u01((hv * 0x9E3779B97F4A7C15) ^ (int(epoch) * 0xBF58476D1CE4E5B9) ^ s_idx) * w_sum
+                    acc_w = 0.0
+                    w = n_win - 1
+                    for wi, wt in enumerate(wts):
+                        acc_w += wt
+                        if u_draw <= acc_w:
+                            w = wi
+                            break
+                elif int(argdense_k) > 1 and tot_c > 0.0:
+                    k_cand = min(n_win, max(1, int(argdense_k)))
+                    base_w = (int(epoch) + hv) % n_win
+                    step_coprime = max(1, n_win // k_cand)
+                    best_w = base_w
+                    best_c = counts[base_w]
+                    for j_c in range(1, k_cand):
+                        cw_i = (base_w + j_c * step_coprime) % n_win
+                        if counts[cw_i] > best_c:
+                            best_c = counts[cw_i]
+                            best_w = cw_i
+                    w = best_w
+                else:
+                    w = (int(epoch) + hv) % n_win
+            else:
+                w = (int(epoch) + hv) % n_win
             if w == 0:
                 full_bins.append([(s_idx, slo, slo + T, 0)])
             elif w == n_win - 1:
@@ -1793,6 +1916,10 @@ def pack_epoch_sharded_bins(
     epoch: int,
     layer_windows=None,
     golden_part_tile: bool = False,
+    arg_csum: np.ndarray = None,
+    arg_blk: int = 256,
+    prop_alpha: float = 0.15,
+    argdense_k: int = 1,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1804,6 +1931,7 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 golden_part_tile=golden_part_tile,
+                arg_csum=arg_csum, arg_blk=arg_blk, prop_alpha=prop_alpha, argdense_k=argdense_k,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1815,6 +1943,7 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         golden_part_tile=golden_part_tile,
+                        arg_csum=arg_csum, arg_blk=arg_blk, prop_alpha=prop_alpha, argdense_k=argdense_k,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2460,17 +2589,24 @@ def calibrate_head_inv_tau_unseen(
     rank: int,
     world: int,
     pad_len: int = 0,
-) -> tuple[float, float, float, int]:
-    """Single-pass unseen-repo `<tool_args>` inverse-temperature (`1/tau*`) grid search (~0.3s on 8xH100).
+    pmi_vec: torch.Tensor = None,
+) -> tuple[float, float, float, float, int]:
+    """Single-pass 2-fold repo-disjoint unseen-repo `<tool_args>` `(1/tau*, delta_pmi*)` calibration (~0.35s on 8xH100).
 
-    Folds `1/tau*` directly into `lm_head.weight` (`0.000s` inference overhead, `0` extra parameters).
+    Folds `1/tau*` into `(lm_head.weight, head_bias)` and `delta_pmi* * pmi_vec` into `head_bias` (`0.000s` eval overhead).
+    `delta_pmi* != 0` is accepted ONLY when BOTH repo-disjoint folds improve over `(1/tau*, 0.0)` by `>= 1.5e-4` BPB.
     """
     docs_list = list(eval_docs)
     if not docs_list:
-        return 1.0, 99.0, 99.0, 0
+        return 1.0, 0.0, 99.0, 99.0, 0
     inv_taus = (0.90, 0.93, 0.95, 0.97, 0.985, 1.00, 1.015, 1.03, 1.045, 1.06, 1.075, 1.09, 1.105, 1.12, 1.14)
     idx_unit = 5
-    G = len(inv_taus)
+    use_pmi = (pmi_vec is not None) and (pmi_vec.numel() > 0) and bool(pmi_vec.any().item())
+    deltas = (-0.08, -0.05, -0.03, 0.0, 0.03, 0.05, 0.08, 0.12, 0.16, 0.20) if use_pmi else (0.0,)
+    idx_d0 = deltas.index(0.0)
+    G_tau = len(inv_taus)
+    G_del = len(deltas)
+    G_tot = G_tau * G_del
     device = model.embed.weight.device
     was_training = model.training
     model.eval()
@@ -2494,11 +2630,15 @@ def calibrate_head_inv_tau_unseen(
             if (b_buf is not None and b_buf.numel() > 0 and bool(b_buf.any().item()))
             else None
         )
+        pmi_row = pmi_vec.detach().to(device=device, dtype=torch.float32).view(1, -1) if use_pmi else None
 
-        my_docs = docs_list[rank::world]
-        tot_nlls = [0.0] * G
-        tot_bytes = 0
-        for doc in my_docs:
+        # Deterministic 2-fold split across singleton-repo eval_docs (`di_pos & 1`)
+        fold_nlls = [[0.0] * G_tot, [0.0] * G_tot]
+        fold_bytes = [0, 0]
+        for di_pos in range(rank, len(docs_list), world):
+            doc = int(docs_list[di_pos])
+            fold_id = di_pos & 1
+            f_nll = fold_nlls[fold_id]
             slo, shi = int(offs[doc, 0]), int(offs[doc, 1])
             has_eos = (shi > slo) and (int(toks[shi - 1]) == eos_id)
             shi_ne = shi - int(has_eos)
@@ -2528,31 +2668,77 @@ def calibrate_head_inv_tau_unseen(
                         if b_fp32 is not None:
                             logits = logits + b_fp32
                         logit_t = logits.gather(1, tc[:, None])[:, 0]
+                        pmi_t = pmi_row[0].index_select(0, tc) if pmi_row is not None else None
                         for g_i, itau in enumerate(inv_taus):
-                            if g_i == idx_unit:
-                                nll_g = torch.logsumexp(logits, dim=-1) - logit_t
-                            else:
-                                nll_g = torch.logsumexp(logits * itau, dim=-1) - logit_t * itau
-                            tot_nlls[g_i] += float(nll_g.sum().item())
-                    tot_bytes += int(pb_lens[ids_np[q_pos_np + 1]].sum())
+                            scaled_l = logits if g_i == idx_unit else (logits * itau)
+                            scaled_t = logit_t if g_i == idx_unit else (logit_t * itau)
+                            base_off = g_i * G_del
+                            for d_i, d_pmi in enumerate(deltas):
+                                if d_i == idx_d0 or pmi_row is None:
+                                    nll_gd = torch.logsumexp(scaled_l, dim=-1) - scaled_t
+                                else:
+                                    nll_gd = torch.logsumexp(scaled_l + (d_pmi * pmi_row), dim=-1) - (scaled_t + d_pmi * pmi_t)
+                                f_nll[base_off + d_i] += float(nll_gd.sum().item())
+                    fold_bytes[fold_id] += int(pb_lens[ids_np[q_pos_np + 1]].sum())
                 if hi >= n:
                     break
                 prev_hi = hi
                 lo += S
 
-        stats = torch.tensor(tot_nlls + [float(tot_bytes)], dtype=torch.float64, device=device)
+        stats = torch.tensor(
+            fold_nlls[0] + fold_nlls[1] + [float(fold_bytes[0]), float(fold_bytes[1])],
+            dtype=torch.float64,
+            device=device,
+        )
         if world > 1 and dist.is_initialized():
             dist.all_reduce(stats, op=dist.ReduceOp.SUM)
-        all_bytes = int(round(float(stats[-1].item())))
+        b0_bytes = int(round(float(stats[-2].item())))
+        b1_bytes = int(round(float(stats[-1].item())))
+        all_bytes = b0_bytes + b1_bytes
         if all_bytes <= 0:
-            return 1.0, 99.0, 99.0, 0
-        scale_bpb = 1.0 / (math.log(2.0) * float(all_bytes))
-        bpbs = [float(stats[g_i].item()) * scale_bpb for g_i in range(G)]
-        base_bpb = bpbs[idx_unit]
-        best_g = min(range(G), key=lambda g_i: bpbs[g_i])
-        if all_bytes >= 2048 and bpbs[best_g] < base_bpb - 2e-5:
-            return float(inv_taus[best_g]), base_bpb, bpbs[best_g], all_bytes
-        return 1.0, base_bpb, base_bpb, all_bytes
+            return 1.0, 0.0, 99.0, 99.0, 0
+        f0_arr = stats[:G_tot].cpu().numpy()
+        f1_arr = stats[G_tot : 2 * G_tot].cpu().numpy()
+        tot_arr = f0_arr + f1_arr
+        ln2 = math.log(2.0)
+        tot_bpbs = tot_arr / (ln2 * float(all_bytes))
+        idx_base = idx_unit * G_del + idx_d0
+        base_bpb = float(tot_bpbs[idx_base])
+
+        # Step 1: 1D `inv_tau*` selection along `delta_pmi == 0.0`
+        tau_only_indices = [g_i * G_del + idx_d0 for g_i in range(G_tau)]
+        best_g_tau = min(range(G_tau), key=lambda g_i: float(tot_bpbs[tau_only_indices[g_i]]))
+        tau_bpb = float(tot_bpbs[tau_only_indices[best_g_tau]])
+        if all_bytes < 2048 or not (tau_bpb < base_bpb - 2e-5):
+            best_g_tau = idx_unit
+            tau_bpb = base_bpb
+
+        best_inv_tau = float(inv_taus[best_g_tau])
+        best_delta = 0.0
+        best_bpb = tau_bpb
+
+        # Step 2: 2-Fold Repo-Disjoint Guarded 2D `(inv_tau*, delta_pmi*)` upgrade
+        if use_pmi and b0_bytes >= 1024 and b1_bytes >= 1024:
+            f0_bpbs = f0_arr / (ln2 * float(b0_bytes))
+            f1_bpbs = f1_arr / (ln2 * float(b1_bytes))
+            best_2d_idx = int(np.argmin(tot_bpbs))
+            cand_g = best_2d_idx // G_del
+            cand_d = best_2d_idx % G_del
+            if cand_d != idx_d0:
+                ref_d0_idx = cand_g * G_del + idx_d0
+                guard_thr = 1.5e-4
+                both_folds_win = (
+                    float(f0_bpbs[best_2d_idx]) <= float(f0_bpbs[ref_d0_idx]) - guard_thr
+                    and float(f1_bpbs[best_2d_idx]) <= float(f1_bpbs[ref_d0_idx]) - guard_thr
+                    and float(f0_bpbs[best_2d_idx]) <= float(f0_bpbs[tau_only_indices[best_g_tau]]) - guard_thr
+                    and float(f1_bpbs[best_2d_idx]) <= float(f1_bpbs[tau_only_indices[best_g_tau]]) - guard_thr
+                )
+                if both_folds_win and float(tot_bpbs[best_2d_idx]) < best_bpb - 1.5e-4:
+                    best_inv_tau = float(inv_taus[cand_g])
+                    best_delta = float(deltas[cand_d])
+                    best_bpb = float(tot_bpbs[best_2d_idx])
+
+        return best_inv_tau, best_delta, base_bpb, best_bpb, all_bytes
     finally:
         if was_training:
             model.train()
@@ -2579,7 +2765,8 @@ def compute_head_marginal_bias(
     t0 = time.perf_counter()
     V = int(vocab_size)
     if mode == "none" or len(offs) == 0 or V <= 0:
-        return np.zeros(V, dtype=np.float32), {"mode": "none", "elapsed_s": 0.0}
+        z_v = np.zeros(V, dtype=np.float32)
+        return z_v, z_v.copy(), {"mode": "none", "elapsed_s": 0.0}
 
     cw = np.zeros(256, dtype=np.float32)
     if mode == "args_only":
@@ -2601,6 +2788,7 @@ def compute_head_marginal_bias(
         cw[9] = float(orphan_scale)
 
     cnt = np.zeros(V, dtype=np.float64)
+    cnt_all = np.zeros(V, dtype=np.float64)
     n_docs = len(offs)
     excl_sorted = sorted(int(d) for d in train_excl_set if 0 <= int(d) < n_docs)
     intervals = []
@@ -2672,22 +2860,31 @@ def compute_head_marginal_bias(
                 starts = np.asarray(offs[d_lo:d_hi, 0], dtype=np.int64) - p0
                 w_sl[starts] = 0.0
                 w_sl[t_sl == int(eos_id)] = 0.0
+                w_all = np.ones(len(t_sl), dtype=np.float64)
+                w_all[starts] = 0.0
+                w_all[t_sl == int(eos_id)] = 0.0
                 if doc_scale is not None:
                     ends = np.asarray(offs[d_lo:d_hi, 1], dtype=np.int64) - p0
                     lens = ends - starts
                     # Only apply repeat when spans tile [p0, p1) contiguously (always true for packed memmap)
                     if int(lens.sum()) == len(w_sl) and int(starts[0]) == 0:
-                        w_sl *= np.repeat(doc_scale[d_lo:d_hi], lens)
+                        rep_sc = np.repeat(doc_scale[d_lo:d_hi], lens)
+                        w_sl *= rep_sc
+                        w_all *= rep_sc
                     else:
                         for di_loc in range(d_hi - d_lo):
-                            w_sl[int(starts[di_loc]):int(ends[di_loc])] *= doc_scale[d_lo + di_loc]
+                            sc_d = doc_scale[d_lo + di_loc]
+                            w_sl[int(starts[di_loc]):int(ends[di_loc])] *= sc_d
+                            w_all[int(starts[di_loc]):int(ends[di_loc])] *= sc_d
                 cnt += np.bincount(t_sl, weights=w_sl, minlength=V)
+                cnt_all += np.bincount(t_sl, weights=w_all, minlength=V)
             n_used_docs += (d_hi - d_lo)
             d_lo = d_hi
 
     tot_mass = float(cnt.sum())
     if tot_mass <= 0.0:
-        return np.zeros(V, dtype=np.float32), {"mode": mode, "reason": "zero_mass", "elapsed_s": round(time.perf_counter() - t0, 4)}
+        z_v = np.zeros(V, dtype=np.float32)
+        return z_v, z_v.copy(), {"mode": mode, "reason": "zero_mass", "elapsed_s": round(time.perf_counter() - t0, 4)}
 
     mpt = max(1e-3, float(mass_per_tok))
     ref_mass = mpt * float(V)
@@ -2698,6 +2895,15 @@ def compute_head_marginal_bias(
     else:
         shift = float(b_raw.mean(dtype=np.float64))
     b_out = (b_raw - shift).astype(np.float32)
+
+    # Smoothed clipped `<tool_args>` vs all-token PMI vector (`[-4, 4]`, centered under `p_args_sm`)
+    tot_all = max(1e-9, float(cnt_all.sum()))
+    pa_sm = (cnt * (ref_mass / tot_mass) + 1.0) / ((mpt + 1.0) * float(V))
+    pall_sm = (cnt_all * (ref_mass / tot_all) + 1.0) / ((mpt + 1.0) * float(V))
+    pmi_raw = np.clip(np.log(pa_sm / np.maximum(1e-15, pall_sm)), -4.0, 4.0)
+    pmi_raw = pmi_raw - float(np.sum(pa_sm * pmi_raw))
+    pmi_out = pmi_raw.astype(np.float32)
+
     m_max = float(b_out.max())
     lse_val = m_max + math.log(float(np.exp(b_out.astype(np.float64) - m_max).sum()))
     info = {
@@ -2713,10 +2919,11 @@ def compute_head_marginal_bias(
         "max": round(float(b_out.max()), 4),
         "mean": round(float(b_out.mean()), 4),
         "std": round(float(b_out.std()), 4),
+        "pmi_std": round(float(pmi_out.std()), 4),
         "lse": round(float(lse_val), 6),
         "elapsed_s": round(time.perf_counter() - t0, 3),
     }
-    return b_out, info
+    return b_out, pmi_out, info
 
 
 def _fast_extract_sub10_indices(src_toks, src_offs, src_dec) -> np.ndarray:
@@ -2982,7 +3189,8 @@ def _rank0_pre_cuda_fused_setup(args, train_dir, tok_src_path, src_toks, src_off
             max_mb=args.tok_fit_max_mb,
             tc_frac=args.tok_fit_tc_frac,
             use_sys_macro=bool(args.sys_body_macro),
-            extra_root=pre_extra_root if (bool(args.sys_body_macro) and float(args.extra_mix_prob) > 0.0) else "",
+            strip_sys_bpe=bool(args.sys_macro_strip_bpe),
+            extra_root=pre_extra_root if (bool(args.use_extra) and bool(args.sys_body_macro) and float(args.extra_mix_prob) > 0.0) else "",
         )
         ctok.save(os.path.join(args.out, "custom_tok.json"))
         t_tok_fit = time.perf_counter() - t_tok0
@@ -3206,7 +3414,7 @@ def _cleanup_retok_dir(path: str, rank: int):
 
 
 def _run_main():
-    t_wall0 = time.perf_counter()
+    t_wall0 = _T0_IMPORT
     t_start_epoch = time.time()
     args = parse()
     use_ddp = "RANK" in os.environ
@@ -3304,13 +3512,27 @@ def _run_main():
                     res0_rel=args.res0_rel,
                     dup_rel=args.dup_rel,
                 )
+                if bool(args.two_phase_curr):
+                    p_inc_cool, _, cool_sel_stats = compute_selection_plan(
+                        offs, active_meta, prompt_hashes, train_excl_set,
+                        T=args.seq_len,
+                        one_win_per_sess=bool(args.one_win_per_sess),
+                        golden_part_tile=bool(args.golden_part_tile),
+                        tier_a_frac=args.cool_tier_a_frac,
+                        repo_alpha=args.cool_repo_alpha,
+                        res0_rel=args.cool_res0_rel,
+                        dup_rel=args.cool_dup_rel,
+                    )
+                    sel_stats["cool_res1_share"] = cool_sel_stats.get("res1_share", None)
+                else:
+                    p_inc_cool = p_inc
                 sel_stats["meta_pending_s1"] = bool(meta_pending)
                 sel_stats["n_ptr_fit"] = len(ptr_fit_docs)
                 sel_stats["n_val_eval"] = len(val_eval_docs)
                 plan_pkg = (
                     "ok",
                     shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, sorted(train_excl_set),
-                    p_inc, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
+                    p_inc, p_inc_cool, repo_ids, sel_stats, round(meta_s, 2), meta_err, bool(meta_pending),
                 )
             except Exception as _exc:
                 traceback.print_exc()
@@ -3327,19 +3549,21 @@ def _run_main():
         (
             _plan_tag,
             shard_of, n_prompts, eff_shards, ptr_fit_docs, val_eval_docs, train_excl_list,
-            p_inc, repo_ids, sel_stats, meta_s, meta_err, meta_pending,
+            p_inc, p_inc_cool, repo_ids, sel_stats, meta_s, meta_err, meta_pending,
         ) = plan_pkg
         train_excl_set = set(train_excl_list)
         seen_eval_docs = pick_seen_eval_docs(offs, p_inc, train_excl_set, k_seen_eval, args.seed, args.seq_len)
+        cool_phase_active = False
         resampler_box = [GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)]
 
-        # 4b. Compute Scale-Invariant `<tool_args>`-only `lse=0` Head Marginal Bias (`sr-53`, 0% holdout/dev leak)
+        # 4b. Compute Scale-Invariant `<tool_args>`-only `lse=0` Head Marginal Bias + Clipped PMI Vector (`0%` holdout/dev leak)
         head_marg_vec_cpu = np.zeros(ctok.vocab_size, dtype=np.float32)
+        pmi_vec_cpu = np.zeros(ctok.vocab_size, dtype=np.float32)
         head_marg_info = {"mode": str(args.head_marginal)}
         if args.head_marginal != "none":
             if rank == 0:
                 try:
-                    head_marg_vec_cpu, head_marg_info = compute_head_marginal_bias(
+                    head_marg_vec_cpu, pmi_vec_cpu, head_marg_info = compute_head_marginal_bias(
                         toks=toks,
                         cats=cats_mmap,
                         offs=offs,
@@ -3357,12 +3581,18 @@ def _run_main():
                 except Exception as exc:
                     traceback.print_exc()
                     head_marg_vec_cpu = np.zeros(ctok.vocab_size, dtype=np.float32)
+                    pmi_vec_cpu = np.zeros(ctok.vocab_size, dtype=np.float32)
                     head_marg_info = {"mode": str(args.head_marginal), "failed": str(exc)}
-            head_marg_gpu = torch.from_numpy(head_marg_vec_cpu).to(device=device, dtype=torch.float32)
+            hm_pair_gpu = torch.from_numpy(np.stack([head_marg_vec_cpu, pmi_vec_cpu], axis=0)).to(
+                device=device, dtype=torch.float32
+            )
             if use_ddp:
-                dist.broadcast(head_marg_gpu, src=0)
+                dist.broadcast(hm_pair_gpu, src=0)
+            head_marg_gpu = hm_pair_gpu[0].contiguous()
+            pmi_vec_gpu = hm_pair_gpu[1].contiguous() if bool(args.pmi_cal) else None
         else:
             head_marg_gpu = None
+            pmi_vec_gpu = None
 
         # 5. Build 3-Stage Native-32K Critical-Batch + Progressive Context schedule
         T_final = int(args.seq_len)
@@ -3493,15 +3723,19 @@ def _run_main():
                         flush=True,
                     )
 
-        prim_train_toks = float(
-            sum(int(offs[i, 1] - offs[i, 0]) for i in range(len(offs)) if i not in train_excl_set)
-        )
-        prim_train_toks = max(1.0, prim_train_toks)
+        one_win_eff = bool(args.one_win_per_sess) and not bool(args.golden_part_tile)
+        prim_train_toks = _calc_effective_prim_toks(offs, p_inc, train_excl_set, T_final, one_win_eff)
         prim_tokens_seen = 0.0
+
+        arg_csum_arr, arg_blk_sz = (
+            build_arg_cumsum(cats_mmap, blk=min(256, max(1, T_final // 64)))
+            if one_win_eff and (float(args.argdense_prop_alpha) >= 0.0 or int(args.argdense_k) > 1)
+            else (None, 256)
+        )
 
         max_local_toks = max((B_s // world) * T_s for (T_s, B_s, _) in stages)
 
-        # 5. Build logical 24-visit attention-area cost model (`5:1` sliding-1024 : full-32K)
+        # 5. Build Unlooped `18L x 1-pass` `BoundFull[3,9,15]` attention-area cost model + trunk config
         hd_cfg = int(args.head_dim)
         d_rel_cfg = int(args.d_rel)
         mcfg = dict(
@@ -3523,6 +3757,12 @@ def _run_main():
             rel_l2_clip_threshold=round(2.0 * math.sqrt(d_rel_cfg), 6),
             sconv_kernel_size=int(args.sconv_kernel_size),
             n_layers_per_attn_res_block=int(args.n_layers_per_attn_res_block),
+            full_attn_every=int(args.full_attn_every),
+            full_attn_offset=int(args.full_attn_offset),
+            ar_reset_boundary=bool(args.ar_reset_boundary),
+            use_fourier_rel=bool(args.use_fourier_rel),
+            fourier_rel_near=int(args.fourier_rel_near),
+            fourier_rel_freqs=int(args.fourier_rel_freqs),
             loop_start=int(args.loop_start),
             loop_end=int(args.loop_end),
             loop_num_passes=int(args.loop_num_passes),
@@ -3536,6 +3776,7 @@ def _run_main():
             use_canon_d=bool(args.use_canon_d),
             use_dense_ve=bool(args.use_dense_ve),
             use_boundary_msar=bool(args.use_boundary_msar),
+            msar_mode=str(args.msar_mode),
             use_lexmix=bool(args.use_lexmix),
             use_xsa_full=bool(args.use_xsa_full),
             learn_head_bias=bool(args.learn_head_bias),
@@ -3546,22 +3787,24 @@ def _run_main():
         sw_cfg = int(mcfg["sliding_window_size"])
         n_lay_cfg = int(mcfg["layers"])
         n_lp = int(mcfg["loop_num_passes"])
+        fa_every = max(1, int(mcfg["full_attn_every"]))
+        fa_off = int(mcfg["full_attn_offset"]) % fa_every
         if n_lp <= 1:
             if max_local_toks > 32768 and n_lay_cfg >= 16 and int(mcfg["checkpoint_loop"]) == 0:
                 mcfg["checkpoint_loop"] = 1
                 mcfg["loop_start"] = min(6, n_lay_cfg // 4)
                 mcfg["loop_end"] = max(mcfg["loop_start"], n_lay_cfg - mcfg["loop_start"])
             for l_i in range(n_lay_cfg):
-                layer_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw_cfg)
+                layer_windows.append(-1 if ((l_i % fa_every) == fa_off) else sw_cfg)
         else:
             ls_i, le_i = int(mcfg["loop_start"]), int(mcfg["loop_end"])
             for l_i in range(ls_i):
-                layer_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw_cfg)
+                layer_windows.append(-1 if ((l_i % fa_every) == fa_off) else sw_cfg)
             for _ in range(n_lp):
                 for l_i in range(ls_i, le_i):
-                    layer_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw_cfg)
+                    layer_windows.append(-1 if ((l_i % fa_every) == fa_off) else sw_cfg)
             for l_i in range(le_i, n_lay_cfg):
-                layer_windows.append(-1 if ((l_i + 1) % 6 == 0) else sw_cfg)
+                layer_windows.append(-1 if ((l_i % fa_every) == fa_off) else sw_cfg)
 
         def pack_fn(T_stage: int, ep: int):
             cw = min(int(args.ctx_warmup), T_stage // 4)
@@ -3572,6 +3815,10 @@ def _run_main():
                 ctx_warmup=cw,
                 epoch=ep,
                 layer_windows=layer_windows,
+                arg_csum=arg_csum_arr,
+                arg_blk=arg_blk_sz,
+                prop_alpha=float(args.argdense_prop_alpha),
+                argdense_k=int(args.argdense_k),
             )
 
         epoch_cache = {}
@@ -4154,6 +4401,19 @@ def _run_main():
             else:
                 prim_tokens_seen += float(cur_B * cur_T)
 
+            # Live Two-Phase Pure-Target Cooldown Resampler Swap (`0` collective calls — `p_inc_cool` already broadcast)
+            if bool(args.two_phase_curr) and (not cool_phase_active) and (t_frac_sched >= float(args.cool_phase_start)):
+                cool_phase_active = True
+                resampler_box[0] = GoldenEpochResampler(p_inc_cool, repo_ids, train_excl_set, seed=args.seed + 777)
+                epoch_cache.clear()
+                if rank == 0:
+                    print(
+                        f"[two_phase_curr] switched to pure-target cooldown mix at t_frac={t_frac_sched:.3f} "
+                        f"(tier_a={args.cool_tier_a_frac}, repo_a={args.cool_repo_alpha}, "
+                        f"res0={args.cool_res0_rel}, dup={args.cool_dup_rel})",
+                        flush=True,
+                    )
+
             lr_cur, af_cur, mom_cd_cur = clock_wsd_schedule(
                 step=step,
                 t_frac=t_frac_sched,
@@ -4277,16 +4537,23 @@ def _run_main():
                     model.head_surface_rows = None
 
                 best_inv_tau = 1.0
+                best_delta_pmi = 0.0
                 if args.temp_cal and len(val_eval_docs) > 0 and val_b > 0:
-                    inv_tau_star, _, bpb_tau, _ = calibrate_head_inv_tau_unseen(
-                        model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world, pad_len=max_local_toks
+                    inv_tau_star, delta_pmi_star, _, bpb_tau, _ = calibrate_head_inv_tau_unseen(
+                        model, ctok, toks, cats_mmap, offs, val_eval_docs, rank, world,
+                        pad_len=max_local_toks,
+                        pmi_vec=(pmi_vec_gpu if bool(args.pmi_cal) else None),
                     )
-                    cand_scores[f"inv_tau:{inv_tau_star}"] = round(bpb_tau, 6)
-                    if inv_tau_star != 1.0 and bpb_tau < best_bpb - 2e-5:
+                    cand_scores[f"cal:{inv_tau_star}:{delta_pmi_star}"] = round(bpb_tau, 6)
+                    if (inv_tau_star != 1.0 or delta_pmi_star != 0.0) and bpb_tau < best_bpb - 2e-5:
                         best_inv_tau = float(inv_tau_star)
-                        model.lm_head.weight.data.mul_(best_inv_tau)
-                        if model.head_bias is not None and model.head_bias.numel() > 0:
-                            model.head_bias.data.mul_(best_inv_tau)
+                        best_delta_pmi = float(delta_pmi_star)
+                        if best_inv_tau != 1.0:
+                            model.lm_head.weight.data.mul_(best_inv_tau)
+                            if model.head_bias is not None and model.head_bias.numel() > 0:
+                                model.head_bias.data.mul_(best_inv_tau)
+                        if best_delta_pmi != 0.0 and pmi_vec_gpu is not None and model.head_bias is not None:
+                            model.head_bias.data.add_(pmi_vec_gpu.to(model.head_bias.dtype), alpha=best_delta_pmi)
                         model.mark_weights_dirty()
                         best_bpb = bpb_tau
 
@@ -4305,17 +4572,20 @@ def _run_main():
                     "selected_mode": best_mode,
                     "selected_alpha": best_alpha,
                     "inv_tau": best_inv_tau,
+                    "delta_pmi": best_delta_pmi,
                 }
                 milestone_log.append(fin_rec)
                 swa_info = {
                     "enabled": bool(args.swa_enable),
                     "pema_enabled": bool(args.pema_enable),
                     "temp_cal": bool(args.temp_cal),
+                    "pmi_cal": bool(args.pmi_cal),
                     "swa_snapshots": int(opt.swa_count),
                     "pema_snapshots": int(opt.pema_count),
                     "selected_mode": best_mode,
                     "selected_alpha": best_alpha,
                     "inv_tau": best_inv_tau,
+                    "delta_pmi": best_delta_pmi,
                     "live_bpb": round(bpb_live, 6),
                     "selected_bpb": round(best_bpb, 6),
                     "delta_bpb": round(best_bpb - bpb_live, 6),
@@ -4436,17 +4706,34 @@ def _run_main():
                                         res0_rel=args.res0_rel,
                                         dup_rel=args.dup_rel,
                                     )
+                                    if bool(args.two_phase_curr):
+                                        p_inc2_cool, _, cool_sel_stats2 = compute_selection_plan(
+                                            offs, act_m2, prompt_hashes, excl2,
+                                            T=args.seq_len,
+                                            one_win_per_sess=bool(args.one_win_per_sess),
+                                            golden_part_tile=bool(args.golden_part_tile),
+                                            tier_a_frac=args.cool_tier_a_frac,
+                                            repo_alpha=args.cool_repo_alpha,
+                                            res0_rel=args.cool_res0_rel,
+                                            dup_rel=args.cool_dup_rel,
+                                        )
+                                        sel_stats2["cool_res1_share"] = cool_sel_stats2.get("res1_share", None)
+                                    else:
+                                        p_inc2_cool = p_inc2
                                     sel_stats2["meta_hotswapped"] = True
                                     sel_stats2["n_ptr_fit"] = len(fit2)
                                     sel_stats2["n_val_eval"] = len(val2)
-                                    hs_pkg = ("swapped", fit2, val2, sorted(excl2), p_inc2, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2)
+                                    hs_pkg = (
+                                        "swapped", fit2, val2, sorted(excl2),
+                                        p_inc2, p_inc2_cool, repo_ids2, sel_stats2, round(meta_s2, 2), meta_err2,
+                                    )
                                 elif still_running:
-                                    hs_pkg = ("running", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                                    hs_pkg = ("running", None, None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
                                 else:
-                                    hs_pkg = ("failed", None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
+                                    hs_pkg = ("failed", None, None, None, None, None, None, None, round(meta_s2, 2), meta_err2)
                             except Exception as _hs_exc:
                                 traceback.print_exc()
-                                hs_pkg = ("failed", None, None, None, None, None, None, 0.0, repr(_hs_exc))
+                                hs_pkg = ("failed", None, None, None, None, None, None, None, 0.0, repr(_hs_exc))
                         else:
                             hs_pkg = None
                         if use_ddp:
@@ -4455,12 +4742,17 @@ def _run_main():
                             hs_pkg = hs_list[0]
                         if hs_pkg[0] == "swapped":
                             meta_pending = False
-                            _, ptr_fit_docs, val_eval_docs, excl2_l, p_inc, repo_ids, sel_stats, meta_s, meta_err = hs_pkg
+                            (
+                                _, ptr_fit_docs, val_eval_docs, excl2_l,
+                                p_inc, p_inc_cool, repo_ids, sel_stats, meta_s, meta_err,
+                            ) = hs_pkg
                             train_excl_set = set(excl2_l)
+                            prim_train_toks = _calc_effective_prim_toks(offs, p_inc, train_excl_set, T_final, one_win_eff)
                             seen_eval_docs = pick_seen_eval_docs(
                                 offs, p_inc, train_excl_set, k_seen_eval, args.seed, args.seq_len
                             )
-                            resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=args.seed + 777)
+                            active_p = p_inc_cool if cool_phase_active else p_inc
+                            resampler_box[0] = GoldenEpochResampler(active_p, repo_ids, train_excl_set, seed=args.seed + 777)
                             epoch_cache.clear()
                             if rank == 0:
                                 print(
@@ -4469,7 +4761,7 @@ def _run_main():
                                 )
                         elif hs_pkg[0] == "failed":
                             meta_pending = False
-                            meta_s, meta_err = hs_pkg[7], hs_pkg[8]
+                            meta_s, meta_err = hs_pkg[8], hs_pkg[9]
                             if rank == 0:
                                 print(f"[meta_hotswap] kept_intrinsic meta_s={meta_s:.1f}s err={meta_err}", flush=True)
 

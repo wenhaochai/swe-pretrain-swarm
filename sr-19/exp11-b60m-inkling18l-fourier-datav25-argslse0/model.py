@@ -1,21 +1,22 @@
-"""Pure-Static Unlooped `18L x 1-pass` Inkling 2 Mini (`D=1024`, 18 unique physical layers, 3x 5:1 cycles) + `DenseVE-b3` + `Boundary MSAR-12` + Packed MLP + SM90 Fused Kernels + `DualSurface`.
+"""Pure-Static Unlooped `18L x 1-pass` Inkling 2 Mini (`D=1024`, 18 unique physical layers, BoundFull `[3,9,15]`) + DCT-II Split-Band FA3 + `DenseVE-b3` + `Boundary MSAR-12` + `SublayerScale(2.0, 0.5)` + `DualSurface`.
 
-Group B (`sr-19/exp10-b60m-inkling18l-ve-msar-argsghb-ust45`):
+Group B (`sr-19/exp11-b60m-inkling18l-fourier-datav25-argslse0`):
   - Architecture: Official Thinking Machines Lab Inkling 2 Mini unlooped trunk (`/opt/start/arch/inkling_2_mini`,
-    Apache-2.0) at `D=1024, I=3072, layers=18, H=16, KV=4, hd=64, d_rel=16, rel_ext=1024, sconv=4, loop_num_passes=1`
-    (`3` full 5:1 cycles, `block=6` BlockAttnRes) + `indep_head=True` + `DenseVE-b3` (`ve_proj` + `ve_gate_bias` on
-    `(layer_idx % 3 == 0) or (not is_sliding)`) + `Boundary MSAR-12` (`inkling_msar12.unit_msar_12tap` at block boundaries
-    `{0, 6, 12}`, `NB <= 6 < KP=8`) + Packed `gate_proj + up_proj` GEMM (`F.linear(h, w_gu).chunk(2, dim=-1)`).
-  - SM90 Kernel Integration (Group D, `sr-71/d-inkling-fast` + `sr-72@a3f0ccec` + `sr-15/exp09`):
-      1. `inkling_attn_fused.inkling_attn_fused` (`BIAS_MODE="hyb"`, `SPLIT_FAR=True`, once-per-step `precompute_step_bounds`)
-      2. `inkling_attnres.block_attn_res` (`FWD_CFG=(8,64,4)`, `BWD_CFG=(8,64,4)`, `BWD_TILES=16`, `KP=8`)
-      3. `inkling_sconv.dynamic_sconv` (`sr71::dyn_sconv` custom-op; `static_sconv` stays pure PyTorch inside `torch.compile`)
+    Apache-2.0) at `D=1024, I=3072, layers=18, H=16, KV=4, hd=64, d_rel=16, rel_ext=1024, sconv=4, loop_num_passes=1`,
+    `n_layers_per_attn_res_block=3` (`[0,3,6,9,12,15]`), `full_attn_every=6, full_attn_offset=3` (`Full@[3,9,15]` + 2L SWA coda),
+    `ar_reset_boundary=True` + `SublayerScale(2.0, 0.5)` + `indep_head=True` + `<eos>`-SmearGate + `DenseVE-b3` +
+    zero-spill `Boundary MSAR-12` on `[3, 9, 15]` (`W <= 32`) + Packed 5-way/3-way WGMMA QKV & `gate_proj + up_proj` GEMM.
+  - SM90 Kernel Integration:
+      1. `inkling_attn_fourier.inkling_attn_fourier` (`near=64, nfreq=32`, exact near Triton + orthonormal DCT-II FA3 + far FA3,
+         step-cached `_split_band_pack` eliminating 17 GPU-CPU syncs/step) + CPU `projected_rel_proj` parity
+      2. `inkling_attnres.block_attn_res` (`FWD_CFG=(8,64,4)`, `BWD_CFG=(8,64,4)`, `W <= 32` across all 37 calls/step)
+      3. `inkling_static_sconv.static_sconv` (`sr54::static_sconv_fwd` custom-op) + `inkling_sconv.dynamic_sconv` (`sr71::dyn_sconv`)
       4. `inkling_msar12.unit_msar_12tap` (`<eos>`-isolated 12-tap boundary depth source) + `docmeta.build_doc_meta`
   - Pure-static trunk only (`Rule 1`: zero copy/pointer/suffix/cache/TTA heads; `budget.json = {"test_time_adaptation": false}`).
   - Compile-away `DualSurface` (`InSurface` + `SurfHead`) folds bit-exactly (`diff = 0.0`) into `embed.weight` and
     `lm_head.weight` before checkpoint save (`0.000 s` scoring overhead), with meta-device `M.load(..., assign=True)`,
-    CUDA-only BF16 trunk precast, isolated `_THIS_DIR` import guard (spec_from_file_location-safe), and FP32 Tensor-Core
-    `torch.mm(..., out_dtype=torch.float32)` scoring logits.
+    CUDA-only `precast_eval_bf16_()` (preserving FP32 `rel_proj` & `lm_head`), isolated `_THIS_DIR` import guard, and FP32
+    Tensor-Core `torch.mm(..., out_dtype=torch.float32)` scoring logits.
 """
 import base64
 import json
@@ -35,8 +36,10 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt
 
 from docmeta import build_doc_meta
+import inkling_attn_fourier as _INK_FOURIER
 import inkling_msar12 as _INK_MSAR12
 import inkling_sconv as _INK_SCONV
+import inkling_static_sconv as _INK_STATIC_SCONV
 import lexical as LEX
 from short_decode import decode as _short_decode
 
@@ -96,7 +99,13 @@ CONFIG = dict(
     rel_l2_clip_threshold=8.0,     # 2 * sqrt(d_rel=16)
     sconv_kernel_size=4,
     sconv_init_std=0.02,
-    n_layers_per_attn_res_block=6,
+    n_layers_per_attn_res_block=3,
+    full_attn_every=6,
+    full_attn_offset=3,
+    ar_reset_boundary=True,
+    use_fourier_rel=True,
+    fourier_rel_near=64,
+    fourier_rel_freqs=32,
     mlp_gate_softcap=4.0,
     mlp_up_softcap=25.0,
     loop_start=6,
@@ -109,16 +118,17 @@ CONFIG = dict(
     emb_drop=0.0,
     use_smear=True,
     indep_head=True,
-    use_sublayer_scale=False,
+    use_sublayer_scale=True,
     post_attn_scale_init=2.0,
     post_mlp_scale_init=0.5,
     use_dense_ve=True,
     dense_ve_mode="b3",
     use_boundary_msar=True,
+    msar_mode="full",
     use_q_canon=False,
     use_canon_d=False,
     use_xsa_full=False,
-    learn_head_bias=True,
+    learn_head_bias=False,
 )
 
 
@@ -563,8 +573,9 @@ def unit_sconv(x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, same2: to
     return (y + xf).to(x.dtype)
 
 
-# Group D (`sr-71/d-inkling-fast`): opaque SM90 custom-op for `dynamic_sconv` (`sr71::dyn_sconv`) prevents
-# Inductor V-RMSNorm x static-tap blowup; `static_sconv` stays pure PyTorch inside compiled dense stages.
+# Group D (`sr-54` + `sr-71/d-inkling-fast`): opaque SM90 custom-ops for `static_sconv` (`sr54::static_sconv_fwd`)
+# and `dynamic_sconv` (`sr71::dyn_sconv`) trace cleanly through `torch.compile` without Inductor multi-lag N-reductions.
+static_sconv = _INK_STATIC_SCONV.static_sconv
 dynamic_sconv = _INK_SCONV.dynamic_sconv
 
 
@@ -581,6 +592,7 @@ def inkling_attn_ref(
     rel_ext: int,
 ) -> torch.Tensor:
     """Exact differentiable FP32 PyTorch reference matching `modeling_inkling2_loop.eager_attention_forward`."""
+    assert not q.is_cuda, "inkling_attn_ref must never run on CUDA (N^2 OOM guard)"
     N, H, hd = q.shape
     if N == 0:
         return q.new_empty((0, H, hd))
@@ -636,6 +648,7 @@ def _block_attn_res_impl(normed_blocks: list, partial: torch.Tensor, query: torc
 def _block_attn_res_dispatch(normed_blocks: list, partial: torch.Tensor, query: torch.Tensor, eps: float):
     """Group D (`sr-71/d-inkling-fast`): fused SM90 Triton `_BlockAttnRes` on CUDA with automatic CPU/toy fallback."""
     nq = 1 if query.ndim == 1 else query.shape[0]
+    max_nb = 7 if nq == 3 else 15  # keeps W = next_pow2(nq * next_pow2(nb + 1)) <= 32 (zero SM90 register spills)
     if (
         _HAS_TRITON
         and _INK_AR is not None
@@ -643,7 +656,7 @@ def _block_attn_res_dispatch(normed_blocks: list, partial: torch.Tensor, query: 
         and partial.numel() > 0
         and nq in (1, 3)
         and (partial.shape[-1] % 64 == 0)
-        and len(normed_blocks) <= 7
+        and len(normed_blocks) <= max_nb
     ):
         return _INK_AR.block_attn_res(normed_blocks, partial, query, eps)
     return _block_attn_res_impl(normed_blocks, partial, query, eps)
@@ -939,10 +952,16 @@ class Block(nn.Module):
         D, H, KV, hd, I = c["hidden"], c["heads"], c["kv_heads"], c["head_dim"], c["inter"]
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         self.layer_idx = layer_idx
-        self.is_sliding = ((layer_idx + 1) % 6 != 0)
+        full_every = max(1, int(c.get("full_attn_every", 6)))
+        full_offset = int(c.get("full_attn_offset", 3))
+        self.is_sliding = ((layer_idx % full_every) != full_offset)
         self.use_xsa = bool(c.get("use_xsa_full", False)) and (not self.is_sliding)
         self.is_loop_layer = (int(c.get("loop_num_passes", 1)) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
+        self.ar_reset_boundary = bool(c.get("ar_reset_boundary", True))
+        self.use_fourier_rel = bool(c.get("use_fourier_rel", True))
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 64))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 32))
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
@@ -991,12 +1010,12 @@ class Block(nn.Module):
         self.post_attn_sconv = nn.Parameter(torch.zeros(sconv, 1, D))
         self.post_mlp_sconv = nn.Parameter(torch.zeros(sconv, 1, D))
 
-        self.use_sublayer_scale = bool(c.get("use_sublayer_scale", False))
+        self.use_sublayer_scale = bool(c.get("use_sublayer_scale", True))
         self.post_attn_scale_init = float(c.get("post_attn_scale_init", 2.0))
         self.post_mlp_scale_init = float(c.get("post_mlp_scale_init", 0.5))
         if self.use_sublayer_scale:
-            self.post_attn_scale = nn.Parameter(torch.full((1,), self.post_attn_scale_init))
-            self.post_mlp_scale = nn.Parameter(torch.full((1,), self.post_mlp_scale_init))
+            self.post_attn_scale = nn.Parameter(torch.full((D,), self.post_attn_scale_init))
+            self.post_mlp_scale = nn.Parameter(torch.full((D,), self.post_mlp_scale_init))
         else:
             self.register_parameter("post_attn_scale", None)
             self.register_parameter("post_mlp_scale", None)
@@ -1021,8 +1040,15 @@ class Block(nn.Module):
             self.ve_proj = None
             self.register_parameter("ve_gate_bias", None)
 
-        # Boundary MSAR-12 (`sr-15/exp09`, `sr-67/exp08`): `<eos>`-isolated K=12 unit-anchor boundary depth source
-        self.use_boundary_msar = bool(c.get("use_boundary_msar", False)) and self.is_block_boundary
+        # Boundary MSAR-12 (`sr-07/exp07`, `sr-15/exp09`): `<eos>`-isolated K=12 unit-anchor boundary depth source
+        msar_mode = str(c.get("msar_mode", "full"))
+        if bool(c.get("use_boundary_msar", False)):
+            if msar_mode == "full":
+                self.use_boundary_msar = self.is_block_boundary and (not self.is_sliding)
+            else:
+                self.use_boundary_msar = self.is_block_boundary
+        else:
+            self.use_boundary_msar = False
         if self.use_boundary_msar:
             self.msar_w12 = nn.Parameter(torch.zeros(12, 1, D))
         else:
@@ -1111,15 +1137,38 @@ class Block(nn.Module):
 
     def forward_attn(self, q, k, v, rel_states, sinks, meta):
         doc_start, doc_end, _, _, _, _, cu_seqlens, _, sl_bounds, fl_bounds = meta
-        if (
-            _HAS_TRITON
-            and _INK_ATTN is not None
-            and q.is_cuda
-            and q.numel() > 0
-            and q.dtype in (torch.bfloat16, torch.float16)
-            and (self.hd & (self.hd - 1)) == 0
-            and (self.d_rel & (self.d_rel - 1)) == 0
-        ):
+        if self.use_fourier_rel:
+            if q.is_cuda:
+                if not (_HAS_TRITON and _INK_FOURIER is not None):
+                    raise RuntimeError("CUDA Fourier attention requires Triton + inkling_attn_fourier")
+                attn_out = _INK_FOURIER.inkling_attn_fourier(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    near_win=self.fourier_rel_near, nfreq=self.fourier_rel_freqs,
+                )
+            else:
+                rp_w = (
+                    _INK_FOURIER.projected_rel_proj(
+                        self.rel_proj.weight,
+                        self.fourier_rel_near,
+                        self.fourier_rel_freqs,
+                    )
+                    if _INK_FOURIER is not None
+                    else self.rel_proj.weight
+                )
+                attn_out = inkling_attn_ref(
+                    q, k, v, rel_states, rp_w, sinks,
+                    cu_seqlens, self.is_sliding, self.window, self.rel_ext,
+                )
+        elif q.is_cuda:
+            if not (
+                _HAS_TRITON
+                and _INK_ATTN is not None
+                and q.dtype in (torch.bfloat16, torch.float16)
+                and (self.hd & (self.hd - 1)) == 0
+                and (self.d_rel & (self.d_rel - 1)) == 0
+            ):
+                raise RuntimeError("CUDA Inkling attention requires Triton + bf16/fp16")
             bounds = sl_bounds if self.is_sliding else fl_bounds
             attn_out = _INK_ATTN.inkling_attn_fused(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
@@ -1155,7 +1204,7 @@ class Block(nn.Module):
             else:
                 normed_br_msar = None
                 mlp_blocks = [*normed_blocks, normed_br]
-            residual = a_f32
+            residual = a_f32 if self.ar_reset_boundary else (block_residual.float() + a_f32)
         else:
             normed_br = None
             normed_br_msar = None
@@ -1362,7 +1411,11 @@ class Inkling2Mini(nn.Module):
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
             cu_seqlens, N, int(self.c["log_scaling_n_floor"]), float(self.c["log_scaling_alpha"])
         )
-        if _HAS_TRITON and _INK_ATTN is not None and ids.is_cuda and dt in (torch.bfloat16, torch.float16):
+        use_fourier = bool(self.c.get("use_fourier_rel", True))
+        if use_fourier:
+            doc_start._split_band_pack = {}
+            sl_bounds = fl_bounds = None
+        elif _HAS_TRITON and _INK_ATTN is not None and ids.is_cuda and dt in (torch.bfloat16, torch.float16):
             sl_bounds, fl_bounds = _INK_ATTN.precompute_step_bounds(
                 doc_start,
                 doc_end,
@@ -1461,8 +1514,48 @@ class Inkling2Mini(nn.Module):
                     normed_blocks = [*normed_blocks, nbr0, nbr1] if nbr1 is not None else [*normed_blocks, nbr0]
                 hidden_states = new_h
 
+        if hasattr(doc_start, "_split_band_pack"):
+            doc_start._split_band_pack.clear()
         final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
         return rms_norm_f32(final_h, self.norm, eps).to(dt)
+
+    @torch.no_grad()
+    def precast_eval_bf16_(self):
+        """Pre-casts trunk projections (preserving FP32 `rel_proj` & `lm_head`) and pre-packs WGMMA buffers on CUDA."""
+        if self.embed.weight.device.type != "cuda":
+            return self
+        _BF16_TRUNK_PROJS = (
+            "q_proj", "k_proj", "v_proj", "o_gate_proj", "o_proj",
+            "sink_proj", "rel_linear", "gate_proj", "up_proj", "down_proj", "ve_proj",
+        )
+        for blk in self.layers:
+            for pname in _BF16_TRUNK_PROJS:
+                mod = getattr(blk, pname, None)
+                if mod is not None and isinstance(mod, nn.Linear) and mod.weight.dtype != torch.bfloat16:
+                    mod.weight.data = mod.weight.data.to(torch.bfloat16)
+            blk._w_gu_bf16 = torch.cat((blk.gate_proj.weight.data, blk.up_proj.weight.data), dim=0).contiguous()
+            if blk.is_sliding:
+                blk._w_qkvrs_packed = torch.cat(
+                    (
+                        blk.q_proj.weight.data,
+                        blk.k_proj.weight.data,
+                        blk.v_proj.weight.data,
+                        blk.sink_proj.weight.data,
+                        blk.rel_linear.weight.data,
+                    ),
+                    dim=0,
+                ).contiguous()
+                blk._kv_sconv_packed = torch.cat((blk.k_sconv.data, blk.v_sconv.data), dim=-1).contiguous()
+            else:
+                blk._w_qsr_packed = torch.cat(
+                    (
+                        blk.q_proj.weight.data,
+                        blk.sink_proj.weight.data,
+                        blk.rel_linear.weight.data,
+                    ),
+                    dim=0,
+                ).contiguous()
+        return self
 
 
 MHGAU = Inkling2Mini
@@ -1582,40 +1675,10 @@ def load(out_dir: str, device, num_passes=None):
         model = Inkling2Mini(cfg["model"]).to(dev)
         model.load_state_dict(sd, strict=True)
     model.eval()
-    # Zero-diff CUDA inference optimization: pre-cast trunk nn.Linear weights that unconditionally
-    # run `.to(torch.bfloat16)` in forward and pre-pack `[w_gate; w_up]` so scoring avoids per-window copies.
+    # Zero-diff CUDA inference optimization: pre-cast trunk nn.Linear weights (preserving FP32 `rel_proj` & `lm_head`)
+    # and pre-pack WGMMA QKV / `[w_gate; w_up]` buffers so scoring avoids per-window copies.
     if dev.type == "cuda":
-        _BF16_TRUNK_PROJS = (
-            "q_proj", "k_proj", "v_proj", "o_gate_proj", "o_proj",
-            "sink_proj", "rel_linear", "gate_proj", "up_proj", "down_proj", "ve_proj",
-        )
-        for blk in model.layers:
-            for pname in _BF16_TRUNK_PROJS:
-                mod = getattr(blk, pname, None)
-                if mod is not None and isinstance(mod, nn.Linear) and mod.weight.dtype != torch.bfloat16:
-                    mod.weight.data = mod.weight.data.to(torch.bfloat16)
-            blk._w_gu_bf16 = torch.cat((blk.gate_proj.weight.data, blk.up_proj.weight.data), dim=0).contiguous()
-            if blk.is_sliding:
-                blk._w_qkvrs_packed = torch.cat(
-                    (
-                        blk.q_proj.weight.data,
-                        blk.k_proj.weight.data,
-                        blk.v_proj.weight.data,
-                        blk.sink_proj.weight.data,
-                        blk.rel_linear.weight.data,
-                    ),
-                    dim=0,
-                ).contiguous()
-                blk._kv_sconv_packed = torch.cat((blk.k_sconv.data, blk.v_sconv.data), dim=-1).contiguous()
-            else:
-                blk._w_qsr_packed = torch.cat(
-                    (
-                        blk.q_proj.weight.data,
-                        blk.sink_proj.weight.data,
-                        blk.rel_linear.weight.data,
-                    ),
-                    dim=0,
-                ).contiguous()
+        model.precast_eval_bf16_()
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
         tok = CopyTikTok.load(custom_path)
