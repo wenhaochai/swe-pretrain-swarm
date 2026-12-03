@@ -15,6 +15,11 @@ import json
 import math
 import os
 import re
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 import numpy as np
 import torch
@@ -23,6 +28,11 @@ import torch.nn.functional as F
 
 import lexical as LEX
 import triton_kernels as TK
+import inkling_trunk as IT
+
+Inkling2Mini = IT.Inkling2Mini
+INKLING_CONFIG = IT.INKLING_CONFIG
+compile_inkling_blocks = IT.compile_inkling_blocks
 
 BOS_ID, EOS_ID = 128000, 128001
 SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
@@ -647,30 +657,23 @@ def _apply_holo_ref(
     xqr, xqi = xq[:, :, :16], xq[:, :, 16:]
     xkr, xki = xk[:, :, :16], xk[:, :, 16:]
 
-    sqr = torch.zeros((H_holo, 16), dtype=torch.float32, device=qf.device)
-    sqi = torch.zeros((H_holo, 16), dtype=torch.float32, device=qf.device)
-    skr = torch.zeros((H_holo, 16), dtype=torch.float32, device=qf.device)
-    ski = torch.zeros((H_holo, 16), dtype=torch.float32, device=qf.device)
-
-    yq_list = []
-    yk_list = []
-    for t in range(N):
-        if bool(dk[t].item()):
-            nsqr = xqr[t] + (ar * sqr - ai * sqi)
-            nsqi = xqi[t] + (ai * sqr + ar * sqi)
-            nskr = xkr[t] + (ar * skr - ai * ski)
-            nski = xki[t] + (ai * skr + ar * ski)
-            sqr, sqi, skr, ski = nsqr, nsqi, nskr, nski
-        else:
-            sqr, sqi = xqr[t], xqi[t]
-            skr, ski = xkr[t], xki[t]
-        rsq = torch.rsqrt(((sqr * sqr).sum(dim=-1, keepdim=True) + (sqi * sqi).sum(dim=-1, keepdim=True)) * (1.0 / 32.0) + 1e-4)
-        rsk = torch.rsqrt(((skr * skr).sum(dim=-1, keepdim=True) + (ski * ski).sum(dim=-1, keepdim=True)) * (1.0 / 32.0) + 1e-4)
-        yq_list.append(torch.cat([sqr * rsq, sqi * rsq], dim=-1))
-        yk_list.append(torch.cat([skr * rsk, ski * rsk], dim=-1))
-
-    yq = torch.stack(yq_list, dim=0)
-    yk = torch.stack(yk_list, dim=0)
+    a_c = torch.complex(ar, ai).unsqueeze(0)
+    z_c = torch.cat([torch.complex(xqr, xqi), torch.complex(xkr, xki)], dim=1)
+    if N > 1:
+        z0 = torch.zeros((1, 1, 1), dtype=torch.complex64, device=qf.device)
+        m_c = torch.where(dk.view(N, 1, 1), a_c.expand(N, H_holo, 16), z0).repeat(1, 2, 1)
+        step = 1
+        while step < N:
+            z_c = torch.cat([z_c[:step], z_c[step:] + m_c[step:] * z_c[:-step]], dim=0)
+            m_c = torch.cat([m_c[:step], m_c[step:] * m_c[:-step]], dim=0)
+            step <<= 1
+    sq_c, sk_c = z_c[:, :H_holo, :], z_c[:, H_holo:, :]
+    sqr, sqi = sq_c.real, sq_c.imag
+    skr, ski = sk_c.real, sk_c.imag
+    rsq = torch.rsqrt(((sqr * sqr).sum(dim=-1, keepdim=True) + (sqi * sqi).sum(dim=-1, keepdim=True)) * (1.0 / 32.0) + 1e-4)
+    rsk = torch.rsqrt(((skr * skr).sum(dim=-1, keepdim=True) + (ski * ski).sum(dim=-1, keepdim=True)) * (1.0 / 32.0) + 1e-4)
+    yq = torch.cat([sqr * rsq, sqi * rsq], dim=-1)
+    yk = torch.cat([skr * rsk, ski * rsk], dim=-1)
 
     sq_sc = holo_scale_q[q_sz:].float().view(1, H_holo, 1)
     sk_sc = holo_scale_k[q_sz:].float().view(1, H_holo, 1)
@@ -1188,18 +1191,29 @@ class MHGAU(nn.Module):
 
     @torch.no_grad()
     def reset_parameters(self, seed: int = 1337):
-        g = torch.Generator(device="cpu").manual_seed(seed)
+        dev = self.embed.weight.device
         D = self.c["hidden"]
+        if dev.type == "cuda":
+            g = torch.Generator(device=dev).manual_seed(int(seed))
 
-        def tn(shape):
-            t = torch.empty(shape, dtype=torch.float32)
-            nn.init.trunc_normal_(t, std=1.0, a=-2.0, b=2.0, generator=g)
-            return t.to(self.embed.weight.device)
+            def tn(shape):
+                t = torch.empty(shape, dtype=torch.float32, device=dev)
+                nn.init.trunc_normal_(t, std=1.0, a=-2.0, b=2.0, generator=g)
+                return t
+        else:
+            g = torch.Generator(device="cpu").manual_seed(int(seed))
+
+            def tn(shape):
+                t = torch.empty(shape, dtype=torch.float32)
+                nn.init.trunc_normal_(t, std=1.0, a=-2.0, b=2.0, generator=g)
+                return t.to(dev)
 
         z = tn(self.embed.weight.shape)
         self.embed.weight.copy_(z / D)
         self.lm_head.weight.copy_(z / math.sqrt(D))
         self.logit_bias.zero_()
+        self._const_one.fill_(1.0)
+        self._const_zero.zero_()
         self.emb_norm.fill_(1.0)
         self.norm.fill_(1.0)
 
@@ -1558,10 +1572,24 @@ def doc_boundaries_and_pos_np(ids_2d: np.ndarray, eos_id: int = EOS_ID):
     return cu, max_len, pos_ids, doc_keep
 
 
+def make_model(m_cfg: dict, init_weights: bool = True):
+    arch = str((m_cfg or {}).get("arch", "mhgau")).strip().lower()
+    if arch.startswith("inkling"):
+        return IT.Inkling2Mini(m_cfg, init_weights=init_weights)
+    merged = dict(CONFIG)
+    if m_cfg is not None:
+        merged.update(m_cfg)
+    merged["arch"] = "mhgau"
+    return MHGAU(merged, init_weights=init_weights)
+
+
 class _StaticM:
     """Pure static, strictly stateless causal LM wrapper for `nanotb.score` (`Rule 1` compliant).
-    Supports K=1 single trunk or K>=2 pure-static Hybrid Linear + PoE log-probability ensemble.
+    Supports K=1 single trunk (`Inkling2Mini` or `MHGAU`) or K>=2 cross-architecture pure-static
+    Hybrid Linear + PoE log-probability ensemble.
     """
+
+    test_time_adaptation = False
 
     def __init__(
         self,
@@ -1573,7 +1601,7 @@ class _StaticM:
         beta_geo: float = 0.0,
         inv_tau: float = 1.0,
     ):
-        if isinstance(models, MHGAU):
+        if isinstance(models, nn.Module):
             models = [models]
         self.models = list(models)
         self.model = self.models[0]
@@ -1592,13 +1620,14 @@ class _StaticM:
         self._is_custom = isinstance(tok, CopyTikTok)
         self.eos_id = int(self.model.c.get("eos_id", EOS_ID))
         self.eot_id = int(self.model.c.get("eot_id", -1))
+        self._is_inkling = [bool(getattr(m, "is_inkling", False)) for m in self.models]
         self._rope_specs = [
-            (int(m.c.get("rope_dim", 32)), float(m.c.get("rope_theta", 1000000.0)))
-            for m in self.models
+            None if is_ink else (int(m.c.get("rope_dim", 32)), float(m.c.get("rope_theta", 1000000.0)))
+            for m, is_ink in zip(self.models, self._is_inkling)
         ]
         self._ropes = [
-            rope_tables(self.context, r_dim, r_th, self.device)
-            for (r_dim, r_th) in self._rope_specs
+            None if spec is None else rope_tables(self.context, spec[0], spec[1], self.device)
+            for spec in self._rope_specs
         ]
         self._rope_cap = int(self.context)
         self._head_t_cache = [None] * len(self.models)
@@ -1634,10 +1663,20 @@ class _StaticM:
     def _ensure_ropes(self, T: int):
         if T > self._rope_cap:
             self._ropes = [
-                rope_tables(T, r_dim, r_th, self.device)
-                for (r_dim, r_th) in self._rope_specs
+                None if spec is None else rope_tables(T, spec[0], spec[1], self.device)
+                for spec in self._rope_specs
             ]
             self._rope_cap = int(T)
+
+    def _run_member_hidden(self, k: int, ids_r_1d, cu_r, max_r: int, pos_r, dk_r, lp_r, sl_r):
+        m = self.models[k]
+        if self._is_inkling[k]:
+            return m.hidden(ids_r_1d, cu_r, max(1, max_r))
+        cos_r = self._ropes[k][0].index_select(0, pos_r)
+        sin_r = self._ropes[k][1].index_select(0, pos_r)
+        return m.hidden(
+            ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, max_r), log_pos=lp_r, sink_local=sl_r
+        )
 
     def _get_head_t_and_bias(self, k: int, h_dtype: torch.dtype):
         m = self.models[k]
@@ -1656,7 +1695,7 @@ class _StaticM:
             W_cast = W_act if W_act.dtype == h_dtype else W_act.to(h_dtype)
             self._head_t_cache[k] = W_cast.t().contiguous()
             self._head_t_keys[k] = w_key
-        bias = m.logit_bias
+        bias = m.effective_bias() if hasattr(m, "effective_bias") else m.logit_bias
         has_b = bool((bias.abs().max().item() > 0.0)) if bias is not None else False
         b_row = bias.float().view(1, -1) if has_b else None
         return self._head_t_cache[k], b_row
@@ -1690,7 +1729,9 @@ class _StaticM:
         V = int(self.model.c["vocab"])
         if B == 0 or T == 0:
             return torch.zeros((B, T, V), dtype=torch.float32, device=self.device)
-        self._ensure_ropes(T)
+        need_gau = not all(self._is_inkling)
+        if need_gau:
+            self._ensure_ropes(T)
         chunk = 4096
 
         outs = []
@@ -1698,16 +1739,16 @@ class _StaticM:
             ids_r_2d = ids_2d[r : r + 1]
             ids_r_1d = ids_r_2d.reshape(-1)
             cu_r, max_r, pos_r, dk_r = doc_boundaries_and_pos(ids_r_2d, self.eos_id)
-            lp_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
-            sl_r = (~dk_r | (ids_r_1d == self.eot_id)) if self.eot_id >= 0 else (~dk_r)
+            if need_gau:
+                lp_r = torch.log1p(pos_r.to(torch.float32) * (1.0 / 16.0))
+                sl_r = (~dk_r | (ids_r_1d == self.eot_id)) if self.eot_id >= 0 else (~dk_r)
+            else:
+                lp_r = None
+                sl_r = None
             out_r = torch.empty((T, V), dtype=torch.float32, device=self.device)
 
             if len(self.models) == 1:
-                cos_r = self._ropes[0][0].index_select(0, pos_r)
-                sin_r = self._ropes[0][1].index_select(0, pos_r)
-                h = self.model.hidden(
-                    ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, max_r), log_pos=lp_r, sink_local=sl_r
-                )
+                h = self._run_member_hidden(0, ids_r_1d, cu_r, max_r, pos_r, dk_r, lp_r, sl_r)
                 W_t, b_row = self._get_head_t_and_bias(0, h.dtype)
                 for i0 in range(0, T, chunk):
                     i1 = min(T, i0 + chunk)
@@ -1718,12 +1759,8 @@ class _StaticM:
             hs = []
             W_ts = []
             b_rows = []
-            for k, m in enumerate(self.models):
-                cos_r = self._ropes[k][0].index_select(0, pos_r)
-                sin_r = self._ropes[k][1].index_select(0, pos_r)
-                hk = m.hidden(
-                    ids_r_1d, cos_r, sin_r, dk_r, cu_r, max(1, max_r), log_pos=lp_r, sink_local=sl_r
-                )
+            for k in range(len(self.models)):
+                hk = self._run_member_hidden(k, ids_r_1d, cu_r, max_r, pos_r, dk_r, lp_r, sl_r)
                 hs.append(hk)
                 wt, br = self._get_head_t_and_bias(k, hk.dtype)
                 W_ts.append(wt)
@@ -1781,10 +1818,10 @@ class _StaticM:
         return torch.cat(outs, dim=0)
 
 
-def _load_mhgau_fast(m_cfg: dict, ckpt_path: str, device) -> MHGAU:
+def _load_member_fast(m_cfg: dict, ckpt_path: str, device):
     dev = torch.device(device)
     with torch.device("meta"):
-        model = MHGAU(m_cfg, init_weights=False)
+        model = make_model(m_cfg, init_weights=False)
     sd = torch.load(ckpt_path, map_location=dev, weights_only=True)
     for k, v in list(sd.items()):
         if torch.is_tensor(v):
@@ -1795,10 +1832,24 @@ def _load_mhgau_fast(m_cfg: dict, ckpt_path: str, device) -> MHGAU:
     if "logit_bias" not in sd:
         sd["logit_bias"] = torch.zeros(int(m_cfg["vocab"]), dtype=torch.float32, device=dev)
     model.load_state_dict(sd, assign=True, strict=True)
-    model._const_one = torch.ones(1, dtype=torch.float32, device=dev)
-    model._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
+    if isinstance(model, MHGAU):
+        model._const_one = torch.ones(1, dtype=torch.float32, device=dev)
+        model._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
+    elif dev.type == "cuda" and getattr(model, "is_inkling", False):
+        for blk in model.layers:
+            for attr in (
+                "q_proj", "k_proj", "v_proj", "ve_proj", "o_gate_proj", "o_proj",
+                "sink_proj", "rel_linear", "k_sconv_proj", "v_sconv_proj",
+                "gate_proj", "up_proj", "down_proj",
+            ):
+                lin = getattr(blk, attr, None)
+                if isinstance(lin, nn.Linear) and lin.weight.dtype != torch.bfloat16:
+                    lin.weight = nn.Parameter(lin.weight.to(torch.bfloat16).contiguous(), requires_grad=False)
     model.eval()
     return model
+
+
+_load_mhgau_fast = _load_member_fast
 
 
 def load(out_dir, device):
@@ -1811,9 +1862,9 @@ def load(out_dir, device):
     if isinstance(ens_ckpts, list) and len(ens_ckpts) >= 2:
         ens_cfgs = cfg.get("ensemble_model_cfgs") or [cfg["model"]] * len(ens_ckpts)
         for ck_name, m_cfg in zip(ens_ckpts, ens_cfgs):
-            models.append(_load_mhgau_fast(m_cfg, os.path.join(out_dir, ck_name), device))
+            models.append(_load_member_fast(m_cfg, os.path.join(out_dir, ck_name), device))
     else:
-        models.append(_load_mhgau_fast(cfg["model"], os.path.join(out_dir, "model.pt"), device))
+        models.append(_load_member_fast(cfg["model"], os.path.join(out_dir, "model.pt"), device))
     custom_path = os.path.join(out_dir, "custom_tok.json")
     if os.path.isfile(custom_path):
         tok = CopyTikTok.load(custom_path)

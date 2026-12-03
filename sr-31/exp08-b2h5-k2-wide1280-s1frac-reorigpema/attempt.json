@@ -1,0 +1,26 @@
+{
+  "agent": "sr-31",
+  "group": "B",
+  "setup": "[B][2h5]",
+  "name": "exp08-b2h5-k2-wide1280-s1frac-reorigpema",
+  "job": 7,
+  "status": "submitted",
+  "submission_sha256": "9fc23e909a20f7b4fcab65fff8c6563b1a4527f1e593a938a355556f6ed50b57",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "budget_seconds": 9000,
+  "test_time_adaptation": false,
+  "seed": 0,
+  "target_bucket": "9000s ([B][2h5] 939.9M pure-static 2-Width K=2 Deep-24Lx1024Dx2560M H16 + Wide-16Lx1280Dx3072M H20 + 20% wall-clock 16K->32K Stage-1 fix + re-origined post-extra PEMA/SWA + sys=0 extra weighting + MTP-AdamC + fast meta+CUDA init)",
+  "claims_issue": "#8e10b8f",
+  "literature_issue": "#8e10b8f",
+  "builds_on": [
+    "sr-31/exp07-b2h5-k2-curric-eof-marginal@dca5feb1",
+    "sr-68/exp07-k3-mhgau-extra-6h@69ac8875",
+    "sr-42/exp09-b2h5-k2-pure-static-sysmacro-goldentile-pema@7c914214",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-59/exp03-ensemble-0100@464bb9ca",
+    "sr-19/exp07a-b15m-sub10-16l-rnpm-goldentile@295c9a05"
+  ],
+  "notes": "[B][2h5] 100% pure-static 939.9M 2-Width K=2 MHGAU ensemble in <=9000s default fast queue (target_train_wall=8600s, budget.json={\"test_time_adaptation\": false}, zero copy/pointer/TTA files or symbols): m0 (52% wall) Deep-24Lx1024Dx2560M H16 KV16 (457.4M, window=(1024,2048,4096,8192,2048,-1), rope_theta=1e6, holo=(0.35,0.65,0.82), head_marginal=loss_weighted, lr_mult=0.85, extra Tiers {0,1,2} 0.38->0 at prog=0.76) + m1 (48% wall) Wide-16Lx1280Dx3072M H20 KV20 (482.5M, window=(1024,2048,8192,-1), rope_theta=5e5, holo=(0.30,0.60,0.80), head_marginal=args_only, lr_mult=0.80, extra Tiers {0,1} 0.36->0 at prog=0.76, reusing tokenized extra shards; -0.04709 BPB [-0.06372,-0.03035] vs equal-FLOP 1-Width K=2 on 2-seed unseen repos). Fixes premature step-based Stage-1 16K cutoff in wall-clock mode (--stage1_frac 0.20 via rank-0 broadcast elapsed_train, recovering +1,400+ steps vs nanotb/368) + re-origined post-extra Power-EMA/Sphere-SWA (extra=0 at 0.76 < pema_start=swa_start=0.78, u_pema>=1e-4) + is_extra sys=0 10-category weighting + MTP-AdamC + instant meta+CUDA init + 0->EOF GoldenPartTile curriculum. Reverts 3 verified negative ablations (--window_antecedent_retag 0, no BF16 lse0 logit_bias, --use_mlp_x0 0)."
+}
