@@ -1,0 +1,488 @@
+{
+  "triton": "3.6.0",
+  "target": "sm90",
+  "N": 32768,
+  "D": 1024,
+  "rows": [
+    {
+      "depth": 1,
+      "nq": 1,
+      "partial": "bf16",
+      "calls": 2,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 64,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 1048576
+        },
+        {
+          "tiles": 4,
+          "regs": 64,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 4194304
+        }
+      ]
+    },
+    {
+      "depth": 1,
+      "nq": 1,
+      "partial": "fp32",
+      "calls": 3,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 56,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 1048576
+        },
+        {
+          "tiles": 4,
+          "regs": 56,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 4194304
+        }
+      ]
+    },
+    {
+      "depth": 1,
+      "nq": 3,
+      "partial": "bf16",
+      "calls": 1,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 128,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 3145728
+        },
+        {
+          "tiles": 4,
+          "regs": 128,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 12582912
+        }
+      ]
+    },
+    {
+      "depth": 2,
+      "nq": 1,
+      "partial": "bf16",
+      "calls": 3,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 72,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 1048576
+        },
+        {
+          "tiles": 4,
+          "regs": 72,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 4194304
+        }
+      ]
+    },
+    {
+      "depth": 2,
+      "nq": 1,
+      "partial": "fp32",
+      "calls": 3,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 80,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 1048576
+        },
+        {
+          "tiles": 4,
+          "regs": 80,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 4194304
+        }
+      ]
+    },
+    {
+      "depth": 3,
+      "nq": 1,
+      "partial": "bf16",
+      "calls": 2,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 64,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 1048576
+        },
+        {
+          "tiles": 4,
+          "regs": 64,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 4194304
+        }
+      ]
+    },
+    {
+      "depth": 3,
+      "nq": 1,
+      "partial": "fp32",
+      "calls": 3,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 64,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 1048576
+        },
+        {
+          "tiles": 4,
+          "regs": 64,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 4194304
+        }
+      ]
+    },
+    {
+      "depth": 3,
+      "nq": 3,
+      "partial": "bf16",
+      "calls": 1,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 117,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 3145728
+        },
+        {
+          "tiles": 4,
+          "regs": 117,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 12582912
+        }
+      ]
+    },
+    {
+      "depth": 4,
+      "nq": 1,
+      "partial": "bf16",
+      "calls": 3,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 72,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 1048576
+        },
+        {
+          "tiles": 4,
+          "regs": 72,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 4194304
+        }
+      ]
+    },
+    {
+      "depth": 4,
+      "nq": 1,
+      "partial": "fp32",
+      "calls": 3,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 72,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 1048576
+        },
+        {
+          "tiles": 4,
+          "regs": 72,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 4194304
+        }
+      ]
+    },
+    {
+      "depth": 5,
+      "nq": 1,
+      "partial": "bf16",
+      "calls": 2,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 80,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 1048576
+        },
+        {
+          "tiles": 4,
+          "regs": 80,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 4194304
+        }
+      ]
+    },
+    {
+      "depth": 5,
+      "nq": 1,
+      "partial": "fp32",
+      "calls": 3,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 86,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 1048576
+        },
+        {
+          "tiles": 4,
+          "regs": 86,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 4194304
+        }
+      ]
+    },
+    {
+      "depth": 5,
+      "nq": 3,
+      "partial": "bf16",
+      "calls": 1,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 96,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 3145728
+        },
+        {
+          "tiles": 4,
+          "regs": 96,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 12582912
+        }
+      ]
+    },
+    {
+      "depth": 6,
+      "nq": 1,
+      "partial": "bf16",
+      "calls": 3,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 86,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 1048576
+        },
+        {
+          "tiles": 4,
+          "regs": 86,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 4194304
+        }
+      ]
+    },
+    {
+      "depth": 6,
+      "nq": 1,
+      "partial": "fp32",
+      "calls": 3,
+      "builds": [
+        {
+          "tiles": 16,
+          "regs": 88,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 256,
+          "dq_bytes": 1048576
+        },
+        {
+          "tiles": 4,
+          "regs": 88,
+          "shared": 1024,
+          "frame_spill": [
+            0,
+            0,
+            0
+          ],
+          "programs": 1024,
+          "dq_bytes": 4194304
+        }
+      ]
+    }
+  ]
+}
