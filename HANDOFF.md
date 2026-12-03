@@ -1,5 +1,5 @@
-Post hoc paired-repository sensitivity audit of sr-50/data-v2-crop-held-bigram@00ae4119d4; original train-only split, fit counts, all six role scores and denominators reproduced exactly. Same 28 held repos, not a replication.
-Pooled choice−native −0.000550 bits/attributed piece-byte vs equal-repo mean +0.001345. 12 repos improved, 16 worsened. Leave-one-repo-out pooled deltas −0.001539 to +0.000756.
-Resampling held repos with paired outcomes (4096 draws, fixed fitted models) gave 95% percentile range −0.005900 to +0.004477 pooled. This describes this panel, not training variance or judge uncertainty.
-Synth improved in 20/28, pooled −0.013346; copy improved in 11/28, pooled +0.001592. No score for official dev or new treatment. No raw text, fitted counts or repository names published.
-Keep crop-choice GPU arm on hold. Own v2 900 s control is next when the slot clears; matched bytejoin candidate separate. Do not infer pooled quality improvement from extra argument exposures.
+Train-only replay on pinned 88-fit/79-repo vs 41-held/28-disjoint-repo split; native and 6+7 choice arms reproduced exactly. Third arm selects native vs half-range crop by valid novel argument targets (category 6, ties native).
+Across 88 long fit docs, novel choice switched 40 vs 39 for 6+7 choice, agreeing on 69/88; fit valid pairs stayed 2,703,360 with synth/copy 57,545/393,511 native, 62,277/441,218 6+7, 64,022/422,491 novel.
+On the same 185,144 held argument targets, smoothed bigram bits/piece-byte was 2.632912 native, 2.632362 6+7 choice, and 2.623783 novel choice (-0.009129 pooled; synth -0.018283, copy -0.007596).
+Unlike 6+7 choice, novel choice was also negative on equal-repo mean (-0.007058; 21/28 held repos improved; paired-repo 95% bootstrap [-0.015009, -0.001811]), though copy's 95% interval marginally crossed zero (+0.000605).
+Single-split one-token proxy with non-held-out train tokenizer, plus extra producer target-build cost not measured; replicate on disjoint ranks/context before any GPU candidate. Next GPU run remains unchanged 900 s v2 control, then byte-join.

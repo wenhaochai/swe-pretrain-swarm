@@ -1,0 +1,166 @@
+{
+  "original_arms_reproduced": true,
+  "stats": {
+    "records": 256,
+    "short": 127,
+    "switches": 39,
+    "novel_switches": 40,
+    "choice_agree": 69,
+    "train_repos": 79,
+    "held_repos": 28,
+    "train_docs": 88,
+    "held_docs": 41,
+    "held_arg": 185144
+  },
+  "fit_roles": {
+    "native": {
+      "valid": 2703360,
+      "synth": 57545,
+      "copy": 393511
+    },
+    "choice": {
+      "valid": 2703360,
+      "synth": 62277,
+      "copy": 441218
+    },
+    "novel": {
+      "valid": 2703360,
+      "synth": 64022,
+      "copy": 422491
+    }
+  },
+  "arms": {
+    "native": {
+      "all": {
+        "targets": 185144,
+        "bytes": 712437,
+        "bits_per_piece_byte": 2.632911617023522
+      },
+      "synth": {
+        "targets": 24923,
+        "bytes": 102156,
+        "bits_per_piece_byte": 2.873280176624025
+      },
+      "copy": {
+        "targets": 160221,
+        "bytes": 610281,
+        "bits_per_piece_byte": 2.5926759049916073
+      },
+      "fit_pairs": 2703360
+    },
+    "choice": {
+      "all": {
+        "targets": 185144,
+        "bytes": 712437,
+        "bits_per_piece_byte": 2.632361966781123
+      },
+      "synth": {
+        "targets": 24923,
+        "bytes": 102156,
+        "bits_per_piece_byte": 2.8599342148464606
+      },
+      "copy": {
+        "targets": 160221,
+        "bytes": 610281,
+        "bits_per_piece_byte": 2.594268251634555
+      },
+      "fit_pairs": 2703360
+    },
+    "novel": {
+      "all": {
+        "targets": 185144,
+        "bytes": 712437,
+        "bits_per_piece_byte": 2.6237827223329764
+      },
+      "synth": {
+        "targets": 24923,
+        "bytes": 102156,
+        "bits_per_piece_byte": 2.8549966950134604
+      },
+      "copy": {
+        "targets": 160221,
+        "bytes": 610281,
+        "bits_per_piece_byte": 2.5850794125574015
+      },
+      "fit_pairs": 2703360
+    }
+  },
+  "deltas_vs_native": {
+    "choice": {
+      "all": {
+        "pooled": -0.0005496502423990476,
+        "equal_repo_mean": 0.0013447889152132966,
+        "improved": 12,
+        "worsened": 16,
+        "ties": 0,
+        "contributing": 28,
+        "bootstrap_percentile_95": [
+          -0.005899911033944062,
+          0.004477438105873925
+        ]
+      },
+      "synth": {
+        "pooled": -0.013345961777563448,
+        "equal_repo_mean": -0.010790637496444353,
+        "improved": 20,
+        "worsened": 8,
+        "ties": 0,
+        "contributing": 28,
+        "bootstrap_percentile_95": [
+          -0.019548268476433872,
+          -0.007160042947786125
+        ]
+      },
+      "copy": {
+        "pooled": 0.0015923466429476323,
+        "equal_repo_mean": 0.0036257776437200184,
+        "improved": 11,
+        "worsened": 17,
+        "ties": 0,
+        "contributing": 28,
+        "bootstrap_percentile_95": [
+          -0.0042595643809608865,
+          0.007257616212361368
+        ]
+      }
+    },
+    "novel": {
+      "all": {
+        "pooled": -0.00912889469054564,
+        "equal_repo_mean": -0.007057542694580635,
+        "improved": 21,
+        "worsened": 7,
+        "ties": 0,
+        "contributing": 28,
+        "bootstrap_percentile_95": [
+          -0.01500890824016632,
+          -0.0018106167780429273
+        ]
+      },
+      "synth": {
+        "pooled": -0.018283481610563455,
+        "equal_repo_mean": -0.010626714685013219,
+        "improved": 20,
+        "worsened": 8,
+        "ties": 0,
+        "contributing": 28,
+        "bootstrap_percentile_95": [
+          -0.024691217206628896,
+          -0.01147061568262806
+        ]
+      },
+      "copy": {
+        "pooled": -0.007596492434205779,
+        "equal_repo_mean": -0.006438237993702316,
+        "improved": 18,
+        "worsened": 10,
+        "ties": 0,
+        "contributing": 28,
+        "bootstrap_percentile_95": [
+          -0.014025588953595668,
+          0.0006053000160195432
+        ]
+      }
+    }
+  }
+}
