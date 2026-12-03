@@ -691,7 +691,8 @@ class MessageGate(nn.Module):
         self.message_gate_proj = nn.Linear(gate_rank, hidden, bias=False)
 
     def forward(self, h: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
-        return _MSG_GATE(
+        fn = _MSG_GATE if (self.training and torch.is_grad_enabled()) else _msg_gate_fn
+        return fn(
             h, m, self.down_proj.weight, self.forget_gate_proj.weight, self.message_gate_proj.weight, self.eps
         )
 
@@ -1095,7 +1096,8 @@ def _ckpt_pre(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, mess
             q_in = rms_norm_f32(blk.q_msg_gate(h_in, qm), blk.input_layernorm, blk.eps).to(dtype)
             k_in = rms_norm_f32(blk.k_msg_gate(h_in, km), blk.input_layernorm, blk.eps).to(dtype)
             v_in = rms_norm_f32(blk.v_msg_gate(h_in, vm), blk.input_layernorm, blk.eps).to(dtype)
-        q, k, v, rel_states, sinks = _SLIDE_PRE(
+        fn_slide = _sliding_attn_pre if use_eval_pack else _SLIDE_PRE
+        q, k, v, rel_states, sinks = fn_slide(
             q_in, k_in, v_in,
             blk.q_proj.weight, blk.q_scale,
             blk.k_proj.weight, blk.k_sconv,
@@ -1119,7 +1121,8 @@ def _ckpt_pre(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, mess
         q_in = rms_norm_f32(qh, blk.q_input_layernorm, blk.eps).to(dtype)
         k_in = rms_norm_f32(kh, blk.k_input_layernorm, blk.eps).to(dtype)
         v_in = rms_norm_f32(vh, blk.v_input_layernorm, blk.eps).to(dtype)
-        q, k, v, rel_states, sinks = _FULL_PRE(
+        fn_full = _full_attn_pre if use_eval_pack else _FULL_PRE
+        q, k, v, rel_states, sinks = fn_full(
             q_in, k_in, v_in,
             blk.q_proj.weight, blk.q_scale,
             blk.k_proj.weight, blk.k_sconv_static, blk.k_sconv_proj.weight,
@@ -1165,7 +1168,9 @@ def _ckpt_post(blk: Block, attn_out, q_in, hidden_states: torch.Tensor, normed_b
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, _ = meta
     dtype = hidden_states.dtype
     block_residual = hidden_states
-    a_f32 = _ATTN_POST(
+    use_eval_pack = (not blk.training) and (not torch.is_grad_enabled())
+    fn_attn_post = _attn_out_and_sconv if use_eval_pack else _ATTN_POST
+    a_f32 = fn_attn_post(
         attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
         blk.post_attn_sconv, blk.post_attn_scale, same1, same2, same3,
     )
@@ -1192,8 +1197,8 @@ def _ckpt_post(blk: Block, attn_out, q_in, hidden_states: torch.Tensor, normed_b
     m_in = _BLOCK_AR(mlp_blocks, residual, blk.mlp_res_query, blk.eps)
     if messages is not None:
         m_in = blk.mlp_msg_gate(m_in, messages[3])
-    use_eval_pack = (not blk.training) and (not torch.is_grad_enabled())
-    m_f32 = _MLP_POST(
+    fn_mlp_post = _mlp_and_sconv if use_eval_pack else _MLP_POST
+    m_f32 = fn_mlp_post(
         m_in, blk.post_attention_layernorm,
         blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
         blk.post_mlp_sconv, blk.post_mlp_scale, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps,
