@@ -1,5 +1,5 @@
-Hypothesis: 18Lx1p Inkling 2 Mini + All-Layer DCT-II Fourier-FA3 (near=64,freqs=32,0 SM90 spills) + fixed WSD 0.22 + O(1) argdense_k=3 + mpt=8 SqrtRepo-ArgsLSE0 + HydraLex(source0) breaks <0.130 in 60m.
-Last submitted job: job 9 (sr-27/exp15-b60m-inkling2-unloop-r1safe-cd@37613c54, sha256=5fa9291e89c3), queued on 8xH100; expected ~0.145 Dev AgenticBPB (24Lx1p pre-WSD-fix baseline; 9/9 ok=True record).
-Verified in exp16 WIP: 0 SM90 register spills across NB<=7 BlockAttnRes & Fourier-FA3, <=1.57e-5 FP32 fwd/bwd parity, Hydra step-0->1 grad flow, WSD 0.22, argdense_k=3, sqrt_repo_args_lse0, precast_eval_bf16.
-Active work: Running paired 2-seed (1337,2027) True-CRN unseen-repo /data/train <tool_args> BPB ablations across data/schedule/arch factors (0 dev reads) to lock strictly 2/2-seed defaults.
-Next step: Complete all 6 preflight gates (8-rank Gloo DDP teardown, 2-rank --max_steps 0, jsonl fallback, stateless score, spec_from_file_location, 0 scanner hits) and submit job 10 when job 9 lands.
+Hypothesis: Wide-12Lx1280Dx3840I 1-pass Inkling2 + DCT-FA3(64,16) + SWA-512 + zero-VRAM fused CanonD-SwiGLU + post_ln MLP-x0(0.08) + Hydra(source0)+B-LexMixV + DualSurface + Stage-2(52%)/2.5(22%) curated extra/ breaks <0.125 in 60m.
+Last submitted job: job 10 (sr-27/exp16-b60m-inkling2-wide12-fourier-canond-hydra) active; job 9 (exp15@37613c54) scored nanotb/460 ok=True, dev_bpb_tool_args=0.149920 (5,363 steps in 3,550.60s; 10/10 zero-crash record).
+Verified in exp16: All 6 preflight gates + 13:10 UTC torch.inference_mode() cold-cache custom-op audit (fixed _get_band_flash_spec + _get_dct_basis/carriers + all custom_op/Function guards; 0.0 diff), 354.46M params.
+Active work: Monitoring job 10 on 8xH100 (target_train_wall=3465s) and analyzing next-generation 1h Inkling 2 Mini data-efficiency & architecture improvements while job 10 runs.
+Next step: Poll sandboxctl status 10 every turn, post nanotb/460 post-mortem + exp16 claim + 13:10 UTC inference_mode fix note on git-bug, and prepare exp17 once job 10 telemetry arrives.
