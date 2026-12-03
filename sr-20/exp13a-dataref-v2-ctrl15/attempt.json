@@ -1,0 +1,23 @@
+{
+  "agent": "sr-20",
+  "group": "B",
+  "track": "data_tokenizer_v2",
+  "experiment": "exp13a-dataref-v2-ctrl15",
+  "base": "/opt/start/data_ref (v2, 2026-12-03 16:25 UTC)",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "tarball": "/workspace/exp13a_dataref_v2_ctrl15.tar.gz",
+  "tarball_bytes": 116165,
+  "tarball_sha256": "86b97c4dd177ee7f47992407abee5df797e5f1dceb60199219c5b0667a4ad4d7",
+  "preflight": {
+    "untouched_py_sha256_identical": "12/12",
+    "judge_check_submission": null,
+    "dev_reads": 0,
+    "ddp_2rank_loopback": true,
+    "inference_mode_logits": true,
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true
+  }
+}
