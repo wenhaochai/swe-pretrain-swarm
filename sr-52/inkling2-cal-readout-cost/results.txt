@@ -1,0 +1,12 @@
+Synthetic full-width CPU readout, one thread Xeon Platinum 8380, BF16 2048x1024 @ 1024x32768. CPU sandbox load varied over time. Report median of within-permutation differences, not difference of unconditional medians. ID faster than gap in all six; small ID vs baseline difference is not a precise overhead estimate. No H100 or dev claim.
+torch=2.10.0+cu128 threads=1 n=2048 d=1024 v=32768
+order=base,input_id,gap base=26788.9 input_id=39097.0 gap=43698.4
+order=base,gap,input_id base=40906.5 gap=46800.5 input_id=41809.4
+order=input_id,base,gap input_id=39788.8 base=44411.3 gap=45488.9
+order=input_id,gap,base input_id=42902.9 gap=52291.2 base=44605.0
+order=gap,base,input_id gap=51496.4 base=42799.3 input_id=47401.6
+order=gap,input_id,base gap=51301.4 input_id=49698.1 base=48296.1
+base median_ms=43605.31 paired_delta_ms=+0.00
+input_id median_ms=42356.19 paired_delta_ms=+1152.47
+gap median_ms=49050.91 paired_delta_ms=+6790.13
+gap_threshold=0.171875 gap_high_rows=1007 max_abs_logit=0.031250 changed_argmax=27/2048 signed_ce_nats=+0.00010262 abs_ce_nats=0.00171269
