@@ -1,0 +1,3 @@
+{"T": 32768, "B": 8, "synthetic_support": 1, "repeats": 40, "median_ms": [5.18092, 1.120684], "exact": true}
+{"T": 32768, "B": 8, "synthetic_support": 2048, "repeats": 40, "median_ms": [84.3288655, 1.175713], "exact": true}
+{"T": 32768, "B": 8, "synthetic_support": 128256, "repeats": 40, "median_ms": [110.4184305, 1.1641805], "exact": true}
