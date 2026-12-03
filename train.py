@@ -5462,9 +5462,11 @@ def _run_main():
                         if (math.isfinite(raw_budget_s) and raw_budget_s > 60.0)
                         else raw_budget_s
                     )
+                    reserve_s = 8.0 if float(args.target_train_wall) >= 60.0 else 0.0
+                    floor_s = 30.0 if float(args.target_train_wall) >= 60.0 else 1.0
                     budget_s = min(
                         max_safe_single_s,
-                        max(30.0, float(args.target_train_wall) - wall_after_warm_s - 8.0),
+                        max(floor_s, float(args.target_train_wall) - wall_after_warm_s - reserve_s),
                     )
                 else:
                     budget_s = members_clock_pool_s

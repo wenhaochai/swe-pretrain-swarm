@@ -1627,15 +1627,42 @@ def inkling_attn_ref(
     rep = H // KV
     scale = hd ** -0.5
     rel_logits_all = F.linear(rel_states.float(), rel_proj_w.float())
-    idx = torch.arange(N, device=q.device, dtype=torch.int32)
-    seg = torch.searchsorted(cu_seqlens[1:], idx, right=True)
-    doc_start = cu_seqlens[seg]
     qs = q.float()
     ks = k.float().repeat_interleave(rep, dim=1)
     vs = v.float().repeat_interleave(rep, dim=1)
+    rl = rel_logits_all.permute(1, 0, 2)
+    s_col = sinks.float().transpose(0, 1).unsqueeze(-1)
+    if (not q.is_cuda) and cu_seqlens.numel() > 2:
+        cu_list = cu_seqlens.tolist()
+        outs = []
+        dist_cache = {}
+        for d_i in range(len(cu_list) - 1):
+            s_i = int(cu_list[d_i])
+            e_i = int(cu_list[d_i + 1])
+            L_i = e_i - s_i
+            if L_i <= 0:
+                continue
+            cached = dist_cache.get(L_i)
+            if cached is None:
+                idx_i = torch.arange(L_i, device=q.device, dtype=torch.int64)
+                dist_i = idx_i[:, None] - idx_i[None, :]
+                g_i = dist_i.clamp(0, rel_ext - 1).unsqueeze(0).expand(H, L_i, L_i)
+                z_mask = (dist_i < 0) | (dist_i >= rel_ext)
+                inv_i = (dist_i < 0) | (dist_i >= window) if is_sliding else (dist_i < 0)
+                cached = (g_i, z_mask, inv_i.unsqueeze(0))
+                dist_cache[L_i] = cached
+            g_i, z_mask, inv_i = cached
+            sc_i = torch.einsum("qhd,khd->hqk", qs[s_i:e_i], ks[s_i:e_i]) * scale
+            pb_i = rl[:, s_i:e_i, :].gather(-1, g_i).masked_fill(z_mask, 0.0)
+            sc_i = (sc_i + pb_i).masked_fill(inv_i, float("-inf"))
+            pr_i = F.softmax(torch.cat([sc_i, s_col[:, s_i:e_i, :]], dim=-1), dim=-1)[..., :-1]
+            outs.append(torch.einsum("hqk,khd->qhd", pr_i, vs[s_i:e_i]))
+        return torch.cat(outs, dim=0).to(q.dtype) if outs else q.new_empty((0, H, hd))
+    idx = torch.arange(N, device=q.device, dtype=torch.int32)
+    seg = torch.searchsorted(cu_seqlens[1:], idx, right=True)
+    doc_start = cu_seqlens[seg]
     scores = torch.einsum("qhd,khd->hqk", qs, ks) * scale
     dist = idx[:, None] - idx[None, :]
-    rl = rel_logits_all.permute(1, 0, 2)
     gather_idx = dist.clamp(0, rel_ext - 1).unsqueeze(0).expand(H, N, N)
     pos_bias = rl.gather(-1, gather_idx).masked_fill((dist < 0) | (dist >= rel_ext), 0.0)
     scores = scores + pos_bias
@@ -1643,7 +1670,6 @@ def inkling_attn_ref(
     if is_sliding:
         invalid = invalid | (dist >= window)
     scores = scores.masked_fill(invalid.unsqueeze(0), float("-inf"))
-    s_col = sinks.float().transpose(0, 1).unsqueeze(-1)
     probs = F.softmax(torch.cat([scores, s_col], dim=-1), dim=-1)[..., :-1]
     return torch.einsum("hqk,khd->qhd", probs, vs).to(q.dtype)
 
