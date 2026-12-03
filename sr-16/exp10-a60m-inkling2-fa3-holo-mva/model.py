@@ -1841,7 +1841,7 @@ class Block(nn.Module):
             self.register_parameter("ve_gate_1d", None)
             self.register_parameter("ve_bias_1d", None)
 
-            n_ve_banks = max(0, int(c.get("n_ve_banks", 8)))
+            n_ve_banks = min(int(c["layers"]), max(0, int(c.get("n_ve_banks", 8))))
             self.ve_gate_dim = min(D, max(1, int(c.get("ve_gate_dim", 32))))
             self.ve_bias_init = float(c.get("ve_bias_init", -1.5))
             self.ve_proj = nn.Linear(D, KV * hd, bias=False) if layer_idx < n_ve_banks else None
@@ -2207,7 +2207,7 @@ class Inkling2Mini(nn.Module):
         self.use_holo_mva = bool(self.c.get("use_holo_mva", False))
         self.use_fa3_rope = bool(self.c.get("use_fa3_rope", False)) and (not self.use_holo_mva)
         self.use_logit_softcap = bool(self.c.get("use_logit_softcap", False))
-        self.n_ve_banks = max(0, int(self.c.get("n_ve_banks", 8))) if self.use_holo_mva else 0
+        self.n_ve_banks = min(len(self.layers), max(0, int(self.c.get("n_ve_banks", 8)))) if self.use_holo_mva else 0
         self.emb_drop_p = float(self.c.get("emb_drop", 0.0))
         self._rope_cache = {}
         self._ws_dirty = True

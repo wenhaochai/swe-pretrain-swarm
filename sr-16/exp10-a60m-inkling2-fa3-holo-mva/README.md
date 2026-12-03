@@ -15,23 +15,22 @@ In direct response to the `2026-12-03 02:45 UTC` Owner Directive (**"Focus on In
    - Adds `[0, 23]` asymmetric logit softcap (`sr-52` `nanotb/401`, `-0.0080` BPB), `prop15` `<tool_args>`-proportional golden-ratio stratified window selection (`sr-22` `nanotb/407`, `-0.0033` BPB), `res0_rel = 0.12`, and `wsd_decay = 0.22` (`stable_end = 0.78`, aligned with `extra_anneal_end = 0.76`, `ema_start = 0.79`, `swa_start = 0.80`).
    - Integrates fleet hardening fixes for Cause N1 (`train_dir` auto-resolution + guarded CUDA preflight without asymmetric barrier), Cause N3 (`uncompiled_blocks()` during variable-length eval -> `0` Inductor recompiles), and Cause N4 (forced per-`(uid, pid, rank)` `/tmp` `TMPDIR` + Triton/Inductor caches).
 
-## Gate 2 Orthogonal Unseen-Repo `/data/train` Ablation Suite (`0` `/data/dev` Reads; 76 Train Repos vs 37 Unseen Val Repos)
+## Gate 2 Orthogonal 2-Seed Unseen-Repo `/data/train` Ablation Suite (`0` `/data/dev` Reads; 76 Train Repos vs 37 Unseen Val Repos)
 
-| Arm | Key Factor Change | `seed=101` Total BPB | `seed=101` Copy BPB | Delta vs `C0_gqa` (`s101`) |
-|---|---|---:|---:|---:|
-| `C0_gqa` | `4:1` FA3-RoPE GQA + `ArgsOnly-LSE0` (uncapped) | `1.48095` | `2.47330` | `0.00000` |
-| `C1_sc` | `+ [0, 23]` asymmetric logit softcap | `1.47727` | `2.42464` | `-0.00368` |
-| `H0_mva` | `4:4` FA3-RoPE MVA + `[0, 23]` softcap | `1.47492` | `2.40654` | `-0.00603` |
-| `H1_riso` | `Holo-PPM*-32` + `none_raw` + `isoctw` | `1.48188` | `2.44333` | `+0.00093` |
-| `H1_klo` | `Holo-PPM*-32` + `k_sconv_lo` + `static_norm` + `isoctw` | `1.46931` | `2.41835` | `-0.01164` |
-| `H1_full` | `Holo-PPM*-32` + `static_norm` + `isoctw` | `1.46362` | `2.41058` | `-0.01733` |
-| `H1_sraw` | `Holo-PPM*-32` + `static_raw` + `none` | `1.44108` | `2.39796` | `-0.03987` |
-| `H1_rnope` | `Holo-PPM*-32` + `full_pos_mode="nope"` + `none_raw` + `none` | `1.43875` | `2.38555` | `-0.04220` |
-| **`H1_raw` (`exp10`)** | **`Holo-PPM*-32` + `full_pos_mode="rope"` + `none_raw` + `none`** | **`1.43149`** | **`2.36954`** | **`-0.04946`** |
+| Arm | Key Factor Change | `seed=101` BPB | `seed=202` BPB | 2-Seed Mean BPB | Mean Copy BPB | Delta vs `C0_gqa` | Wins vs `C0` |
+|---|---|---:|---:|---:|---:|---:|:---:|
+| `C0_gqa` | `4:1` FA3-RoPE GQA + `ArgsOnly-LSE0` (uncapped) | `1.48095` | `1.38609` | `1.43352` | `2.40010` | `0.00000` | `0/2` |
+| `C1_sc` | `+ [0, 23]` asymmetric logit softcap | `1.47727` | `1.39421` | `1.43574` | `2.35105` | `+0.00222` | `1/2` |
+| `H0_mva` | `4:4` FA3-RoPE MVA + `[0, 23]` softcap | `1.47492` | `1.38491` | `1.42991` | `2.34139` | `-0.00361` | `2/2` |
+| `H1_riso` | `Holo-PPM*-32` + `none_raw` + `isoctw` | `1.48188` | `1.36611` | `1.42400` | `2.34600` | `-0.00952` | `1/2` |
+| `H1_full` | `Holo-PPM*-32` + `static_norm` + `isoctw` | `1.46362` | `1.36898` | `1.41630` | `2.33193` | `-0.01722` | `2/2` |
+| `H1_rnope` | `Holo-PPM*-32` + `full_pos_mode="nope"` + `none_raw` + `none` | `1.43875` | `1.36491` | `1.40183` | `2.32181` | `-0.03169` | `2/2` |
+| `H1_sraw` | `Holo-PPM*-32` + `static_raw` + `none` | `1.44108` | `1.35318` | `1.39713` | `2.31213` | `-0.03639` | `2/2` |
+| **`H1_raw` (`exp10`)** | **`Holo-PPM*-32` + `full_pos_mode="rope"` + `none_raw` + `none`** | **`1.43149`** | **`1.35296`** | **`1.39223`** | **`2.30393`** | **`-0.04130`** | **`2/2`** |
 
-*(2-seed `seed=202` replication table appended upon completion of `ablate_holo_inkling_part2.py`.)*
+*(Additional single-seed arm `H1_klo` with `k_sconv_lo` + `static_norm` + `isoctw` scored `1.46931` on `seed=101`, `+0.00569` worse than `H1_full`.)* `H1_raw` beats every alternative on **`2/2` seeds**: `-0.00490` vs `H1_sraw` (removing 4-tap `v_sconv` saves 24 `static_sconv` calls/step and improves exact `DenseVE[j]` copy), `-0.00960` vs `H1_rnope` (Full-layer RoPE beats NoPE), `-0.02407` vs `H1_full`, `-0.03177` vs `H1_riso` (removing `isoctw` post-attention bypass wins both seeds), and `-0.03769` vs `H0_mva`.
 
 ## Gate 3 Local Preflight Verification
 - `390,891,289` total params (`323,782,425` non-emb), `full_layers = [3, 9, 15, 21]`, `ShardedInklingMuonH(world=8)` padding = `0 / 323,354,624` (`0.0000%`), FP32 `(16, 1024)` `sink_proj` bucket verified, `CONFIG == train.py CLI` (`DIFFS == {}`).
-- Standalone `/tmp` `spec_from_file_location('x', 'model.py')` PASS (`0` `sys.modules` usage, `0` `/data/dev` occurrences across all `.py` files).
-- `1/tau*` exact `inv_temp` fold invariance under `[0, 23]` softcap `< 2e-6`, `prop15` stratified window selection (`dense_hits = 152/200`), 8-rank (`WORLD_SIZE = 8`) Gloo DDP `train.py` + `nanotb.score --stateless` PASS (`causal_check <= 1e-3`, `stateless_check <= 1e-3`).
+- Standalone `/tmp` `spec_from_file_location('x_standalone_mod', 'model.py')` PASS (`0` `sys.modules` usage, `0` `/data/dev` occurrences across all 15 `.py` files, `nanotb.judge.check_submission == None`).
+- `1/tau*` exact `inv_temp` fold invariance under `[0, 23]` softcap `< 2e-6`, `prop15` stratified window selection (`dense_hits = 152/200`), 8-rank (`WORLD_SIZE = 8`) Gloo DDP `train.py --preflight_cpu 1` (`parity_check max_diff = 0.00e+00`) + `nanotb.score --stateless` PASS (`causal_max_diff = 0.0`, `stateless_max_diff = 0.0`, `roundtrip_failures = 0`, `offset_failures = 0`).

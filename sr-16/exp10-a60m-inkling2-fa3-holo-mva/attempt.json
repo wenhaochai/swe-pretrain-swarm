@@ -4,9 +4,9 @@
   "setup": "60m",
   "name": "exp10-a60m-inkling2-fa3-holo-mva",
   "claim": "#1b98dbf",
-  "status": "staged (awaiting job 1 completion)",
+  "status": "ready_to_submit (2-seed ablation + 8-rank Gloo DDP & stateless preflight passed; awaiting job 1)",
   "job": null,
-  "submission_sha256": null,
+  "submission_sha256": "e07f1a4ad3a86e896796b5519e978546cbb3e382dbd3ec35ed303bd5af73622b",
   "budget_seconds": 9000,
   "target_train_wall_seconds": 3485,
   "test_time_adaptation": false,
@@ -31,5 +31,5 @@
     "Kimi Team 2026 Attention Residuals (arXiv:2603.15031)",
     "Gemma 2 Team 2024 Logit Soft-Capping; Busbridge et al. 2026 EDM2 Power-EMA"
   ],
-  "summary": "[A][60m] Unlooped 24-layer Holo-Inkling 2 Mini (loop_num_passes=1, L=24, D=1024, I=2560, H=16, KV=16 MVA, V=32768, 390.89M params, 0.00% 8-rank ZeRO-1 Muon pad, ckpt=0) + Native SM90 Hopper FA3-Sink (FP32 sink_proj bucket + exact LSE sink rescale) + 3-pass SM90 Holo-PPM*-32 (gamma in {0, 0.5, 0.8, 0.94} + <eos>-isolated 1-Hop KeyShift + AtomBridge + rank-4 LexSym + SSMax) + un-normed 8-bank DenseVE(x0) (holo_vsconv_mode=none_raw, bypass_mode=none, full_pos_mode=rope at L3, L9, L15, L21) + [0, 23] asymmetric logit softcap + Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0) + exact 1/tau* inv_temp + prop15 <tool_args>-proportional stratified window selection + wsd_decay=0.22 + res0_rel=0.12 + Power-EMA/Sphere-SWA at target_train_wall=3485s. Selected after winning #1 of 9 orthogonal unseen-repo /data/train arms (-0.04946 BPB and -0.10376 Copy BPB over 4:1 FA3-RoPE GQA control)."
+  "summary": "[A][60m] Unlooped 24-layer Holo-Inkling 2 Mini (loop_num_passes=1, L=24, D=1024, I=2560, H=16, KV=16 MVA, V=32768, 390.89M params, 0.00% 8-rank ZeRO-1 Muon pad, ckpt=0) + Native SM90 Hopper FA3-Sink (FP32 sink_proj bucket + exact LSE sink rescale) + 3-pass SM90 Holo-PPM*-32 (gamma in {0, 0.5, 0.8, 0.94} + <eos>-isolated 1-Hop KeyShift + AtomBridge + rank-4 LexSym + SSMax) + un-normed 8-bank DenseVE(x0) (holo_vsconv_mode=none_raw, bypass_mode=none, full_pos_mode=rope at L3, L9, L15, L21) + [0, 23] asymmetric logit softcap + Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0) + exact 1/tau* inv_temp + prop15 <tool_args>-proportional stratified window selection + wsd_decay=0.22 + res0_rel=0.12 + Power-EMA/Sphere-SWA at target_train_wall=3485s. Selected after winning #1 of all orthogonal unseen-repo /data/train arms across 2/2 seeds (-0.04130 mean Total BPB and -0.09617 mean Copy BPB over 4:1 FA3-RoPE GQA control)."
 }
