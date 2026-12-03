@@ -1,0 +1,74 @@
+{
+  "pairs": [
+    {
+      "seed": 56,
+      "panel": "A",
+      "both_fixed": 1.9293699590254938,
+      "ffn_learns": 1.934473433939202,
+      "attention_learns": 1.9318764497427363,
+      "both_learn": 1.9309440587272015,
+      "direct": 0.0025969841964657014,
+      "ffn_only_minus_fixed": 0.005103474913708217,
+      "attention_only_minus_fixed": 0.0025064907172425155,
+      "ffn_only_minus_both": 0.003529375212000474,
+      "attention_only_minus_both": 0.0009323910155347725,
+      "interaction": -0.0060358659292429895
+    },
+    {
+      "seed": 57,
+      "panel": "A",
+      "both_fixed": 1.915517688954689,
+      "ffn_learns": 1.9276165218946584,
+      "attention_learns": 1.9106345507135065,
+      "both_learn": 1.9147749837832138,
+      "direct": 0.016981971181151856,
+      "ffn_only_minus_fixed": 0.012098832939969384,
+      "attention_only_minus_fixed": -0.004883138241182472,
+      "ffn_only_minus_both": 0.012841538111444617,
+      "attention_only_minus_both": -0.004140433069707239,
+      "interaction": -0.007958399870262145
+    },
+    {
+      "seed": 58,
+      "panel": "B",
+      "both_fixed": 1.834162951673062,
+      "ffn_learns": 1.8314937197908834,
+      "attention_learns": 1.830474840295049,
+      "both_learn": 1.8297045275107342,
+      "direct": 0.0010188794958343461,
+      "ffn_only_minus_fixed": -0.002669231882178602,
+      "attention_only_minus_fixed": -0.003688111378012948,
+      "ffn_only_minus_both": 0.0017891922801491766,
+      "attention_only_minus_both": 0.0007703127843148305,
+      "interaction": 0.0018989190978637716
+    },
+    {
+      "seed": 59,
+      "panel": "B",
+      "both_fixed": 1.8509026213809086,
+      "ffn_learns": 1.8517619760483428,
+      "attention_learns": 1.8450386362935995,
+      "both_learn": 1.8475785855932056,
+      "direct": 0.006723339754743263,
+      "ffn_only_minus_fixed": 0.0008593546674342534,
+      "attention_only_minus_fixed": -0.005863985087309009,
+      "ffn_only_minus_both": 0.004183390455137159,
+      "attention_only_minus_both": -0.0025399492996061035,
+      "interaction": 0.0016805946321718501
+    }
+  ],
+  "means": {
+    "both_fixed": 1.8824883052585384,
+    "ffn_learns": 1.8863364129182716,
+    "attention_learns": 1.8795061192612228,
+    "both_learn": 1.8807505389035888,
+    "direct": 0.0068302936570487915,
+    "ffn_only_minus_fixed": 0.003848107659733313,
+    "attention_only_minus_fixed": -0.0029821859973154785,
+    "ffn_only_minus_both": 0.005585874014682857,
+    "attention_only_minus_both": -0.0012444196423659348,
+    "interaction": -0.002603688017367378
+  },
+  "attention_only_wins": 4,
+  "ffn_only_wins": 0
+}
