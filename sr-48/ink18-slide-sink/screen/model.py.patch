@@ -1,0 +1,21 @@
+--- model.py
++++ model.py
+@@ -840,6 +840,9 @@
+         self.is_sliding = ((layer_idx + 1) % 6 != 0)
+         self.is_loop_layer = (int(c.get("loop_num_passes", 1)) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
+         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
++        if c.get("depth_boundaries") is not None:
++            self.is_block_boundary = layer_idx in c["depth_boundaries"]
++        self.sink_offset = float(c.get("slide_sink_offset", 0.0)) if self.is_sliding else 0.0
+         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
+         self.window = c["sliding_window_size"]
+         self.rel_ext = rel_ext
+@@ -952,6 +955,8 @@
+             log_scale, doc_start,
+             blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps, getattr(blk, "query_canon", None),
+         )
++    if blk.sink_offset:
++        sinks = sinks + blk.sink_offset
+     return q, k, v, rel_states, sinks, q_in
+ 
+ 

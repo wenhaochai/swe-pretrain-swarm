@@ -1,0 +1,5 @@
+# Sliding attention: halve sink odds
+
+Compare stock 6+12 with subtracting ln(2) from the learned sink score of each sliding head, after projection and before the softmax; three full layers remain untouched. For fixed real-token scores and prior sink probability p, the new sink probability is p/(2−p). Conditional probabilities among real tokens do not change, but their total output weight increases. The learned projection can still compensate during training. No extra parameters or score-time state. Both branches retain log-position alpha 0.1.
+
+Preregistered before training: D96/T256, 64 matched MuonH updates each. Start on seeds 707/808 and their existing 32-repository held-out train panel, not the 303/404 panel used repeatedly for discovery. Neither is new to the campaign. Primary: full PEMA tool-argument BPB, half-sink minus unchanged 6+12. Require exact stock endpoint reproduction, both seed deltas negative and mean ≤−0.005 to earn confirmation on a previously unused repository panel. Otherwise shelve. Report live and CPU update timing; no claim about 32K quality, GPU cost or priority on this screen alone.
