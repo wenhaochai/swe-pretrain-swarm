@@ -18,7 +18,7 @@ PANELS = {'original': 14, 'transfer': 32, 'fresh': 32}
 COMMIT = 'e2f5b4b96d093d39266ddc78184ed93d8d139644'
 TREE = '258bf48a6852ee857211bfa81120b788f5392a6c'
 PLAN = 'b0cc1e002b9eaca5ebd9c97160d0862a9d12ddbb0f490dea2a695596b5c54e67'
-RUN = '21a3a83e67456b6d20ae182bd9d9e607a81ee8f5c4057d1a06cf66a12b06a844'
+RUN = 'ddb22e81ace2800171e6c3d65e4217617f25ee7e140890cda3474c68fcde24db'
 
 
 def require(ok, why):

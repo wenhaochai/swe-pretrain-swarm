@@ -90,42 +90,47 @@ def worker(arm,seed,cpu):
     sched=np.random.default_rng(seed).integers(0,len(x),size=(256,B)); schedule=hashlib.sha256(sched.astype('<i8').tobytes()).hexdigest();assert schedule==old['schedule']
     m=build(False,seed);m.use_hydramem=True;head=m.lm_head.weight;proj=m.memory.ngram_proj.weight
     assert m.memory.orders==(2,3) and m.memory.heads==2 and m.memory.in_dim==160 and m.memory.head_dim==40
-    import types
-    def headnorm_forward(self, ids, seg, out_dtype):
-        N = ids.numel()
-        t0 = ids.long()
-        pad = self.pad_id
-        shifted = [t0]
-        for back in range(1, max(self.orders)):
-            t_b = torch.full_like(t0, pad)
-            if N > back:
-                t_b[back:] = torch.where(seg[back:] == seg[:-back], t0[:-back], pad)
-            shifted.append(t_b)
-        parts = []
-        slot = 0
-        for n in self.orders:
-            for _ in range(self.heads):
-                mult = s.HYDRA_MULTIPLIERS[slot % len(s.HYDRA_MULTIPLIERS)]
-                code = shifted[0] * mult[0]
-                for back in range(1, n):
-                    code = code + (shifted[back] + 1) * mult[back]
-                raw = self.tables[slot](torch.remainder(code, self.sizes[slot])).float()
-                parts.append(s.MB.unweighted_rms_norm_f32(raw, self.eps))
-                slot += 1
-        z_ng = torch.cat(parts, dim=-1)
-        return s.F.linear(z_ng, self.ngram_proj.weight.float()).to(out_dtype)
-    m.memory.forward = types.MethodType(headnorm_forward, m.memory)
-    # Audit per-slot unit RMS and distinctness from joint RMS on skewed table rows without mutating real weights.
+    class _PerHeadHydraMem(type(m.memory)):
+        def forward(self, ids, seg, out_dtype):
+            N = ids.numel()
+            t0 = ids.long()
+            pad = self.pad_id
+            shifted = [t0]
+            for back in range(1, max(self.orders)):
+                t_b = torch.full_like(t0, pad)
+                if N > back:
+                    t_b[back:] = torch.where(seg[back:] == seg[:-back], t0[:-back], pad)
+                shifted.append(t_b)
+            parts = []
+            slot = 0
+            for n in self.orders:
+                for _ in range(self.heads):
+                    mult = s.HYDRA_MULTIPLIERS[slot % len(s.HYDRA_MULTIPLIERS)]
+                    code = shifted[0] * mult[0]
+                    for back in range(1, n):
+                        code = code + (shifted[back] + 1) * mult[back]
+                    raw = self.tables[slot](torch.remainder(code, self.sizes[slot])).float()
+                    parts.append(s.MB.unweighted_rms_norm_f32(raw, self.eps))
+                    slot += 1
+            z_ng = torch.cat(parts, dim=-1)
+            return s.F.linear(z_ng, self.ngram_proj.weight.float()).to(out_dtype)
+    m.memory.__class__ = _PerHeadHydraMem
+    # Audit actual nn.Module.__call__ dispatch, per-slot unit RMS, and distinctness from joint RMS.
     vals=torch.tensor([3,5,7,11,13,17,19,23,29]); seg=torch.tensor([0,0,0,0,0,1,1,1,1]); captured=[]
-    def cap_in(mod,args): captured.append(args[0].detach().clone())
-    h_in=m.memory.ngram_proj.register_forward_pre_hook(cap_in)
+    orig_linear=s.F.linear
+    def spy_linear(inp, weight, bias=None):
+        if weight.shape==m.memory.ngram_proj.weight.shape:
+            captured.append(inp.detach().clone())
+        return orig_linear(inp, weight, bias)
     saved=[t.weight.detach().clone() for t in m.memory.tables]
+    s.F.linear=spy_linear
     try:
         with torch.no_grad():
             for slot,t in enumerate(m.memory.tables):
                 t.weight.mul_(float(10**slot))
-            m.memory(vals,seg,torch.float32)
-            z=captured[-1]; assert z.shape==(len(vals),160)
+            out0=m.memory(vals,seg,torch.float32)
+            assert not torch.count_nonzero(out0) and len(captured)==1
+            z=captured[0]; assert z.shape==(len(vals),160)
             slot_rms=[float(z[:,40*k:40*(k+1)].pow(2).mean(dim=-1).sqrt().mean()) for k in range(4)]
             raw_parts=[]
             for slot,t in enumerate(m.memory.tables):
@@ -136,7 +141,7 @@ def worker(arm,seed,cpu):
             diff_vs_joint=float((z-joint).abs().max())
             assert all(abs(x-1.0)<1e-4 for x in slot_rms) and diff_vs_joint>0.5
     finally:
-        h_in.remove()
+        s.F.linear=orig_linear
         with torch.no_grad():
             for t,w in zip(m.memory.tables,saved): t.weight.copy_(w)
     assert all(torch.equal(t.weight,w) for t,w in zip(m.memory.tables,saved))
