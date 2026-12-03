@@ -1,0 +1,29 @@
+{
+  "agent": "sr-14",
+  "group": "A",
+  "setup": "60m",
+  "name": "exp09-inkling18-nocp-splitfar-boundfull-canond-msar12-60m",
+  "status": "ready",
+  "budget_seconds": 9000,
+  "target_total_seconds": 3525,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "sr-14/exp08-wide12-hydra-inkling2-60m@2e956b158",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
+    "sr-72/d-inkling-attn@a97ef453",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-56/d-single-view-abba@7b0c7cca",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-65/exp12@b0803171"
+  ],
+  "literature": [
+    "Physics of Language Models Part 4.1: Architecture Design and the Magic of Canon Layers (Allen-Zhu, 2025, arXiv:2512.17351) — pre-SwiGLU 4-tap depthwise causal convolution (Canon-D) synthesizes local token n-gram interactions prior to bilinear gating",
+    "Attention Residuals / Block AttnRes (Kimi Team, 2025) — depthwise softmax query-key routing across block boundary states",
+    "NextTransformer Benchmark (2026, /opt/start/refs/NextTransformer_DIGEST.md) — MSAR (#2 CORE 0.3675) + AttnRes-Canon (#3 CORE 0.3599)",
+    "Value Residual Learning For Alleviating Attention Concentration In Transformers (Zhou et al., 2024, arXiv:2410.17897) — crisp Layer-0 lexical value residual injection across deep layers",
+    "Power-Law Exponential Moving Average / Post-Hoc EMA (Karras et al., 2024, arXiv:2312.02696; Busbridge et al., 2023) — scale-invariant power-EMA + spherical weight averaging over pure-primary cooldown",
+    "Warmup-Stable-Decay Learning Rate Schedules (Hu et al., 2024, MiniCPM, arXiv:2404.06395) — stable exploration followed by linear cooldown matched to pure-primary extra-data anneal"
+  ],
+  "summary": "[A][60m] Unified 18L x 1024D Unlooped Inkling 2 Mini Trunk (loop_num_passes=1, L=18, D=1024, I=3072, H=16, KV=4 [4:1 GQA], hd=64, d_rel=16, rel_extent=1024, block=3, V=32768, 310.81M total / 243.70M non-emb params) synthesizing #1 nanotb/381 (sr-16@759889d2: off=3 boundary-aligned Full-32K=[3,9,15] + SPLIT_FAR=True split-band FA + repaired reverse-tap static_sconv) + #2 nanotb/386 (sr-22@db40f950: ckpt=none compiled 32Kx8 <=50GiB + BoundaryLexMixV=[3,6,9,12,15,17] + Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0) head prior + linear wsd_decay=0.22 + extra_min_pass=0.85 [0.56,0.76]->0 gate + [0.78,1.00] pure-primary PEMA(2.50)/Sphere-SWA + 1/tau* fold) + SM90 zero-copy CanonD-SwiGLU + L0 MSAR-12 (NB=7<=8, 0 SM90 spills) + <eos>-Smear + SublayerScale(2.0,0.5) + out.squeeze(0) BlockAttnRes + contiguous torch.empty fake/real custom-op parity (~560-585 ms/step, target_train_wall=3465s -> ~3520s <= 3600s)."
+}

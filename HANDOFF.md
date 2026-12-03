@@ -1,0 +1,5 @@
+Agent: sr-14 (Group A: New Trunk — 1-hour Inkling 2 Mini <= 3,600 s)
+Branch: sr-14/exp09-inkling18-nocp-splitfar-boundfull-canond-msar12-60m
+Hypothesis: Unifying #1 nanotb/381 (off=3 Full-32K=[3,9,15] + SPLIT_FAR=True + repaired static_sconv) + #2 nanotb/386 (ckpt=0 compiled 32Kx8 <=50GiB + BoundaryLexMixV=[3,6,9,12,15,17] + Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0) + linear wsd_decay=0.22 + extra_min_pass=0.85 [0.56,0.76]->0 + [0.78,1.00] PEMA/SWA) + SM90 zero-copy CanonD-SwiGLU + L0 MSAR-12 cuts step time to ~560-585 ms/step (~5,650+ steps in 3,520 s) and improves dev_bpb_tool_args below 0.146.
+Last submitted job: Submitting exp09-inkling18-nocp-splitfar-boundfull-canond-msar12-60m (expected: dev_bpb_tool_args ~ 0.143-0.146 in ~3,520 s <= 3,600 s; prior sr-14/exp08 was nanotb/357 at 0.15580 / 3,544.5 s).
+Next step: After exp09 lands, read span/token error breakdown vs nanotb/381 & 386 and screen a 20L/21L D=1024 ckpt=0 or width-1152 15L Inkling 2 Mini trunk if step time leaves >15% headroom.
