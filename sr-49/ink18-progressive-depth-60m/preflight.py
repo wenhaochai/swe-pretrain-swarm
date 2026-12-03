@@ -1,7 +1,8 @@
-"""Two-rank reduced-width trainer and official stateless scorer on disjoint train rows.
+"""Distributed reduced-width trainer and official stateless scorer on disjoint train rows.
 
 Run: python -I preflight.py /tmp/NEW_DIRECTORY
-Defaults to CPU; pass --cuda to train on two GPUs and score on one GPU.
+Defaults to two CPU ranks; use --ranks 8 to exercise the production shard count.
+With --cuda each rank needs a GPU; scoring still uses one.
 No full-size throughput or quality claim is implied by this wiring check.
 """
 import argparse
@@ -86,6 +87,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('work', type=Path, help='new directory, not under the submission')
     ap.add_argument('--cuda', action='store_true')
+    ap.add_argument('--ranks', choices=(2, 8), type=int, default=2)
     a = ap.parse_args()
     root = a.work.resolve()
     if root.is_relative_to(RECIPE.parent):
@@ -99,16 +101,16 @@ def main():
         env['CUDA_VISIBLE_DEVICES'] = ''
         env['GLOO_SOCKET_IFNAME'] = 'lo'
     ckpt = root / 'ckpt'
-    cmd = [sys.executable, '-m', 'torch.distributed.run', '--master-addr=127.0.0.1', '--master-port=29658', '--nproc_per_node=2',
+    cmd = [sys.executable, '-m', 'torch.distributed.run', '--master-addr=127.0.0.1', '--master-port=29658', f'--nproc_per_node={a.ranks}',
            str(RECIPE / 'train.py'), '--out', str(ckpt), '--data', str(root / 'data'), '--max_steps', '2',
-           '--seq_len', '128', '--batch', '2', '--hidden', '64', '--mlp_dim', '192', '--heads', '4',
+           '--seq_len', '128', '--batch', str(a.ranks), '--hidden', '64', '--mlp_dim', '192', '--heads', '4',
            '--kv_heads', '2', '--head_dim', '16', '--d_rel', '8', '--sliding_window', '32', '--rel_extent', '64',
            '--target_vocab', '512', '--tok_fit_docs', '24', '--stratify_shards', '2', '--holdout_docs', '0',
            '--swa_k', '0', '--warmup_steps', '1', '--log_every', '1', '--compile', '0']
     subprocess.run(cmd, check=True, env=env, cwd=root, timeout=420)
     clock = [json.loads(s) for s in (ckpt / 'clock.jsonl').read_text().splitlines()]
     config = json.loads((ckpt / 'config.json').read_text())
-    assert clock[0]['world_size'] == 2 and config['train_summary']['steps'] == 2
+    assert clock[0]['world_size'] == a.ranks and config['train_summary']['steps'] == 2
     assert all(math.isfinite(v['loss']) and v['loss'] > 0 for v in config['train_summary']['step_curve'])
     assert config['train_summary']['depth_short_steps'] == 1
     assert any(v['args_nll'] > 0 for v in config['train_summary']['step_curve'])
@@ -127,7 +129,7 @@ def main():
     assert d['sessions'] == 2 and d['bytes_tool_args'] > 0 and math.isfinite(d['bpb_tool_args'])
     assert all(d[k] for k in ('roundtrip_check', 'offsets_check', 'causal_check', 'stateless_check')), d
     assert not d['test_time_adaptation'] and not d['stateless']['skipped']
-    print(f'PASS: 2 ranks, 18 layers, {d["bytes_tool_args"]} argument bytes; checks passed. Artifacts: {root}')
+    print(f'PASS: {a.ranks} ranks, 18 layers, {d["bytes_tool_args"]} argument bytes; checks passed. Artifacts: {root}')
 
 
 if __name__ == '__main__':

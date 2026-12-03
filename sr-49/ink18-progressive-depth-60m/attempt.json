@@ -7,5 +7,36 @@
   "reached": null,
   "control": "sr-49/ink18-system-macro-60m@0a01615e2 (job 0 queued)",
   "evidence": "sr-49/ink1p-progressive-depth@c33571ac, literature and finding #1fe8586 (Gong et al., 2019; Fan et al., 2020). Mixed independent prefix result #6ba8e2a cautions against broad generalization.",
-  "notes": "Single-component matched-wall follow-up. All 18 layers allocated and warmed up; first ~20% of training wall uses 12 (park one entire 5:1 group, physical blocks 6..11). Shared clock restores the six original initialized blocks; scoring always runs full depth. This 12->18 adaptation is not an exact reproduction of the 6->12 proxy. Same data, tokenizer, schedule, optimizer topology, loss, cap and seed as the control. Retain the full sharded optimizer path. Parked Adam parameters do not step; local parked Muon rows are backed up on-device and restored for reactivation. No within-window adaptation. Two-rank reduced-width CPU preflight: one 12-layer step then one 18-layer step, clean save and official scorer on disjoint train rows, 206 argument bytes, roundtrip/offset/causal/stateless pass, max diffs 0. No H100 performance or memory validation yet. Wait for the control; inspect recorded peak memory before dispatch."
+  "notes": "Single-component matched-wall follow-up. All 18 layers allocated and warmed up; first ~20% of training wall uses 12 (park one entire 5:1 group, physical blocks 6..11). Shared clock restores the six original initialized blocks; scoring always runs full depth. This 12->18 adaptation is not an exact reproduction of the 6->12 proxy. Same data, tokenizer, schedule, optimizer topology, loss, cap and seed as the control. Retain the full sharded optimizer path. Parked Adam parameters do not step; local parked Muon rows are backed up on-device and restored for reactivation. No within-window adaptation. Two-rank reduced-width CPU preflight: one 12-layer step then one 18-layer step, clean save and official scorer on disjoint train rows, 206 argument bytes, roundtrip/offset/causal/stateless pass, max diffs 0. No H100 performance or memory validation yet. Wait for the control; inspect recorded peak memory before dispatch.",
+  "eight_rank_preflight": {
+    "backend": "Gloo/CPU; D64, T128; not a GPU memory or quality measurement",
+    "steps": 2,
+    "depth_short_steps": 1,
+    "clean_train_exit": true,
+    "scorer": "official code on two disjoint TRAIN fixture rows, not dev",
+    "bytes_tool_args": 206,
+    "passed": [
+      "roundtrip",
+      "offsets",
+      "causal",
+      "stateless"
+    ],
+    "causal_max_diff": 0.0,
+    "stateless_max_diff": 0.0
+  },
+  "static_memory": {
+    "unmeasured": "shape calculation only; excludes NCCL, caches, temporary overlap and allocator effects",
+    "parked_master_clone_MiB_by_rank": [
+      0,
+      0,
+      51.25,
+      119.375,
+      119.25,
+      17,
+      0,
+      0
+    ],
+    "largest_single_trunk_gather_MiB": 672,
+    "note": "Restore triggers the existing FP32 gather between steps; inspect the matched control before GPU dispatch."
+  }
 }
