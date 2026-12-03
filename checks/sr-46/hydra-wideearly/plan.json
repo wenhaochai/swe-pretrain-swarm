@@ -1,0 +1,5 @@
+{
+  "treatment": "Complete the 2x2 projection schedule on fixed widefit windows. High=.002, low=.002*.5/sqrt(160). Train from scratch high on updates 1..32, then low on 33..256, no reset. Only the projection group's learning rate changes (including decoupled shrinkage). Verify that both seeds' original/transfer per-repo scores at 32 and projection norms at updates 1/32 match always-high exactly.",
+  "primary": "Pooled update-256 whole-session argument BPB high/low minus high/high, where labels denote initial/continuation rate. Lower favors dropping to low. Same 32 complete train-corpus sessions and fixed seeds 46211/46212. No tuning or exclusions.",
+  "secondary": "High/low minus low/low, whole other-token BPT, same-session first-argument crop BPB/BPT, individual seeds and pooled repo wins. Whole-session interaction (high/high minus high/low) minus (low/high minus low/low), using raw paired argument bits divided by pooled literal argument bytes and separately other bits per other predictable token. Common paired-repository percentile bootstrap 10000 draws RNG 46246 with seeds fixed. This measures history dependence, not a production or official result."
+}
