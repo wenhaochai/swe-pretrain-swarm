@@ -220,7 +220,7 @@ def _rank_bench_worker(
     toks[4095::4096] = ctok.eos_id
     cats_mmap = rng_p.integers(0, 8, size=n_prim_toks, dtype=np.uint8)
     bins = [[(0, b * T, (b + 1) * T, 0)] for b in range(32)]
-    shard_bounds = np.linspace(0, 32, 17, dtype=np.int64)
+    shard_bounds = np.linspace(0, 32, 17, dtype=np.int64).tolist()
     bin_costs = np.ones(32, dtype=np.float64)
     epoch_cache = {(T, 0): (bins, shard_bounds, bin_costs)}
 
@@ -352,7 +352,20 @@ def run_one_8rank_trial(mode: str, tok_state: dict, disc: dict, n_steps: int, se
     ]
     for p in procs:
         p.start()
-    rows = [out_q.get(timeout=240.0) for _ in range(world)]
+    rows = []
+    t_wait = time.perf_counter()
+    while len(rows) < world:
+        try:
+            rows.append(out_q.get(timeout=0.25))
+        except Exception:
+            bad = [p.exitcode for p in procs if p.exitcode not in (None, 0)]
+            if bad:
+                for p in procs:
+                    if p.is_alive():
+                        p.terminate()
+                raise RuntimeError(f"Rank worker failed early: {bad}")
+            if time.perf_counter() - t_wait > 240.0:
+                raise TimeoutError("Timed out waiting for rank benchmark workers")
     for p in procs:
         p.join(timeout=15.0)
         assert p.exitcode == 0, f"Rank process failed with {p.exitcode}"
