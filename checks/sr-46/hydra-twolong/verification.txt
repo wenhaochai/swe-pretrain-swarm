@@ -1,0 +1,3 @@
+Older/latest oracle: 9841 exhaustive rows, plus 2/4/8 conflict fixtures
+arg denominator 387815 conflict latest/older/neither 3713 3998 6716 older share of latest misses 0.37316 max delta per denominator 0.00782239 negative upper sessions 0 sufficient older-hit base p threshold for pooled non-increase 0.138339
+other denominator 787845 conflict latest/older/neither 24660 19925 64277 older share of latest misses 0.23663 max delta per denominator 0.02700308 negative upper sessions 0 sufficient older-hit base p threshold for pooled non-increase 0.092039
