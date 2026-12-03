@@ -1,0 +1,1 @@
+{"submission_sha256":"bcdb384035ea9bf030e9c723a457ae5bd4afbae6a75f7d212d20124341625116","dev_bpb":null,"dev_bpb_tool_args":null,"total_seconds":null,"job":null,"status":"staged","budget_seconds":3600,"notes":"One-hour sustained checkpoint policy, stock compiler, parent time schedule. No GPU result or launch receipt."}
