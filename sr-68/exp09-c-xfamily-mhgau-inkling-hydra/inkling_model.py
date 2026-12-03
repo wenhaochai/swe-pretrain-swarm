@@ -1425,6 +1425,15 @@ _MLP_POST_NORMED = _mlp_core_and_sconv
 def compile_blocks(**kw):
     """Compile fixed-shape dense projection/norm/short-conv/gate stages; Triton/custom_op kernels run directly."""
     global _SLIDE_PRE, _SLIDE_PRE_LEX, _FULL_PRE, _FULL_PRE_LEX, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE
+    try:
+        import torch._dynamo as _dyn
+        _dyn.config.cache_size_limit = max(64, int(getattr(_dyn.config, "cache_size_limit", 8)))
+        if hasattr(_dyn.config, "recompile_limit"):
+            _dyn.config.recompile_limit = max(64, int(_dyn.config.recompile_limit))
+        if hasattr(_dyn.config, "accumulated_cache_size_limit"):
+            _dyn.config.accumulated_cache_size_limit = max(256, int(_dyn.config.accumulated_cache_size_limit))
+    except Exception:
+        pass
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _SLIDE_PRE_LEX = torch.compile(_sliding_attn_pre_lex, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
@@ -1434,6 +1443,19 @@ def compile_blocks(**kw):
     _MLP_POST_NORMED = torch.compile(_mlp_core_and_sconv, **kw)
     if not _HAS_TRITON:
         _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
+
+
+def uncompile_blocks():
+    """Restore all compiled block hooks back to eager+Triton callables."""
+    global _SLIDE_PRE, _SLIDE_PRE_LEX, _FULL_PRE, _FULL_PRE_LEX, _ATTN_POST, _MLP_POST, _MLP_POST_NORMED, _MSG_GATE
+    _SLIDE_PRE = _sliding_attn_pre
+    _SLIDE_PRE_LEX = _sliding_attn_pre_lex
+    _FULL_PRE = _full_attn_pre
+    _FULL_PRE_LEX = _full_attn_pre_lex
+    _ATTN_POST = _attn_out_and_sconv
+    _MLP_POST = _mlp_and_sconv
+    _MLP_POST_NORMED = _mlp_core_and_sconv
+    _MSG_GATE = msg_gate_fused if _HAS_TRITON else _msg_gate_fn
 
 
 class Block(nn.Module):

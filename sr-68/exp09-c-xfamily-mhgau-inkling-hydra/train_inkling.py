@@ -10,14 +10,21 @@ Equal-step (`3,349` steps, `1.038B` tokens) exact-equivalence H100 kernel + fast
   - Zero external lookup bonuses or test-time-adaptation modules (`ASSIGNMENTS.md` Rule 1).
 """
 import os
+import tempfile
 
-# Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid shared-FS lock races
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
-os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+# Per-process, per-rank isolated /tmp JIT caches + TMPDIR (avoid overlayfs EPERM in Inductor cpp_builder)
+if not os.environ.get("_NANOTB_JIT_INIT"):
+    _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+    _jit_root = f"/tmp/nanotb_jit_{os.getpid()}_r{_local_rank_env}"
+    for _sub in ("tmp", "triton", "inductor", "torch_ext"):
+        os.makedirs(f"{_jit_root}/{_sub}", mode=0o755, exist_ok=True)
+    os.environ["TMPDIR"] = f"{_jit_root}/tmp"
+    tempfile.tempdir = f"{_jit_root}/tmp"
+    os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    os.environ["_NANOTB_JIT_INIT"] = "1"
 
 import argparse
 import collections
@@ -2676,6 +2683,23 @@ def _run_main(argv=None):
             cur_dev = torch.cuda.current_device()
             for _sm in (0, 1, 2):
                 CK._CE_KERNEL_CACHE[(cur_dev, int(args.target_vocab), _sm)] = None
+        def _fallback_to_eager_triton(reason_str: str):
+            if rank == 0:
+                print(
+                    f"[warn] torch.compile fallback to eager+Triton ({reason_str})",
+                    flush=True,
+                )
+            M.uncompile_blocks()
+            OZ.uncompile_optim_helpers()
+            try:
+                torch._dynamo.reset()
+            except Exception:
+                pass
+            args.compile = 0
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+
         if args.compile and device.type == "cuda":
             M.compile_blocks()
             OZ.compile_optim_helpers()
@@ -2685,7 +2709,8 @@ def _run_main(argv=None):
             PF_SAFE_GB = 66.0
 
             def _try_pf():
-                _oom, _peak = 0, 0.0
+                _oom, _comp_err, _peak = 0, 0, 0.0
+                _err_msg = ""
                 try:
                     _peak, _ = run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
                 except torch.cuda.OutOfMemoryError:
@@ -2693,75 +2718,76 @@ def _run_main(argv=None):
                     _oom = 1
                     gc.collect()
                     torch.cuda.empty_cache()
+                except Exception as _pf_e:
+                    if args.compile:
+                        traceback.print_exc()
+                        _comp_err = 1
+                        _err_msg = repr(_pf_e)
+                        gc.collect()
+                        torch.cuda.empty_cache()
+                    else:
+                        raise
                 if use_ddp:
-                    _t = torch.tensor([float(_oom), float(_peak)], device=device, dtype=torch.float32)
+                    _t = torch.tensor(
+                        [float(_oom), float(_comp_err), float(_peak)],
+                        device=device,
+                        dtype=torch.float32,
+                    )
                     dist.all_reduce(_t, op=dist.ReduceOp.MAX)
                     _oom = int(_t[0].item() > 0.5)
-                    _peak = float(_t[1].item())
+                    _comp_err = int(_t[1].item() > 0.5)
+                    _peak = float(_t[2].item())
+                if _comp_err and args.compile:
+                    _fallback_to_eager_triton(_err_msg or "peer compile failure")
+                    return _try_pf()
                 return _oom, _peak
 
-            try:
+            pf_oom, pf_peak = _try_pf()
+            if (pf_oom or pf_peak > PF_SAFE_GB) and int(args.checkpoint_loop) == 0:
+                torch.cuda.empty_cache()
+                args.checkpoint_loop = 1
+                args.split_checkpoint_loop = 1
+                args.ckpt_every = 2 if int(args.loop_passes) <= 1 else 1
+                if rank == 0:
+                    print(
+                        f"[warn] preflight fallback ckpt 0 -> 1 (split=1, every={args.ckpt_every}, "
+                        f"oom={pf_oom}, peak={pf_peak:.2f}GiB > {PF_SAFE_GB:.0f}GiB); stages={stages}",
+                        flush=True,
+                    )
                 pf_oom, pf_peak = _try_pf()
-                if (pf_oom or pf_peak > PF_SAFE_GB) and int(args.checkpoint_loop) == 0:
-                    torch.cuda.empty_cache()
-                    args.checkpoint_loop = 1
-                    args.split_checkpoint_loop = 1
-                    args.ckpt_every = 2 if int(args.loop_passes) <= 1 else 1
-                    if rank == 0:
-                        print(
-                            f"[warn] preflight fallback ckpt 0 -> 1 (split=1, every={args.ckpt_every}, "
-                            f"oom={pf_oom}, peak={pf_peak:.2f}GiB > {PF_SAFE_GB:.0f}GiB); stages={stages}",
-                            flush=True,
-                        )
-                    pf_oom, pf_peak = _try_pf()
-                if (pf_oom or pf_peak > PF_SAFE_GB) and int(args.checkpoint_loop) > 0 and int(args.ckpt_every) > 1:
-                    torch.cuda.empty_cache()
-                    args.ckpt_every = 1
-                    if rank == 0:
-                        print(
-                            f"[warn] preflight fallback ckpt_every -> 1 (split={args.split_checkpoint_loop}, "
-                            f"oom={pf_oom}, peak={pf_peak:.2f}GiB > {PF_SAFE_GB:.0f}GiB); stages={stages}",
-                            flush=True,
-                        )
-                    pf_oom, pf_peak = _try_pf()
-                if (pf_oom or pf_peak > PF_SAFE_GB) and int(args.split_checkpoint_loop) > 0:
-                    torch.cuda.empty_cache()
-                    args.split_checkpoint_loop = 0
-                    if rank == 0:
-                        print(
-                            f"[warn] preflight fallback split_ckpt -> 0 (oom={pf_oom}, peak={pf_peak:.2f}GiB); "
-                            f"stages={stages}",
-                            flush=True,
-                        )
-                    pf_oom, pf_peak = _try_pf()
-                if pf_oom and len(stages) != 3:
-                    raise RuntimeError("GPU preflight OOM on single-stage schedule")
-                if pf_oom:   # retried outside the except block, so the failed attempt's tensors are freed first
-                    torch.cuda.empty_cache()
-                    stages = [stages[0], stages[1], (T2, B2, 2 if int(args.stage3_double_batch) > 0 else 1, 2.0)]
-                    max_local_toks = max((B_s // world) * T_s for (T_s, B_s, _, _) in stages)
-                    if rank == 0:
-                        print(f"[warn] S3 OOM at 2x microbatch; stages -> {stages}", flush=True)
-                    run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
-                    if use_ddp:
-                        dist.barrier()
-            except Exception as pf_exc:
-                if args.compile and "Compiler" in repr(pf_exc):
-                    if rank == 0:
-                        print(f"[warn] Inductor C++ compiler unavailable ({pf_exc}); falling back to eager+Triton", flush=True)
-                    M._SLIDE_PRE = M._sliding_attn_pre
-                    M._FULL_PRE = M._full_attn_pre
-                    M._ATTN_POST = M._attn_out_and_sconv
-                    M._MLP_POST = M._mlp_and_sconv
-                    M._MSG_GATE = M._msg_gate_fn
-                    OZ._muon_shard_c_row = OZ._muon_shard_step_row
-                    OZ._muon_shard_c_col = OZ._muon_shard_step_col
-                    OZ._adamh_sh1_c = OZ._adamh_sharded_part1
-                    OZ._adamh_sh2_c = OZ._adamh_sharded_part2
-                    args.compile = 0
-                    run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
-                else:
-                    raise
+            if (pf_oom or pf_peak > PF_SAFE_GB) and int(args.checkpoint_loop) > 0 and int(args.ckpt_every) > 1:
+                torch.cuda.empty_cache()
+                args.ckpt_every = 1
+                if rank == 0:
+                    print(
+                        f"[warn] preflight fallback ckpt_every -> 1 (split={args.split_checkpoint_loop}, "
+                        f"oom={pf_oom}, peak={pf_peak:.2f}GiB > {PF_SAFE_GB:.0f}GiB); stages={stages}",
+                        flush=True,
+                    )
+                pf_oom, pf_peak = _try_pf()
+            if (pf_oom or pf_peak > PF_SAFE_GB) and int(args.split_checkpoint_loop) > 0:
+                torch.cuda.empty_cache()
+                args.split_checkpoint_loop = 0
+                if rank == 0:
+                    print(
+                        f"[warn] preflight fallback split_ckpt -> 0 (oom={pf_oom}, peak={pf_peak:.2f}GiB); "
+                        f"stages={stages}",
+                        flush=True,
+                    )
+                pf_oom, pf_peak = _try_pf()
+            if pf_oom and len(stages) != 3:
+                raise RuntimeError("GPU preflight OOM on single-stage schedule")
+            if pf_oom:   # retried outside the except block, so the failed attempt's tensors are freed first
+                torch.cuda.empty_cache()
+                stages = [stages[0], stages[1], (T2, B2, 2 if int(args.stage3_double_batch) > 0 else 1, 2.0)]
+                max_local_toks = max((B_s // world) * T_s for (T_s, B_s, _, _) in stages)
+                if rank == 0:
+                    print(f"[warn] S3 OOM at 2x microbatch; stages -> {stages}", flush=True)
+                pf_oom_fb, _ = _try_pf()
+                if pf_oom_fb:
+                    raise RuntimeError("GPU preflight OOM even after S3 microbatch fallback")
+                if use_ddp:
+                    dist.barrier()
 
         train_dir = os.path.join(args.data, "train")
         tok_src_path = M.resolve_tokenizer_path(
@@ -3522,8 +3548,9 @@ def _run_main(argv=None):
             return loss_main_sum, st
 
         # 7. Unclocked warmup across distinct `N_loc` shapes BEFORE `clock.init()`
-        init_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-        init_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
+        # Keep `init_sd` on CPU (~1.4 GiB less peak HBM during warmup/Inductor compile).
+        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
         seen_nloc = set()
         for s_i, (T_s, B_s, _ga_s, _) in enumerate(stages):
             nloc_s = (B_s // world) * T_s
@@ -3538,7 +3565,26 @@ def _run_main(argv=None):
                 orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
             )
             b_warm = warm_loader.next(device)
-            run_step([b_warm], 0.0, 0.0, 1.0, 0.0, t_frac_cur=0.05)
+            _w_comp_err = 0
+            _w_err_msg = ""
+            try:
+                run_step([b_warm], 0.0, 0.0, 1.0, 0.0, t_frac_cur=0.05)
+            except Exception as _w_exc:
+                if args.compile and not isinstance(_w_exc, torch.cuda.OutOfMemoryError):
+                    traceback.print_exc()
+                    _w_comp_err = 1
+                    _w_err_msg = repr(_w_exc)
+                else:
+                    warm_loader.stop()
+                    raise
+            if use_ddp and args.compile:
+                _wt = torch.tensor([float(_w_comp_err)], device=device, dtype=torch.float32)
+                dist.all_reduce(_wt, op=dist.ReduceOp.MAX)
+                _w_comp_err = int(_wt.item() > 0.5)
+            if _w_comp_err and args.compile:
+                _fallback_to_eager_triton(f"stage warmup: {_w_err_msg or 'peer compile failure'}")
+                opt.zero_grads()
+                run_step([b_warm], 0.0, 0.0, 1.0, 0.0, t_frac_cur=0.05)
             warm_loader.stop()
 
         model.load_state_dict(init_sd)

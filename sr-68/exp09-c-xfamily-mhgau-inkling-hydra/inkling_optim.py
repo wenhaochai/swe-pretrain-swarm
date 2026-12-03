@@ -120,10 +120,27 @@ _adamh_sh2_c = _adamh_sharded_part2
 
 def compile_optim_helpers(**kw):
     global _muon_shard_c_row, _muon_shard_c_col, _adamh_sh1_c, _adamh_sh2_c
+    try:
+        import torch._dynamo as _dyn
+        _dyn.config.cache_size_limit = max(64, int(getattr(_dyn.config, "cache_size_limit", 8)))
+        if hasattr(_dyn.config, "recompile_limit"):
+            _dyn.config.recompile_limit = max(64, int(_dyn.config.recompile_limit))
+        if hasattr(_dyn.config, "accumulated_cache_size_limit"):
+            _dyn.config.accumulated_cache_size_limit = max(256, int(_dyn.config.accumulated_cache_size_limit))
+    except Exception:
+        pass
     _muon_shard_c_row = torch.compile(_muon_shard_step_row, **kw)
     _muon_shard_c_col = torch.compile(_muon_shard_step_col, **kw)
     _adamh_sh1_c = torch.compile(_adamh_sharded_part1, **kw)
     _adamh_sh2_c = torch.compile(_adamh_sharded_part2, **kw)
+
+
+def uncompile_optim_helpers():
+    global _muon_shard_c_row, _muon_shard_c_col, _adamh_sh1_c, _adamh_sh2_c
+    _muon_shard_c_row = _muon_shard_step_row
+    _muon_shard_c_col = _muon_shard_step_col
+    _adamh_sh1_c = _adamh_sharded_part1
+    _adamh_sh2_c = _adamh_sharded_part2
 
 
 enable_compiled_helpers = compile_optim_helpers

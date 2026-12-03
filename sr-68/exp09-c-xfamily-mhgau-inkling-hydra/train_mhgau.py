@@ -4,14 +4,21 @@ Compile-Away 4-Channel `DualSurface` (`InSurface` + `SurfHead` + Composed `TF-MT
 + `Unbiased-MTP` + Frobenius `Sphere-SWA` + Seen-vs-Unseen `<tool_args>` Memorization-Gap Curve.
 """
 import os
+import tempfile
 
-# Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
-os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+# Compliance Fix #5: Per-process, per-rank isolated /tmp JIT caches + TMPDIR (avoid overlayfs EPERM)
+if not os.environ.get("_NANOTB_JIT_INIT"):
+    _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+    _jit_root = f"/tmp/nanotb_jit_{os.getpid()}_r{_local_rank_env}"
+    for _sub in ("tmp", "triton", "inductor", "torch_ext"):
+        os.makedirs(f"{_jit_root}/{_sub}", mode=0o755, exist_ok=True)
+    os.environ["TMPDIR"] = f"{_jit_root}/tmp"
+    tempfile.tempdir = f"{_jit_root}/tmp"
+    os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    os.environ["_NANOTB_JIT_INIT"] = "1"
 
 import argparse
 import collections

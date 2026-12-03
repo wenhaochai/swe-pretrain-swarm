@@ -144,6 +144,14 @@ def compile_optim_helpers(**kw):
     _adamh_sh2_c = torch.compile(_adamh_sharded_part2, **kw)
 
 
+def uncompile_optim_helpers():
+    global _muon_shard_c_row, _muon_shard_c_col, _adamh_sh1_c, _adamh_sh2_c
+    _muon_shard_c_row = _muon_shard_step_row
+    _muon_shard_c_col = _muon_shard_step_col
+    _adamh_sh1_c = _adamh_sharded_part1
+    _adamh_sh2_c = _adamh_sharded_part2
+
+
 enable_compiled_helpers = compile_optim_helpers
 
 

@@ -6,11 +6,28 @@ holdout split, then calibrates Hybrid Linear + PoE (`weights`, `inv_temps`, `bet
 with `0.00e+00` parity against `model._CrossFamilyEnsembleM.logits`.
 """
 
+import os
+import tempfile
+
+# Isolate per-process, per-rank /tmp JIT caches + TMPDIR (avoid overlayfs EPERM in Inductor cpp_builder,
+# nanotb/394) + expandable CUDA allocator BEFORE importing torch/triton.
+if not os.environ.get("_NANOTB_JIT_INIT"):
+    _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+    _jit_root = f"/tmp/nanotb_jit_{os.getpid()}_r{_local_rank_env}"
+    for _sub in ("tmp", "triton", "inductor", "torch_ext"):
+        os.makedirs(f"{_jit_root}/{_sub}", mode=0o755, exist_ok=True)
+    os.environ["TMPDIR"] = f"{_jit_root}/tmp"
+    tempfile.tempdir = f"{_jit_root}/tmp"
+    os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    os.environ["_NANOTB_JIT_INIT"] = "1"
+
 import argparse
 import gc
 import json
 import math
-import os
 import shutil
 import time
 import traceback
@@ -23,6 +40,23 @@ import torch.nn.functional as F
 import model as XF
 import train_inkling as TI
 import train_mhgau as TM
+
+
+def _reset_member_compile_state():
+    """Clear compiled hooks, Dynamo caches, and unused CUDA segments between heterogeneous members."""
+    try:
+        TI.M.uncompile_blocks()
+        TI.OZ.uncompile_optim_helpers()
+        TM.OZ.uncompile_optim_helpers()
+    except Exception:
+        pass
+    try:
+        torch._dynamo.reset()
+    except Exception:
+        pass
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 CAL_INV_TEMPS = (0.88, 0.92, 0.96, 1.00, 1.04, 1.08, 1.12, 1.16)
 BETA_GEO_GRID = (0.0, 0.15, 0.30, 0.45, 0.60, 0.80, 1.0)
@@ -344,9 +378,7 @@ def main():
         if rank == 0:
             print(f"[xfamily] === Member 0: MHGAU (budget={b0:.1f}s) ===", flush=True)
         TM._run_main(argv_m0)
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        _reset_member_compile_state()
         if use_ddp and dist.is_initialized():
             dist.barrier()
 
@@ -428,9 +460,7 @@ def main():
         if rank == 0:
             print(f"[xfamily] === Member 1: Inkling2-Hydra (budget={b1_eff:.1f}s, elapsed_m0={elapsed_m0:.1f}s) ===", flush=True)
         TI._run_main(argv_m1)
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        _reset_member_compile_state()
         if use_ddp and dist.is_initialized():
             dist.barrier()
 
@@ -505,9 +535,7 @@ def main():
                 print(f"[xfamily] === Member 2: Inkling2-Hydra-Wide12 (budget={b2_eff:.1f}s) ===", flush=True)
             TI._run_main(argv_m2)
             member_cfgs.append(("inkling2", "member_2.pt", "member_2.json"))
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+            _reset_member_compile_state()
             if use_ddp and dist.is_initialized():
                 dist.barrier()
 
