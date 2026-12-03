@@ -172,14 +172,36 @@ def auto_discover_subsets(
             prim_path = p
             break
 
+    from concurrent.futures import ThreadPoolExecutor
+
+    sub_targets = []
+    for sub in sorted(os.listdir(extra_dir)):
+        sub_dir = os.path.join(extra_dir, sub)
+        if not os.path.isdir(sub_dir):
+            continue
+        for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
+            p = os.path.join(sub_dir, fn)
+            if os.path.isfile(p):
+                sub_targets.append((sub, p))
+                break
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        prim_fut = pool.submit(_sample_gz_lines, prim_path, primary_sample_lines) if prim_path is not None else None
+        sub_futs = [
+            (sub, gz_path, pool.submit(_sample_gz_lines, gz_path, subset_sample_lines))
+            for sub, gz_path in sub_targets
+        ]
+        prim_raw = prim_fut.result() if prim_fut is not None else []
+        sub_samples = [(sub, gz_path, fut.result()) for sub, gz_path, fut in sub_futs]
+
     prim_tools = set()
     prim_res1 = 0
     prim_think = 0
     prim_tc_docs = 0
     prim_empty = 0
-    if prim_path is not None:
+    if prim_raw:
         prim_objs = []
-        for raw in _sample_gz_lines(prim_path, primary_sample_lines):
+        for raw in prim_raw:
             try:
                 prim_objs.append(json.loads(raw))
             except Exception:
@@ -208,19 +230,7 @@ def auto_discover_subsets(
     info["require_tool_call"] = bool(prim_tc_rate >= 0.50)
 
     cands = []
-    for sub in sorted(os.listdir(extra_dir)):
-        sub_dir = os.path.join(extra_dir, sub)
-        if not os.path.isdir(sub_dir):
-            continue
-        gz_path = None
-        for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
-            p = os.path.join(sub_dir, fn)
-            if os.path.isfile(p):
-                gz_path = p
-                break
-        if gz_path is None:
-            continue
-        lines = _sample_gz_lines(gz_path, subset_sample_lines)
+    for sub, gz_path, lines in sub_samples:
         if not lines:
             continue
         n_tot = 0
@@ -418,11 +428,30 @@ class _LiteCopyTikTok:
 
 
 class _LiteSliceTagger:
-    """Zero-torch pure-NumPy mirror of `train.ToolArgsTokenTagger` (`100%` bit-exact `tag_session_slice`)."""
+    """Zero-torch pure-NumPy/PyArrow mirror of `train.ToolArgsTokenTagger` (`100%` bit-exact `tag_session_slice`)."""
 
     def __init__(self, tag_state: dict):
         self.pb = tag_state["pb"]
+        self.pb_obj = np.asarray(self.pb, dtype=object)
         self.pb_lens = tag_state["pb_lens"]
+        try:
+            import pyarrow as _pa
+            import pyarrow.compute as _pc
+
+            self._pa = _pa
+            self._pc = _pc
+            n = len(self.pb)
+            offs = np.zeros(n + 1, dtype=np.int64)
+            for idx, b in enumerate(self.pb):
+                offs[idx + 1] = offs[idx] + len(b)
+            blob = b"".join(self.pb)
+            self._pa_table = _pa.Array.from_buffers(
+                _pa.large_binary(), n, [None, _pa.py_buffer(offs), _pa.py_buffer(blob)]
+            )
+        except Exception:
+            self._pa = None
+            self._pc = None
+            self._pa_table = None
         self.sh_id = tag_state["sh_id"]
         self.eh_id = tag_state["eh_id"]
         self.eot_id = tag_state["eot_id"]
@@ -431,6 +460,16 @@ class _LiteSliceTagger:
         self.sys_ids = tag_state["sys_ids"]
         self.canon_lut = tag_state["canon_lut"]
         self.enabled = bool(tag_state["enabled"])
+
+    def _gather_raw_bytes(self, body_ids: np.ndarray):
+        if self._pa_table is not None:
+            idx = np.ascontiguousarray(body_ids, dtype=np.uint32)
+            keys = self._pa.Array.from_buffers(self._pa.uint32(), len(idx), [None, self._pa.py_buffer(idx)])
+            values = self._pc.take(self._pa_table, keys, boundscheck=True)
+            _, offsets, data = values.buffers()
+            end = int(np.frombuffer(offsets, dtype=np.int64, count=len(idx) + 1)[-1])
+            return memoryview(data)[:end], values
+        return b"".join(self.pb_obj[body_ids].tolist()), None
 
     @staticmethod
     def _match_role(ids, p: int, role_ids, eh_id: int) -> bool:
@@ -460,10 +499,10 @@ class _LiteSliceTagger:
 
         full_len = max(n_ids, c_hi)
         full_cat = np.zeros(full_len, dtype=np.uint8)
-        pb = self.pb
         pb_lens = self.pb_lens
         eh = self.eh_id
         eot_ptr = 0
+        asst_spans = []
 
         for p in sh_positions:
             p = int(p)
@@ -483,45 +522,9 @@ class _LiteSliceTagger:
                     continue
 
                 body_end = q if has_eot else (q + 1)
-                turn_len = q - c_start + 1
-                loc_cat = np.full(turn_len, 4, dtype=np.uint8)
-
+                full_cat[c_start : q + 1] = 4
                 if body_end > c_start:
-                    body_ids = ids_no_eos[c_start:body_end]
-                    b_raw = b"".join(pb[int(t)] for t in body_ids)
-                    lens = pb_lens[body_ids]
-                    ends = np.cumsum(lens, dtype=np.int64)
-                    last_b = ends - 1
-                    valid_tok = lens > 0
-
-                    pos = 0
-                    if b_raw.startswith(b"\n"):
-                        pos = 1
-                    if b_raw.startswith(b"<think>", pos):
-                        mt = _THINK_B.match(b_raw, pos)
-                        pos = mt.end() if mt else len(b_raw)
-
-                    body_cat = loc_cat[: len(body_ids)]
-                    is_think = valid_tok & (last_b < pos)
-                    body_cat[is_think] = 3
-
-                    tc_spans = [(m.start(), m.end()) for m in _TOOL_B.finditer(b_raw, pos)]
-                    arg_spans = [(m.start(1), m.end(1)) for m in _ARGS_B.finditer(b_raw, pos)]
-                    is_sc = valid_tok & (last_b >= pos)
-                    if tc_spans:
-                        ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
-                        te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
-                        jt = np.searchsorted(ts_arr, last_b, side="right") - 1
-                        is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
-                        body_cat[is_tc] = 5
-                    if arg_spans:
-                        s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
-                        e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
-                        j = np.searchsorted(s_arr, last_b, side="right") - 1
-                        is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
-                        body_cat[is_arg] = 6
-
-                full_cat[c_start : q + 1] = loc_cat
+                    asst_spans.append((c_start, body_end))
 
             elif self._match_role(ids_no_eos, p, self.user_ids, eh):
                 c_start = p + 2 + len(self.user_ids)
@@ -538,6 +541,55 @@ class _LiteSliceTagger:
                 q = int(eots[eot_ptr]) if eot_ptr < len(eots) else (n_ids - 1)
                 if q >= c_start:
                     full_cat[c_start : q + 1] = 1
+
+        if asst_spans:
+            all_asst_ids = (
+                ids_no_eos[asst_spans[0][0] : asst_spans[0][1]]
+                if len(asst_spans) == 1
+                else np.concatenate([ids_no_eos[cs:be] for cs, be in asst_spans])
+            )
+            b_all, _keep_ref = self._gather_raw_bytes(all_asst_ids)
+            all_lens = pb_lens[all_asst_ids]
+            all_cum = np.empty(len(all_asst_ids) + 1, dtype=np.int64)
+            all_cum[0] = 0
+            np.cumsum(all_lens, out=all_cum[1:])
+            tok_off = 0
+            for c_start, body_end in asst_spans:
+                n_t = body_end - c_start
+                b0 = int(all_cum[tok_off])
+                b1 = int(all_cum[tok_off + n_t])
+                lens = all_lens[tok_off : tok_off + n_t]
+                last_b = (all_cum[tok_off + 1 : tok_off + n_t + 1] - b0) - 1
+                valid_tok = lens > 0
+
+                pos = b0
+                if b1 > b0 and b_all[b0] == 10:
+                    pos = b0 + 1
+                if b1 - pos >= 7 and b_all[pos : pos + 7] == b"<think>":
+                    mt = _THINK_B.match(b_all, pos, b1)
+                    pos = mt.end() if mt else b1
+                pos_loc = pos - b0
+
+                body_cat = full_cat[c_start:body_end]
+                body_cat[valid_tok & (last_b < pos_loc)] = 3
+
+                tc_spans = [(m.start() - b0, m.end() - b0) for m in _TOOL_B.finditer(b_all, pos, b1)]
+                arg_spans = [(m.start(1) - b0, m.end(1) - b0) for m in _ARGS_B.finditer(b_all, pos, b1)]
+                is_sc = valid_tok & (last_b >= pos_loc)
+                if tc_spans:
+                    ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
+                    te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
+                    jt = np.searchsorted(ts_arr, last_b, side="right") - 1
+                    is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
+                    body_cat[is_tc] = 5
+                if arg_spans:
+                    s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
+                    e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
+                    j = np.searchsorted(s_arr, last_b, side="right") - 1
+                    is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
+                    body_cat[is_arg] = 6
+                tok_off += n_t
+            del b_all, _keep_ref
 
         arg_pos = np.flatnonzero(full_cat[:n_ids] == 6)
         arg_pos = arg_pos[arg_pos >= 1]
@@ -579,6 +631,39 @@ class _LiteSliceTagger:
         return full_cat[c_lo:c_hi].copy()
 
 
+def _rescope_cropped_copy_cats_inplace(
+    w_ids: np.ndarray, w_cats: np.ndarray, canon_lut: np.ndarray, lo_chk: int = 0
+) -> None:
+    """Flips `cat=7 -> 6` on cropped windows (`off > 0`) whenever the 2-gram antecedent fell before the visible window."""
+    n = len(w_ids)
+    if n == 0 or canon_lut is None:
+        return
+    if lo_chk <= 0 and w_cats[0] == 7:
+        w_cats[0] = 6
+    start_p = max(1, int(lo_chk))
+    if start_p >= n:
+        return
+    cpy_rel = np.flatnonzero(w_cats[start_p:n] == 7)
+    if len(cpy_rel) == 0:
+        return
+    cpy_pos = cpy_rel + start_p
+    canon_ids = canon_lut[np.asarray(w_ids, dtype=np.int64)]
+    bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
+    i_cpy = cpy_pos - 1
+    cpy_keys = bg_canon[i_cpy]
+    uniq_keys, inv_cpy = np.unique(cpy_keys, return_inverse=True)
+    U = len(uniq_keys)
+    idx_c = np.searchsorted(uniq_keys, bg_canon)
+    hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
+    q_c = np.flatnonzero(hit_c)
+    first_q = np.full(U, n + 1, dtype=np.int64)
+    if len(q_c) > 0:
+        np.minimum.at(first_q, idx_c[q_c], q_c)
+    lost_ante = first_q[inv_cpy] >= i_cpy
+    if np.any(lost_ante):
+        w_cats[cpy_pos[lost_ante]] = 6
+
+
 class _WindowProducerCore:
     """Shared deterministic window producer used identically by in-process threads and out-of-process workers."""
 
@@ -605,6 +690,7 @@ class _WindowProducerCore:
         ctx_ramp_len: int,
         ctx_ramp_min: float,
         open_bins: int = 1,
+        copy_win_scope: bool = False,
     ):
         self.ctok = ctok
         self.tagger = tagger
@@ -626,6 +712,7 @@ class _WindowProducerCore:
         self.ctx_ramp_len = int(ctx_ramp_len)
         self.ctx_ramp_min = float(ctx_ramp_min)
         self.open_bins = max(1, int(open_bins))
+        self.copy_win_scope = bool(copy_win_scope)
         self.docs_read = 0
         self.docs_kept = 0
 
@@ -793,6 +880,10 @@ class _WindowProducerCore:
                         sf = min(max(0, self.ctx_warmup), min(2048, T // 4))
                         w_elig[:sf] = False
                         w_mult[:sf] = 0.0
+                    if self.copy_win_scope and getattr(self.tagger, "enabled", False):
+                        _rescope_cropped_copy_cats_inplace(
+                            w_ids, w_cats, getattr(self.tagger, "canon_lut", None), lo_chk=sf
+                        )
                 emit_fn(w_ids, w_cats, w_elig, w_mult, T, gen_id)
             else:
                 cats = self._tag_doc_slice(ids, 0, L)
@@ -870,6 +961,7 @@ class ExtraWindowStream:
         ctx_ramp_len: int = 0,
         ctx_ramp_min: float = 0.25,
         open_bins: int = 1,
+        copy_win_scope: bool = False,
         use_subproc: bool = True,
     ):
         self.train_dir = train_dir
@@ -892,6 +984,7 @@ class ExtraWindowStream:
         self.ctx_ramp_len = int(ctx_ramp_len)
         self.ctx_ramp_min = float(ctx_ramp_min)
         self.open_bins = max(1, int(open_bins))
+        self.copy_win_scope = bool(copy_win_scope)
 
         can_subproc = (
             bool(use_subproc)
@@ -1034,6 +1127,7 @@ class ExtraWindowStream:
                     "ctx_ramp_len": self.ctx_ramp_len,
                     "ctx_ramp_min": self.ctx_ramp_min,
                     "open_bins": self.open_bins,
+                    "copy_win_scope": self.copy_win_scope,
                     "tok_state": {
                         "pat_str": self.ctok.pat_str,
                         "mergeable_ranks": self.ctok.mergeable_ranks,
@@ -1069,7 +1163,7 @@ class ExtraWindowStream:
 
                 for wid in range(len(buckets)):
                     proc = subprocess.Popen(
-                        [sys.executable, "-u", script_path, "--_extra_subproc_worker", self._state_path, str(wid)],
+                        [sys.executable, "-B", "-u", script_path, "--_extra_subproc_worker", self._state_path, str(wid)],
                         stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL,
@@ -1121,12 +1215,18 @@ class ExtraWindowStream:
                 return
         self._write_ctrl(1 if self._stop_evt.is_set() else 0, T, gen)
 
-    def should_use_extra(self) -> bool:
+    def should_use_extra(self, slot_seq=None) -> bool:
         p = self._p_extra
         if not self.enabled or p <= 0.0:
             return False
         if p >= 1.0:
             return True
+        if slot_seq is not None:
+            x = ((self.seed ^ 0x9E3779B97F4A7C15) + int(slot_seq) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+            x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+            x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+            x = (x ^ (x >> 31)) & 0xFFFFFFFFFFFFFFFF
+            return (float(x >> 11) * (1.0 / 9007199254740992.0)) < p
         return float(self._rng.random()) < p
 
     def try_pop_window(self, T: int, return_mult: bool = False):
@@ -1263,6 +1363,7 @@ class ExtraWindowStream:
             ctx_ramp_len=self.ctx_ramp_len,
             ctx_ramp_min=self.ctx_ramp_min,
             open_bins=self.open_bins,
+            copy_win_scope=self.copy_win_scope,
         )
         prev_r = 0
         prev_k = 0
@@ -1335,6 +1436,7 @@ def _subproc_worker_entry(state_path: str, wid: int) -> None:
             ctx_ramp_len=st["ctx_ramp_len"],
             ctx_ramp_min=st["ctx_ramp_min"],
             open_bins=st.get("open_bins", 1),
+            copy_win_scope=st.get("copy_win_scope", False),
         )
 
         last_ctrl = [0, 32768, 0]
