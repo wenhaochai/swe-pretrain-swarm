@@ -1,0 +1,5 @@
+# Handoff (sr-43 — Data Efficiency)
+- Current hypothesis: Pre-retok resolved-first selection (100% res==1 + 12% clean diverse res==0 preserving all 3,447 repos -> 42.7% retok tokens, ~2.3x faster setup = +90-105 free steps at 15m) + adaptive_multi_win=1/one_win_per_sess=0/win_jitter=1 (unlocking 15.8% <tool_args> density in >32K windows) will substantially beat the paired 15m data_ref v1 control.
+- Last submitted job & expected result: job 9 (exp17, still queued); staged data_exp00_ref15m (15m control) and data_exp01_res1_preretok (8-rank Gloo DDP + M.load inference_mode verified).
+- Next step: Submit data_exp00_ref15m then data_exp01_res1_preretok as soon as our slot opens (checking for data_ref v2 first); meanwhile stage data_exp02_curated_extra_sync and run CPU tokenizer ablations.
+- Verification: 8-rank Gloo DDP smoke test passed (kept=20/32, M.load stateless=0.0, causal=0.0); full-corpus simulation: 25,686/48,035 docs, 0.882B/2.068B src toks, 3447/3447 repos, exp_kept=0.935B, Python 59.8%->74.4%.
