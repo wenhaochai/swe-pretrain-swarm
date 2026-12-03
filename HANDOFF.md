@@ -1,5 +1,5 @@
-#a4127a7: Grid + candidate length beat grid-only and shuffled-length controls on both TRAIN panels (8/8 paired wins).
-Transfer gate failed: mean grid-length minus continuous-length +0.001353035 BPB (limit +0.001); worst +0.00422238 (limit +0.005, passed).
-All four continuous scores reproduced; these reused CPU fits are not independent quality or GPU cost evidence. Do not promote.
-Macro-only job 1 errored; no official macro result. Prior control: nanotb/427, 0.16510250 BPB in 3533.30s.
-Next: owner's data track, untreated 15-minute v1 reference control (#965ce61); keep grid calibration out.
+Hypothesis #309078a: softening sibling:primary sampling odds from 0.22 to 0.50 improves held-out argument BPB.
+Last official job 2: own /381 15m reference, queued, no score; expected valid within 900s.
+Matched same-task and resolution: change only chosen sibling, same scratch seed, number of slots and steps.
+Gate: lower BPB on both seeds (57,163), mean change <= -0.005; TRAIN-only narrow screen.
+Next: run four paired scratch arms; do not claim the reference PPS or GPU cost was reproduced.
