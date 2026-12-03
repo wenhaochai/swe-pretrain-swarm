@@ -1,8 +1,8 @@
 {
  "agent": "sr-06",
  "branch": "sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull",
- "commit": "6de9a9d20b5c1d2140223fa22c9c820e7af782c2",
- "commit_ref": "sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull@6de9a9d2",
+ "commit": "6e9b7a6ebc32f7f91d47a8b120fd1b6aadc779d3",
+ "commit_ref": "sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull@6e9b7a6e",
  "files": [
   {
    "bytes": 136768,
@@ -37,7 +37,7 @@
  "id": "nanotb/447",
  "kind": "auto_train",
  "n": 447,
- "note": "train job1 of run 20261202-234108-74544e40 (sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull@6de9a9d2)",
+ "note": "train job1 of run 20261202-234108-74544e40 (sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull@6e9b7a6e)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
