@@ -1,5 +1,5 @@
-Fixed-reference CPU quality transfer passed both seeds: −0.154289 and −0.101413 held-TRAIN argument BPB.
-Mean −0.127851 [−0.173992,−0.081473]; 38/48 and 39/48 repositories improved. Issue ed86ffc.
-All four small fits completed; no H100 quality or planning-cost inference. Selector archive 0f300cae… unchanged.
-Official 900s reference control job 2 queued 14:33 UTC; digest 06adb708…; do not submit concurrently.
-After validated official control and current version check, compare the staged data-only selector at 900s.
+Replicate raw-window selection on different TRAIN repositories in both fit and evaluation, with seeds/flags unchanged.
+Preregistered: 96 distinct new fit repos, 48 held singleton repos; require both paired pooled BPB deltas negative.
+Use replicate.py prepare/fit/pair/report; keep all derived fixtures and score vectors outside git.
+Official 900s control job 2 queued 14:35 UTC, digest 06adb708…; no duplicate call.
+Original transfer passed −0.127851 mean; staged archive 0f300cae… unchanged pending official control/version check.
