@@ -50,10 +50,12 @@ def trial(ds, panel, coverage, arm):
         mlp_gate_softcap=10.,mlp_up_softcap=16.,eps=1e-6,checkpoint_loop=False, **h.ARMS[h.CTRL]))
     model.init_weights(seed); initial=state_sha(model.parameters()); opt=stage.MuonH(model)
     full=model.layers; inserted=[p for b in full[6:12] for p in b.parameters()]; parked=state_sha(inserted)
-    steps=110 if arm=='full' else 122
-    if arm=='progressive':
+    fixed = arm in ('fixed_data','fixed_visits')
+    steps = {'full':110,'progressive':122,'equal_data':122,'fixed_data':122,'fixed_visits':165}[arm]
+    if arm=='progressive' or fixed:
         cached=restrict_opt(opt,model,range(6,12)); model.layers=torch.nn.ModuleList([full[i] for i in (*range(6), *range(12,18))])
     rng=np.random.default_rng(seed+12345); digest=hashlib.sha256(); stream=hashlib.sha256(); unique=set(); visits=glob=eligible=args=0
+    first122=None
     losses={}; t0=time.perf_counter(); model.train()
     for step in range(steps):
         if arm=='progressive' and step==36:
@@ -62,6 +64,7 @@ def trial(ds, panel, coverage, arm):
         idx=np.r_[rng.choice(ds['rich_idx'].numpy(),4,replace=False),rng.choice(ds['all_idx'].numpy(),2,replace=False)]
         ids,w=ds['train_ids'][idx],ds['train_w'][idx]; valid=ids[:,:-1]!=ds['eos_id']; unique.update(idx.tolist())
         for x in (idx,ids.numpy(),w.numpy()): stream.update(x.tobytes())
+        if step==121: first122=stream.hexdigest()
         if step<110:
             for x in (idx,ids.numpy(),w.numpy()): digest.update(x.tobytes())
         eligible+=int(valid.sum()); args+=int(((w[:,1:]>1)&valid).sum()); visits+=len(model.layers)
@@ -79,7 +82,12 @@ def trial(ds, panel, coverage, arm):
         if step in (0,35,36,steps-1): losses[str(step+1)]=float(loss.detach())
         if step==36 and arm=='progressive': assert all(p.grad is not None and p.grad.isfinite().all() for p in inserted)
         fac=min(1.,(step+1)/10.)*stage.lr_factor(step,steps,decay=.75); opt.step(lr=.016*fac,adam_lr=.007*fac)
-    elapsed=time.perf_counter()-t0; assert visits==(2196 if arm=='equal_data' else 1980) and glob==visits//6 and model.layers is full
+    elapsed=time.perf_counter()-t0
+    assert visits=={'equal_data':2196,'fixed_data':1464}.get(arm,1980) and glob==visits//6
+    if fixed:
+        assert len(model.layers)==12 and state_sha(inserted)==parked
+        assert all(p.grad is None and p not in opt.adam.state for p in inserted)
+    else: assert model.layers is full
     vals=[stage.eval_tool_args_bpb(model,ws,ds['bos_id'],ds['eos_id']) for ws in panel.values()]
     weights=[sum(w[2] for w in ws) for ws in panel.values()]; assert all(map(math.isfinite,vals))
     bpb=dict(equal_repo=fmean(vals), pooled_byte=math.fsum(v*w for v,w in zip(vals,weights))/sum(weights))
@@ -89,7 +97,7 @@ def trial(ds, panel, coverage, arm):
         def logits(v): return model.hidden(v,cu,n)@model.head_weight().t()
         real=logits(x); logits(y); assert torch.equal(real,logits(x)); x[n//2:]=(x[n//2:]+13)%(ds['vocab']-2)
         assert torch.equal(real[:n//2],logits(x)[:n//2])
-    return dict(seed=seed, arm=arm, initial=initial, first110=digest.hexdigest(), stream=stream.hexdigest(), panel=coverage['panel_sha256'],
+    return dict(seed=seed, arm=arm, initial=initial, first122=first122, scored_depth=len(model.layers), first110=digest.hexdigest(), stream=stream.hexdigest(), panel=coverage['panel_sha256'],
                 visits=visits,global_visits=glob, steps=steps, tokens=steps*6*T, cpu_wall_seconds=elapsed,
                 unique=len(unique), eligible_targets=eligible, arg_targets=args, loss=losses, bpb=bpb,
                 causal_check=True, stateless_check=True)
