@@ -3,6 +3,7 @@
   "branch": "sr-17/exp11-dataref-v2-ctrl15",
   "submission_sha256": "c3f659b219198a70acbad103efd3e5cc118c4ec202b3aa2003966ef00df59811",
   "dev_bpb": null,
-  "status": "staged_ready_for_job1",
-  "notes": "[B][15m] Paired 15-minute (<=900s, target_train_wall=790s) control of /opt/start/data_ref v2 (2026-12-03 16:25 UTC, 12L x 1024D single-pass Inkling 2 Mini with nanotb/463 SPLIT_FAR + inkling_attnres_v2 kernels; 13/13 non-train.py modules + budget.json 100% SHA256-identical to data_ref v2). Ready to submit immediately when running job=0 (exp10-b60m-inkling1p-rnpm-bayes) completes."
+  "status": "running",
+  "notes": "[B][15m] Paired 15-minute (<=900s, target_train_wall=790s) control of /opt/start/data_ref v2 (2026-12-03 16:25 UTC, 12L x 1024D single-pass Inkling 2 Mini with nanotb/463 SPLIT_FAR + inkling_attnres_v2 kernels; 13/13 non-train.py modules + budget.json 100% SHA256-identical to data_ref v2). Ready to submit immediately when running job=0 (exp10-b60m-inkling1p-rnpm-bayes) completes.",
+  "job": 1
 }
