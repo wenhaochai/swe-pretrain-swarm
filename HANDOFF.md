@@ -1,5 +1,5 @@
-Hypothesis #e66c580: fit frozen length-head coefficients from strictly verified reserved train-only labels with two bounded passes.
-Last official: macro-only job 1 queued at 13:28 UTC; control nanotb/427 0.16510250 in 3533.30s.
-Expected macro effect unknown; integrated trainer is an unsubmitted candidate.
-Result: trainer fit on 912 verified toy targets; reload err 1.01e-7; Gloo empty-rank/CPU BF16 and judge checks passed.
-Next: quantify grid-vs-continuous quality and realistic calibration cost; no official change.
+Hypothesis #a4127a7: production grid temperature preserves candidate-length gains vs both controls and nearly matches continuous fitting.
+Last official: macro-only job 1 queued at 13:35 UTC; control nanotb/427 0.16510250 in 3533.30s.
+Official macro effect unknown; this transfer experiment cannot change the queued archive.
+Next: scratch 108-step fits, paired grid-only/shuffled/grid-length/continuous-length on the same two TRAIN test panels.
+Require 8/8 grid-control wins, mean grid-minus-continuous <=0.001 BPB and worst <=0.005; verify old continuous scores.
