@@ -95,9 +95,9 @@ def parse():
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=4)
     ap.add_argument("--head_dim", type=int, default=64)
-    ap.add_argument("--sliding_window_size", type=int, default=1024)
+    ap.add_argument("--sliding_window_size", type=int, default=512)
     ap.add_argument("--d_rel", type=int, default=16)
-    ap.add_argument("--rel_extent", type=int, default=1024)
+    ap.add_argument("--rel_extent", type=int, default=512)
     ap.add_argument("--fourier_rel_near", type=int, default=64)
     ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--sconv_kernel_size", type=int, default=4)
@@ -118,6 +118,8 @@ def parse():
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
     ap.add_argument("--use_pve6", type=int, default=1)
+    ap.add_argument("--x0_mlp_anchor", type=int, default=1)
+    ap.add_argument("--x0_mlp_init", type=float, default=0.08)
     ap.add_argument("--ensemble_specs", type=str, default="hetero3", help="Empty for K=1, 'hetero3' for 6h K=3, or JSON list")
     # Optimizer & Linear WSD schedule (matching 10:00 UTC owner confirmation & sr-69 equal-steps winner)
     ap.add_argument("--lr_mult", type=float, default=1.00)
@@ -520,7 +522,7 @@ def resolve_ensemble_specs(args):
             {
                 "name": "fast16_d1024",
                 "layers": 16, "hidden": 1024, "inter": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
-                "n_layers_per_attn_res_block": 4, "sliding_window_size": 1024, "rel_extent": 1024,
+                "n_layers_per_attn_res_block": 4, "sliding_window_size": 512, "rel_extent": 512,
                 "full_attn_every": 4, "full_attn_offset": 3,
                 "loop_start": 0, "loop_end": 16, "loop_num_passes": 1,
                 "extra_mid_start": 0.54, "extra_cool_start": 0.72,
@@ -529,18 +531,19 @@ def resolve_ensemble_specs(args):
             {
                 "name": "deep24_d1024",
                 "layers": 24, "hidden": 1024, "inter": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
-                "n_layers_per_attn_res_block": 6, "sliding_window_size": 1024, "rel_extent": 1024,
+                "n_layers_per_attn_res_block": 6, "sliding_window_size": 512, "rel_extent": 512,
                 "full_attn_every": 6, "full_attn_offset": 3,
                 "loop_start": 0, "loop_end": 24, "loop_num_passes": 1,
                 "extra_mid_start": 0.58, "extra_cool_start": 0.76,
                 "seed_offset": 101, "budget_frac": 0.333,
             },
             {
-                "name": "wide18_d1152",
-                "layers": 18, "hidden": 1152, "inter": 3072, "heads": 18, "kv_heads": 6, "head_dim": 64,
-                "n_layers_per_attn_res_block": 6, "sliding_window_size": 1024, "rel_extent": 1024,
-                "full_attn_every": 6, "full_attn_offset": 3,
-                "loop_start": 0, "loop_end": 18, "loop_num_passes": 1,
+                "name": "wide12_d1536",
+                "layers": 12, "hidden": 1536, "inter": 4608, "heads": 24, "kv_heads": 6, "head_dim": 64,
+                "n_layers_per_attn_res_block": 4, "sliding_window_size": 512, "rel_extent": 512,
+                "full_attn_every": 4, "full_attn_offset": 3,
+                "loop_start": 0, "loop_end": 12, "loop_num_passes": 1,
+                "emb_sqrtD": 1, "lr_mult": 0.86,
                 "extra_mid_start": 0.62, "extra_cool_start": 0.80,
                 "pema2_start": 0.80, "pema3_start": 0.84,
                 "seed_offset": 202, "budget_frac": 0.334,
@@ -1519,6 +1522,8 @@ def main():
             "emb_sqrtD": bool(args.emb_sqrtD),
             "use_pve6": bool(args.use_pve6),
             "pve_layers": list(range(2, int(args.layers), 3)),
+            "x0_mlp_anchor": bool(args.x0_mlp_anchor),
+            "x0_mlp_init": float(args.x0_mlp_init),
             "use_head_bias": bool(args.use_head_bias),
             "logit_softcap": bool(args.logit_softcap),
             "logit_temp": 1.0,
@@ -1553,9 +1558,9 @@ def main():
                 f"[model] Pure-Static Inkling2Mini {args.layers}L(loop={args.loop_start}..{args.loop_end}x{args.loop_num_passes}) "
                 f"x {args.hidden}D (inter={args.inter}) V={V} total={n_params / 1e6:.2f}M "
                 f"non_emb={pcounts['non_embed_params'] / 1e6:.2f}M logical={pcounts['logical_non_embed_activations'] / 1e6:.2f}M "
-                f"fourier=({args.fourier_rel_near},{args.fourier_rel_freqs}) "
+                f"fourier=({args.fourier_rel_near},{args.fourier_rel_freqs}) sw={args.sliding_window_size} "
                 f"indep_head={bool(args.indep_head)} emb_sqrtD={bool(args.emb_sqrtD)} pve6={bool(args.use_pve6)} "
-                f"softcap={bool(args.logit_softcap)} z_loss={float(args.z_loss_coeff):g} wsd_decay={args.wsd_decay:.2f}",
+                f"x0_mlp={bool(args.x0_mlp_anchor)} softcap={bool(args.logit_softcap)} z_loss={float(args.z_loss_coeff):g} wsd_decay={args.wsd_decay:.2f}",
                 flush=True,
             )
 

@@ -95,6 +95,8 @@ CONFIG = dict(
     use_pve6=False,
     pve_layers=(1, 3, 5, 7, 9, 11),
     pve_gate_dim=32,
+    x0_mlp_anchor=False,
+    x0_mlp_init=0.08,
     eps=1e-6,
     seq_len=32768,
 )
@@ -1062,7 +1064,17 @@ class Block(nn.Module):
             cu_seqlens, self.is_sliding, self.window, self.rel_ext,
         )
 
-    def forward_post(self, attn_out, q_in, hidden_states, normed_blocks: list[torch.Tensor], messages, meta):
+    def forward_post(
+        self,
+        attn_out,
+        q_in,
+        hidden_states,
+        normed_blocks: list[torch.Tensor],
+        messages,
+        meta,
+        x0_anchor: torch.Tensor | None = None,
+        x0_mlp_gate: torch.Tensor | None = None,
+    ):
         doc_start, _, _, same1, same2, same3, _, _, _ = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
@@ -1091,6 +1103,8 @@ class Block(nn.Module):
         m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
         if messages is not None:
             m_in = self.mlp_msg_gate(m_in, messages[3])
+        if x0_anchor is not None and x0_mlp_gate is not None:
+            m_in = m_in + x0_mlp_gate.float() * x0_anchor.float()
         m_f32 = _MLP_POST(
             m_in, self.post_attention_layernorm,
             self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
@@ -1110,12 +1124,17 @@ class Block(nn.Module):
         meta,
         ve_tok: torch.Tensor | None = None,
         pass_idx: int = 0,
+        x0_anchor: torch.Tensor | None = None,
+        x0_mlp_gate: torch.Tensor | None = None,
     ):
         q, k, v, rel_states, sinks, q_in = self.forward_pre(
             hidden_states, normed_blocks, messages, meta, ve_tok=ve_tok, pass_idx=pass_idx
         )
         attn_out = self.forward_attn(q, k, v, rel_states, sinks, meta)
-        return self.forward_post(attn_out, q_in, hidden_states, normed_blocks, messages, meta)
+        return self.forward_post(
+            attn_out, q_in, hidden_states, normed_blocks, messages, meta,
+            x0_anchor=x0_anchor, x0_mlp_gate=x0_mlp_gate,
+        )
 
     def forward_split_ckpt(
         self,
@@ -1125,6 +1144,8 @@ class Block(nn.Module):
         meta,
         ve_tok: torch.Tensor | None = None,
         pass_idx: int = 0,
+        x0_anchor: torch.Tensor | None = None,
+        x0_mlp_gate: torch.Tensor | None = None,
     ):
         """Split-Attention Loop Checkpointing (sr-71 #398079d, nanotb/311):
         checkpoint(pre) -> fused_attn (uncheckpointed) -> checkpoint(post), cutting attn fwds/step from 42 -> 24."""
@@ -1135,6 +1156,7 @@ class Block(nn.Module):
         attn_out = self.forward_attn(q, k, v, rel_states, sinks, meta)
         return _torch_ckpt(
             self.forward_post, attn_out, q_in, hidden_states, normed_blocks, messages, meta,
+            x0_anchor, x0_mlp_gate,
             use_reentrant=False,
         )
 
@@ -1171,6 +1193,16 @@ class Inkling2Mini(nn.Module):
             self.register_parameter("message_queries", None)
         self.final_input_query = nn.Parameter(torch.zeros(D))
         self.norm = nn.Parameter(torch.ones(D))
+        total_visits = (
+            int(self.c["loop_start"])
+            + num_loop * int(self.c["loop_num_passes"])
+            + (int(self.c["layers"]) - int(self.c["loop_end"]))
+        )
+        if bool(self.c.get("x0_mlp_anchor", False)):
+            init_g = float(self.c.get("x0_mlp_init", 0.08))
+            self.x0_mlp_gates = nn.Parameter(torch.full((total_visits,), init_g, dtype=torch.float32))
+        else:
+            self.register_parameter("x0_mlp_gates", None)
         self.lm_head = nn.Linear(D, V, bias=False)
         self.use_head_bias = bool(self.c.get("use_head_bias", False))
         if self.use_head_bias:
@@ -1280,6 +1312,8 @@ class Inkling2Mini(nn.Module):
         self.final_input_query.zero_()
         if self.message_queries is not None:
             self.message_queries.zero_()
+        if self.x0_mlp_gates is not None:
+            self.x0_mlp_gates.fill_(float(self.c.get("x0_mlp_init", 0.08)))
 
         for blk in self.layers:
             for m in blk.modules():
@@ -1410,6 +1444,7 @@ class Inkling2Mini(nn.Module):
                 raw = F.dropout(raw, p=float(emb_drop_p), training=True)
 
         hidden_states = rms_norm(raw, self.embed_norm, eps).to(dt)
+        x0_anchor = hidden_states if self.x0_mlp_gates is not None else None
         if self.use_smear and N > 1:
             g_sm = 0.20 * torch.sigmoid(
                 (hidden_states.float() @ self.smear_proj.float()).unsqueeze(-1) + self.smear_bias.float()
@@ -1425,11 +1460,24 @@ class Inkling2Mini(nn.Module):
         ]
 
         loop_start, loop_end = int(self.c["loop_start"]), int(self.c["loop_end"])
+        visit_idx = 0
+
+        def _next_x0_gate():
+            nonlocal visit_idx
+            if self.x0_mlp_gates is None:
+                return None
+            g_i = self.x0_mlp_gates[min(visit_idx, self.x0_mlp_gates.shape[0] - 1)]
+            visit_idx += 1
+            return g_i
 
         # Prelude layers (executed once)
         for li in range(0, loop_start):
             blk = self.layers[li]
-            new_h, nbr, nbr_msar = blk(hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0)
+            x0_g = _next_x0_gate()
+            new_h, nbr, nbr_msar = blk(
+                hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0,
+                x0_anchor=x0_anchor, x0_mlp_gate=x0_g,
+            )
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1439,17 +1487,26 @@ class Inkling2Mini(nn.Module):
         num_pre_loop_blocks = len(pre_loop_blocks)
         ckpt_mode = self.loop_ckpt_mode if torch.is_grad_enabled() else "none"
 
-        def _run_loop_blk(blk: Block, h_cur, nb_cur, msgs_cur, ve_t, p_idx: int):
+        def _run_loop_blk(blk: Block, h_cur, nb_cur, msgs_cur, ve_t, p_idx: int, x0_g):
             if ckpt_mode == "split":
-                return blk.forward_split_ckpt(h_cur, nb_cur, msgs_cur, meta, ve_tok=ve_t, pass_idx=p_idx)
+                return blk.forward_split_ckpt(
+                    h_cur, nb_cur, msgs_cur, meta, ve_tok=ve_t, pass_idx=p_idx,
+                    x0_anchor=x0_anchor, x0_mlp_gate=x0_g,
+                )
             if ckpt_mode == "full":
-                return _torch_ckpt(blk, h_cur, nb_cur, msgs_cur, meta, ve_t, p_idx, use_reentrant=False)
-            return blk(h_cur, nb_cur, msgs_cur, meta, ve_tok=ve_t, pass_idx=p_idx)
+                return _torch_ckpt(
+                    blk, h_cur, nb_cur, msgs_cur, meta, ve_t, p_idx, x0_anchor, x0_g, use_reentrant=False
+                )
+            return blk(
+                h_cur, nb_cur, msgs_cur, meta, ve_tok=ve_t, pass_idx=p_idx,
+                x0_anchor=x0_anchor, x0_mlp_gate=x0_g,
+            )
 
         # First pass over looped core layers
         for li in range(loop_start, loop_end):
             blk = self.layers[li]
-            new_h, nbr, nbr_msar = _run_loop_blk(blk, hidden_states, normed_blocks, None, ve_cache[li], 0)
+            x0_g = _next_x0_gate()
+            new_h, nbr, nbr_msar = _run_loop_blk(blk, hidden_states, normed_blocks, None, ve_cache[li], 0, x0_g)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1464,7 +1521,8 @@ class Inkling2Mini(nn.Module):
             for off_l, li in enumerate(range(loop_start, loop_end)):
                 blk = self.layers[li]
                 msgs_i = all_msgs[off_l].unbind(0)
-                new_h, nbr, nbr_msar = _run_loop_blk(blk, hidden_states, normed_blocks, msgs_i, ve_cache[li], p_idx)
+                x0_g = _next_x0_gate()
+                new_h, nbr, nbr_msar = _run_loop_blk(blk, hidden_states, normed_blocks, msgs_i, ve_cache[li], p_idx, x0_g)
                 if nbr is not None:
                     normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
                 hidden_states = new_h
@@ -1472,7 +1530,11 @@ class Inkling2Mini(nn.Module):
         # Post-loop layers (executed once)
         for li in range(loop_end, len(self.layers)):
             blk = self.layers[li]
-            new_h, nbr, nbr_msar = blk(hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0)
+            x0_g = _next_x0_gate()
+            new_h, nbr, nbr_msar = blk(
+                hidden_states, normed_blocks, None, meta, ve_tok=ve_cache[li], pass_idx=0,
+                x0_anchor=x0_anchor, x0_mlp_gate=x0_g,
+            )
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
             hidden_states = new_h
@@ -1487,12 +1549,15 @@ class Inkling2Mini(nn.Module):
         W = self.effective_lm_head_weight(h.dtype)
         logits = (h @ W.t()).float()
         if bool(self.c.get("logit_softcap", False)):
-            apply_logit_softcap_(logits)
+            if torch.is_grad_enabled():
+                logits = 30.0 * torch.tanh(logits * (1.0 / 30.0))
+            else:
+                apply_logit_softcap_(logits)
         if self.head_bias is not None:
             logits = logits + self.head_bias.float()
         lt = float(self.c.get("logit_temp", 1.0))
         if lt != 1.0:
-            logits.mul_(1.0 / max(1e-3, lt))
+            logits = logits * (1.0 / max(1e-3, lt))
         return logits.view(B, T, -1)
 
 
