@@ -1,0 +1,9 @@
+{
+  "status": "unsubmitted",
+  "submission_sha256": "228458919951da0d1cd556d76372f9aafc13966846d1af84b8fc664225313b82",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "original_submission_sha256": "90b8cc535eefa0595e1bece19d7c65835f1ea0f1331b57912419b990b921f8b5",
+  "notes": "Repair of sr-46/inkling2-hydra-sysmacro-60m@8b500a6e. Only train.py:2254 changes: the rank-0 preflight log prints T without referencing undefined B_loc. Nine other members are byte-identical. Flat 10-member GNU tar (sorted names, mtime/uid/gid 0, numeric owner), gzip -n. No official call or result."
+}
