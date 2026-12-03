@@ -329,54 +329,80 @@ def sample_windows(docs, T: int, n_steps: int, batch_size: int, ctx_warmup: int,
 @torch.no_grad()
 def eval_unseen_bpb(mdl, ctok: M.CopyTikTok, val_docs, T: int):
     mdl.eval()
-    W = LEX.compose_vocab(mdl.lm_head.weight, mdl.head_surface_rows)
-    pb_lens = ctok.pb_lens
-    S = T // 2
-    tot_nll = tot_b = syn_nll = syn_b = cpy_nll = cpy_b = ok_nll = ok_b = err_nll = err_b = 0.0
-    for ids, cats, em in val_docs:
-        n = len(ids)
-        if n < 2:
-            continue
-        pos = 0
-        prev = 0
-        nw = 0
-        while pos < n and nw < 6:
-            end = min(n, pos + T)
-            sl_ids = ids[pos:end]
-            sl_cats = cats[pos:end]
-            sl_em = em[pos:end]
-            L = len(sl_ids)
-            if L >= 2:
-                sf = max(1, prev - pos)
-                tc = sl_cats[sf:]
-                elig = np.flatnonzero((tc == 6) | (tc == 7))
-                if len(elig) > 0:
-                    ids_t = torch.from_numpy(sl_ids).long()
-                    cu = torch.tensor([0, L], dtype=torch.int32)
-                    h = mdl.hidden(ids_t, cu, L)
-                    h_sel = h[torch.from_numpy(elig + sf - 1).long()]
-                    y_sel = ids_t[torch.from_numpy(elig + sf).long()]
-                    logits = (h_sel @ W.t()).float()
-                    nll = F.cross_entropy(logits, y_sel, reduction="none").double().numpy()
-                    eb = pb_lens[sl_ids[elig + sf]].astype(np.float64)
-                    ec = tc[elig]
-                    ee = sl_em[elig + sf]
-                    tot_nll += float(nll.sum()); tot_b += float(eb.sum())
-                    m6 = ec == 6
-                    if np.any(m6):
-                        syn_nll += float(nll[m6].sum()); syn_b += float(eb[m6].sum())
-                    m7 = ec == 7
-                    if np.any(m7):
-                        cpy_nll += float(nll[m7].sum()); cpy_b += float(eb[m7].sum())
-                    if np.any(ee):
-                        err_nll += float(nll[ee].sum()); err_b += float(eb[ee].sum())
-                    if np.any(~ee):
-                        ok_nll += float(nll[~ee].sum()); ok_b += float(eb[~ee].sum())
-            prev = end
-            nw += 1
-            if end >= n:
-                break
-            pos += S
+    with torch.inference_mode():
+        W = LEX.compose_vocab(mdl.lm_head.weight, mdl.head_surface_rows).float()
+        pb_lens = ctok.pb_lens
+        S = T // 2
+        tot_nll = tot_b = syn_nll = syn_b = cpy_nll = cpy_b = ok_nll = ok_b = err_nll = err_b = 0.0
+        for ids, cats, em in val_docs:
+            n = len(ids)
+            if n < 2:
+                continue
+            pos = 0
+            prev = 0
+            nw = 0
+            win_chunks = []
+            win_meta = []
+            off = 0
+            while pos < n and nw < 6:
+                end = min(n, pos + T)
+                sl_ids = ids[pos:end]
+                sl_cats = cats[pos:end]
+                sl_em = em[pos:end]
+                L = len(sl_ids)
+                if L >= 2:
+                    sf = max(1, prev - pos)
+                    tc = sl_cats[sf:]
+                    elig = np.flatnonzero((tc == 6) | (tc == 7))
+                    if len(elig) > 0:
+                        win_chunks.append(sl_ids)
+                        win_meta.append((off, L, sf, elig, sl_ids, tc, sl_em))
+                        off += L
+                prev = end
+                nw += 1
+                if end >= n:
+                    break
+                pos += S
+            if not win_chunks:
+                continue
+            cat_ids = torch.from_numpy(np.concatenate(win_chunks)).long()
+            cu_list = [0]
+            mx_L = 0
+            for _, L, _, _, _, _, _ in win_meta:
+                cu_list.append(cu_list[-1] + L)
+                if L > mx_L:
+                    mx_L = L
+            cu = torch.tensor(cu_list, dtype=torch.int32)
+            h_all = mdl.hidden(cat_ids, cu, mx_L).float()
+            h_idx_all = []
+            y_idx_all = []
+            eb_all = []
+            ec_all = []
+            ee_all = []
+            for base_off, L, sf, elig, sl_ids, tc, sl_em in win_meta:
+                h_idx_all.append(base_off + elig + sf - 1)
+                y_idx_all.append(base_off + elig + sf)
+                eb_all.append(pb_lens[sl_ids[elig + sf]].astype(np.float64))
+                ec_all.append(tc[elig])
+                ee_all.append(sl_em[elig + sf])
+            h_sel = h_all[torch.from_numpy(np.concatenate(h_idx_all)).long()]
+            y_sel = cat_ids[torch.from_numpy(np.concatenate(y_idx_all)).long()]
+            logits = h_sel @ W.t()
+            nll = F.cross_entropy(logits, y_sel, reduction="none").double().numpy()
+            eb = np.concatenate(eb_all)
+            ec = np.concatenate(ec_all)
+            ee = np.concatenate(ee_all)
+            tot_nll += float(nll.sum()); tot_b += float(eb.sum())
+            m6 = ec == 6
+            if np.any(m6):
+                syn_nll += float(nll[m6].sum()); syn_b += float(eb[m6].sum())
+            m7 = ec == 7
+            if np.any(m7):
+                cpy_nll += float(nll[m7].sum()); cpy_b += float(eb[m7].sum())
+            if np.any(ee):
+                err_nll += float(nll[ee].sum()); err_b += float(eb[ee].sum())
+            if np.any(~ee):
+                ok_nll += float(nll[~ee].sum()); ok_b += float(eb[~ee].sum())
     ln2 = math.log(2.0)
     mdl.train()
     return {
@@ -551,17 +577,27 @@ def main():
         r'"[:,] ["\{\[]|'
         r' ?[^\s\\\p{L}\p{N}]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
     )
+    PAT_CODE_DECOUPLED_CAMEL = (
+        r'[\r\n]+ *\p{N}{1,6}\t|'
+        r'(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*|'
+        r' ?(?:\\\\["\'\\])+[^\s\\\p{L}\p{N}"]*| ?(?:\\["\'\\])+[^\s\\\p{L}\p{N}"]*|\\u[0-9a-fA-F]{4}|'
+        r'(?:\'s|\'t|\'re|\'ve|\'m|\'ll|\'d)|'
+        r'[^\r\n\t"\p{L}\p{N}\\./(\[\{:,\-=\'`]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|'
+        r'[^\r\n\t"\p{L}\p{N}\\./(\[\{:,\-=\'`]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|'
+        r'\p{N}{1,3}|'
+        r'"[:,] ["\{\[]|'
+        r' ?[^\s\\\p{L}\p{N}]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
+    )
 
     if args.suite == "tok":
         arms = [
-            ("T0_ctrl_V8K",        dict(V=8192,  pat=M.ISO_HOMO_COPY_BPE_PAT, tc=0.10, strip_sys=True)),
-            ("T1_stripSys0_V8K",   dict(V=8192,  pat=M.ISO_HOMO_COPY_BPE_PAT, tc=0.10, strip_sys=False)),
-            ("T2_o200k_copy_V8K",  dict(V=8192,  pat=PAT_O200K_COPY,          tc=0.10, strip_sys=False)),
-            ("T3_o200k_kf_tc25",   dict(V=8192,  pat=PAT_O200K_KEYFRAME,      tc=0.25, strip_sys=False)),
-            ("T4_space_camel_V8K", dict(V=8192,  pat=PAT_SPACE_CAMEL,         tc=0.10, strip_sys=False)),
-            ("T5_space_us_V8K",    dict(V=8192,  pat=PAT_SPACE_US_CAMEL,      tc=0.10, strip_sys=False)),
-            ("T6_ctrl_V4K",        dict(V=4096,  pat=M.ISO_HOMO_COPY_BPE_PAT, tc=0.10, strip_sys=False)),
-            ("T7_ctrl_V16K",       dict(V=16384, pat=M.ISO_HOMO_COPY_BPE_PAT, tc=0.10, strip_sys=False)),
+            ("T0_ctrl_V8K",        dict(V=8192,  pat=M.ISO_HOMO_COPY_BPE_PAT,  tc=0.10, strip_sys=True)),
+            ("T1_o200k_copy_V8K",  dict(V=8192,  pat=PAT_O200K_COPY,           tc=0.10, strip_sys=True)),
+            ("T2_code_decoup_V8K", dict(V=8192,  pat=PAT_CODE_DECOUPLED_CAMEL, tc=0.10, strip_sys=True)),
+            ("T3_space_camel_V8K", dict(V=8192,  pat=PAT_SPACE_CAMEL,          tc=0.10, strip_sys=True)),
+            ("T4_space_us_V8K",    dict(V=8192,  pat=PAT_SPACE_US_CAMEL,       tc=0.10, strip_sys=True)),
+            ("T5_ctrl_V4K",        dict(V=4096,  pat=M.ISO_HOMO_COPY_BPE_PAT,  tc=0.10, strip_sys=True)),
+            ("T6_ctrl_V16K",       dict(V=16384, pat=M.ISO_HOMO_COPY_BPE_PAT,  tc=0.10, strip_sys=True)),
         ]
         base_bpb = None
         for name, cfg in arms:
@@ -593,8 +629,8 @@ def main():
     else:
         ctok = fit_custom_tokenizer(fit_texts, 8192, M.ISO_HOMO_COPY_BPE_PAT, 0.10, True)
         tagger = T_ref.ToolArgsTokenTagger(ctok)
-        fit_docs = encode_corpus(fit_texts, ctok, tagger, need_err=True)
-        val_docs = encode_corpus(val_texts, ctok, tagger, need_err=True)
+        fit_docs = encode_corpus(fit_texts, ctok, tagger, need_err=False)
+        val_docs = encode_corpus(val_texts, ctok, tagger, need_err=False)
         # Pre-generate CRN batches per seed & ctx_warmup
         cw_quarter = args.T // 4
         cw_half = args.T // 2
@@ -608,12 +644,10 @@ def main():
             ("L0_ctrl",            dict()),
             ("L1_target_pure_cool",dict(anneal_start=0.45, anneal_min=0.02, anneal_min_dead=0.00, anneal_min_src=0.05)),
             ("L2_low_dead_all",    dict(w_tool=0.04, w_think=0.10, w_copy_src=0.30, anneal_start=0.45, anneal_min=0.03, anneal_min_dead=0.01, anneal_min_src=0.05)),
-            ("L3_err_down50",      dict(w_args_err=0.50)),
-            ("L4_err_down10",      dict(w_args_err=0.10)),
-            ("L5_synth_boost",     dict(w_args_synth=1.80, w_args_copy=0.85)),
-            ("L6_ctx_warm_half",   dict(ctx_warmup=cw_half)),
-            ("L7_ctx_warm_eighth", dict(ctx_warmup=cw_eighth)),
-            ("L8_copy_src_high",   dict(w_copy_src=0.70, anneal_min_src=0.05)),
+            ("L3_synth_boost",     dict(w_args_synth=1.80, w_args_copy=0.85)),
+            ("L4_combo_L2_synth",  dict(w_tool=0.04, w_think=0.10, w_copy_src=0.30, w_args_synth=1.70, w_args_copy=0.88, anneal_start=0.45, anneal_min=0.02, anneal_min_dead=0.00, anneal_min_src=0.05)),
+            ("L5_ctx_warm_half",   dict(ctx_warmup=cw_half)),
+            ("L6_ctx_warm_eighth", dict(ctx_warmup=cw_eighth)),
         ]
         base_bpb = None
         for name, kw in arms:

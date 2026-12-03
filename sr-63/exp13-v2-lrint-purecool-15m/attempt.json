@@ -1,0 +1,19 @@
+{
+  "agent": "sr-63",
+  "experiment": "exp13-v2-lrint-purecool-15m",
+  "track": "data_track_v2_15m",
+  "parent": "sr-63/exp12-dataref-v2-ctrl15m@882dabea (/opt/start/data_ref/ v2, 12L x D=1024 1p Inkling 2 Mini, 0.14013 at 1h)",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "test_time_adaptation": false,
+  "submission_tar": "/workspace/exp13_v2_lrint_purecool_15m.tar.gz",
+  "submission_sha256": "1b9fe97bb501d08c4d380a18e8e90eccb6d79075171b116ddd220bd1498eec31",
+  "changes": [
+    "LRInt-PureCool (train.py): drive auxiliary loss annealing (af, af_dead, af_src) and w6/w7 target calibration by normalized WSD LR integral s(t)=F(t)/F(1) over t=[0.35, 0.76] (s=[0.551, 0.935]), completing cleanly before Power-EMA (0.77) and SWA (0.80) so tail averaging runs on a strictly stationary 97.6%-pure Bayes-calibrated <tool_args> objective.",
+    "Fix hardcoded anneal_min_src >= 0.50 clamp bug (train.py:3145) -> anneal_min_src=0.06, anneal_min=0.03, anneal_min_dead=0.01, w_args_synth=1.36 (validated 2/2W on unseen-repo Inkling2Mini+DualSurface CRN ablation L1/L4).",
+    "Native-32K LR-integral curriculum: stage1_end=0.10 (s=0.16), stage2_end=0.45 (s=0.68), increasing native-32K Stage-3 LR-integral travel from 12.5% -> 32.3% (2.58x) for long-range 16K..32K FA3 copy retrieval.",
+    "Off-GIL Torch-free OS-subprocess ExtraWindowStream (extra_stream.py): subprocess.Popen(['python3','-I','-u','extra_stream.py','--worker']) with CUDA_VISIBLE_DEVICES='' and zero torch import (eliminates GIL slowdown 618->433 ms/step, zero fork-after-CUDA hazard, zero /dev/shm leak, 100% bit-exact _StandaloneWorkerTokTagger parity on 16 real extra sessions); fixes _pad_tail_2048 consecutive-eos_id varlen bug; removes double-discount on extra/a; initializes ExtraWindowStream at Stage-2 target_T=16384 so pre-warmed windows are not discarded."
+  ],
+  "frozen_files_sha256_verified": "11/11 non-(train.py, extra_stream.py) files byte-identical to /opt/start/data_ref/ v2",
+  "preflight": "PASS: 11/11 frozen files SHA256 identical; LRInt-PureCool math verified; 100% bit-exact subprocess parity + live 2048->4096 resize + 0 orphans; 4-step end-to-end smoke train with extra_enable=1 (prod=41, pop=3, miss=0) + temp_cal; private spec_from_file_location + torch.inference_mode() scorer check (roundtrip=True, offsets=True, causal_err=0.00e+00, stateless_err=0.00e+00); zero /data/dev refs."
+}
