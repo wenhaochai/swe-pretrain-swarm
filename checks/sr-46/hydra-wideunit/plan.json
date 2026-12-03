@@ -1,0 +1,5 @@
+{
+  "treatment": "Against widefit, change only the dedicated ngram output projection group's constant AdamW LR from .002*.5/sqrt(160) to .002. Four hash tables stay trainable at .002. Group decay coefficient stays .01, hence this changes both adaptive step size and per-step decoupled shrinkage of the projection. All other parameter groups, clipping membership, head, initialized weights, sample schedules and causal scoring unchanged. Log projection norms descriptively; not attention mass or feature contribution.",
+  "primary": "Pooled whole-session argument bits per literal argument byte: unit-rate minus scaled-rate, lower favors unit-rate, both fixed seeds 46211/46212 at 256 updates. Keep all 32 archived complete train-corpus sessions, no tuning or substitutions.",
+  "secondary": "Whole-session other non-EOS BPT, same-session first-argument crop BPB/BPT; individual seeds and repository signs, descriptive paired-repository percentile intervals with 10000 common draws seeded 46246. Require matching exposure, exact initial scores and all whole-session shards/seals. Not a production schedule, time comparison, or official dev score."
+}
