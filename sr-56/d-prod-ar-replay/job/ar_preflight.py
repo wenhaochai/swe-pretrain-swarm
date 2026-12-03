@@ -5,6 +5,18 @@ import torch.distributed as dist
 
 
 def check(device, width, seed):
+    import inkling_direct3
+    import inkling_attnres_v2 as fused
+    # Reuse the seed so both backwards see identical inputs and cotangents.
+    _check(device, width, seed, 'tiled')
+    undo = inkling_direct3.install(fused)
+    try:
+        _check(device, width, seed, 'direct')
+    finally:
+        undo()
+
+
+def _check(device, width, seed, kind):
     from inkling_attnres import block_attn_res as stock
     import inkling_attnres_v2 as fused
     gen = torch.Generator(device=device).manual_seed(seed)
@@ -38,6 +50,6 @@ def check(device, width, seed):
         dist.all_reduce(metrics,op=dist.ReduceOp.MAX)
     ma, re, mg, rg = metrics.tolist()
     if not dist.is_initialized() or dist.get_rank()==0:
-        print(f'[ar-op] output: maxabs={ma:.8g} maxrelL2={re:.8g}; gradient: maxabs={mg:.8g} maxrelL2={rg:.8g}',flush=True)
+        print(f'[ar-op:{kind}] output: maxabs={ma:.8g} maxrelL2={re:.8g}; gradient: maxabs={mg:.8g} maxrelL2={rg:.8g}',flush=True)
     if not torch.isfinite(metrics).all().item() or re>0.004 or rg>0.005:
         raise RuntimeError('AttnRes op failed paired production equivalence check')

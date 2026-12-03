@@ -115,7 +115,7 @@ def install(ar):
     original = cls.backward
 
     def dispatch(ctx, *dys):
-        if ctx.nq == 3 and ctx.nb <= 4 and ctx.fuse_ln and ctx.saved_tensors[0].shape[1] <= 1024:
+        if ctx.nq == 3 and ctx.nb <= 4 and ctx.fuse_ln and dys[0].shape[1] <= 1024:
             return backward(ctx, *dys)
         return original(ctx, *dys)
     cls.backward = staticmethod(dispatch)
