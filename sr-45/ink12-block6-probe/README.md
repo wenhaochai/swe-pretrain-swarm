@@ -95,3 +95,12 @@ Both D128 seeds now favor block 6 in all four panel point estimates; only seed-7
 | 19 | −0.02254 [−0.04571, +0.00399] | −0.00949 [−0.03973, +0.01639] |
 
 All four estimates have the same sign, but three intervals include zero. This is exploratory on previously examined panels. Width includes its native LR scaling; the comparison does not isolate hidden size from LR, quantify across-seed uncertainty, or justify changing the staged D896 arm to D1024.
+
+**Final depth readout ablation, D128/96.** Zeroing only `final_input_query` in a separate in-memory model copy gives uniform final depth weights. The learned internal attention and MLP depth queries, normalization, and output head are untouched. All four native scores reproduced exactly on the disjoint panel (32 repositories, 13,584 argument bytes). No refit and no changes to any saved checkpoint.
+
+| Seed | Uniform minus native, block 3 | Uniform minus native, block 6 | Block 6 − 3, native | Block 6 − 3, uniform | Change in gap [paired 95%] |
+|---|---:|---:|---:|---:|---:|
+| 7 | +0.08628 | +0.03871 | −0.01602 | −0.06359 | −0.04757 [−0.06543, −0.03511] |
+| 19 | +0.04332 | +0.04379 | −0.03612 | −0.03565 | +0.00047 [−0.00632, +0.00748] |
+
+All four uniform-readout costs had positive paired intervals. Block 6 still had lower loss with uniform weighting at both seeds; its native advantage is not solely due to choosing final depth weights at inference. Block 3 offers five final states and block 6 offers three; their uniform mixtures are not identical treatments on identical states. This cannot say whether fitting with the query frozen would give the same result. Retain the learned final query in both official experiments.
