@@ -1,0 +1,48 @@
+{
+  "scope": "post hoc; folds overlap, not significance or causal attribution",
+  "by_seed": {
+    "101": {
+      "repos": 24,
+      "improved": 22,
+      "median_delta": -0.07749209875670104,
+      "arg_target_delta": -749,
+      "unique_sequence_delta": 47
+    },
+    "202": {
+      "repos": 24,
+      "improved": 19,
+      "median_delta": -0.06368397384677527,
+      "arg_target_delta": -167,
+      "unique_sequence_delta": 43
+    },
+    "303": {
+      "repos": 24,
+      "improved": 19,
+      "median_delta": -0.0919340159589268,
+      "arg_target_delta": 897,
+      "unique_sequence_delta": 40
+    },
+    "404": {
+      "repos": 24,
+      "improved": 20,
+      "median_delta": -0.052050065934702294,
+      "arg_target_delta": 385,
+      "unique_sequence_delta": 51
+    }
+  },
+  "distinct_repos": 66,
+  "full": {
+    "equal_repo": -0.0955678941365517,
+    "pooled_byte": -0.08193539981506884
+  },
+  "leave_one_repository_out_range": {
+    "equal_repo": [
+      -0.09879637741700066,
+      -0.09035257470173438
+    ],
+    "pooled_byte": [
+      -0.08663452900099412,
+      -0.0786386364684141
+    ]
+  }
+}
