@@ -120,8 +120,8 @@ def parse():
     ap.add_argument("--inkling_loop_start", type=int, default=6)
     ap.add_argument("--inkling_loop_end", type=int, default=12)
     ap.add_argument("--inkling_ve_layers", type=str, default="")
-    ap.add_argument("--inkling_lexmix_layers", type=str, default="")
-    ap.add_argument("--inkling_lexmix_gate_init", type=float, default=-3.0)
+    ap.add_argument("--inkling_lexmix_layers", type=str, default="0,1,2,3,14,15,16,17")
+    ap.add_argument("--inkling_lexmix_gate_init", type=float, default=-1.5)
     ap.add_argument("--inkling_subscale", type=int, default=1)
     ap.add_argument("--inkling_attn_subscale", type=float, default=2.0)
     ap.add_argument("--inkling_mlp_subscale", type=float, default=0.5)
@@ -2101,6 +2101,7 @@ class StageLoader:
         self.ep_step = min(n_ep_steps - 1, max(0, int(round(float(start_frac) * n_ep_steps))))
         self._init_ep = self._cur_ep
         self._init_ep_step = self.ep_step
+        self._prim_bins_consumed = 0
 
         self._pin = torch.cuda.is_available()
         self._slots = []
@@ -2146,10 +2147,14 @@ class StageLoader:
         self.n_ep_steps = max(1, len(self._perm) // self.B)
 
     def cursor_state(self, steps_consumed: int):
-        """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial cursor."""
+        """Computes exact `(cur_ep, ep_frac)` after primary draws consumed from initial cursor."""
         ep = self._init_ep
         pos = self._init_ep_step
-        rem = int(steps_consumed)
+        rem = (
+            int(steps_consumed)
+            if self.extra_mgr is None
+            else int(self._prim_bins_consumed // max(1, self.bl))
+        )
         while rem > 0:
             key = (self.T, ep)
             if key not in self.epoch_cache:
@@ -2193,7 +2198,7 @@ class StageLoader:
 
     def _run(self):
         ep = self._cur_ep
-        pos = self.ep_step
+        prim_idx = self.ep_step * self.bl
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
         cats_2d = np.empty((self.bl, T), dtype=np.uint8)
@@ -2210,12 +2215,8 @@ class StageLoader:
                 if slot_idx is None:
                     break
 
-                self._load_epoch(ep)
-                if pos >= self.n_ep_steps:
-                    ep += 1
-                    pos = 0
-                    self._load_epoch(ep)
-                base = pos * self.B + self.lo
+                # Advance primary epoch cursor ONLY on primary draws (`#fba50d8` zero-skip fix)
+                prim_used = 0
                 for j in range(self.bl):
                     ex_bin = (
                         self.extra_mgr.try_sample_bin(T, self.bos_id, self.eos_id)
@@ -2225,12 +2226,22 @@ class StageLoader:
                     if ex_bin is not None:
                         ids_1d, cats_1d, elig_1d = ex_bin
                     else:
-                        b_idx = int(self._perm[base + j])
+                        self._load_epoch(ep)
+                        n_rank_bins = self.n_ep_steps * self.bl
+                        if prim_idx >= n_rank_bins:
+                            ep += 1
+                            prim_idx = 0
+                            self._load_epoch(ep)
+                        p_step = prim_idx // self.bl
+                        p_j = prim_idx % self.bl
+                        b_idx = int(self._perm[p_step * self.B + self.lo + p_j])
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
                             orphan_damp=self.orphan_damp, orphan_prefix=self.orphan_prefix,
                             demote_empty_ctok=self.demote_empty_ctok,
                         )
+                        prim_idx += 1
+                        prim_used += 1
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
                     elig_2d[j] = elig_1d
@@ -2248,14 +2259,13 @@ class StageLoader:
                 sl["cat"].numpy()[:] = cat_tgt_flat
                 sl["val"].numpy()[:] = valid_flat
 
-                item = (slot_idx, cu_len, mx)
+                item = (slot_idx, cu_len, mx, prim_used)
                 while not self._stop_evt.is_set():
                     try:
                         self.q.put(item, timeout=0.2)
                         break
                     except queue.Full:
                         continue
-                pos += 1
         except BaseException as exc:
             self.q.put(exc)
 
@@ -2272,7 +2282,8 @@ class StageLoader:
         item = self.q.get()
         if isinstance(item, BaseException):
             raise item
-        slot_idx, cu_len, mx = item
+        slot_idx, cu_len, mx, prim_used = item
+        self._prim_bins_consumed += int(prim_used)
         sl = self._slots[slot_idx]
         if device.type == "cuda":
             out = (
@@ -4755,6 +4766,11 @@ def _run_main():
                         t_frac_next = elapsed_s / max(1.0, step_budget_s)
                     if t_frac_next >= cur_end_frac:
                         ep_next, frac_next = loader.cursor_state(stage_steps)
+                        if use_ddp:
+                            _ho_t = torch.tensor([float(ep_next), float(frac_next)], dtype=torch.float64, device=device)
+                            dist.broadcast(_ho_t, src=0)
+                            ep_next = int(round(float(_ho_t[0].item())))
+                            frac_next = float(_ho_t[1].item())
                         stg_dt = max(1e-6, elapsed_s - stage_start_s)
                         stage_log.append({
                             "stage": cur_stage_idx + 1,
