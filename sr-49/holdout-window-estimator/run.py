@@ -48,7 +48,7 @@ def main():
                 uniform_tail_rmse=float(np.sqrt(variance[0])/exact_bytes),byte_proportional_tail_rmse=float(np.sqrt(variance[1])/exact_bytes),
                 exhaustive_bytes=int(exact_bytes),early_bytes=int(early_bytes),sample_windows=windows,early_windows=baseline_windows,sessions=len(panel),sessions_with_multiple_later_choices=informative,max_tail_choices=int(max_choices),
                 scope='TRAIN unigram fit on 64 disjoint sessions; exact per-session independent tail selection variance, fixed full-panel tagged-token byte denominator. No GPU timings, neural losses, or dev data.')
-    print(json.dumps(result,indent=2),flush=True)
+    print(json.dumps({k:(v.item() if isinstance(v,np.generic) else v) for k,v in result.items()},indent=2),flush=True)
 
 
 if __name__=='__main__':main()
