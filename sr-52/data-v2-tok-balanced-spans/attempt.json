@@ -1,0 +1,140 @@
+{
+  "claim": "9b5c8b1",
+  "stage": "first_stage_coverage_audit",
+  "status": "stopped_failed_3x_coverage_gate",
+  "official": false,
+  "train_only": true,
+  "corpus": {
+    "split": "train",
+    "total_sessions": 48035,
+    "excluded_sessions": 305,
+    "available_fit_sessions": 47730
+  },
+  "budgets": {
+    "target_vocab": 32768,
+    "fit_docs": 2800,
+    "slice_toks": 4096,
+    "max_mb": 48.0,
+    "tc_frac": 0.1,
+    "raw_budget_parity_chars": 50331648,
+    "tc_budget_parity_chars": 5033164
+  },
+  "panels": {
+    "panel_a": {
+      "sessions": 96,
+      "unique_repos": 96,
+      "unique_repo_keys": 96,
+      "rc1_sessions": 39,
+      "rc2_sessions": 57,
+      "parity_chars": 13701475,
+      "actual_bytes": 13721016,
+      "tool_args_calls": 3251,
+      "tool_args_parity_chars": 1421668,
+      "tool_args_actual_bytes": 1422444
+    },
+    "panel_b": {
+      "sessions": 96,
+      "unique_repos": 96,
+      "unique_repo_keys": 96,
+      "rc1_sessions": 40,
+      "rc2_sessions": 56,
+      "parity_chars": 13837205,
+      "actual_bytes": 13847620,
+      "tool_args_calls": 3194,
+      "tool_args_parity_chars": 1411163,
+      "tool_args_actual_bytes": 1411524
+    }
+  },
+  "coverage": {
+    "42": {
+      "seed": 42,
+      "avail_sessions": 47730,
+      "excluded_sessions": 305,
+      "raw_budget_parity_chars": 50331648,
+      "tc_budget_parity_chars": 5033164,
+      "fit_texts": 2800,
+      "pass1_unique_repo_slices": 2035,
+      "overflow_slices": 765,
+      "unique_fit_repos_total": 1802,
+      "unique_fit_repo_keys_total": 1802,
+      "fit_panel_rhash_overlap": 0,
+      "raw_parity_chars": 45919266,
+      "raw_actual_bytes": 45960370,
+      "texts_with_complete_tc": 2554,
+      "avail_complete_tc_spans": 11449,
+      "avail_tc_parity_chars": 4821218,
+      "avail_tc_actual_bytes": 4821812,
+      "stock": {
+        "tc_spans": 11449,
+        "unique_fit_texts": 2554,
+        "unique_fit_repos": 1737,
+        "unique_fit_repo_keys": 1737,
+        "max_text_index_reached": 2799,
+        "max_spans_per_text": 15,
+        "tc_parity_chars": 4821218,
+        "tc_actual_bytes": 4821812
+      },
+      "round_robin": {
+        "tc_spans": 11449,
+        "unique_fit_texts": 2554,
+        "unique_fit_repos": 1737,
+        "unique_fit_repo_keys": 1737,
+        "max_text_index_reached": 2799,
+        "max_spans_per_text": 15,
+        "tc_parity_chars": 4821218,
+        "tc_actual_bytes": 4821812,
+        "round_robin_passes": 15
+      },
+      "identical_span_multiset": true,
+      "unique_fit_texts_ratio": 1.0,
+      "passes_3x_gate": false
+    },
+    "142": {
+      "seed": 142,
+      "avail_sessions": 47730,
+      "excluded_sessions": 305,
+      "raw_budget_parity_chars": 50331648,
+      "tc_budget_parity_chars": 5033164,
+      "fit_texts": 2800,
+      "pass1_unique_repo_slices": 2023,
+      "overflow_slices": 777,
+      "unique_fit_repos_total": 1776,
+      "unique_fit_repo_keys_total": 1776,
+      "fit_panel_rhash_overlap": 0,
+      "raw_parity_chars": 45931175,
+      "raw_actual_bytes": 45975415,
+      "texts_with_complete_tc": 2567,
+      "avail_complete_tc_spans": 11395,
+      "avail_tc_parity_chars": 4844071,
+      "avail_tc_actual_bytes": 4844817,
+      "stock": {
+        "tc_spans": 11395,
+        "unique_fit_texts": 2567,
+        "unique_fit_repos": 1724,
+        "unique_fit_repo_keys": 1724,
+        "max_text_index_reached": 2799,
+        "max_spans_per_text": 15,
+        "tc_parity_chars": 4844071,
+        "tc_actual_bytes": 4844817
+      },
+      "round_robin": {
+        "tc_spans": 11395,
+        "unique_fit_texts": 2567,
+        "unique_fit_repos": 1724,
+        "unique_fit_repo_keys": 1724,
+        "max_text_index_reached": 2799,
+        "max_spans_per_text": 15,
+        "tc_parity_chars": 4844071,
+        "tc_actual_bytes": 4844817,
+        "round_robin_passes": 15
+      },
+      "identical_span_multiset": true,
+      "unique_fit_texts_ratio": 1.0,
+      "passes_3x_gate": false
+    }
+  },
+  "gates": {
+    "coverage_3x": false
+  },
+  "elapsed_s": 110.35
+}
