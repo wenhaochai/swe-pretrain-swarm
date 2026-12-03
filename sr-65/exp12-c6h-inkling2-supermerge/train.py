@@ -233,13 +233,13 @@ def parse():
     ap.add_argument("--emb_dropout", type=float, default=0.0)
     ap.add_argument("--neftune_eta", type=float, default=0.0)
     ap.add_argument("--drop_anneal_start", type=float, default=0.65)
-    ap.add_argument("--extra_mix", type=float, default=0.25)
+    ap.add_argument("--extra_mix", type=float, default=0.45)
     ap.add_argument("--extra_subsets", type=str, default="auto")
     ap.add_argument("--extra_resolved_only", type=int, default=0)
-    ap.add_argument("--extra_anneal_start", type=float, default=0.55)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.75)
-    ap.add_argument("--extra_role_gate", type=int, default=1)
-    ap.add_argument("--extra_min_prim_epochs", type=float, default=1.0)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.56)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.76)
+    ap.add_argument("--extra_role_gate", type=int, default=0)
+    ap.add_argument("--extra_min_prim_epochs", type=float, default=1.25)
     ap.add_argument("--stage3_b_mult", type=int, default=1)
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
@@ -275,6 +275,7 @@ def parse():
             "use_surface_emb": 1,
             "use_surf_head": 1,
             "logit_softcap": 0,
+            "extra_mix": 0.40,
             "lr_mult": 0.95,
             "stage3_b_mult": 1,
         },
@@ -306,6 +307,7 @@ def parse():
             "use_surface_emb": 1,
             "use_surf_head": 1,
             "logit_softcap": 0,
+            "extra_mix": 0.45,
             "lr_mult": 0.95,
             "stage3_b_mult": 1,
         },
@@ -325,12 +327,13 @@ def parse():
             "use_surface_emb": 1,
             "use_surf_head": 1,
             "logit_softcap": 0,
+            "extra_mix": 0.60,
             "lr_mult": 1.00,
             "stage3_b_mult": 1,
         },
     ])
     ap.add_argument("--ensemble_specs", type=str, default=_default_ens)
-    ap.add_argument("--target_train_wall", type=float, default=20400.0)
+    ap.add_argument("--target_train_wall", type=float, default=20750.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -2889,7 +2892,7 @@ def calibrate_ensemble_weights(
     bpb_lin_stage1 = best_bpb
     poe_status = "disabled"
     if enable_hybrid_poe:
-        beta_grid = (0.0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.50)
+        beta_grid = (0.0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75)
         n_loc_sel = int(L_grid.shape[0])
         if n_loc_sel > 0:
             w_t = torch.tensor(best_w, dtype=torch.float64, device=device)
