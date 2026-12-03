@@ -5,7 +5,7 @@ import statistics
 import sys
 
 
-def report(rows, tokens_per_step):
+def report(rows, tokens_per_step, cutoff_step=145):
     slots = {}
     saved_counts = set()
     for r in rows:
@@ -29,13 +29,12 @@ def report(rows, tokens_per_step):
         for out, arm in zip(observations, arms):
             out.extend(arm)
     result = dict(saved_layers=next(iter(saved_counts), None), pairs=pairs)
-    # At step 132 the 160-update pilot disables the MTP heads and conjugate
-    # target path. Only slot 15 crosses this boundary. A complete first pair
-    # of cycles is a pre-cutoff sensitivity check, not a replacement primary.
-    if all(k in slots for k in range(8)):
-        result['pre_cutoff_speed_ratio'] = pairs[0]
-    if 15 in slots:
-        result['contains_aux_cutoff_block'] = True
+    clean = [k for k in (0, 8) if all(k+j in slots for j in range(8)) and 16+8*(k+7) < cutoff_step]
+    clean_pairs = [statistics.geometric_mean(slots[k+j] for j in (0,3,5,6)) /
+                   statistics.geometric_mean(slots[k+j] for j in (1,2,4,7)) for k in clean]
+    if clean_pairs:
+        result['pre_cutoff_speed_ratio'] = statistics.geometric_mean(clean_pairs)
+    result['contains_aux_cutoff_block'] = any(9+8*k <= cutoff_step <= 16+8*k for k in slots)
     if pairs:
         ms = [statistics.geometric_mean(v) for v in observations]
         result.update(split_ms=ms[0], candidate_ms=ms[1], speed_ratio=statistics.geometric_mean(pairs),

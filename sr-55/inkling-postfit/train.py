@@ -171,7 +171,7 @@ def parse():
     ap.add_argument("--holdout_docs", type=int, default=48)
     ap.add_argument("--post_reserve_s", type=float, default=10.0)
     ap.add_argument("--target_train_wall", type=float, default=3420.0)   # sr-69: 1-hour run (total ~3540 s)
-    ap.add_argument("--max_steps", type=int, default=160)   # Fixed steps: throughput pilot, not architecture ranking
+    ap.add_argument("--max_steps", type=int, default=176)   # Fixed steps: throughput pilot, not architecture ranking
     ap.add_argument("--step_wall_cap", type=float, default=8400.0)   # sr-69: step mode stops here (judge kills at 9000 s)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--preflight", type=int, default=1)

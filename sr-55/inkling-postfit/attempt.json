@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "efc9a60fea71e188f6a6f7d25d4058f4eafc6d7b7471e06b516d0784fd14377d",
+  "submission_sha256": "97ec6d1e5657ef8cd8b080ae11229cb0d7a4204b3909ef19168073158d6228d2",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "budget_seconds": 1800,
@@ -71,5 +71,8 @@
       "max_gradient_delta": 0.0,
       "max_weight_delta": 0.0
     }
-  ]
+  ],
+  "superseded_unlaunched_sha256": "efc9a60fea71e188f6a6f7d25d4058f4eafc6d7b7471e06b516d0784fd14377d",
+  "timing_schedule": "176 updates, all 16 measured blocks finish at or before update 136; auxiliary cutoff is 145.",
+  "status": "staged, not launched"
 }

@@ -1,4 +1,4 @@
-"""Verify the 160-update pilot's scheduled work transition and timing exposure."""
+"""Verify the revised pilot's scheduled work transition and timing exposure."""
 import ast
 import json
 import math
@@ -19,18 +19,21 @@ def arg(name):
              for kw in node.keywords if kw.arg == 'default']
     return ast.literal_eval(val)
 
-steps = arg('max_steps'); end = arg('stage2_end')
-on = lambda step: ns['step_clock_frac']((step-.5)/steps) < end
-cut = next(s for s in range(1,steps+1) if not on(s))
-assert cut == 132 and arg('mtp2_weight') > 0 and arg('mtp3_weight') > 0
-rows = []
-for k in range(16):
-    b = k % 8 in (1,2,4,7)
-    measured = range(10+8*k,17+8*k)
-    # No policy effect. Synthetic 20% step-time drop at the real cutoff.
-    ms = statistics.median([100 if on(s) else 80 for s in measured])
-    rows.append(dict(stage=1,slot=k,saved_layers=6 if b else 0,ms=ms))
-r = report(rows,32768*16)
-assert r['pre_cutoff_speed_ratio'] == 1 and math.isclose(r['speed_ratio'],1.25**(1/8))
-assert 'pre_cutoff_speed_ratio' not in report(rows[8:],32768*16)
-print(json.dumps(dict(first_aux_off_step=cut, mixed_slot=15, synthetic_only=r),indent=2))
+end = arg('stage2_end')
+assert arg('mtp2_weight') > 0 and arg('mtp3_weight') > 0
+for steps in (160, arg('max_steps')):
+    on = lambda step: ns['step_clock_frac']((step-.5)/steps) < end
+    cut = next(s for s in range(1,steps+1) if not on(s))
+    rows = []
+    for k in range(16):
+        b = k % 8 in (1,2,4,7)
+        ms = statistics.median(100 if on(s) else 80 for s in range(10+8*k,17+8*k))
+        rows.append(dict(stage=1,slot=k,saved_layers=6 if b else 0,ms=ms))
+    r = report(rows,32768*16,cut)
+    assert r['pre_cutoff_speed_ratio'] == 1
+    if steps == 160:
+        assert cut == 132 and r['contains_aux_cutoff_block'] and math.isclose(r['speed_ratio'],1.25**(1/8))
+    else:
+        assert steps == 176 and cut == 145 and not r['contains_aux_cutoff_block'] and r['speed_ratio'] == 1
+        assert report(rows,32768*16) == r
+    print(json.dumps(dict(updates=steps,first_aux_off_step=cut,synthetic_pooled_ratio=r['speed_ratio'])))
