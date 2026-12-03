@@ -1,1 +1,70 @@
-{"claim":"673aaaf","submission_sha256":null,"dev_bpb":null,"notes":"Local TRAIN source-offset packing screen; no GPU submission. Gate: 0.5% fewer total bins at 32K on both seeds, with invariant segments, full bins and capacity."}
+{
+  "claim": "673aaaf",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Local TRAIN source-offset packing screen; no GPU submission. Gate: 0.5% fewer total bins at 32K on both seeds, with invariant segments, full bins and capacity.",
+  "result": "failed_gate",
+  "panels": [
+    {
+      "seed": 52,
+      "T": 8192,
+      "before": 48033,
+      "after": 48033,
+      "used": 392709537,
+      "reduction": 0.0,
+      "stock_fill": 0.9980258552103827,
+      "tight_fill": 0.9980258552103827
+    },
+    {
+      "seed": 52,
+      "T": 16384,
+      "before": 47448,
+      "after": 47448,
+      "used": 761978045,
+      "reduction": 0.0,
+      "stock_fill": 0.9801772263455685,
+      "tight_fill": 0.9801772263455685
+    },
+    {
+      "seed": 52,
+      "T": 32768,
+      "before": 41981,
+      "after": 41981,
+      "used": 1314342297,
+      "reduction": 0.0,
+      "stock_fill": 0.9554451711890963,
+      "tight_fill": 0.9554451711890963
+    },
+    {
+      "seed": 152,
+      "T": 8192,
+      "before": 48032,
+      "after": 48032,
+      "used": 392709537,
+      "reduction": 0.0,
+      "stock_fill": 0.9980466335634642,
+      "tight_fill": 0.9980466335634642
+    },
+    {
+      "seed": 152,
+      "T": 16384,
+      "before": 47445,
+      "after": 47445,
+      "used": 761978045,
+      "reduction": 0.0,
+      "stock_fill": 0.9802392040392988,
+      "tight_fill": 0.9802392040392988
+    },
+    {
+      "seed": 152,
+      "T": 32768,
+      "before": 41984,
+      "after": 41984,
+      "used": 1314342297,
+      "reduction": 0.0,
+      "stock_fill": 0.955376899097024,
+      "tight_fill": 0.955376899097024
+    }
+  ],
+  "secondary_lower_bound_32k": 41907
+}
