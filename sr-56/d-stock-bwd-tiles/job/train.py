@@ -2202,99 +2202,12 @@ def _run_main():
 
         # 0. Peak-shape GPU preflight + Inductor/Triton kernel pre-compilation BEFORE CPU BPE/retok setup
         if device.type == "cuda" and args.preflight and not smoke_mode:
-            try:
-                # sr-69: with one pass, first try no activation checkpointing at all (exact; keep only if it fits)
-                try_no_ckpt = int(args.loop_passes) == 1 and int(args.checkpoint_loop) > 0 and int(args.try_no_ckpt) > 0
-                if try_no_ckpt:
-                    args.checkpoint_loop = 0
-                while True:
-                    pf_oom = pf_fatal = 0
-                    pf_peak = 0.0
-                    try:
-                        pf_peak, _ = run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
-                    except torch.cuda.OutOfMemoryError:
-                        traceback.print_exc()
-                        pf_oom = 1
-                    except Exception:
-                        if not args.paired_replay:
-                            raise
-                        traceback.print_exc()
-                        pf_fatal = 1
-                    if use_ddp:
-                        oom_t = torch.tensor([float(pf_oom), float(pf_peak), float(pf_fatal)], device=device, dtype=torch.float32)
-                        dist.all_reduce(oom_t, op=dist.ReduceOp.MAX)
-                        pf_oom = int(oom_t[0].item() > 0.5)
-                        pf_peak = float(oom_t[1].item())
-                        pf_fatal = int(oom_t[2].item() > 0.5)
-                    if pf_fatal:
-                        raise RuntimeError("paired S2 preflight failed on at least one rank; see rank traceback")
-                    if args.paired_replay and try_no_ckpt and (pf_oom or pf_peak > 62.0):
-                        # Every replay includes stock/no-ckpt: falling back here would
-                        # only retry the rejected shape later with optimizer state live.
-                        raise RuntimeError(f"paired replay requires no-ckpt S2 headroom; all-rank max {pf_peak:.2f} GiB, oom={pf_oom}")
-                    if try_no_ckpt and (pf_oom or pf_peak > 62.0):   # sr-69: 18 GiB margin for optimizer/MTP/SWA state
-                        try_no_ckpt = False
-                        args.checkpoint_loop = 1
-                        torch.cuda.empty_cache()
-                        if rank == 0:
-                            print(f"[warn] no-ckpt does not fit (oom={pf_oom}, peak_alloc={pf_peak:.2f}GiB); checkpoint_loop -> 1", flush=True)
-                        continue
-                    break
-                if rank == 0:
-                    print(f"[setup] checkpoint_loop={int(args.checkpoint_loop)} split={int(args.split_checkpoint_loop)}", flush=True)
-                if (pf_oom or pf_peak > 68.0) and int(args.split_checkpoint_loop) > 0:
-                    torch.cuda.empty_cache()
-                    args.split_checkpoint_loop = 0
-                    if rank == 0:
-                        print(
-                            f"[warn] split_checkpoint_loop fallback -> 0 (oom={pf_oom}, peak_alloc={pf_peak:.2f}GiB); "
-                            f"preserving exact stages={stages}",
-                            flush=True,
-                        )
-                    pf_oom = 0
-                    try:
-                        run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
-                    except torch.cuda.OutOfMemoryError:
-                        if len(stages) != 3:
-                            raise
-                        traceback.print_exc()
-                        pf_oom = 1
-                    if use_ddp:
-                        oom_t = torch.tensor([pf_oom], device=device, dtype=torch.int32)
-                        dist.all_reduce(oom_t, op=dist.ReduceOp.MAX)
-                        pf_oom = int(oom_t.item())
-                elif pf_oom and len(stages) != 3:
-                    raise RuntimeError("GPU preflight OOM on single-stage schedule")
-                if pf_oom:   # retried outside the except block, so the failed attempt's tensors are freed first
-                    torch.cuda.empty_cache()
-                    stages = [stages[0], stages[1], (T2, B2, 2.0)]
-                    max_local_toks = max((B_s // world) * T_s for (T_s, B_s, _) in stages)
-                    if rank == 0:
-                        print(f"[warn] S3 OOM at 2x batch; stages -> {stages}", flush=True)
-                    run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
-                    if use_ddp:
-                        dist.barrier()
-            except Exception as pf_exc:
-                if args.paired_replay:
-                    # A fallback would no longer benchmark the requested implementation.
-                    raise
-                args.checkpoint_loop = 1   # sr-69: memory never verified on this path -> keep checkpointing
-                if args.compile and "Compiler" in repr(pf_exc):
-                    if rank == 0:
-                        print(f"[warn] Inductor C++ compiler unavailable ({pf_exc}); falling back to eager+Triton", flush=True)
-                    M._SLIDE_PRE = M._sliding_attn_pre
-                    M._FULL_PRE = M._full_attn_pre
-                    M._ATTN_POST = M._attn_out_and_sconv
-                    M._MLP_POST = M._mlp_and_sconv
-                    M._MSG_GATE = M._msg_gate_fn
-                    OZ._muon_shard_c_row = OZ._muon_shard_step_row
-                    OZ._muon_shard_c_col = OZ._muon_shard_step_col
-                    OZ._adamh_sh1_c = OZ._adamh_sharded_part1
-                    OZ._adamh_sh2_c = OZ._adamh_sharded_part2
-                    args.compile = 0
-                    run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
-                else:
-                    raise
+            from tile_preflight import select_policy
+            # Use one policy for the entire S2 replay and the fresh fit.
+            def peak_probe():
+                with torch.random.fork_rng(devices=[device]):
+                    return run_peak_gpu_preflight(args, max_local_toks, T_final, device, rank, world, use_ddp)
+            select_policy(args, device, peak_probe)
 
         if device.type == "cuda" and args.paired_replay:
             from tile_preflight import check
