@@ -207,15 +207,18 @@ def parse():
     ap.add_argument("--mlp_out_scale_init", type=float, default=0.5)
     ap.add_argument("--head_marginal_mass", type=float, default=8.0)
     ap.add_argument("--stage3_grad_accum", type=int, default=2)
+    ap.add_argument("--stage3_double_batch", type=int, default=0)
     ap.add_argument("--emb_wd", type=float, default=0.01)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--z_loss", type=float, default=2e-4)
     ap.add_argument("--use_extra", type=int, default=1)
     ap.add_argument("--extra_mode", type=str, default="nine_sub_anneal")
-    ap.add_argument("--extra_s1", type=str, default="0.38,0.20,0.20,0.22")
+    ap.add_argument("--extra_s1", type=str, default="0.50,0.16,0.16,0.18")
     ap.add_argument("--extra_s2", type=str, default="1.00,0.00,0.00,0.00")
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
     ap.add_argument("--extra_anneal_end", type=float, default=0.76)
+    ap.add_argument("--extra_min_primary_epochs", type=float, default=0.85)
+    ap.add_argument("--extra_ramp_epochs", type=float, default=0.15)
     ap.add_argument("--extra_max_docs_per_shard", type=int, default=0)
     ap.add_argument("--extra_max_toks_per_shard", type=int, default=260000000)
     ap.add_argument("--use_system_bodies", type=int, default=1)
@@ -3542,6 +3545,7 @@ def _run_main():
                 "use_boundary_msar": int(args.use_boundary_msar),
                 "indep_head": int(args.indep_head),
                 "sublayer_scale": int(args.sublayer_scale),
+                "stage3_double_batch": int(args.stage3_double_batch),
                 "lr_mult": float(args.lr_mult),
                 "emb_wd": float(args.emb_wd),
                 "budget_frac": 1.00,
@@ -3609,7 +3613,8 @@ def _run_main():
             max_local_toks = max((B_s // max(1, world)) * T_s for (T_s, B_s, _, _) in stages)
             resampler_box[0] = GoldenEpochResampler(p_inc, repo_ids, train_excl_set, seed=m_seed + 777)
             if extra_pool is not None:
-                extra_pool.set_frac(0.0)
+                init_ex_sc = 0.0 if float(args.extra_min_primary_epochs) > 0.0 else 1.0
+                extra_pool.set_frac(0.0, extra_scale=init_ex_sc)
                 extra_pool.poll_ready()
 
             win_sched = [int(x.strip()) for x in m_win_sched_str.split(",") if x.strip()] if m_win_sched_str else None
@@ -4288,6 +4293,7 @@ def _run_main():
             stage_steps = 0
             stage_start_s = 0.0
             total_tokens = 0
+            primary_tokens = 0.0
             stage_log = []
             milestone_log = []
             ctrl_t = torch.zeros(1, dtype=torch.float32, device=device)
@@ -4308,7 +4314,8 @@ def _run_main():
             while True:
                 step += 1
                 stage_steps += 1
-                total_tokens += cur_B * cur_T * cur_ga
+                step_toks = cur_B * cur_T * cur_ga
+                total_tokens += step_toks
                 if step == 1:
                     batch_cur = first_batches
                     first_batches = None
@@ -4324,9 +4331,18 @@ def _run_main():
                     est_tot = last_sync_tot + (step - 1 - last_sync_step) * avg_dt
                     t_frac_sched = min(1.0, est_tot / max(1.0, step_budget_s))
 
+                primary_epochs = primary_tokens / max(1.0, float(retok_stats["total_toks"]))
+                min_pe = float(args.extra_min_primary_epochs)
+                if min_pe > 0.0:
+                    ramp_pe = max(1e-6, float(args.extra_ramp_epochs))
+                    extra_gate = max(0.0, min(1.0, (primary_epochs - min_pe) / ramp_pe))
+                else:
+                    extra_gate = 1.0
                 if extra_pool is not None and (step == 1 or step % 16 == 0):
-                    extra_pool.set_frac(t_frac_sched)
+                    extra_pool.set_frac(t_frac_sched, extra_scale=extra_gate)
                     extra_pool.poll_ready()
+                ep_pt_cur = extra_pool.mix_probs()[0] if extra_pool is not None else 1.0
+                primary_tokens += float(step_toks) * float(ep_pt_cur)
 
                 lr_cur, af_cur, mom_cd_cur = clock_wsd_schedule(
                     step=step,
@@ -4500,6 +4516,7 @@ def _run_main():
                         f"t={tot_r0:6.1f}s step_s={stg_step_s:.4f}s tok/s={stg_tok_s/1e6:.2f}M "
                         f"loss={float(loss.item()):.4f} args_nll={args_nll:.4f} "
                         f"lr={lr_cur:.5f} bm={cur_batch_mult:.1f} af={af_cur:.2f} mcd={mom_cd_cur:.2f} "
+                        f"pe={primary_epochs:.2f} ex={1.0 - ep_pt_cur:.2f} "
                         f"gn=({float(st['gnorm_muon']):.2f},{float(st['gnorm_head']):.2f})",
                         flush=True,
                     )

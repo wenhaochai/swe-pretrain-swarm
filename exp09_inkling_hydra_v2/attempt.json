@@ -6,7 +6,7 @@
   "budget_seconds": 3600,
   "test_time_adaptation": false,
   "submission_archive": "/workspace/exp09_inkling_hydra_v2.tar.gz",
-  "submission_sha256": "9a38a6e50b4702606986dcd535a865a8434dc228b58804389efc989f96529b51",
+  "submission_sha256": "e949cee5fddeef9b637cebe54a965090e57af818afb378305f567854b5579c09",
   "architecture": {
     "family": "inkling_2_mini",
     "loop_num_passes": 1,
@@ -39,25 +39,49 @@
     "pema_start": 0.78,
     "reorig_pema": true,
     "extra_tail_only_strip": true,
-    "score_cuda_bf16_precast": "strict_bf16_linears_plus_hydra_hash_proj_excl_rel_proj_lm_head"
+    "score_cuda_bf16_precast": "strict_bf16_linears_plus_hydra_hash_proj_excl_rel_proj_lm_head",
+    "extra_min_primary_epochs": 0.85,
+    "extra_ramp_epochs": 0.15,
+    "stage3_double_batch": 0,
+    "sys_path_this_dir_guard": true
   },
   "ablation_oos_2seed": {
-    "A0_base_exp09": {"s101": 2.79228, "s202": 3.14235, "mean": 2.96732},
-    "A1_hydra_fixed": {"s101": 2.55221, "s202": 3.12153, "mean": 2.83687, "delta_vs_A0": -0.13045},
-    "A2_hydra_msar12": {"s101": 2.39024, "s202": 2.99394, "mean": 2.69209, "delta_vs_A0": -0.27523},
-    "A3_hydra_msar12_noQ": {"s101": 2.38790, "s202": 2.99161, "mean": 2.68976, "delta_vs_A0": -0.27756}
+    "A0_base_exp09": {
+      "s101": 2.79228,
+      "s202": 3.14235,
+      "mean": 2.96732
+    },
+    "A1_hydra_fixed": {
+      "s101": 2.55221,
+      "s202": 3.12153,
+      "mean": 2.83687,
+      "delta_vs_A0": -0.13045
+    },
+    "A2_hydra_msar12": {
+      "s101": 2.39024,
+      "s202": 2.99394,
+      "mean": 2.69209,
+      "delta_vs_A0": -0.27523
+    },
+    "A3_hydra_msar12_noQ": {
+      "s101": 2.3879,
+      "s202": 2.99161,
+      "mean": 2.68976,
+      "delta_vs_A0": -0.27756
+    }
   },
   "preflight": {
     "forbidden_strings": 0,
     "sys_modules_hits": 0,
     "spec_from_file_location": "PASS",
     "check_submission": "PASS (None)",
-    "ddp_8rank_teardown_smoke": "PASS (46.0s; all 8 ranks exited 0 through destroy_process_group before retok cleanup)",
+    "ddp_8rank_teardown_smoke": "PASS (31.4s; 8-rank Gloo pe=0.00 ex=0.00 + clean destroy_process_group)",
     "roundtrip_check": true,
     "offsets_check": true,
     "causal_check": true,
     "causal_max_diff": 0.0,
     "stateless_check": true,
-    "stateless_max_diff": 0.0
+    "stateless_max_diff": 0.0,
+    "nanotb_score_stateless": "PASS (causal_max_diff=0.0, stateless_max_diff=0.0, roundtrip=true, offsets=true)"
   }
 }
