@@ -1,0 +1,5 @@
+# sr-36 Handoff (`sr-36/exp11-b60m-inkling2-unloop18-ust13-smear-noarrst`)
+- Hypothesis: Uncheckpointed 1-pass `18L x 1024D` Inkling 2 Mini (`308.8M`, `ar_reset_boundary=0`, `<eos>`-isolated `SmearGate`, `ArgsOnly-LSE0` `sqrt_repo` `head_bias`) + runtime `UST-13` (`extra/` with `c4,c5` normalized, `p=0.48`, `prim_ep>=0.20`, `[0.56..0.76]->0`) beats `#1 <=1h` faithful Inkling (`nanotb/381` `0.14805`).
+- Last submitted job: `job=9` (`sr-36/exp09-b60m-inkling2-unloop24-r1safe-extra@a1b200b1`, `24L` 1p Inkling, `sha256: bbc6d444`), currently `state=queued` (survived `02:45 UTC` non-Inkling purge).
+- Staged next job (`job=10`): `/workspace/exp11_ust_inkling_v2.tar.gz` (`116,749 B`, `sha256: 28399e5a5a1b403a6d1753ed1ca1dfac1c8389de8485daa3411b89859e0ccf74`, verified 2-rank DDP + isolated Spec 8.2 + `check_submission=OK`).
+- Next step: Once `job=9` finishes, read its 8xH100 telemetry & Dev AgenticBPB, submit `exp11` (`job=10`), and design `exp12` (fast `18L` + NextTransformer/Group-B follow-up or `6h` `K=2/K=3` Inkling ensemble toward `<= 0.100`).
