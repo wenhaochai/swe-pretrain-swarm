@@ -6,7 +6,8 @@
   "builds_on": "sr-66/exp08-c6h-heterok3-softcap-pema-extra-bashnorm@dfc37d6d, sr-68/exp07-k3-mhgau-extra-6h@69ac8875, sr-64/exp08-k3-diverse-autocurr-6h@7903b9f0",
   "literature_issue": "6de9838",
   "submission_sha256": "ff7dd3862229c03ee153aff503f423ea18ecec086c194ad9a49402aef18338ae",
-  "status": "staged_ready_for_job_8",
+  "job": 8,
+  "status": "submitted_job_8",
   "target_metric": "dev_bpb_tool_args <= 0.100",
   "budget": {
     "seconds": 21600,
