@@ -191,14 +191,16 @@ def parse():
     ap.add_argument("--checkpoint_loop", type=int, default=1)
     ap.add_argument("--split_ckpt", type=int, default=1)
     ap.add_argument("--use_x0_ve", type=int, default=1)
-    ap.add_argument("--use_x0_mlp_anchor", type=int, default=1)
+    ap.add_argument("--use_x0_mlp_anchor", type=int, default=0)
     ap.add_argument("--use_smear", type=int, default=1)
-    ap.add_argument("--use_q_sconv", type=int, default=1)
+    ap.add_argument("--use_q_sconv", type=int, default=0)
     ap.add_argument("--use_canon_d", type=int, default=1)
-    ap.add_argument("--hydra_hash_mode", type=str, default="none")
+    ap.add_argument("--hydra_hash_mode", type=str, default="source")
+    ap.add_argument("--hydra_fixed", type=int, default=1)
     ap.add_argument("--hydra_rows", type=int, default=65536)
     ap.add_argument("--hydra_dim", type=int, default=160)
     ap.add_argument("--hydra_prime_offset", type=int, default=0)
+    ap.add_argument("--use_boundary_msar", type=int, default=1)
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--sublayer_scale", type=int, default=1)
     ap.add_argument("--attn_out_scale_init", type=float, default=2.0)
@@ -229,7 +231,7 @@ def parse():
     ap.add_argument("--pema_every", type=int, default=4)
     ap.add_argument("--val_docs", type=int, default=32)
     ap.add_argument("--seen_eval_docs", type=int, default=16)
-    ap.add_argument("--eval_milestones", type=str, default="1800,3349")
+    ap.add_argument("--eval_milestones", type=str, default="")
     ap.add_argument("--target_train_wall", type=float, default=3450.0)
     ap.add_argument("--single_member", type=int, default=1)
     ap.add_argument("--members_json", type=str, default="")
@@ -263,14 +265,16 @@ DEFAULT_K2_MEMBERS = [
         "checkpoint_loop": 1,
         "split_ckpt": 1,
         "use_x0_ve": 1,
-        "use_x0_mlp_anchor": 1,
+        "use_x0_mlp_anchor": 0,
         "use_smear": 1,
-        "use_q_sconv": 1,
+        "use_q_sconv": 0,
         "use_canon_d": 1,
-        "hydra_hash_mode": "none",
+        "hydra_hash_mode": "source",
+        "hydra_fixed": 1,
         "hydra_rows": 65536,
         "hydra_dim": 160,
         "hydra_prime_offset": 0,
+        "use_boundary_msar": 1,
         "indep_head": 1,
         "sublayer_scale": 1,
         "emb_wd": 0.01,
@@ -301,7 +305,7 @@ DEFAULT_K2_MEMBERS = [
         "use_x0_ve": 1,
         "use_x0_mlp_anchor": 1,
         "use_smear": 1,
-        "use_q_sconv": 1,
+        "use_q_sconv": 0,
         "use_canon_d": 1,
         "hydra_hash_mode": "none",
         "hydra_rows": 65536,
@@ -3531,9 +3535,11 @@ def _run_main():
                 "use_q_sconv": int(args.use_q_sconv),
                 "use_canon_d": int(args.use_canon_d),
                 "hydra_hash_mode": str(args.hydra_hash_mode),
+                "hydra_fixed": int(args.hydra_fixed),
                 "hydra_rows": int(args.hydra_rows),
                 "hydra_dim": int(args.hydra_dim),
                 "hydra_prime_offset": int(args.hydra_prime_offset),
+                "use_boundary_msar": int(args.use_boundary_msar),
                 "indep_head": int(args.indep_head),
                 "sublayer_scale": int(args.sublayer_scale),
                 "lr_mult": float(args.lr_mult),
@@ -3685,9 +3691,11 @@ def _run_main():
                     use_q_sconv=bool(int(m_spec.get("use_q_sconv", args.use_q_sconv))),
                     use_canon_d=bool(int(m_spec.get("use_canon_d", args.use_canon_d))),
                     hydra_hash_mode=str(m_spec.get("hydra_hash_mode", args.hydra_hash_mode)),
+                    hydra_fixed=bool(int(m_spec.get("hydra_fixed", args.hydra_fixed))),
                     hydra_rows=int(m_spec.get("hydra_rows", args.hydra_rows)),
                     hydra_dim=int(m_spec.get("hydra_dim", args.hydra_dim)),
                     hydra_prime_offset=int(m_spec.get("hydra_prime_offset", args.hydra_prime_offset)),
+                    use_boundary_msar=bool(int(m_spec.get("use_boundary_msar", args.use_boundary_msar))),
                     indep_head=bool(int(m_spec.get("indep_head", args.indep_head))),
                     sublayer_scale=bool(int(m_spec.get("sublayer_scale", args.sublayer_scale))),
                     attn_out_scale_init=float(m_spec.get("attn_out_scale_init", args.attn_out_scale_init)),
@@ -4829,15 +4837,15 @@ def _run_main():
                 dist.barrier()
             except Exception:
                 pass
-        try:
-            _cleanup_retok_dir(retok_tmp_dir, rank)
-        except Exception:
-            pass
         if use_ddp and dist.is_initialized():
             try:
                 dist.destroy_process_group()
             except Exception:
                 pass
+        try:
+            _cleanup_retok_dir(retok_tmp_dir, rank)
+        except Exception:
+            pass
 
 
 def main():

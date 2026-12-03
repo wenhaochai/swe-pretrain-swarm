@@ -42,6 +42,7 @@ except Exception:
 import inkling_static_sconv as _inkling_static_sconv
 import inkling_dyn_sconv as _inkling_dyn_sconv
 import inkling_ckpt as _inkling_ckpt
+import inkling_msar12 as _inkling_msar12
 
 BOS_ID, EOS_ID = 128000, 128001
 
@@ -148,9 +149,11 @@ INKLING_CONFIG = dict(
     indep_head=True,
     emb_sqrtD=False,
     hydra_hash_mode="none",  # none | source | embed
+    hydra_fixed=True,
     hydra_rows=65536,
     hydra_dim=160,
     hydra_prime_offset=0,
+    use_boundary_msar=True,
 )
 
 _FA3_CAPS = {}
@@ -1701,7 +1704,10 @@ class EosHydraHashMemory(nn.Module):
         self.sizes = tuple(sizes)
         self.hash_tables = nn.ModuleList(nn.Embedding(s, dim // 4) for s in sizes)
         self.hash_proj = nn.Linear(dim, int(c["hidden"]), bias=False)
-        nn.init.zeros_(self.hash_proj.weight)
+        if bool(c.get("hydra_fixed", False)):
+            nn.init.trunc_normal_(self.hash_proj.weight, 0.0, 0.02, -0.06, 0.06)
+        else:
+            nn.init.zeros_(self.hash_proj.weight)
         self.pad_id = int(c["vocab"])
         self.eps = float(c["eps"])
 
@@ -2038,6 +2044,15 @@ class InklingBlock(nn.Module):
         else:
             self.register_parameter("x0_mlp_gate", None)
 
+        self.use_boundary_msar = bool(c.get("use_boundary_msar", False)) and self.is_block_boundary
+        if self.use_boundary_msar:
+            w_init = torch.zeros(12, 1, D, dtype=torch.float32)
+            for r in range(1, 12):
+                w_init[r].fill_(2.0 ** (-r))
+            self.msar_w12 = nn.Parameter(w_init)
+        else:
+            self.register_parameter("msar_w12", None)
+
         if self.use_x0_ve:
             self.ve_proj = nn.Linear(D, KV * hd, bias=False)
             self.ve_gate = nn.Parameter(torch.zeros(KV * 32))
@@ -2129,10 +2144,17 @@ class InklingBlock(nn.Module):
         )
         if self.is_block_boundary:
             normed_br = _INK_UNW_RMS(block_residual, self.eps, dtype)
-            mlp_blocks = [*normed_blocks, normed_br]
+            if self.use_boundary_msar and self.msar_w12 is not None:
+                u_msar = _inkling_msar12.msar12_conv(normed_br, self.msar_w12, doc_start)
+                normed_br_msar = _INK_UNW_RMS(u_msar, self.eps, dtype)
+                mlp_blocks = [*normed_blocks, normed_br, normed_br_msar]
+            else:
+                normed_br_msar = None
+                mlp_blocks = [*normed_blocks, normed_br]
             residual = a_f32
         else:
             normed_br = None
+            normed_br_msar = None
             mlp_blocks = normed_blocks
             residual = block_residual.float() + a_f32
 
@@ -2166,7 +2188,7 @@ class InklingBlock(nn.Module):
                 self.post_mlp_scale, self.canon_d_gate, self.canon_d_up,
                 x0_in, self.x0_mlp_gate,
             )
-        return (residual + m_f32).to(dtype), normed_br
+        return (residual + m_f32).to(dtype), normed_br, normed_br_msar
 
 
 class _ModuleGlobalsProxy:
@@ -2278,6 +2300,10 @@ class Inkling2Mini(nn.Module):
                 blk.canon_d_up.zero_()
             if blk.x0_mlp_gate is not None:
                 blk.x0_mlp_gate.zero_()
+            if blk.msar_w12 is not None:
+                blk.msar_w12.zero_()
+                for r in range(1, blk.msar_w12.shape[0]):
+                    blk.msar_w12[r].fill_(2.0 ** (-r))
             blk.rel_scale.fill_(1.0)
             blk.post_attn_sconv.copy_(tn(blk.post_attn_sconv.shape) * sconv_std)
             blk.post_mlp_sconv.copy_(tn(blk.post_mlp_sconv.shape) * sconv_std)
@@ -2291,7 +2317,10 @@ class Inkling2Mini(nn.Module):
             for tbl in self.hydra_mem.hash_tables:
                 nn.init.trunc_normal_(tbl.weight, 0.0, 1.0, -3.0, 3.0, generator=g_hm)
                 tbl.weight.mul_(1.0 / math.sqrt(D))
-            self.hydra_mem.hash_proj.weight.zero_()
+            if bool(self.c.get("hydra_fixed", False)):
+                nn.init.trunc_normal_(self.hydra_mem.hash_proj.weight, 0.0, 0.02, -0.06, 0.06, generator=g_hm)
+            else:
+                self.hydra_mem.hash_proj.weight.zero_()
 
     def param_counts(self):
         total = sum(p.numel() for p in self.parameters())
@@ -2358,6 +2387,8 @@ class Inkling2Mini(nn.Module):
         if self.hydra_mem is not None:
             mem = self.hydra_mem(ids, same1, same2, hidden_states.dtype)
             if self.hydra_hash_mode == "source":
+                if bool(self.c.get("hydra_fixed", False)):
+                    mem = _INK_UNW_RMS(mem, eps, hidden_states.dtype)
                 normed_blocks = [mem]
             else:
                 hidden_states = hidden_states + mem
@@ -2368,9 +2399,9 @@ class Inkling2Mini(nn.Module):
         use_split = bool(self.c.get("split_ckpt", True))
 
         for blk in self.layers[:loop_start]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            new_h, nbr, nbr_msar = blk(hidden_states, normed_blocks, None, meta)
             if nbr is not None:
-                normed_blocks = [*normed_blocks, nbr]
+                normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
             hidden_states = new_h
 
         pre_loop_hidden = hidden_states
@@ -2380,13 +2411,13 @@ class Inkling2Mini(nn.Module):
         for blk in self.layers[loop_start:loop_end]:
             if use_ckpt:
                 if use_split:
-                    new_h, nbr = _inkling_ckpt.split_block(mod_self, blk, hidden_states, normed_blocks, None, meta)
+                    new_h, nbr, nbr_msar = _inkling_ckpt.split_block(mod_self, blk, hidden_states, normed_blocks, None, meta)
                 else:
-                    new_h, nbr = _torch_grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
+                    new_h, nbr, nbr_msar = _torch_grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
             else:
-                new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+                new_h, nbr, nbr_msar = blk(hidden_states, normed_blocks, None, meta)
             if nbr is not None:
-                normed_blocks = [*normed_blocks, nbr]
+                normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
             hidden_states = new_h
 
         for _ in range(1, n_passes):
@@ -2399,19 +2430,19 @@ class Inkling2Mini(nn.Module):
                 msgs_i = all_msgs[li].unbind(0)
                 if use_ckpt:
                     if use_split:
-                        new_h, nbr = _inkling_ckpt.split_block(mod_self, blk, hidden_states, normed_blocks, msgs_i, meta)
+                        new_h, nbr, nbr_msar = _inkling_ckpt.split_block(mod_self, blk, hidden_states, normed_blocks, msgs_i, meta)
                     else:
-                        new_h, nbr = _torch_grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, use_reentrant=False)
+                        new_h, nbr, nbr_msar = _torch_grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, use_reentrant=False)
                 else:
-                    new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta)
+                    new_h, nbr, nbr_msar = blk(hidden_states, normed_blocks, msgs_i, meta)
                 if nbr is not None:
-                    normed_blocks = [*normed_blocks, nbr]
+                    normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
                 hidden_states = new_h
 
         for blk in self.layers[loop_end:]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            new_h, nbr, nbr_msar = blk(hidden_states, normed_blocks, None, meta)
             if nbr is not None:
-                normed_blocks = [*normed_blocks, nbr]
+                normed_blocks = [*normed_blocks, nbr, nbr_msar] if nbr_msar is not None else [*normed_blocks, nbr]
             hidden_states = new_h
 
         out_dt = torch.bfloat16 if hidden_states.is_cuda else torch.float32
@@ -2663,6 +2694,8 @@ def _load_inkling_ckpt(mcfg: dict, wpath: str, device) -> Inkling2Mini:
                 sub = getattr(blk, attr, None)
                 if isinstance(sub, nn.Linear):
                     sub.weight.data = sub.weight.data.to(torch.bfloat16)
+        if m.hydra_mem is not None and isinstance(m.hydra_mem.hash_proj, nn.Linear):
+            m.hydra_mem.hash_proj.weight.data = m.hydra_mem.hash_proj.weight.data.to(torch.bfloat16)
     return m
 
 

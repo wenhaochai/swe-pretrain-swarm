@@ -95,10 +95,17 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
     )
     if blk.is_block_boundary:
         normed_br = M._INK_UNW_RMS(block_residual, blk.eps, dtype)
-        mlp_blocks = [*normed_blocks, normed_br]
+        if blk.use_boundary_msar and blk.msar_w12 is not None:
+            u_msar = M._inkling_msar12.msar12_conv(normed_br, blk.msar_w12, doc_start)
+            normed_br_msar = M._INK_UNW_RMS(u_msar, blk.eps, dtype)
+            mlp_blocks = [*normed_blocks, normed_br, normed_br_msar]
+        else:
+            normed_br_msar = None
+            mlp_blocks = [*normed_blocks, normed_br]
         residual = a_f32
     else:
         normed_br = None
+        normed_br_msar = None
         mlp_blocks = normed_blocks
         residual = block_residual.float() + a_f32
     if messages is None:
@@ -131,7 +138,7 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
             blk.post_mlp_scale, blk.canon_d_gate, blk.canon_d_up,
             x0_in, blk.x0_mlp_gate,
         )
-    return (residual + m_f32).to(dtype), normed_br
+    return (residual + m_f32).to(dtype), normed_br, normed_br_msar
 
 
 def split_block(M, blk, hidden_states, normed_blocks, messages, meta):
