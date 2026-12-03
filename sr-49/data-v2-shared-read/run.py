@@ -12,12 +12,12 @@ HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent/'data-ref-v2-15m/recipe'));import extra_stream as es
 WORLD=8;DOCS=8
 
-def shared(s,sub):
-    out=[[] for _ in range(WORLD)];stride=s.lang_sorted_stride if sub in s._lang_sorted_subs else 1;phase=0
+def routed(s,sub):
+    counts=[0]*WORLD;stride=s.lang_sorted_stride if sub in s._lang_sorted_subs else 1;phase=0
     while True:
         for i,raw in enumerate(es._open_gz_lines(s._subset_paths[sub])):
             chunk,rank=divmod(i,WORLD)
-            if chunk%stride!=phase or len(out[rank])==DOCS:continue
+            if chunk%stride!=phase or counts[rank]==DOCS:continue
             s.docs_read+=1
             if not es._fast_accept_raw_line(raw,s.require_res1,s.require_think,s.require_tool_call):continue
             try:obj=json.loads(raw)
@@ -28,9 +28,14 @@ def shared(s,sub):
             if not txt or len(txt)<256:continue
             if sub in s._strip_stub_subs:txt=es._strip_trailing_empty_args_turn(txt)
             if (s.require_think and '<think>' not in txt) or (s.require_tool_call and '<tool_call>' not in txt):continue
-            out[rank].append(txt);s.docs_kept+=1
-            if all(len(a)==DOCS for a in out):return out
+            counts[rank]+=1;s.docs_kept+=1;yield rank,txt
+            if all(n==DOCS for n in counts):return
         phase=(phase+1)%stride
+
+def shared(s,sub):
+    out=[[] for _ in range(WORLD)]
+    for rank,txt in routed(s,sub):out[rank].append(txt)
+    return out
 
 def trial(info,mode):
     op=es._open_gz_lines;cnt=Counter();out=[]

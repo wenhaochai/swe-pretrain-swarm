@@ -1,0 +1,58 @@
+{
+  "stock_docs": 256,
+  "rows": [
+    {
+      "capacity": 1,
+      "peak_outstanding": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "verified_docs": 256,
+      "sent_at_stall": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "other_docs_unsent": 217,
+      "pause_to_ack_s": 0.2911063369974727
+    },
+    {
+      "capacity": 4,
+      "peak_outstanding": [
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "verified_docs": 256,
+      "sent_at_stall": [
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "other_docs_unsent": 196,
+      "pause_to_ack_s": 0.2513366579951253
+    }
+  ],
+  "scope": "TCP-free local pipes with per-document credits. Synthetic rank-zero pause at startup, serial source order, no GPU/production contention. No document or fingerprint saved."
+}
