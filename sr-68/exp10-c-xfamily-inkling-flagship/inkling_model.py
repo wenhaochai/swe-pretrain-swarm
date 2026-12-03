@@ -39,6 +39,10 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import inkling_dyn_sconv as _inkling_sconv
+try:
+    import inkling_attnres_v2 as _AR2
+except ImportError:
+    _AR2 = None
 import lexical as LEX
 from inkling_attn_fourier import projected_rel_proj as _projected_rel_proj
 from inkling_static_sconv import static_sconv
@@ -1588,20 +1592,25 @@ class Block(nn.Module):
 def _block_pre(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, qm, km, vm, log_scale, same1, same2, same3, x0=None):
     dtype = hidden_states.dtype
     if blk.is_sliding:
-        h_in = hidden_states if blk.attn_res_query is None else _BLOCK_AR(
-            normed_blocks, hidden_states, blk.attn_res_query, blk.eps
-        )
-        if qm is None:
-            q_in = k_in = v_in = rms_norm_f32(h_in, blk.input_layernorm, blk.eps).to(dtype)
-        elif _HAS_TRITON:
-            q_in, k_in, v_in = sliding_qkv_msg_gate_norm(
-                h_in, qm, km, vm, blk.q_msg_gate, blk.k_msg_gate, blk.v_msg_gate,
-                blk.input_layernorm, blk.eps, out_dtype=dtype,
+        if qm is None and _AR2 is not None:
+            q_in = k_in = v_in = _AR2.block_attn_res_rms_norm(
+                normed_blocks, hidden_states, blk.attn_res_query, blk.input_layernorm, blk.eps, dtype
             )
         else:
-            q_in = rms_norm_f32(blk.q_msg_gate(h_in, qm), blk.input_layernorm, blk.eps).to(dtype)
-            k_in = rms_norm_f32(blk.k_msg_gate(h_in, km), blk.input_layernorm, blk.eps).to(dtype)
-            v_in = rms_norm_f32(blk.v_msg_gate(h_in, vm), blk.input_layernorm, blk.eps).to(dtype)
+            h_in = hidden_states if blk.attn_res_query is None else _BLOCK_AR(
+                normed_blocks, hidden_states, blk.attn_res_query, blk.eps
+            )
+            if qm is None:
+                q_in = k_in = v_in = rms_norm_f32(h_in, blk.input_layernorm, blk.eps).to(dtype)
+            elif _HAS_TRITON:
+                q_in, k_in, v_in = sliding_qkv_msg_gate_norm(
+                    h_in, qm, km, vm, blk.q_msg_gate, blk.k_msg_gate, blk.v_msg_gate,
+                    blk.input_layernorm, blk.eps, out_dtype=dtype,
+                )
+            else:
+                q_in = rms_norm_f32(blk.q_msg_gate(h_in, qm), blk.input_layernorm, blk.eps).to(dtype)
+                k_in = rms_norm_f32(blk.k_msg_gate(h_in, km), blk.input_layernorm, blk.eps).to(dtype)
+                v_in = rms_norm_f32(blk.v_msg_gate(h_in, vm), blk.input_layernorm, blk.eps).to(dtype)
         if blk.has_lexmix:
             q, k, v, rel_states, sinks = _SLIDE_PRE_LEX(
                 q_in, k_in, v_in, x0,
@@ -1623,22 +1632,29 @@ def _block_pre(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, qm,
                 blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
             )
     else:
-        if blk.attn_res_query is None:
-            qh = kh = vh = hidden_states
+        if qm is None and _AR2 is not None:
+            q_in, k_in, v_in = _AR2.block_attn_res_rms_norm_3way(
+                normed_blocks, hidden_states, blk.attn_res_query,
+                blk.q_input_layernorm, blk.k_input_layernorm, blk.v_input_layernorm,
+                blk.eps, dtype,
+            )
         else:
-            qh, kh, vh = _BLOCK_AR(normed_blocks, hidden_states, blk.attn_res_query, blk.eps)
-        if qm is None:
-            q_in = rms_norm_f32(qh, blk.q_input_layernorm, blk.eps).to(dtype)
-            k_in = rms_norm_f32(kh, blk.k_input_layernorm, blk.eps).to(dtype)
-            v_in = rms_norm_f32(vh, blk.v_input_layernorm, blk.eps).to(dtype)
-        elif _HAS_TRITON:
-            q_in = msg_gate_rms_norm(qh, qm, blk.q_msg_gate, blk.q_input_layernorm, blk.eps, out_dtype=dtype)
-            k_in = msg_gate_rms_norm(kh, km, blk.k_msg_gate, blk.k_input_layernorm, blk.eps, out_dtype=dtype)
-            v_in = msg_gate_rms_norm(vh, vm, blk.v_msg_gate, blk.v_input_layernorm, blk.eps, out_dtype=dtype)
-        else:
-            q_in = rms_norm_f32(blk.q_msg_gate(qh, qm), blk.q_input_layernorm, blk.eps).to(dtype)
-            k_in = rms_norm_f32(blk.k_msg_gate(kh, km), blk.k_input_layernorm, blk.eps).to(dtype)
-            v_in = rms_norm_f32(blk.v_msg_gate(vh, vm), blk.v_input_layernorm, blk.eps).to(dtype)
+            if blk.attn_res_query is None:
+                qh = kh = vh = hidden_states
+            else:
+                qh, kh, vh = _BLOCK_AR(normed_blocks, hidden_states, blk.attn_res_query, blk.eps)
+            if qm is None:
+                q_in = rms_norm_f32(qh, blk.q_input_layernorm, blk.eps).to(dtype)
+                k_in = rms_norm_f32(kh, blk.k_input_layernorm, blk.eps).to(dtype)
+                v_in = rms_norm_f32(vh, blk.v_input_layernorm, blk.eps).to(dtype)
+            elif _HAS_TRITON:
+                q_in = msg_gate_rms_norm(qh, qm, blk.q_msg_gate, blk.q_input_layernorm, blk.eps, out_dtype=dtype)
+                k_in = msg_gate_rms_norm(kh, km, blk.k_msg_gate, blk.k_input_layernorm, blk.eps, out_dtype=dtype)
+                v_in = msg_gate_rms_norm(vh, vm, blk.v_msg_gate, blk.v_input_layernorm, blk.eps, out_dtype=dtype)
+            else:
+                q_in = rms_norm_f32(blk.q_msg_gate(qh, qm), blk.q_input_layernorm, blk.eps).to(dtype)
+                k_in = rms_norm_f32(blk.k_msg_gate(kh, km), blk.k_input_layernorm, blk.eps).to(dtype)
+                v_in = rms_norm_f32(blk.v_msg_gate(vh, vm), blk.v_input_layernorm, blk.eps).to(dtype)
         if blk.has_lexmix:
             q, k, v, rel_states, sinks = _FULL_PRE_LEX(
                 q_in, k_in, v_in, x0,
@@ -1699,7 +1715,10 @@ def _block_post(blk: Block, attn_out, q_in, block_residual, normed_blocks: list,
         blk.post_attn_sconv, blk.post_attn_scale, same1, same2, same3,
     )
     if blk.is_block_boundary:
-        normed_br = unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
+        if _AR2 is not None:
+            normed_br = _AR2.unweighted_rms_norm_bf16(block_residual, blk.eps, dtype)
+        else:
+            normed_br = unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
         mlp_blocks = [*normed_blocks, normed_br]
         residual = a_f32 if blk.ar_reset_boundary else (block_residual.float() + a_f32)
     else:
@@ -1707,10 +1726,9 @@ def _block_post(blk: Block, attn_out, q_in, block_residual, normed_blocks: list,
         mlp_blocks = normed_blocks
         residual = block_residual.float() + a_f32
 
-    m_in = _BLOCK_AR(mlp_blocks, residual, blk.mlp_res_query, blk.eps)
-    if mm is not None and _HAS_TRITON:
-        h_mlp = msg_gate_rms_norm(
-            m_in, mm, blk.mlp_msg_gate, blk.post_attention_layernorm, blk.eps, out_dtype=torch.bfloat16
+    if mm is None and _AR2 is not None:
+        h_mlp = _AR2.block_attn_res_rms_norm(
+            mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, torch.bfloat16
         )
         m_f32 = _MLP_POST_NORMED(
             h_mlp, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
@@ -1718,14 +1736,25 @@ def _block_post(blk: Block, attn_out, q_in, block_residual, normed_blocks: list,
             same1, same2, same3, blk.gate_cap, blk.up_cap,
         )
     else:
-        if mm is not None:
-            m_in = blk.mlp_msg_gate(m_in, mm)
-        m_f32 = _MLP_POST(
-            m_in, blk.post_attention_layernorm,
-            blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
-            blk.mlp_canon, blk.post_mlp_sconv, blk.post_mlp_scale,
-            same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps,
-        )
+        m_in = _BLOCK_AR(mlp_blocks, residual, blk.mlp_res_query, blk.eps)
+        if mm is not None and _HAS_TRITON:
+            h_mlp = msg_gate_rms_norm(
+                m_in, mm, blk.mlp_msg_gate, blk.post_attention_layernorm, blk.eps, out_dtype=torch.bfloat16
+            )
+            m_f32 = _MLP_POST_NORMED(
+                h_mlp, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                blk.mlp_canon, blk.post_mlp_sconv, blk.post_mlp_scale,
+                same1, same2, same3, blk.gate_cap, blk.up_cap,
+            )
+        else:
+            if mm is not None:
+                m_in = blk.mlp_msg_gate(m_in, mm)
+            m_f32 = _MLP_POST(
+                m_in, blk.post_attention_layernorm,
+                blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                blk.mlp_canon, blk.post_mlp_sconv, blk.post_mlp_scale,
+                same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps,
+            )
     return (residual + m_f32).to(dtype), normed_br
 
 
@@ -1971,16 +2000,16 @@ class Inkling2Mini(nn.Module):
         normed_blocks: list = []
         if self.ngram_mem is not None:
             raw_ng = self.ngram_mem(ids, doc_start)
-            ng_norm = unweighted_rms_norm_f32(raw_ng, eps).to(torch.bfloat16)
+            ng_norm = _AR2.unweighted_rms_norm_bf16(raw_ng, eps, torch.bfloat16) if _AR2 is not None else unweighted_rms_norm_f32(raw_ng, eps).to(torch.bfloat16)
             mem = F.linear(ng_norm, self.ngram_proj.weight.to(torch.bfloat16))
             if str(self.c.get("ngram_inject", "source")) == "embed":
                 x_emb = x_emb.float() + mem.float()
             else:
-                normed_blocks = [unweighted_rms_norm_f32(mem, eps).to(torch.bfloat16)]
+                normed_blocks = [_AR2.unweighted_rms_norm_bf16(mem, eps, torch.bfloat16) if _AR2 is not None else unweighted_rms_norm_f32(mem, eps).to(torch.bfloat16)]
 
         if self.training and self.emb_drop_p > 0.0:
             x_emb = F.dropout(x_emb, p=self.emb_drop_p, training=True)
-        hidden_states = rms_norm(x_emb, self.embed_norm, eps).to(torch.bfloat16)
+        hidden_states = _AR2.rms_norm_bf16(x_emb, self.embed_norm, eps, torch.bfloat16) if _AR2 is not None else rms_norm(x_emb, self.embed_norm, eps).to(torch.bfloat16)
         if self.smear_proj is not None and n_toks > 1:
             hf = hidden_states.float()
             prev_h = F.pad(hf[:-1] * same1, (0, 0, 1, 0))
@@ -2052,8 +2081,10 @@ class Inkling2Mini(nn.Module):
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
 
-        final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
         out_dt = torch.bfloat16 if hidden_states.is_cuda else torch.float32
+        if _AR2 is not None:
+            return _AR2.block_attn_res_rms_norm(normed_blocks, hidden_states, self.final_input_query, self.norm, eps, out_dt)
+        final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
         return rms_norm_f32(final_h, self.norm, eps).to(out_dt)
 
 
