@@ -23,3 +23,21 @@ Wider pieces receive the complement in each subtype; no target dropped. Worst ab
 Source-only `sr-50/data-inkref15-argweight/submission.tar.gz` SHA-256 `b64d8922ab3db96baf71d3d3de47640f72ed00f0485dd39894b58ab923fda5ae`; 14/15 members byte-identical, only `train.py` differs. CPU smoke of archived trainer functions: 12 synth + 12 copy targets reweighted in a reduced fixture; finite fused CE, backward and head update, strict reload outside inference mode, repeat and causal-prefix logits inside inference mode, tokenizer roundtrip. Not a production GPU test. Keep both arms on hold for independent approval and exact reference preflight (see sr-50/data-inkref15-preflight; its diagnostic job is not a control score). No status polling or submission here.
 
 Reproduce from neutral cwd: set `T` to the absolute `tests/sr-50/data-inkref15-argweight` directory, create an empty scratch directory, then run `RAYON_NUM_THREADS=2 python -IB "$T/panel.py" "$scratch" baseline`, followed by `python -IB "$T/panel.py" "$scratch" compare` with the same fitted tokenizer, and `python -IB "$T/check.py"`. Data-free per-panel outputs and indices are in `baseline.json`, `compared.json`, `checked.json`. Panel baseline uses initial reference coefficients; scheduled synth/copy convergence and empty/pure subtypes are separately tested by the CPU fixture. No trained weights, data or tests shipped in the archive.
+
+## Reporting an official 15-minute pair (offline)
+
+From a neutral directory, with `T` set as above, run:
+
+```sh
+python -IB "$T/test_report_pair.py"
+python -IB "$T/report_pair.py" --index /shared/nanotb/index.jsonl \
+  --control-result /path/to/saved-control.json --treatment-result /path/to/saved-treatment.json
+```
+
+Use trusted local collector/judge evidence. `--index` reads JSON Lines; the `auto/381.json` mirror illustrates one row, not a 15-minute control. The tool matches `kind=auto_train` by both `source.digest` and `files[].sha256`, not by branch label. It hashes both local archives and checks both attempt manifests against the frozen reference. This identifies the code that ran; it does not certify that v1 is still the active owner reference. A re-pin needs a new pair.
+
+The index has scores, checks, steps and timings in `numbers`, but no seed. Each optional result argument is a saved completed `kind=status` envelope (`job`, `returned`) or its returned payload. The archived payload supplies `submission_sha256` and `seeds["<seed>"].seed`; its metrics and checks must agree with the row. A bare judge `result.json` lacking the archive digest is insufficient. Omit result arguments to check the index alone; the tool never assumes seed 0 or contacts a job service.
+
+Output is JSON. Exit **0** means matched: `treatment_minus_control_dev_bpb_tool_args` is negative if treatment is better. The gate is official `total_seconds <= 900` per arm, not trainer clock, 840 s target, outer wall time, or the judge's larger budget. Each arm shows train, score, measured total, outer wall, seed clock, all four BPBs and steps. Training tokens are null if not reported; a final trainer log count with matching steps is labeled in rounded billions, never inferred from throughput. Endpoints need not be at identical token exposure and alone cannot establish quality at matched exposure. Confirm any improvement at 1h.
+
+Exit **1** means missing evidence (no official row or no saved seed-bearing result); **2** means invalid evidence, ambiguous duplicate matches, failed checks/run, or an ineligible pair. A failed indexed run is still failed when its result is missing. Neither outcome yields a delta. Tests generate synthetic inputs only in temporary storage; no synthetic evidence belongs in the official index or results.
