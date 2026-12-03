@@ -1,0 +1,28 @@
+{
+  "submission_sha256": "5c28142fd7cd3b520f3cdf8adc45f9cf46a80be798f767bc710b8f53b8602569",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "total_seconds": null,
+  "budget_seconds": 3600.0,
+  "reached": false,
+  "kind": "official 8-GPU 1-hour run (group A): unlooped 18L x 1p D=1024 Inkling 2 Mini + Boundary-Aligned Full-32K [L3, L9, L15] (off=3) + Boundary MSAR-12 [L0, L6, L12] + Full-32K-only BoundaryLexMixV [L3, L9, L15] + ArgsOnly-LSE0 head_prior_bias (prior_pseudocount=8.0, readout_mode=linear_mb) + SublayerScale(2.0, 0.5) + DualSurface + <eos>-Smear + pass-gated [0.45, 0.72] DSIR-Extra (extra_max_p=0.10, min_prim_passes=0.85 -> ~98.25% primary tokens) + re-origined PEMA(0.78, g=2.50)/SWA(0.84) 6-candidate spherical tournament + OOS 1/tau*",
+  "status": "hardened, packed & E2E-verified (opcheck + Cause-N2 read-only TMPDIR + 2-rank DDP --max_steps 0 + nanotb.score --stateless); ready for 8xH100 submission after job 0 (exp07b)",
+  "job": null,
+  "claim": null,
+  "setup": "[A][<=3600s 1-hour bucket]: unlooped 18L x 1p D=1024, I=3072, H=16/4x64 Inkling 2 Mini (309.602M total / 242.493M unique non-embed params, 100% uncheckpointed w/ 68 GiB preflight gate, 3 BlockAttnRes blocks of 6 at [L0, L6, L12], 5:1 SWA-1024:Full-32K at [L3, L9, L15] via full_attn_offset=3, K/V + post sconv k=4, d_rel=16/1024 RelLag bias) + Boundary MSAR-12 ([L0, L6, L12], 0B SM90 spills) + Full-32K-only BoundaryLexMixV ([L3, L9, L15], zero-init V residual pre-v_conv) + SublayerScale(attn=2.0, mlp=0.5) + <eos>-isolated Smear + compile-away 4-channel DualSurface (indep_head=1) + non-holdout ArgsOnly-LSE0 head_prior_bias (c+8.0, linear_mb) + SplitBandInklingAttn SPLIT_FAR + inkling_static_sconv + inkling_sconv + inkling_attnres_v2 (fused 1-query RMSNorm) + contiguous @register_fake ops + forced /tmp/nanotb_jit_<uid>_r<rank> TMPDIR/Inductor/Triton override + select_verified_dense_ce DDP gate + CUDA BF16 precast in load() (incl. lexmix_proj.weight) + CustomTikTok V=32768 dual train+extra system_bodies + 2-stage 16Kx16x1->32Kx8x1 + pass-gated ExtraDSIRPool (min_prim_passes=0.85, [0.45, 0.72], extra_max_p=0.10, 460K tok/s calibrated, 28% pure-primary cooldown) + re-origined PEMA(0.78, g=2.50) & SWA(0.84) 6-candidate tournament {raw_final, plain_swa, norm_swa, norm_swa05, norm_pema, norm_pema05} + folded OOS 1/tau* (target_train_wall=3475s, post_reserve_s=24s from _T0_PROCESS)",
+  "builds_on": [
+    "sr-11/exp07b-unloop24-blk6-subscale-dualsurf-extra-60m@6bd2ec6a8",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
+    "sr-20/exp10-b60m-inkling1p-rnpm2@9ad48f93",
+    "sr-67/exp07-inkling2-noloop18-extra-60m",
+    "sr-46/inkling2-lexmix-v-60m@ef8a00db",
+    "sr-08/exp10-inkling2-unloop24-canond-holodepth-blexmixv-argslse0-60m@52880673",
+    "sr-65/b0803171",
+    "sr-54/d-inkling-static-sconv",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-72/d-inkling-split-band-attn"
+  ],
+  "notes": "Merges the winning 1h faithful Inkling components from nanotb/381 (sr-16@759889d2: 0.14805, 18Lx1p + BoundFull[3,9,15] + SPLIT_FAR + SubScale + Smear), nanotb/386 (sr-22@db40f950: 0.14856, ckpt=none 49.9GiB at constant 32Kx8 + BoundaryLexMixV + ArgsLSE0), and nanotb/390 (sr-20@9ad48f93: BoundaryMSAR-12 + BF16 load precast), plus four pre-submit hardenings: (1) forced '=' TMPDIR/Inductor/Triton /tmp override (fixes Cause N2 nanotb/394 EPERM), (2) contiguous torch.empty in all @register_fake custom ops (sr-65), (3) inkling_attnres_v2 1-query 2D fused RMSNorm + 1-query squeeze in inkling_attnres.py, and (4) 460K tok/s calibrated 0.85-pass-gated [0.45, 0.72] DSIR-Extra (p_plateau=0.10, ~98.25% primary tokens, extra_pool.stop() at t>=0.72) + re-origined PEMA(0.78, g=2.50)/SWA(0.84) 6-candidate spherical tournament."
+}
