@@ -1,5 +1,5 @@
-Compare endpoint-first filtered bit reversal, prior nested midpoint, native linspace at same eight retention counts. Prior native/midpoint metrics reproduced; bit-reversed prefixes nested, sorted before rank assignment.
-At 31,921 retained, maximum relative error across 64 source-order bins: bit reversal 0.321%, midpoint 50.48%, native 0.187%. Maximum absolute prefix count error across all source-index cuts: 3.54 vs 265.69 vs 1.00 (rounded).
-Across all eight cases bit reversal's worst prefix discrepancy <4.30 documents; 64-bin error <0.50%; max source-index gap <=2; heaviest/mean rank source tokens <1.017. Native's prefix error <1 but its retained sets are not nested.
-Demonstrates stable membership with good positional coverage on these counts, not matching repositories, argument exposure, fitted-token load, or ranked quality. Systematic periodic selection may still alias corpus structure.
-No production change, archive, dev read or GPU treatment. Own v2 900 s control remains next; keep schedule unchanged for its byte-join comparison.
+Replay pinned endpoint-first bit reversal vs native linspace at prior four projected counts. Measure even-index share globally; compare selected repo/language/resolved frequencies to first 2048 primary train sessions only.
+At 27,640 retained, bit reversal selects 86.896% even indices vs native 50.004%; at 31,921 it selects 75.242% vs 50.002%. Strong parity bias despite previously excellent contiguous coverage.
+Prefix has 560 explicit repo values, two resolved values, one language; no missing. At three partial counts repo total variation is 0.1740/0.1419/0.0464 native vs 0.1659/0.1355/0.0503 bit reversal. No consistent repo penalty; language comparison uninformative.
+Resolved TV stays below 0.004 throughout. Fixed prefix not representative of the whole corpus, no inferred quality benefit or parity safety. No raw metadata, IDs, lookup tables or archive shipped.
+Keep frozen native selection for control and byte-join. Own 900 s v2 control remains next once job 3 frees the slot; no GPU treatment added.

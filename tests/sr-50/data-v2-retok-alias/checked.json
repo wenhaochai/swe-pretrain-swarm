@@ -1,0 +1,103 @@
+{
+  "prefix": 2048,
+  "missing": {
+    "repo": 0,
+    "language": 0,
+    "resolved": 0
+  },
+  "distinct_nonmissing": {
+    "repo": 560,
+    "language": 1,
+    "resolved": 2
+  },
+  "rows": [
+    {
+      "k": 27640,
+      "arm": "native",
+      "even_share": 0.5000361794500724,
+      "prefix_docs": 1179,
+      "tv": {
+        "repo": 0.17396769309266327,
+        "language": 0.0,
+        "resolved": 0.002983526823579302
+      }
+    },
+    {
+      "k": 27640,
+      "arm": "bitreverse",
+      "even_share": 0.8689580318379161,
+      "prefix_docs": 1179,
+      "tv": {
+        "repo": 0.16592368400127228,
+        "language": 0.0,
+        "resolved": 0.0012573552798982313
+      }
+    },
+    {
+      "k": 31921,
+      "arm": "native",
+      "even_share": 0.5000156636696845,
+      "prefix_docs": 1361,
+      "tv": {
+        "repo": 0.14186382083486407,
+        "language": 0.0,
+        "resolved": 0.003818710966201344
+      }
+    },
+    {
+      "k": 31921,
+      "arm": "bitreverse",
+      "even_share": 0.7524200369662605,
+      "prefix_docs": 1361,
+      "tv": {
+        "repo": 0.13552549251469506,
+        "language": 0.0,
+        "resolved": 0.0016144493938280435
+      }
+    },
+    {
+      "k": 44386,
+      "arm": "native",
+      "even_share": 0.5000225296264588,
+      "prefix_docs": 1893,
+      "tv": {
+        "repo": 0.046443981527337565,
+        "language": 0.0,
+        "resolved": 0.0028961552430005477
+      }
+    },
+    {
+      "k": 44386,
+      "arm": "bitreverse",
+      "even_share": 0.5411165682872978,
+      "prefix_docs": 1893,
+      "tv": {
+        "repo": 0.05033320745839937,
+        "language": 0.0,
+        "resolved": 0.0013299409006867213
+      }
+    },
+    {
+      "k": 48035,
+      "arm": "native",
+      "even_share": 0.5000104090767149,
+      "prefix_docs": 2048,
+      "tv": {
+        "repo": 0.0,
+        "language": 0.0,
+        "resolved": 0.0
+      }
+    },
+    {
+      "k": 48035,
+      "arm": "bitreverse",
+      "even_share": 0.5000104090767149,
+      "prefix_docs": 2048,
+      "tv": {
+        "repo": 0.0,
+        "language": 0.0,
+        "resolved": 0.0
+      }
+    }
+  ]
+}
