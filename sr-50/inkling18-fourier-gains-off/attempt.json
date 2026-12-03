@@ -1,0 +1,16 @@
+{
+  "status": "prepared_unsubmitted",
+  "claim": "2323831c1453f18675e89882e7eea8d8facf77e5ed102a23f5517a4be5279f43",
+  "builds_on": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26837ac858e6e9f74e571c8cbdfd560940",
+  "parent_record": "nanotb/399",
+  "parent_submission_sha256": "74ed244abf6ac5c9fb4849f700f546ac1c7ff29402f8537632d2d26d05ce620d",
+  "submission_sha256": "89b2b9ec40b75f43cbf6c621467b9cc54f0d0cfca155ecc592a70a6007b69339",
+  "train_py_sha256": "c92544b104eebb7480af30bb881b032ade0514307570ce26760c35279329a3a4",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "notes": "Third candidate only; do not enqueue ahead of the 12L gain-on arm. Parent Git blobs and official tar members match all 20 indexed hashes. Child archive contains only these 20 names (no attempt.json); 19 unchanged. Only production train.py --sublayer_scale default changes 1 to 0. README/docstrings and model.CONFIG intentionally retain parent text/defaults; production parser sets config and checkpoint records it. Parent: 0.14027737851090327 tool-args BPB, 5994 steps, 3552.521161491284 s total. Same 3480 s target, not equal steps.",
+  "cpu_check": "Actual production parsers (138 settings) and model config builders (59 settings) differ only at sublayer_scale. Small CPU seed 0, 18 layers x 1 pass, D64, MLP128, vocab128, context32. All 475 shared model state tensors and 10 training-only MTP state tensors bitwise identical; post-init global RNG identical. Only 36 parent keys removed (18 pairs of per-channel 2.0/0.5 vectors); child parameters None. Production model.load strict checkpoint reload in both arms; state bytes and finite synthetic logits identical before/after reload per arm.",
+  "limitations": "No dataset or judge used; no full-width training, scorer, GPU/FA3, throughput, quality result or launch receipt. No launcher changes."
+}
