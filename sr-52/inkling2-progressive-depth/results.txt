@@ -1,0 +1,6 @@
+seed=137 warm=0 steps=36 visits=432 params=873472 initial=8.064235 seen=1.761326 unseen=2.634457 seconds=27.41
+seed=137 warm=12 steps=42 visits=432 params=873472 initial=8.130714 seen=1.584696 unseen=2.574307 seconds=29.80
+seed=137 warm=0 steps=42 visits=504 params=873472 initial=8.064235 seen=1.612497 unseen=2.567700 seconds=28.81
+seed=42 warm=0 steps=36 visits=432 params=873472 initial=8.237891 seen=1.786739 unseen=2.626963 seconds=26.69
+seed=42 warm=12 steps=42 visits=432 params=873472 initial=8.169589 seen=1.629060 unseen=2.628530 seconds=28.89
+seed=42 warm=0 steps=42 visits=504 params=873472 initial=8.237891 seen=1.659878 unseen=2.589662 seconds=28.73
