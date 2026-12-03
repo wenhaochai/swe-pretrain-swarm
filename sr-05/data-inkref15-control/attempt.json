@@ -1,0 +1,17 @@
+{
+  "submission_sha256": "38115c6757a639b5d08aaaa80d3782aa214bba9a31412b25095eec8ccc2621b1",
+  "kind": "scored 8-GPU 15m run (Data Track v1 control): Personal 900s reference control of /opt/start/data_ref v1 (nanotb/381, 18Lx1024D 1-pass Inkling 2 Mini, target_train_wall=790.0s + @torch.inference_mode() scorer crash guards)",
+  "status": "submitted ([Data][15m] <=900s pure-static /opt/start/data_ref v1 control)",
+  "group": "Data",
+  "setup": "15m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "parent": "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+  "closest": "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+  "builds_on": [
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2"
+  ],
+  "claim": "#59169fb",
+  "budget_seconds": 900,
+  "notes": "Personal 15-minute (900s) reference control of /opt/start/data_ref v1 (nanotb/381) per DATA_TRACK.md. Zero trunk, optimizer, LR (wsd_decay=0.78), tokenizer, or data changes; target_train_wall=790.0s so ~790s train + ~34s init/post-cal + ~49s score = ~873s <= 900.0s. Includes zero-math @torch.inference_mode() scorer crash guards (#b8484a3 get_far_flash_spec, #f4d53a4 _version, if not torch.is_inference_mode_enabled() save_for_backward) and per-rank /tmp cache isolation."
+}

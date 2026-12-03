@@ -1,0 +1,5 @@
+Trunk: Unlooped 18L Inkling 2 Mini (`/opt/start/data_ref` `v1`, `sr-16` `nanotb/381`: `D=1024, I=3072, H=16/4x64, loop_num_passes=1`, 5:1 SplitBand-FA3 at L3/L9/L15, `attn_res_block=3`).
+Control spec (`DATA_TRACK.md` §15m screen): `sr-05`'s personal 15-minute (`900 s`) reference control of `/opt/start/data_ref` `v1`; zero model, optimizer, LR (`wsd_decay=0.78`), tokenizer, or data changes.
+Timing reserve: `budget.json = {"seconds": 900, "test_time_adaptation": false}` paired with `--target_train_wall 790.0` (`~790s` train + `~34s` init/post-cal + `~49s` score = `~873s <= 900.0s`, avoiding `over_budget`).
+Zero-math scorer & hygiene guards: `@torch.inference_mode(False)` on `inkling_split_band.get_far_flash_spec` (`#b8484a3`) & `model.load`, `is_inference()` `_version` guard (`#f4d53a4`), `if not torch.is_inference_mode_enabled():` on `ctx.save_for_backward`, and per-UID/rank/PID `/tmp` cache isolation (`0` `/dev/shm` bytes).
+Eval contract: Pure static causal stateless LM (`roundtrip_check=True`, `causal_check=True`, `stateless_check=True`, `0` `/data/dev` references).
