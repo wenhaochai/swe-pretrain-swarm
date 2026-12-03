@@ -1,0 +1,99 @@
+{
+  "candidate": {
+    "directory": "/workspace/inkling2-sysmacro-hashcanon46",
+    "files": {
+      "atomic_tagger.py": {
+        "bytes": 6797,
+        "origin": "unchanged job5",
+        "sha256": "9565e0464d979738dced604cbf3027bfec0e822eb2ec790a8204652c4c2e971a"
+      },
+      "budget.json": {
+        "bytes": 55,
+        "origin": "unchanged job5",
+        "sha256": "2f2b97ae4cd68a546138f0b6c7ba41d92d29095626a828e49c30369d00696897"
+      },
+      "canon_d.py": {
+        "bytes": 7149,
+        "origin": "unchanged donor",
+        "sha256": "248256f99324e2f367343438ab932319c37a77bb7c6e9751a68f2881d1cbb3d0"
+      },
+      "cuda_kernels.py": {
+        "bytes": 21496,
+        "origin": "unchanged job5",
+        "sha256": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130"
+      },
+      "inkling_attn_fused.py": {
+        "bytes": 16400,
+        "origin": "unchanged job5",
+        "sha256": "a2b4dfac45228ee62056b6f47f08f31e273bce0ac56dc58c1b60b86233abefa8"
+      },
+      "inkling_attnres.py": {
+        "bytes": 15203,
+        "origin": "unchanged job5",
+        "sha256": "f91090c6adf28850ab3396275995d1fe7bb36477d205428e8647c40f41275f37"
+      },
+      "inkling_sconv.py": {
+        "bytes": 4251,
+        "origin": "unchanged job5",
+        "sha256": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13"
+      },
+      "model.py": {
+        "bytes": 61828,
+        "origin": "job5 with Canon-D integration",
+        "sha256": "afcf1b4ef094d83823662e22f88f6e341ab470ff0cbadf5d47241eb97734637e"
+      },
+      "optim_zero1.py": {
+        "bytes": 25214,
+        "origin": "unchanged job5",
+        "sha256": "ae7ede4152f65b120f1485c39dd72f5ef464d8f770922a61fff2ec8ef01de36a"
+      },
+      "source_bytes.py": {
+        "bytes": 1180,
+        "origin": "unchanged job5",
+        "sha256": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468"
+      },
+      "train.py": {
+        "bytes": 137055,
+        "origin": "job5 with Canon-D integration",
+        "sha256": "53b8e26c73988b25e06f57752cecba0f7b0f7e02d583771010e1cf6c5d1cbc95"
+      }
+    }
+  },
+  "donor": {
+    "archive": "/workspace/inkling2-canon-d-60m.tar.gz",
+    "archive_sha256": "a96664ca7603c4ae8b6997910918f488fc5ee6b435bc538943c05bad26518fb1",
+    "directory": "/workspace/inkling2-canon-d-candidate",
+    "files": {
+      "atomic_tagger.py": "9565e0464d979738dced604cbf3027bfec0e822eb2ec790a8204652c4c2e971a",
+      "budget.json": "2f2b97ae4cd68a546138f0b6c7ba41d92d29095626a828e49c30369d00696897",
+      "canon_d.py": "248256f99324e2f367343438ab932319c37a77bb7c6e9751a68f2881d1cbb3d0",
+      "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+      "inkling_attn_fused.py": "a2b4dfac45228ee62056b6f47f08f31e273bce0ac56dc58c1b60b86233abefa8",
+      "inkling_attnres.py": "f91090c6adf28850ab3396275995d1fe7bb36477d205428e8647c40f41275f37",
+      "inkling_sconv.py": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+      "model.py": "82171d610deaeed94523887e1fd2b412d31402a6b2ce7250c3b30a98bcd261be",
+      "optim_zero1.py": "a277fa91740065d4509c6c42ea264425c6bf0cf0059d15ff2b2f59f7f919e594",
+      "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+      "train.py": "6c2b12bb00e183a451e2ca16a0bd65bbecb36f93303288c19997ee091c58e373"
+    },
+    "git_tree": "e7e3bb284d8a29c53520492b9c21d99c8750e16c:sr-46/inkling2-canon-d-60m"
+  },
+  "job5": {
+    "archive": "/workspace/inkling2-hydra-sysmacro-60m.tar.gz",
+    "archive_sha256": "90b8cc535eefa0595e1bece19d7c65835f1ea0f1331b57912419b990b921f8b5",
+    "directory": "/workspace/inkling2-hydra-sysmacro46",
+    "files": {
+      "atomic_tagger.py": "9565e0464d979738dced604cbf3027bfec0e822eb2ec790a8204652c4c2e971a",
+      "budget.json": "2f2b97ae4cd68a546138f0b6c7ba41d92d29095626a828e49c30369d00696897",
+      "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+      "inkling_attn_fused.py": "a2b4dfac45228ee62056b6f47f08f31e273bce0ac56dc58c1b60b86233abefa8",
+      "inkling_attnres.py": "f91090c6adf28850ab3396275995d1fe7bb36477d205428e8647c40f41275f37",
+      "inkling_sconv.py": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+      "model.py": "25d4b3827fa76a84f7cf058d46d240b304cb84697c2d18ddf9883f0550155b52",
+      "optim_zero1.py": "ae7ede4152f65b120f1485c39dd72f5ef464d8f770922a61fff2ec8ef01de36a",
+      "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+      "train.py": "dfae342ea69d811681cb93fec8519a9372fd8853a32800e4cc1c76bc1ee7011f"
+    },
+    "git_tree": "8b500a6eeb103e14f427317a4de2133781626f57:sr-46/inkling2-hydra-sysmacro-60m"
+  }
+}

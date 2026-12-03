@@ -1,0 +1,134 @@
+{
+ "bpb": 1.6839818865388305,
+ "bits": 2298.6352751255035,
+ "bytes": 1365,
+ "bpb_tool_args": 2.4967994235096738,
+ "bits_tool_args": 1190.9733250141144,
+ "bytes_tool_args": 477,
+ "bpb_tool_call": 1.7883283716607765,
+ "bits_tool_call": 2226.4688227176666,
+ "bytes_tool_call": 1245,
+ "bpb_reply": 0.601387103398641,
+ "bits_reply": 72.16645240783691,
+ "bytes_reply": 120,
+ "bpb_all": 1.0129775351229564,
+ "bits_all": 4070.1437361240387,
+ "bytes_all": 4018,
+ "model_tokens": 396,
+ "offset_failures": 0,
+ "offsets_check": true,
+ "tokens": 640,
+ "scored_tokens": 636,
+ "sessions": 4,
+ "roundtrip_check": true,
+ "roundtrip_failures": 0,
+ "causal_check": true,
+ "causal": {
+  "ok": true,
+  "max_diff": 0.0,
+  "tol": 0.001,
+  "ranks": 2,
+  "seeds": [
+   608803625,
+   2007511436
+  ],
+  "checks": [
+   {
+    "T": 160,
+    "p": 22,
+    "max_diff": 0.0
+   },
+   {
+    "T": 160,
+    "p": 0,
+    "max_diff": 0.0
+   },
+   {
+    "T": 160,
+    "p": 15,
+    "max_diff": 0.0
+   },
+   {
+    "T": 160,
+    "p": 2,
+    "max_diff": 0.0
+   },
+   {
+    "T": 81,
+    "p": 48,
+    "max_diff": 0.0
+   },
+   {
+    "T": 81,
+    "p": 7,
+    "max_diff": 0.0
+   },
+   {
+    "T": 81,
+    "p": 61,
+    "max_diff": 0.0
+   },
+   {
+    "T": 81,
+    "p": 48,
+    "max_diff": 0.0
+   },
+   {
+    "T": 160,
+    "p": 43,
+    "max_diff": 0.0
+   },
+   {
+    "T": 160,
+    "p": 144,
+    "max_diff": 0.0
+   },
+   {
+    "T": 160,
+    "p": 15,
+    "max_diff": 0.0
+   },
+   {
+    "T": 160,
+    "p": 115,
+    "max_diff": 0.0
+   },
+   {
+    "T": 81,
+    "p": 31,
+    "max_diff": 0.0
+   },
+   {
+    "T": 81,
+    "p": 49,
+    "max_diff": 0.0
+   },
+   {
+    "T": 81,
+    "p": 41,
+    "max_diff": 0.0
+   },
+   {
+    "T": 81,
+    "p": 63,
+    "max_diff": 0.0
+   }
+  ]
+ },
+ "gpus": 2,
+ "seconds": 47.50658464431763,
+ "worker_seconds": [
+  19.7,
+  15.2
+ ],
+ "stateless_check": true,
+ "stateless": {
+  "ok": true,
+  "max_diff": 0.0,
+  "tol": 0.001,
+  "skipped": false,
+  "ranks": 2
+ },
+ "test_time_adaptation": false,
+ "tta_mode": "none"
+}

@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "3d06c92fa71581b93c9f580e464331db8350e9043420f32528b2deaecba1e3fa",
+  "dev_bpb": null,
+  "notes": "Prepared only. Enables unscaled, zero-initialized four-tap Canon-D before SwiGLU on job 5. Preserves H2a at 4096x160, system macro, static scoring and 3600-second budget. No H100 timing or official score."
+}
