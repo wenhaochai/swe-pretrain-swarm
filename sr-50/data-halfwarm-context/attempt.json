@@ -1,0 +1,91 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-halfwarm-context",
+  "kind": "paired_native_postpacking_CPU_main_CE_screen",
+  "status": "completed; mixed pooled direction",
+  "builds_on": "sr-50/data-shortboost-context@8b8f57a48d57d89de1b1f98e5bb58fe9aecd58f9",
+  "attribution": "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2a5ba71a1225e9af7d788429cc8720e3a (/381 model, exact eager attention, packer, retokenizer, dense targets); sr-50 archived v1 control 41685ad2ab (train.py differs from /381 only in wall-time default); sr-50/data-shortboost-context@8b8f57a48d (scaled four-block predictor and causal probes); sr-50/data-shortboost-proxy@403a44a0c2 and earlier sr-50 argweight proxy (repository exclusions, frozen uniform held plan and exact literal argument-byte scorer). No piece/onset weights or training crops inherited.",
+  "preregistration": "e80ee7c8d1ff81c63ebae75692c4bf26324fd5d7",
+  "runner": "9bf03eeb3cd132ec954b5b8d4fec57e0f08fd74f",
+  "results": "tests/sr-50/data-halfwarm-context/results.json",
+  "results_sha256": "ee8ed01d2569575255ce0976e0084c68c244dfd43f1476776b6940eaa6f5638e",
+  "seeds": [
+    63121,
+    63122
+  ],
+  "held_windows": 256,
+  "held_repos": 32,
+  "held_support": {
+    "whole": {
+      "targets": 4279,
+      "raw_bytes": 15197,
+      "bearing": 28
+    },
+    "early": {
+      "targets": 948,
+      "raw_bytes": 3198,
+      "bearing": 23
+    },
+    "late": {
+      "targets": 3331,
+      "raw_bytes": 11999,
+      "bearing": 28
+    }
+  },
+  "position_definition": "Early/late target slot 1..31/32..127 in unchanged T128 held window, not raw session position.",
+  "per_seed_exposure": {
+    "input_slots": 49152,
+    "updates": 192,
+    "old_valid": 36954,
+    "new_valid": 43050,
+    "added": 6096,
+    "old_arg": 6384,
+    "new_arg": 7302,
+    "added_arg": 918,
+    "added_arg_synth": 194,
+    "added_arg_copy": 724,
+    "old_weight_mass": 12192.6698846519,
+    "new_weight_mass": 14099.339869096875,
+    "sf32_windows": 381,
+    "unchanged_sf0_windows": 3
+  },
+  "pair_delta_bpb": {
+    "63121": {
+      "whole": 0.010349859496586067,
+      "early": 0.002523454951587123,
+      "late": 0.012435770133714552
+    },
+    "63122": {
+      "whole": -0.004332780908351541,
+      "early": -0.023098611272539316,
+      "late": 0.0006687296762533101
+    }
+  },
+  "mean_delta_bpb": {
+    "whole": 0.003008539294117263,
+    "early": -0.010287578160476096,
+    "late": 0.006552249904983931
+  },
+  "equal_repo_mean_delta_by_seed": {
+    "63121": -0.0022765202869588193,
+    "63122": -0.02334209784687285
+  },
+  "mean_equal_repo_delta": -0.012809309066915834,
+  "decision": "mixed",
+  "verification": "Native packed inputs, targets and roles checked against independent slot oracle, no old valid lost. Short/full, sf0, padding, EOS, odd sf tested. Runtime x/y hashes and init matched within each pair. Both support and causal gates passed, results independently recomputed by verify.py.",
+  "budget": {
+    "cpu_compute_threads": 2,
+    "interop": 1,
+    "wall_limit_seconds": 900,
+    "wall_seconds": 379.125,
+    "invocations": 1
+  },
+  "shortfalls": [],
+  "external_validity": "More targets and normalized main CE weight mass by design. Pooled and equal-repo means disagree; early sign mixed, late worse both seeds. Reused held panel, one scaled block stack/length, two seeds. Does not isolate a count-matched effect or estimate production BPB. At T16384 capped sf4096 halves to 2048 only after packing, not by setting ctx_warmup=4096. In /381 valid also controls context-only HomoConj and 2-/3-token auxiliary chain eligibility; their exposure is not held invariant by an analogous production treatment. These auxiliaries were not trained or measured.",
+  "historical_comparison": "sr-50/inkling12-prefix-loss-control@cf81957e3e712bc74c0fb3a67b795ae38b9faa8f: 12L T384 fixed suffix supervision and gain-minus-parent contrasts, not the native one-window sf control used here.",
+  "job": null,
+  "dev_bpb": null,
+  "submission_sha256": null,
+  "total_seconds": null,
+  "notes": "No production edits, extra stream, GPU, dev measurement, judge, sync, weights or submission. Only train split and existing tokenizer. Repo-key exclusions, not a claim of semantic deduplication."
+}
