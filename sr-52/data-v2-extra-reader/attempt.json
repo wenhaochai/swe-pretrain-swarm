@@ -1,1 +1,141 @@
-{"claim":"85e7f62","status":"prepared","official":false}
+{
+  "claim": "85e7f62",
+  "status": "closed_negative",
+  "official": false,
+  "panels": [
+    {
+      "rank": 0,
+      "docs": 32,
+      "pyarrow": true,
+      "rows": [
+        [
+          {
+            "line": 5508517744,
+            "raw_rows": 652,
+            "fast": 12393645,
+            "json": 280388164,
+            "total": 5804446033,
+            "owned_rows": 58,
+            "other": 3146480
+          },
+          {
+            "line": 3403634188,
+            "raw_rows": 652,
+            "fast": 97574215,
+            "json": 284606285,
+            "total": 3788366972,
+            "owned_rows": 58,
+            "other": 2552284
+          },
+          {
+            "line": 3971624005,
+            "raw_rows": 652,
+            "fast": 255361315,
+            "json": 281248528,
+            "total": 4598932877,
+            "owned_rows": 58,
+            "other": 90699029
+          }
+        ],
+        [
+          {
+            "line": 4206557307,
+            "raw_rows": 652,
+            "fast": 178760957,
+            "json": 286806989,
+            "total": 4675845967,
+            "owned_rows": 58,
+            "other": 3720714
+          },
+          {
+            "line": 4328154929,
+            "raw_rows": 652,
+            "fast": 106094244,
+            "json": 293428722,
+            "total": 4730736588,
+            "owned_rows": 58,
+            "other": 3058693
+          },
+          {
+            "line": 4591861918,
+            "raw_rows": 652,
+            "fast": 97216081,
+            "json": 302585791,
+            "total": 4995900925,
+            "owned_rows": 58,
+            "other": 4237135
+          }
+        ]
+      ],
+      "ratio": 1.0286596292064125,
+      "median_stock_line_share": 0.8984436336702388
+    },
+    {
+      "rank": 3,
+      "docs": 32,
+      "pyarrow": true,
+      "rows": [
+        [
+          {
+            "line": 4487779039,
+            "raw_rows": 600,
+            "fast": 9510747,
+            "json": 212885599,
+            "total": 4712761095,
+            "owned_rows": 52,
+            "other": 2585710
+          },
+          {
+            "line": 4237331240,
+            "raw_rows": 600,
+            "fast": 11197829,
+            "json": 120451164,
+            "total": 4371283936,
+            "owned_rows": 52,
+            "other": 2303703
+          },
+          {
+            "line": 3620962511,
+            "raw_rows": 600,
+            "fast": 96697905,
+            "json": 291800596,
+            "total": 4011759062,
+            "owned_rows": 52,
+            "other": 2298050
+          }
+        ],
+        [
+          {
+            "line": 3794818036,
+            "raw_rows": 600,
+            "fast": 9711710,
+            "json": 298381498,
+            "total": 4106170894,
+            "owned_rows": 52,
+            "other": 3259650
+          },
+          {
+            "line": 4205446776,
+            "raw_rows": 600,
+            "fast": 9566438,
+            "json": 272756068,
+            "total": 4490519131,
+            "owned_rows": 52,
+            "other": 2749849
+          },
+          {
+            "line": 4421075558,
+            "raw_rows": 600,
+            "fast": 184953698,
+            "json": 377181152,
+            "total": 4990523156,
+            "owned_rows": 52,
+            "other": 7312748
+          }
+        ]
+      ],
+      "ratio": 1.0272769274990423,
+      "median_stock_line_share": 0.9522610946184616
+    }
+  ]
+}
