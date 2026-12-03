@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "d86086ae8b9e19957ef51a607abc3751b0e8c4c5873a3cc754118e597c476de6",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "staged fallback control, not submitted",
+  "notes": "Only BWD_TILES differs from the staged four-tile archive. Same reference schedule, precheck and footer. Run after four only if necessary; no native timing or score yet.",
+  "builds_on": "sr-56/d-ref-tiles@a3b15c12c; sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2"
+}
