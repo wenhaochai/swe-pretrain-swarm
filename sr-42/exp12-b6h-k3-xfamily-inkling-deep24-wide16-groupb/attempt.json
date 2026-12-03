@@ -4,6 +4,6 @@
   "rule1_pure_static": true,
   "budget_seconds": 21600,
   "status": "ready (planned Job 11 [B][6h] K=3 cross-family flagship after Job 10)",
-  "submission_sha256": "2d08cd07b4fa6012c2bee32dd6a67d8cba7cc19887d94bfbbdaf82192b4f3606",
+  "submission_sha256": "ed98bc18fe01264623455c5ab3fa0514af86926958b2d6fddf3440355b7e94ae",
   "notes": "[B][6h] Pure-static K=3 3-architecture cross-family flagship targeting <= 0.1000 Dev AgenticBPB (budget=21600s, target_train_wall=20820s, val_docs=48, ens_cal_reserve=65s): m0=18L F3+x0 1-pass Inkling2Mini (D=1024, full_attn_offset=3 [L3,L9,L15], frac=0.36, lr_mult=0.86, AttnRes out.squeeze(0) + sconv @register_fake contiguous fix + [vram_guard]) + m1=Deep-24 MH-GAU (D=1024, M=2560, H=16, 6-cycle 32K global, theta=1e6, frac=0.32, lr_mult=1.0) + m2=Wide-16 MH-GAU (D=1280, M=3072, H=20, 4-cycle 32K global, theta=5e5, frac=0.32, lr_mult=0.90) + RepoSqrt-ArgsOnly-LSE0(m=8.0) + runtime projected-epoch +extra/ gate (0.85..1.85) + K=3 distributed 2-fold OOS (121-simplex, inv_temps, beta_geo) calibration. | Upgraded with no_qcanon (--inkling_q_canon 0, -36 Triton launches/step & 4/5 unseen-repo win), --inkling_x0_mlp_anchor 0 (avoid 5/5 mem_gap widening), and --wsd_decay 0.55 (stable_end=0.45 matching nanotb/355 0.10518 & exp09 0.11467)."
 }
