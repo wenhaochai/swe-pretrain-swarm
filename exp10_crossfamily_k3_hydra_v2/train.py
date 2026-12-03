@@ -209,15 +209,15 @@ def parse():
     ap.add_argument("--stage3_grad_accum", type=int, default=2)
     ap.add_argument("--emb_wd", type=float, default=0.01)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
-    ap.add_argument("--z_loss", type=float, default=2e-4)
+    ap.add_argument("--z_loss", type=float, default=0.0)
     ap.add_argument("--use_extra", type=int, default=1)
     ap.add_argument("--extra_mode", type=str, default="nine_sub_anneal")
     ap.add_argument("--extra_s1", type=str, default="0.38,0.20,0.20,0.22")
     ap.add_argument("--extra_s2", type=str, default="1.00,0.00,0.00,0.00")
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
     ap.add_argument("--extra_anneal_end", type=float, default=0.76)
-    ap.add_argument("--extra_min_primary_epochs", type=float, default=0.85)
-    ap.add_argument("--extra_ramp_epochs", type=float, default=0.15)
+    ap.add_argument("--extra_min_primary_epochs", type=float, default=1.00)
+    ap.add_argument("--extra_ramp_epochs", type=float, default=0.20)
     ap.add_argument("--extra_max_docs_per_shard", type=int, default=0)
     ap.add_argument("--extra_max_toks_per_shard", type=int, default=260000000)
     ap.add_argument("--use_system_bodies", type=int, default=1)
@@ -302,8 +302,8 @@ DEFAULT_K2_MEMBERS = [
         "loop_end": 24,
         "attn_res_block": 6,
         "loop_gate_rank": 32,
-        "checkpoint_loop": 1,
-        "split_ckpt": 1,
+        "checkpoint_loop": 0,
+        "split_ckpt": 0,
         "use_x0_ve": 1,
         "use_x0_mlp_anchor": 0,
         "use_smear": 1,
