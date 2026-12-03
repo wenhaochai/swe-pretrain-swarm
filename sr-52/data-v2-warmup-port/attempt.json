@@ -1,7 +1,48 @@
 {
   "claim": "1a461cb",
-  "status": "prepared_not_submitted",
+  "status": "preflight_passed_not_submitted",
   "official": false,
   "submission_sha256": "d82271960460695b7a7a345925804865219b37ea98763eee24f6c08156d7aa45",
-  "bytes": 113354
+  "bytes": 113354,
+  "parity": [
+    {
+      "T": 16384,
+      "bins": 855,
+      "changed": 71,
+      "new_valid": 137546
+    },
+    {
+      "T": 32768,
+      "bins": 852,
+      "changed": 61,
+      "new_valid": 228561
+    }
+  ],
+  "smoke": {
+    "digest": "d82271960460695b7a7a345925804865219b37ea98763eee24f6c08156d7aa45",
+    "layers": 12,
+    "passes": 1,
+    "steps": 2,
+    "tokens": 512,
+    "selection": {
+      "mode": "sr37",
+      "n_tot": 96,
+      "n_holdout": 0,
+      "tot_eff_B": 0.0,
+      "exp_kept_B": 0.0,
+      "exp_kept_toks": 9216.0,
+      "use_repo": true,
+      "use_res": true,
+      "use_inst": true,
+      "n_repos_tot": 16
+    },
+    "checks": {
+      "causal_check": true,
+      "stateless_check": true,
+      "roundtrip_check": true,
+      "offsets_check": true
+    },
+    "arg_bytes": 103,
+    "train_wall": 14.49
+  }
 }
