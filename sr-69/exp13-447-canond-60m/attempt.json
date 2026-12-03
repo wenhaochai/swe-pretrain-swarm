@@ -4,13 +4,14 @@
   "setup": "60m (target_train_wall 3480)",
   "name": "exp13-447-canond-60m",
   "job": null,
-  "status": "wip",
-  "claim": null,
+  "status": "ready",
+  "claim": "#a3bba6c",
   "closest": "sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull@99623e55",
   "builds_on": [
     "sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull@99623e55",
     "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
     "sr-10/exp07-wide12-d1280-b6-canond-60m@37f840d8"
   ],
-  "notes": "nanotb/447 + pre-SwiGLU Canon-D (sr54::canon_d_sconv on gate/up, zero-init, Adam lr_scale 3.0). Nothing else changed."
+  "notes": "nanotb/447 + pre-SwiGLU Canon-D (sr54::canon_d_sconv on gate/up, zero-init, Adam lr_scale 3.0). Nothing else changed. CPU checks: zero-tap identity 0.0, inference_mode == no_grad (0.0), causal prefix diff 0.0. Activation budget ~= 399 (18x3072 MLP width-depth == 12x4608).",
+  "submission_sha256": "2cf1650b77cadc5eb5698c1c2c3888a516479287c0066b768c07b4d2d4c483f6"
 }
