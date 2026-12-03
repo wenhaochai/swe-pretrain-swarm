@@ -1,0 +1,137 @@
+{
+  "sessions": 24,
+  "vocab": 14592,
+  "tokenizer": {
+    "vocab_padded": 14592,
+    "pieces": 14559,
+    "specials": 12,
+    "macros": 1,
+    "eos": 14560,
+    "ordered_piece_digest": "f7a2e3aeed7fceee4d406e2e0377cad22d38c60311da037324cc591a5a484e1b"
+  },
+  "core": 28,
+  "source_sha": {
+    "run.py": "420eefdec5ebede537a6ef4516db1186456d6822e21853bd562ae963ea7b7bc0",
+    "model.py": "a4f7442b520a4817aa5b91359dadd8d0e7f5ac78d1820f8b280c5e1bec47e693"
+  },
+  "reference_sha": "3bdebe041be3fb1c72cb0e6cefe7026904465963a796e147b733c9afd0d6bc86",
+  "windows": 50,
+  "arg": {
+    "denominator": 387815,
+    "targets": 123546,
+    "bits": {
+      "full": 415011.5394110733,
+      "no1": 463394.2554896221
+    },
+    "wtl": [
+      0,
+      0,
+      24
+    ],
+    "floor": {
+      "full": {
+        "targets": 19165,
+        "bits": 29105.259864167267,
+        "bits_per_zero_target": 1.5186673552917958,
+        "full_rate": 0.07504934018582898
+      },
+      "no1": {
+        "targets": 30629,
+        "bits": 16090.60983286305,
+        "bits_per_zero_target": 0.5253390522989014,
+        "full_rate": 0.04149042670567939
+      }
+    },
+    "split": {
+      "context2plus": {
+        "absent": {
+          "targets": 18899,
+          "delta_bits": 36634.95867039888,
+          "delta_rate": 0.09446503789280683
+        },
+        "present": {
+          "targets": 104647,
+          "delta_bits": 11747.757408149948,
+          "delta_rate": 0.03029216870969392
+        }
+      },
+      "target_support2plus": {
+        "absent": {
+          "targets": 30629,
+          "delta_bits": 46480.785850979344,
+          "delta_rate": 0.11985298622018062
+        },
+        "present": {
+          "targets": 92917,
+          "delta_bits": 1901.9302275694897,
+          "delta_rate": 0.004904220382320152
+        }
+      }
+    },
+    "full_minus_archive_bits": 0.0,
+    "rates": {
+      "full": 1.0701276108739304,
+      "no1": 1.194884817476431
+    },
+    "delta_rate": 0.1247572066025007
+  },
+  "other": {
+    "denominator": 787845,
+    "targets": 787845,
+    "bits": {
+      "full": 4251710.594086601,
+      "no1": 4654191.520282921
+    },
+    "wtl": [
+      0,
+      0,
+      24
+    ],
+    "floor": {
+      "full": {
+        "targets": 216311,
+        "bits": 280531.4555956972,
+        "bits_per_zero_target": 1.296889458213855,
+        "full_rate": 0.3560744252939312
+      },
+      "no1": {
+        "targets": 330499,
+        "bits": 136229.57353126418,
+        "bits_per_zero_target": 0.41219360279838724,
+        "full_rate": 0.17291418176324552
+      }
+    },
+    "split": {
+      "context2plus": {
+        "absent": {
+          "targets": 216602,
+          "delta_bits": 283086.70531464217,
+          "delta_rate": 0.359317765949701
+        },
+        "present": {
+          "targets": 571243,
+          "delta_bits": 119394.22088167729,
+          "delta_rate": 0.15154531777402572
+        }
+      },
+      "target_support2plus": {
+        "absent": {
+          "targets": 330499,
+          "delta_bits": 374033.16987502325,
+          "delta_rate": 0.474754767593909
+        },
+        "present": {
+          "targets": 457346,
+          "delta_bits": 28447.756321296216,
+          "delta_rate": 0.036108316129817686
+        }
+      }
+    },
+    "full_minus_archive_bits": 0.0,
+    "rates": {
+      "full": 5.396633340424324,
+      "no1": 5.907496424148051
+    },
+    "delta_rate": 0.5108630837237274
+  }
+}

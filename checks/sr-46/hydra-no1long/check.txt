@@ -1,0 +1,2 @@
+Dense normalization, floor and causal prefix checks passed (13736 paired queries).
+Denominators, historical cap80 bits, paired record, floors and delta partitions reconciled.
