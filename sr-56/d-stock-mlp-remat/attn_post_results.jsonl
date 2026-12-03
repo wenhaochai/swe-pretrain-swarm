@@ -1,0 +1,10 @@
+{"n": 32768, "budget": 1.0, "noninput_saved_bytes": 608174080, "forward": ["mm", "mm_1"], "replayed": [], "derivative": ["mm_2", "mm_3", "mm_4", "mm_5"], "real_max_abs": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+{"n": 65536, "budget": 1.0, "noninput_saved_bytes": 1212153856, "forward": ["mm", "mm_1"], "replayed": [], "derivative": ["mm_2", "mm_3", "mm_4", "mm_5"], "real_max_abs": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+{"n": 32768, "budget": 0.875, "noninput_saved_bytes": 138412032, "forward": ["mm", "mm_1"], "replayed": [], "derivative": ["mm_2", "mm_3", "mm_4", "mm_5"], "real_max_abs": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+{"n": 65536, "budget": 0.875, "noninput_saved_bytes": 272629760, "forward": ["mm", "mm_1"], "replayed": [], "derivative": ["mm_2", "mm_3", "mm_4", "mm_5"], "real_max_abs": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+{"n": 32768, "budget": 0.75, "noninput_saved_bytes": 138412032, "forward": ["mm", "mm_1"], "replayed": [], "derivative": ["mm_2", "mm_3", "mm_4", "mm_5"], "real_max_abs": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+{"n": 65536, "budget": 0.75, "noninput_saved_bytes": 272629760, "forward": ["mm", "mm_1"], "replayed": [], "derivative": ["mm_2", "mm_3", "mm_4", "mm_5"], "real_max_abs": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+{"n": 32768, "budget": 0.625, "noninput_saved_bytes": 138412032, "forward": ["mm", "mm_1"], "replayed": [], "derivative": ["mm_2", "mm_3", "mm_4", "mm_5"], "real_max_abs": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+{"n": 65536, "budget": 0.625, "noninput_saved_bytes": 272629760, "forward": ["mm", "mm_1"], "replayed": [], "derivative": ["mm_2", "mm_3", "mm_4", "mm_5"], "real_max_abs": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+{"n": 32768, "budget": 0.5, "noninput_saved_bytes": 138412032, "forward": ["mm", "mm_1"], "replayed": [], "derivative": ["mm_2", "mm_3", "mm_4", "mm_5"], "real_max_abs": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+{"n": 65536, "budget": 0.5, "noninput_saved_bytes": 272629760, "forward": ["mm", "mm_1"], "replayed": [], "derivative": ["mm_2", "mm_3", "mm_4", "mm_5"], "real_max_abs": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
