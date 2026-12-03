@@ -730,20 +730,23 @@ def _extra_worker_entry(wid: int, spec_path: str, ctrl_path: str, n_workers: int
         uniq_subs = sorted(set(sched))
         iters = {sub: _iter_subset_docs(sub) for sub in uniq_subs}
         sched_pos = (rank + wid) % len(sched)
-        pack_ids = None
-        pack_cats = None
-        pack_elig = None
-        pack_pos = 0
+        open_bins_k = 8  # K=8 best-fit open-bin packing (elig_frac ~0.82 -> ~0.96, credits sr-21@90a9377b)
+        open_list = []
         pack_T = 0
         mid_pref_cache = {}
         doc_seq = wid * 1000003
 
+        def _new_bin(T: int):
+            return [
+                np.full(T, bos_id, dtype=np.int32),
+                np.zeros(T, dtype=np.uint8),
+                np.zeros(T, dtype=np.uint8),
+                0,
+            ]
+
         def _reset_pack(T: int):
-            nonlocal pack_ids, pack_cats, pack_elig, pack_pos, pack_T
-            pack_ids = np.full(T, bos_id, dtype=np.int32)
-            pack_cats = np.zeros(T, dtype=np.uint8)
-            pack_elig = np.zeros(T, dtype=np.uint8)
-            pack_pos = 0
+            nonlocal open_list, pack_T
+            open_list = []
             pack_T = T
 
         def _get_mid_pref_q(T: int) -> np.ndarray:
@@ -795,7 +798,7 @@ def _extra_worker_entry(wid: int, spec_path: str, ctrl_path: str, n_workers: int
             if T <= 0:
                 time.sleep(0.02)
                 continue
-            if pack_ids is None or pack_T != T:
+            if pack_T != T:
                 _reset_pack(T)
 
             sub = sched[sched_pos]
@@ -821,8 +824,8 @@ def _extra_worker_entry(wid: int, spec_path: str, ctrl_path: str, n_workers: int
                     phase0 = ((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0
                     off0 = _snap_off(ids, int(phase0 * (L - T)), L, T)
                     off1 = _snap_off(ids, int(((phase0 + 0.5) % 1.0) * (L - T)), L, T)
-                    c0 = int(((full_cats[off0 : off0 + T] == 6) | (full_cats[off0 : off0 + T] == 7)).sum())
-                    c1 = int(((full_cats[off1 : off1 + T] == 6) | (full_cats[off1 : off1 + T] == 7)).sum())
+                    c0 = int(((full_cats[off0 : off0 + T] >= 4) & (full_cats[off0 : off0 + T] <= 7)).sum())
+                    c1 = int(((full_cats[off1 : off1 + T] >= 4) & (full_cats[off1 : off1 + T] <= 7)).sum())
                     off = off1 if c1 > c0 else off0
                 w_ids = ids[off : off + T].astype(np.int32, copy=True)
                 w_cats = full_cats[off : off + T].copy()
@@ -835,20 +838,37 @@ def _extra_worker_entry(wid: int, spec_path: str, ctrl_path: str, n_workers: int
                 if not _emit_window(w_ids, w_cats, w_elig):
                     return
             else:
-                if pack_pos + L > T and pack_pos > 0:
-                    _pad_tail_2048(pack_ids, pack_pos, T, eos_id)
-                    if not _emit_window(pack_ids, pack_cats, pack_elig):
+                best_i = -1
+                best_after = -1
+                for bi, b in enumerate(open_list):
+                    after = b[3] + L
+                    if after <= T and after > best_after:
+                        best_after = after
+                        best_i = bi
+                if best_i < 0:
+                    if len(open_list) < open_bins_k:
+                        open_list.append(_new_bin(T))
+                        best_i = len(open_list) - 1
+                    else:
+                        flush_i = max(range(len(open_list)), key=lambda k: open_list[k][3])
+                        fb = open_list[flush_i]
+                        if fb[3] > 0:
+                            _pad_tail_2048(fb[0], fb[3], T, eos_id)
+                            if not _emit_window(fb[0], fb[1], fb[2]):
+                                return
+                        open_list[flush_i] = _new_bin(T)
+                        best_i = flush_i
+                tb = open_list[best_i]
+                p0 = tb[3]
+                tb[0][p0 : p0 + L] = ids
+                tb[1][p0 : p0 + L] = full_cats
+                tb[2][p0 : p0 + L] = 255
+                tb[3] = p0 + L
+                if tb[3] >= T - 256:
+                    _pad_tail_2048(tb[0], tb[3], T, eos_id)
+                    if not _emit_window(tb[0], tb[1], tb[2]):
                         return
-                    _reset_pack(T)
-                pack_ids[pack_pos : pack_pos + L] = ids
-                pack_cats[pack_pos : pack_pos + L] = full_cats
-                pack_elig[pack_pos : pack_pos + L] = 255
-                pack_pos += L
-                if pack_pos >= T - 256:
-                    _pad_tail_2048(pack_ids, pack_pos, T, eos_id)
-                    if not _emit_window(pack_ids, pack_cats, pack_elig):
-                        return
-                    _reset_pack(T)
+                    open_list.pop(best_i)
     except BaseException:
         return
 
