@@ -1,0 +1,24 @@
+{
+  "extent": 1024,
+  "near": 64,
+  "modes": 32,
+  "doc_lengths": [
+    3,
+    1027
+  ],
+  "cases": [
+    {
+      "sliding": false,
+      "max_output_error": 1.986821490662649e-08,
+      "max_value_gradient_error": 7.2617745150438395e-12,
+      "first_key_gradient_at_lag_1024": 0.000974658876657486
+    },
+    {
+      "sliding": true,
+      "max_output_error": 1.986821490662649e-08,
+      "max_value_gradient_error": 9.086073907149661e-13,
+      "first_key_gradient_at_lag_1024": 0.0
+    }
+  ],
+  "scope": "CPU three-band operator, zero scores, one head. Not CUDA, model quality, or throughput."
+}
