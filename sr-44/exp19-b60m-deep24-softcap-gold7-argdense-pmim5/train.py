@@ -220,7 +220,7 @@ def parse():
     ap.add_argument("--use_pdlw", type=int, default=1)
     ap.add_argument("--pdlw_tc_scale", type=float, default=0.30)
     ap.add_argument("--pdlw_synth_native", type=float, default=0.72)
-    ap.add_argument("--pdlw_synth_aligned", type=float, default=0.45)
+    ap.add_argument("--pdlw_synth_aligned", type=float, default=0.65)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
@@ -2813,7 +2813,7 @@ def _run_main():
             dtype=torch.float32, device=device,
         )
         mtp_cat_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, 0.0, 0.60, 0.35],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, 0.0, 0.60, 0.55],
             dtype=torch.float32, device=device,
         )
         if args.ctx_only_conj:

@@ -2795,7 +2795,7 @@ class ExtraCorpusEngine:
             if L_full <= cur_T:
                 segs = [(0, L_full, 0)]
             elif self.argdense_k > 1:
-                is_arg = (full_cats == 6) | (full_cats == 7)
+                is_arg = (full_cats == 6) | (full_cats == 7) | (full_cats == 10) | (full_cats == 11)
                 ps = np.empty(L_full + 1, dtype=np.int32)
                 ps[0] = 0
                 np.cumsum(is_arg, out=ps[1:])
