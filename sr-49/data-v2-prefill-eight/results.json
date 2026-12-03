@@ -1,0 +1,69 @@
+
+
+
+{
+  "rows": [
+    {
+      "rank": 0,
+      "first_s": 0.6967909819941269,
+      "full_s": 16.900784957004362,
+      "ready_at_gap": 30,
+      "snapshot_depth": 36
+    },
+    {
+      "rank": 1,
+      "first_s": 1.8996562179963803,
+      "full_s": 15.623079633005545,
+      "ready_at_gap": 34,
+      "snapshot_depth": 36
+    },
+    {
+      "rank": 2,
+      "first_s": 0.5959891679958673,
+      "full_s": 12.898366217996227,
+      "ready_at_gap": 36,
+      "snapshot_depth": 36
+    },
+    {
+      "rank": 3,
+      "first_s": 1.098485252005048,
+      "full_s": 20.895767056004843,
+      "ready_at_gap": 31,
+      "snapshot_depth": 36
+    },
+    {
+      "rank": 4,
+      "first_s": 0.8012733079958707,
+      "full_s": 16.698494081996614,
+      "ready_at_gap": 32,
+      "snapshot_depth": 36
+    },
+    {
+      "rank": 5,
+      "first_s": 1.5964321520004887,
+      "full_s": 18.10156618700421,
+      "ready_at_gap": 28,
+      "snapshot_depth": 36
+    },
+    {
+      "rank": 6,
+      "first_s": 0.6067446649976773,
+      "full_s": 15.999310088998755,
+      "ready_at_gap": 35,
+      "snapshot_depth": 36
+    },
+    {
+      "rank": 7,
+      "first_s": 1.695249206997687,
+      "full_s": 15.595286636002129,
+      "ready_at_gap": 36,
+      "snapshot_depth": 36
+    }
+  ],
+  "gap_s": 15.600000000000001,
+  "full_by_gap": 2,
+  "nonempty_by_gap": 8,
+  "worst_full_s": 20.895767056004843,
+  "implied_member_s": 160.73666966157572,
+  "scope": "One CPU node, 8 rank processes x 2 workers simultaneously, common monotonic deadline; no pops before 36-window snapshot or timeout. Native TRAIN model workload, holdout exclusions, trainer sync delays and GPUs absent. 120s member budget hypothetical."
+}
