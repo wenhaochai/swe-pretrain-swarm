@@ -1,11 +1,11 @@
 {
   "submission_sha256": "c804842d7fae76c8c18718ccc6386205259a801abbe907685ef95fb8c5b4f680",
   "kind": "scored 8-GPU 60m run (group A): 1-pass D=1024 Inkling 2 Mini + Pre-SwiGLU x0 Lexical MLP Anchor (--x0_mlp_anchor 1, +12 scalars)",
-  "status": "submitted (post-reboot job 0, seed 0, [A][60m] <=3600s pure-static single-factor test on loop_num_passes=1 Inkling 2 Mini)",
+  "status": "completed (job 0, seed 0: dev_bpb_tool_args=0.141583, dev_bpb=0.143982, total_seconds=3491.81s)",
   "group": "A",
   "setup": "60m",
-  "dev_bpb_tool_args": null,
-  "dev_bpb": null,
+  "dev_bpb_tool_args": 0.1415831049506556,
+  "dev_bpb": 0.14398214499079126,
   "closest": "sr-69/exp08-inkling-noloop-60m@89eb75f5",
   "builds_on": [
     "sr-69/exp08-inkling-noloop-60m@89eb75f5",

@@ -1,0 +1,22 @@
+{
+  "submission_sha256": "6de6684381b39e42a2f62b94a3d11d0eec5679503969e1385e5d2a95cf415abf",
+  "kind": "scored 8-GPU 60m run (group A): Unlooped 16L Inkling 2 Mini (3:1 SWA:Full, 0.0% ZeRO-1 pad) + All-16L DCT-II Fourier-FA3 + HydraMSConv + Dual-x0 (x0_mlp_anchor + pair8 LexMixV) + Sqrt-Prop head_prior + DualSurface + sysmacro + /extra",
+  "status": "submitted ([A][60m] <=3600s pure-static 1-pass 16L Inkling 2 Mini)",
+  "group": "A",
+  "setup": "60m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "parent": "sr-05/exp10-inkling2-noloop-x0mlp-60m@f9d9a798",
+  "closest": "sr-05/exp10-inkling2-noloop-x0mlp-60m@f9d9a798",
+  "builds_on": [
+    "sr-05/exp10-inkling2-noloop-x0mlp-60m@f9d9a798",
+    "sr-28/exp07-inkling18-fourier-rel-60m@232a840d",
+    "sr-65/exp08-inkling16-hydra-msconv-60m@6c66d24c",
+    "sr-11/exp07-inkling12-sublayerscale-60m@a971e30b",
+    "sr-69/exp08-inkling-noloop-60m@89eb75f5",
+    "sr-46/inkling2-blexmixv-eq3349@43d068ad"
+  ],
+  "claim": "#7c1181b",
+  "budget_seconds": null,
+  "notes": "Builds on our exp10 8xH100 readout (0.141583 in 3491.81s, #c55f429) + nanotb/399 (0.140277) + 19-run local Stage-1/2/2b/2c ablations (#7c1181b) + #709459b depth-variance & decay-horizon alignment (ar_reset_boundary=True, SublayerScale(2.0,0.5), wsd_decay=0.78, min_lr_frac=0.015, lr_mult=0.92). Zero-padding 16L 3:1 SWA-1024:Full-32K (L3,7,11,15, block=4, 192 Muon matrices, 0.0% pad on world=8) + all-16L orthonormal DCT-II Split-Band FA3 (near=64, freqs=32) + TokenSmear + Canon-Emb + HydraMSConv({4,8,12}) + Canon-D + Dual-x0 (16 scalar x0_mlp_gates(0.08) + pair8 B-LexMixV) + Sqrt-Prop <tool_args> lm_head.bias prior (w_d=1/sqrt(M_d), eps=0.20, folded at save) + runtime <system> macros + 4-channel DualSurface + ExtraWindowStream (0.25->0.15->0 at t=0.78) + Re-Origined Karras PEMA (gamma=1.94) + 1/tau calibration."
+}
