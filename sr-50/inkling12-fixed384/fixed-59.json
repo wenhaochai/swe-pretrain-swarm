@@ -1,0 +1,44 @@
+{
+  "initialization": {
+    "seed": 59,
+    "init_seed": 1396,
+    "state_tensors": 361,
+    "equal_state_sha256": "40861fdb44f6afdd25de8cf92cc60aab265d288d6e34dce071b7d592ea3d90e3",
+    "common_parameters": 337,
+    "gain_vectors": 24,
+    "gain_elements": 1536
+  },
+  "synthetic": null,
+  "supervision_hash": "6fdacec0897347639067b41bfa2ed16e4a2ac1fa8da226129140b6e70c7ed8c3",
+  "guard_checks": 102,
+  "swa_n": 6,
+  "isolation": {
+    "cross_document": 0.0,
+    "future": 0.0
+  },
+  "arm": "fixed",
+  "seed": 59,
+  "steps": 100,
+  "causal_max_logit_diff": 0.0,
+  "swa_arg": 1.8666527500552605,
+  "swa_all": 1.4181907446457684,
+  "train_s": 87.74406617500063,
+  "eval_and_sync_s": 30.872687297000084,
+  "total_s": 118.7119591189985,
+  "sample_hash": "28e7bcbbd92167dcbac80fc2f5d5843cd02f0b915264c09527dbd33e49a8329b",
+  "sampled_arg_tokens": 9897,
+  "n_params": 916736,
+  "raw_arg_bytes": 7111,
+  "arg_bits": 13161.768540639641,
+  "pid": 86976,
+  "sources": {
+    "fixed_fit.py": "128def3ad8501b1a5cd7ccb77eedba017f34150504ce4554f3194238c851c18e",
+    "screen.py": "f39f54c731e744e9b58b6b6e12f107d5bb120f4278dd252996672f3188a3c1dd",
+    "verify.py": "b4485abf62d1d5df1ca5b3c99d2602b1f52ee2e4b41a01f0286f0119a5e4f7a7",
+    "inputs.py": "b148293f14348e9c9a430de7c7b25242e49599806ee82279bcef18f3cb9589b2"
+  },
+  "torch_version": "2.10.0+cu128",
+  "numpy_version": "2.5.5",
+  "python": "3.12.11 (main, Aug 14 2025, 16:21:23) [Clang 20.1.4 ]",
+  "span_bpb": 1.8509026213809086
+}
