@@ -19,7 +19,7 @@ def worker(rank, root, checkpoint, store):
         T=scorer.context;assert T==512 and tag.enabled
         docs=[];cats=[];offsets=[];total=0
         for repeat in (4,250,20):
-            text='<|start_header_id|>assistant<|end_header_id|>\n<tool_call>{"name":"example","arguments":{"text":"'+('café λ '*repeat)+'"}}</tool_call><|eot_id|>'
+            text='<|start_header_id|>assistant<|end_header_id|>\n<tool_call>\n{"name": "example", "arguments": {"text": "'+('café λ '*repeat)+'"}}\n</tool_call><|eot_id|>'
             ids=np.array([tok.bos_id,*tok.encode(text),tok.eos_id],dtype=np.int64)
             cat=tag.tag_session_slice(ids[:-1],0,len(ids));docs.append(ids);cats.append(cat);offsets.append((total,total+len(ids)));total+=len(ids)
         off=np.array(offsets);tokens=np.concatenate(docs);labels=np.concatenate(cats)
