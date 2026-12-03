@@ -1,1 +1,1 @@
-{"submission_sha256":null,"dev_bpb":null,"notes":"#0ae9354: CPU distributed checkpoint policy retry and synthetic train-step screen. No official job."}
+{"submission_sha256":null,"dev_bpb":null,"notes":"#0ae9354: Two Gloo ranks passed five checkpoint policy fixtures; four feasible policies each exercised one reduced CPU SGD update per rank. Exit 0. Synthetic pressure, no GPU memory or speed measurement. No official job."}
