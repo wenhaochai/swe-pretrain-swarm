@@ -68,17 +68,7 @@ def _pre(M, blk, hidden_states, normed_blocks, messages, meta):
 
 
 def _attn(M, blk, q, k, v, rel_states, sinks, meta):
-    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, bounds_fl, _x0_in = meta
-    if M._use_ink_triton_kernels(q):
-        return M.inkling_attn_fused(
-            q, k, v, rel_states, blk.rel_proj.weight, sinks,
-            doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
-            bounds_sl if blk.is_sliding else bounds_fl,
-        )
-    return M.inkling_attn_ref(
-        q, k, v, rel_states, blk.rel_proj.weight, sinks,
-        cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
-    )
+    return M._ink_attn_dispatch(blk, q, k, v, rel_states, sinks, meta)
 
 
 def _post(M, blk, attn_out, v, q_in, hidden_states, normed_blocks, messages, meta):

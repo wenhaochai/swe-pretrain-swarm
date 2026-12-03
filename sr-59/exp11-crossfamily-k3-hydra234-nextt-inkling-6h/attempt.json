@@ -5,8 +5,8 @@
   "setup": "6h",
   "status": "staged_verified",
   "submission_tarball": "/workspace/exp11_crossfamily_k3_6h.tar.gz",
-  "submission_sha256": "f16c06a8b3300d979e15eff15e76e9bba8fee64acfa99ee16da7caab4622f85f",
-  "submission_bytes": 169878,
+  "submission_sha256": "986ec7631f89e05086e3d33716b0706e62126e2bcab5b6b2324641cd996388cb",
+  "submission_bytes": 180752,
   "budget_json": {
     "seconds": 21600,
     "test_time_adaptation": false
@@ -52,21 +52,28 @@
       "params_millions": 317.29,
       "wall_frac": 0.34,
       "logit_softcap": false,
+      "fourier_rel_near": 64,
+      "fourier_rel_freqs": 32,
       "use_x0_ve": true,
       "use_x0_gates": true,
       "x0_gate_init": 0.25,
       "hydra_primes": [16319, 16301, 16273],
-      "extra_mix_prob": 0.35,
-      "extra_cd": [0.50, 0.68]
+      "extra_mix_prob": 0.44,
+      "extra_cd": [0.52, 0.70]
     }
   ],
+  "ablations_2seed_crn": {
+    "I22_fourier_dct2_eq_steps": {"exact": 1.49084, "fourier_eq": 1.47980, "delta": -0.01104, "wins": "2/2"},
+    "I22_fourier_dct2_iso_wall": {"exact": 1.49084, "fourier_iso": 1.37962, "delta": -0.11122, "wins": "2/2"}
+  },
   "verification": {
+    "fourier_oracle_fwd_bwd": "PASS (fwd<=3.34e-06, bwd<=5.72e-05, split_ckpt=0.00e+00)",
     "stage_loader_zero_skip": true,
-    "ddp_2rank_cross_family_k3": "PASS (68.2s, rcs=[0,0])",
-    "isolated_judge_load": "PASS (stateless=0.0e+00, causal=0.0e+00, roundtrip=OK, offsets=OK)",
+    "ddp_2rank_cross_family_k3": "PASS (28.6s, rcs=[0,0])",
+    "isolated_judge_load": "PASS (stateless=0.0e+00, causal=0.00e+00, roundtrip=OK, offsets=OK, bf16_precast=0.04104)",
     "check_submission": "PASS (None)",
     "compliance_hits": 0
   },
   "dev_bpb_tool_args": null,
-  "notes": "Staged and Gate-3 verified; awaiting Job 5 (exp10 60m Inkling 2 Mini) readout and free /shared/long_run/ slot before launch."
+  "notes": "Upgraded M2 with sr-03 Orthonormal DCT-II Fourier-FA3 (nanotb/399, 0.140277, +48% tok/s) and Gate-3 verified; awaiting Job 5 (exp10 60m Inkling 2 Mini) readout and free /shared/long_run/ slot before launch."
 }

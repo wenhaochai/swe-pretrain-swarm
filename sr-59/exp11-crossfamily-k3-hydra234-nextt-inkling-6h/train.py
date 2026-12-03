@@ -271,6 +271,8 @@ def parse():
     ap.add_argument("--ink_window", type=int, default=1024)
     ap.add_argument("--ink_rel_ext", type=int, default=1024)
     ap.add_argument("--ink_d_rel", type=int, default=16)
+    ap.add_argument("--ink_fourier_rel_near", type=int, default=64)
+    ap.add_argument("--ink_fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--ink_block_size", type=int, default=3)
     ap.add_argument("--ink_full_every", type=int, default=6)
     ap.add_argument("--ink_full_offset", type=int, default=3)
@@ -325,9 +327,9 @@ def parse():
     ap.add_argument("--m2_holo_gammas", type=str, default="0.38,0.68,0.88")
     ap.add_argument("--m2_rope_theta", type=float, default=500000.0)
     ap.add_argument("--m2_seed_offset", type=int, default=2027)
-    ap.add_argument("--m2_extra_mix_prob", type=float, default=0.35)
-    ap.add_argument("--m2_extra_cd_start", type=float, default=0.50)
-    ap.add_argument("--m2_extra_cd_end", type=float, default=0.68)
+    ap.add_argument("--m2_extra_mix_prob", type=float, default=0.44)
+    ap.add_argument("--m2_extra_cd_start", type=float, default=0.52)
+    ap.add_argument("--m2_extra_cd_end", type=float, default=0.70)
     ap.add_argument("--m2_neftune_eta", type=float, default=0.0)
     ap.add_argument("--m2_one_win_per_sess", type=int, default=0)
     ap.add_argument("--m2_golden_part_tile", type=int, default=1)
@@ -3982,6 +3984,16 @@ def _run_main():
                     sliding_window_size=int(args.ink_window),
                     rel_extent=int(args.ink_rel_ext),
                     d_rel=int(args.ink_d_rel),
+                    fourier_rel_near=(
+                        min(int(args.ink_fourier_rel_near), max(0, int(args.ink_rel_ext) // 2))
+                        if smoke_small
+                        else int(args.ink_fourier_rel_near)
+                    ),
+                    fourier_rel_freqs=(
+                        min(int(args.ink_fourier_rel_freqs), max(1, (int(args.ink_rel_ext) - min(int(args.ink_fourier_rel_near), max(0, int(args.ink_rel_ext) // 2))) // 2))
+                        if smoke_small
+                        else int(args.ink_fourier_rel_freqs)
+                    ),
                     n_layers_per_attn_res_block=ink_blk_sz,
                     full_every=int(args.ink_full_every),
                     full_offset=int(args.ink_full_offset),

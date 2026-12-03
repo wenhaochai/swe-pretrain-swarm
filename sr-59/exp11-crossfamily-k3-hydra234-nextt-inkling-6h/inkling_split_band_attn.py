@@ -618,6 +618,78 @@ class SplitBandInklingAttn(torch.autograd.Function):
         return dq, dk, dv, dr.to(r_dtype), dP, dsinks.to(s_dtype), None, None, None, None, None
 
 
+def _near_band_cpu_fwd(q, k, v, r, P, sinks_f, doc_start, near_win: int, rel_ext: int, sm_scale: float):
+    """Exact CPU near-band (`dist < near_win` + sink) forward for CPU smoke & judge CPU tests."""
+    N, H, HD = q.shape
+    KV = k.shape[1]
+    gqa = H // KV
+    ke = k.repeat_interleave(gqa, dim=1) if gqa > 1 else k
+    ve = v.repeat_interleave(gqa, dim=1) if gqa > 1 else v
+    qf, kf, vf = q.float(), ke.float(), ve.float()
+    rf, Pf = r.float(), P.float()
+    idx = torch.arange(N, device=q.device, dtype=torch.int64)
+    dist = idx[:, None] - idx[None, :]
+    valid = (idx[None, :] >= doc_start.long()[:, None]) & (dist >= 0) & (dist < near_win)
+    sc = torch.einsum("mhd,nhd->hmn", qf, kf) * sm_scale
+    lag_clamped = dist.clamp(0, max(0, rel_ext - 1))
+    bias_all = torch.matmul(rf, Pf.t())
+    bias = bias_all.permute(1, 0, 2).gather(2, lag_clamped.unsqueeze(0).expand(H, -1, -1))
+    sc = sc + torch.where((dist >= 0) & (dist < rel_ext), bias, torch.zeros_like(bias))
+    sc = sc.masked_fill(~valid.unsqueeze(0), float("-inf"))
+    sink_col = sinks_f.transpose(0, 1).unsqueeze(-1)
+    lse_h = torch.logsumexp(torch.cat([sc, sink_col], dim=-1), dim=-1)
+    p = torch.where(valid.unsqueeze(0), torch.exp(sc - lse_h.unsqueeze(-1)), 0.0)
+    out = torch.einsum("hmn,nhd->mhd", p.to(v.dtype).float(), vf).to(q.dtype)
+    return out, lse_h.transpose(0, 1).contiguous()
+
+
+def _near_band_cpu_bwd(q, k, v, r, P, do, lse, delta, doc_start, near_win: int, rel_ext: int, sm_scale: float):
+    """Exact CPU near-band backward given merged total `lse [N, H]` and `delta [N, H]`."""
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    gqa = H // KV
+    ke = k.repeat_interleave(gqa, dim=1) if gqa > 1 else k
+    ve = v.repeat_interleave(gqa, dim=1) if gqa > 1 else v
+    qf, kf, vf, dof = q.float(), ke.float(), ve.float(), do.float()
+    rf, Pf = r.float(), P.float()
+    idx = torch.arange(N, device=q.device, dtype=torch.int64)
+    dist = idx[:, None] - idx[None, :]
+    valid = (idx[None, :] >= doc_start.long()[:, None]) & (dist >= 0) & (dist < near_win)
+    sc = torch.einsum("mhd,nhd->hmn", qf, kf) * sm_scale
+    lag_clamped = dist.clamp(0, max(0, rel_ext - 1))
+    bias_all = torch.matmul(rf, Pf.t())
+    bias = bias_all.permute(1, 0, 2).gather(2, lag_clamped.unsqueeze(0).expand(H, -1, -1))
+    sc = sc + torch.where((dist >= 0) & (dist < rel_ext), bias, torch.zeros_like(bias))
+    lse_h = lse.transpose(0, 1).unsqueeze(-1)
+    del_h = delta.transpose(0, 1).unsqueeze(-1)
+    p = torch.where(valid.unsqueeze(0), torch.exp(sc - lse_h), 0.0)
+    dp = torch.einsum("mhd,nhd->hmn", dof, vf)
+    ds = p * (dp - del_h)
+    dq = (torch.einsum("hmn,nhd->mhd", ds.to(k.dtype).float(), kf) * sm_scale).to(q.dtype)
+    dke = torch.einsum("hmn,mhd->nhd", ds.to(q.dtype).float(), qf) * sm_scale
+    dve = torch.einsum("hmn,mhd->nhd", p.to(do.dtype).float(), dof)
+    if gqa > 1:
+        dk = dke.view(N, KV, gqa, HD).sum(2).to(k.dtype)
+        dv = dve.view(N, KV, gqa, HD).sum(2).to(v.dtype)
+    else:
+        dk = dke.to(k.dtype)
+        dv = dve.to(v.dtype)
+    in_rel = valid & (dist < rel_ext)
+    ds_rel = torch.where(in_rel.unsqueeze(0), ds, 0.0)
+    dt = torch.zeros((H, N, rel_ext), dtype=torch.float32, device=q.device)
+    dt.scatter_add_(2, lag_clamped.unsqueeze(0).expand(H, -1, -1), ds_rel)
+    dr = torch.matmul(dt.permute(1, 0, 2).to(r.dtype).float(), Pf).to(r.dtype)
+    dP = torch.einsum("mhc,hmr->rc", rf, dt.to(r.dtype).float())
+    return dq, dk, dv, dr, dP
+
+
+def _fa3_iface():
+    """Return cached Hopper FlashAttention-3 interface on current CUDA device (or None)."""
+    if not torch.cuda.is_available():
+        return None
+    return _load_fa3_iface(torch.cuda.current_device())
+
+
 def inkling_split_band_attn(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
                             bounds=None):
     return SplitBandInklingAttn.apply(

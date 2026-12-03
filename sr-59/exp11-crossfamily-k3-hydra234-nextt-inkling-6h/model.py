@@ -29,6 +29,11 @@ import lexical as LEX
 from short_decode import decode as _short_decode
 import triton_kernels as TK
 
+from inkling_attn_fourier import (
+    inkling_attn_fourier as _inkling_attn_fourier,
+    projected_rel_proj as _projected_rel_proj,
+    _FourierSplitBandAttn as _FourierSplitBandAttn,
+)
 try:
     import triton as _triton  # noqa: F401
     from inkling_split_band_attn import inkling_split_band_attn as inkling_attn_fused
@@ -128,6 +133,8 @@ INKLING_CONFIG = dict(
     sliding_window_size=1024,
     d_rel=16,
     rel_extent=1024,
+    fourier_rel_near=0,
+    fourier_rel_freqs=32,
     sconv_kernel_size=4,
     sconv_init_std=0.02,
     qk_l2_clip_threshold=16.0,
@@ -2037,6 +2044,8 @@ def reset_inkling_compile():
     _INK_MSG_GATE = _msg_gate_fn
     _INK_MHAR = _mhar_block_attn_res_impl
     _INK_COMPILED = False
+    if _FourierSplitBandAttn is not None:
+        _FourierSplitBandAttn._DLOG_BUF.clear()
 
 
 def compile_inkling_blocks(**kw):
@@ -2048,6 +2057,34 @@ def compile_inkling_blocks(**kw):
     _INK_MSG_GATE = torch.compile(_msg_gate_fn, **kw)
     _INK_MHAR = torch.compile(_mhar_block_attn_res_impl, **kw)
     _INK_COMPILED = True
+
+
+def _ink_attn_dispatch(blk, q, k, v, rel_states, sinks, meta):
+    doc_start, doc_end, _log_scale, _s1, _s2, _s3, cu_seqlens, bounds_sl, bounds_fl, _x0_in = meta
+    f_near = int(getattr(blk, "fourier_rel_near", 0))
+    f_freq = int(getattr(blk, "fourier_rel_freqs", 32))
+    if f_near > 0 and f_near < blk.rel_ext:
+        if _use_ink_triton_kernels(q) and _inkling_attn_fourier is not None and f_near in (64, 128):
+            return _inkling_attn_fourier(
+                q, k, v, rel_states, blk.rel_proj.weight, sinks,
+                doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
+                f_near, f_freq,
+            )
+        rel_w = _projected_rel_proj(blk.rel_proj.weight, f_near, f_freq)
+        return inkling_attn_ref(
+            q, k, v, rel_states, rel_w, sinks,
+            cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
+        )
+    if _use_ink_triton_kernels(q):
+        return inkling_attn_fused(
+            q, k, v, rel_states, blk.rel_proj.weight, sinks,
+            doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
+            bounds_sl if blk.is_sliding else bounds_fl,
+        )
+    return inkling_attn_ref(
+        q, k, v, rel_states, blk.rel_proj.weight, sinks,
+        cu_seqlens, blk.is_sliding, blk.window, blk.rel_ext,
+    )
 
 
 class InklingBlock(nn.Module):
@@ -2070,6 +2107,8 @@ class InklingBlock(nn.Module):
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 0))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 32))
         self.qk_clip = c["qk_l2_clip_threshold"]
         self.rel_clip = c["rel_l2_clip_threshold"]
         self.gate_cap = c["mlp_gate_softcap"]
@@ -2215,17 +2254,7 @@ class InklingBlock(nn.Module):
                 self._w_qrs_bf16 if use_prepack else None,
             )
 
-        if _use_ink_triton_kernels(q):
-            attn_out = inkling_attn_fused(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
-                doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
-                bounds_sl if self.is_sliding else bounds_fl,
-            )
-        else:
-            attn_out = inkling_attn_ref(
-                q, k, v, rel_states, self.rel_proj.weight, sinks,
-                cu_seqlens, self.is_sliding, self.window, self.rel_ext,
-            )
+        attn_out = _ink_attn_dispatch(self, q, k, v, rel_states, sinks, meta)
 
         a_f32 = _INK_ATTN_POST(
             attn_out, v, q_in, self.o_gate_proj.weight, self.o_proj.weight,
@@ -2426,7 +2455,8 @@ class Inkling2Mini(nn.Module):
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
             cu_seqlens, n_toks, self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
         )
-        if _use_ink_triton_kernels(ids) and precompute_attn_bounds is not None:
+        doc_start._split_band_pack = {}
+        if int(self.c.get("fourier_rel_near", 0)) <= 0 and _use_ink_triton_kernels(ids) and precompute_attn_bounds is not None:
             bounds_sl, bounds_fl = precompute_attn_bounds(
                 doc_start, doc_end, n_toks, int(self.c["sliding_window_size"]), torch.is_grad_enabled()
             )
