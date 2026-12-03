@@ -197,8 +197,8 @@ def parse():
     ap.add_argument("--extra_t0_share", type=float, default=0.55)
     ap.add_argument("--extra_anneal_start", type=float, default=0.72)
     ap.add_argument("--extra_zero_frac", type=float, default=0.78)
-    ap.add_argument("--extra_pass_gate", type=float, default=0.80)        # Group B primary-pass gate (0 disables; avoids <1-pass starvation)
-    ap.add_argument("--extra_pass_gate_width", type=float, default=0.15)
+    ap.add_argument("--extra_pass_gate", type=float, default=1.20)        # Projected effective-primary passes for full extra (0 disables; gates <0.80-pass smoke runs, active from step ~20 on 1h/2.4h/6h)
+    ap.add_argument("--extra_pass_gate_width", type=float, default=0.40)
     ap.add_argument("--extra_shard_toks_m", type=float, default=16.0)
     ap.add_argument("--extra_max_toks_t0_b", type=float, default=1.2)
     ap.add_argument("--extra_max_toks_t1_b", type=float, default=1.2)
@@ -3306,7 +3306,14 @@ def _train_single_member(
             p_ex_est = sum(extra_pool.current_probs()) if extra_pool is not None else 0.0
             prim_toks_seen += int(round((1.0 - p_ex_est) * step_toks))
             if extra_pool is not None:
-                extra_pool.set_prim_pass_frac(prim_toks_seen / float(prim_unique_toks))
+                if m_args.max_steps > 0:
+                    proj_passes = (float(m_args.max_steps) * float(step_toks)) / float(prim_unique_toks)
+                elif last_sync_step >= 10 and avg_dt > 0.0:
+                    est_tot_steps = float(m_budget_s) / max(0.05, float(avg_dt))
+                    proj_passes = (est_tot_steps * float(step_toks)) / float(prim_unique_toks)
+                else:
+                    proj_passes = 0.0
+                extra_pool.set_prim_pass_frac(proj_passes)
             batch_cur = first_batch if step == 1 else loader.next(device)
             if step == 1:
                 first_batch = None
@@ -4122,7 +4129,11 @@ def _run_main():
 
         prim_unique_toks = max(
             1,
-            sum(int(offs[i, 1] - offs[i, 0]) for i in range(len(offs)) if i not in holdout_set),
+            int(round(sum(
+                max(0.0, float(p_inc[i])) * int(offs[i, 1] - offs[i, 0])
+                for i in range(len(offs))
+                if i not in holdout_set
+            ))),
         )
         prim_arg_blk = 256
         prim_arg_blk_cs = (
