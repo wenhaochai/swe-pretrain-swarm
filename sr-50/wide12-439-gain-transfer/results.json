@@ -1,0 +1,61 @@
+{
+  "pairs": [
+    {
+      "seed": 43901,
+      "panels": {
+        "A": {
+          "parent": 2.2533419160715598,
+          "gain": 2.23850136811537,
+          "delta": -0.01484054795618972
+        },
+        "B": {
+          "parent": 2.1879678723899385,
+          "gain": 2.173556600567474,
+          "delta": -0.014411271822464489
+        }
+      },
+      "pooled_parent": 2.2194020150260747,
+      "pooled_gain": 2.204784332119671,
+      "pooled_delta": -0.01461768290640375
+    },
+    {
+      "seed": 43902,
+      "panels": {
+        "A": {
+          "parent": 2.211263747383299,
+          "gain": 2.2172186574179307,
+          "delta": 0.005954910034631666
+        },
+        "B": {
+          "parent": 2.1718494245243707,
+          "gain": 2.1959620873982275,
+          "delta": 0.024112662873856827
+        }
+      },
+      "pooled_parent": 2.1908012191033954,
+      "pooled_gain": 2.206182994907154,
+      "pooled_delta": 0.015381775803758657
+    }
+  ],
+  "mean_pooled_delta": 0.0003820464486774533,
+  "mean_panel_deltas": {
+    "A": -0.004442818960779027,
+    "B": 0.004850695525696169
+  },
+  "passed": false,
+  "delta_definition": "gain minus parent; bits per raw UTF-8 argument byte; negative favors gains",
+  "paired_checks": [
+    {
+      "seed": 43901,
+      "shared_init": "53f1f9a163d293996571475ce4f6ef57de26e03fe78d18b7ac22b1c9a9e6ef36",
+      "stream": "a2864622f111156f6f37ba20a829874083aa7bbeb0bfc7d5ba3b195c77a91fd5",
+      "training_argument_targets": 3081
+    },
+    {
+      "seed": 43902,
+      "shared_init": "2f35828cad938a7b66bb84dc2eaf5bc680660354e188bed6d3ca0fdabcd5647d",
+      "stream": "be1f0fd9e14ee6eb78f09c7f9bf8b3e6cd641c5bff7d85d4fa055c3113fadf0d",
+      "training_argument_targets": 2863
+    }
+  ]
+}

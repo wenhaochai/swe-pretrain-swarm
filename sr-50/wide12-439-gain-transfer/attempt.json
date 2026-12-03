@@ -1,0 +1,40 @@
+{
+  "agent": "sr-50",
+  "slug": "wide12-439-gain-transfer",
+  "status": "completed_cpu_train_only",
+  "claim": "2914a68",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "job": null,
+  "notes": "Preregistered gate not met; mean byte-pooled gain-minus-parent +0.000382 local BPB. No directional extrapolation to full width or official score.",
+  "prereg_commit": "d0d55a8bc0a54ae2798110fabf45deb1c737d9db",
+  "driver_commit": "a8c9c44f34a41aa8ccb26b9d74fd005298caabbd",
+  "parent": {
+    "record": "nanotb/439",
+    "official_bpb_tool_args": 0.1378667406536581,
+    "commit": "37f840d804cb9c3a99049ac6a75a03b63cb9b078",
+    "archive_sha256": "c05527df113f3fdf8f8ae5a318c8358b5598b4531c812a77133db9304137f883",
+    "params_at_proxy_width": 502097
+  },
+  "candidate": {
+    "branch": "sr-50/wide12-439-gains",
+    "commit": "cc4a634f70c4c0678925968db2207141af692638",
+    "archive_sha256": "a995a9b92303589866c1eb3b296de5e02d26113291a0cef90d3818634d971d66",
+    "params_at_proxy_width": 503249
+  },
+  "verification": "Both archives and all 18 source members checked against executed worktree files in every fit. Only model.py differs. No source archive changed. 279 common initial tensors matched by name/dtype/shape/bytes within each seed; all 24 gain vectors moved in both fits.",
+  "fits": 4,
+  "steps_per_fit": 64,
+  "unique_held_windows": 120,
+  "unique_held_repos": 40,
+  "unique_held_argument_tokens": 5793,
+  "unique_held_argument_bytes": 13697,
+  "panels": "Same two frozen held panels reused for both seeds, not 240 independent windows; training rows sampled with replacement from 640.",
+  "mean_delta": 0.0003820464486774533,
+  "gate_pass": false,
+  "source_data": "sr-50/inkling12-gains-ctx384@4ed22ecf1e50dcec5b4d701b61402ac6794ae092 (study.py:prep and panel.json); regenerate frozen NPZ with prep in that checkout or use the local byte-identical /tmp/sr50-ctx384-out/windows.npz or /workspace/ink16-screen-runtime/windows.npz. Hash asserted by fit.py. No corpus/checkpoints in this branch.",
+  "replay": "From a neutral cwd with the panel branch available to git, run python -I -B /absolute/path/to/fit.py ARM SEED /path/to/windows.npz on a fresh output checkout (remove or move prior endpoint files first). ARM=parent,gain; SEED=43901,43902. Then run python -I finish.py. CPU only, no trainer main or judge.",
+  "donor": "sr-50/inkling12-subscale-only@fb4039db80; /426 learned attention=2.0, FFN=0.5 initialization; no donor weights used.",
+  "scope": "Joint treatment: learned extra capacity and asymmetric initialization not separately identified. Tiny FP32 one-rank width/context/optimizer horizon, one argument-enriched window/update, simplified objective/data; no wall-clock prediction, significance, or dispatch decision. Reused panels not an independent confirmation corpus."
+}
