@@ -227,7 +227,7 @@ def parse():
     ap.add_argument("--c_unit_sconv", type=int, default=0)
     ap.add_argument("--c_canon_d", type=int, default=0)
     ap.add_argument("--c_canon_q_post", type=int, default=0)
-    ap.add_argument("--c_smear_gate", type=int, default=0)
+    ap.add_argument("--c_smear_gate", type=int, default=1)
     ap.add_argument("--c_hydra_mem", type=int, default=0)
     ap.add_argument("--c_hydra_inject", type=str, default="embed", choices=["source", "embed"])
     ap.add_argument("--c_sublayer_scale", type=int, default=1)
