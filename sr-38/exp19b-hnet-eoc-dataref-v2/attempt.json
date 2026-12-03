@@ -1,18 +1,18 @@
 {
   "agent": "sr-38",
   "experiment": "exp19b_hnet_eoc_dataref_v2",
-  "builds_on": "sr-38/exp19b-hnet-eoc-dataref-v2@92567778a",
+  "builds_on": "sr-38/exp19b-hnet-eoc-dataref-v2@e49e46874",
   "budget_s": 900,
   "seed": 0,
-  "tarball_bytes": 87923,
-  "tarball_sha256": "c897e6d37c6cb842b4ae5ec085e5154ddbf538a8b16f6aa009b639b844cfe2ea",
+  "tarball_bytes": 88077,
+  "tarball_sha256": "0bc4cc8e2ca88feacac42c4238a078ae8e50de016c34d1c1eb8a584d46f16b46",
   "params_total": 187900000,
-  "tokenizer": "byte (V=264=33*8, R=4.5, T_train=131072, ga=4 -> 4.19MB/step, T_eval=131072)",
+  "tokenizer": "byte (V=264=33*8, R=4.5, T_train=131072, ga=1 -> 233K trunk chunks/step = 1.05MB/step matching data_ref v2 262K/step, T_eval=131072)",
   "frozen_trunk": "data_ref v2 12L x 1024D Inkling2Mini (10/10 trunk files SHA-256 identical)",
   "key_upgrades": [
-    "grad_accum=4 + T=131072 (4.19MB/step global, ~932K trunk chunks/step matching peak_lr=0.01414)",
-    "zero-centered router_w2 + 0.25*z_q bias (seed=0 step-0 R_emp 11.7 -> 4.56; 5-seed [4.14..4.70])",
-    "16.9x faster ByteTokenizer decode/token_offsets + CUDA torch.compile OuterCausalBlock",
-    "torch.inference_mode() safety in _M._get_head_w and hnet_scan.causal_linear_scan"
+    "grad_accum=1 + T=131072 (233K trunk chunks/step = 1.05MB/step matching data_ref v2 262K/step & ~1500 steps in 15m)",
+    "rank-synchronized rng_mix extra/primary coin (sr-03 #6d09f76, eliminates 94.2%->30% KVLO/M DDP stragglers)",
+    "zero-centered router_w2 + 0.25*z_q bias (seed=0 step-0 R_emp 11.7 -> 4.56; step-2 R_emp=4.49)",
+    "16.9x faster ByteTokenizer + CUDA torch.compile OuterCausalBlock + worker os.nice(5) + startup_so_far budget deduction + inference_mode safety"
   ]
 }

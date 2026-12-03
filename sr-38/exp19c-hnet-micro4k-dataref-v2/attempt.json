@@ -1,18 +1,18 @@
 {
   "agent": "sr-38",
   "experiment": "exp19c_hnet_micro4k_dataref_v2",
-  "builds_on": "sr-38/exp19b-hnet-eoc-dataref-v2@92567778a",
+  "builds_on": "sr-38/exp19b-hnet-eoc-dataref-v2@e49e46874",
   "budget_s": 900,
   "seed": 0,
-  "tarball_bytes": 87916,
-  "tarball_sha256": "9e464d3089a3e6901562fd9158fc3f8491e11bfd246916066cc5ae1eb51c08de",
+  "tarball_bytes": 88075,
+  "tarball_sha256": "a241583cab3aa0c9eb2dfa4873d00631b4c2d6517ea5960cc8fafeff4c653d93",
   "params_total": 191800000,
-  "tokenizer": "tiktoken PlainBL micro-atom BPE (V=4096, R=2.0, T_train=65536, ga=4 -> ~7MB/step, T_eval=65536 -> ~220KB window)",
+  "tokenizer": "tiktoken PlainBL micro-atom BPE (V=4096, R=2.0, T_train=65536, ga=1 -> 262K trunk chunks/step = ~1.75MB/step matching data_ref v2 262K/step, T_eval=65536 -> ~220KB window)",
   "frozen_trunk": "data_ref v2 12L x 1024D Inkling2Mini (10/10 trunk files SHA-256 identical)",
   "key_upgrades": [
     "ablation-proven PlainBL V=4096 R=2.0 (beat V=2048 by -0.52 bpb & IsoClean_4k by -0.40 bpb on 2/2 seeds)",
     "Rust tiktoken_bpe runtime (3.12 MB/s/worker = 8x faster than HF tokenizers; O(N) NumPy exact UTF-8 byte offsets)",
-    "grad_accum=4 + T=65536 (~1.05M trunk chunks/step matching data_ref v2 peak_lr=0.01414)",
-    "zero-centered router_w2 + 0.25*z_q bias (step-0 R_emp=2.10 on target 2.00)"
+    "grad_accum=1 + T=65536 (exact 262K trunk chunks/step matching data_ref v2 32K*8 & ~1550 steps in 15m)",
+    "rank-synchronized rng_mix extra/primary coin (sr-03 #6d09f76) + zero-centered router_w2 + worker os.nice(5) + startup_so_far budget deduction"
   ]
 }

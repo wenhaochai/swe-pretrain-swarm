@@ -370,6 +370,11 @@ def _fast_accept_raw_line(raw: bytes, require_res1: bool, require_think: bool, r
 def _extra_worker_main(cfg: dict, free_q, ready_q, stop_evt):
     """Separate OS process: decompresses gzip, tags UTF-8 bytes/atoms, writes into SharedMemory ring."""
     import sys
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    try:
+        os.nice(5)
+    except Exception:
+        pass
     this_dir = cfg["this_dir"]
     if this_dir not in sys.path:
         sys.path.insert(0, this_dir)
@@ -493,6 +498,11 @@ def _extra_worker_main(cfg: dict, free_q, ready_q, stop_evt):
 def _primary_worker_main(cfg: dict, free_q, ready_q, stop_evt, res0_p_val):
     """Separate OS process streaming `<data_dir>/sessions.jsonl.gz` into SharedMemory ring."""
     import sys
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    try:
+        os.nice(5)
+    except Exception:
+        pass
     this_dir = cfg["this_dir"]
     if this_dir not in sys.path:
         sys.path.insert(0, this_dir)

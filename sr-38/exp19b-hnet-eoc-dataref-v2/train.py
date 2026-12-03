@@ -70,7 +70,7 @@ def parse_args():
     ap.add_argument("--trunk_bucket", type=int, default=2048)
     ap.add_argument("--checkpoint_outer", type=int, default=1)
     ap.add_argument("--train_seq_len", type=int, default=131072)
-    ap.add_argument("--grad_accum", type=int, default=4)
+    ap.add_argument("--grad_accum", type=int, default=1)
     ap.add_argument("--eval_seq_len", type=int, default=131072)
 
     # Exact data_ref v2 optimizer & WSD/SWA/PEMA schedule constants (frozen per DATA_TRACK.md)
@@ -570,7 +570,7 @@ def main():
     train_T = int(args.train_seq_len)
     grad_accum = max(1, int(args.grad_accum))
     # Estimate ~3.8 GB kept primary corpus for exact data_ref v2 epoch WD scaling (0.45 e-folds/ep)
-    est_ep_toks = max(float(world * train_T * grad_accum * 100), 3.8e9 if args.tokenizer_type == "byte" else 1.5e9)
+    est_ep_toks = max(float(world * train_T * grad_accum * 100), 3.8e9 if args.tokenizer_type == "byte" else 1.2e9)
     steps_per_ep_est = max(1.0, est_ep_toks / float(max(1, world * train_T * grad_accum)))
     wd_efolds = float(args.wd_efolds_per_epoch)
     m_muon_wd = wd_efolds / max(1e-9, peak_lr * steps_per_ep_est) if wd_efolds > 0.0 else 0.0
@@ -662,12 +662,13 @@ def main():
     )
     gW_fp32_pad = torch.zeros((opt.head_vocab_pad, d_outer), dtype=torch.float32, device=device)
 
-    # Compute exact wall-clock training budget
+    # Compute exact wall-clock training budget (deducting startup wall so total fits cleanly inside --budget)
+    startup_so_far = max(0.0, time.perf_counter() - t_wall0)
     if float(args.target_train_wall) > 0.0:
-        train_budget_s = float(args.target_train_wall)
+        train_budget_s = max(15.0, float(args.target_train_wall) - startup_so_far)
     else:
         reserve_s = min(110.0, max(12.0, 0.12 * float(args.budget)))
-        train_budget_s = max(15.0, float(args.budget) - reserve_s)
+        train_budget_s = max(15.0, float(args.budget) - reserve_s - startup_so_far)
 
     if rank == 0:
         print(
@@ -684,7 +685,7 @@ def main():
     def _next_batch(p_extra: float, rng_mix: random.Random):
         arr_pair = None
         if extra_stream is not None and p_extra > 0.0 and rng_mix.random() < p_extra:
-            arr_pair = extra_stream.try_get_window(timeout=0.0)
+            arr_pair = extra_stream.try_get_window(timeout=0.05)
         if arr_pair is None:
             arr_pair = prim_stream.get_window(timeout=60.0)
         ids_np, cats_np = arr_pair
@@ -698,7 +699,8 @@ def main():
         valid = (tgt != bos_id) & (cat_t > 0)
         return inp, cu, tgt, cat_t, valid
 
-    rng_mix = random.Random(args.seed + rank * 31337 + 7)
+    # Rank-synchronized extra/primary coin (sr-03 #6d09f76): eliminates 94.2% -> 30% KVLO/M DDP stragglers
+    rng_mix = random.Random(args.seed + 7)
     head_works = []
 
     try:
