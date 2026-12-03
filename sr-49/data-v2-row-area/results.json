@@ -1,0 +1,180 @@
+
+
+
+{
+  "T": 32768,
+  "layer_windows": [
+    1024,
+    1024,
+    1024,
+    -1,
+    1024,
+    1024,
+    1024,
+    1024,
+    1024,
+    -1,
+    1024,
+    1024
+  ],
+  "native": {
+    "n": 112,
+    "mean_area": 0.19696427119613094,
+    "area_quantiles": [
+      0.09737032325938344,
+      0.1889087988141303,
+      0.21793619791666666,
+      0.21793619791666666,
+      0.21793619791666666
+    ],
+    "full_length": 74,
+    "mean_longest": 29848.785714285714,
+    "arg_targets": 405691
+  },
+  "extra": {
+    "n": 128,
+    "mean_area": 0.1816368400795909,
+    "area_quantiles": [
+      0.027151499409228563,
+      0.1410357952505971,
+      0.21793619791666666,
+      0.21793619791666666,
+      0.21793619791666666
+    ],
+    "full_length": 81,
+    "mean_longest": 28668.2734375,
+    "arg_targets": 530655
+  },
+  "groups": [
+    {
+      "rank": 0,
+      "worker": 0,
+      "n": 16,
+      "mean_area": 0.18730232158365348,
+      "area_quantiles": [
+        0.039916231452176966,
+        0.16774184563352415,
+        0.21793619791666666,
+        0.21793619791666666,
+        0.21793619791666666
+      ],
+      "full_length": 11,
+      "mean_longest": 29290.5625,
+      "arg_targets": 60168
+    },
+    {
+      "rank": 0,
+      "worker": 1,
+      "n": 16,
+      "mean_area": 0.1803896456743435,
+      "area_quantiles": [
+        0.05746707615132133,
+        0.13785438220171878,
+        0.21793619791666666,
+        0.21793619791666666,
+        0.21793619791666666
+      ],
+      "full_length": 10,
+      "mean_longest": 28416.0625,
+      "arg_targets": 67692
+    },
+    {
+      "rank": 1,
+      "worker": 0,
+      "n": 16,
+      "mean_area": 0.1920842146500945,
+      "area_quantiles": [
+        0.045830197632312775,
+        0.2133874554807941,
+        0.21793619791666666,
+        0.21793619791666666,
+        0.21793619791666666
+      ],
+      "full_length": 12,
+      "mean_longest": 30039.375,
+      "arg_targets": 62079
+    },
+    {
+      "rank": 1,
+      "worker": 1,
+      "n": 16,
+      "mean_area": 0.16769149221363477,
+      "area_quantiles": [
+        0.027151499409228563,
+        0.1383531344666456,
+        0.21793619791666666,
+        0.21793619791666666,
+        0.21793619791666666
+      ],
+      "full_length": 9,
+      "mean_longest": 27190.0,
+      "arg_targets": 62641
+    },
+    {
+      "rank": 2,
+      "worker": 0,
+      "n": 16,
+      "mean_area": 0.17617809994650693,
+      "area_quantiles": [
+        0.08144293647880355,
+        0.12409885864083965,
+        0.21317785854140917,
+        0.21793619791666666,
+        0.21793619791666666
+      ],
+      "full_length": 8,
+      "mean_longest": 28350.5625,
+      "arg_targets": 72130
+    },
+    {
+      "rank": 2,
+      "worker": 1,
+      "n": 16,
+      "mean_area": 0.18230797826739337,
+      "area_quantiles": [
+        0.0350529837111632,
+        0.1970954940964778,
+        0.21793619791666666,
+        0.21793619791666666,
+        0.21793619791666666
+      ],
+      "full_length": 12,
+      "mean_longest": 28290.0,
+      "arg_targets": 74975
+    },
+    {
+      "rank": 3,
+      "worker": 0,
+      "n": 16,
+      "mean_area": 0.1869211927987635,
+      "area_quantiles": [
+        0.08737523481249809,
+        0.16845598029127964,
+        0.21793619791666666,
+        0.21793619791666666,
+        0.21793619791666666
+      ],
+      "full_length": 9,
+      "mean_longest": 29136.1875,
+      "arg_targets": 63133
+    },
+    {
+      "rank": 3,
+      "worker": 1,
+      "n": 16,
+      "mean_area": 0.18021977550233714,
+      "area_quantiles": [
+        0.06897648796439171,
+        0.1341444544183711,
+        0.21793619791666666,
+        0.21793619791666666,
+        0.21793619791666666
+      ],
+      "full_length": 10,
+      "mean_longest": 28633.4375,
+      "arg_targets": 67837
+    }
+  ],
+  "extra_to_native_mean_area": 0.9221816676524168,
+  "scope": "v2 stock estimator applied to actual model cu boundaries, normalized by full global area. Native: uniform 128 TRAIN sessions, unsharded epoch-zero one-window pack, no resampling. Extra: first 16 actual windows per isolated worker, ranks 0..3, no exclusions. Not actual displaced rows, rank maxima, GPU timing, or BPB."
+}
