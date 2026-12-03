@@ -119,7 +119,7 @@ def parse():
     ap.add_argument("--attn_res_block", type=int, default=6)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=1)
-    ap.add_argument("--ckpt_min_tokens", type=int, default=32769)
+    ap.add_argument("--ckpt_min_tokens", type=int, default=32768)
     # 3-Stage Native-32K Critical-Batch + SDE Step/Beta2 Scaling + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage1_end", type=float, default=0.18)

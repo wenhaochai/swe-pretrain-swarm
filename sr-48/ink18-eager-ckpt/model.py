@@ -1178,11 +1178,8 @@ class Inkling2Mini(nn.Module):
                 and bool(self.c.get("checkpoint_loop", True))
                 and (n_toks >= ckpt_min_toks)
             )
-            L = len(self.layers)
-            ck_lo = L // 4
-            ck_hi = L - (L // 4)
-            for li, blk in enumerate(self.layers):
-                if use_unloop_ckpt and (ck_lo <= li < ck_hi):
+            for blk in self.layers:
+                if use_unloop_ckpt:
                     new_h, nbr = split_block(blk, hidden_states, normed_blocks, None, meta)
                 else:
                     new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
