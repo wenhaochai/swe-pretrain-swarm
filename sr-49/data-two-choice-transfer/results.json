@@ -1,0 +1,48 @@
+
+
+
+
+
+
+{
+  "rows": [
+    {
+      "fit_seed": 4917,
+      "test_seed": 4921,
+      "T": 16384,
+      "test_targets": 597917,
+      "ref": 9.865375506415118,
+      "choice": 9.842964974991112,
+      "delta": -0.022410531424005953
+    },
+    {
+      "fit_seed": 4917,
+      "test_seed": 4921,
+      "T": 32768,
+      "test_targets": 597917,
+      "ref": 9.85927895568837,
+      "choice": 9.835466142353338,
+      "delta": -0.0238128133350326
+    },
+    {
+      "fit_seed": 4921,
+      "test_seed": 4917,
+      "T": 16384,
+      "test_targets": 668349,
+      "ref": 9.963723245794617,
+      "choice": 9.928396813167916,
+      "delta": -0.03532643262670021
+    },
+    {
+      "fit_seed": 4921,
+      "test_seed": 4917,
+      "T": 32768,
+      "test_targets": 668349,
+      "ref": 9.927077814293968,
+      "choice": 9.904532518415575,
+      "delta": -0.022545295878392935
+    }
+  ],
+  "gate": true,
+  "scope": "Session-disjoint TRAIN panels, shared TRAIN-fit tokenizer, fixed packed positions not fixed number of fit targets. Pooled bits/argument target token, no neural model or Dev BPB."
+}
