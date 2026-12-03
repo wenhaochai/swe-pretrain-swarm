@@ -44,6 +44,7 @@ _DCT_BASIS_CACHE = {}
 _DCT_CARRIER_CACHE = {}
 
 
+@torch.inference_mode(False)
 def _get_dct_basis(L_mid: int, nfreq: int, device: torch.device) -> torch.Tensor:
     key = (int(L_mid), int(nfreq), device)
     B = _DCT_BASIS_CACHE.get(key)
@@ -58,6 +59,7 @@ def _get_dct_basis(L_mid: int, nfreq: int, device: torch.device) -> torch.Tensor
     return B
 
 
+@torch.inference_mode(False)
 def _get_dct_carriers(max_pos: int, near_win: int, L_mid: int, nfreq: int, device: torch.device, k_dtype: torch.dtype):
     cap = max(4096, 1 << max(0, int(max_pos - 1)).bit_length())
     key = (cap, int(near_win), int(L_mid), int(nfreq), device, k_dtype)
@@ -345,6 +347,7 @@ def _run_band_flash_bwd(
     )
 
 
+@torch.inference_mode(False)
 def _get_band_flash_spec(device: torch.device, H: int, KV: int, hd_val: int, hd_qk: int, use_window: bool):
     """One-time cached numerical self-verification (`fwd` + merged-`LSE` `bwd`) of FA3 -> ATen Flash2 -> ref."""
     if device.type != "cuda" or os.environ.get("TRITON_INTERPRET") == "1":
@@ -612,16 +615,17 @@ class _FourierSplitBandAttn(torch.autograd.Function):
             out.index_copy_(0, far_q_idx, out_f)
             lse.index_copy_(0, far_q_idx, lse_f)
 
-        ctx.save_for_backward(
-            q, k, v, r, P_near, sinks_f, out, lse, q_e, ke_step,
-            doc_start, doc_end, kv_lo_bwd, q_hi_bwd, rng_mid, unused_mid, rng_far, unused_far,
-        )
-        ctx.mid_pack = mid_pack if has_mid else None
-        ctx.far_pack = far_pack if has_far else None
-        ctx.cfg = (
-            near_win, mid_hi, win_left, mid_kind, mid_lse_hm, far_kind, far_lse_hm,
-            rel_states.dtype, w_near.dtype, sinks.dtype,
-        )
+        if not torch.is_inference_mode_enabled():
+            ctx.save_for_backward(
+                q, k, v, r, P_near, sinks_f, out, lse, q_e, ke_step,
+                doc_start, doc_end, kv_lo_bwd, q_hi_bwd, rng_mid, unused_mid, rng_far, unused_far,
+            )
+            ctx.mid_pack = mid_pack if has_mid else None
+            ctx.far_pack = far_pack if has_far else None
+            ctx.cfg = (
+                near_win, mid_hi, win_left, mid_kind, mid_lse_hm, far_kind, far_lse_hm,
+                rel_states.dtype, w_near.dtype, sinks.dtype,
+            )
         return out
 
     @staticmethod

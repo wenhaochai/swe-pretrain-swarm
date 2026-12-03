@@ -464,8 +464,9 @@ def _holo_ema_bwd_impl(dy: torch.Tensor, doc_end: torch.Tensor, out_dtype: torch
 class _HoloEmaFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x: torch.Tensor, doc_start: torch.Tensor, doc_end: torch.Tensor) -> torch.Tensor:
-        ctx.save_for_backward(doc_end)
-        ctx.x_dtype = x.dtype
+        if not torch.is_inference_mode_enabled():
+            ctx.save_for_backward(doc_end)
+            ctx.x_dtype = x.dtype
         return _holo_ema_fwd_impl(x, doc_start)
 
     @staticmethod

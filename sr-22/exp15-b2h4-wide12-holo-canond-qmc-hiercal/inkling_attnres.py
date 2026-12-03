@@ -246,8 +246,9 @@ class _BlockAttnRes(torch.autograd.Function):
             blocks_c or (partial_c,), partial_c, qw, out, rstd, probs, N, eps, scale,
             D=D, NB=nb, NQ=nq, KP=kp, W=w, BLOCK_N=bn, BLOCK_D=bd, num_warps=nw,
         )
-        ctx.save_for_backward(qw, partial_c, rstd, probs, *blocks_c)
-        ctx.meta = (nq, kp, w, N, D, scale, query.shape)
+        if not torch.is_inference_mode_enabled():
+            ctx.save_for_backward(qw, partial_c, rstd, probs, *blocks_c)
+            ctx.meta = (nq, kp, w, N, D, scale, query.shape)
         return out
 
     @staticmethod

@@ -249,9 +249,10 @@ class InklingAttnFused(torch.autograd.Function):
             N, HD ** -0.5,
             GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN,
             LAGW=triton.next_power_of_2(BM + BN), num_warps=NW, num_stages=NST)
-        ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end)
-        ctx.cfg = (is_sliding, window, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, bwd_bounds)
-        ctx.tile = A.BWD_TILE
+        if not torch.is_inference_mode_enabled():
+            ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end)
+            ctx.cfg = (is_sliding, window, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, bwd_bounds)
+            ctx.tile = A.BWD_TILE
         return out
 
     @staticmethod

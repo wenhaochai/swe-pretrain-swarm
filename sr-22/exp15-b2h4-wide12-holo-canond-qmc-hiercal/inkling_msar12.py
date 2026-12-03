@@ -278,7 +278,8 @@ class _UnitMSAR12Fn(torch.autograd.Function):
     def forward(ctx, x: torch.Tensor, w12: torch.Tensor, doc_start: torch.Tensor) -> torch.Tensor:
         N, C = x.shape
         ds = doc_start.contiguous() if doc_start.dtype == torch.int32 else doc_start.to(torch.int32).contiguous()
-        ctx.save_for_backward(x, w12, ds)
+        if not torch.is_inference_mode_enabled():
+            ctx.save_for_backward(x, w12, ds)
         if N == 0 or C == 0:
             return torch.empty((N, C), dtype=x.dtype, device=x.device)
         if not _use_triton(x):

@@ -478,10 +478,11 @@ class SplitBandInklingAttn(torch.autograd.Function):
             out_near, lse_near = _near_band_cpu_fwd(q, k, v, r, P, sinks_f, doc_start, near_win, rel_ext, sm_scale)
 
         if is_sliding or far_pack is None:
-            ctx.has_far = False
-            ctx.save_for_backward(q, k, v, r, P, sinks_f, out_near, lse_near, doc_start, doc_end, kv_lo_bwd, q_hi_bwd)
-            ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, 0, 0)
-            ctx.tile = SplitBandInklingAttn.BWD_TILE
+            if not torch.is_inference_mode_enabled():
+                ctx.has_far = False
+                ctx.save_for_backward(q, k, v, r, P, sinks_f, out_near, lse_near, doc_start, doc_end, kv_lo_bwd, q_hi_bwd)
+                ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, 0, 0)
+                ctx.tile = SplitBandInklingAttn.BWD_TILE
             return out_near
 
         far_q_idx, far_kv_idx, cu_far, max_far = far_pack
@@ -526,13 +527,14 @@ class SplitBandInklingAttn(torch.autograd.Function):
         out.index_copy_(0, far_q_idx, out_sub)
         lse.index_copy_(0, far_q_idx, lse_sub)
 
-        ctx.has_far = True
-        ctx.save_for_backward(
-            q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo_bwd, q_hi_bwd,
-            far_q_idx, far_kv_idx, cu_far, rng_state, unused,
-        )
-        ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, max_far, fa_mode)
-        ctx.tile = SplitBandInklingAttn.BWD_TILE
+        if not torch.is_inference_mode_enabled():
+            ctx.has_far = True
+            ctx.save_for_backward(
+                q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo_bwd, q_hi_bwd,
+                far_q_idx, far_kv_idx, cu_far, rng_state, unused,
+            )
+            ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, max_far, fa_mode)
+            ctx.tile = SplitBandInklingAttn.BWD_TILE
         return out
 
     @staticmethod
