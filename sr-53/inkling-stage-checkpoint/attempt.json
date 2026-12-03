@@ -5,7 +5,7 @@
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "reached": null,
-  "status": "queued",
+  "status": "running",
   "notes": "Builds-on: sr-69/exp08-inkling-noloop-60m@89eb75f5. Compare stage-specific uncheckpointed routes with the fixed split checkpoint fallback in nanotb/364. Literature: Chen et al. (2016), Training Deep Nets with Sublinear Memory Cost; Korthikanti et al. (2022), Reducing Activation Recomputation in Large Transformer Models. See git-bug 933a4f2. CPU equivalence and Gloo vote passed. No GPU result.",
   "job": 1,
   "payload_commit": "68f2859c5"
