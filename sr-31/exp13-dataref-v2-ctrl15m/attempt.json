@@ -1,0 +1,11 @@
+{
+  "agent": "sr-31",
+  "campaign": "speedrun",
+  "track": "Group B: Data Efficiency",
+  "experiment": "exp13-dataref-v2-ctrl15m",
+  "base": "/opt/start/data_ref (v2: 12L x D=1024 Inkling 2 Mini single-pass, 228.2M params)",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "test_time_adaptation": false,
+  "description": "15-minute (900s budget, target_train_wall=790.0) unmodified data_ref v2 baseline control per owner 16:25 UTC directive (only Cause-N4 per-rank /tmp Triton/Inductor cache override and inference_mode _version safety guard)."
+}
