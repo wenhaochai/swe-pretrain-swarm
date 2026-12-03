@@ -55,9 +55,55 @@ _EMPTY_ANY_TC_RE = re.compile(
 )
 _FULL_TC_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 _ASST_HDR_STR = "<|start_header_id|>assistant<|end_header_id|>"
+_USER_HDR_STR = "<|start_header_id|>user<|end_header_id|>"
+_EOT_STR = "<|eot_id|>"
+_USER_HDR_BYTES = b"<|start_header_id|>user<|end_header_id|>"
+_EOT_BYTES = b"<|eot_id|>"
 _RES1_BYTES_RE = re.compile(rb'"resolved"\s*:\s*(?:1|true)\b')
 _GZIP_MAGIC = b"\x1f\x8b\x08"
 _INST_PR_RE = re.compile(r"^([a-z0-9._-]+?)-\d+$")
+
+
+def first_user_prompt_crc32_str(txt: str) -> int:
+    """Computes canonical whitespace-normalized CRC32 of the first user turn (`0` if absent/tiny)."""
+    if not txt:
+        return 0
+    i = txt.find(_USER_HDR_STR, 0, 65536)
+    if i < 0:
+        return 0
+    st = i + len(_USER_HDR_STR)
+    en = txt.find(_EOT_STR, st, st + 8192)
+    sub = txt[st : (en if en > st else st + 4096)]
+    norm = " ".join(sub.split())[:1536]
+    if len(norm) < 24:
+        return 0
+    return (zlib.crc32(norm.encode("utf-8", "ignore")) & 0xFFFFFFFF) or 1
+
+
+def first_user_prompt_crc32_raw_json(ln: bytes) -> int:
+    """Bit-exact fast raw-JSON-line counterpart of `first_user_prompt_crc32_str` (~190 us/line,
+    avoids full 200 KB `json.loads` during streaming reservoir admission)."""
+    i = ln.find(_USER_HDR_BYTES, 0, 98304)
+    if i < 0:
+        return 0
+    st = i + len(_USER_HDR_BYTES)
+    en = ln.find(_EOT_BYTES, st, st + 12288)
+    raw = ln[st : (en if en > st else st + 6144)]
+    if raw.endswith(b"\\"):
+        raw = raw[:-1]
+    sub = ""
+    for cut in range(0, 7):
+        try:
+            sub = json.loads(b'"' + (raw if cut == 0 else raw[:-cut]) + b'"')
+            break
+        except Exception:
+            continue
+    if not sub:
+        return 0
+    norm = " ".join(sub.split())[:1536]
+    if len(norm) < 24:
+        return 0
+    return (zlib.crc32(norm.encode("utf-8", "ignore")) & 0xFFFFFFFF) or 1
 
 
 def canon_repo_key(rk: str) -> str:
@@ -266,18 +312,21 @@ def _discover_candidate_groups(extra_root: str) -> list:
     return groups
 
 
-def _find_gzip_member_in_range(fp, start_off: int, limit_off: int, file_sz: int) -> int:
+def _find_gzip_member_in_range(
+    fp, start_off: int, limit_off: int, file_sz: int, max_s: float = 2.5
+) -> int:
     """Finds the first valid concatenated gzip member header starting in `[start_off, limit_off)`
     using sequential 8 MiB reads and in-memory zlib header verification (zero random seeks).
     """
     if start_off <= 0:
         return 0
+    t_find0 = time.perf_counter()
     fp.seek(start_off)
     CHUNK = 8 << 20
     CARRY = 65536
     pos = start_off
     carry = b""
-    while pos < limit_off:
+    while pos < limit_off and (time.perf_counter() - t_find0) < max_s:
         to_read = min(CHUNK, max(0, file_sz - pos))
         if to_read <= 0:
             break
@@ -318,9 +367,9 @@ def _has_multiple_gzip_members(path: str) -> bool:
         if sz < (64 << 20):
             return False
         probe_lo = sz // 3
-        probe_hi = min(sz, probe_lo + (320 << 20))
+        probe_hi = min(sz, probe_lo + (256 << 20))
         with open(path, "rb") as fp:
-            sync = _find_gzip_member_in_range(fp, probe_lo, probe_hi, sz)
+            sync = _find_gzip_member_in_range(fp, probe_lo, probe_hi, sz, max_s=2.5)
         return sync >= probe_lo
     except Exception:
         return False
@@ -376,43 +425,71 @@ def _probe_one_group(args_tup):
     probe_files = files[:4]
     per_file_cap = max(8, (max_res1 + len(probe_files) - 1) // max(1, len(probe_files)))
     per_file_scan = max(64, max_scan_lines // max(1, len(probe_files)))
-    t0 = time.perf_counter()
     for fp_path in probe_files:
         try:
             sz = os.path.getsize(fp_path)
             if fp_path.endswith(".gz") and sz >= (128 << 20):
                 with open(fp_path, "rb") as raw_fp:
-                    mid_sync = _find_gzip_member_in_range(
-                        raw_fp, sz // 2, min(sz, (sz // 2) + (256 << 20)), sz
-                    )
-                    starts = [0, mid_sync] if mid_sync > 0 else [0]
-                    sub_cap = max(4, (per_file_cap + len(starts) - 1) // len(starts))
-                    sub_scan = max(32, per_file_scan // len(starts))
-                    for s_off in starts:
-                        got_s = 0
-                        sc_s = 0
-                        for ln in _iter_gzip_member_lines(raw_fp, s_off, sz, t0, 8.0):
-                            sc_s += 1
-                            n_scanned += 1
-                            if b'"resolved"' in ln and not _RES1_BYTES_RE.search(ln):
-                                if sc_s >= sub_scan:
-                                    break
-                                continue
-                            try:
-                                obj = json.loads(ln)
-                            except Exception:
-                                continue
-                            res_v = obj.get("resolved", 1)
-                            if res_v is not None and res_v not in (1, True):
-                                if sc_s >= sub_scan:
-                                    break
-                                continue
-                            txt = obj.get("text", "")
-                            if txt:
-                                _accumulate_text_stats(txt, st)
-                                got_s += 1
-                            if got_s >= sub_cap or sc_s >= sub_scan:
+                    # Probe s_off=0 FIRST in a single pass with its own dedicated timer so single-member
+                    # archives never starve or re-decompress from byte 0; then add a fast mid-file sample
+                    # when multi-member gzip boundaries exist.
+                    got_h = 0
+                    sc_h = 0
+                    t_h = time.perf_counter()
+                    for ln in _iter_gzip_member_lines(raw_fp, 0, sz, t_h, 4.5):
+                        sc_h += 1
+                        n_scanned += 1
+                        if b'"resolved"' in ln and not _RES1_BYTES_RE.search(ln):
+                            if sc_h >= per_file_scan:
                                 break
+                            continue
+                        try:
+                            obj = json.loads(ln)
+                        except Exception:
+                            continue
+                        res_v = obj.get("resolved", 1)
+                        if res_v is not None and res_v not in (1, True):
+                            if sc_h >= per_file_scan:
+                                break
+                            continue
+                        txt = obj.get("text", "")
+                        if txt:
+                            _accumulate_text_stats(txt, st)
+                            got_h += 1
+                        if got_h >= per_file_cap or sc_h >= per_file_scan:
+                            break
+                    if got_h > 0:
+                        mid_sync = _find_gzip_member_in_range(
+                            raw_fp, sz // 2, min(sz, (sz // 2) + (220 << 20)), sz, max_s=0.9
+                        )
+                        if mid_sync > 0:
+                            mid_cap = max(8, per_file_cap // 2)
+                            mid_scan = max(32, per_file_scan // 2)
+                            got_m = 0
+                            sc_m = 0
+                            t_m = time.perf_counter()
+                            for ln in _iter_gzip_member_lines(raw_fp, mid_sync, sz, t_m, 3.5):
+                                sc_m += 1
+                                n_scanned += 1
+                                if b'"resolved"' in ln and not _RES1_BYTES_RE.search(ln):
+                                    if sc_m >= mid_scan:
+                                        break
+                                    continue
+                                try:
+                                    obj = json.loads(ln)
+                                except Exception:
+                                    continue
+                                res_v = obj.get("resolved", 1)
+                                if res_v is not None and res_v not in (1, True):
+                                    if sc_m >= mid_scan:
+                                        break
+                                    continue
+                                txt = obj.get("text", "")
+                                if txt:
+                                    _accumulate_text_stats(txt, st)
+                                    got_m += 1
+                                if got_m >= mid_cap or sc_m >= mid_scan:
+                                    break
             else:
                 got_f = 0
                 sc_f = 0
@@ -530,6 +607,7 @@ def _prepare_encode_state(
     ctok_json_path: str,
     extra_mode: str,
     exclude_repos: set,
+    exclude_prompt_crcs: set | None = None,
     demote_empty_args: bool = False,
     target_tools: set | None = None,
     dominant_sys_span: str = "",
@@ -547,36 +625,55 @@ def _prepare_encode_state(
     _ENC_STATE["tagger"] = tagger
     _ENC_STATE["extra_mode"] = str(extra_mode)
     _ENC_STATE["exclude_repos"] = exclude_repos
+    _ENC_STATE["exclude_prompt_crcs"] = set(exclude_prompt_crcs) if exclude_prompt_crcs else set()
     _ENC_STATE["demote_empty_args"] = bool(demote_empty_args)
     _ENC_STATE["target_tools"] = set(target_tools) if target_tools else set()
     _ENC_STATE["dominant_sys_span"] = str(dominant_sys_span or "")
 
 
-def _iter_spec_lines(fp_path: str, raw_lo: int, raw_hi: int, is_gz_range: bool, t0: float, max_s: float):
-    if is_gz_range:
-        sz = os.path.getsize(fp_path)
-        with open(fp_path, "rb") as raw_fp:
-            sync_lo = _find_gzip_member_in_range(raw_fp, raw_lo, raw_hi, sz)
-            if sync_lo < 0:
-                return
-            yield from _iter_gzip_member_lines(raw_fp, sync_lo, raw_hi, t0, max_s)
+def _iter_spec_lines(fp_path: str, raw_lo: int, raw_hi: int, spec_mode, t0: float, max_s: float):
+    if spec_mode == "gz_exact":
+        with open(fp_path, "rb", buffering=4 << 20) as raw_fp:
+            yield from _iter_gzip_member_lines(raw_fp, int(raw_lo), int(raw_hi), t0, max_s)
         return
 
-    if not fp_path.endswith(".gz"):
+    if spec_mode == "gz_stripe":
         sz = os.path.getsize(fp_path)
-        if raw_lo > 0 or raw_hi < sz:
-            with open(fp_path, "rb", buffering=4 << 20) as rd:
-                if raw_lo > 0:
-                    rd.seek(raw_lo)
-                    rd.readline()
-                while rd.tell() < raw_hi and (time.perf_counter() - t0) < max_s:
-                    ln = rd.readline()
-                    if not ln:
-                        break
-                    ln = ln.rstrip(b"\r\n")
-                    if ln:
-                        yield ln
-            return
+        with open(fp_path, "rb", buffering=8 << 20) as raw_fp:
+            yield from _iter_gzip_member_lines(raw_fp, 0, sz, t0, max_s)
+        return
+
+    if spec_mode is True or spec_mode == "gz_range":
+        sz = os.path.getsize(fp_path)
+        with open(fp_path, "rb", buffering=4 << 20) as raw_fp:
+            sync_lo = _find_gzip_member_in_range(
+                raw_fp, int(raw_lo), min(sz, max(int(raw_hi), int(raw_lo) + (256 << 20))), sz, max_s=2.5
+            )
+            if sync_lo < 0:
+                return
+            yield from _iter_gzip_member_lines(raw_fp, sync_lo, max(int(raw_hi), sync_lo + 1), t0, max_s)
+        return
+
+    if fp_path.endswith(".gz"):
+        sz = os.path.getsize(fp_path)
+        with open(fp_path, "rb", buffering=8 << 20) as raw_fp:
+            yield from _iter_gzip_member_lines(raw_fp, 0, sz, t0, max_s)
+        return
+
+    sz = os.path.getsize(fp_path)
+    if raw_lo > 0 or raw_hi < sz:
+        with open(fp_path, "rb", buffering=4 << 20) as rd:
+            if raw_lo > 0:
+                rd.seek(raw_lo)
+                rd.readline()
+            while rd.tell() < raw_hi and (time.perf_counter() - t0) < max_s:
+                ln = rd.readline()
+                if not ln:
+                    break
+                ln = ln.rstrip(b"\r\n")
+                if ln:
+                    yield ln
+        return
 
     CHUNK = 4 << 20
     rem = b""
@@ -617,18 +714,32 @@ def _scan_and_encode_task(args_tup):
     n_lines = 0
     cap_k = max(1, int(cap_k))
     scan_cap_res1 = max(cap_k, int(scan_cap_res1))
+    exclude_prompt_crcs = _ENC_STATE.get("exclude_prompt_crcs") or set()
+    seen_crcs = set()
     specs = list(specs)
     if len(specs) > 1:
         rng.shuffle(specs)
 
-    for fp_path, raw_lo, raw_hi, is_gz_range in specs:
+    for fp_path, raw_lo, raw_hi, spec_mode in specs:
         if n_seen_res1 >= scan_cap_res1 or (time.perf_counter() - t0) >= max_scan_s:
             break
+        is_stripe = (spec_mode == "gz_stripe" and int(raw_hi) > 1)
+        stripe_mod = int(raw_hi) if is_stripe else 1
+        stripe_rem = int(raw_lo) if is_stripe else 0
         try:
-            for ln in _iter_spec_lines(fp_path, raw_lo, raw_hi, is_gz_range, t0, max_scan_s):
+            for ln in _iter_spec_lines(fp_path, raw_lo, raw_hi, spec_mode, t0, max_scan_s):
                 n_lines += 1
                 if b'"resolved"' in ln and not _RES1_BYTES_RE.search(ln):
                     continue
+                c_pr = first_user_prompt_crc32_raw_json(ln)
+                if c_pr and c_pr in exclude_prompt_crcs:
+                    continue
+                if is_stripe and ((c_pr if c_pr else n_lines) % stripe_mod) != stripe_rem:
+                    continue
+                if c_pr:
+                    if c_pr in seen_crcs:
+                        continue
+                    seen_crcs.add(c_pr)
                 n_seen_res1 += 1
                 if len(reservoir) < cap_k:
                     reservoir.append(ln)
@@ -641,6 +752,7 @@ def _scan_and_encode_task(args_tup):
         except Exception:
             continue
 
+    seen_crcs.clear()
     t_scan_done = time.perf_counter() - t0
     rng.shuffle(reservoir)
 
@@ -680,6 +792,10 @@ def _scan_and_encode_task(args_tup):
             txt = obj.get("text", "")
             if not txt:
                 continue
+            if exclude_prompt_crcs:
+                c_txt = first_user_prompt_crc32_str(txt)
+                if c_txt and c_txt in exclude_prompt_crcs:
+                    continue
             if demote_empty_args and target_tools and "{}" in txt and "<tool_call>" in txt:
                 sys_end = txt.find("<|eot_id|>", 0, 32768)
                 search_lo = (sys_end + 10) if sys_end > 0 else 0
@@ -758,7 +874,9 @@ def _scan_and_encode_task(args_tup):
 
 def _build_corpus_specs(files: list, n_slots: int, multi_gz_map: dict) -> list:
     """Partitions a corpus's files into `n_slots` parallel work specs dynamically,
-    handling multi-file directories, concatenated multi-member `.jsonl.gz`, and `.jsonl`.
+    handling multi-file directories, concatenated multi-member `.jsonl.gz` (pre-resolving
+    member boundaries so wide ~200 MiB members never drop slots), striped single-member
+    `.jsonl.gz` archives, and `.jsonl`.
     """
     n_slots = max(1, int(n_slots))
     if len(files) >= n_slots:
@@ -778,7 +896,26 @@ def _build_corpus_specs(files: list, n_slots: int, multi_gz_map: dict) -> list:
         else:
             unsplittable.append((fp, sz))
 
-    specs_out = [[(fp, 0, sz, False)] for fp, sz in unsplittable]
+    specs_out = []
+    if unsplittable:
+        # Allocate deterministic prompt-CRC striped workers to large single-member `.gz` files
+        # so JSON parsing + CopyTikTok encoding + tagging run in parallel across CPU cores.
+        avail_unsp = max(len(unsplittable), n_slots - len(splittable))
+        tot_u_bytes = max(1, sum(sz for _, sz in unsplittable))
+        u_alloc = [
+            min(4, max(1, int(round(avail_unsp * sz / tot_u_bytes)))) if (fp.endswith(".gz") and sz >= (128 << 20)) else 1
+            for fp, sz in unsplittable
+        ]
+        while sum(u_alloc) > avail_unsp and max(u_alloc) > 1:
+            idx_m = max(range(len(u_alloc)), key=lambda i: u_alloc[i])
+            u_alloc[idx_m] -= 1
+        for (fp, sz), k_u in zip(unsplittable, u_alloc):
+            if k_u <= 1:
+                specs_out.append([(fp, 0, sz, False)])
+            else:
+                for w in range(k_u):
+                    specs_out.append([(fp, w, k_u, "gz_stripe")])
+
     rem_slots = max(len(splittable), n_slots - len(specs_out))
     if splittable:
         tot_sp_bytes = max(1, sum(sz for _, sz, _ in splittable))
@@ -792,11 +929,31 @@ def _build_corpus_specs(files: list, n_slots: int, multi_gz_map: dict) -> list:
         for (fp, sz, is_gz), k_sp in zip(splittable, alloc):
             if k_sp <= 1:
                 specs_out.append([(fp, 0, sz, False)])
+            elif is_gz:
+                pts = [0]
+                try:
+                    with open(fp, "rb") as raw_fp:
+                        for w in range(1, k_sp):
+                            lo_cand = max(pts[-1] + 1, (sz * w) // k_sp)
+                            if lo_cand >= sz:
+                                break
+                            hi_cand = min(sz, lo_cand + max(sz // k_sp, 256 << 20))
+                            s_pt = _find_gzip_member_in_range(raw_fp, lo_cand, hi_cand, sz, max_s=2.0)
+                            if s_pt > pts[-1]:
+                                pts.append(int(s_pt))
+                except Exception:
+                    pts = [0]
+                if len(pts) <= 1:
+                    specs_out.append([(fp, 0, sz, False)])
+                else:
+                    for i_pt, lo_pt in enumerate(pts):
+                        hi_pt = pts[i_pt + 1] if (i_pt + 1) < len(pts) else sz
+                        specs_out.append([(fp, lo_pt, hi_pt, "gz_exact")])
             else:
                 for w in range(k_sp):
                     lo = (sz * w) // k_sp
                     hi = (sz * (w + 1)) // k_sp
-                    specs_out.append([(fp, lo, hi, is_gz)])
+                    specs_out.append([(fp, lo, hi, False)])
     return specs_out
 
 
@@ -813,6 +970,7 @@ def run_dsir_extra_worker(
     max_js_score: float = 0.15,
     temp: float = 0.04,
     max_scan_s: float = 0.0,
+    exclude_prompt_crcs_path: str = "",
 ):
     """Background spawned process entrypoint: discovers compatible extra sub-corpora,
     runs 1-wave stratified parallel range reservoir sampling + fused CopyTikTok/AtomicTagger
@@ -905,6 +1063,13 @@ def run_dsir_extra_worker(
 
         excl_set = {canon_repo_key(r) for r in exclude_repos_list if r} if exclude_repos_list else set()
         excl_set.discard("")
+        excl_crcs_set = set()
+        if exclude_prompt_crcs_path and os.path.isfile(exclude_prompt_crcs_path):
+            try:
+                crc_arr = np.load(exclude_prompt_crcs_path)
+                excl_crcs_set = {int(x) for x in crc_arr.tolist() if int(x) != 0}
+            except Exception:
+                excl_crcs_set = set()
         tgt_empty_rate = float(tgt_profile.get("empty_args_rate", 1.0)) if isinstance(tgt_profile, dict) else 1.0
         tgt_tools_set = set((tgt_profile.get("tool_dist") or {}).keys()) if isinstance(tgt_profile, dict) else set()
         dom_sys_span = str(tgt_profile.get("dominant_sys_span", "")) if isinstance(tgt_profile, dict) else ""
@@ -913,6 +1078,7 @@ def run_dsir_extra_worker(
             ctok_json_path,
             extra_mode,
             excl_set,
+            exclude_prompt_crcs=excl_crcs_set,
             demote_empty_args=demote_empty,
             target_tools=tgt_tools_set,
             dominant_sys_span=dom_sys_span,

@@ -192,11 +192,11 @@ def parse():
     ap.add_argument("--extra_target_tokens", type=int, default=3200000000)
     ap.add_argument("--extra_workers", type=int, default=32)
     ap.add_argument("--extra_p_max", type=float, default=0.60)
-    ap.add_argument("--extra_cool_start", type=float, default=0.60)
-    ap.add_argument("--extra_cool_end", type=float, default=0.80)
+    ap.add_argument("--extra_cool_start", type=float, default=0.56)
+    ap.add_argument("--extra_cool_end", type=float, default=0.75)
     ap.add_argument("--extra_max_js", type=float, default=0.15)
     ap.add_argument("--extra_temp", type=float, default=0.04)
-    ap.add_argument("--extra_max_scan_s", type=float, default=45.0)
+    ap.add_argument("--extra_max_scan_s", type=float, default=135.0)
     ap.add_argument("--pdlw_tc_scale", type=float, default=0.30)
     ap.add_argument("--pdlw_synth_near", type=float, default=0.72)
     ap.add_argument("--pdlw_synth_far", type=float, default=0.35)
@@ -233,7 +233,7 @@ def parse():
     ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--z_loss", type=float, default=2e-4)
-    ap.add_argument("--args_prior_alpha", type=float, default=0.50)
+    ap.add_argument("--args_prior_alpha", type=float, default=0.75)
     ap.add_argument("--args_prior_smooth", type=float, default=64.0)
     ap.add_argument("--ema_enable", type=int, default=1)
     ap.add_argument("--ema_start", type=float, default=0.85)
@@ -2700,6 +2700,7 @@ def _fused_worker_pass1(task):
     phs = np.empty(n_slice, dtype=np.uint64)
     shs = np.empty(n_slice, dtype=np.uint64)
     end_us = np.empty(n_slice, dtype=np.int32)
+    pcrcs = np.empty(n_slice, dtype=np.uint32)
     repo_fbs = [""] * n_slice
 
     tok_buf = []
@@ -2710,6 +2711,7 @@ def _fused_worker_pass1(task):
             src_idx = int(doc_indices[g_idx])
             slo, shi = int(src_offs[src_idx, 0]), int(src_offs[src_idx, 1])
             s, hb, he = src_dec.decode_body(src_toks, slo, shi)
+            pcrcs[k_loc] = DE.first_user_prompt_crc32_str(s) if s else 0
             rk_exact = src_dec.extract_exact_repo_key(src_toks, slo, shi)
             repo_fbs[k_loc] = rk_exact if rk_exact else (_extract_repo_name_str(s) if s else "")
             ids_body = ctok.encode_np(s) if s else np.empty(0, dtype=np.uint32)
@@ -2746,7 +2748,7 @@ def _fused_worker_pass1(task):
         if tok_buf:
             f_tok.write(np.concatenate(tok_buf).tobytes())
             f_cat.write(np.concatenate(cat_buf).tobytes())
-    return w_id, lens, phs, shs, end_us, repo_fbs
+    return w_id, lens, phs, shs, end_us, repo_fbs, pcrcs
 
 
 def _fused_worker_merge(task):
@@ -3045,6 +3047,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         prompt_hashes = np.concatenate([r[2] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.uint64)
         sess_hashes = np.concatenate([r[3] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.uint64)
         end_us = np.concatenate([r[4] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.int32)
+        prompt_crcs = np.concatenate([r[6] for r in res_p1]) if res_p1 else np.zeros(0, dtype=np.uint32)
         repo_fb_list = []
         for r in res_p1:
             repo_fb_list.extend(r[5])
@@ -3061,6 +3064,7 @@ def run_pre_cuda_fused_setup(args, rank: int, world: int, t_start_epoch: float):
         np.save(os.path.join(tmp_dir, "prompt_hashes.npy"), prompt_hashes)
         np.save(os.path.join(tmp_dir, "sess_hashes.npy"), sess_hashes)
         np.save(os.path.join(tmp_dir, "end_us.npy"), end_us)
+        np.save(os.path.join(tmp_dir, "prompt_crcs.npy"), prompt_crcs)
 
         retok_s = round(time.perf_counter() - t_retok0, 2)
         ready_info = {
@@ -4360,11 +4364,33 @@ def _run_main():
                         )
                         n_cpu_r0 = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
                         ex_workers = max(2, min(int(args.extra_workers), max(2, n_cpu_r0 // 2)))
+                        excl_crcs_path = ""
+                        pcrcs_file = os.path.join(retok_tmp_dir, "prompt_crcs.npy")
+                        if os.path.isfile(pcrcs_file):
+                            pcrcs_all = np.load(pcrcs_file)
+                            res_meta_r0 = active_meta[0] if isinstance(active_meta, tuple) and len(active_meta) >= 1 else None
+                            excl_crc_vals = set()
+                            for d_i in range(len(pcrcs_all)):
+                                c_v = int(pcrcs_all[d_i])
+                                if c_v == 0:
+                                    continue
+                                # Exclude all holdout prompts (0% eval leak) + prompts already solved (resolved=1)
+                                # in primary /data/train, while preserving resolved=0-only prompts for rescue!
+                                is_res1_tr = (
+                                    (int(res_meta_r0[d_i]) == 1)
+                                    if (res_meta_r0 is not None and d_i < len(res_meta_r0) and int(res_meta_r0[d_i]) >= 0)
+                                    else (float(p_inc[d_i]) >= 0.50 if d_i < len(p_inc) else True)
+                                )
+                                if (d_i in train_excl_set) or is_res1_tr:
+                                    excl_crc_vals.add(c_v)
+                            excl_crcs_path = os.path.join(extra_out_dir, "excl_prompt_crcs.npy")
+                            np.save(excl_crcs_path, np.asarray(sorted(excl_crc_vals), dtype=np.uint32))
                         ex_cfg = {
                             "extra_root": extra_root,
                             "ctok_json_path": os.path.join(args.out, "custom_tok.json"),
                             "tgt_profile": tgt_profile,
                             "exclude_repos_list": excl_repos,
+                            "exclude_prompt_crcs_path": excl_crcs_path,
                             "out_dir": extra_out_dir,
                             "extra_mode": str(args.extra_mode),
                             "target_tokens": int(eff_ex_toks),
@@ -5920,9 +5946,15 @@ def _run_main():
         _run_ok = True
     finally:
         if loader is not None:
-            loader.stop()
+            try:
+                loader.stop()
+            except Exception:
+                pass
         if meta_scanner is not None:
-            meta_scanner.close()
+            try:
+                meta_scanner.close()
+            except Exception:
+                pass
         if extra_proc is not None:
             try:
                 if extra_proc.poll() is None:
@@ -5938,7 +5970,10 @@ def _run_main():
                 dist.barrier()
             except Exception:
                 pass
-        _cleanup_retok_dir(retok_tmp_dir, rank)
+        try:
+            _cleanup_retok_dir(retok_tmp_dir, rank)
+        except Exception:
+            pass
         if use_ddp and dist.is_initialized():
             try:
                 dist.destroy_process_group()
