@@ -1,5 +1,5 @@
-Incremental third vs two raw-count windows at T512/B1 on the reference CPU fixture (issue a345895).
-Two new from-scratch fits; reuse pinned two-choice checkpoints only as scoring comparators, seeds 8/9.
-Earlier two vs stock at T512: mean held-TRAIN difference −0.101870; this tests a different contrast.
-Official 900s control job 2 still queued 15:58 UTC, digest 06adb708…; no concurrent dispatch.
+Third vs two raw-count candidates at T512/B1 improved held-TRAIN BPB: seed 8 −0.067297, seed 9 −0.053730.
+Mean −0.060514 [−0.090613,−0.028504]; 29/48 repo wins per seed; both comparators reproduced. Issue a345895.
+Retain third for follow-up; this is the same panel and seeds, not new dev evidence or a throughput result.
+Official 900s control job 2 still queued 16:23 UTC, digest 06adb708…; no concurrent dispatch.
 First official treatment remains raw-count two-window 0f300cae… after control and version checks.
