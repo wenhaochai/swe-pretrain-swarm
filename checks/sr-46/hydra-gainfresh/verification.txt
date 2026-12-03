@@ -1,0 +1,61 @@
+PASS: 1472 exact historical per-repo bit sums (2 arms x 2 seeds x 4 ages x 46 repositories x 2 buckets).
+Denominators per seed, per arm (repositories, literal argument bytes, shifted argument targets, shifted non-EOS other targets):
+transfer 32 7962 3002 29702
+original 14 3924 1562 12746
+fresh 32 7819 3095 29609
+reference_gatecrop (historical comparison only) 32 7819 3095 29609
+All deltas = gainLR minus standard (negative favors gainLR). Exact-bit repo W/T/L; pooled ratios of sums. Percentile CIs resample paired repositories with replacement (10000 draws, RNG seed 46246); both model seeds held fixed, not independent repository replicates.
+fresh age=256 arg_BPB seed=46211 gainLR=1.652820626 standard=1.670371972 delta=-0.017551346 W/T/L=25/0/7
+fresh age=256 arg_BPB seed=46212 gainLR=1.675568759 standard=1.686540280 delta=-0.010971520 W/T/L=21/0/11
+fresh age=256 arg_BPB pooled gainLR=1.664194693 standard=1.678456126 delta=-0.014261433 W/T/L=25/0/7 paired_repo_95%=[-0.020944239,-0.007190788]
+fresh age=256 other_BPT seed=46211 gainLR=5.058549439 standard=5.229382289 delta=-0.170832850 W/T/L=32/0/0
+fresh age=256 other_BPT seed=46212 gainLR=4.928919283 standard=5.103506584 delta=-0.174587301 W/T/L=32/0/0
+fresh age=256 other_BPT pooled gainLR=4.993734361 standard=5.166444436 delta=-0.172710075 W/T/L=32/0/0 paired_repo_95%=[-0.195573787,-0.148154506]
+original age=0 arg_BPB seed=46211 gainLR=4.610463547 standard=4.610463547 delta=+0.000000000 W/T/L=0/14/0
+original age=0 arg_BPB seed=46212 gainLR=4.700896946 standard=4.700896946 delta=+0.000000000 W/T/L=0/14/0
+original age=0 arg_BPB pooled gainLR=4.655680247 standard=4.655680247 delta=+0.000000000 W/T/L=0/14/0 paired_repo_95%=[+0.000000000,+0.000000000]
+original age=0 other_BPT seed=46211 gainLR=11.591449473 standard=11.591449473 delta=+0.000000000 W/T/L=0/14/0
+original age=0 other_BPT seed=46212 gainLR=11.589789011 standard=11.589789011 delta=+0.000000000 W/T/L=0/14/0
+original age=0 other_BPT pooled gainLR=11.590619242 standard=11.590619242 delta=+0.000000000 W/T/L=0/14/0 paired_repo_95%=[+0.000000000,+0.000000000]
+original age=32 arg_BPB seed=46211 gainLR=2.702843015 standard=2.710833708 delta=-0.007990693 W/T/L=13/0/1
+original age=32 arg_BPB seed=46212 gainLR=2.633935210 standard=2.643604019 delta=-0.009668809 W/T/L=13/0/1
+original age=32 arg_BPB pooled gainLR=2.668389112 standard=2.677218863 delta=-0.008829751 W/T/L=13/0/1 paired_repo_95%=[-0.010339247,-0.007133932]
+original age=32 other_BPT seed=46211 gainLR=8.212486461 standard=8.221406960 delta=-0.008920500 W/T/L=12/0/2
+original age=32 other_BPT seed=46212 gainLR=7.950487675 standard=7.965047874 delta=-0.014560200 W/T/L=13/0/1
+original age=32 other_BPT pooled gainLR=8.081487068 standard=8.093227417 delta=-0.011740350 W/T/L=12/0/2 paired_repo_95%=[-0.015298253,-0.007984098]
+original age=96 arg_BPB seed=46211 gainLR=1.919357707 standard=1.965534988 delta=-0.046177281 W/T/L=14/0/0
+original age=96 arg_BPB seed=46212 gainLR=1.963353487 standard=1.995679754 delta=-0.032326267 W/T/L=13/0/1
+original age=96 arg_BPB pooled gainLR=1.941355597 standard=1.980607371 delta=-0.039251774 W/T/L=14/0/0 paired_repo_95%=[-0.048842306,-0.029756568]
+original age=96 other_BPT seed=46211 gainLR=6.170070199 standard=6.277207601 delta=-0.107137402 W/T/L=14/0/0
+original age=96 other_BPT seed=46212 gainLR=5.952661970 standard=6.039776331 delta=-0.087114361 W/T/L=14/0/0
+original age=96 other_BPT pooled gainLR=6.061366084 standard=6.158491966 delta=-0.097125882 W/T/L=14/0/0 paired_repo_95%=[-0.123746187,-0.069708534]
+original age=256 arg_BPB seed=46211 gainLR=1.693406336 standard=1.716860909 delta=-0.023454573 W/T/L=12/0/2
+original age=256 arg_BPB seed=46212 gainLR=1.672712578 standard=1.701632145 delta=-0.028919567 W/T/L=11/0/3
+original age=256 arg_BPB pooled gainLR=1.683059457 standard=1.709246527 delta=-0.026187070 W/T/L=11/0/3 paired_repo_95%=[-0.037336514,-0.014503755]
+original age=256 other_BPT seed=46211 gainLR=5.420081771 standard=5.539106699 delta=-0.119024928 W/T/L=12/0/2
+original age=256 other_BPT seed=46212 gainLR=5.250196239 standard=5.390076241 delta=-0.139880003 W/T/L=13/0/1
+original age=256 other_BPT pooled gainLR=5.335139005 standard=5.464591470 delta=-0.129452465 W/T/L=13/0/1 paired_repo_95%=[-0.180924133,-0.076018156]
+transfer age=0 arg_BPB seed=46211 gainLR=4.372903025 standard=4.372903025 delta=+0.000000000 W/T/L=0/32/0
+transfer age=0 arg_BPB seed=46212 gainLR=4.450675123 standard=4.450675123 delta=+0.000000000 W/T/L=0/32/0
+transfer age=0 arg_BPB pooled gainLR=4.411789074 standard=4.411789074 delta=+0.000000000 W/T/L=0/32/0 paired_repo_95%=[+0.000000000,+0.000000000]
+transfer age=0 other_BPT seed=46211 gainLR=11.586847176 standard=11.586847176 delta=+0.000000000 W/T/L=0/32/0
+transfer age=0 other_BPT seed=46212 gainLR=11.562767013 standard=11.562767013 delta=+0.000000000 W/T/L=0/32/0
+transfer age=0 other_BPT pooled gainLR=11.574807094 standard=11.574807094 delta=+0.000000000 W/T/L=0/32/0 paired_repo_95%=[+0.000000000,+0.000000000]
+transfer age=32 arg_BPB seed=46211 gainLR=2.464239051 standard=2.472786719 delta=-0.008547669 W/T/L=32/0/0
+transfer age=32 arg_BPB seed=46212 gainLR=2.388439040 standard=2.397908952 delta=-0.009469912 W/T/L=32/0/0
+transfer age=32 arg_BPB pooled gainLR=2.426339045 standard=2.435347836 delta=-0.009008790 W/T/L=32/0/0 paired_repo_95%=[-0.009869665,-0.008247709]
+transfer age=32 other_BPT seed=46211 gainLR=8.239029433 standard=8.247976903 delta=-0.008947469 W/T/L=32/0/0
+transfer age=32 other_BPT seed=46212 gainLR=7.919535794 standard=7.934275300 delta=-0.014739506 W/T/L=32/0/0
+transfer age=32 other_BPT pooled gainLR=8.079282614 standard=8.091126101 delta=-0.011843488 W/T/L=32/0/0 paired_repo_95%=[-0.013207638,-0.010381257]
+transfer age=96 arg_BPB seed=46211 gainLR=1.686179303 standard=1.737292215 delta=-0.051112912 W/T/L=32/0/0
+transfer age=96 arg_BPB seed=46212 gainLR=1.746392906 standard=1.781115773 delta=-0.034722867 W/T/L=32/0/0
+transfer age=96 arg_BPB pooled gainLR=1.716286105 standard=1.759203994 delta=-0.042917890 W/T/L=32/0/0 paired_repo_95%=[-0.047321668,-0.038520207]
+transfer age=96 other_BPT seed=46211 gainLR=6.030808333 standard=6.160119996 delta=-0.129311664 W/T/L=32/0/0
+transfer age=96 other_BPT seed=46212 gainLR=5.745619790 standard=5.848738935 delta=-0.103119146 W/T/L=32/0/0
+transfer age=96 other_BPT pooled gainLR=5.888214061 standard=6.004429466 delta=-0.116215405 W/T/L=32/0/0 paired_repo_95%=[-0.126721575,-0.105086082]
+transfer age=256 arg_BPB seed=46211 gainLR=1.502895283 standard=1.528370670 delta=-0.025475388 W/T/L=26/0/6
+transfer age=256 arg_BPB seed=46212 gainLR=1.488049388 standard=1.511091627 delta=-0.023042240 W/T/L=27/0/5
+transfer age=256 arg_BPB pooled gainLR=1.495472335 standard=1.519731149 delta=-0.024258814 W/T/L=30/0/2 paired_repo_95%=[-0.030296171,-0.017901603]
+transfer age=256 other_BPT seed=46211 gainLR=5.177506621 standard=5.346511799 delta=-0.169005178 W/T/L=31/0/1
+transfer age=256 other_BPT seed=46212 gainLR=5.055370155 standard=5.223098124 delta=-0.167727969 W/T/L=32/0/0
+transfer age=256 other_BPT pooled gainLR=5.116438388 standard=5.284804961 delta=-0.168366573 W/T/L=32/0/0 paired_repo_95%=[-0.189249200,-0.146817496]
