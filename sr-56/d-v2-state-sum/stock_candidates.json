@@ -1,0 +1,41 @@
+{
+  "entries": 478,
+  "successful_scored": 374,
+  "nearest_successful_distance": 7,
+  "all_required_files_match": [],
+  "nearest_successful": [
+    {
+      "id": "nanotb/378",
+      "branch": "sr-34/exp08c-b60m-inkling2-noloop18l-sm90",
+      "different": [
+        "inkling_attn_fused.py",
+        "inkling_attnres.py",
+        "inkling_attnres_v2.py",
+        "inkling_ckpt.py",
+        "inkling_static_sconv.py",
+        "model.py",
+        "train.py"
+      ],
+      "steps": 3709,
+      "argument_bpb": 0.1543838520027918,
+      "total_seconds": 3600.333071154775
+    },
+    {
+      "id": "nanotb/381",
+      "branch": "sr-16/exp08-a60m-inkling2-boundfull-unloop",
+      "different": [
+        "inkling_attn_fused.py",
+        "inkling_attnres.py",
+        "inkling_attnres_v2.py",
+        "inkling_ckpt.py",
+        "inkling_split_band.py",
+        "model.py",
+        "train.py"
+      ],
+      "steps": 4794,
+      "argument_bpb": 0.14805343187149686,
+      "total_seconds": 3572.87488658214
+    }
+  ],
+  "unscored_exact": []
+}
