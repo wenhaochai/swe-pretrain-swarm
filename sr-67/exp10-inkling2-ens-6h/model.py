@@ -16,10 +16,29 @@ import math
 import os
 import re
 import sys
+import tempfile
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
+
+def _ensure_writable_jit_dirs():
+    _lr = os.environ.get("LOCAL_RANK", "0")
+    _root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_lr}"
+    for _env_k, _sub in (
+        ("TMPDIR", "tmp"),
+        ("TRITON_CACHE_DIR", "triton"),
+        ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
+        ("TORCH_EXTENSIONS_DIR", "torch_ext"),
+    ):
+        _cur = os.environ.get(_env_k, "")
+        if not (_cur and os.path.isdir(_cur) and os.access(_cur, os.W_OK)):
+            _p = f"{_root}/{_sub}"
+            os.makedirs(_p, mode=0o755, exist_ok=True)
+            os.environ[_env_k] = _p
+    tempfile.tempdir = os.environ["TMPDIR"]
+
+_ensure_writable_jit_dirs()
 
 import numpy as np
 import torch
