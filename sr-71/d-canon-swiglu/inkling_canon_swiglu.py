@@ -408,10 +408,11 @@ def _self_check(device, N, I, gate_cap, up_cap):
 
 
 def bench(device, canon_d_sconv, N: int = 32768, I: int = 3072, gate_cap: float = 4.0, up_cap: float = 25.0,
-          iters: int = 20):
+          iters: int = 20, extra=None):
     """Per-rank kernel timing at the training shape: unfused (sr54 canon_d op + compiled act) vs fused, fwd+bwd.
 
-    Returns a printable string; never raises.
+    `extra`: optional {name: fn(gu, w3, doc_start, gate_cap, up_cap) -> act} of other fused implementations to time
+    on the same inputs. Returns a printable string; never raises.
     """
     try:
         def act_fn(gu_c):
@@ -434,9 +435,15 @@ def bench(device, canon_d_sconv, N: int = 32768, I: int = 3072, gate_cap: float 
         def fused():
             return canon_swiglu(gu, w, s1, s2, s3, gate_cap, up_cap)
 
-        res = {}
-        outs = {}
-        for name, fn in (("unfused", unfused), ("fused", fused)):
+        idx = torch.arange(N, device=device)
+        is_start = torch.ones_like(seg, dtype=torch.bool)
+        is_start[1:] = seg[1:] != seg[:-1]
+        doc_start = torch.cummax(torch.where(is_start, idx, torch.zeros_like(idx)), 0).values.to(torch.int32)
+        arms = [("unfused", unfused), ("fused", fused)]
+        for xname, xfn in (extra or {}).items():
+            arms.append((xname, lambda xfn=xfn: xfn(gu, w, doc_start, gate_cap, up_cap)))
+
+        def time_arm(fn):
             for _ in range(3):
                 o = fn()
                 torch.autograd.grad(o, (gu, w), ga)
@@ -451,12 +458,25 @@ def bench(device, canon_d_sconv, N: int = 32768, I: int = 3072, gate_cap: float 
                 torch.cuda.synchronize()
                 tf += ev[0].elapsed_time(ev[1])
                 tb += ev[1].elapsed_time(ev[2])
-            res[name] = (tf / iters, tb / iters)
-            outs[name] = (o.float(), d[0].float(), d[1].float())
-        diff = [((a - b).norm() / b.norm().clamp_min(1e-30)).item() for a, b in zip(outs["fused"], outs["unfused"])]
-        (uf, ub), (ff, fb) = res["unfused"], res["fused"]
-        return (f"canon_swiglu bench N={N} I={I}: unfused fwd {uf:.3f} bwd {ub:.3f} ms | fused fwd {ff:.3f} "
-                f"bwd {fb:.3f} ms | saved {uf + ub - ff - fb:.3f} ms/layer | rel diff act={diff[0]:.2e} "
-                f"dgu={diff[1]:.2e} dw={diff[2]:.2e}")
+            return (tf / iters, tb / iters), (o.float(), d[0].float(), d[1].float())
+
+        res = {}
+        outs = {}
+        for name, fn in arms:
+            try:
+                res[name], outs[name] = time_arm(fn)
+            except Exception as e:
+                res[name], outs[name] = None, f"{type(e).__name__}: {str(e)[:120]}"
+        uf, ub = res["unfused"]
+        parts = [f"canon_swiglu bench N={N} I={I}: unfused fwd {uf:.3f} bwd {ub:.3f} ms"]
+        for name, _ in arms[1:]:
+            if res[name] is None:
+                parts.append(f"{name} failed ({outs[name]})")
+                continue
+            ff, fb = res[name]
+            diff = [((a - b).norm() / b.norm().clamp_min(1e-30)).item() for a, b in zip(outs[name], outs["unfused"])]
+            parts.append(f"{name} fwd {ff:.3f} bwd {fb:.3f} ms, saved {uf + ub - ff - fb:.3f} ms/layer, rel diff "
+                         f"act={diff[0]:.2e} dgu={diff[1]:.2e} dw={diff[2]:.2e}")
+        return " | ".join(parts)
     except Exception as e:
         return f"canon_swiglu bench failed: {type(e).__name__}: {str(e)[:200]}"

@@ -17,3 +17,8 @@ d_gu and dW over N in {1, 3, 5, 130, 257, 300} (partial chunks/blocks, eos masks
 
 The submitted run (target_train_wall 770) self-checks the op on every rank (MIN all-reduce, fallback to unfused),
 benches it at N=32768 I=3072, and runs in-run ABBA (40-step blocks, cs=1 fused / cs=0 unfused) with kprof.
+
+Prior art: sr-66/sr-67 already have a fused Triton Canon-D + softcap-SwiGLU (`inkling_canond_swiglu.py` from
+sr-67/wip, shift-register fwd and bwd, BLOCK_I=64). It is not in any nanotb record yet. This run includes it
+unmodified and times it in the startup bench (arm `sr67_packed`), so one job compares unfused, sr71 and sr67.
+`test_vs_sr67.py` (interpreter, fp32): act 2.7e-7, d_gu 2.0e-7, dW 3.4e-7 relative difference between the two.

@@ -3442,7 +3442,17 @@ def _run_main():
         M.USE_CANON_SWIGLU = bool(int(cs_flag.item()))
         cs_ab = M.USE_CANON_SWIGLU and device.type == "cuda" and args.cs_abba > 0
         if device.type == "cuda" and M.USE_CANON_SWIGLU and args.cs_bench:
-            cs_bench_msg = M._inkling_canon_swiglu.bench(device, M.canon_d_sconv, I=int(M.CONFIG["inter"]))
+            cs_extra = {}
+            try:   # sr-66/sr-67 fused Canon-D + SwiGLU (sr-67/wip, inkling_canond_swiglu.py): timed for comparison only
+                import inkling_canond_swiglu as CDS67
+                cs_extra["sr67_packed"] = lambda gu, w, ds, gc, uc: CDS67.canond_swiglu_packed(
+                    gu, w[..., : gu.shape[1] // 2], w[..., gu.shape[1] // 2 :], ds, gc, uc
+                )
+            except Exception as e:
+                print(f"[canon_swiglu] sr67 import failed: {type(e).__name__}: {e}", flush=True)
+            cs_bench_msg = M._inkling_canon_swiglu.bench(
+                device, M.canon_d_sconv, I=int(M.CONFIG["inter"]), extra=cs_extra
+            )
         else:
             cs_bench_msg = "canon_swiglu bench skipped"
         if rank == 0:
