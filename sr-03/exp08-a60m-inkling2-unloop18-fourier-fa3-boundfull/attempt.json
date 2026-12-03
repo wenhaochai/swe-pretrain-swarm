@@ -4,12 +4,18 @@
   "setup": "60m (<= 3,600s, target_train_wall=3480.0, line-1 _PROCESS_T0)",
   "name": "exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull",
   "job": 0,
-  "status": "running",
+  "status": "ok",
   "claim": "#26653a8",
   "submission_sha256": "74ed244abf6ac5c9fb4849f700f546ac1c7ff29402f8537632d2d26d05ce620d",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "budget_seconds": null,
+  "dev_bpb_tool_args": 0.14027737851090327,
+  "dev_bpb": 0.1429296309517942,
+  "dev_bpb_tool_call": 0.1263720756931941,
+  "dev_bpb_reply": 0.2634742202450292,
+  "steps": 5994,
+  "train_wall_seconds": 3508.8981256319676,
+  "score_seconds": 43.60031114751473,
+  "total_seconds": 3552.521161491284,
+  "budget_seconds": 9000.0,
   "test_time_adaptation": false,
   "closest": "sr-03/exp07-a-inkling24-hm-hydrasrc0-pack-60m@ae51db9a",
   "builds_on": [
@@ -22,5 +28,5 @@
     "sr-71/d-inkling-sconv@b18446e6",
     "sr-66/exp09a-c60m-inkling2-unloop24-b6-supermerge@de26654e"
   ],
-  "notes": "Live 8xH100 job=0 (#26653a8, 48-run 3-seed unseen-repo /data/train <tool_args> BPB ablation: Wave 1 A1 Fourier DCT-II = -0.00089 eq-step / A3 = -0.05745 iso-1h / A8 SublayerScale = -0.01871 eq-step / A4-A5 LexMix-V falsified +0.00886; Wave 2 W6 18Lx1p block=3 boundary off=3 [L3,L9,L15] + SublayerScale(2.0,0.5) + <eos>-SmearGate = 1.56937 BPB, -0.07963 vs exp07 A0, 3/3 seeds). 311.76M total / 242.52M non-embed params, all-18L Orthonormal DCT-II Split-Band FA3 (fourier_rel_near=64, fourier_rel_freqs=32, runtime BF16 fwd+bwd numerical guard), out.squeeze(0) BlockAttnRes (KP<=8), explicit-empty @register_fake packed WGMMA Canon-AC/Canon-D, HydraLexicalMemory(8192, source0=True), ArgsOnly-LSE0 head_prior + BurstClamp, runtime projected-epoch DSIR gate (extra_r_trigger=0.95), Power-EMA/SWA, pure-static stateless causal."
+  "notes": "NEW #1 ALL-TIME SWARM INKLING RECORD: dev_bpb_tool_args=0.140277 (dev_bpb=0.142930, tool_call=0.126372, reply=0.263474) in 3,552.52s total (3,508.90s train + 43.60s score, 5,994 steps = 1.571B tok, 552.1 ms/step at 32Kx8 ckpt=0; causal_check=true, stateless_check=true, dev_access=[]). Beats #1 faithful 1p Inkling nanotb/381 (0.14805) by -0.00777 BPB, nanotb/386 (0.14856) by -0.00828 BPB, and prior #1 all-time Inkling nanotb/338 (0.14104, FA3-NoPE) by -0.00076 BPB as a 100% faithful Inkling 2 Mini trunk. Crucially, train.log reveals 5 clean unlocked gains for exp09: (1) inverted wsd_decay=0.78 decayed LR from t_frac=0.22 (fix: wsd_decay=0.22), (2) un-reorigined PEMA froze 36.6% weight on snap-0 (sph_pema_1.0=0.153818 vs final=0.150118 -> 0 averaging gain; fix: pema_reorigin=1 + swa_start=0.90), (3) extra_p=0.19 ran un-gated from step 0 (fix: >=0.85 primary-pass gate), (4) use_x0_ve=0 + no asym-softcap (controlled -0.0080 + -0.0061 BPB), and (5) unbroken residual highway across [L0,L3,L6,L9,L12,L15]."
 }
