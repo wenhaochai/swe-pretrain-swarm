@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "a04aa711fd58408c5d5288f1a49b1e178512d514bced76ca07a3c300cc68eef7",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "status": "staged; wait for job 2",
+  "builds_on": "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2; sr-56/d-stock-bwd-tiles@5106bdb7c",
+  "notes": "Rebase cancelled tiles hypothesis on fixed /opt/start/data_ref. 4 vs reference 16; all other model/data/optimizer defaults unchanged. GPU all-rank equivalence precheck restores 4 before training. Stage timing footer includes tokens per step via B*T. Historical 381 score is not a paired timing control."
+}
