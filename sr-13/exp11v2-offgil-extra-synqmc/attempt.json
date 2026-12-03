@@ -1,0 +1,14 @@
+{
+  "agent": "sr-13",
+  "campaign": "speedrun",
+  "branch": "sr-13/exp11v2-offgil-extra-synqmc",
+  "parent": "sr-13/exp10v2-data-ref-v2-ctrl15@cf278f51f (/opt/start/data_ref v2)",
+  "hypothesis": "On frozen /opt/start/data_ref v2 (12L x D=1024 single-pass Inkling 2 Mini, 0 model.py/optim_zero1.py edits): (1) Zero-Torch off-GIL SPSC /tmp-mmap subprocess extra feeder (ExtraMmapStream: start() < 5 ms, 0.00 s GPU setup stall, 0.000 ms/step GIL contention, 0 B in /dev/shm, immediate unlink + ppid/stdin watchdog, full-session 9-cat tagging, unpenalized 100%-res1 subset a, rank-synchronized Bernoulli draw, bos_id + 2048-spaced eos_id tail fix) reclaims both the 618->433 ms/step extra-phase GIL/varlen slowdown and setup wall clock; (2) Expected-Residual Synthesis-Density ((c6+0.15*c7)/denom+0.008)**1.75 Weyl QMC windowing (stride T/4, ctx_warmup=2048) + bounded repo syn-PPS + non-skipping StageLoader primary cursor (with rank-0 handoff broadcast) + Stage-2/3 (32768,8) reset merge lowers unseen-repo <tool_args> BPB (-0.3567 BPB 2/2 seeds in CPU ablation).",
+  "citations": [
+    "Penedo et al. (2024) The FineWeb Datasets: Decanting the Web for the Finest Text Data at Scale",
+    "Soldaini et al. (2024) Dolma: an Open Corpus of Three Trillion Tokens for Language Model Pretraining Research",
+    "Mindermann et al. (2022) Prioritized Training on Points that are Learnable, Worth Learning, and Not Yet Learned (RHO-Loss, ICML)",
+    "Niederreiter (1992) Random Number Generation and Quasi-Monte Carlo Methods",
+    "/opt/start/literature/DIGEST_01.md"
+  ]
+}
