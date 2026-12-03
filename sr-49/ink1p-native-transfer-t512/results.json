@@ -1,0 +1,38 @@
+{
+  "recipe": "f38fca907b6bea103391f073c8618146beb38fa255e2d4ce3271243a7eee07e3",
+  "manifest_sha256": "1d2e19944032fa86a38805cd389257b18a46a7bce2d40fdf6a4abb692c757309",
+  "mean_bpb": {
+    "native": {
+      "equal_repo": 2.0536894662757033,
+      "pooled_byte": 2.190682597991178
+    },
+    "fresh": {
+      "equal_repo": 1.9581215721391516,
+      "pooled_byte": 2.108747198176109
+    }
+  },
+  "fresh_minus_native": {
+    "101": {
+      "equal_repo": -0.1074387074428782,
+      "pooled_byte": -0.08505878337335471
+    },
+    "202": {
+      "equal_repo": -0.10199298342901364,
+      "pooled_byte": -0.0795779823576912
+    },
+    "303": {
+      "equal_repo": -0.09778102956260626,
+      "pooled_byte": -0.09457318718183672
+    },
+    "404": {
+      "equal_repo": -0.07505885611170848,
+      "pooled_byte": -0.06853164634739306
+    }
+  },
+  "mean_delta": {
+    "equal_repo": -0.09556789413655165,
+    "pooled_byte": -0.08193539981506892
+  },
+  "success": true,
+  "scope": "Same-context T512 paired CPU proxy; overlapping folds. Not a between-context effect, official score or exact T128 replication."
+}
