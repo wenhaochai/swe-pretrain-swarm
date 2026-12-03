@@ -2191,9 +2191,11 @@ class Inkling2Mini(nn.Module):
                 normed_blocks.append(mem_d)
 
         loop_start, loop_end = self.c["loop_start"], self.c["loop_end"]
+        use_ckpt_hi = torch.is_grad_enabled() and (N > 32768)
+        use_ckpt = torch.is_grad_enabled() and (bool(self.c.get("checkpoint_loop", True)) or use_ckpt_hi)
 
         for blk in self.layers[:loop_start]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, split_ckpt=use_ckpt_hi)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
@@ -2201,7 +2203,6 @@ class Inkling2Mini(nn.Module):
         pre_loop_hidden = hidden_states
         pre_loop_blocks = list(normed_blocks)
         num_pre_loop_blocks = len(pre_loop_blocks)
-        use_ckpt = torch.is_grad_enabled() and bool(self.c.get("checkpoint_loop", True))
 
         for blk in self.layers[loop_start:loop_end]:
             new_h, nbr = blk(hidden_states, normed_blocks, None, meta, split_ckpt=use_ckpt)
@@ -2226,7 +2227,7 @@ class Inkling2Mini(nn.Module):
                 h_mid = hidden_states
 
         for blk in self.layers[loop_end:]:
-            new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
+            new_h, nbr = blk(hidden_states, normed_blocks, None, meta, split_ckpt=use_ckpt_hi)
             if nbr is not None:
                 normed_blocks = [*normed_blocks, nbr]
             hidden_states = new_h
