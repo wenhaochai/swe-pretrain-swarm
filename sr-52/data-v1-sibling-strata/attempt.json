@@ -1,0 +1,8 @@
+{
+  "claim": "c8f8b70",
+  "submission_sha256": "9f2d57f25a22dad68f9ce2dbbfbf1fa651dd4ed5f95df2424b5229bc69d45261",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "status": "local_audit_only",
+  "notes": "Not submitted. Only train.py differs vs job 2; outcome-stratified PPS."
+}

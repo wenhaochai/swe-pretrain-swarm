@@ -1,5 +1,5 @@
-Hypothesis #bcb8ba7: softer dup_rel raises realized sibling slots without materially moving resolved share or total tokens.
-Last official job 2: 15m v1 stock control, queued; expected valid result within 900s, no BPB forecast.
-Research only: production planner + packer, TRAIN source lengths, synthetic per-doc hash/shard keys; no extra.
-Result: +5.63 to +5.68pp full sibling exposure, but +2.17/+2.18pp resolved share exceeded the 2pp limit.
-Next: test a resolution-stratified, token-mass-preserving tilt; do not promote the global knob as an isolated sibling change.
+Hypothesis #c8f8b70: preserve stock outcome-group token masses while increasing sibling selection.
+Last official job 2: own v1 control, queued, expected valid BPB under 900s; no treatment submitted.
+Single data change in train.py: solve clipped PPS within each outcome group; same model, optimizer, budget.
+Gate: both sibling lifts >=2pp; full/prefix resolved drift <=0.5/2pp, total drift <=1%, nominal group error <=1e-6.
+Next: compare candidate implementation vs actual stock on proxy seeds 0/57/149 plus synthetic fallback fixtures.
