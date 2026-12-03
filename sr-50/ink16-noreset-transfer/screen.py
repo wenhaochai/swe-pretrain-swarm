@@ -1,5 +1,5 @@
 """CPU-only isolated transfer; the published Fourier worker is imported unchanged."""
-import sys, json, inspect, os, subprocess, tempfile, fcntl, math, time
+import sys, json, inspect, os, subprocess, fcntl, math
 from pathlib import Path
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
@@ -24,10 +24,9 @@ def setup():
     src = inspect.getsource(T._ckpt_post)
     assert src.count(OLD)==1
     # Prove the in-memory replacement is exactly the published patch applied to the pinned trunk.
-    with tempfile.TemporaryDirectory() as td:
-        dest=Path(td)/'sr-50/ink16-dsir-fourier/inkling_trunk.py'; dest.parent.mkdir(parents=True);dest.write_bytes((SRC/'inkling_trunk.py').read_bytes())
-        subprocess.run(['git','apply',str(HERE/'boundary.patch')],cwd=td,check=True)
-        assert dest.read_text()==(SRC/'inkling_trunk.py').read_text().replace(src,src.replace(OLD,NEW))
+    patch=(HERE/'boundary.patch').read_text().splitlines(keepends=True)[3:]
+    before=''.join(l[1:] for l in patch if l[0] in ' -');after=''.join(l[1:] for l in patch if l[0] in ' +')
+    assert src.count(before)==1 and src.replace(before,after)==src.replace(OLD,NEW)
     ns={};exec(compile(src.replace(OLD,NEW),str(HERE/'boundary.patch'),'exec'),T.__dict__,ns)
     return pre,T,ns['_ckpt_post']
 
