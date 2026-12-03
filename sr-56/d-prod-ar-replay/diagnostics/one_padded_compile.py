@@ -16,7 +16,9 @@ if __name__=='__main__':
         d=1024; bd=_pick_block_d(d); rows=_rows_per_cta(32768,bd,k,1)
         variants=[(_ar1_fwd_kernel,{}),(_ar1_padded_fwd,dict(CHUNK_RSTD=False))]
         if '--row-chunks' in sys.argv: variants.append((_ar1_padded_fwd,dict(CHUNK_RSTD=True)))
+        if '--ordered-dot' in sys.argv: variants.append((_ar1_padded_fwd,dict(CHUNK_RSTD=True,ORDERED_DOT=True)))
         for fn,extra in variants:
+            if fn is _ar1_padded_fwd: extra.setdefault('ORDERED_DOT',False)
             const=dict(D=d,NB=k,FUSE_LN=False,BLOCK_D=bd,ROWS_PER_CTA=rows,**extra)
             sig={n:('constexpr' if n in const else '*fp32' if n.endswith('_ptr') else 'fp32' if n in ('scale','eps') else 'i32') for n in fn.arg_names}
             for n in ['P_ptr',*[f'B{j}_ptr' for j in range(12)]]: sig[n]='*bf16'

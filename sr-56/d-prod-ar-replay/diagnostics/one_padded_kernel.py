@@ -4,6 +4,17 @@ import triton.language as tl
 
 
 @triton.jit
+def _ordered_dot(x, q, BLOCK_D: tl.constexpr):
+    chunks: tl.constexpr = BLOCK_D // 64
+    terms = tl.sum(tl.reshape(x * q, (chunks, 64)), axis=1)
+    idx = tl.arange(0, chunks)
+    acc = 0.
+    for i in tl.static_range(chunks):
+        acc += tl.sum(tl.where(idx == i, terms, 0.), axis=0)
+    return acc
+
+
+@triton.jit
 def _ar1_padded_fwd(
     P_ptr, Q_ptr, W_ptr,
     B0_ptr, B1_ptr, B2_ptr, B3_ptr, B4_ptr, B5_ptr,
@@ -16,13 +27,16 @@ def _ar1_padded_fwd(
     BLOCK_D: tl.constexpr,
     ROWS_PER_CTA: tl.constexpr,
     CHUNK_RSTD: tl.constexpr = False,
+    ORDERED_DOT: tl.constexpr = False,
 ):
     pid = tl.program_id(0)
     offs_d = tl.arange(0, BLOCK_D)
     mask_d = offs_d < D
     inv_d = 1.0 / D
 
-    q = tl.load(Q_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32) * scale
+    q = tl.load(Q_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+    if not ORDERED_DOT:
+        q = q * scale
     if FUSE_LN:
         ln_w = tl.load(W_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
 
@@ -42,57 +56,96 @@ def _ar1_padded_fwd(
                 rstd_p = tl.rsqrt(tl.sum(p_raw * p_raw, axis=0) * inv_d + eps)
             tl.store(RSTD_P_ptr + row, rstd_p)
             vp = p_raw * rstd_p
-            lp = tl.sum(vp * q, axis=0)
+            if ORDERED_DOT:
+                lp = _ordered_dot(p_raw, q, BLOCK_D) * rstd_p * scale
+            else:
+                lp = tl.sum(vp * q, axis=0)
             m_max = lp
 
             b_off = row * stride_bn + offs_d
             if NB > 0:
                 b0 = tl.load(B0_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                l0 = tl.sum(b0 * q, axis=0)
+                if ORDERED_DOT:
+                    l0 = _ordered_dot(b0, q, BLOCK_D) * scale
+                else:
+                    l0 = tl.sum(b0 * q, axis=0)
                 m_max = tl.maximum(m_max, l0)
             if NB > 1:
                 b1 = tl.load(B1_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                l1 = tl.sum(b1 * q, axis=0)
+                if ORDERED_DOT:
+                    l1 = _ordered_dot(b1, q, BLOCK_D) * scale
+                else:
+                    l1 = tl.sum(b1 * q, axis=0)
                 m_max = tl.maximum(m_max, l1)
             if NB > 2:
                 b2 = tl.load(B2_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                l2 = tl.sum(b2 * q, axis=0)
+                if ORDERED_DOT:
+                    l2 = _ordered_dot(b2, q, BLOCK_D) * scale
+                else:
+                    l2 = tl.sum(b2 * q, axis=0)
                 m_max = tl.maximum(m_max, l2)
             if NB > 3:
                 b3 = tl.load(B3_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                l3 = tl.sum(b3 * q, axis=0)
+                if ORDERED_DOT:
+                    l3 = _ordered_dot(b3, q, BLOCK_D) * scale
+                else:
+                    l3 = tl.sum(b3 * q, axis=0)
                 m_max = tl.maximum(m_max, l3)
             if NB > 4:
                 b4 = tl.load(B4_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                l4 = tl.sum(b4 * q, axis=0)
+                if ORDERED_DOT:
+                    l4 = _ordered_dot(b4, q, BLOCK_D) * scale
+                else:
+                    l4 = tl.sum(b4 * q, axis=0)
                 m_max = tl.maximum(m_max, l4)
             if NB > 5:
                 b5 = tl.load(B5_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                l5 = tl.sum(b5 * q, axis=0)
+                if ORDERED_DOT:
+                    l5 = _ordered_dot(b5, q, BLOCK_D) * scale
+                else:
+                    l5 = tl.sum(b5 * q, axis=0)
                 m_max = tl.maximum(m_max, l5)
             if NB > 6:
                 b6 = tl.load(B6_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                l6 = tl.sum(b6 * q, axis=0)
+                if ORDERED_DOT:
+                    l6 = _ordered_dot(b6, q, BLOCK_D) * scale
+                else:
+                    l6 = tl.sum(b6 * q, axis=0)
                 m_max = tl.maximum(m_max, l6)
             if NB > 7:
                 b7 = tl.load(B7_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                l7 = tl.sum(b7 * q, axis=0)
+                if ORDERED_DOT:
+                    l7 = _ordered_dot(b7, q, BLOCK_D) * scale
+                else:
+                    l7 = tl.sum(b7 * q, axis=0)
                 m_max = tl.maximum(m_max, l7)
             if NB > 8:
                 b8 = tl.load(B8_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                l8 = tl.sum(b8 * q, axis=0)
+                if ORDERED_DOT:
+                    l8 = _ordered_dot(b8, q, BLOCK_D) * scale
+                else:
+                    l8 = tl.sum(b8 * q, axis=0)
                 m_max = tl.maximum(m_max, l8)
             if NB > 9:
                 b9 = tl.load(B9_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                l9 = tl.sum(b9 * q, axis=0)
+                if ORDERED_DOT:
+                    l9 = _ordered_dot(b9, q, BLOCK_D) * scale
+                else:
+                    l9 = tl.sum(b9 * q, axis=0)
                 m_max = tl.maximum(m_max, l9)
             if NB > 10:
                 b10 = tl.load(B10_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                l10 = tl.sum(b10 * q, axis=0)
+                if ORDERED_DOT:
+                    l10 = _ordered_dot(b10, q, BLOCK_D) * scale
+                else:
+                    l10 = tl.sum(b10 * q, axis=0)
                 m_max = tl.maximum(m_max, l10)
             if NB > 11:
                 b11 = tl.load(B11_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                l11 = tl.sum(b11 * q, axis=0)
+                if ORDERED_DOT:
+                    l11 = _ordered_dot(b11, q, BLOCK_D) * scale
+                else:
+                    l11 = tl.sum(b11 * q, axis=0)
                 m_max = tl.maximum(m_max, l11)
 
             ep = tl.exp(lp - m_max)

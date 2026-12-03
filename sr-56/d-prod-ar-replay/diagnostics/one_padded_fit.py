@@ -10,5 +10,9 @@ from one_padded_kernel import _ar1_padded_fwd
 
 
 if __name__=='__main__':
-    with patch.object(m.f.ar,'_ar1_fwd_kernel',_ar1_padded_fwd): row=m.measure('one-only')
-    row['treatment']='single-query-padded-div'; print('[padded-fit] '+json.dumps(row),flush=True)
+    kernel=_ar1_padded_fwd; treatment='single-query-padded-div'
+    if '--ordered-dot' in sys.argv:
+        from one_padded_vjp import OrderedDot
+        kernel=OrderedDot(); treatment='single-query-ordered-dot'
+    with patch.object(m.f.ar,'_ar1_fwd_kernel',kernel): row=m.measure('one-only')
+    row['treatment']=treatment; print('[padded-fit] '+json.dumps(row),flush=True)

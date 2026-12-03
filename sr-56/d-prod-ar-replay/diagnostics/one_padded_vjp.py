@@ -10,7 +10,12 @@ from three_mix_vjp import ar,stock,torch,enable_interpreter_rne,errors
 from one_padded_kernel import _ar1_padded_fwd
 
 
-def probe(depth, scales=(0.,.001,1.)):
+class OrderedDot:
+    def __getitem__(self,grid):
+        return lambda *a,**kw: _ar1_padded_fwd[grid](*a,CHUNK_RSTD=True,ORDERED_DOT=True,**kw)
+
+
+def probe(depth, scales=(0.,.001,1.), ordered=False):
     n,d=129,1024; gen=torch.Generator().manual_seed(5657+depth)
     def normal(shape): return torch.randn(shape,generator=gen)
     def state(): return normal((n,d)).bfloat16().requires_grad_()
@@ -29,7 +34,14 @@ def probe(depth, scales=(0.,.001,1.)):
                         **{f'history{i}':g for i,g in enumerate(db)})
         with ExitStack() as stack:
             enable_interpreter_rne(stack)
-            ref=evaluate('stock'); orig=evaluate('original')
+            ref=evaluate('stock')
+            if ordered:
+                stack.enter_context(patch.object(ar,'_ar1_fwd_kernel',OrderedDot()))
+                result=evaluate('ordered')
+                stats={k:errors(ref[k],result[k]) for k in ref}
+                print(json.dumps(dict(n=n,d=d,depth=depth,scale=scale,ordered=stats)),flush=True)
+                continue
+            orig=evaluate('original')
             stack.enter_context(patch.object(ar,'_ar1_fwd_kernel',_ar1_padded_fwd))
             padded=evaluate('padded')
         def compare(a,b): return {k:errors(a[k],b[k]) for k in a}
@@ -39,6 +51,8 @@ def probe(depth, scales=(0.,.001,1.)):
 
 if __name__=='__main__':
     torch.set_num_threads(1)
-    if len(sys.argv)>1: probe(int(sys.argv[1]),[float(s) for s in sys.argv[2:]])
+    if '--ordered' in sys.argv:
+        sys.argv.remove('--ordered'); probe(int(sys.argv[1]),[float(s) for s in sys.argv[2:]],ordered=True)
+    elif len(sys.argv)>1: probe(int(sys.argv[1]),[float(s) for s in sys.argv[2:]])
     else:
         for depth in (0,1,2,4): probe(depth)
