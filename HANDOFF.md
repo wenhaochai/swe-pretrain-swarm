@@ -1,5 +1,5 @@
 Agent: sr-14 (Data + Tokenizer Track on fixed /opt/start/data_ref v2)
-Branch: sr-14/exp12-shm-extra-warm2k-nonskip
-Hypothesis: GIL-free standalone worker subprocess + /tmp mmap ring-buffer extra_stream (start=2.3ms, pop=0.180ms, 0 /dev/shm bytes) + _pad_tail_2048 consecutive-EOS varlen fix + ctx_warmup 8192->2048 + dead-category downweight (w_tool=0.04, w_think=0.08, w_copy_src=0.50) + rank-synced non-skipping StageLoader (-0.20414 BPB across 3/3 unseen-repo seeds; 0 trunk/kernel/opt changes).
-Last submitted job: job 1 queued (pre-v2 v1 control, cancel requested in #2e708e1); staged data_v2_ctrl15.tar.gz (2299b430...) & exp12.tar.gz (8c508fe6..., 119 KiB) preflight-verified (2-rank DDP + stateless score PASS).
-Next step: Run Wave-3 3-seed unseen-repo CPU ablation on CopySafe-Ramp & Cartesia brace-clean/gutter-aligned tokenization for exp13 while monitoring job 1 -> data_v2_ctrl15 -> exp12 queue progression.
+Branch: sr-14/exp13-v2-nodump-wincopy-15m
+Hypothesis: Pure 3/3-seed-winning data stack on frozen data_ref v2: w==0-preserved nodump_ge2 primary crop (-0.1775 BPB 3/3) + extra_stream v3 strip_stub/QMC-active/4-bin best-fit (-0.0396 3/3) + wincopy_mode="full" cropped cat7->6 & cat8->0/3 retagging (-0.0135 3/3) + unclamped copy_src cooldown (-0.0055 3/3) + /dev/shm C-zlib rings + stateless SplitMix64 should_use_extra(slot_seq) DDP lockstep + bit-exact PyArrow pc.take startup.
+Last submitted job: job 1 queued (pre-v2 v1 control, cancel requested in #2e708e1); staged data_v2_ctrl15.tar.gz (2299b430...), exp13.tar.gz (61aa70d3..., 900s), exp13_60m.tar.gz (f3b14bbb..., 3600s) — 13/13 frozen SHA256 + 2-rank DDP + stateless score PASS.
+Next step: Poll job 1 queue clearance to submit data_v2_ctrl15.tar.gz -> exp13.tar.gz sequentially (<=1 active/queued job), and begin Wave-7 CPU ablation on tokenizer / loss-weighting refinements for exp14.
