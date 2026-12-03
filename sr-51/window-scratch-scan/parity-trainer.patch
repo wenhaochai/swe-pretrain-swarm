@@ -1,0 +1,75 @@
+--- stock/train.py
++++ candidate/train.py
+@@ -1412,6 +1412,7 @@
+     one_win_per_sess: bool = True,
+     sess_hashes: np.ndarray = None,
+     ctx_warmup: int = 8192,
++    choice=None,
+     epoch: int = 0,
+ ):
+     if sess_indices is None:
+@@ -1436,6 +1437,8 @@
+             n_win = (n - T + S - 1) // S + 1
+             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+             w = (int(epoch) + hv) % n_win
++            if choice is not None:
++                w = choice(w,n_win,slo,shi,T,warm)
+             if w == 0:
+                 full_bins.append([(s_idx, slo, slo + T, 0)])
+             elif w == n_win - 1:
+@@ -1522,7 +1525,7 @@
+     one_win_per_sess: bool,
+     ctx_warmup: int,
+     epoch: int,
+-    layer_windows=None,
++    layer_windows=None, choice=None,
+ ):
+     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
+     all_bins = []
+@@ -1532,7 +1535,7 @@
+         if len(s_idx) > 0:
+             all_bins = build_eval_aligned_bins(
+                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
+-                sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
++                sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch, choice=choice,
+             )
+         shard_bounds = [0, len(all_bins)]
+     else:
+@@ -1542,7 +1545,7 @@
+                 all_bins.extend(
+                     build_eval_aligned_bins(
+                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
+-                        sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
++                        sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch, choice=choice,
+                     )
+                 )
+             shard_bounds.append(len(all_bins))
+@@ -2415,16 +2418,25 @@
+ 
+         resampler = GoldenEpochResampler(p_inc, repo_ids, holdout_set, seed=args.seed + 777)
+ 
+-        def pack_fn(T_stage: int, ep: int):
+-            cw = min(int(args.ctx_warmup), T_stage // 4)
++        def raw_pack(T_stage, ep, mode, warmup, windows):
++            cw = min(warmup, T_stage // 4)
+             return pack_epoch_sharded_bins(
+                 offs, T_stage, shard_of, eff_shards, resampler, sess_hashes,
+                 one_win_per_sess=bool(args.one_win_per_sess),
+                 ctx_warmup=cw,
+                 epoch=ep,
+-                layer_windows=logical_windows,
++                layer_windows=windows, choice=direct if mode is choose else mode,
+             )
+ 
++        from pick import choose
++        import bench
++        def direct(*a):return choose(*a,cats_mmap,toks,ctok.eos_id)
++        assert not meta_err and len(offs)==96
++        idx=bench.measure(raw_pack,cats_mmap,toks,ctok.eos_id,args.out)
++        def pack_fn(T,ep):
++            actual=raw_pack(T,ep,idx.choose,args.ctx_warmup,logical_windows)
++            bench.parity(actual,raw_pack(T,ep,choose,args.ctx_warmup,logical_windows))
++            return actual
+         epoch_cache = {}
+         for (T_s, _, _) in stages:
+             if (T_s, 0) not in epoch_cache:

@@ -1,0 +1,6 @@
+# Direct two-window scans without a corpus-wide index
+Builds-on: sr-51/window-block-index@a581adafa
+
+Three arms, same selections: original memmap NumPy expression; identical expression on zero-copy ndarray views; two per-thread scratch arrays with ufunc `out`, reusing storage across both windows. Byte categories 6/7 share `(role & 254)==6`. Scratch grows to 2*T bytes per active calling thread, at most 65536 bytes/thread for these lengths; excluded EOS targets/predecessors, warmup, tail anchoring and stock-on-tie unchanged. No compile step and no fitted index. All data TRAIN-only.
+
+1002 concurrent synthetic choices and full plan parity required. Same 96-doc fixture, seed 6, D48 V8192, 64 fresh training updates with scratch selector and direct reference checks. Benchmark complete epoch-zero 16k+32k packing including setup and first scratch allocations: warm all three, then all six arm permutations. Use same process, arrays and thread; report median wall and calling-thread CPU for each pair of plans. Start with direct, accept view only if both medians lower, then accept scratch only if both lower than incumbent. No H100 or quality inference. `python -IB run.py OUT /tmp/sr51-two-window-rep96-run/data`.
