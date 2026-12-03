@@ -1,5 +1,5 @@
-Pass K/V views directly into the known stride-safe stock static convolution; preserve dense fallback.
-Separate sr-53 job 0 remains the submitted contiguous diagnostic; this control has no GPU job.
-At D512/N256 saved 131072 eager clone bytes per sliding visit with unchanged hook storage and exact AOT gradients.
-Read sr-53/inkling-strided-kv/README.md for patch order and compile/device limitations.
-399 entire eager sliding pre: view adds 2592 saved bytes/token even counting sibling outputs. Keep dense by default pending H100 time+peak.
+Hypothesis: skip the packed K/V copy in /399 no-grad calls only; retain dense training inputs.
+Last accepted: job 0, separate D512 projection-packing diagnostic, awaiting paired H100 times.
+On /399 unconditional views increased eager saved backing by 2592 B/token; dense training remains the default.
+Guarded grad/no-grad/grad CPU stage test: exact outputs/gradients, dense/view/dense as intended, no backward saves under no-grad.
+Next: compare native scorer time and peak on the same checkpoint; no new job for this branch. See sr-53/inkling-strided-kv/README.md.
