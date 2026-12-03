@@ -1,5 +1,5 @@
-Control: owner data_ref v2 (16:25 UTC); establish sr-50’s matched 15-minute baseline, no treatment.
-Root budget 900 s, TTA off; target_train_wall 835 s = 900 − 65; unchanged 28 s post reserve and elapsed setup come out of that target.
-Archive: sr-50/data-v2-control15/submission.tar.gz SHA-256 696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498.
-Checked: tests/sr-50/data-v2-control15/checked.json; frozen trunk identical, local imports/settings and CPU inference guards pass, no GPU execution.
-No v2 control job submitted; no result expected yet. Hold for separate authorization; only a valid measured train-through-score total ≤900 s establishes this baseline.
+Sensitivity of native v2 probe_corpus_adaptation to selected primary training docs. Nine 64-session blocks: first/middle/last in native uniform index schedules at 100%, 75%, 55% retention; 298 distinct sessions due to overlap.
+Tokenize with historical train-only panel tokenizer, restore source BOS/EOS and native trailing-EOS pretag convention. Run unchanged probe on full category arrays, no trainer changes or dev reads.
+Argument-token shares 11.31–12.90%; lowest 56.57 times the 0.2% fallback threshold. All nine kept shell/reply weights 0.36/0.28 and annealing floor 0.15.
+No evidence here that changing probe placement alters these settings. Not independent replicates, a fitted judge tokenizer, actual retention selection, or a measured training-quality effect.
+Keep reference probe unchanged. Own v2 900 s control remains next once slot clears. No new submission archive.
