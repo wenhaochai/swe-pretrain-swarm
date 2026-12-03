@@ -21,6 +21,10 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt
 
 import inkling_attn_fused as IAF
+try:
+    import inkling_attn_fourier as IAF_FOURIER
+except ImportError:
+    IAF_FOURIER = None
 import inkling_attnres as IAR
 import inkling_canond_swiglu as ICS
 import inkling_hydra_msconv as IHM
@@ -49,6 +53,8 @@ DEFAULT_INKLING_CONFIG = dict(
     full_attn_offset=-1,
     d_rel=16,
     rel_extent=1024,
+    fourier_rel_near=0,
+    fourier_rel_freqs=0,
     log_scaling_n_floor=8192,
     log_scaling_alpha=0.1,
     qk_l2_clip_threshold=16.0,      # 2 * sqrt(head_dim=64)
@@ -688,6 +694,8 @@ class Block(nn.Module):
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = int(c["sliding_window_size"])
         self.rel_ext = rel_ext
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 0))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 0))
         self.qk_clip = float(c["qk_l2_clip_threshold"])
         self.rel_clip = float(c["rel_l2_clip_threshold"])
         self.gate_cap = float(c["mlp_gate_softcap"])
@@ -837,7 +845,22 @@ class Block(nn.Module):
     def _attn(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, rel_states: torch.Tensor, sinks: torch.Tensor, meta):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_slide, bounds_full, _x0 = meta
         visit_bounds = bounds_slide if self.is_sliding else bounds_full
-        if IAF._HAS_TRITON and q.is_cuda:
+        if self.fourier_rel_near > 0 and self.fourier_rel_freqs > 0 and IAF_FOURIER is not None:
+            if IAF_FOURIER._HAS_TRITON and q.is_cuda:
+                out = IAF_FOURIER.inkling_attn_fourier(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    self.fourier_rel_near, self.fourier_rel_freqs,
+                )
+            else:
+                w_rel = IAF_FOURIER.projected_rel_proj(
+                    self.rel_proj.weight, self.fourier_rel_near, self.fourier_rel_freqs
+                )
+                out = inkling_attn_ref(
+                    q, k, v, rel_states, w_rel, sinks,
+                    cu_seqlens, self.is_sliding, self.window, self.rel_ext,
+                )
+        elif IAF._HAS_TRITON and q.is_cuda:
             out = IAF.inkling_attn_fused(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 doc_start, doc_end, self.is_sliding, self.window, self.rel_ext, bounds=visit_bounds,
@@ -1103,14 +1126,24 @@ class Inkling2Mini(nn.Module):
     def hidden(self, ids: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int = 0, num_passes: int | None = None):
         """ids [N] (flattened windows) -> final-normed hidden states [N, D] in bf16 (CUDA) or fp32 (CPU)."""
         N = ids.numel()
+        act_dt = torch.bfloat16 if ids.is_cuda else torch.float32
+        if N == 0:
+            return torch.empty((0, int(self.c["hidden"])), dtype=act_dt, device=ids.device)
         n_passes = int(self.c["loop_num_passes"]) if num_passes is None else int(num_passes)
         eps = float(self.c["eps"])
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
             cu_seqlens, N, int(self.c["log_scaling_n_floor"]), float(self.c["log_scaling_alpha"])
         )
 
+        use_fourier = (
+            int(self.c.get("fourier_rel_near", 0)) > 0
+            and int(self.c.get("fourier_rel_freqs", 0)) > 0
+            and IAF_FOURIER is not None
+        )
+        if use_fourier:
+            doc_start._split_band_pack = {}
         need_bwd = torch.is_grad_enabled()
-        if IAF._HAS_TRITON and ids.is_cuda:
+        if (not use_fourier) and IAF._HAS_TRITON and ids.is_cuda:
             win = int(self.c["sliding_window_size"])
             rel_ext = int(self.c["rel_extent"])
             bounds_slide = IAF.build_visit_bounds(doc_start, doc_end, N, True, win, need_bwd=need_bwd, rel_ext=rel_ext)
@@ -1121,7 +1154,6 @@ class Inkling2Mini(nn.Module):
         else:
             bounds_slide = bounds_full = None
 
-        act_dt = torch.bfloat16 if ids.is_cuda else torch.float32
         raw_emb = self.embed_tokens(ids)
         if self.training and self.neftune_eta > 0.0:
             rms = raw_emb.float().pow(2).mean(dim=-1, keepdim=True).add(1e-6).sqrt()

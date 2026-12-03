@@ -132,6 +132,8 @@ def parse():
     ap.add_argument("--ink_full_attn_offset", type=int, default=3)
     ap.add_argument("--ink_rel_extent", type=int, default=1024)
     ap.add_argument("--ink_d_rel", type=int, default=16)
+    ap.add_argument("--ink_fourier_near", type=int, default=64)
+    ap.add_argument("--ink_fourier_freqs", type=int, default=32)
     ap.add_argument("--ink_attn_res_block", type=int, default=6)
     ap.add_argument("--ink_message_gate_dim", type=int, default=32)
     ap.add_argument("--ink_sconv", type=int, default=4)
@@ -153,7 +155,7 @@ def parse():
     ap.add_argument("--ink_use_hydra_source", type=int, default=1)
     ap.add_argument("--ink_down_radius_scale", type=float, default=0.40824829)
     ap.add_argument("--use_head_bias", type=int, default=1)
-    ap.add_argument("--learn_head_bias", type=int, default=1)
+    ap.add_argument("--learn_head_bias", type=int, default=0)
     ap.add_argument("--head_bias_mass", type=float, default=2.0)
     ap.add_argument("--head_bias_args_w", type=float, default=0.85)
     ap.add_argument("--ens_hybrid_poe", type=int, default=1)
@@ -263,6 +265,8 @@ def parse():
             "ink_attn_res_block": 6,
             "ink_full_attn_every": 6,
             "ink_full_attn_offset": 3,
+            "ink_fourier_near": 64,
+            "ink_fourier_freqs": 32,
             "ink_indep_head": 1,
             "ink_sublayer_scale": 1,
             "ink_ckpt_loop": 1,
@@ -294,6 +298,8 @@ def parse():
             "ink_attn_res_block": 6,
             "ink_full_attn_every": 6,
             "ink_full_attn_offset": 3,
+            "ink_fourier_near": 64,
+            "ink_fourier_freqs": 32,
             "ink_indep_head": 1,
             "ink_sublayer_scale": 1,
             "ink_ckpt_loop": 1,
@@ -3219,6 +3225,8 @@ def _train_one_member(
                 full_attn_offset=int(getattr(margs, "ink_full_attn_offset", -1)),
                 rel_extent=int(margs.ink_rel_extent),
                 d_rel=int(margs.ink_d_rel),
+                fourier_rel_near=int(getattr(margs, "ink_fourier_near", 0)),
+                fourier_rel_freqs=int(getattr(margs, "ink_fourier_freqs", 0)),
                 qk_l2_clip_threshold=float(2.0 * math.sqrt(float(margs.head_dim))),
                 rel_l2_clip_threshold=float(2.0 * math.sqrt(float(margs.ink_d_rel))),
                 n_layers_per_attn_res_block=int(margs.ink_attn_res_block),
@@ -3233,7 +3241,7 @@ def _train_one_member(
                     else str(getattr(margs, "ink_ckpt_mode", "auto"))
                 ),
                 use_head_bias=bool(int(getattr(margs, "use_head_bias", 1))),
-                learn_head_bias=bool(int(getattr(margs, "learn_head_bias", 1))),
+                learn_head_bias=bool(int(getattr(margs, "learn_head_bias", 0))),
                 num_ve_tables=int(getattr(margs, "num_ve_tables", 0)),
                 use_boundary_lexmix=bool(int(getattr(margs, "ink_boundary_lexmix", 1))),
                 mlp_down_radius_scale=float(getattr(margs, "ink_down_radius_scale", 0.40824829)),
@@ -3296,7 +3304,7 @@ def _train_one_member(
                 holo_gammas=holo_gammas,
                 atom_init=float(margs.atom_init),
                 use_head_bias=bool(int(getattr(margs, "use_head_bias", 1))),
-                learn_head_bias=bool(int(getattr(margs, "learn_head_bias", 1))),
+                learn_head_bias=bool(int(getattr(margs, "learn_head_bias", 0))),
             )
             model = M.MHGAU(mcfg).to(device)
             model.reset_parameters(margs.seed)
@@ -4526,7 +4534,7 @@ def _run_main():
             head_bias_cpu = hb_t.detach().cpu()
             del hb_t
             if rank == 0:
-                print(f"[head_bias learn={int(getattr(args, 'learn_head_bias', 1))}] {head_bias_info}", flush=True)
+                print(f"[head_bias learn={int(getattr(args, 'learn_head_bias', 0))}] {head_bias_info}", flush=True)
 
         holdout_texts = []
         if need_holdout:
