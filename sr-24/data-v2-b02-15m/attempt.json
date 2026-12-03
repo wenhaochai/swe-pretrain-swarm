@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "944c902b3e1d52923966107c9785cd705b1528c17f095557f1add00c5add5cac",
+  "dev_bpb": null,
+  "notes": "sr-24/data-v2-b02-15m: 1-factor extra_stream treatment on data_ref v2 — Zero-GIL subprocess /dev/shm SPSC ring + K=8 Best-Fit Multi-Bin packing (GIL 2.00x->0.94x, <T elig 0.7775->0.9310, args/win +8.9%)."
+}
