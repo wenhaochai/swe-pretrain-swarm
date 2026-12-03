@@ -1,0 +1,1111 @@
+{
+  "split": {
+    "native_rows": 48035,
+    "eligible_repos": 1554,
+    "excluded_repos": 1896,
+    "exclusion_keyset_sha256": "68234e21f1fb8cedbc69dfa15f13a648b5a2eef82c31b1f99f75daff920adc7e",
+    "scanned_extra_subsets": [
+      "a",
+      "b1",
+      "b2",
+      "b3",
+      "b4",
+      "b5",
+      "c1",
+      "c10",
+      "c11",
+      "c12",
+      "c2",
+      "c3",
+      "c4",
+      "c5",
+      "c6",
+      "c7",
+      "c8",
+      "c9",
+      "d1",
+      "d2"
+    ],
+    "anonymous_discovery_rows": {
+      "a": 0,
+      "b1": 0,
+      "b2": 0,
+      "b3": 0,
+      "b4": 0,
+      "b5": 0,
+      "c1": 0,
+      "c10": 0,
+      "c11": 0,
+      "c12": 0,
+      "c2": 0,
+      "c3": 0,
+      "c4": 0,
+      "c5": 0,
+      "c6": 0,
+      "c7": 0,
+      "c8": 0,
+      "c9": 0,
+      "d1": 24,
+      "d2": 24
+    },
+    "exclusions": {
+      "previous_held": {
+        "keys": 32,
+        "keyset_sha256": "afdbb56f308e1e3e19e34caffec03d9ec8172cb7047d6a12cbeb114e960a1022",
+        "held_overlap": 0,
+        "train_overlap": 0
+      },
+      "previous_train": {
+        "keys": 128,
+        "keyset_sha256": "bcae45a55b8c613c4247c89ef40f266bfaa9d62a585c1a7f7f9efd06a1a3f1e7",
+        "held_overlap": 0,
+        "train_overlap": 0
+      },
+      "allocation_native": {
+        "keys": 91,
+        "keyset_sha256": "0c5b90f69c772f8dc657eb95d995fb41d7574cf611c2704f662294f688b73d0e",
+        "held_overlap": 0,
+        "train_overlap": 0
+      },
+      "fit_native": {
+        "keys": 1773,
+        "keyset_sha256": "cda4f9b9bb4c6be7715a6b51d8838d436af6a96c841076b270fd7f1d3b1ff887",
+        "held_overlap": 0,
+        "train_overlap": 0
+      },
+      "discovery_native": {
+        "keys": 43,
+        "keyset_sha256": "bde857e41db5112e8c7d2c4e0462f19f251ca43b57a6cfd5cc7010409f50d5ef",
+        "held_overlap": 0,
+        "train_overlap": 0
+      },
+      "discovery_extra": {
+        "keys": 307,
+        "keyset_sha256": "0d98f7b2ba9693bb8fa8945b65da00b1ed4fbacfbbff61c9aecdf5ade008cdb9",
+        "held_overlap": 0,
+        "train_overlap": 0
+      },
+      "fit_extra": {
+        "keys": 52,
+        "keyset_sha256": "08fdd6665e88d367801ffcad1c8ad01f6ab2548d3ba775c91a794f6b7092adde",
+        "held_overlap": 0,
+        "train_overlap": 0
+      },
+      "allocation_extra": {
+        "keys": 41,
+        "keyset_sha256": "9329747e8fa01cdac9e8a1026bc6da490416848435d7d0efa682911c5dea12a8",
+        "held_overlap": 0,
+        "train_overlap": 0
+      }
+    },
+    "held_indices": [
+      30765,
+      8606,
+      37476,
+      46136,
+      46002,
+      34991,
+      25305,
+      44562,
+      26494,
+      26161,
+      22967,
+      22212,
+      45148,
+      42413,
+      38985,
+      38787,
+      25369,
+      46201,
+      30693,
+      14881,
+      42185,
+      47026,
+      17334,
+      34468,
+      20595,
+      33460,
+      30866,
+      10982,
+      30482,
+      1795,
+      39368,
+      33645
+    ],
+    "train_indices": [
+      46058,
+      32704,
+      39681,
+      34048,
+      45205,
+      32706,
+      41282,
+      43266,
+      32178,
+      34467,
+      44642,
+      43484,
+      20120,
+      44696,
+      35449,
+      15854,
+      20616,
+      31424,
+      26716,
+      28561,
+      47054,
+      40346,
+      28335,
+      44221,
+      47076,
+      40789,
+      9786,
+      37002,
+      44395,
+      43393,
+      35751,
+      43644,
+      19706,
+      19274,
+      47888,
+      30571,
+      45540,
+      28497,
+      30150,
+      37426,
+      6449,
+      18120,
+      41417,
+      29591,
+      44621,
+      31834,
+      45939,
+      36824,
+      29540,
+      43804,
+      27503,
+      41367,
+      44215,
+      40133,
+      8056,
+      5880,
+      30432,
+      47387,
+      44035,
+      13913,
+      36148,
+      26002,
+      30159,
+      36440,
+      10189,
+      32926,
+      39254,
+      40889,
+      46748,
+      23394,
+      21910,
+      27522,
+      33725,
+      35767,
+      43400,
+      3863,
+      26248,
+      36130,
+      35539,
+      4339,
+      37510,
+      45847,
+      37232,
+      33617,
+      33524,
+      18623,
+      31149,
+      47860,
+      39216,
+      13402,
+      23474,
+      29105,
+      26525,
+      39331,
+      22843,
+      37569,
+      47911,
+      42271,
+      40936,
+      34836,
+      38267,
+      32935,
+      42829,
+      44559,
+      33044,
+      25953,
+      36243,
+      44592,
+      20287,
+      40287,
+      9726,
+      44095,
+      29031,
+      34252,
+      41434,
+      35968,
+      44690,
+      22862,
+      32885,
+      35148,
+      36090,
+      27209,
+      29391,
+      13849,
+      10772,
+      23204,
+      10194,
+      10626
+    ],
+    "held_train_overlap": 0,
+    "held_keyset_sha256": "2123ea70fe4858533316d40226afd2d00833fbed1abfb6c7d7cb9352ea2b0e42",
+    "train_keyset_sha256": "260fc8da60d0460f1a1f6181a361cd4a21d41b9a7243781bad255b06e3dcb1e4"
+  },
+  "tokenizer_sha256": "2aa59302a5ab2fb5a7c16fc770bbbdb09d28efb989302838a7c7d1aad1abf937",
+  "seeds": {
+    "51862": {
+      "stream_sha256": "ca5409c30223b7974491b220d7f3f55489e55359eb0df5b7cf719be7692aee16",
+      "updates": 192,
+      "input_tokens": 24576,
+      "valid_targets": 24192,
+      "train_category_counts": [
+        6684,
+        0,
+        504,
+        2585,
+        207,
+        1019,
+        1915,
+        10019,
+        1259
+      ],
+      "audit": {
+        "checked_batches": 192,
+        "max_relative_mass_error": 9.540377806866036e-08,
+        "min_coefficient": 0.0,
+        "short_mass_gain": {
+          "6": 121.70583462715149,
+          "7": 567.20808583498
+        }
+      },
+      "arms": {
+        "control": {
+          "all": {
+            "targets": 32512,
+            "arg_raw_bytes": 15197,
+            "nll_nats": 269754.8184053004,
+            "nats_per_target": 8.297084719651217
+          },
+          "arg": {
+            "targets": 4279,
+            "arg_raw_bytes": 15197,
+            "nll_nats": 32849.09578585625,
+            "nats_per_target": 7.67681602847774
+          },
+          "copy": {
+            "targets": 3739,
+            "arg_raw_bytes": 13236,
+            "nll_nats": 28770.655444532633,
+            "nats_per_target": 7.6947460402601315
+          },
+          "synth": {
+            "targets": 540,
+            "arg_raw_bytes": 1961,
+            "nll_nats": 4078.440341323614,
+            "nats_per_target": 7.5526672987474335
+          },
+          "short": {
+            "targets": 1911,
+            "arg_raw_bytes": 3046,
+            "nll_nats": 11639.66870611906,
+            "nats_per_target": 6.090878443809032
+          },
+          "wide": {
+            "targets": 2368,
+            "arg_raw_bytes": 12151,
+            "nll_nats": 21209.427079737186,
+            "nats_per_target": 8.956683732997123
+          },
+          "arg_bpb": 3.118459405668313
+        },
+        "boost": {
+          "all": {
+            "targets": 32512,
+            "arg_raw_bytes": 15197,
+            "nll_nats": 269652.98264330626,
+            "nats_per_target": 8.293952468113504
+          },
+          "arg": {
+            "targets": 4279,
+            "arg_raw_bytes": 15197,
+            "nll_nats": 32826.722104251385,
+            "nats_per_target": 7.671587311112733
+          },
+          "copy": {
+            "targets": 3739,
+            "arg_raw_bytes": 13236,
+            "nll_nats": 28753.968819350004,
+            "nats_per_target": 7.690283182495321
+          },
+          "synth": {
+            "targets": 540,
+            "arg_raw_bytes": 1961,
+            "nll_nats": 4072.7532849013805,
+            "nats_per_target": 7.542135712780334
+          },
+          "short": {
+            "targets": 1911,
+            "arg_raw_bytes": 3046,
+            "nll_nats": 11494.845742166042,
+            "nats_per_target": 6.015094579888039
+          },
+          "wide": {
+            "targets": 2368,
+            "arg_raw_bytes": 12151,
+            "nll_nats": 21331.876362085342,
+            "nats_per_target": 9.008393733988743
+          },
+          "arg_bpb": 3.11633540754383
+        }
+      },
+      "init_sha256": "b7de904c85141247013f8febeb439723cfdebb1e7ebbe4d4093562e42be49059",
+      "per_repo": [
+        {
+          "held_native_index": 30765,
+          "targets": 127,
+          "raw_bytes": 502,
+          "control_nll_nats": 1103.2003436088562,
+          "boost_nll_nats": 1101.4129543304443,
+          "delta_bits": -2.578657648102901,
+          "delta_bpb": -0.0051367682233125515
+        },
+        {
+          "held_native_index": 8606,
+          "targets": 128,
+          "raw_bytes": 405,
+          "control_nll_nats": 1035.5290594100952,
+          "boost_nll_nats": 1031.372897863388,
+          "delta_bits": -5.996073652567814,
+          "delta_bpb": -0.014805120129797072
+        },
+        {
+          "held_native_index": 37476,
+          "targets": 127,
+          "raw_bytes": 339,
+          "control_nll_nats": 1073.8678517341614,
+          "boost_nll_nats": 1069.4403445720673,
+          "delta_bits": -6.387542626253549,
+          "delta_bpb": -0.01884230863201637
+        },
+        {
+          "held_native_index": 46136,
+          "targets": 133,
+          "raw_bytes": 499,
+          "control_nll_nats": 890.2800188064575,
+          "boost_nll_nats": 888.9300249814987,
+          "delta_bits": -1.947629396498786,
+          "delta_bpb": -0.0039030649228432588
+        },
+        {
+          "held_native_index": 46002,
+          "targets": 45,
+          "raw_bytes": 176,
+          "control_nll_nats": 339.74689197540283,
+          "boost_nll_nats": 340.91069334745407,
+          "delta_bits": 1.679010468038094,
+          "delta_bpb": 0.009539832204761898
+        },
+        {
+          "held_native_index": 34991,
+          "targets": 167,
+          "raw_bytes": 352,
+          "control_nll_nats": 1200.4238957166672,
+          "boost_nll_nats": 1184.9036937355995,
+          "delta_bits": -22.390918431681374,
+          "delta_bpb": -0.06361056372636754
+        },
+        {
+          "held_native_index": 25305,
+          "targets": 30,
+          "raw_bytes": 97,
+          "control_nll_nats": 145.92845225334167,
+          "boost_nll_nats": 145.81306475400925,
+          "delta_bits": -0.16646897306747244,
+          "delta_bpb": -0.0017161749800770354
+        },
+        {
+          "held_native_index": 44562,
+          "targets": 61,
+          "raw_bytes": 218,
+          "control_nll_nats": 441.4593367576599,
+          "boost_nll_nats": 442.4046193957329,
+          "delta_bits": 1.363754574186307,
+          "delta_bpb": 0.006255754927460124
+        },
+        {
+          "held_native_index": 26494,
+          "targets": 28,
+          "raw_bytes": 104,
+          "control_nll_nats": 139.9160339832306,
+          "boost_nll_nats": 140.4908612370491,
+          "delta_bits": 0.8293004284517886,
+          "delta_bpb": 0.007974042581267198
+        },
+        {
+          "held_native_index": 26161,
+          "targets": 73,
+          "raw_bytes": 219,
+          "control_nll_nats": 407.5667760372162,
+          "boost_nll_nats": 408.9945390224457,
+          "delta_bits": 2.059826578355411,
+          "delta_bpb": 0.009405600814408268
+        },
+        {
+          "held_native_index": 22967,
+          "targets": 2,
+          "raw_bytes": 9,
+          "control_nll_nats": 1.9495639204978943,
+          "boost_nll_nats": 2.3951573371887207,
+          "delta_bits": 0.6428554125126248,
+          "delta_bpb": 0.07142837916806942
+        },
+        {
+          "held_native_index": 22212,
+          "targets": 437,
+          "raw_bytes": 1411,
+          "control_nll_nats": 3723.177435696125,
+          "boost_nll_nats": 3724.0158529877663,
+          "delta_bits": 1.209580468846366,
+          "delta_bpb": 0.0008572505094587995
+        },
+        {
+          "held_native_index": 45148,
+          "targets": 0,
+          "raw_bytes": 0,
+          "control_nll_nats": 0.0,
+          "boost_nll_nats": 0.0,
+          "delta_bits": 0.0,
+          "delta_bpb": null
+        },
+        {
+          "held_native_index": 42413,
+          "targets": 415,
+          "raw_bytes": 1381,
+          "control_nll_nats": 2949.4445388913155,
+          "boost_nll_nats": 2945.9316135048866,
+          "delta_bits": -5.068080034013823,
+          "delta_bpb": -0.0036698624431671417
+        },
+        {
+          "held_native_index": 38985,
+          "targets": 127,
+          "raw_bytes": 488,
+          "control_nll_nats": 1013.7702001333237,
+          "boost_nll_nats": 1011.4990127086639,
+          "delta_bits": -3.2766308344859674,
+          "delta_bpb": -0.006714407447717146
+        },
+        {
+          "held_native_index": 38787,
+          "targets": 38,
+          "raw_bytes": 138,
+          "control_nll_nats": 237.08394730091095,
+          "boost_nll_nats": 237.65323841571808,
+          "delta_bits": 0.8213134681543944,
+          "delta_bpb": 0.005951546870684017
+        },
+        {
+          "held_native_index": 25369,
+          "targets": 375,
+          "raw_bytes": 1275,
+          "control_nll_nats": 2877.2287293076515,
+          "boost_nll_nats": 2874.655894637108,
+          "delta_bits": -3.7118158202205436,
+          "delta_bpb": -0.0029112280942906223
+        },
+        {
+          "held_native_index": 46201,
+          "targets": 310,
+          "raw_bytes": 1187,
+          "control_nll_nats": 2470.0893572568893,
+          "boost_nll_nats": 2467.2544997930527,
+          "delta_bits": -4.0898348047042274,
+          "delta_bpb": -0.0034455221606606804
+        },
+        {
+          "held_native_index": 30693,
+          "targets": 0,
+          "raw_bytes": 0,
+          "control_nll_nats": 0.0,
+          "boost_nll_nats": 0.0,
+          "delta_bits": 0.0,
+          "delta_bpb": null
+        },
+        {
+          "held_native_index": 14881,
+          "targets": 127,
+          "raw_bytes": 657,
+          "control_nll_nats": 1015.1806148886681,
+          "boost_nll_nats": 1015.0553998947144,
+          "delta_bits": -0.1806470508219515,
+          "delta_bpb": -0.00027495745939414235
+        },
+        {
+          "held_native_index": 42185,
+          "targets": 243,
+          "raw_bytes": 994,
+          "control_nll_nats": 1965.333011329174,
+          "boost_nll_nats": 1965.4698047041893,
+          "delta_bits": 0.1973511237609781,
+          "delta_bpb": 0.00019854237802915302
+        },
+        {
+          "held_native_index": 47026,
+          "targets": 0,
+          "raw_bytes": 0,
+          "control_nll_nats": 0.0,
+          "boost_nll_nats": 0.0,
+          "delta_bits": 0.0,
+          "delta_bpb": null
+        },
+        {
+          "held_native_index": 17334,
+          "targets": 60,
+          "raw_bytes": 223,
+          "control_nll_nats": 389.9214081168175,
+          "boost_nll_nats": 391.229460477829,
+          "delta_bits": 1.8871206544543986,
+          "delta_bpb": 0.008462424459436764
+        },
+        {
+          "held_native_index": 34468,
+          "targets": 201,
+          "raw_bytes": 695,
+          "control_nll_nats": 1704.1113391518593,
+          "boost_nll_nats": 1708.4960582852364,
+          "delta_bits": 6.32581254941406,
+          "delta_bpb": 0.009101888560308
+        },
+        {
+          "held_native_index": 20595,
+          "targets": 127,
+          "raw_bytes": 536,
+          "control_nll_nats": 1070.4918942451477,
+          "boost_nll_nats": 1070.9290237426758,
+          "delta_bits": 0.6306445583100398,
+          "delta_bpb": 0.0011765756684888804
+        },
+        {
+          "held_native_index": 33460,
+          "targets": 306,
+          "raw_bytes": 1226,
+          "control_nll_nats": 2484.7968442440033,
+          "boost_nll_nats": 2488.6594923734665,
+          "delta_bits": 5.572623301075583,
+          "delta_bpb": 0.004545369739865892
+        },
+        {
+          "held_native_index": 30866,
+          "targets": 218,
+          "raw_bytes": 718,
+          "control_nll_nats": 1612.8072265386581,
+          "boost_nll_nats": 1610.8254480361938,
+          "delta_bits": -2.859102017645594,
+          "delta_bpb": -0.0039820362362752
+        },
+        {
+          "held_native_index": 10982,
+          "targets": 0,
+          "raw_bytes": 0,
+          "control_nll_nats": 0.0,
+          "boost_nll_nats": 0.0,
+          "delta_bits": 0.0,
+          "delta_bpb": null
+        },
+        {
+          "held_native_index": 30482,
+          "targets": 128,
+          "raw_bytes": 452,
+          "control_nll_nats": 914.9947976469994,
+          "boost_nll_nats": 915.6035203933716,
+          "delta_bits": 0.8782012874675162,
+          "delta_bpb": 0.0019429232023617615
+        },
+        {
+          "held_native_index": 1795,
+          "targets": 76,
+          "raw_bytes": 230,
+          "control_nll_nats": 446.3299124240875,
+          "boost_nll_nats": 446.70305597782135,
+          "delta_bits": 0.5383323545114748,
+          "delta_bpb": 0.002340575454397716
+        },
+        {
+          "held_native_index": 39368,
+          "targets": 62,
+          "raw_bytes": 210,
+          "control_nll_nats": 417.3315657377243,
+          "boost_nll_nats": 417.38793337345123,
+          "delta_bits": 0.08132130852987561,
+          "delta_bpb": 0.000387244326332741
+        },
+        {
+          "held_native_index": 33645,
+          "targets": 108,
+          "raw_bytes": 456,
+          "control_nll_nats": 777.1347387433052,
+          "boost_nll_nats": 778.2839443683624,
+          "delta_bits": 1.6579532562317534,
+          "delta_bpb": 0.003635862404017003
+        }
+      ],
+      "repo_summary": {
+        "bearing": 28,
+        "improved": 12,
+        "worsened": 16,
+        "tied": 0,
+        "macro_mean": 0.0005068499576224592,
+        "macro_median": 0.0006222474178957703,
+        "top_abs_contributor_index": 34991,
+        "top_abs_bit_share": 0.26333457550639766,
+        "micro_without_top": -0.0006660478993655752
+      },
+      "delta_arg_bpb": -0.0021239981244827177,
+      "adequate_support": true
+    },
+    "51863": {
+      "stream_sha256": "fdef2c6342dabeac8eff81a5b1082cb70034e9a980b7b27485b09a29c4d06e85",
+      "updates": 192,
+      "input_tokens": 24576,
+      "valid_targets": 24192,
+      "train_category_counts": [
+        7356,
+        0,
+        477,
+        2328,
+        358,
+        948,
+        2046,
+        9427,
+        1252
+      ],
+      "audit": {
+        "checked_batches": 192,
+        "max_relative_mass_error": 6.898685892090079e-08,
+        "min_coefficient": 0.0,
+        "short_mass_gain": {
+          "6": 125.8307135105133,
+          "7": 520.4795535206795
+        }
+      },
+      "arms": {
+        "control": {
+          "all": {
+            "targets": 32512,
+            "arg_raw_bytes": 15197,
+            "nll_nats": 269403.63959029317,
+            "nats_per_target": 8.286283205902226
+          },
+          "arg": {
+            "targets": 4279,
+            "arg_raw_bytes": 15197,
+            "nll_nats": 33294.996869683266,
+            "nats_per_target": 7.7810228720923735
+          },
+          "copy": {
+            "targets": 3739,
+            "arg_raw_bytes": 13236,
+            "nll_nats": 29276.566606611013,
+            "nats_per_target": 7.830052582672108
+          },
+          "synth": {
+            "targets": 540,
+            "arg_raw_bytes": 1961,
+            "nll_nats": 4018.4302630722523,
+            "nats_per_target": 7.441537524207875
+          },
+          "short": {
+            "targets": 1911,
+            "arg_raw_bytes": 3046,
+            "nll_nats": 11734.036267131567,
+            "nats_per_target": 6.140259689760108
+          },
+          "wide": {
+            "targets": 2368,
+            "arg_raw_bytes": 12151,
+            "nll_nats": 21560.9606025517,
+            "nats_per_target": 9.105135389591089
+          },
+          "arg_bpb": 3.1607900816151613
+        },
+        "boost": {
+          "all": {
+            "targets": 32512,
+            "arg_raw_bytes": 15197,
+            "nll_nats": 269359.81749141216,
+            "nats_per_target": 8.284935331305737
+          },
+          "arg": {
+            "targets": 4279,
+            "arg_raw_bytes": 15197,
+            "nll_nats": 33281.80002391338,
+            "nats_per_target": 7.777938776329372
+          },
+          "copy": {
+            "targets": 3739,
+            "arg_raw_bytes": 13236,
+            "nll_nats": 29269.149153918028,
+            "nats_per_target": 7.82806877612143
+          },
+          "synth": {
+            "targets": 540,
+            "arg_raw_bytes": 1961,
+            "nll_nats": 4012.6508699953556,
+            "nats_per_target": 7.430834944435844
+          },
+          "short": {
+            "targets": 1911,
+            "arg_raw_bytes": 3046,
+            "nll_nats": 11604.988705128431,
+            "nats_per_target": 6.072730876571654
+          },
+          "wide": {
+            "targets": 2368,
+            "arg_raw_bytes": 12151,
+            "nll_nats": 21676.811318784952,
+            "nats_per_target": 9.154058833946348
+          },
+          "arg_bpb": 3.159537266984143
+        }
+      },
+      "init_sha256": "fd48eb07c2ce8572b9cbebeefd1b22d0e92844c00931d9225af8dff073443dfe",
+      "per_repo": [
+        {
+          "held_native_index": 30765,
+          "targets": 127,
+          "raw_bytes": 502,
+          "control_nll_nats": 1103.8981714248657,
+          "boost_nll_nats": 1103.2811062335968,
+          "delta_bits": -0.8902368913488719,
+          "delta_bpb": -0.001773380261651139
+        },
+        {
+          "held_native_index": 8606,
+          "targets": 128,
+          "raw_bytes": 405,
+          "control_nll_nats": 1030.942477941513,
+          "boost_nll_nats": 1028.4709227085114,
+          "delta_bits": -3.5657004779347323,
+          "delta_bpb": -0.008804198710949956
+        },
+        {
+          "held_native_index": 37476,
+          "targets": 127,
+          "raw_bytes": 339,
+          "control_nll_nats": 1076.6131269931793,
+          "boost_nll_nats": 1074.974348783493,
+          "delta_bits": -2.364257196231289,
+          "delta_bpb": -0.006974210018381383
+        },
+        {
+          "held_native_index": 46136,
+          "targets": 133,
+          "raw_bytes": 499,
+          "control_nll_nats": 937.904119849205,
+          "boost_nll_nats": 935.3482753038406,
+          "delta_bits": -3.6873042508802985,
+          "delta_bpb": -0.007389387276313223
+        },
+        {
+          "held_native_index": 46002,
+          "targets": 45,
+          "raw_bytes": 176,
+          "control_nll_nats": 355.8133828639984,
+          "boost_nll_nats": 358.07366490364075,
+          "delta_bits": 3.2608976896023867,
+          "delta_bpb": 0.018527827781831742
+        },
+        {
+          "held_native_index": 34991,
+          "targets": 167,
+          "raw_bytes": 352,
+          "control_nll_nats": 1324.8004623055458,
+          "boost_nll_nats": 1323.4622995257378,
+          "delta_bits": -1.9305608063312556,
+          "delta_bpb": -0.005484547745259249
+        },
+        {
+          "held_native_index": 25305,
+          "targets": 30,
+          "raw_bytes": 97,
+          "control_nll_nats": 135.1357352733612,
+          "boost_nll_nats": 135.13355553150177,
+          "delta_bits": -0.003144702771026456,
+          "delta_bpb": -3.2419616196149026e-05
+        },
+        {
+          "held_native_index": 44562,
+          "targets": 61,
+          "raw_bytes": 218,
+          "control_nll_nats": 488.67721378803253,
+          "boost_nll_nats": 490.21525210142136,
+          "delta_bits": 2.2189202474232825,
+          "delta_bpb": 0.01017853324506093
+        },
+        {
+          "held_native_index": 26494,
+          "targets": 28,
+          "raw_bytes": 104,
+          "control_nll_nats": 127.47728890180588,
+          "boost_nll_nats": 127.60065859556198,
+          "delta_bits": 0.17798484537792067,
+          "delta_bpb": 0.0017113927440184679
+        },
+        {
+          "held_native_index": 26161,
+          "targets": 73,
+          "raw_bytes": 219,
+          "control_nll_nats": 420.9281212091446,
+          "boost_nll_nats": 421.2429801225662,
+          "delta_bits": 0.4542453929730743,
+          "delta_bpb": 0.0020741798765893803
+        },
+        {
+          "held_native_index": 22967,
+          "targets": 2,
+          "raw_bytes": 9,
+          "control_nll_nats": 0.9783804714679718,
+          "boost_nll_nats": 1.036717802286148,
+          "delta_bits": 0.0841629778700818,
+          "delta_bpb": 0.009351441985564644
+        },
+        {
+          "held_native_index": 22212,
+          "targets": 437,
+          "raw_bytes": 1411,
+          "control_nll_nats": 3651.7586126327515,
+          "boost_nll_nats": 3655.2135551571846,
+          "delta_bits": 4.984428446556081,
+          "delta_bpb": 0.003532550281046124
+        },
+        {
+          "held_native_index": 45148,
+          "targets": 0,
+          "raw_bytes": 0,
+          "control_nll_nats": 0.0,
+          "boost_nll_nats": 0.0,
+          "delta_bits": 0.0,
+          "delta_bpb": null
+        },
+        {
+          "held_native_index": 42413,
+          "targets": 415,
+          "raw_bytes": 1381,
+          "control_nll_nats": 2919.805860579014,
+          "boost_nll_nats": 2916.281434237957,
+          "delta_bits": -5.084672404221114,
+          "delta_bpb": -0.003681877193498272
+        },
+        {
+          "held_native_index": 38985,
+          "targets": 127,
+          "raw_bytes": 488,
+          "control_nll_nats": 1025.0718352794647,
+          "boost_nll_nats": 1022.4648694992065,
+          "delta_bits": -3.7610566029457018,
+          "delta_bpb": -0.007707083202757586
+        },
+        {
+          "held_native_index": 38787,
+          "targets": 38,
+          "raw_bytes": 138,
+          "control_nll_nats": 243.28621646761894,
+          "boost_nll_nats": 242.12775203585625,
+          "delta_bits": -1.6713108907502916,
+          "delta_bpb": -0.012110948483697766
+        },
+        {
+          "held_native_index": 25369,
+          "targets": 375,
+          "raw_bytes": 1275,
+          "control_nll_nats": 2884.0944016575813,
+          "boost_nll_nats": 2879.367937207222,
+          "delta_bits": -6.818846823471406,
+          "delta_bpb": -0.005348115155663848
+        },
+        {
+          "held_native_index": 46201,
+          "targets": 310,
+          "raw_bytes": 1187,
+          "control_nll_nats": 2543.1071840524673,
+          "boost_nll_nats": 2543.2667676210403,
+          "delta_bits": 0.2302304229876281,
+          "delta_bpb": 0.00019395991827095881
+        },
+        {
+          "held_native_index": 30693,
+          "targets": 0,
+          "raw_bytes": 0,
+          "control_nll_nats": 0.0,
+          "boost_nll_nats": 0.0,
+          "delta_bits": 0.0,
+          "delta_bpb": null
+        },
+        {
+          "held_native_index": 14881,
+          "targets": 127,
+          "raw_bytes": 657,
+          "control_nll_nats": 1011.7879701852798,
+          "boost_nll_nats": 1011.6600089669228,
+          "delta_bits": -0.18460901514987804,
+          "delta_bpb": -0.0002809878464990533
+        },
+        {
+          "held_native_index": 42185,
+          "targets": 243,
+          "raw_bytes": 994,
+          "control_nll_nats": 2056.8664475679398,
+          "boost_nll_nats": 2060.2474353909492,
+          "delta_bits": 4.877734365561765,
+          "delta_bpb": 0.004907177430142621
+        },
+        {
+          "held_native_index": 47026,
+          "targets": 0,
+          "raw_bytes": 0,
+          "control_nll_nats": 0.0,
+          "boost_nll_nats": 0.0,
+          "delta_bits": 0.0,
+          "delta_bpb": null
+        },
+        {
+          "held_native_index": 17334,
+          "targets": 60,
+          "raw_bytes": 223,
+          "control_nll_nats": 384.36797136068344,
+          "boost_nll_nats": 383.9225914478302,
+          "delta_bits": -0.6425473915849295,
+          "delta_bpb": -0.0028813784376005807
+        },
+        {
+          "held_native_index": 34468,
+          "targets": 201,
+          "raw_bytes": 695,
+          "control_nll_nats": 1701.648688197136,
+          "boost_nll_nats": 1698.4851585626602,
+          "delta_bits": -4.564008515363379,
+          "delta_bpb": -0.006566918727141552
+        },
+        {
+          "held_native_index": 20595,
+          "targets": 127,
+          "raw_bytes": 536,
+          "control_nll_nats": 1075.5760562419891,
+          "boost_nll_nats": 1076.2864151000977,
+          "delta_bits": 1.0248312018447094,
+          "delta_bpb": 0.0019119985109043087
+        },
+        {
+          "held_native_index": 33460,
+          "targets": 306,
+          "raw_bytes": 1226,
+          "control_nll_nats": 2551.9090693593025,
+          "boost_nll_nats": 2551.188699424267,
+          "delta_bits": -1.0392741328815172,
+          "delta_bpb": -0.0008476950512899814
+        },
+        {
+          "held_native_index": 30866,
+          "targets": 218,
+          "raw_bytes": 718,
+          "control_nll_nats": 1631.7513563632965,
+          "boost_nll_nats": 1630.546114742756,
+          "delta_bits": -1.7387961090269288,
+          "delta_bpb": -0.002421721600316057
+        },
+        {
+          "held_native_index": 10982,
+          "targets": 0,
+          "raw_bytes": 0,
+          "control_nll_nats": 0.0,
+          "boost_nll_nats": 0.0,
+          "delta_bits": 0.0,
+          "delta_bpb": null
+        },
+        {
+          "held_native_index": 30482,
+          "targets": 128,
+          "raw_bytes": 452,
+          "control_nll_nats": 926.2174656391144,
+          "boost_nll_nats": 924.0721016526222,
+          "delta_bits": -3.095105984214012,
+          "delta_bpb": -0.0068475796110929465
+        },
+        {
+          "held_native_index": 1795,
+          "targets": 76,
+          "raw_bytes": 230,
+          "control_nll_nats": 449.3760565519333,
+          "boost_nll_nats": 450.9451035261154,
+          "delta_bits": 2.2636562885743907,
+          "delta_bpb": 0.009841983863366916
+        },
+        {
+          "held_native_index": 39368,
+          "targets": 62,
+          "raw_bytes": 210,
+          "control_nll_nats": 407.2413008213043,
+          "boost_nll_nats": 407.29576283693314,
+          "delta_bits": 0.07857207986450819,
+          "delta_bpb": 0.0003741527612595628
+        },
+        {
+          "held_native_index": 33645,
+          "targets": 108,
+          "raw_bytes": 456,
+          "control_nll_nats": 827.9618957042694,
+          "boost_nll_nats": 829.5885348916054,
+          "delta_bits": 2.3467442888852545,
+          "delta_bpb": 0.0051463690545729265
+        }
+      ],
+      "repo_summary": {
+        "bearing": 28,
+        "improved": 16,
+        "worsened": 12,
+        "tied": 0,
+        "macro_mean": -0.00040717433877429144,
+        "macro_median": -0.0005643414488945174,
+        "top_abs_contributor_index": 25369,
+        "top_abs_bit_share": 0.1081603972029086,
+        "micro_without_top": -0.0008777601726845382
+      },
+      "delta_arg_bpb": -0.0012528146310182287,
+      "adequate_support": true
+    }
+  },
+  "torch_version": "2.10.0+cu128",
+  "numpy_version": "2.5.5",
+  "python_version": "3.12.11 (main, Aug 14 2025, 16:21:23) [Clang 20.1.4 ]",
+  "held_windows": 256,
+  "held_plan_sha256": "6365c9557f5059cd15e25764fc0fb36f87ee8fbae8ee6fd270e6d5fbbdf6da8f",
+  "control_lut": [
+    0.10999999940395355,
+    0.03999999910593033,
+    0.2800000011920929,
+    0.20000000298023224,
+    0.2800000011920929,
+    0.36000001430511475,
+    1.2400000095367432,
+    0.9599999785423279,
+    0.41999998688697815
+  ],
+  "mean_delta_arg_bpb": -0.0016884063777504732,
+  "decision": "favorable",
+  "elapsed_seconds": 428.52
+}

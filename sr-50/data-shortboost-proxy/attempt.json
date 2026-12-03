@@ -1,0 +1,27 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-shortboost-proxy",
+  "kind": "paired_train_only_cpu_quality_screen",
+  "status": "completed; favorable pooled primary, mixed across repositories",
+  "builds_on": "sr-50/data-argweight-proxy@c1d9c87fee6a98603d01e3c6f149a538cbb61ddb",
+  "attribution": "Sign reversal of sr-50 claim 5ba879a; prior matched CPU harness c1d9c87fee; control sr-50/data-inkref15-control@897f666c34; original Inkling /381 v1 sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2a5.",
+  "preregistration": "9ef1f087543e3db4b4bded86294001b57381edfd",
+  "results": "tests/sr-50/data-shortboost-proxy/results.json",
+  "results_sha256": "3486a505b66a538c629177e07abe489f0f8751bac7b3ee257fc983386cee9311",
+  "seeds": [
+    51862,
+    51863
+  ],
+  "short_boost_magnitude": 0.25,
+  "primary": "Final pooled unweighted argument NLL in bits per literal argument byte; boost minus control.",
+  "mean_delta_arg_bpb": -0.0016884063777504732,
+  "cpu_threads": 2,
+  "interop_threads": 1,
+  "wall_timeout_seconds": 600,
+  "measured_seconds": 428.52,
+  "job": null,
+  "dev_bpb": null,
+  "submission_sha256": null,
+  "total_seconds": null,
+  "notes": "No new archive or GPU-arm edits. Handoff gives the micro/macro distinction; results include all 32 per-repo rows per seed, overlap audits and coefficient checks. No dev, judge, sync, promotion, model weights or raw data."
+}
