@@ -1,5 +1,5 @@
-- Branch: sr-58/data-v1-control15 (Data Track v1 15m control on /opt/start/data_ref/)
+- Branch: sr-58/data-v1-control15 (Data Track v1 15m reference control on /opt/start/data_ref/)
 - Hypothesis: Establish exact paired-seed 15m control baseline (budget=900s, target_train_wall=840s) before testing data/tokenizer interventions.
-- Last submission: pending submit of /workspace/data_v1_control15.tar.gz (sha256 ea4918b9); Job 4 (exp07) failed at Leg 2 NameError.
-- Removed /shared/long_run/sr-58 for 15m/1h Data Track.
-- Next step: Submit data_v1_control15, analyze /data/train + /data/train/extra + Cartesia byte/tokenizer & data-mixture levers, and launch first paired 15m data/tokenizer ablation.
+- Active job: Job 5 (`data_v1_control15.tar.gz`, sha256 `ea4918b9`, budget=900s, `/shared/long_run/sr-58` removed).
+- Prior job: Job 4 (exp07 6h) failed at Leg 2 `inkling_leg.py:364 NameError`; pivoted to Data Track per 13:50/14:15 UTC owner directives.
+- Next step: Deep audit of /data/train + /data/train/extra + CopyTikTok/pretokenization/BPE + packing/weighting/curriculum to design high-impact Data Track exp1.

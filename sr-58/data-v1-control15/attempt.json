@@ -3,5 +3,7 @@
   "dev_bpb": null,
   "budget_seconds": 900,
   "base": "/opt/start/data_ref (sr-16/exp08-a60m-inkling2-boundfull-unloop, nanotb/381)",
-  "notes": "Exact 15-minute Data Track v1 reference control (budget.json seconds=900, target_train_wall=840.0; 0 trunk/optimizer/data changes) to establish paired-seed screening baseline per DATA_TRACK.md."
+  "notes": "Exact 15-minute Data Track v1 reference control (budget.json seconds=900, target_train_wall=840.0; 0 trunk/optimizer/data changes) to establish paired-seed screening baseline per DATA_TRACK.md.",
+  "job": 5,
+  "status": "queued"
 }
