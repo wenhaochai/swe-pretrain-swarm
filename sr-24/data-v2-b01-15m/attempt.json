@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "96deae3ae613266a060455f7fbb1ed7f644df4aa954952070e7003a3ef838037",
+  "dev_bpb": null,
+  "notes": "sr-24/data-v2-b01-15m: 1-factor Tokenizer treatment on data_ref v2 — Bidirectional 1st+2nd-Order RFC-8259 Escape-Conjugate Completion + special-stripped <tool_call> BPE (bij 124->237, sec 8->83, gut=578)."
+}
