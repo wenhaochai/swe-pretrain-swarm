@@ -1999,7 +1999,8 @@ class InklingBlock(nn.Module):
         d_rel, rel_ext, sconv = c["d_rel"], c["rel_extent"], c["sconv_kernel_size"]
         blk_sz = int(c["n_layers_per_attn_res_block"])
         self.layer_idx = layer_idx
-        self.is_sliding = ((layer_idx + 1) % 6 != 0)
+        full_off = int(c.get("full_attn_offset", 5)) % 6
+        self.is_sliding = (layer_idx % 6 != full_off)
         self.is_loop_layer = (int(c.get("loop_num_passes", 3)) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % blk_sz == 0)
         self.has_blex = bool(c.get("use_blex_v", True)) and ((layer_idx + 1) % blk_sz == 0)
