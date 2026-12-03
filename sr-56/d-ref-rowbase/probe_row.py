@@ -29,7 +29,7 @@ def modules(tmp):
     return load('rowbase_stock',path),load('rowbase_alt',alt)
 
 
-def build(mod,stage,depth,nq,pdt,narrow,opcodes=False):
+def build(mod,stage,depth,nq,pdt,narrow,opcodes=False,tiles=16):
     import torch,triton
     from triton.compiler import ASTSource,make_backend
     from triton.backends.compiler import GPUTarget
@@ -40,7 +40,7 @@ def build(mod,stage,depth,nq,pdt,narrow,opcodes=False):
     n,d=32768,1024; kp=max(2,triton.next_power_of_2(depth+1)); w=triton.next_power_of_2(nq*kp)
     args=(bs,p,fp,fp,fp,fp,n,1e-6,d**-.5) if stage=='fwd' else (bs,p,fp,fp,fp,fp,bs,p,fp,n,d**-.5)
     kw=dict(D=d,NB=depth,NQ=nq,KP=kp,W=w,BLOCK_N=8,BLOCK_D=64,num_warps=4)
-    if stage=='bwd': kw['TILES']=16
+    if stage=='bwd': kw['TILES']=tiles
     if narrow is not None: kw['NARROW']=narrow
     bound,spec,opts=create_function_from_signature(fn.signature,fn.params,backend)(*args,**kw)
     _,sig,const,attrs=fn._pack_args(backend,opts,bound,spec,opts); log=StringIO()
