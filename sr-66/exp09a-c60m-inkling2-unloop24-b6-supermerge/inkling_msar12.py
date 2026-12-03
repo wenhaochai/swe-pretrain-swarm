@@ -204,7 +204,7 @@ def _msar12_ref_bwd(
 def _msar12_fwd_op(x: torch.Tensor, w2d: torch.Tensor, doc_start: torch.Tensor) -> torch.Tensor:
     N, C = x.shape
     if N == 0 or not _use_triton(x):
-        return _msar12_ref_fwd(x, w2d, doc_start)
+        return _msar12_ref_fwd(x, w2d, doc_start).contiguous()
     x_c = _prep_2d(x)
     w_c = w2d.float().contiguous()
     ds_c = doc_start.to(torch.int32).contiguous()
@@ -223,7 +223,7 @@ def _msar12_fwd_op(x: torch.Tensor, w2d: torch.Tensor, doc_start: torch.Tensor) 
 
 @_msar12_fwd_op.register_fake
 def _msar12_fwd_fake(x: torch.Tensor, w2d: torch.Tensor, doc_start: torch.Tensor) -> torch.Tensor:
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("nanotb_inkling::msar12_bwd", mutates_args=())
@@ -232,7 +232,8 @@ def _msar12_bwd_op(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     N, C = x.shape
     if N == 0 or not _use_triton(x):
-        return _msar12_ref_bwd(dy, x, w2d, doc_start)
+        dx_r, dw_r = _msar12_ref_bwd(dy, x, w2d, doc_start)
+        return dx_r.contiguous(), dw_r.contiguous()
     dy_c = _prep_2d(dy)
     x_c = _prep_2d(x)
     w_c = w2d.float().contiguous()
@@ -265,7 +266,10 @@ def _msar12_bwd_op(
 def _msar12_bwd_fake(
     dy: torch.Tensor, x: torch.Tensor, w2d: torch.Tensor, doc_start: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    return torch.empty_like(x), torch.empty_like(w2d)
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(w2d.shape, dtype=w2d.dtype, device=w2d.device),
+    )
 
 
 def _setup_ctx(ctx, inputs, output):

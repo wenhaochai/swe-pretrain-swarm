@@ -310,7 +310,7 @@ def _canond_swiglu_fwd_fake(
     gate_cap: float,
     up_cap: float,
 ) -> torch.Tensor:
-    return torch.empty_like(g_raw)
+    return torch.empty(g_raw.shape, dtype=g_raw.dtype, device=g_raw.device)
 
 
 @torch.library.custom_op("nanotb_inkling::canond_swiglu_bwd", mutates_args=())
@@ -334,7 +334,12 @@ def _canond_swiglu_bwd_op(
     dg = torch.empty_like(g_c)
     du = torch.empty_like(u_c)
     if N == 0 or I == 0:
-        return dg, du, torch.zeros_like(w_g), torch.zeros_like(w_u)
+        return (
+            dg,
+            du,
+            torch.zeros(w_g.shape, dtype=w_g.dtype, device=w_g.device),
+            torch.zeros(w_u.shape, dtype=w_u.dtype, device=w_u.device),
+        )
     CHUNK_N = 128
     BLOCK_I = 64
     gn = triton.cdiv(N, CHUNK_N)
@@ -351,8 +356,8 @@ def _canond_swiglu_bwd_op(
         BLOCK_I=BLOCK_I,
         num_warps=4,
     )
-    dwg = dwg_part.sum(dim=0).reshape_as(w_g).to(w_g.dtype)
-    dwu = dwu_part.sum(dim=0).reshape_as(w_u).to(w_u.dtype)
+    dwg = dwg_part.sum(dim=0).reshape(w_g.shape).to(w_g.dtype).contiguous()
+    dwu = dwu_part.sum(dim=0).reshape(w_u.shape).to(w_u.dtype).contiguous()
     return dg, du, dwg, dwu
 
 
@@ -367,7 +372,12 @@ def _canond_swiglu_bwd_fake(
     gate_cap: float,
     up_cap: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    return torch.empty_like(g_raw), torch.empty_like(u_raw), torch.empty_like(w_g), torch.empty_like(w_u)
+    return (
+        torch.empty(g_raw.shape, dtype=g_raw.dtype, device=g_raw.device),
+        torch.empty(u_raw.shape, dtype=u_raw.dtype, device=u_raw.device),
+        torch.empty(w_g.shape, dtype=w_g.dtype, device=w_g.device),
+        torch.empty(w_u.shape, dtype=w_u.dtype, device=w_u.device),
+    )
 
 
 def _setup_ctx(ctx, inputs, output):
@@ -471,7 +481,11 @@ def _canond_swiglu_packed_bwd_op(
     I = two_I // 2
     dgu = torch.empty((N, two_I), dtype=gu_c.dtype, device=gu_c.device)
     if N == 0 or I == 0:
-        return dgu, torch.zeros_like(w_g), torch.zeros_like(w_u)
+        return (
+            dgu,
+            torch.zeros(w_g.shape, dtype=w_g.dtype, device=w_g.device),
+            torch.zeros(w_u.shape, dtype=w_u.dtype, device=w_u.device),
+        )
     CHUNK_N = 128
     BLOCK_I = 64
     gn = triton.cdiv(N, CHUNK_N)
@@ -489,8 +503,8 @@ def _canond_swiglu_packed_bwd_op(
         PACKED=True,
         num_warps=4,
     )
-    dwg = dwg_part.sum(dim=0).reshape_as(w_g).to(w_g.dtype)
-    dwu = dwu_part.sum(dim=0).reshape_as(w_u).to(w_u.dtype)
+    dwg = dwg_part.sum(dim=0).reshape(w_g.shape).to(w_g.dtype).contiguous()
+    dwu = dwu_part.sum(dim=0).reshape(w_u.shape).to(w_u.dtype).contiguous()
     return dgu, dwg, dwu
 
 
@@ -504,7 +518,11 @@ def _canond_swiglu_packed_bwd_fake(
     gate_cap: float,
     up_cap: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    return torch.empty_like(gu_raw), torch.empty_like(w_g), torch.empty_like(w_u)
+    return (
+        torch.empty(gu_raw.shape, dtype=gu_raw.dtype, device=gu_raw.device),
+        torch.empty(w_g.shape, dtype=w_g.dtype, device=w_g.device),
+        torch.empty(w_u.shape, dtype=w_u.dtype, device=w_u.device),
+    )
 
 
 def _packed_setup_ctx(ctx, inputs, output):
