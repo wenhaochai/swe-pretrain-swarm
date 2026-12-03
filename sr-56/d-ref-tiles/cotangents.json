@@ -1,0 +1,56 @@
+[
+  {
+    "layer": 3,
+    "depth": 1,
+    "n": 137,
+    "width": 32,
+    "state_grad_elements": 8768,
+    "output_elements": 13152,
+    "query_changed_per_lane": [
+      22,
+      22,
+      25
+    ],
+    "query_rel_l2_per_lane": [
+      8.497632819626233e-08,
+      1.1077667494419075e-07,
+      1.0010560913542577e-07
+    ]
+  },
+  {
+    "layer": 9,
+    "depth": 3,
+    "n": 137,
+    "width": 32,
+    "state_grad_elements": 17536,
+    "output_elements": 13152,
+    "query_changed_per_lane": [
+      17,
+      19,
+      19
+    ],
+    "query_rel_l2_per_lane": [
+      8.167611298404154e-08,
+      9.936062639326337e-08,
+      1.0579022813317351e-07
+    ]
+  },
+  {
+    "layer": 15,
+    "depth": 5,
+    "n": 137,
+    "width": 32,
+    "state_grad_elements": 26304,
+    "output_elements": 13152,
+    "query_changed_per_lane": [
+      19,
+      22,
+      25
+    ],
+    "query_rel_l2_per_lane": [
+      8.869414358514405e-08,
+      9.449710347553264e-08,
+      1.3843441593053285e-07
+    ]
+  }
+]
