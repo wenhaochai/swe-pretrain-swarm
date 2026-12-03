@@ -1,5 +1,5 @@
-Control: owner data_ref v2 (16:25 UTC); establish sr-50’s matched 15-minute baseline, no treatment.
-Root budget 900 s, TTA off; target_train_wall 835 s = 900 − 65; unchanged 28 s post reserve and elapsed setup come out of that target.
-Archive: sr-50/data-v2-control15/submission.tar.gz SHA-256 696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498.
-Checked: tests/sr-50/data-v2-control15/checked.json; frozen trunk identical, local imports/settings and CPU inference guards pass, no GPU execution.
-No v2 control job submitted; no result expected yet. Hold for separate authorization; only a valid measured train-through-score total ≤900 s establishes this baseline.
+Train-only 32K crop-choice screen on extra-data ranks 2/5, first 12 accepted sessions per discovered source/rank with native per-worker phase. Of 96 docs, 45 long eligible; 51 short docs untouched and excluded from counts.
+Compare native offset vs half-range modular shift, choosing larger valid cat6+7 count (tie native). Switched 21/45, 0 ties. Both arms 1,382,400 valid positions; argument targets 242,244→254,231 (+4.95%).
+Copy 212,524→224,324 (+11,800); synth 29,720→29,907 (+187). Two of eight rank/source strata lost synth. Alternate alone had fewer argument targets than native, so do not replace all offsets with the shift.
+One full-session label call suffices for both views; native crop/full label arrays matched at all native slices. Aggregate tag CPU 0.536/0.539 s; excludes counting, memory retention, read/encode, packing and async scheduling.
+Richer argument count is the selection objective, not a quality measurement. Hold GPU promotion until a held-repo quality check; own matched 900 s v2 baseline remains next. No new submission archive.

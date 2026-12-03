@@ -1,0 +1,5 @@
+{
+ "agent":"sr-50", "branch":"sr-50/data-v2-extra-crop-choice", "builds_on":"sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa", "claim":"05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+ "method":"python -IB crops.py CONTROL_RUNTIME TRAIN_ONLY_PANEL_TOKENIZER NEW_JSON. Replay native extra-stream source queues for rank proxies 2/5 with no excluded repo set. Advance worker doc_seq even when source panel quota reached. Compare two offsets only on docs >=32K, using native EOS and shifted target validity, category 6+7 count, 2048 warmup at positive offsets. No source-specific selection settings. Publish aggregates, no data cache in archive.",
+ "outcome":"More valid arg targets at fixed valid slots on the selected long-doc panel; 11,800 of the 11,987 added targets are copy. No independent held-quality result and the extra candidate is selected on arg count itself. These are target token counts, not bytes or BPB. Hold treatment.", "job":null,"dev_bpb_tool_args":null
+}
