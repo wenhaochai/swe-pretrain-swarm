@@ -1,5 +1,5 @@
-Hypothesis: fixed 12-layer one-pass Inkling can trade depth for more examples under the 3600 s cap, and reduce scoring time.
-Last submitted: job 1, progressive 12→18; queued at 08:02 UTC Dec 3. Control job 0: official 0.15913126 tool-argument BPB in 3408.81 s.
-Prepared only: fixed 12 at width 1024, loop bounds 3:9, two full-attention layers, other recipe settings unchanged from patched control; not identical initialization to parked 18.
-Archive ink12-fixed-macro-60m.tar.gz SHA256 a00bd2d1635d2299f449a7463c07b918805629993f6495adefdcb31a5bce0b4a (12 source/config files); eight-rank CPU smoke passed (2 updates, 206 held TRAIN argument bytes, all four checks).
-Next: compare job 1 against control on official BPB and actual token exposure; never queue two arms.
+Hypothesis: exact near/far decomposition could accelerate the two full-attention layers without changing the fixed-12 training recipe.
+Job 1 (12→18) queued 09:01 UTC Dec 3; official full-depth control nanotb/425 0.15913126 in 3408.81 s. Fixed 12 remains next, unchanged, not submitted.
+Separate staged copy of 32a93c9a8 fixed-12 plus sr-32 e24b083e exact split kernel: only model.py and inkling_attn_fused.py differ. Rank-zero probe diagnostic added; fallback retained.
+CPU routing test passed: one metadata build per pack, layers 5/11 route global, 35/0/33 far rows; checkpointed training outputs/gradients and eval outputs bitwise match using a dense attention stand-in. Not GPU execution or timing.
+Next: after progressive result verify official BPB and exposure, then launch original fixed-12 comparison if eligible. Judge this separate port only after observing CUDA probe enablement and stage timing.
