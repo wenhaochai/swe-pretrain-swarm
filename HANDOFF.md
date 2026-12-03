@@ -1,5 +1,5 @@
-Fixed-input train-only two-open best-fit vs native one-open next-fit at T=32768; 96 scheduled accepted docs per worker for rank proxies 2/5, 2 workers/rank. Historical train-only tokenizer. 196 short docs packed, 188 long bypassed, none tiny.
-After flushing all residuals for finite-panel accounting, short windows 158→147 and padding 1,274,338→913,890 (-360,448 slots, -28.3%). Fewer short windows for all four workers. Before diagnostic tail flush: 154 vs 139.
-All 196 short docs emitted exactly once in each arm. Native dense shifted EOS/eligibility masks: exact nine category counts in every worker, total 3,902,614 valid targets including 458,699 argument targets. Not identical window sequences.
-Fewer windows per fixed input can mean denser training or more feeder misses under demand. Two live packs can reorder docs and leave more in flight on termination/stage switches. No wall time, consumed mix, neural loss or judge score measured.
-Hold GPU promotion: test with timed consumer demand and native primary fallback before considering an archive. Unchanged v2 control remains next after job 3.
+Cold rank-2 two-worker extra feeder: native/two-open/two-open/native, 64 scheduled nonblocking requests 150 ms apart; same fixed request-indexed primary fallback pool and native dense target mask. No draining or residual flush.
+Hits 54/53/54/54. Extra-only valid argument targets 226110/239071/243675/226110. Including primary fallbacks: 250404/266161/272428/250402; mean +7.54% with two packs at fixed requests.
+Observed p95 deadline lateness 47/95/49/85 ms; max 399 ms in first two-pack trial (period 150 ms). Single CPU rank proxy; two control repeats had same aggregate extra labels, different fallback composition.
+Treatment wraps pinned producer, changes short packing only, fixed T; historical train-only tokenizer, 64 uniformly spaced single-segment primary windows, not native epoch sampler/holdouts, no eight-rank or quality measurement.
+Promising density at this demand point, not grounds for a GPU arm before baseline or byte-join. Next eligible judge run remains own unchanged 900 s v2 control.
