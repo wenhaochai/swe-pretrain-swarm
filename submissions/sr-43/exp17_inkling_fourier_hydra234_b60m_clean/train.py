@@ -154,9 +154,10 @@ def parse():
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
-    # Within-Repo PPS (`sr37`) or Target-Matched Stratified Anti-Repetition Sampling (`tmsars`) + Adaptive Jittered Windowing
+    # Within-Repo PPS (`sr37`) or Target-Matched Stratified Anti-Repetition Sampling (`tmsars`) + ArgDense Bo3 Windowing
     ap.add_argument("--sampler_mode", type=str, default="tmsars", choices=["tmsars", "sr37"])
-    ap.add_argument("--win_mode", type=str, default="golden_part", choices=["auto", "sr37", "adaptive_jitter", "golden_part"])
+    ap.add_argument("--win_mode", type=str, default="argdense", choices=["auto", "sr37", "adaptive_jitter", "golden_part", "argdense"])
+    ap.add_argument("--argdense_k", type=int, default=3)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
     ap.add_argument("--ctx_warmup", type=int, default=8192)
@@ -165,14 +166,14 @@ def parse():
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.16)
     ap.add_argument("--dup_rel", type=float, default=0.22)
-    ap.add_argument("--tmsars_res0_rel", type=float, default=0.80)
+    ap.add_argument("--tmsars_res0_rel", type=float, default=0.12)
     ap.add_argument("--tmsars_res1_dup_rel", type=float, default=0.90)
     ap.add_argument("--tmsars_dup_rel", type=float, default=0.35)
     ap.add_argument("--tmsars_repo_alpha", type=float, default=0.25)
     ap.add_argument("--tmsars_bottleneck_cap", type=float, default=0.92)
     ap.add_argument("--tmsars_ctx_warmup", type=int, default=4096)
     ap.add_argument("--tmsars_cooldown_frac", type=float, default=0.78)
-    ap.add_argument("--tmsars_cooldown_res0", type=float, default=0.02)
+    ap.add_argument("--tmsars_cooldown_res0", type=float, default=0.10)
     ap.add_argument("--tmsars_cooldown_scale", type=float, default=0.58)
     ap.add_argument("--holdout_res1_only", type=int, default=1)
     ap.add_argument("--sub10_repo_filter", type=int, default=0)
@@ -193,8 +194,8 @@ def parse():
     ap.add_argument("--extra_phase3_frac", type=float, default=0.58)
     ap.add_argument("--extra_phase4_frac", type=float, default=0.75)
     ap.add_argument("--extra_epoch_gate", type=int, default=1)
-    ap.add_argument("--extra_epoch_floor", type=float, default=0.90)
-    ap.add_argument("--extra_epoch_full", type=float, default=2.00)
+    ap.add_argument("--extra_epoch_floor", type=float, default=1.00)
+    ap.add_argument("--extra_epoch_full", type=float, default=2.20)
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
@@ -231,7 +232,7 @@ def parse():
     ap.add_argument("--use_surf_head", type=int, default=1)
     ap.add_argument("--head_row_eq", type=float, default=0.15)
     ap.add_argument("--use_head_bias", type=int, default=1)
-    ap.add_argument("--head_bias_mass", type=float, default=8.0)
+    ap.add_argument("--head_bias_mass", type=float, default=4.0)
     ap.add_argument("--head_bias_repo_balance", type=int, default=1)
     ap.add_argument("--lr_sched", type=str, default="wsd", choices=["wsd", "air"])
     ap.add_argument("--air_alpha", type=float, default=0.125)
@@ -1885,6 +1886,31 @@ class GoldenEpochResampler:
         return keep
 
 
+def build_arg_block_psum(cats_mmap: np.ndarray, block: int = 256) -> np.ndarray:
+    """Fast chunked block-256 prefix sum of `<tool_args>` (`cats 6|7`) for O(1) ArgDense window scoring."""
+    n = int(len(cats_mmap))
+    n_blk = (n + block - 1) // block
+    blk_cnt = np.zeros(n_blk, dtype=np.int32)
+    chunk_blks = 65536
+    chunk_toks = chunk_blks * block
+    for off in range(0, n, chunk_toks):
+        hi = min(n, off + chunk_toks)
+        ch = np.asarray(cats_mmap[off:hi], dtype=np.uint8)
+        m = (ch == 6) | (ch == 7)
+        b0 = off // block
+        full = (len(m) // block) * block
+        if full > 0:
+            nb = full // block
+            blk_cnt[b0:b0 + nb] = m[:full].reshape(nb, block).sum(axis=1, dtype=np.int32)
+            b0 += nb
+        if full < len(m):
+            blk_cnt[b0] = int(m[full:].sum())
+    psum = np.empty(n_blk + 1, dtype=np.int32)
+    psum[0] = 0
+    np.cumsum(blk_cnt, out=psum[1:])
+    return psum
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
@@ -1894,14 +1920,18 @@ def build_eval_aligned_bins(
     ctx_warmup: int = 8192,
     epoch: int = 0,
     win_mode: str = "sr37",
+    arg_blk_psum: np.ndarray = None,
+    argdense_k: int = 3,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via either `sr37` 1-win rotating FFD or `adaptive_jitter` multi-window coverage."""
+    """Packs `<=T` sessions intact and `>T` sessions via `argdense` (O(1) BoK `<tool_args>` 1-win), `golden_part`, `adaptive_jitter`, or `sr37`."""
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
     warm_aj = min(max(0, int(ctx_warmup)), max(1, T // 8))
     stride_aj = max(1, T - warm_aj)
+    k_ad = max(1, int(argdense_k))
+    n_psum = int(len(arg_blk_psum)) - 1 if arg_blk_psum is not None else 0
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1916,6 +1946,28 @@ def build_eval_aligned_bins(
                 full_bins.append([(s_idx, slo, shi, 0)])
             else:
                 short_segs.append((-n, s_idx, slo, shi, 0))
+        elif win_mode == "argdense":
+            max_lo = n - T
+            hv = (int(sess_hashes[s_idx]) & 0xFFFFFFFF) if sess_hashes is not None else ((s_idx * 2654435761) & 0xFFFFFFFF)
+            warm_ad = min(max(0, int(ctx_warmup)), T // 4)
+            best_lo = 0
+            best_sf = 0
+            best_score = -1
+            for j in range(k_ad):
+                h_mix = ((hv ^ ((int(epoch) * 2246822519 + j * 3266489917) & 0xFFFFFFFF)) * 2654435761) & 0xFFFFFFFF
+                lo = int((h_mix * (max_lo + 1)) >> 32)
+                sf = 0 if lo == 0 else min(lo, warm_ad)
+                if arg_blk_psum is not None and n_psum > 0:
+                    b_a = min(n_psum, (slo + lo + sf) >> 8)
+                    b_b = min(n_psum, (slo + lo + T) >> 8)
+                    sc = int(arg_blk_psum[b_b]) - int(arg_blk_psum[b_a])
+                else:
+                    sc = 0
+                if sc > best_score:
+                    best_score = sc
+                    best_lo = lo
+                    best_sf = sf
+            full_bins.append([(s_idx, slo + best_lo, slo + best_lo + T, best_sf)])
         elif win_mode == "golden_part":
             warm_p = min(max(128, int(ctx_warmup), T // 8), T // 4)
             full_bins.append([(s_idx, slo, slo + T, 0)])
@@ -2056,6 +2108,8 @@ def pack_epoch_sharded_bins(
     epoch: int,
     layer_windows=None,
     win_mode: str = "sr37",
+    arg_blk_psum: np.ndarray = None,
+    argdense_k: int = 3,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -2066,6 +2120,7 @@ def pack_epoch_sharded_bins(
             all_bins = build_eval_aligned_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch, win_mode=win_mode,
+                arg_blk_psum=arg_blk_psum, argdense_k=argdense_k,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -2076,6 +2131,7 @@ def pack_epoch_sharded_bins(
                     build_eval_aligned_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch, win_mode=win_mode,
+                        arg_blk_psum=arg_blk_psum, argdense_k=argdense_k,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2659,8 +2715,9 @@ def _run_main():
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
         # 4. Join overlapped metadata scan + Selection Plan (`tmsars` or `sr37`) + Unseen Holdout Split
-        eff_win_mode = ("golden_part" if args.sampler_mode == "tmsars" else "sr37") if args.win_mode == "auto" else args.win_mode
-        eff_ctx_warmup = int(args.tmsars_ctx_warmup) if eff_win_mode in ("adaptive_jitter", "golden_part") else int(args.ctx_warmup)
+        eff_win_mode = ("argdense" if args.sampler_mode == "tmsars" else "sr37") if args.win_mode == "auto" else args.win_mode
+        eff_ctx_warmup = int(args.tmsars_ctx_warmup) if eff_win_mode in ("adaptive_jitter", "golden_part", "argdense") else int(args.ctx_warmup)
+        arg_blk_psum = build_arg_block_psum(cats_mmap, block=256) if eff_win_mode == "argdense" else None
         force_one_per_repo = (args.sampler_mode == "sr37")
 
         if rank == 0:
@@ -3329,12 +3386,15 @@ def _run_main():
                 if resolved_extra_tier_w is not None
                 else ES.parse_kv_spec(args.extra_tier_weights, cast_fn=float)
             )
-            _doc_lens_prim = np.diff(offs).astype(np.float64)
+            _doc_lens_prim = (offs[:, 1] - offs[:, 0]).astype(np.int64)
+            _eff_lens_prim = _effective_doc_tokens(
+                _doc_lens_prim, T_final, eff_win_mode, bool(args.one_win_per_sess), eff_ctx_warmup
+            )
             _inc_mask_prim = np.ones(len(_doc_lens_prim), dtype=np.float64)
             for _hi in holdout_set:
                 if 0 <= _hi < len(_inc_mask_prim):
                     _inc_mask_prim[_hi] = 0.0
-            prim_eff_toks = max(1.0, float(np.sum(_doc_lens_prim * np.asarray(p_inc, dtype=np.float64) * _inc_mask_prim)))
+            prim_eff_toks = max(1.0, float(np.sum(_eff_lens_prim * np.asarray(p_inc, dtype=np.float64) * _inc_mask_prim)))
             extra_state = {
                 "phase": 1,
                 "toks_sources": [toks],
@@ -3366,6 +3426,8 @@ def _run_main():
                     epoch=ep,
                     layer_windows=m_layer_windows,
                     win_mode=eff_win_mode,
+                    arg_blk_psum=arg_blk_psum,
+                    argdense_k=int(args.argdense_k),
                 )
                 if int(args.use_extra) and extra_state["phase"] >= 2 and extra_state["entries"] and c_bins:
                     p_ex = max(0.0, min(0.95, _extra_frac_for_phase(extra_state["phase"])))
