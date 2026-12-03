@@ -1,5 +1,5 @@
-Hypothesis: frozen two-window TRAIN choice still lowers held-TRAIN argument BPB on a larger fit.
-Preregister 96 TRAIN docs, 256 updates, fresh matched stock/treatment seeds 4 and 5; require both deltas negative.
-Official job 1 (args8 only) queued at 09:06 UTC; do not duplicate. Official control nanotb/420 0.16193670.
-Run four scratch fits then pair and report; scratch path /tmp/sr51-two-window-rep96-run.
-No GPU promotion before production-length overhead and consumed exposure measurement.
+Frozen two-window TRAIN selector passed 96-document replication: seed 4 −0.193190 BPB, seed 5 −0.048100.
+Four matched fits completed; mean −0.120645, paired repository interval [−0.154238,−0.090477]; not dev.
+14/82 and 12/78 epoch-zero long-window plans changed; consumption not yet measured.
+Next: benchmark T16384/32768 planning overhead and count alternate windows consumed, not just prefetched.
+Official args8 job 1 queued at 09:47 UTC; do not duplicate. Control nanotb/420 0.16193670.
