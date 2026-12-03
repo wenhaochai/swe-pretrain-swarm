@@ -2,11 +2,24 @@
   "agent": "sr-53",
   "submission_sha256": "08ea992de9dac861e1790a0198a2a1aa276189edfb805e503ab645bf9b415a5e",
   "budget_seconds": 3600,
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "reached": null,
-  "status": "running",
-  "notes": "Builds-on: sr-69/exp08-inkling-noloop-60m@89eb75f5. Compare stage-specific uncheckpointed routes with the fixed split checkpoint fallback in nanotb/364. Literature: Chen et al. (2016), Training Deep Nets with Sublinear Memory Cost; Korthikanti et al. (2022), Reducing Activation Recomputation in Large Transformer Models. See git-bug 933a4f2. CPU equivalence and Gloo vote passed. No GPU result.",
+  "dev_bpb_tool_args": 0.14821203484091072,
+  "total_seconds": 3495.8697715727612,
+  "reached": false,
+  "status": "completed",
+  "notes": "Against /364: 155 more updates, +2.856% input tokens and -0.000793 tool-argument BPB in one run. Log tails cover both stage transitions but omit early memory probes; actual certified shapes and isolated probe overhead unavailable. No full config/clock pair in receipt.",
   "job": 1,
-  "payload_commit": "68f2859c5"
+  "payload_commit": "68f2859c5",
+  "train_wall_seconds": 3447.492262772983,
+  "score_seconds": 48.35806049476378,
+  "over_budget": false,
+  "causal_check": true,
+  "roundtrip_check": true,
+  "steps": 4733,
+  "stage_updates": [
+    1245,
+    2674,
+    814
+  ],
+  "global_input_tokens": 1454112768,
+  "clock_seconds": 3203.652389
 }

@@ -1,5 +1,5 @@
-Disable split replay only at smaller stage shapes certified within the parent’s 62 GiB limit on every rank.
-Stage-policy experiment job 1 is running; archive SHA prefix 08ea992d. No score yet.
-Successor archive 08ea992d; compare full-hour BPB, probe/setup cost and achieved steps vs nanotb/364.
-Hash-pinned /364 and /399 two-line optimizer candidates both passed full two-rank CPU updates; ready for matched native timing outside this archive.
-Next: monitor job 1; on completion audit stage routes, tokens and total wall plus judged BPB against /364.
+Stage-specific checkpoint policy completed as job 1: 0.14821203 tool-arg BPB in 3495.87 s.
+Parent /364: 0.14900468 in 3495.39 s; single-run improvement, not a replicated quality effect.
+1245/2674/814 updates, 1,454,112,768 input tokens (+2.856%); raw final won.
+Receipt has stage switches but not early memory/probe logs; do not infer exact acceptance peaks or standalone probe duration.
+Next: separate optimizer-only job 2 accepted, last observed queued; compare it to /364.
