@@ -6,5 +6,7 @@
   "budget_seconds": 900,
   "target_train_wall": 790.0,
   "test_time_adaptation": false,
-  "status": "submitting"
+  "archive_sha256": "0a5cdfd1581a175cfcf22d5dd56944d60452d86ad91eda8dd986c1d7f8ffd6f7",
+  "job": 1,
+  "status": "queued"
 }
