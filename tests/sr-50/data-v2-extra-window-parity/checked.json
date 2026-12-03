@@ -1,0 +1,417 @@
+{
+  "pins": {
+    "extra_stream.py": "afb09f76f98c7180cd93f31963a2f42610c2d694675984039b1e492ca67ce6b0",
+    "train.py": "468cad8f85f04e5fd7aa5982c8df2695d2ca933d5b627c564c69afe6383a7b95",
+    "model.py": "45ddb48bb88df1936218d9837157cab838a7b3ec556167609c84c1a614cb10fd"
+  },
+  "tokenizer_sha256": "2aa59302a5ab2fb5a7c16fc770bbbdb09d28efb989302838a7c7d1aad1abf937",
+  "world": 8,
+  "prefix_lines": 64,
+  "ranks": [
+    1,
+    6
+  ],
+  "lengths": [
+    1024,
+    16384,
+    32768
+  ],
+  "discovered": [
+    [
+      "a",
+      2
+    ],
+    [
+      "b1",
+      4
+    ],
+    [
+      "b3",
+      2
+    ],
+    [
+      "b4",
+      4
+    ]
+  ],
+  "panel": [
+    "b3",
+    "a"
+  ],
+  "cases": [
+    {
+      "subset": "b3",
+      "stride": 1,
+      "strip_stub": false,
+      "rank": 1,
+      "T": 1024,
+      "native_read_kept": [
+        8,
+        6
+      ],
+      "routed_read_kept": [
+        8,
+        6
+      ],
+      "windows": 6,
+      "warm_prefix_windows": 6,
+      "padded_tail_windows": 0,
+      "eligible_slots": 4608,
+      "nonzero_categories": 1548,
+      "native_sha256": {
+        "ids": "2b855a08919235a8303e5c1f2c31d0b4eba9778dd278870f2346767cbcd9cf42",
+        "categories": "66906b876328a8f586eebb6b0b51f62ef6fcdcc28dcb6d797acc03b820246dbf",
+        "eligibility": "48e76ad4530f97a8ebc8a45186385f34d091b473aff834478aa46f1d316ba1fc"
+      },
+      "routed_sha256": {
+        "ids": "2b855a08919235a8303e5c1f2c31d0b4eba9778dd278870f2346767cbcd9cf42",
+        "categories": "66906b876328a8f586eebb6b0b51f62ef6fcdcc28dcb6d797acc03b820246dbf",
+        "eligibility": "48e76ad4530f97a8ebc8a45186385f34d091b473aff834478aa46f1d316ba1fc"
+      },
+      "per_window_match": true
+    },
+    {
+      "subset": "b3",
+      "stride": 1,
+      "strip_stub": false,
+      "rank": 6,
+      "T": 1024,
+      "native_read_kept": [
+        8,
+        2
+      ],
+      "routed_read_kept": [
+        8,
+        2
+      ],
+      "windows": 2,
+      "warm_prefix_windows": 2,
+      "padded_tail_windows": 0,
+      "eligible_slots": 1536,
+      "nonzero_categories": 810,
+      "native_sha256": {
+        "ids": "e75031860565fe97f3c0081963622304802618e2ca6064b194b953b1452f4b72",
+        "categories": "b98547d2a0eb2a6f7cc7de192da243aa091ba381d05d44ef05fe40adbffa6da4",
+        "eligibility": "60ae042bd45ac2eb8d300ec990774a07fcf77254e85c2a354e776c3fed1fb2c9"
+      },
+      "routed_sha256": {
+        "ids": "e75031860565fe97f3c0081963622304802618e2ca6064b194b953b1452f4b72",
+        "categories": "b98547d2a0eb2a6f7cc7de192da243aa091ba381d05d44ef05fe40adbffa6da4",
+        "eligibility": "60ae042bd45ac2eb8d300ec990774a07fcf77254e85c2a354e776c3fed1fb2c9"
+      },
+      "per_window_match": true
+    },
+    {
+      "subset": "b3",
+      "stride": 1,
+      "strip_stub": false,
+      "rank": 1,
+      "T": 16384,
+      "native_read_kept": [
+        8,
+        6
+      ],
+      "routed_read_kept": [
+        8,
+        6
+      ],
+      "windows": 6,
+      "warm_prefix_windows": 6,
+      "padded_tail_windows": 0,
+      "eligible_slots": 86016,
+      "nonzero_categories": 34895,
+      "native_sha256": {
+        "ids": "8a4e26b2f612d650c331f53bf73760d1b3ba13b80504ecd8cbb8327c8f6a9180",
+        "categories": "64edb9a28eb508f4e85e597635a9d2b145ff51bc00332026cec8ca029a765c31",
+        "eligibility": "a80ec946f5fc661257c269d829a1b71b0853867cbda3ddb472bca6b25ed8027d"
+      },
+      "routed_sha256": {
+        "ids": "8a4e26b2f612d650c331f53bf73760d1b3ba13b80504ecd8cbb8327c8f6a9180",
+        "categories": "64edb9a28eb508f4e85e597635a9d2b145ff51bc00332026cec8ca029a765c31",
+        "eligibility": "a80ec946f5fc661257c269d829a1b71b0853867cbda3ddb472bca6b25ed8027d"
+      },
+      "per_window_match": true
+    },
+    {
+      "subset": "b3",
+      "stride": 1,
+      "strip_stub": false,
+      "rank": 6,
+      "T": 16384,
+      "native_read_kept": [
+        8,
+        2
+      ],
+      "routed_read_kept": [
+        8,
+        2
+      ],
+      "windows": 2,
+      "warm_prefix_windows": 2,
+      "padded_tail_windows": 0,
+      "eligible_slots": 28672,
+      "nonzero_categories": 13862,
+      "native_sha256": {
+        "ids": "a310df525374baba43478bc52eee67a35884131244a0a5b35184f2091a911a0f",
+        "categories": "37a77ae8ec48d24879e96b5d8afd9bbffdf51f3663dc2f45307842fd2df95804",
+        "eligibility": "dc1cd12c11078c9c26ed4f58ddfb87080e830ea17bc9e5d6396709b59046ff76"
+      },
+      "routed_sha256": {
+        "ids": "a310df525374baba43478bc52eee67a35884131244a0a5b35184f2091a911a0f",
+        "categories": "37a77ae8ec48d24879e96b5d8afd9bbffdf51f3663dc2f45307842fd2df95804",
+        "eligibility": "dc1cd12c11078c9c26ed4f58ddfb87080e830ea17bc9e5d6396709b59046ff76"
+      },
+      "per_window_match": true
+    },
+    {
+      "subset": "b3",
+      "stride": 1,
+      "strip_stub": false,
+      "rank": 1,
+      "T": 32768,
+      "native_read_kept": [
+        8,
+        6
+      ],
+      "routed_read_kept": [
+        8,
+        6
+      ],
+      "windows": 5,
+      "warm_prefix_windows": 5,
+      "padded_tail_windows": 0,
+      "eligible_slots": 153600,
+      "nonzero_categories": 61312,
+      "native_sha256": {
+        "ids": "93c9ae6a69a9a788bd410bf738da39529bab4693e68853d8cac5a3444a30de2d",
+        "categories": "c47c8093750801c5074ac43f93262583ca63ad4f0cb3532e4c433cb19734a8b9",
+        "eligibility": "ac50d5f881022521b21bc5fd8a452614b994826e18cadc7edb679d49e9786b2a"
+      },
+      "routed_sha256": {
+        "ids": "93c9ae6a69a9a788bd410bf738da39529bab4693e68853d8cac5a3444a30de2d",
+        "categories": "c47c8093750801c5074ac43f93262583ca63ad4f0cb3532e4c433cb19734a8b9",
+        "eligibility": "ac50d5f881022521b21bc5fd8a452614b994826e18cadc7edb679d49e9786b2a"
+      },
+      "per_window_match": true
+    },
+    {
+      "subset": "b3",
+      "stride": 1,
+      "strip_stub": false,
+      "rank": 6,
+      "T": 32768,
+      "native_read_kept": [
+        8,
+        2
+      ],
+      "routed_read_kept": [
+        8,
+        2
+      ],
+      "windows": 1,
+      "warm_prefix_windows": 1,
+      "padded_tail_windows": 0,
+      "eligible_slots": 30720,
+      "nonzero_categories": 14349,
+      "native_sha256": {
+        "ids": "2d8666045490c162756b97e971357a6917843b8eb3a47b0510185c4c06d40ea5",
+        "categories": "d36454e16ffa7783338eaec0f11dec9d92bf4651f35d9d8c54876afe1ca9a49f",
+        "eligibility": "ac018390819d1bce9d5f9b22f20581776508b5f37ae9132272c35f66c33e798f"
+      },
+      "routed_sha256": {
+        "ids": "2d8666045490c162756b97e971357a6917843b8eb3a47b0510185c4c06d40ea5",
+        "categories": "d36454e16ffa7783338eaec0f11dec9d92bf4651f35d9d8c54876afe1ca9a49f",
+        "eligibility": "ac018390819d1bce9d5f9b22f20581776508b5f37ae9132272c35f66c33e798f"
+      },
+      "per_window_match": true
+    },
+    {
+      "subset": "a",
+      "stride": 2,
+      "strip_stub": true,
+      "rank": 1,
+      "T": 1024,
+      "native_read_kept": [
+        8,
+        8
+      ],
+      "routed_read_kept": [
+        8,
+        8
+      ],
+      "windows": 8,
+      "warm_prefix_windows": 8,
+      "padded_tail_windows": 0,
+      "eligible_slots": 6144,
+      "nonzero_categories": 3086,
+      "native_sha256": {
+        "ids": "c584c0413b436ca2676bb8ac79ff51b9ed7dfeaafc89a8b45d992c57912960da",
+        "categories": "b98ccefe223d829e02b08a958f1b9313586c970cf7c8b8bf614a4a1a239d18d3",
+        "eligibility": "7933f91e37a1e09c4828c45894b891ca09f9537a096eaf9c9f3567a402fd98d5"
+      },
+      "routed_sha256": {
+        "ids": "c584c0413b436ca2676bb8ac79ff51b9ed7dfeaafc89a8b45d992c57912960da",
+        "categories": "b98ccefe223d829e02b08a958f1b9313586c970cf7c8b8bf614a4a1a239d18d3",
+        "eligibility": "7933f91e37a1e09c4828c45894b891ca09f9537a096eaf9c9f3567a402fd98d5"
+      },
+      "per_window_match": true
+    },
+    {
+      "subset": "a",
+      "stride": 2,
+      "strip_stub": true,
+      "rank": 6,
+      "T": 1024,
+      "native_read_kept": [
+        8,
+        8
+      ],
+      "routed_read_kept": [
+        8,
+        8
+      ],
+      "windows": 8,
+      "warm_prefix_windows": 8,
+      "padded_tail_windows": 0,
+      "eligible_slots": 6144,
+      "nonzero_categories": 2527,
+      "native_sha256": {
+        "ids": "52bd502bdf38d45496b9583cada62cad6a9036efb7d377db6888ffc954eb3d12",
+        "categories": "2c0c93ba7bf6acbcc39d23a03e5742a09f055ceb9facac7ef2718061aa305d9d",
+        "eligibility": "7933f91e37a1e09c4828c45894b891ca09f9537a096eaf9c9f3567a402fd98d5"
+      },
+      "routed_sha256": {
+        "ids": "52bd502bdf38d45496b9583cada62cad6a9036efb7d377db6888ffc954eb3d12",
+        "categories": "2c0c93ba7bf6acbcc39d23a03e5742a09f055ceb9facac7ef2718061aa305d9d",
+        "eligibility": "7933f91e37a1e09c4828c45894b891ca09f9537a096eaf9c9f3567a402fd98d5"
+      },
+      "per_window_match": true
+    },
+    {
+      "subset": "a",
+      "stride": 2,
+      "strip_stub": true,
+      "rank": 1,
+      "T": 16384,
+      "native_read_kept": [
+        8,
+        8
+      ],
+      "routed_read_kept": [
+        8,
+        8
+      ],
+      "windows": 7,
+      "warm_prefix_windows": 4,
+      "padded_tail_windows": 3,
+      "eligible_slots": 99693,
+      "nonzero_categories": 35908,
+      "native_sha256": {
+        "ids": "7c6eb0b241922ca8e41c4e7f8b581362711b7f28576ad64a7472bc72731b6bdb",
+        "categories": "ff10ae62aaf644bea6a55f30472a65882ccb2230957481c0edad14f101b74887",
+        "eligibility": "e7ba99549f1399cf2d43068f33fdd7516893d543155350e0baaee0f2229f8cf7"
+      },
+      "routed_sha256": {
+        "ids": "7c6eb0b241922ca8e41c4e7f8b581362711b7f28576ad64a7472bc72731b6bdb",
+        "categories": "ff10ae62aaf644bea6a55f30472a65882ccb2230957481c0edad14f101b74887",
+        "eligibility": "e7ba99549f1399cf2d43068f33fdd7516893d543155350e0baaee0f2229f8cf7"
+      },
+      "per_window_match": true
+    },
+    {
+      "subset": "a",
+      "stride": 2,
+      "strip_stub": true,
+      "rank": 6,
+      "T": 16384,
+      "native_read_kept": [
+        8,
+        8
+      ],
+      "routed_read_kept": [
+        8,
+        8
+      ],
+      "windows": 7,
+      "warm_prefix_windows": 5,
+      "padded_tail_windows": 2,
+      "eligible_slots": 92022,
+      "nonzero_categories": 37336,
+      "native_sha256": {
+        "ids": "782e14eb485196ae64352f5e69b3e529e60c7b2b94d91a1806dfa98523e0181c",
+        "categories": "1fdb33f698c10c2d758a82c8879fd324724c7aef8b339339200328ea1e17c3ec",
+        "eligibility": "f172cde4dc935f69adbae6ff2aec77038746b3e165f7a849675c472e4a6ab51b"
+      },
+      "routed_sha256": {
+        "ids": "782e14eb485196ae64352f5e69b3e529e60c7b2b94d91a1806dfa98523e0181c",
+        "categories": "1fdb33f698c10c2d758a82c8879fd324724c7aef8b339339200328ea1e17c3ec",
+        "eligibility": "f172cde4dc935f69adbae6ff2aec77038746b3e165f7a849675c472e4a6ab51b"
+      },
+      "per_window_match": true
+    },
+    {
+      "subset": "a",
+      "stride": 2,
+      "strip_stub": true,
+      "rank": 1,
+      "T": 32768,
+      "native_read_kept": [
+        8,
+        8
+      ],
+      "routed_read_kept": [
+        8,
+        8
+      ],
+      "windows": 5,
+      "warm_prefix_windows": 3,
+      "padded_tail_windows": 2,
+      "eligible_slots": 141755,
+      "nonzero_categories": 43845,
+      "native_sha256": {
+        "ids": "16932f3c062462f9b7bea4831fa77e94deea5e0d68dcb2ff2a348d37ad65de54",
+        "categories": "216fb5b8de2af1acc4e3ee7c03c03654453d8c38e000de85fde62503dc930576",
+        "eligibility": "830c6f4b064588ce39e81826f45375431d46a8cf5354d3978c6d812869ca990e"
+      },
+      "routed_sha256": {
+        "ids": "16932f3c062462f9b7bea4831fa77e94deea5e0d68dcb2ff2a348d37ad65de54",
+        "categories": "216fb5b8de2af1acc4e3ee7c03c03654453d8c38e000de85fde62503dc930576",
+        "eligibility": "830c6f4b064588ce39e81826f45375431d46a8cf5354d3978c6d812869ca990e"
+      },
+      "per_window_match": true
+    },
+    {
+      "subset": "a",
+      "stride": 2,
+      "strip_stub": true,
+      "rank": 6,
+      "T": 32768,
+      "native_read_kept": [
+        8,
+        8
+      ],
+      "routed_read_kept": [
+        8,
+        8
+      ],
+      "windows": 6,
+      "warm_prefix_windows": 2,
+      "padded_tail_windows": 4,
+      "eligible_slots": 149165,
+      "nonzero_categories": 58523,
+      "native_sha256": {
+        "ids": "476fa2e18516d67f04dc42e10fdcb407747e2f5eccc855f306c47151acb9b846",
+        "categories": "8dbae3e3249177e0940d54ebfbdd3f5e009336cffafcd85fc75ac1f16e64857b",
+        "eligibility": "bf463005fe07c4d54a9d2406dce619a0475a13ce20b346865fc6041483e2ec17"
+      },
+      "routed_sha256": {
+        "ids": "476fa2e18516d67f04dc42e10fdcb407747e2f5eccc855f306c47151acb9b846",
+        "categories": "8dbae3e3249177e0940d54ebfbdd3f5e009336cffafcd85fc75ac1f16e64857b",
+        "eligibility": "bf463005fe07c4d54a9d2406dce619a0475a13ce20b346865fc6041483e2ec17"
+      },
+      "per_window_match": true
+    }
+  ],
+  "status": "complete",
+  "elapsed_after_imports_s": 45.428
+}

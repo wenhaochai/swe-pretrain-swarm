@@ -1,5 +1,5 @@
-Owner v2 extra-stream reader test: can one sequential gzip scan per pass deliver the same rank-selected raw lines as eight independent scans? Native reader pinned; no tokenizer or model changes.
-Three 64-line train/extra prefixes; stride/pass (1,0), (2,0), (2,1); 48 records per logical rank and 42,053,764 bytes delivered in each arm. All eight ordered, length-prefixed SHA256 digests matched across four replays.
-Logical raw bytes scanned fell from 504,645,168 to 63,080,646. Aggregate process CPU was 2.35/2.39 s for sequential separate scans and 0.328/0.328 s for one shared scan; warm-cache ABBA, PyArrow available.
-This saves CPU in raw-line routing only. Not compressed bytes read from disk, parallel rank latency, GPU steps/s or BPB; filtering, IPC, backpressure, tokenization and tagging were not benchmarked. No precomputed data shipped.
-Next: test a bounded on-node demultiplexer with independently paced consumers before any treatment launch. sr-50's last accepted job was v1 diagnostic 3; v2 control is next once the one-job slot clears.
+Native v2 extra-stream CPU replay: rank/modulo routing into per-rank lists preserved the ordered token IDs, categories and eligibility masks of all 63 emitted windows.
+Native discovery selected four train subsets; tested two (b3: stride 1, a: both stride-2 passes with stub stripping enabled), first 64 raw lines each, ranks 1 and 6 of 8, one actual producer worker per arm.
+All 12 paired tests matched every window hash: 24 windows at 1,024 tokens, 22 at 16,384, 17 at 32,768; 52 had masked crop prefixes and 11 had padded pack tails. Historical train-panel tokenizer verified, not shipped.
+Oracle stopped at the next open after one stride cycle; the consumer drained and joined the worker. Per-arm digests and filter counts: tests/sr-50/data-v2-extra-window-parity/checked.json. Completed in 96 s of the 300 s budget.
+Producer skew can change queue availability, fallback mix and multiworker order; no claim about IPC, live stage switches, throughput or BPB. No training, judge or treatment launch.

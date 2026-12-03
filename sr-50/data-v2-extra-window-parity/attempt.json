@@ -1,0 +1,10 @@
+{
+  "branch": "sr-50/data-v2-extra-window-parity",
+  "builds_on": "sr-50/data-v2-extra-read-amplification@1b2a3bcc2f",
+  "procedure": "CPU train-only. Native auto-discovery on /data/train; test the first and last distinct eligible subset in (language-sorted, strip-stub, name) order independently. Bounded 64-raw-line prefix and one complete stride cycle per subset. Native oracle opens the actual gzip prefix each pass, does its usual rank/modulo selection, and stops on next open. Routed arm scans the prefix once into (pass, rank) lists before filtering, then gives only the assigned lists to an identity-routed native document iterator. Producer rank, single-worker doc_seq, crop phase, encode/tag/pack/emit, and nonblocking pop are native in both arms. Fixed target lengths per replay; final partial pack is not flushed. Worker completion, drain, counts and every ordered triple of array hashes are checked. 55 s watchdog per arm and 299 s overall process bound.",
+  "hashes": "SHA-256 over each full native array in C order (int64 IDs, uint8 categories, bool eligibility); then SHA-256 over concatenated binary per-window digests separately for each component in queue order. Per-window equality is checked before aggregation; raw token and text payloads are not retained.",
+  "scope": "No actual IPC, pacing, production repo-exclusion list, weighted multi-subset interleaving, multiworker arrival order, queue contention, stage switches or fallback/mixing parity. Producer skew could alter queue availability and hence which training windows are consumed even when each producer emits the same sequence. The historical train-panel tokenizer is a pinned external test input, not the timed production fit and not shipped. No claim about throughput, BPB or treatment readiness.",
+  "results": "tests/sr-50/data-v2-extra-window-parity/checked.json",
+  "model_updates": 0,
+  "job": null
+}
