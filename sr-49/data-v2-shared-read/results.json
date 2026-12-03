@@ -1,0 +1,53 @@
+{
+  "rows": [
+    {
+      "mode": "stock",
+      "elapsed": 15.799026422006136,
+      "opens": 32,
+      "lines": 5608,
+      "bytes": 1070969712,
+      "read": 464,
+      "kept": 256
+    },
+    {
+      "mode": "shared",
+      "elapsed": 3.093528397999762,
+      "opens": 4,
+      "lines": 977,
+      "bytes": 187715136,
+      "read": 464,
+      "kept": 256
+    },
+    {
+      "mode": "shared",
+      "elapsed": 2.9995799960015574,
+      "opens": 4,
+      "lines": 977,
+      "bytes": 187715136,
+      "read": 464,
+      "kept": 256
+    },
+    {
+      "mode": "stock",
+      "elapsed": 13.310807478002971,
+      "opens": 32,
+      "lines": 5608,
+      "bytes": 1070969712,
+      "read": 464,
+      "kept": 256
+    }
+  ],
+  "pairs": [
+    {
+      "seconds_ratio": 0.19580500186333322,
+      "byte_ratio": 0.17527585878170943
+    },
+    {
+      "seconds_ratio": 0.22534921348374776,
+      "byte_ratio": 0.17527585878170943
+    }
+  ],
+  "rank_subset_cells": 32,
+  "gate": true,
+  "scope": "Fixed equal per-rank/subset prefixes, no cross-process delivery; independent reference readers run serially. Not trainer wall time, GPU speedup or official BPB."
+}

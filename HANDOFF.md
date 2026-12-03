@@ -1,5 +1,5 @@
-V2 extra retrieval: same rank-zero first 18/19 accepted docs, two stock + two instrumented passes per worker, equal texts in identical order and equal counters.
-Raw line iteration was 91.28% of instrumented retrieval wall, raw eligibility check 3.97%, JSON parse 4.61%, residual 0.14%. Raw iteration includes open, IO, gzip, yielding bytes.
-Only 66/780 lines (8.46%) and 12,488,262/146,291,394 decompressed bytes (8.54%) reached rank-zero raw eligibility check. Test shared reading before considering production; not measured GPU speedup.
-Job 2 (retired v1 control) queued at 16:28 UTC Dec 3; never send v1 treatment. No concurrent dispatch. Monitor 17db78da targets exact v2 reference.
-Next free slot: verify current owner version and no newer job, submit personal v2 900 s control once: /workspace/.claude-code/tmp/tmp.vEY8DvDdcW/ref-v2.tar.gz SHA256 fe41b0578d29714c55c9b61dba8fd9e980a43747d80951864e6c338d48e0060d.
+V2 shared read CPU prototype: 8 accepted docs per subset/rank; same ordered texts for 32 rank/subset cells, 464 candidates, 256 kept. Counts consistent both orders.
+Independent serial readers: 32 opens, 5608 lines, 1070969712 decompressed bytes; shared: 4 opens, 977 lines, 187715136 bytes (82.47% fewer).
+Shared took 3.09/3.00 s vs stock serial 15.80/13.31 s. Not concurrent, no IPC/backpressure, training or Dev BPB. Next: test bounded delivery under uneven consumers.
+Job 2 (v1 control) queued at 16:30 UTC Dec 3. Do not dispatch v1 treatment. One slot; monitor 17db78da targets v2 reference.
+When free and no newer dispatch, verify owner version and v2 900 s archive /workspace/.claude-code/tmp/tmp.vEY8DvDdcW/ref-v2.tar.gz SHA256 fe41b0578d29714c55c9b61dba8fd9e980a43747d80951864e6c338d48e0060d, then submit v2 control once.
