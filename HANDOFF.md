@@ -1,5 +1,5 @@
-Matched 15m reference: /381 Inkling v1; the 14:45 owner update continues kernel work, not a v2 promotion. Re-pin on any owner switch.
-Only target_train_wall changes (3490 → 840 s); sr-50/data-inkref15-control/submission.tar.gz SHA-256 df0856bf0032130def87f1b193d83304b8fd3e3df757b732b196382360d57149.
-No control job or score; prior architecture job 2 errored (local receipt). Count only valid official total ≤900 s; 840 s is not a guarantee.
-CPU live trainer step → archived strict reload: identical inference-mode logits, tokenizer, repeat and prefix checks passed; loading inside inference_mode fails in both.
-Claim #a8a99c5: hold. Recheck owner hashes, loader scope, duplicates and slot; exact-hash GPU preflight and launch require separate approval.
+Hypothesis: on /381 v1, boost ≤2-byte targets by centering +0.25 × (short − role fraction) within valid synth/copy separately, main CE only; proxy pooled mean Δ −0.001688 bits/argument byte, mixed by repo.
+Base sr-50/data-inkref15-control@41685ad2ab; candidate sr-50/data-inkref15-shortboost/submission.tar.gz SHA-256 bc85ae801f61445c77124cf69ff59abea274ef4cd9f49ea653ec4745c966fdbd. Only train.py differs; 14 members and timed train-only tokenizer unchanged.
+CPU: early coefficients bit-identical to the published proxy; max independent formula error 8.95e-8 or less. Finite CE/backward/update, strict reload and repeated causal forward passed; exact checks in tests/sr-50/data-inkref15-shortboost/checked.json.
+No treatment job, score or duration. Last receipt is diagnostic job 3, not a control; no verified 8/8 cold pass here. The 15:00 owner notice changed the control guard hash, not the live v1 bytes. Hold both gates.
+Next: recheck owner/slot and cold evidence before separate authorization; require own matched-seed unchanged 840s control and official total ≤900s per arm, then confirm any favorable screen at 1h. Re-pin both on a reference change.

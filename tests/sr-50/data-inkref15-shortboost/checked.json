@@ -1,0 +1,296 @@
+
+
+
+{
+  "device": "cpu",
+  "torch": "2.10.0+cu128",
+  "seed": 381,
+  "control_sha256": "df0856bf0032130def87f1b193d83304b8fd3e3df757b732b196382360d57149",
+  "archive_sha256": "bc85ae801f61445c77124cf69ff59abea274ef4cd9f49ea653ec4745c966fdbd",
+  "member_count": 15,
+  "main_ce_wiring_checked": true,
+  "changed_members": [
+    "train.py"
+  ],
+  "unchanged_sha256": {
+    "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+    "cuda_kernels.py": "ac60e44b4d661b6243d696fb150c94b734b35d8da76beed4d00813f411a55c72",
+    "eval_utils.py": "78a7fe8edc533f3291f20d71798e1cdd6ad98a2dc0bea9f666b4ab96a33d4299",
+    "extra_stream.py": "afb09f76f98c7180cd93f31963a2f42610c2d694675984039b1e492ca67ce6b0",
+    "inkling_attn_fused.py": "0704a20da95059551a3187038c00e1b214da4eda58f906eb4963deecdbc76d00",
+    "inkling_attnres.py": "101ed19b41bb76b506b84e771cfe7a4b2c1094d7b825b09fa6987451a2b07fc9",
+    "inkling_ckpt.py": "a7abf493c79c0ba61b2ec1db825940966418e1d63456bb621343706c7c6f981c",
+    "inkling_sconv.py": "fb08ad3ee8f2ea3f36f2284d179661a20da41b607d4cf3935b090be488acc59d",
+    "inkling_split_band.py": "58699fa9531f5b9429e8583f5748b1f8aeb190d6b8f3090a9e3dea57f3b97b18",
+    "inkling_static_sconv.py": "c59db9608f93e22ad2db64d2865c311a37612e52c5e376af72ddea5a18a86969",
+    "lexical.py": "36606c480698bd17ab498b7709bd8f3898659128e12cd882099308417be564bd",
+    "model.py": "729e734ed307fc955c2b8eb10f19521f9d1b8e8414ab03559558e315e727f1d9",
+    "optim_zero1.py": "f481ea8e62ec6ef1a00fdcce62ba76ed8fb45412948340ffbdc02cf584a4fb45",
+    "source_bytes.py": "29759ec8be041483caef63170549e97cab306838d00a1032a2ca155fa716370c"
+  },
+  "proxy": {
+    "commit": "403a44a0c20a6234db996771cd15faf9bcd9add5",
+    "source": "tests/sr-50/data-shortboost-proxy/screen.py",
+    "function": "boost",
+    "source_sha256": "e88870728aa12728a194688955b1faa3823a633f7e9780dc7d463a1c41775280",
+    "base_lut_source": "tests/sr-50/data-shortboost-proxy/results.json",
+    "results_sha256": "3486a505b66a538c629177e07abe489f0f8751bac7b3ee257fc983386cee9311"
+  },
+  "comparison": {
+    "piece_byte_lengths": [
+      3,
+      1,
+      4,
+      2
+    ],
+    "target_ids": [
+      1,
+      0,
+      2,
+      3,
+      2,
+      1,
+      0,
+      3,
+      0,
+      1,
+      3,
+      1,
+      0,
+      2,
+      0,
+      3,
+      1
+    ],
+    "roles": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      8,
+      6,
+      6,
+      6,
+      6,
+      7,
+      7,
+      7,
+      6,
+      7,
+      8
+    ],
+    "valid": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ],
+    "proxy_lut": [
+      0.10999999940395355,
+      0.03999999910593033,
+      0.2800000011920929,
+      0.20000000298023224,
+      0.2800000011920929,
+      0.36000001430511475,
+      1.2400000095367432,
+      0.9599999785423279,
+      0.41999998688697815
+    ],
+    "proxy_weights": [
+      0.10999999940395355,
+      0.03999999910593033,
+      0.2800000011920929,
+      0.20000000298023224,
+      0.2800000011920929,
+      0.36000001430511475,
+      0.41999998688697815,
+      1.3174999952316284,
+      1.0075000524520874,
+      1.3174999952316284,
+      1.3174999952316284,
+      1.119999885559082,
+      0.8799999952316284,
+      0.8799999952316284,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "proxy_audit": {
+      "checked_batches": 1,
+      "min_coefficient": 0.0,
+      "max_relative_mass_error": 2.069605767627024e-08,
+      "short_mass_gain": {
+        "6": 0.23249995708465576,
+        "7": 0.15999990701675415
+      }
+    },
+    "argument_calibration": {
+      "early": {
+        "candidate_lut": [
+          0.10999999940395355,
+          0.03999999910593033,
+          0.2800000011920929,
+          0.20000000298023224,
+          0.2800000011920929,
+          0.36000001430511475,
+          1.2400000095367432,
+          0.9599999785423279,
+          0.41999998688697815
+        ],
+        "candidate_weights": [
+          0.10999999940395355,
+          0.03999999910593033,
+          0.2800000011920929,
+          0.20000000298023224,
+          0.2800000011920929,
+          0.36000001430511475,
+          0.41999998688697815,
+          1.3174999952316284,
+          1.0075000524520874,
+          1.3174999952316284,
+          1.3174999952316284,
+          1.119999885559082,
+          0.8799999952316284,
+          0.8799999952316284,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "raw_max_abs_difference": 0.0,
+        "max_abs_multiplier_difference": 0.0,
+        "max_abs_oracle_error": 8.940696716308594e-08,
+        "max_abs_adjusted_normalized_ce_difference": 0.0
+      },
+      "mid": {
+        "candidate_lut": [
+          0.10999999940395355,
+          0.03999999910593033,
+          0.2800000011920929,
+          0.20000000298023224,
+          0.2800000011920929,
+          0.36000001430511475,
+          1.1200000047683716,
+          0.9800000190734863,
+          0.41999998688697815
+        ],
+        "candidate_weights": [
+          0.10999999940395355,
+          0.03999999910593033,
+          0.2800000011920929,
+          0.20000000298023224,
+          0.2800000011920929,
+          0.36000001430511475,
+          0.41999998688697815,
+          1.190000057220459,
+          0.9100000262260437,
+          1.190000057220459,
+          1.190000057220459,
+          1.1433333158493042,
+          0.8983333706855774,
+          0.8983333706855774,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "raw_max_abs_difference": 0.12749993801116943,
+        "max_abs_multiplier_difference": 5.8583193851546866e-08,
+        "max_abs_oracle_error": 5.21540641784668e-08,
+        "max_abs_adjusted_normalized_ce_difference": 4.606512074567526e-09
+      },
+      "late": {
+        "candidate_lut": [
+          0.10999999940395355,
+          0.03999999910593033,
+          0.2800000011920929,
+          0.20000000298023224,
+          0.2800000011920929,
+          0.36000001430511475,
+          1.0,
+          1.0,
+          0.41999998688697815
+        ],
+        "candidate_weights": [
+          0.10999999940395355,
+          0.03999999910593033,
+          0.2800000011920929,
+          0.20000000298023224,
+          0.2800000011920929,
+          0.36000001430511475,
+          0.41999998688697815,
+          1.0625,
+          0.8125,
+          1.0625,
+          1.0625,
+          1.1666666269302368,
+          0.9166666865348816,
+          0.9166666865348816,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "raw_max_abs_difference": 0.2549999952316284,
+        "max_abs_multiplier_difference": 5.3395829757718616e-08,
+        "max_abs_oracle_error": 3.9736429924275285e-08,
+        "max_abs_adjusted_normalized_ce_difference": 5.185299079002448e-09
+      }
+    },
+    "edge_cases": [
+      "zero_length",
+      "all_invalid",
+      "only_nonargs",
+      "all_short",
+      "all_long",
+      "empty_synth",
+      "empty_copy",
+      "pure_synth_mixed_copy",
+      "mixed_synth_pure_copy"
+    ]
+  },
+  "smoke": {
+    "tagged_valid_counts": {
+      "6": {
+        "short": 6,
+        "long": 6
+      },
+      "7": {
+        "short": 6,
+        "long": 6
+      }
+    },
+    "changed_targets": 24,
+    "weighted_main_loss": 6.222017288208008,
+    "finite_parameter_grad_tensors": 101,
+    "hidden_grad_norm": 0.14148902893066406,
+    "fused_head_grad_norm": 1.7289257049560547,
+    "finite_optimizer_state_tensors": 186,
+    "finite_parameters_after_step": 102,
+    "updated_parameter_tensors": 102,
+    "head_max_abs_update": 0.00017511844635009766,
+    "strict_reload": true,
+    "live_logits_exact": true,
+    "repeated_logits_exact": true,
+    "causal_prefix": true,
+    "roundtrip": true,
+    "logits_shape": [
+      1,
+      68,
+      384
+    ],
+    "logits_sha256": "b51e49606fe0ea6a298f479473806c2902c56f3c8a1b286030d9e260a683a08c"
+  }
+}
