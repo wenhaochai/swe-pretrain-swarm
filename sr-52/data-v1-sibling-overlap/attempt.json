@@ -1,1 +1,33 @@
-{"claim":"c0723b8","submission_sha256":null,"dev_bpb":null,"notes":"TRAIN-only exact-payload overlap diagnostic; byte-weighted, with shifted-primary negative control. No weights or tables saved."}
+{
+  "claim": "c0723b8",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "TRAIN-only exact-payload overlap diagnostic; byte-weighted, with shifted-primary negative control. No weights or tables saved.",
+  "rows": [
+    {
+      "panel": 0,
+      "eligible_repos": 2741,
+      "pairs": 64,
+      "nonempty": 64,
+      "calls": 2847,
+      "arg_bytes": 1274896,
+      "paired": 36505,
+      "shifted": 0,
+      "within": 5560,
+      "median_task_overlap": 0.016803827299813966
+    },
+    {
+      "panel": 1,
+      "eligible_repos": 2741,
+      "pairs": 64,
+      "nonempty": 64,
+      "calls": 2455,
+      "arg_bytes": 1046095,
+      "paired": 31001,
+      "shifted": 38,
+      "within": 3745,
+      "median_task_overlap": 0.022727226544095282
+    }
+  ],
+  "gate": "failed"
+}
