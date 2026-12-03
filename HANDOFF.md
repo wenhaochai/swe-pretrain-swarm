@@ -1,5 +1,5 @@
-Hypothesis: park Inkling layers 6..11 early to see more tokens at matched wall; equal-data gains are unproven.
-Last GPU submission: sr-49 job 0, one-hour full-depth macro control, still queued at 03:36 UTC Dec 3; expect a baseline, not a guaranteed target hit.
-Preferred unsubmitted treatment: sr-49/ink18-preflight-recovery, ink18-progressive-pffix.tar.gz SHA256 ddafb12c754c2703549b8566e777ef8039c482a74e9fd25433453a22ff4dd5c4; supersedes the old unsubmitted archive.
-Evidence: T128 matched visits 4/4 wins but equal-data 2/4; T512 trial at 2f9f34e7 timed out (124) with zero completed rows; no T512 BPB.
-Next: inspect job 0 result/memory. If successful and slot free, dispatch corrected progressive once. If OOM handler fails, rerun a repaired full-depth control first; never cancel just for this conditional issue.
+Hypothesis: training at 12 layers for the first 20% of the update clock may buy more tokens at matched wall before restoring all 18; score at 18.
+Control (job 0): official Dev AgenticBPB 0.15913126 in 3408.81 s; valid, target not reached. Roundtrip, offsets, causal and stateless passed; 2919 steps, 0.902B tokens (rounded).
+Preflight: control 32K × 2/rank, split checkpointing, peak allocated 44.63 GiB; no OOM retry needed. This is not the treatment's peak.
+Latest: treatment job 1 accepted and confirmed queued 2026-12-03 07:56 UTC, sr-49/ink18-preflight-recovery recipe 5630ed2a, SHA256 ddafb12c754c2703549b8566e777ef8039c482a74e9fd25433453a22ff4dd5c4.
+Next: poll status 1; compare official BPB, total seconds and stage-weighted token exposure. No second dispatch while queued/running; fixed 12 is a viable follow-up, not a proven GPU win.
