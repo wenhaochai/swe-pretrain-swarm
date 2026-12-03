@@ -48,7 +48,7 @@ except Exception:
 
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
-_PAD_STRIDE = 2048
+_PAD_STRIDE = 1024
 _GOLDEN = 0.6180339887498949
 _TOOL_NAME_RE = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
 _TC_JSON_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
@@ -74,11 +74,15 @@ def canon_repo_key(s: str) -> str:
     return _CANON_RE.sub("_", s).strip("_")
 
 
-def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
+def _pad_tail_1024(ids: np.ndarray, pos: int, T: int, bos_id: int, eos_id: int) -> None:
+    """Fill padding tail with bos_id and place eos_id every _PAD_STRIDE (1024 <= rel_extent) + at T-1.
+    Eliminates 1-token eos padding segments (~720x fewer cu_seqlens segments) with 0 far-field padding gathers.
+    """
     if pos < T:
-        ids[pos:T] = eos_id
+        ids[pos:T] = bos_id
         for p in range(pos + _PAD_STRIDE - 1, T, _PAD_STRIDE):
             ids[p] = eos_id
+        ids[T - 1] = eos_id
 
 
 def _open_gz_lines(path: str):
@@ -852,6 +856,7 @@ class ExtraWindowStream:
         self._max_queue = max(16, int(max_queue))
         self._win_q = deque(maxlen=self._max_queue)
         self._rng = np.random.default_rng(self.seed + 7919 * (self.rank + 1))
+        self._sync_rng = np.random.default_rng(self.seed ^ 0x9E3779B9)
         self._tok_json_path = tok_json_path
         self._subsets_arg = sub_spec
         self._discovered_info = discovered_info
@@ -1010,7 +1015,7 @@ class ExtraWindowStream:
             return False
         if p >= 1.0:
             return True
-        return float(self._rng.random()) < p
+        return float(self._sync_rng.random()) < p
 
     def try_pop_window(self, T: int):
         """Strictly non-blocking pop of a `(ids_1d, cats_1d, elig_1d)` window of exact length `T`."""
@@ -1255,7 +1260,7 @@ class ExtraWindowStream:
                     else:
                         k_use = max(range(K), key=lambda j: b_pos[j])
                         pk = b_pos[k_use]
-                        _pad_tail_2048(b_ids[k_use], pk, T, self.eos_id)
+                        _pad_tail_1024(b_ids[k_use], pk, T, self.bos_id, self.eos_id)
                         _emit_window(b_ids[k_use].copy(), b_cats[k_use].copy(), b_elig[k_use].copy())
                         _reset_one_bin(k_use)
                     pk = b_pos[k_use]
@@ -1265,7 +1270,7 @@ class ExtraWindowStream:
                     pk += L
                     b_pos[k_use] = pk
                     if pk >= T - 256:
-                        _pad_tail_2048(b_ids[k_use], pk, T, self.eos_id)
+                        _pad_tail_1024(b_ids[k_use], pk, T, self.bos_id, self.eos_id)
                         _emit_window(b_ids[k_use].copy(), b_cats[k_use].copy(), b_elig[k_use].copy())
                         _reset_one_bin(k_use)
         except BaseException:
