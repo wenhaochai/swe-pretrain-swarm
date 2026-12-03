@@ -1,0 +1,22 @@
+{
+  "seeds": [
+    {
+      "seed": 0,
+      "baseline": 3.854370956292346,
+      "treatment": 3.861002346469912,
+      "delta": 0.006631390177565866,
+      "wins": 23,
+      "bytes": 952748
+    },
+    {
+      "seed": 1,
+      "baseline": 3.869537380995684,
+      "treatment": 3.881025433190137,
+      "delta": 0.011488052194452703,
+      "wins": 22,
+      "bytes": 952748
+    }
+  ],
+  "passed": false,
+  "scope": "sampled held TRAIN"
+}
