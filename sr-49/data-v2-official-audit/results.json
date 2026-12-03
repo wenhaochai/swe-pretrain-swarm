@@ -1,0 +1,27 @@
+{
+  "snapshot": "3f6ba17fe20158507afedcf50e1319f35a424118",
+  "counts": {
+    "records": 469,
+    "exact_python": 0,
+    "exact_python_declared900": 0,
+    "exact_file_map": 0,
+    "exact_archive": 0,
+    "numbers_with_extra_stats": 0,
+    "numbers_with_train_log_tail": 0
+  },
+  "matching_reference_hash_count": {
+    "0": 459,
+    "7": 1,
+    "8": 2,
+    "1": 5,
+    "5": 2
+  },
+  "matches": [],
+  "legacy_transport_check": {
+    "id": "nanotb/425",
+    "training_tail_chars": 10187,
+    "rank0_extra_rows": [],
+    "steps": 2919
+  },
+  "scope": "Collector file maps/archive digests are metadata only. Missing hashes cannot prove mismatch. Legacy job checks response transport, not a v2 comparator. Empty/truncated log yields no counter estimate. Rank-zero counters never imply all-rank delivery or final queue depth."
+}
