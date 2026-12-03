@@ -1,6 +1,6 @@
-"""Zero-stall async background `<train_dir>/extra/` streaming & 9-category tagging feeder.
+"""Zero-GIL multiprocess shared-memory `<train_dir>/extra/` streaming & 9-category tagging feeder.
 
-Design invariants (strictly compliant with README.md §1.1 & §1.2):
+Design invariants (strictly compliant with README.md §1.1 & §1.2 and DATA_TRACK.md v2):
 - Reads ONLY from `<train_dir>/sessions.jsonl.gz` (or `traces.jsonl.gz`) and `<train_dir>/extra/<subset>/sessions.jsonl.gz`.
 - Zero hardcoded subset names, tool names, system prompts, repo lists, or dataset-specific byte thresholds:
   when `subsets="auto"` (the default), `auto_discover_subsets(train_dir)` inspects runtime samples of the primary
@@ -8,20 +8,26 @@ Design invariants (strictly compliant with README.md §1.1 & §1.2):
   and `<tool_call>` tool-name vocabulary) and computing relative yield weights, language-sorting stride flags, and
   empty-argument stub-turn stripping purely from runtime statistics.
 - Zero precomputation outside the timed run; tokenizes online using the train-fitted `CopyTikTok`.
-- Zero GPU startup stall: multi-worker daemon threads fill a bounded `(ids, cats, elig)` window queue while GPU trains
-  on `<train_dir>`; `try_pop_window(T)` is strictly non-blocking and falls back seamlessly if the queue is empty or
-  when `p_extra == 0.0` (WSD cooldown + SWA).
+- Zero-GIL off-critical-path streaming: dedicated `"spawn"` OS worker processes (zero `torch`/CUDA imports) decompress,
+  filter, tokenize, 9-category-tag, and pack windows directly into a lock-free/POSIX-semaphore `SharedMemory` ring
+  buffer, eliminating both CPython GIL contention inside `train.py` and per-window pickle overhead.
+- Exact 2048-stride tail padding (`_pad_tail_2048`) matching `train.py:assemble_and_tag_bin_fast`, preventing
+  consecutive-`<eos>` 1-token varlen `cu_seqlens` segment explosion in FA3 / `InklingAttnFused`.
 - Strict canonicalized val-repo exclusion (`lower()`, `/` and `__` -> `_`) prevents any leakage into held-out
   `<train_dir>` validation repos used for SWA / temperature calibration.
 """
+import atexit
+from collections import deque
 import gzip
 import io
 import json
+import multiprocessing as mp
+from multiprocessing import resource_tracker as _mp_rt
+from multiprocessing import shared_memory as _mp_shm
 import os
 import re
 import threading
 import time
-from collections import deque
 
 import numpy as np
 
@@ -31,6 +37,14 @@ try:
 except Exception:
     _pa = None
     _HAS_PA = False
+
+_SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
+_THINK_B = re.compile(rb"<think>.*?</think>", re.DOTALL)
+_TOOL_B = re.compile(rb"<tool_call>.*?</tool_call>", re.DOTALL)
+_ARGS_B = re.compile(
+    rb'<tool_call>\s*\{[^}]*"arguments"\s*:\s*(\{.*?\})\s*\}\s*</tool_call>',
+    re.DOTALL,
+)
 
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
@@ -55,11 +69,16 @@ def canon_repo_key(s: str) -> str:
     return _CANON_RE.sub("_", s).strip("_")
 
 
-def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
+def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int, bos_id: int = None) -> None:
+    """Match `train.py:_pad_tail_2048` so trailing pad never creates thousands of 1-token `<eos>` varlen docs."""
     if pos < T:
-        ids[pos:T] = eos_id
-        for p in range(pos + _PAD_STRIDE - 1, T, _PAD_STRIDE):
-            ids[p] = eos_id
+        if bos_id is not None:
+            ids[pos:T] = bos_id
+        if pos > 0 and ids[pos - 1] != eos_id:
+            ids[pos] = eos_id
+            pos += 1
+        if pos + _PAD_STRIDE < T:
+            ids[pos + _PAD_STRIDE - 1 : T : _PAD_STRIDE] = eos_id
 
 
 def _open_gz_lines(path: str):
@@ -131,18 +150,7 @@ def auto_discover_subsets(
     primary_sample_lines: int = 48,
     subset_sample_lines: int = 24,
 ) -> dict:
-    """Dataset-agnostic runtime discovery of schema-isomorphic `<train_dir>/extra/*` subsets.
-
-    Adapts purely to runtime fractions/statistics of `<train_dir>`:
-    - Infers whether `<train_dir>` trajectories carry `resolved == 1`, `<think>` blocks, `<tool_call>` blocks,
-      which tool names appear, and the baseline rate of empty-argument (`"arguments": {}`) tool calls.
-    - Scans every `<train_dir>/extra/<sub_name>/sessions.jsonl.gz` (or `traces.jsonl.gz`), keeping subsets
-      with matching resolution availability, reasoning tag usage (`>= 0.5 * primary_think_rate`), and tool-name
-      schema overlap (`>= 0.80` when primary has tool calls).
-    - Computes integer schedule weights in `[1, 4]` from each kept subset's relative compressed byte share
-      multiplied by its runtime `resolved` yield (and `0.6x` discount when terminal empty-arg stub stripping applies).
-    - Detects language-sorted files (`adjacent same-language rate >= 0.60`) for strided multi-language coverage.
-    """
+    """Dataset-agnostic runtime discovery of schema-isomorphic `<train_dir>/extra/*` subsets."""
     extra_dir = os.path.join(train_dir, "extra")
     info = {
         "weights": [],          # list[(sub, weight)]
@@ -164,7 +172,6 @@ def auto_discover_subsets(
             break
 
     prim_tools = set()
-    prim_tot = 0
     prim_res1 = 0
     prim_think = 0
     prim_tc_docs = 0
@@ -176,7 +183,6 @@ def auto_discover_subsets(
                 prim_objs.append(json.loads(raw))
             except Exception:
                 continue
-        prim_tot = len(prim_objs)
         has_any_res1 = any(o.get("resolved") in (1, True) for o in prim_objs)
         info["require_res1"] = bool(has_any_res1)
         for obj in prim_objs:
@@ -315,6 +321,471 @@ def _fast_accept_raw_line(raw: bytes, require_res1: bool, require_think: bool, r
     return True
 
 
+class _LiteCopyTikTok:
+    """Torch-free bit-exact `CopyTikTok` encoder for `"spawn"` worker processes."""
+
+    def __init__(self, spec: dict):
+        import tiktoken
+
+        self.bos_id = int(spec["bos_id"])
+        self.eos_id = int(spec["eos_id"])
+        self.system_bodies = spec["system_bodies"]
+        self._header_ids = spec["header_ids"]
+        self._enc = tiktoken.Encoding(
+            name="copy_tiktok_worker",
+            pat_str=spec["pat_str"],
+            mergeable_ranks=spec["mergeable_ranks"],
+            special_tokens=spec["special_tokens"],
+        )
+
+    def _split_system(self, text: str):
+        bos = "<|begin_of_text|>"
+        start = len(bos) if text.startswith(bos) else 0
+        if self.system_bodies and text.startswith(_SYSTEM_HEADER, start):
+            start_body = start + len(_SYSTEM_HEADER)
+            end = text.find("<|eot_id|>", start_body, start_body + 32780)
+            if end >= 0:
+                idx = self.system_bodies.get(text[start_body:end])
+                if idx is not None:
+                    prefix = ([self.bos_id] if start else []) + self._header_ids + [idx]
+                    return prefix, text[end:]
+        return [], text
+
+    def encode_to_numpy(self, text: str) -> np.ndarray:
+        prefix, rest = self._split_system(text)
+        if hasattr(self._enc, "encode_to_numpy"):
+            tail = self._enc.encode_to_numpy(rest, allowed_special="all")
+        else:
+            tail = np.asarray(self._enc.encode(rest, allowed_special="all"), dtype=np.uint32)
+        if not prefix:
+            return tail
+        out = np.empty(len(prefix) + len(tail), dtype=tail.dtype)
+        out[: len(prefix)] = prefix
+        out[len(prefix) :] = tail
+        return out
+
+
+class _LiteToolArgsTagger:
+    """Torch-free bit-exact 9-category `ToolArgsTokenTagger` for `"spawn"` worker processes."""
+
+    def __init__(self, spec: dict):
+        self.pb = spec["pb"]
+        self.pb_lens = spec["pb_lens"]
+        self.sh_id = spec["sh_id"]
+        self.eh_id = spec["eh_id"]
+        self.eot_id = spec["eot_id"]
+        self.asst_ids = spec["asst_ids"]
+        self.user_ids = spec["user_ids"]
+        self.sys_ids = spec["sys_ids"]
+        self.canon_lut = spec["canon_lut"]
+        self.enabled = bool(spec["enabled"])
+
+    @staticmethod
+    def _match_role(ids, p: int, role_ids, eh_id: int) -> bool:
+        rl = len(role_ids)
+        if rl == 0 or p + 1 + rl >= len(ids):
+            return False
+        if ids[p + 1] != role_ids[0] or ids[p + 1 + rl] != eh_id:
+            return False
+        if rl > 1:
+            for k in range(1, rl):
+                if ids[p + 1 + k] != role_ids[k]:
+                    return False
+        return True
+
+    def tag_session_slice(self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int) -> np.ndarray:
+        out_len = max(0, c_hi - c_lo)
+        if out_len == 0:
+            return np.zeros(0, dtype=np.uint8)
+        n_ids = len(ids_no_eos)
+        if not self.enabled or n_ids == 0:
+            return np.full(out_len, 6, dtype=np.uint8)
+
+        sh_positions = np.flatnonzero(ids_no_eos == self.sh_id)
+        eots = np.flatnonzero(ids_no_eos == self.eot_id)
+        if len(sh_positions) == 0:
+            return np.full(out_len, 6, dtype=np.uint8)
+
+        full_len = max(n_ids, c_hi)
+        full_cat = np.zeros(full_len, dtype=np.uint8)
+        pb = self.pb
+        pb_lens = self.pb_lens
+        eh = self.eh_id
+        eot_ptr = 0
+
+        for p in sh_positions:
+            p = int(p)
+            if p >= n_ids:
+                break
+            if self._match_role(ids_no_eos, p, self.asst_ids, eh):
+                c_start = p + 2 + len(self.asst_ids)
+                while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
+                    eot_ptr += 1
+                if eot_ptr < len(eots):
+                    q = int(eots[eot_ptr])
+                    has_eot = True
+                else:
+                    q = n_ids - 1
+                    has_eot = False
+                if c_start > q:
+                    continue
+
+                body_end = q if has_eot else (q + 1)
+                turn_len = q - c_start + 1
+                loc_cat = np.full(turn_len, 4, dtype=np.uint8)
+
+                if body_end > c_start:
+                    body_ids = ids_no_eos[c_start:body_end]
+                    b_raw = b"".join(pb[int(t)] for t in body_ids)
+                    lens = pb_lens[body_ids]
+                    ends = np.cumsum(lens, dtype=np.int64)
+                    last_b = ends - 1
+                    valid_tok = lens > 0
+
+                    pos = 0
+                    if b_raw.startswith(b"\n"):
+                        pos = 1
+                    if b_raw.startswith(b"<think>", pos):
+                        mt = _THINK_B.match(b_raw, pos)
+                        pos = mt.end() if mt else len(b_raw)
+
+                    body_cat = loc_cat[: len(body_ids)]
+                    is_think = valid_tok & (last_b < pos)
+                    body_cat[is_think] = 3
+
+                    tc_spans = [(m.start(), m.end()) for m in _TOOL_B.finditer(b_raw, pos)]
+                    arg_spans = [(m.start(1), m.end(1)) for m in _ARGS_B.finditer(b_raw, pos)]
+                    is_sc = valid_tok & (last_b >= pos)
+                    if tc_spans:
+                        ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
+                        te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
+                        jt = np.searchsorted(ts_arr, last_b, side="right") - 1
+                        is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
+                        body_cat[is_tc] = 5
+                    if arg_spans:
+                        s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
+                        e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
+                        j = np.searchsorted(s_arr, last_b, side="right") - 1
+                        is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
+                        body_cat[is_arg] = 6
+
+                full_cat[c_start : q + 1] = loc_cat
+
+            elif self._match_role(ids_no_eos, p, self.user_ids, eh):
+                c_start = p + 2 + len(self.user_ids)
+                while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
+                    eot_ptr += 1
+                q = int(eots[eot_ptr]) if eot_ptr < len(eots) else (n_ids - 1)
+                if q >= c_start:
+                    full_cat[c_start : q + 1] = 2
+
+            elif self._match_role(ids_no_eos, p, self.sys_ids, eh):
+                c_start = p + 2 + len(self.sys_ids)
+                while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
+                    eot_ptr += 1
+                q = int(eots[eot_ptr]) if eot_ptr < len(eots) else (n_ids - 1)
+                if q >= c_start:
+                    full_cat[c_start : q + 1] = 1
+
+        arg_pos = np.flatnonzero(full_cat[:n_ids] == 6)
+        arg_pos = arg_pos[arg_pos >= 1]
+        if len(arg_pos) > 0 and n_ids >= 2:
+            ids64 = np.asarray(ids_no_eos, dtype=np.int64)
+            canon_ids = self.canon_lut[ids64]
+            bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
+            i_arg = arg_pos - 1
+
+            arg_keys = bg_canon[i_arg]
+            uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
+            U = len(uniq_keys)
+
+            last_i_arg = np.full(U, -1, dtype=np.int64)
+            np.maximum.at(last_i_arg, inv_arg, i_arg)
+
+            idx_c = np.searchsorted(uniq_keys, bg_canon)
+            hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
+            q_c = np.flatnonzero(hit_c)
+            u_c = idx_c[q_c]
+
+            first_q = np.full(U, n_ids + 1, dtype=np.int64)
+            if len(q_c) > 0:
+                np.minimum.at(first_q, u_c, q_c)
+
+            is_copy = first_q[inv_arg] < i_arg
+            full_cat[arg_pos[is_copy]] = 7
+
+            occ_u = np.bincount(u_c, minlength=U)
+            rare_u = occ_u <= 24
+            src_tok_mask = np.zeros(n_ids, dtype=bool)
+            if len(q_c) > 0:
+                valid_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
+                src_tok_mask[valid_qc] = True
+                src_tok_mask[valid_qc + 1] = True
+            cat_slice = full_cat[:n_ids]
+            cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
+
+        return full_cat[c_lo:c_hi].copy()
+
+
+def _shm_views(buf, n_slots: int, max_T: int):
+    b_ids = n_slots * max_T * 8
+    b_cats = n_slots * max_T
+    b_elig = n_slots * max_T
+    ids_v = np.ndarray((n_slots, max_T), dtype=np.int64, buffer=buf, offset=0)
+    cats_v = np.ndarray((n_slots, max_T), dtype=np.uint8, buffer=buf, offset=b_ids)
+    elig_v = np.ndarray((n_slots, max_T), dtype=bool, buffer=buf, offset=b_ids + b_cats)
+    return ids_v, cats_v, elig_v, b_ids + b_cats + b_elig
+
+
+def _mp_worker_entry(
+    wid: int,
+    sched: list,
+    cfg: dict,
+    tok_spec: dict,
+    tag_spec: dict,
+    shm_name: str,
+    n_slots: int,
+    max_T: int,
+    parent_pid: int,
+    meta_lock,
+    free_stack,
+    free_top,
+    ready_ring,
+    r_tail,
+    r_count,
+    ctrl,
+) -> None:
+    """Standalone zero-torch OS worker process writing packed windows into `SharedMemory`."""
+    os.environ["OMP_NUM_THREADS"] = "1"
+    shm = None
+    try:
+        try:
+            shm = _mp_shm.SharedMemory(name=shm_name, create=False, track=False)
+        except TypeError:
+            shm = _mp_shm.SharedMemory(name=shm_name, create=False)
+        shm_ids, shm_cats, shm_elig, _ = _shm_views(shm.buf, n_slots, max_T)
+
+        ctok = _LiteCopyTikTok(tok_spec)
+        tagger = _LiteToolArgsTagger(tag_spec)
+        bos_id = int(cfg["bos_id"])
+        eos_id = int(cfg["eos_id"])
+        rank = int(cfg["rank"])
+        world = int(cfg["world"])
+        subset_paths = cfg["subset_paths"]
+        lang_sorted_subs = cfg["lang_sorted_subs"]
+        strip_stub_subs = cfg["strip_stub_subs"]
+        lang_sorted_stride = int(cfg["lang_sorted_stride"])
+        require_res1 = bool(cfg["require_res1"])
+        require_think = bool(cfg["require_think"])
+        require_tc = bool(cfg["require_tool_call"])
+        exclude_repos = cfg["exclude_repos"]
+
+        def _stopped() -> bool:
+            return (ctrl[0] != 0) or (os.getppid() != parent_pid)
+
+        def _encode_one(text: str) -> np.ndarray:
+            ids = ctok.encode_to_numpy(text).astype(np.int64, copy=False)
+            if len(ids) == 0:
+                return np.empty(0, dtype=np.int64)
+            need_bos = int(ids[0]) != bos_id
+            need_eos = int(ids[-1]) != eos_id
+            if need_bos or need_eos:
+                out = np.empty(len(ids) + int(need_bos) + int(need_eos), dtype=np.int64)
+                p = 0
+                if need_bos:
+                    out[0] = bos_id
+                    p = 1
+                out[p : p + len(ids)] = ids
+                if need_eos:
+                    out[-1] = eos_id
+                return out
+            return ids
+
+        def _tag_doc_slice(ids: np.ndarray, lo: int, hi: int) -> np.ndarray:
+            n = len(ids)
+            n_body = n - 1 if (n > 0 and int(ids[-1]) == eos_id) else n
+            out = np.zeros(hi - lo, dtype=np.uint8)
+            c_hi = min(hi, n_body)
+            if c_hi > lo:
+                out[: c_hi - lo] = tagger.tag_session_slice(ids[:n_body], lo, c_hi)
+            return out
+
+        def _iter_subset(sub: str):
+            path = subset_paths[sub]
+            stride_mult = lang_sorted_stride if sub in lang_sorted_subs else 1
+            do_strip_stub = sub in strip_stub_subs
+            mod = world * stride_mult
+            pass_idx = 0
+            local_read = 0
+            while not _stopped():
+                target_rem = (rank + pass_idx * world) % mod
+                line_idx = 0
+                for raw in _open_gz_lines(path):
+                    if _stopped():
+                        return
+                    if (line_idx % mod) != target_rem:
+                        line_idx += 1
+                        continue
+                    line_idx += 1
+                    local_read += 1
+                    if (local_read & 7) == 0:
+                        with meta_lock:
+                            ctrl[3] += 8
+                        local_read = 0
+                    if not _fast_accept_raw_line(raw, require_res1, require_think, require_tc):
+                        continue
+                    try:
+                        obj = json.loads(raw)
+                    except Exception:
+                        continue
+                    if require_res1 and obj.get("resolved") not in (1, True):
+                        continue
+                    if exclude_repos:
+                        rk = canon_repo_key(obj.get("repo_key", "") or obj.get("repo", ""))
+                        if rk and rk in exclude_repos:
+                            continue
+                    txt = obj.get("text")
+                    if not txt or len(txt) < 256:
+                        continue
+                    if do_strip_stub:
+                        txt = _strip_trailing_empty_args_turn(txt)
+                    if require_think and "<think>" not in txt:
+                        continue
+                    if require_tc and "<tool_call>" not in txt:
+                        continue
+                    with meta_lock:
+                        ctrl[3] += local_read
+                        ctrl[4] += 1
+                    local_read = 0
+                    yield txt
+                if local_read > 0:
+                    with meta_lock:
+                        ctrl[3] += local_read
+                    local_read = 0
+                pass_idx += 1
+
+        def _emit_window(ids_1d: np.ndarray, cats_1d: np.ndarray, elig_1d: np.ndarray, T: int, gen: int) -> None:
+            slot = -1
+            while not _stopped():
+                with meta_lock:
+                    if ctrl[2] != gen or ctrl[1] != T:
+                        return
+                    if free_top.value > 0 and r_count.value < (n_slots - 2):
+                        free_top.value -= 1
+                        slot = int(free_stack[free_top.value])
+                if slot >= 0:
+                    break
+                time.sleep(0.015)
+            if slot < 0:
+                return
+            shm_ids[slot, :T] = ids_1d
+            shm_cats[slot, :T] = cats_1d
+            shm_elig[slot, :T] = elig_1d
+            with meta_lock:
+                if _stopped() or ctrl[2] != gen or ctrl[1] != T:
+                    free_stack[free_top.value] = slot
+                    free_top.value += 1
+                    return
+                ti = int(r_tail.value)
+                base = ti * 3
+                ready_ring[base] = slot
+                ready_ring[base + 1] = T
+                ready_ring[base + 2] = gen
+                r_tail.value = (ti + 1) % n_slots
+                r_count.value += 1
+                ctrl[5] += 1
+
+        uniq_subs = sorted(set(sched))
+        iters = {sub: _iter_subset(sub) for sub in uniq_subs}
+        sched_pos = (rank + wid) % len(sched)
+        pack_ids = None
+        pack_cats = None
+        pack_elig = None
+        pack_pos = 0
+        pack_T = 0
+        pack_gen = -1
+        doc_seq = wid * 1000003
+
+        def _reset_pack(T: int, gen: int):
+            nonlocal pack_ids, pack_cats, pack_elig, pack_pos, pack_T, pack_gen
+            pack_ids = np.full(T, bos_id, dtype=np.int64)
+            pack_cats = np.zeros(T, dtype=np.uint8)
+            pack_elig = np.zeros(T, dtype=bool)
+            pack_pos = 0
+            pack_T = T
+            pack_gen = gen
+
+        while not _stopped():
+            if r_count.value >= (n_slots - 4):
+                time.sleep(0.015)
+                continue
+            T = int(ctrl[1])
+            gen = int(ctrl[2])
+            if T <= 0 or T > max_T:
+                time.sleep(0.02)
+                continue
+            if pack_ids is None or pack_T != T or pack_gen != gen:
+                _reset_pack(T, gen)
+
+            sub = sched[sched_pos]
+            sched_pos = (sched_pos + 1) % len(sched)
+            try:
+                txt = next(iters[sub])
+            except StopIteration:
+                continue
+
+            ids = _encode_one(txt)
+            L = len(ids)
+            if L < 64:
+                continue
+            doc_seq += 1
+
+            # Re-read target T/gen in case stage changed while encoding
+            T_now = int(ctrl[1])
+            gen_now = int(ctrl[2])
+            if T_now != T or gen_now != gen:
+                T, gen = T_now, gen_now
+                if T <= 0 or T > max_T:
+                    continue
+                _reset_pack(T, gen)
+
+            if L >= T:
+                if L == T:
+                    off = 0
+                else:
+                    phase = ((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0
+                    off = int(phase * (L - T))
+                w_ids = ids[off : off + T].copy()
+                w_cats = _tag_doc_slice(ids, off, off + T)
+                w_elig = np.ones(T, dtype=bool)
+                if off > 0:
+                    sf = min(2048, T // 4)
+                    w_elig[:sf] = False
+                _emit_window(w_ids, w_cats, w_elig, T, gen)
+            else:
+                cats = _tag_doc_slice(ids, 0, L)
+                if pack_pos + L > T and pack_pos > 0:
+                    _pad_tail_2048(pack_ids, pack_pos, T, eos_id)
+                    _emit_window(pack_ids, pack_cats, pack_elig, T, gen)
+                    _reset_pack(T, gen)
+                pack_ids[pack_pos : pack_pos + L] = ids
+                pack_cats[pack_pos : pack_pos + L] = cats
+                pack_elig[pack_pos : pack_pos + L] = True
+                pack_pos += L
+                if pack_pos >= T - 256:
+                    _pad_tail_2048(pack_ids, pack_pos, T, eos_id)
+                    _emit_window(pack_ids, pack_cats, pack_elig, T, gen)
+                    _reset_pack(T, gen)
+    except BaseException:
+        return
+    finally:
+        if shm is not None:
+            try:
+                shm.close()
+            except Exception:
+                pass
+
+
 class ExtraWindowStream:
     """Per-rank non-blocking async feeder producing `(ids_1d, cats_1d, elig_1d)` windows matching `StageLoader`."""
 
@@ -330,12 +801,14 @@ class ExtraWindowStream:
         subsets: str = "auto",
         discovered_info: dict = None,
         exclude_repos_canon=None,
-        max_queue: int = 40,
+        max_queue: int = 48,
         target_T: int = 32768,
+        max_T: int = 32768,
         require_res1: bool = True,
         require_think: bool = True,
         lang_sorted_stride: int = 2,
         n_workers: int = 2,
+        use_mp: bool = True,
     ):
         self.train_dir = train_dir
         self.extra_dir = os.path.join(train_dir, "extra")
@@ -398,18 +871,59 @@ class ExtraWindowStream:
         self._n_workers = max(1, min(int(n_workers), len(self._subset_weights))) if self.enabled else 0
         self._p_extra = 0.0
         self._target_T = int(target_T)
-        self._stop_evt = threading.Event()
-        self._lock = threading.Lock()
-        self._win_q = deque(maxlen=max(12, int(max_queue)))
+        self._max_T = max(int(target_T), int(max_T), 32768)
+        self._n_slots = max(12, int(max_queue))
         self._rng = np.random.default_rng(self.seed + 7919 * (self.rank + 1))
 
-        # Telemetry (read-only diagnostics)
-        self.docs_read = 0
-        self.docs_kept = 0
-        self.wins_produced = 0
+        # Check whether ctok + tagger expose serializable tables for zero-torch spawn workers
+        self._want_mp = bool(use_mp) and all(
+            hasattr(ctok, a)
+            for a in ("pat_str", "mergeable_ranks", "special_tokens", "system_bodies", "_header_ids")
+        ) and all(
+            hasattr(tagger, a)
+            for a in ("pb", "pb_lens", "canon_lut", "enabled", "sh_id", "eh_id", "eot_id", "asst_ids", "user_ids", "sys_ids")
+        )
+        self._mp_active = False
+        self._procs = []
+        self._shm = None
+        self._shm_ids = None
+        self._shm_cats = None
+        self._shm_elig = None
+        self._meta_lock = None
+        self._free_stack = None
+        self._free_top = None
+        self._ready_ring = None
+        self._r_head = 0
+        self._r_tail = None
+        self._r_count = None
+        self._ctrl = None
+        self._pop_lock = threading.Lock()
+        self._atexit_registered = False
+
+        # Fallback thread-mode state
+        self._stop_evt = threading.Event()
+        self._lock = threading.Lock()
+        self._win_q = deque(maxlen=self._n_slots)
+        self._threads = []
+
+        # Telemetry
+        self._docs_read_local = 0
+        self._docs_kept_local = 0
+        self._wins_prod_local = 0
         self.wins_popped = 0
         self.wins_missed = 0
-        self._threads = []
+
+    @property
+    def docs_read(self) -> int:
+        return int(self._ctrl[3]) if self._ctrl is not None else self._docs_read_local
+
+    @property
+    def docs_kept(self) -> int:
+        return int(self._ctrl[4]) if self._ctrl is not None else self._docs_kept_local
+
+    @property
+    def wins_produced(self) -> int:
+        return int(self._ctrl[5]) if self._ctrl is not None else self._wins_prod_local
 
     def schedule_summary(self) -> str:
         if not self._subset_weights:
@@ -424,13 +938,134 @@ class ExtraWindowStream:
             parts.append(f"{sub}:{w}{('[' + flags + ']') if flags else ''}")
         return ",".join(parts)
 
+    def _start_mp(self, buckets: list) -> bool:
+        ctx = mp.get_context("spawn")
+        total_bytes = self._n_slots * self._max_T * 10
+        shm = _mp_shm.SharedMemory(create=True, size=total_bytes)
+        try:
+            shm_ids, shm_cats, shm_elig, _ = _shm_views(shm.buf, self._n_slots, self._max_T)
+            meta_lock = ctx.Lock()
+            free_stack = ctx.RawArray("i", list(range(self._n_slots)))
+            free_top = ctx.RawValue("i", self._n_slots)
+            ready_ring = ctx.RawArray("i", self._n_slots * 3)
+            r_tail = ctx.RawValue("i", 0)
+            r_count = ctx.RawValue("i", 0)
+            ctrl = ctx.RawArray("q", [0, int(self._target_T), 1, 0, 0, 0])
+
+            tok_spec = {
+                "pat_str": str(self.ctok.pat_str),
+                "mergeable_ranks": dict(self.ctok.mergeable_ranks),
+                "special_tokens": dict(self.ctok.special_tokens),
+                "system_bodies": dict(self.ctok.system_bodies),
+                "bos_id": self.bos_id,
+                "eos_id": self.eos_id,
+                "header_ids": list(self.ctok._header_ids),
+            }
+            tag_spec = {
+                "pb": list(self.tagger.pb),
+                "pb_lens": np.asarray(self.tagger.pb_lens, dtype=np.int64),
+                "sh_id": self.tagger.sh_id,
+                "eh_id": self.tagger.eh_id,
+                "eot_id": self.tagger.eot_id,
+                "asst_ids": list(self.tagger.asst_ids),
+                "user_ids": list(self.tagger.user_ids),
+                "sys_ids": list(self.tagger.sys_ids),
+                "canon_lut": np.asarray(self.tagger.canon_lut, dtype=np.int64),
+                "enabled": bool(self.tagger.enabled),
+            }
+            cfg = {
+                "bos_id": self.bos_id,
+                "eos_id": self.eos_id,
+                "rank": self.rank,
+                "world": self.world,
+                "subset_paths": dict(self._subset_paths),
+                "lang_sorted_subs": set(self._lang_sorted_subs),
+                "strip_stub_subs": set(self._strip_stub_subs),
+                "lang_sorted_stride": self.lang_sorted_stride,
+                "require_res1": self.require_res1,
+                "require_think": self.require_think,
+                "require_tool_call": self.require_tool_call,
+                "exclude_repos": set(self.exclude_repos),
+            }
+
+            parent_pid = os.getpid()
+            procs = []
+            for wid, sched in enumerate(buckets):
+                if not sched:
+                    continue
+                p = ctx.Process(
+                    target=_mp_worker_entry,
+                    args=(
+                        wid,
+                        sched,
+                        cfg,
+                        tok_spec,
+                        tag_spec,
+                        shm.name,
+                        self._n_slots,
+                        self._max_T,
+                        parent_pid,
+                        meta_lock,
+                        free_stack,
+                        free_top,
+                        ready_ring,
+                        r_tail,
+                        r_count,
+                        ctrl,
+                    ),
+                    name=f"extra_mp_r{self.rank}_w{wid}",
+                    daemon=True,
+                )
+                p.start()
+                procs.append(p)
+
+            self._shm = shm
+            self._shm_ids = shm_ids
+            self._shm_cats = shm_cats
+            self._shm_elig = shm_elig
+            self._meta_lock = meta_lock
+            self._free_stack = free_stack
+            self._free_top = free_top
+            self._ready_ring = ready_ring
+            self._r_head = 0
+            self._r_tail = r_tail
+            self._r_count = r_count
+            self._ctrl = ctrl
+            self._procs = procs
+            self._mp_active = True
+            if not self._atexit_registered:
+                atexit.register(self.stop)
+                self._atexit_registered = True
+            return True
+        except Exception:
+            for p in locals().get("procs", ()):
+                try:
+                    p.terminate()
+                    p.join(timeout=0.5)
+                except Exception:
+                    pass
+            try:
+                shm.close()
+            except Exception:
+                pass
+            try:
+                shm.unlink()
+            except Exception:
+                pass
+            return False
+
     def start(self) -> bool:
-        if not self.enabled or self._threads:
+        if not self.enabled or self._procs or self._threads:
             return self.enabled
-        self._stop_evt.clear()
         buckets = [[] for _ in range(self._n_workers)]
         for i, (sub, w) in enumerate(self._subset_weights):
             buckets[i % self._n_workers].extend([sub] * w)
+
+        if self._want_mp and self._start_mp(buckets):
+            return True
+
+        # Fallback: intra-process threads with fixed `_pad_tail_2048`
+        self._stop_evt.clear()
         for wid, sched in enumerate(buckets):
             if not sched:
                 continue
@@ -449,8 +1084,22 @@ class ExtraWindowStream:
 
     def set_target_T(self, T: int) -> None:
         T = int(T)
-        if T != self._target_T:
-            self._target_T = T
+        if T == self._target_T:
+            return
+        self._target_T = T
+        if self._mp_active and self._ctrl is not None and T <= self._max_T:
+            with self._pop_lock:
+                with self._meta_lock:
+                    self._ctrl[1] = T
+                    self._ctrl[2] += 1
+                    while self._r_count.value > 0:
+                        base = self._r_head * 3
+                        slot = int(self._ready_ring[base])
+                        self._r_head = (self._r_head + 1) % self._n_slots
+                        self._r_count.value -= 1
+                        self._free_stack[self._free_top.value] = slot
+                        self._free_top.value += 1
+        else:
             with self._lock:
                 self._win_q.clear()
 
@@ -464,6 +1113,41 @@ class ExtraWindowStream:
 
     def try_pop_window(self, T: int):
         """Strictly non-blocking pop of a `(ids_1d, cats_1d, elig_1d)` window of exact length `T`."""
+        if self._mp_active:
+            if self._r_count is None or self._r_count.value <= 0 or self._shm is None:
+                self.wins_missed += 1
+                return None
+            chosen_slot = -1
+            with self._pop_lock:
+                if self._shm is None:
+                    self.wins_missed += 1
+                    return None
+                with self._meta_lock:
+                    cur_gen = int(self._ctrl[2])
+                    while self._r_count.value > 0:
+                        base = self._r_head * 3
+                        slot = int(self._ready_ring[base])
+                        slot_T = int(self._ready_ring[base + 1])
+                        slot_gen = int(self._ready_ring[base + 2])
+                        self._r_head = (self._r_head + 1) % self._n_slots
+                        self._r_count.value -= 1
+                        if slot_T == T and slot_gen == cur_gen:
+                            chosen_slot = slot
+                            break
+                        self._free_stack[self._free_top.value] = slot
+                        self._free_top.value += 1
+                if chosen_slot < 0:
+                    self.wins_missed += 1
+                    return None
+                ids_out = self._shm_ids[chosen_slot, :T].copy()
+                cats_out = self._shm_cats[chosen_slot, :T].copy()
+                elig_out = self._shm_elig[chosen_slot, :T].copy()
+                with self._meta_lock:
+                    self._free_stack[self._free_top.value] = chosen_slot
+                    self._free_top.value += 1
+                self.wins_popped += 1
+                return (ids_out, cats_out, elig_out)
+
         with self._lock:
             while self._win_q:
                 w = self._win_q.popleft()
@@ -475,17 +1159,61 @@ class ExtraWindowStream:
 
     def stop(self) -> None:
         self._p_extra = 0.0
+        if self._ctrl is not None:
+            try:
+                self._ctrl[0] = 1
+                self._docs_read_local = int(self._ctrl[3])
+                self._docs_kept_local = int(self._ctrl[4])
+                self._wins_prod_local = int(self._ctrl[5])
+            except Exception:
+                pass
+        for p in self._procs:
+            try:
+                p.join(timeout=2.0)
+                if p.is_alive():
+                    p.terminate()
+                    p.join(timeout=1.0)
+            except Exception:
+                pass
+        self._procs = []
+        with self._pop_lock:
+            if self._ctrl is not None:
+                try:
+                    self._docs_read_local = int(self._ctrl[3])
+                    self._docs_kept_local = int(self._ctrl[4])
+                    self._wins_prod_local = int(self._ctrl[5])
+                except Exception:
+                    pass
+                self._ctrl = None
+            self._shm_ids = None
+            self._shm_cats = None
+            self._shm_elig = None
+            if self._shm is not None:
+                shm_ref = self._shm
+                self._shm = None
+                try:
+                    shm_ref.close()
+                except Exception:
+                    pass
+                try:
+                    shm_ref.unlink()
+                except Exception:
+                    pass
+            self._mp_active = False
+
         self._stop_evt.set()
         for t in self._threads:
             t.join(timeout=2.0)
         self._threads = []
 
     def stats_str(self) -> str:
+        mode = "mp_shm" if (self._mp_active or self._wins_prod_local > 0) else "thr"
         return (
-            f"read={self.docs_read} kept={self.docs_kept} "
+            f"mode={mode} read={self.docs_read} kept={self.docs_kept} "
             f"prod={self.wins_produced} pop={self.wins_popped} miss={self.wins_missed}"
         )
 
+    # ---- Fallback in-process helper methods ----
     def _encode_one(self, text: str) -> np.ndarray:
         if hasattr(self.ctok, "encode_to_numpy"):
             ids = self.ctok.encode_to_numpy(text).astype(np.int64, copy=False)
@@ -532,7 +1260,7 @@ class ExtraWindowStream:
                     line_idx += 1
                     continue
                 line_idx += 1
-                self.docs_read += 1
+                self._docs_read_local += 1
                 if not _fast_accept_raw_line(
                     raw, self.require_res1, self.require_think, self.require_tool_call
                 ):
@@ -556,7 +1284,7 @@ class ExtraWindowStream:
                     continue
                 if self.require_tool_call and "<tool_call>" not in txt:
                     continue
-                self.docs_kept += 1
+                self._docs_kept_local += 1
                 yield txt
             pass_idx += 1
 
@@ -582,7 +1310,7 @@ class ExtraWindowStream:
         def _emit_window(ids_1d, cats_1d, elig_1d):
             with self._lock:
                 self._win_q.append((ids_1d, cats_1d, elig_1d))
-                self.wins_produced += 1
+                self._wins_prod_local += 1
 
         try:
             while not self._stop_evt.is_set():

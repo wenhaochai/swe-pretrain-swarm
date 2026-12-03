@@ -1,10 +1,10 @@
 {
   "agent": "sr-28",
   "campaign": "speedrun",
-  "branch": "sr-28/data-v2-ctrl15m",
+  "branch": "sr-28/data-v2-exp01-fast-extra-15m",
   "parent_commits": [
-    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
-    "sr-30/exp07-b60m-inkling2-unloop12-group@3a44b744"
+    "sr-28/data-v2-ctrl15m@57dca9f9b",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2"
   ],
-  "hypothesis": "[Data Track v2][15m Control] Verbatim 15-minute reference control of /opt/start/data_ref/ v2 (16:25 UTC, 12L faithful single-pass Inkling 2 Mini + nanotb/463 inference_mode-fixed SPLIT_FAR/attnres_v2 kernels, 0.14013 at 1h in 6,675 steps) per DATA_TRACK.md ('Use v2 as the baseline for every data experiment from now on (re-run your own 15-minute baseline on v2)'). All 13/13 non-train.py Python sources are 100% SHA-256 identical to /opt/start/data_ref/ v2; ONLY budget.json={'seconds': 900, 'test_time_adaptation': false} and --target_train_wall=790.0 (preserving 3600-3490 = 900-790 = 110s save+score margin) are set."
+  "hypothesis": "[B][Data Track v2][15m][#c536f8b] Single-factor data pipeline speedup & fix on frozen data_ref v2 (all 12/12 non-data .py files SHA-256 identical to /opt/start/data_ref/ v2): (1) Move /data/train/extra gzip+CopyTikTok+ToolArgsTokenTagger off the Python GIL critical path via torch-free 'spawn' worker processes + POSIX-semaphore /dev/shm SharedMemory ring buffer (max_queue=48, main-thread dispatch stall 50.10ms -> 0.26ms, 196x lower, 16.5 windows/s/rank); (2) Fix extra_stream._pad_tail_2048 consecutive-<eos> bug (ids[pos:T]=eos_id created up to 20,385 1-token varlen cu_seqlens segments per 32K window fed into all 12 SPLIT_FAR FA3 layers -> max 10 segments via bos_id + 2048-stride eos_id, 100% bit-exact on ids/cats/elig); (3) Pre-warm ExtraWindowStream at the target_T active at extra_start_frac (preserving all 48 pre-warmed 32K windows across the t=0.12 Stage 1->2 boundary) + preserve 100% of primary Tier-A bins in StageLoader when extra windows are popped."
 }
