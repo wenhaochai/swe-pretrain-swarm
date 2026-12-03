@@ -1,5 +1,5 @@
-Independent prior-correction replication passed: held-TRAIN deltas −0.031049 and −0.018596 on 48 new repos.
-Next research: implement role-weighted counting and check loss-path parity, not immediate GPU promotion.
-Official control job 0 completed at 0.16193670 dev argument BPB, judge-accounted 3462.51s, 2170 steps.
-Matched args8 successor is gated on a valid matching official collector row; check its receipt for dispatch state.
-Do not conflate CPU prior correction with either official arm.
+Role-weighted prior port: use packed TRAIN target counts and main loss role/smoothing schedule.
+Official control job 0: 0.161937 dev argument BPB in 3462.51 s; missed target.
+Matched args8 successor waits for valid collector row; check after-busy receipt for dispatch.
+New branch: synthetic target-mass parity passed, now run actual two-rank trainer and verify saved scoring bias.
+Next: verify checkpoint isolation and GPU overhead before any promotion; never substitute this for official args8.
