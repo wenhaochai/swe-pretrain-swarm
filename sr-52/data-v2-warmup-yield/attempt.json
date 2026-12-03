@@ -1,1 +1,67 @@
-{"claim":"ebba945","status":"prepared","official":false}
+{
+  "claim": "ebba945",
+  "status": "passed_exposure_only",
+  "official": false,
+  "cells": [
+    {
+      "panel": 0,
+      "T": 16384,
+      "docs": 96,
+      "changed": 65,
+      "valid": 1214555,
+      "new_valid": 133120,
+      "args": 180709,
+      "new_args": 17898,
+      "bytes": 548626,
+      "new_bytes": 53030,
+      "arg_byte_gain": 0.09665965521138262,
+      "marginal_arg_density": 0.1344501201923077,
+      "passed": true
+    },
+    {
+      "panel": 0,
+      "T": 32768,
+      "docs": 96,
+      "changed": 36,
+      "valid": 2298986,
+      "new_valid": 147456,
+      "args": 304771,
+      "new_args": 17435,
+      "bytes": 929188,
+      "new_bytes": 52749,
+      "arg_byte_gain": 0.056768920821190116,
+      "marginal_arg_density": 0.11823866102430555,
+      "passed": true
+    },
+    {
+      "panel": 1,
+      "T": 16384,
+      "docs": 96,
+      "changed": 70,
+      "valid": 1228756,
+      "new_valid": 143360,
+      "args": 172353,
+      "new_args": 18900,
+      "bytes": 534955,
+      "new_bytes": 57138,
+      "arg_byte_gain": 0.10680898393322803,
+      "marginal_arg_density": 0.1318359375,
+      "passed": true
+    },
+    {
+      "panel": 1,
+      "T": 32768,
+      "docs": 96,
+      "changed": 40,
+      "valid": 2369919,
+      "new_valid": 163840,
+      "args": 309743,
+      "new_args": 24482,
+      "bytes": 963952,
+      "new_bytes": 80089,
+      "arg_byte_gain": 0.08308401248194931,
+      "marginal_arg_density": 0.14942626953125,
+      "passed": true
+    }
+  ]
+}
