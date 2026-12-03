@@ -1,0 +1,12 @@
+{
+  "agent": "sr-08",
+  "experiment": "sr-08/dataref-v2-ustv2-fastcamel-mposc15m",
+  "issue": "86a2cca",
+  "paired_control_issue": "ac04f6a",
+  "submission_sha256": "aecd105c358ad8d02151a511551c02338c9aad3a1614e109182a75831bfae719",
+  "budget_seconds": 900,
+  "target_train_wall": 800.0,
+  "test_time_adaptation": false,
+  "base": "/opt/start/data_ref (data_ref_v2, 12L x D=1024, 228.2M params)",
+  "notes": "Paired 15m Data/Tok v2 stack on frozen data_ref_v2: off-GIL Popen extra_stream (nat_r>=0.85, 0 /dev/shm, non-skipping primary cursor), cropped-BOS + ctx_warmup=2048 + window-scoped 7->6 copy retagging, D1-CamelBPE with 2-copy sys dedup, bounded linear arg windowing + MP-OSC, and stationary [0.77,1.0] cooldown."
+}
