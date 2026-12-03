@@ -1,5 +1,5 @@
-CPU-only v2 control comparison: use native regex spans to find slice bounds in nondecreasing token last-byte positions. Keep empty pieces at reply=4 and paint argument spans after shell spans. No bytejoin in either arm.
-202 scalar fixtures (empty pieces, crossing tokens, touching spans, shell/argument precedence) and exact full/crop labels for 48 accepted train/extra sessions, 1,939,480 positions, native digest d48d952a01c1.
-Whole-tagger process CPU 0.3723→0.3129 s (−16.0%); elapsed 2.0695→1.6290 s (−21.3%). Two prewarmed ABBA blocks, second reverses document traversal. Input preparation and verification excluded.
-All four candidate CPU observations below all four controls. Keep for independent replication; no established combined gain with bytejoin, live stream change, trainer speed, quality delta or submission archive.
-Next GPU run remains the published 900 s v2 control once the slot clears. Do not replace it with span-slices or combine these independent CPU measurements arithmetically.
+Four-arm CPU test: exact short v2 control, exact published bytejoin, and each with the independently tested span-slice rule. New rank proxies 2/5, four discovered extra sources, six accepted training sessions each.
+All arms matched the native full/crop categories on 48 sessions and 1,907,113 positions (all nine roles; digest 2ac3defdc9e1). Panel collection and label checking outside timings.
+Mean full-tagger CPU seconds per panel: control 0.37221, bytejoin 0.28508, slices 0.31337, both 0.22275. Combined −40.15% vs native, −21.86% vs bytejoin, with the incremental saving in all four balanced blocks.
+Mean wall seconds 1.9215/1.5719/1.5255/1.0774 respectively. One CPU host; four-period Williams order, alternating document traversal; no producer, DDP, trainer, or BPB result. Combined variant is test-only, not packaged.
+Confirm the combined change on the actual primary pretag/producer path before promoting. Launch own 900 s v2 baseline first, and keep the previously published bytejoin arm separate for attribution.
