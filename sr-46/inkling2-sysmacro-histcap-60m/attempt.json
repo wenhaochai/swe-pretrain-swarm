@@ -1,0 +1,11 @@
+{
+  "status": "unsubmitted",
+  "submission_sha256": "dec557bc3cb4f366052e3e7aa4622f0900982d8d61c6bb329a7d60d9bbd01224",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "original_submission_sha256": "228458919951da0d1cd556d76372f9aafc13966846d1af84b8fc664225313b82",
+  "base_commit": "9c2f01c65391cbb397e0a2bad13ce111e14ec82f",
+  "ranked_py_sha256": "266705629950a15a4808650ae8d8d0856750ce5d602307ba959e8abbd8519296",
+  "notes": "Inference-only capped suffix histogram from ranked.py, including pack_tiles (cap 0.8; normalizer chunk 128). Only model.py and budget.json differ from repaired sysmacro. No official call or score."
+}

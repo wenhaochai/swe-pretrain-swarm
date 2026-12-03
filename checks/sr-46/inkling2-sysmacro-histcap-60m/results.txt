@@ -1,0 +1,2 @@
+PASS: 20 real-wrapper comparisons, 267 capped positions, off-support logits bit-identical, max dense probability error 1.43e-07.
+PASS local CPU scorer: {'sessions': 2, 'bytes_tool_args': 72, 'tta_mode': 'within_window'} causal/stateless max diffs 0.0 0.0
