@@ -1,0 +1,92 @@
+{
+  "meta": {
+    "ordered_session_hash": "ddf390e95e1d51f65cabcc0d92628cc5a873bb39b0a0effd31a44aa220cb6929"
+  },
+  "train_windows": 576,
+  "means": {
+    "equal_session_nats": -0.0074741433187034785,
+    "pooled_nats": -0.010215177496435857
+  },
+  "gate": false,
+  "rows": {
+    "101": {
+      "unit": {
+        "gain_drift": 0.05724442005157471,
+        "equal_session_nats": 5.686907693911388,
+        "pooled_nats": 5.82320905724588,
+        "targets": 7582,
+        "sessions": 24,
+        "affected_train_exposures": 13310,
+        "initial": "d74387a837b76c77814db7edcaf5d8e27f82e3710eb4ca435e1aaf0c3bd5a977",
+        "stream": "fbf2ef8d0e7fbf1feb442d9169b1272b0c1d7e1179f4a900de40361e6486deb3"
+      },
+      "ratio": {
+        "gain_drift": 0.06669026613235474,
+        "equal_session_nats": 5.661162275454081,
+        "pooled_nats": 5.795478579413565,
+        "targets": 7582,
+        "sessions": 24,
+        "affected_train_exposures": 13310,
+        "initial": "d74387a837b76c77814db7edcaf5d8e27f82e3710eb4ca435e1aaf0c3bd5a977",
+        "stream": "fbf2ef8d0e7fbf1feb442d9169b1272b0c1d7e1179f4a900de40361e6486deb3"
+      },
+      "delta": {
+        "equal_session_nats": -0.025745418457306712,
+        "pooled_nats": -0.02773047783231508
+      }
+    },
+    "202": {
+      "ratio": {
+        "gain_drift": 0.05682927370071411,
+        "equal_session_nats": 5.738165390825034,
+        "pooled_nats": 5.864177923981691,
+        "targets": 7582,
+        "sessions": 24,
+        "affected_train_exposures": 13857,
+        "initial": "3f4c92387b6e3ea8ddc74d6b605799a60771bdc77913d5334c4b5d44e4014f64",
+        "stream": "72ba6132a1ce95eb64da81ca4fd011aec9a6fc2f7ad203ac53180f6a54236a80"
+      },
+      "unit": {
+        "gain_drift": 0.05154687166213989,
+        "equal_session_nats": 5.744472924508671,
+        "pooled_nats": 5.868756436669388,
+        "targets": 7582,
+        "sessions": 24,
+        "affected_train_exposures": 13857,
+        "initial": "3f4c92387b6e3ea8ddc74d6b605799a60771bdc77913d5334c4b5d44e4014f64",
+        "stream": "72ba6132a1ce95eb64da81ca4fd011aec9a6fc2f7ad203ac53180f6a54236a80"
+      },
+      "delta": {
+        "equal_session_nats": -0.006307533683637345,
+        "pooled_nats": -0.004578512687697156
+      }
+    },
+    "303": {
+      "unit": {
+        "gain_drift": 0.06477117538452148,
+        "equal_session_nats": 5.71777508771699,
+        "pooled_nats": 5.8549760400844075,
+        "targets": 7582,
+        "sessions": 24,
+        "affected_train_exposures": 12587,
+        "initial": "42f0f99aee9ee59855c668aef6618d1e02639b99315aabeb1b6518f18fe3f3b4",
+        "stream": "3ce7f97719c3128745149e09ac7d71e0dfd1bc436bc94f580e34a14cfe1c17c5"
+      },
+      "ratio": {
+        "gain_drift": 0.06679654121398926,
+        "equal_session_nats": 5.727405609901823,
+        "pooled_nats": 5.856639498115112,
+        "targets": 7582,
+        "sessions": 24,
+        "affected_train_exposures": 12587,
+        "initial": "42f0f99aee9ee59855c668aef6618d1e02639b99315aabeb1b6518f18fe3f3b4",
+        "stream": "3ce7f97719c3128745149e09ac7d71e0dfd1bc436bc94f580e34a14cfe1c17c5"
+      },
+      "delta": {
+        "equal_session_nats": 0.009630522184833623,
+        "pooled_nats": 0.0016634580307046676
+      }
+    }
+  },
+  "scope": "New session rows, not necessarily disjoint repositories. T128 reduced-width TRAIN NLL; no official BPB."
+}
