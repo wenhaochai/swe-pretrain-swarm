@@ -4342,7 +4342,7 @@ def _run_main():
                     or (args.pema_enable and opt.pema_count >= 1)
                 ):
                     live_bak = None
-                    alphas_try = (1.0,) if smoke_small else (0.75, 1.0)
+                    alphas_try = (1.0,) if smoke_small else (0.5, 0.75, 1.0)
                     cand_specs = []
                     if args.swa_enable and opt.swa_count >= 1:
                         for a_try in alphas_try:
