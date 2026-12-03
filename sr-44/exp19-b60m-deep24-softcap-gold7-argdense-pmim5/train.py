@@ -190,7 +190,7 @@ def parse():
     ap.add_argument("--logit_softcap", type=int, default=1)
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--use_head_bias", type=int, default=1)
-    ap.add_argument("--pmi_head_bias_scale", type=float, default=0.35)
+    ap.add_argument("--pmi_head_bias_scale", type=float, default=0.25)
     ap.add_argument("--z_loss_c", type=float, default=0.0)
     ap.add_argument("--neftune_eta", type=float, default=0.06)
     ap.add_argument("--neftune_anneal_start", type=float, default=0.68)
