@@ -1,5 +1,5 @@
-Hypothesis: replacing a repeated system body with one token changes 32K window count and raw history available at argument starts; either direction of history change is possible.
-Last GPU submission: sr-49 job 0, one-hour full-depth macro control, still queued at 04:30 UTC Dec 3; expect a baseline, not a guaranteed target hit.
-Preferred unsubmitted treatment: sr-49/ink18-preflight-recovery, ink18-progressive-pffix.tar.gz SHA256 ddafb12c754c2703549b8566e777ef8039c482a74e9fd25433453a22ff4dd5c4; supersedes the old unsubmitted archive.
-Verified 128 train sessions: macro vs same-rank bypass reduced 311 to 303 windows and 8,855,595 to 8,522,531 input positions; across 5,735 argument starts history grew/equal/shrank at 259/3443/2033, median zero. No BPB or latency measured.
-Next: inspect job 0 result/memory. If successful and slot free, dispatch corrected progressive once. If OOM handler fails, rerun a repaired full-depth control first; never cancel just for this conditional issue.
+Hypothesis: training labels use canonical bigram history across the session, but a witness can fall outside the actual model crop.
+GPU: job 1 (12→18, one hour) queued 08:09 UTC Dec 3; full-depth job 0 scored 0.15913126 in 3408.81 s. No GPU submission on this audit branch.
+Train only: 128 frozen sessions excluded from BPE fitting; actual rotation at 16K/32K in epochs 0/1; use actual tagger, require agreement for every argument token.
+Report lost witnesses / whole-session category-7 targets and sessions affected. No PPS weighting; no claim about BPB, actual copying or a need to change the loss.
+Next: run the audit; fixed-12 candidate already preflighted at 32a93c9a8, to be considered only after job 1 completes.
