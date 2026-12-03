@@ -1,0 +1,11 @@
+{
+  "agent": "sr-53",
+  "status": "prepared",
+  "job": null,
+  "parent": "nanotb/364",
+  "parent_sha256": "6389e8b49c48ff0c8e3242fe3e91c804e22b39c355d1c710abe823050e285c16",
+  "submission_sha256": "9a6a98ce39a19c15c41a995ca9c0ae1c715b5163c644e133c250fc8f000f6a32",
+  "budget_seconds": 3600,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
