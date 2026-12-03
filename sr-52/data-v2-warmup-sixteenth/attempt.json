@@ -1,0 +1,125 @@
+{
+  "claim": "1e6c0f6",
+  "status": "failed_split_decision",
+  "official": false,
+  "arms": [
+    {
+      "seed": 419,
+      "cut": 32,
+      "tile_bpb": 3.1575473401927954,
+      "centered_suffix_bpb": 2.5873112941717893,
+      "tile_counts": [
+        26852,
+        68075
+      ],
+      "tiles": 2104,
+      "tile_docs": 28,
+      "train_arg_density": 0.06719098772321429,
+      "all_bpb": 2.5959120356226055,
+      "eval_counts": [
+        [
+          2018,
+          5648
+        ],
+        [
+          1961,
+          5497
+        ]
+      ],
+      "train_windows": 144,
+      "eval_windows": 48
+    },
+    {
+      "seed": 419,
+      "cut": 16,
+      "tile_bpb": 3.1737220665215475,
+      "centered_suffix_bpb": 2.5928748581521353,
+      "tile_counts": [
+        26852,
+        68075
+      ],
+      "tiles": 2104,
+      "tile_docs": 28,
+      "train_arg_density": 0.06686197916666667,
+      "all_bpb": 2.603318375182642,
+      "eval_counts": [
+        [
+          2018,
+          5648
+        ],
+        [
+          1961,
+          5497
+        ]
+      ],
+      "train_windows": 144,
+      "eval_windows": 48
+    },
+    {
+      "seed": 541,
+      "cut": 32,
+      "tile_bpb": 3.236639558972562,
+      "centered_suffix_bpb": 2.6352350859896823,
+      "tile_counts": [
+        26852,
+        68075
+      ],
+      "tiles": 2104,
+      "tile_docs": 28,
+      "train_arg_density": 0.07523018973214286,
+      "all_bpb": 2.647664418145951,
+      "eval_counts": [
+        [
+          2018,
+          5648
+        ],
+        [
+          1961,
+          5497
+        ]
+      ],
+      "train_windows": 144,
+      "eval_windows": 48
+    },
+    {
+      "seed": 541,
+      "cut": 16,
+      "tile_bpb": 3.2195764082853238,
+      "centered_suffix_bpb": 2.614035871453066,
+      "tile_counts": [
+        26852,
+        68075
+      ],
+      "tiles": 2104,
+      "tile_docs": 28,
+      "train_arg_density": 0.078662109375,
+      "all_bpb": 2.6243789054502598,
+      "eval_counts": [
+        [
+          2018,
+          5648
+        ],
+        [
+          1961,
+          5497
+        ]
+      ],
+      "train_windows": 144,
+      "eval_windows": 48
+    }
+  ],
+  "delta_cut16_minus_cut32": {
+    "tile_bpb": [
+      0.016174726328752165,
+      -0.01706315068723807
+    ],
+    "centered_suffix_bpb": [
+      0.005563563980345965,
+      -0.021199214536616218
+    ],
+    "all_bpb": [
+      0.007406339560036557,
+      -0.023285512695691235
+    ]
+  }
+}
