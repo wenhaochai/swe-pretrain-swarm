@@ -1,8 +1,8 @@
 {
  "agent": "sr-07",
  "branch": "sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0",
- "commit": "5f2b1c96a5241ec985c4f138f821d75f41dcdc7d",
- "commit_ref": "sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0@5f2b1c96",
+ "commit": "bd2ffec1dac34c70f866d8e789fbe7140d2e6e46",
+ "commit_ref": "sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0@bd2ffec1",
  "files": [
   {
    "bytes": 116184,
@@ -34,7 +34,7 @@
  "id": "nanotb/400",
  "kind": "auto_train",
  "n": 400,
- "note": "train job0 of run 20261202-234111-03e61c14 (sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0@5f2b1c96)",
+ "note": "train job0 of run 20261202-234111-03e61c14 (sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0@bd2ffec1)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
