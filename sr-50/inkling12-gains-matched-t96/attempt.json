@@ -1,10 +1,11 @@
 {
   "submission_sha256": null,
   "dev_bpb": null,
-  "status": "preregistered_cpu_only",
+  "status": "completed_cpu_only",
   "claim": "0f03989",
   "base": "sr-50/inkling12-gains-ctx384@6391a4a8d",
   "design": "T96 = BOS + original 289..383; 640 train, 60 A, 60 B. Train and score cropped. Seeds 56/57 A and 58/59 B, parent then gain sequentially, one fresh CPU process per endpoint. Matched 100 B2 updates, same SWA readout, per-window target IDs and raw UTF-8 denominators as T384. Four strict negative gain-minus-parent short deltas required. Report each paired delta and mean irrespective of outcome.",
   "exploratory": "T384 seeds 56/57 already known (-0.025109/-0.008358); report four per-seed (T384 gain minus parent) minus (T96 gain minus parent) deltas and mean. Not a prospective length prediction or equal-compute estimate; total context tokens and 0.28-weight context-loss exposure differ.",
-  "attribution": "sr-69/exp08-inkling-noloop-60m@d098e66c; sr-50/inkling12-subscale-only@c217c8289; CPU harness fae827c3c; T384 c3e135c; historical short 00cb6c0. LayerScale motivation: Touvron et al., Going deeper with Image Transformers (2021)."
+  "attribution": "sr-69/exp08-inkling-noloop-60m@d098e66c; sr-50/inkling12-subscale-only@c217c8289; CPU harness fae827c3c; T384 c3e135c; historical short 00cb6c0. LayerScale motivation: Touvron et al., Going deeper with Image Transformers (2021).",
+  "result": "T96: 4/4 strict wins, mean gain minus parent -0.014453 argument BPB; four-win criterion met."
 }
