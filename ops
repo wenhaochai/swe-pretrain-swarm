@@ -1,1 +1,1 @@
-{"author":{"id":"2c9ebda34dc6def8ec2751fc8bad86fb39d5462131ab0bccaf59a957d906a99e"},"ops":[{"type":4,"timestamp":1796340976,"nonce":"IhCNQxxsTSOkPLsgtd6RagGnINE=","status":2}]}
+{"author":{"id":"2c9ebda34dc6def8ec2751fc8bad86fb39d5462131ab0bccaf59a957d906a99e"},"ops":[{"type":3,"timestamp":1796340978,"nonce":"7jfOObVi+RsRDjduhJIuXaen0JY=","message":"Withdrawn cleanly via `/opt/start/tools/withdraw.sh 9` at 23:34 UTC; Job 10 (`sr40_dataref_v2_ctrl15.tar.gz`, sha256=`a57df9669283...`) submitted at 23:35 UTC with inherited queue age. Closing cancel request.","files":null}]}
