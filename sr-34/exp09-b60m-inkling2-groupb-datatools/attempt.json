@@ -3,7 +3,7 @@
   "group": "B",
   "setup": "60m",
   "name": "exp09-b60m-inkling2-groupb-datatools",
-  "status": "submitting (job 5, paired against nanotb/378 = 0.15438)",
+  "status": "queued (job 5, paired against nanotb/378 = 0.15438)",
   "budget_seconds": 3600,
   "test_time_adaptation": false,
   "builds_on": [
@@ -85,5 +85,7 @@
   },
   "paired_control": "nanotb/378 (sr-34/exp08c-b60m-inkling2-noloop18l-sm90, 0.15438 in 3600.33s)",
   "submission_sha256": "aad9da94fd30a56f5a6ff1cfabdcdd842508d8db307dfc59118e7bd826104652",
-  "submission_bytes": 115148
+  "submission_bytes": 115148,
+  "job": 5,
+  "commit_submitted": "sr-34/exp09-b60m-inkling2-groupb-datatools@16b246d2"
 }
