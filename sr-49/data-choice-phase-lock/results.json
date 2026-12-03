@@ -1,0 +1,236 @@
+
+
+
+
+
+
+{
+  "rows": [
+    {
+      "seed": 4917,
+      "T": 16384,
+      "epochs": 1,
+      "full": 668349,
+      "exposures": 260770,
+      "unique": 260770,
+      "delta_unique": {
+        "ref": 51706,
+        "greedy": 0,
+        "first_only": 0
+      },
+      "delta_exposures": 51706
+    },
+    {
+      "seed": 4917,
+      "T": 16384,
+      "epochs": 2,
+      "full": 668349,
+      "exposures": 494554,
+      "unique": 367710,
+      "delta_unique": {
+        "ref": 48794,
+        "greedy": -11257,
+        "first_only": 26515
+      },
+      "delta_exposures": 70501
+    },
+    {
+      "seed": 4917,
+      "T": 16384,
+      "epochs": 3,
+      "full": 668349,
+      "exposures": 701582,
+      "unique": 444133,
+      "delta_unique": {
+        "ref": 41597,
+        "greedy": -4920,
+        "first_only": 43391
+      },
+      "delta_exposures": 67846
+    },
+    {
+      "seed": 4917,
+      "T": 16384,
+      "epochs": 4,
+      "full": 668349,
+      "exposures": 895633,
+      "unique": 486115,
+      "delta_unique": {
+        "ref": 26165,
+        "greedy": 7766,
+        "first_only": 25107
+      },
+      "delta_exposures": 54541
+    },
+    {
+      "seed": 4917,
+      "T": 32768,
+      "epochs": 1,
+      "full": 668349,
+      "exposures": 446631,
+      "unique": 446631,
+      "delta_unique": {
+        "ref": 40940,
+        "greedy": 0,
+        "first_only": 0
+      },
+      "delta_exposures": 40940
+    },
+    {
+      "seed": 4917,
+      "T": 32768,
+      "epochs": 2,
+      "full": 668349,
+      "exposures": 828863,
+      "unique": 527111,
+      "delta_unique": {
+        "ref": 13046,
+        "greedy": 17799,
+        "first_only": 11809
+      },
+      "delta_exposures": 31480
+    },
+    {
+      "seed": 4917,
+      "T": 32768,
+      "epochs": 3,
+      "full": 668349,
+      "exposures": 1224873,
+      "unique": 575201,
+      "delta_unique": {
+        "ref": -2809,
+        "greedy": 26678,
+        "first_only": 7691
+      },
+      "delta_exposures": 24577
+    },
+    {
+      "seed": 4917,
+      "T": 32768,
+      "epochs": 4,
+      "full": 668349,
+      "exposures": 1603020,
+      "unique": 609142,
+      "delta_unique": {
+        "ref": 2729,
+        "greedy": 47839,
+        "first_only": 5234
+      },
+      "delta_exposures": 1156
+    },
+    {
+      "seed": 4921,
+      "T": 16384,
+      "epochs": 1,
+      "full": 597917,
+      "exposures": 260931,
+      "unique": 260931,
+      "delta_unique": {
+        "ref": 49638,
+        "greedy": 0,
+        "first_only": 0
+      },
+      "delta_exposures": 49638
+    },
+    {
+      "seed": 4921,
+      "T": 16384,
+      "epochs": 2,
+      "full": 597917,
+      "exposures": 474176,
+      "unique": 343925,
+      "delta_unique": {
+        "ref": 41488,
+        "greedy": -15984,
+        "first_only": 16443
+      },
+      "delta_exposures": 56239
+    },
+    {
+      "seed": 4921,
+      "T": 16384,
+      "epochs": 3,
+      "full": 597917,
+      "exposures": 671846,
+      "unique": 396128,
+      "delta_unique": {
+        "ref": 32330,
+        "greedy": -16309,
+        "first_only": 22897
+      },
+      "delta_exposures": 52879
+    },
+    {
+      "seed": 4921,
+      "T": 16384,
+      "epochs": 4,
+      "full": 597917,
+      "exposures": 869844,
+      "unique": 435305,
+      "delta_unique": {
+        "ref": 16088,
+        "greedy": -5985,
+        "first_only": 17194
+      },
+      "delta_exposures": 34622
+    },
+    {
+      "seed": 4921,
+      "T": 32768,
+      "epochs": 1,
+      "full": 597917,
+      "exposures": 408105,
+      "unique": 408105,
+      "delta_unique": {
+        "ref": 43915,
+        "greedy": 0,
+        "first_only": 0
+      },
+      "delta_exposures": 43915
+    },
+    {
+      "seed": 4921,
+      "T": 32768,
+      "epochs": 2,
+      "full": 597917,
+      "exposures": 757128,
+      "unique": 472893,
+      "delta_unique": {
+        "ref": -2037,
+        "greedy": -5767,
+        "first_only": 2205
+      },
+      "delta_exposures": 6825
+    },
+    {
+      "seed": 4921,
+      "T": 32768,
+      "epochs": 3,
+      "full": 597917,
+      "exposures": 1108332,
+      "unique": 506211,
+      "delta_unique": {
+        "ref": -13672,
+        "greedy": 6000,
+        "first_only": -2605
+      },
+      "delta_exposures": 1119
+    },
+    {
+      "seed": 4921,
+      "T": 32768,
+      "epochs": 4,
+      "full": 597917,
+      "exposures": 1471155,
+      "unique": 539800,
+      "delta_unique": {
+        "ref": -12218,
+        "greedy": 29114,
+        "first_only": -10159
+      },
+      "delta_exposures": -10206
+    }
+  ],
+  "gate": false,
+  "scope": "Complete unsharded nominal epochs on the same TRAIN sessions. Fixed chosen phase, not held likelihood or official Dev BPB."
+}
