@@ -1,11 +1,12 @@
 {
   "agent": "sr-53",
   "parent": "nanotb/381",
-  "status": "prepared",
-  "job": null,
+  "status": "queued",
+  "job": 3,
   "submission_sha256": "7fe6ac6640883a43928695d8ba2e57712386e943a47445502e18a79f805e56c5",
   "budget_seconds": 900,
   "target_train_wall": 840,
   "dev_bpb_tool_args": null,
-  "total_seconds": null
+  "total_seconds": null,
+  "payload_commit": "473b055e0"
 }
