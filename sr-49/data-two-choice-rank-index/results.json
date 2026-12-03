@@ -1,0 +1,51 @@
+
+
+
+
+
+
+{
+  "rows": [
+    {
+      "seed": 4917,
+      "T": 16384,
+      "tokens": 5750974,
+      "index_bytes": 898608,
+      "build_ms": 10.098811995703727,
+      "differing_pairs": 105,
+      "pair_query_ms": 0.4642169951694086,
+      "exact": true
+    },
+    {
+      "seed": 4917,
+      "T": 32768,
+      "tokens": 5750974,
+      "index_bytes": 898608,
+      "build_ms": 10.098811995703727,
+      "differing_pairs": 74,
+      "pair_query_ms": 0.3106779986410402,
+      "exact": true
+    },
+    {
+      "seed": 4921,
+      "T": 16384,
+      "tokens": 5014876,
+      "index_bytes": 783608,
+      "build_ms": 11.81972100312123,
+      "differing_pairs": 100,
+      "pair_query_ms": 0.44866700045531616,
+      "exact": true
+    },
+    {
+      "seed": 4921,
+      "T": 32768,
+      "tokens": 5014876,
+      "index_bytes": 783608,
+      "build_ms": 11.81972100312123,
+      "differing_pairs": 58,
+      "pair_query_ms": 0.2581009975983761,
+      "exact": true
+    }
+  ],
+  "scope": "Array bytes excluding workspace/Python objects; query-only median of seven warm CPU repeats, excluding bin construction. Not a full-run timing or Dev BPB."
+}
