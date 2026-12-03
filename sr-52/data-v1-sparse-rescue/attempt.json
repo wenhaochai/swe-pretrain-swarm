@@ -1,1 +1,153 @@
-{"claim":"8fc407b","submission_sha256":null,"dev_bpb":null,"notes":"TRAIN-only window exposure study; not a GPU submission. Preregistered gate in HANDOFF and forum."}
+{
+  "claim": "8fc407b",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "TRAIN-only window exposure study; not a GPU submission. Preregistered gate in HANDOFF and forum.",
+  "rows": [
+    {
+      "panel": 0,
+      "T": 16384,
+      "arm": "stock",
+      "docs": 96,
+      "long": 85,
+      "changed": 0,
+      "valid": 1292368,
+      "args": 150128,
+      "arg_bytes": 461487,
+      "arg_docs": 95
+    },
+    {
+      "panel": 0,
+      "T": 16384,
+      "arm": "blind",
+      "docs": 96,
+      "long": 85,
+      "changed": 3,
+      "valid": 1292367,
+      "args": 155098,
+      "arg_bytes": 475241,
+      "arg_docs": 96
+    },
+    {
+      "panel": 0,
+      "T": 16384,
+      "arm": "rescue",
+      "docs": 96,
+      "long": 85,
+      "changed": 3,
+      "valid": 1292367,
+      "args": 155098,
+      "arg_bytes": 475241,
+      "arg_docs": 96
+    },
+    {
+      "panel": 0,
+      "T": 32768,
+      "arm": "stock",
+      "docs": 96,
+      "long": 58,
+      "changed": 0,
+      "valid": 2398229,
+      "args": 279716,
+      "arg_bytes": 864636,
+      "arg_docs": 96
+    },
+    {
+      "panel": 0,
+      "T": 32768,
+      "arm": "blind",
+      "docs": 96,
+      "long": 58,
+      "changed": 0,
+      "valid": 2398229,
+      "args": 279716,
+      "arg_bytes": 864636,
+      "arg_docs": 96
+    },
+    {
+      "panel": 0,
+      "T": 32768,
+      "arm": "rescue",
+      "docs": 96,
+      "long": 58,
+      "changed": 0,
+      "valid": 2398229,
+      "args": 279716,
+      "arg_bytes": 864636,
+      "arg_docs": 96
+    },
+    {
+      "panel": 1,
+      "T": 16384,
+      "arm": "stock",
+      "docs": 96,
+      "long": 82,
+      "changed": 0,
+      "valid": 1302784,
+      "args": 155602,
+      "arg_bytes": 483538,
+      "arg_docs": 95
+    },
+    {
+      "panel": 1,
+      "T": 16384,
+      "arm": "blind",
+      "docs": 96,
+      "long": 82,
+      "changed": 2,
+      "valid": 1302784,
+      "args": 158971,
+      "arg_bytes": 494264,
+      "arg_docs": 96
+    },
+    {
+      "panel": 1,
+      "T": 16384,
+      "arm": "rescue",
+      "docs": 96,
+      "long": 82,
+      "changed": 2,
+      "valid": 1302784,
+      "args": 158971,
+      "arg_bytes": 494264,
+      "arg_docs": 96
+    },
+    {
+      "panel": 1,
+      "T": 32768,
+      "arm": "stock",
+      "docs": 96,
+      "long": 54,
+      "changed": 0,
+      "valid": 2345679,
+      "args": 300966,
+      "arg_bytes": 930420,
+      "arg_docs": 96
+    },
+    {
+      "panel": 1,
+      "T": 32768,
+      "arm": "blind",
+      "docs": 96,
+      "long": 54,
+      "changed": 0,
+      "valid": 2345679,
+      "args": 300966,
+      "arg_bytes": 930420,
+      "arg_docs": 96
+    },
+    {
+      "panel": 1,
+      "T": 32768,
+      "arm": "rescue",
+      "docs": 96,
+      "long": 54,
+      "changed": 0,
+      "valid": 2345679,
+      "args": 300966,
+      "arg_bytes": 930420,
+      "arg_docs": 96
+    }
+  ],
+  "decision": "park; failed 32K exposure gate"
+}
