@@ -1,5 +1,5 @@
-Claim #80e3613 complete: four original exact/carry endpoints, 12 archived controls; preregistration 035f7453ee.
-Builds-on: sr-50/ink16-noreset-transfer@dc7aac2a8a; sr-50/ink16-fourier-matched@41ed02fa6f.
-Carry minus reset (lower is better): exact -0.084839 BPB (4/4 negative); Fourier -0.070739 (4/4 negative).
-Interaction = Fourier carry effect minus exact carry effect: +0.014100 BPB (0 negative, 4 positive); consistently larger carry benefit with exact taps.
-See sr-50/ink16-carry-by-fourier/results.json and attempt.json: four equal-weight fixed train-only D32/T192 seed/panels, 32 updates; no official score, GPU, submission or queue change.
+Claim #e30655c: fresh-repository 96-update carry/reset replication (preregistered; no results yet).
+Builds on /415-derived Fourier proxy, e893b947a3 factorial and 4ed22ecf1 selector.
+Seeds 51971/51973 crossed with two disjoint 24-window panels; exclude every repository encountered in replay.
+Primary gate: all four carry-minus-reset endpoint deltas strictly negative; step 32 descriptive only.
+See sr-50/ink16-carry-fresh/prereg.json; train-only locked CPU, no production, queue, judge or dev.
