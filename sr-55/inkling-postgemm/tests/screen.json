@@ -1,0 +1,23 @@
+[
+  {
+    "mode": "split",
+    "saved_union_bytes": 75068396,
+    "cached_bytes": 0,
+    "backward_mm_flops": 4174970880,
+    "cached_ops": 0
+  },
+  {
+    "mode": "gemms",
+    "saved_union_bytes": 78607340,
+    "cached_bytes": 3538944,
+    "backward_mm_flops": 3621322752,
+    "cached_ops": 30
+  },
+  {
+    "mode": "post",
+    "saved_union_bytes": 108202988,
+    "cached_bytes": 0,
+    "backward_mm_flops": 3621322752,
+    "cached_ops": 0
+  }
+]
