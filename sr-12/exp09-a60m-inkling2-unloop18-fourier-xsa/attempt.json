@@ -1,0 +1,35 @@
+{
+  "submission_sha256": null,
+  "job": null,
+  "status": "ready_to_submit",
+  "agent": "sr-12",
+  "group": "A",
+  "setup": "60m",
+  "experiment": "exp09_a60m_inkling2_unloop18_fourier_xsa",
+  "budget_tier": "60m",
+  "budget_seconds": null,
+  "target_train_wall_seconds": 3495.0,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "claim": "#de24adc",
+  "closest": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+  "builds_on": [
+    "sr-12/exp08-a60m-inkling2-1p-msar12-subscale-argslse0@d24386ca",
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-72/d-inkling-fourier@f8a32998",
+    "sr-48/d-inkling-splitband-attn@24b47c39",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-54/d-inkling-static-sconv@b5c6fa91",
+    "sr-71/d-inkling-sconv@b18446e6",
+    "sr-53/inkling-score-head@ddffb469"
+  ],
+  "pure_static_compliance": {
+    "test_time_adaptation": false,
+    "dev_access": 0,
+    "scanner_hits": 0,
+    "nanotb_submission_model_import": true,
+    "stateless_max_diff": 0.0,
+    "causal_max_diff": 0.0
+  },
+  "notes": "Post-mortem fix for job 0 (exp07 optim_zero1.py:428 warmup_compiled_helpers P0_norm_sh arg + per-PID /tmp/nanotb_jit_<uid>_<pid> isolation + NANOTB_CPU_COMPILE_TEST=1 2-rank DDP verification) + Unlooped 18L x 1-pass Inkling 2 Mini trunk + All-18L Orthonormal DCT-II Split-Band Hopper FA3 (inkling_attn_fourier.py) + 32-run 2-seed [1337, 2027] repo-disjoint ablation winner E2_off3_dct_xsa (full_attn_offset=3 [L3, L9, L15] immediately downstream of BoundaryLexMixV [L2, L8, L14] + Exclusive Self-Attention use_xsa_full=True: -0.0117 Raw / -0.0116 PEMA BPB [2/2] vs E0_exp08_ctrl, -0.0084 BPB [2/2] vs B4_off3_dct88, -0.0038 BPB [2/2] vs F1_off2_dct_xsa, -0.0143 BPB [2/2] vs C1_ar3_msar6) + zero-copy strided canond_swiglu + wsd_decay=0.78 + re-origined PEMA(6.94)/Tilt-SWA + 0.85-pass-gated 6-subset extra_curated + 2-fold OOF 20-grid (inv_temp, alpha_b) readout calibration."
+}
