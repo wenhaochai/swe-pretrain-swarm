@@ -16,7 +16,8 @@ from live_trunk import M, scoped, torch
 from torch.profiler import profile, ProfilerActivity, record_function
 
 
-def measure(budgets,pre_only):
+def measure(budgets,policy):
+    assert policy in ('pre','pre+post','boundary')
     torch.manual_seed(5657); n,d=128,64
     cfg=dict(M.CONFIG,loop_num_passes=1,hidden=d,inter=3*d,heads=4,kv_heads=2,head_dim=16,d_rel=8,
              rel_extent=32,sliding_window_size=32,vocab=256,checkpoint_loop=True,split_checkpoint_loop=True)
@@ -35,7 +36,7 @@ def measure(budgets,pre_only):
             name='_block_'+phase; stack.enter_context(patch.object(M,name,label(getattr(M,name),phase)))
         def choose(fn,*args,use_reentrant):
             assert fn in (M._block_pre,M._block_post) and not use_reentrant
-            if pre_only and fn is M._block_post: return fn(*args)
+            if fn is M._block_post and (policy=='pre' or (policy=='boundary' and not args[0].is_block_boundary)): return fn(*args)
             return old_ckpt(fn,*args,use_reentrant=False)
         stack.enter_context(patch.object(M,'grad_ckpt',choose))
         for i,(name,fn) in enumerate((('_MLP_POST',M._mlp_and_sconv),('_ATTN_POST',M._attn_out_and_sconv))):
@@ -53,24 +54,27 @@ def measure(budgets,pre_only):
     for name,p in net.named_parameters():
         if p.grad is not None:
             assert torch.isfinite(p.grad).all(); digest.update(name.encode()); digest.update(p.grad.contiguous().view(torch.uint8).numpy().tobytes()); active+=1
-    assert active==263 and entries=={'phase:forward:pre':12,'phase:forward:attn':12,'phase:forward:post':12,'phase:replay:pre':6,**({} if pre_only else {'phase:replay:post':6})},entries
+    assert active==263 and entries=={'phase:forward:pre':12,'phase:forward:attn':12,'phase:forward:post':12,'phase:replay:pre':6,**({} if policy=='pre' else {'phase:replay:post':2 if policy=='boundary' else 6})},entries
     # mm/bmm/addmm are leaf matrix ops here; skip outer linear/matmul wrappers.
-    counts=Counter(); shapes=Counter()
+    counts=Counter(); shapes=Counter(); post_macs=0
     for ev in prof.events():
         if ev.name not in ('aten::mm','aten::bmm','aten::addmm'): continue
         parent=ev.cpu_parent
         while parent and not parent.name.startswith('phase:'): parent=parent.cpu_parent
         phase=parent.name if parent else 'outside'; counts[phase]+=1
+        if phase=='phase:replay:post':
+            assert ev.name=='aten::mm'
+            (m,k),(kk,v)=ev.input_shapes; assert k==kk; post_macs+=m*k*v
         if phase.startswith('phase:replay:'):
             shapes[phase+' '+ev.name+' '+str(ev.input_shapes)]+=1
-    assert counts['phase:replay:pre']>0 and (counts['phase:replay:post']==0)==pre_only
-    return dict(budgets=budgets,policy='pre' if pre_only else 'pre+post',entries=entries,matrix_calls=counts,
+    assert counts['phase:replay:pre']>0 and (counts['phase:replay:post']==0)==(policy=='pre')
+    return dict(budgets=budgets,policy=policy,post_replay_macs=post_macs,entries=entries,matrix_calls=counts,
                 replay_shapes=shapes,total=sum(counts.values()),output_gradient_digest=digest.hexdigest())
 
 
 if __name__=='__main__':
     torch.set_num_threads(1); rows=[]
     for b in ((1.,1.),(.75,.875)):
-        for pre_only in (False,True):
-            torch._dynamo.reset(); row=measure(b,pre_only); rows.append(row); print(json.dumps(row),flush=True)
+        for policy in (('pre+post','boundary') if sys.argv[1:]==['boundary'] else ('pre+post','pre')):
+            torch._dynamo.reset(); row=measure(b,policy); rows.append(row); print(json.dumps(row),flush=True)
     assert len({r['output_gradient_digest'] for r in rows})==1
