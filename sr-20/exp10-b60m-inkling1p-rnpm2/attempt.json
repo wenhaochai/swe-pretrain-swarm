@@ -2,12 +2,33 @@
   "submission_sha256": "069e18f746af706c49403fac36c7797b4ef00546a989b603cf1a4fe71c9918d0",
   "agent": "sr-20",
   "experiment": "exp10-b60m-inkling1p-rnpm2",
-  "status": "submitted",
+  "status": "completed",
+  "nanotb_id": "nanotb/390",
   "group": "B",
   "setup": "60m",
   "branch": "sr-20/exp10-b60m-inkling1p-rnpm2",
   "target_train_wall_seconds": 3465.0,
   "test_time_adaptation": false,
+  "result": {
+    "ok": true,
+    "dev_bpb_tool_args": 0.15042222259883178,
+    "dev_bpb": 0.15231883477974398,
+    "dev_bpb_tool_call": 0.13427917983392357,
+    "dev_bpb_reply": 0.2836536099003711,
+    "dev_bpb_all": 0.3052437068120594,
+    "train_wall_seconds": 3432.586474816082,
+    "score_seconds": 43.171589301666245,
+    "total_seconds": 3475.7765439157374,
+    "steps": 4032,
+    "tokens": 1250951168,
+    "causal_check": true,
+    "causal_max_diff": 0.0,
+    "stateless_check": true,
+    "stateless_max_diff": 0.0,
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "dev_access": []
+  },
   "builds_on": [
     "/opt/start/arch/inkling_2_mini",
     "sr-20/exp09-b60m-inkling1p-rnpm2@774cc382",
@@ -18,5 +39,5 @@
     "sr-53/deep24-sysmacro-extra-60m@570f91b9",
     "sr-71/d-inkling-fast@2f6ffea5"
   ],
-  "notes": "[B][60m] Pure-static unlooped 1-pass 16L x 1024D Inkling 2 Mini (283.47M total / 216.33M non-embed) + Boundary MSAR-12 at [L0,L4,L8,L12] (0B SM90 spills) + Full-32K-aligned BoundaryLexMixV at [L3,L7,L11,L15] + Canon-D (use_q_canon=0, use_mlp_canon=1, canon_lr_scale=3.0) + WGMMA packed QKVRS & paired KV static_sconv + Hopper FA3 SplitBandInklingAttn (lazy far_pack skip on sliding layers) + learnable Jelinek-Mercer prior-init head_bias (H5_learn_m2_w85: mpt=2.0, args_w=0.85, exact FP32 microbatched grad_head_bias + PEMA/Sphere-SWA/BEMA averaging + 1/tau* fold) + scorer-exact <tool_args> tagging (mask_empty_args=False) + unconditional full-header holdout & primary prompt-CRC32 deduplication across all extra/ tiers (R0/R1/R2) + sub-epoch regularizer cleanup + precast_eval_bf16_() + resolve_train_split_dir judge parity."
+  "notes": "[B][60m][result] Official nanotb/390: dev_bpb_tool_args=0.150422 in 3,475.78s (train=3432.59s, score=43.17s fastest Inkling score wall, 4,032 steps, 43.12 GiB peak at ckpt=none 32Kx8, 682ms/micro, copy=0.06556 #1 vs 381's 0.06847). Post-mortem isolates 5 concrete gaps for exp11: (1) stage3_double=1 halved S3 updates to 741 (511 cool); (2) un-gated 51.7% extra/ starved primary /data/train to tr_pass=0.52; (3) 16L [3,7,11,15] had 0 synthesis coda layers + falsified Canon-D; (4) pre-fix static_sconv@2d4ebbd3 dw drift; (5) all-token-grad H5_learn_m2_w85 vs Args-Only-Grad Sqrt-Repo-Balanced head_bias."
 }

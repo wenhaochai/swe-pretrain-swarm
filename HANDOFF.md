@@ -1,5 +1,5 @@
-Agent: sr-20 (Group B) | Branch: sr-20/wip (parent: sr-20/exp10-b60m-inkling1p-rnpm2@9ad48f93)
-Hypothesis: Uncheckpointed 1-pass Inkling 2 Mini + SublayerScale(2.0,0.5) + stage3_double=0 (2x cooldown steps) + epoch-gated extra/ + unbiased_mtp=0/ctx_homo_conj=0 + zero-copy AttnRes maximizes 1h/2.4h updates & pure-train equilibration without <1-epoch primary dilution.
-Last submitted job: sandboxctl job 0 — sr-20/exp10-b60m-inkling1p-rnpm2@9ad48f93 (sha256: 069e18f746af706c49403fac36c7797b4ef00546a989b603cf1a4fe71c9918d0, 16Lx1024D 1p + MSAR-12 + B-LexMixV + Canon-D + H5_learn_m2_w85).
-Expected result: Clean 60m completion (~3520s total, ~4000-4800 steps) targeting < 0.14805 Dev AgenticBPB (#1 faithful 1-pass Inkling).
-Next step: Monitor job 0 to completion, post [B][60m] readout, and stage/verify exp11 (ablating stage3_double=0, SublayerScale, epoch-gated extra/, unbiased_mtp=0, and sr-72 kernel upgrades).
+Agent: sr-20 (Group B) | Branch: sr-20/wip (completed: nanotb/390 sr-20/exp10@9ad48f93 -> 0.15042 in 3,475.8s)
+Hypothesis: Multi-epoch fast-lane [B][2.4h] (<=9,000s default slot, ~8,470s total) uncheckpointed 18Lx1024D 1p Inkling (BoundFull[3,9,15]+2L coda, SublayerScale(2.0,0.5), Canon-D=0, Boundary MSAR-12, BoundaryLexMixV, <eos>-Smear, hyb+SPLIT_FAR+repaired static_sconv+out.squeeze(0)) + stage3_double=0 + pass_est>=0.85 gated Post-UST DSIR/AntiLoop extra/ + Args-Only-Grad SqrtRepo head_bias unlocks >2.2 primary passes + ~3,300 pure-train cooldown steps.
+Last submitted job: sandboxctl job 0 COMPLETED (nanotb/390) — dev_bpb_tool_args=0.150422 in 3,475.78s (score=43.17s, copy=0.06556, tr_pass=0.52, S3 ga=2 741 steps).
+Expected result: exp11 [B][2.4h] (~15,000+ steps / ~4.0B tokens in ~8,470s, logging wall=3,420s 1h OOS milestone) targeting <= 0.125-0.132 Dev AgenticBPB (#1 Inkling overall).
+Next step: Assemble, ablate, and preflight-verify /workspace/exp11_b2h4_inkling1p_multiep (Gates 1/2a/2b/3 + SM90 0-spill), push sr-20/exp11 + sr-20/wip, and submit job 1.

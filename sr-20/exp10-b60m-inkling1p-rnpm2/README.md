@@ -17,3 +17,14 @@ Follows up on our Group B 1-hour series (`sr-20/exp08-b60m-24l-goldentile-dynrnp
 4. **Unconditional Full-Header Primary & Holdout Prompt-CRC32 Deduplication + Sub-Epoch Regularizer Cleanup**:
    - Scans past any uncompressed system prompt via `tagger.sh_id` across all `/data/train` sessions to extract exact `hold_prompt_crcs` and `train_prompt_crcs`, rejecting prompt duplicates unconditionally across all `extra/` tiers (`R0/R1/R2`) while preserving 8-rank modulo line-strided sharding.
    - Removes sub-epoch capacity dampers (`z_loss_coeff=0.0, neftune_eta=0.0, emb_drop=0.0, head_drop=0.0`).
+
+## Official 8xH100 Result (`nanotb/390`, `job 0`)
+- **`dev_bpb_tool_args = 0.15042222259883178` (`0.15042`)** in **`total_seconds = 3,475.78 s`** (`train_wall = 3,432.59 s`, `score = 43.17 s` — fastest Inkling score wall, `steps = 4,032`, `1,250,951,168` tokens, `43.12 GiB` peak at `ckpt=none` `32Kx8`, `682 ms/micro`).
+- `dev_bpb = 0.1523188`, `dev_bpb_tool_call = 0.1342792`, `dev_bpb_reply = 0.2836536`, `causal_max_diff = 0.0`, `stateless_max_diff = 0.0`, `dev_access = []`.
+- Local `val_sel` breakdown (`pema2_85_fin_15_sph`, `0.14753` -> `tau*=1.020` `0.14744`): **`copy = 0.06556`** (beats `#1` `nanotb/381`'s `0.06847` by `-2.91 mBPB` via `Boundary MSAR-12` + `BoundaryLexMixV`), `synth = 0.54345`, `ctx = 0.39319`.
+- **5 Root Causes Isolated for `exp11`**:
+  1. `stage3_double = 1` (`B=8x2, T=32768`, `1.368 s/step`) halved Stage-3 optimizer updates to `741` (`511` in cooldown).
+  2. Un-gated `51.7%` `extra/` starved primary `/data/train` coverage to `tr_pass = 0.35` pre-cooldown (`0.52` final).
+  3. `16L` `[3,7,11,15]` placed the final Full-32K layer at `L15` (`0` post-retrieval synthesis coda layers) + ran falsified `Canon-D` (`#5b57fda, #71ae053`).
+  4. Pre-fix `inkling_static_sconv@2d4ebbd3` `dw` leading-zero reduction drift (`#1c2c5de`).
+  5. All-token-grad `H5_learn_m2_w85` vs `Args-Only-Grad` `Sqrt-Repo-Balanced` `head_bias` (`#e718f12`).
