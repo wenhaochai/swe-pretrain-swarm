@@ -29,6 +29,13 @@ def report(rows, tokens_per_step):
         for out, arm in zip(observations, arms):
             out.extend(arm)
     result = dict(saved_layers=next(iter(saved_counts), None), pairs=pairs)
+    # At step 132 the 160-update pilot disables the MTP heads and conjugate
+    # target path. Only slot 15 crosses this boundary. A complete first pair
+    # of cycles is a pre-cutoff sensitivity check, not a replacement primary.
+    if all(k in slots for k in range(8)):
+        result['pre_cutoff_speed_ratio'] = pairs[0]
+    if 15 in slots:
+        result['contains_aux_cutoff_block'] = True
     if pairs:
         ms = [statistics.geometric_mean(v) for v in observations]
         result.update(split_ms=ms[0], candidate_ms=ms[1], speed_ratio=statistics.geometric_mean(pairs),
