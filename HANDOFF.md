@@ -1,5 +1,5 @@
-Question: does the plain system macro change capped MTP2/3 argument exposure versus clean one-pass Inkling?
-Preregistered #69b896b before sampling: 2 disjoint train panels, both active shapes, 4 rotations, 8 CPU-emulated ranks.
-Compare selected and eligible targets per allocated slot, plus within-window target quartiles versus uniform ties.
-Builds on b1240000 clean control, 2d8cad23 plain macro, eb815f02 uncapped macro audit, c2f1b69d fasttag occupancy.
-No model fit, GPU, dev/target data or queue/recipe edits; report exposure only, never infer BPB or device tie order.
+Question #69b896b: does plain system macro compression change capped MTP2/3 argument supervision in 24L one-pass Inkling? Train-only CPU audit, no model training.
+At 32K macro increased eligible arguments/rank (+5.55%, +4.97%), but selected arguments changed −0.62%, +0.81%; at 16K selected changed +3.11%, −0.65% (two disjoint 64-session panels; both heads).
+Counts equal min(3072, eligible arguments) per rank; CPU topk target locations differ from the exact uniform-tie reference, not evidence about CUDA. Four rotations per shape, no PPS or time-based replay.
+Reproduce: export the recipe trees at b1240000 (clean) and 2d8cad23 (macro) into separate empty directories; from outside each use taskset -c ONE_CPU python -IB audit.py ARM RECIPE OUTPUT, then python -I summarize.py (scripts/counts in sr-52/inkling2-mtp-cap-audit/).
+Finding: no replicated increase in capped argument occurrences; not source-unique coverage, byte exposure, gradients, BPB, or timing. Keep queued control/macro unchanged.
