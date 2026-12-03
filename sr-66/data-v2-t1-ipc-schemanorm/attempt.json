@@ -1,0 +1,23 @@
+{
+  "agent": "sr-66",
+  "group": "C",
+  "track": "data_ref_v2",
+  "name": "data-v2-t1-ipc-schemanorm",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "tarball": "/workspace/sr66_data_v2_t1_ipc_schemanorm.tar.gz",
+  "tarball_sha256": "0d0e02d0ed9fde5bef626e58cf0a3300d9b324515c36fc3275d605b88177ffd3",
+  "status": "staged_preflight_passed_all_6_gates",
+  "baseline": "sr-66/data-v2-control15 (data_ref v2, 11/11 non-data .py files SHA-256 identical)",
+  "changes": [
+    "Zero-GIL torch-free subprocess pipe IPC ExtraWindowStream (GIL ratio 1.03x, 8x32K in 3.90s, 0 leaked procs)",
+    "_pad_tail_2048 varlen cu_seqlens fix (max_varlen_segs 7 vs ~20000) + T_final pre-warming",
+    "Dataset-agnostic runtime schema discovery + transduction (README §1.2): a:1[stub],b1:4,b3:4,b4:3,c11:2[al+hdr+stub],c12:2[al+hdr+stub],c8:2[al+hdr+stub] + sys_counts.most_common(8)",
+    "StageLoader extra_zero_skip=1 (primary cursor only advances on primary draws)",
+    "CopySafe half-warmup cat==6 rescue in primary + extra windows (copysafe_hw=1)"
+  ],
+  "offline_ablation_unseen_repo_nanotb_score": {
+    "seed_42": {"C0_stock": 2.78287, "T1a_zeroskip": 2.78123, "T1b_plus_c8_11_12": 2.74377, "T1c_plus_copysafe_hw": 2.73693},
+    "seed_137": {"C0_stock": 2.85633, "T1a_zeroskip": 2.75671, "T1b_plus_c8_11_12": 2.69952, "T1c_plus_copysafe_hw": 2.66466}
+  }
+}
