@@ -1,0 +1,117 @@
+{
+  "rows": [
+    {
+      "worker": 0,
+      "instrumented": false,
+      "total_s": 1.0170966970035806
+    },
+    {
+      "worker": 1,
+      "instrumented": true,
+      "total_s": 1.2968441249977332,
+      "stage_s": {
+        "lines": 1.277041473040299,
+        "check": 0.004603861983923707,
+        "parse": 0.014024229989445303,
+        "other": 0.0011745599840651266
+      },
+      "counts": {
+        "scanned_lines": 418,
+        "scanned_bytes": 81917463,
+        "check_lines": 28,
+        "check_bytes": 5329292,
+        "parse_lines": 19,
+        "parse_bytes": 3372808
+      }
+    },
+    {
+      "worker": 1,
+      "instrumented": false,
+      "total_s": 1.291490766001516
+    },
+    {
+      "worker": 0,
+      "instrumented": true,
+      "total_s": 0.9991375570025411,
+      "stage_s": {
+        "lines": 0.8968173310349812,
+        "check": 0.08496379799908027,
+        "parse": 0.015277667007467244,
+        "other": 0.002078760961012449
+      },
+      "counts": {
+        "scanned_lines": 362,
+        "scanned_bytes": 64373931,
+        "check_lines": 38,
+        "check_bytes": 7158970,
+        "parse_lines": 18,
+        "parse_bytes": 2936135
+      }
+    },
+    {
+      "worker": 0,
+      "instrumented": true,
+      "total_s": 0.9839381799974944,
+      "stage_s": {
+        "lines": 0.8839380060016993,
+        "check": 0.008911400029319339,
+        "parse": 0.0891307369893184,
+        "other": 0.0019580369771574624
+      },
+      "counts": {
+        "scanned_lines": 362,
+        "scanned_bytes": 64373931,
+        "check_lines": 38,
+        "check_bytes": 7158970,
+        "parse_lines": 18,
+        "parse_bytes": 2936135
+      }
+    },
+    {
+      "worker": 1,
+      "instrumented": false,
+      "total_s": 1.2104694299996481
+    },
+    {
+      "worker": 1,
+      "instrumented": true,
+      "total_s": 1.2010018329965533,
+      "stage_s": {
+        "lines": 1.032300874045177,
+        "check": 0.07963343601295492,
+        "parse": 0.0879960989987012,
+        "other": 0.0010714239397202618
+      },
+      "counts": {
+        "scanned_lines": 418,
+        "scanned_bytes": 81917463,
+        "check_lines": 28,
+        "check_bytes": 5329292,
+        "parse_lines": 19,
+        "parse_bytes": 3372808
+      }
+    },
+    {
+      "worker": 0,
+      "instrumented": false,
+      "total_s": 0.9883145130006596
+    }
+  ],
+  "stage_share": {
+    "lines": 0.9127804417317181,
+    "check": 0.03974907578149587,
+    "parse": 0.04606836428664565,
+    "other": 0.0014021182001403532
+  },
+  "distinct_prefix_counts": {
+    "scanned_lines": 780,
+    "scanned_bytes": 146291394,
+    "check_lines": 66,
+    "check_bytes": 12488262,
+    "parse_lines": 37,
+    "parse_bytes": 6308943
+  },
+  "fraction_lines_checked": 0.08461538461538462,
+  "fraction_bytes_checked": 0.08536566409367867,
+  "scope": "Rank zero; accepted TRAIN document prefixes only. Raw line time includes opening, buffered IO, gzip and yielding lines, not a pure decompression timer. Byte counts are decompressed line lengths, not disk IO. No CUDA, no tokenizer or packer."
+}
