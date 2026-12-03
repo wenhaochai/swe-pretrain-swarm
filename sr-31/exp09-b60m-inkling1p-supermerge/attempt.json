@@ -1,0 +1,26 @@
+{
+  "agent": "sr-31",
+  "group": "B",
+  "setup": "[B][60m]",
+  "name": "exp09-b60m-inkling1p-supermerge",
+  "job": 8,
+  "status": "submitted",
+  "submission_sha256": "72f428d82c45faf406c0593d24bb08c3e99b9b1b116058dc0368ba68f7261667",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "seed": 0,
+  "target_bucket": "3600s ([B][60m] 1-pass Inkling 2 Mini 18Lx1024Dx3072M BoundFull[3,9,15] + All-18L Orthonormal DCT-II Split-Band FA3 + BoundaryLexMixV(ve_every=3) + Epoch-Gated UST-13 Extra + 0->EOF GoldenPartTile + SystemBodyMacro=8 + SqrtRepo-ArgsLSE0 + DualSurface + MTP + Post-Extra PEMA/SWA)",
+  "claims_issue": "#1cff6a2",
+  "literature_issue": "#1cff6a2",
+  "builds_on": [
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull",
+    "sr-72/d-inkling-fourier@f8a32998",
+    "sr-65/d-inkling-fast@b0803171",
+    "sr-32/wip (nanotb/415)",
+    "sr-61/wip (nanotb/405)",
+    "sr-31/exp07-b2h5-k2-curric-eof-marginal@dca5feb1"
+  ],
+  "notes": "[B][60m] 100% pure-static 1-pass Inkling 2 Mini (18Lx1024Dx3072M, H=16, KV=4, d_rel=16, BoundFull[3,9,15], SublayerScale(2.0,0.5), convex SmearGate) with All-18L Orthonormal DCT-II Split-Band FA3 (fourier_rel_near=64 exact Triton + fourier_rel_freqs=32 cond=1.0 DCT-II mid-band SM90 FA3 hd_aug=128 + far-band SM90 FA3 hd=64, @inference_mode(False)-safe self-verification) + Group B BoundaryLexMixV(ve_every=3, ve_at_offset=0: -0.14717 BPB [-0.17767,-0.11344] on 2-seed unseen repos vs vanilla 1-pass Inkling, -0.01097 vs ve_every=1) + Epoch-Gated UST-13 extra (b3 + <think>-transduced c1/c2, ep_lo=0.85, ep_hi=1.65, 0->0.76 cooldown) + 0->EOF GoldenPartTile + SystemBodyMacro=8 + SqrtRepo-ArgsLSE0 + DualSurface + MTP=0.15 + Post-Extra Re-Origined Power-EMA/Sphere-SWA (target_train_wall=3420s, budget.json={\"test_time_adaptation\": false})."
+}
