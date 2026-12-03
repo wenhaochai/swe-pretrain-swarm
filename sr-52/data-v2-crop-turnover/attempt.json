@@ -1,0 +1,157 @@
+{
+  "claim": "c63afca",
+  "status": "failed_stock_already_zero_repeat",
+  "official": false,
+  "cells": [
+    {
+      "horizon": "15m_1315",
+      "seed": 0,
+      "stock": {
+        "max_epoch": 0,
+        "long_draws": 7064,
+        "extra_skipped": 1212,
+        "sess_repeat_draws": 0,
+        "exact_crop_repeat_draws": 0,
+        "sess_repeat_share": 0.0,
+        "exact_crop_repeat_share": 0.0,
+        "ep0_bins_32k": 31400
+      },
+      "jitter": {
+        "max_epoch": 0,
+        "long_draws": 7064,
+        "extra_skipped": 1212,
+        "sess_repeat_draws": 0,
+        "exact_crop_repeat_draws": 0,
+        "sess_repeat_share": 0.0,
+        "exact_crop_repeat_share": 0.0,
+        "ep0_bins_32k": 31400
+      },
+      "rel_repeat_reduction": 1.0
+    },
+    {
+      "horizon": "15m_1315",
+      "seed": 57,
+      "stock": {
+        "max_epoch": 0,
+        "long_draws": 7051,
+        "extra_skipped": 1268,
+        "sess_repeat_draws": 0,
+        "exact_crop_repeat_draws": 0,
+        "sess_repeat_share": 0.0,
+        "exact_crop_repeat_share": 0.0,
+        "ep0_bins_32k": 31396
+      },
+      "jitter": {
+        "max_epoch": 0,
+        "long_draws": 7051,
+        "extra_skipped": 1268,
+        "sess_repeat_draws": 0,
+        "exact_crop_repeat_draws": 0,
+        "sess_repeat_share": 0.0,
+        "exact_crop_repeat_share": 0.0,
+        "ep0_bins_32k": 31396
+      },
+      "rel_repeat_reduction": 1.0
+    },
+    {
+      "horizon": "15m_1315",
+      "seed": 149,
+      "stock": {
+        "max_epoch": 0,
+        "long_draws": 7006,
+        "extra_skipped": 1296,
+        "sess_repeat_draws": 0,
+        "exact_crop_repeat_draws": 0,
+        "sess_repeat_share": 0.0,
+        "exact_crop_repeat_share": 0.0,
+        "ep0_bins_32k": 31380
+      },
+      "jitter": {
+        "max_epoch": 0,
+        "long_draws": 7006,
+        "extra_skipped": 1296,
+        "sess_repeat_draws": 0,
+        "exact_crop_repeat_draws": 0,
+        "sess_repeat_share": 0.0,
+        "exact_crop_repeat_share": 0.0,
+        "ep0_bins_32k": 31380
+      },
+      "rel_repeat_reduction": 1.0
+    },
+    {
+      "horizon": "60m_6675",
+      "seed": 0,
+      "stock": {
+        "max_epoch": 1,
+        "long_draws": 35507,
+        "extra_skipped": 6387,
+        "sess_repeat_draws": 6626,
+        "exact_crop_repeat_draws": 0,
+        "sess_repeat_share": 0.18661109077083393,
+        "exact_crop_repeat_share": 0.0,
+        "ep0_bins_32k": 31400
+      },
+      "jitter": {
+        "max_epoch": 1,
+        "long_draws": 35507,
+        "extra_skipped": 6387,
+        "sess_repeat_draws": 6626,
+        "exact_crop_repeat_draws": 623,
+        "sess_repeat_share": 0.18661109077083393,
+        "exact_crop_repeat_share": 0.017545836032331653,
+        "ep0_bins_32k": 31400
+      },
+      "rel_repeat_reduction": -17545836031.331654
+    },
+    {
+      "horizon": "60m_6675",
+      "seed": 57,
+      "stock": {
+        "max_epoch": 1,
+        "long_draws": 35731,
+        "extra_skipped": 6363,
+        "sess_repeat_draws": 6708,
+        "exact_crop_repeat_draws": 0,
+        "sess_repeat_share": 0.18773613948672022,
+        "exact_crop_repeat_share": 0.0,
+        "ep0_bins_32k": 31396
+      },
+      "jitter": {
+        "max_epoch": 1,
+        "long_draws": 35731,
+        "extra_skipped": 6363,
+        "sess_repeat_draws": 6708,
+        "exact_crop_repeat_draws": 635,
+        "sess_repeat_share": 0.18773613948672022,
+        "exact_crop_repeat_share": 0.017771682852425065,
+        "ep0_bins_32k": 31396
+      },
+      "rel_repeat_reduction": -17771682851.425064
+    },
+    {
+      "horizon": "60m_6675",
+      "seed": 149,
+      "stock": {
+        "max_epoch": 1,
+        "long_draws": 35541,
+        "extra_skipped": 6440,
+        "sess_repeat_draws": 6596,
+        "exact_crop_repeat_draws": 2,
+        "sess_repeat_share": 0.1855884752820686,
+        "exact_crop_repeat_share": 5.627303677442953e-05,
+        "ep0_bins_32k": 31380
+      },
+      "jitter": {
+        "max_epoch": 1,
+        "long_draws": 35541,
+        "extra_skipped": 6440,
+        "sess_repeat_draws": 6596,
+        "exact_crop_repeat_draws": 626,
+        "sess_repeat_share": 0.1855884752820686,
+        "exact_crop_repeat_share": 0.017613460510396445,
+        "ep0_bins_32k": 31380
+      },
+      "rel_repeat_reduction": -312.0
+    }
+  ]
+}
