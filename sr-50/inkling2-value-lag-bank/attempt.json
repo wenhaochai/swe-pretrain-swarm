@@ -4,7 +4,7 @@
   "dev_bpb_tool_args": null,
   "job": null,
   "budget_seconds": null,
-  "notes": "Paired CPU study of energy-matched sliding value tap initialization. No result or GPU submission for this study.",
+  "notes": "After 100 matched updates, the rotated lag bank lost on all four seeds (48\u201351). Bank minus base BPB: +0.010598, +0.013495, +0.020984, +0.001716; mean +0.011698. Panels A/B each held 20 unseen training repositories and contained 6,685/7,111 argument bytes. Retain the original sliding value initialization. CPU proxy only; no GPU promotion or official dev result.",
   "claim": "#0beb398",
   "total_seconds": null,
   "reached": null
