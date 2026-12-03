@@ -1,0 +1,44 @@
+{
+  "passed": true,
+  "reference": "CPU eager job4 embedding arguments",
+  "source": {
+    "job": 4,
+    "commit": "6570f2b9e501c2f1f57310bc8022728b64aeefa9",
+    "archive_sha256": "71b686e0943c04ad04ca7898aba661a639cbb780875f8743a89025cfe4942c73",
+    "model_sha256": "1c9ce67b824bb649a9a05e2a9e3075905c198358d0ddd2b4fcfc202ae1466456"
+  },
+  "synthetic_batches": 7,
+  "synthetic_windows": 16,
+  "synthetic_tokens": 2078,
+  "seed": 46,
+  "table_sizes": {
+    "7": [
+      7,
+      5,
+      3,
+      2
+    ],
+    "2048": [
+      2039,
+      2029,
+      2027,
+      2017
+    ],
+    "4096": [
+      4093,
+      4091,
+      4079,
+      4073
+    ],
+    "8192": [
+      8191,
+      8179,
+      8171,
+      8167
+    ]
+  },
+  "row_indices_compared": 33248,
+  "mask_bits_compared": 16624,
+  "row_mismatches": 0,
+  "mask_mismatches": 0
+}
