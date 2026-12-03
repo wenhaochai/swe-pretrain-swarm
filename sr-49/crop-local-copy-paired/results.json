@@ -1,0 +1,74 @@
+{
+  "101": {
+    "session": {
+      "equal_session_nats": 5.566850735507174,
+      "pooled_nats": 5.714114415067927,
+      "targets": 7469,
+      "sessions": 24,
+      "affected_train_exposures": 13823,
+      "initial": "d74387a837b76c77814db7edcaf5d8e27f82e3710eb4ca435e1aaf0c3bd5a977",
+      "stream": "ab1ca17530350d1771f96635cf026b3ff6ec60a644133ff8fbee93d6b961b2a9"
+    },
+    "local": {
+      "equal_session_nats": 5.567558509868493,
+      "pooled_nats": 5.712984530228016,
+      "targets": 7469,
+      "sessions": 24,
+      "affected_train_exposures": 13823,
+      "initial": "d74387a837b76c77814db7edcaf5d8e27f82e3710eb4ca435e1aaf0c3bd5a977",
+      "stream": "ab1ca17530350d1771f96635cf026b3ff6ec60a644133ff8fbee93d6b961b2a9"
+    },
+    "delta": {
+      "equal_session_nats": 0.0007077743613193022,
+      "pooled_nats": -0.001129884839911277
+    }
+  },
+  "202": {
+    "local": {
+      "equal_session_nats": 5.622648672350997,
+      "pooled_nats": 5.783464207175422,
+      "targets": 7469,
+      "sessions": 24,
+      "affected_train_exposures": 12142,
+      "initial": "3f4c92387b6e3ea8ddc74d6b605799a60771bdc77913d5334c4b5d44e4014f64",
+      "stream": "2f767cabbde018a8d0d4947176393818e8934c8ee4d15df2d85d289a842d5fd8"
+    },
+    "session": {
+      "equal_session_nats": 5.6288643921810175,
+      "pooled_nats": 5.789443045311411,
+      "targets": 7469,
+      "sessions": 24,
+      "affected_train_exposures": 12142,
+      "initial": "3f4c92387b6e3ea8ddc74d6b605799a60771bdc77913d5334c4b5d44e4014f64",
+      "stream": "2f767cabbde018a8d0d4947176393818e8934c8ee4d15df2d85d289a842d5fd8"
+    },
+    "delta": {
+      "equal_session_nats": -0.006215719830020561,
+      "pooled_nats": -0.005978838135988873
+    }
+  },
+  "303": {
+    "session": {
+      "equal_session_nats": 5.612874129017207,
+      "pooled_nats": 5.771718595217834,
+      "targets": 7469,
+      "sessions": 24,
+      "affected_train_exposures": 13102,
+      "initial": "42f0f99aee9ee59855c668aef6618d1e02639b99315aabeb1b6518f18fe3f3b4",
+      "stream": "f949bfb319ae6844f5ac8054cc025f9e1c4c2a66e7f0893096388702bc0c5269"
+    },
+    "local": {
+      "equal_session_nats": 5.604350569102196,
+      "pooled_nats": 5.763109687260394,
+      "targets": 7469,
+      "sessions": 24,
+      "affected_train_exposures": 13102,
+      "initial": "42f0f99aee9ee59855c668aef6618d1e02639b99315aabeb1b6518f18fe3f3b4",
+      "stream": "f949bfb319ae6844f5ac8054cc025f9e1c4c2a66e7f0893096388702bc0c5269"
+    },
+    "delta": {
+      "equal_session_nats": -0.008523559915011525,
+      "pooled_nats": -0.008608907957439627
+    }
+  }
+}
