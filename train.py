@@ -31,6 +31,7 @@ os.makedirs(_PRIV_TMP, exist_ok=True)
 os.environ["TMPDIR"] = _PRIV_TMP
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = os.path.join(_PRIV_TMP, "inductor")
 os.environ["TRITON_CACHE_DIR"] = os.path.join(_PRIV_TMP, "triton")
+os.environ["TORCH_EXTENSIONS_DIR"] = os.path.join(_PRIV_TMP, "extensions")
 tempfile.tempdir = _PRIV_TMP
 atexit.register(lambda p=_PRIV_TMP: shutil.rmtree(p, ignore_errors=True))
 
@@ -101,9 +102,9 @@ def parse():
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)  # 0 -> z_emb / D per #33e57c7/#b9bd550
     ap.add_argument("--logit_softcap", type=float, default=0.0)
-    ap.add_argument("--checkpoint_loop", type=int, default=1)  # split_ckpt fallback; try_no_ckpt disables on 18L (<65 GiB)
-    ap.add_argument("--try_no_ckpt", type=int, default=1)  # Auto-disable split_ckpt if 1-step N_loc preflight peak < 65 GiB
-    ap.add_argument("--no_ckpt_max_gib", type=float, default=65.0)
+    ap.add_argument("--checkpoint_loop", type=int, default=1)  # split_ckpt fallback; try_no_ckpt disables on 18L (<62 GiB)
+    ap.add_argument("--try_no_ckpt", type=int, default=1)  # Auto-disable split_ckpt if 1-step N_loc preflight peak < 62 GiB
+    ap.add_argument("--no_ckpt_max_gib", type=float, default=62.0)
     ap.add_argument("--compile_blocks", type=int, default=1)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--batch", type=int, default=8)  # Global batch at Stage 3 (world=8 -> 1 seq/GPU = 262,144 tok/step)
@@ -137,8 +138,9 @@ def parse():
     ap.add_argument("--fball_start", type=float, default=0.58)
     ap.add_argument("--stratify_shards", type=int, default=8)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--arg_win_mode", type=str, default="prop15", choices=["prop15", "argdense", "rot"])  # Exact proportional p(w) ∝ n_args + 0.15*mean (-0.0449 3/3 #35f29c2)
-    ap.add_argument("--arg_prop_alpha", type=float, default=0.15)
+    ap.add_argument("--arg_win_mode", type=str, default="prop15", choices=["prop15", "argdense", "rot"])  # Dual-stream power-sharpened QMC windowing (-0.0540 4/4 #4f1a7f2)
+    ap.add_argument("--arg_prop_alpha", type=float, default=0.02)
+    ap.add_argument("--arg_prop_gamma", type=float, default=2.0)
     ap.add_argument("--argdense_k", type=int, default=3)  # Fallback for --arg_win_mode argdense
     ap.add_argument("--ctx_warmup", type=int, default=128)  # Activates orphan_damp(4096,0.42) & recovers +10% sup toks (-0.068 bpt 2/2 seeds CPU)
     ap.add_argument("--tier_a_frac", type=float, default=0.58)  # Calibrated ~83% res==1 share (#f1379fe -0.07662 BPB 3/4 seeds)
@@ -877,7 +879,8 @@ def train_member(
     turncrop_state = {"active": float(args.turncrop_prob) > 0.0}
     epoch_cache_12, epoch_cache_3 = {}, {}
     arg_win_mode = str(getattr(args, "arg_win_mode", "prop15"))
-    arg_prop_alpha = float(getattr(args, "arg_prop_alpha", 0.15))
+    arg_prop_alpha = float(getattr(args, "arg_prop_alpha", 0.02))
+    arg_prop_gamma = float(getattr(args, "arg_prop_gamma", 2.0))
     argdense_k = max(1, int(args.argdense_k))
     need_arg_cs = bool(args.one_win_per_sess) and (arg_win_mode == "prop15" or (arg_win_mode == "argdense" and argdense_k > 1))
     arg_blk_cs = PU.build_arg_cumsum(cats_mmap, block=256) if need_arg_cs else None
@@ -898,6 +901,7 @@ def train_member(
             argdense_k=(argdense_k if arg_win_mode == "argdense" else 1),
             arg_win_mode=arg_win_mode,
             arg_prop_alpha=arg_prop_alpha,
+            arg_prop_gamma=arg_prop_gamma,
         )
 
     loader_12 = PU.StageLoader(
@@ -946,6 +950,7 @@ def train_member(
             orphan_damp=use_orphan_damp, orphan_prefix=orphan_pref,
             arg_win_mode=str(args.extra_arg_win_mode),
             arg_prop_alpha=float(args.arg_prop_alpha),
+            arg_prop_gamma=float(args.arg_prop_gamma),
         )
 
     base_scale = (512.0 / float(m_hidden)) ** 0.5 * float(args.lr_mult)
