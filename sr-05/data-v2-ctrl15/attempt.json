@@ -1,0 +1,18 @@
+{
+  "submission_sha256": "8990f41dc871ed98cd351ece3832ea64387ba7215e262410577f7f0d3c50c685",
+  "kind": "staged 8-GPU 15m run (Data Track v2 control): Personal 900s reference control of /opt/start/data_ref v2 (12Lx1024D 1-pass Inkling 2 Mini + nanotb/463 kernels, target_train_wall=790.0s)",
+  "status": "staged (ready to dispatch as soon as queued v1 job 2 clears)",
+  "group": "Data",
+  "setup": "15m",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "parent": "sr-30@3a44b744",
+  "closest": "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+  "builds_on": [
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-30@3a44b744"
+  ],
+  "claim": "#59169fb",
+  "budget_seconds": 900,
+  "notes": "Personal 15-minute (900s) reference control of /opt/start/data_ref v2 (12Lx1024D 1-pass Inkling 2 Mini + nanotb/463 SPLIT_FAR & inkling_attnres_v2 kernels) per DATA_TRACK.md v2. 12/13 .py files 100% SHA256-identical to /opt/start/data_ref v2; only budget.json (seconds=900, test_time_adaptation=false) and 1-line --target_train_wall default 3490.0 -> 790.0."
+}
