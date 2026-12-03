@@ -1,0 +1,26 @@
+{
+  "stock_bytes": 1070969712,
+  "rows": [
+    {
+      "cap": 1,
+      "fast_verified_before_release": 224,
+      "prefix_sent": 1,
+      "reconstructed": 31,
+      "verified": 256,
+      "shared_bytes": 187715136,
+      "fallback_bytes": 128056318,
+      "total_bytes": 315771454
+    },
+    {
+      "cap": 4,
+      "fast_verified_before_release": 224,
+      "prefix_sent": 4,
+      "reconstructed": 28,
+      "verified": 256,
+      "shared_bytes": 187715136,
+      "fallback_bytes": 128056318,
+      "total_bytes": 315771454
+    }
+  ],
+  "scope": "Synthetic startup stall and fixed prefixes with no IPC failure, no GPU. Shared scan still parses and discards detached-rank documents. Decompressed line bytes, not disk traffic or step time."
+}
