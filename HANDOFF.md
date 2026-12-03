@@ -1,5 +1,5 @@
-Hypothesis: exact near/far decomposition could accelerate the two full-attention layers without changing the fixed-12 training recipe.
-Job 1 (12→18) queued 09:09 UTC Dec 3; official full-depth control nanotb/425 0.15913126 in 3408.81 s. Fixed 12 remains next, unchanged, not submitted.
-Separate staged copy of 32a93c9a8 fixed-12 plus sr-32 e24b083e exact split kernel: only model.py and inkling_attn_fused.py differ. Rank-zero probe diagnostic added; fallback retained.
-CPU wiring passed; production-fit TRAIN panel (128 sessions, one shard, no PPS): all 125/107 packs at 16K/32K contain far rows, covering 87.13%/92.88% of global causal pairs. Not latency or BPB.
-Next: after progressive result verify official BPB and exposure, then launch original fixed-12 comparison if eligible. Judge this separate port only after observing CUDA probe enablement and stage timing.
+Question: does the two-window training-holdout BPB proxy lose target coverage mainly through window truncation or membership differences from official spans?
+GPU job 1 (12→18) queued at 09:14 UTC Dec 3. Matched full-depth control nanotb/425 tool-argument BPB 0.15913126 in 3408.81 s.
+CPU audit: 48 deterministic native TRAIN sessions, excluded from fitting along with the rest of their 128-session panel. Official decode_offsets and masks vs production tagger and two windows; no model logits.
+Distinguish omissions after the second window from in-window false positives/negatives and denominator accounting. Independent uniform panel, not job-specific repository-selected validation.
+Next: save aggregate counts only. Keep the original fixed-12 archive next for the free slot after verifying job 1; neither its trainer nor the scorer is changed.
