@@ -47,6 +47,7 @@ import inkling_static_sconv as _inkling_static_sconv
 import inkling_dyn_sconv as _inkling_dyn_sconv
 import inkling_ckpt as _inkling_ckpt
 import inkling_msar12 as _inkling_msar12
+import inkling_canond_swiglu as _inkling_canond_swiglu
 
 BOS_ID, EOS_ID = 128000, 128001
 
@@ -1893,14 +1894,10 @@ def _mlp_and_sconv(
     h = ink_rms_norm_f32(mlp_in_f32, ln_w, eps).to(torch.bfloat16)
     gate_raw = F.linear(h, wg.to(torch.bfloat16))
     up_raw = F.linear(h, wu.to(torch.bfloat16))
-    if canon_d_gate_w is not None:
-        gate_raw = unit_static_sconv(gate_raw, canon_d_gate_w, same1, same2, same3)
-    if canon_d_up_w is not None:
-        up_raw = unit_static_sconv(up_raw, canon_d_up_w, same1, same2, same3)
-    gate = gate_raw.float()
-    up = up_raw.float()
-    act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(torch.bfloat16)
-    out = F.linear(act, wd.to(torch.bfloat16))
+    out = _inkling_canond_swiglu.canond_swiglu_down(
+        gate_raw, up_raw, wd, canon_d_gate_w, canon_d_up_w,
+        same1, same2, same3, gate_cap, up_cap,
+    )
     res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
     return res * pm_scale.float() if pm_scale is not None else res
 
@@ -1922,14 +1919,10 @@ def _mlp_and_sconv_normed(
 ):
     gate_raw = F.linear(h, wg.to(torch.bfloat16))
     up_raw = F.linear(h, wu.to(torch.bfloat16))
-    if canon_d_gate_w is not None:
-        gate_raw = unit_static_sconv(gate_raw, canon_d_gate_w, same1, same2, same3)
-    if canon_d_up_w is not None:
-        up_raw = unit_static_sconv(up_raw, canon_d_up_w, same1, same2, same3)
-    gate = gate_raw.float()
-    up = up_raw.float()
-    act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(torch.bfloat16)
-    out = F.linear(act, wd.to(torch.bfloat16))
+    out = _inkling_canond_swiglu.canond_swiglu_down(
+        gate_raw, up_raw, wd, canon_d_gate_w, canon_d_up_w,
+        same1, same2, same3, gate_cap, up_cap,
+    )
     res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
     return res * pm_scale.float() if pm_scale is not None else res
 
