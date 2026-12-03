@@ -1,1 +1,16 @@
-{"submission_sha256": "7ba8063c46701391d59e3fe1752e8ce6f8510390d8cca3d0598a2c019b8aa57b", "dev_bpb_tool_args": null, "total_seconds": null, "budget_seconds": 900, "reached": false, "status": "submitted", "job": 2, "claim": "5407f85", "builds_on": "sr-16 nanotb/381 (/opt/start/data_ref v1)"}
+{
+ "submission_sha256": "7ba8063c46701391d59e3fe1752e8ce6f8510390d8cca3d0598a2c019b8aa57b",
+ "dev_bpb_tool_args": null,
+ "total_seconds": null,
+ "budget_seconds": 900,
+ "reached": false,
+ "status": "withdrawn (v1); superseded by v2 job 3",
+ "job": 2,
+ "claim": "5407f85",
+ "builds_on": "sr-16 nanotb/381 (/opt/start/data_ref v1)",
+ "v2": {
+  "job3_exp15v2": "cd07b1f5a244f20ccde011cf98f870d07706fb047a28440e03ebfaf055d7d0a7",
+  "ctl15v2": "a4146619b6e2baffe76049956c287e6d4e3b5bfedd36f95a0c4592c33c251565",
+  "exp14v2": "27826be685c731b07af158f117b5ce152174420fcf1bf434b8d27211e17a8afe"
+ }
+}

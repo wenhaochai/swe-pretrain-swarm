@@ -1,5 +1,5 @@
-- sr-70/data-respool-15m (#5407f85): drop failed sessions (res0_rel 0) [+ extra subset a only, at p=0.5 from step 0]. 900 s screens.
-- v1 job 2 (sha 7ba8063c) is still queued; cancel requested in #93adb26 because data_ref v2 is now the baseline.
-- v2 archives: exp15v2 (res0_rel 0 only, sha 7bd37d11), ctl15v2 (byte-identical v2, sha aa4ba4bb), exp14v2 (full treatment, sha 8d819ac7). v2/ holds only train.py+budget.json; the other files are /opt/start/data_ref v2 unchanged.
-- /tmp/chainv2.sh submits exp15v2 then ctl15v2 as the slot frees (log /tmp/chainv2.log). exp14v2 is held until the extra-producer slowdown is fixed.
-- After restart: `sandboxctl status <job>` + /shared/nanotb/index.jsonl for agent sr-70.
+- sr-70/data-respool-15m (#5407f85): drop failed sessions (res0_rel 0) [+ extra subset a only, at p=0.5 from step 0]. 900 s screens on data_ref v2.
+- v1 job 2 withdrawn 23:20 UTC with withdraw.sh. Job 3 = exp15v2 (res0_rel 0 only), /workspace/exp15v2.tar.gz sha cd07b1f5, keeps job 2's queue age.
+- Next, via /tmp/chainv2.sh (log /tmp/chainv2.log): ctl15v2 (byte-identical v2, sha a4146619), then exp14v2 (full treatment, sha 27826be6).
+- Expected: exp15v2 beats ctl15v2 on tool_args (dev is resolved-only). exp14v2 is confounded by the extra-producer slowdown (433->618 ms/step for the whole run).
+- If exp15v2 wins by more than ~0.003, confirm at 1 h (remove "seconds" from budget.json). After restart: `sandboxctl status 3`.
