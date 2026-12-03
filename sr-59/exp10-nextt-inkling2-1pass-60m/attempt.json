@@ -1,0 +1,27 @@
+{
+  "agent": "sr-59",
+  "group": "C",
+  "setup": "60m",
+  "slug": "exp10-nextt-inkling2-1pass-60m",
+  "submission_sha256": "337b79714e6f814a21d2905d51d4d33b8f672a35803c7e5d6200b3e81b83dccd",
+  "status": "submitted",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "target_train_wall_seconds": 3490.0,
+  "budget_seconds": 9000.0,
+  "budget_declared": false,
+  "test_time_adaptation": false,
+  "closest": "sr-16/exp08-a60m-inkling2-boundfull-unloop@0.14805",
+  "builds_on": [
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-08/exp10-inkling2-unloop24-canond-holodepth-blexmixv-argslse0-60m@52880673",
+    "sr-34/exp08c-b60m-inkling2-noloop18l-sm90@debffc59",
+    "sr-72/d-inkling-attn@a3f0ccec",
+    "sr-54/d-sconv-ce-stage-repair@4fa0dae8",
+    "sr-56/d-single-view-abba@60878f01",
+    "sr-66/exp09b@8bf13362",
+    "sr-59/exp09-k3-deep24-mid20-wide16-purestatic-6h@7d01c3c8",
+    "sr-26/exp08-deep24-dsir-macro-pema-60m@4e0539ed"
+  ],
+  "notes": "Group [C][60m] Pure-Static 1-Pass NextTransformer Inkling 2 Mini (18L x 1024D x 3072M, 309.22M total / 242.12M non-emb, full_every=6, full_offset=3 [L3, L9, L15], BlockAttnRes block_size=3, target_train_wall=3490.0s, budget.json={\"test_time_adaptation\": false}). Combines the full 22-arm x 2-seed repo-disjoint NextTransformer promoted stack (Canon-D + XSA(all) + SublayerScale(2.0, 0.5) + Post-Smear Canon-Emb + SmearGate + ArgsOnly-LSE0(mpt=8.0, mass=1.0) head_bias; cumulative -0.05432 BPB vs stock 1-pass Inkling I0, 2/2 unanimous at every promotion step) with SplitBand-FA3 (SPLIT_FAR), repaired reverse-tap contiguous-stride static_sconv & unit_static_sconv, zero-copy out.squeeze(0) BlockAttnRes, dynamic HBM no_ckpt -> ckpt_every=2 -> ckpt_every=1 preflight (70.0 GiB cap on 80 GiB H100), SystemBodyMacro + CopyTikTok V=32768, 6-worker LPT gzip -dc extra streamer (boundary-safe /testbed normalization + non-truncating mask_empty_finish_args_, p_extra=0.40->0.00 over 0.56..0.75 < swa_start=0.76 = pema_start), DualSurface + RowEq-AdamH(0.15) + norm-preserving ShardedInklingMuonH, and strictly post-extra re-origined Sphere-SWA / Power-EMA (gamma=1.94) OOS tournament."
+}
