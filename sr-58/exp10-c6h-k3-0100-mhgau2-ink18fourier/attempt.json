@@ -1,0 +1,22 @@
+{
+  "submission_sha256": "74d1bf1574960202109d620a62ac67248e9164047d200b20c0506b75c50f8f1a",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 21600.0,
+  "target_total_seconds": 21150.0,
+  "reached": false,
+  "status": "staged",
+  "closest": "sr-66/exp08@dfc37d6d",
+  "builds_on": [
+    "sr-66/exp08-c6h-heterok3-softcap-pema-extra-bashnorm@dfc37d6d",
+    "sr-58/exp09-c60m-ink18-supermerge@f0fe860f",
+    "sr-03/exp08@7a152b26",
+    "sr-60/exp16@c1a575cd9",
+    "sr-72/d-inkling-attn@a97ef453",
+    "sr-56/d-single-view-abba"
+  ],
+  "new": "[C][6h] Pure-Static Cross-Family K=3 Flagship (`cross_k3_inkling`, 36/32/32%): Bit-exact #1 all-time nanotb/395 Deep-24L MHGAU + Wide-16L MHGAU paired with Unlooped 18Lx1024D All-18L Orthonormal DCT-II Split-Band FA3 Inkling 2 Mini (310.79M, Full-Attn XSA, Fused Canon-D Softcap-SwiGLU, BoundaryLexMixV, SMEAR, SublayerScale, Compile-Away DualSurface, [0,23] Softcap + z_loss=2e-4, CtxHomoConj, ShardedInklingMuonH + RowEq-AdamH, Fixed Linear Clock-WSD, OpenHandsBashNorm ExtraDocStreamBuffer, OOS PEMA+Sphere-SWA) + widened 10..60% Hybrid Linear/PoE K=3 calibration. 100% Inkling-Only Mandate Compliant + hardened against Causes N1-N6.",
+  "notes": "Packed sha256=74d1bf1574960202109d620a62ac67248e9164047d200b20c0506b75c50f8f1a (202,375 bytes, 27 .py + budget.json). Staged while Job 4 (exp07_6h_k2_c) is queued. Verified py_compile, 0 banned/dev/sys.modules hits, production 310.79M Inkling2Mini parity, 2-rank Gloo DDP E2E smoke (--max_steps 9 & --max_steps 0 wall-clock 31.8s/36s, NANOTB_TEST_PROBE=1), isolated python3 -I spec_from_file_location scorer (causal=0.00, hyb_poe_causal=0.00, K=3 OOS calibration PASS), and nanotb.judge.check_submission==None.",
+  "job": null
+}
