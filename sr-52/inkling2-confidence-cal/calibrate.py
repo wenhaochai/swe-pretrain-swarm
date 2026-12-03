@@ -48,8 +48,12 @@ def report(net, data):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--seed', type=int, required=True)
+    ap.add_argument('--replication-panel', action='store_true')
     args = ap.parse_args()
-    data = S.build_windows(independent_panel=True)
+    data = S.build_windows(independent_panel=not args.replication_panel, replication_panel=args.replication_panel)
+    if args.replication_panel:
+        for name in ('cal', 'test'):
+            print(f"{name}: repos={len(data[name + '_repos'])} windows={len(data[name])}", flush=True)
     arm = S.ARMS_12L[0]._replace(steps=108)
     print(f'seed={args.seed}', flush=True)
     S.run_arm(arm, args.seed, data, after_train=report)

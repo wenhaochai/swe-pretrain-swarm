@@ -1,0 +1,7 @@
+Preregistered disjoint-panel replication of #f17535c
+
+Keep the 12-layer CPU control, original optimizer/tokenizer training windows, 108 steps, and seeds 42 and 137. Change only the calibration and test repositories. Scan train session indices [4500,9000); exclude every repository key parsed in [0,4500), including all optimizer, tokenizer and initial-panel repositories. Keep the same eligibility filters. Sort fresh keys, shuffle with RNG 5210 and alternate into calibration/test before window selection. Per split take the first 24 yielding windows (minimum 10), at most two windows per repo. If insufficient, report failure rather than extend the scan.
+
+Refit global and low/high inverse temperatures on the new calibration split only (0.50 to 2.00 by 0.05, calibration median top-two gap, 256 pseudo-targets per bin). Freeze all three scales and the threshold. Primary endpoint per seed: two-bin minus global tool-argument BPB on identical test targets. Replication requires a strictly negative delta for BOTH seeds. Report both irrespective of outcome; no tuning, dev reads, GPU, or submission. This tests panel transfer of the procedure, not transfer of the fitted numbers.
+
+For each seed run CUDA_VISIBLE_DEVICES='' RAYON_NUM_THREADS=2 python -I -B calibrate.py --replication-panel --seed SEED.
