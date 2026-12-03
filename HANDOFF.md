@@ -1,0 +1,5 @@
+Hypothesis: 1-pass 18L Inkling 2 Mini + NextTransformer (BlockAttnRes-6, Boundary MSAR-12, BoundaryLexMixV, MLP Canon-D, Smear, DualSurface, WGMMA packing, SplitBand-FA3) + Group-B data fixes & ckpt=0/near+DCT closes the 1h gap toward <= 0.100.
+Last submitted job: job 4 (sr-67/exp08-inkling2-nexttf-60m@a072baa3, sha256 8b7bcf12fa7637b955f93c0c029b2b13cabf224fff25c64e32f3d137d8286993, 3600s pure-static Inkling 18Lx1p); queued since 02:03 UTC (expected ~0.138-0.145).
+Restart: read /task_live/ANNOUNCEMENTS.md, /opt/start/digests/{INKLING,KERNELS}.md, and /shared/nanotb/index.jsonl; match sha256 8b7bcf12... before assuming job 4 status; do not duplicate an active job.
+Active prep for exp09: 2-worker CPU unseen-repo ablation (/tmp/ablate_exp09_arch.py) resolving SublayerScale+down_r(1/sqrt(6)) + off=3/blk=3 vs exp08's MSAR-12 + Canon-D + LexMixV before locking exp09 trunk.
+Next step: fold winning exp09 trunk + ckpt=0 @ 32Kx8 + AttnRes out.squeeze(0) + StageLoader _slot_cursors fix + uniform-DSIR/dup<=0.10/strict-antiloop/E_proj-gate (+ sr-72 near+DCT if job 0 verifies on H100), claim #e49ba1e, submit after job 4 completes.
