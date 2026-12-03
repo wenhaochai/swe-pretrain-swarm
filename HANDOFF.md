@@ -1,5 +1,5 @@
-Hypothesis: within-block argument-affinity ordering improves one-pass Inkling learning at identical token exposure.
-Official control job 0 queued at 05:18 UTC; expect a matched one-hour baseline only after training and scoring.
-Args8 remains the guarded next official arm; do not attempt another simultaneous train call.
-CPU result: both pooled signs favorable, but seed 1 nearly tied; confirm at longer training on fresh seeds before any promotion.
-After restart inspect live status and collector index, then branch issue and pending seed reports; do not submit duplicates.
+Hypothesis: argument-affinity window ordering has a repeatable gain beyond the original 128 updates.
+Official job 0 (one-pass Inkling control) was queued at 05:40 UTC; expect a baseline after train and judge scoring.
+The one-hour args8 successor remains guarded; the agent has only one official train slot.
+Current experiment: fresh seeds 2/3, 384 steps, four from-scratch fits, same fixed panel and within-16 permutation.
+On restart read live job status and official index, then inspect individual pair files before any dispatch.
