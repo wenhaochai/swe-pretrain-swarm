@@ -12,7 +12,7 @@ HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent/'data-ref-v1-15m/recipe'));import train as t
 
 
-def measure(info,tok,tag,rank,T,wid):
+def measure(info,tok,tag,rank,T,wid,on_window=None):
     es=t.ES;stream=es.ExtraWindowStream('/data/train',tok,tag,rank=rank,world=8,discovered_info=info,target_T=T,n_workers=2);sched={}
     def capture(*,args,**kwargs):
         i,s=args;sched[i]=s;return SimpleNamespace(start=lambda:None)
@@ -25,6 +25,7 @@ def measure(info,tok,tag,rank,T,wid):
             ids,c,e=w;assert len(ids)==len(c)==len(e)==T
             _,cat,v=t.build_dense_targets(ids[None,:],c[None,:],e[None,:],tok.eos_id);args=v&np.isin(cat,[6,7]);nv=int(v.sum());na=int(args.sum());assert 0<=na<=nv<=int(e.sum())<=T
             counts.update(positions=T,eligible=int(e.sum()),valid=nv,args=na);dens.append(na/T)
+            if on_window is not None:on_window(ids,c,e)
             if len(dens)==16:stream._stop_evt.set()
     stream._win_q=Sink();stream._producer_loop(wid,sched[wid]);assert stream.wins_produced==len(dens)==16
     return dict(rank=rank,T=T,worker=wid,docs_read=stream.docs_read,docs_kept=stream.docs_kept,**counts,args_per_position=counts['args']/counts['positions'],args_per_valid=counts['args']/counts['valid'],min_window=min(dens),max_window=max(dens))
