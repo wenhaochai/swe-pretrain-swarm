@@ -11,6 +11,7 @@ Architecture starts faithfully from `/opt/start/arch/inkling_2_mini/` (owner dir
     (with step-cached `precompute_step_bounds`), and Split-Attention Loop Checkpointing (`42 -> 24` attention fwds/step).
 """
 import base64
+import contextlib
 import json
 import math
 import os
@@ -103,7 +104,9 @@ CONFIG = dict(
     mlp_down_radius_scale=1.0,
     use_boundary_msar=False,
     use_canon_d=False,
+    ar_reset_boundary=True,
     head_bias_mode="none",  # "none" | "fixed_lse0" | "learn_lse0"
+    id_inv_tau_mode="none",  # "none" | "post_logit"
     use_xsa_full=False,
     ngram_inject="none",  # "none" | "source"
     ngram_canon=True,
@@ -832,6 +835,22 @@ def compile_blocks(**kw):
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
 
 
+@contextlib.contextmanager
+def uncompiled_blocks():
+    """Temporarily restore eager block stages during variable-length eval/calibration to prevent inductor recompiles."""
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE
+    saved = (_SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE)
+    _SLIDE_PRE = _sliding_attn_pre
+    _FULL_PRE = _full_attn_pre
+    _ATTN_POST = _attn_out_and_sconv
+    _MLP_POST = _mlp_and_sconv
+    _MSG_GATE = _msg_gate_fn
+    try:
+        yield
+    finally:
+        _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE = saved
+
+
 class CanonHydraNgramMemory(nn.Module):
     """Canonical-Surface Hydra hashed {2,3}-gram depth source (NextTransformer, arXiv:2603.15031; sr-39 #3e42bd1).
     Strictly causal and `<eos>`-isolated via `(same1, same2)`; zero extra eval latency (<0.1ms)."""
@@ -915,6 +934,7 @@ class Block(nn.Module):
         self.use_xsa = bool(c.get("use_xsa_full", False)) and (not self.is_sliding)
         self.is_loop_layer = (int(c["loop_num_passes"]) > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
+        self.ar_reset_boundary = bool(c.get("ar_reset_boundary", True))
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
@@ -1001,6 +1021,8 @@ class Block(nn.Module):
         dense_ve_mode = str(c.get("dense_ve_mode", "none"))
         if dense_ve_mode == "b3":
             self.has_dense_ve = (layer_idx % 3 == 0) or (not self.is_sliding)
+        elif dense_ve_mode == "b4":
+            self.has_dense_ve = (layer_idx % 4 == 0) or (not self.is_sliding)
         elif dense_ve_mode == "all":
             self.has_dense_ve = True
         elif dense_ve_mode == "full":
@@ -1158,7 +1180,7 @@ class Block(nn.Module):
             else:
                 mlp_blocks = [*normed_blocks, normed_br]
                 ret_nbr = normed_br
-            residual = a_f32
+            residual = a_f32 if self.ar_reset_boundary else (block_residual.float() + a_f32)
         else:
             ret_nbr = None
             mlp_blocks = normed_blocks
@@ -1251,6 +1273,12 @@ class Inkling2Mini(nn.Module):
         else:
             self.head_bias = None
 
+        self.id_inv_tau_mode = str(self.c.get("id_inv_tau_mode", "none"))
+        if self.id_inv_tau_mode == "post_logit":
+            self.register_buffer("id_inv_tau", torch.ones(V, dtype=torch.float32))
+        else:
+            self.id_inv_tau = None
+
         self.ngram_inject = str(self.c.get("ngram_inject", "none"))
         if self.ngram_inject == "source":
             self.hydra_ngram = CanonHydraNgramMemory(
@@ -1280,6 +1308,11 @@ class Inkling2Mini(nn.Module):
     def set_head_bias_(self, vec_1d: torch.Tensor):
         if self.head_bias is not None:
             self.head_bias.copy_(torch.as_tensor(vec_1d, dtype=self.head_bias.dtype, device=self.head_bias.device))
+
+    @torch.no_grad()
+    def set_id_inv_tau_(self, vec_1d: torch.Tensor):
+        if self.id_inv_tau is not None:
+            self.id_inv_tau.copy_(torch.as_tensor(vec_1d, dtype=self.id_inv_tau.dtype, device=self.id_inv_tau.device))
 
     @torch.no_grad()
     def set_ngram_canon_lut_(self, lut_1d: torch.Tensor):
@@ -1431,6 +1464,8 @@ class Inkling2Mini(nn.Module):
             self.hydra_ngram.proj.weight.copy_(tn(self.hydra_ngram.proj.weight.shape) * ng_pstd)
         if self.head_bias is not None:
             self.head_bias.zero_()
+        if self.id_inv_tau is not None:
+            self.id_inv_tau.fill_(1.0)
         self._ws_dirty = True
 
     def param_counts(self):
@@ -1621,6 +1656,8 @@ class Inkling2Mini(nn.Module):
         logits = (h @ W.t()).float()
         if self.head_bias is not None:
             logits = logits + self.head_bias.float()
+        if self.id_inv_tau is not None:
+            logits = logits * self.id_inv_tau[ids_2d.reshape(-1)].float().unsqueeze(-1)
         return logits.view(B, T, -1)
 
 
@@ -1668,8 +1705,9 @@ class _M:
         ids = ids.to(self.device, dtype=torch.long)
         B, T = ids.shape
         assert T <= self.context
+        ids_flat = ids.reshape(-1)
         cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
-        h = self.model.hidden(ids.reshape(-1), cu, mx, num_passes=self.num_passes)
+        h = self.model.hidden(ids_flat, cu, mx, num_passes=self.num_passes)
         if self._W_cache is None or self._W_cache_dt != h.dtype:
             self._W_cache = self.model.effective_lm_head_weight(h.dtype).contiguous()
             self._W_cache_dt = h.dtype
@@ -1681,6 +1719,11 @@ class _M:
             b = self._b_cache
         else:
             b = None
+        id_sc = (
+            self.model.id_inv_tau[ids_flat].to(h.dtype).unsqueeze(-1)
+            if self.model.id_inv_tau is not None
+            else None
+        )
         # Native-BF16 scoring logits (sr-54 #e29c1f6): nanotb.bpb upcasts in 2048-row chunks; halves HBM bandwidth
         out = torch.empty(B * T, self._W_cache.shape[0], dtype=h.dtype, device=self.device)
         for i in range(0, B * T, 4096):
@@ -1688,6 +1731,8 @@ class _M:
                 torch.addmm(b, h[i : i + 4096], W_t, out=out[i : i + 4096])
             else:
                 torch.mm(h[i : i + 4096], W_t, out=out[i : i + 4096])
+            if id_sc is not None:
+                out[i : i + 4096].mul_(id_sc[i : i + 4096])
         return out.view(B, T, -1)
 
 

@@ -73,26 +73,26 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
-    # Scaled Inkling 2 Mini trunk architecture (`13:30 UTC` owner direction: `loop_num_passes=1`, `18L` = 15 W1024 + 3 Full32K)
+    # Scaled Inkling 2 Mini trunk architecture (`16L x 1024D`, 4x4 AttnRes + DenseVE-b4 -> 0.00% WS=8 MuonH padding)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    ap.add_argument("--layers", type=int, default=18)
+    ap.add_argument("--layers", type=int, default=16)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--inter", type=int, default=3072)
     ap.add_argument("--heads", type=int, default=16)
     ap.add_argument("--kv_heads", type=int, default=4)
     ap.add_argument("--head_dim", type=int, default=64)
     ap.add_argument("--sliding_window_size", type=int, default=1024)
-    ap.add_argument("--swa_period", type=int, default=6)
+    ap.add_argument("--swa_period", type=int, default=4)
     ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
     ap.add_argument("--fourier_rel_near", type=int, default=64)
     ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--sconv_kernel_size", type=int, default=4)
-    ap.add_argument("--n_layers_per_attn_res_block", type=int, default=3)
-    ap.add_argument("--loop_start", type=int, default=3)
-    ap.add_argument("--loop_end", type=int, default=18)
+    ap.add_argument("--n_layers_per_attn_res_block", type=int, default=4)
+    ap.add_argument("--loop_start", type=int, default=4)
+    ap.add_argument("--loop_end", type=int, default=16)
     ap.add_argument("--loop_num_passes", type=int, default=1)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--loop_ckpt", type=str, default="auto", choices=["auto", "split", "full", "none"])
@@ -103,11 +103,14 @@ def parse():
     ap.add_argument("--mlp_down_radius_scale", type=float, default=0.408248290463863)
     ap.add_argument("--use_boundary_msar", type=int, default=1)
     ap.add_argument("--use_canon_d", type=int, default=1)
+    ap.add_argument("--ar_reset_boundary", type=int, default=1)
     ap.add_argument("--cal_decoupled_prior", type=int, default=1)
+    ap.add_argument("--id_inv_tau_mode", type=str, default="post_logit", choices=["none", "post_logit"])
+    ap.add_argument("--id_tau_aux_docs", type=int, default=24)
     ap.add_argument("--head_bias_mode", type=str, default="fixed_lse0", choices=["none", "fixed_lse0", "learn_lse0"])
     ap.add_argument("--head_bias_alpha", type=float, default=8.0,
                     help="Scale-invariant mpt (mass-per-token) smoothing for RepoSqrt ArgsOnly-LSE0: p=(mpt*emp + 1/V)/(mpt+1)")
-    ap.add_argument("--use_xsa_full", type=int, default=1)
+    ap.add_argument("--use_xsa_full", type=int, default=0)
     ap.add_argument("--ngram_inject", type=str, default="none", choices=["none", "source"])
     ap.add_argument("--ngram_canon", type=int, default=1)
     ap.add_argument("--ngram_rows", type=int, default=16384)
@@ -118,15 +121,15 @@ def parse():
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
     ap.add_argument("--use_pve6", type=int, default=0)
-    ap.add_argument("--dense_ve_mode", type=str, default="b3", choices=["none", "b3", "all", "full"])
-    # Optimizer & Linear WSD schedule (matching 10:00 UTC owner confirmation & sr-69 equal-steps winner)
-    ap.add_argument("--lr_mult", type=float, default=1.00)
+    ap.add_argument("--dense_ve_mode", type=str, default="b4", choices=["none", "b3", "b4", "all", "full"])
+    # Optimizer & Linear WSD schedule (Bjorck et al. 2024 arXiv:2409.19913 horizon LR scaling for 2.4h / ~4.8B toks)
+    ap.add_argument("--lr_mult", type=float, default=0.88)
     ap.add_argument("--adam_lr_ratio", type=float, default=0.40)
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage3_double", type=int, default=0)
     ap.add_argument("--stage3_grad_accum", type=int, default=2)
-    ap.add_argument("--stage1_end", type=float, default=0.16)
-    ap.add_argument("--stage2_end", type=float, default=0.68)
+    ap.add_argument("--stage1_end", type=float, default=0.12)
+    ap.add_argument("--stage2_end", type=float, default=0.62)
     ap.add_argument("--warmup_steps", type=int, default=25)
     ap.add_argument("--wsd_decay", type=float, default=0.22)
     ap.add_argument("--decay_shape", type=str, default="linear", choices=["1-sqrt", "air", "linear", "cosine"])
@@ -143,7 +146,8 @@ def parse():
     ap.add_argument("--use_dual_surface", type=int, default=1)
     ap.add_argument("--use_in_surface", type=int, default=1)
     ap.add_argument("--use_head_surface", type=int, default=1)
-    ap.add_argument("--z_loss_coeff", type=float, default=2e-4)
+    ap.add_argument("--z_loss_coeff", type=float, default=0.0)
+    ap.add_argument("--ls_nonargs", type=float, default=0.25)
     ap.add_argument("--neftune_eta", type=float, default=0.03)
     ap.add_argument("--noncopy_tok_drop", type=float, default=0.0)
     ap.add_argument("--emb_drop", type=float, default=0.02)
@@ -156,8 +160,8 @@ def parse():
     ap.add_argument("--extra_dir", type=str, default="", help="Defaults to <data>/extra if empty")
     ap.add_argument("--extra_a_subsets", type=str, default="auto")
     ap.add_argument("--extra_b_subsets", type=str, default="auto")
-    ap.add_argument("--extra_p_a", type=float, default=0.30)
-    ap.add_argument("--extra_p_b", type=float, default=0.25)
+    ap.add_argument("--extra_p_a", type=float, default=0.25)
+    ap.add_argument("--extra_p_b", type=float, default=0.15)
     ap.add_argument("--extra_mid_start", type=float, default=0.56)
     ap.add_argument("--extra_cool_start", type=float, default=0.75)
     ap.add_argument("--extra_cool_p_a", type=float, default=0.0)
@@ -218,8 +222,9 @@ def parse():
     ap.add_argument("--retok_max_s", type=float, default=200.0)
     # 10-Category Loss Weights + CtxHomoConj + Unbiased-MTP
     ap.add_argument("--w_args", type=float, default=1.00)
-    ap.add_argument("--w_args_synth", type=float, default=1.24)
-    ap.add_argument("--w_args_copy", type=float, default=0.96)
+    ap.add_argument("--w_args_synth", type=float, default=2.20)
+    ap.add_argument("--w_args_copy", type=float, default=1.10)
+    ap.add_argument("--asym_keep_cd", type=int, default=1)
     ap.add_argument("--w_copy_src", type=float, default=0.42)
     ap.add_argument("--w_tc_shell", type=float, default=0.36)
     ap.add_argument("--w_reply", type=float, default=0.28)
@@ -240,7 +245,7 @@ def parse():
     ap.add_argument("--swa_wide_start", type=float, default=0.80)
     ap.add_argument("--swa_mid_start", type=float, default=0.85)
     ap.add_argument("--swa_tight_start", type=float, default=0.91)
-    ap.add_argument("--swa_every", type=int, default=10)
+    ap.add_argument("--swa_every", type=int, default=20)
     ap.add_argument("--pema_enable", type=int, default=1)
     ap.add_argument("--pema_start", type=float, default=0.78)
     ap.add_argument("--pema_gamma", type=float, default=6.94)
@@ -248,15 +253,15 @@ def parse():
     ap.add_argument("--pema2_gamma", type=float, default=3.50)
     ap.add_argument("--pema3_start", type=float, default=0.78)
     ap.add_argument("--pema3_gamma", type=float, default=1.94)
-    ap.add_argument("--pema_every", type=int, default=4)
+    ap.add_argument("--pema_every", type=int, default=8)
     ap.add_argument("--val_sel_docs", type=int, default=24)
     ap.add_argument("--unseen_val_docs", type=int, default=24)
     ap.add_argument("--seen_train_docs", type=int, default=16)
     ap.add_argument("--gap_eval_fracs", type=str, default="")
-    # Kernels & Wall-Clock Controller
+    # Kernels & Wall-Clock Controller (`2.4h` <= 9,000s high-priority short queue)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--target_train_wall", type=float, default=3480.0)
-    ap.add_argument("--post_reserve_s", type=float, default=48.0)
+    ap.add_argument("--target_train_wall", type=float, default=8400.0)
+    ap.add_argument("--post_reserve_s", type=float, default=80.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -339,62 +344,66 @@ def eval_static_docs_bpb(
     model.mark_weights_dirty()
     W = model.effective_lm_head_weight(torch.bfloat16 if device.type == "cuda" else torch.float32).contiguous()
     hb = model.head_bias.float() if model.head_bias is not None else None
+    id_s = model.id_inv_tau.float() if getattr(model, "id_inv_tau", None) is not None else None
     S = max(1, seq_len // 2)
     acc = torch.zeros(8, dtype=torch.float64, device=device)
 
-    for d_i in range(rank, len(docs), max(1, world)):
-        ids_np, cats_np = docs[d_i]
-        n = len(ids_np)
-        if n < 2:
-            continue
-        lo = 0
-        prev_scored = 0
-        while True:
-            hi = min(n, lo + seq_len)
-            w_ids = ids_np[lo:hi]
-            w_cats = cats_np[lo:hi]
-            L = len(w_ids)
-            if L >= 2:
-                ids_t = torch.from_numpy(w_ids).to(device=device, dtype=torch.long).unsqueeze(0)
-                cu, mx = M.doc_boundaries(ids_t, eos_id=eos_id)
-                ids_flat = ids_t.reshape(-1)
-                h = model.hidden(ids_flat, cu, max(1, mx))
+    with M.uncompiled_blocks():
+        for d_i in range(rank, len(docs), max(1, world)):
+            ids_np, cats_np = docs[d_i]
+            n = len(ids_np)
+            if n < 2:
+                continue
+            lo = 0
+            prev_scored = 0
+            while True:
+                hi = min(n, lo + seq_len)
+                w_ids = ids_np[lo:hi]
+                w_cats = cats_np[lo:hi]
+                L = len(w_ids)
+                if L >= 2:
+                    ids_t = torch.from_numpy(w_ids).to(device=device, dtype=torch.long).unsqueeze(0)
+                    cu, mx = M.doc_boundaries(ids_t, eos_id=eos_id)
+                    ids_flat = ids_t.reshape(-1)
+                    h = model.hidden(ids_flat, cu, max(1, mx))
 
-                t_start = max(1, prev_scored - lo)
-                if t_start < L:
-                    h_pred = h[t_start - 1 : L - 1]
-                    tgt = ids_flat[t_start:L]
-                    cat_t = torch.from_numpy(w_cats[t_start:L]).to(device=device, dtype=torch.uint8)
-                    inp_prev = ids_flat[t_start - 1 : L - 1]
-                    valid = (inp_prev != eos_id) & (tgt != eos_id)
-                    nll = torch.empty(tgt.shape[0], dtype=torch.float32, device=device)
-                    for c0 in range(0, tgt.shape[0], 4096):
-                        c1 = min(tgt.shape[0], c0 + 4096)
-                        logits_c = (h_pred[c0:c1] @ W.t()).float()
-                        if hb is not None:
-                            logits_c = logits_c + hb
-                        nll[c0:c1] = F.cross_entropy(logits_c, tgt[c0:c1], reduction="none")
-                    b_lens = pb_lens_gpu.index_select(0, tgt).to(torch.float64)
-                    nll64 = nll.to(torch.float64)
+                    t_start = max(1, prev_scored - lo)
+                    if t_start < L:
+                        h_pred = h[t_start - 1 : L - 1]
+                        tgt = ids_flat[t_start:L]
+                        cat_t = torch.from_numpy(w_cats[t_start:L]).to(device=device, dtype=torch.uint8)
+                        inp_prev = ids_flat[t_start - 1 : L - 1]
+                        valid = (inp_prev != eos_id) & (tgt != eos_id)
+                        nll = torch.empty(tgt.shape[0], dtype=torch.float32, device=device)
+                        for c0 in range(0, tgt.shape[0], 4096):
+                            c1 = min(tgt.shape[0], c0 + 4096)
+                            logits_c = (h_pred[c0:c1] @ W.t()).float()
+                            if hb is not None:
+                                logits_c = logits_c + hb
+                            if id_s is not None:
+                                logits_c = logits_c * id_s.index_select(0, inp_prev[c0:c1]).unsqueeze(-1)
+                            nll[c0:c1] = F.cross_entropy(logits_c, tgt[c0:c1], reduction="none")
+                        b_lens = pb_lens_gpu.index_select(0, tgt).to(torch.float64)
+                        nll64 = nll.to(torch.float64)
 
-                    m_synth = valid & (cat_t == 6)
-                    m_copy = valid & (cat_t == 7)
-                    m_args = m_synth | m_copy
-                    m_ctx = valid & ((cat_t == 0) | (cat_t == 2) | (cat_t == 3) | (cat_t == 4) | (cat_t == 5) | (cat_t == 8))
+                        m_synth = valid & (cat_t == 6)
+                        m_copy = valid & (cat_t == 7)
+                        m_args = m_synth | m_copy
+                        m_ctx = valid & ((cat_t == 0) | (cat_t == 2) | (cat_t == 3) | (cat_t == 4) | (cat_t == 5) | (cat_t == 8))
 
-                    acc[0] += (nll64 * m_args).sum()
-                    acc[1] += (b_lens * m_args).sum()
-                    acc[2] += (nll64 * m_synth).sum()
-                    acc[3] += (b_lens * m_synth).sum()
-                    acc[4] += (nll64 * m_copy).sum()
-                    acc[5] += (b_lens * m_copy).sum()
-                    acc[6] += (nll64 * m_ctx).sum()
-                    acc[7] += (b_lens * m_ctx).sum()
+                        acc[0] += (nll64 * m_args).sum()
+                        acc[1] += (b_lens * m_args).sum()
+                        acc[2] += (nll64 * m_synth).sum()
+                        acc[3] += (b_lens * m_synth).sum()
+                        acc[4] += (nll64 * m_copy).sum()
+                        acc[5] += (b_lens * m_copy).sum()
+                        acc[6] += (nll64 * m_ctx).sum()
+                        acc[7] += (b_lens * m_ctx).sum()
 
-            prev_scored = hi
-            if hi >= n:
-                break
-            lo += S
+                prev_scored = hi
+                if hi >= n:
+                    break
+                lo += S
 
     if use_ddp and world > 1:
         dist.all_reduce(acc, op=dist.ReduceOp.SUM)
@@ -452,56 +461,57 @@ def calibrate_static_temp_val_sel(
     nll_2d = torch.zeros(2, n_t, n_a, dtype=torch.float64, device=device) if use_2d else None
     fold_bytes = torch.zeros(2, dtype=torch.float64, device=device)
 
-    for j in range(rank, len(doc_slices), max(1, world)):
-        d_toks, d_cats = doc_slices[j]
-        L_doc = len(d_toks)
-        if L_doc < 2:
-            continue
-        f_idx = j & 1
-        prev = 0
-        start = 0
-        while True:
-            end = min(L_doc, start + seq_len)
-            w_toks = d_toks[start:end]
-            w_cats = d_cats[start:end]
-            T_w = len(w_toks)
-            if T_w >= 2:
-                ids_t = torch.from_numpy(w_toks).to(device=device, dtype=torch.long)
-                cats_t = torch.from_numpy(w_cats).to(device=device, dtype=torch.long)
-                cu, mx = M.doc_boundaries(ids_t.unsqueeze(0), eos_id=eos_id)
-                h = model.hidden(ids_t, cu, max(1, mx))
-                lo_pos = max(1, prev - start)
-                if lo_pos < T_w:
-                    tgt_all = ids_t[lo_pos:T_w]
-                    cat_all = cats_t[lo_pos:T_w]
-                    inp_prev = ids_t[lo_pos - 1 : T_w - 1]
-                    valid_m = (inp_prev != eos_id) & (tgt_all != eos_id)
-                    idx_a = torch.nonzero(valid_m & ((cat_all == 6) | (cat_all == 7)), as_tuple=False).squeeze(-1)
-                    if idx_a.numel() > 0:
-                        h_a = h[lo_pos - 1 : T_w - 1].index_select(0, idx_a)
-                        tgt_a = tgt_all.index_select(0, idx_a)
-                        fold_bytes[f_idx] += pb_lens_gpu.index_select(0, tgt_a).to(torch.float64).sum()
-                        na = tgt_a.numel()
-                        for c0 in range(0, na, 4096):
-                            c1 = min(na, c0 + 4096)
-                            lg_w = (h_a[c0:c1].to(W.dtype) @ W.t()).float()
-                            tc = tgt_a[c0:c1]
-                            lg_full = (lg_w + hb_cal) if hb_cal is not None else lg_w
-                            for ti, tau in enumerate(tau_grid):
-                                inv_t = 1.0 / tau
-                                nll_1d[f_idx, ti] += F.cross_entropy(
-                                    lg_full * inv_t, tc, reduction="sum"
-                                ).to(torch.float64)
-                                if use_2d:
-                                    lg_ws = lg_w * inv_t
-                                    for ai, ab in enumerate(alpha_grid):
-                                        nll_2d[f_idx, ti, ai] += F.cross_entropy(
-                                            lg_ws + ab * hb_cal, tc, reduction="sum"
-                                        ).to(torch.float64)
-            prev = end
-            if end >= L_doc:
-                break
-            start += S
+    with M.uncompiled_blocks():
+        for j in range(rank, len(doc_slices), max(1, world)):
+            d_toks, d_cats = doc_slices[j]
+            L_doc = len(d_toks)
+            if L_doc < 2:
+                continue
+            f_idx = j & 1
+            prev = 0
+            start = 0
+            while True:
+                end = min(L_doc, start + seq_len)
+                w_toks = d_toks[start:end]
+                w_cats = d_cats[start:end]
+                T_w = len(w_toks)
+                if T_w >= 2:
+                    ids_t = torch.from_numpy(w_toks).to(device=device, dtype=torch.long)
+                    cats_t = torch.from_numpy(w_cats).to(device=device, dtype=torch.long)
+                    cu, mx = M.doc_boundaries(ids_t.unsqueeze(0), eos_id=eos_id)
+                    h = model.hidden(ids_t, cu, max(1, mx))
+                    lo_pos = max(1, prev - start)
+                    if lo_pos < T_w:
+                        tgt_all = ids_t[lo_pos:T_w]
+                        cat_all = cats_t[lo_pos:T_w]
+                        inp_prev = ids_t[lo_pos - 1 : T_w - 1]
+                        valid_m = (inp_prev != eos_id) & (tgt_all != eos_id)
+                        idx_a = torch.nonzero(valid_m & ((cat_all == 6) | (cat_all == 7)), as_tuple=False).squeeze(-1)
+                        if idx_a.numel() > 0:
+                            h_a = h[lo_pos - 1 : T_w - 1].index_select(0, idx_a)
+                            tgt_a = tgt_all.index_select(0, idx_a)
+                            fold_bytes[f_idx] += pb_lens_gpu.index_select(0, tgt_a).to(torch.float64).sum()
+                            na = tgt_a.numel()
+                            for c0 in range(0, na, 4096):
+                                c1 = min(na, c0 + 4096)
+                                lg_w = (h_a[c0:c1].to(W.dtype) @ W.t()).float()
+                                tc = tgt_a[c0:c1]
+                                lg_full = (lg_w + hb_cal) if hb_cal is not None else lg_w
+                                for ti, tau in enumerate(tau_grid):
+                                    inv_t = 1.0 / tau
+                                    nll_1d[f_idx, ti] += F.cross_entropy(
+                                        lg_full * inv_t, tc, reduction="sum"
+                                    ).to(torch.float64)
+                                    if use_2d:
+                                        lg_ws = lg_w * inv_t
+                                        for ai, ab in enumerate(alpha_grid):
+                                            nll_2d[f_idx, ti, ai] += F.cross_entropy(
+                                                lg_ws + ab * hb_cal, tc, reduction="sum"
+                                            ).to(torch.float64)
+                prev = end
+                if end >= L_doc:
+                    break
+                start += S
 
     if use_ddp and world > 1:
         dist.all_reduce(nll_1d, op=dist.ReduceOp.SUM)
@@ -558,6 +568,237 @@ def calibrate_static_temp_val_sel(
         tau_b = float(tau_grid[best_1d_i])
         return tau_b, 1.0 / tau_b, bpb_1d, bpb_id, "1d_single"
     return 1.0, 1.0, bpb_id, bpb_id, "id_single"
+
+
+@torch.no_grad()
+def fit_and_select_post_id_inv_tau(
+    model: M.Inkling2Mini,
+    doc_slices,
+    pb_lens_gpu: torch.Tensor,
+    seq_len: int,
+    eos_id: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    pseudo_ms=(12.0, 24.0, 48.0, 96.0, 192.0),
+    n_newton: int = 6,
+    s_lo: float = 0.72,
+    s_hi: float = 1.38,
+):
+    """Orthogonal Stage-2 Empirical-Bayes per-input-token inverse temperature `id_inv_tau[ids[t]]`.
+
+    Runs AFTER 2D_LP is folded into `lm_head.weight` and `head_bias`. Fits strictly convex damped
+    1D Newton updates over `pseudo_ms` using strict 2-fold repo-disjoint OOF CV + split-half guard,
+    requiring BOTH folds AND combined OOF to beat identity before accepting. Pure static, strictly
+    causal (`ids[t]` scales logits predicting `ids[t+1]`), `<0.05s` dev overhead.
+    """
+    V = int(model.lm_head.weight.shape[0])
+    ones_s = torch.ones(V, dtype=torch.float32, device=device)
+    if len(doc_slices) == 0:
+        return ones_s, {"accepted": False, "reason": "no_docs"}
+
+    was_train = model.training
+    model.eval()
+    model.mark_weights_dirty()
+    W = model.effective_lm_head_weight(torch.bfloat16 if device.type == "cuda" else torch.float32).contiguous()
+    hb = model.head_bias.float() if model.head_bias is not None else None
+    S = max(1, seq_len // 2)
+
+    h_list, prev_list, tgt_list, fold_list = [], [], [], []
+    fold_bytes = torch.zeros(2, dtype=torch.float64, device=device)
+    with M.uncompiled_blocks():
+        for j in range(rank, len(doc_slices), max(1, world)):
+            d_toks, d_cats = doc_slices[j]
+            L_doc = len(d_toks)
+            if L_doc < 2:
+                continue
+            f_idx = j & 1
+            prev = 0
+            start = 0
+            while True:
+                end = min(L_doc, start + seq_len)
+                w_toks = d_toks[start:end]
+                w_cats = d_cats[start:end]
+                T_w = len(w_toks)
+                if T_w >= 2:
+                    ids_t = torch.from_numpy(w_toks).to(device=device, dtype=torch.long)
+                    cats_t = torch.from_numpy(w_cats).to(device=device, dtype=torch.long)
+                    cu, mx = M.doc_boundaries(ids_t.unsqueeze(0), eos_id=eos_id)
+                    h = model.hidden(ids_t, cu, max(1, mx))
+                    lo_pos = max(1, prev - start)
+                    if lo_pos < T_w:
+                        tgt_all = ids_t[lo_pos:T_w]
+                        cat_all = cats_t[lo_pos:T_w]
+                        inp_prev = ids_t[lo_pos - 1 : T_w - 1]
+                        valid_m = (inp_prev != eos_id) & (tgt_all != eos_id)
+                        idx_a = torch.nonzero(valid_m & ((cat_all == 6) | (cat_all == 7)), as_tuple=False).squeeze(-1)
+                        if idx_a.numel() > 0:
+                            h_list.append(h[lo_pos - 1 : T_w - 1].index_select(0, idx_a).to(W.dtype))
+                            prev_list.append(inp_prev.index_select(0, idx_a))
+                            tgt_list.append(tgt_all.index_select(0, idx_a))
+                            fold_list.append(torch.full((idx_a.numel(),), f_idx, dtype=torch.int8, device=device))
+                            fold_bytes[f_idx] += pb_lens_gpu.index_select(0, tgt_all.index_select(0, idx_a)).to(torch.float64).sum()
+                prev = end
+                if end >= L_doc:
+                    break
+                start += S
+
+    if use_ddp and world > 1:
+        dist.all_reduce(fold_bytes, op=dist.ReduceOp.SUM)
+    fb = fold_bytes.cpu().numpy()
+    tb = float(fb[0] + fb[1])
+    if tb <= 0.0:
+        if was_train:
+            model.train()
+        return ones_s, {"accepted": False, "reason": "zero_bytes"}
+
+    if h_list:
+        H_loc = torch.cat(h_list, 0)
+        P_loc = torch.cat(prev_list, 0)
+        Y_loc = torch.cat(tgt_list, 0)
+        F_loc = torch.cat(fold_list, 0)
+    else:
+        H_loc = torch.empty((0, W.shape[1]), dtype=W.dtype, device=device)
+        P_loc = torch.empty((0,), dtype=torch.long, device=device)
+        Y_loc = torch.empty((0,), dtype=torch.long, device=device)
+        F_loc = torch.empty((0,), dtype=torch.int8, device=device)
+    del h_list, prev_list, tgt_list, fold_list
+
+    N_loc = int(Y_loc.numel())
+    K = len(pseudo_ms)
+    lams = torch.tensor([float(m) for m in pseudo_ms], dtype=torch.float64, device=device).unsqueeze(1)
+    chunk_sz = 2048
+    inv_ln2 = 1.0 / math.log(2.0)
+
+    def _newton_folds(s_init_2kv: torch.Tensor, use_split_folds: bool, lams_vec: torch.Tensor):
+        # s_init_2kv: [2, K_cur, V] (if use_split_folds) or [1, K_cur, V] (if full fit)
+        s_cur = s_init_2kv.clone()
+        n_f, k_c, _ = s_cur.shape
+        buf = torch.zeros((2, n_f, k_c, V), dtype=torch.float64, device=device)
+        for _ in range(int(n_newton)):
+            buf.zero_()
+            for c0 in range(0, N_loc, chunk_sz):
+                c1 = min(N_loc, c0 + chunk_sz)
+                lg = (H_loc[c0:c1] @ W.t()).float()
+                if hb is not None:
+                    lg = lg + hb
+                z0 = lg - lg.max(dim=-1, keepdim=True).values
+                yc = Y_loc[c0:c1]
+                pc = P_loc[c0:c1]
+                fc = F_loc[c0:c1]
+                z0_tgt = z0.gather(1, yc.unsqueeze(1)).squeeze(1)
+                for f_i in range(n_f):
+                    if use_split_folds:
+                        m_f = (fc == f_i)
+                        if not bool(m_f.any()):
+                            continue
+                        z_sub = z0[m_f]
+                        p_sub = pc[m_f]
+                        zt_sub = z0_tgt[m_f]
+                    else:
+                        z_sub = z0
+                        p_sub = pc
+                        zt_sub = z0_tgt
+                    for ki in range(k_c):
+                        sc = s_cur[f_i, ki].index_select(0, p_sub).float()
+                        w = torch.exp(z_sub * sc.unsqueeze(-1))
+                        Zs = w.sum(dim=-1).clamp_min(1e-30)
+                        wz = w * z_sub
+                        mu0 = wz.sum(dim=-1) / Zs
+                        e2 = (wz * z_sub).sum(dim=-1) / Zs
+                        var = (e2 - mu0.square()).clamp_min(0.0)
+                        buf[0, f_i, ki].scatter_add_(0, p_sub, (mu0 - zt_sub).to(torch.float64))
+                        buf[1, f_i, ki].scatter_add_(0, p_sub, var.to(torch.float64))
+            if use_ddp and world > 1:
+                dist.all_reduce(buf, op=dist.ReduceOp.SUM)
+            gh0 = buf[0]
+            gh1 = buf[1]
+            step = (gh0 + lams_vec.unsqueeze(0) * (s_cur - 1.0)) / (gh1 + lams_vec.unsqueeze(0)).clamp_min(1e-6)
+            s_cur = (s_cur - step.clamp(-0.20, 0.20)).clamp(float(s_lo), float(s_hi))
+        return s_cur
+
+    has_two_folds = (fb[0] > 0.0) and (fb[1] > 0.0)
+    if has_two_folds:
+        s_init = torch.ones((2, K, V), dtype=torch.float64, device=device)
+        s_folds = _newton_folds(s_init, use_split_folds=True, lams_vec=lams)  # [2, K, V]
+        # Strict 2-fold OOF evaluation: score fold 1 with s_folds[0], fold 0 with s_folds[1], plus identity baseline
+        nll_oof = torch.zeros((2, K + 1), dtype=torch.float64, device=device)
+        for c0 in range(0, N_loc, chunk_sz):
+            c1 = min(N_loc, c0 + chunk_sz)
+            lg = (H_loc[c0:c1] @ W.t()).float()
+            if hb is not None:
+                lg = lg + hb
+            yc = Y_loc[c0:c1]
+            pc = P_loc[c0:c1]
+            fc = F_loc[c0:c1]
+            for f_i in (0, 1):
+                m_f = (fc == f_i)
+                if not bool(m_f.any()):
+                    continue
+                lg_sub = lg[m_f]
+                y_sub = yc[m_f]
+                p_sub = pc[m_f]
+                nll_oof[f_i, K] += F.cross_entropy(lg_sub, y_sub, reduction="sum").to(torch.float64)
+                other_f = 1 - f_i
+                for ki in range(K):
+                    sc = s_folds[other_f, ki].index_select(0, p_sub).float()
+                    nll_oof[f_i, ki] += F.cross_entropy(lg_sub * sc.unsqueeze(-1), y_sub, reduction="sum").to(torch.float64)
+        if use_ddp and world > 1:
+            dist.all_reduce(nll_oof, op=dist.ReduceOp.SUM)
+        no = nll_oof.cpu().numpy()
+        base0 = float(no[0, K]) * inv_ln2 / float(fb[0])
+        base1 = float(no[1, K]) * inv_ln2 / float(fb[1])
+        base_bpb = float(no[0, K] + no[1, K]) * inv_ln2 / tb
+        best_k = None
+        best_oof = base_bpb - 1e-4
+        oof_by_m = {}
+        for ki, pm in enumerate(pseudo_ms):
+            v0 = float(no[0, ki]) * inv_ln2 / float(fb[0])
+            v1 = float(no[1, ki]) * inv_ln2 / float(fb[1])
+            vo = float(no[0, ki] + no[1, ki]) * inv_ln2 / tb
+            oof_by_m[str(pm)] = round(vo, 6)
+            if (v0 < base0 - 1e-4) and (v1 < base1 - 1e-4) and (vo < best_oof):
+                best_oof = vo
+                best_k = ki
+        if best_k is None:
+            if was_train:
+                model.train()
+            return ones_s, {
+                "accepted": False,
+                "reason": "oof_guard",
+                "base_bpb": round(base_bpb, 6),
+                "oof_by_m": oof_by_m,
+            }
+        best_m = float(pseudo_ms[best_k])
+        lam_best = torch.tensor([[best_m]], dtype=torch.float64, device=device)
+        s_full = _newton_folds(
+            torch.ones((1, 1, V), dtype=torch.float64, device=device),
+            use_split_folds=False,
+            lams_vec=lam_best,
+        )[0, 0].float()
+        if was_train:
+            model.train()
+        dev_abs = (s_full - 1.0).abs()
+        return s_full, {
+            "accepted": True,
+            "mode": "2fold_oof",
+            "pseudo_m": best_m,
+            "base_bpb": round(base_bpb, 6),
+            "oof_bpb": round(best_oof, 6),
+            "oof_delta_bpb": round(best_oof - base_bpb, 6),
+            "oof_by_m": oof_by_m,
+            "n_docs": len(doc_slices),
+            "active_toks": int((dev_abs > 1e-3).sum().item()),
+            "min_s": round(float(s_full.min().item()), 4),
+            "max_s": round(float(s_full.max().item()), 4),
+            "std_s": round(float(s_full.std().item()), 4),
+        }
+
+    # Single-fold fallback (tiny smoke test with 1 doc): conservatively keep identity
+    if was_train:
+        model.train()
+    return ones_s, {"accepted": False, "reason": "single_fold"}
 
 
 def _reg_decay_scale(t_frac: float, start: float, end: float) -> float:
@@ -712,7 +953,8 @@ def main():
         prompt_hashes, sess_hashes, shard_of, _, eff_shards = DU.compute_prompt_hashes_and_shards(
             toks, offs, tagger, n_shards=args.stratify_shards, seed=args.seed
         )
-        n_tot_hold = int(args.val_sel_docs) + int(args.unseen_val_docs)
+        n_aux_cal = int(args.id_tau_aux_docs) if str(args.id_inv_tau_mode) == "post_logit" else 0
+        n_tot_hold = int(args.val_sel_docs) + n_aux_cal + int(args.unseen_val_docs)
         all_hold = DU.pick_unseen_holdout_docs(
             offs, meta, prompt_hashes, k_holdout=n_tot_hold, seed=args.seed, seq_len=args.seq_len,
             prefer_resolved=True,
@@ -720,8 +962,20 @@ def main():
         rng_split = np.random.default_rng((args.seed, 99199))
         hold_perm = list(all_hold)
         rng_split.shuffle(hold_perm)
-        val_sel_idx = sorted(hold_perm[: int(args.val_sel_docs)])
-        unseen_val_idx = sorted(hold_perm[int(args.val_sel_docs) : int(args.val_sel_docs) + int(args.unseen_val_docs)])
+        if len(hold_perm) >= n_tot_hold:
+            n_vs = int(args.val_sel_docs)
+            n_ac = n_aux_cal
+            n_uv = int(args.unseen_val_docs)
+        else:
+            # Graceful proportional split on small smoke-test corpora
+            n_h = len(hold_perm)
+            n_vs = min(int(args.val_sel_docs), max(1 if n_h >= 1 else 0, (n_h * max(1, int(args.val_sel_docs))) // max(1, n_tot_hold)))
+            rem = max(0, n_h - n_vs)
+            n_uv = min(int(args.unseen_val_docs), rem // (2 if n_aux_cal > 0 else 1))
+            n_ac = min(n_aux_cal, max(0, rem - n_uv))
+        val_sel_idx = sorted(hold_perm[:n_vs])
+        aux_cal_idx = sorted(hold_perm[n_vs : n_vs + n_ac])
+        unseen_val_idx = sorted(hold_perm[n_vs + n_ac : n_vs + n_ac + n_uv])
         holdout_set = set(all_hold)
 
         p_inc_main, repo_ids_main, plan_main_stats = DU.compute_selection_plan(
@@ -821,7 +1075,7 @@ def main():
         hold_prompt_crcs = frozenset(hold_prompt_crcs_l)
 
         print(
-            f"[plan] val_sel={len(val_sel_idx)} unseen_val={len(unseen_val_idx)} seen_train={len(seen_train_idx)} "
+            f"[plan] val_sel={len(val_sel_idx)} aux_cal={len(aux_cal_idx)} unseen_val={len(unseen_val_idx)} seen_train={len(seen_train_idx)} "
             f"holdout_repo_overlap={repo_overlap} hold_prompt_crcs={len(hold_prompt_crcs)}",
             flush=True,
         )
@@ -834,7 +1088,7 @@ def main():
         )
         return (
             sess_hashes, shard_of, eff_shards,
-            val_sel_idx, unseen_val_idx, seen_train_idx, holdout_set,
+            val_sel_idx, aux_cal_idx, unseen_val_idx, seen_train_idx, holdout_set,
             p_inc_main, repo_ids_main, plan_main_stats,
             p_inc_cool, repo_ids_cool, plan_cool_stats,
             repo_overlap,
@@ -843,7 +1097,7 @@ def main():
 
     (
         sess_hashes, shard_of, eff_shards,
-        val_sel_idx, unseen_val_idx, seen_train_idx, holdout_set,
+        val_sel_idx, aux_cal_idx, unseen_val_idx, seen_train_idx, holdout_set,
         p_inc_main, repo_ids_main, plan_main_stats,
         p_inc_cool, repo_ids_cool, plan_cool_stats,
         repo_overlap,
@@ -964,6 +1218,7 @@ def main():
                 print(f"[extra] no subsets found under {extra_dir}; running on primary split only", flush=True)
 
     val_sel_docs = build_eval_doc_slices(toks, cats_mmap, offs, val_sel_idx)
+    aux_cal_docs = build_eval_doc_slices(toks, cats_mmap, offs, aux_cal_idx)
     unseen_val_docs = build_eval_doc_slices(toks, cats_mmap, offs, unseen_val_idx)
     seen_train_docs = build_eval_doc_slices(toks, cats_mmap, offs, seen_train_idx)
 
@@ -1012,6 +1267,8 @@ def main():
         "mlp_down_radius_scale": float(args.mlp_down_radius_scale),
         "use_boundary_msar": bool(args.use_boundary_msar),
         "use_canon_d": bool(args.use_canon_d),
+        "ar_reset_boundary": bool(args.ar_reset_boundary),
+        "id_inv_tau_mode": str(args.id_inv_tau_mode),
         "head_bias_mode": str(args.head_bias_mode),
         "use_xsa_full": bool(args.use_xsa_full),
         "ngram_inject": str(args.ngram_inject),
@@ -1390,7 +1647,7 @@ def main():
             a_prog = min(1.0, max(0.0, (t_frac - args.anneal_start) / max(1e-6, 1.0 - args.anneal_start)))
             af_dead = 1.0 - (1.0 - anneal_min_dead) * a_prog
             af_src = 1.0 - (1.0 - anneal_min_src) * a_prog
-        p_cal = min(1.0, max(0.0, (t_frac - 0.72) / 0.20))
+        p_cal = 0.0 if bool(args.asym_keep_cd) else min(1.0, max(0.0, (t_frac - 0.72) / 0.20))
         w6_cur = (1.0 - p_cal) * args.w_args_synth + p_cal * args.w_args
         w7_cur = (1.0 - p_cal) * args.w_args_copy + p_cal * args.w_args
         w_sys_cur = float(args.w_sys_pass2) if (bool(args.ibd_mask) and pass_est >= 1.0) else float(args.w_sys)
@@ -1521,7 +1778,7 @@ def main():
                 ce_ws, opt.g_head_sh, head_works, args_stats_out,
                 conj_tgt, beta_conj_cur, True, float(args.z_loss_coeff), None, head_surf_owners,
                 inv_micro, (m_i > 0), (m_i == n_micro - 1),
-                bias_bf16, gb_fp32,
+                bias_bf16, gb_fp32, float(args.ls_nonargs),
             )
             loss_main_sum = loss_main_sum + loss_main_m.detach()
             anll_sum = anll_sum + args_stats_out[0]
@@ -1545,7 +1802,7 @@ def main():
                         w_stats[1], None, 8.0 * inv_micro, mtp_ws, None, None, None,
                         None, 0.0, False, 0.0, None, None,
                         inv_micro, False, False,
-                        bias_bf16, None,
+                        bias_bf16, None, 0.0,
                     )
                     total_loss_m = total_loss_m + lam2_cur * loss2
                 if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
@@ -1560,7 +1817,7 @@ def main():
                         w_stats[2], None, 8.0 * inv_micro, mtp_ws, None, None, None,
                         None, 0.0, False, 0.0, None, None,
                         inv_micro, False, False,
-                        bias_bf16, None,
+                        bias_bf16, None, 0.0,
                     )
                     total_loss_m = total_loss_m + lam3_cur * loss3
 
@@ -2127,6 +2384,18 @@ def main():
                 flush=True,
             )
 
+    id_inv_tau_meta = {"accepted": False, "reason": "disabled"}
+    if str(args.id_inv_tau_mode) == "post_logit" and model.id_inv_tau is not None:
+        id_cal_docs = val_sel_docs + aux_cal_docs
+        if len(id_cal_docs) > 0:
+            s_vec, id_inv_tau_meta = fit_and_select_post_id_inv_tau(
+                model, id_cal_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp,
+            )
+            if id_inv_tau_meta.get("accepted", False):
+                model.set_id_inv_tau_(s_vec)
+            if rank == 0:
+                print(f"[id_inv_tau] {id_inv_tau_meta}", flush=True)
+
     final_unseen = {}
     final_seen = {}
     final_gap = float("nan")
@@ -2140,8 +2409,8 @@ def main():
         final_gap = final_unseen["args_bpb"] - final_seen["args_bpb"]
         if rank == 0:
             print(
-                f"[final_gap] winner={best_name} tau={best_tau:.3f} | seen={final_seen['args_bpb']:.5f} "
-                f"unseen={final_unseen['args_bpb']:.5f} gap={final_gap:+.5f} "
+                f"[final_gap] winner={best_name} tau={best_tau:.3f} id_tau={id_inv_tau_meta.get('accepted', False)} | "
+                f"seen={final_seen['args_bpb']:.5f} unseen={final_unseen['args_bpb']:.5f} gap={final_gap:+.5f} "
                 f"(unseen_synth={final_unseen['synth_bpb']:.5f} unseen_copy={final_unseen['copy_bpb']:.5f})",
                 flush=True,
             )
@@ -2163,6 +2432,7 @@ def main():
             "static_temp_folded": float(best_tau),
             "static_bias_scale_folded": float(best_alpha_b),
             "static_cal_mode": cal_mode,
+            "id_inv_tau_meta": id_inv_tau_meta,
         }
         with open(os.path.join(args.out, "config.json"), "w", encoding="utf-8") as f:
             json.dump(cfg_out, f, indent=2)
@@ -2181,6 +2451,7 @@ def main():
             "static_temp_folded": float(best_tau),
             "static_bias_scale_folded": float(best_alpha_b),
             "static_cal_mode": cal_mode,
+            "id_inv_tau_meta": id_inv_tau_meta,
             "val_sel_results": swa_results,
             "final_seen": final_seen,
             "final_unseen": final_unseen,

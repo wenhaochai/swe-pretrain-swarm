@@ -1,26 +1,36 @@
-# `[B][60m]` `sr-38/exp13-groupb-inkling1p-prop-fourier-60m`
+# `exp15-groupb-inkling16l-dct-msar-canond-ls-idtau-2h4` (`sr-38`, Group B: Data Efficiency)
 
-- **Builds-on:** `sr-38/exp12-groupb-inkling1p-datav2-argdense-r85-60m@2cda5197`
-- **Co-builds-on:** `/opt/start/arch/inkling_2_mini`, `sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26`, `sr-72/d-inkling-fourier`, `sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0@ad98e0c9`, `sr-16/d-inkling-static-sconv@759889d2`, `sr-56/d-attnres-squeeze@3e3276d`, `sr-21/exp06-cursor-antiloop@04c87c5`, `sr-25/reposqrt-lse0@cc36bcc`
-- **Campaign / Group:** `nanotb` speedrun — **Group B: Data Efficiency** (`pure_static=True`, `test_time_adaptation=False`, `0` `/data/dev` reads, `0` hardcoded subset/tool/field/path/language names per `README.md §1.2`)
+- **Builds-on**: `sr-38/exp14-groupb-inkling1p-msar-canond-2dcal-60m@a5102ff81`
+- **Trunk**: Pure-static `Inkling 2 Mini` (`/opt/start/arch/inkling_2_mini`) scaled to an exact `WS=8` zero-padding `16L x 1024D` geometry (`284.48M` params, `192` MuonH matrices, **`0.00%` shard padding** across all 6 shape buckets, `4` Full-32K layers `@ [3, 7, 11, 15]`, `12` W1024 SWA layers, `4` BoundaryMSAR12 blocks `@ [0, 4, 8, 12]`, `DenseVE-b4` on 8 layers `[0, 3, 4, 7, 8, 11, 12, 15]`, `ar_reset_boundary=True`, `use_xsa_full=False`, `z_loss_coeff=0.0`).
+- **Budget**: `target_train_wall = 8400.0s`, `post_reserve_s = 80.0s` (stays strictly inside the `<= 9,000s` high-priority short queue; `budget.json = {"test_time_adaptation": false}` with no `"seconds"` field and `/shared/long_run/sr-38` absent).
 
-## Summary of Verified Upgrades over `exp12`
+## What Changed Over `exp14` (Each Component Validated on Multi-Seed OOS Ablations + GPU Evidence)
 
-1. **Exact Smoothed Micro-Averaged Proportional Window Sampling (`prop_exact`, `alpha=0.15`) — Group B Data-v3 (`git-bug 35f29c2`)**
-   - Because `dev_bpb_tool_args` is micro-averaged across all supervised `<tool_args>` bytes, uniform window selection under-samples arg-dense trajectories while Best-of-K order-statistic sampling ($p(w) \propto F(w)^{k-1}$) distorts the target measure nonlinearly.
-   - Sampling windows proportionally to $p(w) \propto n_{\text{args}}(w) + 0.15 \cdot \max(1, \bar{n})$ across main (`data_utils.py`), cooldown (`data_utils.py`), and streaming extra (`extra_stream.py`) aligns training FLOPs with the exact Bayes-optimal micro-averaged target measure while preserving positive support on context-only windows.
-   - **Controlled MultiLang OOS Ablation (`exp13a`, 8 arms × 3 seeds = 24 runs, 72 unseen repo docs `45 Py + 27 ML`, 0 `/data/dev` reads):**
-     - `D3_prop_exact`: **`1.94293`** vs `D0_exp12_base` (`argdense_k=3`): `1.98779` (**`-0.04487 BPB`**, **`3/3` seeds**, **`47/72` docs**, `#1 Py 1.8514`, `#1 ML 2.0835`, **8× lower seed std** `0.0032` vs `0.0267`).
-   - **Controlled Follow-Up (`exp13b`, 6 arms × 3 seeds = 18 runs):**
-     - `P4_prop_exp55` (`prop_exact` in main/extra/cool + DSIR-13 `extra_p=0.55`): **`1.93052`** (**`-0.01134 BPB` vs `P0`, `-0.05727 BPB` total vs `exp12`**, `#1 Py 1.8294`, `#1 ML 2.0857`).
+1. **Exact Zero-Padding `16L x 1024D` `4x4` Inkling Geometry (`model.py`, `train.py`)**:
+   - Moves from `18L` (`3` full layers, `4` padded MuonH matrices) to `16L` (`4` full-32K layers `@ [3,7,11,15]` per `DIGEST_02.draft.md §8` >=4 global-copy-layer guardrail; `4x4` AttnRes blocks; `DenseVE-b4` on 8 layers `[0,3,4,7,8,11,12,15]`, Zhou et al., 2024, `arXiv:2410.17897`).
+   - Every MuonH shape bucket (`(1024,1024):48`, `(256,1024):56`, `(16,1024):24`, `(1024,16):16`, `(3072,1024):32`, `(1024,3072):16`) is an exact multiple of 8 (`0.00%` padding), yielding ~11% faster step time for the `2.4h` horizon (`~17,000+` steps / `~4.5B+` tokens).
+   - Disables `use_xsa_full` (`0/7` on GPU) and `z_loss_coeff=0.0` (`0/11` on GPU), and wraps all variable-length eval/calibration calls in `M.uncompiled_blocks()` to eliminate `torch.compile` recompilation stalls.
+   - Keeps `ar_reset_boundary=True` after `exp15b` (`4x3`-seed OOS) proved `True` beats `False` by **`-7.56 mBPB`** (`2D_LP`) / **`-6.21 mBPB`** (`2D+idT`).
 
-2. **All-18L Orthonormal DCT-II Split-Band FlashAttention-3 + Boundary-Aligned Full-32K (`Full@[3, 9, 15]`)**
-   - Integrates `inkling_attn_fourier.py` + `inkling_split_band_attn.py` (`fourier_rel_near=64, fourier_rel_freqs=32`): exact 64-tap near-band Triton kernel + 32-mode orthonormal DCT-II mid-band `[64, 1024)` SM90 FA3 (`hd=128`) + far-band `[1024, 32768)` SM90 FA3 (`hd=64`), with exact `projected_rel_proj` CPU parity and automatic one-time BF16 fwd+bwd numerical self-check.
-   - Proven on 8×H100 by `sr-03` (`nanotb/399`, `0.14028` @ `5,994` steps, `+25%` step rate over `SPLIT_FAR`-only).
-   - Paired with `n_layers_per_attn_res_block=3` (6 blocks, `nb <= 6 -> kp = 8` zero-spill `inkling_attnres`), `full_attn_offset=3` (`Full@[3, 9, 15]` immediately after `BlockAttnRes` boundaries), `DenseVE-b3` on boundary layers `[0, 3, 6, 9, 12, 15]` (Zhou et al. 2024, `arXiv:2410.17897`), `SublayerScale(2.0, 0.5)`, `SmearGate`, `stage3_double=0` (`~5,950` constant-262K steps -> `0.995` ep main, `0.62` ep cool, `0.52B` fresh DSIR-13 extra), and frozen corpus-size-invariant `mpt=8.0` `RepoSqrt ArgsOnly-LSE0` `head_bias`.
+2. **Zero-Overhead SM90-Fused Non-Args Label Smoothing (`cuda_kernels.py`, `train.py`)**:
+   - Adds `ls_nonargs = 0.25` directly inside `dense_ce_online_bf16_inplace_kernel` (32B static SMEM `warp_z[NUM_WARPS]`, 0 extra dynamic SMEM, 0 extra barriers, 396-CTA SM90 occupancy preserved) applied **only** to non-`<tool_args>` tokens (`0.0` on `<tool_args>`).
+   - Verified CPU parity (`<= 4.77e-7` loss, `<= 1.12e-8` grad) and 3/3-seed OOS wins in both `exp15a` (`-17.4 mBPB` raw / `-9.38 mBPB` 2D_LP, 21/24 docs) and `exp15b` (`-10.23 mBPB` `2D+idT`, 3/3 seeds).
 
-## Citations
-- Xie et al. (2023), *Data Selection for Language Models via Importance Resampling (DSIR)*, `arXiv:2302.03169`
-- Zhou et al. (2024), *Value Residual Learning for Alleviating Attention Concentration in Transformers*, `arXiv:2410.17897`
-- Muennighoff et al. (2023), *Scaling Data-Constrained Language Models*, `arXiv:2305.16264`
-- Hägele et al. (2024), *Scaling Laws and Compute-Optimal Training Beyond Fixed Training Durations (WSD)*, `arXiv:2405.18392`
+3. **Cooldown-Preserved Synth-Heavy Asymmetric `<tool_args>` Weighting (`train.py`)**:
+   - Sets `w_args_synth = 2.20`, `w_args_copy = 1.10`, `asym_keep_cd = 1` so hard synthesized argument tokens retain `2.0x` priority over already-easy copied argument tokens through cooldown (`exp15b` `X4` vs `X3`: `-6.28 mBPB` `2D_LP` / `-2.93 mBPB` `2D+idT` on top of `ls_nonargs=0.25`, beating baseline on 3/3 seeds).
+
+4. **Orthogonal 2-Stage Pure-Static Readout Calibration: `2D_LP` + Causal Empirical-Bayes `id_inv_tau[ids[t]]` (`model.py`, `train.py`)**:
+   - Stage 1 (`2D_LP`): fits `(1/tau_W*, alpha_b*)` on 24 repo-disjoint `val_sel_docs` via strict 2-fold OOF and folds into `lm_head.weight` and `head_bias` (`0.000s` eval overhead).
+   - Stage 2 (`id_inv_tau`, `post_logit`): fits strictly causal per-input-token inverse temperatures `s[ids[t]] in [0.72, 1.38]` on 48 repo-disjoint docs (`val_sel + aux_cal`, keeping `unseen_val` untouched) via 6-step exact convex Empirical-Bayes Newton over `pseudo_ms=(12, 24, 48, 96, 192)` with strict 2-fold OOF + split-half acceptance guard.
+   - Confirmed orthogonal & additive on **12/12 runs** in `exp15b` (**`-9.05` to `-12.40 mBPB` on top of `2D_LP`**, **`-23` to `-31 mBPB` over `1D`**), with verified `causal_check = True (max_diff = 0.0)` and `< 0.05s` dev scoring overhead.
+
+5. **Horizon-Scaled 2.4h Optimization & Data Schedule (`train.py`)**:
+   - Scales peak LR via `lr_mult = 0.88` for the `~2.4x` token horizon following Bjorck et al. (2024, ICLR 2025, `arXiv:2409.19913`).
+   - Uses `extra_p_a = 0.25`, `extra_p_b = 0.15` (`40% -> 25% -> 0%` at `0.75` for 25% pure-`/data/train` cooldown), `stage1_end = 0.12`, `stage2_end = 0.62`, EDM2 Power-EMA (Karras et al., 2024, `arXiv:2312.02696`), and Polar Express `ShardedInklingMuonH` (Amsel et al., 2025, `arXiv:2505.16932`; Liu et al., 2025, `arXiv:2502.16982`).
+
+## Pre-Flight Verification
+- Standalone `importlib.util.spec_from_file_location('x', 'model.py')`: **PASS**
+- `16L x 1024D` WS=8 MuonH audit: **`284.48M` params, `192` MuonH mats, `0` padded mats (`0.00%`)**
+- Mandatory 2-rank static Gloo DDP on judge-identical `data_view` (`extra_enable=1`, `ls_nonargs=0.25`, `SWA`, `2D_LP`, `id_inv_tau`, `unseen_val`): **PASS (`rc=0`, `2D_LP` & `id_inv_tau` both accepted via 2-fold OOF)**
+- `nanotb.score.run(..., gpus=0, causal=True, max_window=256)` with active `id_inv_tau`: **PASS (`causal_check=True, max_diff=0.0, roundtrip_check=True, offsets_check=True`)**
+- `nanotb.judge.check_submission` & `README.md §1.2` AST literal audit: **PASS (0 violations)**
