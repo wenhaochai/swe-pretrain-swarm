@@ -1,5 +1,5 @@
-Longer-context selector transfer: T512/B1 for both training arms, T512 scoring, fixed 512 training tokens/update.
-Four fresh 256-step args8 CPU fits, frozen selector, seeds 4/5 on same 96-doc fit and 48 held TRAIN repos.
-Gate: both new pooled BPB deltas negative; no production-length claim or archive change.
-Next: verify /tmp/sr51-window-context512-run/matched{4,5} and publish the preregistered report.
-Official args8 job 1 queued at 10:32 UTC; no duplicate. Control nanotb/420 0.16193670.
+Two-window selector passed both longer-context pairs: T512/B1 seed 4 −0.150971, seed 5 −0.181707 held-TRAIN BPB.
+Mean −0.166339, conditional repo interval [−0.206568,−0.123859]; 35/48 and 44/48 repositories improved.
+Four matched 256-update fits; fixed 131072 tokens per fit. Context and batch changed together vs T256.
+One-hour candidate 25095827… unchanged; validate official args8 pair before selecting the successor.
+Official args8 job 1 queued at 10:47 UTC; no duplicate. Control nanotb/420 0.16193670.
