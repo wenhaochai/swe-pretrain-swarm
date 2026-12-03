@@ -214,8 +214,8 @@ def parse():
     ap.add_argument("--meta_timeout_s", type=float, default=180.0)
     # Auto-Curated Dynamic Zero-Stall `/data/train/extra/` Curriculum + 20-Cat ExtraRoleGate
     ap.add_argument("--extra_enable", type=int, default=1)
-    ap.add_argument("--extra_p_t0", type=float, default=0.22)
-    ap.add_argument("--extra_p_t1", type=float, default=0.14)
+    ap.add_argument("--extra_p_t0", type=float, default=0.36)
+    ap.add_argument("--extra_p_t1", type=float, default=0.18)
     ap.add_argument("--extra_mid_start", type=float, default=0.58)
     ap.add_argument("--extra_cool_start", type=float, default=0.76)
     ap.add_argument("--extra_r2_keep", type=float, default=0.20)
@@ -3241,7 +3241,10 @@ def build_ensemble_member_specs(args) -> list:
     # em == 3: add 16L x 1280D wide MH-GAU (scales down gracefully for small CPU smoke tests)
     m2_ov = dict(arch="mhgau", seed=int(args.seed) + 200, lr_mult=1.0)
     if int(args.hidden) >= 1024 and int(args.layers) >= 16:
-        m2_ov.update(layers=16, hidden=1280, mlp_dim=3072, heads=20, kv_heads=20, head_dim=64, rope_dim=32)
+        m2_ov.update(
+            layers=16, hidden=1280, mlp_dim=3072, heads=20, kv_heads=20, head_dim=64, rope_dim=32,
+            window_schedule="2048,4096,8192,-1",
+        )
     m2 = dict(name="mhgau_wide_m2", rel_dir="m2", frac=0.33, overrides=m2_ov)
     return [m0, m1, m2]
 
