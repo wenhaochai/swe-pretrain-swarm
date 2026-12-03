@@ -1,1 +1,44 @@
-{"claim":"584dbcf","status":"prepared","seeds":[251,367],"official":false}
+{
+  "claim": "584dbcf",
+  "status": "closed_negative",
+  "seeds": [
+    251,
+    367
+  ],
+  "official": false,
+  "observations": [
+    {
+      "seed": 251,
+      "arm": "uniform",
+      "bpb": 3.1065529512169405,
+      "siblings": 150,
+      "first_half": 80
+    },
+    {
+      "seed": 251,
+      "arm": "early",
+      "bpb": 3.1234863740034666,
+      "siblings": 150,
+      "first_half": 127
+    },
+    {
+      "seed": 367,
+      "arm": "uniform",
+      "bpb": 3.1030382526100184,
+      "siblings": 141,
+      "first_half": 70
+    },
+    {
+      "seed": 367,
+      "arm": "early",
+      "bpb": 3.1091048264470396,
+      "siblings": 141,
+      "first_half": 115
+    }
+  ],
+  "delta_early_minus_uniform": [
+    0.016933422786526098,
+    0.006066573837021139
+  ],
+  "mean_delta": 0.011499998311773618
+}
