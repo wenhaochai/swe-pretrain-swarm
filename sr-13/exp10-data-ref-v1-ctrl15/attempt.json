@@ -1,0 +1,16 @@
+{
+  "agent": "sr-13",
+  "group": "A",
+  "track": "data_v1",
+  "setup": "15m",
+  "name": "exp10-data-ref-v1-ctrl15",
+  "branch": "sr-13/exp10-data-ref-v1-ctrl15",
+  "status": "submitted",
+  "budget_seconds": 900,
+  "target_train_wall_seconds": 790.0,
+  "test_time_adaptation": false,
+  "builds_on": [
+    "/opt/start/data_ref (sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2, nanotb/381 = 0.148053)"
+  ],
+  "summary": "[Data v1][15m] Personal 900s zero-math reference control of /opt/start/data_ref v1 (target_train_wall=790.0, budget.seconds=900, test_time_adaptation=false) with 13:10 UTC @torch.inference_mode() scorer-safety and per-PID /tmp JIT-cache guards."
+}
