@@ -1,5 +1,5 @@
-"""Unlooped 18-Layer Inkling 2 Mini (D=1024, loop_num_passes=1, Boundary-Aligned 5:1 SplitBand-FA3 Full-32K at L3/L9/L15)
-+ Group D SM90 Kernels (`inkling_attn_fused`, `inkling_split_band`, `inkling_attnres`, `inkling_sconv`, `inkling_static_sconv`, `inkling_ckpt`)
+"""data_ref_v2 trainer: sr-16's data_ref v1 recipe (nanotb/381) on a 12-layer unlooped Inkling 2 Mini with the nanotb/463
+kernels (`inkling_attn_fused` SPLIT_FAR, `inkling_attnres_v2`, `inkling_sconv`, `inkling_static_sconv`, `inkling_ckpt`)
 + `SublayerScale(2.0, 0.5)` + `<eos>`-Isolated `SmearGate` + `SystemBodyMacro` `IsoHomoCopyTikTok` + `DualSurface`
 + 396-CTA BF16 SMEM `HomoConj-CE` + `TF-MTP-{2,3}` + ZeRO-1 `ShardedInklingMuonH` (`FBall` + `RowEq-AdamH` + WSD + `Power-EMA` + `SWA` + `1/tau*`)
 + Dataset-Agnostic Pass-Gated `/data/train/extra/` Streaming (`extra_stream.py`).
@@ -117,7 +117,7 @@ def parse():
     ap.add_argument("--window_pattern", type=str, default="SSSSSL")
     ap.add_argument("--window_schedule", type=str, default="")
     ap.add_argument("--rope_theta", type=float, default=1000000.0)
-    ap.add_argument("--layers", type=int, default=18)
+    ap.add_argument("--layers", type=int, default=12)
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--mlp_dim", type=int, default=3072)
     ap.add_argument("--heads", type=int, default=16)
@@ -130,7 +130,7 @@ def parse():
     ap.add_argument("--sconv_kernel", type=int, default=4)
     ap.add_argument("--loop_passes", type=int, default=1)
     ap.add_argument("--loop_start", type=int, default=3)
-    ap.add_argument("--loop_end", type=int, default=15)
+    ap.add_argument("--loop_end", type=int, default=12)
     ap.add_argument("--attn_res_block", type=int, default=3)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
@@ -139,7 +139,7 @@ def parse():
     ap.add_argument("--full_attn_offset", type=int, default=3,
                     help="5:1 Full-32K placement: 3=BlockAttnRes l%3==0 boundaries (L3,L9,L15[,L21]), 5=stock (L5,L11,L17[,L23])")
     ap.add_argument("--use_split_band", type=int, default=1,
-                    help="1=SplitBand-FA3 (Near W=1024 Triton + Far >=1024 SM90 FA3) on Full-32K layers")
+                    help="unused since data_ref_v2: full layers always split band/far inside inkling_attn_fused (SPLIT_FAR)")
     ap.add_argument("--use_smear", type=int, default=1,
                     help="1=enable <eos>-isolated Pre-Layer-0 SmearGate (sr-11 #07fe188)")
     ap.add_argument("--indep_head", type=int, default=1)
@@ -227,19 +227,21 @@ def parse():
         default="iso_homo",
         choices=[
             "iso_homo", "bpe_np_c128", "bpe_np_line",
-            "superbpe_c128", "superbpe_line",
+            "superbpe_c128", "superbpe_line", "superbpe_code",
             "o200k", "deepseek", "iso_d1", "code_camel_d1",
         ],
-        help="Tokenizer pretokenization/BPE mode (default iso_homo = unmodified data_ref baseline)",
+        help="Tokenizer pretokenization/BPE mode (default iso_homo = unmodified data_ref v2 baseline)",
     )
     ap.add_argument("--tok_super_v1", type=int, default=20480,
                     help="Stage-1 pretokenized vocab boundary for 2-stage SuperBPE (<= target_vocab)")
     ap.add_argument("--tok_super_s2_mb", type=float, default=12.0,
                     help="Max MB encoded into Stage-1 tokens for fast Stage-2 SuperBPE merge training")
     ap.add_argument("--tok_np_max_mb", type=float, default=8.0,
-                    help="Max MB for pure BPE-NP training to keep rank-0 fit under ~55s")
+                    help="Max MB for pure BPE-NP training to keep rank-0 fit under ~35s")
     ap.add_argument("--tok_np_chunk_len", type=int, default=128,
                     help="Bounded chunk length for BPE-NP / SuperBPE-c128 tiktoken speed (O(N^2) avoidance)")
+    ap.add_argument("--tok_line_max_len", type=int, default=128,
+                    help="Max in-line span length for line/code BPE-NP & SuperBPE to avoid O(L^2) on minified lines")
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
@@ -715,8 +717,9 @@ def fit_copy_tokenizer(
     tok_mode: str = "iso_homo",
     super_v1: int = 20480,
     super_s2_mb: float = 12.0,
-    np_max_mb: float = 12.0,
+    np_max_mb: float = 8.0,
     np_chunk_len: int = 128,
+    line_max_len: int = 128,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -886,8 +889,10 @@ def fit_copy_tokenizer(
     nxt = 256
 
     np_cl = max(32, int(np_chunk_len))
+    ln_cl = max(64, int(line_max_len))
     pat_np_chunk = rf"(?s).{{1,{np_cl}}}"
-    pat_np_line = r"[^\r\n]+|[\r\n]+"
+    pat_np_line = rf"[^\r\n]{{1,{ln_cl}}}|[\r\n]+"
+    pat_super_code = rf'[^\r\n"{{}}]{{1,{ln_cl}}}|[\r\n]+|["{{}}]'
 
     if tok_mode == "iso_homo":
         pat_use = pat_str
@@ -907,10 +912,12 @@ def fit_copy_tokenizer(
         pat_use = pat_np_chunk
     elif tok_mode == "superbpe_line":
         pat_use = pat_np_line
+    elif tok_mode == "superbpe_code":
+        pat_use = pat_super_code
     else:
         raise ValueError(f"Unknown tok_mode={tok_mode!r}")
 
-    if tok_mode in ("superbpe_c128", "superbpe_line"):
+    if tok_mode in ("superbpe_c128", "superbpe_line", "superbpe_code"):
         import tiktoken
         v1 = max(512, min(int(super_v1), n_bpe - 256))
         chunks_s1 = [sc[j:j + 4096] for sc in clean_texts for j in range(0, len(sc), 4096)]
@@ -946,9 +953,16 @@ def fit_copy_tokenizer(
         s2_cap = max(1, int(float(super_s2_mb) * 1024 * 1024))
         s2_src = []
         s2_bytes = 0
+        _re_super_code = re.compile(rf'[^\r\n"{{}}]{{1,{ln_cl}}}')
         for sc in clean_texts:
             if tok_mode == "superbpe_line":
-                parts = [ln for ln in sc.splitlines(keepends=False) if ln]
+                parts = [
+                    ln[k:k + ln_cl]
+                    for ln in sc.splitlines(keepends=False) if ln
+                    for k in range(0, len(ln), ln_cl)
+                ]
+            elif tok_mode == "superbpe_code":
+                parts = [m.group(0) for m in _re_super_code.finditer(sc) if len(m.group(0)) >= 2]
             else:
                 parts = [sc[j:j + np_cl] for j in range(0, len(sc), np_cl)]
             for pt in parts:
@@ -960,7 +974,7 @@ def fit_copy_tokenizer(
                 break
 
         s1_seqs = enc1.encode_batch(s2_src, num_threads=min(8, max(1, os.cpu_count() or 4)))
-        s2_strings = ["".join(id2ch[t] for t in seq) for seq in s1_seqs if seq]
+        s2_strings = ["".join(id2ch[t] for t in seq) for seq in s1_seqs if len(seq) >= 2]
         tok2 = Tokenizer(models.BPE())
         tr2 = trainers.BpeTrainer(
             vocab_size=n_bpe, min_frequency=3, special_tokens=[],
@@ -3055,6 +3069,7 @@ def _run_main():
                     super_s2_mb=args.tok_super_s2_mb,
                     np_max_mb=args.tok_np_max_mb,
                     np_chunk_len=args.tok_np_chunk_len,
+                    line_max_len=args.tok_line_max_len,
                 )
                 ctok.save(tok_out_tmp)
             except BaseException as exc:
