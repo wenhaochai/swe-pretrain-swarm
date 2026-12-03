@@ -1,0 +1,5 @@
+Hypothesis: Wide-12Lx1280Dx3840I 1-pass Inkling2 + DCT-FA3(64,16) + SWA-512 + zero-VRAM fused CanonD-SwiGLU + post_ln MLP-x0(0.08) + Hydra(source0)+B-LexMixV + DualSurface + Stage-2(52%)/2.5(22%) curated extra/ breaks <0.125 in 60m.
+Last submitted job: job 10 (sr-27/exp16-b60m-inkling2-wide12-fourier-canond-hydra) active; job 9 (exp15@37613c54) scored nanotb/460 ok=True, dev_bpb_tool_args=0.149920 (5,363 steps in 3,550.60s; 10/10 zero-crash record).
+Verified in exp16: All 6 preflight gates + 13:10 UTC torch.inference_mode() cold-cache custom-op audit (fixed _get_band_flash_spec + _get_dct_basis/carriers + all custom_op/Function guards; 0.0 diff), 354.46M params.
+Active work: Monitoring job 10 on 8xH100 (target_train_wall=3465s) and analyzing next-generation 1h Inkling 2 Mini data-efficiency & architecture improvements while job 10 runs.
+Next step: Poll sandboxctl status 10 every turn, post nanotb/460 post-mortem + exp16 claim + 13:10 UTC inference_mode fix note on git-bug, and prepare exp17 once job 10 telemetry arrives.
