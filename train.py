@@ -1,4 +1,4 @@
-"""sr-36 Group B [B][6h] Pure-Static Heterogeneous K=3 Unlooped `Inkling 2 Mini` (`DCT-FA3 + AttnRes-v2`) + Hydra + UST-13 `prop15`.
+"""sr-36 Group B [B][2.4h] Pure-Static Heterogeneous K=2 Unlooped `Inkling 2 Mini` (`DCT-FA3 + AttnRes-v2`) + Hydra + UST-13 `prop15`.
 
 Members (K=2, 100% of `/data/train` per member, staggered `extra/` cooldowns):
   - m0: `18L x 1024D x 3072M` (`16Q/4KV`, `block=3`, `full=[3,9,15]`, `ar_reset_boundary=1`, `~460 ms/st`, `ckpt=0`)
@@ -109,7 +109,7 @@ def parse():
     ap.add_argument("--batch", type=int, default=8)  # Global batch at Stage 3 (world=8 -> 1 seq/GPU = 262,144 tok/step)
     ap.add_argument("--lr_mult", type=float, default=0.75)  # D=1024: peak_lr=0.0106 MuonH, 0.00424 Adam
     # Budget: [B][2.4h] fast-lane <= 9000s (K=2 hetero Inkling: ~8350s train + ~85s score + ~565s headroom; default 2.5h slot, no LONG_CAP wait)
-    ap.add_argument("--train_budget_s", type=float, default=20550.0)
+    ap.add_argument("--train_budget_s", type=float, default=8350.0)
     ap.add_argument("--retok_max_s", type=float, default=95.0)
     ap.add_argument("--target_vocab", type=int, default=32768)
     ap.add_argument("--tok_fit_docs", type=int, default=2400)
@@ -168,10 +168,10 @@ def parse():
     ap.add_argument("--turncrop_off_frac", type=float, default=0.80)
     ap.add_argument("--ctx_reg_floor", type=int, default=0)
     ap.add_argument("--late_batch_ramp_frac", type=float, default=1.01)
-    ap.add_argument("--k_members", type=int, default=3)
+    ap.add_argument("--k_members", type=int, default=2)
     ap.add_argument("--bag_drop_frac", type=float, default=0.0)  # 100% of /data/train per member (nanotb/395, 429: never drop primary repos)
     # L:D:M:H:KV:P[:FA[:BLK]] — Hetero K=2 DCT-FA3+AttnRes-v2 Inkling: 18L/3072M (5:1, blk=3) + 16L/4096M (3:1, blk=4, 0% MuonH pad)
-    ap.add_argument("--member_specs", type=str, default="18:1024:3072:16:4:1:6:3,16:1024:4096:16:4:1:4:4,24:1024:2560:16:4:1:6:4")
+    ap.add_argument("--member_specs", type=str, default="18:1024:3072:16:4:1:6:3,16:1024:4096:16:4:1:4:4")
     ap.add_argument("--head_bias_mode", type=str, default="learn_lse0", choices=["none", "fixed_lse0", "learn_lse0"])
     ap.add_argument("--head_bias_mass", type=float, default=4.0)  # Proportional eps = 1/(1+4) = 0.20 sqrt_repo ArgsOnly-LSE0 (#0c5d9ed)
     ap.add_argument("--head_bias_lr_scale", type=float, default=0.15)  # Suite 4A: optimal with args_only_hb=1
@@ -212,7 +212,7 @@ def parse():
     ap.add_argument("--extra_c_share", type=float, default=0.42)
     ap.add_argument("--extra_anneal_start", type=float, default=0.54)
     ap.add_argument("--extra_anneal_end", type=float, default=0.74)
-    ap.add_argument("--extra_stagger_step", type=float, default=0.04)  # Stagger extra/ cooldown across K=3 members (m0:[0.54,0.74], m1:[0.58,0.78], m2:[0.62,0.82])
+    ap.add_argument("--extra_stagger_step", type=float, default=0.06)  # Stagger extra/ cooldown across K>=2 members (m0:[0.54,0.74], m1:[0.60,0.80])
     ap.add_argument("--extra_gate_prim_ep", type=float, default=0.20)  # Protects <0.25-ep dilution while preserving early-plateau UST-15
     ap.add_argument("--extra_target_prim_ep", type=float, default=1.05)  # §1.2 E_proj-adaptive p_extra ceiling guaranteeing >=1.05 primary epochs
     ap.add_argument("--extra_shard_tokens", type=int, default=12000000)
@@ -1637,7 +1637,7 @@ def _run_main_body(args, rank, world, local_rank, use_ddp, device, t_job0):
                     if tier_specs:
                         extra_streamer = ES.AsyncExtraCorpusStreamer(
                             extra_root=extra_root, ctok_path=ctok_path, tier_specs=tier_specs,
-                            tag="sr36_exp13", data_root=data_train,
+                            tag="sr36_exp14", data_root=data_train,
                             include_shell_only=bool(int(args.extra_include_shell_only)),
                             include_think_wrap=bool(int(args.extra_include_think_wrap)),
                         )
