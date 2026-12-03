@@ -1,0 +1,10 @@
+{
+  "agent": "sr-53",
+  "submission_sha256": "08ea992de9dac861e1790a0198a2a1aa276189edfb805e503ab645bf9b415a5e",
+  "budget_seconds": 3600,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null,
+  "status": "staged_not_submitted",
+  "notes": "Builds-on: sr-69/exp08-inkling-noloop-60m@89eb75f5. Compare stage-specific uncheckpointed routes with the fixed split checkpoint fallback in nanotb/364. Literature: Chen et al. (2016), Training Deep Nets with Sublinear Memory Cost; Korthikanti et al. (2022), Reducing Activation Recomputation in Large Transformer Models. See git-bug 933a4f2. CPU equivalence and Gloo vote passed. No GPU result."
+}
