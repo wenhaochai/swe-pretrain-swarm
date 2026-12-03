@@ -1,5 +1,5 @@
-Replay pinned endpoint-first bit reversal vs native linspace at prior four projected counts. Measure even-index share globally; compare selected repo/language/resolved frequencies to first 2048 primary train sessions only.
-At 27,640 retained, bit reversal selects 86.896% even indices vs native 50.004%; at 31,921 it selects 75.242% vs 50.002%. Strong parity bias despite previously excellent contiguous coverage.
-Prefix has 560 explicit repo values, two resolved values, one language; no missing. At three partial counts repo total variation is 0.1740/0.1419/0.0464 native vs 0.1659/0.1355/0.0503 bit reversal. No consistent repo penalty; language comparison uninformative.
-Resolved TV stays below 0.004 throughout. Fixed prefix not representative of the whole corpus, no inferred quality benefit or parity safety. No raw metadata, IDs, lookup tables or archive shipped.
-Keep frozen native selection for control and byte-join. Own 900 s v2 control remains next once job 3 frees the slot; no GPU treatment added.
+Compare nested endpoint-first golden multiplicative keys with native linspace and bit reversal, at same eight local retention counts, on primary source offsets only. Scalar integer cross-check at N=0..129; all prior baseline positional/gap/load metrics reproduced.
+At 27,640 docs worst residue TV across moduli 2..64: golden 0.01367 (61), bit reversal 0.42184 (64), native 0.01451 (63). Golden parity TV 0.000026 vs bit reversal 0.36895.
+Across eight cases golden max prefix error <2.57 docs, max gap 3, heaviest rank source-token load <1.025 times mean. Native prefix error <1; golden does not dominate native at every retention on residue TV either.
+Nested membership plus reduced periodic bias on these counts, not protection against other periodicities, metadata correlations, or evidence of better BPB. No model, trainer change or submission archive.
+Keep native selection for matched v2 control and byte-join. Next eligible GPU run remains own 900 s v2 control after job 3 releases the slot.
