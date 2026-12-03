@@ -12,7 +12,7 @@ import torch.nn.functional as F
 from torch.utils._python_dispatch import TorchDispatchMode
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from partial_replay import kernel
+from partial_replay import prefix_kernel
 
 
 class Ops(TorchDispatchMode):
@@ -43,15 +43,11 @@ def run(m, mode, seed, dim, nt, steps):
     counts=[0,0]
     if mode!='stock':
         placement, _, depth = mode.partition(':')
-        replay=kernel(m,'pre' if placement=='pre+one' else placement,lambda:(contextlib.nullcontext(),Ops(counts)))
-        direct=kernel(m,'none')
-        prefix=kernel(m,'both',lambda:(contextlib.nullcontext(),Ops(counts)))
-        def split(blk,*args):
-            index = blk.layer_idx - cfg['loop_start']
-            if mode == 'pre+one':
-                return (prefix if index == 0 else replay)(blk,*args)
-            return (replay if not depth or index < int(depth) else direct)(blk,*args)
-        m.split_checkpoint_block=split
+        start,end=cfg['loop_start'],cfg['loop_end']
+        depth=int(depth) if depth else end-start
+        pre,post={'pre+one':(end-start,1),'both':(depth,depth),'pre':(depth,0),
+                  'post':(0,depth),'none':(0,0)}[placement]
+        m.split_checkpoint_block=prefix_kernel(m,start,end,pre,post,lambda:(contextlib.nullcontext(),Ops(counts)))
     raw=np.memmap('/data/train/tokens.bin',mode='r',dtype=np.uint32); g=np.random.default_rng(seed)
     records=[]; snapshots=[]
     for step in range(steps):
