@@ -8,5 +8,13 @@
   "paired_delta": null,
   "retain": null,
   "dev_bpb_tool_args": null,
-  "notes": "The command emitted no fold progress or traceback before timeout. The stall location is unknown; do not infer speed or quality. This does not supersede T128 evidence or the one-hour GPU comparison."
+  "notes": "The command emitted no fold progress or traceback before timeout. The stall location is unknown; do not infer speed or quality. This does not supersede T128 evidence or the one-hour GPU comparison.",
+  "one_fold_diagnostic": {
+    "status": "stopped_at_background_time_limit",
+    "import_seconds": 53.6,
+    "last_stage": "load original training crops from sessions.jsonl.gz",
+    "trace_at_90_seconds": "json/decoder.py",
+    "reached_fold_preparation": false,
+    "interpretation": "The diagnostic did not complete original crop loading. This does not localize the earlier two-hour timeout. No model was trained and no panel metrics were computed."
+  }
 }
