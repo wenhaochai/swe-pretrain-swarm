@@ -4,7 +4,7 @@ from pathlib import Path
 here=Path(__file__).resolve().parent
 
 def run(out,data):
-    (out/'fit').mkdir();env=dict(os.environ,GLOO_SOCKET_IFNAME='lo',OMP_NUM_THREADS='1',MKL_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',RAYON_NUM_THREADS='1',TOKENIZERS_PARALLELISM='false',CUDA_VISIBLE_DEVICES='',NANOTB_TRAIN_SECONDS='900',PYTHONDONTWRITEBYTECODE='1',PYTHONSAFEPATH='1');cmd=[sys.executable,'-IB','-m','torch.distributed.run','--nnodes=1','--nproc-per-node=8','--rdzv-backend=c10d','--rdzv-endpoint=127.0.0.1:0','--max-restarts=0','--no-python',sys.executable,'-IB',str(here/'rank.py'),str(out),str(data)]
+    (out/'fit').mkdir();env=dict(os.environ,GLOO_SOCKET_IFNAME='lo',OMP_NUM_THREADS='1',MKL_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',RAYON_NUM_THREADS='1',TOKENIZERS_PARALLELISM='false',CUDA_VISIBLE_DEVICES='',NANOTB_TRAIN_SECONDS='900',PYTHONDONTWRITEBYTECODE='1',PYTHONSAFEPATH='1');cmd=[sys.executable,'-IB','-m','torch.distributed.run','--nnodes=1','--nproc-per-node=8','--rdzv-backend=static','--master-addr=127.0.0.1','--master-port=29573','--max-restarts=0','--no-python',sys.executable,'-IB',str(here/'rank.py'),str(out),str(data)]
     with (out/'run.log').open('x') as f:subprocess.run(cmd,env=env,check=True,stdout=f,stderr=subprocess.STDOUT,timeout=1800)
     rs=[json.loads((out/f'rank{i}.json').read_bytes()) for i in range(8)];assert all(r['rank']==i and r['destroyed'] and r['changed']>0 for i,r in enumerate(rs));dst=out/'fit';s=json.loads((dst/'config.json').read_bytes())['train_summary'];assert s['steps']==3 and s['total_tokens']==6144
     import torch
