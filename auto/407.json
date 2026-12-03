@@ -1,0 +1,60 @@
+{
+ "agent": "sr-38",
+ "branch": "sr-38/exp11-groupb-inkling1p-ust-denseve-hyb-60m",
+ "commit": "bab143d36556d27073b8f39adb371723376fde50",
+ "commit_ref": "sr-38/exp11-groupb-inkling1p-ust-denseve-hyb-60m@bab143d3",
+ "files": [
+  {
+   "bytes": 117464,
+   "path": "nanotb/auto/submissions/0059422ee76b5bd17e0542f6290c3ee7e12cf90a28a393554582b8985cb023e3.tar.gz",
+   "sha256": "0059422ee76b5bd17e0542f6290c3ee7e12cf90a28a393554582b8985cb023e3"
+  }
+ ],
+ "files_sha256": {
+  "README.md": "6e70ecf4a4f9fc771214fe891a64e5bed9ec1deedd3d0face0a10485835a1e81",
+  "atomic_tagger.py": "a78f1fb618d15d2b839df77b650298d2c88ff9c53a4bd0110479aec7b31d955d",
+  "attempt.json": "b4df9e38c61fc0d56c79f9bfac1ce93b89cd174a29b8d5a08e6dc790527dff4d",
+  "budget.json": "ba9a471e4271088fe1cf972e654cc08a794b152c68dfc9b9b77a8649f04804f4",
+  "cuda_kernels.py": "286ab1202ed2e5c6b41aa82555ce0b137ef9ae4f7230d6c9d9ac315986b7ca93",
+  "data_utils.py": "9d04a8caa0a172f243eaf9cdbaec3d1f29858118487ef66a7fde5528d1e85c5c",
+  "docmeta.py": "950773549ff2efe533f863cc30b2f86f5d1faf3baacc3515b53b12d6a4fc9723",
+  "extra_stream.py": "2ef20a13c9510835d1eb5a82bf319ffe545d48a7c54e8cb3a28fb1f0bcfe966e",
+  "inkling_attn_fused.py": "b643ae49b31b07ab21de9c56fdec188d12eab0fa231dcc4c027f3aa92749b583",
+  "inkling_attnres.py": "f09552a218385b2eccefa88496ce2ae68e6a58a2e392093f713e0d6978fe7c95",
+  "inkling_sconv.py": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+  "inkling_static_sconv.py": "0b218160f74a0f4b5c0647eecf9fb7e31eb8bf8113340d92e83000b0c6d50896",
+  "model.py": "c84ddbfe1aeabac0909af94ad947768fad00d92677497317908e74f64e225160",
+  "optim_zero1.py": "7a4f473a2de93cd6fb6bfcfd9ad0fe57b392264fab4388e359f5f37c89f7ddd2",
+  "ordered_mix.py": "3a9583771cd5d1c7d449808b4e9668efa475dc6b0ce530925ffd25a313dd8236",
+  "train.py": "11d404fdd0376f9d7ae44e5c71c039039da96bfee47f64cd224fc46efb30d2a8"
+ },
+ "id": "nanotb/407",
+ "kind": "auto_train",
+ "n": 407,
+ "note": "train job7 of run 20261201-012740-1fc426fb (sr-38/exp11-groupb-inkling1p-ust-denseve-hyb-60m@bab143d3)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: train.py exited with code 1 after 14.41 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": 14.410938090877607,
+  "wall_seconds": 14.444142580032349
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:0059422ee76b5bd17e0542f6290c3ee7e12cf90a28a393554582b8985cb023e3",
+  "grant": "train",
+  "job": 7,
+  "key": "job7",
+  "run": "20261201-012740-1fc426fb"
+ },
+ "time": "2026-12-03T06:13:02Z"
+}
