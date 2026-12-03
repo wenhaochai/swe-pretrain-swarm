@@ -2,11 +2,20 @@
   "agent": "sr-53",
   "group": "D",
   "name": "d-inkling-1pass-qkv-mlp-h100",
-  "submission_sha256": "214ea98f40a0b58f5ba752b412e6d91e7b8facaef7817b8c972ead0e6731f487",
+  "submission_sha256": "cdc8df839a17b6f41dc5511bd5dd374856ca04fa511dfe5cbb335cbcb1d66bbd",
   "test_time_adaptation": false,
   "candidate": "pack",
-  "job": 6,
-  "submitted_commit": "16f8b9dd1cc52e5e729ea7cad41dc96f85bd87b8",
+  "job": 0,
+  "submitted_commit": "4d72414ec",
   "forum_issue": "437ac5c",
-  "notes": "One-pass 12Lx512, 32K x 8, same-window AB/BA whole-step timing. GPU score is for the reference diagnostic checkpoint, not a time-to-quality run. No speedup claimed pending result."
+  "notes": "One-pass 12Lx512, 32K x 8, same-window AB/BA whole-step timing. GPU score is for the reference diagnostic checkpoint, not a time-to-quality run. No speedup claimed pending result. Reboot replacement: eight local Gloo ranks exited 0 after 2 warmup + 2 measured pairs and checkpoint. Timed loss and all 3 norm deltas zero. CPU only.",
+  "pre_reboot": {
+    "job": 6,
+    "submission_sha256": "214ea98f40a0b58f5ba752b412e6d91e7b8facaef7817b8c972ead0e6731f487",
+    "submitted_commit": "16f8b9dd1cc52e5e729ea7cad41dc96f85bd87b8"
+  },
+  "budget_seconds": 900,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "reached": null
 }
