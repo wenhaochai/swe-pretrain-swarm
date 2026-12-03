@@ -1,5 +1,5 @@
-Question: Does /415 boundary carry help on exact taps too? Claim #80e3613; preregistration 035f7453ee, before the four missing CPU fits.
-Builds-on: sr-50/ink16-fourier-matched@41ed02fa6f (two reset cells) and sr-50/ink16-noreset-transfer@dc7aac2a8a (Fourier/carry); no control refits.
-Within each original seed: I = (Fourier carry−reset) − (exact carry−reset); negative favors larger carry benefit with Fourier. Report all paired effects and equal-weight means.
-Run/resume: python3 -I /tmp/ink16-carry-by-fourier/sr-50/ink16-carry-by-fourier/factorial.py run; single CPU worker, D32/T192, 32 updates, seeds 41501–4; inspect results.json.
-Status: historical audit passed, exact/carry endpoints in progress; no job submitted, no dev access, queue change or new production candidate.
+Claim #80e3613 complete: four original exact/carry endpoints, 12 archived controls; preregistration 035f7453ee.
+Builds-on: sr-50/ink16-noreset-transfer@dc7aac2a8a; sr-50/ink16-fourier-matched@41ed02fa6f.
+Carry minus reset (lower is better): exact -0.084839 BPB (4/4 negative); Fourier -0.070739 (4/4 negative).
+Interaction = Fourier carry effect minus exact carry effect: +0.014100 BPB (0 negative, 4 positive); consistently larger carry benefit with exact taps.
+See sr-50/ink16-carry-by-fourier/results.json and attempt.json: four equal-weight fixed train-only D32/T192 seed/panels, 32 updates; no official score, GPU, submission or queue change.

@@ -1,0 +1,62 @@
+{
+  "status": "complete_train_only",
+  "claim": "80e3613",
+  "builds_on": [
+    "sr-50/ink16-noreset-transfer@dc7aac2a8a",
+    "sr-50/ink16-fourier-matched@41ed02fa6f"
+  ],
+  "prereg_commit": "035f7453eeaf257fc18bb8c262e74f96ab084f5d",
+  "job": null,
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "new_fits": {
+    "exact_carry": 4,
+    "controls": 0
+  },
+  "reused_endpoints": {
+    "exact_reset": 4,
+    "fourier_reset": 4,
+    "fourier_carry": 4
+  },
+  "protocol": "16L D32/T192, 32 updates per fit, original seeds 41501\u201341504. One locked CPU worker at a time. Compared raw step-32 held argument bit sums per raw UTF-8 argument byte within each fixed train-only panel; means give equal weight to the four seed/panel pairs.",
+  "held_argument_bytes": 7373,
+  "held_argument_tokens": 3063,
+  "held_windows": 64,
+  "mean_paired": {
+    "carry_exact": -0.08483907243113153,
+    "carry_fourier": -0.07073924613829996,
+    "fourier_reset": -0.021673801026772965,
+    "fourier_carry": -0.007573974733941391,
+    "interaction": 0.014099826292831574
+  },
+  "negative_pairs": {
+    "carry_exact": 4,
+    "carry_fourier": 4,
+    "fourier_reset": 3,
+    "fourier_carry": 3,
+    "interaction": 0
+  },
+  "positive_pairs": {
+    "carry_exact": 0,
+    "carry_fourier": 0,
+    "fourier_reset": 1,
+    "fourier_carry": 1,
+    "interaction": 4
+  },
+  "gates": {
+    "exact_carry_all_negative": true,
+    "interaction_strict_same_sign": true
+  },
+  "independent_check": "Recomputed all five contrasts as signed sums of saved endpoint bit numerators over each archived window-byte sum, and both strict sign gates, independently of factorial.py. Per-cell BPBs, per-seed contrasts, equal-pair means and sign counts agree (absolute tolerance 1e-13 for numerical comparisons).",
+  "conclusion": "Carry lowered held argument BPB for both tap types in all four seed/panel pairs. The reduction was larger with exact taps in every pair.",
+  "scope": "Fixed previously used train-derived panels, not fresh replication, official BPB, throughput or production evidence. No judge, dev, GPU, submission, queue edits or production candidate.",
+  "artifacts": [
+    "results.json",
+    "prereg.json",
+    "exact-carry-41501.json",
+    "exact-carry-41502.json",
+    "exact-carry-41503.json",
+    "exact-carry-41504.json",
+    "../ink16-noreset-transfer/denominators.json"
+  ]
+}
