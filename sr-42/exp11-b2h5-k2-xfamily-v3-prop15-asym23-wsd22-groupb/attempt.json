@@ -1,0 +1,15 @@
+{
+  "claim_issue": "#b925eaf",
+  "test_time_adaptation": false,
+  "rule1_pure_static": true,
+  "budget_seconds": null,
+  "fast_lane_prio": 31,
+  "status": "verified_ready_post_job10",
+  "tarball_sha256": "af7383bfdd5bd4aad3a14511d8497b7544cb648f0406a99e3f7c0a25b5a4bb50",
+  "notes": "[B][2.5h][prio=31] Pure-static K=2 v3 cross-family fast-lane flagship (budget.json={test_time_adaptation:false}, target_train_wall=8400s): m0=18L DCT-II FA3 Inkling2Mini (286.6M, frac=0.50) + m1=Deep-24 MHGAU (457.5M, frac=0.50) with all 7 T+4h v3 upgrades (prop15 primary+extra, wsd_decay=0.22 + fixed neftune/emb_drop + post-0.78 Sphere-SWA/PEMA, asym23 on both members, res0_rel=0.12, sys_macro_strip_bpe=0, lexmix=[] on m0).",
+  "verification": {
+    "ddp_8rank_gloo_k2": "PASS 8/8 ranks exit 0",
+    "isolated_scorer_k2_poe": "PASS stateless=0.0 causal=0.0 beta_geo=0.0/0.45",
+    "check_submission": "PASS None, 22 files, 0 scanner hits, 0 pycache, budget={test_time_adaptation:false}"
+  }
+}
