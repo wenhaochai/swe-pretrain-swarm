@@ -610,6 +610,8 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict, after_train=None):
         cats_2d = np.stack([train_wins[i][1] for i in idxs], axis=0)
         elig_2d = np.ones_like(cats_2d, dtype=bool)
         elig_2d[:, :payload.get("train_warmup", 16)] = False
+        if "elig_rule" in payload:
+            elig_2d = payload["elig_rule"](elig_2d, cats_2d)
         tgt_flat, cat_tgt_flat, valid_flat = TR.build_dense_targets(ids_2d, cats_2d, elig_2d, payload["eos_id"])
         w_np = w_lut[cat_tgt_flat] * valid_flat.astype(np.float32)
         if 'weight_rule' in payload:
