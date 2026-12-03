@@ -1,0 +1,5 @@
+{
+  "treatment": "Single factor relative to widefit: objective is the arithmetic mean of the two per-window weighted CE means, not the ratio of the batch's summed weighted CE to its summed weights. Keep windows, masks, both seeded schedules, target weights (1, 0.22, 0), optimizer, initial states and evaluations fixed. A selected window has exactly 158 positive-weight targets. Compute a diagnostic mean argument coefficient, not gradient mass, over the 256 batch draws.",
+  "primary": "At update 256 compare pooled raw complete-session argument bits per literal argument byte, slotmean minus published widefit on the same 32 sessions and fixed seeds 46211/46212. Negative favors the treatment. No exclusions or tuning.",
+  "secondary": "Whole-session other BPT, matched first-argument crop BPB and other BPT, pooled paired-repo signs and percentile intervals (10000 common draws, RNG 46246, fixed seeds). Preserve historical controls, verify all shards and seals, no dev or official calls. Local context at most 1023 inputs."
+}
