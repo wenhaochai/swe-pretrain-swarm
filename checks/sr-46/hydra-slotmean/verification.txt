@@ -1,0 +1,19 @@
+Baseline README is the known pre-results version; the published README adds a postscript.
+Authenticated all 83 non-README widefit files: commit e2f5b4b96d093d39266ddc78184ed93d8d139644, subtree 258bf48a6852ee857211bfa81120b788f5392a6c.
+Baseline schedules, counts, scores and 64 ordered shards validated; candidate source delta and plan exact.
+Actual schedule coefficients (not gradients): {'seed': 46211, 'unequal': 95, 'both_zero': 159, 'mean_heavier': 0.5712343962621012, 'mean_arg_coeff_batch': 0.20635313029558666, 'mean_arg_coeff_slot': 0.15113468444215825}
+Actual schedule coefficients (not gradients): {'seed': 46212, 'unequal': 92, 'both_zero': 163, 'mean_heavier': 0.5768136125591317, 'mean_arg_coeff_batch': 0.21653310873678572, 'mean_arg_coeff_slot': 0.1535286945139573}
+Slotmean records verified, including exact initialization parity, zero dev events, exposure and coefficient audit.
+Age 256. Delta = slotmean minus widefit (negative favors slotmean). 95% paired repository percentile CI, 10,000 common draws, RNG 46246, seeds fixed.
+PRIMARY whole-session argument BPB | pooled | widefit 3.42632159 slotmean 3.45232255 delta +0.02600097 | W/T/L 0/0/32 | CI [+0.02297245, +0.02920143]
+whole-session argument BPB | 46211 | widefit 3.42724179 slotmean 3.45461334 delta +0.02737155 | W/T/L 1/0/31 | CI [+0.02362684, +0.03125348]
+whole-session argument BPB | 46212 | widefit 3.42540138 slotmean 3.45003177 delta +0.02463039 | W/T/L 1/0/31 | CI [+0.02026033, +0.02906932]
+whole-session other BPT | pooled | widefit 7.54040684 slotmean 7.49669338 delta -0.04371346 | W/T/L 32/0/0 | CI [-0.04850626, -0.03970401]
+whole-session other BPT | 46211 | widefit 7.52566576 slotmean 7.49193178 delta -0.03373398 | W/T/L 32/0/0 | CI [-0.03826839, -0.02989962]
+whole-session other BPT | 46212 | widefit 7.55514793 slotmean 7.50145499 delta -0.05369294 | W/T/L 32/0/0 | CI [-0.06000020, -0.04757546]
+same-session crop argument BPB | pooled | widefit 2.46872152 slotmean 2.51996748 delta +0.05124596 | W/T/L 0/0/32 | CI [+0.04272178, +0.06034178]
+same-session crop argument BPB | 46211 | widefit 2.42649411 slotmean 2.47217510 delta +0.04568099 | W/T/L 0/0/32 | CI [+0.03871271, +0.05348451]
+same-session crop argument BPB | 46212 | widefit 2.51094892 slotmean 2.56775985 delta +0.05681093 | W/T/L 1/0/31 | CI [+0.04319777, +0.07134229]
+same-session crop other BPT | pooled | widefit 6.71124465 slotmean 6.73167212 delta +0.02042746 | W/T/L 4/0/28 | CI [+0.01344625, +0.02694920]
+same-session crop other BPT | 46211 | widefit 6.99211265 slotmean 6.97550812 delta -0.01660453 | W/T/L 28/0/4 | CI [-0.02448701, -0.00808518]
+same-session crop other BPT | 46212 | widefit 6.43037665 slotmean 6.48783611 delta +0.05745946 | W/T/L 2/0/30 | CI [+0.04253156, +0.07122699]
