@@ -1,0 +1,416 @@
+{
+  "arms": {
+    "27_D3_lrint_purecool": {
+      "judge_mean": 2.841247,
+      "judge_delta": 0.0,
+      "judge_wins": "0/3",
+      "judge_deltas": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "syn_mean": 2.511998,
+      "cpy_mean": 3.346911,
+      "leg_mean": 2.848549,
+      "leg_delta": 0.0,
+      "per_seed": {
+        "42": {
+          "arm": "27_D3_lrint_purecool",
+          "seed": 42,
+          "judge_bpb": 2.891855,
+          "judge_syn": 2.549752,
+          "judge_cpy": 3.417259,
+          "leg_bpb": 2.900943,
+          "leg_syn": 2.551065,
+          "leg_cpy": 3.436395,
+          "wall_s": 374.8
+        },
+        "1337": {
+          "arm": "27_D3_lrint_purecool",
+          "seed": 1337,
+          "judge_bpb": 2.637661,
+          "judge_syn": 2.315979,
+          "judge_cpy": 3.131703,
+          "leg_bpb": 2.6468,
+          "leg_syn": 2.323359,
+          "leg_cpy": 3.141793,
+          "wall_s": 252.8
+        },
+        "2027": {
+          "arm": "27_D3_lrint_purecool",
+          "seed": 2027,
+          "judge_bpb": 2.994225,
+          "judge_syn": 2.670262,
+          "judge_cpy": 3.491771,
+          "leg_bpb": 2.997905,
+          "leg_syn": 2.666722,
+          "leg_cpy": 3.504748,
+          "wall_s": 271.8
+        }
+      }
+    },
+    "28_D3_clean_cropbos": {
+      "judge_mean": 2.883183,
+      "judge_delta": 0.041936,
+      "judge_wins": "1/3",
+      "judge_deltas": [
+        0.075247,
+        0.084664,
+        -0.034104
+      ],
+      "syn_mean": 2.538097,
+      "cpy_mean": 3.413168,
+      "leg_mean": 2.905449,
+      "leg_delta": 0.0569,
+      "per_seed": {
+        "42": {
+          "arm": "28_D3_clean_cropbos",
+          "seed": 42,
+          "judge_bpb": 2.967102,
+          "judge_syn": 2.608977,
+          "judge_cpy": 3.517113,
+          "leg_bpb": 2.973623,
+          "leg_syn": 2.610694,
+          "leg_cpy": 3.529049,
+          "wall_s": 375.8
+        },
+        "1337": {
+          "arm": "28_D3_clean_cropbos",
+          "seed": 1337,
+          "judge_bpb": 2.722325,
+          "judge_syn": 2.376629,
+          "judge_cpy": 3.253249,
+          "leg_bpb": 2.730318,
+          "leg_syn": 2.371143,
+          "leg_cpy": 3.279999,
+          "wall_s": 252.2
+        },
+        "2027": {
+          "arm": "28_D3_clean_cropbos",
+          "seed": 2027,
+          "judge_bpb": 2.960121,
+          "judge_syn": 2.628686,
+          "judge_cpy": 3.469142,
+          "leg_bpb": 3.012406,
+          "leg_syn": 2.681976,
+          "leg_cpy": 3.518095,
+          "wall_s": 300.8
+        }
+      }
+    },
+    "29_D3_clean_wincopy": {
+      "judge_mean": 2.932304,
+      "judge_delta": 0.091057,
+      "judge_wins": "1/3",
+      "judge_deltas": [
+        0.05687,
+        0.226898,
+        -0.010597
+      ],
+      "syn_mean": 2.621034,
+      "cpy_mean": 3.410355,
+      "leg_mean": 2.933044,
+      "leg_delta": 0.084495,
+      "per_seed": {
+        "42": {
+          "arm": "29_D3_clean_wincopy",
+          "seed": 42,
+          "judge_bpb": 2.948725,
+          "judge_syn": 2.642752,
+          "judge_cpy": 3.41864,
+          "leg_bpb": 2.941351,
+          "leg_syn": 2.618477,
+          "leg_cpy": 3.435477,
+          "wall_s": 392.6
+        },
+        "1337": {
+          "arm": "29_D3_clean_wincopy",
+          "seed": 1337,
+          "judge_bpb": 2.864559,
+          "judge_syn": 2.554792,
+          "judge_cpy": 3.340301,
+          "leg_bpb": 2.870472,
+          "leg_syn": 2.549413,
+          "leg_cpy": 3.361818,
+          "wall_s": 255.7
+        },
+        "2027": {
+          "arm": "29_D3_clean_wincopy",
+          "seed": 2027,
+          "judge_bpb": 2.983628,
+          "judge_syn": 2.665557,
+          "judge_cpy": 3.472125,
+          "leg_bpb": 2.987309,
+          "leg_syn": 2.660471,
+          "leg_cpy": 3.487501,
+          "wall_s": 312.9
+        }
+      }
+    },
+    "30_D3_clean_both": {
+      "judge_mean": 2.887833,
+      "judge_delta": 0.046586,
+      "judge_wins": "1/3",
+      "judge_deltas": [
+        0.102585,
+        0.213415,
+        -0.176241
+      ],
+      "syn_mean": 2.556901,
+      "cpy_mean": 3.396083,
+      "leg_mean": 2.89342,
+      "leg_delta": 0.04487,
+      "per_seed": {
+        "42": {
+          "arm": "30_D3_clean_both",
+          "seed": 42,
+          "judge_bpb": 2.99444,
+          "judge_syn": 2.639713,
+          "judge_cpy": 3.539233,
+          "leg_bpb": 2.994508,
+          "leg_syn": 2.633302,
+          "leg_cpy": 3.547298,
+          "wall_s": 372.0
+        },
+        "1337": {
+          "arm": "30_D3_clean_both",
+          "seed": 1337,
+          "judge_bpb": 2.851076,
+          "judge_syn": 2.536371,
+          "judge_cpy": 3.334402,
+          "leg_bpb": 2.86269,
+          "leg_syn": 2.538473,
+          "leg_cpy": 3.358872,
+          "wall_s": 276.3
+        },
+        "2027": {
+          "arm": "30_D3_clean_both",
+          "seed": 2027,
+          "judge_bpb": 2.817984,
+          "judge_syn": 2.494618,
+          "judge_cpy": 3.314613,
+          "leg_bpb": 2.823061,
+          "leg_syn": 2.492189,
+          "leg_cpy": 3.329428,
+          "wall_s": 321.9
+        }
+      }
+    },
+    "31_D3_zero_aux_76": {
+      "judge_mean": 2.780638,
+      "judge_delta": -0.060609,
+      "judge_wins": "3/3",
+      "judge_deltas": [
+        -0.069585,
+        -0.027085,
+        -0.085156
+      ],
+      "syn_mean": 2.463251,
+      "cpy_mean": 3.268085,
+      "leg_mean": 2.789984,
+      "leg_delta": -0.058566,
+      "per_seed": {
+        "42": {
+          "arm": "31_D3_zero_aux_76",
+          "seed": 42,
+          "judge_bpb": 2.82227,
+          "judge_syn": 2.495623,
+          "judge_cpy": 3.323937,
+          "leg_bpb": 2.829496,
+          "leg_syn": 2.488795,
+          "leg_cpy": 3.350902,
+          "wall_s": 249.0
+        },
+        "1337": {
+          "arm": "31_D3_zero_aux_76",
+          "seed": 1337,
+          "judge_bpb": 2.610576,
+          "judge_syn": 2.293822,
+          "judge_cpy": 3.09705,
+          "leg_bpb": 2.620862,
+          "leg_syn": 2.299004,
+          "leg_cpy": 3.113432,
+          "wall_s": 269.8
+        },
+        "2027": {
+          "arm": "31_D3_zero_aux_76",
+          "seed": 2027,
+          "judge_bpb": 2.909069,
+          "judge_syn": 2.600307,
+          "judge_cpy": 3.383269,
+          "leg_bpb": 2.919593,
+          "leg_syn": 2.608814,
+          "leg_cpy": 3.395207,
+          "wall_s": 315.2
+        }
+      }
+    }
+  },
+  "raw": [
+    {
+      "arm": "30_D3_clean_both",
+      "seed": 42,
+      "judge_bpb": 2.99444,
+      "judge_syn": 2.639713,
+      "judge_cpy": 3.539233,
+      "leg_bpb": 2.994508,
+      "leg_syn": 2.633302,
+      "leg_cpy": 3.547298,
+      "wall_s": 372.0
+    },
+    {
+      "arm": "27_D3_lrint_purecool",
+      "seed": 42,
+      "judge_bpb": 2.891855,
+      "judge_syn": 2.549752,
+      "judge_cpy": 3.417259,
+      "leg_bpb": 2.900943,
+      "leg_syn": 2.551065,
+      "leg_cpy": 3.436395,
+      "wall_s": 374.8
+    },
+    {
+      "arm": "28_D3_clean_cropbos",
+      "seed": 42,
+      "judge_bpb": 2.967102,
+      "judge_syn": 2.608977,
+      "judge_cpy": 3.517113,
+      "leg_bpb": 2.973623,
+      "leg_syn": 2.610694,
+      "leg_cpy": 3.529049,
+      "wall_s": 375.8
+    },
+    {
+      "arm": "29_D3_clean_wincopy",
+      "seed": 42,
+      "judge_bpb": 2.948725,
+      "judge_syn": 2.642752,
+      "judge_cpy": 3.41864,
+      "leg_bpb": 2.941351,
+      "leg_syn": 2.618477,
+      "leg_cpy": 3.435477,
+      "wall_s": 392.6
+    },
+    {
+      "arm": "31_D3_zero_aux_76",
+      "seed": 42,
+      "judge_bpb": 2.82227,
+      "judge_syn": 2.495623,
+      "judge_cpy": 3.323937,
+      "leg_bpb": 2.829496,
+      "leg_syn": 2.488795,
+      "leg_cpy": 3.350902,
+      "wall_s": 249.0
+    },
+    {
+      "arm": "27_D3_lrint_purecool",
+      "seed": 1337,
+      "judge_bpb": 2.637661,
+      "judge_syn": 2.315979,
+      "judge_cpy": 3.131703,
+      "leg_bpb": 2.6468,
+      "leg_syn": 2.323359,
+      "leg_cpy": 3.141793,
+      "wall_s": 252.8
+    },
+    {
+      "arm": "28_D3_clean_cropbos",
+      "seed": 1337,
+      "judge_bpb": 2.722325,
+      "judge_syn": 2.376629,
+      "judge_cpy": 3.253249,
+      "leg_bpb": 2.730318,
+      "leg_syn": 2.371143,
+      "leg_cpy": 3.279999,
+      "wall_s": 252.2
+    },
+    {
+      "arm": "29_D3_clean_wincopy",
+      "seed": 1337,
+      "judge_bpb": 2.864559,
+      "judge_syn": 2.554792,
+      "judge_cpy": 3.340301,
+      "leg_bpb": 2.870472,
+      "leg_syn": 2.549413,
+      "leg_cpy": 3.361818,
+      "wall_s": 255.7
+    },
+    {
+      "arm": "30_D3_clean_both",
+      "seed": 1337,
+      "judge_bpb": 2.851076,
+      "judge_syn": 2.536371,
+      "judge_cpy": 3.334402,
+      "leg_bpb": 2.86269,
+      "leg_syn": 2.538473,
+      "leg_cpy": 3.358872,
+      "wall_s": 276.3
+    },
+    {
+      "arm": "31_D3_zero_aux_76",
+      "seed": 1337,
+      "judge_bpb": 2.610576,
+      "judge_syn": 2.293822,
+      "judge_cpy": 3.09705,
+      "leg_bpb": 2.620862,
+      "leg_syn": 2.299004,
+      "leg_cpy": 3.113432,
+      "wall_s": 269.8
+    },
+    {
+      "arm": "27_D3_lrint_purecool",
+      "seed": 2027,
+      "judge_bpb": 2.994225,
+      "judge_syn": 2.670262,
+      "judge_cpy": 3.491771,
+      "leg_bpb": 2.997905,
+      "leg_syn": 2.666722,
+      "leg_cpy": 3.504748,
+      "wall_s": 271.8
+    },
+    {
+      "arm": "28_D3_clean_cropbos",
+      "seed": 2027,
+      "judge_bpb": 2.960121,
+      "judge_syn": 2.628686,
+      "judge_cpy": 3.469142,
+      "leg_bpb": 3.012406,
+      "leg_syn": 2.681976,
+      "leg_cpy": 3.518095,
+      "wall_s": 300.8
+    },
+    {
+      "arm": "29_D3_clean_wincopy",
+      "seed": 2027,
+      "judge_bpb": 2.983628,
+      "judge_syn": 2.665557,
+      "judge_cpy": 3.472125,
+      "leg_bpb": 2.987309,
+      "leg_syn": 2.660471,
+      "leg_cpy": 3.487501,
+      "wall_s": 312.9
+    },
+    {
+      "arm": "31_D3_zero_aux_76",
+      "seed": 2027,
+      "judge_bpb": 2.909069,
+      "judge_syn": 2.600307,
+      "judge_cpy": 3.383269,
+      "leg_bpb": 2.919593,
+      "leg_syn": 2.608814,
+      "leg_cpy": 3.395207,
+      "wall_s": 315.2
+    },
+    {
+      "arm": "30_D3_clean_both",
+      "seed": 2027,
+      "judge_bpb": 2.817984,
+      "judge_syn": 2.494618,
+      "judge_cpy": 3.314613,
+      "leg_bpb": 2.823061,
+      "leg_syn": 2.492189,
+      "leg_cpy": 3.329428,
+      "wall_s": 321.9
+    }
+  ]
+}

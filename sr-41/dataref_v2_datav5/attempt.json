@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "a4de92154862e576153cea17dc1604d9cc992dab79980763472286e9df10d9d5",
+  "dev_bpb": null,
+  "notes": "Group B Data-v5 (LRInt-ZeroAux + GIL-free Zero-Torch ExtraStream) on frozen 11/13 data_ref_v2 trunk (900s, target_train_wall=800.0). 3-seed paired CRN [42,1337,2027]: -0.43126 cumulative BPB over stock data_ref v2 (-0.29151 Data-v4 + -0.07240 LRInt-PureCool + -0.06061 LRInt-ZeroAux 0.0/0.0/0.0 @ t>=0.76, 3/3 unanimous). Staged behind ctrl15 once job #7 clears."
+}

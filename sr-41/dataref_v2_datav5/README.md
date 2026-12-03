@@ -1,0 +1,13 @@
+# Group B Data-v5 (`LRInt-ZeroAux` + GIL-Free Zero-Torch Extra Stream) on Fixed `data_ref_v2` (`12L x 1024D` Inkling 2 Mini)
+
+Fixed trunk/optimizer/kernels: all 11 trunk Python files (`cuda_kernels.py`, `eval_utils.py`, `inkling_attn_fused.py`, `inkling_attnres_v2.py`, `inkling_ckpt.py`, `inkling_sconv.py`, `inkling_static_sconv.py`, `lexical.py`, `model.py`, `optim_zero1.py`, `source_bytes.py`) are 100% byte-for-byte SHA-256 identical to `/opt/start/data_ref/` (`data_ref_v2`: single-pass `12L x 1024D` `Inkling 2 Mini`, `loop_num_passes=1`, full attention at `L3, L9`).
+
+Only `train.py` and `extra_stream.py` are modified:
+- Throughput & `cu_seqlens` fixes for `/data/train/extra` (`DATA_TRACK.md` callout):
+  1. Fixes `_pad_tail_2048` in `extra_stream.py` (`ids[pos:T] = eos_id` previously created up to ~20,000 1-token `<eos>` varlen segments per padded window) to match `train.py`'s 2048-strided `<eos>` padding over `<bos>`.
+  2. Zero-Torch `_WorkerCopyTikTok` (`19.90s -> 0.15s` spawn startup, ~18.5 GB RAM saved, 6/6 bit-exact vs `CopyTikTok`) inside GIL-free `CUDA_VISIBLE_DEVICES=""` OS worker subprocesses (`--extra_mp 1`), `open_bins=8` FFD multi-bin packing, smooth WRR batch-slot scheduler, and native `init_extra_T=32768` pre-warming during Stage 1.
+- 3-Seed Paired CRN Verified `Data-v5` Recipe (`-0.43126` cumulative BPB over stock `data_ref v2` across `[42, 1337, 2027]` on unseen `/data/train` repos, `3/3` unanimous at every stage):
+  - `Data-v4` Base (`-0.29151` BPB, `3/3` wins): `100%` native `<tool_call>` extra subsets (`--extra_allow_twins 0`, `p_max=0.36`, `p_extra -> 0` at `0.76`), zero-skip primary `StageLoader` cursor, `ArgDense(k=3)` multi-window density selection, `uint8` smooth prefix loss ramp (`0.25 -> 1.0` over `0.125 * T`), dataset-agnostic stuck-loop filtering + language balancing, and zero-cost `FoldedPieceTau-6` post-hoc folded `lm_head` calibration (`12/12` OOF wins `-0.035`).
+  - `LRInt-ZeroAux` (`-0.13301` additional judge BPB over `Data-v4`, `3/3` unanimous): parameterizes auxiliary loss annealing and `w6/w7 -> 1.0` Bayes calibration by exact WSD cumulative LR-integral fraction over `t_frac in [0.35, 0.76]` all the way to `0.00 / 0.00 / 0.00` (`--lrint_purecool 1`, `--anneal_end 0.76`, `--anneal_min 0.0`, `--anneal_min_dead 0.0`, `--anneal_min_src 0.0`), so the entire post-extra late-cooldown window `[0.76, 1.00]` (`ema_start=0.77`, `swa_start=0.80`) optimizes 100% pure Bayes-calibrated `<tool_args>` NLL.
+
+All training, tokenizer fitting, and extra-subset discovery derive strictly from `<data>/train` inside the timed run (`test_time_adaptation: false`, pure-static model).
