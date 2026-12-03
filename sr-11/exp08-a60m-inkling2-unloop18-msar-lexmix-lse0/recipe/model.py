@@ -5,29 +5,33 @@ Group A (`sr-11/exp08-a60m-inkling2-unloop18-msar-lexmix-lse0`):
   layers (`loop_num_passes = 1`, `3` Block-AttnRes blocks of `6`, `15` sliding-1024 + `3` boundary-aligned full-32K
   layers at `[L3, L9, L15]`), integrated with Group D's exact-equivalence H100 kernel stack
   (`inkling_attn_fourier` `near=64, freqs=32` + Hopper FA3 `SPLIT_FAR`, `inkling_static_sconv`, `inkling_sconv`, `inkling_attnres`), plus:
-    1. Boundary `MSAR-12` at `[L0, L6, L12]` (`<eos>`-isolated 12-tap block-source mixer)
+    1. Boundary `MSAR-12` at `[L0, L6, L12]` (`<eos>`-isolated 12-tap block-source mixer) with unbroken FP32 residual highway (`reset_boundary=False`)
     2. `Full-32K`-only `BoundaryLexMixV` at `[L3, L9, L15]` (zero-init lexical V residual pre-`v_conv`)
     3. Per-layer `SublayerScale(attn=2.0, mlp=0.5)` + `<eos>`-isolated post-`embed_norm` `Smear`
     4. Compile-away `DualSurface` lexical decomposition (`embed` + independent `lm_head`, folded at export)
-    5. Non-holdout `<tool_args>` `ArgsOnly-LSE0` `head_prior_bias` (`c + 8.0`, `linear_mb`, folded with OOS `1/tau*`)
+    5. Non-holdout `<tool_args>` `ArgsOnly-LSE0` `head_prior_bias` (`c + 8.0`, `linear_mb`) + optional repo-disjoint Empirical-Bayes post-logit `id_inv_tau[ids[t]]`
     6. Pure static `CustomTikTok` (`V = 32,768`) with dual-corpus `system_bodies` prefix macros (`sr-53`).
   Zero test-time adaptation (`test_time_adaptation = false`) and zero external memory modules.
 
 Spec 8.2 interface: load(out_dir, device) -> M with tokenize / detokenize / token_offsets / bos_id / context / logits.
 """
+import atexit
 import base64
 import json
 import math
 import os
 import re
+import shutil
 import sys
 import tempfile
 
-# Force writable /tmp JIT + temp dirs (`=`, NOT `setdefault`) BEFORE `import torch` / `triton`
-# so standalone `nanotb.score` never hits fuse-overlayfs `TMPDIR` `EPERM` on CxxBuild/Triton compilation.
+# Force PID-isolated writable /tmp JIT + temp dirs (`=`, NOT `setdefault`) BEFORE `import torch` / `triton`
+# so multi-worker `nanotb.score` (which spawns 8 GPU workers without setting RANK/LOCAL_RANK) and `torchrun`
+# never hit fuse-overlayfs `TMPDIR` `EPERM` or concurrent Triton/Inductor write races.
 _uid_env = os.getuid() if hasattr(os, "getuid") else 0
+_init_pid = os.getpid()
 _rk_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
-_jit_root = f"/tmp/nanotb_jit_{_uid_env}_r{_rk_env}"
+_jit_root = f"/tmp/nanotb_jit_{_uid_env}_{_init_pid}_r{_rk_env}"
 for _sub_dir, _env_key in (
     ("tmp", "TMPDIR"),
     ("tmp", "TEMP"),
@@ -40,6 +44,14 @@ for _sub_dir, _env_key in (
     os.makedirs(_dir_path, exist_ok=True)
     os.environ[_env_key] = _dir_path
 tempfile.tempdir = f"{_jit_root}/tmp"
+
+
+def _cleanup_jit_root():
+    if os.getpid() == _init_pid:
+        shutil.rmtree(_jit_root, ignore_errors=True)
+
+
+atexit.register(_cleanup_jit_root)
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
@@ -126,7 +138,7 @@ CONFIG = dict(
     mlp_scale_init=0.5,
     use_head_prior_bias=True,
     indep_head=True,
-    reset_boundary=True,
+    reset_boundary=False,
     use_hydra_source=False,
     use_boundary_msar=True,
     use_lexmix_v=True,
@@ -138,6 +150,7 @@ CONFIG = dict(
     use_q_canon=False,
     readout_mode="linear_mb",
     readout_softcap=30.0,
+    use_id_inv_tau=False,
 )
 
 
@@ -1207,6 +1220,10 @@ class Inkling2Mini(nn.Module):
             self.register_buffer("head_prior_bias", torch.zeros(self.c["vocab"], dtype=torch.float32))
         else:
             self.register_buffer("head_prior_bias", None)
+        if bool(self.c.get("use_id_inv_tau", False)):
+            self.register_buffer("id_inv_tau", torch.ones(self.c["vocab"], dtype=torch.float32))
+        else:
+            self.register_buffer("id_inv_tau", None, persistent=False)
         self.register_buffer("logit_scale", torch.ones((), dtype=torch.float32))
         self.surface_rows = None
         self.head_surface_rows = None
@@ -1278,6 +1295,8 @@ class Inkling2Mini(nn.Module):
             self.message_queries.zero_()
         if self.head_prior_bias is not None:
             self.head_prior_bias.zero_()
+        if self.id_inv_tau is not None:
+            self.id_inv_tau.fill_(1.0)
         self.logit_scale.fill_(1.0)
 
         a_init = float(self.c.get("attn_scale_init", 2.0))
@@ -1482,6 +1501,14 @@ class _M:
         self._head_bf16 = w.to(torch.bfloat16).contiguous() if self.device.type == "cuda" else None
         b = model.head_prior_bias.detach() if model.head_prior_bias is not None else None
         self._bias_fp32 = b.to(device=self.device, dtype=torch.float32).contiguous() if b is not None else None
+        id_tau = (
+            model.id_inv_tau.detach()
+            if (model.id_inv_tau is not None and model.id_inv_tau.numel() > 0)
+            else None
+        )
+        if id_tau is not None and float((id_tau.float() - 1.0).abs().max().item()) <= 1e-6:
+            id_tau = None
+        self._id_inv_tau = id_tau.to(device=self.device, dtype=torch.float32).contiguous() if id_tau is not None else None
 
     def eval(self):
         self.model.eval()
@@ -1507,13 +1534,17 @@ class _M:
         ids = ids.to(self.device, dtype=torch.long)
         B, T = ids.shape
         assert T <= self.context
+        if B * T == 0:
+            return torch.empty((B, T, int(self.model.c["vocab"])), dtype=torch.float32, device=self.device)
         cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
-        h = self.model.hidden(ids.reshape(-1), cu, mx, num_passes=self.num_passes)
+        flat_ids = ids.reshape(-1)
+        h = self.model.hidden(flat_ids, cu, mx, num_passes=self.num_passes)
         N = h.shape[0]
         lscale = float(self.model.logit_scale.item())
         use_tanh = (self._readout_mode == "tanh30")
         cap = self._softcap
         inv_cap = 1.0 / cap
+        post_tau = self._id_inv_tau.index_select(0, flat_ids) if self._id_inv_tau is not None else None
 
         if self._head_bf16 is not None and h.dtype == torch.bfloat16:
             V = self._head_bf16.shape[0]
@@ -1530,6 +1561,8 @@ class _M:
                     sl.add_(self._bias_fp32)
                 if abs(lscale - 1.0) > 1e-6:
                     sl.mul_(lscale)
+                if post_tau is not None:
+                    sl.mul_(post_tau[i:i + m].unsqueeze(-1))
             return out_2d.view(B, T, V)
 
         W = (
@@ -1544,6 +1577,8 @@ class _M:
             raw = raw + self._bias_fp32.to(raw.device)
         if abs(lscale - 1.0) > 1e-6:
             raw = raw * lscale
+        if post_tau is not None:
+            raw = raw * post_tau.to(raw.device).unsqueeze(-1)
         return raw.view(B, T, -1)
 
 
@@ -1579,6 +1614,8 @@ def load(out_dir: str, device, num_passes=None):
     sd = torch.load(os.path.join(out_dir, "model.pt"), map_location=dev, weights_only=True)
     if "logit_scale" not in sd:
         sd["logit_scale"] = torch.ones((), device=dev, dtype=torch.float32)
+    if bool(cfg["model"].get("use_id_inv_tau", False)) and "id_inv_tau" not in sd:
+        sd["id_inv_tau"] = torch.ones(int(cfg["model"]["vocab"]), device=dev, dtype=torch.float32)
     if dev.type == "cuda":
         for k, v in list(sd.items()):
             if k.endswith(_BF16_PRECAST_SUFFIXES) and v.dtype == torch.float32:
