@@ -1,5 +1,5 @@
-Port frozen raw argument-count selector onto data_ref v1; only train.py packing may differ from our control.
-Verify packer against the reference target-mask oracle, then run fresh CPU smoke (not a dev quality test).
-Official 900s control job 2 queued 14:14 UTC; digest 06adb708…; no duplicate official call.
-Candidate not dispatched. Require local checks, valid comparable control, current owner reference before dispatch.
-Old args8 job 1 errored without verified BPB. Do not reuse old 24L package.
+Reference v1 two-window candidate staged, not submitted. Only train.py differs; exact archive digest in pack.json.
+72 oracle plan pairs passed; fresh CPU fit 3 steps/1536 tokens, 11/79 plan calls picked alternate, not consumed-count evidence.
+Private normal CPU load + inference logits passed; load inside inference mode failed on unchanged reference model.py:1353.
+Official 900s control job 2 queued 14:17 UTC, digest 06adb708…; await verified score and confirm reference version.
+If comparable control passes, test staged data-only change at 900s; no second simultaneous official call.
