@@ -227,6 +227,7 @@ def parse():
         default="iso_homo",
         choices=[
             "iso_homo", "bpe_np_c128", "bpe_np_line",
+            "bpe_homo_lbrace", "bpe_homo_brace",
             "superbpe_c128", "superbpe_line", "superbpe_code",
             "o200k", "deepseek", "iso_d1", "code_camel_d1",
         ],
@@ -237,7 +238,11 @@ def parse():
     ap.add_argument("--tok_super_s2_mb", type=float, default=12.0,
                     help="Max MB encoded into Stage-1 tokens for fast Stage-2 SuperBPE merge training")
     ap.add_argument("--tok_np_max_mb", type=float, default=8.0,
-                    help="Max MB for pure BPE-NP training to keep rank-0 fit under ~35s")
+                    help="Max MB for BPE-NP / Homo-LBrace training to keep single-thread rank-0 fit fast")
+    ap.add_argument("--tok_max_token_length", type=int, default=0,
+                    help="Max token length for BpeTrainer (0=auto: 32 for BPE-NP/Homo-LBrace, unbounded for iso_homo)")
+    ap.add_argument("--tok_min_freq", type=int, default=0,
+                    help="Min pair frequency for BpeTrainer (0=auto: 4 for BPE-NP/Homo-LBrace, 2 for iso_homo)")
     ap.add_argument("--tok_np_chunk_len", type=int, default=128,
                     help="Bounded chunk length for BPE-NP / SuperBPE-c128 tiktoken speed (O(N^2) avoidance)")
     ap.add_argument("--tok_line_max_len", type=int, default=128,
@@ -699,6 +704,28 @@ _TOK_PAT_CODE_CAMEL_D1 = (
     r'[^\r\n\t"\p{L}\p{N}\\]?\p{L}+|\p{N}|'
     r' ?[^\s\\\p{L}\p{N}]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
 )
+_TOK_PAT_HOMO_LBRACE_TMPL = "|".join([
+    r"[\r\n]+ *\p{N}{1,6}\t",
+    r"(?:\\\\[nrt])+",
+    r"""\\\\["'\\]""",
+    r"(?:\\[nrt])+",
+    r"""\\["'\\/bf]|\\u[0-9a-fA-F]{4}""",
+    r"[\r\n]+",
+    r"\t+",
+    r"[{\\]",
+    r"[^\r\n\t\\{]{1,%d}",
+])
+_TOK_PAT_HOMO_BRACE_TMPL = "|".join([
+    r"[\r\n]+ *\p{N}{1,6}\t",
+    r"(?:\\\\[nrt])+",
+    r"""\\\\["'\\]""",
+    r"(?:\\[nrt])+",
+    r"""\\["'\\/bf]|\\u[0-9a-fA-F]{4}""",
+    r"[\r\n]+",
+    r"\t+",
+    r"[{}\\]",
+    r"[^\r\n\t\\{}]{1,%d}",
+])
 
 
 def fit_copy_tokenizer(
@@ -720,6 +747,8 @@ def fit_copy_tokenizer(
     np_max_mb: float = 8.0,
     np_chunk_len: int = 128,
     line_max_len: int = 128,
+    max_token_length: int = 0,
+    min_freq: int = 0,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -737,7 +766,9 @@ def fit_copy_tokenizer(
     n_fit = min(n_avail, max(8, int(fit_docs)))
     rng = np.random.default_rng(seed + 1337)
 
-    raw_budget = int(max(4.0, float(max_mb)) * 1024 * 1024)
+    is_fast_np = tok_mode in ("bpe_np_c128", "bpe_np_line", "bpe_homo_lbrace", "bpe_homo_brace")
+    eff_max_mb = min(float(max_mb), max(4.0, float(np_max_mb))) if is_fast_np else float(max_mb)
+    raw_budget = int(max(4.0, eff_max_mb) * 1024 * 1024)
     tc_budget = int(raw_budget * max(0.0, min(0.30, float(tc_frac))))
     sl_toks = max(512, int(slice_toks))
 
@@ -892,6 +923,8 @@ def fit_copy_tokenizer(
     ln_cl = max(64, int(line_max_len))
     pat_np_chunk = rf"(?s).{{1,{np_cl}}}"
     pat_np_line = rf"[^\r\n]{{1,{ln_cl}}}|[\r\n]+"
+    pat_homo_lbrace = _TOK_PAT_HOMO_LBRACE_TMPL % ln_cl
+    pat_homo_brace = _TOK_PAT_HOMO_BRACE_TMPL % ln_cl
     pat_super_code = rf'[^\r\n"{{}}]{{1,{ln_cl}}}|[\r\n]+|["{{}}]'
 
     if tok_mode == "iso_homo":
@@ -908,6 +941,10 @@ def fit_copy_tokenizer(
         pat_use = pat_np_chunk
     elif tok_mode == "bpe_np_line":
         pat_use = pat_np_line
+    elif tok_mode == "bpe_homo_lbrace":
+        pat_use = pat_homo_lbrace
+    elif tok_mode == "bpe_homo_brace":
+        pat_use = pat_homo_brace
     elif tok_mode == "superbpe_c128":
         pat_use = pat_np_chunk
     elif tok_mode == "superbpe_line":
@@ -993,36 +1030,8 @@ def fit_copy_tokenizer(
     else:
         tok = Tokenizer(models.BPE())
         if tok_mode == "bpe_np_c128":
-            np_cap = max(1, int(float(np_max_mb) * 1024 * 1024))
-            chunks = []
-            cb = 0
-            for sc in clean_texts:
-                for j in range(0, len(sc), np_cl):
-                    c = sc[j:j + np_cl]
-                    chunks.append(c)
-                    cb += len(c)
-                    if cb >= np_cap:
-                        break
-                if cb >= np_cap:
-                    break
+            chunks = [sc[j:j + np_cl] for sc in clean_texts for j in range(0, len(sc), np_cl)]
             tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
-        elif tok_mode == "bpe_np_line":
-            np_cap = max(1, int(float(np_max_mb) * 1024 * 1024))
-            chunks = []
-            cb = 0
-            for sc in clean_texts:
-                for j in range(0, len(sc), 4096):
-                    c = sc[j:j + 4096]
-                    chunks.append(c)
-                    cb += len(c)
-                    if cb >= np_cap:
-                        break
-                if cb >= np_cap:
-                    break
-            tok.pre_tokenizer = pre_tokenizers.Sequence([
-                pre_tokenizers.Split(Regex(pat_np_line), behavior="isolated", invert=False),
-                pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
-            ])
         else:
             chunks = [sc[j:j + 4096] for sc in clean_texts for j in range(0, len(sc), 4096)]
             tok.pre_tokenizer = pre_tokenizers.Sequence([
@@ -1030,12 +1039,17 @@ def fit_copy_tokenizer(
                 pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
             ])
         tok.decoder = decoders.ByteLevel()
-        trainer = trainers.BpeTrainer(
+        eff_min_freq = int(min_freq) if int(min_freq) > 0 else (4 if is_fast_np else 2)
+        eff_mtl = int(max_token_length) if int(max_token_length) > 0 else (32 if is_fast_np else 0)
+        tr_kw = dict(
             vocab_size=n_bpe,
-            min_frequency=2,
+            min_frequency=eff_min_freq,
             special_tokens=[],
             initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
         )
+        if eff_mtl > 0:
+            tr_kw["max_token_length"] = eff_mtl
+        trainer = trainers.BpeTrainer(**tr_kw)
         tok.train_from_iterator(chunks, trainer=trainer)
         rt = json.loads(tok.to_str())
         for m in rt["model"]["merges"]:
@@ -3070,6 +3084,8 @@ def _run_main():
                     np_max_mb=args.tok_np_max_mb,
                     np_chunk_len=args.tok_np_chunk_len,
                     line_max_len=args.tok_line_max_len,
+                    max_token_length=args.tok_max_token_length,
+                    min_freq=args.tok_min_freq,
                 )
                 ctok.save(tok_out_tmp)
             except BaseException as exc:
