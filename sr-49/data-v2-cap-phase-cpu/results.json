@@ -1,0 +1,436 @@
+
+
+
+
+
+
+{
+  "runs": [
+    {
+      "cap": 12,
+      "rows": [
+        {
+          "rank": 0,
+          "requests": 27,
+          "hits": 27,
+          "misses": 0,
+          "args": 113919,
+          "produced": 45,
+          "cleared16": 9,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 9,
+          "min_request_depth": 7,
+          "max_lateness_s": 0.1773852549958974,
+          "phase_cpu_s": [
+            0.312607068,
+            0.44778018799999997,
+            1.069945913
+          ],
+          "phase_produced": [
+            9,
+            9,
+            27
+          ]
+        },
+        {
+          "rank": 1,
+          "requests": 32,
+          "hits": 32,
+          "misses": 0,
+          "args": 134305,
+          "produced": 50,
+          "cleared16": 9,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 9,
+          "min_request_depth": 5,
+          "max_lateness_s": 0.22969844299950637,
+          "phase_cpu_s": [
+            0.49414324499999995,
+            0.357599168,
+            1.319569129
+          ],
+          "phase_produced": [
+            9,
+            9,
+            32
+          ]
+        },
+        {
+          "rank": 2,
+          "requests": 33,
+          "hits": 33,
+          "misses": 0,
+          "args": 144045,
+          "produced": 49,
+          "cleared16": 8,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 8,
+          "min_request_depth": 7,
+          "max_lateness_s": 0.19278716298867948,
+          "phase_cpu_s": [
+            0.331729,
+            0.30159890999999994,
+            1.50531079
+          ],
+          "phase_produced": [
+            8,
+            8,
+            33
+          ]
+        },
+        {
+          "rank": 3,
+          "requests": 39,
+          "hits": 39,
+          "misses": 0,
+          "args": 142089,
+          "produced": 56,
+          "cleared16": 9,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 8,
+          "min_request_depth": 7,
+          "max_lateness_s": 0.10854747099801898,
+          "phase_cpu_s": [
+            0.369385615,
+            0.305087197,
+            1.584496977
+          ],
+          "phase_produced": [
+            9,
+            9,
+            38
+          ]
+        },
+        {
+          "rank": 4,
+          "requests": 26,
+          "hits": 26,
+          "misses": 0,
+          "args": 102332,
+          "produced": 43,
+          "cleared16": 8,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 9,
+          "min_request_depth": 7,
+          "max_lateness_s": 0.2577496070007328,
+          "phase_cpu_s": [
+            0.335230228,
+            0.47147628,
+            0.980113874
+          ],
+          "phase_produced": [
+            8,
+            9,
+            26
+          ]
+        },
+        {
+          "rank": 5,
+          "requests": 21,
+          "hits": 21,
+          "misses": 0,
+          "args": 84146,
+          "produced": 38,
+          "cleared16": 8,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 9,
+          "min_request_depth": 7,
+          "max_lateness_s": 0.1588691920042038,
+          "phase_cpu_s": [
+            0.371806564,
+            0.35234675200000004,
+            0.8247972829999999
+          ],
+          "phase_produced": [
+            8,
+            9,
+            21
+          ]
+        },
+        {
+          "rank": 6,
+          "requests": 35,
+          "hits": 35,
+          "misses": 0,
+          "args": 127757,
+          "produced": 53,
+          "cleared16": 9,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 9,
+          "min_request_depth": 6,
+          "max_lateness_s": 0.14709291499457322,
+          "phase_cpu_s": [
+            0.385912863,
+            0.38133506399999995,
+            1.4074124700000001
+          ],
+          "phase_produced": [
+            9,
+            9,
+            35
+          ]
+        },
+        {
+          "rank": 7,
+          "requests": 26,
+          "hits": 26,
+          "misses": 0,
+          "args": 107317,
+          "produced": 44,
+          "cleared16": 9,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 9,
+          "min_request_depth": 7,
+          "max_lateness_s": 0.13880981800321024,
+          "phase_cpu_s": [
+            0.361958939,
+            0.33549170700000003,
+            0.9646502410000001
+          ],
+          "phase_produced": [
+            9,
+            9,
+            26
+          ]
+        }
+      ],
+      "cpu_s": [
+        2.962773522,
+        2.952715266,
+        9.656296677
+      ],
+      "produced": [
+        69,
+        71,
+        238
+      ]
+    },
+    {
+      "cap": 40,
+      "rows": [
+        {
+          "rank": 0,
+          "requests": 27,
+          "hits": 27,
+          "misses": 0,
+          "args": 123924,
+          "produced": 100,
+          "cleared16": 37,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 36,
+          "min_request_depth": 35,
+          "max_lateness_s": 0.17601011700753588,
+          "phase_cpu_s": [
+            1.237174554,
+            1.308168975,
+            1.1129114549999999
+          ],
+          "phase_produced": [
+            37,
+            37,
+            26
+          ]
+        },
+        {
+          "rank": 1,
+          "requests": 32,
+          "hits": 32,
+          "misses": 0,
+          "args": 136068,
+          "produced": 106,
+          "cleared16": 37,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 37,
+          "min_request_depth": 36,
+          "max_lateness_s": 0.13683294001384638,
+          "phase_cpu_s": [
+            1.5870629159999998,
+            1.5215729580000001,
+            1.5070707919999995
+          ],
+          "phase_produced": [
+            37,
+            37,
+            32
+          ]
+        },
+        {
+          "rank": 2,
+          "requests": 33,
+          "hits": 33,
+          "misses": 0,
+          "args": 135157,
+          "produced": 107,
+          "cleared16": 37,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 37,
+          "min_request_depth": 35,
+          "max_lateness_s": 0.090212089009583,
+          "phase_cpu_s": [
+            1.279489677,
+            1.5323189449999999,
+            1.301080758
+          ],
+          "phase_produced": [
+            37,
+            37,
+            33
+          ]
+        },
+        {
+          "rank": 3,
+          "requests": 39,
+          "hits": 39,
+          "misses": 0,
+          "args": 154108,
+          "produced": 113,
+          "cleared16": 37,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 37,
+          "min_request_depth": 33,
+          "max_lateness_s": 0.18844271900888998,
+          "phase_cpu_s": [
+            1.329620077,
+            1.5816851939999998,
+            1.459227136
+          ],
+          "phase_produced": [
+            37,
+            37,
+            39
+          ]
+        },
+        {
+          "rank": 4,
+          "requests": 26,
+          "hits": 26,
+          "misses": 0,
+          "args": 84327,
+          "produced": 99,
+          "cleared16": 37,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 36,
+          "min_request_depth": 36,
+          "max_lateness_s": 0.22161268501076847,
+          "phase_cpu_s": [
+            1.4129560239999999,
+            1.324404259,
+            1.2383975800000004
+          ],
+          "phase_produced": [
+            37,
+            37,
+            25
+          ]
+        },
+        {
+          "rank": 5,
+          "requests": 21,
+          "hits": 21,
+          "misses": 0,
+          "args": 86634,
+          "produced": 95,
+          "cleared16": 37,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 37,
+          "min_request_depth": 36,
+          "max_lateness_s": 0.16634796600556,
+          "phase_cpu_s": [
+            1.3280162709999999,
+            1.3805693129999999,
+            0.8534185730000003
+          ],
+          "phase_produced": [
+            37,
+            37,
+            21
+          ]
+        },
+        {
+          "rank": 6,
+          "requests": 35,
+          "hits": 35,
+          "misses": 0,
+          "args": 142673,
+          "produced": 109,
+          "cleared16": 37,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 37,
+          "min_request_depth": 35,
+          "max_lateness_s": 0.18647123101982288,
+          "phase_cpu_s": [
+            1.462580547,
+            1.368680172,
+            1.4085096639999999
+          ],
+          "phase_produced": [
+            37,
+            37,
+            35
+          ]
+        },
+        {
+          "rank": 7,
+          "requests": 26,
+          "hits": 26,
+          "misses": 0,
+          "args": 106907,
+          "produced": 99,
+          "cleared16": 37,
+          "stale16": 0,
+          "evicted": 0,
+          "tail": 36,
+          "min_request_depth": 35,
+          "max_lateness_s": 0.16934546500851866,
+          "phase_cpu_s": [
+            1.243825544,
+            1.4911570850000002,
+            1.0761384509999998
+          ],
+          "phase_produced": [
+            37,
+            37,
+            25
+          ]
+        }
+      ],
+      "cpu_s": [
+        10.880725609999999,
+        11.508556901,
+        9.956754409
+      ],
+      "produced": [
+        296,
+        296,
+        236
+      ]
+    }
+  ],
+  "phases": [
+    "start to length switch",
+    "switch to first request per rank",
+    "first request through shutdown"
+  ],
+  "cap40_minus_cap12_cpu_s": [
+    7.917952087999999,
+    8.555841635,
+    0.3004577319999999
+  ],
+  "prior_order_cpu_ratio": 0.49907707140643537,
+  "scope": "Single repeated seed in reverse order. Clock counts all CPU in each rank process, including producer threads and target validation, not GPU wall time. Per-rank first request is matched across capacities but not simultaneous across ranks."
+}
