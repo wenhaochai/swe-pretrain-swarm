@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "55b4aeeb12d5d6758dd2af05d7f5cda997ff11040ce59ee92f9af003ab57a986",
+  "submission_sha256": "d4200d4026bb488ecf4364de738c4b5d7a615107ab74ed5f916eb9e1588f672a",
   "dev_bpb": null,
-  "notes": "Paired 15-minute Data Track v2 reference control: verbatim /opt/start/data_ref v2 (12L single-pass Inkling 2 Mini, nanotb/463 SPLIT_FAR + attnres_v2 kernels with inference_mode fix, 0.14013 at 1h) with ONLY --target_train_wall=835.0 (<=900s total). Strictly fixed trunk, optimizer, LR, tokenizer, data."
+  "notes": "Exact 15m Data Track v2 control of /opt/start/data_ref"
 }
