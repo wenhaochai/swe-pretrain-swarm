@@ -1,1 +1,1 @@
-{"claim":"#f715cce","submission_sha256":null,"dev_bpb_tool_args":null,"notes":"Train-only second-stream test and macro packing exposure; no official job."}
+{"claim":"#f715cce","submission_sha256":null,"dev_bpb_tool_args":null,"notes":"CPU stream 5297 won 2 of 4; 16K and 32K packing exposure measured. Stop without GPU promotion."}

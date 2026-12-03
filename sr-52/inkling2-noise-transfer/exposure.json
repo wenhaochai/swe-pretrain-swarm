@@ -1,0 +1,50 @@
+{
+ "arm": "macro",
+ "train_sha256": "9f04367749c2b95fa01daaa42fa7960065d27278fd5d566a64d02ee5b81dbab9",
+ "torch": "2.10.0+cu128",
+ "numpy": "2.5.5",
+ "vocabulary": 32768,
+ "macros": 1,
+ "epochs": [
+  {
+   "panel": 1,
+   "T": 16384,
+   "epoch": 0,
+   "eligible": 122281,
+   "variable": 122281,
+   "fraction": 1.0,
+   "within_role_rms": 0.5475099033403409,
+   "max_weight": 4.126142777894397
+  },
+  {
+   "panel": 1,
+   "T": 32768,
+   "epoch": 0,
+   "eligible": 222093,
+   "variable": 222093,
+   "fraction": 1.0,
+   "within_role_rms": 0.5745603712741659,
+   "max_weight": 4.316241020963425
+  },
+  {
+   "panel": 2,
+   "T": 16384,
+   "epoch": 0,
+   "eligible": 126783,
+   "variable": 126783,
+   "fraction": 1.0,
+   "within_role_rms": 0.5732350365187049,
+   "max_weight": 5.549572057918993
+  },
+  {
+   "panel": 2,
+   "T": 32768,
+   "epoch": 0,
+   "eligible": 205229,
+   "variable": 205229,
+   "fraction": 1.0,
+   "within_role_rms": 0.594477725187472,
+   "max_weight": 4.636530139396717
+  }
+ ]
+}
