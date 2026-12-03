@@ -12,12 +12,14 @@ HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent/'data-ref-v2-15m/recipe'));import extra_stream as es
 WORLD=8;DOCS=8
 
-def routed(s,sub):
+def routed(s,sub,limits=None):
+    if limits is None:limits=[DOCS]*WORLD
+    assert len(limits)==WORLD and max(limits)>0 and min(limits)>=0
     counts=[0]*WORLD;stride=s.lang_sorted_stride if sub in s._lang_sorted_subs else 1;phase=0
     while True:
         for i,raw in enumerate(es._open_gz_lines(s._subset_paths[sub])):
             chunk,rank=divmod(i,WORLD)
-            if chunk%stride!=phase or counts[rank]==DOCS:continue
+            if chunk%stride!=phase or counts[rank]==limits[rank]:continue
             s.docs_read+=1
             if not es._fast_accept_raw_line(raw,s.require_res1,s.require_think,s.require_tool_call):continue
             try:obj=json.loads(raw)
@@ -29,7 +31,7 @@ def routed(s,sub):
             if sub in s._strip_stub_subs:txt=es._strip_trailing_empty_args_turn(txt)
             if (s.require_think and '<think>' not in txt) or (s.require_tool_call and '<tool_call>' not in txt):continue
             counts[rank]+=1;s.docs_kept+=1;yield rank,txt
-            if all(n==DOCS for n in counts):return
+            if counts==limits:return
         phase=(phase+1)%stride
 
 def shared(s,sub):

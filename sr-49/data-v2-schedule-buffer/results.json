@@ -1,0 +1,39 @@
+{
+  "rows": [
+    {
+      "rank0_period": 1,
+      "verified": 384,
+      "peak_by_rank": [
+        13,
+        11,
+        14,
+        15,
+        13,
+        8,
+        12,
+        9
+      ],
+      "peak_total_docs": 89,
+      "peak_total_payload_bytes": 16248415,
+      "cap4_suffices": false
+    },
+    {
+      "rank0_period": 4,
+      "verified": 384,
+      "peak_by_rank": [
+        36,
+        11,
+        14,
+        15,
+        13,
+        8,
+        12,
+        9
+      ],
+      "peak_total_docs": 109,
+      "peak_total_payload_bytes": 19819330,
+      "cap4_suffices": false
+    }
+  ],
+  "scope": "Demand-driven single shared iterator per source. Known finite horizons; bytes count pending UTF-8 payload only, not process RSS. Deterministic logical interleave, not live IPC, trainer throughput or BPB."
+}
