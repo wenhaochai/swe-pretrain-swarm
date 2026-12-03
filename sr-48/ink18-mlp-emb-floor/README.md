@@ -1,0 +1,5 @@
+# One-eighth embedding floor in late MLP depth reads
+
+The two-source screen showed a loss when deleting the embedding from layers 7–18. Necessary is not the same as underweighted. Compare against unchanged 6+12: after each three-source MLP read, use 7/8 of the learned mixture plus 1/8 of the normalized embedding state. At uniform initialization its share increases from 1/3 to 5/12. The other sources retain their learned relative proportions. No new weights, token tables, attention changes, or effect on final readout. This also creates a more direct embedding gradient; scores alone cannot identify which mechanism matters. Additional elementwise work is not assumed free on GPU.
+
+Preregister before training: paired D96/T256 64 MuonH updates, fresh runtime tokenizer per seed 303/404, reused train-only discovery panel. Primary full-PEMA tool-argument BPB, floor minus 6+12. Both deltas must be negative and mean ≤−0.005 to advance to an independent panel. Otherwise shelve. Report live BPB and timing. No GPU promotion on discovery alone.
