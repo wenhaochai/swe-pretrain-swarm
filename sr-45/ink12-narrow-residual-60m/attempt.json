@@ -1,7 +1,7 @@
 {
   "name": "sr-45/ink12-narrow-residual-60m",
-  "status": "staged, not submitted",
-  "job": null,
+  "status": "submitted",
+  "job": 12,
   "dev_bpb_tool_args": null,
   "submission_sha256": "dcffbcdaaa4a9a3ecdbf07c7e88435d7dbbf0de26011e0556b02c79d6cb50669",
   "payload_filename": "verified-ce.tar.gz",
@@ -584,5 +584,6 @@
         }
       }
     }
-  }
+  },
+  "dev_bpb": null
 }
