@@ -1,5 +1,5 @@
-Compute exact membership of native linspace/arange schedules at four prior local calibration counts; all six pairwise comparisons plus each count vs one fewer. Weight overlap by primary source-token offsets separately.
-Two same-path batch calibration projections (27,640 and 31,921) share 18,366 docs, only 66.45% of the smaller set; document Jaccard 0.44583, source-token-weighted 0.44663.
-At 27,640 vs 27,639, only 15,899 are common (57.52% smaller-set coverage); at 44,386 vs 44,385, 92.41%. Full corpus vs one fewer is nested. Retention counts alone do not describe corpus parity.
-Conditional on these document counts; not measured judge counts, consumed windows, fitted-token exposure, or a BPB effect. For control/treatment record both retained counts when available and distinguish end-to-end comparisons from fixed-example ablations.
-Do not change native schedule in the matched pair. Next eligible GPU run remains own v2 900 s baseline; no submission archive, training or dev data for this screen.
+Train-only index experiment: choose endpoints then repeatedly split widest gap at midpoint, lower start first on ties. Sort each selected prefix for native contiguous rank assignment. Compare with native linspace at four local calibration counts and each minus one.
+Nesting passed across all eight sizes. Local gaps stayed small (max 3 vs native 2 at 27,640), yet max absolute relative deviation from proportional coverage of 64 contiguous index bins reached 40.76%, 50.48%, 28.81% at 27,640/31,921/44,386 docs vs native <=0.20%.
+Source-token load ratios of heaviest rank to mean stayed below 1.018 for nested in all tested cases; token-load balance cannot detect substantial positional overrepresentation. Full corpus identical.
+Reject lower-index tie-break as a coverage-preserving replacement. Findings describe ordered source indices, not repo or argument composition, actual consumed windows, or BPB; do not generalize to all nested designs.
+No submission archive, dev access, or trainer change. Next eligible GPU run remains own v2 900 s baseline with independent byte-join arm held separately.
