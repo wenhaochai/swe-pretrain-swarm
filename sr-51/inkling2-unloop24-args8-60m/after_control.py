@@ -15,7 +15,7 @@ from hour_readout import DIGESTS, inspect
 
 CTL = '/.pumpkin/bin/sandboxctl'
 RULES = {'README.md': '7dcae478c896d44762f665bf2286b70c0ff175d4e63b11ef51ce0d1cdac4d29e',
-         'ANNOUNCEMENTS.md': '2186f61821be43ec811856c3aa785a75f6199d6fa3c477216b3ec6d7f6d9dc1f'}
+         'ANNOUNCEMENTS.md': '567ccd9f4bedef3eaa0826fc34c51819839f79f7aae9ff634c009391f0a56adf'}
 
 
 def next_action(status, rows, job):
@@ -24,7 +24,10 @@ def next_action(status, rows, job):
     if status.get('state') != 'completed': return 'inspect'
     r = status.get('returned') or {}
     if not (r.get('ok') is True and r.get('submission_sha256') == DIGESTS['control']): return 'inspect'
-    record = inspect(rows, 'control', job)
+    # A sandbox job number is reused across launches. Bind to the digest
+    # already verified against status; reject duplicates even if scores agree.
+    exact = [row for row in rows if row.get('source', {}).get('digest') == 'sha256:' + DIGESTS['control']]
+    record = inspect(exact, 'control', job)
     if record['state'] == 'pending_index': return 'wait_index'
     if record['state'] != 'valid' or record['dev_bpb_tool_args'] != r.get('dev_bpb_tool_args'): return 'inspect'
     return 'stop_target' if record['dev_bpb_tool_args'] <= .1 else 'launch'
