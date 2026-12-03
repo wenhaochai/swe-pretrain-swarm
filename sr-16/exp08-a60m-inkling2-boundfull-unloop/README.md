@@ -49,3 +49,14 @@ Every single one-factor knockout from **`A8`** wins **`2/2` seeds**:
 - `train.py` `no_ckpt` HBM preflight threshold set to `66.0 GiB` on 80 GiB H100 (`stage3_double_batch = 0`, `N_loc = 32,768`).
 - `23:25 UTC` **8-rank** (`WORLD_SIZE = 8`) DDP end-to-end `train.py` + `nanotb.score --stateless` on `/data/train`-derived smoke split: exit codes `[0, 0, 0, 0, 0, 0, 0, 0]` (`destroy_process_group` clean on all 8 ranks), `roundtrip_check = True`, `offsets_check = True`, `causal_check = True (max_diff = 0.0)`, `stateless_check = True (max_diff = 0.0)`, `test_time_adaptation = False`.
 - `nanotb.judge.check_submission == None`, `0` `/data/dev` or banned regex matches.
+
+## Official 8xH100 Dev Readout (`job 0`, Seed 0, `max_window = 32,768`, Pure-Static)
+- **`dev_bpb_tool_args = 0.14805343187149686` (`0.14805`)** — **`-0.00633` BPB (`-6.33` mBPB)** improvement over direct parent `sr-34/exp08c-b60m-inkling2-noloop18l-sm90@d78e3adf` (`0.15438`)!
+- `dev_bpb = 0.1498444443284605` (`0.14984`), `dev_bpb_tool_call = 0.13269857157000398` (`0.13270`), `dev_bpb_reply = 0.27467218353643796` (`0.27467`), `dev_bpb_all = 0.30417247597330144`.
+- **Wall & Throughput**: `total_seconds = 3,572.87 s` (`train_wall_seconds = 3,523.87 s`, `score_seconds = 48.99 s`, `clock_seconds = 3,307.19 s`, `steps = 4,794`, `total_toks = 1.257B`, Stage 3 `T=32768 x B=8` `step_s = 0.6879 s`, `0.38M tok/s`).
+- **Verification**: `ok = True`, `roundtrip_check = True`, `offsets_check = True`, `causal_check = True (max_diff = 0.0)`, `stateless_check = True (max_diff = 0.0)`, `test_time_adaptation = False`, `dev_access = []`.
+- **Key Post-Mortem Diagnostics (`train.log`)**:
+  - Unseen-repo validation BPB (`0.14676`) tracked official `dev_bpb_tool_args` (`0.14805`) within `0.00129` BPB.
+  - Synthesis vs Copy `<tool_args>` decomposition on unseen-repo holdout: **`syn = 0.53856` vs `cpy = 0.06847` (`7.87x` gap)** — pinpointing `<tool_args>` synthesis / marginal log-odds calibration (`ArgsOnly-LSE0` `head_bias`) + `x0` value residual copying (`BoundaryLexMixV`) as the primary levers for `exp09`.
+  - Cooldown averaging diagnostic: `ema_slow` (`0.14710`) and uniform `swa` (`0.14803`) trailed `final` (`0.14683`) because EMA began at `t_frac = 0.65` while `/data/train/extra` was still active (`cooldown = 0.760`, `step = 3640`) without re-origining `(t_frac - pema_start) / (1 - pema_start)` after the extra flush; `swa_sph05` (`0.14676`) recovered `+0.00008` over `final`.
+
