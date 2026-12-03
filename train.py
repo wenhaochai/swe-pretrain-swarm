@@ -104,13 +104,13 @@ def parse():
     ap.add_argument("--lr_mult", type=float, default=0.86)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    # Unlooped 18L `D=1024` Inkling 2 Mini (`block=3`, `full_attn_offset=3` [L3,L9,L15], `DCT-II Fourier-FA3` near=64/freqs=32)
-    ap.add_argument("--inkling_layers", type=int, default=18)
-    ap.add_argument("--inkling_inter", type=int, default=3072)
-    ap.add_argument("--inkling_block_size", type=int, default=3)
-    ap.add_argument("--inkling_full_attn_offset", type=int, default=3)
-    ap.add_argument("--inkling_heads", type=int, default=16)
-    ap.add_argument("--inkling_kv_heads", type=int, default=4)
+    # Unlooped Wide-12L `D=1280` Inkling 2 Mini (`nanotb/439` #1 pure Inkling: `I=3840, H=20, KV=5, b=6, off=5 [L5,L11]` + `DCT-II Fourier-FA3`)
+    ap.add_argument("--inkling_layers", type=int, default=12)
+    ap.add_argument("--inkling_inter", type=int, default=3840)
+    ap.add_argument("--inkling_block_size", type=int, default=6)
+    ap.add_argument("--inkling_full_attn_offset", type=int, default=5)
+    ap.add_argument("--inkling_heads", type=int, default=20)
+    ap.add_argument("--inkling_kv_heads", type=int, default=5)
     ap.add_argument("--inkling_head_dim", type=int, default=64)
     ap.add_argument("--inkling_window", type=int, default=1024)
     ap.add_argument("--inkling_d_rel", type=int, default=16)
@@ -121,7 +121,7 @@ def parse():
     ap.add_argument("--inkling_loop_start", type=int, default=6)
     ap.add_argument("--inkling_loop_end", type=int, default=12)
     ap.add_argument("--inkling_ve_layers", type=str, default="")
-    ap.add_argument("--inkling_lexmix_layers", type=str, default="0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17")
+    ap.add_argument("--inkling_lexmix_layers", type=str, default="0,1,2,3,4,5,6,7,8,9,10,11")
     ap.add_argument("--inkling_subscale", type=int, default=1)
     ap.add_argument("--inkling_attn_subscale", type=float, default=2.0)
     ap.add_argument("--inkling_mlp_subscale", type=float, default=0.5)
@@ -3224,11 +3224,23 @@ def build_ensemble_member_specs(args) -> list:
     em = int(getattr(args, "ensemble_mode", 0))
     if em <= 0:
         return [dict(name="single", rel_dir="", frac=1.0, overrides={})]
+    m0_ov = dict(arch="inkling2", seed=int(args.seed), lr_mult=0.86)
+    if int(args.hidden) >= 1024 and int(args.inkling_layers) >= 12:
+        m0_ov.update(
+            hidden=1280,
+            inkling_layers=12,
+            inkling_inter=3840,
+            inkling_heads=20,
+            inkling_kv_heads=5,
+            inkling_block_size=6,
+            inkling_full_attn_offset=5,
+            inkling_lexmix_layers="0,1,2,3,4,5,6,7,8,9,10,11",
+        )
     m0 = dict(
         name="inkling2_m0",
         rel_dir="m0",
         frac=(0.50 if em == 2 else 0.34),
-        overrides=dict(arch="inkling2", seed=int(args.seed), lr_mult=0.86),
+        overrides=m0_ov,
     )
     m1 = dict(
         name="mhgau_m1",
