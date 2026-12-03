@@ -1,0 +1,9 @@
+{
+  "branch":"sr-50/data-v2-dispatch",
+  "builds_on":"sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa; sr-50/data-inkref15-control@be6e121882",
+  "purpose":"Retire v1 gate on owner change; protect the one-job slot, archive identity and exactly-once intent. Not a training recipe or score.",
+  "archive_sha256":"696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498",
+  "previous_job":3,
+  "job":null,
+  "dev_bpb_tool_args":null
+}

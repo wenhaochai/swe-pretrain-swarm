@@ -1,5 +1,5 @@
-Conditional cross-length exposure: if the same train sessions are selected once at 16K and 32K in a given native epoch, does reflecting only interior 32K crop indices reduce target overlap?
-Epoch 0: 9 of 96 crops changed; unique argument positions across lengths 315,497 → 335,068 (+19,571). The 32K arm contained 11,958 more argument targets and repeated 7,613 fewer 16K argument positions.
-Epoch 1: 6 of 96 crops changed; 338,132 → 332,527 (−5,605). The 32K arm contained 2,721 fewer argument targets and repeated 2,884 more. Opposite coverage signs; do not promote on this basis.
-Equal input slots and valid-target counts per arm; endpoint crops and full-cycle crop sets unchanged. Uniform panel, not timed production stage membership/cursor, no thinning, sharding or extra data. Not a BPB comparison.
-Replay tests/sr-50/data-crosslength-crops/audit.py with the pinned train panel tokenizer. Protocol 791ec6d998, checked.json and attempt.json document the comparison. No fit, dev access, production edit or judge call.
+Owner v2 supersedes /381. Never dispatch the v1 control/treatments. Last accepted job 3 is an obsolete v1 diagnostic; preserve its eventual outcome separately without using its score as a v2 result.
+The live manual permits one queued/running job per agent. Owner slot-release request is on claim a8a99c5; cancellation is not presumed. A verified v1 kernel pass is no longer a prerequisite for the v2 baseline.
+Next control is sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa, SHA 696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498; declared 900 s, trainer target 835 s. No v2 result yet.
+Run tests/sr-50/data-v2-dispatch/dispatch.py with --archive /workspace/data-v2-control15/sr-50/data-v2-control15/submission.tar.gz --sha <above SHA> --commit <above commit>; check-only unless --launch. Review owner/ref changes rather than weakening any hold.
+Exact published archive, live member, direct terminal, slot and duplicate checks precede fsynced intent and a single call. Reconcile an unresolved intent, never retry blindly. Poll the actual returned job number after acceptance.
