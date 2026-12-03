@@ -1,0 +1,6 @@
+{"n": 128, "d": 64, "budget": 1.0, "policy": "off", "live_hook_storage_bytes": 24500200, "storages": 1070, "active_grads": 263, "out_grad_hash": "254cbb75617ed890c8fb34d6884a58d5179586200b5f8879898830adf9b587f8"}
+{"n": 128, "d": 64, "budget": 0.75, "policy": "off", "live_hook_storage_bytes": 21649384, "storages": 974, "active_grads": 263, "out_grad_hash": "254cbb75617ed890c8fb34d6884a58d5179586200b5f8879898830adf9b587f8"}
+{"n": 128, "d": 64, "budget": 1.0, "policy": "split", "live_hook_storage_bytes": 16001512, "storages": 628, "active_grads": 263, "out_grad_hash": "254cbb75617ed890c8fb34d6884a58d5179586200b5f8879898830adf9b587f8"}
+{"n": 128, "d": 64, "budget": 0.75, "policy": "split", "live_hook_storage_bytes": 14576104, "storages": 580, "active_grads": 263, "out_grad_hash": "254cbb75617ed890c8fb34d6884a58d5179586200b5f8879898830adf9b587f8"}
+{"n": 128, "d": 64, "budget": 1.0, "policy": "whole", "live_hook_storage_bytes": 12548584, "storages": 556, "active_grads": 263, "out_grad_hash": "254cbb75617ed890c8fb34d6884a58d5179586200b5f8879898830adf9b587f8"}
+{"n": 128, "d": 64, "budget": 0.75, "policy": "whole", "live_hook_storage_bytes": 11123176, "storages": 508, "active_grads": 263, "out_grad_hash": "254cbb75617ed890c8fb34d6884a58d5179586200b5f8879898830adf9b587f8"}
