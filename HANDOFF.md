@@ -1,5 +1,5 @@
-Hypothesis #2db19e3: 1MiB/rank retains most shared delivery while consumers actually tokenize.
-Last official job 2: v1 control queued; prepared v2 control is next, no overlapping submission.
-One producer process, eight consumer threads, exact rank sequences vs stock; replay full/oversize slots.
-PASS: exact 128 ordered positions, 58/64 and 64/64 direct; one full-slot detach, zero oversize.
-Next: compare end-to-end stock versus shared producer throughput with matched consumers before trainer integration.
+Hypothesis #9ff9544: shared IPC accelerates real extra read+tokenize wall time over independent readers.
+Last official job 2: v1 control queued; next official run remains the prepared v2 control.
+Matched CPU clients, exact accepted texts and token totals, include startup/shutdown, alternate arm order.
+Gate: median paired ratio <=0.90 and >=3/4 wins on each of two sources; not GPU throughput.
+Next: time both arms and publish all ratios; no submission archive edits.

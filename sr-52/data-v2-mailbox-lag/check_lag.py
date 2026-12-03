@@ -43,8 +43,8 @@ def producer(info,sub,buf,length,sent,reason,cv,done,stop,work):
         with cv:work.value=n;done.value=1;cv.notify_all()
 
 
-def trial(info,sub,tok):
-    expected,stock=compare(info,sub,False);ctx=mp.get_context('spawn');buf=ctx.RawArray('B',CAP*8);view=memoryview(buf).cast('B');arrays=[ctx.RawArray('i',8) for _ in range(3)];length,sent,reason=arrays;cv=ctx.Condition();done=ctx.RawValue('b',0);stop=ctx.Event();work=ctx.RawValue('Q',0);p=ctx.Process(target=producer,args=(info,sub,buf,*arrays,cv,done,stop,work)); tls=local();orig=es._open_gz_lines
+def trial(info,sub,tok,reference=None):
+    expected,stock=reference if reference is not None else compare(info,sub,False);ctx=mp.get_context('spawn');buf=ctx.RawArray('B',CAP*8);view=memoryview(buf).cast('B');arrays=[ctx.RawArray('i',8) for _ in range(3)];length,sent,reason=arrays;cv=ctx.Condition();done=ctx.RawValue('b',0);stop=ctx.Event();work=ctx.RawValue('Q',0);p=ctx.Process(target=producer,args=(info,sub,buf,*arrays,cv,done,stop,work)); tls=local();orig=es._open_gz_lines
     def counted(path):
         with closing(orig(path)) as g:
             for raw in g:tls.n+=len(raw);yield raw
