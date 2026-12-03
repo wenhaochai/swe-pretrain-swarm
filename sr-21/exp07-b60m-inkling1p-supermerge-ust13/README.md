@@ -1,25 +1,26 @@
-# `sr-21/exp06-b60m-inkling1p-18l-logodds-antiloop-thinkwrap`
+# `sr-21/exp07-b60m-inkling1p-supermerge-ust13`
 
-**Group B (`[B][60m]`)** pure-static data-efficiency, post-training calibration, and streaming-curriculum upgrade on top of `sr-38/exp11-groupb-inkling1p-ust-denseve-hyb-60m@b698162b` (`18L x 1024D` 1-pass Inkling 2 Mini + `DenseVE-b3` scalar-gated `x0` value residual + `sr-72@a3f0ccec` `BIAS_MODE='hyb'` zero-spill SM90 Triton attention + `DualSurface` + `CopyTikTok` `V=32,768`).
+**Group B (`[B][60m]`)** pure-static 1-pass `Inkling 2 Mini` (`18Lx1p` `D=1024, inter=3072`) flagship unifying **`sr-03/exp08@7a152b26`'s orthonormal DCT-II Split-Band Fourier-FA3 speed stack (`552 ms/step`, `ckpt=none`, `0.140277` Dev AgenticBPB)** with **unbroken `BlockAttnRes` residual highway (`ar_reset_boundary=False`), corrected `wsd_decay=0.22` (`stable_end=0.78`), calibrated `~83%/85%` `res==1` + exact proportional `<tool_args>` window sampling, and Group B's `UST-13` + `Supermerge` stack**:
 
-## Seven Concrete Fixes & Upgrades Over `sr-38/exp11@b698162b`
+## Six Concrete Upgrades Over `sr-03/exp08@7a152b26` (`0.140277` `#1` All-Time Inkling)
 
-1. **Exact Per-Slot Primary-Deck Cursor Tracking Across Stage Transitions (`data_utils.py`)**:
-   - Fixes the `StageLoader.cursor_state(stage_steps * cur_grad_accum)` bug that silently skipped ~55% of `/data/train` at Stage `0 -> 1` (`t = 0.16`) and Stage `1 -> 2` (`t = 0.68`) whenever `extra_mgr` supplied 55% of training bins. `StageLoader` now records per-ring-slot `_slot_cursors[slot_idx]` and updates `_last_cursor` in `next()` as microbatches are actually consumed.
-2. **Zero-Hardcoding Same-Harness Non-Thinking Subset Rescue (`normalize_think_wrap`, `extra_stream.py`)**:
-   - Evaluates `_build_subset_transducer` before `<think>` filtering and rescues native same-harness (`nat_r >= 0.90`, `cov >= 0.95`) non-thinking subsets by wrapping pre-`<tool_call>` assistant text in canonical `<think>...</think>`. Unlocks **`+3.73 GB`** of clean native OpenHands trajectories (`b2` `1.92 GB` multi-language `python/typescript/go/rust` + `b5` `1.81 GB` `63% resolved==1` -> **`35.98 GB` across 13 subsets**, >2x multi-language native coverage) while still rejecting foreign non-thinking subsets (`c3, c9, c10, c6, c7, d1, d2`).
-3. **Consecutive / Period-2 Stuck-Loop Truncation + `Best-of-3` `<tool_args>`-Dense Window Slicing (`extra_stream.py`)**:
-   - `antiloop_truncate_and_filter` truncates cleanly before genuine degenerate `<tool_call>` loops (`>= 3` consecutive identical calls or `>= 4` period-2 `A-B-A-B-A-B` alternating repeats) while preserving legitimate iterative edit-test-edit-test trajectories; `_TierPacker._enqueue_session` selects the highest `(cat in {6, 7})` `<tool_args>` density among `min(3, len(starts))` candidate windows on `>T` extra sessions.
-4. **Window-Scoped Antecedent-Consistent `cat=7 -> cat=6` Retagging (`data_utils.py`)**:
-   - `retag_window_copy_consistent` demotes `cat=7` (`args_copy`) to `cat=6` (`args_synth`) on primary continuation windows (`a_lo > sess_starts[s_idx]`) whenever the canonical bigram `(canon[i-1] << 24) | canon[i]` has no antecedent inside the visible causal window.
-5. **100% `/tmp` Memmap Staging (`0` bytes in `/dev/shm`, `data_utils.py:644`)**:
-   - Removes `"/dev/shm"` from `_pick_retok_dir` so ~7 GB of retokenized/pretagged memmaps stage exclusively in `/tmp` (cleaned up before checkpoint save), preserving 100% of `/dev/shm` for 8-rank NCCL IPC.
-6. **Re-Origined Post-Extra Power-EMA (`optim_zero1.py`)**:
-   - Maps `t_frac` into smooth normalized post-origin cooldown progress `t_cur = max(0.04, min(1.0, (t_frac - t_origin) / (1.0 - t_origin)))`, fixing the `1e-5` snapshot-0 wipeout when `t_origin == pema_start == 0.78`.
-7. **Sqrt-Repo-Balanced `ArgsLogOdds-LSE0` Learnable `head_bias` + 2-Fold OOS 2D `(tau*, hb_mult*)` Static Calibration + Context-Preserving `w_tool = 0.18` (`model.py`, `train.py`)**:
-   - Initializes `head_bias` to `0.50 * (log p_args - log p_all) - lse` (`logsumexp == 0.0`, sqrt-repo-balanced with headerless fallback), raises `--w_tool` `0.10 -> 0.18` to prevent `<tool_response>` representation starvation, sets `--target_train_wall 3480.0` so `train_wall + score < 3600s` cleanly fits inside the 1h bucket, and folds 2-fold out-of-sample cross-validated `(tau*, hb_mult*)` directly into `(lm_head.weight, head_bias)` (`0.000s` eval overhead).
+1. **Orthonormal DCT-II Split-Band Fourier-FA3 (`fourier_rel_near=64, fourier_rel_freqs=32`, `inkling_attn_fourier.py` + `inkling_split_band_attn.py`)**:
+   - Exact causal input-conditioned relative-lag bias on `[0..63]` via zero-atomic Triton near-band forward/backward (`dP = dlog.T @ r`), rank-32 orthonormal DCT-II (`B @ B.T = I_32`, `cond = 1.0`) trigonometric Q/K augmentation (`hd_qk=128, hd_v=64`) via SM90 FA3 on `[64..1023]`, and SM90 FA3 (`hd=64`) on `[1024..32767]` at `BoundFull [L3, L9, L15]`.
+   - Step metadata + power-of-2 DCT carriers (`cap >= 32,768` on CUDA) cached **once per step** on `doc_start._split_band_pack` across all 18 layers; idempotent `projected_rel_proj` folded into `rel_proj.weight` at checkpoint save (`0.000s` eval overhead).
+2. **Unbroken FP32 Residual Highway Across `BlockAttnRes` Boundaries (`ar_reset_boundary = False`, `model.py`)**:
+   - Keeps `residual = block_residual.float() + a_f32` unbroken across all 18 layers (`[0, 3, 6, 9, 12, 15]`, directly protecting `BoundFull [L3, L9, L15]` global retrieval writes) while still pushing `normed_br` into `normed_blocks` (`0` extra params, `0.0 ms` overhead).
+3. **Fixes Inverted `wsd_decay=0.22` (`stable_end=0.78`) & Re-Origined `PEMA` (`train.py`, `optim_zero1.py`)**:
+   - `wsd_decay = 0.22` (`stable_end = 1.0 - wsd_decay = 0.78`) holds full plateau LR through `tf = 0.78` and decays linearly over `[0.78..1.00]` (fixing the inverted `wsd_decay = 0.78 => stable_end = 0.22` bug), paired with re-origined post-extra `PEMA` (`t_origin = pema_start = 0.78`) and 6-candidate `val_sel` selection + static `(tau*, hb_mult*)` fold.
+4. **Calibrated `~82.6% / 85.4%` `res==1` Curriculum + Exact Proportional `<tool_args>` Window Sampling (`data_utils.py`, `train.py`)**:
+   - Replaces uncalibrated `45.2%` `res==1` (`main_tier_a_frac=0.94, main_res0_rel=0.80`) and uniform slicing with calibrated `main_one_win=1, main_tier_a_frac=0.50, main_res0_rel=0.12` (`82.6%` `res==1`) and `cool_one_win=1, cool_tier_a_frac=0.48, cool_res0_rel=0.10` (`85.4%` `res==1`), plus exact micro-averaged proportional window sampling `p(w) ~ n_args(w) + 0.15 * max(1, mean(n_args))` across `main`, `cool`, and `extra`.
+5. **`UST-13` Foreign `<tool_call>` Masking + Dynamic Pass-Gated Extra Curriculum (`extra_stream.py`, `train.py`)**:
+   - Masks unmapped foreign `<tool_call>` spans `cat 5/6/7 -> 0` (preserved across `pos > 0` window re-tagging with `warm` left-context warmup), rescues clean native non-thinking subsets `b2 + b5`, truncates degenerate `>=3` consecutive / `>=4` period-2 stuck loops, and gates extra injection behind `extra_min_primary_passes = 2.50` (`[0.25..0.56] 36% -> [0.56..0.76] 0%` pure `/data/train` cooldown).
+6. **3-Stage Constant-`N_loc` Progressive Context + Group B Lexical/Output-Surface Stack (`model.py`, `data_utils.py`, `train.py`)**:
+   - `8192x4 -> 16384x2 -> 32768x1` (`stage3_double=0`, `262,144` tok/step, `ckpt=none`), `IsoHomoCopyTikTok` (`V=32,768` + `SystemBodyMacro` with `sys_macro_strip_bpe=0` full-schema BPE merge learning + `AtomicThinkMixin` + `IBD-Mask`), compile-away `DualSurface` (`in + head`), `Sqrt-Repo-Balanced ArgsOnly-LSE0(alpha=8.0, scale=0.50)` head bias, `BoundaryLexMixV` at `[2, 5, 8, 11, 14, 17]`, and detached `TF-MTP-{2,3}` (`0.12 / 0.06`).
 
-## Compliance & Verification Audit
-- `budget.json`: `{"test_time_adaptation": false}` (`100%` pure-static, zero copy/pointer/TTA modules).
-- Zero `/data/dev` or `/dev/shm` references across all 13 `.py` files; zero hardcoded tool/arg/path/subset literals in `extra_stream.py` / `data_utils.py` / `atomic_tagger.py` (AST-verified).
-- Verified via 2-rank DDP Gloo E2E + collective `NANOTB_TEST_RANK0_FAIL=1` propagation + headerless fallback E2E + Spec 8.2 `roundtrip_check`, `offsets_check`, `causal_max_diff == 0.0`, `stateless_max_diff == 0.0`, and `NONE_GRADS == []`.
+## Compliance & `RECENT_FAILURES.md` (`N1..N6`) Audit
+- `budget.json`: `{"test_time_adaptation": false}` (`100%` pure-static, zero copy/pointer/TTA modules, `9,000s` default cap).
+- **Cause N1**: zero `clock.remaining()` calls; CPU & CUDA HBM preflight verified; unhandled training exceptions raise cleanly.
+- **Cause N3 (`nanotb/407`)**: `DU.resolve_train_split_dir(args.data)` resolves `<data>/train` symlink views before opening `tokens.bin` / `offsets.npy`.
+- **Cause N4 (`nanotb/394`)**: unconditional per-rank `TMPDIR` + `tempfile.tempdir` (`0o755`) + `TRITON_CACHE_DIR` / `TORCHINDUCTOR_CACHE_DIR` / `TORCH_EXTENSIONS_DIR` before `import torch`.
+- **Scorer rule**: zero `sys.modules[__name__]` usage; standalone `importlib.util.spec_from_file_location('x', 'model.py')` + `stateless_check` (`max_diff == 0.0`) verified.

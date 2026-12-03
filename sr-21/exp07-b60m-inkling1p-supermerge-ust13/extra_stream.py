@@ -1436,12 +1436,25 @@ class _TierProducer:
 class _TierPacker:
     """Packs variable-length `(ids_u16, cats_u8)` sessions into exact-partition `T`-token bins."""
 
-    def __init__(self, producer: _TierProducer, ctx_warmup: int, seed: int, pool_cap: int = 32, cat_offset: int = 0):
+    def __init__(
+        self,
+        producer: _TierProducer,
+        ctx_warmup: int,
+        seed: int,
+        pool_cap: int = 32,
+        cat_offset: int = 0,
+        argdense_k: int = 3,
+        win_sample_mode: str = "prop_exact",
+        win_prop_alpha: float = 0.15,
+    ):
         self.producer = producer
         self.ctx_warmup = int(ctx_warmup)
         self.rng = np.random.default_rng((seed, 55001))
         self.pool_cap = max(8, int(pool_cap))
         self.cat_offset = int(cat_offset)
+        self.argdense_k = max(1, int(argdense_k))
+        self.win_sample_mode = str(win_sample_mode)
+        self.win_prop_alpha = max(0.01, float(win_prop_alpha))
         self._cur_T = -1
         self._full_segs = []
         self._short_segs = []
@@ -1464,32 +1477,52 @@ class _TierPacker:
         tail_pos = L - T
         if not starts or starts[-1] != tail_pos:
             starts.append(tail_pos)
+        raw_warm = min(1024, T // 8) if self.ctx_warmup < 0 else self.ctx_warmup
+        warm = min(max(0, raw_warm), T // 4)
         if len(starts) <= 1:
             pos = int(starts[0])
+        elif self.win_sample_mode == "prop_exact" or (self.win_sample_mode == "argdense" and self.argdense_k > 1):
+            arg_cs = np.empty(L + 1, dtype=np.int32)
+            arg_cs[0] = 0
+            np.cumsum((cats_u8 == 6) | (cats_u8 == 7), dtype=np.int32, out=arg_cs[1:])
+            if self.win_sample_mode == "prop_exact":
+                scores = np.empty(len(starts), dtype=np.float64)
+                for i_s, sp in enumerate(starts):
+                    sf_c = warm if sp > 0 else 0
+                    scores[i_s] = float(arg_cs[sp + T] - arg_cs[sp + sf_c])
+                mean_s = float(scores.mean())
+                w = scores + self.win_prop_alpha * max(1.0, mean_s)
+                w /= w.sum()
+                pos = int(starts[int(self.rng.choice(len(starts), p=w))])
+            else:
+                cand_idx = self.rng.integers(0, len(starts), size=self.argdense_k)
+                best_pos = int(starts[int(cand_idx[0])])
+                best_cnt = -1
+                for ci in cand_idx:
+                    sp = int(starts[int(ci)])
+                    sf_c = warm if sp > 0 else 0
+                    cnt = int(arg_cs[sp + T] - arg_cs[sp + sf_c])
+                    if cnt > best_cnt:
+                        best_cnt = cnt
+                        best_pos = sp
+                pos = best_pos
         else:
-            k_cand = min(3, len(starts))
-            cand_idxs = self.rng.choice(len(starts), size=k_cand, replace=False)
-            best_pos = int(starts[int(cand_idxs[0])])
-            best_arg_toks = -1
-            for ci in cand_idxs:
-                s0 = int(starts[int(ci)])
-                sl_c = cats_u8[s0 : s0 + T]
-                arg_toks = int(((sl_c == 6) | (sl_c == 7)).sum())
-                if arg_toks > best_arg_toks:
-                    best_arg_toks = arg_toks
-                    best_pos = s0
-            pos = best_pos
+            pos = int(starts[int(self.rng.integers(0, len(starts)))])
         end = pos + T
+        sf = warm if pos > 0 else 0
         if pos > 0 and self.producer.tagger is not None:
             sub_ids = ids_u16[pos:end]
             sub_cats = self.producer.tagger.tag_session_slice(sub_ids.astype(np.int64), 0, T)
             orig_cats = cats_u8[pos:end]
+            m_masked0 = (orig_cats == 0) & (sub_cats != 0)
+            if m_masked0.any():
+                sub_cats[m_masked0] = 0
             m_nonprim = (orig_cats == 5) & ((sub_cats == 6) | (sub_cats == 7))
             if m_nonprim.any():
                 sub_cats[m_nonprim] = 5
-            self._full_segs.append((sub_ids, sub_cats, 0, T, 0))
+            self._full_segs.append((sub_ids, sub_cats, 0, T, sf))
         else:
-            self._full_segs.append((ids_u16, cats_u8, pos, end, 0))
+            self._full_segs.append((ids_u16, cats_u8, pos, end, sf))
 
     def _refill(self, T: int):
         self._reset_for_T(T)
@@ -1584,6 +1617,9 @@ class ExtraCurriculumManager:
         extra_role_gate: bool = True,
         disc_info: dict = None,
         use_modal_pace: bool = True,
+        argdense_k: int = 3,
+        win_sample_mode: str = "prop_exact",
+        win_prop_alpha: float = 0.15,
     ):
         self.extra_dir = extra_dir
         self.rank = int(rank)
@@ -1643,8 +1679,14 @@ class ExtraCurriculumManager:
             max_queue=q_cap, profile=prof, repo_cap_subsets=cap_subs,
             lang_sorted_subsets=ls_subs, transducers=tr_map, use_modal_pace=use_modal_pace,
         )
-        self.pack_a = _TierPacker(self.prod_a, ctx_warmup=ctx_warmup, seed=seed + 303, pool_cap=16, cat_offset=cat_off)
-        self.pack_b = _TierPacker(self.prod_b, ctx_warmup=ctx_warmup, seed=seed + 404, pool_cap=16, cat_offset=cat_off)
+        self.pack_a = _TierPacker(
+            self.prod_a, ctx_warmup=ctx_warmup, seed=seed + 303, pool_cap=16, cat_offset=cat_off,
+            argdense_k=argdense_k, win_sample_mode=win_sample_mode, win_prop_alpha=win_prop_alpha,
+        )
+        self.pack_b = _TierPacker(
+            self.prod_b, ctx_warmup=ctx_warmup, seed=seed + 404, pool_cap=16, cat_offset=cat_off,
+            argdense_k=argdense_k, win_sample_mode=win_sample_mode, win_prop_alpha=win_prop_alpha,
+        )
         self._mix_rng = np.random.default_rng((seed, rank, 61613))
         self._b_stopped = False
         self._a_stopped = False

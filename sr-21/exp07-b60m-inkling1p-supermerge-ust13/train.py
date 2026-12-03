@@ -1,38 +1,44 @@
-"""Group C Pure-Static Scaled `Inkling 2 Mini` + Group D 6-Kernel Stack + Extra Curriculum Flagship Trainer (`sr-67/exp07`).
+"""Group B Pure-Static Unlooped `Inkling 2 Mini` (`18Lx1p`) + Orthonormal DCT-II Fourier-FA3 + `UST-13` Flagship Trainer (`sr-21/exp07`).
 
 Pure static neural causal LM (`test_time_adaptation=false`).
 Strictly from scratch on `--data` (`/data/train` + `/data/train/extra`), strictly causal & stateless, zero copy/pointer add-ons.
 
 Core stack:
-  1. Trunk (`08:00` + `13:30 UTC` owner directives): Scaled `D=1024, inter=3072` Unlooped `Inkling 2 Mini`
-     (`layers=18, loop_num_passes=1`, `5:1` sliding-1024 : full-32K attention = `15` W=1024 + `3` Full-32K at `5,11,17`,
+  1. Trunk (`2026-12-03 02:45 UTC` owner directive): Scaled `D=1024, inter=3072` Unlooped `Inkling 2 Mini`
+     (`layers=18, loop_num_passes=1`, `5:1` sliding-1024 : full-32K attention = `15` W=1024 + `3` BoundFull-32K at `3,9,15`,
      causal `<eos>`-isolated 4-tap static/dynamic K/V + post-attn/MLP short convolutions, 1,024-tap input-conditioned
-     relative-lag bias + learned sinks + L2 QK/Rel clip, 6-block `BlockAttnRes`, and `<eos>`-isolated Bigram `Smear`;
-     also supports `loop_num_passes > 1` with `MessageGate` + Split-Attention Loop Checkpointing).
-  2. Group D SM90 Exact-Equivalence 7-Module Stack:
-     - `docmeta.py` (`sr-54`), `ordered_mix.py` (`sr-55`), `inkling_attnres.py` (`sr-71`), `inkling_static_sconv.py` (`sr-54`),
-       `inkling_sconv.py` (`sr-71`), `inkling_attn_fused.py` (`sr-72` + step-cached `_block_bounds`), and collective-safe
-       Stage-2/Stage-3 VRAM preflight (`none -> split -> full`).
-  3. Optimizer & Schedule (`10:00 UTC` owner confirmation):
-     - ZeRO-1 `ShardedInklingMuonH` (norm-preserving PolarExpress-NorMuonH across 6 canonical shape buckets +
-       8x-sharded `RowEq-AdamH` on `lm_head` + zero-copy flat Adam on `embed` & 1D/3D params) + Linear WSD (`0.78`).
-  4. Data, Tokenization & Post-Training:
-     - `IsoHomoCopyTikTok` (`V=32,768`) + `SystemBodyMacro` + `AtomicThinkMixin` + `IBD-Mask` + `CtxHomoConj` + `Unbiased-MTP`,
-     - Two-tier `/data/train/extra/` streaming `Pretrain -> Midtrain -> 100% /data/train Cooldown` (`ExtraCurriculumManager`)
-       + two-phase `tmsars` anti-memorization curriculum,
-     - Compile-away `DualSurface` (`fold_surface_weights_()`) + Multi-Horizon `Sphere-SWA` / `BEMA` + static `1/tau*` fold
-       + `meta`-device zero-alloc `load()`.
+     relative-lag bias (`0..63` exact + `64..1023` rank-32 orthonormal DCT-II Fourier-FA3) + learned sinks + L2 QK/Rel clip,
+     6-block `BlockAttnRes`, `BoundaryLexMixV`, and `<eos>`-isolated Bigram `Smear`).
+  2. SM90 Speed Stack (`~520-550 ms/step`, `ckpt=none`):
+     - `inkling_attn_fourier.py` + `inkling_split_band_attn.py`: once-per-step metadata/carrier cache, zero-atomic near-64 Triton
+       backward (`dP = dlog.T @ r`), mid-960 FA3 (`hd_qk=128, hd_v=64`), far-31744 FA3 (`hd=64`), 3-tier self-verified;
+     - `docmeta.py`, `ordered_mix.py`, `inkling_attnres.py`, `inkling_static_sconv.py`, `inkling_sconv.py`, collective-safe VRAM preflight.
+  3. Optimizer, Schedule & Averaging:
+     - ZeRO-1 `ShardedInklingMuonH` (`PolarExpress-NorMuonH` + 8x-sharded `RowEq-AdamH` + flat Adam) + Linear WSD (`0.78..1.00`),
+     - Re-origined `PEMA` (`t_origin=pema_start`) + 6-candidate `val_sel` (`final`, `pema_sph`, `swa_wide_sph`, `swa_tight_sph`,
+       `tilt_25_60_15_sph`, `pema_50_tight_50_sph`).
+  4. Group B Data, Tokenization & Multi-Epoch Stack:
+     - `IsoHomoCopyTikTok` (`V=32,768`) + `SystemBodyMacro` + `AtomicThinkMixin` + `IBD-Mask` + `CtxHomoConj` + detached `TF-MTP-{2,3}`,
+     - `Sqrt-Repo-Balanced ArgsOnly-LSE0(mpt=8.0)` head bias,
+     - `UST-13` (`extra_stream.py`, foreign `<tool_call>` masked `5/6/7 -> 0`) + dynamic pass-gated curriculum (`extra_min_primary_passes=0.92`),
+     - Compile-away `DualSurface` + DCT-II `fold_surface_weights_()` + static `1/tau*` fold + `meta`-device zero-alloc `load()`.
 """
 import os
+import tempfile
 import time as _early_time
 
 _T_WALL0 = _early_time.perf_counter()
 
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
+_jit_tmp = f"{_jit_root}/tmp"
+for _d in (_jit_tmp, f"{_jit_root}/triton", f"{_jit_root}/inductor", f"{_jit_root}/torch_ext"):
+    os.makedirs(_d, mode=0o755, exist_ok=True)
+os.environ["TMPDIR"] = _jit_tmp
+tempfile.tempdir = _jit_tmp
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -86,8 +92,11 @@ def parse():
     ap.add_argument("--sliding_window_size", type=int, default=1024)
     ap.add_argument("--d_rel", type=int, default=16)
     ap.add_argument("--rel_extent", type=int, default=1024)
+    ap.add_argument("--fourier_rel_near", type=int, default=64)
+    ap.add_argument("--fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--sconv_kernel_size", type=int, default=4)
     ap.add_argument("--n_layers_per_attn_res_block", type=int, default=3)
+    ap.add_argument("--ar_reset_boundary", type=int, default=0)
     ap.add_argument("--full_attn_every", type=int, default=6)
     ap.add_argument("--full_attn_offset", type=int, default=3)
     ap.add_argument("--loop_start", type=int, default=3)
@@ -138,7 +147,7 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.16)
     ap.add_argument("--stage2_end", type=float, default=0.68)
     ap.add_argument("--warmup_steps", type=int, default=25)
-    ap.add_argument("--wsd_decay", type=float, default=0.78)
+    ap.add_argument("--wsd_decay", type=float, default=0.22)
     ap.add_argument("--decay_shape", type=str, default="linear", choices=["1-sqrt", "air", "linear", "cosine"])
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
@@ -172,7 +181,7 @@ def parse():
     ap.add_argument("--extra_mid_start", type=float, default=0.56)
     ap.add_argument("--extra_cool_start", type=float, default=0.76)
     ap.add_argument("--extra_cool_p_a", type=float, default=0.0)
-    ap.add_argument("--extra_min_primary_passes", type=float, default=0.92)
+    ap.add_argument("--extra_min_primary_passes", type=float, default=2.50)
     ap.add_argument("--extra_think_wrap", type=int, default=0)
     ap.add_argument("--extra_b_res0_prob", type=float, default=0.0)
     ap.add_argument("--extra_b_unk_prob", type=float, default=0.5)
@@ -184,24 +193,29 @@ def parse():
     ap.add_argument("--extra_style_scale", type=float, default=1.00)
     ap.add_argument("--extra_ctx_scale", type=float, default=1.00)
     ap.add_argument("--extra_sys_scale", type=float, default=0.00)
-    # Two-Phase Anti-Memorization Data Curriculum + IBD-Mask
+    ap.add_argument("--extra_argdense_k", type=int, default=3)
+    ap.add_argument("--win_sample_mode", type=str, default="prop_exact", choices=["prop_exact", "argdense", "uniform"])
+    ap.add_argument("--win_prop_alpha", type=float, default=0.15)
+    # Two-Phase Anti-Memorization Data Curriculum + IBD-Mask (calibrated ~82.6% / 85.4% res==1 share)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--ctx_warmup", type=int, default=-1)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--two_phase_curr", type=int, default=1)
     ap.add_argument("--sampler_mode", type=str, default="tmsars", choices=["tmsars", "sr37"])
     ap.add_argument("--cool_phase_start", type=float, default=0.78)
-    ap.add_argument("--main_one_win", type=int, default=0)
+    ap.add_argument("--main_one_win", type=int, default=1)
+    ap.add_argument("--main_argdense_k", type=int, default=3)
     ap.add_argument("--main_window_jitter", type=int, default=1)
-    ap.add_argument("--main_tier_a_frac", type=float, default=0.94)
+    ap.add_argument("--main_tier_a_frac", type=float, default=0.50)
     ap.add_argument("--main_repo_alpha", type=float, default=0.25)
-    ap.add_argument("--main_res0_rel", type=float, default=0.80)
+    ap.add_argument("--main_res0_rel", type=float, default=0.12)
     ap.add_argument("--main_dup_rel", type=float, default=0.35)
     ap.add_argument("--main_res1_dup_rel", type=float, default=0.90)
-    ap.add_argument("--cool_one_win", type=int, default=0)
-    ap.add_argument("--cool_tier_a_frac", type=float, default=0.58)
+    ap.add_argument("--cool_one_win", type=int, default=1)
+    ap.add_argument("--cool_argdense_k", type=int, default=2)
+    ap.add_argument("--cool_tier_a_frac", type=float, default=0.48)
     ap.add_argument("--cool_repo_alpha", type=float, default=0.35)
-    ap.add_argument("--cool_res0_rel", type=float, default=0.25)
+    ap.add_argument("--cool_res0_rel", type=float, default=0.10)
     ap.add_argument("--cool_dup_rel", type=float, default=0.15)
     ap.add_argument("--cool_res1_dup_rel", type=float, default=0.85)
     ap.add_argument("--ibd_mask", type=int, default=1)
@@ -215,6 +229,7 @@ def parse():
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
     ap.add_argument("--compress_system_body", type=int, default=1)
+    ap.add_argument("--sys_macro_strip_bpe", type=int, default=0)
     ap.add_argument("--retok_max_s", type=float, default=200.0)
     # 10-Category Loss Weights + CtxHomoConj + Unbiased-MTP
     ap.add_argument("--w_args", type=float, default=1.00)
@@ -634,6 +649,7 @@ def main():
             max_mb=args.tok_fit_max_mb,
             tc_frac=args.tok_fit_tc_frac,
             compress_system_body=bool(args.compress_system_body),
+            sys_macro_strip_bpe=bool(args.sys_macro_strip_bpe),
             extra_dir=extra_dir if (bool(args.extra_enable) and extra_dir and os.path.isdir(extra_dir)) else None,
         )
         ct.save(custom_tok_path)
@@ -901,6 +917,9 @@ def main():
             extra_role_gate=bool(args.extra_role_gate),
             disc_info=disc_info,
             use_modal_pace=(device.type == "cuda"),
+            argdense_k=int(args.extra_argdense_k),
+            win_sample_mode=str(args.win_sample_mode),
+            win_prop_alpha=float(args.win_prop_alpha),
         )
         if extra_mgr.enabled:
             extra_mgr.start()
@@ -909,6 +928,7 @@ def main():
                     f"[extra] started per-rank §1.2 auto-streaming from {extra_dir} | "
                     f"a={extra_mgr.a_subsets_resolved} (p={args.extra_p_a:.2f}) "
                     f"b={extra_mgr.b_subsets_resolved} (p={args.extra_p_b:.2f}) | "
+                    f"win={args.win_sample_mode}(a={args.win_prop_alpha:.2f}) "
                     f"start={args.extra_start:.2f} mid={args.extra_mid_start:.2f} cool={args.extra_cool_start:.2f} "
                     f"min_passes={args.extra_min_primary_passes:.2f}",
                     flush=True,
@@ -941,6 +961,8 @@ def main():
         "sliding_window_size": int(args.sliding_window_size),
         "d_rel": int(args.d_rel),
         "rel_extent": int(args.rel_extent),
+        "fourier_rel_near": int(args.fourier_rel_near),
+        "fourier_rel_freqs": int(args.fourier_rel_freqs),
         "log_scaling_n_floor": 8192,
         "log_scaling_alpha": 0.1,
         "qk_l2_clip_threshold": 16.0,
@@ -948,6 +970,7 @@ def main():
         "sconv_kernel_size": int(args.sconv_kernel_size),
         "sconv_init_std": 0.02,
         "n_layers_per_attn_res_block": int(args.n_layers_per_attn_res_block),
+        "ar_reset_boundary": bool(args.ar_reset_boundary),
         "full_attn_every": int(args.full_attn_every),
         "full_attn_offset": int(args.full_attn_offset),
         "mlp_gate_softcap": 4.0,
@@ -1130,7 +1153,8 @@ def main():
             f"x {args.hidden}D (inter={args.inter}) V={V} total={n_params / 1e6:.2f}M "
             f"non_emb={pcounts['non_embed_params'] / 1e6:.2f}M logical={pcounts['logical_non_embed_activations'] / 1e6:.2f}M "
             f"indep_head={bool(args.indep_head)} emb_sqrtD={bool(args.emb_sqrtD)} pve6={bool(args.use_pve6)} "
-            f"dense_ve={args.dense_ve_mode} attn_bias={getattr(M._attn_fused_mod.InklingAttnFused, 'BIAS_MODE', '?')} "
+            f"dense_ve={args.dense_ve_mode} fourier_rel={args.fourier_rel_near}f{args.fourier_rel_freqs} "
+            f"attn_bias={getattr(M._attn_fused_mod.InklingAttnFused, 'BIAS_MODE', '?')} "
             f"split_far_fa3={M._attn_fused_mod.split_far_available()}",
             flush=True,
         )
@@ -1273,6 +1297,43 @@ def main():
     )
     epoch_cache_main = {}
     epoch_cache_cool = {}
+    arg_cs_block = 256
+    need_arg_cs = (
+        (str(args.win_sample_mode) == "prop_exact")
+        or (int(args.main_argdense_k) > 1)
+        or (int(args.cool_argdense_k) > 1)
+    )
+    arg_cs = None
+    if need_arg_cs:
+        n_blk_cs = (len(cats_mmap) + arg_cs_block - 1) // arg_cs_block
+        cs_err = None
+        if rank == 0:
+            try:
+                arg_cs = DU.build_arg_cumsum(cats_mmap, block=arg_cs_block)
+            except Exception:
+                cs_err = traceback.format_exc()
+                arg_cs = np.zeros(n_blk_cs + 1, dtype=np.int64)
+        else:
+            arg_cs = np.empty(n_blk_cs + 1, dtype=np.int64)
+        if use_ddp and world > 1:
+            cs_err_list = [cs_err]
+            dist.broadcast_object_list(cs_err_list, src=0)
+            if cs_err_list[0] is not None:
+                raise RuntimeError(f"Rank-0 build_arg_cumsum failed:\n{cs_err_list[0]}")
+            cs_t = torch.from_numpy(arg_cs).to(device)
+            dist.broadcast(cs_t, src=0)
+            if rank != 0:
+                arg_cs = cs_t.cpu().numpy()
+            del cs_t
+        elif cs_err is not None:
+            raise RuntimeError(f"build_arg_cumsum failed:\n{cs_err}")
+    if rank == 0 and arg_cs is not None:
+        print(
+            f"[win_sample] primary arg_cs built (block={arg_cs_block}, len={len(arg_cs):,}, "
+            f"mode={args.win_sample_mode}, alpha={args.win_prop_alpha:.2f}, "
+            f"main_one_win={args.main_one_win}, cool_one_win={args.cool_one_win})",
+            flush=True,
+        )
 
     def pack_main(T_req: int, ep: int):
         return DU.pack_epoch_sharded_bins(
@@ -1282,6 +1343,11 @@ def main():
             epoch=ep,
             layer_windows=layer_windows,
             window_jitter=bool(args.main_window_jitter),
+            arg_cs=arg_cs,
+            arg_cs_block=arg_cs_block,
+            argdense_k=int(args.main_argdense_k),
+            win_sample_mode=str(args.win_sample_mode),
+            win_prop_alpha=float(args.win_prop_alpha),
         )
 
     def pack_cool(T_req: int, ep: int):
@@ -1292,6 +1358,11 @@ def main():
             epoch=ep,
             layer_windows=layer_windows,
             window_jitter=False,
+            arg_cs=arg_cs,
+            arg_cs_block=arg_cs_block,
+            argdense_k=int(args.cool_argdense_k),
+            win_sample_mode=str(args.win_sample_mode),
+            win_prop_alpha=float(args.win_prop_alpha),
         )
 
     base_B = max(world, int(args.batch))
@@ -1336,9 +1407,12 @@ def main():
 
     loader = make_loader(cur_T, cur_B, cool=False)
     head_works = []
+    _doc_lens_main = offs[:, 1] - offs[:, 0]
+    if bool(args.main_one_win):
+        _doc_lens_main = np.minimum(int(args.seq_len), _doc_lens_main)
     est_toks_per_ep_main = max(
         1,
-        int(round(float(np.sum(p_inc_main.astype(np.float64) * (offs[:, 1] - offs[:, 0]))))),
+        int(round(float(np.sum(p_inc_main.astype(np.float64) * _doc_lens_main)))),
     )
 
     anneal_min_dead = 1.0 if anneal_min >= 0.999 else max(0.25, float(anneal_min))
