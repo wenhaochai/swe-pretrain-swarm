@@ -20,7 +20,7 @@ def sample(n,d,h,kv,dr,fake):
     return fn,xs,masks
 
 
-def run(case):
+def run(case,detail=False):
     fn,xs,masks=case; stats={}
     def partition(joint,args,*,num_fwd_outputs,**kw):
         fw,bw=a.min_cut_rematerialization_partition(joint,args,compiler='inductor',num_fwd_outputs=num_fwd_outputs,**kw)
@@ -31,7 +31,10 @@ def run(case):
         live={key(v):storage(v).nbytes() for v in outs[5:] if key(v) not in excluded}
         def mm(g): return {v.name:(v.target,tuple(x.name for x in v.all_input_nodes)) for v in g.graph.nodes if v.target in (torch.ops.aten.mm.default,torch.ops.aten.bmm.default,torch.ops.aten.addmm.default)}
         f,b,orig=mm(fw),mm(bw),mm(joint); assert all(orig[k]==v for g in (f,b) for k,v in g.items())
-        stats.update(noninput_saved_bytes=sum(live.values()),forward_mm=len(f),replay_mm=len(f.keys()&b.keys()),derivative_mm=len(b.keys()-f.keys())); return fw,bw
+        stats.update(noninput_saved_bytes=sum(live.values()),forward_mm=len(f),replay_mm=len(f.keys()&b.keys()),derivative_mm=len(b.keys()-f.keys()))
+        if detail:
+            stats['replay_shapes']=[[list(x.meta['val'].shape) for x in v.all_input_nodes] for v in bw.graph.nodes if v.name in f.keys()&b.keys()]
+        return fw,bw
     def boxed(g,_): return a.make_boxed_func(g.forward)
     compiled=a.aot_function(fn,boxed,boxed,partition_fn=partition,decompositions=a.select_decomp_table(),dynamic=False)
     y=compiled(*xs,*masks); torch.manual_seed(57); grads=torch.autograd.grad(y,xs,[torch.randn_like(v) for v in y]);return (*y,*grads),stats
