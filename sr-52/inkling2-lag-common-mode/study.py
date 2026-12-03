@@ -30,11 +30,11 @@ def verify(attn):
         print(f'prefix={t} restored_diff={(original-restored).abs().max().item():.3g} unadjusted_diff={(original-changed).abs().max().item():.3g}',flush=True)
 
 
-def run(seed):
+def run(seed, arms):
     attn = S._batched_rel_sink_attn_fp32
     verify(attn)
     data = S.build_windows(replication_panel=True)
-    for mode in ('stock','center','alternating'):
+    for mode in arms:
         def wrapped(q,k,v,r,w,s,b,t,sliding,window,extent):
             if sliding and mode!='stock':
                 assert window==extent==len(w)
@@ -53,4 +53,6 @@ def run(seed):
 if __name__ == '__main__':
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--seed',type=int,choices=(42,137),required=True)
-    run(ap.parse_args().seed)
+    ap.add_argument('--arms',nargs='+',choices=('stock','center','alternating'),default=('stock','center','alternating'))
+    args=ap.parse_args()
+    run(args.seed,args.arms)
