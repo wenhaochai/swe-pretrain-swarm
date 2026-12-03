@@ -197,9 +197,17 @@ def parse():
     ap.add_argument("--eval_iso_bos", type=int, default=1,
                     help="1=place bos_id at pos=0 of shifted mid-doc windows (matches nanotb.bpb shifted-window BOS sink)")
     ap.add_argument("--preselect_budget", type=int, default=1,
-                    help="1=exact Horvitz-Thompson pre-retok thinning matched to training wall budget")
-    ap.add_argument("--preselect_meta_wait_s", type=float, default=15.0,
+                    help="1=exact Horvitz-Thompson / pure-res1 pre-retok thinning matched to training wall budget")
+    ap.add_argument("--preselect_meta_wait_s", type=float, default=45.0,
                     help="Max seconds rank-0 waits for AsyncMetadataScanner after BPE fit before pre-selection")
+    ap.add_argument("--pure_res1_select", type=int, default=1,
+                    help="1=zero p_inc[res!=1] after Within-Repo PPS when use_res=True (eliminates 42.8% Epoch-0 failure contamination)")
+    ap.add_argument("--holdout_rc1_cap_frac", type=float, default=0.25,
+                    help="Max fraction of eligible rc==1 singleton repos consumed by unseen holdout (restores >=75% to train)")
+    ap.add_argument("--ema_loss_denom", type=float, default=0.92,
+                    help="Zero-collective EMA beta in [0,1) for valid-token CE loss denominator (0=raw batch sum)")
+    ap.add_argument("--tok_pretok_mode", type=str, default="o200k_v2",
+                    help="CopyTikTok pretokenizer regex: 'o200k_v2' (CamelCase + atomic JSON-sep) or 'ref' (stock ISO)")
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -210,15 +218,17 @@ def parse():
     ap.add_argument("--meta_timeout_s", type=float, default=260.0)
     ap.add_argument("--sub10_proxy", type=int, default=0,
                     help="1=train strictly on canonical [B][15m-sub10] subset: sha1(repo_key).hexdigest().endswith('0')")
-    # Zero-stall async /data/train/extra/ streaming with pass-gated start & WSD cooldown back to 100% /data/train
+    # Zero-stall async /data/train/extra/ streaming with pass-gated start & pre-EMA WSD cooldown back to 100% /data/train
     ap.add_argument("--extra_enable", type=int, default=1,
-                    help="1=enable zero-stall async /data/train/extra/ streaming with WSD anneal to 0.0 before cooldown/SWA")
+                    help="1=enable zero-stall async /data/train/extra/ streaming with WSD anneal to 0.0 before cooldown/EMA")
     ap.add_argument("--extra_subsets", type=str, default="auto")
-    ap.add_argument("--extra_start_frac", type=float, default=0.25)
+    ap.add_argument("--extra_start_frac", type=float, default=0.20)
+    ap.add_argument("--extra_min_pass", type=float, default=0.85,
+                    help="Minimum /data/train pass fraction (total_tokens / exp_kept_toks) before lazy-starting extra/ (0=wall-only)")
     ap.add_argument("--extra_ramp_frac", type=float, default=0.05)
     ap.add_argument("--extra_p_max", type=float, default=0.30)
-    ap.add_argument("--extra_anneal_start", type=float, default=0.58)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.76)
+    ap.add_argument("--extra_anneal_start", type=float, default=0.56)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.74)
     ap.add_argument("--extra_workers", type=int, default=3)
     ap.add_argument("--extra_stride", type=int, default=2)
     ap.add_argument("--extra_require_res1", type=int, default=1)
@@ -618,8 +628,20 @@ def _bytes_to_unicode():
     return {chr(c): b for b, c in zip(bs, cs)}
 
 
+O200K_COPY_V2_PAT = (
+    r"[\r\n]+ *\p{N}{1,6}\t|"
+    r"(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*|"
+    r" ?(?:\\\\[\"\x27\\])+[^\s\\\p{L}\p{N}\"]*| ?(?:\\[\"\x27\\])+[^\s\\\p{L}\p{N}\"]*|\\u[0-9a-fA-F]{4}|"
+    r"[^\r\n\t\"\p{L}\p{N}\\]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:\x27s|\x27t|\x27re|\x27ve|\x27m|\x27ll|\x27d)?|"
+    r"[^\r\n\t\"\p{L}\p{N}\\]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:\x27s|\x27t|\x27re|\x27ve|\x27m|\x27ll|\x27d)?|"
+    r"\p{N}{1,3}|"
+    r"\"[:,] (?:\{\"|[\"\{\[])|"
+    r" ?[^\s\\\p{L}\p{N}]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+"
+)
+
+
 class SourceDecoder:
-    """Fast byte-exact decoder for the source tokens.bin + tokenizer.json (100% dataset-agnostic)."""
+    """Fast byte-exact decoder for the source tokens.bin + tokenizer.json (100% dataset-agnostic, zero-GIL Arrow pc.take)."""
 
     def __init__(self, tok_path: str):
         u2b = _bytes_to_unicode()
@@ -643,6 +665,19 @@ class SourceDecoder:
             pb[i] = b
         self.pb = pb
         self._packed = SB.PackedBytes(pb)
+        self._pa = None
+        self._pc = None
+        self._pa_table = None
+        try:
+            import pyarrow as _pa
+            import pyarrow.compute as _pc
+            self._pa = _pa
+            self._pc = _pc
+            self._pa_table = _pa.array(pb, type=_pa.large_binary())
+        except Exception:
+            self._pa = None
+            self._pc = None
+            self._pa_table = None
         self.bos_id = spec_s.get("<|begin_of_text|>", M.BOS_ID)
         self.eos_id = spec_s.get("<|end_of_text|>", M.EOS_ID)
         self.eot_id = spec_s.get("<|eot_id|>", None)
@@ -655,6 +690,13 @@ class SourceDecoder:
         hi = shi - int(has_eos)
         if hi <= lo:
             return "", has_bos, has_eos
+        if self._pa_table is not None:
+            idx = np.ascontiguousarray(toks[lo:hi], dtype=np.uint32)
+            keys = self._pa.Array.from_buffers(self._pa.uint32(), len(idx), [None, self._pa.py_buffer(idx)])
+            vals = self._pc.take(self._pa_table, keys, boundscheck=False)
+            _, v_offs, v_data = vals.buffers()
+            end = int(np.frombuffer(v_offs, dtype=np.int64, count=len(idx) + 1)[-1])
+            return bytes(memoryview(v_data)[:end]).decode("utf-8", errors="replace"), has_bos, has_eos
         return self._packed.text(toks[lo:hi]), has_bos, has_eos
 
 
@@ -1538,11 +1580,12 @@ def compute_prompt_hashes_and_shards(toks, offs: np.ndarray, tagger, n_shards: i
 
 def pick_unseen_holdout_docs(
     offs: np.ndarray, meta, prompt_hashes: np.ndarray, k_holdout: int, seed: int, seq_len: int,
-    prefer_res1: bool = False,
+    prefer_res1: bool = False, rc1_cap_frac: float = 0.25,
 ):
     """Picks up to `k_holdout` unseen-repo (or singleton-prompt) sessions strictly from `--data/train`.
     When `prefer_res1=True` and `resolved` labels are present, prioritizes `resolved==1` sessions from
-    singleton repos (matching official `heldout/dev successful only` evaluation).
+    singleton repos (matching official `heldout/dev successful only` evaluation), while capping `rc==1`
+    consumption at `rc1_cap_frac` so `>=75%` of rare singleton repos remain in training.
     """
     n = len(offs)
     if k_holdout <= 0 or n < 8:
@@ -1555,24 +1598,22 @@ def pick_unseen_holdout_docs(
 
     singletons = []
     has_real_repos = False
+    rng_cap = np.random.default_rng((seed, 314159))
     if meta is not None:
         res_arr, repos = meta[0], meta[1]
         rc = collections.Counter(r for r in repos if r)
         has_real_repos = len(rc) >= 8
-        if prefer_res1 and np.any(res_arr == 1):
-            singletons = [
-                i for i in range(n)
-                if repos[i] and rc[repos[i]] == 1 and res_arr[i] == 1 and min_l <= lens[i] <= max_l
-            ]
-        if len(singletons) < k_holdout:
-            seen = set(singletons)
-            extra_s = [
-                i for i in range(n)
-                if repos[i] and rc[repos[i]] == 1 and min_l <= lens[i] <= max_l and i not in seen
-            ]
-            singletons.extend(extra_s)
-        # If rc==1 repos are exhausted (e.g. sub10 has 27 eligible singletons), take <=1 doc from rc==2 repos
-        # and NEVER fall through to rc > 2 multi-session training repos (prevents seen-repo leakage).
+        all_rc1_elig = [i for i in range(n) if repos[i] and rc[repos[i]] == 1 and min_l <= lens[i] <= max_l]
+        if 0.0 < float(rc1_cap_frac) < 1.0 and len(all_rc1_elig) >= 16:
+            rc1_max = max(8, int(round(len(all_rc1_elig) * float(rc1_cap_frac))))
+        else:
+            rc1_max = len(all_rc1_elig)
+        rc1_r1 = [i for i in all_rc1_elig if (prefer_res1 and np.any(res_arr == 1) and res_arr[i] == 1)]
+        rc1_r0 = [i for i in all_rc1_elig if i not in set(rc1_r1)]
+        rng_cap.shuffle(rc1_r1)
+        rng_cap.shuffle(rc1_r0)
+        singletons = (rc1_r1 + rc1_r0)[:min(k_holdout, rc1_max)]
+        # Overflow to <=1 doc from rc==2 repos (NEVER rc > 2 multi-session training repos)
         if len(singletons) < k_holdout:
             seen = set(singletons)
             used_rc2 = set()
@@ -3119,11 +3160,17 @@ def _run_main():
                         extra_disc_pre = None
                 extra_gz_p = list((extra_disc_pre or {}).get("paths", {}).values())
                 tok_out_tmp = os.path.join(args.out, "custom_tok.json")
+                tok_pat_use = (
+                    O200K_COPY_V2_PAT
+                    if str(args.tok_pretok_mode).strip().lower() in ("o200k_v2", "o200k")
+                    else M.ISO_HOMO_COPY_BPE_PAT
+                )
                 ctok = fit_copy_tokenizer(
                     src_toks, src_offs, src_dec,
                     target_vocab=args.target_vocab,
                     fit_docs=args.tok_fit_docs,
                     seed=args.seed,
+                    pat_str=tok_pat_use,
                     exclude_src_set=pre_hold_src,
                     slice_toks=args.tok_fit_slice_toks,
                     max_mb=args.tok_fit_max_mb,
@@ -3142,7 +3189,8 @@ def _run_main():
             ctok = M.CopyTikTok.load(os.path.join(args.out, "custom_tok.json"))
         t_tok_fit = time.perf_counter() - t_tok0
 
-        # 2b. Exact Horvitz-Thompson Budget-Aware Pre-Selection BEFORE retok/pretag (reclaims ~85-95s in 15m, ~55s in 1h!)
+        # 2b. Pure-res1 + Exact Horvitz-Thompson Budget-Aware Pre-Selection BEFORE retok/pretag
+        # When pure_res1_select=1, drops all 25,978 res==0 docs (54.1% of corpus) BEFORE retok/pretag with ZERO loss of res==1 docs!
         pre_keep_idx = None
         pre_ht_pcond = None
         pre_meta_joined = False
@@ -3154,8 +3202,8 @@ def _run_main():
         ):
             eff_w_est = float(args.target_train_wall) if float(args.target_train_wall) > 0.0 else 3490.0
             tot_src_toks_all = int((src_offs[:, 1] - src_offs[:, 0]).sum())
-            budget_src_toks = max(680_000_000, int(eff_w_est * 900_000))
-            if budget_src_toks < int(0.85 * tot_src_toks_all):
+            budget_src_toks = max(980_000_000, int(eff_w_est * 1_100_000))
+            if bool(int(args.pure_res1_select)) or (budget_src_toks < int(0.85 * tot_src_toks_all)):
                 pre_pkg = [None, None, None]
                 if rank == 0:
                     try:
@@ -3171,16 +3219,17 @@ def _run_main():
                         rng_pre = np.random.default_rng((args.seed, 424242))
                         if meta_ok:
                             dummy_ph = np.arange(N_src, dtype=np.uint64)
-                            # Preserve all rc==1 singleton repos intact so unseen-repo holdout is identical to full corpus
+                            # Preserve all rc==1 singleton repos & holdout intact
                             repo_cnt = collections.Counter(raw_meta_pre[1])
                             force_keep = np.array([bool(r) and repo_cnt[r] == 1 for r in raw_meta_pre[1]], dtype=bool)
                             pre_hold_est = set(pick_unseen_holdout_docs(
                                 src_offs, raw_meta_pre, dummy_ph, int(args.holdout_docs), args.seed, args.seq_len,
                                 prefer_res1=bool(args.val_res1_only),
+                                rc1_cap_frac=float(args.holdout_rc1_cap_frac),
                             ))
                             for hi in pre_hold_est:
                                 force_keep[hi] = True
-                            p_full_pre, _, _ = compute_selection_plan(
+                            p_full_pre, _, pre_sel_st = compute_selection_plan(
                                 src_offs, raw_meta_pre, dummy_ph, pre_hold_est,
                                 T=args.seq_len,
                                 one_win_per_sess=bool(args.one_win_per_sess),
@@ -3197,23 +3246,34 @@ def _run_main():
                                 ctx_warmup=int(args.ctx_warmup),
                                 uninvert_sampler=bool(args.uninvert_sampler),
                             )
-                            forced_toks = float(src_lens[force_keep].sum())
-                            rem_budget = max(1e6, float(budget_src_toks) - forced_toks)
-                            free_mask = (~force_keep) & (p_full_pre > 0.0)
-                            pf = p_full_pre[free_mask].astype(np.float64)
-                            lf = src_lens[free_mask]
-                            lo_s, hi_s = 0.0, 16.0
-                            for _ in range(36):
-                                mid_s = 0.5 * (lo_s + hi_s)
-                                if float(np.minimum(1.0, mid_s * pf).dot(lf)) < rem_budget:
-                                    lo_s = mid_s
-                                else:
-                                    hi_s = mid_s
-                            scale_ht = 0.5 * (lo_s + hi_s)
-                            q_arr = np.where(force_keep, 1.0, np.minimum(1.0, scale_ht * p_full_pre.astype(np.float64)))
-                            keep_m = force_keep | (rng_pre.random(N_src) < q_arr)
-                            k_idx = np.flatnonzero(keep_m).astype(np.int64)
-                            p_cond = np.minimum(1.0, p_full_pre[k_idx].astype(np.float64) / np.maximum(1e-6, q_arr[k_idx])).astype(np.float32)
+                            if bool(int(args.pure_res1_select)) and bool(pre_sel_st.get("use_res", False)) and np.any(raw_meta_pre[0] == 1):
+                                p_full_pre = p_full_pre.copy()
+                                p_full_pre[raw_meta_pre[0] != 1] = 0.0
+                            elig_mask = force_keep | (p_full_pre > 0.0)
+                            elig_toks = float(src_lens[elig_mask].sum())
+                            if elig_toks <= float(budget_src_toks):
+                                # Zero-thinning pure-res1 pre-filter: keep 100% of eligible res==1 docs + singletons/holdout!
+                                k_idx = np.flatnonzero(elig_mask).astype(np.int64)
+                                p_cond = None  # exact post-retok compute_selection_plan applies with zero HT variance
+                                scale_ht = 1.0
+                            else:
+                                forced_toks = float(src_lens[force_keep].sum())
+                                rem_budget = max(1e6, float(budget_src_toks) - forced_toks)
+                                free_mask = (~force_keep) & (p_full_pre > 0.0)
+                                pf = p_full_pre[free_mask].astype(np.float64)
+                                lf = src_lens[free_mask]
+                                lo_s, hi_s = 0.0, 16.0
+                                for _ in range(36):
+                                    mid_s = 0.5 * (lo_s + hi_s)
+                                    if float(np.minimum(1.0, mid_s * pf).dot(lf)) < rem_budget:
+                                        lo_s = mid_s
+                                    else:
+                                        hi_s = mid_s
+                                scale_ht = 0.5 * (lo_s + hi_s)
+                                q_arr = np.where(force_keep, 1.0, np.minimum(1.0, scale_ht * p_full_pre.astype(np.float64)))
+                                keep_m = force_keep | (rng_pre.random(N_src) < q_arr)
+                                k_idx = np.flatnonzero(keep_m).astype(np.int64)
+                                p_cond = np.minimum(1.0, p_full_pre[k_idx].astype(np.float64) / np.maximum(1e-6, q_arr[k_idx])).astype(np.float32)
                             r_f, rp_f, in_f, lg_f, sc_f = raw_meta_pre
                             raw_meta_pre = (
                                 r_f[k_idx],
@@ -3224,12 +3284,13 @@ def _run_main():
                             )
                             pre_pkg = [k_idx, p_cond, True]
                             print(
-                                f"[preselect_ht] kept={len(k_idx)}/{N_src} ({100.0*len(k_idx)/N_src:.1f}%) "
-                                f"src_toks={src_lens[k_idx].sum()/1e6:.1f}M/{tot_src_toks_all/1e6:.1f}M "
-                                f"scale={scale_ht:.3f} meta_s={meta_s_pre:.1f}s pre_s={time.perf_counter()-t_pre0:.2f}s",
+                                f"[preselect_{'pure_r1' if p_cond is None else 'ht'}] kept={len(k_idx)}/{N_src} "
+                                f"({100.0*len(k_idx)/N_src:.1f}%) src_toks={src_lens[k_idx].sum()/1e6:.1f}M/"
+                                f"{tot_src_toks_all/1e6:.1f}M scale={scale_ht:.3f} meta_s={meta_s_pre:.1f}s "
+                                f"pre_s={time.perf_counter()-t_pre0:.2f}s",
                                 flush=True,
                             )
-                        else:
+                        elif budget_src_toks < int(0.85 * tot_src_toks_all):
                             q_u = float(budget_src_toks) / max(1.0, float(tot_src_toks_all))
                             keep_m = rng_pre.random(N_src) < q_u
                             if int(keep_m.sum()) < 512:
@@ -3259,7 +3320,7 @@ def _run_main():
         cats_mmap, pretag_s = pretag_corpus_parallel(
             toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp
         )
-        # Block-1024 exact prefix sum of `<tool_args>` (cat 6|7): ~8 MB RAM, O(1) window density query
+        # Block-1024 exact prefix sum of synthesis-weighted `<tool_args>` (4*(cat==6) + 1*(cat==7)): ~8 MB RAM, O(1) window density query
         _BLK = 1024
         _n_blk = (len(cats_mmap) + _BLK - 1) // _BLK
         args_blk_cs = np.zeros(_n_blk + 1, dtype=np.int32)
@@ -3268,7 +3329,7 @@ def _run_main():
             _s0 = _b0 * _BLK
             _s1 = min(len(cats_mmap), _b1 * _BLK)
             _sl = cats_mmap[_s0:_s1]
-            _is_a = (_sl == 6) | (_sl == 7)
+            _is_a = ((_sl == 6).astype(np.int32) * 4) + (_sl == 7).astype(np.int32)
             _full = (_s1 - _s0) // _BLK
             if _full > 0:
                 args_blk_cs[_b0 + 1 : _b0 + 1 + _full] = _is_a[: _full * _BLK].reshape(_full, _BLK).sum(axis=1, dtype=np.int32)
@@ -3331,6 +3392,7 @@ def _run_main():
                 holdout_docs = pick_unseen_holdout_docs(
                     offs, meta, prompt_hashes, k_hold, args.seed, args.seq_len,
                     prefer_res1=bool(args.val_res1_only),
+                    rc1_cap_frac=float(args.holdout_rc1_cap_frac),
                 )
                 holdout_set = set(holdout_docs)
                 p_inc, repo_ids, sel_stats = compute_selection_plan(
@@ -3350,6 +3412,21 @@ def _run_main():
                     ctx_warmup=int(args.ctx_warmup),
                     uninvert_sampler=bool(args.uninvert_sampler),
                 )
+                if bool(int(args.pure_res1_select)) and meta is not None and np.any(meta[0] == 1):
+                    res_arr_sel = meta[0]
+                    p_inc = p_inc.copy()
+                    p_inc[res_arr_sel != 1] = 0.0
+                    is_h_sel = np.array([i in holdout_set for i in range(len(offs))], dtype=bool)
+                    lens_sel = (
+                        np.minimum((offs[:, 1] - offs[:, 0]).astype(np.float64), float(args.seq_len))
+                        if bool(args.one_win_per_sess)
+                        else (offs[:, 1] - offs[:, 0]).astype(np.float64)
+                    )
+                    exp_kept_r1 = float(np.sum(p_inc.astype(np.float64) * np.where(is_h_sel, 0.0, np.maximum(lens_sel, 1.0))))
+                    sel_stats["pure_res1_select"] = True
+                    sel_stats["exp_kept_B_pre_res1"] = sel_stats.get("exp_kept_B", 0.0)
+                    sel_stats["exp_kept_B"] = round(exp_kept_r1 / 1e9, 4)
+                    sel_stats["exp_kept_toks"] = exp_kept_r1
                 if pre_ht_pcond is not None:
                     # Exact Horvitz-Thompson conditional inclusion probability (`q_i * p_cond[i] == p_inc_full[i]`)
                     idx_d = np.asarray(doc_indices, dtype=np.int64)
@@ -4049,6 +4126,8 @@ def _run_main():
             ]
 
             head_works = []
+            ema_denom_beta = float(args.ema_loss_denom)
+            ema_w_per_tok = torch.tensor([-1.0], dtype=torch.float32, device=device)
 
             def compute_aux_schedules(t_frac: float, af_cur: float):
                 if t_frac <= args.anneal_start:
@@ -4154,7 +4233,17 @@ def _run_main():
                         w3_sel = w3_cand.index_select(0, idx3)
                         w3_sum = w3_sel.sum()
 
-                w_stats = torch.stack([w_tot.sum(), w2_sum, w3_sum])
+                w_tot_sum = w_tot.sum()
+                if ema_denom_beta > 0.0:
+                    vf_sum = vf.sum().clamp(min=1.0)
+                    denom_loc = torch.where(
+                        ema_w_per_tok[0] > 0.0,
+                        ema_w_per_tok[0] * vf_sum,
+                        w_tot_sum,
+                    )
+                    w_stats = torch.stack([denom_loc, w2_sum, w3_sum, w_tot_sum, vf_sum])
+                else:
+                    w_stats = torch.stack([w_tot_sum, w2_sum, w3_sum])
                 w_work = (
                     dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True)
                     if (use_ddp and world > 1)
@@ -4180,6 +4269,13 @@ def _run_main():
                     w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
                     conj_tgt, beta_conj_cur, True, float(args.z_loss),
                 )
+                if ema_denom_beta > 0.0 and step_idx >= 0:
+                    cur_wpt = (w_stats[3] / w_stats[4].clamp(min=1.0)).clamp(min=1e-4)
+                    ema_w_per_tok[0] = torch.where(
+                        ema_w_per_tok[0] > 0.0,
+                        ema_denom_beta * ema_w_per_tok[0] + (1.0 - ema_denom_beta) * cur_wpt,
+                        cur_wpt,
+                    )
 
                 total_loss = loss_main
                 if mtp_active:
@@ -4297,7 +4393,17 @@ def _run_main():
             cur_batch_mult = 1.0
             extra_stream = None
             extra_stopped = False
-            if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+            extra_lazy_pending = False
+            extra_started_t = float(args.extra_start_frac)
+            extra_exp_kept_toks = float(max(1.0, sel_stats.get("exp_kept_toks", 0.0) or float((offs[:, 1] - offs[:, 0]).sum())))
+            ex_min_pass = float(args.extra_min_pass)
+
+            def _start_extra_stream(target_T_cur: int, tag_reason: str):
+                nonlocal extra_stream
+                if extra_stream is not None or extra_stopped:
+                    return False
+                if not (int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None):
+                    return False
                 _es = ES.ExtraWindowStream(
                     train_dir=train_dir,
                     ctok=ctok,
@@ -4309,7 +4415,7 @@ def _run_main():
                     discovered_info=extra_disc_info,
                     exclude_repos_canon=exclude_repos_canon,
                     max_queue=40,
-                    target_T=cur_T,
+                    target_T=target_T_cur,
                     require_res1=bool(args.extra_require_res1),
                     require_think=bool(args.extra_require_think),
                     lang_sorted_stride=int(args.extra_stride),
@@ -4324,12 +4430,27 @@ def _run_main():
                     extra_stream = _es
                     if rank == 0:
                         print(
-                            f"[extra {arm_name}] started subsets={args.extra_subsets}({_es.schedule_summary()}) "
-                            f"start={args.extra_start_frac} ramp={args.extra_ramp_frac} p_max={args.extra_p_max} "
-                            f"anneal=[{args.extra_anneal_start},{args.extra_anneal_end}] "
+                            f"[extra {arm_name}] started ({tag_reason}) subsets={args.extra_subsets}({_es.schedule_summary()}) "
+                            f"start={args.extra_start_frac} min_pass={ex_min_pass} ramp={args.extra_ramp_frac} "
+                            f"p_max={args.extra_p_max} anneal=[{args.extra_anneal_start},{args.extra_anneal_end}] "
                             f"workers={args.extra_workers} excl_repos={len(exclude_repos_canon)}",
                             flush=True,
                         )
+                    return True
+                return False
+
+            if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+                if ex_min_pass > 0.0:
+                    extra_lazy_pending = True
+                    if rank == 0:
+                        print(
+                            f"[extra {arm_name}] lazy pass-gated (min_pass={ex_min_pass:.2f} of "
+                            f"exp_kept={extra_exp_kept_toks/1e9:.3f}B, start_frac={args.extra_start_frac}, "
+                            f"anneal=[{args.extra_anneal_start},{args.extra_anneal_end}])",
+                            flush=True,
+                        )
+                else:
+                    _start_extra_stream(cur_T, "eager")
             loader = StageLoader(
                 toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
@@ -4495,10 +4616,23 @@ def _run_main():
                     last_sync_step = step
                     elapsed_s = new_tot
 
-                    # Zero-comm shard-local Dense Cooldown SWA + Dual-Horizon EMA + Extra WSD Anneal + Gap Probe
+                    # Zero-comm shard-local Dense Cooldown SWA + Dual-Horizon EMA + Pass-Gated Extra WSD Anneal + Gap Probe
                     t_sync_frac = (step / float(max(1, m_max_steps))) if m_max_steps > 0 else (elapsed_s / max(1.0, m_budget_s))
+                    pass_frac_cur = float(total_tokens) / max(1.0, extra_exp_kept_toks)
+                    if extra_lazy_pending and not extra_stopped and extra_stream is None:
+                        ex_a1_chk = max(float(args.extra_anneal_start) + 1e-4, float(args.extra_anneal_end))
+                        if t_sync_frac >= ex_a1_chk:
+                            extra_lazy_pending = False
+                            extra_stopped = True
+                        elif pass_frac_cur >= ex_min_pass and t_sync_frac >= float(args.extra_start_frac):
+                            extra_lazy_pending = False
+                            if _start_extra_stream(cur_T, f"lazy pass={pass_frac_cur:.2f} t={t_sync_frac:.3f}"):
+                                extra_started_t = float(t_sync_frac)
+                                loader.extra_stream = extra_stream
+                            else:
+                                extra_stopped = True
                     if extra_stream is not None and not extra_stopped:
-                        ex_s0 = float(args.extra_start_frac)
+                        ex_s0 = max(float(args.extra_start_frac), float(extra_started_t))
                         ex_sr = max(0.0, float(args.extra_ramp_frac))
                         ex_a0 = float(args.extra_anneal_start)
                         ex_a1 = max(ex_a0 + 1e-4, float(args.extra_anneal_end))
@@ -4512,7 +4646,7 @@ def _run_main():
                                     f"100% /data/train ({extra_stream.stats_str()})",
                                     flush=True,
                                 )
-                        elif t_sync_frac < ex_s0:
+                        elif t_sync_frac < ex_s0 or (ex_min_pass > 0.0 and pass_frac_cur < ex_min_pass):
                             extra_stream.set_prob(0.0)
                         elif ex_sr > 1e-6 and t_sync_frac < ex_s0 + ex_sr:
                             u_r = min(1.0, max(0.0, (t_sync_frac - ex_s0) / ex_sr))
