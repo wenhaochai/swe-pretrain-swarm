@@ -58,6 +58,7 @@ def fit():
         x=z['train'];masks=z['trainmask'];assert masks.shape==(640,384) and not masks[:,:193].any();x=np.c_[x[:,:1],x[:,-191:]];masks=np.c_[masks[:,:1],masks[:,-191:]]
     for s in seeds:
         for a in arms:
+            if len(sys.argv)>3 and sys.argv[3:]!=[str(s),a]:continue
             if receipt(s,a).exists():check_receipt(s,a);continue
             m=model_for(s,a);init=digest(m.state_dict().items());m.train();o=O.ShardedSplitMuonH(m,rank=0,world=1,mom_warm_steps=4,head_row_eq=.15,wd_emb=.04)
             assert len(o.adam.state)==o.t==0 and o.cum_b1==o.cum_b2_head==o.cum_b2_muon==1

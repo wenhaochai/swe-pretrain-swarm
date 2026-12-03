@@ -1,0 +1,8 @@
+{
+  "claim":"e30655c", "status":"preregistered_replaying_selector", "prereg_commit":"c2ecfd34adc5802d22c8fe19a4fe8433d37ed4fe",
+  "builds_on":"/415 (sr-32); /399 Fourier (sr-03, sr-72/sr-48); /447 carry (sr-06); sr-50/ink16-dsir-fourier@95b326e3a, ink16-fourier-matched@41ed02fa6, ink16-noreset-transfer@dc7aac2a8, ink16-carry-by-fourier@e893b947a; ctx384 panel selector @4ed22ecf1",
+  "duplicate_check":"Remote carry/noreset branches checked; e893b947a and dc7aac2a8 reuse 32-update panels; bddf3e4fa is a production preparation, not a 96-update crossed fresh-panel fit. No identical published result found.",
+  "resume":"First obtain a clean worktree of 4ed22ecf1e50dcec5b4d701b61402ac6794ae092. With /task helpers, PyTorch and /data/train available, mkdir an external runtime; taskset -c $CPU python3 -I prepare.py PATH_TO_PINNED_WORKTREE RUNTIME; then CPU=$CPU bash resume.sh RUNTIME. Handoff and attempt are finalized after results. If checkpoint receipts exist in a new clone but local weights do not, replay the four deterministic fits in a disposable worktree without the fit/score receipts; do not silently skip missing weights. Source paths relative to sr-50/ink16-carry-fresh.",
+  "runtime":"/workspace/ink16-carry-fresh-runtime (local only). fit-*.json and score-*.json are shareable receipts, not weights.",
+  "job":null,"dev_bpb":null,"submission_sha256":null
+}
