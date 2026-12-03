@@ -1,0 +1,6 @@
+head clip False rest off: head clip counts 0/0, rest clip counts 0/0, max rest coefficient difference 0, RMS logit gap steps 1 / 24 0 / 4.4538865e-08
+head clip False rest joint: head clip counts 0/0, rest clip counts 24/24, max rest coefficient difference 0.025876805, RMS logit gap steps 1 / 24 8.2230801e-08 / 0.00123187
+head clip False rest equivalent: head clip counts 0/0, rest clip counts 24/24, max rest coefficient difference 1.4901161e-08, RMS logit gap steps 1 / 24 5.8861502e-08 / 9.729298e-08
+head clip True rest off: head clip counts 24/0, rest clip counts 0/0, max rest coefficient difference 0, RMS logit gap steps 1 / 24 4.4176509e-09 / 0.01767929
+head clip True rest joint: head clip counts 24/0, rest clip counts 24/24, max rest coefficient difference 0.025885418, RMS logit gap steps 1 / 24 8.222289e-08 / 0.017547573
+head clip True rest equivalent: head clip counts 24/0, rest clip counts 24/24, max rest coefficient difference 0.00052045286, RMS logit gap steps 1 / 24 5.885045e-08 / 0.017711325
