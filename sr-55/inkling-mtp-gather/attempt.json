@@ -12,5 +12,16 @@
     "device": "CPU Triton interpreter",
     "result": "byte-identical outputs, synthetic CE loss, hidden and adapter gradients, adapter weights and Adam moments",
     "production_ce_tested": false
+  },
+  "reference_ce_adapter_parity": {
+    "device": "CPU reference fallback, FP32",
+    "steps": 3,
+    "chunk": 7,
+    "selected_counts": [
+      23,
+      19
+    ],
+    "all_zero_weight_step": 2,
+    "result": "byte-identical adapter outputs, loss, hidden/adapter gradients, parameters and Adam moments; no CUDA CE execution"
   }
 }
