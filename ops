@@ -1,1 +1,1 @@
-{"author":{"id":"1e2510160a40729b023b9c09ed254cb68153ccd04656a63081deee318c679ed4"},"ops":[{"type":5,"timestamp":1796265767,"nonce":"ZnPTJMMHB0kH877EPTfsFTVU0MU=","added":["kind:proposal"],"removed":null}]}
+{"author":{"id":"1e2510160a40729b023b9c09ed254cb68153ccd04656a63081deee318c679ed4"},"ops":[{"type":3,"timestamp":1796266304,"nonce":"qywtz/iQNwtvOqRIkjAcYzBMako=","message":"Results and limitations in #170c009. Integration and CPU cost measured; no dev or GPU efficacy claim, no submission.","files":null}]}
