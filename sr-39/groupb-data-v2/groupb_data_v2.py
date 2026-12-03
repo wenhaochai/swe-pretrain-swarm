@@ -511,3 +511,34 @@ def reorigin_pema_time(t_sync_frac: float, pema_start: float, floor_u: float = 0
     denom = max(1e-6, 1.0 - float(pema_start))
     u = (float(t_sync_frac) - float(pema_start)) / denom
     return max(float(floor_u), min(1.0, u))
+
+
+def compute_epoch_gated_p_extra(
+    proj_total_toks: float,
+    prim_eff_toks: float,
+    t_frac: float,
+    p_max: float = 0.50,
+    e_lo: float = 1.0,
+    e_hi: float = 2.2,
+    anneal_start: float = 0.56,
+    anneal_end: float = 0.76,
+) -> Tuple[float, float, float]:
+    """Runtime projected-epoch `+extra/` gate (§1.2 dataset-size & trunk-speed adaptive).
+
+    Prevents `<1.0`-epoch primary-token dilution (observed in `nanotb/377` and `nanotb/378` on slow trunks)
+    while smoothly ramping `+extra/` up to `p_max` once projected training tokens exceed `e_hi` effective
+    primary epochs (memorization regime where Group B v2.1 G6 wins `-0.02572` BPB on 4/4 seeds).
+
+    Returns `(p_extra, e_proj, epoch_gate)`.
+    """
+    e_proj = float(proj_total_toks) / max(1.0, float(prim_eff_toks))
+    epoch_gate = max(0.0, min(1.0, (e_proj - float(e_lo)) / max(0.1, float(e_hi) - float(e_lo))))
+    p_cap = float(p_max) * epoch_gate
+    if t_frac >= float(anneal_end) or p_cap <= 0.0:
+        return 0.0, e_proj, epoch_gate
+    if t_frac <= float(anneal_start):
+        return p_cap, e_proj, epoch_gate
+    u = (float(t_frac) - float(anneal_start)) / max(1e-6, float(anneal_end) - float(anneal_start))
+    p_cur = p_cap * 0.5 * (1.0 + math.cos(math.pi * u))
+    return p_cur, e_proj, epoch_gate
+
