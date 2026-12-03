@@ -6,8 +6,8 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'inkling2-static-tempe
 from probe import S, targets, bpb, np
 
 
-def rule(mode,stats):
-    rng=np.random.default_rng(5271)
+def rule(mode,stats,stream=5271):
+    rng=np.random.default_rng(stream)
     def reweight(w,cats,valid,shape):
         original=w.reshape(shape)
         result=original.copy()

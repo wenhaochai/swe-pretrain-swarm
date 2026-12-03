@@ -1,5 +1,5 @@
-Hypothesis #1962ef7: within-role argument weight noise improves held-out BPB over the same expected weights.
-Last official: job 1 macro-only queued; compare with nanotb/427, 0.16510250 BPB in 3533.30s.
-Expected macro quality unknown; do not duplicate the active job.
-Shuffle beat ordinary and conditional mean at 83/149 (4/4) with positive exposure. Next: audit production-length exposure and a second shuffle stream.
-CPU-only evidence; do not bundle into macro-only job 1. No official quality or GPU cost measured.
+Hypothesis #f715cce: fresh-panel noise benefit persists with permutation stream 5297; long packed windows have measurable within-role variation.
+Last official: macro-only job 1 queued, benchmark nanotb/427 scored 0.16510250 BPB in 3533.30s.
+Expected macro direction unknown; no duplicate job or scoring-time changes.
+Next: matched reruns 83/149 with new stream and epoch-zero 16K/32K macro exposure replay. Require four BPB wins.
+Exposure and proxy quality are distinct; neither establishes H100 performance or official dev quality.
