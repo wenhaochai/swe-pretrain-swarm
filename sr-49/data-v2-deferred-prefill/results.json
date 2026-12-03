@@ -1,0 +1,86 @@
+
+
+
+{
+  "rows": [
+    {
+      "rank": 2,
+      "defer": false,
+      "member_s_assumed": 120.0,
+      "nominal_gap_s": 15.600000000000001,
+      "first_s": 0.2819698539969977,
+      "threshold36_s": 3.193275312994956,
+      "by_nominal_deadline": 37,
+      "depth_at_probe": 37,
+      "by_worker": {
+        "extra_r2_w0": 23,
+        "extra_r2_w1": 14
+      },
+      "min_member_s_full": 24.563656253807352
+    },
+    {
+      "rank": 2,
+      "defer": true,
+      "member_s_assumed": 120.0,
+      "nominal_gap_s": 15.600000000000001,
+      "first_s": 0.4023752970097121,
+      "threshold36_s": 8.70455282900366,
+      "by_nominal_deadline": 37,
+      "depth_at_probe": 37,
+      "by_worker": {
+        "extra_r2_w0": 23,
+        "extra_r2_w1": 14
+      },
+      "min_member_s_full": 66.95809868464353
+    },
+    {
+      "rank": 3,
+      "defer": true,
+      "member_s_assumed": 120.0,
+      "nominal_gap_s": 15.600000000000001,
+      "first_s": 0.6998983030061936,
+      "threshold36_s": 5.90927644300973,
+      "by_nominal_deadline": 37,
+      "depth_at_probe": 37,
+      "by_worker": {
+        "extra_r3_w0": 21,
+        "extra_r3_w1": 16
+      },
+      "min_member_s_full": 45.45597263853639
+    },
+    {
+      "rank": 3,
+      "defer": false,
+      "member_s_assumed": 120.0,
+      "nominal_gap_s": 15.600000000000001,
+      "first_s": 0.47677373500482645,
+      "threshold36_s": 6.184702808008296,
+      "by_nominal_deadline": 37,
+      "depth_at_probe": 37,
+      "by_worker": {
+        "extra_r3_w0": 21,
+        "extra_r3_w1": 16
+      },
+      "min_member_s_full": 47.5746369846792
+    }
+  ],
+  "verified": [
+    {
+      "worker": "extra_r2_w0",
+      "windows": 23
+    },
+    {
+      "worker": "extra_r2_w1",
+      "windows": 14
+    },
+    {
+      "worker": "extra_r3_w0",
+      "windows": 21
+    },
+    {
+      "worker": "extra_r3_w1",
+      "windows": 16
+    }
+  ],
+  "scope": "TRAIN only, ranks run separately, two concurrent stock workers. Both arms timed from worker launch, not trainer launch; direct and deferred compared only on shared per-worker prefixes. Proposal compared to direct T32K, not stock T16K-reset. 120 s member clock is hypothetical; no GPU/other-rank contention or real first-request timestamp."
+}
