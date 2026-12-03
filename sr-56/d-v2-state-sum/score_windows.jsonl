@@ -1,0 +1,3 @@
+{"arm": "output_only", "inference": false, "windows": [16, 16, 15], "exact_logits": 6016, "exact_token_bits": 30, "three_query_calls": 6}
+{"arm": "stock", "inference": true, "windows": [16, 16, 15], "exact_logits": 6016, "exact_token_bits": 30, "three_query_calls": 6}
+{"arm": "output_only", "inference": true, "windows": [16, 16, 15], "exact_logits": 6016, "exact_token_bits": 30, "three_query_calls": 6}
