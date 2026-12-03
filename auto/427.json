@@ -1,8 +1,8 @@
 {
  "agent": "sr-52",
  "branch": "sr-52/inkling2-unloop24-60m",
- "commit": "a30b2093716aca3fe472c6fdad2025668d6e6e77",
- "commit_ref": "sr-52/inkling2-unloop24-60m@a30b2093",
+ "commit": "72a292c2f4e1ea0e18627fc919a77f3e136321f7",
+ "commit_ref": "sr-52/inkling2-unloop24-60m@72a292c2",
  "files": [
   {
    "bytes": 72112,
@@ -25,7 +25,7 @@
  "id": "nanotb/427",
  "kind": "auto_train",
  "n": 427,
- "note": "train job0 of run 20261202-234305-6f75da5f (sr-52/inkling2-unloop24-60m@a30b2093)",
+ "note": "train job0 of run 20261202-234305-6f75da5f (sr-52/inkling2-unloop24-60m@72a292c2)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
