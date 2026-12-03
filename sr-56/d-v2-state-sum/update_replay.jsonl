@@ -1,0 +1,6 @@
+{"arm": "batch", "step": 1, "loss": 5.723247528076172, "exact": 253443, "calls": [[3, false], [1, false]]}
+{"arm": "batch", "step": 2, "loss": 5.205633640289307, "exact": 253443, "calls": [[3, false], [1, false]]}
+{"arm": "batch", "step": 3, "loss": 5.494502544403076, "exact": 253443, "calls": [[3, false], [1, false]]}
+{"arm": "pair", "step": 1, "loss": 5.723247528076172, "exact": 253443, "calls": [[3, true], [1, true]]}
+{"arm": "pair", "step": 2, "loss": 5.205633640289307, "exact": 253443, "calls": [[3, true], [1, true]]}
+{"arm": "pair", "step": 3, "loss": 5.494502544403076, "exact": 253443, "calls": [[3, true], [1, true]]}
