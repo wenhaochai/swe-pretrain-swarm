@@ -1,0 +1,139 @@
+{
+  "reports": [
+    {
+      "docs_per_source": 192,
+      "native": {
+        "docs": 192,
+        "repos": 141,
+        "argument_bytes": 2828913,
+        "available_transitions": 2804949
+      },
+      "extra": {
+        "docs": 192,
+        "repos": 134,
+        "argument_bytes": 4437103,
+        "available_transitions": 4402877
+      },
+      "rows": [
+        {
+          "seed": 101,
+          "panels": [
+            {
+              "extra30": 2.786746163141528,
+              "extra15": 2.8069998085505103,
+              "delta": 0.020253645408982557
+            },
+            {
+              "extra30": 2.7100600672939787,
+              "extra15": 2.7302917445468817,
+              "delta": 0.02023167725290298
+            }
+          ]
+        },
+        {
+          "seed": 202,
+          "panels": [
+            {
+              "extra30": 2.7862505216816573,
+              "extra15": 2.808372988717079,
+              "delta": 0.022122467035421867
+            },
+            {
+              "extra30": 2.707095715089755,
+              "extra15": 2.728561888691081,
+              "delta": 0.021466173601325966
+            }
+          ]
+        },
+        {
+          "seed": 303,
+          "panels": [
+            {
+              "extra30": 2.7882450311926497,
+              "extra15": 2.810931484592394,
+              "delta": 0.022686453399744178
+            },
+            {
+              "extra30": 2.7046198833535984,
+              "extra15": 2.7272723356643414,
+              "delta": 0.022652452310742976
+            }
+          ]
+        }
+      ],
+      "mean_delta": [
+        0.021687521948049533,
+        0.02145010105499064
+      ],
+      "all_favor_extra30": true
+    },
+    {
+      "docs_per_source": 384,
+      "native": {
+        "docs": 384,
+        "repos": 223,
+        "argument_bytes": 5558326,
+        "available_transitions": 5510014
+      },
+      "extra": {
+        "docs": 384,
+        "repos": 230,
+        "argument_bytes": 8211257,
+        "available_transitions": 8147313
+      },
+      "rows": [
+        {
+          "seed": 101,
+          "panels": [
+            {
+              "extra30": 2.729010339126521,
+              "extra15": 2.7464342052227813,
+              "delta": 0.017423866096260454
+            },
+            {
+              "extra30": 2.6532230178617513,
+              "extra15": 2.667698687765276,
+              "delta": 0.014475669903524668
+            }
+          ]
+        },
+        {
+          "seed": 202,
+          "panels": [
+            {
+              "extra30": 2.737870592786943,
+              "extra15": 2.7519532378757687,
+              "delta": 0.014082645088825618
+            },
+            {
+              "extra30": 2.654022064257646,
+              "extra15": 2.667256936379294,
+              "delta": 0.013234872121647978
+            }
+          ]
+        },
+        {
+          "seed": 303,
+          "panels": [
+            {
+              "extra30": 2.7384483851669166,
+              "extra15": 2.7541686486049253,
+              "delta": 0.015720263438008697
+            },
+            {
+              "extra30": 2.657841681973736,
+              "extra15": 2.6688360414722254,
+              "delta": 0.01099435949848937
+            }
+          ]
+        }
+      ],
+      "mean_delta": [
+        0.015742258207698256,
+        0.012901633841220672
+      ],
+      "all_favor_extra30": true
+    }
+  ],
+  "scope": "Nested TRAIN donor banks. Same two held panels; new draws over larger pools, not independent replication or neural Dev BPB."
+}
