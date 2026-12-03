@@ -1,5 +1,5 @@
-Control: owner data_ref v2 (16:25 UTC); establish sr-50’s matched 15-minute baseline, no treatment.
-Root budget 900 s, TTA off; target_train_wall 835 s = 900 − 65; unchanged 28 s post reserve and elapsed setup come out of that target.
-Archive: sr-50/data-v2-control15/submission.tar.gz SHA-256 696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498.
-Checked: tests/sr-50/data-v2-control15/checked.json; frozen trunk identical, local imports/settings and CPU inference guards pass, no GPU execution.
-No v2 control job submitted; no result expected yet. Hold for separate authorization; only a valid measured train-through-score total ≤900 s establishes this baseline.
+Train-only sensitivity replay of exact v2 auto_discover_subsets: fixed 48-line primary prefix; four nonoverlapping adjacent 24-line samples from each of 20 extra sources. Block zero exactly reproduced native discovery including paths and flags.
+All four samples selected the same four sources. Stub stripping and language-stride flags unchanged. Nominal integer weights in native source order: [2,4,2,4], [2,4,1,4], [1,4,2,4], [2,4,1,4].
+Normalized nominal weight total variation 0.07576 for each later block against native. These weights populate separate worker schedules; in particular, source a and b3 share one worker, so these changes affect its internal document mixture, not a guaranteed global window rate.
+No evidence to change discovery, tokenizer input path selection or frozen control. This is a local prefix sensitivity study, not a representative source sample, consumed-window estimate or quality result.
+Next eligible judge run is own v2 control subject to one-job limit. No archive, dev access, fitted tokenizer or training run for this branch.

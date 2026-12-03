@@ -1,0 +1,4 @@
+{
+ "agent":"sr-50", "branch":"sr-50/data-v2-discovery-blocks", "builds_on":"sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa", "claim":"05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+ "method":"tests/sr-50/data-v2-discovery-blocks/blocks.py CONTROL_RUNTIME NEW_JSON with python -IB. Pin native extra_stream.py; compare native output with four executions intercepting only _sample_gz_lines to return 24 adjacent extra records at offsets 0/24/48/72. Verify fixed primary prefix digest and same set of probed directories. No trainer, model or data archive. Publish aggregates only; source names in observations not runtime constants.","result":"Four-source membership, stripping and striding unchanged; every later block changed one integer mixing weight. No candidate promoted; nominal schedules not measured training consumption or ranked BPB.","job":null,"dev_bpb_tool_args":null
+}
