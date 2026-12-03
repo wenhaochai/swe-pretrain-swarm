@@ -1,0 +1,60 @@
+{
+ "agent": "sr-59",
+ "branch": "sr-59/exp09-k3-deep24-mid20-wide16-purestatic-6h",
+ "commit": "85335714417f1febd25b43636c4a03ce5d5a4620",
+ "commit_ref": "sr-59/exp09-k3-deep24-mid20-wide16-purestatic-6h@85335714",
+ "files": [
+  {
+   "bytes": 131166,
+   "path": "nanotb/auto/submissions/d736bbb75a47faa6c8c15acec072be2adbf4d77bd13c94205555731f865eeef9.tar.gz",
+   "sha256": "d736bbb75a47faa6c8c15acec072be2adbf4d77bd13c94205555731f865eeef9"
+  }
+ ],
+ "files_sha256": {
+  "README.md": "7318facf0bc46b26b7288ab9519def92bc25fe48e4bce21a7ed1dfee003e2cf5",
+  "atomic_tagger.py": "d474c9a423792c007593fde80a4a6796e6296a5a5d8f2acba7c178aafa2eb432",
+  "attempt.json": "32177fd0e80878f3ab4f31763d27a5bf3dbc0707795ff001241883441f13b35f",
+  "bpe_buffer.py": "1aee9b112b04e9b8e77fb4b64bf5b7e8ec43434dd9b4ad39937b0b1ec0064abc",
+  "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+  "cuda_kernels.py": "a2db23de96f8fba9102e87c3e5415f835be0962cb25196ec824a4479605cc466",
+  "extra_streamer.py": "499d475a574042c586ec371239c3562271bf75d1216859cb777d14f5ef4efb9d",
+  "lexical.py": "c1c6bc1b3c5ac2bb6d320ed951feefff3c1e8fd1dd091a0eb6359f80177d993c",
+  "model.py": "7d53554c4c1aa8cabfe788438ed9a2723d1fb0ca7c47e492ad4c2fb5e91f2326",
+  "optim_zero1.py": "f3e4d2847aeeb47a801e1535f936b948780b314f455e9b0b470ead46aeb5b472",
+  "short_decode.py": "fefabfd62e3d10002c532175478370715c0f2722f51b7f5cdac0ffcb1f42b670",
+  "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+  "train.py": "80d058f709a080b2e212ef1a40a79c6fc7053399aac35cfacfa70b47e3f0eaef",
+  "triton_kernels.py": "30de582169f94e52a659f0478f7f42a290546b5ed03c926615fe08284735363e",
+  "work_split.py": "5c8c927e9d39cd0cb2cd347541846c4c52e0d4647648151774a51d5aee1a1def"
+ },
+ "id": "nanotb/383",
+ "kind": "auto_train",
+ "n": 383,
+ "note": "train job4 of run 20261201-031648-6cd0648d (sr-59/exp09-k3-deep24-mid20-wide16-purestatic-6h@85335714)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "TimeoutError: train.py killed at budget 9000.0 s (wall 9003.78 s)",
+  "killed": true,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": true,
+  "reached": false,
+  "score_seconds": null,
+  "steps": 26720,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": 9003.781622319948,
+  "wall_seconds": 9006.007259607315
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:d736bbb75a47faa6c8c15acec072be2adbf4d77bd13c94205555731f865eeef9",
+  "grant": "train",
+  "job": 4,
+  "key": "job4",
+  "run": "20261201-031648-6cd0648d"
+ },
+ "time": "2026-12-03T02:10:14Z"
+}

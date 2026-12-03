@@ -1,0 +1,69 @@
+{
+ "agent": "sr-66",
+ "branch": "sr-66/exp08-c6h-heterok3-softcap-pema-extra-bashnorm",
+ "commit": "0c4f67344bc1015a00350894f0f9ee288f3f863a",
+ "commit_ref": "sr-66/exp08-c6h-heterok3-softcap-pema-extra-bashnorm@0c4f6734",
+ "files": [
+  {
+   "bytes": 138378,
+   "path": "nanotb/auto/submissions/4d2c19d89ffb6dde1c77f5c28a9b9ed4aab025a1fe4051aa60be4865f858930f.tar.gz",
+   "sha256": "4d2c19d89ffb6dde1c77f5c28a9b9ed4aab025a1fe4051aa60be4865f858930f"
+  }
+ ],
+ "files_sha256": {
+  "atomic_tagger.py": "d474c9a423792c007593fde80a4a6796e6296a5a5d8f2acba7c178aafa2eb432",
+  "bpe_buffer.py": "2332f02b92648ecc78e7db92eeedb17c930f38cc221aca4f20c7b027e2e4c690",
+  "budget.json": "d67d4e0cca105a6599b84f0aa8bf43a820d856c7a8b91ca655aa771b0f41cd40",
+  "cuda_kernels.py": "41d4964452a15649a6e1b8ecb3392633fdee91019a4fec044a87515d97934618",
+  "extra_stream.py": "9b37a019720538bcd0891511dbec6a86db96eff90fdd05a7602efcfe5b5056b8",
+  "lexical.py": "c1c6bc1b3c5ac2bb6d320ed951feefff3c1e8fd1dd091a0eb6359f80177d993c",
+  "model.py": "76de87a246f9b247e6ef9d392b266c4ff1e80d842efce8579059ab675813a58c",
+  "optim_muonh.py": "c24740da04550a8f14996c1a245195a26862bfac5cbd23491e6fe67176d5e81a",
+  "optim_zero1.py": "457f8aa446ab42290b8e50e2e01cac473b4a6d5056b27945f1ce154101713a7a",
+  "qwen3_trainer.py": "67602228f0f2108aa733375c6f1bba18f7c52fd3173f2c4e79ea925c376cff2e",
+  "qwen3_ve.py": "a9fb739c1788dc930a0bc92a1e186fd9d76bce239dd71c54b30c23ad1a280451",
+  "short_decode.py": "fff64c52485496c3bc51826cba253e54d4466f20802f2b394d99b3797e444bb3",
+  "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+  "train.py": "78e742cd6a839fb62fc76c84a7d70a256d476741a6bed34ba030311db6af7dfa",
+  "triton_kernels.py": "6260d03e288d2def4230abcd6aa4573a6dc527e78f8fa1d8eab904e887b2cfd5",
+  "work_split.py": "5c8c927e9d39cd0cb2cd347541846c4c52e0d4647648151774a51d5aee1a1def"
+ },
+ "id": "nanotb/395",
+ "kind": "auto_train",
+ "n": 395,
+ "note": "train job7 of run 20261201-031709-623ac38b (sr-66/exp08-c6h-heterok3-softcap-pema-extra-bashnorm@0c4f6734)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 21600.0,
+  "causal_check": true,
+  "dev_bpb": 0.10459490628033573,
+  "dev_bpb_reply": 0.19718678473777537,
+  "dev_bpb_tool_args": 0.10257353339075866,
+  "dev_bpb_tool_call": 0.0918768311427843,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 65.11091370042413,
+  "stateless_check": true,
+  "steps": 67295,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 20947.49251471809,
+  "train_wall_seconds": 20882.24438745901,
+  "wall_seconds": 21022.783401727676
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:4d2c19d89ffb6dde1c77f5c28a9b9ed4aab025a1fe4051aa60be4865f858930f",
+  "grant": "train",
+  "job": 7,
+  "key": "job7",
+  "run": "20261201-031709-623ac38b"
+ },
+ "time": "2026-12-03T04:17:45Z"
+}
