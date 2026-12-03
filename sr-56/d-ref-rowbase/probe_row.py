@@ -29,7 +29,7 @@ def modules(tmp):
     return load('rowbase_stock',path),load('rowbase_alt',alt)
 
 
-def build(mod,stage,depth,nq,pdt,narrow,opcodes=False,tiles=16,constants=None):
+def build(mod,stage,depth,nq,pdt,narrow,opcodes=False,tiles=16,constants=None,n=32768):
     import torch,triton
     from triton.compiler import ASTSource,make_backend
     from triton.backends.compiler import GPUTarget
@@ -37,7 +37,7 @@ def build(mod,stage,depth,nq,pdt,narrow,opcodes=False,tiles=16,constants=None):
     from triton.tools.disasm import get_sass
     fn=getattr(mod,'_ar_'+stage+'_kernel'); target=GPUTarget('cuda',90,32); backend=make_backend(target)
     bf=MockTensor(torch.bfloat16); fp=MockTensor(torch.float32); bs=(bf,)*depth; p=bf if pdt=='bf16' else fp
-    n,d=32768,1024; kp=max(2,triton.next_power_of_2(depth+1)); w=triton.next_power_of_2(nq*kp)
+    d=1024; kp=max(2,triton.next_power_of_2(depth+1)); w=triton.next_power_of_2(nq*kp)
     args=(bs,p,fp,fp,fp,fp,n,1e-6,d**-.5) if stage=='fwd' else (bs,p,fp,fp,fp,fp,bs,p,fp,n,d**-.5)
     kw=dict(D=d,NB=depth,NQ=nq,KP=kp,W=w,BLOCK_N=8,BLOCK_D=64,num_warps=4)
     if constants: kw.update(constants)
