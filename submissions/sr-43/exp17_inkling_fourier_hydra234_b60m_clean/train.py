@@ -110,8 +110,8 @@ def parse():
     ap.add_argument("--use_sublayer_scale", type=int, default=1)
     ap.add_argument("--attn_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_scale_init", type=float, default=0.5)
-    ap.add_argument("--full_attn_offset", type=int, default=5)
-    ap.add_argument("--ar_reset_boundary", type=int, default=0)
+    ap.add_argument("--full_attn_offset", type=int, default=3)
+    ap.add_argument("--ar_reset_boundary", type=int, default=1)
     ap.add_argument("--use_hydra_out", type=int, default=1)
     ap.add_argument("--hydra_dim", type=int, default=64)
     ap.add_argument("--hydra_gate_init", type=float, default=0.25)
@@ -149,7 +149,7 @@ def parse():
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.22)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
@@ -2569,7 +2569,7 @@ def clock_wsd_schedule(
     t_frac: float,
     peak_lr: float,
     warmup_steps: int = 30,
-    wsd_decay: float = 0.22,
+    wsd_decay: float = 0.78,
     min_lr_frac: float = 0.015,
     anneal_start: float = 0.68,
     anneal_min: float = 0.30,
