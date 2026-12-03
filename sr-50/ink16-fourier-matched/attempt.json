@@ -1,1 +1,34 @@
-{"submission_sha256":null,"dev_bpb":null,"status":"preregistered","notes":"CPU only; see prereg.json and HANDOFF.md. No submission or ranked score."}
+{
+  "status": "complete_train_only",
+  "claim": "31eaf5e",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Equal updates: Fourier minus exact -0.021674 local argument bits/byte; 3/4 strictly lower, preregistered gate not met. No official score or speed estimate.",
+  "source_audit": {
+    "indexed_parent_python_files": 16,
+    "staged_child_members": 19,
+    "unchanged_staged_sha256": "2440ac51d6d795bb1711b0d97eb841d0d6a77762de88b15799850009b8426d59"
+  },
+  "audited_pairs": 4,
+  "total_fits": 8,
+  "params_per_arm": 568896,
+  "steps_per_arm": 32,
+  "prediction_targets_per_arm": 6112,
+  "held_arg_tokens": 3063,
+  "held_utf8_bytes": 7373,
+  "all_query_mid_fraction": 0.44559585492227977,
+  "held_arg_mid_pairs": 302646,
+  "held_arg_all_pairs": 498678,
+  "held_arg_mid_fraction": 0.6068966347021525,
+  "min_layer_midband_grad_across_arms": 0.0012642783112823963,
+  "deltas": [
+    0.0034617466692785648,
+    -0.04097336967227028,
+    -0.02723942519002387,
+    -0.02194415591407628
+  ],
+  "prereg_commit": "e79c79033b",
+  "prescore_dtype_erratum": "28fc93a331",
+  "scope": "Bounded early learning with identical reduced knobs on fixed train-only windows. Signs do not measure production FA3 throughput, 32K quality, or establish equivalence."
+}
