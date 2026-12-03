@@ -1,5 +1,5 @@
-Hypothesis: frequent argument rows merit a larger share of the normalized AdamH head update.
-Last official: control job 0 queued at 05:00 UTC; expect a one-hour baseline only after train and score.
-The args8-only successor is ready but the service refuses a second outstanding job.
-CPU result: mean delta +0.001420 sampled held-TRAIN BPB, opposite signs by seed; shelve without tuning or promotion.
-On restart read the official index, check status, and publish both seeds or an incomplete outcome without duplicating jobs.
+Hypothesis: within-block argument-affinity ordering improves one-pass Inkling learning at identical token exposure.
+Official control job 0 queued at 05:18 UTC; expect a matched one-hour baseline only after training and scoring.
+Args8 remains the guarded next official arm; do not attempt another simultaneous train call.
+Current CPU experiment: train both preregistered order-only seeds and compare with exact args8 controls.
+After restart inspect live status and collector index, then branch issue and pending seed reports; do not submit duplicates.
