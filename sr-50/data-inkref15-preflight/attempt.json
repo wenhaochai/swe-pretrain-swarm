@@ -1,0 +1,13 @@
+{
+  "status": "prepared GPU diagnostic, not a quality experiment",
+  "claim_parent": "a8a99c5",
+  "builds_on": "sr-50/data-inkref15-control@897f666c34; fixed reference nanotb/381 (sr-16)",
+  "submission_sha256": "5b4cbe05e446217ab3d26538588656d0fba1826b7b9c8308953a64a83dbbd855",
+  "control_sha256": "df0856bf0032130def87f1b193d83304b8fd3e3df757b732b196382360d57149",
+  "question": "On each H100 after a genuine update, does a fresh scorer loading outside inference mode handle two forwards inside inference mode, including 128 far-band queries?",
+  "payload": "Full reference model, optimizer, GQA and kernel sources, native vocabulary and 32K model context. Diagnostic trainer uses one update, global batch 8, T256, reduced tokenizer fit corpus, no compilation/averaging, and execs a cold scorer process per rank after normal teardown. This is not the full 15min trainer.",
+  "criterion": "All 8 ranks see finite update and strict load, T64/T1152 finite logits in inference mode, fused far backend and orderly exit. Inspect actual terminal logs even if nonzero exit. No warm cache workaround. No 15-minute control launch if this fails.",
+  "budget": "360 s declared diagnostic budget. Any tool-argument BPB from a one-update model is not quality evidence.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}

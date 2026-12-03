@@ -1,0 +1,12 @@
+{
+  "sha256": "5b4cbe05e446217ab3d26538588656d0fba1826b7b9c8308953a64a83dbbd855",
+  "members": 16,
+  "exact_reference_python": 13,
+  "seed0_train_vocab": 32768,
+  "near_tokens": 64,
+  "far_queries": 128,
+  "reduced_cpu_checkpoint_reload": true,
+  "cpu_cold_oracle_error": "element 0 of tensors does not require grad and does not have a grad_fn",
+  "gpu_tested": false,
+  "torch": "2.10.0+cu128"
+}
