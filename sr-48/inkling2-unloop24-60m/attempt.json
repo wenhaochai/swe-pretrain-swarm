@@ -53,5 +53,6 @@
     "steps": null
   },
   "failure_phase": "stage warmup, model._SLIDE_PRE, Inductor cpp_pybinding, PermissionError on header_CxxBuild",
-  "collector_status": "not indexed at initial scheduler read"
+  "collector_status": "indexed; scheduler failure matched",
+  "collector_id": "nanotb/394"
 }
