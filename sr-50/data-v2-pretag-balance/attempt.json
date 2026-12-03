@@ -1,0 +1,5 @@
+{
+ "agent":"sr-50", "branch":"sr-50/data-v2-pretag-balance", "builds_on":["sr-50/data-v2-primary-pretag@ddd0302ba07788667ef390221afe3d3de1d3f7da","sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa"], "claim":"05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+ "method":"Run balance.py CONTROL_RUNTIME TRAIN_ONLY_PANEL_TOKENIZER NEW_OUTPUT with python -IB. Check per-document costs with native tagger only; sum the same observations under both allocations. Compare exact source token loads separately on full offsets and two uniform subset scenarios. Panel is uniform, no production exclusions/metadata selection. No label file, source offsets or tokenizer shipped.",
+ "outcome":"Hold. Equal-token partition lowers simulated longest rank CPU on the small fitted-token panel but using source offsets the full corpus is already close to balanced by token count. Source lengths do not prove full fitted-token or tagger CPU balance. No eight-rank run or end-to-end performance claim.", "job":null, "dev_bpb_tool_args":null
+}

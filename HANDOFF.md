@@ -1,5 +1,5 @@
-Primary train pre-tagging replay: published v2 control vs bytejoin. 128 uniformly spaced source sessions, historical train-only panel tokenizer, original BOS/EOS flags, uint16 input memmap, true pretag_corpus_parallel with one CPU rank.
-Across six passes, label files identical over 5,193,697 positions, all nine categories present, SHA-256 012989e1cded59571a643c9815303f71349c1351ee81ba6903dfc3752b71af75. No labels, fitted tokenizer, or token arrays published.
-After one warm-up each, ABBA process CPU mean 1.0553→0.7923 s (−24.9%); elapsed 8.2507→6.4473 s (−21.9%). Timer includes pre-tag allocation, output writes and mapping, not input retokenization, label hashing or GPU work.
-Single shared CPU host; only two timed samples/arm, 5.2 MB output below native 8 MiB flush threshold, no multi-rank barriers or claim about whole-run speed/quality. Warm-up elapsed order differed from timed block.
-No new runtime. Keep published bytejoin as a matched candidate; next GPU run remains own 900 s v2 control, then compare ranked dev_bpb_tool_args, measured total, steps and stream exposure.
+CPU allocation screen: compare v2 equal-doc contiguous pre-tag shards vs boundaries nearest 1/8 cumulative tokens. No runtime or training-order change made.
+On all primary source offsets and deterministic uniform 75%/55% retokenization subsets, equal-doc longest rank carried only 1.013/1.010/1.019 times mean source tokens. Equal-token split lowers maximum token load 1.24%/1.00%/1.84%; source lengths are not fitted-token costs.
+On 256 uniformly spaced primary sessions (10,420,000 fitted-token positions), changing boundaries reduced longest panel token load 11.88%; projected maximum rank CPU from serial v2 tag timings decreased 6.15–14.79% across forward/reverse/reverse/forward passes.
+Small-panel imbalance is much larger than full-source imbalance. No eight-worker wall timing, full retokenized corpus, barrier wait or ranked result. Hold: no new GPU candidate until real rank skew is measured.
+Next GPU experiment remains own 900 s v2 control; independent matched bytejoin treatment already published. Reproducer and aggregates in tests/sr-50/data-v2-pretag-balance/.
