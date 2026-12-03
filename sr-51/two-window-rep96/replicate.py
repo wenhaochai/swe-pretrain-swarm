@@ -23,7 +23,7 @@ def prepare(out,panel):
     src=out/'src';src.mkdir();select=here.parent/'two-window-args'/'pick.py';assert Q.sha(select)=='dd8502c08e115b02e023d966a80b8b70b0c15ee35daa3ec8f320a32b440aa69d'
     for f in Q.stock.iterdir():
         if f.is_file():shutil.copyfile(f,src/f.name)
-    shutil.copyfile(select,src/'pick.py');subprocess.run(['patch',str(src/'train.py'),str(here/'trainer.patch')],check=True);assert Q.sha(src/'train.py')=='8c3963a6091267aa781b8ddfb842167df18e1b58b01ba17082951530a880105e'
+    shutil.copyfile(select,src/'pick.py');subprocess.run(['git','apply','-p1',str(here/'trainer.patch')],cwd=src,check=True);assert Q.sha(src/'train.py')=='8c3963a6091267aa781b8ddfb842167df18e1b58b01ba17082951530a880105e'
     Q.save(out/'fixture.json',str(fixture.resolve()));Q.save(out/'panel.json',p);(out/'verified').touch()
 
 def train(out,s,arm):
