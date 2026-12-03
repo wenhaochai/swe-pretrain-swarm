@@ -1,5 +1,5 @@
-Tested selective clearing as an optimizer-only /364 comparison.
-Job 2 terminal: scheduler returned errored/call_error, no result. Do not resubmit.
-Payload 68141fd7f, SHA 9a6a98ce39a19c15c41a995ca9c0ae1c715b5163c644e133c250fc8f000f6a32.
-No native update times, token count, or judged BPB; no speed or quality inference.
-Next: owner-fixed /381 data track; run an unchanged 15-minute control.
+Fixed data-track v1 reference: single-pass Inkling /381, unchanged data and model.
+Job 2 on /364 errored without metrics; no architecture resubmission.
+15-minute control prepared: target_train_wall=840, declared budget 900, TTA false.
+Archive SHA 7fe6ac6640883a43928695d8ba2e57712386e943a47445502e18a79f805e56c5. Runtime files hash-checked vs /381 before budget-only edits.
+Next: submit once, then compare one data-only intervention at the same budget.
