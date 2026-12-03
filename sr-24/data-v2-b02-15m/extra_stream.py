@@ -45,7 +45,7 @@ except Exception:
 
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
-_PAD_STRIDE = 1024
+_PAD_STRIDE = 64
 _GOLDEN = 0.6180339887498949
 _BEST_FIT_BINS = 8
 _HEADER_BYTES = 4096
@@ -82,8 +82,10 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
         if pos > 0 and ids[pos - 1] != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos + _PAD_STRIDE < T:
-            ids[pos + _PAD_STRIDE - 1 : T : _PAD_STRIDE] = eos_id
+        if pos < T:
+            first_tile = ((pos + _PAD_STRIDE - 1) // _PAD_STRIDE) * _PAD_STRIDE
+            if first_tile <= T:
+                ids[first_tile - 1 : T : _PAD_STRIDE] = eos_id
 
 
 def _open_gz_lines(path: str):
@@ -927,7 +929,8 @@ class ExtraWindowStream:
         self._gen = 0
         self._max_queue = max(16, int(max_queue))
         self._lock = threading.Lock()
-        self._rng = np.random.default_rng(self.seed + 7919 * (self.rank + 1))
+        self._call_seq = 0
+        self._rng = np.random.default_rng(self.seed + 7919)
 
         # Telemetry (read-only diagnostics)
         self.docs_read = 0
@@ -1143,6 +1146,7 @@ class ExtraWindowStream:
         with self._lock:
             if T != self._target_T:
                 self._target_T = T
+                self._call_seq = 0
                 self._gen += 1
                 if self._hdr is not None:
                     self._hdr[1] = min(self._slot_cap_T, max(64, T))
@@ -1150,12 +1154,18 @@ class ExtraWindowStream:
                 self._win_q.clear()
 
     def should_use_extra(self) -> bool:
+        seq = self._call_seq
+        self._call_seq = seq + 1
         p = self._p_extra
         if not self.enabled or p <= 0.0:
             return False
         if p >= 1.0:
             return True
-        return float(self._rng.random()) < p
+        z = (int(self.seed) + 0x9E3779B97F4A7C15 * (seq + 1)) & 0xFFFFFFFFFFFFFFFF
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+        z = z ^ (z >> 31)
+        return ((z >> 11) * (1.0 / 9007199254740992.0)) < p
 
     def try_pop_window(self, T: int):
         """Strictly non-blocking pop of a `(ids_1d, cats_1d, elig_1d)` window of exact length `T`."""
