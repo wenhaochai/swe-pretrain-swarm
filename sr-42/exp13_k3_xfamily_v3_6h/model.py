@@ -29,6 +29,7 @@ import inkling_ckpt as _inkling_ckpt
 from inkling_dyn_sconv import dyn_sconv_triton
 from inkling_hydra_msconv import hydra_msconv
 from inkling_static_sconv import static_sconv_triton, canon_sconv_triton
+from inkling_canond_swiglu import canond_swiglu_packed
 from inkling_attn_fourier import projected_rel_proj as _projected_rel_proj
 import lexical as LEX
 from short_decode import decode as _short_decode
@@ -2003,18 +2004,19 @@ def _mlp_normed_and_sconv(
     if canon_d_w is not None:
         gu = _GateUpCat.apply(h, wg.to(act_dt), wu.to(act_dt))
         cd_w = canon_d_w if canon_d_gain == 1.0 else (canon_d_w * canon_d_gain)
-        gu = canon_sconv_triton(gu, cd_w, doc_start)
-        gate_t, up_t = gu.split((wg.size(0), wu.size(0)), dim=1)
-        gate = gate_t.float()
-        up = up_t.float()
+        I_mlp = wg.size(0)
+        act = canond_swiglu_packed(
+            gu, cd_w[:, :, :I_mlp], cd_w[:, :, I_mlp:], doc_start, float(gate_cap), float(up_cap)
+        )
     elif pack_mlp_fwd:
         gate_t, up_t = _GateUp.apply(h, wg.to(act_dt), wu.to(act_dt))
         gate = gate_t.float()
         up = up_t.float()
+        act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(act_dt)
     else:
         gate = F.linear(h, wg.to(act_dt)).float()
         up = F.linear(h, wu.to(act_dt)).float()
-    act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(act_dt)
+        act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(act_dt)
     out = F.linear(act, wd.to(act_dt))
     return static_sconv_triton(out, pm_sconv_w, doc_start).float()
 
