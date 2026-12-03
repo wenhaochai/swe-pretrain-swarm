@@ -116,6 +116,12 @@ def parse():
     ap.add_argument("--hydra_table_sizes", type=str, default="4093,4099")
     ap.add_argument("--hydra_embed_dim", type=int, default=128)
     ap.add_argument("--hydra_canon_ids", type=int, default=1)
+    ap.add_argument("--use_hydra_out", type=int, default=1, help="Pure-static causal hashed 2/3(/4)-gram output residual before lm_head (Wave 9b: -0.02567 args / -0.06834 all, 3/3)")
+    ap.add_argument("--hydra_out_primes", type=str, default="32749,32719,32717")
+    ap.add_argument("--hydra_out_dim", type=int, default=64)
+    ap.add_argument("--hydra_out_gate_init", type=float, default=0.25)
+    ap.add_argument("--hydra_out_canon_ids", type=int, default=0)
+    ap.add_argument("--hydra_out_member_diversity", type=int, default=1, help="Give K>1 ensemble members disjoint coprime HydraOut tables (m0:raw234, m1:canon23, m2:coprime-raw234)")
     ap.add_argument("--use_split_band_attn", type=int, default=1)
     ap.add_argument("--fourier_rel_near", type=int, default=64, help="Exact near-band taps for DCT-II Split-Band FA3 (0=disabled, 64=H100 optimal)")
     ap.add_argument("--fourier_rel_freqs", type=int, default=32, help="Orthonormal DCT-II cosine modes for mid-band [near, 1024) FA3 (hd_aug=64+2*32=128)")
@@ -253,7 +259,7 @@ def parse():
     ap.add_argument("--pema3_start", type=float, default=0.78)
     ap.add_argument("--pema3_gamma", type=float, default=2.50)
     ap.add_argument("--pema_every", type=int, default=4)
-    ap.add_argument("--val_sel_docs", type=int, default=32)
+    ap.add_argument("--val_sel_docs", type=int, default=48)
     ap.add_argument("--unseen_val_docs", type=int, default=16)
     ap.add_argument("--seen_train_docs", type=int, default=16)
     ap.add_argument("--gap_eval_fracs", type=str, default="0.50,0.90")
@@ -767,8 +773,10 @@ def calibrate_id_inv_tau_cv_unseen(
     world: int,
     use_ddp: bool,
     repo_cap: float = 4.0,
+    canon_lut: torch.Tensor | None = None,
 ):
-    """2-fold repo-disjoint CV repo-capped Empirical-Bayes prev-id temperature scaling (`id_inv_tau[prev_id]`).
+    """2-fold repo-disjoint CV repo-capped Empirical-Bayes prev-id temperature scaling (`id_inv_tau[prev_id]`),
+    competing flat shrinkage vs 2-level hierarchical canonical-surface pooling (`canon_lut`, sr-01 #f222cdd 12/12).
 
     100% static, strictly causal (`prev_id = x_t`), strictly stateless (frozen `[V]` fp32 table).
     Wave 7 strictly unseen-repo ablation: `-0.02141 BPB` (6/6 single) & `-0.02185 BPB` (2/2 K=3 ens) over ResBias.
@@ -778,16 +786,30 @@ def calibrate_id_inv_tau_cv_unseen(
     if n_docs < 4:
         return None, {"active": False, "reason": "too_few_docs", "n_docs": n_docs}
 
-    cands = (
-        (0.0, 1.0, 1.0, 1.0),
-        (0.5, 16.0, 0.65, 1.50),
-        (0.5, 32.0, 0.65, 1.50),
-        (0.5, 64.0, 0.65, 1.50),
-        (0.8, 32.0, 0.60, 1.65),
-        (0.8, 64.0, 0.60, 1.65),
-        (1.0, 64.0, 0.55, 1.75),
-        (1.0, 128.0, 0.55, 1.75),
-    )
+    # Tuple: (eta, lam_tok, lam_grp, lo, hi); lam_grp <= 0 => flat EB toward 1.0, lam_grp > 0 => hierarchical EB via canon_lut
+    cands = [
+        (0.0, 1.0, 0.0, 1.0, 1.0),
+        (0.5, 16.0, 0.0, 0.65, 1.50),
+        (0.5, 32.0, 0.0, 0.65, 1.50),
+        (0.8, 32.0, 0.0, 0.60, 1.65),
+        (0.8, 64.0, 0.0, 0.60, 1.65),
+        (1.0, 64.0, 0.0, 0.55, 1.75),
+        (1.0, 128.0, 0.0, 0.55, 1.75),
+    ]
+    canon_dev = None
+    if canon_lut is not None:
+        canon_dev = torch.as_tensor(canon_lut, dtype=torch.long, device=device).reshape(-1)
+        if canon_dev.numel() == int(model.lm_head.weight.shape[0]):
+            cands.extend([
+                (0.8, 32.0, 32.0, 0.60, 1.65),
+                (0.8, 64.0, 32.0, 0.60, 1.65),
+                (0.8, 64.0, 64.0, 0.60, 1.65),
+                (1.0, 64.0, 32.0, 0.55, 1.75),
+                (1.0, 128.0, 64.0, 0.55, 1.75),
+                (1.0, 128.0, 128.0, 0.55, 1.75),
+            ])
+        else:
+            canon_dev = None
     K = len(cands)
     V = int(model.lm_head.weight.shape[0])
     was_train = model.training
@@ -889,10 +911,19 @@ def calibrate_id_inv_tau_cv_unseen(
 
         G_A, H_A, G_B, H_B = GH[0], GH[1], GH[2], GH[3]
 
-        def _make_s(G_v, H_v, eta, lam, lo, hi):
+        def _make_s(G_v, H_v, eta, lam_tok, lam_grp, lo, hi):
             if eta <= 0.0:
                 return None
-            s = 1.0 - float(eta) * (G_v / (H_v + float(lam)))
+            if lam_grp > 0.0 and canon_dev is not None:
+                G_grp = torch.zeros_like(G_v)
+                H_grp = torch.zeros_like(H_v)
+                G_grp.scatter_add_(0, canon_dev, G_v)
+                H_grp.scatter_add_(0, canon_dev, H_v)
+                s_grp = (1.0 - float(eta) * (G_grp / (H_grp + float(lam_grp)))).index_select(0, canon_dev).clamp(float(lo), float(hi))
+                g_res = G_v + H_v * (s_grp - 1.0)
+                s = s_grp - float(eta) * (g_res / (H_v + float(lam_tok)))
+            else:
+                s = 1.0 - float(eta) * (G_v / (H_v + float(lam_tok)))
             return s.clamp(float(lo), float(hi)).to(dtype=torch.float32)
 
         s_A = [_make_s(G_A, H_A, *c) for c in cands]
@@ -957,7 +988,10 @@ def calibrate_id_inv_tau_cv_unseen(
         cv_bpbs = [float(stats[k_i].item()) * scale_bpb for k_i in range(K)]
         base_cv = cv_bpbs[0]
         best_k = min(range(K), key=lambda k_i: cv_bpbs[k_i])
-        cand_map = {f"e{c[0]:.1f}_l{c[1]:.0f}": round(cv_bpbs[k_i], 6) for k_i, c in enumerate(cands)}
+        cand_map = {
+            (f"h_e{c[0]:.1f}_lt{c[1]:.0f}_lg{c[2]:.0f}" if c[2] > 0.0 else f"e{c[0]:.1f}_l{c[1]:.0f}"): round(cv_bpbs[k_i], 6)
+            for k_i, c in enumerate(cands)
+        }
         info = {
             "active": False,
             "n_docs": n_docs,
@@ -966,7 +1000,13 @@ def calibrate_id_inv_tau_cv_unseen(
             "base_cv_bpb": round(base_cv, 6),
             "best_cv_bpb": round(cv_bpbs[best_k], 6),
             "delta_cv_bpb": round(cv_bpbs[best_k] - base_cv, 6),
-            "chosen": {"eta": cands[best_k][0], "lam": cands[best_k][1], "lo": cands[best_k][2], "hi": cands[best_k][3]},
+            "chosen": {
+                "eta": cands[best_k][0],
+                "lam_tok": cands[best_k][1],
+                "lam_grp": cands[best_k][2],
+                "lo": cands[best_k][3],
+                "hi": cands[best_k][4],
+            },
             "cv_cands": cand_map,
             "eval_s": round(time.perf_counter() - t0, 2),
         }
@@ -1282,8 +1322,9 @@ def eval_ensemble_docs_bpb(
     rank: int,
     world: int,
     use_ddp: bool,
+    poe_alpha: float = 0.0,
 ):
-    """Exact distributed BPB evaluation of a K-member probability-space Inkling ensemble on `doc_slices`."""
+    """Exact distributed BPB evaluation of a K-member Linear/PoE hybrid Inkling ensemble on `doc_slices`."""
     was_trains = [m.training for m in models]
     for m in models:
         m.eval()
@@ -1302,8 +1343,11 @@ def eval_ensemble_docs_bpb(
                 else None
             )
         w_sum = sum(max(1e-12, float(w)) for w in weights)
-        log_ws = [math.log(max(1e-12, float(w)) / w_sum) for w in weights]
+        w_norm = [max(1e-12, float(w)) / w_sum for w in weights]
+        log_ws = [math.log(w) for w in w_norm]
         inv_tau = 1.0 / float(tau_ens) if (tau_ens != 1.0 and tau_ens > 0.0) else 1.0
+        alpha_p = max(0.0, min(1.0, float(poe_alpha)))
+        use_poe = alpha_p > 1e-6
 
         stats = torch.zeros(8, dtype=torch.float64, device=device)
         for d_idx in range(rank, len(doc_slices), max(1, world)):
@@ -1328,6 +1372,7 @@ def eval_ensemble_docs_bpb(
                 for j in range(0, L, 4096):
                     xj = x[j : j + 4096]
                     acc = None
+                    acc_poe = None
                     for k, h in enumerate(hs):
                         lg = (h[j : j + 4096].to(Ws[k].dtype) @ Ws[k].t()).float()
                         if bs[k] is not None:
@@ -1336,10 +1381,17 @@ def eval_ensemble_docs_bpb(
                             lg.mul_(id_scs[k].index_select(0, xj).unsqueeze(-1))
                         if inv_tau != 1.0:
                             lg.mul_(inv_tau)
-                        lp = F.log_softmax(lg, dim=-1).add_(log_ws[k])
+                        lp_raw = F.log_softmax(lg, dim=-1)
+                        if use_poe:
+                            acc_poe = (lp_raw * w_norm[k]) if acc_poe is None else acc_poe.add_(lp_raw, alpha=w_norm[k])
+                        lp = lp_raw + log_ws[k]
                         acc = lp if acc is None else torch.logaddexp(acc, lp)
                     yj = y[j : j + 4096]
-                    nll[j : j + 4096] = -acc.gather(1, yj[:, None]).squeeze(-1)
+                    if use_poe:
+                        mix = acc_poe if alpha_p >= 1.0 - 1e-6 else acc.mul_(1.0 - alpha_p).add_(acc_poe, alpha=alpha_p)
+                        nll[j : j + 4096] = F.cross_entropy(mix, yj, reduction="none")
+                    else:
+                        nll[j : j + 4096] = -acc.gather(1, yj[:, None]).squeeze(-1)
 
                 bl = pb_lens_gpu.index_select(0, y).to(torch.float64)
                 nll64 = nll.to(torch.float64)
@@ -1386,9 +1438,10 @@ def calibrate_ensemble_tau_val_sel(
     world: int,
     use_ddp: bool,
     taus: tuple[float, ...] = (0.86, 0.90, 0.94, 0.97, 1.00, 1.03, 1.06, 1.10),
+    poe_alphas: tuple[float, ...] = (0.0, 0.25, 0.50, 0.75, 1.0),
     min_gain_bpb: float = 5e-5,
 ):
-    """Single-pass sweep over joint ensemble temperature `tau_ens` on `val_sel_docs`."""
+    """Single-pass 2D sweep over joint ensemble temperature `tau_ens` x Linear/PoE hybrid `poe_alpha` on `val_sel_docs`."""
     was_trains = [m.training for m in models]
     for m in models:
         m.eval()
@@ -1407,10 +1460,12 @@ def calibrate_ensemble_tau_val_sel(
                 else None
             )
         w_sum = sum(max(1e-12, float(w)) for w in weights)
-        log_ws = [math.log(max(1e-12, float(w)) / w_sum) for w in weights]
+        w_norm = [max(1e-12, float(w)) / w_sum for w in weights]
+        log_ws = [math.log(w) for w in w_norm]
         n_t = len(taus)
+        n_a = len(poe_alphas)
         inv_taus = [1.0 / float(t) for t in taus]
-        nlls = torch.zeros(n_t, dtype=torch.float64, device=device)
+        nlls = torch.zeros(n_t * n_a, dtype=torch.float64, device=device)
         tot_bytes = torch.zeros(1, dtype=torch.float64, device=device)
 
         for d_idx in range(rank, len(doc_slices), max(1, world)):
@@ -1449,12 +1504,23 @@ def calibrate_ensemble_tau_val_sel(
                             lg.mul_(id_scs[k].index_select(0, xj).unsqueeze(-1))
                         base_lgs.append(lg)
                     for ti, itau in enumerate(inv_taus):
-                        acc = None
+                        acc_lin = None
+                        acc_poe = None
                         for k, lg in enumerate(base_lgs):
                             lg_t = lg if abs(itau - 1.0) < 1e-6 else (lg * itau)
-                            lp = F.log_softmax(lg_t, dim=-1).add_(log_ws[k])
-                            acc = lp if acc is None else torch.logaddexp(acc, lp)
-                        nlls[ti] += (-acc.gather(1, yj[:, None]).squeeze(-1)).to(torch.float64).sum()
+                            lp_raw = F.log_softmax(lg_t, dim=-1)
+                            acc_poe = (lp_raw * w_norm[k]) if acc_poe is None else acc_poe.add_(lp_raw, alpha=w_norm[k])
+                            lp = lp_raw + log_ws[k]
+                            acc_lin = lp if acc_lin is None else torch.logaddexp(acc_lin, lp)
+                        for ai, alpha_p in enumerate(poe_alphas):
+                            slot = ti * n_a + ai
+                            if alpha_p <= 1e-6:
+                                nlls[slot] += (-acc_lin.gather(1, yj[:, None]).squeeze(-1)).to(torch.float64).sum()
+                            elif alpha_p >= 1.0 - 1e-6:
+                                nlls[slot] += F.cross_entropy(acc_poe, yj, reduction="sum").to(torch.float64)
+                            else:
+                                mix = acc_lin * (1.0 - alpha_p) + acc_poe * alpha_p
+                                nlls[slot] += F.cross_entropy(mix, yj, reduction="sum").to(torch.float64)
 
         stats = torch.cat((nlls, tot_bytes), dim=0)
         if use_ddp and world > 1:
@@ -1462,15 +1528,21 @@ def calibrate_ensemble_tau_val_sel(
             dist.broadcast(stats, src=0)
         tb = float(stats[-1].item())
         if tb <= 0.0:
-            return 1.0, float("nan"), float("nan"), {}
+            return 1.0, 0.0, float("nan"), float("nan"), {}
         inv_ln2 = 1.0 / (math.log(2.0) * tb)
-        bpbs = [float(stats[ti].item()) * inv_ln2 for ti in range(n_t)]
-        grid = {f"{taus[ti]:.2f}": round(bpbs[ti], 6) for ti in range(n_t)}
-        base_bpb = bpbs[taus.index(1.00)]
-        best_i = min(range(n_t), key=lambda ti: bpbs[ti])
-        if (base_bpb - bpbs[best_i]) < min_gain_bpb:
-            return 1.0, base_bpb, base_bpb, grid
-        return float(taus[best_i]), bpbs[best_i], base_bpb, grid
+        bpbs = [float(stats[i].item()) * inv_ln2 for i in range(n_t * n_a)]
+        grid = {
+            f"t{taus[ti]:.2f}_p{poe_alphas[ai]:.2f}": round(bpbs[ti * n_a + ai], 6)
+            for ti in range(n_t)
+            for ai in range(n_a)
+        }
+        base_slot = taus.index(1.00) * n_a + poe_alphas.index(0.0)
+        base_bpb = bpbs[base_slot]
+        best_slot = min(range(n_t * n_a), key=lambda s_i: bpbs[s_i])
+        if (base_bpb - bpbs[best_slot]) < min_gain_bpb:
+            return 1.0, 0.0, base_bpb, base_bpb, grid
+        best_ti, best_ai = divmod(best_slot, n_a)
+        return float(taus[best_ti]), float(poe_alphas[best_ai]), bpbs[best_slot], base_bpb, grid
     finally:
         for m, wt in zip(models, was_trains):
             if wt:
@@ -2202,6 +2274,19 @@ def main():
             "hydra_table_sizes": [int(x) for x in str(args.hydra_table_sizes).split(",") if x.strip()],
             "hydra_embed_dim": int(args.hydra_embed_dim),
             "hydra_canon_ids": bool(args.hydra_canon_ids),
+            "use_hydra_out": bool(args.use_hydra_out),
+            "hydra_out_primes": (
+                ((32749, 32719, 32717), (32749, 32719), (32713, 32707, 32693))[m_idx % 3]
+                if (bool(args.hydra_out_member_diversity) and n_members > 1)
+                else tuple(int(x) for x in str(args.hydra_out_primes).split(",") if x.strip())
+            ),
+            "hydra_out_dim": int(args.hydra_out_dim),
+            "hydra_out_gate_init": float(args.hydra_out_gate_init),
+            "hydra_out_canon_ids": (
+                (m_idx % 3 == 1)
+                if (bool(args.hydra_out_member_diversity) and n_members > 1)
+                else bool(args.hydra_out_canon_ids)
+            ),
             "use_split_band_attn": bool(args.use_split_band_attn),
             "fourier_rel_near": int(args.fourier_rel_near),
             "fourier_rel_freqs": int(args.fourier_rel_freqs),
@@ -2225,6 +2310,8 @@ def main():
             model.set_surface_owners(emb_surf_owners, head_surf_owners)
         if bool(args.use_hydra_mem) and bool(args.hydra_canon_ids) and owners_t is not None:
             model.set_hydra_id_map(owners_t[1])
+        if bool(model_cfg["use_hydra_out"]) and bool(model_cfg["hydra_out_canon_ids"]) and owners_t is not None:
+            model.set_hydra_out_id_map(owners_t[1])
 
         head_bias_arg = None
         if use_args_head_bias and args_bias_shared is not None:
@@ -3095,6 +3182,7 @@ def main():
             s_full, id_inv_tau_cv_info = calibrate_id_inv_tau_cv_unseen(
                 model, val_sel_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp,
                 repo_cap=float(args.id_inv_tau_cap),
+                canon_lut=(owners_t[1] if owners_t is not None else None),
             )
             if s_full is not None:
                 model.set_id_inv_tau(s_full)
@@ -3193,6 +3281,7 @@ def main():
     ens_weights = [1.0 / float(n_members)] * n_members
     ens_weight_info = {"active": False, "reason": "single_member" if n_members == 1 else "no_val_sel"}
     ens_tau = 1.0
+    ens_poe_alpha = 0.0
     ens_tau_info = {}
     final_unseen = member_records[0]["final_unseen"]
     final_seen = member_records[0]["final_seen"]
@@ -3211,39 +3300,43 @@ def main():
                     flush=True,
                 )
 
-        # Reload all K saved members in lightweight eval BF16 (~1.8 GiB total on CUDA) for tau_ens sweep + final unseen gap
+        # Reload all K saved members in lightweight eval BF16 (~1.8 GiB total on CUDA) for (tau_ens, poe_alpha) sweep + final unseen gap
         eval_models = [
             M._load_single_member_meta(mcfg, os.path.join(args.out, pt_n), device)
             for mcfg, pt_n in zip(member_cfgs, member_pt_names)
         ]
         if bool(args.ens_tau_cal) and len(val_sel_docs) > 0:
-            ens_tau, ens_tau_best, ens_tau_base, ens_tau_grid = calibrate_ensemble_tau_val_sel(
+            ens_tau, ens_poe_alpha, ens_tau_best, ens_tau_base, ens_tau_grid = calibrate_ensemble_tau_val_sel(
                 eval_models, ens_weights, val_sel_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp
             )
             ens_tau_info = {
                 "tau": float(ens_tau),
+                "poe_alpha": float(ens_poe_alpha),
                 "base_val_sel_bpb": round(float(ens_tau_base), 6) if math.isfinite(ens_tau_base) else None,
                 "best_val_sel_bpb": round(float(ens_tau_best), 6) if math.isfinite(ens_tau_best) else None,
                 "grid": ens_tau_grid,
             }
             if rank == 0:
                 print(
-                    f"[ens_tau] tau_ens*={ens_tau:.3f} val_sel={ens_tau_base:.5f} -> {ens_tau_best:.5f} grid={ens_tau_grid}",
+                    f"[ens_tau] tau_ens*={ens_tau:.3f} poe_alpha*={ens_poe_alpha:.2f} "
+                    f"val_sel={ens_tau_base:.5f} -> {ens_tau_best:.5f}",
                     flush=True,
                 )
 
         if len(unseen_val_docs) > 0 and len(seen_train_docs) > 0:
             final_unseen = eval_ensemble_docs_bpb(
-                eval_models, ens_weights, ens_tau, unseen_val_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp
+                eval_models, ens_weights, ens_tau, unseen_val_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp,
+                poe_alpha=ens_poe_alpha,
             )
             final_seen = eval_ensemble_docs_bpb(
-                eval_models, ens_weights, ens_tau, seen_train_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp
+                eval_models, ens_weights, ens_tau, seen_train_docs, pb_lens_gpu, args.seq_len, eos_id, device, rank, world, use_ddp,
+                poe_alpha=ens_poe_alpha,
             )
             fg = final_unseen["args_bpb"] - final_seen["args_bpb"]
             final_gap = round(fg, 6) if math.isfinite(fg) else None
             if rank == 0:
                 print(
-                    f"[ens_final_gap] K={n_members} weights={[round(w, 3) for w in ens_weights]} tau={ens_tau:.3f} | "
+                    f"[ens_final_gap] K={n_members} weights={[round(w, 3) for w in ens_weights]} tau={ens_tau:.3f} poe={ens_poe_alpha:.2f} | "
                     f"seen={final_seen['args_bpb']:.5f} unseen={final_unseen['args_bpb']:.5f} gap={fg:+.5f} "
                     f"(unseen_synth={final_unseen['synth_bpb']:.5f} unseen_copy={final_unseen['copy_bpb']:.5f})",
                     flush=True,
@@ -3278,6 +3371,7 @@ def main():
                 "test_time_adaptation": False,
                 "seq_len": int(args.seq_len),
                 "ensemble_tau": float(ens_tau),
+                "ensemble_poe_alpha": float(ens_poe_alpha),
                 "ensemble_weights_cv": ens_weight_info,
                 "ensemble_tau_cal": ens_tau_info,
                 "dual_surface_folded": bool(use_in_surf or use_head_surf),

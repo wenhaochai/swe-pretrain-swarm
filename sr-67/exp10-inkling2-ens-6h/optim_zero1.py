@@ -289,10 +289,18 @@ class ShardedInklingMuonH:
             [e.weight for e in model.hydra_embeds]
             if getattr(model, "use_hydra_mem", False) and model.hydra_embeds is not None
             else []
+        ) + (
+            [e.weight for e in model.hydra_out_embeds]
+            if getattr(model, "use_hydra_out", False) and model.hydra_out_embeds is not None
+            else []
         )
         hydra_proj_params = (
             [model.hydra_proj.weight]
             if getattr(model, "use_hydra_mem", False) and model.hydra_proj is not None
+            else []
+        ) + (
+            [model.hydra_out_proj.weight]
+            if getattr(model, "use_hydra_out", False) and model.hydra_out_proj is not None
             else []
         )
         canon_ids = set()

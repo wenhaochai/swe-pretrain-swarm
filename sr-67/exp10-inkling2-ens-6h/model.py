@@ -122,6 +122,11 @@ CONFIG = dict(
     hydra_table_sizes=(4093, 4099),
     hydra_embed_dim=128,
     hydra_canon_ids=True,
+    use_hydra_out=False,
+    hydra_out_primes=(32749, 32719, 32717),
+    hydra_out_dim=64,
+    hydra_out_gate_init=0.25,
+    hydra_out_canon_ids=False,
     use_split_band_attn=True,
     fourier_rel_near=0,
     fourier_rel_freqs=32,
@@ -1376,6 +1381,24 @@ class Inkling2Mini(nn.Module):
             self.register_parameter("message_queries", None)
         self.final_input_query = nn.Parameter(torch.zeros(D))
         self.norm = nn.Parameter(torch.ones(D))
+        self.use_hydra_out = bool(self.c.get("use_hydra_out", False))
+        self.use_hydra_out_canon_ids = bool(self.c.get("hydra_out_canon_ids", False))
+        if self.use_hydra_out:
+            self.hydra_out_primes = tuple(int(p) for p in self.c.get("hydra_out_primes", (32749, 32719, 32717)))
+            assert len(self.hydra_out_primes) in (2, 3), f"Expected 2 or 3 hydra_out_primes, got {self.hydra_out_primes}"
+            ho_d = int(self.c.get("hydra_out_dim", 64))
+            self.hydra_out_dim = ho_d
+            self.hydra_out_embeds = nn.ModuleList([nn.Embedding(p, ho_d) for p in self.hydra_out_primes])
+            self.hydra_out_proj = nn.Linear(len(self.hydra_out_primes) * ho_d, D, bias=False)
+            self.hydra_out_gate = nn.Parameter(torch.full((D,), float(self.c.get("hydra_out_gate_init", 0.25))))
+            self.register_buffer("hydra_out_id_map", torch.arange(V, dtype=torch.int32))
+        else:
+            self.hydra_out_primes = ()
+            self.hydra_out_dim = 0
+            self.hydra_out_embeds = None
+            self.hydra_out_proj = None
+            self.register_parameter("hydra_out_gate", None)
+            self.register_buffer("hydra_out_id_map", None, persistent=False)
         self.lm_head = nn.Linear(D, V, bias=False)
         self.register_buffer("head_bias", torch.zeros(V, dtype=torch.float32))
         self.register_buffer("id_inv_tau", torch.ones(V, dtype=torch.float32))
@@ -1469,6 +1492,51 @@ class Inkling2Mini(nn.Module):
         assert m.numel() == self.hydra_id_map.numel()
         self.hydra_id_map.copy_(m)
 
+    @torch.no_grad()
+    def set_hydra_out_id_map(self, canon_map_1d):
+        if not self.use_hydra_out or self.hydra_out_id_map is None:
+            return
+        m = torch.as_tensor(canon_map_1d, dtype=torch.int32, device=self.hydra_out_id_map.device).reshape(-1)
+        assert m.numel() == self.hydra_out_id_map.numel()
+        self.hydra_out_id_map.copy_(m)
+
+    def _compute_hydra_out(
+        self,
+        ids_flat: torch.Tensor,
+        same1: torch.Tensor,
+        same2: torch.Tensor,
+        same3: torch.Tensor,
+        eps: float,
+        dt: torch.dtype,
+    ) -> torch.Tensor:
+        """Pure-static <eos>-isolated causal hashed 2/3(/4)-gram output residual (Wave 9a/9b: -0.02567 args / -0.06834 all, 3/3)."""
+        N = ids_flat.shape[0]
+        if self.use_hydra_out_canon_ids and self.hydra_out_id_map is not None:
+            tok = self.hydra_out_id_map.index_select(0, ids_flat).to(torch.int64)
+        else:
+            tok = ids_flat.to(torch.int64)
+        v1 = F.pad(same1, (0, 0, 1, 0)) if N > 1 else tok.new_zeros((N, 1), dtype=torch.float32)
+        v2 = F.pad(same2, (0, 0, 2, 0)) if N > 2 else tok.new_zeros((N, 1), dtype=torch.float32)
+        v1_i = v1.squeeze(-1).to(torch.int64)
+        v2_i = v2.squeeze(-1).to(torch.int64)
+        prev1 = (F.pad(tok[:-1], (1, 0)) * v1_i) if N > 1 else torch.zeros_like(tok)
+        prev2 = (F.pad(tok[:-2], (2, 0)) * v2_i) if N > 2 else torch.zeros_like(tok)
+        h2 = (((tok * 2654435761) ^ (prev1 * 2246822519)) & 0x7FFFFFFFFFFFFFFF) % self.hydra_out_primes[0]
+        h3 = (((h2 * 3266489917) ^ (prev2 * 668265263)) & 0x7FFFFFFFFFFFFFFF) % self.hydra_out_primes[1]
+        parts = [
+            self.hydra_out_embeds[0](h2).float() * v1,
+            self.hydra_out_embeds[1](h3).float() * v2,
+        ]
+        if len(self.hydra_out_primes) >= 3:
+            v3 = F.pad(same3, (0, 0, 3, 0)) if N > 3 else tok.new_zeros((N, 1), dtype=torch.float32)
+            v3_i = v3.squeeze(-1).to(torch.int64)
+            prev3 = (F.pad(tok[:-3], (3, 0)) * v3_i) if N > 3 else torch.zeros_like(tok)
+            h4 = (((h3 * 374761393) ^ (prev3 * 2654435761)) & 0x7FFFFFFFFFFFFFFF) % self.hydra_out_primes[2]
+            parts.append(self.hydra_out_embeds[2](h4).float() * v3)
+        cat_h = torch.cat(parts, dim=-1).to(dt)
+        proj = F.linear(cat_h, self.hydra_out_proj.weight.to(dt))
+        return unweighted_rms_norm_f32(proj, eps) * self.hydra_out_gate.float()
+
     def _compute_hydra_source(
         self,
         ids_flat: torch.Tensor,
@@ -1553,6 +1621,19 @@ class Inkling2Mini(nn.Module):
             )
             self.hydra_gate.zero_()
             self.hydra_id_map.copy_(torch.arange(int(self.c["vocab"]), dtype=torch.int32, device=dev))
+        if self.use_hydra_out:
+            g_ho = torch.Generator(device="cpu").manual_seed(int(seed) + 7771)
+            for e in self.hydra_out_embeds:
+                t_e = torch.empty(e.weight.shape, dtype=torch.float32)
+                nn.init.trunc_normal_(t_e, 0.0, 0.02, -0.06, 0.06, generator=g_ho)
+                e.weight.copy_(t_e.to(dev))
+            t_p = torch.empty(self.hydra_out_proj.weight.shape, dtype=torch.float32)
+            nn.init.trunc_normal_(
+                t_p, 0.0, 1.0 / math.sqrt(self.hydra_out_proj.weight.shape[1]), -3.0, 3.0, generator=g_ho
+            )
+            self.hydra_out_proj.weight.copy_(t_p.to(dev))
+            self.hydra_out_gate.fill_(float(self.c.get("hydra_out_gate_init", 0.25)))
+            self.hydra_out_id_map.copy_(torch.arange(int(self.c["vocab"]), dtype=torch.int32, device=dev))
         self.norm.fill_(1.0)
         self.final_input_query.zero_()
         self.head_bias.zero_()
@@ -1820,7 +1901,10 @@ class Inkling2Mini(nn.Module):
             hidden_states = new_h
 
         final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
-        return rms_norm_f32(final_h, self.norm, eps).to(dt)
+        h_out = rms_norm_f32(final_h, self.norm, eps)
+        if self.use_hydra_out:
+            h_out = h_out + self._compute_hydra_out(ids_flat, same1, same2, same3, eps, dt)
+        return h_out.to(dt)
 
     def forward(self, ids_2d: torch.Tensor, num_passes: int | None = None) -> torch.Tensor:
         B, T = ids_2d.shape
@@ -1841,6 +1925,10 @@ class Inkling2Mini(nn.Module):
         """Eval-only bit-exact CUDA BF16 precast for projection weights cast to bf16 on every forward pass (`0.0` logit diff)."""
         self.embed.weight.data = self.embed.weight.data.to(torch.bfloat16).contiguous()
         self.lm_head.weight.data = self.lm_head.weight.data.to(torch.bfloat16).contiguous()
+        if self.use_hydra_out and self.hydra_out_proj is not None:
+            self.hydra_out_proj.weight.data = self.hydra_out_proj.weight.data.to(torch.bfloat16).contiguous()
+            for e in self.hydra_out_embeds:
+                e.weight.data = e.weight.data.to(torch.bfloat16).contiguous()
         for blk in self.layers:
             for attr in (
                 "q_proj", "k_proj", "v_proj", "sink_proj", "rel_linear",
@@ -1955,13 +2043,14 @@ class _M:
 class _MEns:
     """Pure static K-member Inkling 2 Mini ensemble wrapper (strictly causal & stateless, zero TTA).
 
-    Performs exact FP32 probability-space log-mixture:
-        log P_ens(y | x) = log( sum_k w_k * softmax(logits_k(x) / tau_ens) )
-    computed chunk-by-chunk (4096 rows) via running `torch.logaddexp` so peak scratch VRAM
-    stays ~0.5 GiB regardless of K (zero extra multi-GB logit buffers).
+    Performs exact FP32 probability-space log-mixture (or CV-calibrated hybrid Linear/PoE):
+        log P_lin(y | x) = log( sum_k w_k * softmax(logits_k(x) / tau_ens) )
+        log P_poe(y | x) = sum_k w_k * log_softmax(logits_k(x) / tau_ens)
+        out = (1 - poe_alpha) * log P_lin + poe_alpha * log P_poe
+    computed chunk-by-chunk (4096 rows) so peak scratch VRAM stays ~0.5-1.0 GiB regardless of K.
     """
 
-    def __init__(self, models: list[Inkling2Mini], weights: list[float], tau_ens: float, tok, device, context: int, num_passes: int | None = None):
+    def __init__(self, models: list[Inkling2Mini], weights: list[float], tau_ens: float, tok, device, context: int, num_passes: int | None = None, poe_alpha: float = 0.0):
         assert len(models) >= 1 and len(models) == len(weights)
         self.models = models
         self.tok = tok
@@ -1971,6 +2060,7 @@ class _MEns:
         self.context = int(context)
         self.num_passes = num_passes
         self.tau_ens = float(tau_ens)
+        self.poe_alpha = max(0.0, min(1.0, float(poe_alpha)))
         w_sum = sum(max(1e-12, float(w)) for w in weights)
         self.weights = [max(1e-12, float(w)) / w_sum for w in weights]
         self._log_weights = [math.log(w) for w in self.weights]
@@ -2028,9 +2118,11 @@ class _MEns:
                 )
         V = int(self._W_cache[0].shape[0])
         inv_tau = 1.0 / self.tau_ens if (self.tau_ens != 1.0 and self.tau_ens > 0.0) else 1.0
+        use_poe = self.poe_alpha > 1e-6
         out = torch.empty(B * T, V, dtype=torch.float32, device=self.device)
         for i in range(0, B * T, 4096):
             acc = None
+            acc_poe = None
             ids_c = ids_flat[i : i + 4096]
             for k, h in enumerate(hs):
                 W = self._W_cache[k]
@@ -2043,10 +2135,18 @@ class _MEns:
                     lg.mul_(id_sc.index_select(0, ids_c).unsqueeze(-1))
                 if inv_tau != 1.0:
                     lg.mul_(inv_tau)
-                lp = F.log_softmax(lg, dim=-1)
-                lp.add_(self._log_weights[k])
+                lp_raw = F.log_softmax(lg, dim=-1)
+                if use_poe:
+                    acc_poe = (lp_raw * self.weights[k]) if acc_poe is None else acc_poe.add_(lp_raw, alpha=self.weights[k])
+                lp = lp_raw + self._log_weights[k]
                 acc = lp if acc is None else torch.logaddexp(acc, lp)
-            out[i : i + 4096] = acc
+            if use_poe:
+                if self.poe_alpha >= 1.0 - 1e-6:
+                    out[i : i + 4096] = acc_poe
+                else:
+                    out[i : i + 4096] = acc.mul_(1.0 - self.poe_alpha).add_(acc_poe, alpha=self.poe_alpha)
+            else:
+                out[i : i + 4096] = acc
         return out.view(B, T, V)
 
 
@@ -2085,10 +2185,11 @@ def load(out_dir: str, device, num_passes: int | None = None):
             models.append(_load_single_member_meta(entry["model"], pt_path, device))
             weights.append(float(entry.get("weight", 1.0)))
         tau_ens = float(cfg.get("ensemble_tau", 1.0))
+        poe_alpha = float(cfg.get("ensemble_poe_alpha", 0.0))
         ctx = int(cfg.get("seq_len", members_cfg[0]["model"]["seq_len"]))
         if len(models) == 1 and abs(tau_ens - 1.0) < 1e-6:
             return _M(models[0], tok, device, ctx, num_passes=num_passes)
-        return _MEns(models, weights, tau_ens, tok, device, ctx, num_passes=num_passes)
+        return _MEns(models, weights, tau_ens, tok, device, ctx, num_passes=num_passes, poe_alpha=poe_alpha)
 
     model = _load_single_member_meta(cfg["model"], os.path.join(out_dir, "model.pt"), device)
     return _M(model, tok, device, cfg["model"]["seq_len"], num_passes=num_passes)
