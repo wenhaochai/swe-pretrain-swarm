@@ -1,0 +1,38 @@
+
+
+
+{
+  "rows": [
+    {
+      "rank": 2,
+      "first": "stock",
+      "stock": 0.7700457369937794,
+      "gather": 0.9155303989973618
+    },
+    {
+      "rank": 3,
+      "first": "gather",
+      "gather": 0.6520447529983358,
+      "stock": 0.6608027539987233
+    },
+    {
+      "rank": 3,
+      "first": "stock",
+      "stock": 0.6998863529952359,
+      "gather": 0.6099725309977657
+    },
+    {
+      "rank": 2,
+      "first": "gather",
+      "gather": 0.7138603249986772,
+      "stock": 0.7733202380040893
+    }
+  ],
+  "sums": {
+    "stock": 2.904055081991828,
+    "gather": 2.8914080079921405
+  },
+  "wins": 3,
+  "gate": true,
+  "scope": "Two concurrent producer loops, shared tokenizer/tagger, independent sinks and stop events. Fixed per-worker quota, not a live queue, GPU step-time or Dev BPB."
+}
