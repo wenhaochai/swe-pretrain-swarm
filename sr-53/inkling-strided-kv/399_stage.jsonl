@@ -1,0 +1,4 @@
+{"N": 47, "view": false, "kv_row_stride": 512, "kv_backing": 48128, "saved_unique": 4364464, "saved_plus_outputs_unique": 4535920, "parity": "reference"}
+{"N": 47, "view": true, "kv_row_stride": 1808, "kv_backing": 169952, "saved_unique": 4486288, "saved_plus_outputs_unique": 4657744, "parity": "exact"}
+{"N": 129, "view": false, "kv_row_stride": 512, "kv_backing": 132096, "saved_unique": 5504592, "saved_plus_outputs_unique": 5975184, "parity": "reference"}
+{"N": 129, "view": true, "kv_row_stride": 1808, "kv_backing": 466464, "saved_unique": 5838960, "saved_plus_outputs_unique": 6309552, "parity": "exact"}
