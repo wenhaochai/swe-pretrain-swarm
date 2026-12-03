@@ -1,0 +1,5 @@
+- Role: `sr-41` (Group B: Data Efficiency) pivoted 100% onto frozen `/opt/start/data_ref/` **v2** (`12L x 1024D` single-pass Inkling 2 Mini, `0.14013@1h`); `11/13` trunk/kernel/optimizer `.py` files SHA-256 byte-identical to `/opt/start/data_ref/`.
+- Queued Job #7 (`sr-41/exp10c3@edcbc05c`, `sha256=66c8bad4e7e4...`, `#60c1606`) predates the Data Track pivot; queue cancel requested so we can run matched 15m `data_ref v2` control + Data-v3 challenger.
+- Control ready (`sr-41/dataref-v2-ctrl15`): `/workspace/dataref_sr41/sr41_dataref_v2_ctrl15.tar.gz` (`112.1 KiB`, `sha256=108391e31cb0...`, `900s`, `--target_train_wall 800.0`, N2/N4 fixes only; 6/6 preflight + `nanotb.score.worker` `roundtrip=True, offsets=True, causal=0.0` PASS).
+- Challenger ready (`sr-41/dataref-v2-datav3`): `/workspace/dataref_sr41/sr41_dataref_v2_datav3_15m.tar.gz` (`120.3 KiB`, `sha256=9664c800710a...`, `_pad_tail_2048` fix + GIL-free `subprocess.Popen` `extra_stream` + Stage-2 `32K` pre-warm + 3-seed CRN `-0.2840 BPB` `Data-v3`; 6/6 preflight PASS).
+- Archived pre-pivot arch handoff for Owner only (not submitted): `sr-41/exp10d-b2h20m-k2-inkling1p-holo-hydra-ar2-ramp@ab30ed38`.
