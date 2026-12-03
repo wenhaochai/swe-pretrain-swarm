@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "dbb26c99c0f1a4b9e3d12762c26b2e5eaff3c38b1d372732edeeafb6451a4e2e",
+  "status": "ready_to_submit ([C][2.4h] fast-lane <=9000s K=2 cross-family: m0 18Lx1024D 1p DCT-II FA3 Inkling 2 Mini 0.40 + m1 zero-pad [0,23] softcap Deep-24L MHGAU 0.60, budget.json={test_time_adaptation:false}, zero LONG_CAP slot)",
+  "group": "C",
+  "setup": "2.4h-fastlane",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-66/exp08-c6h-heterok3-softcap-pema-extra-bashnorm@dfc37d6d0",
+  "notes": "Builds-on: sr-66/exp08@dfc37d6d0 (nanotb/395, 0.10257 #1 overall), sr-03/exp08@c7bf47122 (nanotb/399, 0.14028 #1 Inkling), sr-71/d-inkling-attnres (nanotb/417, 1.200x fused BlockAttnRes + out.squeeze(0)), sr-06/exp04@8c395de17 (nanotb/435, 0.14347 ArgsOnly-LSE0 HeadMarginal + Post-Extra PEMA + SublayerScale), sr-53/exp (nanotb/428, stage3_b_mult=1 ckpt=0). Fast-lane <=9000s K=2 cross-family super-merge (target_train_wall=8640s, no /shared/long_run slot) while 5/2 6.5h jobs are over LONG_CAP=2: m0_ink2_unloop18_fourier (weight=0.40 ~3360s, 18Lx1024Dx3072M 1p DCT-II FA3 near=64 freqs=32, BoundFull[3,9,15], <eos>-Smear, Canon-D, Hydra(source=1), BoundaryLexMixV, SublayerScale(2.0,0.5), indep_head=1, ink_reset_boundary=1, ArgsOnly-LSE0 HeadMarginal, extra_mix=0.42, extra_min_prim_epochs=0.55, lr_mult=0.90) + m1_mhgau_deep24_d1024 (weight=0.60 ~5040s, zero-pad [0,23] softcap Deep-24L MHGAU, extra_mix=0.55, extra_min_prim_epochs=1.00, lr_mult=0.85), both with wsd_decay=0.78, DSIR-Extra + OpenHandsBashNorm + SystemBodyMacro, post-extra re-origined Power-EMA (>=0.77) + Sphere-SWA (>=0.84), Hybrid Linear/PoE ensemble. Verified via 2-rank Gloo DDP K=2 smoke + isolated importlib scorer check (causal_diff=0.0e+00, stateless_diff=0.0e+00, dev_access=0)."
+}
