@@ -44,6 +44,7 @@ _DCT_BASIS_CACHE = {}
 _DCT_CARRIER_CACHE = {}
 
 
+@torch.inference_mode(False)
 def _get_dct_basis(L_mid: int, nfreq: int, device: torch.device) -> torch.Tensor:
     key = (int(L_mid), int(nfreq), device)
     B = _DCT_BASIS_CACHE.get(key)
@@ -58,6 +59,7 @@ def _get_dct_basis(L_mid: int, nfreq: int, device: torch.device) -> torch.Tensor
     return B
 
 
+@torch.inference_mode(False)
 def _get_dct_carriers(max_pos: int, near_win: int, L_mid: int, nfreq: int, device: torch.device, k_dtype: torch.dtype):
     cap = max(4096, 1 << max(0, int(max_pos - 1)).bit_length())
     key = (cap, int(near_win), int(L_mid), int(nfreq), device, k_dtype)
@@ -345,6 +347,7 @@ def _run_band_flash_bwd(
     )
 
 
+@torch.inference_mode(False)
 def _get_band_flash_spec(device: torch.device, H: int, KV: int, hd_val: int, hd_qk: int, use_window: bool):
     """One-time cached numerical self-verification (`fwd` + merged-`LSE` `bwd`) of FA3 -> ATen Flash2 -> ref."""
     if device.type != "cuda" or os.environ.get("TRITON_INTERPRET") == "1":
@@ -444,6 +447,7 @@ class _FourierSplitBandAttn(torch.autograd.Function):
     _DLOG_BUF = {}
 
     @staticmethod
+    @torch.inference_mode(False)
     def _get_dlog_buf(N: int, H: int, near_win: int, device: torch.device) -> torch.Tensor:
         key = (device,)
         buf = _FourierSplitBandAttn._DLOG_BUF.get(key)

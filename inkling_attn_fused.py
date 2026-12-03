@@ -376,13 +376,15 @@ _BOUNDS_OWNER = (None, None, -1, -1)
 
 def _ensure_bounds_owner(doc_start, doc_end):
     global _BOUNDS_OWNER
-    ver_s, ver_e = doc_start._version, doc_end._version
+    ver_s = -2 if doc_start.is_inference() else int(doc_start._version)
+    ver_e = -2 if doc_end.is_inference() else int(doc_end._version)
     if not (_BOUNDS_OWNER[0] is doc_start and _BOUNDS_OWNER[1] is doc_end
             and _BOUNDS_OWNER[2] == ver_s and _BOUNDS_OWNER[3] == ver_e):
         _BOUNDS_CACHE.clear()
         _BOUNDS_OWNER = (doc_start, doc_end, ver_s, ver_e)
 
 
+@torch.inference_mode(False)
 def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
     """kv_lo[q block] (first kv token, floored to BN) and q_hi[kv block] (one past the last query token)."""
     _ensure_bounds_owner(doc_start, doc_end)
