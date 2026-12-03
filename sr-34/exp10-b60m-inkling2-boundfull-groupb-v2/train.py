@@ -198,7 +198,11 @@ def parse():
     ap.add_argument("--prop_arg_windows", type=int, default=1,
                     help="1=exact proportional arg-dense window sampling p(w) ~ n_args(w) + alpha*mean on >T sessions")
     ap.add_argument("--prop_arg_alpha", type=float, default=0.15)
-    ap.add_argument("--ctx_warmup", type=int, default=8192)
+    ap.add_argument("--ctx_warmup", type=int, default=128)
+    ap.add_argument("--orphan_damp", type=int, default=1,
+                    help="1=damp cat=7 args_copy in rotated window prefix [sf, orphan_prefix) to cat=9 (orphan_scale)")
+    ap.add_argument("--orphan_prefix", type=int, default=4096)
+    ap.add_argument("--orphan_scale", type=float, default=0.42)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -213,9 +217,9 @@ def parse():
     ap.add_argument("--extra_enable", type=int, default=1,
                     help="1=enable zero-stall async /data/train/extra/ streaming with WSD anneal to 0.0 before cooldown/SWA")
     ap.add_argument("--extra_subsets", type=str, default="auto")
-    ap.add_argument("--extra_start_frac", type=float, default=0.25)
+    ap.add_argument("--extra_start_frac", type=float, default=0.20)
     ap.add_argument("--extra_ramp_frac", type=float, default=0.05)
-    ap.add_argument("--extra_p_max", type=float, default=0.35)
+    ap.add_argument("--extra_p_max", type=float, default=0.45)
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
     ap.add_argument("--extra_anneal_end", type=float, default=0.76)
     ap.add_argument("--extra_workers", type=int, default=2)
@@ -2192,9 +2196,10 @@ def assemble_and_tag_bin_fast(
     bos_id: int,
     eos_id: int,
     canon_lut: np.ndarray = None,
+    orphan_damp: bool = True,
+    orphan_prefix: int = 4096,
 ):
-    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap`, with window-local antecedent-consistent
-    `cat=7 -> cat=6` re-tagging on `sf > 0` (`pos > 0`) slices of `>32K` sessions."""
+    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap`, with rotated-prefix orphan-copy damping (`cat=9`)."""
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
@@ -2204,30 +2209,34 @@ def assemble_and_tag_bin_fast(
         ids[pos:pos + L] = toks[a_lo:a_hi]
         if sf < L and s_idx >= 0:
             elig_tgt[pos + sf:pos + L] = True
-            seg_c = cats_mmap[a_lo + sf:a_hi]
-            cats[pos + sf:pos + L] = seg_c
-            # On pos > 0 slices (`sf > 0`), re-verify `cat=7` (`args_copy`) strictly within this window `[pos, pos+L)`
-            # so tokens whose only bigram antecedent preceded `a_lo` are properly promoted back to `cat=6` (`args_synth`).
-            if sf > 0 and canon_lut is not None and L >= 2:
-                c7_rel = np.flatnonzero(cats[pos + sf:pos + L] == 7)
-                if len(c7_rel) > 0:
-                    c7_pos = c7_rel + sf
-                    seg_ids = ids[pos:pos + L]
-                    c_ids = canon_lut[seg_ids]
-                    bg = (c_ids[:-1] << 24) | c_ids[1:]
-                    i_arg = c7_pos - 1
-                    arg_keys = bg[i_arg]
-                    uniq_k, inv_k = np.unique(arg_keys, return_inverse=True)
-                    U = len(uniq_k)
-                    idx_c = np.searchsorted(uniq_k, bg)
-                    hit_c = (idx_c < U) & (uniq_k[np.minimum(idx_c, U - 1)] == bg)
-                    q_c = np.flatnonzero(hit_c)
-                    first_q = np.full(U, L + 1, dtype=np.int64)
-                    if len(q_c) > 0:
-                        np.minimum.at(first_q, idx_c[q_c], q_c)
-                    no_ant = first_q[inv_k] >= i_arg
-                    if no_ant.any():
-                        cats[pos + c7_pos[no_ant]] = 6
+            if orphan_damp and sf > 0 and orphan_prefix > sf:
+                c_seg = cats_mmap[a_lo + sf:a_hi].copy()
+                damp_end = min(len(c_seg), orphan_prefix - sf)
+                pref = c_seg[:damp_end]
+                pref[pref == 7] = 9
+                cats[pos + sf:pos + L] = c_seg
+            else:
+                cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
+                if (not orphan_damp) and sf > 0 and canon_lut is not None and L >= 2:
+                    c7_rel = np.flatnonzero(cats[pos + sf:pos + L] == 7)
+                    if len(c7_rel) > 0:
+                        c7_pos = c7_rel + sf
+                        seg_ids = ids[pos:pos + L]
+                        c_ids = canon_lut[seg_ids]
+                        bg = (c_ids[:-1] << 24) | c_ids[1:]
+                        i_arg = c7_pos - 1
+                        arg_keys = bg[i_arg]
+                        uniq_k, inv_k = np.unique(arg_keys, return_inverse=True)
+                        U = len(uniq_k)
+                        idx_c = np.searchsorted(uniq_k, bg)
+                        hit_c = (idx_c < U) & (uniq_k[np.minimum(idx_c, U - 1)] == bg)
+                        q_c = np.flatnonzero(hit_c)
+                        first_q = np.full(U, L + 1, dtype=np.int64)
+                        if len(q_c) > 0:
+                            np.minimum.at(first_q, idx_c[q_c], q_c)
+                        no_ant = first_q[inv_k] >= i_arg
+                        if no_ant.any():
+                            cats[pos + c7_pos[no_ant]] = 6
         elif sf < L:
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = 6
@@ -2270,9 +2279,13 @@ class StageLoader:
         autostart: bool = True,
         extra_stream=None,
         canon_lut=None,
+        orphan_damp: bool = True,
+        orphan_prefix: int = 4096,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.canon_lut = canon_lut
+        self.orphan_damp = bool(orphan_damp)
+        self.orphan_prefix = int(orphan_prefix)
         self.T, self.B = int(T), int(B)
         self.world = int(world)
         self.bl = max(1, self.B // self.world)
@@ -2418,6 +2431,8 @@ class StageLoader:
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
                             canon_lut=self.canon_lut,
+                            orphan_damp=self.orphan_damp,
+                            orphan_prefix=self.orphan_prefix,
                         )
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
@@ -3344,34 +3359,35 @@ def _run_main():
         if not args.smem_ce and device.type == "cuda":
             CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), ctok.vocab_size)] = None
 
-        # Shared 9-Category LUTs (`0:tool_dead, 1:sys, 2:user, 3:think_dead, 4:reply, 5:tc_shell, 6:args_synth, 7:args_copy, 8:copy_src`)
+        # Shared 10-Category LUTs (`0:tool_dead, 1:sys, 2:user, 3:think_dead, 4:reply, 5:tc_shell, 6:args_synth, 7:args_copy, 8:copy_src, 9:args_copy_orphan`)
+        orphan_w = float(args.orphan_scale) if int(args.orphan_damp) else 1.0
         w_dead_lut = torch.tensor(
-            [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [args.w_tool, 0.0, 0.0, args.w_think, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_ctx_lut = torch.tensor(
-            [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0],
+            [0.0, args.w_sys, args.w_user, 0.0, w_reply, w_tc_shell, 0.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_src_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, args.w_copy_src, 0.0],
             dtype=torch.float32, device=device,
         )
         w_synth_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
             dtype=torch.float32, device=device,
         )
         w_copy_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, orphan_w],
             dtype=torch.float32, device=device,
         )
         mtp_cat_lut = torch.tensor(
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0, orphan_w],
             dtype=torch.float32, device=device,
         )
-        # Context-only HomoConj (cat 6/7 <tool_args> stay 100% Bayes-calibrated; credits sr-26 #ec98d22)
+        # Context-only HomoConj (cat 6/7/9 <tool_args> stay 100% Bayes-calibrated; credits sr-26 #ec98d22)
         conj_cat_lut = torch.tensor(
-            [True, False, True, True, False, False, False, False, True],
+            [True, False, True, True, False, False, False, False, True, False],
             dtype=torch.bool, device=device,
         )
         phi_lut_gpu = torch.from_numpy(tagger.phi_arr).to(device=device, dtype=torch.long)
@@ -4028,7 +4044,7 @@ def _run_main():
                     + w7_cur * w_copy_lut
                 )
                 w_tot = w_lut_cur.index_select(0, cat_idx) * vf
-                a_mask = ((cat_tgt == 6) | (cat_tgt == 7)).to(torch.float32) * vf
+                a_mask = ((cat_tgt == 6) | (cat_tgt == 7) | (cat_tgt == 9)).to(torch.float32) * vf
 
                 if beta_conj_cur > 0.0:
                     raw_phi = phi_lut_gpu.index_select(0, tgt)
@@ -4186,6 +4202,7 @@ def _run_main():
                 warm_loader = StageLoader(
                     toks, cats_mmap, T_s, B_s, rank, world, m_seed + 1000,
                     ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                    orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
                 )
                 for _ in range(n_warm):
                     b_warm = warm_loader.next(device)
@@ -4257,6 +4274,7 @@ def _run_main():
                 start_ep=0, start_frac=0.0,
                 extra_stream=extra_stream,
                 canon_lut=tagger.canon_lut,
+                orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
             )
             first_batch = loader.next(device)
 
@@ -4540,7 +4558,8 @@ def _run_main():
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                             start_ep=0, start_frac=0.0,
                             extra_stream=extra_stream,
-                canon_lut=tagger.canon_lut,
+                            canon_lut=tagger.canon_lut,
+                            orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
                         )
                         if rank == 0:
                             print(
@@ -4584,7 +4603,8 @@ def _run_main():
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                             start_ep=ep_next, start_frac=frac_next,
                             extra_stream=extra_stream,
-                canon_lut=tagger.canon_lut,
+                            canon_lut=tagger.canon_lut,
+                            orphan_damp=bool(args.orphan_damp), orphan_prefix=int(args.orphan_prefix),
                         )
                         if rank == 0:
                             print(
