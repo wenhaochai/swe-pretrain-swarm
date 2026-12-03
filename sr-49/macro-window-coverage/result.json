@@ -1,0 +1,28 @@
+{
+  "sessions": 128,
+  "argument_starts": 5735,
+  "totals": {
+    "macro": {
+      "tokens": 5655156,
+      "windows": 303,
+      "input_positions": 8522531,
+      "history_bytes_sum": 454380167,
+      "starts_with_session_prefix": 3536
+    },
+    "bypass": {
+      "tokens": 5857140,
+      "windows": 311,
+      "input_positions": 8855595,
+      "history_bytes_sum": 450938172,
+      "starts_with_session_prefix": 3443
+    }
+  },
+  "macro_more_equal_less": [
+    259,
+    3443,
+    2033
+  ],
+  "median_history_delta_bytes": 0.0,
+  "mean_history_delta_bytes": 600.1734960767219,
+  "scope": "same-rank substitution on training text; geometric context only; neither latency nor BPB"
+}
