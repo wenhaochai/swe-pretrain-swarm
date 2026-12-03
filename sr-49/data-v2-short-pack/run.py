@@ -10,7 +10,7 @@ import numpy as np
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent/'data-ref-v2-15m/recipe'));import train as t
 
-def layouts(docs,T,cap):
+def groups(docs,T,cap):
     bins=[];windows=[]
     for i,(length,_,long) in enumerate(docs):
         if long:
@@ -26,16 +26,20 @@ def layouts(docs,T,cap):
     emitted=len(windows);windows.extend(b for _,b in bins)
     assert sorted(i for g in windows for i in g)==list(range(len(docs)))
     assert all(sum(docs[i][0] for i in g)<=T for g in windows)
-    args=sum(docs[i][1] for g in windows[:emitted] for i in g)
-    return dict(flushed_windows=len(windows),emitted=emitted,pending=len(bins),emitted_args=args,emitted_density=args/(T*emitted),first16_args=sum(docs[i][1] for g in windows[:16] for i in g))
+    return windows,emitted
 
-def trace(info,tok,tag,r,w):
+def layouts(docs,T,cap):
+    windows,emitted=groups(docs,T,cap)
+    args=sum(docs[i][1] for g in windows[:emitted] for i in g)
+    return dict(flushed_windows=len(windows),emitted=emitted,pending=len(windows)-emitted,emitted_args=args,emitted_density=args/(T*emitted),first16_args=sum(docs[i][1] for g in windows[:16] for i in g))
+
+def documents(info,tok,tag,r,w,horizon,lengths):
     s=t.ES.ExtraWindowStream('/data/train',tok,tag,rank=r,world=8,discovered_info=info,target_T=32768,n_workers=2);sched={}
     def capture(*,args,**kwargs):
         i,subs=args;sched[i]=subs;return SimpleNamespace(start=lambda:None)
     with patch.object(t.ES.threading,'Thread',capture):assert s.start()
-    subs=sched[w];its={k:s._iter_subset_docs(k) for k in set(subs)};seq=w*1000003;tr={T:[] for T in (16384,32768)}
-    for i in range(64):
+    subs=sched[w];its={k:s._iter_subset_docs(k) for k in set(subs)};seq=w*1000003;tr={T:[] for T in lengths}
+    for i in range(horizon):
         k=subs[(r+w+i)%len(subs)];ids=s._encode_one(next(its[k]));L=len(ids)
         if L<64:continue
         seq+=1
@@ -44,6 +48,10 @@ def trace(info,tok,tag,r,w):
             if off:elig[:min(2048,T//4)]=False
             if L<T:assert ids[0]==tok.bos_id and ids[-1]==tok.eos_id
             _,cat,ok=t.build_dense_targets(v[None,:],c[None,:],elig[None,:],tok.eos_id);docs.append((n,int((ok&np.isin(cat,[6,7])).sum()),L>=T))
+    return tr
+
+def trace(info,tok,tag,r,w):
+    tr=documents(info,tok,tag,r,w,64,(16384,32768))
     return [dict(rank=r,worker=w,T=T,docs=len(d),short=sum(not x[2] for x in d),args=sum(x[1] for x in d),stock=layouts(d,T,1),two=layouts(d,T,2)) for T,d in tr.items()]
 
 def main():

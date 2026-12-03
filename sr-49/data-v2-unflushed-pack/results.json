@@ -1,0 +1,110 @@
+
+
+
+{
+  "rows": [
+    {
+      "rank": 0,
+      "worker": 0,
+      "stock": {
+        "args": 363880,
+        "last48_args": 177680,
+        "input_docs": 100,
+        "emitted_docs": 99,
+        "all_emitted": 153,
+        "all_emitted_args": 592107
+      },
+      "two": {
+        "args": 368346,
+        "last48_args": 179059,
+        "input_docs": 102,
+        "emitted_docs": 100,
+        "all_emitted": 151,
+        "all_emitted_args": 590156
+      }
+    },
+    {
+      "rank": 0,
+      "worker": 1,
+      "stock": {
+        "args": 417845,
+        "last48_args": 217611,
+        "input_docs": 111,
+        "emitted_docs": 110,
+        "all_emitted": 140,
+        "all_emitted_args": 594552
+      },
+      "two": {
+        "args": 429061,
+        "last48_args": 222824,
+        "input_docs": 116,
+        "emitted_docs": 114,
+        "all_emitted": 134,
+        "all_emitted_args": 592919
+      }
+    },
+    {
+      "rank": 1,
+      "worker": 0,
+      "stock": {
+        "args": 382356,
+        "last48_args": 175412,
+        "input_docs": 100,
+        "emitted_docs": 99,
+        "all_emitted": 156,
+        "all_emitted_args": 599172
+      },
+      "two": {
+        "args": 412593,
+        "last48_args": 198258,
+        "input_docs": 107,
+        "emitted_docs": 104,
+        "all_emitted": 147,
+        "all_emitted_args": 596574
+      }
+    },
+    {
+      "rank": 1,
+      "worker": 1,
+      "stock": {
+        "args": 402209,
+        "last48_args": 195727,
+        "input_docs": 108,
+        "emitted_docs": 107,
+        "all_emitted": 138,
+        "all_emitted_args": 570722
+      },
+      "two": {
+        "args": 427234,
+        "last48_args": 205141,
+        "input_docs": 116,
+        "emitted_docs": 114,
+        "all_emitted": 128,
+        "all_emitted_args": 566599
+      }
+    }
+  ],
+  "quota": 96,
+  "sums": {
+    "stock": {
+      "args": 1566290,
+      "last48_args": 766430,
+      "input_docs": 419,
+      "emitted_docs": 415,
+      "all_emitted": 587,
+      "all_emitted_args": 2356553
+    },
+    "two": {
+      "args": 1637234,
+      "last48_args": 805282,
+      "input_docs": 441,
+      "emitted_docs": 432,
+      "all_emitted": 560,
+      "all_emitted_args": 2346248
+    }
+  },
+  "relative_gain": 0.04529429416008535,
+  "wins": 4,
+  "gate": false,
+  "scope": "Fixed emitted window quotas per worker, no final flush. TRAIN-only simulated layouts; not identical input at cutoff, live queue, GPU speed or BPB. Last 48 are a suffix of the 96, not independent."
+}
