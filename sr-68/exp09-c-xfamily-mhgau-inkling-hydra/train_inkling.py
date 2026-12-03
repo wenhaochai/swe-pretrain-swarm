@@ -121,6 +121,7 @@ def parse(argv=None):
     ap.add_argument("--loop_start", type=int, default=3)
     ap.add_argument("--loop_end", type=int, default=9)
     ap.add_argument("--attn_res_block", type=int, default=3)
+    ap.add_argument("--ar_reset_boundary", type=int, default=1)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
     ap.add_argument("--split_checkpoint_loop", type=int, default=0)
@@ -153,7 +154,7 @@ def parse(argv=None):
     ap.add_argument("--stage1_end", type=float, default=0.16)
     ap.add_argument("--stage2_end", type=float, default=0.72)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.78)
+    ap.add_argument("--wsd_decay", type=float, default=0.22)  # decay FRACTION (0.22 -> 78% peak LR plateau, 22% linear cooldown)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
@@ -253,6 +254,8 @@ def parse(argv=None):
     ap.add_argument("--weights_file", type=str, default="model.pt")
     ap.add_argument("--cfg_file", type=str, default="config.json")
     ap.add_argument("--save_cal_dir", type=str, default="")
+    ap.add_argument("--save_holdout_path", type=str, default="")
+    ap.add_argument("--save_retok_manifest", type=str, default="")
     ap.add_argument("--load_holdout_path", type=str, default="")
     ap.add_argument("--load_retok_manifest", type=str, default="")
     args = ap.parse_args(argv)
@@ -2135,7 +2138,7 @@ def clock_wsd_schedule(
     t_frac: float,
     peak_lr: float,
     warmup_steps: int = 30,
-    wsd_decay: float = 0.78,
+    wsd_decay: float = 0.22,
     min_lr_frac: float = 0.015,
     anneal_start: float = 0.68,
     anneal_min: float = 0.15,
@@ -2479,6 +2482,7 @@ def _build_inkling_cfg(args, vocab_size: int, bos_id: int, eos_id: int, seq_len:
         loop_start=int(args.loop_start),
         loop_end=int(args.loop_end),
         n_layers_per_attn_res_block=int(args.attn_res_block),
+        ar_reset_boundary=bool(int(args.ar_reset_boundary)),
         loop_gate_rank=int(args.loop_gate_rank),
         checkpoint_loop=bool(args.checkpoint_loop),
         split_checkpoint_loop=bool(args.split_checkpoint_loop),
@@ -2708,6 +2712,7 @@ def _run_main(argv=None):
 
     retok_tmp_dir = None
     reused_retok_dir = False
+    retok_manifest_saved = False
     loader = None
     extra_builder = None
     meta_scanner = None
@@ -3016,9 +3021,35 @@ def _run_main(argv=None):
             toks, offs, doc_indices, retok_tmp_dir, retok_stats = retokenize_corpus_parallel(
                 src_toks, src_offs, src_dec, ctok, args, rank, world, use_ddp
             )
+            _cats_fname = "ink_cats.u8" if args.save_retok_manifest else "merged_cats.u8"
             cats_mmap, pretag_s = pretag_corpus_parallel(
-                toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp
+                toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp, cats_name=_cats_fname
             )
+            if args.save_retok_manifest and retok_tmp_dir:
+                if rank == 0:
+                    try:
+                        np.save(os.path.join(retok_tmp_dir, "offs.npy"), offs)
+                        np.save(os.path.join(retok_tmp_dir, "doc_indices.npy"), np.asarray(doc_indices, dtype=np.int64))
+                        with open(os.path.join(retok_tmp_dir, "ink_cats.ready"), "w", encoding="utf-8") as _rf:
+                            _rf.write(str(int(len(toks))))
+                        os.makedirs(os.path.dirname(os.path.abspath(args.save_retok_manifest)), exist_ok=True)
+                        _rm_tmp = args.save_retok_manifest + f".tmp.{os.getpid()}"
+                        with open(_rm_tmp, "w", encoding="utf-8") as _rmf:
+                            json.dump({
+                                "retok_tmp_dir": retok_tmp_dir,
+                                "total_toks": int(len(toks)),
+                                "n_docs": int(len(offs)),
+                                "retok_stats": retok_stats,
+                            }, _rmf)
+                        os.replace(_rm_tmp, args.save_retok_manifest)
+                        retok_manifest_saved = True
+                    except Exception:
+                        import traceback
+                        traceback.print_exc()
+                else:
+                    retok_manifest_saved = True
+                if use_ddp:
+                    dist.barrier()
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
         # 4. Join overlapped metadata scan + Within-Repo PPS + Unseen-Repo Holdout Split + Launch AsyncExtraCuratedBuilder
@@ -3028,7 +3059,7 @@ def _run_main(argv=None):
                     raw_meta, meta_s, meta_err = cached_raw_meta, t_meta_cache_s, None
                 else:
                     raw_meta, meta_s, meta_err = meta_scanner.join()
-                    if raw_meta is not None and reused_retok_dir and retok_tmp_dir:
+                    if raw_meta is not None and (reused_retok_dir or retok_manifest_saved) and retok_tmp_dir:
                         try:
                             _mc_w = os.path.join(retok_tmp_dir, "meta_cache.json")
                             if not os.path.isfile(_mc_w):
@@ -3104,6 +3135,26 @@ def _run_main(argv=None):
                     holdout_docs = pick_unseen_holdout_docs(offs, meta, prompt_hashes, k_hold, h_seed, args.seq_len)
                     holdout_set = set(holdout_docs)
                     val_doc_ids = list(holdout_docs)
+                    if args.save_holdout_path and val_doc_ids:
+                        try:
+                            os.makedirs(os.path.dirname(os.path.abspath(args.save_holdout_path)), exist_ok=True)
+                            _hc_repos = set()
+                            for _di in holdout_set:
+                                if meta is not None and 0 <= int(_di) < len(meta[1]) and meta[1][int(_di)]:
+                                    _ck = EC.canon_repo_key(meta[1][int(_di)])
+                                    if _ck:
+                                        _hc_repos.add(_ck)
+                            _sh_tmp = args.save_holdout_path + f".tmp.{os.getpid()}"
+                            with open(_sh_tmp, "w", encoding="utf-8") as _shf:
+                                json.dump({
+                                    "val_src_docs": [int(doc_indices[int(d)]) for d in val_doc_ids if 0 <= int(d) < len(doc_indices)],
+                                    "excl_src_docs": [int(doc_indices[int(d)]) for d in sorted(holdout_set) if 0 <= int(d) < len(doc_indices)],
+                                    "holdout_canon_repos": sorted(_hc_repos),
+                                }, _shf)
+                            os.replace(_sh_tmp, args.save_holdout_path)
+                        except Exception:
+                            import traceback
+                            traceback.print_exc()
                 p_inc, repo_ids, sel_stats = compute_selection_plan(
                     offs, meta, prompt_hashes, holdout_set,
                     T=args.seq_len,
@@ -4276,7 +4327,7 @@ def _run_main(argv=None):
                 meta_scanner.close()
             except Exception:
                 pass
-        if not reused_retok_dir:
+        if (not reused_retok_dir) and (not retok_manifest_saved):
             _cleanup_retok_dir(retok_tmp_dir, rank)
         if (not args.keep_ddp_alive) and use_ddp and dist.is_initialized():
             try:

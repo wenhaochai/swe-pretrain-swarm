@@ -1,17 +1,20 @@
 {
   "agent": "sr-68",
   "group": "C",
-  "setup": "long_6h_k3_xfamily",
+  "setup": "fast_2p5h_k2_inkling_v23",
   "name": "exp09-c-xfamily-mhgau-inkling-hydra",
   "job": null,
-  "status": "staged_v2.2_preflight_passed",
-  "submission_sha256": "4a7316b5ae0433736a986eabd03f768ddad26bf34fa2bc6fc230fc4cdf4654ba",
-  "budget_seconds": 21600,
+  "status": "pre_submit_v2.3_fast_k2_ink",
+  "submission_sha256": "e1cdd3745d4c30abfa52fd6e0ebd230916fc199ca256aab0e56d1fe1db25d6fd",
+  "staged_6h_sha256": "e1f189ee34f6065d816dfb657aa526cce4ff663f969ec27c943baab421d00d5d",
+  "budget_seconds": 9000,
   "test_time_adaptation": false,
   "builds_on": [
     "sr-68/exp07-k3-mhgau-extra-6h@69ac8875",
-    "sr-68/exp08-c60m-inkling2-hydra-subscale@dce10453",
+    "sr-68/exp08-c60m-inkling2-hydra-subscale@nanotb/413",
     "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@nanotb/399",
+    "sr-03/exp09@a0a28e7c",
+    "sr-02/exp09-a-inkling2-fourier-lse0-60m@bed55d34",
     "sr-16/exp08@nanotb/381",
     "sr-22/exp13@nanotb/386",
     "sr-46/inkling2-blexmixv-eq3349@83ffa107",
@@ -19,5 +22,5 @@
     "sr-53/static-dualsurf-head-marginal@7fc43c33",
     "sr-54/static-meta-load@3670bc09"
   ],
-  "notes": "[C][6h-k3 / 2.4h-fast] Cross-Family Pure-Static Speedrun Ensemble v2.2 (67% 1-pass Inkling2-Hydra + 33% MHGAU-exp10, ALL 3 members ckpt=0 on 8xH100, Cause N2 JIT/TMPDIR hardened): M0 (33% wall) = MHGAU-24L x 1024D x 2560M (GoldenPartTile + tau_ctx=0.35 + z_loss=2e-4 + ArgsOnly-LSE0(8.0) + k_ro_bias + mlp_x0_mode=1 + ExtraDSIR + PEMA/Sphere-SWA); M1 (34% wall) = 1-pass Inkling2-Hydra(2,3) 18L x 1024D x 3072I (H=16, KV=4, blk=3, full_attn_offset=3 [L3,L9,L15], ngram_prime_offset=0, All-Layer Orthonormal DCT-II Split-Band FA3 [fourier_rel_near=64, fourier_rel_freqs=32; +36% steps/hr on 8xH100 from nanotb/399], Best-of-3 <tool_args>-Dense Window Selection [argdense_k=3; -0.12425 OOS BPB on 2/2 seeds, 3.01x <tool_args> density, O(1) 256-tok block prefix sum, deterministic with replacement], ckpt=0 [PF_SAFE_GB=66.0], stage3_double_batch=0, stage_steps==1 timing sync, BoundaryLexMixV, <eos>-Smear, SublayerScale(2.0,0.5), DualSurface, Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0), asym23, z_loss=2e-4, ExtraCurated, PEMA/SWA); M2 (33% wall) = 1-pass Wide Inkling2-Hydra(2,3,4) 12L x 1280D x 3584I (H=20, KV=4, blk=3, full_attn_offset=3 [L3,L9], disjoint Hydra primes ngram_prime_offset=8, All-Layer DCT-II Split-Band FA3 [64,32], argdense_k=3, ckpt=0, stage3_double_batch=0, same full training stack). Unseen-repo 2-seed ablation (260 real /data/train docs, 24 unseen repos, 0 /data/dev reads): A0_v21_ctrl=2.20946 vs A1_argdense3=2.08522 (-0.12425, 2/2 KEEP), A2_tight85=2.18808 (-0.02139, 2/2; kept tier_a_frac=0.75/res0_rel=0.16 at 6h scale to preserve 0.986B primary pool), A3_hb_mass4=2.21428 (+0.00482, 0/2 REJECT), A4_zloss0=2.20962 (+0.00016, 1/2 REJECT), A5_k3_tight85 seed42=2.07899 (-0.14392). Verified: py_compile (27/27), 0 banned substrings/dev reads/sys.modules, Fourier-FA3 fwd/bwd parity <=5.25e-6/1.0e-4 on H=16 & H=20, 8-rank Gloo DDP K=3 smoke PASS (clean destroy_process_group, M1+M2 retok/meta_cache reuse, K=3 cal), and K=3 isolated spec_from_file_location('x','model.py') scorer PASS (roundtrip=OK, offsets=OK, causal_diff=0.00e+00, stateless_diff=0.00e+00)."
+  "notes": "[C][fast-9000s K=2 Pure-Inkling / staged 6h K=3] v2.3 Upgrade (while /shared/long_run/ is 4/4 full, submitting pure 1-pass Inkling 2 Mini K=2 fast-lane preset `k2_ink_fast` [target_train_wall=8500s, budget=9000s, NO /shared/long_run/sr-68]): M0 (50% wall, ~70m) = 1-pass Inkling2-Hydra(2,3) 18L x 1024D x 3072I (H=16, KV=4, blk=3, full_attn_offset=3 [L3,L9,L15], ngram_prime_offset=0, All-Layer DCT-II Split-Band FA3 [64,32], argdense_k=3, ckpt=0, stage3_double_batch=0, BoundaryLexMixV, <eos>-Smear, SublayerScale(2.0,0.5), DualSurface, Sqrt-Repo-Balanced ArgsOnly-LSE0(8.0), ExtraCurated, re-origined PEMA/Sphere-SWA); M1 (50% wall, ~70m) = 1-pass Wide Inkling2-Hydra(2,3,4) 12L x 1280D x 3584I (H=20, KV=4, blk=3, full_attn_offset=3 [L3,L9], disjoint primes ngram_prime_offset=8, 0.0s retok/ink_cats/meta_cache reuse). v2.3 Ablation Wins strictly on unseen-repo /data/train <tool_args> BPB (0 /data/dev reads) on our exact Inkling2-Hydra trunk: (1) wsd_decay 0.78->0.22 (fix inverted decay fraction bug confirmed in nanotb/413 log): -0.04028 OOS BPB (2.09553->2.05525); (2) logit_softcap asym23->none: -0.08174 OOS BPB (2.09553->2.01379, raw -0.13246); (3) BoundaryLexMixV boundary8 vs none: -0.01159 OOS BPB (KEEP boundary8 on no-Canon Hydra trunk); (4) ar_reset_boundary True->False (unbroken residual highway across BlockAttnRes boundaries, 0 extra params/FLOPs): -0.07676 mean OOS BPB across 2/2 seeds (seed42: 3.37335->3.27927 [-0.09408]; seed107: 3.45308->3.39364 [-0.05944]). Verified: py_compile (27/27), 0 banned substrings/dev reads/sys.modules, 8-rank Gloo DDP k2_ink_fast smoke PASS (M1 retok_reuse ink_cats_reused=True pretag=0.00s, meta_cache reused 0.10s, holdout_sync, K=2 cal gain -0.12259, clean destroy_process_group), and isolated spec_from_file_location('x','model.py') scorer PASS (roundtrip=OK, offsets=OK, causal=0.00e+00, stateless=0.00e+00)."
 }

@@ -74,19 +74,21 @@ def parse_args():
     ap.add_argument("--data", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--preset", type=str, default="k3_6h", choices=("k2_fast", "k3_6h"))
-    ap.add_argument("--target_train_wall", type=float, default=20850.0)
+    ap.add_argument("--preset", type=str, default="k2_ink_fast", choices=("k2_ink_fast", "k2_fast", "k3_6h"))
+    ap.add_argument("--target_train_wall", type=float, default=8500.0)
     ap.add_argument("--m0_frac", type=float, default=0.33)
     ap.add_argument("--holdout_docs", type=int, default=64)
-    # Inkling2-Hydra locked toggles (`nanotb/381` + `nanotb/386` + `SplitBand-FA3` + `ckpt=0`)
+    # Inkling2-Hydra v2.3 locked toggles (`nanotb/381` + `nanotb/386` + `SplitBand-FA3` + `ckpt=0` + WSD-0.22 + no-softcap)
     ap.add_argument("--ink_layers", type=int, default=18)
     ap.add_argument("--ink_hidden", type=int, default=1024)
     ap.add_argument("--ink_mlp_dim", type=int, default=3072)
     ap.add_argument("--ink_attn_res_block", type=int, default=3)
+    ap.add_argument("--ink_ar_reset_boundary", type=int, default=0)
     ap.add_argument("--ink_full_attn_offset", type=int, default=3)
     ap.add_argument("--ink_fourier_rel_near", type=int, default=64)
     ap.add_argument("--ink_fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--ink_argdense_k", type=int, default=3)
+    ap.add_argument("--ink_wsd_decay", type=float, default=0.22)
     ap.add_argument("--ink_ngram_mem", type=int, default=1)
     ap.add_argument("--ink_ngram_init_std", type=float, default=0.01)
     ap.add_argument("--ink_use_smear", type=int, default=1)
@@ -100,7 +102,7 @@ def parse_args():
     ap.add_argument("--ink_use_head_bias", type=int, default=1)
     ap.add_argument("--ink_head_bias_mass", type=float, default=8.0)
     ap.add_argument("--ink_args_bias_repo_balance", type=int, default=1)
-    ap.add_argument("--ink_logit_softcap", type=str, default="asym23", choices=("none", "tanh30", "asym23"))
+    ap.add_argument("--ink_logit_softcap", type=str, default="none", choices=("none", "tanh30", "asym23"))
     ap.add_argument("--ink_z_loss", type=float, default=2e-4)
     ap.add_argument("--ink_stage3_double_batch", type=int, default=0)
     ap.add_argument("--ink_stage3_grad_accum", type=int, default=1)
@@ -329,112 +331,64 @@ def main():
         b0 = total_budget * 0.33
         b1 = total_budget * 0.34
         b2 = total_budget * 0.33
+    elif args.preset == "k2_ink_fast":
+        b0 = total_budget * 0.50
+        b1 = total_budget * 0.50
+        b2 = 0.0
     else:
         b0 = total_budget * float(args.m0_frac)
         b1 = total_budget * (1.0 - float(args.m0_frac))
         b2 = 0.0
 
-    # ------------------------------------------------------------------
-    # Member 0: MHGAU-24L (runs pre-CUDA 64-worker fork FIRST -> initializes NCCL -> keeps DDP alive)
-    # ------------------------------------------------------------------
-    if smoke:
-        m0_spec = [{
-            "name": "m0_mhgau_smoke",
-            "layers": 4, "hidden": 128, "mlp_dim": 256, "heads": 4, "kv_heads": 4,
-            "head_dim": 32, "rope_dim": 16, "window_schedule": "64,-1",
-            "seed": int(args.seed) + 101, "lr_mult": 0.90, "budget_frac": 1.0,
-        }]
-    else:
-        m0_spec = [{
-            "name": "m0_mhgau_deep24_d1024_m2560",
-            "layers": 24, "hidden": 1024, "mlp_dim": 2560, "heads": 16, "kv_heads": 16,
-            "head_dim": 64, "rope_dim": 32, "window_schedule": "1024,2048,4096,2048,8192,-1",
-            "seed": int(args.seed) + 101, "lr_mult": 0.85, "budget_frac": 1.0,
-            "extra_s1": [0.38, 0.22, 0.40],
-        }]
-
     shared_holdout_path = os.path.join(cal_dir, "shared_holdout.json")
     retok_manifest_path = os.path.join(cal_dir, "retok_manifest.json")
-    try:
-        argv_m0 = [
+
+    def _make_ink_argv(
+        *,
+        seed_offset: int,
+        layers: int,
+        hidden: int,
+        mlp_dim: int,
+        heads: int,
+        kv_heads: int,
+        ngram_orders: str,
+        ngram_prime_offset: int,
+        budget_s: float,
+        weights_file: str,
+        cfg_file: str,
+        is_first: bool,
+        save_cal: bool,
+    ) -> list[str]:
+        av = [
             "--data", args.data,
             "--out", args.out,
-            "--seed", str(args.seed),
-            "--seq_len", str(256 if smoke else args.seq_len),
-            "--batch", str(2 if smoke else args.batch),
-            "--members_json", json.dumps(m0_spec),
-            "--target_train_wall", str(round(b0, 1)),
-            "--val_docs", str(8 if smoke else args.holdout_docs),
-            "--use_extra", str(0 if smoke else 1),
-            "--compile", str(0 if smoke else args.compile),
-            "--keep_ddp_alive", "1",
-            "--weights_file", "member_0.pt",
-            "--cfg_file", "member_0.json",
-            "--eval_milestones", "",
-            "--seen_eval_docs", "0",
-            "--save_holdout_path", shared_holdout_path,
-            "--save_retok_manifest", retok_manifest_path,
-        ]
-        if smoke:
-            argv_m0 += [
-                "--max_steps", str(args.max_steps or 6),
-                "--target_vocab", "2048",
-                "--tok_fit_docs", "64",
-                "--log_every", "3",
-            ]
-        elif args.max_steps > 0:
-            argv_m0 += ["--max_steps", str(args.max_steps)]
-
-        if rank == 0:
-            print(f"[xfamily] === Member 0: MHGAU (budget={b0:.1f}s) ===", flush=True)
-        TM._run_main(argv_m0)
-        _reset_member_compile_state()
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-
-        # ------------------------------------------------------------------
-        # Member 1: 1-pass Inkling2-Hydra-24L (reuses custom_tok.json + retok + NCCL + exact holdout_seed)
-        # ------------------------------------------------------------------
-        # Recompute exact remaining wall budget after Member 0 (broadcast from rank 0 so all ranks share identical m_budget_s!)
-        elapsed_m0 = time.perf_counter() - t0
-        if use_ddp and dist.is_initialized():
-            _em0_box = [float(elapsed_m0)]
-            dist.broadcast_object_list(_em0_box, src=0)
-            elapsed_m0 = float(_em0_box[0])
-        if args.preset == "k3_6h":
-            rem_after_m0 = max(120.0, float(args.target_train_wall) - elapsed_m0 - cal_reserve)
-            b1_eff = rem_after_m0 * 0.51
-        else:
-            b1_eff = max(60.0, float(args.target_train_wall) - elapsed_m0 - cal_reserve)
-
-        argv_m1 = [
-            "--data", args.data,
-            "--out", args.out,
-            "--seed", str(int(args.seed) + 202),
+            "--seed", str(int(args.seed) + int(seed_offset)),
             "--holdout_seed", str(int(args.seed)),
             "--holdout_docs", str(args.holdout_docs),
             "--seq_len", str(256 if smoke else args.seq_len),
             "--batch", str(2 if smoke else args.batch),
-            "--layers", str(6 if smoke else args.ink_layers),
-            "--hidden", str(128 if smoke else args.ink_hidden),
-            "--mlp_dim", str(256 if smoke else args.ink_mlp_dim),
-            "--heads", str(4 if smoke else 16),
-            "--kv_heads", str(2 if smoke else 4),
+            "--layers", str(6 if smoke else layers),
+            "--hidden", str(128 if smoke else hidden),
+            "--mlp_dim", str(256 if smoke else mlp_dim),
+            "--heads", str(4 if smoke else heads),
+            "--kv_heads", str(2 if smoke else kv_heads),
             "--head_dim", str(32 if smoke else 64),
             "--attn_res_block", str(3 if smoke else args.ink_attn_res_block),
+            "--ar_reset_boundary", str(int(args.ink_ar_reset_boundary)),
             "--full_attn_offset", str(int(args.ink_full_attn_offset)),
             "--fourier_rel_near", str(int(args.ink_fourier_rel_near)),
             "--fourier_rel_freqs", str(int(args.ink_fourier_rel_freqs)),
             "--argdense_k", str(int(args.ink_argdense_k)),
+            "--wsd_decay", str(float(args.ink_wsd_decay)),
             "--loop_passes", "1",
             "--ngram_mem", str(int(args.ink_ngram_mem)),
-            "--ngram_orders", "2,3",
+            "--ngram_orders", str(ngram_orders),
             "--ngram_heads", "2",
             "--ngram_rows", str(1024 if smoke else 32768),
             "--ngram_dim", str(32 if smoke else 128),
             "--ngram_inject", "source",
             "--ngram_init_std", str(args.ink_ngram_init_std),
-            "--ngram_prime_offset", "0",
+            "--ngram_prime_offset", str(int(ngram_prime_offset)),
             "--lexmix_mode", str(args.ink_lexmix_mode),
             "--lexmix_gate_dim", str(args.ink_lexmix_gate_dim),
             "--lexmix_gate_bias", str(args.ink_lexmix_gate_bias),
@@ -454,106 +408,212 @@ def main():
             "--args_bias_repo_balance", str(int(args.ink_args_bias_repo_balance)),
             "--cal_head_temp", "0",
             "--extra_curated", str(0 if smoke else 1),
-            "--target_train_wall", str(round(b1_eff, 1)),
+            "--target_train_wall", str(round(float(budget_s), 1)),
             "--compile", str(0 if smoke else args.compile),
             "--preflight", str(0 if smoke else 1),
             "--keep_ddp_alive", "1",
-            "--load_tok_path", tok_path,
-            "--weights_file", "member_1.pt",
-            "--cfg_file", "member_1.json",
-            "--save_cal_dir", cal_dir,
-            "--load_holdout_path", shared_holdout_path,
-            "--load_retok_manifest", retok_manifest_path,
+            "--weights_file", str(weights_file),
+            "--cfg_file", str(cfg_file),
         ]
-        if smoke:
-            argv_m1 += ["--max_steps", str(args.max_steps or 6), "--target_vocab", "2048", "--tok_fit_docs", "64", "--log_every", "3"]
-        elif args.max_steps > 0:
-            argv_m1 += ["--max_steps", str(args.max_steps)]
-
-        if rank == 0:
-            print(f"[xfamily] === Member 1: Inkling2-Hydra (budget={b1_eff:.1f}s, elapsed_m0={elapsed_m0:.1f}s) ===", flush=True)
-        TI._run_main(argv_m1)
-        _reset_member_compile_state()
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-
-        # Optional Member 2 for K=3 6h preset (Fast Wide 12L Inkling2-Hydra(2,3,4) D=1280, ckpt=0 + disjoint primes)
-        member_cfgs = [("mhgau", "member_0.pt", "member_0.json"), ("inkling2", "member_1.pt", "member_1.json")]
-        if args.preset == "k3_6h":
-            elapsed_m1 = time.perf_counter() - t0
-            if use_ddp and dist.is_initialized():
-                _em1_box = [float(elapsed_m1)]
-                dist.broadcast_object_list(_em1_box, src=0)
-                elapsed_m1 = float(_em1_box[0])
-            b2_eff = max(60.0, float(args.target_train_wall) - elapsed_m1 - cal_reserve)
-            argv_m2 = [
-                "--data", args.data,
-                "--out", args.out,
-                "--seed", str(int(args.seed) + 303),
-                "--holdout_seed", str(int(args.seed)),
-                "--holdout_docs", str(args.holdout_docs),
-                "--seq_len", str(256 if smoke else args.seq_len),
-                "--batch", str(2 if smoke else args.batch),
-                "--layers", str(6 if smoke else 12),
-                "--hidden", str(128 if smoke else 1280),
-                "--mlp_dim", str(256 if smoke else 3584),
-                "--heads", str(4 if smoke else 20),
-                "--kv_heads", str(2 if smoke else 4),
-                "--head_dim", str(32 if smoke else 64),
-                "--attn_res_block", str(3 if smoke else args.ink_attn_res_block),
-                "--full_attn_offset", str(int(args.ink_full_attn_offset)),
-                "--fourier_rel_near", str(int(args.ink_fourier_rel_near)),
-                "--fourier_rel_freqs", str(int(args.ink_fourier_rel_freqs)),
-                "--argdense_k", str(int(args.ink_argdense_k)),
-                "--loop_passes", "1",
-                "--ngram_mem", str(int(args.ink_ngram_mem)),
-                "--ngram_orders", "2,3,4",
-                "--ngram_heads", "2",
-                "--ngram_rows", str(1024 if smoke else 32768),
-                "--ngram_dim", str(32 if smoke else 128),
-                "--ngram_inject", "source",
-                "--ngram_init_std", str(args.ink_ngram_init_std),
-                "--ngram_prime_offset", "8",
-                "--lexmix_mode", str(args.ink_lexmix_mode),
-                "--lexmix_gate_dim", str(args.ink_lexmix_gate_dim),
-                "--lexmix_gate_bias", str(args.ink_lexmix_gate_bias),
-                "--use_smear", str(args.ink_use_smear),
-                "--use_sublayer_scale", str(args.ink_use_sublayer_scale),
-                "--attn_out_scale_init", str(args.ink_attn_scale_init),
-                "--mlp_out_scale_init", str(args.ink_mlp_scale_init),
-                "--mlp_down_radius", str(args.ink_mlp_down_radius),
-                "--use_canon_q", "0",
-                "--use_canon_mlp", "0",
-                "--logit_softcap", str(args.ink_logit_softcap),
-                "--z_loss", str(float(args.ink_z_loss)),
-                "--stage3_double_batch", str(int(args.ink_stage3_double_batch)),
-                "--stage3_grad_accum", str(int(args.ink_stage3_grad_accum)),
-                "--use_head_bias", str(int(args.ink_use_head_bias)),
-                "--head_bias_mass", str(float(args.ink_head_bias_mass)),
-                "--args_bias_repo_balance", str(int(args.ink_args_bias_repo_balance)),
-                "--cal_head_temp", "0",
-                "--extra_curated", str(0 if smoke else 1),
-                "--target_train_wall", str(round(b2_eff, 1)),
-                "--compile", str(0 if smoke else args.compile),
-                "--preflight", str(0 if smoke else 1),
-                "--keep_ddp_alive", "1",
+        if is_first:
+            av += [
+                "--save_holdout_path", shared_holdout_path,
+                "--save_retok_manifest", retok_manifest_path,
+            ]
+        else:
+            av += [
                 "--load_tok_path", tok_path,
-                "--weights_file", "member_2.pt",
-                "--cfg_file", "member_2.json",
                 "--load_holdout_path", shared_holdout_path,
                 "--load_retok_manifest", retok_manifest_path,
             ]
-            if smoke:
-                argv_m2 += ["--max_steps", str(args.max_steps or 6), "--target_vocab", "2048", "--tok_fit_docs", "64", "--log_every", "3"]
-            elif args.max_steps > 0:
-                argv_m2 += ["--max_steps", str(args.max_steps)]
+        if save_cal:
+            av += ["--save_cal_dir", cal_dir]
+        if smoke:
+            av += ["--max_steps", str(args.max_steps or 6), "--target_vocab", "2048", "--tok_fit_docs", "64", "--log_every", "3"]
+        elif args.max_steps > 0:
+            av += ["--max_steps", str(args.max_steps)]
+        return av
+
+    try:
+        if args.preset == "k2_ink_fast":
+            # Pure 1-pass Inkling 2 Mini K=2 fast-lane preset:
+            # M0 = 18L x 1024D H=16/4 Inkling2-Hydra(2,3) + M1 = 12L x 1280D H=20/4 Wide Inkling2-Hydra(2,3,4)
+            argv_i0 = _make_ink_argv(
+                seed_offset=202,
+                layers=int(args.ink_layers),
+                hidden=int(args.ink_hidden),
+                mlp_dim=int(args.ink_mlp_dim),
+                heads=16,
+                kv_heads=4,
+                ngram_orders="2,3",
+                ngram_prime_offset=0,
+                budget_s=b0,
+                weights_file="member_0.pt",
+                cfg_file="member_0.json",
+                is_first=True,
+                save_cal=True,
+            )
             if rank == 0:
-                print(f"[xfamily] === Member 2: Inkling2-Hydra-Wide12 (budget={b2_eff:.1f}s) ===", flush=True)
-            TI._run_main(argv_m2)
-            member_cfgs.append(("inkling2", "member_2.pt", "member_2.json"))
+                print(f"[xfamily] === Member 0: Inkling2-Hydra-18L (budget={b0:.1f}s) ===", flush=True)
+            TI._run_main(argv_i0)
             _reset_member_compile_state()
             if use_ddp and dist.is_initialized():
                 dist.barrier()
+
+            elapsed_i0 = time.perf_counter() - t0
+            if use_ddp and dist.is_initialized():
+                _ei0_box = [float(elapsed_i0)]
+                dist.broadcast_object_list(_ei0_box, src=0)
+                elapsed_i0 = float(_ei0_box[0])
+            b1_eff = max(60.0, float(args.target_train_wall) - elapsed_i0 - cal_reserve)
+            argv_i1 = _make_ink_argv(
+                seed_offset=303,
+                layers=12,
+                hidden=1280,
+                mlp_dim=3584,
+                heads=20,
+                kv_heads=4,
+                ngram_orders="2,3,4",
+                ngram_prime_offset=8,
+                budget_s=b1_eff,
+                weights_file="member_1.pt",
+                cfg_file="member_1.json",
+                is_first=False,
+                save_cal=False,
+            )
+            if rank == 0:
+                print(f"[xfamily] === Member 1: Inkling2-Hydra-Wide12 (budget={b1_eff:.1f}s, elapsed_m0={elapsed_i0:.1f}s) ===", flush=True)
+            TI._run_main(argv_i1)
+            _reset_member_compile_state()
+            if use_ddp and dist.is_initialized():
+                dist.barrier()
+            member_cfgs = [
+                ("inkling2", "member_0.pt", "member_0.json"),
+                ("inkling2", "member_1.pt", "member_1.json"),
+            ]
+        else:
+            # ------------------------------------------------------------------
+            # Member 0: MHGAU-24L (runs pre-CUDA 64-worker fork FIRST -> initializes NCCL -> keeps DDP alive)
+            # ------------------------------------------------------------------
+            if smoke:
+                m0_spec = [{
+                    "name": "m0_mhgau_smoke",
+                    "layers": 4, "hidden": 128, "mlp_dim": 256, "heads": 4, "kv_heads": 4,
+                    "head_dim": 32, "rope_dim": 16, "window_schedule": "64,-1",
+                    "seed": int(args.seed) + 101, "lr_mult": 0.90, "budget_frac": 1.0,
+                }]
+            else:
+                m0_spec = [{
+                    "name": "m0_mhgau_deep24_d1024_m2560",
+                    "layers": 24, "hidden": 1024, "mlp_dim": 2560, "heads": 16, "kv_heads": 16,
+                    "head_dim": 64, "rope_dim": 32, "window_schedule": "1024,2048,4096,2048,8192,-1",
+                    "seed": int(args.seed) + 101, "lr_mult": 0.85, "budget_frac": 1.0,
+                    "extra_s1": [0.38, 0.22, 0.40],
+                }]
+
+            argv_m0 = [
+                "--data", args.data,
+                "--out", args.out,
+                "--seed", str(args.seed),
+                "--seq_len", str(256 if smoke else args.seq_len),
+                "--batch", str(2 if smoke else args.batch),
+                "--members_json", json.dumps(m0_spec),
+                "--target_train_wall", str(round(b0, 1)),
+                "--val_docs", str(8 if smoke else args.holdout_docs),
+                "--use_extra", str(0 if smoke else 1),
+                "--compile", str(0 if smoke else args.compile),
+                "--keep_ddp_alive", "1",
+                "--weights_file", "member_0.pt",
+                "--cfg_file", "member_0.json",
+                "--eval_milestones", "",
+                "--seen_eval_docs", "0",
+                "--save_holdout_path", shared_holdout_path,
+                "--save_retok_manifest", retok_manifest_path,
+            ]
+            if smoke:
+                argv_m0 += [
+                    "--max_steps", str(args.max_steps or 6),
+                    "--target_vocab", "2048",
+                    "--tok_fit_docs", "64",
+                    "--log_every", "3",
+                ]
+            elif args.max_steps > 0:
+                argv_m0 += ["--max_steps", str(args.max_steps)]
+
+            if rank == 0:
+                print(f"[xfamily] === Member 0: MHGAU (budget={b0:.1f}s) ===", flush=True)
+            TM._run_main(argv_m0)
+            _reset_member_compile_state()
+            if use_ddp and dist.is_initialized():
+                dist.barrier()
+
+            # ------------------------------------------------------------------
+            # Member 1: 1-pass Inkling2-Hydra-18L (reuses custom_tok.json + retok + NCCL + exact holdout_seed)
+            # ------------------------------------------------------------------
+            elapsed_m0 = time.perf_counter() - t0
+            if use_ddp and dist.is_initialized():
+                _em0_box = [float(elapsed_m0)]
+                dist.broadcast_object_list(_em0_box, src=0)
+                elapsed_m0 = float(_em0_box[0])
+            if args.preset == "k3_6h":
+                rem_after_m0 = max(120.0, float(args.target_train_wall) - elapsed_m0 - cal_reserve)
+                b1_eff = rem_after_m0 * 0.51
+            else:
+                b1_eff = max(60.0, float(args.target_train_wall) - elapsed_m0 - cal_reserve)
+
+            argv_m1 = _make_ink_argv(
+                seed_offset=202,
+                layers=int(args.ink_layers),
+                hidden=int(args.ink_hidden),
+                mlp_dim=int(args.ink_mlp_dim),
+                heads=16,
+                kv_heads=4,
+                ngram_orders="2,3",
+                ngram_prime_offset=0,
+                budget_s=b1_eff,
+                weights_file="member_1.pt",
+                cfg_file="member_1.json",
+                is_first=False,
+                save_cal=True,
+            )
+            if rank == 0:
+                print(f"[xfamily] === Member 1: Inkling2-Hydra (budget={b1_eff:.1f}s, elapsed_m0={elapsed_m0:.1f}s) ===", flush=True)
+            TI._run_main(argv_m1)
+            _reset_member_compile_state()
+            if use_ddp and dist.is_initialized():
+                dist.barrier()
+
+            # Optional Member 2 for K=3 6h preset (Fast Wide 12L Inkling2-Hydra(2,3,4) D=1280, ckpt=0 + disjoint primes)
+            member_cfgs = [("mhgau", "member_0.pt", "member_0.json"), ("inkling2", "member_1.pt", "member_1.json")]
+            if args.preset == "k3_6h":
+                elapsed_m1 = time.perf_counter() - t0
+                if use_ddp and dist.is_initialized():
+                    _em1_box = [float(elapsed_m1)]
+                    dist.broadcast_object_list(_em1_box, src=0)
+                    elapsed_m1 = float(_em1_box[0])
+                b2_eff = max(60.0, float(args.target_train_wall) - elapsed_m1 - cal_reserve)
+                argv_m2 = _make_ink_argv(
+                    seed_offset=303,
+                    layers=12,
+                    hidden=1280,
+                    mlp_dim=3584,
+                    heads=20,
+                    kv_heads=4,
+                    ngram_orders="2,3,4",
+                    ngram_prime_offset=8,
+                    budget_s=b2_eff,
+                    weights_file="member_2.pt",
+                    cfg_file="member_2.json",
+                    is_first=False,
+                    save_cal=False,
+                )
+                if rank == 0:
+                    print(f"[xfamily] === Member 2: Inkling2-Hydra-Wide12 (budget={b2_eff:.1f}s) ===", flush=True)
+                TI._run_main(argv_m2)
+                member_cfgs.append(("inkling2", "member_2.pt", "member_2.json"))
+                _reset_member_compile_state()
+                if use_ddp and dist.is_initialized():
+                    dist.barrier()
 
         # ------------------------------------------------------------------
         # Joint Cross-Family OOS Calibration + Final config.json Export
