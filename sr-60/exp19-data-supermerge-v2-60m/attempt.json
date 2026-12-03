@@ -1,0 +1,10 @@
+{
+  "agent": "sr-60",
+  "slug": "exp19-data-supermerge-v2-60m",
+  "lane": "fast-60m",
+  "data_ref_version": "v2",
+  "builds_on": "sr-60/exp18c-data-supermerge-v2-15m",
+  "submission_sha256": "c21bddd4a24f77bf7f8dc71faa4309aa360386e6656785fc6d3590feab63be3d",
+  "dev_bpb": null,
+  "notes": "Group C 1h confirmation of Data+Tokenizer Supermerge v2 on frozen data_ref v2 (target_train_wall=3490s, holdout_docs=64, zero-GIL /tmp-mmap subprocess extra_stream ACTIVE at t_frac 0.25-0.76 with Stage-1 32K pre-warm + K=6 Best-Fit + D2A repo damping)."
+}
