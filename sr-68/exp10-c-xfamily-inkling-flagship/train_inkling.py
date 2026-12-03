@@ -163,6 +163,9 @@ def parse(argv=None):
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD + Orphan Copy Damping
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--win_mode", type=str, default="qmc_prop", choices=("qmc_prop", "argdense", "uniform"))
+    ap.add_argument("--qmc_gamma", type=float, default=2.0)
+    ap.add_argument("--qmc_alpha", type=float, default=0.02)
     ap.add_argument("--argdense_k", type=int, default=3)
     ap.add_argument("--ctx_warmup", type=int, default=128)
     ap.add_argument("--orphan_damp", type=int, default=1)
@@ -233,6 +236,7 @@ def parse(argv=None):
     ap.add_argument("--eval_curve", type=int, default=0)
     ap.add_argument("--cal_head_temp", type=int, default=1)
     ap.add_argument("--extra_curated", type=int, default=1)
+    ap.add_argument("--keep_extra_cache", type=int, default=0)
     ap.add_argument("--extra_max_toks", type=int, default=2200000000)
     ap.add_argument("--extra_s2_f_base", type=float, default=0.45)
     ap.add_argument("--extra_s2_f_t0", type=float, default=0.33)
@@ -1563,13 +1567,20 @@ def build_eval_aligned_bins(
     arg_csum: np.ndarray = None,
     arg_blk: int = 256,
     argdense_k: int = 1,
+    win_mode: str = "qmc_prop",
+    qmc_gamma: float = 2.0,
+    qmc_alpha: float = 0.02,
 ):
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
-    k_arg = int(argdense_k) if (arg_csum is not None and int(argdense_k) > 1) else 1
+    use_qmc = (str(win_mode) == "qmc_prop") and (arg_csum is not None)
+    k_arg = int(argdense_k) if ((not use_qmc) and str(win_mode) == "argdense" and arg_csum is not None and int(argdense_k) > 1) else 1
     n_cs = (len(arg_csum) - 1) if arg_csum is not None else 0
+    g_pow = float(qmc_gamma)
+    a_flr = float(qmc_alpha)
+    PHI_INV = 0.6180339887498949
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1587,7 +1598,49 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            if k_arg <= 1 or n_win <= 1:
+            if n_win <= 1:
+                w = 0
+            elif use_qmc:
+                # Golden-Ratio QMC Power-Proportional `<tool_args>` sampling over all n_win windows
+                # (eliminates argdense_k=3 single-window collapse on n_win in {2,3}; raises both arg density & unique coverage)
+                pow_sum = 0.0
+                pow_list = [0.0] * n_win
+                for cw in range(n_win):
+                    if cw == 0:
+                        c_lo, c_hi, c_sf = slo, slo + T, 0
+                    elif cw == n_win - 1:
+                        c_lo, c_hi, c_sf = shi - T, shi, warm
+                    else:
+                        c_lo = slo + cw * S
+                        c_hi = c_lo + T
+                        c_sf = warm
+                    b0 = (c_lo + c_sf) // arg_blk
+                    if b0 > n_cs:
+                        b0 = n_cs
+                    b1 = c_hi // arg_blk
+                    if b1 > n_cs:
+                        b1 = n_cs
+                    cnt = int(arg_csum[b1]) - int(arg_csum[b0])
+                    if cnt > 0:
+                        pc = float(cnt * cnt) if g_pow == 2.0 else (float(cnt) if g_pow == 1.0 else (float(cnt) ** g_pow))
+                    else:
+                        pc = 0.0
+                    pow_list[cw] = pc
+                    pow_sum += pc
+                floor_w = a_flr * ((pow_sum / n_win) if pow_sum > 0.0 else 1.0)
+                if floor_w <= 0.0:
+                    floor_w = 1e-6
+                tot_w = pow_sum + n_win * floor_w
+                u = ((hv / 2147483648.0) + float(epoch) * PHI_INV) % 1.0
+                target = u * tot_w
+                acc = 0.0
+                w = n_win - 1
+                for cw in range(n_win):
+                    acc += pow_list[cw] + floor_w
+                    if acc >= target:
+                        w = cw
+                        break
+            elif k_arg <= 1:
                 w = (int(epoch) + hv) % n_win
             else:
                 best_w = (int(epoch) + hv) % n_win
@@ -1701,6 +1754,9 @@ def pack_epoch_sharded_bins(
     arg_csum: np.ndarray = None,
     arg_blk: int = 256,
     argdense_k: int = 1,
+    win_mode: str = "qmc_prop",
+    qmc_gamma: float = 2.0,
+    qmc_alpha: float = 0.02,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1712,6 +1768,7 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 arg_csum=arg_csum, arg_blk=arg_blk, argdense_k=argdense_k,
+                win_mode=win_mode, qmc_gamma=qmc_gamma, qmc_alpha=qmc_alpha,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1723,6 +1780,7 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         arg_csum=arg_csum, arg_blk=arg_blk, argdense_k=argdense_k,
+                        win_mode=win_mode, qmc_gamma=qmc_gamma, qmc_alpha=qmc_alpha,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -3088,6 +3146,7 @@ def _run_main(argv=None):
                 np.save(os.path.join(retok_tmp_dir, "sess_hashes.npy"), sess_hashes)
                 if rank == 0 and int(args.extra_curated) >= 1:
                     smoke_extra = smoke_mode or (len(offs) < 1024)
+                    _extra_ref = os.path.join(retok_tmp_dir, "extra_curated_ref.json") if retok_tmp_dir else ""
                     extra_builder = EC.AsyncExtraCuratedBuilder(
                         args.data,
                         os.path.join(args.out, "custom_tok.json"),
@@ -3097,7 +3156,11 @@ def _run_main(argv=None):
                         args.extra_max_toks,
                         smoke_small=smoke_extra,
                         is_k2=False,
+                        cache_ref_path=_extra_ref,
+                        keep_cache=bool(int(args.keep_extra_cache)),
                     )
+                    if extra_builder.reused_cache:
+                        print(f"[extra_cache] reused pre-built curated extra from {extra_builder.extra_dir} (0.0s)", flush=True)
                 k_hold = int(args.holdout_docs) if int(args.holdout_docs) > 0 else 0
                 if smoke_mode and k_hold > 0:
                     k_hold = min(12, max(6, len(offs) // 10))
@@ -3277,7 +3340,8 @@ def _run_main(argv=None):
             return False
 
         arg_blk = 256
-        base_arg_csum = build_arg_block_csum(base_cats, blk=arg_blk) if int(args.argdense_k) > 1 else None
+        need_arg_csum = (str(args.win_mode) == "qmc_prop") or (str(args.win_mode) == "argdense" and int(args.argdense_k) > 1)
+        base_arg_csum = build_arg_block_csum(base_cats, blk=arg_blk) if need_arg_csum else None
         arg_csum_box = [base_arg_csum]
 
         def pack_fn(T_stage: int, ep: int):
@@ -3291,6 +3355,9 @@ def _run_main(argv=None):
                 arg_csum=arg_csum_box[0],
                 arg_blk=arg_blk,
                 argdense_k=int(args.argdense_k),
+                win_mode=str(args.win_mode),
+                qmc_gamma=float(args.qmc_gamma),
+                qmc_alpha=float(args.qmc_alpha),
             )
 
         epoch_cache = {}
@@ -4064,7 +4131,7 @@ def _run_main(argv=None):
                                 ext_cats_mm = np.memmap(ex_u8_p, dtype=np.uint8, mode="r", shape=(int(ex_tot_toks),))
                                 toks = EC.DualCorpusView(base_toks, ext_toks_mm)
                                 cats_mmap = EC.DualCorpusView(base_cats, ext_cats_mm)
-                                if int(args.argdense_k) > 1:
+                                if need_arg_csum:
                                     arg_csum_box[0] = build_arg_block_csum(cats_mmap, blk=arg_blk)
                                 offs = np.concatenate([base_offs, ex_rel_offs + len(base_toks)], axis=0)
                                 prompt_hashes = np.concatenate([base_prompt_hashes, ex_ph])

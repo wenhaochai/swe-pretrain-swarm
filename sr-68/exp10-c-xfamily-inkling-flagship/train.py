@@ -103,6 +103,9 @@ def parse_args():
     ap.add_argument("--ink_m2_ngram_orders", type=str, default="2,3")
     ap.add_argument("--ink_fourier_rel_near", type=int, default=64)
     ap.add_argument("--ink_fourier_rel_freqs", type=int, default=32)
+    ap.add_argument("--ink_win_mode", type=str, default="qmc_prop", choices=("qmc_prop", "argdense", "uniform"))
+    ap.add_argument("--ink_qmc_gamma", type=float, default=2.0)
+    ap.add_argument("--ink_qmc_alpha", type=float, default=0.02)
     ap.add_argument("--ink_argdense_k", type=int, default=3)
     ap.add_argument("--ink_wsd_decay", type=float, default=0.78)
     ap.add_argument("--ink_ngram_mem", type=int, default=1)
@@ -835,6 +838,7 @@ def main():
         full_attn_offset: int | None = None,
         lr_mult: float = 1.0,
         stage2_end: float = 0.72,
+        keep_extra_cache: bool = False,
     ) -> list[str]:
         arb = int(args.ink_attn_res_block if attn_res_block is None else attn_res_block)
         arst = int(args.ink_ar_reset_boundary if ar_reset_boundary is None else ar_reset_boundary)
@@ -860,6 +864,9 @@ def main():
             "--full_attn_offset", str(fao),
             "--fourier_rel_near", str(int(args.ink_fourier_rel_near)),
             "--fourier_rel_freqs", str(int(args.ink_fourier_rel_freqs)),
+            "--win_mode", str(args.ink_win_mode),
+            "--qmc_gamma", str(float(args.ink_qmc_gamma)),
+            "--qmc_alpha", str(float(args.ink_qmc_alpha)),
             "--argdense_k", str(int(args.ink_argdense_k)),
             "--wsd_decay", str(float(args.ink_wsd_decay)),
             "--loop_passes", "1",
@@ -890,6 +897,7 @@ def main():
             "--args_bias_repo_balance", str(int(args.ink_args_bias_repo_balance)),
             "--cal_head_temp", "0",
             "--extra_curated", str(0 if smoke else 1),
+            "--keep_extra_cache", "1" if (keep_extra_cache and not smoke) else "0",
             "--target_train_wall", str(round(float(budget_s), 1)),
             "--compile", str(0 if smoke else args.compile),
             "--preflight", str(0 if smoke else 1),
@@ -934,6 +942,7 @@ def main():
                 cfg_file="member_0.json",
                 is_first=True,
                 save_cal=True,
+                keep_extra_cache=True,
             )
             if rank == 0:
                 print(f"[xfamily] === Member 0: Inkling2-Hydra-18L (budget={b0:.1f}s) ===", flush=True)
@@ -1068,6 +1077,7 @@ def main():
                 cfg_file="member_1.json",
                 is_first=False,
                 save_cal=True,
+                keep_extra_cache=(args.preset == "k3_6h"),
             )
             if rank == 0:
                 print(f"[xfamily] === Member 1: Inkling2-Hydra (budget={b1_eff:.1f}s, elapsed_m0={elapsed_m0:.1f}s) ===", flush=True)
@@ -1228,6 +1238,15 @@ def main():
                     with open(retok_manifest_path, "r", encoding="utf-8") as _rmf:
                         _rdir = str(json.load(_rmf).get("retok_tmp_dir") or "")
                     if _rdir and os.path.isdir(_rdir):
+                        _eref = os.path.join(_rdir, "extra_curated_ref.json")
+                        if os.path.isfile(_eref):
+                            try:
+                                with open(_eref, "r", encoding="utf-8") as _ef:
+                                    _edir = str(json.load(_ef).get("extra_dir") or "")
+                                if _edir and os.path.isdir(_edir):
+                                    shutil.rmtree(_edir, ignore_errors=True)
+                            except Exception:
+                                pass
                         shutil.rmtree(_rdir, ignore_errors=True)
                 except Exception:
                     pass

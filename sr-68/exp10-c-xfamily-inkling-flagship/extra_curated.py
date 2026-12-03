@@ -681,6 +681,8 @@ class AsyncExtraCuratedBuilder:
         max_toks: int,
         smoke_small: bool = False,
         is_k2: bool = False,
+        cache_ref_path: str = "",
+        keep_cache: bool = False,
     ):
         self.result = None
         self.elapsed_s = 0.0
@@ -689,6 +691,37 @@ class AsyncExtraCuratedBuilder:
         self._proc = None
         self.extra_dir = None
         self.done_json = None
+        self.cache_ref_path = str(cache_ref_path or "")
+        self.keep_cache = bool(keep_cache)
+        self.reused_cache = False
+        self._tok_json_abs = os.path.abspath(tok_json_path)
+
+        # Reuse pre-built curated extra cache from an earlier Inkling member sharing the exact custom_tok.json
+        if self.cache_ref_path and os.path.isfile(self.cache_ref_path):
+            try:
+                with open(self.cache_ref_path, "r", encoding="utf-8") as _cf:
+                    _cref = json.load(_cf)
+                _cdir = str(_cref.get("extra_dir") or "")
+                _cdone = str(_cref.get("done_json") or "")
+                _ctok = str(_cref.get("tok_json_path") or "")
+                if _ctok == self._tok_json_abs and _cdone and os.path.isfile(_cdone):
+                    with open(_cdone, "r", encoding="utf-8") as _df:
+                        _cres = json.load(_df)
+                    if (
+                        int(_cres.get("total_docs", 0)) > 0
+                        and int(_cres.get("total_toks", 0)) > 0
+                        and os.path.isfile(str(_cres.get("u16_path") or ""))
+                        and os.path.isfile(str(_cres.get("u8_path") or ""))
+                        and os.path.isfile(str(_cres.get("meta_path") or ""))
+                    ):
+                        self.extra_dir = _cdir
+                        self.done_json = _cdone
+                        self.result = _cres
+                        self.reused_cache = True
+                        self.elapsed_s = 0.0
+                        return
+            except Exception:
+                pass
 
         extra_root = resolve_extra_root(data_dir)
         if not extra_root:
@@ -800,6 +833,18 @@ class AsyncExtraCuratedBuilder:
                 return None, self.elapsed_s, self.error
             with open(self.done_json, "r", encoding="utf-8") as fd:
                 self.result = json.load(fd)
+            if self.keep_cache and self.cache_ref_path and self.extra_dir and self.done_json:
+                try:
+                    _tmp_ref = self.cache_ref_path + ".tmp"
+                    with open(_tmp_ref, "w", encoding="utf-8") as _rf:
+                        json.dump({
+                            "extra_dir": self.extra_dir,
+                            "done_json": self.done_json,
+                            "tok_json_path": self._tok_json_abs,
+                        }, _rf)
+                    os.replace(_tmp_ref, self.cache_ref_path)
+                except Exception:
+                    pass
             return self.result, self.elapsed_s, None
         except Exception as exc:
             self._proc = None
@@ -815,7 +860,13 @@ class AsyncExtraCuratedBuilder:
             except Exception:
                 pass
             self._proc = None
-        if rank == 0 and self.extra_dir and os.path.isdir(self.extra_dir):
+        keep_on_disk = bool(
+            self.keep_cache
+            and self.result is not None
+            and self.cache_ref_path
+            and os.path.isfile(self.cache_ref_path)
+        )
+        if (not keep_on_disk) and rank == 0 and self.extra_dir and os.path.isdir(self.extra_dir):
             try:
                 shutil.rmtree(self.extra_dir, ignore_errors=True)
             except Exception:
