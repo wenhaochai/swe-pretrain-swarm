@@ -1,0 +1,94 @@
+{
+  "source_sha": "ece7f6598997f07288a33e1a44f7d390b52693ae7406d87848732af21e9ae741",
+  "parent_sha": "d1947abcb2f8e0d9afd021199b1c78c9906d841d8cfc75d7f651bbe6b5dcbf8c",
+  "reference_sha": "1f77c2aec9ee06dc318591cab1cde7990504166afc7702c1839ea9589fe507bb",
+  "fit": {
+    "counts": {
+      "arg_present": {
+        "windows": 180,
+        "arg_tokens": 9785,
+        "arg_bytes": 11994,
+        "nonarg_tokens": 1548
+      },
+      "arg_absent": {
+        "windows": 180,
+        "arg_tokens": 0,
+        "arg_bytes": 0,
+        "nonarg_tokens": 11340
+      },
+      "total": {
+        "windows": 360,
+        "arg_tokens": 9785,
+        "arg_bytes": 11994,
+        "nonarg_tokens": 12888
+      }
+    },
+    "docs": 90,
+    "repos": 70,
+    "selection_sha256": "d97957786ed1f67f212ca2d99e9ebd38d522b1a1c308ff20f446b931981c4ec1"
+  },
+  "check": {
+    "counts": {
+      "arg_present": {
+        "windows": 96,
+        "arg_tokens": 4630,
+        "arg_bytes": 5743,
+        "nonarg_tokens": 1418
+      },
+      "arg_absent": {
+        "windows": 96,
+        "arg_tokens": 0,
+        "arg_bytes": 0,
+        "nonarg_tokens": 6048
+      },
+      "total": {
+        "windows": 192,
+        "arg_tokens": 4630,
+        "arg_bytes": 5743,
+        "nonarg_tokens": 7466
+      }
+    },
+    "docs": 6,
+    "repos": 6,
+    "selection_sha256": "888ced1f328f1b35d8725508fb93cbc536b749123c1549bb66d61c72e656d1f7"
+  },
+  "models": {
+    "4601-main_only": {
+      "raw": [
+        23942.725301406896,
+        37151.620323871066
+      ],
+      "all": [
+        23567.02676168962,
+        36794.142519722045
+      ],
+      "argument": [
+        23184.546670081167,
+        38068.64544037239
+      ],
+      "argument_minus_all": [
+        23522.081193344042,
+        38375.901694054395
+      ]
+    },
+    "4602-main_only": {
+      "raw": [
+        23968.202328937376,
+        38117.276412840045
+      ],
+      "all": [
+        23674.73169382455,
+        37732.58099456165
+      ],
+      "argument": [
+        23327.661283044807,
+        39104.95932065057
+      ],
+      "argument_minus_all": [
+        23599.0973906882,
+        39470.726555521076
+      ]
+    }
+  },
+  "seconds": 23.004065384855494
+}
