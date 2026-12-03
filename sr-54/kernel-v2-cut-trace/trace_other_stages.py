@@ -11,10 +11,12 @@ from torch._inductor.decomposition import select_decomp_table
 from torch._subclasses.fake_tensor import FakeTensorMode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'kernel-v2-control/job'))
+import inkling_sconv
 import inkling_static_sconv
 import model as M
 
 M.static_sconv = inkling_static_sconv.static_sconv
+inkling_sconv.patch(M)
 COMPILER = lambda graph, _: make_boxed_func(graph.forward)
 
 
@@ -67,6 +69,29 @@ if __name__ == '__main__':
             )
             ys = slide(x, *ws, *sm)
             torch.autograd.grad(sum(y.float().sum() for y in ys), [x, *ws])
+
+            q_in = torch.empty((n, d), dtype=torch.bfloat16, requires_grad=True)
+            k_in = torch.empty((n, d), dtype=torch.bfloat16, requires_grad=True)
+            v_in = torch.empty((n, d), dtype=torch.bfloat16, requires_grad=True)
+            fws = [
+                torch.empty(s, dtype=torch.float32, requires_grad=True)
+                for s in [
+                    (h * hd, d), (h * hd,),
+                    (kv * hd, d), (4, 1, kv * hd), (kv * 4, d),
+                    (kv * hd, d), (4, 1, kv * hd), (kv * 4, d),
+                    (h, d), (h * dr, d), (h * dr,),
+                ]
+            ]
+            ls = torch.ones((n,), dtype=torch.float32)
+            full = aot_function(
+                lambda *a: M._full_attn_pre(*a, h, kv, hd, dr, qk_clip, rel_clip, eps),
+                fw_compiler=COMPILER,
+                bw_compiler=COMPILER,
+                partition_fn=inspect_partition('FULL_PRE'),
+                decompositions=select_decomp_table(),
+            )
+            ys_f = full(q_in, k_in, v_in, *fws, ls, *sm)
+            torch.autograd.grad(sum(y.float().sum() for y in ys_f), [q_in, k_in, v_in, *fws])
 
             ao = torch.empty((n, h, hd), dtype=torch.bfloat16, requires_grad=True)
             qi = torch.empty((n, d), dtype=torch.bfloat16, requires_grad=True)
