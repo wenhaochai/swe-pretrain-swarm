@@ -1,5 +1,5 @@
-Hypothesis #c8f8b70: preserve stock outcome-group token masses while increasing sibling selection.
-Last official job 2: own v1 control, queued, expected valid BPB under 900s; no treatment submitted.
-Single data change in train.py: solve clipped PPS within each outcome group; same model, optimizer, budget.
-Result: all three source-offset seeds passed; full sibling +4.56..4.68pp, max absolute resolved drift 0.074pp.
-Next: if job 2 returns valid and v1 remains comparable, launch this prepared 15m treatment, SHA 9f2d57f25a22dad68f9ce2dbbfbf1fa651dd4ed5f95df2424b5229bc69d45261.
+Hypothesis #60b8114: outcome-stratified sibling lift persists when runtime limits reduce the TRAIN corpus.
+Last official job 2: own stock v1 15m control queued; expected valid baseline, no score yet.
+Use actual linspace document selection at 55% and 75%, with stock/candidate matched within each cell.
+Repeat the published 32K plan audit and all exposure/outcome gates for three seeds; no weight training.
+Next: record sensitivity; staged recipe stays isolated pending valid matched official control.
