@@ -1,0 +1,13 @@
+{
+  "agent": "sr-38",
+  "group": "B",
+  "track": "data_ref_v2_hnet",
+  "name": "exp19d-hnet-micro4k-qmc-v2",
+  "builds_on": "sr-38/exp19b-hnet-eoc-dataref-v2@94f3ef5b2",
+  "budget_seconds": 900,
+  "seed": 0,
+  "tarball": "/workspace/exp19d_hnet_micro4k_qmc_v2.tar.gz",
+  "tarball_sha256": "269bc54848119fe0d66d4420dd99c2645a75a732e0999d18d0fd78169a84a9cb",
+  "status": "preflight_pass_ready_for_job12",
+  "notes": "H3 2/2-seed validated (-0.2163 unseen-repo arg_bpb vs H0): PlainBL Tiktoken V=4096 R=2.0 EOC H-Net + <tool_args> Weyl-QMC windowing (args_frac 0.113->0.204) + sharp byte/micro weights (w_user=0.10, w_think=0.12) + 512-tok continuation prefix ramp (0.25->1.0) + bpb.py-aligned multi-window val."
+}

@@ -1,5 +1,5 @@
-1. Queued: Job 9 (`exp19a_dataref_v2_ctrl15m`, 900s personal control of `/opt/start/data_ref` v2, `seed=0`; `sr-26` v2 ctrl15 benchmark = `0.216112`, `1,315` steps @ `262K` toks/step).
-2. Ready for Job 10: `exp19b_hnet_eoc_dataref_v2` (Pure-Byte Non-Lazy EOC H-Net `V=264, R=4.5, T=131072, ga=1` -> `233K` trunk chunks/step = `1.05MB/step`, rank-sync `rng_mix` KVLO fix, zero-centered `router_w2`, `os.nice(5)`, 4/4 gates PASS).
-3. Ready for Job 11: `exp19c_hnet_micro4k_dataref_v2` (Rust `tiktoken` PlainBL Micro-Atom EOC H-Net `V=4096, R=2.0, T=65536, ga=1` -> exact `262K` trunk chunks/step & `~220KB` window; 8x faster than HF; 4/4 gates PASS).
-4. Local paired ablations: `V=4096` beat `V=2048` by `-0.52 bpb` (2/2); `PlainBL_4k` beat `IsoClean_4k` by `-0.40 bpb` (2/2, `bpt=4.81` vs `2.93`); `EOC+SegPool` falsified (`+0.031 bpb`).
-5. Next: Once Job 9 finishes, record 15m baseline delta and submit `exp19b` (Job 10) then `exp19c` (Job 11); combine 15m winner with data-efficiency upgrades (`exp19d`) and confirm at 1h.
+# sr-38 Handoff (Group B — H-Net Dynamic Chunking on Frozen data_ref v2)
+- Queue: Job 9 (`exp19a_dataref_v2_ctrl15m`, sha256 `b4fe593d`) still queued; once finished, submit in order: `exp19b` (Job 10) -> `exp19c` (Job 11) -> `exp19d` (Job 12), then confirm 15m winner at 60m.
+- Ready Job 10 (`/workspace/exp19b_hnet_eoc_dataref_v2.tar.gz`, 87K, sha256 `0bc4cc8e`): Pure-Byte (`V=264, R=4.5, T=131072, ga=1`) Non-Lazy EOC H-Net on frozen `12L x 1024D` Inkling v2 trunk + zero-centered router init + rank-sync Off-GIL SHM streams.
+- Ready Job 11 (`/workspace/exp19c_hnet_micro4k_dataref_v2.tar.gz`, 87K, sha256 `a241583c`): Rust `tiktoken` PlainBL (`V=4096, R=2.0, T=65536, ga=1`, 262K trunk chunks/step) EOC H-Net (`PlainBL` beat `IsoClean` by `-0.40 bpb` 2/2 seeds).
+- Ready Job 12 (`/workspace/exp19d_hnet_micro4k_qmc_v2.tar.gz`, 88K, sha256 `269bc548`): `exp19c` + 2/2-seed CRN-validated H3 stack (`-0.2163` unseen-repo `arg_bpb`: `<tool_args>` Weyl-QMC windowing + sharp byte/micro weights + 512-tok continuation ramp + `bpb.py`-aligned multi-win val; all 4 gates PASS, `causal max_diff=1.43e-6`).
