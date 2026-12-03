@@ -993,6 +993,27 @@ class Inkling2Mini(nn.Module):
         normed = F.rms_norm(proj, (proj.shape[-1],), eps=eps)
         return normed * self.hydra_gate_out.float()
 
+    @torch.no_grad()
+    def precast_eval_bf16_(self):
+        """One-time eval BF16 precast for dense GEMM/embedding weights on CUDA (keeps rel_proj/sink_proj/norms/queries FP32)."""
+        if not self.embed.weight.is_cuda:
+            return self
+        self.embed.weight.data = self.embed.weight.data.to(torch.bfloat16)
+        self.lm_head.weight.data = self.lm_head.weight.data.to(torch.bfloat16)
+        if getattr(self, "hydra_proj", None) is not None:
+            self.hydra_proj.weight.data = self.hydra_proj.weight.data.to(torch.bfloat16)
+        for nm in ("hydra_emb2", "hydra_emb3", "hydra_emb4"):
+            p = getattr(self, nm, None)
+            if p is not None:
+                p.data = p.data.to(torch.bfloat16)
+        for blk in self.layers:
+            for nm in ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj", "ve_proj"):
+                mod = getattr(blk, nm, None)
+                if mod is not None and getattr(mod, "weight", None) is not None:
+                    mod.weight.data = mod.weight.data.to(torch.bfloat16)
+        self.mark_weights_dirty()
+        return self
+
     def hidden(self, ids: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int = 0, num_passes=None):
         """ids [N] flattened -> final-normed hidden states [N, D] (`bf16` on CUDA, `fp32` on CPU)."""
         n_passes = self.c["loop_num_passes"] if num_passes is None else int(num_passes)

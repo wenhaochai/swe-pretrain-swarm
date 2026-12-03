@@ -589,6 +589,8 @@ def build_member_model(mcfg: dict, device: torch.device, state_dict=None) -> nn.
             m = Inkling2Mini(mcfg, init_weights=False)
         m.load_state_dict(state_dict, assign=True)
         m.eval()
+        if device.type == "cuda" and hasattr(m, "precast_eval_bf16_"):
+            m.precast_eval_bf16_()
         return m
     return Inkling2Mini(mcfg).to(device)
 
@@ -652,13 +654,15 @@ class _M:
         return self.tok.encode(text, add_special_tokens=False).offsets
 
     def _head_weight_t(self, m: nn.Module, dtype: torch.dtype) -> torch.Tensor:
-        h_rows = getattr(m, "head_surface_rows", None)
-        if h_rows is not None and h_rows.numel() > 0:
-            import lexical
-            return lexical.compose_vocab(m.lm_head.weight, h_rows).to(dtype).t()
         cache = getattr(m, "_cached_wt", None)
         if cache is None or cache.dtype != dtype or cache.device != m.lm_head.weight.device:
-            cache = m.lm_head.weight.detach().to(dtype).t().contiguous()
+            h_rows = getattr(m, "head_surface_rows", None)
+            if h_rows is not None and h_rows.numel() > 0:
+                import lexical
+                w = lexical.compose_vocab(m.lm_head.weight.detach(), h_rows.detach())
+            else:
+                w = m.lm_head.weight.detach()
+            cache = w.to(dtype).t().contiguous()
             m._cached_wt = cache
         return cache
 
