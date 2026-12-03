@@ -1,0 +1,15 @@
+{
+  "status": "staged ([Data v2][15m] fast_camel_conj V=32,768 tokenizer + eval_iso_bos shifted-window BOS alignment + bit-exact 1.83x retok & 3.13x pure-CPU sharded pretag + SplitMix64 rank-sync extra + inplace Stage 2->3, ready for job 5)",
+  "group": "Data-v2",
+  "setup": "15m",
+  "submission_sha256": "f715c145a6deeb260781d71adfb3463f2b5bd04f88df7f871095b6dac3e35ec8",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-07/data-v2-exp02",
+  "builds_on": [
+    "sr-07/data-v2-exp02@fa483c89e",
+    "sr-27/exp17e-v2-conj2nd-tok-15m@8e021458f",
+    "sr-28/data-v2-exp03-cartesia-camel-15m@363c496b8"
+  ],
+  "notes": "Paired seed=0 900s cumulative rung 3 vs sr-07/data-v2-exp02 with all 11/11 frozen trunk/optim/kernel .py files 100% SHA-256 byte-identical to /opt/start/data_ref. Adds: (1) empirical 5-variant tokenizer benchmark winner fast_camel_conj (V=32,768, FAST_CAMEL_PAT without post-word space + round-robin tc_spans --tok_fit_tc_frac=0.25 + sys_macro_strip_bpe + 1st/2nd-order RFC-8259 conjugate BPE completion --tok_conj_reserve=512: cat7%=85.96% (+0.71%), DualSurface lex_share=28.99% (+1.91%), n_bij_pairs 132->263 (2.0x), n_sec_escape 9->94 (10.4x), fit ~2x faster); (2) eval-isomorphic cropped-window [bos_id] prepend (eval_iso_bos matching nanotb/bpb.py:43 across assemble_and_tag_bin_fast, ExtraWindowStream, _eval_static_val_bpb, and _fit_and_fold_val_temp); (3) 100% SHA-256 bit-exact startup acceleration (1.83x fused decode+encode retok + 3.13x PyArrow pc.take zero-copy memoryview & pure-CPU extra_stream.py --pretag-worker sharding); (4) stateless SplitMix64 rank-synchronized should_use_extra + CUDA_VISIBLE_DEVICES=\"\" on extra workers + in-place Stage 2->3 transition."
+}
