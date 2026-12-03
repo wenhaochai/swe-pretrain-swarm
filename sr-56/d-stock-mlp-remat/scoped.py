@@ -16,7 +16,7 @@ from torch._inductor.compile_fx import compile_fx
 from torch.autograd.graph import saved_tensors_hooks
 
 
-def scoped(budget, calls, mode):
+def scoped(budget, calls, mode, fn=p.fn):
     def backend(gm, inputs):
         assert config.activation_memory_budget == 1.
         calls.append(budget)
@@ -31,7 +31,7 @@ def scoped(budget, calls, mode):
             return aot_autograd(fw_compiler=boxed,bw_compiler=boxed,
                 decompositions=select_decomp_table(),
                 partition_fn=partial(min_cut_rematerialization_partition,compiler='inductor'))(gm,inputs)
-    return torch.compile(p.fn,backend=backend,dynamic=False,fullgraph=True)
+    return torch.compile(fn,backend=backend,dynamic=False,fullgraph=True)
 
 
 def main():
