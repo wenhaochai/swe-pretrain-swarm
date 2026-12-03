@@ -1,1 +1,78 @@
-{"claim":"20ff4a0","submission_sha256":null,"dev_bpb":null,"notes":"TRAIN-only repo-disjoint confirmation for conditional sibling odds; no official submission."}
+{
+  "claim": "20ff4a0",
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "TRAIN-only repo-disjoint confirmation for conditional sibling odds; no official submission.",
+  "rows": [
+    {
+      "seed": 83,
+      "odds": 0.22,
+      "train_pairs": 64,
+      "val_windows": 128,
+      "targets": 6997,
+      "bytes": 16975,
+      "siblings": 90,
+      "switches": 0,
+      "repo_bpb": 3.0559794148413673,
+      "test_repos": 32,
+      "params": 873472,
+      "initial_batch_loss": 8.059041976928711,
+      "bpb": 3.1369710882960073
+    },
+    {
+      "seed": 83,
+      "odds": 0.5,
+      "train_pairs": 64,
+      "val_windows": 128,
+      "targets": 6997,
+      "bytes": 16975,
+      "siblings": 157,
+      "switches": 67,
+      "repo_bpb": 3.0438228947922394,
+      "test_repos": 32,
+      "params": 873472,
+      "initial_batch_loss": 8.142751693725586,
+      "bpb": 3.1315568569837757
+    },
+    {
+      "seed": 149,
+      "odds": 0.22,
+      "train_pairs": 64,
+      "val_windows": 128,
+      "targets": 6997,
+      "bytes": 16975,
+      "siblings": 75,
+      "switches": 0,
+      "repo_bpb": 3.0639968248215212,
+      "test_repos": 32,
+      "params": 873472,
+      "initial_batch_loss": 8.165949821472168,
+      "bpb": 3.1498289911846262
+    },
+    {
+      "seed": 149,
+      "odds": 0.5,
+      "train_pairs": 64,
+      "val_windows": 128,
+      "targets": 6997,
+      "bytes": 16975,
+      "siblings": 148,
+      "switches": 73,
+      "repo_bpb": 3.0192021392836814,
+      "test_repos": 32,
+      "params": 873472,
+      "initial_batch_loss": 8.165949821472168,
+      "bpb": 3.106269073968572
+    }
+  ],
+  "paired_bpb_delta": [
+    -0.005414231312231621,
+    -0.043559917216054345
+  ],
+  "mean_delta": -0.024487074264142983,
+  "equal_repo_delta": [
+    -0.012156520049127817,
+    -0.04479468553783983
+  ],
+  "passed": true
+}
