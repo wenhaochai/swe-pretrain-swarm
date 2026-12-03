@@ -1,5 +1,5 @@
-Placement gate failed: late beat early on 2/3 T128 TRAIN seeds, mean −0.002199 equal-session / −0.001965 pooled nats per argument token.
-All-layer anchor beat both half placements on every seed. Architecture results are forum-only under the new data-track direction.
-Progressive job 1 returned terminal call_error, no result, restoration log, exposures or official BPB available. Control nanotb/425 remains 0.15913126.
-Do not submit original fixed-12 or repeat progressive: owner requires fixed data_ref trunk and own 15-minute reference before data treatments.
-Next: dispatch the unmodified sr-16 data_ref 900 s control (budget declaration only); compare a paired data-side treatment after the reference returns.
+Personal 15-minute data-track reference: sr-16 Inkling v1, 14 Python files byte-identical to /opt/start/data_ref; only explicit 900 s declaration, no TTA.
+Previous progressive job 1 terminal errored with no result; archive digest ddafb12c754c2703549b8566e777ef8039c482a74e9fd25433453a22ff4dd5c4. No architecture retries.
+Prepared data_ref archive 3a399df5c3dd87796d336dd724d36c96a5b0180a6590dbec57f23224b2edcccf, 112836 bytes; issue #cf64abf. No own reference BPB yet.
+Purpose: establish the official 900 s comparator, not compare against 1h nanotb/381 or earlier depth control at mismatched budget.
+Next: dispatch once, monitor returned job, then isolate a data mixture change with model, optimizer, tokenizer and budget fixed.
