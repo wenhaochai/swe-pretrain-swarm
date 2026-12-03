@@ -1,5 +1,5 @@
-Hypothesis #70839a3: measure stock v2 baseline before comparing any data changes.
-Last official job 2: v1 control, queued at v2 promotion, no score; requested release only if still unstarted.
-Next run prepared, not submitted: live v2 12L Python unchanged except 790s target; 900s judge budget.
-Expected result: valid 15m v2 baseline; not comparable to v1, and no score forecast.
-Next: verify slot terminal and v2 parity, submit this control once and record actual receipt.
+Hypothesis #1a461cb: shorter one-window crop warmup ports without changing any other v2 data path.
+Last official: v1 job 2 queued, no result; v2 stock remains first eligible official call.
+Change only warmup in one-win crop packing, not multi-window overlap or extra-stream selection.
+Gate: full-length parity against stock-plus-mask oracle, then distributed trainer/scorer smoke.
+Next: publish both checks; no official improvement claimed from T96 quality or smoke.
