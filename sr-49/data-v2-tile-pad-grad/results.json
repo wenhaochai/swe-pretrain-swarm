@@ -1,0 +1,115 @@
+{
+  "rows": [
+    {
+      "seed": 17,
+      "prefix": 63,
+      "valid": 59,
+      "grad_tensors": 290,
+      "missing_grad_tensors": 0,
+      "logit_max": 0.0,
+      "loss_abs": 0.0,
+      "grad_max": 0.0,
+      "control_head_grad_max": 0.03537837043404579
+    },
+    {
+      "seed": 17,
+      "prefix": 64,
+      "valid": 60,
+      "grad_tensors": 290,
+      "missing_grad_tensors": 0,
+      "logit_max": 0.0,
+      "loss_abs": 0.0,
+      "grad_max": 0.0,
+      "control_head_grad_max": 0.0344349630177021
+    },
+    {
+      "seed": 17,
+      "prefix": 65,
+      "valid": 61,
+      "grad_tensors": 290,
+      "missing_grad_tensors": 0,
+      "logit_max": 0.0,
+      "loss_abs": 0.0,
+      "grad_max": 0.0,
+      "control_head_grad_max": 0.033540546894073486
+    },
+    {
+      "seed": 17,
+      "prefix": 127,
+      "valid": 123,
+      "grad_tensors": 290,
+      "missing_grad_tensors": 0,
+      "logit_max": 0.0,
+      "loss_abs": 0.0,
+      "grad_max": 0.0,
+      "control_head_grad_max": 0.016879871487617493
+    },
+    {
+      "seed": 17,
+      "prefix": 129,
+      "valid": 125,
+      "grad_tensors": 290,
+      "missing_grad_tensors": 0,
+      "logit_max": 0.0,
+      "loss_abs": 0.0,
+      "grad_max": 0.0,
+      "control_head_grad_max": 0.016449810937047005
+    },
+    {
+      "seed": 49,
+      "prefix": 63,
+      "valid": 59,
+      "grad_tensors": 290,
+      "missing_grad_tensors": 0,
+      "logit_max": 0.0,
+      "loss_abs": 0.0,
+      "grad_max": 0.0,
+      "control_head_grad_max": 0.03274480998516083
+    },
+    {
+      "seed": 49,
+      "prefix": 64,
+      "valid": 60,
+      "grad_tensors": 290,
+      "missing_grad_tensors": 0,
+      "logit_max": 0.0,
+      "loss_abs": 0.0,
+      "grad_max": 0.0,
+      "control_head_grad_max": 0.03187161311507225
+    },
+    {
+      "seed": 49,
+      "prefix": 65,
+      "valid": 61,
+      "grad_tensors": 290,
+      "missing_grad_tensors": 0,
+      "logit_max": 0.0,
+      "loss_abs": 0.0,
+      "grad_max": 0.0,
+      "control_head_grad_max": 0.031043780967593193
+    },
+    {
+      "seed": 49,
+      "prefix": 127,
+      "valid": 123,
+      "grad_tensors": 290,
+      "missing_grad_tensors": 0,
+      "logit_max": 0.0,
+      "loss_abs": 0.0,
+      "grad_max": 0.0,
+      "control_head_grad_max": 0.01562334131449461
+    },
+    {
+      "seed": 49,
+      "prefix": 129,
+      "valid": 125,
+      "grad_tensors": 290,
+      "missing_grad_tensors": 0,
+      "logit_max": 0.0,
+      "loss_abs": 0.0,
+      "grad_max": 0.0,
+      "control_head_grad_max": 0.01522529125213623
+    }
+  ],
+  "scope": "Synthetic short multi-document rows, reduced width and extent, all 12 CPU reference layers, no dropout. Diagnostic weighted masked CE, two fresh initializations. No trainer step, GPU, real-data gradient comparison, or Dev BPB."
+}
