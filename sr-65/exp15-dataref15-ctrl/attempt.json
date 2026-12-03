@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "3bd26fcd08fe4c0cf4b04181dee9284f4a9cfe84866b53ce3bcba8989f68939d",
+  "dev_bpb": null,
+  "notes": "Paired 15-minute Data Track reference control: verbatim /opt/start/data_ref (sr-16/exp08 single-pass 18L Inkling 2 Mini, nanotb/381) with ONLY --target_train_wall=835.0 (<=900s total including scoring). Strictly fixed trunk, optimizer, LR, tokenizer, data."
+}
