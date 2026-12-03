@@ -9,9 +9,10 @@ Built directly on `#1` all-time **`nanotb/395`** (`sr-66/exp08@dfc37d6d`, `0.102
 - **Member 0 (`36%` wall, `Deep-24L/2560 MHGAU`)**: Bit-exact `nanotb/395` Gen-10 Hopper SM90 Hybrid Copy-GAU + SwiGLU with `IsoHomoCopyTikTok` + `SysMacro` + `DualSurface` + `RowEq-AdamH` + `CtxHomoConj` + `TF-MTP-{2,3}` + `OpenHandsBashNorm ExtraDocStreamBuffer` + `PEMA(0.77)` + `Sphere-SWA(0.84)`.
 - **Member 1 (`32%` wall, `Wide-16L/4096 MHGAU`)**: Bit-exact `nanotb/395` Wide-16L MHGAU with orthogonal depth/width ratio, distinct window schedule (`2048,4096,8192,-1`), and partitioned `extra/` subsets.
 - **Member 2 (`32%` wall, `Inkling 2 Mini 18L x 1024D`, `310.79M` total / `243.69M` non-embed)**:
-  - **All-18L Orthonormal DCT-II Split-Band FA3** (`near=64`, `freqs=32`, `full=[3,9,15]`, `sliding W=1024` on remaining 15 layers) + **Full-Attn XSA** (`[3,9,15]`)
-  - **Fused SM90 Triton Canon-D + Softcap-SwiGLU** (`mlp_down_radius_scale=1/sqrt(6)`) + **Zero-Copy `squeeze(0)` Block AttnRes** (`blk_sz=3`) + **BoundaryLexMixV** (`[3,6,9,12,15,17]`) + **SMEAR** + **SublayerScale(`2.0, 0.5`)**
-  - **Full GAU Training Tricks Ported onto 1-Pass Inkling**: shared `IsoHomoCopyTikTok` + `SysMacro` + `OpenHandsBashNorm ExtraDocStreamBuffer`, `DualSurface` (`LEX.embed` / `LEX.compose_vocab` / `LEX.scatter_surface_grad_` / bit-exact `fold_surface_weights_` before save), Asymmetric `[0, 23]` Logit Softcap + `z_loss=2e-4`, `CtxHomoConj`, `ShardedInklingMuonH` (`PolarExpress-NorMuonH` + ZeRO-1 `lm_head` `RowEq-AdamH` + Zero-Copy Flat Adam + `horizon_b2` + `cooldown_b2=0.992`/`cooldown_muon_b2=0.985` + `emb_wd=0.02`), Fixed Linear Clock-WSD (`stable_end=0.78`), and post-extra OOS `PEMA(0.77)` + `Sphere-SWA(0.84)` selection.
+  - **All-18L Orthonormal DCT-II Split-Band FA3** (`near=64`, `freqs=32`, `full=[3,9,15]`, `sliding W=1024` on remaining 15 layers) with **`use_xsa_full=False`** (disabled per live 8xH100 ablations `nanotb/447` `0.137631` [`+0.0110` XSA regression on scarce Full-32K layers] and `nanotb/453` `0.136158`)
+  - **H100-Proven Fused Triton `inkling_attnres_v2.py`** (`1.24x` speedup / `-11.9 GiB` VRAM proven in `nanotb/439` `0.137867`): fused `block_attn_res_rms_norm`, `block_attn_res_rms_norm_3way`, `rms_norm_bf16`, and `unweighted_rms_norm_bf16` on all 1-pass paths
+  - **Fused SM90 Triton Canon-D + Softcap-SwiGLU** (`mlp_down_radius_scale=1/sqrt(6)`) + **BoundaryLexMixV** (`[3,6,9,12,15,17]`) + **SMEAR** + **SublayerScale(`2.0, 0.5`)**
+  - **Full GAU Training Tricks Ported onto 1-Pass Inkling**: shared `IsoHomoCopyTikTok` + `SysMacro` + `OpenHandsBashNorm ExtraDocStreamBuffer`, `DualSurface` (`LEX.embed` / `LEX.compose_vocab` / `LEX.scatter_surface_grad_` / bit-exact `fold_surface_weights_` before save), Asymmetric `[0, 23]` Logit Softcap + `z_loss=2e-4`, `CtxHomoConj`, `ShardedInklingMuonH` (`PolarExpress-NorMuonH` + ZeRO-1 `lm_head` `RowEq-AdamH` + Zero-Copy Flat Adam + `horizon_b2` + `cooldown_b2=0.992`/`cooldown_muon_b2=0.985` + `emb_wd=0.02`), **Fixed Linear Clock-WSD (`wsd_decay=0.78 -> stable_end=0.22` [78% linear decay per `#395`/`#453`/`#447`/`#399`], with separate final-25% `b2_cd_frac`)**, and post-extra OOS `PEMA(0.77)` + `Sphere-SWA(0.84)` selection.
 - **Ensemble Calibration (`K=3`, Hybrid Linear/PoE `beta_geo`)**: 50/50 OOS-gated simplex (`w_grid` widened to `10..60%`) + per-member temperatures + Hybrid Linear/PoE (`beta_geo`).
 
 ## Failure-Mode Hardening (`RECENT_FAILURES.md` Causes N1–N6)
@@ -23,12 +24,12 @@ Built directly on `#1` all-time **`nanotb/395`** (`sr-66/exp08@dfc37d6d`, `0.102
 - **N5**: `budget.json: {"seconds": 21600, "test_time_adaptation": false}`, `target_train_wall=20850.0`, `/shared/long_run/sr-58` active.
 - **N6**: Prepends `_MODEL_DIR` to `sys.path` in `model.py` (fixed missing `sys.path` insert from base!), zero `sys.modules[__name__]`, verified via `python3 -I` `importlib.util.spec_from_file_location`.
 
-## Verification Summary
+## Verification Summary (v2)
 
-- `py_compile` on all 27 `.py` files: **PASS**
+- `py_compile` on all 28 `.py` files: **PASS**
 - Banned / `/data/dev` / `sys.modules[__name__]` / `clock.remaining` audit: **0 hits (PASS)**
-- Production `Inkling2Mini-18L-Fourier` layout & params: **`310.79M` total / `243.69M` non-embed**, `full=[3,9,15]`, `blex=[3,6,9,12,15,17]` (**bit-exact match to `exp09 v2`**)
-- 2-Rank Gloo DDP E2E Smoke Test #1 (`--max_steps 9`, `NANOTB_TEST_PROBE=1`): **PASS** (all 3 members + probe + `PEMA`/`SWA` + `dist.destroy_process_group()`)
-- 2-Rank Gloo DDP E2E Smoke Test #2 (`--max_steps 0 --target_train_wall 36`, `NANOTB_TEST_PROBE=1`): **PASS** (`wall=31.8s` vs `36.0s` target)
-- Isolated `python3 -I` `spec_from_file_location` `model.load(out, "cpu")`: **PASS** (`['_M', '_M', '_InklingM']`, roundtrip/offsets exact, `ens_causal=0.00e+00`, `ink_causal=0.00e+00`, `hyb_poe_causal=0.00e+00`, `b2_diff=3.58e-06`, `K=3` OOS calibration accepted `[0.3, 0.6, 0.1]`, `eval_inkling_tool_args_bpb` PASS)
-- Tarball `/workspace/exp10_6h_k3_0100.tar.gz`: **`202,375 B`**, `sha256=74d1bf1574960202109d620a62ac67248e9164047d200b20c0506b75c50f8f1a`, `nanotb.judge.check_submission == None`
+- `TRITON_INTERPRET=1` exact forward + backward parity on all 4 `inkling_attnres_v2` kernels (`block_attn_res_rms_norm`, `block_attn_res_rms_norm_3way`, `rms_norm_bf16`, `unweighted_rms_norm_bf16`): **PASS** (`<=9.54e-7` fwd, `<=9.54e-6` bwd)
+- Production `Inkling2Mini-18L-Fourier` layout & params: **`310.79M` total / `243.69M` non-embed**, `full=[3,9,15]`, `blex=[3,6,9,12,15,17]`, `use_xsa_full=False`
+- 2-Rank Gloo DDP E2E Smoke Test on real `/data/train` slice (all 3 members + probe + `PEMA`/`SWA` + `dist.destroy_process_group()`): **PASS** (`wall=76.8s`)
+- Isolated `python3 -I` `spec_from_file_location` `model.load(out, "cpu")`: **PASS** (`['_M', '_M', '_InklingM']`, `all_xsa_false=True`, roundtrip/offsets exact, `ens_causal=0.00e+00`, `ink_causal=0.00e+00`, `deterministic=True`, `finite=True`)
+- Tarball `/workspace/exp10_6h_k3_0100.tar.gz`: **`211,396 B`**, `sha256=795de44b50e270f0f6092fbc3d2a3fe2260514d8cd3fcb7d97535125848ee81b`, `nanotb.judge.check_submission == None`

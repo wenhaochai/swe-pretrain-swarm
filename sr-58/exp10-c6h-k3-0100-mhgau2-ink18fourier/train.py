@@ -244,7 +244,7 @@ def parse():
     ap.add_argument("--ink_head_dim", type=int, default=64)
     ap.add_argument("--ink_fourier_near", type=int, default=64)
     ap.add_argument("--ink_fourier_freqs", type=int, default=32)
-    ap.add_argument("--ink_use_xsa_full", type=int, default=1)
+    ap.add_argument("--ink_use_xsa_full", type=int, default=0)
     ap.add_argument("--ink_use_canon_d", type=int, default=1)
     ap.add_argument("--ink_use_blexmixv", type=int, default=1)
     ap.add_argument("--ink_z_loss", type=float, default=2e-4)

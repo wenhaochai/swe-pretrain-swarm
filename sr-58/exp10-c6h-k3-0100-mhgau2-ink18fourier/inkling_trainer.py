@@ -96,7 +96,7 @@ def build_inkling_cfg(args, ctok) -> dict:
         head_dim=int(getattr(args, "ink_head_dim", 64)),
         fourier_rel_near=int(getattr(args, "ink_fourier_near", 64)),
         fourier_rel_freqs=int(getattr(args, "ink_fourier_freqs", 32)),
-        use_xsa_full=bool(getattr(args, "ink_use_xsa_full", 1)),
+        use_xsa_full=bool(getattr(args, "ink_use_xsa_full", 0)),
         use_canon_d=bool(getattr(args, "ink_use_canon_d", 1)),
         use_blexmixv=bool(getattr(args, "ink_use_blexmixv", 1)),
         logit_softcap=sc_mode,
@@ -473,8 +473,9 @@ def train_inkling_member(
     swa_enable = bool(getattr(args, "swa_enable", 1))
     swa_start = float(getattr(args, "swa_start", 0.84))
     swa_every = max(1, int(getattr(args, "swa_every", 20)))
-    wsd_decay = 0.78
-    min_lr_frac = 0.015
+    wsd_decay = float(getattr(args, "wsd_decay", 0.78))
+    stable_end = max(0.0, 1.0 - wsd_decay)
+    min_lr_frac = float(getattr(args, "min_lr_frac", 0.015))
     use_conj = (conj_lut_gpu is not None) and (float(getattr(args, "beta_conj_max", 0.10)) > 0.0)
     beta_conj_max = float(getattr(args, "beta_conj_max", 0.10))
     conj_end = float(getattr(args, "conj_end", 0.92))
@@ -508,17 +509,18 @@ def train_inkling_member(
                 extra_buf.stop()
                 extra_stopped = True
 
-            # Fixed Linear Clock-WSD schedule (10:00 UTC owner confirmation: MuonH + Linear WSD)
+            # Linear Clock-WSD (`stable_end = 1 - wsd_decay = 0.22`, matching #395/#399/#447/#453)
             warm_steps = 25 if member_max_steps == 0 else max(1, min(25, member_max_steps // 10))
             if step <= warm_steps:
                 lr_scale = max(0.05, float(step) / float(max(1, warm_steps)))
                 cd_frac = 0.0
-            elif t_frac < wsd_decay:
+            elif t_frac <= stable_end:
                 lr_scale = 1.0
                 cd_frac = 0.0
             else:
-                cd_frac = min(1.0, max(0.0, (t_frac - wsd_decay) / max(1e-6, 1.0 - wsd_decay)))
-                lr_scale = 1.0 - (1.0 - min_lr_frac) * cd_frac
+                cd_frac = min(1.0, max(0.0, (t_frac - stable_end) / max(1e-6, wsd_decay)))
+                lr_scale = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * cd_frac)
+            b2_cd_frac = min(1.0, max(0.0, (t_frac - 0.75) / 0.25))
 
             batch_mult = float(cur_T * cur_B) / base_bt
             lr_m = peak_lr * lr_scale * (max(0.5, batch_mult) ** 0.35)
@@ -584,7 +586,7 @@ def train_inkling_member(
 
             st = opt.step(
                 lr_m, lr_a, ce_ws.gW_fp32_pad, head_works,
-                mom_cd_frac=cd_frac, batch_mult=batch_mult, b2_cd_frac=cd_frac,
+                mom_cd_frac=cd_frac, batch_mult=batch_mult, b2_cd_frac=b2_cd_frac,
             )
             go_clock = True if clock_mod is None else bool(clock_mod.stop())
             gnorm = float(st.get("gnorm_muon", 0.0))
