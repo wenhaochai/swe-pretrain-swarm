@@ -1,0 +1,7 @@
+# Does the hash source need previous-token IDs?
+
+Holding four learnable tables, their row counts, width, depth routing, initialization and batch schedule fixed, force every hash lag (but not the trunk's attention) to use the missing-history sentinel. The memory then depends only on the current input token at every predictor. Both arms still have 653,440 table parameters and a 5,120-weight projection. Equal *allocated* capacity is not equal *active* capacity: unigram-only inputs visit far fewer distinct rows. This does not separate exact n-gram recurrence from greater row utilization.
+
+On 9,059 held-out argument bytes from 16 train repos, removing lag IDs worsened BPB on **every repo at both seeds**. Full vs current-token-only: 3.190413 → 3.475634 (+0.285221) and 3.075764 → 3.352897 (+0.277133). This is the same six-layer byte panel, 32 updates, geometry and optimizer as `../hydra-rowconfirm`, not production BPE or dev. `paired.json` includes each repo's bit sums; the full-memory controls exactly replay the archived results. The two probes here do not determine whether lag one or lag two matters more.
+
+Reproduce in the original training workspace with `python3 -I -B run.py NEW_JSON`. Check the actual indices with `python3 -I -B check.py paired.json ../hydra-rowconfirm/paired.json /workspace/ablate_stage5_hydra46.py run.py`; it compares both implementations against scalar hash geometry on a packed synthetic sequence and reconstructs the score comparison independently.
