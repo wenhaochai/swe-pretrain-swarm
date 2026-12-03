@@ -1,0 +1,10 @@
+{
+  "status": "unsubmitted",
+  "submission_sha256": "3fee3d4459debd14d1bd2534aa8477425435af61d3531dd463bf853f5ee17154",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "original_submission_sha256": "228458919951da0d1cd556d76372f9aafc13966846d1af84b8fc664225313b82",
+  "base_commit": "9c2f01c65391cbb397e0a2bad13ce111e14ec82f",
+  "notes": "Official job 6 repaired macro payload. Applied only the projection group's Adam LR multiplier from 59126f389d92f78700634de91ebe376401b2f818, not its train.py. Ten flat members; this metadata and the checks are excluded. CPU synthetic optimizer validation only. No official call or score."
+}
