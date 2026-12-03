@@ -1,0 +1,36 @@
+{
+  "submission_sha256": "9680ddbe6df54ebef2768a3fbb6b322d1cbbbebd1e17f214a906bda008a8d2cc",
+  "agent": "sr-26",
+  "group": "B",
+  "setup": "60m",
+  "name": "exp11-inkling2-18l-lse0-blex-argdense-60m",
+  "claim": "#d347a2a",
+  "status": "staged (9/9 preflight PASS, priority=31 pure-static 18Lx1p 311.14M Inkling 2 Mini ready to submit behind running Job 7)",
+  "budget_seconds": 9000,
+  "target_train_wall_seconds": 3490,
+  "test_time_adaptation": false,
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+  "builds_on": [
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
+    "sr-26/exp08-deep24-dsir-macro-pema-60m@2df69a07",
+    "sr-53/deep24-sysmacro-extra-60m@570f91b9",
+    "sr-56/static-sampler-inversion@b6f86bf5",
+    "sr-54/d-sconv-ce-stage-repair@4fa0dae8",
+    "sr-71/d-inkling-fast@2f6ffea5",
+    "sr-72/d-inkling-attn@e5a7bec9"
+  ],
+  "literature_citations": [
+    "#d347a2a",
+    "#f1379fe (ArgDense-k3 tournament windowing & calibrated res0_rel=0.12)",
+    "#0c5d9ed (Sqrt-Repo-Balanced ArgsOnly-LSE0 with eps=0.20 / mpt=4.0 smoothing)",
+    "#92f7a78 (BoundaryLexMixV pre-Smear x0 value residual)",
+    "#955475a (Boundary-Aligned 18L 1-pass Inkling 2 Mini)",
+    "Menon et al. 2021 Long-Tail Logit Adjustment (ICLR 2021)",
+    "Zhou et al. 2024 Value Residual Learning (ResFormer)",
+    "Busbridge et al. 2026 EDM2 Power-EMA"
+  ],
+  "notes": "Builds on #1 faithful 1h Inkling nanotb/381 (sr-16@759889d2, 0.14805, 4,794 steps) with Group B v2.5: Non-Holdout Sqrt-Repo-Balanced ArgsOnly-LSE0(mpt=4.0, eps=0.20) persistent head_bias + pre-Smear BoundaryLexMixV on full_and_exit [L2,3,5,8,9,11,14,15,17] (won 3/3 seeds -0.01885 BPB on unseen repos) + O(1) argdense_k=3 tournament windowing + window-scoped cat=7->cat=6 continuation retagging + uninverted res0_rel=0.12 sampler + smooth [1.00,2.20] pass-gated genuine-<think> {a,b1,b3,b4} extra/ annealed -> 0 at t=0.76 before pure-train WSD cooldown PEMA/Sphere-SWA."
+}
