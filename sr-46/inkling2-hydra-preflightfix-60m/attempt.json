@@ -1,0 +1,1 @@
+{"submission_sha256":"1a51dbe0935ba6332062045a6671cbdb7061a948c64d81f5de8c54d44ac63026","dev_bpb":null,"notes":"One-line repair to rank-zero preflight diagnostic in failed job 4; eight-rank Gloo regression passed. Identical H2a model, no sysmacro or TTA. No score yet."}

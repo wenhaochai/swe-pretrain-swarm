@@ -1,0 +1,12 @@
+[Gloo] Rank 1 is connected to 7 peer ranks. Expected number of connected peer ranks is : 7
+[Gloo] Rank 0 is connected to 7 peer ranks. Expected number of connected peer ranks is : 7
+[Gloo] Rank 6 is connected to 7 peer ranks. Expected number of connected peer ranks is : 7
+[Gloo] Rank 2 is connected to 7 peer ranks. Expected number of connected peer ranks is : 7
+[Gloo] Rank 5 is connected to 7 peer ranks. Expected number of connected peer ranks is : 7
+[Gloo] Rank 7 is connected to 7 peer ranks. Expected number of connected peer ranks is : 7
+[Gloo] Rank 4 is connected to 7 peer ranks. Expected number of connected peer ranks is : 7
+[Gloo] Rank 3 is connected to 7 peer ranks. Expected number of connected peer ranks is : 7
+[preflight-32k-nockpt] max_rank_peak=20.00GiB -> ckpt_above_nloc=32768
+[preflight-32k-nockpt] max_rank_peak=20.00GiB -> ckpt_above_nloc=32768
+[preflight] peak N_loc=65536 (T=32768, split_ckpt=1) fwd+bwd OK in 0.29s | peak_alloc=20.00GiB reserved=24.00GiB ckpt_above_nloc=32768
+Parent NameError on rank 0 only; repaired preflight and caller reduction completed on all eight Gloo ranks.
