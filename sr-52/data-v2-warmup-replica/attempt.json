@@ -1,0 +1,22 @@
+{
+  "status": "launcher_timeout_after_one_arm",
+  "original_rows": [
+    {
+      "seed": 379,
+      "cut": 24,
+      "train_args": [
+        12115,
+        35895
+      ],
+      "eval_args": [
+        1391,
+        3976
+      ],
+      "train_windows": 144,
+      "eval_windows": 48,
+      "bpb": 2.4561358736380567
+    }
+  ],
+  "official": false,
+  "recovery": "Repeat full paired run under a longer launcher timeout, with both arms using same in-memory fixture."
+}
