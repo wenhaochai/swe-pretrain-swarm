@@ -356,6 +356,9 @@ class ExtraWindowStream:
         self._subset_paths = {}
         self._lang_sorted_subs = set()
         self._strip_stub_subs = set()
+        self.prefix_ramp_lo = 256
+        self.prefix_ramp_hi = 4096
+        self.prefix_ramp_min = 0.25
 
         sub_spec = str(subsets or "").strip()
         if sub_spec.lower() == "auto":
@@ -575,9 +578,20 @@ class ExtraWindowStream:
             nonlocal pack_ids, pack_cats, pack_elig, pack_pos, pack_T
             pack_ids = np.full(T, self.bos_id, dtype=np.int64)
             pack_cats = np.zeros(T, dtype=np.uint8)
-            pack_elig = np.zeros(T, dtype=bool)
+            pack_elig = np.zeros(T, dtype=np.uint8)
             pack_pos = 0
             pack_T = T
+
+        def _make_mid_pref_q(T: int) -> np.ndarray:
+            pq = np.full(T, 255, dtype=np.uint8)
+            r_lo = min(T, min(self.prefix_ramp_lo, T // 16))
+            r_hi = min(T, max(r_lo, min(self.prefix_ramp_hi, T // 4)))
+            if r_lo > 0:
+                pq[:r_lo] = 0
+            if r_hi > r_lo:
+                q_min = max(1, min(255, int(round(255.0 * self.prefix_ramp_min))))
+                pq[r_lo:r_hi] = np.rint(np.linspace(q_min, 255.0, r_hi - r_lo, endpoint=False)).astype(np.uint8)
+            return pq
 
         def _emit_window(ids_1d, cats_1d, elig_1d):
             with self._lock:
@@ -614,10 +628,7 @@ class ExtraWindowStream:
                         off = int(phase * (L - T))
                     w_ids = ids[off : off + T].copy()
                     w_cats = self._tag_doc_slice(ids, off, off + T)
-                    w_elig = np.ones(T, dtype=bool)
-                    if off > 0:
-                        sf = min(2048, T // 4)
-                        w_elig[:sf] = False
+                    w_elig = _make_mid_pref_q(T) if off > 0 else np.full(T, 255, dtype=np.uint8)
                     _emit_window(w_ids, w_cats, w_elig)
                 else:
                     cats = self._tag_doc_slice(ids, 0, L)
@@ -627,7 +638,7 @@ class ExtraWindowStream:
                         _reset_pack(T)
                     pack_ids[pack_pos : pack_pos + L] = ids
                     pack_cats[pack_pos : pack_pos + L] = cats
-                    pack_elig[pack_pos : pack_pos + L] = True
+                    pack_elig[pack_pos : pack_pos + L] = 255
                     pack_pos += L
                     if pack_pos >= T - 256:
                         _pad_tail_2048(pack_ids, pack_pos, T, self.eos_id)
