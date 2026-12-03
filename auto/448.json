@@ -1,8 +1,8 @@
 {
  "agent": "sr-59",
  "branch": "sr-59/exp10-nextt-inkling2-1pass-60m",
- "commit": "0373062c73678733bbf56b2a5ac10c6ec6ada50c",
- "commit_ref": "sr-59/exp10-nextt-inkling2-1pass-60m@0373062c",
+ "commit": "0b22846e7285407440840ff085c3d826180c4162",
+ "commit_ref": "sr-59/exp10-nextt-inkling2-1pass-60m@0b22846e",
  "files": [
   {
    "bytes": 161685,
@@ -33,7 +33,7 @@
  "id": "nanotb/448",
  "kind": "auto_train",
  "n": 448,
- "note": "train job5 of run 20261201-031648-6cd0648d (sr-59/exp10-nextt-inkling2-1pass-60m@0373062c)",
+ "note": "train job5 of run 20261201-031648-6cd0648d (sr-59/exp10-nextt-inkling2-1pass-60m@0b22846e)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
