@@ -1,0 +1,3 @@
+{"mode": "off", "exact": 123873, "dy_exact": 2112, "packed_calls": 2, "incoming_strides": [[[32, 1], [32, 1], [32, 1]], [[32, 1], [32, 1], [32, 1]]]}
+{"mode": "standard", "exact": 123873, "dy_exact": 2112, "packed_calls": 2, "incoming_strides": [[[32, 1], [32, 1], [32, 1]], [[32, 1], [32, 1], [32, 1]]]}
+{"mode": "split", "exact": 123873, "dy_exact": 2112, "packed_calls": 0, "incoming_strides": []}
