@@ -1,20 +1,20 @@
 """Group A (`sr-11/exp08-a60m-inkling2-unloop18-msar-lexmix-lse0`): Unlooped 18L Inkling 2 Mini (`D=1024`, `18L x 1p`) Trainer.
 
 Faithful full-width Inkling 2 Mini (`/opt/start/arch/inkling_2_mini`, Apache-2.0) unlooped to `18` unique physical layers
-(`loop_num_passes = 1`, `3` Block-AttnRes blocks of `6`, `15` sliding-1024 + `3` boundary-aligned full-32K layers at `[L3, L9, L15]`)
+(`loop_num_passes = 1`, `6` Block-AttnRes blocks of `3` at `[L0, L3, L6, L9, L12, L15]`, `15` sliding-1024 + `3` boundary-aligned full-32K layers at `[L3, L9, L15]`)
 on `/data/train` (and dynamic `/data/train/extra/` via 2-tier Trajectory-DSIR when present):
   - Group-D exact-equivalence SM90 kernel stack (`inkling_attn_fourier` `near=64, freqs=32` + Hopper FA3 `SPLIT_FAR` +
-    per-step `_split_band_pack` metadata reuse, `inkling_static_sconv`, `inkling_sconv`, `inkling_attnres`,
-    compiled `_MLP_POST` RMSNorm fusion, adaptive `68 GiB` uncheckpointed preflight guard, and CUDA BF16 precast `load()`)
-  - Multi-seed-validated `exp08` trunk + readout stack:
-    * Boundary-aligned `Full-32K` at `[L3, L9, L15]` (`full_attn_offset=3`)
-    * Boundary `MSAR-12` at `[L0, L6, L12]` (`+36.9K` params, `<eos>`-isolated 12-tap block-source mixer) + unbroken FP32 residual highway (`reset_boundary=0`)
+    per-step `_split_band_pack` metadata reuse, `inkling_canond_swiglu` packed zero-extra-VRAM Canon-D, `inkling_static_sconv`,
+    `inkling_sconv`, `inkling_attnres` `KP=8`, compiled `_MLP_POST` RMSNorm fusion, adaptive `68 GiB` uncheckpointed preflight guard, and CUDA BF16 precast `load()`)
+  - Multi-seed + 8xH100-validated (`nanotb/399` vs `nanotb/423` & `nanotb/429`) `exp08` trunk + readout stack:
+    * Boundary-aligned `Full-32K` at `[L3, L9, L15]` (`full_attn_offset=3`, `attn_res_block=3`, `reset_boundary=1`)
+    * Boundary `MSAR-12` at `[L0, L3, L6, L9, L12, L15]` (`+73.7K` params, `<eos>`-isolated 12-tap block-source mixer) + `Canon-D` (`use_canon_d=1`)
     * `Full-32K`-only `BoundaryLexMixV` at `[L3, L9, L15]` (`+0.786M` params, zero-init V residual pre-`v_conv`)
     * Per-layer `SublayerScale(attn=2.0, mlp=0.5)` + `<eos>`-isolated `Smear` + compile-away `DualSurface`
-    * Non-holdout `<tool_args>` `ArgsOnly-LSE0` `head_prior_bias` (`c + 8.0`, `linear_mb`) + repo-disjoint 6-step Newton post-logit `id_inv_tau[ids[t]]`
+    * Non-holdout `<tool_args>` `ArgsOnly-LSE0` `head_prior_bias` (`c + 8.0`, `linear_mb`) + `head_row_eq=0.15` + repo-disjoint 6-step Newton post-logit `id_inv_tau[ids[t]]`
   - Pre-CUDA 64-worker forked fused setup (`PackedBytes` + `worker_encoder` + `AtomicThinkMixin` + `token_bounds`) +
-    dual-corpus `system_bodies` prefix macros (`sr-53`) + `/mean_q` sampler fix (`sr-58`) + `>=1.15`-pass-gated `ExtraDSIRPool`
-  - Constant-`N_loc` (`32,768`) 2-Stage schedule (`16Kx16x1 -> 32Kx8x1`, `wsd_decay=0.22`, `lr_mult=0.90`) + 8x ZeRO-1 `ShardedInklingMuonH` +
+    dual-corpus `system_bodies` prefix macros (`sr-53`) + `/mean_q` sampler fix (`sr-58`, `repo_norm_q=1`) + active `ExtraDSIRPool` (`p_max=0.36`, annealing `[0.58 -> 0.78]` to `0%`)
+  - Constant-`N_loc` (`32,768`) 2-Stage schedule (`stage1_end=0.12`, `16Kx16x1 -> 32Kx8x1`, `wsd_decay=0.78`, `lr_mult=0.90`) + 8x ZeRO-1 `ShardedInklingMuonH(head_row_eq=0.15)` +
     split-half-gated re-origined `PEMA(0.78, g=2.50)` tournament + `1/tau*` + post-logit `id_inv_tau` calibration.
   - Zero external lookup bonuses, zero test-time adaptation, and strict train-split-only data access.
 """
@@ -150,7 +150,7 @@ def parse():
     ap.add_argument("--loop_passes", type=int, default=1)
     ap.add_argument("--loop_start", type=int, default=0)
     ap.add_argument("--loop_end", type=int, default=0)
-    ap.add_argument("--attn_res_block", type=int, default=6)
+    ap.add_argument("--attn_res_block", type=int, default=3)
     ap.add_argument("--loop_gate_rank", type=int, default=32)
     ap.add_argument("--checkpoint_loop", type=int, default=0)
     ap.add_argument("--ckpt_start", type=int, default=0)
@@ -159,14 +159,14 @@ def parse():
     ap.add_argument("--use_smear", type=int, default=1)
     ap.add_argument("--smear_cap", type=float, default=0.20)
     ap.add_argument("--smear_bias_init", type=float, default=-2.0)
-    ap.add_argument("--reset_boundary", type=int, default=0)
+    ap.add_argument("--reset_boundary", type=int, default=1)
     ap.add_argument("--use_hydra_source", type=int, default=0)
     ap.add_argument("--use_boundary_msar", type=int, default=1)
     ap.add_argument("--use_lexmix_v", type=int, default=1)
     ap.add_argument("--lexmix_every", type=int, default=0)
     ap.add_argument("--lexmix_gate_dim", type=int, default=32)
     ap.add_argument("--lexmix_bias_init", type=float, default=-1.5)
-    ap.add_argument("--use_canon_d", type=int, default=0)
+    ap.add_argument("--use_canon_d", type=int, default=1)
     ap.add_argument("--canon_d_gain", type=float, default=3.0)
     ap.add_argument("--use_q_canon", type=int, default=0)
     ap.add_argument("--use_sublayer_scale", type=int, default=1)
@@ -181,12 +181,12 @@ def parse():
     ap.add_argument("--readout_mode", type=str, default="linear_mb", choices=("linear_mb", "tanh30"))
     ap.add_argument("--readout_softcap", type=float, default=30.0)
     ap.add_argument("--use_extra_dsir", type=int, default=1)
-    ap.add_argument("--extra_min_prim_passes", type=float, default=1.15)
-    ap.add_argument("--extra_start_frac", type=float, default=0.45)
-    ap.add_argument("--extra_ramp_frac", type=float, default=0.05)
-    ap.add_argument("--extra_max_p", type=float, default=0.10)
+    ap.add_argument("--extra_min_prim_passes", type=float, default=0.0)
+    ap.add_argument("--extra_start_frac", type=float, default=0.06)
+    ap.add_argument("--extra_ramp_frac", type=float, default=0.04)
+    ap.add_argument("--extra_max_p", type=float, default=0.36)
     ap.add_argument("--extra_anneal_start", type=float, default=0.58)
-    ap.add_argument("--extra_anneal_end", type=float, default=0.72)
+    ap.add_argument("--extra_anneal_end", type=float, default=0.78)
     ap.add_argument("--oos_tau_sweep", type=int, default=1)
     ap.add_argument("--use_id_inv_tau", type=int, default=1)
     ap.add_argument("--aux_fit_docs", type=int, default=48)
@@ -194,15 +194,16 @@ def parse():
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage3_double_batch", type=int, default=0)
     ap.add_argument("--stage3_grad_accum", type=int, default=2)
-    ap.add_argument("--stage1_end", type=float, default=0.20)
+    ap.add_argument("--stage1_end", type=float, default=0.12)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.22)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
     ap.add_argument("--sde_ramp_steps", type=int, default=32)
     ap.add_argument("--horizon_b2", type=int, default=1)
+    ap.add_argument("--head_row_eq", type=float, default=0.15)
     # Within-Repo PPS + Golden-Ratio Antithetic 1-Win Rotating FFD (pure fraction, zero split-fitted constants)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
@@ -215,7 +216,7 @@ def parse():
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.16)
     ap.add_argument("--dup_rel", type=float, default=0.22)
-    ap.add_argument("--repo_norm_q", type=int, default=0)
+    ap.add_argument("--repo_norm_q", type=int, default=1)
     ap.add_argument("--meta_timeout_s", type=float, default=95.0)
     # CustomTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`) + system_bodies macros
     ap.add_argument("--target_vocab", type=int, default=32768)
@@ -2161,7 +2162,7 @@ def clock_wsd_schedule(
     t_frac: float,
     peak_lr: float,
     warmup_steps: int = 30,
-    wsd_decay: float = 0.22,
+    wsd_decay: float = 0.78,
     min_lr_frac: float = 0.015,
     anneal_start: float = 0.68,
     anneal_min: float = 0.15,
@@ -3515,6 +3516,7 @@ def _run_main():
             horizon_b2=bool(args.horizon_b2),
             mom_warm_steps=200,
             emb_wd=float(args.emb_wd),
+            head_row_eq=float(args.head_row_eq),
         )
         if args.compile and device.type == "cuda":
             opt.warmup_compiled_helpers()
@@ -3899,8 +3901,8 @@ def _run_main():
                 f"subscale={int(bool(args.use_sublayer_scale))} smear={int(bool(args.use_smear))} dualsurf={int(bool(args.use_dualsurf))} "
                 f"msar={int(bool(args.use_boundary_msar))} canond={int(bool(args.use_canon_d))} hydra={int(bool(args.use_hydra_source))} "
                 f"lexmix={int(bool(args.use_lexmix_v))} qcanon={int(bool(args.use_q_canon))} rst_b={int(bool(args.reset_boundary))} "
-                f"prior={args.prior_mode}({int(bool(args.use_head_prior_bias))}) readout={args.readout_mode} "
-                f"extra_p0={extra_sched.get('p_plateau', 0.0):.3f} "
+                f"prior={args.prior_mode}({int(bool(args.use_head_prior_bias))}) readout={args.readout_mode} head_eq={args.head_row_eq:.2f} "
+                f"wsd={args.wsd_decay:.2f} extra_p0={extra_sched.get('p_plateau', 0.0):.3f} "
                 f"repo_norm_q={int(bool(args.repo_norm_q))} pema=({args.pema_enable},g={args.pema_gamma}) "
                 f"swa_k={args.swa_k} train_budget={m_budget_s:.1f}s smem_ce={smem_ok} stages={stages}",
                 flush=True,
