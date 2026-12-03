@@ -59,7 +59,7 @@ from nanotb import clock
 from nanotb.score import assistant_spans, model_output_mask, span_bytes, tool_args_spans, tool_call_spans
 import cuda_kernels as CK
 import kprof as KP  # sr-71 group D: per-step GPU timing + one kernel profile per stage, printed last
-KP.TITLE = "1-pass D=1024 Inkling 2 Mini + group D stack (sr-69 no-ckpt preflight), step profile"
+KP.TITLE = "1-pass D=1024 Inkling 2 Mini + group D stack (sr-69 no-ckpt preflight, S1/S2 only), step profile"
 import model as M
 import optim_zero1 as OZ
 
@@ -118,7 +118,7 @@ def parse():
     ap.add_argument("--try_no_ckpt", type=int, default=1)   # sr-69: 1 pass -> drop checkpointing if the preflight fits
     # Constant-N_loc Progressive Schedule + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
-    ap.add_argument("--stage3_double_batch", type=int, default=1)
+    ap.add_argument("--stage3_double_batch", type=int, default=0)   # sr-71 profile: no 32Kx16 stage -> no-ckpt fits at 32Kx8
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)

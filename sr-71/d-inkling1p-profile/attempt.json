@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "4cb9c4917a205aa8c2b45e800edef9fc6e4d462fe9a28b04fea96cb1e992628f",
+  "submission_sha256": "e81ec6ef3be2c7f3677d4b2f807d9d9d94713766e3a039aa9b71878ae19c346f",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "budget_seconds": 9000.0,
   "reached": false,
-  "notes": "Group D profile: sr-69/exp08-inkling-noloop-60m@d098e66c (1-pass D=1024 Inkling 2 Mini, sr-52 group D build, no-ckpt preflight) with target_train_wall 770 and kprof per-step GPU timing + one kernel profile per stage. Auto-submitted when sr-71 job 7 leaves the queue. Superseded archive f91e1783 (split-ckpt base) was never submitted."
+  "notes": "Group D profile: sr-69/exp08-inkling-noloop-60m@d098e66c (1-pass D=1024 Inkling 2 Mini, group D build) with target_train_wall 770, kprof per-step GPU timing + one kernel profile per stage, and --stage3_double_batch 0 so the no-ckpt preflight fits (S1 16Kx16, S2 32Kx8; no 32Kx16 stage). Post-reboot resubmission, sr-71 job 0. Builds-on: sr-69/exp08-inkling-noloop-60m@89eb75f5. Superseded archives 4cb9c491 and f91e1783 were never run."
 }
