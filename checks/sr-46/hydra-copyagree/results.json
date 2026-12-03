@@ -1,0 +1,99 @@
+{
+  "sessions": 12,
+  "tokenizer": {
+    "vocab_padded": 14592,
+    "pieces": 14559,
+    "specials": 12,
+    "macros": 1,
+    "eos": 14560,
+    "ordered_piece_digest": "f7a2e3aeed7fceee4d406e2e0377cad22d38c60311da037324cc591a5a484e1b"
+  },
+  "source_sha256": "5041186e29c2518345cdc8f4da352633811d7ed9e6123ea046a8ed39ee2e874c",
+  "arg_bytes": 134943,
+  "buckets": {
+    "arg": {
+      "denominator": 134943,
+      "targets": 39800,
+      "groups": {
+        "inactive": {
+          "targets": 7895,
+          "active": 0,
+          "hits": 0,
+          "coverage": 0.0,
+          "constant_wrong_floor": 0.0,
+          "gate_wrong_floor": 0.0,
+          "correct_downweighted": 0
+        },
+        "first": {
+          "targets": 8692,
+          "active": 8692,
+          "hits": 6820,
+          "coverage": 0.21839195979899498,
+          "constant_wrong_floor": 0.03221100311708753,
+          "gate_wrong_floor": 0.004465955207970345,
+          "correct_downweighted": 6820
+        },
+        "agree": {
+          "targets": 18616,
+          "active": 18616,
+          "hits": 16770,
+          "coverage": 0.4677386934673367,
+          "constant_wrong_floor": 0.03176362807379465,
+          "gate_wrong_floor": 0.03176362807379465,
+          "correct_downweighted": 0
+        },
+        "conflict": {
+          "targets": 4597,
+          "active": 4597,
+          "hits": 1112,
+          "coverage": 0.11550251256281407,
+          "constant_wrong_floor": 0.05996546253368058,
+          "gate_wrong_floor": 0.008314024519111458,
+          "correct_downweighted": 1112
+        }
+      }
+    },
+    "other": {
+      "denominator": 391369,
+      "targets": 391369,
+      "groups": {
+        "inactive": {
+          "targets": 110687,
+          "active": 0,
+          "hits": 0,
+          "coverage": 0.0,
+          "constant_wrong_floor": 0.0,
+          "gate_wrong_floor": 0.0,
+          "correct_downweighted": 0
+        },
+        "first": {
+          "targets": 90109,
+          "active": 90109,
+          "hits": 61277,
+          "coverage": 0.23024051470607024,
+          "constant_wrong_floor": 0.17105552772905477,
+          "gate_wrong_floor": 0.02371631588550046,
+          "correct_downweighted": 61277
+        },
+        "agree": {
+          "targets": 131103,
+          "active": 131103,
+          "hits": 114677,
+          "coverage": 0.334985652926011,
+          "constant_wrong_floor": 0.09745276423687062,
+          "gate_wrong_floor": 0.09745276423687062,
+          "correct_downweighted": 0
+        },
+        "conflict": {
+          "targets": 59470,
+          "active": 59470,
+          "hits": 12770,
+          "coverage": 0.15195378274722832,
+          "constant_wrong_floor": 0.2770634414867806,
+          "gate_wrong_floor": 0.03841398279178938,
+          "correct_downweighted": 12770
+        }
+      }
+    }
+  }
+}

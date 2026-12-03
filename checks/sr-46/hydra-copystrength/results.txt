@@ -1,0 +1,61 @@
+46211 96 original-panel arg fit by order (0=pooled): {'0': 0.8013455731771346, '2': 0.5888999052137509, '4': 0.6907737896876469, '8': 0.8872558045547603}
+46211 96 original global/per-order mean posterior weights on ALL active predictors 0.73836 0.69408
+fixed grid arg BPB / other BPT: [(0.05, 1.719737, 5.614399), (0.2, 1.540687, 5.162751), (0.31, 1.482736, 5.015373), (0.5, 1.423266, 4.868988), (0.65, 1.396567, 4.811868), (0.8, 1.385819, 4.807345), (0.9, 1.394385, 4.862159), (0.95, 1.413143, 4.945285)]
+46211 96 original global minus fit arg BPB/wins, other BPT/wins -0.0030372 9 0.0010043 3
+46211 96 original per_order minus orderfit arg BPB/wins, other BPT/wins 0.0077532 4 -0.0254244 10
+46211 96 original orderfit minus fit arg BPB/wins, other BPT/wins -0.0089292 13 0.0233919 4
+46211 96 original global minus w0.8 arg BPB/wins, other BPT/wins -0.0030383 9 0.0013039 3
+46211 96 original global minus w0.31 arg BPB/wins, other BPT/wins -0.0999551 14 -0.2067249 14
+46211 96 transfer global/per-order mean posterior weights on ALL active predictors 0.74721 0.69182
+fixed grid arg BPB / other BPT: [(0.05, 1.546767, 5.422854), (0.2, 1.403176, 4.922419), (0.31, 1.356377, 4.757169), (0.5, 1.308107, 4.589618), (0.65, 1.286325, 4.519705), (0.8, 1.277488, 4.503647), (0.9, 1.28442, 4.550169), (0.95, 1.299703, 4.627785)]
+46211 96 transfer global minus fit arg BPB/wins, other BPT/wins -0.005413 24 0.0033721 2
+46211 96 transfer per_order minus orderfit arg BPB/wins, other BPT/wins 0.0119588 7 -0.0365542 28
+46211 96 transfer orderfit minus fit arg BPB/wins, other BPT/wins -0.0102455 30 0.0371683 4
+46211 96 transfer global minus w0.8 arg BPB/wins, other BPT/wins -0.0054147 24 0.0035678 2
+46211 96 transfer global minus w0.31 arg BPB/wins, other BPT/wins -0.0843036 30 -0.2499537 32
+46211 256 original-panel arg fit by order (0=pooled): {'0': 0.7835271885838524, '2': 0.5587233919904886, '4': 0.6631080906360496, '8': 0.876098658542998}
+46211 256 original global/per-order mean posterior weights on ALL active predictors 0.66374 0.62194
+fixed grid arg BPB / other BPT: [(0.05, 1.399833, 4.854221), (0.2, 1.238941, 4.522209), (0.31, 1.186998, 4.416626), (0.5, 1.134388, 4.317859), (0.65, 1.111668, 4.287668), (0.8, 1.104216, 4.304797), (0.9, 1.114719, 4.372009), (0.95, 1.134384, 4.460851)]
+46211 256 original global minus fit arg BPB/wins, other BPT/wins 0.0047428 7 0.0004316 4
+46211 256 original per_order minus orderfit arg BPB/wins, other BPT/wins 0.0124396 3 -0.0221828 10
+46211 256 original orderfit minus fit arg BPB/wins, other BPT/wins -0.0088572 12 0.0145407 4
+46211 256 original global minus w0.8 arg BPB/wins, other BPT/wins 0.0045924 7 -0.0047837 8
+46211 256 original global minus w0.31 arg BPB/wins, other BPT/wins -0.07819 14 -0.1166127 14
+46211 256 transfer global/per-order mean posterior weights on ALL active predictors 0.6346 0.61086
+fixed grid arg BPB / other BPT: [(0.05, 1.223831, 4.593157), (0.2, 1.092176, 4.236699), (0.31, 1.04996, 4.12031), (0.5, 1.007281, 4.007269), (0.65, 0.988882, 3.967605), (0.8, 0.982907, 3.975565), (0.9, 0.991542, 4.035716), (0.95, 1.007628, 4.119587)]
+46211 256 transfer global minus fit arg BPB/wins, other BPT/wins 0.0029652 17 0.0003846 12
+46211 256 transfer per_order minus orderfit arg BPB/wins, other BPT/wins 0.0156827 4 -0.0306536 30
+46211 256 transfer orderfit minus fit arg BPB/wins, other BPT/wins -0.0101433 29 0.0248466 5
+46211 256 transfer global minus w0.8 arg BPB/wins, other BPT/wins 0.0028319 17 -0.0037911 14
+46211 256 transfer global minus w0.31 arg BPB/wins, other BPT/wins -0.0642217 30 -0.1485368 32
+46212 96 original-panel arg fit by order (0=pooled): {'0': 0.8007608927115066, '2': 0.5809150657282862, '4': 0.6877198373486553, '8': 0.8875944090886647}
+46212 96 original global/per-order mean posterior weights on ALL active predictors 0.73269 0.68753
+fixed grid arg BPB / other BPT: [(0.05, 1.710964, 5.59312), (0.2, 1.5334, 5.170253), (0.31, 1.475871, 5.030924), (0.5, 1.416781, 4.892874), (0.65, 1.390257, 4.840092), (0.8, 1.379635, 4.838853), (0.9, 1.388268, 4.895462), (0.95, 1.407055, 4.979394)]
+46212 96 original global minus fit arg BPB/wins, other BPT/wins -0.0026764 9 0.0004722 3
+46212 96 original per_order minus orderfit arg BPB/wins, other BPT/wins 0.0090771 4 -0.0248433 10
+46212 96 original orderfit minus fit arg BPB/wins, other BPT/wins -0.0092329 13 0.0221223 4
+46212 96 original global minus w0.8 arg BPB/wins, other BPT/wins -0.0026767 9 0.0006553 3
+46212 96 original global minus w0.31 arg BPB/wins, other BPT/wins -0.0989124 14 -0.1914155 14
+46212 96 transfer global/per-order mean posterior weights on ALL active predictors 0.74003 0.68524
+fixed grid arg BPB / other BPT: [(0.05, 1.546535, 5.374489), (0.2, 1.402341, 4.910146), (0.31, 1.355396, 4.754682), (0.5, 1.306971, 4.597139), (0.65, 1.285107, 4.5324), (0.8, 1.276209, 4.520249), (0.9, 1.283108, 4.568902), (0.95, 1.298377, 4.647475)]
+46212 96 transfer global minus fit arg BPB/wins, other BPT/wins -0.0046352 22 0.0029885 4
+46212 96 transfer per_order minus orderfit arg BPB/wins, other BPT/wins 0.0136389 6 -0.0358191 28
+46212 96 transfer orderfit minus fit arg BPB/wins, other BPT/wins -0.0105178 30 0.0355501 4
+46212 96 transfer global minus w0.8 arg BPB/wins, other BPT/wins -0.0046367 22 0.0031156 3
+46212 96 transfer global minus w0.31 arg BPB/wins, other BPT/wins -0.0838233 30 -0.2313176 32
+46212 256 original-panel arg fit by order (0=pooled): {'0': 0.781003494535577, '2': 0.552705118503444, '4': 0.655771836165161, '8': 0.8750022549267846}
+46212 256 original global/per-order mean posterior weights on ALL active predictors 0.60991 0.59662
+fixed grid arg BPB / other BPT: [(0.05, 1.371657, 4.667862), (0.2, 1.213951, 4.371466), (0.31, 1.162923, 4.276825), (0.5, 1.111315, 4.189063), (0.65, 1.089147, 4.164377), (0.8, 1.082129, 4.185566), (0.9, 1.092876, 4.254963), (0.95, 1.112652, 4.344779)]
+46212 256 original global minus fit arg BPB/wins, other BPT/wins 0.0084349 4 -0.002721 6
+46212 256 original per_order minus orderfit arg BPB/wins, other BPT/wins 0.0152103 2 -0.0283321 10
+46212 256 original orderfit minus fit arg BPB/wins, other BPT/wins -0.0089879 12 0.0143704 4
+46212 256 original global minus w0.8 arg BPB/wins, other BPT/wins 0.0082379 4 -0.0090972 10
+46212 256 original global minus w0.31 arg BPB/wins, other BPT/wins -0.0725566 14 -0.1003563 14
+46212 256 transfer global/per-order mean posterior weights on ALL active predictors 0.59135 0.5822
+fixed grid arg BPB / other BPT: [(0.05, 1.202185, 4.394074), (0.2, 1.070651, 4.077868), (0.31, 1.028316, 3.973741), (0.5, 0.985522, 3.87301), (0.65, 0.967092, 3.839524), (0.8, 0.961115, 3.852063), (0.9, 0.96976, 3.91469), (0.95, 0.985853, 3.999668)]
+46212 256 transfer global minus fit arg BPB/wins, other BPT/wins 0.0073811 13 -0.001586 12
+46212 256 transfer per_order minus orderfit arg BPB/wins, other BPT/wins 0.02001 4 -0.0383248 30
+46212 256 transfer orderfit minus fit arg BPB/wins, other BPT/wins -0.0102242 30 0.0252588 5
+46212 256 transfer global minus w0.8 arg BPB/wins, other BPT/wins 0.0072479 14 -0.0068245 18
+46212 256 transfer global minus w0.31 arg BPB/wins, other BPT/wins -0.0599524 31 -0.1285028 32
+1472 exact archived bit sums; both trajectories complete.

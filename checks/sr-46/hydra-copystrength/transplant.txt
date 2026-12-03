@@ -1,0 +1,8 @@
+46211 96 single if transplanted, 32K-panel arg BPB floor: 0.1244599
+46211 96 per_order if transplanted, 32K-panel arg BPB floor: 0.1045884
+46211 256 single if transplanted, 32K-panel arg BPB floor: 0.1178451
+46211 256 per_order if transplanted, 32K-panel arg BPB floor: 0.0982886
+46212 96 single if transplanted, 32K-panel arg BPB floor: 0.1242336
+46212 96 per_order if transplanted, 32K-panel arg BPB floor: 0.1038159
+46212 256 single if transplanted, 32K-panel arg BPB floor: 0.1169525
+46212 256 per_order if transplanted, 32K-panel arg BPB floor: 0.0972024
