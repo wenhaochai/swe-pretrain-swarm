@@ -1,0 +1,6 @@
+# Data reference v1: compare two within-session grid windows
+Builds-on: sr-51/dataref-v1-control15@90455e018 and sr-51/window-view-8rank@cf85b92ac
+
+Port only the frozen raw argument-count selector to data_ref v1. If the sampler is choosing one rotating grid window from a long TRAIN session, compare that window against one half a grid cycle away and prefer strictly more eligible role 6/7 targets, using runtime tags/tokens. Stock wins ties. Preserve session counts, jitter branch, all-windows/adaptive branch, tokenizer, extra, model, optimizer, scoring and 900-second budget. No args8 scoring prior. New reference uses different model and tokenizer: old held-TRAIN gains do not establish transfer.
+
+Before official use, check packer against stock across one/multiple shards, warmup, EOS, short, jitter and all-window branches; oracle counts actual reference dense targets. Run fresh tiny TRAIN-only CPU fit (three updates, diagnostic dimensions and extra off); changes to planned choices do not by themselves prove changed optimizer consumption. Compare official delta against validated sr-51 job 2 only, at the same budget and reference version. Do not dispatch while it is active. No data or artifacts from local fits enter the recipe.
