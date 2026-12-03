@@ -12,12 +12,26 @@ import time as _time_init
 
 _PROCESS_T0 = _time_init.perf_counter()
 
-# Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
+# Compliance Fix #5: Per-rank isolated JIT caches + writable TMPDIR guard BEFORE `import tempfile` / `torch` / `triton`
+# (`judge.py` pre-sets shared `TRITON_CACHE_DIR` / `TORCHINDUCTOR_CACHE_DIR` across all 8 ranks, so `setdefault` is a no-op!)
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_cur_tmp = os.environ.get("TMPDIR", "")
+if not _cur_tmp or not (os.path.isdir(_cur_tmp) and os.access(_cur_tmp, os.W_OK | os.X_OK)):
+    os.environ["TMPDIR"] = "/tmp" if (os.path.isdir("/tmp") and os.access("/tmp", os.W_OK | os.X_OK)) else os.getcwd()
+_jit_fallback = os.path.join(os.environ["TMPDIR"], f"nanotb_jit_{os.getuid()}")
+for _env_k, _sub_nm in (
+    ("TRITON_CACHE_DIR", "triton"),
+    ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
+    ("TORCH_EXTENSIONS_DIR", "torch_ext"),
+):
+    _base_p = os.environ.get(_env_k) or os.path.join(_jit_fallback, _sub_nm)
+    _rank_p = os.path.join(_base_p, f"r{_local_rank_env}")
+    try:
+        os.makedirs(_rank_p, exist_ok=True)
+    except OSError:
+        _rank_p = os.path.join(_jit_fallback, _sub_nm, f"r{_local_rank_env}")
+        os.makedirs(_rank_p, exist_ok=True)
+    os.environ[_env_k] = _rank_p
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -142,10 +156,10 @@ def parse():
     ap.add_argument("--prog_3stage", type=int, default=1)
     ap.add_argument("--stage1_end", type=float, default=0.18)
     ap.add_argument("--stage2_end", type=float, default=0.70)
-    ap.add_argument("--stage3_double_batch", type=int, default=1)
+    ap.add_argument("--stage3_double_batch", type=int, default=0)
     ap.add_argument("--stage3_grad_accum", type=int, default=2)
     ap.add_argument("--warmup_steps", type=int, default=30)
-    ap.add_argument("--wsd_decay", type=float, default=0.22)
+    ap.add_argument("--wsd_decay", type=float, default=0.78)
     ap.add_argument("--min_lr_frac", type=float, default=0.015)
     ap.add_argument("--mom_cooldown", type=int, default=1)
     ap.add_argument("--crit_batch_exp", type=float, default=0.35)
@@ -984,9 +998,26 @@ def fit_copy_tokenizer(
     return ctok
 
 
+def _has_large_ram_for_shm(min_ram_bytes: int = 64 << 30) -> bool:
+    try:
+        tot_ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        if tot_ram < min_ram_bytes:
+            return False
+        for cg_p in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+            if os.path.isfile(cg_p):
+                with open(cg_p, encoding="utf-8") as f_cg:
+                    raw = f_cg.read().strip()
+                if raw.isdigit() and int(raw) < min_ram_bytes:
+                    return False
+        return True
+    except Exception:
+        return False
+
+
 def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
     need = int(est_bytes * 2.6) + (4 << 30)  # room for merged.u16 + merged_cats.u8 + temporary shards
-    for base in (tempfile.gettempdir(), fallback_parent):
+    cands = ("/dev/shm", tempfile.gettempdir(), fallback_parent) if _has_large_ram_for_shm() else (tempfile.gettempdir(), fallback_parent)
+    for base in cands:
         try:
             if os.path.isdir(base) and os.access(base, os.W_OK):
                 if shutil.disk_usage(base).free > need:
