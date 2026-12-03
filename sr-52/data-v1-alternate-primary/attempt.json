@@ -1,1 +1,82 @@
-{"claim":"ba3bd8c","status":"prepared","seeds":[281,389],"official":false}
+{
+  "claim": "ba3bd8c",
+  "status": "failed_sibling_specific_gate",
+  "seeds": [
+    281,
+    389
+  ],
+  "official": false,
+  "rows": [
+    {
+      "seed": 281,
+      "arm": "stock",
+      "bpb": 3.161254296321728,
+      "extra": 73,
+      "changed": 0,
+      "pairs": 64
+    },
+    {
+      "seed": 281,
+      "arm": "alternate",
+      "bpb": 3.0838758730686333,
+      "extra": 73,
+      "changed": 73,
+      "pairs": 64
+    },
+    {
+      "seed": 281,
+      "arm": "sibling",
+      "bpb": 3.090704150579128,
+      "extra": 73,
+      "changed": 73,
+      "pairs": 64
+    },
+    {
+      "seed": 389,
+      "arm": "stock",
+      "bpb": 3.1289636425346443,
+      "extra": 63,
+      "changed": 0,
+      "pairs": 64
+    },
+    {
+      "seed": 389,
+      "arm": "alternate",
+      "bpb": 3.071073382979991,
+      "extra": 63,
+      "changed": 63,
+      "pairs": 64
+    },
+    {
+      "seed": 389,
+      "arm": "sibling",
+      "bpb": 3.1032947870585974,
+      "extra": 63,
+      "changed": 63,
+      "pairs": 64
+    }
+  ],
+  "comparisons": {
+    "sibling_minus_alternate": {
+      "delta": [
+        0.00682827751049464,
+        0.03222140407860641
+      ],
+      "mean": 0.019524840794550524
+    },
+    "alternate_minus_stock": {
+      "delta": [
+        -0.07737842325309474,
+        -0.05789025955465332
+      ],
+      "mean": -0.06763434140387403
+    },
+    "sibling_minus_stock": {
+      "delta": [
+        -0.0705501457426001,
+        -0.025668855476046915
+      ],
+      "mean": -0.04810950060932351
+    }
+  }
+}
