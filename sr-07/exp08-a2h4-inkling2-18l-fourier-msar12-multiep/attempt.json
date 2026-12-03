@@ -1,0 +1,21 @@
+{
+  "status": "submitted ([A][2.4h] <=9000s pure-static Unlooped 18L x 1p Non-Reset Post-Full [0,4,10,16] Inkling 2 Mini + Zero-Spill DCT-II Fourier-FA3(64,32) + <eos>-Isolated Boundary MSAR-12 + BoundaryLexMixV[3,6,9,12,15,17] + MLP-x0(0.25) + <eos>-Isolated {2,3}-Gram NgramDepthSource(8192,128) + Frozen ArgsOnly-LSE0 + SublayerScale(2.0,0.5) + LexSym + DualSurface + OpenHandsBashNorm 13-Subset Runtime DSIR + SystemBodyMacro + WSD-0.22 + Re-Origined PEMA)",
+  "group": "A",
+  "setup": "2.4h",
+  "submission_sha256": "e9b6aedd82a542cc95c95f93fb20dbe42a34b6a3a09f932c7f07bc3a0c6d5790",
+  "dev_bpb_tool_args": null,
+  "dev_bpb": null,
+  "closest": "sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0@341c7b14",
+  "claim_issue": "a0845b0",
+  "literature_issue": "a0845b0",
+  "builds_on": [
+    "sr-07/exp07-a60m-inkling2-18l-fl3-msar12-argslse0@341c7b14",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@18f62a98",
+    "sr-46/inkling2-hydra-unloop-60m",
+    "sr-10/exp07-wide12-d1280-b6-canond-60m",
+    "sr-41/groupb-data-engine-v1@9f1b8372",
+    "sr-54/d-inkling-static-sconv@2d4ebbd3",
+    "sr-30/exp07"
+  ],
+  "notes": "Claim/Literature/Ablation: #a0845b0 (post-mortem of nanotb/400 = 0.147619 in 3527.02s). Selected W3_superstack_eq75 from 22-run (Wave 1: 7x2=14 runs; Wave 2: 4x2=8 runs) repo-disjoint unseen-<tool_args> ablation on /data/train (0 /data/dev reads, 36 unseen-repo sessions across 33 unseen repos): 3.15163 PEMA / 3.14839 raw (-0.12828 PEMA / -0.12992 raw vs G0_exp07_ctrl, 2/2 seeds, 36/36 unseen sessions won; W1 non-reset Post-Full [0,4,10,16] + msar=[0,4,10] nb=7<=8 -0.10773 vs W0_ctrl_wsd22 on 2/2 seeds & 36/36 sessions; G5b DCT-II Fourier(64,32) iso-time -0.04741 PEMA / -0.05022 raw 2/2; G4 NgramDepthSource(8192,128) -0.02277 2/2; G3 mlp_x0_w=0.25 -0.01377 2/2; falsified G2 repo-sqrt LSE0 +0.00062 1/2). Runtime OpenHandsBashNorm DSIR canonicalizes extra/* against runtime /data/train marginals (3 -> 13 subsets admitted at hard_js == 0.0, gated r_pass>=0.90 -> 0 at t_frac=0.76 < pema_start=0.80). Pure-static budget.json={\"test_time_adaptation\": false}, --target_train_wall 8460.0 (<=9000s default fast-lane, 0 /shared/long_run)."
+}
