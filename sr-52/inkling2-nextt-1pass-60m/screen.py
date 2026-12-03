@@ -628,6 +628,8 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict, after_train=None):
         lr, _, mom_cd = TR.clock_wsd_schedule(step, t_frac, peak_lr, warmup_steps=5, wsd_decay=0.78)
         alr = peak_alr * (lr / peak_lr)
         opt.step(lr, alr, W_act.grad, mom_cd_frac=mom_cd)
+        if 'step_probe' in payload:
+            payload['step_probe'](step, wrapper, opt)
 
     opt.sync_fp32_to_model()
     seen_bpb = eval_tool_args_bpb(wrapper, train_wins[:32], pb_lens)
