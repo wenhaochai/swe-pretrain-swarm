@@ -1,5 +1,5 @@
-Hypothesis #20ff4a0: same-resolution sibling sampling improvement repeats on an entirely different repo panel.
-Last official: job 2, 15m stock v1 reference, queued; no score yet; expected valid within 900s.
-Use next 64/32 repo split, new tokenizer and model fits; reserve all 96 discovery repos. Seeds 83/149.
-Result: mean change -0.024487 BPB; both seeds improved, and both equal-repo comparisons had the same sign.
-Next: await valid matched control; recheck reference and prepared sr-52/data-v1-sibling-strata archive before official comparison.
+Hypothesis #584dbcf: front-loading repeat attempts helps at fixed example multiplicity.
+Last official job 2: 15m stock reference still queued; expected valid control, no quality estimate.
+Proxy: earlier vs uniform sibling flags within each task/slot, 108 steps, same TRAIN replication panel.
+Preregistered gate: both seed deltas negative and mean <= -0.005 BPB; no staged recipe change.
+Next: run timing screen; reserve official slot for the staged stratified treatment after valid control.
