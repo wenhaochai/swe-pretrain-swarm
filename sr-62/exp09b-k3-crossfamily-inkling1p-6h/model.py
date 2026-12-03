@@ -938,7 +938,7 @@ class MHGAULayer(nn.Module):
 class MHGAU(nn.Module):
     """Gen-10 Hopper SM90 Inter-Layer Fused Parallel-Scan Holo-PPM* + AtomBridge + LexMix-V + IsoCTW Hybrid Copy-GAU+SwiGLU."""
 
-    def __init__(self, c: dict):
+    def __init__(self, c: dict, _skip_init: bool = False):
         super().__init__()
         self.c = dict(c)
         V, D = c["vocab"], c["hidden"]
@@ -958,7 +958,8 @@ class MHGAU(nn.Module):
         self._packed_ws = None
         self._ws_dirty = True
         self._compile_disabled = False
-        self.reset_parameters()
+        if not _skip_init:
+            self.reset_parameters()
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
@@ -2355,14 +2356,16 @@ class _M:
 
 
 class _HeteroK2M:
-    """Stateless pure-static Heterogeneous K-member probability-mixture scorer.
+    """Stateless pure-static Heterogeneous K-member hybrid Linear / Product-of-Experts scorer.
 
     Computes exact calibrated log-probability mixture in FP32 chunks:
-      log P_mix(y | x) = logsumexp_m( log(w_m) + log_softmax(softcap(z_m) * scale_m) )
+      log P_lin(y | x) = logsumexp_m( log(w_m) + log_softmax(z_m * scale_m) )
+      log P_geo(y | x) = log_softmax( sum_m( w_m * log_softmax(z_m * scale_m) ) )
+      log P_mix(y | x) = log( (1 - beta_geo) * P_lin(y | x) + beta_geo * P_geo(y | x) )
     Zero TTA, zero external cache, zero state across windows.
     """
 
-    def __init__(self, runners: list, weights: list, tok, device, context: int):
+    def __init__(self, runners: list, weights: list, tok, device, context: int, beta_geo: float = 0.0):
         w = np.asarray(weights, dtype=np.float64)
         w = np.clip(w, 0.0, None)
         s = float(w.sum())
@@ -2372,7 +2375,10 @@ class _HeteroK2M:
             w = w / s
         self.runners = runners
         self.weights = [float(x) for x in w]
-        self.active = [(r, float(math.log(wi)), float(wi)) for r, wi in zip(runners, self.weights) if wi > 1e-6]
+        active_raw = [(r, float(wi)) for r, wi in zip(runners, self.weights) if wi > 1e-6]
+        act_sum = sum(wi for _, wi in active_raw) or 1.0
+        self.active = [(r, float(math.log(wi / act_sum)), float(wi / act_sum)) for r, wi in active_raw]
+        self.beta_geo = float(min(max(float(beta_geo), 0.0), 1.0))
         self.tok = tok
         self.device = device
         self.bos_id = None
@@ -2408,12 +2414,14 @@ class _HeteroK2M:
             return torch.empty((B, T, self._vocab), dtype=torch.float32, device=self.device)
         N = B * T
         member_states = []
-        for runner, log_w, _ in self.active:
+        for runner, log_w, lin_w in self.active:
             h, W_t, use_softcap, logit_scale, head_bias = runner._hidden_for_logits(ids)
-            member_states.append((h, W_t, use_softcap, logit_scale, head_bias, log_w))
+            member_states.append((h, W_t, use_softcap, logit_scale, head_bias, log_w, lin_w))
         out = torch.empty((N, self._vocab), dtype=torch.float32, device=self.device)
-        chunk = min(4096, N)
+        use_geo = (self.beta_geo > 1e-6)
+        chunk = min(2048 if use_geo else 4096, N)
         z_buf = torch.empty((chunk, self._vocab), dtype=torch.float32, device=self.device)
+        geo_buf = torch.empty((chunk, self._vocab), dtype=torch.float32, device=self.device) if use_geo else None
         if self._mm_fp32_out is None:
             h0, W0 = member_states[0][0], member_states[0][1]
             if h0.is_cuda and h0.dtype == torch.bfloat16:
@@ -2424,11 +2432,16 @@ class _HeteroK2M:
                     self._mm_fp32_out = False
             else:
                 self._mm_fp32_out = False
+        log_1mb = math.log(max(1e-12, 1.0 - self.beta_geo)) if use_geo and self.beta_geo < 1.0 - 1e-6 else 0.0
+        log_b = math.log(max(1e-12, self.beta_geo)) if use_geo and self.beta_geo < 1.0 - 1e-6 else 0.0
         for i in range(0, N, chunk):
             j = min(N, i + chunk)
             zb = z_buf[: j - i]
             acc = None
-            for h, W_t, use_softcap, logit_scale, head_bias, log_w in member_states:
+            gb = geo_buf[: j - i] if use_geo else None
+            if use_geo:
+                gb.zero_()
+            for h, W_t, use_softcap, logit_scale, head_bias, log_w, lin_w in member_states:
                 if self._mm_fp32_out and h.is_cuda and h.dtype == torch.bfloat16:
                     torch.mm(h[i:j], W_t, out=zb, out_dtype=torch.float32)
                 else:
@@ -2439,9 +2452,20 @@ class _HeteroK2M:
                     zb.add_(5.0).mul_(1.0 / 7.5).sigmoid_().mul_(23.0)
                 if logit_scale != 1.0:
                     zb.mul_(logit_scale)
-                lp = F.log_softmax(zb, dim=-1).add_(log_w)
-                acc = lp if acc is None else torch.logaddexp(acc, lp, out=acc)
-            out[i:j] = acc
+                zb.sub_(torch.logsumexp(zb, dim=-1, keepdim=True))
+                if use_geo:
+                    gb.add_(zb, alpha=lin_w)
+                if not use_geo or self.beta_geo < 1.0 - 1e-6:
+                    lp = zb + log_w
+                    acc = lp if acc is None else torch.logaddexp(acc, lp, out=acc)
+            if use_geo:
+                gb.sub_(torch.logsumexp(gb, dim=-1, keepdim=True))
+                if self.beta_geo >= 1.0 - 1e-6:
+                    out[i:j] = gb
+                else:
+                    out[i:j] = torch.logaddexp(acc.add_(log_1mb), gb.add_(log_b))
+            else:
+                out[i:j] = acc
         return out.view(B, T, -1)
 
 
@@ -2449,18 +2473,40 @@ _CrossFamilyK2M = _HeteroK2M
 _CrossFamilyK3M = _HeteroK2M
 
 
+def _precast_inkling_eval_bf16_(model: Inkling2Mini):
+    """Eval-only bit-exact (`0.0` diff) CUDA BF16 precast for projection weights already cast `.to(bf16)` on every forward pass."""
+    with torch.no_grad():
+        model.lm_head.weight.data = model.lm_head.weight.data.to(torch.bfloat16).contiguous()
+        for blk in model.layers:
+            for attr in (
+                "q_proj", "k_proj", "v_proj", "sink_proj", "rel_linear",
+                "o_gate_proj", "o_proj", "gate_proj", "up_proj", "down_proj",
+                "k_sconv_proj", "v_sconv_proj",
+            ):
+                mod = getattr(blk, attr, None)
+                if mod is not None and hasattr(mod, "weight"):
+                    mod.weight.data = mod.weight.data.to(torch.bfloat16).contiguous()
+
+
 def _load_member_runner(mcfg: dict, weights_path: str, tok, device):
-    sd = torch.load(weights_path, map_location=device, weights_only=True)
+    dev = torch.device(device)
+    sd = torch.load(weights_path, map_location=dev, weights_only=True)
     mcfg = dict(mcfg)
     if "head_bias" in sd:
         mcfg["use_head_bias"] = True
-    if mcfg.get("arch") == "inkling_2_mini":
-        model = Inkling2Mini(mcfg, _skip_init=True).to(device)
-    else:
-        model = MHGAU(mcfg).to(device)
-    model.load_state_dict(sd, strict=True)
+    with torch.device("meta"):
+        if mcfg.get("arch") == "inkling_2_mini":
+            model = Inkling2Mini(mcfg, _skip_init=True)
+        else:
+            model = MHGAU(mcfg, _skip_init=True)
+    model.load_state_dict(sd, strict=True, assign=True)
+    if isinstance(model, MHGAU):
+        model._const_one = torch.ones(1, dtype=torch.float32, device=dev)
+        model._const_zero = torch.zeros(1, dtype=torch.float32, device=dev)
+    elif dev.type == "cuda":
+        _precast_inkling_eval_bf16_(model)
     model.eval()
-    return _M(model, tok, device, int(mcfg["seq_len"]))
+    return _M(model, tok, dev, int(mcfg["seq_len"]))
 
 
 def load(out_dir, device):
@@ -2487,7 +2533,8 @@ def load(out_dir, device):
             runners.append(r)
             weights.append(float(m_info.get("weight", 1.0)))
             ctx = min(ctx, int(mcfg.get("seq_len", 32768)))
-        return _HeteroK2M(runners, weights, tok, device, ctx)
+        beta_geo = float(cfg.get("beta_geo", (cfg.get("ensemble_cal") or {}).get("beta_geo", 0.0)))
+        return _HeteroK2M(runners, weights, tok, device, ctx, beta_geo=beta_geo)
 
     mcfg = cfg["model"]
     return _load_member_runner(mcfg, os.path.join(out_dir, "model.pt"), tok, device)

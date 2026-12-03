@@ -191,10 +191,11 @@ def parse():
     ap.add_argument("--swa_start", type=float, default=0.80)
     ap.add_argument("--swa_every", type=int, default=8)
     ap.add_argument("--temp_cal", type=int, default=1)
-    ap.add_argument("--val_docs", type=int, default=32)
+    ap.add_argument("--beta_geo_cal", type=int, default=1)
+    ap.add_argument("--val_docs", type=int, default=48)
     ap.add_argument("--seen_eval_docs", type=int, default=16)
     ap.add_argument("--eval_milestones", type=str, default="1500,3000,4500")
-    ap.add_argument("--target_train_wall", type=float, default=21100.0)
+    ap.add_argument("--target_train_wall", type=float, default=21150.0)
     # 6h Flagship K=3 Cross-Family Ensemble: Deep MHGAU + Wide MHGAU + Wide-12L 1-Pass Inkling 2 Mini
     ap.add_argument("--k_members", type=int, default=3)
     ap.add_argument("--wall_fracs", type=str, default="0.33,0.33,0.34")
@@ -206,9 +207,17 @@ def parse():
     ap.add_argument("--b_heads", type=int, default=20)
     ap.add_argument("--b_kv_heads", type=int, default=20)
     ap.add_argument("--b_window_schedule", type=str, default="2048,4096,8192,-1")
+    ap.add_argument("--b_rope_theta", type=float, default=500000.0)
     ap.add_argument("--b_lr_mult", type=float, default=0.85)
     ap.add_argument("--b_seed_offset", type=int, default=1295)
     ap.add_argument("--b_extra_seed_offset", type=int, default=6289)
+    # Per-member disjoint runtime-discovered extra-mix diversity (0 hardcoded subset names; all anneal to 100% /data/train)
+    ap.add_argument("--a_extra_p_a", type=float, default=0.42)
+    ap.add_argument("--a_extra_p_b", type=float, default=0.14)
+    ap.add_argument("--b_extra_p_a", type=float, default=0.28)
+    ap.add_argument("--b_extra_p_b", type=float, default=0.32)
+    ap.add_argument("--c_extra_p_a", type=float, default=0.25)
+    ap.add_argument("--c_extra_p_b", type=float, default=0.10)
     # Member C / Wide-12L D=1280 1-Pass Inkling 2 Mini (333.5M total / 249.6M non-emb; 0 ckpt recompute on 80 GB H100)
     ap.add_argument("--c_arch", type=str, default="inkling_2_mini", choices=["mhgau", "inkling_2_mini"])
     ap.add_argument("--c_layers", type=int, default=12)
@@ -2746,6 +2755,173 @@ def calibrate_static_temp_val(
         return 1.0, 99.0, 99.0, all_bytes, lp_arr
     return res[0], res[1], res[2], all_bytes, lp_arr
 
+
+_BETA_GEO_GRID = (0.00, 0.15, 0.30, 0.45, 0.60, 0.75, 0.90, 1.00)
+
+
+@torch.no_grad()
+def calibrate_beta_geo_val(
+    member_records: list,
+    out_dir: str,
+    ctok: M.CopyTikTok,
+    toks: np.ndarray,
+    cats: np.ndarray,
+    offs: np.ndarray,
+    eval_docs,
+    weights: list,
+    logit_scales: list,
+    rank: int,
+    world: int,
+    device: torch.device,
+    beta_grid=_BETA_GEO_GRID,
+    min_gain_bpb: float = 5e-5,
+):
+    """Single-pass all-rank 2-fold OOS-gated hybrid Linear / Product-of-Experts `beta_geo` calibration.
+
+    Loads only active saved member checkpoints (<= 2.6 GB BF16 total) in eval mode, splits `eval_docs`
+    into 2 repo-disjoint folds (`doc_pos % 2 == 0` fit, `doc_pos % 2 == 1` verify), and accepts
+    `beta_geo > 0` strictly when the held-out verify fold improves by `>= min_gain_bpb`.
+    """
+    docs_list = list(eval_docs)
+    active_raw = [(i, float(weights[i]), float(logit_scales[i])) for i in range(len(member_records)) if float(weights[i]) > 1e-6]
+    if len(active_raw) < 2 or len(docs_list) < 2 or len(beta_grid) <= 1:
+        return {"beta_geo": 0.0, "cand_beta_geo": 0.0, "geo_ver_gain_bpb": 0.0, "enabled": False}
+    w_sum = sum(x[1] for x in active_raw)
+    active = [(i, wi / w_sum, math.log(wi / w_sum), sc) for i, wi, sc in active_raw]
+
+    loaded = []
+    try:
+        eot_id = ctok.token_to_id("<|eot_id|>")
+        eos_id = int(ctok.eos_id)
+        pb_lens = ctok.pb_lens
+        use_fp32_mm = (device.type == "cuda")
+        T_min = min(int(member_records[i]["model"]["seq_len"]) for i, _, _, _ in active)
+        S = max(1, T_min // 2)
+
+        for idx, lin_w, log_w, sc in active:
+            rec = member_records[idx]
+            mcfg = dict(rec["model"])
+            sd = torch.load(os.path.join(out_dir, rec["weights"]), map_location=device, weights_only=True)
+            if "head_bias" in sd:
+                mcfg["use_head_bias"] = True
+            if mcfg.get("arch") == "inkling_2_mini":
+                mdl = M.Inkling2Mini(mcfg, _skip_init=True).to(device)
+                rope = None
+            else:
+                mdl = M.MHGAU(mcfg).to(device)
+                r_dim = int(mcfg.get("rope_dim", mcfg["head_dim"] // 2))
+                rope = M.rope_tables(T_min, r_dim, float(mcfg["rope_theta"]), device)
+            mdl.load_state_dict(sd, strict=True)
+            mdl.eval()
+            W = mdl.lm_head.weight
+            W_t = W.to(torch.bfloat16).t().contiguous() if use_fp32_mm else W.float().t().contiguous()
+            hb = getattr(mdl, "head_bias", None)
+            hb_f32 = hb.float() if (hb is not None and hb.numel() == W.shape[0]) else None
+            use_sc = bool(mcfg.get("logit_softcap", False))
+            loaded.append((mdl, rope, W_t, hb_f32, use_sc, sc, lin_w, log_w))
+
+        Kb = len(beta_grid)
+        b_vals = [float(b) for b in beta_grid]
+        log_1mbs = [math.log(max(1e-12, 1.0 - b)) for b in b_vals]
+        log_bs = [math.log(max(1e-12, b)) for b in b_vals]
+        fit_nll = torch.zeros(Kb, dtype=torch.float64, device=device)
+        ver_nll = torch.zeros(Kb, dtype=torch.float64, device=device)
+        bytes_fv = torch.zeros(2, dtype=torch.float64, device=device)
+
+        for doc_pos in range(rank, len(docs_list), world):
+            doc = docs_list[doc_pos]
+            is_fit = (doc_pos % 2 == 0)
+            slo, shi = int(offs[doc, 0]), int(offs[doc, 1])
+            has_eos = (shi > slo) and (int(toks[shi - 1]) == eos_id)
+            shi_ne = shi - int(has_eos)
+            n = shi_ne - slo
+            if n < 2:
+                continue
+            lo, prev_hi = 0, 0
+            while True:
+                hi = min(n, lo + T_min)
+                ids_np = np.asarray(toks[slo + lo : slo + hi], dtype=np.int64)
+                cats_np = np.asarray(cats[slo + lo : slo + hi], dtype=np.uint8)
+                score_from = max(1, prev_hi - lo)
+                arg_mask = (cats_np[score_from:] == 6) | (cats_np[score_from:] == 7)
+                if np.any(arg_mask):
+                    q_pos_np = np.flatnonzero(arg_mask) + (score_from - 1)
+                    ids = torch.from_numpy(ids_np).to(device)
+                    q_ix = torch.from_numpy(q_pos_np).to(device=device, dtype=torch.long)
+                    tgt = ids.index_select(0, q_ix + 1)
+                    h_list = [_model_hidden_for_eval(mdl, ids, rope, eos_id, eot_id).index_select(0, q_ix) for mdl, rope, *_ in loaded]
+                    n_q = int(len(q_ix))
+                    b_acc = fit_nll if is_fit else ver_nll
+                    for c0 in range(0, n_q, 512):
+                        c1 = min(n_q, c0 + 512)
+                        tc = tgt[c0:c1]
+                        lp_lin_t = None
+                        z_geo = None
+                        for mi, (_mdl, _rope, W_t, hb_f32, use_sc, sc, lin_w, log_w) in enumerate(loaded):
+                            hq = h_list[mi][c0:c1]
+                            zk = torch.mm(hq.to(torch.bfloat16), W_t, out_dtype=torch.float32) if use_fp32_mm else (hq.float() @ W_t)
+                            if hb_f32 is not None:
+                                zk.add_(hb_f32)
+                            if use_sc:
+                                zk.add_(5.0).mul_(1.0 / 7.5).sigmoid_().mul_(23.0)
+                            if abs(sc - 1.0) > 1e-6:
+                                zk.mul_(sc)
+                            zk.sub_(torch.logsumexp(zk, dim=-1, keepdim=True))
+                            lpk = zk.gather(1, tc[:, None])[:, 0] + log_w
+                            lp_lin_t = lpk if lp_lin_t is None else torch.logaddexp(lp_lin_t, lpk)
+                            if z_geo is None:
+                                z_geo = zk.mul_(lin_w)
+                            else:
+                                z_geo.add_(zk, alpha=lin_w)
+                                del zk
+                        lp_geo_t = z_geo.gather(1, tc[:, None])[:, 0] - torch.logsumexp(z_geo, dim=-1)
+                        del z_geo
+                        for kb_i, bv in enumerate(b_vals):
+                            if bv <= 1e-6:
+                                b_acc[kb_i].add_((-lp_lin_t).sum(dtype=torch.float64))
+                            elif bv >= 1.0 - 1e-6:
+                                b_acc[kb_i].add_((-lp_geo_t).sum(dtype=torch.float64))
+                            else:
+                                l_bl = torch.logaddexp(lp_lin_t + log_1mbs[kb_i], lp_geo_t + log_bs[kb_i])
+                                b_acc[kb_i].add_((-l_bl).sum(dtype=torch.float64))
+                    bytes_fv[0 if is_fit else 1].add_(float(pb_lens[ids_np[q_pos_np + 1]].sum()))
+                if hi >= n:
+                    break
+                prev_hi = hi
+                lo += S
+
+        pack = torch.cat([fit_nll, ver_nll, bytes_fv])
+        if world > 1 and dist.is_initialized():
+            dist.all_reduce(pack, op=dist.ReduceOp.SUM)
+        p_np = pack.cpu().numpy()
+        fb = float(p_np[2 * Kb])
+        vb = float(p_np[2 * Kb + 1])
+        if fb <= 0.0 or vb <= 0.0:
+            return {"beta_geo": 0.0, "cand_beta_geo": 0.0, "geo_ver_gain_bpb": 0.0, "enabled": True}
+        fit_bpb = (p_np[:Kb] / math.log(2.0)) / fb
+        ver_bpb = (p_np[Kb : 2 * Kb] / math.log(2.0)) / vb
+        idx_b0 = min(range(Kb), key=lambda k: abs(b_vals[k] - 0.0))
+        best_kb = int(np.argmin(fit_bpb))
+        cand_b = float(b_vals[best_kb])
+        ver_gain = float(ver_bpb[idx_b0] - ver_bpb[best_kb])
+        sel_b = cand_b if (best_kb != idx_b0 and ver_gain >= float(min_gain_bpb)) else 0.0
+        return {
+            "enabled": True,
+            "beta_geo": round(sel_b, 4),
+            "cand_beta_geo": round(cand_b, 4),
+            "geo_ver_gain_bpb": round(ver_gain, 6),
+            "fit_lin_bpb": round(float(fit_bpb[idx_b0]), 6),
+            "ver_lin_bpb": round(float(ver_bpb[idx_b0]), 6),
+            "ver_sel_bpb": round(float(ver_bpb[best_kb if sel_b > 0.0 else idx_b0]), 6),
+            "fit_bytes": int(round(fb)),
+            "ver_bytes": int(round(vb)),
+        }
+    finally:
+        loaded.clear()
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
 _FUSED_SETUP_CTX = None
 
 
@@ -3582,6 +3758,9 @@ def _run_main():
                 "heads": int(args.heads),
                 "kv_heads": int(args.kv_heads),
                 "win_sched": win_sched,
+                "rope_theta": float(args.rope_theta),
+                "extra_p_a": float(args.a_extra_p_a),
+                "extra_p_b": float(args.a_extra_p_b),
                 "lr_mult": float(args.lr_mult),
                 "seed": int(args.seed),
                 "extra_seed": int(args.seed),
@@ -3599,6 +3778,9 @@ def _run_main():
                 "heads": int(args.b_heads),
                 "kv_heads": int(args.b_kv_heads),
                 "win_sched": b_win_sched,
+                "rope_theta": float(args.b_rope_theta),
+                "extra_p_a": float(args.b_extra_p_a),
+                "extra_p_b": float(args.b_extra_p_b),
                 "lr_mult": float(args.b_lr_mult),
                 "seed": int(args.seed) + int(args.b_seed_offset),
                 "extra_seed": int(args.seed) + int(args.b_extra_seed_offset),
@@ -3618,6 +3800,9 @@ def _run_main():
                     "heads": int(args.c_heads),
                     "kv_heads": int(args.c_kv_heads),
                     "win_sched": win_sched,
+                    "rope_theta": float(args.rope_theta),
+                    "extra_p_a": float(args.c_extra_p_a),
+                    "extra_p_b": float(args.c_extra_p_b),
                     "lr_mult": float(args.c_lr_mult),
                     "seed": int(args.seed) + int(args.c_seed_offset),
                     "extra_seed": int(args.seed) + int(args.c_extra_seed_offset),
@@ -3651,9 +3836,9 @@ def _run_main():
             if k_members == 1:
                 score_reserve_s = min(150.0, max(65.0, 0.045 * raw_budget_s))
             elif k_members == 2:
-                score_reserve_s = min(430.0, max(120.0, 0.060 * raw_budget_s))
+                score_reserve_s = min(340.0, max(120.0, 0.050 * raw_budget_s))
             else:
-                score_reserve_s = min(650.0, max(180.0, 0.080 * raw_budget_s))
+                score_reserve_s = min(400.0, max(180.0, 0.045 * raw_budget_s))
             auto_target_wall = max(60.0, raw_budget_s - score_reserve_s)
         else:
             auto_target_wall = float("inf")
@@ -3733,6 +3918,10 @@ def _run_main():
                 if (T_s, 0) not in epoch_cache:
                     epoch_cache[(T_s, 0)] = pack_fn(T_s, 0)
 
+            m_extra_p_a = float(mspec.get("extra_p_a", args.extra_p_a))
+            m_extra_p_b = float(mspec.get("extra_p_b", args.extra_p_b))
+            m_rope_theta = float(mspec.get("rope_theta", args.rope_theta))
+
             extra_mgr = None
             if bool(args.extra_enable) and extra_dir and (extra_t0_paths or extra_t1_paths):
                 extra_mgr = ES.ExtraCurriculumManager(
@@ -3746,8 +3935,8 @@ def _run_main():
                     a_paths=extra_t0_paths,
                     b_paths=extra_t1_paths,
                     target_profile=extra_profile,
-                    p_a_plateau=args.extra_p_a,
-                    p_b_plateau=args.extra_p_b,
+                    p_a_plateau=m_extra_p_a,
+                    p_b_plateau=m_extra_p_b,
                     mid_start=args.extra_mid_start,
                     cool_start=args.extra_cool_start,
                     cool_p_a=args.extra_cool_p_a,
@@ -3760,8 +3949,8 @@ def _run_main():
                     if rank == 0:
                         print(
                             f"[{m_name} extra] started per-rank round-robin streaming seed={m_extra_seed} from {extra_dir} | "
-                            f"t0={extra_mgr.a_names}(p={args.extra_p_a:.2f}) "
-                            f"t1={extra_mgr.b_names}(p={args.extra_p_b:.2f}) "
+                            f"t0={extra_mgr.a_names}(p={m_extra_p_a:.2f}) "
+                            f"t1={extra_mgr.b_names}(p={m_extra_p_b:.2f}) "
                             f"mid={args.extra_mid_start:.2f} cool={args.extra_cool_start:.2f} excl_repos={len(val_repo_keys)}",
                             flush=True,
                         )
@@ -3832,7 +4021,7 @@ def _run_main():
                     short_window=args.short_window,
                     window_pattern=args.window_pattern,
                     window_schedule=m_win_sched,
-                    rope_theta=args.rope_theta,
+                    rope_theta=m_rope_theta,
                     unet_skips=bool(args.unet_skips),
                     global_shift_nope=bool(args.global_shift_nope),
                     diag_beta_low=args.diag_beta_low,
@@ -4763,13 +4952,12 @@ def _run_main():
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
 
-        # 9. Joint Cross-Family K-Member Static Probability-Mixture Calibration & Final Manifest Save
-        t_total_clock = float(clock.total()) if rank == 0 else 0.0
-        save_err = None
-        if rank == 0:
-            try:
-                dyn_cfg = {"enabled": False, "lr_head": 0.0}
-                if len(member_records) >= 2:
+        # 9. Joint Cross-Family K-Member Static Probability-Mixture + 2-Fold OOS `beta_geo` Hybrid Linear/PoE Calibration & Save
+        ens_cal = None
+        cal_ws_sc = None
+        if len(member_records) >= 2:
+            if rank == 0:
+                try:
                     ens_cal = ens_cal_in_clock
                     if ens_cal is None:
                         ens_cal = calibrate_kn_ensemble_val(
@@ -4777,8 +4965,52 @@ def _run_main():
                             int(member_records[0]["val_bytes"]),
                             tau_grid=_K2_TAU_GRID,
                         )
+                    cal_ws_sc = (list(ens_cal["weights"]), list(ens_cal["logit_scales"]))
+                except BaseException as exc:
+                    print(f"[ens_cal_warn] rank0 calibration fallback: {type(exc).__name__}: {exc}", flush=True)
+                    eq_w = 1.0 / len(member_records)
+                    ws_fb = [round(eq_w, 4)] * len(member_records)
+                    ws_fb[-1] = round(max(0.0, 1.0 - sum(ws_fb[:-1])), 4)
+                    sc_fb = [1.0] * len(member_records)
+                    ens_cal = {"weights": ws_fb, "taus": [1.0] * len(member_records), "logit_scales": sc_fb, "beta_geo": 0.0}
+                    cal_ws_sc = (ws_fb, sc_fb)
+            if use_ddp and dist.is_initialized():
+                c_box = [cal_ws_sc]
+                dist.broadcast_object_list(c_box, src=0)
+                cal_ws_sc = c_box[0]
+
+            beta_geo_info = {"beta_geo": 0.0, "cand_beta_geo": 0.0, "geo_ver_gain_bpb": 0.0, "enabled": False}
+            if bool(args.beta_geo_cal) and cal_ws_sc is not None and len(val_eval_docs) >= 2:
+                ws_b, sc_b = cal_ws_sc
+                beta_geo_info = calibrate_beta_geo_val(
+                    member_records=member_records,
+                    out_dir=args.out,
+                    ctok=ctok,
+                    toks=toks,
+                    cats=cats_mmap,
+                    offs=offs,
+                    eval_docs=val_eval_docs,
+                    weights=ws_b,
+                    logit_scales=sc_b,
+                    rank=rank,
+                    world=world,
+                    device=device,
+                    beta_grid=_BETA_GEO_GRID,
+                    min_gain_bpb=5e-5,
+                )
+            if rank == 0 and ens_cal is not None:
+                ens_cal["beta_geo"] = float(beta_geo_info.get("beta_geo", 0.0))
+                ens_cal["beta_geo_cal"] = beta_geo_info
+
+        t_total_clock = float(clock.total()) if rank == 0 else 0.0
+        save_err = None
+        if rank == 0:
+            try:
+                dyn_cfg = {"enabled": False, "lr_head": 0.0}
+                if len(member_records) >= 2:
                     ws_cal = ens_cal["weights"]
                     sc_cal = ens_cal["logit_scales"]
+                    beta_geo_val = float(ens_cal.get("beta_geo", 0.0))
                     members_out = []
                     for m_i, rec in enumerate(member_records):
                         rec["model"]["logit_scale"] = float(sc_cal[m_i])
@@ -4798,6 +5030,7 @@ def _run_main():
                         "seq_len": T_final,
                         "tokenizer_path": tok_src_path,
                         "dyn_eval": dyn_cfg,
+                        "beta_geo": beta_geo_val,
                         "members": members_out,
                         "ensemble_cal": ens_cal,
                         "group_b_controls": {
