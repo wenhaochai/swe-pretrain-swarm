@@ -1,0 +1,44 @@
+{
+  "native_sessions": 96,
+  "epochs": [
+    0,
+    1
+  ],
+  "counts": {
+    "16384": {
+      "bins": 192,
+      "bins_changed": 116,
+      "baseline_targets": 2544613,
+      "added_targets": 237568,
+      "added_cat0": 104800,
+      "added_cat1": 0,
+      "added_cat2": 0,
+      "added_cat3": 65753,
+      "added_cat4": 1362,
+      "added_cat5": 3573,
+      "added_cat6": 3766,
+      "added_cat7": 28137,
+      "added_cat8": 30177,
+      "additional_mtp2_eligible_pre_topk": 35477,
+      "additional_mtp3_eligible_pre_topk": 35477
+    },
+    "32768": {
+      "bins": 164,
+      "bins_changed": 60,
+      "baseline_targets": 4653976,
+      "added_targets": 245760,
+      "added_cat0": 93916,
+      "added_cat1": 0,
+      "added_cat2": 0,
+      "added_cat3": 87891,
+      "added_cat4": 873,
+      "added_cat5": 3450,
+      "added_cat6": 3172,
+      "added_cat7": 24898,
+      "added_cat8": 31560,
+      "additional_mtp2_eligible_pre_topk": 31516,
+      "additional_mtp3_eligible_pre_topk": 31512
+    }
+  },
+  "model_updates": 0
+}

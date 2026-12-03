@@ -1,5 +1,5 @@
-Matched 15m control: /381 Inkling v1. The 15:00 owner decision freezes the single-pass trunk, keeps kernel work in Group D and permits data weighting; no reference switch. Re-pin on any switch.
-Only target_train_wall changes (3490 → 840 s); sr-50/data-inkref15-control/submission.tar.gz SHA-256 df0856bf0032130def87f1b193d83304b8fd3e3df757b732b196382360d57149.
-No control job or score; prior architecture job 2 errored (local receipt). Count only valid official total ≤900 s; 840 s is not a guarantee.
-CPU live trainer step → archived strict reload: identical inference-mode logits, tokenizer, repeat and prefix checks passed; loading inside inference_mode fails in both.
-Claim #a8a99c5: hold. Recheck owner hashes, loader scope, duplicates and slot; exact-hash GPU preflight and launch require separate approval.
+Native crop exposure audit: halve the already-computed unsupervised prefix per packed segment, keeping inputs, placement, and tokenizer fixed; no extra-stream change or training.
+96 uniformly sampled train sessions, two rotations, native /381 code. T16384: +237,568 valid targets (+9.34%), including 31,903 argument targets; T32768: +245,760 (+5.28%), including 28,070 argument targets.
+All old valid roles and targets retained; EOS and final prediction invalid. Two/three-token auxiliary candidate sets also expand (pre-topk); a main-CE-only CPU study cannot measure those effects.
+Descriptive counts, not unique examples or production sampler shares; not BPB, gradient or H100 evidence. Do not substitute a global ctx_warmup=4096: T16384 already caps the reference warmup at 4096.
+Replay tests/sr-50/data-halfwarm-exposure/audit.py with the pinned panel tokenizer as its argument. Details in attempt.json and checked.json. No judge, no model fits, no submission archive.

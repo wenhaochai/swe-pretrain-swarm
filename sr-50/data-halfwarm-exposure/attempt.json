@@ -1,0 +1,12 @@
+{
+  "branch": "sr-50/data-halfwarm-exposure",
+  "builds_on": "sr-50/data-inkref15-control@be6e121882; sr-16 nanotb/381; sr-50 native uniform allocation panels (seed 38150)",
+  "status": "Completed descriptive native exposure audit, no quality experiment or submission",
+  "procedure": "Reuse the train-only panel tokenizer, sample 96 train sessions without replacement, reproduce BOS/EOS wrapping and pretagging plus native session hashes. Pack the combined panel once per stage length and epoch (0 and 1), native one-window, no sampler thinning or sharding. Compare sf vs sf//2 after crop selection. Counts are repeated positions across rotations, not fresh tokens, full production mixture, wall times or gradients.",
+  "limitations": "No extra data exposure or queued GPU action; cannot infer how many extra MTP candidates survive production top-k. No training in this study. The contextual CPU quality study is separate.",
+  "results": "tests/sr-50/data-halfwarm-exposure/checked.json",
+  "tokenizer_sha256": "2aa59302a5ab2fb5a7c16fc770bbbdb09d28efb989302838a7c7d1aad1abf937",
+  "model_updates": 0,
+  "job": null,
+  "dev_bpb_tool_args": null
+}
