@@ -243,12 +243,12 @@ def parse():
     ap.add_argument("--extra_anneal_start", type=float, default=0.56)
     ap.add_argument("--extra_anneal_end", type=float, default=0.76)
     ap.add_argument("--extra_role_gate", type=int, default=0)
-    ap.add_argument("--extra_min_prim_epochs", type=float, default=1.25)
+    ap.add_argument("--extra_min_prim_epochs", type=float, default=1.00)
     ap.add_argument("--stage3_b_mult", type=int, default=1)
     ap.add_argument("--use_surface_emb", type=int, default=1)
     ap.add_argument("--use_surf_head", type=int, default=1)
     ap.add_argument("--use_swa", type=int, default=1)
-    ap.add_argument("--swa_wide_start_frac", type=float, default=0.80)
+    ap.add_argument("--swa_wide_start_frac", type=float, default=0.84)
     ap.add_argument("--swa_start_frac", type=float, default=0.90)
     ap.add_argument("--swa_every", type=int, default=4)
     _default_ens = json.dumps([
@@ -284,7 +284,7 @@ def parse():
             "learn_head_bias": 0,
             "logit_softcap": 0,
             "extra_mix": 0.45,
-            "lr_mult": 0.95,
+            "lr_mult": 0.90,
             "stage3_b_mult": 1,
         },
         {
