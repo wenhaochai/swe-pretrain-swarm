@@ -1,5 +1,5 @@
-Hypothesis #c8f8b70: preserve stock outcome-group token masses while increasing sibling selection.
-Last official job 2: own v1 control, queued, expected valid BPB under 900s; no treatment submitted.
-Single data change in train.py: solve clipped PPS within each outcome group; same model, optimizer, budget.
-Result: all three source-offset seeds passed; full sibling +4.56..4.68pp, max absolute resolved drift 0.074pp.
-Next: if job 2 returns valid and v1 remains comparable, launch this prepared 15m treatment, SHA 9f2d57f25a22dad68f9ce2dbbfbf1fa651dd4ed5f95df2424b5229bc69d45261.
+Hypothesis #749f4e2: the staged sibling sampler maintains distinct task and repo coverage at 16K startup.
+Last official job 2: own 15m control queued; expect valid baseline, no score yet.
+Audit 64/128-step prefixes across three proxy seeds; use actual selection, packing and batch ordering.
+Require >=2pp sibling lift and >=97% stock task/repo counts in every cell; no official BPB inference.
+Next: publish coverage tradeoff, then await valid job 2 before official paired treatment.
