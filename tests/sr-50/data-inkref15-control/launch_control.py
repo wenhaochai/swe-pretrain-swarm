@@ -47,7 +47,7 @@ def main(launch):
         require(digest(manifest) == '65d88db9f943096693145ce3ed1c560b372deeed31c6f4e2e2904666830d0e27', 'manifest changed')
         m = json.loads(manifest.read_bytes()); ref = Path('/opt/start/data_ref')
         require(digest(ref/'DATA_TRACK.md') == m['track_sha256'] and all(digest(ref/k) == v for k,v in m['official_members_sha256'].items()), 'reference changed; repin')
-        require(digest(Path('/task_live/ANNOUNCEMENTS.md')) == '1b266082b2b0dc85e9fb7e775680ede1eaf1a795441a316249802ee7e8c0f6c4', 'owner notices changed; review them')
+        require(digest(Path('/task_live/ANNOUNCEMENTS.md')) == '253210c19c5c9d5860d8d6a41485bc7588b3e22a05a7065c995b22c048de3006', 'owner notices changed; review them')
         prior = json.loads((ROOT/'sr50-inkref15-preflight-launch-receipt.json').read_bytes())
         require(prior.get('kind') == 'call' and prior.get('job') == 3, 'wrong diagnostic receipt')
         for p in ROOT.glob('sr50-*-launch-receipt.json'):
