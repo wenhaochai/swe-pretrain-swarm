@@ -1,0 +1,1 @@
+{"boundary_cases": 18, "exact_offsets": 80171, "loader_steps": 18, "exact_batch_elements": 4727, "cpu_slot_bytes_removed": 4608, "train_steps": 3, "exact_train_elements": 906633, "prod_n32768_pinned_slot_bytes_per_rank": 1179648, "prod_n32768_h2d_bytes_per_step_per_rank": 294912}
