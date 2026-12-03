@@ -1055,13 +1055,23 @@ def main():
         cnt_tail = int(ps[L_tot] - ps[max_lo + warm])
         cands.append((cnt_tail, max_lo, warm))
         cands.sort(key=lambda x: -x[0])
-        chosen = [(cands[0][1], cands[0][2])]
-        # For very long trajectories (>1.6*T), emit a 2nd well-separated high-density window
-        if L_tot >= int(T_w * 1.6):
-            for cnt, lo, sf in cands[1:]:
-                if abs(lo - chosen[0][0]) >= T_w // 2 and cnt > 0:
-                    chosen.append((lo, sf))
-                    break
+        # 20% Turn-0 (lo=0) head floor to prevent Turn-0 under-exposure on short eval trajectories
+        u_head = ((docs_enc * _GOLDEN + 0.13 * (wid + 1)) % 1.0)
+        if u_head < 0.20:
+            chosen = [(0, 0)]
+            if L_tot >= int(T_w * 1.6):
+                for cnt, lo, sf in cands:
+                    if lo >= T_w // 2 and cnt > 0:
+                        chosen.append((lo, sf))
+                        break
+        else:
+            chosen = [(cands[0][1], cands[0][2])]
+            # For very long trajectories (>1.6*T), emit a 2nd well-separated high-density window
+            if L_tot >= int(T_w * 1.6):
+                for cnt, lo, sf in cands[1:]:
+                    if abs(lo - chosen[0][0]) >= T_w // 2 and cnt > 0:
+                        chosen.append((lo, sf))
+                        break
         return chosen
 
     pass_num = 0
@@ -1286,7 +1296,9 @@ class ExtraWindowStream:
         self._target_T = min(_RING_MAX_T, max(64, int(target_T)))
         self._p_extra = 0.0
         self._stop_evt = threading.Event()
-        self._rng_mix = np.random.default_rng(self.seed + 104729 * (self.rank + 1))
+        # Rank-invariant SplitMix64 slot counter for 8-rank lockstep extra/primary cadence
+        self._mix_seed = (int(self.seed) + 31337) & 0xFFFFFFFFFFFFFFFF
+        self._mix_seq = 0
 
         self.stats_popped = 0
         self.stats_misses = 0
@@ -1512,10 +1524,19 @@ class ExtraWindowStream:
                 self._q.clear()
 
     def should_use_extra(self) -> bool:
-        p = self._p_extra
-        if not self.active or p <= 0.0:
+        if not self.active:
             return False
-        return bool(self._rng_mix.random() < p)
+        seq = self._mix_seq
+        self._mix_seq = seq + 1
+        p = self._p_extra
+        if p <= 0.0:
+            return False
+        z = (self._mix_seed + seq * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+        z = z ^ (z >> 31)
+        u = (z >> 11) * (1.0 / float(1 << 53))
+        return bool(u < p)
 
     def try_pop_window(self, T: int):
         if not self.active:

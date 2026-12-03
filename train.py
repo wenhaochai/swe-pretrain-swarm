@@ -227,6 +227,7 @@ def parse():
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
+    ap.add_argument("--tok_pat_mode", type=str, default="o200k_v2", choices=("o200k_v2", "stock"))
     ap.add_argument("--retok_max_s", type=float, default=135.0)
     # 9-Category Transducer-Canonicalized Copy/Hindsight Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
     ap.add_argument("--w_args", type=float, default=1.00)
@@ -683,6 +684,21 @@ def _extract_repo_hash_str(s: str, user_start: int = 0) -> int:
     if not c:
         return 0
     return _hash64_nonzero(c.most_common(1)[0][0].encode("utf-8"))
+
+
+# O200K_COPY_V2 pretokenizer: o200k-style Unicode-complete CamelCase + atomic JSON key-value separator
+# (preserves cat -n gutters, HomoConj JSON escapes, rbExcl="}}" outside <tool_args>, and full Unicode \p{L} roundtrip)
+O200K_COPY_V2_PAT = (
+    r'[\r\n]+ *\p{N}{1,6}\t|'
+    r'(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*|'
+    r' ?(?:\\\\["\'\\])+[^\s\\\p{L}\p{N}"]*| ?(?:\\["\'\\])+[^\s\\\p{L}\p{N}"]*|\\u[0-9a-fA-F]{4}|'
+    r'"[:,] (?:\{"|["\{\[])|'
+    r'(?:\'s|\'t|\'re|\'ve|\'m|\'ll|\'d)|'
+    r'[^\r\n\t"\p{L}\p{N}\\]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|'
+    r'[^\r\n\t"\p{L}\p{N}\\]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+|'
+    r'\p{N}{1,3}|'
+    r' ?[^\s\\\p{L}\p{N}]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
+)
 
 
 def fit_copy_tokenizer(
@@ -1913,16 +1929,19 @@ def build_eval_aligned_bins(
                 for wi in range(n_win):
                     wts[wi] += floor_w
                     w_sum += wts[wi]
-                # Deterministic golden-ratio Weyl QMC quantile selection (low-discrepancy across epochs)
+                # Deterministic golden-ratio Weyl QMC quantile selection with 20% Turn-0 head floor
                 u = (((ep_i + 1) * 0.6180339887498949) + ((hv & 0xFFFFF) * 0.3819660112501051)) % 1.0
-                target_u = u * w_sum
-                acc_u = 0.0
-                chosen_w = n_win - 1
-                for wi in range(n_win):
-                    acc_u += wts[wi]
-                    if acc_u >= target_u:
-                        chosen_w = wi
-                        break
+                if u < 0.20:
+                    chosen_w = 0
+                else:
+                    target_u = ((u - 0.20) / 0.80) * w_sum
+                    acc_u = 0.0
+                    chosen_w = n_win - 1
+                    for wi in range(n_win):
+                        acc_u += wts[wi]
+                        if acc_u >= target_u:
+                            chosen_w = wi
+                            break
                 lo_c, sf_c = cands[chosen_w]
                 full_bins.append([(s_idx, slo + lo_c, slo + lo_c + T, sf_c)])
             else:
@@ -2982,11 +3001,13 @@ def _run_main():
                         extra_disc_pre = None
                 extra_gz_p = list((extra_disc_pre or {}).get("paths", {}).values())
                 tok_out_tmp = os.path.join(args.out, "custom_tok.json")
+                tok_pat = O200K_COPY_V2_PAT if args.tok_pat_mode == "o200k_v2" else M.ISO_HOMO_COPY_BPE_PAT
                 ctok = fit_copy_tokenizer(
                     src_toks, src_offs, src_dec,
                     target_vocab=args.target_vocab,
                     fit_docs=args.tok_fit_docs,
                     seed=args.seed,
+                    pat_str=tok_pat,
                     exclude_src_set=pre_hold_src,
                     slice_toks=args.tok_fit_slice_toks,
                     max_mb=args.tok_fit_max_mb,
