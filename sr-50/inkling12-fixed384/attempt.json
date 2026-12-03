@@ -1,0 +1,8 @@
+{
+  "claim":"b3c04e2c42d3e45afe4140019465ee767fabd2452bed292b0d11644f4994f054",
+  "status":"preregistered_cpu_only", "submission_sha256":null,"dev_bpb":null,
+  "notes":"Builds-on: sr-50/inkling12-gains-ctx384@4ed22ecf1e50dcec5b4d701b61402ac6794ae092 (claim c3e135c); sr-50/inkling12-subscale-only@c217c8289; sr-69/exp08-inkling-noloop-60m@d098e66c; CPU harness fae827c3c. LayerScale: Touvron et al., Going deeper with Image Transformers (2021) introduced learned per-channel residual gains, not these constants. Prior shorter/depth-different gain-freezing studies #8883518 and #00cb6c0 do not answer the T384 question.",
+  "design":"New fixed buffers on all 12 post-attention and 12 post-MLP vectors, all other parameters trained; exact published learned and parent endpoints only after validation. Seeds 56/57=A, 58/59=B, 100 B2 width64 CPU updates each, one pass, full supervision (383 targets/row, argument 1, context .28), normalized SWA at 78/82/86/90/94/98. Denominator: exact UTF-8 argument bytes. No hidden retries or adaptive endpoints.",
+  "primary":"Learned minus fixed: four strictly negative paired span BPB deltas required to support consistently beneficial gain learning on this screen. Ties fail. Publish all four signed pairs, endpoints and arithmetic means. Otherwise no claim of consistent advantage; failure is not equivalence.",
+  "secondary":"Descriptive arithmetic learned-parent = (learned-fixed) + (fixed-parent) per seed, unchanged parent historical. Known historical endpoints, reused panels, no independent holdout, no production or speed claim; optimizer clipping may mediate learnability effects."
+}
