@@ -1,0 +1,26 @@
+[
+  {
+    "seed": 707,
+    "exact": true,
+    "single_query_calls": {
+      "select": 6402,
+      "squeeze": 6402
+    },
+    "live": 3.127685615446012,
+    "pema": 3.1453668672044475,
+    "select_s": 135.14945134613663,
+    "squeeze_s": 134.24433507025242
+  },
+  {
+    "seed": 808,
+    "exact": true,
+    "single_query_calls": {
+      "select": 6402,
+      "squeeze": 6402
+    },
+    "live": 2.844394262606735,
+    "pema": 2.839079753979483,
+    "select_s": 150.37510756147094,
+    "squeeze_s": 152.77184179378673
+  }
+]
