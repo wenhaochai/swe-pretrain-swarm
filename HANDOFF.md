@@ -1,5 +1,5 @@
-Hypothesis: argument-affinity window ordering has a repeatable gain beyond the original 128 updates.
-Official job 0 (one-pass Inkling control) was queued at 05:40 UTC; expect a baseline after train and judge scoring.
-The one-hour args8 successor remains guarded; the agent has only one official train slot.
-Current experiment: fresh seeds 2/3, 384 steps, four from-scratch fits, same fixed panel and within-16 permutation.
-On restart read live job status and official index, then inspect individual pair files before any dispatch.
+Hypothesis tested: within-block argument-affinity order helps at 384 steps; fresh-seed replication failed its both-seeds gate.
+Held-TRAIN ordered minus control: seed 2 −0.025732 BPB (29/48 repos); seed 3 +0.004474 (20/48).
+Retain original window order; do not promote or retune on this panel.
+Official job 0, one-pass Inkling control, still queued at 06:15 UTC; no official sr-51 score for this pair.
+Next: verify live control receipt against collector, then launch matched args8 successor only if its guard passes.
