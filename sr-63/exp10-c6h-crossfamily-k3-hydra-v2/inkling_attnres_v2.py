@@ -797,7 +797,8 @@ class _TritonRMSNormFn(torch.autograd.Function):
             HAS_WEIGHT=has_w, BLOCK_D=bd, ROWS_PER_CTA=rows,
             num_warps=_pick_warps(bd),
         )
-        ctx.save_for_backward(x_c, w_c if has_w else torch.empty(0, device=x.device), rstd)
+        if not torch.is_inference_mode_enabled():
+            ctx.save_for_backward(x_c, w_c if has_w else torch.empty(0, device=x.device), rstd)
         ctx.has_w = has_w
         ctx.x_dtype = x.dtype
         return y
@@ -858,7 +859,8 @@ class _BlockAttnRes1Fn(torch.autograd.Function):
         )
         saved_w = w_c if fuse_ln else torch.empty(0, device=p_c.device)
         saved_rm = rstd_m if fuse_ln else torch.empty(0, device=p_c.device)
-        ctx.save_for_backward(p_c, q_c, saved_w, rstd_p, probs, saved_rm, *b_list)
+        if not torch.is_inference_mode_enabled():
+            ctx.save_for_backward(p_c, q_c, saved_w, rstd_p, probs, saved_rm, *b_list)
         ctx.fuse_ln = fuse_ln
         ctx.nb = nb
         ctx.p_dtype = partial.dtype
@@ -942,7 +944,8 @@ class _BlockAttnResNQFn(torch.autograd.Function):
         )
         saved_w = w_c if fuse_ln else torch.empty(0, device=p_c.device)
         saved_rm = rstd_m if fuse_ln else torch.empty(0, device=p_c.device)
-        ctx.save_for_backward(p_c, q_c, saved_w, rstd_p, probs, saved_rm, *b_list)
+        if not torch.is_inference_mode_enabled():
+            ctx.save_for_backward(p_c, q_c, saved_w, rstd_p, probs, saved_rm, *b_list)
         ctx.fuse_ln = fuse_ln
         ctx.nb = nb
         ctx.nq = nq

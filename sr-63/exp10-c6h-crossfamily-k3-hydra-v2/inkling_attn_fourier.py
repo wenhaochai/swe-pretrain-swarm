@@ -48,12 +48,13 @@ def _get_dct_basis(L_mid: int, nfreq: int, device: torch.device) -> torch.Tensor
     key = (int(L_mid), int(nfreq), device)
     B = _DCT_BASIS_CACHE.get(key)
     if B is None:
-        k = torch.arange(nfreq, dtype=torch.float64)[:, None]
-        n = torch.arange(L_mid, dtype=torch.float64)[None, :]
-        alpha = torch.full((nfreq, 1), math.sqrt(2.0 / L_mid), dtype=torch.float64)
-        alpha[0, 0] = math.sqrt(1.0 / L_mid)
-        B64 = alpha * torch.cos(math.pi * k * (n + 0.5) / float(L_mid))
-        B = B64.to(dtype=torch.float32, device=device).contiguous()
+        with torch.inference_mode(False), torch.no_grad():
+            k = torch.arange(nfreq, dtype=torch.float64)[:, None]
+            n = torch.arange(L_mid, dtype=torch.float64)[None, :]
+            alpha = torch.full((nfreq, 1), math.sqrt(2.0 / L_mid), dtype=torch.float64)
+            alpha[0, 0] = math.sqrt(1.0 / L_mid)
+            B64 = alpha * torch.cos(math.pi * k * (n + 0.5) / float(L_mid))
+            B = B64.to(dtype=torch.float32, device=device).contiguous()
         _DCT_BASIS_CACHE[key] = B
     return B
 
@@ -63,16 +64,17 @@ def _get_dct_carriers(max_pos: int, near_win: int, L_mid: int, nfreq: int, devic
     key = (cap, int(near_win), int(L_mid), int(nfreq), device, k_dtype)
     entry = _DCT_CARRIER_CACHE.get(key)
     if entry is None:
-        k = torch.arange(nfreq, dtype=torch.float64)[None, :]
-        p = torch.arange(cap, dtype=torch.float64)[:, None]
-        alpha = torch.full((1, nfreq), math.sqrt(2.0 / L_mid), dtype=torch.float64)
-        alpha[0, 0] = math.sqrt(1.0 / L_mid)
-        theta = (math.pi / float(L_mid)) * k
-        cq = (alpha * torch.cos(theta * (p - float(near_win) + 0.5))).to(dtype=torch.float32, device=device).contiguous()
-        sq = (alpha * torch.sin(theta * (p - float(near_win) + 0.5))).to(dtype=torch.float32, device=device).contiguous()
-        ck = torch.cos(theta * p)
-        sk = torch.sin(theta * p)
-        ke_1d = torch.cat((ck, sk), dim=-1).to(dtype=k_dtype, device=device).contiguous()
+        with torch.inference_mode(False), torch.no_grad():
+            k = torch.arange(nfreq, dtype=torch.float64)[None, :]
+            p = torch.arange(cap, dtype=torch.float64)[:, None]
+            alpha = torch.full((1, nfreq), math.sqrt(2.0 / L_mid), dtype=torch.float64)
+            alpha[0, 0] = math.sqrt(1.0 / L_mid)
+            theta = (math.pi / float(L_mid)) * k
+            cq = (alpha * torch.cos(theta * (p - float(near_win) + 0.5))).to(dtype=torch.float32, device=device).contiguous()
+            sq = (alpha * torch.sin(theta * (p - float(near_win) + 0.5))).to(dtype=torch.float32, device=device).contiguous()
+            ck = torch.cos(theta * p)
+            sk = torch.sin(theta * p)
+            ke_1d = torch.cat((ck, sk), dim=-1).to(dtype=k_dtype, device=device).contiguous()
         entry = (cq, sq, ke_1d)
         _DCT_CARRIER_CACHE[key] = entry
     return entry
@@ -358,80 +360,81 @@ def _get_band_flash_spec(device: torch.device, H: int, KV: int, hd_val: int, hd_
     sm_scale = float(hd_val) ** -0.5
     total_q = 64  # != H so [H, total_q] vs [total_q, H] LSE layout is unambiguous
     test_win = 17 if use_window else -1
-    g = torch.Generator(device=device).manual_seed(20261202)
-    q_t = torch.randn((total_q, H, hd_qk), device=device, dtype=torch.bfloat16, generator=g)
-    k_t = torch.randn((total_q, KV, hd_qk), device=device, dtype=torch.bfloat16, generator=g)
-    v_hd = torch.randn((total_q, KV, hd_val), device=device, dtype=torch.bfloat16, generator=g)
-    v_t = F.pad(v_hd, (0, hd_qk - hd_val)).contiguous() if hd_qk > hd_val else v_hd
-    out_near_sub = torch.randn((total_q, H, hd_val), device=device, dtype=torch.bfloat16, generator=g)
-    lse_near_sub = torch.randn((total_q, H), device=device, dtype=torch.float32, generator=g) * 1.5 + 2.0
-    dout_sub = torch.randn((total_q, H, hd_val), device=device, dtype=torch.bfloat16, generator=g)
-    cu_t = torch.tensor([0, 29, total_q], device=device, dtype=torch.int32)
-    max_t = 35
+    with torch.inference_mode(False):
+        g = torch.Generator(device=device).manual_seed(20261202)
+        q_t = torch.randn((total_q, H, hd_qk), device=device, dtype=torch.bfloat16, generator=g)
+        k_t = torch.randn((total_q, KV, hd_qk), device=device, dtype=torch.bfloat16, generator=g)
+        v_hd = torch.randn((total_q, KV, hd_val), device=device, dtype=torch.bfloat16, generator=g)
+        v_t = F.pad(v_hd, (0, hd_qk - hd_val)).contiguous() if hd_qk > hd_val else v_hd
+        out_near_sub = torch.randn((total_q, H, hd_val), device=device, dtype=torch.bfloat16, generator=g)
+        lse_near_sub = torch.randn((total_q, H), device=device, dtype=torch.float32, generator=g) * 1.5 + 2.0
+        dout_sub = torch.randn((total_q, H, hd_val), device=device, dtype=torch.bfloat16, generator=g)
+        cu_t = torch.tensor([0, 29, total_q], device=device, dtype=torch.int32)
+        max_t = 35
 
-    with torch.enable_grad():
-        qf = q_t.float().detach().requires_grad_(True)
-        kf = k_t.float().detach().requires_grad_(True)
-        vf = v_hd.float().detach().requires_grad_(True)
-        gqa = H // KV
-        outs, lses = [], []
-        for a, b in ((0, 29), (29, total_q)):
-            M_d = b - a
-            ke = kf[a:b].repeat_interleave(gqa, dim=1) if gqa > 1 else kf[a:b]
-            ve = vf[a:b].repeat_interleave(gqa, dim=1) if gqa > 1 else vf[a:b]
-            sc = torch.einsum("mhd,nhd->hmn", qf[a:b], ke) * sm_scale
-            idx = torch.arange(M_d, device=device)
-            diff = idx[:, None] - idx[None, :]
-            valid = (diff >= 0) & (diff <= test_win) if test_win >= 0 else (diff >= 0)
-            sc = sc.masked_fill(~valid.unsqueeze(0), float("-inf"))
-            lse_d = torch.logsumexp(sc, dim=-1)
-            p_d = torch.where(valid.unsqueeze(0), torch.exp(sc - lse_d.unsqueeze(-1)), 0.0)
-            outs.append(torch.einsum("hmn,nhd->mhd", p_d, ve))
-            lses.append(lse_d.transpose(0, 1))
-        out_band = torch.cat(outs, dim=0)
-        lse_band = torch.cat(lses, dim=0)
-        lse_ref = torch.logaddexp(lse_near_sub, lse_band)
-        w_n = torch.exp(lse_near_sub - lse_ref).unsqueeze(-1)
-        w_b = torch.exp(lse_band - lse_ref).unsqueeze(-1)
-        out_ref = out_near_sub.float() * w_n + out_band * w_b
-        dq_ref, dk_ref, dv_ref = torch.autograd.grad(out_ref, (qf, kf, vf), grad_outputs=dout_sub.float())
+        with torch.enable_grad():
+            qf = q_t.float().detach().requires_grad_(True)
+            kf = k_t.float().detach().requires_grad_(True)
+            vf = v_hd.float().detach().requires_grad_(True)
+            gqa = H // KV
+            outs, lses = [], []
+            for a, b in ((0, 29), (29, total_q)):
+                M_d = b - a
+                ke = kf[a:b].repeat_interleave(gqa, dim=1) if gqa > 1 else kf[a:b]
+                ve = vf[a:b].repeat_interleave(gqa, dim=1) if gqa > 1 else vf[a:b]
+                sc = torch.einsum("mhd,nhd->hmn", qf[a:b], ke) * sm_scale
+                idx = torch.arange(M_d, device=device)
+                diff = idx[:, None] - idx[None, :]
+                valid = (diff >= 0) & (diff <= test_win) if test_win >= 0 else (diff >= 0)
+                sc = sc.masked_fill(~valid.unsqueeze(0), float("-inf"))
+                lse_d = torch.logsumexp(sc, dim=-1)
+                p_d = torch.where(valid.unsqueeze(0), torch.exp(sc - lse_d.unsqueeze(-1)), 0.0)
+                outs.append(torch.einsum("hmn,nhd->mhd", p_d, ve))
+                lses.append(lse_d.transpose(0, 1))
+            out_band = torch.cat(outs, dim=0)
+            lse_band = torch.cat(lses, dim=0)
+            lse_ref = torch.logaddexp(lse_near_sub, lse_band)
+            w_n = torch.exp(lse_near_sub - lse_ref).unsqueeze(-1)
+            w_b = torch.exp(lse_band - lse_ref).unsqueeze(-1)
+            out_ref = out_near_sub.float() * w_n + out_band * w_b
+            dq_ref, dk_ref, dv_ref = torch.autograd.grad(out_ref, (qf, kf, vf), grad_outputs=dout_sub.float())
 
-    iface = _fa3_iface() if hd_qk in (64, 96, 128, 192, 256) else None
-    cands = ([("fa3", iface)] if iface is not None else []) + [("aten", None)]
-    for kind, mod_iface in cands:
-        try:
-            out_f, lse_f, rng_f, unused_f = _run_band_flash_fwd(
-                kind, mod_iface, q_t, k_t, v_t, cu_t, max_t, test_win, sm_scale
-            )
-            if lse_f.shape == (H, total_q):
-                lse_hm = True
-                lse_nh = lse_f.transpose(0, 1).float()
-            elif lse_f.shape == (total_q, H):
-                lse_hm = False
-                lse_nh = lse_f.float()
-            else:
+        iface = _fa3_iface() if hd_qk in (64, 96, 128, 192, 256) else None
+        cands = ([("fa3", iface)] if iface is not None else []) + [("aten", None)]
+        for kind, mod_iface in cands:
+            try:
+                out_f, lse_f, rng_f, unused_f = _run_band_flash_fwd(
+                    kind, mod_iface, q_t, k_t, v_t, cu_t, max_t, test_win, sm_scale
+                )
+                if lse_f.shape == (H, total_q):
+                    lse_hm = True
+                    lse_nh = lse_f.transpose(0, 1).float()
+                elif lse_f.shape == (total_q, H):
+                    lse_hm = False
+                    lse_nh = lse_f.float()
+                else:
+                    continue
+                lse_tot_nh = torch.logaddexp(lse_near_sub, lse_nh)
+                w_n = torch.exp(lse_near_sub - lse_tot_nh).unsqueeze(-1)
+                w_b = torch.exp(lse_nh - lse_tot_nh).unsqueeze(-1)
+                out_tot_hd = (out_near_sub.float() * w_n + out_f[..., :hd_val].float() * w_b).to(torch.bfloat16)
+                do_pad = F.pad(dout_sub, (0, hd_qk - hd_val)).contiguous() if hd_qk > hd_val else dout_sub.contiguous()
+                out_pad = F.pad(out_tot_hd, (0, hd_qk - hd_val)).contiguous() if hd_qk > hd_val else out_tot_hd.contiguous()
+                dq_b, dk_b, dv_b = _run_band_flash_bwd(
+                    kind, mod_iface, do_pad, q_t, k_t, v_t, out_pad, lse_tot_nh, lse_hm,
+                    cu_t, max_t, test_win, sm_scale, rng_f, unused_f,
+                )
+                err_out = float((out_tot_hd.float() - out_ref).abs().max().item())
+                err_lse = float((lse_tot_nh - lse_ref).abs().max().item())
+                err_dq = float((dq_b.float() - dq_ref).abs().max().item())
+                err_dk = float((dk_b.float() - dk_ref).abs().max().item())
+                err_dv = float((dv_b[..., :hd_val].float() - dv_ref).abs().max().item())
+                if err_out < 3e-2 and err_lse < 2e-2 and max(err_dq, err_dk, err_dv) < 8e-2:
+                    spec = (kind, mod_iface, bool(lse_hm))
+                    _BAND_FLASH_SPEC_CACHE[key] = spec
+                    return spec
+            except Exception:
                 continue
-            lse_tot_nh = torch.logaddexp(lse_near_sub, lse_nh)
-            w_n = torch.exp(lse_near_sub - lse_tot_nh).unsqueeze(-1)
-            w_b = torch.exp(lse_nh - lse_tot_nh).unsqueeze(-1)
-            out_tot_hd = (out_near_sub.float() * w_n + out_f[..., :hd_val].float() * w_b).to(torch.bfloat16)
-            do_pad = F.pad(dout_sub, (0, hd_qk - hd_val)).contiguous() if hd_qk > hd_val else dout_sub.contiguous()
-            out_pad = F.pad(out_tot_hd, (0, hd_qk - hd_val)).contiguous() if hd_qk > hd_val else out_tot_hd.contiguous()
-            dq_b, dk_b, dv_b = _run_band_flash_bwd(
-                kind, mod_iface, do_pad, q_t, k_t, v_t, out_pad, lse_tot_nh, lse_hm,
-                cu_t, max_t, test_win, sm_scale, rng_f, unused_f,
-            )
-            err_out = float((out_tot_hd.float() - out_ref).abs().max().item())
-            err_lse = float((lse_tot_nh - lse_ref).abs().max().item())
-            err_dq = float((dq_b.float() - dq_ref).abs().max().item())
-            err_dk = float((dk_b.float() - dk_ref).abs().max().item())
-            err_dv = float((dv_b[..., :hd_val].float() - dv_ref).abs().max().item())
-            if err_out < 3e-2 and err_lse < 2e-2 and max(err_dq, err_dk, err_dv) < 8e-2:
-                spec = (kind, mod_iface, bool(lse_hm))
-                _BAND_FLASH_SPEC_CACHE[key] = spec
-                return spec
-        except Exception:
-            continue
 
     spec = ("ref", None, False)
     _BAND_FLASH_SPEC_CACHE[key] = spec
@@ -572,10 +575,8 @@ class _FourierSplitBandAttn(torch.autograd.Function):
             w_prev = torch.exp(lse_prev - lse_m).unsqueeze(-1)
             w_mid = torch.exp(lse_mid - lse_m).unsqueeze(-1)
             out_m = (w_prev * out_prev + w_mid * out_mid.float()).to(q.dtype)
-            out = out.clone()
-            lse = lse.clone()
-            out.index_copy_(0, mid_q_idx, out_m)
-            lse.index_copy_(0, mid_q_idx, lse_m)
+            out = out.index_put((mid_q_idx,), out_m)
+            lse = lse.index_put((mid_q_idx,), lse_m)
 
         has_far = (not is_sliding) and (far_pack is not None)
         far_kind, far_lse_hm = "ref", False
@@ -606,16 +607,14 @@ class _FourierSplitBandAttn(torch.autograd.Function):
             w_prev = torch.exp(lse_prev - lse_f).unsqueeze(-1)
             w_far = torch.exp(lse_far - lse_f).unsqueeze(-1)
             out_f = (w_prev * out_prev + w_far * out_far.float()).to(q.dtype)
-            if not has_mid:
-                out = out.clone()
-                lse = lse.clone()
-            out.index_copy_(0, far_q_idx, out_f)
-            lse.index_copy_(0, far_q_idx, lse_f)
+            out = out.index_put((far_q_idx,), out_f)
+            lse = lse.index_put((far_q_idx,), lse_f)
 
-        ctx.save_for_backward(
-            q, k, v, r, P_near, sinks_f, out, lse, q_e, ke_step,
-            doc_start, doc_end, kv_lo_bwd, q_hi_bwd, rng_mid, unused_mid, rng_far, unused_far,
-        )
+        if not torch.is_inference_mode_enabled():
+            ctx.save_for_backward(
+                q, k, v, r, P_near, sinks_f, out, lse, q_e, ke_step,
+                doc_start, doc_end, kv_lo_bwd, q_hi_bwd, rng_mid, unused_mid, rng_far, unused_far,
+            )
         ctx.mid_pack = mid_pack if has_mid else None
         ctx.far_pack = far_pack if has_far else None
         ctx.cfg = (
