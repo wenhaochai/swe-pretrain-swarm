@@ -98,8 +98,8 @@ def parse():
     ap.add_argument("--lr_mult", type=float, default=0.86)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--seq_len", type=int, default=32768)
-    # Unlooped 24L `D=1024` Inkling 2 Mini (`block=6`, `loop_num_passes=1`) + Group D SM90 Stack + Group A Fixes
-    ap.add_argument("--inkling_layers", type=int, default=24)
+    # Unlooped 18L `D=1024` Inkling 2 Mini (`block=6`, `full_attn=[3,9,15]`, `loop_num_passes=1`) + Group D SM90 Stack + Group A Fixes
+    ap.add_argument("--inkling_layers", type=int, default=18)
     ap.add_argument("--inkling_inter", type=int, default=2560)
     ap.add_argument("--inkling_block_size", type=int, default=6)
     ap.add_argument("--inkling_heads", type=int, default=16)
@@ -110,9 +110,9 @@ def parse():
     ap.add_argument("--inkling_rel_extent", type=int, default=1024)
     ap.add_argument("--inkling_loop_passes", type=int, default=1)
     ap.add_argument("--inkling_loop_start", type=int, default=6)
-    ap.add_argument("--inkling_loop_end", type=int, default=18)
+    ap.add_argument("--inkling_loop_end", type=int, default=12)
     ap.add_argument("--inkling_ve_layers", type=str, default="")
-    ap.add_argument("--inkling_lexmix_layers", type=str, default="0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23")
+    ap.add_argument("--inkling_lexmix_layers", type=str, default="0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17")
     ap.add_argument("--inkling_subscale", type=int, default=1)
     ap.add_argument("--inkling_attn_subscale", type=float, default=2.0)
     ap.add_argument("--inkling_mlp_subscale", type=float, default=0.5)
@@ -121,6 +121,7 @@ def parse():
     ap.add_argument("--inkling_q_canon_gain", type=float, default=1.0)
     ap.add_argument("--inkling_x0_mlp_anchor", type=int, default=1)
     ap.add_argument("--inkling_full_stride", type=int, default=0)
+    ap.add_argument("--inkling_full_offset", type=int, default=3)
     ap.add_argument("--inkling_canon_d", type=int, default=1)
     ap.add_argument("--inkling_canon_d_gain", type=float, default=3.0)
     ap.add_argument("--inkling_hydra_source", type=int, default=1)
@@ -3510,6 +3511,11 @@ def _run_main():
                 if int(args.inkling_full_stride) > 0
                 else int(args.inkling_block_size)
             )
+            ink_full_offset = (
+                int(args.inkling_full_offset) % ink_full_stride
+                if int(args.inkling_full_offset) >= 0
+                else int(ink_full_stride - 1)
+            )
             if is_inkling:
                 visit_order = (
                     list(range(0, int(args.inkling_loop_start)))
@@ -3517,7 +3523,7 @@ def _run_main():
                     + list(range(int(args.inkling_loop_end), int(args.inkling_layers)))
                 )
                 for l_i in visit_order:
-                    layer_windows.append(-1 if ((l_i + 1) % ink_full_stride == 0) else int(args.inkling_window))
+                    layer_windows.append(-1 if (l_i % ink_full_stride == ink_full_offset) else int(args.inkling_window))
             else:
                 for l_i in range(args.layers):
                     if win_sched:
@@ -3547,8 +3553,8 @@ def _run_main():
             # 6. Build Scaled `Inkling2Mini` + Group D SM90 Kernels + 5 VE (or `MHGAU`) + DualSurface + ZeRO-1 MuonH
             eot_id_tok = ctok.token_to_id("<|eot_id|>")
             eot_id = -1 if eot_id_tok is None else int(eot_id_tok)
-            ve_layers_ink = [int(x.strip()) for x in args.inkling_ve_layers.split(",") if x.strip()]
-            lexmix_layers_ink = [int(x.strip()) for x in args.inkling_lexmix_layers.split(",") if x.strip()]
+            ve_layers_ink = [int(x.strip()) for x in args.inkling_ve_layers.split(",") if x.strip() and 0 <= int(x.strip()) < int(args.inkling_layers)]
+            lexmix_layers_ink = [int(x.strip()) for x in args.inkling_lexmix_layers.split(",") if x.strip() and 0 <= int(x.strip()) < int(args.inkling_layers)]
             if is_inkling:
                 M._inkling_ckpt.ENABLED = bool(args.inkling_split_ckpt)
                 if args.compile and device.type == "cuda":
@@ -3565,7 +3571,7 @@ def _run_main():
                     layers=int(args.inkling_layers),
                     n_layers_per_attn_res_block=int(args.inkling_block_size),
                     full_attn_stride=int(ink_full_stride),
-                    full_attn_offset=int(ink_full_stride - 1),
+                    full_attn_offset=int(ink_full_offset),
                     heads=int(args.inkling_heads),
                     kv_heads=int(args.inkling_kv_heads),
                     head_dim=int(args.inkling_head_dim),
