@@ -1,0 +1,52 @@
+{
+  "stock": {
+    "a": 2,
+    "b1": 4,
+    "b3": 2,
+    "b4": 4
+  },
+  "candidate": {
+    "a": 1,
+    "b1": 4,
+    "b3": 2,
+    "b4": 4
+  },
+  "density": {
+    "a": 0.0953339491896028,
+    "b1": 0.08726241417056424,
+    "b3": 0.14298626540422205,
+    "b4": 0.13307196378192304
+  },
+  "native_donor_docs": 192,
+  "extra_donor_docs": 384,
+  "fit_transitions": 1000000,
+  "extra_transitions": 118500,
+  "held_docs": 213,
+  "held_repos": 107,
+  "held_transitions": 3206236,
+  "reports": [
+    {
+      "seed": 101,
+      "pooled": -0.0005312928339930215,
+      "equal_repo": -0.0005009738922404416,
+      "repos_favor_candidate": 46,
+      "common_extra_draw": 111071
+    },
+    {
+      "seed": 202,
+      "pooled": -0.0001472820169443258,
+      "equal_repo": -0.00038174222347799156,
+      "repos_favor_candidate": 44,
+      "common_extra_draw": 111117
+    },
+    {
+      "seed": 303,
+      "pooled": -6.864302041072278e-05,
+      "equal_repo": 0.0008458947325976013,
+      "repos_favor_candidate": 51,
+      "common_extra_draw": 111188
+    }
+  ],
+  "gate": false,
+  "scope": "Stock minus candidate bits per held TRAIN argument-internal transition. Canonical repos disjoint from donors and weight samples; repeated draws on same held panel, not independent corpora. Ideal document schedules, not actual producer interleaving, Dev BPB, or elapsed time."
+}
