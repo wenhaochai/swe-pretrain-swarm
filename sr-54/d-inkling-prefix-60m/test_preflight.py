@@ -19,7 +19,7 @@ def test(peaks):
             raise MemoryError()
         return v, v
     vals = iter(peaks)
-    torch = NS(cuda=NS(OutOfMemoryError=MemoryError, empty_cache=lambda: None), tensor=lambda v: NS(item=lambda: v))
+    torch = NS(cuda=NS(OutOfMemoryError=MemoryError, empty_cache=lambda: None), tensor=lambda v, device: NS(item=lambda: v))
     exec(probe_loop, dict(stages=[(16384,16,.2),(32768,8,.7),(32768,16,2)], core=6, world=8,
                           max_local_toks=65536, args=args, device=None, rank=1, use_ddp=False,
                           ckpt_plan=plan, torch=torch, run_peak_gpu_preflight=probe))
