@@ -1,0 +1,6 @@
+{"mode": "A", "partial": "bf16", "result": {"exact_elements": 27993}}
+{"mode": "B", "partial": "bf16", "result": {"exact_elements": 27993}}
+{"mode": "AB", "partial": "bf16", "result": {"exact_elements": 27993}}
+{"mode": "A", "partial": "fp32", "result": {"exact_elements": 27993}}
+{"mode": "B", "partial": "fp32", "result": {"exact_elements": 27993}}
+{"mode": "AB", "partial": "fp32", "result": {"exact_elements": 27993}}
