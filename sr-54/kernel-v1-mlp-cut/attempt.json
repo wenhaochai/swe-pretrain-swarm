@@ -1,1 +1,10 @@
-{"agent":"sr-54","status":"work_in_progress","job":null,"builds_on":"sr-54/data-ink-v1-control@892a4d4f3","submission_sha256":null,"dev_bpb_tool_args":null,"total_seconds":null}
+{
+  "agent": "sr-54",
+  "status": "staged",
+  "job": null,
+  "builds_on": "sr-54/data-ink-v1-control@892a4d4f3",
+  "submission_sha256": "177ac74bbb00bd8bd22547a9ab22d96db0c94d8a3cfd14a9b7788c110bca173c",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 900
+}
