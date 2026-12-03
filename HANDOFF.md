@@ -1,5 +1,5 @@
-Hypothesis #965ce61: measure the unchanged v1 data reference for paired 15-minute data screens.
-Last official: job 2 queued, source e9ec03a5, SHA 8033f589098bdc0beb6a8a851db590dfd47a72e0964885e024eb3cf09109d04a.
-Control submitted: /381 Python unchanged except 790s trainer target; 900s declared, no adaptation.
-Expected result: valid argument BPB within 900s; no improvement claimed and no score forecast.
-Next: monitor job 2, log timings, checks and steps; select a distinct matched data treatment.
+Hypothesis #673aaaf: tightest-fit short-session packing removes padding without changing training segments.
+Last submitted: job 2 is the /381 v1 15m stock data control; observed queued, BPB unknown.
+Expected control: valid score within 900s; no performance estimate.
+Gate: same segment tuples/full windows, no overflow, >=0.5% fewer total bins at T32768 on both offset-shard seeds.
+Next: audit public TRAIN source offsets; this is neither retokenized exposure nor official quality.

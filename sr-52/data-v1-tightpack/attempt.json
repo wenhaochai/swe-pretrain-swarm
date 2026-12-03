@@ -1,0 +1,1 @@
+{"claim":"673aaaf","submission_sha256":null,"dev_bpb":null,"notes":"Local TRAIN source-offset packing screen; no GPU submission. Gate: 0.5% fewer total bins at 32K on both seeds, with invariant segments, full bins and capacity."}
