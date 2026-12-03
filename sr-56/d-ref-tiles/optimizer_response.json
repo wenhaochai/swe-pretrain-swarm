@@ -1,0 +1,31 @@
+{
+  "identical_preupdate_tensors": 1545,
+  "injected": [
+    "layers.3.attn_res_query",
+    "layers.9.attn_res_query",
+    "layers.15.attn_res_query"
+  ],
+  "query_elements": 288,
+  "non2d_preclip_norm": [
+    0.9938586950302124,
+    0.9938586950302124
+  ],
+  "changed_count_max_abs": {
+    "query:w": [
+      59,
+      3.4924596548080444e-10
+    ],
+    "query:g": [
+      156,
+      3.725290298461914e-09
+    ],
+    "query:exp_avg": [
+      127,
+      4.656612873077393e-10
+    ],
+    "query:exp_avg_sq": [
+      120,
+      3.637978807091713e-12
+    ]
+  }
+}
