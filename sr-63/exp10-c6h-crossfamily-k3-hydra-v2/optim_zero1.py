@@ -1079,7 +1079,7 @@ class ShardedInklingMuonH:
         for key, idx in self.groups.items():
             cnt = len(idx)
             d_out, d_in = key
-            b_act_dtype = torch.float32 if d_out <= 16 else self.act_dtype
+            b_act_dtype = torch.float32 if d_out <= 32 else self.act_dtype
             self.bucket_act_dtype[key] = b_act_dtype
             per = (cnt + world - 1) // world if world > 1 else cnt
             tot = per * world if world > 1 else cnt
