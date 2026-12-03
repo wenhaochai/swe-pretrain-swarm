@@ -1,0 +1,5 @@
+{
+  "submission_sha256": null,
+  "dev_bpb": null,
+  "notes": "Compiler and synthetic operator study only. Fixed /381, stock 16 tiles, isolated row*D narrowing with wide fallback. No judge payload, native timing, or score."
+}

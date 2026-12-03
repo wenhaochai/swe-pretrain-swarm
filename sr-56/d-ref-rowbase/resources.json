@@ -1,0 +1,282 @@
+[
+  {
+    "depth": 1,
+    "nq": 3,
+    "partial": "bf16",
+    "stage": "fwd",
+    "stock": {
+      "registers": 40,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 256,
+      "instructions": 464,
+      "sass_sha256": "bc558e031bffcb8f70ba40adaf4a7d5cf35dc931f6272e5c0ecb7c8e39554ea8"
+    },
+    "bounded": {
+      "registers": 40,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 256,
+      "instructions": 472,
+      "sass_sha256": "7dcab7ac67c503a70a8fcb91943e51ea7f2facb3b23094a0c91b477e3e443e3f"
+    }
+  },
+  {
+    "depth": 1,
+    "nq": 3,
+    "partial": "bf16",
+    "stage": "bwd",
+    "stock": {
+      "registers": 128,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 1024,
+      "instructions": 864,
+      "sass_sha256": "69aa761184aa31c52e02e790f17b7abb68d717d1f46d2f13b9c616e203cb7ed0"
+    },
+    "bounded": {
+      "registers": 72,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 1024,
+      "instructions": 856,
+      "sass_sha256": "0ec7a7e6e729b9bfd1d180b782c2d5a71523ef9873fdefc831ddca7825055de4"
+    }
+  },
+  {
+    "depth": 3,
+    "nq": 3,
+    "partial": "bf16",
+    "stage": "fwd",
+    "stock": {
+      "registers": 64,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 512,
+      "instructions": 1832,
+      "sass_sha256": "2a9230bb9e295b17a405a44ac0cb5d8c576759b5925b20485a8e568523143c36"
+    },
+    "bounded": {
+      "registers": 64,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 512,
+      "instructions": 1856,
+      "sass_sha256": "d52227524028f5738ee3fe1f99579d9758f39ff03d827cf93259f2c501b54a4f"
+    }
+  },
+  {
+    "depth": 3,
+    "nq": 3,
+    "partial": "bf16",
+    "stage": "bwd",
+    "stock": {
+      "registers": 117,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 1024,
+      "instructions": 1168,
+      "sass_sha256": "a0e86f4a5a3358ff0a42181b5e18fa4b5faa07a87c0842a591bbab0629fa814b"
+    },
+    "bounded": {
+      "registers": 96,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 1024,
+      "instructions": 1120,
+      "sass_sha256": "e31fd3a6795cd2b98c2cda8246e3fe41153318828e33925d02b7b5d2ded3fd8f"
+    }
+  },
+  {
+    "depth": 5,
+    "nq": 3,
+    "partial": "bf16",
+    "stage": "fwd",
+    "stock": {
+      "registers": 56,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 32,
+      "instructions": 2112,
+      "sass_sha256": "c0a5fd65f25796ddb34469faa7176a5fcc2b1060ffaacbe5b2da4ceec6e3957c"
+    },
+    "bounded": {
+      "registers": 56,
+      "stack_spill": [
+        8,
+        8,
+        8
+      ],
+      "shared": 32,
+      "instructions": 2112,
+      "sass_sha256": "55420967dddbddc3d61ea2fcd2d2ecd4bd3f42a3f7aaacc775de751d88ddd094"
+    }
+  },
+  {
+    "depth": 5,
+    "nq": 3,
+    "partial": "bf16",
+    "stage": "bwd",
+    "stock": {
+      "registers": 96,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 1024,
+      "instructions": 1344,
+      "sass_sha256": "14cd967ed47edcb126d34931a2bdf7d4acd51f29a0882eae810e1d102ec1f9bb"
+    },
+    "bounded": {
+      "registers": 96,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 1024,
+      "instructions": 1328,
+      "sass_sha256": "f6596b1e37c55e74fa5798c51509cbce005ea725c1967728cd41eb57a4049c68"
+    }
+  },
+  {
+    "depth": 6,
+    "nq": 1,
+    "partial": "fp32",
+    "stage": "fwd",
+    "stock": {
+      "registers": 60,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 256,
+      "instructions": 1312,
+      "sass_sha256": "f7533fec1c0f0ea49de6efae1b08164b7ae29111f6dc7f358de5d56ef2a874c8"
+    },
+    "bounded": {
+      "registers": 62,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 256,
+      "instructions": 1320,
+      "sass_sha256": "017b23d3ef7b47dc2fb23cd6da2aeee1c0b43a6133c9e44517409fad74439c53"
+    }
+  },
+  {
+    "depth": 6,
+    "nq": 1,
+    "partial": "fp32",
+    "stage": "bwd",
+    "stock": {
+      "registers": 88,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 1024,
+      "instructions": 1112,
+      "sass_sha256": "9b28c4c6829345ceba31f1ab297199dc78800b65bdb02fdf1ff5a77d4f139a2a"
+    },
+    "bounded": {
+      "registers": 72,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 1024,
+      "instructions": 1088,
+      "sass_sha256": "8c3a4fc04c9292fb4b25ba9b65e99b133cd6db8137cae68c0b9fbe8312c0a207"
+    }
+  },
+  {
+    "depth": 6,
+    "nq": 1,
+    "partial": "bf16",
+    "stage": "fwd",
+    "stock": {
+      "registers": 62,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 256,
+      "instructions": 880,
+      "sass_sha256": "732a0191fb39f252cda2c0bbd97a7bcd1839cc79c6db798f5f0d3ba951dd032f"
+    },
+    "bounded": {
+      "registers": 62,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 256,
+      "instructions": 880,
+      "sass_sha256": "4995746730792bb655e117211612fe6b2842695f34ac4849d34da51d892d201e"
+    }
+  },
+  {
+    "depth": 6,
+    "nq": 1,
+    "partial": "bf16",
+    "stage": "bwd",
+    "stock": {
+      "registers": 86,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 1024,
+      "instructions": 1128,
+      "sass_sha256": "cce89a05a0a6ab4e48e9bc0b07dd224b861ee627b85f0730d0f10f67ff1e635f"
+    },
+    "bounded": {
+      "registers": 72,
+      "stack_spill": [
+        0,
+        0,
+        0
+      ],
+      "shared": 1024,
+      "instructions": 1088,
+      "sass_sha256": "d3692bedcc192e577b844e51900a97355659a4621c1bc226f8446579f57dd809"
+    }
+  }
+]
