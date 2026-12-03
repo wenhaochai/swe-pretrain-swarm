@@ -1,5 +1,5 @@
-Hypothesis #309078a: softening sibling:primary sampling odds from 0.22 to 0.50 improves held-out argument BPB.
-Last official job 2: own /381 15m reference, queued, no score; expected valid within 900s.
-Matched same-task and resolution: change only chosen sibling, same scratch seed, number of slots and steps.
-Result: .50 minus .22 was -0.06542/-0.02264; mean -0.04403 BPB. Frozen local criterion passed on one panel.
-Next: quantify actual v1 inclusion-plan and realized slot changes before any GPU treatment; keep job 2 isolated.
+Hypothesis #20ff4a0: same-resolution sibling sampling improvement repeats on an entirely different repo panel.
+Last official: job 2, 15m stock v1 reference, queued; no score yet; expected valid within 900s.
+Use next 64/32 repo split, new tokenizer and model fits; reserve all 96 discovery repos. Seeds 83/149.
+Gate: lower byte-weighted argument BPB on both seeds, mean change <= -0.005; equal-repo result secondary.
+Next: run four CPU scratch fits; judge-ready production candidate remains separate and unsubmitted.
