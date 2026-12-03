@@ -18,11 +18,22 @@ def build(dst):
     anchor = '            base_scale = (512.0 / m_hidden) ** 0.5 * m_lr_mult'
     sub(anchor, '''            import arms as cut_arms, gate as cut_gate, score_gate, time_update, cycle_stats
             from route_probe import verify_route
+            import setup_clock
+            cut_gate_start = setup_clock.start(device)
             arms = cut_arms.make_arms(M)
             cut_rows = []
             cut_region = cut_gate.check(arms['A'], arms['B'], device)
             cut_logits = score_gate.check_logits(M, model, ctok, [arms['A'], arms['B']], device)
+            gate_seconds = setup_clock.finish(cut_gate_start, device)
             probe_arm = None
+''' + anchor)
+    anchor = '            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}'
+    sub(anchor, '            warm_start = setup_clock.start(device)\n' + anchor)
+    anchor = '            cur_stage_idx = 0'
+    sub(anchor, '''            warm_seconds = setup_clock.finish(warm_start, device)
+            setup_sections = dict(gate_seconds=gate_seconds, warmup_and_restore_seconds=warm_seconds)
+            if rank == 0:
+                print('[cut_setup_sections] ' + json.dumps(setup_sections), flush=True)
 ''' + anchor)
     sub('                h = model.hidden(ids, cu, mx)', '''                if probe_arm is None:
                     h = model.hidden(ids, cu, mx)
@@ -49,7 +60,7 @@ def build(dst):
                 print('[cut_pair] ' + json.dumps(timings), flush=True)
                 with open(os.path.join(args.out, f'cut_pair_{m_idx}.json'), 'w') as f:
                     json.dump(dict(region=cut_region, logits=cut_logits, ckpt=mcfg['checkpoint_loop'],
-                                   split_ckpt=args.split_checkpoint_loop, timings=timings, rows=cut_rows), f)
+                                   split_ckpt=args.split_checkpoint_loop, setup_sections=setup_sections, timings=timings, rows=cut_rows), f)
 ''' + anchor)
     ast.parse(text)
     dst.mkdir(exist_ok=False)
@@ -57,7 +68,7 @@ def build(dst):
         if src.suffix in ('.py','.json') and src.name != 'train.py':
             shutil.copyfile(src, dst/src.name)
     (dst/'train.py').write_text(text)
-    for name in ('arms','gate','score_gate','route_probe','score_fixture','time_update','cycle_stats'):
+    for name in ('arms','gate','score_gate','route_probe','score_fixture','time_update','cycle_stats','setup_clock'):
         shutil.copyfile(HERE/f'{name}.py', dst/f'{name}.py')
 
 
