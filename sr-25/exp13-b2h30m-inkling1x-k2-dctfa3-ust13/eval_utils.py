@@ -489,7 +489,7 @@ def verify_loaded_causality_and_stateless(loaded, device: torch.device, seq_len:
     sample_txt = (
         "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\nFix repo bug\n<|eot_id|>"
         "<|start_header_id|>assistant<|end_header_id|>\n<think>Check files</think>"
-        '<tool_call>{"name": "bash", "arguments": {"cmd": "ls -la"}}</tool_call><|eot_id|>'
+        '<tool_call>{"k": "v", "p": {"n": 1}}</tool_call><|eot_id|>'
     )
     rt_ok = (loaded.detokenize(loaded.tokenize(sample_txt)) == sample_txt)
     assert rt_ok, "Tokenizer roundtrip check failed on loaded model!"
