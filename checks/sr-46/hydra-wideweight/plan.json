@@ -1,0 +1,5 @@
+{
+  "intervention": "Use the completed widefit run's identical 1469 full-session distributed fit slots, tokenizer, sample schedules, two seeds, model and 256 updates. Change other lexical target weight 0.22 to 0.08 only, keeping arguments at 1 and masked positions at 0. No count matching, gradient or learning rate compensation. Unchanged reduction divides by each minibatch's sum of weights. This shifts relative weights where a batch contains both classes, not in all-other batches (apart from rounding).",
+  "primary": "Pooled whole-session raw argument BPB on the same archived 32 sessions: wideweight minus completed widefit, both fixed seeds 46211/46212, update 256. Prefer lower. Retain every repository; no fallback panels, post hoc tuning, official calls or dev access.",
+  "secondary": "Other BPT and matched first-argument crop BPB/BPT; report both seed signs, pooled repository wins and descriptive paired repository bootstrap as in widefit. No extrapolation to dev or H100 timing."
+}
