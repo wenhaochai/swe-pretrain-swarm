@@ -39,10 +39,11 @@ fixture=importlib.util.module_from_spec(spec);spec.loader.exec_module(fixture)
 windows=fixture.windows
 
 
-def prepare_trials():
+def prepare_trials(select_docs=None):
     torch.set_num_threads(1); torch.set_num_interop_threads(1)
     src,offs=train.load_source_tokens('/data/train'); dec=train.SourceDecoder('/data/tokenizer/tokenizer.json')
-    docs=np.random.default_rng(4912).choice(len(offs),96,replace=False); fit,held=docs[:72],docs[72:]; assert not set(fit)&set(held)
+    docs=np.random.default_rng(4912).choice(len(offs),96,replace=False) if select_docs is None else select_docs(len(offs))
+    fit,held=docs[:72],docs[72:]; assert len(set(docs))==96 and not set(fit)&set(held)
     tok=train.fit_copy_tokenizer(src,offs[fit],dec,target_vocab=2048,fit_docs=72,seed=0,slice_toks=1024,system_macro=True);tag=train.ToolArgsTokenTagger(tok)
     data=windows(tok,tag,src,offs,dec,fit,8);panel=windows(tok,tag,src,offs,dec,held,4)
     def batch(rows):return [torch.from_numpy(np.stack(x)) for x in zip(*(r[:5] for r in rows))]
