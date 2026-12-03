@@ -1,5 +1,5 @@
-Hypothesis #cef32e1: shorter warmup improves held-out argument predictions even on the shared T256 suffix.
-Last official: obsolete v1 stock job 2 queued; v2 stock remains first when the slot clears.
-Paired cuts 64/32 on identical noninitial T256 crops, 64 updates at seeds 397/503; no dev reads.
-PASS: shared suffix BPB delta -0.03423/-0.01007 on the same 5,497 argument bytes, seeds 397/503.
-Next: keep warmup isolated for a matched v2 control comparison; no extrapolation from T256 to official dev.
+Hypothesis #4384434: shorter warmup helps common-suffix argument BPB with argument-blind training crops.
+Last official: obsolete v1 job 2 queued; stock v2 next when slot clears, no second official call.
+Select uniform noninitial T256 optimizer windows including argument-free ones; keep #cef32e1 evaluation fixture.
+Require lower common-suffix BPB at both seeds 397/503 for cut 32 versus 64 with matched optimizer plans.
+Next: publish raw densities and BPB, including any reversal; no recipe change or independent-panel claim.

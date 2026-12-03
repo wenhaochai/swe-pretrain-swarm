@@ -641,7 +641,7 @@ def run_arm(arm: ArmCfg, seed: int, payload: dict, after_train=None):
     return step0_loss, seen_bpb, unseen_bpb, n_params
 
 
-def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, independent_panel=False, replication_panel=False, noninitial_only=False, fresh_split=False):
+def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, independent_panel=False, replication_panel=False, noninitial_only=False, fresh_split=False, uniform_train=False):
     train_dir = "/data/train"
     assert os.path.abspath(train_dir) == "/data/train"
     tok_src_path = M.resolve_tokenizer_path(
@@ -703,7 +703,7 @@ def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, indepe
     tagger = TR.ToolArgsTokenTagger(ctok)
     pb_lens = np.asarray(ctok.pb_lens, dtype=np.int64)
 
-    def extract_windows(doc_list, max_wins: int):
+    def extract_windows(doc_list, max_wins: int, uniform=False):
         wins = []
         for s_idx in doc_list:
             slo, shi = int(src_offs[s_idx, 0]), int(src_offs[s_idx, 1])
@@ -714,6 +714,14 @@ def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, indepe
             if len(ids) < T + 8:
                 continue
             cats = tagger.tag_session_slice(ids, 0, len(ids))
+            if uniform:
+                rng = np.random.default_rng([5297, int(s_idx)])
+                starts = 1 + rng.choice(len(ids) - T, size=min(2, max_wins - len(wins), len(ids) - T), replace=False)
+                for lo in starts:
+                    wins.append((ids[lo:lo+T].copy(), cats[lo:lo+T].copy()))
+                if len(wins) >= max_wins:
+                    break
+                continue
             arg_pos = np.flatnonzero((cats == 6) | (cats == 7))
             arg_pos = arg_pos[arg_pos >= T // 2]
             if len(arg_pos) < 4:
@@ -735,7 +743,7 @@ def build_windows(T: int = 96, V: int = 2048, separate_calibration=False, indepe
                 break
         return wins
 
-    train_wins = extract_windows(seen_doc_idxs, max_wins=144)
+    train_wins = extract_windows(seen_doc_idxs, max_wins=144, uniform=uniform_train)
     val_wins = extract_windows(unseen_doc_idxs, max_wins=48)
     payload = {
         "vocab_size": int(ctok.vocab_size),
