@@ -274,7 +274,7 @@ def parse():
     ap.add_argument("--seen_train_docs", type=int, default=16)
     ap.add_argument("--gap_eval_fracs", type=str, default="")
     # Kernels, Ensemble & Wall-Clock Controller (`6h` = 21,600s Hetero-K=3 Inkling 2 Mini Pure-Static Ensemble)
-    ap.add_argument("--ensemble_mode", type=str, default="heterok3", choices=["heterok3", "smoke_k3", "single"])
+    ap.add_argument("--ensemble_mode", type=str, default="heterok3", choices=["heterok3", "heterok2", "smoke_k3", "single"])
     ap.add_argument("--ens_cal_reserve_s", type=float, default=250.0)
     ap.add_argument("--ens_id_inv_tau", type=int, default=1)
     ap.add_argument("--ens_id_rcap", type=float, default=8.0)
@@ -889,6 +889,36 @@ def _build_member_specs(args) -> list[dict]:
                     "swa_period": 3, "full_attn_offset": 2, "n_layers_per_attn_res_block": 3,
                     "loop_start": 3, "loop_end": 6, "dense_ve_mode": "b3",
                     "lr_mult": 0.84, "w_args_synth": 2.10, "w_args_copy": 1.15,
+                },
+            },
+        ]
+    if mode == "heterok2":
+        # 2.4h (<=9,000s short queue) heterogeneous K=2 Inkling 2 Mini ensemble: Fast-16L + Wide-12L (both 4x Full-32K)
+        return [
+            {
+                "name": "m0_fast16_d1024_b4",
+                "subdir": "member_0",
+                "wall_share": 0.46,
+                "seed_delta": 0,
+                "overrides": {
+                    "layers": 16, "hidden": 1024, "inter": 3072, "heads": 16, "kv_heads": 4, "head_dim": 64,
+                    "swa_period": 4, "full_attn_offset": 3, "n_layers_per_attn_res_block": 4,
+                    "loop_start": 8, "loop_end": 16, "dense_ve_mode": "b4", "loop_ckpt": "auto",
+                    "lr_mult": 0.96, "extra_p_a": 0.25, "extra_p_b": 0.15,
+                    "w_args_synth": 2.20, "w_args_copy": 1.10,
+                },
+            },
+            {
+                "name": "m1_wide12_d1536_b3",
+                "subdir": "member_1",
+                "wall_share": 0.54,
+                "seed_delta": 202,
+                "overrides": {
+                    "layers": 12, "hidden": 1536, "inter": 4608, "heads": 24, "kv_heads": 4, "head_dim": 64,
+                    "swa_period": 3, "full_attn_offset": 2, "n_layers_per_attn_res_block": 3,
+                    "loop_start": 6, "loop_end": 12, "dense_ve_mode": "b3", "loop_ckpt": "auto",
+                    "lr_mult": 0.88, "extra_p_a": 0.22, "extra_p_b": 0.14,
+                    "w_args_synth": 2.10, "w_args_copy": 1.15,
                 },
             },
         ]
@@ -2977,7 +3007,16 @@ def main():
             dist.barrier()
 
         # ------------------------------------------------------------------ 8. Clocked Training Loop (Per-Member Sub-Budget)
-        budget_s = float(member_budget_s)
+        if margs.max_steps == 0 and member_wall_deadline > 0.0:
+            wall_after_warm = time.perf_counter() - t_wall0
+            ww_t = torch.tensor([wall_after_warm], dtype=torch.float32, device=device)
+            if use_ddp and world > 1:
+                dist.broadcast(ww_t, src=0)
+            wall_after_warm = float(ww_t.item())
+            # Subtract this member's unclocked compile warmup + ~20s for mid-run gap evals so WSD cools cleanly to t_frac=1.000
+            budget_s = max(30.0, min(float(member_budget_s), member_wall_deadline - wall_after_warm - 20.0))
+        else:
+            budget_s = float(member_budget_s)
         c0_t = torch.tensor([float(clock.total()) if rank == 0 else 0.0], dtype=torch.float32, device=device)
         if use_ddp and world > 1:
             dist.broadcast(c0_t, src=0)
