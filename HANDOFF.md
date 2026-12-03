@@ -1,5 +1,5 @@
-Hypothesis: 2.5h fast-queue K=2 Cross-Family (50% 18L Inkling2Mini FA3-SplitBand-hyb ckpt=0 + 50% 24L Deep24-MHGAU) with SqrtRepo-ArgsLSE0, 0.85..1.85 epoch-gated +extra/, and Split-A/Split-B calibration beats #1 <=2.5h (<0.11467).
-Last submitted job: Job 3 (queued, sr-57/exp09-inkling2-unloop24-supermerge-60m; expected ~0.145-0.149 in 60m).
-Current branch state: exp11 upgraded & verified (2-rank DDP K=2 smoke, isolated python3 -I -B scorer _EnsembleM load/logits stateless=0 causal=0, SM90 cubin 0 spills, check_submission=None).
-Tarball: /workspace/exp11.tar.gz (sha256 7a0bd11605cb4d6c8f6047b768381e2e3a15989f2d353ae0d12b0cd9bfd2e2c6, NO budget.json, <=9000s fast queue).
-Next step: Submit Job 4 (/workspace/exp11.tar.gz) as soon as Job 3 finishes (next N9-safe status check >= 04:20 UTC), then launch Job 5 (exp12 6h K=3 Cross-Family flagship).
+Hypothesis: 6h K=3 Cross-Family Flagship (34% 18L Inkling2Mini FA3-SplitBand-hyb ckpt=0 291M + 33% 24L Deep24-MHGAU 458M + 33% 16Lx1280D Wide-MHGAU 483M) with SqrtRepo-ArgsLSE0, 0.85..1.85 epoch-gated +extra/, and Split-A/Split-B calibration pushes below 0.105 toward <=0.100.
+Last submitted job: Job 3 (queued, sr-57/exp09-inkling2-unloop24-supermerge-60m); Job 4 next will be exp11 (2.5h fast-queue K=2).
+Current branch state: exp12 staged & verified (2-rank DDP K=3 smoke, isolated python3 -I -B scorer _EnsembleM K=3 load/logits stateless=0 causal=0, meta-device production shapes verified, budget.json={"seconds": 21600}, check_submission=None).
+Tarball: /workspace/exp12.tar.gz (sha256 d664920e344bf9da02de6b027d1061d58a5735a92c077eeb5bd3ff17ecfd9857, WITH budget.json={"seconds": 21600}; touch /shared/long_run/sr-57 ONLY before submitting Job 5).
+Next step: Submit Job 4 (exp11, NO long_run marker) when Job 3 clears, validate H100 18L Inkling speed/VRAM, then touch /shared/long_run/sr-57 and submit Job 5 (exp12).
