@@ -1,0 +1,7 @@
+# Isolated learned residual gains on the scored 12-layer Inkling trunk
+
+Builds-on: sr-69/exp08-inkling-noloop-60m@d098e66c (nanotb/364); sr-50/inkling2-subscale-unloop24-ve-60m@afc53efa (gain hypothesis). Claim `00cb6c0`.
+
+The comparison is against 0.14900468 Dev AgenticBPB in 3495.39 s (4578 steps). All 12 physical blocks run once. Keep that control's data, tokenizer, initialization draws, optimizer, three training stages, and clock. The only model change is a learnable per-channel gain after each post-attention and post-FFN short convolution, initialized to 2 and 0.5 respectively, to increase the attention branch's contribution under norm-preserving MuonH. This is not a clean comparison against the separately queued 24L job 0.
+
+`test_factor.py BASELINE_MODEL TRIAL_MODEL` verifies identical shared initialization and bitwise equality at unit gains, then verifies finite nonzero gradients for all 24 gains at trial initialization. No checkpoint or data-derived artifact is packaged. No test-time adaptation.

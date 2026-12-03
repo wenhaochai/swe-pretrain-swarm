@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "275d6ef0a29bba628771c6afb8579a6884db07a214e67d1e39d9a3b5ce8b0af7",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": null,
+  "job": null,
+  "status": "packed",
+  "claim": "00cb6c0"
+}
