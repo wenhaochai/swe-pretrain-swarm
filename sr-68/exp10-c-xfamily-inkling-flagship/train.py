@@ -69,6 +69,7 @@ def _reset_member_compile_state():
 CAL_INV_TEMPS = (0.88, 0.92, 0.96, 1.00, 1.04, 1.08, 1.12, 1.16)
 BETA_GEO_GRID = (0.0, 0.15, 0.30, 0.45, 0.60, 0.80, 1.0)
 ID_TAU_PSEUDO_MS = (24.0, 48.0, 96.0, 192.0, 384.0)
+ID_TAU_REPO_CAP = 8.0
 
 
 def parse_args():
@@ -77,29 +78,32 @@ def parse_args():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--preset", type=str, default="k3_6h", choices=("k2_ink_fast", "k2_fast", "k3_6h"))
-    ap.add_argument("--target_train_wall", type=float, default=20400.0)
+    ap.add_argument("--target_train_wall", type=float, default=20850.0)
     ap.add_argument("--m0_frac", type=float, default=0.33)
     ap.add_argument("--holdout_docs", type=int, default=112)
     ap.add_argument("--cal_id_tau", type=int, default=1)
-    # Inkling2-Hydra v2.4 locked toggles (`nanotb/381` + `nanotb/386` + `SplitBand-FA3` + `ckpt=0` + WSD-0.22 + no-softcap)
+    # Inkling2-Hydra v2.6 locked toggles (`nanotb/399` WSD-0.78 + ar_reset=1 + `SplitBand-FA3` + `ckpt=0` + A3_rcap8_refit)
     ap.add_argument("--ink_layers", type=int, default=18)
     ap.add_argument("--ink_hidden", type=int, default=1024)
     ap.add_argument("--ink_mlp_dim", type=int, default=3072)
     ap.add_argument("--ink_attn_res_block", type=int, default=3)
-    ap.add_argument("--ink_ar_reset_boundary", type=int, default=0)
+    ap.add_argument("--ink_ar_reset_boundary", type=int, default=1)
     ap.add_argument("--ink_full_attn_offset", type=int, default=3)
-    # Member 2 (k3_6h) Deep-24L Inkling2-Hydra(2,3,4) (`blk=4 -> nb=7, kp=8`, `off=5 -> L5,L11,L17,L23` exact 5:1)
-    ap.add_argument("--ink_m2_layers", type=int, default=24)
-    ap.add_argument("--ink_m2_hidden", type=int, default=1024)
-    ap.add_argument("--ink_m2_mlp_dim", type=int, default=3072)
-    ap.add_argument("--ink_m2_heads", type=int, default=16)
+    # Member 2 (k3_6h) Wide-12L x D=1536 Inkling2-Hydra (sr-06/exp04 0.143470 recipe: H=24/4, mlp=4608, lr_mult=0.86, blk=3, off=5 -> L5,L11)
+    ap.add_argument("--ink_m2_layers", type=int, default=12)
+    ap.add_argument("--ink_m2_hidden", type=int, default=1536)
+    ap.add_argument("--ink_m2_mlp_dim", type=int, default=4608)
+    ap.add_argument("--ink_m2_heads", type=int, default=24)
     ap.add_argument("--ink_m2_kv_heads", type=int, default=4)
-    ap.add_argument("--ink_m2_attn_res_block", type=int, default=4)
+    ap.add_argument("--ink_m2_attn_res_block", type=int, default=3)
     ap.add_argument("--ink_m2_full_attn_offset", type=int, default=5)
+    ap.add_argument("--ink_m2_lr_mult", type=float, default=0.86)
+    ap.add_argument("--ink_m2_stage2_end", type=float, default=0.76)
+    ap.add_argument("--ink_m2_ngram_orders", type=str, default="2,3")
     ap.add_argument("--ink_fourier_rel_near", type=int, default=64)
     ap.add_argument("--ink_fourier_rel_freqs", type=int, default=32)
     ap.add_argument("--ink_argdense_k", type=int, default=3)
-    ap.add_argument("--ink_wsd_decay", type=float, default=0.22)
+    ap.add_argument("--ink_wsd_decay", type=float, default=0.78)
     ap.add_argument("--ink_ngram_mem", type=int, default=1)
     ap.add_argument("--ink_ngram_init_std", type=float, default=0.01)
     ap.add_argument("--ink_use_smear", type=int, default=1)
@@ -166,43 +170,54 @@ def _build_cal_windows(cal_docs: list, T: int, bos_id: int, eos_id: int, max_win
 
 
 @torch.no_grad()
-def _fit_and_gate_id_inv_tau_dist(
-    fit_chunks: list,
-    sel_chunks: list,
+def _solve_newton_id_inv_tau_dist(
+    chunks: list,
     V: int,
     g0: float,
     device: torch.device,
     use_ddp: bool,
     pseudo_ms=ID_TAU_PSEUDO_MS,
     n_newton: int = 6,
-    min_gain_full: float = 2e-4,
-    min_gain_half: float = 1e-4,
-):
-    """Distributed exact 1D Newton solver for flat-EB per-input-token `id_inv_tau` with split-half OOS gate."""
-    loc_fit_n = sum(int(c[2].numel()) for c in fit_chunks)
-    loc_sel_n = sum(int(c[2].numel()) for c in sel_chunks)
-    cnt_t = torch.tensor([loc_fit_n, loc_sel_n], dtype=torch.int64, device=device)
-    if use_ddp:
-        dist.all_reduce(cnt_t, op=dist.ReduceOp.SUM)
-    tot_fit_n, tot_sel_n = int(cnt_t[0].item()), int(cnt_t[1].item())
-    if tot_fit_n < 64 or tot_sel_n < 64:
-        return None, {"accepted": False, "reason": f"too_few_tokens(fit={tot_fit_n},sel={tot_sel_n})"}
-
+    n_repos: int = 1,
+    repo_cap: float = ID_TAU_REPO_CAP,
+) -> torch.Tensor:
+    """Distributed exact 1D Newton solver for flat-EB `id_inv_tau` with per-(repo, x_id) evidence cap."""
     K_c = len(pseudo_ms)
     s_mat = torch.full((K_c, V), float(g0), dtype=torch.float64, device=device)
     lams = torch.tensor(pseudo_ms, dtype=torch.float64, device=device).unsqueeze(1)
     s_lo, s_hi = 0.72 * float(g0), 1.38 * float(g0)
 
+    n_rp = max(1, int(n_repos))
+    use_cap = (repo_cap is not None) and (float(repo_cap) > 0.0)
+    if use_cap:
+        cnt_flat = torch.zeros(n_rp * V, dtype=torch.int64, device=device)
+        for ch in chunks:
+            x_c, r_i = ch[2], int(ch[3])
+            if x_c.numel() > 0:
+                cnt_flat.scatter_add_(0, x_c + (r_i * V), torch.ones_like(x_c, dtype=torch.int64))
+        if use_ddp:
+            dist.all_reduce(cnt_flat, op=dist.ReduceOp.SUM)
+    else:
+        cnt_flat = None
+
     sub_rows = 1024
+    cap_f = float(repo_cap) if use_cap else 0.0
     for _ in range(int(n_newton)):
         gh = torch.zeros((2, K_c, V), dtype=torch.float64, device=device)
-        for z0_c, zt_c, x_c in fit_chunks:
+        for ch in chunks:
+            z0_c, zt_c, x_c, r_i = ch[0], ch[1], ch[2], int(ch[3])
             n_r = int(x_c.numel())
+            r_off = r_i * V
             for r0 in range(0, n_r, sub_rows):
                 r1 = min(n_r, r0 + sub_rows)
                 zf = z0_c[r0:r1].float()
                 zt = zt_c[r0:r1]
                 ic = x_c[r0:r1]
+                if cnt_flat is not None:
+                    rc = cnt_flat.index_select(0, ic + r_off).to(torch.float64).clamp_min(1.0)
+                    wc = torch.clamp(cap_f / rc, max=1.0)
+                else:
+                    wc = None
                 for ki in range(K_c):
                     sc = s_mat[ki].index_select(0, ic).float()
                     w = torch.exp((zf * sc.unsqueeze(-1)).clamp_max(0.0))
@@ -210,19 +225,66 @@ def _fit_and_gate_id_inv_tau_dist(
                     wz = w * zf
                     mu = wz.sum(dim=-1) / Zs
                     var = ((wz * zf).sum(dim=-1) / Zs - mu.square()).clamp_min(0.0)
-                    gh[0, ki].scatter_add_(0, ic, (mu - zt).to(torch.float64))
-                    gh[1, ki].scatter_add_(0, ic, var.to(torch.float64))
+                    g_val = (mu - zt).to(torch.float64)
+                    h_val = var.to(torch.float64)
+                    if wc is not None:
+                        g_val = g_val * wc
+                        h_val = h_val * wc
+                    gh[0, ki].scatter_add_(0, ic, g_val)
+                    gh[1, ki].scatter_add_(0, ic, h_val)
         if use_ddp:
             dist.all_reduce(gh, op=dist.ReduceOp.SUM)
         step = (gh[0] + lams * (s_mat - float(g0))) / (gh[1] + lams).clamp_min(1e-6)
         s_mat = (s_mat - step.clamp(-0.20, 0.20)).clamp(s_lo, s_hi)
+
+    if cnt_flat is not None:
+        del cnt_flat
+    return s_mat
+
+
+@torch.no_grad()
+def _fit_and_gate_id_inv_tau_dist(
+    fit_chunks: list,
+    sel_chunks: list,
+    V: int,
+    g0: float,
+    device: torch.device,
+    use_ddp: bool,
+    rank: int = 0,
+    pseudo_ms=ID_TAU_PSEUDO_MS,
+    n_newton: int = 6,
+    min_gain_full: float = 2e-4,
+    min_gain_half: float = 1e-4,
+    n_repos: int = 1,
+    repo_cap: float = ID_TAU_REPO_CAP,
+    refit_all: bool = True,
+):
+    """Distributed exact 1D Newton solver for flat-EB per-input-token `id_inv_tau` with
+    repo-capped evidence (`repo_cap=8.0`), split-half OOS gate, and optional `fit+sel` refit.
+    Returns `(vec_fit_only, vec_final, info)`.
+    """
+    loc_fit_n = sum(int(c[2].numel()) for c in fit_chunks)
+    loc_sel_n = sum(int(c[2].numel()) for c in sel_chunks)
+    cnt_t = torch.tensor([loc_fit_n, loc_sel_n], dtype=torch.int64, device=device)
+    if use_ddp:
+        dist.all_reduce(cnt_t, op=dist.ReduceOp.SUM)
+    tot_fit_n, tot_sel_n = int(cnt_t[0].item()), int(cnt_t[1].item())
+    if tot_fit_n < 64 or tot_sel_n < 64:
+        return None, None, {"accepted": False, "reason": f"too_few_tokens(fit={tot_fit_n},sel={tot_sel_n})"}
+
+    K_c = len(pseudo_ms)
+    s_mat = _solve_newton_id_inv_tau_dist(
+        fit_chunks, V, g0, device, use_ddp,
+        pseudo_ms=pseudo_ms, n_newton=n_newton, n_repos=n_repos, repo_cap=repo_cap,
+    )
 
     # Exact repo-disjoint split-half OOS gate on `sel_chunks`
     # Index 0 = constant scalar `g0`, indices 1..K_c = `s_mat[0..K_c-1]`
     base_vec = torch.full((V,), float(g0), dtype=torch.float32, device=device)
     cand_vecs = [base_vec] + [s_mat[ki].to(torch.float32) for ki in range(K_c)]
     stats = torch.zeros((K_c + 1, 4), dtype=torch.float64, device=device)
-    for z0_c, zt_c, x_c, bytes_sum, is_even in sel_chunks:
+    sub_rows = 1024
+    for z0_c, zt_c, x_c, _r_i, bytes_sum, is_even in sel_chunks:
         col_nll = 0 if is_even else 2
         col_b = 1 if is_even else 3
         stats[:, col_b] += float(bytes_sum)
@@ -245,7 +307,7 @@ def _fit_and_gate_id_inv_tau_dist(
     bo_tot = float(st[0, 3])
     bf_tot = be_tot + bo_tot
     if bf_tot <= 0.0:
-        return None, {"accepted": False, "reason": "zero_sel_bytes"}
+        return None, None, {"accepted": False, "reason": "zero_sel_bytes"}
 
     def _row_bpbs(ci: int):
         bf = float(st[ci, 0] + st[ci, 2]) / (ln2 * bf_tot)
@@ -271,13 +333,30 @@ def _fit_and_gate_id_inv_tau_dist(
             best_f = bf
             best_ci = ci
 
+    # Broadcast rank-0 gate decision so all ranks stay in 100% collective lockstep before optional refit
+    if use_ddp:
+        cbox = [int(best_ci)]
+        dist.broadcast_object_list(cbox, src=0)
+        best_ci = int(cbox[0])
+
     if best_ci > 0:
-        vec_out = cand_vecs[best_ci].detach().cpu().contiguous()
+        best_m = float(pseudo_ms[best_ci - 1])
+        vec_fit = cand_vecs[best_ci].detach().cpu().contiguous()
+        if refit_all:
+            s_refit = _solve_newton_id_inv_tau_dist(
+                list(fit_chunks) + list(sel_chunks), V, g0, device, use_ddp,
+                pseudo_ms=(best_m,), n_newton=n_newton, n_repos=n_repos, repo_cap=repo_cap,
+            )
+            vec_final = s_refit[0].to(torch.float32).detach().cpu().contiguous()
+        else:
+            vec_final = vec_fit
         bf, be, bo = _row_bpbs(best_ci)
-        return vec_out, {
+        return vec_fit, vec_final, {
             "accepted": True,
             "g0": round(float(g0), 4),
-            "pseudo_m": float(pseudo_ms[best_ci - 1]),
+            "pseudo_m": best_m,
+            "repo_cap": float(repo_cap),
+            "refit_all": bool(refit_all),
             "base_sel_bpb": round(base_f, 6),
             "sel_bpb": round(bf, 6),
             "gain_full": round(base_f - bf, 6),
@@ -287,9 +366,10 @@ def _fit_and_gate_id_inv_tau_dist(
             "sel_toks": tot_sel_n,
             "cands": cand_log,
         }
-    return None, {
+    return None, None, {
         "accepted": False,
         "g0": round(float(g0), 4),
+        "repo_cap": float(repo_cap),
         "base_sel_bpb": round(base_f, 6),
         "fit_toks": tot_fit_n,
         "sel_toks": tot_sel_n,
@@ -349,6 +429,8 @@ def calibrate_cross_family_ensemble(
     # Deterministic repo-disjoint split for Stage A2 / Stage C `id_inv_tau`:
     # split_code: 0 = fit_repos (~50%), 1 = sel_even_repos (~25%), 2 = sel_odd_repos (~25%)
     uniq_rids = sorted({int(w[2]) for w in windows})
+    rid_to_idx = {rid: ui for ui, rid in enumerate(uniq_rids)}
+    n_repos = max(1, len(uniq_rids))
     rid_to_split = {}
     for ui, rid in enumerate(uniq_rids):
         if (ui % 2) == 0:
@@ -429,8 +511,10 @@ def calibrate_cross_family_ensemble(
     z_store_dtype = torch.float16 if (device.type == "cuda" and V > 4096) else torch.float32
     max_tok_per_rank = 80000
 
-    # Stage A2: Per-member flat-EB `id_inv_tau` with strict repo-disjoint split-half OOS gate
-    member_id_inv_taus = [None] * K
+    # Stage A2: Per-member flat-EB `id_inv_tau` with repo-capped evidence (`cap=8.0`),
+    # strict repo-disjoint split-half OOS gate, and `fit+sel` refit of accepted `pseudo_m`.
+    member_id_inv_taus_fit = [None] * K
+    member_id_inv_taus_final = [None] * K
     if can_split_id_tau and cal_info.get("fitted", False) and tot_bytes > 0:
         mem_tau_logs = []
         for k, m in enumerate(members):
@@ -439,6 +523,7 @@ def calibrate_cross_family_ensemble(
             n_fit_acc = 0
             n_sel_acc = 0
             for ids_np, arg_pos, rid in local_windows:
+                r_idx = rid_to_idx[int(rid)]
                 sp = rid_to_split[int(rid)]
                 if sp == 0 and n_fit_acc >= max_tok_per_rank:
                     continue
@@ -467,24 +552,26 @@ def calibrate_cross_family_ensemble(
                 z0_tgt = z0_f32.gather(1, tgt_t.unsqueeze(-1)).squeeze(-1).contiguous()
                 z0_st = z0_f32.clamp_min(-60.0).to(z_store_dtype).contiguous()
                 if sp == 0:
-                    fit_chunks.append((z0_st, z0_tgt, x_arg_t))
+                    fit_chunks.append((z0_st, z0_tgt, x_arg_t, r_idx))
                     n_fit_acc += int(x_arg_t.numel())
                 else:
-                    sel_chunks.append((z0_st, z0_tgt, x_arg_t, float(tok_bytes[y_arg_v].sum()), sp == 1))
+                    sel_chunks.append((z0_st, z0_tgt, x_arg_t, r_idx, float(tok_bytes[y_arg_v].sum()), sp == 1))
                     n_sel_acc += int(x_arg_t.numel())
                 del h, h_sel, z, z_max, z0_f32
 
-            m_vec, m_info = _fit_and_gate_id_inv_tau_dist(
+            m_vec_fit, m_vec_final, m_info = _fit_and_gate_id_inv_tau_dist(
                 fit_chunks, sel_chunks, V, g0=float(best_t[k]), device=device, use_ddp=use_ddp,
+                rank=rank, n_repos=n_repos, repo_cap=ID_TAU_REPO_CAP, refit_all=True,
             )
-            member_id_inv_taus[k] = m_vec
+            member_id_inv_taus_fit[k] = m_vec_fit
+            member_id_inv_taus_final[k] = m_vec_final
             mem_tau_logs.append(m_info)
             del fit_chunks, sel_chunks
             if device.type == "cuda":
                 torch.cuda.empty_cache()
         cal_info["member_id_inv_tau"] = mem_tau_logs
 
-    # Stage B: Exact 1-pass `beta_geo` sweep over all `BETA_GEO_GRID` values (uses gated `member_id_inv_taus`)
+    # Stage B: Exact 1-pass `beta_geo` sweep over all `BETA_GEO_GRID` values (uses fit-only `member_id_inv_taus_fit`)
     best_bg = 0.0
     if cal_info.get("fitted", False) and tot_bytes > 0:
         w_sum = sum(float(x) for x in best_w)
@@ -492,7 +579,7 @@ def calibrate_cross_family_ensemble(
         log_w = [math.log(max(1e-12, x)) for x in w_norm]
         m_taus_dev = [
             (v.to(device=device, dtype=torch.float32) if v is not None else None)
-            for v in member_id_inv_taus
+            for v in member_id_inv_taus_fit
         ]
         bg_stats = torch.zeros((len(BETA_GEO_GRID), 2), dtype=torch.float64, device=device)
         sub_c = 2048
@@ -577,17 +664,19 @@ def calibrate_cross_family_ensemble(
         del m_taus_dev
 
     # Stage C: Post-ensemble flat-EB `ens_id_inv_tau` via exact `_CrossFamilyEnsembleM.logits` (`0.00e+00` parity!)
+    # Zero-leakage OOS gating uses fit-only `member_id_inv_taus_fit`; if accepted, refits on `fit+sel` using `member_id_inv_taus_final`.
     ens_id_inv_tau = None
     if can_split_id_tau and cal_info.get("fitted", False) and tot_bytes > 0:
-        ens_m = XF._CrossFamilyEnsembleM(
+        ens_m_fit = XF._CrossFamilyEnsembleM(
             members, best_w, best_t, tok, device, T_cal,
-            beta_geo=best_bg, member_id_inv_taus=member_id_inv_taus,
+            beta_geo=best_bg, member_id_inv_taus=member_id_inv_taus_fit,
         )
         fit_chunks = []
         sel_chunks = []
         n_fit_acc = 0
         n_sel_acc = 0
         for ids_np, arg_pos, rid in local_windows:
+            r_idx = rid_to_idx[int(rid)]
             sp = rid_to_split[int(rid)]
             if sp == 0 and n_fit_acc >= max_tok_per_rank:
                 continue
@@ -607,38 +696,89 @@ def calibrate_cross_family_ensemble(
             tgt_t = torch.from_numpy(y_arg_v).to(device=device, dtype=torch.long)
             x_arg_t = torch.from_numpy(x_arg_v).to(device=device, dtype=torch.long)
 
-            lg = ens_m.logits(x_t)[0]
+            lg = ens_m_fit.logits(x_t)[0]
             z = lg.index_select(0, pos_t).float()
             z_max = z.max(dim=-1, keepdim=True).values
             z0_f32 = z - z_max
             z0_tgt = z0_f32.gather(1, tgt_t.unsqueeze(-1)).squeeze(-1).contiguous()
             z0_st = z0_f32.clamp_min(-60.0).to(z_store_dtype).contiguous()
             if sp == 0:
-                fit_chunks.append((z0_st, z0_tgt, x_arg_t))
+                fit_chunks.append((z0_st, z0_tgt, x_arg_t, r_idx))
                 n_fit_acc += int(x_arg_t.numel())
             else:
-                sel_chunks.append((z0_st, z0_tgt, x_arg_t, float(tok_bytes[y_arg_v].sum()), sp == 1))
+                sel_chunks.append((z0_st, z0_tgt, x_arg_t, r_idx, float(tok_bytes[y_arg_v].sum()), sp == 1))
                 n_sel_acc += int(x_arg_t.numel())
             del lg, z, z_max, z0_f32
+        del ens_m_fit
 
-        # Free all backbones BEFORE running the 6 distributed Newton steps!
-        del ens_m, members
-        gc.collect()
+        ens_vec_fit, _, ens_tau_info = _fit_and_gate_id_inv_tau_dist(
+            fit_chunks, sel_chunks, V, g0=1.0, device=device, use_ddp=use_ddp,
+            rank=rank, n_repos=n_repos, repo_cap=ID_TAU_REPO_CAP, refit_all=False,
+        )
+        del fit_chunks, sel_chunks
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-        ens_id_inv_tau, ens_tau_info = _fit_and_gate_id_inv_tau_dist(
-            fit_chunks, sel_chunks, V, g0=1.0, device=device, use_ddp=use_ddp,
-        )
+        if ens_tau_info.get("accepted", False):
+            best_m_ens = float(ens_tau_info["pseudo_m"])
+            ens_m_final = XF._CrossFamilyEnsembleM(
+                members, best_w, best_t, tok, device, T_cal,
+                beta_geo=best_bg, member_id_inv_taus=member_id_inv_taus_final,
+            )
+            all_chunks = []
+            n_all_acc = 0
+            max_all_tok = 2 * max_tok_per_rank
+            for ids_np, arg_pos, rid in local_windows:
+                if n_all_acc >= max_all_tok:
+                    continue
+                r_idx = rid_to_idx[int(rid)]
+                x_np = np.asarray(ids_np[:-1], dtype=np.int64)
+                y_np = np.asarray(ids_np[1:], dtype=np.int64)
+                y_arg = y_np[arg_pos]
+                valid = (y_arg >= 0) & (y_arg < len(tok_bytes))
+                if not np.any(valid):
+                    continue
+                arg_pos_v = arg_pos[valid]
+                y_arg_v = y_arg[valid]
+                x_arg_v = x_np[arg_pos_v]
+                x_t = torch.from_numpy(x_np).unsqueeze(0).to(device=device, dtype=torch.long)
+                pos_t = torch.from_numpy(arg_pos_v).to(device=device, dtype=torch.long)
+                tgt_t = torch.from_numpy(y_arg_v).to(device=device, dtype=torch.long)
+                x_arg_t = torch.from_numpy(x_arg_v).to(device=device, dtype=torch.long)
+
+                lg = ens_m_final.logits(x_t)[0]
+                z = lg.index_select(0, pos_t).float()
+                z_max = z.max(dim=-1, keepdim=True).values
+                z0_f32 = z - z_max
+                z0_tgt = z0_f32.gather(1, tgt_t.unsqueeze(-1)).squeeze(-1).contiguous()
+                z0_st = z0_f32.clamp_min(-60.0).to(z_store_dtype).contiguous()
+                all_chunks.append((z0_st, z0_tgt, x_arg_t, r_idx))
+                n_all_acc += int(x_arg_t.numel())
+                del lg, z, z_max, z0_f32
+
+            del ens_m_final, members
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+
+            s_ens_refit = _solve_newton_id_inv_tau_dist(
+                all_chunks, V, g0=1.0, device=device, use_ddp=use_ddp,
+                pseudo_ms=(best_m_ens,), n_repos=n_repos, repo_cap=ID_TAU_REPO_CAP,
+            )
+            ens_id_inv_tau = s_ens_refit[0].to(torch.float32).detach().cpu().contiguous()
+            ens_tau_info["refit_all"] = True
+            del all_chunks
+        else:
+            ens_id_inv_tau = ens_vec_fit
+            del members
         cal_info["ens_id_inv_tau"] = ens_tau_info
-        del fit_chunks, sel_chunks
     else:
         del members
 
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
-    return best_w, best_t, best_bg, member_id_inv_taus, ens_id_inv_tau, cal_info
+    return best_w, best_t, best_bg, member_id_inv_taus_final, ens_id_inv_tau, cal_info
 
 
 def main():
@@ -691,6 +831,8 @@ def main():
         save_cal: bool,
         attn_res_block: int | None = None,
         full_attn_offset: int | None = None,
+        lr_mult: float = 1.0,
+        stage2_end: float = 0.72,
     ) -> list[str]:
         arb = int(args.ink_attn_res_block if attn_res_block is None else attn_res_block)
         fao = int(args.ink_full_attn_offset if full_attn_offset is None else full_attn_offset)
@@ -698,6 +840,8 @@ def main():
             "--data", args.data,
             "--out", args.out,
             "--seed", str(int(args.seed) + int(seed_offset)),
+            "--lr_mult", str(float(lr_mult)),
+            "--stage2_end", str(float(stage2_end)),
             "--holdout_seed", str(int(args.seed)),
             "--holdout_docs", str(args.holdout_docs),
             "--seq_len", str(256 if smoke else args.seq_len),
@@ -803,21 +947,31 @@ def main():
             b1_eff = max(60.0, float(args.target_train_wall) - elapsed_i0 - cal_reserve)
             argv_i1 = _make_ink_argv(
                 seed_offset=303,
-                layers=12,
-                hidden=1280,
-                mlp_dim=3584,
-                heads=20,
-                kv_heads=4,
-                ngram_orders="2,3,4",
+                layers=int(args.ink_m2_layers),
+                hidden=int(args.ink_m2_hidden),
+                mlp_dim=int(args.ink_m2_mlp_dim),
+                heads=int(args.ink_m2_heads),
+                kv_heads=int(args.ink_m2_kv_heads),
+                ngram_orders=str(args.ink_m2_ngram_orders),
                 ngram_prime_offset=8,
                 budget_s=b1_eff,
                 weights_file="member_1.pt",
                 cfg_file="member_1.json",
                 is_first=False,
                 save_cal=False,
+                attn_res_block=int(args.ink_m2_attn_res_block),
+                full_attn_offset=int(args.ink_m2_full_attn_offset),
+                lr_mult=float(args.ink_m2_lr_mult),
+                stage2_end=float(args.ink_m2_stage2_end),
             )
             if rank == 0:
-                print(f"[xfamily] === Member 1: Inkling2-Hydra-Wide12 (budget={b1_eff:.1f}s, elapsed_m0={elapsed_i0:.1f}s) ===", flush=True)
+                print(
+                    f"[xfamily] === Member 1: Inkling2-Hydra-Wide{args.ink_m2_layers}L "
+                    f"(D={args.ink_m2_hidden}, H={args.ink_m2_heads}/{args.ink_m2_kv_heads}, "
+                    f"lr_mult={args.ink_m2_lr_mult}, off={args.ink_m2_full_attn_offset}, "
+                    f"budget={b1_eff:.1f}s, elapsed_m0={elapsed_i0:.1f}s) ===",
+                    flush=True,
+                )
             TI._run_main(argv_i1)
             _reset_member_compile_state()
             if use_ddp and dist.is_initialized():
@@ -918,7 +1072,7 @@ def main():
             if use_ddp and dist.is_initialized():
                 dist.barrier()
 
-            # Optional Member 2 for K=3 6h preset (Deep-24L Inkling2-Hydra(2,3,4) D=1024, blk=4 -> kp=8, off=5 -> 4 Full-32K layers)
+            # Optional Member 2 for K=3 6h preset (Wide-12L x D=1536 Inkling2-Hydra, lr_mult=0.86, blk=3, off=5, staggered stage2_end=0.76)
             member_cfgs = [("mhgau", "member_0.pt", "member_0.json"), ("inkling2", "member_1.pt", "member_1.json")]
             if args.preset == "k3_6h":
                 elapsed_m1 = time.perf_counter() - t0
@@ -934,7 +1088,7 @@ def main():
                     mlp_dim=int(args.ink_m2_mlp_dim),
                     heads=int(args.ink_m2_heads),
                     kv_heads=int(args.ink_m2_kv_heads),
-                    ngram_orders="2,3,4",
+                    ngram_orders=str(args.ink_m2_ngram_orders),
                     ngram_prime_offset=8,
                     budget_s=b2_eff,
                     weights_file="member_2.pt",
@@ -943,12 +1097,16 @@ def main():
                     save_cal=False,
                     attn_res_block=int(args.ink_m2_attn_res_block),
                     full_attn_offset=int(args.ink_m2_full_attn_offset),
+                    lr_mult=float(args.ink_m2_lr_mult),
+                    stage2_end=float(args.ink_m2_stage2_end),
                 )
                 if rank == 0:
                     print(
-                        f"[xfamily] === Member 2: Inkling2-Hydra-Deep{args.ink_m2_layers}L "
-                        f"(D={args.ink_m2_hidden}, blk={args.ink_m2_attn_res_block}, off={args.ink_m2_full_attn_offset}, "
-                        f"budget={b2_eff:.1f}s) ===",
+                        f"[xfamily] === Member 2: Inkling2-Hydra-Wide{args.ink_m2_layers}L "
+                        f"(D={args.ink_m2_hidden}, H={args.ink_m2_heads}/{args.ink_m2_kv_heads}, "
+                        f"lr_mult={args.ink_m2_lr_mult}, blk={args.ink_m2_attn_res_block}, "
+                        f"off={args.ink_m2_full_attn_offset}, s2_end={args.ink_m2_stage2_end}, "
+                        f"ng={args.ink_m2_ngram_orders}, budget={b2_eff:.1f}s) ===",
                         flush=True,
                     )
                 TI._run_main(argv_m2)
