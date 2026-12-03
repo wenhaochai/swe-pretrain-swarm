@@ -1,0 +1,198 @@
+{
+  "nesting_verified": true,
+  "prior_metrics_reproduced": true,
+  "rows": [
+    {
+      "docs": 27639,
+      "native": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.0020362396310931175,
+        "source_tokens": 1192685225,
+        "rank_max_over_mean": 1.008121880607685,
+        "max_prefix_count_error": 0.9963151868429271
+      },
+      "nested": {
+        "max_gap": 3,
+        "max_bin_relative_error": 0.40757210774697494,
+        "source_tokens": 1191536045,
+        "rank_max_over_mean": 1.0179059853787302,
+        "max_prefix_count_error": 2957.609722077652
+      },
+      "bitreverse": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.004906274731247051,
+        "source_tokens": 1194302740,
+        "rank_max_over_mean": 1.0160280600210294,
+        "max_prefix_count_error": 4.295284688248152
+      }
+    },
+    {
+      "docs": 27640,
+      "native": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.001999986510990759,
+        "source_tokens": 1188913971,
+        "rank_max_over_mean": 1.0137988697249483,
+        "max_prefix_count_error": 0.995732278546893
+      },
+      "nested": {
+        "max_gap": 3,
+        "max_bin_relative_error": 0.4075935414623242,
+        "source_tokens": 1191568713,
+        "rank_max_over_mean": 1.017949856157393,
+        "max_prefix_count_error": 2956.9954200062452
+      },
+      "bitreverse": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.004942276674997692,
+        "source_tokens": 1194347621,
+        "rank_max_over_mean": 1.0157767225125154,
+        "max_prefix_count_error": 4.0950348704069945
+      }
+    },
+    {
+      "docs": 31920,
+      "native": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.0019013912944811917,
+        "source_tokens": 1373284259,
+        "rank_max_over_mean": 1.0117553848696668,
+        "max_prefix_count_error": 0.9940668262725096
+      },
+      "nested": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.5048558897243107,
+        "source_tokens": 1374465010,
+        "rank_max_over_mean": 1.0074683996502756,
+        "max_prefix_count_error": 264.7102113042573
+      },
+      "bitreverse": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.0032372598162071498,
+        "source_tokens": 1378026434,
+        "rank_max_over_mean": 1.0135216549844501,
+        "max_prefix_count_error": 3.8019152701155408
+      }
+    },
+    {
+      "docs": 31921,
+      "native": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.0018700043895818474,
+        "source_tokens": 1379429033,
+        "rank_max_over_mean": 1.0145394235732315,
+        "max_prefix_count_error": 0.9968772769855314
+      },
+      "nested": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.5048087465931519,
+        "source_tokens": 1374497143,
+        "rank_max_over_mean": 1.0075487919730075,
+        "max_prefix_count_error": 265.69366087228065
+      },
+      "bitreverse": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.003205831062101261,
+        "source_tokens": 1378171362,
+        "rank_max_over_mean": 1.0141301717166287,
+        "max_prefix_count_error": 3.5425418965337774
+      }
+    },
+    {
+      "docs": 44385,
+      "native": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.0014281100972550753,
+        "source_tokens": 1908361444,
+        "rank_max_over_mean": 1.0157236482084366,
+        "max_prefix_count_error": 0.9994795461642553
+      },
+      "nested": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.2881170642965325,
+        "source_tokens": 1910579430,
+        "rank_max_over_mean": 1.0172492854693824,
+        "max_prefix_count_error": 2836.8710315395024
+      },
+      "bitreverse": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.00431407006871698,
+        "source_tokens": 1912927102,
+        "rank_max_over_mean": 1.009624351069495,
+        "max_prefix_count_error": 3.81888206516082
+      }
+    },
+    {
+      "docs": 44386,
+      "native": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.0014055482960093624,
+        "source_tokens": 1908459008,
+        "rank_max_over_mean": 1.0089025207923146,
+        "max_prefix_count_error": 0.9977100031227231
+      },
+      "nested": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.2881331027531564,
+        "source_tokens": 1910661617,
+        "rank_max_over_mean": 1.0173767404466576,
+        "max_prefix_count_error": 2836.3217029249504
+      },
+      "bitreverse": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.004291443247870896,
+        "source_tokens": 1913075282,
+        "rank_max_over_mean": 1.0101658006786165,
+        "max_prefix_count_error": 3.6353700426772146
+      }
+    },
+    {
+      "docs": 48034,
+      "native": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.0013107670570896568,
+        "source_tokens": 2067535343,
+        "rank_max_over_mean": 1.0127748476413831,
+        "max_prefix_count_error": 0.9999583636931404
+      },
+      "nested": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.0013107670570896568,
+        "source_tokens": 2067535343,
+        "rank_max_over_mean": 1.0127748476413831,
+        "max_prefix_count_error": 0.9999583636931404
+      },
+      "bitreverse": {
+        "max_gap": 2,
+        "max_bin_relative_error": 0.0013107670570896568,
+        "source_tokens": 2067422959,
+        "rank_max_over_mean": 1.012829901537337,
+        "max_prefix_count_error": 0.6821484334339544
+      }
+    },
+    {
+      "docs": 48035,
+      "native": {
+        "max_gap": 1,
+        "max_bin_relative_error": 0.0,
+        "source_tokens": 2067548737,
+        "rank_max_over_mean": 1.0126227307404942,
+        "max_prefix_count_error": 0.0
+      },
+      "nested": {
+        "max_gap": 1,
+        "max_bin_relative_error": 0.0,
+        "source_tokens": 2067548737,
+        "rank_max_over_mean": 1.0126227307404942,
+        "max_prefix_count_error": 0.0
+      },
+      "bitreverse": {
+        "max_gap": 1,
+        "max_bin_relative_error": 0.0,
+        "source_tokens": 2067548737,
+        "rank_max_over_mean": 1.0126227307404942,
+        "max_prefix_count_error": 0.0
+      }
+    }
+  ]
+}

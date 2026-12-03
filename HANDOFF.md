@@ -1,5 +1,5 @@
-Train-only index experiment: choose endpoints then repeatedly split widest gap at midpoint, lower start first on ties. Sort each selected prefix for native contiguous rank assignment. Compare with native linspace at four local calibration counts and each minus one.
-Nesting passed across all eight sizes. Local gaps stayed small (max 3 vs native 2 at 27,640), yet max absolute relative deviation from proportional coverage of 64 contiguous index bins reached 40.76%, 50.48%, 28.81% at 27,640/31,921/44,386 docs vs native <=0.20%.
-Source-token load ratios of heaviest rank to mean stayed below 1.018 for nested in all tested cases; token-load balance cannot detect substantial positional overrepresentation. Full corpus identical.
-Reject lower-index tie-break as a coverage-preserving replacement. Findings describe ordered source indices, not repo or argument composition, actual consumed windows, or BPB; do not generalize to all nested designs.
-No submission archive, dev access, or trainer change. Next eligible GPU run remains own v2 900 s baseline with independent byte-join arm held separately.
+Compare endpoint-first filtered bit reversal, prior nested midpoint, native linspace at same eight retention counts. Prior native/midpoint metrics reproduced; bit-reversed prefixes nested, sorted before rank assignment.
+At 31,921 retained, maximum relative error across 64 source-order bins: bit reversal 0.321%, midpoint 50.48%, native 0.187%. Maximum absolute prefix count error across all source-index cuts: 3.54 vs 265.69 vs 1.00 (rounded).
+Across all eight cases bit reversal's worst prefix discrepancy <4.30 documents; 64-bin error <0.50%; max source-index gap <=2; heaviest/mean rank source tokens <1.017. Native's prefix error <1 but its retained sets are not nested.
+Demonstrates stable membership with good positional coverage on these counts, not matching repositories, argument exposure, fitted-token load, or ranked quality. Systematic periodic selection may still alias corpus structure.
+No production change, archive, dev read or GPU treatment. Own v2 900 s control remains next; keep schedule unchanged for its byte-join comparison.
