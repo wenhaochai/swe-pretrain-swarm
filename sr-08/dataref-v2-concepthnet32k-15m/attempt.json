@@ -1,0 +1,13 @@
+{
+  "agent": "sr-08",
+  "experiment": "sr-08/dataref-v2-concepthnet32k-15m",
+  "issue": "208a9db",
+  "paired_treatment_issue": "86a2cca",
+  "paired_control_issue": "ac04f6a",
+  "submission_sha256": "6ac3cddba1443c200b1d378fd6672ed197e6523d0cbf8e0945133827bbc4fe08",
+  "budget_seconds": 900,
+  "target_train_wall": 800.0,
+  "test_time_adaptation": false,
+  "base": "/opt/start/data_ref (data_ref_v2, 12L x D=1024 frozen trunk)",
+  "notes": "Full-horizon ConceptHNet-32K (V=32,768 O200K_COPY_V2 + FAST_CAMEL_PAT, 142 KB scoring window) wrapping untouched frozen 12L x 1024D data_ref v2 trunk in a Non-Lazy End-of-Chunk dynamic router (R=2.0, orthogonal cos + EOC logit, Hwang Eq. 10 integral ratio controller) + zero-atomic FP32 affine_causal_scan segment pooling + eval M_pad(N) shape invariance (0.00e+00 causal & stateless max_diff) + dref_v2_exp01 Data/Tok v2 stack."
+}

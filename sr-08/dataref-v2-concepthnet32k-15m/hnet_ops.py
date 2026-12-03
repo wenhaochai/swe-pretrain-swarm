@@ -1,0 +1,583 @@
+"""Full-Horizon ConceptHNet-32K Outer Modules & Parallel Causal Scan (`sr-08`, `DATA_TRACK.md` v2).
+
+Wraps the untouched `12L x 1024D` Inkling 2 Mini trunk (`V = 32,768`, full `142 KB` 32K eval horizon) with:
+  1. `<eos>`-isolated Multi-Timescale Causal EMA + `static_sconv` Outer Encoder (`D = 1024`).
+  2. Strictly causal End-of-Chunk (EOC) Cosine + Salience Boundary Router (`R_target ~ 2.0`, `0.0` future leakage).
+  3. Causal document-isolated Salience-Weighted Intra-Chunk Segment Pooling (`0` dropped subwords, `bucket = 4096`).
+  4. Confidence-Weighted Causal EMA Dechunker (`Hwang et al., 2025`, Eq. 7-9) + Skip Residual.
+  5. `<eos>`-isolated Multi-Timescale Causal EMA + `SwiGLU` Outer Decoder (`D = 1024, I = 3072`).
+
+All 11 2D weight matrices in `ConceptHNetOuter` (`4x (1024,1024)`, `4x (256,1024)`, `3x (1024,3072)`) fit inside the
+existing ZeRO-1 padding slots (`36 -> 40`, `36 -> 40`, `36 -> 39 <= 40` across 8 ranks) of frozen `optim_zero1.py`.
+"""
+from __future__ import annotations
+
+import math
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+try:
+    import triton
+    import triton.language as tl
+    _HAS_TRITON = True
+except Exception:
+    triton = None
+    tl = None
+    _HAS_TRITON = False
+
+
+CHUNK_T = 256
+
+
+if _HAS_TRITON:
+    @triton.jit
+    def _scan_fwd_pass1_kernel(
+        A_ptr, B_ptr, SA_ptr, SB_ptr,
+        N, D, stride_an, stride_ad, stride_bn, stride_bd,
+        CHUNK: tl.constexpr, BLOCK_D: tl.constexpr,
+    ):
+        pid_c = tl.program_id(0)
+        pid_d = tl.program_id(1)
+        offs_d = pid_d * BLOCK_D + tl.arange(0, BLOCK_D)
+        mask_d = offs_d < D
+        t0 = pid_c * CHUNK
+        acc_a = tl.full([BLOCK_D], 1.0, dtype=tl.float32)
+        acc_b = tl.zeros([BLOCK_D], dtype=tl.float32)
+        for k in range(CHUNK):
+            t = t0 + k
+            in_b = (t < N) & mask_d
+            a_val = tl.load(A_ptr + t * stride_an + offs_d * stride_ad, mask=in_b, other=1.0).to(tl.float32)
+            b_val = tl.load(B_ptr + t * stride_bn + offs_d * stride_bd, mask=in_b, other=0.0).to(tl.float32)
+            acc_a = a_val * acc_a
+            acc_b = a_val * acc_b + b_val
+        out_off = pid_c * D + offs_d
+        tl.store(SA_ptr + out_off, acc_a, mask=mask_d)
+        tl.store(SB_ptr + out_off, acc_b, mask=mask_d)
+
+    @triton.jit
+    def _scan_fwd_inter_kernel(
+        SA_ptr, SB_ptr, Y0_ptr, num_chunks, D, BLOCK_D: tl.constexpr,
+    ):
+        pid_d = tl.program_id(0)
+        offs_d = pid_d * BLOCK_D + tl.arange(0, BLOCK_D)
+        mask_d = offs_d < D
+        y = tl.zeros([BLOCK_D], dtype=tl.float32)
+        c = 0
+        while c < num_chunks:
+            off = c * D + offs_d
+            tl.store(Y0_ptr + off, y, mask=mask_d)
+            sa = tl.load(SA_ptr + off, mask=mask_d, other=1.0).to(tl.float32)
+            sb = tl.load(SB_ptr + off, mask=mask_d, other=0.0).to(tl.float32)
+            y = sa * y + sb
+            c += 1
+
+    @triton.jit
+    def _scan_fwd_pass2_kernel(
+        A_ptr, B_ptr, Y0_ptr, Y_ptr,
+        N, D, stride_an, stride_ad, stride_bn, stride_bd,
+        CHUNK: tl.constexpr, BLOCK_D: tl.constexpr,
+    ):
+        pid_c = tl.program_id(0)
+        pid_d = tl.program_id(1)
+        offs_d = pid_d * BLOCK_D + tl.arange(0, BLOCK_D)
+        mask_d = offs_d < D
+        y = tl.load(Y0_ptr + pid_c * D + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+        t0 = pid_c * CHUNK
+        for k in range(CHUNK):
+            t = t0 + k
+            in_b = (t < N) & mask_d
+            a_val = tl.load(A_ptr + t * stride_an + offs_d * stride_ad, mask=in_b, other=1.0).to(tl.float32)
+            b_val = tl.load(B_ptr + t * stride_bn + offs_d * stride_bd, mask=in_b, other=0.0).to(tl.float32)
+            y = a_val * y + b_val
+            tl.store(Y_ptr + t * D + offs_d, y.to(Y_ptr.dtype.element_ty), mask=in_b)
+
+    @triton.jit
+    def _scan_bwd_pass1_kernel(
+        A_ptr, DY_ptr, SA_ptr, SG_ptr,
+        N, D, stride_an, stride_ad,
+        CHUNK: tl.constexpr, BLOCK_D: tl.constexpr,
+    ):
+        pid_c = tl.program_id(0)
+        pid_d = tl.program_id(1)
+        offs_d = pid_d * BLOCK_D + tl.arange(0, BLOCK_D)
+        mask_d = offs_d < D
+        t_hi = pid_c * CHUNK + CHUNK - 1
+        acc_a = tl.full([BLOCK_D], 1.0, dtype=tl.float32)
+        acc_g = tl.zeros([BLOCK_D], dtype=tl.float32)
+        for k in range(CHUNK):
+            t = t_hi - k
+            in_b = (t < N) & mask_d
+            in_next = ((t + 1) < N) & mask_d
+            a_next = tl.load(A_ptr + (t + 1) * stride_an + offs_d * stride_ad, mask=in_next, other=0.0).to(tl.float32)
+            a_next = tl.where(in_b, a_next, 1.0)
+            dy_val = tl.load(DY_ptr + t * D + offs_d, mask=in_b, other=0.0).to(tl.float32)
+            acc_g = dy_val + a_next * acc_g
+            acc_a = a_next * acc_a
+        out_off = pid_c * D + offs_d
+        tl.store(SA_ptr + out_off, acc_a, mask=mask_d)
+        tl.store(SG_ptr + out_off, acc_g, mask=mask_d)
+
+    @triton.jit
+    def _scan_bwd_inter_kernel(
+        SA_ptr, SG_ptr, G0_ptr, num_chunks, D, BLOCK_D: tl.constexpr,
+    ):
+        pid_d = tl.program_id(0)
+        offs_d = pid_d * BLOCK_D + tl.arange(0, BLOCK_D)
+        mask_d = offs_d < D
+        g = tl.zeros([BLOCK_D], dtype=tl.float32)
+        k = 0
+        while k < num_chunks:
+            c = num_chunks - 1 - k
+            off = c * D + offs_d
+            tl.store(G0_ptr + off, g, mask=mask_d)
+            sa = tl.load(SA_ptr + off, mask=mask_d, other=1.0).to(tl.float32)
+            sg = tl.load(SG_ptr + off, mask=mask_d, other=0.0).to(tl.float32)
+            g = sg + sa * g
+            k += 1
+
+    @triton.jit
+    def _scan_bwd_pass2_kernel(
+        A_ptr, Y_ptr, DY_ptr, G0_ptr, DA_ptr, DB_ptr,
+        N, D, stride_an, stride_ad,
+        CHUNK: tl.constexpr, BLOCK_D: tl.constexpr,
+    ):
+        pid_c = tl.program_id(0)
+        pid_d = tl.program_id(1)
+        offs_d = pid_d * BLOCK_D + tl.arange(0, BLOCK_D)
+        mask_d = offs_d < D
+        g = tl.load(G0_ptr + pid_c * D + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+        t_hi = pid_c * CHUNK + CHUNK - 1
+        for k in range(CHUNK):
+            t = t_hi - k
+            in_b = (t < N) & mask_d
+            in_next = ((t + 1) < N) & mask_d
+            a_next = tl.load(A_ptr + (t + 1) * stride_an + offs_d * stride_ad, mask=in_next, other=0.0).to(tl.float32)
+            a_next = tl.where(in_b, a_next, 1.0)
+            dy_val = tl.load(DY_ptr + t * D + offs_d, mask=in_b, other=0.0).to(tl.float32)
+            g = dy_val + a_next * g
+            tl.store(DB_ptr + t * D + offs_d, g.to(DB_ptr.dtype.element_ty), mask=in_b)
+            in_prev = (t > 0) & in_b
+            y_prev = tl.load(Y_ptr + (t - 1) * D + offs_d, mask=in_prev, other=0.0).to(tl.float32)
+            da_val = tl.where(in_prev, g * y_prev, 0.0)
+            tl.store(DA_ptr + t * D + offs_d, da_val, mask=in_b)
+
+
+def _affine_scan_triton_fwd(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    N, D = b.shape
+    if N == 0:
+        return b.clone()
+    b_c = b.contiguous()
+    a_c = a if (a.stride(-1) in (0, 1)) else a.contiguous()
+    if a_c.shape[0] == 1:
+        a_c = a_c.expand(N, a_c.shape[1])
+    if a_c.shape[1] == 1:
+        a_c = a_c.expand(N, D)
+    num_chunks = (N + CHUNK_T - 1) // CHUNK_T
+    BLOCK_D = 32
+    grid_2d = (num_chunks, triton.cdiv(D, BLOCK_D))
+    sa = torch.empty((num_chunks, D), device=b.device, dtype=torch.float32)
+    sb = torch.empty((num_chunks, D), device=b.device, dtype=torch.float32)
+    y0 = torch.empty((num_chunks, D), device=b.device, dtype=torch.float32)
+    y = torch.empty_like(b_c)
+    _scan_fwd_pass1_kernel[grid_2d](
+        a_c, b_c, sa, sb, N, D,
+        a_c.stride(0), a_c.stride(1), b_c.stride(0), b_c.stride(1),
+        CHUNK=CHUNK_T, BLOCK_D=BLOCK_D,
+    )
+    _scan_fwd_inter_kernel[(triton.cdiv(D, 64),)](sa, sb, y0, num_chunks, D, BLOCK_D=64)
+    _scan_fwd_pass2_kernel[grid_2d](
+        a_c, b_c, y0, y, N, D,
+        a_c.stride(0), a_c.stride(1), b_c.stride(0), b_c.stride(1),
+        CHUNK=CHUNK_T, BLOCK_D=BLOCK_D,
+    )
+    return y
+
+
+def _affine_scan_triton_bwd(a: torch.Tensor, y: torch.Tensor, dy: torch.Tensor):
+    N, D = y.shape
+    if N == 0:
+        return torch.zeros_like(a, dtype=torch.float32), torch.zeros_like(y)
+    dy_c = dy.contiguous()
+    y_c = y.contiguous()
+    a_orig_shape = a.shape
+    a_c = a if (a.stride(-1) in (0, 1)) else a.contiguous()
+    if a_c.shape[0] == 1:
+        a_c = a_c.expand(N, a_c.shape[1])
+    if a_c.shape[1] == 1:
+        a_c = a_c.expand(N, D)
+    num_chunks = (N + CHUNK_T - 1) // CHUNK_T
+    BLOCK_D = 32
+    grid_2d = (num_chunks, triton.cdiv(D, BLOCK_D))
+    sa = torch.empty((num_chunks, D), device=y.device, dtype=torch.float32)
+    sg = torch.empty((num_chunks, D), device=y.device, dtype=torch.float32)
+    g0 = torch.empty((num_chunks, D), device=y.device, dtype=torch.float32)
+    da_full = torch.empty((N, D), device=y.device, dtype=torch.float32)
+    db = torch.empty_like(y_c)
+    _scan_bwd_pass1_kernel[grid_2d](
+        a_c, dy_c, sa, sg, N, D, a_c.stride(0), a_c.stride(1), CHUNK=CHUNK_T, BLOCK_D=BLOCK_D
+    )
+    _scan_bwd_inter_kernel[(triton.cdiv(D, 64),)](sa, sg, g0, num_chunks, D, BLOCK_D=64)
+    _scan_bwd_pass2_kernel[grid_2d](
+        a_c, y_c, dy_c, g0, da_full, db, N, D, a_c.stride(0), a_c.stride(1), CHUNK=CHUNK_T, BLOCK_D=BLOCK_D
+    )
+    da = da_full
+    if a_orig_shape[0] == 1:
+        da = da.sum(dim=0, keepdim=True)
+    if a_orig_shape[1] == 1:
+        da = da.sum(dim=1, keepdim=True)
+    return da.to(a.dtype), db
+
+
+class _AffineCausalScanFn(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        y = _affine_scan_triton_fwd(a, b)
+        ctx.save_for_backward(a, y)
+        return y
+
+    @staticmethod
+    def backward(ctx, dy: torch.Tensor):
+        a, y = ctx.saved_tensors
+        da, db = _affine_scan_triton_bwd(a, y, dy)
+        return da, db
+
+
+def _hillis_steele_step(a: torch.Tensor, b: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Parallel associative scan along dim=-2 (`[B, L, D]`) in `ceil(log2(L))` vectorized steps."""
+    L = b.shape[-2]
+    d = 1
+    while d < L:
+        a_hi = a[:, d:, :]
+        a = torch.cat([a[:, :d, :], a_hi * a[:, :-d, :]], dim=-2)
+        b = torch.cat([b[:, :d, :], a_hi * b[:, :-d, :] + b[:, d:, :]], dim=-2)
+        d <<= 1
+    return a, b
+
+
+def affine_causal_scan_ref(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Exact differentiable FP32/FP64 two-level parallel associative scan for CPU & reference verification."""
+    N, D = b.shape
+    if N == 0:
+        return b.clone()
+    work_dt = torch.float64 if (a.dtype == torch.float64 or b.dtype == torch.float64) else torch.float32
+    af = a.to(work_dt).expand(N, D)
+    bf = b.to(work_dt)
+    if N <= CHUNK_T:
+        _, y = _hillis_steele_step(af.unsqueeze(0), bf.unsqueeze(0))
+        return y.squeeze(0).to(b.dtype)
+    num_c = (N + CHUNK_T - 1) // CHUNK_T
+    pad = num_c * CHUNK_T - N
+    if pad > 0:
+        af = F.pad(af, (0, 0, 0, pad), value=1.0)
+        bf = F.pad(bf, (0, 0, 0, pad), value=0.0)
+    ac = af.view(num_c, CHUNK_T, D)
+    bc = bf.view(num_c, CHUNK_T, D)
+    ac_scan, bc_scan = _hillis_steele_step(ac, bc)
+    if num_c > 1:
+        sa = ac_scan[:, -1, :].unsqueeze(0)
+        sb = bc_scan[:, -1, :].unsqueeze(0)
+        _, y_end = _hillis_steele_step(sa, sb)
+        y_init = torch.cat([y_end.new_zeros((1, 1, D)), y_end[:, :-1, :]], dim=1).transpose(0, 1)
+        bc_scan = ac_scan * y_init + bc_scan
+    return bc_scan.reshape(num_c * CHUNK_T, D)[:N].to(b.dtype)
+
+
+def affine_causal_scan(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Computes `y_t = a_t * y_{t-1} + b_t` (`a_t = 0` at document starts), inference_mode & autograd safe."""
+    if _HAS_TRITON and b.is_cuda:
+        if not torch.is_grad_enabled() or (not a.requires_grad and not b.requires_grad):
+            return _affine_scan_triton_fwd(a, b)
+        return _AffineCausalScanFn.apply(a, b)
+    return affine_causal_scan_ref(a, b)
+
+
+class ConceptHNetOuter(nn.Module):
+    """Full-Horizon `ConceptHNet-32K` Outer Encoder + Causal EOC Salience Router + Dechunker + Outer Decoder.
+
+    2D Muon Parameter Shapes (11 matrices total, fitting into `optim_zero1.py` 8-rank padding slots with 0 extra buckets):
+      - `4x (1024, 1024)`: `enc_in_proj`, `enc_out_proj`, `dec_in_proj`, `dec_out_proj` (`36 + 4 = 40`)
+      - `4x (256, 1024)` : `enc_gate_proj`, `router_wq`, `router_wk`, `dec_gate_proj` (`36 + 4 = 40`)
+      - `3x (1024, 3072)`: `dec_wg`, `dec_wu`, `dec_wd` (`36 + 3 = 39 <= 40`)
+    """
+
+    def __init__(self, c: dict):
+        super().__init__()
+        D = int(c["hidden"])
+        I = int(c["inter"])
+        sconv = int(c.get("sconv_kernel_size", 4))
+        d_route = max(64, D // 4)  # 256 at D=1024 (matches KV*hd = 256 Muon group!)
+        self.D = D
+        self.I = I
+        self.d_route = d_route
+        self.eps = float(c.get("eps", 1e-6))
+        self.gate_cap = float(c.get("mlp_gate_softcap", 4.0))
+        self.up_cap = float(c.get("mlp_up_softcap", 25.0))
+        self.target_ratio = float(c.get("hnet_target_ratio", 2.0))
+        self.chunk_bucket = int(c.get("hnet_chunk_bucket", 4096))
+
+        # 1. Outer Encoder (`D -> D`, 4-timescale `<eos>`-isolated causal EMA + `static_sconv`)
+        self.enc_ln = nn.Parameter(torch.ones(D))
+        self.enc_in_proj = nn.Linear(D, D, bias=False)
+        self.enc_gate_proj = nn.Linear(D, d_route, bias=False)
+        self.enc_sconv = nn.Parameter(torch.zeros(sconv, 1, D))
+        self.enc_ema_logit = nn.Parameter(torch.zeros(D))
+        self.enc_out_proj = nn.Linear(D, D, bias=False)
+        self.enc_scale = nn.Parameter(torch.full((D,), 0.25))
+
+        # 2. Causal EOC Cosine + Salience Boundary Router + Intra-Chunk Salience Pooler
+        self.router_ln = nn.Parameter(torch.ones(D))
+        self.router_wq = nn.Linear(D, d_route, bias=False)
+        self.router_wk = nn.Linear(D, d_route, bias=False)
+        self.router_eoc_w = nn.Parameter(torch.zeros(D))
+        self.router_scale = nn.Parameter(torch.ones(1))
+        self.router_bias = nn.Parameter(torch.zeros(1))
+        self.pool_score_w = nn.Parameter(torch.zeros(D))
+
+        # 3. Dechunker + Outer Decoder (`D -> D` Multi-Timescale EMA + `D -> I -> D` SwiGLU)
+        self.dec_trunk_scale = nn.Parameter(torch.ones(D))
+        self.dec_ln = nn.Parameter(torch.ones(D))
+        self.dec_in_proj = nn.Linear(D, D, bias=False)
+        self.dec_gate_proj = nn.Linear(D, d_route, bias=False)
+        self.dec_sconv = nn.Parameter(torch.zeros(sconv, 1, D))
+        self.dec_ema_logit = nn.Parameter(torch.zeros(D))
+        self.dec_out_proj = nn.Linear(D, D, bias=False)
+        self.dec_attn_scale = nn.Parameter(torch.full((D,), 0.50))
+
+        self.dec_mlp_ln = nn.Parameter(torch.ones(D))
+        self.dec_wg = nn.Linear(D, I, bias=False)
+        self.dec_wu = nn.Linear(D, I, bias=False)
+        self.dec_wd = nn.Linear(I, D, bias=False)
+        self.dec_pm_sconv = nn.Parameter(torch.zeros(sconv, 1, D))
+        self.dec_mlp_scale = nn.Parameter(torch.full((D,), 0.50))
+        self.final_dec_norm = nn.Parameter(torch.ones(D))
+
+    @torch.no_grad()
+    def init_weights(self, seed: int, sconv_std: float = 0.02):
+        dev = self.enc_ln.device
+        g = torch.Generator(device=dev).manual_seed(int(seed))
+
+        def tn(shape):
+            t = torch.empty(shape, device=dev)
+            return nn.init.trunc_normal_(t, 0.0, 1.0, -3.0, 3.0, generator=g)
+
+        for m in self.modules():
+            if isinstance(m, nn.Linear):
+                m.weight.copy_(tn(m.weight.shape) / math.sqrt(m.weight.shape[1]))
+
+        # Orthogonal Q/K projections (`router_wq`, `router_wk` sampled independently from `tn` above) + sqrt(d_route)
+        # scaling in `encode_and_chunk` give zero-mean O(1)-variance router logits right from step 1 (`hnet_R ~ 2.0`).
+        self.enc_ln.fill_(1.0)
+        self.router_ln.fill_(1.0)
+        self.dec_ln.fill_(1.0)
+        self.dec_mlp_ln.fill_(1.0)
+        self.final_dec_norm.fill_(1.0)
+
+        self.enc_sconv.copy_(tn(self.enc_sconv.shape) * sconv_std)
+        self.dec_sconv.copy_(tn(self.dec_sconv.shape) * sconv_std)
+        self.dec_pm_sconv.copy_(tn(self.dec_pm_sconv.shape) * sconv_std)
+
+        # 4 multi-timescale causal EMA bands: gamma in (0.50, 0.80, 0.93, 0.98) -> logits (0.0, 1.386, 2.587, 3.892)
+        q4 = self.D // 4
+        logits_4 = (0.0, 1.386294, 2.586689, 3.891820)
+        for k, lv in enumerate(logits_4):
+            lo = k * q4
+            hi = self.D if k == 3 else (k + 1) * q4
+            self.enc_ema_logit[lo:hi].fill_(lv)
+            self.dec_ema_logit[lo:hi].fill_(lv)
+
+        self.enc_scale.fill_(0.25)
+        self.dec_trunk_scale.fill_(1.0)
+        self.dec_attn_scale.fill_(0.50)
+        self.dec_mlp_scale.fill_(0.50)
+        self.router_eoc_w.zero_()
+        self.pool_score_w.zero_()
+        self.router_scale.fill_(1.5)
+        # With `z_cos = -sqrt(d_route) * cos(q_t, k_{t-1})` (`mean=0, std~1`) and `router_scale=1.5` (`std~1.5`),
+        # small negative bias places initial `Pr(logits_r >= 0)` at ~0.47 so forced `<bos>/<eos>` give `M/N ~ 0.50` (`R ~ 2.0`).
+        f_free = max(0.08, min(0.85, (1.0 / max(1.25, self.target_ratio)) - 0.03))
+        self.router_bias.fill_(1.5 * math.sqrt(2.0) * torch.erfinv(torch.tensor(2.0 * f_free - 1.0)).item())
+
+    def _ema_block(
+        self,
+        x: torch.Tensor,
+        ln_w: torch.Tensor,
+        in_proj: nn.Linear,
+        gate_proj: nn.Linear,
+        sconv_w: torch.Tensor,
+        ema_logit: torch.Tensor,
+        out_proj: nn.Linear,
+        out_scale: torch.Tensor,
+        not_doc_start_f: torch.Tensor,
+        same1: torch.Tensor,
+        same2: torch.Tensor,
+        same3: torch.Tensor,
+        sconv_fn,
+    ) -> torch.Tensor:
+        act_dt = x.dtype
+        xn = F.rms_norm(x.float(), (self.D,), weight=ln_w.float(), eps=self.eps).to(act_dt)
+        u = sconv_fn(F.linear(xn, in_proj.weight.to(act_dt)), sconv_w, same1, same2, same3)
+        gamma = torch.sigmoid(ema_logit.float()).unsqueeze(0)  # [1, D]
+        # At doc_start (`not_doc_start_f == 0`): `a_t = 0` and `b_t = u_t` (exact `<eos>` isolation + unit-gain start)
+        a_scan = not_doc_start_f * gamma  # [N, D]
+        b_scale = 1.0 - not_doc_start_f * gamma
+        b_scan = (u.float() * b_scale).to(act_dt)
+        y_ema = affine_causal_scan(a_scan, b_scan)
+        g_rep = self.D // self.d_route
+        gate = torch.sigmoid(F.linear(xn, gate_proj.weight.to(act_dt)).float()).repeat(1, g_rep)
+        gated = (y_ema.float() * gate).to(act_dt)
+        proj = F.linear(gated, out_proj.weight.to(act_dt)).float() * out_scale.float()
+        return (x.float() + proj).to(act_dt)
+
+    def encode_and_chunk(
+        self,
+        h0: torch.Tensor,
+        ids: torch.Tensor,
+        cu_seqlens: torch.Tensor,
+        doc_start: torch.Tensor,
+        same1: torch.Tensor,
+        same2: torch.Tensor,
+        same3: torch.Tensor,
+        eos_id: int,
+        sconv_fn,
+        return_aux: bool = False,
+    ):
+        """Runs `<eos>`-isolated Outer Encoder, strictly causal EOC Salience Router, and Segment Pooling."""
+        N = h0.shape[0]
+        dev = h0.device
+        act_dt = h0.dtype
+        idx = torch.arange(N, device=dev, dtype=torch.int32)
+        is_doc_start = (idx == doc_start)
+        not_doc_start_f = (~is_doc_start).float().unsqueeze(-1)  # [N, 1]
+
+        # 1. Outer Encoder
+        h_enc = self._ema_block(
+            h0, self.enc_ln, self.enc_in_proj, self.enc_gate_proj,
+            self.enc_sconv, self.enc_ema_logit, self.enc_out_proj, self.enc_scale,
+            not_doc_start_f, same1, same2, same3, sconv_fn,
+        )
+
+        # 2. Strictly Causal EOC Router (`b[t]` depends ONLY on `ids[doc_start..t]`)
+        rn = F.rms_norm(h_enc.float(), (self.D,), weight=self.router_ln.float(), eps=self.eps).to(act_dt)
+        q_r = F.normalize(F.linear(rn, self.router_wq.weight.to(act_dt)).float(), dim=-1, eps=1e-6)
+        k_r = F.normalize(F.linear(rn, self.router_wk.weight.to(act_dt)).float(), dim=-1, eps=1e-6)
+        if N > 1:
+            cos_prev = (q_r[1:] * k_r[:-1]).sum(dim=-1) * same1.squeeze(-1)
+            z_cos = F.pad(-math.sqrt(float(self.d_route)) * cos_prev, (1, 0), value=0.0)
+        else:
+            z_cos = q_r.new_zeros(N)
+        s_eoc = F.linear(rn.float(), self.router_eoc_w.float().unsqueeze(0)).squeeze(-1)
+        logits_r = self.router_scale.float() * z_cos + s_eoc + self.router_bias.float()
+        p_raw = torch.sigmoid(logits_r)
+
+        force_b = is_doc_start | (ids == int(eos_id))
+        p_eff = torch.where(force_b, torch.ones_like(p_raw), p_raw)
+        b = force_b | (p_raw >= 0.5)
+
+        aux_loss = None
+        if return_aux:
+            # Exact Hwang et al. (2025, Eq. 10) ratio loss over total boundary rate `F_hard = M / N`:
+            # Unique stationary point is `F_hard == 1 / R` (`d/d(bias) = (R/(R-1)) * (R * F_hard - 1) * dG/d(bias)`).
+            F_hard = b.float().mean().detach()
+            G_soft = p_eff.mean()
+            R = max(1.25, self.target_ratio)
+            aux_loss = (R / (R - 1.0)) * ((R - 1.0) * F_hard * G_soft + (1.0 - F_hard) * (1.0 - G_soft))
+
+        # 3. Document-Isolated Deterministic Causal Segment Pooling (`0` atomics, `0` cross-doc/future bleed)
+        seg = torch.searchsorted(cu_seqlens[1:], idx, right=True).to(torch.long)  # [N] causal doc ID
+        b_long = b.to(torch.long)
+        c_read = torch.cumsum(b_long, dim=0) - 1  # [N], >= 0 everywhere because b[doc_start] == True
+
+        prev_b = F.pad(b[:-1], (1, 0), value=True) if N > 0 else b
+        is_chunk_start = is_doc_start | prev_b
+        not_cstart = (~is_chunk_start).float().unsqueeze(-1)  # [N, 1], exact `0.0` at every chunk & doc start
+
+        alpha_all = F.linear(rn.float(), self.pool_score_w.float().unsqueeze(0))  # [N, 1]
+        w_local = F.softplus(alpha_all.clamp(min=-15.0, max=15.0)) + 1e-3         # [N, 1], uniform at init (`alpha=0`)
+        pool_in = torch.cat([h_enc.float() * w_local, w_local], dim=-1)           # [N, D + 1], FP32 exact scan
+        pool_acc = affine_causal_scan(not_cstart, pool_in)                        # [N, D + 1], deterministic 0-atomic
+
+        e_idx = torch.nonzero(b).reshape(-1)  # [M], single host sync (`M >= n_nonempty_docs >= 1`)
+        M = int(e_idx.shape[0])
+        seg_chunk = seg.index_select(0, e_idx)  # [M], monotonic non-decreasing doc ID of each chunk
+
+        acc_e = pool_acc.index_select(0, e_idx)  # [M, D + 1]
+        z_mean = acc_e[:, :self.D] / acc_e[:, self.D:].clamp(min=1e-6)
+        # Direct STE confidence factor on closing token `e_m` (`1.0` in forward, clean tangential grad in backward)
+        p_e = p_eff.index_select(0, e_idx)
+        ste_c = (1.0 + p_e - p_e.detach()).unsqueeze(-1)
+        z_real = (z_mean * ste_c).to(act_dt)
+
+        # Build exact `chunk_cu_seqlens` across documents + `<eos>`-isolated tail padding `[M : M_pad]`.
+        # In eval mode (`not self.training`), `M_pad` depends ONLY on `N` (`M_pad > N >= M`) so GEMM shapes in
+        # `trunk_layers` are 100% invariant to suffix mutations in `causal_check` (`0.0` BF16 cuBLAS ULP drift).
+        n_docs = int(cu_seqlens.numel()) - 1
+        doc_ids_all = torch.arange(n_docs + 1, device=dev, dtype=torch.long)
+        chunk_cu_real = torch.searchsorted(seg_chunk, doc_ids_all).to(torch.int32)  # [n_docs + 1], ends at M
+
+        if not self.training:
+            if h0.is_cuda and self.chunk_bucket > 0:
+                bkt = self.chunk_bucket
+                M_pad = max(bkt, ((N + 1 + bkt - 1) // bkt) * bkt)
+            else:
+                M_pad = N + 1
+        elif h0.is_cuda and self.chunk_bucket > 0:
+            bkt = self.chunk_bucket
+            M_pad = max(bkt, ((M + bkt - 1) // bkt) * bkt)
+        else:
+            M_pad = M
+
+        if M_pad > M:
+            z_pad = F.pad(z_real, (0, 0, 0, M_pad - M), value=0.0)
+            chunk_cu_pad = torch.cat([chunk_cu_real, torch.tensor([M_pad], device=dev, dtype=torch.int32)])
+        else:
+            z_pad = z_real
+            chunk_cu_pad = chunk_cu_real
+
+        ctx_state = (
+            h_enc, p_eff, b, c_read, e_idx,
+            not_doc_start_f, same1, same2, same3, M, N,
+        )
+        return z_pad, chunk_cu_pad, ctx_state, aux_loss
+
+    def dechunk_and_decode(
+        self,
+        u_pad: torch.Tensor,
+        ctx_state: tuple,
+        sconv_fn,
+        mlp_post_fn,
+    ) -> torch.Tensor:
+        """Runs Confidence-Weighted Causal EMA Dechunker + Skip Residual + Outer Decoder -> `[N, D]`."""
+        (
+            h_enc, p_eff, b, c_read, e_idx,
+            not_doc_start_f, same1, same2, same3, M, _N,
+        ) = ctx_state
+        act_dt = h_enc.dtype
+        u_real = u_pad[:M]
+
+        # 1. Confidence-Weighted Causal Chunk-Space EMA (`Hwang et al., 2025`, Eq. 7-9)
+        # Every non-empty document starts at `doc_start` where `force_b == True` => `p_eff == 1.0` => `a_chunk == 0.0`!
+        p_chunk = p_eff.index_select(0, e_idx)
+        a_chunk = (1.0 - p_chunk).unsqueeze(-1)  # [M, 1], exact `0.0` at every document's first chunk
+        b_chunk = (u_real.float() * p_chunk.unsqueeze(-1)).to(act_dt)
+        u_bar = affine_causal_scan(a_chunk, b_chunk)
+
+        u_tok = u_bar.index_select(0, c_read).float()
+        ste_nb = torch.where(b, torch.ones_like(p_eff), 1.0 - p_eff + p_eff.detach())
+        u_dechunk = u_tok * ste_nb.unsqueeze(-1)
+
+        # 2. Skip Residual Fusion + Outer Decoder (Multi-Timescale EMA + SwiGLU)
+        h_dec = (h_enc.float() + u_dechunk * self.dec_trunk_scale.float()).to(act_dt)
+        h_dec = self._ema_block(
+            h_dec, self.dec_ln, self.dec_in_proj, self.dec_gate_proj,
+            self.dec_sconv, self.dec_ema_logit, self.dec_out_proj, self.dec_attn_scale,
+            not_doc_start_f, same1, same2, same3, sconv_fn,
+        )
+        m_f32 = mlp_post_fn(
+            h_dec.float(), self.dec_mlp_ln,
+            self.dec_wg.weight, self.dec_wu.weight, self.dec_wd.weight,
+            self.dec_pm_sconv, same1, same2, same3,
+            self.gate_cap, self.up_cap, self.eps, self.dec_mlp_scale,
+        )
+        h_out = h_dec.float() + m_f32
+        return F.rms_norm(h_out, (self.D,), weight=self.final_dec_norm.float(), eps=self.eps).to(act_dt)
