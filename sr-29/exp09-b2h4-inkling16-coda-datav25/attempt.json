@@ -1,0 +1,15 @@
+{
+  "submission_sha256": "41e3f11a8e8de68f3a0da5dcaa0431734ac4d36d6c8876bc425cee2240ed5fc5",
+  "dev_bpb": null,
+  "status": "ready for job #7 (queued behind job #6; [B][2.4h] Coda-Aligned 1-Pass 16Lx1024D Inkling2Mini + BoundaryLexMixV + Group B Data v2.5 + 13-sub UST+DSIR)",
+  "target_bucket": "9000s",
+  "builds_on": [
+    "sr-29/exp08-b60m-inkling16-groupb@bf87d55d",
+    "sr-38/exp12-groupb-inkling1p-datav2-argdense-r85-60m@2cda5197",
+    "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@af9c74d1"
+  ],
+  "architecture": "1-Pass 16Lx1024D Inkling 2 Mini (loop_num_passes=1, ckpt=0, Coda-Aligned full_layers=(2,6,10,13) + [14,15] synthesis coda, BlockAttnRes b=4, BoundaryLexMixV on 8 layers (1,2,5,6,9,10,13,15) with 0.0000% WS=8 ZeRO-1 pad, SublayerScale(2.0,0.5), SplitBand-FA3 BIAS_MODE=hyb, <eos>-SmearGate, 4-ch DualSurface, Proportional Sqrt-Repo ArgsOnly-LSE0, CopyTikTok 32K + 98KB SystemBodyMacro(16), ShardedInklingMuonH fb=1.0, TTA=false)",
+  "new": "[B][2.4h] Multi-epoch single-trunk scaling (wall_budget_s=8500s, prio=31 default fast lane, S3 32Kx8 ga=1) + Coda-Aligned full_layers=(2,6,10,13) + 0%-pad BoundaryLexMixV + SublayerScale(2.0,0.5) + Group B Data v2.5 (O(1) argdense_k=3->2, Tight-85 res0_keep=0.14->0.10, cat=7->cat=6 continuation retag, 98KB SystemBodyMacro(16), 13-subset zero-hardcoding Structural-UST + Post-UST DSIR, Projected-Epoch extra/ gate 0.95->2.10, Proportional Sqrt-Repo ArgsOnly-LSE0, wsd_decay_start=0.78 + re-origined PEMA/Sphere-SWA, [1h-probe] OOS readout, BF16 precast save).",
+  "notes": "2-seed unseen-repo CPU CRN ablation (exp08 -> exp09, matched seed/bytes/steps): seed=42 4.01519->3.67234 (-342.86 mBPB, gap -22.54 mBPB), seed=137 3.92401->3.38239 (-541.62 mBPB, gap -28.29 mBPB), mean -442.24 mBPB (2/2 seeds). Literature: Muennighoff et al. 2023 (Scaling Data-Constrained LMs, NeurIPS), Xie et al. 2023 (DSIR, NeurIPS), Defazio et al. 2024 / WSD (Hu et al. 2024, MiniCPM), Izmailov et al. 2018 / Karras et al. 2024 (SWA / Power-EMA), Jordan et al. 2024 (modded-nanogpt VE / Muon). Full 8-rank Gloo DDP --max_steps 0 wall-clock preflight exit=0, standalone spec_from_file_location import OK, nanotb.score --stateless max_diff=0.0, check_submission=None."
+}
