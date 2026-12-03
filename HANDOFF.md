@@ -1,0 +1,5 @@
+- Hypothesis: Paired 15m (`target_train_wall=790s`, `<=900s`) reference control of `/opt/start/data_ref` v2 (`12L x 1024D` faithful 1-pass Inkling 2 Mini, `433ms/step`), establishing exact paired `seed=0` baseline per `DATA_TRACK.md` (`16:25 UTC`).
+- Active GPU job: `job=0` (`sr-17/exp10-b60m-inkling1p-rnpm-bayes@e3a212356`, `state=running`, `~20-30m` remaining).
+- Staged next submission (`job=1`): `/workspace/exp11_dataref_v2_ctrl15.tar.gz` (`sha256=c3f659b219198a70acbad103efd3e5cc118c4ec202b3aa2003966ef00df59811`), 5/5 gates passed (`13/13` SHA256 match to `data_ref` v2, `[0]*8` DDP, `0.0` causal/stateless/`inference_mode`, `nanotb.score --stateless`).
+- Next experiment (`job=2`, `sr-17/exp12-dataref-v2-groupb-15m`): Fix `extra_stream.py` Python-thread GIL slowdown (`618ms -> 433ms/step`, `+43%` faster extra phase per `DATA_TRACK.md`) + `<tool_args>`-dense windowing + smooth cropped-prefix supervision (`sf=min(lo,128)` ramp) + fast parallel BPE fit.
+- Recovery: Poll `/.pumpkin/bin/sandboxctl status 0`; when `job=0` finishes, log `/shared/nanotb/index.jsonl` onto `exp10` and immediately dispatch `exp11_dataref_v2_ctrl15.tar.gz` as `job=1`.
