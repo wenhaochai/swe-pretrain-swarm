@@ -29,4 +29,9 @@ if __name__=='__main__':
     assert [trace(384)[s]['pairs'] for s in (1,2,3)] == [9,25,6]
     assert trace(329)[3]['pairs']==0 and trace(330)[3]['pairs']==1
     assert trace(346)[3]['pairs']==2 and trace(384, fallback=True)[3]['pairs']==0
+    assert trace(384, fallback=True)[3]['excluded_observed_cycles'] == dict(warmup=1, profiled=1, incomplete=1, equal_prefix=6)
+    tail = '\n'.join(f'[paired] stage=3 idx={i} arm={"ABBABAAB"[(i-1)%8]} prefix={6 if "ABBABAAB"[(i-1)%8]=="A" else 2} ms=100 gib=45' for i in range(29,46))
+    report = pairs.summarize(tail)[3]
+    assert (report['first_observed_step'], report['last_observed_step'], report['pairs']) == (29,45,1)
+    assert report['excluded_observed_cycles'] == dict(warmup=0, profiled=0, incomplete=2, equal_prefix=0)
     print('Stage ends 95/314/384. Eligible complete cycles 9/25/6; S3 first at update 330, second at 346. Six-vs-six fallback excluded.')

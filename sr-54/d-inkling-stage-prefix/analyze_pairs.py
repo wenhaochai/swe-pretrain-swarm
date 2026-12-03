@@ -19,22 +19,31 @@ def summarize(text, profiled_step=20):
     out = {}
     for stg, obs in sorted(rows.items()):
         pairs = []
-        for start in range(9, max(obs)-6, 8):
-            if profiled_step in range(start,start+8) or not all(i in obs for i in range(start,start+8)):
-                continue
+        excluded = dict(warmup=0, profiled=0, incomplete=0, equal_prefix=0)
+        # Count only cycles represented in the returned log, never infer missing rows.
+        for start in sorted({1 + 8*((i-1)//8) for i in obs}):
+            if start == 1:
+                excluded['warmup'] += 1; continue
+            if profiled_step in range(start,start+8):
+                excluded['profiled'] += 1; continue
+            if not all(i in obs for i in range(start,start+8)):
+                excluded['incomplete'] += 1; continue
             window = [obs[i] for i in range(start,start+8)]
             if ''.join(r[0] for r in window) != 'ABBABAAB':
                 raise ValueError(f'unexpected order in S{stg} cycle {start}')
             prefixes = [set(r[1] for r in window if r[0]==a) for a in 'AB']
             if any(len(p)!=1 for p in prefixes): raise ValueError('policy changed during cycle')
-            if prefixes[0] == prefixes[1]: continue
+            if prefixes[0] == prefixes[1]:
+                excluded['equal_prefix'] += 1; continue
             avgs = [mean(r[2] for r in window if r[0]==a) for a in 'AB']
             ratios = [mean(r[2] for r in half if r[0]=='A') / mean(r[2] for r in half if r[0]=='B') for half in (window[:4],window[4:])]
             pairs.append((avgs, ratios, [max(r[3] for r in window if r[0]==a) for a in 'AB']))
         n = len(pairs)
+        coverage = {'pairs': n, 'observed_steps': len(obs), 'first_observed_step': min(obs),
+                    'last_observed_step': max(obs), 'excluded_observed_cycles': excluded}
         if not n:
-            out[stg] = {'pairs':0,'observed_steps':len(obs),'note':'no distinct, complete unprofiled comparison'}; continue
-        out[stg] = {'pairs':n,'observed_steps':len(obs), 'cycle_median_ms':{a:median(p[0][i] for p in pairs) for i,a in enumerate('AB')},
+            out[stg] = {**coverage,'note':'no distinct, complete unprofiled comparison'}; continue
+        out[stg] = {**coverage, 'cycle_median_ms':{a:median(p[0][i] for p in pairs) for i,a in enumerate('AB')},
                     'median_cycle_A_over_B':median(p[0][0]/p[0][1] for p in pairs),
                     'median_A_over_B_by_order':{a:median(p[1][i] for p in pairs) for i,a in enumerate(('ABBA','BAAB'))},
                     'peak_allocated_gib':{a:max(p[2][i] for p in pairs) for i,a in enumerate('AB')}}
