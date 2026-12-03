@@ -284,7 +284,7 @@ def static_sconv_fwd_op(
 
 @static_sconv_fwd_op.register_fake
 def _(x, w3, same1, same2, same3):
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr54::static_sconv_bwd", mutates_args=())
@@ -325,7 +325,10 @@ def static_sconv_bwd_op(
 
 @static_sconv_bwd_op.register_fake
 def _(gy, x, w3, same1, same2, same3):
-    return torch.empty_like(x), torch.empty_like(w3).contiguous()
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(w3.shape, dtype=w3.dtype, device=w3.device),
+    )
 
 
 def _setup_same(ctx, inputs, output):
@@ -370,7 +373,7 @@ def static_sconv_ds_fwd_op(x: torch.Tensor, w3: torch.Tensor, doc_start: torch.T
 
 @static_sconv_ds_fwd_op.register_fake
 def _(x, w3, doc_start):
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr54::static_sconv_ds_bwd", mutates_args=())
@@ -408,7 +411,10 @@ def static_sconv_ds_bwd_op(
 
 @static_sconv_ds_bwd_op.register_fake
 def _(gy, x, w3, doc_start):
-    return torch.empty_like(x), torch.empty_like(w3).contiguous()
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(w3.shape, dtype=w3.dtype, device=w3.device),
+    )
 
 
 def _setup_ds(ctx, inputs, output):
@@ -468,7 +474,7 @@ def unit_static_sconv_fwd_op(
 
 @unit_static_sconv_fwd_op.register_fake
 def _(x, w3, same1, same2, same3):
-    return torch.empty_like(x)
+    return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @torch.library.custom_op("sr54::unit_static_sconv_bwd", mutates_args=())
@@ -509,7 +515,10 @@ def unit_static_sconv_bwd_op(
 
 @unit_static_sconv_bwd_op.register_fake
 def _(gy, x, w3, same1, same2, same3):
-    return torch.empty_like(x), torch.empty_like(w3).contiguous()
+    return (
+        torch.empty(x.shape, dtype=x.dtype, device=x.device),
+        torch.empty(w3.shape, dtype=w3.dtype, device=w3.device),
+    )
 
 
 def _backward_unit_same(ctx, gy):

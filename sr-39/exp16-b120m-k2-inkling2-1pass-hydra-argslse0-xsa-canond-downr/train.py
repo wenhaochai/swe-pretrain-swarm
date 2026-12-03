@@ -117,9 +117,10 @@ def parse():
     ap.add_argument("--use_smear", type=int, default=1)
     ap.add_argument("--lexmix_mode", type=str, default="boundary8")
     ap.add_argument("--ve_mode", type=str, default="none")
-    # exp16 Group B + NextTransformer extensions (zero-overhead fixed ArgsOnly-LSE0 head_bias + Canonical-Surface Hydra depth memory)
+    # exp16 Group B + NextTransformer extensions (zero-overhead fixed RepoSqrt ArgsOnly-LSE0 head_bias + Canonical-Surface Hydra depth memory)
     ap.add_argument("--use_head_bias", type=int, default=1)
     ap.add_argument("--head_bias_alpha", type=float, default=1.0)
+    ap.add_argument("--head_bias_repo_sqrt", type=int, default=1)
     ap.add_argument("--hydra_mem", type=int, default=1)
     ap.add_argument("--hydra_buckets", type=int, default=32749)
     ap.add_argument("--hydra_dim", type=int, default=32)
@@ -150,7 +151,7 @@ def parse():
     ap.add_argument("--atom_init", type=float, default=0.25)
     # 3-Stage Native-32K Critical-Batch + SDE Step/Beta2 Scaling + Clock-WSD + MomCooldown
     ap.add_argument("--prog_3stage", type=int, default=1)
-    ap.add_argument("--stage3_double_batch", type=int, default=-1)
+    ap.add_argument("--stage3_double_batch", type=int, default=0)
     ap.add_argument("--stage1_end", type=float, default=0.20)
     ap.add_argument("--stage2_end", type=float, default=0.70)
     ap.add_argument("--warmup_steps", type=int, default=30)
@@ -1579,8 +1580,9 @@ def apply_groupb_metadata_parallel(
     rank: int,
     world: int,
     use_ddp: bool,
+    repo_ids=None,
 ):
-    """Compute train-only rare-in-args LUT, cross/within-session SubDedup upper nibble, and CausalMatch upper nibble.
+    """Compute train-only rare-in-args LUT, RepoSqrt head_bias histogram, SubDedup upper nibble, and CausalMatch upper nibble.
 
     Zero extra RAM/H2D traffic: packs `q_dedup in 0..15` into upper 4 bits of `merged_cats.u8` for context cats
     `{0,1,2,3,4,8}` and `b_match in 0..4` into upper 4 bits for `<tool_args>` cats `{6,7}` (100% disjoint!).
@@ -1594,7 +1596,8 @@ def apply_groupb_metadata_parallel(
     do_cm_eval = bool(args.causal_match_weight) or bool(args.mem_gap_probe)
 
     if not (do_subdedup or do_rare or do_cm_eval):
-        return cats_mmap, np.zeros(V, dtype=np.int64), np.ones(5, dtype=np.int64), {"enabled": False, "s": 0.0}
+        z_i = np.zeros(V, dtype=np.int64)
+        return cats_mmap, z_i, z_i.astype(np.float64), np.ones(5, dtype=np.int64), {"enabled": False, "s": 0.0}
 
     pb = ctok.pb
     canon_lut = tagger.canon_lut
@@ -1611,7 +1614,22 @@ def apply_groupb_metadata_parallel(
     my_train_docs = active_train_arr[rank::world]
     n_thr = min(4, max(1, (os.cpu_count() or 4) // max(1, world)))
 
-    # Pass 1: train-only `f_args[V]` + optional 2-row Count-Min sketch of normalized context line hashes.
+    # RepoSqrt doc weights: weight each repo's <tool_args> token counts by 1/sqrt(repo_toks) so giant repos
+    # cannot skew the ArgsOnly-LSE0 head_bias prior (verified 2/2 in #c5a6ffd, #df04771, #b16ad5b & nanotb/386).
+    use_repo_sqrt_hb = bool(getattr(args, "head_bias_repo_sqrt", 1)) and (repo_ids is not None) and do_rare
+    doc_rs_w = None
+    if use_repo_sqrt_hb and len(active_train_arr) > 0:
+        r_ids_arr = np.asarray(repo_ids, dtype=np.int64)
+        active_r = r_ids_arr[active_train_arr]
+        active_lens = np.maximum(1, (offs[active_train_arr, 1] - offs[active_train_arr, 0])).astype(np.float64)
+        valid_r = active_r >= 0
+        if bool(valid_r.any()):
+            n_repos_max = int(active_r[valid_r].max()) + 1
+            repo_tok_sum = np.bincount(active_r[valid_r], weights=active_lens[valid_r], minlength=n_repos_max)
+            doc_rs_w = np.ones(len(offs), dtype=np.float64)
+            doc_rs_w[active_train_arr[valid_r]] = 1.0 / np.sqrt(np.maximum(1.0, repo_tok_sum[active_r[valid_r]]))
+
+    # Pass 1: train-only `f_args[V]` + RepoSqrt `f_args_rs[V]` + optional 2-row Count-Min sketch of context line hashes.
     # Parallelized across `n_thr` threads per rank; caches `(starts, ends, valid_l, hv)` so Pass 2 avoids
     # re-hashing every training session (~400 MB/rank on 2.07B tokens, freed immediately after Pass 2).
     cms_bits = max(16, min(25, int(args.subdedup_cms_bits)))
@@ -1621,6 +1639,7 @@ def apply_groupb_metadata_parallel(
 
     def _pass1_chunk(doc_chunk):
         loc_args = []
+        loc_args_w = []
         loc_hvs = []
         loc_cache = {}
         for d_i in doc_chunk:
@@ -1633,35 +1652,47 @@ def apply_groupb_metadata_parallel(
                 d_cats = cats_mmap[slo:shi] & 0x0F
                 am = (d_cats == 6) | (d_cats == 7)
                 if bool(am.any()):
-                    loc_args.append(d_toks[am])
+                    t_am = d_toks[am]
+                    loc_args.append(t_am)
+                    if doc_rs_w is not None:
+                        loc_args_w.append(np.full(len(t_am), float(doc_rs_w[d_i_int]), dtype=np.float64))
             if do_subdedup:
                 lh = _hash_doc_lines_vec(d_toks, canon_lut, has_nl, is_gutter, h0_tbl, h1_tbl, min_toks)
                 if lh is not None and len(lh[3]) > 0:
                     starts, ends, valid_l, hv = lh
                     loc_cache[d_i_int] = (starts.astype(np.int32), ends.astype(np.int32), valid_l, hv)
                     loc_hvs.append(hv)
-        f_loc = (
-            np.bincount(np.concatenate(loc_args), minlength=V).astype(np.int64)
-            if loc_args else np.zeros(V, dtype=np.int64)
-        )
+        if loc_args:
+            cat_args = np.concatenate(loc_args)
+            f_loc = np.bincount(cat_args, minlength=V).astype(np.int64)
+            if doc_rs_w is not None and loc_args_w:
+                f_rs_loc = np.bincount(cat_args, weights=np.concatenate(loc_args_w), minlength=V).astype(np.float64)
+            else:
+                f_rs_loc = f_loc.astype(np.float64)
+        else:
+            f_loc = np.zeros(V, dtype=np.int64)
+            f_rs_loc = np.zeros(V, dtype=np.float64)
         hv_loc = np.concatenate(loc_hvs) if loc_hvs else np.zeros(0, dtype=np.uint64)
-        return f_loc, hv_loc, loc_cache
+        return f_loc, f_rs_loc, hv_loc, loc_cache
 
     f_args = np.zeros(V, dtype=np.int64)
+    f_args_rs = np.zeros(V, dtype=np.float64)
     cached_lh = {}
     hv_parts = []
     if n_thr > 1 and len(my_train_docs) >= 16:
         p1_chunks = [my_train_docs[t::n_thr] for t in range(n_thr)]
         with ThreadPoolExecutor(max_workers=n_thr) as ex:
-            for fl, hvl, cl in ex.map(_pass1_chunk, p1_chunks):
+            for fl, frl, hvl, cl in ex.map(_pass1_chunk, p1_chunks):
                 f_args += fl
+                f_args_rs += frl
                 if len(hvl) > 0:
                     hv_parts.append(hvl)
                 if cl:
                     cached_lh.update(cl)
     else:
-        fl, hvl, cl = _pass1_chunk(my_train_docs)
+        fl, frl, hvl, cl = _pass1_chunk(my_train_docs)
         f_args += fl
+        f_args_rs += frl
         if len(hvl) > 0:
             hv_parts.append(hvl)
         cached_lh = cl
@@ -1684,6 +1715,9 @@ def apply_groupb_metadata_parallel(
         fa_t = torch.from_numpy(f_args).to(device=device)
         dist.all_reduce(fa_t, op=dist.ReduceOp.SUM)
         f_args = fa_t.cpu().numpy()
+        frs_t = torch.from_numpy(f_args_rs).to(device=device)
+        dist.all_reduce(frs_t, op=dist.ReduceOp.SUM)
+        f_args_rs = frs_t.cpu().numpy()
         if do_subdedup:
             chunk_n = 1 << 22  # 16 MB per chunk for fast, low-HBM NVLink all-reduce
             for arr in (cms0, cms1):
@@ -1692,6 +1726,11 @@ def apply_groupb_metadata_parallel(
                     buf = torch.from_numpy(arr[lo_c:hi_c]).to(device=device)
                     dist.all_reduce(buf, op=dist.ReduceOp.SUM)
                     arr[lo_c:hi_c] = buf.cpu().numpy()
+
+    if doc_rs_w is not None and float(f_args_rs.sum()) > 0.0 and float(f_args.sum()) > 0.0:
+        f_args_hb = f_args_rs * (float(f_args.sum()) / float(f_args_rs.sum()))
+    else:
+        f_args_hb = f_args.astype(np.float64)
 
     # Pass 2: write upper 4 bits into `merged_cats.u8` in parallel across disjoint rank doc slices
     need_write = do_subdedup or do_cm_eval
@@ -1834,13 +1873,14 @@ def apply_groupb_metadata_parallel(
         "rare_head_floor": float(args.rare_head_floor),
         "causal_match_weight": bool(args.causal_match_weight),
         "n_train_args_toks": int(f_args.sum()),
+        "head_bias_repo_sqrt": bool(doc_rs_w is not None),
         "rare_vocab_toks": rare_vocab_n,
         "dedup_ctx_toks": int(dedup_ctx_toks),
         "dedup_boiler_frac": round(dedup_boiler_toks / max(1, dedup_ctx_toks), 4) if do_subdedup else 0.0,
         "dedup_mean_w": round(dedup_w_sum / max(1, dedup_ctx_toks), 4) if do_subdedup else 1.0,
         "cm_bucket_counts": [int(x) for x in cm_counts.tolist()],
     }
-    return cats_mmap, f_args, cm_counts, stats
+    return cats_mmap, f_args, f_args_hb, cm_counts, stats
 
 
 # ---------------------- Within-Repo PPS + Golden-Ratio Epoch Resampler + Unseen Holdout Split + 1-Win Serpentine FFD
@@ -3310,10 +3350,11 @@ def _run_main():
                 extra_streamer = None
 
         # 4b. Group B train-only frequency LUTs + upper-nibble SubDedup/CausalMatch packing (zero leakage from val!)
-        cats_mmap, f_args_train, cm_bucket_counts, groupb_stats = apply_groupb_metadata_parallel(
+        cats_mmap, f_args_train, f_args_hb_train, cm_bucket_counts, groupb_stats = apply_groupb_metadata_parallel(
             toks, cats_mmap, offs, tagger, ctok,
             train_doc_ids, list(val_doc_ids) + list(train_probe_pool),
             retok_tmp_dir, args, device, rank, world, use_ddp,
+            repo_ids=repo_ids,
         )
         if rank == 0 and groupb_stats.get("enabled"):
             print(f"[group_b] {groupb_stats}", flush=True)
@@ -3847,7 +3888,7 @@ def _run_main():
                 model = M.build_member(mcfg, init_weights=False).to(device)
                 model.init_weights(m_seed)
                 if bool(args.use_head_bias) and getattr(model, "head_bias", None) is not None:
-                    f_np = np.asarray(f_args_train, dtype=np.float64)
+                    f_np = np.asarray(f_args_hb_train, dtype=np.float64)
                     if float(f_np.sum()) > 0.0:
                         alpha_hb = max(1e-6, float(args.head_bias_alpha))
                         p_hb = (f_np + alpha_hb) / float(f_np.sum() + alpha_hb * len(f_np))
@@ -3855,8 +3896,9 @@ def _run_main():
                         lp_hb = lp_hb - float(np.log(np.exp(lp_hb - lp_hb.max()).sum()) + lp_hb.max())
                         model.head_bias.copy_(torch.from_numpy(lp_hb.astype(np.float32)).to(device=device))
                         if rank == 0:
+                            hb_mode = "RepoSqrt-ArgsOnly-LSE0" if bool(groupb_stats.get("head_bias_repo_sqrt")) else "ArgsOnly-LSE0"
                             print(
-                                f"[head_bias m{m_idx}] ArgsOnly-LSE0 fixed prior initialized "
+                                f"[head_bias m{m_idx}] {hb_mode} fixed prior initialized "
                                 f"(alpha={alpha_hb}, range=[{lp_hb.min():.2f}, {lp_hb.max():.2f}], std={lp_hb.std():.3f})",
                                 flush=True,
                             )
