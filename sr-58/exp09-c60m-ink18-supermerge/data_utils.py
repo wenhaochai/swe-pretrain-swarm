@@ -2350,13 +2350,13 @@ def clock_wsd_schedule(
     sde_ramp_steps: int = 32,
     decay_shape: str = "1-sqrt",
 ):
-    """Continuous clock-fraction WSD (`stable_end = wsd_decay`, decaying over final `1 - wsd_decay`) with configurable
-    `1-sqrt` (Hagele et al., NeurIPS 2024), `air` (Affine Inverse-square-Root, arXiv 2610.40362,
-    alpha = K/8), `linear`, or `cosine` decay + smooth SDE critical-batch compensation +
-    target annealing + MomCooldown + cd_prog for beta2 ramp.
+    """Continuous clock-fraction WSD (`wsd_decay` = decay fraction, so `stable_end = 1 - wsd_decay`, e.g. `0.78 -> 0.22`
+    matching #395/#453/#447/#399) with configurable `linear` (default), `1-sqrt`, `air`, or `cosine` decay +
+    smooth SDE critical-batch compensation + target annealing + final-25% MomCooldown & beta2 ramp.
     """
     warm = min(1.0, float(step) / max(1, warmup_steps))
-    stable_end = max(0.0, min(0.99, float(wsd_decay)))
+    decay_frac = max(0.01, min(1.0, float(wsd_decay)))
+    stable_end = max(0.0, 1.0 - decay_frac)
     decay_dur = max(1e-6, 1.0 - stable_end)
     if t_frac <= stable_end:
         wsd_f = 1.0
@@ -2389,6 +2389,8 @@ def clock_wsd_schedule(
         a_prog = min(1.0, max(0.0, (t_frac - anneal_start) / max(1e-6, 1.0 - anneal_start)))
         af = 1.0 - (1.0 - anneal_min) * a_prog
 
-    mom_cd_frac = cd_prog if mom_cooldown else 0.0
-    return lr, af, mom_cd_frac, cd_prog
+    # Keep momentum and beta2 cooldown in the final 25% of training independent of wsd_decay
+    tail_cd = min(1.0, max(0.0, (t_frac - 0.75) / 0.25))
+    mom_cd_frac = tail_cd if mom_cooldown else 0.0
+    return lr, af, mom_cd_frac, tail_cd
 

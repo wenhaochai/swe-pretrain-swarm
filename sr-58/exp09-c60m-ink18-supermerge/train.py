@@ -123,7 +123,7 @@ def parse():
     ap.add_argument("--use_split_band_attn", type=int, default=1)
     ap.add_argument("--fourier_rel_near", type=int, default=64)
     ap.add_argument("--fourier_rel_freqs", type=int, default=32)
-    ap.add_argument("--use_xsa_full", type=int, default=1)
+    ap.add_argument("--use_xsa_full", type=int, default=0)
     ap.add_argument("--mlp_down_radius_scale", type=float, default=1.0 / math.sqrt(6.0))
     ap.add_argument("--use_blexmixv", type=int, default=1)
     ap.add_argument("--blex_every", type=int, default=3)

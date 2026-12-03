@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "6062c00c935f4057898a1af235f08d41f4b9cc33cfb15af08ba64eb3bd382224",
+  "submission_sha256": "c8ce8e9626f38c326ed2fb5ef76ecfe0b665cd41e4665418bb7b6fb09fc8a9ca",
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
@@ -7,8 +7,11 @@
   "target_total_seconds": 3505.0,
   "reached": false,
   "status": "staged",
-  "closest": "sr-03/exp08@7a152b26",
+  "closest": "sr-43/exp16-b60m-inkling1p-fourier-xsa-autoextra-clean",
   "builds_on": [
+    "sr-43/exp16-b60m-inkling1p-fourier-xsa-autoextra-clean",
+    "sr-06/exp05-a60m-inkling2-wide12-holo-noreset-fourier-boundfull",
+    "sr-10/exp08-wide12-d1280-fourier-msar12-60m",
     "sr-03/exp08@7a152b26",
     "sr-60/exp16@c1a575cd9",
     "sr-22/exp13-b60m-inkling1p-blexmixv-ust13@db40f950",
@@ -18,7 +21,7 @@
     "sr-56/d-single-view-abba",
     "sr-68/exp09-c-xfamily-mhgau-inkling-hydra@adc70f77"
   ],
-  "new": "[C][60m] Pure-Static Unlooped 18Lx1024D Inkling 2 Mini Super-Merge v2 (310.79M total / 243.69M non-embed): All-18L Orthonormal DCT-II Split-Band FA3 (near=64, freqs=32, sr-03/exp08@7a152b26, ~530-550 ms/step) + Fixed Clock-WSD (stable_end=wsd_decay=0.78, fixing 0.22 bug) + Full-Attn XSA ([3,9,15]) + mlp_down_radius_scale=1/sqrt(6) (sr-60/exp16 v2) + Zero-Extra-VRAM Fused SM90 Triton Canon-D+Softcap-SwiGLU (PACKED=True) + Zero-Copy squeeze(0) BlockAttnRes (blk_sz=3 -> [0,3,6,9,12,15]) + Aligned BoundaryLexMixV ([3,6,9,12,15,17]) + Pass-Gated UST-13 extra/ (start=0.25, min_pass=0.65, non-skipping main_ptr) + Cause N3 forced TMPDIR/JIT isolation.",
-  "notes": "Packed sha256=6062c00c935f4057898a1af235f08d41f4b9cc33cfb15af08ba64eb3bd382224 (145,595 bytes, 16 .py + budget.json). Staged while Job 4 (exp07_6h_k2_c) is queued. Verified py_compile, banned/dev/sys.modules/_sr48_pack audit, DCT-II Fourier-FA3 2/3-band fwd+bwd parity (<=3.24e-5), Clock-WSD stable_end=0.78 exact, 2-rank Gloo DDP --max_steps 0 smoke test (N2+N3+Fourier+XSA, exit 0), isolated python3 -I spec_from_file_location scorer (stateless=0.00, causal=0.00, batch=1.31e-6), and nanotb.judge.check_submission==None.",
+  "new": "[C][60m] Pure-Static Unlooped 18Lx1024D Inkling 2 Mini Super-Merge v3 (310.79M total / 243.69M non-embed): All-18L Orthonormal DCT-II Split-Band FA3 (near=64, freqs=32) + H100-Proven Fused Triton BlockAttnRes+RMSNorm (inkling_attnres_v2.py, 1.24x speedup / -11.9 GiB VRAM per #439) + Fixed Linear Clock-WSD (wsd_decay=0.78 -> stable_end=0.22 [78% linear decay per #395/#453/#447/#399] with decoupled final-25% mom/beta2 cooldown) + use_xsa_full=False (disabled per #447 [+0.0110 XSA regression] & #453) + mlp_down_radius_scale=1/sqrt(6) + Zero-Extra-VRAM Fused SM90 Triton Canon-D+Softcap-SwiGLU (PACKED=True) + Aligned BoundaryLexMixV ([3,6,9,12,15,17]) + Pass-Gated UST-13 extra/ + Cause N3 forced TMPDIR/JIT isolation.",
+  "notes": "v3 packed sha256=c8ce8e9626f38c326ed2fb5ef76ecfe0b665cd41e4665418bb7b6fb09fc8a9ca (154,692 bytes, 17 .py + budget.json). Staged while Job 4 (exp07_6h_k2_c) is running. Verified py_compile (17 .py), 0 banned/dev/sys.modules hits, Clock-WSD stable_end=0.22 + final-25% mom/beta2 cooldown curve PASS, TRITON_INTERPRET=1 exact fwd+bwd parity on all 4 inkling_attnres_v2 kernels (<=9.54e-7 fwd, <=9.54e-6 bwd), 2-rank Gloo DDP E2E smoke on real /data/train slice (wall=42.5s, exit 0), isolated python3 -I spec_from_file_location scorer (all_xsa_false=True, finite=True, deterministic=True, causal=0.00), and nanotb.judge.check_submission==None.",
   "job": null
 }
