@@ -678,9 +678,21 @@ def fit_copy_tokenizer(
     return ctok
 
 
+def _has_large_ram_for_shm(min_gib: int = 64) -> bool:
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) >= (min_gib << 20)
+    except OSError:
+        pass
+    return False
+
+
 def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
     need = int(est_bytes * 2.6) + (4 << 30)  # room for merged.u16 + merged_cats.u8 + temporary shards
-    for base in ("/dev/shm", tempfile.gettempdir(), fallback_parent):
+    candidates = ("/dev/shm", tempfile.gettempdir(), fallback_parent) if _has_large_ram_for_shm(64) else (tempfile.gettempdir(), fallback_parent)
+    for base in candidates:
         try:
             if os.path.isdir(base) and os.access(base, os.W_OK):
                 if shutil.disk_usage(base).free > need:
@@ -2057,6 +2069,7 @@ class StageLoader:
         self._rank_bins = None
         self._main_ep = int(start_ep)
         self._main_ptr = 0
+        self.prim_bins_consumed = 0
 
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
@@ -2113,11 +2126,16 @@ class StageLoader:
         perm_2d = self._perm[:n_full].reshape(self.n_ep_steps, self.B)
         self._rank_bins = np.ascontiguousarray(perm_2d[:, self.lo : self.lo + self.bl].reshape(-1))
 
-    def cursor_state(self, steps_consumed: int):
-        """Computes exact `(cur_ep, ep_frac)` after `steps_consumed` steps from initial cursor."""
+    def cursor_state(self, steps_consumed: int = None, exact_steps: bool = False):
+        """Computes exact `(cur_ep, ep_frac)` after primary bins/steps consumed from initial cursor."""
         ep = self._init_ep
         pos = self._init_ep_step
-        rem = int(steps_consumed)
+        if (not exact_steps) and self._started and self.extra_mgr is not None:
+            rem = int(round(self.prim_bins_consumed / float(max(1, self.bl))))
+        elif steps_consumed is None:
+            rem = int(round(self.prim_bins_consumed / float(max(1, self.bl))))
+        else:
+            rem = int(steps_consumed)
         while rem > 0:
             key = (self.T, ep)
             if key not in self.epoch_cache:
@@ -2188,6 +2206,7 @@ class StageLoader:
                         pos = 0
                         self._load_epoch(ep)
                     base = pos * self.B + self.lo
+                    prim_used = self.bl
                     for j in range(self.bl):
                         b_idx = int(self._perm[base + j])
                         ids_1d, cats_1d, elig_1d, cats_in_1d, abs_blk_1d = assemble_and_tag_bin_fast(
@@ -2200,6 +2219,7 @@ class StageLoader:
                         abs_blk_2d[j] = abs_blk_1d
                         elig_2d[j] = elig_1d
                 else:
+                    prim_used = 0
                     for j in range(self.bl):
                         _, extra_res = self.extra_mgr.try_sample_bin(T, self.bos_id, self.eos_id)
                         if extra_res is not None:
@@ -2211,6 +2231,7 @@ class StageLoader:
                                 self._load_epoch(ep)
                             b_idx = int(self._rank_bins[main_ptr])
                             main_ptr += 1
+                            prim_used += 1
                             ids_1d, cats_1d, elig_1d, cats_in_1d, abs_blk_1d = assemble_and_tag_bin_fast(
                                 self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
                                 offs=self.offs, canon_lut=self.canon_lut, win_scope_copy=self.win_scope_copy,
@@ -2238,7 +2259,7 @@ class StageLoader:
                 sl["cat_in"].numpy()[:] = cats_in_2d.reshape(-1)
                 sl["blk_tgt"].numpy()[:] = blk_tgt_flat
 
-                item = (slot_idx, cu_len, mx)
+                item = (slot_idx, cu_len, mx, prim_used)
                 while not self._stop_evt.is_set():
                     try:
                         self.q.put(item, timeout=0.2)
@@ -2262,7 +2283,8 @@ class StageLoader:
         item = self.q.get()
         if isinstance(item, BaseException):
             raise item
-        slot_idx, cu_len, mx = item
+        slot_idx, cu_len, mx, prim_used = item
+        self.prim_bins_consumed += int(prim_used)
         sl = self._slots[slot_idx]
         if device.type == "cuda":
             out = (

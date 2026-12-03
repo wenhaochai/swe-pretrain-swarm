@@ -206,7 +206,7 @@ class SplitBandInklingAttn(torch.autograd.Function):
 
         kv_lo_fwd, kv_lo_bwd, q_hi_bwd, far_pack = SplitBandInklingAttn._get_step_meta(
             doc_start, doc_end, N, is_sliding, window, rel_ext,
-            need_bwd=torch.is_grad_enabled(), sl_bounds=sl_bounds,
+            need_bwd=True, sl_bounds=sl_bounds,
         )
 
         BM, BN, NW, NST = SplitBandInklingAttn.FWD_TILE

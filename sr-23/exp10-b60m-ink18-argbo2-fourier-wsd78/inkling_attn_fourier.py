@@ -475,6 +475,7 @@ def _run_band_flash_bwd(
     )
 
 
+@torch.inference_mode(False)
 def _get_band_flash_spec(device: torch.device, H: int, KV: int, hd_val: int, hd_qk: int, use_window: bool):
     """One-time cached numerical self-verification (`fwd` + merged-`LSE` `bwd`) of FA3 -> ATen Flash2 -> ref."""
     if device.type != "cuda" or os.environ.get("TRITON_INTERPRET") == "1":

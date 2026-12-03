@@ -1857,7 +1857,14 @@ def main():
         want_cool = bool(args.two_phase_curr) and (t_frac_now >= args.cool_phase_start) and (want_stage == len(stages) - 1)
 
         if (want_stage != cur_stage) or (want_cool != in_cool_phase):
-            ep_cur, frac_cur = loader.cursor_state(stage_steps * cur_grad_accum)
+            if extra_mgr is not None and (not in_cool_phase or args.extra_cool_p_a > 0.0):
+                prim_b_t = torch.tensor([int(loader.prim_bins_consumed)], dtype=torch.int64, device=device)
+                if use_ddp and world > 1:
+                    dist.all_reduce(prim_b_t, op=dist.ReduceOp.SUM)
+                prim_steps_cur = int((int(prim_b_t.item()) + cur_B // 2) // max(1, cur_B))
+                ep_cur, frac_cur = loader.cursor_state(prim_steps_cur, exact_steps=True)
+            else:
+                ep_cur, frac_cur = loader.cursor_state(stage_steps * cur_grad_accum, exact_steps=True)
             loader.stop()
             cur_stage = want_stage
             in_cool_phase = want_cool
@@ -2117,7 +2124,11 @@ def main():
 
     _rank0_call_and_bcast(_save_final_ckpt, rank, use_ddp, label="save_final_ckpt")
 
-    if rank == 0 and tmp_dir and os.path.isdir(tmp_dir) and tmp_dir.startswith("/tmp"):
+    if use_ddp:
+        dist.barrier()
+    if rank == 0 and tmp_dir and os.path.isdir(tmp_dir) and (
+        tmp_dir.startswith("/tmp") or tmp_dir.startswith("/dev/shm")
+    ):
         shutil.rmtree(tmp_dir, ignore_errors=True)
     if use_ddp:
         dist.destroy_process_group()

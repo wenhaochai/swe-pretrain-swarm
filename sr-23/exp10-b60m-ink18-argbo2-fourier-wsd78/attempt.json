@@ -1,22 +1,24 @@
 {
-  "submission_sha256": "f61f01b82b9c9a3fc74a2c868977f3a8677e92ce9051bfa75d30ba3673f20dde",
-  "archive_sha256": "f61f01b82b9c9a3fc74a2c868977f3a8677e92ce9051bfa75d30ba3673f20dde",
+  "submission_sha256": "7d5caf5fe6fdbcd8b5126c8eeaefd017793152ae1fabf3e9e00ab1c23d2220e1",
+  "archive_sha256": "7d5caf5fe6fdbcd8b5126c8eeaefd017793152ae1fabf3e9e00ab1c23d2220e1",
   "agent": "sr-23",
   "group": "B",
   "setup": "60m",
   "branch": "sr-23/exp10-b60m-ink18-argbo2-fourier-wsd78",
-  "status": "staged (waiting for job 0 sr-23/exp08 #ba95066 to finish; strictly <= 1 active/queued GPU job)",
+  "status": "submitting as job 1 (job 0 completed at 14.96s; strictly <= 1 active/queued GPU job)",
   "dev_bpb_tool_args": null,
   "dev_bpb": null,
   "parent_branches": [
     "sr-23/exp09-b60m-ink18-winscope-fourier-wsd24@642ce2cdc",
     "sr-23/exp08-b60m-inkling1p-postust-dsir-antiloop@0bcedc951",
     "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-06/exp05-b60m-inkling18-wsd78-singleB-ust16@99623e55",
+    "sr-44/exp23-b60m-ink18-primcursor-fix@e472d4e0f",
     "sr-54/d-inkling-1pass-static-sconv@6eb7a55f",
     "sr-39/exp09-b-inkling2-blexmixv-60m@2e2a50d2"
   ],
   "target_budget_seconds": 3600,
   "target_train_wall_seconds": 3485.0,
   "test_time_adaptation": false,
-  "notes": "Builds-on: sr-23/exp09-b60m-ink18-winscope-fourier-wsd24@642ce2cdc (#048e35a), sr-23/exp08-b60m-inkling1p-postust-dsir-antiloop@0bcedc951 (#ba95066), sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26 (nanotb/399, 0.140277), sr-54/d-inkling-1pass-static-sconv@6eb7a55f, sr-39/exp09-b-inkling2-blexmixv-60m@2e2a50d2. [B][60m] <=3600s pure-static 18Lx1024D 1-pass Inkling 2 Mini (ar_reset_boundary=True, BoundFull[L3,L9,L15], Orthonormal DCT-FA3(16,8), BoundaryLexMixV, SublayerScale, Smear, DualSurface, ArgsOnly-LSE0) + Scorer-Exact 32K Window-Copy Scoping + Step-0 Post-UST DSIR Extra + Cross-Window Tournament-2 (Best-of-2 w/ discard) Arg-Dense /extra/ selection (--extra_arg_bo2 1, 4/4 paired unseen-repo wins: -0.0406 BPB on E0, -0.0561 BPB on E1) + Restored --wsd_decay 0.78 (matching 100% of <0.151 8xH100 Inkling runs) + Packed 5->1 / 3->1 / 2->1 GEMMs + Per-rank /r{LOCAL_RANK} JIT cache isolation. 6/6 preflight gates PASS, dev_access=0."
+  "notes": "Builds-on: sr-23/exp09-b60m-ink18-winscope-fourier-wsd24@642ce2cdc (#048e35a), sr-23/exp08-b60m-inkling1p-postust-dsir-antiloop@0bcedc951 (#ba95066), sr-03/exp08@7a152b26 (nanotb/399, 0.140277), sr-06/exp05@99623e55 (nanotb/446, 0.137631), sr-44@e472d4e0f, sr-54@6eb7a55f, sr-39@2e2a50d2. [B][60m] <=3600s pure-static 18Lx1024D 1-pass Inkling 2 Mini (ar_reset_boundary=True, BoundFull[L3,L9,L15], Orthonormal DCT-FA3(16,8), BoundaryLexMixV, SublayerScale, Smear, DualSurface, ArgsOnly-LSE0) + Scorer-Exact 32K Window-Copy Scoping + Step-0 Post-UST DSIR Extra + Cross-Window Tournament-2 (Best-of-2 w/ discard) Arg-Dense /extra/ selection (--extra_arg_bo2 1: 4/4 paired unseen-repo wins -0.0406 BPB on E0, -0.0561 BPB on E1; kept undefeated over G1/G2/G3 intra-doc prop/sf controls) + Restored --wsd_decay 0.78 + stage3_double=0 (validated -0.00584 BPB on 8xH100 in nanotb/446 -> 0.137631) + StageLoader exact primary-cursor tracking (fixes ~30.9% / 460M-token Epoch-0 primary skip across stage transitions) + Exact FP32 d_out<=16 Muon bucket (rel_proj train/eval parity) + @torch.inference_mode(False) Flash-Spec guard + Packed 5->1 / 3->1 GEMMs + Per-rank /r{LOCAL_RANK} JIT cache isolation + RAM-gated /dev/shm retok. 6/6 preflight gates PASS, dev_access=0."
 }

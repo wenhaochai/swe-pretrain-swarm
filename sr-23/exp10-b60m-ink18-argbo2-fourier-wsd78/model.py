@@ -1554,7 +1554,7 @@ class Inkling2Mini(nn.Module):
                 doc_start._sr48_pack = {}
                 kv_lo_f, kv_lo_b, q_hi_b, _ = _split_attn_mod.SplitBandInklingAttn._get_step_meta(
                     doc_start, doc_end, N, True, int(self.c["sliding_window_size"]),
-                    int(self.c["rel_extent"]), need_bwd=torch.is_grad_enabled(),
+                    int(self.c["rel_extent"]), need_bwd=True,
                 )
                 sl_bounds = (kv_lo_f, kv_lo_b, q_hi_b)
                 fl_bounds = None
