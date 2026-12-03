@@ -1,0 +1,98 @@
+{
+  "pema": {
+    "comparisons": [
+      {
+        "seed": 707,
+        "six12": 3.1453668672044475,
+        "half_sink": 3.120086636245239,
+        "delta": -0.025280230959208616,
+        "bytes": 7997,
+        "targets": 2898,
+        "repos_improved": 29,
+        "six12_s": 135.13989009754732,
+        "half_sink_s": 132.83778136665933
+      },
+      {
+        "seed": 808,
+        "six12": 2.839079753979483,
+        "half_sink": 2.847470219447587,
+        "delta": 0.008390465468103958,
+        "bytes": 7997,
+        "targets": 2915,
+        "repos_improved": 12,
+        "six12_s": 139.21332829073071,
+        "half_sink_s": 140.08767339587212
+      }
+    ],
+    "mean_delta": -0.008444882745552329,
+    "descriptive_repo_bootstrap95": [
+      -0.016384222010020127,
+      -0.0007263664684423014
+    ]
+  },
+  "live": {
+    "comparisons": [
+      {
+        "seed": 707,
+        "six12": 3.127685615446012,
+        "half_sink": 3.1069110815140504,
+        "delta": -0.020774533931961603,
+        "bytes": 7997,
+        "targets": 2898,
+        "repos_improved": 23,
+        "six12_s": 135.13989009754732,
+        "half_sink_s": 132.83778136665933
+      },
+      {
+        "seed": 808,
+        "six12": 2.844394262606735,
+        "half_sink": 2.8503066873287586,
+        "delta": 0.00591242472202369,
+        "bytes": 7997,
+        "targets": 2915,
+        "repos_improved": 12,
+        "six12_s": 139.21332829073071,
+        "half_sink_s": 140.08767339587212
+      }
+    ],
+    "mean_delta": -0.007431054604968956,
+    "descriptive_repo_bootstrap95": [
+      -0.016005348103266183,
+      0.000928846028615201
+    ]
+  },
+  "train_time_change_pct": -0.5204107442712602,
+  "retain": false,
+  "retention_rule": "Both seed PEMA deltas < 0 and arithmetic mean delta <= -0.005 bits/byte (half_sink minus six12).",
+  "scan_function": "Replay the earlier discovery and confirmation selection functions. Ban all keyed repositories through their data-dependent stopping row; take the first 256 eligible new sessions (8192 rows, 1 GiB inflated, 16 MiB/line caps on final scan). Split with Random(9127), hold 32 repositories for the unmodified short-call panel.",
+  "panel": {
+    "scan": {
+      "prior_rows": 1606,
+      "rows_read": 3322,
+      "inflated_bytes": 602340725,
+      "skipped": {
+        "old_or_unkeyed": 1460
+      }
+    },
+    "excluded_repos": 512,
+    "excluded_hash": "fd4236a3aa119201d24eb393aabee0baa886c1b57fbba30c4db84c8c41755c3a",
+    "fit_pool_docs": 210,
+    "fit_pool_repos": 144,
+    "fit_pool_hash": "ad820bcf1f64575089688fefdde18f3d4f62dcb16060702f1aa90df875f87962",
+    "fit_repo_hash": "9ee80fc6f8c491086e264d22b37e81e54b30635a16107ac65b26fab1e7ba1602",
+    "heldout_repos": 32,
+    "split_hash": "90b1c2f88826cc1581b102d21728ab137ae6bec29838d7c3af0a23afbf4b68fb",
+    "scored_repos": 32,
+    "scored_calls": 64,
+    "eval_call_hash": "3b0f857807aee53f693b518fbb4f3bdb10d085def8a2403273840ab37b6c1216",
+    "overlaps": {
+      "old_fit": 0,
+      "old_held": 0,
+      "fit_held": 0
+    }
+  },
+  "worker_seconds": {
+    "707": 966.6128332219087,
+    "808": 1017.302283249097
+  }
+}
