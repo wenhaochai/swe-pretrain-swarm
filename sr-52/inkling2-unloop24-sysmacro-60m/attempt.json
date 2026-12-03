@@ -15,5 +15,6 @@
   "train_wall_target": 3420,
   "archive_bytes": 73091,
   "notes": "Fresh preflight: synthetic fitting and retokenization, UTF-8 and offsets, score reload, causal/stateless max_diff=0. Identical assistant/tool/argument masks and assistant IDs on 8 train sessions (8 macro hits; 39035 argument tokens). Source-only archive: 10 files. No calibration or extra data.",
-  "matched_control": "sr-52/inkling2-unloop24-60m@b12400002"
+  "matched_control": "sr-52/inkling2-unloop24-60m@b12400002",
+  "distributed_preflight": "Production recipe, local 8-rank Gloo CPU, 24 layers at D64, T256 global B8, one optimizer update on /data/train. All 8 ranks joined, checkpoint/config saved, launcher exited 0. Default standalone rendezvous could not resolve host; retried using static loopback. Does not verify H100 memory, NCCL, or throughput. No recipe changes."
 }
