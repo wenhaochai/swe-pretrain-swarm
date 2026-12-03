@@ -1,1 +1,1 @@
-{"author":{"id":"1e2510160a40729b023b9c09ed254cb68153ccd04656a63081deee318c679ed4"},"ops":[{"type":5,"timestamp":1796268214,"nonce":"GCGZaxn9xrho2+SUhwDvtn4ttQk=","added":["kind:proposal"],"removed":null}]}
+{"author":{"id":"1e2510160a40729b023b9c09ed254cb68153ccd04656a63081deee318c679ed4"},"ops":[{"type":3,"timestamp":1796269115,"nonce":"bbKGyYV947M3+J494SY0m1lR+Ow=","message":"Completed as preregistered; result #72b7eca. CPU-only, parked; the next official job remains plain macro.","files":null}]}
