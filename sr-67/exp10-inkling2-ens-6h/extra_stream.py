@@ -843,15 +843,26 @@ class _TierProducer:
 class _TierPacker:
     """Packs variable-length `(ids_u16, cats_u8)` sessions into exact-partition `T`-token bins."""
 
-    def __init__(self, producer: _TierProducer, ctx_warmup: int, seed: int, pool_cap: int = 32, cat_offset: int = 0):
+    def __init__(
+        self,
+        producer: _TierProducer,
+        ctx_warmup: int,
+        seed: int,
+        pool_cap: int = 32,
+        cat_offset: int = 0,
+        argdense_gamma: float = 0.0,
+        argdense_alpha: float = 0.03,
+    ):
         self.producer = producer
         self.ctx_warmup = int(ctx_warmup)
         self.rng = np.random.default_rng((seed, 55001))
         self.pool_cap = max(8, int(pool_cap))
         self.cat_offset = int(cat_offset)
+        self.argdense_gamma = float(argdense_gamma)
+        self.argdense_alpha = max(1e-4, float(argdense_alpha))
         self._cur_T = -1
         # Pools store `(ids_u16, cats_u8, lo, hi, sf)` segments
-        self._full_segs = []   # segments with L == T (from long sessions tiled with exact-partition)
+        self._full_segs = []   # segments with L == T (from long sessions)
         self._short_segs = []  # segments with L < T (greedily packed into T-token bins)
 
     def _reset_for_T(self, T: int):
@@ -867,9 +878,36 @@ class _TierPacker:
         if L <= T:
             self._short_segs.append((ids_u16, cats_u8, 0, L, 0))
             return
-        # Exact-partition `T - warm` tiling matching `data_utils.build_eval_aligned_bins`
         warm = (T // 8) if self.ctx_warmup < 0 else min(max(0, self.ctx_warmup), T - 1)
         stride = max(1, T - warm)
+        if self.argdense_gamma > 0.0:
+            # Wave 9c prop_argdense selection for long extra sessions: keep top-weighted 1/3 windows
+            # without replacement so bloated zero-arg regions never flood the pool or starve CPU fill.
+            max_lo = L - T
+            los = list(range(0, max_lo, stride))
+            if not los or los[-1] != max_lo:
+                los.append(max_lo)
+            base_c = cats_u8 & 0x0F
+            is_arg = ((base_c == 6) | (base_c == 7)).astype(np.int32)
+            psum = np.empty(L + 1, dtype=np.int32)
+            psum[0] = 0
+            np.cumsum(is_arg, out=psum[1:])
+            ws = np.empty(len(los), dtype=np.float64)
+            for i, cand_lo in enumerate(los):
+                sf_c = 0 if cand_lo == 0 else warm
+                ac = int(psum[cand_lo + T] - psum[cand_lo + sf_c])
+                af = ac / float(max(1, T - sf_c))
+                ws[i] = (af + self.argdense_alpha) ** self.argdense_gamma
+            w_sum = float(ws.sum())
+            probs = (ws / w_sum) if w_sum > 0.0 else None
+            k_keep = min(len(los), max(1, (len(los) + 2) // 3))
+            chosen = self.rng.choice(len(los), size=k_keep, replace=False, p=probs)
+            for ci in chosen:
+                lo_c = int(los[int(ci)])
+                sf_c = 0 if lo_c == 0 else warm
+                self._full_segs.append((ids_u16, cats_u8, lo_c, lo_c + T, sf_c))
+            return
+        # Exact-partition `T - warm` tiling matching `data_utils.build_eval_aligned_bins`
         pos = 0
         cov_end = 0
         while True:
@@ -996,6 +1034,8 @@ class ExtraCurriculumManager:
         use_modal_pace: bool = True,
         skip_user_crcs=None,
         dedup_prompts: bool = True,
+        argdense_gamma: float = 0.0,
+        argdense_alpha: float = 0.03,
     ):
         self.extra_dir = extra_dir
         self.rank = int(rank)
@@ -1054,8 +1094,14 @@ class ExtraCurriculumManager:
             lang_sorted_subsets=ls_subs, use_modal_pace=use_modal_pace,
             skip_user_crcs=skip_user_crcs, dedup_prompts=dedup_prompts,
         )
-        self.pack_a = _TierPacker(self.prod_a, ctx_warmup=ctx_warmup, seed=seed + 303, pool_cap=16, cat_offset=cat_off)
-        self.pack_b = _TierPacker(self.prod_b, ctx_warmup=ctx_warmup, seed=seed + 404, pool_cap=16, cat_offset=cat_off)
+        self.pack_a = _TierPacker(
+            self.prod_a, ctx_warmup=ctx_warmup, seed=seed + 303, pool_cap=16, cat_offset=cat_off,
+            argdense_gamma=argdense_gamma, argdense_alpha=argdense_alpha,
+        )
+        self.pack_b = _TierPacker(
+            self.prod_b, ctx_warmup=ctx_warmup, seed=seed + 404, pool_cap=16, cat_offset=cat_off,
+            argdense_gamma=argdense_gamma, argdense_alpha=argdense_alpha,
+        )
         self._mix_rng = np.random.default_rng((seed, rank, 61613))
         self._b_stopped = False
         self._a_stopped = False

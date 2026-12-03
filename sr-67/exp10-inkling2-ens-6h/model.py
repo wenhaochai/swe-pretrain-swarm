@@ -50,6 +50,7 @@ import docmeta as _docmeta_mod
 import inkling_attn_fourier as _fourier_attn_mod
 import inkling_attn_fused as _attn_fused_mod
 import inkling_attnres as _attnres_mod
+import inkling_attnres_v2 as _attnres_v2_mod
 import inkling_canond_swiglu as _canond_swiglu_mod
 import inkling_holo_ema as _holo_ema_mod
 import inkling_msar12 as _msar12_mod
@@ -660,7 +661,7 @@ def inkling_attn_ref(
     return torch.einsum("hqk,khd->qhd", probs, vs).to(q.dtype)
 
 
-_BLOCK_AR = _attnres_mod.block_attn_res
+_BLOCK_AR = _attnres_v2_mod.block_attn_res
 
 
 def message_attn_res_all(prev_normed_blocks: list[torch.Tensor], prev_hidden: torch.Tensor, queries: torch.Tensor, eps: float):
@@ -908,7 +909,7 @@ def _attn_out_and_sconv(
 
 def _mlp_and_sconv(
     mlp_in_f32: torch.Tensor,
-    ln_w: torch.Tensor,
+    ln_w: torch.Tensor | None,
     wg: torch.Tensor,
     wu: torch.Tensor,
     wd: torch.Tensor,
@@ -925,7 +926,7 @@ def _mlp_and_sconv(
     w_gu_packed: torch.Tensor | None = None,
     doc_start: torch.Tensor | None = None,
 ):
-    h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(act_dt)
+    h = mlp_in_f32 if ln_w is None else rms_norm_f32(mlp_in_f32, ln_w, eps).to(act_dt)
     if mlp_in_canon_w is not None:
         if w_gu_packed is not None and w_gu_packed.dtype == act_dt:
             gu_raw = F.linear(h, w_gu_packed)
@@ -1156,12 +1157,14 @@ class Block(nn.Module):
         w_lex = self.lexmix_proj.weight if self.has_lexmix_v else None
         lex_x0 = x0 if self.has_lexmix_v else None
         if self.is_sliding:
-            h_in = hidden_states if self.attn_res_query is None else _BLOCK_AR(
-                normed_blocks, hidden_states, self.attn_res_query, self.eps
-            )
             if messages is None:
-                q_in = k_in = v_in = rms_norm_f32(h_in, self.input_layernorm, self.eps).to(dtype)
+                q_in = k_in = v_in = _attnres_v2_mod.block_attn_res_rms_norm(
+                    normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype
+                )
             else:
+                h_in = hidden_states if self.attn_res_query is None else _BLOCK_AR(
+                    normed_blocks, hidden_states, self.attn_res_query, self.eps
+                )
                 qm, km, vm, _ = messages
                 q_in = rms_norm_f32(self.q_msg_gate(h_in, qm), self.input_layernorm, self.eps).to(dtype)
                 k_in = rms_norm_f32(self.k_msg_gate(h_in, km), self.input_layernorm, self.eps).to(dtype)
@@ -1180,18 +1183,24 @@ class Block(nn.Module):
                 messages is None, self._w_slide_pack_bf16, self._kv_sconv_pair,
             )
         else:
-            if self.attn_res_query is None:
-                qh = kh = vh = hidden_states
+            if messages is None:
+                q_in, k_in, v_in = _attnres_v2_mod.block_attn_res_rms_norm_3way(
+                    normed_blocks, hidden_states, self.attn_res_query,
+                    self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm,
+                    self.eps, dtype,
+                )
             else:
-                qh, kh, vh = _BLOCK_AR(normed_blocks, hidden_states, self.attn_res_query, self.eps)
-            if messages is not None:
+                if self.attn_res_query is None:
+                    qh = kh = vh = hidden_states
+                else:
+                    qh, kh, vh = _BLOCK_AR(normed_blocks, hidden_states, self.attn_res_query, self.eps)
                 qm, km, vm, _ = messages
                 qh = self.q_msg_gate(qh, qm)
                 kh = self.k_msg_gate(kh, km)
                 vh = self.v_msg_gate(vh, vm)
-            q_in = rms_norm_f32(qh, self.q_input_layernorm, self.eps).to(dtype)
-            k_in = rms_norm_f32(kh, self.k_input_layernorm, self.eps).to(dtype)
-            v_in = rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
+                q_in = rms_norm_f32(qh, self.q_input_layernorm, self.eps).to(dtype)
+                k_in = rms_norm_f32(kh, self.k_input_layernorm, self.eps).to(dtype)
+                v_in = rms_norm_f32(vh, self.v_input_layernorm, self.eps).to(dtype)
             ve_add = self._compute_ve_add(v_in, ve_tok, pass_idx)
             q, k, v, rel_states, sinks = _FULL_PRE(
                 q_in, k_in, v_in,
@@ -1265,10 +1274,10 @@ class Block(nn.Module):
             self.post_attn_sconv, same1, same2, same3, pa_sc,
         )
         if self.is_block_boundary:
-            normed_br = unweighted_rms_norm_f32(block_residual, self.eps).to(dtype)
+            normed_br = _attnres_v2_mod.unweighted_rms_norm_bf16(block_residual, self.eps, dtype)
             if self.use_boundary_msar:
                 u_msar = _msar12_mod.unit_msar_12tap(normed_br, self.msar_w12, doc_start)
-                normed_br_msar = unweighted_rms_norm_f32(u_msar, self.eps).to(dtype)
+                normed_br_msar = _attnres_v2_mod.unweighted_rms_norm_bf16(u_msar, self.eps, dtype)
                 mlp_blocks = [*normed_blocks, normed_br, normed_br_msar]
             else:
                 normed_br_msar = None
@@ -1280,18 +1289,29 @@ class Block(nn.Module):
             mlp_blocks = normed_blocks
             residual = block_residual.float() + a_f32
 
-        m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
-        if messages is not None:
-            m_in = self.mlp_msg_gate(m_in, messages[3])
-        if self.use_mlp_x0 and x0 is not None:
-            g_x0 = self.mlp_x0_gate.float() if self.mlp_x0_gate is not None else self.mlp_x0_scale
-            m_in = m_in + g_x0 * x0.float()
-        m_f32 = _MLP_POST(
-            m_in, self.post_attention_layernorm,
-            self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
-            self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype, pm_sc,
-            self.mlp_in_canon_sconv, self._w_gu_bf16, doc_start,
-        )
+        if (messages is None) and not (self.use_mlp_x0 and x0 is not None):
+            m_in_norm = _attnres_v2_mod.block_attn_res_rms_norm(
+                mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, dtype
+            )
+            m_f32 = _MLP_POST(
+                m_in_norm, None,
+                self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype, pm_sc,
+                self.mlp_in_canon_sconv, self._w_gu_bf16, doc_start,
+            )
+        else:
+            m_in = _BLOCK_AR(mlp_blocks, residual, self.mlp_res_query, self.eps)
+            if messages is not None:
+                m_in = self.mlp_msg_gate(m_in, messages[3])
+            if self.use_mlp_x0 and x0 is not None:
+                g_x0 = self.mlp_x0_gate.float() if self.mlp_x0_gate is not None else self.mlp_x0_scale
+                m_in = m_in + g_x0 * x0.float()
+            m_f32 = _MLP_POST(
+                m_in, self.post_attention_layernorm,
+                self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.eps, dtype, pm_sc,
+                self.mlp_in_canon_sconv, self._w_gu_bf16, doc_start,
+            )
         return (residual + m_f32).to(dtype), normed_br, normed_br_msar
 
     def forward(
@@ -1386,14 +1406,20 @@ class Inkling2Mini(nn.Module):
         if self.use_hydra_out:
             self.hydra_out_primes = tuple(int(p) for p in self.c.get("hydra_out_primes", (32749, 32719, 32717)))
             assert len(self.hydra_out_primes) in (2, 3), f"Expected 2 or 3 hydra_out_primes, got {self.hydra_out_primes}"
+            self.hydra_out_skip2_prime = int(self.c.get("hydra_out_skip2_prime", 0))
             ho_d = int(self.c.get("hydra_out_dim", 64))
             self.hydra_out_dim = ho_d
-            self.hydra_out_embeds = nn.ModuleList([nn.Embedding(p, ho_d) for p in self.hydra_out_primes])
-            self.hydra_out_proj = nn.Linear(len(self.hydra_out_primes) * ho_d, D, bias=False)
+            n_ho = len(self.hydra_out_primes) + (1 if self.hydra_out_skip2_prime > 0 else 0)
+            self.hydra_out_embeds = nn.ModuleList(
+                [nn.Embedding(p, ho_d) for p in self.hydra_out_primes]
+                + ([nn.Embedding(self.hydra_out_skip2_prime, ho_d)] if self.hydra_out_skip2_prime > 0 else [])
+            )
+            self.hydra_out_proj = nn.Linear(n_ho * ho_d, D, bias=False)
             self.hydra_out_gate = nn.Parameter(torch.full((D,), float(self.c.get("hydra_out_gate_init", 0.25))))
             self.register_buffer("hydra_out_id_map", torch.arange(V, dtype=torch.int32))
         else:
             self.hydra_out_primes = ()
+            self.hydra_out_skip2_prime = 0
             self.hydra_out_dim = 0
             self.hydra_out_embeds = None
             self.hydra_out_proj = None
@@ -1533,6 +1559,9 @@ class Inkling2Mini(nn.Module):
             prev3 = (F.pad(tok[:-3], (3, 0)) * v3_i) if N > 3 else torch.zeros_like(tok)
             h4 = (((h3 * 374761393) ^ (prev3 * 2654435761)) & 0x7FFFFFFFFFFFFFFF) % self.hydra_out_primes[2]
             parts.append(self.hydra_out_embeds[2](h4).float() * v3)
+        if self.hydra_out_skip2_prime > 0:
+            hs2 = (((tok * 2246822519) ^ (prev2 * 3266489917)) & 0x7FFFFFFFFFFFFFFF) % self.hydra_out_skip2_prime
+            parts.append(self.hydra_out_embeds[-1](hs2).float() * v2)
         cat_h = torch.cat(parts, dim=-1).to(dt)
         proj = F.linear(cat_h, self.hydra_out_proj.weight.to(dt))
         return unweighted_rms_norm_f32(proj, eps) * self.hydra_out_gate.float()
@@ -1839,7 +1868,7 @@ class Inkling2Mini(nn.Module):
                 )
             hp = F.linear(hb, w_holo).float()
             hidden_states = (hidden_states.float() + b0.holo_gate.float() * hp).to(dt)
-            normed_blocks.append(unweighted_rms_norm_f32(hp, eps).to(dt))
+            normed_blocks.append(_attnres_v2_mod.unweighted_rms_norm_bf16(hp, eps, dt))
 
         # Pass-cached PVE-6 token value lookups (6 gathers per step reused across all loop passes)
         ve_cache = [
@@ -1900,11 +1929,15 @@ class Inkling2Mini(nn.Module):
                 normed_blocks = [*normed_blocks, nbr0, nbr1] if nbr1 is not None else [*normed_blocks, nbr0]
             hidden_states = new_h
 
-        final_h = _BLOCK_AR(normed_blocks, hidden_states, self.final_input_query, eps)
-        h_out = rms_norm_f32(final_h, self.norm, eps)
         if self.use_hydra_out:
+            h_out = _attnres_v2_mod.block_attn_res_rms_norm(
+                normed_blocks, hidden_states, self.final_input_query, self.norm, eps, torch.float32
+            )
             h_out = h_out + self._compute_hydra_out(ids_flat, same1, same2, same3, eps, dt)
-        return h_out.to(dt)
+            return h_out.to(dt)
+        return _attnres_v2_mod.block_attn_res_rms_norm(
+            normed_blocks, hidden_states, self.final_input_query, self.norm, eps, dt
+        )
 
     def forward(self, ids_2d: torch.Tensor, num_passes: int | None = None) -> torch.Tensor:
         B, T = ids_2d.shape

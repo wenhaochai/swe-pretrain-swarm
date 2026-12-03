@@ -1736,6 +1736,30 @@ class GoldenEpochResampler:
         return keep
 
 
+def build_arg_blk_psum(cats_mmap: np.ndarray, blk: int = 256) -> np.ndarray:
+    """Fast O(1)-query 256-token block prefix sum of `<tool_args>` tokens (cats 6 & 7) for Wave 9c prop_argdense QMC."""
+    n = int(len(cats_mmap))
+    nb = (n + blk - 1) // blk
+    counts = np.zeros(nb, dtype=np.int32)
+    chunk_blks = 65536
+    for b0 in range(0, nb, chunk_blks):
+        b1 = min(nb, b0 + chunk_blks)
+        t0 = b0 * blk
+        t1 = min(n, b1 * blk)
+        c_chunk = cats_mmap[t0:t1] & 0x0F
+        is_arg = (c_chunk == 6) | (c_chunk == 7)
+        full_t = ((t1 - t0) // blk) * blk
+        if full_t > 0:
+            counts[b0 : b0 + full_t // blk] = is_arg[:full_t].reshape(-1, blk).sum(axis=1, dtype=np.int32)
+        if full_t < (t1 - t0):
+            counts[b1 - 1] = int(is_arg[full_t:].sum())
+    psum = np.empty(nb + 1, dtype=np.int64)
+    psum[0] = 0
+    if nb > 0:
+        np.cumsum(counts, out=psum[1:])
+    return psum
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
@@ -1745,17 +1769,23 @@ def build_eval_aligned_bins(
     ctx_warmup: int = 8192,
     epoch: int = 0,
     window_jitter: bool = False,
+    arg_blk_psum: np.ndarray = None,
+    argdense_gamma: float = 0.0,
+    argdense_alpha: float = 0.03,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via eval-aligned windows (`L=T, S=T//2`).
-    When `one_win_per_sess=False` and `window_jitter=True`, shifts subsequent window boundaries
-    deterministically per `(session, epoch)` while scoring 100% of tokens once per epoch with
-    full left context (`>= T//4`) and exact `T`-length final windows.
+    When `arg_blk_psum` is supplied with `argdense_gamma > 0`, selects 1 arg-density-weighted
+    Weyl-QMC window per `>T` session per epoch (Wave 9c: -0.14030 BPB, 3/3 seeds, 2.4x arg density).
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     raw_warm = (T // 8) if int(ctx_warmup) < 0 else int(ctx_warmup)
     warm = min(max(0, raw_warm), T // 4)
+    use_argdense = (arg_blk_psum is not None) and (float(argdense_gamma) > 0.0)
+    n_blks = (len(arg_blk_psum) - 1) if use_argdense else 0
+    ag_gam = float(argdense_gamma)
+    ag_alp = max(1e-4, float(argdense_alpha))
     full_bins = []
     short_segs = []
     for s_idx in sess_indices:
@@ -1770,6 +1800,39 @@ def build_eval_aligned_bins(
                 full_bins.append([(s_idx, slo, shi, 0)])
             else:
                 short_segs.append((-n, s_idx, slo, shi, 0))
+        elif use_argdense:
+            # Wave 9c prop_argdense Weyl-QMC: O(1) 256-tok block CDF over candidate windows
+            stride = max(1, T - warm)
+            max_lo = n - T
+            los = list(range(0, max_lo, stride))
+            if not los or los[-1] != max_lo:
+                los.append(max_lo)
+            w_tot = 0.0
+            cums = []
+            for cand_lo in los:
+                sf_c = 0 if cand_lo == 0 else warm
+                b0 = (slo + cand_lo + sf_c) >> 8
+                b1 = min(n_blks, (slo + cand_lo + T + 255) >> 8)
+                if b1 <= b0:
+                    b1 = min(n_blks, b0 + 1)
+                ac = int(arg_blk_psum[b1] - arg_blk_psum[b0])
+                af = ac / float(max(1, (b1 - b0) << 8))
+                w_tot += (af + ag_alp) ** ag_gam
+                cums.append(w_tot)
+            hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
+            u = ((((hv * 2654435761) & 0x7FFFFFFF) / 2147483648.0) + (int(epoch) + 1) * 0.6180339887498949) % 1.0
+            thr = u * w_tot
+            pick_lo = los[-1]
+            for cand_lo, cw in zip(los, cums):
+                if cw >= thr:
+                    pick_lo = cand_lo
+                    break
+            if window_jitter and pick_lo > 0 and pick_lo < max_lo and stride >= 8:
+                j_span = stride // 2 + 1
+                j = (((hv * 2246822519 + int(epoch) * 3266489917) & 0x7FFFFFFF) % j_span) - (stride // 4)
+                pick_lo = max(1, min(max_lo - 1, pick_lo + j))
+            sf = 0 if pick_lo == 0 else warm
+            full_bins.append([(s_idx, slo + pick_lo, slo + pick_lo + T, sf)])
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
@@ -1873,6 +1936,9 @@ def pack_epoch_sharded_bins(
     epoch: int,
     layer_windows=None,
     window_jitter: bool = False,
+    arg_blk_psum: np.ndarray = None,
+    argdense_gamma: float = 0.0,
+    argdense_alpha: float = 0.03,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -1884,6 +1950,9 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 window_jitter=window_jitter,
+                arg_blk_psum=arg_blk_psum,
+                argdense_gamma=argdense_gamma,
+                argdense_alpha=argdense_alpha,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -1895,6 +1964,9 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         window_jitter=window_jitter,
+                        arg_blk_psum=arg_blk_psum,
+                        argdense_gamma=argdense_gamma,
+                        argdense_alpha=argdense_alpha,
                     )
                 )
             shard_bounds.append(len(all_bins))

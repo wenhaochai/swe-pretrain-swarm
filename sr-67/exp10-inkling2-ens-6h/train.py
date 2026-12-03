@@ -106,7 +106,7 @@ def parse():
     ap.add_argument("--use_holo_dual", type=int, default=1, help="HoloDual <eos>-isolated 4-rate causal EMA + 4 (D,D) Muon projs + depth src 0 (Wave 8/8b 3/3 winner)")
     ap.add_argument("--indep_head", type=int, default=1)
     ap.add_argument("--emb_sqrtD", type=int, default=0)
-    ap.add_argument("--use_pve6", type=int, default=0)
+    ap.add_argument("--use_pve6", type=int, default=1, help="Full-32K TokenVE on full-attention layers (Wave 9d/9e: 3/3 stacked with BoundaryLexMixV & Skip2)")
     # NextTransformer + SplitBand + Args-lse0 Head Bias modular features (exp08 — 4/5-5/5-seed unseen-repo winners ONLY)
     ap.add_argument("--use_q_canon", type=int, default=0)
     ap.add_argument("--use_mlp_canon", type=int, default=1)
@@ -116,12 +116,13 @@ def parse():
     ap.add_argument("--hydra_table_sizes", type=str, default="4093,4099")
     ap.add_argument("--hydra_embed_dim", type=int, default=128)
     ap.add_argument("--hydra_canon_ids", type=int, default=1)
-    ap.add_argument("--use_hydra_out", type=int, default=1, help="Pure-static causal hashed 2/3(/4)-gram output residual before lm_head (Wave 9b: -0.02567 args / -0.06834 all, 3/3)")
+    ap.add_argument("--use_hydra_out", type=int, default=1, help="Pure-static causal hashed 2/3(/4)+skip2-gram output residual before lm_head (Wave 9b/9e: -0.0315 args, 3/3)")
     ap.add_argument("--hydra_out_primes", type=str, default="32749,32719,32717")
+    ap.add_argument("--hydra_out_skip2_prime", type=int, default=32713, help="Causal skip-2-gram (tok, prev2) hash prime (Wave 9e native: -0.00543 args, 0=off)")
     ap.add_argument("--hydra_out_dim", type=int, default=64)
     ap.add_argument("--hydra_out_gate_init", type=float, default=0.25)
     ap.add_argument("--hydra_out_canon_ids", type=int, default=0)
-    ap.add_argument("--hydra_out_member_diversity", type=int, default=1, help="Give K>1 ensemble members disjoint coprime HydraOut tables (m0:raw234, m1:canon23, m2:coprime-raw234)")
+    ap.add_argument("--hydra_out_member_diversity", type=int, default=1, help="Give K>1 ensemble members disjoint coprime HydraOut tables (m0:raw234+s2, m1:canon23+s2, m2:coprime-raw234+s2)")
     ap.add_argument("--use_split_band_attn", type=int, default=1)
     ap.add_argument("--fourier_rel_near", type=int, default=64, help="Exact near-band taps for DCT-II Split-Band FA3 (0=disabled, 64=H100 optimal)")
     ap.add_argument("--fourier_rel_freqs", type=int, default=32, help="Orthonormal DCT-II cosine modes for mid-band [near, 1024) FA3 (hd_aug=64+2*32=128)")
@@ -203,6 +204,9 @@ def parse():
     ap.add_argument("--cool_phase_start", type=float, default=0.78)
     ap.add_argument("--main_one_win", type=int, default=0)
     ap.add_argument("--main_window_jitter", type=int, default=1)
+    ap.add_argument("--argdense_qmc", type=int, default=1, help="Wave 9c prop_argdense Weyl-QMC windowing (-0.1403 BPB, 3/3)")
+    ap.add_argument("--argdense_gamma", type=float, default=1.5)
+    ap.add_argument("--argdense_alpha", type=float, default=0.03)
     ap.add_argument("--main_tier_a_frac", type=float, default=0.94)
     ap.add_argument("--main_repo_alpha", type=float, default=0.25)
     ap.add_argument("--main_res0_rel", type=float, default=0.80)
@@ -1785,7 +1789,7 @@ def main():
 
         p_inc_main, repo_ids_main, plan_main_stats = DU.compute_selection_plan(
             offs, meta, prompt_hashes, holdout_set, T=args.seq_len,
-            one_win_per_sess=bool(args.main_one_win),
+            one_win_per_sess=bool(args.main_one_win) or bool(args.argdense_qmc),
             tier_a_frac=args.main_tier_a_frac,
             repo_alpha=args.main_repo_alpha,
             res0_rel=args.main_res0_rel,
@@ -1795,7 +1799,7 @@ def main():
         )
         p_inc_cool, repo_ids_cool, plan_cool_stats = DU.compute_selection_plan(
             offs, meta, prompt_hashes, holdout_set, T=args.seq_len,
-            one_win_per_sess=bool(args.cool_one_win),
+            one_win_per_sess=bool(args.cool_one_win) or bool(args.argdense_qmc),
             tier_a_frac=args.cool_tier_a_frac,
             repo_alpha=args.cool_repo_alpha,
             res0_rel=args.cool_res0_rel,
@@ -1993,6 +1997,8 @@ def main():
             extra_role_gate=bool(args.extra_role_gate),
             disc_info=disc_info,
             use_modal_pace=(device.type == "cuda"),
+            argdense_gamma=(float(args.argdense_gamma) if bool(args.argdense_qmc) else 0.0),
+            argdense_alpha=float(args.argdense_alpha),
         )
         if extra_mgr.enabled:
             extra_mgr.start()
@@ -2012,6 +2018,14 @@ def main():
     val_sel_docs = build_eval_doc_slices(toks, cats_mmap, offs, val_sel_idx)
     unseen_val_docs = build_eval_doc_slices(toks, cats_mmap, offs, unseen_val_idx)
     seen_train_docs = build_eval_doc_slices(toks, cats_mmap, offs, seen_train_idx)
+
+    arg_blk_psum = DU.build_arg_blk_psum(cats_mmap) if bool(args.argdense_qmc) else None
+    if arg_blk_psum is not None and rank == 0:
+        print(
+            f"[argdense_qmc] built O(1) 256-tok block prefix sum: {len(arg_blk_psum) - 1:,} blocks, "
+            f"{int(arg_blk_psum[-1]):,} <tool_args> toks (gamma={args.argdense_gamma:.2f}, alpha={args.argdense_alpha:.3f})",
+            flush=True,
+        )
 
     # ------------------------------------------------------------------ 5. Shared Setup for 1-or-K Heterogeneous Inkling 2 Mini Members
     member_specs = parse_ensemble_spec(args.ensemble_spec, args)
@@ -2227,6 +2241,17 @@ def main():
         if device.type == "cuda":
             torch.cuda.manual_seed_all(m_seed)
 
+        m_full_every = int(args.full_attn_every)
+        m_full_off = int(3 if (n_members > 1 and m_layers == 12) else args.full_attn_offset)
+        m_pve_layers = [
+            i for i in range(m_layers)
+            if (m_full_every > 0 and (i % m_full_every) == (m_full_off % m_full_every))
+        ]
+        m_skip2_prime = (
+            ((32713, 32707, 32647)[m_idx % 3] if int(args.hydra_out_skip2_prime) > 0 else 0)
+            if (bool(args.hydra_out_member_diversity) and n_members > 1)
+            else int(args.hydra_out_skip2_prime)
+        )
         model_cfg = {
             "vocab": V,
             "bos_id": bos_id,
@@ -2248,8 +2273,8 @@ def main():
             "sconv_kernel_size": int(args.sconv_kernel_size),
             "sconv_init_std": 0.02,
             "n_layers_per_attn_res_block": int(args.n_layers_per_attn_res_block),
-            "full_attn_every": int(args.full_attn_every),
-            "full_attn_offset": int(3 if (n_members > 1 and m_layers == 12) else args.full_attn_offset),
+            "full_attn_every": m_full_every,
+            "full_attn_offset": m_full_off,
             "ar_reset_boundary": bool(args.ar_reset_boundary),
             "mlp_gate_softcap": 4.0,
             "mlp_up_softcap": 25.0,
@@ -2267,6 +2292,7 @@ def main():
             "indep_head": bool(args.indep_head),
             "emb_sqrtD": bool(args.emb_sqrtD),
             "use_pve6": bool(args.use_pve6),
+            "pve_layers": m_pve_layers,
             "use_q_canon": bool(args.use_q_canon),
             "use_mlp_canon": bool(args.use_mlp_canon),
             "use_hydra_mem": bool(args.use_hydra_mem),
@@ -2276,10 +2302,11 @@ def main():
             "hydra_canon_ids": bool(args.hydra_canon_ids),
             "use_hydra_out": bool(args.use_hydra_out),
             "hydra_out_primes": (
-                ((32749, 32719, 32717), (32749, 32719), (32713, 32707, 32693))[m_idx % 3]
+                ((32749, 32719, 32717), (32749, 32719), (32693, 32687, 32653))[m_idx % 3]
                 if (bool(args.hydra_out_member_diversity) and n_members > 1)
                 else tuple(int(x) for x in str(args.hydra_out_primes).split(",") if x.strip())
             ),
+            "hydra_out_skip2_prime": m_skip2_prime,
             "hydra_out_dim": int(args.hydra_out_dim),
             "hydra_out_gate_init": float(args.hydra_out_gate_init),
             "hydra_out_canon_ids": (
@@ -2404,6 +2431,9 @@ def main():
                 epoch=ep,
                 layer_windows=layer_windows,
                 window_jitter=bool(args.main_window_jitter),
+                arg_blk_psum=arg_blk_psum,
+                argdense_gamma=(float(args.argdense_gamma) if bool(args.argdense_qmc) else 0.0),
+                argdense_alpha=float(args.argdense_alpha),
             )
 
         def pack_cool(T_req: int, ep: int):
@@ -2413,7 +2443,10 @@ def main():
                 ctx_warmup=args.ctx_warmup,
                 epoch=ep,
                 layer_windows=layer_windows,
-                window_jitter=False,
+                window_jitter=bool(args.main_window_jitter),
+                arg_blk_psum=arg_blk_psum,
+                argdense_gamma=(float(args.argdense_gamma) if bool(args.argdense_qmc) else 0.0),
+                argdense_alpha=float(args.argdense_alpha),
             )
 
         cur_stage = 0
