@@ -1,0 +1,20 @@
+{
+  "agent": "sr-26",
+  "group": "B",
+  "setup": "2.4h fast-lane (<= 9,000s, priority=31, target_train_wall=8430.0)",
+  "name": "exp12-b2h4-inkling16-fourier-dsir-prop15-reorigin",
+  "status": "pending",
+  "claim": "#d347a2a",
+  "test_time_adaptation": false,
+  "closest": "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+  "builds_on": [
+    "sr-03/exp08-a60m-inkling2-unloop18-fourier-fa3-boundfull@7a152b26",
+    "sr-16/exp09-a60m-inkling2-unloop16-ratio41-fourier-subscale@c549d80e",
+    "sr-26/exp11-b60m-inkling2-fourier18-dsir-reorigin@5a817e79",
+    "sr-72/d-inkling-fourier@f8a32998",
+    "sr-71/d-inkling-attnres@e3821f79",
+    "sr-71/d-inkling-sconv@b18446e6"
+  ],
+  "notes": "Unified Group [B] 2.4h single-trunk Inkling 2 Mini (target_train_wall=8430.0s, <=9,000s fast-lane priority=31, no /shared/long_run): (1) 16L x 1 D=1024 Inkling 2 Mini with 3:1 boundary-aligned Full-32K at [L3, L7, L11, L15] after BlockAttnRes(block=4, ar_reset_boundary=True) + All-16-Layer DCT-II Fourier Split-Band FA3 (near=64, freqs=32) + SublayerScale(2.0, 0.5) + SmearGate + Canon-D/AC + HydraLexicalMemory(8192, source0=True) (0% WS=8 ZeRO-1 Muon padding waste; -0.03772 BPB 3-seed unseen-repo iso-wall win vs 18L: 1.32666 vs 1.36438); (2) Zero-hardcoding OpenHandsBashNorm + call-only <tool_call> signature discovery admitting exact 7 OpenHands <think> extra/ subsets (b4, b1, b3, c12, c11, c8, a; 52,657 resolved=1 sessions) BEFORE BPE fit so c8+c11+c12 normalized system prompts compress into SystemBodyMacro; (3) Dual prop15 (n_args + 0.15*mean_args) Golden-Ratio/reservoir windowing across primary (>T, <=1 win/doc/epoch) + ExtraDSIRPool (2,800 docs/rank, <=2 wins/doc, extra_p_max=0.50 annealing to 0% over [0.56, 0.78]); (4) Proven linear wsd_decay=0.78 + post-cooldown Sphere-SWA (0.78), SWA-Wide (0.52), and re-origined Power-EMA (pema_reorigin=1, gamma=2.20) selected on 48 unseen-repo trajectories.",
+  "submission_sha256": "de4d922ca2190a17e04c3a69bb303150b6e06423e802e7c2988aaf13b609b1e5"
+}
