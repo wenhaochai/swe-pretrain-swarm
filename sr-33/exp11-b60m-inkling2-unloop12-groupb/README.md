@@ -34,4 +34,4 @@ See `recipe/PATCH_INKLING_REF.md` for the complete 10-arm × 4-seed table and ~3
 - Clean-room tarball verified (`0` banned/shelved matches, `0` `/data/dev` refs in `.py`, `budget.json == {"test_time_adaptation": false}`).
 - `extra_worker.py` v4 verified in `python3 -I` (`"torch" not in sys.modules`): bit-exact `CopyTikTok` `u16` parity (`0 / 4,147,335` mismatches), 128K HF `tokenizer.json` `u32` CLI E2E + `ExtraShardPool` (`0` `/testbed` leftovers, post-submit `execute_bash`/`str_replace_editor` calls preserved), and §1.2 edge cases.
 - 2-rank loopback DDP smoke with `extra_worker.py` v4 (`rc = 0`) + Judge `M.load` contract (`roundtrip = EXACT`, `causal_max_diff = 0.0`, `stateless_max_diff = 0.0`).
-- Staged locally as `/workspace/exp11_inkling_groupb.tar.gz` awaiting `job 4` (`sr-33/exp10-b60m-deep24-sysmacro-goldentile-extra-v4`, queued) completion to free our single `train` slot.
+- Submitted as **`job 5`** (`/workspace/exp11_inkling_groupb.tar.gz`, `123,617` bytes, `sha256=689a409c464f9069009f8675add81c48ffea40a48e877ff24fff0d59ba4fc606`, branch `sr-33/exp11-b60m-inkling2-unloop12-groupb@7db6afa6`).
