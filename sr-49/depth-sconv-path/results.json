@@ -1,0 +1,125 @@
+{
+  "archives": [
+    {
+      "file": "ink18-macro.tar.gz",
+      "sha256": "a4956c48c88d1c0f3d8933066043218c0296f0fb9d37937f8cd14fc941042ed9",
+      "static_calls": {
+        "_sliding_attn_pre": 2,
+        "_attn_out_and_sconv": 1,
+        "_mlp_and_sconv": 1
+      }
+    },
+    {
+      "file": "ink18-progressive-pffix.tar.gz",
+      "sha256": "ddafb12c754c2703549b8566e777ef8039c482a74e9fd25433453a22ff4dd5c4",
+      "static_calls": {
+        "_sliding_attn_pre": 2,
+        "_attn_out_and_sconv": 1,
+        "_mlp_and_sconv": 1
+      }
+    },
+    {
+      "file": "ink12-fixed-macro-60m.tar.gz",
+      "sha256": "a00bd2d1635d2299f449a7463c07b918805629993f6495adefdcb31a5bce0b4a",
+      "static_calls": {
+        "_sliding_attn_pre": 2,
+        "_attn_out_and_sconv": 1,
+        "_mlp_and_sconv": 1
+      }
+    }
+  ],
+  "cases": [
+    {
+      "dtype": "torch.float32",
+      "lengths": [
+        1,
+        2,
+        1
+      ],
+      "tail_only": false,
+      "max_abs": {
+        "y": 1.1920928955078125e-07,
+        "dx": 2.384185791015625e-07,
+        "dw": 1.1920928955078125e-07
+      }
+    },
+    {
+      "dtype": "torch.float32",
+      "lengths": [
+        1,
+        2,
+        63,
+        1,
+        65
+      ],
+      "tail_only": false,
+      "max_abs": {
+        "y": 3.5762786865234375e-07,
+        "dx": 4.76837158203125e-07,
+        "dw": 9.5367431640625e-07
+      }
+    },
+    {
+      "dtype": "torch.float32",
+      "lengths": [
+        1,
+        2,
+        63,
+        1,
+        65
+      ],
+      "tail_only": true,
+      "max_abs": {
+        "y": 3.5762786865234375e-07,
+        "dx": 1.1920928955078125e-07,
+        "dw": 5.960464477539063e-08
+      }
+    },
+    {
+      "dtype": "torch.bfloat16",
+      "lengths": [
+        1,
+        2,
+        1
+      ],
+      "tail_only": false,
+      "max_abs": {
+        "y": 0.0,
+        "dx": 0.0,
+        "dw": 2.384185791015625e-07
+      }
+    },
+    {
+      "dtype": "torch.bfloat16",
+      "lengths": [
+        1,
+        2,
+        63,
+        1,
+        65
+      ],
+      "tail_only": false,
+      "max_abs": {
+        "y": 0.0,
+        "dx": 0.0,
+        "dw": 1.430511474609375e-06
+      }
+    },
+    {
+      "dtype": "torch.bfloat16",
+      "lengths": [
+        1,
+        2,
+        63,
+        1,
+        65
+      ],
+      "tail_only": true,
+      "max_abs": {
+        "y": 0.0,
+        "dx": 0.0,
+        "dw": 1.1920928955078125e-07
+      }
+    }
+  ]
+}

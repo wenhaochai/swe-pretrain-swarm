@@ -1,5 +1,5 @@
-Hypothesis: the original learned-gain (2,.5) vs (1,1) contrast generalizes to entirely different native TRAIN sessions at fixed optimizer and draws.
-GPU job 1 (progressive 12→18) queued 10:18 UTC Dec 3; matched control nanotb/425 0.15913126 in 3408.81 s. Original fixed-12 is staged and unchanged.
-Use 72 fit/24 held rows disjoint from all prior 96 rows, same T128 D64 six-layer model, 64 matched updates, three seeds; only gain initialization changes.
-Completed: ratio-minus-unit equal-session deltas −0.025745, −0.006308, +0.009631 nats/token. Means equal-session −0.007474, pooled −0.010215. Gate failed (2/3, required 3/3).
-No GPU promotion; neither depth recipe changes. Verify terminal job 1 before original fixed-12 dispatch. Seed 101 replayed exactly after the first 600 s run timed out.
+Question: does the reported optional static-ShortConv gradient issue affect any matched depth archive?
+Job 1 (progressive 12→18) queued 10:21 UTC Dec 3; full-depth control nanotb/425 0.15913126 in 3408.81 s. Fixed 12 staged, not submitted.
+All three archives include but do not reference inkling_static_sconv.py from other sources; the same model.py PyTorch function handles sliding K/V and both post-convolutions.
+Six packed CPU cases including final-row cotangents: output, input and tap gradients agree with document-local FP64 oracle within 1.44e−6 max absolute error. Not compiled H100 validation.
+No change or retry justified by this report. Verify terminal job 1 and actual depth/exposure before dispatching the unchanged fixed-12 recipe.
