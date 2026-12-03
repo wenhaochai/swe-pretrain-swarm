@@ -5,14 +5,20 @@
 - Runtime-discovered `/data/train` + `extra/` `system_bodies` BPE + `DualSurface` + `ExtraRoleGate` + `Sphere-SWA`/`Sphere-PEMA` + `logit_scale` calibration.
 """
 import os
+import tempfile
 
-# Compliance Fix #5: Per-rank isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
+# Compliance Fix #5 + nanotb/394 N2 overlayfs EPERM guard: force per-rank/PID /tmp JIT caches BEFORE `import torch`
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}_p{os.getpid()}"
+_tmp_root = f"{_jit_root}/tmp"
+for _d in (_tmp_root, f"{_jit_root}/triton", f"{_jit_root}/inductor", f"{_jit_root}/torch_ext"):
+    os.makedirs(_d, exist_ok=True)
+os.environ["TMPDIR"] = _tmp_root
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+tempfile.tempdir = _tmp_root
 
 import argparse
 import collections
@@ -108,11 +114,14 @@ def parse():
     ap.add_argument("--inkling_window", type=int, default=1024)
     ap.add_argument("--inkling_d_rel", type=int, default=16)
     ap.add_argument("--inkling_rel_extent", type=int, default=1024)
+    ap.add_argument("--inkling_fourier_near", type=int, default=64)
+    ap.add_argument("--inkling_fourier_freqs", type=int, default=32)
     ap.add_argument("--inkling_loop_passes", type=int, default=1)
     ap.add_argument("--inkling_loop_start", type=int, default=6)
     ap.add_argument("--inkling_loop_end", type=int, default=12)
     ap.add_argument("--inkling_ve_layers", type=str, default="")
-    ap.add_argument("--inkling_lexmix_layers", type=str, default="0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17")
+    ap.add_argument("--inkling_lexmix_layers", type=str, default="0,3,6,9,12,15")
+    ap.add_argument("--inkling_lexmix_gate_init", type=float, default=-3.0)
     ap.add_argument("--inkling_subscale", type=int, default=1)
     ap.add_argument("--inkling_attn_subscale", type=float, default=2.0)
     ap.add_argument("--inkling_mlp_subscale", type=float, default=0.5)
@@ -206,8 +215,8 @@ def parse():
     ap.add_argument("--meta_timeout_s", type=float, default=180.0)
     # Auto-Curated Dynamic Zero-Stall `/data/train/extra/` Curriculum + 20-Cat ExtraRoleGate
     ap.add_argument("--extra_enable", type=int, default=1)
-    ap.add_argument("--extra_p_t0", type=float, default=0.22)
-    ap.add_argument("--extra_p_t1", type=float, default=0.14)
+    ap.add_argument("--extra_p_t0", type=float, default=0.34)
+    ap.add_argument("--extra_p_t1", type=float, default=0.18)
     ap.add_argument("--extra_mid_start", type=float, default=0.58)
     ap.add_argument("--extra_cool_start", type=float, default=0.76)
     ap.add_argument("--extra_r2_keep", type=float, default=0.20)
@@ -3334,6 +3343,32 @@ def _run_main():
         if device.type == "cuda":
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
+            # Runtime CUDA guard (sr-72): verify DCT-II Fourier-FA3 vs exact SplitBand on projected rel_proj across all ranks
+            if int(args.inkling_fourier_near) > 0:
+                _f_ok, _f_err = False, float("nan")
+                if M.fourier_split_band_attn is not None:
+                    try:
+                        from inkling_attn_fourier import self_check as _fourier_self_check
+                        _f_ok, _f_err = _fourier_self_check(
+                            device,
+                            rel_ext=int(args.inkling_rel_extent),
+                            near_win=int(args.inkling_fourier_near),
+                            nfreq=int(args.inkling_fourier_freqs),
+                        )
+                    except Exception as _fe:
+                        print(f"[fourier_guard] rank {rank} self_check raised {type(_fe).__name__}: {_fe}", flush=True)
+                _f_flag = torch.tensor([1.0 if _f_ok else 0.0], dtype=torch.float32, device=device)
+                if use_ddp:
+                    dist.all_reduce(_f_flag, op=dist.ReduceOp.MIN)
+                if float(_f_flag.item()) < 0.5:
+                    args.inkling_fourier_near = 0
+                if rank == 0:
+                    print(
+                        f"[fourier_guard] worst_rel_err={_f_err:.3e} -> fourier_rel_near={args.inkling_fourier_near} "
+                        f"freqs={args.inkling_fourier_freqs}",
+                        flush=True,
+                    )
+                torch.cuda.empty_cache()
 
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
@@ -3591,6 +3626,8 @@ def _run_main():
                     sliding_window_size=int(args.inkling_window),
                     d_rel=int(args.inkling_d_rel),
                     rel_extent=int(args.inkling_rel_extent),
+                    fourier_rel_near=int(args.inkling_fourier_near),
+                    fourier_rel_freqs=int(args.inkling_fourier_freqs),
                     loop_start=int(args.inkling_loop_start),
                     loop_end=int(args.inkling_loop_end),
                     loop_num_passes=int(args.inkling_loop_passes),
@@ -3598,6 +3635,7 @@ def _run_main():
                     checkpoint_loop=bool(args.inkling_ckpt_loop),
                     ve_layers=ve_layers_ink,
                     lexmix_layers=lexmix_layers_ink,
+                    lexmix_gate_init=float(args.inkling_lexmix_gate_init),
                     use_subscale=bool(args.inkling_subscale),
                     attn_subscale_init=float(args.inkling_attn_subscale),
                     mlp_subscale_init=float(args.inkling_mlp_subscale),

@@ -29,6 +29,7 @@ import inkling_ckpt as _inkling_ckpt
 from inkling_dyn_sconv import dyn_sconv_triton
 from inkling_hydra_msconv import hydra_msconv
 from inkling_static_sconv import static_sconv_triton, canon_sconv_triton
+from inkling_attn_fourier import projected_rel_proj as _projected_rel_proj
 import lexical as LEX
 from short_decode import decode as _short_decode
 import triton_kernels as TK
@@ -45,6 +46,7 @@ try:
     )
     _fused_unweighted_rms_norm_bf16 = getattr(_ar_v2, "unweighted_rms_norm_bf16", None)
     from inkling_split_band_attn import inkling_split_band_attn as split_band_attn
+    from inkling_attn_fourier import inkling_attn_fourier as fourier_split_band_attn
     _HAS_INKLING_TRITON = True
 except ImportError:
     _ar_v2 = None
@@ -55,6 +57,7 @@ except ImportError:
     _fused_unweighted_rms_norm_bf16 = None
     _fused_message_attn_res_all = None
     split_band_attn = None
+    fourier_split_band_attn = None
     _HAS_INKLING_TRITON = False
 
 
@@ -1499,7 +1502,10 @@ INKLING_CONFIG = dict(
     use_subscale=False,
     attn_subscale_init=2.0,
     mlp_subscale_init=0.5,
-    lexmix_layers=[2, 5, 8, 11, 14, 17, 20, 23],
+    lexmix_layers=[0, 3, 6, 9, 12, 15],
+    lexmix_gate_init=-3.0,
+    fourier_rel_near=0,
+    fourier_rel_freqs=32,
     use_smear=True,
     use_q_canon=True,
     q_canon_gain=1.0,
@@ -2113,6 +2119,8 @@ class InklingBlock(nn.Module):
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
         self.window = c["sliding_window_size"]
         self.rel_ext = rel_ext
+        self.fourier_rel_near = int(c.get("fourier_rel_near", 0))
+        self.fourier_rel_freqs = int(c.get("fourier_rel_freqs", 32))
         self.qk_clip = c["qk_l2_clip_threshold"]
         self.rel_clip = c["rel_l2_clip_threshold"]
         self.gate_cap = c["mlp_gate_softcap"]
@@ -2159,7 +2167,7 @@ class InklingBlock(nn.Module):
             gd = min(int(c.get("ve_gate_dim", 32)), D)
             self.w_ve = nn.Linear(D, KV * hd, bias=False)
             self.ve_gate_w = nn.Parameter(torch.zeros(KV, 1, gd))
-            self.ve_gate_b = nn.Parameter(torch.full((KV,), -1.5))
+            self.ve_gate_b = nn.Parameter(torch.full((KV,), float(c.get("lexmix_gate_init", -3.0))))
         else:
             self.w_ve = None
             self.register_parameter("ve_gate_w", None)
@@ -2272,12 +2280,23 @@ class InklingBlock(nn.Module):
     def _forward_attn(self, q, k, v, rel_states, sinks, meta):
         doc_start, doc_end, log_scale, cu_seqlens = meta
         if _use_triton_kernels(q):
+            if self.fourier_rel_near > 0 and fourier_split_band_attn is not None:
+                return fourier_split_band_attn(
+                    q, k, v, rel_states, self.rel_proj.weight, sinks,
+                    doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
+                    self.fourier_rel_near, self.fourier_rel_freqs,
+                )
             return split_band_attn(
                 q, k, v, rel_states, self.rel_proj.weight, sinks,
                 doc_start, doc_end, self.is_sliding, self.window, self.rel_ext,
             )
+        w_rel = (
+            _projected_rel_proj(self.rel_proj.weight, self.fourier_rel_near, self.fourier_rel_freqs)
+            if self.fourier_rel_near > 0
+            else self.rel_proj.weight
+        )
         return inkling_attn_ref(
-            q, k, v, rel_states, self.rel_proj.weight, sinks,
+            q, k, v, rel_states, w_rel, sinks,
             cu_seqlens, self.is_sliding, self.window, self.rel_ext,
         )
 
@@ -2489,7 +2508,7 @@ class Inkling2Mini(nn.Module):
                 blk.v_sconv_static.zero_()
             if blk.ve_gate_w is not None:
                 blk.ve_gate_w.zero_()
-                blk.ve_gate_b.fill_(-1.5)
+                blk.ve_gate_b.fill_(float(self.c.get("lexmix_gate_init", -3.0)))
             if blk.post_attn_scale is not None:
                 blk.post_attn_scale.fill_(a_sub_init)
                 blk.post_mlp_scale.fill_(m_sub_init)
