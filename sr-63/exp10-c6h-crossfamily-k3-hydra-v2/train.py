@@ -5,18 +5,27 @@ Compile-Away 4-Channel `DualSurface` (`InSurface` + `SurfHead` + Composed `TF-MT
 """
 import os
 
-# Compliance Fix #5: Per-rank/per-pid isolated /tmp JIT caches BEFORE `import torch` / `triton` to avoid GPFS lock races
+# Compliance Fix #5: Per-rank isolated JIT caches BEFORE `import torch` / `triton` to avoid 8-rank GPFS lock races
+# (`judge.py` pre-sets shared `TRITON_CACHE_DIR` / `TORCHINDUCTOR_CACHE_DIR` across all 8 ranks, so `setdefault` is a no-op!)
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}_p{os.getpid()}"
+_cur_tmp = os.environ.get("TMPDIR", "")
+if not _cur_tmp or not (os.path.isdir(_cur_tmp) and os.access(_cur_tmp, os.W_OK | os.X_OK)):
+    os.environ["TMPDIR"] = "/tmp" if (os.path.isdir("/tmp") and os.access("/tmp", os.W_OK | os.X_OK)) else os.getcwd()
+_jit_fallback = os.path.join(os.environ["TMPDIR"], f"nanotb_jit_{os.getuid()}_p{os.getpid()}")
 for _env_k, _sub in (
     ("TRITON_CACHE_DIR", "triton"),
     ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
     ("TORCH_EXTENSIONS_DIR", "torch_ext"),
-    ("TMPDIR", "tmp"),
 ):
-    _d = f"{_jit_root}/{_sub}"
-    os.makedirs(_d, exist_ok=True)
-    os.environ.setdefault(_env_k, _d)
+    _base_p = os.environ.get(_env_k) or os.path.join(_jit_fallback, _sub)
+    _rank_p = os.path.join(_base_p, f"r{_local_rank_env}")
+    try:
+        os.makedirs(_rank_p, exist_ok=True)
+        os.environ[_env_k] = _rank_p
+    except OSError:
+        _fb_p = os.path.join(_jit_fallback, _sub, f"r{_local_rank_env}")
+        os.makedirs(_fb_p, exist_ok=True)
+        os.environ[_env_k] = _fb_p
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
