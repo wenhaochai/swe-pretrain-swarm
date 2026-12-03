@@ -442,7 +442,7 @@ class SplitBandInklingAttn(torch.autograd.Function):
         return kv_lo_fwd, kv_lo_bwd, q_hi_bwd, (None if is_sliding else far_pack)
 
     @staticmethod
-    def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
+    def forward(ctx, need_bwd: bool, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
                 rel_ext: int):
         q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
         r = rel_states.to(q.dtype).contiguous()
@@ -472,10 +472,11 @@ class SplitBandInklingAttn(torch.autograd.Function):
             out_near, lse_near = _near_band_cpu_fwd(q, k, v, r, P, sinks_f, doc_start, near_win, rel_ext, sm_scale)
 
         if is_sliding or far_pack is None:
-            ctx.has_far = False
-            ctx.save_for_backward(q, k, v, r, P, sinks_f, out_near, lse_near, doc_start, doc_end, kv_lo_bwd, q_hi_bwd)
-            ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, 0, 0)
-            ctx.tile = SplitBandInklingAttn.BWD_TILE
+            if need_bwd and not torch.is_inference_mode_enabled():
+                ctx.has_far = False
+                ctx.save_for_backward(q, k, v, r, P, sinks_f, out_near, lse_near, doc_start, doc_end, kv_lo_bwd, q_hi_bwd)
+                ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, 0, 0)
+                ctx.tile = SplitBandInklingAttn.BWD_TILE
             return out_near
 
         far_q_idx, far_kv_idx, cu_far, max_far = far_pack
@@ -515,18 +516,17 @@ class SplitBandInklingAttn(torch.autograd.Function):
         w_far = torch.exp(lse_far - lse_sub).unsqueeze(-1)
         out_sub = (w_near * out_near_sub + w_far * out_far.float()).to(q.dtype)
 
-        out = out_near.clone()
-        lse = lse_near.clone()
-        out.index_copy_(0, far_q_idx, out_sub)
-        lse.index_copy_(0, far_q_idx, lse_sub)
+        out = out_near.index_copy(0, far_q_idx, out_sub)
+        lse = lse_near.index_copy(0, far_q_idx, lse_sub)
 
-        ctx.has_far = True
-        ctx.save_for_backward(
-            q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo_bwd, q_hi_bwd,
-            far_q_idx, far_kv_idx, cu_far, rng_state, unused,
-        )
-        ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, max_far, fa_mode)
-        ctx.tile = SplitBandInklingAttn.BWD_TILE
+        if need_bwd and not torch.is_inference_mode_enabled():
+            ctx.has_far = True
+            ctx.save_for_backward(
+                q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, kv_lo_bwd, q_hi_bwd,
+                far_q_idx, far_kv_idx, cu_far, rng_state, unused,
+            )
+            ctx.cfg = (near_win, rel_ext, rel_states.dtype, rel_proj_w.dtype, sinks.dtype, max_far, fa_mode)
+            ctx.tile = SplitBandInklingAttn.BWD_TILE
         return out
 
     @staticmethod
@@ -604,10 +604,11 @@ class SplitBandInklingAttn(torch.autograd.Function):
             dk.index_copy_(0, far_kv_idx, (dk.index_select(0, far_kv_idx).float() + dk_far.float()).to(k.dtype))
             dv.index_copy_(0, far_kv_idx, (dv.index_select(0, far_kv_idx).float() + dv_far.float()).to(v.dtype))
 
-        return dq, dk, dv, dr.to(r_dtype), dP, dsinks.to(s_dtype), None, None, None, None, None
+        return None, dq, dk, dv, dr.to(r_dtype), dP, dsinks.to(s_dtype), None, None, None, None, None
 
 
 def inkling_split_band_attn(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext):
+    need_bwd = torch.is_grad_enabled() and not torch.is_inference_mode_enabled()
     return SplitBandInklingAttn.apply(
-        q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext
+        need_bwd, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext
     )

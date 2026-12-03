@@ -935,8 +935,12 @@ def _mlp_and_sconv(
     up_cap: float,
     eps: float,
     pack_proj: bool = True,
+    x0_norm=None,
+    x0_mlp_gate=None,
 ):
     dt = torch.bfloat16 if mlp_in_f32.is_cuda else torch.float32
+    if x0_mlp_gate is not None and x0_norm is not None:
+        mlp_in_f32 = mlp_in_f32 + x0_mlp_gate.float() * x0_norm.float()
     h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(dt)
     if cc_w is not None:
         h = canon_d_sconv(h, cc_w, same1, same2, same3)
@@ -1237,6 +1241,13 @@ class Block(nn.Module):
             self.register_parameter("canon_d_gate", None)
             self.register_parameter("canon_d_up", None)
 
+        self.use_x0_mlp = bool(c.get("use_x0_mlp", False))
+        self.x0_mlp_init = float(c.get("x0_mlp_init", 0.08))
+        if self.use_x0_mlp:
+            self.x0_mlp_gate = nn.Parameter(torch.full((1,), self.x0_mlp_init, dtype=torch.float32))
+        else:
+            self.register_parameter("x0_mlp_gate", None)
+
         self.gate_proj = nn.Linear(D, I, bias=False)
         self.up_proj = nn.Linear(D, I, bias=False)
         self.down_proj = nn.Linear(I, D, bias=False)
@@ -1259,7 +1270,7 @@ class Block(nn.Module):
 # Split-Attention Selective Checkpointing (`sr-71` + `inkling_split_band_attn`)
 # ==============================================================================
 def _ckpt_pre(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, messages, meta, ve_l=None, pass_idx: int = 0):
-    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
+    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta[:7]
     dtype = hidden_states.dtype
     if blk.use_x0_ve and ve_l is not None:
         p_idx = pass_idx if blk.is_loop_layer else 0
@@ -1327,7 +1338,7 @@ def _ckpt_pre(blk: Block, hidden_states: torch.Tensor, normed_blocks: list, mess
 
 
 def _ckpt_attn(blk: Block, q, k, v, rel_states, sinks, meta):
-    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
+    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta[:7]
     if _use_triton_kernels(q):
         if blk.fourier_rel_near > 0 and inkling_attn_fourier is not None:
             return inkling_attn_fourier(
@@ -1351,7 +1362,8 @@ def _ckpt_attn(blk: Block, q, k, v, rel_states, sinks, meta):
 
 
 def _ckpt_post(blk: Block, attn_out, q_in, hidden_states: torch.Tensor, normed_blocks: list, messages, meta):
-    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta
+    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens = meta[:7]
+    x0_norm = meta[7] if len(meta) > 7 else None
     dtype = hidden_states.dtype
     block_residual = hidden_states
     a_f32 = _ATTN_POST(
@@ -1374,7 +1386,7 @@ def _ckpt_post(blk: Block, attn_out, q_in, hidden_states: torch.Tensor, normed_b
         m_in, blk.post_attention_layernorm, blk.canon_c, blk.canon_d_gate, blk.canon_d_up,
         blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
         blk.post_mlp_sconv, blk.post_mlp_scale, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps,
-        blk.pack_proj,
+        blk.pack_proj, x0_norm, blk.x0_mlp_gate,
     )
     return (residual + m_f32).to(dtype), normed_br
 
@@ -1534,6 +1546,8 @@ class Inkling2Mini(nn.Module):
             if blk.canon_d_gate is not None:
                 blk.canon_d_gate.zero_()
                 blk.canon_d_up.zero_()
+            if blk.x0_mlp_gate is not None:
+                blk.x0_mlp_gate.fill_(blk.x0_mlp_init)
         if self.hydra_mem is not None:
             hm = self.hydra_mem
             cat_d = hm.proj.weight.shape[1]
@@ -1612,6 +1626,7 @@ class Inkling2Mini(nn.Module):
             x_emb = F.dropout(x_emb, p=self.emb_drop_p, training=True)
         act_dt = torch.bfloat16 if ids.is_cuda else torch.float32
         x0_norm = rms_norm(x_emb, self.embed_norm, min(eps, 1e-8)).to(act_dt)
+        meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, x0_norm)
         hidden_states = x0_norm
         if self.smear_proj is not None:
             hidden_states = _SMEAR(
@@ -1732,7 +1747,8 @@ class _M:
         if self.model.head_surface_rows is not None and self.model.head_surface_rows.numel() > 0:
             W_comp = LEX.compose_vocab(W, self.model.head_surface_rows)
             return W_comp.to(dtype).t().contiguous()
-        key = (W.data_ptr(), W._version, dtype, W.device)
+        ver = 0 if W.is_inference() else W._version
+        key = (W.data_ptr(), ver, dtype, W.device)
         if self._w_t_cache is None or self._w_t_key != key:
             self._w_t_cache = W.detach().to(dtype).t().contiguous()
             self._w_t_key = key
@@ -1775,6 +1791,20 @@ class _M:
                 self._mm_fp32_out = False
         eb = self.model.effective_bias()
         bias_f = eb.detach().float() if eb is not None else None
+        if torch.is_inference_mode_enabled():
+            chunks = []
+            for i in range(0, B * T, 4096):
+                j = min(B * T, i + 4096)
+                if self._mm_fp32_out:
+                    c = torch.empty((j - i, W_t.shape[1]), dtype=torch.float32, device=self.device)
+                    torch.mm(h[i:j], W_t, out=c, out_dtype=torch.float32)
+                else:
+                    c = (h[i:j] @ W_t).float()
+                if bias_f is not None:
+                    c = c + bias_f
+                chunks.append(c)
+            out = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
+            return out.view(B, T, -1)
         for i in range(0, B * T, 4096):
             j = min(B * T, i + 4096)
             if self._mm_fp32_out:

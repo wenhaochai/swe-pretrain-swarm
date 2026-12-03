@@ -69,9 +69,10 @@ def _(gy, x, dyn_w, static_w3, same1, same2, same3, num_heads):
 
 
 def _setup(ctx, inputs, output):
-    x, dyn_w, static_w3, same1, same2, same3, num_heads = inputs
-    ctx.save_for_backward(x, dyn_w, static_w3, same1, same2, same3)
-    ctx.num_heads = num_heads
+    if not torch.is_inference_mode_enabled():
+        x, dyn_w, static_w3, same1, same2, same3, num_heads = inputs
+        ctx.save_for_backward(x, dyn_w, static_w3, same1, same2, same3)
+        ctx.num_heads = num_heads
 
 
 def _backward(ctx, gy):

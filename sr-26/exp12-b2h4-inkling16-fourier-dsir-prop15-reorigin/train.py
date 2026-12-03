@@ -141,6 +141,8 @@ def parse():
     ap.add_argument("--lexmix_period", type=int, default=2)
     ap.add_argument("--lexmix_gate_dim", type=int, default=32)
     ap.add_argument("--lexmix_gate_bias", type=float, default=-1.5)
+    ap.add_argument("--use_x0_mlp", type=int, default=1)
+    ap.add_argument("--x0_mlp_init", type=float, default=0.08)
     ap.add_argument("--use_canon_d", type=int, default=1)
     ap.add_argument("--use_canon_ac", type=int, default=1)
     ap.add_argument("--use_hydra_mem", type=int, default=1)
@@ -337,6 +339,8 @@ def _build_inkling_cfg(args, vocab: int, bos_id: int, eos_id: int, seq_len: int)
         lexmix_period=max(1, int(args.lexmix_period)),
         lexmix_gate_dim=max(1, int(args.lexmix_gate_dim)),
         lexmix_gate_bias=float(args.lexmix_gate_bias),
+        use_x0_mlp=bool(args.use_x0_mlp),
+        x0_mlp_init=float(args.x0_mlp_init),
         use_canon_d=bool(args.use_canon_d),
         use_canon_ac=bool(args.use_canon_ac),
         use_hydra_mem=bool(args.use_hydra_mem),

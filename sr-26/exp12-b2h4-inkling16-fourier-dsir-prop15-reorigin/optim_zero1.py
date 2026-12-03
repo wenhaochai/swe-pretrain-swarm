@@ -303,6 +303,7 @@ class ShardedInklingMuonH:
                 or name.endswith("hydra_mem.scale")
                 or name.endswith("hydra_mem.msconv_w")
                 or ("lexmix_gate_" in name)
+                or ("x0_mlp_gate" in name)
                 or name.startswith("smear_")
             )
 

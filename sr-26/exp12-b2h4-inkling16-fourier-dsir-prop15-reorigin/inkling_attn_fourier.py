@@ -494,6 +494,7 @@ class _FourierSplitBandAttn(torch.autograd.Function):
     @staticmethod
     def forward(
         ctx,
+        need_bwd: bool,
         q: torch.Tensor,
         k: torch.Tensor,
         v: torch.Tensor,
@@ -572,10 +573,8 @@ class _FourierSplitBandAttn(torch.autograd.Function):
             w_prev = torch.exp(lse_prev - lse_m).unsqueeze(-1)
             w_mid = torch.exp(lse_mid - lse_m).unsqueeze(-1)
             out_m = (w_prev * out_prev + w_mid * out_mid.float()).to(q.dtype)
-            out = out.clone()
-            lse = lse.clone()
-            out.index_copy_(0, mid_q_idx, out_m)
-            lse.index_copy_(0, mid_q_idx, lse_m)
+            out = out.index_copy(0, mid_q_idx, out_m)
+            lse = lse.index_copy(0, mid_q_idx, lse_m)
 
         has_far = (not is_sliding) and (far_pack is not None)
         far_kind, far_lse_hm = "ref", False
@@ -606,22 +605,20 @@ class _FourierSplitBandAttn(torch.autograd.Function):
             w_prev = torch.exp(lse_prev - lse_f).unsqueeze(-1)
             w_far = torch.exp(lse_far - lse_f).unsqueeze(-1)
             out_f = (w_prev * out_prev + w_far * out_far.float()).to(q.dtype)
-            if not has_mid:
-                out = out.clone()
-                lse = lse.clone()
-            out.index_copy_(0, far_q_idx, out_f)
-            lse.index_copy_(0, far_q_idx, lse_f)
+            out = out.index_copy(0, far_q_idx, out_f)
+            lse = lse.index_copy(0, far_q_idx, lse_f)
 
-        ctx.save_for_backward(
-            q, k, v, r, P_near, sinks_f, out, lse, q_e, ke_step,
-            doc_start, doc_end, kv_lo_bwd, q_hi_bwd, rng_mid, unused_mid, rng_far, unused_far,
-        )
-        ctx.mid_pack = mid_pack if has_mid else None
-        ctx.far_pack = far_pack if has_far else None
-        ctx.cfg = (
-            near_win, mid_hi, win_left, mid_kind, mid_lse_hm, far_kind, far_lse_hm,
-            rel_states.dtype, w_near.dtype, sinks.dtype,
-        )
+        if need_bwd and not torch.is_inference_mode_enabled():
+            ctx.save_for_backward(
+                q, k, v, r, P_near, sinks_f, out, lse, q_e, ke_step,
+                doc_start, doc_end, kv_lo_bwd, q_hi_bwd, rng_mid, unused_mid, rng_far, unused_far,
+            )
+            ctx.mid_pack = mid_pack if has_mid else None
+            ctx.far_pack = far_pack if has_far else None
+            ctx.cfg = (
+                near_win, mid_hi, win_left, mid_kind, mid_lse_hm, far_kind, far_lse_hm,
+                rel_states.dtype, w_near.dtype, sinks.dtype,
+            )
         return out
 
     @staticmethod
@@ -722,7 +719,7 @@ class _FourierSplitBandAttn(torch.autograd.Function):
             dv.index_copy_(0, far_kv_idx, (dv.index_select(0, far_kv_idx).float() + dv_far.float()).to(v.dtype))
 
         return (
-            dq, dk, dv, dr.to(r_dtype), dw_near, dq_e, None, dsinks,
+            None, dq, dk, dv, dr.to(r_dtype), dw_near, dq_e, None, dsinks,
             None, None, None, None, None, None, None, None, None, None,
         )
 
@@ -758,8 +755,9 @@ def inkling_attn_fourier(
     amp = F.linear(rel_states.float(), c_mid) * math.sqrt(float(HD))  # [N, H, nfreq]
     q_e = torch.cat((amp * cq_step[:, None, :], amp * sq_step[:, None, :]), dim=-1).to(q.dtype).contiguous()
 
+    need_bwd = torch.is_grad_enabled() and not torch.is_inference_mode_enabled()
     return _FourierSplitBandAttn.apply(
-        q, k, v, rel_states, w_rel[:near_win], q_e, ke_step, sinks,
+        need_bwd, q, k, v, rel_states, w_rel[:near_win], q_e, ke_step, sinks,
         doc_start, doc_end, kv_lo_fwd, kv_lo_bwd, q_hi_bwd, mid_pack, far_pack,
         bool(is_sliding), near_win, mid_hi,
     )

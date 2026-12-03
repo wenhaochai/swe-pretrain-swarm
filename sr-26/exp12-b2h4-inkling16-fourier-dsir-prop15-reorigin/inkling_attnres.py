@@ -227,7 +227,7 @@ BWD_TILES = 16
 
 class _BlockAttnRes(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, query, partial, eps, *blocks):
+    def forward(ctx, need_bwd: bool, query, partial, eps, *blocks):
         nq = 1 if query.ndim == 1 else query.shape[0]
         D = partial.shape[-1]
         N = partial.numel() // D
@@ -247,8 +247,9 @@ class _BlockAttnRes(torch.autograd.Function):
             blocks_c or (partial_c,), partial_c, qw, out, rstd, probs, N, eps, scale,
             D=D, NB=nb, NQ=nq, KP=kp, W=w, BLOCK_N=bn, BLOCK_D=bd, num_warps=nw,
         )
-        ctx.save_for_backward(qw, partial_c, rstd, probs, *blocks_c)
-        ctx.meta = (nq, kp, w, N, D, scale, query.shape)
+        if need_bwd and not torch.is_inference_mode_enabled():
+            ctx.save_for_backward(qw, partial_c, rstd, probs, *blocks_c)
+            ctx.meta = (nq, kp, w, N, D, scale, query.shape)
         return out
 
     @staticmethod
@@ -266,7 +267,7 @@ class _BlockAttnRes(torch.autograd.Function):
             N, scale, D=D, NB=len(blocks), NQ=nq, KP=kp, W=w, BLOCK_N=bn, BLOCK_D=bd, TILES=BWD_TILES, num_warps=nw,
         )
         dq = (dq_part.sum(0) * scale).reshape(qshape)
-        return (dq, d_partial, None, *d_blocks)
+        return (None, dq, d_partial, None, *d_blocks)
 
 
 def block_attn_res(normed_blocks: list[torch.Tensor], partial: torch.Tensor, query: torch.Tensor, eps: float):
@@ -275,7 +276,8 @@ def block_attn_res(normed_blocks: list[torch.Tensor], partial: torch.Tensor, que
         return block_attn_res_ref(normed_blocks, partial, query, eps)
     if len({b.dtype for b in normed_blocks}) > 1:   # the kernels select block bases at runtime: one dtype
         return block_attn_res_ref(normed_blocks, partial, query, eps)
-    out = _BlockAttnRes.apply(query, partial, eps, *normed_blocks)
+    need_bwd = torch.is_grad_enabled() and not torch.is_inference_mode_enabled()
+    out = _BlockAttnRes.apply(need_bwd, query, partial, eps, *normed_blocks)
     if query.ndim == 1:
         return out.squeeze(0)
     return out.unbind(0)

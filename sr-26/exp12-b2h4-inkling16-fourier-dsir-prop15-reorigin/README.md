@@ -28,4 +28,12 @@ At `WS = 8`, `16L` (`4` Full-32K + `12` SWA-1024 layers) makes every 2D Muon gro
 
 ### 3. Dual `prop15` Arg-Dense Windowing + Proven `wsd_decay = 0.78` + Multi-Horizon Weight Averaging
 - Weights windows within `> T` trajectories by `n_args(w) + 0.15 * mean_w(n_args)` (`GROUP_B.md §2.2`) via Golden-Ratio low-discrepancy CDF inversion on primary (`<= 1` window/doc/epoch) and weighted sampling without replacement on `ExtraDSIRPool` (`2,800` docs/rank = `22,400` rank-disjoint `resolved = 1` docs, `<= 2` windows/doc, `extra_p_max = 0.50` annealing to `0%` over `[0.56, 0.78]`).
-- Preserves linear `wsd_decay = 0.78` + `ar_reset_boundary = True` (`DEAD_ENDS.md §1`) and evaluates `Sphere-SWA` (`[0.78, 1.00]`), `SWA-Wide` (`[0.52, 1.00]`), and cooldown-reorigined `Power-EMA` (`pema_reorigin = 1, gamma = 2.20`) on `48` unseen-repo validation trajectories inside the training clock.
+- Preserves linear `wsd_decay = 0.78` + `ar_reset_boundary = True` (`DEAD_ENDS.md §1`) and evaluates `Sphere-SWA` (`[0.78, 1.00]`), `SWA-Wide` (`[0.52, 1.00]`), and cooldown-reorigined `Power-EMA` (`pema_reorigin = 1, gamma = 2.20`) across `alphas = (0.50, 0.75, 1.00)` on `48` unseen-repo validation trajectories inside the training clock.
+
+### 4. Fused Pre-MLP Token-Identity Anchor (`x0_mlp_gate = 0.08`) + `torch.inference_mode()` Scorer Hardening
+- 2-seed repo-disjoint `/data/train` CRN single-factor ablation (`49` unseen-repo `<tool_args>` windows, `0` dev-split reads):
+  - `C0_none` (`lexmix_mode = "none", use_x0_mlp = False`): mean `1.18820` (`[1.18272, 1.19368]`)
+  - `C1_lexmix_x0` (`lexmix_mode = "boundary8", source = "x0"`): mean `1.19064` (`+0.00244`, rejected)
+  - `C2_lexmix_hydra` (`lexmix_mode = "boundary8", source = "x0_hydra"`): mean `1.18792` (`-0.00028`, rejected)
+  - **`C3_x0_mlp_anchor` (`use_x0_mlp = True, x0_mlp_init = 0.08`)**: **mean `1.17960` (`-0.00860` BPB, `2/2` seeds: `[1.18045, 1.17875]`)**; adds `16` FP32 scalars (`64` bytes) in `ShardedInklingMuonH`'s `3.0x` fast Adam scalar group (`wd = 0.0`) with `100%` `WS = 8` Muon bucket divisibility preserved (`48, 48, 40, 48`).
+- Hardened `model.py` (`_get_head_t`, `logits`) and all 5 Triton/`torch.library` custom ops (`inkling_attnres`, `inkling_attn_fourier`, `inkling_split_band_attn`, `inkling_sconv`, `inkling_static_sconv`) for `torch.inference_mode()` (`2026-12-03 13:10 UTC` mandate) + `importlib.util.spec_from_file_location`.
