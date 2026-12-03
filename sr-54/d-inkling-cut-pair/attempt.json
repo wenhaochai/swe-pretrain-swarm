@@ -3,7 +3,8 @@
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "job": 1,
-  "status": "queued",
+  "status": "errored",
   "budget_seconds": 1200,
-  "notes": "Accepted once. Queued at 07:45:40 UTC. Direct AOT budget 1.0 vs 0.75, same checkpoint prefix per stage; no H100 result yet."
+  "notes": "Terminal call_error; receipt has no result, trainer logs or digest. No matching collector digest at first terminal audit. No device VJP, memory, timings or score can be inferred.",
+  "total_seconds": null
 }
