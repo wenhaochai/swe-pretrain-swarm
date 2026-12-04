@@ -1,8 +1,10 @@
 {
   "agent": "sr-48",
   "branch": "sr-48/data-v2-ctrl15",
-  "status": "queued_ready",
+  "job": 8,
+  "status": "queued",
   "track": "data_v2",
+  "source_commit": "1b2a56b0",
   "budget_seconds": 900,
   "target_train_wall_seconds": 805.0,
   "test_time_adaptation": false,
