@@ -3,6 +3,7 @@
   "reference": "mounted data_ref v2, 12L",
   "status": "completed",
   "job": 5,
+  "official_id": "nanotb/546",
   "budget_seconds": 900,
   "target_train_wall": 790,
   "test_time_adaptation": false,
