@@ -228,7 +228,7 @@ def parse():
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
-    ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
+    ap.add_argument("--tok_fit_tc_frac", type=float, default=0.14)
     ap.add_argument("--retok_max_s", type=float, default=135.0)
     # 9-Category Transducer-Canonicalized Copy/Hindsight Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
     ap.add_argument("--w_args", type=float, default=1.00)
@@ -656,6 +656,18 @@ def _extract_repo_hash_str(s: str, user_start: int = 0) -> int:
     return _hash64_nonzero(c.most_common(1)[0][0].encode("utf-8"))
 
 
+CARTESIA_CAMEL_COPY_BPE_PAT = (
+    r'[\r\n]+ *\p{N}{1,6}\t|'
+    r'(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*|'
+    r' ?(?:\\\\["\'\\])+[^\s\\\p{L}\p{N}"]*| ?(?:\\["\'\\])+[^\s\\\p{L}\p{N}"]*|\\u[0-9a-fA-F]{4}|'
+    r'(?i:\'s|\'t|\'re|\'ve|\'m|\'ll|\'d)|'
+    r'[^\r\n\t"\p{L}\p{N}\\]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|'
+    r'[^\r\n\t"\p{L}\p{N}\\]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|'
+    r'\p{N}{1,3}|'
+    r' ?[^\s\\\p{L}\p{N}]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
+)
+
+
 def fit_copy_tokenizer(
     src_toks,
     src_offs: np.ndarray,
@@ -663,12 +675,13 @@ def fit_copy_tokenizer(
     target_vocab: int,
     fit_docs: int,
     seed: int,
-    pat_str: str = M.ISO_HOMO_COPY_BPE_PAT,
+    pat_str: str = CARTESIA_CAMEL_COPY_BPE_PAT,
     exclude_src_set=None,
     slice_toks: int = 4096,
     max_mb: float = 76.0,
-    tc_frac: float = 0.10,
+    tc_frac: float = 0.14,
     extra_gz_paths=None,
+    clean_tc_spans: bool = True,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -701,39 +714,53 @@ def fit_copy_tokenizer(
     overflow = []
     seen_repos = set()
     raw_bytes = 0
-    for k_i, idx in enumerate(cand_idxs):
-        slo, shi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
-        L = shi - slo
-        if L <= 2:
-            continue
-        if L <= sl_toks:
-            a, b = slo, shi
-        elif k_i % 20 == 0:
-            a, b = slo, slo + sl_toks
-        else:
-            if src_dec.eot_id is not None:
-                h_end = min(shi, slo + max(sl_toks, L // 4))
-                eots_h = np.flatnonzero(src_toks[slo:h_end] == src_dec.eot_id)
-                sys_end = (int(eots_h[0]) + 1) if len(eots_h) > 0 else 0
-            else:
-                sys_end = 0
-            sys_skip = min(sys_end, max(0, L - sl_toks))
-            max_lo = max(sys_skip, L - sl_toks)
-            off_s = int(rng.integers(sys_skip, max_lo + 1)) if max_lo > sys_skip else sys_skip
-            a, b = slo + off_s, slo + off_s + sl_toks
-        s, _, _ = src_dec.decode_body(src_toks, a, b)
-        if not s:
-            continue
-        rh = _extract_repo_hash_str(s)
-        if rh == 0 or rh not in seen_repos:
-            if rh != 0:
-                seen_repos.add(rh)
-            texts.append(s)
-            raw_bytes += len(s)
-            if (len(texts) >= n_fit or raw_bytes >= raw_budget) and len(texts) >= min(64, n_avail):
+    from concurrent.futures import ThreadPoolExecutor as _FitTPE
+    def _dec_slice_ab(ab):
+        return src_dec.decode_body(src_toks, ab[0], ab[1])[0]
+    with _FitTPE(max_workers=min(8, max(2, os.cpu_count() or 4))) as _fit_pool:
+        _done_fit = False
+        for _b0 in range(0, len(cand_idxs), 256):
+            if _done_fit:
                 break
-        elif len(overflow) < n_fit:
-            overflow.append(s)
+            _ab_batch = []
+            for _off_k, idx in enumerate(cand_idxs[_b0:_b0 + 256]):
+                k_i = _b0 + _off_k
+                slo, shi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+                L = shi - slo
+                if L <= 2:
+                    continue
+                if L <= sl_toks:
+                    a, b = slo, shi
+                elif k_i % 20 == 0:
+                    a, b = slo, slo + sl_toks
+                else:
+                    if src_dec.eot_id is not None:
+                        h_end = min(shi, slo + max(sl_toks, L // 4))
+                        eots_h = np.flatnonzero(src_toks[slo:h_end] == src_dec.eot_id)
+                        sys_end = (int(eots_h[0]) + 1) if len(eots_h) > 0 else 0
+                    else:
+                        sys_end = 0
+                    sys_skip = min(sys_end, max(0, L - sl_toks))
+                    max_lo = max(sys_skip, L - sl_toks)
+                    off_s = int(rng.integers(sys_skip, max_lo + 1)) if max_lo > sys_skip else sys_skip
+                    a, b = slo + off_s, slo + off_s + sl_toks
+                _ab_batch.append((a, b))
+            if not _ab_batch:
+                continue
+            for s in _fit_pool.map(_dec_slice_ab, _ab_batch):
+                if not s:
+                    continue
+                rh = _extract_repo_hash_str(s)
+                if rh == 0 or rh not in seen_repos:
+                    if rh != 0:
+                        seen_repos.add(rh)
+                    texts.append(s)
+                    raw_bytes += len(s)
+                    if (len(texts) >= n_fit or raw_bytes >= raw_budget) and len(texts) >= min(64, n_avail):
+                        _done_fit = True
+                        break
+                elif len(overflow) < n_fit:
+                    overflow.append(s)
 
     if raw_bytes < raw_budget and len(texts) < n_fit and overflow:
         for s in overflow:
@@ -747,7 +774,8 @@ def fit_copy_tokenizer(
     if tc_budget > 0:
         for s in texts:
             pos_tc = 0
-            while tc_bytes < tc_budget:
+            per_doc = 0
+            while tc_bytes < tc_budget and (not clean_tc_spans or per_doc < 4):
                 p0 = s.find("<tool_call>", pos_tc)
                 if p0 < 0:
                     break
@@ -757,6 +785,7 @@ def fit_copy_tokenizer(
                 span = s[p0:p1 + 12]
                 tc_spans.append(span)
                 tc_bytes += len(span)
+                per_doc += 1
                 pos_tc = p1 + 12
             if tc_bytes >= tc_budget:
                 break
@@ -827,7 +856,14 @@ def fit_copy_tokenizer(
         for j in range(0, len(sc), 4096):
             chunks.append(sc[j:j + 4096])
     for span in tc_spans:
-        chunks.append(span)
+        if clean_tc_spans:
+            sc_t = span
+            for st in specials:
+                if st in sc_t:
+                    sc_t = sc_t.replace(st, "\n")
+            chunks.append(sc_t)
+        else:
+            chunks.append(span)
 
     n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())
@@ -962,31 +998,33 @@ def retokenize_corpus_parallel(
     shard_path = os.path.join(tmp_dir, f"shard_{rank}.u16")
     my_lens = []
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
-    bs_enc = 64
+    bs_enc = 128
     use_enc_np = hasattr(getattr(ctok, "_enc", None), "encode_to_numpy")
     enc_pool = None
     if use_enc_np:
         from concurrent.futures import ThreadPoolExecutor
         enc_pool = ThreadPoolExecutor(max_workers=threads_per_rank)
-        def _enc_one_np(s: str):
-            return ctok.encode_to_numpy(s)
+        def _dec_and_enc_np(idx: int):
+            s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
+            return ctok.encode_to_numpy(s), hb, he
 
     try:
         with open(shard_path, "wb") as f_sh:
             for i0 in range(0, len(my_docs), bs_enc):
                 batch_idx = my_docs[i0:i0 + bs_enc]
-                texts = []
-                flags = []
-                for idx in batch_idx:
-                    s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
-                    texts.append(s)
-                    flags.append((hb, he))
                 if use_enc_np:
-                    enc_list = list(enc_pool.map(_enc_one_np, texts))
+                    dec_enc_iter = enc_pool.map(_dec_and_enc_np, batch_idx.tolist())
                 else:
+                    texts = []
+                    flags = []
+                    for idx in batch_idx:
+                        s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
+                        texts.append(s)
+                        flags.append((hb, he))
                     enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
+                    dec_enc_iter = ((ids, hb, he) for ids, (hb, he) in zip(enc_list, flags))
                 parts = []
-                for ids, (hb, he) in zip(enc_list, flags):
+                for ids, hb, he in dec_enc_iter:
                     n_ids = len(ids)
                     n_i = n_ids + int(hb) + int(he)
                     arr = np.empty(n_i, dtype=np.uint16)
@@ -1084,6 +1122,7 @@ class ToolArgsTokenTagger:
     def __init__(self, tok: M.CopyTikTok):
         self.pb = tok.pb
         self.pb_lens = tok.pb_lens
+        self._pa_pb = SB.PackedBytes(self.pb).table if getattr(SB, "_HAS_PA", False) else None
         self.sh_id = tok.token_to_id("<|start_header_id|>")
         self.eh_id = tok.token_to_id("<|end_header_id|>")
         self.eot_id = tok.token_to_id("<|eot_id|>")
@@ -1158,7 +1197,15 @@ class ToolArgsTokenTagger:
 
                 if body_end > c_start:
                     body_ids = ids_no_eos[c_start:body_end]
-                    b_raw = b"".join(pb[int(t)] for t in body_ids)
+                    if self._pa_pb is not None and len(body_ids) >= 32:
+                        _idx_u32 = np.ascontiguousarray(body_ids, dtype=np.uint32)
+                        _keys_pa = SB.pa.Array.from_buffers(SB.pa.uint32(), len(_idx_u32), [None, SB.pa.py_buffer(_idx_u32)])
+                        _vals_pa = SB.pc.take(self._pa_pb, _keys_pa, boundscheck=True)
+                        _, _boffs, _bdata = _vals_pa.buffers()
+                        _bend = int(np.frombuffer(_boffs, dtype=np.int64, count=len(_idx_u32) + 1)[-1])
+                        b_raw = bytes(memoryview(_bdata)[:_bend])
+                    else:
+                        b_raw = b"".join(pb[int(t)] for t in body_ids)
                     lens = pb_lens[body_ids]
                     ends = np.cumsum(lens, dtype=np.int64)
                     last_b = ends - 1
@@ -1217,24 +1264,23 @@ class ToolArgsTokenTagger:
         if len(arg_pos) > 0 and n_ids >= 2:
             ids64 = np.asarray(ids_no_eos, dtype=np.int64)
             canon_ids = self.canon_lut[ids64]
-            bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
             i_arg = arg_pos - 1
 
-            arg_keys = bg_canon[i_arg]
+            arg_keys = (canon_ids[i_arg] << 16) | canon_ids[i_arg + 1]
             uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
             U = len(uniq_keys)
 
-            last_i_arg = np.full(U, -1, dtype=np.int64)
-            np.maximum.at(last_i_arg, inv_arg, i_arg)
-
-            idx_c = np.searchsorted(uniq_keys, bg_canon)
-            hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
-            q_c = np.flatnonzero(hit_c)
-            u_c = idx_c[q_c]
+            pres2 = np.zeros(65536, dtype=np.bool_)
+            pres2[uniq_keys & 0xFFFF] = True
+            cand_q = np.flatnonzero(pres2[canon_ids[1:] & 0xFFFF])
 
             first_q = np.full(U, n_ids + 1, dtype=np.int64)
-            if len(q_c) > 0:
-                np.minimum.at(first_q, u_c, q_c)
+            if len(cand_q) > 0:
+                cand_bg = (canon_ids[cand_q] << 16) | canon_ids[cand_q + 1]
+                idx_c = np.searchsorted(uniq_keys, cand_bg)
+                hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == cand_bg)
+                if np.any(hit_c):
+                    np.minimum.at(first_q, idx_c[hit_c], cand_q[hit_c])
 
             is_copy = first_q[inv_arg] < i_arg
             full_cat[arg_pos[is_copy]] = 7
@@ -1246,39 +1292,43 @@ class ToolArgsTokenTagger:
             is_arg_any = (cat_slice == 6) | (cat_slice == 7)
             arg3_end = np.flatnonzero(is_arg_any[2:] & is_arg_any[1:-1]) + 2 if n_ids >= 3 else np.empty(0, dtype=np.int64)
             if len(arg3_end) > 0:
-                tg_canon = (canon_ids[:-2] << 32) | (canon_ids[1:-1] << 16) | canon_ids[2:]
                 i3_arg = arg3_end - 2
-                u3_keys, inv3_arg = np.unique(tg_canon[i3_arg], return_inverse=True)
+                arg3_keys = (canon_ids[i3_arg] << 32) | (canon_ids[i3_arg + 1] << 16) | canon_ids[i3_arg + 2]
+                u3_keys, inv3_arg = np.unique(arg3_keys, return_inverse=True)
                 U3 = len(u3_keys)
                 last3_arg = np.full(U3, -1, dtype=np.int64)
                 np.maximum.at(last3_arg, inv3_arg, i3_arg)
-                idx3 = np.searchsorted(u3_keys, tg_canon)
-                hit3 = (idx3 < U3) & (u3_keys[np.minimum(idx3, U3 - 1)] == tg_canon)
-                q3 = np.flatnonzero(hit3)
-                if len(q3) > 0:
-                    uu3 = idx3[q3]
-                    rare3 = np.bincount(uu3, minlength=U3) <= 8
-                    vq3 = q3[(q3 < last3_arg[uu3]) & rare3[uu3]]
-                    if len(vq3) > 0:
-                        src_raw = np.zeros(n_ids, dtype=bool)
-                        src_raw[vq3] = True
-                        src_raw[vq3 + 1] = True
-                        src_raw[vq3 + 2] = True
-                        pad8 = np.empty(n_ids + 2, dtype=np.int8)
-                        pad8[0] = 0
-                        pad8[1:-1] = src_raw.view(np.int8)
-                        pad8[-1] = 0
-                        df8 = np.diff(pad8)
-                        rs8 = np.flatnonzero(df8 == 1)
-                        re8 = np.flatnonzero(df8 == -1)
-                        cs_b = np.empty(n_ids + 1, dtype=np.int64)
-                        cs_b[0] = 0
-                        np.cumsum(pb_lens[canon_ids], out=cs_b[1:])
-                        src_tok_mask = np.zeros(n_ids, dtype=bool)
-                        for a8, b8 in zip(rs8.tolist(), re8.tolist()):
-                            if (b8 - a8) >= 4 or (cs_b[b8] - cs_b[a8]) >= 14:
-                                src_tok_mask[a8:b8] = True
-                        cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
+                pres3_2 = np.zeros(65536, dtype=np.bool_)
+                pres3_1 = np.zeros(65536, dtype=np.bool_)
+                pres3_2[u3_keys & 0xFFFF] = True
+                pres3_1[(u3_keys >> 16) & 0xFFFF] = True
+                cand3 = np.flatnonzero(pres3_2[canon_ids[2:] & 0xFFFF] & pres3_1[canon_ids[1:-1] & 0xFFFF])
+                if len(cand3) > 0:
+                    cand_tg = (canon_ids[cand3] << 32) | (canon_ids[cand3 + 1] << 16) | canon_ids[cand3 + 2]
+                    idx3 = np.searchsorted(u3_keys, cand_tg)
+                    hit3 = (idx3 < U3) & (u3_keys[np.minimum(idx3, U3 - 1)] == cand_tg)
+                    q3 = cand3[hit3]
+                    if len(q3) > 0:
+                        uu3 = idx3[hit3]
+                        rare3 = np.bincount(uu3, minlength=U3) <= 8
+                        vq3 = q3[(q3 < last3_arg[uu3]) & rare3[uu3]]
+                        if len(vq3) > 0:
+                            src_raw = np.zeros(n_ids, dtype=bool)
+                            src_raw[vq3] = True
+                            src_raw[vq3 + 1] = True
+                            src_raw[vq3 + 2] = True
+                            pad8 = np.empty(n_ids + 2, dtype=np.int8)
+                            pad8[0] = 0
+                            pad8[1:-1] = src_raw.view(np.int8)
+                            pad8[-1] = 0
+                            df8 = np.diff(pad8)
+                            rs8 = np.flatnonzero(df8 == 1)
+                            re8 = np.flatnonzero(df8 == -1)
+                            src_tok_mask = np.zeros(n_ids, dtype=bool)
+                            for a8, b8 in zip(rs8.tolist(), re8.tolist()):
+                                if (b8 - a8) >= 4 or int(pb_lens[canon_ids[a8:b8]].sum()) >= 14:
+                                    src_tok_mask[a8:b8] = True
+                            cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
 
         return full_cat[c_lo:c_hi].copy()
 
@@ -1292,6 +1342,7 @@ def pretag_corpus_parallel(
     rank: int,
     world: int,
     use_ddp: bool,
+    tok_json_path: str = "",
 ):
     """Tags all sessions in `toks` ONCE across all `world` ranks in parallel before `clock.init()`,
     writing `merged_cats.u8` (`1 byte/tok`, bit-exact to per-step `tag_session_slice`).
@@ -1309,32 +1360,109 @@ def pretag_corpus_parallel(
     bounds = np.linspace(0, n_docs, world + 1, dtype=np.int64)
     d0, d1 = int(bounds[rank]), int(bounds[rank + 1])
     if d1 > d0 and total_toks > 0:
-        fd_out = os.open(cats_path, os.O_WRONLY)
-        try:
-            buf_parts = []
-            buf_start = int(offs[d0, 0])
-            buf_bytes = 0
-            for s_idx in range(d0, d1):
-                slo, shi = int(offs[s_idx, 0]), int(offs[s_idx, 1])
-                L = shi - slo
-                if L <= 0:
-                    continue
-                has_eos = int(toks[shi - 1]) == eos_id
-                ids_no_eos = np.asarray(toks[slo:shi - int(has_eos)], dtype=np.int64)
-                c_arr = tagger.tag_session_slice(ids_no_eos, 0, L)
-                buf_parts.append(c_arr)
-                buf_bytes += L
-                if buf_bytes >= (8 << 20):
+        n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
+        k_sub = min(4, max(1, (n_cpu // max(1, world)) // 2))
+        merged_path = os.path.join(tmp_dir, "merged.u16")
+        did_subproc = False
+        if (
+            k_sub >= 2
+            and (d1 - d0) >= 256
+            and ES is not None
+            and tok_json_path
+            and os.path.isfile(tok_json_path)
+            and os.path.isfile(merged_path)
+        ):
+            lut_p = os.path.join(tmp_dir, f"pt_lut_r{rank}.npy")
+            offs_p = os.path.join(tmp_dir, f"pt_offs_r{rank}.npy")
+            cfg_paths = []
+            procs = []
+            try:
+                np.save(lut_p, np.asarray(tagger.canon_lut, dtype=np.int64))
+                np.save(offs_p, offs)
+                w_env = dict(os.environ)
+                w_env["CUDA_VISIBLE_DEVICES"] = ""
+                w_env["PYTHONDONTWRITEBYTECODE"] = "1"
+                w_env["OMP_NUM_THREADS"] = "1"
+                w_env["MKL_NUM_THREADS"] = "1"
+                w_env["OPENBLAS_NUM_THREADS"] = "1"
+                w_env["TOKENIZERS_PARALLELISM"] = "false"
+                script_p = os.path.abspath(ES.__file__)
+                sub_b = np.linspace(d0, d1, k_sub + 1, dtype=np.int64)
+                for w_i in range(k_sub):
+                    sd0, sd1 = int(sub_b[w_i]), int(sub_b[w_i + 1])
+                    if sd1 <= sd0:
+                        continue
+                    cfg_p = os.path.join(tmp_dir, f"pt_cfg_r{rank}_w{w_i}.json")
+                    with open(cfg_p, "w", encoding="utf-8") as fc:
+                        json.dump(
+                            {
+                                "tok_json_path": tok_json_path,
+                                "canon_lut_path": lut_p,
+                                "eos_id": int(eos_id),
+                                "total_toks": total_toks,
+                                "merged_path": merged_path,
+                                "offs_path": offs_p,
+                                "cats_path": cats_path,
+                                "d0": sd0,
+                                "d1": sd1,
+                            },
+                            fc,
+                        )
+                    cfg_paths.append(cfg_p)
+                    procs.append(
+                        subprocess.Popen(
+                            [sys.executable, "-u", script_p, "--pretag-json", cfg_p],
+                            env=w_env,
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            close_fds=True,
+                        )
+                    )
+                rcs = [p.wait() for p in procs]
+                did_subproc = bool(procs) and all(rc == 0 for rc in rcs)
+            except Exception:
+                for p in procs:
+                    try:
+                        p.kill()
+                        p.wait(timeout=0.5)
+                    except Exception:
+                        pass
+                did_subproc = False
+            finally:
+                for fp in [lut_p, offs_p, *cfg_paths]:
+                    try:
+                        os.unlink(fp)
+                    except OSError:
+                        pass
+
+        if not did_subproc:
+            fd_out = os.open(cats_path, os.O_WRONLY)
+            try:
+                buf_parts = []
+                buf_start = int(offs[d0, 0])
+                buf_bytes = 0
+                for s_idx in range(d0, d1):
+                    slo, shi = int(offs[s_idx, 0]), int(offs[s_idx, 1])
+                    L = shi - slo
+                    if L <= 0:
+                        continue
+                    has_eos = int(toks[shi - 1]) == eos_id
+                    ids_no_eos = np.asarray(toks[slo:shi - int(has_eos)], dtype=np.int64)
+                    c_arr = tagger.tag_session_slice(ids_no_eos, 0, L)
+                    buf_parts.append(c_arr)
+                    buf_bytes += L
+                    if buf_bytes >= (8 << 20):
+                        raw_b = np.concatenate(buf_parts).tobytes()
+                        os.pwrite(fd_out, raw_b, buf_start)
+                        buf_start += len(raw_b)
+                        buf_parts.clear()
+                        buf_bytes = 0
+                if buf_parts:
                     raw_b = np.concatenate(buf_parts).tobytes()
                     os.pwrite(fd_out, raw_b, buf_start)
-                    buf_start += len(raw_b)
-                    buf_parts.clear()
-                    buf_bytes = 0
-            if buf_parts:
-                raw_b = np.concatenate(buf_parts).tobytes()
-                os.pwrite(fd_out, raw_b, buf_start)
-        finally:
-            os.close(fd_out)
+            finally:
+                os.close(fd_out)
 
     if use_ddp:
         dist.barrier()
@@ -3094,7 +3222,8 @@ def _run_main():
         )
         tagger = ToolArgsTokenTagger(ctok)
         cats_mmap, pretag_s = pretag_corpus_parallel(
-            toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp
+            toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp,
+            tok_json_path=os.path.join(args.out, "custom_tok.json"),
         )
         qmc_cs64 = build_qmc_utility_cs64(cats_mmap) if int(args.win_qmc) else None
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)

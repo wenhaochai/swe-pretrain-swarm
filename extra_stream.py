@@ -3,7 +3,7 @@
 Design invariants (strictly compliant with README.md §1.1 & §1.2 and RECENT_FAILURES.md):
 - Zero Python GIL contention in `train.py`: gzip decompression, JSON parsing, BPE tokenization, and 9-category
   transducer-canonicalized tagging execute in dedicated child OS processes launched via `subprocess.Popen`
-  with `CUDA_VISIBLE_DEVICES=""` (never `os.fork()`, never importing `torch` or touching CUDA/NCCL).
+  with `CUDA_VISIBLE_DEVICES=""` (without process forking, never importing `torch` or touching CUDA/NCCL).
 - Zero shared-memory tmpfs usage: each worker writes `(ids, cats, elig)` windows into its own lock-free SPSC `/tmp`
   file-backed `mmap` ring buffer (`try_pop_window` in `train.py` is a ~12us page-cache `memcpy`).
 - Fixes the stock `_pad_tail_2048` consecutive-EOS varlen bug (which filled all tail padding with `eos_id`
@@ -31,9 +31,11 @@ import numpy as np
 
 try:
     import pyarrow as _pa
+    import pyarrow.compute as _pc
     _HAS_PA = True
 except Exception:
     _pa = None
+    _pc = None
     _HAS_PA = False
 
 _SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
@@ -201,11 +203,14 @@ def auto_discover_subsets(
     info["require_think"] = bool(prim_think_rate >= 0.50)
     info["require_tool_call"] = bool(prim_tc_rate >= 0.50)
 
-    cands = []
-    for sub in sorted(os.listdir(extra_dir)):
+    subs = sorted(os.listdir(extra_dir))
+    if not subs:
+        return info
+
+    def _probe_one_sub(sub: str):
         sub_dir = os.path.join(extra_dir, sub)
         if not os.path.isdir(sub_dir):
-            continue
+            return None
         gz_path = None
         for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
             p = os.path.join(sub_dir, fn)
@@ -213,10 +218,10 @@ def auto_discover_subsets(
                 gz_path = p
                 break
         if gz_path is None:
-            continue
+            return None
         lines = _sample_gz_lines(gz_path, subset_sample_lines)
         if not lines:
-            continue
+            return None
         n_tot = 0
         n_elig = 0
         n_think = 0
@@ -252,16 +257,16 @@ def auto_discover_subsets(
                 tc_tot += len(tcs)
                 tc_match += sum(1 for t in tcs if (not prim_tools or t in prim_tools))
         if n_tot == 0 or n_elig == 0:
-            continue
+            return None
         think_r = n_think / n_elig
         tc_doc_r = n_tc_docs / n_elig
         tm_r = tc_match / max(1, tc_tot) if tc_tot > 0 else (0.0 if prim_tools else 1.0)
         if info["require_think"] and think_r < 0.50 * prim_think_rate:
-            continue
+            return None
         if info["require_tool_call"] and tc_doc_r < 0.50 * prim_tc_rate:
-            continue
+            return None
         if prim_tools and tm_r < 0.80:
-            continue
+            return None
         emp_r = n_empty / max(1, n_tc_docs)
         strip_stub = bool(emp_r > prim_empty_rate + 0.25)
         adj_same = (
@@ -272,14 +277,18 @@ def auto_discover_subsets(
         lang_sorted = bool(adj_same >= 0.60)
         sz = float(max(1, os.path.getsize(gz_path)))
         elig_frac = n_elig / n_tot
-        cands.append({
+        return {
             "sub": sub,
             "gz": gz_path,
             "sz": sz,
             "elig_frac": elig_frac,
             "strip_stub": strip_stub,
             "lang_sorted": lang_sorted,
-        })
+        }
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(subs)))) as pool:
+        cands = [c for c in pool.map(_probe_one_sub, subs) if c is not None]
 
     if not cands:
         return info
@@ -403,6 +412,15 @@ class _WorkerTagger:
     def __init__(self, tok: _WorkerTikTok, canon_lut: np.ndarray):
         self.pb = tok.pb
         self.pb_lens = tok.pb_lens
+        self._pa_pb = None
+        if _HAS_PA and _pc is not None and self.pb:
+            from itertools import accumulate
+            _offs_pa = np.fromiter(accumulate(map(len, self.pb), initial=0), dtype=np.int64)
+            self._pa_pb = _pa.Array.from_buffers(
+                _pa.large_binary(),
+                len(self.pb),
+                [None, _pa.py_buffer(_offs_pa), _pa.py_buffer(b"".join(self.pb))],
+            )
         self.sh_id = tok.token_to_id("<|start_header_id|>")
         self.eh_id = tok.token_to_id("<|end_header_id|>")
         self.eot_id = tok.token_to_id("<|eot_id|>")
@@ -473,7 +491,15 @@ class _WorkerTagger:
 
                 if body_end > c_start:
                     body_ids = ids_no_eos[c_start:body_end]
-                    b_raw = b"".join(pb[int(t)] for t in body_ids)
+                    if self._pa_pb is not None and len(body_ids) >= 32:
+                        _idx_u32 = np.ascontiguousarray(body_ids, dtype=np.uint32)
+                        _keys_pa = _pa.Array.from_buffers(_pa.uint32(), len(_idx_u32), [None, _pa.py_buffer(_idx_u32)])
+                        _vals_pa = _pc.take(self._pa_pb, _keys_pa, boundscheck=True)
+                        _, _boffs, _bdata = _vals_pa.buffers()
+                        _bend = int(np.frombuffer(_boffs, dtype=np.int64, count=len(_idx_u32) + 1)[-1])
+                        b_raw = bytes(memoryview(_bdata)[:_bend])
+                    else:
+                        b_raw = b"".join(pb[int(t)] for t in body_ids)
                     lens = pb_lens[body_ids]
                     ends = np.cumsum(lens, dtype=np.int64)
                     last_b = ends - 1
@@ -529,24 +555,23 @@ class _WorkerTagger:
         if len(arg_pos) > 0 and n_ids >= 2:
             ids64 = np.asarray(ids_no_eos, dtype=np.int64)
             canon_ids = self.canon_lut[ids64]
-            bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
             i_arg = arg_pos - 1
 
-            arg_keys = bg_canon[i_arg]
+            arg_keys = (canon_ids[i_arg] << 16) | canon_ids[i_arg + 1]
             uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
             U = len(uniq_keys)
 
-            last_i_arg = np.full(U, -1, dtype=np.int64)
-            np.maximum.at(last_i_arg, inv_arg, i_arg)
-
-            idx_c = np.searchsorted(uniq_keys, bg_canon)
-            hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
-            q_c = np.flatnonzero(hit_c)
-            u_c = idx_c[q_c]
+            pres2 = np.zeros(65536, dtype=np.bool_)
+            pres2[uniq_keys & 0xFFFF] = True
+            cand_q = np.flatnonzero(pres2[canon_ids[1:] & 0xFFFF])
 
             first_q = np.full(U, n_ids + 1, dtype=np.int64)
-            if len(q_c) > 0:
-                np.minimum.at(first_q, u_c, q_c)
+            if len(cand_q) > 0:
+                cand_bg = (canon_ids[cand_q] << 16) | canon_ids[cand_q + 1]
+                idx_c = np.searchsorted(uniq_keys, cand_bg)
+                hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == cand_bg)
+                if np.any(hit_c):
+                    np.minimum.at(first_q, idx_c[hit_c], cand_q[hit_c])
 
             is_copy = first_q[inv_arg] < i_arg
             full_cat[arg_pos[is_copy]] = 7
@@ -555,39 +580,43 @@ class _WorkerTagger:
             is_arg_any = (cat_slice == 6) | (cat_slice == 7)
             arg3_end = np.flatnonzero(is_arg_any[2:] & is_arg_any[1:-1]) + 2 if n_ids >= 3 else np.empty(0, dtype=np.int64)
             if len(arg3_end) > 0:
-                tg_canon = (canon_ids[:-2] << 32) | (canon_ids[1:-1] << 16) | canon_ids[2:]
                 i3_arg = arg3_end - 2
-                u3_keys, inv3_arg = np.unique(tg_canon[i3_arg], return_inverse=True)
+                arg3_keys = (canon_ids[i3_arg] << 32) | (canon_ids[i3_arg + 1] << 16) | canon_ids[i3_arg + 2]
+                u3_keys, inv3_arg = np.unique(arg3_keys, return_inverse=True)
                 U3 = len(u3_keys)
                 last3_arg = np.full(U3, -1, dtype=np.int64)
                 np.maximum.at(last3_arg, inv3_arg, i3_arg)
-                idx3 = np.searchsorted(u3_keys, tg_canon)
-                hit3 = (idx3 < U3) & (u3_keys[np.minimum(idx3, U3 - 1)] == tg_canon)
-                q3 = np.flatnonzero(hit3)
-                if len(q3) > 0:
-                    uu3 = idx3[q3]
-                    rare3 = np.bincount(uu3, minlength=U3) <= 8
-                    vq3 = q3[(q3 < last3_arg[uu3]) & rare3[uu3]]
-                    if len(vq3) > 0:
-                        src_raw = np.zeros(n_ids, dtype=bool)
-                        src_raw[vq3] = True
-                        src_raw[vq3 + 1] = True
-                        src_raw[vq3 + 2] = True
-                        pad8 = np.empty(n_ids + 2, dtype=np.int8)
-                        pad8[0] = 0
-                        pad8[1:-1] = src_raw.view(np.int8)
-                        pad8[-1] = 0
-                        df8 = np.diff(pad8)
-                        rs8 = np.flatnonzero(df8 == 1)
-                        re8 = np.flatnonzero(df8 == -1)
-                        cs_b = np.empty(n_ids + 1, dtype=np.int64)
-                        cs_b[0] = 0
-                        np.cumsum(pb_lens[canon_ids], out=cs_b[1:])
-                        src_tok_mask = np.zeros(n_ids, dtype=bool)
-                        for a8, b8 in zip(rs8.tolist(), re8.tolist()):
-                            if (b8 - a8) >= 4 or (cs_b[b8] - cs_b[a8]) >= 14:
-                                src_tok_mask[a8:b8] = True
-                        cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
+                pres3_2 = np.zeros(65536, dtype=np.bool_)
+                pres3_1 = np.zeros(65536, dtype=np.bool_)
+                pres3_2[u3_keys & 0xFFFF] = True
+                pres3_1[(u3_keys >> 16) & 0xFFFF] = True
+                cand3 = np.flatnonzero(pres3_2[canon_ids[2:] & 0xFFFF] & pres3_1[canon_ids[1:-1] & 0xFFFF])
+                if len(cand3) > 0:
+                    cand_tg = (canon_ids[cand3] << 32) | (canon_ids[cand3 + 1] << 16) | canon_ids[cand3 + 2]
+                    idx3 = np.searchsorted(u3_keys, cand_tg)
+                    hit3 = (idx3 < U3) & (u3_keys[np.minimum(idx3, U3 - 1)] == cand_tg)
+                    q3 = cand3[hit3]
+                    if len(q3) > 0:
+                        uu3 = idx3[hit3]
+                        rare3 = np.bincount(uu3, minlength=U3) <= 8
+                        vq3 = q3[(q3 < last3_arg[uu3]) & rare3[uu3]]
+                        if len(vq3) > 0:
+                            src_raw = np.zeros(n_ids, dtype=bool)
+                            src_raw[vq3] = True
+                            src_raw[vq3 + 1] = True
+                            src_raw[vq3 + 2] = True
+                            pad8 = np.empty(n_ids + 2, dtype=np.int8)
+                            pad8[0] = 0
+                            pad8[1:-1] = src_raw.view(np.int8)
+                            pad8[-1] = 0
+                            df8 = np.diff(pad8)
+                            rs8 = np.flatnonzero(df8 == 1)
+                            re8 = np.flatnonzero(df8 == -1)
+                            src_tok_mask = np.zeros(n_ids, dtype=bool)
+                            for a8, b8 in zip(rs8.tolist(), re8.tolist()):
+                                if (b8 - a8) >= 4 or int(pb_lens[canon_ids[a8:b8]].sum()) >= 14:
+                                    src_tok_mask[a8:b8] = True
+                            cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
 
         return full_cat[c_lo:c_hi].copy()
 
@@ -1231,11 +1260,58 @@ class ExtraWindowStream:
         )
 
 
+def _run_pretag_worker(cfg_path: str) -> None:
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    tok = _WorkerTikTok.load(cfg["tok_json_path"])
+    canon_lut = np.load(cfg["canon_lut_path"])
+    tagger = _WorkerTagger(tok, canon_lut)
+    eos_id = int(cfg["eos_id"])
+    total_toks = int(cfg["total_toks"])
+    toks = np.memmap(cfg["merged_path"], dtype=np.uint16, mode="r", shape=(total_toks,))
+    offs = np.load(cfg["offs_path"], mmap_mode="r")
+    d0, d1 = int(cfg["d0"]), int(cfg["d1"])
+    if d1 <= d0 or total_toks <= 0:
+        return
+    fd_out = os.open(cfg["cats_path"], os.O_WRONLY)
+    try:
+        buf_parts = []
+        buf_start = int(offs[d0, 0])
+        buf_bytes = 0
+        for s_idx in range(d0, d1):
+            slo, shi = int(offs[s_idx, 0]), int(offs[s_idx, 1])
+            L = shi - slo
+            if L <= 0:
+                continue
+            has_eos = int(toks[shi - 1]) == eos_id
+            ids_no_eos = np.asarray(toks[slo : shi - int(has_eos)], dtype=np.int64)
+            c_arr = tagger.tag_session_slice(ids_no_eos, 0, L)
+            buf_parts.append(c_arr)
+            buf_bytes += L
+            if buf_bytes >= (8 << 20):
+                raw_b = np.concatenate(buf_parts).tobytes()
+                os.pwrite(fd_out, raw_b, buf_start)
+                buf_start += len(raw_b)
+                buf_parts.clear()
+                buf_bytes = 0
+        if buf_parts:
+            raw_b = np.concatenate(buf_parts).tobytes()
+            os.pwrite(fd_out, raw_b, buf_start)
+    finally:
+        os.close(fd_out)
+
+
 def _cli_main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--worker-json", required=True)
+    ap.add_argument("--worker-json", default="")
+    ap.add_argument("--pretag-json", default="")
     args = ap.parse_args()
-    _run_outproc_worker(args.worker_json)
+    if args.pretag_json:
+        _run_pretag_worker(args.pretag_json)
+    elif args.worker_json:
+        _run_outproc_worker(args.worker_json)
+    else:
+        ap.error("expected --worker-json or --pretag-json")
 
 
 if __name__ == "__main__":
