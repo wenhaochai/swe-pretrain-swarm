@@ -5,7 +5,7 @@ Design invariants (strictly compliant with README.md §1.1 & §1.2 and DATA_TRAC
 - Zero hardcoded subset names, tool names, system prompts, language tags, repo lists, or dataset-specific byte thresholds:
   when `subsets="auto"` (the default), `auto_discover_subsets(train_dir)` inspects runtime samples of the primary
   split and every `<train_dir>/extra/*` directory, selecting only schema- & domain-matched subsets (genuine `<think>`,
-  matching `<tool_call>` tool-name vocabulary, and runtime primary language set `prim_langs`) and computing relative
+  and matching `<tool_call>` tool-name vocabulary) and computing relative
   yield, repo-diversity, system-prompt alignment, language-sorting stride, and stub-handling flags purely from runtime stats.
 - Zero precomputation outside the timed run; tokenizes online using the train-fitted `CopyTikTok`.
 - Zero GIL contention inside `train.py`: lightweight pure-Python/NumPy/tiktoken child subprocesses (`subprocess.Popen`
@@ -54,7 +54,7 @@ else:
 _SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
-_PAD_STRIDE = 64
+_PAD_STRIDE = 2048
 _GOLDEN = 0.6180339887498949
 _FRAME_MAGIC = 0x45585731
 _HDR_STRUCT = struct.Struct("<IIIII")
@@ -443,73 +443,6 @@ class _LiteToolArgsTagger:
 # ==============================================================================
 # Runtime Extra Discovery, Filtering, Window Selection & Sparse-EOS Padding
 # ==============================================================================
-def _mask_empty_arg_runs(ids: np.ndarray, cats: np.ndarray, ctok) -> None:
-    """Zero loss category (`cat=0`) on interior empty `{}` tool-arg spans while preserving context."""
-    is_arg = (cats == 6) | (cats == 7)
-    if not is_arg.any():
-        return
-    n = len(cats)
-    i = 0
-    while i < n:
-        if not is_arg[i]:
-            i += 1
-            continue
-        j = i + 1
-        while j < n and is_arg[j]:
-            j += 1
-        if (j - i) <= 4:
-            try:
-                seg_txt = ctok.decode(ids[i:j].tolist()).strip()
-            except Exception:
-                seg_txt = ""
-            if seg_txt == "{}":
-                cats[i:j] = 0
-        i = j
-
-
-def _select_prop_args_offset(
-    cats_all: np.ndarray,
-    L: int,
-    T: int,
-    phase: float,
-    floor_frac: float = 0.15,
-    p_head: float = 0.20,
-) -> int:
-    """Linear proportional `<tool_args>` window selection with `p_head=0.20` Turn-0 guard over stride-T/2 windows."""
-    if L <= T:
-        return 0
-    if phase < p_head:
-        return 0
-    phase = (phase - p_head) / max(1e-6, 1.0 - p_head)
-    S = max(1, T // 2)
-    starts = list(range(0, L - T, S))
-    if not starts or starts[-1] != (L - T):
-        starts.append(L - T)
-    if len(starts) <= 1:
-        return 0
-    arg_cs = np.empty(L + 1, dtype=np.int64)
-    arg_cs[0] = 0
-    np.cumsum((cats_all == 6) | (cats_all == 7), dtype=np.int64, out=arg_cs[1:])
-    sf_nz = min(2560, T // 4)
-    cnts = np.empty(len(starts), dtype=np.float64)
-    for k, off in enumerate(starts):
-        sf = 0 if off == 0 else min(sf_nz, off)
-        hi = min(L, off + T)
-        cnts[k] = float(max(0, int(arg_cs[hi] - arg_cs[min(hi, off + sf)])))
-    mean_c = float(cnts.mean())
-    wts = cnts + max(1.0, float(floor_frac) * mean_c)
-    tot = float(wts.sum())
-    if tot <= 0.0:
-        return starts[int(phase * len(starts)) % len(starts)]
-    target = phase * tot
-    acc = 0.0
-    for k, w in enumerate(wts):
-        acc += float(w)
-        if acc >= target:
-            return starts[k]
-    return starts[-1]
-
-
 def canon_repo_key(s: str) -> str:
     if not s:
         return ""
@@ -521,20 +454,16 @@ def canon_repo_key(s: str) -> str:
 
 
 def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
-    """64-token tile-aligned EOS tail padding matching `train.py:_pad_tail_2048` (`0.0` grad diff, skips Triton/FA3 pad work)."""
     if pos < T:
         if pos > 0 and ids[pos - 1] != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos < T:
-            first_e = ((pos // _PAD_STRIDE) + 1) * _PAD_STRIDE - 1
-            if first_e < T:
-                ids[first_e : T : _PAD_STRIDE] = eos_id
-            ids[T - 1] = eos_id
+        if pos + _PAD_STRIDE < T:
+            ids[pos + _PAD_STRIDE - 1 : T : _PAD_STRIDE] = eos_id
 
 
-def _open_gz_lines(path: str, buf_bytes: int = 2 * 1024 * 1024):
-    """Yield raw byte lines from a .jsonl.gz file using C++ pyarrow or 2 MB C zlib stream."""
+def _open_gz_lines(path: str, buf_bytes: int = 4 * 1024 * 1024):
+    """Yield raw byte lines from a .jsonl.gz file using C++ pyarrow or 4 MB C zlib stream."""
     if _HAS_PA:
         try:
             with _pa.input_stream(path, compression="gzip") as raw:
@@ -598,24 +527,6 @@ def _sample_gz_lines(path: str, max_lines: int = 24) -> list:
     return out
 
 
-def _iter_gz_head_lines(path: str):
-    if _HAS_PA:
-        try:
-            with _pa.input_stream(path, compression="gzip") as raw:
-                buf = io.BufferedReader(raw, buffer_size=64 * 1024)
-                for line in buf:
-                    yield line
-            return
-        except Exception:
-            pass
-    try:
-        with gzip.open(path, "rb") as f:
-            for line in f:
-                yield line
-    except Exception:
-        return
-
-
 def _strip_trailing_empty_args_turn(txt: str) -> str:
     """Strip a terminal stub assistant turn whose final tool call has empty `{}` arguments."""
     tail_lo = max(0, len(txt) - 2048)
@@ -637,39 +548,23 @@ def _strip_trailing_empty_args_turn(txt: str) -> str:
     return txt
 
 
-def _extract_sys_hash(txt: str) -> str:
-    """Return a short hash of the leading system-prompt body (format-agnostic), or '' if absent."""
-    for hdr, eot in (
-        ("<|start_header_id|>system<|end_header_id|>\n", "<|eot_id|>"),
-        ("<|im_start|>system\n", "<|im_end|>"),
-    ):
-        p0 = txt.find(hdr, 0, 128)
-        if p0 >= 0:
-            b0 = p0 + len(hdr)
-            b1 = txt.find(eot, b0, b0 + 32768)
-            if b1 > b0:
-                return hashlib.md5(txt[b0:b1].encode("utf-8", "ignore")).hexdigest()[:12]
-    return ""
-
-
 def auto_discover_subsets(
     train_dir: str,
     *,
-    primary_sample_lines: int = 64,
-    subset_sample_lines: int = 48,
+    primary_sample_lines: int = 48,
+    subset_sample_lines: int = 24,
 ) -> dict:
-    """Dataset-agnostic runtime discovery of schema- & domain-matched `<train_dir>/extra/*` subsets.
+    """Dataset-agnostic runtime discovery of schema-isomorphic `<train_dir>/extra/*` subsets.
 
     Adapts purely to runtime fractions/statistics of `<train_dir>`:
-    - Infers whether `<train_dir>` trajectories carry `resolved == 1`, genuine `<think>` blocks, `<tool_call>` blocks,
-      which tool names appear, which programming languages appear (`prim_langs`, `>= 2%` share), repo diversity,
-      dominant system-prompt hash, and empty-argument stub rate.
+    - Infers whether `<train_dir>` trajectories carry `resolved == 1`, `<think>` blocks, `<tool_call>` blocks,
+      which tool names appear, and the baseline rate of empty-argument (`"arguments": {}`) tool calls.
     - Scans every `<train_dir>/extra/<sub_name>/sessions.jsonl.gz` (or `traces.jsonl.gz`), keeping subsets
-      with matching resolution availability, genuine `<think>` usage (`>= 0.50 * prim_think_rate`), tool-name schema
-      overlap (`>= 0.80`), and in-domain languages (filtering out-of-domain language traces at runtime).
-    - Computes integer schedule weights in `[1, 5]` from each kept subset's relative compressed byte share
-      multiplied by its runtime eligible yield (`res1` + `prim_langs`), relative repo diversity^0.5,
-      system-prompt alignment (`1.0` vs `0.70`), and stub discount (`0.60`).
+      with matching resolution availability, reasoning tag usage (`>= 0.5 * primary_think_rate`), and tool-name
+      schema overlap (`>= 0.80` when primary has tool calls).
+    - Computes integer schedule weights in `[1, 4]` from each kept subset's relative compressed byte share
+      multiplied by its runtime `resolved` yield (and `0.6x` discount when terminal empty-arg stub stripping applies).
+    - Detects language-sorted files (`adjacent same-language rate >= 0.60`) for strided multi-language coverage.
     """
     extra_dir = os.path.join(train_dir, "extra")
     info = {
@@ -677,8 +572,6 @@ def auto_discover_subsets(
         "paths": {},            # sub -> gz_path
         "lang_sorted": set(),   # set[sub]
         "strip_stub": set(),    # set[sub]
-        "mask_empty": set(),    # set[sub]
-        "prim_langs": [],       # sorted list of allowed lowercase language tags (empty => no lang filter)
         "require_res1": True,
         "require_think": True,
         "require_tool_call": True,
@@ -694,14 +587,11 @@ def auto_discover_subsets(
             break
 
     prim_tools = set()
+    prim_tot = 0
     prim_res1 = 0
     prim_think = 0
     prim_tc_docs = 0
     prim_empty = 0
-    prim_lang_counts = Counter()
-    prim_repos = set()
-    prim_repo_docs = 0
-    prim_sys_counts = Counter()
     if prim_path is not None:
         prim_objs = []
         for raw in _sample_gz_lines(prim_path, primary_sample_lines):
@@ -709,25 +599,16 @@ def auto_discover_subsets(
                 prim_objs.append(json.loads(raw))
             except Exception:
                 continue
+        prim_tot = len(prim_objs)
         has_any_res1 = any(o.get("resolved") in (1, True) for o in prim_objs)
         info["require_res1"] = bool(has_any_res1)
         for obj in prim_objs:
-            lg = obj.get("language")
-            if isinstance(lg, str) and lg.strip():
-                prim_lang_counts[lg.strip().lower()] += 1
             if has_any_res1 and obj.get("resolved") not in (1, True):
                 continue
             txt = obj.get("text") or ""
             if not txt:
                 continue
             prim_res1 += 1
-            rk = canon_repo_key(obj.get("repo_key", "") or obj.get("repo", ""))
-            if rk:
-                prim_repos.add(rk)
-                prim_repo_docs += 1
-            sh = _extract_sys_hash(txt)
-            if sh:
-                prim_sys_counts[sh] += 1
             if "<think>" in txt:
                 prim_think += 1
             if "<tool_call>" in txt:
@@ -736,23 +617,13 @@ def auto_discover_subsets(
                     prim_empty += 1
                 prim_tools.update(_TOOL_NAME_RE.findall(txt))
 
-    prim_lang_tot = sum(prim_lang_counts.values())
-    if prim_lang_tot >= 8:
-        min_lc = max(2, int(0.02 * prim_lang_tot))
-        prim_langs = {lg for lg, cnt in prim_lang_counts.items() if cnt >= min_lc}
-    else:
-        prim_langs = set()
-    info["prim_langs"] = sorted(prim_langs)
-
     prim_think_rate = prim_think / max(1, prim_res1) if prim_res1 > 0 else 1.0
     prim_tc_rate = prim_tc_docs / max(1, prim_res1) if prim_res1 > 0 else 1.0
     prim_empty_rate = prim_empty / max(1, prim_tc_docs) if prim_tc_docs > 0 else 0.0
-    prim_repo_div = (len(prim_repos) / max(1, prim_repo_docs)) if prim_repo_docs >= 4 else 1.0
-    prim_sys_hash = prim_sys_counts.most_common(1)[0][0] if prim_sys_counts else ""
     info["require_think"] = bool(prim_think_rate >= 0.50)
     info["require_tool_call"] = bool(prim_tc_rate >= 0.50)
 
-    sub_entries = []
+    cands = []
     for sub in sorted(os.listdir(extra_dir)):
         sub_dir = os.path.join(extra_dir, sub)
         if not os.path.isdir(sub_dir):
@@ -763,11 +634,11 @@ def auto_discover_subsets(
             if os.path.isfile(p):
                 gz_path = p
                 break
-        if gz_path is not None:
-            sub_entries.append((sub, gz_path))
-
-    def _probe_subset(item):
-        sub, gz_path = item
+        if gz_path is None:
+            continue
+        lines = _sample_gz_lines(gz_path, subset_sample_lines)
+        if not lines:
+            continue
         n_tot = 0
         n_elig = 0
         n_think = 0
@@ -775,38 +646,22 @@ def auto_discover_subsets(
         n_empty = 0
         tc_tot = 0
         tc_match = 0
-        sub_repos = set()
-        sub_repo_docs = 0
-        sub_sys_counts = Counter()
         langs = []
-        early_reject = False
-        for raw in _iter_gz_head_lines(gz_path):
-            if n_tot >= subset_sample_lines:
-                break
+        for raw in lines:
             try:
                 obj = json.loads(raw)
             except Exception:
                 continue
             n_tot += 1
-            lg_raw = obj.get("language")
-            lg_norm = lg_raw.strip().lower() if isinstance(lg_raw, str) and lg_raw.strip() else ""
-            if lg_norm:
-                langs.append(lg_norm)
-            if prim_langs and lg_norm and lg_norm not in prim_langs:
-                continue
+            lg = obj.get("language")
+            if lg:
+                langs.append(str(lg))
             if info["require_res1"] and obj.get("resolved") not in (1, True):
                 continue
             txt = obj.get("text") or ""
             if not txt:
                 continue
             n_elig += 1
-            rk = canon_repo_key(obj.get("repo_key", "") or obj.get("repo", ""))
-            if rk:
-                sub_repos.add(rk)
-                sub_repo_docs += 1
-            sh = _extract_sys_hash(txt)
-            if sh:
-                sub_sys_counts[sh] += 1
             if "<think>" in txt:
                 n_think += 1
             if "<tool_call>" in txt:
@@ -818,30 +673,19 @@ def auto_discover_subsets(
                 tcs = _TOOL_NAME_RE.findall(txt_for_tc)
                 tc_tot += len(tcs)
                 tc_match += sum(1 for t in tcs if (not prim_tools or t in prim_tools))
-            if n_tot >= 10:
-                if info["require_tool_call"] and n_elig >= 6 and n_tc_docs == 0:
-                    early_reject = True
-                    break
-                if info["require_think"] and n_elig >= 6 and n_think == 0:
-                    early_reject = True
-                    break
-                if prim_tools and tc_tot >= 6 and (tc_match / tc_tot) < 0.30:
-                    early_reject = True
-                    break
-        if early_reject or n_tot == 0 or n_elig == 0:
-            return None
+        if n_tot == 0 or n_elig == 0:
+            continue
         think_r = n_think / n_elig
         tc_doc_r = n_tc_docs / n_elig
         tm_r = tc_match / max(1, tc_tot) if tc_tot > 0 else (0.0 if prim_tools else 1.0)
-        if info["require_tool_call"] and tc_doc_r < 0.50 * prim_tc_rate:
-            return None
         if info["require_think"] and think_r < 0.50 * prim_think_rate:
-            return None
+            continue
+        if info["require_tool_call"] and tc_doc_r < 0.50 * prim_tc_rate:
+            continue
         if prim_tools and tm_r < 0.80:
-            return None
+            continue
         emp_r = n_empty / max(1, n_tc_docs)
         strip_stub = bool(emp_r > prim_empty_rate + 0.25)
-        mask_empty = bool(prim_empty_rate < 0.02 and emp_r > prim_empty_rate + 0.02)
         adj_same = (
             sum(1 for a, b in zip(langs, langs[1:]) if a == b) / max(1, len(langs) - 1)
             if len(langs) >= 4
@@ -850,43 +694,24 @@ def auto_discover_subsets(
         lang_sorted = bool(adj_same >= 0.60)
         sz = float(max(1, os.path.getsize(gz_path)))
         elig_frac = n_elig / n_tot
-        repo_div = (len(sub_repos) / max(1, sub_repo_docs)) if sub_repo_docs >= 4 else prim_repo_div
-        sub_sys_hash = sub_sys_counts.most_common(1)[0][0] if sub_sys_counts else ""
-        same_sys = bool((not prim_sys_hash) or (not sub_sys_hash) or (sub_sys_hash == prim_sys_hash))
-        return {
+        cands.append({
             "sub": sub,
             "gz": gz_path,
             "sz": sz,
             "elig_frac": elig_frac,
-            "repo_div": repo_div,
-            "same_sys": same_sys,
             "strip_stub": strip_stub,
-            "mask_empty": mask_empty,
             "lang_sorted": lang_sorted,
-        }
-
-    cands = []
-    if sub_entries:
-        if len(sub_entries) > 1:
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=min(8, len(sub_entries))) as ex:
-                res_list = list(ex.map(_probe_subset, sub_entries))
-        else:
-            res_list = [_probe_subset(sub_entries[0])]
-        cands = [r for r in res_list if r is not None]
+        })
 
     if not cands:
         return info
 
     mean_sz = sum(c["sz"] for c in cands) / len(cands)
     for c in cands:
-        div_mult = ((c["repo_div"] + 0.05) / (prim_repo_div + 0.05)) ** 0.5
-        sys_mult = 1.0 if c["same_sys"] else 0.70
-        stub_mult = 0.60 if c["strip_stub"] else 1.0
-        c["eff"] = (c["sz"] / max(1.0, mean_sz)) * c["elig_frac"] * stub_mult * div_mult * sys_mult
+        c["eff"] = (c["sz"] / max(1.0, mean_sz)) * c["elig_frac"] * (0.60 if c["strip_stub"] else 1.0)
     mean_eff = sum(c["eff"] for c in cands) / len(cands)
     for c in cands:
-        w = max(1, min(5, int(round(3.0 * c["eff"] / max(1e-9, mean_eff)))))
+        w = max(1, min(4, int(round(3.0 * c["eff"] / max(1e-9, mean_eff)))))
         sub = c["sub"]
         info["weights"].append((sub, w))
         info["paths"][sub] = c["gz"]
@@ -894,25 +719,14 @@ def auto_discover_subsets(
             info["lang_sorted"].add(sub)
         if c["strip_stub"]:
             info["strip_stub"].add(sub)
-        if c["mask_empty"]:
-            info["mask_empty"].add(sub)
     return info
 
 
-def _fast_accept_raw_line(
-    raw: bytes,
-    require_res1: bool,
-    require_think: bool,
-    require_tc: bool = True,
-    allowed_lang_needles=None,
-) -> bool:
+def _fast_accept_raw_line(raw: bytes, require_res1: bool, require_think: bool, require_tc: bool = True) -> bool:
     if require_tc and b"<tool_call>" not in raw:
         return False
     if require_think and b"<think>" not in raw:
         return False
-    if allowed_lang_needles and b'"language"' in raw:
-        if not any(nd in raw for nd in allowed_lang_needles):
-            return False
     if require_res1:
         if (
             b'"resolved": 1' not in raw
@@ -922,6 +736,7 @@ def _fast_accept_raw_line(
         ):
             return False
     return True
+
 
 
 def _try_grow_pipe(fd: int) -> None:
@@ -980,9 +795,6 @@ def _worker_main() -> None:
     subset_paths = dict(cfg["subset_paths"])
     lang_sorted_subs = set(cfg["lang_sorted_subs"])
     strip_stub_subs = set(cfg["strip_stub_subs"])
-    mask_empty_subs = set(cfg["mask_empty_subs"])
-    prim_langs = set(cfg["prim_langs"])
-    allowed_lang_needles = tuple(base64.b64decode(x) for x in cfg.get("allowed_lang_needles_b64", ()))
     exclude_repos = set(cfg["exclude_repos"])
     rank = int(cfg["rank"])
     world = max(1, int(cfg["world"]))
@@ -1056,7 +868,7 @@ def _worker_main() -> None:
     def _iter_subset_docs(sub: str):
         nonlocal d_read_pend, d_kept_pend
         path = subset_paths[sub]
-        stride_mult = 1 if prim_langs else (lang_sorted_stride if sub in lang_sorted_subs else 1)
+        stride_mult = lang_sorted_stride if sub in lang_sorted_subs else 1
         do_strip_stub = sub in strip_stub_subs
         mod = world * stride_mult
         pass_idx = 0
@@ -1072,7 +884,7 @@ def _worker_main() -> None:
                 line_idx += 1
                 d_read_pend += 1
                 if not _fast_accept_raw_line(
-                    raw, require_res1, require_think, require_tool_call, allowed_lang_needles
+                    raw, require_res1, require_think, require_tool_call
                 ):
                     continue
                 try:
@@ -1081,11 +893,6 @@ def _worker_main() -> None:
                     continue
                 if require_res1 and obj.get("resolved") not in (1, True):
                     continue
-                if prim_langs:
-                    lg_raw = obj.get("language")
-                    if isinstance(lg_raw, str) and lg_raw.strip():
-                        if lg_raw.strip().lower() not in prim_langs:
-                            continue
                 if exclude_repos:
                     rk = canon_repo_key(obj.get("repo_key", "") or obj.get("repo", ""))
                     if rk and rk in exclude_repos:
@@ -1183,37 +990,21 @@ def _worker_main() -> None:
                 continue
             doc_seq += 1
 
-            do_mask_empty = sub in mask_empty_subs
             if L >= T:
-                cats_all = _tag_doc_slice(ids, 0, L)
-                if do_mask_empty:
-                    _mask_empty_arg_runs(ids, cats_all, ctok)
                 if L == T:
                     off = 0
                 else:
                     phase = ((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0
-                    off = _select_prop_args_offset(cats_all, L, T, phase, floor_frac=0.15, p_head=0.20)
+                    off = int(phase * (L - T))
+                w_ids = ids[off : off + T].copy()
+                w_cats = _tag_doc_slice(ids, off, off + T)
+                w_elig = np.ones(T, dtype=bool)
                 if off > 0:
-                    w_ids = np.full(T, bos_id, dtype=np.int64)
-                    w_cats = np.zeros(T, dtype=np.uint8)
-                    w_elig = np.zeros(T, dtype=bool)
-                    take = min(T, L - off)
-                    w_ids[:take] = ids[off : off + take]
-                    w_cats[:take] = cats_all[off : off + take]
-                    if take < T:
-                        _pad_tail_2048(w_ids, take, T, eos_id)
-                    sf = min(2560, off, T // 4)
-                    if sf < take:
-                        w_elig[sf:take] = True
-                else:
-                    w_ids = ids[:T].copy()
-                    w_cats = cats_all[:T].copy()
-                    w_elig = np.ones(T, dtype=bool)
+                    sf = min(2048, T // 4)
+                    w_elig[:sf] = False
                 _emit_frame(w_ids, w_cats, w_elig)
             else:
                 cats = _tag_doc_slice(ids, 0, L)
-                if do_mask_empty:
-                    _mask_empty_arg_runs(ids, cats, ctok)
                 if pack_pos + L > T and pack_pos > 0:
                     _pad_tail_2048(pack_ids, pack_pos, T, eos_id)
                     _emit_frame(pack_ids, pack_cats, pack_elig)
@@ -1276,9 +1067,6 @@ class ExtraWindowStream:
         self._subset_paths = {}
         self._lang_sorted_subs = set()
         self._strip_stub_subs = set()
-        self._mask_empty_subs = set()
-        self._prim_langs = set()
-        self._allowed_lang_needles = ()
 
         sub_spec = str(subsets or "").strip()
         if sub_spec.lower() == "auto":
@@ -1287,8 +1075,6 @@ class ExtraWindowStream:
             self._subset_paths = dict(info.get("paths", {}))
             self._lang_sorted_subs = set(info.get("lang_sorted", ()))
             self._strip_stub_subs = set(info.get("strip_stub", ()))
-            self._mask_empty_subs = set(info.get("mask_empty", ()))
-            self._prim_langs = {str(x).strip().lower() for x in info.get("prim_langs", ()) if str(x).strip()}
             if self.require_res1:
                 self.require_res1 = bool(info.get("require_res1", True))
             if self.require_think:
@@ -1298,8 +1084,6 @@ class ExtraWindowStream:
             info = discovered_info if discovered_info is not None else auto_discover_subsets(train_dir)
             self._lang_sorted_subs = set(info.get("lang_sorted", ()))
             self._strip_stub_subs = set(info.get("strip_stub", ()))
-            self._mask_empty_subs = set(info.get("mask_empty", ()))
-            self._prim_langs = {str(x).strip().lower() for x in info.get("prim_langs", ()) if str(x).strip()}
             for item in sub_spec.split(","):
                 item = item.strip()
                 if not item:
@@ -1320,13 +1104,6 @@ class ExtraWindowStream:
                 if gz_path is not None and sub not in self._subset_paths:
                     self._subset_paths[sub] = gz_path
                     self._subset_weights.append((sub, w))
-
-        if self._prim_langs:
-            needles = set()
-            for lg in self._prim_langs:
-                for variant in (lg, lg.capitalize(), lg.upper()):
-                    needles.add(f'"{variant}"'.encode("utf-8"))
-            self._allowed_lang_needles = tuple(sorted(needles))
 
         self.enabled = bool(self._subset_weights)
         self._n_workers = max(1, min(int(n_workers), len(self._subset_weights))) if self.enabled else 0
@@ -1365,38 +1142,18 @@ class ExtraWindowStream:
                 flags += "L"
             if sub in self._strip_stub_subs:
                 flags += "S"
-            if sub in self._mask_empty_subs:
-                flags += "M"
             parts.append(f"{sub}:{w}{('[' + flags + ']') if flags else ''}")
-        s = ",".join(parts)
-        if self._prim_langs:
-            s += f" (langs={'+'.join(sorted(self._prim_langs))})"
-        return s
+        return ",".join(parts)
 
     def start(self) -> bool:
         if not self.enabled or self._procs:
             return self.enabled
-        # LPT-balanced worker bucket assignment + smooth round-robin interleaving within each bucket
-        bucket_items = [[] for _ in range(self._n_workers)]
-        bucket_loads = [0] * self._n_workers
-        for sub, w in sorted(self._subset_weights, key=lambda x: (-x[1], x[0])):
-            bi = min(range(self._n_workers), key=lambda k: bucket_loads[k])
-            bucket_items[bi].append((sub, int(w)))
-            bucket_loads[bi] += int(w)
-        buckets = []
-        for items in bucket_items:
-            rem = [[sub, w] for sub, w in items]
-            sched = []
-            while any(r[1] > 0 for r in rem):
-                for r in rem:
-                    if r[1] > 0:
-                        sched.append(r[0])
-                        r[1] -= 1
-            buckets.append(sched)
+        buckets = [[] for _ in range(self._n_workers)]
+        for i, (sub, w) in enumerate(self._subset_weights):
+            buckets[i % self._n_workers].extend([sub] * int(w))
 
         has_tok_file = bool(self.tok_path and os.path.isfile(self.tok_path))
         tok_dict = None if has_tok_file else _serialize_ctok(self.ctok)
-        needles_b64 = [base64.b64encode(nd).decode("ascii") for nd in self._allowed_lang_needles]
         script_path = os.path.abspath(__file__)
         ppid = os.getpid()
         child_env = dict(os.environ)
@@ -1446,9 +1203,6 @@ class ExtraWindowStream:
                 "subset_paths": self._subset_paths,
                 "lang_sorted_subs": sorted(self._lang_sorted_subs),
                 "strip_stub_subs": sorted(self._strip_stub_subs),
-                "mask_empty_subs": sorted(self._mask_empty_subs),
-                "prim_langs": sorted(self._prim_langs),
-                "allowed_lang_needles_b64": needles_b64,
                 "exclude_repos": sorted(self.exclude_repos),
                 "rank": self.rank,
                 "world": self.world,

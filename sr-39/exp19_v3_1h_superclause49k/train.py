@@ -193,7 +193,7 @@ def parse():
     ap.add_argument("--adaptive_multi_win", type=int, default=0)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=2560)
+    ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -225,13 +225,13 @@ def parse():
                     help="1=enable compile-away 4-channel DualSurface lm_head (`SurfHead`)")
     ap.add_argument("--head_row_eq", type=float, default=0.15,
                     help="RowEq-AdamH radial restoring strength on token-private lm_head slice (0=off)")
-    # Repo-Stratified ArgsBPE-NoGut (`iso` V=32,768) or 50/50 Subword+Clause SuperBPE (`superclause` V=49,152)
+    # Stock IsoHomoCopyTikTok (`iso` V=32,768) or 50/50 Subword+Clause SuperBPE (`superclause` V=49,152)
     ap.add_argument("--target_vocab", type=int, default=49152)
     ap.add_argument("--tok_mode", type=str, default="superclause", choices=("superclause", "iso"))
     ap.add_argument("--tok_s1_vocab", type=int, default=24576)
     ap.add_argument("--tok_s2_min_freq", type=int, default=4)
     ap.add_argument("--tok_s2_max_len", type=int, default=24)
-    ap.add_argument("--tok_fit_strip_gut", type=int, default=1)
+    ap.add_argument("--tok_fit_strip_gut", type=int, default=0)
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
@@ -663,6 +663,244 @@ def _extract_repo_hash_str(s: str, user_start: int = 0) -> int:
     return _hash64_nonzero(c.most_common(1)[0][0].encode("utf-8"))
 
 
+def _fit_copy_tokenizer_stock_iso(
+    src_toks,
+    src_offs: np.ndarray,
+    src_dec: SourceDecoder,
+    target_vocab: int,
+    fit_docs: int,
+    seed: int,
+    pat_str: str = M.ISO_HOMO_COPY_BPE_PAT,
+    exclude_src_set=None,
+    slice_toks: int = 4096,
+    max_mb: float = 76.0,
+    tc_frac: float = 0.10,
+    extra_gz_paths=None,
+) -> M.CopyTikTok:
+    """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
+
+    Pass 1 accepts <=1 slice per unique path-extracted repo hash; rejected duplicates go into `overflow`
+    so remaining budget up to `max_mb` fills with zero extra decoding. Samples 95% post-system contiguous
+    `slice_toks` slices (5% prefixes) plus up to `tc_frac` raw `<tool_call>` spans.
+    """
+    from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, trainers
+
+    excl = exclude_src_set or set()
+    avail = [i for i in range(len(src_offs)) if i not in excl]
+    if not avail:
+        avail = list(range(len(src_offs)))
+    n_avail = len(avail)
+    n_fit = min(n_avail, max(8, int(fit_docs)))
+    rng = np.random.default_rng(seed + 1337)
+
+    raw_budget = int(max(4.0, float(max_mb)) * 1024 * 1024)
+    tc_budget = int(raw_budget * max(0.0, min(0.30, float(tc_frac))))
+    sl_toks = max(512, int(slice_toks))
+
+    cand_n = min(n_avail, max(n_fit, int(n_fit * 2)))
+    if cand_n < n_avail:
+        cand_idxs = [avail[int(ci)] for ci in rng.choice(n_avail, size=cand_n, replace=False)]
+    else:
+        cand_idxs = list(avail)
+        rng.shuffle(cand_idxs)
+
+    texts = []
+    overflow = []
+    seen_repos = set()
+    raw_bytes = 0
+    for k_i, idx in enumerate(cand_idxs):
+        slo, shi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+        L = shi - slo
+        if L <= 2:
+            continue
+        if L <= sl_toks:
+            a, b = slo, shi
+        elif k_i % 20 == 0:
+            a, b = slo, slo + sl_toks
+        else:
+            if src_dec.eot_id is not None:
+                h_end = min(shi, slo + max(sl_toks, L // 4))
+                eots_h = np.flatnonzero(src_toks[slo:h_end] == src_dec.eot_id)
+                sys_end = (int(eots_h[0]) + 1) if len(eots_h) > 0 else 0
+            else:
+                sys_end = 0
+            sys_skip = min(sys_end, max(0, L - sl_toks))
+            max_lo = max(sys_skip, L - sl_toks)
+            off_s = int(rng.integers(sys_skip, max_lo + 1)) if max_lo > sys_skip else sys_skip
+            a, b = slo + off_s, slo + off_s + sl_toks
+        s, _, _ = src_dec.decode_body(src_toks, a, b)
+        if not s:
+            continue
+        rh = _extract_repo_hash_str(s)
+        if rh == 0 or rh not in seen_repos:
+            if rh != 0:
+                seen_repos.add(rh)
+            texts.append(s)
+            raw_bytes += len(s)
+            if (len(texts) >= n_fit or raw_bytes >= raw_budget) and len(texts) >= min(64, n_avail):
+                break
+        elif len(overflow) < n_fit:
+            overflow.append(s)
+
+    if raw_bytes < raw_budget and len(texts) < n_fit and overflow:
+        for s in overflow:
+            texts.append(s)
+            raw_bytes += len(s)
+            if len(texts) >= n_fit or raw_bytes >= raw_budget:
+                break
+
+    tc_spans = []
+    tc_bytes = 0
+    if tc_budget > 0:
+        for s in texts:
+            pos_tc = 0
+            while tc_bytes < tc_budget:
+                p0 = s.find("<tool_call>", pos_tc)
+                if p0 < 0:
+                    break
+                p1 = s.find("</tool_call>", p0 + 11)
+                if p1 < 0:
+                    break
+                span = s[p0:p1 + 12]
+                tc_spans.append(span)
+                tc_bytes += len(span)
+                pos_tc = p1 + 12
+            if tc_bytes >= tc_budget:
+                break
+
+    specials = list(CANONICAL_SPECIALS)
+    special_set = set(specials)
+    sample_join = "\n".join(texts[:min(48, len(texts))])
+    for content in src_dec.added_contents:
+        if content not in special_set and len(content) >= 3 and content in sample_join:
+            specials.append(content)
+            special_set.add(content)
+            if len(specials) >= 64:
+                break
+
+    # Discover repeated complete system bodies across /data/train (+ runtime-discovered extra subsets) BEFORE
+    # building BPE chunks so BPE merges are not wasted on system-prompt boilerplate (pure static BPE macro, 0 cache/copy).
+    from collections import Counter as _Counter
+    sys_counts = _Counter()
+    sys_sample_texts = []
+    for idx in cand_idxs[:128]:
+        lo, hi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+        if src_dec.eot_id is None:
+            continue
+        ends = np.flatnonzero(src_toks[lo:min(hi, lo + 16384)] == src_dec.eot_id)
+        if len(ends):
+            pref, _, _ = src_dec.decode_body(src_toks, lo, lo + int(ends[0]))
+            if pref.startswith(M.SYSTEM_HEADER):
+                body = pref[len(M.SYSTEM_HEADER):]
+                if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                    sys_counts[body] += 1
+                    if len(sys_sample_texts) < 4:
+                        sys_sample_texts.append(pref + "<|eot_id|>\nhello")
+    if extra_gz_paths and ES is not None:
+        eot_s = "<|eot_id|>"
+        hdr_s = M.SYSTEM_HEADER
+        for gz_p in extra_gz_paths:
+            for raw_ln in ES._sample_gz_lines(gz_p, max_lines=16):
+                try:
+                    rec = json.loads(raw_ln)
+                except Exception:
+                    continue
+                txt = rec.get("text") if isinstance(rec, dict) else None
+                if not isinstance(txt, str) or not txt:
+                    continue
+                p_hdr = txt.find(hdr_s, 0, 128)
+                if p_hdr < 0:
+                    continue
+                b0 = p_hdr + len(hdr_s)
+                b1 = txt.find(eot_s, b0, b0 + 32768)
+                if b1 < 0:
+                    continue
+                body = txt[b0:b1]
+                if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
+                    sys_counts[body] += 1
+                    if len(sys_sample_texts) < 6:
+                        sys_sample_texts.append(hdr_s + body + eot_s + "\nhello")
+    bodies = [body for body, n in sys_counts.most_common(4) if n >= 4]
+
+    chunks = []
+    for s in texts:
+        sc = s
+        for bd in bodies:
+            if bd in sc:
+                sc = sc.replace(bd, "\n")
+        for st in specials:
+            if st in sc:
+                sc = sc.replace(st, "\n")
+        for j in range(0, len(sc), 4096):
+            chunks.append(sc[j:j + 4096])
+    for span in tc_spans:
+        chunks.append(span)
+
+    n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
+    tok = Tokenizer(models.BPE())
+    tok.pre_tokenizer = pre_tokenizers.Sequence([
+        pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False),
+        pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+    ])
+    tok.decoder = decoders.ByteLevel()
+    trainer = trainers.BpeTrainer(
+        vocab_size=n_bpe,
+        min_frequency=2,
+        special_tokens=[],
+        initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+    )
+    tok.train_from_iterator(chunks, trainer=trainer)
+
+    u2b = _bytes_to_unicode()
+    rt = json.loads(tok.to_str())
+    mergeable_ranks = {bytes([b]): b for b in range(256)}
+    nxt = 256
+    for m in rt["model"]["merges"]:
+        if nxt >= n_bpe:
+            break
+        a, b = m if isinstance(m, (list, tuple)) else m.split(" ")
+        ab = bytes(u2b[c] for c in a) + bytes(u2b[c] for c in b)
+        if ab not in mergeable_ranks:
+            mergeable_ranks[ab] = nxt
+            nxt += 1
+
+    special_map = {}
+    for s in specials:
+        special_map[s] = nxt
+        nxt += 1
+
+    system_bodies = {body: nxt + j for j, body in enumerate(bodies)}
+    nxt += len(bodies)
+
+    vocab_size = min(max(int(target_vocab), nxt), 65535)
+    if nxt < int(target_vocab):
+        vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
+
+    bos_id = special_map["<|begin_of_text|>"]
+    eos_id = special_map["<|end_of_text|>"]
+    ctok = M.CopyTikTok(
+        pat_str=pat_str,
+        mergeable_ranks=mergeable_ranks,
+        special_tokens=special_map,
+        system_bodies=system_bodies,
+        vocab_size=vocab_size,
+        bos_id=bos_id,
+        eos_id=eos_id,
+    )
+
+    for s in list(texts[:min(8, len(texts))]) + sys_sample_texts:
+        ids = ctok.encode(s)
+        assert ctok.decode(ids) == s, "CopyTikTok roundtrip verification failed!"
+        ids_np = ctok.encode_to_numpy(s).tolist()
+        assert ids_np == ids, "CopyTikTok encode_to_numpy mismatch!"
+        offs = ctok.token_offsets(s)
+        assert len(offs) == len(ids), "CopyTikTok token_offsets length mismatch!"
+        if offs:
+            assert offs[0][0] == 0 and offs[-1][1] == len(s), "CopyTikTok token_offsets boundary mismatch!"
+    return ctok
+
+
+
 PAT_STAGE1_RB_JSON = (
     r'[\r\n]+ *\p{N}{1,6}\t|'
     r'(?:\\\\[nrt])+|(?:\\[nrt])+|'
@@ -708,6 +946,21 @@ def fit_copy_tokenizer(
     so remaining budget up to `max_mb` fills with zero extra decoding. Samples 95% post-system contiguous
     `slice_toks` slices (5% prefixes) plus up to `tc_frac` raw `<tool_call>` spans.
     """
+    if str(tok_mode).lower() == "iso":
+        return _fit_copy_tokenizer_stock_iso(
+            src_toks,
+            src_offs,
+            src_dec,
+            target_vocab=target_vocab,
+            fit_docs=fit_docs,
+            seed=seed,
+            pat_str=pat_str,
+            exclude_src_set=exclude_src_set,
+            slice_toks=slice_toks,
+            max_mb=max_mb,
+            tc_frac=tc_frac,
+            extra_gz_paths=extra_gz_paths,
+        )
     from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, trainers
 
     excl = exclude_src_set or set()
@@ -1967,11 +2220,10 @@ def build_eval_aligned_bins(
     sess_indices=None,
     one_win_per_sess: bool = True,
     sess_hashes: np.ndarray = None,
-    ctx_warmup: int = 2560,
+    ctx_warmup: int = 8192,
     epoch: int = 0,
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
-    cats_mmap: np.ndarray = None,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`).
     When `win_jitter=True`, shifts `>T` window boundaries deterministically per-(session, epoch) to break
@@ -2008,40 +2260,6 @@ def build_eval_aligned_bins(
                     lo = 1 + int((z >> 2) % (n - T))
                 sf = 0 if lo == 0 else min(warm, lo)
                 full_bins.append([(s_idx, slo + lo, slo + lo + T, sf)])
-            elif cats_mmap is not None and n_win > 1:
-                starts = list(range(0, max(1, n - T), S))
-                if not starts or starts[-1] != (n - T):
-                    starts.append(n - T)
-                n_wc = len(starts)
-                c_sl = cats_mmap[slo:shi]
-                arg_cs = np.empty(n + 1, dtype=np.int64)
-                arg_cs[0] = 0
-                np.cumsum((c_sl == 6) | (c_sl == 7), dtype=np.int64, out=arg_cs[1:])
-                cnts = np.empty(n_wc, dtype=np.float64)
-                for w_i, lo_w in enumerate(starts):
-                    sf_w = 0 if lo_w == 0 else min(warm, lo_w)
-                    hi_w = min(n, lo_w + T)
-                    cnts[w_i] = float(max(0, int(arg_cs[hi_w] - arg_cs[min(hi_w, lo_w + sf_w)])))
-                mean_c = float(cnts.mean())
-                wts = cnts + max(1.0, 0.15 * mean_c)
-                tot_w = float(wts.sum())
-                phase = ((hv * 0.6180339887498949) + (ep_i * 0.3819660112501051)) % 1.0
-                if phase < 0.20:
-                    w_sel = 0
-                elif tot_w > 0.0:
-                    tgt_w = ((phase - 0.20) / 0.80) * tot_w
-                    acc_w = 0.0
-                    w_sel = n_wc - 1
-                    for w_i, w_val in enumerate(wts):
-                        acc_w += float(w_val)
-                        if acc_w >= tgt_w:
-                            w_sel = w_i
-                            break
-                else:
-                    w_sel = (ep_i + hv) % n_wc
-                lo = starts[w_sel]
-                sf = 0 if lo == 0 else min(warm, lo)
-                full_bins.append([(s_idx, slo + lo, min(shi, slo + lo + T), sf)])
             else:
                 w = (ep_i + hv) % n_win
                 if w == 0:
@@ -2140,7 +2358,7 @@ def compute_bin_costs(bins, T: int, layer_windows=None) -> np.ndarray:
                 a += wf * lf - 0.5 * wf * wf
         return a
 
-    pad_64_area = _seg_area(64)
+    pad_2048_area = _seg_area(2048)
     costs = np.empty(len(bins), dtype=np.float64)
     for i, segs in enumerate(bins):
         used = 0
@@ -2151,9 +2369,9 @@ def compute_bin_costs(bins, T: int, layer_windows=None) -> np.ndarray:
             area += _seg_area(L)
         rem = max(0, T - used)
         if rem > 0:
-            n_full = rem // 64
-            r_last = rem % 64
-            area += n_full * pad_64_area + (_seg_area(r_last) if r_last > 0 else 0.0)
+            n_full = rem // 2048
+            r_last = rem % 2048
+            area += n_full * pad_2048_area + (_seg_area(r_last) if r_last > 0 else 0.0)
         costs[i] = area * inv_norm
     return costs
 
@@ -2171,7 +2389,6 @@ def pack_epoch_sharded_bins(
     layer_windows=None,
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
-    cats_mmap: np.ndarray = None,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -2183,7 +2400,6 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
-                cats_mmap=cats_mmap,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -2195,7 +2411,6 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
-                        cats_mmap=cats_mmap,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2259,11 +2474,8 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
         if pos > 0 and ids[pos - 1] != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos < T:
-            first_e = ((pos // 64) + 1) * 64 - 1
-            if first_e < T:
-                ids[first_e:T:64] = eos_id
-            ids[T - 1] = eos_id
+        if pos + 2048 < T:
+            ids[pos + 2047:T:2048] = eos_id
 
 
 def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: int, bos_id: int, eos_id: int):
@@ -3797,7 +4009,6 @@ def _run_main():
                     layer_windows=m_layer_windows,
                     win_jitter=bool(args.win_jitter),
                     adaptive_multi_win=bool(args.adaptive_multi_win),
-                    cats_mmap=cats_mmap,
                 )
 
             epoch_cache = {}
