@@ -31,6 +31,7 @@ COMPONENT_FLAGS = {
     "snake_qfix": ["--snake_qfix", "1"],
     "D8": ["--d8_sysmacro", "1"],
     "homoconj_bpe": ["--homoconj_bpe", "1"],
+    "smem_49k": ["--smem_49k", "1"],
     "lex_idcore": ["--lex_idcore", "1"],
     "lex_punct": ["--lex_punct", "1"],
     "dirpmi_d4": ["--dirpmi_frac", "0.25"],

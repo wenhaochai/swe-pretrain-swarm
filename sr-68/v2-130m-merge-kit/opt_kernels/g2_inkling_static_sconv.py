@@ -863,6 +863,7 @@ def static_sconv_ref(
 
 
 def patch(M):
-    """Replace `M.static_sconv` before `M.compile_blocks()`."""
+    """Replace `M.static_sconv` and `M.static_sconv_res` before `M.compile_blocks()`."""
     M.static_sconv = static_sconv
+    M.static_sconv_res = static_sconv_res
     return M

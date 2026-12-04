@@ -445,6 +445,7 @@ def fit_copy_tokenizer(
     rr_tc: bool = False,
     extra_gz_paths: list[str] | None = None,
     d8_sysmacro: bool = False,
+    vocab_align: int = 128,
 ) -> M.CopyTikTok:
     """Fits deterministic `SystemBodyMacro + IsoHomoCopyTikTok` (`V=32,768`, `seed=0`), bit-exact to `build_store.py`."""
     import model as M
@@ -707,7 +708,8 @@ def fit_copy_tokenizer(
 
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
-        vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
+        va = max(1, int(vocab_align))
+        vocab_size = min(int(target_vocab), ((nxt + va - 1) // va) * va)
 
     bos_id = special_map["<|begin_of_text|>"]
     eos_id = special_map["<|end_of_text|>"]
@@ -2258,6 +2260,7 @@ def build_sandbox_frac_store(
     snake_qfix: bool = False,
     d8_sysmacro: bool = False,
     homoconj_bpe: bool = False,
+    smem_49k: bool = False,
     d1_res1: bool = False,
     force_include_extra: bool = False,
 ):
@@ -2309,6 +2312,8 @@ def build_sandbox_frac_store(
         per_source_plan.append((perm_pos_sorted, sorted_lines))
 
     tok_pat_str = ISO_SNAKE_QFIX_PAT if snake_qfix else None
+    tok_target_vocab = 49152 if smem_49k else 32768
+    tok_vocab_align = 2048 if smem_49k else 128
 
     # Fast single-process path for CPU preflight (`preflight.py`, `include_extra=False`)
     if is_cpu_only and not use_ddp and not force_include_extra:
@@ -2324,7 +2329,7 @@ def build_sandbox_frac_store(
             src_toks,
             src_offs,
             src_dec,
-            target_vocab=32768,
+            target_vocab=tok_target_vocab,
             fit_docs=256,
             seed=0,
             pat_str=tok_pat_str,
@@ -2335,6 +2340,7 @@ def build_sandbox_frac_store(
             rr_tc=bool(homoconj_bpe),
             extra_gz_paths=[],
             d8_sysmacro=bool(d8_sysmacro),
+            vocab_align=tok_vocab_align,
         )
         _, _, canon_lut_r0, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
         np.save(canon_lut_path, canon_lut_r0)
@@ -2485,7 +2491,7 @@ def build_sandbox_frac_store(
                     src_toks,
                     src_offs,
                     src_dec,
-                    target_vocab=32768,
+                    target_vocab=tok_target_vocab,
                     fit_docs=fit_docs,
                     seed=0,
                     pat_str=tok_pat_str,
@@ -2496,6 +2502,7 @@ def build_sandbox_frac_store(
                     rr_tc=bool(homoconj_bpe),
                     extra_gz_paths=extra_gz_p,
                     d8_sysmacro=bool(d8_sysmacro),
+                    vocab_align=tok_vocab_align,
                 )
                 _, _, canon_lut_r0, _ = M.build_transducer_conjugate_tables(ctok_r0, ctok_r0.vocab_size)
                 canon_tmp_p = os.path.join(tmp_dir, "canon_lut.tmp.npy")
@@ -2825,6 +2832,8 @@ def build_sandbox_frac_store(
         "frac_effective": float(eff_frac),
         "smoke_lane": bool(is_smoke_lane),
         "d1_res1": bool(d1_res1),
+        "smem_49k": bool(smem_49k),
+        "vocab_size": int(ctok.vocab_size),
         "sources_count": len(sources),
         "source_names": [s["name"] for s in sources],
         "universe_sessions": N_sess,

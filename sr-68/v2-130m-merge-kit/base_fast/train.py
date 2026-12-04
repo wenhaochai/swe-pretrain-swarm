@@ -115,6 +115,7 @@ def parse():
     ap.add_argument("--snake_qfix", type=int, default=0, help="1=ISO_SNAKE_QFIX_PAT (#f11bb0c)")
     ap.add_argument("--d8_sysmacro", type=int, default=0, help="1=encode-only SystemBodyMacro across 21 sources (#d6ac16e)")
     ap.add_argument("--homoconj_bpe", type=int, default=0, help="1=HomoConj-CoMerge BPE tc_frac=0.60,conj_frac=0.30,rr_tc=1 (#01109cd)")
+    ap.add_argument("--smem_49k", type=int, default=0, help="1=SMEM-CE V=49152 2048-aligned CopyTikTok (#a8580bc)")
     ap.add_argument("--lex_idcore", type=int, default=0, help="1=delimiter-stripped DualSurface (#265e367)")
     ap.add_argument("--lex_punct", type=int, default=0, help="1=PunctLex leading-delimiter + operator DualSurface (nanotb/619)")
     ap.add_argument("--dirpmi_frac", type=float, default=0.0, help="Fraction of hidden dim initialized via Directed +1 PPMI SVD (#d3d3477, 0 disables)")
@@ -1210,6 +1211,7 @@ def main():
             snake_qfix=bool(args.snake_qfix),
             d8_sysmacro=bool(args.d8_sysmacro),
             homoconj_bpe=bool(args.homoconj_bpe),
+            smem_49k=bool(args.smem_49k),
             d1_res1=bool(args.d1_res1),
         )
         eos_id = int(ctok.eos_id)
