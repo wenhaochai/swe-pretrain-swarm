@@ -1,0 +1,14 @@
+{
+  "accepted_utc": "2026-12-04T03:34:48Z",
+  "call_response": {
+    "job": 7,
+    "kind": "call",
+    "remaining": {
+      "calls": null,
+      "seconds": null
+    }
+  },
+  "smoke": false,
+  "submission_sha256": "47fdecefc1c85ecca8c82b52588a9dfcc784546d16c2c37f795b33563b7eb93d",
+  "tarball": "/workspace/sr53-ink-v2-clear15.tar.gz"
+}
