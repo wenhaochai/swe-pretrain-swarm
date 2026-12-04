@@ -1,0 +1,23 @@
+{
+  "accepted_utc": "2026-12-04T02:12:42Z",
+  "call_response": {
+    "job": 5,
+    "kind": "call",
+    "remaining": {
+      "calls": null,
+      "seconds": null
+    }
+  },
+  "initial_status": {
+    "job": 5,
+    "kind": "status",
+    "remaining": {
+      "calls": null,
+      "seconds": null
+    },
+    "state": "queued"
+  },
+  "initial_status_utc": "2026-12-04T02:14:22Z",
+  "submission_sha256": "aa6fb69157dad2730dbb4937cd861c8e8cda9c6cca43ea2933494d6a8f7b6a19",
+  "tarball": "/workspace/sr53-ink-v2-control15.tar.gz"
+}

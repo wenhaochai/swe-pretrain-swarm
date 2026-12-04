@@ -1,8 +1,8 @@
 {
   "agent": "sr-53",
   "reference": "mounted data_ref v2, 12L",
-  "status": "launching-scored",
-  "job": null,
+  "status": "queued",
+  "job": 5,
   "budget_seconds": 900,
   "target_train_wall": 790,
   "test_time_adaptation": false,
