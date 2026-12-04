@@ -2509,7 +2509,7 @@ def compute_bin_costs(bins, T: int, layer_windows=None) -> np.ndarray:
                 a += wf * lf - 0.5 * wf * wf
         return a
 
-    pad_2048_area = _seg_area(2048)
+    pad_64_area = _seg_area(64)
     costs = np.empty(len(bins), dtype=np.float64)
     for i, segs in enumerate(bins):
         used = 0
@@ -2520,9 +2520,13 @@ def compute_bin_costs(bins, T: int, layer_windows=None) -> np.ndarray:
             area += _seg_area(L)
         rem = max(0, T - used)
         if rem > 0:
-            n_full = rem // 2048
-            r_last = rem % 2048
-            area += n_full * pad_2048_area + (_seg_area(r_last) if r_last > 0 else 0.0)
+            stub = min(rem, 64 - (used & 63))
+            area += _seg_area(stub)
+            rem2 = rem - stub
+            if rem2 > 0:
+                n_full = rem2 >> 6
+                r_last = rem2 & 63
+                area += n_full * pad_64_area + (_seg_area(r_last) if r_last > 0 else 0.0)
         costs[i] = area * inv_norm
     return costs
 
@@ -2624,13 +2628,18 @@ def build_serpentine_workmatched_perm(
     return perm
 
 
-def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
+def _pad_tail_64(ids: np.ndarray, pos: int, T: int, eos_id: int):
+    """BN=64 tile-aligned `<eos>` tail padding (1x1 band tile per 64-tok pad block, 0 FA3 far-field pad tokens)."""
     if pos < T:
         if pos > 0 and ids[pos - 1] != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos + 1024 < T:
-            ids[pos + 1023:T:1024] = eos_id
+        first_63 = ((pos >> 6) + 1) * 64 - 1
+        if first_63 < T:
+            ids[first_63:T:64] = eos_id
+
+
+_pad_tail_2048 = _pad_tail_64
 
 
 def retag_window_copy_fast(
@@ -3214,7 +3223,7 @@ def _extract_sub10_fast_parallel(src_toks, src_offs, src_dec, rank: int, world: 
 
 
 def _prep_eval_window(ids_np: np.ndarray, eval_len: int, bos_id: int, eos_id: int, device: torch.device):
-    """Pads `ids_np` (length `L <= eval_len`) to constant `eval_len` with `<eos>`-isolated 2048-tok segments.
+    """Pads `ids_np` (length `L <= eval_len`) to constant `eval_len` with BN=64 tile-aligned `<eos>` segments.
     Because `cu_orig` ends at `L`, `build_doc_meta(cu_np, eval_len)` is 100% bit-identical on `[:L]` to unpadded `L`
     while keeping a constant `N == eval_len` tensor shape (`0` Inductor dynamic-shape recompilations!).
     """
@@ -3223,10 +3232,11 @@ def _prep_eval_window(ids_np: np.ndarray, eval_len: int, bos_id: int, eos_id: in
     if L < eval_len:
         ids_buf = np.full(eval_len, bos_id, dtype=np.int64)
         ids_buf[:L] = ids_np
-        pad_ends = list(range(L + 1024, eval_len, 1024))
+        first_64 = ((L >> 6) + 1) * 64
+        pad_ends = list(range(first_64, eval_len, 64))
         pad_ends.append(eval_len)
         cu_np = np.concatenate([cu_orig, np.asarray(pad_ends, dtype=np.int32)])
-        mx = max(int(mx_orig), min(1024, eval_len - L))
+        mx = max(int(mx_orig), min(64, eval_len - L))
     else:
         ids_buf = ids_np
         cu_np = cu_orig

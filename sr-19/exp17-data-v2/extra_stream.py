@@ -44,7 +44,7 @@ except Exception:
 
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
-_PAD_STRIDE = 1024
+_PAD_STRIDE = 64
 _N_OPEN_BINS = 8
 _GOLDEN = 0.6180339887498949
 _SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
@@ -81,13 +81,14 @@ def canon_repo_key(s: str) -> str:
 
 
 def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
-    """Match `train.py` `_pad_tail_2048`: place `<eos>` at `pos` and every 2048 tokens (preserving `<bos>` fill)."""
+    """Match `train.py` `_pad_tail_64`: place `<eos>` at `pos` and every BN=64 block boundary (preserving `<bos>` fill)."""
     if pos < T:
         if pos > 0 and ids[pos - 1] != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos + _PAD_STRIDE < T:
-            ids[pos + _PAD_STRIDE - 1 : T : _PAD_STRIDE] = eos_id
+        first_63 = ((pos >> 6) + 1) * 64 - 1
+        if first_63 < T:
+            ids[first_63:T:64] = eos_id
 
 
 def _open_gz_lines(path: str):
