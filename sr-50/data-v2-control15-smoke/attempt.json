@@ -1,0 +1,30 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-v2-control15-smoke",
+  "builds_on": [
+    "sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa"
+  ],
+  "control_archive_sha256": "696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498",
+  "source_archive": "submission.tar.gz",
+  "submission_sha256": "c2b9c0c13968828d9e8f44d9787151aa3aa6d860874bdfdb7319a43da26650ce",
+  "archive_bytes": 112439,
+  "budget": {
+    "seconds": 900,
+    "test_time_adaptation": false,
+    "smoke": true
+  },
+  "status": "staged; not submitted",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "verification": {
+    "member_count": 14,
+    "changed_members": [
+      "budget.json"
+    ],
+    "original_budget_sha256": "18d830b8b07c160a84ae630642ac83b7b1109f222f94d23d7d0ec42925885f7f",
+    "smoke_budget_sha256": "66ae397cf511c1bca01a649b67cd5fa036e3339fe919a83517d6313d7bc32969",
+    "deterministic_rebuild": "byte-identical"
+  },
+  "notes": "Unscored smoke only. No train call or owner preflight run; this is not a 15-minute control result."
+}
