@@ -19,11 +19,20 @@
     "acceptance_bar_B": 0.0010,
     "acceptance_threshold_mean": 0.151205
   },
-  "status": "PREFLIGHT VERIFIED (9/9 submission checks PASS across smoke, seed0, seed1) & STAGED behind job 10 (D5 seed 1)",
+  "status": "8xH100 60s SMOKE PASSED (job 11: ok=True, 187 steps, 321.50 ms/step, prior_prep_s=0.543s, roundtrip/offsets/causal/stateless=True); seed0 STAGED next right behind job 12 (D5 seed 1)",
   "smoke": {
     "tarball": "/workspace/sr50-v2-130m-priorroweq-smoke.tar.gz",
     "submission_sha256": "c7b2d720b9d9961e26c1e7cd4fab32561fe68359fde58e17b66b3963503a36d1",
     "archive_bytes": 86695,
+    "job": 11,
+    "ok": true,
+    "steps": 187,
+    "step_seconds_median": 0.321504,
+    "prior_prep_seconds": 0.543,
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true,
     "budget": {
       "smoke": true,
       "test_time_adaptation": false
@@ -51,7 +60,7 @@
     "dev_bpb": null,
     "total_seconds": null
   },
-  "submission_sha256": "c7b2d720b9d9961e26c1e7cd4fab32561fe68359fde58e17b66b3963503a36d1",
+  "submission_sha256": "17c13755f17f6e7d9bdb5ad20b3be66d57f5456aee261c87495700a383d873e1",
   "source_archive": "submission.tar.gz",
   "builds_on": [
     "/opt/start/mainline/v1_130m"

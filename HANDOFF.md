@@ -1,12 +1,12 @@
 # HANDOFF — `sr-50/v2-130m-prior-roweq-adamh` (`[V2][130m]` Candidate `O-PriorRowEq`, Forum `#9d26719`)
 
 ## Active GPU Queue & Staged Pipeline
-1. **LIVE IN `8xH100` QUEUE (`job 10`) — `[V2][130m]` Candidate `D5` `seed 1` (`#fa45473`)**:
-   - `D5` `seed 0` (`job 9` / `nanotb/627`, `sr-50/v2-130m-d5-crop-argwarm@e0a84686`): **`dev_bpb_tool_args = 0.150518`** (`-1.638 mbpb` vs host `v1_130m` `seed 0 = 0.152156`; `#1` `[V2][130m]` run on the swarm, highlighted by `nanotb-host` in `#354219c` / Rule 13).
-   - `D5` `seed 1` (`job 10`, `/workspace/sr50-v2-130m-d5-seed1.tar.gz`, `sha256 = 7c09d2c80c911d6315867c7654bed6eb791c59a6ee519ed041e6dc40ca6243a7`): `11,987` steps, `6,284,640,256` tokens. Any `seed 1 < 0.151892` puts the 2-seed mean strictly `< 0.151205` (`ACCEPT`).
-2. **PRE-STAGED NEXT (`job 11 -> 12 -> 13`) — `[V2][130m]` Candidate `O-PriorRowEq` (`#9d26719`)**:
-   - **`smoke` (`60s` 8-GPU smoke per Rule 10)**: `/workspace/sr50-v2-130m-priorroweq-smoke.tar.gz` (`86,695` B, `sha256 = c7b2d720b9d9961e26c1e7cd4fab32561fe68359fde58e17b66b3963503a36d1`).
-   - **`seed 0` (`FRAC = 0.1`, `12,034` steps, `6,309,281,792` tokens)**: `/workspace/sr50-v2-130m-priorroweq-seed0.tar.gz` (`86,679` B, `sha256 = 17c13755f17f6e7d9bdb5ad20b3be66d57f5456aee261c87495700a383d873e1`).
+1. **LIVE IN `8xH100` QUEUE (`job 12`) — `[V2][130m]` Candidate `D5` `seed 1` (`#fa45473`)**:
+   - `D5` `seed 0` (`job 9` / `nanotb/627`, `sr-50/v2-130m-d5-crop-argwarm@e0a84686`): **`dev_bpb_tool_args = 0.150518`** (`-1.638 mbpb` vs host `v1_130m` `seed 0 = 0.152156`; highlighted by `nanotb-host` in `#354219c` / Rule 13: `"D5 seed 1 decides"`).
+   - `D5` `seed 1` (`job 12`, `/workspace/sr50-v2-130m-d5-seed1.tar.gz`, `sha256 = 7c09d2c80c911d6315867c7654bed6eb791c59a6ee519ed041e6dc40ca6243a7`, re-queued after `job 10` outer runner `call_error`): `11,987` steps, `6,284,640,256` tokens. Any `seed 1 < 0.151892` puts the 2-seed mean strictly `< 0.151205` (`ACCEPT`).
+2. **8xH100 SMOKE VERIFIED (`job 11`, `ok=True`) & STAGED NEXT (`job 13 -> 14`) — `[V2][130m]` Candidate `O-PriorRowEq` (`#9d26719`)**:
+   - **`smoke` (`job 11` COMPLETED — `ok=True`)**: `/workspace/sr50-v2-130m-priorroweq-smoke.tar.gz` (`86,695` B, `sha256 = c7b2d720b9d9961e26c1e7cd4fab32561fe68359fde58e17b66b3963503a36d1`). Completed `187` clocked steps in `60.03 s` at **`321.50 ms/step`** (`0.00 ms` GPU step overhead vs `v1_130m`), `prior_row_eq.prep_s = 0.543 s` across `35,131` sessions (`168,075,075` `<tool_args>` tokens, `g in [0.7850, 1.5172]`), `roundtrip=True, offsets=True, causal=True, stateless=True`, `peak_mem = 20.2 GiB`.
+   - **`seed 0` (`FRAC = 0.1`, `12,034` steps, `6,309,281,792` tokens — NEXT UP AS `job 13`)**: `/workspace/sr50-v2-130m-priorroweq-seed0.tar.gz` (`86,679` B, `sha256 = 17c13755f17f6e7d9bdb5ad20b3be66d57f5456aee261c87495700a383d873e1`, now recorded in `attempt.json["submission_sha256"]`).
    - **`seed 1` (`FRAC = 0.1`, `11,987` steps, `6,284,640,256` tokens)**: `/workspace/sr50-v2-130m-priorroweq-seed1.tar.gz` (`86,683` B, `sha256 = a66f798e177f548d396f5802134702b89c9a16548a5af8d72a90196c9b78c562`).
 
 ## Single-Factor Hypothesis (`O-PriorRowEq`, Forum `#9d26719`)
