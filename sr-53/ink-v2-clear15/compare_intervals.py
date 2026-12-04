@@ -45,9 +45,28 @@ def compare(a, b):
     return dict(matched=rows, control_only=len(a) - len(common), candidate_only=len(b) - len(common))
 
 
+POLICY = re.compile(r'\[preflight\] Inkling2Mini [^\n]*?N_loc=(\d+) peak_hbm=[\d.]+GiB ckpt=(\d+) split_ckpt=(\d+)')
+
+
+def effective_policy(text):
+    records = POLICY.findall(text)
+    if len(records) != 1:
+        raise ValueError('expected one GPU preflight summary per run')
+    tokens, checkpoint, split = map(int, records[0])
+    mode = ('split' if split else 'standard') if checkpoint else 'none'
+    return tokens, mode
+
+
+def compare_logs(control, candidate):
+    a, b = effective_policy(control), effective_policy(candidate)
+    if a != b:
+        raise ValueError(f'incomparable preflight geometry or checkpoint policy: {a} vs {b}')
+    return dict(preflight_N_loc=a[0], checkpoint_policy=a[1], **compare(intervals(control), intervals(candidate)))
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('control', type=Path)
     p.add_argument('candidate', type=Path)
     args = p.parse_args()
-    print(json.dumps(compare(*(intervals(f.read_text()) for f in (args.control, args.candidate))), indent=2))
+    print(json.dumps(compare_logs(args.control.read_text(), args.candidate.read_text()), indent=2))
