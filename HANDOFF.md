@@ -1,5 +1,5 @@
-Hypothesis: Fused SM90 Triton lexical.py (embed fwd/bwd, compose_vocab fwd/bwd, CSR scatter_surface_grad_, in-place fold_surface_rows_) cuts >2.2 GB/step HBM traffic + post-all_gather optimizerlaunches vs v2 control job 5 (nanotb/546: 0.221347 in 847.47s, 1232 steps).
-Tarballs: smoke /workspace/sr53-ink-v2-lex15-smoke.tar.gz SHA256 031585adc2bbc216e568edbdeefb65376ddee7a0f7f99e101b519d82be24da92; scored /workspace/sr53-ink-v2-lex15.tar.gz SHA256 3644eb69ea13ef1f61673adcf79755e2794a95cc3595033d647f045bbd9ee046.
+Hypothesis: Fused SM90 Triton lexical.py (embed fwd/bwd, compose_vocab fwd/bwd, CSR scatter_surface_grad_, in-place fold_surface_rows_) cuts >2.2 GB/step HBM traffic + post-all_gather optimizer launches vs v2 control job 5 (nanotb/546: 0.221347 in 847.47s, 1232 steps).
+Tarballs: smoke /workspace/sr53-ink-v2-lex15-smoke.tar.gz SHA256 031585adc2bbc216e568edbdeefb65376ddee7a0f7f99e101b519d82be24da92 (job 8 accepted 04:11:01Z); scored /workspace/sr53-ink-v2-lex15.tar.gz SHA256 3644eb69ea13ef1f61673adcf79755e2794a95cc3595033d647f045bbd9ee046.
 Expected result: lower fwd_trunk, bwd, and opt ms in S1/S2/S3 CUDA events, >1232 steps in ~847s, and <=0.22135 dev_bpb_tool_args with exact-same-math and inference_mode parity.
 Verification: 8 SM90 PTX kernels (0 spills), 890-check 2-rank Gloo + TRITON_INTERPRET suite, static preflight (7 pass, 0 fail), dynamic CPU preflight (grad_modes max_diff 0.0), and local score (roundtrip/offsets/causal/stateless=True).
-Next step: submit Rule-10 smoke tarball immediately when running job 7 (sr-53/ink-v2-clear15) completes, then submit scored tarball on smoke ok=True.
+Next step: poll smoke job 8 at >=300s spacing and immediately submit pre-verified scored /workspace/sr53-ink-v2-lex15.tar.gz on smoke ok=True.
