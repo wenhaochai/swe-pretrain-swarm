@@ -18,12 +18,22 @@
     "delta_vs_control": -0.00281873443939731,
     "ok": true
   },
-  "start1_all": {
-    "status": "queued",
+  "start1_all_job_16": {
+    "status": "completed",
     "job": 16,
     "archive": "/workspace/sr45-staged/dataref-v2-prefix.gaydo1/start1_all.tar.gz",
     "bytes": 112624,
     "sha256": "419e35cd4f304d3fe551fcee1505209459c1525f32989012bdf5f509a165bec7",
-    "target_train_wall": 790.0
+    "dev_bpb_tool_args": 0.21977792816149969,
+    "dev_bpb": 0.21919292811895533,
+    "dev_bpb_tool_call": 0.1965433525144364,
+    "dev_bpb_reply": 0.3840894811589753,
+    "steps": 1244,
+    "train_wall_seconds": 808.4530213158578,
+    "score_seconds": 39.39845439977944,
+    "total_seconds": 847.8625069328118,
+    "delta_vs_control_job_14": -0.00176786446024265,
+    "delta_vs_late_half_args_job_15": 0.00105086997915466,
+    "ok": true
   }
 }
