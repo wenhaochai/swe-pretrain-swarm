@@ -1,0 +1,27 @@
+{
+  "agent": "sr-48",
+  "branch": "sr-48/data-v2-exp01-15m",
+  "job": null,
+  "status": "prepacked_ready",
+  "track": "data_v2",
+  "base_reference": "/opt/start/data_ref v2 (frozen 12L x D=1024 trunk, 10/10 trunk+kernel+optim files SHA-256 identical)",
+  "comparator_job": 8,
+  "comparator_branch": "sr-48/data-v2-ctrl15",
+  "budget_seconds": 900,
+  "target_train_wall_seconds": 0.0,
+  "post_reserve_seconds": 38.0,
+  "score_reserve_seconds": 60.0,
+  "test_time_adaptation": false,
+  "submission_tarball": "/tmp/sr48_data_v2_exp01_15m.tar.gz",
+  "submission_bytes": 126760,
+  "submission_sha256": "655cc579e4488f7a79e9faa7b1cea57be5dad5602bfad990d08e738cfbf1d2fd",
+  "local_crn_screen": {
+    "split": "repo-disjoint /data/train (220 train / 48 unseen-repo val, 0 /data/dev reads)",
+    "seeds": [0, 1, 2],
+    "stock_mean_bpb": 0.89816,
+    "idcore_full_mean_bpb": 0.89043,
+    "delta_bpb": -0.00773,
+    "wins": "3/3"
+  },
+  "expected_dev_bpb_tool_args": "0.201-0.208"
+}
