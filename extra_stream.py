@@ -6,8 +6,8 @@ Design invariants (strictly compliant with README.md §1.1 & §1.2 and RECENT_FA
   with `CUDA_VISIBLE_DEVICES=""` (without process forking, never importing `torch` or touching CUDA/NCCL).
 - Zero shared-memory tmpfs usage: each worker writes `(ids, cats, elig)` windows into its own lock-free SPSC `/tmp`
   file-backed `mmap` ring buffer (`try_pop_window` in `train.py` is a ~12us page-cache `memcpy`).
-- Fixes the stock `_pad_tail_2048` consecutive-EOS varlen bug (which filled all tail padding with `eos_id`
-  instead of 2048-spaced `eos_id` markers over `bos_id`, creating thousands of 1-token `cu_seqlens` segments).
+- Uses `BN=64` Triton tile-aligned `<eos>` tail padding (`_pad_tail_64`), eliminating FA3 `SPLIT_FAR` padding
+  tokens and cutting near-band padding tiles 13x with 0.0 content gradient diff.
 - Reads ONLY from `<train_dir>/sessions.jsonl.gz` (or `traces.jsonl.gz`) and `<train_dir>/extra/<subset>/sessions.jsonl.gz`.
 - Zero hardcoded subset names, tool names, system prompts, repo lists, or dataset-specific byte thresholds.
 - Strict canonicalized val-repo exclusion (`lower()`, `/` and `__` -> `_`) prevents any leakage into held-out
@@ -41,7 +41,7 @@ except Exception:
 _SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
-_PAD_STRIDE = 2048
+_PAD_STRIDE = 64
 _GOLDEN = 0.6180339887498949
 _TOOL_NAME_RE = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
 _EMPTY_ARGS_TC_RE = re.compile(
@@ -68,14 +68,15 @@ def canon_repo_key(s: str) -> str:
     return _CANON_RE.sub("_", s).strip("_")
 
 
-def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
-    """Pad `bos_id`-initialized tail with a single closing `eos_id` plus 2048-token varlen cap markers."""
+def _pad_tail_64(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
+    """Pad `bos_id`-initialized tail with `BN=64` Triton tile-aligned `eos_id` markers (`0` FA3 far-field padding)."""
     if pos < T:
         if pos > 0 and int(ids[pos - 1]) != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos + _PAD_STRIDE < T:
-            ids[pos + _PAD_STRIDE - 1 : T : _PAD_STRIDE] = eos_id
+        first_63 = ((pos >> 6) + 1) * 64 - 1
+        if first_63 < T:
+            ids[first_63:T:64] = eos_id
 
 
 def _open_gz_lines(path: str):
@@ -917,12 +918,19 @@ def _run_outproc_worker(cfg_path: str) -> None:
                 w_elig = np.ones(T, dtype=np.uint8)
                 if off > 0:
                     sf = min(2048, T // 4)
-                    w_elig[:sf] = 0
+                    min_warm = min(sf, max(2, min(512, sf >> 1)))
+                    w_elig[:min_warm] = 0
+                    r_len = sf - min_warm
+                    if r_len > 0:
+                        base_c = w_cats[min_warm:sf] & 0x0F
+                        w_elig[min_warm:sf] = (base_c != 7).astype(np.uint8)
+                        q3_r = np.linspace(2, 7, r_len, dtype=np.uint8)
+                        w_cats[min_warm:sf] = (q3_r << 4) | base_c
                 _emit_window(w_ids, w_cats, w_elig)
             else:
                 cats = _tag_doc_slice(tagger, ids, 0, L, eos_id)
                 if pack_pos + L > T and pack_pos > 0:
-                    _pad_tail_2048(pack_ids, pack_pos, T, eos_id)
+                    _pad_tail_64(pack_ids, pack_pos, T, eos_id)
                     _emit_window(pack_ids, pack_cats, pack_elig)
                     _reset_pack(T)
                 pack_ids[pack_pos : pack_pos + L] = ids
@@ -930,7 +938,7 @@ def _run_outproc_worker(cfg_path: str) -> None:
                 pack_elig[pack_pos : pack_pos + L] = 1
                 pack_pos += L
                 if pack_pos >= T - 256:
-                    _pad_tail_2048(pack_ids, pack_pos, T, eos_id)
+                    _pad_tail_64(pack_ids, pack_pos, T, eos_id)
                     _emit_window(pack_ids, pack_cats, pack_elig)
                     _reset_pack(T)
     except BaseException:

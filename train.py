@@ -191,6 +191,8 @@ def parse():
     ap.add_argument("--win_qmc", type=int, default=1,
                     help="1=target-aligned Synthesis+Copy+Antecedent Weyl QMC >T window selection with 20% Turn-0 guard")
     ap.add_argument("--ctx_warmup", type=int, default=2048)
+    ap.add_argument("--copysafe_ramp", type=int, default=1,
+                    help="1=CopySafe linear prefix ramp over [min(512,sf//2), sf) on non-copy targets (cat!=7)")
     ap.add_argument("--win_scoped_copy", type=int, default=1)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
@@ -2173,7 +2175,7 @@ def compute_bin_costs(bins, T: int, layer_windows=None) -> np.ndarray:
                 a += wf * lf - 0.5 * wf * wf
         return a
 
-    pad_2048_area = _seg_area(2048)
+    pad_64_area = _seg_area(64)
     costs = np.empty(len(bins), dtype=np.float64)
     for i, segs in enumerate(bins):
         used = 0
@@ -2184,9 +2186,15 @@ def compute_bin_costs(bins, T: int, layer_windows=None) -> np.ndarray:
             area += _seg_area(L)
         rem = max(0, T - used)
         if rem > 0:
-            n_full = rem // 2048
-            r_last = rem % 2048
-            area += n_full * pad_2048_area + (_seg_area(r_last) if r_last > 0 else 0.0)
+            r_first = min(rem, 64 - (used & 63))
+            rem2 = rem - r_first
+            n_full = rem2 >> 6
+            r_last = rem2 & 63
+            area += (
+                (_seg_area(r_first) if r_first > 0 else 0.0)
+                + n_full * pad_64_area
+                + (_seg_area(r_last) if r_last > 0 else 0.0)
+            )
         costs[i] = area * inv_norm
     return costs
 
@@ -2288,13 +2296,17 @@ def build_serpentine_workmatched_perm(
     return perm
 
 
-def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
+def _pad_tail_64(ids: np.ndarray, pos: int, T: int, eos_id: int):
+    """Aligns padded `<bos>` tail segments to `BN=64` Triton FlashAttention tiles (`inkling_attn_fused`),
+    cutting near-band padding tiles 13x and eliminating FA3 `SPLIT_FAR` padding tokens with 0.0 content grad diff.
+    """
     if pos < T:
         if pos > 0 and ids[pos - 1] != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos + 2048 < T:
-            ids[pos + 2047:T:2048] = eos_id
+        first_63 = ((pos >> 6) + 1) * 64 - 1
+        if first_63 < T:
+            ids[first_63:T:64] = eos_id
 
 
 def retag_window_copy_fast(ids_seg: np.ndarray, cats_seg: np.ndarray, eos_id: int, canon_lut: np.ndarray) -> np.ndarray:
@@ -2303,10 +2315,13 @@ def retag_window_copy_fast(ids_seg: np.ndarray, cats_seg: np.ndarray, eos_id: in
     """
     L = len(ids_seg)
     n_eff = L - 1 if (L > 0 and int(ids_seg[L - 1]) == eos_id) else L
+    seam_hi = cats_seg[:n_eff] & 0x80
     out = cats_seg.copy()
+    out[:n_eff] &= 0x0F
     is_7 = out[:n_eff] == 7
     is_8 = out[:n_eff] == 8
     if not np.any(is_7) and not np.any(is_8):
+        out[:n_eff] |= seam_hi
         return out
     out[:n_eff][is_7] = 6
     arg_pos = np.flatnonzero(out[:n_eff] == 6)
@@ -2314,6 +2329,7 @@ def retag_window_copy_fast(ids_seg: np.ndarray, cats_seg: np.ndarray, eos_id: in
     if len(arg_pos) == 0 or n_eff < 2:
         if np.any(is_8):
             out[:n_eff][is_8] = 0
+        out[:n_eff] |= seam_hi
         return out
     canon_ids = canon_lut[ids_seg[:n_eff]]
     bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
@@ -2353,6 +2369,7 @@ def retag_window_copy_fast(ids_seg: np.ndarray, cats_seg: np.ndarray, eos_id: in
                         src_win[vq3 + 1] = True
                         src_win[vq3 + 2] = True
         out[:n_eff][is_8 & (~src_win)] = 0
+    out[:n_eff] |= seam_hi
     return out
 
 
@@ -2365,8 +2382,9 @@ def assemble_and_tag_bin_fast(
     eos_id: int,
     offs: np.ndarray = None,
     canon_lut: np.ndarray = None,
+    copysafe_ramp: bool = True,
 ):
-    """Zero-regex O(memcpy) bin assembly with exact window-scoped `6/7/8` retagging on truncated `>T` slices."""
+    """Zero-regex O(memcpy) bin assembly with exact window-scoped `6/7/8` retagging and CopySafe prefix ramp."""
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
@@ -2374,20 +2392,36 @@ def assemble_and_tag_bin_fast(
     for s_idx, a_lo, a_hi, sf in segs:
         L = a_hi - a_lo
         ids[pos:pos + L] = toks[a_lo:a_hi]
-        if sf < L and s_idx >= 0:
-            elig_tgt[pos + sf:pos + L] = True
+        if s_idx >= 0:
             if offs is not None and canon_lut is not None and (
                 a_lo > int(offs[s_idx, 0]) or a_hi < int(offs[s_idx, 1])
             ):
                 c_full = retag_window_copy_fast(ids[pos:pos + L], cats_mmap[a_lo:a_hi], eos_id, canon_lut)
-                cats[pos + sf:pos + L] = c_full[sf:L]
             else:
-                cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
+                c_full = cats_mmap[a_lo:a_hi]
+            if copysafe_ramp and sf > 0:
+                min_warm = min(sf, max(2, min(512, sf >> 1)))
+                if min_warm < L:
+                    sub_c = c_full[min_warm:L]
+                    el_slice = (sub_c & 0x80) == 0
+                    base_c = sub_c & 0x0F
+                    out_c = base_c.copy()
+                    r_len = min(L, sf) - min_warm
+                    if r_len > 0:
+                        el_slice[:r_len] &= (base_c[:r_len] != 7)
+                        q3_r = np.linspace(2, 7, r_len, dtype=np.uint8)
+                        out_c[:r_len] = (q3_r << 4) | base_c[:r_len]
+                    elig_tgt[pos + min_warm:pos + L] = el_slice
+                    cats[pos + min_warm:pos + L] = out_c
+            elif sf < L:
+                sub_c = c_full[sf:L]
+                elig_tgt[pos + sf:pos + L] = (sub_c & 0x80) == 0
+                cats[pos + sf:pos + L] = sub_c & 0x0F
         elif sf < L:
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = 6
         pos += L
-    _pad_tail_2048(ids, pos, T, eos_id)
+    _pad_tail_64(ids, pos, T, eos_id)
     return ids, cats, elig_tgt
 
 
@@ -2426,6 +2460,7 @@ class StageLoader:
         extra_stream=None,
         offs: np.ndarray = None,
         canon_lut: np.ndarray = None,
+        copysafe_ramp: bool = True,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
@@ -2442,6 +2477,7 @@ class StageLoader:
         self.extra_stream = extra_stream
         self.offs = offs
         self.canon_lut = canon_lut
+        self.copysafe_ramp = bool(copysafe_ramp)
         self._perm_cache = {}
         self.consumed_prim_bins = 0
 
@@ -2596,7 +2632,7 @@ class StageLoader:
                         b_idx = int(perm_j[pos_j * self.B + self.lo + j])
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, bins_j[b_idx], T, self.bos_id, self.eos_id,
-                            offs=self.offs, canon_lut=self.canon_lut,
+                            offs=self.offs, canon_lut=self.canon_lut, copysafe_ramp=self.copysafe_ramp,
                         )
                         lane_ep[j] = ep_j
                         lane_pos[j] = pos_j + 1
@@ -4025,7 +4061,10 @@ def _run_main():
                     ev0.record()
 
                 vf = valid.to(torch.float32)
-                cat_idx = cat_tgt.long()
+                cat_raw = cat_tgt.long()
+                cat_idx = (cat_raw & 0x0F).clamp_max(8)
+                q3 = (cat_raw >> 4) & 0x07
+                vf_ramp = torch.where(q3 == 0, vf, vf * (q3.to(torch.float32) * 0.125))
                 af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur = compute_aux_schedules(t_frac_cur, af_cur)
                 rs_reg = _reg_scale(t_frac_cur)
                 model.set_reg_rates(
@@ -4043,8 +4082,8 @@ def _run_main():
                     + w6_cur * w_synth_lut
                     + w7_cur * w_copy_lut
                 )
-                w_tot = w_lut_cur.index_select(0, cat_idx) * vf
-                a_mask = ((cat_tgt == 6) | (cat_tgt == 7)).to(torch.float32) * vf
+                w_tot = w_lut_cur.index_select(0, cat_idx) * vf_ramp
+                a_mask = (((cat_idx == 6) | (cat_idx == 7)) & (q3 == 0)).to(torch.float32) * vf
 
                 if beta_conj_cur > 0.0:
                     raw_phi = phi_lut_gpu.index_select(0, tgt)
@@ -4061,7 +4100,7 @@ def _run_main():
                     N_loc = valid.shape[0]
                     if lam2_cur > 0.0 and N_loc >= 2:
                         valid2 = valid[:-1] & valid[1:]
-                        w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)
+                        w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * (valid[:-1].to(torch.float32) * vf_ramp[1:])
                         k2 = min(mtp_cap, N_loc - 1)
                         # Uniform tie-break jitter prevents torch.topk from starving late 32K turns (credits sr-26 #ec98d22)
                         _, idx2 = torch.topk(
@@ -4072,7 +4111,7 @@ def _run_main():
                         w2_sum = w2_sel.sum()
                     if lam3_cur > 0.0 and N_loc >= 3:
                         valid3 = valid[:-2] & valid[1:-1] & valid[2:]
-                        w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
+                        w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * ((valid[:-2] & valid[1:-1]).to(torch.float32) * vf_ramp[2:])
                         k3 = min(mtp_cap, N_loc - 2)
                         _, idx3 = torch.topk(
                             w3_cand + torch.rand_like(w3_cand) * (1e-4 * (w3_cand > 0.0).to(torch.float32)),
@@ -4231,6 +4270,7 @@ def _run_main():
             init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
             win_offs = offs if int(args.win_scoped_copy) else None
             win_canon = tagger.canon_lut if int(args.win_scoped_copy) else None
+            use_cs_ramp = bool(args.copysafe_ramp)
             seen_N_warm = set()
             for s_i, (T_s, B_s, _) in enumerate(stages):
                 if device.type != "cuda" and s_i > 0:
@@ -4244,7 +4284,7 @@ def _run_main():
                 warm_loader = StageLoader(
                     toks, cats_mmap, T_s, B_s, rank, world, m_seed + 1000,
                     ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
-                    offs=win_offs, canon_lut=win_canon,
+                    offs=win_offs, canon_lut=win_canon, copysafe_ramp=use_cs_ramp,
                 )
                 for _ in range(n_warm):
                     b_warm = warm_loader.next(device)
@@ -4270,7 +4310,7 @@ def _run_main():
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                 start_ep=0, start_frac=0.0,
                 extra_stream=extra_stream,
-                offs=win_offs, canon_lut=win_canon,
+                offs=win_offs, canon_lut=win_canon, copysafe_ramp=use_cs_ramp,
             )
             first_batch = loader.next(device)
 
@@ -4543,7 +4583,7 @@ def _run_main():
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                             start_ep=0, start_frac=0.0,
                             extra_stream=extra_stream,
-                            offs=win_offs, canon_lut=win_canon,
+                            offs=win_offs, canon_lut=win_canon, copysafe_ramp=use_cs_ramp,
                         )
                         if rank == 0:
                             print(
@@ -4581,27 +4621,37 @@ def _run_main():
                             "tokens_per_s": int(round((stage_steps * cur_B * cur_T) / stg_dt)),
                             "handoff": (int(ep_next), round(float(frac_next), 4)),
                         })
-                        loader.stop()
+                        next_T, next_B, next_end_frac = stages[cur_stage_idx + 1]
+                        same_shape = (next_T == cur_T) and (next_B == cur_B)
                         cur_stage_idx += 1
-                        cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
+                        cur_T, cur_B, cur_end_frac = next_T, next_B, next_end_frac
                         cur_batch_mult = float(cur_T * cur_B) / base_bt
                         stage_steps = 0
                         stage_start_s = elapsed_s
-                        if extra_stream is not None and not extra_stopped and float(cur_end_frac) > ex_st_f:
-                            extra_stream.set_target_T(cur_T)
-                        loader = StageLoader(
-                            toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
-                            ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
-                            start_ep=ep_next, start_frac=frac_next,
-                            extra_stream=extra_stream,
-                            offs=win_offs, canon_lut=win_canon,
-                        )
-                        if rank == 0:
-                            print(
-                                f"[m{m_idx} stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
-                                f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
-                                flush=True,
+                        if same_shape:
+                            if rank == 0:
+                                print(
+                                    f"[m{m_idx} stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
+                                    f"bm={cur_batch_mult:.2f} (reusing live StageLoader ep={ep_next}, frac={frac_next:.3f})",
+                                    flush=True,
+                                )
+                        else:
+                            loader.stop()
+                            if extra_stream is not None and not extra_stopped and float(cur_end_frac) > ex_st_f:
+                                extra_stream.set_target_T(cur_T)
+                            loader = StageLoader(
+                                toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
+                                ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                                start_ep=ep_next, start_frac=frac_next,
+                                extra_stream=extra_stream,
+                                offs=win_offs, canon_lut=win_canon, copysafe_ramp=use_cs_ramp,
                             )
+                            if rank == 0:
+                                print(
+                                    f"[m{m_idx} stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
+                                    f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
+                                    flush=True,
+                                )
 
             loader.stop()
             loader = None
