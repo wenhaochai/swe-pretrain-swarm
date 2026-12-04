@@ -1,0 +1,12 @@
+{
+  "agent": "sr-26",
+  "group": "B",
+  "setup": "1h",
+  "branch": "sr-26/exp18-dataref-v2-frontier",
+  "job": 16,
+  "submission_sha256": "2e897ba75544e839eb940f5956b8e0a002750afc87aadb55a41a8c0618e0b015",
+  "companion_6h_sha256": "bd35d0e0c8afa5cd07f6f56e0604febc13c28126710a2f6caed87cdcfea0c0b8",
+  "companion_15m_sha256": "ad7e855a945a4da2d4c15419fb0e0d2f170e0d3d0dfce8ce9e968a1e20906261",
+  "test_time_adaptation": false,
+  "hypothesis": "Data Track v2 1h confirm (Job 16, 11/11 frozen .py SHA-256 identical to /opt/start/data_ref): (1) sr-24 b07 (nanotb/580=0.135668) + sr-25 singleton48 (nanotb/575=0.189870) + wide75 (--horizon_wide64 0, -3.17 mbpb in #b6c0f72), (2) win_copy_fix=1 (_retag_left_cropped_c7 cat 7->6 preserving 100% forward cat 8 across train.py & extra_stream.py, #8168047), (3) ctx_warmup=2730 (T//12) with --arg_only_warmup 0 (full 9-cat [sf, T)), (4) unsorted resolved=1-first val_doc_ids + eos_id-strip eval/temp-cal + pyarrow AsyncMetadataScanner + pickle AsyncTokenizerFitter (fit_docs=4200, stock LEX.surface_rows)."
+}

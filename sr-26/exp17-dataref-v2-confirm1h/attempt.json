@@ -7,6 +7,11 @@
   "companion_6h_sha256": "8a54876d4fc9300f97bece5f6c7ad6e48905320b20212b63f80b8618a65a2741",
   "target_train_wall": 3510.0,
   "test_time_adaptation": false,
-  "dev_bpb": null,
-  "notes": "1h Data Track v2 confirmation (Job 14, Rule 9 in-place replacement of queued Job 13): (1) --lrint_pure_cool 0 restoring data_ref multi-epoch WSD/anneal schedule, (2) --pos_arg_win 2 --arg_qmc_win 0 --extra_arg_qmc 0 eval-aligned uniform <tool_args>-positive S=T//2 rotation, (3) --copysafe_ramp 0 + Stage-1 cw=min(eff_ctx_warmup, T_stage//12) clean context warmup (2730 at 32K, 1365 at 16K), (4) --win_copy_fix 1 --win_local_cats 0 exact O(N+U) in-window orphan cat==7->6 promotion preserving forward cat==8 antecedents, (5) extra_stream K=8 Best-Fit Open Bins + full-doc L>=T 1-window tagging + /dev/shm SPSC off-GIL + init_extra_T=32768, (6) AsyncTokFitter (--async_tok_fit 1, 100% SHA-256 identical custom_tok.json overlapped behind GPU preflight -> ~7885 steps in ~3505s). 11/11 frozen .py files SHA-256 identical to /opt/start/data_ref."
+  "dev_bpb": 0.14205793973270295,
+  "notes": "1h Data Track v2 confirmation (Job 14, Rule 9 in-place replacement of queued Job 13): (1) --lrint_pure_cool 0 restoring data_ref multi-epoch WSD/anneal schedule, (2) --pos_arg_win 2 --arg_qmc_win 0 --extra_arg_qmc 0 eval-aligned uniform <tool_args>-positive S=T//2 rotation, (3) --copysafe_ramp 0 + Stage-1 cw=min(eff_ctx_warmup, T_stage//12) clean context warmup (2730 at 32K, 1365 at 16K), (4) --win_copy_fix 1 --win_local_cats 0 exact O(N+U) in-window orphan cat==7->6 promotion preserving forward cat==8 antecedents, (5) extra_stream K=8 Best-Fit Open Bins + full-doc L>=T 1-window tagging + /dev/shm SPSC off-GIL + init_extra_T=32768, (6) AsyncTokFitter (--async_tok_fit 1, 100% SHA-256 identical custom_tok.json overlapped behind GPU preflight -> ~7885 steps in ~3505s). 11/11 frozen .py files SHA-256 identical to /opt/start/data_ref.",
+  "run_n": 593,
+  "dev_bpb_tool_args": 0.13999305941701423,
+  "steps": 7808,
+  "total_seconds": 3560.43289624473,
+  "ok": true
 }
