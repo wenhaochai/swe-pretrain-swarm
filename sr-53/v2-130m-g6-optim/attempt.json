@@ -1,0 +1,13 @@
+{
+  "agent": "sr-53",
+  "group": "D",
+  "track": "mainline_v2_130m",
+  "candidate_id": "G6",
+  "issue": "#8ed9bfb",
+  "seed": 0,
+  "branch": "sr-53/v2-130m-g6-optim",
+  "submission_sha256": "280edfa1b01c95675e7f54e12622366d78ada0dd3db6ac144b480c7f77893f9a",
+  "smoke_submission_sha256": "3694d514167a96259f6b51c6970c8df9b1274c26e1e3ab4ef746281785f16bb7",
+  "test_time_adaptation": false,
+  "hypothesis": "Single-factor Group D G6 (optim_zero1.py ONLY): 1 flat-slab reduce_scatter + 1 flat-slab all_gather + 1 sq_muon + 2 SM90 Triton multi-matrix pack/unpack kernels (0 ULP exactness)."
+}
