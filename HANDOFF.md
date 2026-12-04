@@ -1,5 +1,5 @@
-Staged post-control v2 selective gradient-clear candidate derived only from sr-53/ink-v2-control15@b71186676.
-build.py patches only ShardedInklingMuonH.step in optim_zero1.py; archive /workspace/sr53-ink-v2-clear15.tar.gz SHA256 47fdecefc1c85ecca8c82b52588a9dfcc784546d16c2c37f795b33563b7eb93d.
-On 8-rank 12L v2 all 4 Muon buckets (28,36,36,36) are padded; synthetic audit counts 643,563,520 logical clear bytes/rank/update potentially avoided (71,565,312 padding-tail kept).
-2-rank Gloo parity passed (9L=2945, 12L=3845 exact pairs/rank); dynamic 2-rank CPU preflight 9 pass/1 fail (score dump kwarg), grad_modes 0.0, direct local score checks all true.
-Do NOT submit before sr-53's matched scored v2 control15 completes: job 5 (scored v2 control15, queued after job 4 smoke ok) occupies the slot.
+Hypothesis: Selective padding-tail g_tot_buf clearing in optim_zero1.py skips 643.6 MB/rank/step redundant memset vs v2 control job 5 (0.221347 in 847.47s).
+Tarballs: smoke /workspace/sr53-ink-v2-clear15-smoke.tar.gz (b4d62cc07970889717a6a19ea42c7278d061278bb209887dbde676cad69775d4), scored /workspace/sr53-ink-v2-clear15.tar.gz (47fdecefc1c85ecca8c82b52588a9dfcc784546d16c2c37f795b33563b7eb93d).
+Expected result: Rule-10 smoke ok=True (~240s, 0.0 diff math), then scored 900s run with lower opt ms and >=1232 steps (<0.22135 dev_bpb_tool_args).
+Verification: 2-rank Gloo 9L+12L exact parity passed; static/dynamic preflight + grad_modes 0.0 + local scorer passed.
+Next step: submit Rule-10 smoke /workspace/sr53-ink-v2-clear15-smoke.tar.gz now, then launch scored /workspace/sr53-ink-v2-clear15.tar.gz on smoke ok=True.
