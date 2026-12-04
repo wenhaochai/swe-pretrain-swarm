@@ -62,6 +62,7 @@ CANDIDATE_ISSUES = [
     ("K4b", "8a309c5", "knockout", "trunk_scale", "sr-63: SublayerScale(2.0, 0.5) knockout"),
     ("K4c", "04ccef4", "knockout", "trunk_attnres", "sr-36: BlockAttnRes stride 3 -> 6"),
     ("K5", "7c8bc3b", "knockout", "reg_drop", "sr-69: Pre-head dropout knockout (head_drop=0)"),
+    ("K5b", "bd908af", "quality", "reg_drop", "sr-69: Pre-head dropout dose 0.03 -> 0.06"),
     ("K6", "e215483", "knockout", "loss_sched", "sr-64: 9-category loss weights knockout (flat CE)"),
     ("G1", "b7c094e", "speedup", "kernel_attn", "sr-72: Gluon SM90 band attention [ACCEPTED HOST 1.59x]"),
     ("G2", "50f2bd4", "speedup", "kernel_sconv", "sr-71: Fused post-sublayer static_sconv epilogue [ACCEPTED §3B -5.3ms/step]"),

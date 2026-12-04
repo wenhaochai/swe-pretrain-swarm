@@ -35,7 +35,7 @@ KNOWN_FACTORS = {
     "O1", "O1b", "O2", "O4", "O5", "wsd_decay045", "piecetau", "ls_nonargs", "forge_rareid", "d9_hygiene", "d_skg", "emb_slice_adamh",
     "D2b", "D2a_mix", "D1", "D1b", "D_UST", "waterfill_pps", "w_res0",
     "doc_pack", "D4_wincopyfix", "D5", "D5b", "D8", "snake_qfix", "homoconj_bpe", "smem_49k", "lex_idcore", "dirpmi_d4", "gutter_indent",
-    "K1", "K2", "K3", "K4a", "K4b", "K4c", "K5", "K6",
+    "K1", "K2", "K3", "K4a", "K4b", "K4c", "K5", "K5b", "K6",
 }
 
 
@@ -211,6 +211,16 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
                     "def patch(M):\n    \"\"\"Replace `M.static_sconv` before `M.compile_blocks()`.\"\"\"\n    M.static_sconv = static_sconv\n    return M",
                     "def patch(M):\n    \"\"\"Replace `M.static_sconv` and `M.static_sconv_res` before `M.compile_blocks()`.\"\"\"\n    M.static_sconv = static_sconv\n    M.static_sconv_res = static_sconv_res\n    return M",
                     "G2:patch_static_sconv_res",
+                )
+            elif fn == "model.py" and "w_base.is_inference()" not in g2_src:
+                g2_src = _must_replace(
+                    g2_src,
+                    "        hsr_ver = -1 if (hsr is None or hsr.numel() == 0) else int(hsr._version)\n"
+                    "        key = (int(w_base.data_ptr()), int(w_base._version), hsr_ver, dtype, w_base.device)\n",
+                    "        hsr_ver = -1 if (hsr is None or hsr.numel() == 0) else (0 if hsr.is_inference() else int(hsr._version))\n"
+                    "        wb_ver = 0 if w_base.is_inference() else int(w_base._version)\n"
+                    "        key = (int(w_base.data_ptr()), wb_ver, hsr_ver, dtype, w_base.device)\n",
+                    "G2:inference_mode_version_guard",
                 )
             with open(os.path.join(dst_dir, fn), "w", encoding="utf-8") as f:
                 f.write(g2_src)
@@ -1591,12 +1601,21 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
             "n_layers_per_attn_res_block=6,",
             "K4c:attnres6",
         )
+    if "K5" in enabled and "K5b" in enabled:
+        raise ValueError("Choose at most one of K5 (head_drop=0.0) and K5b (head_drop_max=0.06)")
     if "K5" in enabled:
         tsrc = _must_replace(
             tsrc,
             "head_drop = 0.03 * (1.0 if t_frac <= 0.82 else max(0.0, 1.0 - (t_frac - 0.82) / 0.18))",
             "head_drop = 0.0",
             "K5:headdrop",
+        )
+    elif "K5b" in enabled:
+        tsrc = _must_replace(
+            tsrc,
+            "head_drop = 0.03 * (1.0 if t_frac <= 0.82 else max(0.0, 1.0 - (t_frac - 0.82) / 0.18))",
+            "head_drop = 0.06 * (1.0 if t_frac <= 0.82 else max(0.0, 1.0 - (t_frac - 0.82) / 0.18))",
+            "K5b:headdrop06",
         )
     if "K6" in enabled:
         tsrc = _must_replace(tsrc, "w_m = w_lut_cur.index_select(0, cat_idx) * vf", "w_m = vf", "K6:flat_ce")
