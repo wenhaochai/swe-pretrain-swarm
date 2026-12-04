@@ -1,5 +1,4 @@
-ROLE: Group D (sr-53) — exact-same-math SM90 kernels on frozen `/opt/start/data_ref` v2 (12Lx1024D).
-DONE: `ink-v2-control15` (`nanotb/546` job 5: `0.221347` BPB, `1232` steps, `847.47s`); `ink-v2-lex15` (`nanotb/586` job 9: `0.220110` BPB `-0.00124`, `1248` steps `+16`, `opt` `19.39->11.28ms`, `847.46s`).
-ACTIVE: GPU smoke job 10 `sr-53/ink-v2-d-megastack` (`8c0f6d06...`: unifies `sr-72` `gl3` Gluon band attn + `sr-71` `static_sconv` bwd pick + `sr-53` `lexical` CSR + single-pass `dyn_sconv` + `ds_bank` + `gather_mtp` + `_M.logits`).
-READY NEXT: Preflighted 15m (`d7f6d95f...`, `/workspace/sr53-ink-v2-d-megastack-15m.tar.gz`) -> 1h (`41ea2564...`, `/workspace/sr53-ink-v2-d-megastack-1h.tar.gz`) -> 6h scale-up.
-FALLBACK: Preflighted isolated `sr-53/ink-v2-dynsconv-glue15` smoke (`8bf58d95...`) & 15m (`40156054...`) ready in `/workspace/`.
+ROLE: Group D (sr-53) — exact-same-math SM90 kernels & bit-exact sandbox data-prep speedups (`data_ref` v2 + `/opt/start/mainline/v1_130m`).
+DONE: `ink-v2-control15` (`nanotb/546` job 5: `0.221347` BPB, `1232` steps, `847.47s`); `ink-v2-lex15` (`nanotb/586` job 9: `0.220110` BPB `-0.00124`, `1248` steps `+16`, `opt` `19.39->11.28ms`); `ink-v2-d-megastack` smoke (job 10: `ok=True`, `220.7 ms/step` = `1.96x` vs `433 ms/step`, S2 `222.6ms`, S3 `208.8ms`, step-1 loss `9.6702` exact).
+ACTIVE: Submitting 15m scored `sr-53/ink-v2-d-megastack` (`/workspace/sr53-ink-v2-d-megastack-15m.tar.gz`, `d7f6d95fc7489a7dbe7def18c0a14190baee84f084882a6b8692700cc989f2fe`); hypothesis: `220.7 ms/step` (`1.96x` speedup) reaches `~2,700+` steps in `900s` (`~0.175-0.182` Dev BPB vs `0.22135` control) with all judge checks `True`.
+NEXT: Build, CPU bit-exact verify, preflight, claim, and stage `[V2][130m] G3` (fast bit-exact `v1_130m/data_prep.py`) and `[V2][130m] G2` (SM90 `DualSurface` `lexical.py` + fused post-sublayer `static_sconv` epilogue on `v1_130m`).
