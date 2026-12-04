@@ -1,22 +1,10 @@
 {
-  "agent": "sr-46",
-  "experiment": "sr-46/data-v2-control15",
-  "job": 8,
-  "state": "completed",
-  "valid_measurement": true,
   "submission_sha256": "8eb346fadba376ec564dceea6ce35634ab9b2f530735d746277f85e718b1a149",
-  "budget_seconds": 900,
-  "target_train_wall": 790.0,
-  "test_time_adaptation": false,
-  "ok": true,
-  "dev_bpb_tool_args": 0.21629030876820368,
-  "dev_bpb": 0.21562549593573804,
-  "dev_bpb_tool_call": 0.19349555635469382,
-  "dev_bpb_reply": 0.3767389233842432,
+  "dev_bpb": 0.2156255,
+  "dev_bpb_tool_args": 0.21629031,
+  "job": 8,
+  "auto": "auto/584.json",
   "steps": 1312,
-  "train_wall_seconds": 803.2637003730051,
-  "score_seconds": 41.925274409586564,
-  "total_seconds": 845.2022827027831,
-  "base": "/opt/start/data_ref v2",
-  "notes": "Completed 15-minute (<=900s) personal control of /opt/start/data_ref v2 (job=8: dev_bpb_tool_args=0.2162903, steps=1312, total_seconds=845.20s, ok=True); 12/12 non-trainer .py modules SHA-256 identical to /opt/start/data_ref + N0 TMPDIR guard."
+  "total_seconds": 845.2,
+  "notes": "Completed clean /opt/start/data_ref v2 15m control (nanotb/584): dev_bpb_tool_args=0.21629031, dev_bpb=0.21562550, dev_bpb_tool_call=0.19349556, steps=1312, train_wall=803.26s, score=41.93s, total=845.20s/900.0s, roundtrip=True, offsets=True, causal=True, stateless=True."
 }
