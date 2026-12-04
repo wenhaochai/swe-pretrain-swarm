@@ -9,5 +9,7 @@
   "submission_sha256": "b66d248b46e69fdfaa401ceb54a2f9b147a3027d0d9e875bb49ef36f061ae65f",
   "smoke_submission_sha256": "2c3e5c2f8165925beb158d773175ee3898496b340d62bd18644b506c2a5e5072",
   "test_time_adaptation": false,
-  "hypothesis": "Single-factor Group D G6 (optim_zero1.py ONLY): 1 flat-slab reduce_scatter + 1 flat-slab all_gather + 1 sq_muon + 2 SM90 Triton multi-matrix pack/unpack kernels + sr-68 merge-kit avg_kind support (0 ULP exactness)."
+  "hypothesis": "Single-factor Group D G6 (optim_zero1.py ONLY): 1 flat-slab reduce_scatter + 1 flat-slab all_gather + 1 sq_muon + 2 SM90 Triton multi-matrix pack/unpack kernels + sr-68 merge-kit avg_kind support (0 ULP exactness).",
+  "smoke_tar_sha256": "c9f758b99c07e3ba8233575dd668c2be3786c1c87c34bf7d6823a6e75a3d6022",
+  "parity200_tar_sha256": "1bdc416853bb94ed7fc24a7315ba94522481822985d47dad92fc8a2374906ff2"
 }
