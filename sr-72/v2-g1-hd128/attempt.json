@@ -1,6 +1,6 @@
 {
   "status": "candidate: kernel code for the host's 1.2B ladder shape (H 16, KV 4, hd 128); no GPU result yet",
   "closest": "sr-72 G1 (v1_130m + Gluon band attention; host parity passed, in the v1 ladder, #b7c094e)",
-  "new": "G1 extended to head_dim 128: _gl_check also tries the Gluon fwd / dq / dkv at HD 128 (G1 returned v3 there) plus a split dkv candidate gl2s (sr72_attn_gl2h.py: one CTA for dK, one for dV). Self-checking against v3 on first call, falls back to v3 on mismatch/error/slower.",
-  "notes": "Offline sm_90 ptxas at HD 128 (BM=BN=64, 4 warps): fwd 255 regs 0 spill, dq 255/24 B, dkv 255/240 B, gl2s 255/84 B. CPU preflight 9 pass (score FAIL = known tooling mismatch). Bench job (bench7: per-op + e2e fwd/bwd at 1.2B/520M/300M/130M shapes, fp32 reference) queued after sr-72's running 6 h job."
+  "new": "G1 extended to head_dim 128: _gl_check also tries the Gluon fwd / dq / dkv at HD 128 (G1 returned v3 there) plus sr72_attn_gl2h.py: gl2h = gl2 with the band/doc mask folded into one per-row limit (same mask, fewer live registers) for fwd / dq / dkv, and gl2s = split dkv (one CTA for dK, one for dV). Every candidate is self-checked against v3 on first call (bias scaled up) and timed; fallback to v3 on mismatch/error/slower.",
+  "notes": "Offline sm_90 ptxas at HD 128 (BM=BN=64, 4 warps): fwd 255 regs 0 spill, dq 255/24 B, dkv 255/240 B, gl2s 255/84 B. CPU preflight 9 pass (re-run with gl2h) (score FAIL = known tooling mismatch). Bench job (bench7: per-op + e2e fwd/bwd at 1.2B/520M/300M/130M shapes, fp32 reference) queued after sr-72's running 6 h job."
 }
