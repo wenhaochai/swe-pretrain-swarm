@@ -120,6 +120,7 @@ def parse():
     ap.add_argument("--sysmacro_16", type=int, default=0)
     ap.add_argument("--forge_rareid", type=int, default=0)
     ap.add_argument("--g2_epilogue", type=int, default=0)
+    ap.add_argument("--folded_piece_tau", type=int, default=0)
     ap.add_argument(
         "--kernel_set",
         default="auto",
@@ -451,10 +452,47 @@ def save_submission_checkpoint(
     mcfg: dict,
     meta_dict: dict,
     avg_kind: str = "final",
+    *,
+    folded_piece_tau: bool = False,
+    model: M.Inkling2Mini | None = None,
+    ctok: M.CopyTikTok | None = None,
+    stream=None,
+    tmp_store_dir: str | None = None,
+    data_dir: str | None = None,
+    seed: int = 0,
+    use_ddp: bool = False,
+    device: torch.device | None = None,
+    t_proc0: float = 0.0,
+    hard_wall_s: float = 1e9,
 ):
-    """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
+    """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + optional FoldedPieceTau + `config.json`) into `out_dir`."""
     use_ema_flag = avg_kind in ("ema_slow", "ema_slow_sph075")
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=use_ema_flag, avg_kind=avg_kind)
+    if folded_piece_tau and model is not None and ctok is not None and data_dir is not None and device is not None:
+        try:
+            import piecetau as PT
+
+            cal_info = PT._calibrate_folded_piece_tau(
+                folded_sd=folded_sd,
+                model=model,
+                ctok=ctok,
+                stream=stream,
+                tmp_store_dir=tmp_store_dir,
+                data_dir=data_dir,
+                mcfg=mcfg,
+                seed=seed,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                device=device,
+                t_proc0=t_proc0,
+                hard_wall_s=hard_wall_s,
+            )
+        except Exception as exc:
+            cal_info = {"enabled": False, "reason": f"cal_exc:{type(exc).__name__}"}
+            if rank == 0:
+                print(f"[piece_tau_cal] fallback to unmodified weights ({exc})", flush=True)
+        meta_dict["piece_tau_cal"] = cal_info
     if rank == 0:
         assert folded_sd is not None
         os.makedirs(out_dir, exist_ok=True)
@@ -1112,7 +1150,28 @@ def main():
             "kernel_set": kernel_set,
             "ctok_path": os.path.basename(ctok_path),
         }
-        save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end, avg_kind=avg_kind)
+        save_submission_checkpoint(
+            args.out,
+            rank,
+            world,
+            opt,
+            mcfg,
+            meta_end,
+            avg_kind=avg_kind,
+            folded_piece_tau=bool(args.folded_piece_tau),
+            model=model,
+            ctok=ctok,
+            stream=stream,
+            tmp_store_dir=tmp_store_dir,
+            data_dir=args.data,
+            seed=int(args.seed),
+            use_ddp=use_ddp,
+            device=device,
+            t_proc0=t_proc0,
+            hard_wall_s=hard_wall_s,
+        )
+        meta_end["clock_seconds"] = round(float(clock.total()), 3)
+        meta_end["wall_seconds"] = round(time.perf_counter() - t_proc0, 3)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
     finally:

@@ -2126,6 +2126,7 @@ def build_sandbox_frac_store(
         for s in sources:
             sk = int(s["sk"])
             _, sorted_lines = per_source_plan[sk]
+            np.save(os.path.join(tmp_dir, f"want_{sk:02d}.npy"), sorted_lines)
             all_stats.append(_encode_one_source_task({
                 **s,
                 "ctok_path": ctok_out_path,

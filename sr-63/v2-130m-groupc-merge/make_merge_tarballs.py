@@ -31,8 +31,10 @@ COMPONENT_FLAGS = {
     "D5b": ["--crop_warm_div", "12"],
     "doc_pack": ["--doc_pack", "1"],
     "O2": ["--o2_late_cal", "1"],
+    "O4": ["--lr_mult", "0.72"],
     "O1": ["--avg_kind", "swa_sph05"],
     "O1b": ["--avg_kind", "ema_slow_sph075"],
+    "piecetau": ["--folded_piece_tau", "1"],
     "ls_nonargs": ["--ls_nonargs", "0.10"],
     "lex_idcore": ["--lex_idcore", "1"],
     "forge_rareid": ["--forge_rareid", "1"],
@@ -48,7 +50,7 @@ COMPONENT_FLAGS = {
     "K6": ["--flat_ce", "1"],
 }
 
-FLOAT_KEYS = {"beta_conj_peak", "head_drop_peak", "ls_nonargs"}
+FLOAT_KEYS = {"beta_conj_peak", "head_drop_peak", "ls_nonargs", "lr_mult"}
 STR_KEYS = {"variant_name", "avg_kind"}
 
 
@@ -179,7 +181,7 @@ if __name__ == "__main__":
         test_s1 = os.path.join(HERE, "selftest_superset_s1")
         comps = [
             "D9", "D8", "D4_wincats", "D5", "doc_pack",
-            "O1", "O2", "ls_nonargs", "lex_idcore", "forge_rareid",
+            "O1", "O2", "O4", "piecetau", "lex_idcore", "forge_rareid",
             "K4b", "G2", "G5",
         ]
         build_variant_dir(test_s0, "v2_130m_selftest_s0", comps, seed=0, smoke=False, seconds=5400)
