@@ -6,18 +6,19 @@
     "sr52_control15": "nanotb/510 (0.22425338, 1224 steps, 850.48s)",
     "sr52_extra_subproc": "nanotb/553 (0.22021407, 1250 steps, 847.27s)",
     "sr52_warmup_port": "nanotb/565 (0.21868421, 1252 steps, 848.89s, resid=-0.00180)",
-    "leaderboard_15m_leader": "nanotb/545 (sr-24 b06, 0.20291025, 1531 steps, 874.05s, resid=-0.00166)"
+    "sr24_b06": "nanotb/545 (0.20291025, 1531 steps, 874.05s, resid=-0.00166)",
+    "sr42_exp04": "nanotb/572 (0.19566779, 1613 steps, 870.25s, resid=-0.00477, reply=0.34759)"
   },
   "key_changes": [
-    "warm_args_only=1: supervise only <tool_args> (cats 6,7) in warm prefix [T//12, T//4), mask non-args (cats 0..5,8) until T//4 (-2.82 mbpb per-step vs masked, -1.05 mbpb vs unmask-all)",
-    "uniform <tool_args>-positive candidate window rotation (qmc_argdense_pow=0.0, horizon_wide64=0, avoiding bash-spam skew)",
+    "_retag_left_cropped_c7 (train.py + extra_stream.py): causal upgrade of left-cropped cat-7 -> cat-6 (0.96 -> 1.24 + MTP-{2,3}) while 100% preserving cat-8 copy_src (-3.11 mbpb per-step in nanotb/572, and 3.1x higher 18.4% vs 5.9% upgrade rate inside warm_args_only [T//12, T//4))",
+    "warm_args_only=1: supervise only <tool_args> (cats 6,7) in warm prefix [T//12, T//4), mask non-args (cats 0..5,8) until T//4 (-1.80 mbpb per-step in nanotb/565)",
+    "horizon_wide64=1: sub-epoch 15m wide64 (tier_a=0.64, repo_alpha=0.48, res0_rel=0.22, dup_rel=0.25; automatic no-op -> tier_a=0.75 at 60m) + uniform <tool_args>-positive candidate rotation",
     "zero-Torch fused --_cpu_prep_worker overlapping Rank-0 fit_copy_tokenizer + 8-rank single-pass retok+pretag inside _run_early_gpu_preflight (100% SHA-256 bit-exact)",
-    "pipelined raw-DEFLATE (-zlib.MAX_WBITS) single-pass AsyncMetadataScanner eliminating 39.8s meta_scanner.join() stall (100% 48,035-row exact)",
-    "Off-GIL multiprocessing ExtraWindowStream + StageLoader main-thread _consumed_prim_bins + Rank-0 cursor broadcast + (T2,B2)==(T3,B3) in-place reuse"
+    "pipelined raw-DEFLATE (-zlib.MAX_WBITS) single-pass AsyncMetadataScanner + Off-GIL multiprocessing ExtraWindowStream + StageLoader S2->S3 in-place reuse"
   ],
   "submission_tarball": "/workspace/sr52-data-v2-frontier-15m.tar.gz",
-  "submission_sha256": "420db77da9588e407305c832046005fb1ff4a84fd8e768ecb306820df7e5581d",
-  "bytes": 131964,
+  "submission_sha256": "99cab9135d532e6f17cda5ddf9773338ed40adac51f4049bc7267ebce1114f68",
+  "bytes": 132769,
   "frozen_files_identical": "11/11",
   "modified_data_files": [
     "train.py",

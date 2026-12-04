@@ -573,6 +573,34 @@ class _WorkerTagger:
         return full_cat[c_lo:c_hi].copy()
 
 
+def _retag_left_cropped_c7(seg_ids: np.ndarray, seg_cats: np.ndarray, sf: int, canon_lut: np.ndarray) -> None:
+    """Upgrade session-level cat-7 tokens to cat-6 (synthesis) when their canonical bigram antecedent was left-cropped."""
+    c7_rel = np.flatnonzero(seg_cats == 7)
+    if len(c7_rel) == 0 or sf < 1:
+        return
+    L = len(seg_ids)
+    c7_pos = c7_rel + sf
+    valid_m = (c7_pos >= 1) & (c7_pos < L)
+    if not np.all(valid_m):
+        c7_rel = c7_rel[valid_m]
+        c7_pos = c7_pos[valid_m]
+        if len(c7_rel) == 0:
+            return
+    c_ids = canon_lut[seg_ids]
+    bg = (c_ids[:-1] << 16) | c_ids[1:]
+    i_arg = c7_pos - 1
+    arg_keys = bg[i_arg]
+    u_keys, inv = np.unique(arg_keys, return_inverse=True)
+    U = len(u_keys)
+    idx_c = np.searchsorted(u_keys, bg)
+    hit = (idx_c < U) & (u_keys[np.minimum(idx_c, U - 1)] == bg)
+    q_c = np.flatnonzero(hit)
+    first_q = np.full(U, L + 1, dtype=np.int64)
+    if len(q_c) > 0:
+        np.minimum.at(first_q, idx_c[q_c], q_c)
+    seg_cats[c7_rel[first_q[inv] >= i_arg]] = 6
+
+
 def _set_pdeathsig_kill() -> None:
     if sys.platform.startswith("linux"):
         try:
@@ -802,6 +830,8 @@ def _mp_worker_main(
                     sf_full = min(T, max(sf, T // 4))
                     if sf < sf_full:
                         w_elig[sf:sf_full] = ((w_cats[sf:sf_full] == 6) | (w_cats[sf:sf_full] == 7)).astype(np.uint8)
+                    if sf < T:
+                        _retag_left_cropped_c7(w_ids, w_cats[sf:], sf, wtag.canon_lut)
                 if not _emit_to_ring(w_ids, w_cats, w_elig, T, gen):
                     break
             else:
@@ -1489,6 +1519,9 @@ class ExtraWindowStream:
                         sf_full = min(T, max(sf, T // 4))
                         if sf < sf_full:
                             w_elig[sf:sf_full] = (w_cats[sf:sf_full] == 6) | (w_cats[sf:sf_full] == 7)
+                        _clut = getattr(self.tagger, "canon_lut", None)
+                        if sf < T and _clut is not None:
+                            _retag_left_cropped_c7(w_ids, w_cats[sf:], sf, _clut)
                     _emit_window(w_ids, w_cats, w_elig)
                 else:
                     cats = self._tag_doc_slice(ids, 0, L)
