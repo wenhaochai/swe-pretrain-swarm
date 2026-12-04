@@ -58,11 +58,6 @@ try:
 except ImportError:
     inkling_static_sconv = None
 
-try:
-    import inkling_step_fused as _ISF
-except ImportError:
-    _ISF = None
-
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
 BOS_ID, EOS_ID = 128000, 128001
@@ -578,8 +573,6 @@ def doc_boundaries_and_pos_np(ids_2d: np.ndarray, eos_id: int = EOS_ID):
 
 def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float):
     """Precompute per-token document bounds, log-position scale, and 3-lag same-document masks without host sync."""
-    if _ISF is not None and _ISF._use_triton(cu_seqlens) and 0 < int(n_tokens) and int(cu_seqlens.numel()) - 1 < (1 << 20):
-        return _ISF.build_doc_meta_triton(cu_seqlens, n_tokens, n_floor, alpha)
     device = cu_seqlens.device
     idx = torch.arange(n_tokens, device=device, dtype=torch.int32)
     seg = torch.searchsorted(cu_seqlens[1:], idx, right=True)
@@ -616,7 +609,6 @@ def static_sconv(x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, same2: 
 _static_sconv_ref = static_sconv
 if inkling_static_sconv is not None:
     static_sconv = inkling_static_sconv.static_sconv
-static_sconv_res = getattr(inkling_static_sconv, "static_sconv_res", None)   # sr-71 G2 phase 1 (fused epilogue op)
 
 
 def dynamic_sconv(
@@ -972,118 +964,16 @@ def _mlp_normed_and_sconv(
     return res * pm_scale.float() if pm_scale is not None else res
 
 
-def _attn_out_sconv_res(
-    attn_out: torch.Tensor,
-    q_in: torch.Tensor,
-    wo_gate: torch.Tensor,
-    wo: torch.Tensor,
-    pa_sconv_w: torch.Tensor,
-    same1: torch.Tensor,
-    same2: torch.Tensor,
-    same3: torch.Tensor,
-    pa_scale: torch.Tensor,
-    block_residual: torch.Tensor,
-):
-    """sr-71 G2: `block_residual.float() + _attn_out_and_sconv(...)` in one compiled graph (same ops, same order), so
-    Inductor fuses the post-sconv scale, the upcast and the residual add into one pass over [N, D]."""
-    return block_residual.float() + _attn_out_and_sconv(
-        attn_out, q_in, wo_gate, wo, pa_sconv_w, same1, same2, same3, pa_scale
-    )
-
-
-def _mlp_normed_sconv_res(
-    h: torch.Tensor,
-    wg: torch.Tensor,
-    wu: torch.Tensor,
-    wd: torch.Tensor,
-    pm_sconv_w: torch.Tensor,
-    same1: torch.Tensor,
-    same2: torch.Tensor,
-    same3: torch.Tensor,
-    gate_cap: float,
-    up_cap: float,
-    pm_scale: torch.Tensor,
-    residual: torch.Tensor,
-    out_dtype: torch.dtype,
-):
-    """sr-71 G2: `(residual + _mlp_normed_and_sconv(...)).to(out_dtype)` in one compiled graph (same ops, same order)."""
-    return (residual + _mlp_normed_and_sconv(
-        h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, pm_scale
-    )).to(out_dtype)
-
-
-def _attn_out_sconv_res_k(
-    attn_out: torch.Tensor,
-    q_in: torch.Tensor,
-    wo_gate: torch.Tensor,
-    wo: torch.Tensor,
-    pa_sconv_w: torch.Tensor,
-    same1: torch.Tensor,
-    same2: torch.Tensor,
-    same3: torch.Tensor,
-    pa_scale: torch.Tensor,
-    block_residual: torch.Tensor,
-):
-    """sr-71 G2 phase 1: `_attn_out_sconv_res` with sconv + scale + residual add in one Triton kernel (fp32 out)."""
-    N = q_in.shape[0]
-    dt = q_in.dtype
-    gate = torch.sigmoid(F.linear(q_in, wo_gate.to(dt)).float())
-    gated = (attn_out.reshape(N, -1).float() * gate).to(dt)
-    proj = F.linear(gated, wo.to(dt))
-    return static_sconv_res(proj, pa_sconv_w, same1, same2, same3, pa_scale, block_residual, False)
-
-
-def _mlp_normed_sconv_res_k(
-    h: torch.Tensor,
-    wg: torch.Tensor,
-    wu: torch.Tensor,
-    wd: torch.Tensor,
-    pm_sconv_w: torch.Tensor,
-    same1: torch.Tensor,
-    same2: torch.Tensor,
-    same3: torch.Tensor,
-    gate_cap: float,
-    up_cap: float,
-    pm_scale: torch.Tensor,
-    residual: torch.Tensor,
-    out_dtype: torch.dtype,
-):
-    """sr-71 G2 phase 1: `_mlp_normed_sconv_res` with sconv + scale + residual add + cast in one Triton kernel."""
-    dt = h.dtype
-    gate = F.linear(h, wg.to(dt)).float()
-    up = F.linear(h, wu.to(dt)).float()
-    act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(dt)
-    out = F.linear(act, wd.to(dt))
-    return static_sconv_res(out, pm_sconv_w, same1, same2, same3, pm_scale, residual, out_dtype == torch.bfloat16)
-
-
-def _g2k_disable(e):
-    global G2_KERNEL
-    G2_KERNEL = False
-    print(f"[g2k] phase 1 kernel disabled, phase 0 fallback: {type(e).__name__}: {str(e)[:200]}", flush=True)
-
-
-G2_EPILOGUE = True   # sr-71 G2 (#50f2bd4): residual add + cast inside the compiled post-sublayer graphs
-G2_KERNEL = True     # sr-71 G2 phase 1: ... and inside the static_sconv Triton kernel (needs G2_EPILOGUE)
 _SLIDE_PRE = _sliding_attn_pre
 _FULL_PRE = _full_attn_pre
 _ATTN_POST = _attn_out_and_sconv
 _MLP_POST = _mlp_and_sconv
 _MLP_POST_NORMED = _mlp_normed_and_sconv
-_ATTN_POST_RES = _attn_out_sconv_res
-_MLP_POST_RES = _mlp_normed_sconv_res
-_ATTN_POST_RES_K = _attn_out_sconv_res_k
-_MLP_POST_RES_K = _mlp_normed_sconv_res_k
 
 
 def compile_blocks(**kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED, _ATTN_POST_RES, _MLP_POST_RES
-    global _ATTN_POST_RES_K, _MLP_POST_RES_K
-    _ATTN_POST_RES_K = torch.compile(_attn_out_sconv_res_k, **kw)
-    _MLP_POST_RES_K = torch.compile(_mlp_normed_sconv_res_k, **kw)
-    _ATTN_POST_RES = torch.compile(_attn_out_sconv_res, **kw)
-    _MLP_POST_RES = torch.compile(_mlp_normed_sconv_res, **kw)
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED
     _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
@@ -1230,58 +1120,6 @@ class Block(nn.Module):
             )
 
         attn_out = _attn_call(self, q, k, v, rel_states, sinks, meta)
-
-        if G2_EPILOGUE and messages is None and _fused_ar(hidden_states):
-            g2k = (
-                G2_KERNEL and static_sconv_res is not None and dtype in (torch.bfloat16, torch.float32)
-                and self.post_attn_scale is not None and self.post_mlp_scale is not None
-            )
-            # sr-71 G2: same math as the path below, with the residual add / cast fused into the post-sconv graphs.
-            if self.is_block_boundary:
-                residual = _ATTN_POST(
-                    attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
-                    self.post_attn_sconv, same1, same2, same3, self.post_attn_scale,
-                )
-                normed_br = _IAR2.unweighted_rms_norm_bf16(block_residual, self.eps, dtype)
-                mlp_blocks = [*normed_blocks, normed_br]
-            elif g2k:
-                try:
-                    residual = _ATTN_POST_RES_K(
-                        attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
-                        self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, block_residual,
-                    )
-                except Exception as e:   # e.g. the Triton kernel fails to build on this device: same math, phase 0 path
-                    _g2k_disable(e)
-                    residual = _ATTN_POST_RES(
-                        attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
-                        self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, block_residual,
-                    )
-                    g2k = False
-                normed_br = None
-                mlp_blocks = normed_blocks
-            else:
-                residual = _ATTN_POST_RES(
-                    attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
-                    self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, block_residual,
-                )
-                normed_br = None
-                mlp_blocks = normed_blocks
-            m_h = _IAR2.block_attn_res_rms_norm(
-                mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, torch.bfloat16
-            )
-            if g2k:
-                out = _MLP_POST_RES_K(
-                    m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
-                    self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.post_mlp_scale,
-                    residual, dtype,
-                )
-                return out, normed_br
-            out = _MLP_POST_RES(
-                m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
-                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.post_mlp_scale,
-                residual, dtype,
-            )
-            return out, normed_br
 
         a_f32 = _ATTN_POST(
             attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
@@ -1470,21 +1308,16 @@ class Inkling2Mini(nn.Module):
             x_emb = self.embed(ids)
         if self.training and self.emb_drop_p > 0.0:
             x_emb = F.dropout(x_emb, p=self.emb_drop_p, training=True)
-        if self.smear_proj is not None and _ISF is not None:
-            hidden_states = _ISF.run_embed_norm_and_smear(
-                x_emb, self.embed_norm, self.smear_proj, self.smear_bias, same1, eps, act_dt
+        hidden_states = rms_norm(x_emb, self.embed_norm, eps).to(act_dt)
+        if self.smear_proj is not None:
+            g_sm = 0.20 * torch.sigmoid(
+                F.linear(hidden_states, self.smear_proj.unsqueeze(0).to(act_dt)).float() + self.smear_bias.float()
             )
-        else:
-            hidden_states = rms_norm(x_emb, self.embed_norm, eps).to(act_dt)
-            if self.smear_proj is not None:
-                g_sm = 0.20 * torch.sigmoid(
-                    F.linear(hidden_states, self.smear_proj.unsqueeze(0).to(act_dt)).float() + self.smear_bias.float()
-                )
-                if hidden_states.shape[0] > 1:
-                    prev_h = F.pad(hidden_states[:-1].float() * same1, (0, 0, 1, 0))
-                else:
-                    prev_h = torch.zeros_like(hidden_states, dtype=torch.float32)
-                hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(act_dt)
+            if hidden_states.shape[0] > 1:
+                prev_h = F.pad(hidden_states[:-1].float() * same1, (0, 0, 1, 0))
+            else:
+                prev_h = torch.zeros_like(hidden_states, dtype=torch.float32)
+            hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(act_dt)
         normed_blocks: list = []
 
         use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)

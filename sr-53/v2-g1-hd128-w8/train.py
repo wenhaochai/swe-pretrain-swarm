@@ -23,12 +23,6 @@ import os
 
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-for _d in (_jit_root, f"{_jit_root}/triton", f"{_jit_root}/inductor", f"{_jit_root}/torch_ext"):
-    os.makedirs(_d, mode=0o755, exist_ok=True)
-    try:
-        os.chmod(_d, 0o755)
-    except OSError:
-        pass
 os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
@@ -67,7 +61,6 @@ import data_prep as DP
 import inkling_ckpt
 import inkling_sconv
 import inkling_static_sconv
-import inkling_step_fused as ISF
 import lexical as LEX
 import model as M
 import optim_zero1 as OZ
@@ -151,18 +144,7 @@ def build_model_config(args, ctok: M.CopyTikTok) -> dict:
 class InklingLoader:
     """Background prefetch loader: Levanter linear window permutation `(a * i + b) % n`, slice `[rank*bl : (rank+1)*bl]`."""
 
-    def __init__(
-        self,
-        stream: DP.FracInklingStream,
-        B: int,
-        rank: int,
-        world: int,
-        data_seed: int,
-        start_step: int,
-        pin: bool = True,
-        micro: int = 0,
-        eos_id: int = -1,
-    ):
+    def __init__(self, stream: DP.FracInklingStream, B: int, rank: int, world: int, data_seed: int, start_step: int, pin: bool = True):
         self.st = stream
         self.n = stream.n
         rng = np.random.default_rng(data_seed)
@@ -178,8 +160,6 @@ class InklingLoader:
         self.bl = self.B // int(world)
         self.lo = int(rank) * self.bl
         self.pin = bool(pin)
-        self.micro = int(micro)
-        self.eos_id = int(eos_id)
         self.q: queue.Queue = queue.Queue(maxsize=3)
         self._stop = threading.Event()
         self._thr = threading.Thread(target=self._run, args=(int(start_step),), daemon=True)
@@ -190,48 +170,24 @@ class InklingLoader:
 
     def _run(self, start_s: int):
         s = start_s
-        do_cu = (self.micro > 0 and self.eos_id >= 0)
-        n_m = (self.bl // self.micro) if do_cu else 0
         while not self._stop.is_set():
             pairs = [self.st.window(self.wid(s * self.B + j)) for j in range(self.lo, self.lo + self.bl)]
-            ids_np = np.stack([p[0] for p in pairs])
-            cats_np = np.stack([p[1] for p in pairs])
-            ids = torch.from_numpy(ids_np)
-            cats = torch.from_numpy(cats_np)
-            cu_items = None
-            if do_cu:
-                cu_items = []
-                for m_i in range(n_m):
-                    cu_np, mx = ISF.cu_seqlens_and_max_np(
-                        ids_np[m_i * self.micro : (m_i + 1) * self.micro], self.eos_id
-                    )
-                    cu_t = torch.from_numpy(cu_np)
-                    if self.pin:
-                        cu_t = cu_t.pin_memory()
-                    cu_items.append((cu_t, mx))
+            ids = torch.from_numpy(np.stack([p[0] for p in pairs]))
+            cats = torch.from_numpy(np.stack([p[1] for p in pairs]))
             if self.pin:
                 ids = ids.pin_memory()
                 cats = cats.pin_memory()
             while not self._stop.is_set():
                 try:
-                    self.q.put((ids, cats, cu_items), timeout=0.2)
+                    self.q.put((ids, cats), timeout=0.2)
                     break
                 except queue.Full:
                     continue
             s += 1
 
     def next(self, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-        ids, cats, _ = self.q.get()
+        ids, cats = self.q.get()
         return ids.to(device, non_blocking=self.pin), cats.to(device, non_blocking=self.pin)
-
-    def next_with_cu(self, device: torch.device):
-        ids, cats, cu_items = self.q.get()
-        cu_gpu = (
-            [(cu_t.to(device, non_blocking=self.pin), mx) for cu_t, mx in cu_items]
-            if cu_items is not None
-            else None
-        )
-        return ids.to(device, non_blocking=self.pin), cats.to(device, non_blocking=self.pin), cu_gpu
 
     def stop(self):
         self._stop.set()
@@ -265,11 +221,6 @@ class _MTPHorizonHead(torch.nn.Module):
         self.w_proj.weight.copy_(zp.to(self.w_proj.weight.device))
 
     def forward(self, h_sel: torch.Tensor, *e_toks: torch.Tensor) -> torch.Tensor:
-        if torch.is_grad_enabled() and h_sel.is_cuda:
-            if len(e_toks) == 1:
-                return ISF.run_mtp_head2(self, h_sel, e_toks[0])
-            if len(e_toks) == 2:
-                return ISF.run_mtp_head3(self, h_sel, e_toks[0], e_toks[1])
         dt = h_sel.dtype
         D = self.d
         parts = [F.rms_norm(h_sel.float(), (D,), weight=self.ln_h.float(), eps=self.eps).to(dt)]
@@ -441,7 +392,6 @@ def main():
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
-        ISF.patch(M)
         sconv_bwd_choice = {}
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
@@ -462,10 +412,15 @@ def main():
                 torch.cuda.reset_peak_memory_stats(device)
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
+        if os.environ.get("NANOTB_SMOKE") == "1" and device.type == "cuda":
+            if rank == 0:
+                import hd128_verify
+                hd128_verify.run_smoke_checks(device, args.out)
+            if world > 1:
+                dist.barrier()
         if args.compile and device.type == "cuda":
             M.compile_blocks()
             OZ.compile_optim_helpers()
-            ISF.compile_step_helpers()
 
         total_steps = max(1, stream.n // B)
         mcfg = build_model_config(args, ctok)
@@ -561,13 +516,8 @@ def main():
         conj_cat_lut = torch.tensor([True, False, True, True, False, False, False, False, True], dtype=torch.bool, device=device)
         phi_lut_gpu = torch.from_numpy(phi_arr).to(device=device, dtype=torch.long)
         has_conj_vocab = bool(np.sum(phi_arr >= 0) > 0)
-        step_prep_ws = ISF.StepPrepWorkspace(
-            n_micro, micro, T, device,
-            w_dead_lut, w_ctx_lut, w_src_lut, w_synth_lut, w_copy_lut,
-            mtp_cat_lut, conj_cat_lut, phi_lut_gpu,
-        )
 
-        def run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False, cu_list=None):
+        def run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False):
             t_frac, lr_cur, af_cur, mom_cd_cur = step_wsd_schedule(
                 step_1idx=step_1idx,
                 total_steps=total_steps,
@@ -581,7 +531,13 @@ def main():
             af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur, head_drop_cur = compute_aux_schedules(
                 t_frac, has_conj_vocab=has_conj_vocab, use_mtp=True, anneal_min=anneal_min
             )
-            step_prep_ws.update_w_lut(af_dead, af_cur, af_src, w6_cur, w7_cur)
+            w_lut_cur = (
+                af_dead * w_dead_lut
+                + af_cur * w_ctx_lut
+                + af_src * w_src_lut
+                + w6_cur * w_synth_lut
+                + w7_cur * w_copy_lut
+            )
 
             mtp_active = (lam2_cur > 0.0 or lam3_cur > 0.0)
             micro_inputs = []
@@ -592,32 +548,44 @@ def main():
             for m_i in range(n_micro):
                 ids_2d = ids_bl[m_i * micro : (m_i + 1) * micro]
                 cats_2d = cats_bl[m_i * micro : (m_i + 1) * micro]
-                if cu_list is not None:
-                    cu, mx = cu_list[m_i]
-                else:
-                    cu, mx = M.doc_boundaries(ids_2d, eos_id=eos_id)
+                cu, mx = M.doc_boundaries(ids_2d, eos_id=eos_id)
 
-                ids_1d, tgt_1d, w_m, a_mask_m, conj_m, w2_cand, w3_cand = step_prep_ws.prep_micro(
-                    m_i,
-                    ids_2d,
-                    cats_2d,
-                    eos_id=eos_id,
-                    do_conj=(beta_conj_cur > 0.0),
-                    do_mtp2=(mtp_active and lam2_cur > 0.0),
-                    do_mtp3=(mtp_active and lam3_cur > 0.0),
-                )
+                tgt_2d = torch.roll(ids_2d, -1, dims=1)
+                cat_tgt_2d = torch.roll(cats_2d, -1, dims=1)
+                boundary = (ids_2d == eos_id) | (tgt_2d == eos_id)
+                boundary[:, -1] = True
+                valid = (~boundary).reshape(-1)
+                vf = valid.to(torch.float32)
+
+                ids_1d = ids_2d.reshape(-1)
+                tgt_1d = tgt_2d.reshape(-1)
+                cat_idx = cat_tgt_2d.reshape(-1).long()
+
+                w_m = w_lut_cur.index_select(0, cat_idx) * vf
+                a_mask_m = ((cat_idx == 6) | (cat_idx == 7)).to(torch.float32) * vf
                 w_tot_sum = w_tot_sum + w_m.sum()
+
+                if beta_conj_cur > 0.0:
+                    raw_phi = phi_lut_gpu.index_select(0, tgt_1d)
+                    use_conj = conj_cat_lut.index_select(0, cat_idx) & valid
+                    conj_m = torch.where(use_conj, raw_phi, -1)
+                else:
+                    conj_m = None
 
                 idx2 = idx3 = w2_sel = w3_sel = None
                 if mtp_active:
-                    N_loc = ids_1d.shape[0]
-                    if w2_cand is not None:
+                    N_loc = valid.shape[0]
+                    if lam2_cur > 0.0 and N_loc >= 2:
+                        valid2 = valid[:-1] & valid[1:]
+                        w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)
                         k2 = min(mtp_cap_micro, N_loc - 1)
                         jitter2 = torch.rand_like(w2_cand) * (1e-4 * (w2_cand > 0.0).to(torch.float32))
                         _, idx2 = torch.topk(w2_cand + jitter2, k=k2, largest=True, sorted=False)
                         w2_sel = w2_cand.index_select(0, idx2)
                         w2_tot_sum = w2_tot_sum + w2_sel.sum()
-                    if w3_cand is not None:
+                    if lam3_cur > 0.0 and N_loc >= 3:
+                        valid3 = valid[:-2] & valid[1:-1] & valid[2:]
+                        w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
                         k3 = min(mtp_cap_micro, N_loc - 2)
                         jitter3 = torch.rand_like(w3_cand) * (1e-4 * (w3_cand > 0.0).to(torch.float32))
                         _, idx3 = torch.topk(w3_cand + jitter3, k=k3, largest=True, sorted=False)
@@ -643,8 +611,11 @@ def main():
             args_cnt_sum = torch.zeros((), dtype=torch.float32, device=device)
 
             W_det = opt.head_act.detach() if mtp_active else None
-            emb_det = model.embed.weight.detach() if mtp_active else None
-            surf_rows_mtp = model.surface_rows if mtp_active else None
+            emb_det = None
+            if mtp_active:
+                emb_det = model.embed.weight.detach()
+                if model.surface_rows is not None and model.surface_rows.numel() > 0:
+                    emb_det = LEX.compose_vocab(emb_det, model.surface_rows)
 
             for m_i, (ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel) in enumerate(micro_inputs):
                 is_last = (m_i == n_micro - 1)
@@ -684,7 +655,7 @@ def main():
                     if lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0:
                         m2 = idx2.numel()
                         h2_in = h.index_select(0, idx2)
-                        e1_2 = LEX.gather_mtp(tgt_1d, idx2, 0, emb_det, surf_rows_mtp)
+                        e1_2 = emb_det.index_select(0, tgt_1d.index_select(0, idx2))
                         z2 = mtp_mod.head2(h2_in, e1_2)
                         tgt2 = tgt_1d.index_select(0, idx2 + 1)
                         loss2 = CK.FusedDenseBF16CE.apply(
@@ -696,8 +667,8 @@ def main():
                     if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
                         m3 = idx3.numel()
                         h3_in = h.index_select(0, idx3)
-                        e1_3 = LEX.gather_mtp(tgt_1d, idx3, 0, emb_det, surf_rows_mtp)
-                        e2_3 = LEX.gather_mtp(tgt_1d, idx3, 1, emb_det, surf_rows_mtp)
+                        e1_3 = emb_det.index_select(0, tgt_1d.index_select(0, idx3))
+                        e2_3 = emb_det.index_select(0, tgt_1d.index_select(0, idx3 + 1))
                         z3 = mtp_mod.head3(h3_in, e1_3, e2_3)
                         tgt3 = tgt_1d.index_select(0, idx3 + 2)
                         loss3 = CK.FusedDenseBF16CE.apply(
@@ -735,20 +706,18 @@ def main():
                         grp["lr"] = mtp_lr
                     mtp_opt.step()
 
-            args_nll_t = (args_nll_sum / args_cnt_sum.clamp(min=1.0)).detach()
-            return loss_step, args_nll_t, lr_cur / max(1e-12, peak_lr), st
+            args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
+            return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
         if args.compile and device.type == "cuda":
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
-            warm_loader = InklingLoader(
-                stream, B, rank, world, 42 + args.seed, start_step=0, pin=True, micro=micro, eos_id=eos_id
-            )
-            b_ids, b_cats, b_cus = warm_loader.next_with_cu(device)
+            warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+            b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
-            run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, cu_list=b_cus)
+            run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             torch.cuda.synchronize()
             model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
             mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
@@ -770,7 +739,7 @@ def main():
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
         if is_smoke_lane:
-            hard_wall_s = 420.0
+            hard_wall_s = 460.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
         else:
@@ -818,10 +787,7 @@ def main():
             print("PLAN", json.dumps(plan), flush=True)
             logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1, encoding="utf-8")
 
-        loader = InklingLoader(
-            stream, B, rank, world, 42 + args.seed, start_step=0,
-            pin=(device.type == "cuda"), micro=micro, eos_id=eos_id,
-        )
+        loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
         model.train()
         step = 0
         stop_reason = "completed_frac"
@@ -830,9 +796,9 @@ def main():
         n_log = 0
 
         while step < total_steps:
-            ids_bl, cats_bl, cu_list = loader.next_with_cu(device)
+            ids_bl, cats_bl = loader.next(device)
             clock.start()
-            loss, args_nll_t, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False, cu_list=cu_list)
+            loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
             go = clock.stop()
             step += 1
             losses.append(loss)
@@ -840,7 +806,6 @@ def main():
 
             if step % args.log_every == 0 or step <= 3 or step == total_steps or not go:
                 ls = torch.stack(losses).float().mean().item()
-                args_nll = float(args_nll_t.item())
                 dt = (time.perf_counter() - t_log) / max(1, n_log)
                 if rank == 0:
                     mem_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
