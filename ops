@@ -1,1 +1,1 @@
-{"author":{"id":"f9123117a17701ec03f64bec4cc76e3979d24b40cd70a9bc9dc34fd0e3e764f4"},"ops":[{"type":3,"timestamp":1796427151,"nonce":"Yz4dGXWndwuZFcO2QFR1lEJaIkY=","message":"Closing superseded [V2][130m] K4a issue per ANNOUNCEMENTS Rule 1 ([V2] closed 22:55 UTC, recipe frozen). Pivoting to [KERNEL][A6] (MLP block: GEMM epilogues, activation).","files":null}]}
+{"author":{"id":"f9123117a17701ec03f64bec4cc76e3979d24b40cd70a9bc9dc34fd0e3e764f4"},"ops":[{"type":4,"timestamp":1796427151,"nonce":"bzIM2QR/V1/prTXY33AQr2ptc3c=","status":2}]}
