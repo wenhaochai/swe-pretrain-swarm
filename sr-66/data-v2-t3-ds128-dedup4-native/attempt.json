@@ -11,6 +11,30 @@
   "target_train_wall_seconds": 790.0,
   "test_time_adaptation": false,
   "job_id": 11,
+  "nanotb_index": 533,
   "baseline_job_10_dev_bpb_tool_args": 0.23535066608650004,
-  "status": "queued_job_11"
+  "result": {
+    "ok": true,
+    "dev_bpb_tool_args": 0.2228173992583839,
+    "dev_bpb": 0.2240690005579413,
+    "dev_bpb_tool_call": 0.19670793818176238,
+    "dev_bpb_reply": 0.4150275599220361,
+    "delta_vs_job10_bpb_tool_args": -0.012533266828116137,
+    "steps": 1418,
+    "train_wall_seconds": 804.4847240447998,
+    "score_seconds": 34.5934000487905,
+    "total_seconds": 839.0781240935903,
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true,
+    "step_s_stage2": 0.434,
+    "step_s_stage3": 0.4308,
+    "bottlenecks_identified": [
+      "tc_sh=0.032 (<tool_call> BPE byte share starved to 3.2% without cycle_tc=1)",
+      "af=0.18 at step 1400 -> final=0.21584 beat swa=0.21820 because auxiliary annealing had not finished before ema_start=0.77 / swa_start=0.80",
+      "wall_so_far=148.4s (79.8s post-preflight CPU setup)"
+    ]
+  },
+  "status": "completed_win_minus_0.01253_vs_control"
 }
