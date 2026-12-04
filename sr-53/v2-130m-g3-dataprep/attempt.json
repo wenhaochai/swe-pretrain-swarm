@@ -9,5 +9,21 @@
   "submission_sha256": "7f3a79ef7d70f1d352788f560fa70285f2bf7f66cdbc09d1dc665c786611407b",
   "smoke_submission_sha256": "1d79f95d2e7fb8f200cb6d066555174d52c9f70c3c1e37e9d19d6f7a68493ca2",
   "test_time_adaptation": false,
-  "hypothesis": "Single-factor Group D G3 (data_prep.py ONLY): overlapped PyArrow C++ gzip + atomic work-stealing + vectorized ToolArgsTokenTagger; 2.2x faster prep_total_s with 0 byte diff across all 23 artifacts."
+  "hypothesis": "Single-factor Group D G3 (data_prep.py ONLY): overlapped PyArrow C++ gzip + atomic work-stealing + vectorized ToolArgsTokenTagger; 2.2x faster prep_total_s with 0 byte diff across all 23 artifacts.",
+  "smoke_result": {
+    "job": 12,
+    "ok": true,
+    "prep_total_s": 92.82,
+    "fit_tok_s": 14.52,
+    "slowest_source_s": 87.91,
+    "setup_seconds": 169.629,
+    "step_seconds_median": 0.321515,
+    "steps": 187,
+    "clock_seconds": 60.014,
+    "mem_gb": 18.38,
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true
+  }
 }
