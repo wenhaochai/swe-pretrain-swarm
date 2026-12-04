@@ -845,18 +845,25 @@ def main():
         while step < total_steps:
             ids_bl, cats_bl = loader.next(device)
             if rank == 0 and device.type == "cuda" and step == _PROF_START:
-                torch.cuda.synchronize()
-                prof = torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA])
-                prof.__enter__()
-                _PROF_T[0] = time.perf_counter()
+                try:
+                    torch.cuda.synchronize()
+                    prof = torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA])
+                    prof.__enter__()
+                    _PROF_T[0] = time.perf_counter()
+                except Exception as e:  # noqa: BLE001
+                    print(f"[prof] start failed: {type(e).__name__}: {str(e)[:200]}", flush=True)
+                    prof = None
             clock.start()
             loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
             go = clock.stop()
             if prof is not None and step + 1 == _PROF_START + _PROF_STEPS:
-                torch.cuda.synchronize()
-                _PROF_T[1] = time.perf_counter()
-                prof.__exit__(None, None, None)
-                _prof_summary(prof)
+                try:
+                    torch.cuda.synchronize()
+                    _PROF_T[1] = time.perf_counter()
+                    prof.__exit__(None, None, None)
+                    _prof_summary(prof)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[prof] summary failed: {type(e).__name__}: {str(e)[:200]}", flush=True)
                 prof = None
             step += 1
             losses.append(loss)
