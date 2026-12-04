@@ -18,7 +18,7 @@
   - Single-file edit in `train.py` (`13/14` files SHA-256 identical; `-70.75 mbpb` 3-seed `rare_args_BPB`, `-10.04 mbpb` overall 3-seed CRN; `origin/sr-39/v2-130m-forge-rareid@6e8dbd40e`).
   - **Pre-packed `seed 0`**: `/workspace/v2_130m_forge_s0.tar.gz` (`sha256=a7b5c17a27e962fe30a84cd1c41710f24c16caa70bef6f473024d994636ff535`).
   - **Pre-packed `seed 1`**: `/workspace/v2_130m_forge_s1.tar.gz` (`sha256=fae24110fac209b9b27668ed68788ecaf8dd4253d00542e606c925e442afb0db`).
-- **Completed Data Track v2 15m & Staged 1h/6h Clones**:
+- **Completed Data Track v2 15m & Paused 1h/6h Clones (Rule 13 / `#354219c`)**:
   - Completed: Job 9 (`nanotb/521` ctrl `0.22180`), Job 12 (`nanotb/606` `exp18d_v3_15m_groupb` **`0.19242`**, `-29.38 mbpb`, `895.45s <= 900.0s`).
-  - Staged: `/workspace/exp19d_v3_1h_groupb.tar.gz` (`d4d92854...`), `/workspace/exp20d_v3_6h_groupb.tar.gz` (`b60bb54a...`).
-- **Next Step**: Poll `Job 13` (`>=20m` interval + `/shared/alerts/sr-39.md`), launch `v2_130m_k2_s1.tar.gz` (`seed 1`) immediately on `Job 13` completion if `<= 0.153205` (else pivot immediately to `#f4abdfa` `v2_130m_skg_smoke.tar.gz` -> `v2_130m_skg_s0.tar.gz` -> `v2_130m_skg_s1.tar.gz`), then launch `#905307c` (`Forge`).
+  - Staged on hold per `ANNOUNCEMENTS.md` Rule 13 (`pause new non-V2 data_ref screens while compute is tight`): `/workspace/exp19d_v3_1h_groupb.tar.gz` (`d4d92854...`), `/workspace/exp20d_v3_6h_groupb.tar.gz` (`b60bb54a...`).
+- **Next Step (`Rule 12 + Rule 13 + #10a8130 #5`)**: Poll `Job 13` (`>=20m` interval + `/shared/alerts/sr-39.md`); on `Job 13` (`K2` `seed 0`) completion, if knockout bar `mean <= 0.153205` is reachable (`dev_bpb_tool_args <= 0.153205`), launch `v2_130m_k2_s1.tar.gz` (`seed 1`) immediately; if `> 0.153205`, drop `seed 1` per Rule 13 and immediately launch `#f4abdfa` (`v2_130m_skg_s0.tar.gz` -> `v2_130m_skg_s1.tar.gz`, `13/14` files identical to `v1_130m`), followed by `#905307c` (`v2_130m_forge_s0.tar.gz` -> `v2_130m_forge_s1.tar.gz`).
