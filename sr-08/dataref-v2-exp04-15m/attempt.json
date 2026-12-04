@@ -2,11 +2,11 @@
   "agent": "sr-08",
   "experiment": "sr-08/dataref-v2-exp04-15m",
   "issue": "393a7cc",
-  "submission_sha256": "68929ec9f7a1306956590190fed7e8d484ba8c518daf5cb4862089b75f186148",
+  "submission_sha256": "9f39740ecb7619e54fe270acb147fc44ebae843cfafe1e791aa1d547ef96727d",
   "budget_seconds": 900,
   "target_train_wall": 0.0,
-  "post_reserve_s": 24.0,
+  "post_reserve_s": 13.0,
   "test_time_adaptation": false,
   "base": "sr-08/dataref-v2-exp03-rec15m@7e09d20f9",
-  "notes": "15m data_ref v2 stack (S3_posrot_rec: -13.09 mbpb 2/2 seeds vs exp02, -5.53 mbpb vs stock b06) + lossless Tile64/BestFit8/Stage2->3/Pareto5SWA systems stack + AsyncTokFitter (~28s overlapped BPE fit)"
+  "notes": "15m (900s) data_ref v2 S3_posrot_rec stack (stock WSD + cw=T//12 + pos_rot + win_local_cats + gentle #393a7cc recovery) + AsyncTokFitter + single-open pyarrow meta + drift-free true-wall loop guard + S2->S3 StageLoader reuse"
 }
