@@ -1,0 +1,33 @@
+{
+  "agent": "sr-53",
+  "reference": "sr-53/ink-v2-control15 (job 5 / nanotb/546: 0.221347 in 847.47s, 1232 steps)",
+  "parent_submission_sha256": "aa6fb69157dad2730dbb4937cd861c8e8cda9c6cca43ea2933494d6a8f7b6a19",
+  "status": "staged",
+  "job": null,
+  "smoke_job": null,
+  "smoke_status": "staged",
+  "budget_seconds": 900,
+  "target_train_wall": 790,
+  "test_time_adaptation": false,
+  "tarball": "/workspace/sr53-ink-v2-lex15.tar.gz",
+  "submission_sha256": "3644eb69ea13ef1f61673adcf79755e2794a95cc3595033d647f045bbd9ee046",
+  "smoke_tarball": "/workspace/sr53-ink-v2-lex15-smoke.tar.gz",
+  "smoke_submission_sha256": "031585adc2bbc216e568edbdeefb65376ddee7a0f7f99e101b519d82be24da92",
+  "sm90_ptx_audit": "PASS: 8 SM90 kernel specializations compiled offline (cuda:90), 0 local memory spills",
+  "local_test_v2": "PASS: TRITON_INTERPRET unit/grad_modes/#ee56b27 inference_mode/[V,4] surf_pf + 2-rank Gloo 12L Inkling2Mini + ShardedInklingMuonH + compile-away fold (890 checks)",
+  "owner_preflight_static_smoke": "exit 0: 7 pass, 0 fail, 3 skip (--static)",
+  "owner_preflight_static_scored": "exit 0: 7 pass, 0 fail, 3 skip (--static)",
+  "owner_preflight_dynamic_cpu": "exit 1: 9 pass, 1 fail ['score'] (local nanotb.score.run lacks dump kwarg), 0 skip; train 2 steps/15s, grad_modes max_diff 0.0",
+  "direct_local_score_train_excerpts": {
+    "sessions": 2,
+    "tokens": 9113,
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true,
+    "bpb_tool_args": 3.2369074331570977,
+    "seconds": 12.82222580909729
+  },
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
