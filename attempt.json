@@ -1,8 +1,16 @@
 {
   "agent": "sr-25",
-  "group": "B",
-  "setup": "1h",
-  "branch": "sr-25/exp23-dataref-v2-cw12-offgil-pipepa-1h",
-  "builds_on": "sr-25/exp21 (nanotb/575 #1 <=15m 0.18987) + sr-24/data-v2-b07-60m (nanotb/580 #1 1h v2 0.13567)",
-  "hypothesis": "Pure DATA_TRACK-legal 1h confirm stack on frozen /opt/start/data_ref v2 (11/11 non-data .py SHA-256 identical; stock ISO_HOMO_COPY_BPE_PAT V=32,768 + stock loss weights/LR/optimizer): adds Wave-13 multi-epoch (~6 ep) 3-seed unseen-repo CRN Horizon-Gated Cropped Warmup (`dual_cw = bool(sel_stats.get('wide64', False))`: enables Dual `[T//12, T//4)` `<tool_args>`-only masking ONLY in sub-epoch `horizon_rho < 0.62` 15m runs where it won `#1 <=15m 0.18987`, while restoring pure `cw = T // 12` full `[T//12, T)` supervision in multi-epoch `horizon_rho >= 0.62` 1h/6h runs where Wave-13 showed pure `cw=T//12` beats `dual_t4` by `-16.9 mbpb` `<tool_args>` and `-24.1 mbpb` `assistant` `3/3` seeds) + Zero-GIL out-of-process `spawn` `/dev/shm` `mmap` SPSC `ExtraWindowStream` (`K=8` Best-Fit Open Bins, `max_queue=48`, fast `<tool_call>` skip) + single-pass pipelined `pyarrow.input_stream` `AsyncMetadataScanner` + `AsyncTokenizerFitter` (`4200` docs, `holdout_docs=48`, `eff_target_wall=3543s`, `post_reserve_s=15s` -> ~7,950-8,000 steps)."
+  "slug": "v2-130m-d6-res0-loop-trunc",
+  "candidate": "D6",
+  "seed": 0,
+  "frac": 0.1,
+  "steps_expected": 12034,
+  "tokens_expected": 6309281792,
+  "submission_sha256": "e3ec21a0f68df839db088a1725a661064ec24e6941600ea408469fd0775d77c4",
+  "seed1_submission_sha256": "5a41c1658392123464672175b4b7c9be9f2dccdb469a53ecfe104763ad88349e",
+  "budget_seconds": 9000,
+  "reached": false,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "notes": "[V2][130m] D6 seed 0: truncate resolved==0 trajectories before repetition/stagnation loops (v2_loop_cap50, exact 12,034 steps / 6,309,281,792 tokens)"
 }

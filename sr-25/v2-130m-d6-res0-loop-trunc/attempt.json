@@ -1,0 +1,16 @@
+{
+  "agent": "sr-25",
+  "slug": "v2-130m-d6-res0-loop-trunc",
+  "candidate": "D6",
+  "seed": 0,
+  "frac": 0.1,
+  "steps_expected": 12034,
+  "tokens_expected": 6309281792,
+  "submission_sha256": "e3ec21a0f68df839db088a1725a661064ec24e6941600ea408469fd0775d77c4",
+  "seed1_submission_sha256": "5a41c1658392123464672175b4b7c9be9f2dccdb469a53ecfe104763ad88349e",
+  "budget_seconds": 9000,
+  "reached": false,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "notes": "[V2][130m] D6 seed 0: truncate resolved==0 trajectories before repetition/stagnation loops (v2_loop_cap50, exact 12,034 steps / 6,309,281,792 tokens)"
+}
