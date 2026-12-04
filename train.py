@@ -235,9 +235,9 @@ def parse():
     ap.add_argument("--tok_max_token_len", type=int, default=0,
                     help="If >0, max_token_length in BpeTrainer (e.g. 32 on homo_lbrace128)")
     ap.add_argument("--strip_sys_bpe", type=int, default=1,
-                    help="1=strip top-4 system bodies before BpeTrainer (data_ref); 0=Encode-Only SystemBodyMacro")
+                    help="1=strip top-4 system bodies before BpeTrainer (data_ref); 0=keep all; 2=dedup to min_freq copies")
     ap.add_argument("--clean_tc_spans", type=int, default=0,
-                    help="1=cap <=4 <tool_call> spans/doc and strip special tokens before BpeTrainer")
+                    help="1=round-robin <=4 <tool_call> spans/doc cycled to tc_budget and strip special tokens")
     ap.add_argument("--fball_final_scale", type=float, default=1.0,
                     help="Norm-preserving ShardedInklingMuonH final radius (1.0 per 10:00 UTC owner directive)")
     ap.add_argument("--use_in_surface", type=int, default=1,
@@ -799,24 +799,57 @@ def fit_copy_tokenizer(
     tc_spans = []
     tc_bytes = 0
     if tc_budget > 0:
-        max_tc_per_doc = 4 if clean_tc_spans else 1000000000
-        for s in texts:
-            pos_tc = 0
-            per_doc = 0
-            while tc_bytes < tc_budget and per_doc < max_tc_per_doc:
-                p0 = s.find("<tool_call>", pos_tc)
-                if p0 < 0:
+        if clean_tc_spans:
+            per_doc_spans = []
+            max_tc_k = 0
+            for s in texts:
+                sp_list = []
+                pos_tc = 0
+                while len(sp_list) < 4:
+                    p0 = s.find("<tool_call>", pos_tc)
+                    if p0 < 0:
+                        break
+                    p1 = s.find("</tool_call>", p0 + 11)
+                    if p1 < 0:
+                        break
+                    sp_list.append(s[p0:p1 + 12])
+                    pos_tc = p1 + 12
+                if sp_list:
+                    per_doc_spans.append(sp_list)
+                    if len(sp_list) > max_tc_k:
+                        max_tc_k = len(sp_list)
+            if per_doc_spans and max_tc_k > 0:
+                while tc_bytes < tc_budget:
+                    added_any = False
+                    for r_k in range(max_tc_k):
+                        for sp_list in per_doc_spans:
+                            if r_k < len(sp_list):
+                                sp = sp_list[r_k]
+                                tc_spans.append(sp)
+                                tc_bytes += len(sp)
+                                added_any = True
+                                if tc_bytes >= tc_budget:
+                                    break
+                        if tc_bytes >= tc_budget:
+                            break
+                    if not added_any:
+                        break
+        else:
+            for s in texts:
+                pos_tc = 0
+                while tc_bytes < tc_budget:
+                    p0 = s.find("<tool_call>", pos_tc)
+                    if p0 < 0:
+                        break
+                    p1 = s.find("</tool_call>", p0 + 11)
+                    if p1 < 0:
+                        break
+                    span = s[p0:p1 + 12]
+                    tc_spans.append(span)
+                    tc_bytes += len(span)
+                    pos_tc = p1 + 12
+                if tc_bytes >= tc_budget:
                     break
-                p1 = s.find("</tool_call>", p0 + 11)
-                if p1 < 0:
-                    break
-                span = s[p0:p1 + 12]
-                tc_spans.append(span)
-                tc_bytes += len(span)
-                per_doc += 1
-                pos_tc = p1 + 12
-            if tc_bytes >= tc_budget:
-                break
 
     specials = list(CANONICAL_SPECIALS)
     special_set = set(specials)
@@ -873,12 +906,22 @@ def fit_copy_tokenizer(
     bodies = [body for body, n in sys_counts.most_common(4) if n >= 4]
 
     chunks = []
+    _strip_mode = int(strip_sys_bpe)
+    _sys_keep_cap = max(2, int(min_freq)) if _strip_mode == 2 else 0
+    _sys_kept = _Counter()
     for s in texts:
         sc = s
-        if strip_sys_bpe:
+        if _strip_mode == 1:
             for bd in bodies:
                 if bd in sc:
                     sc = sc.replace(bd, "\n")
+        elif _strip_mode == 2:
+            for bd in bodies:
+                if bd in sc:
+                    if _sys_kept[bd] < _sys_keep_cap:
+                        _sys_kept[bd] += 1
+                    else:
+                        sc = sc.replace(bd, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -3343,7 +3386,7 @@ def _run_main():
                     tc_frac=args.tok_fit_tc_frac,
                     extra_gz_paths=extra_gz_p,
                     pat_str=bpe_pat,
-                    strip_sys_bpe=bool(args.strip_sys_bpe),
+                    strip_sys_bpe=int(args.strip_sys_bpe),
                     clean_tc_spans=bool(args.clean_tc_spans),
                     min_freq=int(args.tok_min_freq),
                     max_token_len=int(args.tok_max_token_len),
