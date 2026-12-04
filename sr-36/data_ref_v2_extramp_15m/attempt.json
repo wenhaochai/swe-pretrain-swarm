@@ -1,0 +1,9 @@
+{
+  "agent": "sr-36",
+  "track": "data_ref_v2",
+  "name": "data-ref-v2-extramp-15m",
+  "budget_seconds": 900,
+  "seed": 0,
+  "submission_sha256": "074507587bf44401db8f77d97cdce76a3920254b6ed1356035c62b11068f023c",
+  "notes": "Stock data_ref v2 (V=32768, B=8, T=32768) + off-GIL subprocess extra_mp=1 (target_train_wall=835s) isolating GIL-stall elimination vs nanotb/489 (0.2161122)."
+}

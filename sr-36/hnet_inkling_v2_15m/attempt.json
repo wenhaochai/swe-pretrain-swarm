@@ -1,0 +1,10 @@
+{
+  "agent": "sr-36",
+  "track": "data_ref_v2_hnet",
+  "name": "hnet-inkling-v2-15m",
+  "job": 12,
+  "budget_seconds": 900,
+  "seed": 0,
+  "submission_sha256": "7c34507ba53faa8a1b6f451c7e02a0b9117c4cf4251081393ecab46f545379d4",
+  "notes": "Pure-Byte (V=264, R=4.57, B=32, T=32768) 1-Stage EOC+SegPool H-Net around frozen data_ref v2 12L x 1024D Inkling trunk + off-GIL extra_mp=1, target_train_wall=810s. Swapped via Rule 9 withdraw.sh from redundant ctrl15 Job 11 preserving queue age."
+}

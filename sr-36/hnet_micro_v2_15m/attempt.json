@@ -1,0 +1,9 @@
+{
+  "agent": "sr-36",
+  "track": "data_ref_v2_hnet",
+  "name": "hnet-micro4k-v2-15m",
+  "budget_seconds": 900,
+  "seed": 0,
+  "submission_sha256": "74282a17d14327859ca98063953daa9b8e0ce5e3b52cdad43b10ad9eb0ed0dde",
+  "notes": "Micro-BPE (V=4096, R=2.0, B=16, T=32768) 1-Stage EOC+SegPool H-Net (validated 2/2 seeds -0.0343 tool_args vs LHNet) around frozen data_ref v2 12L x 1024D Inkling trunk + off-GIL extra_mp=1, target_train_wall=825s."
+}
