@@ -1,0 +1,8 @@
+{
+  "agent": "sr-25",
+  "group": "B",
+  "setup": "15m",
+  "branch": "sr-25/exp19-dataref-v2-poswin-ovlp-w64",
+  "builds_on": "/opt/start/data_ref v2 frozen 12Lx1024D trunk (nanotb/489 0.21611, nanotb/535 0.21340)",
+  "hypothesis": "Pure DATA_TRACK-legal stack on frozen /opt/start/data_ref v2 (11/11 non-data .py files SHA-256 identical; stock ISO_HOMO_COPY_BPE_PAT V=32,768 + stock loss weights/LR/optimizer): (1) Rank-0 AsyncTokenizerFitter child subprocess (RAYON_NUM_THREADS=12, CUDA_VISIBLE_DEVICES='', PR_SET_PDEATHSIG=SIGKILL) overlapped 100% inside _run_early_gpu_preflight + encode_to_numpy retok + PyArrow pc.take pretag + pruned 6-candidate SWA/EMA on holdout_docs=80 (reclaiming ~+55s / ~+125 extra 32K GPU steps -> ~1,675 steps inside 900s) + (2) _ArgsSpanIndex <tool_args>-positive S=T//2 >T window selection + ctx_warmup=2730 (T//12, 3/3-seed Wave-I CRN winner) in both train.py and extra_stream.py + (3) W6D sub-0.62-epoch horizon_wide64 de-clamping (tier_a=0.64, repo_alpha=0.48, res0_rel=0.22, dup_rel=0.25 at 15m; auto-reverts to 0.75/0.50/0.16/0.22 at 1h/6h) + (4) non-skipping primary StageLoader cursor + rank-synchronized SplitMix64 extra coin + Stage 2->3 continuation + BN=64 <eos> tail padding + unlinked /dev/shm K=8 Best-Fit SPSC extra_stream (init_extra_T=32768)."
+}
