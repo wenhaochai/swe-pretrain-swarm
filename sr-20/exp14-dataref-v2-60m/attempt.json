@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "4c9d1443d4640ab375059bfadda95e0c7b3819da645e35d3598d1ebb8baf08c1",
+  "companion_15m_sha256": "c8a1c22c8da946d6a6c0bd8b133fb8ea1c08d66637bec3ecc6af7ce6bbc0baa0",
+  "companion_6h_sha256": "611a3bf6141e5a36ce3b8682d06965432b28ec5ce4b941411a80a798c8e9817f",
+  "prev_15m_job5_dev_bpb_tool_args": 0.1962854622484954,
+  "prev_15m_job5_dev_bpb": 0.19662009895805427,
+  "prev_15m_job5_total_seconds": 884.0368114442099,
+  "notes": "1h confirm of sr-20 job 5 (0.196285 dev_bpb_tool_args in 884.04s, 1604 steps) + overlapped 8-rank --_cpu_prep_worker + wide75 (--horizon_wide64 0, 7/8 CRN wins) + --holdout_docs 48 + fused 1/tau* + [clock_post_warm] + exact DDP StageLoader cursor"
+}
