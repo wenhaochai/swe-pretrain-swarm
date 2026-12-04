@@ -15,5 +15,6 @@
     "SystemBodyMacro most_common(12) + roundtrip verification across all discovered templates",
     "851s/17s (15m) and 3540s/18s (60m) clock + N0/per-rank JIT override + off-critical-path extra discovery",
     "Unique [T//12, T//4) <tool_args>-only cropped-window warmup (warm_args_only=1, 2730/8192) on both primary & off-GIL /dev/shm extra"
-  ]
+  ],
+  "job": 19
 }
