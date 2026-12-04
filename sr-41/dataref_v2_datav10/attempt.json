@@ -1,8 +1,0 @@
-{
-  "submission_sha256": "8a75aa896d64fabc988433c622e05e29bf16fbd3ede22a59c44e4b850076c5d6",
-  "submission_60m_sha256": "a24f89fe486abb493dd64c1876b0fc0bec8bd3e9165a747bbf64a052fba13e35",
-  "dev_bpb_tool_args": null,
-  "control_job_id": 8,
-  "control_dev_bpb_tool_args": 0.21502904012104107,
-  "notes": "Group B Data-v10 on frozen 11/13 data_ref_v2 trunk (900s screen vs job #8 ctrl15 0.215029). Fixes crop_bos=0 matching frozen model.py:1370 LoadedModel.bos_id=None (#209904c), adds unconditional crop_bos=0 shifted-window stale7 recalibration on eval + FoldedPieceTau-6, cuts _prep_eval_window & compute_bin_costs tail tiles from 2048 to 64 tokens (32x fewer padded eval attention tiles), adds exact _prim_bins_done cursor + post-cycle <tool_args>-positive SplitMix64 jitter for 6h scaling, while preserving 1h-safe stock IsoHomoCopyTikTok BPE + full 48,035-session coverage (#865dc39) + 1h-safe aux/extra schedules + AsyncTokenizerFitter + ctx_warmup=2730 arg_pos_win (#393a7cc) + O(1) span_ref win_local_cats."
-}

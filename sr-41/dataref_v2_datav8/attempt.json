@@ -1,8 +1,0 @@
-{
-  "submission_sha256": "40960d4897fa2321958b11755d3acb896aaa9a8caa9998d7a39e76a2d1a53ea3",
-  "submission_60m_sha256": "75f12f0d81fbca1d30e085534d785a988be8627eaccee62c7cb59ff3a4ef1863",
-  "dev_bpb_tool_args": null,
-  "control_job_id": 8,
-  "control_dev_bpb_tool_args": 0.21502904012104107,
-  "notes": "Group B Data-v8 on frozen 11/13 data_ref_v2 trunk (900s screen vs job #8 ctrl15 0.215029). IsoHomoCopyTikTok (mf=16, mtl=16, sys_cap=4, falsifying nanotb/523 quote-glued regression) + exact O(1) span_ref window-local cat 7->6 & 8->3/0 recalibration + copy-safe quadratic prefix ramp + 64-block Weyl QMC ArgDense(k=3) + horizon_wide64 + rank-sync off-GIL 100% native <tool_call> extra (p=0.36, open_bins=8, init_T=32K) + LRInt-PureCool(0.03/0.01/0.06) + FoldedPieceTau-6 + post-warmup 826s wall recalibration."
-}

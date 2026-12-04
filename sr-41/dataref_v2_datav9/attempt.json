@@ -1,8 +1,0 @@
-{
-  "submission_sha256": "90c83e56bb58bd0c665becf548f44913890fca5924d39763741779b5e699130b",
-  "submission_60m_sha256": "bd5eecb2fa3f2441cc9f8681d91b7d8e04ab0d705cf829ce58ad4a5feea0250d",
-  "dev_bpb_tool_args": null,
-  "control_job_id": 8,
-  "control_dev_bpb_tool_args": 0.21502904012104107,
-  "notes": "Group B Data-v9 on frozen 11/13 data_ref_v2 trunk (900s screen vs job #8 ctrl15 0.215029). Preserves 1h-safe stock IsoHomoCopyTikTok BPE (fit_docs=2800, max_mb=48, min_freq=2, sys_cap=4) + 1h-safe aux cooldown (anneal_start=0.60, anneal_min=0.15, src=0.50) + stock extra schedule (+4-step ring lookahead) while adding: (1) overlapped CPU-subprocess AsyncTokenizerFitter during GPU preflight, (2) ctx_warmup=2730 + exact _ArgsSpanIndex <tool_args>-positive uniform S=T//2 windowing across primary & extra, (3) shifted-window crop_bos across all 4 surfaces, (4) exact O(1) span_ref window-local cat 7->6 & 8->3/0 recalibration, and (5) 4-fold OOF-gated FoldedPieceTau-6 + horizon_wide64 + 832s/3516s post-warmup wall calibration."
-}
