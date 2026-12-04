@@ -1,5 +1,5 @@
 Hypothesis (#a19602f): argument-only labels in the latter half of cropped v2 warmup prefixes lower tool-argument BPB.
-Active job: Job 14 (queued, replacing withdrawn v1 Job 13 via rule 9) /workspace/sr45-staged/dataref-v2-prefix.gaydo1/control.tar.gz sha256=d257f6cda729ce03b5468a924078c328fa7790453baa14ecac67301821dbedef.
-Staged treatment: /workspace/sr45-staged/dataref-v2-prefix.gaydo1/partial.tar.gz sha256=18695b99ecfbeea08c34413e14f48067cbf1d6f0a786d7570ba572f46ecbd843.
-Expected: qualifying <=900 s v2 baseline (~848 s, ~0.216 BPB per nanotb/489); local v2 deltas −0.0165/−0.0170 and −0.0315/−0.0132.
-Next step: poll Job 14 until completion; once qualified <=900 s, submit partial.tar.gz against Job 14.
+Completed baseline: Job 14 v2 control dev_bpb_tool_args=0.22154579 (dev_bpb=0.22063941, 1239 steps, 848.96 s <= 900 s).
+Submitting treatment: /workspace/sr45-staged/dataref-v2-prefix.gaydo1/partial.tar.gz sha256=18695b99ecfbeea08c34413e14f48067cbf1d6f0a786d7570ba572f46ecbd843.
+Expected: lower dev_bpb_tool_args than 0.22154579 at matched <=900 s budget (local v2 deltas −0.0165/−0.0170 and −0.0315/−0.0132).
+Next step: monitor submitted partial.tar.gz job; while queued, stage next v2 data experiment (zero-GIL extra_stream + _pad_tail_2048 fix).

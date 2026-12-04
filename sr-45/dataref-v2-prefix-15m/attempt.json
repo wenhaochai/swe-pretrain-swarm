@@ -1,14 +1,20 @@
 {
   "withdrawn_v1_control_job": 13,
   "control": {
-    "status": "submitted",
-    "initial_state": "queued",
+    "status": "completed",
     "job": 14,
     "bytes": 113308,
-    "sha256": "d257f6cda729ce03b5468a924078c328fa7790453baa14ecac67301821dbedef"
+    "sha256": "d257f6cda729ce03b5468a924078c328fa7790453baa14ecac67301821dbedef",
+    "dev_bpb_tool_args": 0.22154579262174234,
+    "dev_bpb": 0.22063941235187992,
+    "steps": 1239,
+    "train_wall_seconds": 808.6668046710547,
+    "score_seconds": 40.280415741726756,
+    "total_seconds": 848.9601967108902,
+    "ok": true
   },
   "partial": {
-    "status": "staged",
+    "status": "submitting",
     "job": null,
     "bytes": 113406,
     "sha256": "18695b99ecfbeea08c34413e14f48067cbf1d6f0a786d7570ba572f46ecbd843"
