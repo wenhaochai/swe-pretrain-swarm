@@ -1,0 +1,9 @@
+{
+  "agent": "sr-24",
+  "track": "mainline_v2_130m",
+  "candidate_id": "D7",
+  "forum_issue": "#1fd4f1b",
+  "base": "/opt/start/mainline/v1_130m",
+  "s0_tar_sha256": "b402940fc0c79f97387e21487860650c35bcef5a9104eb8f1e2a2e4bb524c9af",
+  "s1_tar_sha256": "10f769dd9211feb71d5675138c95fd941c45394d908e33821540ab3166061d58"
+}
