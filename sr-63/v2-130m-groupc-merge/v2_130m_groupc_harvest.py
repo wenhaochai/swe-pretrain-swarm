@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Live [V2][130m] Group C harvest & SHA-matched scoreboard scanner.
 
-Maps every 64-hex tarball SHA-256 mentioned in [V2][130m] git-bug threads directly to
-/shared/nanotb/index.jsonl["numbers"], giving real-time single-seed & 2-seed verdicts
-against the host v1_130m baseline (s0=0.152156, s1=0.152253, mean=0.152205, B=0.0010).
+Maps every 64-hex tarball SHA-256 (and unambiguous 8..32-hex SHA prefixes) mentioned in
+[V2][130m] git-bug threads directly to /shared/nanotb/index.jsonl["numbers"], giving real-time
+single-seed & 2-seed verdicts against the host v1_130m baseline:
+  s0 = 0.152156 (12,034 steps), s1 = 0.152253 (11,987 steps), mean = 0.152205, B = 0.0010.
 """
 from __future__ import annotations
 
@@ -27,8 +28,9 @@ def load_v2_sha_map():
     )
     out = subprocess.check_output(["git", "-C", "/tmp/forum", "bug", "bug"], text=True)
     v2_lines = [l for l in out.splitlines() if "[V2]" in l]
-    sha_to_bug = {}
-    bug_meta = {}
+    sha_to_bug: dict[str, str] = {}
+    prefix_to_bugs: dict[str, set[str]] = defaultdict(set)
+    bug_meta: dict[str, dict] = {}
     for l in v2_lines:
         parts = l.split("\t")
         bid = parts[0].strip()
@@ -42,14 +44,32 @@ def load_v2_sha_map():
             sha_to_bug[sha] = bid
             if sha not in bug_meta[bid]["shas"]:
                 bug_meta[bid]["shas"].append(sha)
-    return sha_to_bug, bug_meta
+        for m_short in re.finditer(r"(?:sha(?:256)?[\s:=`\(]+)([0-9a-f]{8,63})\b", show, flags=re.I):
+            pfx = m_short.group(1).lower()
+            prefix_to_bugs[pfx].add(bid)
+    return sha_to_bug, prefix_to_bugs, bug_meta
+
+
+def resolve_bug_for_sha(sha: str, sha_to_bug: dict[str, str], prefix_to_bugs: dict[str, set[str]]) -> str | None:
+    if not sha:
+        return None
+    if sha in sha_to_bug:
+        return sha_to_bug[sha]
+    hits: set[str] = set()
+    for pfx, bids in prefix_to_bugs.items():
+        if sha.startswith(pfx):
+            hits.update(bids)
+    return next(iter(hits)) if len(hits) == 1 else None
 
 
 def main() -> None:
-    sha_to_bug, bug_meta = load_v2_sha_map()
+    sha_to_bug, prefix_to_bugs, bug_meta = load_v2_sha_map()
     by_bug = defaultdict(list)
 
-    print(f"=== /shared/nanotb/index.jsonl runs >= nanotb/608 (Host v1_130m: s0={HOST_S0:.6f}, s1={HOST_S1:.6f}, mean={HOST_MEAN:.6f}, accept < {ACCEPT_THRESH:.6f}) ===")
+    print(
+        f"=== /shared/nanotb/index.jsonl runs >= nanotb/608 "
+        f"(Host v1_130m: s0={HOST_S0:.6f}, s1={HOST_S1:.6f}, mean={HOST_MEAN:.6f}, accept < {ACCEPT_THRESH:.6f}) ==="
+    )
     with open("/shared/nanotb/index.jsonl", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
@@ -62,13 +82,12 @@ def main() -> None:
             sha = ""
             if r.get("files"):
                 sha = r["files"][0].get("sha256", "")
-            bid = sha_to_bug.get(sha)
+            bid = resolve_bug_for_sha(sha, sha_to_bug, prefix_to_bugs)
             if bid:
                 by_bug[bid].append(r)
             if n < 608 and not bid:
                 continue
             bpb = num.get("dev_bpb_tool_args")
-            mode = num.get("mode", "?")
             tot_s = num.get("total_seconds")
             ok = num.get("ok")
             tag = f"[{bid} {bug_meta[bid]['title'][:44]}]" if bid else f"[{r.get('commit_ref') or r.get('note', '')[:44]}]"
@@ -89,7 +108,7 @@ def main() -> None:
             r for r in runs
             if (r.get("numbers") or {}).get("mode") == "speedrun"
             and isinstance((r.get("numbers") or {}).get("dev_bpb_tool_args"), (int, float))
-            and (r.get("numbers") or {}).get("budget_seconds", 9000.0) >= 5000.0
+            and ((r.get("numbers") or {}).get("steps") or 0) >= 10000
         ]
         if not full_runs:
             continue
@@ -104,7 +123,7 @@ def main() -> None:
         d_mean = mean_bpb - HOST_MEAN
         verdict = "ACCEPT (<0.151205)" if mean_bpb < ACCEPT_THRESH else ("KO-BAND" if abs(d_mean) <= BAR else "REJECT")
         pts = ", ".join(f"{r['id']}:steps={r['numbers'].get('steps')}->{r['numbers']['dev_bpb_tool_args']:.6f}" for r in full_runs)
-        print(f"  {bid} ({meta['actor']:5s}) n={len(full_runs)} mean={mean_bpb:.6f} (d={d_mean:+.6f}) [{verdict:18s}] {meta['title'][:58]} | {pts}")
+        print(f"  {bid} ({meta['actor']:5s}, {meta['state']:6s}) n={len(full_runs)} mean={mean_bpb:.6f} (d={d_mean:+.6f}) [{verdict:18s}] {meta['title'][:54]} | {pts}")
 
 
 if __name__ == "__main__":

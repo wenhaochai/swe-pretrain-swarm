@@ -288,6 +288,52 @@ def _adamh_sharded_part2_wd(W_sh, u_sh, scalars_tot, lr, head_pn_init: float, he
     return newW.to(act_dtype)
 
 
+def _emb_slice_adamh_step(
+    emb: torch.Tensor,
+    g_emb: torch.Tensor,
+    emb_mu: torch.Tensor,
+    emb_nu: torch.Tensor,
+    owner_mask: torch.Tensor,
+    b1: float,
+    one_m_b2_t: torch.Tensor,
+    bc1_t: torch.Tensor,
+    bc2_t: torch.Tensor,
+    lr_t: torch.Tensor,
+    eps: float,
+    s_bounds: tuple,
+    pn_tuple: tuple,
+    r0_tuple: tuple,
+    req_scale_tuple: tuple,
+):
+    """Fused 4-channel DualSurface SliceRowEq-AdamH on `model.embed.weight` (zero dynamic indexing / zero syncs)."""
+    gf = g_emb.float() * owner_mask
+    emb_mu.lerp_(gf, 1.0 - b1)
+    emb_nu.lerp_(gf * gf, one_m_b2_t)
+    u_all = (emb_mu / bc1_t) / ((emb_nu / bc2_t).sqrt() + eps)
+    lr_d = lr_t.double()
+    for (lo, hi), pn_s, r0_s, req_s in zip(s_bounds, pn_tuple, r0_tuple, req_scale_tuple):
+        m_col = owner_mask[:, lo : lo + 1]
+        w_sl = emb[:, lo:hi].float() * m_col
+        u_sl = u_all[:, lo:hi] * m_col
+        if req_s > 0.0:
+            r_row = w_sl.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+            coef = torch.where(m_col > 0.5, float(req_s) * (1.0 - (float(r0_s) / r_row)), 0.0)
+            u_sl = u_sl + w_sl * coef
+        wf = w_sl.double()
+        uf = u_sl.double()
+        w_sq = wf.square().sum().clamp(min=1e-24)
+        u_sq = uf.square().sum().clamp(min=1e-20)
+        wu_dot = (wf * uf).sum()
+        pn = float(pn_s)
+        un = u_sq.sqrt()
+        alpha = lr_d * pn / un
+        new_sq = (w_sq - 2.0 * alpha * wu_dot + alpha * alpha * u_sq).clamp(min=1e-24)
+        scale = (pn / new_sq.sqrt()).float()
+        alpha_f = alpha.float()
+        new_sl = ((w_sl - alpha_f * u_sl) * scale) * m_col
+        emb[:, lo:hi].copy_(new_sl.to(emb.dtype))
+
+
 _muon_shard_c_row = _muon_shard_step_row
 _muon_shard_c_col = _muon_shard_step_col
 _muon_shard_c_row_wd = _muon_shard_step_row_wd
@@ -295,11 +341,12 @@ _muon_shard_c_col_wd = _muon_shard_step_col_wd
 _adamh_sh1_c = _adamh_sharded_part1
 _adamh_sh2_c = _adamh_sharded_part2
 _adamh_sh2_wd_c = _adamh_sharded_part2_wd
+_emb_slice_adamh_c = _emb_slice_adamh_step
 
 
 def compile_optim_helpers(**kw):
     global _muon_shard_c_row, _muon_shard_c_col, _muon_shard_c_row_wd, _muon_shard_c_col_wd
-    global _adamh_sh1_c, _adamh_sh2_c, _adamh_sh2_wd_c
+    global _adamh_sh1_c, _adamh_sh2_c, _adamh_sh2_wd_c, _emb_slice_adamh_c
     _muon_shard_c_row = torch.compile(_muon_shard_step_row, **kw)
     _muon_shard_c_col = torch.compile(_muon_shard_step_col, **kw)
     _muon_shard_c_row_wd = torch.compile(_muon_shard_step_row_wd, **kw)
@@ -307,6 +354,7 @@ def compile_optim_helpers(**kw):
     _adamh_sh1_c = torch.compile(_adamh_sharded_part1, **kw)
     _adamh_sh2_c = torch.compile(_adamh_sharded_part2, **kw)
     _adamh_sh2_wd_c = torch.compile(_adamh_sharded_part2_wd, **kw)
+    _emb_slice_adamh_c = torch.compile(_emb_slice_adamh_step, **kw)
 
 
 enable_compiled_helpers = compile_optim_helpers
@@ -334,6 +382,8 @@ class ShardedInklingMuonH:
         muon_wd: float = 0.0,
         head_wd: float = 0.0,
         head_row_eq: float = 0.0,
+        emb_slice_adamh: bool = False,
+        emb_slice_row_eq: float = 0.0,
         tail_only_zero: bool | None = None,
     ):
         self.model = model
@@ -348,6 +398,8 @@ class ShardedInklingMuonH:
         self.muon_wd = float(muon_wd)
         self.head_wd = float(head_wd)
         self.head_row_eq = float(head_row_eq)
+        self.emb_slice_adamh = bool(emb_slice_adamh)
+        self.emb_slice_row_eq = float(emb_slice_row_eq)
         dev = model.embed.weight.device
         self.dev = dev
         self.act_dtype = (
@@ -576,7 +628,21 @@ class ShardedInklingMuonH:
         self.emb = model.embed.weight
         self.emb_pn_init = max(1e-10, float(self.emb.detach().double().norm().item()))
         self.non_2d = [p for p in model.parameters() if p.ndim != 2]
-        if self.emb_wd > 0.0:
+        self.emb_mu = None
+        self.emb_nu = None
+        self.emb_owner_mask = None
+        self.emb_slice_bounds = ()
+        self.emb_slice_pn = ()
+        self.emb_slice_r0 = ()
+        self.emb_slice_req_scale = ()
+        if self.emb_slice_adamh:
+            self.emb_mu = torch.zeros_like(self.emb, dtype=torch.float32)
+            self.emb_nu = torch.zeros_like(self.emb, dtype=torch.float32)
+            self._adam_groups_spec = [
+                {"params": self.non_2d, "lr": 0.0, "lr_scale": 1.0},
+            ]
+            self._init_emb_slice_meta()
+        elif self.emb_wd > 0.0:
             self._adam_groups_spec = [
                 {"params": [self.emb], "lr": 0.0, "lr_scale": 1.0, "weight_decay": self.emb_wd},
                 {"params": self.non_2d, "lr": 0.0, "lr_scale": 1.0, "weight_decay": 0.0},
@@ -607,8 +673,50 @@ class ShardedInklingMuonH:
         self._init_adam()
         self.clear_avgs()
 
+    @torch.no_grad()
+    def _init_emb_slice_meta(self):
+        V_e, D_e = self.emb.shape
+        sr = getattr(self.model, "surface_rows", None)
+        mask = torch.ones((V_e, D_e), dtype=torch.float32, device=self.dev)
+        if sr is not None and sr.numel() > 0 and D_e >= 8:
+            sr_d = sr.to(device=self.dev, dtype=torch.long)
+            s1, s2, s3 = D_e // 2, (3 * D_e) // 4, (7 * D_e) // 8
+            idx_v = torch.arange(V_e, device=self.dev, dtype=torch.long)
+            mask[:, s1:s2] = (idx_v == sr_d[:, 0]).float().unsqueeze(1)
+            mask[:, s2:s3] = (idx_v == sr_d[:, 1]).float().unsqueeze(1)
+            mask[:, s3:] = (idx_v == sr_d[:, 2]).float().unsqueeze(1)
+            bounds = ((0, s1), (s1, s2), (s2, s3), (s3, D_e))
+        else:
+            bounds = ((0, D_e),)
+        self.emb_owner_mask = mask
+        self.emb_slice_bounds = bounds
+        pns, r0s, reqs = [], [], []
+        w_init = self.emb.detach().float()
+        for lo, hi in bounds:
+            d_s = max(1, hi - lo)
+            m_col = mask[:, lo : lo + 1]
+            n_act = max(1.0, float(m_col.sum().item()))
+            w_sl = w_init[:, lo:hi] * m_col
+            pn_s = max(1e-10, float(w_sl.double().norm().item()))
+            r0_s = max(1e-10, pn_s / math.sqrt(n_act))
+            req_s = (
+                float(self.emb_slice_row_eq) * math.sqrt(float(d_s)) / r0_s
+                if self.emb_slice_row_eq > 0.0
+                else 0.0
+            )
+            pns.append(pn_s)
+            r0s.append(r0_s)
+            reqs.append(req_s)
+        self.emb_slice_pn = tuple(pns)
+        self.emb_slice_r0 = tuple(r0s)
+        self.emb_slice_req_scale = tuple(reqs)
+        if self.emb_mu is not None:
+            self.emb_mu.zero_()
+        if self.emb_nu is not None:
+            self.emb_nu.zero_()
+
     def _init_adam(self):
-        opt_cls = torch.optim.AdamW if self.emb_wd > 0.0 else torch.optim.Adam
+        opt_cls = torch.optim.AdamW if (self.emb_wd > 0.0 and not self.emb_slice_adamh) else torch.optim.Adam
         self.adam = opt_cls(
             [dict(g) for g in self._adam_groups_spec],
             betas=(self.b1, self.b2),
@@ -648,6 +756,16 @@ class ShardedInklingMuonH:
             _ = _adamh_sh2_wd_c(h_tmp, u_tmp, sc_tmp, zero, self.head_pn_init, self.head_wd, self.act_dtype)
         else:
             _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, self.act_dtype)
+        if self.emb_slice_adamh and self.emb_owner_mask is not None:
+            e_tmp = self.emb.detach().clone()
+            ge_tmp = torch.zeros_like(self.emb, dtype=torch.float32)
+            em_tmp = torch.zeros_like(self.emb_mu)
+            en_tmp = torch.zeros_like(self.emb_nu)
+            _emb_slice_adamh_c(
+                e_tmp, ge_tmp, em_tmp, en_tmp, self.emb_owner_mask,
+                self.b1, omb2, one, one, zero, self.eps,
+                self.emb_slice_bounds, self.emb_slice_pn, self.emb_slice_r0, self.emb_slice_req_scale,
+            )
         if self._use_triton_slab:
             tm_w = torch.zeros((1, 2), dtype=torch.int32, device=self.dev)
             sm_w = torch.tensor([[0, 1, 1, 0]], dtype=torch.int64, device=self.dev)
@@ -791,6 +909,8 @@ class ShardedInklingMuonH:
         self.head_pn_init = max(1e-10, float(self.head.detach().double().norm().item()))
         self.head_act_pn_init = max(1e-10, float(self.head_act.detach().float().norm().item()))
         self.emb_pn_init = max(1e-10, float(self.emb.detach().double().norm().item()))
+        if self.emb_slice_adamh:
+            self._init_emb_slice_meta()
         self.h_mu_sh.zero_()
         self.h_nu_sh.zero_()
         self.g_head_sh.zero_()
@@ -1302,6 +1422,24 @@ class ShardedInklingMuonH:
             grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))
             grp["betas"] = (self.b1, b2_head_eff)
         self.adam.step()
+        if self.emb_slice_adamh and self.emb_owner_mask is not None:
+            _emb_slice_adamh_c(
+                self.emb,
+                self._adam_clip_slices[0].view_as(self.emb),
+                self.emb_mu,
+                self.emb_nu,
+                self.emb_owner_mask,
+                self.b1,
+                one_m_b2_h,
+                bc1_h,
+                bc2_h,
+                lr_t,
+                self.eps,
+                self.emb_slice_bounds,
+                self.emb_slice_pn,
+                self.emb_slice_r0,
+                self.emb_slice_req_scale,
+            )
 
         for wk in ag_works:
             wk.wait()
@@ -1384,6 +1522,13 @@ class ShardedInklingMuonH:
                 sd["w_act_tot"] = _clone_dict(self.w_act_tot)
             sd["head_act_pad"] = self.head_act_pad.detach().cpu().clone()
             sd["adam_state"] = self.adam.state_dict()
+            if self.emb_slice_adamh:
+                sd["emb_master"] = self.emb.detach().cpu().clone()
+                sd["emb_mu"] = None if self.emb_mu is None else self.emb_mu.detach().cpu().clone()
+                sd["emb_nu"] = None if self.emb_nu is None else self.emb_nu.detach().cpu().clone()
+                sd["emb_slice_pn"] = tuple(self.emb_slice_pn)
+                sd["emb_slice_r0"] = tuple(self.emb_slice_r0)
+                sd["emb_slice_req_scale"] = tuple(self.emb_slice_req_scale)
             sd["swa_adam"] = _clone_list(self.swa_adam)
             sd["swa_late_adam"] = _clone_list(self.swa_late_adam)
             sd["ema_fast_adam"] = _clone_list(self.ema_fast_adam)
@@ -1431,6 +1576,17 @@ class ShardedInklingMuonH:
             for k, v in list(st_val.items()):
                 if torch.is_tensor(v):
                     st_val[k] = v.to(self.dev)
+        if self.emb_slice_adamh:
+            if "emb_master" in shared_sd and shared_sd["emb_master"] is not None:
+                self.emb.copy_(shared_sd["emb_master"].to(device=self.dev, dtype=self.emb.dtype))
+            if self.emb_mu is not None and shared_sd.get("emb_mu") is not None:
+                self.emb_mu.copy_(shared_sd["emb_mu"].to(device=self.dev, dtype=torch.float32))
+            if self.emb_nu is not None and shared_sd.get("emb_nu") is not None:
+                self.emb_nu.copy_(shared_sd["emb_nu"].to(device=self.dev, dtype=torch.float32))
+            if "emb_slice_pn" in shared_sd:
+                self.emb_slice_pn = tuple(shared_sd["emb_slice_pn"])
+                self.emb_slice_r0 = tuple(shared_sd["emb_slice_r0"])
+                self.emb_slice_req_scale = tuple(shared_sd["emb_slice_req_scale"])
 
         def _to_dev_dict(d):
             if d is None:
@@ -1577,6 +1733,20 @@ class ShardedInklingMuonH:
                 out_sd[name] = t_out
             elif pid == id(self.emb):
                 t_out = adam_map[pid]
+                if self.emb_slice_adamh and self.emb_slice_bounds and (use_swa_sph05 or use_ema_sph075):
+                    emb_live_cpu = self.emb.detach().float().cpu()
+                    for lo, hi in self.emb_slice_bounds:
+                        ref_sq = emb_live_cpu[:, lo:hi].double().square().sum()
+                        cur_sq = t_out[:, lo:hi].double().square().sum()
+                        if ref_sq > 0.0 and cur_sq > 0.0:
+                            s_f = (ref_sq.clamp(min=1e-24).sqrt() / cur_sq.clamp(min=1e-24).sqrt()).float()
+                            t_out[:, lo:hi].mul_(s_f)
+                elif use_ema_sph075:
+                    emb_live_cpu = self.emb.detach().float().cpu()
+                    ref_sq = emb_live_cpu.double().square().sum()
+                    cur_sq = t_out.double().square().sum()
+                    if ref_sq > 0.0 and cur_sq > 0.0:
+                        t_out.mul_((ref_sq.clamp(min=1e-24).sqrt() / cur_sq.clamp(min=1e-24).sqrt()).float())
                 sr = getattr(self.model, "surface_rows", None)
                 if sr is not None and sr.numel() > 0:
                     LEX.fold_surface_rows_(t_out, sr.detach().cpu())
@@ -1584,7 +1754,14 @@ class ShardedInklingMuonH:
             elif pid in gathered_muon:
                 out_sd[name] = gathered_muon[pid]
             elif pid in adam_map:
-                out_sd[name] = adam_map[pid]
+                t_out = adam_map[pid]
+                if use_ema_sph075 and p.ndim >= 2:
+                    p_live_cpu = p.detach().float().cpu()
+                    ref_sq = p_live_cpu.double().square().sum()
+                    cur_sq = t_out.double().square().sum()
+                    if ref_sq > 0.0 and cur_sq > 0.0:
+                        t_out.mul_((ref_sq.clamp(min=1e-24).sqrt() / cur_sq.clamp(min=1e-24).sqrt()).float())
+                out_sd[name] = t_out
             else:
                 out_sd[name] = p.detach().float().cpu().clone()
         return out_sd
