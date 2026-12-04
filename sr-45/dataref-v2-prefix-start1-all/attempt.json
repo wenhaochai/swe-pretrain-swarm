@@ -19,7 +19,8 @@
     "ok": true
   },
   "start1_all": {
-    "status": "submitting",
+    "status": "queued",
+    "job": 16,
     "archive": "/workspace/sr45-staged/dataref-v2-prefix.gaydo1/start1_all.tar.gz",
     "bytes": 112624,
     "sha256": "419e35cd4f304d3fe551fcee1505209459c1525f32989012bdf5f509a165bec7",
