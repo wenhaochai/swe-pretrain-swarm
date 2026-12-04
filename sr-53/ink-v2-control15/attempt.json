@@ -19,5 +19,10 @@
     "seconds": 6.86314845085144
   },
   "dev_bpb_tool_args": null,
-  "total_seconds": null
+  "total_seconds": null,
+  "smoke_submission_sha256": "8b86353c4ae1e3da05e28ca77cad446ef4b1ec2d6fb9e966dbaec426f4fd59d8",
+  "smoke_tarball": "/workspace/sr53-ink-v2-control15-smoke.tar.gz",
+  "smoke_job": null,
+  "smoke_status": "submitting-smoke",
+  "owner_preflight_static": "exit 0: 7 pass, 0 fail, 3 skip (--static)"
 }
