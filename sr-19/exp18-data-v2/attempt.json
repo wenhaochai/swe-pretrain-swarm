@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "6d5c43a6ce814a299e5941986cc06daaf4e41ee813e62e9a91fc65f6b8ece8dd",
+  "dev_bpb": null,
+  "notes": "15m (900s) screen of exp18-data-v2 on frozen 12Lx1024D Inkling 2 Mini (11/11 non-data .py files SHA-256 identical to /opt/start/data_ref v2). Fixes all 3 diagnosed root causes of exp17 60m regression (ISO_HOMO_COPY_BPE_PAT min_freq=2 + wide 0.75/0.50/0.16/0.22 uninvert selection + unipos <tool_args>-positive uniform windowing + cw=2730 hard warmup + bayes_cooldown=0) + adds 3/3-seed Wave-12 winners (shifted_bos=1 + win_retag=1 + scorer_exact_cal=1 + Pareto SWA) + AsyncTokenizerFitter overlapped with GPU preflight + _rank_perm fix + collapsed Stage 2->3."
+}
