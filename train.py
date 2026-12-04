@@ -141,21 +141,116 @@ def build_model_config(args, ctok: M.CopyTikTok) -> dict:
     )
 
 
-class InklingLoader:
-    """Background prefetch loader: Levanter linear window permutation `(a * i + b) % n`, slice `[rank*bl : (rank+1)*bl]`."""
+def build_cooldown_window_order(stream: DP.FracInklingStream, B: int, data_seed: int) -> np.ndarray:
+    """Bijective 1-pass domain-annealed WSD window permutation (`D2`):
+    - Keeps early/trunk `[0, 0.78)` rich in diverse general + target-harness windows (`<tool_call>` MTP & HomoConj-CE).
+    - Anneals foreign `tier 0` windows to `0%` by WSD cooldown (`t_frac >= 0.84`) while ramping `tier 2..3` (`resolved==1`
+      matched extra + primary `--data/train`) to peak concentration across the low-LR WSD tail (`[0.85, 1.00]`).
+    - Places the `stream.n % B` unvisited tail remainder windows from lowest tier (`tier 0`) so 100% of `tier 1..3`
+      target-harness and primary `--data/train` windows execute inside `0 .. total_steps * B - 1`.
+    """
+    n = int(stream.n)
+    b_step = max(1, int(B))
+    if n <= 1:
+        return np.arange(n, dtype=np.int32)
+    rng = np.random.default_rng(int(data_seed))
+    win_tier = getattr(stream, "win_tier", None)
+    n_used = (n // b_step) * b_step
+    if win_tier is None or len(np.unique(win_tier)) <= 1 or n_used == 0:
+        return rng.permutation(n).astype(np.int32)
 
-    def __init__(self, stream: DP.FracInklingStream, B: int, rank: int, world: int, data_seed: int, start_step: int, pin: bool = True):
+    rem = n - n_used
+    perm_all = rng.permutation(n)
+    if rem > 0:
+        by_tier = perm_all[np.argsort(win_tier[perm_all], kind="mergesort")]
+        tail_wids = by_tier[:rem]
+        active_wids = by_tier[rem:]
+    else:
+        tail_wids = np.empty(0, dtype=np.int64)
+        active_wids = perm_all
+
+    tiers = win_tier[active_wids]
+    u_phase = rng.random(n_used)
+    u_pos = rng.random(n_used)
+    keys = np.empty(n_used, dtype=np.float64)
+
+    m0 = tiers == 0
+    m0_e = m0 & (u_phase < 0.90)
+    m0_l = m0 & (~m0_e)
+    keys[m0_e] = 0.72 * u_pos[m0_e]
+    keys[m0_l] = 0.72 + 0.09 * (1.0 - np.sqrt(1.0 - u_pos[m0_l]))
+
+    m1 = tiers == 1
+    m1_e = m1 & (u_phase < 0.30)
+    m1_l = m1 & (~m1_e)
+    keys[m1_e] = 0.75 * u_pos[m1_e]
+    keys[m1_l] = 0.75 + 0.14 * u_pos[m1_l]
+
+    m2 = tiers == 2
+    m2_e = m2 & (u_phase < 0.22)
+    m2_l = m2 & (~m2_e)
+    keys[m2_e] = 0.76 * u_pos[m2_e]
+    keys[m2_l] = 0.80 + 0.188 * u_pos[m2_l]
+
+    m3 = tiers == 3
+    m3_e = m3 & (u_phase < 0.15)
+    m3_l = m3 & (~m3_e)
+    keys[m3_e] = 0.76 * u_pos[m3_e]
+    keys[m3_l] = 0.84 + 0.16 * np.sqrt(u_pos[m3_l])
+
+    m4 = tiers >= 4
+    m4_e = m4 & (u_phase < 0.15)
+    m4_l = m4 & (~m4_e)
+    keys[m4_e] = 0.76 * u_pos[m4_e]
+    keys[m4_l] = 0.85 + 0.15 * np.sqrt(u_pos[m4_l])
+
+    ordered_active = active_wids[np.argsort(keys, kind="mergesort")]
+    ordered_active = rng.permuted(ordered_active.reshape(-1, b_step), axis=1).reshape(-1)
+    return np.concatenate([ordered_active, tail_wids]).astype(np.int32)
+
+
+def summarize_cooldown_schedule(stream: DP.FracInklingStream, win_order: np.ndarray, B: int) -> dict:
+    n_used = (int(stream.n) // max(1, int(B))) * max(1, int(B))
+    if n_used <= 0 or getattr(stream, "win_tier", None) is None:
+        return {}
+    tr = stream.win_tier[win_order[:n_used]]
+    out = {}
+    for label, lo_f, hi_f in (
+        ("trunk_00_78", 0.0, 0.78),
+        ("ramp_78_84", 0.78, 0.84),
+        ("cool_84_91", 0.84, 0.91),
+        ("cool_91_100", 0.91, 1.00),
+        ("tail_96_100", 0.96, 1.00),
+    ):
+        i0, i1 = int(round(lo_f * n_used)), int(round(hi_f * n_used))
+        seg = tr[i0:i1]
+        if len(seg) > 0:
+            out[label] = {
+                "tc_match_frac": round(float(np.mean(seg >= 1)), 4),
+                "full_schema_frac": round(float(np.mean(seg >= 2)), 4),
+                "gold_frac": round(float(np.mean(seg >= 3)), 4),
+                "prim_frac": round(float(np.mean(seg >= 4)), 4),
+            }
+    return out
+
+
+class InklingLoader:
+    """Background prefetch loader over deterministic domain-annealed WSD window order (`win_order`), slice `[rank*bl : (rank+1)*bl]`."""
+
+    def __init__(
+        self,
+        stream: DP.FracInklingStream,
+        B: int,
+        rank: int,
+        world: int,
+        data_seed: int,
+        start_step: int,
+        pin: bool = True,
+        win_order: np.ndarray | None = None,
+    ):
         self.st = stream
         self.n = stream.n
-        rng = np.random.default_rng(data_seed)
-        if self.n == 1:
-            self.a, self.b = 1, 0
-        else:
-            while True:
-                a = int(rng.integers(1, self.n))
-                if math.gcd(a, self.n) == 1:
-                    break
-            self.a, self.b = a, int(rng.integers(0, self.n))
+        self.win_order = win_order if win_order is not None else build_cooldown_window_order(stream, int(B), int(data_seed))
         self.B = int(B)
         self.bl = self.B // int(world)
         self.lo = int(rank) * self.bl
@@ -166,7 +261,7 @@ class InklingLoader:
         self._thr.start()
 
     def wid(self, i: int) -> int:
-        return (self.a * (i % self.n) + self.b) % self.n
+        return int(self.win_order[i % self.n])
 
     def _run(self, start_s: int):
         s = start_s
@@ -703,12 +798,14 @@ def main():
             args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
+        win_order = build_cooldown_window_order(stream, B, 42 + args.seed)
+
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
         if args.compile and device.type == "cuda":
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
-            warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+            warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True, win_order=win_order)
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
             run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
@@ -746,9 +843,10 @@ def main():
         if rank == 0:
             os.makedirs(args.out, exist_ok=True)
             plan = {
-                "variant": "v1_130m",
+                "variant": "v2_130m_d2_cooldown",
                 "frac": float(args.frac),
                 "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},
+                "cooldown_curriculum": summarize_cooldown_schedule(stream, win_order, B),
                 "compile_s": compile_s,
                 "params": {
                     "total": pc["total_params"],
@@ -781,7 +879,9 @@ def main():
             print("PLAN", json.dumps(plan), flush=True)
             logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1, encoding="utf-8")
 
-        loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
+        loader = InklingLoader(
+            stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"), win_order=win_order
+        )
         model.train()
         step = 0
         stop_reason = "completed_frac"
@@ -846,7 +946,7 @@ def main():
         loader = None
 
         meta_end = {
-            "variant": "v1_130m",
+            "variant": "v2_130m_d2_cooldown",
             "seed": int(args.seed),
             "frac": float(args.frac),
             "step": int(step),

@@ -262,6 +262,126 @@ def discover_schema_matched_extra_gz(
     return kept_paths
 
 
+def compute_dynamic_source_tiers(
+    train_dir: str,
+    sources: list[dict],
+    src_dec: SourceDecoder | None = None,
+    src_toks: np.ndarray | None = None,
+    src_offs: np.ndarray | None = None,
+    sample_lines: int = 24,
+) -> list[int]:
+    """Dynamically classify sources into 5 domain tiers (`0..4`) against `--data/train` with zero hardcoded names:
+    - `tier = 4`: primary `--data/train` (`sk == 0`)
+    - `tier = 3`: `extra` matching primary `<tool_call>` + `<think>` schema AND `resolved == 1` rate >= 0.95
+    - `tier = 2`: `extra` matching primary `<tool_call>` + `<think>` schema across mixed trajectories
+    - `tier = 1`: `extra` matching primary `<tool_call>` tool schema (`tc_match >= 0.80`) without `<think>` blocks
+    - `tier = 0`: foreign-harness / non-matching `extra` sources (`tc_match < 0.80`)
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    if not sources:
+        return []
+    if len(sources) == 1:
+        return [4]
+
+    prim_path = None
+    for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
+        p = os.path.join(train_dir, fn)
+        if os.path.isfile(p):
+            prim_path = p
+            break
+
+    prim_texts: list[str] = []
+    if prim_path is not None:
+        prim_objs = []
+        for raw in _sample_gz_lines(prim_path, max(sample_lines, 32)):
+            try:
+                prim_objs.append(json.loads(raw))
+            except Exception:
+                continue
+        use_res1 = bool(any(o.get("resolved") in (1, True) for o in prim_objs))
+        for obj in prim_objs:
+            if use_res1 and obj.get("resolved") not in (1, True):
+                continue
+            txt = obj.get("text") or ""
+            if txt:
+                prim_texts.append(txt)
+    elif src_dec is not None and src_toks is not None and src_offs is not None and len(src_offs) > 0:
+        n_probe = min(max(int(sample_lines), 32), int(len(src_offs)))
+        step_idx = max(1, int(len(src_offs)) // n_probe)
+        for idx in range(0, int(len(src_offs)), step_idx):
+            if len(prim_texts) >= n_probe:
+                break
+            a, b = int(src_offs[idx, 0]), int(src_offs[idx, 1])
+            if b > a:
+                txt, _, _ = src_dec.decode_body(src_toks, a, b)
+                if txt:
+                    prim_texts.append(txt)
+
+    prim_tools: set[str] = set()
+    prim_think = 0
+    prim_tc_docs = 0
+    for txt in prim_texts:
+        if "<think>" in txt:
+            prim_think += 1
+        if "<tool_call>" in txt:
+            prim_tc_docs += 1
+            prim_tools.update(_TOOL_NAME_RE.findall(txt))
+
+    n_prim = len(prim_texts)
+    prim_think_rate = (prim_think / n_prim) if n_prim > 0 else 1.0
+    prim_tc_rate = (prim_tc_docs / n_prim) if n_prim > 0 else 1.0
+    require_think = bool(prim_think_rate >= 0.50)
+    require_tool_call = bool(prim_tc_rate >= 0.50)
+
+    def _score_one(s: dict) -> int:
+        if int(s["sk"]) == 0:
+            return 4
+        gz_path = str(s.get("gz_path") or "")
+        if not gz_path or not os.path.isfile(gz_path):
+            return 0
+        lines = _sample_gz_lines(gz_path, sample_lines)
+        n_docs = 0
+        n_res1 = 0
+        n_think = 0
+        n_tc_docs = 0
+        tc_tot = 0
+        tc_match = 0
+        for raw in lines:
+            try:
+                obj = json.loads(raw)
+            except Exception:
+                continue
+            txt = obj.get("text") or ""
+            if not txt:
+                continue
+            n_docs += 1
+            if obj.get("resolved") in (1, True):
+                n_res1 += 1
+            if "<think>" in txt:
+                n_think += 1
+            tcs = _TOOL_NAME_RE.findall(txt)
+            if tcs:
+                n_tc_docs += 1
+                tc_tot += len(tcs)
+                if prim_tools:
+                    tc_match += sum(1 for t in tcs if t in prim_tools)
+        if n_docs == 0:
+            return 0
+        think_ok = (not require_think) or ((n_think / n_docs) >= max(0.25, 0.50 * prim_think_rate))
+        tc_ok = True
+        if require_tool_call:
+            tc_ok = (n_tc_docs > 0) and ((not prim_tools) or (tc_tot > 0 and (tc_match / tc_tot) >= 0.80))
+        if not tc_ok:
+            return 0
+        if not think_ok:
+            return 1
+        return 3 if (n_res1 / n_docs) >= 0.95 else 2
+
+    with ThreadPoolExecutor(max_workers=min(8, len(sources))) as ex:
+        return list(ex.map(_score_one, sources))
+
+
 def _hash64_nonzero(b: bytes) -> int:
     h = int.from_bytes(hashlib.blake2b(b, digest_size=8).digest(), "little", signed=False) & 0x7FFFFFFFFFFFFFFF
     return h if h != 0 else 1
@@ -908,7 +1028,7 @@ def _encode_one_source_task(task: dict) -> dict:
 
 
 class FracInklingStream:
-    """Exact `InklingStream` over pre-tokenized per-source memmaps ordered by `perm[:k_sess]`."""
+    """Exact `InklingStream` over pre-tokenized per-source memmaps grouped stably by dynamic source tier."""
 
     def __init__(
         self,
@@ -919,6 +1039,7 @@ class FracInklingStream:
         src: np.ndarray,
         T: int,
         total_universe_sessions: int,
+        src_tiers: list[int] | None = None,
     ):
         self.toks = tok_mmaps
         self.cats = cat_mmaps
@@ -933,6 +1054,16 @@ class FracInklingStream:
         self.n = self.tokens // self.T
         if self.n <= 0:
             raise RuntimeError(f"Stream tokens {self.tokens} < seq_len {self.T}")
+        self.src_tiers = list(src_tiers) if src_tiers is not None else None
+        if src_tiers is not None and len(src_tiers) > 0:
+            src_tiers_u8 = np.asarray(src_tiers, dtype=np.uint8)
+            sess_tier = src_tiers_u8[self.src]
+            w_idx = np.arange(self.n, dtype=np.int64)
+            k_lo = np.searchsorted(self.cum, w_idx * self.T, "right") - 1
+            k_hi = np.searchsorted(self.cum, (w_idx + 1) * self.T - 1, "right") - 1
+            self.win_tier = np.minimum(sess_tier[k_lo], sess_tier[k_hi]).astype(np.uint8)
+        else:
+            self.win_tier = np.full(self.n, 4, dtype=np.uint8)
 
     def window(self, w: int) -> tuple[np.ndarray, np.ndarray]:
         lo, hi = w * self.T, (w + 1) * self.T
@@ -976,6 +1107,10 @@ def build_sandbox_frac_store(
     tok_json = resolve_tokenizer_json(data_dir)
     ctok_out_path = os.path.join(out_dir, "custom_tok.json")
 
+    is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+    eff_frac = min(frac, 0.02) if (is_smoke_lane and frac > 0.02) else frac
+    sources = discover_all_sources(train_dir, include_extra=(not is_cpu_only))
+
     if rank == 0:
         os.makedirs(out_dir, exist_ok=True)
         t_fit = time.perf_counter()
@@ -998,21 +1133,27 @@ def build_sandbox_frac_store(
             extra_gz_paths=extra_gz_p,
         )
         ctok_r0.save(ctok_out_path)
+        source_tiers = compute_dynamic_source_tiers(
+            train_dir,
+            sources,
+            src_dec=src_dec,
+            src_toks=src_toks,
+            src_offs=src_offs,
+            sample_lines=24,
+        )
         fit_s = round(time.perf_counter() - t_fit, 2)
         tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
-        meta_bcast = [tmp_dir, fit_s]
+        meta_bcast = [tmp_dir, fit_s, source_tiers]
     else:
-        meta_bcast = [None, 0.0]
+        meta_bcast = [None, 0.0, None]
 
     if use_ddp:
         dist.broadcast_object_list(meta_bcast, src=0)
     tmp_dir = str(meta_bcast[0])
     fit_s = float(meta_bcast[1])
+    source_tiers = [int(x) for x in meta_bcast[2]]
     ctok = M.CopyTikTok.load(ctok_out_path)
 
-    is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
-    eff_frac = min(frac, 0.02) if (is_smoke_lane and frac > 0.02) else frac
-    sources = discover_all_sources(train_dir, include_extra=(not is_cpu_only))
     src_counts = [int(s["sessions"]) for s in sources]
     N_sess = int(sum(src_counts))
     perm = np.random.default_rng(int(seed)).permutation(N_sess)
@@ -1103,6 +1244,13 @@ def build_sandbox_frac_store(
         stream_start[perm_pos_sorted] = offs_sk[:, 0]
         stream_len[perm_pos_sorted] = offs_sk[:, 1] - offs_sk[:, 0]
 
+    # Stable ascending tier grouping eliminates cross-tier 32K window straddling while preserving exact `perm` order per tier
+    src_tiers_arr = np.asarray(source_tiers, dtype=np.uint8)
+    tier_order = np.argsort(src_tiers_arr[stream_src], kind="mergesort")
+    stream_src = np.ascontiguousarray(stream_src[tier_order])
+    stream_start = np.ascontiguousarray(stream_start[tier_order])
+    stream_len = np.ascontiguousarray(stream_len[tier_order])
+
     stream = FracInklingStream(
         tok_mmaps=tok_mmaps,
         cat_mmaps=cat_mmaps,
@@ -1111,13 +1259,17 @@ def build_sandbox_frac_store(
         src=stream_src,
         T=T,
         total_universe_sessions=N_sess,
+        src_tiers=source_tiers,
     )
+    win_tier_counts = [int(np.sum(stream.win_tier == t)) for t in range(5)]
     prep_info = {
         "frac_requested": float(frac),
         "frac_effective": float(eff_frac),
         "smoke_lane": bool(is_smoke_lane),
         "sources_count": len(sources),
         "source_names": [s["name"] for s in sources],
+        "source_tiers": source_tiers,
+        "window_tier_counts": win_tier_counts,
         "universe_sessions": N_sess,
         "selected_sessions": stream.sessions,
         "selected_tokens": stream.tokens,
