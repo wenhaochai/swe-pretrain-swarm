@@ -833,9 +833,8 @@ class _LiteToolArgsTagger:
                         np.minimum.at(min_nxt, valid_qc + 1, nxt_p)
                         sh_idx = np.flatnonzero(src_hit)
                         is_th = (w_cat_view[sh_idx] == 3).astype(np.int32)
-                        full_ref[w_lo + sh_idx] = (is_th << np.int32(30)) | (
-                            np.int32(g_base) + min_nxt[sh_idx]
-                        )
+                        nxt_rel = np.minimum(g_base + min_nxt[sh_idx].astype(np.int64), 0x3FFFFFFF).astype(np.int32)
+                        full_ref[w_lo + sh_idx] = (is_th << np.int32(30)) | nxt_rel
 
                 w_cat_view[src_hit] = 8
 
@@ -933,7 +932,7 @@ def _pretag_shard_worker(spec_path: str, wid: int) -> None:
             ids_no_eos = np.asarray(toks[slo : shi - int(has_eos)], dtype=np.int64)
             if want_ref:
                 c_arr, r_arr = tagger.tag_session_slice(
-                    ids_no_eos, 0, L, return_span_ref=True, global_base=slo
+                    ids_no_eos, 0, L, return_span_ref=True, global_base=0
                 )
                 ref_parts.append(r_arr)
             else:

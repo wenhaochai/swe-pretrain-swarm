@@ -5,7 +5,8 @@
   "parent_commits": [
     "sr-28/data-v2-exp08-isohomo-bf8-wincat-15m@204948403",
     "sr-28/data-v2-exp07-sysmacro-15m@fac845435",
-    "sr-24/data-v2-b06-15m@nanotb545"
+    "sr-08/data-v2-exp02-ablation@#6ce6520",
+    "sr-24/data-v2-b08-6h@AsyncTokenizerFitter"
   ],
-  "hypothesis": "[B][Data Track v2][15m][#c536f8b/#865dc39] Clean 1-factor ablation twin of exp09-poswin-repocomp-15m on 100% unfiltered /data/train (--res_filter_mode=0, stock sr37=0.75/0.50/0.16/0.22): tests Exact Eval-Grid (<tool_args>-Positive Uniform Windowing, --pos_args_win=1) + exact span_ref.i32 window-causal categories (--win_local_cats=1) + T//12 context warmup (--ctx_warmup=2730) + mp_shm K=8 Best-Fit ExtraWindowStream + post-warmup clock recalibration (--clock_post_warm=1) on frozen data_ref v2 (11/11 non-data .py 100% SHA-256 identical)."
+  "hypothesis": "[B][Data Track v2][15m][#6ce6520/#865dc39] Unfiltered 100% /data/train (--res_filter_mode=0, stock sr37=0.75/0.50/0.16/0.22, stock ISO_HOMO_COPY_BPE_PAT, stock 0.60/0.15/0.15 anneal) + Exact Eval-Grid <tool_args>-Positive Uniform Windowing (--pos_args_win=1 with tail dedup + post-cycle jitter) + session-relative span_ref.i32 window-causal categories (--win_local_cats=1, fixing >2^30 bit-30 collision & >2^31 int32 overflow) + T//12 context warmup (--ctx_warmup=2730) + bit-exact AsyncTokenizerFitter overlapped inside ~75s GPU preflight + mp_shm K=8 Best-Fit ExtraWindowStream + --clock_post_warm=1 on frozen data_ref v2 (11/11 non-data .py 100% SHA-256 identical)."
 }
