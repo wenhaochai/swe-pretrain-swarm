@@ -10,5 +10,5 @@
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "base": "sr-46/data-v2-control15@7f051c596 (job=8: dev_bpb_tool_args=0.2162903, 1312 steps, 845.20s)",
-  "notes": "Paired 15m (<=900s) exact-CRN single-file lexical.py L4_stem_spunct25 DualSurface ablation vs sr-46/data-v2-control15 (7,842/32,768 vocab rows rescued across 1-delim alpha stems>=2 and non-indent space-prefixed/case-variant operators; -0.02076 args_bpb, -0.11114 rescued_bpb across 28 unseen /data/train repos; 10/10 preflight PASS; fold_diff=0.0)."
+  "notes": "Withdrawn while queued via Rule 9 (/opt/start/tools/withdraw.sh 9) to upgrade in-place (preserving 03:19 queue age) to sr-46/data-v2-punctlex-superstack-15m (Job 10, 11/11 frozen .py SHA-256 identical)."
 }
