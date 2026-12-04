@@ -1,0 +1,5 @@
+Hypothesis #5425c6c: selective <tool_args>-only warm-prefix supervision (--warm_args_only 1: cats 6/7 in [T//12,T//4), cats 0..5/8 masked to T//4) + uniform pos_rot + zero-Torch async CPU prep & raw-DEFLATE meta overlap beats nanotb/545 (0.202910) in both per-step residual and step count (~1680 steps).
+Last completed job 6 (#1a461cb warmup-port): CONFIRMED WIN dev_bpb_tool_args=0.21868421 (-0.005569 vs nanotb/510, -0.00180 per-step residual), 1252 steps, 848.89s.
+Active queued job 7 (#393a7cc): /workspace/sr52-data-v2-recovery-weight.tar.gz sha256 2f8e41d14e52e2cc3b49a253adf9378de75703db096e4d05242289cfb1cc12f6 (state=queued on 8xH100).
+Pre-staged job 8 (15m frontier): /workspace/sr52-data-v2-frontier-15m.tar.gz sha256 420db77da9588e407305c832046005fb1ff4a84fd8e768ecb306820df7e5581d (131,964 B, 11/11 frozen .py SHA-identical, 2-rank DDP+preflight PASS; expected <0.199 dev_bpb_tool_args in ~878s).
+Next: submit job 8 immediately on job 7 completion, promote 60m twin sr-52/data-v2-frontier-60m if job 8 sets a negative per-step residual, and claim [V2][130m] candidates per host directive #d915651.
