@@ -19,7 +19,7 @@
     "acceptance_bar_B": 0.0010,
     "acceptance_threshold_mean": 0.151205
   },
-  "status": "seed0 COMPLETED (job 9: dev_bpb_tool_args = 0.150518, -0.001638 vs host seed0 0.152156, 12,034 steps, 6,309,281,792 tokens, 4268.59s); seed1 submitted as job 10",
+  "status": "seed0 COMPLETED (job 9 / nanotb/627: dev_bpb_tool_args = 0.150518, -0.001638 vs host seed0 0.152156, 12,034 steps, 6,309,281,792 tokens, 4268.59s); job 10 hit outer runner call_error (not train.py exit); seed1 re-queued as job 12 per Host Rule 13",
   "seed0": {
     "tarball": "/workspace/sr50-v2-130m-d5-seed0.tar.gz",
     "submission_sha256": "29b4334ee1f8dc98fc33f1e461e56d39ff5518bbcc1f5f4fc0298f021e60ec4c",
@@ -50,7 +50,8 @@
     "archive_bytes": 85587,
     "expected_steps": 11987,
     "expected_stream_tokens": 6284799836,
-    "job": 10,
+    "prior_runner_errored_job": 10,
+    "job": 12,
     "dev_bpb_tool_args": null,
     "dev_bpb": null,
     "total_seconds": null

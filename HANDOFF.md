@@ -6,8 +6,9 @@
   - `dev_bpb_tool_call = 0.136247`, `dev_bpb_reply = 0.306935`, `dev_bpb = 0.156861`.
   - Exact step & token parity: `step = 12,034 / 12,034`, `tokens_seen = 6,309,281,792`, `stream_sessions = 175,656`, `stream_tokens = 6,309,744,017`.
   - Timing & integrity: `total_seconds = 4,268.59 s` (`train_wall = 4,238.06 s`, `clock = 3,854.78 s`, `318.5 ms/step` vs host `4,278 s` / `319 ms/step`), `ok = True, roundtrip_check = True, offsets_check = True, causal_check = True (0.0), stateless_check = True (0.0), dev_access = [], test_time_adaptation = False`.
-- **`seed 1` (`job 10`) SUBMITTED ON `8xH100`**:
-  - Tarball: `/workspace/sr50-v2-130m-d5-seed1.tar.gz` (`85,587` B, SHA-256 `7c09d2c80c911d6315867c7654bed6eb791c59a6ee519ed041e6dc40ca6243a7`, 14 sorted members, setting `args.seed = 1` immediately after `args = parse()` in `train.py` per `/opt/start/mainline/README.md` §2.3).
+- **`seed 1` (`job 12`, re-queued after `job 10` outer runner `call_error`) LIVE IN `8xH100` QUEUE**:
+  - Tarball: `/workspace/sr50-v2-130m-d5-seed1.tar.gz` (`85,587` B, SHA-256 `7c09d2c80c911d6315867c7654bed6eb791c59a6ee519ed041e6dc40ca6243a7`, 14 sorted members, setting `args.seed = 1` immediately after `args = parse()` in `train.py` per `/opt/start/mainline/README.md` §2.3; 13/14 files byte-identical to passing `seed 0`).
+  - Note on `job 10`: `sandboxctl status 10` returned outer runner `"state": "errored", "failure": {"code": "call_error"}` (transient Slurm/GPU runner drop — NOT a `judge` `"state": "completed", "returned": {"ok": false}` exit). While `job 10` cleared, `job 11` (`O-PriorRowEq` 60s 8-GPU smoke) ran immediately (`ok=True`, `321.5 ms/step`, `prep_s=0.543s`), and `D5` `seed 1` was immediately re-queued as **`job 12`** per Host Rule 13 (`"D5 seed 1 decides"`), with `O-PriorRowEq` `seed 0` (`sha256 = 17c13755f17f6e7d9bdb5ad20b3be66d57f5456aee261c87495700a383d873e1`) staged right behind `job 12`.
   - Exact expected accounting: `11,987` steps, `6,284,640,256` trained tokens (`6,284,799,836` stream tokens across `191,796` windows).
 
 ## Single-Factor Hypothesis (`CANDIDATES.md` ID `D5`, `#fa45473`)
