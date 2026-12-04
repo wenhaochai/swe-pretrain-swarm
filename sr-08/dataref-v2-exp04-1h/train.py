@@ -303,7 +303,7 @@ def parse():
     ap.add_argument("--b1_post_reserve_s", type=float, default=150.0)
     ap.add_argument("--b1_arm_ids", type=str, default="")
     ap.add_argument("--holdout_docs", type=int, default=80)
-    ap.add_argument("--post_reserve_s", type=float, default=24.0)
+    ap.add_argument("--post_reserve_s", type=float, default=13.0)
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m1_layers", type=int, default=16)
     ap.add_argument("--m1_hidden", type=int, default=0)
@@ -426,7 +426,7 @@ def parse():
 
 # ----------------------------------------------- async streaming metadata scanner (overlapped with BPE fit/retok)
 _META_WORKER_CODE = r"""
-import json, re, sys, time, zlib
+import itertools, json, re, sys, time, zlib
 
 path, out_path, timeout_s = sys.argv[1], sys.argv[2], float(sys.argv[3])
 t0 = time.perf_counter()
@@ -469,8 +469,11 @@ def iter_chunks(file_path):
                 else:
                     buf = b""
 
+it = iter_chunks(path)
+init_chunks = []
 first_line = bytearray()
-for u in iter_chunks(path):
+for u in it:
+    init_chunks.append(u)
     nl = u.find(b"\n")
     if nl >= 0:
         first_line.extend(u[:nl])
@@ -481,6 +484,8 @@ for u in iter_chunks(path):
 
 if not first_line:
     sys.exit(2)
+
+stream = itertools.chain(init_chunks, it)
 
 t_idx = first_line.find(b'"text":')
 if t_idx < 0:
@@ -515,7 +520,7 @@ def emit_hdr(hdr):
 if fast_ok:
     need_hdr = True
     hdr_buf = bytearray()
-    for chunk in iter_chunks(path):
+    for chunk in stream:
         if time.perf_counter() - t0 > timeout_s:
             sys.exit(3)
         pos = 0
@@ -553,7 +558,7 @@ if fast_ok:
         emit_hdr(bytes(hdr_buf))
 else:
     line_buf = bytearray()
-    for chunk in iter_chunks(path):
+    for chunk in stream:
         if time.perf_counter() - t0 > timeout_s:
             sys.exit(3)
         pos = 0
@@ -4802,7 +4807,7 @@ def _run_main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         reserve_s = 0.0 if smoke_mode else float(args.post_reserve_s)
-        score_reserve_s = 0.0 if smoke_mode else (180.0 if raw_budget_s >= 7200.0 else 65.0)
+        score_reserve_s = 0.0 if smoke_mode else (180.0 if raw_budget_s >= 7200.0 else 70.0)
         wall_so_far = time.perf_counter() - t_wall0
         tw_t = torch.tensor([wall_so_far], dtype=torch.float32, device=device)
         if use_ddp:
@@ -5752,11 +5757,27 @@ def _run_main():
             )
             first_batch = loader.next(device)
 
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            if use_ddp:
+                dist.barrier()
+
+            ctrl_t = torch.zeros(3, dtype=torch.float32, device=device)
+            if rank == 0:
+                ctrl_t[0] = float(clock.total())
+                ctrl_t[1] = float(time.perf_counter() - t_wall0)
+            if use_ddp:
+                dist.broadcast(ctrl_t, src=0)
+            member_clock0 = float(ctrl_t[0].item())
+            member_wall0 = float(ctrl_t[1].item())
+            if not smoke_mode and m_max_steps == 0 and n_ens == 1 and not paired_mode:
+                m_budget_s = max(30.0, eff_target_wall - member_wall0 - reserve_s)
+
             if rank == 0:
                 n_params = sum(p.numel() for p in model.parameters())
                 n_mtp_p = sum(p.numel() for p in mtp_params)
                 print(
-                    f"[setup {arm_name}] wall={time.perf_counter()-t_wall0:.1f}s "
+                    f"[setup {arm_name}] wall={member_wall0:.1f}s "
                     f"L={m_layers} D={m_hidden} mlp={m_mlp_dim} H={m_heads}/{m_kv_heads} "
                     f"params={n_params/1e6:.2f}M(+mtp={n_mtp_p/1e6:.2f}M) "
                     f"drop=(emb={m_emb_drop},h={m_h_drop},mlp={m_mlp_drop},head={m_head_drop},dp={m_drop_path},ann={m_drop_anneal_start}) "
@@ -5767,18 +5788,6 @@ def _run_main():
                     f"triton_trunk={M._InklingTritonAttn is not None} smem_ce={smem_ok} stages={[(t, b, e) for (t, b, e) in stages]}",
                     flush=True,
                 )
-
-            if device.type == "cuda":
-                torch.cuda.synchronize()
-            if use_ddp:
-                dist.barrier()
-
-            ctrl_t = torch.zeros(3, dtype=torch.float32, device=device)
-            if rank == 0:
-                ctrl_t[0] = float(clock.total())
-            if use_ddp:
-                dist.broadcast(ctrl_t, src=0)
-            member_clock0 = float(ctrl_t[0].item())
 
             step = 0
             stage_steps = 0
@@ -5901,7 +5910,10 @@ def _run_main():
                 )
                 if near_boundary:
                     if rank == 0:
-                        ctrl_t[0] = float(clock.total()) - member_clock0
+                        ctrl_t[0] = max(
+                            float(clock.total()) - member_clock0,
+                            float(time.perf_counter() - t_wall0) - member_wall0,
+                        )
                         ep_p0, fr_p0 = loader.primary_cursor_state()
                         ctrl_t[1] = float(ep_p0)
                         ctrl_t[2] = float(fr_p0)
@@ -6001,7 +6013,11 @@ def _run_main():
                 if rank == 0 and (step == 1 or step % args.log_every == 0 or not go):
                     anll, acnt = args_stats_out
                     args_nll = float((anll / acnt.clamp(min=1.0)).item())
-                    tot_r0 = max(0.0, float(clock.total()) - member_clock0)
+                    tot_r0 = max(
+                        0.0,
+                        float(clock.total()) - member_clock0,
+                        float(time.perf_counter() - t_wall0) - member_wall0,
+                    )
                     stg_dt = max(1e-6, tot_r0 - stage_start_s)
                     stg_step_s = stg_dt / max(1, stage_steps)
                     stg_tok_s = (stage_steps * cur_B * cur_T) / stg_dt
@@ -6034,7 +6050,10 @@ def _run_main():
                 if use_two_phase and (not phase_box["p2"]) and t_frac_next >= float(args.phase2_frac):
                     if m_max_steps == 0 and not near_boundary:
                         if rank == 0:
-                            ctrl_t[0] = float(clock.total()) - member_clock0
+                            ctrl_t[0] = max(
+                                float(clock.total()) - member_clock0,
+                                float(time.perf_counter() - t_wall0) - member_wall0,
+                            )
                             ep_p0, fr_p0 = loader.primary_cursor_state()
                             ctrl_t[1] = float(ep_p0)
                             ctrl_t[2] = float(fr_p0)
@@ -6074,7 +6093,10 @@ def _run_main():
                 if cur_stage_idx + 1 < len(stages) and t_frac_next >= cur_end_frac:
                     if (m_max_steps == 0 or use_nonskip) and not near_boundary:
                         if rank == 0:
-                            ctrl_t[0] = float(clock.total()) - member_clock0
+                            ctrl_t[0] = max(
+                                float(clock.total()) - member_clock0,
+                                float(time.perf_counter() - t_wall0) - member_wall0,
+                            )
                             ep_p0, fr_p0 = loader.primary_cursor_state()
                             ctrl_t[1] = float(ep_p0)
                             ctrl_t[2] = float(fr_p0)
@@ -6103,32 +6125,34 @@ def _run_main():
                             "tokens_per_s": int(round((stage_steps * cur_B * cur_T) / stg_dt)),
                             "handoff": (int(ep_next), round(float(frac_next), 4)),
                         })
-                        loader.stop()
+                        prev_T, prev_B = cur_T, cur_B
                         cur_stage_idx += 1
                         cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
                         cur_batch_mult = float(cur_T * cur_B) / base_bt
                         stage_steps = 0
                         stage_start_s = elapsed_s
-                        if extra_stream is not None and not extra_stopped:
-                            extra_stream.set_target_T(cur_T)
-                        loader = StageLoader(
-                            toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
-                            ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
-                            start_ep=ep_next, start_frac=frac_next,
-                            extra_stream=extra_stream,
-                            crop_bos_align=bool(args.crop_bos_align),
-                            offs=offs,
-                            span_ref_mmap=span_ref_mmap,
-                            nonskip_extra=use_nonskip,
-                            sync_extra_nonskip=use_sync_nonskip,
-                            copysafe_ramp=use_copysafe_ramp,
-                            emit_rec_cats=emit_rec_cats,
-                            win_local_cats=bool(args.win_local_cats),
-                        )
+                        if (cur_T, cur_B) != (prev_T, prev_B):
+                            loader.stop()
+                            if extra_stream is not None and not extra_stopped:
+                                extra_stream.set_target_T(cur_T)
+                            loader = StageLoader(
+                                toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
+                                ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                                start_ep=ep_next, start_frac=frac_next,
+                                extra_stream=extra_stream,
+                                crop_bos_align=bool(args.crop_bos_align),
+                                offs=offs,
+                                span_ref_mmap=span_ref_mmap,
+                                nonskip_extra=use_nonskip,
+                                sync_extra_nonskip=use_sync_nonskip,
+                                copysafe_ramp=use_copysafe_ramp,
+                                emit_rec_cats=emit_rec_cats,
+                                win_local_cats=bool(args.win_local_cats),
+                            )
                         if rank == 0:
                             print(
                                 f"[m{m_idx} stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
-                                f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f})",
+                                f"bm={cur_batch_mult:.2f} (cursor ep={ep_next}, frac={frac_next:.3f}, reuse={int((cur_T, cur_B) == (prev_T, prev_B))})",
                                 flush=True,
                             )
 
@@ -6143,7 +6167,10 @@ def _run_main():
                 extra_stream = None
             if device.type == "cuda":
                 torch.cuda.synchronize()
-            t_train_done = max(0.0, float(clock.total()) - member_clock0) if rank == 0 else elapsed_s
+            t_train_done = (
+                max(0.0, float(clock.total()) - member_clock0, float(time.perf_counter() - t_wall0) - member_wall0)
+                if rank == 0 else elapsed_s
+            )
 
             del ce_ws
             if mtp_ws is not None:
