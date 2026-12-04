@@ -114,7 +114,8 @@ def e2e(t, is_sliding, window, name):
         res["gl" if on else "v3"] = [round(min(x[0] for x in times), 3), round(min(x[1] for x in times), 3)]
     names = ["out", "dq", "dk", "dv", "drs", "dpw", "dsink"]
     errs = {nm: "%.1e" % F._cmp(a, b)[0] for nm, a, b in zip(names, grads[True], grads[False])}
-    say(e2e=name, fwd_bwd_ms=res, speedup=round(sum(res["v3"]) / sum(res["gl"]), 3), rel_rms_gl_vs_v3=errs)
+    picked = sorted({f.__name__ for f in F._GL_STATE.values()})
+    say(e2e=name, fwd_bwd_ms=res, picked=picked, speedup=round(sum(res["v3"]) / sum(res["gl"]), 3), rel_rms_gl_vs_v3=errs)
 
 
 def ops(t):
@@ -131,6 +132,30 @@ def ops(t):
     ba = (do, q, k, v, r, P, lse, delta, ds, de, True, WIN, REL)
     F._gl_check("dq", ba)
     F._gl_check("dkv", ba)
+    out = []
+    for m in F._GL_REPORT:
+        try:
+            out.append(compact(m))
+        except Exception:
+            out.append(m[:300])
+    say(ops=out)
+
+
+def compact(msg):
+    """'[gl] dkv ... ms v3=5.2 | gl2 OK dk=1e-3/2e-3 dv=.. ms=1.5 | gl2s RuntimeError: .. -> _dkv_gl2' -> short form"""
+    parts = msg.split(" | ")
+    head = parts[0].split()
+    res = [head[1], "v3=" + parts[0].split("v3=")[-1]]
+    tail = parts[-1].split(" -> ")
+    parts[-1] = tail[0]
+    for c in parts[1:]:
+        w = c.split()
+        if len(w) > 1 and w[1] in ("OK", "MISMATCH"):
+            mx = max(float(x.split("/")[1]) for x in w[2:-1]) if len(w) > 3 else -1
+            res.append(f"{w[0]}={w[-1][3:]}{'' if w[1] == 'OK' else '!MISMATCH'}(max {mx:.0e})")
+        else:
+            res.append(f"{w[0]}=ERR {' '.join(w[1:])[:80]}")
+    return " ".join(res) + " -> " + (tail[1] if len(tail) > 1 else "?")
 
 
 def fp32_check(n):

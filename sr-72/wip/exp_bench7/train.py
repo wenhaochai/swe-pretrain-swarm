@@ -58,10 +58,8 @@ def pick(lines, name):
     """The lines of a job log that go into the summary (the whole summary must fit the 12 KB log tail)."""
     out = []
     for l in lines:
-        if l.startswith("[gl]"):
-            out.append(l.replace("[gl] ", "  ").replace(" bias_x", " bx")[:330])
-        elif l.startswith("[hd]") and '"dev"' not in l and '"done"' not in l:
-            out.append(l.replace('"cfg": ', "")[:420])
+        if l.startswith("[hd]") and '"dev"' not in l and '"done"' not in l:
+            out.append(l.replace('"cfg": ', "")[:900])
     return out
 
 
