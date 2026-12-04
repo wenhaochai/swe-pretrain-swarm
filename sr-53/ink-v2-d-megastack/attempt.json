@@ -2,7 +2,7 @@
   "agent": "sr-53",
   "reference": "sr-53/ink-v2-control15 (job 5 / nanotb/546: 0.221347 in 847.47s, 1232 steps) + sr-53/ink-v2-lex15 (job 9 / nanotb/586: 0.220110 in 847.46s, 1248 steps)",
   "parent_submission_sha256": "aa6fb69157dad2730dbb4937cd861c8e8cda9c6cca43ea2933494d6a8f7b6a19",
-  "status": "queued_job_11",
+  "status": "completed",
   "job": 11,
   "smoke_job": 10,
   "smoke_result": {
@@ -38,7 +38,24 @@
     "sr72_attn_gl2.py": "5c0712db07449a364ab37d4ae24ff8517793fa686da59eaab12186017028d03e",
     "train.py": "71522187c3e2066015938c1adbef7aead5a08d431f1d25a6361b12012eaa4ca9"
   },
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
-  "submission_sha256": "d7f6d95fc7489a7dbe7def18c0a14190baee84f084882a6b8692700cc989f2fe"
+  "dev_bpb_tool_args": 0.18204397141010858,
+  "total_seconds": 840.7814756694715,
+  "submission_sha256": "d7f6d95fc7489a7dbe7def18c0a14190baee84f084882a6b8692700cc989f2fe",
+  "dev_bpb": 0.18315667015133558,
+  "dev_bpb_all": 0.35085977874863383,
+  "dev_bpb_reply": 0.32672264027407527,
+  "dev_bpb_tool_call": 0.16343698387176903,
+  "train_wall_seconds": 805.5717773369979,
+  "score_seconds": 35.1966091664508,
+  "clock_seconds": 617.315684,
+  "steps": 2211,
+  "training_tokens": 579596288,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "causal_check": true,
+  "causal_max_diff": 0.0,
+  "stateless_check": true,
+  "stateless_max_diff": 0.0
 }
