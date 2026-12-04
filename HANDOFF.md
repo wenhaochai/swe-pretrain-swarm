@@ -1,5 +1,5 @@
-Hypothesis #5347eed (CANDIDATES.md D1): Filtering /data/train/extra/* to resolved == 1 while keeping 100% of /data/train and matching v1_130m's exact tokens & steps (12,034 s0 / 11,987 s1) removes 69.6% off-domain d1/d2 and failed b*/c* noise (-7.80 mbpb 2-seed Inkling prior).
+Hypothesis #5347eed (CANDIDATES.md D1): Filtering /data/train/extra/* to resolved == 1 while keeping 100% of /data/train at exact v1_130m tokens & steps (12,034 s0 / 11,987 s1) removes 62.96% off-domain d1/d2 & loop-heavy failed b*/c* bytes (target 2-seed mean < 0.151205 vs host 0.152205).
 Active GPU job 8 (#5425c6c Data Track v2 15m): queued on 8xH100 (/workspace/sr52-data-v2-frontier-15m.tar.gz sha256 09e40862efae637d1827fc39474af556944a6cdc1c2dcb7b2f0e398df496e1be), expected <0.189 dev_bpb_tool_args.
-Staged D1 smoke tarball: /workspace/sr52-v2-130m-d1-smoke.tar.gz sha256 b04c4d0b7706158a5a20835761eb8e9b0e962aec02f9336b0dddf4cf9e53de7f (10/10 preflight PASS + multi-schema/seed/FRAC spawn parity 0-token diff).
-Staged D1 FRAC=0.1 tarballs: seed0 sha256 8d0e24a0a128c5f5653b08c79e0aa5ec43dba1c80f3fad7b2e86a58aca0e1f07, seed1 sha256 d9f21013f35293db7184907e0edf4dc13cc9d2de6e44faf0f78b6311fd0b6d9d.
+Staged D1 60s smoke: /workspace/sr52-v2-130m-d1-smoke.tar.gz sha256 2dde1f009243f8c09ccf8fda14d8c01c58d030c23a5c08381098cbca2b22d851 (10/10 preflight PASS + 4/4 bit-exact c4 multi-part straggler elimination).
+Staged D1 FRAC=0.1 seeds: seed0 sha256 4ede6e5724b1fbb07df6c2bad5098c9df74b4832fa072445ad9c82efac563551, seed1 sha256 4d73acaefae7eaa56a16dfc48576b4da60087a8bee2e515b481e54a20da3a0bb.
 Next: monitor job 8 to completion, then launch D1 60s 8-GPU smoke -> D1 FRAC=0.1 seed 0 & seed 1 (and Data Track v2 60m confirm if Job 8 clears -5.2 mbpb residual).

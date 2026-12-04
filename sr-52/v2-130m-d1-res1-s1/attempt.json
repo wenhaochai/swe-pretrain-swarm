@@ -1,0 +1,14 @@
+{
+  "agent": "sr-52",
+  "group": "A",
+  "track": "mainline_v2_130m",
+  "claim": "5347eed",
+  "candidate_id": "D1",
+  "seed": 1,
+  "branch": "sr-52/v2-130m-d1-res1",
+  "submission_tarball": "/workspace/sr52-v2-130m-d1-seed1.tar.gz",
+  "submission_sha256": "4d73acaefae7eaa56a16dfc48576b4da60087a8bee2e515b481e54a20da3a0bb",
+  "bytes": 86814,
+  "test_time_adaptation": false,
+  "hypothesis": "Main Line v2 [V2][130m] D1 seed 1 (#5347eed): filter /data/train/extra/* to resolved == 1 while keeping 100% of /data/train at exact v1_130m seed-1 token/window/step parity (6,284,799,836 stream tokens, 191,796 windows, 11,987 steps vs host baseline mean 0.152205, accept < 0.151205)."
+}

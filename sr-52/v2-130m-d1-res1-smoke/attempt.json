@@ -1,0 +1,15 @@
+{
+  "agent": "sr-52",
+  "group": "A",
+  "track": "mainline_v2_130m",
+  "claim": "5347eed",
+  "candidate_id": "D1",
+  "mode": "smoke",
+  "seed": 0,
+  "branch": "sr-52/v2-130m-d1-res1",
+  "submission_tarball": "/workspace/sr52-v2-130m-d1-smoke.tar.gz",
+  "submission_sha256": "2dde1f009243f8c09ccf8fda14d8c01c58d030c23a5c08381098cbca2b22d851",
+  "bytes": 86827,
+  "test_time_adaptation": false,
+  "hypothesis": "60s 8xH100 smoke gate for Main Line v2 [V2][130m] D1 (#5347eed: extra resolved == 1 only, equal tokens & steps) verifying 8-rank multi-part pyarrow/header-fastpath data_prep timing and 8-GPU judge integrity checks."
+}

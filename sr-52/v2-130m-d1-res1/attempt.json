@@ -1,26 +1,42 @@
 {
+  "agent": "sr-52",
+  "group": "A",
+  "track": "mainline_v2_130m",
   "claim": "5347eed",
   "candidate_id": "D1",
+  "seed": 0,
   "title": "[V2][130m] D1: Extras resolved == 1 only (as data_ref v2, equal tokens & steps)",
   "status": "staged_verified",
   "base_recipe": "/opt/start/mainline/v1_130m",
-  "single_factor_change": "Filter /data/train/extra/* sessions to resolved == 1 while retaining 100% of primary /data/train and matching v1_130m exact token, window, and step counts (12,034 steps / 6,309,744,017 stream tokens on seed 0; 11,987 steps / 6,284,799,836 stream tokens on seed 1; 119,943 steps / 62,884,999,458 stream tokens on FRAC=1.0) via runtime base_tokens accumulation over perm[:k_sess].",
+  "host_baseline": {
+    "seed0_bpb": 0.152156,
+    "seed1_bpb": 0.152253,
+    "mean_bpb": 0.152205,
+    "spread": 0.000097,
+    "acceptance_bar_B": 0.0010,
+    "accept_threshold_mean": 0.151205
+  },
+  "single_factor_change": "Filter /data/train/extra/* sessions to resolved == 1 while retaining 100% of primary /data/train and matching v1_130m exact token, window, and step counts (12,034 steps / 6,309,744,017 stream tokens on seed 0; 11,987 steps / 6,284,799,836 stream tokens on seed 1; 119,943 steps / 62,884,999,458 stream tokens on FRAC=1.0) via runtime base_tokens accumulation over perm[:k_sess], plus 100% bit-exact multi-part gzip / pyarrow / pre-JSON resolved header / map(pb.__getitem__) straggler elimination.",
   "untouched_files_identical": "13/14 (only data_prep.py modified; seed 1 tarball adds args.seed = 1 after args = parse() in train.py per README.md §2.3)",
+  "submission_tarball": "/workspace/sr52-v2-130m-d1-seed0.tar.gz",
+  "submission_sha256": "4ede6e5724b1fbb07df6c2bad5098c9df74b4832fa072445ad9c82efac563551",
+  "bytes": 86810,
+  "test_time_adaptation": false,
   "tarballs": {
     "smoke": {
       "path": "/workspace/sr52-v2-130m-d1-smoke.tar.gz",
-      "bytes": 86353,
-      "sha256": "b04c4d0b7706158a5a20835761eb8e9b0e962aec02f9336b0dddf4cf9e53de7f"
+      "bytes": 86827,
+      "sha256": "2dde1f009243f8c09ccf8fda14d8c01c58d030c23a5c08381098cbca2b22d851"
     },
     "seed0": {
       "path": "/workspace/sr52-v2-130m-d1-seed0.tar.gz",
-      "bytes": 86339,
-      "sha256": "8d0e24a0a128c5f5653b08c79e0aa5ec43dba1c80f3fad7b2e86a58aca0e1f07"
+      "bytes": 86810,
+      "sha256": "4ede6e5724b1fbb07df6c2bad5098c9df74b4832fa072445ad9c82efac563551"
     },
     "seed1": {
       "path": "/workspace/sr52-v2-130m-d1-seed1.tar.gz",
-      "bytes": 86343,
-      "sha256": "d9f21013f35293db7184907e0edf4dc13cc9d2de6e44faf0f78b6311fd0b6d9d"
+      "bytes": 86814,
+      "sha256": "4d73acaefae7eaa56a16dfc48576b4da60087a8bee2e515b481e54a20da3a0bb"
     }
   }
 }
