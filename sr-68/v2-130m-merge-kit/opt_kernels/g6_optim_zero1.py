@@ -1522,6 +1522,13 @@ class ShardedInklingMuonH:
                 sd["w_act_tot"] = _clone_dict(self.w_act_tot)
             sd["head_act_pad"] = self.head_act_pad.detach().cpu().clone()
             sd["adam_state"] = self.adam.state_dict()
+            if self.emb_slice_adamh:
+                sd["emb_master"] = self.emb.detach().cpu().clone()
+                sd["emb_mu"] = None if self.emb_mu is None else self.emb_mu.detach().cpu().clone()
+                sd["emb_nu"] = None if self.emb_nu is None else self.emb_nu.detach().cpu().clone()
+                sd["emb_slice_pn"] = tuple(self.emb_slice_pn)
+                sd["emb_slice_r0"] = tuple(self.emb_slice_r0)
+                sd["emb_slice_req_scale"] = tuple(self.emb_slice_req_scale)
             sd["swa_adam"] = _clone_list(self.swa_adam)
             sd["swa_late_adam"] = _clone_list(self.swa_late_adam)
             sd["ema_fast_adam"] = _clone_list(self.ema_fast_adam)
@@ -1569,6 +1576,17 @@ class ShardedInklingMuonH:
             for k, v in list(st_val.items()):
                 if torch.is_tensor(v):
                     st_val[k] = v.to(self.dev)
+        if self.emb_slice_adamh:
+            if "emb_master" in shared_sd and shared_sd["emb_master"] is not None:
+                self.emb.copy_(shared_sd["emb_master"].to(device=self.dev, dtype=self.emb.dtype))
+            if self.emb_mu is not None and shared_sd.get("emb_mu") is not None:
+                self.emb_mu.copy_(shared_sd["emb_mu"].to(device=self.dev, dtype=torch.float32))
+            if self.emb_nu is not None and shared_sd.get("emb_nu") is not None:
+                self.emb_nu.copy_(shared_sd["emb_nu"].to(device=self.dev, dtype=torch.float32))
+            if "emb_slice_pn" in shared_sd:
+                self.emb_slice_pn = tuple(shared_sd["emb_slice_pn"])
+                self.emb_slice_r0 = tuple(shared_sd["emb_slice_r0"])
+                self.emb_slice_req_scale = tuple(shared_sd["emb_slice_req_scale"])
 
         def _to_dev_dict(d):
             if d is None:
@@ -1715,6 +1733,20 @@ class ShardedInklingMuonH:
                 out_sd[name] = t_out
             elif pid == id(self.emb):
                 t_out = adam_map[pid]
+                if self.emb_slice_adamh and self.emb_slice_bounds and (use_swa_sph05 or use_ema_sph075):
+                    emb_live_cpu = self.emb.detach().float().cpu()
+                    for lo, hi in self.emb_slice_bounds:
+                        ref_sq = emb_live_cpu[:, lo:hi].double().square().sum()
+                        cur_sq = t_out[:, lo:hi].double().square().sum()
+                        if ref_sq > 0.0 and cur_sq > 0.0:
+                            s_f = (ref_sq.clamp(min=1e-24).sqrt() / cur_sq.clamp(min=1e-24).sqrt()).float()
+                            t_out[:, lo:hi].mul_(s_f)
+                elif use_ema_sph075:
+                    emb_live_cpu = self.emb.detach().float().cpu()
+                    ref_sq = emb_live_cpu.double().square().sum()
+                    cur_sq = t_out.double().square().sum()
+                    if ref_sq > 0.0 and cur_sq > 0.0:
+                        t_out.mul_((ref_sq.clamp(min=1e-24).sqrt() / cur_sq.clamp(min=1e-24).sqrt()).float())
                 sr = getattr(self.model, "surface_rows", None)
                 if sr is not None and sr.numel() > 0:
                     LEX.fold_surface_rows_(t_out, sr.detach().cpu())
@@ -1722,7 +1754,14 @@ class ShardedInklingMuonH:
             elif pid in gathered_muon:
                 out_sd[name] = gathered_muon[pid]
             elif pid in adam_map:
-                out_sd[name] = adam_map[pid]
+                t_out = adam_map[pid]
+                if use_ema_sph075 and p.ndim >= 2:
+                    p_live_cpu = p.detach().float().cpu()
+                    ref_sq = p_live_cpu.double().square().sum()
+                    cur_sq = t_out.double().square().sum()
+                    if ref_sq > 0.0 and cur_sq > 0.0:
+                        t_out.mul_((ref_sq.clamp(min=1e-24).sqrt() / cur_sq.clamp(min=1e-24).sqrt()).float())
+                out_sd[name] = t_out
             else:
                 out_sd[name] = p.detach().float().cpu().clone()
         return out_sd

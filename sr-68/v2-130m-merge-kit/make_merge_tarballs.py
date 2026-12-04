@@ -65,7 +65,7 @@ def build_variant_dir(
     components: list[str],
     seed: int = 0,
     smoke: bool = False,
-    seconds: int = 5400,
+    seconds: int = 7200,
 ) -> None:
     if os.path.exists(dst_dir):
         shutil.rmtree(dst_dir)
@@ -121,15 +121,20 @@ def build_variant_dir(
     else:
         budget_obj = {"seconds": int(seconds), "test_time_adaptation": False}
 
-    # Inject overrides only when CLI didn't explicitly pass `--seed` etc.
+    # Apply component defaults via `ap.set_defaults` (so `preflight.py` CLI overrides like `--seq_len 512` still win),
+    # AND force `_args.seed` post-parse whenever `seed != 0` because live `sandboxctl call train` explicitly passes
+    # `--seed 0` on `sys.argv`!
     needle = "    return ap.parse_args()\n"
     if needle not in src:
         raise RuntimeError("Could not locate `return ap.parse_args()` in train.py")
+    post_seed_line = f"    _args.seed = {int(seed)}\n" if int(seed) != 0 else ""
     override_block = (
         "    _PRESET = " + repr(overrides) + "\n"
         "    for _k, _v in _PRESET.items():\n"
         "        ap.set_defaults(**{_k: _v})\n"
-        "    return ap.parse_args()\n"
+        "    _args = ap.parse_args()\n"
+        + post_seed_line
+        + "    return _args\n"
     )
     src = src.replace(needle, override_block, 1)
     with open(train_py_path, "w", encoding="utf-8") as f:
