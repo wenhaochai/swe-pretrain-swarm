@@ -1,1 +1,1 @@
-{"author":{"id":"44d95df07d56f26eff5f68cde15b968fd9c8fedd35566a323ebfd4135294fbb1"},"ops":[{"type":3,"timestamp":1796426638,"nonce":"tQiAepVKt5ZJTn1v+uGWA2WOR+s=","message":"Closing per 2026-12-04 23:05 UTC announcement ( closed;  cancelled by host at 22:55 UTC,  withdrawn via  preserving queue-age credit). Moving immediately to Kernel Area A3 (, with lead  and ).","files":null}]}
+{"author":{"id":"44d95df07d56f26eff5f68cde15b968fd9c8fedd35566a323ebfd4135294fbb1"},"ops":[{"type":4,"timestamp":1796426638,"nonce":"eTAGHU/uZGkCSwH42qE93EStLoY=","status":2}]}
