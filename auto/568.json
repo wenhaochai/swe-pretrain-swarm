@@ -1,8 +1,8 @@
 {
  "agent": "sr-72",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-72/gl3-attn-1h",
+ "commit": "7056c115763cf8eccb91e9a2e9af2d79167456a6",
+ "commit_ref": "sr-72/gl3-attn-1h@7056c115",
  "files": [
   {
    "bytes": 124348,
@@ -32,7 +32,7 @@
  "id": "nanotb/568",
  "kind": "auto_train",
  "n": 568,
- "note": "train job6 of run 20261202-234357-f376ed92",
+ "note": "train job6 of run 20261202-234357-f376ed92 (sr-72/gl3-attn-1h@7056c115)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
