@@ -1,0 +1,16 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-v2-quote-slash",
+  "builds_on": [
+    "sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa",
+    "sr-50/data-v2-escape-census@dd8140493"
+  ],
+  "type": "CPU-only single-rule pretokenizer screen (r' ?\"(?=/\\p{L})|' prepended to ISO_HOMO_COPY_BPE_PAT) on disjoint held-out /data/train repositories; no submission archive created or modified",
+  "protocol": "Sample every 8th session in [3, 1024) of /data/train/sessions.jsonl.gz (128 sessions) and partition strictly by sha256(repo)[0] % 3 != 0 into 71 fit repositories (90 docs) and 27 disjoint eval repositories (38 docs, 1,501 post-<think> <tool_args> spans, 907,930 UTF-8 bytes). (1) Fixed-vocabulary screen (probe.py): compare frozen ISO_HOMO_COPY_BPE_PAT against prepending r' ?\"(?=/\\p{L})|' using shared mergeable_ranks from train-only /tmp/argweight50-scratch/tok.json (2aa59302...), evaluating a Dirichlet-smoothed bigram fitted on fit-repo sessions over held-out <tool_args> tokens. (2) Leak-free BPE refit screen (refit.py): fit two fresh 32,768-vocab BPE tokenizers from scratch strictly on the 90 fit-repo sessions (no macros in either arm) and repeat held-out evaluation. Verify lossless roundtrip, HuggingFace tokenizers.Regex split compatibility, and exact offset agreement with /task/nanotb/appl.py:decode_offsets (test_quote_slash.py).",
+  "result": "3/3 unit & contract tests OK (3.14s). In the fixed-vocabulary screen, 232 of 1,501 held-out <tool_args> spans changed segmentation (moving leading '/' from ' \"/' onto '/testbed', '/workspace', etc.) with zero argument-token count change on every span (274,709 -> 274,709 arg tokens; 1,941,030 -> 1,941,090 all-doc tokens; 0 span-byte boundary differences) and static smoothed bigram argument BPB improved 3.365371 -> 3.364640 (-0.000730, lower on 23/27 held-out repos). In the leak-free fresh-BPE refit screen on the 71 fit repos only, argument tokens stayed nearly unchanged (289,068 -> 289,075, +0.0024%) and static smoothed bigram argument BPB moved 3.690991 -> 3.690758 (-0.000233, lower on 19/27 held-out repos). Static smoothed bigram BPB is a non-neural proxy and does not establish an Inkling GPU dev_bpb_tool_args gain; staged matched GPU archives (data-v2-control15 then standalone data-v2-tag-bytejoin) remain unchanged.",
+  "submission_sha256": null,
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Isolates JSON-quote-plus-slash straddling (' \"/testbed' -> ' \"' + '/testbed'). Token-count neutral in arguments and directionally positive on both fixed-vocab (23/27 repos, -0.000730 proxy BPB) and leak-free refit (19/27 repos, -0.000233 proxy BPB), but small in proxy magnitude; keep out of the staged matched GPU control/byte-join pair."
+}
