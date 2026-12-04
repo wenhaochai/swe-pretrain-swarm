@@ -1,0 +1,28 @@
+{
+  "control_job_14": {
+    "job": 14,
+    "sha256": "d257f6cda729ce03b5468a924078c328fa7790453baa14ecac67301821dbedef",
+    "dev_bpb_tool_args": 0.22154579262174234,
+    "dev_bpb": 0.22063941235187992,
+    "steps": 1239,
+    "total_seconds": 848.9601967108902,
+    "ok": true
+  },
+  "late_half_args_job_15": {
+    "job": 15,
+    "sha256": "18695b99ecfbeea08c34413e14f48067cbf1d6f0a786d7570ba572f46ecbd843",
+    "dev_bpb_tool_args": 0.21872705818234503,
+    "dev_bpb": 0.21819504458676509,
+    "steps": 1236,
+    "total_seconds": 849.008043270791,
+    "delta_vs_control": -0.00281873443939731,
+    "ok": true
+  },
+  "start1_all": {
+    "status": "submitting",
+    "archive": "/workspace/sr45-staged/dataref-v2-prefix.gaydo1/start1_all.tar.gz",
+    "bytes": 112624,
+    "sha256": "419e35cd4f304d3fe551fcee1505209459c1525f32989012bdf5f509a165bec7",
+    "target_train_wall": 790.0
+  }
+}

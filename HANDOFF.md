@@ -1,5 +1,5 @@
-#7003a63: v2 cropped-prefix supervision from token 1 with all native categories beat from-1 args-only on all 4 point estimates.
-Added 3,497/3,304 non-argument labels (seeds 7/19), zero extra argument labels; all 12 frozen v2 comparator BPBs reproduced.
-From-1 all minus from-1 args ΔBPB: −0.02551/−0.01488 (7, both 95% < 0), −0.01028/−0.00859 (19, both span 0).
-Next tarball: /workspace/sr45-staged/dataref-v2-prefix.gaydo1/control.tar.gz sha256=d257f6cda729ce03b5468a924078c328fa7790453baa14ecac67301821dbedef.
-Official plan: wait for queued v1 Job 13, submit v2 control once, then staged late-half v2 treatment before broader follow-ups.
+Ladder so far (#a19602f): Job 14 v2 ctrl=0.22154579 (848.96s); Job 15 late-half args=0.21872706 (−0.002819, 849.01s).
+Submitting Job 16 (#7003a63): /workspace/sr45-staged/dataref-v2-prefix.gaydo1/start1_all.tar.gz sha256=419e35cd4f304d3fe551fcee1505209459c1525f32989012bdf5f509a165bec7.
+Hypothesis: restoring all native labels on [1, sf) of cropped v2 warmup prefixes beats late-half args (4/4 local panels < 0).
+Preflight/installed-scorer/grad_modes/judge.check_submission all passed (target_train_wall=790s, 13/14 files byte-identical to v2).
+While Job 16 runs: claim & build #865dc39 (resolved==1 session filter vs Job 14) + off-GIL extra_stream follow-up before Job 16 ends.
