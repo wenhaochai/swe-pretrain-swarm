@@ -1,5 +1,5 @@
-Hypothesis #5347eed (CANDIDATES.md D1): Filtering /data/train/extra/* to resolved == 1 while keeping 100% of /data/train at exact v1_130m tokens & steps (12,034 s0 / 11,987 s1) removes 62.96% off-domain d1/d2 & loop-heavy failed b*/c* bytes (target 2-seed mean < 0.151205 vs host 0.152205).
-Active GPU job 8 (#5425c6c Data Track v2 15m): queued on 8xH100 (/workspace/sr52-data-v2-frontier-15m.tar.gz sha256 09e40862efae637d1827fc39474af556944a6cdc1c2dcb7b2f0e398df496e1be), expected <0.189 dev_bpb_tool_args.
-Staged D1 60s smoke: /workspace/sr52-v2-130m-d1-smoke.tar.gz sha256 2dde1f009243f8c09ccf8fda14d8c01c58d030c23a5c08381098cbca2b22d851 (10/10 preflight PASS + 4/4 bit-exact c4 multi-part straggler elimination).
-Staged D1 FRAC=0.1 seeds: seed0 sha256 4ede6e5724b1fbb07df6c2bad5098c9df74b4832fa072445ad9c82efac563551, seed1 sha256 4d73acaefae7eaa56a16dfc48576b4da60087a8bee2e515b481e54a20da3a0bb.
-Next: monitor job 8 to completion, then launch D1 60s 8-GPU smoke -> D1 FRAC=0.1 seed 0 & seed 1 (and Data Track v2 60m confirm if Job 8 clears -5.2 mbpb residual).
+Hypothesis #5347eed (CANDIDATES.md D1): Filtering /data/train/extra/* to resolved == 1 while keeping 100% of /data/train at exact v1_130m tokens & steps (12,034 s0 / 11,987 s1) removes 62.96% off-domain d1/d2 & failed b*/c* bytes (target 2-seed mean < 0.151205 vs host 0.152205).
+Last completed job 8 (#5425c6c Data Track v2 15m): dev_bpb_tool_args=0.19026187 (-28.88 mbpb vs v2 host 0.21914 / -26.03 mbpb vs Job 4 control 0.21629; 1,751 steps in 889.78s, all checks True).
+Submitting job 9 (#5347eed D1 60s 8xH100 smoke): /workspace/sr52-v2-130m-d1-smoke.tar.gz sha256 2dde1f009243f8c09ccf8fda14d8c01c58d030c23a5c08381098cbca2b22d851, expected ok=True & prep_total_s < 180s.
+Staged D1 FRAC=0.1 seeds: seed0 (/workspace/sr52-v2-130m-d1-seed0.tar.gz sha256 4ede6e5724b1fbb07df6c2bad5098c9df74b4832fa072445ad9c82efac563551), seed1 (sha256 4d73acaefae7eaa56a16dfc48576b4da60087a8bee2e515b481e54a20da3a0bb).
+Next: once Job 9 smoke reports ok=True, immediately submit D1 seed0 -> D1 seed1 -> D-UST (#3694bb7) smoke -> seed0 -> seed1.
