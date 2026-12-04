@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""
+Deterministic builder for Group C [V2][130m] MERGE, 60s 8-GPU smoke, and coupled LOO tarballs.
+Uses `/workspace/v2_130m_merge_kit/base_fast/` as the immutable modular template and writes
+variant directories with customized `budget.json` (`--seed`, `--variant_name`, and active flags)
+plus `README.md`, then packs reproducible `.tar.gz` archives (`mtime=0`, `uid=0`, `gid=0`).
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import sys
+import tarfile
+
+BASE_DIR = "/workspace/v2_130m_merge_kit/base_fast"
+
+# Component -> CLI flag mapping (each accepted [V2][130m] winner is a clean orthogonal flag)
+COMPONENT_FLAGS = {
+    "D9": ["--stage12_hygiene", "1"],
+    "D4_wincopy": ["--win_copy_fix", "1"],
+    "D4_wincats": ["--d4_wincats", "1"],
+    "D5": ["--crop_warm_div", "8"],
+    "doc_pack": ["--doc_pack", "1"],
+    "O2": ["--o2_late_cal", "1"],
+    "O1": ["--avg_kind", "swa_sph05"],
+    "O1b": ["--avg_kind", "ema_slow_sph075"],
+    "K1": ["--use_mtp", "0"],
+    "K2": ["--beta_conj_peak", "0.0"],
+    "K3": ["--use_dual_surface", "0"],
+    "K4a": ["--use_smear", "0"],
+    "K4b": ["--sublayer_scale", "0"],
+    "K4c": ["--attn_res_stride", "6"],
+    "K5": ["--head_drop_peak", "0.0"],
+    "K6": ["--flat_ce", "1"],
+}
+
+
+def build_variant_dir(
+    dst_dir: str,
+    variant_name: str,
+    components: list[str],
+    seed: int = 0,
+    smoke: bool = False,
+    seconds: int = 5400,
+) -> None:
+    if os.path.exists(dst_dir):
+        shutil.rmtree(dst_dir)
+    shutil.copytree(BASE_DIR, dst_dir)
+
+    extra_args = ["--variant_name", variant_name]
+    for comp in components:
+        if comp not in COMPONENT_FLAGS:
+            raise ValueError(f"Unknown component {comp!r}; known: {sorted(COMPONENT_FLAGS)}")
+        extra_args.extend(COMPONENT_FLAGS[comp])
+    if int(seed) != 0:
+        extra_args.extend(["--seed", str(int(seed))])
+
+    # Embed defaults directly into `train.py` argparse so `nanotb` harness (which invokes `python3 train.py --data ... --out ...`)
+    # activates the exact requested variant + seed without relying on non-standard budget.json fields!
+    train_py_path = os.path.join(dst_dir, "train.py")
+    with open(train_py_path, "r", encoding="utf-8") as f:
+        src = f.read()
+
+    # Override defaults cleanly via a single deterministic `_MERGE_OVERRIDES` dict applied right after `ap.parse_args()`
+    overrides = {"variant_name": variant_name, "seed": int(seed)}
+    i = 0
+    while i < len(extra_args):
+        k = extra_args[i].lstrip("-")
+        v = extra_args[i + 1]
+        if k in ("variant_name", "avg_kind"):
+            overrides[k] = str(v)
+        elif k in ("beta_conj_peak", "head_drop_peak"):
+            overrides[k] = float(v)
+        else:
+            overrides[k] = int(v)
+        i += 2
+
+    if smoke:
+        # 60s 8-GPU smoke (`README.md §2.4`) uses `seconds` omitted + `smoke: true`
+        budget_obj = {"test_time_adaptation": False, "smoke": True}
+    else:
+        budget_obj = {"seconds": int(seconds), "test_time_adaptation": False}
+
+    # Inject overrides only when CLI didn't explicitly pass `--seed` etc.
+    needle = "    return ap.parse_args()\n"
+    if needle not in src:
+        raise RuntimeError("Could not locate `return ap.parse_args()` in train.py")
+    override_block = (
+        "    _PRESET = " + repr(overrides) + "\n"
+        "    for _k, _v in _PRESET.items():\n"
+        "        ap.set_defaults(**{_k: _v})\n"
+        "    return ap.parse_args()\n"
+    )
+    src = src.replace(needle, override_block, 1)
+    with open(train_py_path, "w", encoding="utf-8") as f:
+        f.write(src)
+
+    with open(os.path.join(dst_dir, "budget.json"), "w", encoding="utf-8") as f:
+        json.dump(budget_obj, f, indent=2)
+        f.write("\n")
+
+    readme = (
+        f"# {variant_name}\n\n"
+        f"- Base: `/opt/start/mainline/v1_130m` + Group D exact-math speedup stack (`G1+G2b+G3+G4`)\n"
+        f"- Active components: `{components}`\n"
+        f"- Seed: `{seed}` | Smoke: `{smoke}`\n"
+    )
+    with open(os.path.join(dst_dir, "README.md"), "w", encoding="utf-8") as f:
+        f.write(readme)
+
+
+def pack_deterministic_tar_gz(src_dir: str, out_tar_gz: str) -> tuple[int, str]:
+    entries = []
+    for root, dirs, files in os.walk(src_dir):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__" and not d.startswith("."))
+        for fn in sorted(files):
+            if fn.endswith((".pyc", ".pyo")) or fn.startswith("."):
+                continue
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, src_dir)
+            entries.append((rel, full))
+    entries.sort(key=lambda x: x[0])
+
+    with open(out_tar_gz, "wb") as raw_f:
+        import gzip
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, compresslevel=9, mtime=0) as gz_f:
+            with tarfile.open(mode="w", fileobj=gz_f, format=tarfile.PAX_FORMAT) as tf:
+                for rel, full in entries:
+                    with open(full, "rb") as rf:
+                        data = rf.read()
+                    ti = tarfile.TarInfo(name=rel)
+                    ti.size = len(data)
+                    ti.mtime = 0
+                    ti.uid = 0
+                    ti.gid = 0
+                    ti.uname = ""
+                    ti.gname = ""
+                    ti.mode = 0o755 if os.access(full, os.X_OK) else 0o644
+                    tf.addfile(ti, io.BytesIO(data))
+
+    sz = os.path.getsize(out_tar_gz)
+    h = hashlib.sha256()
+    with open(out_tar_gz, "rb") as f:
+        for blk in iter(lambda: f.read(1 << 20), b""):
+            h.update(blk)
+    return sz, h.hexdigest()
+
+
+if __name__ == "__main__":
+    # Smoke-test building a multi-axis sample variant if invoked with `--selftest`
+    if "--selftest" in sys.argv:
+        test_dir = "/workspace/v2_130m_merge_kit/selftest_all_axes"
+        test_tar = "/workspace/v2_130m_merge_kit/selftest_all_axes.tar.gz"
+        build_variant_dir(
+            test_dir,
+            variant_name="v2_130m_selftest_all_axes",
+            components=["D9", "D4_wincats", "D5", "doc_pack", "O1b", "O2"],
+            seed=0,
+            smoke=False,
+            seconds=5400,
+        )
+        sz, sha = pack_deterministic_tar_gz(test_dir, test_tar)
+        print(f"SELFTEST OK: {test_tar} ({sz} bytes, sha256={sha})")
