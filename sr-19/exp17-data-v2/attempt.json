@@ -1,5 +1,5 @@
 {
   "submission_sha256": "dd799d16809fa32f8d26341f6ab4eaa412bd00bc9b018df2eadfb1f5b82c0047",
-  "dev_bpb": null,
-  "notes": "15m (900s, target_train_wall=800.0s, post_reserve_s=25.0s, post-warmup real-wall loop budget calibration -> ~789s train + ~49s score = ~838s <= 900s) Data Track v2 challenger on frozen /opt/start/data_ref/ v2 (12/12 non-data .py files SHA-256 identical; wsd_decay=0.78, ema_start=0.77, swa_start=0.80, swa_late_start=0.88 exact parity): 2-stage Homo2Homo-RD80 SAFE_HOMO128 BPE (straddle=(0,0)) + shifted_bos + upper-nibble prefix_ramp + evalgrid_synth_win (train+extra) + BN=64 _pad_tail_64 + off-GIL ExtraWindowStream + StageLoader SplitMix64/nonskip/reuse."
+  "dev_bpb": 0.21049400675738192,
+  "notes": "15m (900s) Data Track v2 WINNER (job 4, ok=True): dev_bpb_tool_args=0.210494 (-0.006576 paired delta vs our job 3 ctrl15_v2 0.217070!), dev_bpb=0.208728 (-0.007397, #1 overall 15m dev_bpb), dev_bpb_tool_call=0.183597, steps=1552 (+250 steps vs ctrl15_v2, 0.434s/step zero-GIL extra, miss=0), train_wall=803.40s, score=38.30s, total=841.72s (gap_final syn=0.59557 vs 0.75927, cpy=0.08537 vs 0.10604)."
 }
