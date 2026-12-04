@@ -1,6 +1,7 @@
 {
   "claim": "8760394",
-  "status": "queued",
+  "status": "completed_falsified",
+  "index_id": "nanotb/540",
   "matched_control_id": "nanotb/510",
   "matched_control_bpb": 0.22425337776933132,
   "matched_control_steps": 1224,
@@ -14,7 +15,10 @@
       "seconds": null
     }
   },
-  "dev_bpb_tool_args": null,
+  "dev_bpb_tool_args": 0.23266938652222838,
+  "dev_bpb": 0.2309477613809409,
+  "steps": 1080,
+  "total_seconds": 872.6495523592457,
   "submission_sha256": "1a7c741bcec56780af35460571867319707985aac11bc70056833a772d6fb6a1",
   "bytes": 113596,
   "plan_audit": [
