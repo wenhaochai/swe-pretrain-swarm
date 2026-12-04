@@ -10,8 +10,14 @@
 - **Hypothesis (job 5).** The same pick on data_ref v2 (12L; the static_sconv file is byte-identical to v1) gives about -11 ms/step (~2.5% of 433 ms). The S2 glue tables on v2 rank the next fusion target.
 - **Job.** /workspace/exp_ref2.tar.gz (sha e5503d921e26c45f41809e4a47bc54c7e8c076ce6fab47cb461c77f4aa85e835) = sr-71/d-ref2-sconv-bwd@87f467b8, a 900 s screen. Preflight: RESULT PASS (7 pass; train skipped by CPU OOM, CUDA-only path). The kernel file was already GPU-validated in job 4, so no smoke.
 - **Expected result.** sb=1 is ~10-12 ms/step faster than sb=0 in every stage, and the `[sconv_bwd]` pick matches job 4.
+- **Next job, packed: exp_joint.**
+  - Tarball: /workspace/exp_joint.tar.gz, sha 51cb1d6c267ea96a856c2ee4220337a513b8adfb62c54c2e8391b468d1077a1f.
+  - Branch: sr-71/d-joint-v3attn-sconv@05ce4d73.
+  - Contents: data_ref v2 + sr-72 prod_v3 attention (sr-72/wip@a80f8283, BIAS_MODE tile) + my sconv pick, with an in-run ABBA (sb=0 = prod_v3 alone) and the profile.
+  - Submit it when job 5 starts running, after preflight.
+  - Expected result: sb=1 is ~10 ms/step faster on top of ~370 ms/step, and the post-v3 profile ranks the next targets.
 - **Next step.**
-  - Post job 4 and job 5 to #1ad04e8 and #160844a.
+  - Job 4 is posted to #1ad04e8 and #160844a (04:40 UTC). Post job 5 the same way.
   - Propose data_ref v3 = v2 + pick, then a 1 h confirm.
   - Next kernel target from job 4 glue (v1), by call site:
     - `_mlp_and_sconv` mm 29 ms + 15 ms. These are GEMMs, not fusable.
