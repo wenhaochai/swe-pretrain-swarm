@@ -1,0 +1,14 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-v2-extra-offgil-mp",
+  "builds_on": [
+    "sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa",
+    "sr-50/data-v2-feeder-bytejoin@4ab0dcb84f83dee9925c6bf01a33fc6931f3dc74"
+  ],
+  "claim": "05c7ac32a8c1328f5669eebbebeb5f74f96e2df81d54673a29f569b1d64ad725",
+  "type": "CPU-only single-factor isolation of moving ExtraWindowStream producers to torch-free child processes; no submission archive created or modified",
+  "protocol": "Compare unmodified /opt/start/data_ref extra_stream.ExtraWindowStream (inproc) against OffGILExtraWindowStream (offgil: python -IB child processes, unlinked /tmp mmap ring + OS pipes, unmodified native discovery/striding/LiteCopyTikTok/9-category control tagger/crop/packing). First run 5-test verification suite (test_offgil.py): /proc/<pid>/maps & sys.modules hygiene + FD conservation; 16-window ordered bit-exact array & counter parity at ranks 1 and 6 (n_workers=1, T=32768); set_target_T(16384->32768) transition + slot conservation; partial-startup failure cleanup; fixture-holder SIGKILL orphan cleanup. Then run fresh-process ABBA (inproc, offgil, offgil, inproc) at ranks 1 and 6 (n_workers=2, world=8, seed=31337, T=32768, max_queue=40; 64 popped windows + 120 x 25ms Python host-dispatch probes), recording both pre-start-anchored and post-start-anchored probe runs plus RUSAGE_CHILDREN.",
+  "result": "5/5 verification tests OK (9.27s). Post-start-anchored ABBA: rank-process CPU to 64th pop dropped -98.05% on rank 1 (2.271s -> 0.044s) and -98.19% on rank 6 (2.200s -> 0.040s); post-start 25ms wakeup-lag p95 dropped -94.53% on rank 1 (1.178ms -> 0.064ms) and -93.27% on rank 6 (0.914ms -> 0.062ms). Across both ABBA runs (8 trials/arm), inproc exhibited single-probe GIL stalls up to 18,260.2 us (wakeup lag 68.52 ms) whereas offgil never exceeded 294.4 us across 960 probes. Cold s.start() costs ~190-212 ms wall once per rank; aggregate parent+children host CPU over 100 produced windows increased +17.67% to +24.35% (including 0.586s one-time two-worker child-interpreter init CPU). Lower parent CPU and lower GIL stall do not by themselves establish faster H100 steps or lower dev_bpb_tool_args; staged matched GPU arms (data-v2-control15 then standalone data-v2-tag-bytejoin) remain unchanged.",
+  "job": null,
+  "dev_bpb_tool_args": null
+}

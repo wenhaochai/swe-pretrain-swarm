@@ -1,5 +1,5 @@
-Control: owner data_ref v2 (16:25 UTC); establish sr-50’s matched 15-minute baseline, no treatment.
-Root budget 900 s, TTA off; target_train_wall 835 s = 900 − 65; unchanged 28 s post reserve and elapsed setup come out of that target.
-Archive: sr-50/data-v2-control15/submission.tar.gz SHA-256 696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498.
-Checked: tests/sr-50/data-v2-control15/checked.json; frozen trunk identical, local imports/settings and CPU inference guards pass, no GPU execution.
-No v2 control job submitted; no result expected yet. Hold for separate authorization; only a valid measured train-through-score total ≤900 s establishes this baseline.
+CPU study: isolate moving v2 ExtraWindowStream workers into torch-free python -IB child processes over unlinked /tmp mmap + pipes.
+Unchanged native discovery, striding, control 9-category tagger, crops, and packing; neither staged v2 submission archive was modified.
+Verified: tests/sr-50/data-v2-extra-offgil-mp/test_offgil.py (5/5 OK: /proc maps hygiene, 16-win ordered parity r1/r6, 16K->32K reset, leak/orphan cleanup).
+ABBA (r1/r6, 2 workers, 64 pops): parent CPU -98.05%/-98.19%, post-start wakeup p95 -94.53%/-93.27%, max probe 294 us vs 18,260 us inproc; one-time start ~200 ms, aggregate host CPU +17.7%/+24.4% over 100-win cold burst.
+No GPU run submitted from this branch; job 3 remains queued and mounted score.run still lacks dump, so v2 control15 then standalone bytejoin stay gated.

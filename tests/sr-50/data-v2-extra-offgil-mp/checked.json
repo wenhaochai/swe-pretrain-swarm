@@ -1,0 +1,516 @@
+{
+  "verification_suite": {
+    "script": "tests/sr-50/data-v2-extra-offgil-mp/test_offgil.py",
+    "tests_run": 5,
+    "status": "OK",
+    "checks": [
+      "hygiene_flags_and_proc_maps_no_torch_triton_cuda_and_fd_conservation",
+      "ordered_16_window_ids_cats9_elig_and_counter_equality_ranks_1_and_6_n_workers_1_T32768",
+      "set_target_T_16384_to_32768_transition_and_slot_conservation",
+      "partial_startup_failure_resource_and_pid_reclamation",
+      "fixture_holder_sigkill_orphan_worker_cleanup"
+    ]
+  },
+  "cold_init_zero_window_decomposition": {
+    "rank": 1,
+    "n_workers": 2,
+    "slots_override": 0,
+    "wins_produced": 0,
+    "start_call_wall_ms": 201.7,
+    "workers_ready_wall_ms": 263.4,
+    "parent_cpu_s": 0.0228,
+    "children_cpu_s": 0.586
+  },
+  "abba_pre_start_probe_anchor": {
+    "order": [
+      "inproc",
+      "offgil",
+      "offgil",
+      "inproc"
+    ],
+    "ranks": {
+      "1": {
+        "inproc": {
+          "n": 2,
+          "wall_to_64_s_mean": 1.3681743494962575,
+          "wall_to_64_s_runs": [
+            1.5180659469915554,
+            1.2182827520009596
+          ],
+          "parent_cpu_to_64_s_mean": 2.2828575705,
+          "parent_cpu_to_64_s_runs": [
+            2.2835485120000003,
+            2.2821666290000002
+          ],
+          "parent_cpu_thru_stop_s_mean": 3.5040143195000004,
+          "children_cpu_s_mean": 0.0,
+          "aggregate_host_cpu_thru_stop_s_mean": 3.5040143195000004,
+          "dispatch_us_p50_mean": 246.17700182716362,
+          "dispatch_us_p95_mean": 271.6210437938571,
+          "dispatch_us_max_runs": [
+            18260.212003951892,
+            286.09200671780854
+          ],
+          "wakeup_lag_ms_p50_mean": 0.05615249392576516,
+          "wakeup_lag_ms_p95_mean": 1.47062014439143,
+          "wakeup_lag_ms_max_runs": [
+            68.52177900145762,
+            2.38855900533963
+          ],
+          "eligible_categories_runs": [
+            [
+              943457,
+              62,
+              26910,
+              262871,
+              33660,
+              29612,
+              36604,
+              229594,
+              154540
+            ],
+            [
+              943457,
+              62,
+              26910,
+              262871,
+              33660,
+              29612,
+              36604,
+              229594,
+              154540
+            ]
+          ]
+        },
+        "offgil": {
+          "n": 2,
+          "wall_to_64_s_mean": 1.3461756519973278,
+          "wall_to_64_s_runs": [
+            1.354533507997985,
+            1.3378177959966706
+          ],
+          "parent_cpu_to_64_s_mean": 0.04679089550000004,
+          "parent_cpu_to_64_s_runs": [
+            0.052028809999999925,
+            0.041552981000000155
+          ],
+          "parent_cpu_thru_stop_s_mean": 0.07482507599999999,
+          "children_cpu_s_mean": 4.2260860000000005,
+          "aggregate_host_cpu_thru_stop_s_mean": 4.300911076,
+          "dispatch_us_p50_mean": 248.61099882400595,
+          "dispatch_us_p95_mean": 270.61327564297244,
+          "dispatch_us_max_runs": [
+            275.4509914666414,
+            277.0409919321537
+          ],
+          "wakeup_lag_ms_p50_mean": 0.057851746532833204,
+          "wakeup_lag_ms_p95_mean": 21.801600242542847,
+          "wakeup_lag_ms_max_runs": [
+            167.19092900166288,
+            168.52183200535364
+          ],
+          "eligible_categories_runs": [
+            [
+              946587,
+              62,
+              27909,
+              258641,
+              32493,
+              29587,
+              36307,
+              232900,
+              154117
+            ],
+            [
+              946587,
+              62,
+              27909,
+              258641,
+              32493,
+              29587,
+              36307,
+              232900,
+              154117
+            ]
+          ]
+        },
+        "deltas_offgil_vs_inproc": {
+          "parent_cpu_to_64_pct": -97.95033662613689,
+          "wall_to_64_pct": -1.6078869997109138,
+          "aggregate_host_cpu_thru_stop_pct": 22.742394403619667,
+          "dispatch_us_p95_pct": -0.371019909506529,
+          "wakeup_lag_ms_p95_pct": 1382.4766494385779
+        }
+      },
+      "6": {
+        "inproc": {
+          "n": 2,
+          "wall_to_64_s_mean": 1.1499283084922354,
+          "wall_to_64_s_runs": [
+            1.1657930789951934,
+            1.1340635379892774
+          ],
+          "parent_cpu_to_64_s_mean": 2.1505051985,
+          "parent_cpu_to_64_s_runs": [
+            2.1690464759999997,
+            2.131963921
+          ],
+          "parent_cpu_thru_stop_s_mean": 3.410806218,
+          "children_cpu_s_mean": 0.0,
+          "aggregate_host_cpu_thru_stop_s_mean": 3.410806218,
+          "dispatch_us_p50_mean": 244.11650156253017,
+          "dispatch_us_p95_mean": 267.8605513210641,
+          "dispatch_us_max_runs": [
+            281.9700021063909,
+            276.1599898803979
+          ],
+          "wakeup_lag_ms_p50_mean": 0.05614299152512103,
+          "wakeup_lag_ms_p95_mean": 0.9314385471952845,
+          "wakeup_lag_ms_max_runs": [
+            2.0387800032040104,
+            5.4047349985921755
+          ],
+          "eligible_categories_runs": [
+            [
+              961634,
+              66,
+              30847,
+              294191,
+              32995,
+              29780,
+              33964,
+              199051,
+              154610
+            ],
+            [
+              961634,
+              66,
+              30847,
+              294191,
+              32995,
+              29780,
+              33964,
+              199051,
+              154610
+            ]
+          ]
+        },
+        "offgil": {
+          "n": 2,
+          "wall_to_64_s_mean": 1.2809011145000113,
+          "wall_to_64_s_runs": [
+            1.2689907320018392,
+            1.2928114969981834
+          ],
+          "parent_cpu_to_64_s_mean": 0.04258154199999975,
+          "parent_cpu_to_64_s_runs": [
+            0.040332824999999684,
+            0.04483025899999982
+          ],
+          "parent_cpu_thru_stop_s_mean": 0.070357016,
+          "children_cpu_s_mean": 4.032176,
+          "aggregate_host_cpu_thru_stop_s_mean": 4.102533016,
+          "dispatch_us_p50_mean": 247.82774926279671,
+          "dispatch_us_p95_mean": 270.5681799852755,
+          "dispatch_us_max_runs": [
+            276.6190009424463,
+            270.57000261265785
+          ],
+          "wakeup_lag_ms_p50_mean": 0.05648900332744233,
+          "wakeup_lag_ms_p95_mean": 19.932556769344885,
+          "wakeup_lag_ms_max_runs": [
+            162.68577000300866,
+            171.67192600027192
+          ],
+          "eligible_categories_runs": [
+            [
+              966829,
+              66,
+              30847,
+              283363,
+              32965,
+              29999,
+              34437,
+              202497,
+              156135
+            ],
+            [
+              966829,
+              66,
+              30847,
+              283363,
+              32965,
+              29999,
+              34437,
+              202497,
+              156135
+            ]
+          ]
+        },
+        "deltas_offgil_vs_inproc": {
+          "parent_cpu_to_64_pct": -98.01992843217953,
+          "wall_to_64_pct": 11.389649688640596,
+          "aggregate_host_cpu_thru_stop_pct": 20.28044848603592,
+          "dispatch_us_p95_pct": 1.0108351718301143,
+          "wakeup_lag_ms_p95_pct": 2039.9755066359567
+        }
+      }
+    }
+  },
+  "abba_post_start_probe_anchor": {
+    "order": [
+      "inproc",
+      "offgil",
+      "offgil",
+      "inproc"
+    ],
+    "ranks": {
+      "1": {
+        "inproc": {
+          "n": 2,
+          "start_wall_ms_mean": 0.5304924998199567,
+          "start_wall_ms_runs": [
+            0.45535499521065503,
+            0.6056300044292584
+          ],
+          "wall_to_64_s_mean": 1.2242869795009028,
+          "wall_to_64_s_runs": [
+            1.2537537710013567,
+            1.194820188000449
+          ],
+          "parent_cpu_to_64_s_mean": 2.2709587575,
+          "parent_cpu_to_64_s_runs": [
+            2.286026915,
+            2.2558906
+          ],
+          "parent_cpu_thru_stop_s_mean": 3.4613650085,
+          "children_cpu_s_mean": 0.0,
+          "aggregate_host_cpu_thru_stop_s_mean": 3.4613650085,
+          "dispatch_us_p50_mean": 247.51949968049303,
+          "dispatch_us_p95_mean": 269.6635987376794,
+          "dispatch_us_max_runs": [
+            284.1870009433478,
+            288.8189919758588
+          ],
+          "wakeup_lag_ms_p50_mean": 0.05611599772237241,
+          "wakeup_lag_ms_p95_mean": 1.1775067963753827,
+          "wakeup_lag_ms_max_runs": [
+            2.6366040110588074,
+            2.2226009896257892
+          ],
+          "eligible_categories_runs": [
+            [
+              942513,
+              60,
+              26331,
+              264884,
+              33400,
+              29615,
+              36784,
+              232783,
+              155013
+            ],
+            [
+              943457,
+              62,
+              26910,
+              262871,
+              33660,
+              29612,
+              36604,
+              229594,
+              154540
+            ]
+          ]
+        },
+        "offgil": {
+          "n": 2,
+          "start_wall_ms_mean": 211.62171100149862,
+          "start_wall_ms_runs": [
+            199.73317299445625,
+            223.510249008541
+          ],
+          "wall_to_64_s_mean": 1.400175576498441,
+          "wall_to_64_s_runs": [
+            1.356626733992016,
+            1.443724419004866
+          ],
+          "parent_cpu_to_64_s_mean": 0.04436306450000016,
+          "parent_cpu_to_64_s_runs": [
+            0.040808318999999926,
+            0.047917810000000394
+          ],
+          "parent_cpu_thru_stop_s_mean": 0.07830589200000015,
+          "children_cpu_s_mean": 4.226018,
+          "aggregate_host_cpu_thru_stop_s_mean": 4.304323892,
+          "dispatch_us_p50_mean": 246.06800070614554,
+          "dispatch_us_p95_mean": 269.384750208701,
+          "dispatch_us_max_runs": [
+            278.1069924822077,
+            276.8589911283925
+          ],
+          "wakeup_lag_ms_p50_mean": 0.0566967464692425,
+          "wakeup_lag_ms_p95_mean": 0.06444780301535502,
+          "wakeup_lag_ms_max_runs": [
+            1.397850995999761,
+            0.09759499516803771
+          ],
+          "eligible_categories_runs": [
+            [
+              946587,
+              62,
+              27909,
+              258641,
+              32493,
+              29587,
+              36307,
+              232900,
+              154117
+            ],
+            [
+              949096,
+              62,
+              27909,
+              254765,
+              32496,
+              29788,
+              36105,
+              234613,
+              153769
+            ]
+          ]
+        },
+        "deltas_offgil_vs_inproc": {
+          "parent_cpu_to_64_pct": -98.04650505635612,
+          "wall_to_64_pct": 14.366615012865815,
+          "aggregate_host_cpu_thru_stop_pct": 24.35336583775372,
+          "dispatch_us_p95_pct": -0.10340606974160804,
+          "wakeup_lag_ms_p95_pct": -94.52675744940589
+        }
+      },
+      "6": {
+        "inproc": {
+          "n": 2,
+          "start_wall_ms_mean": 0.6291325044003315,
+          "start_wall_ms_runs": [
+            0.6008450000081211,
+            0.6574200087925419
+          ],
+          "wall_to_64_s_mean": 1.206378233000578,
+          "wall_to_64_s_runs": [
+            1.2056185479887063,
+            1.2071379180124495
+          ],
+          "parent_cpu_to_64_s_mean": 2.199832433,
+          "parent_cpu_to_64_s_runs": [
+            2.183956289,
+            2.215708577
+          ],
+          "parent_cpu_thru_stop_s_mean": 3.4472459145,
+          "children_cpu_s_mean": 0.0,
+          "aggregate_host_cpu_thru_stop_s_mean": 3.4472459145,
+          "dispatch_us_p50_mean": 245.25024855392985,
+          "dispatch_us_p95_mean": 268.4900817257585,
+          "dispatch_us_max_runs": [
+            269.91398772224784,
+            315.80599898006767
+          ],
+          "wakeup_lag_ms_p50_mean": 0.05599349969998002,
+          "wakeup_lag_ms_p95_mean": 0.9138931985944505,
+          "wakeup_lag_ms_max_runs": [
+            2.5538549962220713,
+            3.2859250059118494
+          ],
+          "eligible_categories_runs": [
+            [
+              961634,
+              66,
+              30847,
+              294191,
+              32995,
+              29780,
+              33964,
+              199051,
+              154610
+            ],
+            [
+              961634,
+              66,
+              30847,
+              294191,
+              32995,
+              29780,
+              33964,
+              199051,
+              154610
+            ]
+          ]
+        },
+        "offgil": {
+          "n": 2,
+          "start_wall_ms_mean": 189.70455000089714,
+          "start_wall_ms_runs": [
+            192.06541099993046,
+            187.34368900186382
+          ],
+          "wall_to_64_s_mean": 1.2681725509974058,
+          "wall_to_64_s_runs": [
+            1.2736398139968514,
+            1.2627052879979601
+          ],
+          "parent_cpu_to_64_s_mean": 0.039890314000000204,
+          "parent_cpu_to_64_s_runs": [
+            0.04396930600000015,
+            0.035811322000000256
+          ],
+          "parent_cpu_thru_stop_s_mean": 0.07335249099999985,
+          "children_cpu_s_mean": 3.9831715,
+          "aggregate_host_cpu_thru_stop_s_mean": 4.056523991,
+          "dispatch_us_p50_mean": 252.22425028914586,
+          "dispatch_us_p95_mean": 274.41425336292014,
+          "dispatch_us_max_runs": [
+            294.43600215017796,
+            277.06399851012975
+          ],
+          "wakeup_lag_ms_p50_mean": 0.05664924901793711,
+          "wakeup_lag_ms_p95_mean": 0.061530496896011755,
+          "wakeup_lag_ms_max_runs": [
+            3.2196100073633716,
+            0.06861900328658521
+          ],
+          "eligible_categories_runs": [
+            [
+              966829,
+              66,
+              30847,
+              283363,
+              32965,
+              29999,
+              34437,
+              202497,
+              156135
+            ],
+            [
+              966829,
+              66,
+              30847,
+              283363,
+              32965,
+              29999,
+              34437,
+              202497,
+              156135
+            ]
+          ]
+        },
+        "deltas_offgil_vs_inproc": {
+          "parent_cpu_to_64_pct": -98.18666579319408,
+          "wall_to_64_pct": 5.122300478112016,
+          "aggregate_host_cpu_thru_stop_pct": 17.674343276098178,
+          "dispatch_us_p95_pct": 2.2064769018964023,
+          "wakeup_lag_ms_p95_pct": -93.26721142135159
+        }
+      }
+    }
+  }
+}
