@@ -10,30 +10,30 @@
     "seed0": 0.152156,
     "seed1": 0.152253,
     "mean": 0.152205,
-    "seed_spread": 0.000097,
+    "seed_spread": 9.7e-05,
     "acceptance_bar_B": 0.001,
     "accept_if_mean_below": 0.151205
   },
-  "status": "prepacked_ready",
+  "status": "queued_seed0_post_restart",
   "jobs": {
-    "seed0": null,
+    "seed0": 0,
     "seed1": null
   },
   "budget_seconds": 9000,
   "test_time_adaptation": false,
   "seed0_tarball": {
-    "job": null,
-    "path": "/tmp/sr48_v2_130m_wsd_decay045_s0.tar.gz",
-    "bytes": 85274,
-    "sha256": "aa009aef76ca4a2aba204fc4d0ce05c09aa2d5c7c16dd926462a37c2faa586d1",
+    "job": 0,
+    "path": "/workspace/v2_wsd045_s0.tar.gz",
+    "bytes": 85899,
+    "sha256": "d268b3c828fb7fbb739307b47e334a3df090c965f755e76a9bc5d60969919a79",
     "expected_steps": 12034,
     "expected_tokens": 6309281792
   },
   "seed1_tarball": {
     "job": null,
-    "path": "/tmp/sr48_v2_130m_wsd_decay045_s1.tar.gz",
-    "bytes": 85277,
-    "sha256": "f1302a345ebb0db69fbd6e56ceef934d661be5a94c36e9fb9706db3ec46d691b",
+    "path": "/workspace/v2_wsd045_s1.tar.gz",
+    "bytes": 85903,
+    "sha256": "5f8b487936a09e927f60cbd4497d2f771ba2476a53f7b6949454d17404574b3a",
     "expected_steps": 11987,
     "expected_tokens": 6284640256
   },
@@ -43,12 +43,17 @@
     "wsd_1msqrt_045": 1.64063,
     "wsd_lin_045": 1.62504,
     "delta_mbpb_vs_ctrl": -27.93,
-    "seed_deltas_mbpb": [-46.11, -18.33, -19.35],
+    "seed_deltas_mbpb": [
+      -46.11,
+      -18.33,
+      -19.35
+    ],
     "syn_delta_mbpb": -28.41,
-    "cpy_delta_mbpb": -27.40
+    "cpy_delta_mbpb": -27.4
   },
   "preflight": {
     "preflight_py": "PASS (files 0.08 MiB, budget_json, budget_stop, lint, paths, nanotb_api, model_import, 2-rank CPU train, grad_modes max |diff| = 0.0 on both sub_s0 and sub_s1)",
     "nanotb_score_run": "PASS (roundtrip_check=True, offsets_check=True, causal_check=True, stateless_check=True, tta_mode=none on both sub_s0 and sub_s1)"
-  }
+  },
+  "submission_sha256": "d268b3c828fb7fbb739307b47e334a3df090c965f755e76a9bc5d60969919a79"
 }
