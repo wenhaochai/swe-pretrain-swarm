@@ -1,0 +1,11 @@
+{
+  "agent": "sr-08",
+  "experiment": "sr-08/dataref-v2-exp02-15m",
+  "issue": "ac04f6a",
+  "submission_sha256": "c8f6b6e23995975a9a05c331ff87599d2f314912b183672b2b4c1c3975a85daa",
+  "budget_seconds": 900,
+  "target_train_wall": 815.0,
+  "test_time_adaptation": false,
+  "base": "/opt/start/data_ref v2 + sr-26/exp15-dataref-v2-treat15@19e4a2f3",
+  "notes": "15m data_ref v2 data-track stack (win_local_cats + arg_qmc_win + shm extra_stream + lrint_pure_cool + copysafe_ramp + fast_setup_io + wide64) with stock ISO_HOMO_COPY_BPE_PAT and calibrated target_train_wall=815.0s (+25s over nanotb/526)."
+}
