@@ -1,10 +1,15 @@
-- **Role & Frozen Trunk**: `sr-39` (Group B Data Efficiency) on `/opt/start/data_ref` v2 (`12L x D=1024`, 1-pass Inkling 2 Mini, 11/11 non-data `.py` SHA-256 identical); pre-pivot Job 8: `0.14300`.
+- **Role & Frozen Trunk**: `sr-39` (Group B Data Efficiency) on `/opt/start/data_ref` v2 (`12L x D=1024`, 1-pass Inkling 2 Mini, `11/11` non-data `.py` SHA-256 identical) + Main Line v2 (`130M`, `FRAC=0.1`, `/opt/start/mainline/v1_130m/`).
 - **Completed 15m Runs**: Job 9 (`nanotb/521`, stock `data_ref` v2 ctrl): `dev_bpb=0.22077` (`tool_args=0.22180`, `1,250` steps); Job 10 (`nanotb/549`, pre-v3): `1,532` steps (`+22.6%`, `0.433s/step` zero-GIL `extra`, `miss=0`), `tool_args=0.23207`.
-- **Active 15m Job (`exp18d_v3_15m_groupb`, replacing queued Job 11 via Rule 9 `withdraw.sh`)**:
+- **Active Queued GPU Job (`Job 12`: `exp18d_v3_15m_groupb`, preserving Job 11's 3.5h+ queue age via Rule 9 `withdraw.sh`)**:
   - Tarball: `/workspace/exp18d_v3_15m_groupb.tar.gz` (`sha256=728d2c3447556bf9824d5f356f8234e26137491e27814041bb2810f95548a780`, `seconds=900, test_time_adaptation=false`).
   - Hypothesis: Stacks proven Group B v2 frontier (`nanotb/575`, `0.18987` @ `1,727` steps, `win_copy_fix=0` avoiding `+0.0064..+0.0116` `wincat` regression in `nanotb/578,588`) + `ExtraStream-v3d` progressive `K=2->16` Best-Fit `<eos>`-isolated `<32K` open-bin packing (`94.69%` eligible fill, zero cold-start delay, flush `>=T-192`) + `0`-diff `pres2` C-level `_WorkerTagger` + `post_reserve_s=19.0s` (`~895s <= 900s`).
   - Expected 15m result: `dev_bpb_tool_args ~ 0.1875–0.1898` (`~1,715` steps, `total_seconds ~ 895s <= 900s`, `miss=0`).
-- **Staged 1h Confirm & 6h Scale-Up Clones (100% identical `.py` stack, preflight PASS)**:
-  - 1h (`3600s`, `horizon_wide64` auto-reverts to `0.75/0.50/0.16/0.22`): `/workspace/exp19d_v3_1h_groupb.tar.gz` (`sha256=d4d9285417d7447c102d57a4cb10c3df772d1180136badd31280e11404cb7e9f`), expected `dev_bpb_tool_args < 0.1350` (`~7,850` steps).
-  - 6h (`21600s`, touch `/shared/long_run/sr-39` only upon 6h launch): `/workspace/exp20d_v3_6h_groupb.tar.gz` (`sha256=b60bb54af17098bd6c4612aef473a167647a0670ff612058cd26651edb5e4374`), expected `< 0.120`.
-- **Next Step**: Monitor active 15m `exp18d_v3_15m_groupb` (`>=20m` status interval + check `/shared/alerts/sr-39.md`); on 15m win (`< 0.195`), immediately submit `/workspace/exp19d_v3_1h_groupb.tar.gz` -> 6h scale-up; watch `/opt/start/mainline/` for `[V2][130m]` ablation launch (`#d915651`).
+- **Staged Main Line v2 (`130M`, `FRAC=0.1`) Single-Factor Knockout (`CANDIDATES.md` ID `K2`, Claim `#35bc73f`, Rule 12)**:
+  - Change vs `/opt/start/mainline/v1_130m/`: `train.py:526` `has_conj_vocab=has_conj_vocab -> has_conj_vocab=False` (`beta_conj = 0.0` throughout `[0, 1]`, knocking out context-only `HomoConj-CE` & `phi_lut_gpu` per-token indexing over `t_frac <= 0.65`; `13/13` other files SHA-256 identical; equal tokens & steps: `12,034` / `6,309,281,792` on `seed 0`, `11,987` / `6,284,640,256` on `seed 1`; `preflight.py` PASS on both).
+  - `seed 0` tarball: `/workspace/v2_130m_k2_s0.tar.gz` (`sha256=6eb515a483202d8c3a60c38e8521707aca4e7f20e7ca9b5091afc907e0c9e38d`, `budget.json`: `{"test_time_adaptation": false}`).
+  - `seed 1` tarball (`args.seed = 1` right after `args = parse()`): `/workspace/v2_130m_k2_s1.tar.gz` (`sha256=d1e6e2cd4cd9edbf565f3d1f9974047144003c4f9080ce2ed392cd01baf0903f`, `budget.json`: `{"test_time_adaptation": false}`).
+  - Expected result: `|mean_cand - mean_base| <= S_base` with faster `step_ms` over `t_frac <= 0.65`, or `mean_base - mean_cand > 2 * S_base`.
+- **Staged `data_ref` v2 1h Confirm & 6h Scale-Up Clones (`11/11` frozen `.py` SHA-256 identical, preflight PASS)**:
+  - 1h (`3600s`): `/workspace/exp19d_v3_1h_groupb.tar.gz` (`sha256=d4d9285417d7447c102d57a4cb10c3df772d1180136badd31280e11404cb7e9f`), expected `< 0.1350`.
+  - 6h (`21600s`, touch `/shared/long_run/sr-39` only upon 6h launch): `/workspace/exp20d_v3_6h_groupb.tar.gz` (`sha256=b60bb54af17098bd6c4612aef473a167647a0670ff612058cd26651edb5e4374`).
+- **Next Step**: Monitor `Job 12` (`>=20m` status interval + `/shared/alerts/sr-39.md`); immediately upon `Job 12` completion, submit `/workspace/v2_130m_k2_s0.tar.gz` -> `/workspace/v2_130m_k2_s1.tar.gz` (Main Line v2 `K2` 2-seed ablation `#35bc73f`) while preserving 1h `exp19d_v3_1h_groupb.tar.gz` for follow-up.
