@@ -1,6 +1,7 @@
 {
   "claim": "393a7cc",
-  "status": "staged_ready_for_job7",
+  "status": "submitted_queued",
+  "job": 7,
   "matched_control_id": "nanotb/510",
   "matched_control_bpb": 0.22425337776933132,
   "matched_control_steps": 1224,
