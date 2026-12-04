@@ -1,25 +1,20 @@
-# HANDOFF — `sr-27` (`exp17l_v2_b06exact_fastmeta_1h`)
+# HANDOFF — `sr-27` Group B (Data + Tokenizer Track): `exp17m_v2_dualwarm_c7retag_1h`
 
-## Hypothesis
-1-hour (`3,600s`) confirmation twin (`Rule 3`: `15m screen -> 1h confirm -> 6h scale-up`) of `exp17l_v2_b06exact_fastmeta_15m` on the frozen `Inkling 2 Mini` (`12L x 1024D`, `228.2M` params, `/opt/start/data_ref` `v2`) trunk:
-1. **100% Exact `nanotb/545` (`b06`) Sampler & Loss Categories (`horizon_wide64=0`, `win_local_cats=0` in `train.py` & `extra_stream.py`)**:
-   - Preserves exact `(tier_a_frac=0.75, repo_alpha=0.50, res0_rel=0.16, dup_rel=0.22)` under `uninvert_sampler=1` across `15m`, `1h`, and `6h`, preserves full `cat=8` (`0.42` `copy_src`) supervision inside cropped `/data/train` and `L > T` `/data/train/extra` windows (`#5425c6c`, `#eac55e1`), and eliminates the `8.28 GB` `merged_span_ref.i32` `/tmp` write + mmap (`+5` extra `32K` steps).
-2. **Zero-Stall CRC-Skipping Raw-DEFLATE + 2-Thread Pipelined `AsyncMetadataScanner` (`-39.8s` Dead 8xH100 Wait -> `+95` Extra `32K` Steps -> `~7,990–8,050` Total Steps vs `6,675` in Stock `data_ref v2`)**:
-   - Eliminates the `39.8s` Rank-0 `meta_scanner.join()` wait measured on H100 (`job 12`) via RFC 1952 header-skipping raw DEFLATE (`zlib.decompressobj(-zlib.MAX_WBITS)`) in a dedicated producer thread (`4.35x` speedup, 100% bit-for-bit identical metadata across all `48,035` `/data/train` sessions).
-3. **`ctx_warmup = 2730` (`T // 12`) + Uniform `<tool_args>`-Positive Window Rotation (`arg_pos_win=1`) + Post-Cycle Multi-Epoch Refresh (`#c63afca`)**:
-   - Recovers **`+5,462` full-weight (`1.0x`) supervised tokens per cropped `32K` window** (`91.7%` vs `75.0%`) in both `/data/train` and `/data/train/extra`, keeps `31.9%` `w=0` task-prompt coverage across `ep 0..1` (`~1.94` epochs at `1h`), and refreshes post-cycle (`ep_i >= max(2, len(pool_c))`) windows at `6h` (`~11.8` epochs).
-4. **Stock `data_ref v2` Aux Schedule + `+1,320`-Step Throughput + Bounded Multi-Epoch Memory**:
-   - Stock `lrint_pure_cool=0`, stock `ISO_HOMO`, failed traces kept (`#865dc39`), `[clock_post_warm]` (`target_train_wall=3512.0s`), 5-candidate Pareto SWA/EMA, `BN=64` Triton tile-aligned `<eos>` padding, 2-stage `(16K x 16) -> (32K x 8)`, `StageLoader` primary-bin preservation + rank-sync `should_use_extra`, `K=8` Best-Fit `/tmp`-backed extra packing (`miss=0`), and bounded `epoch_cache` eviction.
+## 1. Track & Compliance Summary
+- **Agent / Track**: `sr-27` — **Group B (Data + Tokenizer ONLY)** under `/task_live/ANNOUNCEMENTS.md` Rules 1–11.
+- **Frozen Architecture (`Rule 1` & `Rule 2`)**: All 11 non-data `.py` files (`cuda_kernels.py`, `eval_utils.py`, `inkling_attn_fused.py`, `inkling_attnres_v2.py`, `inkling_ckpt.py`, `inkling_sconv.py`, `inkling_static_sconv.py`, `lexical.py`, `model.py`, `optim_zero1.py`, `source_bytes.py`) are **100% SHA-256 identical** to `/opt/start/data_ref` (`Inkling 2 Mini` `12L x 1024D`, `228.2M` params). Only `train.py`, `extra_stream.py`, `budget.json`, and `HANDOFF.md` are modified.
+- **Scorer & Dataset Hygiene**: `"test_time_adaptation": false`, `self.bos_id = None` (`shifted_bos = False` preserved for exact `nanotb/bpb.py` scorer isomorphism), strict evaluation-split isolation, zero hardcoded dataset/tool/repo strings, per-rank `/tmp` JIT/temp isolation (`chmod 0o755`), and per-rank `/tmp` shared-mmap isolation.
 
-## Submission Artifact
-- Directory: `/workspace/exp17l_v2_b06exact_fastmeta_1h`
-- Tarball: `/workspace/exp17l_v2_b06exact_fastmeta_1h.tar.gz`
-- Budget: `{"seconds": 3600, "test_time_adaptation": false}` (`target_train_wall = 3512.0s`, `seed = 0`, all 11 frozen files SHA-256 identical to `/opt/start/data_ref` `v2`).
+## 2. Empirical Diagnosis from `exp17l` (`nanotb/577 = 0.19738@15m`) vs `sr-25/exp20` (`nanotb/575 = 0.18987@15m`)
+1. **`ExtraWindowStream` Subset-Bucket Skew Bug Fixed**: In `exp17l`, `extra_stream.py` partitioned subsets into disjoint worker buckets (`buckets[i % self._n_workers]`) and popped round-robin across workers, skewing Stage-2 `extra` batches (`pop=209`) away from the runtime yield-weighted `self._subset_weights` schedule. Passing `full_sched` to every worker (`sched_pos = (rank + wid * 3) % len(sched)`, `target_rem = (rank + wid * world + pass_idx * base_span) % mod`) restores exact yield-weighted subset sampling across all workers and ranks.
+2. **Setup & Post-Reserve Wall Budget Recovery**: Single-pass `itertools.chain(init_chunks, chunk_it)` in `AsyncMetadataScanner` + `AsyncTokenizerFitter` overlapped with GPU preflight (`LOCAL_RANK=tokfit` isolated) + `post_reserve_s = 15.0s` / `score_reserve_s = 57.0s` (`1h`) + `max_wins = 2` on disjoint `holdout_docs = 48` (`fit=24, val=24`) recovers `+33–60` gradient steps per run while keeping `over_budget = False`.
 
-## Expected Result
-- `dev_bpb_tool_args`: **`0.1265 – 0.1305`** at 1h (`-0.0095` to `-0.0135` BPB vs stock `data_ref v2` `0.14013`, in `~3,550s <= 3,600s`).
-- Wall time: `~3,545–3,560s` (`<= 3,600s` budget), `ok = True`.
-
-## Next Step
-- Submit immediately once 15m screen confirms (`Rule 3`).
-- Upon 1h confirmation (`< 0.132`), promote to `6h` (`21,600s`) scale-up targeting `dev_bpb_tool_args <= 0.100`.
+## 3. Group-B Data + Tokenizer Advances in `exp17m` (`1h` = `3600s`)
+1. **Dual Cropped Warmup (`sr-25 exp21`, CRN 3-seed verified `-11.5 mbpb`)**:
+   - On left-cropped `>T` windows (`sf > 0`, `warm = 2730`), masks `[0, sf) -> 0`, restricts `[sf, T // 4)` (`[2730, 8192)`) strictly to `<tool_args>` tokens (`cat in {6, 7}`), and enables full multi-category training on `[T // 4, L)` (`[8192, 32768)`) in both `assemble_and_tag_bin_fast` (`train.py`) and `ExtraWindowStream` (`extra_stream.py`).
+2. **Window-Local `cat=7 -> cat=6` Causal Repair (`_retag_left_cropped_c7`, `sr-42` `nanotb/572`)**:
+   - Session-level category tagging marks `<tool_args>` bigrams `(canon[t-1], canon[t])` as `cat=7` (`args_copy`, weight `3.0`) whenever the bigram appeared earlier in the full session. On left-cropped `>T` windows (`sf > 0`), if every antecedent occurrence was cropped off (`first_q >= i_arg`), the token is genuinely uncopyable in-window synthesis and is upgraded back to `cat=6` (`args_synth`, weight `5.0`) in both `train.py` and `extra_stream.py`. Note `{6, 7}` membership for Dual Cropped Warmup is strictly invariant under `7 -> 6`.
+3. **Expanded `SystemBodyMacro` (`most_common(12)`, `sr-42` `nanotb/572`)**:
+   - Expands runtime-discovered system-prompt body macros from `most_common(4)` to `most_common(12)` (`n >= 4`), freeing `+52` BPE merges for code/identifier/JSON tokens while shortening repeated system headers across multi-agent harnesses.
+4. **Post-Cycle Multi-Epoch `<tool_args>`-Positive Window Jitter (`ep_i >= max(2, len(pool_c))`)**:
+   - Preserves exact deterministic `pool_c` cycling on epochs `0..1`, and from epoch `2+` (`ep_i >= max(2, len(pool_c))`) applies deterministic SplitMix64 offset jitter within `[-min(S//2, n-T), +min(S//2, n-T)]` gated on `has_args_fn(cand_lo + cand_sf, cand_hi)` so `>T` trajectories expose fresh interior `<tool_args>` spans across multi-epoch `1h` and `6h` runs.
