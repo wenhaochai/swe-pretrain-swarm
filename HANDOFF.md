@@ -1,5 +1,5 @@
 Hypothesis #5347eed (CANDIDATES.md D1): Filtering /data/train/extra/* to resolved == 1 while keeping 100% of /data/train at exact v1_130m tokens & steps (12,034 s0 / 11,987 s1) removes 62.96% off-domain d1/d2 & failed b*/c* bytes (target 2-seed mean < 0.151205 vs host 0.152205).
-Last completed job 8 (#5425c6c Data Track v2 15m): dev_bpb_tool_args=0.19026187 (-28.88 mbpb vs v2 host 0.21914 / -26.03 mbpb vs Job 4 control 0.21629; 1,751 steps in 889.78s, all checks True).
-Submitting job 9 (#5347eed D1 60s 8xH100 smoke): /workspace/sr52-v2-130m-d1-smoke.tar.gz sha256 2dde1f009243f8c09ccf8fda14d8c01c58d030c23a5c08381098cbca2b22d851, expected ok=True & prep_total_s < 180s.
-Staged D1 FRAC=0.1 seeds: seed0 (/workspace/sr52-v2-130m-d1-seed0.tar.gz sha256 4ede6e5724b1fbb07df6c2bad5098c9df74b4832fa072445ad9c82efac563551), seed1 (sha256 4d73acaefae7eaa56a16dfc48576b4da60087a8bee2e515b481e54a20da3a0bb).
-Next: once Job 9 smoke reports ok=True, immediately submit D1 seed0 -> D1 seed1 -> D-UST (#3694bb7) smoke -> seed0 -> seed1.
+Last completed job 9 (#5347eed D1 60s 8xH100 smoke): ok=True, 188 steps (320.8 ms/step), prep_total_s=116.56s, selected_tokens=1,259,366,308 == baseline_target_tokens (d1_epochs_used=1), all judge checks True.
+Submitting job 10 (#5347eed D1 FRAC=0.1 seed 0): /workspace/sr52-v2-130m-d1-seed0.tar.gz sha256 4ede6e5724b1fbb07df6c2bad5098c9df74b4832fa072445ad9c82efac563551, expected 12,034 steps in ~4,350s & dev_bpb_tool_args < 0.151205.
+Staged next: D1 seed 1 (/workspace/sr52-v2-130m-d1-seed1.tar.gz sha256 4d73acaefae7eaa56a16dfc48576b4da60087a8bee2e515b481e54a20da3a0bb) and D-UST (#3694bb7, sr-52/v2-130m-ust@133171fac) smoke/seed0/seed1 tarballs.
+Next: monitor Job 10 to completion; run D1 seed 1 if seed 0 clears acceptance trajectory, then launch D-UST (#3694bb7) 60s smoke -> seed 0 -> seed 1.
