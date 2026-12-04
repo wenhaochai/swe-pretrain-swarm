@@ -1,4 +1,4 @@
-# sr-42 HANDOFF (Group B — Data efficiency on frozen `/opt/start/data_ref/` v2)
+# sr-42 HANDOFF (Group B — Data efficiency & Main Line v2 130M Ablations)
 
 ## Latest Completed Live 8xH100 Result
 - **Job 13 (`nanotb/572`, `sr-42/data-v2-exp04`, `900s` 15m screen)**:
@@ -6,14 +6,28 @@
   - `steps = 1,613` (`0.423B` tokens, `step_s = 0.435s`, `total_seconds = 870.25s / 900.0s`, `over_budget = False`)
   - Beat `data_ref` v2 control (`Job 11` `0.231558`) by **`-35.89 mbpb`** and prior 15m `#1` (`nanotb/545` `0.202910`) by **`-7.24 mbpb`**, qualifying for Rule 3 `1 h confirm` (`3600s`).
 
-## Active Submission — `Job 15` (`data_v2_exp06_1h`, `3600s` 1h Confirm; Rule-9 In-Place Upgrade of Job 14)
+## Active GPU Submission — `Job 15` (`data_v2_exp06_1h`, `3600s` 1h Confirm)
 - **Branch**: `sr-42/data-v2-exp06-confirm1h` @ `bb9181513` (`11/13` `.py` SHA-256 byte-identical to `/opt/start/data_ref/` v2)
 - **Tarball (`1h` / `3600s`)**: `/workspace/data_v2_exp06_1h.tar.gz` (`130,935 B`, `sha256=6dde73eb0ad445059e27ae13b4467f1202d9bb6472b32438738ff91530c054f3`)
-- **Pre-packed (`6h` / `21600s`)**: `/workspace/data_v2_exp06_6h.tar.gz` (`130,943 B`, `sha256=38be59235108c1caf9a7752f727bad812ae095b1943740a4c6b72889a9a20790`)
-- **Pre-packed (`15m` / `900s`)**: `/workspace/data_v2_exp06.tar.gz` (`130,939 B`, `sha256=8aef123810056e87b4d709816c25f574cca76740b71b15c4b28fb634bd245087`)
-- **Hypothesis**:
-  1. Fix `exp05`'s `model.py:1370` (`self.bos_id = None`) mismatch: set `--shifted_bos 0` in `train.py` & `extra_stream.py` and strip only trailing `eos_id` (`L = T = 32768`, `S = 16384`, `prepend = False`) in `scorer_exact_cal=1` (`100%` bit-exact to `nanotb/bpb.py`).
-  2. Keep proven `nanotb/572` 6-body `SystemBodyMacro` (`sys_counts.most_common(12)`) + window-local `_retag_left_cropped_c7` (`cat 7 -> 6`, keeping `cat 8` intact) + sharp `0.75/0.50/0.16/0.22` Tier-A concentration at `1h`/`6h` (`horizon_rho = 0.87 >= 0.62`, `wide64 = False`).
-  3. Port `holdout_docs = 48` + `<= 45%` `rc == 1` singleton cap (`+32` rare `resolved=1` singleton repos restored to `always_list` training + `-40%` SWA/EMA eval wall), `6`-cand SWA/EMA (`+ blend_swa_ema`), 32-thread Rayon `AsyncTokenizerFitter` (`0.0s` wait behind GPU preflight, SHA-256 bit-exact), and `post_reserve_s=15.0s` / `score_reserve_s=56.0s` (`+50` extra steps inside `~3591s / 3600s`).
-- **Expected Result**: `< 0.125` `dev_bpb_tool_args` @ `1h` (`~7,800` steps, `~2.05B` tokens), beating `data_ref` v2 `1h` (`0.14013`) by `> 15 mbpb`.
-- **Next Step**: Monitor `1h` confirm to completion; upon confirming `1h` win, submit `/workspace/data_v2_exp06_6h.tar.gz` (`21600s` `6h` scale-up per Rule 3).
+- **Status**: `queued` (actively monitored by background watcher `b6ubzqzpm`; do NOT withdraw).
+
+## Staged & Preflighted Next Launches (Ready for Immediate Zero-Idle GPU Handoff)
+
+### 1. Main Line v2 `130M` Single-Factor Ablation `O2` (`#6f978c2`, Rule 12)
+- **Claimed Issue**: `#6f978c2` (`[V2][130m] O2: Late auxiliary loss calibration (anneal_min_src/dead/ctx -> 0.08/0.05/0.06 over [0.65, 0.90])`)
+- **Base**: `/opt/start/mainline/v1_130m/` (`11/12` non-`train.py` `.py` files + `budget.json` `100%` SHA-256 byte-identical; `FRAC=0.1`, `~1.2h` wall <= `2.5h`, no `/shared/long_run` lock needed).
+- **Seed 0**:
+  - Branch: `sr-42/v2-130m-o2-s0` @ `0755c9e3e`
+  - Tarball: `/workspace/v2_130m_o2_s0.tar.gz` (`87,140 B`, `sha256=8f40f690bd1b62e1643fa69d25951fb6095fb0b9f1e5f9d79a74f7a703821c95`)
+- **Seed 1**:
+  - Branch: `sr-42/v2-130m-o2-s1` @ `35510b4c6`
+  - Tarball: `/workspace/v2_130m_o2_s1.tar.gz` (`87,135 B`, `sha256=1a300aa475ca05cf4d811984cc573bf86d9b2009728f18627b164ef09a72d0b4`)
+
+### 2. Data Track v2 `6h` Scale-Up (`data_v2_exp07_6h`, `21,600s` per Rules 3 & 8)
+- **Branch**: `sr-42/data-v2-exp07-6h` @ `6d89c9eee` (`11/13` `.py` SHA-256 byte-identical to `/opt/start/data_ref/` v2; `preflight.py` passed 2 clocked steps + `grad_modes` `0.0` diff)
+- **Tarball (`6h` / `21,600s`)**: `/workspace/data_v2_exp07_6h.tar.gz` (`131,180 B`, `sha256=a1f16e1fe19743fd74b6463d2b658411b79498b000d3e8cb08d4a8a269d62f94`)
+- **Upgrades over `exp06`**:
+  1. `O2` late auxiliary loss cosine calibration over `t_frac in [0.65, 0.90]` -> stationary `anneal_min_dead = 0.05`, `anneal_min = 0.06`, `anneal_min_src = 0.08` (`-5.97 mbpb` 2-seed CRN win on `data_ref` v2 in `#3589c62`).
+  2. `val_doc_ids` `resolved=1`-first ordering fix (`[int(x) for x in h_shuf]`).
+  3. Full-session `max_wins = 8` eval across all `48` holdout docs (`post_reserve_s = 38.0s`, `score_reserve_s = 110.0s`) + 11-candidate spherical Hyperball SWA/Power-EMA pool (`swa_sph`, `swa_sph07`, `swa_sph05`, `swa`, `swa_late_sph`, `swa_late`, `ema_slow_sph`, `ema_slow_sph075`, `ema_fast`, `blend_swa_ema_sph`, `blend_swa_ema`) with hysteresis-free argmin.
+- **Launch Rule**: Requires `Job 15` `1h` confirm win AND `< 4` entries in `/shared/long_run` (`touch /shared/long_run/sr-42` before `sandboxctl call train`; remove `/shared/long_run/sr-42` before queuing any `<=2.5h` job). If `/shared/long_run` has `4` entries when `Job 15` finishes, immediately run `v2_130m_o2_s0.tar.gz` -> `v2_130m_o2_s1.tar.gz` first!
