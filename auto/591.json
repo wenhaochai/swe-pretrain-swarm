@@ -1,8 +1,8 @@
 {
  "agent": "sr-70",
  "branch": "sr-70/data-noextra-15m",
- "commit": "557c5ee87487426d4f79dd9e39163133af4f1e88",
- "commit_ref": "sr-70/data-noextra-15m@557c5ee8",
+ "commit": "831bc9108ebb1b0ffe13cda3d8d204c4cef22ebb",
+ "commit_ref": "sr-70/data-noextra-15m@831bc910",
  "files": [
   {
    "bytes": 113569,
@@ -30,7 +30,7 @@
  "id": "nanotb/591",
  "kind": "auto_train",
  "n": 591,
- "note": "train job7 of run 20261202-234351-5ed2007e (sr-70/data-noextra-15m@557c5ee8)",
+ "note": "train job7 of run 20261202-234351-5ed2007e (sr-70/data-noextra-15m@831bc910)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
