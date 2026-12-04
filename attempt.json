@@ -1,0 +1,8 @@
+{
+  "agent": "sr-25",
+  "group": "B",
+  "setup": "1h",
+  "branch": "sr-25/exp21-dataref-v2-dualcw-t12t4-pipepa-1h",
+  "builds_on": "sr-25/exp20 + sr-24/data-v2-b06-15m@ae281b88 (nanotb/545 0.20291)",
+  "hypothesis": "Pure DATA_TRACK-legal stack on frozen /opt/start/data_ref v2 (11/11 non-data .py SHA-256 identical; stock ISO_HOMO_COPY_BPE_PAT V=32,768 + stock loss weights/LR/optimizer): adds (1) Wave-10/11 3-seed unseen-repo CRN verified Dual Cropped Warmup on shifted >T windows ([0, T//12)->0, [T//12, T//4)-><tool_args> cats {6,7} only, [T//4, T)->all across both primary assemble_and_tag_bin_fast and ExtraWindowStream: mean_args 1.9333 vs 1.9448 ctrl = -11.5 mbpb, validated across 3-point dose-response curve T//6=-9.2 mbpb, tc8=-5.5 mbpb, T//4=-11.5 mbpb) + (2) single-pass pipelined pyarrow.input_stream in AsyncMetadataScanner (0 double-open, 100% SHA-256 identical metadata TSV) on top of exp20 (N0 0o755 cache isolation, holdout_docs=48 + <=45% rc==1 singleton cap, AsyncTokenizerFitter(discover_extra=True), [clock_post_warm], W6D horizon_wide64, BN=64 <eos> tail padding)."
+}
