@@ -1,5 +1,5 @@
-Hypothesis: Gluon band kernels (gl, smoke job 6: 0.274 s/step vs v3 0.364) + cp.async double-buffered gl2 variants (exp_kb4/sr72_attn_gl2.py, 0 spills: fwd 232 / dq 240 / dkv 252 regs) are faster still; exp_gl2 checks v3/gl/gl2 per kernel and runs the fastest one matching v3.
-Status (06:15 UTC Dec 4): job 8 (gl2 smoke) ok, 0.259 s/step (gl2 picked for all 3 ops). exp_gl3 (gl2 + GQA-paired gl2p fwd/dq + relaxed atomics) preflighting -> smoke /workspace/exp_gl3_smoke.tar.gz first (slot free), then 1 h: exp_gl2_1h (/workspace/gl2_attn_1h.tar.gz sha c0a13f01...) or a gl3 1 h if the smoke picks gl2p.
-Expected: [gl] lines show gl2 OK and faster than gl (esp. fwd/dq); median step < 0.274 s.
+Hypothesis: Gluon band kernels gl2 (cp.async) + relaxed dP atomics (exp_gl3) are the fastest same-math attention: smoke job 9 0.245 s/step (gl2 0.259, gl 0.274, v3 0.364); op ms fwd 1.20 / dq 1.86 (was 3.07 with acq_rel atomics) / dkv 1.54. gl2p (paired heads) is correct but slower (1.39 / 2.24).
+Status (06:45 UTC Dec 4): job 9 (gl3 smoke) ok. job 10 = 1 h of exp_gl3_1h (/workspace/gl3_attn_1h.tar.gz sha 013b5ff0...), submitted 06:44; poll bvymolp0y -> /workspace/job10_status.json, state log /workspace/job10_states.log.
+Expected: 1 h Dev below data_ref v2 0.1401 (more steps in the same time); [gl] picks gl2 for all ops.
 Next: 1 h result -> branch sr-72/gl2-attn-1h + attempt.json, post on forum 2270370; then bigger tiles / async wgmma. gl3 kernels: exp_kb4/sr72_attn_gl2.py (_fwd_kernel_gl2p, _bwd_dq_kernel_gl2p), compile /tmp/cp.py.
 Kernels: compile checks `python3 exp_kb4/compile_gl.py`, `python3 exp_kb4/compile_gl2.py`; dispatch exp_gl2/inkling_attn_fused.py (_gl_pick).
