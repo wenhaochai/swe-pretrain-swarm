@@ -1,0 +1,15 @@
+{
+  "job": 5,
+  "state": "queued",
+  "replaces_withdrawn_job": 4,
+  "submission_sha256": "88b2cc0ebad8f2b37e1a993ac579eb7e8c0623bb0bb21f91ed7b3237cccb6a3d",
+  "tarball": "/workspace/exp13h_dataref_v2_15m.tar.gz",
+  "companion_1h_tarball": "/workspace/exp13i_dataref_v2_60m.tar.gz",
+  "companion_1h_sha256": "b7c54be2bfa8fa2b09bba7dc1853ab22ba39b99ce8c4abb1a06d211c423b0a00",
+  "budget_seconds": 900.0,
+  "builds_on": [
+    "sr-24/data-v2-b06-15m@c46e0ed37",
+    "sr-24/data-v2-b07-60m@76fcad87f"
+  ],
+  "notes": "Submitted as sandboxctl job 5 (Rule 9 hot-swap of job 4 keeping queue age): (1) --shifted_bos 0 exact LoadedModel.bos_id=None / nanotb/bpb.py:31,43 raw shifted-window alignment; (2) --win_copy_fix 1 window-causal orphan-copy promotion (cat 7->6, 10->9) across train.py & extra_stream.py + L1 pres2[65536] prefilter in _WorkerTagger + <=8 epoch_cache cap; (3) AsyncTokenizerFitter (--_fit_tok_worker) overlapped inside _run_early_gpu_preflight (~24s saved)."
+}

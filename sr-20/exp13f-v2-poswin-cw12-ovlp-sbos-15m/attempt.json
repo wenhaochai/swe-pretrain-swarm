@@ -1,6 +1,6 @@
 {
   "job": 4,
-  "state": "queued",
+  "state": "withdrawn_rule9",
   "submission_sha256": "61f800d31a5990a3ddf3718b8c8c62f206003dd42a61184587566cad3e3d0fa4",
   "tarball": "/workspace/exp13f_dataref_v2_15m.tar.gz",
   "companion_1h_tarball": "/workspace/exp13g_dataref_v2_60m.tar.gz",
@@ -10,5 +10,6 @@
     "sr-24/data-v2-b06-15m@c46e0ed37",
     "sr-24/data-v2-b07-60m@76fcad87f"
   ],
-  "notes": "Submitted as sandboxctl job 4 (15m screen): stock ISO_HOMO_COPY_BPE_PAT (V=32768) + poswin + cw12 + rank_perm + _PAD_STRIDE=64 + K=8 /dev/shm ExtraWindowStream + 1-gather PyArrow pretagger + [clock_post_warm] + AsyncTokenizerFitter (--_fit_tok_worker overlapped 100% inside _run_early_gpu_preflight) + nanotb/bpb.py:77 shifted-window bos_id isomorphism (--shifted_bos 1)."
+  "notes": "Withdrawn via Rule 9 (withdraw.sh 4, preserving queue age into job 5 exp13h) after discovering LoadedModel.bos_id = None in frozen /opt/start/data_ref/model.py:1370 -> nanotb/bpb.py:31,43 never prepends bos_id on shifted >32K windows (+2.54 mbpb CRN regression on s1337 from --shifted_bos 1 vs 0).",
+  "superseded_by_job": 5
 }

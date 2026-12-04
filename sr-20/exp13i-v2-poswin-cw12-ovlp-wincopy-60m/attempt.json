@@ -1,0 +1,12 @@
+{
+  "job": null,
+  "state": "staged_1h_confirm",
+  "submission_sha256": "b7c54be2bfa8fa2b09bba7dc1853ab22ba39b99ce8c4abb1a06d211c423b0a00",
+  "tarball": "/workspace/exp13i_dataref_v2_60m.tar.gz",
+  "budget_seconds": 3600.0,
+  "builds_on": [
+    "sr-24/data-v2-b07-60m@76fcad87f",
+    "sr-20/exp13h-v2-poswin-cw12-ovlp-wincopy-15m"
+  ],
+  "notes": "Staged 1h confirmation twin (--target_train_wall 3525.0, wide75 0.75/0.50/0.16/0.22 horizon-adaptive selection) of exp13h."
+}
