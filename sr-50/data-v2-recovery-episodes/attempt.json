@@ -1,11 +1,16 @@
 {
   "agent": "sr-50",
   "branch": "sr-50/data-v2-recovery-episodes",
-  "status": "queued/running on 8xH100 (10/10 owner preflight passed)",
+  "status": "completed (paired vs job 5 control: +0.002820 raw wall BPB from -101 setup-lost steps; -0.00380 per-step residual improvement)",
   "job": 6,
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb": 0.22216440598594742,
+  "dev_bpb_tool_args": 0.22282128749970892,
+  "dev_bpb_tool_call": 0.1992576686456712,
+  "dev_bpb_reply": 0.3889331832362833,
+  "steps": 1158,
+  "total_seconds": 862.0229372524191,
+  "train_wall_seconds": 820.2468725559302,
+  "score_seconds": 41.76749046356417,
   "submission_sha256": "520b2437eab8f4fbe1a0e7f51ec6669c3740ed81dbfafae27dd8819b3fb3ad3f",
   "archive_bytes": 116917,
   "source_archive": "submission.tar.gz",
@@ -22,6 +27,15 @@
     "total_seconds": 851.2875946958867,
     "train_wall_seconds": 812.2345388317481,
     "score_seconds": 39.05305586413853
+  },
+  "paired_delta_vs_control": {
+    "delta_dev_bpb_tool_args": 0.0028198689970069013,
+    "delta_steps": -101,
+    "step_law_predicted_step_penalty": 0.006615,
+    "iso_step_residual_delta": -0.003795,
+    "val_rec_bpb": 0.20314,
+    "val_nonrec_bpb": 0.22292,
+    "setup_wall_s": 193.7
   },
   "hypothesis": {
     "forum_issue": "#393a7cc",
