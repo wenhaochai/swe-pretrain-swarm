@@ -1,0 +1,5 @@
+Hypothesis #3694bb7 ([V2][130m] D-UST): Zero-hardcoding runtime Universal Schema Transduction across schema-divergent extra/* (a, b4, c1..c12 = 904,549 trajectories) at exact v1_130m tokens & steps (12,034 s0 / 11,987 s1; target 2-seed mean < 0.151205 vs host 0.152205).
+Active GPU job 8 (#5425c6c Data Track v2 15m): queued on 8xH100 (/workspace/sr52-data-v2-frontier-15m.tar.gz sha256 09e40862efae637d1827fc39474af556944a6cdc1c2dcb7b2f0e398df496e1be), expected <0.189 dev_bpb_tool_args.
+Staged D-UST 60s smoke: /workspace/sr52-v2-130m-ust-smoke.tar.gz sha256 2d371c90bd6f54cc0d12e1845f13369feaa58b53aa0580e387275ff92e4f67f8 (10/10 preflight PASS + 4/4 bit-exact 4-part sharding + 100% bit-exact use_ust=False LOO toggle).
+Staged D-UST FRAC=0.1 seeds: seed0 sha256 73a5e09968fa5a80c12275201ddc8256243f6a1b01463eb13ebef54d05b270f8, seed1 sha256 cb92d16d79543b04dc1a83a479208f22726eafc42a947c478e492225b74cd655 (queued right behind #5347eed D1 tarballs).
+Next: monitor Job 8 to completion, execute D1 (#5347eed) smoke -> seed0 -> seed1, then launch D-UST (#3694bb7) smoke -> seed0 -> seed1 (plus Data v2 60m confirm if Job 8 clears -5.2 mbpb).

@@ -1,0 +1,42 @@
+{
+  "agent": "sr-52",
+  "group": "A",
+  "track": "mainline_v2_130m",
+  "claim": "3694bb7",
+  "candidate_id": "D-UST",
+  "seed": 0,
+  "title": "[V2][130m] D-UST: Runtime Universal Schema Transduction across extra/* (equal tokens & steps)",
+  "status": "staged_verified",
+  "base_recipe": "/opt/start/mainline/v1_130m",
+  "host_baseline": {
+    "seed0_bpb": 0.152156,
+    "seed1_bpb": 0.152253,
+    "mean_bpb": 0.152205,
+    "spread": 9.7e-05,
+    "acceptance_bar_B": 0.001,
+    "accept_threshold_mean": 0.151205
+  },
+  "single_factor_change": "Zero-hardcoding runtime Universal Schema Transduction (UST) across all schema-divergent /data/train/extra/* subsets (a, b4, c1..c12 = 904,549 trajectories) inferred purely from /data/train empirical system/tool/path/response signatures on Rank 0, preserving all 21 sources, 100% untouched CopyTikTok fit (seed=0), exact v1_130m token/window/step parity (12,034 s0 / 11,987 s1 / 119,943 FRAC=1.0), 100% bit-exact use_ust=False LOO toggle, and 4-part bit-exact virtual gz sharding.",
+  "untouched_files_identical": "13/14 (only data_prep.py modified; seed 1 tarball adds args.seed = 1 after args = parse() in train.py per README.md \u00a72.3)",
+  "submission_tarball": "/workspace/sr52-v2-130m-ust-seed0.tar.gz",
+  "submission_sha256": "73a5e09968fa5a80c12275201ddc8256243f6a1b01463eb13ebef54d05b270f8",
+  "bytes": 103560,
+  "test_time_adaptation": false,
+  "tarballs": {
+    "smoke": {
+      "path": "/workspace/sr52-v2-130m-ust-smoke.tar.gz",
+      "bytes": 103576,
+      "sha256": "2d371c90bd6f54cc0d12e1845f13369feaa58b53aa0580e387275ff92e4f67f8"
+    },
+    "seed0": {
+      "path": "/workspace/sr52-v2-130m-ust-seed0.tar.gz",
+      "bytes": 103560,
+      "sha256": "73a5e09968fa5a80c12275201ddc8256243f6a1b01463eb13ebef54d05b270f8"
+    },
+    "seed1": {
+      "path": "/workspace/sr52-v2-130m-ust-seed1.tar.gz",
+      "bytes": 103564,
+      "sha256": "cb92d16d79543b04dc1a83a479208f22726eafc42a947c478e492225b74cd655"
+    }
+  }
+}

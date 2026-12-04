@@ -1,0 +1,14 @@
+{
+  "agent": "sr-52",
+  "group": "A",
+  "track": "mainline_v2_130m",
+  "claim": "3694bb7",
+  "candidate_id": "D-UST",
+  "seed": 1,
+  "branch": "sr-52/v2-130m-ust",
+  "submission_tarball": "/workspace/sr52-v2-130m-ust-seed1.tar.gz",
+  "submission_sha256": "cb92d16d79543b04dc1a83a479208f22726eafc42a947c478e492225b74cd655",
+  "bytes": 103564,
+  "test_time_adaptation": false,
+  "hypothesis": "Main Line v2 [V2][130m] D-UST seed 1 (#3694bb7): zero-hardcoding runtime Universal Schema Transduction across extra/* (a, b4, c1..c12) at exact v1_130m seed-1 token/window/step parity (6,284,799,836 stream tokens, 191,796 windows, 11,987 steps vs host baseline mean 0.152205, accept < 0.151205)."
+}
