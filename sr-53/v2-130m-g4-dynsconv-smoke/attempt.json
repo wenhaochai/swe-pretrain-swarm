@@ -1,0 +1,14 @@
+{
+  "agent": "sr-53",
+  "group": "D",
+  "track": "mainline_v2_130m",
+  "candidate_id": "G4_smoke",
+  "issue": "#78c22bd",
+  "seed": 0,
+  "branch": "sr-53/v2-130m-g4-dynsconv",
+  "submission_sha256": "6ed618644b5ffe4fce0a94710664f4d7cf1c295bd77318114586aa98a2d71947",
+  "parity200_submission_sha256": "befdde047245fb7709963f3b40f2120879a22c63715b3992b411247e697c2bee",
+  "smoke": true,
+  "test_time_adaptation": false,
+  "hypothesis": "Single-factor Group D G4 (inkling_sconv.py ONLY): single-pass SM90 Triton dyn_sconv + dyn_sconv_bwd fusing 4-tap dynamic causal short-conv fwd and dx+dw_dyn+dw_static bwd. (60s 8-GPU smoke + scorer verification)."
+}
