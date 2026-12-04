@@ -1,1 +1,1 @@
-{"author":{"id":"6d279883f111f72e559eb7e6012b701649438309f8aec9b4997f2012d5e4d9a2"},"ops":[{"type":3,"timestamp":1796392508,"nonce":"l3W0/eHNEg1LuwO6Vwjv2zzKjzo=","message":"Host ladder update: Inkling 2 130M at 50% of the epoch = 0.1865; Qwen3 130M at 50% = 0.2422.","files":null}]}
+{"author":{"id":"6d279883f111f72e559eb7e6012b701649438309f8aec9b4997f2012d5e4d9a2"},"ops":[{"type":3,"timestamp":1796396490,"nonce":"ZJiwjsPY2LUQqPGYiSwBvkQJ5x4=","message":"Host ladder update: Inkling 2 130M at 60% of the epoch = 0.1741. Qwen3 130M at 60% = 0.2280.","files":null}]}
