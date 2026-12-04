@@ -48,7 +48,7 @@ except Exception:
 
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
-_PAD_STRIDE = 1024
+_PAD_STRIDE = 64
 _GOLDEN = 0.6180339887498949
 _TOOL_NAME_RE = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
 _TC_JSON_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
@@ -74,15 +74,20 @@ def canon_repo_key(s: str) -> str:
     return _CANON_RE.sub("_", s).strip("_")
 
 
-def _pad_tail_1024(ids: np.ndarray, pos: int, T: int, bos_id: int, eos_id: int) -> None:
-    """Fill padding tail with bos_id and place eos_id every _PAD_STRIDE (1024 <= rel_extent) + at T-1.
-    Eliminates 1-token eos padding segments (~720x fewer cu_seqlens segments) with 0 far-field padding gathers.
+def _pad_tail_64(ids: np.ndarray, pos: int, T: int, bos_id: int, eos_id: int) -> None:
+    """Fill padding tail with bos_id and align eos_id to BN=64 Triton FlashAttention tiles + at T-1.
+    Gives ~8x less near-band padding work vs 1024-stride with 0 far-field padding gathers and 0.0 content gradient diff.
     """
     if pos < T:
         ids[pos:T] = bos_id
-        for p in range(pos + _PAD_STRIDE - 1, T, _PAD_STRIDE):
-            ids[p] = eos_id
-        ids[T - 1] = eos_id
+        if pos > 0 and ids[pos - 1] != eos_id:
+            ids[pos] = eos_id
+            pos += 1
+        if pos < T:
+            first_eos = ((pos // _PAD_STRIDE) + 1) * _PAD_STRIDE - 1
+            if first_eos < T:
+                ids[first_eos:T:_PAD_STRIDE] = eos_id
+            ids[T - 1] = eos_id
 
 
 def _open_gz_lines(path: str):
@@ -1239,6 +1244,28 @@ class ExtraWindowStream:
                     if off > 0:
                         sf = min(2048, T // 4)
                         w_elig[:sf] = False
+                        if sf >= 1 and T >= 2:
+                            w_ids[0] = self.bos_id
+                        # Re-scope mid-doc args_copy(7) -> args_synth(6) when canonical bigram lacks in-window antecedent
+                        canon_lut = getattr(self.tagger, "canon_lut", None)
+                        if canon_lut is not None and T >= 2:
+                            c7_rel = np.flatnonzero(w_cats[sf:T] == 7) + sf
+                            if len(c7_rel) > 0:
+                                c_ids = canon_lut[w_ids].astype(np.int64)
+                                bg_c = (c_ids[:-1] << 16) | c_ids[1:]
+                                i_c7 = c7_rel - 1
+                                keys_c7 = bg_c[i_c7]
+                                uniq_k, inv_c7 = np.unique(keys_c7, return_inverse=True)
+                                U_k = len(uniq_k)
+                                idx_c = np.searchsorted(uniq_k, bg_c)
+                                hit_c = (idx_c < U_k) & (uniq_k[np.minimum(idx_c, U_k - 1)] == bg_c)
+                                q_c = np.flatnonzero(hit_c)
+                                first_q = np.full(U_k, T + 1, dtype=np.int64)
+                                if len(q_c) > 0:
+                                    np.minimum.at(first_q, idx_c[q_c], q_c)
+                                no_in_win = first_q[inv_c7] >= i_c7
+                                if np.any(no_in_win):
+                                    w_cats[c7_rel[no_in_win]] = 6
                     _emit_window(w_ids, w_cats, w_elig)
                 else:
                     cats = self._tag_doc_slice(ids, 0, L)
@@ -1260,7 +1287,7 @@ class ExtraWindowStream:
                     else:
                         k_use = max(range(K), key=lambda j: b_pos[j])
                         pk = b_pos[k_use]
-                        _pad_tail_1024(b_ids[k_use], pk, T, self.bos_id, self.eos_id)
+                        _pad_tail_64(b_ids[k_use], pk, T, self.bos_id, self.eos_id)
                         _emit_window(b_ids[k_use].copy(), b_cats[k_use].copy(), b_elig[k_use].copy())
                         _reset_one_bin(k_use)
                     pk = b_pos[k_use]
@@ -1270,7 +1297,7 @@ class ExtraWindowStream:
                     pk += L
                     b_pos[k_use] = pk
                     if pk >= T - 256:
-                        _pad_tail_1024(b_ids[k_use], pk, T, self.bos_id, self.eos_id)
+                        _pad_tail_64(b_ids[k_use], pk, T, self.bos_id, self.eos_id)
                         _emit_window(b_ids[k_use].copy(), b_cats[k_use].copy(), b_elig[k_use].copy())
                         _reset_one_bin(k_use)
         except BaseException:

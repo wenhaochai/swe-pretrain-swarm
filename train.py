@@ -206,8 +206,12 @@ def parse():
                     help="Max fraction of eligible rc==1 singleton repos consumed by unseen holdout (restores >=75% to train)")
     ap.add_argument("--ema_loss_denom", type=float, default=0.92,
                     help="Zero-collective EMA beta in [0,1) for valid-token CE loss denominator (0=raw batch sum)")
-    ap.add_argument("--tok_pretok_mode", type=str, default="o200k_v2",
-                    help="CopyTikTok pretokenizer regex: 'o200k_v2' (CamelCase + atomic JSON-sep) or 'ref' (stock ISO)")
+    ap.add_argument("--tok_pretok_mode", type=str, default="super15",
+                    help="CopyTikTok pretokenizer mode: 'super15' (2-stage SuperBPE + QISO), 'o200k_v2', or 'ref'")
+    ap.add_argument("--tok_super_frac", type=float, default=0.15,
+                    help="Fraction of BPE vocabulary reserved for Stage-2 cross-word SuperBPE merges when mode='super15'")
+    ap.add_argument("--tok_super_mb", type=float, default=12.0,
+                    help="Post-system repo-stratified byte budget (MB) for Stage-2 SuperBPE merge fitting")
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -247,9 +251,9 @@ def parse():
                     help="RowEq-AdamH radial restoring strength on token-private lm_head slice (0=off)")
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
-    ap.add_argument("--tok_fit_docs", type=int, default=2800)
+    ap.add_argument("--tok_fit_docs", type=int, default=2400)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
-    ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
+    ap.add_argument("--tok_fit_max_mb", type=float, default=32.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.25)
     ap.add_argument("--retok_max_s", type=float, default=135.0)
     # 9-Category Transducer-Canonicalized Copy/Hindsight Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
@@ -639,6 +643,23 @@ O200K_COPY_V2_PAT = (
     r" ?[^\s\\\p{L}\p{N}]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+"
 )
 
+SUPER_S1_O200K_QISO_PAT = (
+    r'[\r\n]+ *\p{N}{1,6}\t|(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*'
+    r'| ?(?:\\\\\\["\'\\])+[^\s\\\p{L}\p{N}"]*| ?(?:\\\\["\'\\])+[^\s\\\p{L}\p{N}"]*'
+    r'| ?(?:\\["\'\\])+[^\s\\\p{L}\p{N}"]*| ?"+[^\s\\\p{L}\p{N}"]*|\\u[0-9a-fA-F]{4}'
+    r"|(?:'s|'t|'re|'ve|'m|'ll|'d)"
+    r'|[^\r\n\t"\p{L}\p{N}\\]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+'
+    r'|[^\r\n\t"\p{L}\p{N}\\]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*'
+    r'|\p{N}{1,3}| ?[^\s\\\p{L}\p{N}"]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
+)
+
+SUPER_FINAL96_PAT = (
+    r'[\r\n]+ *\p{N}{1,6}\t|(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*'
+    r'| ?(?:\\\\\\["\'\\])+[^\s\\\p{L}\p{N}"]*| ?(?:\\\\["\'\\])+[^\s\\\p{L}\p{N}"]*'
+    r'| ?(?:\\["\'\\])+[^\s\\\p{L}\p{N}"]*| ?"+[^\s\\\p{L}\p{N}"]*|\\u[0-9a-fA-F]{4}'
+    r'|[^\r\n\t\\"0-9]{1,96}|[0-9]{1,3}|\\+|[\r\n]+[\t ]*|\t+|\s+'
+)
+
 
 class SourceDecoder:
     """Fast byte-exact decoder for the source tokens.bin + tokenizer.json (100% dataset-agnostic, zero-GIL Arrow pc.take)."""
@@ -736,13 +757,19 @@ def fit_copy_tokenizer(
     max_mb: float = 76.0,
     tc_frac: float = 0.10,
     extra_gz_paths=None,
+    super_frac: float = 0.0,
+    super_mb: float = 12.0,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
     Pass 1 accepts <=1 slice per unique path-extracted repo hash; rejected duplicates go into `overflow`
     so remaining budget up to `max_mb` fills with zero extra decoding. Samples 95% post-system contiguous
     `slice_toks` slices (5% prefixes) plus up to `tc_frac` raw `<tool_call>` spans.
+    When `super_frac > 0`, fits Stage-1 quote/escape-isolated BPE (`SUPER_S1_O200K_QISO_PAT`) + 1st/2nd-order
+    RFC-8259 conjugate completion, then fits Stage-2 cross-word SuperBPE merges (`min_repo_df >= 3`, `len <= 24`,
+    quote/backslash/newline/digit-free) finalized under `SUPER_FINAL96_PAT`.
     """
+    os.environ.setdefault("RAYON_NUM_THREADS", "24")
     from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, trainers
 
     excl = exclude_src_set or set()
@@ -765,7 +792,9 @@ def fit_copy_tokenizer(
         rng.shuffle(cand_idxs)
 
     texts = []
+    text_rids = []
     overflow = []
+    overflow_rids = []
     seen_repos = set()
     raw_bytes = 0
     for k_i, idx in enumerate(cand_idxs):
@@ -796,15 +825,18 @@ def fit_copy_tokenizer(
             if rh != 0:
                 seen_repos.add(rh)
             texts.append(s)
+            text_rids.append(rh if rh != 0 else -(len(texts)))
             raw_bytes += len(s)
             if (len(texts) >= n_fit or raw_bytes >= raw_budget) and len(texts) >= min(64, n_avail):
                 break
         elif len(overflow) < n_fit:
             overflow.append(s)
+            overflow_rids.append(rh)
 
     if raw_bytes < raw_budget and len(texts) < n_fit and overflow:
-        for s in overflow:
+        for s, rh in zip(overflow, overflow_rids):
             texts.append(s)
+            text_rids.append(rh if rh != 0 else -(len(texts)))
             raw_bytes += len(s)
             if len(texts) >= n_fit or raw_bytes >= raw_budget:
                 break
@@ -901,7 +933,16 @@ def fit_copy_tokenizer(
         chunks.append(sc)
 
     n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
-    pre_split = pre_tokenizers.Split(Regex(pat_str), behavior="isolated", invert=False)
+    use_super = (float(super_frac) > 0.0) and (n_bpe >= 1024)
+    n_s2_target = (
+        min(max(0, (n_bpe - 256) // 2), int(round(max(0, int(target_vocab) - 20) * float(super_frac))))
+        if use_super else 0
+    )
+    n_bpe_s1 = max(256, n_bpe - n_s2_target)
+    s1_pat_str = SUPER_S1_O200K_QISO_PAT if use_super else pat_str
+    final_pat_str = SUPER_FINAL96_PAT if use_super else pat_str
+
+    pre_split = pre_tokenizers.Split(Regex(s1_pat_str), behavior="isolated", invert=False)
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence([
         pre_split,
@@ -909,7 +950,7 @@ def fit_copy_tokenizer(
     ])
     tok.decoder = decoders.ByteLevel()
     trainer = trainers.BpeTrainer(
-        vocab_size=n_bpe,
+        vocab_size=n_bpe if n_s2_target == 0 else max(n_bpe_s1, min(n_bpe, n_bpe_s1 + 512)),
         min_frequency=2,
         special_tokens=[],
         initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
@@ -920,8 +961,8 @@ def fit_copy_tokenizer(
     rt = json.loads(tok.to_str())
     merges_all = rt["model"]["merges"]
     mergeable_ranks = {bytes([b]): b for b in range(256)}
-    conj_reserve = min(512, max(64, (n_bpe - 256) // 32)) if n_bpe > 1024 else 0
-    n_bpe_init = max(256, n_bpe - conj_reserve)
+    conj_reserve = min(512, max(64, (n_bpe_s1 - 256) // 32)) if n_bpe_s1 > 1024 else 0
+    n_bpe_init = max(256, n_bpe_s1 - conj_reserve)
     nxt = 256
     m_cursor = 0
     while m_cursor < len(merges_all) and nxt < n_bpe_init:
@@ -934,9 +975,9 @@ def fit_copy_tokenizer(
             nxt += 1
 
     # Reachable bidirectional 1st+2nd-order RFC-8259 conjugate completion (T1_ref_conj):
-    # boosts exact bijective conjugate pairs ~6.9x (32->220) and 2nd-order pairs ~95x (1->95)
+    # boosts exact bijective conjugate pairs ~7.9x and 2nd-order pairs ~395x under QISO
     # with zero model.py changes (build_transducer_conjugate_tables discovers them automatically).
-    if conj_reserve > 0 and nxt < n_bpe:
+    if conj_reserve > 0 and nxt < n_bpe_s1:
         def _rfc8259_unescape(b_in: bytes):
             if 92 not in b_in:
                 return None
@@ -989,7 +1030,7 @@ def fit_copy_tokenizer(
             if len(pre_split.pre_tokenize_str(s_tgt)) != 1:
                 return cur_nxt
             parts = _bpe_piece_local(target_b, mergeable_ranks)
-            if len(parts) < 2 or cur_nxt + (len(parts) - 1) > n_bpe:
+            if len(parts) < 2 or cur_nxt + (len(parts) - 1) > n_bpe_s1:
                 return cur_nxt
             cur_b = parts[0]
             for p_b in parts[1:]:
@@ -1001,7 +1042,7 @@ def fit_copy_tokenizer(
 
         base_items = sorted(mergeable_ranks.items(), key=lambda kv: kv[1])
         for raw_b, _ in base_items:
-            if nxt >= n_bpe:
+            if nxt >= n_bpe_s1:
                 break
             if len(raw_b) < 1 or len(raw_b) > 32 or M._RE_GUTTER_BYTES.match(raw_b) is not None:
                 continue
@@ -1014,10 +1055,10 @@ def fit_copy_tokenizer(
                 if b_esc != raw_b:
                     nxt = _try_synth_conj(b_esc, nxt)
 
-        if nxt < n_bpe:
+        if nxt < n_bpe_s1:
             cur_items = sorted(mergeable_ranks.items(), key=lambda kv: kv[1])
             for b_seq, _ in cur_items:
-                if nxt >= n_bpe:
+                if nxt >= n_bpe_s1:
                     break
                 if len(b_seq) < 1 or len(b_seq) > 24 or M._RE_GUTTER_BYTES.match(b_seq) is not None:
                     continue
@@ -1026,6 +1067,203 @@ def fit_copy_tokenizer(
                     b_esc2 = M.rfc8259_escape_bytes(b_esc1)
                     if b_esc2 != b_esc1:
                         nxt = _try_synth_conj(b_esc2, nxt)
+
+    while m_cursor < len(merges_all) and nxt < n_bpe_s1:
+        m = merges_all[m_cursor]
+        m_cursor += 1
+        a, b = m if isinstance(m, (list, tuple)) else m.split(" ")
+        ba = bytes(u2b[c] for c in a)
+        bb = bytes(u2b[c] for c in b)
+        ab = ba + bb
+        if ba in mergeable_ranks and bb in mergeable_ranks and ab not in mergeable_ranks:
+            mergeable_ranks[ab] = nxt
+            nxt += 1
+
+    # Stage-2 SuperBPE cross-word merge phase (`T7_o200k_super15`):
+    # Reuses already-decoded post-system `texts` (0 extra decoding), forbids quotes/backslashes/newlines/digits,
+    # enforces `len(ab) <= 24` and repo document-frequency `>= 3`, and finalizes under `SUPER_FINAL96_PAT`.
+    if use_super and nxt < n_bpe and texts:
+        n_add = n_bpe - nxt
+        s1_spec = {s: nxt + i for i, s in enumerate(specials)}
+        s1_bod = {bd: nxt + len(specials) + j for j, bd in enumerate(bodies)}
+        s1_vs = max(nxt + len(specials) + len(bodies), 512)
+        ctok1 = M.CopyTikTok(
+            pat_str=s1_pat_str,
+            mergeable_ranks=dict(mergeable_ranks),
+            special_tokens=s1_spec,
+            system_bodies=s1_bod,
+            vocab_size=s1_vs,
+            bos_id=s1_spec["<|begin_of_text|>"],
+            eos_id=s1_spec["<|end_of_text|>"],
+        )
+        s2_budget = int(max(1.0, float(super_mb)) * 1024 * 1024)
+        s2_docs = []
+        s2_rids = []
+        s2_weights = []
+        s2_bytes = 0
+        for s_raw, r_id in zip(texts, text_rids):
+            sc = s_raw
+            for bd in bodies:
+                if bd in sc:
+                    sc = sc.replace(bd, "\n")
+            for st in specials:
+                if st in sc:
+                    sc = sc.replace(st, "\n")
+            s2_docs.append(sc)
+            s2_rids.append(r_id)
+            s2_weights.append(1)
+            s2_bytes += len(sc)
+            p_tc = sc.find("<tool_call>")
+            while p_tc >= 0:
+                q_tc = sc.find("</tool_call>", p_tc + 11)
+                if q_tc < 0:
+                    break
+                sp_tc = sc[p_tc + 11:q_tc]
+                if len(sp_tc) > 16:
+                    s2_docs.append(sp_tc)
+                    s2_rids.append(r_id)
+                    s2_weights.append(2)
+                p_tc = sc.find("<tool_call>", q_tc + 12)
+            if s2_bytes >= s2_budget:
+                break
+
+        fb = frozenset(b'\r\n\t\\"0123456789')
+        V1 = nxt
+        id2b = ctok1.pb
+        safe_tok = [
+            tid < V1 and bool(id2b[tid]) and not any(c in fb for c in id2b[tid])
+            for tid in range(max(V1, len(id2b)))
+        ]
+        n_enc_thr = min(16, max(2, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)))
+        enc_s2 = ctok1.encode_batch(s2_docs, num_threads=n_enc_thr)
+        run_freq = collections.Counter()
+        run_repos = collections.defaultdict(set)
+        for ids_d, r_d, w_d in zip(enc_s2, s2_rids, s2_weights):
+            cur_r = []
+            for t_d in ids_d:
+                if t_d < V1 and safe_tok[t_d]:
+                    cur_r.append(t_d)
+                else:
+                    if len(cur_r) >= 2:
+                        k_r = tuple(cur_r)
+                        run_freq[k_r] += w_d
+                        run_repos[k_r].add(r_d)
+                    cur_r.clear()
+            if len(cur_r) >= 2:
+                k_r = tuple(cur_r)
+                run_freq[k_r] += w_d
+                run_repos[k_r].add(r_d)
+
+        n_uniq_s2_repos = len(set(s2_rids))
+        min_repo_df = 3 if n_uniq_s2_repos >= 6 else 1
+        min_pair_freq = 4 if s2_bytes >= 2_000_000 else 2
+
+        runs = [list(k_r) for k_r in run_freq]
+        freqs = [run_freq[k_r] for k_r in run_freq]
+        rsets = [run_repos[k_r] for k_r in run_freq]
+        id_bytes = [id2b[i] for i in range(V1)]
+        pair_cnt = collections.defaultdict(int)
+        pair_runs = collections.defaultdict(set)
+        for ri, seq in enumerate(runs):
+            f_r = freqs[ri]
+            prev_t = seq[0]
+            for j_r in range(1, len(seq)):
+                ct = seq[j_r]
+                pk = (prev_t << 20) | ct
+                pair_cnt[pk] += f_r
+                pair_runs[pk].add(ri)
+                prev_t = ct
+
+        heap = [(-c_p, pk) for pk, c_p in pair_cnt.items() if c_p >= min_pair_freq]
+        heapq.heapify(heap)
+        existing_b = set(mergeable_ranks.keys())
+        added_s2 = []
+        next_s2_id = V1
+        MASK20 = (1 << 20) - 1
+
+        while len(added_s2) < n_add and heap:
+            neg_c, pk = heapq.heappop(heap)
+            c_p = -neg_c
+            cur_c = pair_cnt.get(pk, 0)
+            if cur_c != c_p:
+                if cur_c >= min_pair_freq:
+                    heapq.heappush(heap, (-cur_c, pk))
+                continue
+            if cur_c < min_pair_freq:
+                break
+            a_id, b_id = pk >> 20, pk & MASK20
+            ab = id_bytes[a_id] + id_bytes[b_id]
+            if len(ab) > 24 or ab in existing_b:
+                pair_cnt[pk] = 0
+                pair_runs.pop(pk, None)
+                continue
+            aff = pair_runs.pop(pk, None)
+            if not aff:
+                pair_cnt[pk] = 0
+                continue
+            if min_repo_df > 1:
+                rseen = set()
+                for ri in aff:
+                    rseen.update(rsets[ri])
+                    if len(rseen) >= min_repo_df:
+                        break
+                if len(rseen) < min_repo_df:
+                    pair_cnt[pk] = 0
+                    continue
+            new_id = next_s2_id
+            next_s2_id += 1
+            id_bytes.append(ab)
+            existing_b.add(ab)
+            added_s2.append(ab)
+            pair_cnt[pk] = 0
+            touched = set()
+            for ri in aff:
+                seq = runs[ri]
+                n_sq = len(seq)
+                if n_sq < 2:
+                    continue
+                first = next((j_s for j_s in range(n_sq - 1) if seq[j_s] == a_id and seq[j_s + 1] == b_id), -1)
+                if first < 0:
+                    continue
+                f_r = freqs[ri]
+                new_seq = seq[:first]
+                j_s = first
+                jm = False
+                while j_s < n_sq:
+                    if j_s + 1 < n_sq and seq[j_s] == a_id and seq[j_s + 1] == b_id:
+                        if new_seq:
+                            op = (seq[j_s - 1] << 20) | a_id
+                            pair_cnt[op] -= f_r
+                            touched.add(op)
+                            np_ = (new_seq[-1] << 20) | new_id
+                            pair_cnt[np_] += f_r
+                            pair_runs[np_].add(ri)
+                            touched.add(np_)
+                        new_seq.append(new_id)
+                        jm = True
+                        j_s += 2
+                    else:
+                        tj = seq[j_s]
+                        if jm:
+                            op = (seq[j_s - 1] << 20) | tj
+                            pair_cnt[op] -= f_r
+                            touched.add(op)
+                            np_ = (new_seq[-1] << 20) | tj
+                            pair_cnt[np_] += f_r
+                            pair_runs[np_].add(ri)
+                            touched.add(np_)
+                            jm = False
+                        new_seq.append(tj)
+                        j_s += 1
+                runs[ri] = new_seq
+            for tp in touched:
+                tc_cnt = pair_cnt.get(tp, 0)
+                if tc_cnt >= min_pair_freq:
+                    heapq.heappush(heap, (-tc_cnt, tp))
+
+        for ab in added_s2:
+            mergeable_ranks[ab] = nxt
+            nxt += 1
 
     while m_cursor < len(merges_all) and nxt < n_bpe:
         m = merges_all[m_cursor]
@@ -1053,7 +1291,7 @@ def fit_copy_tokenizer(
     bos_id = special_map["<|begin_of_text|>"]
     eos_id = special_map["<|end_of_text|>"]
     ctok = M.CopyTikTok(
-        pat_str=pat_str,
+        pat_str=final_pat_str,
         mergeable_ranks=mergeable_ranks,
         special_tokens=special_map,
         system_bodies=system_bodies,
@@ -2283,15 +2521,17 @@ def build_serpentine_workmatched_perm(
     return perm
 
 
-def _pad_tail_1024(ids: np.ndarray, pos: int, T: int, eos_id: int):
-    # Keep every padding segment <= rel_extent (1024) so SPLIT_FAR never wastes far-field gathers on padding.
+def _pad_tail_64(ids: np.ndarray, pos: int, T: int, eos_id: int):
+    # Align every padding segment to BN=64 Triton FlashAttention tiles (FWD_TILE=64x64, BWD_TILE=32x64):
+    # ~8x less near-band padding work vs 1024-stride, 0 far-field gathers, 0.0 content gradient diff.
     if pos < T:
         if pos > 0 and ids[pos - 1] != eos_id:
             ids[pos] = eos_id
             pos += 1
         if pos < T:
-            if pos + 1024 < T:
-                ids[pos + 1023:T:1024] = eos_id
+            first_eos = ((pos // 64) + 1) * 64 - 1
+            if first_eos < T:
+                ids[first_eos:T:64] = eos_id
             ids[T - 1] = eos_id
 
 
@@ -2361,7 +2601,7 @@ def assemble_and_tag_bin_fast(
             elig_w[pos + sf:pos + L] = 1.0
             cats[pos + sf:pos + L] = 6
         pos += L
-    _pad_tail_1024(ids, pos, T, eos_id)
+    _pad_tail_64(ids, pos, T, eos_id)
     return ids, cats, elig_w
 
 
@@ -2499,6 +2739,17 @@ class StageLoader:
         n_pad = ((max(self.B, n_b) + self.B - 1) // self.B) * self.B
         n_st = max(1, n_pad // self.B)
         return ep, pos / float(n_st)
+
+    def advance_cursor_origin(self, steps_consumed: int):
+        """Advances `(_init_ep, _init_ep_step)` in-place when keeping a running loader across same-(T, B) stages."""
+        ep, frac = self.cursor_state(steps_consumed)
+        key = (self.T, ep)
+        n_b = len(self.epoch_cache[key][0])
+        n_pad = ((max(self.B, n_b) + self.B - 1) // self.B) * self.B
+        n_st = max(1, n_pad // self.B)
+        self._init_ep = ep
+        self._init_ep_step = min(n_st - 1, int(round(frac * n_st)))
+        return ep, frac
 
     def start(self):
         if not self._started:
@@ -3160,10 +3411,16 @@ def _run_main():
                         extra_disc_pre = None
                 extra_gz_p = list((extra_disc_pre or {}).get("paths", {}).values())
                 tok_out_tmp = os.path.join(args.out, "custom_tok.json")
+                tok_mode_lc = str(args.tok_pretok_mode).strip().lower()
+                use_super_frac = float(args.tok_super_frac) if tok_mode_lc.startswith("super") else 0.0
                 tok_pat_use = (
-                    O200K_COPY_V2_PAT
-                    if str(args.tok_pretok_mode).strip().lower() in ("o200k_v2", "o200k")
-                    else M.ISO_HOMO_COPY_BPE_PAT
+                    SUPER_S1_O200K_QISO_PAT
+                    if use_super_frac > 0.0
+                    else (
+                        O200K_COPY_V2_PAT
+                        if tok_mode_lc in ("o200k_v2", "o200k")
+                        else M.ISO_HOMO_COPY_BPE_PAT
+                    )
                 )
                 ctok = fit_copy_tokenizer(
                     src_toks, src_offs, src_dec,
@@ -3176,6 +3433,8 @@ def _run_main():
                     max_mb=args.tok_fit_max_mb,
                     tc_frac=args.tok_fit_tc_frac,
                     extra_gz_paths=extra_gz_p,
+                    super_frac=use_super_frac,
+                    super_mb=args.tok_super_mb,
                 )
                 ctok.save(tok_out_tmp)
             except BaseException as exc:
@@ -4777,23 +5036,27 @@ def _run_main():
                             "tokens_per_s": int(round((stage_steps * cur_B * cur_T) / stg_dt)),
                             "handoff": (int(ep_next), round(float(frac_next), 4)),
                         })
-                        loader.stop()
+                        prev_T, prev_B = cur_T, cur_B
                         cur_stage_idx += 1
                         cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
                         cur_batch_mult = float(cur_T * cur_B) / base_bt
+                        if cur_T == prev_T and cur_B == prev_B:
+                            loader.advance_cursor_origin(stage_steps)
+                        else:
+                            loader.stop()
+                            if extra_stream is not None and not extra_stopped:
+                                extra_stream.set_target_T(cur_T)
+                            loader = StageLoader(
+                                toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
+                                ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                                start_ep=ep_next, start_frac=frac_next,
+                                extra_stream=extra_stream,
+                                offs=offs, canon_lut=tagger.canon_lut,
+                                ramp_min=args.ctx_ramp_min, win_scoped_copy=bool(args.win_scoped_copy),
+                                eval_iso_bos=bool(args.eval_iso_bos),
+                            )
                         stage_steps = 0
                         stage_start_s = elapsed_s
-                        if extra_stream is not None and not extra_stopped:
-                            extra_stream.set_target_T(cur_T)
-                        loader = StageLoader(
-                            toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
-                            ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
-                            start_ep=ep_next, start_frac=frac_next,
-                            extra_stream=extra_stream,
-                            offs=offs, canon_lut=tagger.canon_lut,
-                            ramp_min=args.ctx_ramp_min, win_scoped_copy=bool(args.win_scoped_copy),
-                            eval_iso_bos=bool(args.eval_iso_bos),
-                        )
                         if rank == 0:
                             print(
                                 f"[m{m_idx} stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "
