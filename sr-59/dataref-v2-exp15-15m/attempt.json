@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "fc2e887379ed0c25b29a6d5b5ebdabb0478eeff54267e063a52fb5f11be0e7e1",
+  "tarball": "/workspace/sr59_dataref_v2_exp15_15m.tar.gz",
+  "tarball_60m": "/workspace/sr59_dataref_v2_exp15_60m.tar.gz",
+  "submission_sha256_60m": "61de5b1c2f2f04d05b595e5b8a6029af5895b75f12eca0897fcba166e978b424",
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "status": "verified_fallback_pending_exp16_crn",
+  "notes": "DATA_TRACK v2 15m treatment exp15 (11/11 frozen trunk SHA-256 identical, preflight --static 7/7 + 2-rank DDP + nanotb.score --stateless PASS): band-safe rare 4-gram dead-obs elision (with int64 shift fix & 0x10 think_dead + 0x20 seam masking) + LRInt-ZeroAux pure cooldown + OOF-gated FoldedPieceTau-6 atop exp14."
+}
