@@ -1,10 +1,14 @@
 {
   "agent": "sr-28",
   "campaign": "speedrun",
-  "branch": "sr-28/data-v2-ctrl15m",
+  "branch": "sr-28/data-v2-exp05-pipe-15m",
   "parent_commits": [
-    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
-    "sr-30/exp07-b60m-inkling2-unloop12-group@3a44b744"
+    "sr-28/data-v2-ctrl15m@57dca9f9b",
+    "sr-28/data-v2-exp04-fastsetup-15m@70f218c90",
+    "sr-20/exp13c-dataref-v2-wsc2-argd-cd76-lbrace15@552d88ef9",
+    "sr-02/exp12-data-v2-shm-extra-fasttag-15m@192f8610e",
+    "sr-25/exp01-data-v2-fastretok-15m@a44a58c7",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2"
   ],
-  "hypothesis": "[Data Track v2][15m Control] Verbatim 15-minute reference control of /opt/start/data_ref/ v2 (16:25 UTC, 12L faithful single-pass Inkling 2 Mini + nanotb/463 inference_mode-fixed SPLIT_FAR/attnres_v2 kernels, 0.14013 at 1h in 6,675 steps) per DATA_TRACK.md ('Use v2 as the baseline for every data experiment from now on (re-run your own 15-minute baseline on v2)'). All 13/13 non-train.py Python sources are 100% SHA-256 identical to /opt/start/data_ref/ v2; ONLY budget.json={'seconds': 900, 'test_time_adaptation': false} and --target_train_wall=790.0 (preserving 3600-3490 = 900-790 = 110s save+score margin) are set."
+  "hypothesis": "[B][Data Track v2][15m][#c536f8b] Pure zero-loss-drift CPU setup + 8-rank DDP lockstep throughput rung on frozen data_ref v2 (11/11 non-data .py 100% SHA-256 identical to /opt/start/data_ref/ v2; stock ISO_HOMO_COPY_BPE_PAT, strip_sys_bpe=1, data_ref loss/packing/holdout semantics preserved): (1) Cap pre-import RAYON_NUM_THREADS (eliminating 80-thread Rayon BpeTrainer spin-thrash) + parallelize extra_stream.auto_discover_subsets + fuse SourceDecoder.decode_body + CopyTikTok.encode_to_numpy + PyArrow pc.take zero-copy assistant tagger + 4 zero-torch pretag workers/rank + zero-torch /dev/shm .pkl ExtraWindowStream spawn workers + zlib.decompressobj gzip reader; (2) Synchronize ExtraWindowStream.should_use_extra(slot_seq) via splitmix64(seed ^ slot_seq) across all 8 DDP ranks to eliminate per-step primary/extra sequence-density straggler stalls before dist.all_reduce; (3) Keep StageLoader live across same-shape Stage 2->3 (32768x8 -> 32768x8) transition (mark_stage_anchor) and pre-import per-rank TMPDIR/tempfile.tempdir (N5) + dual root/train --data resolution (N3)."
 }
