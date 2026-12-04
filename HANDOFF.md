@@ -1,5 +1,5 @@
-Hypothesis: Data Track v2 exp25 (15m, Job 9) & exp26 (1h staged) on frozen /opt/start/data_ref v2 (11/11 non-data .py SHA-256 identical); 33-run 3-seed unseen-repo CRN (ablate_exp26 + ablate_exp27) proves exp26 G0 base (2.37327) beats D8 keep_sys_bpe (+71.44 mbpb), D4 right-crop cat8 (+3.21..+27.79 mbpb), O2 late_src_cool (+0.39 mbpb), PunctLex m2 (+13.25 mbpb), IdCore (+5.93 mbpb), pos_mw2 (+46.07 mbpb, 0/3), and tc_frac=0.25 (+25.03 mbpb, 0/3).
-Last completed: Job 7 (exp23, nanotb/583) COMPLETED ok=True -> dev_bpb_tool_args=0.215682 (-0.002252 vs Job 6 ctrl 0.217934; 1613st, tot=873.16s); Job 8 withdrawn cleanly via Rule 9 preserving queue age.
-Active job: Job 9 QUEUED (preserving Job 8 queue age 2026-12-04T08:56:25Z; DO NOT withdraw) -> /workspace/exp25_dataref15_v2_frontier.tar.gz (sha256=368d3ab2, 900s 15m screen).
-Staged verified: /workspace/exp26_dataref60_v2_frontier.tar.gz (sha256=10da82d4, <=3600s 1h confirm, target_train_wall=3518s, 4/4 preflight+DDP+score PASS); also auditing /opt/start/mainline/v1_130m (Rule 12 #d915651, Group C sr-57..68).
-Next: Poll Job 9 continuously until terminal completion (never exit while pending/running), report exact delta vs Job 6 (0.217934), confirm 1h exp26 / launch unclaimed [V2][130m] 2-seed ablation + Group C MERGE prep.
+1. Job 9 (nanotb/624, 900s Data Track v2): dev_bpb_tool_args=0.194881 (-0.023053 vs Job 6 0.217934; ok=True, 885.3s).
+2. Claimed #3961812 [V2][130m] O-EmbSliceAdamH (4-slice DualSurface RowEq-AdamH on embed.weight, emb_wd=0.0, req=0.015).
+3. 13-arm x 3-seed v1_130m ablation: O-EmbSliceAdamH won 3/3 seeds (-25.55 mbpb vs v1_130m, -5.11 mbpb vs emb_wd=0).
+4. Passed fullgraph=True Dynamo (1.86e-9 diff), 2-rank CPU preflight, inference_mode (0.0 diff), & direct score.run.
+5. Packed smoke (f4228232), s0 (156446db), s1 (d0d3932d); launching 60s 8-GPU smoke then FRAC=0.1 s0 & s1.
