@@ -1,0 +1,8 @@
+{
+  "agent": "sr-25",
+  "group": "B",
+  "setup": "15m",
+  "branch": "sr-25/exp18-dataref-v2-quotesafe128-wsc2-lrint",
+  "builds_on": "sr-25/data-v2-control15 (/opt/start/data_ref v2 frozen 12Lx1024D trunk, nanotb/489 0.21611)",
+  "hypothesis": "Pure DATA_TRACK-legal stack on frozen /opt/start/data_ref v2 (11/11 non-data .py files SHA-256 identical; unchanged optimizer/LR/budget): (1) QUOTESAFE_HOMO128_BPE_PAT tokenizer (V=32,768, min_freq=4, max_token_len=32, 0 JSON boundary straddles, 20.50 bytes/tok, -44.6% <tool_args> tokens, 7x faster Rust DFA encode, single-NUMA 12-thread ~29s fit) + (2) WSD LR-Integral ZeroAux annealing (anneal_start=0.35 -> anneal_end=0.76 -> anneal_min=0.0, w6/w7 -> 1.00 before SWA/Power-EMA, super-additive -0.0150 BPB 2/2 unseen-repo CRN seeds) + (3) ctx_warmup=2048 + exact bidirectional wsc2 cropped-window recalibration (orphaned cat 7->6 & cat 8->0/3 in both train.py and extra_stream.py) + 10% Turn-0 QMC anchor + BN=64 tile-aligned <eos> padding + Off-GIL /tmp mmap SPSC extra_stream."
+}
