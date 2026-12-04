@@ -33,6 +33,8 @@ except Exception:
 _ALNUM_RE = re.compile(rb"[a-z0-9_]+")
 _DIGIT_RE = re.compile(rb"[0-9]")
 _TRIM_PUNCT = b".,/:;!?()[]{}<>='\"+-*&|^~@$#`\r\n\t\\"
+_PUNCTLEX_LEAD_DELIM_GE2_RE = re.compile(rb"^([._/:\-\"'`(\[{<@$=+#~,;!|\\&*?^%]+)([a-z0-9_]{2,})$")
+_PUNCTLEX_HAS_ALPHA_RE = re.compile(rb"[a-z]")
 _CHUNK_M = 64
 _MAX_ROWS_CACHE = 16
 _ROWS_META_CACHE = {}
@@ -473,7 +475,13 @@ def _get_rows_meta(r: torch.Tensor, v: int) -> _RowsMeta:
     return meta
 
 
-def surface_rows(pieces, canonical, specials=(), idcore: bool = False) -> torch.Tensor:
+def surface_rows(
+    pieces,
+    canonical,
+    specials=(),
+    idcore: bool = False,
+    punctlex: bool = False,
+) -> torch.Tensor:
     """Build `[V, 3]` int64 lookup rows `(lemma_id, prefix3_id, suffix3_id)` from `pieces`."""
     V = len(pieces)
     out = np.repeat(np.arange(V, dtype=np.int64)[:, None], 3, axis=1)
@@ -489,6 +497,25 @@ def surface_rows(pieces, canonical, specials=(), idcore: bool = False) -> torch.
         if norm and _ALNUM_RE.fullmatch(norm):
             numerical = _DIGIT_RE.sub(b"#", norm)
             keys = ((0, norm), (1, numerical[:3]), (2, numerical[-3:]))
+        elif punctlex:
+            m = _PUNCTLEX_LEAD_DELIM_GE2_RE.match(norm) if norm else None
+            if m is not None and _PUNCTLEX_HAS_ALPHA_RE.search(m.group(2)):
+                stem = m.group(2)
+                numerical = _DIGIT_RE.sub(b"#", stem)
+                keys = ((0, stem), (1, numerical[:3]), (2, numerical[-3:]))
+            elif idcore:
+                core = norm.strip(_TRIM_PUNCT)
+                if len(core) >= 2 and _ALNUM_RE.fullmatch(core) and len(core.strip(b"_")) >= 2:
+                    numerical = _DIGIT_RE.sub(b"#", core)
+                    keys = ((0, core), (1, numerical[:3]), (2, numerical[-3:]))
+                elif norm and (b"\n" not in c and b"\r" not in c and b"\t" not in c):
+                    keys = ((0, norm), (1, c), (2, c))
+                else:
+                    keys = ((0, c), (1, c), (2, c))
+            elif norm and (b"\n" not in c and b"\r" not in c and b"\t" not in c):
+                keys = ((0, norm), (1, c), (2, c))
+            else:
+                keys = ((0, c), (1, c), (2, c))
         elif idcore:
             core = norm.strip(_TRIM_PUNCT)
             if len(core) >= 2 and _ALNUM_RE.fullmatch(core) and len(core.strip(b"_")) >= 2:

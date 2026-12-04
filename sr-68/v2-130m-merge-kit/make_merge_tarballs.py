@@ -29,8 +29,14 @@ COMPONENT_FLAGS = {
     "doc_pack": ["--doc_pack", "1"],
     "snake_qfix": ["--snake_qfix", "1"],
     "D8": ["--d8_sysmacro", "1"],
+    "homoconj_bpe": ["--homoconj_bpe", "1"],
     "lex_idcore": ["--lex_idcore", "1"],
+    "lex_punct": ["--lex_punct", "1"],
+    "forge_rare": ["--forge_rare", "1"],
+    "piecetau": ["--fold_piece_tau", "1"],
     "O2": ["--o2_late_cal", "1"],
+    "O4": ["--lr_mult", "0.72"],
+    "O5": ["--wsd_shape", "1msqrt"],
     "O1": ["--avg_kind", "swa_sph05"],
     "O1b": ["--avg_kind", "ema_slow_sph075"],
     "K1": ["--use_mtp", "0"],
@@ -42,7 +48,9 @@ COMPONENT_FLAGS = {
     "K5": ["--head_drop_peak", "0.0"],
     "K6": ["--flat_ce", "1"],
     # Group D single-file kernel swaps / fallbacks
+    "G2": [],
     "G5": [],
+    "G6": [],
     "no_G1": [],
     "no_G4": [],
 }
@@ -60,8 +68,12 @@ def build_variant_dir(
         shutil.rmtree(dst_dir)
     shutil.copytree(BASE_DIR, dst_dir)
 
+    if "G2" in components:
+        shutil.copy2(os.path.join(OPT_KERNELS_DIR, "g2_model.py"), os.path.join(dst_dir, "model.py"))
     if "G5" in components:
         shutil.copy2(os.path.join(OPT_KERNELS_DIR, "g5_inkling_attnres_v2.py"), os.path.join(dst_dir, "inkling_attnres_v2.py"))
+    if "G6" in components:
+        shutil.copy2(os.path.join(OPT_KERNELS_DIR, "g6_optim_zero1.py"), os.path.join(dst_dir, "optim_zero1.py"))
     if "no_G1" in components:
         shutil.copy2(os.path.join(STOCK_V1_DIR, "inkling_attn_fused.py"), os.path.join(dst_dir, "inkling_attn_fused.py"))
         for extra_gl in ("sr72_attn_gl.py", "sr72_attn_gl2.py"):
@@ -91,9 +103,9 @@ def build_variant_dir(
     while i < len(extra_args):
         k = extra_args[i].lstrip("-")
         v = extra_args[i + 1]
-        if k in ("variant_name", "avg_kind"):
+        if k in ("variant_name", "avg_kind", "wsd_shape"):
             overrides[k] = str(v)
-        elif k in ("beta_conj_peak", "head_drop_peak"):
+        elif k in ("beta_conj_peak", "head_drop_peak", "lr_mult"):
             overrides[k] = float(v)
         else:
             overrides[k] = int(v)
@@ -178,7 +190,11 @@ if __name__ == "__main__":
         build_variant_dir(
             test_dir,
             variant_name="v2_130m_selftest_all_axes",
-            components=["D9", "D4_wincats", "D5b", "doc_pack", "snake_qfix", "D8", "lex_idcore", "O1b", "O2", "G5"],
+            components=[
+                "D9", "D4_wincats", "D5b", "doc_pack", "snake_qfix", "D8", "homoconj_bpe",
+                "lex_idcore", "lex_punct", "forge_rare", "piecetau",
+                "O1b", "O2", "O4", "O5", "G2", "G5", "G6",
+            ],
             seed=0,
             smoke=False,
             seconds=5400,

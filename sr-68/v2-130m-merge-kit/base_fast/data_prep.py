@@ -416,6 +416,19 @@ ISO_SNAKE_QFIX_PAT = (
     r' ?[^\s\\\p{L}\p{N}_]+|_+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
 )
 
+_RE_GUTTER_LINE_STR = re.compile(r"([\r\n]+) *[0-9]{1,6}\t")
+_RE_TC_SPAN_STR = re.compile(r"<tool_call>.*?</tool_call>", re.S)
+
+
+def _rfc8259_escape_str(s: str) -> str:
+    return (
+        s.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+
 
 def fit_copy_tokenizer(
     src_toks,
@@ -428,6 +441,8 @@ def fit_copy_tokenizer(
     slice_toks: int = 4096,
     max_mb: float = 48.0,
     tc_frac: float = 0.10,
+    conj_frac: float = 0.0,
+    rr_tc: bool = False,
     extra_gz_paths: list[str] | None = None,
     d8_sysmacro: bool = False,
 ) -> M.CopyTikTok:
@@ -443,7 +458,9 @@ def fit_copy_tokenizer(
     rng = np.random.default_rng(seed + 1337)
 
     raw_budget = int(max(4.0, float(max_mb)) * 1024 * 1024)
-    tc_budget = int(raw_budget * max(0.0, min(0.30, float(tc_frac))))
+    tc_cap = 1.50 if rr_tc else 0.30
+    tc_budget = int(raw_budget * max(0.0, min(tc_cap, float(tc_frac))))
+    conj_budget = int(raw_budget * max(0.0, min(1.00, float(conj_frac))))
     sl_toks = max(512, int(slice_toks))
 
     cand_n = min(n_avail, max(n_fit, int(n_fit * 2)))
@@ -501,21 +518,55 @@ def fit_copy_tokenizer(
     tc_spans: list[str] = []
     tc_bytes = 0
     if tc_budget > 0:
-        for s in texts:
-            pos_tc = 0
-            while tc_bytes < tc_budget:
-                p0 = s.find("<tool_call>", pos_tc)
-                if p0 < 0:
+        if rr_tc:
+            per_doc_tc: list[list[str]] = []
+            for s in texts:
+                doc_sp: list[str] = []
+                pos_tc = 0
+                while True:
+                    p0 = s.find("<tool_call>", pos_tc)
+                    if p0 < 0:
+                        break
+                    p1 = s.find("</tool_call>", p0 + 11)
+                    if p1 < 0:
+                        break
+                    doc_sp.append(s[p0 : p1 + 12])
+                    pos_tc = p1 + 12
+                if doc_sp:
+                    per_doc_tc.append(doc_sp)
+            rr_pool: list[str] = []
+            rnd = 0
+            while True:
+                added = False
+                for doc_sp in per_doc_tc:
+                    if rnd < len(doc_sp):
+                        rr_pool.append(doc_sp[rnd])
+                        added = True
+                if not added:
                     break
-                p1 = s.find("</tool_call>", p0 + 11)
-                if p1 < 0:
-                    break
-                span = s[p0 : p1 + 12]
+                rnd += 1
+            k_rr = 0
+            while rr_pool and tc_bytes < tc_budget:
+                span = rr_pool[k_rr % len(rr_pool)]
                 tc_spans.append(span)
                 tc_bytes += len(span)
-                pos_tc = p1 + 12
-            if tc_bytes >= tc_budget:
-                break
+                k_rr += 1
+        else:
+            for s in texts:
+                pos_tc = 0
+                while tc_bytes < tc_budget:
+                    p0 = s.find("<tool_call>", pos_tc)
+                    if p0 < 0:
+                        break
+                    p1 = s.find("</tool_call>", p0 + 11)
+                    if p1 < 0:
+                        break
+                    span = s[p0 : p1 + 12]
+                    tc_spans.append(span)
+                    tc_bytes += len(span)
+                    pos_tc = p1 + 12
+                if tc_bytes >= tc_budget:
+                    break
 
     specials = list(CANONICAL_SPECIALS)
     special_set = set(specials)
@@ -576,6 +627,7 @@ def fit_copy_tokenizer(
             sys_sample_texts.append(M.SYSTEM_HEADER + bd + "<|eot_id|>\nhello")
 
     chunks: list[str] = []
+    per_doc_conj: list[list[str]] = []
     strip_bd = not bool(d8_sysmacro)
     for s in texts:
         sc = s
@@ -588,8 +640,34 @@ def fit_copy_tokenizer(
                 sc = sc.replace(st, "\n")
         for j in range(0, len(sc), 4096):
             chunks.append(sc[j : j + 4096])
+        if conj_budget > 0:
+            ctx_only = _RE_TC_SPAN_STR.sub("\n", sc) if "<tool_call>" in sc else sc
+            ungut = _RE_GUTTER_LINE_STR.sub(r"\1", ctx_only)
+            esc = _rfc8259_escape_str(ungut)
+            doc_cj = [esc[j : j + 4096] for j in range(0, len(esc), 4096) if esc[j : j + 4096].strip()]
+            if doc_cj:
+                per_doc_conj.append(doc_cj)
     for span in tc_spans:
         chunks.append(span)
+    if conj_budget > 0 and per_doc_conj:
+        cj_pool: list[str] = []
+        rnd_c = 0
+        while True:
+            added_c = False
+            for doc_cj in per_doc_conj:
+                if rnd_c < len(doc_cj):
+                    cj_pool.append(doc_cj[rnd_c])
+                    added_c = True
+            if not added_c:
+                break
+            rnd_c += 1
+        cj_bytes = 0
+        k_cj = 0
+        while cj_pool and cj_bytes < conj_budget:
+            ch_c = cj_pool[k_cj % len(cj_pool)]
+            chunks.append(ch_c)
+            cj_bytes += len(ch_c)
+            k_cj += 1
 
     n_bpe = max(256, int(target_vocab) - len(specials) - len(bodies))
     tok = Tokenizer(models.BPE())
@@ -2074,6 +2152,7 @@ def build_sandbox_frac_store(
     doc_pack: bool = False,
     snake_qfix: bool = False,
     d8_sysmacro: bool = False,
+    homoconj_bpe: bool = False,
 ):
     """Fits `CopyTikTok` (`seed=0`) and builds the bit-exact `FRAC` mmap store across all DDP ranks."""
     import model as M
@@ -2134,7 +2213,9 @@ def build_sandbox_frac_store(
             pat_str=tok_pat_str,
             slice_toks=4096,
             max_mb=48.0,
-            tc_frac=0.10,
+            tc_frac=(0.60 if homoconj_bpe else 0.10),
+            conj_frac=(0.30 if homoconj_bpe else 0.0),
+            rr_tc=bool(homoconj_bpe),
             extra_gz_paths=[],
             d8_sysmacro=bool(d8_sysmacro),
         )
@@ -2280,7 +2361,9 @@ def build_sandbox_frac_store(
                     pat_str=tok_pat_str,
                     slice_toks=4096,
                     max_mb=48.0,
-                    tc_frac=0.10,
+                    tc_frac=(0.60 if homoconj_bpe else 0.10),
+                    conj_frac=(0.30 if homoconj_bpe else 0.0),
+                    rr_tc=bool(homoconj_bpe),
                     extra_gz_paths=extra_gz_p,
                     d8_sysmacro=bool(d8_sysmacro),
                 )
