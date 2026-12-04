@@ -1,0 +1,15 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-v2-escape-census",
+  "builds_on": [
+    "sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa"
+  ],
+  "type": "CPU-only occurrence-weighted census of missing RFC-8259 escaped vocabulary partners on primary /data/train arguments; no submission archive created or modified",
+  "protocol": "Load train-only replay CopyTikTok (/tmp/argweight50-scratch/tok.json, sha256=2aa59302...) with frozen /opt/start/data_ref/model.py (sha256=45ddb48b...) and enumerate all 1,171 mergeable pieces whose native 5-substitution rfc8259_escape_bytes(b) != b is absent from mergeable_ranks. Across every 8th of the first 512 primary train sessions in /data/train/sessions.jsonl.gz (64 docs, 1,989 post-<think> <tool_args> spans, 1,007,643 UTF-8 bytes, 253,689 last-byte argument tokens), partition every exact byte-substring match into four disjoint structural buckets against pretokenizer chunk boundaries and native token boundaries, and compute exact weighted-interval-DP upper bounds.",
+  "result": "4/4 unit & replay tests OK (0.57s). Only 210 of 1,171 missing escaped types occur at least once across 1,007,643 argument bytes. Of 16,215 total substring hits: 12,142 (74.88%) lie strictly inside a single longer native token (zero savings, dominated by odd-indent prefixes inside 4/8-space newline tokens); 471 (2.90%) straddle an internal multi-token BPE split inside one chunk; 3,454 (21.30%, 2,210 non-overlapping = 0.871% of argument tokens) cross an ISO_HOMO_COPY_BPE_PAT pretokenizer boundary before backslash (led by (\\\", =\\\", \\\\\\\", -\\\", :\\\", }\\\", [\\\"); and only 148 (0.91%) align with >=2 native tokens inside one pretoken chunk, capping non-overlapping direct token savings under the frozen pretokenizer at 146 / 253,689 argument tokens (0.0576%). Rules out vocabulary-only missing-escape injection under frozen ISO_HOMO_COPY_BPE_PAT; staged matched GPU arms (data-v2-control15 then data-v2-tag-bytejoin) remain unchanged.",
+  "submission_sha256": null,
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "Negative/bounding CPU finding: 1,171 missing escaped types reduce to 146/253,689 (0.058%) direct argument-token oracle savings under frozen ISO_HOMO_COPY_BPE_PAT; 21.3% of hits (2,210 non-overlapping, 0.871% of argument tokens) require pretokenizer boundary changes rather than BPE merge additions."
+}

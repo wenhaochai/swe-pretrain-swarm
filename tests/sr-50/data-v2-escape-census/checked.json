@@ -1,0 +1,209 @@
+{
+  "arg_totals": {
+    "arguments": 1989,
+    "bytes": 1007643,
+    "bytes_per_token": 3.971962,
+    "tokens_last_byte": 253689
+  },
+  "hit_partition": {
+    "cross_chunk": 3454,
+    "hits": 16215,
+    "inside_chunk_aligned": 148,
+    "inside_chunk_multi_token_unaligned": 471,
+    "inside_single_token": 12142
+  },
+  "pins": {
+    "model_py_sha256": "45ddb48bb88df1936218d9837157cab838a7b3ec556167609c84c1a614cb10fd",
+    "replay_tok_sha256": "2aa59302a5ab2fb5a7c16fc770bbbdb09d28efb989302838a7c7d1aad1abf937"
+  },
+  "sample": {
+    "docs": 64,
+    "sessions_gz": "/data/train/sessions.jsonl.gz",
+    "start": 0,
+    "step": 8,
+    "stop": 512
+  },
+  "token_bounds": {
+    "cross_chunk_nonoverlap": 2210,
+    "cross_chunk_nonoverlap_frac_of_arg_tokens": 0.00871145,
+    "direct_savings_frac_of_arg_tokens": 0.00057551,
+    "direct_savings_oracle": 146
+  },
+  "top_types": {
+    "cross_chunk": [
+      [
+        "(\\\"",
+        444
+      ],
+      [
+        "=\\\"",
+        376
+      ],
+      [
+        "\\\\\\\"",
+        276
+      ],
+      [
+        "-\\\"",
+        183
+      ],
+      [
+        ":\\\"",
+        160
+      ],
+      [
+        "}\\\"",
+        154
+      ],
+      [
+        ":\\\",",
+        137
+      ],
+      [
+        "[\\\"",
+        131
+      ],
+      [
+        " \\\\\\\"",
+        97
+      ],
+      [
+        "}\\\",",
+        83
+      ]
+    ],
+    "inside_chunk_aligned": [
+      [
+        "\\n                         ",
+        34
+      ],
+      [
+        "\\\"^",
+        11
+      ],
+      [
+        " \\\"...",
+        9
+      ],
+      [
+        "\\n                             ",
+        9
+      ],
+      [
+        "\\\"`,",
+        7
+      ],
+      [
+        "\\n                     ",
+        5
+      ],
+      [
+        "\\n                                  ",
+        5
+      ],
+      [
+        "\\\"]`",
+        5
+      ],
+      [
+        " \\\"==",
+        5
+      ],
+      [
+        "\\\\n                   ",
+        4
+      ]
+    ],
+    "inside_chunk_multi_token_unaligned": [
+      [
+        "\\n                     ",
+        62
+      ],
+      [
+        "\\n       ",
+        39
+      ],
+      [
+        "\\n               ",
+        39
+      ],
+      [
+        "\\n                         ",
+        31
+      ],
+      [
+        "\\n                          ",
+        28
+      ],
+      [
+        "\\n                           ",
+        28
+      ],
+      [
+        "\\n                             ",
+        19
+      ],
+      [
+        "\\n                              ",
+        17
+      ],
+      [
+        "\\n                               ",
+        17
+      ],
+      [
+        "\\n                                 ",
+        15
+      ]
+    ],
+    "inside_single_token": [
+      [
+        "\\n       ",
+        7048
+      ],
+      [
+        "\\n\\n ",
+        1231
+      ],
+      [
+        "\\n\\n   ",
+        1231
+      ],
+      [
+        "\\n               ",
+        757
+      ],
+      [
+        "\\n\\n     ",
+        696
+      ],
+      [
+        "\\n\\n       ",
+        696
+      ],
+      [
+        "\\\"==",
+        159
+      ],
+      [
+        " \\\"==",
+        148
+      ],
+      [
+        "\\n                     ",
+        41
+      ],
+      [
+        "\\n\\n         ",
+        34
+      ]
+    ]
+  },
+  "vocab": {
+    "escapable_pieces": 1318,
+    "mergeable_pieces": 32754,
+    "missing_escaped_types": 1171,
+    "observed_missing_types_in_args": 210,
+    "vocab_size": 32768
+  }
+}
