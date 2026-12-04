@@ -585,7 +585,7 @@ class ToolArgsTokenTagger:
 
                 if body_end > c_start:
                     body_ids = ids_no_eos[c_start:body_end]
-                    b_raw = b"".join(pb[int(t)] for t in body_ids)
+                    b_raw = b"".join(map(pb.__getitem__, body_ids.tolist()))
                     lens = pb_lens[body_ids]
                     ends = np.cumsum(lens, dtype=np.int64)
                     last_b = ends - 1
@@ -746,28 +746,89 @@ def discover_all_sources(train_dir: str, include_extra: bool = True) -> list[dic
 _RE_HDR_REPO = re.compile(rb'"repo_key"\s*:\s*("([^"]*)"|null)')
 _RE_HDR_LANG = re.compile(rb'"language"\s*:\s*("([^"]*)"|null)')
 
+_LANG_SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("js", "javascript"),
+    ("ts", "typescript"),
+    ("py", "python"),
+    ("cpp", "c++", "cxx"),
+    ("go", "golang"),
+    ("rs", "rust"),
+    ("rb", "ruby"),
+    ("cs", "csharp", "c#"),
+    ("kt", "kotlin"),
+)
+_LANG_EQUIV_MAP: dict[str, tuple[str, ...]] = {
+    alias: grp for grp in _LANG_SYNONYM_GROUPS for alias in grp
+}
+
+
+def _expand_lang_synonyms(langs: set[str]) -> set[str]:
+    out: set[str] = set()
+    for lg in langs:
+        norm = lg.strip().lower()
+        if not norm:
+            continue
+        out.add(norm)
+        for eq in _LANG_EQUIV_MAP.get(norm, ()):
+            out.add(eq)
+    return out
+
+
+def _open_gz_line_reader(gz_path: str, buf_bytes: int = 8 << 20):
+    """Returns `(line_iterable, cleanup_fn)` using `pigz -dc` -> `pyarrow` C++ -> `gzip.open`."""
+    pigz = shutil.which("pigz")
+    if pigz is not None:
+        proc = subprocess.Popen([pigz, "-dc", gz_path], stdout=subprocess.PIPE, bufsize=buf_bytes)
+        assert proc.stdout is not None
+
+        def _close_proc() -> None:
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except Exception:
+                pass
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+        return proc.stdout, _close_proc
+
+    if _HAS_PA:
+        raw_in = _pa.input_stream(gz_path, compression="gzip")
+        buf_in = io.BufferedReader(raw_in, buffer_size=buf_bytes)
+
+        def _close_pa() -> None:
+            try:
+                buf_in.close()
+            finally:
+                try:
+                    raw_in.close()
+                except Exception:
+                    pass
+
+        return buf_in, _close_pa
+
+    gz_f = gzip.open(gz_path, "rb")
+    return gz_f, gz_f.close
+
 
 def _sample_gz_raw_lines(gz_path: str, max_lines: int) -> list[bytes]:
     out: list[bytes] = []
     if max_lines <= 0 or not os.path.isfile(gz_path):
         return out
-    if _HAS_PA:
-        with _pa.input_stream(gz_path, compression="gzip") as raw:
-            buf = io.BufferedReader(raw, buffer_size=2 << 20)
-            for _ in range(max_lines):
-                ln = buf.readline()
-                if not ln:
+    reader, close_fn = _open_gz_line_reader(gz_path, buf_bytes=2 << 20)
+    try:
+        for raw_ln in reader:
+            if raw_ln.strip():
+                out.append(raw_ln)
+                if len(out) >= max_lines:
                     break
-                if ln.strip():
-                    out.append(ln)
-        return out
-    with gzip.open(gz_path, "rb") as f:
-        for _ in range(max_lines):
-            ln = f.readline()
-            if not ln:
-                break
-            if ln.strip():
-                out.append(ln)
+    finally:
+        close_fn()
     return out
 
 
@@ -810,8 +871,54 @@ def _fast_header_domain(raw_ln: bytes, require_repo: bool, target_langs_bytes: s
     return True
 
 
-def _infer_target_domain_plan(train_dir: str, sources: list[dict], sample_lines: int = 256) -> dict:
-    """Dynamically infers target `repo_key` & `language` domain from `--data/train` with zero hardcoding."""
+def _scan_primary_domain_headers(prim_gz: str) -> tuple[int, int, int, set[str]]:
+    """Scans ALL lines of `--data/train/sessions.jsonl.gz` pre-`"text"` headers with zero prefix bias."""
+    n_p = 0
+    repo_cnt = 0
+    lang_cnt = 0
+    obs_langs: set[str] = set()
+    if not os.path.isfile(prim_gz):
+        return 0, 0, 0, obs_langs
+
+    reader, close_fn = _open_gz_line_reader(prim_gz, buf_bytes=8 << 20)
+    try:
+        for raw_ln in reader:
+            if not raw_ln.strip():
+                continue
+            n_p += 1
+            tp = raw_ln.find(b'"text":', 0, 1024)
+            if tp > 0:
+                hdr = raw_ln[:tp]
+                mr = _RE_HDR_REPO.search(hdr)
+                ml = _RE_HDR_LANG.search(hdr)
+                if mr is not None and ml is not None:
+                    rv = mr.group(2)
+                    lv = ml.group(2)
+                    if (rv is None or b"\\" not in rv) and (lv is None or b"\\" not in lv):
+                        if rv is not None and bool(rv.strip()):
+                            repo_cnt += 1
+                        if lv is not None and bool(lv.strip()):
+                            lang_cnt += 1
+                            obs_langs.add(lv.decode("utf-8", "ignore").strip().lower())
+                        continue
+            try:
+                obj = json.loads(raw_ln)
+            except Exception:
+                continue
+            rk = obj.get("repo_key")
+            if isinstance(rk, str) and bool(rk.strip()):
+                repo_cnt += 1
+            lg = obj.get("language")
+            if isinstance(lg, str) and bool(lg.strip()):
+                lang_cnt += 1
+                obs_langs.add(lg.strip().lower())
+    finally:
+        close_fn()
+    return n_p, repo_cnt, lang_cnt, obs_langs
+
+
+def _infer_target_domain_plan(train_dir: str, sources: list[dict]) -> dict:
+    """Dynamically infers target `repo_key` & `language` domain across ALL `--data/train` sessions."""
     prim_gz = os.path.join(train_dir, "sessions.jsonl.gz")
     passthrough = {
         "active": False,
@@ -819,28 +926,17 @@ def _infer_target_domain_plan(train_dir: str, sources: list[dict], sample_lines:
         "target_langs": [],
         "est_tok_share": 1.0,
         "src_modes": {int(s["sk"]): "all" for s in sources},
+        "src_shares": {int(s["sk"]): 1.0 for s in sources},
     }
     if len(sources) <= 1 or not os.path.isfile(prim_gz):
         return passthrough
 
-    prim_objs: list[dict] = []
-    for raw in _sample_gz_raw_lines(prim_gz, sample_lines):
-        try:
-            prim_objs.append(json.loads(raw))
-        except Exception:
-            continue
-    if not prim_objs:
+    n_p, repo_cnt, lang_cnt, obs_langs = _scan_primary_domain_headers(prim_gz)
+    if n_p <= 0:
         return passthrough
 
-    n_p = len(prim_objs)
-    repo_cnt = sum(1 for o in prim_objs if isinstance(o.get("repo_key"), str) and bool(o["repo_key"].strip()))
-    lang_vals = [
-        o["language"].strip().lower()
-        for o in prim_objs
-        if isinstance(o.get("language"), str) and bool(o["language"].strip())
-    ]
     require_repo = bool(repo_cnt >= int(0.90 * n_p))
-    target_langs = sorted(set(lang_vals)) if len(lang_vals) >= int(0.90 * n_p) else []
+    target_langs = sorted(_expand_lang_synonyms(obs_langs)) if lang_cnt >= int(0.90 * n_p) else []
     if not require_repo and not target_langs:
         return passthrough
 
@@ -884,13 +980,11 @@ def _infer_target_domain_plan(train_dir: str, sources: list[dict], sample_lines:
 
         st_repos_none = ("repos" in st_obj) and (st_obj.get("repos") is None)
         st_langs = st_obj.get("languages")
-        st_langs_subset = False
         st_langs_disjoint = False
         exact_lang_share: float | None = None
         if target_langs_set and st_langs is not None:
             if isinstance(st_langs, dict) and len(st_langs) > 0:
                 obs_l = {str(k).strip().lower() for k in st_langs.keys()}
-                st_langs_subset = obs_l <= target_langs_set
                 st_langs_disjoint = obs_l.isdisjoint(target_langs_set)
                 tot_l_cnt = sum(max(0, int(v)) for v in st_langs.values())
                 if tot_l_cnt > 0:
@@ -899,23 +993,17 @@ def _infer_target_domain_plan(train_dir: str, sources: list[dict], sample_lines:
                         for k, v in st_langs.items()
                         if str(k).strip().lower() in target_langs_set
                     )
-                    exact_lang_share = m_l_cnt / tot_l_cnt
+                    exact_lang_share = (0.0 if (require_repo and st_repos_none) else (m_l_cnt / tot_l_cnt))
             elif isinstance(st_langs, list) and len(st_langs) > 0:
                 obs_l = {str(k).strip().lower() for k in st_langs}
-                st_langs_subset = obs_l <= target_langs_set
                 st_langs_disjoint = obs_l.isdisjoint(target_langs_set)
-        elif not target_langs_set:
-            st_langs_subset = True
 
-        if n_match == 0 and ((require_repo and st_repos_none) or st_langs_disjoint):
+        if n_match == 0 and ((require_repo and st_repos_none) or (bool(target_langs_set) and st_langs_disjoint)):
             mode = "skip"
             exact_lang_share = 0.0
-        elif n_samp > 0 and n_match == n_samp and (not require_repo or not st_repos_none) and st_langs_subset:
-            mode = "all"
-            exact_lang_share = 1.0
         else:
             mode = "filter"
-            if exact_lang_share is not None and mode == "filter":
+            if exact_lang_share is not None:
                 known_w_match += sz_b * exact_lang_share
                 known_w_tot += sz_b
 
@@ -929,7 +1017,6 @@ def _infer_target_domain_plan(train_dir: str, sources: list[dict], sample_lines:
         if exact_sh is not None:
             sh_val = exact_sh
         elif known_prior is not None:
-            # `.jsonl.gz` sources without `languages` in stats.json may be sorted with target language first
             sh_val = min(samp_sh, known_prior)
         else:
             sh_val = samp_sh
@@ -1064,23 +1151,12 @@ def _encode_one_source_task(task: dict) -> dict:
                 _flush_batch(ft, fc)
             else:
                 gz_path = str(task["gz_path"])
-                decomp = shutil.which("pigz") or shutil.which("gzip")
-                proc = None
                 ptr = 0
                 next_want = int(sorted_lines[0])
                 bos_len = len(BOS_LITERAL)
+                raw_reader, close_reader = _open_gz_line_reader(gz_path, buf_bytes=8 << 20)
                 try:
-                    if decomp is not None:
-                        proc = subprocess.Popen([decomp, "-dc", gz_path], stdout=subprocess.PIPE, bufsize=1 << 23)
-                        assert proc.stdout is not None
-                        line_iter = enumerate(proc.stdout)
-                    elif _HAS_PA:
-                        raw_in = _pa.input_stream(gz_path, compression="gzip")
-                        line_iter = enumerate(io.BufferedReader(raw_in, buffer_size=4 << 20))
-                    else:
-                        line_iter = enumerate(gzip.open(gz_path, "rb"))
-
-                    for line_no, raw_ln in line_iter:
+                    for line_no, raw_ln in enumerate(raw_reader):
                         if line_no < next_want:
                             continue
                         p_pos = int(perm_pos_arr[ptr])
@@ -1126,19 +1202,7 @@ def _encode_one_source_task(task: dict) -> dict:
                             break
                     _flush_batch(ft, fc)
                 finally:
-                    if proc is not None:
-                        try:
-                            if proc.stdout is not None:
-                                proc.stdout.close()
-                        except Exception:
-                            pass
-                        if proc.poll() is None:
-                            proc.terminate()
-                            try:
-                                proc.wait(timeout=3.0)
-                            except subprocess.TimeoutExpired:
-                                proc.kill()
-                                proc.wait()
+                    close_reader()
                 if ptr != n_want:
                     raise RuntimeError(f"Source {name} (shard {tid}): expected {n_want} lines, visited {ptr}")
 
@@ -1250,6 +1314,17 @@ def build_sandbox_frac_store(
     eff_frac = min(frac, 0.02) if (is_smoke_lane and frac > 0.02) else frac
     sources = discover_all_sources(train_dir, include_extra=(not is_cpu_only))
 
+    need_dom = bool(use_target_domain) and (not is_cpu_only)
+    dom_passthrough = {
+        "active": False,
+        "require_repo": False,
+        "target_langs": [],
+        "est_tok_share": 1.0,
+        "src_modes": {int(s["sk"]): "all" for s in sources},
+        "src_shares": {int(s["sk"]): 1.0 for s in sources},
+    }
+    dom_rank = 1 if (use_ddp and world > 1 and need_dom) else 0
+
     if rank == 0:
         os.makedirs(out_dir, exist_ok=True)
         t_fit = time.perf_counter()
@@ -1273,27 +1348,24 @@ def build_sandbox_frac_store(
         )
         ctok_r0.save(ctok_out_path)
         fit_s = round(time.perf_counter() - t_fit, 2)
-        if use_target_domain and not is_cpu_only:
-            dom_plan_r0 = _infer_target_domain_plan(train_dir, sources)
-        else:
-            dom_plan_r0 = {
-                "active": False,
-                "require_repo": False,
-                "target_langs": [],
-                "est_tok_share": 1.0,
-                "src_modes": {int(s["sk"]): "all" for s in sources},
-                "src_shares": {int(s["sk"]): 1.0 for s in sources},
-            }
         tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
-        meta_bcast = [tmp_dir, fit_s, dom_plan_r0]
+        r0_bcast = [tmp_dir, fit_s]
     else:
-        meta_bcast = [None, 0.0, None]
+        r0_bcast = [None, 0.0]
+
+    # Overlap full `--data/train/sessions.jsonl.gz` header scan on Rank 1 with Rank 0 `fit_copy_tokenizer`
+    if need_dom and rank == dom_rank:
+        dom_bcast = [_infer_target_domain_plan(train_dir, sources)]
+    else:
+        dom_bcast = [dom_passthrough if not need_dom else None]
 
     if use_ddp:
-        dist.broadcast_object_list(meta_bcast, src=0)
-    tmp_dir = str(meta_bcast[0])
-    fit_s = float(meta_bcast[1])
-    dom_plan = dict(meta_bcast[2])
+        dist.broadcast_object_list(r0_bcast, src=0)
+        if need_dom:
+            dist.broadcast_object_list(dom_bcast, src=dom_rank)
+    tmp_dir = str(r0_bcast[0])
+    fit_s = float(r0_bcast[1])
+    dom_plan = dict(dom_bcast[0])
     dom_active = bool(dom_plan["active"]) and bool(use_target_domain) and (not is_cpu_only)
     require_repo = bool(dom_plan["require_repo"])
     target_langs = list(dom_plan["target_langs"])
@@ -1311,7 +1383,7 @@ def build_sandbox_frac_store(
 
     if dom_active:
         est_share = max(0.15, float(dom_plan["est_tok_share"]))
-        k_cand = min(N_sess, max(k_sess + 512, int(math.ceil((k_sess / est_share) * 1.28))))
+        k_cand = min(N_sess, max(k_sess + 512, int(math.ceil((k_sess / est_share) * 1.24))))
     else:
         k_cand = k_sess
 
