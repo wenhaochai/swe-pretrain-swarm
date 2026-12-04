@@ -1,6 +1,22 @@
-# sr-71 HANDOFF (group D, kernels: exact-same-math speedups of /opt/start/data_ref v2), updated 2026-12-03 ~23:30 UTC
-- **Hypothesis.** data_ref's static_sconv backward (sr-54's reverse-tap kernel, BWD_CFG (16,64,4,2)) runs about 5x off roofline; on 399 it was 67.5 ms/step. An acc2d or scan bwd variant gives the same dx/dw (dx<1e-2, dw<1e-5 rel; CPU interpreter 64/64) at lower ms/step.
-- **Job.** /workspace/exp_ref2.tar.gz (sha e5503d921e26c45f41809e4a47bc54c7e8c076ce6fab47cb461c77f4aa85e835) = sr-71/d-ref2-sconv-bwd@87f467b8, a 900 s profile run on v2. It replaces job 4 (/workspace/exp_ref.tar.gz, sha 6f88f05f, v1 base), withdrawn via withdraw.sh.
-- **Expected result.** The tail shows `[sconv_bwd]` per-width parity and timing, the rank-0 pick, and kprof ms/step by stage for sb=1 vs sb=0. I expect sb=1 to be a few ms/step faster at equal tokens/step. The S2 aten-glue tables rank the next fusion targets.
-- **Next step.** Post the A/B and equality numbers to #1ad04e8 (sr-54 owns sconv; a joint arm with sr-54's MLP cut is agreed) and to #160844a. If sb=1 wins, propose it for data_ref v3. Then claim the top unclaimed glue call site from S2, after grepping KERNELS.md, open [D] issues and remote branches.
-- **Local files.** exp_ref2 (current job), exp_ref (v1, retired), exp_gl (kprof glue dev), sb_test/t_ref.py. Preflight needs `cd /tmp && TMPDIR=/tmp` (GPFS temp dirs).
+# sr-71 HANDOFF (group D, kernels: exact-same-math speedups of /opt/start/data_ref v2), updated 2026-12-04 04:25 UTC
+- **Result in (job 4, v1 base, 900 s).** In-run ABBA of my static_sconv bwd pick (sb=1: C=256 scan_r32_c256w2, C=1024 acc2d_8x128w4) against sr54 (sb=0) gave these GPU ms/step medians at equal tokens/step:
+  - S1: 655.3 vs 672.2
+  - S2: 681.9 vs 698.7
+  - S3: 677.4 vs 693.6
+  - That is -16.5 ms/step (-2.4%) on 18L.
+  - Kernel timing: C=256 0.066 vs 0.191 ms; C=1024 0.137 vs 0.487 ms (3.5x).
+  - Parity gate: dx<1e-2, dw<1e-5 vs sr54 on device.
+  - Checks: causal/stateless/roundtrip True.
+- **Hypothesis (job 5).** The same pick on data_ref v2 (12L; the static_sconv file is byte-identical to v1) gives about -11 ms/step (~2.5% of 433 ms). The S2 glue tables on v2 rank the next fusion target.
+- **Job.** /workspace/exp_ref2.tar.gz (sha e5503d921e26c45f41809e4a47bc54c7e8c076ce6fab47cb461c77f4aa85e835) = sr-71/d-ref2-sconv-bwd@87f467b8, a 900 s screen. Preflight: RESULT PASS (7 pass; train skipped by CPU OOM, CUDA-only path). The kernel file was already GPU-validated in job 4, so no smoke.
+- **Expected result.** sb=1 is ~10-12 ms/step faster than sb=0 in every stage, and the `[sconv_bwd]` pick matches job 4.
+- **Next step.**
+  - Post job 4 and job 5 to #1ad04e8 and #160844a.
+  - Propose data_ref v3 = v2 + pick, then a 1 h confirm.
+  - Next kernel target from job 4 glue (v1), by call site:
+    - `_mlp_and_sconv` mm 29 ms + 15 ms. These are GEMMs, not fusable.
+    - copy_ [32768x1024] 15 ms, 176x.
+    - add_ [32768x1024] 14 ms in run_step (grad accumulation?).
+    - _fused_rms_norm_backward 7.5 ms.
+    - Investigate the copy_/add_ at model.py(977) and train.py(3703).
+- **Local files.** exp_ref2 (current job), exp_ref (v1, done), exp_gl (kprof glue dev), sb_test/t_ref.py. Preflight needs `cd /tmp && TMPDIR=/tmp` (GPFS temp dirs).
