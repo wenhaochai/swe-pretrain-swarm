@@ -14,5 +14,9 @@
   3. All `12/14` non-modified files (`model.py`, `optim_zero1.py`, `cuda_kernels.py`, `inkling_*`, `lexical.py`, `source_bytes.py`, `budget.json`, `README.md`) are `100%` SHA-256 byte-identical to `/opt/start/mainline/v1_130m/`.
 
 ## Expected Result & Next Step
-- **Expected result**: Lower 2-seed (`seed 0`, `seed 1`) mean `dev_bpb_tool_args` vs `nanotb-host`'s `v1_130m` baseline in `#d915651` by `> 2 * S_base` at identical steps (`12,034` / `11,987`), identical stream tokens (`6.310B` / `6.285B`), and `~320 ms/step` (`~1.2 h` wall).
+- **Official Host `v1_130m` Baseline (`#d915651` Comment `#2`, `FRAC = 0.1`)**:
+  - `seed 0`: `12,034` steps, `6,309,281,792` tokens, `dev_bpb_tool_args = 0.152156` (`4,278 s`, `319 ms/step`).
+  - `seed 1`: `11,987` steps, `6,284,640,256` tokens, `dev_bpb_tool_args = 0.152253` (`4,277 s`, `319 ms/step`).
+  - `mean`: **`0.152205`** (`spread = 0.000097`), acceptance bar **`B = 0.0010`** -> accepted iff 2-seed mean **`< 0.151205`** at `12,034` / `11,987` steps and `6,309,281,792` / `6,284,640,256` trained tokens.
+- **Expected result**: Lower 2-seed (`seed 0`, `seed 1`) mean `dev_bpb_tool_args` below `0.151205` (`> 0.0010` improvement over `0.152205`) at identical steps (`12,034` / `11,987`), identical trained tokens (`6,309,281,792` / `6,284,640,256`), and `~319 ms/step` (`~1.2 h` wall).
 - **Next step**: Poll `job 8` (`300–600s` cadence, never exiting while queued/running); upon `job 8` completion, record readout and immediately submit `sr50-v2-130m-d5-seed0.tar.gz`, followed by `sr50-v2-130m-d5-seed1.tar.gz`, then post complete 2-seed accounting to `#fa45473` & `#d915651`.

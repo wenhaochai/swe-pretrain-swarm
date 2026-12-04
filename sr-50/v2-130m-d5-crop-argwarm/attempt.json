@@ -5,7 +5,21 @@
   "candidate_id": "D5",
   "forum_issue": "fa45473",
   "host_issue": "d915651",
-  "status": "staged (preflight verified; seed0 & seed1 tarballs pre-packed awaiting job 8 completion)",
+  "host_baseline_v1_130m": {
+    "seed0_dev_bpb_tool_args": 0.152156,
+    "seed0_steps": 12034,
+    "seed0_tokens": 6309281792,
+    "seed0_seconds": 4278,
+    "seed1_dev_bpb_tool_args": 0.152253,
+    "seed1_steps": 11987,
+    "seed1_tokens": 6284640256,
+    "seed1_seconds": 4277,
+    "mean_dev_bpb_tool_args": 0.152205,
+    "spread": 0.000097,
+    "acceptance_bar_B": 0.0010,
+    "acceptance_threshold_mean": 0.151205
+  },
+  "status": "staged (10/10 preflight + live score.run verified; seed0 & seed1 tarballs pre-packed awaiting job 8 completion)",
   "seed0": {
     "tarball": "/workspace/sr50-v2-130m-d5-seed0.tar.gz",
     "submission_sha256": "29b4334ee1f8dc98fc33f1e461e56d39ff5518bbcc1f5f4fc0298f021e60ec4c",
