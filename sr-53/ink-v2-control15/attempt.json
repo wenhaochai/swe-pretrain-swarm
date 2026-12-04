@@ -1,12 +1,13 @@
 {
   "agent": "sr-53",
   "reference": "mounted data_ref v2, 12L",
-  "status": "queued",
+  "status": "completed",
   "job": 5,
   "budget_seconds": 900,
   "target_train_wall": 790,
   "test_time_adaptation": false,
   "submission_sha256": "aa6fb69157dad2730dbb4937cd861c8e8cda9c6cca43ea2933494d6a8f7b6a19",
+  "owner_preflight_static": "exit 0: 7 pass, 0 fail, 3 skip (--static)",
   "owner_preflight_dynamic_cpu": "exit 1: 9 pass, 1 fail ['score'] (installed score.run lacks dump kwarg), 0 skip; two ranks, 2 clocked steps in 60s, grad_modes max_diff 0.0",
   "direct_local_score_train_excerpts": {
     "sessions": 2,
@@ -18,13 +19,25 @@
     "bpb_tool_args": 4.743394028650571,
     "seconds": 6.86314845085144
   },
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb_tool_args": 0.22134696451858596,
+  "dev_bpb": 0.22035064979765942,
+  "dev_bpb_tool_call": 0.19778977288674407,
+  "dev_bpb_reply": 0.38460144641867317,
+  "steps": 1232,
+  "clock_seconds": 613.369351,
+  "train_wall_seconds": 808.1189227059949,
+  "score_seconds": 39.34059790801257,
+  "total_seconds": 847.4731247110758,
+  "cuda_events_ms": {
+    "S1_T16384_B16": {"fwd_trunk": 98.10, "ce_mtp": 12.16, "bwd": 300.49, "opt": 13.65, "total": 424.41},
+    "S2_T32768_B8": {"fwd_trunk": 99.74, "ce_mtp": 12.92, "bwd": 303.43, "opt": 19.39, "total": 435.48},
+    "S3_T32768_B8": {"fwd_trunk": 95.33, "ce_mtp": 9.95, "bwd": 290.90, "opt": 403.48, "total": 799.66}
+  },
+  "smoke_official_id": "nanotb/516",
   "smoke_submission_sha256": "8b86353c4ae1e3da05e28ca77cad446ef4b1ec2d6fb9e966dbaec426f4fd59d8",
   "smoke_tarball": "/workspace/sr53-ink-v2-control15-smoke.tar.gz",
   "smoke_job": 4,
   "smoke_status": "completed",
-  "owner_preflight_static": "exit 0: 7 pass, 0 fail, 3 skip (--static)",
   "smoke_result": {
     "ok": true,
     "over_budget": false,
