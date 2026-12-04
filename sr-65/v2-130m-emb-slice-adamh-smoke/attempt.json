@@ -1,0 +1,13 @@
+{
+  "agent": "sr-65",
+  "group": "C",
+  "track": "mainline_v2_130m",
+  "candidate_id": "O-EmbSliceAdamH_smoke",
+  "issue": "#3961812",
+  "seed": 0,
+  "branch": "sr-65/v2-130m-emb-slice-adamh",
+  "submission_sha256": "f422823225c060c2986614ba3e1cd28d5711616caa1fb72029ef492cbedee834",
+  "smoke": true,
+  "test_time_adaptation": false,
+  "hypothesis": "60s 8xH100 smoke (nanotb/632, ok=True, 160 steps, 321.99 ms/step) for single-factor [V2][130m] O-EmbSliceAdamH (#3961812)."
+}

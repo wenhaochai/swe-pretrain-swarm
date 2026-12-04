@@ -10,8 +10,12 @@ Builds preflight-ready tarballs from `/workspace/v2_130m_merge/base` + `/workspa
       * `O1b` (`#0564b38`): `--avg_kind ema_slow_sph075 --ema_every 4 --ema_start 0.78 --power_ema_gamma 2.50`
       * `O2`: `--o2_late_cal 1`
       * `O5_1msqrt`: `--wsd_shape 1msqrt`
-  - Exact-math Group D speedups (`opt_kernels/`):
+      * `wsd_decay045`: `--wsd_decay 0.45`
+  - Exact-math Group D speedups (`opt_kernels/`, pairwise file-disjoint):
+      * `G1` (`#b7c094e`, host-verified `1.59x` on `130M`): `g1_inkling_attn_fused.py` + `sr72_attn_gl.py` + `sr72_attn_gl2.py`
       * `G2` (`#50f2bd4`, ACCEPTED on `#d915651` `#3`): `g2_model.py` + `g2_inkling_static_sconv.py`
+      * `G3` (`#e96fd91`, `2.12x` faster `data_prep.py` + `D5` support): `g3_data_prep.py`
+      * `G4` (`#78c22bd`, `-6.93 ms/step` SM90 `dyn_sconv`): `g4_inkling_sconv.py`
       * `G6` (`#8ed9bfb`): `g6_optim_zero1.py` (flat-slab ZeRO-1 + SM90 Triton pack/unpack + `O_EmbSliceAdamH`)
 
 Enforces:
@@ -41,10 +45,23 @@ QUALITY_COMPONENTS: dict[str, dict] = {
     "O1": {"avg_kind": "swa_sph05", "swa_every": 6, "swa_start": 0.80},
     "O1b": {"avg_kind": "ema_slow_sph075", "ema_every": 4, "ema_start": 0.78, "power_ema_gamma": 2.50},
     "O2": {"o2_late_cal": 1},
+    "O4_lr072": {"lr_mult": 0.72},
     "O5_1msqrt": {"wsd_shape": "1msqrt"},
+    "wsd_decay045": {"wsd_decay": 0.45},
+    "K1_mtp_off": {"use_mtp": 0},
+    "K2_conj_off": {"beta_conj_peak": 0.0},
+    "K3_dualsurf_off": {"use_dual_surface": 0},
+    "K4a_smear_off": {"use_smear": 0},
+    "K4b_subscale_off": {"sublayer_scale": 0},
+    "K4c_stride6": {"attn_res_stride": 6},
+    "K5_headdrop_off": {"head_drop_peak": 0.0},
+    "K6_flat_ce": {"flat_ce": 1},
+    "snake_qfix": {"snake_qfix": 1},
+    "smem_49k": {"smem_49k": 1},
+    "lex_idcore": {"lex_idcore": 1},
 }
 
-KERNEL_COMPONENTS = {"G2", "G6"}
+KERNEL_COMPONENTS = {"G1", "G2", "G3", "G4", "G6"}
 ALL_COMPONENTS = set(QUALITY_COMPONENTS.keys()) | KERNEL_COMPONENTS
 
 
@@ -69,9 +86,17 @@ def build_single_dir(
     if "D5" in comp_set and "D5b" in comp_set:
         raise ValueError("Cannot enable both D5 and D5b simultaneously")
 
+    if "G1" in comp_set:
+        shutil.copy2(os.path.join(OPT_DIR, "g1_inkling_attn_fused.py"), os.path.join(dst_dir, "inkling_attn_fused.py"))
+        shutil.copy2(os.path.join(OPT_DIR, "sr72_attn_gl.py"), os.path.join(dst_dir, "sr72_attn_gl.py"))
+        shutil.copy2(os.path.join(OPT_DIR, "sr72_attn_gl2.py"), os.path.join(dst_dir, "sr72_attn_gl2.py"))
     if "G2" in comp_set:
         shutil.copy2(os.path.join(OPT_DIR, "g2_model.py"), os.path.join(dst_dir, "model.py"))
         shutil.copy2(os.path.join(OPT_DIR, "g2_inkling_static_sconv.py"), os.path.join(dst_dir, "inkling_static_sconv.py"))
+    if "G3" in comp_set:
+        shutil.copy2(os.path.join(OPT_DIR, "g3_data_prep.py"), os.path.join(dst_dir, "data_prep.py"))
+    if "G4" in comp_set:
+        shutil.copy2(os.path.join(OPT_DIR, "g4_inkling_sconv.py"), os.path.join(dst_dir, "inkling_sconv.py"))
     if "G6" in comp_set:
         shutil.copy2(os.path.join(OPT_DIR, "g6_optim_zero1.py"), os.path.join(dst_dir, "optim_zero1.py"))
 

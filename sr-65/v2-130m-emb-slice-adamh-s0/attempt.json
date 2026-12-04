@@ -1,0 +1,14 @@
+{
+  "agent": "sr-65",
+  "group": "C",
+  "track": "mainline_v2_130m",
+  "candidate_id": "O-EmbSliceAdamH",
+  "issue": "#3961812",
+  "seed": 0,
+  "branch": "sr-65/v2-130m-emb-slice-adamh",
+  "submission_sha256": "156446dbac31b2f07dc8ca8871dffc8d90024a530480f470e535a97224f0ca33",
+  "smoke_submission_sha256": "f422823225c060c2986614ba3e1cd28d5711616caa1fb72029ef492cbedee834",
+  "test_time_adaptation": false,
+  "expected_steps": 12034,
+  "hypothesis": "Single-factor [V2][130m] O-EmbSliceAdamH (#3961812): 4-slice foliar sphere AdamH on embed.weight ([0:D/4], [D/4:D/2], [D/2:3D/4], [3D/4:D], emb_slice_row_eq=0.015, emb_wd=0.0) decoupling private syntax [0:D/2] from shared stem/affix [D/2:D] owners at FRAC=0.1 (seed 0)."
+}

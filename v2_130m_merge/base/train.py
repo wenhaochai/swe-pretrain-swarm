@@ -120,6 +120,10 @@ def parse():
     ap.add_argument("--attn_res_stride", type=int, default=3)
     ap.add_argument("--head_drop_peak", type=float, default=0.03)
     ap.add_argument("--flat_ce", type=int, default=0)
+    # Tokenizer & lexical surface candidates (snake_qfix / smem_49k / lex_idcore)
+    ap.add_argument("--snake_qfix", type=int, default=0)
+    ap.add_argument("--smem_49k", type=int, default=0)
+    ap.add_argument("--lex_idcore", type=int, default=0)
     ap.add_argument(
         "--kernel_set",
         default="auto",
@@ -285,6 +289,7 @@ def step_wsd_schedule(
     anneal_start: float = 0.60,
     anneal_min: float = 0.15,
     mom_cooldown: bool = True,
+    o2_late_cal: bool = False,
 ):
     t_frac = min(1.0, max(0.0, (float(step_1idx) - 0.5) / float(max(1, total_steps))))
     warm = min(1.0, float(step_1idx) / float(max(1, warmup_steps)))
@@ -295,7 +300,7 @@ def step_wsd_schedule(
     else:
         cd_prog = min(1.0, max(0.0, (t_frac - stable_end) / max(1e-6, wsd_decay)))
         if wsd_shape == "1msqrt":
-            shape_prog = 1.0 - math.sqrt(max(0.0, 1.0 - cd_prog))
+            shape_prog = math.sqrt(max(0.0, cd_prog))
         elif wsd_shape == "cosine":
             shape_prog = 0.5 * (1.0 - math.cos(math.pi * cd_prog))
         else:
@@ -303,11 +308,22 @@ def step_wsd_schedule(
         wsd_f = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * shape_prog)
     lr = peak_lr * min(warm, wsd_f)
 
-    if t_frac <= anneal_start:
-        af = 1.0
+    if o2_late_cal:
+        o2_start, o2_end = 0.65, 0.90
+        if t_frac <= o2_start:
+            af = 1.0
+        elif t_frac >= o2_end:
+            af = float(anneal_min)
+        else:
+            u = (t_frac - o2_start) / max(1e-6, o2_end - o2_start)
+            a_prog = 0.5 * (1.0 - math.cos(math.pi * min(1.0, max(0.0, u))))
+            af = 1.0 - (1.0 - float(anneal_min)) * a_prog
     else:
-        a_prog = min(1.0, max(0.0, (t_frac - anneal_start) / max(1e-6, 1.0 - anneal_start)))
-        af = 1.0 - (1.0 - anneal_min) * a_prog
+        if t_frac <= anneal_start:
+            af = 1.0
+        else:
+            a_prog = min(1.0, max(0.0, (t_frac - anneal_start) / max(1e-6, 1.0 - anneal_start)))
+            af = 1.0 - (1.0 - anneal_min) * a_prog
     mom_cd_frac = cd_prog if mom_cooldown else 0.0
     return t_frac, lr, af, mom_cd_frac
 
@@ -321,19 +337,35 @@ def compute_aux_schedules(
     head_drop_peak: float = 0.03,
     o2_late_cal: bool = False,
 ):
-    anneal_start = 0.60
-    anneal_min_dead = 0.05 if o2_late_cal else 0.15
-    anneal_min_src = max(0.50, float(anneal_min))
     stage1_end = 0.12
     stage2_end = 0.65
 
-    if t_frac <= anneal_start:
-        af_dead = 1.0
-        af_src = 1.0
+    if o2_late_cal:
+        anneal_start, anneal_end = 0.65, 0.90
+        anneal_min_dead = 0.05
+        anneal_min_src = 0.08
+        if t_frac <= anneal_start:
+            af_dead = 1.0
+            af_src = 1.0
+        elif t_frac >= anneal_end:
+            af_dead = anneal_min_dead
+            af_src = anneal_min_src
+        else:
+            u = (t_frac - anneal_start) / max(1e-6, anneal_end - anneal_start)
+            a_prog = 0.5 * (1.0 - math.cos(math.pi * min(1.0, max(0.0, u))))
+            af_dead = 1.0 - (1.0 - anneal_min_dead) * a_prog
+            af_src = 1.0 - (1.0 - anneal_min_src) * a_prog
     else:
-        a_prog = min(1.0, max(0.0, (t_frac - anneal_start) / max(1e-6, 1.0 - anneal_start)))
-        af_dead = 1.0 - (1.0 - anneal_min_dead) * a_prog
-        af_src = 1.0 - (1.0 - anneal_min_src) * a_prog
+        anneal_start = 0.60
+        anneal_min_dead = 0.15
+        anneal_min_src = max(0.50, float(anneal_min))
+        if t_frac <= anneal_start:
+            af_dead = 1.0
+            af_src = 1.0
+        else:
+            a_prog = min(1.0, max(0.0, (t_frac - anneal_start) / max(1e-6, 1.0 - anneal_start)))
+            af_dead = 1.0 - (1.0 - anneal_min_dead) * a_prog
+            af_src = 1.0 - (1.0 - anneal_min_src) * a_prog
 
     p_cal = min(1.0, max(0.0, (t_frac - stage2_end) / 0.20))
     w6_cur = (1.0 - p_cal) * 1.24 + p_cal * 1.00
@@ -431,6 +463,8 @@ def main():
             is_cpu_only=(device.type == "cpu"),
             crop_warm_div=int(args.crop_warm_div),
             crop_warm_args_only=bool(args.crop_warm_args_only),
+            snake_qfix=bool(args.snake_qfix),
+            smem_49k=bool(args.smem_49k),
         )
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
@@ -476,7 +510,9 @@ def main():
                 ctok.bos_id,
                 ctok.eos_id,
             )
-            surf_rows_all = LEX.surface_rows(ctok.pb, canon_lut, specials=surf_specials).to(device=device, dtype=torch.long)
+            surf_rows_all = LEX.surface_rows(
+                ctok.pb, canon_lut, specials=surf_specials, idcore=bool(args.lex_idcore)
+            ).to(device=device, dtype=torch.long)
             model.surface_rows = surf_rows_all
             LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
             model.head_surface_rows = surf_rows_all
@@ -562,7 +598,7 @@ def main():
         # Exact frozen v1 9-category loss weights (`all_manifest.json` `adapted_weights`) + slot 9 (`CAT_MASKED = 0.0`)
         w_tc_shell = 0.36
         w_reply = 0.28
-        anneal_min = 0.08 if bool(args.o2_late_cal) else 0.15
+        anneal_min = 0.06 if bool(args.o2_late_cal) else 0.15
         if bool(args.flat_ce):
             w_dead_lut = torch.tensor([1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=torch.float32, device=device)
             w_ctx_lut = torch.tensor([0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=torch.float32, device=device)
@@ -594,6 +630,7 @@ def main():
                 wsd_decay=wsd_decay_val,
                 wsd_shape=wsd_shape_val,
                 anneal_min=anneal_min,
+                o2_late_cal=o2_late_cal_flag,
             )
             if zero_lr:
                 lr_cur = 0.0

@@ -279,6 +279,17 @@ def _extract_repo_hash_str(s: str, user_start: int = 0) -> int:
     return _hash64_nonzero(c.most_common(1)[0][0].encode("utf-8"))
 
 
+# Bounded snake_case (<=32 chars) + RFC-8259 quote-escape-safe pre-tokenizer regex (sr-35 #f11bb0c)
+ISO_SNAKE_QFIX_PAT = (
+    r'[\r\n]+ *\p{N}{1,6}\t|'
+    r'(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*|'
+    r' ?(?:\\\\["\'\\])+[^\s\\\p{L}\p{N}"_]*| ?(?:\\["\'\\])+[^\s\\\p{L}\p{N}"_]*|\\u[0-9a-fA-F]{4}|'
+    r'(?:\'s|\'t|\'re|\'ve|\'m|\'ll|\'d)|'
+    r'[^\r\n\t"\p{L}\p{N}\\_]?_{0,4}[\p{L}][\p{L}\p{N}_]{0,31}|\p{N}{1,3}|'
+    r' ?[^\s\\\p{L}\p{N}_]+|_+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
+)
+
+
 def fit_copy_tokenizer(
     src_toks,
     src_offs: np.ndarray,
@@ -478,7 +489,8 @@ def fit_copy_tokenizer(
 
     vocab_size = min(max(int(target_vocab), nxt), 65535)
     if nxt < int(target_vocab):
-        vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)
+        align = 2048 if int(target_vocab) > 32768 else 128
+        vocab_size = min(int(target_vocab), ((nxt + align - 1) // align) * align)
 
     bos_id = special_map["<|begin_of_text|>"]
     eos_id = special_map["<|end_of_text|>"]
@@ -997,6 +1009,8 @@ def build_sandbox_frac_store(
     is_cpu_only: bool = False,
     crop_warm_div: int = 0,
     crop_warm_args_only: bool = True,
+    snake_qfix: bool = False,
+    smem_49k: bool = False,
 ):
     """Fits `CopyTikTok` (`seed=0`) and builds the `FRAC` mmap store across all DDP ranks."""
     import torch.distributed as dist
@@ -1008,6 +1022,8 @@ def build_sandbox_frac_store(
     train_dir = os.path.join(data_dir, "train")
     tok_json = resolve_tokenizer_json(data_dir)
     ctok_out_path = os.path.join(out_dir, "custom_tok.json")
+    eff_target_vocab = 49152 if bool(smem_49k) else 32768
+    eff_pat_str = ISO_SNAKE_QFIX_PAT if bool(snake_qfix) else M.ISO_HOMO_COPY_BPE_PAT
 
     if rank == 0:
         os.makedirs(out_dir, exist_ok=True)
@@ -1022,9 +1038,10 @@ def build_sandbox_frac_store(
             src_toks,
             src_offs,
             src_dec,
-            target_vocab=32768,
+            target_vocab=eff_target_vocab,
             fit_docs=fit_docs,
             seed=0,
+            pat_str=eff_pat_str,
             slice_toks=4096,
             max_mb=48.0,
             tc_frac=0.10,
