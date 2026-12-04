@@ -125,6 +125,7 @@ def parse():
     ap.add_argument("--wsd_shape", type=str, default="linear", choices=["linear", "1msqrt"], help="WSD cooldown shape ('linear' or O5 '1msqrt')")
     ap.add_argument("--o2_late_cal", type=int, default=0)
     ap.add_argument("--emb_slice_adamh", type=int, default=0, help="1=4-slice DualSurface SliceRowEq-AdamH on embed.weight (#3961812)")
+    ap.add_argument("--head_row_eq", type=float, default=0.15, help="RowEq-AdamH private-slice radial tether stiffness on lm_head (#bee1c43)")
     ap.add_argument("--avg_kind", type=str, default="final", choices=["final", "swa_sph05", "ema_slow_sph075"])
     ap.add_argument("--swa_every", type=int, default=6)
     ap.add_argument("--swa_start", type=float, default=0.80)
@@ -1311,7 +1312,7 @@ def main():
             emb_wd=(0.0 if use_emb_slice else 0.04),
             muon_wd=0.0,
             head_wd=0.0,
-            head_row_eq=0.15,
+            head_row_eq=float(args.head_row_eq),
             emb_slice_adamh=use_emb_slice,
             emb_slice_row_eq=(0.015 if use_emb_slice else 0.0),
         )
@@ -1438,6 +1439,8 @@ def main():
                 n_micro, micro, T, device,
                 w_dead_lut, w_ctx_lut, w_src_lut, w_synth_lut, w_copy_lut,
                 mtp_cat_lut, conj_cat_lut, phi_lut_gpu,
+                w_hyg_lut=w_hyg_lut,
+                w_flat_lut=w_flat_lut,
             )
             if ISF is not None
             else None
@@ -1466,10 +1469,15 @@ def main():
                 beta_conj_peak=float(args.beta_conj_peak),
                 head_drop_peak=float(args.head_drop_peak),
             )
-            if flat_ce_flag:
+            hyg_unmask = min(1.0, max(0.0, (t_frac - 0.75) / 0.10)) if hyg_flag else 0.0
+            use_ws_prep = step_prep_ws is not None and not (forge_rare_flag and not flat_ce_flag)
+            if use_ws_prep:
+                w_lut_cur = step_prep_ws.update_w_lut(
+                    af_dead, af_cur, af_src, w6_cur, w7_cur, hyg_unmask=hyg_unmask, flat_ce=flat_ce_flag
+                )
+            elif flat_ce_flag:
                 w_lut_cur = w_flat_lut
             else:
-                hyg_unmask = min(1.0, max(0.0, (t_frac - 0.75) / 0.10)) if hyg_flag else 0.0
                 w_lut_cur = (
                     af_dead * (w_dead_lut + hyg_unmask * w_hyg_lut)
                     + af_cur * w_ctx_lut
@@ -1492,7 +1500,7 @@ def main():
                 else:
                     cu, mx = M.doc_boundaries(ids_2d, eos_id=eos_id)
 
-                if step_prep_ws is not None and not (forge_rare_flag and not flat_ce_flag):
+                if use_ws_prep:
                     ids_1d, tgt_1d, w_m, a_mask_m, conj_m, w2_cand, w3_cand = step_prep_ws.prep_micro(
                         m_i,
                         ids_2d,
@@ -1501,7 +1509,6 @@ def main():
                         do_conj=(beta_conj_cur > 0.0),
                         do_mtp2=(mtp_active and lam2_cur > 0.0),
                         do_mtp3=(mtp_active and lam3_cur > 0.0),
-                        w_lut_override=w_lut_cur,
                         pad_cat=DP.CAT_PAD,
                     )
                     w_tot_sum = w_tot_sum + w_m.sum()

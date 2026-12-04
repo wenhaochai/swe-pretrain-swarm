@@ -39,6 +39,7 @@ COMPONENT_FLAGS = {
     "piecetau": ["--fold_piece_tau", "1"],
     "O2": ["--o2_late_cal", "1"],
     "emb_slice_adamh": ["--emb_slice_adamh", "1"],
+    "O_hre050": ["--head_row_eq", "0.50"],
     "O4": ["--lr_mult", "0.72"],
     "O5": ["--wsd_shape", "1msqrt"],
     "wsd_decay045": ["--wsd_decay", "0.45"],
@@ -51,6 +52,7 @@ COMPONENT_FLAGS = {
     "K4b": ["--sublayer_scale", "0"],
     "K4c": ["--attn_res_stride", "6"],
     "K5": ["--head_drop_peak", "0.0"],
+    "K5b": ["--head_drop_peak", "0.06"],
     "K6": ["--flat_ce", "1"],
     # Group D single-file kernel swaps / fallbacks
     "G2": [],
@@ -114,7 +116,7 @@ def build_variant_dir(
         v = extra_args[i + 1]
         if k in ("variant_name", "avg_kind", "wsd_shape"):
             overrides[k] = str(v)
-        elif k in ("beta_conj_peak", "head_drop_peak", "lr_mult", "wsd_decay", "dirpmi_frac"):
+        elif k in ("beta_conj_peak", "head_drop_peak", "lr_mult", "wsd_decay", "dirpmi_frac", "head_row_eq"):
             overrides[k] = float(v)
         else:
             overrides[k] = int(v)
@@ -196,6 +198,17 @@ def pack_deterministic_tar_gz(src_dir: str, out_tar_gz: str) -> tuple[int, str]:
     return sz, h.hexdigest()
 
 
+def stage_for_git_collector(src_dir: str, forum_subdir: str, tar_sha256: str, notes: str) -> None:
+    """Mirror exact submission files into `/workspace/forum/sr-68/<forum_subdir>/` + `attempt.json` (no `__pycache__`)."""
+    dst = os.path.join("/workspace/forum/sr-68", forum_subdir)
+    if os.path.exists(dst):
+        shutil.rmtree(dst)
+    shutil.copytree(src_dir, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
+    with open(os.path.join(dst, "attempt.json"), "w", encoding="utf-8") as f:
+        json.dump({"submission_sha256": str(tar_sha256), "notes": str(notes)}, f, indent=2)
+        f.write("\n")
+
+
 if __name__ == "__main__":
     # Smoke-test building a multi-axis sample variant if invoked with `--selftest`
     if "--selftest" in sys.argv:
@@ -205,9 +218,10 @@ if __name__ == "__main__":
             test_dir,
             variant_name="v2_130m_selftest_all_axes",
             components=[
-                "D1", "D9", "D4_wincats", "D5b", "doc_pack", "snake_qfix", "D8", "homoconj_bpe",
+                "D1", "D9", "D4_wincats", "D5b", "doc_pack", "snake_qfix", "D8", "homoconj_bpe", "smem_49k",
                 "lex_idcore", "lex_punct", "dirpmi_d4", "forge_rare", "piecetau",
-                "O1b", "O2", "emb_slice_adamh", "O4", "O5", "wsd_decay045", "G2", "G5", "G6", "G7",
+                "O1b", "O2", "emb_slice_adamh", "O_hre050", "O4", "O5", "wsd_decay045", "K5b",
+                "G2", "G5", "G6", "G7",
             ],
             seed=0,
             smoke=False,

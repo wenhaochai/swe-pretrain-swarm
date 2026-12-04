@@ -286,6 +286,8 @@ class StepPrepWorkspace:
         mtp_cat_lut: torch.Tensor,
         conj_cat_lut: torch.Tensor,
         phi_lut_gpu: torch.Tensor,
+        w_hyg_lut: torch.Tensor | None = None,
+        w_flat_lut: torch.Tensor | None = None,
     ):
         self.n_micro = int(n_micro)
         self.micro = int(micro)
@@ -299,6 +301,16 @@ class StepPrepWorkspace:
         self.w_src_np = w_src_lut.detach().cpu().numpy().astype(np.float32)
         self.w_synth_np = w_synth_lut.detach().cpu().numpy().astype(np.float32)
         self.w_copy_np = w_copy_lut.detach().cpu().numpy().astype(np.float32)
+        self.w_hyg_np = (
+            w_hyg_lut.detach().cpu().numpy().astype(np.float32)
+            if w_hyg_lut is not None
+            else np.zeros_like(self.w_dead_np)
+        )
+        self.w_flat_np = (
+            w_flat_lut.detach().cpu().numpy().astype(np.float32)
+            if w_flat_lut is not None
+            else None
+        )
 
         self.lut_len = int(w_dead_lut.numel())
         self.w_lut_cpu = torch.empty((self.lut_len,), dtype=torch.float32, pin_memory=self.pin)
@@ -315,14 +327,26 @@ class StepPrepWorkspace:
         self.w2_bufs = [torch.empty((max(0, self.N - 1),), dtype=torch.float32, device=device) for _ in range(self.n_micro)]
         self.w3_bufs = [torch.empty((max(0, self.N - 2),), dtype=torch.float32, device=device) for _ in range(self.n_micro)]
 
-    def update_w_lut(self, af_dead: float, af_cur: float, af_src: float, w6_cur: float, w7_cur: float) -> torch.Tensor:
-        arr = (
-            np.float32(af_dead) * self.w_dead_np
-            + np.float32(af_cur) * self.w_ctx_np
-            + np.float32(af_src) * self.w_src_np
-            + np.float32(w6_cur) * self.w_synth_np
-            + np.float32(w7_cur) * self.w_copy_np
-        )
+    def update_w_lut(
+        self,
+        af_dead: float,
+        af_cur: float,
+        af_src: float,
+        w6_cur: float,
+        w7_cur: float,
+        hyg_unmask: float = 0.0,
+        flat_ce: bool = False,
+    ) -> torch.Tensor:
+        if flat_ce and self.w_flat_np is not None:
+            arr = self.w_flat_np
+        else:
+            arr = (
+                np.float32(af_dead) * (self.w_dead_np + np.float32(hyg_unmask) * self.w_hyg_np)
+                + np.float32(af_cur) * self.w_ctx_np
+                + np.float32(af_src) * self.w_src_np
+                + np.float32(w6_cur) * self.w_synth_np
+                + np.float32(w7_cur) * self.w_copy_np
+            )
         self.w_lut_cpu.numpy()[:] = arr
         self.w_lut_gpu.copy_(self.w_lut_cpu, non_blocking=self.pin)
         return self.w_lut_gpu
