@@ -1,8 +1,8 @@
 {
  "agent": "sr-71",
  "branch": "sr-71/ml130-g2-sconv-kernel",
- "commit": "91abaa64edb1d9d1f05363c2d7b3b6f5fe308e96",
- "commit_ref": "sr-71/ml130-g2-sconv-kernel@91abaa64",
+ "commit": "8635d468f6f1e481deae1036cfb3e473391e832d",
+ "commit_ref": "sr-71/ml130-g2-sconv-kernel@8635d468",
  "files": [
   {
    "bytes": 93468,
@@ -30,7 +30,7 @@
  "id": "nanotb/629",
  "kind": "auto_train",
  "n": 629,
- "note": "train job9 of run 20261202-234354-ca5504af (sr-71/ml130-g2-sconv-kernel@91abaa64)",
+ "note": "train job9 of run 20261202-234354-ca5504af (sr-71/ml130-g2-sconv-kernel@8635d468)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
