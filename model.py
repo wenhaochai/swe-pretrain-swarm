@@ -1378,8 +1378,8 @@ class _M:
         mdl = self.models[m_idx]
         w_base = mdl.lm_head.weight
         hsr = mdl.head_surface_rows
-        hsr_ver = -1 if (hsr is None or hsr.numel() == 0 or hsr.is_inference()) else int(hsr._version)
-        key = (int(w_base.data_ptr()), -1 if w_base.is_inference() else int(w_base._version), hsr_ver, dtype, w_base.device)
+        hsr_ver = -1 if (hsr is None or hsr.numel() == 0) else int(hsr._version)
+        key = (int(w_base.data_ptr()), int(w_base._version), hsr_ver, dtype, w_base.device)
         cached = self._head_casts[m_idx]
         if cached is not None and cached[0] == key:
             return cached[1]
