@@ -11,8 +11,8 @@ Design invariants (strictly compliant with README.md §1.1 & §1.2):
 - Zero GPU / Python-GIL stall on the training process: each producer worker runs in its own isolated `python -I -B`
   child process (without importing PyTorch or touching CUDA) and writes `(ids, cats, elig)` windows into a POSIX
   open-then-unlinked `/dev/shm` SPSC mmap ring buffer; `try_pop_window(T)` in the parent is a non-blocking NumPy copy.
-- Fixes `_pad_tail_2048` to match `train.py` (`bos_id` fill with `eos_id` at the tail boundary and every 2,048 tokens,
-  instead of filling every padded position with `eos_id` and fragmenting `cu_seqlens` into thousands of 1-token docs).
+- Preserves stock `extra_stream.py` `eos_id` tail padding (`pad_mode="stock_eos"`) by default for 100% literal window parity
+  and minimal `/463` attention band/far-field tile counts on packed short-document windows.
 - Strict canonicalized val-repo exclusion (`lower()`, `/` and `__` -> `_`) prevents any leakage into held-out
   `<train_dir>` validation repos used for SWA / temperature calibration.
 """
@@ -64,7 +64,7 @@ def canon_repo_key(s: str) -> str:
     return _CANON_RE.sub("_", s).strip("_")
 
 
-def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int, pad_mode: str = "sparse_2048") -> None:
+def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int, pad_mode: str = "stock_eos") -> None:
     """Pad packed short-doc tail using either `sparse_2048` (`train.py` style) or `stock_eos` (`extra_stream.py` stock)."""
     if pad_mode == "stock_eos":
         if pos < T:
@@ -358,6 +358,12 @@ def _bind_ring_views(mm: mmap.mmap, cap: int, max_T: int):
 def _pick_shm_dir() -> str:
     for d in ("/dev/shm", tempfile.gettempdir()):
         if os.path.isdir(d) and os.access(d, os.W_OK):
+            try:
+                st = os.statvfs(d)
+                if st.f_bavail * st.f_frsize < 256 * 1024 * 1024:
+                    continue
+            except OSError:
+                pass
             return d
     return tempfile.gettempdir()
 
@@ -911,7 +917,7 @@ class ExtraWindowStream:
         lang_sorted_stride: int = 2,
         n_workers: int = 2,
         backend: str = "subproc",
-        pad_mode: str = "sparse_2048",
+        pad_mode: str = "stock_eos",
         allow_thread_fallback: bool = True,
     ):
         self.train_dir = train_dir
@@ -977,7 +983,7 @@ class ExtraWindowStream:
         self._p_extra = 0.0
         self._target_T = int(target_T)
         self._target_ep = 0
-        self._max_slot_T = max(65536, int(target_T))
+        self._max_slot_T = max(32768, int(target_T))
         if pad_mode not in ("sparse_2048", "stock_eos"):
             raise ValueError(f"Unknown pad_mode: {pad_mode!r}")
         self._backend = str(backend)
@@ -1090,11 +1096,21 @@ class ExtraWindowStream:
                 with os.fdopen(cfd, "wb") as cf:
                     pickle.dump(cfg, cf, protocol=pickle.HIGHEST_PROTOCOL)
 
+                child_env = dict(os.environ)
+                for _k in (
+                    "OMP_NUM_THREADS",
+                    "OPENBLAS_NUM_THREADS",
+                    "MKL_NUM_THREADS",
+                    "NUMEXPR_NUM_THREADS",
+                    "RAYON_NUM_THREADS",
+                ):
+                    child_env[_k] = "1"
                 proc = subprocess.Popen(
                     [sys.executable, "-I", "-B", "-c", _SUBPROC_ENTRY_CODE, cfg_path],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     close_fds=True,
+                    env=child_env,
                 )
                 started.append({
                     "wid": wid,

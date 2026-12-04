@@ -1,0 +1,30 @@
+{
+  "claim": "8d35d18",
+  "status": "staged_ready",
+  "matched_control_id": "nanotb/510",
+  "matched_control_bpb": 0.22425337776933132,
+  "matched_control_steps": 1224,
+  "matched_control_total_seconds": 850.4830923289992,
+  "submission_tarball": "/workspace/sr52-data-v2-extra-subproc.tar.gz",
+  "submission_sha256": "210f8669d80b5c63b78b2d5796f79cd72b8fd3fcfe3b3579d9e5c817b63b0419",
+  "bytes": 120828,
+  "single_factor_diff_vs_control": [
+    "extra_stream.py"
+  ],
+  "default_kwargs_parity": {
+    "windows_checked": 16,
+    "T": 32768,
+    "ids_equal": 16,
+    "cats_equal": 16,
+    "elig_equal": 16,
+    "shm_visible_while_running": 0,
+    "shm_leaked_after_stop": 0,
+    "alive_children_after_stop": 0
+  },
+  "preflight": {
+    "static_pass": 7,
+    "static_fail": 0,
+    "dynamic_train_2rank_cpu": "PASS (exit 0, 2 clocked steps)",
+    "dynamic_grad_modes": "PASS (max |diff| 0.0)"
+  }
+}

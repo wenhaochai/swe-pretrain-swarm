@@ -1,5 +1,5 @@
-Hypothesis #8d35d18: per-rank subprocess ExtraWindowStream + sparse_2048 tail pad removes GIL stalls and cu_seqlens fragmentation.
-Last official job 2: obsolete v1 control still queued; stock v2 control (#70839a3) dispatches first once slot clears.
-Audit result: subproc_stockpad has 32/32 literal parity, cuts max_loader_next_ms 4/4 (21-29ms->7-11ms, 0 misses), wins 3/4 CPU ABBA pairs (median 0.882x, fails 4/4 gate under host load 35-83).
-Critical /463 kernel finding: sparse_2048 cuts cu_seqlens 17222->10 (32/32 active tgt/mask, 23/32 raw tgt) but ADDS +1859 fwd band tiles/layer and +4797 FA3 tokens/full-layer on padded windows.
-Next: reject sparse_2048 for v2 GPU kernels; park subproc_stockpad behind official stock v2 (#70839a3), #8760394, and #1a461cb; begin next clean v2 data hypothesis.
+Hypothesis #8d35d18: off-GIL subprocess ExtraWindowStream (pad_mode=stock_eos, 16/16 literal parity) eliminates the ~82.1s extra-phase GIL stall in nanotb/510 (1224 steps, 0.22425338).
+Last submitted job 4: #8760394 (/workspace/sr52-data-v2-sibling-strata.tar.gz, sha256 1a7c741bcec56780af35460571867319707985aac11bc70056833a772d6fb6a1) queued vs nanotb/510 (0.22425338).
+Staged tarball: /workspace/sr52-data-v2-extra-subproc.tar.gz sha256 210f8669d80b5c63b78b2d5796f79cd72b8fd3fcfe3b3579d9e5c817b63b0419 (single-file diff: extra_stream.py, preflight PASS).
+Expected: +100..+185 steps (~1325..1410 steps in ~850s) and ~0.211..0.217 dev_bpb_tool_args vs nanotb/510 (0.22425338).
+Next: queue /workspace/sr52-data-v2-extra-subproc.tar.gz immediately when job 4 enters running; investigate #393a7cc recovery-turn weighting in parallel.
