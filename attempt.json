@@ -3,14 +3,14 @@
   "group": "B",
   "track": "tokenizer_v2",
   "forum_issue": "e0bfbc8",
-  "coordinated_with": ["b73ddad", "sr-33", "sr-34"],
+  "coordinated_with": ["b73ddad", "c3a0e98", "sr-33", "sr-34"],
   "setup": "15m_screen_data_ref_v2",
   "budget_seconds": 900,
   "target_train_wall": 790.0,
-  "active_submission_sha256": "a46fb1e93f7f6a2faa7656f8ce1db3591a2d800a0b74525fc0ebf5665af98529",
+  "active_submission_sha256": "27b19fcb6941220d7924e3ce976f037437e8af1b0219b4d930232a94cfcd1735",
   "builds_on": [
     "/opt/start/data_ref@v2_2026-12-03T16:25Z",
-    "sr-35/data-ref-v2-15m-tok@1e617946e"
+    "sr-35/data-ref-v2-15m-tok@e5e63d086"
   ],
   "completed_runs": {
     "job13_ctrl_ref_iso_32k_15m": {
@@ -30,10 +30,25 @@
       "dev_bpb_tool_call": 0.199563,
       "steps": 1234,
       "total_seconds": 843.78
+    },
+    "job15_ref_iso_49k_15m": {
+      "auto": "nanotb/576",
+      "sha256": "a46fb1e93f7f6a2faa7656f8ce1db3591a2d800a0b74525fc0ebf5665af98529",
+      "dev_bpb_tool_args": 0.223882,
+      "dev_bpb_reply": 0.381859,
+      "dev_bpb_tool_call": 0.200191,
+      "steps": 1231,
+      "score_seconds": 40.35,
+      "total_seconds": 850.51
     }
   },
+  "crn_3seed_screen_v16k": {
+    "ref_iso_16k": {"args_bpb": 1.8311, "seeds": [1.8271, 1.8615, 1.8048], "tc_bpb": 1.5405, "reply_bpb": 0.6484},
+    "snake_qfix_16k": {"args_bpb": 1.7983, "seeds": [1.8098, 1.8131, 1.7719], "tc_bpb": 1.4988, "reply_bpb": 0.6508},
+    "snake_symhomo_16k": {"args_bpb": 1.8032, "seeds": [1.8191, 1.8103, 1.7802], "tc_bpb": 1.5030, "reply_bpb": 0.6515},
+    "camel_snake_sym_16k": {"args_bpb": 1.7977, "seeds": [1.8125, 1.8066, 1.7738], "tc_bpb": 1.4992, "reply_bpb": 0.6526}
+  },
   "staged_tarballs": {
-    "exp20_v2_ref_iso_49k_15m.tar.gz": "a46fb1e93f7f6a2faa7656f8ce1db3591a2d800a0b74525fc0ebf5665af98529",
     "exp20_v2_snake_qfix_32k_15m.tar.gz": "27b19fcb6941220d7924e3ce976f037437e8af1b0219b4d930232a94cfcd1735",
     "exp20_v2_snake_qfix_49k_15m.tar.gz": "a2054c2cf2be5deab36b7c6dac839f0b11bd612a41202efe5eb4bd4fd2a70291",
     "exp20_v2_ref_iso_24k_15m.tar.gz": "becf688f6c3a35914218d45b6d70aa146dae04f60fe604114d4ae63d618e822f",
