@@ -1,15 +1,18 @@
-Branch: sr-35/data-ref-v2-15m-tok (12/12 non-train .py files SHA-256 identical to /opt/start/data_ref v2 12Lx1024D Inkling 2 Mini; issue #e0bfbc8).
+Branch: sr-35/exp21-v2-snake-qfix-stack (11/11 frozen non-data .py files SHA-256 identical to /opt/start/data_ref v2 12Lx1024D Inkling 2 Mini; issue #e0bfbc8).
 Completed prior jobs:
-- `job 15` (`nanotb/576`, 15m `ref_iso` SMEM-CE `V=49,152` `exp20_v2_ref_iso_49k_15m.tar.gz`, `sha256=a46fb1e9...`): `ok=True`, **`dev_bpb_tool_args=0.223882`** (`dev_bpb=0.222130`, **`reply=0.381859`**, `tool_call=0.200191`, `steps=1231`, `train_wall=810.14s`, `score=40.35s` [`-14.8%` faster eval], `total=850.51s / 900s`, `dev_toks=14,798,896`, `fit_s=13.13s`). Beat `job 13` (`0.231877` @ `1082`st) by `-0.00800 BPB` AND beat `job 14` (`superbpe_lbr_80_32k`, `0.228567` @ `1234`st) at identical steps (`1231` vs `1234`) by **`-0.00469 BPB` on `tool_args`** and **`-0.03812 BPB` on `reply`**, confirming `DualSurface` `_ALNUM_RE` preservation (`#e0bfbc8`). Step-curve residual (`+0.00206` vs `0.78466 - 0.07910*ln(1231) = 0.22182`) reflects `+33.6M` extra embedding/`lm_head` params (`228.2M -> 261.78M`) + `+14 ms/step` at 15m (`0.323B` toks).
-- `job 14` (`nanotb/548`, 15m PUA SuperBPE-80/20 `exp20_v2_superbpe_lbr_80_32k_15m.tar.gz`, `sha256=1488af1e...`): `ok=True`, `dev_bpb_tool_args=0.228567` (`reply=0.419979`, `tool_call=0.199563`, `steps=1234`, `score=36.57s`, `total=843.78s`).
-- `job 13` (`nanotb/531`, 15m `data_ref v2` control `exp20_v2_ctrl_ref_iso_32k_15m.tar.gz`, `sha256=f1e96160...`): `ok=True`, `dev_bpb_tool_args=0.231877` (`reply=0.397231`, `tc=0.207178`, `steps=1082`, `score=47.36s`, `total=870.56s`, step-curve residual `-0.00014`).
-Hypothesis (Active `job 16` — `exp20_v2_snake_qfix_32k_15m.tar.gz`):
-- Pure single-variable code-aware pretokenizer **`ISO_SNAKE_QFIX_PAT` (`tok_mode=snake_qfix`, `V=32,768`)** on unmodified `data_ref v2`:
-  1. Unifies `snake_case` & alphanumeric code/JSON identifiers (`file_path`, `old_string`, `__init__`, `utf8_len`, `int64`) inside `_ALNUM_RE = rb"[a-z0-9_]+"` (`_{0,4}[\p{L}][\p{L}\p{N}_]{0,31}`), and excludes `_` from punctuation/escape Branches 3 & 6 so `"__init__"` detaches `"` cleanly to copy `' __init__'` across `<tool_response> -> <tool_args>`.
-  2. Won **`-0.0328 BPB` (`1.8311 -> 1.7983`, `3/3` seeds)** on `tool_args` and **`-0.0417 BPB` (`1.5405 -> 1.4988`)** on `tool_call` in 3-seed CRN `CalibratedDualSurfCopyLM` (also beating `snake_symhomo_16k = 1.8032` and matching `camel_snake_sym_16k = 1.7977` while preserving `+1.5%` higher `DualSurface` `67.9%`).
-  3. Achieves **higher `<tool_args>` compression at `V=32,768` (`3.849 B/t`, `+3.14%`) than `ref_iso_49k` (`3.829 B/t`) at ZERO `lm_head` parameter/FLOP cost (`228.2M` params, `433 ms/step`)** and cuts single-thread BPE fit wall time **`3.5x` (`98.6s -> 28.5s`, `~4s` on Xeon)**.
-  4. Expected result: `< 0.219` Dev AgenticBPB in ~850s AND negative `#6ce6520` step-curve residual (`< -0.0015` vs `0.78466 - 0.07910*ln(steps)`).
-Active job: `job 16` — `/workspace/exp20_v2_tarballs/exp20_v2_snake_qfix_32k_15m.tar.gz` (`sha256=27b19fcb6941220d7924e3ce976f037437e8af1b0219b4d930232a94cfcd1735`, budget=900s, wall=790.0s, 12/12 frozen `.py` SHA-256 identical, `preflight.py` 7/7 PASS + dynamic `nanotb_submission_model` PASS).
-Next step while `job 16` runs:
-1. Build, verify (`11/11` frozen `.py` SHA-256 + `preflight.py`), and pack `exp21_v2_snake_qfix_stack_{15m,1h,6h}` stacking `ISO_SNAKE_QFIX_PAT` + `12-slot SystemBodyMacro` (`most_common(12)`) + `AsyncTokenizerFitter` + `4.35x` raw-DEFLATE `AsyncMetadataScanner` + `b06exact` + cropped-window `cat 7 -> cat 6` orphan-copy promotion (`job 17` -> 1h confirm -> 6h scale-up).
-2. Post `job 15` (`nanotb/576`) + 3-seed CRN findings on `#e0bfbc8` and prepare `[V2][130m]` candidate once `job 16` confirms on 8xH100.
+- `job 15` (`nanotb/576`, 15m `ref_iso` SMEM-CE `V=49,152` `exp20_v2_ref_iso_49k_15m.tar.gz`, `sha256=a46fb1e9...`): `ok=True`, **`dev_bpb_tool_args=0.223882`** (`reply=0.381859`, `tool_call=0.200191`, `steps=1231`, `score=40.35s`, `total=850.51s`). Beat `job 13` (`0.231877` @ `1082`st) by `-0.00800 BPB` and `job 14` (`0.228567` @ `1234`st) by `-0.00469 BPB`.
+- `job 14` (`nanotb/548`, 15m PUA SuperBPE-80/20 `exp20_v2_superbpe_lbr_80_32k_15m.tar.gz`, `sha256=1488af1e...`): `ok=True`, `dev_bpb_tool_args=0.228567` (`steps=1234`, `total=843.78s`).
+- `job 13` (`nanotb/531`, 15m `data_ref v2` control `exp20_v2_ctrl_ref_iso_32k_15m.tar.gz`, `sha256=f1e96160...`): `ok=True`, `dev_bpb_tool_args=0.231877` (`steps=1082`, `total=870.56s`).
+Active GPU job:
+- `job 16` (`exp20_v2_snake_qfix_32k_15m.tar.gz`, `sha256=27b19fcb6941220d7924e3ce976f037437e8af1b0219b4d930232a94cfcd1735`, pure single-factor `ISO_SNAKE_QFIX_PAT` at `V=32,768` on `sr-35/data-ref-v2-15m-tok`).
+Staged stack on this branch (`exp21_v2_snake_qfix_stack_{15m,1h,6h}`):
+- Base: `sr25_exp20` (`nanotb/575 = 0.189870` @ 15m, `1,727` steps; auto-reverts `wide64=False -> 0.75/0.50/0.16/0.22` at `>=0.62` epoch matching `nanotb/580 = 0.135668` @ 1h).
+- Orthogonal verified improvements (`11/11` frozen `.py` SHA-256 identical to `/opt/start/data_ref/`):
+  1. `ISO_SNAKE_QFIX_PAT` (`--tok_mode snake_qfix`, `--tok_mode ref_iso` supported) wired through `AsyncTokenizerFitter` & inline fallback.
+  2. `12-slot SystemBodyMacro` (`sys_counts.most_common(12)`).
+  3. Exact left-cropped orphan-copy promotion `_retag_left_cropped_c7` (`cat 7 -> cat 6` when `first_q[inv] >= i_arg`, preserving 100% of forward `cat 8` antecedents) in both `train.py` (`StageLoader`) and `extra_stream.py`.
+  4. Safe `score_reserve_s`: `55.0s` (`15m`), `65.0s` (`1h`), `180.0s` (`6h`).
+- Packed tarballs:
+  - `exp21_v2_snake_qfix_stack_15m.tar.gz`: `sha256=1151d0500678b72dd53d2c66f3edd60dc7b7f3acc93c29bd1c847edb6a106408`
+  - `exp21_v2_snake_qfix_stack_1h.tar.gz`: `sha256=b1b2994d089af293eab1fc63dd2f753b50468e895621231a33edc4072be3844b`
+  - `exp21_v2_snake_qfix_stack_6h.tar.gz`: `sha256=70237f2ca48834ab3e86c89b05c8b730611e6de2f795f24c5c182d14e781cd13`

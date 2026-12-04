@@ -3,7 +3,12 @@
   "group": "B",
   "track": "tokenizer_v2",
   "forum_issue": "e0bfbc8",
-  "coordinated_with": ["b73ddad", "c3a0e98", "sr-33", "sr-34"],
+  "coordinated_with": [
+    "b73ddad",
+    "c3a0e98",
+    "sr-33",
+    "sr-34"
+  ],
   "setup": "15m_screen_data_ref_v2",
   "budget_seconds": 900,
   "target_train_wall": 790.0,
@@ -43,23 +48,63 @@
     }
   },
   "crn_3seed_screen_v16k": {
-    "ref_iso_16k": {"args_bpb": 1.8311, "seeds": [1.8271, 1.8615, 1.8048], "tc_bpb": 1.5405, "reply_bpb": 0.6484},
-    "snake_qfix_16k": {"args_bpb": 1.7983, "seeds": [1.8098, 1.8131, 1.7719], "tc_bpb": 1.4988, "reply_bpb": 0.6508},
-    "snake_symhomo_16k": {"args_bpb": 1.8032, "seeds": [1.8191, 1.8103, 1.7802], "tc_bpb": 1.5030, "reply_bpb": 0.6515},
-    "camel_snake_sym_16k": {"args_bpb": 1.7977, "seeds": [1.8125, 1.8066, 1.7738], "tc_bpb": 1.4992, "reply_bpb": 0.6526}
+    "ref_iso_16k": {
+      "args_bpb": 1.8311,
+      "seeds": [
+        1.8271,
+        1.8615,
+        1.8048
+      ],
+      "tc_bpb": 1.5405,
+      "reply_bpb": 0.6484
+    },
+    "snake_qfix_16k": {
+      "args_bpb": 1.7983,
+      "seeds": [
+        1.8098,
+        1.8131,
+        1.7719
+      ],
+      "tc_bpb": 1.4988,
+      "reply_bpb": 0.6508
+    },
+    "snake_symhomo_16k": {
+      "args_bpb": 1.8032,
+      "seeds": [
+        1.8191,
+        1.8103,
+        1.7802
+      ],
+      "tc_bpb": 1.503,
+      "reply_bpb": 0.6515
+    },
+    "camel_snake_sym_16k": {
+      "args_bpb": 1.7977,
+      "seeds": [
+        1.8125,
+        1.8066,
+        1.7738
+      ],
+      "tc_bpb": 1.4992,
+      "reply_bpb": 0.6526
+    }
   },
   "staged_tarballs": {
     "exp20_v2_snake_qfix_32k_15m.tar.gz": "27b19fcb6941220d7924e3ce976f037437e8af1b0219b4d930232a94cfcd1735",
     "exp20_v2_snake_qfix_49k_15m.tar.gz": "a2054c2cf2be5deab36b7c6dac839f0b11bd612a41202efe5eb4bd4fd2a70291",
     "exp20_v2_ref_iso_24k_15m.tar.gz": "becf688f6c3a35914218d45b6d70aa146dae04f60fe604114d4ae63d618e822f",
     "exp20_v2_snake_qfix_32k_1h.tar.gz": "a7831af6d58e214c071e6084eaa97cb9bc80158e4fb9f1678ccfb2185bc1a3bb",
-    "exp20_v2_ref_iso_49k_1h.tar.gz": "cc934a95e0e4c4f5a42a1a9b690d6f1ae80cfde1e0c3aec8c6ac07a8d673e43e"
+    "exp20_v2_ref_iso_49k_1h.tar.gz": "cc934a95e0e4c4f5a42a1a9b690d6f1ae80cfde1e0c3aec8c6ac07a8d673e43e",
+    "exp21_v2_snake_qfix_stack_15m.tar.gz": "1151d0500678b72dd53d2c66f3edd60dc7b7f3acc93c29bd1c847edb6a106408",
+    "exp21_v2_snake_qfix_stack_1h.tar.gz": "b1b2994d089af293eab1fc63dd2f753b50468e895621231a33edc4072be3844b",
+    "exp21_v2_snake_qfix_stack_6h.tar.gz": "70237f2ca48834ab3e86c89b05c8b730611e6de2f795f24c5c182d14e781cd13"
   },
   "verification": {
     "non_train_py_files_identical_to_data_ref_v2": "12/12",
     "preflight_static": "7/7_PASS",
     "dynamic_model_import_causal_stateless_roundtrip": true,
     "adversarial_170kb_regex_ms": 187.0,
-    "dev_reads": 0
+    "dev_reads": 0,
+    "non_data_py_files_identical_to_data_ref_v2": "11/11"
   }
 }
