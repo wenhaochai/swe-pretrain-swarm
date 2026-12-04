@@ -320,8 +320,8 @@ def parse():
     ap.add_argument("--b1_arm_train_s", type=float, default=490.0)
     ap.add_argument("--b1_post_reserve_s", type=float, default=150.0)
     ap.add_argument("--b1_arm_ids", type=str, default="")
-    ap.add_argument("--holdout_docs", type=int, default=80)
-    ap.add_argument("--post_reserve_s", type=float, default=34.0)
+    ap.add_argument("--holdout_docs", type=int, default=48)
+    ap.add_argument("--post_reserve_s", type=float, default=20.0)
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m1_layers", type=int, default=16)
     ap.add_argument("--m1_hidden", type=int, default=0)
@@ -2100,6 +2100,11 @@ def pick_unseen_holdout_docs(
     if not singletons:
         return []
 
+    eff_k = (
+        min(k_holdout, max(32, int(0.45 * len(singletons))))
+        if (has_real_repos and len(singletons) >= 64)
+        else k_holdout
+    )
     rng = np.random.default_rng((seed, 271828))
     if meta is not None and prefer_res1 and np.any(meta[0] == 1):
         res_arr = meta[0]
@@ -2107,10 +2112,10 @@ def pick_unseen_holdout_docs(
         r0 = [i for i in singletons if res_arr[i] != 1]
         rng.shuffle(r1)
         rng.shuffle(r0)
-        picked = (r1 + r0)[:k_holdout]
+        picked = (r1 + r0)[:eff_k]
     else:
         rng.shuffle(singletons)
-        picked = singletons[:k_holdout]
+        picked = singletons[:eff_k]
     return sorted(int(x) for x in picked)
 
 
@@ -3929,7 +3934,7 @@ def _run_main():
                     if meta is not None and bool(args.val_res1_only) and np.any(meta[0] == 1):
                         res_arr_h = meta[0]
                         h_shuf = [x for x in h_shuf if res_arr_h[x] == 1] + [x for x in h_shuf if res_arr_h[x] != 1]
-                    val_doc_ids = sorted(int(x) for x in h_shuf)
+                    val_doc_ids = [int(x) for x in h_shuf]
                     fit_doc_ids = list(val_doc_ids)
                     if not fit_doc_ids:
                         fit_doc_ids = list(val_doc_ids)
@@ -5290,13 +5295,13 @@ def _run_main():
 
                 cand_names = []
                 if swa_n_tot >= 1:
-                    cand_names.append("swa")
-                    cand_names.append("swa_sph05")
+                    cand_names.extend(["swa_sph", "swa_sph07", "swa_sph05", "swa"])
                 if swa_late_n_tot >= 1:
-                    cand_names.append("swa_late")
+                    cand_names.extend(["swa_late_sph", "swa_late"])
                 if ema_n_tot >= 1:
-                    cand_names.append("ema_fast")
-                    cand_names.append("ema_slow_sph075")
+                    cand_names.extend(["ema_slow_sph", "ema_slow_sph075", "ema_fast"])
+                if swa_n_tot >= 1 and ema_n_tot >= 1:
+                    cand_names.extend(["blend_swa_ema_sph", "blend_swa_ema"])
 
                 cand_scores = {"final": bpb_final}
                 cand_syn = {"final": syn_final}

@@ -1,24 +1,25 @@
 {
   "claim": "5425c6c",
-  "status": "staged_ready_for_job8",
+  "status": "submitted_job8",
   "job": 8,
   "matched_controls": {
     "sr52_control15": "nanotb/510 (0.22425338, 1224 steps, 850.48s)",
     "sr52_extra_subproc": "nanotb/553 (0.22021407, 1250 steps, 847.27s)",
     "sr52_warmup_port": "nanotb/565 (0.21868421, 1252 steps, 848.89s, resid=-0.00180)",
-    "sr24_b06": "nanotb/545 (0.20291025, 1531 steps, 874.05s, resid=-0.00166)",
-    "sr42_exp04": "nanotb/572 (0.19566779, 1613 steps, 870.25s, resid=-0.00477, reply=0.34759)"
+    "sr52_recovery_weight": "job7 falsified (0.22656700, 1178 steps, 847.41s, resid=+0.00122; not merged)",
+    "sr42_exp04": "nanotb/572 (0.19566779, 1613 steps, 870.25s, resid=-0.00477)",
+    "sr25_exp20": "nanotb/575 (0.18987041, 1727 steps, 899.33s, resid=-0.00517)"
   },
   "key_changes": [
     "_retag_left_cropped_c7 (train.py + extra_stream.py): causal upgrade of left-cropped cat-7 -> cat-6 (0.96 -> 1.24 + MTP-{2,3}) while 100% preserving cat-8 copy_src (-3.11 mbpb per-step in nanotb/572, and 3.1x higher 18.4% vs 5.9% upgrade rate inside warm_args_only [T//12, T//4))",
     "warm_args_only=1: supervise only <tool_args> (cats 6,7) in warm prefix [T//12, T//4), mask non-args (cats 0..5,8) until T//4 (-1.80 mbpb per-step in nanotb/565)",
-    "horizon_wide64=1: sub-epoch 15m wide64 (tier_a=0.64, repo_alpha=0.48, res0_rel=0.22, dup_rel=0.25; automatic no-op -> tier_a=0.75 at 60m) + uniform <tool_args>-positive candidate rotation",
-    "zero-Torch fused --_cpu_prep_worker overlapping Rank-0 fit_copy_tokenizer + 8-rank single-pass retok+pretag inside _run_early_gpu_preflight (100% SHA-256 bit-exact)",
-    "pipelined raw-DEFLATE (-zlib.MAX_WBITS) single-pass AsyncMetadataScanner + Off-GIL multiprocessing ExtraWindowStream + StageLoader S2->S3 in-place reuse"
+    "holdout_docs=48 + <=45% singleton cap + val_doc_ids res==1 shuffle-order bugfix + 10-candidate Hyperball spherical SWA/EMA pool (restores +32 rare resolved=1 singleton repos to always_list training while cutting post-loop eval wall by 40%, post_reserve_s=20.0)",
+    "horizon_wide64=1: sub-epoch 15m wide64 (tier_a=0.64, repo_alpha=0.48, res0_rel=0.22, dup_rel=0.25) + uniform <tool_args>-positive candidate rotation",
+    "zero-Torch fused --_cpu_prep_worker overlapping Rank-0 fit_copy_tokenizer + 8-rank single-pass retok+pretag inside _run_early_gpu_preflight + pipelined raw-DEFLATE AsyncMetadataScanner"
   ],
   "submission_tarball": "/workspace/sr52-data-v2-frontier-15m.tar.gz",
-  "submission_sha256": "99cab9135d532e6f17cda5ddf9773338ed40adac51f4049bc7267ebce1114f68",
-  "bytes": 132769,
+  "submission_sha256": "09e40862efae637d1827fc39474af556944a6cdc1c2dcb7b2f0e398df496e1be",
+  "bytes": 130198,
   "frozen_files_identical": "11/11",
   "modified_data_files": [
     "train.py",
