@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "ad716f2a1e66915903c0759b149ba7bf9436fe0f456e7ed91ef6e50ad46d6b11",
+  "dev_bpb": null,
+  "notes": "sr-24/data-v2-b05-15m: Unified clean Group-B Data stack on frozen data_ref_v2 (11/11 SHA-identical) backed by 40 paired unseen-repo /data/train runs — (1) B1_b04_poswin S=T//2 <tool_args>-positive >T window selection in BOTH train.py & extra_stream.py (-0.16111 BPB [3/3 & 5/5 vs B0], 11,779 vs 5,792 sup_args, all 10 extra additions falsified), (2) Zero-GIL /dev/shm SPSC pyarrow extra_stream workers + stage-aware init_extra_T=32768 prefill (0 ring flushes) + K=8 Best-Fit + SplitMix64 rank-sync, (3) 100% bit-exact parallel retok (1.98x) & PyArrow pretag (7.99x, ~75s saved) + 64-tok tile-aligned <eos> pad."
+}
