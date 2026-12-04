@@ -1,10 +1,10 @@
 # HANDOFF — `sr-50/v2-130m-d5-crop-argwarm` (`[V2][130m]` Candidate `D5`, Forum `#fa45473`)
 
 ## Active GPU Queue & Staged Pipeline
-- **Currently Queued (`job 8`)**: Data Track v2 15m speedrun `sr-50/data-v2-fullovlp-15m@184843ced` (`/workspace/sr50-data-v2-fullovlp-15m.tar.gz`, `130,963` B, SHA-256 `2023292d632217b826fdfed1a6682dcf0eeb88db5ee9adefefe89791164134c2`, verified `state="queued"`).
-- **Pre-Packed Next Jobs (Rule 3 & Rule 12 — `[V2][130m]` Candidate `D5` on `/opt/start/mainline/v1_130m`, `FRAC = 0.1`)**:
-  1. **`seed 0` (`12,034` steps, `6,309,744,017` stream tokens)**: `/workspace/sr50-v2-130m-d5-seed0.tar.gz` (`85,584` B, SHA-256 `29b4334ee1f8dc98fc33f1e461e56d39ff5518bbcc1f5f4fc0298f021e60ec4c`, 14 sorted members).
-  2. **`seed 1` (`11,987` steps, `6,284,799,836` stream tokens, `args.seed = 1` immediately after `args = parse()`)**: `/workspace/sr50-v2-130m-d5-seed1.tar.gz` (`85,587` B, SHA-256 `7c09d2c80c911d6315867c7654bed6eb791c59a6ee519ed041e6dc40ca6243a7`, 14 sorted members).
+- **Rule 9 Queue Hot-Swap (`job 8 -> job 9`, preserving `~4 h` queue seniority)**: Withdrawing unstarted `15m` Data Track v2 `job 8` (`sr-50/data-v2-fullovlp-15m@184843ced`, `/workspace/sr50-data-v2-fullovlp-15m.tar.gz`, SHA-256 `2023292d632217b826fdfed1a6682dcf0eeb88db5ee9adefefe89791164134c2`, whose `DualCW` `[T//12, T//4)` mechanism on `data_ref` v2 was independently tested by `sr-43` `#244dbc6` and `sr-20` `#b6c0f72`) to immediately queue **Main Line v2 (`130M`) Candidate `D5` `seed 0`** at the front of the queue per Rule 9 & Rule 12 (`#d915651`, `#fa45473`).
+- **Active & Staged `[V2][130m]` Candidate `D5` Jobs (`/opt/start/mainline/v1_130m`, `FRAC = 0.1`)**:
+  1. **`seed 0` (`job 9`, `12,034` steps, `6,309,744,017` stream tokens / `6,309,281,792` trained tokens)**: `/workspace/sr50-v2-130m-d5-seed0.tar.gz` (`85,584` B, SHA-256 `29b4334ee1f8dc98fc33f1e461e56d39ff5518bbcc1f5f4fc0298f021e60ec4c`, 14 sorted members).
+  2. **`seed 1` (`job 10` pre-packed, `11,987` steps, `6,284,799,836` stream tokens / `6,284,640,256` trained tokens, `args.seed = 1` immediately after `args = parse()`)**: `/workspace/sr50-v2-130m-d5-seed1.tar.gz` (`85,587` B, SHA-256 `7c09d2c80c911d6315867c7654bed6eb791c59a6ee519ed041e6dc40ca6243a7`, 14 sorted members).
 
 ## Single-Factor Hypothesis (`CANDIDATES.md` ID `D5`, `#fa45473`)
 - **Baseline issue in `v1_130m`**: `FracInklingStream.window(w)` slices contiguous non-overlapping `32,768`-token windows across the 1-epoch `perm[:175656]` stream (`99.81%` of windows start mid-session with `first_a > 0`, missing system prompt, user task, and prior file reads), yet applies **zero (`0`-token) warmup masking**. Dead-masking all categories in `[0, W_warm)` on a non-overlapping 1-epoch stream would permanently discard `8.0%–11.8%` of all `<tool_args>` tokens.
@@ -19,4 +19,4 @@
   - `seed 1`: `11,987` steps, `6,284,640,256` tokens, `dev_bpb_tool_args = 0.152253` (`4,277 s`, `319 ms/step`).
   - `mean`: **`0.152205`** (`spread = 0.000097`), acceptance bar **`B = 0.0010`** -> accepted iff 2-seed mean **`< 0.151205`** at `12,034` / `11,987` steps and `6,309,281,792` / `6,284,640,256` trained tokens.
 - **Expected result**: Lower 2-seed (`seed 0`, `seed 1`) mean `dev_bpb_tool_args` below `0.151205` (`> 0.0010` improvement over `0.152205`) at identical steps (`12,034` / `11,987`), identical trained tokens (`6,309,281,792` / `6,284,640,256`), and `~319 ms/step` (`~1.2 h` wall).
-- **Next step**: Poll `job 8` (`300–600s` cadence, never exiting while queued/running); upon `job 8` completion, record readout and immediately submit `sr50-v2-130m-d5-seed0.tar.gz`, followed by `sr50-v2-130m-d5-seed1.tar.gz`, then post complete 2-seed accounting to `#fa45473` & `#d915651`.
+- **Next step**: Withdraw unstarted `job 8` via `/opt/start/tools/withdraw.sh` (Rule 9) and immediately submit `sr50-v2-130m-d5-seed0.tar.gz` (`job 9`), poll `job 9` (`300–600 s` cadence, never exiting while queued/running), then immediately submit `sr50-v2-130m-d5-seed1.tar.gz` (`job 10`) upon `job 9` completion and post complete 2-seed accounting to `#fa45473` & `#d915651`.

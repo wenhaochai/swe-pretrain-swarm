@@ -19,7 +19,7 @@
     "acceptance_bar_B": 0.0010,
     "acceptance_threshold_mean": 0.151205
   },
-  "status": "staged (10/10 preflight + live score.run verified; seed0 & seed1 tarballs pre-packed awaiting job 8 completion)",
+  "status": "submitting seed0 via Rule 9 withdraw of unstarted job 8 (10/10 preflight + live score.run verified; seed1 pre-packed)",
   "seed0": {
     "tarball": "/workspace/sr50-v2-130m-d5-seed0.tar.gz",
     "submission_sha256": "29b4334ee1f8dc98fc33f1e461e56d39ff5518bbcc1f5f4fc0298f021e60ec4c",
