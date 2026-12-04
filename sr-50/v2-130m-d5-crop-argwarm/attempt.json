@@ -19,14 +19,14 @@
     "acceptance_bar_B": 0.0010,
     "acceptance_threshold_mean": 0.151205
   },
-  "status": "submitting seed0 via Rule 9 withdraw of unstarted job 8 (10/10 preflight + live score.run verified; seed1 pre-packed)",
+  "status": "seed0 submitted as job 9 (inherited ~4h queue seniority via Rule 9 withdraw of unstarted job 8); seed1 pre-packed as next job",
   "seed0": {
     "tarball": "/workspace/sr50-v2-130m-d5-seed0.tar.gz",
     "submission_sha256": "29b4334ee1f8dc98fc33f1e461e56d39ff5518bbcc1f5f4fc0298f021e60ec4c",
     "archive_bytes": 85584,
     "expected_steps": 12034,
     "expected_stream_tokens": 6309744017,
-    "job": null,
+    "job": 9,
     "dev_bpb_tool_args": null,
     "dev_bpb": null,
     "total_seconds": null
