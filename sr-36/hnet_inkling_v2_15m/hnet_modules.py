@@ -363,25 +363,46 @@ class OuterByteBlock(nn.Module):
 
 
 class CausalBoundaryRouter(nn.Module):
-    """H-Net Dynamic Chunking Boundary Router (Hwang et al. 2025 / Cartesia Parts I & II)."""
+    """H-Net Dynamic Chunking Boundary Router (Non-Lazy EOC MLP or LH-Net Cosine)."""
 
-    def __init__(self, d_byte: int, d_router: int = None, eps: float = 1e-6):
+    def __init__(self, d_byte: int, d_router: int = None, eps: float = 1e-6, mode: str = "eoc"):
         super().__init__()
         self.d_byte = int(d_byte)
         self.d_router = int(d_router if d_router is not None else d_byte)
         self.eps = float(eps)
+        self.mode = str(mode).strip().lower()
         self.norm = nn.Parameter(torch.ones(self.d_byte))
-        self.q_proj = nn.Linear(self.d_byte, self.d_router, bias=False)
-        self.k_proj = nn.Linear(self.d_byte, self.d_router, bias=False)
+        if self.mode == "lhnet_cos":
+            self.q_proj = nn.Linear(self.d_byte, self.d_router, bias=False)
+            self.k_proj = nn.Linear(self.d_byte, self.d_router, bias=False)
+            self.w1 = None
+            self.w2 = None
+            self.register_parameter("b2", None)
+        else:
+            self.q_proj = None
+            self.k_proj = None
+            self.w1 = nn.Linear(2 * self.d_byte, self.d_router, bias=False)
+            self.w2 = nn.Parameter(torch.zeros(self.d_router))
+            self.b2 = nn.Parameter(torch.zeros(1))
 
-    def init_weights(self, tn_fn):
+    def init_weights(self, tn_fn, target_ratio: float = 4.57):
         self.norm.fill_(1.0)
-        # Correlated q/k init calibrates step-0 p_t ~ 0.22 ~ 1 / 4.57 (avoiding 2x initial over-chunking)
-        base = tn_fn(self.q_proj.weight.shape) / math.sqrt(self.q_proj.weight.shape[1])
-        noise_q = tn_fn(self.q_proj.weight.shape) / math.sqrt(self.q_proj.weight.shape[1])
-        noise_k = tn_fn(self.k_proj.weight.shape) / math.sqrt(self.k_proj.weight.shape[1])
-        self.q_proj.weight.copy_(0.80 * base + 0.60 * noise_q)
-        self.k_proj.weight.copy_(0.80 * base + 0.60 * noise_k)
+        p0 = max(0.05, min(0.95, 1.0 / max(1.1, float(target_ratio))))
+        if self.mode == "lhnet_cos":
+            alpha = math.sqrt(max(0.0, 1.0 - 2.0 * min(0.49, p0)))
+            beta = math.sqrt(max(0.0, 1.0 - alpha * alpha))
+            base = tn_fn(self.q_proj.weight.shape) / math.sqrt(self.q_proj.weight.shape[1])
+            noise_q = tn_fn(self.q_proj.weight.shape) / math.sqrt(self.q_proj.weight.shape[1])
+            noise_k = tn_fn(self.k_proj.weight.shape) / math.sqrt(self.k_proj.weight.shape[1])
+            self.q_proj.weight.copy_(alpha * base + beta * noise_q)
+            self.k_proj.weight.copy_(alpha * base + beta * noise_k)
+        else:
+            self.w1.weight.copy_(tn_fn(self.w1.weight.shape) / math.sqrt(self.w1.weight.shape[1]))
+            w2 = tn_fn((self.d_router,)) * (0.5 / math.sqrt(self.d_router))
+            w2.sub_(w2.mean())
+            self.w2.copy_(w2)
+            z_q = float(torch.erfinv(torch.tensor(2.0 * p0 - 1.0)).item()) * math.sqrt(2.0)
+            self.b2.fill_(0.25 * z_q)
 
     def forward(
         self,
@@ -394,16 +415,22 @@ class CausalBoundaryRouter(nn.Module):
         N = u.shape[0]
         dt = u.dtype
         h = _rms_norm_f32(u, self.norm, self.eps).to(dt)
-        q = F.normalize(F.linear(h, self.q_proj.weight.to(dt)).float(), dim=-1, eps=1e-6)
-        k = F.normalize(F.linear(h, self.k_proj.weight.to(dt)).float(), dim=-1, eps=1e-6)
+        s1_col = same1.view(N, 1).float()
 
-        if N > 1:
-            k_prev = F.pad(k[:-1], (0, 0, 1, 0))
+        if self.mode == "lhnet_cos":
+            q = F.normalize(F.linear(h, self.q_proj.weight.to(dt)).float(), dim=-1, eps=1e-6)
+            k = F.normalize(F.linear(h, self.k_proj.weight.to(dt)).float(), dim=-1, eps=1e-6)
+            k_prev = F.pad(k[:-1], (0, 0, 1, 0)) if N > 1 else torch.zeros_like(k)
+            cos_sim = (q * k_prev).sum(dim=-1).clamp(-1.0, 1.0)
+            p_raw = (0.5 * (1.0 - cos_sim)).clamp(1e-5, 1.0 - 1e-5)
         else:
-            k_prev = torch.zeros_like(k)
-
-        cos_sim = (q * k_prev).sum(dim=-1).clamp(-1.0, 1.0)
-        p_raw = 0.5 * (1.0 - cos_sim)
+            h_prev = F.pad(h[:-1].float() * s1_col[1:], (0, 0, 1, 0)) if N > 1 else torch.zeros_like(h, dtype=torch.float32)
+            dh_f = h.float() - h_prev
+            dh_norm = (dh_f * torch.rsqrt(dh_f.square().mean(dim=-1, keepdim=True) + self.eps)).to(dt)
+            r_in = torch.cat([h, dh_norm], dim=-1)
+            r_hid = F.silu(F.linear(r_in, self.w1.weight.to(dt)).float())
+            logits_r = torch.mv(r_hid, self.w2.float()) + self.b2.float()
+            p_raw = torch.sigmoid(logits_r).clamp(1e-5, 1.0 - 1e-5)
 
         s1_1d = same1.view(-1) > 0.5
         is_eos = (ids == eos_id) if eos_id >= 0 else torch.zeros_like(s1_1d)
@@ -425,7 +452,7 @@ class CausalBoundaryRouter(nn.Module):
 
 
 class CausalDechunker(nn.Module):
-    """Confidence-smoothed chunk EMA + pre-upsample projection + causal gather + STE confidence gate + skip."""
+    """Confidence-smoothed chunk EMA + pre-upsample projection + causal gather + STE confidence gate + boundary refresh."""
 
     def __init__(self, d_main: int, d_byte: int):
         super().__init__()
@@ -433,10 +460,12 @@ class CausalDechunker(nn.Module):
         self.d_byte = int(d_byte)
         self.dechunk_proj = nn.Linear(self.d_main, self.d_byte, bias=False)
         self.dechunk_scale = nn.Parameter(torch.ones(self.d_byte))
+        self.bnd_embed = nn.Parameter(torch.zeros(self.d_byte))
 
     def init_weights(self, tn_fn):
         self.dechunk_proj.weight.copy_(tn_fn(self.dechunk_proj.weight.shape) / math.sqrt(self.d_main))
         self.dechunk_scale.fill_(1.0)
+        self.bnd_embed.zero_()
 
     def forward(
         self,
@@ -446,20 +475,26 @@ class CausalDechunker(nn.Module):
         b_disc: torch.Tensor,
         p_eff: torch.Tensor,
         u_enc: torch.Tensor,
+        eval_m_pad: int = 0,
     ) -> torch.Tensor:
         dt = u_enc.dtype
         # 1. Document-isolated confidence-weighted causal EMA across chunk representations (Hwang et al. Eq. 6-7)
         z_bar = hnet_ops.causal_gated_ema(z_chunks.float(), p_sel.unsqueeze(-1).float(), same_chunk1)
-        # 2. Project at chunk resolution [M, D_main] -> [M, D_byte] before upsampling (R=4.57x fewer FLOPs, exact math)
-        z_proj = F.linear(z_bar.to(dt), self.dechunk_proj.weight.to(dt))
-        # 3. Causal gather back to byte resolution [N, D_byte] (b_disc[0] is always True via doc_start)
+        # 2. Project at chunk resolution [M, D_main] -> [M, D_byte] before upsampling (constant M_pad in eval for 0.0 cuBLAS drift)
+        m_c = int(z_bar.shape[0])
+        if (not self.training) and eval_m_pad > m_c:
+            z_proj = F.linear(F.pad(z_bar.to(dt), (0, 0, 0, eval_m_pad - m_c)), self.dechunk_proj.weight.to(dt))[:m_c]
+        else:
+            z_proj = F.linear(z_bar.to(dt), self.dechunk_proj.weight.to(dt))
+        # 3. Causal gather back to byte/atom resolution [N, D_byte] (b_disc[0] is always True via doc_start)
         chunk_id = torch.cumsum(b_disc.to(torch.int64), dim=0) - 1
         z_up = z_proj.index_select(0, chunk_id)
+        bnd_term = b_disc.to(torch.float32).unsqueeze(-1) * self.bnd_embed.float()
         # 4. Straight-through confidence multiplier (forward == 1.0, backward routes CE gradients to router p_t)
         if torch.is_grad_enabled():
             c_prob = torch.where(b_disc, p_eff, 1.0 - p_eff)
             c_ste = (c_prob + (1.0 - c_prob).detach()).unsqueeze(-1)
-            merged = u_enc.float() + (z_up.float() * self.dechunk_scale.float()) * c_ste
+            merged = u_enc.float() + (z_up.float() * self.dechunk_scale.float()) * c_ste + bnd_term
         else:
-            merged = u_enc.float() + z_up.float() * self.dechunk_scale.float()
+            merged = u_enc.float() + z_up.float() * self.dechunk_scale.float() + bnd_term
         return merged.to(dt)

@@ -331,6 +331,13 @@ class _CausalAffineScanFn(torch.autograd.Function):
         return da, db
 
 
+def causal_affine_scan(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Strictly causal linear recurrence y[t] = a[t] * y[t-1] + b[t] in fp32."""
+    if a.ndim == 1:
+        a = a.unsqueeze(1)
+    return _CausalAffineScanFn.apply(a.float(), b.float())
+
+
 def causal_gated_ema(x: torch.Tensor, g: torch.Tensor, same1: torch.Tensor) -> torch.Tensor:
     """Strictly causal document-isolated gated EMA:
         y[t] = (1 - g[t]) * same1[t] * y[t-1] + g[t] * x[t]

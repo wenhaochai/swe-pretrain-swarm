@@ -106,8 +106,8 @@ def parse():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seed_offset", type=int, default=0)
     ap.add_argument("--lr_mult", type=float, default=0.90)
-    ap.add_argument("--batch", type=int, default=8)
-    ap.add_argument("--seq_len", type=int, default=131072)
+    ap.add_argument("--batch", type=int, default=32)
+    ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--short_window", type=int, default=1024)
     ap.add_argument("--sliding_window", type=int, default=1024)
     ap.add_argument("--window_pattern", type=str, default="SSSSSL")
@@ -209,14 +209,16 @@ def parse():
     ap.add_argument("--extra_stride", type=int, default=2)
     ap.add_argument("--extra_require_res1", type=int, default=1)
     ap.add_argument("--extra_require_think", type=int, default=1)
-    # 1-Stage Learned Dynamic Byte-Chunking H-Net (around frozen Inkling 2 Mini trunk)
-    ap.add_argument("--tokenizer_mode", type=str, default="hnet_byte", choices=["bpe", "hnet_byte"],
-                    help="'bpe'=CopyTikTok V=32768 baseline; 'hnet_byte'=UTF-8 ByteTokenizer V=264 + 1-stage H-Net")
+    # 1-Stage Learned Dynamic Chunking H-Net (around frozen Inkling 2 Mini trunk)
+    ap.add_argument("--tokenizer_mode", type=str, default="hnet_byte", choices=["bpe", "hnet_byte", "hnet_micro"],
+                    help="'bpe'=CopyTikTok V=32768; 'hnet_byte'=UTF-8 ByteTokenizer V=264 + H-Net; 'hnet_micro'=CopyTikTok V=4096 + H-Net")
     ap.add_argument("--hnet_d_byte", type=int, default=512)
     ap.add_argument("--hnet_d_byte_inter", type=int, default=1280)
     ap.add_argument("--hnet_enc_layers", type=int, default=3)
     ap.add_argument("--hnet_dec_layers", type=int, default=3)
     ap.add_argument("--hnet_use_ema", type=int, default=1)
+    ap.add_argument("--hnet_router_mode", type=str, default="eoc", choices=["eoc", "lhnet_cos"])
+    ap.add_argument("--hnet_seg_pool", type=int, default=1)
     ap.add_argument("--hnet_ratio", type=float, default=4.57)
     ap.add_argument("--hnet_ratio_weight", type=float, default=0.03)
     ap.add_argument("--hnet_pad_mult", type=int, default=512)
@@ -321,7 +323,7 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=3490.0)
+    ap.add_argument("--target_train_wall", type=float, default=810.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -1083,7 +1085,12 @@ def retokenize_corpus_parallel(
             cal_texts = [src_dec.decode_body(src_toks, int(src_offs[i, 0]), int(src_offs[i, 1]))[0] for i in cal_idx]
             cal_bytes = sum(len(s.encode("utf-8")) for s in cal_texts)
             tc0 = time.perf_counter()
-            ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
+            if hasattr(getattr(ctok, "_enc", None), "encode_to_numpy"):
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=threads_per_rank) as _cp:
+                    list(_cp.map(ctok.encode_to_numpy, cal_texts))
+            else:
+                ctok.encode_batch(cal_texts, num_threads=threads_per_rank)
             tc = max(1e-3, time.perf_counter() - tc0)
             cal_mb_s = (cal_bytes / 1e6) / tc
             est_total_mb = (cal_bytes / max(1, cal_n)) * n_total / 1e6
@@ -1093,7 +1100,8 @@ def retokenize_corpus_parallel(
             else:
                 frac = max(0.55, min(1.0, args.retok_max_s / est_wall_s))
                 n_use = min(n_total, max(1, int(round(n_total * frac))))
-        est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * 2.3) if n_total else (1 << 20)
+        u16_mult = 4.2 if int(args.target_vocab) <= 8192 else 2.5
+        est_u16_bytes = int(int(src_offs[-1, 1]) * (n_use / max(1, n_total)) * u16_mult) if n_total else (1 << 20)
         tmp_dir = _pick_retok_dir(est_u16_bytes, args.out)
         meta = [tmp_dir, int(n_use), float(cal_mb_s)]
     else:
@@ -1114,31 +1122,33 @@ def retokenize_corpus_parallel(
     shard_path = os.path.join(tmp_dir, f"shard_{rank}.u16")
     my_lens = []
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
-    bs_enc = 64
+    bs_enc = 128
     use_enc_np = hasattr(getattr(ctok, "_enc", None), "encode_to_numpy")
     enc_pool = None
     if use_enc_np:
         from concurrent.futures import ThreadPoolExecutor
         enc_pool = ThreadPoolExecutor(max_workers=threads_per_rank)
-        def _enc_one_np(s: str):
-            return ctok.encode_to_numpy(s)
+        def _dec_enc_one_np(doc_idx):
+            s, hb, he = src_dec.decode_body(src_toks, int(src_offs[doc_idx, 0]), int(src_offs[doc_idx, 1]))
+            return ctok.encode_to_numpy(s), hb, he
 
     try:
         with open(shard_path, "wb") as f_sh:
             for i0 in range(0, len(my_docs), bs_enc):
                 batch_idx = my_docs[i0:i0 + bs_enc]
-                texts = []
-                flags = []
-                for idx in batch_idx:
-                    s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
-                    texts.append(s)
-                    flags.append((hb, he))
                 if use_enc_np:
-                    enc_list = list(enc_pool.map(_enc_one_np, texts))
+                    dec_enc_list = list(enc_pool.map(_dec_enc_one_np, batch_idx))
                 else:
+                    texts = []
+                    flags = []
+                    for idx in batch_idx:
+                        s, hb, he = src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
+                        texts.append(s)
+                        flags.append((hb, he))
                     enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
+                    dec_enc_list = [(ids, hb, he) for ids, (hb, he) in zip(enc_list, flags)]
                 parts = []
-                for ids, (hb, he) in zip(enc_list, flags):
+                for ids, hb, he in dec_enc_list:
                     n_ids = len(ids)
                     n_i = n_ids + int(hb) + int(he)
                     arr = np.empty(n_i, dtype=np.uint16)
@@ -2759,8 +2769,10 @@ def _prep_eval_window(ids_np: np.ndarray, eval_len: int, bos_id: int, eos_id: in
 def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, device: torch.device, use_ddp: bool):
     """Peak-HBM forward+backward+step preflight & Inductor warmup BEFORE CPU BPE/retokenization (KNOWN_FAILURES #6)."""
     t0 = time.perf_counter()
-    use_hnet = str(args.tokenizer_mode).strip().lower() == "hnet_byte"
-    V_pf = M.BYTE_VOCAB_SIZE if use_hnet else int(args.target_vocab)
+    tok_mode = str(args.tokenizer_mode).strip().lower()
+    use_hnet = tok_mode in ("hnet_byte", "hnet_micro")
+    use_byte_tok = tok_mode == "hnet_byte"
+    V_pf = M.BYTE_VOCAB_SIZE if use_byte_tok else int(args.target_vocab)
     d_head_pf = int(args.hnet_d_byte) if use_hnet else int(args.hidden)
     if not args.smem_ce and device.type == "cuda":
         CK._CE_KERNEL_CACHE[(torch.cuda.current_device(), V_pf)] = None
@@ -2768,8 +2780,8 @@ def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, 
     mcfg_pf = dict(
         M.CONFIG,
         vocab=V_pf,
-        bos_id=M.BYTE_BOS_ID if use_hnet else M.BOS_ID,
-        eos_id=M.BYTE_EOS_ID if use_hnet else M.EOS_ID,
+        bos_id=M.BYTE_BOS_ID if use_byte_tok else M.BOS_ID,
+        eos_id=M.BYTE_EOS_ID if use_byte_tok else M.EOS_ID,
         layers=int(args.layers),
         hidden=int(args.hidden),
         inter=int(args.mlp_dim),
@@ -2802,6 +2814,8 @@ def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, 
         n_enc_layers=int(args.hnet_enc_layers),
         n_dec_layers=int(args.hnet_dec_layers),
         hnet_use_ema=bool(args.hnet_use_ema),
+        hnet_router_mode=str(args.hnet_router_mode),
+        hnet_seg_pool=bool(args.hnet_seg_pool),
         target_chunk_ratio=float(args.hnet_ratio),
         chunk_pad_mult=int(args.hnet_pad_mult),
         checkpoint_outer=bool(args.hnet_checkpoint_outer),
@@ -2825,13 +2839,13 @@ def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, 
     )
     if args.compile and device.type == "cuda":
         opt_pf.warmup_compiled_helpers()
-    ce_chunk_base = max(int(args.ce_chunk), 65536) if use_hnet else int(args.ce_chunk)
+    ce_chunk_base = max(int(args.ce_chunk), 65536) if use_byte_tok else int(args.ce_chunk)
     ce_chunk_pf = min(ce_chunk_base, N_pf)
     ce_ws_pf = CK.DenseBF16CEWorkspace(
         chunk=ce_chunk_pf, vocab=V_pf, hidden=d_head_pf, device=device, world=world,
         surf_rows=mdl_pf.head_surface_rows,
     )
-    ids_pf = torch.randint(4, min(V_pf, 256 if use_hnet else 4096), (N_pf,), device=device, dtype=torch.long)
+    ids_pf = torch.randint(4, min(V_pf, 256 if use_byte_tok else 4096), (N_pf,), device=device, dtype=torch.long)
     cu_list = list(range(0, N_pf, min(T_pf, N_pf))) + ([N_pf] if (N_pf % min(T_pf, N_pf) != 0 or N_pf == 0) else [N_pf])
     cu_pf = torch.tensor(sorted(set(cu_list)), device=device, dtype=torch.int32)
     mx_pf = int((cu_pf[1:] - cu_pf[:-1]).max().item())
@@ -2899,7 +2913,7 @@ def _run_main():
         _orig_grad_ckpt = M.grad_ckpt
         if bool(args.split_checkpoint_loop) and inkling_ckpt is not None:
             inkling_ckpt.patch(M)
-        use_hnet_mode = str(args.tokenizer_mode).strip().lower() == "hnet_byte"
+        use_hnet_mode = str(args.tokenizer_mode).strip().lower() in ("hnet_byte", "hnet_micro")
         if bool(args.compile) and device.type == "cuda":
             M.compile_blocks(dynamic=use_hnet_mode)
             OZ.compile_optim_helpers()
@@ -2937,18 +2951,18 @@ def _run_main():
                 return oom_i, pk_i, dt_i
 
             pf_oom, pf_peak, pf_dt = _try_pf()
-            use_hnet_pf = str(args.tokenizer_mode).strip().lower() == "hnet_byte"
-            if use_hnet_pf and (pf_oom or pf_peak > 66.0) and not bool(args.hnet_checkpoint_outer):
+            use_hnet_pf = str(args.tokenizer_mode).strip().lower() in ("hnet_byte", "hnet_micro")
+            if use_hnet_pf and (pf_oom or pf_peak > 63.0) and not bool(args.hnet_checkpoint_outer):
                 args.hnet_checkpoint_outer = 1
                 if rank == 0:
                     print(f"[preflight] hnet high HBM (oom={pf_oom}, peak={pf_peak:.2f}GiB) -> checkpoint_outer=1", flush=True)
                 pf_oom, pf_peak, pf_dt = _try_pf()
-            if (pf_oom or pf_peak > 66.0) and not bool(args.checkpoint_loop):
+            if (pf_oom or pf_peak > 63.0) and not bool(args.checkpoint_loop):
                 args.checkpoint_loop = 1
                 if rank == 0:
                     print(f"[preflight] no_ckpt high HBM (oom={pf_oom}, peak={pf_peak:.2f}GiB) -> split_ckpt", flush=True)
                 pf_oom, pf_peak, pf_dt = _try_pf()
-            if (pf_oom or pf_peak > 68.0) and bool(args.split_checkpoint_loop):
+            if (pf_oom or pf_peak > 65.0) and bool(args.split_checkpoint_loop):
                 M.grad_ckpt = _orig_grad_ckpt
                 args.split_checkpoint_loop = 0
                 if rank == 0:
@@ -2963,7 +2977,7 @@ def _run_main():
                 )
             torch.manual_seed(args.seed)
 
-        train_dir = os.path.join(args.data, "train")
+        train_dir = args.data if os.path.isfile(os.path.join(args.data, "tokens.bin")) else os.path.join(args.data, "train")
         tok_src_path = M.resolve_tokenizer_path(
             os.path.join(args.data, "tokenizer", "tokenizer.json"),
             os.path.join(args.data, "tokenizer.json"),
@@ -3044,8 +3058,10 @@ def _run_main():
 
         pre_hold_src = set()
 
-        # 2. Fit IsoHomoCopyTikTok BPE (`V=32,768`) OR initialize lossless UTF-8 ByteTokenizer (`V=264`) for H-Net
-        use_hnet = str(args.tokenizer_mode).strip().lower() == "hnet_byte"
+        # 2. Fit CopyTikTok BPE (`V=32,768` or `V=4,096` micro-atom) OR initialize lossless UTF-8 ByteTokenizer (`V=264`)
+        tok_mode = str(args.tokenizer_mode).strip().lower()
+        use_hnet = tok_mode in ("hnet_byte", "hnet_micro")
+        use_byte_tok = tok_mode == "hnet_byte"
         t_tok0 = time.perf_counter()
         extra_disc_pre = None
         tok_err_bcast = [None]
@@ -3059,7 +3075,7 @@ def _run_main():
                         traceback.print_exc()
                         extra_disc_pre = None
                 tok_out_tmp = os.path.join(args.out, "custom_tok.json")
-                if use_hnet:
+                if use_byte_tok:
                     ctok = M.ByteTokenizer()
                     ctok.save(tok_out_tmp)
                 else:
@@ -3085,11 +3101,11 @@ def _run_main():
             raise RuntimeError(f"Rank-0 tokenizer init failed: {tok_err_bcast[0]}")
         if rank != 0:
             tok_p = os.path.join(args.out, "custom_tok.json")
-            ctok = M.ByteTokenizer.load(tok_p) if use_hnet else M.CopyTikTok.load(tok_p)
+            ctok = M.ByteTokenizer.load(tok_p) if use_byte_tok else M.CopyTikTok.load(tok_p)
         t_tok_fit = time.perf_counter() - t_tok0
 
         # 3. Multi-rank parallel corpus re-tokenization / byte extraction + 9-category pre-tagging
-        if use_hnet:
+        if use_byte_tok:
             toks, offs, doc_indices, retok_tmp_dir, retok_stats = build_byte_corpus_parallel(
                 src_toks, src_offs, src_dec, ctok, args, rank, world, use_ddp
             )
@@ -3480,7 +3496,7 @@ def _run_main():
                 T_w = int(mdl.c["seq_len"])
                 eval_len = max(T_w, max_local_toks)
                 stride = max(1, T_w // 2)
-                max_wins = 1 if smoke_mode else 2
+                max_wins = 1 if smoke_mode else (10 if use_byte_tok else (4 if use_hnet else 2))
                 # Longest-first round-robin sharding balances GPU wall time before dist.all_reduce
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
                 local_docs = sorted_docs[rank::world]
@@ -3582,7 +3598,7 @@ def _run_main():
                 T_w = int(mdl.c["seq_len"])
                 eval_len = max(T_w, max_local_toks)
                 stride = max(1, T_w // 2)
-                max_wins = 1 if smoke_mode else 2
+                max_wins = 1 if smoke_mode else (10 if use_byte_tok else (4 if use_hnet else 2))
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
                 local_docs = sorted_docs[rank::world]
                 W = mdl.lm_head.weight
@@ -3771,6 +3787,8 @@ def _run_main():
                 n_enc_layers=int(args.hnet_enc_layers),
                 n_dec_layers=int(args.hnet_dec_layers),
                 hnet_use_ema=bool(args.hnet_use_ema),
+                hnet_router_mode=str(args.hnet_router_mode),
+                hnet_seg_pool=bool(args.hnet_seg_pool),
                 target_chunk_ratio=float(args.hnet_ratio),
                 chunk_pad_mult=int(args.hnet_pad_mult),
                 checkpoint_outer=bool(args.hnet_checkpoint_outer),
@@ -3858,7 +3876,7 @@ def _run_main():
                 mtp_mod = mtp_opt = mtp_ws = mtp_zero_amask = mtp_flat_buf = mtp_flat_views = None
                 mtp_params = []
 
-            ce_chunk_base = max(int(args.ce_chunk), 65536) if use_hnet else int(args.ce_chunk)
+            ce_chunk_base = max(int(args.ce_chunk), 65536) if use_byte_tok else int(args.ce_chunk)
             ce_chunk_eff = min(ce_chunk_base, max_local_toks)
             ce_ws = CK.DenseBF16CEWorkspace(
                 chunk=ce_chunk_eff, vocab=ctok.vocab_size, hidden=d_head, device=device, world=world,
@@ -4462,20 +4480,23 @@ def _run_main():
                             "tokens_per_s": int(round((stage_steps * cur_B * cur_T) / stg_dt)),
                             "handoff": (int(ep_next), round(float(frac_next), 4)),
                         })
-                        loader.stop()
+                        next_T, next_B, next_end_frac = stages[cur_stage_idx + 1]
+                        same_shape = (int(next_T) == int(cur_T)) and (int(next_B) == int(cur_B))
                         cur_stage_idx += 1
-                        cur_T, cur_B, cur_end_frac = stages[cur_stage_idx]
+                        cur_T, cur_B, cur_end_frac = next_T, next_B, next_end_frac
                         cur_batch_mult = float(cur_T * cur_B) / base_bt
                         stage_steps = 0
                         stage_start_s = elapsed_s
-                        if extra_stream is not None and not extra_stopped:
-                            extra_stream.set_target_T(cur_T)
-                        loader = StageLoader(
-                            toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
-                            ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
-                            start_ep=ep_next, start_frac=frac_next,
-                            extra_stream=extra_stream,
-                        )
+                        if not same_shape:
+                            loader.stop()
+                            if extra_stream is not None and not extra_stopped:
+                                extra_stream.set_target_T(cur_T)
+                            loader = StageLoader(
+                                toks, cats_mmap, cur_T, cur_B, rank, world, m_seed + 1000,
+                                ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                                start_ep=ep_next, start_frac=frac_next,
+                                extra_stream=extra_stream,
+                            )
                         if rank == 0:
                             print(
                                 f"[m{m_idx} stage-> {cur_stage_idx+1}] t={elapsed_s:.2f}s step={step} -> T={cur_T} B={cur_B} "

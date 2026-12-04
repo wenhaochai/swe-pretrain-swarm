@@ -29,10 +29,14 @@ from collections import deque
 
 import numpy as np
 
-try:
-    import pyarrow as _pa
-    _HAS_PA = True
-except Exception:
+if "--mp-worker" not in sys.argv:
+    try:
+        import pyarrow as _pa
+        _HAS_PA = True
+    except Exception:
+        _pa = None
+        _HAS_PA = False
+else:
     _pa = None
     _HAS_PA = False
 
@@ -1118,7 +1122,9 @@ class ExtraWindowStream:
         self._lock = threading.Lock()
         self._q_cond = threading.Condition(self._lock)
         self._win_q = deque(maxlen=self._max_queue)
-        self._rng = np.random.default_rng(self.seed + 7919 * (self.rank + 1))
+        # Rank-invariant SplitMix64 slot counter for 8-rank lockstep extra/primary cadence
+        self._mix_seed = (int(self.seed) + 31337) & 0xFFFFFFFFFFFFFFFF
+        self._mix_seq = 0
 
         # Telemetry (read-only diagnostics)
         self.docs_read = 0
@@ -1264,12 +1270,21 @@ class ExtraWindowStream:
                 self._q_cond.notify_all()
 
     def should_use_extra(self) -> bool:
+        if not self.enabled:
+            return False
+        seq = self._mix_seq
+        self._mix_seq = seq + 1
         p = self._p_extra
-        if not self.enabled or p <= 0.0:
+        if p <= 0.0:
             return False
         if p >= 1.0:
             return True
-        return float(self._rng.random()) < p
+        z = (self._mix_seed + seq * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+        z = z ^ (z >> 31)
+        u = (z >> 11) * (1.0 / float(1 << 53))
+        return bool(u < p)
 
     def try_pop_window(self, T: int):
         """Strictly non-blocking pop of a `(ids_1d, cats_1d, elig_1d)` window of exact length `T`."""

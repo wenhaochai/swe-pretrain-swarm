@@ -356,10 +356,11 @@ class ShardedInklingMuonH:
         self._sched_cpu = torch.zeros(8, dtype=torch.float32, pin_memory=pin_sched)
         self._sched_gpu = torch.zeros(8, dtype=torch.float32, device=dev)
 
-        # Embed + all non-2D trunk parameters
+        # Embed + all remaining non-Muon parameters (1D/3D params + any narrow non-Muon params)
         self.emb = model.embed.weight
         self.emb_pn_init = max(1e-10, float(self.emb.detach().double().norm().item()))
-        self.non_2d = [p for p in model.parameters() if p.ndim != 2]
+        _assigned_ids = {id(self.emb), id(self.head)} | {id(p) for p in self.muon_params}
+        self.non_2d = [p for p in model.parameters() if id(p) not in _assigned_ids]
         if self.emb_wd > 0.0:
             self._adam_groups_spec = [
                 {"params": [self.emb], "lr": 0.0, "lr_scale": 1.0, "weight_decay": self.emb_wd},

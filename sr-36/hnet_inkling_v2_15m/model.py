@@ -1166,8 +1166,11 @@ class Inkling2Mini(nn.Module):
             self.embed = nn.Embedding(self.c["vocab"], D_b)
             self.byte_embed_norm = nn.Parameter(torch.ones(D_b))
             self.byte_enc = nn.ModuleList([OuterByteBlock(D_b, D_bi, eps=eps, use_ema=use_ema) for _ in range(n_enc)])
-            self.router = CausalBoundaryRouter(D_b, D_b, eps=eps)
+            r_mode = str(self.c.get("hnet_router_mode", "eoc"))
+            self.router = CausalBoundaryRouter(D_b, D_b, eps=eps, mode=r_mode)
             self.chunk_in_proj = nn.Linear(D_b, D, bias=False)
+            self.use_seg_pool = bool(self.c.get("hnet_seg_pool", True))
+            self.chunk_pool_proj = nn.Linear(D_b, D, bias=False) if self.use_seg_pool else None
         else:
             self.d_byte = D
             self.embed = nn.Embedding(self.c["vocab"], D)
@@ -1175,6 +1178,8 @@ class Inkling2Mini(nn.Module):
             self.byte_enc = None
             self.router = None
             self.chunk_in_proj = None
+            self.use_seg_pool = False
+            self.chunk_pool_proj = None
 
         self.embed_norm = nn.Parameter(torch.ones(D))
         if bool(self.c.get("use_smear", False)):
@@ -1220,10 +1225,10 @@ class Inkling2Mini(nn.Module):
                 if p.ndim == 2:
                     yield p
         if self.use_hnet:
-            for mod in (self.byte_enc, self.router, self.chunk_in_proj, self.dechunker, self.byte_dec):
+            for mod in (self.byte_enc, self.router, self.chunk_in_proj, self.chunk_pool_proj, self.dechunker, self.byte_dec):
                 if mod is not None:
                     for _, p in mod.named_parameters():
-                        if p.ndim == 2:
+                        if p.ndim == 2 and min(p.shape) >= 64:
                             yield p
 
     def set_dropout(self, emb_p: float = 0.0):
@@ -1298,8 +1303,10 @@ class Inkling2Mini(nn.Module):
             self.byte_embed_norm.fill_(1.0)
             for blk in self.byte_enc:
                 blk.init_weights(tn, sconv_std=sconv_std)
-            self.router.init_weights(tn)
+            self.router.init_weights(tn, target_ratio=float(self.c.get("target_chunk_ratio", 4.57)))
             self.chunk_in_proj.weight.copy_(tn(self.chunk_in_proj.weight.shape) / math.sqrt(self.chunk_in_proj.weight.shape[1]))
+            if self.chunk_pool_proj is not None:
+                self.chunk_pool_proj.weight.copy_(tn(self.chunk_pool_proj.weight.shape) * (0.25 / math.sqrt(self.chunk_pool_proj.weight.shape[1])))
             self.dechunker.init_weights(tn)
             for blk in self.byte_dec:
                 blk.init_weights(tn, sconv_std=sconv_std)
@@ -1480,14 +1487,39 @@ class Inkling2Mini(nn.Module):
                 torch.zeros_like(cu_seqlens[1:]),
             )
 
-        u_sel = u_enc.index_select(0, b_idx)
-        x_chunks = F.linear(u_sel, self.chunk_in_proj.weight.to(act_dt))
+        pad_mult = int(self.c.get("chunk_pad_mult", 512))
+        if self.training:
+            m_pad = ((m_chunks + pad_mult - 1) // pad_mult) * pad_mult if (pad_mult > 1 and m_chunks > 0) else m_chunks
+        elif n_bytes <= 2048:
+            m_pad = n_bytes
+        else:
+            R_est = max(1.1, float(self.c.get("target_chunk_ratio", 4.57)))
+            m_floor = min(n_bytes, max(1, int(math.ceil(n_bytes / max(1.0, R_est * 0.45)))))
+            m_target = max(m_chunks, m_floor)
+            m_pad = ((m_target + pad_mult - 1) // pad_mult) * pad_mult if (pad_mult > 1 and m_target > 0) else m_target
 
-        pad_mult = int(self.c.get("chunk_pad_mult", 512)) if self.training else 1
-        if pad_mult > 1 and m_chunks > 0 and (m_chunks % pad_mult != 0):
-            m_pad = ((m_chunks + pad_mult - 1) // pad_mult) * pad_mult
-            pad_len = m_pad - m_chunks
-            x_chunks_in = F.pad(x_chunks, (0, 0, 0, pad_len))
+        u_sel = u_enc.index_select(0, b_idx)
+        eval_pad = (not self.training) and (m_pad > m_chunks)
+        if eval_pad:
+            x_chunks_in = F.linear(F.pad(u_sel, (0, 0, 0, m_pad - m_chunks)), self.chunk_in_proj.weight.to(act_dt))
+        else:
+            x_chunks = F.linear(u_sel, self.chunk_in_proj.weight.to(act_dt))
+        if self.chunk_pool_proj is not None and n_bytes > 0:
+            b_f = b_disc.to(torch.float32)
+            prev_b = F.pad(b_f[:-1], (1, 0), value=1.0) if n_bytes > 1 else torch.ones_like(b_f)
+            a_seg = ((1.0 - prev_b) * same1_b.view(-1).float()).unsqueeze(1)
+            b_seg = torch.cat([u_enc.float(), torch.ones((n_bytes, 1), dtype=torch.float32, device=ids.device)], dim=-1)
+            seg_scan = hnet_ops.causal_affine_scan(a_seg, b_seg)
+            seg_sel = seg_scan.index_select(0, b_idx)
+            seg_mean = (seg_sel[:, :-1] / seg_sel[:, -1:].clamp(min=1.0)).to(act_dt)
+            if eval_pad:
+                x_chunks_in = x_chunks_in + F.linear(F.pad(seg_mean, (0, 0, 0, m_pad - m_chunks)), self.chunk_pool_proj.weight.to(act_dt))
+            else:
+                x_chunks = x_chunks + F.linear(seg_mean, self.chunk_pool_proj.weight.to(act_dt))
+
+        if m_pad > m_chunks:
+            if not eval_pad:
+                x_chunks_in = F.pad(x_chunks, (0, 0, 0, m_pad - m_chunks))
             cu_chunks_in = torch.cat([cu_chunks, cu_chunks.new_tensor([m_pad])])
             z_chunks = self._run_trunk_from_embeds(x_chunks_in, cu_chunks_in, num_passes=num_passes)[:m_chunks]
         else:
@@ -1495,7 +1527,7 @@ class Inkling2Mini(nn.Module):
 
         p_sel = p_eff.index_select(0, b_idx)
         same_chunk1, _, _ = hnet_ops.build_hnet_same_masks(cu_chunks, m_chunks)
-        dec_h = self.dechunker(z_chunks, p_sel, same_chunk1, b_disc, p_eff, u_enc)
+        dec_h = self.dechunker(z_chunks, p_sel, same_chunk1, b_disc, p_eff, u_enc, eval_m_pad=(m_pad if eval_pad else 0))
 
         for blk in self.byte_dec:
             if ckpt_outer:
