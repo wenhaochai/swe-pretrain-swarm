@@ -1,0 +1,98 @@
+{
+  "agent": "sr-63",
+  "experiment": "exp16-v2-wave3-lbrace-superstack-1h",
+  "track": "data_track_v2_1h",
+  "parent": "sr-63/exp15-v2-wave2-superstack-15m@18eac134 (data_ref v2 12L x D=1024 1p Inkling 2 Mini)",
+  "budget_seconds": 3600,
+  "target_train_wall": 3490.0,
+  "test_time_adaptation": false,
+  "changes": [
+    "1-stage `PAT_HOMO_LBRACE128` (`--tok_pat_mode lbrace128`, `--target_vocab 49152` = `24*2048` Hopper 2-CTA 192KiB SMEM exact, `--tok_min_freq 4`, `--tok_max_token_len 32`, `--tok_sys_copies 2`, `--tok_fit_max_mb 12.0`, `--tok_fit_tc_frac 0.25`): `L_strad=0/2532`, `R_excl=2525/2532`, `only_sc=0, only_tg=0` 100% scorer parity, `4.842 B/tok` on `<tool_args>` (`+25.8%` vs 32K O200K_COPY_V2).",
+    "Fixed signed `int64 << 48` shift bug for `V >= 32768` (`canon_lut[ids64].astype(np.uint64)`) across `extra_stream.py` (`elide_dead_obs_doc`, `retag_window_causal`, `tag_doc_slice`) and `train.py` (`ToolArgsTokenTagger`).",
+    "Restored `--extra_min_pass 0.85` pass-gated lazy Off-GIL subprocess `ExtraWindowStream` (`RAYON_NUM_THREADS=1` in workers, dynamic `max(2, min(12, n_aff))` on Rank 0) + fused parallel `decode_body + encode_to_numpy` in `retokenize_corpus_parallel` (`--retok_max_s 68.0` on 15m, `110.0` on 1h).",
+    "Scaled `--elide_min_run 1280` (`keep_side=518`, `k=4, occ<=2`, `line_align=0`) for 20% denser `LBRACE128-49K` tokenization + Wave-2 stack (`0x10`-bit `WinCausalTag`, Scorer-Exact `<bos>` crops, Weyl QMC `p_head=0.20`, `LRInt-PureCool`)."
+  ],
+  "crn_unseen_repo_ablation": {
+    "W0_ctrl_iso_4k": {
+      "raw_val_bpb": 3.46853,
+      "delta_vs_W0": 0.0,
+      "seeds": [
+        3.4638,
+        3.4732
+      ]
+    },
+    "W4_exp15_o200k_4k": {
+      "raw_val_bpb": 3.13236,
+      "delta_vs_W0": -0.33617,
+      "seeds": [
+        3.1349,
+        3.1298
+      ],
+      "wins": "2/2"
+    },
+    "V1_o200k_fix_4k_falsified": {
+      "raw_val_bpb": 3.15827,
+      "delta_vs_W4": 0.02591,
+      "wins": "0/2"
+    },
+    "V2_deadwt_4k_falsified": {
+      "raw_val_bpb": 3.1449,
+      "delta_vs_W4": 0.01254,
+      "wins": "0/2"
+    },
+    "V3_lbrace32_4k": {
+      "raw_val_bpb": 3.03186,
+      "delta_vs_W4": -0.1005,
+      "seeds": [
+        3.0293,
+        3.0345
+      ],
+      "wins": "2/2"
+    },
+    "V3_lbrace32_4k_sys2": {
+      "raw_val_bpb": 3.00838,
+      "delta_vs_W4": -0.12398,
+      "seeds": [
+        3.008,
+        3.0088
+      ],
+      "wins": "2/2"
+    },
+    "V6_super65_6k": {
+      "raw_val_bpb": 3.02825,
+      "delta_vs_W4": -0.10411,
+      "wins": "2/2"
+    },
+    "V7_lbrace32_6k": {
+      "raw_val_bpb": 2.94929,
+      "delta_vs_W4": -0.18307,
+      "seeds": [
+        2.9535,
+        2.945
+      ],
+      "wins": "2/2"
+    },
+    "V7_lbrace32_6k_sys2_50st": {
+      "raw_val_bpb": 2.94144,
+      "delta_vs_W4": -0.19092,
+      "delta_vs_W0": -0.52709,
+      "seeds": [
+        2.9401,
+        2.9427
+      ],
+      "wins": "2/2"
+    },
+    "V7_lbrace32_6k_sys2_46st_walladj": {
+      "raw_val_bpb": 2.94471,
+      "delta_vs_W4": -0.18765,
+      "delta_vs_V3_sys2": -0.06367,
+      "seeds": [
+        2.9473,
+        2.9421
+      ],
+      "wins": "2/2"
+    }
+  },
+  "frozen_files_sha256_verified": "11/11 non-(train.py, extra_stream.py) files byte-identical to /opt/start/data_ref/ v2",
+  "paired_control_ref": "nanotb/489 (0.2161122 at 15m) / data_ref v2 (0.14013 at 1h)"
+}

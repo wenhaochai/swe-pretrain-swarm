@@ -215,7 +215,7 @@ def train_stage2_fast(doc_chunks, enc_s1, id2bytes, mergeable_ranks, nxt, n_bpe,
     return nxt, added
 
 
-def fit_tok_v3(fit_texts, target_vocab=4096, mode="o200k_fix", tc_frac=0.25, max_mb=6.0, s1_frac=0.85):
+def fit_tok_v3(fit_texts, target_vocab=4096, mode="o200k_fix", tc_frac=0.25, max_mb=6.0, s1_frac=0.85, sys_copies=None):
     specials = list(T_ref.CANONICAL_SPECIALS)
     sys_counts = collections.Counter()
     for s in fit_texts[:128]:
@@ -235,8 +235,16 @@ def fit_tok_v3(fit_texts, target_vocab=4096, mode="o200k_fix", tc_frac=0.25, max
     chunks = []
     doc_chunks = [[] for _ in range(len(fit_texts))]
     used = 0
+    seen_bd = collections.Counter()
     for di, s in enumerate(fit_texts):
         sc = s
+        if sys_copies is not None:
+            for bd in bodies:
+                if bd in sc:
+                    if seen_bd[bd] < int(sys_copies):
+                        seen_bd[bd] += 1
+                    else:
+                        sc = sc.replace(bd, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -464,20 +472,25 @@ def main():
     wins_w4 = AW2.build_train_windows(docs_w4, tag_w4, ct_w4.bos_id, T=256, max_wins=160, scorer_bos=True, win_retag=True, weyl_qmc=True)
 
     arms = [
-        ("V1_o200k_fix", "o200k_fix", False),
-        ("V2_deadwt", None, True),
-        ("V3_lbrace32_keep_rb", "lbrace32_keep_rb", False),
-        ("V4_super85", "super85", False),
+        ("V1_o200k_fix", "o200k_fix", 4096, 0.85, None, 50, False),
+        ("V2_deadwt", None, 4096, 0.85, None, 50, True),
+        ("V3_lbrace32_keep_rb", "lbrace32_keep_rb", 4096, 0.85, None, 50, False),
+        ("V4_super85_4k", "super85", 4096, 0.85, None, 50, False),
+        ("V5_super65_4k", "super85", 4096, 0.65, None, 50, False),
+        ("V6_super65_6k", "super85", 6144, 0.65, None, 50, False),
+        ("V7_lbrace32_6k", "lbrace32_keep_rb", 6144, 0.85, None, 50, False),
+        ("V3_4k_sys2_50st", "lbrace32_keep_rb", 4096, 0.85, 2, 50, False),
+        ("V7_6k_sys2_50st", "lbrace32_keep_rb", 6144, 0.85, 2, 50, False),
+        ("V7_6k_sys2_46st", "lbrace32_keep_rb", 6144, 0.85, 2, 46, False),
     ]
-    for nm, tok_mode, is_deadwt in arms:
+    for nm, tok_mode, tv, s1f, sysc, stp, is_deadwt in arms:
         if tok_mode is None:
             ct, tag, wins = ct_w4, tag_w4, wins_w4
         else:
-            ct = fit_tok_v3(train_texts[:96], target_vocab=4096, mode=tok_mode, tc_frac=0.25, max_mb=6.0)
+            ct = fit_tok_v3(train_texts[:96], target_vocab=tv, mode=tok_mode, tc_frac=0.25, max_mb=6.0, s1_frac=s1f, sys_copies=sysc)
             tag = T_ref.ToolArgsTokenTagger(ct)
             docs = prep_w4_docs(train_texts, ct, tag)
             wins = AW2.build_train_windows(docs, tag, ct.bos_id, T=256, max_wins=160, scorer_bos=True, win_retag=True, weyl_qmc=True)
-            # Quick boundary audit on val_texts
             l_str, r_ex, n_sp = 0, 0, 0
             for vt in val_texts:
                 offs = np.asarray(ct.token_offsets(vt), dtype=np.int64)
@@ -490,7 +503,7 @@ def main():
                         r_ex += 1
             print(f"  [{nm}] L_strad={l_str}/{n_sp}, R_excl={r_ex}/{n_sp}, vocab={ct.vocab_size}", flush=True)
 
-        mean_bpb, sd_bpbs, v_bytes, dt = run_arm_wt(nm, wins, val_texts, ct, tag, steps=50, bs=2, seeds=(101, 202), deadwt=is_deadwt)
+        mean_bpb, sd_bpbs, v_bytes, dt = run_arm_wt(nm, wins, val_texts, ct, tag, steps=stp, bs=2, seeds=(101, 202), deadwt=is_deadwt)
         delta = mean_bpb - W4_REF
         n_win = sum(1 for a, b in zip(sd_bpbs, W4_SEEDS) if a < b)
         print(
