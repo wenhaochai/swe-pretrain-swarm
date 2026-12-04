@@ -1,6 +1,6 @@
-"""Zero-stall async background `<train_dir>/extra/` streaming & 9-category tagging feeder.
+"""Zero-GIL out-of-process `<train_dir>/extra/` streaming, 9-category tagging & Best-Fit Multi-Bin feeder.
 
-Design invariants (strictly compliant with README.md §1.1 & §1.2):
+Design invariants (strictly compliant with README.md §1.1, §1.2 & §1.3):
 - Reads ONLY from `<train_dir>/sessions.jsonl.gz` (or `traces.jsonl.gz`) and `<train_dir>/extra/<subset>/sessions.jsonl.gz`.
 - Zero hardcoded subset names, tool names, system prompts, repo lists, or dataset-specific byte thresholds:
   when `subsets="auto"` (the default), `auto_discover_subsets(train_dir)` inspects runtime samples of the primary
@@ -8,112 +8,65 @@ Design invariants (strictly compliant with README.md §1.1 & §1.2):
   and `<tool_call>` tool-name vocabulary) and computing relative yield weights, language-sorting stride flags, and
   empty-argument stub-turn stripping purely from runtime statistics.
 - Zero precomputation outside the timed run; tokenizes online using the train-fitted `CopyTikTok`.
-- Zero GPU startup stall: multi-worker daemon threads fill a bounded `(ids, cats, elig)` window queue while GPU trains
-  on `<train_dir>`; `try_pop_window(T)` is strictly non-blocking and falls back seamlessly if the queue is empty or
-  when `p_extra == 0.0` (WSD cooldown + SWA).
+- Zero Python GIL contention in the GPU training process: `spawn` OS worker processes run `gzip` + `json` + `tiktoken` +
+  `tag_session_slice` in separate Python interpreters (without importing `torch` or `triton`) and write packed windows
+  directly into an unlinked `/dev/shm` `mmap` ring buffer coordinated via lock-free SPSC binary `Pipe` descriptors.
+- `K = 8` Best-Fit Open Bins eliminate 1-bin online tail-padding waste on `< T` trajectories while respecting exact
+  `bos_id` / `eos_id` document boundaries.
 - Strict canonicalized val-repo exclusion (`lower()`, `/` and `__` -> `_`) prevents any leakage into held-out
   `<train_dir>` validation repos used for SWA / temperature calibration.
 """
 import atexit
-import base64
+import ctypes
 import gzip
 import io
 import json
+import mmap
 import os
+import pickle
 import re
-import select
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from collections import Counter, defaultdict, deque
+import uuid
+from collections import deque
 
 import numpy as np
 
 try:
     import pyarrow as _pa
+    import pyarrow.compute as _pc
     _HAS_PA = True
 except Exception:
     _pa = None
+    _pc = None
     _HAS_PA = False
 
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
 _PAD_STRIDE = 64
 _GOLDEN = 0.6180339887498949
+_BEST_FIT_BINS = 8
+_HEADER_BYTES = 4096
+_SLOT_STRUCT = struct.Struct("<i")
+_READY_STRUCT = struct.Struct("<iii")
+
 _TOOL_NAME_RE = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
-_TC_FULL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
 _EMPTY_ARGS_TC_RE = re.compile(
     r'<tool_call>\s*\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
 )
 _ASST_TURN_OPEN_RE = re.compile(
     r"(?:<\|start_header_id\|>assistant<\|end_header_id\|>|<\|im_start\|>assistant\b)"
 )
-
-
-def _extract_tool_schemas(texts):
-    """Dataset-agnostic extraction of per-tool dominant non-empty argument-key signatures."""
-    tool_ks = defaultdict(Counter)
-    for txt in texts:
-        for m in _TC_FULL_RE.finditer(txt):
-            try:
-                d = json.loads(m.group(1))
-                nm = d.get("name")
-                a = d.get("arguments", {})
-                if isinstance(a, str):
-                    try:
-                        a = json.loads(a)
-                    except Exception:
-                        a = {}
-                if nm and isinstance(a, dict):
-                    ks = frozenset(a.keys())
-                    if ks:
-                        tool_ks[str(nm)][ks] += 1
-            except Exception:
-                pass
-    dom = {}
-    for nm, cnt in tool_ks.items():
-        tot = sum(cnt.values())
-        dom[nm] = {ks for ks, c in cnt.items() if c >= max(1, 0.10 * tot)}
-    return dom, tool_ks
-
-
-def _is_stuck_loop(txt: str, max_repeats: int = 5) -> bool:
-    """Drops degenerate trajectories repeating the exact same `<tool_call>` block >= `max_repeats` times."""
-    seen = Counter()
-    pos = 0
-    while True:
-        p0 = txt.find("<tool_call>", pos)
-        if p0 < 0:
-            break
-        p1 = txt.find("</tool_call>", p0 + 11)
-        if p1 < 0:
-            break
-        sig = txt[p0 + 11 : min(p1, p0 + 139)]
-        seen[sig] += 1
-        if seen[sig] >= max_repeats:
-            return True
-        pos = p1 + 12
-    return False
-
-
-def _rewrite_tool_aliases(txt: str, alias_map: dict) -> str:
-    """Rewrites runtime-discovered alias tool names inside `<tool_call>` JSON headers only."""
-    if not alias_map:
-        return txt
-
-    def _sub_fn(m):
-        nm = m.group(2)
-        rep = alias_map.get(nm)
-        return (m.group(1) + rep + m.group(3)) if rep is not None else m.group(0)
-
-    return re.sub(
-        r'(<tool_call>\s*\{\s*"name"\s*:\s*")([^"]+)(")',
-        _sub_fn,
-        txt,
-    )
+_FALLBACK_THINK_B = re.compile(rb"<think>.*?</think>", re.DOTALL)
+_FALLBACK_TOOL_B = re.compile(rb"<tool_call>.*?</tool_call>", re.DOTALL)
+_FALLBACK_ARGS_B = re.compile(
+    rb'<tool_call>\s*\{[^}]*"arguments"\s*:\s*(\{.*?\})\s*\}\s*</tool_call>',
+    re.DOTALL,
+)
 
 
 def canon_repo_key(s: str) -> str:
@@ -126,108 +79,15 @@ def canon_repo_key(s: str) -> str:
     return _CANON_RE.sub("_", s).strip("_")
 
 
-def _pad_tail_64(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
-    """64-token tile-aligned `<eos>` tail padding for `/463` `InklingAttnFused` (`FWD=64x64, BWD=32x64`):
-    terminates the real prefix at `pos`, aligns to the next 64-token grid boundary, and punctuates every
-    64 tokens so `SPLIT_FAR` gathers 0 padding tokens into FA3 and padded blocks run 1 diagonal tile.
-    """
+def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
     if pos < T:
         if pos > 0 and ids[pos - 1] != eos_id:
             ids[pos] = eos_id
             pos += 1
         if pos < T:
-            first_end = ((pos + _PAD_STRIDE) & ~(_PAD_STRIDE - 1)) - 1
-            if first_end < T:
-                ids[first_end : T : _PAD_STRIDE] = eos_id
-
-
-def _restore_orphan_cat8(cats_w: np.ndarray, orphan_mask: np.ndarray) -> None:
-    p_orph = np.flatnonzero(orphan_mask)
-    if len(p_orph) == 0:
-        return
-    non8 = np.flatnonzero(cats_w != 8)
-    if len(non8) == 0:
-        cats_w[p_orph] = 0
-        return
-    nxt_i = np.searchsorted(non8, p_orph, side="left")
-    use_prev = nxt_i >= len(non8)
-    ref_pos = non8[np.where(use_prev, np.maximum(0, nxt_i - 1), np.minimum(len(non8) - 1, nxt_i))]
-    ref_cat = cats_w[ref_pos]
-    cats_w[p_orph] = np.where((ref_cat == 3) | (ref_cat == 4) | (ref_cat == 5), np.uint8(3), np.uint8(0))
-
-
-def retag_window_cats(
-    ids_w: np.ndarray,
-    cats_w: np.ndarray,
-    canon_lut: np.ndarray,
-    ngram: int = 2,
-) -> None:
-    """In-place window-scoped retagging for cropped windows: downgrades cat 7->6 (and 10->9)
-    whenever the canonical n-gram ending at that token never appeared earlier inside `ids_w`,
-    and restores orphan cat 8->3/0 whenever no later cat 7/10 inside `ids_w` copies that n-gram."""
-    n = int(len(ids_w))
-    ng = max(2, int(ngram))
-    cpy_mask = (cats_w == 7) | (cats_w == 10)
-    src_mask = cats_w == 8
-    if not np.any(cpy_mask) and not np.any(src_mask):
-        return
-    if n < ng:
-        cats_w[cpy_mask] -= 1
-        _restore_orphan_cat8(cats_w, src_mask)
-        return
-    pos_all = np.flatnonzero(cpy_mask)
-    early = pos_all[pos_all < (ng - 1)]
-    if len(early) > 0:
-        cats_w[early] -= 1
-    arg_pos = pos_all[pos_all >= (ng - 1)]
-    if len(arg_pos) == 0:
-        _restore_orphan_cat8(cats_w, src_mask)
-        return
-    ids_c = np.clip(np.asarray(ids_w, dtype=np.int64), 0, len(canon_lut) - 1)
-    canon_ids = canon_lut[ids_c]
-    if ng == 2:
-        bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
-    else:
-        c64 = canon_ids.astype(np.uint64)
-        n_ng = n - ng + 1
-        bg_canon = c64[:n_ng].copy()
-        for k_ng in range(1, ng):
-            bg_canon = (bg_canon * np.uint64(1315423911)) ^ (
-                c64[k_ng : n_ng + k_ng] + np.uint64(0x9E3779B97F4A7C15)
-            )
-    i_arg = arg_pos - (ng - 1)
-    arg_keys = bg_canon[i_arg]
-    uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
-    U = len(uniq_keys)
-    idx_c = np.searchsorted(uniq_keys, bg_canon)
-    hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
-    q_c = np.flatnonzero(hit_c)
-    u_c = idx_c[q_c]
-    first_q = np.full(U, n + 1, dtype=np.int64)
-    if len(q_c) > 0:
-        np.minimum.at(first_q, u_c, q_c)
-    stale = first_q[inv_arg] >= i_arg
-    if np.any(stale):
-        cats_w[arg_pos[stale]] -= 1
-    if np.any(src_mask):
-        kept_i_arg = i_arg[~stale]
-        if len(kept_i_arg) == 0:
-            _restore_orphan_cat8(cats_w, src_mask)
-        else:
-            kept_keys = bg_canon[kept_i_arg]
-            uk2, inv2 = np.unique(kept_keys, return_inverse=True)
-            U2 = len(uk2)
-            last_arg = np.full(U2, -1, dtype=np.int64)
-            np.maximum.at(last_arg, inv2, kept_i_arg)
-            idx2 = np.searchsorted(uk2, bg_canon)
-            valid_q = (idx2 < U2) & (uk2[np.minimum(idx2, U2 - 1)] == bg_canon) & (
-                np.arange(len(bg_canon), dtype=np.int64) < last_arg[np.minimum(idx2, U2 - 1)]
-            )
-            valid_tok = np.zeros(n, dtype=bool)
-            q_v = np.flatnonzero(valid_q)
-            for d_ng in range(ng):
-                valid_tok[q_v + d_ng] = True
-            _restore_orphan_cat8(cats_w, src_mask & (~valid_tok))
+            first_tile = ((pos + _PAD_STRIDE - 1) // _PAD_STRIDE) * _PAD_STRIDE
+            if first_tile <= T:
+                ids[first_tile - 1 : T : _PAD_STRIDE] = eos_id
 
 
 def _open_gz_lines(path: str):
@@ -298,34 +158,14 @@ def auto_discover_subsets(
     *,
     primary_sample_lines: int = 48,
     subset_sample_lines: int = 24,
-    allow_argkey_twins: bool = False,
-    twin_share: float = 0.0,
 ) -> dict:
-    """Dataset-agnostic runtime discovery of schema-isomorphic `<train_dir>/extra/*` subsets.
-
-    Adapts purely to runtime fractions/statistics of `<train_dir>`:
-    - Infers whether `<train_dir>` trajectories carry `resolved == 1`, `<think>` blocks, `<tool_call>` blocks,
-      header framing, which tool names & argument-key schemas appear, and empty-argument stub rates.
-    - Scans every `<train_dir>/extra/<sub_name>/sessions.jsonl.gz` (or `traces.jsonl.gz`), keeping subsets
-      with matching resolution availability, framing, reasoning tag usage (`>= 0.5 * primary_think_rate`),
-      and tool schema overlap (`>= 0.80` by exact tool name or, when `allow_argkey_twins=True` or
-      `twin_share > 0`, by `>= 0.75` dominant non-empty argument-key set overlap).
-    - Computes integer schedule weights from each kept subset's relative compressed byte share multiplied by
-      its runtime `resolved` yield (and `0.6x` discount when terminal empty-arg stub stripping applies);
-      when `0 < twin_share < 1`, normalizes exact-schema native subsets vs argkey-twin subsets to
-      `~(1 - twin_share, twin_share)` total schedule weight without hardcoding any subset names.
-    - Detects language-sorted files (`adjacent same-language rate >= 0.60`) for strided multi-language coverage.
-    """
-    twin_share = float(twin_share)
-    if twin_share > 0.0:
-        allow_argkey_twins = True
+    """Dataset-agnostic runtime discovery of schema-isomorphic `<train_dir>/extra/*` subsets."""
     extra_dir = os.path.join(train_dir, "extra")
     info = {
         "weights": [],          # list[(sub, weight)]
         "paths": {},            # sub -> gz_path
         "lang_sorted": set(),   # set[sub]
         "strip_stub": set(),    # set[sub]
-        "aliases": {},          # sub -> {sub_tool_name: prim_tool_name}
         "require_res1": True,
         "require_think": True,
         "require_tool_call": True,
@@ -341,22 +181,17 @@ def auto_discover_subsets(
             break
 
     prim_tools = set()
-    prim_elig_texts = []
-    prim_tot = 0
     prim_res1 = 0
     prim_think = 0
-    prim_sh = 0
     prim_tc_docs = 0
     prim_empty = 0
     if prim_path is not None:
         prim_objs = []
-        n_psamp = max(primary_sample_lines, 64) if allow_argkey_twins else primary_sample_lines
-        for raw in _sample_gz_lines(prim_path, n_psamp):
+        for raw in _sample_gz_lines(prim_path, primary_sample_lines):
             try:
                 prim_objs.append(json.loads(raw))
             except Exception:
                 continue
-        prim_tot = len(prim_objs)
         has_any_res1 = any(o.get("resolved") in (1, True) for o in prim_objs)
         info["require_res1"] = bool(has_any_res1)
         for obj in prim_objs:
@@ -366,27 +201,21 @@ def auto_discover_subsets(
             if not txt:
                 continue
             prim_res1 += 1
-            prim_elig_texts.append(txt)
             if "<think>" in txt:
                 prim_think += 1
-            if "<|start_header_id|>" in txt:
-                prim_sh += 1
             if "<tool_call>" in txt:
                 prim_tc_docs += 1
                 if _EMPTY_ARGS_TC_RE.search(txt):
                     prim_empty += 1
                 prim_tools.update(_TOOL_NAME_RE.findall(txt))
 
-    prim_dom, _ = _extract_tool_schemas(prim_elig_texts) if allow_argkey_twins else ({}, {})
     prim_think_rate = prim_think / max(1, prim_res1) if prim_res1 > 0 else 1.0
-    prim_sh_rate = prim_sh / max(1, prim_res1) if prim_res1 > 0 else 0.0
     prim_tc_rate = prim_tc_docs / max(1, prim_res1) if prim_res1 > 0 else 1.0
     prim_empty_rate = prim_empty / max(1, prim_tc_docs) if prim_tc_docs > 0 else 0.0
     info["require_think"] = bool(prim_think_rate >= 0.50)
     info["require_tool_call"] = bool(prim_tc_rate >= 0.50)
 
     cands = []
-    n_ssamp = max(subset_sample_lines, 40) if allow_argkey_twins else subset_sample_lines
     for sub in sorted(os.listdir(extra_dir)):
         sub_dir = os.path.join(extra_dir, sub)
         if not os.path.isdir(sub_dir):
@@ -399,19 +228,17 @@ def auto_discover_subsets(
                 break
         if gz_path is None:
             continue
-        lines = _sample_gz_lines(gz_path, n_ssamp)
+        lines = _sample_gz_lines(gz_path, subset_sample_lines)
         if not lines:
             continue
         n_tot = 0
         n_elig = 0
         n_think = 0
-        n_sh = 0
         n_tc_docs = 0
         n_empty = 0
         tc_tot = 0
         tc_match = 0
         langs = []
-        sub_elig_texts = []
         for raw in lines:
             try:
                 obj = json.loads(raw)
@@ -429,60 +256,26 @@ def auto_discover_subsets(
             n_elig += 1
             if "<think>" in txt:
                 n_think += 1
-            if "<|start_header_id|>" in txt:
-                n_sh += 1
             if "<tool_call>" in txt:
                 n_tc_docs += 1
                 has_emp = bool(_EMPTY_ARGS_TC_RE.search(txt))
                 if has_emp:
                     n_empty += 1
                 txt_for_tc = _strip_trailing_empty_args_turn(txt) if (has_emp and prim_empty_rate < 0.25) else txt
-                sub_elig_texts.append(txt_for_tc)
                 tcs = _TOOL_NAME_RE.findall(txt_for_tc)
                 tc_tot += len(tcs)
                 tc_match += sum(1 for t in tcs if (not prim_tools or t in prim_tools))
         if n_tot == 0 or n_elig == 0:
             continue
         think_r = n_think / n_elig
-        sh_r = n_sh / n_elig
         tc_doc_r = n_tc_docs / n_elig
         tm_r = tc_match / max(1, tc_tot) if tc_tot > 0 else (0.0 if prim_tools else 1.0)
         if info["require_think"] and think_r < 0.50 * prim_think_rate:
             continue
-        if prim_sh_rate >= 0.50 and sh_r < 0.50 * prim_sh_rate:
-            continue
         if info["require_tool_call"] and tc_doc_r < 0.50 * prim_tc_rate:
             continue
-
-        alias_map = {}
         if prim_tools and tm_r < 0.80:
-            if allow_argkey_twins and prim_dom and sub_elig_texts:
-                sub_dom, sub_cnts = _extract_tool_schemas(sub_elig_texts)
-                m_calls = 0
-                t_calls = 0
-                for t_sub, cnts in sub_cnts.items():
-                    c_sum = sum(cnts.values())
-                    t_calls += c_sum
-                    if t_sub in prim_tools or t_sub in prim_dom:
-                        m_calls += c_sum
-                        continue
-                    sub_ks = sub_dom.get(t_sub, set())
-                    best_p, best_ov = None, 0.0
-                    for t_p, p_ks in prim_dom.items():
-                        if not sub_ks or not p_ks:
-                            continue
-                        ov = len(sub_ks & p_ks) / float(len(sub_ks))
-                        if ov > best_ov:
-                            best_ov, best_p = ov, t_p
-                    if best_p is not None and best_ov >= 0.75:
-                        alias_map[t_sub] = best_p
-                        m_calls += c_sum
-                tm_r_twin = m_calls / max(1, t_calls) if t_calls > 0 else 0.0
-                if tm_r_twin < 0.80:
-                    continue
-            else:
-                continue
-
+            continue
         emp_r = n_empty / max(1, n_tc_docs)
         strip_stub = bool(emp_r > prim_empty_rate + 0.25)
         adj_same = (
@@ -500,8 +293,6 @@ def auto_discover_subsets(
             "elig_frac": elig_frac,
             "strip_stub": strip_stub,
             "lang_sorted": lang_sorted,
-            "aliases": alias_map,
-            "is_twin": bool(alias_map),
         })
 
     if not cands:
@@ -510,38 +301,16 @@ def auto_discover_subsets(
     mean_sz = sum(c["sz"] for c in cands) / len(cands)
     for c in cands:
         c["eff"] = (c["sz"] / max(1.0, mean_sz)) * c["elig_frac"] * (0.60 if c["strip_stub"] else 1.0)
-
-    nat_cands = [c for c in cands if not c["is_twin"]]
-    twn_cands = [c for c in cands if c["is_twin"]]
-    w_by_sub = {}
-    if 0.0 < twin_share < 1.0 and nat_cands and twn_cands:
-        mean_t_eff = sum(c["eff"] for c in twn_cands) / len(twn_cands)
-        w_twn_tot = 0
-        for c in twn_cands:
-            wt = max(1, min(2, int(round(1.4 * c["eff"] / max(1e-9, mean_t_eff)))))
-            w_by_sub[c["sub"]] = wt
-            w_twn_tot += wt
-        w_nat_target = max(float(len(nat_cands)), w_twn_tot * (1.0 - twin_share) / max(1e-6, twin_share))
-        sum_n_eff = sum(c["eff"] for c in nat_cands)
-        for c in nat_cands:
-            wn = max(1, int(round(w_nat_target * c["eff"] / max(1e-9, sum_n_eff))))
-            w_by_sub[c["sub"]] = wn
-    else:
-        mean_eff = sum(c["eff"] for c in cands) / len(cands)
-        for c in cands:
-            w_by_sub[c["sub"]] = max(1, min(4, int(round(3.0 * c["eff"] / max(1e-9, mean_eff)))))
-
+    mean_eff = sum(c["eff"] for c in cands) / len(cands)
     for c in cands:
+        w = max(1, min(4, int(round(3.0 * c["eff"] / max(1e-9, mean_eff)))))
         sub = c["sub"]
-        w = int(w_by_sub[sub])
         info["weights"].append((sub, w))
         info["paths"][sub] = c["gz"]
         if c["lang_sorted"]:
             info["lang_sorted"].add(sub)
         if c["strip_stub"]:
             info["strip_stub"].add(sub)
-        if c["aliases"]:
-            info["aliases"][sub] = dict(c["aliases"])
     return info
 
 
@@ -561,792 +330,45 @@ def _fast_accept_raw_line(raw: bytes, require_res1: bool, require_think: bool, r
     return True
 
 
-def _select_pos_window(
-    full_cats: np.ndarray,
-    L: int,
-    T: int,
-    doc_seq: int,
-    rank: int,
-    wid: int = 0,
-    ctx_warmup: int = 2730,
-) -> tuple:
-    """Eval-aligned `S = T // 2` `<tool_args>`-positive uniform Weyl window selector for `L > T` extra docs."""
-    S_w = max(1, T // 2)
-    warm_cap = max(1, T // 12) if int(ctx_warmup) <= 2730 else max(1, T // 4)
-    sf_warm = min(max(1, int(ctx_warmup)), warm_cap)
-    n_win = (L - T + S_w - 1) // S_w + 1
-    cands = []
-    for w_i in range(n_win):
-        if w_i == 0:
-            cands.append((0, 0))
-        elif w_i == n_win - 1:
-            cands.append((L - T, sf_warm))
-        else:
-            cands.append((w_i * S_w, sf_warm))
-    pos_cands = []
-    for ow, sfw in cands:
-        sl = full_cats[ow + sfw : ow + T]
-        if np.any((sl == 6) | (sl == 7) | (sl == 9) | (sl == 10)):
-            pos_cands.append((ow, sfw))
-    pool = pos_cands if pos_cands else cands
-    phase = ((doc_seq * _GOLDEN) + 0.13 * rank + 0.07 * wid) % 1.0
-    return pool[min(len(pool) - 1, int(phase * len(pool)))]
+def _shm_ring_views(mm: mmap.mmap, n_slots: int, slot_cap_T: int):
+    hdr = np.ndarray((512,), dtype=np.int64, buffer=mm, offset=0)
+    off = _HEADER_BYTES
+    ids_bytes = n_slots * slot_cap_T * 4
+    cats_bytes = n_slots * slot_cap_T
+    ids_ring = np.ndarray((n_slots, slot_cap_T), dtype=np.int32, buffer=mm, offset=off)
+    off += ids_bytes
+    cats_ring = np.ndarray((n_slots, slot_cap_T), dtype=np.uint8, buffer=mm, offset=off)
+    off += cats_bytes
+    elig_ring = np.ndarray((n_slots, slot_cap_T), dtype=np.uint8, buffer=mm, offset=off)
+    return hdr, ids_ring, cats_ring, elig_ring
 
 
-class ExtraWindowStream:
-    """Per-rank non-blocking async feeder producing `(ids_1d, cats_1d, elig_1d)` windows matching `StageLoader`."""
+class _WorkerTok:
+    """Torch-free bit-exact mirror of `CopyTikTok` for isolated `spawn` producer processes."""
 
-    def __init__(
-        self,
-        train_dir: str,
-        ctok,
-        tagger,
-        *,
-        rank: int,
-        world: int,
-        seed: int = 0,
-        subsets: str = "auto",
-        discovered_info: dict = None,
-        exclude_repos_canon=None,
-        max_queue: int = 40,
-        target_T: int = 32768,
-        require_res1: bool = True,
-        require_think: bool = True,
-        lang_sorted_stride: int = 2,
-        n_workers: int = 2,
-        allow_argkey_twins: bool = False,
-        twin_share: float = 0.0,
-        rewrite_aliases: bool = False,
-        antiloop: bool = False,
-        lang_balance: bool = False,
-        argdense_k: int = 1,
-        orphan_ramp_frac: float = 0.0,
-        orphan_ramp_lo: float = 0.25,
-        tok_json_path: str = "",
-        tagger_ngram: int = 2,
-        ibd_tag: bool = False,
-        cat8_purified_3g: bool = False,
-        use_mp: bool = False,
-        open_bins: int = 8,
-        crop_bos: bool = False,
-        win_scoped_copy: bool = False,
-        copysafe_ramp: bool = False,
-        arg_pos_win: bool = True,
-        ctx_warmup: int = 2730,
-    ):
-        self.train_dir = train_dir
-        self.extra_dir = os.path.join(train_dir, "extra")
-        self.ctok = ctok
-        self.tagger = tagger
-        self.tok_json_path = str(tok_json_path or "")
-        self.tagger_ngram = max(2, int(tagger_ngram))
-        self.ibd_tag = bool(ibd_tag or getattr(tagger, "ibd_tag", False))
-        self.cat8_purified_3g = bool(cat8_purified_3g or getattr(tagger, "cat8_purified_3g", False))
-        self.twin_share = float(twin_share)
-        self.use_mp = bool(use_mp) and bool(self.tok_json_path) and os.path.isfile(self.tok_json_path)
-        self.open_bins = max(1, int(open_bins))
-        self.crop_bos = bool(crop_bos)
-        self.win_scoped_copy = bool(win_scoped_copy)
-        self.copysafe_ramp = bool(copysafe_ramp)
-        self.arg_pos_win = bool(arg_pos_win)
-        self.ctx_warmup = max(0, int(ctx_warmup))
-        self.bos_id = int(ctok.bos_id)
-        self.eos_id = int(ctok.eos_id)
-        self.rank = int(rank)
-        self.world = max(1, int(world))
-        self.seed = int(seed)
-        self.require_res1 = bool(require_res1)
-        self.require_think = bool(require_think)
-        self.require_tool_call = True
-        self.lang_sorted_stride = max(1, int(lang_sorted_stride))
-        self.exclude_repos = set(exclude_repos_canon or ())
-        self.rewrite_aliases = bool(rewrite_aliases)
-        self.antiloop = bool(antiloop)
-        self.lang_balance = bool(lang_balance)
-        self.argdense_k = max(1, int(argdense_k))
-        self.orphan_ramp_frac = max(0.0, min(0.5, float(orphan_ramp_frac)))
-        self.orphan_ramp_lo = max(0.0, min(1.0, float(orphan_ramp_lo)))
-
-        self._subset_weights = []
-        self._subset_paths = {}
-        self._lang_sorted_subs = set()
-        self._strip_stub_subs = set()
-        self._aliases_by_sub = {}
-
-        sub_spec = str(subsets or "").strip()
-        if sub_spec.lower() == "auto":
-            info = (
-                discovered_info
-                if discovered_info is not None
-                else auto_discover_subsets(
-                    train_dir,
-                    allow_argkey_twins=bool(allow_argkey_twins),
-                    twin_share=float(twin_share),
-                )
-            )
-            self._subset_weights = list(info.get("weights", ()))
-            self._subset_paths = dict(info.get("paths", {}))
-            self._lang_sorted_subs = set(info.get("lang_sorted", ()))
-            self._strip_stub_subs = set(info.get("strip_stub", ()))
-            self._aliases_by_sub = {k: dict(v) for k, v in info.get("aliases", {}).items()}
-            if self.require_res1:
-                self.require_res1 = bool(info.get("require_res1", True))
-            if self.require_think:
-                self.require_think = bool(info.get("require_think", True))
-            self.require_tool_call = bool(info.get("require_tool_call", True))
-        elif sub_spec and sub_spec.lower() not in ("none", "off", "0"):
-            info = (
-                discovered_info
-                if discovered_info is not None
-                else auto_discover_subsets(
-                    train_dir,
-                    allow_argkey_twins=bool(allow_argkey_twins),
-                    twin_share=float(twin_share),
-                )
-            )
-            self._lang_sorted_subs = set(info.get("lang_sorted", ()))
-            self._strip_stub_subs = set(info.get("strip_stub", ()))
-            self._aliases_by_sub = {k: dict(v) for k, v in info.get("aliases", {}).items()}
-            for item in sub_spec.split(","):
-                item = item.strip()
-                if not item:
-                    continue
-                if ":" in item:
-                    sub, w_s = item.split(":", 1)
-                    sub = sub.strip()
-                    w = max(1, int(w_s.strip()))
-                else:
-                    sub, w = item, 1
-                gz_path = info.get("paths", {}).get(sub)
-                if gz_path is None:
-                    for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
-                        cand_p = os.path.join(self.extra_dir, sub, fn)
-                        if os.path.isfile(cand_p):
-                            gz_path = cand_p
-                            break
-                if gz_path is not None and sub not in self._subset_paths:
-                    self._subset_paths[sub] = gz_path
-                    self._subset_weights.append((sub, w))
-
-        self.enabled = bool(self._subset_weights)
-        self._n_workers = max(1, min(int(n_workers), len(self._subset_weights))) if self.enabled else 0
-        self._p_extra = 0.0
-        self._target_T = int(target_T)
-        self._stop_evt = threading.Event()
-        self._lock = threading.Lock()
-        self._win_q = deque(maxlen=max(12, int(max_queue)))
-        self._rng = np.random.default_rng(self.seed + 7919 * (self.rank + 1))
-
-        # Telemetry (read-only diagnostics)
-        self.docs_read = 0
-        self.docs_kept = 0
-        self.wins_produced = 0
-        self.wins_popped = 0
-        self.wins_missed = 0
-        self._threads = []
-        self._procs = []
-        self._atexit_registered = False
-
-    def schedule_summary(self) -> str:
-        if not self._subset_weights:
-            return "disabled"
-        parts = []
-        for sub, w in self._subset_weights:
-            flags = ""
-            if sub in self._lang_sorted_subs:
-                flags += "L"
-            if sub in self._strip_stub_subs:
-                flags += "S"
-            if sub in self._aliases_by_sub:
-                flags += "A"
-            parts.append(f"{sub}:{w}{('[' + flags + ']') if flags else ''}")
-        return ",".join(parts)
-
-    def start(self) -> bool:
-        if not self.enabled or self._threads or self._procs:
-            return self.enabled
-        self._stop_evt.clear()
-        bucket_pairs = [[] for _ in range(self._n_workers)]
-        for i, (sub, w) in enumerate(sorted(self._subset_weights, key=lambda kv: (-int(kv[1]), kv[0]))):
-            bucket_pairs[i % self._n_workers].append((sub, int(w)))
-        buckets = []
-        for pairs in bucket_pairs:
-            # Smooth weighted interleaving (smooth weighted round-robin) so native & twin slots mix evenly
-            rem = {sub: int(w) for sub, w in pairs if int(w) > 0}
-            cur = {sub: 0 for sub in rem}
-            tot_w = sum(rem.values())
-            sched = []
-            for _ in range(tot_w):
-                for s_k, w_k in rem.items():
-                    cur[s_k] += w_k
-                best_s = max(rem.keys(), key=lambda s_k: (cur[s_k], rem[s_k], s_k))
-                sched.append(best_s)
-                cur[best_s] -= tot_w
-            buckets.append(sched)
-
-        if self.use_mp:
-            if not self._atexit_registered:
-                atexit.register(self.stop)
-                self._atexit_registered = True
-            env_w = os.environ.copy()
-            env_w["CUDA_VISIBLE_DEVICES"] = ""
-            env_w["OMP_NUM_THREADS"] = "1"
-            env_w["MKL_NUM_THREADS"] = "1"
-            env_w["OPENBLAS_NUM_THREADS"] = "1"
-            env_w["TOKENIZERS_PARALLELISM"] = "false"
-            disc_payload = {
-                "weights": list(self._subset_weights),
-                "paths": dict(self._subset_paths),
-                "lang_sorted": sorted(self._lang_sorted_subs),
-                "strip_stub": sorted(self._strip_stub_subs),
-                "aliases": {k: dict(v) for k, v in self._aliases_by_sub.items()},
-                "require_res1": bool(self.require_res1),
-                "require_think": bool(self.require_think),
-                "require_tool_call": bool(self.require_tool_call),
-            }
-            for wid, sched in enumerate(buckets):
-                if not sched:
-                    continue
-                fd_cfg, cfg_path = tempfile.mkstemp(
-                    prefix=f"nanotb_es_r{self.rank}_w{wid}_", suffix=".json"
-                )
-                canon_b64 = ""
-                if hasattr(self.tagger, "canon_lut") and self.tagger.canon_lut is not None:
-                    canon_b64 = base64.b64encode(
-                        np.asarray(self.tagger.canon_lut, dtype=np.int32).tobytes()
-                    ).decode("ascii")
-                cfg_obj = {
-                    "parent_pid": os.getpid(),
-                    "train_dir": self.train_dir,
-                    "tok_json_path": self.tok_json_path,
-                    "canon_lut_b64": canon_b64,
-                    "tagger_ngram": self.tagger_ngram,
-                    "ibd_tag": bool(self.ibd_tag),
-                    "cat8_purified_3g": bool(self.cat8_purified_3g),
-                    "rank": self.rank,
-                    "world": self.world,
-                    "seed": self.seed,
-                    "wid": wid,
-                    "sched": list(sched),
-                    "discovered_info": disc_payload,
-                    "exclude_repos_canon": sorted(self.exclude_repos),
-                    "target_T": int(self._target_T),
-                    "require_res1": bool(self.require_res1),
-                    "require_think": bool(self.require_think),
-                    "lang_sorted_stride": int(self.lang_sorted_stride),
-                    "rewrite_aliases": bool(self.rewrite_aliases),
-                    "antiloop": bool(self.antiloop),
-                    "lang_balance": bool(self.lang_balance),
-                    "argdense_k": int(self.argdense_k),
-                    "orphan_ramp_frac": float(self.orphan_ramp_frac),
-                    "orphan_ramp_lo": float(self.orphan_ramp_lo),
-                    "open_bins": int(self.open_bins),
-                    "crop_bos": bool(self.crop_bos),
-                    "win_scoped_copy": bool(self.win_scoped_copy),
-                    "copysafe_ramp": bool(self.copysafe_ramp),
-                    "arg_pos_win": bool(self.arg_pos_win),
-                    "ctx_warmup": int(self.ctx_warmup),
-                }
-                with os.fdopen(fd_cfg, "w", encoding="utf-8") as f_cfg:
-                    json.dump(cfg_obj, f_cfg)
-                proc = subprocess.Popen(
-                    [sys.executable, "-u", os.path.abspath(__file__), "--es-worker", cfg_path],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    env=env_w,
-                    bufsize=0,
-                )
-                self._procs.append(proc)
-                t = threading.Thread(
-                    target=self._mp_reader_loop,
-                    args=(proc,),
-                    name=f"extra_mpr_r{self.rank}_w{wid}",
-                    daemon=True,
-                )
-                t.start()
-                self._threads.append(t)
-            return True
-
-        for wid, sched in enumerate(buckets):
-            if not sched:
-                continue
-            t = threading.Thread(
-                target=self._producer_loop,
-                args=(wid, sched),
-                name=f"extra_r{self.rank}_w{wid}",
-                daemon=True,
-            )
-            t.start()
-            self._threads.append(t)
-        return True
-
-    def _mp_reader_loop(self, proc: subprocess.Popen) -> None:
-        out_f = proc.stdout
-        if out_f is None:
-            return
-        try:
-            while not self._stop_evt.is_set():
-                if len(self._win_q) >= (self._win_q.maxlen - 2):
-                    time.sleep(0.02)
-                    continue
-                hdr = _read_exact_pipe(out_f, 16)
-                if len(hdr) < 16:
-                    return
-                magic, T, d_read, d_kept = struct.unpack("<IIII", hdr)
-                if magic != 0x45535731 or T == 0 or T > 262144:
-                    return
-                payload = _read_exact_pipe(out_f, 6 * T)
-                if len(payload) < 6 * T:
-                    return
-                ids_1d = np.frombuffer(payload, dtype=np.int32, count=T, offset=0).astype(np.int64)
-                cats_1d = np.frombuffer(payload, dtype=np.uint8, count=T, offset=4 * T).copy()
-                elig_1d = np.frombuffer(payload, dtype=np.uint8, count=T, offset=5 * T).copy()
-                with self._lock:
-                    self.docs_read += int(d_read)
-                    self.docs_kept += int(d_kept)
-                    if T == self._target_T:
-                        self._win_q.append((ids_1d, cats_1d, elig_1d))
-                        self.wins_produced += 1
-        except BaseException:
-            return
-
-    def set_prob(self, p: float) -> None:
-        self._p_extra = max(0.0, min(1.0, float(p)))
-
-    def set_target_T(self, T: int) -> None:
-        T = int(T)
-        if T != self._target_T:
-            with self._lock:
-                self._target_T = T
-                self._win_q.clear()
-                cmd = struct.pack("<I", max(1, T))
-                for p in self._procs:
-                    try:
-                        if p.stdin is not None and p.poll() is None:
-                            p.stdin.write(cmd)
-                            p.stdin.flush()
-                    except BaseException:
-                        pass
-
-    def should_use_extra(self, slot_seq=None) -> bool:
-        p = self._p_extra
-        if not self.enabled or p <= 0.0:
-            return False
-        if p >= 1.0:
-            return True
-        if slot_seq is not None:
-            z = (int(self.seed) ^ (int(slot_seq) * 0x9E3779B97F4A7C15)) & 0xFFFFFFFFFFFFFFFF
-            z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
-            z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
-            z = (z ^ (z >> 31)) & 0xFFFFFFFFFFFFFFFF
-            return ((z >> 11) * (1.0 / (1 << 53))) < p
-        return float(self._rng.random()) < p
-
-    def try_pop_window(self, T: int):
-        """Strictly non-blocking pop of a `(ids_1d, cats_1d, elig_1d)` window of exact length `T`."""
-        with self._lock:
-            while self._win_q:
-                w = self._win_q.popleft()
-                if len(w[0]) == T:
-                    self.wins_popped += 1
-                    return w
-        self.wins_missed += 1
-        return None
-
-    def stop(self) -> None:
-        self._p_extra = 0.0
-        self._stop_evt.set()
-        for p in self._procs:
-            try:
-                if p.stdin is not None:
-                    try:
-                        p.stdin.write(struct.pack("<I", 0))
-                    except BaseException:
-                        pass
-                    p.stdin.close()
-            except BaseException:
-                pass
-            try:
-                if p.poll() is None:
-                    p.terminate()
-            except BaseException:
-                pass
-        for t in self._threads:
-            t.join(timeout=1.5)
-        for p in self._procs:
-            try:
-                p.wait(timeout=1.0)
-            except BaseException:
-                try:
-                    p.kill()
-                    p.wait(timeout=1.0)
-                except BaseException:
-                    pass
-            try:
-                if p.stdout is not None:
-                    p.stdout.close()
-            except BaseException:
-                pass
-        self._procs = []
-        self._threads = []
-
-    def stats_str(self) -> str:
-        return (
-            f"read={self.docs_read} kept={self.docs_kept} "
-            f"prod={self.wins_produced} pop={self.wins_popped} miss={self.wins_missed}"
-        )
-
-    def _encode_one(self, text: str) -> np.ndarray:
-        if hasattr(self.ctok, "encode_to_numpy"):
-            ids = self.ctok.encode_to_numpy(text).astype(np.int64, copy=False)
-        else:
-            ids = np.asarray(self.ctok.encode(text), dtype=np.int64)
-        if len(ids) == 0:
-            return np.empty(0, dtype=np.int64)
-        need_bos = int(ids[0]) != self.bos_id
-        need_eos = int(ids[-1]) != self.eos_id
-        if need_bos or need_eos:
-            out = np.empty(len(ids) + int(need_bos) + int(need_eos), dtype=np.int64)
-            p = 0
-            if need_bos:
-                out[0] = self.bos_id
-                p = 1
-            out[p : p + len(ids)] = ids
-            if need_eos:
-                out[-1] = self.eos_id
-            return out
-        return ids
-
-    def _tag_doc_slice(self, ids: np.ndarray, lo: int, hi: int) -> np.ndarray:
-        n = len(ids)
-        n_body = n - 1 if (n > 0 and int(ids[-1]) == self.eos_id) else n
-        out = np.zeros(hi - lo, dtype=np.uint8)
-        c_hi = min(hi, n_body)
-        if c_hi > lo:
-            out[: c_hi - lo] = self.tagger.tag_session_slice(ids[:n_body], lo, c_hi)
-        return out
-
-    def _iter_subset_docs(self, sub: str):
-        path = self._subset_paths[sub]
-        stride_mult = self.lang_sorted_stride if sub in self._lang_sorted_subs else 1
-        do_strip_stub = sub in self._strip_stub_subs
-        alias_map = self._aliases_by_sub.get(sub) if self.rewrite_aliases else None
-        mod = self.world * stride_mult
-        pass_idx = 0
-        lang_counts = Counter()
-        lang_tot = 0
-        lang_skip_seq = 0
-        while not self._stop_evt.is_set():
-            target_rem = (self.rank + pass_idx * self.world) % mod
-            line_idx = 0
-            for raw in _open_gz_lines(path):
-                if self._stop_evt.is_set():
-                    return
-                if (line_idx % mod) != target_rem:
-                    line_idx += 1
-                    continue
-                line_idx += 1
-                self.docs_read += 1
-                if not _fast_accept_raw_line(
-                    raw, self.require_res1, self.require_think, self.require_tool_call
-                ):
-                    continue
-                try:
-                    obj = json.loads(raw)
-                except Exception:
-                    continue
-                if self.require_res1 and obj.get("resolved") not in (1, True):
-                    continue
-                if self.exclude_repos:
-                    rk = canon_repo_key(obj.get("repo_key", "") or obj.get("repo", ""))
-                    if rk and rk in self.exclude_repos:
-                        continue
-                if self.lang_balance:
-                    lg = str(obj.get("language") or "").strip().lower()
-                    if lg and lang_tot >= 32 and (lang_counts[lg] / float(lang_tot)) > 0.55:
-                        lang_skip_seq += 1
-                        if (lang_skip_seq % 3) != 0:
-                            continue
-                txt = obj.get("text")
-                if not txt or len(txt) < 256:
-                    continue
-                if do_strip_stub:
-                    txt = _strip_trailing_empty_args_turn(txt)
-                if self.require_think and "<think>" not in txt:
-                    continue
-                if self.require_tool_call and "<tool_call>" not in txt:
-                    continue
-                if self.antiloop and _is_stuck_loop(txt):
-                    continue
-                if alias_map:
-                    txt = _rewrite_tool_aliases(txt, alias_map)
-                if self.lang_balance:
-                    lg = str(obj.get("language") or "").strip().lower()
-                    if lg:
-                        lang_counts[lg] += 1
-                        lang_tot += 1
-                self.docs_kept += 1
-                yield txt
-            pass_idx += 1
-
-    def _producer_loop(self, wid: int, sched: list, emit_fn=None, poll_fn=None) -> None:
-        uniq_subs = sorted(set(sched))
-        iters = {sub: self._iter_subset_docs(sub) for sub in uniq_subs}
-        sched_pos = (self.rank + wid) % len(sched)
-        k_bins = max(1, int(self.open_bins))
-        bins = []  # list of [ids, cats, elig, pos]
-        pack_T = 0
-        doc_seq = wid * 1000003
-        ramp_lo_u8 = int(round(255.0 * self.orphan_ramp_lo))
-
-        def _new_bin(T: int):
-            return [
-                np.full(T, self.bos_id, dtype=np.int64),
-                np.zeros(T, dtype=np.uint8),
-                np.zeros(T, dtype=np.uint8),
-                0,
-            ]
-
-        def _emit_window(ids_1d, cats_1d, elig_1d):
-            if emit_fn is not None:
-                emit_fn(ids_1d, cats_1d, elig_1d)
-            else:
-                with self._lock:
-                    self._win_q.append((ids_1d, cats_1d, elig_1d))
-                    self.wins_produced += 1
-
-        try:
-            while not self._stop_evt.is_set():
-                if poll_fn is not None and not poll_fn():
-                    return
-                if emit_fn is None and len(self._win_q) >= (self._win_q.maxlen - 4):
-                    time.sleep(0.02)
-                    continue
-                T = int(self._target_T)
-                if pack_T != T:
-                    bins.clear()
-                    pack_T = T
-
-                sub = sched[sched_pos]
-                sched_pos = (sched_pos + 1) % len(sched)
-                try:
-                    txt = next(iters[sub])
-                except StopIteration:
-                    continue
-
-                ids = self._encode_one(txt)
-                L = len(ids)
-                if L < 64:
-                    continue
-                doc_seq += 1
-
-                if L >= T:
-                    warm_cap = max(1, T // 12) if int(self.ctx_warmup) <= 2730 else max(1, T // 4)
-                    sf_default = min(max(1, int(self.ctx_warmup)), warm_cap) if self.ctx_warmup > 0 else 0
-                    if L == T:
-                        off = 0
-                        sf = 0
-                        w_cats = self._tag_doc_slice(ids, 0, T)
-                    elif self.arg_pos_win and self.argdense_k <= 1:
-                        full_cats = self._tag_doc_slice(ids, 0, L)
-                        off, sf = _select_pos_window(
-                            full_cats, L, T, doc_seq, self.rank, wid=wid, ctx_warmup=self.ctx_warmup
-                        )
-                        w_cats = full_cats[off : off + T].copy()
-                    elif self.argdense_k > 1:
-                        full_cats = self._tag_doc_slice(ids, 0, L)
-                        if (doc_seq & 3) == 0:
-                            off = 0
-                        else:
-                            span = L - T
-                            base_u = ((doc_seq * _GOLDEN) + 0.13 * self.rank) % 1.0
-                            best_off = 0
-                            best_cnt = -1
-                            for c_i in range(self.argdense_k):
-                                u = (base_u + c_i * _GOLDEN) % 1.0
-                                cand = int(u * span)
-                                sl = full_cats[cand : cand + T : 16]
-                                cnt = int(np.count_nonzero((sl == 6) | (sl == 7)))
-                                if cnt > best_cnt:
-                                    best_cnt = cnt
-                                    best_off = cand
-                            off = best_off
-                        sf = 0 if off == 0 else min(sf_default, off)
-                        w_cats = full_cats[off : off + T].copy()
-                    else:
-                        phase = ((doc_seq * _GOLDEN) + 0.13 * self.rank) % 1.0
-                        off = int(phase * (L - T))
-                        sf = 0 if off == 0 else min(sf_default, off)
-                        w_cats = self._tag_doc_slice(ids, off, off + T)
-                    if off > 0 and self.crop_bos and T >= 2:
-                        w_ids = np.empty(T, dtype=np.int64)
-                        w_ids[0] = self.bos_id
-                        w_ids[1:] = ids[off : off + T - 1]
-                        w_cats_cb = np.empty(T, dtype=np.uint8)
-                        w_cats_cb[0] = 0
-                        w_cats_cb[1:] = w_cats[: T - 1]
-                        w_cats = w_cats_cb
-                    else:
-                        w_ids = ids[off : off + T].copy()
-                    w_elig = np.full(T, 255, dtype=np.uint8)
-                    if L > T and self.win_scoped_copy:
-                        _clut = getattr(self.tagger, "canon_lut", None)
-                        if _clut is not None:
-                            retag_window_cats(w_ids, w_cats, _clut, ngram=self.tagger_ngram)
-                    if off > 0:
-                        if self.copysafe_ramp:
-                            sf_r = min(8192, T // 4) if self.ctx_warmup > 2730 else max(sf, min(2730, T // 12))
-                            min_warm = min(max(8, T >> 4), sf_r)
-                            if self.crop_bos:
-                                min_warm = max(1, min_warm)
-                            w_elig[:min_warm] = 0
-                            p_end = sf_r - min_warm
-                            if p_end > 0:
-                                u_q = np.arange(p_end, dtype=np.float64) / max(1, p_end)
-                                q_u8 = np.clip(
-                                    np.rint(255.0 * (0.25 + 0.75 * u_q * u_q)),
-                                    64,
-                                    255,
-                                ).astype(np.uint8)
-                                m_non7 = (w_cats[min_warm:sf_r] != 7) & (w_cats[min_warm:sf_r] != 10)
-                                w_elig[min_warm:sf_r] = np.where(m_non7, q_u8, np.uint8(0))
-                        elif self.crop_bos:
-                            w_elig[0] = 0
-                            if self.orphan_ramp_frac > 0.0:
-                                r_len = min(T, max(2, int(round(self.orphan_ramp_frac * T))))
-                                w_elig[1:r_len] = np.linspace(ramp_lo_u8, 255, r_len - 1, dtype=np.uint8)
-                            elif sf > 0:
-                                w_elig[: min(T, sf)] = 0
-                        else:
-                            if self.orphan_ramp_frac > 0.0:
-                                r_len = min(T, max(1, int(round(self.orphan_ramp_frac * T))))
-                                w_elig[:r_len] = np.linspace(ramp_lo_u8, 255, r_len, dtype=np.uint8)
-                            elif sf > 0:
-                                w_elig[: min(T, sf)] = 0
-                    _emit_window(w_ids, w_cats, w_elig)
-                else:
-                    cats = self._tag_doc_slice(ids, 0, L)
-                    best_bi = -1
-                    best_rem = T + 1
-                    for bi, b in enumerate(bins):
-                        rem = T - b[3]
-                        if L <= rem and rem < best_rem:
-                            best_rem = rem
-                            best_bi = bi
-                    if best_bi < 0:
-                        if len(bins) >= k_bins:
-                            fullest = max(range(len(bins)), key=lambda i: bins[i][3])
-                            fb = bins.pop(fullest)
-                            if fb[3] > 0:
-                                _pad_tail_64(fb[0], fb[3], T, self.eos_id)
-                                _emit_window(fb[0], fb[1], fb[2])
-                        bins.append(_new_bin(T))
-                        best_bi = len(bins) - 1
-                    b = bins[best_bi]
-                    p0 = b[3]
-                    b[0][p0 : p0 + L] = ids
-                    b[1][p0 : p0 + L] = cats
-                    b[2][p0 : p0 + L] = 255
-                    p1 = p0 + L
-                    b[3] = p1
-                    if p1 >= T - 256:
-                        fb = bins.pop(best_bi)
-                        _pad_tail_64(fb[0], fb[3], T, self.eos_id)
-                        _emit_window(fb[0], fb[1], fb[2])
-        except BaseException:
-            return
-
-
-def _read_exact_pipe(f, n: int) -> bytes:
-    buf = bytearray(n)
-    mv = memoryview(buf)
-    got = 0
-    while got < n:
-        r = f.readinto(mv[got:])
-        if not r:
-            return b""
-        got += r
-    return bytes(buf)
-
-
-_THINK_B = re.compile(rb"<think>.*?</think>", re.DOTALL)
-_TOOL_B = re.compile(rb"<tool_call>.*?</tool_call>", re.DOTALL)
-_ARGS_B = re.compile(
-    rb'<tool_call>\s*\{[^}]*"arguments"\s*:\s*(\{.*?\})\s*\}\s*</tool_call>',
-    re.DOTALL,
-)
-_IBD_HEAD_ERR_B = re.compile(
-    rb"^\s*(?:<tool_response>)?\s*(?:error|fatal|invalid|failed|cannot|unable|traceback|syntaxerror|permission denied|command not found|no such file)",
-    re.I,
-)
-_IBD_BODY_ERR_B = re.compile(
-    rb"(?:did not occur verbatim|not found in file|old_str(?:ing)? not found|did not match|multiple occurrences|no replacement was performed|failed to apply|invalid line|out of range|not unique|replacement failed"
-    rb"|command not found|no such file or directory|permission denied|syntax error near|unterminated|unexpected EOF|invalid option|unrecognized arguments"
-    rb"|jsondecodeerror|invalid json|missing required|unexpected keyword|invalid arguments?|schema error|unknown tool"
-    rb"|exit(?:ed)?(?:\s+with)?(?:\s+status|\s+code)?[:=\s]+-?[1-9]\d*)",
-    re.I,
-)
-
-
-class _WorkerCopyTikTok:
-    """Zero-torch replica of `model.CopyTikTok` for instant (~0.15s, ~40MB) GIL-free OS worker processes."""
-
-    _SYS_HDR = "<|start_header_id|>system<|end_header_id|>"
-
-    def __init__(self, d: dict):
+    def __init__(self, spec: dict):
         import tiktoken
 
-        mergeable_ranks = {}
-        for idx, b64 in enumerate(d["tokens_b64"]):
-            if b64 is not None:
-                mergeable_ranks[base64.b64decode(b64)] = idx
-        self.mergeable_ranks = mergeable_ranks
-        self.system_bodies = {str(k): int(v) for k, v in (d.get("system_bodies") or {}).items()}
-        self.special_tokens = {k: int(v) for k, v in d["special_tokens"].items()}
-        self.bos_id = int(d["bos_id"])
-        self.eos_id = int(d["eos_id"])
-        max_id = max(
-            max(mergeable_ranks.values()) if mergeable_ranks else 0,
-            max(self.special_tokens.values()) if self.special_tokens else 0,
-            max(self.system_bodies.values()) if self.system_bodies else 0,
-            self.bos_id,
-            self.eos_id,
-        )
-        self.vocab_size = max(int(d["vocab_size"]), max_id + 1)
+        self.bos_id = int(spec["bos_id"])
+        self.eos_id = int(spec["eos_id"])
+        self.bos_str = str(spec["bos_str"])
+        self.eot_str = str(spec["eot_str"])
+        self.sys_hdr = str(spec["sys_hdr"])
+        self.system_bodies = dict(spec["system_bodies"])
+        self._header_ids = list(spec["header_ids"])
         self._enc = tiktoken.Encoding(
-            name="copy_tiktok",
-            pat_str=d["pat_str"],
-            mergeable_ranks=mergeable_ranks,
-            special_tokens=self.special_tokens,
+            name="copy_tiktok_worker",
+            pat_str=spec["pat_str"],
+            mergeable_ranks=spec["mergeable_ranks"],
+            special_tokens=spec["special_tokens"],
         )
-        pb = [b""] * self.vocab_size
-        for b_seq, idx in mergeable_ranks.items():
-            pb[idx] = b_seq
-        for s, idx in self.special_tokens.items():
-            pb[idx] = s.encode("utf-8")
-        for body, idx in self.system_bodies.items():
-            pb[idx] = body.encode("utf-8")
-        self._header_ids = self._enc.encode(self._SYS_HDR, allowed_special="all")
-        self.pb = pb
-        self.pb_lens = np.array([len(b) for b in pb], dtype=np.int64)
-
-    @classmethod
-    def load(cls, path: str):
-        with open(path, "r", encoding="utf-8") as f:
-            return cls(json.load(f))
-
-    def token_to_id(self, tok_str: str):
-        if tok_str in self.special_tokens:
-            return self.special_tokens[tok_str]
-        return self.mergeable_ranks.get(tok_str.encode("utf-8"))
 
     def _split_system(self, text: str):
-        bos = "<|begin_of_text|>"
-        start = len(bos) if text.startswith(bos) else 0
-        if self.system_bodies and text.startswith(self._SYS_HDR, start):
-            start_body = start + len(self._SYS_HDR)
-            end = text.find("<|eot_id|>", start_body, start_body + 32780)
+        bos = self.bos_str
+        start = len(bos) if (bos and text.startswith(bos)) else 0
+        if self.system_bodies and self.sys_hdr and text.startswith(self.sys_hdr, start):
+            start_body = start + len(self.sys_hdr)
+            end = text.find(self.eot_str, start_body, start_body + 32780) if self.eot_str else -1
             if end >= 0:
                 idx = self.system_bodies.get(text[start_body:end])
                 if idx is not None:
@@ -1354,46 +376,64 @@ class _WorkerCopyTikTok:
                     return prefix, text[end:]
         return [], text
 
-    def encode(self, text: str) -> list:
-        prefix, rest = self._split_system(text)
-        return prefix + self._enc.encode(rest, allowed_special="all")
-
-    def encode_to_numpy(self, text: str) -> np.ndarray:
+    def encode_doc(self, text: str) -> np.ndarray:
         prefix, rest = self._split_system(text)
         if hasattr(self._enc, "encode_to_numpy"):
             tail = self._enc.encode_to_numpy(rest, allowed_special="all")
         else:
             tail = np.asarray(self._enc.encode(rest, allowed_special="all"), dtype=np.uint32)
-        if not prefix:
-            return tail
-        out = np.empty(len(prefix) + len(tail), dtype=tail.dtype)
-        out[: len(prefix)] = prefix
-        out[len(prefix) :] = tail
+        n_tail = len(tail)
+        n_pref = len(prefix)
+        if n_pref == 0 and n_tail == 0:
+            return np.empty(0, dtype=np.int64)
+        first_id = int(prefix[0]) if n_pref > 0 else int(tail[0])
+        last_id = int(tail[-1]) if n_tail > 0 else int(prefix[-1])
+        need_bos = first_id != self.bos_id
+        need_eos = last_id != self.eos_id
+        total = int(need_bos) + n_pref + n_tail + int(need_eos)
+        out = np.empty(total, dtype=np.int64)
+        p = 0
+        if need_bos:
+            out[0] = self.bos_id
+            p = 1
+        if n_pref > 0:
+            out[p : p + n_pref] = prefix
+            p += n_pref
+        if n_tail > 0:
+            out[p : p + n_tail] = tail
+            p += n_tail
+        if need_eos:
+            out[p] = self.eos_id
         return out
 
 
-class _FastSliceTagger:
-    """Self-contained bit-exact replica of `ToolArgsTokenTagger` for GIL-free OS worker processes."""
+class _WorkerTagger:
+    """Torch-free bit-exact mirror of `ToolArgsTokenTagger.tag_session_slice` for `spawn` workers."""
 
-    def __init__(self, tok, canon_lut: np.ndarray, ngram: int = 2, ibd_tag: bool = False, cat8_purified_3g: bool = False):
-        self.ngram = max(2, int(ngram))
-        self.ibd_tag = bool(ibd_tag)
-        self.cat8_purified_3g = bool(cat8_purified_3g)
-        self.pb = tok.pb
-        self.pb_lens = tok.pb_lens
-        self.sh_id = tok.token_to_id("<|start_header_id|>")
-        self.eh_id = tok.token_to_id("<|end_header_id|>")
-        self.eot_id = tok.token_to_id("<|eot_id|>")
-        self.asst_ids = tok.encode("assistant")
-        self.user_ids = tok.encode("user")
-        self.sys_ids = tok.encode("system")
-        self.canon_lut = np.asarray(canon_lut, dtype=np.int64)
-        self.enabled = (
-            self.sh_id is not None
-            and self.eh_id is not None
-            and self.eot_id is not None
-            and len(self.asst_ids) >= 1
-        )
+    def __init__(self, spec: dict):
+        self.pb = spec["pb"]
+        self.pb_lens = np.asarray(spec["pb_lens"], dtype=np.int64)
+        self.sh_id = spec["sh_id"]
+        self.eh_id = spec["eh_id"]
+        self.eot_id = spec["eot_id"]
+        self.asst_ids = list(spec["asst_ids"])
+        self.user_ids = list(spec["user_ids"])
+        self.sys_ids = list(spec["sys_ids"])
+        self.canon_lut = np.asarray(spec["canon_lut"], dtype=np.int64)
+        self.enabled = bool(spec["enabled"])
+        self.think_re = spec["think_re"]
+        self.tool_re = spec["tool_re"]
+        self.args_re = spec["args_re"]
+        self._tls = threading.local()
+        self._pa_table = None
+        if _HAS_PA and _pc is not None:
+            from itertools import accumulate
+            offsets = np.fromiter(accumulate(map(len, self.pb), initial=0), dtype=np.int64)
+            self._pa_table = _pa.Array.from_buffers(
+                _pa.large_binary(),
+                len(self.pb),
+                [None, _pa.py_buffer(offsets), _pa.py_buffer(b"".join(self.pb))],
+            )
 
     @staticmethod
     def _match_role(ids, p: int, role_ids, eh_id: int) -> bool:
@@ -1426,12 +466,22 @@ class _FastSliceTagger:
         pb = self.pb
         pb_lens = self.pb_lens
         eh = self.eh_id
+        tool_re = self.tool_re
+        args_re = self.args_re
         eot_ptr = 0
-        prev_tc_b = None
-        n_sh = len(sh_positions)
 
-        for sh_i in range(n_sh):
-            p = int(sh_positions[sh_i])
+        sess_offs = None
+        sess_bytes = None
+        if self._pa_table is not None and n_ids >= 64:
+            idx_u32 = np.ascontiguousarray(ids_no_eos, dtype=np.uint32)
+            keys = _pa.Array.from_buffers(_pa.uint32(), n_ids, [None, _pa.py_buffer(idx_u32)])
+            values = _pc.take(self._pa_table, keys, boundscheck=True)
+            _, obuf, dbuf = values.buffers()
+            sess_offs = np.frombuffer(obuf, dtype=np.int64, count=n_ids + 1)
+            sess_bytes = bytes(memoryview(dbuf)[: int(sess_offs[n_ids])])
+
+        for p in sh_positions:
+            p = int(p)
             if p >= n_ids:
                 break
             if self._match_role(ids_no_eos, p, self.asst_ids, eh):
@@ -1452,67 +502,67 @@ class _FastSliceTagger:
                 loc_cat = np.full(turn_len, 4, dtype=np.uint8)
 
                 if body_end > c_start:
-                    body_ids = ids_no_eos[c_start:body_end]
-                    b_raw = b"".join(pb[int(t)] for t in body_ids)
-                    lens = pb_lens[body_ids]
-                    ends = np.cumsum(lens, dtype=np.int64)
-                    last_b = ends - 1
-                    valid_tok = lens > 0
-
-                    pos = 0
-                    if b_raw.startswith(b"\n"):
-                        pos = 1
-                    if b_raw.startswith(b"<think>", pos):
-                        mt = _THINK_B.match(b_raw, pos)
-                        pos = mt.end() if mt else len(b_raw)
-
-                    body_cat = loc_cat[: len(body_ids)]
-                    is_think = valid_tok & (last_b < pos)
-                    body_cat[is_think] = 3
-
-                    tc_spans = [(m.start(), m.end()) for m in _TOOL_B.finditer(b_raw, pos)]
-                    arg_spans = [(m.start(1), m.end(1)) for m in _ARGS_B.finditer(b_raw, pos)]
-                    is_sc = valid_tok & (last_b >= pos)
-                    if tc_spans:
-                        ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
-                        te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
-                        jt = np.searchsorted(ts_arr, last_b, side="right") - 1
-                        is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
-                        body_cat[is_tc] = 5
-                    if arg_spans:
-                        arg_cat_val = 6
-                        if self.ibd_tag:
-                            cur_tc_b = b"|".join(b_raw[a:b] for a, b in tc_spans) if tc_spans else b""
-                            is_ibd = bool(prev_tc_b is not None and cur_tc_b and cur_tc_b == prev_tc_b)
-                            prev_tc_b = cur_tc_b
-                            if not is_ibd and (sh_i + 1) < n_sh:
-                                np_p = int(sh_positions[sh_i + 1])
-                                if np_p < n_ids and not self._match_role(ids_no_eos, np_p, self.asst_ids, eh):
-                                    # Find end of header for next turn (tool response)
-                                    eh_hi = min(n_ids, np_p + 12)
-                                    eh_pos = -1
-                                    for k_e in range(np_p + 1, eh_hi):
-                                        if int(ids_no_eos[k_e]) == eh:
-                                            eh_pos = k_e
-                                            break
-                                    if eh_pos > np_p:
-                                        nb_lo = eh_pos + 1
-                                        nb_hi = min(
-                                            n_ids,
-                                            int(sh_positions[sh_i + 2]) if (sh_i + 2) < n_sh else n_ids,
-                                            nb_lo + 256,
-                                        )
-                                        if nb_hi > nb_lo:
-                                            nb = b"".join(pb[int(t)] for t in ids_no_eos[nb_lo:nb_hi])
-                                            if _IBD_HEAD_ERR_B.search(nb[:400]) or _IBD_BODY_ERR_B.search(nb[:1200]):
-                                                is_ibd = True
-                            if is_ibd:
-                                arg_cat_val = 9
-                        s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
-                        e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
-                        j = np.searchsorted(s_arr, last_b, side="right") - 1
-                        is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
-                        body_cat[is_arg] = arg_cat_val
+                    n_body = body_end - c_start
+                    if sess_offs is not None:
+                        b0 = int(sess_offs[c_start])
+                        b1 = int(sess_offs[body_end])
+                        last_b = sess_offs[c_start + 1 : body_end + 1] - 1
+                        valid_tok = last_b >= sess_offs[c_start:body_end]
+                        pos = (b0 + 1) if (b0 < b1 and sess_bytes[b0] == 10) else b0
+                        if sess_bytes.startswith(b"<think>", pos, b1):
+                            end_th = sess_bytes.find(b"</think>", pos + 7, b1)
+                            pos = (end_th + 8) if end_th >= 0 else b1
+                        body_cat = loc_cat[:n_body]
+                        if pos > b0:
+                            body_cat[valid_tok & (last_b < pos)] = 3
+                        first_tc = sess_bytes.find(b"<tool_call>", pos, b1)
+                        if first_tc >= 0:
+                            tc_spans = [(m.start(), m.end()) for m in tool_re.finditer(sess_bytes, first_tc, b1)]
+                            arg_spans = [(m.start(1), m.end(1)) for m in args_re.finditer(sess_bytes, first_tc, b1)]
+                            is_sc = valid_tok & (last_b >= pos)
+                            if tc_spans:
+                                ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
+                                te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
+                                jt = np.searchsorted(ts_arr, last_b, side="right") - 1
+                                is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
+                                body_cat[is_tc] = 5
+                            if arg_spans:
+                                s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
+                                e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
+                                j = np.searchsorted(s_arr, last_b, side="right") - 1
+                                is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
+                                body_cat[is_arg] = 6
+                    else:
+                        body_ids = ids_no_eos[c_start:body_end]
+                        b_raw = b"".join(map(pb.__getitem__, body_ids.tolist()))
+                        lens = pb_lens[body_ids]
+                        ends = np.cumsum(lens, dtype=np.int64)
+                        last_b = ends - 1
+                        valid_tok = lens > 0
+                        pos = 1 if b_raw.startswith(b"\n") else 0
+                        if b_raw.startswith(b"<think>", pos):
+                            end_th = b_raw.find(b"</think>", pos + 7)
+                            pos = (end_th + 8) if end_th >= 0 else len(b_raw)
+                        body_cat = loc_cat[:n_body]
+                        if pos > 0:
+                            body_cat[valid_tok & (last_b < pos)] = 3
+                        first_tc = b_raw.find(b"<tool_call>", pos)
+                        if first_tc >= 0:
+                            tc_spans = [(m.start(), m.end()) for m in tool_re.finditer(b_raw, first_tc)]
+                            arg_spans = [(m.start(1), m.end(1)) for m in args_re.finditer(b_raw, first_tc)]
+                            is_sc = valid_tok & (last_b >= pos)
+                            if tc_spans:
+                                ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
+                                te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
+                                jt = np.searchsorted(ts_arr, last_b, side="right") - 1
+                                is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
+                                body_cat[is_tc] = 5
+                            if arg_spans:
+                                s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
+                                e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
+                                j = np.searchsorted(s_arr, last_b, side="right") - 1
+                                is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
+                                body_cat[is_arg] = 6
 
                 full_cat[c_start : q + 1] = loc_cat
 
@@ -1532,209 +582,1176 @@ class _FastSliceTagger:
                 if q >= c_start:
                     full_cat[c_start : q + 1] = 1
 
-        ng = self.ngram
-        arg_pos = np.flatnonzero((full_cat[:n_ids] == 6) | (full_cat[:n_ids] == 9))
-        arg_pos = arg_pos[arg_pos >= (ng - 1)]
-        if len(arg_pos) > 0 and n_ids >= ng:
+        arg_pos = np.flatnonzero(full_cat[:n_ids] == 6)
+        arg_pos = arg_pos[arg_pos >= 1]
+        if len(arg_pos) > 0 and n_ids >= 2:
             ids64 = np.asarray(ids_no_eos, dtype=np.int64)
             canon_ids = self.canon_lut[ids64]
-            if ng == 2:
-                bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
-            else:
-                c64 = canon_ids.astype(np.uint64)
-                n_ng = n_ids - ng + 1
-                bg_canon = c64[:n_ng].copy()
-                for k_ng in range(1, ng):
-                    bg_canon = (bg_canon * np.uint64(1315423911)) ^ (
-                        c64[k_ng : n_ng + k_ng] + np.uint64(0x9E3779B97F4A7C15)
-                    )
-            i_arg = arg_pos - (ng - 1)
-
-            arg_keys = bg_canon[i_arg]
+            i_arg = arg_pos - 1
+            arg_keys = (canon_ids[i_arg] << 16) | canon_ids[i_arg + 1]
             uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
             U = len(uniq_keys)
 
             last_i_arg = np.full(U, -1, dtype=np.int64)
             np.maximum.at(last_i_arg, inv_arg, i_arg)
 
-            idx_c = np.searchsorted(uniq_keys, bg_canon)
-            hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
-            q_c = np.flatnonzero(hit_c)
-            u_c = idx_c[q_c]
+            pres2 = getattr(self._tls, "pres2", None)
+            if pres2 is None:
+                pres2 = np.zeros(65536, dtype=bool)
+                self._tls.pres2 = pres2
+            u_low = uniq_keys & 0xFFFF
+            pres2[u_low] = True
+            c1_low = canon_ids[1:] if len(self.canon_lut) <= 65536 else (canon_ids[1:] & 0xFFFF)
+            cand_q = np.flatnonzero(pres2[c1_low])
+            pres2[u_low] = False
+
+            if len(cand_q) > 0:
+                bg_sub = (canon_ids[cand_q] << 16) | canon_ids[cand_q + 1]
+                idx_sub = np.searchsorted(uniq_keys, bg_sub)
+                hit_sub = (idx_sub < U) & (uniq_keys[np.minimum(idx_sub, U - 1)] == bg_sub)
+                q_c = cand_q[hit_sub]
+                u_c = idx_sub[hit_sub]
+            else:
+                q_c = np.zeros(0, dtype=np.int64)
+                u_c = np.zeros(0, dtype=np.int64)
 
             first_q = np.full(U, n_ids + 1, dtype=np.int64)
             if len(q_c) > 0:
                 np.minimum.at(first_q, u_c, q_c)
 
             is_copy = first_q[inv_arg] < i_arg
-            full_cat[arg_pos[is_copy]] += 1
+            full_cat[arg_pos[is_copy]] = 7
 
-            if self.cat8_purified_3g:
-                is_arg_any = (full_cat[:n_ids] == 6) | (full_cat[:n_ids] == 7) | (full_cat[:n_ids] == 9) | (full_cat[:n_ids] == 10)
-                if n_ids >= 3:
-                    arg3_end = np.flatnonzero(is_arg_any[2:] & is_arg_any[1:-1]) + 2
-                    if len(arg3_end) > 0:
-                        tg_canon = (canon_ids[:-2] << 32) | (canon_ids[1:-1] << 16) | canon_ids[2:]
-                        i3_arg = arg3_end - 2
-                        u3_keys, inv3_arg = np.unique(tg_canon[i3_arg], return_inverse=True)
-                        U3 = len(u3_keys)
-                        last3_arg = np.full(U3, -1, dtype=np.int64)
-                        np.maximum.at(last3_arg, inv3_arg, i3_arg)
-                        idx3 = np.searchsorted(u3_keys, tg_canon)
-                        hit3 = (idx3 < U3) & (u3_keys[np.minimum(idx3, U3 - 1)] == tg_canon)
-                        q3 = np.flatnonzero(hit3)
-                        if len(q3) > 0:
-                            uu3 = idx3[q3]
-                            rare3 = np.bincount(uu3, minlength=U3) <= 8
-                            vq3 = q3[(q3 < last3_arg[uu3]) & rare3[uu3]]
-                            if len(vq3) > 0:
-                                src_raw = np.zeros(n_ids, dtype=bool)
-                                src_raw[vq3] = True
-                                src_raw[vq3 + 1] = True
-                                src_raw[vq3 + 2] = True
-                                pad8 = np.empty(n_ids + 2, dtype=np.int8)
-                                pad8[0] = 0
-                                pad8[1:-1] = src_raw.view(np.int8)
-                                pad8[-1] = 0
-                                df8 = np.diff(pad8)
-                                rs8 = np.flatnonzero(df8 == 1)
-                                re8 = np.flatnonzero(df8 == -1)
-                                cs_b = np.empty(n_ids + 1, dtype=np.int64)
-                                cs_b[0] = 0
-                                np.cumsum(pb_lens[canon_ids], out=cs_b[1:])
-                                src_tok_mask = np.zeros(n_ids, dtype=bool)
-                                for a8, b8 in zip(rs8.tolist(), re8.tolist()):
-                                    if (b8 - a8) >= 4 or (cs_b[b8] - cs_b[a8]) >= 14:
-                                        src_tok_mask[a8:b8] = True
-                                cat_slice = full_cat[:n_ids]
-                                cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
-            else:
-                occ_u = np.bincount(u_c, minlength=U)
-                rare_u = occ_u <= 24
-                src_tok_mask = np.zeros(n_ids, dtype=bool)
-                if len(q_c) > 0:
-                    valid_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
-                    for k_ng in range(ng):
-                        src_tok_mask[valid_qc + k_ng] = True
-                cat_slice = full_cat[:n_ids]
-                cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
+            occ_u = np.bincount(u_c, minlength=U)
+            rare_u = occ_u <= 24
+            src_tok_mask = np.zeros(n_ids, dtype=bool)
+            if len(q_c) > 0:
+                valid_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
+                src_tok_mask[valid_qc] = True
+                src_tok_mask[valid_qc + 1] = True
+            cat_slice = full_cat[:n_ids]
+            cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
 
         return full_cat[c_lo:c_hi].copy()
 
 
-def _run_es_worker(cfg_path: str) -> None:
-    try:
-        with open(cfg_path, "r", encoding="utf-8") as f_c:
-            cfg = json.load(f_c)
-    finally:
+def _retag_left_cropped_c7(seg_ids: np.ndarray, seg_cats: np.ndarray, sf: int, canon_lut: np.ndarray) -> None:
+    """Upgrade session-level cat-7 tokens to cat-6 (synthesis) when their canonical bigram antecedent was left-cropped."""
+    c7_rel = np.flatnonzero(seg_cats == 7)
+    if len(c7_rel) == 0 or sf < 1:
+        return
+    L = len(seg_ids)
+    c7_pos = c7_rel + sf
+    valid_m = (c7_pos >= 1) & (c7_pos < L)
+    if not np.all(valid_m):
+        c7_rel = c7_rel[valid_m]
+        c7_pos = c7_pos[valid_m]
+        if len(c7_rel) == 0:
+            return
+    c_ids = canon_lut[seg_ids]
+    bg = (c_ids[:-1] << 16) | c_ids[1:]
+    i_arg = c7_pos - 1
+    arg_keys = bg[i_arg]
+    u_keys, inv = np.unique(arg_keys, return_inverse=True)
+    U = len(u_keys)
+    idx_c = np.searchsorted(u_keys, bg)
+    hit = (idx_c < U) & (u_keys[np.minimum(idx_c, U - 1)] == bg)
+    q_c = np.flatnonzero(hit)
+    first_q = np.full(U, L + 1, dtype=np.int64)
+    if len(q_c) > 0:
+        np.minimum.at(first_q, idx_c[q_c], q_c)
+    seg_cats[c7_rel[first_q[inv] >= i_arg]] = 6
+
+
+def _set_pdeathsig_kill() -> None:
+    if sys.platform.startswith("linux"):
         try:
-            os.remove(cfg_path)
-        except OSError:
+            libc = ctypes.CDLL("libc.so.6", use_errno=True)
+            libc.prctl(1, 9)  # PR_SET_PDEATHSIG, SIGKILL
+        except Exception:
             pass
 
-    parent_pid = int(cfg["parent_pid"])
-    ctok = _WorkerCopyTikTok.load(cfg["tok_json_path"])
-    canon_b64 = cfg.get("canon_lut_b64", "")
-    if canon_b64:
-        canon_lut = np.frombuffer(base64.b64decode(canon_b64), dtype=np.int32).astype(np.int64)
-    else:
-        canon_lut = np.arange(ctok.vocab_size, dtype=np.int64)
-    tagger = _FastSliceTagger(
-        ctok,
-        canon_lut,
-        ngram=int(cfg.get("tagger_ngram", 2)),
-        ibd_tag=bool(cfg.get("ibd_tag", False)),
-        cat8_purified_3g=bool(cfg.get("cat8_purified_3g", False)),
-    )
-    disc_raw = cfg["discovered_info"]
-    disc_info = {
-        "weights": [tuple(x) for x in disc_raw.get("weights", ())],
-        "paths": dict(disc_raw.get("paths", {})),
-        "lang_sorted": set(disc_raw.get("lang_sorted", ())),
-        "strip_stub": set(disc_raw.get("strip_stub", ())),
-        "aliases": {k: dict(v) for k, v in disc_raw.get("aliases", {}).items()},
-        "require_res1": bool(disc_raw.get("require_res1", True)),
-        "require_think": bool(disc_raw.get("require_think", True)),
-        "require_tool_call": bool(disc_raw.get("require_tool_call", True)),
-    }
-    es = ExtraWindowStream(
-        train_dir=cfg["train_dir"],
-        ctok=ctok,
-        tagger=tagger,
-        rank=int(cfg["rank"]),
-        world=int(cfg["world"]),
-        seed=int(cfg["seed"]),
-        subsets="auto",
-        discovered_info=disc_info,
-        exclude_repos_canon=cfg.get("exclude_repos_canon", ()),
-        max_queue=16,
-        target_T=int(cfg["target_T"]),
-        require_res1=bool(cfg["require_res1"]),
-        require_think=bool(cfg["require_think"]),
-        lang_sorted_stride=int(cfg["lang_sorted_stride"]),
-        n_workers=1,
-        rewrite_aliases=bool(cfg["rewrite_aliases"]),
-        antiloop=bool(cfg["antiloop"]),
-        lang_balance=bool(cfg["lang_balance"]),
-        argdense_k=int(cfg["argdense_k"]),
-        orphan_ramp_frac=float(cfg["orphan_ramp_frac"]),
-        orphan_ramp_lo=float(cfg["orphan_ramp_lo"]),
-        open_bins=int(cfg.get("open_bins", 8)),
-        crop_bos=bool(cfg.get("crop_bos", False)),
-        win_scoped_copy=bool(cfg.get("win_scoped_copy", False)),
-        copysafe_ramp=bool(cfg.get("copysafe_ramp", False)),
-        arg_pos_win=bool(cfg.get("arg_pos_win", True)),
-        ctx_warmup=int(cfg.get("ctx_warmup", 2730)),
-        cat8_purified_3g=bool(cfg.get("cat8_purified_3g", False)),
-        use_mp=False,
-    )
-    stdin_fd = sys.stdin.fileno()
-    stdout_buf = sys.stdout.buffer
-    prev_read = 0
-    prev_kept = 0
 
-    def _poll_stdin() -> bool:
-        if os.getppid() != parent_pid:
-            es._stop_evt.set()
+def _mp_worker_main(
+    wid: int,
+    n_workers: int,
+    shm_path: str,
+    spec_path: str,
+    n_slots: int,
+    slot_cap_T: int,
+    free_r_fd: int,
+    ready_w_fd: int,
+) -> None:
+    os.environ["OMP_NUM_THREADS"] = "1"
+    os.environ["MKL_NUM_THREADS"] = "1"
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    if _HAS_PA:
+        try:
+            _pa.set_cpu_count(1)
+            _pa.set_io_thread_count(1)
+        except Exception:
+            pass
+    _set_pdeathsig_kill()
+
+    fd = -1
+    mm = None
+    try:
+        with open(spec_path, "rb") as f_sp:
+            cfg, tok_spec, tag_spec = pickle.load(f_sp)
+        fd = os.open(shm_path, os.O_RDWR)
+        mm = mmap.mmap(fd, 0, access=mmap.ACCESS_WRITE)
+        os.close(fd)
+        fd = -1
+        hdr, ids_ring, cats_ring, elig_ring = _shm_ring_views(mm, n_slots, slot_cap_T)
+        hdr[8 + wid] = 1
+        if all(int(hdr[8 + j]) == 1 for j in range(n_workers)):
+            for p_rm in (shm_path, spec_path):
+                try:
+                    os.unlink(p_rm)
+                except OSError:
+                    pass
+
+        wtok = _WorkerTok(tok_spec)
+        wtag = _WorkerTagger(tag_spec)
+        bos_id = wtok.bos_id
+        eos_id = wtok.eos_id
+
+        rank = int(cfg["rank"])
+        world = int(cfg["world"])
+        sched = list(cfg["sched"])
+        subset_paths = dict(cfg["subset_paths"])
+        lang_sorted_subs = set(cfg["lang_sorted_subs"])
+        strip_stub_subs = set(cfg["strip_stub_subs"])
+        require_res1 = bool(cfg["require_res1"])
+        require_think = bool(cfg["require_think"])
+        require_tc = bool(cfg["require_tool_call"])
+        lang_sorted_stride = int(cfg["lang_sorted_stride"])
+        exclude_repos = set(cfg["exclude_repos"])
+        stat_base = 16 + wid * 4
+
+        def _tag_doc_slice(ids: np.ndarray, lo: int, hi: int) -> np.ndarray:
+            n = len(ids)
+            n_body = n - 1 if (n > 0 and int(ids[-1]) == eos_id) else n
+            out = np.zeros(hi - lo, dtype=np.uint8)
+            c_hi = min(hi, n_body)
+            if c_hi > lo:
+                out[: c_hi - lo] = wtag.tag_session_slice(ids[:n_body], lo, c_hi)
+            return out
+
+        def _iter_sub(sub: str):
+            path = subset_paths[sub]
+            stride_mult = lang_sorted_stride if sub in lang_sorted_subs else 1
+            do_strip = sub in strip_stub_subs
+            base_span = world * n_workers
+            mod = base_span * stride_mult
+            pass_idx = 0
+            while int(hdr[0]) == 0:
+                target_rem = (rank + wid * world + pass_idx * base_span) % mod
+                line_idx = 0
+                for raw in _open_gz_lines(path):
+                    if int(hdr[0]) != 0:
+                        return
+                    if (line_idx % mod) != target_rem:
+                        line_idx += 1
+                        continue
+                    line_idx += 1
+                    hdr[stat_base + 0] += 1
+                    if not _fast_accept_raw_line(raw, require_res1, require_think, require_tc):
+                        continue
+                    try:
+                        obj = json.loads(raw)
+                    except Exception:
+                        continue
+                    if require_res1 and obj.get("resolved") not in (1, True):
+                        continue
+                    if exclude_repos:
+                        rk = canon_repo_key(obj.get("repo_key", "") or obj.get("repo", ""))
+                        if rk and rk in exclude_repos:
+                            continue
+                    txt = obj.get("text")
+                    if not txt or len(txt) < 256:
+                        continue
+                    if do_strip:
+                        txt = _strip_trailing_empty_args_turn(txt)
+                    if require_think and "<think>" not in txt:
+                        continue
+                    if require_tc and "<tool_call>" not in txt:
+                        continue
+                    hdr[stat_base + 1] += 1
+                    yield txt
+                pass_idx += 1
+
+        uniq_subs = sorted(set(sched))
+        iters = {sub: _iter_sub(sub) for sub in uniq_subs}
+        sched_pos = (rank + wid * 3) % len(sched)
+        doc_seq = wid * 1000003
+
+        cur_T = 0
+        cur_gen = -1
+        K = _BEST_FIT_BINS
+        b_ids = None
+        b_cats = None
+        b_elig = None
+        b_pos = [0] * K
+
+        def _reset_all_bins(T: int, gen: int) -> None:
+            nonlocal cur_T, cur_gen, b_ids, b_cats, b_elig, b_pos
+            cur_T = T
+            cur_gen = gen
+            b_ids = np.full((K, T), bos_id, dtype=np.int32)
+            b_cats = np.zeros((K, T), dtype=np.uint8)
+            b_elig = np.zeros((K, T), dtype=np.uint8)
+            b_pos = [0] * K
+
+        def _reset_one_bin(k: int) -> None:
+            b_ids[k].fill(bos_id)
+            b_cats[k].fill(0)
+            b_elig[k].fill(0)
+            b_pos[k] = 0
+
+        def _emit_to_ring(w_ids_i32: np.ndarray, w_cats_u8: np.ndarray, w_elig_u8: np.ndarray, T: int, gen: int) -> bool:
+            while int(hdr[0]) == 0:
+                try:
+                    raw_s = os.read(free_r_fd, 4)
+                except OSError:
+                    return False
+                if len(raw_s) != 4:
+                    return False
+                (slot,) = _SLOT_STRUCT.unpack(raw_s)
+                if slot < 0 or int(hdr[0]) != 0:
+                    return False
+                live_T = min(slot_cap_T, max(64, int(hdr[1])))
+                live_gen = int(hdr[2])
+                if live_T != T or live_gen != gen:
+                    try:
+                        os.write(ready_w_fd, _READY_STRUCT.pack(slot, T, -1))
+                    except OSError:
+                        return False
+                    return True
+                ids_ring[slot, :T] = w_ids_i32
+                cats_ring[slot, :T] = w_cats_u8
+                elig_ring[slot, :T] = w_elig_u8
+                hdr[stat_base + 2] += 1
+                try:
+                    os.write(ready_w_fd, _READY_STRUCT.pack(slot, T, gen))
+                except OSError:
+                    return False
+                return True
             return False
-        while True:
-            rlist, _, _ = select.select([stdin_fd], [], [], 0.0)
-            if not rlist:
+
+        while int(hdr[0]) == 0:
+            T = min(slot_cap_T, max(64, int(hdr[1])))
+            gen = int(hdr[2])
+            if b_ids is None or T != cur_T or gen != cur_gen:
+                _reset_all_bins(T, gen)
+
+            sub = sched[sched_pos]
+            sched_pos = (sched_pos + 1) % len(sched)
+            try:
+                txt = next(iters[sub])
+            except StopIteration:
                 break
-            cmd = os.read(stdin_fd, 4)
-            if len(cmd) < 4:
-                es._stop_evt.set()
-                return False
-            (new_T,) = struct.unpack("<I", cmd)
-            if new_T == 0:
-                es._stop_evt.set()
-                return False
-            es._target_T = int(new_T)
+
+            ids = wtok.encode_doc(txt)
+            L = len(ids)
+            if L < 64:
+                continue
+            doc_seq += 1
+
+            T = min(slot_cap_T, max(64, int(hdr[1])))
+            gen = int(hdr[2])
+            if T != cur_T or gen != cur_gen:
+                _reset_all_bins(T, gen)
+
+            if L >= T:
+                cats_full = _tag_doc_slice(ids, 0, L)
+                if L == T:
+                    off = 0
+                    sf = 0
+                else:
+                    S_w = max(1, T // 2)
+                    n_win = (L - T + S_w - 1) // S_w + 1
+                    sf_warm = min(2730, max(1, T // 12))
+                    cands = []
+                    pos_cands = []
+                    for w_i in range(n_win):
+                        if w_i == 0:
+                            ow, sfw = 0, 0
+                        elif w_i == n_win - 1:
+                            ow, sfw = L - T, sf_warm
+                        else:
+                            ow, sfw = w_i * S_w, sf_warm
+                        if cands and ow == cands[-1][0]:
+                            continue
+                        cands.append((ow, sfw))
+                        sl_c = cats_full[ow + sfw : ow + T]
+                        if np.any((sl_c == 6) | (sl_c == 7)):
+                            pos_cands.append((ow, sfw))
+                    pool_c = pos_cands if pos_cands else cands
+                    if len(pool_c) >= 3:
+                        pool_c = pool_c[0::2] + pool_c[1::2]
+                    phase = ((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0
+                    off, sf = pool_c[min(len(pool_c) - 1, int(phase * len(pool_c)))]
+                w_ids = ids[off : off + T].astype(np.int32, copy=True)
+                w_cats = cats_full[off : off + T].copy()
+                w_elig = np.ones(T, dtype=np.uint8)
+                if sf > 0:
+                    w_elig[:sf] = 0
+                    if sf < T:
+                        _retag_left_cropped_c7(w_ids, w_cats[sf:], sf, wtag.canon_lut)
+                if not _emit_to_ring(w_ids, w_cats, w_elig, T, gen):
+                    break
+            else:
+                cats = _tag_doc_slice(ids, 0, L)
+                ids_i32 = ids.astype(np.int32, copy=False)
+                best_k = -1
+                best_after = -1
+                empty_k = -1
+                for k in range(K):
+                    pk = b_pos[k]
+                    if pk == 0:
+                        if empty_k < 0:
+                            empty_k = k
+                    elif pk + L <= T and (pk + L) > best_after:
+                        best_after = pk + L
+                        best_k = k
+
+                if best_k >= 0:
+                    k_use = best_k
+                elif empty_k >= 0:
+                    k_use = empty_k
+                else:
+                    k_use = max(range(K), key=lambda j: b_pos[j])
+                    pk = b_pos[k_use]
+                    _pad_tail_2048(b_ids[k_use], pk, T, eos_id)
+                    if not _emit_to_ring(b_ids[k_use], b_cats[k_use], b_elig[k_use], T, gen):
+                        break
+                    if int(hdr[2]) != gen or min(slot_cap_T, max(64, int(hdr[1]))) != T:
+                        _reset_all_bins(min(slot_cap_T, max(64, int(hdr[1]))), int(hdr[2]))
+                        continue
+                    _reset_one_bin(k_use)
+
+                pk = b_pos[k_use]
+                b_ids[k_use, pk : pk + L] = ids_i32
+                b_cats[k_use, pk : pk + L] = cats
+                b_elig[k_use, pk : pk + L] = 1
+                pk += L
+                b_pos[k_use] = pk
+                if pk >= T - 256:
+                    _pad_tail_2048(b_ids[k_use], pk, T, eos_id)
+                    if not _emit_to_ring(b_ids[k_use], b_cats[k_use], b_elig[k_use], T, gen):
+                        break
+                    if int(hdr[2]) == gen and min(slot_cap_T, max(64, int(hdr[1]))) == T:
+                        _reset_one_bin(k_use)
+    except BaseException:
+        pass
+    finally:
+        for cfd in (free_r_fd, ready_w_fd):
+            try:
+                os.close(cfd)
+            except Exception:
+                pass
+        if mm is not None:
+            try:
+                mm.close()
+            except Exception:
+                pass
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+
+
+class ExtraWindowStream:
+    """Per-rank non-blocking async feeder producing `(ids_1d, cats_1d, elig_1d)` windows matching `StageLoader`."""
+
+    def __init__(
+        self,
+        train_dir: str,
+        ctok,
+        tagger,
+        *,
+        rank: int,
+        world: int,
+        seed: int = 0,
+        subsets: str = "auto",
+        discovered_info: dict = None,
+        exclude_repos_canon=None,
+        max_queue: int = 48,
+        target_T: int = 32768,
+        require_res1: bool = True,
+        require_think: bool = True,
+        lang_sorted_stride: int = 2,
+        n_workers: int = 2,
+    ):
+        self.train_dir = train_dir
+        self.extra_dir = os.path.join(train_dir, "extra")
+        self.ctok = ctok
+        self.tagger = tagger
+        self.bos_id = int(ctok.bos_id)
+        self.eos_id = int(ctok.eos_id)
+        self.rank = int(rank)
+        self.world = max(1, int(world))
+        self.seed = int(seed)
+        self.require_res1 = bool(require_res1)
+        self.require_think = bool(require_think)
+        self.require_tool_call = True
+        self.lang_sorted_stride = max(1, int(lang_sorted_stride))
+        self.exclude_repos = set(exclude_repos_canon or ())
+
+        self._subset_weights = []
+        self._subset_paths = {}
+        self._lang_sorted_subs = set()
+        self._strip_stub_subs = set()
+
+        sub_spec = str(subsets or "").strip()
+        if sub_spec.lower() == "auto":
+            info = discovered_info if discovered_info is not None else auto_discover_subsets(train_dir)
+            self._subset_weights = list(info.get("weights", ()))
+            self._subset_paths = dict(info.get("paths", {}))
+            self._lang_sorted_subs = set(info.get("lang_sorted", ()))
+            self._strip_stub_subs = set(info.get("strip_stub", ()))
+            if self.require_res1:
+                self.require_res1 = bool(info.get("require_res1", True))
+            if self.require_think:
+                self.require_think = bool(info.get("require_think", True))
+            self.require_tool_call = bool(info.get("require_tool_call", True))
+        elif sub_spec and sub_spec.lower() not in ("none", "off", "0"):
+            info = discovered_info if discovered_info is not None else auto_discover_subsets(train_dir)
+            self._lang_sorted_subs = set(info.get("lang_sorted", ()))
+            self._strip_stub_subs = set(info.get("strip_stub", ()))
+            for item in sub_spec.split(","):
+                item = item.strip()
+                if not item:
+                    continue
+                if ":" in item:
+                    sub, w_s = item.split(":", 1)
+                    sub = sub.strip()
+                    w = max(1, int(w_s.strip()))
+                else:
+                    sub, w = item, 1
+                gz_path = info.get("paths", {}).get(sub)
+                if gz_path is None:
+                    for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
+                        cand_p = os.path.join(self.extra_dir, sub, fn)
+                        if os.path.isfile(cand_p):
+                            gz_path = cand_p
+                            break
+                if gz_path is not None and sub not in self._subset_paths:
+                    self._subset_paths[sub] = gz_path
+                    self._subset_weights.append((sub, w))
+
+        self.enabled = bool(self._subset_weights)
+        self._n_workers = max(1, int(n_workers)) if self.enabled else 0
+        self._p_extra = 0.0
+        self._target_T = int(target_T)
+        self._gen = 0
+        self._max_queue = max(16, int(max_queue))
+        self._lock = threading.Lock()
+        self._call_seq = 0
+        self._rng = np.random.default_rng(self.seed + 7919)
+
+        # Telemetry (read-only diagnostics)
+        self.docs_read = 0
+        self.docs_kept = 0
+        self.wins_produced = 0
+        self.wins_popped = 0
+        self.wins_missed = 0
+
+        # Subprocess + shared-memory SPSC ring state
+        self._use_mp = bool(
+            self.enabled
+            and hasattr(ctok, "mergeable_ranks")
+            and hasattr(ctok, "pat_str")
+            and hasattr(tagger, "canon_lut")
+        )
+        self._procs = []
+        self._free_ws = []
+        self._ready_rs = []
+        self._rr_cursor = 0
+        self._shm_path = None
+        self._spec_path = None
+        self._shm_mm = None
+        self._hdr = None
+        self._ids_ring = None
+        self._cats_ring = None
+        self._elig_ring = None
+        self._slot_cap_T = max(65536, int(target_T) * 2)
+
+        # Fallback thread mode only if duck-typed mock ctok/tagger is passed
+        self._stop_evt = threading.Event()
+        self._win_q = deque(maxlen=self._max_queue)
+        self._threads = []
+
+    def schedule_summary(self) -> str:
+        if not self._subset_weights:
+            return "disabled"
+        parts = []
+        for sub, w in self._subset_weights:
+            flags = ""
+            if sub in self._lang_sorted_subs:
+                flags += "L"
+            if sub in self._strip_stub_subs:
+                flags += "S"
+            parts.append(f"{sub}:{w}{('[' + flags + ']') if flags else ''}")
+        return ",".join(parts)
+
+    def _build_worker_specs(self):
+        ctok = self.ctok
+        tagger = self.tagger
+        ctok_mod = sys.modules.get(ctok.__class__.__module__)
+        tag_mod = sys.modules.get(tagger.__class__.__module__)
+        sys_hdr = getattr(ctok_mod, "SYSTEM_HEADER", "<|start_header_id|>system<|end_header_id|>")
+        bos_str = ""
+        if hasattr(ctok, "ps") and 0 <= self.bos_id < len(ctok.ps) and ctok.ps[self.bos_id]:
+            bos_str = str(ctok.ps[self.bos_id])
+        eot_str = ""
+        eot_id = getattr(tagger, "eot_id", None)
+        if eot_id is not None and hasattr(ctok, "ps") and 0 <= int(eot_id) < len(ctok.ps) and ctok.ps[int(eot_id)]:
+            eot_str = str(ctok.ps[int(eot_id)])
+        tok_spec = {
+            "pat_str": str(ctok.pat_str),
+            "mergeable_ranks": dict(ctok.mergeable_ranks),
+            "special_tokens": dict(ctok.special_tokens),
+            "system_bodies": dict(getattr(ctok, "system_bodies", None) or {}),
+            "bos_id": int(self.bos_id),
+            "eos_id": int(self.eos_id),
+            "bos_str": bos_str,
+            "eot_str": eot_str,
+            "sys_hdr": str(sys_hdr),
+            "header_ids": list(getattr(ctok, "_header_ids", ())),
+        }
+        tag_spec = {
+            "pb": list(tagger.pb),
+            "pb_lens": np.asarray(tagger.pb_lens, dtype=np.int64),
+            "sh_id": tagger.sh_id,
+            "eh_id": tagger.eh_id,
+            "eot_id": tagger.eot_id,
+            "asst_ids": list(tagger.asst_ids),
+            "user_ids": list(tagger.user_ids),
+            "sys_ids": list(tagger.sys_ids),
+            "canon_lut": np.asarray(tagger.canon_lut, dtype=np.int64),
+            "enabled": bool(tagger.enabled),
+            "think_re": getattr(tag_mod, "THINK_B", _FALLBACK_THINK_B),
+            "tool_re": getattr(tag_mod, "TOOL_B", _FALLBACK_TOOL_B),
+            "args_re": getattr(tag_mod, "ARGS_B", _FALLBACK_ARGS_B),
+        }
+        return tok_spec, tag_spec
+
+    def _sync_telemetry(self) -> None:
+        hdr = self._hdr
+        if hdr is not None and self._n_workers > 0:
+            r_tot = 0
+            k_tot = 0
+            p_tot = 0
+            for wid in range(self._n_workers):
+                base = 16 + wid * 4
+                r_tot += int(hdr[base + 0])
+                k_tot += int(hdr[base + 1])
+                p_tot += int(hdr[base + 2])
+            self.docs_read = r_tot
+            self.docs_kept = k_tot
+            self.wins_produced = p_tot
+
+    def start(self) -> bool:
+        if not self.enabled or self._procs or self._threads:
+            return self.enabled
+        if not self._use_mp:
+            return self._start_threads_fallback()
+
+        n_w = self._n_workers
+        slots_per_w = max(8, (self._max_queue + n_w - 1) // n_w)
+        n_slots = slots_per_w * n_w
+        slot_cap_T = max(self._slot_cap_T, self._target_T)
+        self._slot_cap_T = slot_cap_T
+        total_bytes = _HEADER_BYTES + n_slots * slot_cap_T * 6
+
+        shm_dir = "/dev/shm" if (os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK)) else tempfile.gettempdir()
+        uid = f"r{self.rank}_{os.getpid()}_{uuid.uuid4().hex[:10]}"
+        shm_path = os.path.join(shm_dir, f"es_{uid}.bin")
+        spec_path = os.path.join(shm_dir, f"es_spec_{uid}.pkl")
+        fd = os.open(shm_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        try:
+            os.ftruncate(fd, total_bytes)
+            mm = mmap.mmap(fd, total_bytes, access=mmap.ACCESS_WRITE)
+        finally:
+            os.close(fd)
+
+        self._shm_path = shm_path
+        self._spec_path = spec_path
+        self._shm_mm = mm
+        hdr, ids_ring, cats_ring, elig_ring = _shm_ring_views(mm, n_slots, slot_cap_T)
+        hdr[:] = 0
+        hdr[0] = 0
+        hdr[1] = int(self._target_T)
+        hdr[2] = int(self._gen)
+        self._hdr = hdr
+        self._ids_ring = ids_ring
+        self._cats_ring = cats_ring
+        self._elig_ring = elig_ring
+
+        full_sched = []
+        for sub, w in self._subset_weights:
+            full_sched.extend([sub] * int(w))
+
+        cfg = {
+            "rank": self.rank,
+            "world": self.world,
+            "sched": full_sched,
+            "subset_paths": dict(self._subset_paths),
+            "lang_sorted_subs": list(self._lang_sorted_subs),
+            "strip_stub_subs": list(self._strip_stub_subs),
+            "require_res1": self.require_res1,
+            "require_think": self.require_think,
+            "require_tool_call": self.require_tool_call,
+            "lang_sorted_stride": self.lang_sorted_stride,
+            "exclude_repos": list(self.exclude_repos),
+        }
+        tok_spec, tag_spec = self._build_worker_specs()
+        fd_sp = os.open(spec_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            with os.fdopen(fd_sp, "wb") as f_sp:
+                pickle.dump((cfg, tok_spec, tag_spec), f_sp, protocol=pickle.HIGHEST_PROTOCOL)
+        except BaseException:
+            try:
+                os.unlink(spec_path)
+            except OSError:
+                pass
+            raise
+
+        self_script = os.path.abspath(__file__)
+        for wid in range(n_w):
+            free_r_fd, free_w_fd = os.pipe()
+            ready_r_fd, ready_w_fd = os.pipe()
+            os.set_blocking(ready_r_fd, False)
+            s_lo = wid * slots_per_w
+            s_hi = s_lo + slots_per_w
+            init_buf = b"".join(_SLOT_STRUCT.pack(s_idx) for s_idx in range(s_lo, s_hi))
+            os.write(free_w_fd, init_buf)
+            cmd = [
+                sys.executable,
+                "-B",
+                "-u",
+                self_script,
+                "--worker",
+                str(wid),
+                str(n_w),
+                shm_path,
+                spec_path,
+                str(n_slots),
+                str(slot_cap_T),
+                str(free_r_fd),
+                str(ready_w_fd),
+            ]
+            w_env = dict(os.environ)
+            w_env["CUDA_VISIBLE_DEVICES"] = ""
+            w_env["RAYON_NUM_THREADS"] = "2"
+            w_env["OMP_NUM_THREADS"] = "1"
+            p = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                pass_fds=(free_r_fd, ready_w_fd),
+                close_fds=True,
+                env=w_env,
+            )
+            os.close(free_r_fd)
+            os.close(ready_w_fd)
+            self._procs.append(p)
+            self._free_ws.append(free_w_fd)
+            self._ready_rs.append(ready_r_fd)
+
+        atexit.register(self.stop)
         return True
 
-    def _emit_pipe(ids_1d: np.ndarray, cats_1d: np.ndarray, elig_1d: np.ndarray) -> None:
-        nonlocal prev_read, prev_kept
-        if not _poll_stdin():
-            raise BrokenPipeError()
-        T_w = int(len(ids_1d))
-        d_read = max(0, es.docs_read - prev_read)
-        d_kept = max(0, es.docs_kept - prev_kept)
-        prev_read = es.docs_read
-        prev_kept = es.docs_kept
-        hdr = struct.pack("<IIII", 0x45535731, T_w, d_read, d_kept)
-        stdout_buf.write(hdr)
-        stdout_buf.write(np.asarray(ids_1d, dtype=np.int32).tobytes())
-        stdout_buf.write(np.asarray(cats_1d, dtype=np.uint8).tobytes())
-        stdout_buf.write(np.asarray(elig_1d, dtype=np.uint8).tobytes())
-        stdout_buf.flush()
+    def set_prob(self, p: float) -> None:
+        self._p_extra = max(0.0, min(1.0, float(p)))
 
-    es._producer_loop(int(cfg["wid"]), list(cfg["sched"]), emit_fn=_emit_pipe, poll_fn=_poll_stdin)
+    def set_target_T(self, T: int) -> None:
+        T = int(T)
+        with self._lock:
+            if T != self._target_T:
+                self._target_T = T
+                self._call_seq = 0
+                self._gen += 1
+                if self._hdr is not None:
+                    self._hdr[1] = min(self._slot_cap_T, max(64, T))
+                    self._hdr[2] = self._gen
+                self._win_q.clear()
+
+    def should_use_extra(self, seq_idx=None) -> bool:
+        if seq_idx is None:
+            seq = self._call_seq
+            self._call_seq = seq + 1
+        else:
+            seq = int(seq_idx)
+        p = self._p_extra
+        if not self.enabled or p <= 0.0:
+            return False
+        if p >= 1.0:
+            return True
+        z = (int(self.seed) + 0x9E3779B97F4A7C15 * (seq + 1)) & 0xFFFFFFFFFFFFFFFF
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+        z = z ^ (z >> 31)
+        return ((z >> 11) * (1.0 / 9007199254740992.0)) < p
+
+    def try_pop_window(self, T: int):
+        """Strictly non-blocking pop of a `(ids_1d, cats_1d, elig_1d)` window of exact length `T`."""
+        T = int(T)
+        if not self._use_mp:
+            with self._lock:
+                while self._win_q:
+                    w = self._win_q.popleft()
+                    if len(w[0]) == T:
+                        self.wins_popped += 1
+                        return w
+            self.wins_missed += 1
+            return None
+
+        with self._lock:
+            n_w = len(self._ready_rs)
+            if n_w == 0 or self._hdr is None:
+                self.wins_missed += 1
+                return None
+            if T != self._target_T:
+                self._target_T = T
+                self._gen += 1
+                self._hdr[1] = min(self._slot_cap_T, max(64, T))
+                self._hdr[2] = self._gen
+            want_gen = self._gen
+            for _ in range(n_w):
+                wid = self._rr_cursor % n_w
+                self._rr_cursor += 1
+                r_fd = self._ready_rs[wid]
+                w_fd = self._free_ws[wid]
+                while True:
+                    try:
+                        raw = os.read(r_fd, 12)
+                    except BlockingIOError:
+                        break
+                    except OSError:
+                        break
+                    if len(raw) != 12:
+                        break
+                    slot, s_T, s_gen = _READY_STRUCT.unpack(raw)
+                    if s_T == T and s_gen == want_gen and T <= self._slot_cap_T:
+                        ids_1d = self._ids_ring[slot, :T].astype(np.int64)
+                        cats_1d = self._cats_ring[slot, :T].copy()
+                        elig_1d = self._elig_ring[slot, :T].astype(bool)
+                        try:
+                            os.write(w_fd, _SLOT_STRUCT.pack(slot))
+                        except OSError:
+                            pass
+                        self.wins_popped += 1
+                        return ids_1d, cats_1d, elig_1d
+                    else:
+                        try:
+                            os.write(w_fd, _SLOT_STRUCT.pack(slot))
+                        except OSError:
+                            pass
+        self.wins_missed += 1
+        return None
+
+    def stop(self) -> None:
+        self._p_extra = 0.0
+        self._stop_evt.set()
+        with self._lock:
+            self._sync_telemetry()
+            if self._hdr is not None:
+                self._hdr[0] = 1
+            for w_fd in self._free_ws:
+                try:
+                    os.write(w_fd, _SLOT_STRUCT.pack(-1))
+                except Exception:
+                    pass
+                try:
+                    os.close(w_fd)
+                except Exception:
+                    pass
+            self._free_ws = []
+            for r_fd in self._ready_rs:
+                try:
+                    os.close(r_fd)
+                except Exception:
+                    pass
+            self._ready_rs = []
+
+        for p in self._procs:
+            try:
+                p.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                try:
+                    p.kill()
+                    p.wait(timeout=0.5)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        self._procs = []
+
+        for t in self._threads:
+            t.join(timeout=2.0)
+        self._threads = []
+
+        with self._lock:
+            self._hdr = None
+            self._ids_ring = None
+            self._cats_ring = None
+            self._elig_ring = None
+            if self._shm_mm is not None:
+                try:
+                    self._shm_mm.close()
+                except Exception:
+                    pass
+                self._shm_mm = None
+            for p_attr in ("_shm_path", "_spec_path"):
+                p_val = getattr(self, p_attr, None)
+                if p_val is not None:
+                    try:
+                        os.unlink(p_val)
+                    except OSError:
+                        pass
+                    setattr(self, p_attr, None)
+
+    def stats_str(self) -> str:
+        self._sync_telemetry()
+        return (
+            f"read={self.docs_read} kept={self.docs_kept} "
+            f"prod={self.wins_produced} pop={self.wins_popped} miss={self.wins_missed}"
+        )
+
+    # ---- Fallback thread path (used only if duck-typed mock tokenizer lacks tiktoken attributes) ----
+    def _start_threads_fallback(self) -> bool:
+        self._stop_evt.clear()
+        full_sched = []
+        for sub, w in self._subset_weights:
+            full_sched.extend([sub] * int(w))
+        for wid in range(self._n_workers):
+            t = threading.Thread(
+                target=self._producer_loop_fallback,
+                args=(wid, full_sched),
+                name=f"extra_r{self.rank}_w{wid}",
+                daemon=True,
+            )
+            t.start()
+            self._threads.append(t)
+        return True
+
+    def _encode_one(self, text: str) -> np.ndarray:
+        if hasattr(self.ctok, "encode_to_numpy"):
+            ids = self.ctok.encode_to_numpy(text).astype(np.int64, copy=False)
+        else:
+            ids = np.asarray(self.ctok.encode(text), dtype=np.int64)
+        if len(ids) == 0:
+            return np.empty(0, dtype=np.int64)
+        need_bos = int(ids[0]) != self.bos_id
+        need_eos = int(ids[-1]) != self.eos_id
+        if need_bos or need_eos:
+            out = np.empty(len(ids) + int(need_bos) + int(need_eos), dtype=np.int64)
+            p = 0
+            if need_bos:
+                out[0] = self.bos_id
+                p = 1
+            out[p : p + len(ids)] = ids
+            if need_eos:
+                out[-1] = self.eos_id
+            return out
+        return ids
+
+    def _tag_doc_slice(self, ids: np.ndarray, lo: int, hi: int) -> np.ndarray:
+        n = len(ids)
+        n_body = n - 1 if (n > 0 and int(ids[-1]) == self.eos_id) else n
+        out = np.zeros(hi - lo, dtype=np.uint8)
+        c_hi = min(hi, n_body)
+        if c_hi > lo:
+            out[: c_hi - lo] = self.tagger.tag_session_slice(ids[:n_body], lo, c_hi)
+        return out
+
+    def _iter_subset_docs(self, sub: str, wid: int = 0):
+        path = self._subset_paths[sub]
+        stride_mult = self.lang_sorted_stride if sub in self._lang_sorted_subs else 1
+        do_strip_stub = sub in self._strip_stub_subs
+        base_span = self.world * max(1, self._n_workers)
+        mod = base_span * stride_mult
+        pass_idx = 0
+        while not self._stop_evt.is_set():
+            target_rem = (self.rank + wid * self.world + pass_idx * base_span) % mod
+            line_idx = 0
+            for raw in _open_gz_lines(path):
+                if self._stop_evt.is_set():
+                    return
+                if (line_idx % mod) != target_rem:
+                    line_idx += 1
+                    continue
+                line_idx += 1
+                self.docs_read += 1
+                if not _fast_accept_raw_line(
+                    raw, self.require_res1, self.require_think, self.require_tool_call
+                ):
+                    continue
+                try:
+                    obj = json.loads(raw)
+                except Exception:
+                    continue
+                if self.require_res1 and obj.get("resolved") not in (1, True):
+                    continue
+                if self.exclude_repos:
+                    rk = canon_repo_key(obj.get("repo_key", "") or obj.get("repo", ""))
+                    if rk and rk in self.exclude_repos:
+                        continue
+                txt = obj.get("text")
+                if not txt or len(txt) < 256:
+                    continue
+                if do_strip_stub:
+                    txt = _strip_trailing_empty_args_turn(txt)
+                if self.require_think and "<think>" not in txt:
+                    continue
+                if self.require_tool_call and "<tool_call>" not in txt:
+                    continue
+                self.docs_kept += 1
+                yield txt
+            pass_idx += 1
+
+    def _producer_loop_fallback(self, wid: int, sched: list) -> None:
+        uniq_subs = sorted(set(sched))
+        iters = {sub: self._iter_subset_docs(sub, wid) for sub in uniq_subs}
+        sched_pos = (self.rank + wid * 3) % len(sched)
+        K = _BEST_FIT_BINS
+        b_ids = None
+        b_cats = None
+        b_elig = None
+        b_pos = [0] * K
+        pack_T = 0
+        doc_seq = wid * 1000003
+
+        def _reset_all(T: int):
+            nonlocal b_ids, b_cats, b_elig, b_pos, pack_T
+            b_ids = [np.full(T, self.bos_id, dtype=np.int64) for _ in range(K)]
+            b_cats = [np.zeros(T, dtype=np.uint8) for _ in range(K)]
+            b_elig = [np.zeros(T, dtype=bool) for _ in range(K)]
+            b_pos = [0] * K
+            pack_T = T
+
+        def _emit_window(ids_1d, cats_1d, elig_1d):
+            with self._lock:
+                self._win_q.append((ids_1d, cats_1d, elig_1d))
+                self.wins_produced += 1
+
+        try:
+            while not self._stop_evt.is_set():
+                if len(self._win_q) >= (self._win_q.maxlen - 4):
+                    time.sleep(0.02)
+                    continue
+                T = int(self._target_T)
+                if b_ids is None or pack_T != T:
+                    _reset_all(T)
+                sub = sched[sched_pos]
+                sched_pos = (sched_pos + 1) % len(sched)
+                try:
+                    txt = next(iters[sub])
+                except StopIteration:
+                    continue
+                ids = self._encode_one(txt)
+                L = len(ids)
+                if L < 64:
+                    continue
+                doc_seq += 1
+                if L >= T:
+                    cats_full = self._tag_doc_slice(ids, 0, L)
+                    if L == T:
+                        off, sf = 0, 0
+                    else:
+                        S_w = max(1, T // 2)
+                        n_win = (L - T + S_w - 1) // S_w + 1
+                        sf_warm = min(2730, max(1, T // 12))
+                        cands = []
+                        pos_cands = []
+                        for w_i in range(n_win):
+                            if w_i == 0:
+                                ow, sfw = 0, 0
+                            elif w_i == n_win - 1:
+                                ow, sfw = L - T, sf_warm
+                            else:
+                                ow, sfw = w_i * S_w, sf_warm
+                            if cands and ow == cands[-1][0]:
+                                continue
+                            cands.append((ow, sfw))
+                            sl_c = cats_full[ow + sfw : ow + T]
+                            if np.any((sl_c == 6) | (sl_c == 7)):
+                                pos_cands.append((ow, sfw))
+                        pool_c = pos_cands if pos_cands else cands
+                        if len(pool_c) >= 3:
+                            pool_c = pool_c[0::2] + pool_c[1::2]
+                        phase = ((doc_seq * _GOLDEN) + 0.13 * self.rank) % 1.0
+                        off, sf = pool_c[min(len(pool_c) - 1, int(phase * len(pool_c)))]
+                    w_ids = ids[off : off + T].copy()
+                    w_cats = cats_full[off : off + T].copy()
+                    w_elig = np.ones(T, dtype=bool)
+                    if sf > 0:
+                        w_elig[:sf] = False
+                        _clut = getattr(self.tagger, "canon_lut", None)
+                        if sf < T and _clut is not None:
+                            _retag_left_cropped_c7(w_ids, w_cats[sf:], sf, _clut)
+                    _emit_window(w_ids, w_cats, w_elig)
+                else:
+                    cats = self._tag_doc_slice(ids, 0, L)
+                    best_k = -1
+                    best_after = -1
+                    empty_k = -1
+                    for k in range(K):
+                        pk = b_pos[k]
+                        if pk == 0 and empty_k < 0:
+                            empty_k = k
+                        elif pk > 0 and pk + L <= T and (pk + L) > best_after:
+                            best_after = pk + L
+                            best_k = k
+                    k_use = best_k if best_k >= 0 else (empty_k if empty_k >= 0 else max(range(K), key=lambda j: b_pos[j]))
+                    if b_pos[k_use] + L > T:
+                        _pad_tail_2048(b_ids[k_use], b_pos[k_use], T, self.eos_id)
+                        _emit_window(b_ids[k_use], b_cats[k_use], b_elig[k_use])
+                        b_ids[k_use] = np.full(T, self.bos_id, dtype=np.int64)
+                        b_cats[k_use] = np.zeros(T, dtype=np.uint8)
+                        b_elig[k_use] = np.zeros(T, dtype=bool)
+                        b_pos[k_use] = 0
+                    pk = b_pos[k_use]
+                    b_ids[k_use][pk : pk + L] = ids
+                    b_cats[k_use][pk : pk + L] = cats
+                    b_elig[k_use][pk : pk + L] = True
+                    b_pos[k_use] = pk + L
+                    if b_pos[k_use] >= T - 256:
+                        _pad_tail_2048(b_ids[k_use], b_pos[k_use], T, self.eos_id)
+                        _emit_window(b_ids[k_use], b_cats[k_use], b_elig[k_use])
+                        b_ids[k_use] = np.full(T, self.bos_id, dtype=np.int64)
+                        b_cats[k_use] = np.zeros(T, dtype=np.uint8)
+                        b_elig[k_use] = np.zeros(T, dtype=bool)
+                        b_pos[k_use] = 0
+        except BaseException:
+            return
+
+
+def run_prep_shard_worker(cfg_path: str, wid: int, total_workers: int) -> None:
+    """Torch-free, zero-JSON-reparse shard encoder + 9-category tagger for `--async_cpu_prep`."""
+    os.environ["OMP_NUM_THREADS"] = "1"
+    os.environ["MKL_NUM_THREADS"] = "1"
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    if _HAS_PA:
+        try:
+            _pa.set_cpu_count(1)
+            _pa.set_io_thread_count(1)
+        except Exception:
+            pass
+    _set_pdeathsig_kill()
+    import source_bytes as _sb
+
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    prep_dir = cfg["prep_dir"]
+    meta_path = cfg["meta_path"]
+    bundle_path = os.path.join(prep_dir, "worker_bundle.pkl")
+
+    t_w0 = time.perf_counter()
+    while not os.path.isfile(meta_path):
+        if time.perf_counter() - t_w0 > 220.0:
+            raise TimeoutError("Timed out waiting for rank-0 prep_meta.json")
+        time.sleep(0.04)
+
+    with open(meta_path, "r", encoding="utf-8") as fm:
+        pmeta = json.load(fm)
+    n_use = int(pmeta["n_use"])
+    with open(bundle_path, "rb") as fb:
+        bundle = pickle.load(fb)
+
+    src_toks = np.memmap(os.path.join(cfg["train_dir"], "tokens.bin"), dtype=np.uint32, mode="r")
+    src_offs = np.load(os.path.join(cfg["train_dir"], "offsets.npy"), mmap_mode="r")
+    n_total = len(src_offs)
+
+    packed = _sb.PackedBytes(bundle["src_pb"])
+    src_bos_id = int(bundle["src_bos_id"])
+    src_eos_id = int(bundle["src_eos_id"])
+    wtok = _WorkerTok(bundle["tok_spec"])
+    wtag = _WorkerTagger(bundle["tag_spec"])
+    bos_id = int(wtok.bos_id)
+    eos_id = int(wtok.eos_id)
+    use_enc_np = hasattr(wtok._enc, "encode_to_numpy")
+
+    doc_indices = (
+        np.linspace(0, n_total - 1, n_use, dtype=np.int64)
+        if n_use < n_total
+        else np.arange(n_total, dtype=np.int64)
+    )
+    bounds = np.linspace(0, len(doc_indices), int(total_workers) + 1, dtype=np.int64)
+    my_docs = doc_indices[bounds[int(wid)] : bounds[int(wid) + 1]]
+
+    u16_p = os.path.join(prep_dir, f"shard_{wid}.u16")
+    cats_p = os.path.join(prep_dir, f"shard_{wid}.cats")
+    lens_p = os.path.join(prep_dir, f"shard_{wid}_lens.npy")
+    my_lens = []
+
+    with open(u16_p, "wb", buffering=4 << 20) as fu, open(cats_p, "wb", buffering=2 << 20) as fc:
+        for idx in my_docs:
+            i_d = int(idx)
+            slo = int(src_offs[i_d, 0])
+            shi = int(src_offs[i_d, 1])
+            hb = (shi > slo) and (int(src_toks[slo]) == src_bos_id)
+            he = (shi > slo + int(hb)) and (int(src_toks[shi - 1]) == src_eos_id)
+            lo = slo + int(hb)
+            hi = shi - int(he)
+            s = packed.text(src_toks[lo:hi]) if hi > lo else ""
+
+            pref, rest = wtok._split_system(s)
+            if use_enc_np:
+                tail = wtok._enc.encode_to_numpy(rest, allowed_special="all")
+            else:
+                tail = np.asarray(wtok._enc.encode(rest, allowed_special="all"), dtype=np.uint32)
+
+            n_pref = len(pref)
+            n_tail = len(tail)
+            n_i = int(hb) + n_pref + n_tail + int(he)
+            arr = np.empty(n_i, dtype=np.uint16)
+            pos = 0
+            if hb:
+                arr[0] = bos_id
+                pos = 1
+            if n_pref > 0:
+                arr[pos : pos + n_pref] = pref
+                pos += n_pref
+            if n_tail > 0:
+                arr[pos : pos + n_tail] = tail
+                pos += n_tail
+            if he:
+                arr[pos] = eos_id
+            if n_i > 0:
+                has_eos_tok = int(arr[n_i - 1]) == eos_id
+                ids_no_eos = np.asarray(arr[: n_i - int(has_eos_tok)], dtype=np.int64)
+                cat_arr = wtag.tag_session_slice(ids_no_eos, 0, n_i)
+                fu.write(arr.tobytes())
+                fc.write(cat_arr.tobytes())
+            my_lens.append(n_i)
+
+    tmp_lens = os.path.join(prep_dir, f"shard_{wid}_lens.tmp.npy")
+    with open(tmp_lens, "wb") as fl_out:
+        np.save(fl_out, np.asarray(my_lens, dtype=np.int64))
+    os.replace(tmp_lens, lens_p)
+
+
+def _cli_worker_entry() -> None:
+    if len(sys.argv) == 5 and sys.argv[1] == "--prep-shard-worker":
+        run_prep_shard_worker(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+        return
+    if len(sys.argv) == 10 and sys.argv[1] == "--worker":
+        _mp_worker_main(
+            wid=int(sys.argv[2]),
+            n_workers=int(sys.argv[3]),
+            shm_path=sys.argv[4],
+            spec_path=sys.argv[5],
+            n_slots=int(sys.argv[6]),
+            slot_cap_T=int(sys.argv[7]),
+            free_r_fd=int(sys.argv[8]),
+            ready_w_fd=int(sys.argv[9]),
+        )
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "--es-worker":
-        try:
-            _run_es_worker(sys.argv[2])
-        except BaseException:
-            pass
-        os._exit(0)
+    _cli_worker_entry()
+

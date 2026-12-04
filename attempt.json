@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "0fad678edccdf393449c3ba5d0526f7b72790a3c682add804446d28d7fd2147e",
+  "submission_60m_sha256": "6f6d8b433482debfae47ff244e2fad9e9f5859752e20e9b303de71b8680a4013",
+  "submission_6h_sha256": "ca9f3b78c51749f35925c8107545895b41b7b96f3cb7eb2a8ddc08b63048e476",
+  "prev_datav10_job_id": 11,
+  "prev_datav10_dev_bpb_tool_args": 0.19366923,
+  "control_job_id": 8,
+  "control_dev_bpb_tool_args": 0.21502904012104107,
+  "notes": "Group B Data-v11 on frozen 11/13 data_ref_v2 trunk (900s/3600s/21600s). Adds 48-worker torch-free zero-JSON-reparse --async_cpu_prep 1 (wid=0 Rayon BPE fit 7.60s + worker_bundle.pkl in /dev/shm; wid=1..47 extra_stream.py --prep-shard-worker, 100% bit-exact custom_tok.json/ids/cats & 2-rank DDP weights, N7 all_gather_object fallback), clock_post_warm, StageLoader._rank_perm, scorer-exact 1-DOF scalar 1/T* temp_cal on 48 unsorted res==1-first val docs, post_reserve_s=15.0, horizon_wide64=1, shifted_bos=0, and stride-disjoint multi-epoch candidate window ordering."
+}
