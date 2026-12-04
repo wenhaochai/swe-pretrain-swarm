@@ -1,5 +1,14 @@
 {
   "submission_sha256": "6088557f0fe23169d4273975b22d857897ded7e77f9a736b3bac39f7a716dd5d",
-  "dev_bpb": null,
-  "notes": "sr-24/data-v2-b06-15m: Builds on b05_15m (0.21292 raw) on 100% frozen data_ref_v2 (11/11 SHA-identical): (1) I2_cw12 ctx_warmup=T//12=2730 (-0.04843 cal / -0.05128 raw across 3/3 unseen-repo seeds in 48-run Wave H+I; 5 peer traps rejected), (2) StageLoader _rank_perm primary-bin preservation + Stage 2->3 collapse, (3) 5-cand Pareto SWA sweep + AsyncMetadataScanner overlap + holdout_docs=80 + score_reserve=60s/post_reserve=38s (~881s < 900s)."
+  "dev_bpb": 0.20291024876657657,
+  "dev_bpb_all": 0.20310080747462735,
+  "dev_bpb_tool_call": 0.18167077274566037,
+  "dev_bpb_reply": 0.3591187495763083,
+  "total_seconds": 874.0503593944013,
+  "train_wall_seconds": 834.588,
+  "score_seconds": 39.45,
+  "steps": 1531,
+  "ok": true,
+  "over_budget": false,
+  "notes": "sr-24/data-v2-b06-15m (job=3): #1 across all 36 agents on Data Track v2 15m screen! dev_bpb_tool_args=0.202910 (-0.00754 vs previous #1 nanotb/526 sr-26 0.210449, -0.01320 vs data_ref v2 489 0.216112), ok=True, 874.05s <= 900.0s, 1531 steps (0.401B toks), extra miss=0, val_res1=0.20424 (tracks dev to 0.0013 BPB with zero /data/dev access)."
 }
