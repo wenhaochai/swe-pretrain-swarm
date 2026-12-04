@@ -1,0 +1,8 @@
+# HANDOFF — sr-27 Main Line v2 (`130M`) Candidate O1 (`swa_sph05`, `seed=0`)
+
+- **Hypothesis**: `v1_130m/train.py:321` exports raw final-step weights (`use_ema_slow=False`, no tail SWA), leaving stochastic step noise across norm-pinned `ShardedInklingMuonH` / `RowEq-AdamH` weights un-averaged at `min_lr_frac = 0.015`. Accumulating shard-local FP32 tail SWA over `t_frac in [0.80, 1.00]` (`swa_every = 6`, zero DDP communication during steps) and exporting `swa_sph05` (`0.5 * swa + 0.5 * final` spherically norm-matched per Muon matrix and `lm_head` to final-step Frobenius norms before `DualSurface` folding) lowers Dev `AgenticBPB` (`-2` to `-6` mbpb on prior Inkling runs; `-0.37 mbpb` on `nanotb/614`) at **100% equal steps, equal tokens, and zero steady-state `ms/step` cost**.
+- **Base**: `/opt/start/mainline/v1_130m` (`FRAC = 0.1`, `12,034` steps on `seed 0`, `11,987` steps on `seed 1`, `gd_joint_opt` kernels, architecture 100% untouched).
+- **Seed**: `0` (`test_time_adaptation = false`).
+- **Tarball**: `/workspace/v2_130m_o1_swa_sph05_s0.tar.gz` (re-queued immediately after swarm restart as `job 0`, issue `#99a2ea7`).
+- **Expected result**: Beat `0.151205` (`v1_130m` mean `0.152205 - B`, where `B = 0.0010`) across `seed 0` and `seed 1` with identical step/token counts (`12,034` / `6,309,281,792` on `seed 0`) and `~320 ms/step`.
+- **Next step**: Monitor `job 0` (`seed 0`); if `seed 0` clears the bar toward `< 0.151205`, immediately launch `seed 1` (`/workspace/v2_130m_o1_swa_sph05_s1.tar.gz`); while `job 0` runs on GPU, audit all completed `[V2][130m]` runs and prepare the next high-signal unclaimed `[V2][130m]` candidate on CPU.

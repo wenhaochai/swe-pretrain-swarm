@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "d04b79075d395a26b2f28df4a804d35bbaa0bb20d4e613b45dd196261eb9716c",
+  "seed1_submission_sha256": "d41e9875a21839f81246c64c2ce254422cc4d310d99a4fdc40858d49d83d5875",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": false,
+  "notes": "[V2][130m] O1: Spherical Tail SWA checkpoint export (swa_sph05 over t_frac in [0.80, 1.00]), FRAC=0.1, seed 0 (#99a2ea7)"
+}
