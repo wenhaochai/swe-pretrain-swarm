@@ -98,8 +98,12 @@ def parse():
     ap.add_argument("--stage12_hygiene", type=int, default=0)
     ap.add_argument("--win_copy_fix", type=int, default=0)
     ap.add_argument("--d4_wincats", type=int, default=0)
-    ap.add_argument("--crop_warm_div", type=int, default=0, help="0=off, 8=T//8 cropped-prefix masking (D5)")
+    ap.add_argument("--crop_warm_div", type=int, default=0, help="0=off, 8=T//8 (D5), 12=T//12 (D5b)")
+    ap.add_argument("--crop_warm_args_only", type=int, default=1, help="1=D5 (#fa45473), 0=D5b (#6465da3 all cats)")
     ap.add_argument("--doc_pack", type=int, default=0)
+    ap.add_argument("--snake_qfix", type=int, default=0, help="1=ISO_SNAKE_QFIX_PAT (#f11bb0c)")
+    ap.add_argument("--wsd_decay", type=float, default=0.78, help="0.78=stock, 0.45=#5883313")
+    ap.add_argument("--wsd_shape", type=str, default="linear", choices=["linear", "1msqrt"], help="1msqrt=O5 (#8b2450b)")
     ap.add_argument("--o2_late_cal", type=int, default=0)
     ap.add_argument("--avg_kind", type=str, default="final", choices=["final", "swa_sph05", "ema_slow_sph075"])
     ap.add_argument("--swa_every", type=int, default=6)
@@ -280,6 +284,7 @@ def step_wsd_schedule(
     peak_lr: float,
     warmup_steps: int,
     wsd_decay: float = 0.78,
+    wsd_shape: str = "linear",
     min_lr_frac: float = 0.015,
     anneal_start: float = 0.60,
     anneal_min: float = 0.15,
@@ -294,7 +299,8 @@ def step_wsd_schedule(
         cd_prog = 0.0
     else:
         cd_prog = min(1.0, max(0.0, (t_frac - stable_end) / max(1e-6, wsd_decay)))
-        wsd_f = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * cd_prog)
+        decay_u = math.sqrt(cd_prog) if wsd_shape == "1msqrt" else cd_prog
+        wsd_f = max(min_lr_frac, 1.0 - (1.0 - min_lr_frac) * decay_u)
     lr = peak_lr * min(warm, wsd_f)
 
     if o2_late_cal:
@@ -562,8 +568,10 @@ def main():
             win_copy_fix=bool(args.win_copy_fix),
             d4_wincats=bool(args.d4_wincats),
             crop_warm=crop_warm_toks,
+            crop_warm_args_only=bool(args.crop_warm_args_only),
             doc_pack=bool(args.doc_pack),
             sysmacro_16=bool(args.sysmacro_16),
+            snake_qfix=bool(args.snake_qfix),
         )
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
@@ -764,6 +772,8 @@ def main():
                 total_steps=total_steps,
                 peak_lr=peak_lr,
                 warmup_steps=warmup_steps,
+                wsd_decay=float(args.wsd_decay),
+                wsd_shape=str(args.wsd_shape),
                 anneal_min=anneal_min,
                 o2_late_cal=o2_late_cal,
             )
@@ -1046,7 +1056,8 @@ def main():
                 "peak_adam_lr": peak_adam_lr,
                 "peak_mtp_lr": peak_mtp_lr,
                 "warmup_steps": warmup_steps,
-                "wsd_decay": 0.78,
+                "wsd_decay": float(args.wsd_decay),
+                "wsd_shape": str(args.wsd_shape),
                 "min_lr_frac": 0.015,
                 "seed": args.seed,
                 "lr_mult": args.lr_mult,
