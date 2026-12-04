@@ -18,7 +18,8 @@ os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 if "RAYON_NUM_THREADS" not in os.environ:
     _n_aff = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
-    os.environ["RAYON_NUM_THREADS"] = str(max(4, min(12, _n_aff // 4)))
+    _cpu_only_env = (os.environ.get("CUDA_VISIBLE_DEVICES", None) == "")
+    os.environ["RAYON_NUM_THREADS"] = "2" if _cpu_only_env else str(max(4, min(12, _n_aff // 4)))
 
 import argparse
 import collections
@@ -190,7 +191,7 @@ def parse():
     ap.add_argument("--adaptive_multi_win", type=int, default=0)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=4096)
+    ap.add_argument("--ctx_warmup", type=int, default=2730)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -198,6 +199,8 @@ def parse():
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--uninvert_sampler", type=int, default=1,
                     help="1=drop /mean_q[repo] inversion in compute_selection_plan so res0_rel applies to res0-only repos")
+    ap.add_argument("--horizon_wide64", type=int, default=0,
+                    help="1=auto-switch sr37 to wide64=(0.64,0.48,0.22,0.25) when est_prim_toks < 0.62 * tot_eff")
     ap.add_argument("--meta_timeout_s", type=float, default=260.0)
     ap.add_argument("--sub10_proxy", type=int, default=0,
                     help="1=train strictly on canonical [B][15m-sub10] subset: sha1(repo_key).hexdigest().endswith('0')")
@@ -228,15 +231,15 @@ def parse():
                     help="cat==6 synthesis vs cat==7 copy weight multiplier inside --syn_qmc_win=1 window scoring")
     ap.add_argument("--holdout_singleton_cap", type=int, default=1,
                     help="1=cap unseen holdout at <=25% of rc==1 repos; 0=data_ref holdout picker")
-    ap.add_argument("--bpe_pat_mode", type=str, default="homo_lbrace128",
+    ap.add_argument("--bpe_pat_mode", type=str, default="iso_homo",
                     help="BPE pretokenizer pattern: 'iso_homo', 'homo_lbrace128', or 'cartesia_camel'")
-    ap.add_argument("--tok_min_freq", type=int, default=4,
+    ap.add_argument("--tok_min_freq", type=int, default=2,
                     help="Minimum pair frequency in BpeTrainer (2=data_ref; 4 avoids repo-private merges on wide pre-tokens)")
-    ap.add_argument("--tok_max_token_len", type=int, default=32,
+    ap.add_argument("--tok_max_token_len", type=int, default=0,
                     help="If >0, max_token_length in BpeTrainer (e.g. 32 on homo_lbrace128)")
-    ap.add_argument("--strip_sys_bpe", type=int, default=2,
+    ap.add_argument("--strip_sys_bpe", type=int, default=1,
                     help="1=strip top-4 system bodies before BpeTrainer (data_ref); 0=keep all; 2=dedup to min_freq copies")
-    ap.add_argument("--clean_tc_spans", type=int, default=1,
+    ap.add_argument("--clean_tc_spans", type=int, default=0,
                     help="1=round-robin <=4 <tool_call> spans/doc cycled to tc_budget and strip special tokens")
     ap.add_argument("--fball_final_scale", type=float, default=1.0,
                     help="Norm-preserving ShardedInklingMuonH final radius (1.0 per 10:00 UTC owner directive)")
@@ -248,11 +251,11 @@ def parse():
                     help="RowEq-AdamH radial restoring strength on token-private lm_head slice (0=off)")
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
-    ap.add_argument("--tok_fit_docs", type=int, default=1600)
+    ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
-    ap.add_argument("--tok_fit_max_mb", type=float, default=12.0)
-    ap.add_argument("--tok_fit_tc_frac", type=float, default=0.28)
-    ap.add_argument("--retok_max_s", type=float, default=75.0)
+    ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
+    ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
+    ap.add_argument("--retok_max_s", type=float, default=135.0)
     # 9-Category Transducer-Canonicalized Copy/Hindsight Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
     ap.add_argument("--w_args", type=float, default=1.00)
     ap.add_argument("--w_args_synth", type=float, default=1.24)
@@ -265,7 +268,13 @@ def parse():
     ap.add_argument("--w_sys", type=float, default=0.04)
     ap.add_argument("--w_tool", type=float, default=0.11)
     ap.add_argument("--anneal_start", type=float, default=0.60)
+    ap.add_argument("--anneal_end", type=float, default=1.0,
+                    help="Clock fraction where auxiliary category weight annealing reaches floor")
     ap.add_argument("--anneal_min", type=float, default=0.15)
+    ap.add_argument("--anneal_min_src", type=float, default=-1.0,
+                    help="Floor for cat-8 copy_src weight (<0 uses default max(0.50, anneal_min))")
+    ap.add_argument("--lrint_pure_cool", type=int, default=0,
+                    help="1=WSD LR-integral pure-<tool_args> cooldown before EMA/SWA + anneal_min_src=0.06 + stage2_end=0.45")
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
     ap.add_argument("--mtp2_weight", type=float, default=0.12)
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
@@ -309,7 +318,7 @@ def parse():
     ap.add_argument("--ema_beta_slow", type=float, default=0.98)
     ap.add_argument("--power_ema_gamma", type=float, default=2.50,
                     help="If >0, exact finite-sample EDM2 Power-EMA weight m^gamma over post-extra cooldown snapshots")
-    ap.add_argument("--gap_probe_docs", type=int, default=48)
+    ap.add_argument("--gap_probe_docs", type=int, default=32)
     ap.add_argument("--eval_curve", type=int, default=0,
                     help="1=enable mid-training [0.25,0.50,0.75] gap_probe curve; 0=skip mid-run evals in speedrun")
     ap.add_argument("--fold_val_temp", type=int, default=1)
@@ -325,8 +334,8 @@ def parse():
     ap.add_argument("--b1_arm_train_s", type=float, default=490.0)
     ap.add_argument("--b1_post_reserve_s", type=float, default=150.0)
     ap.add_argument("--b1_arm_ids", type=str, default="")
-    ap.add_argument("--holdout_docs", type=int, default=160)
-    ap.add_argument("--post_reserve_s", type=float, default=28.0)
+    ap.add_argument("--holdout_docs", type=int, default=80)
+    ap.add_argument("--post_reserve_s", type=float, default=24.0)
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m1_layers", type=int, default=16)
     ap.add_argument("--m1_hidden", type=int, default=0)
@@ -338,12 +347,27 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=790.0)
+    ap.add_argument("--target_train_wall", type=float, default=0.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
     args = ap.parse_args()
     args.seed = int(args.seed) + int(args.seed_offset)
+    if bool(args.lrint_pure_cool):
+        if abs(float(args.stage1_end) - 0.12) < 1e-9:
+            args.stage1_end = 0.10
+        if abs(float(args.stage2_end) - 0.65) < 1e-9:
+            args.stage2_end = 0.45
+        if abs(float(args.anneal_start) - 0.60) < 1e-9:
+            args.anneal_start = 0.35
+        if abs(float(args.anneal_end) - 1.0) < 1e-9:
+            args.anneal_end = 0.76
+        if abs(float(args.anneal_min) - 0.15) < 1e-9:
+            args.anneal_min = 0.03
+        if abs(float(args.anneal_min_dead) - 0.15) < 1e-9:
+            args.anneal_min_dead = 0.01
+        if float(args.anneal_min_src) < 0.0:
+            args.anneal_min_src = 0.06
     return args
 
 
@@ -598,6 +622,19 @@ class AsyncMetadataScanner:
                 except OSError:
                     pass
 
+    def close(self):
+        if self._proc is not None and self._proc.poll() is None:
+            try:
+                self._proc.kill()
+                self._proc.wait(timeout=2.0)
+            except Exception:
+                pass
+        if self._tmp_path and os.path.exists(self._tmp_path):
+            try:
+                os.unlink(self._tmp_path)
+            except OSError:
+                pass
+
 
 # ----------------------------------------------------------------------- runtime-adaptive CopyTikTok fitting & retok
 def _bytes_to_unicode():
@@ -751,10 +788,7 @@ def fit_copy_tokenizer(
         cand_idxs = list(avail)
         rng.shuffle(cand_idxs)
 
-    texts = []
-    overflow = []
-    seen_repos = set()
-    raw_bytes = 0
+    slice_specs = []
     for k_i, idx in enumerate(cand_idxs):
         slo, shi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
         L = shi - slo
@@ -775,19 +809,41 @@ def fit_copy_tokenizer(
             max_lo = max(sys_skip, L - sl_toks)
             off_s = int(rng.integers(sys_skip, max_lo + 1)) if max_lo > sys_skip else sys_skip
             a, b = slo + off_s, slo + off_s + sl_toks
-        s, _, _ = src_dec.decode_body(src_toks, a, b)
-        if not s:
-            continue
-        rh = _extract_repo_hash_str(s)
-        if rh == 0 or rh not in seen_repos:
-            if rh != 0:
-                seen_repos.add(rh)
-            texts.append(s)
-            raw_bytes += len(s)
-            if (len(texts) >= n_fit or raw_bytes >= raw_budget) and len(texts) >= min(64, n_avail):
+        slice_specs.append((a, b))
+
+    def _dec_slice_pair(ab):
+        return src_dec.decode_body(src_toks, ab[0], ab[1])[0]
+
+    texts = []
+    overflow = []
+    seen_repos = set()
+    raw_bytes = 0
+    dec_workers = max(2, min(8, os.cpu_count() or 8)) if torch.cuda.is_available() else 1
+    done_fit = False
+    fit_pool = ThreadPoolExecutor(max_workers=dec_workers) if dec_workers > 1 else None
+    try:
+        for s0 in range(0, len(slice_specs), 96):
+            sl_batch = slice_specs[s0:s0 + 96]
+            batch_strs = list(fit_pool.map(_dec_slice_pair, sl_batch)) if fit_pool is not None else [_dec_slice_pair(ab) for ab in sl_batch]
+            for s in batch_strs:
+                if not s:
+                    continue
+                rh = _extract_repo_hash_str(s)
+                if rh == 0 or rh not in seen_repos:
+                    if rh != 0:
+                        seen_repos.add(rh)
+                    texts.append(s)
+                    raw_bytes += len(s)
+                    if (len(texts) >= n_fit or raw_bytes >= raw_budget) and len(texts) >= min(64, n_avail):
+                        done_fit = True
+                        break
+                elif len(overflow) < n_fit:
+                    overflow.append(s)
+            if done_fit:
                 break
-        elif len(overflow) < n_fit:
-            overflow.append(s)
+    finally:
+        if fit_pool is not None:
+            fit_pool.shutdown(wait=True)
 
     if raw_bytes < raw_budget and len(texts) < n_fit and overflow:
         for s in overflow:
@@ -953,7 +1009,18 @@ def fit_copy_tokenizer(
     if int(max_token_len) > 0:
         bpe_kw["max_token_length"] = int(max_token_len)
     trainer = trainers.BpeTrainer(**bpe_kw)
-    tok.train_from_iterator(chunks, trainer=trainer)
+    _prev_rayon = os.environ.get("RAYON_NUM_THREADS")
+    if torch.cuda.is_available():
+        os.environ["RAYON_NUM_THREADS"] = str(max(4, min(32, os.cpu_count() or 16)))
+    elif _prev_rayon is None:
+        os.environ["RAYON_NUM_THREADS"] = "2"
+    try:
+        tok.train_from_iterator(chunks, trainer=trainer)
+    finally:
+        if _prev_rayon is None:
+            os.environ.pop("RAYON_NUM_THREADS", None)
+        else:
+            os.environ["RAYON_NUM_THREADS"] = _prev_rayon
 
     u2b = _bytes_to_unicode()
     rt = json.loads(tok.to_str())
@@ -1030,7 +1097,7 @@ def retokenize_corpus_parallel(
     t0 = time.perf_counter()
     n_total = len(src_offs)
     n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
-    threads_per_rank = max(2, min(12, n_cpu // max(1, world)))
+    threads_per_rank = max(2, min(12, n_cpu // max(1, world))) if torch.cuda.is_available() else 2
 
     if rank == 0:
         if 0 < args.max_steps <= 16 and args.seq_len < 8192:
@@ -1076,8 +1143,8 @@ def retokenize_corpus_parallel(
 
     bounds = np.linspace(0, len(doc_indices), world + 1, dtype=np.int64)
     my_docs = doc_indices[bounds[rank]:bounds[rank + 1]]
-    shard_path = os.path.join(tmp_dir, f"shard_{rank}.u16")
     my_lens = []
+    byte_chunks = []
     bos_id, eos_id = ctok.bos_id, ctok.eos_id
     bs_enc = 128
     use_enc_np = hasattr(getattr(ctok, "_enc", None), "encode_to_numpy")
@@ -1106,35 +1173,34 @@ def retokenize_corpus_parallel(
         return src_dec.decode_body(src_toks, int(src_offs[idx, 0]), int(src_offs[idx, 1]))
 
     try:
-        with open(shard_path, "wb") as f_sh:
-            for i0 in range(0, len(my_docs), bs_enc):
-                batch_idx = my_docs[i0:i0 + bs_enc]
-                if use_enc_np:
-                    parts = list(enc_pool.map(_dec_enc_one_np, batch_idx))
-                    for arr in parts:
-                        my_lens.append(len(arr))
-                else:
-                    dec_res = list(enc_pool.map(_dec_only, batch_idx))
-                    texts = [x[0] for x in dec_res]
-                    enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
-                    parts = []
-                    for ids, (_, hb, he) in zip(enc_list, dec_res):
-                        n_ids = len(ids)
-                        n_i = n_ids + int(hb) + int(he)
-                        arr = np.empty(n_i, dtype=np.uint16)
-                        pos = 0
-                        if hb:
-                            arr[0] = bos_id
-                            pos = 1
-                        if n_ids > 0:
-                            arr[pos:pos + n_ids] = ids
-                            pos += n_ids
-                        if he:
-                            arr[pos] = eos_id
-                        parts.append(arr)
-                        my_lens.append(n_i)
-                if parts:
-                    f_sh.write(np.concatenate(parts).tobytes())
+        for i0 in range(0, len(my_docs), bs_enc):
+            batch_idx = my_docs[i0:i0 + bs_enc]
+            if use_enc_np:
+                parts = list(enc_pool.map(_dec_enc_one_np, batch_idx))
+                for arr in parts:
+                    my_lens.append(len(arr))
+            else:
+                dec_res = list(enc_pool.map(_dec_only, batch_idx))
+                texts = [x[0] for x in dec_res]
+                enc_list = ctok.encode_batch(texts, num_threads=threads_per_rank)
+                parts = []
+                for ids, (_, hb, he) in zip(enc_list, dec_res):
+                    n_ids = len(ids)
+                    n_i = n_ids + int(hb) + int(he)
+                    arr = np.empty(n_i, dtype=np.uint16)
+                    pos = 0
+                    if hb:
+                        arr[0] = bos_id
+                        pos = 1
+                    if n_ids > 0:
+                        arr[pos:pos + n_ids] = ids
+                        pos += n_ids
+                    if he:
+                        arr[pos] = eos_id
+                    parts.append(arr)
+                    my_lens.append(n_i)
+            if parts:
+                byte_chunks.append(np.concatenate(parts).tobytes())
     finally:
         enc_pool.shutdown(wait=True)
 
@@ -1158,20 +1224,18 @@ def retokenize_corpus_parallel(
     if shard_toks[rank] > 0:
         fd_out = os.open(merged_path, os.O_WRONLY)
         try:
-            with open(shard_path, "rb") as f_in:
-                cur_off = byte_off
-                while True:
-                    buf = f_in.read(16 << 20)
-                    if not buf:
-                        break
-                    os.pwrite(fd_out, buf, cur_off)
-                    cur_off += len(buf)
+            cur_off = byte_off
+            for buf in byte_chunks:
+                mv = memoryview(buf)
+                p_b = 0
+                n_b = len(mv)
+                while p_b < n_b:
+                    w_b = os.pwrite(fd_out, mv[p_b:min(n_b, p_b + (16 << 20))], cur_off)
+                    cur_off += w_b
+                    p_b += w_b
         finally:
             os.close(fd_out)
-    try:
-        os.unlink(shard_path)
-    except OSError:
-        pass
+    byte_chunks.clear()
 
     if use_ddp:
         dist.barrier()
@@ -1744,10 +1808,10 @@ def pick_unseen_holdout_docs(
                 1 for i in range(n) if repos[i] and rc[repos[i]] == 1 and min_l <= lens[i] <= max_l
             )
             if has_real_repos and sing_all_n >= 16:
-                # Preserve >=75% of rare singleton (rc==1) repositories in training (`always_list`)
+                # Preserve >=67% of rare singleton (rc==1) repositories in training (`always_list`)
                 # and keep holdout 100% pure unseen-repo (`rc==1`, zero `rc==2` training-repo leakage).
                 sing_pool_n = sing_r1_n if (prefer_res1 and sing_r1_n >= 16) else sing_all_n
-                cap_unseen = max(min(24, sing_pool_n // 2), sing_pool_n // 4)
+                cap_unseen = max(min(24, sing_pool_n // 2), min(80, sing_pool_n // 3))
                 k_holdout = min(k_holdout, cap_unseen)
         if len(singletons) < k_holdout:
             seen = set(singletons)
@@ -1820,6 +1884,7 @@ def compute_selection_plan(
     adaptive_multi_win: bool = False,
     ctx_warmup: int = 8192,
     uninvert_sampler: bool = True,
+    wide64_prim_toks: float = 0.0,
 ):
     """Within-Repo PPS (`sr37`) or Target-Matched Stratified Anti-Repetition Sampling (`tmsars`), excluding `holdout_set`."""
     N = len(offs)
@@ -1830,7 +1895,8 @@ def compute_selection_plan(
     if one_win_per_sess:
         eff_L = np.minimum(lens, T).astype(np.float64)
     elif adaptive_multi_win:
-        warm = min(max(0, int(ctx_warmup)), T // 4)
+        w_cap = max(1, T // 12) if int(ctx_warmup) <= 2732 else (T // 4)
+        warm = min(max(0, int(ctx_warmup)), w_cap)
         stride_eff = max(1, T - warm)
         k_win = np.where(lens <= T, 1, np.maximum(1, np.rint(lens / float(stride_eff)).astype(np.int64)))
         eff_L = np.where(lens <= T, lens.astype(np.float64), (k_win * T).astype(np.float64))
@@ -2005,6 +2071,20 @@ def compute_selection_plan(
         }
         return p_inc, repo_ids, stats
 
+    tot_eff = float(eff_L_train.sum())
+    wide64_active = False
+    if (
+        wide64_prim_toks > 0.0
+        and tot_eff > 0.0
+        and wide64_prim_toks < 0.62 * tot_eff
+        and abs(float(tier_a_frac) - 0.75) < 1e-6
+    ):
+        tier_a_frac = 0.64
+        repo_alpha = 0.48
+        res0_rel = 0.22
+        dup_rel = 0.25
+        wide64_active = True
+
     repo_toks = np.bincount(repo_ids, weights=eff_L_train, minlength=n_repos)
     if use_repo:
         pos_rt = repo_toks[repo_toks > 0]
@@ -2031,7 +2111,6 @@ def compute_selection_plan(
         score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
     score[is_hold] = 0.0
 
-    tot_eff = float(eff_L_train.sum())
     if (not use_repo) and (not use_res) and (not use_inst):
         p_inc = np.where(is_hold, 0.0, 1.0).astype(np.float32)
     else:
@@ -2051,12 +2130,14 @@ def compute_selection_plan(
 
     exp_kept_toks = float(np.sum(p_inc.astype(np.float64) * eff_L_train))
     stats = {
-        "mode": "sr37",
+        "mode": "sr37_wide64" if wide64_active else "sr37",
         "n_tot": int(N),
         "n_holdout": int(is_hold.sum()),
         "tot_eff_B": round(tot_eff / 1e9, 4),
         "exp_kept_B": round(exp_kept_toks / 1e9, 4),
         "exp_kept_toks": float(exp_kept_toks),
+        "wide64_active": bool(wide64_active),
+        "horizon_rho": round(wide64_prim_toks / max(1.0, tot_eff), 4) if wide64_prim_toks > 0.0 else 0.0,
         "use_repo": bool(use_repo),
         "use_res": bool(use_res),
         "use_inst": bool(use_inst),
@@ -2354,7 +2435,7 @@ def compute_bin_costs(bins, T: int, layer_windows=None) -> np.ndarray:
                 a += wf * lf - 0.5 * wf * wf
         return a
 
-    pad_2048_area = _seg_area(2048)
+    pad_tile_area = _seg_area(_PAD_STRIDE)
     costs = np.empty(len(bins), dtype=np.float64)
     for i, segs in enumerate(bins):
         used = 0
@@ -2365,9 +2446,15 @@ def compute_bin_costs(bins, T: int, layer_windows=None) -> np.ndarray:
             area += _seg_area(L)
         rem = max(0, T - used)
         if rem > 0:
-            n_full = rem // 2048
-            r_last = rem % 2048
-            area += n_full * pad_2048_area + (_seg_area(r_last) if r_last > 0 else 0.0)
+            first_tile = max(_PAD_STRIDE, ((used + _PAD_STRIDE - 1) // _PAD_STRIDE) * _PAD_STRIDE)
+            if first_tile >= T:
+                area += _seg_area(T - used)
+            else:
+                area += _seg_area(first_tile - used)
+                rem2 = T - first_tile
+                n_full = rem2 // _PAD_STRIDE
+                r_last = rem2 % _PAD_STRIDE
+                area += n_full * pad_tile_area + (_seg_area(r_last) if r_last > 0 else 0.0)
         costs[i] = area * inv_norm
     return costs
 
@@ -2473,13 +2560,18 @@ def build_serpentine_workmatched_perm(
     return perm
 
 
+_PAD_STRIDE = 64
+
+
 def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
     if pos < T:
         if pos > 0 and ids[pos - 1] != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos + 2048 < T:
-            ids[pos + 2047:T:2048] = eos_id
+        if pos < T:
+            first_tile = max(_PAD_STRIDE, ((pos + _PAD_STRIDE - 1) // _PAD_STRIDE) * _PAD_STRIDE)
+            if first_tile <= T:
+                ids[first_tile - 1:T:_PAD_STRIDE] = eos_id
 
 
 def recalibrate_window_cats(raw_c: np.ndarray, ref_slice: np.ndarray, a_lo: int, a_hi: int) -> None:
@@ -2539,15 +2631,16 @@ def assemble_and_tag_bin_fast(
                 if min_warm < L:
                     s_off = a_lo + min_warm
                     raw_c = np.array(cats_mmap[s_off:a_hi], dtype=np.uint8, copy=True)
+                    r_len = min(sf, L) - min_warm
+                    orig_pref7 = ((raw_c[:r_len] & np.uint8(0x0F)) == 7) if r_len > 0 else None
                     if do_wincat:
                         recalibrate_window_cats(raw_c, span_ref_mmap[s_off:a_hi], a_lo, a_hi)
-                    r_len = min(sf, L) - min_warm
                     if r_len > 0:
                         el_slice = np.ones(L - min_warm, dtype=bool)
-                        pref_base = raw_c[:r_len] & 0x0F
-                        el_slice[:r_len] = (pref_base != 7)
+                        pref_base = raw_c[:r_len] & np.uint8(0x0F)
+                        el_slice[:r_len] = ~orig_pref7
                         q = np.linspace(4, 15, r_len, dtype=np.uint8)
-                        raw_c[:r_len] = (q << 4) | pref_base
+                        raw_c[:r_len] = np.where(el_slice[:r_len], (q << 4) | pref_base, 0).astype(np.uint8)
                         elig_tgt[pos + min_warm:pos + L] = el_slice
                     else:
                         elig_tgt[pos + min_warm:pos + L] = True
@@ -2893,6 +2986,51 @@ class ToolCallMTPAdapter(torch.nn.Module):
 
 
 # --------------------- Clock-Fraction WSD + SDE Critical-Batch Scaling
+def wsd_lr_integral_frac(t: float, wsd_decay: float, min_lr_frac: float, wsd_shape: str = "linear") -> float:
+    """Cumulative integrated LR fraction `I(t) / I(1)` under the WSD envelope on `[0, 1]`."""
+    t_c = min(1.0, max(0.0, float(t)))
+    s = max(0.0, 1.0 - float(wsd_decay))
+    d = max(1e-6, 1.0 - s)
+    m = float(min_lr_frac)
+    if wsd_shape == "1msqrt":
+        tot = s + d * (1.0 - (2.0 / 3.0) * (1.0 - m))
+        if t_c <= s:
+            cur = t_c
+        else:
+            u = min(1.0, (t_c - s) / d)
+            cur = s + d * (u - (2.0 / 3.0) * (1.0 - m) * (u ** 1.5))
+    else:
+        tot = s + 0.5 * d * (1.0 + m)
+        if t_c <= s:
+            cur = t_c
+        else:
+            u = min(1.0, (t_c - s) / d)
+            cur = s + d * (u - 0.5 * (1.0 - m) * u * u)
+    return min(1.0, max(0.0, cur / max(1e-8, tot)))
+
+
+def anneal_progress_frac(
+    t_frac: float,
+    anneal_start: float,
+    anneal_end: float = 1.0,
+    lr_integral: bool = False,
+    wsd_decay: float = 0.78,
+    min_lr_frac: float = 0.015,
+    wsd_shape: str = "linear",
+) -> float:
+    t_hi = max(float(anneal_start) + 1e-5, min(1.0, float(anneal_end)))
+    if t_frac <= anneal_start:
+        return 0.0
+    if t_frac >= t_hi:
+        return 1.0
+    if lr_integral:
+        i0 = wsd_lr_integral_frac(anneal_start, wsd_decay, min_lr_frac, wsd_shape)
+        i1 = wsd_lr_integral_frac(t_hi, wsd_decay, min_lr_frac, wsd_shape)
+        ic = wsd_lr_integral_frac(t_frac, wsd_decay, min_lr_frac, wsd_shape)
+        return min(1.0, max(0.0, (ic - i0) / max(1e-6, i1 - i0)))
+    return min(1.0, max(0.0, (t_frac - anneal_start) / max(1e-6, t_hi - anneal_start)))
+
+
 def clock_wsd_schedule(
     step: int,
     t_frac: float,
@@ -2908,6 +3046,8 @@ def clock_wsd_schedule(
     crit_batch_exp: float = 0.35,
     sde_ramp_steps: int = 32,
     wsd_shape: str = "linear",
+    anneal_end: float = 1.0,
+    anneal_lr_integral: bool = False,
 ):
     """Continuous clock-fraction WSD (`stable_end = 1 - wsd_decay`) + smooth SDE critical-batch compensation
     (`R_B ** crit_batch_exp` across the `262K -> 524K` Stage-3 batch-token doubling) + target annealing + MomCooldown.
@@ -2932,11 +3072,16 @@ def clock_wsd_schedule(
 
     lr = peak_lr * min(warm, wsd_f)
 
-    if t_frac <= anneal_start:
-        af = 1.0
-    else:
-        a_prog = min(1.0, max(0.0, (t_frac - anneal_start) / max(1e-6, 1.0 - anneal_start)))
-        af = 1.0 - (1.0 - anneal_min) * a_prog
+    a_prog = anneal_progress_frac(
+        t_frac,
+        anneal_start=anneal_start,
+        anneal_end=anneal_end,
+        lr_integral=anneal_lr_integral,
+        wsd_decay=wsd_decay,
+        min_lr_frac=min_lr_frac,
+        wsd_shape=wsd_shape,
+    )
+    af = 1.0 - (1.0 - anneal_min) * a_prog
 
     mom_cd_frac = cd_prog if mom_cooldown else 0.0
     return lr, af, mom_cd_frac
@@ -3067,10 +3212,16 @@ def _prep_eval_window(ids_np: np.ndarray, eval_len: int, bos_id: int, eos_id: in
     if L < eval_len:
         ids_buf = np.full(eval_len, bos_id, dtype=np.int64)
         ids_buf[:L] = ids_np
-        pad_ends = list(range(L + 2048, eval_len, 2048))
-        pad_ends.append(eval_len)
+        first_end = ((L // _PAD_STRIDE) + 1) * _PAD_STRIDE
+        if first_end < eval_len:
+            pad_ends = list(range(first_end, eval_len, _PAD_STRIDE))
+            pad_ends.append(eval_len)
+            mx_pad = max(first_end - L, _PAD_STRIDE)
+        else:
+            pad_ends = [eval_len]
+            mx_pad = eval_len - L
         cu_np = np.concatenate([cu_orig, np.asarray(pad_ends, dtype=np.int32)])
-        mx = max(int(mx_orig), min(2048, eval_len - L))
+        mx = max(int(mx_orig), int(mx_pad))
     else:
         ids_buf = ids_np
         cu_np = cu_orig
@@ -3193,6 +3344,7 @@ def _run_main():
 
     retok_tmp_dir = None
     loader = None
+    meta_scanner = None
     _run_ok = False
     try:
         torch.manual_seed(args.seed)
@@ -3218,6 +3370,39 @@ def _run_main():
             )
             _run_ok = True
             return
+
+        cand_train = os.path.join(args.data, "train")
+        if os.path.isfile(os.path.join(cand_train, "tokens.bin")):
+            train_dir = cand_train
+            tok_root = args.data
+        elif os.path.isfile(os.path.join(args.data, "tokens.bin")):
+            train_dir = args.data
+            tok_root = os.path.dirname(os.path.abspath(args.data))
+        else:
+            train_dir = cand_train
+            tok_root = args.data
+        tok_src_path = M.resolve_tokenizer_path(
+            os.path.join(tok_root, "tokenizer", "tokenizer.json"),
+            os.path.join(tok_root, "tokenizer.json"),
+        )
+        src_toks, src_offs = load_source_tokens(train_dir)
+        src_dec = SourceDecoder(tok_src_path)
+
+        # Launch Rank-0 async metadata scan & /data/train/extra discovery BEFORE 81s GPU preflight so CPU I/O is 100% hidden!
+        _extra_disc_box = [None]
+        _extra_disc_th = None
+        if rank == 0 and not int(args.sub10_proxy):
+            meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
+            if device.type == "cuda" and int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+                def _bg_extra_disc():
+                    try:
+                        _extra_disc_box[0] = ES.auto_discover_subsets(train_dir)
+                    except Exception:
+                        traceback.print_exc()
+                        _extra_disc_box[0] = None
+
+                _extra_disc_th = threading.Thread(target=_bg_extra_disc, daemon=True)
+                _extra_disc_th.start()
 
         smoke_early = 0 < int(args.max_steps) <= 16
         if device.type == "cuda" and int(args.preflight) and not smoke_early:
@@ -3263,25 +3448,7 @@ def _run_main():
                 )
             torch.manual_seed(args.seed)
 
-        cand_train = os.path.join(args.data, "train")
-        if os.path.isfile(os.path.join(cand_train, "tokens.bin")):
-            train_dir = cand_train
-            tok_root = args.data
-        elif os.path.isfile(os.path.join(args.data, "tokens.bin")):
-            train_dir = args.data
-            tok_root = os.path.dirname(os.path.abspath(args.data))
-        else:
-            train_dir = cand_train
-            tok_root = args.data
-        tok_src_path = M.resolve_tokenizer_path(
-            os.path.join(tok_root, "tokenizer", "tokenizer.json"),
-            os.path.join(tok_root, "tokenizer.json"),
-        )
-        src_toks, src_offs = load_source_tokens(train_dir)
-        src_dec = SourceDecoder(tok_src_path)
-
-        # 1. Canonical [B][15m-sub10] fast ~2s tokens.bin filter OR async streaming metadata scan on rank 0
-        meta_scanner = None
+        # 1. Canonical [B][15m-sub10] fast ~2s tokens.bin filter OR already-running async streaming metadata scan on rank 0
         raw_meta_pre = None
         meta_s_pre = 0.0
         meta_err_pre = None
@@ -3348,8 +3515,6 @@ def _run_main():
                     dist.broadcast_object_list(sub_idx_bcast, src=0)
                 if sub_idx_bcast[0] is not None:
                     src_offs = src_offs[sub_idx_bcast[0]]
-        else:
-            meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s) if rank == 0 else None
 
         pre_hold_src = set()
 
@@ -3360,7 +3525,10 @@ def _run_main():
         if rank == 0:
             try:
                 os.makedirs(args.out, exist_ok=True)
-                if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+                if _extra_disc_th is not None:
+                    _extra_disc_th.join()
+                    extra_disc_pre = _extra_disc_box[0]
+                elif int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
                     try:
                         extra_disc_pre = ES.auto_discover_subsets(train_dir)
                     except Exception:
@@ -3424,8 +3592,9 @@ def _run_main():
         plan_err = None
         if rank == 0:
             try:
-                if meta_scanner is not None:
+                if rank == 0 and meta_scanner is not None:
                     raw_meta, meta_s, meta_err = meta_scanner.join()
+                    meta_scanner = None
                 else:
                     raw_meta, meta_s, meta_err = raw_meta_pre, meta_s_pre, meta_err_pre
                 if raw_meta is not None and len(doc_indices) != len(src_offs):
@@ -3466,6 +3635,25 @@ def _run_main():
                     singleton_cap=bool(args.holdout_singleton_cap),
                 )
                 holdout_set = set(holdout_docs)
+                est_wide64_prim = 0.0
+                if bool(args.horizon_wide64) and not smoke_mode and len(offs) >= 256:
+                    _g_batch_toks = float(max(world, (int(args.batch) // world) * world) * int(args.seq_len))
+                    if int(args.max_steps) > 0:
+                        est_wide64_prim = float(args.max_steps) * _g_batch_toks * 0.88
+                    else:
+                        _b_env = os.environ.get("NANOTB_BUDGET_SECONDS", "")
+                        if _b_env:
+                            _raw_b_est = float(_b_env)
+                        else:
+                            _bj = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget.json")
+                            try:
+                                with open(_bj, "r", encoding="utf-8") as _fb:
+                                    _raw_b_est = float(json.load(_fb).get("seconds", 900.0))
+                            except Exception:
+                                _raw_b_est = 900.0
+                        _tw_est = float(args.target_train_wall) if float(args.target_train_wall) > 0.0 else (_raw_b_est - 80.0)
+                        _net_s = max(60.0, _tw_est - 110.0)
+                        est_wide64_prim = (_net_s / 0.44) * _g_batch_toks * 0.88
                 p_inc, repo_ids, sel_stats = compute_selection_plan(
                     offs, meta, prompt_hashes, holdout_set,
                     T=args.seq_len,
@@ -3482,6 +3670,7 @@ def _run_main():
                     adaptive_multi_win=bool(args.adaptive_multi_win),
                     ctx_warmup=int(args.ctx_warmup),
                     uninvert_sampler=bool(args.uninvert_sampler),
+                    wide64_prim_toks=est_wide64_prim,
                 )
                 if args.phase2_frac > 0.0:
                     p_inc_p1, _, sel_stats_p1 = compute_selection_plan(
@@ -3615,11 +3804,17 @@ def _run_main():
                 B2 = B_final
                 T3 = T_final
                 B3 = B_final
-            stages = [
-                (T1, B1, float(args.stage1_end)),
-                (T2, B2, float(args.stage2_end)),
-                (T3, B3, 2.0),
-            ]
+            if (T2, B2) == (T3, B3):
+                stages = [
+                    (T1, B1, float(args.stage1_end)),
+                    (T2, B2, 2.0),
+                ]
+            else:
+                stages = [
+                    (T1, B1, float(args.stage1_end)),
+                    (T2, B2, float(args.stage2_end)),
+                    (T3, B3, 2.0),
+                ]
         else:
             stages = [(T_final, B_final, 2.0)]
 
@@ -3660,11 +3855,15 @@ def _run_main():
         conj_stats = tagger.conj_stats
         has_conj_vocab = (n_conj_pairs > 0) and (args.beta_conj_max > 0.0)
         anneal_min_dead = (
-            float(args.anneal_min_dead)
-            if float(args.anneal_min_dead) >= 0.0
-            else (1.0 if anneal_min >= 0.999 else 0.25)
+            1.0
+            if anneal_min >= 0.999
+            else (float(args.anneal_min_dead) if float(args.anneal_min_dead) >= 0.0 else 0.25)
         )
-        anneal_min_src = 1.0 if anneal_min >= 0.999 else max(0.50, float(anneal_min))
+        anneal_min_src = (
+            1.0
+            if anneal_min >= 0.999
+            else (float(args.anneal_min_src) if float(args.anneal_min_src) >= 0.0 else max(0.50, float(anneal_min)))
+        )
 
         ctok_save_err = [None]
         if rank == 0:
@@ -3686,7 +3885,11 @@ def _run_main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         reserve_s = 0.0 if smoke_mode else float(args.post_reserve_s)
-        score_reserve_s = 0.0 if smoke_mode else (180.0 if raw_budget_s >= 7200.0 else 65.0)
+        score_reserve_s = (
+            0.0
+            if smoke_mode
+            else (180.0 if raw_budget_s >= 7200.0 else (90.0 if raw_budget_s > 1200.0 else 72.0))
+        )
         wall_so_far = time.perf_counter() - t_wall0
         tw_t = torch.tensor([wall_so_far], dtype=torch.float32, device=device)
         if use_ddp:
@@ -4017,7 +4220,8 @@ def _run_main():
 
             def pack_fn(T_stage: int, ep: int):
                 cw_prop = int(round(T_stage * (float(args.ctx_warmup) / float(max(1, int(args.seq_len))))))
-                cw = min(int(args.ctx_warmup), max(0, cw_prop), T_stage // 4)
+                cw_cap = max(1, T_stage // 12) if int(args.ctx_warmup) <= 2732 else (T_stage // 4)
+                cw = min(int(args.ctx_warmup), max(0, cw_prop), cw_cap)
                 use_p2 = phase_box["p2"]
                 res_cur = m_resampler_p2 if use_p2 else m_resampler_p1
                 ow_cur = bool(args.one_win_per_sess) if use_p2 else bool(args.p1_one_win)
@@ -4168,13 +4372,17 @@ def _run_main():
             head_works = []
 
             def compute_aux_schedules(t_frac: float, af_cur: float):
-                if t_frac <= args.anneal_start:
-                    af_dead = 1.0
-                    af_src = 1.0
-                else:
-                    a_prog = min(1.0, max(0.0, (t_frac - args.anneal_start) / max(1e-6, 1.0 - args.anneal_start)))
-                    af_dead = 1.0 - (1.0 - anneal_min_dead) * a_prog
-                    af_src = 1.0 - (1.0 - anneal_min_src) * a_prog
+                a_prog = anneal_progress_frac(
+                    t_frac,
+                    anneal_start=float(args.anneal_start),
+                    anneal_end=float(args.anneal_end),
+                    lr_integral=bool(args.lrint_pure_cool),
+                    wsd_decay=float(args.wsd_decay),
+                    min_lr_frac=float(args.min_lr_frac),
+                    wsd_shape=str(args.wsd_shape),
+                )
+                af_dead = 1.0 - (1.0 - anneal_min_dead) * a_prog
+                af_src = 1.0 - (1.0 - anneal_min_src) * a_prog
 
                 p_cal = min(1.0, max(0.0, (t_frac - args.stage2_end) / 0.20))
                 w6_cur = (1.0 - p_cal) * args.w_args_synth + p_cal * args.w_args
@@ -4438,6 +4646,7 @@ def _run_main():
                     require_think=bool(args.extra_require_think),
                     lang_sorted_stride=int(args.extra_stride),
                     n_workers=int(args.extra_workers),
+                    use_mp=(device.type == "cuda"),
                     copysafe_ramp=bool(args.copysafe_ramp),
                     ctx_warmup=int(args.ctx_warmup),
                     seq_len_ref=int(args.seq_len),
@@ -4582,6 +4791,8 @@ def _run_main():
                     crit_batch_exp=args.crit_batch_exp,
                     sde_ramp_steps=args.sde_ramp_steps,
                     wsd_shape=str(args.wsd_shape),
+                    anneal_end=float(args.anneal_end),
+                    anneal_lr_integral=bool(args.lrint_pure_cool),
                 )
                 ratio = lr_cur / max(1e-12, peak_lr)
                 adam_lr_cur = peak_adam_lr * ratio
@@ -4858,20 +5069,13 @@ def _run_main():
                 cand_names = []
                 if swa_n_tot >= 1:
                     cand_names.append("swa")
-                    cand_names.append("swa_sph")
-                    cand_names.append("swa_sph07")
                     cand_names.append("swa_sph05")
-                    cand_names.append("blend_swa_final")
                 if swa_late_n_tot >= 1:
                     cand_names.append("swa_late")
-                    cand_names.append("swa_late_sph")
                 if ema_n_tot >= 1:
                     cand_names.append("ema_fast")
-                    cand_names.append("ema_slow")
-                    cand_names.append("ema_slow_sph")
                     cand_names.append("ema_slow_sph075")
                     if swa_n_tot >= 1:
-                        cand_names.append("blend_swa_ema")
                         cand_names.append("blend_swa_ema_sph")
 
                 cand_scores = {"final": bpb_final}
@@ -5151,6 +5355,8 @@ def _run_main():
             raise RuntimeError(f"Rank-0 finalization failed: {fin_err[0]}")
         _run_ok = True
     finally:
+        if meta_scanner is not None:
+            meta_scanner.close()
         if loader is not None:
             loader.stop()
         if device.type == "cuda":

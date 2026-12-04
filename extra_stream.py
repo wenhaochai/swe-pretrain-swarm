@@ -60,7 +60,8 @@ _ARGS_B = re.compile(
 
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
-_PAD_STRIDE = 2048
+_PAD_STRIDE = 64
+_BEST_FIT_BINS = 8
 _GOLDEN = 0.6180339887498949
 _PLASTIC_INV = 0.7548776662466927
 _TOOL_NAME_RE = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
@@ -91,15 +92,17 @@ def canon_repo_key(s: str) -> str:
 
 
 def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int, bos_id: int = None) -> None:
-    """Match `train.py:_pad_tail_2048` so trailing pad never creates thousands of 1-token `<eos>` varlen docs."""
+    """Match `train.py:_pad_tail_2048` with hardware-tile-aligned `_PAD_STRIDE = 64` boundaries (`63 mod 64`)."""
     if pos < T:
         if bos_id is not None:
             ids[pos:T] = bos_id
         if pos > 0 and ids[pos - 1] != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos + _PAD_STRIDE < T:
-            ids[pos + _PAD_STRIDE - 1 : T : _PAD_STRIDE] = eos_id
+        if pos < T:
+            first_tile = max(_PAD_STRIDE, ((pos + _PAD_STRIDE - 1) // _PAD_STRIDE) * _PAD_STRIDE)
+            if first_tile <= T:
+                ids[first_tile - 1 : T : _PAD_STRIDE] = eos_id
 
 
 def _apply_copysafe_crop_ramp(
@@ -159,7 +162,7 @@ def _apply_copysafe_crop_ramp(
                             el[doc_pos[was_prev_copy] - (off + min_warm)] = False
         w_elig[min_warm:sf] = el
         q = np.linspace(4, 15, r_len, dtype=np.uint8)
-        w_cats[min_warm:sf] = (q << 4) | pref_base
+        w_cats[min_warm:sf] = np.where(el, (q << 4) | pref_base, 0).astype(np.uint8)
 
 
 def _pick_extra_qmc_offset(
@@ -1201,22 +1204,29 @@ def _mp_worker_entry(
         uniq_subs = sorted(set(sched))
         iters = {sub: _iter_subset(sub) for sub in uniq_subs}
         sched_pos = (rank + wid) % len(sched)
-        pack_ids = None
-        pack_cats = None
-        pack_elig = None
-        pack_pos = 0
+        K_bf = _BEST_FIT_BINS
+        b_ids = None
+        b_cats = None
+        b_elig = None
+        b_pos = None
         pack_T = 0
         pack_gen = -1
         doc_seq = wid * 1000003
 
-        def _reset_pack(T: int, gen: int):
-            nonlocal pack_ids, pack_cats, pack_elig, pack_pos, pack_T, pack_gen
-            pack_ids = np.full(T, bos_id, dtype=np.int64)
-            pack_cats = np.zeros(T, dtype=np.uint8)
-            pack_elig = np.zeros(T, dtype=bool)
-            pack_pos = 0
+        def _reset_all_bins(T: int, gen: int):
+            nonlocal b_ids, b_cats, b_elig, b_pos, pack_T, pack_gen
+            b_ids = np.full((K_bf, T), bos_id, dtype=np.int64)
+            b_cats = np.zeros((K_bf, T), dtype=np.uint8)
+            b_elig = np.zeros((K_bf, T), dtype=bool)
+            b_pos = [0] * K_bf
             pack_T = T
             pack_gen = gen
+
+        def _reset_one_bin(k_b: int, T: int):
+            b_ids[k_b, :T] = bos_id
+            b_cats[k_b, :T] = 0
+            b_elig[k_b, :T] = False
+            b_pos[k_b] = 0
 
         while not _stopped():
             if r_count.value >= (n_slots - 4):
@@ -1227,8 +1237,8 @@ def _mp_worker_entry(
             if T <= 0 or T > max_T:
                 time.sleep(0.02)
                 continue
-            if pack_ids is None or pack_T != T or pack_gen != gen:
-                _reset_pack(T, gen)
+            if b_ids is None or pack_T != T or pack_gen != gen:
+                _reset_all_bins(T, gen)
 
             sub = sched[sched_pos]
             sched_pos = (sched_pos + 1) % len(sched)
@@ -1250,7 +1260,7 @@ def _mp_worker_entry(
                 T, gen = T_now, gen_now
                 if T <= 0 or T > max_T:
                     continue
-                _reset_pack(T, gen)
+                _reset_all_bins(T, gen)
 
             if L >= T:
                 if L == T:
@@ -1275,7 +1285,8 @@ def _mp_worker_entry(
                 w_elig = np.ones(T, dtype=bool)
                 if off > 0:
                     n_body_ids = L - 1 if (L > 0 and int(ids[-1]) == eos_id) else L
-                    cw_T = min(ctx_warmup, max(0, int(round(T * (float(ctx_warmup) / float(seq_len_ref))))), T >> 2)
+                    cw_cap = max(1, T // 12) if ctx_warmup <= 2732 else (T >> 2)
+                    cw_T = min(ctx_warmup, max(0, int(round(T * (float(ctx_warmup) / float(seq_len_ref))))), cw_cap)
                     _apply_copysafe_crop_ramp(
                         w_cats,
                         w_elig,
@@ -1289,18 +1300,38 @@ def _mp_worker_entry(
                 _emit_window(w_ids, w_cats, w_elig, T, gen)
             else:
                 cats = _tag_doc_slice(ids, 0, L)
-                if pack_pos + L > T and pack_pos > 0:
-                    _pad_tail_2048(pack_ids, pack_pos, T, eos_id)
-                    _emit_window(pack_ids, pack_cats, pack_elig, T, gen)
-                    _reset_pack(T, gen)
-                pack_ids[pack_pos : pack_pos + L] = ids
-                pack_cats[pack_pos : pack_pos + L] = cats
-                pack_elig[pack_pos : pack_pos + L] = True
-                pack_pos += L
-                if pack_pos >= T - 256:
-                    _pad_tail_2048(pack_ids, pack_pos, T, eos_id)
-                    _emit_window(pack_ids, pack_cats, pack_elig, T, gen)
-                    _reset_pack(T, gen)
+                best_k = -1
+                best_fill = -1
+                empty_k = -1
+                for k_b in range(K_bf):
+                    pk = b_pos[k_b]
+                    if pk == 0:
+                        if empty_k < 0:
+                            empty_k = k_b
+                    elif pk + L <= T and pk + L > best_fill:
+                        best_fill = pk + L
+                        best_k = k_b
+                if best_k >= 0:
+                    k_use = best_k
+                elif empty_k >= 0:
+                    k_use = empty_k
+                else:
+                    k_use = max(range(K_bf), key=lambda j: b_pos[j])
+                    pk_ev = b_pos[k_use]
+                    if pk_ev > 0:
+                        _pad_tail_2048(b_ids[k_use], pk_ev, T, eos_id)
+                        _emit_window(b_ids[k_use], b_cats[k_use], b_elig[k_use], T, gen)
+                        _reset_one_bin(k_use, T)
+                pk = b_pos[k_use]
+                b_ids[k_use, pk : pk + L] = ids
+                b_cats[k_use, pk : pk + L] = cats
+                b_elig[k_use, pk : pk + L] = True
+                pk += L
+                b_pos[k_use] = pk
+                if pk >= T - 256:
+                    _pad_tail_2048(b_ids[k_use], pk, T, eos_id)
+                    _emit_window(b_ids[k_use], b_cats[k_use], b_elig[k_use], T, gen)
+                    _reset_one_bin(k_use, T)
     except BaseException:
         return
     finally:
@@ -1870,20 +1901,27 @@ class ExtraWindowStream:
         uniq_subs = sorted(set(sched))
         iters = {sub: self._iter_subset_docs(sub) for sub in uniq_subs}
         sched_pos = (self.rank + wid) % len(sched)
-        pack_ids = None
-        pack_cats = None
-        pack_elig = None
-        pack_pos = 0
+        K_bf = _BEST_FIT_BINS
+        b_ids = None
+        b_cats = None
+        b_elig = None
+        b_pos = None
         pack_T = 0
         doc_seq = wid * 1000003
 
-        def _reset_pack(T: int):
-            nonlocal pack_ids, pack_cats, pack_elig, pack_pos, pack_T
-            pack_ids = np.full(T, self.bos_id, dtype=np.int64)
-            pack_cats = np.zeros(T, dtype=np.uint8)
-            pack_elig = np.zeros(T, dtype=bool)
-            pack_pos = 0
+        def _reset_all_bins(T: int):
+            nonlocal b_ids, b_cats, b_elig, b_pos, pack_T
+            b_ids = np.full((K_bf, T), self.bos_id, dtype=np.int64)
+            b_cats = np.zeros((K_bf, T), dtype=np.uint8)
+            b_elig = np.zeros((K_bf, T), dtype=bool)
+            b_pos = [0] * K_bf
             pack_T = T
+
+        def _reset_one_bin(k_b: int, T: int):
+            b_ids[k_b, :T] = self.bos_id
+            b_cats[k_b, :T] = 0
+            b_elig[k_b, :T] = False
+            b_pos[k_b] = 0
 
         def _emit_window(ids_1d, cats_1d, elig_1d):
             with self._lock:
@@ -1896,8 +1934,8 @@ class ExtraWindowStream:
                     time.sleep(0.02)
                     continue
                 T = int(self._target_T)
-                if pack_ids is None or pack_T != T:
-                    _reset_pack(T)
+                if b_ids is None or pack_T != T:
+                    _reset_all_bins(T)
 
                 sub = sched[sched_pos]
                 sched_pos = (sched_pos + 1) % len(sched)
@@ -1937,7 +1975,8 @@ class ExtraWindowStream:
                     w_elig = np.ones(T, dtype=bool)
                     if off > 0:
                         n_body_ids = L - 1 if (L > 0 and int(ids[-1]) == self.eos_id) else L
-                        cw_T = min(self.ctx_warmup, max(0, int(round(T * (float(self.ctx_warmup) / float(self.seq_len_ref))))), T >> 2)
+                        cw_cap = max(1, T // 12) if self.ctx_warmup <= 2732 else (T >> 2)
+                        cw_T = min(self.ctx_warmup, max(0, int(round(T * (float(self.ctx_warmup) / float(self.seq_len_ref))))), cw_cap)
                         _apply_copysafe_crop_ramp(
                             w_cats,
                             w_elig,
@@ -1953,18 +1992,38 @@ class ExtraWindowStream:
                     _emit_window(w_ids, w_cats, w_elig)
                 else:
                     cats = self._tag_doc_slice(ids, 0, L)
-                    if pack_pos + L > T and pack_pos > 0:
-                        _pad_tail_2048(pack_ids, pack_pos, T, self.eos_id)
-                        _emit_window(pack_ids, pack_cats, pack_elig)
-                        _reset_pack(T)
-                    pack_ids[pack_pos : pack_pos + L] = ids
-                    pack_cats[pack_pos : pack_pos + L] = cats
-                    pack_elig[pack_pos : pack_pos + L] = True
-                    pack_pos += L
-                    if pack_pos >= T - 256:
-                        _pad_tail_2048(pack_ids, pack_pos, T, self.eos_id)
-                        _emit_window(pack_ids, pack_cats, pack_elig)
-                        _reset_pack(T)
+                    best_k = -1
+                    best_fill = -1
+                    empty_k = -1
+                    for k_b in range(K_bf):
+                        pk = b_pos[k_b]
+                        if pk == 0:
+                            if empty_k < 0:
+                                empty_k = k_b
+                        elif pk + L <= T and pk + L > best_fill:
+                            best_fill = pk + L
+                            best_k = k_b
+                    if best_k >= 0:
+                        k_use = best_k
+                    elif empty_k >= 0:
+                        k_use = empty_k
+                    else:
+                        k_use = max(range(K_bf), key=lambda j: b_pos[j])
+                        pk_ev = b_pos[k_use]
+                        if pk_ev > 0:
+                            _pad_tail_2048(b_ids[k_use], pk_ev, T, self.eos_id)
+                            _emit_window(b_ids[k_use].copy(), b_cats[k_use].copy(), b_elig[k_use].copy())
+                            _reset_one_bin(k_use, T)
+                    pk = b_pos[k_use]
+                    b_ids[k_use, pk : pk + L] = ids
+                    b_cats[k_use, pk : pk + L] = cats
+                    b_elig[k_use, pk : pk + L] = True
+                    pk += L
+                    b_pos[k_use] = pk
+                    if pk >= T - 256:
+                        _pad_tail_2048(b_ids[k_use], pk, T, self.eos_id)
+                        _emit_window(b_ids[k_use].copy(), b_cats[k_use].copy(), b_elig[k_use].copy())
+                        _reset_one_bin(k_use, T)
         except BaseException:
             return
 
