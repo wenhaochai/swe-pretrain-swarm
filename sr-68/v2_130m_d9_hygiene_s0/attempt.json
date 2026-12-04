@@ -1,4 +1,4 @@
 {
-  "submission_sha256": "8c53c385b6822ffd5d1d84182361b87f3ecbacce22247dfdb4f132c90c65520d",
-  "notes": "[V2][130m] D9 Stage 1-2 in-place dead-span loss hygiene, FRAC=0.1, seed=0 (#ea5f55d, Job 14)"
+  "submission_sha256": "951ea19b58839a5bf09f8ec2c1f40bdaf51a8dc684f2f7c5e9045c60b4a488ab",
+  "notes": "[V2][130m] D9 Stage 1-2 in-place dead-span loss hygiene, FRAC=0.1, seed=0 (#ea5f55d, post-restart Job 0)"
 }
