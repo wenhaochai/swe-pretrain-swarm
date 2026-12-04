@@ -3,9 +3,10 @@
   "campaign": "speedrun",
   "branch": "sr-28/data-v2-exp09-poswin-60m",
   "parent_commits": [
-    "sr-28/data-v2-exp09-poswin-repocomp-15m",
     "sr-28/data-v2-exp08-isohomo-bf8-wincat-15m@204948403",
-    "data_ref_v2@0.14013"
+    "sr-28/data-v2-exp07-sysmacro-15m@fac845435",
+    "sr-08/data-v2-exp02-ablation@#6ce6520",
+    "sr-24/data-v2-b08-6h@AsyncTokenizerFitter"
   ],
-  "hypothesis": "[B][Data Track v2][60m][#c536f8b/#865dc39] 1-hour (3600s) multi-epoch-safe confirmation on frozen data_ref v2 (11/11 non-data .py 100% SHA-256 identical): stock ISO_HOMO_COPY_BPE_PAT + stock data_ref anneal (0.60/0.15/0.15) + full unfiltered 2.07B corpus (horizon-auto --res_filter_mode=-1 -> 0 at 3600s, stock sr37=0.75/0.50/0.16/0.22) + Exact Eval-Grid <tool_args>-Positive Uniform Windowing (--pos_args_win=1) + exact span_ref.i32 window-causal cat 7->6 and 8->0/3 recalibration (--win_local_cats=1) + T//12 context warmup (--ctx_warmup=2730) + mp_shm K=8 Best-Fit ExtraWindowStream (+15% GPU step throughput over stock thread-GIL loader) + --clock_post_warm=1 (post_reserve_s=28s, score_reserve_s=68s)."
+  "hypothesis": "[B][Data Track v2][1h][#6ce6520/#865dc39] Unfiltered 100% /data/train (--res_filter_mode=0, stock sr37=0.75/0.50/0.16/0.22, stock ISO_HOMO_COPY_BPE_PAT, stock 0.60/0.15/0.15 anneal) + Exact Eval-Grid <tool_args>-Positive Uniform Windowing (--pos_args_win=1 with tail dedup + post-cycle jitter) + session-relative span_ref.i32 window-causal categories (--win_local_cats=1, fixing >2^30 bit-30 collision & >2^31 int32 overflow) + T//12 context warmup (--ctx_warmup=2730) + bit-exact AsyncTokenizerFitter overlapped inside ~75s GPU preflight + mp_shm K=8 Best-Fit ExtraWindowStream + --clock_post_warm=1 on frozen data_ref v2 (11/11 non-data .py 100% SHA-256 identical)."
 }
