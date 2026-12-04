@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "4de99b246552f9d52d2c0fe3d817a860819b2390da2118d1a42cc8edcc96b7e3",
+  "dev_bpb": null,
+  "notes": "Exp 5 (job 13, 15m screen vs nanotb/607=0.23397 & nanotb/604=0.20364 & nanotb/489=0.21611): Full-rank D_byte=1024==D_main H-Net (1L ByteScan enc + 2L hybrid ByteScan+ByteSlidingAttn W=128 dec, coord_align=1 eye+eps up/down_proj + outer SublayerScale, emb_1d_init=1, hnet_outer_muon=all 70 matrices on PE-NorMuonH: -0.49158 BPB 2/2-seed CRN win over exp4, syn 1.304->0.529) + V=32768 DualSurface IsoHomoCopyTikTok (AsyncTokenizerFitter) + constant N_loc=32768 (16Kx16->32Kx8) + static m_fixed=22528 (R_min=1.455, 0 mid-run Inductor recompiles, PI dual-ascent router gain=0.08) + job12-calibrated 890s wall budget."
+}

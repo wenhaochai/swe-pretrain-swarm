@@ -849,18 +849,22 @@ class ByteScanBlock(nn.Module):
         self.v_sconv = nn.Parameter(torch.zeros(sconv_k, dim))
         self.a_bias = nn.Parameter(torch.zeros(dim))
         self.out_proj = nn.Linear(dim, dim, bias=False)
+        self.out_scale = nn.Parameter(torch.ones(dim))
 
         self.mlp_norm = nn.Parameter(torch.ones(dim))
         self.gate_proj = nn.Linear(dim, inter, bias=False)
         self.up_proj = nn.Linear(dim, inter, bias=False)
         self.down_proj = nn.Linear(inter, dim, bias=False)
         self.mlp_sconv = nn.Parameter(torch.zeros(sconv_k, dim))
+        self.mlp_scale = nn.Parameter(torch.ones(dim))
 
     def init_weights(self, gen: torch.Generator, n_outer_blocks: int = 4):
         std_in = 1.0 / math.sqrt(self.dim)
         std_out = std_in / math.sqrt(max(1, 2 * n_outer_blocks))
         self.in_norm.data.fill_(1.0)
         self.mlp_norm.data.fill_(1.0)
+        self.out_scale.data.fill_(1.0)
+        self.mlp_scale.data.fill_(1.0)
         self.in_proj.weight.data.normal_(0.0, std_in, generator=gen)
         self.out_proj.weight.data.normal_(0.0, std_out, generator=gen)
         self.gate_proj.weight.data.normal_(0.0, std_in, generator=gen)
@@ -886,7 +890,7 @@ class ByteScanBlock(nn.Module):
         x_scan = (1.0 - a_eff) * v_conv
         s_out = causal_affine_scan(x_scan, a_eff)
         gated = (s_out * F.silu(go.float())).to(dt)
-        x = (x.float() + F.linear(gated, self.out_proj.weight.to(dt)).float()).to(dt)
+        x = (x.float() + F.linear(gated, self.out_proj.weight.to(dt)).float() * self.out_scale.float()).to(dt)
 
         mh = _rms_norm_f32(x, self.mlp_norm, self.eps).to(dt)
         g = F.linear(mh, self.gate_proj.weight.to(dt)).float()
@@ -894,7 +898,7 @@ class ByteScanBlock(nn.Module):
         act = (_softcap(g, 15.0) * torch.sigmoid(g) * _softcap(u, 15.0)).to(dt)
         mo = F.linear(act, self.down_proj.weight.to(dt))
         mo_c = _static_sconv_ds(mo, self.mlp_sconv, same1, same2, same3)
-        return (x.float() + mo_c).to(dt)
+        return (x.float() + mo_c * self.mlp_scale.float()).to(dt)
 
 
 class ByteSlidingAttnBlock(nn.Module):
@@ -941,18 +945,22 @@ class ByteSlidingAttnBlock(nn.Module):
         self.o_gate_proj = nn.Linear(dim, heads * head_dim, bias=False)
         self.o_proj = nn.Linear(heads * head_dim, dim, bias=False)
         self.post_attn_sconv = nn.Parameter(torch.zeros(sconv_k, dim))
+        self.out_scale = nn.Parameter(torch.ones(dim))
 
         self.mlp_norm = nn.Parameter(torch.ones(dim))
         self.gate_proj = nn.Linear(dim, inter, bias=False)
         self.up_proj = nn.Linear(dim, inter, bias=False)
         self.down_proj = nn.Linear(inter, dim, bias=False)
         self.mlp_sconv = nn.Parameter(torch.zeros(sconv_k, dim))
+        self.mlp_scale = nn.Parameter(torch.ones(dim))
 
     def init_weights(self, gen: torch.Generator, n_outer_blocks: int = 4):
         std_in = 1.0 / math.sqrt(self.dim)
         std_out = std_in / math.sqrt(max(1, 2 * n_outer_blocks))
         self.in_norm.data.fill_(1.0)
         self.mlp_norm.data.fill_(1.0)
+        self.out_scale.data.fill_(1.0)
+        self.mlp_scale.data.fill_(1.0)
         self.q_scale.data.fill_(1.0)
         self.rel_scale.data.fill_(1.0)
         for m in (self.q_proj, self.k_proj, self.v_proj, self.sink_proj, self.rel_linear, self.o_gate_proj):
@@ -1001,7 +1009,7 @@ class ByteSlidingAttnBlock(nn.Module):
         gated = (attn_out.reshape(N, -1).float() * gate).to(dt)
         proj = F.linear(gated, self.o_proj.weight.to(dt))
         a_out = _static_sconv_ds(proj, self.post_attn_sconv, same1, same2, same3)
-        x = (x.float() + a_out).to(dt)
+        x = (x.float() + a_out * self.out_scale.float()).to(dt)
 
         mh = _rms_norm_f32(x, self.mlp_norm, self.eps).to(dt)
         g = F.linear(mh, self.gate_proj.weight.to(dt)).float()
@@ -1009,7 +1017,7 @@ class ByteSlidingAttnBlock(nn.Module):
         act = (_softcap(g, 15.0) * torch.sigmoid(g) * _softcap(u, 15.0)).to(dt)
         mo = F.linear(act, self.down_proj.weight.to(dt))
         mo_c = _static_sconv_ds(mo, self.mlp_sconv, same1, same2, same3)
-        return (x.float() + mo_c).to(dt)
+        return (x.float() + mo_c * self.mlp_scale.float()).to(dt)
 
 
 # ============================================================================== Causal Router & Dechunker Stage
@@ -1033,6 +1041,7 @@ class HNetStage(nn.Module):
         eps: float = 1e-6,
         use_up_norm: bool = True,
         lock_half_n: bool = False,
+        coord_align: bool = True,
     ):
         super().__init__()
         self.d_outer = int(d_outer)
@@ -1041,6 +1050,7 @@ class HNetStage(nn.Module):
         self.router_mode = str(router_mode).strip().lower()
         self.eps = float(eps)
         self.lock_half_n = bool(lock_half_n)
+        self.coord_align = bool(coord_align) and (self.d_outer == self.d_inner)
 
         self.router_norm = nn.Parameter(torch.ones(d_outer))
         self.W_q = nn.Linear(d_outer, d_outer, bias=False)
@@ -1055,6 +1065,7 @@ class HNetStage(nn.Module):
         self.up_norm = nn.Parameter(torch.ones(d_inner)) if use_up_norm else None
         self.down_proj = nn.Linear(d_inner, d_outer, bias=False)
         self.res_scale = nn.Parameter(torch.ones(d_outer))
+        self.trunk_scale = nn.Parameter(torch.ones(d_outer))
         self.bnd_embed = nn.Parameter(torch.zeros(d_outer))
 
         self._last_lb_loss = None
@@ -1066,6 +1077,7 @@ class HNetStage(nn.Module):
         if self.up_norm is not None:
             self.up_norm.data.fill_(1.0)
         self.res_scale.data.fill_(1.0)
+        self.trunk_scale.data.fill_(1.0)
         self.bnd_embed.data.zero_()
         # Initialize W_q = W_k = I so initial cosine distance reflects actual token-representation change
         eye = torch.eye(self.d_outer, dtype=self.W_q.weight.dtype, device=self.W_q.weight.device)
@@ -1082,10 +1094,16 @@ class HNetStage(nn.Module):
             self.router_bias.data.fill_(-4.0 * z_r / math.sqrt(float(self.d_outer)))
         else:
             self.router_bias.data.zero_()
-        std_o = 1.0 / math.sqrt(self.d_outer)
-        std_i = 1.0 / math.sqrt(self.d_inner)
-        self.up_proj.weight.data.normal_(0.0, std_o, generator=gen)
-        self.down_proj.weight.data.normal_(0.0, std_i, generator=gen)
+        if self.coord_align and self.d_outer == self.d_inner:
+            noise_u = torch.empty_like(eye).normal_(0.0, 0.01 / math.sqrt(self.d_outer), generator=gen)
+            noise_d = torch.empty_like(eye).normal_(0.0, 0.01 / math.sqrt(self.d_inner), generator=gen)
+            self.up_proj.weight.data.copy_(eye + noise_u)
+            self.down_proj.weight.data.copy_(eye + noise_d)
+        else:
+            std_o = 1.0 / math.sqrt(self.d_outer)
+            std_i = 1.0 / math.sqrt(self.d_inner)
+            self.up_proj.weight.data.normal_(0.0, std_o, generator=gen)
+            self.down_proj.weight.data.normal_(0.0, std_i, generator=gen)
 
     @torch.no_grad()
     def update_router_bias(self, obs_f_t: torch.Tensor, gain: float = 0.12):
@@ -1131,17 +1149,18 @@ class HNetStage(nn.Module):
 
         idx = b_bool.nonzero(as_tuple=False).squeeze(-1)  # [M] strictly increasing, guaranteed >= 1
         if self.training and self.lock_half_n and N >= 8192:
-            # Constant training shape per outer N: zero mid-run Inductor recompilations + 4,096-token headroom at R=2.0
-            m_fixed = ((int(N / max(1.05, self.ratio * 0.94)) + 4095) // 4096) * 4096
-        elif self.training and self.lock_half_n and N >= 512:
-            m_fixed = ((int(N / max(1.05, self.ratio * 0.90)) + 63) // 64) * 64
+            # Constant training shape per outer N: zero mid-run Inductor recompilations + >37% causal headroom at R=2.0 (m_fixed=22528, R_min=1.455)
+            m_fixed = min(N, ((int(N / max(1.05, self.ratio * 0.74)) + 2047) // 2048) * 2048)
+        elif self.training and self.lock_half_n and N >= 128:
+            m_fixed = min(N, ((int(N / max(1.05, self.ratio * 0.82)) + 63) // 64) * 64)
         else:
             m_fixed = 0
         if m_fixed > 0 and idx.numel() > m_fixed:
-            score_cap = torch.where(doc_start, torch.full_like(p, 2.0), p)
-            _, top_i = torch.topk(score_cap, k=m_fixed, largest=True, sorted=False)
-            b_bool = doc_start.clone()
-            b_bool.scatter_(0, top_i, True)
+            # Strictly causal prefix budget cap (never leaks future router probabilities p[t' > t]!)
+            ds_cnt = int(doc_start.to(torch.int64).sum().item())
+            cap = max(0, m_fixed - ds_cnt)
+            non_ds_b = b_bool & (~doc_start)
+            b_bool = doc_start | (non_ds_b & (non_ds_b.to(torch.int64).cumsum(0) <= cap))
             idx = b_bool.nonzero(as_tuple=False).squeeze(-1)
 
         b_cs = b_bool.to(torch.int64).cumsum(0)
@@ -1247,7 +1266,7 @@ class HNetStage(nn.Module):
         c_t = torch.where(b_bool, p, 1.0 - p)
         c_ste = c_t + (1.0 - c_t).detach()
         e_res = e.float() * self.res_scale.float() + b_bool.to(torch.float32).unsqueeze(-1) * self.bnd_embed.float()
-        return (e_res + c_ste.unsqueeze(-1) * u_outer).to(dt)
+        return (e_res + c_ste.unsqueeze(-1) * (u_outer * self.trunk_scale.float())).to(dt)
 
 
 # ============================================================================== ByteHNetInkling Wrapper
@@ -1263,9 +1282,9 @@ class ByteHNetInkling(nn.Module):
 
         V = int(self.c["vocab"])
         D_main = int(self.c["hidden"])
-        D_byte = int(self.c.get("hnet_byte_dim", 512))
-        I_byte = int(self.c.get("hnet_byte_inter", D_byte * 3))
-        n_enc = int(self.c.get("hnet_enc_layers", 2))
+        D_byte = int(self.c.get("hnet_byte_dim", 1024))
+        I_byte = int(self.c.get("hnet_byte_inter", D_byte * 2))
+        n_enc = int(self.c.get("hnet_enc_layers", 1))
         n_dec = int(self.c.get("hnet_dec_layers", 2))
         n_stages = int(self.c.get("hnet_stages", 1))
         assert n_stages in (1, 2), f"hnet_stages must be 1 or 2, got {n_stages}"
@@ -1275,6 +1294,8 @@ class ByteHNetInkling(nn.Module):
         self.eps = float(self.c["eps"])
         self.router_mode = str(self.c.get("hnet_router_mode", "cartesia26")).strip().lower()
         self.d0_mode = str(self.c.get("hnet_d0_mode", "hybrid")).strip().lower()
+        self.coord_align = bool(self.c.get("hnet_coord_align", True))
+        self.emb_1d_init = bool(self.c.get("hnet_emb_1d_init", True))
         sconv_k = int(self.c.get("sconv_kernel_size", 4))
 
         self.embed = nn.Embedding(V, D_byte)
@@ -1287,7 +1308,7 @@ class ByteHNetInkling(nn.Module):
             lock_half = bool(self.c.get("hnet_lock_half_n", True))
             self.stage0 = HNetStage(
                 D_byte, D_main, ratio=r0, router_mode=self.router_mode, eps=self.eps,
-                use_up_norm=True, lock_half_n=lock_half,
+                use_up_norm=True, lock_half_n=lock_half, coord_align=self.coord_align,
             )
             self.enc1 = None
             self.stage1 = None
@@ -1299,12 +1320,12 @@ class ByteHNetInkling(nn.Module):
             r1 = float(self.c.get("hnet_ratio1", 2.25))
             self.stage0 = HNetStage(
                 D_byte, D_mid, ratio=r0, router_mode=self.router_mode, eps=self.eps,
-                use_up_norm=True, lock_half_n=False,
+                use_up_norm=True, lock_half_n=False, coord_align=self.coord_align,
             )
             self.enc1 = nn.ModuleList([ByteScanBlock(D_mid, I_mid, sconv_k=sconv_k, eps=self.eps)])
             self.stage1 = HNetStage(
                 D_mid, D_main, ratio=r1, router_mode=self.router_mode, eps=self.eps,
-                use_up_norm=True, lock_half_n=False,
+                use_up_norm=True, lock_half_n=False, coord_align=self.coord_align,
             )
             self.dec1 = nn.ModuleList([ByteScanBlock(D_mid, I_mid, sconv_k=sconv_k, eps=self.eps)])
 
@@ -1333,18 +1354,31 @@ class ByteHNetInkling(nn.Module):
 
         self.norm_f = nn.Parameter(torch.ones(D_byte))
         self.lm_head = nn.Linear(D_byte, V, bias=False)
-        self.surface_rows = None
-        self.head_surface_rows = None
+        self.register_buffer("surface_rows", None, persistent=False)
+        self.register_buffer("head_surface_rows", None, persistent=False)
         self.emb_drop_p = float(self.c.get("emb_drop", 0.0))
         self.h_drop_p = float(self.c.get("h_drop", 0.0))
         self._n_outer_blocks = n_enc + n_dec + (2 if n_stages == 2 else 0)
 
     def init_weights(self, seed: int = 0):
-        g = torch.Generator(device=self.embed.weight.device).manual_seed(int(seed))
-        self.embed.weight.data.normal_(0.0, 1.0 / math.sqrt(self.D_byte), generator=g)
+        dev = self.embed.weight.device
+        g = torch.Generator(device=dev).manual_seed(int(seed))
+        if self.emb_1d_init:
+            z = torch.empty(self.embed.weight.shape, device=dev)
+            nn.init.trunc_normal_(z, 0.0, 1.0, -3.0, 3.0, generator=g)
+            self.embed.weight.data.copy_(z / float(self.D_byte))
+            if bool(self.c.get("indep_head", True)):
+                g_head = torch.Generator(device=dev).manual_seed(int(seed) + 10007)
+                z_h = torch.empty(self.lm_head.weight.shape, device=dev)
+                nn.init.trunc_normal_(z_h, 0.0, 1.0, -3.0, 3.0, generator=g_head)
+                self.lm_head.weight.data.copy_(z_h / math.sqrt(float(self.D_byte)))
+            else:
+                self.lm_head.weight.data.copy_(z / math.sqrt(float(self.D_byte)))
+        else:
+            self.embed.weight.data.normal_(0.0, 1.0 / math.sqrt(self.D_byte), generator=g)
+            self.lm_head.weight.data.normal_(0.0, 1.0 / math.sqrt(self.D_byte), generator=g)
         self.embed_norm.data.fill_(1.0)
         self.norm_f.data.fill_(1.0)
-        self.lm_head.weight.data.normal_(0.0, 1.0 / math.sqrt(self.D_byte), generator=g)
         for b in self.enc0:
             b.init_weights(g, self._n_outer_blocks)
         self.stage0.init_weights(g)
@@ -1367,15 +1401,37 @@ class ByteHNetInkling(nn.Module):
         self.trunk.mark_weights_dirty()
 
     def outer_muon_params(self):
-        """Outer H-Net blocks lack SublayerScale & use fused 5-way scan gates + identity router W_q/W_k;
-        keep outer 2D weights on uP-scaled AdamW unless `hnet_outer_muon` is explicitly enabled."""
-        if not bool(self.c.get("hnet_outer_muon", False)):
+        """Controls PE-NorMuonH assignment for outer H-Net `nn.Linear` 2D weights:
+          - `"none"` / `0` / `False`: all outer `nn.Linear` weights on uP-scaled AdamW
+          - `"blocks"`: outer encoder/decoder `ByteScanBlock` + `ByteSlidingAttnBlock` `nn.Linear` weights on PE-NorMuonH,
+            while `HNetStage` (`W_q, W_k, up_proj, down_proj`) stays on AdamW
+          - `"all"` / `1` / `True`: all outer `nn.Linear` 2D weights (`min(shape) >= 16`) on PE-NorMuonH
+        """
+        raw_mode = self.c.get("hnet_outer_muon", "blocks")
+        if isinstance(raw_mode, bool):
+            mode = "all" if raw_mode else "none"
+        else:
+            s = str(raw_mode).strip().lower()
+            if s in ("0", "false", "none", "off", ""):
+                mode = "none"
+            elif s in ("1", "true", "all"):
+                mode = "all"
+            else:
+                mode = s
+        if mode == "none":
             return []
         out = []
+        if mode == "blocks":
+            roots = [m for m in (self.enc0, self.enc1, self.dec1, self.dec0) if m is not None]
+            for rt in roots:
+                for m in rt.modules():
+                    if isinstance(m, nn.Linear) and m.weight.ndim == 2 and min(m.weight.shape) >= 16:
+                        out.append(m.weight)
+            return out
         for name, m in self.named_modules():
             if not name or name == "trunk" or name.startswith("trunk.") or name in ("embed", "lm_head"):
                 continue
-            if isinstance(m, nn.Linear) and m.weight.ndim == 2 and min(m.weight.shape) >= 64:
+            if isinstance(m, nn.Linear) and m.weight.ndim == 2 and min(m.weight.shape) >= 16:
                 out.append(m.weight)
         return out
 
@@ -1384,15 +1440,22 @@ class ByteHNetInkling(nn.Module):
         self.stage0.update_router_bias(obs_f_t, gain=gain)
 
     def outer_adam_params(self):
-        """Returns `(outer_2d, outer_1d)` excluding `embed.weight`, `lm_head.weight`, and `trunk` params."""
+        """Returns `(outer_2d, outer_1d)` where `outer_2d` contains ONLY `nn.Linear` 2D weights
+        (keeping all 1D/sconv/q_scale/rel_scale parameters at `weight_decay = 0.0`)."""
         skip = {id(self.embed.weight), id(self.lm_head.weight)}
         for p in self.trunk.parameters():
             skip.add(id(p))
+        lin_2d_ids = {
+            id(m.weight)
+            for name, m in self.named_modules()
+            if name and name != "trunk" and not name.startswith("trunk.") and name not in ("embed", "lm_head")
+            and isinstance(m, nn.Linear) and m.weight.ndim == 2
+        }
         p2d, p1d = [], []
         for p in self.parameters():
             if id(p) in skip:
                 continue
-            if p.ndim >= 2:
+            if id(p) in lin_2d_ids:
                 p2d.append(p)
             else:
                 p1d.append(p)

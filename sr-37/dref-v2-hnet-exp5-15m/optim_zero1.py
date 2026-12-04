@@ -358,16 +358,19 @@ class ShardedInklingMuonH:
         # Embed + all non-2D parameters (+ optional outer H-Net 2D parameters with uP width-scaled AdamW)
         self.emb = model.embed.weight
         self.emb_pn_init = max(1e-10, float(self.emb.detach().double().norm().item()))
-        self.non_2d = [p for p in model.parameters() if p.ndim != 2]
         muon_ids = {id(p) for p in self.muon_params}
         if hasattr(model, "outer_adam_params"):
             outer_2d, _ = model.outer_adam_params()
             self.outer_2d = [p for p in outer_2d if p.ndim == 2 and id(p) not in muon_ids]
+            outer_2d_ids = {id(p) for p in self.outer_2d}
+            excl_ids = {id(self.emb), id(self.head)} | muon_ids | outer_2d_ids
+            self.non_2d = [p for p in model.parameters() if id(p) not in excl_ids]
             d_main = float(getattr(model, "D_main", model.c.get("hidden", 1024)))
             d_byte = float(getattr(model, "D_byte", d_main))
             outer_lr_scale = math.sqrt(max(1.0, d_main) / max(1.0, d_byte))
             outer_wd = float(self.muon_wd)
         else:
+            self.non_2d = [p for p in model.parameters() if p.ndim != 2]
             self.outer_2d = []
             outer_lr_scale = 1.0
             outer_wd = 0.0

@@ -18,6 +18,9 @@ import sys
 import tempfile
 import types
 
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 if os.path.isdir("/tmp") and os.access("/tmp", os.W_OK) and not os.environ.get("TMPDIR", "").startswith("/tmp/nanotb_"):
     _m_jit = f"/tmp/nanotb_score_jit_{os.getuid()}_p{os.getpid()}"
     for _sub in ("tmp", "triton", "inductor", "torch_ext", "nv_cache"):

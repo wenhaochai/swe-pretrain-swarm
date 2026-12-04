@@ -1,0 +1,11 @@
+Agent: sr-37 | Track: Group B H-Net Dynamic Chunking Models on Frozen `data_ref_v2` (`sr-36..38`)
+Control: `nanotb/489` (`sr-26@044d816f`, 15m `seed=0` `/opt/start/data_ref` v2 = `0.2161122` `dev_bpb_tool_args`; H-Net peer `nanotb/604` `sr-36` = `0.2036418`).
+Prev (`job 12` -> `nanotb/607`): `sr-37/dref-v2-hnet-exp4-15m@58feb7db` — `dev_bpb_tool_args = 0.2339666` (`-0.16211` BPB over `nanotb/555` `0.396078`), `1,241` steps (`0.651B` tok), `ok=False` only on `+13.94s` wall (`total_seconds=913.94s`), all judge checks `True` (`causal=0.0, stateless=0.0`), dual-ascent PI router held `R in [1.52, 2.15]` cleanly.
+Active (`job 13`, queued): `sr-37/dref-v2-hnet-exp5-15m` (`/workspace/dref_v2_hnet_exp5_15m.tar.gz`, `sha256: 4de99b246552f9d52d2c0fe3d817a860819b2390da2118d1a42cc8edcc96b7e3`, `budget=900s`, `TTA=false`):
+- **16-Run (`8 Arms x 2 Seeds`) Unseen-Repo CRN Winner (`A6_fullrank_coord_muon_all`: `-0.49158` BPB over `exp4`, `2/2` seeds, `syn: 1.30395 -> 0.52919`)**:
+  1. Full-rank `D_byte = 1024 == D_main`, `I_byte = 2048` (`1L` `ByteScanBlock` encoder + `2L` hybrid `ByteScanBlock` + `ByteSlidingAttnBlock(W=128)` decoder), eliminating `exp4`'s `D_byte=512` bottleneck on `DualSurface` + `HomoConj-CE` + `MTP-{2,3}`.
+  2. Coordinate alignment (`coord_align = 1`: `I + N(0, 0.01)` `up_proj`/`down_proj` + outer `SublayerScale(2.0, 0.5)`) + `1/D` embedding init (`emb_1d_init = 1`) + `hnet_outer_muon = "all"` (`70` 2D matrices on `PE-NorMuonH`), resolving the unaligned-coordinate trap that made `outer_muon` fail at `D_byte=512` without `coord_align`.
+  3. `V=32,768` `12`-slot `SystemBodyMacro + IsoHomoCopyTikTok` (`AsyncTokenizerFitter` overlapped behind GPU preflight) + 4-channel `DualSurface` (`head_row_eq=0.15`) + `lrint_purecool=0` + `shifted_bos=0` + `ctx_warmup=2730` + `<tool_args>`-positive windows.
+- **Throughput & Stability (`~1,900+` steps, `0` mid-run recompiles, `0` tail clamps, `over_budget=False`)**:
+  - Constant `N_loc = 32,768` tok/GPU (`16Kx16 -> 32Kx8`, `262,144` tok/step) + static `m_fixed = 22,528` (`R_min = 1.455`, dominating `job 12` `R_min_obs = 1.52`) + `compile_blocks(dynamic=False)` + dual-ascent PI router (`gain = 0.08`).
+  - Exact `job 12`-calibrated wall reserves (`score_reserve_s = 54.0`, `post_reserve_s = 38.0`, `[clock_post_warm]` -> `~889.9s <= 900.0s`).
