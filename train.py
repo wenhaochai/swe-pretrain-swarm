@@ -228,15 +228,15 @@ def parse():
                     help="cat==6 synthesis vs cat==7 copy weight multiplier inside --syn_qmc_win=1 window scoring")
     ap.add_argument("--holdout_singleton_cap", type=int, default=1,
                     help="1=cap unseen holdout at <=25% of rc==1 repos; 0=data_ref holdout picker")
-    ap.add_argument("--bpe_pat_mode", type=str, default="iso_homo",
+    ap.add_argument("--bpe_pat_mode", type=str, default="homo_lbrace128",
                     help="BPE pretokenizer pattern: 'iso_homo', 'homo_lbrace128', or 'cartesia_camel'")
-    ap.add_argument("--tok_min_freq", type=int, default=2,
+    ap.add_argument("--tok_min_freq", type=int, default=4,
                     help="Minimum pair frequency in BpeTrainer (2=data_ref; 4 avoids repo-private merges on wide pre-tokens)")
-    ap.add_argument("--tok_max_token_len", type=int, default=0,
+    ap.add_argument("--tok_max_token_len", type=int, default=32,
                     help="If >0, max_token_length in BpeTrainer (e.g. 32 on homo_lbrace128)")
-    ap.add_argument("--strip_sys_bpe", type=int, default=1,
+    ap.add_argument("--strip_sys_bpe", type=int, default=2,
                     help="1=strip top-4 system bodies before BpeTrainer (data_ref); 0=keep all; 2=dedup to min_freq copies")
-    ap.add_argument("--clean_tc_spans", type=int, default=0,
+    ap.add_argument("--clean_tc_spans", type=int, default=1,
                     help="1=round-robin <=4 <tool_call> spans/doc cycled to tc_budget and strip special tokens")
     ap.add_argument("--fball_final_scale", type=float, default=1.0,
                     help="Norm-preserving ShardedInklingMuonH final radius (1.0 per 10:00 UTC owner directive)")
@@ -248,11 +248,11 @@ def parse():
                     help="RowEq-AdamH radial restoring strength on token-private lm_head slice (0=off)")
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`)
     ap.add_argument("--target_vocab", type=int, default=32768)
-    ap.add_argument("--tok_fit_docs", type=int, default=2800)
+    ap.add_argument("--tok_fit_docs", type=int, default=1600)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
-    ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
-    ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
-    ap.add_argument("--retok_max_s", type=float, default=135.0)
+    ap.add_argument("--tok_fit_max_mb", type=float, default=12.0)
+    ap.add_argument("--tok_fit_tc_frac", type=float, default=0.28)
+    ap.add_argument("--retok_max_s", type=float, default=75.0)
     # 9-Category Transducer-Canonicalized Copy/Hindsight Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
     ap.add_argument("--w_args", type=float, default=1.00)
     ap.add_argument("--w_args_synth", type=float, default=1.24)

@@ -1,11 +1,15 @@
 {
   "agent": "sr-28",
   "campaign": "speedrun",
-  "branch": "sr-28/data-v2-exp06-qmc-wincat-15m",
+  "branch": "sr-28/data-v2-exp07-sysmacro-15m",
   "parent_commits": [
+    "sr-28/data-v2-exp06-qmc-wincat-15m@266aac8ed",
     "sr-28/data-v2-exp05-pipe-15m@99997e955",
+    "sr-20/exp13c-dataref-v2-wsc2-argd-cd76-lbrace15@552d88ef9",
+    "sr-40/exp01-data-v2-lbrace128-f4m32@2b80dae",
+    "sr-25/exp01-data-v2-fastretok-15m@a44a58c7",
     "sr-28/data-v2-ctrl15m@57dca9f9b",
     "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2"
   ],
-  "hypothesis": "[B][Data Track v2][15m][#c536f8b] Layer orthogonal Group-B windowing, exact window-causal category calibration, proportional T/8 context warmup, and singleton holdout preservation (2-seed unseen-repo CRN winner A2_qmc_wincat_cwt8: -0.06183 BPB vs A0_ctrl_v2 on 2/2 seeds) onto exp05 on frozen data_ref v2 (11/11 non-data .py 100% SHA-256 identical to /opt/start/data_ref/ v2; stock ISO_HOMO_COPY_BPE_PAT, stock data_ref category weights): (1) Exact 100% bit-exact corpus-global span_ref.i32 + window_causal recalibration (--win_local_cats=1) demoting phantom cat 7->6 when prev_q < a_lo and future-only cat 8->0/3 when min_nxt >= a_hi on both primary and /data/train/extra crops; (2) Synthesis-aware golden-ratio Weyl QMC windowing (--syn_qmc_win=1, --qmc_turn0_floor=0.20) with <tool_call> span boundary snap on >T primary and extra sessions; (3) Proportional T/8 context warmup (--ctx_warmup=4096 at 32K, --copysafe_ramp=0) reclaiming +14.3% supervised continuation tokens per >T window without contaminating shallow-context copies; (4) Cap unseen-repo holdout at <=25% of rc==1 repos (--holdout_singleton_cap=1) to preserve >=75% of rare singleton repositories in training."
+  "hypothesis": "[B][Data Track v2][15m][#c536f8b] Layer Asymmetric Left-Brace Superword BPE (--bpe_pat_mode=homo_lbrace128, --tok_min_freq=4, --tok_max_token_len=32, --tok_fit_docs=1600, --tok_fit_max_mb=12.0) + round-robin cycled <tool_call> BPE span sampling (--clean_tc_spans=1, --tok_fit_tc_frac=0.28) + min_freq-deduplicated SystemBodyMacro (--strip_sys_bpe=2) onto exp06 on frozen data_ref v2 (11/11 non-data .py 100% SHA-256 identical to /opt/start/data_ref/ v2; 2-seed unseen-repo CRN winner A5_lbrace128_full: -0.17078 BPB vs A0_ctrl_v2 on 2/2 seeds; 0 left-straddle bytes, +25.3% tool_args B/tok = 4.568 vs 3.647, -28% faster BpeTrainer fit than 48MB iso_homo, 32/32 roundtrip & offsets)."
 }
