@@ -244,6 +244,10 @@ def parse():
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
     ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
+    ap.add_argument("--shifted_bos", type=int, default=1,
+                    help="1=place bos_id at pos 0 of shifted >T windows matching nanotb/bpb.py:76")
+    ap.add_argument("--scorer_exact_cal", type=int, default=1,
+                    help="1=bpb.py-exact BOS-prepended eos-stripped L=T-1 sliding-window SWA & 1/T* calibration")
     ap.add_argument("--retok_max_s", type=float, default=135.0)
     # 9-Category Transducer-Canonicalized Copy/Hindsight Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
     ap.add_argument("--w_args", type=float, default=1.00)
@@ -318,7 +322,7 @@ def parse():
     ap.add_argument("--b1_post_reserve_s", type=float, default=150.0)
     ap.add_argument("--b1_arm_ids", type=str, default="")
     ap.add_argument("--holdout_docs", type=int, default=80)
-    ap.add_argument("--post_reserve_s", type=float, default=33.0)
+    ap.add_argument("--post_reserve_s", type=float, default=28.0)
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m1_layers", type=int, default=16)
     ap.add_argument("--m1_hidden", type=int, default=0)
@@ -331,7 +335,7 @@ def parse():
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
     ap.add_argument("--target_train_wall", type=float, default=0.0)
-    ap.add_argument("--horizon_wide64", type=int, default=1)
+    ap.add_argument("--horizon_wide64", type=int, default=0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -590,6 +594,79 @@ class AsyncMetadataScanner:
                     os.unlink(self._tmp_path)
                 except OSError:
                     pass
+
+
+class AsyncTokenizerFitter:
+    """Rank-0 child-process CopyTikTok + extra_stream discovery overlapped behind ~72s GPU preflight."""
+
+    def __init__(self, cfg: dict, timeout_s: float = 180.0):
+        self.cfg = dict(cfg)
+        self.timeout_s = float(timeout_s)
+        self._t0 = time.perf_counter()
+        self._proc = None
+        self._cfg_path = None
+        self._disc_path = None
+        try:
+            fd_c, self._cfg_path = tempfile.mkstemp(prefix="nanotb_tokcfg_", suffix=".json")
+            os.close(fd_c)
+            fd_d, self._disc_path = tempfile.mkstemp(prefix="nanotb_tokdisc_", suffix=".pkl")
+            os.close(fd_d)
+            os.unlink(self._disc_path)
+            self.cfg["out_disc_path"] = self._disc_path
+            with open(self._cfg_path, "w", encoding="utf-8") as fc:
+                json.dump(self.cfg, fc)
+            env = dict(os.environ)
+            env["CUDA_VISIBLE_DEVICES"] = ""
+            env["LOCAL_RANK"] = "tokfit"
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["OMP_NUM_THREADS"] = "1"
+            env["MKL_NUM_THREADS"] = "1"
+            self._proc = subprocess.Popen(
+                [sys.executable, "-B", os.path.abspath(__file__), "--_fit_tok_worker", self._cfg_path],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+        except Exception:
+            self._cleanup()
+            self._proc = None
+
+    def _cleanup(self):
+        for p in (self._cfg_path, self._disc_path):
+            if p and os.path.exists(p):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+
+    def join(self):
+        if self._proc is None:
+            return False, None, time.perf_counter() - self._t0, "not_started"
+        try:
+            rem = max(2.0, self.timeout_s - (time.perf_counter() - self._t0))
+            try:
+                _, err_b = self._proc.communicate(timeout=rem)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                self._proc.wait()
+                return False, None, time.perf_counter() - self._t0, f"timeout>{self.timeout_s:.0f}s"
+            rc = self._proc.returncode
+            if rc != 0:
+                msg = (err_b or b"").decode("utf-8", "ignore")[-240:]
+                return False, None, time.perf_counter() - self._t0, f"rc={rc}:{msg}"
+            out_tok = self.cfg.get("out_tok_path", "")
+            if not (out_tok and os.path.isfile(out_tok)):
+                return False, None, time.perf_counter() - self._t0, "missing_out_tok"
+            disc = None
+            if self._disc_path and os.path.isfile(self._disc_path):
+                import pickle
+                with open(self._disc_path, "rb") as fd:
+                    disc = pickle.load(fd)
+            return True, disc, time.perf_counter() - self._t0, None
+        except Exception as exc:
+            return False, None, time.perf_counter() - self._t0, repr(exc)
+        finally:
+            self._cleanup()
 
 
 # ----------------------------------------------------------------------- runtime-adaptive CopyTikTok fitting & retok
@@ -2082,12 +2159,29 @@ def build_eval_aligned_bins(
                         lo_w = slo + w * S
                         hi_w = lo_w + T
                         sf_w = warm
+                    if cands and lo_w == cands[-1][0]:
+                        continue
                     c = (lo_w, hi_w, sf_w)
                     cands.append(c)
                     if has_args_fn(lo_w + sf_w, hi_w):
                         pos_cands.append(c)
                 pool_c = pos_cands if pos_cands else cands
                 pick = pool_c[(ep_i + hv) % len(pool_c)]
+                if ep_i >= max(2, len(pool_c)) and (n - T) > 1:
+                    base_lo = pick[0] - slo
+                    jit_span = min(S // 2, n - T)
+                    if jit_span > 0:
+                        for att in range(4):
+                            z = (((hv + att + 1) * 0x9E3779B97F4A7C15) ^ ((ep_i + 1) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
+                            z = ((z ^ (z >> 30)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+                            delta = int(z % (2 * jit_span + 1)) - jit_span
+                            cand_rel = max(0, min(n - T, base_lo + delta))
+                            cand_lo = slo + cand_rel
+                            cand_hi = cand_lo + T
+                            cand_sf = 0 if cand_rel == 0 else min(warm, cand_rel)
+                            if (not pos_cands) or has_args_fn(cand_lo + cand_sf, cand_hi):
+                                pick = (cand_lo, cand_hi, cand_sf)
+                                break
                 full_bins.append([(s_idx, pick[0], pick[1], pick[2])])
             else:
                 w = (ep_i + hv) % n_win
@@ -2358,8 +2452,9 @@ def assemble_and_tag_bin_fast(
     bos_id: int,
     eos_id: int,
     canon_lut: np.ndarray = None,
+    shifted_bos: bool = True,
 ):
-    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` with exact left-crop cat-7->6 causal repair."""
+    """Zero-regex O(memcpy) bin assembly with bpb.py-exact shifted BOS sink & left-crop cat-7->6 causal repair."""
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
@@ -2367,6 +2462,8 @@ def assemble_and_tag_bin_fast(
     for s_idx, a_lo, a_hi, sf in segs:
         L = a_hi - a_lo
         ids[pos:pos + L] = toks[a_lo:a_hi]
+        if shifted_bos and sf >= 1 and L >= 2 and int(ids[pos]) != bos_id:
+            ids[pos] = bos_id
         if sf < L and s_idx >= 0:
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
@@ -2414,6 +2511,7 @@ class StageLoader:
         autostart: bool = True,
         extra_stream=None,
         canon_lut: np.ndarray = None,
+        shifted_bos: bool = True,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
@@ -2429,6 +2527,7 @@ class StageLoader:
         self.pack_fn = pack_fn
         self.extra_stream = extra_stream
         self.canon_lut = canon_lut
+        self.shifted_bos = bool(shifted_bos)
 
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
@@ -2571,7 +2670,8 @@ class StageLoader:
                         rank_bin_pos += 1
                         self._prim_bins_done += 1
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id, self.canon_lut
+                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
+                            self.canon_lut, self.shifted_bos,
                         )
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
@@ -3043,9 +3143,37 @@ def _run_main():
             if (rank == 0 and not int(args.sub10_proxy))
             else None
         )
+        smoke_early = 0 < int(args.max_steps) <= 16
+        tok_fitter = None
         _extra_disc_box = [None]
         _extra_disc_thr = None
-        if rank == 0 and int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+        if (
+            rank == 0
+            and (device.type == "cuda" or os.environ.get("ASYNC_TOK_FORCE_CPU") == "1")
+            and int(args.preflight)
+            and not smoke_early
+            and not int(args.sub10_proxy)
+        ):
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                tok_fitter = AsyncTokenizerFitter(
+                    {
+                        "train_dir": train_dir,
+                        "tok_src_path": tok_src_path,
+                        "out_tok_path": os.path.join(args.out, "custom_tok.json"),
+                        "target_vocab": int(args.target_vocab),
+                        "fit_docs": int(args.tok_fit_docs),
+                        "seed": int(args.seed),
+                        "slice_toks": int(args.tok_fit_slice_toks),
+                        "max_mb": float(args.tok_fit_max_mb),
+                        "tc_frac": float(args.tok_fit_tc_frac),
+                        "do_extra": bool(int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None),
+                    }
+                )
+            except Exception:
+                traceback.print_exc()
+                tok_fitter = None
+        elif rank == 0 and int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
             def _bg_extra_disc():
                 try:
                     _extra_disc_box[0] = ES.auto_discover_subsets(train_dir)
@@ -3055,7 +3183,6 @@ def _run_main():
             _extra_disc_thr = threading.Thread(target=_bg_extra_disc, daemon=True)
             _extra_disc_thr.start()
 
-        smoke_early = 0 < int(args.max_steps) <= 16
         if device.type == "cuda" and int(args.preflight) and not smoke_early:
             T_pf = int(args.seq_len)
             B_pf = max(world, (int(args.batch) // world) * world)
@@ -3176,30 +3303,47 @@ def _run_main():
         if rank == 0:
             try:
                 os.makedirs(args.out, exist_ok=True)
-                if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
-                    if _extra_disc_thr is not None:
-                        _extra_disc_thr.join(timeout=30.0)
-                        extra_disc_pre = _extra_disc_box[0]
-                    if extra_disc_pre is None:
-                        try:
-                            extra_disc_pre = ES.auto_discover_subsets(train_dir)
-                        except Exception:
-                            traceback.print_exc()
-                            extra_disc_pre = None
-                extra_gz_p = list((extra_disc_pre or {}).get("paths", {}).values())
                 tok_out_tmp = os.path.join(args.out, "custom_tok.json")
-                ctok = fit_copy_tokenizer(
-                    src_toks, src_offs, src_dec,
-                    target_vocab=args.target_vocab,
-                    fit_docs=args.tok_fit_docs,
-                    seed=args.seed,
-                    exclude_src_set=pre_hold_src,
-                    slice_toks=args.tok_fit_slice_toks,
-                    max_mb=args.tok_fit_max_mb,
-                    tc_frac=args.tok_fit_tc_frac,
-                    extra_gz_paths=extra_gz_p,
-                )
-                ctok.save(tok_out_tmp)
+                used_async_tok = False
+                if tok_fitter is not None and not pre_hold_src:
+                    t_jw0 = time.perf_counter()
+                    ok_af, disc_af, dt_af, err_af = tok_fitter.join()
+                    dt_jw = time.perf_counter() - t_jw0
+                    if ok_af:
+                        ctok = M.CopyTikTok.load(tok_out_tmp)
+                        extra_disc_pre = disc_af
+                        used_async_tok = True
+                        print(
+                            f"[async_tok_fit] overlapped CopyTikTok V={ctok.vocab_size} during GPU preflight "
+                            f"(join_wait={dt_jw:.2f}s, total_bg={dt_af:.2f}s)",
+                            flush=True,
+                        )
+                    else:
+                        print(f"[async_tok_fit] fallback to sync fit ({err_af})", flush=True)
+                if not used_async_tok:
+                    if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+                        if _extra_disc_thr is not None:
+                            _extra_disc_thr.join(timeout=30.0)
+                            extra_disc_pre = _extra_disc_box[0]
+                        if extra_disc_pre is None:
+                            try:
+                                extra_disc_pre = ES.auto_discover_subsets(train_dir)
+                            except Exception:
+                                traceback.print_exc()
+                                extra_disc_pre = None
+                    extra_gz_p = list((extra_disc_pre or {}).get("paths", {}).values())
+                    ctok = fit_copy_tokenizer(
+                        src_toks, src_offs, src_dec,
+                        target_vocab=args.target_vocab,
+                        fit_docs=args.tok_fit_docs,
+                        seed=args.seed,
+                        exclude_src_set=pre_hold_src,
+                        slice_toks=args.tok_fit_slice_toks,
+                        max_mb=args.tok_fit_max_mb,
+                        tc_frac=args.tok_fit_tc_frac,
+                        extra_gz_paths=extra_gz_p,
+                    )
+                    ctok.save(tok_out_tmp)
             except BaseException as exc:
                 traceback.print_exc()
                 tok_err_bcast = [repr(exc)]
@@ -3279,7 +3423,7 @@ def _run_main():
                         b_eff_h = max(world, (int(args.batch) // max(1, world)) * max(1, world))
                         est_wide64_prim = float(args.max_steps) * float(b_eff_h) * float(args.seq_len) * prim_sh
                     else:
-                        raw_b_env = float(os.environ.get("SPEEDRUN_BUDGET_SECONDS", "0") or 0.0)
+                        raw_b_env = float(os.environ.get("SPEEDRUN_BUDGET_SECONDS", "0") or clock.budget_seconds())
                         hw_cap = max(60.0, raw_b_env - (180.0 if raw_b_env >= 7200.0 else 65.0)) if raw_b_env > 0.0 else 0.0
                         tw_est = float(args.target_train_wall) if float(args.target_train_wall) > 0.0 else hw_cap
                         if hw_cap > 0.0 and tw_est > 0.0:
@@ -3616,7 +3760,9 @@ def _run_main():
                 pb_lens = np.array([len(b) for b in ctok.pb], dtype=np.int64)
                 T_w = int(mdl.c["seq_len"])
                 eval_len = max(T_w, max_local_toks)
-                stride = max(1, T_w // 2)
+                use_sec = bool(args.scorer_exact_cal)
+                L_win = max(2, T_w - 1) if use_sec else T_w
+                stride = max(1, L_win // 2)
                 max_wins = 1 if smoke_mode else 2
                 # Longest-first round-robin sharding balances GPU wall time before dist.all_reduce
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
@@ -3634,6 +3780,60 @@ def _run_main():
 
                 for d in local_docs:
                     lo, hi = int(offs[d, 0]), int(offs[d, 1])
+                    if use_sec:
+                        b_lo = (lo + 1) if (hi > lo and int(toks[lo]) == ctok.bos_id) else lo
+                        b_hi = (hi - 1) if (hi > b_lo and int(toks[hi - 1]) == ctok.eos_id) else hi
+                        n = b_hi - b_lo
+                        if n < 1:
+                            continue
+                        pos = 0
+                        prev = 0
+                        nw = 0
+                        while pos < n and nw < max_wins:
+                            end = min(n, pos + L_win)
+                            seg_ids = np.asarray(toks[b_lo + pos : b_lo + end], dtype=np.int64)
+                            seg_cats = np.asarray(cats_mmap[b_lo + pos : b_lo + end], dtype=np.uint8)
+                            if len(seg_ids) >= 1:
+                                s_rel = max(0, prev - pos)
+                                tgt_cats = seg_cats[s_rel:]
+                                elig_rel = np.flatnonzero((tgt_cats == 6) | (tgt_cats == 7))
+                                if len(elig_rel) > 0:
+                                    x_np = np.empty(len(seg_ids) + 1, dtype=np.int64)
+                                    x_np[0] = ctok.bos_id
+                                    x_np[1:] = seg_ids
+                                    ids_t, cu_t, mx_w = _prep_eval_window(
+                                        x_np, eval_len, ctok.bos_id, ctok.eos_id, device
+                                    )
+                                    h = mdl.hidden(ids_t, cu_t, mx_w)
+                                    k_seg = elig_rel + s_rel
+                                    h_idx = torch.from_numpy(k_seg).to(device=device, dtype=torch.long)
+                                    y_idx = torch.from_numpy(k_seg + 1).to(device=device, dtype=torch.long)
+                                    h_sel = h.index_select(0, h_idx)
+                                    y_sel = ids_t.index_select(0, y_idx)
+                                    W_cast = W.to(h_sel.dtype)
+                                    nll_parts = []
+                                    for i0 in range(0, int(h_sel.shape[0]), 4096):
+                                        logits_c = (h_sel[i0 : i0 + 4096] @ W_cast.t()).float()
+                                        nll_parts.append(F.cross_entropy(logits_c, y_sel[i0 : i0 + 4096], reduction="none"))
+                                    nll_vec = torch.cat(nll_parts, dim=0).double().cpu().numpy()
+                                    e_cats = tgt_cats[elig_rel]
+                                    e_bytes = pb_lens[seg_ids[k_seg]].astype(np.float64)
+                                    tot_nll += float(nll_vec.sum())
+                                    tot_b += float(e_bytes.sum())
+                                    m_syn = (e_cats == 6)
+                                    if np.any(m_syn):
+                                        syn_nll += float(nll_vec[m_syn].sum())
+                                        syn_b += float(e_bytes[m_syn].sum())
+                                    m_cpy = (e_cats == 7)
+                                    if np.any(m_cpy):
+                                        cpy_nll += float(nll_vec[m_cpy].sum())
+                                        cpy_b += float(e_bytes[m_cpy].sum())
+                            prev = end
+                            nw += 1
+                            if end >= n:
+                                break
+                            pos += stride
+                        continue
                     n = hi - lo
                     if n < 2:
                         continue
@@ -3717,7 +3917,9 @@ def _run_main():
                 pb_lens = np.array([len(b) for b in ctok.pb], dtype=np.int64)
                 T_w = int(mdl.c["seq_len"])
                 eval_len = max(T_w, max_local_toks)
-                stride = max(1, T_w // 2)
+                use_sec = bool(args.scorer_exact_cal)
+                L_win = max(2, T_w - 1) if use_sec else T_w
+                stride = max(1, L_win // 2)
                 max_wins = 1 if smoke_mode else 2
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
                 local_docs = sorted_docs[rank::world]
@@ -3727,6 +3929,49 @@ def _run_main():
                 nll_sums = torch.zeros(n_t + 1, dtype=torch.float64, device=device)
                 for d in local_docs:
                     lo, hi = int(offs[d, 0]), int(offs[d, 1])
+                    if use_sec:
+                        b_lo = (lo + 1) if (hi > lo and int(toks[lo]) == ctok.bos_id) else lo
+                        b_hi = (hi - 1) if (hi > b_lo and int(toks[hi - 1]) == ctok.eos_id) else hi
+                        n = b_hi - b_lo
+                        if n < 1:
+                            continue
+                        pos = 0
+                        prev = 0
+                        nw = 0
+                        while pos < n and nw < max_wins:
+                            end = min(n, pos + L_win)
+                            seg_ids = np.asarray(toks[b_lo + pos : b_lo + end], dtype=np.int64)
+                            seg_cats = np.asarray(cats_mmap[b_lo + pos : b_lo + end], dtype=np.uint8)
+                            if len(seg_ids) >= 1:
+                                s_rel = max(0, prev - pos)
+                                tgt_cats = seg_cats[s_rel:]
+                                elig_rel = np.flatnonzero((tgt_cats == 6) | (tgt_cats == 7))
+                                if len(elig_rel) > 0:
+                                    x_np = np.empty(len(seg_ids) + 1, dtype=np.int64)
+                                    x_np[0] = ctok.bos_id
+                                    x_np[1:] = seg_ids
+                                    ids_t, cu_t, mx_w = _prep_eval_window(
+                                        x_np, eval_len, ctok.bos_id, ctok.eos_id, device
+                                    )
+                                    h = mdl.hidden(ids_t, cu_t, mx_w)
+                                    k_seg = elig_rel + s_rel
+                                    h_idx = torch.from_numpy(k_seg).to(device=device, dtype=torch.long)
+                                    y_idx = torch.from_numpy(k_seg + 1).to(device=device, dtype=torch.long)
+                                    h_sel = h.index_select(0, h_idx)
+                                    y_sel = ids_t.index_select(0, y_idx)
+                                    W_cast = W.to(h_sel.dtype)
+                                    for i0 in range(0, int(h_sel.shape[0]), 4096):
+                                        lg = (h_sel[i0 : i0 + 4096] @ W_cast.t()).float()
+                                        yy = y_sel[i0 : i0 + 4096]
+                                        for ti, inv_t in enumerate(inv_ts):
+                                            nll_sums[ti] += F.cross_entropy(lg * inv_t, yy, reduction="sum").double()
+                                    nll_sums[n_t] += float(pb_lens[seg_ids[k_seg]].sum())
+                            prev = end
+                            nw += 1
+                            if end >= n:
+                                break
+                            pos += stride
+                        continue
                     n = hi - lo
                     if n < 2:
                         continue
@@ -4218,6 +4463,7 @@ def _run_main():
                     toks, cats_mmap, T_s, B_s, rank, world, m_seed + 1000,
                     ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                     canon_lut=tagger.canon_lut,
+                    shifted_bos=bool(args.shifted_bos),
                 )
                 for _ in range(n_warm):
                     b_warm = warm_loader.next(device)
@@ -4282,6 +4528,7 @@ def _run_main():
                 start_ep=0, start_frac=0.0,
                 extra_stream=extra_stream,
                 canon_lut=tagger.canon_lut,
+                shifted_bos=bool(args.shifted_bos),
             )
             first_batch = loader.next(device)
 
@@ -4569,6 +4816,7 @@ def _run_main():
                             start_ep=0, start_frac=0.0,
                             extra_stream=extra_stream,
                             canon_lut=tagger.canon_lut,
+                            shifted_bos=bool(args.shifted_bos),
                         )
                         if rank == 0:
                             print(
@@ -4613,6 +4861,7 @@ def _run_main():
                             start_ep=ep_next, start_frac=frac_next,
                             extra_stream=extra_stream,
                             canon_lut=tagger.canon_lut,
+                            shifted_bos=bool(args.shifted_bos),
                         )
                         if rank == 0:
                             print(
@@ -4667,7 +4916,7 @@ def _run_main():
                 bpb_final, syn_final, cpy_final = _eval_static_val_bpb(model, val_sub)
                 tbpb_final, _, _ = (
                     _eval_static_val_bpb(model, train_probe_docs)
-                    if train_probe_docs else (0.0, 0.0, 0.0)
+                    if (train_probe_docs and bool(args.eval_curve)) else (0.0, 0.0, 0.0)
                 )
 
                 cand_names = []
@@ -4707,7 +4956,7 @@ def _run_main():
                 tbpb_best = (
                     tbpb_final
                     if best_name == "final"
-                    else (_eval_static_val_bpb(model, train_probe_docs)[0] if train_probe_docs else 0.0)
+                    else (_eval_static_val_bpb(model, train_probe_docs)[0] if (train_probe_docs and bool(args.eval_curve)) else 0.0)
                 )
                 swa_info = {
                     "enabled": bool(best_name != "final"),
@@ -4977,7 +5226,48 @@ def _run_main():
                 pass
 
 
+def _run_fit_tok_worker(cfg_path: str):
+    import pickle
+
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    extra_disc = None
+    if cfg.get("do_extra") and ES is not None:
+        try:
+            extra_disc = ES.auto_discover_subsets(cfg["train_dir"])
+        except Exception:
+            extra_disc = None
+    if extra_disc is not None and cfg.get("out_disc_path"):
+        tmp_d = cfg["out_disc_path"] + ".tmp"
+        with open(tmp_d, "wb") as fd:
+            pickle.dump(extra_disc, fd, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp_d, cfg["out_disc_path"])
+    extra_gz_p = list((extra_disc or {}).get("paths", {}).values())
+    src_toks, src_offs = load_source_tokens(cfg["train_dir"])
+    src_dec = SourceDecoder(cfg["tok_src_path"])
+    ctok = fit_copy_tokenizer(
+        src_toks,
+        src_offs,
+        src_dec,
+        target_vocab=int(cfg["target_vocab"]),
+        fit_docs=int(cfg["fit_docs"]),
+        seed=int(cfg["seed"]),
+        exclude_src_set=set(),
+        slice_toks=int(cfg["slice_toks"]),
+        max_mb=float(cfg["max_mb"]),
+        tc_frac=float(cfg["tc_frac"]),
+        extra_gz_paths=extra_gz_p,
+    )
+    os.makedirs(os.path.dirname(cfg["out_tok_path"]), exist_ok=True)
+    tmp_tok = cfg["out_tok_path"] + ".async_tmp"
+    ctok.save(tmp_tok)
+    os.replace(tmp_tok, cfg["out_tok_path"])
+
+
 def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == "--_fit_tok_worker":
+        _run_fit_tok_worker(sys.argv[2])
+        return
     _run_main()
 
 

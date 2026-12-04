@@ -827,6 +827,8 @@ def _mp_worker_main(
                 w_elig = np.ones(T, dtype=np.uint8)
                 if sf > 0:
                     w_elig[:sf] = 0
+                    if off > 0 and len(w_ids) >= 2:
+                        w_ids[0] = bos_id
                     if sf < T:
                         _retag_left_cropped_c7(w_ids, w_cats[sf:], sf, wtag.canon_lut)
                 if not _emit_to_ring(w_ids, w_cats, w_elig, T, gen):
@@ -1513,6 +1515,8 @@ class ExtraWindowStream:
                     w_elig = np.ones(T, dtype=bool)
                     if sf > 0:
                         w_elig[:sf] = False
+                        if off > 0 and len(w_ids) >= 2:
+                            w_ids[0] = self.bos_id
                         _clut = getattr(self.tagger, "canon_lut", None)
                         if sf < T and _clut is not None:
                             _retag_left_cropped_c7(w_ids, w_cats[sf:], sf, _clut)
