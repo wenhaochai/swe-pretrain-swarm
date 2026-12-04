@@ -1,0 +1,21 @@
+{
+  "job": 3,
+  "submission_sha256": "927d503e6dded41d78bbf417cdb220563b36549563c195c61106fc87d3200874",
+  "dev_bpb_tool_args": 0.2338412479247851,
+  "dev_bpb": 0.24323564147464766,
+  "dev_bpb_tool_call": 0.21427220570687772,
+  "dev_bpb_reply": 0.4540992269869699,
+  "dev_bpb_all": 0.4656878436051855,
+  "steps": 1453,
+  "train_wall_seconds": 805.4443291299976,
+  "score_seconds": 41.28114600223489,
+  "total_seconds": 846.7413429969456,
+  "budget_seconds": 900.0,
+  "ok": true,
+  "over_budget": false,
+  "causal_check": true,
+  "stateless_check": true,
+  "roundtrip_check": true,
+  "dev_access": [],
+  "notes": "NEGATIVE RESULT (0.233841 vs peer #1 sr-24/data-v2-b06-15m 0.202910): (1) 131.9s pre-setup overhead left only 630.1s train_budget (1,453 steps); (2) homo_lbrace128 + cyctc28 + dead_elide_3g + wsc2 + aggressive anneal_min_src=0.04 regressed unseen <tool_args> BPB at 32K x 8 scale (confirmed in Wave 7A/7B CPU ablations where stock ISO_HOMO_COPY_BPE_PAT + poswin + cw12 + sr37 beat stock v2 by -0.5048 BPB across 3/3 seeds while QMC+wsc1 regressed +0.0257 BPB)."
+}
