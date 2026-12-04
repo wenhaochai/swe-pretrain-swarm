@@ -44,5 +44,6 @@
     "Orthogonal Addition #1 over b06: AsyncTokFitter subprocess overlapped behind _run_early_gpu_preflight (~75s), reclaiming +28s = +65 extra 32K x 8 steps (~1,595-1,610 steps vs b06's 1,531 steps) with 100% bit-exact custom_tok.json",
     "Orthogonal Addition #2 over b06: window-causal orphan-copy promotion (--win_copy_fix 1, copysafe_hw=0, win_src_demote=0) promoting cropped-window orphan cat==7 -> cat==6 in both /data/train and /data/train/extra when the 2-gram antecedent lies outside the cropped window"
   ],
-  "status": "ready_to_submit_job_13"
+  "status": "queued_job_13",
+  "job_id": 13
 }
