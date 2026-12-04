@@ -1,7 +1,15 @@
 {
   "submission_sha256": "d4200d4026bb488ecf4364de738c4b5d7a615107ab74ed5f916eb9e1588f672a",
-  "dev_bpb": null,
-  "notes": "Exact 15m Data Track v2 control of /opt/start/data_ref",
   "job": 6,
-  "status": "submitted (job=6 at ~01:33 UTC, 15m data_ref v2 personal control, budget=900s, target_train_wall=810s)"
+  "ok": true,
+  "over_budget": false,
+  "dev_bpb_tool_args": 0.21793420603697666,
+  "dev_bpb": 0.21707,
+  "reply_bpb": 0.379237,
+  "tool_call_bpb": 0.194795,
+  "steps": 1284,
+  "train_wall_seconds": 828.77,
+  "score_seconds": 39.58,
+  "total_seconds": 868.36,
+  "notes": "Completed 15m Data Track v2 personal control of /opt/start/data_ref (11/11 non-data .py SHA-256 identical; threaded extra_stream caused +130 ms/step GIL stall across steps 400..800)"
 }

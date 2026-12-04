@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "87a30b1603bbf69293ce8e36e3a8f57b31bda1dc26c5460c92fc95ac0fa8e06d",
+  "budget_seconds": 3600,
+  "dev_bpb_tool_args": null,
+  "notes": "Pre-staged 1h (3600s) Data Track v2 confirmation build of exp23_superstack (target_train_wall=3524, post_reserve=26)"
+}
