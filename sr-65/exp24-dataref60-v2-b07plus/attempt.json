@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "7f8cd7ac385629b2595575534bfa200a9ff2686ff9f52491673bb5e5a0ee8a7f",
+  "budget_seconds": 3600,
+  "dev_bpb_tool_args": null,
+  "notes": "Data Track v2 (3600s) b07plus on frozen data_ref v2 (11/11 non-data .py SHA-256 identical): 1h-safe stock WSD + ISO_HOMO_COPY_BPE_PAT + 12-slot SystemBodyMacro + window-local _retag_left_cropped_c7 (0 span_ref.i32) + shifted_bos=0 + ctx_warmup=4096 (T//8) + AsyncTokenizerFitter + 4.35x raw-DEFLATE AsyncMetadataScanner/extra_stream + clock.budget_seconds() horizon_wide64 + _PAD_STRIDE=64 + K=8 /dev/shm extra_stream",
+  "job": null,
+  "status": "staged_verified"
+}

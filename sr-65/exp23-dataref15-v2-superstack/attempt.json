@@ -1,8 +1,15 @@
 {
   "submission_sha256": "4042bc02746545cc1e544715c54925d85c10ba6412ff1219dcc323a52de81259",
   "budget_seconds": 900,
-  "dev_bpb_tool_args": null,
+  "dev_bpb_tool_args": 0.21568156399820937,
   "notes": "15m Data Track v2 Superstack (Job 7): STACK_w456 + shifted_bos + rr_clean_tc + early AsyncMetadataScanner + _PAD_STRIDE=64 + fast_swa_sweep(6) + target_train_wall=824/post_reserve=26 on frozen data_ref v2 (0-byte diff on 11/11 non-data .py)",
   "job": 7,
-  "status": "submitted (job=7 at 2026-12-04T04:30:07Z)"
+  "status": "completed (ok=True; superseded by exp24 removing arg_qmc_win, span_ref.i32 overflow, lrint_pure_cool, shifted_bos=1)",
+  "dev_bpb": 0.22056244348735496,
+  "dev_bpb_reply": 0.3954921582253466,
+  "dev_bpb_tool_call": 0.19653475020698977,
+  "steps": 1613,
+  "train_wall_seconds": 831.448972246144,
+  "total_seconds": 873.1585601738188,
+  "delta_vs_job6_ctrl": -0.002252
 }
