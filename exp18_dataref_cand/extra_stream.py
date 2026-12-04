@@ -925,7 +925,7 @@ class ExtraWindowStream:
         lang_sorted_stride: int = 2,
         n_workers: int = 2,
         win_copy_fix: bool = True,
-        arg_only_warmup: bool = True,
+        arg_only_warmup: bool = False,
     ):
         self.train_dir = train_dir
         self.extra_dir = os.path.join(train_dir, "extra")

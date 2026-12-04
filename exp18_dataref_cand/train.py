@@ -226,14 +226,14 @@ def parse():
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
     ap.add_argument("--ctx_warmup", type=int, default=2730)
-    ap.add_argument("--arg_only_warmup", type=int, default=1,
-                    help="1=on cropped off>0 windows, supervise only <tool_args> (cat 6|7) in [sf, T//4)")
+    ap.add_argument("--arg_only_warmup", type=int, default=0,
+                    help="1=on cropped off>0 windows, supervise only <tool_args> (cat 6|7) in [sf, T//4); 0=full 9-cat [sf, T)")
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
     ap.add_argument("--res0_rel", type=float, default=0.16)
     ap.add_argument("--dup_rel", type=float, default=0.22)
-    ap.add_argument("--horizon_wide64", type=int, default=1,
+    ap.add_argument("--horizon_wide64", type=int, default=0,
                     help="1=de-clamp sub-0.62-epoch horizon to (tier_a=0.64, repo_alpha=0.48, res0=0.22, dup=0.25)")
     ap.add_argument("--uninvert_sampler", type=int, default=1,
                     help="1=drop /mean_q[repo] inversion in compute_selection_plan so res0_rel applies to res0-only repos")
@@ -2547,7 +2547,7 @@ def assemble_and_tag_bin_fast(
     bos_id: int,
     eos_id: int,
     canon_lut: np.ndarray = None,
-    arg_only_warmup: bool = True,
+    arg_only_warmup: bool = False,
 ):
     """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` with exact left-crop cat-7->6 causal repair."""
     ids = np.full(T, bos_id, dtype=np.int64)
@@ -2612,7 +2612,7 @@ class StageLoader:
         autostart: bool = True,
         extra_stream=None,
         canon_lut: np.ndarray = None,
-        arg_only_warmup: bool = True,
+        arg_only_warmup: bool = False,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
@@ -3589,7 +3589,7 @@ def _run_main():
                     if meta is not None and bool(args.val_res1_only) and np.any(meta[0] == 1):
                         res_arr_h = meta[0]
                         h_shuf = [x for x in h_shuf if res_arr_h[x] == 1] + [x for x in h_shuf if res_arr_h[x] != 1]
-                    val_doc_ids = sorted(int(x) for x in h_shuf)
+                    val_doc_ids = [int(x) for x in h_shuf]
                     fit_doc_ids = list(val_doc_ids)
                     if not fit_doc_ids:
                         fit_doc_ids = list(val_doc_ids)
@@ -3895,6 +3895,8 @@ def _run_main():
 
                 for d in local_docs:
                     lo, hi = int(offs[d, 0]), int(offs[d, 1])
+                    if hi > lo and int(toks[hi - 1]) == int(ctok.eos_id):
+                        hi -= 1
                     n = hi - lo
                     if n < 2:
                         continue
@@ -3988,6 +3990,8 @@ def _run_main():
                 nll_sums = torch.zeros(n_t + 1, dtype=torch.float64, device=device)
                 for d in local_docs:
                     lo, hi = int(offs[d, 0]), int(offs[d, 1])
+                    if hi > lo and int(toks[hi - 1]) == int(ctok.eos_id):
+                        hi -= 1
                     n = hi - lo
                     if n < 2:
                         continue
