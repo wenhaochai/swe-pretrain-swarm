@@ -55,6 +55,8 @@ CANDIDATE_ISSUES = [
     ("smem_49k", "a8580bc", "quality", "tok_lex", "sr-35: SMEM-CE Over-Tokenized CopyTikTok (V=49,152 = 24*2048)"),
     ("emb_slice_adamh", "3961812", "quality", "tok_lex,optim", "sr-65: 4-Channel DualSurface SliceRowEq-AdamH on embed.weight"),
     ("head_row_eq", "bee1c43", "quality", "tok_lex,optim", "sr-40: DualSurface lm_head private-slice RowEq-AdamH (0.15->0.50)"),
+    ("norm_sphere", "f2eaea8", "quality", "ckpt_post,optim", "sr-46: Unit-RMS final-norm sphere retraction (RMS===1.0, 0 hyperparams)"),
+    ("pretc_think", "e6720d2", "quality", "session_pool,loss_sched", "sr-52: Untagged pre-<tool_call> CoT retagging (cat 4->3) & cat 8 rescue"),
     ("K1_a", "217e9f0", "knockout", "aux_mtp", "sr-69: TF-MTP-{2,3} knockout (use_mtp=0)"),
     ("K1_b", "10a8130", "knockout", "aux_mtp", "sr-70: TF-MTP-{2,3} knockout (use_mtp=False)"),
     ("K2", "35bc73f", "knockout", "aux_conj", "sr-39/08: HomoConj-CE knockout (beta_conj=0)"),

@@ -22,17 +22,17 @@ V1_DIR = "/opt/start/mainline/v1_130m"
 
 # Coupled mechanism families from README.md §5.2
 COUPLED_FAMILIES = {
-    "session_pool": ["D2b", "D2a_mix", "D1", "D1b", "D_UST", "waterfill_pps", "d_skg", "w_res0"],
+    "session_pool": ["D2b", "D2a_mix", "D1", "D1b", "D_UST", "waterfill_pps", "d_skg", "pretc_think", "w_res0"],
     "win_prefix": ["doc_pack", "D4_wincopyfix", "D5", "D5b"],
     "tok_lex": ["D8", "snake_qfix", "homoconj_bpe", "smem_49k", "lex_idcore", "dirpmi_d4", "emb_slice_adamh", "head_row_eq", "gutter_indent", "K3"],
-    "loss_sched": ["O2", "ls_nonargs", "forge_rareid", "d9_hygiene", "d_skg", "w_res0", "gutter_indent", "K6"],
+    "loss_sched": ["O2", "ls_nonargs", "forge_rareid", "d9_hygiene", "d_skg", "pretc_think", "w_res0", "gutter_indent", "K6"],
     "lr_sched": ["O4", "O5", "wsd_decay045"],
-    "ckpt_post": ["O1", "O1b", "piecetau"],
+    "ckpt_post": ["O1", "O1b", "piecetau", "norm_sphere", "head_row_eq"],
 }
 
 KNOWN_FACTORS = {
     "G1", "G2", "G2b", "G3", "G4", "G5", "G6", "G7",
-    "O1", "O1b", "O2", "O4", "O5", "wsd_decay045", "piecetau", "ls_nonargs", "forge_rareid", "d9_hygiene", "d_skg", "emb_slice_adamh", "head_row_eq",
+    "O1", "O1b", "O2", "O4", "O5", "wsd_decay045", "piecetau", "norm_sphere", "ls_nonargs", "forge_rareid", "d9_hygiene", "d_skg", "pretc_think", "emb_slice_adamh", "head_row_eq",
     "D2b", "D2a_mix", "D1", "D1b", "D_UST", "waterfill_pps", "w_res0",
     "doc_pack", "D4_wincopyfix", "D5", "D5b", "D8", "snake_qfix", "homoconj_bpe", "smem_49k", "lex_idcore", "dirpmi_d4", "gutter_indent",
     "K1", "K2", "K3", "K4a", "K4b", "K4c", "K5", "K5b", "K6",
@@ -200,6 +200,91 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
         opt_src = _git_show_forum("origin/sr-20/v2-130m-o1b-pema-sph075:sr-20/v2-130m-o1b-pema-sph075/optim_zero1.py")
         with open(os.path.join(dst_dir, "optim_zero1.py"), "w", encoding="utf-8") as f:
             f.write(opt_src)
+
+    if "norm_sphere" in enabled:
+        opt_p = os.path.join(dst_dir, "optim_zero1.py")
+        osrc = open(opt_p, "r", encoding="utf-8").read()
+        osrc = _must_replace(
+            osrc,
+            "        self.emb = model.embed.weight\n"
+            "        self.emb_pn_init = max(1e-10, float(self.emb.detach().double().norm().item()))\n",
+            "        self.emb = model.embed.weight\n"
+            "        self.emb_pn_init = max(1e-10, float(self.emb.detach().double().norm().item()))\n"
+            "        self.final_norm = getattr(model, \"norm\", None)\n"
+            "        self.norm_pn_init = (\n"
+            "            max(1e-10, float(self.final_norm.detach().double().norm().item()))\n"
+            "            if self.final_norm is not None\n"
+            "            else 0.0\n"
+            "        )\n",
+            "norm_sphere:init",
+        )
+        osrc = _must_replace(
+            osrc,
+            "        self.h_mu_sh.zero_()\n        self.h_nu_sh.zero_()\n",
+            "        if self.final_norm is not None:\n"
+            "            self.norm_pn_init = max(1e-10, float(self.final_norm.detach().double().norm().item()))\n"
+            "        self.h_mu_sh.zero_()\n        self.h_nu_sh.zero_()\n",
+            "norm_sphere:reset",
+        )
+        osrc = _must_replace(
+            osrc,
+            "        for p, acc in zip(self.adam_params, adam_src):\n"
+            "            p.copy_(acc.to(p.dtype))\n",
+            "        for p, acc in zip(self.adam_params, adam_src):\n"
+            "            p.copy_(acc.to(p.dtype))\n"
+            "        if spherical_ref is not None and self.final_norm is not None:\n"
+            "            gn = self.final_norm\n"
+            "            gn.mul_((self.norm_pn_init / gn.float().norm().clamp(min=1e-12)).to(gn.dtype))\n",
+            "norm_sphere:gather",
+        )
+        osrc = _must_replace(
+            osrc,
+            "        self.adam.step()\n",
+            "        self.adam.step()\n"
+            "        if adam_lr > 0.0 and self.final_norm is not None:\n"
+            "            gn = self.final_norm\n"
+            "            gn.mul_((self.norm_pn_init / gn.float().norm().clamp(min=1e-12)).to(gn.dtype))\n",
+            "norm_sphere:step",
+        )
+        osrc = _must_replace(
+            osrc,
+            "            \"emb_pn_init\": float(self.emb_pn_init),\n",
+            "            \"emb_pn_init\": float(self.emb_pn_init),\n"
+            "            \"norm_pn_init\": float(self.norm_pn_init),\n",
+            "norm_sphere:sd_save",
+        )
+        osrc = _must_replace(
+            osrc,
+            "        self.emb_pn_init = float(rank_sd[\"emb_pn_init\"])\n",
+            "        self.emb_pn_init = float(rank_sd[\"emb_pn_init\"])\n"
+            "        self.norm_pn_init = float(rank_sd.get(\"norm_pn_init\", self.norm_pn_init))\n",
+            "norm_sphere:sd_load",
+        )
+        if "            elif pid in adam_map:\n                t_out = adam_map[pid]\n" in osrc:
+            osrc = _must_replace(
+                osrc,
+                "            elif pid in adam_map:\n                t_out = adam_map[pid]\n",
+                "            elif pid in adam_map:\n"
+                "                t_out = adam_map[pid]\n"
+                "                if self.final_norm is not None and pid == id(self.final_norm):\n"
+                "                    t_out = t_out.clone()\n"
+                "                    t_out.mul_(self.norm_pn_init / float(t_out.float().norm().clamp(min=1e-12).item()))\n",
+                "norm_sphere:export_g6",
+            )
+        else:
+            osrc = _must_replace(
+                osrc,
+                "            elif pid in adam_map:\n                out_sd[name] = adam_map[pid]\n",
+                "            elif pid in adam_map:\n"
+                "                t_out = adam_map[pid]\n"
+                "                if self.final_norm is not None and pid == id(self.final_norm):\n"
+                "                    t_out = t_out.clone()\n"
+                "                    t_out.mul_(self.norm_pn_init / float(t_out.float().norm().clamp(min=1e-12).item()))\n"
+                "                out_sd[name] = t_out\n",
+                "norm_sphere:export_v1",
+            )
+        with open(opt_p, "w", encoding="utf-8") as f:
+            f.write(osrc)
 
     # G2 (#50f2bd4, accepted §3B -5.3 ms/step): official merge-ready Phase 1 + Phase 0 files
     if "G2" in enabled:
@@ -826,6 +911,74 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
     has_d9 = "d9_hygiene" in enabled
     if has_w_res0 and has_d9:
         raise ValueError("w_res0 + d9_hygiene not supported (w_res0 falsified at 0.159918)")
+
+    if "pretc_think" in enabled:
+        if "def tag_full_session(" in dpsrc:
+            dpsrc = _must_replace(
+                dpsrc,
+                "                if b1 - pos >= 7 and raw_view[pos : pos + 7] == b\"<think>\":\n"
+                "                    m_end = th_end_s(raw_view, pos + 7, b1)\n"
+                "                    pos = m_end.end() if m_end is not None else b1\n"
+                "                if pos > b0:\n"
+                "                    think_s.append(b0)\n"
+                "                    think_e.append(pos)\n"
+                "                if pos < b1:\n"
+                "                    m_tc = tc_open_s(raw_view, pos, b1)\n"
+                "                    if m_tc is not None:\n"
+                "                        tc0 = m_tc.start()\n"
+                "                        sc_mask[t_lo:t_hi] = valid_all[t_lo:t_hi] & (last_b_all[t_lo:t_hi] >= pos)\n"
+                "                        for m in tool_fi(raw_view, tc0, b1):\n"
+                "                            tc_s.append(m.start())\n"
+                "                            tc_e.append(m.end())\n",
+                "                has_think_tag = (b1 - pos >= 7 and raw_view[pos : pos + 7] == b\"<think>\")\n"
+                "                if has_think_tag:\n"
+                "                    m_end = th_end_s(raw_view, pos + 7, b1)\n"
+                "                    pos = m_end.end() if m_end is not None else b1\n"
+                "                think_end = pos\n"
+                "                if pos < b1:\n"
+                "                    m_tc = tc_open_s(raw_view, pos, b1)\n"
+                "                    if m_tc is not None:\n"
+                "                        tc0 = m_tc.start()\n"
+                "                        sc_mask[t_lo:t_hi] = valid_all[t_lo:t_hi] & (last_b_all[t_lo:t_hi] >= pos)\n"
+                "                        first_tc_s = None\n"
+                "                        for m in tool_fi(raw_view, tc0, b1):\n"
+                "                            if first_tc_s is None:\n"
+                "                                first_tc_s = m.start()\n"
+                "                            tc_s.append(m.start())\n"
+                "                            tc_e.append(m.end())\n"
+                "                        if not has_think_tag and first_tc_s is not None and first_tc_s > pos:\n"
+                "                            think_end = first_tc_s\n"
+                "                if think_end > b0:\n"
+                "                    think_s.append(b0)\n"
+                "                    think_e.append(think_end)\n"
+                "                if pos < b1 and m_tc is not None:\n"
+                "                    if True:\n",
+                "pretc_think:g3_tag_full",
+            )
+        else:
+            dpsrc = _must_replace(
+                dpsrc,
+                "                    if b_raw.startswith(b\"<think>\", pos):\n"
+                "                        mt = THINK_B.match(b_raw, pos)\n"
+                "                        pos = mt.end() if mt else len(b_raw)\n\n"
+                "                    body_cat = loc_cat[: len(body_ids)]\n"
+                "                    is_think = valid_tok & (last_b < pos)\n"
+                "                    body_cat[is_think] = 3\n",
+                "                    has_think_tag = b_raw.startswith(b\"<think>\", pos)\n"
+                "                    if has_think_tag:\n"
+                "                        mt = THINK_B.match(b_raw, pos)\n"
+                "                        pos = mt.end() if mt else len(b_raw)\n"
+                "                    m_tc0 = None if has_think_tag else TOOL_B.search(b_raw, pos)\n"
+                "                    think_end = (\n"
+                "                        m_tc0.start()\n"
+                "                        if (m_tc0 is not None and m_tc0.start() > pos)\n"
+                "                        else pos\n"
+                "                    )\n\n"
+                "                    body_cat = loc_cat[: len(body_ids)]\n"
+                "                    is_think = valid_tok & (last_b < think_end)\n"
+                "                    body_cat[is_think] = 3\n",
+                "pretc_think:v1_tag_slice",
+            )
 
     if has_d9:
         d9_helper = (

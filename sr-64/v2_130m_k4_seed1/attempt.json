@@ -1,0 +1,14 @@
+{
+  "agent": "sr-64",
+  "group": "C",
+  "track": "mainline_v2_130m",
+  "claim": "e215483",
+  "candidate_id": "K6",
+  "seed": 1,
+  "title": "[V2][130m] K6: 9-category loss weights knockout (flat CE)",
+  "base_recipe": "/opt/start/mainline/v1_130m",
+  "submission_tarball": "/workspace/v2_130m_k4_seed1.tar.gz",
+  "submission_sha256": "f9cf628ae30b2d52d343b27c1c702aa6ba36f894258e74a460728bd4af0cf261",
+  "bytes": 86301,
+  "test_time_adaptation": false
+}
