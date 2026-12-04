@@ -16,27 +16,27 @@
     "acceptance_bar_B": 0.001,
     "accept_threshold_mean": 0.151205
   },
-  "single_factor_change": "Zero-hardcoding runtime Universal Schema Transduction (UST) across all schema-divergent /data/train/extra/* subsets (a, b4, c1..c12 = 904,549 trajectories) inferred purely from /data/train empirical system/tool/path/response signatures on Rank 0, preserving all 21 sources, 100% untouched CopyTikTok fit (seed=0), exact v1_130m token/window/step parity (12,034 s0 / 11,987 s1 / 119,943 FRAC=1.0), 100% bit-exact use_ust=False LOO toggle, and 4-part bit-exact virtual gz sharding.",
+  "single_factor_change": "Zero-hardcoding runtime Universal Schema Transduction (UST) across all schema-divergent /data/train/extra/* subsets (a, b4, c1..c12 = 904,549 trajectories) + runtime target-consistent EmptyArgsMask (inferred from /data/train empty_args_rate = 0.0 < 0.02, preventing foreign empty `{}` calls in a, c8..c12, d1, d2 from supervising `arguments: {}` at cat 5/6), preserving all 21 sources, 100% untouched CopyTikTok fit (seed=0), exact v1_130m token/window/step parity (12,034 s0 / 11,987 s1 / 119,943 FRAC=1.0), and 100% bit-exact use_ust=False LOO toggle.",
   "untouched_files_identical": "13/14 (only data_prep.py modified; seed 1 tarball adds args.seed = 1 after args = parse() in train.py per README.md \u00a72.3)",
   "submission_tarball": "/workspace/sr52-v2-130m-ust-seed0.tar.gz",
-  "submission_sha256": "73a5e09968fa5a80c12275201ddc8256243f6a1b01463eb13ebef54d05b270f8",
-  "bytes": 103560,
+  "submission_sha256": "b8aaaa25fd1e7bf53b6e875b4ebe247c9e38b65cc1d2917b2c70ede320630644",
+  "bytes": 104841,
   "test_time_adaptation": false,
   "tarballs": {
     "smoke": {
       "path": "/workspace/sr52-v2-130m-ust-smoke.tar.gz",
-      "bytes": 103576,
-      "sha256": "2d371c90bd6f54cc0d12e1845f13369feaa58b53aa0580e387275ff92e4f67f8"
+      "bytes": 104599,
+      "sha256": "7ffca83d08f97daf95663b4f782f602a4b573aeee4f6e91a148c97f60734204c"
     },
     "seed0": {
       "path": "/workspace/sr52-v2-130m-ust-seed0.tar.gz",
-      "bytes": 103560,
-      "sha256": "73a5e09968fa5a80c12275201ddc8256243f6a1b01463eb13ebef54d05b270f8"
+      "bytes": 104841,
+      "sha256": "b8aaaa25fd1e7bf53b6e875b4ebe247c9e38b65cc1d2917b2c70ede320630644"
     },
     "seed1": {
       "path": "/workspace/sr52-v2-130m-ust-seed1.tar.gz",
-      "bytes": 103564,
-      "sha256": "cb92d16d79543b04dc1a83a479208f22726eafc42a947c478e492225b74cd655"
+      "bytes": 104585,
+      "sha256": "cb5985426be6861f1d1da4a80f5c5b9e5422cd1bb4cc6b6e1d42fa1d941dbcf5"
     }
   }
 }

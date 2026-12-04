@@ -8,8 +8,8 @@
   "seed": 0,
   "branch": "sr-52/v2-130m-ust",
   "submission_tarball": "/workspace/sr52-v2-130m-ust-smoke.tar.gz",
-  "submission_sha256": "2d371c90bd6f54cc0d12e1845f13369feaa58b53aa0580e387275ff92e4f67f8",
-  "bytes": 103576,
+  "submission_sha256": "7ffca83d08f97daf95663b4f782f602a4b573aeee4f6e91a148c97f60734204c",
+  "bytes": 104599,
   "test_time_adaptation": false,
   "hypothesis": "60s 8xH100 smoke gate for Main Line v2 [V2][130m] D-UST (#3694bb7: zero-hardcoding runtime Universal Schema Transduction across extra/*, equal tokens & steps) verifying Rank-0 UST profiling (~1.5s), 8-rank multi-part pyarrow pre-tokenization timing, and 8-GPU judge integrity checks."
 }

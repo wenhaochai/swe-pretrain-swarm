@@ -52,6 +52,9 @@ ARGS_B = re.compile(
     rb'<tool_call>\s*\{[^}]*"arguments"\s*:\s*(\{.*?\})\s*\}\s*</tool_call>',
     re.DOTALL,
 )
+EMPTY_ARGS_B = re.compile(
+    rb'<tool_call>\s*\{[^}<]*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
+)
 _TOOL_NAME_RE = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
 _EMPTY_ARGS_TC_RE = re.compile(
     r'<tool_call>\s*\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
@@ -511,7 +514,8 @@ def fit_copy_tokenizer(
 class ToolArgsTokenTagger:
     """Exact 9-category escape-aware 2-gram prequential + hindsight copy-source tagger (`data_ref` v2)."""
 
-    def __init__(self, tok: M.CopyTikTok):
+    def __init__(self, tok: M.CopyTikTok, mask_empty_args: bool = False):
+        self.mask_empty_args = bool(mask_empty_args)
         self.pb = tok.pb
         self.pb_lens = tok.pb_lens
         self.sh_id = tok.token_to_id("<|start_header_id|>")
@@ -620,6 +624,14 @@ class ToolArgsTokenTagger:
                         j = np.searchsorted(s_arr, last_b, side="right") - 1
                         is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
                         body_cat[is_arg] = 6
+                    if self.mask_empty_args and tc_spans:
+                        emp_spans = [(m.start(), m.end()) for m in EMPTY_ARGS_B.finditer(b_raw, pos)]
+                        if emp_spans:
+                            es_arr = np.array([x[0] for x in emp_spans], dtype=np.int64)
+                            ee_arr = np.array([x[1] for x in emp_spans], dtype=np.int64)
+                            je = np.searchsorted(es_arr, last_b, side="right") - 1
+                            is_emp = is_sc & (je >= 0) & (last_b < ee_arr[np.clip(je, 0, None)])
+                            body_cat[is_emp] = 1
 
                 full_cat[c_start : q + 1] = loc_cat
 
@@ -1838,11 +1850,15 @@ def build_target_schema_profile(docs_txt_rk: list) -> dict:
         if top_hdr_n >= 0.70 * sum(asst_hdr_ctr.values()):
             asst_hdr = top_hdr
     role_prof = _profile_role_ops(docs_txt_rk, turn_end=prof["turn_end"])
+    tot_t_calls = sum(sum(v.values()) for v in prof["tools"].values())
+    emp_t_calls = sum(int(v.get((), 0)) for v in prof["tools"].values())
+    empty_args_rate = (float(emp_t_calls) / float(tot_t_calls)) if tot_t_calls >= 10 else 1.0
     return {
         "turn_end": prof["turn_end"],
         "asst_hdr": asst_hdr,
         "sys_turn": prof["sys_turn"],
         "tools": prof["tools"],
+        "empty_args_rate": empty_args_rate,
         "term_tool": prof["term_tool"],
         "ends_on_term": prof["ends_on_term"],
         "term_multi_frac": float(prof["term_multi_docs"]) / float(max(1, prof["n_tc_docs"])),
@@ -2288,7 +2304,12 @@ def _fit_all_ust_specs(
     if not target_prof:
         return {}
 
-    specs: dict[str, dict] = {}
+    specs: dict[str, dict] = {
+        "_meta": {
+            "mask_empty_args": bool(float(target_prof.get("empty_args_rate", 1.0)) < 0.02),
+            "target_empty_args_rate": round(float(target_prof.get("empty_args_rate", 1.0)), 6),
+        }
+    }
     for s in sources:
         if s.get("kind") != "gz":
             continue
@@ -2337,12 +2358,16 @@ def _encode_one_source_task(task: dict) -> dict:
         return {"tid": tid, "sk": sk, "name": name, "docs": 0, "tokens": 0, "base_tokens": 0, "ust_active": False, "elapsed_s": 0.0}
 
     ust_spec = None
-    if kind == "gz" and ust_specs_path and os.path.isfile(ust_specs_path):
+    mask_empty_args = False
+    if ust_specs_path and os.path.isfile(ust_specs_path):
         with open(ust_specs_path, "r", encoding="utf-8") as f_sp:
-            ust_spec = json.load(f_sp).get(str(sk))
+            all_sp = json.load(f_sp)
+        mask_empty_args = bool((all_sp.get("_meta") or {}).get("mask_empty_args", False))
+        if kind == "gz":
+            ust_spec = all_sp.get(str(sk))
 
     ctok = M.CopyTikTok.load(ctok_path)
-    tagger = ToolArgsTokenTagger(ctok)
+    tagger = ToolArgsTokenTagger(ctok, mask_empty_args=mask_empty_args)
     bos_id = int(ctok.bos_id)
     eos_id = int(ctok.eos_id)
     use_enc_np = hasattr(getattr(ctok, "_enc", None), "encode_to_numpy")
@@ -2651,7 +2676,8 @@ def build_sandbox_frac_store(
         with open(ust_specs_path, "w", encoding="utf-8") as f_ust:
             json.dump(ust_specs, f_ust)
         ust_fit_s = round(time.perf_counter() - t_ust, 2)
-        meta_bcast = [tmp_dir, fit_s, ust_fit_s, len(ust_specs)]
+        n_ust_aligned = sum(1 for k in ust_specs if not str(k).startswith("_"))
+        meta_bcast = [tmp_dir, fit_s, ust_fit_s, n_ust_aligned]
     else:
         meta_bcast = [None, 0.0, 0.0, 0]
 
