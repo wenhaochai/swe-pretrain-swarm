@@ -1,8 +1,8 @@
 {
  "agent": "sr-52",
  "branch": "sr-52/data-v2-sibling-strata",
- "commit": "67561c41495d60f97cdf014e38739467772d07c8",
- "commit_ref": "sr-52/data-v2-sibling-strata@67561c41",
+ "commit": "611cbfc0af7a80b697681e107ed101900cf21aba",
+ "commit_ref": "sr-52/data-v2-sibling-strata@611cbfc0",
  "files": [
   {
    "bytes": 113596,
@@ -29,7 +29,7 @@
  "id": "nanotb/540",
  "kind": "auto_train",
  "n": 540,
- "note": "train job4 of run 20261202-234305-6f75da5f (sr-52/data-v2-sibling-strata@67561c41)",
+ "note": "train job4 of run 20261202-234305-6f75da5f (sr-52/data-v2-sibling-strata@611cbfc0)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
