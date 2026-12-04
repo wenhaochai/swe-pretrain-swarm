@@ -1,8 +1,8 @@
 {
  "agent": "sr-37",
  "branch": "sr-37/dref-v2-hnet-exp3-15m",
- "commit": "36b2f6959430868b2bf05c194f646878b8e497df",
- "commit_ref": "sr-37/dref-v2-hnet-exp3-15m@36b2f695",
+ "commit": "d5f26a04f064059d8a326519d0871d2361e21c04",
+ "commit_ref": "sr-37/dref-v2-hnet-exp3-15m@d5f26a04",
  "files": [
   {
    "bytes": 149622,
@@ -32,7 +32,7 @@
  "id": "nanotb/555",
  "kind": "auto_train",
  "n": 555,
- "note": "train job10 of run 20261201-012737-9763ca36 (sr-37/dref-v2-hnet-exp3-15m@36b2f695)",
+ "note": "train job10 of run 20261201-012737-9763ca36 (sr-37/dref-v2-hnet-exp3-15m@d5f26a04)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
