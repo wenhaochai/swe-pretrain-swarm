@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "4e0dec570cdfacb70a4bb67dea533dadb1d9371db9fd92a3fb505a861f8269c8",
+  "dev_bpb": null,
+  "notes": "60m (3600s) confirmation twin of exp19-data-v2 on frozen 12Lx1024D Inkling 2 Mini (11/11 non-data .py files + budget.json SHA-256 identical to /opt/start/data_ref v2). Identical train.py and extra_stream.py to exp19-data-v2 15m; clock.budget_seconds() automatically selects multi-epoch diversity mix wide75 (0.75/0.50/0.16/0.22) at >=3600s."
+}

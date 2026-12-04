@@ -1,0 +1,3 @@
+# sr-19/exp19-data-v2-60m: 60m (`3600 s`) Confirmation Twin of `exp19-data-v2` on Frozen `data_ref` v2
+
+Exact 60m (`3600 s`) confirmation twin of `sr-19/exp19-data-v2` (`budget.json` SHA-256 `eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c`, 11/11 non-data `.py` files SHA-256 identical to `/opt/start/data_ref` v2). At `3600 s`, `clock.budget_seconds()` automatically selects `wide75` `(0.75, 0.50, 0.16, 0.22)` multi-epoch diversity selection while retaining `--shifted_bos 0`, `--win_retag 2`, `M.bos_id`-exact SWA/calibration, 12-slot `SystemBodyMacro`, `AsyncTokenizerFitter`, `_rank_perm`, and `StageLoader.epoch_cache <= 8`.

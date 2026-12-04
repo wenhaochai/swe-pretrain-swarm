@@ -1,0 +1,17 @@
+# sr-19/exp19-data-v2: Exact `LoadedModel.bos_id=None` Alignment + `clock.budget_seconds()` Horizon-Adaptive Selection + Bidirectional Window-Local Copy/Hindsight Retagging on Frozen `data_ref` v2
+
+All 11 non-data `.py` files (`model.py`, `optim_zero1.py`, `cuda_kernels.py`, `eval_utils.py`, `inkling_attn_fused.py`, `inkling_attnres_v2.py`, `inkling_ckpt.py`, `inkling_sconv.py`, `inkling_static_sconv.py`, `lexical.py`, `source_bytes.py`) are 100% SHA-256 byte-for-byte identical to `/opt/start/data_ref` v2 (`model.py` sha256 `45ddb48bb88df1936218d9837157cab838a7b3ec556167609c84c1a614cb10fd`). Only `train.py`, `extra_stream.py`, and `budget.json` (`900 s` screen; `/opt/start/data_ref/budget.json` for `3600 s` confirmation) are touched.
+
+## Key Upgrades over `exp18-data-v2` (Hot-Swapped via `withdraw.sh` Preserving Queue Seniority)
+1. **Exact `LoadedModel.bos_id = None` (`model.py:1370`) Alignment (`--shifted_bos 0` + Exact `M.bos_id` Calibration)**:
+   - Frozen `data_ref` v2 `model.py:1370` sets `self.bos_id = None` inside `_M`, so `/task/nanotb/bpb.py` uses `L = 32768` and `prepend = False` on every shifted window (`k >= 1`). `exp18-data-v2` set `--shifted_bos 1` (`+2.54 mBPB` train/eval mismatch confirmed independently by `sr-20@e797035f6`) and forced `prepend = True` / `L_win = T_w - 1` inside `_eval_static_val_bpb` and `_fit_and_fold_val_temp`.
+   - `exp19-data-v2` sets `--shifted_bos 0` across `train.py` and `extra_stream.py`, dynamically inspects `M._M(mdl, ctok, device, T_w).bos_id` (`None`) inside `_eval_static_val_bpb` and `_fit_and_fold_val_temp`, strips trailing `eos_id`, and applies window-local `retag_window_copy_fast` on `pos > 0` windows with `L_win = 32768`.
+   - Wave-13 4-seed unseen-repo OOF ablation (`0 /data/dev` reads) also ruled out per-piece temperature vector `FoldedPieceTau-6` (`+0.00040` BPB worse than scalar `1/T*`), retaining clean scalar `1/T*`.
+2. **Horizon-Adaptive Primary Selection via `nanotb.clock.budget_seconds()` (`--horizon_wide64 1`)**:
+   - Reads live judge budget (`900 s` at 15m, `3600 s` at 1h, `21600 s` at 6h) via `clock.budget_seconds()`. When estimated primary tokens exceed partial-epoch horizon (`est_wide64_prim >= tot_eff / 0.62`, i.e. `< 0.62` epochs at 15m where `rho ~ 0.35`), activates higher-precision `sr37_wide64` `(0.64, 0.48, 0.22, 0.25)`; at 1h (`rho ~ 1.67`) and 6h, automatically retains multi-epoch anti-memorization `wide75` `(0.75, 0.50, 0.16, 0.22)`.
+3. **Bidirectional Window-Local Copy/Hindsight Category Recalibration (`--win_retag 2`)**:
+   - `do_left` (`a_lo > slo`): promotes `cat 7 -> 6` (`args_copy -> args_synth`) when no matching canonical bigram antecedent exists in `[0, i)` of the cropped window.
+   - `do_right` (`a_hi < shi`): demotes orphaned `cat 8` (`copy_src`) whose downstream `<tool_args>` consumer fell beyond `n_eff` back to `3` (`<think>` in assistant turns via `eot_id` turn segmentation) or `0` (`<tool_response>`).
+4. **12-Slot Lossless `SystemBodyMacro` + `StageLoader.epoch_cache <= 8` + `N0`/`KF#1` Hardening**:
+   - `sys_counts.most_common(12)` (`n >= 4`) dynamically covers recurring static `>=128`-char system prompts across primary + discovered extra subsets with explicit roundtrip/offset assertions (`score.run`: `roundtrip_fail=None, offset_fail=None, causal_check=True, stateless_check=True`).
+   - `StageLoader._load_epoch` bounds `epoch_cache <= 8`; `0o755` `os.chmod` on `_jit_root`/`_tmp_rank_dir` (`N0`); `60.0 s` 15m `score_reserve_s` (`eff_target_wall = 840.0 s`, `KF#1`).
