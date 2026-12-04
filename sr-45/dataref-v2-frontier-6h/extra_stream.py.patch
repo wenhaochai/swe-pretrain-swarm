@@ -1,15 +1,16 @@
---- /opt/start/data_ref/extra_stream.py	2026-12-03 11:22:06.949153000 -0500
-+++ /tmp/sr45-v2-frontier/sub_6h/extra_stream.py	2026-12-04 08:46:41.534438000 -0500
+--- a/extra_stream.py
++++ b/extra_stream.py
 @@ -1,6 +1,6 @@
 -"""Zero-stall async background `<train_dir>/extra/` streaming & 9-category tagging feeder.
-+"""Zero-GIL out-of-process `<train_dir>/extra/` streaming, 9-category tagging & Best-Fit Multi-Bin feeder.
- 
+-
 -Design invariants (strictly compliant with README.md §1.1 & §1.2):
++"""Zero-GIL out-of-process `<train_dir>/extra/` streaming, 9-category tagging & Best-Fit Multi-Bin feeder.
++
 +Design invariants (strictly compliant with README.md §1.1, §1.2 & §1.3):
  - Reads ONLY from `<train_dir>/sessions.jsonl.gz` (or `traces.jsonl.gz`) and `<train_dir>/extra/<subset>/sessions.jsonl.gz`.
  - Zero hardcoded subset names, tool names, system prompts, repo lists, or dataset-specific byte thresholds:
    when `subsets="auto"` (the default), `auto_discover_subsets(train_dir)` inspects runtime samples of the primary
-@@ -8,34 +8,55 @@
+@@ -8,40 +8,67 @@
    and `<tool_call>` tool-name vocabulary) and computing relative yield weights, language-sorting stride flags, and
    empty-argument stub-turn stripping purely from runtime statistics.
  - Zero precomputation outside the timed run; tokenizes online using the train-fitted `CopyTikTok`.
@@ -69,19 +70,18 @@
  _TOOL_NAME_RE = re.compile(r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"')
  _EMPTY_ARGS_TC_RE = re.compile(
      r'<tool_call>\s*\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*\{\s*\}\s*\}\s*</tool_call>'
-@@ -43,6 +64,12 @@
+ )
  _ASST_TURN_OPEN_RE = re.compile(
      r"(?:<\|start_header_id\|>assistant<\|end_header_id\|>|<\|im_start\|>assistant\b)"
- )
++)
 +_FALLBACK_THINK_B = re.compile(rb"<think>.*?</think>", re.DOTALL)
 +_FALLBACK_TOOL_B = re.compile(rb"<tool_call>.*?</tool_call>", re.DOTALL)
 +_FALLBACK_ARGS_B = re.compile(
 +    rb'<tool_call>\s*\{[^}]*"arguments"\s*:\s*(\{.*?\})\s*\}\s*</tool_call>',
 +    re.DOTALL,
-+)
+ )
  
  
- def canon_repo_key(s: str) -> str:
 @@ -57,22 +84,139 @@
  
  def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
@@ -965,7 +965,7 @@
          self._threads = []
  
      def schedule_summary(self) -> str:
-@@ -424,24 +1203,176 @@
+@@ -424,67 +1203,351 @@
              parts.append(f"{sub}:{w}{('[' + flags + ']') if flags else ''}")
          return ",".join(parts)
  
@@ -1030,18 +1030,6 @@
 -        if not self.enabled or self._threads:
 +        if not self.enabled or self._procs or self._threads:
              return self.enabled
--        self._stop_evt.clear()
--        buckets = [[] for _ in range(self._n_workers)]
--        for i, (sub, w) in enumerate(self._subset_weights):
--            buckets[i % self._n_workers].extend([sub] * w)
--        for wid, sched in enumerate(buckets):
--            if not sched:
--                continue
--            t = threading.Thread(
--                target=self._producer_loop,
--                args=(wid, sched),
--                name=f"extra_r{self.rank}_w{wid}",
--                daemon=True,
 +        if not self._use_mp:
 +            return self._start_threads_fallback()
 +
@@ -1144,9 +1132,7 @@
 +                stdin=subprocess.DEVNULL,
 +                pass_fds=(free_r_fd, ready_w_fd),
 +                close_fds=True,
-             )
--            t.start()
--            self._threads.append(t)
++            )
 +            os.close(free_r_fd)
 +            os.close(ready_w_fd)
 +            self._procs.append(p)
@@ -1154,16 +1140,13 @@
 +            self._ready_rs.append(ready_r_fd)
 +
 +        atexit.register(self.stop)
-         return True
- 
-     def set_prob(self, p: float) -> None:
-@@ -449,43 +1380,175 @@
- 
-     def set_target_T(self, T: int) -> None:
-         T = int(T)
--        if T != self._target_T:
--            self._target_T = T
--            with self._lock:
++        return True
++
++    def set_prob(self, p: float) -> None:
++        self._p_extra = max(0.0, min(1.0, float(p)))
++
++    def set_target_T(self, T: int) -> None:
++        T = int(T)
 +        with self._lock:
 +            if T != self._target_T:
 +                self._target_T = T
@@ -1172,29 +1155,27 @@
 +                if self._hdr is not None:
 +                    self._hdr[1] = min(self._slot_cap_T, max(64, T))
 +                    self._hdr[2] = self._gen
-                 self._win_q.clear()
- 
--    def should_use_extra(self) -> bool:
++                self._win_q.clear()
++
 +    def should_use_extra(self, seq_idx=None) -> bool:
 +        if seq_idx is None:
 +            seq = self._call_seq
 +            self._call_seq = seq + 1
 +        else:
 +            seq = int(seq_idx)
-         p = self._p_extra
-         if not self.enabled or p <= 0.0:
-             return False
-         if p >= 1.0:
-             return True
--        return float(self._rng.random()) < p
++        p = self._p_extra
++        if not self.enabled or p <= 0.0:
++            return False
++        if p >= 1.0:
++            return True
 +        z = (int(self.seed) + 0x9E3779B97F4A7C15 * (seq + 1)) & 0xFFFFFFFFFFFFFFFF
 +        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
 +        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
 +        z = z ^ (z >> 31)
 +        return ((z >> 11) * (1.0 / 9007199254740992.0)) < p
- 
-     def try_pop_window(self, T: int):
-         """Strictly non-blocking pop of a `(ids_1d, cats_1d, elig_1d)` window of exact length `T`."""
++
++    def try_pop_window(self, T: int):
++        """Strictly non-blocking pop of a `(ids_1d, cats_1d, elig_1d)` window of exact length `T`."""
 +        T = int(T)
 +        if not self._use_mp:
 +            with self._lock:
@@ -1206,12 +1187,7 @@
 +            self.wins_missed += 1
 +            return None
 +
-         with self._lock:
--            while self._win_q:
--                w = self._win_q.popleft()
--                if len(w[0]) == T:
--                    self.wins_popped += 1
--                    return w
++        with self._lock:
 +            n_w = len(self._ready_rs)
 +            if n_w == 0 or self._hdr is None:
 +                self.wins_missed += 1
@@ -1252,12 +1228,12 @@
 +                            os.write(w_fd, _SLOT_STRUCT.pack(slot))
 +                        except OSError:
 +                            pass
-         self.wins_missed += 1
-         return None
- 
-     def stop(self) -> None:
-         self._p_extra = 0.0
-         self._stop_evt.set()
++        self.wins_missed += 1
++        return None
++
++    def stop(self) -> None:
++        self._p_extra = 0.0
++        self._stop_evt.set()
 +        with self._lock:
 +            self._sync_telemetry()
 +            if self._hdr is not None:
@@ -1292,10 +1268,10 @@
 +                pass
 +        self._procs = []
 +
-         for t in self._threads:
-             t.join(timeout=2.0)
-         self._threads = []
- 
++        for t in self._threads:
++            t.join(timeout=2.0)
++        self._threads = []
++
 +        with self._lock:
 +            self._hdr = None
 +            self._ids_ring = None
@@ -1316,33 +1292,82 @@
 +                        pass
 +                    setattr(self, p_attr, None)
 +
-     def stats_str(self) -> str:
++    def stats_str(self) -> str:
 +        self._sync_telemetry()
-         return (
-             f"read={self.docs_read} kept={self.docs_kept} "
-             f"prod={self.wins_produced} pop={self.wins_popped} miss={self.wins_missed}"
-         )
- 
++        return (
++            f"read={self.docs_read} kept={self.docs_kept} "
++            f"prod={self.wins_produced} pop={self.wins_popped} miss={self.wins_missed}"
++        )
++
 +    # ---- Fallback thread path (used only if duck-typed mock tokenizer lacks tiktoken attributes) ----
 +    def _start_threads_fallback(self) -> bool:
-+        self._stop_evt.clear()
+         self._stop_evt.clear()
+-        buckets = [[] for _ in range(self._n_workers)]
+-        for i, (sub, w) in enumerate(self._subset_weights):
+-            buckets[i % self._n_workers].extend([sub] * w)
+-        for wid, sched in enumerate(buckets):
+-            if not sched:
+-                continue
 +        full_sched = []
 +        for sub, w in self._subset_weights:
 +            full_sched.extend([sub] * int(w))
 +        for wid in range(self._n_workers):
-+            t = threading.Thread(
+             t = threading.Thread(
+-                target=self._producer_loop,
+-                args=(wid, sched),
 +                target=self._producer_loop_fallback,
 +                args=(wid, full_sched),
-+                name=f"extra_r{self.rank}_w{wid}",
-+                daemon=True,
-+            )
-+            t.start()
-+            self._threads.append(t)
-+        return True
-+
+                 name=f"extra_r{self.rank}_w{wid}",
+                 daemon=True,
+             )
+             t.start()
+             self._threads.append(t)
+         return True
+-
+-    def set_prob(self, p: float) -> None:
+-        self._p_extra = max(0.0, min(1.0, float(p)))
+-
+-    def set_target_T(self, T: int) -> None:
+-        T = int(T)
+-        if T != self._target_T:
+-            self._target_T = T
+-            with self._lock:
+-                self._win_q.clear()
+-
+-    def should_use_extra(self) -> bool:
+-        p = self._p_extra
+-        if not self.enabled or p <= 0.0:
+-            return False
+-        if p >= 1.0:
+-            return True
+-        return float(self._rng.random()) < p
+-
+-    def try_pop_window(self, T: int):
+-        """Strictly non-blocking pop of a `(ids_1d, cats_1d, elig_1d)` window of exact length `T`."""
+-        with self._lock:
+-            while self._win_q:
+-                w = self._win_q.popleft()
+-                if len(w[0]) == T:
+-                    self.wins_popped += 1
+-                    return w
+-        self.wins_missed += 1
+-        return None
+-
+-    def stop(self) -> None:
+-        self._p_extra = 0.0
+-        self._stop_evt.set()
+-        for t in self._threads:
+-            t.join(timeout=2.0)
+-        self._threads = []
+-
+-    def stats_str(self) -> str:
+-        return (
+-            f"read={self.docs_read} kept={self.docs_kept} "
+-            f"prod={self.wins_produced} pop={self.wins_popped} miss={self.wins_missed}"
+-        )
+ 
      def _encode_one(self, text: str) -> np.ndarray:
          if hasattr(self.ctok, "encode_to_numpy"):
-             ids = self.ctok.encode_to_numpy(text).astype(np.int64, copy=False)
 @@ -507,23 +1570,25 @@
              return out
          return ids
