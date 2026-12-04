@@ -6,7 +6,7 @@
   - `steps = 1,613` (`0.423B` tokens, `step_s = 0.435s`, `total_seconds = 870.25s / 900.0s`, `over_budget = False`)
   - Beat `data_ref` v2 control (`Job 11` `0.231558`) by **`-35.89 mbpb`** and prior 15m `#1` (`nanotb/545` `0.202910`) by **`-7.24 mbpb`**, qualifying for Rule 3 `1 h confirm` (`3600s`).
 
-## Active / Pending Submission (`data_v2_exp06_1h`, Rule-9 In-Place Upgrade of Queued Job 14)
+## Active Submission — `Job 15` (`data_v2_exp06_1h`, `3600s` 1h Confirm; Rule-9 In-Place Upgrade of Job 14)
 - **Branch**: `sr-42/data-v2-exp06-confirm1h` @ `bb9181513` (`11/13` `.py` SHA-256 byte-identical to `/opt/start/data_ref/` v2)
 - **Tarball (`1h` / `3600s`)**: `/workspace/data_v2_exp06_1h.tar.gz` (`130,935 B`, `sha256=6dde73eb0ad445059e27ae13b4467f1202d9bb6472b32438738ff91530c054f3`)
 - **Pre-packed (`6h` / `21600s`)**: `/workspace/data_v2_exp06_6h.tar.gz` (`130,943 B`, `sha256=38be59235108c1caf9a7752f727bad812ae095b1943740a4c6b72889a9a20790`)
