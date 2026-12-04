@@ -1,0 +1,32 @@
+
+
+
+[split] prim_tok_cnt=3,837 | val_docs=42 | val_repos=30
+[dynamic_key_rates] train=1.00(SWE) | b2=1.00(SWE) | c4=1.00(SWE) | c8=0.97(SWE) | c1=0.74(SWE) | c2=0.62(SWE) | c6=0.56(SWE) | d1=0.00(NONSWE) | d2=0.03(NONSWE)
+  [cats C0_v1_ctrl     ] tok=67,795 | c5=3667 (5.41%) c6=3488 (5.14%) c7=2661 (3.93%) c8=8179 (12.06%)
+  [cats A1_K1_no_mtp   ] tok=67,795 | c5=3667 (5.41%) c6=3488 (5.14%) c7=2661 (3.93%) c8=8179 (12.06%)
+  [cats A2_DSKG_only   ] tok=67,795 | c5=1333 (1.97%) c6=3235 (4.77%) c7=2312 (3.41%) c8=8080 (11.92%)
+  [cats A3_K1_plus_DSKG] tok=67,795 | c5=1333 (1.97%) c6=3235 (4.77%) c7=2312 (3.41%) c8=8080 (11.92%)
+  [cats A4_D5_K1       ] tok=67,795 | c5=3667 (5.41%) c6=3488 (5.14%) c7=2661 (3.93%) c8=8179 (12.06%)
+  [cats A5_D5_K1_DSKG  ] tok=67,795 | c5=1333 (1.97%) c6=3235 (4.77%) c7=2312 (3.41%) c8=8080 (11.92%)
+  seed=1 | A1_K1_no_mtp    | steps=132 | args=1.64703 | synth=0.80816 | copy=2.95530 | rare=2.38961 | tc=1.08390 (90.8s)
+  seed=1 | A3_K1_plus_DSKG | steps=132 | args=1.64439 | synth=0.77845 | copy=2.99489 | rare=2.36714 | tc=1.08871 (86.1s)
+  seed=1 | A4_D5_K1        | steps=132 | args=1.69075 | synth=0.85154 | copy=2.99956 | rare=2.30782 | tc=1.12120 (87.7s)
+  seed=1 | A5_D5_K1_DSKG   | steps=132 | args=1.69768 | synth=0.84791 | copy=3.02294 | rare=2.31938 | tc=1.12776 (90.0s)
+  seed=2 | A1_K1_no_mtp    | steps=132 | args=1.74129 | synth=0.84797 | copy=3.13449 | rare=2.54497 | tc=1.13815 (121.6s)
+  seed=2 | A3_K1_plus_DSKG | steps=132 | args=1.69113 | synth=0.80601 | copy=3.07154 | rare=2.54535 | tc=1.11102 (127.6s)
+  seed=2 | A4_D5_K1        | steps=132 | args=1.79583 | synth=0.96868 | copy=3.08583 | rare=2.85340 | tc=1.17949 (117.4s)
+  seed=2 | A5_D5_K1_DSKG   | steps=132 | args=1.78231 | synth=0.94489 | copy=3.08833 | rare=2.85925 | tc=1.16643 (114.6s)
+
+=== 3-SEED NATURAL-PROPORTION CRN SUMMARY (D-SKG, 0 train.py EDITS, 0 HARDCODED STRINGS) ===
+C0_v1_ctrl      | args=1.67007 | d_args= +0.00 mbpb [0.0, 0.0, 0.0] (wins=0/3) | d_synth= +0.00 | d_copy= +0.00 | d_rare= +0.00 (rwins=0/3) | d_tc= +0.00
+A1_K1_no_mtp    | args=1.67252 | d_args= +2.45 mbpb [6.28, 25.28, -24.21] (wins=1/3) | d_synth= -1.74 | d_copy= +8.99 | d_rare= +5.97 (rwins=1/3) | d_tc= +1.23
+A2_DSKG_only    | args=1.65238 | d_args=-17.69 mbpb [-11.08, -10.85, -31.14] (wins=3/3) | d_synth=-28.13 | d_copy= -1.41 | d_rare=-26.18 (rwins=2/3) | d_tc=-14.18
+A3_K1_plus_DSKG | args=1.64342 | d_args=-26.65 mbpb [-28.23, 22.64, -74.37] (wins=2/3) | d_synth=-45.52 | d_copy= +2.77 | d_rare=-14.23 (rwins=2/3) | d_tc=-15.25
+A4_D5_K1        | args=1.69851 | d_args=+28.44 mbpb [-14.01, 69.0, 30.33] (wins=1/3) | d_synth=+44.83 | d_copy= +2.88 | d_rare=+94.07 (rwins=1/3) | d_tc=+23.18
+A5_D5_K1_DSKG   | args=1.69565 | d_args=+25.58 mbpb [-15.99, 75.93, 16.81] (wins=1/3) | d_synth=+38.30 | d_copy= +5.75 | d_rare=+77.09 (rwins=1/3) | d_tc=+19.15
+
+=== MARGINAL D-SKG EFFECT ACROSS STACKS (3 SEEDS) ===
+  Standalone (v1 -> +DSKG)          : mean=-17.69 mbpb [-11.08, -10.85, -31.14] (wins=3/3)
+  On K1      (K1 -> K1+DSKG)        : mean=-29.10 mbpb [-34.51, -2.63, -50.16] (wins=3/3)
+  On D5+K1   (D5+K1 -> D5+K1+DSKG)  : mean= -2.86 mbpb [-1.98, 6.93, -13.52] (wins=2/3)

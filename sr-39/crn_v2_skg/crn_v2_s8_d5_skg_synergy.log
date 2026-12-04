@@ -1,0 +1,27 @@
+
+
+
+[split] prim_tok_cnt=3,837 | val_docs=42 | val_repos=30
+[dynamic_key_rates] train=1.00(SWE) | b2=1.00(SWE) | c4=1.00(SWE) | c8=0.97(SWE) | c1=0.74(SWE) | c2=0.62(SWE) | c6=0.56(SWE) | d1=0.00(NONSWE) | d2=0.03(NONSWE)
+  [cats C0_v1_ctrl     ] tok=67,795 | c5=3667 (5.41%) c6=3488 (5.14%) c7=2661 (3.93%) c8=8179 (12.06%)
+  [cats A1_D5_only     ] tok=67,795 | c5=3667 (5.41%) c6=3488 (5.14%) c7=2661 (3.93%) c8=8179 (12.06%)
+  [cats A2_DSKG_only   ] tok=67,795 | c5=1333 (1.97%) c6=3235 (4.77%) c7=2312 (3.41%) c8=8080 (11.92%)
+  [cats A3_D5_plus_DSKG] tok=67,795 | c5=1333 (1.97%) c6=3235 (4.77%) c7=2312 (3.41%) c8=8080 (11.92%)
+  seed=0 | C0_v1_ctrl      | steps=132 | args=1.62297 | synth=0.75048 | copy=2.98368 | rare=2.25461 | tc=1.07507 (22.4s)
+  seed=0 | A1_D5_only      | steps=132 | args=1.62541 | synth=0.72651 | copy=3.02730 | rare=2.34848 | tc=1.07829 (22.6s)
+  seed=0 | A2_DSKG_only    | steps=132 | args=1.61189 | synth=0.73617 | copy=2.97764 | rare=2.28297 | tc=1.06671 (27.6s)
+  seed=0 | A3_D5_plus_DSKG | steps=132 | args=1.60095 | synth=0.71477 | copy=2.98301 | rare=2.35774 | tc=1.06275 (27.2s)
+  seed=1 | C0_v1_ctrl      | steps=132 | args=1.62175 | synth=0.76252 | copy=2.96178 | rare=2.34564 | tc=1.07187 (27.6s)
+  seed=1 | A1_D5_only      | steps=132 | args=1.69360 | synth=0.83853 | copy=3.02714 | rare=2.35500 | tc=1.12216 (22.1s)
+  seed=1 | A2_DSKG_only    | steps=132 | args=1.61090 | synth=0.74394 | copy=2.96298 | rare=2.32299 | tc=1.05967 (22.3s)
+  seed=1 | A3_D5_plus_DSKG | steps=132 | args=1.68580 | synth=0.83359 | copy=3.01489 | rare=2.32939 | tc=1.11356 (21.6s)
+  seed=2 | C0_v1_ctrl      | steps=132 | args=1.76550 | synth=0.89637 | copy=3.12098 | rare=2.60710 | tc=1.15334 (21.4s)
+  seed=2 | A1_D5_only      | steps=132 | args=1.78680 | synth=0.92948 | copy=3.12385 | rare=2.86593 | tc=1.18260 (24.7s)
+  seed=2 | A2_DSKG_only    | steps=132 | args=1.73436 | synth=0.84488 | copy=3.12158 | rare=2.52284 | tc=1.13137 (22.6s)
+  seed=2 | A3_D5_plus_DSKG | steps=132 | args=1.76969 | synth=0.94517 | copy=3.05561 | rare=2.82582 | tc=1.16507 (28.7s)
+
+=== 3-SEED NATURAL-PROPORTION CRN SUMMARY (D-SKG, 0 train.py EDITS, 0 HARDCODED STRINGS) ===
+C0_v1_ctrl      | args=1.67007 | d_args= +0.00 mbpb [0.0, 0.0, 0.0] (wins=0/3) | d_synth= +0.00 | d_copy= +0.00 | d_rare= +0.00 (rwins=0/3) | d_tc= +0.00
+A1_D5_only      | args=1.70193 | d_args=+31.86 mbpb [2.44, 71.85, 21.3] (wins=0/3) | d_synth=+28.38 | d_copy=+37.29 | d_rare=+120.69 (rwins=0/3) | d_tc=+27.59
+A2_DSKG_only    | args=1.65238 | d_args=-17.69 mbpb [-11.08, -10.85, -31.14] (wins=3/3) | d_synth=-28.13 | d_copy= -1.41 | d_rare=-26.18 (rwins=2/3) | d_tc=-14.18
+A3_D5_plus_DSKG | args=1.68548 | d_args=+15.41 mbpb [-22.02, 64.06, 4.2] (wins=1/3) | d_synth=+28.05 | d_copy= -4.31 | d_rare=+101.86 (rwins=1/3) | d_tc=+13.70
