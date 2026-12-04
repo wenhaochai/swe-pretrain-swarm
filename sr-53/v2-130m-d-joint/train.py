@@ -23,6 +23,12 @@ import os
 
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+for _d in (_jit_root, f"{_jit_root}/triton", f"{_jit_root}/inductor", f"{_jit_root}/torch_ext"):
+    os.makedirs(_d, mode=0o755, exist_ok=True)
+    try:
+        os.chmod(_d, 0o755)
+    except OSError:
+        pass
 os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
