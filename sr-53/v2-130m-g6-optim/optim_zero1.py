@@ -1476,17 +1476,60 @@ class ShardedInklingMuonH:
         self._final_adam_backup = None
 
     @torch.no_grad()
-    def export_folded_eval_state_dict(self, use_ema_slow: bool = False) -> dict | None:
-        """Gathers FP32 master weights (or `ema_slow` if requested & available) into a rank-0 CPU `state_dict`
+    def export_folded_eval_state_dict(self, use_ema_slow: bool = False, avg_kind: str = "final") -> dict | None:
+        """Gathers FP32 master weights (or `swa_sph05` / `ema_slow_sph075` / `ema_slow`) into a rank-0 CPU `state_dict`
         with `DualSurface` folded into cloned `embed.weight` and `lm_head.weight`, WITHOUT mutating live training state!
         """
         use_dist = dist.is_initialized() and self.world > 1
         is_gloo = use_dist and dist.get_backend() == "gloo"
 
-        use_ema = bool(use_ema_slow and self.ema_n >= 1 and self.ema_slow_P_sh is not None)
-        P_src = self.ema_slow_P_sh if use_ema else self.P_sh
-        head_src = self.ema_slow_head_sh if use_ema else self.head_sh
-        adam_src = self.ema_slow_adam if use_ema else [p.detach().float() for p in self.adam_params]
+        use_swa_sph05 = bool(avg_kind == "swa_sph05" and self.swa_n >= 1 and self.swa_P_sh is not None)
+        use_ema = bool(
+            (not use_swa_sph05)
+            and (use_ema_slow or avg_kind in ("ema_slow", "ema_slow_sph075"))
+            and self.ema_n >= 1
+            and self.ema_slow_P_sh is not None
+        )
+        use_ema_sph075 = bool(use_ema and avg_kind == "ema_slow_sph075")
+
+        if use_swa_sph05:
+            P_src = {}
+            for key in self.groups:
+                b_sh = 0.5 * self.swa_P_sh[key] + 0.5 * self.P_sh[key]
+                n_ref = torch.linalg.matrix_norm(self.P_sh[key], keepdim=True).clamp(min=1e-10)
+                n_cur = torch.linalg.matrix_norm(b_sh, keepdim=True).clamp(min=1e-10)
+                P_src[key] = b_sh * (n_ref / n_cur)
+            b_h = 0.5 * self.swa_head_sh + 0.5 * self.head_sh
+            sq = torch.stack((
+                self.head_sh.double().square().sum(),
+                b_h.double().square().sum(),
+            ))
+            if use_dist:
+                dist.all_reduce(sq, op=dist.ReduceOp.SUM)
+            h_scale = (sq[0].clamp(min=1e-24).sqrt() / sq[1].clamp(min=1e-24).sqrt()).float()
+            head_src = b_h * h_scale
+            adam_src = [0.5 * a + 0.5 * p.detach().float() for a, p in zip(self.swa_adam, self.adam_params)]
+        elif use_ema_sph075:
+            P_src = {}
+            for key in self.groups:
+                b_sh = 0.75 * self.ema_slow_P_sh[key] + 0.25 * self.P_sh[key]
+                n_ref = torch.linalg.matrix_norm(self.P_sh[key], keepdim=True).clamp(min=1e-10)
+                n_cur = torch.linalg.matrix_norm(b_sh, keepdim=True).clamp(min=1e-10)
+                P_src[key] = b_sh * (n_ref / n_cur)
+            b_h = 0.75 * self.ema_slow_head_sh + 0.25 * self.head_sh
+            sq = torch.stack((
+                self.head_sh.double().square().sum(),
+                b_h.double().square().sum(),
+            ))
+            if use_dist:
+                dist.all_reduce(sq, op=dist.ReduceOp.SUM)
+            h_scale = (sq[0].clamp(min=1e-24).sqrt() / sq[1].clamp(min=1e-24).sqrt()).float()
+            head_src = b_h * h_scale
+            adam_src = [0.75 * a + 0.25 * p.detach().float() for a, p in zip(self.ema_slow_adam, self.adam_params)]
+        else:
+            P_src = self.ema_slow_P_sh if use_ema else self.P_sh
+            head_src = self.ema_slow_head_sh if use_ema else self.head_sh
+            adam_src = self.ema_slow_adam if use_ema else [p.detach().float() for p in self.adam_params]
 
         gathered_muon = {}
         for key, idx in self.groups.items():

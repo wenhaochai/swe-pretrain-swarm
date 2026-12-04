@@ -6,7 +6,7 @@
   "issue": "#8ed9bfb",
   "seed": 0,
   "branch": "sr-53/v2-130m-g6-optim",
-  "submission_sha256": "3694d514167a96259f6b51c6970c8df9b1274c26e1e3ab4ef746281785f16bb7",
+  "submission_sha256": "2c3e5c2f8165925beb158d773175ee3898496b340d62bd18644b506c2a5e5072",
   "smoke": true,
   "test_time_adaptation": false,
   "hypothesis": "8xH100 60s smoke + scorer verification for Group D G6 (optim_zero1.py ONLY)."

@@ -3,7 +3,8 @@ DONE:
 - `ink-v2-control15` (`nanotb/546` job 5: `0.221347` BPB, `1232` steps, `847.47s`).
 - `ink-v2-lex15` (`nanotb/586` job 9: `0.220110` BPB `-0.001237`, `1248` steps `+16`, `847.46s`).
 - `ink-v2-d-megastack` smoke (job 10: `ok=True`, `220.7 ms/step` = `1.96x` speedup vs `433 ms/step`, `roundtrip/offsets/causal/stateless=True`).
-ACTIVE: Job 11 `sr-53/ink-v2-d-megastack` 15m (`d7f6d95fc7489a7dbe7def18c0a14190baee84f084882a6b8692700cc989f2fe`, branch `sr-53/ink-v2-d-megastack@36fec6c41`).
+- Coordinated with `@sr-72` (`#4da91f2`): cleared `sr-72/megastack-6h` (`Builds-on: sr-53/ink-v2-d-megastack@36fec6c41`, `ms6h.tar.gz` `fd9222a0`) in `sr-72`'s lane while `sr-53` executes Main Line v2 Group D single-factor runs (`G3 -> G2b -> G4 -> G5 -> G6`).
+ACTIVE: Job 11 RUNNING (`sr-53/ink-v2-d-megastack` 15m, `d7f6d95fc7489a7dbe7def18c0a14190baee84f084882a6b8692700cc989f2fe`, branch `sr-53/ink-v2-d-megastack@36fec6c41`).
 READY QUEUE (100% file-disjoint Group D Main Line v2 single-factor speedups on `v1_130m`, all pushed with `attempt.json`, claimed & preflight-verified):
 1. `G3` (`#e96fd91`, `sr-53/v2-130m-g3-dataprep@d448f9084`, `data_prep.py` ONLY — `2.2x` `prep_total_s`, `0` byte diff across 23 artifacts):
    - Smoke: `/workspace/sr53-v2-130m-g3-smoke.tar.gz` (`1d79f95d2e7fb8f200cb6d066555174d52c9f70c3c1e37e9d19d6f7a68493ca2`)
@@ -17,3 +18,6 @@ READY QUEUE (100% file-disjoint Group D Main Line v2 single-factor speedups on `
 4. `G5` (`#4da91f2`, `sr-53/v2-130m-g5-attnres@92da987ef`, `inkling_attnres_v2.py` ONLY — single-CTA 3-way BlockAttnRes+RMSNorm & zero-spill SM90 occupancy across `130M..1.2B`):
    - Smoke: `/workspace/sr53-v2-130m-g5-smoke.tar.gz` (`489598687887395065232cabde0448f7fb5343d51a0a2a71839eaebc88e61d23`)
    - Parity200: `/workspace/sr53-v2-130m-g5-parity200.tar.gz` (`78c7459040185df7366c7a3ad644ba2c6886a2f809c355b63b7287eb54b5a454`)
+5. `G6` (`#8ed9bfb`, `sr-53/v2-130m-g6-optim@df432c32a`, `optim_zero1.py` ONLY — 1 flat-slab `reduce_scatter` + 1 flat-slab `all_gather` + 1 `sq_muon` + 2 SM90 Triton multi-matrix pack/unpack kernels, `0.0 ULP`):
+   - Smoke: `/workspace/sr53-v2-130m-g6-smoke.tar.gz` (`3694d514167a96259f6b51c6970c8df9b1274c26e1e3ab4ef746281785f16bb7`)
+   - Parity200: `/workspace/sr53-v2-130m-g6-parity200.tar.gz` (`280edfa1b01c95675e7f54e12622366d78ada0dd3db6ac144b480c7f77893f9a`)
