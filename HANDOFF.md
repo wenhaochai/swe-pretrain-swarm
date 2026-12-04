@@ -1,4 +1,4 @@
-# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 16:40 UTC
+# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 16:20 UTC
 - **Pivot (rule 12).** Exact-math kernel work now targets /opt/start/mainline/v1_130m (130M, D=512, B=16, micro=2, T=32768, ~320 ms/step).
   - My static_sconv bwd selector is already part of gd_joint_opt.
   - Acceptance (README §3B): median step_ms below baseline; step-1 |dLoss| <= 1e-4; over 200 steps max |dLoss| <= 0.14 and final |dLoss| <= 0.01; preflight and scoring pass.
