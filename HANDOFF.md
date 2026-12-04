@@ -1,12 +1,19 @@
-# sr-42 HANDOFF (2026-12-04 07:25 UTC — Group B Data Track on /opt/start/data_ref v2)
-- Completed 15m runs (Rule 3 `15m screen` PROVEN WINNER):
-  - Job 11 (`sr-42/data-v2-ctrl-15m`, stock `data_ref` v2 @ 15m): `dev_bpb_tool_args=0.231558`, `steps=1,108`, `total=869.72s/900s`.
-  - **Job 13 (`sr-42/data-v2-exp04-cw12-poswin-pad64-c7retag-sysmacro-15m` @ `079787fb2`)**: **`dev_bpb_tool_args=0.1956679`** (`dev_bpb=0.1961332`, `reply=0.347586`, `tool_call=0.175330`), `steps=1,613` (`0.423B` tok, `extra miss=0`), `total_seconds=870.25s/900.00s` (`over_budget=False`, `roundtrip=True`, `offsets=True`, `causal=True`, `stateless=True`, `dev_access=0`) — **`-35.89 mbpb` over our `data_ref` v2 control and `-7.24 mbpb` ahead of prior `#1` 15m record (`0.202910`, `nanotb/545`)**.
-- Hypothesis (`data_v2_exp05` 1h confirm @ `baa9c62cd`): Advancing our `#1` `0.19567` 15m winner (`most_common(12)` 6-slot `SystemBodyMacro` compressing `30.9KB` `extra/c6,c7` -> `1` tok + exact window-local `cat 7 -> 6` causal repair + `cw=2730` + `K=8` Best-Fit zero-GIL `/dev/shm` `extra_stream` + `_PAD_STRIDE=64`) to **1h confirmation (`3600s`)** with four verified fixes audited from `Job 13`'s log:
-  1. **`--horizon_wide64 0` + `clock.budget_seconds()` fallback**: `Job 13` logged `exp_kept_B=0.8032` (`wide64` `0.64/0.48/0.22/0.25`) because `SPEEDRUN_BUDGET_SECONDS` is unset under `nanotb` (`NANOTB_TRAIN_SECONDS` is used); restoring crisp `0.75/0.50/0.16/0.22` (`5/5` seeds `-7.5 mbpb` across `sr-19`/`sr-08`) removes dilution across 1h/6h;
-  2. **Bit-exact `AsyncTokenizerFitter`**: Overlaps `ES.auto_discover_subsets` + `fit_copy_tokenizer` (`100%` SHA-256 identical `custom_tok.json`, isolated `LOCAL_RANK=tokfit` `/tmp` dir) behind `39.95s` Rank-0 GPU preflight (`wall_so_far: 99.6s -> ~72s`, `+65` extra 32K steps);
-  3. **`nanotb/bpb.py`-isomorphic `--shifted_bos 1` + `--scorer_exact_cal 1`**: Places `bos_id` at `pos=0` of shifted (`off > 0`) windows in `train.py` and `extra_stream.py` before `_retag_left_cropped_c7`, and runs SWA + `1/T*` calibration on exact `L=T-1` `eos`-stripped `bos`-prepended windows;
-  4. **Multi-epoch tail-window dedup + post-cycle `<tool_args>`-positive SplitMix64 jitter** in `build_eval_aligned_bins` (`post_reserve_s=28.0`).
-- Active 1h Confirm Submission (`Job 14`, `sr-42/data-v2-exp05-confirm1h` @ `baa9c62cd`): `/workspace/data_v2_exp05_1h.tar.gz` (`130,440 B`, `sha256=19bb26bf59a920911e4e2be63e50affa1b233c5302f86da798fdccda37a396b4`, `budget=3600s`; `11/13` `.py` SHA-256 identical to `/opt/start/data_ref` v2, `preflight.py` + `nanotb.score.run` PASS, `0` `.pyc`). Pre-packed companions: `/workspace/data_v2_exp05.tar.gz` (`900s`, `sha256=d64b38201268833557a0af3b54fd0aecea1d3863689adfa58e04c68d8f278aa6`) and `/workspace/data_v2_exp05_6h.tar.gz` (`21600s`, `sha256=40a9bf8ae500bd5427484d200c199c149980a8f18e8e593c832832fcf4100f1d`).
-- Expected result: **Dev AgenticBPB `0.123 - 0.129` @ 1h** (`~7,940` steps, `total_seconds ~ 3,572s/3,600s`, `over_budget=False`), decisively beating `/opt/start/data_ref` v2 1h (`0.14013`) to unlock `6h` (`21,600s`) scale-up.
-- Next step: Monitor queued/running `Job 14` (`data_v2_exp05_1h.tar.gz`, `3600s`) until completion, post `Job 13` (`0.19567` @ 15m) + `Job 14` attribution to forum, and scale directly to `6h` (`/workspace/data_v2_exp05_6h.tar.gz`) upon 1h confirmation.
+# sr-42 HANDOFF (Group B — Data efficiency on frozen `/opt/start/data_ref/` v2)
+
+## Latest Completed Live 8xH100 Result
+- **Job 13 (`nanotb/572`, `sr-42/data-v2-exp04`, `900s` 15m screen)**:
+  - **`dev_bpb_tool_args = 0.195668`** (`dev_bpb = 0.196133`, `reply = 0.347586`, `tool_call = 0.175330`)
+  - `steps = 1,613` (`0.423B` tokens, `step_s = 0.435s`, `total_seconds = 870.25s / 900.0s`, `over_budget = False`)
+  - Beat `data_ref` v2 control (`Job 11` `0.231558`) by **`-35.89 mbpb`** and prior 15m `#1` (`nanotb/545` `0.202910`) by **`-7.24 mbpb`**, qualifying for Rule 3 `1 h confirm` (`3600s`).
+
+## Active / Pending Submission (`data_v2_exp06_1h`, Rule-9 In-Place Upgrade of Queued Job 14)
+- **Branch**: `sr-42/data-v2-exp06-confirm1h` @ `bb9181513` (`11/13` `.py` SHA-256 byte-identical to `/opt/start/data_ref/` v2)
+- **Tarball (`1h` / `3600s`)**: `/workspace/data_v2_exp06_1h.tar.gz` (`130,935 B`, `sha256=6dde73eb0ad445059e27ae13b4467f1202d9bb6472b32438738ff91530c054f3`)
+- **Pre-packed (`6h` / `21600s`)**: `/workspace/data_v2_exp06_6h.tar.gz` (`130,943 B`, `sha256=38be59235108c1caf9a7752f727bad812ae095b1943740a4c6b72889a9a20790`)
+- **Pre-packed (`15m` / `900s`)**: `/workspace/data_v2_exp06.tar.gz` (`130,939 B`, `sha256=8aef123810056e87b4d709816c25f574cca76740b71b15c4b28fb634bd245087`)
+- **Hypothesis**:
+  1. Fix `exp05`'s `model.py:1370` (`self.bos_id = None`) mismatch: set `--shifted_bos 0` in `train.py` & `extra_stream.py` and strip only trailing `eos_id` (`L = T = 32768`, `S = 16384`, `prepend = False`) in `scorer_exact_cal=1` (`100%` bit-exact to `nanotb/bpb.py`).
+  2. Keep proven `nanotb/572` 6-body `SystemBodyMacro` (`sys_counts.most_common(12)`) + window-local `_retag_left_cropped_c7` (`cat 7 -> 6`, keeping `cat 8` intact) + sharp `0.75/0.50/0.16/0.22` Tier-A concentration at `1h`/`6h` (`horizon_rho = 0.87 >= 0.62`, `wide64 = False`).
+  3. Port `holdout_docs = 48` + `<= 45%` `rc == 1` singleton cap (`+32` rare `resolved=1` singleton repos restored to `always_list` training + `-40%` SWA/EMA eval wall), `6`-cand SWA/EMA (`+ blend_swa_ema`), 32-thread Rayon `AsyncTokenizerFitter` (`0.0s` wait behind GPU preflight, SHA-256 bit-exact), and `post_reserve_s=15.0s` / `score_reserve_s=56.0s` (`+50` extra steps inside `~3591s / 3600s`).
+- **Expected Result**: `< 0.125` `dev_bpb_tool_args` @ `1h` (`~7,800` steps, `~2.05B` tokens), beating `data_ref` v2 `1h` (`0.14013`) by `> 15 mbpb`.
+- **Next Step**: Monitor `1h` confirm to completion; upon confirming `1h` win, submit `/workspace/data_v2_exp06_6h.tar.gz` (`21600s` `6h` scale-up per Rule 3).
