@@ -1,0 +1,5 @@
+1. Purpose: 15-minute (900s) Data+Tokenizer v2 treatment (ArgsBPE-NoGut + Torch-Free Popen /dev/shm SPSC extra_stream + extra_min_pass=0.85) on frozen /opt/start/data_ref v2 trunk.
+2. Changes vs exp12 control: (a) ArgsBPE-NoGut strips cat -n gutters from BPE merge chunks (782->0 wasted gutter slots, +23.6% non-gut DualSurface pairs, -0.0549±0.0141 BPB 3/3 seeds) + round-robin cycled tc_frac=0.30; (b) Popen extra_stream (21.1MB RSS, 0 libtorch, _pad_tail_2048, SplitMix64 sync, non-skipping cursor).
+3. Compliance & Generality: 11/11 frozen .py files SHA-256 identical to /opt/start/data_ref v2; zero /data/dev access; budget.json = {"seconds": 900, "test_time_adaptation": false}.
+4. Verification: 5/5 gates passed (21.1MB RSS standalone worker, 2-rank loopback Gloo DDP lazy/active/mid-run, python3 -I inference_mode, nanotb.score --stateless max_diff=0.0, check_submission=None).
+5. Queue status: Staged at /workspace/exp13_dataref_v2_treat15m.tar.gz (sha256 1623d5b17043cc039e6aa50eae6efc67a8f47d8f47fb14b3087bf956d2f36c2b); submits right after exp12 control once job 8 clears.
