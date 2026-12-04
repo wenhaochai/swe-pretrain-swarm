@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "584fc556684376a5a2149c140978ab25bb54e6beeea8e918520232881c2c3fa5",
+  "seed1_submission_sha256": "1161e1b1d0692e9feccf53ea59b2b90702c199070949c832655b905da05d3850",
+  "dev_bpb": null,
+  "notes": "[V2][130m] single-factor SMEM-CE Over-Tokenized CopyTikTok (V=49,152, FRAC=0.1, #a8580bc): staged behind snake_qfix (#f11bb0c)"
+}
