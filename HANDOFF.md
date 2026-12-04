@@ -1,0 +1,5 @@
+Hypothesis: Screen v2_exp07 (SuperBPE t=0.85, res1-first pre-retok, dead-obs elision, recalibrated extra p_max=0.40, 64-tok pad, anneal_min=0.03) at 15m on frozen data_ref v2.
+Last completed: job 10 COMPLETED ok=True — dev_bpb_tool_args=0.22229 (dev_bpb=0.22047, tc=0.19426, reply=0.41128, val=0.22271, 1449 steps, 843.55s total, 37.63s score, 0 extra misses) vs nanotb/489 ctrl 0.21611 (1315 steps, 848.15s): +0.00618 WORSE despite +134 steps!
+Diagnosis: tc nearly tied (+0.0010) while tool_args (+0.00618) and reply (+0.03545) regressed. Top suspects: (1) LBRACE_SUPER SuperBPE (4,913 superwords + 100% closer straddle) vs zero-straddle QUOTESAFE/SAFE_HOMO128 BPE; (2) aggressive aux drop (w_think=0.08, w_tool=0.04, anneal_min=0.03); (3) heavy early extra (start=0.12, p_max=0.40, 329/1449 steps).
+Active GPU job: none (awaiting CPU CRN diagnostics to build clean v2_exp08 that beats 0.21611 decisively at 15m before 1h confirm).
+Next step: Finish 6-arm x 4-seed CRN (btsuuh2qy) + isolate SuperBPE vs SAFE_HOMO128 vs stock weights vs extra schedule in paired CRN -> stage & submit v2_exp08 15m screen.

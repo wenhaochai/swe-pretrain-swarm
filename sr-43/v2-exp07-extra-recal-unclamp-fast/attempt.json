@@ -2,6 +2,15 @@
   "submission_sha256": "608bdb046750e50c0ca5400dbdbf446a0d822064fb5d52301e459920a43aeb85",
   "budget_seconds": 900,
   "job": 10,
-  "status": "submitted",
-  "notes": "job 10: v2_exp07 15m Data Track screen vs nanotb/489 (0.21611) control"
+  "status": "completed",
+  "notes": "Job 10 completed ok=True: dev_bpb_tool_args=0.22229 (tc=0.19426, rep=0.41128, all=0.22047) in 843.55s (1449 steps, +134 vs nanotb/489=0.21611 ctrl, 0 extra misses, setup=138s). Regressed +0.00618 vs ctrl despite +134 steps -> diagnosing SuperBPE (4913 superwords + 773/773 closer straddle), aggressive aux weight drop (anneal_min=0.03, w_think=0.08, w_tool=0.04), and heavy early extra (start=0.12, p_max=0.40) via paired CRN.",
+  "dev_bpb_tool_args": 0.2222917703463254,
+  "dev_bpb": 0.2204727751654413,
+  "dev_bpb_tool_call": 0.1942644334108636,
+  "dev_bpb_reply": 0.41127834661122387,
+  "steps": 1449,
+  "total_seconds": 843.5462636507582,
+  "train_wall_seconds": 805.9054893800057,
+  "score_seconds": 37.62682716152631,
+  "ok": true
 }
