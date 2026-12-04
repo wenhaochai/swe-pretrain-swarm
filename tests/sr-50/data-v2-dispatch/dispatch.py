@@ -12,7 +12,7 @@ from pathlib import Path
 
 W=Path('/workspace'); REF=Path('/opt/start/data_ref'); CTL='/.pumpkin/bin/sandboxctl'
 BRANCH='sr-50/data-v2-control15'; REPO=W/'data-v2-control15'
-ANN='035c16a112d91329bd98c5fe059e1a037a3d34d358b1ec18ff7b17015543b5e4'
+ANN='e9a56d30d0fbe9f5207e3f21603f56ffe5f112100e51a35f06ffc5a3ed6bb027'
 TRACK='b99558bf9f2d25c3752024f276acbd92ef1485b36d2940b76f84377253c2859a'
 ANN_FILE=Path('/task_live/ANNOUNCEMENTS.md'); INDEX=Path('/shared/nanotb/index.jsonl')
 WRAPPER=Path(__file__).resolve().with_name('preflight_archive.py')

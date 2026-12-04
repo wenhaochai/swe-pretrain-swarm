@@ -27,6 +27,13 @@ def load_dispatch():
     return mod
 
 
+def load_wrapper():
+    spec = importlib.util.spec_from_file_location('wrapper_under_test', HERE / 'preflight_archive.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def write_exec(path: Path, body: str):
     path.write_text('#!' + sys.executable + ' -IB\n' + textwrap.dedent(body))
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
@@ -211,29 +218,78 @@ class DispatchIntegrationTests(unittest.TestCase):
 
     def test_live_pins_and_real_wrapper_verify_pins(self):
         mod = load_dispatch()
-        self.assertEqual(mod.ANN, '035c16a112d91329bd98c5fe059e1a037a3d34d358b1ec18ff7b17015543b5e4')
+        wmod = load_wrapper()
+        self.assertEqual(mod.ANN, 'e9a56d30d0fbe9f5207e3f21603f56ffe5f112100e51a35f06ffc5a3ed6bb027')
         self.assertEqual(hashlib.sha256(Path('/task_live/ANNOUNCEMENTS.md').read_bytes()).hexdigest(), mod.ANN)
         self.assertEqual(hashlib.sha256(Path('/opt/start/data_ref/DATA_TRACK.md').read_bytes()).hexdigest(), mod.TRACK)
-        # Real wrapper --verify-pins succeeds on reviewed control archive and rejects tampered archive.
-        mod.run_preflight(REAL_CONTROL_ARCHIVE, verify_pins=True)
-        with tempfile.NamedTemporaryFile(dir='/tmp', suffix='.tar.gz') as bad:
-            bad.write(b'not-a-reviewed-archive')
-            bad.flush()
+        self.assertEqual(wmod.PIN, '86db3474fc78e58f2c9d2ce8415816225854cde37063412807fab495f351030e')
+        self.assertEqual(hashlib.sha256(wmod.TOOL.read_bytes()).hexdigest(), wmod.PIN)
+        self.assertEqual(hashlib.sha256(wmod.API.read_bytes()).hexdigest(), wmod.API_PIN)
+        # Real mounted scorer currently lacks dump; real CLI --verify-pins must reject immediately.
+        p = subprocess.run(
+            [sys.executable, '-IB', str(HERE / 'preflight_archive.py'), '--verify-pins', str(REAL_CONTROL_ARCHIVE)],
+            cwd='/tmp', capture_output=True, text=True,
+        )
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('HOLD: mounted score.run lacks dump keyword', p.stderr)
+
+        with tempfile.TemporaryDirectory(dir='/tmp') as td:
+            stale_root = Path(td) / 'stale_root'
+            (stale_root / 'nanotb').mkdir(parents=True)
+            (stale_root / 'nanotb/score.py').write_text(
+                'def run(submission, ckpt, sessions, out, gpus=8, stateless=False, tta=False):\n    return {}\n'
+            )
             with self.assertRaises(SystemExit) as ctx:
-                mod.run_preflight(Path(bad.name), verify_pins=True)
-            self.assertEqual(str(ctx.exception), 'HOLD: preflight wrapper failed')
+                wmod.verify_pins(self.control_bytes, root=stale_root)
+            self.assertEqual(str(ctx.exception), 'HOLD: mounted score.run lacks dump keyword')
+
+            ok_root = Path(td) / 'ok_root'
+            (ok_root / 'nanotb').mkdir(parents=True)
+            (ok_root / 'nanotb/score.py').write_text(
+                'def run(submission, ckpt, sessions, out, gpus=8, stateless=False, tta=False, dump=None):\n    return {}\n'
+            )
+            self.assertEqual(wmod.verify_pins(self.control_bytes, root=ok_root), mod.ARCHIVE_SHA)
+            with self.assertRaises(SystemExit) as ctx:
+                wmod.verify_pins(b'not-a-reviewed-archive', root=ok_root)
+            self.assertEqual(str(ctx.exception), 'HOLD: unreviewed preflight or archive')
+
+            # Verify run() passes the exact same --nanotb-root to TOOL and strips ambient NANOTB_ROOT.
+            fake_tool = Path(td) / 'fake_preflight.py'
+            tool_log = Path(td) / 'tool_inv.json'
+            fake_tool.write_text(
+                'import json, os, sys\n'
+                f'open({str(tool_log)!r}, "w").write(json.dumps({{"argv": sys.argv[1:], "env_root": os.environ.get("NANOTB_ROOT")}}))\n'
+                'print("RESULT PASS: 10 pass, 0 fail , 0 skip")\n'
+            )
+            wmod.TOOL = fake_tool
+            wmod.PIN = hashlib.sha256(fake_tool.read_bytes()).hexdigest()
+            prev_env = os.environ.get('NANOTB_ROOT')
+            os.environ['NANOTB_ROOT'] = '/tmp/rogue-nanotb-root'
+            try:
+                with redirect_stdout(io.StringIO()):
+                    wmod.run(self.control_bytes, verify_only=False, root=ok_root)
+            finally:
+                if prev_env is None:
+                    os.environ.pop('NANOTB_ROOT', None)
+                else:
+                    os.environ['NANOTB_ROOT'] = prev_env
+            rec = json.loads(tool_log.read_text())
+            self.assertIn('--nanotb-root', rec['argv'])
+            idx = rec['argv'].index('--nanotb-root')
+            self.assertEqual(rec['argv'][idx + 1], str(ok_root))
+            self.assertIsNone(rec['env_root'])
 
     def test_check_mode_dry_run_skips_costly_preflight_and_train(self):
         env = self.make_env()
         mod = env['mod']
-        # Even use REAL preflight_archive.py in check mode to verify real --verify-pins wiring end-to-end!
-        mod.WRAPPER = HERE / 'preflight_archive.py'
         buf = io.StringIO()
         with redirect_stdout(buf):
             mod.main(self.make_args(env, launch=False))
         self.assertIn('Verified v2 control; no call in check mode.', buf.getvalue())
         self.assertFalse(mod.INTENT.exists())
         self.assertFalse(mod.RECEIPT.exists())
+        inv = json.loads(env['wrap_state'].read_text())['invocations']
+        self.assertEqual([x['verify_only'] for x in inv], [True])
         st = json.loads(env['state_file'].read_text())
         self.assertEqual(st['calls_log'], [['status', '3']])
 
