@@ -341,6 +341,7 @@ def parse():
     ap.add_argument("--holdout_docs", type=int, default=48)
     ap.add_argument("--post_reserve_s", type=float, default=15.5)
     ap.add_argument("--win_copy_fix", type=int, default=1)
+    ap.add_argument("--dual_cw", type=int, default=0)
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m1_layers", type=int, default=16)
     ap.add_argument("--m1_hidden", type=int, default=0)
@@ -3573,7 +3574,7 @@ def _run_main():
                     if meta is not None and bool(args.val_res1_only) and np.any(meta[0] == 1):
                         res_arr_h = meta[0]
                         h_shuf = [x for x in h_shuf if res_arr_h[x] == 1] + [x for x in h_shuf if res_arr_h[x] != 1]
-                    val_doc_ids = sorted(int(x) for x in h_shuf)
+                    val_doc_ids = [int(x) for x in h_shuf]
                     fit_doc_ids = list(val_doc_ids)
                     if not fit_doc_ids:
                         fit_doc_ids = list(val_doc_ids)
@@ -3862,7 +3863,7 @@ def _run_main():
                 T_w = int(mdl.c["seq_len"])
                 eval_len = max(T_w, max_local_toks)
                 stride = max(1, T_w // 2)
-                max_wins = 1 if smoke_mode else 2
+                max_wins = 1 if smoke_mode else 4
                 # Longest-first round-robin sharding balances GPU wall time before dist.all_reduce
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
                 local_docs = sorted_docs[rank::world]
@@ -3879,6 +3880,8 @@ def _run_main():
 
                 for d in local_docs:
                     lo, hi = int(offs[d, 0]), int(offs[d, 1])
+                    if hi > lo and int(toks[hi - 1]) == int(ctok.eos_id):
+                        hi -= 1
                     n = hi - lo
                     if n < 2:
                         continue
@@ -3966,7 +3969,7 @@ def _run_main():
                 T_w = int(mdl.c["seq_len"])
                 eval_len = max(T_w, max_local_toks)
                 stride = max(1, T_w // 2)
-                max_wins = 1 if smoke_mode else 2
+                max_wins = 1 if smoke_mode else 4
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
                 local_docs = sorted_docs[rank::world]
                 W = mdl.lm_head.weight
@@ -3975,6 +3978,8 @@ def _run_main():
                 nll_sums = torch.zeros(n_t + 1, dtype=torch.float64, device=device)
                 for d in local_docs:
                     lo, hi = int(offs[d, 0]), int(offs[d, 1])
+                    if hi > lo and int(toks[hi - 1]) == int(ctok.eos_id):
+                        hi -= 1
                     n = hi - lo
                     if n < 2:
                         continue
@@ -4453,7 +4458,7 @@ def _run_main():
                 return loss_main, st
 
             # Unclocked kernel/allocator warmup across distinct per-rank token shapes (`N_s = (B_s // world) * T_s`)
-            dual_cw_active = bool(sel_stats.get("wide64", False))
+            dual_cw_active = bool(args.dual_cw)
             win_copy_active = bool(args.win_copy_fix) and getattr(tagger, "enabled", False)
             canon_lut_loader = tagger.canon_lut if win_copy_active else None
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}

@@ -7,9 +7,10 @@
 ## Key Data, Tokenizer & Pipeline Innovations
 1. **Horizon-Adaptive Unified Codebase (`--target_train_wall 0.0`)**:
    - Single byte-identical `train.py` + `extra_stream.py` adapts cleanly to `budget.json` (`900s` 15m screen, `3600s` 1h confirm, `21600s` 6h scale-up) with calibrated score/post reserves (`56s / 59s / 180s` + `15.5s`).
-2. **Horizon-Gated Cropped Warmup (`dual_cw = wide64`) + Orphan Copy Promotion (`win_copy_fix = 1`)**:
-   - In sub-epoch `15m` screens (`horizon_rho < 0.62`, `wide64 = True`), applies Dual Cropped Warmup (`[0, T//12) -> 0`, `[T//12, T//4) -> <tool_args> {6, 7}`, `[T//4, T) -> all`). In multi-epoch `1h` and `6h` runs (`wide64 = False`), switches to full 9-category supervision across `[T//12, T)` (`cw = T//12`) to preserve multi-epoch assistant/reply/`<tool_call>` header supervision (`-16.9 mbpb` CRN win).
+2. **De-Confounded `cw = T//12` (`--dual_cw 0`) + Orphan Copy Promotion (`win_copy_fix = 1`) + `bpb.py`-Exact Val Alignment**:
+   - Masks `[0, T//12) -> 0` and supervises all 9 categories across `[T//12, T)` (`--dual_cw 0`, avoiding the `+4.1..+16.9 mbpb` `<tool_args>`-only warmup starvation across 3 independent CRNs).
    - On all left-cropped windows (`sf > 0` / `off > 0`) across primary `assemble_and_tag_bin_fast`, validation windows, and `ExtraWindowStream`, promotes orphan `cat == 7 -> 6` (`w_args_copy -> w_args_synth`) when the 2-gram antecedent was cropped out of the window (`64KB` L1 `pres2` prefilter, `< 0.1 ms/win`).
+   - Preserves `resolved == 1` priority & shuffle in `val_doc_ids` (`[int(x) for x in h_shuf]`) and strips trailing cached `ctok.eos_id` (`max_wins = 4`) in `_eval_static_val_bpb` and `_fit_and_fold_val_temp` for 100% `nanotb/bpb.py` alignment.
 3. **12-Slot `SystemBodyMacro` + `IsoHomoCopyTikTok` `32K` BPE Tokenizer (`sr-25` + `sr-42`)**:
    - Compresses up to 12 frequent system prompt headers (`sys_counts.most_common(12)`) into exact-roundtrip macro IDs alongside `32,768`-vocab `IsoHomoCopyTikTok` BPE (`max_token_bytes = 48`).
 4. **Single-Pass `pyarrow` C++ SIMD `AsyncMetadataScanner` + `1.67x` Faster 1-Gather `SB.pc.take` Extra Tagger**:
