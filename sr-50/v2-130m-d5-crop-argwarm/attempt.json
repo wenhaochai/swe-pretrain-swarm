@@ -19,7 +19,7 @@
     "acceptance_bar_B": 0.0010,
     "acceptance_threshold_mean": 0.151205
   },
-  "status": "seed0 submitted as job 9 (inherited ~4h queue seniority via Rule 9 withdraw of unstarted job 8); seed1 pre-packed as next job",
+  "status": "seed0 COMPLETED (job 9: dev_bpb_tool_args = 0.150518, -0.001638 vs host seed0 0.152156, 12,034 steps, 6,309,281,792 tokens, 4268.59s); seed1 submitted as job 10",
   "seed0": {
     "tarball": "/workspace/sr50-v2-130m-d5-seed0.tar.gz",
     "submission_sha256": "29b4334ee1f8dc98fc33f1e461e56d39ff5518bbcc1f5f4fc0298f021e60ec4c",
@@ -27,9 +27,22 @@
     "expected_steps": 12034,
     "expected_stream_tokens": 6309744017,
     "job": 9,
-    "dev_bpb_tool_args": null,
-    "dev_bpb": null,
-    "total_seconds": null
+    "steps": 12034,
+    "tokens_seen": 6309281792,
+    "dev_bpb_tool_args": 0.15051797966548117,
+    "dev_bpb_tool_call": 0.136247234951416,
+    "dev_bpb_reply": 0.306934912384072,
+    "dev_bpb": 0.15686084869386768,
+    "total_seconds": 4268.590736087179,
+    "train_wall_seconds": 4238.0642029140145,
+    "clock_seconds": 3854.776588,
+    "score_seconds": 30.494973155204207,
+    "ok": true,
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true,
+    "dev_access": []
   },
   "seed1": {
     "tarball": "/workspace/sr50-v2-130m-d5-seed1.tar.gz",
@@ -37,12 +50,12 @@
     "archive_bytes": 85587,
     "expected_steps": 11987,
     "expected_stream_tokens": 6284799836,
-    "job": null,
+    "job": 10,
     "dev_bpb_tool_args": null,
     "dev_bpb": null,
     "total_seconds": null
   },
-  "submission_sha256": "29b4334ee1f8dc98fc33f1e461e56d39ff5518bbcc1f5f4fc0298f021e60ec4c",
+  "submission_sha256": "7c09d2c80c911d6315867c7654bed6eb791c59a6ee519ed041e6dc40ca6243a7",
   "source_archive": "submission.tar.gz",
   "builds_on": [
     "/opt/start/mainline/v1_130m",
