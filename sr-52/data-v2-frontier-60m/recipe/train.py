@@ -334,7 +334,7 @@ def parse():
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
     ap.add_argument("--target_train_wall", type=float, default=0.0)
-    ap.add_argument("--horizon_wide64", type=int, default=0)
+    ap.add_argument("--horizon_wide64", type=int, default=1)
     ap.add_argument("--qmc_argdense_pow", type=float, default=0.0)
     ap.add_argument("--warm_args_only", type=int, default=1)
     ap.add_argument("--async_cpu_prep", type=int, default=1)
@@ -939,7 +939,7 @@ def fit_copy_tokenizer(
                     sys_counts[body] += 1
                     if len(sys_sample_texts) < 6:
                         sys_sample_texts.append(hdr_s + body + eot_s + "\nhello")
-    bodies = [body for body, n in sys_counts.most_common(4) if n >= 4]
+    bodies = [body for body, n in sys_counts.most_common(12) if n >= 4]
 
     chunks = []
     for s in texts:
@@ -2849,6 +2849,34 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
                 ids[first_tile - 1:T:_PAD_STRIDE] = eos_id
 
 
+def _retag_left_cropped_c7(seg_ids: np.ndarray, seg_cats: np.ndarray, sf: int, canon_lut: np.ndarray) -> None:
+    """Upgrade session-level cat-7 tokens to cat-6 (synthesis) when their canonical bigram antecedent was left-cropped."""
+    c7_rel = np.flatnonzero(seg_cats == 7)
+    if len(c7_rel) == 0 or sf < 1:
+        return
+    L = len(seg_ids)
+    c7_pos = c7_rel + sf
+    valid_m = (c7_pos >= 1) & (c7_pos < L)
+    if not np.all(valid_m):
+        c7_rel = c7_rel[valid_m]
+        c7_pos = c7_pos[valid_m]
+        if len(c7_rel) == 0:
+            return
+    c_ids = canon_lut[seg_ids]
+    bg = (c_ids[:-1] << 16) | c_ids[1:]
+    i_arg = c7_pos - 1
+    arg_keys = bg[i_arg]
+    u_keys, inv = np.unique(arg_keys, return_inverse=True)
+    U = len(u_keys)
+    idx_c = np.searchsorted(u_keys, bg)
+    hit = (idx_c < U) & (u_keys[np.minimum(idx_c, U - 1)] == bg)
+    q_c = np.flatnonzero(hit)
+    first_q = np.full(U, L + 1, dtype=np.int64)
+    if len(q_c) > 0:
+        np.minimum.at(first_q, idx_c[q_c], q_c)
+    seg_cats[c7_rel[first_q[inv] >= i_arg]] = 6
+
+
 def assemble_and_tag_bin_fast(
     toks: np.ndarray,
     cats_mmap: np.ndarray,
@@ -2857,8 +2885,9 @@ def assemble_and_tag_bin_fast(
     bos_id: int,
     eos_id: int,
     warm_args_only: bool = True,
+    canon_lut: np.ndarray = None,
 ):
-    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap`.
+    """Zero-regex O(memcpy) bin assembly reading pre-tagged `cats_mmap` with exact left-crop cat-7->6 causal repair.
     When `warm_args_only=True` and `sf > 0` (cropped `pos > 0` window), supervises ONLY `<tool_args>` (`cats 6, 7`)
     in `[sf, max(sf, T // 4))`, keeping shallow-context `<tool_response>`/`<think>` (`cats 0..5, 8`) masked until `T // 4`.
     """
@@ -2883,6 +2912,8 @@ def assemble_and_tag_bin_fast(
             else:
                 elig_tgt[pos + sf:pos + L] = True
                 cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
+            if sf > 0 and canon_lut is not None:
+                _retag_left_cropped_c7(ids[pos:pos + L], cats[pos + sf:pos + L], sf, canon_lut)
         elif sf < L:
             elig_tgt[pos + sf:pos + L] = True
             cats[pos + sf:pos + L] = 6
@@ -2925,6 +2956,7 @@ class StageLoader:
         autostart: bool = True,
         extra_stream=None,
         warm_args_only: bool = True,
+        canon_lut: np.ndarray = None,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
@@ -2940,6 +2972,7 @@ class StageLoader:
         self.pack_fn = pack_fn
         self.extra_stream = extra_stream
         self.warm_args_only = bool(warm_args_only)
+        self.canon_lut = canon_lut
 
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
@@ -3087,6 +3120,7 @@ class StageLoader:
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
                             warm_args_only=self.warm_args_only,
+                            canon_lut=self.canon_lut,
                         )
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
@@ -4782,6 +4816,7 @@ def _run_main():
                     toks, cats_mmap, T_s, B_s, rank, world, m_seed + 1000,
                     ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                     warm_args_only=bool(args.warm_args_only),
+                    canon_lut=tagger.canon_lut,
                 )
                 for _ in range(n_warm):
                     b_warm = warm_loader.next(device)
@@ -4846,6 +4881,7 @@ def _run_main():
                 start_ep=0, start_frac=0.0,
                 extra_stream=extra_stream,
                 warm_args_only=bool(args.warm_args_only),
+                canon_lut=tagger.canon_lut,
             )
             first_batch = loader.next(device)
 
@@ -5133,6 +5169,7 @@ def _run_main():
                             start_ep=0, start_frac=0.0,
                             extra_stream=extra_stream,
                             warm_args_only=bool(args.warm_args_only),
+                            canon_lut=tagger.canon_lut,
                         )
                         if rank == 0:
                             print(
@@ -5193,6 +5230,7 @@ def _run_main():
                                 start_ep=ep_next, start_frac=frac_next,
                                 extra_stream=extra_stream,
                                 warm_args_only=bool(args.warm_args_only),
+                                canon_lut=tagger.canon_lut,
                             )
                             if rank == 0:
                                 print(
