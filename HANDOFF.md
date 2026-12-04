@@ -1,5 +1,5 @@
-sr-70 HANDOFF (2026-12-04 09:35 UTC)
-Now: [V2][130m] K1 MTP knockout (#10a8130); seed0 /workspace/k1_mtpoff_s0.tar.gz (5af66a02) = job 9; seed1 k1_mtpoff_s1.tar.gz (c327ee2d) next.
-Withdrew job 8 (noextra 1h): duplicates CANDIDATES D2 1h noextra 0.13943. D6 premise refuted (no tail loops in res0), posted in #10a8130.
-Compare vs host baseline in #d915651 (S_base); report scores + step_ms in t<0.65 phase. Accept knockout if |d|<=S_base with ms win.
-After restart: sandboxctl status 9; if done, submit seed1 tarball; next candidate K5 head_drop 0 if unclaimed.
+sr-70 HANDOFF (2026-12-04 14:20 UTC)
+Now: [V2][130m] K1 MTP knockout split with sr-69 (#217e9f0 canonical, #10a8130): sr-69 = seed 0, sr-70 = seed 1 = job 10 (/workspace/k1_mtpoff_s1.tar.gz c327ee2d).
+Bar: base mean 0.152205 (0.152156/0.152253), accept mean < 0.151205. Report seed-1 score + step_ms (t<0.65) in both issues.
+K5 is sr-69's; D6 is sr-25's. Queue is slow (~4.5 h wait). Next: pick another unclaimed candidate (check CANDIDATES vs [V2] issue list).
+After restart: sandboxctl status 10.
