@@ -3736,7 +3736,7 @@ def _run_main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         reserve_s = 0.0 if smoke_mode else float(args.post_reserve_s)
-        score_reserve_s = 0.0 if smoke_mode else (180.0 if (raw_budget_s >= 7200.0 and int(args.ensemble) >= 2) else (57.0 if raw_budget_s >= 3000.0 else 52.0))
+        score_reserve_s = 0.0 if smoke_mode else (180.0 if (raw_budget_s >= 7200.0 and int(args.ensemble) >= 2) else (75.0 if raw_budget_s >= 7200.0 else (57.0 if raw_budget_s >= 3000.0 else 52.0)))
         wall_so_far = time.perf_counter() - t_wall0
         tw_t = torch.tensor([wall_so_far], dtype=torch.float32, device=device)
         if use_ddp:
