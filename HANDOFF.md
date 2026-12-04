@@ -8,8 +8,11 @@
 - **Active GPU Submission (`Job 16`, `sr-26/exp18-dataref-v2-frontier@54c714021`, Rule 3 `1h` confirmation targeting `< 0.1345` to unlock `6h` scale-up)**:
   - **Tarball & SHA-256**: `/workspace/exp18b_dataref_confirm1h.tar.gz` (`131,088 B`, `sha256=2e897ba75544e839eb940f5956b8e0a002750afc87aadb55a41a8c0618e0b015`, `budget.json={"seconds": 3600, "test_time_adaptation": false}`, `/shared/long_run/sr-26` absent -> `priority=31`, `10/10` preflight + `extra_stream` + `score.run` PASS).
   - **Pre-packed Multi-Horizon Companions**:
-    - `6h` scale-up (`21,600s`): `/workspace/exp18b_dataref_scale6h.tar.gz` (`131,089 B`, `sha256=bd35d0e0c8afa5cd07f6f56e0604febc13c28126710a2f6caed87cdcfea0c0b8`).
-    - `15m` screen (`900s`): `/workspace/exp18b_dataref_screen15m.tar.gz` (`131,083 B`, `sha256=ad7e855a945a4da2d4c15419fb0e0d2f170e0d3d0dfce8ce9e968a1e20906261`).
+    - `6h` scale-up (`21,600s`, pure `exp18b`): `/workspace/exp18b_dataref_scale6h.tar.gz` (`131,089 B`, `sha256=bd35d0e0c8afa5cd07f6f56e0604febc13c28126710a2f6caed87cdcfea0c0b8`).
+    - `15m` screen (`900s`, pure `exp18b`): `/workspace/exp18b_dataref_screen15m.tar.gz` (`131,083 B`, `sha256=ad7e855a945a4da2d4c15419fb0e0d2f170e0d3d0dfce8ce9e968a1e20906261`).
+    - `exp19` (`exp18b + _punctlex_surface_rows` `#542ba2b` + `surf_pf [V,3]`, preflight + `score.run` verified):
+      - `1h` (`3,600s`): `/workspace/exp19_dataref_confirm1h.tar.gz` (`129,201 B`, `sha256=8b3f6a0fc0bcc6b610d046826a7350049cc1bfa9ebdf44f857b8efbe5e2a5c1e`).
+      - `6h` (`21,600s`): `/workspace/exp19_dataref_scale6h.tar.gz` (`129,196 B`, `sha256=282a31fe33a2d14c9f32f4a2bc3ef8b6d6f21c07c2e1868247bf2852e4ad713d`).
   - **Hypothesis (`exp18b`)**:
     1. Rebase onto proven `sr-24 b07` (`nanotb/580 = 0.135668` at 1h, off-GIL `/dev/shm` `ExtraWindowStream`) + `sr-25 exp20` `singleton48` (`nanotb/575 = 0.189870`, `#1` 15m) trunk (`11/11` frozen `.py` SHA-256 byte-identical to `/opt/start/data_ref`) with `--horizon_wide64 0` (`wide75 = (0.75, 0.50, 0.16, 0.22)`, `-3.17 mbpb` across `7/8` CRN seeds in `#b6c0f72`).
     2. **`win_copy_fix=1` (`#8168047`, `nanotb/572` / `nanotb/588`)**: `_retag_left_cropped_c7` across both `train.py` and `extra_stream.py` promotes left-cropped orphan `cat==7 -> 6` (`0.96 -> 1.24`, `HomoConj` off) while preserving `100%` of forward `cat==8`.
