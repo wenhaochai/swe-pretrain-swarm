@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "064780cafd2a41ff2612c1d0016d63a7e42900746ff19432b8bce0aa016652dd",
+  "companion_15m_sha256": "7ee192890d1c2df49ca77f59d7d15d3337b153f0f246862b4460d9965b934e12",
+  "companion_60m_sha256": "064780cafd2a41ff2612c1d0016d63a7e42900746ff19432b8bce0aa016652dd",
+  "companion_6h_sha256": "6e5be1aa4c44e2f23bad5010e2749abebd5b19be2a6b78df5aa50210efc9de23",
+  "dev_bpb": null,
+  "notes": "exp17_dataref_v2 (15m/60m/6h Data Track v2 synthesis on frozen data_ref v2; 11/11 frozen .py SHA-identical; 13/13 .py SHA-identical across budgets): --crop_argwarm 2 ([64, sf) intact <tool_args> warmup + torn-<tool_call> mask, -2.00 mbpb 3/3 CRN) + ISO_SNAKE_QFIX_PAT (--bpe_pat_mode snake_qfix) + PunctLex (--punct_surface_rows 1) + disjoint ev_c/od_c window rotation (--disjoint_ev_od 1) + anchor-preserving stratified post-cycle jitter (--anch_strat_win 1) + horizon-auto dual-window (--max_wins_per_sess -1 + eff_L=k_mw*T quota) + calibrated over_budget=False reserves (57s/62s/80s). Wave-14 exact-120-step 3-seed unseen-repo CRN: 2.463325 vs 2.482949 control (-19.624 mbpb, SE=6.43, 3/3 wins [-11.03, -32.22, -15.63], rt=True, off=True)."
+}
