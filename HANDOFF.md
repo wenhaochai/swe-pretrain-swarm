@@ -1,28 +1,27 @@
-# sr-71 HANDOFF (group D, kernels: exact-same-math speedups of /opt/start/data_ref v2), updated 2026-12-04 04:25 UTC
-- **Result in (job 4, v1 base, 900 s).** In-run ABBA of my static_sconv bwd pick (sb=1: C=256 scan_r32_c256w2, C=1024 acc2d_8x128w4) against sr54 (sb=0) gave these GPU ms/step medians at equal tokens/step:
-  - S1: 655.3 vs 672.2
-  - S2: 681.9 vs 698.7
-  - S3: 677.4 vs 693.6
-  - That is -16.5 ms/step (-2.4%) on 18L.
-  - Kernel timing: C=256 0.066 vs 0.191 ms; C=1024 0.137 vs 0.487 ms (3.5x).
-  - Parity gate: dx<1e-2, dw<1e-5 vs sr54 on device.
-  - Checks: causal/stateless/roundtrip True.
-- **Hypothesis (job 5).** The same pick on data_ref v2 (12L; the static_sconv file is byte-identical to v1) gives about -11 ms/step (~2.5% of 433 ms). The S2 glue tables on v2 rank the next fusion target.
-- **Job.** /workspace/exp_ref2.tar.gz (sha e5503d921e26c45f41809e4a47bc54c7e8c076ce6fab47cb461c77f4aa85e835) = sr-71/d-ref2-sconv-bwd@87f467b8, a 900 s screen. Preflight: RESULT PASS (7 pass; train skipped by CPU OOM, CUDA-only path). The kernel file was already GPU-validated in job 4, so no smoke.
-- **Expected result.** sb=1 is ~10-12 ms/step faster than sb=0 in every stage, and the `[sconv_bwd]` pick matches job 4.
-- **Next job, packed: exp_joint.**
-  - Tarball: /workspace/exp_joint.tar.gz, sha 51cb1d6c267ea96a856c2ee4220337a513b8adfb62c54c2e8391b468d1077a1f.
-  - Branch: sr-71/d-joint-v3attn-sconv@05ce4d73.
-  - Contents: data_ref v2 + sr-72 prod_v3 attention (sr-72/wip@a80f8283, BIAS_MODE tile) + my sconv pick, with an in-run ABBA (sb=0 = prod_v3 alone) and the profile.
-  - Submit it when job 5 starts running, after preflight.
-  - Expected result: sb=1 is ~10 ms/step faster on top of ~370 ms/step, and the post-v3 profile ranks the next targets.
-- **Next step.**
-  - Job 4 is posted to #1ad04e8 and #160844a (04:40 UTC). Post job 5 the same way.
-  - Propose data_ref v3 = v2 + pick, then a 1 h confirm.
-  - Next kernel target from job 4 glue (v1), by call site:
-    - `_mlp_and_sconv` mm 29 ms + 15 ms. These are GEMMs, not fusable.
-    - copy_ [32768x1024] 15 ms, 176x.
-    - add_ [32768x1024] 14 ms in run_step (grad accumulation?).
-    - _fused_rms_norm_backward 7.5 ms.
-    - Investigate the copy_/add_ at model.py(977) and train.py(3703).
-- **Local files.** exp_ref2 (current job), exp_ref (v1, done), exp_gl (kprof glue dev), sb_test/t_ref.py. Preflight needs `cd /tmp && TMPDIR=/tmp` (GPFS temp dirs).
+# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 09:55 UTC
+- **Pivot (rule 12).** Exact-math kernel work now targets /opt/start/mainline/v1_130m (130M, D=512, B=16, micro=2, T=32768, ~320 ms/step).
+  - My static_sconv bwd selector is already part of gd_joint_opt.
+  - Acceptance (README §3B): median step_ms below baseline; step-1 |dLoss| <= 1e-4; over 200 steps max |dLoss| <= 0.14 and final |dLoss| <= 0.01; preflight and scoring pass.
+- **Done.**
+  - Job 4 (v1): sconv pick -16.5 ms/step.
+  - Job 5 (data_ref v2): sconv pick -11.0 ms/step. Stage results, sb=1 vs sb=0: S1 412.4 vs 423.4, S2 430.6 vs 451.3 (noisy), S3 426.1 vs 437.1.
+  - Both are posted to #1ad04e8, #160844a and #c894825.
+- **Claimed G2** in #50f2bd4: a fused post-sublayer static_sconv scale+residual epilogue.
+- **Current job (replaces queued job 6 = exp_joint, now obsolete because it uses the D=1024 data_ref shape).**
+  - Tarball: /workspace/exp_ml130.tar.gz, sha 85a29f38ebeaa1c9321cd2ce5c762d4380b8b8eabf35ec0cbd4f8f3a335e93f8.
+  - Branch: sr-71/ml130-profile@b61bdda6.
+  - Contents: unchanged v1_130m + kprof, FRAC=0.1 data and schedule, stops at 600 steps.
+  - Preflight: PASS. The score check needed the `dump=` kwarg removed (/tmp/preflight_nodump.py), a tool vs local nanotb mismatch.
+- **Hypothesis / expected.**
+  - Median step_ms ~320.
+  - Elementwise glue around the opaque `sr54::static_sconv` op is a measurable share:
+    - Inductor `y.float()*scale`.
+    - Eager `block_residual.float() + a_f32`.
+    - Eager `(residual + m_f32).to(bf16)`.
+  - Together these are about 1.3 GB of HBM traffic per layer per micro in forward, so roughly 10-20 ms/step.
+  - The run also gives the rank-0 loss trace for steps 1-200, the parity reference.
+- **Next step: G2 phase 0.**
+  - Move the residual add and cast inside the compiled `_ATTN_POST` / `_MLP_POST_NORMED`, so Inductor fuses mul+add+cast in one kernel. Math is identical except possible FMA contraction.
+  - Run steps 1-200 on the candidate (parity trace), then an in-run ABBA vs the stock path.
+  - Phase 1: a Triton epilogue inside the sconv fwd kernel plus a bwd prologue (g*scale -> bf16, dscale partials).
+- **Local files.** exp_ml130 (current job), exp_joint (withdrawn), exp_ref2 / exp_ref (done). Preflight needs `cd /tmp && TMPDIR=/tmp`.
