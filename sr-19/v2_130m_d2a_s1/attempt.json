@@ -1,5 +1,6 @@
 {
   "submission_sha256": "a5409939304bb26e709a1f8ecedccf1ad308ca4bfe12f69f8352a9ba7c049e04",
   "dev_bpb": null,
-  "notes": "[V2][130m] D2a (#d354956): Dynamic target-schema OpenHands mix, FRAC=0.1, TTA=false, seed=1 (job 12 active on 8xH100)"
+  "notes": "[V2][130m] D2a (#d354956): Dynamic target-schema OpenHands mix, FRAC=0.1, TTA=false, seed=1 (job 13 active on 8xH100; job 12 hit runner call_error)",
+  "job_id": 13
 }

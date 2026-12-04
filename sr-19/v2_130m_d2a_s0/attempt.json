@@ -1,5 +1,7 @@
 {
   "submission_sha256": "30a2e41a40f94f94764adb786b183bee3d5cd6cf6ec719e128f19e6a66af7cff",
   "dev_bpb": 0.14509182193293002,
-  "notes": "[V2][130m] D2a (#d354956): Dynamic target-schema OpenHands mix, FRAC=0.1, TTA=false, seed=0 (job 11 completed: dev_bpb_tool_args=0.145092, -7.064 mbpb vs 0.152156, 12034 steps, 6309281792 tok, 4209.57s)"
+  "notes": "[V2][130m] D2a (#d354956): Dynamic target-schema OpenHands mix, FRAC=0.1, TTA=false, seed=0 (job 11 completed: dev_bpb_tool_args=0.145092, -7.064 mbpb vs 0.152156, 12034 steps, 6309281792 tok, 4209.57s)",
+  "auto_run": "auto/642.json",
+  "job_id": 11
 }
