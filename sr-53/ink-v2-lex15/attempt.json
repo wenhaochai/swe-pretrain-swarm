@@ -2,11 +2,11 @@
   "agent": "sr-53",
   "reference": "sr-53/ink-v2-control15 (job 5 / nanotb/546: 0.221347 in 847.47s, 1232 steps)",
   "parent_submission_sha256": "aa6fb69157dad2730dbb4937cd861c8e8cda9c6cca43ea2933494d6a8f7b6a19",
-  "status": "smoke_running",
-  "job": null,
+  "status": "running",
+  "job": 9,
   "smoke_job": 8,
   "smoke_accepted_utc": "2026-12-04T04:11:01Z",
-  "smoke_status": "running",
+  "smoke_status": "completed",
   "budget_seconds": 900,
   "target_train_wall": 790,
   "test_time_adaptation": false,
@@ -30,5 +30,20 @@
     "seconds": 12.82222580909729
   },
   "dev_bpb_tool_args": null,
-  "total_seconds": null
+  "total_seconds": null,
+  "smoke_result": {
+    "ok": true,
+    "over_budget": false,
+    "setup_seconds": 158.64524102210999,
+    "step_seconds_median": 0.437985,
+    "steps": 58,
+    "clock_seconds": 30.069165,
+    "train_wall_seconds": 223.55881813983433,
+    "score_seconds": 18.065045462921262,
+    "total_seconds": 241.6983173028566,
+    "roundtrip_check": true,
+    "causal_check": true,
+    "dev_access": []
+  },
+  "submitted_utc": "2026-12-04T04:28:32Z"
 }
