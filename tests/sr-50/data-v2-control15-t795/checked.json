@@ -1,5 +1,5 @@
 {
-  "archive_sha256": "696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498",
+  "archive_sha256": "242650d2e4e1ac1f5b47c6a39fdff9bc589db52d25fe13fd9fa23f1804577549",
   "archive_bytes": 112427,
   "members": {
     "budget.json": {
@@ -69,7 +69,7 @@
     },
     "train.py": {
       "owner_sha256": "468cad8f85f04e5fd7aa5982c8df2695d2ca933d5b627c564c69afe6383a7b95",
-      "archive_sha256": "a6626f2d1b230f49934ea50c7da4825ca9371f8e0ea75699ac307c10e70d77f6",
+      "archive_sha256": "b89abeb86e7340b6836cb13345c6e5e670c04b42a745b548b1a1d26ad3196308",
       "archive_bytes": 210240
     }
   },
@@ -78,7 +78,7 @@
     "/opt/start/data_ref/README.md": "aa16cfdb0d905853af7ffb9bab6baa6c11c96e37da1b0c72c9be0212f0bb9af7",
     "/opt/start/data_ref/DATA_TRACK.md": "b99558bf9f2d25c3752024f276acbd92ef1485b36d2940b76f84377253c2859a",
     "/task_live/README.md": "7dcae478c896d44762f665bf2286b70c0ff175d4e63b11ef51ce0d1cdac4d29e",
-    "/task_live/ANNOUNCEMENTS.md": "3c8232966a08a953863970fbcabd7526398d559b555b7392851f0db3d7c40d3b",
+    "/task_live/ANNOUNCEMENTS.md": "75234619ad9c12c52fad05ed6b69a2bf1a3944a37221ed63e4bbb8c3ee6effb3",
     "/task/nanotb/clock.py": "89566cca7f7492f22f1f0b32e06e69265b04947450699a621c2b3a8c75a946fb"
   },
   "deterministic_rebuild": "byte-identical",
@@ -86,7 +86,7 @@
   "setting_diff": {
     "target_train_wall": [
       3490.0,
-      835.0
+      795.0
     ]
   },
   "parsed_archive_settings": {
@@ -273,7 +273,7 @@
     "m1_seed_delta": 1337,
     "m1_frac": 0.48,
     "m1_lr_mult": 0.0,
-    "target_train_wall": 835.0,
+    "target_train_wall": 795.0,
     "max_steps": 0,
     "compile": 1,
     "log_every": 50

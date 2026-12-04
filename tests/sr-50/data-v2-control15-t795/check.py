@@ -72,7 +72,7 @@ def check(src):
             assert m.isfile() and (m.uid,m.gid,m.mtime,m.mode) == (0,0,0,0o644)
             x = tf.extractfile(m).read(); y = (owner/m.name).read_bytes(); assert x == (src/m.name).read_bytes()
             if m.name == 'train.py':
-                old = b'"--target_train_wall", type=float, default=3490.0'; assert y.count(old) == 1 and x == y.replace(old,old.replace(b'3490',b'835'))
+                old = b'"--target_train_wall", type=float, default=3490.0'; assert y.count(old) == 1 and x == y.replace(old,old.replace(b'3490',b'795'))
             elif m.name == 'budget.json':
                 assert json.loads(y) == {'test_time_adaptation':False} and json.loads(x) == {**json.loads(y),'seconds':900}
             else:
@@ -81,7 +81,7 @@ def check(src):
             (Path(tmp)/m.name).write_bytes(x)
         rebuilt = subprocess.check_output(['tar','--format=ustar','--owner=0','--group=0','--numeric-owner','--mtime=@0','--mode=0644','-C',tmp,'-cf','-',*names]); assert subprocess.check_output(['gzip','-n','-9'],input=rebuilt) == arc.read_bytes()
         args = [json.loads(subprocess.check_output([sys.executable,'-I','-B',__file__,'probe',str(p)])) for p in (owner,Path(tmp))]
-    diff = {k:[v,args[1][k]] for k,v in args[0].items() if v != args[1][k]}; assert args[0].keys()==args[1].keys() and diff == {'target_train_wall':[3490.,835.]}
+    diff = {k:[v,args[1][k]] for k,v in args[0].items() if v != args[1][k]}; assert args[0].keys()==args[1].keys() and diff == {'target_train_wall':[3490.,795.]}
     assert args[1]['post_reserve_s']==28
     return dict(archive_sha256=sha(arc.read_bytes()),archive_bytes=arc.stat().st_size,members=members,owner_dir=str(owner),guidance_sha256={str(p):sha(p.read_bytes()) for p in [owner/'README.md',owner/'DATA_TRACK.md',Path('/task_live/README.md'),Path('/task_live/ANNOUNCEMENTS.md'),Path('/task/nanotb/clock.py')]},deterministic_rebuild='byte-identical',setting_count=len(args[0]),setting_diff=diff,parsed_archive_settings=args[1],checks='All 13 modules compile and import from the intended source in isolated owner and extracted-archive processes. Model config and hyb/split-far assertions pass.',inference_fix='inkling_attn_fused.py:221-233, 496-502, 528-533: CPU versionless tensor identity reuse and replacement pass, regular in-place mutation invalidates cache; patched dispatch proves inference_mode/no_grad bypass Apply and grad-enabled selects it. No GPU kernel or model evaluation run.')
 

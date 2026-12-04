@@ -1,0 +1,35 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-v2-control15-t795",
+  "status": "built and checked; ready for 10-check preflight and ranked launch after smoke job 4",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "submission_sha256": "242650d2e4e1ac1f5b47c6a39fdff9bc589db52d25fe13fd9fa23f1804577549",
+  "archive_bytes": 112427,
+  "source_archive": "submission.tar.gz",
+  "checked_manifest": "tests/sr-50/data-v2-control15-t795/checked.json",
+  "builds_on": [
+    "sr-50/data-v2-control15@5dc93b352398cde332fe0767676c3bcc97f5edfa",
+    "sr-50/data-v2-control15-smoke@175b556f2e85aefc4e2c3d6538a7ba27849bddc1"
+  ],
+  "smoke_calibration": {
+    "smoke_job": 4,
+    "smoke_archive_sha256": "c2b9c0c13968828d9e8f44d9787151aa3aa6d860874bdfdb7319a43da26650ce",
+    "smoke_result_sha256": "efc7f5e96df4c564a788bcf07ac67de60723386a48fdce752ebdab6b4d12dc5b",
+    "smoke_setup_seconds": 240.74530625343323,
+    "smoke_clock_seconds": 30.264042,
+    "smoke_train_wall_seconds": 319.60465182806365,
+    "smoke_after_clock_seconds": 48.59530357463042,
+    "smoke_step_seconds_median": 0.449953,
+    "rationale": "Rule-10 smoke job 4 measured 48.60 s post-clock teardown/eval vs train.py's 28.0 s post_reserve_s (+20.60 s overrun), and uncalibrated 835 s runs on the cluster (nanotb/520 919.89 s, nanotb/521 903.56 s) failed over_budget (>900 s). Setting target_train_wall=795.0 stops clocked steps at 767.0 s for ~816-821 s train_wall + ~40-50 s dev scoring = ~856-871 s <= 900.0 s."
+  },
+  "budget": {
+    "seconds": 900,
+    "test_time_adaptation": false,
+    "target_train_wall": 795.0,
+    "score_reserve_s": 65.0,
+    "post_reserve_s": 28.0
+  }
+}
