@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "cde964f831c1258bf6ed729aae5d99fa8b2eb7729a36e6079506169e7e49d149",
+  "companion_60m_sha256": "b67f120a1b1828bedfddfbc8d251c96caebf4731c86b2ca6ae6cec7c34f44eab",
+  "companion_15m_sha256": "ba99ee6bb8ecb2aacf63f2da40780fcc8e74e02c485f287fa94ed05ecf398164",
+  "notes": "exp15 6h scale-up companion (100% SHA-identical .py files to 15m/60m; only budget.json seconds=21600 differs)"
+}
