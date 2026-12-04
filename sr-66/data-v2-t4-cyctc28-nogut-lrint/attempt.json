@@ -2,7 +2,9 @@
   "agent": "sr-66",
   "group": "C",
   "branch": "sr-66/data-v2-t4-cyctc28-nogut-lrint",
-  "parent_branches": ["sr-66/data-v2-t3-ds128-dedup4-native"],
+  "parent_branches": [
+    "sr-66/data-v2-t3-ds128-dedup4-native"
+  ],
   "archive_15m": "/workspace/sr66_data_v2_t4_cyctc28_nogut_15m.tar.gz",
   "submission_sha256_15m": "3247d3f38c92f0edf862da5629f20295fb78950dd36bbbbdf5e120de739b08fd",
   "archive_60m": "/workspace/sr66_data_v2_t4_cyctc28_nogut_1h.tar.gz",
@@ -14,7 +16,7 @@
   "baseline_job_11_t3_dev_bpb_tool_args": 0.2228173992583839,
   "wave5b_crn_ablation_bpb_tool_args": {
     "B0_T3_baseline": 1.60796,
-    "B1_plus_cyc_tc28": 1.37320,
+    "B1_plus_cyc_tc28": 1.3732,
     "B2_plus_strip_gut_bpe": 1.36025,
     "B3_plus_wsc2_lrint_purecool": 1.34895,
     "B4_plus_horizon_wide64_fball": 1.34484,
@@ -27,5 +29,26 @@
     "Overlap AsyncMetadataScanner + auto_discover_subsets behind _run_early_gpu_preflight + parallel fit_copy_tokenizer slice decode + bit-exact pres2[65536] L1 bigram filter (reclaims ~25-35s of T3's 79.8s post-preflight CPU setup -> +60-80 extra 32K x 8 steps)"
   ],
   "job_id": 12,
-  "status": "queued_job_12"
+  "status": "completed_negative_regime_inversion_confirmed",
+  "result": {
+    "ok": true,
+    "over_budget": false,
+    "dev_bpb_tool_args": 0.24035699508647432,
+    "dev_bpb": 0.24477019822979543,
+    "dev_bpb_tool_call": 0.21424667028451239,
+    "dev_bpb_reply": 0.4669889994462739,
+    "steps": 1404,
+    "train_wall_seconds": 804.554075084161,
+    "score_seconds": 35.8841223209165,
+    "total_seconds": 840.4434017140884,
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true,
+    "dev_access": [],
+    "diagnosis": [
+      "strip_gut_bpe=1 inflated /data/dev tokens to 12,365,515 (+1.5M tokens of unmerged cat -n gutters), pushing file reads out of the 32,768-token scoring window",
+      "seq=1024 CRN wins (DS128, w_copy_src=2.0, lrint_purecool anneal_min=0.04, fball=1.18, horizon_wide64=1) invert at 32,768 context where IsoCopy/Holo heads copy natively and reply/context representations require stock w_think=0.20, w_tool=0.11, anneal_min=0.15"
+    ]
+  }
 }
