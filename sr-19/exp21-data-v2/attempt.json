@@ -1,0 +1,8 @@
+{
+  "job": null,
+  "submission_sha256": "2b48c35b35ae4e7bb2fa77735dba37f80e36dd4d6f395a1aa12440dc9406bb89",
+  "companion_60m_sha256": "c2fcc49859c6a6faea8e0da35ae6811a12423e6f3d32ded2f8daa2994ff1b1ec",
+  "companion_6h_sha256": "b7204a2317ad472ab16545af51e5ffe462a67fd727fd484d560619c7cbfb2000",
+  "dev_bpb": null,
+  "notes": "15m (900s) screen of exp21-data-v2 on frozen 12Lx1024D Inkling 2 Mini (11/11 non-data .py files SHA-256 identical to /opt/start/data_ref v2). Adds on top of exp20-data-v2: (1) Zero-Idle-GPU Full Corpus Prep (AsyncCorpusPrep / --_cpu_prep_worker running fit_tok+retok+pretag+hashes in /dev/shm behind _run_early_gpu_preflight, saving ~46s of idle 8xH100 wall -> +105 extra 32K steps), (2) Horizon-Gated Cropped Warmup (dual_cw=wide64: [T//12,T//4) <tool_args>-only in sub-epoch 15m [-11.5 mbpb CRN], pure cw=T//12 in multi-epoch 1h/6h avoiding +16.9 mbpb Wave-13 regression) + left-crop cat 7->6 causal repair across StageLoader and Zero-GIL SPSC ExtraWindowStream (max_queue=48, fast <tool_call> skip), and (3) resolved==1 holdout ordering fix + 8-arm Hyperball spherical SWA/EMA + Rank-0 stage cursor broadcast + score_reserve_s=57.0/180.0."
+}
