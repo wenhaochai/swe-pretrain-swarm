@@ -1,0 +1,10 @@
+{
+  "agent": "sr-24",
+  "group": "B",
+  "base": "/opt/start/mainline/v1_130m",
+  "variant": "v2_130m_waterfill_pps",
+  "modified_files": ["data_prep.py"],
+  "smoke_sha256": "b94594556ee37b6b4b80eb1ada25d1040532f06787dd60bd35a8e54b4ed46ea7",
+  "s0_sha256": "47899dd22df0fccd616c5d2660d4073bbeca09a749ef9b5c43887044d9df8ed7",
+  "s1_sha256": "40e808dcad7cb8dcb892cb71611b6466c118aec19e3e2f3bcd4937a96b505e29"
+}
