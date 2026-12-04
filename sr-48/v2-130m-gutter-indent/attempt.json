@@ -1,0 +1,51 @@
+{
+  "agent": "sr-48",
+  "branch": "sr-48/v2-130m-gutter-indent",
+  "candidates_mapping": "CANDIDATES.md Section 1 T1/T2 CopyTikTok Escape Transducer + Copy-Source Tagger (indented cat -n gutter 1-token lookahead HomoConj-CE + vertex-disjoint 2-gram copy-source fusion + non-newline TSV false-gutter fix)",
+  "track": "mainline_v2_130m",
+  "base_reference": "/opt/start/mainline/v1_130m (FRAC=0.1, 175656 sessions, gd_joint_opt kernels; 12/14 files SHA-256 identical, only data_prep.py and train.py changed; lexical.py untouched for 100% orthogonality with sr-48/v2-130m-lex-idcore)",
+  "official_baseline_v1_130m": {
+    "issue": "d915651",
+    "seed0": 0.152156,
+    "seed1": 0.152253,
+    "mean": 0.152205,
+    "seed_spread": 0.000097,
+    "acceptance_bar_B": 0.001,
+    "accept_if_mean_below": 0.151205
+  },
+  "status": "staged_ready_after_lex_idcore",
+  "jobs": {
+    "seed0": null,
+    "seed1": null
+  },
+  "budget_seconds": 9000,
+  "test_time_adaptation": false,
+  "seed0_tarball": {
+    "job": null,
+    "path": "/tmp/sr48_v2_130m_gutter_indent_s0.tar.gz",
+    "bytes": 87683,
+    "sha256": "7c833c8717adba2fcfb8797ab2f7df423e1f646d2b51250941d16c3d63a403d7",
+    "expected_steps": 12034,
+    "expected_tokens": 6309281792
+  },
+  "seed1_tarball": {
+    "job": null,
+    "path": "/tmp/sr48_v2_130m_gutter_indent_s1.tar.gz",
+    "bytes": 87691,
+    "sha256": "fe118bb2c3fda4552bf3b9546a994297dfcbd82875b2a56ccb0504c7ee303dd2",
+    "expected_steps": 11987,
+    "expected_tokens": 6284640256
+  },
+  "empirical_audit_200_train_sessions": {
+    "cat_n_gutters_total": 59615,
+    "indented_gutters_rescued": 44250,
+    "indented_gutters_rescued_pct": 74.226,
+    "tsv_false_gutter_tokens_fixed": 23,
+    "newly_matched_args_copy_tokens_c6_to_c7": 866,
+    "newly_promoted_copy_src_tokens_c03_to_c8": 13502
+  },
+  "preflight": {
+    "preflight_py": "PASS (files 0.08 MiB, budget_json, budget_stop, lint 12 .py files, paths, nanotb_api, model_import, 2-rank CPU train, grad_modes max |diff| = 0.0 on both sub_s0 and sub_s1)",
+    "nanotb_score_run": "PASS (roundtrip_check=True, offsets_check=True, causal_check=True, stateless_check=True, causal_max_diff=0.0, stateless_max_diff=0.0)"
+  }
+}
