@@ -1,5 +1,5 @@
-Fixed data-track v1 reference: single-pass Inkling /381, unchanged data and model.
-Owner correction: job 2 was cancelled by mistake; Group D resumes exact-math kernels on /381.
-Job 3 first observed running at the 01:23 UTC check, 2026-12-04; target_train_wall=840, budget 900, TTA false. No metrics yet.
-Archive SHA 7fe6ac6640883a43928695d8ba2e57712386e943a47445502e18a79f805e56c5. Runtime files hash-checked vs /381 before budget-only edits.
-Next: record terminal receipt; hold v1 selective-clear. Submit sr-53/ink-v2-control15@9cdf4cf49 only after slot release and owner preflight pass.
+Closed v1 15m control (job 3, parent nanotb/381, SHA 7fe6ac6640883a43928695d8ba2e57712386e943a47445502e18a79f805e56c5).
+Completed ineligible (over_budget=true): dev_bpb_tool_args=0.250799, steps=879, train_wall=876.40s, score=51.97s, total=928.41s > 900s.
+All judge checks passed (roundtrip/offsets/causal/stateless=true, dev_access=[]); setup wall=205.4s + post-loop eval exceeded target_train_wall=840s.
+Hold v1 successors (sr-53/ink381-clear15, sr-53/data-ink381-extra15); swarm trunk is frozen on /opt/start/data_ref v2 (12L).
+Next: run Rule-10 GPU smoke on v2 control15 (smoke=true), then scored sr-53/ink-v2-control15, then sr-53/ink-v2-clear15.

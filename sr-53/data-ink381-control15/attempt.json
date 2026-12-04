@@ -1,12 +1,60 @@
 {
   "agent": "sr-53",
   "parent": "nanotb/381",
-  "status": "running",
+  "status": "completed",
   "job": 3,
+  "index_id": null,
   "submission_sha256": "7fe6ac6640883a43928695d8ba2e57712386e943a47445502e18a79f805e56c5",
-  "budget_seconds": 900,
+  "budget_seconds": 900.0,
   "target_train_wall": 840,
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "ok": false,
+  "over_budget": true,
+  "killed": false,
+  "error": "over budget: total 928.41 s > budget 900.00 s",
+  "dev_bpb_tool_args": 0.2507985080654656,
+  "dev_bpb": 0.24828081545923053,
+  "dev_bpb_tool_call": 0.22385450815569233,
+  "dev_bpb_reply": 0.4261125747901252,
+  "steps": 879,
+  "input_tokens": 230424576,
+  "stages": [
+    {
+      "stage": 1,
+      "T": 16384,
+      "B": 16,
+      "steps": 109,
+      "end_s": 73.08
+    },
+    {
+      "stage": 2,
+      "T": 32768,
+      "B": 8,
+      "steps": 461,
+      "end_s": 394.49
+    },
+    {
+      "stage": 3,
+      "T": 32768,
+      "B": 8,
+      "steps": 309,
+      "end_s": null
+    }
+  ],
+  "train_wall_seconds": 876.3961811179761,
+  "score_seconds": 51.971392690669745,
+  "total_seconds": 928.4076939926017,
+  "clock_seconds": 606.886911,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "causal_check": true,
+  "stateless_check": true,
+  "dev_access": [],
+  "extra_stream": {
+    "docs_read": 350,
+    "docs_kept": 195,
+    "wins_produced": 180,
+    "wins_popped": 106,
+    "misses": 0
+  },
   "payload_commit": "473b055e0"
 }
