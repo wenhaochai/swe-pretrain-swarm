@@ -1,5 +1,5 @@
 {
   "submission_sha256": "16abb2ad91913b1e940a0b1ed40b1087d0d7df723427de7ad21dff3b0e2576cd",
   "dev_bpb": null,
-  "notes": "60m (3600s, target_train_wall=3500.0s, post_reserve_s=25.0s, post-warmup real-wall loop budget calibration -> ~3489s train + ~49s score = ~3538s <= 3600s) confirmation twin of sr-19/exp17-data-v2 on frozen /opt/start/data_ref/ v2 (12/12 non-data .py files SHA-256 identical)."
+  "notes": "1h (3600s, target_train_wall=3500.0s, post_reserve_s=25.0s -> ~3503s train + ~38s score = ~3541s <= 3600s, ~7765 steps) exact 1-line confirmation twin of 15m winner sr-19/exp17-data-v2 (job 4: dev_bpb_tool_args=0.210494, -0.00658 paired vs job 3 0.217070; dev_bpb=0.208728; 12/12 non-data .py files SHA-256 identical to data_ref v2)."
 }
