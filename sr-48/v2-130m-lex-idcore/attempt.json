@@ -5,6 +5,15 @@
   "candidates_mapping": "CANDIDATES.md Section 1 Tokenizer/Lexical & K3 DualSurface family (positive refinement rescuing 6,088 / 32,768 = 18.58% delimiter-attached identifier subwords)",
   "track": "mainline_v2_130m",
   "base_reference": "/opt/start/mainline/v1_130m (FRAC=0.1, 175656 sessions, gd_joint_opt kernels; 14/15 files SHA-256 identical, only lexical.py changed)",
+  "official_baseline_v1_130m": {
+    "issue": "d915651",
+    "seed0": 0.152156,
+    "seed1": 0.152253,
+    "mean": 0.152205,
+    "seed_spread": 0.000097,
+    "acceptance_bar_B": 0.001,
+    "accept_if_mean_below": 0.151205
+  },
   "status": "queued_seed0",
   "jobs": {
     "seed0": 9,
