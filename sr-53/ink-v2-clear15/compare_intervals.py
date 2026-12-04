@@ -32,16 +32,19 @@ def compare(a, b):
     common = sorted(a.keys() & b.keys())
     groups = {}
     for key in common:
-        increments = groups.setdefault(key[:4], [0, 0, 0.0, 0.0])
-        increments[0] += 1
-        increments[1] += key[-1] - key[-2]
-        increments[2] += a[key]
-        increments[3] += b[key]
+        groups.setdefault(key[:4], []).append(key)
     rows = []
-    for (member, stage, display_t, batch), (n, steps, ref, candidate) in groups.items():
-        rows.append(dict(member=member, stage=stage, displayed_T=display_t, B=batch, intervals=n, updates=steps,
+    for (member, stage, display_t, batch), keys in groups.items():
+        steps = sum(k[-1] - k[-2] for k in keys)
+        ref = sum(a[k] for k in keys)
+        candidate = sum(b[k] for k in keys)
+        # Interior rounded timestamps cancel for touching intervals. Each
+        # disjoint span retains two endpoints rounded to the nearest 0.1 s.
+        spans = 1 + sum(x[-1] != y[-2] for x, y in zip(keys, keys[1:]))
+        rows.append(dict(member=member, stage=stage, displayed_T=display_t, B=batch, intervals=len(keys), updates=steps,
                          control_ms=1000 * ref / steps, candidate_ms=1000 * candidate / steps,
-                         throughput_ratio=ref / candidate))
+                         delta_ms_candidate_minus_control=1000 * (candidate - ref) / steps,
+                         delta_ms_rounding_bound=200 * spans / steps, throughput_ratio=ref / candidate))
     return dict(matched=rows, control_only=len(a) - len(common), candidate_only=len(b) - len(common))
 
 
