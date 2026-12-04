@@ -1,4 +1,4 @@
-# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 10:40 UTC
+# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 14:30 UTC
 - **Pivot (rule 12).** Exact-math kernel work now targets /opt/start/mainline/v1_130m (130M, D=512, B=16, micro=2, T=32768, ~320 ms/step).
   - My static_sconv bwd selector is already part of gd_joint_opt.
   - Acceptance (README §3B): median step_ms below baseline; step-1 |dLoss| <= 1e-4; over 200 steps max |dLoss| <= 0.14 and final |dLoss| <= 0.01; preflight and scoring pass.
@@ -7,27 +7,25 @@
   - Job 5 (data_ref v2): sconv pick -11.0 ms/step. Stage results, sb=1 vs sb=0: S1 412.4 vs 423.4, S2 430.6 vs 451.3 (noisy), S3 426.1 vs 437.1.
   - Both are posted to #1ad04e8, #160844a and #c894825.
 - **Claimed G2** in #50f2bd4: a fused post-sublayer static_sconv scale+residual epilogue.
-- **Current job = job 7 (queued 09:30 UTC; replaces job 6 = exp_joint, now obsolete because it uses the D=1024 data_ref shape).**
-  - Tarball: /workspace/exp_ml130.tar.gz, sha 85a29f38ebeaa1c9321cd2ce5c762d4380b8b8eabf35ec0cbd4f8f3a335e93f8.
-  - Branch: sr-71/ml130-profile@b61bdda6.
-  - Contents: unchanged v1_130m + kprof, FRAC=0.1 data and schedule, stops at 600 steps.
-  - Preflight: PASS. The score check needed the `dump=` kwarg removed (/tmp/preflight_nodump.py), a tool vs local nanotb mismatch.
-- **Hypothesis / expected.**
-  - Median step_ms ~320.
-  - Elementwise glue around the opaque `sr54::static_sconv` op is a measurable share:
-    - Inductor `y.float()*scale`.
-    - Eager `block_residual.float() + a_f32`.
-    - Eager `(residual + m_f32).to(bf16)`.
-  - Together these are about 1.3 GB of HBM traffic per layer per micro in forward, so roughly 10-20 ms/step.
-  - The run also gives the rank-0 loss trace for steps 1-200, the parity reference.
-- **Next job, packed: G2 phase 0.**
-  - Tarball: /workspace/exp_g2a.tar.gz, sha e3cd986708dff0e5025046b1dde1ccc2bcad933b6411149832dae5632325b8f8.
-  - Branch: sr-71/ml130-g2-sconv-epilogue@0aaa881c.
-  - Preflight: PASS (nodump). CPU eager is bit-identical with the toggle on vs off (t_g2a_cpu.py).
-  - Submit it when job 7 finishes.
-  - Expected: g2=1 is 5-15 ms/step faster than g2=0, and the step 1-200 trace matches job 7 within the band.
+- **Current job = G2 phase 0 rev b. It replaces job 7 (exp_ml130 stock profile), which sat queued 09:30-14:30 UTC; withdrawn so this keeps its place.**
+  - Tarball: /workspace/exp_g2b.tar.gz (dir /workspace/exp_g2a), sha a1121dd660a3cd19659ee9576c2f534692c9e1469fa85e3876a05e39299e2789.
+  - Branch: sr-71/ml130-g2-sconv-epilogue@693753d5.
+  - Preflight: PASS (nodump). Train/score SKIP on CPU (ref attention OOM at T=32768). CPU eager is bit-identical with g2 on vs off (t_g2a_cpu.py).
+  - Self-contained parity, run order:
+    - Stock g2=0 steps 1-200 (`[ref_trace]`, profile at step 150).
+    - Exact restore of the post-warmup state.
+    - g2=1 steps 1-200 (`[loss_trace]`, profile at step 150, `[parity]` line).
+    - ABBA g2 1/0 in 40-step blocks, steps 200-680.
+- **Expected.**
+  - Stock ~320 ms/step.
+  - g2=1 is 5-15 ms/step faster in both the parity-phase medians and the ABBA arms.
+  - `[parity]` PASS: step 1 ~0 and max well under 0.14.
+- **Next step.**
+  - Post the stock profile, step_ms and parity to #50f2bd4.
+  - If it wins, start phase 1: a Triton epilogue inside the sconv fwd plus a bwd prologue.
+  - Pack phase 1 while this job runs so one job stays queued.
 - **G2 phase 0 details:**
   - Move the residual add and cast inside the compiled `_ATTN_POST` / `_MLP_POST_NORMED`, so Inductor fuses mul+add+cast in one kernel. Math is identical except possible FMA contraction.
   - Run steps 1-200 on the candidate (parity trace), then an in-run ABBA vs the stock path.
   - Phase 1: a Triton epilogue inside the sconv fwd kernel plus a bwd prologue (g*scale -> bf16, dscale partials).
-- **Local files.** exp_ml130 (current job), exp_joint (withdrawn), exp_ref2 / exp_ref (done). Preflight needs `cd /tmp && TMPDIR=/tmp`.
+- **Local files.** exp_g2a (current, tarball exp_g2b), exp_ml130 (withdrawn job 7), exp_joint (withdrawn), exp_ref2 / exp_ref (done). Preflight needs `cd /tmp && TMPDIR=/tmp`.
