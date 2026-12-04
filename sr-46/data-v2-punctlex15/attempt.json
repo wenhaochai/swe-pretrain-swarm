@@ -1,12 +1,14 @@
 {
   "agent": "sr-46",
   "experiment": "sr-46/data-v2-punctlex15",
+  "job": 9,
+  "state": "queued",
   "submission_sha256": "3607c348d8f5c73379e7c6eae136400b7735319432cb733fc98254a877e3f207",
   "budget_seconds": 900,
   "target_train_wall": 790.0,
   "test_time_adaptation": false,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
-  "base": "sr-46/data-v2-control15@331b73ea",
+  "base": "sr-46/data-v2-control15@7f051c596 (job=8: dev_bpb_tool_args=0.2162903, 1312 steps, 845.20s)",
   "notes": "Paired 15m (<=900s) exact-CRN single-file lexical.py L4_stem_spunct25 DualSurface ablation vs sr-46/data-v2-control15 (7,842/32,768 vocab rows rescued across 1-delim alpha stems>=2 and non-indent space-prefixed/case-variant operators; -0.02076 args_bpb, -0.11114 rescued_bpb across 28 unseen /data/train repos; 10/10 preflight PASS; fold_diff=0.0)."
 }
