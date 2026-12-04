@@ -54,6 +54,7 @@ COMPONENT_FLAGS = {
     "G2": [],
     "G5": [],
     "G6": [],
+    "G7": [],
     "no_G1": [],
     "no_G4": [],
 }
@@ -78,6 +79,8 @@ def build_variant_dir(
         shutil.copy2(os.path.join(OPT_KERNELS_DIR, "g5_inkling_attnres_v2.py"), os.path.join(dst_dir, "inkling_attnres_v2.py"))
     if "G6" in components:
         shutil.copy2(os.path.join(OPT_KERNELS_DIR, "g6_optim_zero1.py"), os.path.join(dst_dir, "optim_zero1.py"))
+    if "G7" in components:
+        shutil.copy2(os.path.join(OPT_KERNELS_DIR, "inkling_step_fused.py"), os.path.join(dst_dir, "inkling_step_fused.py"))
     if "no_G1" in components:
         shutil.copy2(os.path.join(STOCK_V1_DIR, "inkling_attn_fused.py"), os.path.join(dst_dir, "inkling_attn_fused.py"))
         for extra_gl in ("sr72_attn_gl.py", "sr72_attn_gl2.py"):
@@ -202,11 +205,11 @@ if __name__ == "__main__":
             components=[
                 "D1", "D9", "D4_wincats", "D5b", "doc_pack", "snake_qfix", "D8", "homoconj_bpe",
                 "lex_idcore", "lex_punct", "forge_rare", "piecetau",
-                "O1b", "O2", "emb_slice_adamh", "O4", "O5", "wsd_decay045", "G2", "G5", "G6",
+                "O1b", "O2", "emb_slice_adamh", "O4", "O5", "wsd_decay045", "G2", "G5", "G6", "G7",
             ],
             seed=0,
             smoke=False,
-            seconds=5400,
+            seconds=7200,
         )
         sz, sha = pack_deterministic_tar_gz(test_dir, test_tar)
         print(f"SELFTEST OK: {test_tar} ({sz} bytes, sha256={sha})")

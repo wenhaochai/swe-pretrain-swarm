@@ -58,6 +58,11 @@ try:
 except ImportError:
     inkling_static_sconv = None
 
+try:
+    import inkling_step_fused as _ISF
+except ImportError:
+    _ISF = None
+
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
 BOS_ID, EOS_ID = 128000, 128001
@@ -573,6 +578,8 @@ def doc_boundaries_and_pos_np(ids_2d: np.ndarray, eos_id: int = EOS_ID):
 
 def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float):
     """Precompute per-token document bounds, log-position scale, and 3-lag same-document masks without host sync."""
+    if _ISF is not None and _ISF._use_triton(cu_seqlens) and 0 < int(n_tokens) and int(cu_seqlens.numel()) - 1 < (1 << 20):
+        return _ISF.build_doc_meta_triton(cu_seqlens, n_tokens, n_floor, alpha)
     device = cu_seqlens.device
     idx = torch.arange(n_tokens, device=device, dtype=torch.int32)
     seg = torch.searchsorted(cu_seqlens[1:], idx, right=True)
@@ -1463,16 +1470,21 @@ class Inkling2Mini(nn.Module):
             x_emb = self.embed(ids)
         if self.training and self.emb_drop_p > 0.0:
             x_emb = F.dropout(x_emb, p=self.emb_drop_p, training=True)
-        hidden_states = rms_norm(x_emb, self.embed_norm, eps).to(act_dt)
-        if self.smear_proj is not None:
-            g_sm = 0.20 * torch.sigmoid(
-                F.linear(hidden_states, self.smear_proj.unsqueeze(0).to(act_dt)).float() + self.smear_bias.float()
+        if self.smear_proj is not None and _ISF is not None:
+            hidden_states = _ISF.run_embed_norm_and_smear(
+                x_emb, self.embed_norm, self.smear_proj, self.smear_bias, same1, eps, act_dt
             )
-            if hidden_states.shape[0] > 1:
-                prev_h = F.pad(hidden_states[:-1].float() * same1, (0, 0, 1, 0))
-            else:
-                prev_h = torch.zeros_like(hidden_states, dtype=torch.float32)
-            hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(act_dt)
+        else:
+            hidden_states = rms_norm(x_emb, self.embed_norm, eps).to(act_dt)
+            if self.smear_proj is not None:
+                g_sm = 0.20 * torch.sigmoid(
+                    F.linear(hidden_states, self.smear_proj.unsqueeze(0).to(act_dt)).float() + self.smear_bias.float()
+                )
+                if hidden_states.shape[0] > 1:
+                    prev_h = F.pad(hidden_states[:-1].float() * same1, (0, 0, 1, 0))
+                else:
+                    prev_h = torch.zeros_like(hidden_states, dtype=torch.float32)
+                hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(act_dt)
         normed_blocks: list = []
 
         use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
