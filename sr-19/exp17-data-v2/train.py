@@ -328,7 +328,7 @@ def parse():
     ap.add_argument("--b1_post_reserve_s", type=float, default=150.0)
     ap.add_argument("--b1_arm_ids", type=str, default="")
     ap.add_argument("--holdout_docs", type=int, default=160)
-    ap.add_argument("--post_reserve_s", type=float, default=28.0)
+    ap.add_argument("--post_reserve_s", type=float, default=25.0)
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m1_layers", type=int, default=16)
     ap.add_argument("--m1_hidden", type=int, default=0)
@@ -340,7 +340,7 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=790.0)
+    ap.add_argument("--target_train_wall", type=float, default=800.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -3855,7 +3855,7 @@ def _run_main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         reserve_s = 0.0 if smoke_mode else float(args.post_reserve_s)
-        score_reserve_s = 0.0 if smoke_mode else (180.0 if raw_budget_s >= 7200.0 else 65.0)
+        score_reserve_s = 0.0 if smoke_mode else (180.0 if raw_budget_s >= 7200.0 else 75.0)
         wall_so_far = time.perf_counter() - t_wall0
         tw_t = torch.tensor([wall_so_far], dtype=torch.float32, device=device)
         if use_ddp:
@@ -3955,7 +3955,8 @@ def _run_main():
                 use_sec = bool(args.scorer_exact_cal)
                 L_win = max(2, T_w - 1) if use_sec else T_w
                 stride = max(1, L_win // 2)
-                max_wins = 1 if smoke_mode else (4 if use_sec else 2)
+                fast_eval_smoke = bool(smoke_mode or device.type != "cuda" or raw_budget_s < 300.0)
+                max_wins = 1 if fast_eval_smoke else 2
                 # Longest-first round-robin sharding balances GPU wall time before dist.all_reduce
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
                 local_docs = sorted_docs[rank::world]
@@ -4063,7 +4064,8 @@ def _run_main():
                 use_sec = bool(args.scorer_exact_cal)
                 L_win = max(2, T_w - 1) if use_sec else T_w
                 stride = max(1, L_win // 2)
-                max_wins = 1 if smoke_mode else (8 if use_sec else 2)
+                fast_eval_smoke = bool(smoke_mode or device.type != "cuda" or raw_budget_s < 300.0)
+                max_wins = 1 if fast_eval_smoke else (4 if use_sec else 2)
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
                 local_docs = sorted_docs[rank::world]
                 W = mdl.lm_head.weight
@@ -4687,6 +4689,19 @@ def _run_main():
             if use_ddp:
                 dist.broadcast(ctrl_t, src=0)
             member_clock0 = float(ctrl_t.item())
+            if len(member_specs) == 1 and m_max_steps == 0 and raw_budget_s >= 300.0:
+                if rank == 0:
+                    ctrl_t[0] = float(time.perf_counter() - t_wall0)
+                if use_ddp:
+                    dist.broadcast(ctrl_t, src=0)
+                wall_after_warm = float(ctrl_t.item())
+                m_budget_s = max(30.0, eff_target_wall - wall_after_warm - reserve_s)
+                if rank == 0:
+                    print(
+                        f"[clock_post_warm {arm_name}] wall_after_warm={wall_after_warm:.2f}s "
+                        f"eff_target_wall={eff_target_wall:.1f}s reserve={reserve_s:.1f}s -> exact_loop_budget={m_budget_s:.2f}s",
+                        flush=True,
+                    )
 
             step = 0
             stage_steps = 0

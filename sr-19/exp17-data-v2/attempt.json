@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "227365e0cd30bd9800a862275ba0bff38325cd5ae10ffd8b38b2c4632f551bba",
+  "submission_sha256": "dd799d16809fa32f8d26341f6ab4eaa412bd00bc9b018df2eadfb1f5b82c0047",
   "dev_bpb": null,
-  "notes": "15m (900s, target_train_wall=790.0s) Data Track v2 challenger on frozen /opt/start/data_ref/ v2 (12/12 non-data files SHA-256 identical; wsd_decay=0.78, ema_start=0.77, swa_start=0.80, swa_late_start=0.88 exact parity): 2-stage Homo2Homo-RD80 SAFE_HOMO128 BPE (straddle=(0,0)) + shifted_bos + upper-nibble prefix_ramp + BN=64 _pad_tail_64 + off-GIL ExtraWindowStream + StageLoader SplitMix64/nonskip/reuse."
+  "notes": "15m (900s, target_train_wall=800.0s, post_reserve_s=25.0s, post-warmup real-wall loop budget calibration -> ~789s train + ~49s score = ~838s <= 900s) Data Track v2 challenger on frozen /opt/start/data_ref/ v2 (12/12 non-data .py files SHA-256 identical; wsd_decay=0.78, ema_start=0.77, swa_start=0.80, swa_late_start=0.88 exact parity): 2-stage Homo2Homo-RD80 SAFE_HOMO128 BPE (straddle=(0,0)) + shifted_bos + upper-nibble prefix_ramp + evalgrid_synth_win (train+extra) + BN=64 _pad_tail_64 + off-GIL ExtraWindowStream + StageLoader SplitMix64/nonskip/reuse."
 }

@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "99a4140d7169f67b1a30fde713e0fe6ba8e56597b2eb303461035d237dfc58d3",
+  "submission_sha256": "16abb2ad91913b1e940a0b1ed40b1087d0d7df723427de7ad21dff3b0e2576cd",
   "dev_bpb": null,
-  "notes": "60m (3600s, target_train_wall=3490.0s) confirmation twin of sr-19/exp17-data-v2 on frozen /opt/start/data_ref/ v2 (12/12 non-data files SHA-256 identical)."
+  "notes": "60m (3600s, target_train_wall=3500.0s, post_reserve_s=25.0s, post-warmup real-wall loop budget calibration -> ~3489s train + ~49s score = ~3538s <= 3600s) confirmation twin of sr-19/exp17-data-v2 on frozen /opt/start/data_ref/ v2 (12/12 non-data .py files SHA-256 identical)."
 }
