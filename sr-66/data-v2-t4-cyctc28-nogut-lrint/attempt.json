@@ -1,0 +1,30 @@
+{
+  "agent": "sr-66",
+  "group": "C",
+  "branch": "sr-66/data-v2-t4-cyctc28-nogut-lrint",
+  "parent_branches": ["sr-66/data-v2-t3-ds128-dedup4-native"],
+  "archive_15m": "/workspace/sr66_data_v2_t4_cyctc28_nogut_15m.tar.gz",
+  "submission_sha256_15m": "3247d3f38c92f0edf862da5629f20295fb78950dd36bbbbdf5e120de739b08fd",
+  "archive_60m": "/workspace/sr66_data_v2_t4_cyctc28_nogut_1h.tar.gz",
+  "submission_sha256_60m": "9d2bebf7d8ecb816427403b697ff6b0761b06dc375c430feb15e8c2268dca861",
+  "target_budget_seconds": 900,
+  "target_train_wall_seconds": 790.0,
+  "test_time_adaptation": false,
+  "baseline_job_10_dev_bpb_tool_args": 0.23535066608650004,
+  "baseline_job_11_t3_dev_bpb_tool_args": 0.2228173992583839,
+  "wave5b_crn_ablation_bpb_tool_args": {
+    "B0_T3_baseline": 1.60796,
+    "B1_plus_cyc_tc28": 1.37320,
+    "B2_plus_strip_gut_bpe": 1.36025,
+    "B3_plus_wsc2_lrint_purecool": 1.34895,
+    "B4_plus_horizon_wide64_fball": 1.34484,
+    "total_crn_gain_bpb": -0.26312
+  },
+  "key_changes_over_t3": [
+    "tok_cycle_tc=1 + tok_fit_tc_frac=0.28 + tok_strip_gut_bpe=1 (fixes T3's tc_sh=3.2% starvation and gutter-number merge waste; -20.5% <tool_args> tokens, -0.2477 BPB in Wave-5B CRN)",
+    "lrint_purecool=1 + anneal=[0.40,0.76] + anneal_min=(0.04, dead=0.02, src=0.08) + win_src_demote=1 + w_copy_src=2.0 (finishes auxiliary annealing BEFORE ema_start=0.77 / swa_start=0.80, fixing T3's SWA/EMA calibration contamination where final=0.21584 beat swa=0.21820)",
+    "horizon_wide64=1 + holdout_rc1_cap=0.50 + fball_final_scale=1.18 (sub-epoch diversity widening + unbiased holdout selector + late clean-session sharpening)",
+    "Overlap AsyncMetadataScanner + auto_discover_subsets behind _run_early_gpu_preflight + parallel fit_copy_tokenizer slice decode + bit-exact pres2[65536] L1 bigram filter (reclaims ~25-35s of T3's 79.8s post-preflight CPU setup -> +60-80 extra 32K x 8 steps)"
+  ],
+  "status": "submitting_15m_screen"
+}
