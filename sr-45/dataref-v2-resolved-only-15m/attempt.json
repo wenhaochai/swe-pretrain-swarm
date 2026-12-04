@@ -1,0 +1,32 @@
+{
+  "issue": "865dc39",
+  "arm_A_control_job_14": {
+    "job": 14,
+    "sha256": "d257f6cda729ce03b5468a924078c328fa7790453baa14ecac67301821dbedef",
+    "dev_bpb_tool_args": 0.22154579262174234,
+    "dev_bpb": 0.22063941235187992,
+    "dev_bpb_tool_call": 0.19801581854727832,
+    "dev_bpb_reply": 0.3853468091214713,
+    "steps": 1239,
+    "total_seconds": 848.9601967108902,
+    "ok": true
+  },
+  "arm_B_resolved_only": {
+    "status": "ready_to_submit",
+    "archive": "/workspace/sr45-staged/dataref-v2-prefix.gaydo1/resolved_only.tar.gz",
+    "bytes": 113062,
+    "sha256": "03e742a5a8f03ac84d22e210b368559eef19cf87608b4c75f2e47461089e7fe7",
+    "target_train_wall": 790.0,
+    "resolved_only": 1,
+    "verified_alignment": {
+      "train_sessions_rows": 48035,
+      "train_offsets_rows": 48035,
+      "resolved_1_rows": 22057,
+      "resolved_0_rows": 25978,
+      "byte_exact_bos_plus_body": "64/64",
+      "traces_id_and_resolved_match": "64/64",
+      "res1_kept_share": 1.0,
+      "non_train_files_identical_to_v2": "13/14"
+    }
+  }
+}

@@ -1,0 +1,214 @@
+--- /opt/start/data_ref/train.py	2026-12-03 11:22:07.014583000 -0500
++++ /tmp/sr45-v2-res1/sub/train.py	2026-12-03 23:24:22.660932000 -0500
+@@ -191,6 +191,8 @@
+     ap.add_argument("--dup_rel", type=float, default=0.22)
+     ap.add_argument("--uninvert_sampler", type=int, default=1,
+                     help="1=drop /mean_q[repo] inversion in compute_selection_plan so res0_rel applies to res0-only repos")
++    ap.add_argument("--resolved_only", type=int, default=1,
++                    help="1=restrict primary training selection strictly to resolved==1 sessions (#865dc39)")
+     ap.add_argument("--meta_timeout_s", type=float, default=260.0)
+     ap.add_argument("--sub10_proxy", type=int, default=0,
+                     help="1=train strictly on canonical [B][15m-sub10] subset: sha1(repo_key).hexdigest().endswith('0')")
+@@ -307,7 +309,7 @@
+     ap.add_argument("--m1_seed_delta", type=int, default=1337)
+     ap.add_argument("--m1_frac", type=float, default=0.48)
+     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
+-    ap.add_argument("--target_train_wall", type=float, default=3490.0)
++    ap.add_argument("--target_train_wall", type=float, default=790.0)
+     ap.add_argument("--max_steps", type=int, default=0)
+     ap.add_argument("--compile", type=int, default=1)
+     ap.add_argument("--log_every", type=int, default=50)
+@@ -330,6 +332,37 @@
+ re_src = re.compile(rb'"task_source"\s*:\s*"([^"]*)"')
+ 
+ def iter_chunks(file_path):
++    import shutil, subprocess
++    gz_bin = shutil.which("gzip")
++    if gz_bin and file_path.endswith(".gz"):
++        proc = subprocess.Popen([gz_bin, "-dc", file_path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
++        yielded = False
++        try:
++            while True:
++                buf = proc.stdout.read(8 << 20)
++                if not buf:
++                    break
++                yielded = True
++                yield buf
++            proc.wait()
++            if yielded and proc.returncode == 0:
++                return
++        except Exception:
++            pass
++        finally:
++            if proc.poll() is None:
++                try:
++                    proc.kill()
++                    proc.wait()
++                except Exception:
++                    pass
++            try:
++                if proc.stdout:
++                    proc.stdout.close()
++            except Exception:
++                pass
++        if yielded:
++            return
+     try:
+         import pyarrow as pa
+         with pa.input_stream(file_path, compression="gzip", buffer_size=8<<20) as s:
+@@ -1488,6 +1521,7 @@
+     adaptive_multi_win: bool = False,
+     ctx_warmup: int = 8192,
+     uninvert_sampler: bool = True,
++    resolved_only: bool = False,
+ ):
+     """Within-Repo PPS (`sr37`) or Target-Matched Stratified Anti-Repetition Sampling (`tmsars`), excluding `holdout_set`."""
+     N = len(offs)
+@@ -1506,28 +1540,38 @@
+         eff_L = lens.astype(np.float64)
+     eff_L = np.maximum(eff_L, 1.0)
+     is_hold = np.array([i in holdout_set for i in range(N)], dtype=bool)
+-    eff_L_train = np.where(is_hold, 0.0, eff_L)
++    resolved_only_active = False
+ 
+     if meta is not None:
+         res_arr, repos, insts = meta[0], meta[1], meta[2]
+         langs = meta[3] if len(meta) >= 5 else [""] * N
+         srcs = meta[4] if len(meta) >= 5 else [""] * N
+-        non_empty_r = [r for i, r in enumerate(repos) if r and not is_hold[i]]
+-        use_repo = (len(non_empty_r) >= int(0.5 * max(1, N - len(holdout_set)))) and (len(set(non_empty_r)) >= 4)
+-        valid_r = (res_arr >= 0) & (~is_hold)
++        n_non_hold = max(1, N - int(is_hold.sum()))
++        valid_r0 = (res_arr >= 0) & (~is_hold)
++        n_r1_tr = int(np.sum((res_arr == 1) & (~is_hold)))
++        if resolved_only and int(valid_r0.sum()) >= int(0.5 * n_non_hold) and n_r1_tr >= max(4, int(0.05 * n_non_hold)):
++            resolved_only_active = True
++        is_excl = (is_hold | (res_arr != 1)) if resolved_only_active else is_hold
++        n_pool = max(1, N - int(is_excl.sum()))
++        non_empty_r = [r for i, r in enumerate(repos) if r and not is_excl[i]]
++        use_repo = (len(non_empty_r) >= int(0.5 * n_pool)) and (len(set(non_empty_r)) >= 4)
++        valid_r = (res_arr >= 0) & (~is_excl)
+         p_res1 = float(np.mean(res_arr[valid_r] == 1)) if np.any(valid_r) else 0.5
+-        use_res = (int(valid_r.sum()) >= int(0.5 * max(1, N - len(holdout_set)))) and (0.05 < p_res1 < 0.95)
+-        non_empty_i = [x for i, x in enumerate(insts) if x and not is_hold[i]]
+-        use_inst = (len(non_empty_i) >= int(0.5 * max(1, N - len(holdout_set)))) and (len(set(non_empty_i)) < len(non_empty_i))
++        use_res = (not resolved_only_active) and (int(valid_r.sum()) >= int(0.5 * n_pool)) and (0.05 < p_res1 < 0.95)
++        non_empty_i = [x for i, x in enumerate(insts) if x and not is_excl[i]]
++        use_inst = (len(non_empty_i) >= int(0.5 * n_pool)) and (len(set(non_empty_i)) < len(non_empty_i))
+     else:
+         res_arr = np.full(N, -1, dtype=np.int8)
+         repos = [""] * N
+         insts = [""] * N
+         langs = [""] * N
+         srcs = [""] * N
++        is_excl = is_hold
++        n_pool = max(1, N - int(is_excl.sum()))
+         use_repo = False
+         use_res = False
+         use_inst = False
++    eff_L_train = np.where(is_excl, 0.0, eff_L)
+ 
+     if use_repo:
+         repo_map = {}
+@@ -1547,18 +1591,18 @@
+     by_inst = collections.defaultdict(list)
+     if use_inst:
+         for i in range(N):
+-            if is_hold[i]:
++            if is_excl[i]:
+                 continue
+             key = insts[i] if insts[i] else f"__h_{int(prompt_hashes[i])}"
+             by_inst[key].append(i)
+     else:
+         for i in range(N):
+-            if is_hold[i]:
++            if is_excl[i]:
+                 continue
+             by_inst[int(prompt_hashes[i])].append(i)
+-        use_inst = len(by_inst) < max(1, N - len(holdout_set))
++        use_inst = len(by_inst) < n_pool
+ 
+-    train_lens = lens[~is_hold]
++    train_lens = lens[~is_excl]
+     med_len = int(np.median(train_lens)) if len(train_lens) > 0 else int(np.median(lens))
+     is_prim = np.zeros(N, dtype=bool)
+     for grp in by_inst.values():
+@@ -1689,7 +1733,7 @@
+         q_raw[res_arr == 0] *= float(res0_rel)
+     if use_inst:
+         q_raw[~is_prim] *= float(dup_rel)
+-    q_raw[is_hold] = 0.0
++    q_raw[is_excl] = 0.0
+ 
+     if uninvert_sampler:
+         score = repo_w[repo_ids] * q_raw
+@@ -1697,15 +1741,15 @@
+         repo_num = np.bincount(repo_ids, weights=eff_L_train * q_raw, minlength=n_repos)
+         mean_q = repo_num / np.maximum(repo_toks, 1.0)
+         score = repo_w[repo_ids] * (q_raw / np.maximum(mean_q[repo_ids], 1e-6))
+-    score[is_hold] = 0.0
++    score[is_excl] = 0.0
+ 
+     tot_eff = float(eff_L_train.sum())
+     if (not use_repo) and (not use_res) and (not use_inst):
+-        p_inc = np.where(is_hold, 0.0, 1.0).astype(np.float32)
++        p_inc = np.where(is_excl, 0.0, 1.0).astype(np.float32)
+     else:
+         target_t = float(tier_a_frac) * tot_eff
+         if target_t >= 0.995 * tot_eff:
+-            p_inc = np.where(is_hold, 0.0, 1.0).astype(np.float32)
++            p_inc = np.where(is_excl, 0.0, 1.0).astype(np.float32)
+         else:
+             lo, hi = 0.0, 200.0
+             for _ in range(45):
+@@ -1715,13 +1759,21 @@
+                 else:
+                     hi = mid
+             p_inc = np.minimum(1.0, 0.5 * (lo + hi) * score).astype(np.float32)
+-            p_inc[is_hold] = 0.0
++            p_inc[is_excl] = 0.0
+ 
+     exp_kept_toks = float(np.sum(p_inc.astype(np.float64) * eff_L_train))
++    r1_kept_share = (
++        float(np.sum(p_inc[res_arr == 1].astype(np.float64) * eff_L_train[res_arr == 1])) / max(1.0, exp_kept_toks)
++        if meta is not None else -1.0
++    )
+     stats = {
+         "mode": "sr37",
+         "n_tot": int(N),
+         "n_holdout": int(is_hold.sum()),
++        "n_train_pool": int((~is_excl).sum()),
++        "n_kept_pos": int((p_inc > 0).sum()),
++        "resolved_only_active": bool(resolved_only_active),
++        "res1_kept_share": round(r1_kept_share, 6),
+         "tot_eff_B": round(tot_eff / 1e9, 4),
+         "exp_kept_B": round(exp_kept_toks / 1e9, 4),
+         "exp_kept_toks": float(exp_kept_toks),
+@@ -2951,6 +3003,7 @@
+                     adaptive_multi_win=bool(args.adaptive_multi_win),
+                     ctx_warmup=int(args.ctx_warmup),
+                     uninvert_sampler=bool(args.uninvert_sampler),
++                    resolved_only=bool(args.resolved_only),
+                 )
+                 if args.phase2_frac > 0.0:
+                     p_inc_p1, _, sel_stats_p1 = compute_selection_plan(
+@@ -2969,6 +3022,7 @@
+                         adaptive_multi_win=bool(args.adaptive_multi_win),
+                         ctx_warmup=int(args.ctx_warmup),
+                         uninvert_sampler=bool(args.uninvert_sampler),
++                        resolved_only=bool(args.resolved_only),
+                     )
+                 else:
+                     p_inc_p1, sel_stats_p1 = None, None
+@@ -2987,7 +3041,10 @@
+                 else:
+                     fit_doc_ids = list(holdout_docs)
+                     val_doc_ids = list(holdout_docs)
+-                train_doc_ids = [i for i in range(len(offs)) if i not in holdout_set]
++                train_doc_ids = [
++                    i for i in range(len(offs))
++                    if i not in holdout_set and (not bool(sel_stats.get("resolved_only_active", False)) or meta[0][i] == 1)
++                ]
+ 
+                 # Matched in-train `resolved=1` probe docs for exact memorization-gap measurement (`val_res1 - train_res1`)
+                 lens_all = offs[:, 1] - offs[:, 0]
