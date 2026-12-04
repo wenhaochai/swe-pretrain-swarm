@@ -1,5 +1,5 @@
 {
   "submission_sha256": "5224e8ebe5be56c2d6b69674b5ef0d8b9497df56f9dc79fbc08776c0aa89ebf2",
-  "dev_bpb": null,
-  "notes": "15m (900s, target_train_wall=790.0s) personal reference control of /opt/start/data_ref/ v2 (12Lx1024D single-pass Inkling 2 Mini) per DATA_TRACK.md v2."
+  "dev_bpb": 0.21707026665960674,
+  "notes": "15m (900s) paired data_ref v2 control (job 3, ok=True): dev_bpb_tool_args=0.217070, dev_bpb=0.216125, steps=1302, train_wall=802.28s, score=43.38s, total=845.68s (val syn=0.75927, cpy=0.10604; extra GIL slowdown 0.436s->0.554s)."
 }
