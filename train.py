@@ -2460,8 +2460,10 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int):
                 ids[first_tile - 1:T:_PAD_STRIDE] = eos_id
 
 
-def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: int, bos_id: int, eos_id: int):
-    """Zero-regex O(memcpy) bin assembly with Dual Cropped Warmup (`[0, sf)->0`, `[sf, T//4)-><tool_args>`, `[T//4, L)->all`)."""
+def assemble_and_tag_bin_fast(
+    toks: np.ndarray, cats_mmap: np.ndarray, segs, T: int, bos_id: int, eos_id: int, dual_cw: bool = False
+):
+    """Zero-regex O(memcpy) bin assembly with horizon-gated Cropped Warmup (`cw=T//12` multi-epoch; Dual `[T//12, T//4)` sub-epoch)."""
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
@@ -2470,7 +2472,7 @@ def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: 
         L = a_hi - a_lo
         ids[pos:pos + L] = toks[a_lo:a_hi]
         if sf < L and s_idx >= 0:
-            if sf > 0:
+            if sf > 0 and dual_cw:
                 sf_full = min(L, max(sf, T >> 2))
                 c_mid = cats_mmap[a_lo + sf:a_lo + sf_full]
                 cats[pos + sf:pos + sf_full] = c_mid
@@ -2478,6 +2480,9 @@ def assemble_and_tag_bin_fast(toks: np.ndarray, cats_mmap: np.ndarray, segs, T: 
                 if sf_full < L:
                     elig_tgt[pos + sf_full:pos + L] = True
                     cats[pos + sf_full:pos + L] = cats_mmap[a_lo + sf_full:a_hi]
+            elif sf > 0:
+                elig_tgt[pos + sf:pos + L] = True
+                cats[pos + sf:pos + L] = cats_mmap[a_lo + sf:a_hi]
             else:
                 elig_tgt[pos:pos + L] = True
                 cats[pos:pos + L] = cats_mmap[a_lo:a_hi]
@@ -2522,6 +2527,7 @@ class StageLoader:
         start_frac: float = 0.0,
         autostart: bool = True,
         extra_stream=None,
+        dual_cw: bool = False,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
@@ -2537,6 +2543,7 @@ class StageLoader:
         self.epoch_cache = epoch_cache
         self.pack_fn = pack_fn
         self.extra_stream = extra_stream
+        self.dual_cw = bool(dual_cw)
 
         self._cur_ep = -1
         self._load_epoch(int(start_ep))
@@ -2679,7 +2686,8 @@ class StageLoader:
                         rank_bin_pos += 1
                         self._prim_bins_done += 1
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
-                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id
+                            self.toks, self.cats_mmap, self.bins[b_idx], T, self.bos_id, self.eos_id,
+                            dual_cw=self.dual_cw,
                         )
                     ids_2d[j] = ids_1d
                     cats_2d[j] = cats_1d
@@ -4366,6 +4374,7 @@ def _run_main():
                 return loss_main, st
 
             # Unclocked kernel/allocator warmup across distinct per-rank token shapes (`N_s = (B_s // world) * T_s`)
+            dual_cw_active = bool(sel_stats.get("wide64", False))
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
             seen_N_warm = set()
@@ -4381,6 +4390,7 @@ def _run_main():
                 warm_loader = StageLoader(
                     toks, cats_mmap, T_s, B_s, rank, world, m_seed + 1000,
                     ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
+                    dual_cw=dual_cw_active,
                 )
                 for _ in range(n_warm):
                     b_warm = warm_loader.next(device)
@@ -4420,12 +4430,13 @@ def _run_main():
                     subsets=str(args.extra_subsets),
                     discovered_info=extra_disc_info,
                     exclude_repos_canon=exclude_repos_canon,
-                    max_queue=40,
+                    max_queue=48,
                     target_T=init_extra_T,
                     require_res1=bool(args.extra_require_res1),
                     require_think=bool(args.extra_require_think),
                     lang_sorted_stride=int(args.extra_stride),
                     n_workers=int(args.extra_workers),
+                    dual_cw=dual_cw_active,
                 )
                 if _es.start():
                     ex_p0 = 0.0 if float(args.extra_start_frac) > 0.0 else float(args.extra_p_max)
@@ -4436,7 +4447,7 @@ def _run_main():
                             f"[extra {arm_name}] started subsets={args.extra_subsets}({_es.schedule_summary()}) "
                             f"start={args.extra_start_frac} ramp={args.extra_ramp_frac} p_max={args.extra_p_max} "
                             f"anneal=[{args.extra_anneal_start},{args.extra_anneal_end}] "
-                            f"workers={args.extra_workers} excl_repos={len(exclude_repos_canon)}",
+                            f"workers={args.extra_workers} dual_cw={int(dual_cw_active)} excl_repos={len(exclude_repos_canon)}",
                             flush=True,
                         )
             loader = StageLoader(
@@ -4444,6 +4455,7 @@ def _run_main():
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                 start_ep=0, start_frac=0.0,
                 extra_stream=extra_stream,
+                dual_cw=dual_cw_active,
             )
             first_batch = loader.next(device)
 
@@ -4731,6 +4743,7 @@ def _run_main():
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                             start_ep=0, start_frac=0.0,
                             extra_stream=extra_stream,
+                            dual_cw=dual_cw_active,
                         )
                         if rank == 0:
                             print(
@@ -4774,6 +4787,7 @@ def _run_main():
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                             start_ep=ep_next, start_frac=frac_next,
                             extra_stream=extra_stream,
+                            dual_cw=dual_cw_active,
                         )
                         if rank == 0:
                             print(

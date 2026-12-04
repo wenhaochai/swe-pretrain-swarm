@@ -499,21 +499,22 @@ class _WorkerTagger:
                     is_think = valid_tok & (last_b < pos)
                     body_cat[is_think] = 3
 
-                    tc_spans = [(m.start(), m.end()) for m in tool_re.finditer(b_raw, pos)]
-                    arg_spans = [(m.start(1), m.end(1)) for m in args_re.finditer(b_raw, pos)]
-                    is_sc = valid_tok & (last_b >= pos)
-                    if tc_spans:
-                        ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
-                        te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
-                        jt = np.searchsorted(ts_arr, last_b, side="right") - 1
-                        is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
-                        body_cat[is_tc] = 5
-                    if arg_spans:
-                        s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
-                        e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
-                        j = np.searchsorted(s_arr, last_b, side="right") - 1
-                        is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
-                        body_cat[is_arg] = 6
+                    if b"<tool_call>" in b_raw:
+                        tc_spans = [(m.start(), m.end()) for m in tool_re.finditer(b_raw, pos)]
+                        arg_spans = [(m.start(1), m.end(1)) for m in args_re.finditer(b_raw, pos)]
+                        is_sc = valid_tok & (last_b >= pos)
+                        if tc_spans:
+                            ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
+                            te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
+                            jt = np.searchsorted(ts_arr, last_b, side="right") - 1
+                            is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
+                            body_cat[is_tc] = 5
+                        if arg_spans:
+                            s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
+                            e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
+                            j = np.searchsorted(s_arr, last_b, side="right") - 1
+                            is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
+                            body_cat[is_arg] = 6
 
                 full_cat[c_start : q + 1] = loc_cat
 
@@ -631,6 +632,7 @@ def _mp_worker_main(
         require_tc = bool(cfg["require_tool_call"])
         lang_sorted_stride = int(cfg["lang_sorted_stride"])
         exclude_repos = set(cfg["exclude_repos"])
+        dual_cw = bool(cfg.get("dual_cw", False))
         stat_base = 16 + wid * 4
 
         def _tag_doc_slice(ids: np.ndarray, lo: int, hi: int) -> np.ndarray:
@@ -799,10 +801,11 @@ def _mp_worker_main(
                 w_elig = np.ones(T, dtype=np.uint8)
                 if sf > 0:
                     w_elig[:sf] = 0
-                    sf_full = min(T, max(sf, T >> 2))
-                    if sf_full > sf:
-                        c_mid = w_cats[sf:sf_full]
-                        w_elig[sf:sf_full] = ((c_mid == 6) | (c_mid == 7)).astype(np.uint8)
+                    if dual_cw:
+                        sf_full = min(T, max(sf, T >> 2))
+                        if sf_full > sf:
+                            c_mid = w_cats[sf:sf_full]
+                            w_elig[sf:sf_full] = ((c_mid == 6) | (c_mid == 7)).astype(np.uint8)
                 if not _emit_to_ring(w_ids, w_cats, w_elig, T, gen):
                     break
             else:
@@ -888,6 +891,7 @@ class ExtraWindowStream:
         require_think: bool = True,
         lang_sorted_stride: int = 2,
         n_workers: int = 2,
+        dual_cw: bool = False,
     ):
         self.train_dir = train_dir
         self.extra_dir = os.path.join(train_dir, "extra")
@@ -903,6 +907,7 @@ class ExtraWindowStream:
         self.require_tool_call = True
         self.lang_sorted_stride = max(1, int(lang_sorted_stride))
         self.exclude_repos = set(exclude_repos_canon or ())
+        self.dual_cw = bool(dual_cw)
 
         self._subset_weights = []
         self._subset_paths = {}
@@ -1111,6 +1116,7 @@ class ExtraWindowStream:
             "require_tool_call": self.require_tool_call,
             "lang_sorted_stride": self.lang_sorted_stride,
             "exclude_repos": list(self.exclude_repos),
+            "dual_cw": self.dual_cw,
         }
         tok_spec, tag_spec = self._build_worker_specs()
         fd_sp = os.open(spec_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -1492,10 +1498,11 @@ class ExtraWindowStream:
                     w_elig = np.ones(T, dtype=bool)
                     if sf > 0:
                         w_elig[:sf] = False
-                        sf_full = min(T, max(sf, T >> 2))
-                        if sf_full > sf:
-                            c_mid = w_cats[sf:sf_full]
-                            w_elig[sf:sf_full] = (c_mid == 6) | (c_mid == 7)
+                        if self.dual_cw:
+                            sf_full = min(T, max(sf, T >> 2))
+                            if sf_full > sf:
+                                c_mid = w_cats[sf:sf_full]
+                                w_elig[sf:sf_full] = (c_mid == 6) | (c_mid == 7)
                     _emit_window(w_ids, w_cats, w_elig)
                 else:
                     cats = self._tag_doc_slice(ids, 0, L)
