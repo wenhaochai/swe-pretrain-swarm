@@ -1,0 +1,549 @@
+--- /opt/start/mainline/v1_130m/data_prep.py	2026-12-04 01:34:12.215775000 -0500
++++ /workspace/cand_v2_130m_dhtc_s0/data_prep.py	2026-12-04 17:07:46.625619795 -0500
+@@ -22,6 +22,7 @@
+ import hashlib
+ import io
+ import json
++import math
+ import multiprocessing as mp
+ import os
+ import re
+@@ -72,6 +73,12 @@
+ ]
+ BOS_LITERAL = "<|begin_of_text|>"
+ 
++# Single-factor LOO toggle (`README.md §5`): Turn-Aligned Head+Tail Session Cap (`2*T`)
++# with Per-Source Equal-Token Distinct-Session Refill (`ENABLE_HEADTAIL_CAP = False` restores exact `v1_130m`).
++ENABLE_HEADTAIL_CAP: bool = True
++HEADTAIL_CAP_MULT: float = 2.0
++HEADTAIL_CAND_MULT: float = 2.15
++
+ 
+ def _nat_key(s: str):
+     return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", s)]
+@@ -742,8 +749,374 @@
+     return sources
+ 
+ 
++def _build_full_u16(ids: np.ndarray, hb: bool, he: bool, bos_id: int, eos_id: int) -> np.ndarray:
++    n_ids = int(len(ids))
++    L = n_ids + int(hb) + int(he)
++    arr = np.empty(L, dtype=np.uint16)
++    pos = 0
++    if hb:
++        arr[0] = bos_id
++        pos = 1
++    if n_ids > 0:
++        arr[pos : pos + n_ids] = ids
++        pos += n_ids
++    if he:
++        arr[pos] = eos_id
++    return arr
++
++
++def _split_headtail_u16(
++    arr: np.ndarray,
++    he: bool,
++    cap_ht: int,
++    min_head: int,
++    eos_id: int,
++    sh_id: int,
++) -> tuple[np.ndarray, np.ndarray | None]:
++    """Splits `arr` (`L > cap_ht`) at turn boundaries into `<eos>`-isolated `(arr_head, arr_tail)` of total len `<= cap_ht`."""
++    L = int(len(arr))
++    if cap_ht <= 0 or L <= cap_ht:
++        return arr, None
++    half = cap_ht // 2
++    body_scan = arr[:-1] if (he and L > 0) else arr
++    sh_pos = np.flatnonzero(body_scan == sh_id) if sh_id >= 0 else np.zeros(0, dtype=np.int64)
++    head_turns = sh_pos[(sh_pos >= min_head) & (sh_pos <= half - 1)]
++    h_end = int(head_turns[-1]) if len(head_turns) > 0 else max(1, half - 1)
++    rem_tail = max(1, cap_ht - h_end - 1)
++    lo_tail = max(h_end + 1, L - rem_tail)
++    tail_turns = sh_pos[sh_pos >= lo_tail]
++    t_start = int(tail_turns[0]) if len(tail_turns) > 0 else lo_tail
++
++    arr_head = np.empty(h_end + 1, dtype=np.uint16)
++    arr_head[:h_end] = arr[:h_end]
++    arr_head[h_end] = eos_id
++    arr_tail = arr[t_start:].copy()
++    return arr_head, arr_tail
++
++
++def _tag_headtail_pair(
++    arr_head: np.ndarray,
++    arr_tail: np.ndarray | None,
++    he: bool,
++    tagger: ToolArgsTokenTagger,
++) -> tuple[np.ndarray, np.ndarray]:
++    if arr_tail is None:
++        L = int(len(arr_head))
++        ids_no_eos = arr_head[:-1].astype(np.int64) if (he and L > 0) else arr_head.astype(np.int64)
++        return arr_head, tagger.tag_session_slice(ids_no_eos, 0, L)
++    lh = int(len(arr_head))
++    ch = tagger.tag_session_slice(arr_head[:-1].astype(np.int64), 0, lh)
++    lt = int(len(arr_tail))
++    tail_no_eos = arr_tail[:-1].astype(np.int64) if (he and lt > 0) else arr_tail.astype(np.int64)
++    ct = tagger.tag_session_slice(tail_no_eos, 0, lt)
++    return np.concatenate([arr_head, arr_tail]), np.concatenate([ch, ct])
++
++
++def _encode_one_source_task_headtail(task: dict) -> dict:
++    """Single-pass per-source equal-token head+tail cap + distinct-session refill worker."""
++    from concurrent.futures import ThreadPoolExecutor
++
++    os.environ["RAYON_NUM_THREADS"] = "2"
++    os.environ["OMP_NUM_THREADS"] = "1"
++    t0 = time.perf_counter()
++    sk = int(task["sk"])
++    name = str(task["name"])
++    kind = str(task["kind"])
++    ctok_path = str(task["ctok_path"])
++    tok_json = str(task["tok_json"])
++    tmp_dir = str(task["tmp_dir"])
++    cap_ht = int(task["cap_ht"])
++    min_head = int(task["min_head"])
++    n_univ = int(task["n_univ"])
++
++    sorted_lines = np.load(task["lines_npy"])
++    meta_z = np.load(task["meta_npz"])
++    is_base_arr = meta_z["is_base"]
++    res_order_arr = meta_z["res_order"]
++    perm_key_arr = meta_z["perm_key"]
++    n_cand = int(len(sorted_lines))
++    n_base = int(np.sum(is_base_arr))
++    n_res = n_cand - n_base
++
++    u16_path = os.path.join(tmp_dir, f"src_{sk:02d}.u16")
++    u8_path = os.path.join(tmp_dir, f"src_{sk:02d}.u8")
++    offs_out_path = os.path.join(tmp_dir, f"src_{sk:02d}.offs.npy")
++    pkeys_out_path = os.path.join(tmp_dir, f"src_{sk:02d}.pkeys.npy")
++
++    if n_base == 0:
++        open(u16_path, "wb").close()
++        open(u8_path, "wb").close()
++        np.save(offs_out_path, np.zeros((0, 2), dtype=np.int64))
++        np.save(pkeys_out_path, np.zeros(0, dtype=np.int64))
++        return {"sk": sk, "name": name, "docs": 0, "tokens": 0, "elapsed_s": 0.0}
++
++    ctok = M.CopyTikTok.load(ctok_path)
++    tagger = ToolArgsTokenTagger(ctok)
++    bos_id = int(ctok.bos_id)
++    eos_id = int(ctok.eos_id)
++    sh_id = int(tagger.sh_id)
++    use_enc_np = hasattr(getattr(ctok, "_enc", None), "encode_to_numpy")
++    pool = ThreadPoolExecutor(max_workers=3) if (use_enc_np and n_cand >= 16) else None
++
++    def _enc_many(bodies: list[str]) -> list[np.ndarray]:
++        if pool is not None and len(bodies) >= 2:
++            return list(pool.map(ctok.encode_to_numpy, bodies))
++        if use_enc_np:
++            return [ctok.encode_to_numpy(s) for s in bodies]
++        return [np.asarray(ctok.encode(s), dtype=np.uint16) for s in bodies]
++
++    out_lens: list[int] = []
++    out_pkeys: list[int] = []
++    tok_parts: list[np.ndarray] = []
++    cat_parts: list[np.ndarray] = []
++    buf_toks = 0
++    target_tokens_sk = 0
++    capped_base_tokens = 0
++    base_batch: list[tuple[str, bool, bool, int]] = []
++    res_slots: list = [None] * n_res
++
++    def _append_out(ft, fc, arr_c: np.ndarray, cats_c: np.ndarray, pkey: int):
++        nonlocal buf_toks
++        lc = int(len(arr_c))
++        out_lens.append(lc)
++        out_pkeys.append(int(pkey))
++        tok_parts.append(arr_c)
++        cat_parts.append(cats_c)
++        buf_toks += lc
++        if buf_toks >= (4 << 20):
++            ft.write(np.concatenate(tok_parts).tobytes())
++            fc.write(np.concatenate(cat_parts).tobytes())
++            tok_parts.clear()
++            cat_parts.clear()
++            buf_toks = 0
++
++    def _flush_base(ft, fc):
++        nonlocal target_tokens_sk, capped_base_tokens
++        if not base_batch:
++            return
++        enc_list = _enc_many([b[0] for b in base_batch])
++        for ids, (_, hb, he, pkey) in zip(enc_list, base_batch):
++            arr = _build_full_u16(ids, hb, he, bos_id, eos_id)
++            target_tokens_sk += int(len(arr))
++            ah, at = _split_headtail_u16(arr, he, cap_ht, min_head, eos_id, sh_id)
++            arr_c, cats_c = _tag_headtail_pair(ah, at, he, tagger)
++            capped_base_tokens += int(len(arr_c))
++            _append_out(ft, fc, arr_c, cats_c, pkey)
++        base_batch.clear()
++
++    src_dec = None
++    src_offs = None
++    src_toks = None
++    bos_len = len(BOS_LITERAL)
++
++    try:
++        with open(u16_path, "wb") as ft, open(u8_path, "wb") as fc:
++            if kind == "bin":
++                src_dec = SourceDecoder(tok_json)
++                src_offs = np.load(task["offsets_npy"])
++                total_src_toks = int(src_offs[-1, 1]) if len(src_offs) > 0 else 0
++                src_toks = (
++                    np.memmap(task["tokens_bin"], dtype=np.uint32, mode="r", shape=(total_src_toks,))
++                    if total_src_toks > 0
++                    else np.zeros(0, dtype=np.uint32)
++                )
++                for k in range(n_cand):
++                    ii = int(sorted_lines[k])
++                    pk = int(perm_key_arr[k])
++                    if bool(is_base_arr[k]):
++                        body, hb, he = src_dec.decode_body(src_toks, int(src_offs[ii, 0]), int(src_offs[ii, 1]))
++                        base_batch.append((body, hb, he, pk))
++                        if len(base_batch) >= 32:
++                            _flush_base(ft, fc)
++                    else:
++                        res_slots[int(res_order_arr[k])] = ("bin", ii, pk)
++                _flush_base(ft, fc)
++            else:
++                gz_path = str(task["gz_path"])
++                decomp = shutil.which("pigz") or shutil.which("gzip")
++                proc = None
++                ptr = 0
++                next_want = int(sorted_lines[0])
++                try:
++                    if decomp is not None:
++                        proc = subprocess.Popen([decomp, "-dc", gz_path], stdout=subprocess.PIPE, bufsize=1 << 23)
++                        assert proc.stdout is not None
++                        line_iter = enumerate(proc.stdout)
++                    elif _HAS_PA:
++                        raw_in = _pa.input_stream(gz_path, compression="gzip")
++                        line_iter = enumerate(io.BufferedReader(raw_in, buffer_size=4 << 20))
++                    else:
++                        line_iter = enumerate(gzip.open(gz_path, "rb"))
++
++                    for line_no, raw_ln in line_iter:
++                        if line_no < next_want:
++                            continue
++                        pk = int(perm_key_arr[ptr])
++                        if bool(is_base_arr[ptr]):
++                            rec = json.loads(raw_ln)
++                            t = rec["text"]
++                            body = t[bos_len:] if t.startswith(BOS_LITERAL) else t
++                            base_batch.append((body, True, True, pk))
++                            if len(base_batch) >= 32:
++                                _flush_base(ft, fc)
++                        else:
++                            r_slot = int(res_order_arr[ptr])
++                            if len(raw_ln) <= 98304:
++                                res_slots[r_slot] = ("raw", bytes(raw_ln), pk)
++                            else:
++                                rec = json.loads(raw_ln)
++                                t = rec["text"]
++                                body = t[bos_len:] if t.startswith(BOS_LITERAL) else t
++                                ids_one = _enc_many([body])[0]
++                                arr_one = _build_full_u16(ids_one, True, True, bos_id, eos_id)
++                                ah, at = _split_headtail_u16(arr_one, True, cap_ht, min_head, eos_id, sh_id)
++                                res_slots[r_slot] = ("pair", (ah, at, True), pk)
++                        ptr += 1
++                        if ptr >= n_cand:
++                            break
++                        next_want = int(sorted_lines[ptr])
++                    _flush_base(ft, fc)
++                finally:
++                    if proc is not None:
++                        try:
++                            if proc.stdout is not None:
++                                proc.stdout.close()
++                        except Exception:
++                            pass
++                        if proc.poll() is None:
++                            proc.terminate()
++                            try:
++                                proc.wait(timeout=3.0)
++                            except subprocess.TimeoutExpired:
++                                proc.kill()
++                                proc.wait()
++                if ptr != n_cand:
++                    raise RuntimeError(f"Source {name}: expected {n_cand} candidate lines, decoded {ptr}")
++
++            deficit = target_tokens_sk - capped_base_tokens
++            r_ptr = 0
++            while deficit > 0 and r_ptr < n_res:
++                chunk_end = min(n_res, r_ptr + 16)
++                sub_slots = res_slots[r_ptr:chunk_end]
++                need_enc_idx: list[int] = []
++                need_enc_bodies: list[str] = []
++                need_enc_flags: list[tuple[bool, bool]] = []
++                ready_pairs: list[tuple[np.ndarray, np.ndarray | None, bool, int] | None] = [None] * len(sub_slots)
++
++                for j, sl in enumerate(sub_slots):
++                    assert sl is not None
++                    stag, payload, pk = sl
++                    if stag == "pair":
++                        ah, at, he_f = payload
++                        ready_pairs[j] = (ah, at, he_f, pk)
++                    elif stag == "bin":
++                        assert src_dec is not None and src_offs is not None and src_toks is not None
++                        ii = int(payload)
++                        body, hb, he_f = src_dec.decode_body(src_toks, int(src_offs[ii, 0]), int(src_offs[ii, 1]))
++                        need_enc_idx.append(j)
++                        need_enc_bodies.append(body)
++                        need_enc_flags.append((hb, he_f))
++                    else:
++                        rec = json.loads(payload)
++                        t = rec["text"]
++                        body = t[bos_len:] if t.startswith(BOS_LITERAL) else t
++                        need_enc_idx.append(j)
++                        need_enc_bodies.append(body)
++                        need_enc_flags.append((True, True))
++
++                if need_enc_bodies:
++                    enc_sub = _enc_many(need_enc_bodies)
++                    for j_loc, ids_s, (hb_f, he_f) in zip(need_enc_idx, enc_sub, need_enc_flags):
++                        pk = int(sub_slots[j_loc][2])
++                        arr_s = _build_full_u16(ids_s, hb_f, he_f, bos_id, eos_id)
++                        ah, at = _split_headtail_u16(arr_s, he_f, cap_ht, min_head, eos_id, sh_id)
++                        ready_pairs[j_loc] = (ah, at, he_f, pk)
++
++                for j, rp in enumerate(ready_pairs):
++                    res_slots[r_ptr + j] = None
++                    assert rp is not None
++                    ah, at, he_f, pk = rp
++                    arr_c, cats_c = _tag_headtail_pair(ah, at, he_f, tagger)
++                    if len(arr_c) > deficit:
++                        need = int(deficit)
++                        if need >= 2:
++                            arr_c = arr_c[:need].copy()
++                            arr_c[-1] = eos_id
++                            cats_c = tagger.tag_session_slice(arr_c[:-1].astype(np.int64), 0, need)
++                        else:
++                            arr_c = np.full(1, eos_id, dtype=np.uint16)
++                            cats_c = np.zeros(1, dtype=np.uint8)
++                    _append_out(ft, fc, arr_c, cats_c, pk)
++                    deficit -= int(len(arr_c))
++                    if deficit <= 0:
++                        break
++                r_ptr = chunk_end
++
++            if tok_parts:
++                ft.write(np.concatenate(tok_parts).tobytes())
++                fc.write(np.concatenate(cat_parts).tobytes())
++                tok_parts.clear()
++                cat_parts.clear()
++                buf_toks = 0
++
++            # Deterministic wrap fallback only if reserve exhausted (never triggered at FRAC=0.1; guards extreme synthetic edge cases)
++            if deficit > 0:
++                ft.flush()
++                fc.flush()
++                cur_tot = int(sum(out_lens))
++                mm_t = np.memmap(u16_path, dtype=np.uint16, mode="r", shape=(cur_tot,))
++                mm_c = np.memmap(u8_path, dtype=np.uint8, mode="r", shape=(cur_tot,))
++                prev_ends = np.cumsum(np.asarray(out_lens, dtype=np.int64))
++                prev_starts = np.concatenate([[0], prev_ends[:-1]])
++                n_prev = len(out_lens)
++                wrap_step = 0
++                while deficit > 0:
++                    idx_p = wrap_step % n_prev
++                    s0, s1 = int(prev_starts[idx_p]), int(prev_ends[idx_p])
++                    arr_w = np.asarray(mm_t[s0:s1], dtype=np.uint16).copy()
++                    cats_w = np.asarray(mm_c[s0:s1], dtype=np.uint8).copy()
++                    if len(arr_w) > deficit:
++                        need = int(deficit)
++                        if need >= 2:
++                            arr_w = arr_w[:need]
++                            arr_w[-1] = eos_id
++                            cats_w = tagger.tag_session_slice(arr_w[:-1].astype(np.int64), 0, need)
++                        else:
++                            arr_w = np.full(1, eos_id, dtype=np.uint16)
++                            cats_w = np.zeros(1, dtype=np.uint8)
++                    ft.write(arr_w.tobytes())
++                    fc.write(cats_w.tobytes())
++                    out_lens.append(int(len(arr_w)))
++                    out_pkeys.append(n_univ + sk * 10000000 + wrap_step)
++                    deficit -= int(len(arr_w))
++                    wrap_step += 1
++                del mm_t, mm_c
++    finally:
++        if pool is not None:
++            pool.shutdown(wait=True)
++
++    lens_arr = np.asarray(out_lens, dtype=np.int64)
++    ends = np.cumsum(lens_arr, dtype=np.int64)
++    starts = np.empty_like(ends)
++    starts[0] = 0
++    if len(ends) > 1:
++        starts[1:] = ends[:-1]
++    np.save(offs_out_path, np.stack([starts, ends], axis=1))
++    np.save(pkeys_out_path, np.asarray(out_pkeys, dtype=np.int64))
++    return {
++        "sk": sk,
++        "name": name,
++        "docs": int(len(lens_arr)),
++        "base_docs": n_base,
++        "tokens": int(ends[-1]),
++        "elapsed_s": round(time.perf_counter() - t0, 2),
++    }
++
++
+ def _encode_one_source_task(task: dict) -> dict:
+     """Spawn-safe pure-CPU worker: encodes & tags sorted local indices of one source into `src_{sk}.{u16,u8,offs.npy}`."""
++    if task.get("use_ht", False):
++        return _encode_one_source_task_headtail(task)
+     from concurrent.futures import ThreadPoolExecutor
+ 
+     os.environ["RAYON_NUM_THREADS"] = "2"
+@@ -1021,32 +1394,64 @@
+     else:
+         k_sess = max(1, min(N_sess, int(round(eff_frac * N_sess))))
+     sel = perm[:k_sess]
++    use_ht = bool(ENABLE_HEADTAIL_CAP) and (k_sess < N_sess)
++    cap_ht = max(256, int(round(HEADTAIL_CAP_MULT * int(T))))
++    min_head = min(cap_ht // 8, max(64, int(T) // 16))
++    k_cand = min(N_sess, max(k_sess + 64, int(math.ceil(k_sess * HEADTAIL_CAND_MULT)))) if use_ht else k_sess
++    cand_sel = perm[:k_cand]
+ 
+-    # Partition selected sessions by source while keeping exact `perm_pos` (`0..k_sess-1`) mapping
++    # Partition selected sessions by source while keeping exact `perm_pos` mapping
+     g_bounds = np.concatenate([[0], np.cumsum(src_counts, dtype=np.int64)])
+     per_source_plan: list[tuple[np.ndarray, np.ndarray]] = []
+     tasks_all: list[dict] = []
+     for s in sources:
+         sk = int(s["sk"])
+         g0, g1 = int(g_bounds[sk]), int(g_bounds[sk + 1])
+-        mask = (sel >= g0) & (sel < g1)
+-        perm_pos = np.flatnonzero(mask)
+-        local_idx = sel[perm_pos] - g0
+-        order = np.argsort(local_idx, kind="mergesort")
+-        sorted_lines = local_idx[order].astype(np.int64)
+-        perm_pos_sorted = perm_pos[order]
+-        per_source_plan.append((perm_pos_sorted, sorted_lines))
+-
+         lines_npy = os.path.join(tmp_dir, f"want_{sk:02d}.npy")
+-        if rank == 0:
+-            np.save(lines_npy, sorted_lines)
++        meta_npz = os.path.join(tmp_dir, f"meta_{sk:02d}.npz")
++        if not use_ht:
++            mask = (sel >= g0) & (sel < g1)
++            perm_pos = np.flatnonzero(mask)
++            local_idx = sel[perm_pos] - g0
++            order = np.argsort(local_idx, kind="mergesort")
++            sorted_lines = local_idx[order].astype(np.int64)
++            perm_pos_sorted = perm_pos[order]
++            per_source_plan.append((perm_pos_sorted, sorted_lines))
++            if rank == 0:
++                np.save(lines_npy, sorted_lines)
++            n_want_sk = int(len(sorted_lines))
++        else:
++            cmask = (cand_sel >= g0) & (cand_sel < g1)
++            c_ppos = np.flatnonzero(cmask)
++            c_local = cand_sel[c_ppos] - g0
++            c_is_base = c_ppos < k_sess
++            c_res_ord = np.full(len(c_ppos), -1, dtype=np.int32)
++            res_idx_in_c = np.flatnonzero(~c_is_base)
++            if len(res_idx_in_c) > 0:
++                c_res_ord[res_idx_in_c] = np.arange(len(res_idx_in_c), dtype=np.int32)
++            order = np.argsort(c_local, kind="mergesort")
++            sorted_lines = c_local[order].astype(np.int64)
++            is_base_sorted = c_is_base[order]
++            res_ord_sorted = c_res_ord[order]
++            pkey_sorted = c_ppos[order].astype(np.int64)
++            per_source_plan.append((pkey_sorted, sorted_lines))
++            if rank == 0:
++                np.save(lines_npy, sorted_lines)
++                np.savez(meta_npz, is_base=is_base_sorted, res_order=res_ord_sorted, perm_key=pkey_sorted)
++            n_want_sk = int(np.sum(is_base_sorted))
++
+         tasks_all.append({
+             **s,
+             "ctok_path": ctok_out_path,
+             "tok_json": tok_json,
+             "tmp_dir": tmp_dir,
+             "lines_npy": lines_npy,
+-            "n_want": int(len(sorted_lines)),
++            "meta_npz": meta_npz,
++            "use_ht": use_ht,
++            "cap_ht": cap_ht,
++            "min_head": min_head,
++            "n_univ": N_sess,
++            "n_want": n_want_sk,
+         })
+ 
+     if use_ddp:
+@@ -1084,24 +1489,55 @@
+     all_stats.sort(key=lambda x: int(x["sk"]))
+     tok_mmaps: list[np.ndarray] = []
+     cat_mmaps: list[np.ndarray] = []
+-    stream_start = np.empty(k_sess, dtype=np.int64)
+-    stream_len = np.empty(k_sess, dtype=np.int64)
+-    stream_src = np.empty(k_sess, dtype=np.int16)
+-
+-    for sk, (perm_pos_sorted, _) in enumerate(per_source_plan):
+-        offs_sk = np.load(os.path.join(tmp_dir, f"src_{sk:02d}.offs.npy"))
+-        u16_p = os.path.join(tmp_dir, f"src_{sk:02d}.u16")
+-        u8_p = os.path.join(tmp_dir, f"src_{sk:02d}.u8")
+-        if len(offs_sk) == 0:
+-            tok_mmaps.append(np.zeros(0, dtype=np.uint16))
+-            cat_mmaps.append(np.zeros(0, dtype=np.uint8))
+-            continue
+-        n_t = int(offs_sk[-1, 1])
+-        tok_mmaps.append(np.memmap(u16_p, dtype=np.uint16, mode="r", shape=(n_t,)))
+-        cat_mmaps.append(np.memmap(u8_p, dtype=np.uint8, mode="r", shape=(n_t,)))
+-        stream_src[perm_pos_sorted] = sk
+-        stream_start[perm_pos_sorted] = offs_sk[:, 0]
+-        stream_len[perm_pos_sorted] = offs_sk[:, 1] - offs_sk[:, 0]
++    if not use_ht:
++        stream_start = np.empty(k_sess, dtype=np.int64)
++        stream_len = np.empty(k_sess, dtype=np.int64)
++        stream_src = np.empty(k_sess, dtype=np.int16)
++
++        for sk, (perm_pos_sorted, _) in enumerate(per_source_plan):
++            offs_sk = np.load(os.path.join(tmp_dir, f"src_{sk:02d}.offs.npy"))
++            u16_p = os.path.join(tmp_dir, f"src_{sk:02d}.u16")
++            u8_p = os.path.join(tmp_dir, f"src_{sk:02d}.u8")
++            if len(offs_sk) == 0:
++                tok_mmaps.append(np.zeros(0, dtype=np.uint16))
++                cat_mmaps.append(np.zeros(0, dtype=np.uint8))
++                continue
++            n_t = int(offs_sk[-1, 1])
++            tok_mmaps.append(np.memmap(u16_p, dtype=np.uint16, mode="r", shape=(n_t,)))
++            cat_mmaps.append(np.memmap(u8_p, dtype=np.uint8, mode="r", shape=(n_t,)))
++            stream_src[perm_pos_sorted] = sk
++            stream_start[perm_pos_sorted] = offs_sk[:, 0]
++            stream_len[perm_pos_sorted] = offs_sk[:, 1] - offs_sk[:, 0]
++    else:
++        pkey_parts: list[np.ndarray] = []
++        src_parts: list[np.ndarray] = []
++        start_parts: list[np.ndarray] = []
++        len_parts: list[np.ndarray] = []
++        for sk in range(len(sources)):
++            offs_sk = np.load(os.path.join(tmp_dir, f"src_{sk:02d}.offs.npy"))
++            pkeys_sk = np.load(os.path.join(tmp_dir, f"src_{sk:02d}.pkeys.npy"))
++            u16_p = os.path.join(tmp_dir, f"src_{sk:02d}.u16")
++            u8_p = os.path.join(tmp_dir, f"src_{sk:02d}.u8")
++            if len(offs_sk) == 0:
++                tok_mmaps.append(np.zeros(0, dtype=np.uint16))
++                cat_mmaps.append(np.zeros(0, dtype=np.uint8))
++                continue
++            n_t = int(offs_sk[-1, 1])
++            tok_mmaps.append(np.memmap(u16_p, dtype=np.uint16, mode="r", shape=(n_t,)))
++            cat_mmaps.append(np.memmap(u8_p, dtype=np.uint8, mode="r", shape=(n_t,)))
++            pkey_parts.append(pkeys_sk)
++            src_parts.append(np.full(len(offs_sk), sk, dtype=np.int16))
++            start_parts.append(offs_sk[:, 0])
++            len_parts.append(offs_sk[:, 1] - offs_sk[:, 0])
++
++        all_pkeys = np.concatenate(pkey_parts) if pkey_parts else np.zeros(0, dtype=np.int64)
++        all_src = np.concatenate(src_parts) if src_parts else np.zeros(0, dtype=np.int16)
++        all_start = np.concatenate(start_parts) if start_parts else np.zeros(0, dtype=np.int64)
++        all_len = np.concatenate(len_parts) if len_parts else np.zeros(0, dtype=np.int64)
++        ord_all = np.argsort(all_pkeys, kind="mergesort")
++        stream_src = all_src[ord_all]
++        stream_start = all_start[ord_all]
++        stream_len = all_len[ord_all]
+ 
+     stream = FracInklingStream(
+         tok_mmaps=tok_mmaps,
