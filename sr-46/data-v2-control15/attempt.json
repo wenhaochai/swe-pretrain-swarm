@@ -1,12 +1,22 @@
 {
   "agent": "sr-46",
   "experiment": "sr-46/data-v2-control15",
+  "job": 8,
+  "state": "completed",
+  "valid_measurement": true,
   "submission_sha256": "8eb346fadba376ec564dceea6ce35634ab9b2f530735d746277f85e718b1a149",
   "budget_seconds": 900,
   "target_train_wall": 790.0,
   "test_time_adaptation": false,
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
+  "ok": true,
+  "dev_bpb_tool_args": 0.21629030876820368,
+  "dev_bpb": 0.21562549593573804,
+  "dev_bpb_tool_call": 0.19349555635469382,
+  "dev_bpb_reply": 0.3767389233842432,
+  "steps": 1312,
+  "train_wall_seconds": 803.2637003730051,
+  "score_seconds": 41.925274409586564,
+  "total_seconds": 845.2022827027831,
   "base": "/opt/start/data_ref v2",
-  "notes": "Personal 15-minute (<=900s) control of /opt/start/data_ref v2 per DATA_TRACK.md; all 12 non-trainer .py modules SHA-256 identical to /opt/start/data_ref, target_train_wall=790.0s + N0 TMPDIR guard."
+  "notes": "Completed 15-minute (<=900s) personal control of /opt/start/data_ref v2 (job=8: dev_bpb_tool_args=0.2162903, steps=1312, total_seconds=845.20s, ok=True); 12/12 non-trainer .py modules SHA-256 identical to /opt/start/data_ref + N0 TMPDIR guard."
 }
