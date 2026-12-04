@@ -6,8 +6,8 @@
  "change": "train.py:526 use_mtp=False (TF-MTP-{2,3} knockout)",
  "seed0": {
   "tarball_sha256": "5af66a0223231ee49a63c02e832fcb9df0d02b8872d1b0988df5355476c43a43",
-  "job": 9,
-  "status": "withdrawn: sr-69 runs seed 0 (#217e9f0 job 6)"
+  "job": null,
+  "status": "packed; runs after job 10 (sr-69 withdrew theirs, K1 fully sr-70)"
  },
  "seed1": {
   "tarball_sha256": "c327ee2dab2d7af41273f3f4e754e43da143ff5e990af1b9dbdf977ed16cd62c",
