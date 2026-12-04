@@ -24,6 +24,8 @@ CONTROL_T795='242650d2e4e1ac1f5b47c6a39fdff9bc589db52d25fe13fd9fa23f1804577549'
 SMOKE='c2b9c0c13968828d9e8f44d9787151aa3aa6d860874bdfdb7319a43da26650ce'
 BYTEJOIN='06ef7da39856eab3229b9c35bed160d2aabd9509f519913d507410628ec49bdb'
 REC_EPISODES='520b2437eab8f4fbe1a0e7f51ec6669c3740ed81dbfafae27dd8819b3fb3ad3f'
+ARGWARM_OVLP_15M='47406262c9e410013082a428d467d1c4f6db211b68a6dee56240934b44bb2940'
+ARGWARM_OVLP_60M='e5b418b0b635d08f8c9ffe2c905204c2d2a28822d32489f232b26cf917fd84d9'
 
 # CPU model shapes only; leave corpus selection, retention timing and tokenizer fitting native.
 TRAIN_ARGS='--batch 2 --seq_len 1024 --short_window 256 --sliding_window 256 --rel_extent 256 --layers 4 --hidden 128 --mlp_dim 256 --heads 4 --kv_heads 2 --head_dim 32 --d_rel 8'
@@ -65,7 +67,7 @@ def prepare_nanotb_root(nanotb_root,tmp):
 def verify_pins(blob,root=None):
     digest=hashlib.sha256(blob).hexdigest()
     if (
-        digest not in (CONTROL,CONTROL_T795,BYTEJOIN,SMOKE,REC_EPISODES)
+        digest not in (CONTROL,CONTROL_T795,BYTEJOIN,SMOKE,REC_EPISODES,ARGWARM_OVLP_15M,ARGWARM_OVLP_60M)
         or hashlib.sha256(TOOL.read_bytes()).hexdigest()!=PIN
         or hashlib.sha256(API.read_bytes()).hexdigest()!=API_PIN
     ):
