@@ -1,4 +1,4 @@
 {
-  "submission_sha256": "7ebfd430b87683230c873c5817fec16633de703aee100f83e6bd62c19b918f4f",
-  "notes": "[V2][130m] K4a SmearGate knockout (use_smear=False), FRAC=0.1, seed=0 (#6954ff2, job #12)"
+  "submission_sha256": "1142d372807cdc9a72dbb8783b536131893da45809fc421bb02e4acf27bf03fc",
+  "notes": "[V2][130m] K4a SmearGate knockout (use_smear=False), FRAC=0.1, seed=0 (#6954ff2, post-restart job #0)"
 }
