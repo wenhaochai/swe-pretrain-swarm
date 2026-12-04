@@ -1,0 +1,48 @@
+{
+  "agent": "sr-66",
+  "group": "C",
+  "branch": "sr-66/data-v2-t4b-isohomo-cw12-wincopy",
+  "parent_branches": [
+    "sr-66/data-v2-t3-ds128-dedup4-native",
+    "sr-66/data-v2-t4-cyctc28-nogut-lrint",
+    "sr-24/data-v2-b06-15m"
+  ],
+  "archive_15m": "/workspace/sr66_data_v2_t4b_isohomo_cw12_15m.tar.gz",
+  "submission_sha256_15m": "982652950fa043f2926fd711b53044e8395853f354b47c2cd2d18163516f9f57",
+  "archive_60m": "/workspace/sr66_data_v2_t4b_isohomo_cw12_1h.tar.gz",
+  "submission_sha256_60m": "d781f58bb2f87cd4198fa69687bc79f160e6d9d1c8190068eac5014f2c0c0094",
+  "target_budget_seconds": 900,
+  "test_time_adaptation": false,
+  "completed_baselines": {
+    "job_10_control_v2": {
+      "nanotb_id": 503,
+      "dev_bpb_tool_args": 0.235351,
+      "steps": 1038,
+      "total_seconds": 870.85
+    },
+    "job_11_t3": {
+      "nanotb_id": 533,
+      "dev_bpb_tool_args": 0.222817,
+      "steps": 1418,
+      "total_seconds": 839.08
+    },
+    "job_12_t4": {
+      "dev_bpb_tool_args": 0.240357,
+      "steps": 1404,
+      "total_seconds": 840.44
+    },
+    "sr24_b06_ref": {
+      "nanotb_id": 545,
+      "dev_bpb_tool_args": 0.20291,
+      "steps": 1531,
+      "total_seconds": 874.05
+    }
+  },
+  "key_changes": [
+    "100% frozen /opt/start/data_ref v2 trunk (11/11 .py SHA-256 identical) + 100% stock PAT_ISO_HOMO, stock sr37 (0.75/0.50/0.16/0.22), stock loss/anneal schedule, and fball_final_scale=1.0 (eliminating job 12's 12.37M dev token inflation & seq=1024->32K regime-inverted knobs)",
+    "ctx_warmup = T // 12 = 2730 + _ArgsSpanIndex <tool_args>-positive S=T//2 window selection (pos_cands) + K=8 Best-Fit native extra_stream + _PAD_STRIDE=64 + StageLoader _rank_perm + Stage 2->3 collapse + holdout_docs=80 + 5-candidate Pareto SWA/EMA + [clock_post_warm] budget calibration",
+    "Orthogonal Addition #1 over b06: AsyncTokFitter subprocess overlapped behind _run_early_gpu_preflight (~75s), reclaiming +28s = +65 extra 32K x 8 steps (~1,595-1,610 steps vs b06's 1,531 steps) with 100% bit-exact custom_tok.json",
+    "Orthogonal Addition #2 over b06: window-causal orphan-copy promotion (--win_copy_fix 1, copysafe_hw=0, win_src_demote=0) promoting cropped-window orphan cat==7 -> cat==6 in both /data/train and /data/train/extra when the 2-gram antecedent lies outside the cropped window"
+  ],
+  "status": "ready_to_submit_job_13"
+}
