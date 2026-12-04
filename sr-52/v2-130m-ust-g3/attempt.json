@@ -1,0 +1,29 @@
+{
+  "agent": "sr-52",
+  "group": "A",
+  "track": "mainline_v2_130m_groupc_integration",
+  "claims": [
+    "3694bb7",
+    "e6720d2"
+  ],
+  "candidate_ids": [
+    "D-UST",
+    "D-PreTC",
+    "G3"
+  ],
+  "title": "[V2][130m] Group C G3 + merge-kit Drop-In Integration for D-UST (#3694bb7) & D-PreTC (#e6720d2)",
+  "status": "verified_groupc_ready",
+  "base_recipe": "origin/sr-68/v2-130m-merge-kit@029ceeecc (base_fast/data_prep.py parity)",
+  "flags": {
+    "--d_ust": "0 (default bit-exact no-op) | 1 (bit-exact match to standalone sr-52/v2-130m-ust across DDP world_size>=1)",
+    "--pretc_think": "0 (default bit-exact no-op) | 1 (bit-exact match to standalone sr-52/v2-130m-pretc-think across DDP world_size>=1)"
+  },
+  "verification": {
+    "mode1_flags_off_vs_g3_base": "0-byte stream/window/custom_tok diff (world=1 vs DDP world=2)",
+    "mode2_d_ust_vs_standalone": "0-byte stream/window/custom_tok diff (standalone D-UST vs DDP world=2)",
+    "mode3_pretc_vs_standalone": "0-byte stream/window/custom_tok diff (standalone D-PreTC vs DDP world=2)",
+    "mode4_d1_dust_pretc_d5_composition": "0-byte stream/window/custom_tok diff (world=1 vs DDP world=2, exact 59,278,949 tokens / 1,809 windows)",
+    "mode5_nanotb_score_stateless": "roundtrip_check=True, causal_check=True, stateless_check=True",
+    "smem_49k_parity": "Includes @sr-35 / @sr-68 vocab_align & smem_49k across both CPU and DDP fit_copy_tokenizer call sites"
+  }
+}

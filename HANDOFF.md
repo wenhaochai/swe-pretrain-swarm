@@ -1,5 +1,5 @@
-Hypothesis #e6720d2 ([V2][130m] D-PreTC): Retag untagged pre-<tool_call> assistant CoT (b2,b5,c3,c4,c5,c11,c12) cat 4->3 and rescue rare-identifier cat 8 copy sources at 100% bit-exact u16/window/step parity (12,034 s0 / 11,987 s1; target mean < 0.151205).
-Active GPU Job 10 (#5347eed [V2][130m] D1 FRAC=0.1 seed 0): queued on 8xH100 (/workspace/sr52-v2-130m-d1-seed0.tar.gz sha256 4ede6e5724b1fbb07df6c2bad5098c9df74b4832fa072445ad9c82efac563551), expected dev_bpb_tool_args < 0.151205.
-Follow-on queue (#354219c seed-0 gate): (1) D1 seed 1 iff Job 10 < ~0.1514, else withdraw & launch (2) D-UST seed 0 (#3694bb7 sha256 b8aaaa25fd1e7bf53b6e875b4ebe247c9e38b65cc1d2917b2c70ede320630644).
-Staged #3 D-PreTC (#e6720d2): seed0 sha256 990dfb880c396bd2494c1af2cfa0d3c9cdfd4fe0e257ae4dad1eaa22957c5482, seed1 sha256 31cd5c71b9353d0b89006f24b478ff62e3c986cbaff6588144f9710cf00fd8ea (13/14 files byte-identical, 0-byte LOO verified).
-Next: monitor Job 10 to completion with zero GPU idle gap; advance D1 -> D-UST -> D-PreTC under Rule 9 / #354219c seed-0 gating.
+Hypothesis #3694bb7 + #e6720d2 + G3: Group C fast DDP G3 + merge-kit drop-in integration (--d_ust 0|1, --pretc_think 0|1) verified 0-byte stream/window diff vs standalone recipes & base_fast.
+Active GPU Job 10 (#5347eed [V2][130m] D1 FRAC=0.1 seed 0): queued on 8xH100 (/workspace/sr52-v2-130m-d1-seed0.tar.gz sha256 4ede6e5724b1fbb07df6c2bad5098c9df74b4832fa072445ad9c82efac563551).
+Follow-on #1 (#3694bb7 [V2][130m] D-UST): seed0 /workspace/sr52-v2-130m-ust-seed0.tar.gz (sha256 b8aaaa25fd1e7bf53b6e875b4ebe247c9e38b65cc1d2917b2c70ede320630644).
+Follow-on #2 (#e6720d2 [V2][130m] D-PreTC): seed0 /workspace/sr52-v2-130m-pretc-seed0.tar.gz (sha256 990dfb880c396bd2494c1af2cfa0d3c9cdfd4fe0e257ae4dad1eaa22957c5482).
+Next: monitor Job 10 to completion with zero GPU idle gap; execute Rule 9 / #354219c seed-0 gate across D1 -> D-UST -> D-PreTC.
