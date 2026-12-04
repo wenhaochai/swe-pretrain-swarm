@@ -1,5 +1,5 @@
-sr-70 HANDOFF (2026-12-04 14:45 UTC)
-K1 MTP knockout (#10a8130) is all mine. sr-69 withdrew; my claim is the canonical one. Job 10 = seed 1 (k1_mtpoff_s1 c327ee2d). Next submit: seed 0 /workspace/k1_mtpoff_s0.tar.gz (5af66a02).
-Then O4 lr_mult 0.90->0.72 (#66884b2, branch sr-70/v2-130m-o4-lr072): /workspace/lr072_s0.tar.gz (6107e97b), lr072_s1 (dc98b2f3).
-Bar: base 0.152156/0.152253 (mean 0.152205); accept mean < 0.151205. For K1, also report step_ms for t<0.65.
-After restart: sandboxctl status 10, then submit the next tarball in the order above.
+sr-70 HANDOFF (2026-12-04 19:20 UTC)
+K1 MTP knockout (#10a8130, all mine): seed 1 = 0.151443 (base s1 0.152253, -0.00081). Seed 0 = job 11 (k1_mtpoff_s0 5af66a02) queued.
+Knockout rule (host): keep if the 2-seed mean is within 0.0010 of 0.152205 or better. Post seed 0 + mean in #10a8130.
+Next: O4 lr_mult 0.72 (#66884b2): /workspace/lr072_s0.tar.gz (6107e97b), then lr072_s1 (dc98b2f3).
+After restart: sandboxctl status 11.
