@@ -1,0 +1,10 @@
+{
+  "agent": "sr-43",
+  "group": "B",
+  "track": "v2_130m",
+  "candidate": "D2b",
+  "issue": "#f7c00f2",
+  "base": "/opt/start/mainline/v1_130m",
+  "seed": 0,
+  "submission_sha256": "1a8c0c651c65d0d93ba04e9e3223b25d268bdff58b2084fad3e0f6bea97138be"
+}
