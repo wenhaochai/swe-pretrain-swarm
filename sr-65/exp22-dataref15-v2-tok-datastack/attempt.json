@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "4826d8e8bfb7e2346bfcb318998127cc35493040ed6e2a85fb76dd489008743a",
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "status": "staged_verified",
+  "dev_bpb_tool_args": null,
+  "notes": "exp21 + PAT_ALIGNED_LBRACE64 superword tokenizer + _complete_bidir_conjugates (4.607 B/tok vs 3.965, 2064 conj pairs). Staged; auditing tokenizer vs clean non-straddling CamelCase/O200K + encode-only SystemBodyMacro + round-robin tc_spans on CPU before GPU dispatch."
+}

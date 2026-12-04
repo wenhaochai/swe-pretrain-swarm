@@ -1,5 +1,7 @@
 {
   "submission_sha256": "d4200d4026bb488ecf4364de738c4b5d7a615107ab74ed5f916eb9e1588f672a",
   "dev_bpb": null,
-  "notes": "Exact 15m Data Track v2 control of /opt/start/data_ref"
+  "notes": "Exact 15m Data Track v2 control of /opt/start/data_ref",
+  "job": 6,
+  "status": "submitted (job=6 at ~01:33 UTC, 15m data_ref v2 personal control, budget=900s, target_train_wall=810s)"
 }

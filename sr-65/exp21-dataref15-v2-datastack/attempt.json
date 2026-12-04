@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "dad6de0e543456ca24560d042b50c861be15512f2aa440eea4af66ee18979dd4",
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "status": "staged_verified",
+  "dev_bpb_tool_args": null,
+  "notes": "15m Data Track v2 pure data stack on frozen /opt/start/data_ref v2 (11/11 non-data .py SHA-256 identical, stock Copy-BPE): Zero-GIL subprocess extra_stream (K=8 best-fit + 20% Turn-0 / 80% Weyl QMC bos_crop + ctx_warmup=2048 + retag_copy_in_window), CatBlockIndex + Weyl QMC bos_crop in train.py, _pad_tail_64 everywhere, StageLoader SplitMix64 + nonskip_primary_cursor + 0ms Stage 2->3 handoff, init_extra_T=32768, sharpened cooldown (0.10/0.05/src<=0.20, cal_span to swa_start=0.80), fused chunked retok + 1-gather tagger. Verified: preflight 9/9 working gates + direct nanotb.score.run PASS (stateless=True, causal=True, roundtrip=True, 0 leaks)."
+}
