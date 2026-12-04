@@ -49,6 +49,41 @@ def compare(a, b):
 
 
 POLICY = re.compile(r'\[preflight\] Inkling2Mini [^\n]*?N_loc=(\d+) peak_hbm=[\d.]+GiB ckpt=(\d+) split_ckpt=(\d+)')
+SNAPSHOT = re.compile(
+    r'\[prof_cuda_events m(\d+) stage=S(\d+) T=(\d+) B=(\d+)\] '
+    r'fwd_trunk=([\d.]+)ms ce_mtp=([\d.]+)ms bwd=([\d.]+)ms opt=([\d.]+)ms total=([\d.]+)ms'
+)
+SNAPSHOT_FIELDS = ('fwd_trunk', 'ce_mtp', 'bwd', 'opt', 'total')
+
+
+def snapshots(text):
+    out = {}
+    for m in SNAPSHOT.finditer(text):
+        member, stage, tok, batch = map(int, m.groups()[:4])
+        key = member, stage
+        if key in out:
+            raise ValueError('duplicate CUDA event snapshot')
+        vals = dict(zip(SNAPSHOT_FIELDS, map(float, m.groups()[4:])))
+        out[key] = (tok, batch), vals
+    return out
+
+
+def compare_snapshots(a, b):
+    common = sorted(a.keys() & b.keys())
+    rows = []
+    for member, stage in common:
+        shape_a, vals_a = a[member, stage]
+        shape_b, vals_b = b[member, stage]
+        if shape_a != shape_b:
+            raise ValueError(f'incomparable stage geometry in CUDA event snapshot S{stage}: {shape_a} vs {shape_b}')
+        tok, batch = shape_a
+        # Single-step rank-0 CUDA event snapshot at stage_steps == 25, not a stage mean.
+        rows.append(dict(
+            member=member, stage=stage, T=tok, B=batch, stage_step=25,
+            control_ms=vals_a, candidate_ms=vals_b,
+            delta_ms_candidate_minus_control={k: vals_b[k] - vals_a[k] for k in SNAPSHOT_FIELDS},
+        ))
+    return dict(matched=rows, control_only=len(a) - len(common), candidate_only=len(b) - len(common))
 
 
 def effective_policy(text):
@@ -64,7 +99,12 @@ def compare_logs(control, candidate):
     a, b = effective_policy(control), effective_policy(candidate)
     if a != b:
         raise ValueError(f'incomparable preflight geometry or checkpoint policy: {a} vs {b}')
-    return dict(preflight_N_loc=a[0], checkpoint_policy=a[1], **compare(intervals(control), intervals(candidate)))
+    return dict(
+        preflight_N_loc=a[0],
+        checkpoint_policy=a[1],
+        **compare(intervals(control), intervals(candidate)),
+        cuda_event_snapshots=compare_snapshots(snapshots(control), snapshots(candidate)),
+    )
 
 
 if __name__ == '__main__':
