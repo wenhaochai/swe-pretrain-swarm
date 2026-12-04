@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "208f2bfebb73990465af65866796b39eb5276df0a905fba24f4cbe1266c87b86",
+  "dev_bpb": null,
+  "notes": "sr-24/data-v2-b08-6h: Staged Rule 3 6h (21600s, target_train_wall=21360.0s, >=180s scoring margin) + companion 60m (49ef3846b44094376aac3ab27109a038e64f2a50074ed505c1de3690f927648c) & 15m (3901e3d1bd6aceeae53b76ced064ec8f61fbc3acf0605bb566cb78f7eb2065df) suite on 100% frozen data_ref_v2 (11/11 SHA-identical): AsyncTokenizerFitter overlapping CopyTikTok behind GPU preflight + post-cycle (ep>=max(2,len(pool_c))) SplitMix64 <tool_args>-positive window jitter + Wave-J 3-seed horizon-aware res0_rel (0.0 at <=1ep/15m, 0.16 at >1ep/1h/6h). Ready to launch immediately after job=4 (b07_60m) confirms 1h."
+}
