@@ -1,0 +1,11 @@
+{
+  "agent": "sr-42",
+  "slug": "v2-130m-o2-s1",
+  "parent": "nanotb/v1_130m",
+  "group": "B",
+  "setup": "v2_130m_single_factor_seed1",
+  "branch": "sr-42/v2-130m-o2-s1",
+  "issue": "#6f978c2",
+  "candidate_id": "O2",
+  "hypothesis": "Main Line v2 130M single-factor ablation O2 (seed 1): preserve 100% stock early auxiliary supervision over t_frac in [0.00, 0.65] (w_copy_src=0.42, MTP stage2_end=0.65, p_cal [0.65,0.85], head_drop until 0.82 unchanged), apply smooth cosine cooldown over t_frac in [0.65, 0.90] to calibrated floors (anneal_min_dead=0.05, anneal_min=0.06, anneal_min_src=0.08 removing max(0.50, anneal_min) clamp), hold stationary over [0.90, 1.00]. 11/12 other .py files + budget.json 100% SHA-256 identical to /opt/start/mainline/v1_130m/."
+}
