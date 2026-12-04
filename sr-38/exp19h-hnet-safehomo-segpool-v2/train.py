@@ -153,7 +153,7 @@ def parse_args():
     ap.add_argument("--n_dec", type=int, default=2)
     ap.add_argument("--ema_groups", type=int, default=4)
     ap.add_argument("--target_ratio", type=float, default=2.0)
-    ap.add_argument("--ratio_loss_weight", type=float, default=0.10)
+    ap.add_argument("--ratio_loss_weight", type=float, default=0.22)
     ap.add_argument("--trunk_bucket", type=int, default=4096)
     ap.add_argument("--checkpoint_outer", type=int, default=1)
     ap.add_argument("--train_seq_len", type=int, default=32768)
@@ -223,7 +223,7 @@ def parse_args():
     # Runtime / preflight controls
     ap.add_argument("--target_train_wall", type=float, default=0.0)
     ap.add_argument("--ce_chunk", type=int, default=16384)
-    ap.add_argument("--val_docs", type=int, default=24)
+    ap.add_argument("--val_docs", type=int, default=20)
     ap.add_argument("--val_mod", type=int, default=33)
     ap.add_argument("--fold_val_temp", type=int, default=1)
     ap.add_argument("--max_steps", type=int, default=0)
@@ -487,7 +487,7 @@ def collect_internal_val_docs(train_dir: str, max_docs: int = 24, max_scan: int 
     val_repos = set()
     try:
         for li, raw in enumerate(_open_gz_lines(gz_path)):
-            if li >= max_scan and len(res1_docs) >= max_docs:
+            if li >= max_scan and len(res1_docs) >= max(8, max_docs // 2):
                 break
             if li >= max_scan * 2:
                 break
@@ -509,10 +509,11 @@ def collect_internal_val_docs(train_dir: str, max_docs: int = 24, max_scan: int 
                 continue
             if rep:
                 val_repos.add(rep)
-                if rep in seen_repos and len(res1_docs) >= max_docs // 2:
-                    continue
-                seen_repos.add(rep)
             if obj.get("resolved") in (1, True):
+                if rep and rep in seen_repos and len(res1_docs) >= max_docs // 2:
+                    continue
+                if rep:
+                    seen_repos.add(rep)
                 res1_docs.append(txt)
                 if len(res1_docs) >= max_docs:
                     break
@@ -703,6 +704,10 @@ def main():
     else:
         device = torch.device("cpu")
         backend = "gloo"
+        args.train_seq_len = min(int(args.train_seq_len), 1024)
+        args.eval_seq_len = min(int(args.eval_seq_len), 1024)
+        args.micro_fit_docs = min(int(args.micro_fit_docs), 24)
+        args.val_docs = min(int(args.val_docs), 2)
 
     if use_ddp and not dist.is_initialized():
         if backend == "nccl":
@@ -1055,10 +1060,10 @@ def main():
         elif b_tot < 240.0:
             train_budget_s = max(15.0, b_tot - max(8.0, 0.12 * b_tot) - startup_so_far)
         elif b_tot <= 1200.0:
-            reserve_s = 108.0
+            reserve_s = 92.0
             train_budget_s = max(15.0, b_tot - reserve_s - startup_so_far)
         else:
-            reserve_s = 120.0
+            reserve_s = 110.0
             train_budget_s = max(15.0, b_tot - reserve_s - startup_so_far)
 
         if rank == 0:
@@ -1374,6 +1379,7 @@ def main():
         IT._MSG_GATE = IT._msg_gate_fn
 
         opt.sync_fp32_to_model()
+        model.mark_weights_dirty()
         opt._final_adam_backup = [p.detach().clone() for p in opt.adam_params]
 
         cand_names = []
@@ -1403,6 +1409,7 @@ def main():
 
             for cname in cand_names:
                 if opt.sync_avg_to_model(cname):
+                    model.mark_weights_dirty()
                     last_loaded = cname
                     mc = eval_val_docs_sharded(
                         model, val_encoded, device, rank, world, use_ddp, eval_win=eval_win, tok_obj=tok_obj, collect_temp_grid=False
@@ -1419,6 +1426,7 @@ def main():
                     opt.restore_final_to_model()
                 else:
                     opt.sync_avg_to_model(best_name)
+                model.mark_weights_dirty()
             best_metrics["candidates"] = cand_scores
             if rank == 0:
                 c_str = " ".join(f"{k}={v:.4f}" for k, v in cand_scores.items())

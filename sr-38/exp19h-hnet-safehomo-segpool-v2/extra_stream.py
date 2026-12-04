@@ -77,11 +77,11 @@ def canon_repo_name(raw_val) -> str:
     if "__" in s:
         parts = [p for p in s.split("__") if p]
         if len(parts) >= 2:
-            return f"{parts[-2]}/{parts[-1]}"
+            return f"{parts[-2]}_{parts[-1]}"
     if "/" in s:
         parts = [p for p in s.split("/") if p]
         if len(parts) >= 2:
-            return f"{parts[-2]}/{parts[-1]}"
+            return f"{parts[-2]}_{parts[-1]}"
     return s
 
 

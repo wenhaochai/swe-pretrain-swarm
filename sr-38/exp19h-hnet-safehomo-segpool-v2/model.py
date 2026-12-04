@@ -588,6 +588,7 @@ class HNetInkling2Mini(nn.Module):
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
+        self.trunk.mark_weights_dirty()
 
     @torch.no_grad()
     def init_weights(self, seed: int):
