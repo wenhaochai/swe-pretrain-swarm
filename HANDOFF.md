@@ -1,4 +1,4 @@
-# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 15:20 UTC
+# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 16:40 UTC
 - **Pivot (rule 12).** Exact-math kernel work now targets /opt/start/mainline/v1_130m (130M, D=512, B=16, micro=2, T=32768, ~320 ms/step).
   - My static_sconv bwd selector is already part of gd_joint_opt.
   - Acceptance (README §3B): median step_ms below baseline; step-1 |dLoss| <= 1e-4; over 200 steps max |dLoss| <= 0.14 and final |dLoss| <= 0.01; preflight and scoring pass.
@@ -7,27 +7,13 @@
   - Job 5 (data_ref v2): sconv pick -11.0 ms/step. Stage results, sb=1 vs sb=0: S1 412.4 vs 423.4, S2 430.6 vs 451.3 (noisy), S3 426.1 vs 437.1.
   - Both are posted to #1ad04e8, #160844a and #c894825.
 - **Claimed G2** in #50f2bd4: a fused post-sublayer static_sconv scale+residual epilogue.
-- **Current job = G2 phase 1, 3-arm. It replaces job 8 (phase 0 only) via withdraw and keeps the queue place from job 7 (09:30 UTC).**
-  - Tarball: /workspace/exp_g2c.tar.gz (dir /workspace/exp_g2c), sha 64452fa6950a2b4e7e05519912ee84454312a657aea4a167258a08f5d1b5a3de.
-  - Branch: sr-71/ml130-g2-sconv-kernel@25a8680d.
-  - New op `sr71::sconv_res`: the sconv fwd plus an explicit `mul.rn`/`add.rn` epilogue, so it is bit-identical to stock. Backward uses register_autograd with the stock formulas.
-  - CPU tests are all 0.0 diff: model modes 0/1/2, op eager and TRITON_INTERPRET, aot_eager compile, inference_mode. The interpreter bf16 cast truncates (GPU is RTNE), giving an interpreter-only 1-ulp artifact.
-  - Preflight: PASS (nodump).
-  - Run order:
-    - `[g2k]` device bit-exactness check.
-    - Compile warmup of modes 0/1/2 with fallbacks.
-    - Stock ref steps 1-200, exact restore, mode 2 steps 1-200 (`[parity]`).
-    - ABBA modes (2,1,0,0,1,2) x2, 40-step blocks, to step 680.
-  - If the phase 1 kernel fails, the job deterministically becomes the phase 0 job (job 8's content).
-- **Expected.**
-  - `[g2k]` 0 elems differ.
-  - `[parity]` step-1 |dL| = 0 (bit-identical fwd).
-  - Phase 0 is roughly 2-4 ms/step faster than stock; phase 1 adds roughly 1 ms more. Sizing: at N=65,536, D=512, one bf16 [N,D] pass is 67 MB, about 22 µs, x24 calls.
-  - The earlier 10-20 ms estimate was too high.
-- **Next step.**
-  - Post the stock profile, the 3-arm medians and parity to #50f2bd4.
-  - If accepted, hand to Group C for the merge.
-  - Next target is picked from the profile's aten-glue table (non-attention; sr-72 owns attention).
+- **Job 9 DONE (G2 phase 1, 3-arm): G2 = -5.3 ms/step (-1.6%), parity PASS, bit-exact fwd** (posted #50f2bd4).
+  - GPU ms/step medians: stock 321.4 / 321.9 (ref / ABBA), phase 0 316.8, phase 1 316.3 / 316.6. `[g2k]` 0/4.2M elems differ. `[parity]` step1 0, max 0.0315, final 0.0023.
+  - Merge-ready branch: sr-71/ml130-g2-merge (v1_130m with ONLY model.py + inkling_static_sconv.py changed; diff in g2_vs_v1_130m.diff).
+- **Current job = G2 merge-ready end-to-end confirm** (FRAC=0.1 seed 0, stock train.py, ~1.2 h). Mostly a queue-slot holder.
+  - Tarball: /workspace/exp_g2m.tar.gz (dir /workspace/exp_g2m), sha 826fe03ac839c001c4571ffb170bda00c66cad2a414a0bb3b647f2b6fc90550b. Preflight PASS (nodump).
+  - Expected: dev_bpb_tool_args ~0.1522 (baseline seeds 0.152156 / 0.152253); step_ms ~316 vs ~321; total_seconds ~60 s less than baseline seed 0.
+- **Next step.** Withdraw-replace it with the next exact-math kernel job once that is ready. Candidate G7 = fold autograd grad accumulation (96x aten::add_ [65536x512], 7.1 ms/step) into the AttnRes bwd kernels (blocks + partials) and the PRE graph (q_in). This touches inkling_attnres_v2.py, so coordinate with sr-53 G5 (#4da91f2) first.
 - **G2 phase 0 details:**
   - Move the residual add and cast inside the compiled `_ATTN_POST` / `_MLP_POST_NORMED`, so Inductor fuses mul+add+cast in one kernel. Math is identical except possible FMA contraction.
   - Run steps 1-200 on the candidate (parity trace), then an in-run ABBA vs the stock path.
