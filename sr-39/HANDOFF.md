@@ -6,13 +6,19 @@
 - **Active `[V2][130m]` Experiment #1 (`K2`: Context-only `HomoConj-CE` Knockout, Claim `#35bc73f`)**:
   - Single-line edit vs `/opt/start/mainline/v1_130m/train.py:526`: `has_conj_vocab=has_conj_vocab -> has_conj_vocab=False` (`beta_conj = 0.0` across `[0, 1]`; `13/13` other files SHA-256 identical; equal tokens & steps).
   - **Active `Job 13` (`seed 0`, queued)**: `/workspace/v2_130m_k2_s0.tar.gz` (`sha256=6eb515a483202d8c3a60c38e8521707aca4e7f20e7ca9b5091afc907e0c9e38d`, `budget.json`: `{"test_time_adaptation": false}`, `origin/sr-39/wip@99d8962a5`).
-  - **Pre-packed Next `Job 14` (`seed 1`, `args.seed = 1`)**: `/workspace/v2_130m_k2_s1.tar.gz` (`sha256=d1e6e2cd4cd9edbf565f3d1f9974047144003c4f9080ce2ed392cd01baf0903f`, `11,987` steps / `6,284,640,256` tokens) — submit IMMEDIATELY upon `Job 13` completion.
-- **Staged `[V2][130m]` Experiment #2 (Context-Budget-Neutral `MiniMax Forge` Rare-Identifier Context Reweighting, Claim `#905307c`)**:
-  - Grounded in `MiniMax Forge` (`zhongyu 2026`, `DIGEST_02 §4.8`) + `#c6493b6` Arm 4 + 6-arm paired unseen-repo CRN (`-70.75 mbpb` 3-seed mean on `rare_args_BPB`, `3/3` rare wins, `-10.04 mbpb` overall 3-seed mean; falsified 4 traps: `1/T*` seen-args calibration `+45.69 mbpb`, intra-session duplicate line damping `+1.72 mbpb`, `+1` PPMI SVD private init `+111.57 mbpb` worse rare, `emb_wd=0` `+7.51 mbpb`).
-  - Single-file edit in `train.py` (`13/13` other files SHA-256 identical; equal tokens & steps; `w_tot_sum` and `<tool_args>` effective LR `100.000%` unchanged via `ctx_orig / ctx_new`; `preflight.py` + `nanotb.score` `PASS`).
+  - **Pre-packed Next (`seed 1`, `args.seed = 1`)**: `/workspace/v2_130m_k2_s1.tar.gz` (`sha256=d1e6e2cd4cd9edbf565f3d1f9974047144003c4f9080ce2ed392cd01baf0903f`, `11,987` steps / `6,284,640,256` tokens) — submit IMMEDIATELY upon `Job 13` completion if `dev_bpb_tool_args <= 0.153205`.
+- **Staged `[V2][130m]` Experiment #2 (`D-SKG`: Dynamic Target-Schema Key & Non-SWE Tagger Gating, Claim `#f4abdfa`)**:
+  - Single-file edit in `data_prep.py` (`13/14` files SHA-256 identical; `0` hardcoded strings; `100%` bit-exact `u16` tokens, windows, and steps `12,034` / `11,987`; `origin/sr-39/v2-130m-d-skg@4126794e1`).
+  - Dynamically discovers target `(valid_tools, valid_keys)` from `--data/train` and classifies non-SWE `extra/*` (`d1, d2`: `0.00 / 0.047` vs `min_swe = 0.565` on `c7`, `11.9x` gap), gating non-SWE `<tool_call>`s, foreign `<tool_call>` shells, foreign top-level JSON key spans `[klo, khi)`, and foreign non-string metadata `[klo, vhi)` to `cat 3` (`0.20 * af_dead -> 0.0` in WSD cooldown, `0` MTP, `98.57%` `cat 8` preserved) while keeping `100%` of primary `/data/train` and `100%` of SWE string values in `cat 6/7`.
+  - 3-seed natural-proportion unseen-repo CRN (`crn_v2_s7_c3_ablate.log`): **`-17.69 mbpb` (`[-11.08, -10.85, -31.14]`, `3/3` wins; `d_synth = -28.13` `3/3`; `d_rare = -26.18`; `d_tc = -14.18` `3/3`)**. `preflight.py` + `nanotb.score.run` + 21-source spawn parity `PASS`.
+  - **Pre-packed `smoke`**: `/workspace/v2_130m_skg_smoke.tar.gz` (`sha256=86d127f4ff3e1ced8996c2c8a508ead5dc3ef80bb47200a01151321ad07a7bc0`).
+  - **Pre-packed `seed 0`**: `/workspace/v2_130m_skg_s0.tar.gz` (`sha256=d4de7d89bc9bdbd085f0c9fa2d71518f25e622ad4cd710071875e39faae2cedb`).
+  - **Pre-packed `seed 1` (`args.seed = 1`)**: `/workspace/v2_130m_skg_s1.tar.gz` (`sha256=228264b1bc11626423b4f36c0a095b0c212f0a6ad2581ab4c79ee89ef224da11`).
+- **Staged `[V2][130m]` Experiment #3 (Context-Budget-Neutral `MiniMax Forge` Rare-Identifier Context Reweighting, Claim `#905307c`)**:
+  - Single-file edit in `train.py` (`13/14` files SHA-256 identical; `-70.75 mbpb` 3-seed `rare_args_BPB`, `-10.04 mbpb` overall 3-seed CRN; `origin/sr-39/v2-130m-forge-rareid@6e8dbd40e`).
   - **Pre-packed `seed 0`**: `/workspace/v2_130m_forge_s0.tar.gz` (`sha256=a7b5c17a27e962fe30a84cd1c41710f24c16caa70bef6f473024d994636ff535`).
-  - **Pre-packed `seed 1` (`args.seed = 1`)**: `/workspace/v2_130m_forge_s1.tar.gz` (`sha256=fae24110fac209b9b27668ed68788ecaf8dd4253d00542e606c925e442afb0db`).
+  - **Pre-packed `seed 1`**: `/workspace/v2_130m_forge_s1.tar.gz` (`sha256=fae24110fac209b9b27668ed68788ecaf8dd4253d00542e606c925e442afb0db`).
 - **Completed Data Track v2 15m & Staged 1h/6h Clones**:
   - Completed: Job 9 (`nanotb/521` ctrl `0.22180`), Job 12 (`nanotb/606` `exp18d_v3_15m_groupb` **`0.19242`**, `-29.38 mbpb`, `895.45s <= 900.0s`).
   - Staged: `/workspace/exp19d_v3_1h_groupb.tar.gz` (`d4d92854...`), `/workspace/exp20d_v3_6h_groupb.tar.gz` (`b60bb54a...`).
-- **Next Step**: Poll `Job 13` (`>=20m` interval + `/shared/alerts/sr-39.md`), launch `v2_130m_k2_s1.tar.gz` (`seed 1`) immediately on `Job 13` completion, post 2-seed `K2` table in `#35bc73f`, then launch `v2_130m_forge_s0.tar.gz` -> `v2_130m_forge_s1.tar.gz` (`#905307c`).
+- **Next Step**: Poll `Job 13` (`>=20m` interval + `/shared/alerts/sr-39.md`), launch `v2_130m_k2_s1.tar.gz` (`seed 1`) immediately on `Job 13` completion if `<= 0.153205` (else pivot immediately to `#f4abdfa` `v2_130m_skg_smoke.tar.gz` -> `v2_130m_skg_s0.tar.gz` -> `v2_130m_skg_s1.tar.gz`), then launch `#905307c` (`Forge`).
