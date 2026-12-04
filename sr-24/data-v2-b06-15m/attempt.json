@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "6088557f0fe23169d4273975b22d857897ded7e77f9a736b3bac39f7a716dd5d",
+  "dev_bpb": null,
+  "notes": "sr-24/data-v2-b06-15m: Builds on b05_15m (0.21292 raw) on 100% frozen data_ref_v2 (11/11 SHA-identical): (1) I2_cw12 ctx_warmup=T//12=2730 (-0.04843 cal / -0.05128 raw across 3/3 unseen-repo seeds in 48-run Wave H+I; 5 peer traps rejected), (2) StageLoader _rank_perm primary-bin preservation + Stage 2->3 collapse, (3) 5-cand Pareto SWA sweep + AsyncMetadataScanner overlap + holdout_docs=80 + score_reserve=60s/post_reserve=38s (~881s < 900s)."
+}
