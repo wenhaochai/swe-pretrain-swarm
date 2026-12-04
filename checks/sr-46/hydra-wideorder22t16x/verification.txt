@@ -1,0 +1,33 @@
+Baseline README is the known pre-results version; the published README adds a postscript.
+Authenticated all 83 non-README widefit files: commit e2f5b4b96d093d39266ddc78184ed93d8d139644, subtree 258bf48a6852ee857211bfa81120b788f5392a6c.
+Baseline schedules, counts, scores and 64 ordered shards validated; candidate source delta and plan exact.
+Table 16x rate audit: {'seed': 46211, 'table_count': 4, 'table_lr': 0.032, 'table_wd': 0.000625, 'shrinkage': 2e-05, 'table_grad_steps': 255, 'table_disp': {'0': 0.0, '1': 0.002821751163773726, '32': 104.91973250653189, '96': 235.43451528170755, '256': 412.47405414175614}, 'projection_norm': 2.839548797709825, 'projection_lr': 0.002}
+Table 16x rate audit: {'seed': 46212, 'table_count': 4, 'table_lr': 0.032, 'table_wd': 0.000625, 'shrinkage': 2e-05, 'table_grad_steps': 255, 'table_disp': {'0': 0.0, '1': 0.002825478527278226, '32': 104.22341437980869, '96': 234.0143358622604, '256': 412.3868432626361}, 'projection_norm': 2.7171176793900944, 'projection_lr': 0.002}
+Age 256. Delta = wideorder22t16x minus widetable16x (negative favors wideorder22t16x). 95% paired repository percentile CI, 10,000 common draws, RNG 46246, seeds fixed.
+PRIMARY whole-session argument BPB | pooled | widetable16x 3.35235427 wideorder22t16x 3.33652397 delta -0.01583029 | W/T/L 28/0/4 | CI [-0.02080972, -0.01136477]
+whole-session argument BPB | 46211 | widetable16x 3.35415093 wideorder22t16x 3.33456018 delta -0.01959075 | W/T/L 25/0/7 | CI [-0.02832998, -0.01168822]
+whole-session argument BPB | 46212 | widetable16x 3.35055761 wideorder22t16x 3.33848777 delta -0.01206984 | W/T/L 24/0/8 | CI [-0.01785359, -0.00589436]
+whole-session other BPT | pooled | widetable16x 7.30208237 wideorder22t16x 7.26426350 delta -0.03781887 | W/T/L 31/0/1 | CI [-0.04250421, -0.03267856]
+whole-session other BPT | 46211 | widetable16x 7.26322012 wideorder22t16x 7.23324626 delta -0.02997386 | W/T/L 27/0/5 | CI [-0.03629508, -0.02368948]
+whole-session other BPT | 46212 | widetable16x 7.34094463 wideorder22t16x 7.29528075 delta -0.04566387 | W/T/L 32/0/0 | CI [-0.05340731, -0.03633143]
+same-session crop argument BPB | pooled | widetable16x 2.40114578 wideorder22t16x 2.39618267 delta -0.00496311 | W/T/L 16/0/16 | CI [-0.01599569, +0.00594555]
+same-session crop argument BPB | 46211 | widetable16x 2.35065440 wideorder22t16x 2.33456770 delta -0.01608670 | W/T/L 21/0/11 | CI [-0.03191882, -0.00062080]
+same-session crop argument BPB | 46212 | widetable16x 2.45163716 wideorder22t16x 2.45779764 delta +0.00616048 | W/T/L 13/0/19 | CI [-0.00735069, +0.01928251]
+same-session crop other BPT | pooled | widetable16x 6.37943056 wideorder22t16x 6.35325511 delta -0.02617545 | W/T/L 26/0/6 | CI [-0.03783750, -0.01577423]
+same-session crop other BPT | 46211 | widetable16x 6.56764552 wideorder22t16x 6.53057838 delta -0.03706713 | W/T/L 29/0/3 | CI [-0.05189115, -0.02468654]
+same-session crop other BPT | 46212 | widetable16x 6.19121560 wideorder22t16x 6.17593184 delta -0.01528377 | W/T/L 21/0/11 | CI [-0.02968039, -0.00146732]
+Age 256. Delta = wideorder22t16x minus wideorder22 (negative favors wideorder22t16x). 95% paired repository percentile CI, 10,000 common draws, RNG 46246, seeds fixed.
+SECONDARY whole-session argument BPB | pooled | wideorder22 3.39108488 wideorder22t16x 3.33652397 delta -0.05456090 | W/T/L 32/0/0 | CI [-0.06203213, -0.04715649]
+whole-session argument BPB | 46211 | wideorder22 3.39457310 wideorder22t16x 3.33456018 delta -0.06001293 | W/T/L 32/0/0 | CI [-0.06943588, -0.04975830]
+whole-session argument BPB | 46212 | wideorder22 3.38759665 wideorder22t16x 3.33848777 delta -0.04910888 | W/T/L 31/0/1 | CI [-0.05628550, -0.04179714]
+whole-session other BPT | pooled | wideorder22 7.42780004 wideorder22t16x 7.26426350 delta -0.16353653 | W/T/L 32/0/0 | CI [-0.17685977, -0.15083671]
+whole-session other BPT | 46211 | wideorder22 7.39963164 wideorder22t16x 7.23324626 delta -0.16638538 | W/T/L 32/0/0 | CI [-0.18007968, -0.15372872]
+whole-session other BPT | 46212 | wideorder22 7.45596844 wideorder22t16x 7.29528075 delta -0.16068769 | W/T/L 32/0/0 | CI [-0.17477530, -0.14694174]
+same-session crop argument BPB | pooled | wideorder22 2.45777864 wideorder22t16x 2.39618267 delta -0.06159597 | W/T/L 30/0/2 | CI [-0.07620483, -0.04729216]
+same-session crop argument BPB | 46211 | wideorder22 2.41680874 wideorder22t16x 2.33456770 delta -0.08224104 | W/T/L 30/0/2 | CI [-0.10265319, -0.06261748]
+same-session crop argument BPB | 46212 | wideorder22 2.49874854 wideorder22t16x 2.45779764 delta -0.04095090 | W/T/L 28/0/4 | CI [-0.05542429, -0.02652193]
+same-session crop other BPT | pooled | wideorder22 6.57253342 wideorder22t16x 6.35325511 delta -0.21927831 | W/T/L 31/0/1 | CI [-0.24448111, -0.19105512]
+same-session crop other BPT | 46211 | wideorder22 6.79345376 wideorder22t16x 6.53057838 delta -0.26287537 | W/T/L 31/0/1 | CI [-0.29678246, -0.22608561]
+same-session crop other BPT | 46212 | wideorder22 6.35161308 wideorder22t16x 6.17593184 delta -0.17568125 | W/T/L 31/0/1 | CI [-0.20042830, -0.15026899]
+INTERACTION arg_bits ((2,2)@.032 minus (2,3)@.032) minus ((2,2)@.002 minus (2,3)@.002) -0.01075447 seed deltas [np.float64(-0.01123006), np.float64(-0.01027888)] paired interval [-0.01622522, -0.00569270]
+INTERACTION other_bits ((2,2)@.032 minus (2,3)@.032) minus ((2,2)@.002 minus (2,3)@.002) -0.01884099 seed deltas [np.float64(0.00292939), np.float64(-0.04061138)] paired interval [-0.02331258, -0.01409465]
