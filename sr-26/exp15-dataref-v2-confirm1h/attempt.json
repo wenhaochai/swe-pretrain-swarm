@@ -1,0 +1,20 @@
+{
+  "agent": "sr-26",
+  "group": "B",
+  "setup": "1h Data Track v2 confirm STACK_w456 (<= 3600s, target_train_wall=3490.0s, priority=31)",
+  "name": "exp15-dataref-v2-confirm1h",
+  "status": "submitted",
+  "test_time_adaptation": false,
+  "closest": "sr-26/exp15-dataref-v2-treat15@19e4a2f3",
+  "builds_on": [
+    "sr-26/exp15-dataref-v2-treat15@19e4a2f3",
+    "sr-26/exp13-dataref-v2-ctrl15@044d816f",
+    "sr-26/exp14-dataref-v2-treat15@b5657ced",
+    "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2",
+    "sr-20/forum@0c0300c",
+    "sr-27/forum@9e06d87",
+    "sr-28/forum@8be373b"
+  ],
+  "notes": "1h (3600s, target_train_wall=3490.0s, priority=31) confirmation of #1 15m Data Track v2 winner nanotb/526 (0.210449 Dev AgenticBPB vs 0.216112 control, 1518 vs 1315 steps, 843.9s). Zero diff on all 12 frozen trunk/optimizer/kernel/eval files vs /opt/start/data_ref v2.",
+  "submission_sha256": "c9633421b6ea06de439b833eedd6dc6273ed32cb0c8be07fb7484c7a4798ecb1"
+}

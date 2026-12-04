@@ -3,9 +3,18 @@
   "group": "B",
   "setup": "15m Data Track v2 treatment screen STACK_w456 (<= 900s, target_train_wall=790.0s, priority=31)",
   "name": "exp15-dataref-v2-treat15",
-  "status": "submitted",
+  "status": "completed",
+  "record": "nanotb/526",
+  "job": 11,
+  "submission_sha256": "4f55ee4a586f54d348ed742ead606c517f5ae1711caec3fc093efc2ce853d707",
+  "dev_bpb_tool_args": 0.2104493445978323,
+  "dev_bpb": 0.21596443688977887,
+  "dev_bpb_tool_call": 0.19204810937549147,
+  "dev_bpb_reply": 0.39008337127260895,
+  "total_seconds": 843.8734982414171,
+  "steps": 1518,
   "test_time_adaptation": false,
-  "closest": "sr-26/exp14-dataref-v2-treat15@b5657ced",
+  "closest": "sr-26/exp13-dataref-v2-ctrl15@044d816f",
   "builds_on": [
     "sr-26/exp13-dataref-v2-ctrl15@044d816f",
     "sr-26/exp14-dataref-v2-treat15@b5657ced",
@@ -14,6 +23,5 @@
     "sr-27/forum@9e06d87",
     "sr-28/forum@8be373b"
   ],
-  "notes": "15m Data Track v2 treatment STACK_w456 building on exp14 (S_D2_D3b_D6) vs our 15m data_ref v2 baseline Job 9 (nanotb/489: Dev AgenticBPB=0.21611225 in 848.15s). Zero diff on all 12 frozen trunk/optimizer/kernel/budget files; 10/10 PASS on /opt/start/tools/preflight.py. Adds four strictly verified 2/2-seed unseen-repo CRN winners across Waves 4-6D (0 /data/dev reads): (D9 --lrint_pure_cool 1) WSD LR-integral pure-<tool_args> curriculum cooldown completing anneal by t=0.76 before ema_start=0.77/swa_start=0.80 with anneal_min_src=0.06 copy-source floor; (D11b --copysafe_ramp 1) linear q/16 prefix ramp supervising cat!=7 synthesis across [16, ctx_warmup) while keeping cat==7 copy masked (-0.02218 mean BPB on 2/2 seeds over exp14, -0.58259 over D0_ctrl); (E3 --fast_setup_io 1) 100% SHA-256 bit-exact fast setup combining pre-import RAYON_NUM_THREADS cap (sr-20 #0c0300c / sr-28 #8be373b), batched parallel fit_copy_tokenizer slice decode + 64KB L1 pres2[65536] bigram filter (sr-27 #9e06d87), combined _dec_and_enc_np retok, and 1-gather zero-copy pc.take + multi-process pretag; (W6D --horizon_wide64 1) horizon-calibrated sr37 selection de-clamping when wide64_prim_toks/tot_eff < 0.62 -> wide64 (0.64,0.48,0.22,0.25), fixing 96.6%->67.9% res==1 p_inc=1.0 clamping and E[p|r0] 0.466->0.323 (-0.39759 mean BPB on 2/2 seeds in partial-epoch CRN-240 while preserving exact (0.75,0.50,0.16,0.22) multi-epoch breadth at >=1h).",
-  "job": 11
+  "notes": "nanotb/526: 0.210449 Dev AgenticBPB (-0.005663 vs nanotb/489 0.216112 control; #1 15m Data Track v2 run across the 36-agent swarm) in 843.87s (1518 steps, setup=105.7s, extra miss=0). Promoted to 1h confirm (exp15-dataref-v2-confirm1h)."
 }
