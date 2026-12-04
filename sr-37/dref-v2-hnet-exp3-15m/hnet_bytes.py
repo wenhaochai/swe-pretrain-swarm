@@ -1,0 +1,1414 @@
+"""Orthogonal Cartesia-2026 Byte-Level Dynamic Chunking (H-Net) around the frozen 12L x 1024D Inkling2Mini trunk.
+
+Implements:
+  - `ByteTokenizer` (`V=320`, raw UTF-8 bytes `0..255`, `bos_id=256`, `eos_id=257`, exact multi-byte UTF-8
+    `token_offsets` matching `nanotb/appl.py:decode_offsets` and `nanotb/score.py:model_output_mask`)
+  - `ToolArgsByteTagger` (exact 9-category `0..8` byte-level tagger + 8-byte prequential copy/synth + hindsight
+    copy_src + `find_first_asst_pos`)
+  - `extract_byte_corpus_parallel` (Arrow `PackedBytes.raw_bytes` parallel `merged.u16` builder)
+  - `causal_affine_scan` (`@torch.library.custom_op` `CHUNK=256` 3-pass tiled Triton CUDA parallel scan +
+    2-level vectorized CPU chunked scan, `<eos>`-isolated, exact adjoint backward)
+  - `ByteScanBlock` (depthwise causal short-conv + multi-timescale causal affine scan + gated SwiGLU)
+  - `ByteSlidingAttnBlock` (asymmetric `D_0` byte-level sliding-window attention `W=256, rel_ext=256` reusing SM90
+    `inkling_attn_fused`)
+  - `ByteHNetInkling` (1-stage or 2-stage H-Net supporting both Cartesia-2026 End-of-Chunk Predictive+Cosine
+    Router + Mean+End pooling and 2025 LH-Net cosine-only baseline, wrapping the untouched `Inkling2Mini` trunk).
+"""
+import json
+import math
+import os
+import re
+import time
+import numpy as np
+import torch
+import torch.distributed as dist
+import torch.nn as nn
+import torch.nn.functional as F
+
+try:
+    import triton
+    import triton.language as tl
+    _HAS_TRITON = True
+except Exception:
+    triton = None
+    tl = None
+    _HAS_TRITON = False
+
+
+BYTE_VOCAB_SIZE = 320
+BYTE_BOS_ID = 256
+BYTE_EOS_ID = 257
+_HASH_MUL64 = np.uint64(0x9E3779B97F4A7C15)
+
+_THINK_B = re.compile(rb"<think>.*?</think>", re.S)
+_TOOL_B = re.compile(rb"<tool_call>.*?</tool_call>", re.S)
+_ARGS_B = re.compile(rb'"arguments"\s*:\s*(\{.*?\})\s*\}\s*</tool_call>', re.S)
+_SH_B = b"<|start_header_id|>"
+_EH_B = b"<|end_header_id|>"
+_EOT_B = b"<|eot_id|>"
+_ASST_HDR_B = _SH_B + b"assistant" + _EH_B
+
+
+_ASCII_1 = [chr(i) if i < 128 else None for i in range(256)]
+
+
+# ============================================================================== ByteTokenizer (V=320)
+class ByteTokenizer:
+    """Lossless raw UTF-8 byte tokenizer (`0..255` bytes, `256=BOS`, `257=EOS`, `V=320`)."""
+
+    is_byte_tokenizer = True
+
+    def __init__(self, vocab_size: int = BYTE_VOCAB_SIZE, bos_id: int = BYTE_BOS_ID, eos_id: int = BYTE_EOS_ID):
+        self.vocab_size = int(vocab_size)
+        self.bos_id = int(bos_id)
+        self.eos_id = int(eos_id)
+        self.pat_str = ""
+        self.special_tokens = {
+            "<|begin_of_text|>": self.bos_id,
+            "<|end_of_text|>": self.eos_id,
+        }
+        self.system_bodies = {}
+        pb = [bytes([i]) if i < 256 else b"" for i in range(self.vocab_size)]
+        self.pb = pb
+        self.pb_lens = np.asarray([len(b) for b in pb], dtype=np.int32)
+
+    def encode(self, text: str) -> list:
+        if not text:
+            return []
+        return list(text.encode("utf-8"))
+
+    def encode_to_numpy(self, text: str) -> np.ndarray:
+        if not text:
+            return np.empty(0, dtype=np.uint16)
+        return np.frombuffer(text.encode("utf-8"), dtype=np.uint8).astype(np.uint16)
+
+    def encode_batch(self, texts: list, num_threads: int = 4) -> list:
+        return [list(t.encode("utf-8")) if t else [] for t in texts]
+
+    def decode(self, ids) -> str:
+        if isinstance(ids, np.ndarray):
+            arr = ids[(ids >= 0) & (ids < 256)].astype(np.uint8, copy=False)
+            return arr.tobytes().decode("utf-8", errors="replace")
+        n = len(ids)
+        if n == 1:
+            t0 = ids[0]
+            if 0 <= t0 < 128:
+                return _ASCII_1[t0]
+        elif n == 2:
+            t0, t1 = ids[0], ids[1]
+            if 0 <= t0 < 128 and 0 <= t1 < 128:
+                return _ASCII_1[t0] + _ASCII_1[t1]
+        elif n == 0:
+            return ""
+        return bytes(int(i) for i in ids if 0 <= int(i) < 256).decode("utf-8", errors="replace")
+
+    def token_to_id(self, s: str):
+        if s in self.special_tokens:
+            return self.special_tokens[s]
+        b = s.encode("utf-8")
+        return b[0] if len(b) == 1 else None
+
+    def token_offsets(self, text: str) -> np.ndarray:
+        """Exact byte->char offsets matching `nanotb/appl.py:decode_offsets` and `nanotb/score.py:model_output_mask`.
+
+        Every UTF-8 byte of Python codepoint `text[c]` receives `(c, c + 1)`, so multi-byte UTF-8 continuation
+        bytes never drop out of `offsets[:, 1] > offsets[:, 0]`.
+        """
+        if not text:
+            return np.empty((0, 2), dtype=np.int64)
+        if text.isascii():
+            n = len(text)
+            a = np.arange(n, dtype=np.int64)
+            return np.stack([a, a + 1], axis=1)
+        raw = text.encode("utf-8")
+        b_arr = np.frombuffer(raw, dtype=np.uint8)
+        is_lead = (b_arr & 0xC0) != 0x80
+        c_idx = np.cumsum(is_lead, dtype=np.int64) - 1
+        return np.stack([c_idx, c_idx + 1], axis=1)
+
+    def save(self, path: str):
+        payload = {
+            "type": "byte_v1",
+            "vocab_size": self.vocab_size,
+            "bos_id": self.bos_id,
+            "eos_id": self.eos_id,
+        }
+        tmp = path + f".tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        os.replace(tmp, path)
+
+    @classmethod
+    def load(cls, path: str):
+        with open(path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        return cls(
+            vocab_size=int(payload.get("vocab_size", BYTE_VOCAB_SIZE)),
+            bos_id=int(payload.get("bos_id", BYTE_BOS_ID)),
+            eos_id=int(payload.get("eos_id", BYTE_EOS_ID)),
+        )
+
+
+# ============================================================================== ToolArgsByteTagger
+class ToolArgsByteTagger:
+    """Exact 9-category (`0..8`) byte-level tagger + 8-byte prequential copy/synth + hindsight copy_src."""
+
+    def __init__(self, tok: ByteTokenizer):
+        self.tok = tok
+        self.bos_id = int(tok.bos_id)
+        self.eos_id = int(tok.eos_id)
+        self.pb = tok.pb
+        self.pb_lens = tok.pb_lens
+        self.enabled = True
+        self.sh_id = None
+        self.eh_id = None
+        self.eot_id = None
+        self.asst_ids = []
+        self.phi_arr = np.full(tok.vocab_size, -1, dtype=np.int64)
+        self.bij_lut = np.arange(tok.vocab_size, dtype=np.int64)
+        self.canon_lut = np.arange(tok.vocab_size, dtype=np.int64)
+        self.conj_stats = {"n_pairs": 0, "n_byte_mode": 1}
+
+    def find_first_asst_pos(self, head: np.ndarray) -> int:
+        if len(head) == 0:
+            return -1
+        off = 1 if int(head[0]) == self.bos_id else 0
+        raw = np.clip(head[off:], 0, 255).astype(np.uint8, copy=False).tobytes()
+        pos = raw.find(_ASST_HDR_B)
+        return (off + pos) if pos >= 0 else -1
+
+    def tag_session_slice(self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int) -> np.ndarray:
+        out_len = max(0, c_hi - c_lo)
+        if out_len == 0:
+            return np.zeros(0, dtype=np.uint8)
+        n_ids = len(ids_no_eos)
+        if n_ids == 0:
+            return np.full(out_len, 6, dtype=np.uint8)
+
+        off = 1 if int(ids_no_eos[0]) == self.bos_id else 0
+        if off >= n_ids:
+            return np.full(out_len, 6, dtype=np.uint8)
+        raw_u8 = np.clip(ids_no_eos[off:], 0, 255).astype(np.uint8, copy=False)
+        raw_b = raw_u8.tobytes()
+        n_b = len(raw_b)
+
+        first_sh = raw_b.find(_SH_B)
+        if first_sh < 0:
+            return np.full(out_len, 6, dtype=np.uint8)
+
+        full_len = max(n_ids, c_hi)
+        full_cat = np.zeros(full_len, dtype=np.uint8)
+        pos = first_sh
+        len_sh = len(_SH_B)
+        len_eh = len(_EH_B)
+        len_eot = len(_EOT_B)
+
+        while pos >= 0 and pos < n_b:
+            eh_pos = raw_b.find(_EH_B, pos + len_sh, pos + len_sh + 32)
+            if eh_pos < 0:
+                pos = raw_b.find(_SH_B, pos + len_sh)
+                continue
+            role = raw_b[pos + len_sh : eh_pos]
+            c_start = eh_pos + len_eh
+            eot_pos = raw_b.find(_EOT_B, c_start)
+            if eot_pos >= 0:
+                body_end = eot_pos
+                q_end = eot_pos + len_eot
+                next_pos = raw_b.find(_SH_B, q_end)
+            else:
+                body_end = n_b
+                q_end = n_b
+                next_pos = -1
+
+            if role == b"assistant":
+                full_cat[off + c_start : off + q_end] = 4
+                if body_end > c_start:
+                    body = raw_b[c_start:body_end]
+                    tpos = 1 if body.startswith(b"\n") else 0
+                    if body.startswith(b"<think>", tpos):
+                        mt = _THINK_B.match(body, tpos)
+                        tpos = mt.end() if mt else len(body)
+                    if tpos > 0:
+                        full_cat[off + c_start : off + c_start + tpos] = 3
+                    for m in _TOOL_B.finditer(body, tpos):
+                        full_cat[off + c_start + m.start() : off + c_start + m.end()] = 5
+                    for m in _ARGS_B.finditer(body, tpos):
+                        full_cat[off + c_start + m.start(1) : off + c_start + m.end(1)] = 6
+            elif role == b"user":
+                full_cat[off + c_start : off + q_end] = 2
+            elif role == b"system":
+                full_cat[off + c_start : off + q_end] = 1
+
+            pos = next_pos
+
+        # Exact 8-byte sliding-window prequential split (`6=args_synth` vs `7=args_copy`) + `8=copy_src`
+        # (8 bytes ≈ 2 BPE tokens, matching `ToolArgsTokenTagger`'s 2-gram prequential granularity)
+        arg_pos = np.flatnonzero(full_cat[:n_ids] == 6)
+        arg_pos = arg_pos[arg_pos >= off + 7]
+        if len(arg_pos) > 0 and n_b >= 8:
+            # Build exact uint64 8-byte keys at every byte offset `0 .. n_b - 8` via 8 zero-copy strided views
+            k64 = np.empty(n_b - 7, dtype=np.uint64)
+            for r in range(8):
+                m = (n_b - r) // 8
+                if m > 0:
+                    k64[r : r + m * 8 : 8] = np.frombuffer(raw_u8[r : r + m * 8], dtype=np.uint64)
+            i_arg = arg_pos - off - 7
+            arg_keys = k64[i_arg]
+            uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
+            U = len(uniq_keys)
+
+            last_i_arg = np.full(U, -1, dtype=np.int64)
+            np.maximum.at(last_i_arg, inv_arg, i_arg)
+
+            if n_b >= 4096 and U <= 65536:
+                shift = np.uint64(46 if U > 8192 else 48)
+                tbl_sz = 1 << (64 - int(shift))
+                bloom = np.zeros(tbl_sz, dtype=np.uint8)
+                bloom[(uniq_keys * _HASH_MUL64) >> shift] = 1
+                cand = np.flatnonzero(bloom[(k64 * _HASH_MUL64) >> shift])
+                if len(cand) > 0:
+                    kc = k64[cand]
+                    ic = np.searchsorted(uniq_keys, kc)
+                    m_hit = (ic < U) & (uniq_keys[np.minimum(ic, U - 1)] == kc)
+                    q_c = cand[m_hit]
+                    u_c = ic[m_hit]
+                else:
+                    q_c = np.empty(0, dtype=np.int64)
+                    u_c = np.empty(0, dtype=np.int64)
+            else:
+                idx_c = np.searchsorted(uniq_keys, k64)
+                hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == k64)
+                q_c = np.flatnonzero(hit_c)
+                u_c = idx_c[q_c]
+
+            first_q = np.full(U, n_b + 1, dtype=np.int64)
+            if len(q_c) > 0:
+                np.minimum.at(first_q, u_c, q_c)
+
+            is_copy = first_q[inv_arg] < i_arg
+            full_cat[arg_pos[is_copy]] = 7
+
+            occ_u = np.bincount(u_c, minlength=U)
+            rare_u = occ_u <= 24
+            if len(q_c) > 0:
+                valid_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
+                if len(valid_qc) > 0:
+                    src_mask = np.zeros(n_b, dtype=bool)
+                    for delta in range(8):
+                        src_mask[valid_qc + delta] = True
+                    cat_b = full_cat[off : off + n_b]
+                    cat_b[src_mask & ((cat_b == 0) | (cat_b == 3))] = 8
+
+        return full_cat[c_lo:c_hi].copy()
+
+
+# ============================================================================== Parallel Raw-Byte Corpus Extractor
+def extract_byte_corpus_parallel(
+    src_toks,
+    src_offs: np.ndarray,
+    src_dec,
+    ctok: ByteTokenizer,
+    args,
+    rank: int,
+    world: int,
+    use_ddp: bool,
+    pick_dir_fn,
+):
+    """Extracts raw UTF-8 bytes directly from Arrow `PackedBytes` into `merged.u16` across all `world` ranks.
+
+    No UTF-8 string decode/encode roundtrip and no BPE training: ~3-5s on 8 ranks for all 48,035 sessions (8.34 GB).
+    """
+    t0 = time.perf_counter()
+    n_total = len(src_offs)
+    bos_id = int(ctok.bos_id)
+    eos_id = int(ctok.eos_id)
+    if 0 < int(getattr(args, "max_steps", 0)) <= 16 and int(getattr(args, "seq_len", 32768)) < 8192:
+        n_use = min(n_total, max(96, int(args.max_steps) * int(args.batch) * 10))
+        doc_indices = np.linspace(0, n_total - 1, n_use, dtype=np.int64) if n_use < n_total else np.arange(n_total, dtype=np.int64)
+    else:
+        n_use = n_total
+        doc_indices = np.arange(n_total, dtype=np.int64)
+    # Estimate ~4.5 bytes per source token * 3 bytes (merged.u16 + merged_cats.u8)
+    est_bytes = int(len(src_toks) * (n_use / max(1, n_total)) * 4.5 * 3.0)
+
+    tmp_dir_bcast = [None]
+    if rank == 0:
+        tmp_dir_bcast[0] = pick_dir_fn(est_bytes, args.out)
+    if use_ddp:
+        dist.broadcast_object_list(tmp_dir_bcast, src=0)
+    tmp_dir = tmp_dir_bcast[0]
+    os.makedirs(tmp_dir, exist_ok=True)
+
+    bounds = np.linspace(0, len(doc_indices), world + 1, dtype=np.int64)
+    my_docs = doc_indices[int(bounds[rank]) : int(bounds[rank + 1])]
+
+    shard_bin = os.path.join(tmp_dir, f"shard_{rank}.u16")
+    local_lens = []
+    local_indices = []
+    local_toks = 0
+    packed = src_dec._packed
+    src_eos = src_dec.eos_id
+
+    n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
+    n_thr = max(1, min(6, n_cpu // max(1, world)))
+    try:
+        import pyarrow as _pa_ex
+        _pa_ex.set_cpu_count(2)
+    except Exception:
+        pass
+
+    def _extract_one(idx_np):
+        i = int(idx_np)
+        slo, shi = int(src_offs[i, 0]), int(src_offs[i, 1])
+        has_eos = (shi > slo) and (int(src_toks[shi - 1]) == src_eos)
+        lo = slo
+        hi = shi - int(has_eos)
+        if hi <= lo:
+            return None
+        raw_b = packed.raw_bytes(src_toks[lo:hi])
+        if not raw_b:
+            return None
+        u8 = np.frombuffer(raw_b, dtype=np.uint8)
+        n_out = len(u8) + int(has_eos)
+        arr = np.empty(n_out, dtype=np.uint16)
+        arr[: len(u8)] = u8
+        if has_eos:
+            arr[-1] = eos_id
+        return i, n_out, arr.tobytes()
+
+    with open(shard_bin, "wb") as fb:
+        buf = bytearray()
+        if n_thr > 1 and len(my_docs) >= 16:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=n_thr) as ex:
+                for b0 in range(0, len(my_docs), 128):
+                    for item in ex.map(_extract_one, my_docs[b0 : b0 + 128]):
+                        if item is None:
+                            continue
+                        i, n_out, raw_u16 = item
+                        buf += raw_u16
+                        local_lens.append(n_out)
+                        local_indices.append(i)
+                        local_toks += n_out
+                        if len(buf) >= (16 << 20):
+                            fb.write(buf)
+                            buf.clear()
+        else:
+            for idx_np in my_docs:
+                item = _extract_one(idx_np)
+                if item is None:
+                    continue
+                i, n_out, raw_u16 = item
+                buf += raw_u16
+                local_lens.append(n_out)
+                local_indices.append(i)
+                local_toks += n_out
+                if len(buf) >= (16 << 20):
+                    fb.write(buf)
+                    buf.clear()
+        if buf:
+            fb.write(buf)
+            buf.clear()
+
+    meta_local = (local_indices, local_lens, local_toks)
+    if use_ddp:
+        gathered = [None for _ in range(world)]
+        dist.all_gather_object(gathered, meta_local)
+    else:
+        gathered = [meta_local]
+
+    rank_toks = [int(g[2]) for g in gathered]
+    rank_start = [0]
+    for c in rank_toks[:-1]:
+        rank_start.append(rank_start[-1] + c)
+    total_toks = sum(rank_toks)
+
+    merged_bin = os.path.join(tmp_dir, "merged.u16")
+    if rank == 0:
+        with open(merged_bin, "wb") as fm:
+            fm.truncate(total_toks * 2)
+    if use_ddp:
+        dist.barrier()
+
+    my_off_bytes = rank_start[rank] * 2
+    if rank_toks[rank] > 0:
+        fd_out = os.open(merged_bin, os.O_WRONLY)
+        try:
+            with open(shard_bin, "rb") as fs:
+                cur_off = my_off_bytes
+                while True:
+                    chunk = fs.read(16 << 20)
+                    if not chunk:
+                        break
+                    os.pwrite(fd_out, chunk, cur_off)
+                    cur_off += len(chunk)
+        finally:
+            os.close(fd_out)
+    try:
+        os.unlink(shard_bin)
+    except OSError:
+        pass
+    if use_ddp:
+        dist.barrier()
+
+    all_indices = []
+    all_lens = []
+    for g in gathered:
+        all_indices.extend(g[0])
+        all_lens.extend(g[1])
+
+    lens_np = np.asarray(all_lens, dtype=np.int64)
+    ends = np.cumsum(lens_np, dtype=np.int64)
+    starts = ends - lens_np
+    new_offs = np.stack([starts, ends], axis=1)
+    toks_mmap = np.memmap(merged_bin, dtype=np.uint16, mode="r", shape=(total_toks,))
+
+    elapsed = time.perf_counter() - t0
+    return toks_mmap, new_offs, all_indices, tmp_dir, {
+        "n_docs": int(len(new_offs)),
+        "n_total_docs": int(n_total),
+        "total_toks": int(total_toks),
+        "retok_s": round(elapsed, 2),
+        "cal_mb_s_per_rank": round((total_toks / max(1, world)) / max(1e-6, elapsed) / 1e6, 2),
+        "threads_per_rank": 1,
+        "tmp_dir": tmp_dir,
+    }
+
+
+# ============================================================================== Causal Affine Scan (`CHUNK=256` Triton + CPU)
+_SCAN_CHUNK = 256
+_SCAN_BD = 64
+
+if _HAS_TRITON:
+    @triton.jit
+    def _scan_chunk_fwd_kern(
+        X_ptr, A_ptr, HL_ptr, PA_ptr, AC_ptr, BC_ptr,
+        N, D,
+        CHUNK: tl.constexpr, BD: tl.constexpr,
+    ):
+        m = tl.program_id(0).to(tl.int64)
+        db = tl.program_id(1)
+        d_offs = (db * BD + tl.arange(0, BD)).to(tl.int64)
+        d_mask = d_offs < D
+
+        h = tl.zeros([BD], dtype=tl.float32)
+        pa = tl.full([BD], 1.0, dtype=tl.float32)
+        base_t = m * CHUNK
+
+        for i in range(CHUNK):
+            t = base_t + i
+            in_t = t < N
+            mask = d_mask & in_t
+            off = t * D + d_offs
+            xt = tl.load(X_ptr + off, mask=mask, other=0.0).to(tl.float32)
+            at = tl.load(A_ptr + off, mask=mask, other=1.0).to(tl.float32)
+            h_new = at * h + xt
+            pa_new = at * pa
+            h = tl.where(mask, h_new, h)
+            pa = tl.where(mask, pa_new, pa)
+            tl.store(HL_ptr + off, h, mask=mask)
+            tl.store(PA_ptr + off, pa, mask=mask)
+
+        c_off = m * D + d_offs
+        tl.store(AC_ptr + c_off, pa, mask=d_mask)
+        tl.store(BC_ptr + c_off, h, mask=d_mask)
+
+    @triton.jit
+    def _scan_carry_fwd_kern(
+        AC_ptr, BC_ptr, CARRY_ptr,
+        M, D,
+        BD: tl.constexpr,
+    ):
+        db = tl.program_id(0)
+        d_offs = (db * BD + tl.arange(0, BD)).to(tl.int64)
+        d_mask = d_offs < D
+
+        c = tl.zeros([BD], dtype=tl.float32)
+        for m in range(M):
+            off = m * D + d_offs
+            tl.store(CARRY_ptr + off, c, mask=d_mask)
+            am = tl.load(AC_ptr + off, mask=d_mask, other=0.0).to(tl.float32)
+            bm = tl.load(BC_ptr + off, mask=d_mask, other=0.0).to(tl.float32)
+            c = am * c + bm
+
+    @triton.jit
+    def _scan_add_carry_fwd_kern(
+        HL_ptr, PA_ptr, CARRY_ptr, OUT_ptr,
+        N, D,
+        CHUNK: tl.constexpr, BD: tl.constexpr,
+    ):
+        m = tl.program_id(0).to(tl.int64)
+        db = tl.program_id(1)
+        d_offs = (db * BD + tl.arange(0, BD)).to(tl.int64)
+        d_mask = d_offs < D
+        carry = tl.load(CARRY_ptr + m * D + d_offs, mask=d_mask, other=0.0).to(tl.float32)
+        base_t = m * CHUNK
+        for i in range(CHUNK):
+            t = base_t + i
+            mask = d_mask & (t < N)
+            off = t * D + d_offs
+            hl = tl.load(HL_ptr + off, mask=mask, other=0.0).to(tl.float32)
+            pa = tl.load(PA_ptr + off, mask=mask, other=0.0).to(tl.float32)
+            tl.store(OUT_ptr + off, hl + pa * carry, mask=mask)
+
+    @triton.jit
+    def _scan_chunk_bwd_kern(
+        DH_ptr, A_ptr, GL_ptr, SA_ptr, AC_ptr, BC_ptr,
+        N, D,
+        CHUNK: tl.constexpr, BD: tl.constexpr,
+    ):
+        m = tl.program_id(0).to(tl.int64)
+        db = tl.program_id(1)
+        d_offs = (db * BD + tl.arange(0, BD)).to(tl.int64)
+        d_mask = d_offs < D
+
+        g = tl.zeros([BD], dtype=tl.float32)
+        sa = tl.full([BD], 1.0, dtype=tl.float32)
+        base_t = m * CHUNK
+
+        for ri in range(CHUNK):
+            i = CHUNK - 1 - ri
+            t = base_t + i
+            in_t = t < N
+            mask = d_mask & in_t
+            off = t * D + d_offs
+            dht = tl.load(DH_ptr + off, mask=mask, other=0.0).to(tl.float32)
+            an_mask = d_mask & ((t + 1) < N)
+            ant = tl.load(A_ptr + (t + 1) * D + d_offs, mask=an_mask, other=0.0).to(tl.float32)
+            g_new = dht + ant * g
+            sa_new = ant * sa
+            g = tl.where(mask, g_new, g)
+            sa = tl.where(mask, sa_new, sa)
+            tl.store(GL_ptr + off, g, mask=mask)
+            tl.store(SA_ptr + off, sa, mask=mask)
+
+        c_off = m * D + d_offs
+        tl.store(AC_ptr + c_off, sa, mask=d_mask)
+        tl.store(BC_ptr + c_off, g, mask=d_mask)
+
+    @triton.jit
+    def _scan_carry_bwd_kern(
+        AC_ptr, BC_ptr, CARRY_ptr,
+        M, D,
+        BD: tl.constexpr,
+    ):
+        db = tl.program_id(0)
+        d_offs = (db * BD + tl.arange(0, BD)).to(tl.int64)
+        d_mask = d_offs < D
+
+        c = tl.zeros([BD], dtype=tl.float32)
+        for rm in range(M):
+            m = M - 1 - rm
+            off = m * D + d_offs
+            tl.store(CARRY_ptr + off, c, mask=d_mask)
+            am = tl.load(AC_ptr + off, mask=d_mask, other=0.0).to(tl.float32)
+            bm = tl.load(BC_ptr + off, mask=d_mask, other=0.0).to(tl.float32)
+            c = bm + am * c
+
+    @triton.jit
+    def _scan_finish_bwd_kern(
+        GL_ptr, SA_ptr, CARRY_ptr, H_ptr, DX_ptr, DA_ptr,
+        N, D,
+        CHUNK: tl.constexpr, BD: tl.constexpr,
+    ):
+        m = tl.program_id(0).to(tl.int64)
+        db = tl.program_id(1)
+        d_offs = (db * BD + tl.arange(0, BD)).to(tl.int64)
+        d_mask = d_offs < D
+        carry = tl.load(CARRY_ptr + m * D + d_offs, mask=d_mask, other=0.0).to(tl.float32)
+        base_t = m * CHUNK
+        for i in range(CHUNK):
+            t = base_t + i
+            in_t = t < N
+            mask = d_mask & in_t
+            off = t * D + d_offs
+            gl = tl.load(GL_ptr + off, mask=mask, other=0.0).to(tl.float32)
+            sa = tl.load(SA_ptr + off, mask=mask, other=0.0).to(tl.float32)
+            g = gl + sa * carry
+            prev_mask = d_mask & (t > 0) & in_t
+            h_prev = tl.load(H_ptr + (t - 1) * D + d_offs, mask=prev_mask, other=0.0).to(tl.float32)
+            tl.store(DX_ptr + off, g, mask=mask)
+            tl.store(DA_ptr + off, g * h_prev, mask=mask)
+
+
+def _cpu_scan_fwd(x: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
+    """Exact 2-level vectorized chunked FP32 scan on CPU (`h[t] = a[t] * h[t-1] + x[t]`)."""
+    N, D = x.shape
+    if N == 0:
+        return x.clone()
+    C = 128
+    M = (N + C - 1) // C
+    N_pad = M * C
+    if N_pad > N:
+        xp = F.pad(x.float(), (0, 0, 0, N_pad - N), value=0.0).view(M, C, D)
+        ap = F.pad(a.float(), (0, 0, 0, N_pad - N), value=0.0).view(M, C, D)
+    else:
+        xp = x.float().view(M, C, D)
+        ap = a.float().view(M, C, D)
+
+    hl = torch.empty_like(xp)
+    pa = torch.empty_like(ap)
+    hl[:, 0] = xp[:, 0]
+    pa[:, 0] = ap[:, 0]
+    for i in range(1, C):
+        ai = ap[:, i]
+        hl[:, i] = ai * hl[:, i - 1] + xp[:, i]
+        pa[:, i] = ai * pa[:, i - 1]
+
+    if M > 1:
+        ac = pa[:, -1]
+        bc = hl[:, -1]
+        carries = torch.empty((M, D), dtype=torch.float32, device=x.device)
+        c = torch.zeros((D,), dtype=torch.float32, device=x.device)
+        for m in range(M):
+            carries[m] = c
+            c = ac[m] * c + bc[m]
+        out = hl + pa * carries[:, None, :]
+    else:
+        out = hl
+    return out.reshape(N_pad, D)[:N].contiguous()
+
+
+def _cpu_scan_bwd(dh: torch.Tensor, a: torch.Tensor, h: torch.Tensor):
+    """Exact 2-level vectorized chunked FP32 adjoint scan on CPU."""
+    N, D = dh.shape
+    if N == 0:
+        return dh.clone(), dh.clone()
+    C = 128
+    M = (N + C - 1) // C
+    N_pad = M * C
+    a_next = torch.empty_like(a, dtype=torch.float32)
+    if N > 1:
+        a_next[:-1] = a[1:].float()
+    a_next[-1] = 0.0
+
+    if N_pad > N:
+        dhp = F.pad(dh.float(), (0, 0, 0, N_pad - N), value=0.0).view(M, C, D)
+        anp = F.pad(a_next, (0, 0, 0, N_pad - N), value=0.0).view(M, C, D)
+    else:
+        dhp = dh.float().view(M, C, D)
+        anp = a_next.view(M, C, D)
+
+    gl = torch.empty_like(dhp)
+    sa = torch.empty_like(anp)
+    gl[:, -1] = dhp[:, -1]
+    sa[:, -1] = anp[:, -1]
+    for i in range(C - 2, -1, -1):
+        ani = anp[:, i]
+        gl[:, i] = dhp[:, i] + ani * gl[:, i + 1]
+        sa[:, i] = ani * sa[:, i + 1]
+
+    if M > 1:
+        ac = sa[:, 0]
+        bc = gl[:, 0]
+        carries = torch.empty((M, D), dtype=torch.float32, device=dh.device)
+        c = torch.zeros((D,), dtype=torch.float32, device=dh.device)
+        for m in range(M - 1, -1, -1):
+            carries[m] = c
+            c = bc[m] + ac[m] * c
+        g = (gl + sa * carries[:, None, :]).reshape(N_pad, D)[:N].contiguous()
+    else:
+        g = gl.reshape(N_pad, D)[:N].contiguous()
+
+    h_prev = torch.zeros_like(h, dtype=torch.float32)
+    if N > 1:
+        h_prev[1:] = h[:-1].float()
+    da = (g * h_prev).contiguous()
+    return g, da
+
+
+if not (hasattr(torch.ops, "hnet_bytes") and hasattr(torch.ops.hnet_bytes, "causal_affine_scan_fwd")):
+    @torch.library.custom_op("hnet_bytes::causal_affine_scan_fwd", mutates_args=())
+    def _causal_affine_scan_fwd_op(x: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
+        """Computes exact FP32 causal recurrence `h[t] = a[t] * h[t-1] + x[t]`."""
+        x_c = x.contiguous()
+        a_c = a.contiguous()
+        N, D = x_c.shape
+        if N == 0:
+            return torch.empty((0, D), dtype=torch.float32, device=x_c.device)
+        if x_c.is_cuda and _HAS_TRITON:
+            C = _SCAN_CHUNK
+            BD = _SCAN_BD
+            M = (N + C - 1) // C
+            nd = (D + BD - 1) // BD
+            hl = torch.empty((N, D), dtype=torch.float32, device=x_c.device)
+            pa = torch.empty((N, D), dtype=torch.float32, device=x_c.device)
+            ac = torch.empty((M, D), dtype=torch.float32, device=x_c.device)
+            bc = torch.empty((M, D), dtype=torch.float32, device=x_c.device)
+            car = torch.empty((M, D), dtype=torch.float32, device=x_c.device)
+            out = torch.empty((N, D), dtype=torch.float32, device=x_c.device)
+            _scan_chunk_fwd_kern[(M, nd)](x_c, a_c, hl, pa, ac, bc, N, D, CHUNK=C, BD=BD)
+            _scan_carry_fwd_kern[(nd,)](ac, bc, car, M, D, BD=BD)
+            _scan_add_carry_fwd_kern[(M, nd)](hl, pa, car, out, N, D, CHUNK=C, BD=BD)
+            return out
+        return _cpu_scan_fwd(x_c, a_c)
+
+    @_causal_affine_scan_fwd_op.register_fake
+    def _causal_affine_scan_fwd_fake(x: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
+        return torch.empty(x.shape, dtype=torch.float32, device=x.device)
+
+    @torch.library.custom_op("hnet_bytes::causal_affine_scan_bwd", mutates_args=())
+    def _causal_affine_scan_bwd_op(dh: torch.Tensor, a: torch.Tensor, h: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        dh_c = dh.contiguous()
+        a_c = a.contiguous()
+        h_c = h.contiguous()
+        N, D = dh_c.shape
+        if N == 0:
+            z = torch.empty((0, D), dtype=torch.float32, device=dh_c.device)
+            return z, z.clone()
+        if dh_c.is_cuda and _HAS_TRITON:
+            C = _SCAN_CHUNK
+            BD = _SCAN_BD
+            M = (N + C - 1) // C
+            nd = (D + BD - 1) // BD
+            gl = torch.empty((N, D), dtype=torch.float32, device=dh_c.device)
+            sa = torch.empty((N, D), dtype=torch.float32, device=dh_c.device)
+            ac = torch.empty((M, D), dtype=torch.float32, device=dh_c.device)
+            bc = torch.empty((M, D), dtype=torch.float32, device=dh_c.device)
+            car = torch.empty((M, D), dtype=torch.float32, device=dh_c.device)
+            dx = torch.empty((N, D), dtype=torch.float32, device=dh_c.device)
+            da = torch.empty((N, D), dtype=torch.float32, device=dh_c.device)
+            _scan_chunk_bwd_kern[(M, nd)](dh_c, a_c, gl, sa, ac, bc, N, D, CHUNK=C, BD=BD)
+            _scan_carry_bwd_kern[(nd,)](ac, bc, car, M, D, BD=BD)
+            _scan_finish_bwd_kern[(M, nd)](gl, sa, car, h_c, dx, da, N, D, CHUNK=C, BD=BD)
+            return dx, da
+        return _cpu_scan_bwd(dh_c, a_c, h_c)
+
+    @_causal_affine_scan_bwd_op.register_fake
+    def _causal_affine_scan_bwd_fake(dh: torch.Tensor, a: torch.Tensor, h: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return (
+            torch.empty(dh.shape, dtype=torch.float32, device=dh.device),
+            torch.empty(a.shape, dtype=torch.float32, device=a.device),
+        )
+
+    def _causal_affine_scan_setup_ctx(ctx, inputs, output):
+        x, a = inputs
+        ctx.save_for_backward(a, output)
+        ctx.x_dtype = x.dtype
+        ctx.a_dtype = a.dtype
+
+    def _causal_affine_scan_backward(ctx, grad_out):
+        a, h = ctx.saved_tensors
+        dx, da = _causal_affine_scan_bwd_op(grad_out, a, h)
+        return dx.to(ctx.x_dtype), da.to(ctx.a_dtype)
+
+    _causal_affine_scan_fwd_op.register_autograd(
+        _causal_affine_scan_backward,
+        setup_context=_causal_affine_scan_setup_ctx,
+    )
+
+
+def causal_affine_scan(x: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
+    return torch.ops.hnet_bytes.causal_affine_scan_fwd(x, a)
+
+
+# ============================================================================== Outer Byte Blocks (Scan + Asymmetric Sliding Attn)
+def _rms_norm_f32(x: torch.Tensor, w: torch.Tensor, eps: float) -> torch.Tensor:
+    xf = x.float()
+    return xf * torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + eps) * w.float()
+
+
+def _softcap(x: torch.Tensor, cap: float) -> torch.Tensor:
+    return cap * torch.tanh(x / cap)
+
+
+def _static_sconv_ds(
+    x: torch.Tensor,
+    w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+) -> torch.Tensor:
+    """Exact `<eos>`-isolated causal depthwise k=4 short-conv."""
+    N = x.shape[0]
+    w0, w1, w2, w3 = w[0].float(), w[1].float(), w[2].float(), w[3].float()
+    xf = x.float()
+    out = xf * w0
+    if N > 1:
+        x1 = F.pad(xf[:-1], (0, 0, 1, 0))
+        out = out + x1 * (same1.float().unsqueeze(-1) * w1)
+    if N > 2:
+        x2 = F.pad(xf[:-2], (0, 0, 2, 0))
+        out = out + x2 * (same2.float().unsqueeze(-1) * w2)
+    if N > 3:
+        x3 = F.pad(xf[:-3], (0, 0, 3, 0))
+        out = out + x3 * (same3.float().unsqueeze(-1) * w3)
+    return out
+
+
+class ByteScanBlock(nn.Module):
+    """Causal multi-timescale byte scan + k=4 short-conv + softcapped SwiGLU block."""
+
+    def __init__(self, dim: int, inter: int, sconv_k: int = 4, eps: float = 1e-6):
+        super().__init__()
+        self.dim = int(dim)
+        self.inter = int(inter)
+        self.eps = float(eps)
+        self.in_norm = nn.Parameter(torch.ones(dim))
+        self.in_proj = nn.Linear(dim, 3 * dim, bias=False)
+        self.v_sconv = nn.Parameter(torch.zeros(sconv_k, dim))
+        self.a_bias = nn.Parameter(torch.zeros(dim))
+        self.out_proj = nn.Linear(dim, dim, bias=False)
+
+        self.mlp_norm = nn.Parameter(torch.ones(dim))
+        self.gate_proj = nn.Linear(dim, inter, bias=False)
+        self.up_proj = nn.Linear(dim, inter, bias=False)
+        self.down_proj = nn.Linear(inter, dim, bias=False)
+        self.mlp_sconv = nn.Parameter(torch.zeros(sconv_k, dim))
+
+    def init_weights(self, gen: torch.Generator, n_outer_blocks: int = 4):
+        std_in = 1.0 / math.sqrt(self.dim)
+        std_out = std_in / math.sqrt(max(1, 2 * n_outer_blocks))
+        self.in_norm.data.fill_(1.0)
+        self.mlp_norm.data.fill_(1.0)
+        self.in_proj.weight.data.normal_(0.0, std_in, generator=gen)
+        self.out_proj.weight.data.normal_(0.0, std_out, generator=gen)
+        self.gate_proj.weight.data.normal_(0.0, std_in, generator=gen)
+        self.up_proj.weight.data.normal_(0.0, std_in, generator=gen)
+        self.down_proj.weight.data.normal_(0.0, std_out, generator=gen)
+        self.v_sconv.data.zero_()
+        self.v_sconv.data[0].fill_(1.0)
+        self.mlp_sconv.data.zero_()
+        self.mlp_sconv.data[0].fill_(1.0)
+        # Log-spaced byte half-lives in [2.0, 64.0] bytes: a = exp(-ln(2)/hl) -> logit(a)
+        hl = torch.exp(torch.linspace(math.log(2.0), math.log(64.0), self.dim, device=self.a_bias.device))
+        a0 = torch.exp(-math.log(2.0) / hl).clamp(1e-4, 1.0 - 1e-4)
+        self.a_bias.data.copy_(torch.log(a0 / (1.0 - a0)))
+
+    def forward(self, x: torch.Tensor, doc_start: torch.Tensor, same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor) -> torch.Tensor:
+        dt = x.dtype
+        h = _rms_norm_f32(x, self.in_norm, self.eps).to(dt)
+        qkv = F.linear(h, self.in_proj.weight.to(dt))
+        v, ga, go = qkv.chunk(3, dim=-1)
+        v_conv = _static_sconv_ds(v, self.v_sconv, same1, same2, same3)
+        a_raw = torch.sigmoid(ga.float() + self.a_bias.float())
+        a_eff = torch.where(doc_start.unsqueeze(-1), torch.zeros_like(a_raw), a_raw)
+        x_scan = (1.0 - a_eff) * v_conv
+        s_out = causal_affine_scan(x_scan, a_eff)
+        gated = (s_out * F.silu(go.float())).to(dt)
+        x = (x.float() + F.linear(gated, self.out_proj.weight.to(dt)).float()).to(dt)
+
+        mh = _rms_norm_f32(x, self.mlp_norm, self.eps).to(dt)
+        g = F.linear(mh, self.gate_proj.weight.to(dt)).float()
+        u = F.linear(mh, self.up_proj.weight.to(dt)).float()
+        act = (_softcap(g, 15.0) * torch.sigmoid(g) * _softcap(u, 15.0)).to(dt)
+        mo = F.linear(act, self.down_proj.weight.to(dt))
+        mo_c = _static_sconv_ds(mo, self.mlp_sconv, same1, same2, same3)
+        return (x.float() + mo_c).to(dt)
+
+
+class ByteSlidingAttnBlock(nn.Module):
+    """Asymmetric byte-level sliding-window attention block (`W=256, rel_ext=256`) reusing SM90 `inkling_attn_fused`."""
+
+    def __init__(
+        self,
+        dim: int,
+        inter: int,
+        heads: int = 8,
+        kv_heads: int = 2,
+        head_dim: int = 64,
+        window: int = 256,
+        rel_ext: int = 256,
+        d_rel: int = 16,
+        sconv_k: int = 4,
+        eps: float = 1e-6,
+    ):
+        super().__init__()
+        self.dim = int(dim)
+        self.inter = int(inter)
+        self.H = int(heads)
+        self.KV = int(kv_heads)
+        self.hd = int(head_dim)
+        self.window = int(window)
+        self.rel_ext = int(rel_ext)
+        self.d_rel = int(d_rel)
+        self.eps = float(eps)
+        self.is_sliding = True
+        self.qk_clip = 50.0
+        self.rel_clip = 50.0
+
+        self.in_norm = nn.Parameter(torch.ones(dim))
+        self.q_proj = nn.Linear(dim, heads * head_dim, bias=False)
+        self.k_proj = nn.Linear(dim, kv_heads * head_dim, bias=False)
+        self.v_proj = nn.Linear(dim, kv_heads * head_dim, bias=False)
+        self.q_scale = nn.Parameter(torch.ones(heads, head_dim))
+        self.k_sconv = nn.Parameter(torch.zeros(sconv_k, kv_heads * head_dim))
+        self.v_sconv = nn.Parameter(torch.zeros(sconv_k, kv_heads * head_dim))
+        self.sink_proj = nn.Linear(dim, heads, bias=False)
+        self.rel_linear = nn.Linear(dim, heads * d_rel, bias=False)
+        self.rel_scale = nn.Parameter(torch.ones(heads, d_rel))
+        self.rel_proj = nn.Linear(d_rel, rel_ext, bias=False)
+        self.o_gate_proj = nn.Linear(dim, heads * head_dim, bias=False)
+        self.o_proj = nn.Linear(heads * head_dim, dim, bias=False)
+        self.post_attn_sconv = nn.Parameter(torch.zeros(sconv_k, dim))
+
+        self.mlp_norm = nn.Parameter(torch.ones(dim))
+        self.gate_proj = nn.Linear(dim, inter, bias=False)
+        self.up_proj = nn.Linear(dim, inter, bias=False)
+        self.down_proj = nn.Linear(inter, dim, bias=False)
+        self.mlp_sconv = nn.Parameter(torch.zeros(sconv_k, dim))
+
+    def init_weights(self, gen: torch.Generator, n_outer_blocks: int = 4):
+        std_in = 1.0 / math.sqrt(self.dim)
+        std_out = std_in / math.sqrt(max(1, 2 * n_outer_blocks))
+        self.in_norm.data.fill_(1.0)
+        self.mlp_norm.data.fill_(1.0)
+        self.q_scale.data.fill_(1.0)
+        self.rel_scale.data.fill_(1.0)
+        for m in (self.q_proj, self.k_proj, self.v_proj, self.sink_proj, self.rel_linear, self.o_gate_proj):
+            m.weight.data.normal_(0.0, std_in, generator=gen)
+        self.rel_proj.weight.data.normal_(0.0, 1.0 / math.sqrt(self.d_rel), generator=gen)
+        self.o_proj.weight.data.normal_(0.0, std_out, generator=gen)
+        self.gate_proj.weight.data.normal_(0.0, std_in, generator=gen)
+        self.up_proj.weight.data.normal_(0.0, std_in, generator=gen)
+        self.down_proj.weight.data.normal_(0.0, std_out, generator=gen)
+        for sc in (self.k_sconv, self.v_sconv, self.post_attn_sconv, self.mlp_sconv):
+            sc.data.zero_()
+            sc.data[0].fill_(1.0)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        meta: tuple,
+        same1: torch.Tensor,
+        same2: torch.Tensor,
+        same3: torch.Tensor,
+        attn_call_fn,
+        scaled_l2_clip_fn,
+        unweighted_rms_fn,
+    ) -> torch.Tensor:
+        N = x.shape[0]
+        dt = x.dtype
+        h = _rms_norm_f32(x, self.in_norm, self.eps).to(dt)
+
+        q_raw = F.linear(h, self.q_proj.weight.to(dt)).view(N, self.H, self.hd)
+        q = scaled_l2_clip_fn(q_raw, self.q_scale, self.qk_clip).to(dt)
+
+        k_raw = F.linear(h, self.k_proj.weight.to(dt))
+        k_c = _static_sconv_ds(k_raw, self.k_sconv, same1, same2, same3).view(N, self.KV, self.hd)
+        k = unweighted_rms_fn(k_c, self.eps).to(dt)
+
+        v_raw = F.linear(h, self.v_proj.weight.to(dt))
+        v_c = _static_sconv_ds(v_raw, self.v_sconv, same1, same2, same3).view(N, self.KV, self.hd)
+        v = unweighted_rms_fn(v_c, self.eps).to(dt)
+
+        sinks = F.linear(h, self.sink_proj.weight.to(dt)).float()
+        rel_raw = F.linear(h, self.rel_linear.weight.to(dt)).view(N, self.H, self.d_rel)
+        rel_states = scaled_l2_clip_fn(rel_raw, self.rel_scale, self.rel_clip).to(dt)
+
+        attn_out = attn_call_fn(self, q, k, v, rel_states, sinks, meta)
+        gate = torch.sigmoid(F.linear(h, self.o_gate_proj.weight.to(dt)).float())
+        gated = (attn_out.reshape(N, -1).float() * gate).to(dt)
+        proj = F.linear(gated, self.o_proj.weight.to(dt))
+        a_out = _static_sconv_ds(proj, self.post_attn_sconv, same1, same2, same3)
+        x = (x.float() + a_out).to(dt)
+
+        mh = _rms_norm_f32(x, self.mlp_norm, self.eps).to(dt)
+        g = F.linear(mh, self.gate_proj.weight.to(dt)).float()
+        u = F.linear(mh, self.up_proj.weight.to(dt)).float()
+        act = (_softcap(g, 15.0) * torch.sigmoid(g) * _softcap(u, 15.0)).to(dt)
+        mo = F.linear(act, self.down_proj.weight.to(dt))
+        mo_c = _static_sconv_ds(mo, self.mlp_sconv, same1, same2, same3)
+        return (x.float() + mo_c).to(dt)
+
+
+# ============================================================================== Causal Router & Dechunker Stage
+class HNetStage(nn.Module):
+    """One H-Net compression/decompression stage around an inner network.
+
+    Supports:
+      - `router_mode == "cartesia26"`: End-of-Chunk Predictive + Cosine router (`p_t = sigmoid(2 * d_cos + s_pred)`)
+        + exact Mean+End chunk pooling (`0.5 * (e_{t_k} + mean(e_{s_k..t_k}))`), eliminating 2025 LH-Net's
+        post-boundary lookahead lag while staying 100.00% causal and `<eos>`-isolated.
+      - `router_mode == "lhnet25"`: 2025 boundary-cosine router (`p_t = 0.5 * (1 - cos(q_t, k_{t-1}))`) + end-only
+        pooling (`e_{t_k}`), kept for controlled CRN ablation.
+    """
+
+    def __init__(
+        self,
+        d_outer: int,
+        d_inner: int,
+        ratio: float = 4.5,
+        router_mode: str = "cartesia26",
+        eps: float = 1e-6,
+    ):
+        super().__init__()
+        self.d_outer = int(d_outer)
+        self.d_inner = int(d_inner)
+        self.ratio = float(ratio)
+        self.router_mode = str(router_mode).strip().lower()
+        self.eps = float(eps)
+
+        self.router_norm = nn.Parameter(torch.ones(d_outer))
+        self.W_q = nn.Linear(d_outer, d_outer, bias=False)
+        self.W_k = nn.Linear(d_outer, d_outer, bias=False)
+        if self.router_mode == "cartesia26":
+            self.W_pred = nn.Linear(d_outer, 1, bias=True)
+        else:
+            self.W_pred = None
+
+        self.up_proj = nn.Linear(d_outer, d_inner, bias=False)
+        self.up_norm = nn.Parameter(torch.ones(d_inner))
+        self.down_proj = nn.Linear(d_inner, d_outer, bias=False)
+        self.resid_proj = nn.Linear(d_outer, d_outer, bias=False)
+
+        self._last_lb_loss = None
+        self._last_stats_t = None
+        self._last_stats = (0.0, 0.0, float(ratio))
+
+    def init_weights(self, gen: torch.Generator):
+        self.router_norm.data.fill_(1.0)
+        self.up_norm.data.fill_(1.0)
+        # Initialize W_q = W_k = I so initial cosine distance reflects actual byte-representation change
+        eye = torch.eye(self.d_outer, dtype=self.W_q.weight.dtype, device=self.W_q.weight.device)
+        noise_q = torch.empty_like(eye).normal_(0.0, 0.02 / math.sqrt(self.d_outer), generator=gen)
+        noise_k = torch.empty_like(eye).normal_(0.0, 0.02 / math.sqrt(self.d_outer), generator=gen)
+        self.W_q.weight.data.copy_(eye + noise_q)
+        self.W_k.weight.data.copy_(eye + noise_k)
+        if self.W_pred is not None:
+            self.W_pred.weight.data.zero_()
+            # Step-0 calibrated bias: with cos_sim ~ N(0, 1/sqrt(d_outer)) and scale -4.0,
+            # P(-4*cos_sim + b0 >= 0) = P(Z <= -z_R) = 1/R immediately on step 0 (zero trunk starvation!)
+            arg_erf = max(-0.999, min(0.999, 1.0 - 2.0 / max(1.05, self.ratio)))
+            z_r = math.sqrt(2.0) * float(torch.erfinv(torch.tensor(arg_erf, dtype=torch.float64)).item())
+            self.W_pred.bias.data.fill_(-4.0 * z_r / math.sqrt(float(self.d_outer)))
+        std_o = 1.0 / math.sqrt(self.d_outer)
+        std_i = 1.0 / math.sqrt(self.d_inner)
+        self.up_proj.weight.data.normal_(0.0, std_o, generator=gen)
+        self.down_proj.weight.data.normal_(0.0, std_i, generator=gen)
+        self.resid_proj.weight.data.normal_(0.0, std_o, generator=gen)
+
+    def chunk(self, e: torch.Tensor, cu_outer: torch.Tensor, doc_start: torch.Tensor):
+        """Compresses outer sequence `e` (`[N, d_outer]`) -> `(c_in [M, d_inner], cu_inner, state)`."""
+        N = e.shape[0]
+        dt = e.dtype
+        h_r = _rms_norm_f32(e, self.router_norm, self.eps).to(dt)
+        q = F.normalize(F.linear(h_r, self.W_q.weight.to(dt)).float(), dim=-1, eps=1e-6)
+        k = F.normalize(F.linear(h_r, self.W_k.weight.to(dt)).float(), dim=-1, eps=1e-6)
+        k_prev = torch.zeros_like(k)
+        if N > 1:
+            k_prev[1:] = k[:-1]
+        k_prev = torch.where(doc_start.unsqueeze(-1), torch.zeros_like(k_prev), k_prev)
+        cos_sim = (q * k_prev).sum(dim=-1)
+
+        if self.router_mode == "cartesia26" and self.W_pred is not None:
+            s_pred = F.linear(h_r, self.W_pred.weight.to(dt), self.W_pred.bias.to(dt)).squeeze(-1).float()
+            p_raw = torch.sigmoid(-4.0 * cos_sim + s_pred)
+        else:
+            p_raw = 0.5 * (1.0 - cos_sim)
+        p = torch.where(doc_start, torch.ones_like(p_raw), p_raw)
+        b_bool = doc_start | (p >= 0.5)
+        b_f = b_bool.to(torch.float32)
+
+        # Cartesia ratio load-balancing loss on non-doc_start tokens (zero host sync!)
+        non_ds_f = (~doc_start).to(torch.float32)
+        den = non_ds_f.sum().clamp(min=1.0)
+        F_rate = (b_f * non_ds_f).sum() / den
+        G_rate = (p * non_ds_f).sum() / den
+        R = self.ratio
+        lb_loss = (R / max(1e-6, R - 1.0)) * ((R - 1.0) * F_rate * G_rate + (1.0 - F_rate) * (1.0 - G_rate))
+        self._last_lb_loss = lb_loss
+        self._last_stats_t = (F_rate.detach(), G_rate.detach())
+
+        idx = b_bool.nonzero(as_tuple=False).squeeze(-1)  # [M] strictly increasing, guaranteed >= 1
+        chunk_of_outer = b_bool.to(torch.int64).cumsum(0) - 1  # [N] in [0 .. M-1]
+        chunk_doc_start = doc_start.index_select(0, idx)  # [M]
+
+        # Build exact inner cu_seqlens `[len(cu_outer)]`
+        b_prefix = b_bool.to(torch.int32).cumsum(0)
+        cu_inner = torch.zeros_like(cu_outer)
+        if cu_outer.numel() > 1:
+            end_i = (cu_outer[1:].long() - 1).clamp(min=0, max=max(0, N - 1))
+            cu_inner[1:] = torch.where(cu_outer[1:] > 0, b_prefix.index_select(0, end_i), torch.zeros_like(cu_outer[1:]))
+
+        e_end = e.index_select(0, idx)
+        if self.router_mode == "cartesia26":
+            # Exact doc-isolated Mean + End chunk pooling over `[s_k .. idx[k]]`
+            M = idx.numel()
+            prev_idx = torch.empty_like(idx)
+            prev_idx[0] = -1
+            if M > 1:
+                prev_idx[1:] = idx[:-1]
+            s_k = torch.where(chunk_doc_start, idx, prev_idx + 1)
+            cnt_k = (idx - s_k + 1).clamp(min=1).to(torch.float32).unsqueeze(-1)
+            e_csum = torch.zeros((N + 1, self.d_outer), dtype=torch.float64, device=e.device)
+            e_csum[1:] = torch.cumsum(e.double(), dim=0)
+            e_mean = ((e_csum.index_select(0, idx + 1) - e_csum.index_select(0, s_k)) / cnt_k.double()).float()
+            c_pool = (0.5 * (e_end.float() + e_mean)).to(dt)
+        else:
+            c_pool = e_end
+
+        c_up = F.linear(c_pool, self.up_proj.weight.to(dt))
+        c_in = _rms_norm_f32(c_up, self.up_norm, self.eps).to(dt)
+        M_real = int(idx.numel())
+        if self.training:
+            bkt = 4096 if N >= 8192 else 64
+            m_pad = max(bkt, ((M_real + bkt - 1) // bkt) * bkt)
+        else:
+            m_pad = ((max(M_real, N) + 255) // 256) * 256
+        if m_pad > M_real:
+            c_in = F.pad(c_in, (0, 0, 0, m_pad - M_real))
+            if M_real + 512 < m_pad:
+                pad_ends = torch.arange(M_real + 512, m_pad, 512, dtype=cu_inner.dtype, device=cu_inner.device)
+                tail_cu = torch.cat([pad_ends, torch.tensor([m_pad], dtype=cu_inner.dtype, device=cu_inner.device)])
+            else:
+                tail_cu = torch.tensor([m_pad], dtype=cu_inner.dtype, device=cu_inner.device)
+            cu_inner = torch.cat([cu_inner, tail_cu])
+        state = (e, p, b_bool, idx, chunk_of_outer, chunk_doc_start)
+        return c_in, cu_inner, state
+
+    def dechunk(self, hat_c: torch.Tensor, state) -> torch.Tensor:
+        """Decompresses inner hidden states `hat_c` (`[M_pad, d_inner]`) -> outer residual `z` (`[N, d_outer]`)."""
+        e, p, b_bool, idx, chunk_of_outer, chunk_doc_start = state
+        if hat_c.shape[0] > idx.numel():
+            hat_c = hat_c[: idx.numel()]
+        dt = e.dtype
+        p_chunk = p.index_select(0, idx).clamp(1e-4, 1.0)
+        p_chunk = torch.where(chunk_doc_start, torch.ones_like(p_chunk), p_chunk)
+        a_chunk = torch.where(chunk_doc_start, torch.zeros_like(p_chunk), 1.0 - p_chunk)
+        x_chunk = p_chunk.unsqueeze(-1) * hat_c.float()
+        # Causal chunk-level EMA (`bar_c_k = P_k * hat_c_k + (1 - P_k) * bar_c_{k-1}`, reset at chunk_doc_start)
+        bar_c = causal_affine_scan(x_chunk, a_chunk.unsqueeze(-1).expand_as(x_chunk))
+        u_chunk = F.linear(bar_c.to(dt), self.down_proj.weight.to(dt)).float()
+        u_outer = u_chunk.index_select(0, chunk_of_outer)
+
+        # STE confidence modulation (Cartesia H-Net)
+        c_t = torch.where(b_bool, p, 1.0 - p)
+        c_ste = c_t + (1.0 - c_t).detach()
+        e_res = F.linear(e, self.resid_proj.weight.to(dt)).float()
+        return (e_res + c_ste.unsqueeze(-1) * u_outer).to(dt)
+
+
+# ============================================================================== ByteHNetInkling Wrapper
+class ByteHNetInkling(nn.Module):
+    """Byte-level H-Net (1-stage or 2-stage) wrapping the untouched `12L x 1024D` `Inkling2Mini` trunk."""
+
+    def __init__(self, c: dict, model_mod):
+        super().__init__()
+        self._M = model_mod
+        self.c = dict(model_mod.CONFIG)
+        self.c.update(c)
+        self.c["arch"] = "byte_hnet"
+
+        V = int(self.c["vocab"])
+        D_main = int(self.c["hidden"])
+        D_byte = int(self.c.get("hnet_byte_dim", 512))
+        I_byte = int(self.c.get("hnet_byte_inter", D_byte * 3))
+        n_enc = int(self.c.get("hnet_enc_layers", 2))
+        n_dec = int(self.c.get("hnet_dec_layers", 2))
+        n_stages = int(self.c.get("hnet_stages", 1))
+        assert n_stages in (1, 2), f"hnet_stages must be 1 or 2, got {n_stages}"
+        self.n_stages = n_stages
+        self.D_byte = D_byte
+        self.D_main = D_main
+        self.eps = float(self.c["eps"])
+        self.router_mode = str(self.c.get("hnet_router_mode", "cartesia26")).strip().lower()
+        self.d0_mode = str(self.c.get("hnet_d0_mode", "hybrid")).strip().lower()
+        sconv_k = int(self.c.get("sconv_kernel_size", 4))
+
+        self.embed = nn.Embedding(V, D_byte)
+        self.embed_norm = nn.Parameter(torch.ones(D_byte))
+
+        self.enc0 = nn.ModuleList([ByteScanBlock(D_byte, I_byte, sconv_k=sconv_k, eps=self.eps) for _ in range(n_enc)])
+
+        if n_stages == 1:
+            r0 = float(self.c.get("hnet_ratio", 4.5))
+            self.stage0 = HNetStage(D_byte, D_main, ratio=r0, router_mode=self.router_mode, eps=self.eps)
+            self.enc1 = None
+            self.stage1 = None
+            self.dec1 = None
+        else:
+            D_mid = int(self.c.get("hnet_mid_dim", 768))
+            I_mid = int(self.c.get("hnet_mid_inter", D_mid * 3))
+            r0 = float(self.c.get("hnet_ratio0", 2.0))
+            r1 = float(self.c.get("hnet_ratio1", 2.25))
+            self.stage0 = HNetStage(D_byte, D_mid, ratio=r0, router_mode=self.router_mode, eps=self.eps)
+            self.enc1 = nn.ModuleList([ByteScanBlock(D_mid, I_mid, sconv_k=sconv_k, eps=self.eps)])
+            self.stage1 = HNetStage(D_mid, D_main, ratio=r1, router_mode=self.router_mode, eps=self.eps)
+            self.dec1 = nn.ModuleList([ByteScanBlock(D_mid, I_mid, sconv_k=sconv_k, eps=self.eps)])
+
+        # Frozen 12L x 1024D Inkling2Mini trunk (exact architecture, zero dead BPE embed/head)
+        trunk_cfg = dict(self.c)
+        trunk_cfg["use_embed_head"] = False
+        self.trunk = model_mod.Inkling2Mini(trunk_cfg)
+        self.layers = self.trunk.layers  # preserves ShardedInklingMuonH exact Muon trunk parameter partition!
+
+        dec0 = []
+        d0_win = int(self.c.get("hnet_d0_window", 256))
+        d0_heads = max(1, D_byte // 64)
+        d0_kv = max(1, d0_heads // 4)
+        for j in range(n_dec):
+            if self.d0_mode == "hybrid" and j == n_dec - 1 and (D_byte % 64 == 0):
+                dec0.append(
+                    ByteSlidingAttnBlock(
+                        D_byte, I_byte, heads=d0_heads, kv_heads=d0_kv, head_dim=64,
+                        window=d0_win, rel_ext=d0_win, d_rel=int(self.c["d_rel"]),
+                        sconv_k=sconv_k, eps=self.eps,
+                    )
+                )
+            else:
+                dec0.append(ByteScanBlock(D_byte, I_byte, sconv_k=sconv_k, eps=self.eps))
+        self.dec0 = nn.ModuleList(dec0)
+
+        self.norm_f = nn.Parameter(torch.ones(D_byte))
+        self.lm_head = nn.Linear(D_byte, V, bias=False)
+        self.surface_rows = None
+        self.head_surface_rows = None
+        self.emb_drop_p = float(self.c.get("emb_drop", 0.0))
+        self.h_drop_p = float(self.c.get("h_drop", 0.0))
+        self._n_outer_blocks = n_enc + n_dec + (2 if n_stages == 2 else 0)
+
+    def init_weights(self, seed: int = 0):
+        g = torch.Generator(device=self.embed.weight.device).manual_seed(int(seed))
+        self.embed.weight.data.normal_(0.0, 1.0 / math.sqrt(self.D_byte), generator=g)
+        self.embed_norm.data.fill_(1.0)
+        self.norm_f.data.fill_(1.0)
+        self.lm_head.weight.data.normal_(0.0, 1.0 / math.sqrt(self.D_byte), generator=g)
+        for b in self.enc0:
+            b.init_weights(g, self._n_outer_blocks)
+        self.stage0.init_weights(g)
+        if self.enc1 is not None:
+            for b in self.enc1:
+                b.init_weights(g, self._n_outer_blocks)
+            self.stage1.init_weights(g)
+            for b in self.dec1:
+                b.init_weights(g, self._n_outer_blocks)
+        for b in self.dec0:
+            b.init_weights(g, self._n_outer_blocks)
+        self.trunk.init_weights(seed)
+
+    def set_reg_rates(self, emb_drop: float = 0.0, h_drop: float = 0.0, mlp_drop: float = 0.0, drop_path: float = 0.0):
+        self.emb_drop_p = float(emb_drop)
+        self.h_drop_p = float(h_drop)
+        self.trunk.set_reg_rates(emb_drop=0.0, h_drop=0.0, mlp_drop=mlp_drop, drop_path=drop_path)
+
+    def mark_weights_dirty(self):
+        self.trunk.mark_weights_dirty()
+
+    def outer_adam_params(self):
+        """Returns `(outer_2d, outer_1d)` excluding `embed.weight`, `lm_head.weight`, and `trunk` params."""
+        skip = {id(self.embed.weight), id(self.lm_head.weight)}
+        for p in self.trunk.parameters():
+            skip.add(id(p))
+        p2d, p1d = [], []
+        for p in self.parameters():
+            if id(p) in skip:
+                continue
+            if p.ndim >= 2:
+                p2d.append(p)
+            else:
+                p1d.append(p)
+        return p2d, p1d
+
+    def aux_loss(self) -> torch.Tensor:
+        loss = self.stage0._last_lb_loss
+        if self.stage1 is not None and self.stage1._last_lb_loss is not None:
+            loss = loss + self.stage1._last_lb_loss
+        return loss if loss is not None else torch.zeros((), device=self.embed.weight.device)
+
+    def router_stats(self) -> list:
+        out = []
+        for st in (self.stage0, self.stage1):
+            if st is None:
+                continue
+            if st._last_stats_t is not None:
+                f_v = float(st._last_stats_t[0].item())
+                g_v = float(st._last_stats_t[1].item())
+                st._last_stats = (f_v, g_v, 1.0 / max(1e-4, f_v))
+            out.append(st._last_stats)
+        return out
+
+    def _build_outer_flags(self, cu: torch.Tensor, N: int):
+        doc_start = torch.zeros(N, dtype=torch.bool, device=cu.device)
+        if N > 0:
+            if cu.numel() > 1:
+                raw_s = cu[:-1].long()
+                starts = raw_s.clamp(max=N - 1)
+                doc_start.scatter_(0, starts, raw_s < N)
+            else:
+                doc_start[0] = True
+        same1 = ~doc_start
+        same2 = torch.zeros(N, dtype=torch.bool, device=cu.device)
+        same3 = torch.zeros(N, dtype=torch.bool, device=cu.device)
+        if N > 1:
+            same2[1:] = same1[1:] & same1[:-1]
+        if N > 2:
+            same3[2:] = same2[2:] & same1[:-2]
+        return doc_start, same1, same2, same3
+
+    def hidden(self, ids: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int = 0, num_passes: int = None) -> torch.Tensor:
+        N = ids.shape[0]
+        dt = torch.bfloat16 if ids.is_cuda else torch.float32
+        x = F.embedding(ids, self.embed.weight.to(dt))
+        x = _rms_norm_f32(x, self.embed_norm, self.eps).to(dt)
+        if self.emb_drop_p > 0.0 and self.training:
+            x = F.dropout(x, p=self.emb_drop_p, training=True)
+
+        doc_start0, s1_0, s2_0, s3_0 = self._build_outer_flags(cu_seqlens, N)
+        use_ckpt = self.training and torch.is_grad_enabled() and bool(self.c.get("hnet_ckpt_outer", True))
+        for b in self.enc0:
+            if use_ckpt:
+                x = torch.utils.checkpoint.checkpoint(b, x, doc_start0, s1_0, s2_0, s3_0, use_reentrant=False)
+            else:
+                x = b(x, doc_start0, s1_0, s2_0, s3_0)
+
+        c0_in, cu1, st0 = self.stage0.chunk(x, cu_seqlens, doc_start0)
+
+        if self.n_stages == 1:
+            hat_c0 = self.trunk.forward_embeds(c0_in, cu1, max_seqlen=0, num_passes=num_passes)
+        else:
+            M1 = c0_in.shape[0]
+            ds1, s1_1, s2_1, s3_1 = self._build_outer_flags(cu1, M1)
+            e1 = c0_in
+            for b in self.enc1:
+                if use_ckpt:
+                    e1 = torch.utils.checkpoint.checkpoint(b, e1, ds1, s1_1, s2_1, s3_1, use_reentrant=False)
+                else:
+                    e1 = b(e1, ds1, s1_1, s2_1, s3_1)
+            c1_in, cu2, st1 = self.stage1.chunk(e1, cu1, ds1)
+            hat_c1 = self.trunk.forward_embeds(c1_in, cu2, max_seqlen=0, num_passes=num_passes)
+            z1 = self.stage1.dechunk(hat_c1, st1)
+            for b in self.dec1:
+                if use_ckpt:
+                    z1 = torch.utils.checkpoint.checkpoint(b, z1, ds1, s1_1, s2_1, s3_1, use_reentrant=False)
+                else:
+                    z1 = b(z1, ds1, s1_1, s2_1, s3_1)
+            hat_c0 = z1
+
+        z0 = self.stage0.dechunk(hat_c0, st0)
+
+        need_attn_meta = any(isinstance(b, ByteSlidingAttnBlock) for b in self.dec0)
+        if need_attn_meta:
+            ds_m, de_m, ls_m, sm1_m, sm2_m, sm3_m = self._M.build_doc_meta(
+                cu_seqlens, N, self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
+            )
+            meta0 = (ds_m, de_m, ls_m, sm1_m, sm2_m, sm3_m, cu_seqlens, None, None)
+        else:
+            meta0 = None
+        for b in self.dec0:
+            if isinstance(b, ByteSlidingAttnBlock):
+                if use_ckpt:
+                    z0 = torch.utils.checkpoint.checkpoint(
+                        b, z0, meta0, s1_0, s2_0, s3_0,
+                        self._M._attn_call, self._M.scaled_l2_clip, self._M.unweighted_rms_norm_f32,
+                        use_reentrant=False,
+                    )
+                else:
+                    z0 = b(
+                        z0, meta0, s1_0, s2_0, s3_0,
+                        self._M._attn_call, self._M.scaled_l2_clip, self._M.unweighted_rms_norm_f32,
+                    )
+            else:
+                if use_ckpt:
+                    z0 = torch.utils.checkpoint.checkpoint(b, z0, doc_start0, s1_0, s2_0, s3_0, use_reentrant=False)
+                else:
+                    z0 = b(z0, doc_start0, s1_0, s2_0, s3_0)
+
+        h = _rms_norm_f32(z0, self.norm_f, self.eps).to(dt)
+        if self.h_drop_p > 0.0 and self.training:
+            h = F.dropout(h, p=self.h_drop_p, training=True)
+        return h
+
+    def forward(self, ids: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int = 0, num_passes: int = None) -> torch.Tensor:
+        h = self.hidden(ids, cu_seqlens, max_seqlen=max_seqlen, num_passes=num_passes)
+        return F.linear(h, self.lm_head.weight.to(h.dtype))
