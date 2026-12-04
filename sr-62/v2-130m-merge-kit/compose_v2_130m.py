@@ -65,6 +65,7 @@ ALL_FLAGS = (
     "d4_wincopyfix",   # #8168047 (sr-26): vectorized left-cropped segment orphan cat 7 -> 6 promotion
     "d4_wincats",      # #dacab75 (sr-45): window-local cat 7 -> 6 AND forwardless cat 8/9 -> 0/3 recalibration
     "d5_cropwarm",     # #fa45473 (sr-50): cropped-prefix <tool_args>-only + severed <tool_call> masking
+    "d5b_cw12",        # #6465da3 (sr-38): all-category cropped-prefix cold-start mask (crop_warm = T // 12, ao = 0)
     "d8_sysmacro",     # #d6ac16e (sr-66): encode-only SystemBodyMacro (max 16 bodies, keep in BPE)
     "d9_hygiene",      # #ea5f55d (sr-68): Stage 1-2 in-place dead-span target hygiene (cat 10/11 + [0.75,0.85] ramp)
     "snake_qfix",      # #f11bb0c (sr-35): bounded snake_case + RFC-8259 quote-escape-safe pre-tokenizer
@@ -116,6 +117,8 @@ def build_variant(out_dir: str, active: set[str], seed: int, variant_name: str, 
         raise ValueError("Choose at most one checkpoint averaging export: o1_swa_sph05 or o1b_pema_sph075")
     if "d4_wincopyfix" in active and "d4_wincats" in active:
         raise ValueError("Choose at most one D4 variant: d4_wincopyfix or d4_wincats")
+    if "d5_cropwarm" in active and "d5b_cw12" in active:
+        raise ValueError("Choose at most one D5 variant: d5_cropwarm or d5b_cw12")
     if "k3_no_dualsurf" in active and "lex_idcore" in active:
         raise ValueError("k3_no_dualsurf and lex_idcore are mutually exclusive")
 
@@ -252,6 +255,48 @@ def build_variant(out_dir: str, active: set[str], seed: int, variant_name: str, 
             "d4_wincats_call_src9",
         )
 
+    need_seg_hooks = ("d4_wincopyfix" in active) or ("d4_wincats" in active) or ("d5_cropwarm" in active) or ("d5b_cw12" in active)
+    if ("gutter_indent" in active) or need_seg_hooks:
+        bg2_helper = '''def _build_bg_canon_2gram(ids64: np.ndarray, canon_lut: np.ndarray, gut_tables: tuple | None = None) -> np.ndarray:
+    canon_ids = canon_lut[ids64]
+    if gut_tables is None:
+        return (canon_ids[:-1] << 16) | canon_ids[1:]
+    is_nl_gutter, ws_canon_first, ws_canon_last = gut_tables
+    g_pos = np.flatnonzero(is_nl_gutter[ids64[:-1]])
+    if len(g_pos) > 0:
+        nxt = ids64[g_pos + 1]
+        c0_all = ws_canon_first[nxt]
+        cl_all = ws_canon_last[nxt]
+        ok = (c0_all >= 0) & (cl_all >= 0)
+        if np.any(ok):
+            gk = g_pos[ok]
+            c0 = c0_all[ok]
+            cl = cl_all[ok]
+            canon_left = canon_ids.copy()
+            canon_right = canon_ids.copy()
+            canon_left[gk] = c0
+            canon_right[gk] = c0
+            canon_left[gk + 1] = cl
+            canon_right[gk + 1] = cl
+            bg_canon = (canon_right[:-1] << 16) | canon_left[1:]
+            same = c0 == cl
+            if np.any(same):
+                gk_s = gk[same]
+                pos_s = gk_s >= 1
+                bg_canon[gk_s[pos_s]] = bg_canon[gk_s[pos_s] - 1]
+                bg_canon[gk_s[~pos_s]] = -2
+            return bg_canon
+    return (canon_ids[:-1] << 16) | canon_ids[1:]
+
+
+'''
+        dp_src = _replace_once(
+            dp_src,
+            "class ToolArgsTokenTagger:",
+            bg2_helper + "class ToolArgsTokenTagger:",
+            "bg2_canon_helper",
+        )
+
     if "gutter_indent" in active:
         gutter_helpers = r'''_RE_NL_GUTTER_BYTES = re.compile(rb"^[\r\n]+ *[0-9]{1,6}\t$")
 
@@ -301,38 +346,6 @@ def build_gutter_indent_tables(tok: M.CopyTikTok, vocab_size: int):
                     ws_canon_last[tid_i] = int(canon_fix[el])
 
     return phi_fix, canon_fix, is_nl_gutter, is_ws_indent, ws_escnl_first, ws_canon_first, ws_canon_last
-
-
-def _build_bg_canon_2gram(ids64: np.ndarray, canon_lut: np.ndarray, gut_tables: tuple | None = None) -> np.ndarray:
-    canon_ids = canon_lut[ids64]
-    if gut_tables is None:
-        return (canon_ids[:-1] << 16) | canon_ids[1:]
-    is_nl_gutter, ws_canon_first, ws_canon_last = gut_tables
-    g_pos = np.flatnonzero(is_nl_gutter[ids64[:-1]])
-    if len(g_pos) > 0:
-        nxt = ids64[g_pos + 1]
-        c0_all = ws_canon_first[nxt]
-        cl_all = ws_canon_last[nxt]
-        ok = (c0_all >= 0) & (cl_all >= 0)
-        if np.any(ok):
-            gk = g_pos[ok]
-            c0 = c0_all[ok]
-            cl = cl_all[ok]
-            canon_left = canon_ids.copy()
-            canon_right = canon_ids.copy()
-            canon_left[gk] = c0
-            canon_right[gk] = c0
-            canon_left[gk + 1] = cl
-            canon_right[gk + 1] = cl
-            bg_canon = (canon_right[:-1] << 16) | canon_left[1:]
-            same = c0 == cl
-            if np.any(same):
-                gk_s = gk[same]
-                pos_s = gk_s >= 1
-                bg_canon[gk_s[pos_s]] = bg_canon[gk_s[pos_s] - 1]
-                bg_canon[gk_s[~pos_s]] = -2
-            return bg_canon
-    return (canon_ids[:-1] << 16) | canon_ids[1:]
 
 
 '''
@@ -1146,7 +1159,7 @@ def build_packed_plan_tiered(lengths: np.ndarray, sess_tier: np.ndarray, T: int,
             "d2_prep_info_tiers",
         )
 
-    need_seg_hooks = ("d4_wincopyfix" in active) or ("d4_wincats" in active) or ("d5_cropwarm" in active)
+    need_seg_hooks = ("d4_wincopyfix" in active) or ("d4_wincats" in active) or ("d5_cropwarm" in active) or ("d5b_cw12" in active)
     if need_seg_hooks:
         c6_r0 = 6 + RES0_OFFSET   # 18
         c7_r0 = 7 + RES0_OFFSET   # 19
@@ -1380,6 +1393,11 @@ def _mask_cropped_prefix_nonargs_inplace(
                     "            if a > 0:\n"
                     "                _mask_cropped_prefix_nonargs_inplace(out_t[pos : pos + ln], out_c[pos : pos + ln], self.T, self.tc_open_id, self.tc_close_id)"
                 )
+            elif "d5b_cw12" in active:
+                seg_post.append(
+                    "            if a > 0 and ln > 1:\n"
+                    f"                out_c[pos + 1 : pos + 1 + min(ln - 1, self.T // 12)] = {CAT_MASKED}"
+                )
             dp_src = _replace_once(
                 dp_src,
                 "            out_t[pos : pos + ln] = self.toks[sk][s0 : s0 + ln]\n"
@@ -1419,6 +1437,11 @@ def _mask_cropped_prefix_nonargs_inplace(
                 flat_post.append(
                     "            if dst0 == 0 and a > 0:\n"
                     "                _mask_cropped_prefix_nonargs_inplace(out_t[:take], out_c[:take], self.T, self.tc_open_id, self.tc_close_id)"
+                )
+            elif "d5b_cw12" in active:
+                flat_post.append(
+                    "            if dst0 == 0 and a > 0 and take > 1:\n"
+                    f"                out_c[1 : 1 + min(take - 1, self.T // 12)] = {CAT_MASKED}"
                 )
             dp_src = _replace_once(
                 dp_src,
