@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "bb3998e24c5efc57ed880d2790e4828f3aaa1004cf5cb31390749d15bde3af60",
+  "dev_bpb": null,
+  "notes": "[V2][130m] D8: Encode-only SystemBodyMacro across all 21 sources (sys_macro_strip_bpe=False, sys_macro_max_bodies=16), FRAC=0.1, TTA=false, seed=0 (#d6ac16e, post-restart job 0)"
+}
