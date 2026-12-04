@@ -742,74 +742,329 @@ def discover_all_sources(train_dir: str, include_extra: bool = True) -> list[dic
     return sources
 
 
+_FAST_RES_RE = re.compile(rb'"resolved"\s*:\s*(-?\d+|true|false|null)')
+
+
+def _fast_header_resolved(raw_ln: bytes) -> tuple[bool, bool]:
+    """Fast C-level check on JSON metadata prefix strictly before `\"text\"`."""
+    t_idx = raw_ln.find(b'"text"', 0, 1024)
+    if t_idx > 0:
+        m = _FAST_RES_RE.search(raw_ln, 0, t_idx)
+        if m is not None:
+            return True, (m.group(1) in (b"1", b"true"))
+    return False, False
+
+
+def probe_dynamic_source_tiers(
+    train_dir: str,
+    tok_json: str,
+    sources: list[dict],
+    primary_sample_lines: int = 48,
+    subset_sample_lines: int = 48,
+) -> dict[int, dict]:
+    """Runtime schema probe (`0` hardcoded subset/tool/repo names, `README.md` §1.2).
+
+    Classifies sources dynamically against `--data/train`:
+      - `tier = 3`: primary `--data/train` (`sk == 0`, `100%` kept to preserve all primary repos)
+      - `tier = 2`: full `<think> + <tool_call>` target-schema `extra/*` (`tc_match >= 0.80`, `resolved == 1`)
+      - `tier = 1`: `<tool_call>` target-schema `extra/*` (`tc_match >= 0.80`, lower `<think>` rate, `resolved == 1`)
+      - `tier = 0`: foreign-schema or unlabeled `extra/*` (`tc_match < 0.80` or `has_res1 == False`)
+    """
+    n_prim = int(sources[0]["sessions"]) if sources else 0
+    tier_map: dict[int, dict] = {
+        0: {"tier": 3, "has_res1": True, "res1_est": n_prim},
+    }
+    if len(sources) <= 1:
+        return tier_map
+
+    prim_path = None
+    for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
+        p = os.path.join(train_dir, fn)
+        if os.path.isfile(p):
+            prim_path = p
+            break
+
+    prim_tools: set[str] = set()
+    prim_elig = 0
+    prim_think = 0
+    prim_tc_docs = 0
+    require_res1 = True
+
+    if prim_path is not None:
+        prim_objs = []
+        for raw in _sample_gz_lines(prim_path, primary_sample_lines):
+            try:
+                prim_objs.append(json.loads(raw))
+            except Exception:
+                continue
+        require_res1 = bool(any(o.get("resolved") in (1, True) for o in prim_objs))
+        for obj in prim_objs:
+            if require_res1 and obj.get("resolved") not in (1, True):
+                continue
+            txt = obj.get("text") or ""
+            if not txt:
+                continue
+            prim_elig += 1
+            if "<think>" in txt:
+                prim_think += 1
+            tcs = _TOOL_NAME_RE.findall(txt)
+            if tcs:
+                prim_tc_docs += 1
+                prim_tools.update(tcs)
+    else:
+        require_res1 = True
+        try:
+            src_dec = SourceDecoder(tok_json)
+            src_offs = np.load(sources[0]["offsets_npy"])
+            total_src = int(src_offs[-1, 1]) if len(src_offs) > 0 else 0
+            if total_src > 0:
+                src_toks = np.memmap(sources[0]["tokens_bin"], dtype=np.uint32, mode="r", shape=(total_src,))
+                n_samp = min(len(src_offs), primary_sample_lines)
+                for ii in range(n_samp):
+                    txt, _, _ = src_dec.decode_body(src_toks, int(src_offs[ii, 0]), int(src_offs[ii, 1]))
+                    if not txt:
+                        continue
+                    prim_elig += 1
+                    if "<think>" in txt:
+                        prim_think += 1
+                    tcs = _TOOL_NAME_RE.findall(txt)
+                    if tcs:
+                        prim_tc_docs += 1
+                        prim_tools.update(tcs)
+        except Exception:
+            pass
+
+    prim_think_rate = prim_think / max(1, prim_elig) if prim_elig > 0 else 1.0
+    prim_tc_rate = prim_tc_docs / max(1, prim_elig) if prim_elig > 0 else 1.0
+    require_think = bool(prim_think_rate >= 0.50)
+    require_tool_call = bool(prim_tc_rate >= 0.50)
+
+    for s in sources[1:]:
+        sk = int(s["sk"])
+        gz_path = str(s["gz_path"])
+        sub_dir = os.path.dirname(gz_path)
+        st_p = os.path.join(sub_dir, "stats.json")
+        st_r1: int | None = None
+        if os.path.isfile(st_p):
+            try:
+                st_obj = json.loads(open(st_p, encoding="utf-8").read())
+                st_res = st_obj.get("resolved")
+                if isinstance(st_res, bool):
+                    st_r1 = int(s["sessions"]) if st_res else 0
+                elif isinstance(st_res, int):
+                    st_r1 = max(0, int(st_res))
+                elif isinstance(st_res, dict):
+                    st_r1 = max(0, int(st_res.get("1", 0)) + int(st_res.get("true", 0)))
+                elif st_res is None:
+                    st_r1 = 0
+            except Exception:
+                st_r1 = None
+
+        lines = _sample_gz_lines(gz_path, subset_sample_lines)
+        n_tot = 0
+        n_res1 = 0
+        n_elig = 0
+        n_think = 0
+        n_tc_docs = 0
+        tc_tot = 0
+        tc_match = 0
+        for raw in lines:
+            try:
+                obj = json.loads(raw)
+            except Exception:
+                continue
+            n_tot += 1
+            is_r1 = obj.get("resolved") in (1, True)
+            if is_r1:
+                n_res1 += 1
+            if require_res1 and not is_r1:
+                continue
+            txt = obj.get("text") or ""
+            if not txt:
+                continue
+            n_elig += 1
+            if "<think>" in txt:
+                n_think += 1
+            tcs = _TOOL_NAME_RE.findall(txt)
+            if tcs:
+                n_tc_docs += 1
+                tc_tot += len(tcs)
+                if prim_tools:
+                    tc_match += sum(1 for t in tcs if t in prim_tools)
+
+        if st_r1 is not None:
+            has_res1 = st_r1 > 0
+            res1_est = st_r1
+        else:
+            has_res1 = (n_res1 > 0) if require_res1 else (n_elig > 0)
+            res1_est = int(round(int(s["sessions"]) * ((n_res1 if require_res1 else n_elig) / max(1, n_tot))))
+
+        tier = 0
+        if has_res1 and n_tot > 0 and n_elig > 0:
+            tc_ok = True
+            if require_tool_call:
+                if n_tc_docs == 0:
+                    tc_ok = False
+                elif prim_tools and tc_tot > 0 and (tc_match / tc_tot) < 0.80:
+                    tc_ok = False
+            if tc_ok:
+                if (not require_think) or ((n_think / n_elig) >= max(0.25, 0.50 * prim_think_rate)):
+                    tier = 2
+                else:
+                    tier = 1
+
+        tier_map[sk] = {
+            "tier": int(tier),
+            "has_res1": bool(has_res1),
+            "res1_est": int(res1_est),
+        }
+    return tier_map
+
+
 def _encode_one_source_task(task: dict) -> dict:
-    """Spawn-safe pure-CPU worker: encodes & tags sorted local indices of one source into `src_{sk}.{u16,u8,offs.npy}`."""
+    """Spawn-safe pure-CPU worker: computes exact `base_tokens` and encodes/tags selected shard sessions."""
     from concurrent.futures import ThreadPoolExecutor
 
     os.environ["RAYON_NUM_THREADS"] = "2"
     os.environ["OMP_NUM_THREADS"] = "1"
     t0 = time.perf_counter()
+    tid = int(task["tid"])
     sk = int(task["sk"])
     name = str(task["name"])
     kind = str(task["kind"])
+
+    if kind == "bin_res_scan":
+        gz_path = str(task["gz_path"])
+        n_exp = int(task["sessions"])
+        out_npy = str(task["out_npy"])
+        flags = np.ones(n_exp, dtype=np.uint8)
+        decomp = shutil.which("pigz") or shutil.which("gzip")
+        proc = None
+        try:
+            if decomp is not None:
+                proc = subprocess.Popen([decomp, "-dc", gz_path], stdout=subprocess.PIPE, bufsize=1 << 23)
+                assert proc.stdout is not None
+                line_iter = enumerate(proc.stdout)
+            elif _HAS_PA:
+                raw_in = _pa.input_stream(gz_path, compression="gzip")
+                line_iter = enumerate(io.BufferedReader(raw_in, buffer_size=4 << 20))
+            else:
+                line_iter = enumerate(gzip.open(gz_path, "rb"))
+            for line_no, raw_ln in line_iter:
+                if line_no >= n_exp:
+                    break
+                known, is_r1 = _fast_header_resolved(raw_ln)
+                if known:
+                    flags[line_no] = 1 if is_r1 else 0
+                else:
+                    try:
+                        flags[line_no] = 1 if (json.loads(raw_ln).get("resolved") in (1, True)) else 0
+                    except Exception:
+                        flags[line_no] = 0
+        finally:
+            if proc is not None:
+                try:
+                    if proc.stdout is not None:
+                        proc.stdout.close()
+                except Exception:
+                    pass
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+        np.save(out_npy, flags)
+        return {
+            "tid": tid,
+            "sk": sk,
+            "name": name,
+            "docs": 0,
+            "tokens": 0,
+            "base_tokens": 0,
+            "elapsed_s": round(time.perf_counter() - t0, 2),
+        }
+
     ctok_path = str(task["ctok_path"])
     tok_json = str(task["tok_json"])
     tmp_dir = str(task["tmp_dir"])
-    sorted_lines = np.load(task["lines_npy"])
-    n_want = int(len(sorted_lines))
+    lo_idx = int(task["lo_idx"])
+    hi_idx = int(task["hi_idx"])
+    cand_mode = str(task["cand_mode"])
+    cand_hi = int(task["cand_hi"])
+    base_lines = np.load(task["base_npy"])
+    n_base = int(len(base_lines))
 
-    u16_path = os.path.join(tmp_dir, f"src_{sk:02d}.u16")
-    u8_path = os.path.join(tmp_dir, f"src_{sk:02d}.u8")
-    offs_out_path = os.path.join(tmp_dir, f"src_{sk:02d}.offs.npy")
+    u16_path = os.path.join(tmp_dir, f"shard_{tid:03d}.u16")
+    u8_path = os.path.join(tmp_dir, f"shard_{tid:03d}.u8")
+    meta_out_path = os.path.join(tmp_dir, f"shard_{tid:03d}.meta.npy")
 
-    if n_want == 0:
+    has_cand_work = (cand_mode in ("all", "res1") and cand_hi > lo_idx) or (cand_mode == "base_only" and n_base > 0)
+    if n_base == 0 and not has_cand_work:
         open(u16_path, "wb").close()
         open(u8_path, "wb").close()
-        np.save(offs_out_path, np.zeros((0, 2), dtype=np.int64))
-        return {"sk": sk, "name": name, "docs": 0, "tokens": 0, "elapsed_s": 0.0}
+        np.save(meta_out_path, np.zeros((0, 3), dtype=np.int64))
+        return {
+            "tid": tid,
+            "sk": sk,
+            "name": name,
+            "docs": 0,
+            "tokens": 0,
+            "base_tokens": 0,
+            "elapsed_s": 0.0,
+        }
 
     ctok = M.CopyTikTok.load(ctok_path)
-    tagger = ToolArgsTokenTagger(ctok)
+    tagger = ToolArgsTokenTagger(ctok) if has_cand_work else None
     bos_id = int(ctok.bos_id)
     eos_id = int(ctok.eos_id)
     use_enc_np = hasattr(getattr(ctok, "_enc", None), "encode_to_numpy")
-    lens = np.empty(n_want, dtype=np.int64)
+
+    base_tokens = 0
+    kept_local: list[int] = []
+    kept_lens: list[int] = []
     tok_parts: list[np.ndarray] = []
     cat_parts: list[np.ndarray] = []
     buf_toks = 0
-    batch_items: list[tuple[str, bool, bool, int]] = []
-    pool = ThreadPoolExecutor(max_workers=3) if (use_enc_np and n_want >= 16) else None
+    batch_items: list[tuple[str, bool, bool, int, bool, bool]] = []
+    pool = ThreadPoolExecutor(max_workers=3) if use_enc_np else None
 
     def _flush_batch(ft, fc):
-        nonlocal buf_toks
+        nonlocal buf_toks, base_tokens
         if not batch_items:
             return
         bodies = [b[0] for b in batch_items]
-        if pool is not None:
+        if pool is not None and len(bodies) >= 4:
             enc_list = list(pool.map(ctok.encode_to_numpy, bodies))
         elif use_enc_np:
             enc_list = [ctok.encode_to_numpy(s) for s in bodies]
         else:
             enc_list = [np.asarray(ctok.encode(s), dtype=np.uint16) for s in bodies]
-        for ids, (_, hb, he, out_k) in zip(enc_list, batch_items):
+        for ids, (_, hb, he, loc_idx, in_b, keep_c) in zip(enc_list, batch_items):
             n_ids = int(len(ids))
             L = n_ids + int(hb) + int(he)
-            arr = np.empty(L, dtype=np.uint16)
-            pos = 0
-            if hb:
-                arr[0] = bos_id
-                pos = 1
-            if n_ids > 0:
-                arr[pos : pos + n_ids] = ids
-                pos += n_ids
-            if he:
-                arr[pos] = eos_id
-            ids_no_eos = arr[:-1].astype(np.int64) if he else arr.astype(np.int64)
-            cats = tagger.tag_session_slice(ids_no_eos, 0, L)
-            lens[out_k] = L
-            tok_parts.append(arr)
-            cat_parts.append(cats)
-            buf_toks += L
+            if in_b:
+                base_tokens += L
+            if keep_c:
+                assert tagger is not None
+                arr = np.empty(L, dtype=np.uint16)
+                pos = 0
+                if hb:
+                    arr[0] = bos_id
+                    pos = 1
+                if n_ids > 0:
+                    arr[pos : pos + n_ids] = ids
+                    pos += n_ids
+                if he:
+                    arr[pos] = eos_id
+                ids_no_eos = arr[:-1].astype(np.int64) if he else arr.astype(np.int64)
+                cats = tagger.tag_session_slice(ids_no_eos, 0, L)
+                kept_local.append(loc_idx)
+                kept_lens.append(L)
+                tok_parts.append(arr)
+                cat_parts.append(cats)
+                buf_toks += L
         batch_items.clear()
         if buf_toks >= (4 << 20):
             ft.write(np.concatenate(tok_parts).tobytes())
@@ -829,61 +1084,103 @@ def _encode_one_source_task(task: dict) -> dict:
                     if total_src_toks > 0
                     else np.zeros(0, dtype=np.uint32)
                 )
-                for k, idx in enumerate(sorted_lines):
-                    ii = int(idx)
+                base_set = set(int(x) for x in base_lines.tolist())
+                if cand_mode == "all" and cand_hi > lo_idx:
+                    if cand_hi >= hi_idx:
+                        iter_indices = range(lo_idx, hi_idx)
+                    else:
+                        iter_indices = sorted(set(range(lo_idx, cand_hi)) | base_set)
+                else:
+                    iter_indices = [int(x) for x in base_lines.tolist()]
+
+                for ii in iter_indices:
+                    in_b = ii in base_set
+                    if cand_mode == "all":
+                        keep_c = ii < cand_hi
+                    elif cand_mode == "base_only":
+                        keep_c = in_b
+                    else:
+                        keep_c = False
+                    if not in_b and not keep_c:
+                        continue
                     body, hb, he = src_dec.decode_body(src_toks, int(src_offs[ii, 0]), int(src_offs[ii, 1]))
-                    batch_items.append((body, hb, he, k))
+                    batch_items.append((body, hb, he, ii, in_b, keep_c))
                     if len(batch_items) >= 32:
                         _flush_batch(ft, fc)
                 _flush_batch(ft, fc)
             else:
                 gz_path = str(task["gz_path"])
-                decomp = shutil.which("pigz") or shutil.which("gzip")
-                proc = None
-                ptr = 0
-                next_want = int(sorted_lines[0])
-                bos_len = len(BOS_LITERAL)
-                try:
-                    if decomp is not None:
-                        proc = subprocess.Popen([decomp, "-dc", gz_path], stdout=subprocess.PIPE, bufsize=1 << 23)
-                        assert proc.stdout is not None
-                        line_iter = enumerate(proc.stdout)
-                    elif _HAS_PA:
-                        raw_in = _pa.input_stream(gz_path, compression="gzip")
-                        line_iter = enumerate(io.BufferedReader(raw_in, buffer_size=4 << 20))
-                    else:
-                        line_iter = enumerate(gzip.open(gz_path, "rb"))
+                max_base_excl = (int(base_lines[-1]) + 1) if n_base > 0 else 0
+                max_cand_excl = cand_hi if cand_mode in ("all", "res1") else (max_base_excl if cand_mode == "base_only" else 0)
+                stop_excl = min(hi_idx, max(max_base_excl, max_cand_excl))
+                if stop_excl > lo_idx:
+                    decomp = shutil.which("pigz") or shutil.which("gzip")
+                    proc = None
+                    b_ptr = 0
+                    bos_len = len(BOS_LITERAL)
+                    try:
+                        if decomp is not None:
+                            proc = subprocess.Popen([decomp, "-dc", gz_path], stdout=subprocess.PIPE, bufsize=1 << 23)
+                            assert proc.stdout is not None
+                            line_iter = enumerate(proc.stdout)
+                        elif _HAS_PA:
+                            raw_in = _pa.input_stream(gz_path, compression="gzip")
+                            line_iter = enumerate(io.BufferedReader(raw_in, buffer_size=4 << 20))
+                        else:
+                            line_iter = enumerate(gzip.open(gz_path, "rb"))
 
-                    for line_no, raw_ln in line_iter:
-                        if line_no < next_want:
-                            continue
-                        rec = json.loads(raw_ln)
-                        t = rec["text"]
-                        body = t[bos_len:] if t.startswith(BOS_LITERAL) else t
-                        batch_items.append((body, True, True, ptr))
-                        if len(batch_items) >= 32:
-                            _flush_batch(ft, fc)
-                        ptr += 1
-                        if ptr >= n_want:
-                            break
-                        next_want = int(sorted_lines[ptr])
-                    _flush_batch(ft, fc)
-                finally:
-                    if proc is not None:
-                        try:
-                            if proc.stdout is not None:
-                                proc.stdout.close()
-                        except Exception:
-                            pass
-                        if proc.poll() is None:
-                            proc.terminate()
+                        for line_no, raw_ln in line_iter:
+                            if line_no < lo_idx:
+                                continue
+                            if line_no >= stop_excl:
+                                break
+                            while b_ptr < n_base and int(base_lines[b_ptr]) < line_no:
+                                b_ptr += 1
+                            in_b = (b_ptr < n_base) and (int(base_lines[b_ptr]) == line_no)
+
+                            if cand_mode == "none" or line_no >= cand_hi:
+                                if not in_b:
+                                    continue
+                                rec = json.loads(raw_ln)
+                                keep_c = False
+                            elif cand_mode == "base_only":
+                                if not in_b:
+                                    continue
+                                rec = json.loads(raw_ln)
+                                keep_c = True
+                            elif cand_mode == "all":
+                                rec = json.loads(raw_ln)
+                                keep_c = True
+                            else:  # cand_mode == "res1"
+                                if not in_b:
+                                    known, is_r1 = _fast_header_resolved(raw_ln)
+                                    if known and not is_r1:
+                                        continue
+                                rec = json.loads(raw_ln)
+                                keep_c = bool(rec.get("resolved") in (1, True))
+                                if not in_b and not keep_c:
+                                    continue
+
+                            t = rec["text"]
+                            body = t[bos_len:] if t.startswith(BOS_LITERAL) else t
+                            batch_items.append((body, True, True, line_no, in_b, keep_c))
+                            if len(batch_items) >= 32:
+                                _flush_batch(ft, fc)
+                        _flush_batch(ft, fc)
+                    finally:
+                        if proc is not None:
                             try:
-                                proc.wait(timeout=3.0)
-                            except subprocess.TimeoutExpired:
-                                proc.kill()
-                                proc.wait()
-                if ptr != n_want:
-                    raise RuntimeError(f"Source {name}: expected {n_want} selected lines, decoded {ptr}")
+                                if proc.stdout is not None:
+                                    proc.stdout.close()
+                            except Exception:
+                                pass
+                            if proc.poll() is None:
+                                proc.terminate()
+                                try:
+                                    proc.wait(timeout=3.0)
+                                except subprocess.TimeoutExpired:
+                                    proc.kill()
+                                    proc.wait()
 
             if tok_parts:
                 ft.write(np.concatenate(tok_parts).tobytes())
@@ -892,23 +1189,34 @@ def _encode_one_source_task(task: dict) -> dict:
         if pool is not None:
             pool.shutdown(wait=True)
 
-    ends = np.cumsum(lens, dtype=np.int64)
-    starts = np.empty_like(ends)
-    starts[0] = 0
-    if len(ends) > 1:
-        starts[1:] = ends[:-1]
-    np.save(offs_out_path, np.stack([starts, ends], axis=1))
+    n_kept = len(kept_lens)
+    if n_kept > 0:
+        lens_arr = np.asarray(kept_lens, dtype=np.int64)
+        ends = np.cumsum(lens_arr, dtype=np.int64)
+        starts = np.empty_like(ends)
+        starts[0] = 0
+        if n_kept > 1:
+            starts[1:] = ends[:-1]
+        loc_arr = np.asarray(kept_local, dtype=np.int64)
+        np.save(meta_out_path, np.stack([loc_arr, starts, ends], axis=1))
+        tot_kept_toks = int(ends[-1])
+    else:
+        np.save(meta_out_path, np.zeros((0, 3), dtype=np.int64))
+        tot_kept_toks = 0
+
     return {
+        "tid": tid,
         "sk": sk,
         "name": name,
-        "docs": n_want,
-        "tokens": int(ends[-1]),
+        "docs": n_kept,
+        "tokens": tot_kept_toks,
+        "base_tokens": int(base_tokens),
         "elapsed_s": round(time.perf_counter() - t0, 2),
     }
 
 
 class FracInklingStream:
-    """Exact `InklingStream` over pre-tokenized per-source memmaps ordered by `perm[:k_sess]`."""
+    """Exact `InklingStream` over pre-tokenized memmaps with matched `FRAC` token & step budget."""
 
     def __init__(
         self,
@@ -965,7 +1273,7 @@ def build_sandbox_frac_store(
     use_ddp: bool,
     is_cpu_only: bool = False,
 ):
-    """Fits `CopyTikTok` (`seed=0`) and builds the `FRAC` mmap store across all DDP ranks."""
+    """Fits `CopyTikTok` (`seed=0`) and builds the schema-matched + 100%-primary `FRAC` mmap store."""
     import torch.distributed as dist
 
     if not (0.0 < frac <= 1.0):
@@ -975,6 +1283,10 @@ def build_sandbox_frac_store(
     train_dir = os.path.join(data_dir, "train")
     tok_json = resolve_tokenizer_json(data_dir)
     ctok_out_path = os.path.join(out_dir, "custom_tok.json")
+
+    is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+    eff_frac = min(frac, 0.02) if (is_smoke_lane and frac > 0.02) else frac
+    sources = discover_all_sources(train_dir, include_extra=(not is_cpu_only))
 
     if rank == 0:
         os.makedirs(out_dir, exist_ok=True)
@@ -999,20 +1311,19 @@ def build_sandbox_frac_store(
         )
         ctok_r0.save(ctok_out_path)
         fit_s = round(time.perf_counter() - t_fit, 2)
+        tier_map_r0 = probe_dynamic_source_tiers(train_dir, tok_json, sources)
         tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
-        meta_bcast = [tmp_dir, fit_s]
+        meta_bcast = [tmp_dir, fit_s, tier_map_r0]
     else:
-        meta_bcast = [None, 0.0]
+        meta_bcast = [None, 0.0, None]
 
     if use_ddp:
         dist.broadcast_object_list(meta_bcast, src=0)
     tmp_dir = str(meta_bcast[0])
     fit_s = float(meta_bcast[1])
+    tier_map: dict[int, dict] = {int(k): v for k, v in dict(meta_bcast[2]).items()}
     ctok = M.CopyTikTok.load(ctok_out_path)
 
-    is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
-    eff_frac = min(frac, 0.02) if (is_smoke_lane and frac > 0.02) else frac
-    sources = discover_all_sources(train_dir, include_extra=(not is_cpu_only))
     src_counts = [int(s["sessions"]) for s in sources]
     N_sess = int(sum(src_counts))
     perm = np.random.default_rng(int(seed)).permutation(N_sess)
@@ -1022,43 +1333,122 @@ def build_sandbox_frac_store(
         k_sess = max(1, min(N_sess, int(round(eff_frac * N_sess))))
     sel = perm[:k_sess]
 
-    # Partition selected sessions by source while keeping exact `perm_pos` (`0..k_sess-1`) mapping
+    n_oh_est = sum(int(tier_map[int(s["sk"])]["res1_est"]) for s in sources if int(tier_map[int(s["sk"])]["tier"]) >= 1)
+    if is_cpu_only:
+        cand_prefix_frac = 1.0
+        encode_tier0_res1 = False
+    elif is_smoke_lane:
+        cand_prefix_frac = min(1.0, max(0.32, (1.45 * k_sess) / max(1, n_oh_est)))
+        encode_tier0_res1 = False
+    else:
+        cand_prefix_frac = 1.0
+        encode_tier0_res1 = bool(k_sess > int(1.50 * max(1, n_oh_est)))
+
     g_bounds = np.concatenate([[0], np.cumsum(src_counts, dtype=np.int64)])
-    per_source_plan: list[tuple[np.ndarray, np.ndarray]] = []
+    cpu_perm_pos_map: dict[int, int] = {}
     tasks_all: list[dict] = []
+    tid_counter = 0
+
     for s in sources:
         sk = int(s["sk"])
+        n_sk = int(s["sessions"])
+        tier_info = tier_map[sk]
+        tier = int(tier_info["tier"])
+        has_res1 = bool(tier_info["has_res1"])
+
         g0, g1 = int(g_bounds[sk]), int(g_bounds[sk + 1])
         mask = (sel >= g0) & (sel < g1)
         perm_pos = np.flatnonzero(mask)
         local_idx = sel[perm_pos] - g0
         order = np.argsort(local_idx, kind="mergesort")
-        sorted_lines = local_idx[order].astype(np.int64)
-        perm_pos_sorted = perm_pos[order]
-        per_source_plan.append((perm_pos_sorted, sorted_lines))
+        sorted_base = local_idx[order].astype(np.int64)
+        if is_cpu_only and sk == 0:
+            for p_i, l_i in zip(perm_pos[order].tolist(), sorted_base.tolist()):
+                cpu_perm_pos_map[int(l_i)] = int(p_i)
 
-        lines_npy = os.path.join(tmp_dir, f"want_{sk:02d}.npy")
-        if rank == 0:
-            np.save(lines_npy, sorted_lines)
+        if is_cpu_only:
+            cand_mode = "base_only"
+            cand_cap = n_sk
+            n_sh = 1
+        else:
+            if tier == 3:
+                cand_mode = "all"
+                cand_cap = max(1, min(n_sk, int(round(cand_prefix_frac * n_sk))))
+                n_sh = 4 if n_sk >= 4096 else 1
+            elif tier in (1, 2):
+                cand_mode = "res1"
+                cand_cap = max(1, min(n_sk, int(round(cand_prefix_frac * n_sk))))
+                n_sh = 2 if (int(s["size_bytes"]) >= (1700 << 20) and n_sk >= 4096) else 1
+            elif encode_tier0_res1 and has_res1:
+                cand_mode = "res1"
+                cand_cap = n_sk
+                n_sh = 2 if (int(s["size_bytes"]) >= (3200 << 20) and n_sk >= 4096) else 1
+            else:
+                cand_mode = "none"
+                cand_cap = 0
+                n_sh = 1
+
+        for sh in range(n_sh):
+            lo_i = (sh * n_sk) // n_sh
+            hi_i = ((sh + 1) * n_sk) // n_sh
+            sh_mask = (sorted_base >= lo_i) & (sorted_base < hi_i)
+            sh_base = sorted_base[sh_mask]
+            cand_hi = min(hi_i, cand_cap) if cand_mode in ("all", "res1") else (hi_i if cand_mode == "base_only" else lo_i)
+
+            base_npy = os.path.join(tmp_dir, f"base_{tid_counter:03d}.npy")
+            if rank == 0:
+                np.save(base_npy, sh_base)
+
+            max_b = (int(sh_base[-1]) + 1) if len(sh_base) > 0 else 0
+            max_c = cand_hi if cand_mode in ("all", "res1") else (max_b if cand_mode == "base_only" else 0)
+            stop_line = min(hi_i, max(max_b, max_c))
+            if str(s["kind"]) == "bin":
+                est_work = max(1, int(s["size_bytes"]) // max(1, n_sh))
+            else:
+                f_read = stop_line / max(1, n_sk)
+                f_enc = max(0.0, (cand_hi - lo_i) / max(1, n_sk)) if cand_mode in ("all", "res1") else 0.0
+                est_work = max(1, int(s["size_bytes"] * (0.75 * f_read + 1.15 * f_enc))) if (len(sh_base) > 0 or cand_hi > lo_i) else 1
+
+            tasks_all.append({
+                **s,
+                "tid": tid_counter,
+                "lo_idx": lo_i,
+                "hi_idx": hi_i,
+                "cand_mode": cand_mode,
+                "cand_hi": cand_hi,
+                "ctok_path": ctok_out_path,
+                "tok_json": tok_json,
+                "tmp_dir": tmp_dir,
+                "base_npy": base_npy,
+                "est_work": est_work,
+            })
+            tid_counter += 1
+
+    n_shards = tid_counter
+    train_res1_npy = os.path.join(tmp_dir, "train_res1.npy")
+    prim_gz_for_res = os.path.join(train_dir, "sessions.jsonl.gz")
+    has_prim_res_scan = (not is_cpu_only) and os.path.isfile(prim_gz_for_res) and len(sources) > 0
+    if has_prim_res_scan:
         tasks_all.append({
-            **s,
-            "ctok_path": ctok_out_path,
-            "tok_json": tok_json,
-            "tmp_dir": tmp_dir,
-            "lines_npy": lines_npy,
-            "n_want": int(len(sorted_lines)),
+            "tid": -1,
+            "sk": -1,
+            "name": "train_res_scan",
+            "kind": "bin_res_scan",
+            "gz_path": prim_gz_for_res,
+            "sessions": int(sources[0]["sessions"]),
+            "out_npy": train_res1_npy,
+            "est_work": int(os.path.getsize(prim_gz_for_res)) // 2,
         })
 
     if use_ddp:
         dist.barrier()
 
-    # LPT load-balance non-empty source tasks across DDP ranks by compressed source size
     rank_loads = [0] * world
     rank_tasks: list[list[dict]] = [[] for _ in range(world)]
-    for t in sorted(tasks_all, key=lambda x: int(x["size_bytes"]), reverse=True):
+    for t in sorted(tasks_all, key=lambda x: int(x["est_work"]), reverse=True):
         best_r = min(range(world), key=lambda r: rank_loads[r])
         rank_tasks[best_r].append(t)
-        rank_loads[best_r] += int(t["size_bytes"]) if t["n_want"] > 0 else 1
+        rank_loads[best_r] += int(t["est_work"])
 
     my_tasks = rank_tasks[rank]
     my_stats: list[dict] = []
@@ -1081,27 +1471,156 @@ def build_sandbox_frac_store(
     else:
         all_stats = my_stats
 
-    all_stats.sort(key=lambda x: int(x["sk"]))
+    shard_stats = sorted([x for x in all_stats if int(x["tid"]) >= 0], key=lambda x: int(x["tid"]))
+    target_tokens = int(sum(int(x["base_tokens"]) for x in shard_stats))
+
     tok_mmaps: list[np.ndarray] = []
     cat_mmaps: list[np.ndarray] = []
-    stream_start = np.empty(k_sess, dtype=np.int64)
-    stream_len = np.empty(k_sess, dtype=np.int64)
-    stream_src = np.empty(k_sess, dtype=np.int16)
-
-    for sk, (perm_pos_sorted, _) in enumerate(per_source_plan):
-        offs_sk = np.load(os.path.join(tmp_dir, f"src_{sk:02d}.offs.npy"))
-        u16_p = os.path.join(tmp_dir, f"src_{sk:02d}.u16")
-        u8_p = os.path.join(tmp_dir, f"src_{sk:02d}.u8")
-        if len(offs_sk) == 0:
+    shard_metas: list[np.ndarray] = []
+    shard_sk_map: list[int] = [0] * n_shards
+    for st_item in shard_stats:
+        tid = int(st_item["tid"])
+        sk = int(st_item["sk"])
+        shard_sk_map[tid] = sk
+        meta_arr = np.load(os.path.join(tmp_dir, f"shard_{tid:03d}.meta.npy"))
+        shard_metas.append(meta_arr)
+        u16_p = os.path.join(tmp_dir, f"shard_{tid:03d}.u16")
+        u8_p = os.path.join(tmp_dir, f"shard_{tid:03d}.u8")
+        if len(meta_arr) == 0:
             tok_mmaps.append(np.zeros(0, dtype=np.uint16))
             cat_mmaps.append(np.zeros(0, dtype=np.uint8))
-            continue
-        n_t = int(offs_sk[-1, 1])
-        tok_mmaps.append(np.memmap(u16_p, dtype=np.uint16, mode="r", shape=(n_t,)))
-        cat_mmaps.append(np.memmap(u8_p, dtype=np.uint8, mode="r", shape=(n_t,)))
-        stream_src[perm_pos_sorted] = sk
-        stream_start[perm_pos_sorted] = offs_sk[:, 0]
-        stream_len[perm_pos_sorted] = offs_sk[:, 1] - offs_sk[:, 0]
+        else:
+            n_t = int(meta_arr[-1, 2])
+            tok_mmaps.append(np.memmap(u16_p, dtype=np.uint16, mode="r", shape=(n_t,)))
+            cat_mmaps.append(np.memmap(u8_p, dtype=np.uint8, mode="r", shape=(n_t,)))
+
+    if is_cpu_only:
+        stream_start = np.empty(k_sess, dtype=np.int64)
+        stream_len = np.empty(k_sess, dtype=np.int64)
+        stream_src = np.empty(k_sess, dtype=np.int16)
+        for tid, meta_arr in enumerate(shard_metas):
+            for row in meta_arr:
+                loc_i, s_i, e_i = int(row[0]), int(row[1]), int(row[2])
+                p_pos = cpu_perm_pos_map[loc_i]
+                stream_src[p_pos] = tid
+                stream_start[p_pos] = s_i
+                stream_len[p_pos] = e_i - s_i
+        tier_token_shares = {"tier3": 1.0, "tier2": 0.0, "tier1": 0.0, "tier0": 0.0}
+    else:
+        if has_prim_res_scan and os.path.isfile(train_res1_npy):
+            prim_res1_flags = np.load(train_res1_npy)
+        else:
+            prim_res1_flags = np.ones(int(sources[0]["sessions"]), dtype=np.uint8)
+
+        # Canonical `(sk, local_idx)` ordering per tier ensures 100% shard-count invariance
+        tier_rows: dict[int, list[tuple[int, int, int, int, int, int]]] = {3: [], 2: [], 1: [], 0: []}
+        for tid, meta_arr in enumerate(shard_metas):
+            if len(meta_arr) == 0:
+                continue
+            sk = shard_sk_map[tid]
+            tr = int(tier_map[sk]["tier"])
+            for row in meta_arr:
+                loc_i, s_i, e_i = int(row[0]), int(row[1]), int(row[2])
+                L_i = e_i - s_i
+                if L_i <= 0:
+                    continue
+                is_r1 = int(prim_res1_flags[loc_i]) if (sk == 0 and loc_i < len(prim_res1_flags)) else 1
+                tier_rows[tr].append((sk, loc_i, tid, s_i, L_i, is_r1))
+
+        for tr in (3, 2, 1, 0):
+            tier_rows[tr].sort(key=lambda x: (x[0], x[1]))
+
+        pool_t3 = tier_rows[3]
+        pool_t3_r1 = [r for r in pool_t3 if r[5] == 1]
+        pool_t2 = tier_rows[2]
+        pool_t1 = tier_rows[1]
+        pool_t0 = tier_rows[0]
+
+        rng_sel = np.random.default_rng(int(seed) + 314159)
+        chosen_tid: list[int] = []
+        chosen_start: list[int] = []
+        chosen_len: list[int] = []
+        chosen_tier: list[int] = []
+        tok_acc = 0
+
+        def _append_shuffled(pool: list[tuple[int, int, int, int, int, int]], tr_label: int) -> bool:
+            nonlocal tok_acc
+            if not pool or tok_acc >= target_tokens:
+                return tok_acc >= target_tokens
+            perm_idx = rng_sel.permutation(len(pool))
+            for idx_p in perm_idx:
+                _, _, tid_p, s_p, L_p, _ = pool[int(idx_p)]
+                chosen_tid.append(tid_p)
+                chosen_start.append(s_p)
+                chosen_len.append(L_p)
+                chosen_tier.append(tr_label)
+                tok_acc += L_p
+                if tok_acc >= target_tokens:
+                    return True
+            return False
+
+        # Pass 0: 1x unique primary `--data/train` (all repos) -> full-schema `Tier 2` -> tool-schema `Tier 1`
+        _append_shuffled(pool_t3, 3)
+        _append_shuffled(pool_t2, 2)
+        _append_shuffled(pool_t1, 1)
+
+        # Pass 1: gold primary `--data/train` (`resolved == 1`) top-up (`~2.1%` at `FRAC = 0.1`)
+        if tok_acc < target_tokens:
+            _append_shuffled(pool_t3_r1 if pool_t3_r1 else pool_t3, 3)
+
+        # Multi-epoch scaling (`FRAC -> 1.0`): interleave fresh target-schema passes with `Tier 0` `resolved == 1` SWE
+        t0_used = False
+        safety_ep = 0
+        while tok_acc < target_tokens and safety_ep < 64:
+            safety_ep += 1
+            if not t0_used and pool_t0:
+                t0_used = True
+                if _append_shuffled(pool_t0, 0):
+                    break
+            prev_acc = tok_acc
+            _append_shuffled(pool_t3, 3)
+            _append_shuffled(pool_t2, 2)
+            _append_shuffled(pool_t1, 1)
+            if tok_acc == prev_acc:
+                if pool_t0:
+                    _append_shuffled(pool_t0, 0)
+                if tok_acc == prev_acc:
+                    raise RuntimeError("Candidate session pool is completely empty")
+
+        M_ch = len(chosen_len)
+        excess = tok_acc - target_tokens
+        if excess > 0:
+            chosen_len[M_ch - 1] -= int(excess)
+            chosen_tier_toks = [0, 0, 0, 0]
+            for tr_l, ln_l in zip(chosen_tier, chosen_len):
+                chosen_tier_toks[tr_l] += int(ln_l)
+        else:
+            chosen_tier_toks = [0, 0, 0, 0]
+            for tr_l, ln_l in zip(chosen_tier, chosen_len):
+                chosen_tier_toks[tr_l] += int(ln_l)
+
+        arr_tid = np.asarray(chosen_tid, dtype=np.int16)
+        arr_start = np.asarray(chosen_start, dtype=np.int64)
+        arr_len = np.asarray(chosen_len, dtype=np.int64)
+        if M_ch > 2:
+            # Uniformly permute all full `<bos>...<eos>` sessions (`0 .. M_ch - 2`), keeping trimmed tail at `M_ch - 1`
+            shuf = np.random.default_rng(int(seed) + 271828).permutation(M_ch - 1)
+            order_final = np.concatenate([shuf, np.asarray([M_ch - 1], dtype=np.int64)])
+            stream_src = arr_tid[order_final]
+            stream_start = arr_start[order_final]
+            stream_len = arr_len[order_final]
+        else:
+            stream_src = arr_tid
+            stream_start = arr_start
+            stream_len = arr_len
+
+        denom = max(1, target_tokens)
+        tier_token_shares = {
+            "tier3": round(chosen_tier_toks[3] / denom, 5),
+            "tier2": round(chosen_tier_toks[2] / denom, 5),
+            "tier1": round(chosen_tier_toks[1] / denom, 5),
+            "tier0": round(chosen_tier_toks[0] / denom, 5),
+        }
 
     stream = FracInklingStream(
         tok_mmaps=tok_mmaps,
@@ -1118,9 +1637,12 @@ def build_sandbox_frac_store(
         "smoke_lane": bool(is_smoke_lane),
         "sources_count": len(sources),
         "source_names": [s["name"] for s in sources],
+        "source_tiers": {s["name"]: int(tier_map[int(s["sk"])]["tier"]) for s in sources},
+        "tier_token_shares": tier_token_shares,
         "universe_sessions": N_sess,
         "selected_sessions": stream.sessions,
         "selected_tokens": stream.tokens,
+        "target_base_tokens": target_tokens,
         "windows": stream.n,
         "fit_tok_s": fit_s,
         "prep_total_s": round(time.perf_counter() - t0, 2),
