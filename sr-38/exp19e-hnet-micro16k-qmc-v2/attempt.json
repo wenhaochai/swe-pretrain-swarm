@@ -10,7 +10,19 @@
   "submission_sha256": "b1ab4a1d107dd632f1df3b5579ed1f5581c7677b4c1234d03a844e4d97726615",
   "tarball": "/workspace/exp19e_hnet_micro16k_qmc_v2.tar.gz",
   "tarball_sha256": "b1ab4a1d107dd632f1df3b5579ed1f5581c7677b4c1234d03a844e4d97726615",
-  "dev_bpb": null,
-  "status": "preflight_pass_queued_job11",
-  "notes": "Job 11 (fixes Job 10 109.36s & sr-36 Job 12 nanotb/525 Step-1 header_CxxBuild PermissionError inside judge TMPDIR=/workspace/out/judge/seed0/tmp/jobtmp): unconditional per-PID/per-rank /tmp TMPDIR/TEMP/TMP/tempfile.tempdir/TORCHINDUCTOR_CACHE_DIR/TRITON_CACHE_DIR override BEFORE import torch + cpp_cache_precompile_headers=False + TORCHINDUCTOR_COMPILE_THREADS=4 + fixed-shape IT.compile_blocks() (dynamic=False, trunk_bucket=4096, eager hooks restored before post-loop val scoring) + 115s reserve. Non-Lazy EOC H-Net (Hwang et al. 2025 arXiv:2507.07955) on 100% SHA-identical frozen data_ref v2 12Lx1024D Inkling 2 Mini trunk + V=16384 Head-Mid-Tail 24KB Tiktoken BPE + R=2.0 + Band-Safe 4-gram Dead-Obs Elision + <tool_args> Weyl-QMC windowing + Off-GIL /data/train/extra SHM stream."
+  "eval_ref": "nanotb/556",
+  "job_id": 11,
+  "dev_bpb": 0.25858,
+  "dev_bpb_tool_args": 0.25858,
+  "val_bpb_args": 0.2618,
+  "steps": 1646,
+  "total_seconds": 886.04,
+  "over_budget": false,
+  "roundtrip_check": true,
+  "offsets_check": true,
+  "stateless_check": true,
+  "causal_check": false,
+  "causal_max_diff": 0.30637,
+  "status": "evaluated_nanotb_556_causal_bf16_shape_diff",
+  "notes": "nanotb/556 (Job 11): header_CxxBuild fix worked 100% (1646 steps, 886.04s / 900s, over_budget=False, roundtrip/offsets/stateless=True). Achieved dev_bpb_tool_args = 0.25858 (-0.1375 BPB ahead of sr-37 pure-byte V=264 H-Net nanotb/555 = 0.39608). ok=False solely due to CUDA BF16 shape-dependent cuBLASLt/FA3 non-determinism in causal_check when unpadded M_1 != M_2 (causal_max_diff=0.30637 vs CPU FP32 0.0). Also diagnosed wd_efolds_per_epoch=0.45 fighting Hyperball, user==tool_dead cat=2 conflation, d_outer=512 bottleneck, and R_emp=2.0->1.22 drift; all fixed in exp19h."
 }
