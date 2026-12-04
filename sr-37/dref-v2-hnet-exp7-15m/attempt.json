@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "3b646d61b51b5ba203b6df64c2e670e6e4091fde66f8c1a9314f133823d26bb5",
+  "dev_bpb": null,
+  "notes": "Exp 7 (15m screen, seniority-preserving swap for exp6): ConceptHNet D_byte=1024==D_main (70-matrix PE-NorMuonH) + PunctLex(mode=2) + pos_mw2 + AsyncCorpusPrep (--_cpu_prep_worker overlapped fit+retok+pretag+hash behind GPU preflight: +85-110 extra 32K steps) + 21-source --arg_only_warmup 1 ([0,T//12) masked, [T//12,T//4) <tool_args> cat 6|7 only, [T//4,T) all 9 cats: -6.01 mbpb #1 3-seed Wave-3c CRN mean, -15.94 mbpb copy BPB, -1.663 mbpb 2-seed 130M confirmation nanotb/627) + shuffled resolved=1-first val_doc_ids fix + 10-cand Hyperball spherical SWA/EMA pool."
+}

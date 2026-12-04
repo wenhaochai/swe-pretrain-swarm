@@ -1,5 +1,0 @@
-{
-  "submission_sha256": "71bc00c29a5f63cefeedf2ef29aa7e8febea2ea9e5c3c29389bf58a878c39b19",
-  "dev_bpb": null,
-  "notes": "Exp 6 (15m screen, seniority-preserving swap for exp5): ConceptHNet full-rank D_byte=1024==D_main (coord_align=1 + emb_1d_init=1 + hnet_outer_muon=all: -0.492 BPB CRN) + PunctLex mode=2 (_punctlex_surface_rows, P^2==P, fold_diff==0.0, 2/2 seeds -9.64 mbpb on ConceptHNet + -16.92 mbpb in #542ba2b) + pos_mw2 (--max_wins_per_sess 2 disjoint scored-suffix <tool_args> buckets + eff_L calibration: -42.90 mbpb 4/4 seeds in #005ff05) + --fold_piece_tau 0 (eliminates +20.41 mbpb 0/3-seed unseen-repo OOF trap + frees +20s steps) + bpb.py-exact eos_id holdout stripping + real-wall loop controller (score_reserve=56s, post_reserve=18s -> ~888.5s <= 900s)."
-}
