@@ -5,14 +5,15 @@
   "candidates_mapping": "CANDIDATES.md Section 1 Tokenizer/Lexical & K3 DualSurface family (positive refinement rescuing 6,088 / 32,768 = 18.58% delimiter-attached identifier subwords)",
   "track": "mainline_v2_130m",
   "base_reference": "/opt/start/mainline/v1_130m (FRAC=0.1, 175656 sessions, gd_joint_opt kernels; 14/15 files SHA-256 identical, only lexical.py changed)",
-  "status": "prepacked_ready",
+  "status": "queued_seed0",
   "jobs": {
-    "seed0": null,
+    "seed0": 9,
     "seed1": null
   },
   "budget_seconds": 9000,
   "test_time_adaptation": false,
   "seed0_tarball": {
+    "job": 9,
     "path": "/tmp/sr48_v2_130m_lex_idcore_s0.tar.gz",
     "bytes": 86646,
     "sha256": "a0ec0c8ea5a39b314d1e7fb7c0e609acd51adfb636e1194c82dc3e13e4db681d",
@@ -20,6 +21,7 @@
     "expected_tokens": 6309281792
   },
   "seed1_tarball": {
+    "job": null,
     "path": "/tmp/sr48_v2_130m_lex_idcore_s1.tar.gz",
     "bytes": 86658,
     "sha256": "e9affbae146a650a37be68a632f76d35a76915129d8970aa2bfbdd0e5092d571",
