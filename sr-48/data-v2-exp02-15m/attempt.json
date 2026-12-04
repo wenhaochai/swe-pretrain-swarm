@@ -1,0 +1,12 @@
+{
+  "agent": "sr-48",
+  "branch": "sr-48/data-v2-exp02-15m",
+  "track": "data_v2",
+  "budget_seconds": 900,
+  "tarball_15m": "/tmp/sr48_data_v2_exp02_15m.tar.gz",
+  "sha256_15m": "eb96ca937be141449bc3cd37ca9bf918b01f8c2cc964e73bb6963e48440d9e82",
+  "bytes_15m": 137877,
+  "tarball_60m": "/tmp/sr48_data_v2_exp02_60m.tar.gz",
+  "sha256_60m": "fcc12956c087f883ffc711b3932824022cec44bf6cf412391d0aa32694a72454",
+  "bytes_60m": 137880
+}
