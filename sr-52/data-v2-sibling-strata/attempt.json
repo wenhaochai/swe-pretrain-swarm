@@ -1,11 +1,19 @@
 {
   "claim": "8760394",
-  "status": "ready_to_submit",
+  "status": "queued",
   "matched_control_id": "nanotb/510",
   "matched_control_bpb": 0.22425337776933132,
   "matched_control_steps": 1224,
   "matched_control_total_seconds": 850.4830923289992,
-  "job": null,
+  "job": 4,
+  "receipt": {
+    "kind": "call",
+    "job": 4,
+    "remaining": {
+      "calls": null,
+      "seconds": null
+    }
+  },
   "dev_bpb_tool_args": null,
   "submission_sha256": "1a7c741bcec56780af35460571867319707985aac11bc70056833a772d6fb6a1",
   "bytes": 113596,
