@@ -75,7 +75,7 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--frac", type=float, default=FRAC, help="Fraction of 1-epoch all-data session order (0 < frac <= 1)")
-    ap.add_argument("--lr_mult", type=float, default=0.90)
+    ap.add_argument("--lr_mult", type=float, default=0.72)  # sr-70 [V2] O4: token-horizon LR transfer (was 0.90)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--layers", type=int, default=12)
     ap.add_argument("--hidden", type=int, default=512)
@@ -340,6 +340,7 @@ def save_submission_checkpoint(
 def main():
     t_proc0 = time.perf_counter()
     args = parse()
+    args.seed = 1  # sr-70: seed-1 arm of [V2][130m] O4 lr_mult 0.72
     use_cuda = torch.cuda.is_available()
     backend = "nccl" if use_cuda else "gloo"
     use_ddp = "RANK" in os.environ and "WORLD_SIZE" in os.environ
@@ -523,7 +524,7 @@ def main():
                 lr_cur = 0.0
             adam_lr_cur = peak_adam_lr * (lr_cur / max(1e-12, peak_lr))
             af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur, head_drop_cur = compute_aux_schedules(
-                t_frac, has_conj_vocab=has_conj_vocab, use_mtp=False, anneal_min=anneal_min  # sr-70 K1: MTP knockout
+                t_frac, has_conj_vocab=has_conj_vocab, use_mtp=True, anneal_min=anneal_min
             )
             w_lut_cur = (
                 af_dead * w_dead_lut

@@ -1,0 +1,4 @@
+{"agent": "sr-70", "candidate": "O4 (new): lr_mult 0.90 -> 0.72", "issue": "66884b2", "base": "/opt/start/mainline/v1_130m",
+ "change": "train.py:78 --lr_mult default 0.72",
+ "seed0": {"tarball_sha256": "6107e97b3d78777da8f1bc38e1f7c8679fce1d88e6737599c74924d1f2980100", "job": null, "status": "packed"},
+ "seed1": {"tarball_sha256": "dc98b2f3ccf9197ddc30bc11861dcd97169d3b35bef03086183d514d8bc3244e", "job": null, "status": "packed"}}
