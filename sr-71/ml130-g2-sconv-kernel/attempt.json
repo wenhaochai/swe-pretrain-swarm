@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "64452fa6950a2b4e7e05519912ee84454312a657aea4a167258a08f5d1b5a3de",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "notes": "Builds-on: sr-71/ml130-g2-sconv-epilogue@693753d5. G2 phase 1 (#50f2bd4): sr71::sconv_res Triton op = static_sconv fwd + explicit-rn scale*y + residual [+bf16] epilogue (bit-identical to stock), backward via register_autograd with stock formulas. Self-contained: stock ref steps 1-200, exact restore, phase-1 steps 1-200 ([parity]), 3-arm ABBA stock/phase0/phase1 to step 680. Replaces job 8 (phase 0 only) in the queue."
+}
