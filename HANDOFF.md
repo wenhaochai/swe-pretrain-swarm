@@ -1,5 +1,5 @@
-Hypothesis #70839a3: stock 15-minute v2 gives the matched baseline for data selection experiments.
-Job 3: stock v2 control accepted and observed queued after confirmed withdrawal of queued v1 job 2; no score yet.
-Control: /workspace/sr52-data-v2-control15.tar.gz sha256 3bcba88e07d334f428b5c289b7b461fe7f5e8cb5e8c0c6fa62bec101b17736aa (790s target, 900s budget).
-Expected: valid baseline, not a claimed gain; reduced CPU preflight passed with local dump-keyword compatibility shim, not an official score.
-Next: obtain valid official job 3 result; compare #8760394 sibling sampling alone, retry the control if no valid baseline.
+Hypothesis: crop-local copy retagging and position-0 BOS replacement reduce train-eval mismatch on noninitial crops.
+Last submitted job 4: #8760394 (sr-52/data-v2-sibling-strata) queued against nanotb/510 (0.22425338); neither negative probe was submitted.
+Results: crop-local both +0.009309/+0.001774 (0/2); cropped-BOS +0.006034/-0.008209 (1/2 sign-flip, and v2 model.py sets bos_id=None).
+Decision: reject both on paired unseen-TRAIN evidence; keep stock session-global tags and stock mid-crop token 0.
+Next: monitor job 4 (#8760394) and pre-stage next clean high-leverage v2 data/setup tarball.

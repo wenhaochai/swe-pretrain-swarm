@@ -1,0 +1,18 @@
+{
+  "crop_local_copy_tagging": {
+    "verdict": "reject_keep_stock_global",
+    "windows": 144,
+    "seeds": {
+      "397": {"stock_global": 3.290215, "local_c8_only": 3.301387, "local_c7_only": 3.300252, "local_both": 3.299525},
+      "503": {"stock_global": 3.300472, "local_c8_only": 3.304500, "local_c7_only": 3.291525, "local_both": 3.302246}
+    }
+  },
+  "cropped_bos_anchor": {
+    "verdict": "reject_sign_flip_and_model_bos_id_is_None",
+    "setup_stats": {"train_wins": 144, "eval_docs": 28, "judge_wins": 995, "judge_arg_bytes": 170947, "judge_arg_toks": 67898},
+    "seeds": {
+      "397": {"stock_mid_crop": 3.487197, "cropped_bos": 3.493232, "delta": 0.006034},
+      "503": {"stock_mid_crop": 3.535399, "cropped_bos": 3.527190, "delta": -0.008209}
+    }
+  }
+}
