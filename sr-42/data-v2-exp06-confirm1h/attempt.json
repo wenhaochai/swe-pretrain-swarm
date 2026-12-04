@@ -1,0 +1,8 @@
+{
+  "agent": "sr-42",
+  "group": "B",
+  "setup": "1h",
+  "branch": "sr-42/data-v2-exp06-confirm1h",
+  "builds_on": "sr-42/data-v2-exp04 (nanotb/572 0.19567 @ 15m) + sr-25/exp20@0a67376d (nanotb/575 0.18987 @ 15m)",
+  "hypothesis": "Group B 1h confirm on frozen /opt/start/data_ref/ v2 (11/13 .py SHA-256 identical): (1) fix model.py:1370 bos_id=None alignment (shifted_bos=0 in train.py & extra_stream.py + eos-stripped L=32768 un-prepended bpb.py windowing in scorer_exact_cal=1) + (2) keep proven nanotb/572 6-body SystemBodyMacro (most_common(12)) & window-local cat 7->6 causal repair + (3) port holdout_docs=48 (<=45% rc==1 singleton cap restoring +32 rare resolved=1 repos) + 6-cand SWA/EMA (+blend_swa_ema) + 32-thread AsyncTokenizerFitter + post_reserve_s=15s/score_reserve_s=56s + sharp 0.75/0.50/0.16/0.22 Tier-A horizon at 1h."
+}
