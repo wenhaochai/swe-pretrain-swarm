@@ -1,9 +1,10 @@
 {
   "agent": "sr-53",
-  "reference": "sr-53/ink-v2-control15 (job 5: 0.221347 in 847.47s, 1232 steps)",
+  "reference": "sr-53/ink-v2-control15 (job 5 / nanotb/546: 0.221347 in 847.47s, 1232 steps)",
   "parent_submission_sha256": "aa6fb69157dad2730dbb4937cd861c8e8cda9c6cca43ea2933494d6a8f7b6a19",
-  "status": "running",
+  "status": "completed",
   "job": 7,
+  "official_id": "nanotb/560",
   "smoke_job": 6,
   "smoke_official_id": "nanotb/547",
   "smoke_status": "completed",
@@ -40,6 +41,21 @@
     "bpb_tool_args": 4.743394028650571,
     "seconds": 16.809560775756836
   },
-  "dev_bpb_tool_args": null,
-  "total_seconds": null
+  "ok": true,
+  "over_budget": false,
+  "steps": 1233,
+  "clock_seconds": 612.60814,
+  "train_wall_seconds": 807.9684550280217,
+  "score_seconds": 39.460665196878836,
+  "total_seconds": 847.4405267785769,
+  "dev_bpb_tool_args": 0.22159119339979302,
+  "dev_bpb": 0.22041425320913524,
+  "dev_bpb_tool_call": 0.19791416303024809,
+  "dev_bpb_reply": 0.384222501909736,
+  "cuda_events_ms": {
+    "S1": {"fwd_trunk": 98.07, "ce_mtp": 12.16, "bwd": 300.22, "opt": 13.96, "total": 424.4},
+    "S2": {"fwd_trunk": 99.68, "ce_mtp": 12.85, "bwd": 303.16, "opt": 18.81, "total": 434.51},
+    "S3": {"fwd_trunk": 102.37, "ce_mtp": 9.94, "bwd": 311.49, "opt": 14.98, "total": 438.78}
+  },
+  "verdict": "null/sub-ms (+1 step: 1233 vs 1232, S2 opt -0.58ms, pure-GPU step_s 436.4ms vs 436.8ms; fwd_trunk+bwd = 92.6% of step)"
 }
