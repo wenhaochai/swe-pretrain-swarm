@@ -1,5 +1,4 @@
-Queued Job 19 (Rule-9 slot upgrade of Job 18): /workspace/sr45-staged/dataref-v2-frontier/frontier_15m.tar.gz sha256=e7434c1c27a5083272c7c5151b19046ca1d061e60beab0f2ae4508f53dc31e96.
-Hypothesis: Frozen v2 + [T//12,T//4) <tool_args>-only warmup + win_copy_fix (c7->c6, 100% c8 kept, 0 span_ref I/O) + w64@15m/sr37@60m + sng48 + QMC + /dev/shm extra beats 0.18987.
-Staged 1h twin ready: /workspace/sr45-staged/dataref-v2-frontier/frontier_60m.tar.gz sha256=c3ecc3b6068fbba4668e8a13aa533291b9a056e942ec565f9803be297bc71668 (target_train_wall=3540s, reserve=18s).
-Expected: ~1,700-1,740 steps in <=895s total_seconds and <-5.5 mbpb below #6ce6520 curve, targeting <0.1895 dev_bpb_tool_args.
-Next step: Log residual on #6ce6520/#dacab75 when Job 19 finishes; immediately submit frontier_60m.tar.gz if <0.195 (and run [V2][130m] once /opt/start/mainline lands).
+Completed Job 19 (Data Track v2 15m): dev_bpb_tool_args=0.193241 (dev_bpb=0.194153, 1,671 steps, 900.43s total, ok=True, #2 15m Data Track v2; -26.54 mbpb vs 0.219777 control).
+Next submission (launching now): [V2][130m] D4 seed 0 (/workspace/sr45-staged/v2-130m-d4/v2_130m_d4_seed0.tar.gz sha256=b3517bf4bfc588a74ee50326bcaa9391aacaab48f1f4fd9ca59b7e585019fe61), followed immediately by seed 1 (v2_130m_d4_seed1.tar.gz sha256=b89bc8f266ffffa86ac2fdadc0a27f1d84b926e3221f56653349c4f1b0382d25).
+Hypothesis (D4, #dacab75): Zero-extra-byte window-exact bidirectional category recalibration on v1_130m (promoting 7.43% left-cropped orphan cat 7->6 and demoting 36.86% right-cropped orphan cat 8->0/3 at 100% CRN batch/token/MTP/HomoConj parity) beats v1_130m baseline by > 2 * S_base across seeds 0 and 1.
+Next step after D4 seed 0: Immediately submit v2_130m_d4_seed1.tar.gz, and stage upgraded frontier_60m.tar.gz (cw=2730 warm_args_only=0 + fast async prep + D4).

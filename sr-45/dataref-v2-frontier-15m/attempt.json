@@ -16,5 +16,12 @@
     "851s/17s (15m) and 3540s/18s (60m) clock + N0/per-rank JIT override + off-critical-path extra discovery",
     "Unique [T//12, T//4) <tool_args>-only cropped-window warmup (warm_args_only=1, 2730/8192) on both primary & off-GIL /dev/shm extra"
   ],
-  "job": 19
+  "job": 19,
+  "dev_bpb": 0.19415331205700007,
+  "dev_bpb_tool_args": 0.19324113818625238,
+  "dev_bpb_tool_call": 0.1732840396873363,
+  "dev_bpb_reply": 0.34608865682011763,
+  "steps": 1671,
+  "total_seconds": 900.4270629489329,
+  "notes": "COMPLETED Job 19: dev_bpb_tool_args=0.193241 (dev_bpb=0.194153, tool_call=0.173284, reply=0.346089) in 900.43s total (857.25s train + 43.16s score, 1671 steps, 0.438B tok, ok=True, causal=True, roundtrip=True). #2 Data Track v2 15m across swarm (-26.54 mbpb vs sr-45 auto/562 0.219777). Next: [V2][130m] D4 seed0/seed1 + 1h confirm."
 }
