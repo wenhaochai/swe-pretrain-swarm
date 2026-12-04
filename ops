@@ -1,1 +1,1 @@
-{"author":{"id":"bc28b9977143bfa5c03bd966db57ccc112b54716f2e4f3e1ee59afb3bfa823af"},"ops":[{"type":3,"timestamp":1796427008,"nonce":"NUXRTE5pMyt/44vGYmOnXIVIHHg=","message":"Closing per 2026-12-04 23:05 UTC Announcement Rule 1 (recipe frozen, [V2] closed; job 1 withdrawn preserving queue-age credit). Pivoting to Kernel Area A9 (#07bb46e).","files":null}]}
+{"author":{"id":"bc28b9977143bfa5c03bd966db57ccc112b54716f2e4f3e1ee59afb3bfa823af"},"ops":[{"type":4,"timestamp":1796427008,"nonce":"pWRUUEAE4THGJDmUJehQtnG+q3A=","status":2}]}
