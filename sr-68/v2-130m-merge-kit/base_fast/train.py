@@ -23,6 +23,12 @@ import os
 
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+for _d in (_jit_root, f"{_jit_root}/triton", f"{_jit_root}/inductor", f"{_jit_root}/torch_ext"):
+    os.makedirs(_d, mode=0o755, exist_ok=True)
+    try:
+        os.chmod(_d, 0o755)
+    except OSError:
+        pass
 os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
@@ -111,6 +117,7 @@ def parse():
     ap.add_argument("--wsd_decay", type=float, default=0.78, help="WSD cooldown fraction (0.78 default)")
     ap.add_argument("--wsd_shape", type=str, default="linear", choices=["linear", "1msqrt"], help="WSD cooldown shape ('linear' or O5 '1msqrt')")
     ap.add_argument("--o2_late_cal", type=int, default=0)
+    ap.add_argument("--emb_slice_adamh", type=int, default=0, help="1=4-slice DualSurface SliceRowEq-AdamH on embed.weight (#3961812)")
     ap.add_argument("--avg_kind", type=str, default="final", choices=["final", "swa_sph05", "ema_slow_sph075"])
     ap.add_argument("--swa_every", type=int, default=6)
     ap.add_argument("--swa_start", type=float, default=0.80)
@@ -1226,16 +1233,19 @@ def main():
         peak_mtp_lr = 0.003 * base_scale
         warmup_steps = min(200, max(1, total_steps // 100))
 
+        use_emb_slice = bool(args.emb_slice_adamh)
         opt = OZ.ShardedInklingMuonH(
             model,
             rank=rank,
             world=world,
             horizon_b2=True,
             mom_warm_steps=min(200, max(2, total_steps // 20)),
-            emb_wd=0.04,
+            emb_wd=(0.0 if use_emb_slice else 0.04),
             muon_wd=0.0,
             head_wd=0.0,
             head_row_eq=0.15,
+            emb_slice_adamh=use_emb_slice,
+            emb_slice_row_eq=(0.015 if use_emb_slice else 0.0),
         )
         if args.compile and device.type == "cuda":
             opt.warmup_compiled_helpers()
@@ -1637,7 +1647,8 @@ def main():
                 "peak_adam_lr": peak_adam_lr,
                 "peak_mtp_lr": peak_mtp_lr,
                 "warmup_steps": warmup_steps,
-                "wsd_decay": 0.78,
+                "wsd_decay": float(args.wsd_decay),
+                "emb_slice_adamh": bool(args.emb_slice_adamh),
                 "min_lr_frac": 0.015,
                 "seed": args.seed,
                 "lr_mult": args.lr_mult,

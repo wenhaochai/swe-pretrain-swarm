@@ -35,6 +35,7 @@ COMPONENT_FLAGS = {
     "forge_rare": ["--forge_rare", "1"],
     "piecetau": ["--fold_piece_tau", "1"],
     "O2": ["--o2_late_cal", "1"],
+    "emb_slice_adamh": ["--emb_slice_adamh", "1"],
     "O4": ["--lr_mult", "0.72"],
     "O5": ["--wsd_shape", "1msqrt"],
     "wsd_decay045": ["--wsd_decay", "0.45"],
@@ -195,7 +196,7 @@ if __name__ == "__main__":
             components=[
                 "D9", "D4_wincats", "D5b", "doc_pack", "snake_qfix", "D8", "homoconj_bpe",
                 "lex_idcore", "lex_punct", "forge_rare", "piecetau",
-                "O1b", "O2", "O4", "O5", "G2", "G5", "G6",
+                "O1b", "O2", "emb_slice_adamh", "O4", "O5", "wsd_decay045", "G2", "G5", "G6",
             ],
             seed=0,
             smoke=False,
