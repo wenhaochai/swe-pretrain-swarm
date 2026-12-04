@@ -10,5 +10,16 @@
   "submission_sha256": "4d73acaefae7eaa56a16dfc48576b4da60087a8bee2e515b481e54a20da3a0bb",
   "bytes": 86814,
   "test_time_adaptation": false,
-  "hypothesis": "Main Line v2 [V2][130m] D1 seed 1 (#5347eed): filter /data/train/extra/* to resolved == 1 while keeping 100% of /data/train at exact v1_130m seed-1 token/window/step parity (6,284,799,836 stream tokens, 191,796 windows, 11,987 steps vs host baseline mean 0.152205, accept < 0.151205)."
+  "hypothesis": "Main Line v2 [V2][130m] D1 seed 1 (#5347eed): filter /data/train/extra/* to resolved == 1 while keeping 100% of /data/train at exact v1_130m seed-1 token/window/step parity (6,284,799,836 stream tokens, 191,796 windows, 11,987 steps vs host baseline mean 0.152205, accept < 0.151205).",
+  "seed0_result": {
+    "job": 10,
+    "nanotb_id": "nanotb/644",
+    "dev_bpb_tool_args": 0.15007049830521452,
+    "dev_bpb": 0.15545202325270133,
+    "dev_bpb_tool_call": 0.13538156193596806,
+    "dev_bpb_reply": 0.30157175400792446,
+    "dev_bpb_all": 0.31354195645097077,
+    "steps": 12034,
+    "total_seconds": 4159.16122502787
+  }
 }
