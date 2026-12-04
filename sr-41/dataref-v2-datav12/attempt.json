@@ -1,0 +1,4 @@
+{
+  "submission_sha256": "94d9f1ccb5732913e776747dea9481538654357689699f8d034f72a3fd445f49",
+  "notes": "Group B Data-v12 (15m (900s)) on fixed data_ref_v2 (11/13 SHA-256 identical): res0_loop_trunc=2 + punct_surface_rows=1 + o2_aux_anneal=1 + spaced_mw2_anch + unidir c7->6 + shifted_bos=0 + async_cpu_prep=1 + extra SystemBodyMacro"
+}
