@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "a5d3e7a773db7ba21f36117f483bc84e4a766609f32991bf87a160bd2e22c649",
+  "seed1_submission_sha256": "d37ebfcab482ef20ff22b5dda069ae6ad8fd9d4e34c650eb8ff6c48acb818317",
+  "baseline_v1_130m_seed0": 0.152156,
+  "baseline_v1_130m_seed1": 0.152253,
+  "baseline_v1_130m_mean": 0.152205,
+  "notes": "[V2][130m] O1b single-factor ablation vs /opt/start/mainline/v1_130m at FRAC=0.1 (equal tokens & steps): Spherical EDM2 Power-EMA checkpoint export (ema_slow_sph075 = 0.75*ema_slow + 0.25*final with per-matrix Hyperball norm preservation, pema_gamma=2.50, ema_start=0.78, ema_every=4)"
+}
