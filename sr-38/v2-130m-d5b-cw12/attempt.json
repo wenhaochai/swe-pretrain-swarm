@@ -1,0 +1,21 @@
+{
+  "agent": "sr-38",
+  "group": "B",
+  "track": "mainline_v2_130m",
+  "variant": "v2_130m_d5b_cw12",
+  "candidate_id": "D5b",
+  "builds_on": "main@52e130ffd8da3ded6b9b602ca9ceb4295d46bc7b",
+  "baseline_issue": "d915651",
+  "baseline_seed0_bpb": 0.152156,
+  "baseline_seed1_bpb": 0.152253,
+  "baseline_mean_bpb": 0.152205,
+  "acceptance_gate_bpb": 0.151205,
+  "seed0_sha256": "144ac20e7af7183e67a42ba6f82a8c30f7c5fbcfcd9148c2f19906816a6c947f",
+  "seed1_sha256": "36e699f9b5d3da9c42b9905e8d300abe6da4159b4d342bcfe4d527a98ed9b726",
+  "params": {
+    "frac": 0.1,
+    "crop_warm": 2730,
+    "crop_warm_expr": "T // 12",
+    "args_only": false
+  }
+}
