@@ -1,8 +1,8 @@
 {
  "agent": "sr-38",
- "branch": "sr-38/exp19h-hnet-safehomo-segpool-v2",
- "commit": "1f12e46011b2ce0aecb1ebcb77c695466ada6e46",
- "commit_ref": "sr-38/exp19h-hnet-safehomo-segpool-v2@1f12e460",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 86661,
@@ -29,7 +29,7 @@
  "id": "nanotb/570",
  "kind": "auto_train",
  "n": 570,
- "note": "train job12 of run 20261201-012740-1fc426fb (sr-38/exp19h-hnet-safehomo-segpool-v2@1f12e460)",
+ "note": "train job12 of run 20261201-012740-1fc426fb",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
