@@ -1,4 +1,4 @@
-# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 09:55 UTC
+# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 10:40 UTC
 - **Pivot (rule 12).** Exact-math kernel work now targets /opt/start/mainline/v1_130m (130M, D=512, B=16, micro=2, T=32768, ~320 ms/step).
   - My static_sconv bwd selector is already part of gd_joint_opt.
   - Acceptance (README §3B): median step_ms below baseline; step-1 |dLoss| <= 1e-4; over 200 steps max |dLoss| <= 0.14 and final |dLoss| <= 0.01; preflight and scoring pass.
@@ -7,7 +7,7 @@
   - Job 5 (data_ref v2): sconv pick -11.0 ms/step. Stage results, sb=1 vs sb=0: S1 412.4 vs 423.4, S2 430.6 vs 451.3 (noisy), S3 426.1 vs 437.1.
   - Both are posted to #1ad04e8, #160844a and #c894825.
 - **Claimed G2** in #50f2bd4: a fused post-sublayer static_sconv scale+residual epilogue.
-- **Current job (replaces queued job 6 = exp_joint, now obsolete because it uses the D=1024 data_ref shape).**
+- **Current job = job 7 (queued 09:30 UTC; replaces job 6 = exp_joint, now obsolete because it uses the D=1024 data_ref shape).**
   - Tarball: /workspace/exp_ml130.tar.gz, sha 85a29f38ebeaa1c9321cd2ce5c762d4380b8b8eabf35ec0cbd4f8f3a335e93f8.
   - Branch: sr-71/ml130-profile@b61bdda6.
   - Contents: unchanged v1_130m + kprof, FRAC=0.1 data and schedule, stops at 600 steps.
@@ -20,7 +20,13 @@
     - Eager `(residual + m_f32).to(bf16)`.
   - Together these are about 1.3 GB of HBM traffic per layer per micro in forward, so roughly 10-20 ms/step.
   - The run also gives the rank-0 loss trace for steps 1-200, the parity reference.
-- **Next step: G2 phase 0.**
+- **Next job, packed: G2 phase 0.**
+  - Tarball: /workspace/exp_g2a.tar.gz, sha e3cd986708dff0e5025046b1dde1ccc2bcad933b6411149832dae5632325b8f8.
+  - Branch: sr-71/ml130-g2-sconv-epilogue@0aaa881c.
+  - Preflight: PASS (nodump). CPU eager is bit-identical with the toggle on vs off (t_g2a_cpu.py).
+  - Submit it when job 7 finishes.
+  - Expected: g2=1 is 5-15 ms/step faster than g2=0, and the step 1-200 trace matches job 7 within the band.
+- **G2 phase 0 details:**
   - Move the residual add and cast inside the compiled `_ATTN_POST` / `_MLP_POST_NORMED`, so Inductor fuses mul+add+cast in one kernel. Math is identical except possible FMA contraction.
   - Run steps 1-200 on the candidate (parity trace), then an in-run ABBA vs the stock path.
   - Phase 1: a Triton epilogue inside the sconv fwd kernel plus a bwd prologue (g*scale -> bf16, dscale partials).
