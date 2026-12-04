@@ -231,6 +231,8 @@ def parse():
     ap.add_argument("--adaptive_multi_win", type=int, default=0)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
+    ap.add_argument("--max_wins_per_sess", type=int, default=2,
+                    help="Max disjoint <tool_args>-positive windows per >T session per epoch when one_win_per_sess=1")
     ap.add_argument("--ctx_warmup", type=int, default=2730)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
@@ -356,8 +358,10 @@ def parse():
     ap.add_argument("--eval_curve", type=int, default=0,
                     help="1=enable mid-training [0.25,0.50,0.75] gap_probe curve; 0=skip mid-run evals in speedrun")
     ap.add_argument("--fold_val_temp", type=int, default=1)
-    ap.add_argument("--fold_piece_tau", type=int, default=1,
-                    help="1=4-fold repo-disjoint OOF-gated 6-class compile-away FoldedPieceTau on lm_head")
+    ap.add_argument("--fold_piece_tau", type=int, default=0,
+                    help="1=4-fold repo-disjoint OOF-gated 6-class compile-away FoldedPieceTau on lm_head (0=scalar 1/T* only)")
+    ap.add_argument("--punct_surface_rows", type=int, default=2,
+                    help="0=LEX.surface_rows; 1=1-delim PunctLex; 2=multi/trail-delim PunctLex (P^2==P, fold_diff==0)")
     ap.add_argument("--val_res1_only", type=int, default=1)
     ap.add_argument("--paired_suite", type=str, default="")
     ap.add_argument("--b1_layers", type=int, default=16)
@@ -371,7 +375,9 @@ def parse():
     ap.add_argument("--b1_post_reserve_s", type=float, default=150.0)
     ap.add_argument("--b1_arm_ids", type=str, default="")
     ap.add_argument("--holdout_docs", type=int, default=48)
-    ap.add_argument("--post_reserve_s", type=float, default=38.0)
+    ap.add_argument("--post_reserve_s", type=float, default=18.0)
+    ap.add_argument("--score_reserve_s", type=float, default=0.0,
+                    help="If >0, override score_reserve_s subtracted from clock.budget_seconds() (0.0=auto)")
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m1_layers", type=int, default=16)
     ap.add_argument("--m1_hidden", type=int, default=0)
@@ -412,6 +418,8 @@ def parse():
                     help="1=trunk-matched 1/sqrt(D) Gaussian embed init for DualSurface + SmearGate")
     ap.add_argument("--hnet_outer_muon", type=str, default="all",
                     help="Outer 2D matrix optimizer routing: 'all', 'blocks', or 'none'")
+    ap.add_argument("--hnet_intra_prefix", type=int, default=0,
+                    help="1=open-chunk causal prefix mean enrichment into D_0; 0=off")
     ap.add_argument("--hnet_ckpt_outer", type=int, default=1,
                     help="1=gradient-checkpoint outer encoder/decoder blocks")
     ap.add_argument("--eval_context", type=int, default=32768, help="Eval context length (0=seq_len)")
@@ -858,6 +866,57 @@ def _extract_repo_hash_str(s: str, user_start: int = 0) -> int:
     if not c:
         return 0
     return _hash64_nonzero(c.most_common(1)[0][0].encode("utf-8"))
+
+
+_PUNCTLEX_ALNUM_RE = re.compile(rb"[a-z0-9_]+")
+_PUNCTLEX_DIGIT_RE = re.compile(rb"[0-9]")
+_PUNCTLEX_HAS_ALPHA_RE = re.compile(rb"[a-z]")
+_PUNCTLEX_LEAD_DELIM_GE2_RE = re.compile(rb"^([!#$%&'()*+,\-./:;<=>?@\[\]^`{|}~])([a-z0-9_]{2,})$")
+_PUNCTLEX_TRIM_BYTES = b" !#$%&'()*+,-./:;<=>?@[]^`{|}~\"'\\"
+
+
+def _punctlex_surface_rows(pieces, canonical, specials=(), mode: int = 2) -> torch.Tensor:
+    """Delimiter-aware DualSurface row table (`P^2 == P` idempotent, `fold_diff == 0.0`, 0 `lexical.py` edits).
+    mode=1: rescues 1-leading-delim alpha stems>=2 (.attr, /path, -flag) + non-indent operators.
+    mode=2: also rescues multi/trailing-delim alpha stems>=2 (--flag, \"/path, foo\",, (self)).
+    """
+    V = len(pieces)
+    out = np.repeat(np.arange(V, dtype=np.int64)[:, None], 3, axis=1)
+    dictionaries = [{}, {}, {}]
+    special = set(int(s) for s in specials)
+    n_can = len(canonical) if canonical is not None else 0
+    for i, raw in enumerate(pieces):
+        if not raw or i in special:
+            continue
+        c_idx = int(canonical[i]) if (canonical is not None and i < n_can) else i
+        c = pieces[c_idx] if 0 <= c_idx < V else raw
+        norm = c.strip(b" ").lower()
+        if norm and _PUNCTLEX_ALNUM_RE.fullmatch(norm):
+            numerical = _PUNCTLEX_DIGIT_RE.sub(b"#", norm)
+            keys = ((0, norm), (1, numerical[:3]), (2, numerical[-3:]))
+        else:
+            m = _PUNCTLEX_LEAD_DELIM_GE2_RE.match(norm) if norm else None
+            if m is not None and _PUNCTLEX_HAS_ALPHA_RE.search(m.group(2)):
+                stem = m.group(2)
+                numerical = _PUNCTLEX_DIGIT_RE.sub(b"#", stem)
+                keys = ((0, stem), (1, numerical[:3]), (2, numerical[-3:]))
+            else:
+                core = norm.strip(_PUNCTLEX_TRIM_BYTES) if (int(mode) >= 2 and norm) else b""
+                if (
+                    len(core) >= 2
+                    and _PUNCTLEX_ALNUM_RE.fullmatch(core)
+                    and _PUNCTLEX_HAS_ALPHA_RE.search(core)
+                    and len(core.strip(b"_")) >= 2
+                ):
+                    numerical = _PUNCTLEX_DIGIT_RE.sub(b"#", core)
+                    keys = ((0, core), (1, numerical[:3]), (2, numerical[-3:]))
+                elif norm and (b"\n" not in c and b"\r" not in c and b"\t" not in c):
+                    keys = ((0, norm), (1, c), (2, c))
+                else:
+                    keys = ((0, c), (1, c), (2, c))
+        for j, (k, d) in enumerate(zip(keys, dictionaries)):
+            out[i, j] = d.setdefault(k, i)
+    return torch.from_numpy(out)
 
 
 def fit_copy_tokenizer(
@@ -1878,6 +1937,7 @@ def compute_selection_plan(
     ctx_warmup: int = 8192,
     uninvert_sampler: bool = True,
     wide64_prim_toks: float = 0.0,
+    max_wins_per_sess: int = 1,
 ):
     """Within-Repo PPS (`sr37`) or Target-Matched Stratified Anti-Repetition Sampling (`tmsars`), excluding `holdout_set`."""
     N = len(offs)
@@ -1886,7 +1946,17 @@ def compute_selection_plan(
 
     lens = (offs[:, 1] - offs[:, 0]).astype(np.int64)
     if one_win_per_sess:
-        eff_L = np.minimum(lens, T).astype(np.float64)
+        if int(max_wins_per_sess) > 1:
+            warm_mw = min(max(0, int(ctx_warmup)), max(1, T // 12))
+            stride_mw = max(1, T - warm_mw)
+            k_mw = np.where(
+                lens <= T,
+                1,
+                np.minimum(int(max_wins_per_sess), np.maximum(1, (lens + stride_mw // 2) // stride_mw)),
+            )
+            eff_L = np.where(lens <= T, lens.astype(np.float64), (k_mw * T).astype(np.float64))
+        else:
+            eff_L = np.minimum(lens, T).astype(np.float64)
     elif adaptive_multi_win:
         warm = min(max(0, int(ctx_warmup)), T // 4)
         stride_eff = max(1, T - warm)
@@ -2240,6 +2310,9 @@ class _ArgsSpanIndex:
         b = min(len(self.pref16) - 1, (int(abs_hi) + 15) >> 4)
         return int(self.pref16[b] - self.pref16[a]) if b > a else 0
 
+    def has_args(self, abs_lo: int, abs_hi: int) -> bool:
+        return self.count_window(abs_lo, abs_hi) > 0
+
     def wide64_primary_tokens(self, offs: np.ndarray, ctx_warmup: int = 8192) -> int:
         lens = np.maximum(0, offs[:, 1] - offs[:, 0])
         has = self.first_rel >= 0
@@ -2261,18 +2334,22 @@ def build_eval_aligned_bins(
     cats_mmap: np.ndarray = None,
     argdense_k: int = 1,
     args_idx: _ArgsSpanIndex = None,
+    max_wins_per_sess: int = 1,
 ):
-    """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`).
-    When `args_idx` is provided (`ad_k <= 1`), skips dead `0`-`<tool_args>` windows on `>T` sessions without
-    biasing multi-window density (preserving calibrated token frequencies).
+    """Packs `<=T` sessions intact and `>T` sessions via Rotating Eval-Aligned FFD (`L=T, S=T//2`).
+    When `args_idx` is provided (`ad_k <= 1`), skips dead `0`-`<tool_args>` windows on `>T` sessions (checking
+    strictly the scored suffix `[lo+sf, hi)`) and emits up to `max_wins_per_sess` disjoint-bucket windows on long trajectories.
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
+    stride_mw = max(1, T - warm)
+    mw_cap = max(1, int(max_wins_per_sess))
     ad_k = max(1, int(argdense_k))
     first_rel_arr = args_idx.first_rel if args_idx is not None else None
     last_rel_arr = args_idx.last_rel if args_idx is not None else None
+    has_args_fn = args_idx.has_args if args_idx is not None else None
     full_bins = []
     short_segs = []
     ep_i = int(epoch)
@@ -2293,7 +2370,53 @@ def build_eval_aligned_bins(
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
             f_rel = int(first_rel_arr[s_idx]) if first_rel_arr is not None else -1
             l_rel = int(last_rel_arr[s_idx]) if last_rel_arr is not None else -1
-            if ad_k > 1 and (args_idx is not None or cats_mmap is not None) and (n - T) > 1:
+            k_target = 1 if (mw_cap <= 1 or ad_k > 1) else min(mw_cap, max(1, (n + stride_mw // 2) // stride_mw))
+            if k_target > 1 and n_win > 1:
+                cands = []
+                pos_cands = []
+                for w in range(n_win):
+                    if w == 0:
+                        lo_w, hi_w, sf_w = slo, slo + T, 0
+                    elif w == n_win - 1:
+                        lo_w, hi_w, sf_w = shi - T, shi, warm
+                    else:
+                        lo_w = slo + w * S
+                        hi_w = lo_w + T
+                        sf_w = warm
+                    if cands and lo_w == cands[-1][0]:
+                        continue
+                    c = (lo_w, hi_w, sf_w)
+                    cands.append(c)
+                    if has_args_fn is not None and has_args_fn(lo_w + sf_w, hi_w):
+                        pos_cands.append(c)
+                pool_c = pos_cands if pos_cands else cands
+                m_pool = len(pool_c)
+                k_emit = min(k_target, m_pool)
+                if k_emit >= m_pool:
+                    picks = list(pool_c)
+                else:
+                    picks = []
+                    for j_b in range(k_emit):
+                        b_lo = (j_b * m_pool) // k_emit
+                        b_hi = max(b_lo + 1, ((j_b + 1) * m_pool) // k_emit)
+                        bucket = pool_c[b_lo:b_hi]
+                        picks.append(bucket[(ep_i + hv + j_b) % len(bucket)])
+                for j_b, pick in enumerate(picks):
+                    if ep_i * k_emit >= max(2, m_pool) and (n - T) > 1:
+                        reg_lo = (j_b * (n - T)) // k_emit
+                        reg_hi = max(reg_lo + 1, ((j_b + 1) * (n - T)) // k_emit)
+                        for try_k in range(8):
+                            z = (((hv + j_b + 1) * 0x9E3779B97F4A7C15) ^ (((ep_i * 17 + try_k + 1) + j_b * 31) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
+                            z = ((z ^ (z >> 30)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+                            lo_j = 0 if (j_b == 0 and (z & 7) == 0) else (reg_lo + int((z >> 3) % max(1, reg_hi - reg_lo)))
+                            sf_j = 0 if lo_j == 0 else min(warm, lo_j)
+                            c_lo_j = slo + lo_j
+                            c_hi_j = c_lo_j + T
+                            if (not pos_cands) or (has_args_fn is not None and has_args_fn(c_lo_j + sf_j, c_hi_j)):
+                                pick = (c_lo_j, c_hi_j, sf_j)
+                                break
+                    full_bins.append([(s_idx, pick[0], pick[1], pick[2])])
+            elif ad_k > 1 and (args_idx is not None or cats_mmap is not None) and (n - T) > 1:
                 z = (((hv + 1) * 0x9E3779B97F4A7C15) ^ ((ep_i + 1) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
                 z = ((z ^ (z >> 30)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
                 bos_cnt = (
@@ -2311,10 +2434,11 @@ def build_eval_aligned_bins(
                     for c_i in range(ad_k):
                         u = (base_u + c_i * 0.6180339887498949) % 1.0
                         cand_lo = int(u * span)
+                        cand_sf = 0 if cand_lo == 0 else min(warm, cand_lo)
                         if args_idx is not None:
-                            cnt = args_idx.count_window(slo + cand_lo, slo + cand_lo + T)
+                            cnt = args_idx.count_window(slo + cand_lo + cand_sf, slo + cand_lo + T)
                         else:
-                            sl_c = cats_mmap[slo + cand_lo : slo + cand_lo + T : 16]
+                            sl_c = cats_mmap[slo + cand_lo + cand_sf : slo + cand_lo + T : 16]
                             cnt = int(np.count_nonzero((sl_c == 6) | (sl_c == 7)))
                         if cnt > best_cnt:
                             best_cnt = cnt
@@ -2334,7 +2458,8 @@ def build_eval_aligned_bins(
                         lo = 0
                     elif lo_max > lo_min:
                         lo = lo_min + int((z >> 2) % (lo_max - lo_min + 1))
-                        if args_idx is not None and args_idx.count_window(slo + lo, slo + lo + T) == 0:
+                        sf_chk = 0 if lo == 0 else min(warm, lo)
+                        if args_idx is not None and args_idx.count_window(slo + lo + sf_chk, slo + lo + T) == 0:
                             lo = max(0, min(n - T, f_rel - warm))
                     else:
                         lo = lo_min
@@ -2342,7 +2467,10 @@ def build_eval_aligned_bins(
                     pos_wins = []
                     for w_i in range(n_win):
                         cand_lo = 0 if w_i == 0 else ((n - T) if w_i == n_win - 1 else w_i * S)
-                        if args_idx is None or args_idx.count_window(slo + cand_lo, slo + cand_lo + T) > 0:
+                        if pos_wins and cand_lo == pos_wins[-1]:
+                            continue
+                        cand_sf = 0 if cand_lo == 0 else min(warm, cand_lo)
+                        if args_idx is None or args_idx.count_window(slo + cand_lo + cand_sf, slo + cand_lo + T) > 0:
                             pos_wins.append(cand_lo)
                     if pos_wins:
                         lo = pos_wins[(ep_i + hv) % len(pos_wins)]
@@ -2491,6 +2619,7 @@ def pack_epoch_sharded_bins(
     cats_mmap: np.ndarray = None,
     argdense_k: int = 1,
     args_idx: _ArgsSpanIndex = None,
+    max_wins_per_sess: int = 1,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -2503,6 +2632,7 @@ def pack_epoch_sharded_bins(
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
                 cats_mmap=cats_mmap, argdense_k=argdense_k, args_idx=args_idx,
+                max_wins_per_sess=max_wins_per_sess,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -2515,6 +2645,7 @@ def pack_epoch_sharded_bins(
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
                         cats_mmap=cats_mmap, argdense_k=argdense_k, args_idx=args_idx,
+                        max_wins_per_sess=max_wins_per_sess,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -3184,6 +3315,7 @@ def _hnet_mcfg_extra(args, seq_len: int) -> dict:
         hnet_coord_align=bool(args.hnet_coord_align),
         hnet_emb_1d_init=bool(args.hnet_emb_1d_init),
         hnet_outer_muon=str(args.hnet_outer_muon),
+        hnet_intra_prefix=bool(args.hnet_intra_prefix),
         hnet_ckpt_outer=bool(args.hnet_ckpt_outer),
     )
 
@@ -3662,6 +3794,7 @@ def _run_main():
                     ctx_warmup=int(args.ctx_warmup),
                     uninvert_sampler=bool(args.uninvert_sampler),
                     wide64_prim_toks=wide64_prim_toks,
+                    max_wins_per_sess=int(args.max_wins_per_sess),
                 )
                 if args.phase2_frac > 0.0:
                     p_inc_p1, _, sel_stats_p1 = compute_selection_plan(
@@ -3681,6 +3814,7 @@ def _run_main():
                         ctx_warmup=int(args.ctx_warmup),
                         uninvert_sampler=bool(args.uninvert_sampler),
                         wide64_prim_toks=wide64_prim_toks,
+                        max_wins_per_sess=int(args.max_wins_per_sess),
                     )
                 else:
                     p_inc_p1, sel_stats_p1 = None, None
@@ -3893,7 +4027,8 @@ def _run_main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         reserve_s = 0.0 if smoke_mode else float(args.post_reserve_s)
-        score_reserve_s = 0.0 if smoke_mode else (180.0 if raw_budget_s >= 7200.0 else (75.0 if raw_budget_s >= 2400.0 else 54.0))
+        auto_sr_s = 180.0 if raw_budget_s >= 7200.0 else (62.0 if raw_budget_s >= 1800.0 else 56.0)
+        score_reserve_s = 0.0 if smoke_mode else (float(args.score_reserve_s) if float(args.score_reserve_s) > 0.0 else auto_sr_s)
         wall_so_far = time.perf_counter() - t_wall0
         tw_t = torch.tensor([wall_so_far], dtype=torch.float32, device=device)
         if use_ddp:
@@ -4008,7 +4143,8 @@ def _run_main():
 
                 for d in local_docs:
                     lo, hi = int(offs[d, 0]), int(offs[d, 1])
-                    n = hi - lo
+                    hi_eff = (hi - 1) if (hi > lo and int(toks[hi - 1]) == ctok.eos_id) else hi
+                    n = hi_eff - lo
                     if n < 2:
                         continue
                     pos = 0
@@ -4130,7 +4266,8 @@ def _run_main():
                 max_cache = 48000
                 for d in local_docs:
                     lo, hi = int(offs[d, 0]), int(offs[d, 1])
-                    n = hi - lo
+                    hi_eff = (hi - 1) if (hi > lo and int(toks[hi - 1]) == ctok.eos_id) else hi
+                    n = hi_eff - lo
                     if n < 2:
                         continue
                     pos = 0
@@ -4457,6 +4594,7 @@ def _run_main():
                     cats_mmap=cats_mmap,
                     argdense_k=int(args.argdense_k),
                     args_idx=args_idx,
+                    max_wins_per_sess=int(args.max_wins_per_sess),
                 )
 
             epoch_cache = {}
@@ -4510,9 +4648,14 @@ def _run_main():
                     ctok.bos_id,
                     ctok.eos_id,
                 )
-                surf_rows_all = LEX.surface_rows(
-                    ctok.pb, tagger.canon_lut, specials=surf_specials
-                ).to(device=device, dtype=torch.long)
+                if int(args.punct_surface_rows) > 0:
+                    surf_rows_all = _punctlex_surface_rows(
+                        ctok.pb, tagger.canon_lut, specials=surf_specials, mode=int(args.punct_surface_rows)
+                    ).to(device=device, dtype=torch.long)
+                else:
+                    surf_rows_all = LEX.surface_rows(
+                        ctok.pb, tagger.canon_lut, specials=surf_specials
+                    ).to(device=device, dtype=torch.long)
             if (not use_byte_tok) and int(args.use_in_surface) and surf_rows_all is not None:
                 model.surface_rows = surf_rows_all
                 LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
@@ -4953,12 +5096,14 @@ def _run_main():
             if use_ddp:
                 dist.broadcast(ctrl_t, src=0)
             member_clock0 = float(ctrl_t.item())
+            t_wall_loop0 = time.perf_counter()
 
             if m_max_steps == 0 and n_ens == 1 and not paired_mode:
                 pw_t = torch.tensor([time.perf_counter() - t_wall0], dtype=torch.float32, device=device)
                 if use_ddp:
                     dist.broadcast(pw_t, src=0)
                 wall_post_warm = float(pw_t.item())
+                t_wall_loop0 = time.perf_counter()
                 m_budget_s = max(15.0, eff_target_wall - wall_post_warm - reserve_s)
                 if rank == 0:
                     print(
@@ -4966,6 +5111,12 @@ def _run_main():
                         f"eff_target_wall={eff_target_wall:.1f}s reserve={reserve_s:.1f}s -> train_budget={m_budget_s:.1f}s",
                         flush=True,
                     )
+
+            def _member_elapsed_r0() -> float:
+                clk_dt = max(0.0, float(clock.total()) - member_clock0)
+                if m_max_steps == 0 and n_ens == 1 and not paired_mode:
+                    return max(clk_dt, max(0.0, float(time.perf_counter() - t_wall_loop0)))
+                return clk_dt
 
             step = 0
             stage_steps = 0
@@ -5083,7 +5234,7 @@ def _run_main():
                 )
                 if near_boundary:
                     if rank == 0:
-                        ctrl_t[0] = float(clock.total()) - member_clock0
+                        ctrl_t[0] = _member_elapsed_r0()
                     if use_ddp:
                         dist.broadcast(ctrl_t, src=0)
                     new_tot = float(ctrl_t.item())
@@ -5195,7 +5346,7 @@ def _run_main():
                 if use_two_phase and (not phase_box["p2"]) and t_frac_next >= float(args.phase2_frac):
                     if m_max_steps == 0 and not near_boundary:
                         if rank == 0:
-                            ctrl_t[0] = float(clock.total()) - member_clock0
+                            ctrl_t[0] = _member_elapsed_r0()
                         if use_ddp:
                             dist.broadcast(ctrl_t, src=0)
                         elapsed_s = float(ctrl_t.item())
@@ -5225,7 +5376,7 @@ def _run_main():
                 if cur_stage_idx + 1 < len(stages) and t_frac_next >= cur_end_frac:
                     if m_max_steps == 0 and not near_boundary:
                         if rank == 0:
-                            ctrl_t[0] = float(clock.total()) - member_clock0
+                            ctrl_t[0] = _member_elapsed_r0()
                         if use_ddp:
                             dist.broadcast(ctrl_t, src=0)
                         elapsed_s = float(ctrl_t.item())

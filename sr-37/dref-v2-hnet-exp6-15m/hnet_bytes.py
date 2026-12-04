@@ -802,6 +802,288 @@ def causal_affine_scan(x: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
     return torch.ops.hnet_bytes.causal_affine_scan_fwd(x, a)
 
 
+# ============================================================================== Zero-Intermediate Open-Chunk Prefix Mean (`CHUNK=256` Triton + CPU)
+if _HAS_TRITON:
+    @triton.jit
+    def _open_tile_fwd_kern(
+        E_ptr, B_ptr, TS_ptr, TNB_ptr,
+        N, D,
+        CHUNK: tl.constexpr, BD: tl.constexpr,
+    ):
+        m = tl.program_id(0).to(tl.int64)
+        db = tl.program_id(1)
+        d_offs = (db * BD + tl.arange(0, BD)).to(tl.int64)
+        d_mask = d_offs < D
+
+        acc = tl.zeros([BD], dtype=tl.float32)
+        nb = 1.0
+        base_t = m * CHUNK
+        for i in range(CHUNK):
+            t = base_t + i
+            in_t = t < N
+            mask = d_mask & in_t
+            bt = tl.load(B_ptr + t, mask=in_t, other=0).to(tl.int32)
+            is_b = bt != 0
+            et = tl.load(E_ptr + t * D + d_offs, mask=mask, other=0.0).to(tl.float32)
+            acc_next = tl.where(is_b, 0.0, acc + et)
+            nb_next = tl.where(is_b, 0.0, nb)
+            acc = tl.where(in_t, acc_next, acc)
+            nb = tl.where(in_t, nb_next, nb)
+
+        tl.store(TS_ptr + m * D + d_offs, acc, mask=d_mask)
+        if db == 0:
+            tl.store(TNB_ptr + m, nb)
+
+    @triton.jit
+    def _open_out_fwd_kern(
+        E_ptr, B_ptr, CNT_ptr, CARRY_ptr, OUT_ptr,
+        N, D,
+        CHUNK: tl.constexpr, BD: tl.constexpr,
+    ):
+        m = tl.program_id(0).to(tl.int64)
+        db = tl.program_id(1)
+        d_offs = (db * BD + tl.arange(0, BD)).to(tl.int64)
+        d_mask = d_offs < D
+        acc = tl.load(CARRY_ptr + m * D + d_offs, mask=d_mask, other=0.0).to(tl.float32)
+        base_t = m * CHUNK
+        for i in range(CHUNK):
+            t = base_t + i
+            in_t = t < N
+            mask = d_mask & in_t
+            bt = tl.load(B_ptr + t, mask=in_t, other=0).to(tl.int32)
+            is_b = bt != 0
+            et = tl.load(E_ptr + t * D + d_offs, mask=mask, other=0.0).to(tl.float32)
+            cnt = tl.load(CNT_ptr + t, mask=in_t, other=1).to(tl.float32)
+            acc_next = tl.where(is_b, 0.0, acc + et)
+            acc = tl.where(in_t, acc_next, acc)
+            out_v = tl.where(is_b, 0.0, acc / cnt)
+            tl.store(OUT_ptr + t * D + d_offs, out_v, mask=mask)
+
+    @triton.jit
+    def _open_tile_bwd_kern(
+        DZ_ptr, B_ptr, CNT_ptr, BTS_ptr, BTNB_ptr,
+        N, D,
+        CHUNK: tl.constexpr, BD: tl.constexpr,
+    ):
+        m = tl.program_id(0).to(tl.int64)
+        db = tl.program_id(1)
+        d_offs = (db * BD + tl.arange(0, BD)).to(tl.int64)
+        d_mask = d_offs < D
+
+        acc = tl.zeros([BD], dtype=tl.float32)
+        nb = 1.0
+        base_t = m * CHUNK
+        for ri in range(CHUNK):
+            t = base_t + (CHUNK - 1 - ri)
+            in_t = t < N
+            mask = d_mask & in_t
+            bt = tl.load(B_ptr + t, mask=in_t, other=0).to(tl.int32)
+            is_b = bt != 0
+            dzt = tl.load(DZ_ptr + t * D + d_offs, mask=mask, other=0.0).to(tl.float32)
+            cnt = tl.load(CNT_ptr + t, mask=in_t, other=1).to(tl.float32)
+            acc_next = tl.where(is_b, 0.0, acc + dzt / cnt)
+            nb_next = tl.where(is_b, 0.0, nb)
+            acc = tl.where(in_t, acc_next, acc)
+            nb = tl.where(in_t, nb_next, nb)
+
+        tl.store(BTS_ptr + m * D + d_offs, acc, mask=d_mask)
+        if db == 0:
+            tl.store(BTNB_ptr + m, nb)
+
+    @triton.jit
+    def _open_out_bwd_kern(
+        DZ_ptr, B_ptr, CNT_ptr, BCARRY_ptr, DE_ptr,
+        N, D,
+        CHUNK: tl.constexpr, BD: tl.constexpr,
+    ):
+        m = tl.program_id(0).to(tl.int64)
+        db = tl.program_id(1)
+        d_offs = (db * BD + tl.arange(0, BD)).to(tl.int64)
+        d_mask = d_offs < D
+        acc = tl.load(BCARRY_ptr + m * D + d_offs, mask=d_mask, other=0.0).to(tl.float32)
+        base_t = m * CHUNK
+        for ri in range(CHUNK):
+            t = base_t + (CHUNK - 1 - ri)
+            in_t = t < N
+            mask = d_mask & in_t
+            bt = tl.load(B_ptr + t, mask=in_t, other=0).to(tl.int32)
+            is_b = bt != 0
+            dzt = tl.load(DZ_ptr + t * D + d_offs, mask=mask, other=0.0).to(tl.float32)
+            cnt = tl.load(CNT_ptr + t, mask=in_t, other=1).to(tl.float32)
+            acc_next = tl.where(is_b, 0.0, acc + dzt / cnt)
+            acc = tl.where(in_t, acc_next, acc)
+            out_g = tl.where(is_b, 0.0, acc)
+            tl.store(DE_ptr + t * D + d_offs, out_g, mask=mask)
+
+
+def _cpu_open_prefix_fwd(e: torch.Tensor, prev_bnd: torch.Tensor, cnt_i32: torch.Tensor) -> torch.Tensor:
+    N, D = e.shape
+    if N == 0:
+        return torch.empty((0, D), dtype=torch.float32, device=e.device)
+    cs = torch.cat(
+        [torch.zeros((1, D), dtype=torch.float64, device=e.device), torch.cumsum(e.double(), dim=0)],
+        dim=0,
+    )
+    z = (cs[1:] - cs.index_select(0, prev_bnd.long() + 1)) / cnt_i32.to(torch.float64).unsqueeze(-1)
+    return z.to(torch.float32).contiguous()
+
+
+def _cpu_open_prefix_bwd(
+    dz: torch.Tensor,
+    b_u8: torch.Tensor,
+    cnt_i32: torch.Tensor,
+    next_bnd: torch.Tensor | None = None,
+) -> torch.Tensor:
+    N, D = dz.shape
+    if N == 0:
+        return torch.empty((0, D), dtype=torch.float32, device=dz.device)
+    b_bool = b_u8 != 0
+    if next_bnd is None:
+        rev_pos = torch.where(
+            b_bool.flip(0),
+            torch.arange(N - 1, -1, -1, dtype=torch.int64, device=dz.device),
+            torch.full((N,), N, dtype=torch.int64, device=dz.device),
+        )
+        next_incl = (-torch.cummax(-rev_pos, dim=0).values).flip(0)
+        next_bnd = torch.empty_like(next_incl)
+        if N > 1:
+            next_bnd[:-1] = next_incl[1:]
+        next_bnd[-1] = N
+    g = torch.where(
+        b_bool.unsqueeze(-1),
+        torch.zeros((N, D), dtype=torch.float64, device=dz.device),
+        dz.double() / cnt_i32.to(torch.float64).unsqueeze(-1),
+    )
+    gs = torch.cat([torch.zeros((1, D), dtype=torch.float64, device=dz.device), torch.cumsum(g, dim=0)], dim=0)
+    de_raw = gs.index_select(0, next_bnd.long()) - gs[:-1]
+    return torch.where(b_bool.unsqueeze(-1), torch.zeros_like(de_raw), de_raw).to(torch.float32).contiguous()
+
+
+if not (hasattr(torch.ops, "hnet_bytes") and hasattr(torch.ops.hnet_bytes, "open_prefix_mean_fwd")):
+    @torch.library.custom_op("hnet_bytes::open_prefix_mean_fwd", mutates_args=())
+    def _open_prefix_mean_fwd_op(
+        e: torch.Tensor, b_u8: torch.Tensor, prev_bnd: torch.Tensor, cnt_i32: torch.Tensor
+    ) -> torch.Tensor:
+        e_c = e.contiguous()
+        b_c = b_u8.contiguous()
+        cnt_c = cnt_i32.contiguous()
+        N, D = e_c.shape
+        if N == 0:
+            return torch.empty((0, D), dtype=torch.float32, device=e_c.device)
+        if e_c.is_cuda and _HAS_TRITON:
+            C = _SCAN_CHUNK
+            BD = _SCAN_BD
+            M = (N + C - 1) // C
+            nd = (D + BD - 1) // BD
+            ts = torch.empty((M, D), dtype=torch.float32, device=e_c.device)
+            tnb = torch.empty((M,), dtype=torch.float32, device=e_c.device)
+            car = torch.empty((M, D), dtype=torch.float32, device=e_c.device)
+            out = torch.empty((N, D), dtype=torch.float32, device=e_c.device)
+            _open_tile_fwd_kern[(M, nd)](e_c, b_c, ts, tnb, N, D, CHUNK=C, BD=BD)
+            tnb_2d = tnb.unsqueeze(-1).expand(M, D).contiguous()
+            _scan_carry_fwd_kern[(nd,)](tnb_2d, ts, car, M, D, BD=BD)
+            _open_out_fwd_kern[(M, nd)](e_c, b_c, cnt_c, car, out, N, D, CHUNK=C, BD=BD)
+            return out
+        return _cpu_open_prefix_fwd(e_c, prev_bnd, cnt_c)
+
+    @_open_prefix_mean_fwd_op.register_fake
+    def _open_prefix_mean_fwd_fake(
+        e: torch.Tensor, b_u8: torch.Tensor, prev_bnd: torch.Tensor, cnt_i32: torch.Tensor
+    ) -> torch.Tensor:
+        return torch.empty(e.shape, dtype=torch.float32, device=e.device)
+
+    @torch.library.custom_op("hnet_bytes::open_prefix_mean_bwd", mutates_args=())
+    def _open_prefix_mean_bwd_op(dz: torch.Tensor, b_u8: torch.Tensor, cnt_i32: torch.Tensor) -> torch.Tensor:
+        dz_c = dz.contiguous()
+        b_c = b_u8.contiguous()
+        cnt_c = cnt_i32.contiguous()
+        N, D = dz_c.shape
+        if N == 0:
+            return torch.empty((0, D), dtype=torch.float32, device=dz_c.device)
+        if dz_c.is_cuda and _HAS_TRITON:
+            C = _SCAN_CHUNK
+            BD = _SCAN_BD
+            M = (N + C - 1) // C
+            nd = (D + BD - 1) // BD
+            bts = torch.empty((M, D), dtype=torch.float32, device=dz_c.device)
+            btnb = torch.empty((M,), dtype=torch.float32, device=dz_c.device)
+            bcar = torch.empty((M, D), dtype=torch.float32, device=dz_c.device)
+            de = torch.empty((N, D), dtype=torch.float32, device=dz_c.device)
+            _open_tile_bwd_kern[(M, nd)](dz_c, b_c, cnt_c, bts, btnb, N, D, CHUNK=C, BD=BD)
+            btnb_2d = btnb.unsqueeze(-1).expand(M, D).contiguous()
+            _scan_carry_bwd_kern[(nd,)](btnb_2d, bts, bcar, M, D, BD=BD)
+            _open_out_bwd_kern[(M, nd)](dz_c, b_c, cnt_c, bcar, de, N, D, CHUNK=C, BD=BD)
+            return de
+        return _cpu_open_prefix_bwd(dz_c, b_c, cnt_c)
+
+    @_open_prefix_mean_bwd_op.register_fake
+    def _open_prefix_mean_bwd_fake(dz: torch.Tensor, b_u8: torch.Tensor, cnt_i32: torch.Tensor) -> torch.Tensor:
+        return torch.empty(dz.shape, dtype=torch.float32, device=dz.device)
+
+    def _open_prefix_mean_setup_ctx(ctx, inputs, output):
+        e, b_u8, _prev_bnd, cnt_i32 = inputs
+        ctx.save_for_backward(b_u8, cnt_i32)
+        ctx.e_dtype = e.dtype
+
+    def _open_prefix_mean_backward(ctx, grad_out):
+        b_u8, cnt_i32 = ctx.saved_tensors
+        de = _open_prefix_mean_bwd_op(grad_out, b_u8, cnt_i32)
+        return de.to(ctx.e_dtype), None, None, None
+
+    _open_prefix_mean_fwd_op.register_autograd(
+        _open_prefix_mean_backward,
+        setup_context=_open_prefix_mean_setup_ctx,
+    )
+
+
+class _OpenPrefixMeanCPUFn(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx,
+        e: torch.Tensor,
+        b_u8: torch.Tensor,
+        prev_bnd: torch.Tensor,
+        cnt_i32: torch.Tensor,
+        idx: torch.Tensor | None,
+        chunk_of_outer: torch.Tensor | None,
+    ):
+        if idx is not None and chunk_of_outer is not None:
+            ctx.save_for_backward(b_u8, cnt_i32, idx, chunk_of_outer)
+            ctx.has_idx = True
+        else:
+            ctx.save_for_backward(b_u8, cnt_i32)
+            ctx.has_idx = False
+        ctx.e_dtype = e.dtype
+        return _cpu_open_prefix_fwd(e, prev_bnd, cnt_i32)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):
+        if ctx.has_idx:
+            b_u8, cnt_i32, idx, chunk_of_outer = ctx.saved_tensors
+            N = grad_out.shape[0]
+            next_bnd = torch.cat([idx, idx.new_tensor([N])]).index_select(0, chunk_of_outer + 1)
+        else:
+            b_u8, cnt_i32 = ctx.saved_tensors
+            next_bnd = None
+        de = _cpu_open_prefix_bwd(grad_out, b_u8, cnt_i32, next_bnd=next_bnd)
+        return de.to(ctx.e_dtype), None, None, None, None, None
+
+
+def open_prefix_mean(
+    e: torch.Tensor,
+    b_bool: torch.Tensor,
+    prev_bnd: torch.Tensor,
+    idx: torch.Tensor | None = None,
+    chunk_of_outer: torch.Tensor | None = None,
+) -> torch.Tensor:
+    N = e.shape[0]
+    b_u8 = b_bool.to(torch.uint8)
+    cnt_i32 = (torch.arange(N, dtype=torch.int32, device=e.device) - prev_bnd.to(torch.int32)).clamp(min=1)
+    if e.is_cuda:
+        return torch.ops.hnet_bytes.open_prefix_mean_fwd(e, b_u8, prev_bnd, cnt_i32)
+    return _OpenPrefixMeanCPUFn.apply(e, b_u8, prev_bnd, cnt_i32, idx, chunk_of_outer)
+
+
 # ============================================================================== Outer Byte Blocks (Scan + Asymmetric Sliding Attn)
 def _rms_norm_f32(x: torch.Tensor, w: torch.Tensor, eps: float) -> torch.Tensor:
     xf = x.float()
@@ -1042,6 +1324,7 @@ class HNetStage(nn.Module):
         use_up_norm: bool = True,
         lock_half_n: bool = False,
         coord_align: bool = True,
+        intra_prefix: bool = False,
     ):
         super().__init__()
         self.d_outer = int(d_outer)
@@ -1051,6 +1334,7 @@ class HNetStage(nn.Module):
         self.eps = float(eps)
         self.lock_half_n = bool(lock_half_n)
         self.coord_align = bool(coord_align) and (self.d_outer == self.d_inner)
+        self.intra_prefix = bool(intra_prefix)
 
         self.router_norm = nn.Parameter(torch.ones(d_outer))
         self.W_q = nn.Linear(d_outer, d_outer, bias=False)
@@ -1067,6 +1351,7 @@ class HNetStage(nn.Module):
         self.res_scale = nn.Parameter(torch.ones(d_outer))
         self.trunk_scale = nn.Parameter(torch.ones(d_outer))
         self.bnd_embed = nn.Parameter(torch.zeros(d_outer))
+        self.intra_scale = nn.Parameter(torch.full((d_outer,), 0.25)) if self.intra_prefix else None
 
         self._last_lb_loss = None
         self._last_stats_t = None
@@ -1079,6 +1364,8 @@ class HNetStage(nn.Module):
         self.res_scale.data.fill_(1.0)
         self.trunk_scale.data.fill_(1.0)
         self.bnd_embed.data.zero_()
+        if self.intra_scale is not None:
+            self.intra_scale.data.fill_(0.25)
         # Initialize W_q = W_k = I so initial cosine distance reflects actual token-representation change
         eye = torch.eye(self.d_outer, dtype=self.W_q.weight.dtype, device=self.W_q.weight.device)
         noise_q = torch.empty_like(eye).normal_(0.0, 0.02 / math.sqrt(self.d_outer), generator=gen)
@@ -1262,10 +1549,15 @@ class HNetStage(nn.Module):
             u_chunk = F.linear(bar_c.to(dt), self.down_proj.weight.to(dt)).float()
         u_outer = u_chunk.index_select(0, chunk_of_outer)
 
-        # STE confidence modulation + identity outer skip highway + causal boundary indicator
+        # STE confidence modulation + identity outer skip highway + causal boundary indicator + open-chunk IntraPrefix
         c_t = torch.where(b_bool, p, 1.0 - p)
         c_ste = c_t + (1.0 - c_t).detach()
-        e_res = e.float() * self.res_scale.float() + b_bool.to(torch.float32).unsqueeze(-1) * self.bnd_embed.float()
+        e_f32 = e.float()
+        e_res = e_f32 * self.res_scale.float() + b_bool.to(torch.float32).unsqueeze(-1) * self.bnd_embed.float()
+        if self.intra_scale is not None:
+            prev_bnd = idx.index_select(0, chunk_of_outer)
+            z_open = open_prefix_mean(e, b_bool, prev_bnd, idx=idx, chunk_of_outer=chunk_of_outer)
+            e_res = e_res + z_open * self.intra_scale.float()
         return (e_res + c_ste.unsqueeze(-1) * (u_outer * self.trunk_scale.float())).to(dt)
 
 
@@ -1296,6 +1588,7 @@ class ByteHNetInkling(nn.Module):
         self.d0_mode = str(self.c.get("hnet_d0_mode", "hybrid")).strip().lower()
         self.coord_align = bool(self.c.get("hnet_coord_align", True))
         self.emb_1d_init = bool(self.c.get("hnet_emb_1d_init", True))
+        self.intra_prefix = bool(self.c.get("hnet_intra_prefix", False))
         sconv_k = int(self.c.get("sconv_kernel_size", 4))
 
         self.embed = nn.Embedding(V, D_byte)
@@ -1309,6 +1602,7 @@ class ByteHNetInkling(nn.Module):
             self.stage0 = HNetStage(
                 D_byte, D_main, ratio=r0, router_mode=self.router_mode, eps=self.eps,
                 use_up_norm=True, lock_half_n=lock_half, coord_align=self.coord_align,
+                intra_prefix=self.intra_prefix,
             )
             self.enc1 = None
             self.stage1 = None
@@ -1321,11 +1615,13 @@ class ByteHNetInkling(nn.Module):
             self.stage0 = HNetStage(
                 D_byte, D_mid, ratio=r0, router_mode=self.router_mode, eps=self.eps,
                 use_up_norm=True, lock_half_n=False, coord_align=self.coord_align,
+                intra_prefix=self.intra_prefix,
             )
             self.enc1 = nn.ModuleList([ByteScanBlock(D_mid, I_mid, sconv_k=sconv_k, eps=self.eps)])
             self.stage1 = HNetStage(
                 D_mid, D_main, ratio=r1, router_mode=self.router_mode, eps=self.eps,
                 use_up_norm=True, lock_half_n=False, coord_align=self.coord_align,
+                intra_prefix=self.intra_prefix,
             )
             self.dec1 = nn.ModuleList([ByteScanBlock(D_mid, I_mid, sconv_k=sconv_k, eps=self.eps)])
 
