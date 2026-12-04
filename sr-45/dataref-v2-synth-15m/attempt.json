@@ -2,5 +2,8 @@
   "archive": "/workspace/sr45-staged/dataref-v2-prefix.gaydo1/synth_15m.tar.gz",
   "bytes": 129361,
   "sha256": "ef1b9d953c3881fd2da8825c7f37b1053a8ee853cb18962247a2969d7f050a75",
-  "files": 14
+  "files": 14,
+  "job": 18,
+  "replaces_withdrawn_job": 17,
+  "status": "queued_with_inherited_age"
 }
