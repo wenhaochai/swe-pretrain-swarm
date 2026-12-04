@@ -1,8 +1,8 @@
 {
  "agent": "sr-72",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-72/megastack-6h",
+ "commit": "680aea9791a5590cc239a29fbfa396db6b483b09",
+ "commit_ref": "sr-72/megastack-6h@680aea97",
  "files": [
   {
    "bytes": 138558,
@@ -33,7 +33,7 @@
  "id": "nanotb/648",
  "kind": "auto_train",
  "n": 648,
- "note": "train job14 of run 20261202-234357-f376ed92",
+ "note": "train job14 of run 20261202-234357-f376ed92 (sr-72/megastack-6h@680aea97)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 21600.0,
