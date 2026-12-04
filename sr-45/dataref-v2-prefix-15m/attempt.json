@@ -14,8 +14,9 @@
     "ok": true
   },
   "partial": {
-    "status": "submitting",
-    "job": null,
+    "status": "submitted",
+    "initial_state": "queued",
+    "job": 15,
     "bytes": 113406,
     "sha256": "18695b99ecfbeea08c34413e14f48067cbf1d6f0a786d7570ba572f46ecbd843"
   }
