@@ -1156,32 +1156,39 @@ class HNetStage(nn.Module):
             cu_inner[1:] = torch.where(cu_outer[1:] > 0, b_prefix.index_select(0, end_i), torch.zeros_like(cu_outer[1:]))
 
         e_end = e.index_select(0, idx)
+        M_real = int(idx.numel())
         if self.router_mode == "cartesia26":
-            # Zero-FP64 parallel doc-isolated Mean + End chunk pooling over `[s_k .. idx[k]]`
-            M = idx.numel()
             prev_idx = torch.empty_like(idx)
             prev_idx[0] = -1
-            if M > 1:
+            if M_real > 1:
                 prev_idx[1:] = idx[:-1]
             s_k = torch.where(chunk_doc_start, idx, prev_idx + 1)
-            cnt_k = (idx - s_k + 1).clamp(min=1).to(torch.float32).unsqueeze(-1)
-            b_excl = torch.zeros_like(b_cs)
-            if N > 1:
-                b_excl[1:] = b_cs[:-1]
-            doc_id = doc_start.to(torch.int64).cumsum(0)
-            k_clamped = b_excl.clamp(max=max(0, M - 1))
-            same_doc = (b_excl < M) & (doc_id.index_select(0, idx).index_select(0, k_clamped) == doc_id)
-            bucket = torch.where(same_doc, k_clamped, torch.full_like(k_clamped, M))
-            c_sum = torch.zeros((M + 1, self.d_outer), dtype=torch.float32, device=e.device)
-            c_sum.index_add_(0, bucket, e.float())
-            e_mean = c_sum[:M] / cnt_k
-            c_pool = (0.5 * (e_end.float() + e_mean)).to(dt)
+            if self.training:
+                # Zero-FP64 parallel doc-isolated Mean + End chunk pooling over `[s_k .. idx[k]]`
+                cnt_k = (idx - s_k + 1).clamp(min=1).to(torch.float32).unsqueeze(-1)
+                b_excl = torch.zeros_like(b_cs)
+                if N > 1:
+                    b_excl[1:] = b_cs[:-1]
+                doc_id = doc_start.to(torch.int64).cumsum(0)
+                k_clamped = b_excl.clamp(max=max(0, M_real - 1))
+                same_doc = (b_excl < M_real) & (doc_id.index_select(0, idx).index_select(0, k_clamped) == doc_id)
+                bucket = torch.where(same_doc, k_clamped, torch.full_like(k_clamped, M_real))
+                c_sum = torch.zeros((M_real + 1, self.d_outer), dtype=torch.float32, device=e.device)
+                c_sum.index_add_(0, bucket, e.float())
+                e_mean = c_sum[:M_real] / cnt_k
+                c_pool = (0.5 * (e_end.float() + e_mean)).to(dt)
+            else:
+                # Bit-deterministic FP64 prefix sum in eval (zero CUDA atomicAdd / buffer-size jitter)
+                cnt_k = (idx - s_k + 1).clamp(min=1).to(torch.float64).unsqueeze(-1)
+                e_cs = torch.cat(
+                    [torch.zeros((1, self.d_outer), dtype=torch.float64, device=e.device), torch.cumsum(e.double(), dim=0)],
+                    dim=0,
+                )
+                e_mean = ((e_cs.index_select(0, idx + 1) - e_cs.index_select(0, s_k)) / cnt_k).to(torch.float32)
+                c_pool = (0.5 * (e_end.float() + e_mean)).to(dt)
         else:
             c_pool = e_end
 
-        c_up = F.linear(c_pool, self.up_proj.weight.to(dt))
-        c_in = _rms_norm_f32(c_up, self.up_norm, self.eps).to(dt) if self.up_norm is not None else c_up
-        M_real = int(idx.numel())
         if m_fixed > 0:
             m_pad = max(m_fixed, M_real)
         elif self.training:
@@ -1189,22 +1196,39 @@ class HNetStage(nn.Module):
             m_pad = max(bkt, ((M_real + bkt - 1) // bkt) * bkt)
         else:
             m_pad = ((max(M_real, N) + 255) // 256) * 256
-        if m_pad > M_real:
-            c_in = F.pad(c_in, (0, 0, 0, m_pad - M_real))
-            if M_real + 512 < m_pad:
-                pad_ends = torch.arange(M_real + 512, m_pad, 512, dtype=cu_inner.dtype, device=cu_inner.device)
-                tail_cu = torch.cat([pad_ends, torch.tensor([m_pad], dtype=cu_inner.dtype, device=cu_inner.device)])
+
+        if not self.training and m_pad > M_real:
+            # Suffix-invariant GEMM + FA3 shapes `[m_pad, ...]` in eval so H100 BF16 kernels match bit-for-bit
+            c_pool_pad = F.pad(c_pool, (0, 0, 0, m_pad - M_real))
+            c_up = F.linear(c_pool_pad, self.up_proj.weight.to(dt))
+            c_in = _rms_norm_f32(c_up, self.up_norm, self.eps).to(dt) if self.up_norm is not None else c_up
+            c_in = torch.cat([c_in[:M_real], c_in.new_zeros((m_pad - M_real, c_in.shape[-1]))], dim=0)
+            if cu_inner.numel() > 1:
+                cu_inner = cu_inner.clone()
+                cu_inner[-1] = m_pad
             else:
-                tail_cu = torch.tensor([m_pad], dtype=cu_inner.dtype, device=cu_inner.device)
-            cu_inner = torch.cat([cu_inner, tail_cu])
+                cu_inner = torch.tensor([0, m_pad], dtype=cu_inner.dtype, device=cu_inner.device)
+        else:
+            c_up = F.linear(c_pool, self.up_proj.weight.to(dt))
+            c_in = _rms_norm_f32(c_up, self.up_norm, self.eps).to(dt) if self.up_norm is not None else c_up
+            if m_pad > M_real:
+                c_in = F.pad(c_in, (0, 0, 0, m_pad - M_real))
+                if M_real + 512 < m_pad:
+                    pad_ends = torch.arange(M_real + 512, m_pad, 512, dtype=cu_inner.dtype, device=cu_inner.device)
+                    tail_cu = torch.cat([pad_ends, torch.tensor([m_pad], dtype=cu_inner.dtype, device=cu_inner.device)])
+                else:
+                    tail_cu = torch.tensor([m_pad], dtype=cu_inner.dtype, device=cu_inner.device)
+                cu_inner = torch.cat([cu_inner, tail_cu])
         state = (e, p, b_bool, idx, chunk_of_outer, chunk_doc_start)
         return c_in, cu_inner, state
 
     def dechunk(self, hat_c: torch.Tensor, state) -> torch.Tensor:
         """Decompresses inner hidden states `hat_c` (`[M_pad, d_inner]`) -> outer residual `z` (`[N, d_outer]`)."""
         e, p, b_bool, idx, chunk_of_outer, chunk_doc_start = state
-        if hat_c.shape[0] > idx.numel():
-            hat_c = hat_c[: idx.numel()]
+        m_in = int(hat_c.shape[0])
+        M_real = int(idx.numel())
+        if m_in > M_real:
+            hat_c = hat_c[:M_real]
         dt = e.dtype
         p_chunk = p.index_select(0, idx).clamp(1e-4, 1.0)
         p_chunk = torch.where(chunk_doc_start, torch.ones_like(p_chunk), p_chunk)
@@ -1212,7 +1236,11 @@ class HNetStage(nn.Module):
         x_chunk = p_chunk.unsqueeze(-1) * hat_c.float()
         # Causal chunk-level EMA (`bar_c_k = P_k * hat_c_k + (1 - P_k) * bar_c_{k-1}`, reset at chunk_doc_start)
         bar_c = causal_affine_scan(x_chunk, a_chunk.unsqueeze(-1).expand_as(x_chunk))
-        u_chunk = F.linear(bar_c.to(dt), self.down_proj.weight.to(dt)).float()
+        if not self.training and m_in > M_real:
+            bar_c_pad = F.pad(bar_c.to(dt), (0, 0, 0, m_in - M_real))
+            u_chunk = F.linear(bar_c_pad, self.down_proj.weight.to(dt))[:M_real].float()
+        else:
+            u_chunk = F.linear(bar_c.to(dt), self.down_proj.weight.to(dt)).float()
         u_outer = u_chunk.index_select(0, chunk_of_outer)
 
         # STE confidence modulation + identity outer skip highway + causal boundary indicator
