@@ -1,7 +1,7 @@
 {
   "agent": "sr-53",
   "reference": "mounted data_ref v2, 12L",
-  "status": "prepared-unsubmitted",
+  "status": "launching-scored",
   "job": null,
   "budget_seconds": 900,
   "target_train_wall": 790,
@@ -23,6 +23,23 @@
   "smoke_submission_sha256": "8b86353c4ae1e3da05e28ca77cad446ef4b1ec2d6fb9e966dbaec426f4fd59d8",
   "smoke_tarball": "/workspace/sr53-ink-v2-control15-smoke.tar.gz",
   "smoke_job": 4,
-  "smoke_status": "running",
-  "owner_preflight_static": "exit 0: 7 pass, 0 fail, 3 skip (--static)"
+  "smoke_status": "completed",
+  "owner_preflight_static": "exit 0: 7 pass, 0 fail, 3 skip (--static)",
+  "smoke_result": {
+    "ok": true,
+    "over_budget": false,
+    "setup_seconds": 156.19527459144592,
+    "step_seconds_median": 0.437845,
+    "steps": 60,
+    "clock_seconds": 30.391886,
+    "train_wall_seconds": 221.38210139609873,
+    "score_seconds": 18.423317139036953,
+    "total_seconds": 239.88168076518923,
+    "peak_gpu_gib": 44.3,
+    "ckpt": 0,
+    "split_ckpt": 1,
+    "roundtrip_check": true,
+    "causal_check": true,
+    "dev_access": []
+  }
 }

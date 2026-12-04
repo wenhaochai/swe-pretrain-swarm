@@ -1,0 +1,44 @@
+{
+  "job": 4,
+  "kind": "status",
+  "remaining": {
+    "calls": null,
+    "seconds": null
+  },
+  "returned": {
+    "budget_declared": true,
+    "budget_seconds": 60.0,
+    "causal_check": true,
+    "error": null,
+    "killed": false,
+    "log_tail": "=== judge.log ===\n[judge 20:51:51] SMOKE: budget.json smoke=true -> 60 s smoke (a scored run would get budget 900 s, declared=True); no BPB is reported\n[judge 20:51:51] speedrun train seed 0: torch.distributed.run --standalone --nproc_per_node=8 train.py --data /workspace/out/judge/data --out /workspace/out/judge/seed0/run --seed 0 (budget 60.0 s, declared=True)\n[judge 20:55:32] speedrun train seed 0: wall 221.38 s / budget 60.0 s\n[judge 20:55:32] SMOKE train: exit 0, wall 221.4 s, 60 clocked step(s), clocked 30.4 s; peak GPU memory max 44.3 of 79.6 GiB (GPU 6); per GPU 35 33 43 39 29 29 44 39\n[judge 20:55:32] SMOKE timing: 156.2 s from train.py start to the first clocked step; first step 0.43 s; median step 0.438 s over 60 step(s); after the clock: 34.3 s (checkpoint, exit)\n[judge 20:55:32] SMOKE score: 8 train window(s) on 8 gpus (max_window=32768, timeout 240 s)\n[judge 20:55:50] SMOKE score: 8 train window(s), 153518 tokens, 18.4 s; roundtrip True, offsets True, causal True, stateless True; peak GPU memory max 12.2 of 79.6 GiB (GPU 1); per GPU 11 12 12 11 10 8 8 7\n[judge 20:55:52] SMOKE result: ok=True (a smoke never reports BPB or reaches the target); total wall 241 s\n\n=== seed0/train.log (tail) ===\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\n[preflight] Inkling2Mini D=1024 L=12(x1) N_loc=32768 peak_hbm=24.56GiB ckpt=0 split_ckpt=1 dt=77.55s\n\n\n\n[clock] raw_budget=60.0s eff_target_wall=60.0s wall_so_far=146.7s reserve=28.0s train_budget=30.0s holdout=(fit=160,val=160,train=47875) sampler=sr37 exp_kept_B=0.9395 ensemble=1\n[extra m0] started subsets=auto(a:2[LS],b1:4[L],b3:2,b4:4[L]) start=0.25 ramp=0.05 p_max=0.3 anneal=[0.58,0.76] workers=2 excl_repos=160\n[setup m0] wall=149.8s L=12 D=1024 mlp=3072 H=16/4 params=228.22M(+mtp=12.59M) drop=(emb=0.0,h=0.0,mlp=0.0,head=0.03,dp=0.0,ann=0.82) wd=(ef=0.00,emb=0.0400,muon=0.0000,head=0.0000) swa=(every=6,st=0.8) ema=(every=4,st=0.77) sampler=sr37 amw=0 jitter=0 p2=0.0 budget=30.0s loop=(3:12x1,split_ckpt=1) triton_trunk=True smem_ce=True stages=[(16384, 16, 0.12), (32768, 8, 0.65), (32768, 8, 2.0)]\nm0 step=   1 stg=1(16x16) t=   0.4s step_s=0.4348s tok/s=0.60M loss=9.6702 args_nll=10.9162 lr=0.00042 bm=1.0 af=1.00 mcd=0.00 gn=(4.10,0.95) wr=(1.000,1.000,1.005)\n[m0 stage-> 2] t=3.81s step=9 -> T=32768 B=8 bm=1.00 (cursor ep=0, frac=0.004)\n[prof_cuda_events m0 stage=S2 T=32768 B=8] fwd_trunk=103.08ms ce_mtp=12.43ms bwd=313.04ms opt=328.14ms total=756.69ms\n[m0 stage-> 3] t=19.93s step=37 -> T=32768 B=8 bm=1.00 (cursor ep=0, frac=0.012)\n[extra m0] cooldown reached t=0.769 step=43 -> 100% /data/train (read=151 kept=83 prod=76 pop=2 miss=0)\nm0 step=  50 stg=3(32x8) t=  26.1s step_s=0.4732s tok/s=0.55M loss=3.4950 args_nll=4.1764 lr=0.00253 bm=1.0 af=0.46 mcd=0.81 gn=(0.55,0.48) wr=(1.000,0.999,15.449)\n[extra m0] final stats: read=151 kept=83 prod=76 pop=2 miss=0\n[swa/ema m0] snaps=(swa=3,late=2,ema=5) final=2.03575 swa=2.05109 swa_sph=2.05110 swa_sph07=2.04573 swa_sph05=2.04254 blend_swa_final=2.04253 swa_late=2.04207 swa_late_sph=2.04207 ema_fast=2.09495 ema_slow=2.04219 ema_slow_sph=2.04219 ema_slow_sph075=2.04043 blend_swa_ema=2.04629 blend_swa_ema_sph=2.04628 -> winner=final (gain=+0.00000)\n[gap_final m0] raw=(tr=0.00000, val=2.03575, gap=+2.03575, syn=2.06134, cpy=2.03063) best(final)=(tr=0.00000, val=2.03575, gap=+2.03575, syn=2.06134, cpy=2.03063)\n[temp_cal m0] T*=1.00 raw=2.07035 -> cal=2.07035 (gain=+0.00000, folded=False, docs=160, 5.3s)\n[done] ensemble=1 total_steps=60 total_toks=0.016B wall=210.9s ens={'enabled': False}",
+    "mode": "speedrun-smoke",
+    "ok": true,
+    "over_budget": false,
+    "reached": false,
+    "roundtrip_check": true,
+    "score_log_tail": "",
+    "score_seconds": 18.423317139036953,
+    "seeds": {
+      "0": {
+        "clock_ended": false,
+        "clock_seconds": 30.391886,
+        "dev_access": [],
+        "exit_code": 0,
+        "killed": false,
+        "seed": 0,
+        "setup_seconds": 156.19527459144592,
+        "step_seconds_median": 0.437845,
+        "steps": 60,
+        "train_wall_seconds": 221.38210139609873
+      }
+    },
+    "submission_sha256": "8b86353c4ae1e3da05e28ca77cad446ef4b1ec2d6fb9e966dbaec426f4fd59d8",
+    "target": 0.1,
+    "total_seconds": 239.88168076518923,
+    "train_log_tail": "Skipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\nSkipping publisher trust check for 'kernels-community/flash-attn3' because Hugging Face Hub is in offline mode.\n[preflight] Inkling2Mini D=1024 L=12(x1) N_loc=32768 peak_hbm=24.56GiB ckpt=0 split_ckpt=1 dt=77.55s\n\n\n\n[clock] raw_budget=60.0s eff_target_wall=60.0s wall_so_far=146.7s reserve=28.0s train_budget=30.0s holdout=(fit=160,val=160,train=47875) sampler=sr37 exp_kept_B=0.9395 ensemble=1\n[extra m0] started subsets=auto(a:2[LS],b1:4[L],b3:2,b4:4[L]) start=0.25 ramp=0.05 p_max=0.3 anneal=[0.58,0.76] workers=2 excl_repos=160\n[setup m0] wall=149.8s L=12 D=1024 mlp=3072 H=16/4 params=228.22M(+mtp=12.59M) drop=(emb=0.0,h=0.0,mlp=0.0,head=0.03,dp=0.0,ann=0.82) wd=(ef=0.00,emb=0.0400,muon=0.0000,head=0.0000) swa=(every=6,st=0.8) ema=(every=4,st=0.77) sampler=sr37 amw=0 jitter=0 p2=0.0 budget=30.0s loop=(3:12x1,split_ckpt=1) triton_trunk=True smem_ce=True stages=[(16384, 16, 0.12), (32768, 8, 0.65), (32768, 8, 2.0)]\nm0 step=   1 stg=1(16x16) t=   0.4s step_s=0.4348s tok/s=0.60M loss=9.6702 args_nll=10.9162 lr=0.00042 bm=1.0 af=1.00 mcd=0.00 gn=(4.10,0.95) wr=(1.000,1.000,1.005)\n[m0 stage-> 2] t=3.81s step=9 -> T=32768 B=8 bm=1.00 (cursor ep=0, frac=0.004)\n[prof_cuda_events m0 stage=S2 T=32768 B=8] fwd_trunk=103.08ms ce_mtp=12.43ms bwd=313.04ms opt=328.14ms total=756.69ms\n[m0 stage-> 3] t=19.93s step=37 -> T=32768 B=8 bm=1.00 (cursor ep=0, frac=0.012)\n[extra m0] cooldown reached t=0.769 step=43 -> 100% /data/train (read=151 kept=83 prod=76 pop=2 miss=0)\nm0 step=  50 stg=3(32x8) t=  26.1s step_s=0.4732s tok/s=0.55M loss=3.4950 args_nll=4.1764 lr=0.00253 bm=1.0 af=0.46 mcd=0.81 gn=(0.55,0.48) wr=(1.000,0.999,15.449)\n[extra m0] final stats: read=151 kept=83 prod=76 pop=2 miss=0\n[swa/ema m0] snaps=(swa=3,late=2,ema=5) final=2.03575 swa=2.05109 swa_sph=2.05110 swa_sph07=2.04573 swa_sph05=2.04254 blend_swa_final=2.04253 swa_late=2.04207 swa_late_sph=2.04207 ema_fast=2.09495 ema_slow=2.04219 ema_slow_sph=2.04219 ema_slow_sph075=2.04043 blend_swa_ema=2.04629 blend_swa_ema_sph=2.04628 -> winner=final (gain=+0.00000)\n[gap_final m0] raw=(tr=0.00000, val=2.03575, gap=+2.03575, syn=2.06134, cpy=2.03063) best(final)=(tr=0.00000, val=2.03575, gap=+2.03575, syn=2.06134, cpy=2.03063)\n[temp_cal m0] T*=1.00 raw=2.07035 -> cal=2.07035 (gain=+0.00000, folded=False, docs=160, 5.3s)\n[done] ensemble=1 total_steps=60 total_toks=0.016B wall=210.9s ens={'enabled': False}\n",
+    "train_wall_seconds": 221.38210139609873,
+    "wall_seconds": 241.4403121471405
+  },
+  "state": "completed"
+}
