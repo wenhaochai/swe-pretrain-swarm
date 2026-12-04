@@ -165,44 +165,57 @@ def main():
     print(f"=== nanotb/index.jsonl total={total_entries} | Matched [V2][130m] Runs ({len(matched_runs)}) ===")
     by_bid = {}
     for r in matched_runs:
-        is_full_v2 = bool((r["steps"] or 0) >= 8000 or (r["bud"] or 0) >= 7200)
+        is_full_v2 = bool((r["steps"] or 0) >= 10000)
         eff_role = r["role"]
         if r["steps"] == 12034:
             eff_role = "seed0"
         elif r["steps"] == 11987:
             eff_role = "seed1"
-        role_disp = eff_role if is_full_v2 or eff_role in ("smoke", "parity200") else f"15m/{eff_role}"
+        elif r["bud"] == 60.0:
+            eff_role = "smoke"
+        elif r["steps"] and 200 <= r["steps"] < 2000 and r["bud"] and r["bud"] >= 7200:
+            eff_role = "parity"
+        role_disp = eff_role if is_full_v2 or eff_role in ("smoke", "parity200", "parity") else f"15m/{eff_role}"
         delta_str = ""
         if r["bpb_args"] is not None and is_full_v2:
             ref = BASE_S1 if eff_role == "seed1" else BASE_S0
             delta_str = f" (d={r['bpb_args'] - ref:+.6f})"
+        ms_str = f" ({60000.0 / r['steps']:.1f}ms/st)" if (r["bud"] == 60.0 and r["steps"]) else ""
         print(
             f"nanotb/{r['id']} | {r['time']} | {r['agent']:6s} | #{r['bid']} ({role_disp:9s}) | "
-            f"bpb_args={r['bpb_args']}{delta_str} | steps={r['steps']} | tot_s={r['tot_s']} | ok={r['ok']} checks={r['checks']} | {r['title'][:58]}"
+            f"bpb_args={r['bpb_args']}{delta_str} | steps={r['steps']}{ms_str} | tot_s={r['tot_s']} | ok={r['ok']} checks={r['checks']} | {r['title'][:58]}"
         )
         if r["bpb_args"] is not None and is_full_v2:
             sd = "s1" if eff_role == "seed1" else "s0"
             by_bid.setdefault(r["bid"], {})[sd] = r
 
     if by_bid:
-        print("\n=== 2-Seed Gate Summary (bar < 0.151205) ===")
+        print("\n=== 2-Seed Gate Summary (quality < 0.151205 | knockout <= 0.153205) ===")
         for bid, seeds in sorted(by_bid.items()):
             s0 = seeds.get("s0", {}).get("bpb_args")
             s1 = seeds.get("s1", {}).get("bpb_args")
             title = meta["issues"][bid]["title"]
+            is_ko = bool(re.search(r"\[V2\]\[130m\]\s+K[0-9](?:[ac]|\b)", title))
             if s0 is not None and s1 is not None:
                 mn = 0.5 * (s0 + s1)
-                verdict = "ACCEPT (<0.151205)" if mn < ACCEPT_MAX else "BELOW_BAR"
+                if mn < ACCEPT_MAX:
+                    verdict = "ACCEPT_QUALITY (<0.151205)"
+                elif is_ko and mn <= BASE_MEAN + BAR:
+                    verdict = "ACCEPT_KNOCKOUT (<=0.153205)"
+                else:
+                    verdict = "BELOW_BAR"
                 print(f"#{bid} | s0={s0:.6f} s1={s1:.6f} mean={mn:.6f} (d={mn - BASE_MEAN:+.6f}) -> {verdict} | {title}")
             else:
-                print(f"#{bid} | s0={s0} s1={s1} (awaiting 2nd seed) | {title}")
+                st_str = meta["issues"][bid]["state"]
+                print(f"#{bid} [{st_str}] | s0={s0} s1={s1} (awaiting 2nd seed) | {title}")
 
     if recent_v2_like:
         print(f"\n=== Other Recent Long / Smoke Runs ({len(recent_v2_like)}) ===")
         for r in recent_v2_like[-10:]:
+            ms_str = f" ({60000.0 / r['steps']:.1f}ms/st)" if (r["bud"] == 60.0 and r["steps"]) else ""
             print(
                 f"nanotb/{r['id']} | {r['time']} | {r['agent']:6s} | job={r['job']} | "
-                f"bpb_args={r['bpb_args']} | steps={r['steps']} | tot_s={r['tot_s']} | bud={r['bud']}"
+                f"bpb_args={r['bpb_args']} | steps={r['steps']}{ms_str} | tot_s={r['tot_s']} | bud={r['bud']}"
             )
 
 
