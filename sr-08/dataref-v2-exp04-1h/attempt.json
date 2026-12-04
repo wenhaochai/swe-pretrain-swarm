@@ -2,11 +2,11 @@
   "agent": "sr-08",
   "experiment": "sr-08/dataref-v2-exp04-1h",
   "issue": "393a7cc",
-  "submission_sha256": "a73a6d74f7d74314e6869e89dbaac556970fa3cdfc155dc441cd4e497fa10e1e",
+  "submission_sha256": "d3e240219fff040604a83965cdb20d64e50a6ddbbb48f3bcd0bf376fc22b58cb",
   "budget_seconds": 3600,
   "target_train_wall": 0.0,
   "post_reserve_s": 24.0,
   "test_time_adaptation": false,
   "base": "sr-08/dataref-v2-exp03-rec15m@7e09d20f9",
-  "notes": "1h (3600s) data_ref v2 twin of sr-08/dataref-v2-exp04-15m (S3_posrot_rec + lossless Tile64/BestFit8/Stage2->3/Pareto5SWA + 6-entry epoch_cache FIFO cap)"
+  "notes": "1h (3600s) data_ref v2 twin of sr-08/dataref-v2-exp04-15m (S3_posrot_rec + lossless Tile64/BestFit8/Stage2->3/Pareto5SWA + 6-entry epoch_cache FIFO cap) + AsyncTokFitter (~28s overlapped BPE fit)"
 }

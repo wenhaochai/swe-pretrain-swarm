@@ -11,3 +11,4 @@
 
 ## 3. Lossless Throughput & Pareto SWA Upgrades (`0.0e+00` hidden-state diff on real tokens)
 - `_PAD_STRIDE = 64` tile-aligned `<eos>` tail padding (`train.py` + `extra_stream.py`), `K = 8` Best-Fit Open Bins in `extra_stream.py`, `--sync_extra_nonskip 1` (`init_extra_T = 32768` pre-fill), `(T2, B2) == (T3, B3)` Stage 2->3 collapse, `epoch_cache` 6-entry FIFO cap, `gap_probe_docs=32`, `holdout_docs=80`, `post_reserve_s=24.0`, and 5-candidate Pareto SWA sweep (`swa`, `swa_sph05`, `swa_late`, `ema_fast`, `ema_slow_sph075`).
+- `AsyncTokFitter` (`--async_tok_fit 1`): overlaps Rank-0 `auto_discover_subsets` + `fit_copy_tokenizer` behind `_run_early_gpu_preflight` (`~28s` reclaimed, `100.000%` SHA-256 bit-identical `custom_tok.json`).

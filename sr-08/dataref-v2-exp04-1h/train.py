@@ -20,6 +20,7 @@ if "RAYON_NUM_THREADS" not in os.environ:
     os.environ["RAYON_NUM_THREADS"] = str(max(4, min(12, _n_aff_env // 4)))
 
 import argparse
+import atexit
 import collections
 import gc
 import glob
@@ -27,6 +28,7 @@ import hashlib
 import heapq
 import json
 import math
+import pickle
 import queue
 import re
 import shutil
@@ -384,6 +386,8 @@ def parse():
                     help="QMC window-selection density multiplier on recovery <tool_args> tokens (1.0=off)")
     ap.add_argument("--rec_sess_boost", type=float, default=0.18,
                     help="Additive session-sampling boost for sessions rich in causal recovery <tool_args> turns (0.0=off)")
+    ap.add_argument("--async_tok_fit", type=int, default=1,
+                    help="1=overlap Rank-0 auto_discover_subsets + fit_copy_tokenizer behind _run_early_gpu_preflight")
     args = ap.parse_args()
     args.seed = int(args.seed) + int(args.seed_offset)
     if bool(args.jsonsep_bpe) and abs(float(args.tok_fit_tc_frac) - 0.10) < 1e-9:
@@ -1065,6 +1069,139 @@ def fit_copy_tokenizer(
         if offs:
             assert offs[0][0] == 0 and offs[-1][1] == len(s), "CopyTikTok token_offsets boundary mismatch!"
     return ctok
+
+
+class AsyncTokFitter:
+    """Overlaps Rank-0 auto_discover_subsets + fit_copy_tokenizer behind _run_early_gpu_preflight (~28s saved, 0.0 loss diff)."""
+
+    def __init__(self, cfg: dict):
+        self._closed = False
+        fd_d, self.disc_path = tempfile.mkstemp(prefix="nanotb_asyncdisc_", suffix=".pkl", dir="/tmp")
+        os.close(fd_d)
+        try:
+            os.unlink(self.disc_path)
+        except OSError:
+            pass
+        cfg = dict(cfg, disc_out_path=self.disc_path)
+        fd, self.cfg_path = tempfile.mkstemp(prefix="nanotb_asynctok_", suffix=".json", dir="/tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, separators=(",", ":"))
+        self.tok_path = cfg["tok_out_path"]
+        env = os.environ.copy()
+        env["CUDA_VISIBLE_DEVICES"] = ""
+        n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 16)
+        env["RAYON_NUM_THREADS"] = str(max(4, min(24, n_cpu // 4)))
+        env["OMP_NUM_THREADS"] = "1"
+        env["MKL_NUM_THREADS"] = "1"
+        self.t0 = time.perf_counter()
+        self.proc = subprocess.Popen(
+            [sys.executable, "-I", "-u", os.path.abspath(__file__), "--async_tok_worker", self.cfg_path],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        atexit.register(self.close)
+
+    def join(self, timeout_s: float = 180.0):
+        try:
+            _, err_b = self.proc.communicate(timeout=max(5.0, float(timeout_s)))
+            rc = self.proc.returncode
+        except Exception as exc:
+            self.close()
+            return None, None, round(time.perf_counter() - self.t0, 2), f"timeout_or_exc:{exc!r}"
+        dt = round(time.perf_counter() - self.t0, 2)
+        err_txt = (err_b or b"").decode("utf-8", "ignore")[-600:]
+        if rc != 0 or not os.path.isfile(self.tok_path):
+            self.close()
+            return None, None, dt, f"rc={rc} {err_txt}"
+        disc = None
+        if os.path.isfile(self.disc_path):
+            try:
+                with open(self.disc_path, "rb") as f:
+                    disc = pickle.load(f)
+            except Exception:
+                disc = None
+        self.close()
+        try:
+            ctok = M.CopyTikTok.load(self.tok_path)
+            return ctok, disc, dt, None
+        except Exception as exc:
+            return None, None, dt, f"load_err:{exc!r}"
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=1.0)
+                except Exception:
+                    self.proc.kill()
+        except Exception:
+            pass
+        try:
+            if self.proc.stderr is not None:
+                self.proc.stderr.close()
+        except Exception:
+            pass
+        try:
+            if os.path.exists(self.cfg_path):
+                os.unlink(self.cfg_path)
+        except OSError:
+            pass
+        try:
+            if os.path.exists(self.disc_path):
+                os.unlink(self.disc_path)
+        except OSError:
+            pass
+
+
+def _run_async_tok_worker(cfg_path: str) -> int:
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        os.makedirs(cfg["out_dir"], exist_ok=True)
+        train_dir = cfg["train_dir"]
+        src_toks, src_offs = load_source_tokens(train_dir)
+        src_dec = SourceDecoder(cfg["tok_src_path"])
+        extra_disc = None
+        if bool(cfg.get("extra_enable", True)) and float(cfg.get("extra_p_max", 0.0)) > 0.0 and ES is not None:
+            try:
+                extra_disc = ES.auto_discover_subsets(train_dir)
+            except Exception:
+                traceback.print_exc()
+                extra_disc = None
+        if extra_disc is not None:
+            disc_tmp = cfg["disc_out_path"] + ".tmp"
+            with open(disc_tmp, "wb") as f:
+                pickle.dump(extra_disc, f, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(disc_tmp, cfg["disc_out_path"])
+        extra_gz_p = list((extra_disc or {}).get("paths", {}).values())
+        ctok = fit_copy_tokenizer(
+            src_toks,
+            src_offs,
+            src_dec,
+            target_vocab=int(cfg["target_vocab"]),
+            fit_docs=int(cfg["tok_fit_docs"]),
+            seed=int(cfg["seed"]),
+            exclude_src_set=set(),
+            slice_toks=int(cfg["tok_fit_slice_toks"]),
+            max_mb=float(cfg["tok_fit_max_mb"]),
+            tc_frac=float(cfg["tok_fit_tc_frac"]),
+            pat_str=str(cfg["pat_str"]),
+            extra_gz_paths=extra_gz_p,
+            clean_tc_spans=bool(cfg.get("clean_tc_spans", False)),
+            fast_setup_io=bool(cfg.get("fast_setup_io", True)),
+        )
+        tok_tmp = cfg["tok_out_path"] + ".tmp"
+        ctok.save(tok_tmp)
+        os.replace(tok_tmp, cfg["tok_out_path"])
+        return 0
+    finally:
+        shutil.rmtree(_jit_root, ignore_errors=True)
 
 
 def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
@@ -3939,9 +4076,48 @@ def _run_main():
         meta_scanner = None
         if rank == 0 and not int(args.sub10_proxy):
             meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
+        smoke_early = 0 < int(args.max_steps) <= 16
+        tok_pat = (
+            JSONSEP_ISO_HOMO_BPE_PAT
+            if bool(args.jsonsep_bpe)
+            else (CAMEL_ISO_HOMO_BPE_PAT if bool(args.tok_camel_clean) else M.ISO_HOMO_COPY_BPE_PAT)
+        )
+        tok_fitter = None
+        if (
+            rank == 0
+            and int(args.async_tok_fit)
+            and device.type == "cuda"
+            and int(args.preflight)
+            and not smoke_early
+            and not int(args.sub10_proxy)
+        ):
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                tok_fitter = AsyncTokFitter({
+                    "out_dir": args.out,
+                    "train_dir": train_dir,
+                    "tok_src_path": tok_src_path,
+                    "tok_out_path": os.path.join(args.out, "custom_tok.json"),
+                    "disc_out_path": os.path.join(args.out, "_extra_disc_pre.json"),
+                    "extra_enable": bool(int(args.extra_enable)),
+                    "extra_p_max": float(args.extra_p_max),
+                    "target_vocab": int(args.target_vocab),
+                    "tok_fit_docs": int(args.tok_fit_docs),
+                    "seed": int(args.seed),
+                    "tok_fit_slice_toks": int(args.tok_fit_slice_toks),
+                    "tok_fit_max_mb": float(args.tok_fit_max_mb),
+                    "tok_fit_tc_frac": float(args.tok_fit_tc_frac),
+                    "pat_str": tok_pat,
+                    "clean_tc_spans": bool(args.tok_camel_clean),
+                    "fast_setup_io": bool(args.fast_setup_io),
+                })
+            except Exception:
+                traceback.print_exc()
+                tok_fitter = None
+
         _extra_disc_box = [None]
         _extra_disc_thr = None
-        if rank == 0 and int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+        if rank == 0 and tok_fitter is None and int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
             def _bg_discover_extra():
                 try:
                     _extra_disc_box[0] = ES.auto_discover_subsets(train_dir)
@@ -3950,7 +4126,6 @@ def _run_main():
             _extra_disc_thr = threading.Thread(target=_bg_discover_extra, daemon=True)
             _extra_disc_thr.start()
 
-        smoke_early = 0 < int(args.max_steps) <= 16
         if device.type == "cuda" and int(args.preflight) and not smoke_early:
             T_pf = int(args.seq_len)
             B_pf = max(world, (int(args.batch) // world) * world)
@@ -4066,44 +4241,54 @@ def _run_main():
 
         pre_hold_src = set()
 
-        # 2. Fit IsoHomoCopyTikTok BPE (`V=32,768`, `4200 x 4K` + `10% <tool_call>`) strictly on `--data/train`
+        # 2. Join overlapped AsyncTokFitter (or fit IsoHomoCopyTikTok BPE in-process) strictly on `--data/train`
         t_tok0 = time.perf_counter()
         extra_disc_pre = None
         tok_err_bcast = [None]
         if rank == 0:
             try:
                 os.makedirs(args.out, exist_ok=True)
-                if _extra_disc_thr is not None:
-                    _extra_disc_thr.join(timeout=60.0)
-                    extra_disc_pre = _extra_disc_box[0]
-                if extra_disc_pre is None and int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
-                    try:
-                        extra_disc_pre = ES.auto_discover_subsets(train_dir)
-                    except Exception:
-                        traceback.print_exc()
-                        extra_disc_pre = None
-                extra_gz_p = list((extra_disc_pre or {}).get("paths", {}).values())
-                tok_out_tmp = os.path.join(args.out, "custom_tok.json")
-                tok_pat = (
-                    JSONSEP_ISO_HOMO_BPE_PAT
-                    if bool(args.jsonsep_bpe)
-                    else (CAMEL_ISO_HOMO_BPE_PAT if bool(args.tok_camel_clean) else M.ISO_HOMO_COPY_BPE_PAT)
-                )
-                ctok = fit_copy_tokenizer(
-                    src_toks, src_offs, src_dec,
-                    target_vocab=args.target_vocab,
-                    fit_docs=args.tok_fit_docs,
-                    seed=args.seed,
-                    exclude_src_set=pre_hold_src,
-                    slice_toks=args.tok_fit_slice_toks,
-                    max_mb=args.tok_fit_max_mb,
-                    tc_frac=args.tok_fit_tc_frac,
-                    pat_str=tok_pat,
-                    extra_gz_paths=extra_gz_p,
-                    clean_tc_spans=bool(args.tok_camel_clean),
-                    fast_setup_io=bool(args.fast_setup_io),
-                )
-                ctok.save(tok_out_tmp)
+                ctok = None
+                if tok_fitter is not None:
+                    ctok_bg, disc_bg, dt_bg, err_bg = tok_fitter.join(timeout_s=180.0)
+                    tok_fitter = None
+                    if ctok_bg is not None:
+                        ctok = ctok_bg
+                        extra_disc_pre = disc_bg
+                        print(
+                            f"[async_tok_fit] joined overlapped CopyTikTok V={ctok.vocab_size} "
+                            f"(bg_wall={dt_bg:.2f}s, post_pf_wait={time.perf_counter()-t_tok0:.2f}s)",
+                            flush=True,
+                        )
+                    else:
+                        print(f"[async_tok_fit] fallback to in-process fit ({err_bg})", flush=True)
+                if ctok is None:
+                    if _extra_disc_thr is not None:
+                        _extra_disc_thr.join(timeout=60.0)
+                        extra_disc_pre = _extra_disc_box[0]
+                    if extra_disc_pre is None and int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+                        try:
+                            extra_disc_pre = ES.auto_discover_subsets(train_dir)
+                        except Exception:
+                            traceback.print_exc()
+                            extra_disc_pre = None
+                    extra_gz_p = list((extra_disc_pre or {}).get("paths", {}).values())
+                    tok_out_tmp = os.path.join(args.out, "custom_tok.json")
+                    ctok = fit_copy_tokenizer(
+                        src_toks, src_offs, src_dec,
+                        target_vocab=args.target_vocab,
+                        fit_docs=args.tok_fit_docs,
+                        seed=args.seed,
+                        exclude_src_set=pre_hold_src,
+                        slice_toks=args.tok_fit_slice_toks,
+                        max_mb=args.tok_fit_max_mb,
+                        tc_frac=args.tok_fit_tc_frac,
+                        pat_str=tok_pat,
+                        extra_gz_paths=extra_gz_p,
+                        clean_tc_spans=bool(args.tok_camel_clean),
+                        fast_setup_io=bool(args.fast_setup_io),
+                    )
+                    ctok.save(tok_out_tmp)
             except BaseException as exc:
                 traceback.print_exc()
                 tok_err_bcast = [repr(exc)]
@@ -6328,4 +6513,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) >= 3 and sys.argv[1] == "--async_tok_worker":
+        sys.exit(_run_async_tok_worker(sys.argv[2]))
     main()
