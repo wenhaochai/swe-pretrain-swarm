@@ -37,6 +37,7 @@ CANDIDATE_ISSUES = [
     ("O2", "6f978c2", "quality", "loss_sched", "sr-42: Late aux loss calibration [0.65, 0.90]"),
     ("ls_nonargs", "cbc4645", "quality", "loss_sched", "sr-40: Non-<tool_args> context label smoothing (0.10)"),
     ("forge_rareid", "905307c", "quality", "loss_sched", "sr-39: Context-budget-neutral rare-ID floor (cat 0/2/3/4)"),
+    ("d_skg", "f4abdfa", "quality", "session_pool,loss_sched", "sr-39: Dynamic Target-Schema Key & Non-SWE Tagger Gating"),
     ("d9_hygiene", "ea5f55d", "quality", "loss_sched", "sr-68: In-place dead-span cat 9/10 hygiene -> [0.85, 1.00]"),
     ("repo_pwl", "6a6496a", "quality", "session_pool,loss_sched", "sr-59: Cross-source repo power-law (alpha=0.50)"),
     ("D2b", "f7c00f2", "quality", "session_pool", "sr-43: Primary upsampling (extra_prob=0.30->0) + WSD cooldown"),
@@ -63,11 +64,11 @@ CANDIDATE_ISSUES = [
     ("K6", "e215483", "knockout", "loss_sched", "sr-64: 9-category loss weights knockout (flat CE)"),
     ("G1", "b7c094e", "speedup", "kernel_attn", "sr-72: Gluon SM90 band attention (gl2/gl3)"),
     ("G2", "50f2bd4", "speedup", "kernel_sconv", "sr-71: Fused post-sublayer static_sconv epilogue [ACCEPTED §3B -5.3ms/step]"),
-    ("G2b", "d9a8d49", "speedup", "kernel_lex", "sr-53: Fused SM90 DualSurface + gather_mtp"),
-    ("G3", "e96fd91", "speedup", "dataprep_fast", "sr-53: Bit-exact parallel pre-tokenization"),
+    ("G2b", "d9a8d49", "speedup", "kernel_lex", "sr-53: Fused SM90 DualSurface + gather_mtp [SMOKE PASS]"),
+    ("G3", "e96fd91", "speedup", "dataprep_fast", "sr-53: Bit-exact parallel pre-tokenization [SMOKE PASS 2.12x prep]"),
     ("G4", "78c22bd", "speedup", "kernel_dynsconv", "sr-53: Single-pass SM90 Triton dyn_sconv fwd+bwd [SMOKE PASS -6.9ms/step]"),
-    ("G5", "4da91f2", "speedup", "kernel_attnres", "sr-53: Single-CTA 3-way BlockAttnRes+RMSNorm SM90"),
-    ("G6", "8ed9bfb", "speedup", "kernel_optim", "sr-53: Flat-slab ZeRO-1 + SM90 Triton multi-matrix pack/unpack"),
+    ("G5", "4da91f2", "speedup", "kernel_attnres", "sr-53: Single-CTA 3-way BlockAttnRes+RMSNorm SM90 [SMOKE PASS -2.1ms/step]"),
+    ("G6", "8ed9bfb", "speedup", "kernel_optim", "sr-53: Flat-slab ZeRO-1 + SM90 Triton multi-matrix pack/unpack [SMOKE PASS -2.6s compile]"),
     ("G7", "5d144c0", "speedup", "step_sync_mtp", "sr-53: Zero-sync step orchestration + SM90 doc_meta/micro_prep + compiled MTP"),
 ]
 
@@ -180,30 +181,43 @@ def main():
         status_m = re.search(r"\[(open|closed)\]", txt)
         st = status_m.group(1) if status_m else "?"
         n_comments = len(re.findall(r"\n  [0-9a-f]{7} #\d+ ", txt))
+        expected_agents = set(f"sr-{m}" for m in re.findall(r"\b(\d+)\b", desc.split(":")[0]))
+        if cid in ("K1_a", "K1_b"):
+            expected_agents |= {"sr-69", "sr-70"}
         shas = list(dict.fromkeys(re.findall(r"\b[0-9a-f]{64}\b", txt) + extra_by_bug.get(bug_id, [])))
+        short_shas = list(dict.fromkeys(re.findall(r"(?:sha(?:256)?[=:\s`]+)([0-9a-f]{8,64})\b", txt, flags=re.I)))
         br_mentions = re.findall(r"\bsr-\d+/[A-Za-z0-9_.\-/]+", txt)
         seen_idx = set()
         matched = []
         bpbs = []
+        steps_list = []
+
+        def _consider(mr):
+            if mr["idx"] < 609 or mr["idx"] in seen_idx:
+                return
+            if expected_agents and mr["agent"] not in expected_agents:
+                return
+            seen_idx.add(mr["idx"])
+            b_v = mr["bpb_ta"]
+            is_full_frac01 = (mr["steps"] in (12034, 11987)) or (mr["sec"] >= 3000)
+            if isinstance(b_v, float) and mr["ok"] and (mr["declared"] is False) and mr["mode"] == "speedrun" and is_full_frac01:
+                bpbs.append(b_v)
+                steps_list.append(mr["steps"])
+            matched.append(f"nanotb/{mr['idx']}={round(b_v,6) if isinstance(b_v,float) else mr['mode']}({mr['sec']:.0f}s)")
+
         for h in shas:
-            if h in by_sha and by_sha[h]["idx"] >= 609 and by_sha[h]["idx"] not in seen_idx:
-                mr = by_sha[h]
-                seen_idx.add(mr["idx"])
-                b_v = mr["bpb_ta"]
-                if isinstance(b_v, float) and mr["ok"] and (mr["declared"] is False) and mr["mode"] == "speedrun":
-                    bpbs.append(b_v)
-                matched.append(f"nanotb/{mr['idx']}={round(b_v,6) if isinstance(b_v,float) else mr['mode']}({mr['sec']:.0f}s)")
+            if h in by_sha:
+                _consider(by_sha[h])
+        for sh_p in short_shas:
+            for full_h, mr in by_sha.items():
+                if full_h.startswith(sh_p):
+                    _consider(mr)
         for bm in br_mentions:
             bm_clean = bm.split("@")[0].rstrip(".,:;)`'")
             if "130m" not in bm_clean:
                 continue
             for mr in by_branch.get(bm_clean, []):
-                if mr["idx"] >= 609 and mr["idx"] not in seen_idx:
-                    seen_idx.add(mr["idx"])
-                    b_v = mr["bpb_ta"]
-                    if isinstance(b_v, float) and mr["ok"] and (mr["declared"] is False) and mr["mode"] == "speedrun":
-                        bpbs.append(b_v)
-                    matched.append(f"nanotb/{mr['idx']}={round(b_v,6) if isinstance(b_v,float) else mr['mode']}({mr['sec']:.0f}s)")
+                _consider(mr)
         verdict = ""
         if len(bpbs) >= 2:
             m2 = sum(bpbs[:2]) / 2.0
@@ -213,8 +227,11 @@ def main():
             elif kind == "knockout":
                 verdict = f" -> 2-seed={m2:.6f} ({delta:+.6f}) [{'ACCEPT' if m2 <= BASE_MEAN + BAR_B else 'REJECT'}]"
         elif len(bpbs) == 1:
-            d0 = bpbs[0] - BASE_S0
-            verdict = f" -> 1-seed={bpbs[0]:.6f} ({d0:+.6f} vs s0)"
+            is_s1 = steps_list and steps_list[0] == 11987
+            ref_b = BASE_S1 if is_s1 else BASE_S0
+            ref_lbl = "s1" if is_s1 else "s0"
+            d0 = bpbs[0] - ref_b
+            verdict = f" -> 1-seed={bpbs[0]:.6f} ({d0:+.6f} vs {ref_lbl})"
         match_str = ", ".join(matched) if matched else f"staged({len(shas)} shas)"
         print(f"  {cid:<15s} #{bug_id} [{st:<6s}] c={n_comments:<2d} grp={groups:<22s} | {match_str}{verdict}")
 

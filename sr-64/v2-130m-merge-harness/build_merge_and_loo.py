@@ -22,19 +22,19 @@ V1_DIR = "/opt/start/mainline/v1_130m"
 
 # Coupled mechanism families from README.md §5.2
 COUPLED_FAMILIES = {
-    "session_pool": ["D2b", "D2a_mix", "D1", "D1b", "D_UST", "w_res0"],
+    "session_pool": ["D2b", "D2a_mix", "D1", "D1b", "D_UST", "d_skg", "w_res0"],
     "win_prefix": ["doc_pack", "D4_wincopyfix", "D5", "D5b"],
-    "tok_lex": ["D8", "snake_qfix", "homoconj_bpe", "smem_49k", "lex_idcore", "gutter_indent", "K3"],
-    "loss_sched": ["O2", "ls_nonargs", "forge_rareid", "d9_hygiene", "w_res0", "gutter_indent", "K6"],
+    "tok_lex": ["D8", "snake_qfix", "homoconj_bpe", "smem_49k", "lex_idcore", "dirpmi_d4", "emb_slice_adamh", "gutter_indent", "K3"],
+    "loss_sched": ["O2", "ls_nonargs", "forge_rareid", "d9_hygiene", "d_skg", "w_res0", "gutter_indent", "K6"],
     "lr_sched": ["O4", "O5", "wsd_decay045"],
     "ckpt_post": ["O1", "O1b", "piecetau"],
 }
 
 KNOWN_FACTORS = {
     "G1", "G2", "G2b", "G3", "G4", "G5", "G6",
-    "O1", "O1b", "O2", "O4", "O5", "wsd_decay045", "piecetau", "ls_nonargs", "forge_rareid", "d9_hygiene",
+    "O1", "O1b", "O2", "O4", "O5", "wsd_decay045", "piecetau", "ls_nonargs", "forge_rareid", "d9_hygiene", "d_skg", "emb_slice_adamh",
     "D2b", "D2a_mix", "D1", "D1b", "D_UST", "w_res0",
-    "doc_pack", "D4_wincopyfix", "D5", "D5b", "D8", "snake_qfix", "homoconj_bpe", "smem_49k", "lex_idcore", "gutter_indent",
+    "doc_pack", "D4_wincopyfix", "D5", "D5b", "D8", "snake_qfix", "homoconj_bpe", "smem_49k", "lex_idcore", "dirpmi_d4", "gutter_indent",
     "K1", "K2", "K3", "K4a", "K4b", "K4c", "K5", "K6",
 }
 
@@ -67,7 +67,7 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
             with open(os.path.join(dst_dir, fn), "w", encoding="utf-8") as f:
                 f.write(g1_src)
 
-    dp_bases = [x for x in ("D2b", "D2a_mix", "D1", "D1b", "D_UST", "G3") if x in enabled]
+    dp_bases = [x for x in ("D2b", "D2a_mix", "D1", "D1b", "D_UST", "d_skg", "G3") if x in enabled]
     if len(dp_bases) > 1:
         raise ValueError(f"Mutually exclusive base data_prep.py factors requested together: {dp_bases}")
     if "D5" in enabled and "D5b" in enabled:
@@ -96,6 +96,18 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
             f.write(dp_src)
     elif "D_UST" in enabled:
         dp_src = _git_show_forum("origin/sr-52/v2-130m-ust:sr-52/v2-130m-ust-s1/recipe/data_prep.py")
+        with open(os.path.join(dst_dir, "data_prep.py"), "w", encoding="utf-8") as f:
+            f.write(dp_src)
+    elif "d_skg" in enabled:
+        dp_src = _git_show_forum("origin/sr-39/v2-130m-d-skg:sr-39/v2_130m_skg_s0/data_prep.py")
+        if "w_res0" in enabled:
+            raise ValueError("w_res0 + d_skg base not supported (w_res0 falsified at 0.159918)")
+        dp_src = _must_replace(
+            dp_src,
+            "        if self.use_skg and not self.is_swe_source:\n            return full_cat[c_lo:c_hi].copy()\n",
+            "",
+            "d_skg:strip_dup_return",
+        )
         with open(os.path.join(dst_dir, "data_prep.py"), "w", encoding="utf-8") as f:
             f.write(dp_src)
     elif "w_res0" in enabled:
@@ -146,11 +158,34 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
         with open(lex_p, "w", encoding="utf-8") as f:
             f.write(lsrc)
 
+    if "dirpmi_d4" in enabled:
+        lex_p = os.path.join(dst_dir, "lexical.py")
+        lsrc = open(lex_p, "r", encoding="utf-8").read()
+        dirpmi_full = _git_show_forum("origin/sr-46/v2-130m-dirpmi-d4:v2_130m_dirpmi_d4/sub_s0/lexical.py")
+        dirpmi_tail = dirpmi_full[dirpmi_full.index("def _svd_from_matvec(") :]
+        extra_imps = []
+        for imp_ln in ("import time", "import warnings", "import torch.distributed as dist", "import torch.nn.functional as F"):
+            if imp_ln not in lsrc:
+                extra_imps.append(imp_ln)
+        if extra_imps:
+            lsrc = _must_replace(lsrc, "import torch\n", "import torch\n" + "\n".join(extra_imps) + "\n", "dirpmi_d4:imports")
+        lsrc = lsrc.rstrip() + "\n\n\n" + dirpmi_tail
+        with open(lex_p, "w", encoding="utf-8") as f:
+            f.write(lsrc)
+
     if "O1" in enabled and "O1b" in enabled:
         raise ValueError("Choose at most one of O1 (swa_sph05) and O1b (ema_slow_sph075)")
     if "G6" in enabled:
-        # G6 optim_zero1.py already implements avg_kind in {"final", "swa_sph05", "ema_slow_sph075"}
-        opt_src = _git_show_forum("origin/sr-53/v2-130m-g6-optim:sr-53/v2-130m-g6-optim/optim_zero1.py")
+        # Unified G6 optim_zero1.py verified in nanotb/637 (supports avg_kind + emb_slice_adamh per-slice spherical export)
+        opt_src = _git_show_forum("origin/sr-68/v2-130m-merge-kit:sr-68/v2-130m-merge-kit/opt_kernels/g6_optim_zero1.py")
+        with open(os.path.join(dst_dir, "optim_zero1.py"), "w", encoding="utf-8") as f:
+            f.write(opt_src)
+    elif "emb_slice_adamh" in enabled and ("O1" in enabled or "O1b" in enabled):
+        opt_src = _git_show_forum("origin/sr-68/v2-130m-merge-kit:sr-68/v2-130m-merge-kit/base_fast/optim_zero1.py")
+        with open(os.path.join(dst_dir, "optim_zero1.py"), "w", encoding="utf-8") as f:
+            f.write(opt_src)
+    elif "emb_slice_adamh" in enabled:
+        opt_src = _git_show_forum("origin/sr-65/v2-130m-emb-slice-adamh:v2_130m_s0/optim_zero1.py")
         with open(os.path.join(dst_dir, "optim_zero1.py"), "w", encoding="utf-8") as f:
             f.write(opt_src)
     elif "O1" in enabled:
@@ -166,6 +201,13 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
     if "G2" in enabled:
         for fn in ("model.py", "inkling_static_sconv.py"):
             g2_src = _git_show_forum(f"origin/sr-71/ml130-g2-merge:sr-71/ml130-g2-merge/{fn}")
+            if fn == "inkling_static_sconv.py" and "M.static_sconv_res =" not in g2_src:
+                g2_src = _must_replace(
+                    g2_src,
+                    "def patch(M):\n    \"\"\"Replace `M.static_sconv` before `M.compile_blocks()`.\"\"\"\n    M.static_sconv = static_sconv\n    return M",
+                    "def patch(M):\n    \"\"\"Replace `M.static_sconv` and `M.static_sconv_res` before `M.compile_blocks()`.\"\"\"\n    M.static_sconv = static_sconv\n    M.static_sconv_res = static_sconv_res\n    return M",
+                    "G2:patch_static_sconv_res",
+                )
             with open(os.path.join(dst_dir, fn), "w", encoding="utf-8") as f:
                 f.write(g2_src)
 
@@ -175,18 +217,16 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
 
     if "snake_qfix" in enabled:
         iso_const = (
-            'ISO_SNAKE_QFIX_PAT = (\n'
-            '    r"""(?i:\'s|\'t|\'re|\'ve|\'m|\'ll|\'d)"""\n'
-            '    r"""|[a-zA-Z]+(?:_[a-zA-Z0-9]+){1,2}"""\n'
-            '    r"""|\\\\[\"\\\\/bfnrt]"""\n'
-            '    r"""|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+"""\n'
-            '    r"""|\\p{N}{1,3}"""\n'
-            '    r"""| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*"""\n'
-            '    r"""|\\s*[\\r\\n]+"""\n'
-            '    r"""|\\s+(?!\\S)"""\n'
-            '    r"""|\\s+"""\n'
-            ')\n\n\n'
-            'def fit_copy_tokenizer('
+            "# Bounded snake_case (<=32 chars) + RFC-8259 quote-escape-safe pre-tokenizer regex (sr-35 #e0bfbc8)\n"
+            "ISO_SNAKE_QFIX_PAT = (\n"
+            "    r'[\\r\\n]+ *\\p{N}{1,6}\\t|'\n"
+            "    r'(?:\\\\\\\\[nrt])+[\\t ]*|(?:\\\\[nrt])+[\\t ]*|'\n"
+            "    r' ?(?:\\\\\\\\[\"\\'\\\\])+[^\\s\\\\\\p{L}\\p{N}\"_]*| ?(?:\\\\[\"\\'\\\\])+[^\\s\\\\\\p{L}\\p{N}\"_]*|\\\\u[0-9a-fA-F]{4}|'\n"
+            "    r'(?:\\'s|\\'t|\\'re|\\'ve|\\'m|\\'ll|\\'d)|'\n"
+            "    r'[^\\r\\n\\t\"\\p{L}\\p{N}\\\\_]?_{0,4}[\\p{L}][\\p{L}\\p{N}_]{0,31}|\\p{N}{1,3}|'\n"
+            "    r' ?[^\\s\\\\\\p{L}\\p{N}_]+|_+|\\\\+|[\\r\\n]+[\\t ]*|\\t+| +|\\s+'\n"
+            ")\n\n\n"
+            "def fit_copy_tokenizer("
         )
         dpsrc = _must_replace(dpsrc, "def fit_copy_tokenizer(", iso_const, "snake_qfix:const")
         if "    pat_str: str | None = None,\n" in dpsrc:
@@ -277,14 +317,14 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
             dpsrc = _must_replace(
                 dpsrc,
                 "extra_gz_p = [] if is_cpu_only else discover_schema_matched_extra_gz(train_dir, tok_json=tok_json)",
-                "extra_gz_p = [] if is_cpu_only else [str(s['gz_path']) for s in sources if s['kind'] == 'gz']",
+                "extra_gz_p = [] if is_cpu_only else [str(s['gz_path']) for s in discover_all_sources(train_dir, include_extra=True) if s['kind'] == 'gz']",
                 "D8:all_sources_d2b",
             )
         else:
             dpsrc = _must_replace(
                 dpsrc,
                 "extra_gz_p = [] if is_cpu_only else discover_schema_matched_extra_gz(train_dir)",
-                "extra_gz_p = [] if is_cpu_only else [str(s['gz_path']) for s in sources if s['kind'] == 'gz']",
+                "extra_gz_p = [] if is_cpu_only else [str(s['gz_path']) for s in discover_all_sources(train_dir, include_extra=True) if s['kind'] == 'gz']",
                 "D8:all_sources",
             )
 
@@ -1473,6 +1513,57 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
             "has_conj_vocab = False",
             "K2:conj",
         )
+    if "dirpmi_d4" in enabled:
+        tsrc = _must_replace(
+            tsrc,
+            '    ap.add_argument("--mtp_cap", type=int, default=3072)\n',
+            '    ap.add_argument("--mtp_cap", type=int, default=3072)\n'
+            '    ap.add_argument("--dirpmi_frac", type=float, default=0.25)\n',
+            "dirpmi_d4:arg",
+        )
+        tsrc = _must_replace(
+            tsrc,
+            "        surf_rows_all = LEX.surface_rows(ctok.pb, canon_lut, specials=surf_specials).to(device=device, dtype=torch.long)\n",
+            "        dirpmi_info = LEX.fit_and_install_stream_dirpmi_(\n"
+            "            model.embed.weight.data,\n"
+            "            model.lm_head.weight.data,\n"
+            "            stream=stream,\n"
+            "            vocab_size=ctok.vocab_size,\n"
+            "            eos_id=eos_id,\n"
+            "            specials=surf_specials,\n"
+            "            seed=args.seed,\n"
+            "            rank=rank,\n"
+            "            world=world,\n"
+            "            use_ddp=use_ddp,\n"
+            "            priv_frac=float(args.dirpmi_frac),\n"
+            "        )\n"
+            "        surf_rows_all = LEX.surface_rows(ctok.pb, canon_lut, specials=surf_specials).to(device=device, dtype=torch.long)\n",
+            "dirpmi_d4:install",
+        )
+        tsrc = _must_replace(
+            tsrc,
+            '                "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},\n',
+            '                "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},\n'
+            '                "dirpmi": dirpmi_info,\n',
+            "dirpmi_d4:meta",
+        )
+
+    if "emb_slice_adamh" in enabled:
+        tsrc = _must_replace(
+            tsrc,
+            "            emb_wd=0.04,\n"
+            "            muon_wd=0.0,\n"
+            "            head_wd=0.0,\n"
+            "            head_row_eq=0.15,\n",
+            "            emb_wd=0.0,\n"
+            "            muon_wd=0.0,\n"
+            "            head_wd=0.0,\n"
+            "            head_row_eq=0.15,\n"
+            "            emb_slice_adamh=True,\n"
+            "            emb_slice_row_eq=0.015,\n",
+            "emb_slice_adamh:opt_init",
+        )
+
     if "K3" in enabled:
         tsrc = _must_replace(
             tsrc,
