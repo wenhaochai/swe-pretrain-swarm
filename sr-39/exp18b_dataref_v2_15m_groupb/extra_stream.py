@@ -35,21 +35,26 @@ import tempfile
 import threading
 import time
 import weakref
+import zlib
 from collections import Counter, deque
 
 import numpy as np
 
-try:
-    import pyarrow as _pa
-    _HAS_PA = True
-except Exception:
+if "--worker" not in sys.argv:
+    try:
+        import pyarrow as _pa
+        _HAS_PA = True
+    except Exception:
+        _pa = None
+        _HAS_PA = False
+else:
     _pa = None
     _HAS_PA = False
 
 _SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _CANON_RE = re.compile(r"[/]+|__")
-_PAD_STRIDE = 2048
+_PAD_STRIDE = 64
 _GOLDEN = 0.6180339887498949
 _FRAME_MAGIC = 0x45585731
 _HDR_STRUCT = struct.Struct("<IIIII")
@@ -374,9 +379,8 @@ class _LiteToolArgsTagger:
                     if arg_spans:
                         s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
                         e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
-                        starts_b = ends - lens
-                        k = np.searchsorted(e_arr, starts_b, side="right")
-                        is_arg = is_sc & (k < len(s_arr)) & (ends > s_arr[np.clip(k, 0, len(s_arr) - 1)])
+                        j = np.searchsorted(s_arr, last_b, side="right") - 1
+                        is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
                         body_cat[is_arg] = 6
 
                 full_cat[c_start : q + 1] = loc_cat
@@ -437,29 +441,42 @@ class _LiteToolArgsTagger:
         return full_cat[c_lo:c_hi].copy()
 
     def retag_copy_in_window(self, win_ids: np.ndarray, win_cats: np.ndarray) -> None:
-        """Demote orphaned `cat==7` (`args_copy`) tokens whose 2-gram antecedent does not appear inside `win_ids`."""
+        """Window-causal retagging (`wsc2`): demotes orphan `cat 7 -> 6` (antecedent before window) and orphan `cat 8 -> 0` (consumer after window)."""
         n = len(win_ids)
         if n < 2:
+            win_cats[win_cats == 8] = 0
             return
-        arg7 = np.flatnonzero(win_cats == 7)
-        arg7 = arg7[arg7 >= 1]
-        if len(arg7) == 0:
+        arg67 = np.flatnonzero((win_cats == 6) | (win_cats == 7))
+        arg67 = arg67[arg67 >= 1]
+        if len(arg67) == 0:
+            win_cats[win_cats == 8] = 0
             return
         c = self.canon_lut[win_ids]
         bg = (c[:-1].astype(np.int64) << 16) | c[1:].astype(np.int64)
-        i7 = arg7 - 1
-        keys = bg[i7]
+        i_arg = arg67 - 1
+        keys = bg[i_arg]
         uniq, inv = np.unique(keys, return_inverse=True)
         U = len(uniq)
+        last_i_arg = np.full(U, -1, dtype=np.int64)
+        np.maximum.at(last_i_arg, inv, i_arg)
         idx = np.searchsorted(uniq, bg)
         hit = (idx < U) & (uniq[np.minimum(idx, U - 1)] == bg)
         q = np.flatnonzero(hit)
+        u_q = idx[q]
         first_q = np.full(U, n + 1, dtype=np.int64)
         if len(q) > 0:
-            np.minimum.at(first_q, idx[q], q)
-        orphaned = first_q[inv] >= i7
-        if np.any(orphaned):
-            win_cats[arg7[orphaned]] = 6
+            np.minimum.at(first_q, u_q, q)
+        is_c7 = win_cats[arg67] == 7
+        orph7 = is_c7 & (first_q[inv] >= i_arg)
+        if np.any(orph7):
+            win_cats[arg67[orph7]] = 6
+        if np.any(win_cats == 8):
+            keep_src = np.zeros(n, dtype=bool)
+            if len(q) > 0:
+                valid_q = q[q < last_i_arg[u_q]]
+                keep_src[valid_q] = True
+                keep_src[valid_q + 1] = True
+            win_cats[(win_cats == 8) & (~keep_src)] = 0
 
 
 # ==============================================================================
@@ -495,17 +512,18 @@ def _select_prop_args_offset(
     T: int,
     phase: float,
     floor_frac: float = 0.15,
+    p_head: float = 0.20,
 ) -> int:
-    """Linear proportional `<tool_args>` window selection (`args_cnt + floor_frac * mean_args`) over eval-aligned stride-T/2 windows.
-    Preserves a healthy floor on Turn-0 `lo=0` windows (avoiding quadratic starvation) while lifting `<tool_args>` density.
-    """
+    """Linear proportional `<tool_args>` window selection with `p_head=0.20` Turn-0 guard over stride-T/2 windows."""
     if L <= T:
         return 0
-    L_crop = max(2, T - 1)
-    S = max(1, L_crop // 2)
-    starts = list(range(0, L - L_crop, S))
-    if not starts or starts[-1] != (L - L_crop):
-        starts.append(L - L_crop)
+    if phase < p_head:
+        return 0
+    phase = (phase - p_head) / max(1e-6, 1.0 - p_head)
+    S = max(1, T // 2)
+    starts = list(range(0, L - T, S))
+    if not starts or starts[-1] != (L - T):
+        starts.append(L - T)
     if len(starts) <= 1:
         return 0
     arg_cs = np.empty(L + 1, dtype=np.int64)
@@ -514,9 +532,8 @@ def _select_prop_args_offset(
     sf_nz = min(2048, T // 4)
     cnts = np.empty(len(starts), dtype=np.float64)
     for k, off in enumerate(starts):
-        w_len = T if off == 0 else L_crop
-        sf = 0 if off == 0 else sf_nz
-        hi = min(L, off + w_len)
+        sf = 0 if off == 0 else min(sf_nz, off)
+        hi = min(L, off + T)
         cnts[k] = float(max(0, int(arg_cs[hi] - arg_cs[min(hi, off + sf)])))
     mean_c = float(cnts.mean())
     wts = cnts + max(1.0, float(floor_frac) * mean_c)
@@ -543,17 +560,20 @@ def canon_repo_key(s: str) -> str:
 
 
 def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
-    """Sparse 2048-stride EOS tail padding matching `train.py:_pad_tail_2048` (avoids 1-token varlen segment bloat)."""
+    """64-token tile-aligned EOS tail padding matching `train.py:_pad_tail_2048` (`0.0` grad diff, skips Triton/FA3 pad work)."""
     if pos < T:
         if pos > 0 and ids[pos - 1] != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos + _PAD_STRIDE < T:
-            ids[pos + _PAD_STRIDE - 1 : T : _PAD_STRIDE] = eos_id
+        if pos < T:
+            first_e = ((pos // _PAD_STRIDE) + 1) * _PAD_STRIDE - 1
+            if first_e < T:
+                ids[first_e : T : _PAD_STRIDE] = eos_id
+            ids[T - 1] = eos_id
 
 
-def _open_gz_lines(path: str, buf_bytes: int = 4 * 1024 * 1024):
-    """Yield raw byte lines from a .jsonl.gz file using C++ pyarrow zlib when available."""
+def _open_gz_lines(path: str, buf_bytes: int = 2 * 1024 * 1024):
+    """Yield raw byte lines from a .jsonl.gz file using C++ pyarrow or 2 MB C zlib stream."""
     if _HAS_PA:
         try:
             with _pa.input_stream(path, compression="gzip") as raw:
@@ -563,9 +583,32 @@ def _open_gz_lines(path: str, buf_bytes: int = 4 * 1024 * 1024):
             return
         except Exception:
             pass
-    with gzip.open(path, "rb") as f:
-        for line in f:
-            yield line
+    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    rem = b""
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(buf_bytes)
+            if not chunk:
+                break
+            data = dec.decompress(chunk)
+            if dec.unused_data:
+                ud = dec.unused_data
+                dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                data += dec.decompress(ud)
+            if not data:
+                continue
+            parts = (rem + data).split(b"\n")
+            rem = parts.pop()
+            for p in parts:
+                yield p + b"\n"
+    tail = dec.flush()
+    if tail:
+        parts = (rem + tail).split(b"\n")
+        rem = parts.pop()
+        for p in parts:
+            yield p + b"\n"
+    if rem:
+        yield rem
 
 
 def _sample_gz_lines(path: str, max_lines: int = 24) -> list:
@@ -1188,25 +1231,26 @@ def _worker_main() -> None:
                     off = 0
                 else:
                     phase = ((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0
-                    off = _select_prop_args_offset(cats_all, L, T, phase, floor_frac=0.15)
+                    off = _select_prop_args_offset(cats_all, L, T, phase, floor_frac=0.15, p_head=0.20)
                 if off > 0:
-                    # Eval-isomorphic cropped-BOS ([bos_id] + seg[:T-1]) + window-scoped copy retag
-                    w_ids = np.empty(T, dtype=np.int64)
+                    w_ids = np.full(T, bos_id, dtype=np.int64)
                     w_cats = np.zeros(T, dtype=np.uint8)
-                    w_elig = np.ones(T, dtype=bool)
-                    take = min(T - 1, L - off)
-                    w_ids[0] = bos_id
-                    w_ids[1 : 1 + take] = ids[off : off + take]
-                    w_cats[1 : 1 + take] = cats_all[off : off + take]
-                    if take < T - 1:
-                        w_elig[1 + take :] = False
-                        _pad_tail_2048(w_ids, 1 + take, T, eos_id)
-                    tagger.retag_copy_in_window(w_ids, w_cats)
-                    sf = min(2048, T // 4)
-                    w_elig[: min(T, 1 + sf)] = False
+                    w_elig = np.zeros(T, dtype=bool)
+                    take = min(T, L - off)
+                    w_ids[:take] = ids[off : off + take]
+                    w_cats[:take] = cats_all[off : off + take]
+                    if take < T:
+                        _pad_tail_2048(w_ids, take, T, eos_id)
+                    tagger.retag_copy_in_window(w_ids[:take], w_cats[:take])
+                    sf = min(2048, off, T // 4)
+                    if sf < take:
+                        w_elig[sf:take] = True
+                    w_cats[: min(take, sf)] = 0
                 else:
                     w_ids = ids[:T].copy()
                     w_cats = cats_all[:T].copy()
+                    if L > T:
+                        tagger.retag_copy_in_window(w_ids, w_cats)
                     w_elig = np.ones(T, dtype=bool)
                 _emit_frame(w_ids, w_cats, w_elig)
             else:

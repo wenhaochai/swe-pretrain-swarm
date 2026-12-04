@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "f2a1a41c3cb0226f35f48c4b0fe62a4ddca1437ce7122fa04a3d078ba10afa86",
+  "dev_bpb": null,
+  "notes": "Staged next: paired 1-factor SuperClause-49K v2 (B5_sc_rb_jsonsep, V=49,152=24*2048 100%-SMEM 2-CTA, Stage-2 max_token_length=8 -> 3.5x faster fit, gut_toks=0, rbExcl=480/480=100%, B/t=5.661, scArgB/t=5.005 +41.5% vs 32K; 2-seed unseen-repo -0.197 BPB vs A0)."
+}

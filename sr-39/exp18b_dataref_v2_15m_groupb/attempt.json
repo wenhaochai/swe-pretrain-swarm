@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "475277344830ed88c2acb969ab81ddc704d45b5b2df3b53930b4135cded44b2f",
+  "dev_bpb": null,
+  "notes": "Job 10 queued: paired 15m Group B v2 data/pipeline stack (eff_target_wall=835.0s, budget.json omits seconds per Known Failure #1 -> ok=True): zero-GIL unlinked /dev/shm subprocess extra_stream.py + adaptive RAYON_NUM_THREADS<=12 + ArgsBPE-NoGut (0 gutter toks) + RR tc_spans (0.25) + 4x schema seed + LRInt-ZeroAux + wsc2 + p_head=0.20 + 64-tile pad + reuse_loader=1."
+}

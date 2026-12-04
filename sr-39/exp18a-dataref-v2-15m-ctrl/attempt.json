@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "f2cfebb822ee0a1a676671d0841384778a24cfca006d461dba8557b2d4384cbc",
+  "dev_bpb": 0.22077495232341807,
+  "notes": "Job 9 completed: unmodified data_ref v2 15m control (eff_target_wall=835.0s, 1250 steps, 0.328B toks): dev_bpb=0.22077 (reply=0.38388, tool_call=0.19837, tool_args=0.22180, val=0.22070); declared 900s hit Known Failure #1 by 3.56s (903.56s total) and extra GIL slowed step_s 0.438s->0.590s."
+}
