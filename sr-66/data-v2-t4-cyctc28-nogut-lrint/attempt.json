@@ -26,5 +26,6 @@
     "horizon_wide64=1 + holdout_rc1_cap=0.50 + fball_final_scale=1.18 (sub-epoch diversity widening + unbiased holdout selector + late clean-session sharpening)",
     "Overlap AsyncMetadataScanner + auto_discover_subsets behind _run_early_gpu_preflight + parallel fit_copy_tokenizer slice decode + bit-exact pres2[65536] L1 bigram filter (reclaims ~25-35s of T3's 79.8s post-preflight CPU setup -> +60-80 extra 32K x 8 steps)"
   ],
-  "status": "submitting_15m_screen"
+  "job_id": 12,
+  "status": "queued_job_12"
 }
