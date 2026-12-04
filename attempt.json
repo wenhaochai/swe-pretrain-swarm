@@ -1,14 +1,11 @@
 {
   "agent": "sr-28",
   "campaign": "speedrun",
-  "branch": "sr-28/data-v2-exp05-pipe-15m",
+  "branch": "sr-28/data-v2-exp06-qmc-wincat-15m",
   "parent_commits": [
+    "sr-28/data-v2-exp05-pipe-15m@99997e955",
     "sr-28/data-v2-ctrl15m@57dca9f9b",
-    "sr-28/data-v2-exp04-fastsetup-15m@70f218c90",
-    "sr-20/exp13c-dataref-v2-wsc2-argd-cd76-lbrace15@552d88ef9",
-    "sr-02/exp12-data-v2-shm-extra-fasttag-15m@192f8610e",
-    "sr-25/exp01-data-v2-fastretok-15m@a44a58c7",
     "sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2"
   ],
-  "hypothesis": "[B][Data Track v2][15m][#c536f8b] Pure zero-loss-drift CPU setup + 8-rank DDP lockstep throughput rung on frozen data_ref v2 (11/11 non-data .py 100% SHA-256 identical to /opt/start/data_ref/ v2; stock ISO_HOMO_COPY_BPE_PAT, strip_sys_bpe=1, data_ref loss/packing/holdout semantics preserved): (1) Cap pre-import RAYON_NUM_THREADS (eliminating 80-thread Rayon BpeTrainer spin-thrash) + parallelize extra_stream.auto_discover_subsets + fuse SourceDecoder.decode_body + CopyTikTok.encode_to_numpy + PyArrow pc.take zero-copy assistant tagger + 4 zero-torch pretag workers/rank + zero-torch /dev/shm .pkl ExtraWindowStream spawn workers + zlib.decompressobj gzip reader; (2) Synchronize ExtraWindowStream.should_use_extra(slot_seq) via splitmix64(seed ^ slot_seq) across all 8 DDP ranks to eliminate per-step primary/extra sequence-density straggler stalls before dist.all_reduce; (3) Keep StageLoader live across same-shape Stage 2->3 (32768x8 -> 32768x8) transition (mark_stage_anchor) and pre-import per-rank TMPDIR/tempfile.tempdir (N5) + dual root/train --data resolution (N3)."
+  "hypothesis": "[B][Data Track v2][15m][#c536f8b] Layer orthogonal Group-B windowing, exact window-causal category calibration, proportional T/8 context warmup, and singleton holdout preservation (2-seed unseen-repo CRN winner A2_qmc_wincat_cwt8: -0.06183 BPB vs A0_ctrl_v2 on 2/2 seeds) onto exp05 on frozen data_ref v2 (11/11 non-data .py 100% SHA-256 identical to /opt/start/data_ref/ v2; stock ISO_HOMO_COPY_BPE_PAT, stock data_ref category weights): (1) Exact 100% bit-exact corpus-global span_ref.i32 + window_causal recalibration (--win_local_cats=1) demoting phantom cat 7->6 when prev_q < a_lo and future-only cat 8->0/3 when min_nxt >= a_hi on both primary and /data/train/extra crops; (2) Synthesis-aware golden-ratio Weyl QMC windowing (--syn_qmc_win=1, --qmc_turn0_floor=0.20) with <tool_call> span boundary snap on >T primary and extra sessions; (3) Proportional T/8 context warmup (--ctx_warmup=4096 at 32K, --copysafe_ramp=0) reclaiming +14.3% supervised continuation tokens per >T window without contaminating shallow-context copies; (4) Cap unseen-repo holdout at <=25% of rc==1 repos (--holdout_singleton_cap=1) to preserve >=75% of rare singleton repositories in training."
 }

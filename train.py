@@ -190,7 +190,7 @@ def parse():
     ap.add_argument("--adaptive_multi_win", type=int, default=0)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=8192)
+    ap.add_argument("--ctx_warmup", type=int, default=4096)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -218,15 +218,15 @@ def parse():
                     help="1=lockstep deterministic splitmix64 extra schedule across DDP ranks + same-shape StageLoader continuation")
     ap.add_argument("--copysafe_ramp", type=int, default=0,
                     help="1=CopySafe linear prefix ramp q=4..15 on non-copy [min_warm, sf); 0=mask full [0, sf) matching data_ref")
-    ap.add_argument("--win_local_cats", type=int, default=0,
+    ap.add_argument("--win_local_cats", type=int, default=1,
                     help="1=exact window-causal [a_lo, a_hi) recalibration of cat 7->6 and cat 8->0/3 via span_ref.i32")
-    ap.add_argument("--syn_qmc_win", type=int, default=0,
+    ap.add_argument("--syn_qmc_win", type=int, default=1,
                     help="1=synthesis-aware golden-ratio Weyl QMC windowing with Turn-0 floor on >T primary and extra sessions")
     ap.add_argument("--qmc_turn0_floor", type=float, default=0.20,
                     help="Turn-0 (off==0) probability floor for >T sessions under --syn_qmc_win=1")
     ap.add_argument("--qmc_synth_mult", type=float, default=2.0,
                     help="cat==6 synthesis vs cat==7 copy weight multiplier inside --syn_qmc_win=1 window scoring")
-    ap.add_argument("--holdout_singleton_cap", type=int, default=0,
+    ap.add_argument("--holdout_singleton_cap", type=int, default=1,
                     help="1=cap unseen holdout at <=25% of rc==1 repos; 0=data_ref holdout picker")
     ap.add_argument("--bpe_pat_mode", type=str, default="iso_homo",
                     help="BPE pretokenizer pattern: 'iso_homo', 'homo_lbrace128', or 'cartesia_camel'")
