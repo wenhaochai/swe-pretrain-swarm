@@ -17,11 +17,19 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DISPATCH_PATH = HERE / 'dispatch.py'
 REAL_CONTROL_ARCHIVE = Path('/workspace/data-v2-control15/sr-50/data-v2-control15/submission.tar.gz')
+REAL_SMOKE_ARCHIVE = Path('/workspace/data-v2-control15-smoke/sr-50/data-v2-control15-smoke/submission.tar.gz')
 JOB1_SHA = '1111111111111111111111111111111111111111111111111111111111111111'
 
 
 def load_dispatch():
     spec = importlib.util.spec_from_file_location('dispatch_under_test', DISPATCH_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def load_smoke_dispatch():
+    spec = importlib.util.spec_from_file_location('smoke_dispatch_under_test', HERE / 'dispatch_smoke.py')
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -90,11 +98,14 @@ class DispatchIntegrationTests(unittest.TestCase):
             }) + '\n'
         )
 
+        smoke = {'submission_sha256': load_dispatch().SMOKE_SHA, 'ok': True, 'error': None, 'log_tail': 'fixture smoke passed'}
+        (w / 'sr50-v2-control15-smoke-launch-receipt.json').write_text(json.dumps({'kind':'call','job':4}))
         state_file = root / 'ctl_state.json'
         state_file.write_text(json.dumps({
             'status': {'kind': 'status', 'job': 3, 'state': 'completed'},
+            'smoke': {'kind':'status','job':4,'state':'completed','returned':smoke},
             'status_rc': 0,
-            'call': {'kind': 'call', 'job': 4},
+            'call': {'kind': 'call', 'job': 5},
             'calls_log': [],
         }))
         ctl = root / 'fake_sandboxctl.py'
@@ -108,6 +119,9 @@ class DispatchIntegrationTests(unittest.TestCase):
             if sys.argv[1:3] == ['status', '3']:
                 sys.stdout.write(json.dumps(st['status']) + '\\n')
                 raise SystemExit(st['status_rc'])
+            if sys.argv[1:3] == ['status', '4']:
+                print(json.dumps(st['smoke']))
+                raise SystemExit(0)
             if sys.argv[1:3] == ['call', 'train']:
                 sys.stdout.write(json.dumps(st['call']) + '\\n')
                 raise SystemExit(0)
@@ -186,6 +200,7 @@ class DispatchIntegrationTests(unittest.TestCase):
         """)
 
         mod = load_dispatch()
+        mod.SMOKE_RESULT_SHA = mod.sha(json.dumps(smoke,sort_keys=True,separators=(',',':')).encode())
         mod.W = w
         mod.REPO = repo
         mod.CTL = str(ctl)
@@ -219,7 +234,7 @@ class DispatchIntegrationTests(unittest.TestCase):
     def test_live_pins_and_real_wrapper_verify_pins(self):
         mod = load_dispatch()
         wmod = load_wrapper()
-        self.assertEqual(mod.ANN, 'e9a56d30d0fbe9f5207e3f21603f56ffe5f112100e51a35f06ffc5a3ed6bb027')
+        self.assertEqual(mod.ANN, '75234619ad9c12c52fad05ed6b69a2bf1a3944a37221ed63e4bbb8c3ee6effb3')
         self.assertEqual(hashlib.sha256(Path('/task_live/ANNOUNCEMENTS.md').read_bytes()).hexdigest(), mod.ANN)
         self.assertEqual(hashlib.sha256(Path('/opt/start/data_ref/DATA_TRACK.md').read_bytes()).hexdigest(), mod.TRACK)
         self.assertEqual(wmod.PIN, '86db3474fc78e58f2c9d2ce8415816225854cde37063412807fab495f351030e')
@@ -291,7 +306,7 @@ class DispatchIntegrationTests(unittest.TestCase):
         inv = json.loads(env['wrap_state'].read_text())['invocations']
         self.assertEqual([x['verify_only'] for x in inv], [True])
         st = json.loads(env['state_file'].read_text())
-        self.assertEqual(st['calls_log'], [['status', '3']])
+        self.assertEqual(st['calls_log'], [['status', '3'], ['status','4']])
 
     def test_ineligible_launch_never_runs_costly_preflight(self):
         # 1) Job 3 still queued
@@ -342,6 +357,53 @@ class DispatchIntegrationTests(unittest.TestCase):
             env['mod'].main(self.make_args(env, launch=True, archive=str(outside)))
         self.assertEqual(json.loads(env['wrap_state'].read_text())['invocations'], [])
 
+    def test_missing_failed_unrelated_or_unreviewed_smoke_blocks_launch(self):
+        for case, why in [('missing','missing control smoke receipt'), ('failed','smoke did not pass unscored'),
+                          ('unrelated','smoke archive mismatch'), ('unreviewed','review smoke log and pin result')]:
+            with self.subTest(case=case):
+                env = self.make_env()
+                mod = env['mod']
+                st = json.loads(env['state_file'].read_text())
+                if case == 'missing':
+                    (env['w'] / 'sr50-v2-control15-smoke-launch-receipt.json').unlink()
+                elif case == 'failed':
+                    st['smoke']['returned']['ok'] = False
+                elif case == 'unrelated':
+                    st['smoke']['returned']['submission_sha256'] = JOB1_SHA
+                else:
+                    mod.SMOKE_RESULT_SHA = None
+                env['state_file'].write_text(json.dumps(st))
+                with self.assertRaises(SystemExit) as ctx:
+                    mod.main(self.make_args(env, launch=True))
+                self.assertEqual(str(ctx.exception), 'HOLD: ' + why)
+                self.assertEqual(json.loads(env['wrap_state'].read_text())['invocations'], [])
+                self.assertFalse(mod.INTENT.exists())
+                self.assertFalse(mod.RECEIPT.exists())
+
+    def test_smoke_dispatch_inspect_and_real_wrapper_hold(self):
+        smod = load_smoke_dispatch()
+        wmod = load_wrapper()
+        smoke_bytes = REAL_SMOKE_ARCHIVE.read_bytes()
+        smod.inspect(smoke_bytes)
+        with self.assertRaises(SystemExit):
+            smod.inspect(self.control_bytes)
+        with self.assertRaises(SystemExit):
+            load_dispatch().inspect(smoke_bytes)
+        # Real wrapper accepts smoke archive SHA when scorer has dump, and rejects mounted scorer lacking dump.
+        p = subprocess.run(
+            [sys.executable, '-IB', str(HERE / 'preflight_archive.py'), '--verify-pins', str(REAL_SMOKE_ARCHIVE)],
+            cwd='/tmp', capture_output=True, text=True,
+        )
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('HOLD: mounted score.run lacks dump keyword', p.stderr)
+        with tempfile.TemporaryDirectory(dir='/tmp') as td:
+            ok_root = Path(td) / 'ok_root'
+            (ok_root / 'nanotb').mkdir(parents=True)
+            (ok_root / 'nanotb/score.py').write_text(
+                'def run(submission, ckpt, sessions, out, gpus=8, stateless=False, tta=False, dump=None):\n    return {}\n'
+            )
+            self.assertEqual(wmod.verify_pins(smoke_bytes, root=ok_root), smod.ARCHIVE_SHA)
+
     def test_existing_receipt_short_circuits_without_preflight_or_call(self):
         env = self.make_env()
         env['mod'].RECEIPT.write_text('{"kind":"call","job":4}\n')
@@ -363,7 +425,7 @@ class DispatchIntegrationTests(unittest.TestCase):
         self.assertEqual(str(ctx.exception), 'HOLD: preflight wrapper failed')
         self.assertFalse(env['mod'].INTENT.exists())
         self.assertFalse(env['mod'].RECEIPT.exists())
-        self.assertEqual(json.loads(env['state_file'].read_text())['calls_log'], [['status', '3']])
+        self.assertEqual(json.loads(env['state_file'].read_text())['calls_log'], [['status', '3'], ['status','4']])
 
     def test_post_preflight_revalidation_catches_midflight_drift_under_same_lock(self):
         cases = [
@@ -404,10 +466,10 @@ class DispatchIntegrationTests(unittest.TestCase):
         self.assertEqual([x['verify_only'] for x in inv], [True, False, True])
         self.assertTrue(all(x['flags'] for x in inv))
         calls = json.loads(env['state_file'].read_text())['calls_log']
-        self.assertEqual(calls, [['status', '3'], ['status', '3'], ['call', 'train', str(env['archive'].resolve())]])
+        self.assertEqual(calls, [['status', '3'], ['status','4'], ['status', '3'], ['status','4'], ['call', 'train', str(env['archive'].resolve())]])
         self.assertTrue(env['mod'].INTENT.exists())
         self.assertTrue(env['mod'].RECEIPT.exists())
-        self.assertEqual(json.loads(env['mod'].RECEIPT.read_text()), {'kind': 'call', 'job': 4})
+        self.assertEqual(json.loads(env['mod'].RECEIPT.read_text()), {'kind': 'call', 'job': 5})
 
 
 if __name__ == '__main__':

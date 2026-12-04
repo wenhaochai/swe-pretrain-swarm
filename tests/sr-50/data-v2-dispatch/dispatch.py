@@ -12,7 +12,7 @@ from pathlib import Path
 
 W=Path('/workspace'); REF=Path('/opt/start/data_ref'); CTL='/.pumpkin/bin/sandboxctl'
 BRANCH='sr-50/data-v2-control15'; REPO=W/'data-v2-control15'
-ANN='e9a56d30d0fbe9f5207e3f21603f56ffe5f112100e51a35f06ffc5a3ed6bb027'
+ANN='75234619ad9c12c52fad05ed6b69a2bf1a3944a37221ed63e4bbb8c3ee6effb3'
 TRACK='b99558bf9f2d25c3752024f276acbd92ef1485b36d2940b76f84377253c2859a'
 ANN_FILE=Path('/task_live/ANNOUNCEMENTS.md'); INDEX=Path('/shared/nanotb/index.jsonl')
 WRAPPER=Path(__file__).resolve().with_name('preflight_archive.py')
@@ -56,6 +56,27 @@ def run_preflight(path, verify_pins=False):
     need(subprocess.run([*cmd,str(path)],cwd='/tmp').returncode==0,'preflight wrapper failed')
 
 
+# Pin after reviewing the real smoke log (load and scorer checks); no assumed log schema.
+SMOKE_SHA='c2b9c0c13968828d9e8f44d9787151aa3aa6d860874bdfdb7319a43da26650ce'
+SMOKE_RESULT_SHA=None
+SMOKE_JOB=4
+
+
+def require_smoke():
+    receipt=W/'sr50-v2-control15-smoke-launch-receipt.json'
+    need(receipt.is_file(),'missing control smoke receipt')
+    r=json.loads(receipt.read_bytes())
+    need(r.get('kind')=='call' and r.get('job')==SMOKE_JOB,'unexpected smoke receipt')
+    p=subprocess.run([CTL,'status',str(SMOKE_JOB)],capture_output=True,timeout=120)
+    need(p.returncode==0,'smoke status unavailable')
+    s=json.loads(p.stdout); result=s.get('returned') or {}
+    need(s.get('kind')=='status' and s.get('job')==SMOKE_JOB and s.get('state')=='completed','smoke not completed')
+    need(result.get('ok') is True and not result.get('error') and result.get('dev_bpb_tool_args') is None,'smoke did not pass unscored')
+    need(result.get('submission_sha256')==SMOKE_SHA,'smoke archive mismatch')
+    need(sha(json.dumps(result,sort_keys=True,separators=(',',':')).encode())==SMOKE_RESULT_SHA,'review smoke log and pin result')
+    return receipt
+
+
 def validate(args):
     need((W/'.agent_id').read_text().strip()=='sr-50','wrong agent')
     if RECEIPT.exists():print('Existing receipt; no call:',RECEIPT.read_text());return None
@@ -75,13 +96,15 @@ def validate(args):
     need(subprocess.check_output(['git','-C',str(REPO),'show',args.commit+':'+str(rel)])==blob,'published archive mismatch');inspect(blob)
     for fn in W.glob('sr50-*-launch-intent.json'):
         need(Path(str(fn).replace('-intent.json','-receipt.json')).exists(),'orphan intent: '+fn.name)
+    smoke_receipt=require_smoke()
     for fn in W.glob('sr50-*-launch-receipt.json'):
+        if fn==smoke_receipt:continue
         j=json.loads(fn.read_bytes()).get('job');need(type(j) is int and j<=3,'unexpected successor receipt')
     own=[r.get('source') or {} for line in INDEX.read_bytes().splitlines() if (r:=json.loads(line)).get('agent')=='sr-50']
     old=json.loads((W/'sr50-job1-terminal.json').read_bytes())['returned']['submission_sha256']
     runs={s.get('run') for s in own if s.get('job')==1 and s.get('digest')=='sha256:'+old}
     need(len(runs)==1 and None not in runs,'cannot identify sandbox run')
-    need(not any(s.get('digest')=='sha256:'+args.sha or (s.get('run') in runs and s.get('job',-1)>3) for s in own),'already indexed control or successor')
+    need(not any(s.get('digest')=='sha256:'+args.sha or (s.get('run') in runs and s.get('job',-1)>3 and (s.get('job'),s.get('digest'))!=(SMOKE_JOB,'sha256:'+SMOKE_SHA)) for s in own),'already indexed control or successor')
     run_preflight(path,verify_pins=True)
     return path
 
@@ -97,8 +120,8 @@ def main(args):
         post_path=validate(args)
         if post_path is None:return
         need(post_path==path,'archive path changed')
-        save(INTENT,json.dumps(dict(archive=args.sha,commit=args.commit,predecessor=3)).encode()+b'\n')
-        out=subprocess.check_output([CTL,'call','train',str(post_path)],timeout=120); r=json.loads(out);need(r.get('kind')=='call' and type(r.get('job')) is int and r['job']>3,'ambiguous call; do not retry');save(RECEIPT,out);print(out.decode())
+        save(INTENT,json.dumps(dict(archive=args.sha,commit=args.commit,predecessor=SMOKE_JOB)).encode()+b'\n')
+        out=subprocess.check_output([CTL,'call','train',str(post_path)],timeout=120); r=json.loads(out);need(r.get('kind')=='call' and type(r.get('job')) is int and r['job']>SMOKE_JOB,'ambiguous call; do not retry');save(RECEIPT,out);print(out.decode())
 
 
 if __name__=='__main__':

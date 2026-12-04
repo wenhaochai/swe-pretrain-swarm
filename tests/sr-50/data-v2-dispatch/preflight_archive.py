@@ -16,6 +16,7 @@ ROOT=Path('/task')
 PIN='86db3474fc78e58f2c9d2ce8415816225854cde37063412807fab495f351030e'
 API_PIN='93902bf891f8e4084017e4ad93c41329d63e5740c5199342450fc768cd5e9fd7'
 CONTROL='696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498'
+SMOKE='c2b9c0c13968828d9e8f44d9787151aa3aa6d860874bdfdb7319a43da26650ce'
 BYTEJOIN='06ef7da39856eab3229b9c35bed160d2aabd9509f519913d507410628ec49bdb'
 
 # CPU model shapes only; leave corpus selection, retention timing and tokenizer fitting native.
@@ -35,7 +36,7 @@ def score_run_accepts_dump(root=None):
 def verify_pins(blob,root=None):
     digest=hashlib.sha256(blob).hexdigest()
     if (
-        digest not in (CONTROL,BYTEJOIN)
+        digest not in (CONTROL,BYTEJOIN,SMOKE)
         or hashlib.sha256(TOOL.read_bytes()).hexdigest()!=PIN
         or hashlib.sha256(API.read_bytes()).hexdigest()!=API_PIN
     ):
