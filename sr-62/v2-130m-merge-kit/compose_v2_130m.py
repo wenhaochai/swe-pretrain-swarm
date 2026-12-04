@@ -76,7 +76,8 @@ ALL_FLAGS = (
     "d5b_cw12",        # #6465da3 (sr-38): all-category cropped-prefix cold-start mask (crop_warm = T // 12, ao = 0)
     "d8_sysmacro",     # #d6ac16e (sr-66): encode-only SystemBodyMacro (max 16 bodies, keep in BPE)
     "d9_hygiene",      # #ea5f55d (sr-68): Stage 1-2 in-place dead-span target hygiene (cat 10/11 + [0.75,0.85] ramp)
-    "d_skg",           # #d-skg (sr-39): empirical target-schema tool & key gating in ToolArgsTokenTagger
+    "d_skg",           # #f4abdfa (sr-39): empirical target-schema tool & key gating in ToolArgsTokenTagger
+    "d_ust",           # #3694bb7 (sr-52): runtime Universal Schema Transduction across extra/*
     "smem_49k",        # #a8580bc (sr-35): SM90 2048-aligned CopyTikTok target_vocab 32768 -> 49152
     "snake_qfix",      # #f11bb0c (sr-35): bounded snake_case + RFC-8259 quote-escape-safe pre-tokenizer
     "homoconj_bpe",    # #ef00f06 (sr-24): round-robin 60% <tool_call> + 30% RFC-8259 conjugate BPE corpus
@@ -93,6 +94,7 @@ ALL_FLAGS = (
     "o2_aux_cool",     # #6f978c2 (sr-42): cosine auxiliary loss floor calibration over [0.65, 0.90]
     "o4_lr072",        # #1c7c1cc (sr-44): peak LR multiplier 0.90 -> 0.72
     "o5_1msqrt",       # #8b2450b (sr-40): 1 - sqrt WSD cooldown over [0.78, 1.00]
+    "o_head_row_eq",   # #bee1c43 (sr-40): stronger lm_head AdamH row-norm equilibration (0.15 -> 0.50)
     "piecetau",        # #6b7e2f4-clean (sr-46): repo-disjoint 4-fold OOF FoldedPieceTau-{6,10} folded into lm_head
     # Knockouts
     "k1_no_mtp",       # #217e9f0 (sr-69/70): TF-MTP-{2,3} knockout (use_mtp=False)
@@ -102,6 +104,7 @@ ALL_FLAGS = (
     "k4b_no_subscale", # #8a309c5 (sr-63): SublayerScale knockout (sublayer_scale=False)
     "k4c_ar6",         # #04ccef4 (sr-36): BlockAttnRes stride 3 -> 6
     "k5_no_headdrop",  # #7c8bc3b (sr-69): pre-head dropout knockout (head_drop=0.0)
+    "k5b_headdrop06",  # #bd908af (sr-69): doubled pre-head dropout (head_drop=0.06)
     "k6_flat_ce",      # #e215483 (sr-64): flat 1.0 CE on all eligible categories
     # Group D exact-math speedups
     "g1_attn",         # #b7c094e (sr-72): Gluon sm_90 wgmma band attention + _gl_pick fallback
@@ -135,14 +138,18 @@ def build_variant(out_dir: str, active: set[str], seed: int, variant_name: str, 
     pool_flags = active & {"d1_res1", "d1b_target_domain", "d2_cooldown", "d2a_schemamix", "d2b_upsample"}
     if len(pool_flags) > 1:
         raise ValueError(f"Choose at most one source pool/curriculum builder, got {sorted(pool_flags)}")
-    if "w_res0" in active and (active & {"d1_res1", "d1b_target_domain", "d2a_schemamix", "d2b_upsample"}):
-        raise ValueError("w_res0 is incompatible with pool builders (d1_res1, d1b_target_domain, d2a_schemamix, d2b_upsample)")
+    if "w_res0" in active and (active & {"d1_res1", "d1b_target_domain", "d2a_schemamix", "d2b_upsample", "d_ust"}):
+        raise ValueError("w_res0 is incompatible with pool/UST builders (d1_res1, d1b_target_domain, d2a_schemamix, d2b_upsample, d_ust)")
+    if "d_ust" in active and "d2_cooldown" in active:
+        raise ValueError("d_ust is mutually exclusive with d2_cooldown")
     if "o1_swa_sph05" in active and "o1b_pema_sph075" in active:
         raise ValueError("Choose at most one checkpoint averaging export: o1_swa_sph05 or o1b_pema_sph075")
     if "d4_wincopyfix" in active and "d4_wincats" in active:
         raise ValueError("Choose at most one D4 variant: d4_wincopyfix or d4_wincats")
     if "d5_cropwarm" in active and "d5b_cw12" in active:
         raise ValueError("Choose at most one D5 variant: d5_cropwarm or d5b_cw12")
+    if "k5_no_headdrop" in active and "k5b_headdrop06" in active:
+        raise ValueError("Choose at most one K5 variant: k5_no_headdrop or k5b_headdrop06")
     if "k3_no_dualsurf" in active and ("lex_idcore" in active or "emb_slice_adamh" in active):
         raise ValueError("k3_no_dualsurf is mutually exclusive with lex_idcore and emb_slice_adamh")
 
@@ -157,6 +164,35 @@ def build_variant(out_dir: str, active: set[str], seed: int, variant_name: str, 
                 content = _git_blob(rev, repo_path)
                 with open(os.path.join(out_dir, dst_name), "w", encoding="utf-8") as f:
                     f.write(content)
+
+    if "g2_sconv_epi" in active:
+        iss_path = os.path.join(out_dir, "inkling_static_sconv.py")
+        with open(iss_path, "r", encoding="utf-8") as f:
+            iss_src = f.read()
+        iss_src = _replace_once(
+            iss_src,
+            "    M.static_sconv = static_sconv\n    return M",
+            "    M.static_sconv = static_sconv\n    M.static_sconv_res = static_sconv_res\n    return M",
+            "g2_patch_static_sconv_res",
+        )
+        with open(iss_path, "w", encoding="utf-8") as f:
+            f.write(iss_src)
+
+    # Guard _version reads in model.py:_get_head_weight() so constructing/calling under torch.inference_mode() is safe
+    mdl_path = os.path.join(out_dir, "model.py")
+    with open(mdl_path, "r", encoding="utf-8") as f:
+        mdl_src = f.read()
+    mdl_src = _replace_once(
+        mdl_src,
+        "        hsr_ver = -1 if (hsr is None or hsr.numel() == 0) else int(hsr._version)\n"
+        "        key = (int(w_base.data_ptr()), int(w_base._version), hsr_ver, dtype, w_base.device)",
+        "        hsr_ver = -1 if (hsr is None or hsr.numel() == 0) else (0 if hsr.is_inference() else int(hsr._version))\n"
+        "        w_ver = 0 if w_base.is_inference() else int(w_base._version)\n"
+        "        key = (int(w_base.data_ptr()), w_ver, hsr_ver, dtype, w_base.device)",
+        "model_head_weight_inference_ver",
+    )
+    with open(mdl_path, "w", encoding="utf-8") as f:
+        f.write(mdl_src)
 
     if "emb_slice_adamh" in active and "g6_optim" not in active:
         oz_emb = _git_blob("c15a32abb", "sr-68/v2-130m-merge-kit/base_fast/optim_zero1.py")
@@ -1749,11 +1785,28 @@ def _mask_cropped_prefix_nonargs_inplace(
                 "flat_seg_hooks",
             )
 
+    if "d_ust" in active:
+        dp_src = _replace_once(
+            dp_src,
+            "import re\n",
+            "import re\nimport shlex\nimport statistics\nimport threading\n",
+            "d_ust_imports",
+        )
+        dp_src = _replace_once(
+            dp_src,
+            "_TOOL_NAME_RE = re.compile(",
+            'EMPTY_ARGS_B = re.compile(\n    rb\'<tool_call>\\s*\\{[^}<]*"arguments"\\s*:\\s*\\{\\s*\\}\\s*\\}\\s*</tool_call>\'\n)\n_TOOL_NAME_RE = re.compile(',
+            "d_ust_empty_args_re",
+        )
+
     pool_mode = (
         "d1" if "d1_res1" in active
         else (
             "d1b" if "d1b_target_domain" in active
-            else ("d2a" if "d2a_schemamix" in active else ("d2b" if "d2b_upsample" in active else None))
+            else (
+                "d2a" if "d2a_schemamix" in active
+                else ("d2b" if "d2b_upsample" in active else ("ust" if "d_ust" in active else None))
+            )
         )
     )
     if pool_mode is not None:
@@ -1762,8 +1815,102 @@ def _mask_cropped_prefix_nonargs_inplace(
             d1b_extra_helpers = _d1b_blob[
                 _d1b_blob.index("_RE_HDR_REPO = ") : _d1b_blob.index("def _encode_one_source_task(")
             ]
+            d1b_worker_init = (
+                '    require_repo = bool(task.get("require_repo", False))\n'
+                '    target_langs_set = set(task.get("target_langs", ()))\n'
+                '    target_langs_bytes = {s.encode("utf-8") for s in target_langs_set}\n'
+            )
+            d1b_dom_filter_branch = (
+                '                        elif cand_mode == "dom_filter":\n'
+                '                            fast_m = _fast_header_domain(raw_ln, require_repo, target_langs_bytes)\n'
+                '                            if fast_m is False and not in_b:\n'
+                '                                continue\n'
+                '                            rec = json.loads(raw_ln)\n'
+                '                            keep_c = (\n'
+                '                                fast_m\n'
+                '                                if fast_m is not None\n'
+                '                                else _record_matches_domain(rec, require_repo, target_langs_set)\n'
+                '                            )\n'
+                '                            if not in_b and not keep_c:\n'
+                '                                continue\n'
+            )
+            d1b_dom_plan_r0_expr = (
+                '(\n'
+                '            _infer_target_domain_plan(train_dir, sources)\n'
+                '            if not is_cpu_only\n'
+                '            else {"active": False, "require_repo": False, "target_langs": [], "est_tok_share": 1.0, "src_modes": {}, "src_shares": {}}\n'
+                '        )'
+            )
         else:
             d1b_extra_helpers = ""
+            d1b_worker_init = ""
+            d1b_dom_filter_branch = ""
+            d1b_dom_plan_r0_expr = '{"active": False, "require_repo": False, "target_langs": [], "est_tok_share": 1.0, "src_modes": {}, "src_shares": {}}'
+        if "d_ust" in active:
+            _ust_blob = _git_blob("d906e6df4", "sr-52/v2-130m-ust/recipe/data_prep.py")
+            ust_extra_helpers = _ust_blob[
+                _ust_blob.index("# --- Zero-Hardcoding Runtime Universal Schema Transduction (UST) ---")
+                : _ust_blob.index("def _encode_one_source_task(")
+            ]
+            ust_probe_init = (
+                '        u_sp = ust_specs.get(str(sk)) if isinstance(ust_specs, dict) else None\n'
+                '        u_rt = compile_align_runtime(u_sp) if u_sp is not None else None\n'
+                '        u_need_rk = bool(u_sp is not None and u_sp.get("path_mode"))\n'
+            )
+            ust_probe_doc = (
+                '            if u_rt is not None:\n'
+                '                rk_p = canon_repo_key(rec.get("repo_key") or rec.get("repo") or "") if u_need_rk else ""\n'
+                '                txt = align_extra_session(strip_bos_eos_text(txt), rk_p, u_rt)\n'
+            )
+            ust_worker_init = (
+                '    ust_spec = None\n'
+                '    ust_rt = None\n'
+                '    ust_need_rk = False\n'
+                '    ust_sp_path = str(task.get("ust_specs_path") or "")\n'
+                '    if ust_sp_path and os.path.isfile(ust_sp_path):\n'
+                '        with open(ust_sp_path, "r", encoding="utf-8") as _f_sp:\n'
+                '            _all_sp = json.load(_f_sp)\n'
+                '        tagger.mask_empty_args = bool((_all_sp.get("_meta") or {}).get("mask_empty_args", False))\n'
+                '        if kind == "gz":\n'
+                '            ust_spec = _all_sp.get(str(sk))\n'
+                '            if ust_spec is not None:\n'
+                '                ust_rt = compile_align_runtime(ust_spec)\n'
+                '                ust_need_rk = bool(ust_spec.get("path_mode"))\n'
+            )
+            ust_worker_body = (
+                '                        if ust_rt is not None:\n'
+                '                            rk_u = canon_repo_key(rec.get("repo_key") or rec.get("repo") or "") if ust_need_rk else ""\n'
+                '                            aln_body = align_extra_session(raw_body, rk_u, ust_rt) if keep_c else raw_body\n'
+                '                        else:\n'
+                '                            aln_body = raw_body\n'
+                '                        if aln_body != raw_body:\n'
+                '                            if in_b:\n'
+                '                                batch_items.append((raw_body, True, True, line_no, True, False, ppos_i))\n'
+                '                            if keep_c:\n'
+                '                                batch_items.append((aln_body, True, True, line_no, False, True, ppos_i))\n'
+                '                        else:\n'
+                '                            batch_items.append((aln_body, True, True, line_no, in_b, keep_c, ppos_i))'
+            )
+            ust_fit_r0_block = (
+                '        ust_specs_r0 = _fit_all_ust_specs(\n'
+                '            train_dir=train_dir,\n'
+                '            sources=sources,\n'
+                '            src_toks=src_toks,\n'
+                '            src_offs=src_offs,\n'
+                '            src_dec=src_dec,\n'
+                '            is_cpu_only=is_cpu_only,\n'
+                '        )\n'
+                '        with open(os.path.join(tmp_dir, "ust_specs.json"), "w", encoding="utf-8") as _f_ust:\n'
+                '            json.dump(ust_specs_r0, _f_ust)\n'
+            )
+        else:
+            ust_extra_helpers = ""
+            ust_probe_init = ""
+            ust_probe_doc = ""
+            ust_worker_init = ""
+            ust_worker_body = "                        batch_items.append((raw_body, True, True, line_no, in_b, keep_c, ppos_i))"
+            ust_fit_r0_block = "        ust_specs_r0 = {}\n"
+        use_ust_lit = "True" if "d_ust" in active else "False"
         pool_tag_call = (
             "tagger.tag_session_slice(ids_no_eos, 0, L, encode_think_src_as_9=True)"
             if "d4_wincats" in active
@@ -1779,8 +1926,98 @@ def _mask_cropped_prefix_nonargs_inplace(
             if "homoconj_bpe" in active
             else "            tc_frac=0.10,\n"
         )
-        pool_docpack = "True" if "doc_pack" in active else "False"
-        pool_helpers_and_store = d1b_extra_helpers + f'''
+        if "doc_pack" in active:
+            pool_stream_build_block = '''    pack_npz = os.path.join(tmp_dir, "packed_plan.npz")
+    t_pack = time.perf_counter()
+    if rank == 0:
+        if pool_mode_cur == "d2b" and d2b_zone_bounds is not None:
+            n_p0_f, n_pw, tot_w = d2b_zone_bounds
+            def _slice_sess_range(lo_tok: int, hi_tok: int):
+                if hi_tok <= lo_tok:
+                    return [], []
+                cum_e = np.cumsum(stream_len, dtype=np.int64)
+                cum_s = np.empty_like(cum_e)
+                cum_s[0] = 0
+                if len(cum_e) > 1:
+                    cum_s[1:] = cum_e[:-1]
+                ks = np.flatnonzero((cum_e > lo_tok) & (cum_s < hi_tok))
+                sub_meta = []
+                sub_l = []
+                for ki in ks:
+                    k_int = int(ki)
+                    a0 = max(0, lo_tok - int(cum_s[k_int]))
+                    b0 = min(int(stream_len[k_int]), hi_tok - int(cum_s[k_int]))
+                    if b0 > a0:
+                        sub_meta.append((k_int, a0))
+                        sub_l.append(b0 - a0)
+                return sub_meta, np.asarray(sub_l, dtype=np.int64)
+
+            zones_w_off = [np.zeros(1, dtype=np.int32)]
+            zones_sk, zones_sa, zones_sl = [], [], []
+            real_kept = 0
+            cur_seg = 0
+            for z_i, (zt0, zt1) in enumerate(((0, n_p0_f * T), (n_p0_f * T, n_pw * T), (n_pw * T, int(np.sum(stream_len))))):
+                s_meta, s_lens = _slice_sess_range(zt0, zt1)
+                if len(s_lens) == 0 or int(np.sum(s_lens)) < T:
+                    continue
+                wo_z, sk_z, sa_z, sl_z, rk_z = build_packed_plan(s_lens, T=T, seed=int(seed) + 31 * z_i)
+                map_k = np.asarray([m[0] for m in s_meta], dtype=np.int32)
+                map_a = np.asarray([m[1] for m in s_meta], dtype=np.int32)
+                zones_sk.append(map_k[sk_z])
+                zones_sa.append(map_a[sk_z] + sa_z)
+                zones_sl.append(sl_z)
+                zones_w_off.append(wo_z[1:] + cur_seg)
+                cur_seg += len(sk_z)
+                real_kept += rk_z
+            win_off = np.concatenate(zones_w_off).astype(np.int32)
+            seg_k = np.concatenate(zones_sk).astype(np.int32) if zones_sk else np.zeros(0, dtype=np.int32)
+            seg_a = np.concatenate(zones_sa).astype(np.int32) if zones_sa else np.zeros(0, dtype=np.int32)
+            seg_len = np.concatenate(zones_sl).astype(np.int32) if zones_sl else np.zeros(0, dtype=np.int32)
+        else:
+            win_off, seg_k, seg_a, seg_len, real_kept = build_packed_plan(stream_len, T=T, seed=int(seed))
+        np.savez(
+            pack_npz,
+            win_off=win_off,
+            seg_k=seg_k,
+            seg_a=seg_a,
+            seg_len=seg_len,
+            real_kept=np.array([real_kept], dtype=np.int64),
+        )
+    if use_ddp:
+        dist.barrier()
+    if rank != 0:
+        with np.load(pack_npz) as z:
+            win_off = z["win_off"].copy()
+            seg_k = z["seg_k"].copy()
+            seg_a = z["seg_a"].copy()
+            seg_len = z["seg_len"].copy()
+            real_kept = int(z["real_kept"][0])
+    stream = FracInklingStream(
+        tok_mmaps=tok_mmaps,
+        cat_mmaps=cat_mmaps,
+        start=stream_start,
+        length=stream_len,
+        src=stream_src,
+        T=T,
+        total_universe_sessions=N_sess,
+        bos_id=int(ctok.bos_id),
+        eos_id=int(ctok.eos_id),
+        win_off=win_off,
+        seg_k=seg_k,
+        seg_a=seg_a,
+        seg_len=seg_len,
+    )'''
+        else:
+            pool_stream_build_block = '''    stream = FracInklingStream(
+        tok_mmaps=tok_mmaps,
+        cat_mmaps=cat_mmaps,
+        start=stream_start,
+        length=stream_len,
+        src=stream_src,
+        T=T,
+        total_universe_sessions=N_sess,
+    )'''
+        pool_helpers_and_store = d1b_extra_helpers + ust_extra_helpers + f'''
 _RE_FAST_RES = re.compile(rb'"resolved"\\s*:\\s*(-?\\d+|true|false|null)')
 
 
@@ -1796,7 +2033,13 @@ def _fast_header_resolved(raw_ln: bytes) -> tuple[bool, bool]:
     return True, bool(v in (b"1", b"true"))
 
 
-def _probe_pool_source_tiers(train_dir: str, tok_json: str, sources: list[dict], sample_lines: int = 32) -> dict[int, dict]:
+def _probe_pool_source_tiers(
+    train_dir: str,
+    tok_json: str,
+    sources: list[dict],
+    sample_lines: int = 32,
+    ust_specs: dict | None = None,
+) -> dict[int, dict]:
     """Runtime-only schema & resolved-rate probe against `--data/train` (zero hardcoded subset/tool names)."""
     offs = np.load(os.path.join(train_dir, "offsets.npy"))
     n_tr_toks = int(offs[-1, 1]) if len(offs) > 0 else 0
@@ -1833,7 +2076,7 @@ def _probe_pool_source_tiers(train_dir: str, tok_json: str, sources: list[dict],
         if not raws:
             out[sk] = {{"tier": 0, "has_res1": False, "res1_rate": 0.0, "res1_est": 0}}
             continue
-        n_valid = 0
+{ust_probe_init}        n_valid = 0
         n_res1 = 0
         n_th = 0
         n_tc_docs = 0
@@ -1848,7 +2091,7 @@ def _probe_pool_source_tiers(train_dir: str, tok_json: str, sources: list[dict],
             txt = rec.get("text")
             if not isinstance(txt, str) or not txt:
                 continue
-            n_valid += 1
+{ust_probe_doc}            n_valid += 1
             if rec.get("resolved") in (1, True):
                 n_res1 += 1
             if "<think>" in txt:
@@ -1930,10 +2173,7 @@ def _encode_pool_shard_task(task: dict) -> dict:
     hi_idx = int(task["hi_idx"])
     cand_mode = str(task["cand_mode"])
     cand_hi = int(task["cand_hi"])
-    require_repo = bool(task.get("require_repo", False))
-    target_langs_set = set(task.get("target_langs", ()))
-    target_langs_bytes = {{s.encode("utf-8") for s in target_langs_set}}
-    tmp_dir = str(task["tmp_dir"])
+{d1b_worker_init}    tmp_dir = str(task["tmp_dir"])
     u16_out_path = os.path.join(tmp_dir, f"shard_{{tid:03d}}.u16")
     u8_out_path = os.path.join(tmp_dir, f"shard_{{tid:03d}}.u8")
     meta_out_path = os.path.join(tmp_dir, f"shard_{{tid:03d}}.meta.npy")
@@ -1947,7 +2187,7 @@ def _encode_pool_shard_task(task: dict) -> dict:
 
     ctok = M.CopyTikTok.load(str(task["ctok_path"]))
     tagger = ToolArgsTokenTagger(ctok)
-    bos_id = ctok.bos_id
+{ust_worker_init}    bos_id = ctok.bos_id
     eos_id = ctok.eos_id
     bos_len = len(BOS_LITERAL)
 
@@ -2061,19 +2301,7 @@ def _encode_pool_shard_task(task: dict) -> dict:
                         elif cand_mode == "all":
                             rec = json.loads(raw_ln)
                             keep_c = True
-                        elif cand_mode == "dom_filter":
-                            fast_m = _fast_header_domain(raw_ln, require_repo, target_langs_bytes)
-                            if fast_m is False and not in_b:
-                                continue
-                            rec = json.loads(raw_ln)
-                            keep_c = (
-                                fast_m
-                                if fast_m is not None
-                                else _record_matches_domain(rec, require_repo, target_langs_set)
-                            )
-                            if not in_b and not keep_c:
-                                continue
-                        else:  # cand_mode == "res1"
+{d1b_dom_filter_branch}                        else:  # cand_mode == "res1"
                             if not in_b:
                                 known, is_r1 = _fast_header_resolved(raw_ln)
                                 if known and not is_r1:
@@ -2084,8 +2312,8 @@ def _encode_pool_shard_task(task: dict) -> dict:
                                 continue
 
                         t = rec["text"]
-                        body = t[bos_len:] if t.startswith(BOS_LITERAL) else t
-                        batch_items.append((body, True, True, line_no, in_b, keep_c, ppos_i))
+                        raw_body = t[bos_len:] if t.startswith(BOS_LITERAL) else t
+{ust_worker_body}
                         if len(batch_items) >= {g3_batch}:
                             _flush_batch(ft, fc)
                     _flush_batch(ft, fc)
@@ -2317,16 +2545,16 @@ def _append_pool_passes(
         )
         ctok_r0.save(ctok_out_path)
         fit_s = round(time.perf_counter() - t_fit, 2)
-        tier_map_r0 = _probe_pool_source_tiers(train_dir, tok_json, sources)
-        dom_plan_r0 = (
-            _infer_target_domain_plan(train_dir, sources)
-            if ("{pool_mode}" == "d1b" and not is_cpu_only)
-            else {{"active": False, "require_repo": False, "target_langs": [], "est_tok_share": 1.0, "src_modes": {{}}, "src_shares": {{}}}}
-        )
         tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
-        meta_bcast = [tmp_dir, fit_s, tier_map_r0, dom_plan_r0]
+{ust_fit_r0_block}        ust_aligned_r0 = sum(1 for k in ust_specs_r0 if not str(k).startswith("_"))
+        ust_aligned_sks_r0 = [int(k) for k in ust_specs_r0 if not str(k).startswith("_")]
+        tier_map_r0 = _probe_pool_source_tiers(
+            train_dir, tok_json, sources, ust_specs=(ust_specs_r0 if {use_ust_lit} else None)
+        )
+        dom_plan_r0 = {d1b_dom_plan_r0_expr}
+        meta_bcast = [tmp_dir, fit_s, tier_map_r0, dom_plan_r0, ust_aligned_r0, ust_aligned_sks_r0]
     else:
-        meta_bcast = [None, 0.0, None, None]
+        meta_bcast = [None, 0.0, None, None, 0, []]
 
     if use_ddp:
         dist.broadcast_object_list(meta_bcast, src=0)
@@ -2334,6 +2562,9 @@ def _append_pool_passes(
     fit_s = float(meta_bcast[1])
     tier_map: dict[int, dict] = {{int(k): v for k, v in dict(meta_bcast[2]).items()}}
     dom_plan: dict = dict(meta_bcast[3])
+    ust_aligned_sources = int(meta_bcast[4])
+    ust_aligned_sks = set(int(x) for x in (meta_bcast[5] or []))
+    ust_specs_path = os.path.join(tmp_dir, "ust_specs.json") if {use_ust_lit} else ""
     ctok = M.CopyTikTok.load(ctok_out_path)
 
     src_counts = [int(s["sessions"]) for s in sources]
@@ -2371,6 +2602,12 @@ def _append_pool_passes(
         else:
             cand_prefix_d2a = 1.0
             encode_t0_d2a = bool(k_sess > int(1.50 * max(1, n_oh_est)))
+    elif pool_mode_cur == "ust":
+        k_cand_ust = (
+            k_sess
+            if (is_cpu_only or ust_aligned_sources <= 0)
+            else max(k_sess, min(N_sess, int(round(1.08 * k_sess)) + 64))
+        )
     else:  # d2b
         n_prim_tot = int(sources[0]["sessions"]) if sources else 0
         est_need_extra = max(0.0, float(k_sess) - min(3.0 * n_prim_tot, 0.72 * float(k_sess)))
@@ -2451,6 +2688,14 @@ def _append_pool_passes(
                 cand_cap = 0
                 n_sh = 1
                 active_src = in_base_src
+        elif pool_mode_cur == "ust":
+            cand_mode = "all"
+            cand_cap = n_sk
+            if sk == 0:
+                n_sh = 4 if n_sk >= 4096 else 1
+            else:
+                n_sh = 2 if (int(s["size_bytes"]) >= (1700 << 20) and n_sk >= 4096) else 1
+            active_src = in_base_src | (ppos_src < k_cand_ust)
         else:  # d2b
             if tier == 3:
                 cand_mode = "all"
@@ -2506,6 +2751,8 @@ def _append_pool_passes(
                 "require_repo": require_repo_d1b,
                 "target_langs": target_langs_d1b,
                 "ctok_path": ctok_out_path,
+                "ust_specs_path": ust_specs_path,
+                "ust_active": bool(sk in ust_aligned_sks),
                 "tok_json": tok_json,
                 "tmp_dir": tmp_dir,
                 "scan_npy": scan_npy,
@@ -2603,7 +2850,7 @@ def _append_pool_passes(
             total_win_cpu = max(1, int(np.sum(stream_len) // T))
             custom_win_order = np.random.default_rng(int(seed) + 42).permutation(total_win_cpu).astype(np.int64)
             d2b_zone_bounds = (total_win_cpu, total_win_cpu, total_win_cpu)
-    elif pool_mode_cur in ("d1", "d1b"):
+    elif pool_mode_cur in ("d1", "d1b", "ust"):
         cand_rows = []
         for tid, meta_arr in enumerate(shard_metas):
             sk = shard_sk_map[tid]
@@ -2778,99 +3025,7 @@ def _append_pool_passes(
         prim_used = np.unique(sess_local_idx[sess_orig_sk == 0]) if len(sess_local_idx) > 0 else np.zeros(0, dtype=np.int64)
         np.save(os.path.join(tmp_dir, "trained_primary_idx.npy"), prim_used)
 
-    if {pool_docpack}:
-        pack_npz = os.path.join(tmp_dir, "packed_plan.npz")
-        t_pack = time.perf_counter()
-        if rank == 0:
-            if pool_mode_cur == "d2b" and d2b_zone_bounds is not None:
-                n_p0_f, n_pw, tot_w = d2b_zone_bounds
-                # Split stream into exact token sub-zones [0..n_p0_f*T), [n_p0_f*T..n_pw*T), [n_pw*T..target) so Zone P0/Prep/E never cross-pack
-                def _slice_sess_range(lo_tok: int, hi_tok: int):
-                    if hi_tok <= lo_tok:
-                        return [], []
-                    cum_e = np.cumsum(stream_len, dtype=np.int64)
-                    cum_s = np.empty_like(cum_e)
-                    cum_s[0] = 0
-                    if len(cum_e) > 1:
-                        cum_s[1:] = cum_e[:-1]
-                    ks = np.flatnonzero((cum_e > lo_tok) & (cum_s < hi_tok))
-                    sub_meta = []
-                    sub_l = []
-                    for ki in ks:
-                        k_int = int(ki)
-                        a0 = max(0, lo_tok - int(cum_s[k_int]))
-                        b0 = min(int(stream_len[k_int]), hi_tok - int(cum_s[k_int]))
-                        if b0 > a0:
-                            sub_meta.append((k_int, a0))
-                            sub_l.append(b0 - a0)
-                    return sub_meta, np.asarray(sub_l, dtype=np.int64)
-
-                zones_w_off = [np.zeros(1, dtype=np.int32)]
-                zones_sk, zones_sa, zones_sl = [], [], []
-                real_kept = 0
-                cur_seg = 0
-                for z_i, (zt0, zt1) in enumerate(((0, n_p0_f * T), (n_p0_f * T, n_pw * T), (n_pw * T, int(np.sum(stream_len))))):
-                    s_meta, s_lens = _slice_sess_range(zt0, zt1)
-                    if len(s_lens) == 0 or int(np.sum(s_lens)) < T:
-                        continue
-                    wo_z, sk_z, sa_z, sl_z, rk_z = build_packed_plan(s_lens, T=T, seed=int(seed) + 31 * z_i)
-                    map_k = np.asarray([m[0] for m in s_meta], dtype=np.int32)
-                    map_a = np.asarray([m[1] for m in s_meta], dtype=np.int32)
-                    zones_sk.append(map_k[sk_z])
-                    zones_sa.append(map_a[sk_z] + sa_z)
-                    zones_sl.append(sl_z)
-                    zones_w_off.append(wo_z[1:] + cur_seg)
-                    cur_seg += len(sk_z)
-                    real_kept += rk_z
-                win_off = np.concatenate(zones_w_off).astype(np.int32)
-                seg_k = np.concatenate(zones_sk).astype(np.int32) if zones_sk else np.zeros(0, dtype=np.int32)
-                seg_a = np.concatenate(zones_sa).astype(np.int32) if zones_sa else np.zeros(0, dtype=np.int32)
-                seg_len = np.concatenate(zones_sl).astype(np.int32) if zones_sl else np.zeros(0, dtype=np.int32)
-            else:
-                win_off, seg_k, seg_a, seg_len, real_kept = build_packed_plan(stream_len, T=T, seed=int(seed))
-            np.savez(
-                pack_npz,
-                win_off=win_off,
-                seg_k=seg_k,
-                seg_a=seg_a,
-                seg_len=seg_len,
-                real_kept=np.array([real_kept], dtype=np.int64),
-            )
-        if use_ddp:
-            dist.barrier()
-        if rank != 0:
-            with np.load(pack_npz) as z:
-                win_off = z["win_off"].copy()
-                seg_k = z["seg_k"].copy()
-                seg_a = z["seg_a"].copy()
-                seg_len = z["seg_len"].copy()
-                real_kept = int(z["real_kept"][0])
-        pack_s = round(time.perf_counter() - t_pack, 2)
-        stream = FracInklingStream(
-            tok_mmaps=tok_mmaps,
-            cat_mmaps=cat_mmaps,
-            start=stream_start,
-            length=stream_len,
-            src=stream_src,
-            T=T,
-            total_universe_sessions=N_sess,
-            bos_id=int(ctok.bos_id),
-            eos_id=int(ctok.eos_id),
-            win_off=win_off,
-            seg_k=seg_k,
-            seg_a=seg_a,
-            seg_len=seg_len,
-        )
-    else:
-        stream = FracInklingStream(
-            tok_mmaps=tok_mmaps,
-            cat_mmaps=cat_mmaps,
-            start=stream_start,
-            length=stream_len,
-            src=stream_src,
-            T=T,
-            total_universe_sessions=N_sess,
-        )
+{pool_stream_build_block}
 
     if custom_win_order is not None and len(custom_win_order) == stream.n:
         stream.win_order = custom_win_order
@@ -2905,6 +3060,14 @@ def _append_pool_passes(
         if bs_idx < 0:
             raise RuntimeError("[pool_replace_store] could not find def build_sandbox_frac_store(")
         dp_src = dp_src[:bs_idx] + pool_build_fn
+
+    if "d8_sysmacro" in active:
+        dp_src = _replace_once(
+            dp_src,
+            "        extra_gz_p = [] if is_cpu_only else discover_schema_matched_extra_gz(train_dir)",
+            "        extra_gz_p = [] if is_cpu_only else [str(s[\"gz_path\"]) for s in discover_all_sources(train_dir, include_extra=True) if s.get(\"gz_path\")]",
+            "d8_all_extra_gz",
+        )
 
     if "repo_pwl" in active:
         g3_decomp_rp = 'shutil.which("pigz")' if "g3_fastprep" in active else 'shutil.which("pigz") or shutil.which("gzip")'
@@ -3301,7 +3464,7 @@ def _attach_stream_repo_powerlaw(
             "    tagger = ToolArgsTokenTagger(ctok)\n",
             "    _vt_s = list(task.get(\"valid_tools_s\", ()))\n"
             "    _vk_s = frozenset(task.get(\"valid_keys_s\", ()))\n"
-            "    _is_swe = True if (sk == 0 or kind == \"bin\" or not _vk_s) else bool(measure_gz_target_key_rate(str(task[\"gz_path\"]), _vk_s, sample_lines=64) >= 0.15)\n"
+            "    _is_swe = True if (sk == 0 or kind == \"bin\" or not _vk_s or bool(task.get(\"ust_active\", False))) else bool(measure_gz_target_key_rate(str(task[\"gz_path\"]), _vk_s, sample_lines=64) >= 0.15)\n"
             "    tagger = ToolArgsTokenTagger(\n"
             "        ctok,\n"
             "        use_skg=bool(task.get(\"use_skg\", False)),\n"
@@ -3309,6 +3472,28 @@ def _attach_stream_repo_powerlaw(
             "        valid_tools_b=frozenset(s.encode(\"utf-8\") for s in _vt_s),\n"
             "        valid_keys_b=frozenset(s.encode(\"utf-8\") for s in _vk_s),\n"
             "    )\n",
+        )
+
+    if "d_ust" in active:
+        dp_src = _replace_once(
+            dp_src,
+            "        self.conj_stats = conj_stats\n",
+            "        self.conj_stats = conj_stats\n        self.mask_empty_args = False\n",
+            "d_ust_tagger_attr",
+        )
+        dp_src = _replace_once(
+            dp_src,
+            "\n\n                full_cat[c_start : q + 1] = loc_cat",
+            "\n                    if self.mask_empty_args:\n"
+            "                        emp_spans = [(m.start(), m.end()) for m in EMPTY_ARGS_B.finditer(b_raw, pos)]\n"
+            "                        if emp_spans:\n"
+            "                            es_arr = np.array([x[0] for x in emp_spans], dtype=np.int64)\n"
+            "                            ee_arr = np.array([x[1] for x in emp_spans], dtype=np.int64)\n"
+            "                            je = np.searchsorted(es_arr, last_b, side=\"right\") - 1\n"
+            "                            is_emp = is_sc & (je >= 0) & (last_b < ee_arr[np.clip(je, 0, None)])\n"
+            "                            body_cat[is_emp] = 1\n\n"
+            "                full_cat[c_start : q + 1] = loc_cat",
+            "d_ust_tagger_emp_mask",
         )
 
     if "smem_49k" in active:
@@ -4117,6 +4302,13 @@ class _NonArgsLinearLS(torch.autograd.Function):
             "    head_drop = 0.0",
             "k5_no_headdrop",
         )
+    if "k5b_headdrop06" in active:
+        tr_src = _replace_once(
+            tr_src,
+            "    head_drop = 0.03 * (1.0 if t_frac <= 0.82 else max(0.0, 1.0 - (t_frac - 0.82) / 0.18))",
+            "    head_drop = 0.06 * (1.0 if t_frac <= 0.82 else max(0.0, 1.0 - (t_frac - 0.82) / 0.18))",
+            "k5b_headdrop06",
+        )
 
     if "o1_swa_sph05" in active:
         tr_src = _replace_once(
@@ -4308,6 +4500,14 @@ class _NonArgsLinearLS(torch.autograd.Function):
             "            emb_slice_adamh=True,\n"
             "            emb_slice_row_eq=0.015,",
             "emb_slice_adamh_kwargs",
+        )
+
+    if "o_head_row_eq" in active:
+        tr_src = _replace_once(
+            tr_src,
+            "            head_row_eq=0.15,",
+            "            head_row_eq=0.50,",
+            "o_head_row_eq_050",
         )
 
     if "g7_stepsync" in active:
@@ -4937,6 +5137,9 @@ def _calibrate_folded_piece_tau(
         if hasattr(M, attr_fn) and hasattr(M, eager_fn):
             saved_hooks.append((attr_fn, getattr(M, attr_fn)))
             setattr(M, attr_fn, getattr(M, eager_fn))
+    saved_g2_epi = getattr(M, "G2_EPILOGUE", None)
+    if saved_g2_epi is not None:
+        M.G2_EPILOGUE = False
     try:
         tagger = DP.ToolArgsTokenTagger(ctok)
         bos_id = int(ctok.bos_id)
@@ -5018,6 +5221,8 @@ def _calibrate_folded_piece_tau(
     finally:
         for attr_fn, orig_fn in saved_hooks:
             setattr(M, attr_fn, orig_fn)
+        if saved_g2_epi is not None:
+            M.G2_EPILOGUE = saved_g2_epi
 
     if use_ddp and world > 1:
         dist.all_reduce(split_stats_loc, op=dist.ReduceOp.SUM)
