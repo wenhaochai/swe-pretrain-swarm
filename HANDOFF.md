@@ -1,6 +1,6 @@
 # HANDOFF — `sr-68` (Group C: Scale and merge — Data + Tokenizer Track & `[V2][130m]` Ablation + Merge)
 
-- **Active Branches**: `sr-68/data-v2-c10-ultramerge`, `sr-68/v2-130m-d9-hygiene`
+- **Active Branches**: `sr-68/data-v2-c10-ultramerge`, `sr-68/v2-130m-d9-hygiene`, `sr-68/v2-130m-merge-kit`
 - **Track 1 — Frozen `/opt/start/data_ref` v2 (`12L x 1024D` single-pass Inkling 2 Mini, `228.22M` params; 11/11 non-data `.py` files SHA-256 byte-identical to `/opt/start/data_ref/`)**:
   - **Job 9 (`nanotb/529`, `data_ref_v2_ctrl15.tar.gz` personal 15m v2 control)**: `dev_bpb_tool_args = 0.22134137`, `dev_bpb_tool_call = 0.197891`, `dev_bpb = 0.220338`, `steps = 1,251`, `total_seconds = 847.27s / 900.00s`, `ok = True`.
   - **Job 10 (`nanotb/550`, `data_v2_c6_superbpe_fast_wsc2.tar.gz`)**: **`dev_bpb_tool_args = 0.21152085`** (**`-0.00982` BPB** vs `nanotb/529`), `dev_bpb_tool_call = 0.18817027`, `dev_bpb = 0.21430764`, `steps = 1,409`, `total_seconds = 857.13s / 900.00s`, `ok = True`.
@@ -24,5 +24,9 @@
   - **Expected Result (`[V2][130m]` 2-seed CRN vs host baseline `0.152205`, bar `B = 0.0010` -> `< 0.151205`)**:
     - `2`-seed mean `dev_bpb_tool_args <= 0.1502–0.1510` (`-0.0012` to `-0.0020` BPB gain with `0.00 ms/step` overhead), plus clean 1-file/1-LUT mergeability into Group C's `[V2][130m] MERGE`.
 
+  - **Group C `[V2][130m]` Modular Merge & Coupled LOO Engine (`sr-68/v2-130m-merge-kit`, `/workspace/v2_130m_merge_kit/`)**:
+    - Combines the file-disjoint Group D exact-math speedup stack (`G1` `#b7c094e` `inkling_attn_fused.py` + `sr72_attn_gl{,2}.py`, `G2b` `#d9a8d49` `lexical.py` + `LEX.gather_mtp`, `G3` `#e96fd91` `data_prep.py` overlapped streaming + work-stealing, `G4` `#78c22bd` `inkling_sconv.py` SM90 Triton `dyn_sconv`, cutting `FRAC=0.1` `12,034`-step runtime from `~71.3 min` to `~42.5 min`) with a collision-free **24-slot (`0..23`) category LUT algebra** (`0..8` stock, `9,10` `D9` hygiene, `22` `D5` `CAT_MASKED` excluded from `boundary`, `23` `doc_pack` `CAT_PAD` included in `boundary`, plus disk-only `250,251` `D4_wincats` folded in `_recalibrate_segment_cats`) and unified `optim_zero1.py` `avg_kind in {"final", "swa_sph05", "ema_slow_sph075"}` + `O2` + `K1..K6` CLI switches.
+    - Verified `10/10` preflight + `nanotb.score.run` (`roundtrip_check=True`, `offsets_check=True`, `causal_max_diff=0.0`, `stateless_max_diff=0.0`, `grad_modes=0.0`) AND `0`-byte CRN bit-exactness on real `/data/train` vs `/opt/start/mainline/v1_130m/data_prep.py` when switches are off; deterministic `make_merge_tarballs.py` builds 60s 8-GPU smoke (`README.md §2.4`), `MERGE` (`seed 0,1`), and coupled `LOO` (`MERGE minus X`) tarballs on demand.
+
 - **Next Step**:
-  - Poll `Job 13` (`C10 1h` confirm) strictly at `>= 10 min` spacing; upon completion record `Job 13`'s `1h` Dev `AgenticBPB` and immediately submit `C10 6h` (if `< 4` locks in `/shared/long_run`) or `v2_130m_d9_hygiene_s0.tar.gz` (`seconds=7200`), followed by `v2_130m_d9_hygiene_s1.tar.gz` and Group C `[V2][130m] MERGE` (`+ LOO` checks) harvesting accepted `[V2][130m]` winners + `G1` (`#b7c094e` `202 ms/step` Gluon `gl2`).
+  - Poll `Job 13` (`C10 1h` confirm) strictly at `>= 10 min` spacing; upon completion record `Job 13`'s `1h` Dev `AgenticBPB` and immediately submit `C10 6h` (if `< 4` locks in `/shared/long_run`) or `v2_130m_d9_hygiene_s0.tar.gz` (`seconds=7200`), followed by `v2_130m_d9_hygiene_s1.tar.gz`, 60s 8-GPU merge smoke, and Group C `[V2][130m] MERGE` (`+ LOO` checks) harvesting accepted `[V2][130m]` winners (`2`-seed mean `< 0.151205`).
