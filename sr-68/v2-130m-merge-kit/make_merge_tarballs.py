@@ -33,6 +33,7 @@ COMPONENT_FLAGS = {
     "homoconj_bpe": ["--homoconj_bpe", "1"],
     "lex_idcore": ["--lex_idcore", "1"],
     "lex_punct": ["--lex_punct", "1"],
+    "dirpmi_d4": ["--dirpmi_frac", "0.25"],
     "forge_rare": ["--forge_rare", "1"],
     "piecetau": ["--fold_piece_tau", "1"],
     "O2": ["--o2_late_cal", "1"],
@@ -112,7 +113,7 @@ def build_variant_dir(
         v = extra_args[i + 1]
         if k in ("variant_name", "avg_kind", "wsd_shape"):
             overrides[k] = str(v)
-        elif k in ("beta_conj_peak", "head_drop_peak", "lr_mult", "wsd_decay"):
+        elif k in ("beta_conj_peak", "head_drop_peak", "lr_mult", "wsd_decay", "dirpmi_frac"):
             overrides[k] = float(v)
         else:
             overrides[k] = int(v)
@@ -204,7 +205,7 @@ if __name__ == "__main__":
             variant_name="v2_130m_selftest_all_axes",
             components=[
                 "D1", "D9", "D4_wincats", "D5b", "doc_pack", "snake_qfix", "D8", "homoconj_bpe",
-                "lex_idcore", "lex_punct", "forge_rare", "piecetau",
+                "lex_idcore", "lex_punct", "dirpmi_d4", "forge_rare", "piecetau",
                 "O1b", "O2", "emb_slice_adamh", "O4", "O5", "wsd_decay045", "G2", "G5", "G6", "G7",
             ],
             seed=0,

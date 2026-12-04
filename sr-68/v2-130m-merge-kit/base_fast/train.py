@@ -117,6 +117,7 @@ def parse():
     ap.add_argument("--homoconj_bpe", type=int, default=0, help="1=HomoConj-CoMerge BPE tc_frac=0.60,conj_frac=0.30,rr_tc=1 (#01109cd)")
     ap.add_argument("--lex_idcore", type=int, default=0, help="1=delimiter-stripped DualSurface (#265e367)")
     ap.add_argument("--lex_punct", type=int, default=0, help="1=PunctLex leading-delimiter + operator DualSurface (nanotb/619)")
+    ap.add_argument("--dirpmi_frac", type=float, default=0.0, help="Fraction of hidden dim initialized via Directed +1 PPMI SVD (#d3d3477, 0 disables)")
     ap.add_argument("--forge_rare", type=int, default=0, help="1=MiniMax Forge rare-identifier context floor (#905307c)")
     ap.add_argument("--fold_piece_tau", type=int, default=0, help="1=4-fold unseen-repo OOF FoldedPieceTau-{6,10} (#2ce18e9)")
     ap.add_argument("--wsd_decay", type=float, default=0.78, help="WSD cooldown fraction (0.78 default)")
@@ -1258,6 +1259,19 @@ def main():
             ctok.bos_id,
             ctok.eos_id,
         )
+        dirpmi_info = LEX.fit_and_install_stream_dirpmi_(
+            model.embed.weight.data,
+            model.lm_head.weight.data,
+            stream=stream,
+            vocab_size=ctok.vocab_size,
+            eos_id=eos_id,
+            specials=surf_specials,
+            seed=args.seed,
+            rank=rank,
+            world=world,
+            use_ddp=use_ddp,
+            priv_frac=float(args.dirpmi_frac),
+        )
         if bool(args.use_dual_surface):
             surf_rows_all = LEX.surface_rows(
                 ctok.pb,
@@ -1725,6 +1739,7 @@ def main():
                 "avg_kind": avg_kind,
                 "frac": float(args.frac),
                 "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},
+                "dirpmi": dirpmi_info,
                 "compile_s": compile_s,
                 "params": {
                     "total": pc["total_params"],
