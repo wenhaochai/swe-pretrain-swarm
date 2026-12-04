@@ -16,7 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DISPATCH_PATH = HERE / 'dispatch.py'
-REAL_CONTROL_ARCHIVE = Path('/workspace/data-v2-control15/sr-50/data-v2-control15/submission.tar.gz')
+REAL_CONTROL_ARCHIVE = Path('/workspace/data-v2-control15-t795/sr-50/data-v2-control15-t795/submission.tar.gz')
 REAL_SMOKE_ARCHIVE = Path('/workspace/data-v2-control15-smoke/sr-50/data-v2-control15-smoke/submission.tar.gz')
 JOB1_SHA = '1111111111111111111111111111111111111111111111111111111111111111'
 
@@ -57,7 +57,7 @@ class DispatchIntegrationTests(unittest.TestCase):
         # Build a hermetic bare origin + checkout matching COMMIT? Wait: commit hash in git depends on tree/meta,
         # so copy git metadata from /workspace/data-v2-control15 into an isolated repo + bare origin at exact COMMIT!
         cls.origin = base / 'origin.git'
-        subprocess.run(['git', 'clone', '--bare', '--quiet', '/workspace/data-v2-control15', str(cls.origin)], check=True)
+        subprocess.run(['git', 'clone', '--bare', '--quiet', '/workspace/data-v2-control15-t795', str(cls.origin)], check=True)
         mod = load_dispatch()
         subprocess.run(
             ['git', '-C', str(cls.origin), 'update-ref', 'refs/heads/' + mod.BRANCH, mod.COMMIT],
@@ -82,10 +82,10 @@ class DispatchIntegrationTests(unittest.TestCase):
             json.dumps({'returned': {'submission_sha256': JOB1_SHA}}) + '\n'
         )
 
-        repo = w / 'data-v2-control15'
+        repo = w / 'data-v2-control15-t795'
         subprocess.run(['git', 'clone', '--quiet', str(self.origin), str(repo)], check=True)
-        subprocess.run(['git', '-C', str(repo), 'checkout', '--quiet', '-B', 'sr-50/data-v2-control15', '5dc93b352398cde332fe0767676c3bcc97f5edfa'], check=True)
-        archive = repo / 'sr-50/data-v2-control15/submission.tar.gz'
+        subprocess.run(['git', '-C', str(repo), 'checkout', '--quiet', '-B', 'sr-50/data-v2-control15-t795', '0cba9762bbf6879e4855f13399a156586ac352e0'], check=True)
+        archive = repo / 'sr-50/data-v2-control15-t795/submission.tar.gz'
 
         ann_file = root / 'ANNOUNCEMENTS.md'
         ann_file.write_bytes(Path('/task_live/ANNOUNCEMENTS.md').read_bytes())

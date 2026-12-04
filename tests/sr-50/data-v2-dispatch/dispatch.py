@@ -11,14 +11,14 @@ import tarfile
 from pathlib import Path
 
 W=Path('/workspace'); REF=Path('/opt/start/data_ref'); CTL='/.pumpkin/bin/sandboxctl'
-BRANCH='sr-50/data-v2-control15'; REPO=W/'data-v2-control15'
+BRANCH='sr-50/data-v2-control15-t795'; REPO=W/'data-v2-control15-t795'
 ANN='75234619ad9c12c52fad05ed6b69a2bf1a3944a37221ed63e4bbb8c3ee6effb3'
 TRACK='b99558bf9f2d25c3752024f276acbd92ef1485b36d2940b76f84377253c2859a'
 ANN_FILE=Path('/task_live/ANNOUNCEMENTS.md'); INDEX=Path('/shared/nanotb/index.jsonl')
 WRAPPER=Path(__file__).resolve().with_name('preflight_archive.py')
 INTENT=W/'sr50-v2-control15-launch-intent.json'; RECEIPT=W/'sr50-v2-control15-launch-receipt.json'
-ARCHIVE_SHA='696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498'
-COMMIT='5dc93b352398cde332fe0767676c3bcc97f5edfa'
+ARCHIVE_SHA='242650d2e4e1ac1f5b47c6a39fdff9bc589db52d25fe13fd9fa23f1804577549'
+COMMIT='0cba9762bbf6879e4855f13399a156586ac352e0'
 
 
 def need(ok, why):
@@ -45,8 +45,8 @@ def inspect(blob):
             if name=='budget.json':
                 b=json.loads(data); need(b=={'seconds':900,'test_time_adaptation':False} and b['test_time_adaptation'] is False,'expected v2 short budget')
             elif name=='train.py':
-                old=b'"--target_train_wall", type=float, default=3490.0'; new=old.replace(b'3490.0',b'835.0'); orig=expected[name]
-                need(orig.count(old)==1 and data in (orig,orig.replace(old,new)),'unexpected trainer diff')
+                old=b'"--target_train_wall", type=float, default=3490.0'; new=old.replace(b'3490.0',b'795.0'); orig=expected[name]
+                need(orig.count(old)==1 and data==orig.replace(old,new),'unexpected trainer diff')
             else:need(data==expected[name],'v2 runtime mismatch: '+name)
 
 
@@ -58,7 +58,7 @@ def run_preflight(path, verify_pins=False):
 
 # Pin after reviewing the real smoke log (load and scorer checks); no assumed log schema.
 SMOKE_SHA='c2b9c0c13968828d9e8f44d9787151aa3aa6d860874bdfdb7319a43da26650ce'
-SMOKE_RESULT_SHA=None
+SMOKE_RESULT_SHA='efc7f5e96df4c564a788bcf07ac67de60723386a48fdce752ebdab6b4d12dc5b'
 SMOKE_JOB=4
 
 

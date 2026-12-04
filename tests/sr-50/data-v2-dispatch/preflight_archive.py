@@ -20,6 +20,7 @@ SCORE_PIN='818a91e8cc39be1da9935b0c72911442623cc14e46e7c56ead5b69ca885c0409'
 SCORE_SIG_OLD='max_window=None, stateless=False, tta=False):'
 SCORE_SIG_NEW='max_window=None, stateless=False, tta=False, dump=None):'
 CONTROL='696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498'
+CONTROL_T795='242650d2e4e1ac1f5b47c6a39fdff9bc589db52d25fe13fd9fa23f1804577549'
 SMOKE='c2b9c0c13968828d9e8f44d9787151aa3aa6d860874bdfdb7319a43da26650ce'
 BYTEJOIN='06ef7da39856eab3229b9c35bed160d2aabd9509f519913d507410628ec49bdb'
 
@@ -63,7 +64,7 @@ def prepare_nanotb_root(nanotb_root,tmp):
 def verify_pins(blob,root=None):
     digest=hashlib.sha256(blob).hexdigest()
     if (
-        digest not in (CONTROL,BYTEJOIN,SMOKE)
+        digest not in (CONTROL,CONTROL_T795,BYTEJOIN,SMOKE)
         or hashlib.sha256(TOOL.read_bytes()).hexdigest()!=PIN
         or hashlib.sha256(API.read_bytes()).hexdigest()!=API_PIN
     ):

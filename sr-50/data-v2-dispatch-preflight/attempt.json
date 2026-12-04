@@ -3,58 +3,41 @@
   "branch": "sr-50/data-v2-dispatch-preflight",
   "builds_on": [
     "sr-50/data-v2-dispatch@2f1db26c20be3c7292847177365573f51d5850d0",
-    "sr-50/data-v2-tag-bytejoin@eb55c40c3414c478725170405a891c4a18585313"
+    "sr-50/data-v2-control15-smoke@175b556f2e85aefc4e2c3d6538a7ba27849bddc1",
+    "sr-50/data-v2-control15-t795@0cba9762bbf6879e4855f13399a156586ac352e0"
   ],
   "claim": "05c7ac3",
-  "purpose": "Enforce Rule 10 smoke-first gate for the 835 s wall-time plan, stage separate control smoke dispatch, and run all 10 owner preflight checks via a SCORE_PIN-verified ephemeral --nanotb-root dump=None compatibility copy of the container-baked /task/nanotb/score.py before launching unscored GPU smoke.",
+  "purpose": "Verify Rule-10 GPU smoke job 4 (ok=true, unscored), calibrate 15m v2 control target_train_wall from 835s to 795s after measuring 48.6s post-clock teardown vs 28.0s post_reserve_s, and dispatch ranked personal v2 control after all 10 owner preflight checks pass.",
   "announcements_sha256": "75234619ad9c12c52fad05ed6b69a2bf1a3944a37221ed63e4bbb8c3ee6effb3",
   "preflight_tool_sha256": "86db3474fc78e58f2c9d2ce8415816225854cde37063412807fab495f351030e",
   "api_manifest_sha256": "93902bf891f8e4084017e4ad93c41329d63e5740c5199342450fc768cd5e9fd7",
   "local_scorer_sha256": "818a91e8cc39be1da9935b0c72911442623cc14e46e7c56ead5b69ca885c0409",
-  "local_scorer_accepts_dump": false,
-  "historical_diagnostic_preflight_tool_sha256": "9d011888aecf004e4e2185bb64a51e75cfb59c8edba143fba31e64a70ccd731a",
-  "diagnostic_train_args": "--sub10_proxy 1 --tok_fit_docs 128 --tok_fit_max_mb 2.0 --target_vocab 4096 --retok_max_s 2.0 --batch 2 --seq_len 1024 --short_window 256 --sliding_window 256 --rel_extent 256 --layers 4 --hidden 128 --mlp_dim 256 --heads 4 --kv_heads 2 --head_dim 32 --d_rel 8 --holdout_docs 8 --gap_probe_docs 4",
-  "diagnostic_runs": [
-    {
-      "arm": "control",
-      "archive_sha256": "696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498",
-      "train_seconds": 44,
-      "task": "b7y7jh121"
-    },
-    {
-      "arm": "bytejoin",
-      "archive_sha256": "06ef7da39856eab3229b9c35bed160d2aabd9509f519913d507410628ec49bdb",
-      "train_seconds": 43,
-      "task": "bbtr32bo2"
-    }
-  ],
-  "result_each": {
-    "exit": 1,
-    "pass": 9,
-    "fail": [
-      "score"
-    ],
-    "skip": 0,
-    "steps": 2,
-    "clock_ended": true,
-    "files": [
-      "config.json",
-      "custom_tok.json",
-      "model.pt"
-    ],
-    "grad_modes_T": 512,
-    "grad_modes_max_diff": 0.0,
-    "score_error": "TypeError: run() got an unexpected keyword argument 'dump'"
-  },
-  "scope": "Diagnostic overrides included proxy selection and retokenization time. Dispatch instead shrinks model shapes only, retains native data settings, allows 1800 s per CPU check, and requires all ten checks. No dynamic pass on that profile is claimed.",
-  "job": null,
-  "dev_bpb_tool_args": null,
-  "smoke_archive_sha256": "c2b9c0c13968828d9e8f44d9787151aa3aa6d860874bdfdb7319a43da26650ce",
-  "smoke_commit": "175b556f2e85aefc4e2c3d6538a7ba27849bddc1",
-  "predecessor_job3_terminal": {
-    "job": 3,
+  "smoke_job4_terminal": {
+    "job": 4,
     "state": "completed",
-    "ok": false,
-    "submission_sha256": "5b4cbe05e446217ab3d26538588656d0fba1826b7b9c8308953a64a83dbbd855"
-  }
+    "ok": true,
+    "submission_sha256": "c2b9c0c13968828d9e8f44d9787151aa3aa6d860874bdfdb7319a43da26650ce",
+    "smoke_result_sha256": "efc7f5e96df4c564a788bcf07ac67de60723386a48fdce752ebdab6b4d12dc5b",
+    "setup_seconds": 240.74530625343323,
+    "clock_seconds": 30.264042,
+    "train_wall_seconds": 319.60465182806365,
+    "after_clock_seconds": 48.59530357463042,
+    "step_seconds_median": 0.449953,
+    "score_seconds": 27.17971873190254,
+    "checks": {
+      "roundtrip": true,
+      "offsets": true,
+      "causal": true,
+      "stateless": true,
+      "preflight_10_of_10": true
+    }
+  },
+  "ranked_control_target": {
+    "branch": "sr-50/data-v2-control15-t795",
+    "commit": "0cba9762bbf6879e4855f13399a156586ac352e0",
+    "archive_sha256": "242650d2e4e1ac1f5b47c6a39fdff9bc589db52d25fe13fd9fa23f1804577549",
+    "target_train_wall": 795.0
+  },
+  "job": 4,
+  "dev_bpb_tool_args": null
 }
