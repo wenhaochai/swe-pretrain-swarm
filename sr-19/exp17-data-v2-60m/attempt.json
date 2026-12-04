@@ -1,5 +1,14 @@
 {
   "submission_sha256": "16abb2ad91913b1e940a0b1ed40b1087d0d7df723427de7ad21dff3b0e2576cd",
-  "dev_bpb": null,
-  "notes": "1h (3600s, target_train_wall=3500.0s, post_reserve_s=25.0s -> ~3503s train + ~38s score = ~3541s <= 3600s, ~7765 steps) exact 1-line confirmation twin of 15m winner sr-19/exp17-data-v2 (job 4: dev_bpb_tool_args=0.210494, -0.00658 paired vs job 3 0.217070; dev_bpb=0.208728; 12/12 non-data .py files SHA-256 identical to data_ref v2)."
+  "job_id": 5,
+  "auto_run": "auto/567.json",
+  "dev_bpb": 0.14670908,
+  "dev_bpb_tool_args": 0.14594728,
+  "dev_bpb_tool_call": 0.12751657,
+  "dev_bpb_reply": 0.28643703,
+  "steps": 7815,
+  "train_wall_seconds": 3509.04,
+  "score_seconds": 39.58,
+  "total_seconds": 3548.66,
+  "notes": "Completed ok=True (auto/567, 7815 steps, 2.049B toks, 0.4308 s/step, extra miss=0, swa_sph07 +0.00154 + T*=1.04 +0.00026). Regressed +0.00582 vs data_ref v2 (0.14013 @ 6675 steps) despite +1140 steps: Wave-12 + Wave-12b 3-seed ablations diagnosed (1) SAFE_HOMO128 + tight 0.52/0.06/0.12 selection (~5-epoch repetition overfit vs wide 0.75/0.50/0.16/0.22: +0.02158 BPB worse), (2) skewed (2.5*n6+0.5*n7+4)^1.5 windowing (+0.02966 BPB worse on 3/3 seeds vs unipos <tool_args>-positive uniform windowing), and (3) bayes_cooldown=1 crushing context supervision to 0.08x over final 2200 steps. Fixed all 3 + added shifted_bos + win_retag + scorer_exact_cal + AsyncTokenizerFitter + _rank_perm + collapsed Stage2->3 in sr-19/exp18-data-v2."
 }
