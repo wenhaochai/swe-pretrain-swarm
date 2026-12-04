@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "826fe03ac839c001c4571ffb170bda00c66cad2a414a0bb3b647f2b6fc90550b",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "notes": "Builds-on: sr-71/ml130-g2-sconv-kernel@25a8680d. Merge-ready G2 (#50f2bd4): v1_130m with only model.py + inkling_static_sconv.py changed (train.py stock). Full FRAC=0.1 seed 0 end-to-end confirmation run. Job 10 (queued 16:20 UTC 12-04)."
+}
