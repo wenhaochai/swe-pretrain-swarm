@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "6b3f15c5b379916c9787bceac1e80d601cf8db2c15bc7015d1299668fe217160",
+  "tarball": "/workspace/sr59_dataref_v2_exp14_15m.tar.gz",
+  "tarball_60m": "/workspace/sr59_dataref_v2_exp14_60m.tar.gz",
+  "submission_sha256_60m": "f9b39aef9dba9d83e0b4ca4da336f4d02e06e8ca88d57037b421844add330de2",
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "status": "staged_pending_exp13",
+  "notes": "DATA_TRACK v2 15m treatment exp14 on top of exp13: 11/11 frozen trunk SHA-256 identical; (1) Rust 2-stage repo-dispersed SuperBPE (camel_spd3_s28, V=32768: 80% Stage-1 CamelCase+3-digit + 20% Stage-2 SUPERBPE_PAT2_S28 with df>=3 repos, per-chunk <=8 doc / <=12 tc*3 freq cap, <=24B merge-tree-valid + escape-conjugate completion), (2) 64-stride tail padding & bin-cost alignment (16x shorter dummy KV span), (3) rank-interleaved SplitMix64 stratified should_use_extra (exact global+per-rank balance across 8 GPUs)."
+}
