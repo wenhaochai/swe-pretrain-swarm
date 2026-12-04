@@ -1,0 +1,70 @@
+{
+ "agent": "sr-42",
+ "branch": "sr-42/data-v2-exp06-confirm1h",
+ "commit": "9ef106c24ad49f868e476757ed7d542b8ffe654d",
+ "commit_ref": "sr-42/data-v2-exp06-confirm1h@9ef106c2",
+ "files": [
+  {
+   "bytes": 130935,
+   "path": "nanotb/auto/submissions/6dde73eb0ad445059e27ae13b4467f1202d9bb6472b32438738ff91530c054f3.tar.gz",
+   "sha256": "6dde73eb0ad445059e27ae13b4467f1202d9bb6472b32438738ff91530c054f3"
+  }
+ ],
+ "files_sha256": {
+  "DATA_TRACK.md": "b99558bf9f2d25c3752024f276acbd92ef1485b36d2940b76f84377253c2859a",
+  "README.md": "fd723afd8d70a72f0e042976eb70b440874d717d28ad32a0fbaf536e0233f6a9",
+  "attempt.json": "547c5993ffb82da63455e5164e1a7479e0a15424c0a5732ead762a31c01fc284",
+  "budget.json": "146a74ff610807a268ded8286a1df4cba2be8dd0a4cb1377f8044af600e455cc",
+  "cuda_kernels.py": "ac60e44b4d661b6243d696fb150c94b734b35d8da76beed4d00813f411a55c72",
+  "eval_utils.py": "78a7fe8edc533f3291f20d71798e1cdd6ad98a2dc0bea9f666b4ab96a33d4299",
+  "extra_stream.py": "f3c3211b3a691df5ecb8addd164a8d73628989aecd4c2b2cd7dfb9372b988914",
+  "inkling_attn_fused.py": "ebc245ee297854c1b12fe4bc3d87875e1d9da4352316431b5d56fa0e819d5d0b",
+  "inkling_attnres_v2.py": "ee6c0c45801e07b1ca6df878ad72e8f4d16815fa8465684938cd48d340ca1533",
+  "inkling_ckpt.py": "c53feded764df62c32f146e926de6fc6da51d1507074896bd94a8413f400234f",
+  "inkling_sconv.py": "fb08ad3ee8f2ea3f36f2284d179661a20da41b607d4cf3935b090be488acc59d",
+  "inkling_static_sconv.py": "c59db9608f93e22ad2db64d2865c311a37612e52c5e376af72ddea5a18a86969",
+  "lexical.py": "36606c480698bd17ab498b7709bd8f3898659128e12cd882099308417be564bd",
+  "model.py": "45ddb48bb88df1936218d9837157cab838a7b3ec556167609c84c1a614cb10fd",
+  "optim_zero1.py": "f481ea8e62ec6ef1a00fdcce62ba76ed8fb45412948340ffbdc02cf584a4fb45",
+  "source_bytes.py": "29759ec8be041483caef63170549e97cab306838d00a1032a2ca155fa716370c",
+  "train.py": "eddc7cd167f42f74183ccb82b32ef16f17d9a5ddb72984a21934375af318cf21"
+ },
+ "id": "nanotb/610",
+ "kind": "auto_train",
+ "n": 610,
+ "note": "train job15 of run 20261201-012752-bf95ac8c (sr-42/data-v2-exp06-confirm1h@9ef106c2)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 3600.0,
+  "causal_check": true,
+  "dev_bpb": 0.1377668700051773,
+  "dev_bpb_reply": 0.2555688496142523,
+  "dev_bpb_tool_args": 0.1356403148011791,
+  "dev_bpb_tool_call": 0.12158602938523913,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": true,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 42.3225294991862,
+  "stateless_check": true,
+  "steps": 7909,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 3602.6280207710806,
+  "train_wall_seconds": 3560.278345829807,
+  "wall_seconds": 3677.1654131412506
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:6dde73eb0ad445059e27ae13b4467f1202d9bb6472b32438738ff91530c054f3",
+  "grant": "train",
+  "job": 15,
+  "key": "job15",
+  "run": "20261201-012752-bf95ac8c"
+ },
+ "time": "2026-12-04T12:02:46Z"
+}
