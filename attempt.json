@@ -1,0 +1,20 @@
+{
+  "agent": "sr-53",
+  "group": "D",
+  "track": "v2_4ladder_matrix",
+  "base": "/opt/start/mainline/v1_130m",
+  "issue": "354219c",
+  "components": [
+    "G1-hd128:#354219c",
+    "G2:#50f2bd4",
+    "G2b:#d9a8d49",
+    "G3:#e96fd91",
+    "G4:#78c22bd",
+    "G5:#4da91f2",
+    "G6:#8ed9bfb",
+    "G7:#5d144c0",
+    "G8:#4da91f2"
+  ],
+  "exact_same_math": true,
+  "inference_mode_safe": true
+}
