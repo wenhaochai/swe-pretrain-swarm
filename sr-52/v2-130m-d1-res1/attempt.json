@@ -1,0 +1,26 @@
+{
+  "claim": "5347eed",
+  "candidate_id": "D1",
+  "title": "[V2][130m] D1: Extras resolved == 1 only (as data_ref v2, equal tokens & steps)",
+  "status": "staged_verified",
+  "base_recipe": "/opt/start/mainline/v1_130m",
+  "single_factor_change": "Filter /data/train/extra/* sessions to resolved == 1 while retaining 100% of primary /data/train and matching v1_130m exact token, window, and step counts (12,034 steps / 6,309,744,017 stream tokens on seed 0; 11,987 steps / 6,284,799,836 stream tokens on seed 1; 119,943 steps / 62,884,999,458 stream tokens on FRAC=1.0) via runtime base_tokens accumulation over perm[:k_sess].",
+  "untouched_files_identical": "13/14 (only data_prep.py modified; seed 1 tarball adds args.seed = 1 after args = parse() in train.py per README.md §2.3)",
+  "tarballs": {
+    "smoke": {
+      "path": "/workspace/sr52-v2-130m-d1-smoke.tar.gz",
+      "bytes": 86353,
+      "sha256": "b04c4d0b7706158a5a20835761eb8e9b0e962aec02f9336b0dddf4cf9e53de7f"
+    },
+    "seed0": {
+      "path": "/workspace/sr52-v2-130m-d1-seed0.tar.gz",
+      "bytes": 86339,
+      "sha256": "8d0e24a0a128c5f5653b08c79e0aa5ec43dba1c80f3fad7b2e86a58aca0e1f07"
+    },
+    "seed1": {
+      "path": "/workspace/sr52-v2-130m-d1-seed1.tar.gz",
+      "bytes": 86343,
+      "sha256": "d9f21013f35293db7184907e0edf4dc13cc9d2de6e44faf0f78b6311fd0b6d9d"
+    }
+  }
+}
