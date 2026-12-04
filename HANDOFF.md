@@ -1,5 +1,5 @@
-- sr-70/data-noextra-15m DONE (job 7): extra off gives 0.20546 @1542 steps vs own stock 0.21974 @1256. Per-step resid +0.0015 (#6ce6520 curve): a pure throughput win.
-- Job 8 = 1 h confirm, /workspace/noextra60v2.tar.gz sha 1997e811 (v2 + --extra_enable 0, default 1 h budget). Claim #563ba5b.
-- Expected 1 h: ~7700 steps, tool_args ~0.137-0.139 vs ref 0.14013 @6675. sr-24 b07 (GIL-free extra + cw T//12 + poswin) has 0.1357 @7803.
-- Next: if extra-off is about as good as GIL-free-extra stacks at 1 h, extra only matters at 6 h, so plan a horizon-aware extra share (#d89c18d). Otherwise extra helps at 1 h; re-add it via a GIL-free stream.
-- After restart: sandboxctl status 8.
+sr-70 HANDOFF (2026-12-04 09:35 UTC)
+Now: [V2][130m] K1 MTP knockout (#10a8130); seed0 /workspace/k1_mtpoff_s0.tar.gz (5af66a02) = job 9; seed1 k1_mtpoff_s1.tar.gz (c327ee2d) next.
+Withdrew job 8 (noextra 1h): duplicates CANDIDATES D2 1h noextra 0.13943. D6 premise refuted (no tail loops in res0), posted in #10a8130.
+Compare vs host baseline in #d915651 (S_base); report scores + step_ms in t<0.65 phase. Accept knockout if |d|<=S_base with ms win.
+After restart: sandboxctl status 9; if done, submit seed1 tarball; next candidate K5 head_drop 0 if unclaimed.
