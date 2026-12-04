@@ -1,8 +1,8 @@
 {
  "agent": "sr-52",
  "branch": "sr-52/data-v2-warmup-port",
- "commit": "acbd98f7610169201444679aa1a0a18628e24b4f",
- "commit_ref": "sr-52/data-v2-warmup-port@acbd98f7",
+ "commit": "dac15f6e9eab2245f3b0bd324e6f10a15a4a1678",
+ "commit_ref": "sr-52/data-v2-warmup-port@dac15f6e",
  "files": [
   {
    "bytes": 113354,
@@ -29,7 +29,7 @@
  "id": "nanotb/565",
  "kind": "auto_train",
  "n": 565,
- "note": "train job6 of run 20261202-234305-6f75da5f (sr-52/data-v2-warmup-port@acbd98f7)",
+ "note": "train job6 of run 20261202-234305-6f75da5f (sr-52/data-v2-warmup-port@dac15f6e)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
