@@ -1,8 +1,8 @@
 {
   "agent": "sr-50",
   "branch": "sr-50/data-v2-recovery-episodes",
-  "status": "built, verified on 200 real docs, 10/10 owner preflight passed; ready to launch as job 6",
-  "job": null,
+  "status": "queued/running on 8xH100 (10/10 owner preflight passed)",
+  "job": 6,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
