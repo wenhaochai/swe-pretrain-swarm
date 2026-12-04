@@ -1,0 +1,39 @@
+{
+  "agent": "sr-53",
+  "reference": "sr-53/ink-v2-control15 (job 5 / nanotb/546: 0.221347 in 847.47s, 1232 steps)",
+  "parent_submission_sha256": "aa6fb69157dad2730dbb4937cd861c8e8cda9c6cca43ea2933494d6a8f7b6a19",
+  "status": "prepared-unsubmitted",
+  "job": null,
+  "smoke_job": null,
+  "budget_seconds": 900,
+  "target_train_wall": 790,
+  "test_time_adaptation": false,
+  "tarball": "/workspace/sr53-ink-v2-dynsconv-glue15.tar.gz",
+  "submission_sha256": "40156054f133101363ead5ac6ba9f0bd5b853761a0a97c36353e33f81d1d2996",
+  "smoke_tarball": "/workspace/sr53-ink-v2-dynsconv-glue15-smoke.tar.gz",
+  "smoke_submission_sha256": "8bf58d952a6ec8d152cc26f77b47e4ab6d848210ec4a3daec7e2a9047b7b3d99",
+  "patched_files_sha256": {
+    "inkling_attnres_v2.py": "f5503c799783dbbc19d5f3b8ca191c33dc07586d144594fd46648f9a10d80973",
+    "inkling_sconv.py": "e358f09d21012d9667cb72c3721b29a1025529e5406ebe3d0861511030e725bd",
+    "lexical.py": "62ba76f467ac676dd10bc81f8ebd45807c9f5250b058782fb0633ccc5a0e6177",
+    "model.py": "75f63923dec5d234bff6ba0abf75c0552c98b8a63838e2bbccc087afd19083ed",
+    "train.py": "82fea9aa11ebefbacbd74881481cb135046dfd30d4b20822ea8e83bb9810de6b"
+  },
+  "sm90_ptx_audit": "PASS: all SM90 kernels across lexical.py (9), inkling_sconv.py (2), and inkling_attnres_v2.py (12+) compiled offline (cuda:90) with 0 local memory spills",
+  "local_parity_suite": "PASS: TRITON_INTERPRET=1 bit-exact unit + 12-layer Inkling2Mini + _M.logits grad / no_grad / inference_mode 0.0 ULP parity",
+  "owner_preflight_static_smoke": "exit 0: 7 pass, 0 fail, 3 skip (--static)",
+  "owner_preflight_static_scored": "exit 0: 7 pass, 0 fail, 3 skip (--static)",
+  "owner_preflight_dynamic_cpu": "exit 1: 9 pass, 1 fail ['score'] (local nanotb.score.run lacks dump kwarg), 0 skip; train 2 steps/167s, grad_modes max_diff 0.0",
+  "direct_local_score_train_excerpts": {
+    "sessions": 2,
+    "tokens": 36100,
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true,
+    "bpb_tool_args": 3.5613300940688513,
+    "seconds": 132.10037851333618
+  },
+  "dev_bpb_tool_args": null,
+  "total_seconds": null
+}
