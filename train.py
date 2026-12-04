@@ -142,12 +142,13 @@ def build_model_config(args, ctok: M.CopyTikTok) -> dict:
 
 
 def build_cooldown_window_order(stream: DP.FracInklingStream, B: int, data_seed: int) -> np.ndarray:
-    """Bijective 1-pass domain-annealed WSD window permutation (`D2`):
-    - Keeps early/trunk `[0, 0.78)` rich in diverse general + target-harness windows (`<tool_call>` MTP & HomoConj-CE).
-    - Anneals foreign `tier 0` windows to `0%` by WSD cooldown (`t_frac >= 0.84`) while ramping `tier 2..3` (`resolved==1`
-      matched extra + primary `--data/train`) to peak concentration across the low-LR WSD tail (`[0.85, 1.00]`).
-    - Places the `stream.n % B` unvisited tail remainder windows from lowest tier (`tier 0`) so 100% of `tier 1..3`
-      target-harness and primary `--data/train` windows execute inside `0 .. total_steps * B - 1`.
+    """Bijective 1-pass LR-preserving WSD domain-annealed window permutation (`D2`):
+    - Retains ~60% of target-harness OpenHands (`tier >= 3`) uniformly across high-LR + `TF-MTP-{2,3}` + `HomoConj-CE` (`[0, 0.82)`).
+    - Exits non-SWE synthetic sources (`tier 0`) before `stage2_end = 0.65` (`p_cal` calibration onset).
+    - Tapers foreign tool-name SWE sources (`tier 1`) by `t_frac ~ 0.84` and partial-schema SWE (`tier 2`) by `t_frac ~ 0.90`.
+    - Concentrates 100% full `<think> + <tool_call>` OpenHands (`tier 4..6`) enriched in `resolved==1` + primary `--data/train`
+      across the Bayes-calibrated (`w6 = w7 = 1.00`, `head_drop -> 0`) low-LR WSD tail right into `use_ema_slow=False` export.
+    - Places the `stream.n % B` unvisited remainder windows from lowest tier (`tier 0`) so 100% of `tier 1..6` windows execute.
     """
     n = int(stream.n)
     b_step = max(1, int(B))
@@ -175,34 +176,46 @@ def build_cooldown_window_order(stream: DP.FracInklingStream, B: int, data_seed:
     keys = np.empty(n_used, dtype=np.float64)
 
     m0 = tiers == 0
-    m0_e = m0 & (u_phase < 0.90)
+    m0_e = m0 & (u_phase < 0.82)
     m0_l = m0 & (~m0_e)
-    keys[m0_e] = 0.72 * u_pos[m0_e]
-    keys[m0_l] = 0.72 + 0.09 * (1.0 - np.sqrt(1.0 - u_pos[m0_l]))
+    keys[m0_e] = 0.50 * u_pos[m0_e]
+    keys[m0_l] = 0.50 + 0.14 * (1.0 - np.sqrt(1.0 - u_pos[m0_l]))
 
     m1 = tiers == 1
-    m1_e = m1 & (u_phase < 0.30)
+    m1_e = m1 & (u_phase < 0.90)
     m1_l = m1 & (~m1_e)
-    keys[m1_e] = 0.75 * u_pos[m1_e]
-    keys[m1_l] = 0.75 + 0.14 * u_pos[m1_l]
+    keys[m1_e] = 0.76 * u_pos[m1_e]
+    keys[m1_l] = 0.76 + 0.075 * (1.0 - np.sqrt(1.0 - u_pos[m1_l]))
 
     m2 = tiers == 2
-    m2_e = m2 & (u_phase < 0.22)
+    m2_e = m2 & (u_phase < 0.80)
     m2_l = m2 & (~m2_e)
-    keys[m2_e] = 0.76 * u_pos[m2_e]
-    keys[m2_l] = 0.80 + 0.188 * u_pos[m2_l]
+    keys[m2_e] = 0.78 * u_pos[m2_e]
+    keys[m2_l] = 0.78 + 0.102 * (1.0 - np.sqrt(1.0 - u_pos[m2_l]))
 
     m3 = tiers == 3
-    m3_e = m3 & (u_phase < 0.15)
+    m3_e = m3 & (u_phase < 0.58)
     m3_l = m3 & (~m3_e)
-    keys[m3_e] = 0.76 * u_pos[m3_e]
-    keys[m3_l] = 0.84 + 0.16 * np.sqrt(u_pos[m3_l])
+    keys[m3_e] = 0.82 * u_pos[m3_e]
+    keys[m3_l] = 0.83 + 0.105 * u_pos[m3_l]
 
-    m4 = tiers >= 4
-    m4_e = m4 & (u_phase < 0.15)
+    m4 = tiers == 4
+    m4_e = m4 & (u_phase < 0.52)
     m4_l = m4 & (~m4_e)
-    keys[m4_e] = 0.76 * u_pos[m4_e]
-    keys[m4_l] = 0.85 + 0.15 * np.sqrt(u_pos[m4_l])
+    keys[m4_e] = 0.83 * u_pos[m4_e]
+    keys[m4_l] = 0.875 + 0.121 * np.sqrt(u_pos[m4_l])
+
+    m5 = tiers == 5
+    m5_e = m5 & (u_phase < 0.48)
+    m5_l = m5 & (~m5_e)
+    keys[m5_e] = 0.83 * u_pos[m5_e]
+    keys[m5_l] = 0.90 + 0.10 * np.sqrt(u_pos[m5_l])
+
+    m6 = tiers >= 6
+    m6_e = m6 & (u_phase < 0.46)
+    m6_l = m6 & (~m6_e)
+    keys[m6_e] = 0.83 * u_pos[m6_e]
+    keys[m6_l] = 0.905 + 0.095 * np.sqrt(u_pos[m6_l])
 
     ordered_active = active_wids[np.argsort(keys, kind="mergesort")]
     ordered_active = rng.permuted(ordered_active.reshape(-1, b_step), axis=1).reshape(-1)
@@ -216,20 +229,22 @@ def summarize_cooldown_schedule(stream: DP.FracInklingStream, win_order: np.ndar
     tr = stream.win_tier[win_order[:n_used]]
     out = {}
     for label, lo_f, hi_f in (
-        ("trunk_00_78", 0.0, 0.78),
-        ("ramp_78_84", 0.78, 0.84),
-        ("cool_84_91", 0.84, 0.91),
-        ("cool_91_100", 0.91, 1.00),
-        ("tail_96_100", 0.96, 1.00),
+        ("mtp_trunk_00_65", 0.0, 0.65),
+        ("mid_decay_65_80", 0.65, 0.80),
+        ("sre_bridge_80_88", 0.80, 0.88),
+        ("pure_oh_88_94", 0.88, 0.94),
+        ("gold_tail_94_100", 0.94, 1.00),
     ):
         i0, i1 = int(round(lo_f * n_used)), int(round(hi_f * n_used))
         seg = tr[i0:i1]
         if len(seg) > 0:
             out[label] = {
-                "tc_match_frac": round(float(np.mean(seg >= 1)), 4),
-                "full_schema_frac": round(float(np.mean(seg >= 2)), 4),
-                "gold_frac": round(float(np.mean(seg >= 3)), 4),
-                "prim_frac": round(float(np.mean(seg >= 4)), 4),
+                "swe_frac": round(float(np.mean(seg >= 1)), 4),
+                "sre_plus_frac": round(float(np.mean(seg >= 2)), 4),
+                "tc_match_frac": round(float(np.mean(seg >= 3)), 4),
+                "full_schema_frac": round(float(np.mean(seg >= 4)), 4),
+                "gold_frac": round(float(np.mean(seg >= 5)), 4),
+                "prim_frac": round(float(np.mean(seg >= 6)), 4),
             }
     return out
 

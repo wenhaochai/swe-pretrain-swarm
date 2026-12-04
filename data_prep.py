@@ -262,27 +262,51 @@ def discover_schema_matched_extra_gz(
     return kept_paths
 
 
+_TC_BLOCK_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+_ARG_KEY_FALLBACK_RE = re.compile(r'"arguments"\s*:\s*\{\s*"([^"]+)"')
+
+
+def _extract_tools_and_arg_keys(txt: str) -> tuple[list[str], list[str]]:
+    tools = _TOOL_NAME_RE.findall(txt)
+    arg_keys: list[str] = []
+    for raw_tc in _TC_BLOCK_RE.findall(txt):
+        try:
+            tc_obj = json.loads(raw_tc)
+            args = tc_obj.get("arguments")
+            if isinstance(args, dict):
+                arg_keys.extend(str(k) for k in args.keys())
+                continue
+        except Exception:
+            pass
+    if not arg_keys:
+        arg_keys.extend(_ARG_KEY_FALLBACK_RE.findall(txt))
+    return tools, arg_keys
+
+
 def compute_dynamic_source_tiers(
     train_dir: str,
     sources: list[dict],
     src_dec: SourceDecoder | None = None,
     src_toks: np.ndarray | None = None,
     src_offs: np.ndarray | None = None,
-    sample_lines: int = 24,
+    sample_lines: int = 48,
 ) -> list[int]:
-    """Dynamically classify sources into 5 domain tiers (`0..4`) against `--data/train` with zero hardcoded names:
-    - `tier = 4`: primary `--data/train` (`sk == 0`)
-    - `tier = 3`: `extra` matching primary `<tool_call>` + `<think>` schema AND `resolved == 1` rate >= 0.95
-    - `tier = 2`: `extra` matching primary `<tool_call>` + `<think>` schema across mixed trajectories
-    - `tier = 1`: `extra` matching primary `<tool_call>` tool schema (`tc_match >= 0.80`) without `<think>` blocks
-    - `tier = 0`: foreign-harness / non-matching `extra` sources (`tc_match < 0.80`)
+    """Dynamically classify sources into 7 monotone domain-alignment tiers (`0..6`) against `--data/train`
+    with zero hardcoded subset, tool, or key names:
+    - `tier = 6`: primary `--data/train` (`sk == 0`)
+    - `tier = 5`: `extra` with full primary `<tool_call>` + `<think>` schema (`tc_rate >= 0.80`) AND `resolved == 1` rate >= 0.95
+    - `tier = 4`: `extra` with full primary `<tool_call>` + `<think>` schema across mixed trajectories
+    - `tier = 3`: `extra` with full primary `<tool_call>` schema (`tc_rate >= 0.80`) without `<think>` blocks
+    - `tier = 2`: `extra` with partial primary `<tool_call>` schema overlap (`0.10 <= tc_rate < 0.80`)
+    - `tier = 1`: `extra` coding-agent trajectories sharing primary argument keys (`ak_rate >= 0.15`) under foreign tool names
+    - `tier = 0`: unrelated / non-SWE synthetic sources (`tc_rate < 0.10` and `ak_rate < 0.15`)
     """
     from concurrent.futures import ThreadPoolExecutor
 
     if not sources:
         return []
     if len(sources) == 1:
-        return [4]
+        return [6]
 
     prim_path = None
     for fn in ("sessions.jsonl.gz", "traces.jsonl.gz"):
@@ -294,7 +318,7 @@ def compute_dynamic_source_tiers(
     prim_texts: list[str] = []
     if prim_path is not None:
         prim_objs = []
-        for raw in _sample_gz_lines(prim_path, max(sample_lines, 32)):
+        for raw in _sample_gz_lines(prim_path, max(sample_lines, 64)):
             try:
                 prim_objs.append(json.loads(raw))
             except Exception:
@@ -307,7 +331,7 @@ def compute_dynamic_source_tiers(
             if txt:
                 prim_texts.append(txt)
     elif src_dec is not None and src_toks is not None and src_offs is not None and len(src_offs) > 0:
-        n_probe = min(max(int(sample_lines), 32), int(len(src_offs)))
+        n_probe = min(max(int(sample_lines), 48), int(len(src_offs)))
         step_idx = max(1, int(len(src_offs)) // n_probe)
         for idx in range(0, int(len(src_offs)), step_idx):
             if len(prim_texts) >= n_probe:
@@ -319,14 +343,17 @@ def compute_dynamic_source_tiers(
                     prim_texts.append(txt)
 
     prim_tools: set[str] = set()
+    prim_arg_keys: set[str] = set()
     prim_think = 0
     prim_tc_docs = 0
     for txt in prim_texts:
         if "<think>" in txt:
             prim_think += 1
-        if "<tool_call>" in txt:
+        ts, aks = _extract_tools_and_arg_keys(txt)
+        if ts:
             prim_tc_docs += 1
-            prim_tools.update(_TOOL_NAME_RE.findall(txt))
+            prim_tools.update(ts)
+        prim_arg_keys.update(aks)
 
     n_prim = len(prim_texts)
     prim_think_rate = (prim_think / n_prim) if n_prim > 0 else 1.0
@@ -336,7 +363,7 @@ def compute_dynamic_source_tiers(
 
     def _score_one(s: dict) -> int:
         if int(s["sk"]) == 0:
-            return 4
+            return 6
         gz_path = str(s.get("gz_path") or "")
         if not gz_path or not os.path.isfile(gz_path):
             return 0
@@ -347,6 +374,8 @@ def compute_dynamic_source_tiers(
         n_tc_docs = 0
         tc_tot = 0
         tc_match = 0
+        ak_tot = 0
+        ak_match = 0
         for raw in lines:
             try:
                 obj = json.loads(raw)
@@ -360,23 +389,34 @@ def compute_dynamic_source_tiers(
                 n_res1 += 1
             if "<think>" in txt:
                 n_think += 1
-            tcs = _TOOL_NAME_RE.findall(txt)
-            if tcs:
+            ts, aks = _extract_tools_and_arg_keys(txt)
+            if ts:
                 n_tc_docs += 1
-                tc_tot += len(tcs)
+                tc_tot += len(ts)
                 if prim_tools:
-                    tc_match += sum(1 for t in tcs if t in prim_tools)
+                    tc_match += sum(1 for t in ts if t in prim_tools)
+            if aks:
+                ak_tot += len(aks)
+                if prim_arg_keys:
+                    ak_match += sum(1 for k in aks if k in prim_arg_keys)
         if n_docs == 0:
             return 0
         think_ok = (not require_think) or ((n_think / n_docs) >= max(0.25, 0.50 * prim_think_rate))
-        tc_ok = True
-        if require_tool_call:
-            tc_ok = (n_tc_docs > 0) and ((not prim_tools) or (tc_tot > 0 and (tc_match / tc_tot) >= 0.80))
-        if not tc_ok:
+        if not require_tool_call:
+            return (5 if (n_res1 / n_docs) >= 0.95 else 4) if think_ok else 3
+        if n_tc_docs == 0 or tc_tot == 0:
             return 0
-        if not think_ok:
+        tc_rate = (tc_match / tc_tot) if prim_tools else 1.0
+        ak_rate = (ak_match / ak_tot) if (prim_arg_keys and ak_tot > 0) else 0.0
+        if tc_rate >= 0.80:
+            if not think_ok:
+                return 3
+            return 5 if (n_res1 / n_docs) >= 0.95 else 4
+        if tc_rate >= 0.10:
+            return 2
+        if ak_rate >= 0.15:
             return 1
-        return 3 if (n_res1 / n_docs) >= 0.95 else 2
+        return 0
 
     with ThreadPoolExecutor(max_workers=min(8, len(sources))) as ex:
         return list(ex.map(_score_one, sources))
@@ -1063,7 +1103,7 @@ class FracInklingStream:
             k_hi = np.searchsorted(self.cum, (w_idx + 1) * self.T - 1, "right") - 1
             self.win_tier = np.minimum(sess_tier[k_lo], sess_tier[k_hi]).astype(np.uint8)
         else:
-            self.win_tier = np.full(self.n, 4, dtype=np.uint8)
+            self.win_tier = np.full(self.n, 6, dtype=np.uint8)
 
     def window(self, w: int) -> tuple[np.ndarray, np.ndarray]:
         lo, hi = w * self.T, (w + 1) * self.T
@@ -1139,7 +1179,7 @@ def build_sandbox_frac_store(
             src_dec=src_dec,
             src_toks=src_toks,
             src_offs=src_offs,
-            sample_lines=24,
+            sample_lines=48,
         )
         fit_s = round(time.perf_counter() - t_fit, 2)
         tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
@@ -1261,7 +1301,7 @@ def build_sandbox_frac_store(
         total_universe_sessions=N_sess,
         src_tiers=source_tiers,
     )
-    win_tier_counts = [int(np.sum(stream.win_tier == t)) for t in range(5)]
+    win_tier_counts = [int(np.sum(stream.win_tier == t)) for t in range(7)]
     prep_info = {
         "frac_requested": float(frac),
         "frac_effective": float(eff_frac),
