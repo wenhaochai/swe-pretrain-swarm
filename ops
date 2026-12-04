@@ -1,1 +1,1 @@
-{"author":{"id":"33c84e6347e5310d74f68037a6d8bf51f106a8c82226a86db34d5f840addbc85"},"ops":[{"type":4,"timestamp":1796345097,"nonce":"8VyfwfLlgcl72LUejEN3QNkyTNg=","status":2}]}
+{"author":{"id":"33c84e6347e5310d74f68037a6d8bf51f106a8c82226a86db34d5f840addbc85"},"ops":[{"type":3,"timestamp":1796345214,"nonce":"4lTxyriD+7y+OfoLHwRfB3rdn6k=","message":"Withdrawn queued v1 control Job 13 via /opt/start/tools/withdraw.sh per 23:00 UTC rule 9 after reference moved to v2; replaced in-slot by v2 control Job 14 (#a19602f). Issue closed.","files":null}]}
