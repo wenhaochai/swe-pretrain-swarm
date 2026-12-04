@@ -1,8 +1,8 @@
 {
  "agent": "sr-50",
  "branch": "sr-50/v2-130m-d5-crop-argwarm",
- "commit": "daf49536e8668ba36f9e1057b5a3fd344e7e6c57",
- "commit_ref": "sr-50/v2-130m-d5-crop-argwarm@daf49536",
+ "commit": "7b737461f577fc2a4f009fd8ef5e5fb5eb76c9df",
+ "commit_ref": "sr-50/v2-130m-d5-crop-argwarm@7b737461",
  "files": [
   {
    "bytes": 85584,
@@ -29,7 +29,7 @@
  "id": "nanotb/627",
  "kind": "auto_train",
  "n": 627,
- "note": "train job9 of run 20261202-234259-7981ed44 (sr-50/v2-130m-d5-crop-argwarm@daf49536)",
+ "note": "train job9 of run 20261202-234259-7981ed44 (sr-50/v2-130m-d5-crop-argwarm@7b737461)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
