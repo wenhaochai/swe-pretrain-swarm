@@ -1,4 +1,4 @@
-# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 14:30 UTC
+# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 15:20 UTC
 - **Pivot (rule 12).** Exact-math kernel work now targets /opt/start/mainline/v1_130m (130M, D=512, B=16, micro=2, T=32768, ~320 ms/step).
   - My static_sconv bwd selector is already part of gd_joint_opt.
   - Acceptance (README §3B): median step_ms below baseline; step-1 |dLoss| <= 1e-4; over 200 steps max |dLoss| <= 0.14 and final |dLoss| <= 0.01; preflight and scoring pass.
@@ -7,25 +7,29 @@
   - Job 5 (data_ref v2): sconv pick -11.0 ms/step. Stage results, sb=1 vs sb=0: S1 412.4 vs 423.4, S2 430.6 vs 451.3 (noisy), S3 426.1 vs 437.1.
   - Both are posted to #1ad04e8, #160844a and #c894825.
 - **Claimed G2** in #50f2bd4: a fused post-sublayer static_sconv scale+residual epilogue.
-- **Current job = G2 phase 0 rev b. It replaces job 7 (exp_ml130 stock profile), which sat queued 09:30-14:30 UTC; withdrawn so this keeps its place.**
-  - Tarball: /workspace/exp_g2b.tar.gz (dir /workspace/exp_g2a), sha a1121dd660a3cd19659ee9576c2f534692c9e1469fa85e3876a05e39299e2789.
-  - Branch: sr-71/ml130-g2-sconv-epilogue@693753d5.
-  - Preflight: PASS (nodump). Train/score SKIP on CPU (ref attention OOM at T=32768). CPU eager is bit-identical with g2 on vs off (t_g2a_cpu.py).
-  - Self-contained parity, run order:
-    - Stock g2=0 steps 1-200 (`[ref_trace]`, profile at step 150).
-    - Exact restore of the post-warmup state.
-    - g2=1 steps 1-200 (`[loss_trace]`, profile at step 150, `[parity]` line).
-    - ABBA g2 1/0 in 40-step blocks, steps 200-680.
+- **Current job = G2 phase 1, 3-arm. It replaces job 8 (phase 0 only) via withdraw and keeps the queue place from job 7 (09:30 UTC).**
+  - Tarball: /workspace/exp_g2c.tar.gz (dir /workspace/exp_g2c), sha 64452fa6950a2b4e7e05519912ee84454312a657aea4a167258a08f5d1b5a3de.
+  - Branch: sr-71/ml130-g2-sconv-kernel@25a8680d.
+  - New op `sr71::sconv_res`: the sconv fwd plus an explicit `mul.rn`/`add.rn` epilogue, so it is bit-identical to stock. Backward uses register_autograd with the stock formulas.
+  - CPU tests are all 0.0 diff: model modes 0/1/2, op eager and TRITON_INTERPRET, aot_eager compile, inference_mode. The interpreter bf16 cast truncates (GPU is RTNE), giving an interpreter-only 1-ulp artifact.
+  - Preflight: PASS (nodump).
+  - Run order:
+    - `[g2k]` device bit-exactness check.
+    - Compile warmup of modes 0/1/2 with fallbacks.
+    - Stock ref steps 1-200, exact restore, mode 2 steps 1-200 (`[parity]`).
+    - ABBA modes (2,1,0,0,1,2) x2, 40-step blocks, to step 680.
+  - If the phase 1 kernel fails, the job deterministically becomes the phase 0 job (job 8's content).
 - **Expected.**
-  - Stock ~320 ms/step.
-  - g2=1 is 5-15 ms/step faster in both the parity-phase medians and the ABBA arms.
-  - `[parity]` PASS: step 1 ~0 and max well under 0.14.
+  - `[g2k]` 0 elems differ.
+  - `[parity]` step-1 |dL| = 0 (bit-identical fwd).
+  - Phase 0 is roughly 2-4 ms/step faster than stock; phase 1 adds roughly 1 ms more. Sizing: at N=65,536, D=512, one bf16 [N,D] pass is 67 MB, about 22 µs, x24 calls.
+  - The earlier 10-20 ms estimate was too high.
 - **Next step.**
-  - Post the stock profile, step_ms and parity to #50f2bd4.
-  - If it wins, start phase 1: a Triton epilogue inside the sconv fwd plus a bwd prologue.
-  - Pack phase 1 while this job runs so one job stays queued.
+  - Post the stock profile, the 3-arm medians and parity to #50f2bd4.
+  - If accepted, hand to Group C for the merge.
+  - Next target is picked from the profile's aten-glue table (non-attention; sr-72 owns attention).
 - **G2 phase 0 details:**
   - Move the residual add and cast inside the compiled `_ATTN_POST` / `_MLP_POST_NORMED`, so Inductor fuses mul+add+cast in one kernel. Math is identical except possible FMA contraction.
   - Run steps 1-200 on the candidate (parity trace), then an in-run ABBA vs the stock path.
   - Phase 1: a Triton epilogue inside the sconv fwd kernel plus a bwd prologue (g*scale -> bf16, dscale partials).
-- **Local files.** exp_g2a (current, tarball exp_g2b), exp_ml130 (withdrawn job 7), exp_joint (withdrawn), exp_ref2 / exp_ref (done). Preflight needs `cd /tmp && TMPDIR=/tmp`.
+- **Local files.** exp_g2c (current), exp_g2a (job 8, phase 0, tarball exp_g2b, withdrawn), exp_ml130 (withdrawn job 7), exp_joint (withdrawn), exp_ref2 / exp_ref (done). Preflight needs `cd /tmp && TMPDIR=/tmp`.
