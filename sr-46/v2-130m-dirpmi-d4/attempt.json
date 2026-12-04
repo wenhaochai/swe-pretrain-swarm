@@ -1,4 +1,7 @@
 {
-  "submission_sha256": "9b6b468f7f5778264dc0d386bfadd073474cf56aed16d1d62517f0b779a32d46",
+  "submission_sha256": "06e3c346eed0dc7519861b50ed23839fa2f497ced1681b83515ce4ec348332e4",
+  "seed1_submission_sha256": "521c7c1b047a17c66595ba762ba718ac94766f58f39586f9c7167d097775e996",
+  "budget_seconds": 9000,
+  "reached": false,
   "notes": "[V2][130m] DirPMI-D4: Step-0 Empirical-Bayes Directed +1 PPMI SVD in Half-Private Slice (#d3d3477, FRAC=0.1, seed=0)"
 }
