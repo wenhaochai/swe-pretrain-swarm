@@ -1,8 +1,8 @@
 {
  "agent": "sr-52",
  "branch": "sr-52/data-v2-control15",
- "commit": "124db017ea71c6aedc7c9e55765b22ad80042ed7",
- "commit_ref": "sr-52/data-v2-control15@124db017",
+ "commit": "eaf046f31b3b63bd42d651a0bf2d117b1c60c1a4",
+ "commit_ref": "sr-52/data-v2-control15@eaf046f3",
  "files": [
   {
    "bytes": 113326,
@@ -29,7 +29,7 @@
  "id": "nanotb/510",
  "kind": "auto_train",
  "n": 510,
- "note": "train job3 of run 20261202-234305-6f75da5f (sr-52/data-v2-control15@124db017)",
+ "note": "train job3 of run 20261202-234305-6f75da5f (sr-52/data-v2-control15@eaf046f3)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
