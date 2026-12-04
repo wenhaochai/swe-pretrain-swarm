@@ -2,5 +2,7 @@
   "submission_sha256": "74f8ddcdbf58fe91c78173d44e71c2437d8396d9341854fb42eb7120b50dc871",
   "dev_bpb": null,
   "budget_seconds": 900,
-  "notes": "sr-46/data-v2-punctlex-superstack-15m: Rule-2 11/11 frozen .py SHA-256 identical Data+Tokenizer v2 Superstack (_punctlex_surface_rows L4_stem_spunct25 + S2_dualcw_retagc7 horizon-gated + 12-slot SystemBodyMacro + Zero-GIL ExtraWindowStream + scorer_exact_cal=1)."
+  "notes": "Job 10 queued via Rule-9 queue-age-preserving replacement of Job 9: 11/11 frozen .py SHA-256 identical Data+Tokenizer v2 Superstack (_punctlex_surface_rows L4_stem_spunct25 + S2_dualcw_retagc7 horizon-gated + 12-slot SystemBodyMacro + Zero-GIL ExtraWindowStream + scorer_exact_cal=1).",
+  "job": 10,
+  "replaces_job_via_rule9": 9
 }

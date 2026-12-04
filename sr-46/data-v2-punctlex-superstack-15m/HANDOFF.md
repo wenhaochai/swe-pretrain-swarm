@@ -5,3 +5,5 @@
 - **Preflight**: `PASS` (`11/11` frozen `.py` SHA-256 identical to `/opt/start/data_ref`; `files/budget_json/budget_stop/lint/paths/nanotb_api/model_import/train(2-rank DDP)/grad_modes` PASS; `nanotb.score.run` `roundtrip=True, offsets=True, causal=True, stateless=True`).
 - **Expected result**: dev_bpb_tool_args ~ 0.184-0.188 in ~890s / 900s (~1,715 steps, beating our Job 8 control 0.216290 and challenging nanotb/575 0.189870).
 - **Next step**: Swap queued Job 9 via Rule 9 withdraw.sh to preserve queue seniority; upon completion, promote staged 60m twin (/workspace/data-v2-punctlex-superstack-60m.tar.gz) per Rule 3.
+
+- **Active Job**: `job=10` (`/.pumpkin/bin/sandboxctl status 10`, queued via Rule 9 preserving Job 9 `03:19` queue age; last completed `job=8` `nanotb/584` `dev_bpb_tool_args=0.21629031`).
