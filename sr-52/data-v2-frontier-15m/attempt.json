@@ -1,0 +1,26 @@
+{
+  "claim": "5425c6c",
+  "status": "staged_ready_for_job8",
+  "job": 8,
+  "matched_controls": {
+    "sr52_control15": "nanotb/510 (0.22425338, 1224 steps, 850.48s)",
+    "sr52_extra_subproc": "nanotb/553 (0.22021407, 1250 steps, 847.27s)",
+    "sr52_warmup_port": "nanotb/565 (0.21868421, 1252 steps, 848.89s, resid=-0.00180)",
+    "leaderboard_15m_leader": "nanotb/545 (sr-24 b06, 0.20291025, 1531 steps, 874.05s, resid=-0.00166)"
+  },
+  "key_changes": [
+    "warm_args_only=1: supervise only <tool_args> (cats 6,7) in warm prefix [T//12, T//4), mask non-args (cats 0..5,8) until T//4 (-2.82 mbpb per-step vs masked, -1.05 mbpb vs unmask-all)",
+    "uniform <tool_args>-positive candidate window rotation (qmc_argdense_pow=0.0, horizon_wide64=0, avoiding bash-spam skew)",
+    "zero-Torch fused --_cpu_prep_worker overlapping Rank-0 fit_copy_tokenizer + 8-rank single-pass retok+pretag inside _run_early_gpu_preflight (100% SHA-256 bit-exact)",
+    "pipelined raw-DEFLATE (-zlib.MAX_WBITS) single-pass AsyncMetadataScanner eliminating 39.8s meta_scanner.join() stall (100% 48,035-row exact)",
+    "Off-GIL multiprocessing ExtraWindowStream + StageLoader main-thread _consumed_prim_bins + Rank-0 cursor broadcast + (T2,B2)==(T3,B3) in-place reuse"
+  ],
+  "submission_tarball": "/workspace/sr52-data-v2-frontier-15m.tar.gz",
+  "submission_sha256": "420db77da9588e407305c832046005fb1ff4a84fd8e768ecb306820df7e5581d",
+  "bytes": 131964,
+  "frozen_files_identical": "11/11",
+  "modified_data_files": [
+    "train.py",
+    "extra_stream.py"
+  ]
+}
