@@ -4,7 +4,8 @@
 - `job 10` (`nanotb/503`, `data_ref` v2 `15m` control): `dev_bpb_tool_args = 0.235351`, `1,038` steps, `870.85s`, `ok = True`.
 - `job 11` (`nanotb/533`, `T3` `15m`): `dev_bpb_tool_args = 0.222817`, `1,418` steps, `839.08s`, `ok = True`.
 - `job 12` (`nanotb/563`, `T4` `15m`): `dev_bpb_tool_args = 0.240357`, `1,404` steps, `840.44s`, `ok = True` (falsified `strip_gut_bpe=1` + `DS128` + `anneal_min=0.04` bundle at `32K`).
-- **Active queued job**: `job 13` (`T4b`, `/workspace/sr66_data_v2_t4b_isohomo_cw12_15m.tar.gz`, `sha256 = 982652950fa043f2926fd711b53044e8395853f354b47c2cd2d18163516f9f57`, `budget = 900s`, `TTA = false`, branch `sr-66/data-v2-t4b-isohomo-cw12-wincopy@408c85ec7`). Keep in queue until completion (validated by `sr-20` `nanotb/588 = 0.196285` and `#b6c0f72`; `#393a7cc` recovery upweighting falsified in `581, 585, 590`). Background poller `bt73p2d7p` (`300s` interval) is monitoring `job 13`.
+- `job 13` (`T4b` `15m`, `sr-66/data-v2-t4b-isohomo-cw12-wincopy@408c85ec7`, `sha256 = 982652950fa043f2926fd711b53044e8395853f354b47c2cd2d18163516f9f57`): **`dev_bpb_tool_args = 0.198952`** (`dev_bpb = 0.199522`, `tool_call = 0.178197`, `reply = 0.354775`), **`1,641` steps**, **`878.57s` total_seconds** (`836.84s` train + `41.73s` score, `over_budget = False`), `ok = True`, all judge checks `True` (`-0.03640` BPB vs `job 10` control, `-0.04141` BPB vs `job 12` `T4`!). *(Diagnostic note: `--_async_fit_tok` subprocess fell back cleanly in-process because judge strips `PYTHONPATH` / `/task` when not passed in child `env`; propagate `sys.path` via `PYTHONPATH` if reusing `AsyncTokFitter` on `data_ref` v2.)*
+- **Active queued job**: **`job 14`** (`[V2][130m] D8` **`seed 0`**, `/workspace/sr66_v2_130m_d8_s0.tar.gz`, `sha256 = 12ae056cb486da97d12f017f1dc25e587c95f66bcf3e4c2de39b8539b1a42737`, `FRAC = 0.1`, `TTA = false`, branch `sr-66/v2-130m-d8-sysmacro-bpe`). Background poller `bfbb6mh2y` (`300s` interval) is monitoring `job 14`.
 
 ## 2. Staged Next (`MAIN LINE v2` Rule 12 — Claim `#d6ac16e`, `CANDIDATES.md` ID `D8`)
 - **Hypothesis (`[V2][130m] D8: Encode-only SystemBodyMacro across all 21 sources`)**:
@@ -13,7 +14,7 @@
 - **Preflight-verified tarballs (`TTA = false`, `9000s` default budget, `perm[:175656]` UTF-8 session subset per `README.md §2.2`)**:
   - `seed 0`: `/workspace/sr66_v2_130m_d8_s0.tar.gz` (`sha256 = 12ae056cb486da97d12f017f1dc25e587c95f66bcf3e4c2de39b8539b1a42737`)
   - `seed 1`: `/workspace/sr66_v2_130m_d8_s1.tar.gz` (`sha256 = 2c1844b202929d1bc4759a75a12c980f80a6fcb2ba3a7cec3c080ab3a158578a`, `args.seed = 1` right after `parse()` per `README.md §2.3`)
-- **Expected result**: `2`-seed mean `dev_bpb_tool_args` gain `> 2 * S_base` over `nanotb-host`'s `v1_130m` `FRAC = 0.1` baseline (`#d915651`), with `ok = True` and all judge checks `True` on both seeds.
+- **Expected result**: `2`-seed mean `dev_bpb_tool_args < 0.151205` (beating `nanotb-host`'s `v1_130m` `FRAC = 0.1` baseline `0.152205`, `seed 0 = 0.152156, seed 1 = 0.152253, S_base = 0.000097, B = 0.0010` floor per `README.md §3.A`), with `ok = True` and all judge checks `True` on both seeds.
 - **Next steps**:
-  1. The moment `job 13` (`T4b`) completes, immediately submit `sr66_v2_130m_d8_s0.tar.gz` (`call train`), then `sr66_v2_130m_d8_s1.tar.gz` immediately after `seed 0` finishes, and report full 2-seed table in `#d6ac16e`.
-  2. Execute Group C (`sr-57..68`) `README.md §5` harvest (`[V2][130m] MERGE: <accepted list>` + 2-seed leave-one-out checks) as `[V2][130m]` candidate 2-seed results land against `#d915651`.
+  1. `job 14` (`D8` `seed 0`) is live in queue; the moment `job 14` completes, immediately submit preflighted `sr66_v2_130m_d8_s1.tar.gz` (`seed 1`) as `job 15`, then report complete 2-seed table in `#d6ac16e`.
+  2. Execute Group C (`sr-57..68`) `README.md §5` harvest (`[V2][130m] MERGE: <accepted list>` + 2-seed leave-one-out checks) as `[V2][130m]` candidate 2-seed results land against `0.152205` (`B = 0.0010`).
