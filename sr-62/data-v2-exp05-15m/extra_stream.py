@@ -55,7 +55,7 @@ except Exception:
 _VER_SUFFIX_RE = re.compile(r"__\d+(?:\.\d+)*$")
 _VER_SUFFIX_CAP_RE = re.compile(r"(__\d+(?:\.\d+)*)$")
 _CANON_RE = re.compile(r"[/]+|__")
-_PAD_STRIDE = 2048
+_PAD_STRIDE = 64
 _GOLDEN = 0.6180339887498949
 _BOS_STR = "<|begin_of_text|>"
 _EOS_STR = "<|end_of_text|>"
@@ -115,14 +115,15 @@ def extract_user_prompt_crc(text: str) -> int:
     return int(zlib.crc32(span.encode("utf-8", errors="ignore")) & 0xFFFFFFFF)
 
 
-def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
-    """Pad remainder of a `bos_id`-initialized window using stride-2048 `eos_id` markers (<=11 varlen segs)."""
+def _pad_tail_64(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
+    """Pad `bos_id`-initialized tail with `BN=64` Triton tile-aligned `eos_id` markers (`0` FA3 far-field padding)."""
     if pos < T:
         if pos > 0 and int(ids[pos - 1]) != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos + _PAD_STRIDE < T:
-            ids[pos + _PAD_STRIDE - 1 : T : _PAD_STRIDE] = eos_id
+        first_63 = ((pos >> 6) + 1) * 64 - 1
+        if first_63 < T:
+            ids[first_63:T:64] = eos_id
 
 
 def _make_prefix_ramp_u8(L: int, off: int, ctx_warmup: int, ramp_end: int, ramp_floor: float) -> np.ndarray:
@@ -1447,29 +1448,55 @@ def elide_dead_obs_3gram(
 
 
 def _retag_window_scoped_copy(ids_win: np.ndarray, cats_win: np.ndarray, canon_lut: np.ndarray, eos_id: int) -> np.ndarray:
-    """Re-tag `args_synth` (6) vs `args_copy` (7) strictly inside the emitted window `[0, n_body)`."""
+    """Bidirectional window-scoped `6/7/8` re-tagging inside `[0, n_body)` (demotes orphaned `7->6` and `8->0`)."""
     n = len(ids_win)
     n_body = n - 1 if (n > 0 and int(ids_win[-1]) == eos_id) else n
     if n_body < 2:
         return cats_win
     out = cats_win.copy()
     body_c = out[:n_body]
-    body_c[body_c == 7] = 6
+    is_7 = body_c == 7
+    is_8 = body_c == 8
+    if not np.any(is_7) and not np.any(is_8):
+        return out
+    body_c[is_7] = 6
     arg_pos = np.flatnonzero(body_c == 6)
     arg_pos = arg_pos[arg_pos >= 1]
-    if len(arg_pos) > 0:
-        canon_ids = canon_lut[ids_win[:n_body]]
-        bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
-        i_arg = arg_pos - 1
-        uniq_keys, inv_arg = np.unique(bg_canon[i_arg], return_inverse=True)
-        U = len(uniq_keys)
-        idx_c = np.searchsorted(uniq_keys, bg_canon)
-        hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
-        q_c = np.flatnonzero(hit_c)
-        first_q = np.full(U, n_body + 1, dtype=np.int64)
+    if len(arg_pos) == 0:
+        if np.any(is_8):
+            body_c[is_8] = 0
+        return out
+    canon_ids = canon_lut[ids_win[:n_body]]
+    i_arg = arg_pos - 1
+    arg_keys = (canon_ids[i_arg] << 16) | canon_ids[i_arg + 1]
+    uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
+    U = len(uniq_keys)
+    pres2 = np.zeros(65536, dtype=np.bool_)
+    pres2[uniq_keys & 0xFFFF] = True
+    cand_q = np.flatnonzero(pres2[canon_ids[1:] & 0xFFFF])
+    first_q = np.full(U, n_body + 1, dtype=np.int64)
+    q_c = np.empty(0, dtype=np.int64)
+    u_c = np.empty(0, dtype=np.int64)
+    if len(cand_q) > 0:
+        cand_bg = (canon_ids[cand_q] << 16) | canon_ids[cand_q + 1]
+        idx_c = np.searchsorted(uniq_keys, cand_bg)
+        hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == cand_bg)
+        if np.any(hit_c):
+            q_c = cand_q[hit_c]
+            u_c = idx_c[hit_c]
+            np.minimum.at(first_q, u_c, q_c)
+    body_c[arg_pos[first_q[inv_arg] < i_arg]] = 7
+    if np.any(is_8):
+        src_win = np.zeros(n_body, dtype=np.bool_)
         if len(q_c) > 0:
-            np.minimum.at(first_q, idx_c[q_c], q_c)
-        body_c[arg_pos[first_q[inv_arg] < i_arg]] = 7
+            last_i_arg = np.full(U, -1, dtype=np.int64)
+            np.maximum.at(last_i_arg, inv_arg, i_arg)
+            rare_u = np.bincount(u_c, minlength=U) <= 24
+            valid_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
+            if len(valid_qc) > 0:
+                src_win[valid_qc] = True
+                src_win[valid_qc + 1] = True
+        body_c[is_8 & (~src_win)] = 0
     return out
 
 
@@ -2096,7 +2123,7 @@ class ExtraWindowStream:
             # Flush fullest open bin to reclaim a slot cleanly
             full_i = max(range(len(open_list)), key=lambda i: open_list[i][3])
             fb = open_list.pop(full_i)
-            _pad_tail_2048(fb[0], fb[3], T, self.eos_id)
+            _pad_tail_64(fb[0], fb[3], T, self.eos_id)
             if not emit_fn(fb[0], fb[1], fb[2], T):
                 return False
             b = self._new_pack_bin(T)
@@ -2111,7 +2138,7 @@ class ExtraWindowStream:
 
         if b[3] >= T - 256:
             fb = open_list.pop(best_i)
-            _pad_tail_2048(fb[0], fb[3], T, self.eos_id)
+            _pad_tail_64(fb[0], fb[3], T, self.eos_id)
             if not emit_fn(fb[0], fb[1], fb[2], T):
                 return False
         return True
@@ -2521,37 +2548,44 @@ class _FastTokenTagger:
         if len(arg_pos) > 0 and n_ids >= 2:
             ids64 = np.asarray(ids_no_eos, dtype=np.int64)
             canon_ids = self.canon_lut[ids64]
-            bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
             i_arg = arg_pos - 1
 
-            arg_keys = bg_canon[i_arg]
+            arg_keys = (canon_ids[i_arg] << 16) | canon_ids[i_arg + 1]
             uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
             U = len(uniq_keys)
 
             last_i_arg = np.full(U, -1, dtype=np.int64)
             np.maximum.at(last_i_arg, inv_arg, i_arg)
 
-            idx_c = np.searchsorted(uniq_keys, bg_canon)
-            hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
-            q_c = np.flatnonzero(hit_c)
-            u_c = idx_c[q_c]
+            pres2 = np.zeros(65536, dtype=np.bool_)
+            pres2[uniq_keys & 0xFFFF] = True
+            cand_q = np.flatnonzero(pres2[canon_ids[1:] & 0xFFFF])
 
             first_q = np.full(U, n_ids + 1, dtype=np.int64)
-            if len(q_c) > 0:
-                np.minimum.at(first_q, u_c, q_c)
+            q_c = np.empty(0, dtype=np.int64)
+            u_c = np.empty(0, dtype=np.int64)
+            if len(cand_q) > 0:
+                cand_bg = (canon_ids[cand_q] << 16) | canon_ids[cand_q + 1]
+                idx_c = np.searchsorted(uniq_keys, cand_bg)
+                hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == cand_bg)
+                if np.any(hit_c):
+                    q_c = cand_q[hit_c]
+                    u_c = idx_c[hit_c]
+                    np.minimum.at(first_q, u_c, q_c)
 
             is_copy = first_q[inv_arg] < i_arg
             full_cat[arg_pos[is_copy]] = 7
 
-            occ_u = np.bincount(u_c, minlength=U)
-            rare_u = occ_u <= 24
-            src_tok_mask = np.zeros(n_ids, dtype=bool)
             if len(q_c) > 0:
+                occ_u = np.bincount(u_c, minlength=U)
+                rare_u = occ_u <= 24
                 valid_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
-                src_tok_mask[valid_qc] = True
-                src_tok_mask[valid_qc + 1] = True
-            cat_slice = full_cat[:n_ids]
-            cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
+                if len(valid_qc) > 0:
+                    src_tok_mask = np.zeros(n_ids, dtype=bool)
+                    src_tok_mask[valid_qc] = True
+                    src_tok_mask[valid_qc + 1] = True
+                    cat_slice = full_cat[:n_ids]
+                    cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
 
         return full_cat[c_lo:c_hi].copy()
 
@@ -2625,6 +2659,75 @@ def _run_subprocess_worker(cfg_path: str, wid: int) -> None:
             pass
 
 
+def serialize_tok_cfg(ctok) -> dict:
+    return {
+        "pat_str": ctok.pat_str,
+        "mergeable_ranks": dict(ctok.mergeable_ranks),
+        "special_tokens": dict(ctok.special_tokens),
+        "system_bodies": dict(getattr(ctok, "system_bodies", None) or {}),
+        "vocab_size": int(ctok.vocab_size),
+        "bos_id": int(ctok.bos_id),
+        "eos_id": int(ctok.eos_id),
+    }
+
+
+def serialize_tagger_cfg(tagger) -> dict:
+    return {
+        "sh_id": tagger.sh_id,
+        "eh_id": tagger.eh_id,
+        "eot_id": tagger.eot_id,
+        "asst_ids": list(tagger.asst_ids),
+        "user_ids": list(tagger.user_ids),
+        "sys_ids": list(tagger.sys_ids),
+        "canon_lut": np.asarray(tagger.canon_lut, dtype=np.int64),
+        "enabled": bool(tagger.enabled),
+    }
+
+
+def _run_pretag_subprocess(cfg_path: str) -> None:
+    _set_pdeathsig()
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    with open(cfg_path, "rb") as fp:
+        cfg = pickle.load(fp)
+    tok = _FastTikTok(cfg["tok"])
+    tag = _FastTokenTagger(tok, cfg["tag"])
+    eos_id = int(cfg["eos_id"])
+    total_toks = int(cfg["total_toks"])
+    d0, d1 = int(cfg["d0"]), int(cfg["d1"])
+    if d1 <= d0 or total_toks <= 0:
+        return
+    toks = np.memmap(cfg["merged_path"], dtype=np.uint16, mode="r", shape=(total_toks,))
+    offs = np.load(cfg["offs_path"], mmap_mode="r")
+    fd_out = os.open(cfg["cats_path"], os.O_WRONLY)
+    try:
+        buf_parts = []
+        buf_start = int(offs[d0, 0])
+        buf_bytes = 0
+        for s_idx in range(d0, d1):
+            slo, shi = int(offs[s_idx, 0]), int(offs[s_idx, 1])
+            L = shi - slo
+            if L <= 0:
+                continue
+            has_eos = int(toks[shi - 1]) == eos_id
+            ids_no_eos = np.asarray(toks[slo : shi - int(has_eos)], dtype=np.int64)
+            c_arr = tag.tag_session_slice(ids_no_eos, 0, L)
+            buf_parts.append(c_arr)
+            buf_bytes += L
+            if buf_bytes >= (8 << 20):
+                raw_b = np.concatenate(buf_parts).tobytes()
+                os.pwrite(fd_out, raw_b, buf_start)
+                buf_start += len(raw_b)
+                buf_parts.clear()
+                buf_bytes = 0
+        if buf_parts:
+            raw_b = np.concatenate(buf_parts).tobytes()
+            os.pwrite(fd_out, raw_b, buf_start)
+    finally:
+        os.close(fd_out)
+
+
 if __name__ == "__main__":
     if len(sys.argv) >= 4 and sys.argv[1] == "--worker":
         _run_subprocess_worker(sys.argv[2], int(sys.argv[3]))
+    elif len(sys.argv) >= 3 and sys.argv[1] == "--pretag":
+        _run_pretag_subprocess(sys.argv[2])
