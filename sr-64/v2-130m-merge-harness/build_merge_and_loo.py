@@ -24,15 +24,15 @@ V1_DIR = "/opt/start/mainline/v1_130m"
 COUPLED_FAMILIES = {
     "session_pool": ["D2b", "D2a_mix", "D1", "D1b", "D_UST", "waterfill_pps", "d_skg", "w_res0"],
     "win_prefix": ["doc_pack", "D4_wincopyfix", "D5", "D5b"],
-    "tok_lex": ["D8", "snake_qfix", "homoconj_bpe", "smem_49k", "lex_idcore", "dirpmi_d4", "emb_slice_adamh", "gutter_indent", "K3"],
+    "tok_lex": ["D8", "snake_qfix", "homoconj_bpe", "smem_49k", "lex_idcore", "dirpmi_d4", "emb_slice_adamh", "head_row_eq", "gutter_indent", "K3"],
     "loss_sched": ["O2", "ls_nonargs", "forge_rareid", "d9_hygiene", "d_skg", "w_res0", "gutter_indent", "K6"],
     "lr_sched": ["O4", "O5", "wsd_decay045"],
     "ckpt_post": ["O1", "O1b", "piecetau"],
 }
 
 KNOWN_FACTORS = {
-    "G1", "G2", "G2b", "G3", "G4", "G5", "G6",
-    "O1", "O1b", "O2", "O4", "O5", "wsd_decay045", "piecetau", "ls_nonargs", "forge_rareid", "d9_hygiene", "d_skg", "emb_slice_adamh",
+    "G1", "G2", "G2b", "G3", "G4", "G5", "G6", "G7",
+    "O1", "O1b", "O2", "O4", "O5", "wsd_decay045", "piecetau", "ls_nonargs", "forge_rareid", "d9_hygiene", "d_skg", "emb_slice_adamh", "head_row_eq",
     "D2b", "D2a_mix", "D1", "D1b", "D_UST", "waterfill_pps", "w_res0",
     "doc_pack", "D4_wincopyfix", "D5", "D5b", "D8", "snake_qfix", "homoconj_bpe", "smem_49k", "lex_idcore", "dirpmi_d4", "gutter_indent",
     "K1", "K2", "K3", "K4a", "K4b", "K4c", "K5", "K5b", "K6",
@@ -224,6 +224,62 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
                 )
             with open(os.path.join(dst_dir, fn), "w", encoding="utf-8") as f:
                 f.write(g2_src)
+
+    # G7 (#5d144c0, zero-sync step orchestration + SM90 doc_meta/micro_prep + compiled SmearGate/TF-MTP)
+    if "G7" in enabled:
+        isf_src = _git_show_forum("origin/sr-68/v2-130m-merge-kit:sr-68/v2-130m-merge-kit/opt_kernels/inkling_step_fused.py")
+        with open(os.path.join(dst_dir, "inkling_step_fused.py"), "w", encoding="utf-8") as f:
+            f.write(isf_src)
+        mp_path = os.path.join(dst_dir, "model.py")
+        msrc = open(mp_path, "r", encoding="utf-8").read()
+        msrc = _must_replace(
+            msrc,
+            "except ImportError:\n    inkling_static_sconv = None\n",
+            "except ImportError:\n    inkling_static_sconv = None\n\n"
+            "try:\n    import inkling_step_fused as _ISF\nexcept ImportError:\n    _ISF = None\n",
+            "G7:model_import",
+        )
+        msrc = _must_replace(
+            msrc,
+            "def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float):\n"
+            "    \"\"\"Precompute per-token document bounds, log-position scale, and 3-lag same-document masks without host sync.\"\"\"\n",
+            "def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float):\n"
+            "    \"\"\"Precompute per-token document bounds, log-position scale, and 3-lag same-document masks without host sync.\"\"\"\n"
+            "    if _ISF is not None and _ISF._use_triton(cu_seqlens) and 0 < int(n_tokens) and int(cu_seqlens.numel()) - 1 < (1 << 20):\n"
+            "        return _ISF.build_doc_meta_triton(cu_seqlens, n_tokens, n_floor, alpha)\n",
+            "G7:model_doc_meta",
+        )
+        msrc = _must_replace(
+            msrc,
+            "        hidden_states = rms_norm(x_emb, self.embed_norm, eps).to(act_dt)\n"
+            "        if self.smear_proj is not None:\n"
+            "            g_sm = 0.20 * torch.sigmoid(\n"
+            "                F.linear(hidden_states, self.smear_proj.unsqueeze(0).to(act_dt)).float() + self.smear_bias.float()\n"
+            "            )\n"
+            "            if hidden_states.shape[0] > 1:\n"
+            "                prev_h = F.pad(hidden_states[:-1].float() * same1, (0, 0, 1, 0))\n"
+            "            else:\n"
+            "                prev_h = torch.zeros_like(hidden_states, dtype=torch.float32)\n"
+            "            hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(act_dt)\n",
+            "        if self.smear_proj is not None and _ISF is not None:\n"
+            "            hidden_states = _ISF.run_embed_norm_and_smear(\n"
+            "                x_emb, self.embed_norm, self.smear_proj, self.smear_bias, same1, eps, act_dt\n"
+            "            )\n"
+            "        else:\n"
+            "            hidden_states = rms_norm(x_emb, self.embed_norm, eps).to(act_dt)\n"
+            "            if self.smear_proj is not None:\n"
+            "                g_sm = 0.20 * torch.sigmoid(\n"
+            "                    F.linear(hidden_states, self.smear_proj.unsqueeze(0).to(act_dt)).float() + self.smear_bias.float()\n"
+            "                )\n"
+            "                if hidden_states.shape[0] > 1:\n"
+            "                    prev_h = F.pad(hidden_states[:-1].float() * same1, (0, 0, 1, 0))\n"
+            "                else:\n"
+            "                    prev_h = torch.zeros_like(hidden_states, dtype=torch.float32)\n"
+            "                hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(act_dt)\n",
+            "G7:model_smear",
+        )
+        with open(mp_path, "w", encoding="utf-8") as f:
+            f.write(msrc)
 
     # Patch data_prep.py for snake_qfix, D8, D4_wincopyfix, D5
     dp_path = os.path.join(dst_dir, "data_prep.py")
@@ -1578,6 +1634,14 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
             "emb_slice_adamh:opt_init",
         )
 
+    if "head_row_eq" in enabled:
+        tsrc = _must_replace(
+            tsrc,
+            "            head_row_eq=0.15,\n",
+            "            head_row_eq=0.50,\n",
+            "head_row_eq:050",
+        )
+
     if "K3" in enabled:
         tsrc = _must_replace(
             tsrc,
@@ -1618,7 +1682,23 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
             "K5b:headdrop06",
         )
     if "K6" in enabled:
-        tsrc = _must_replace(tsrc, "w_m = w_lut_cur.index_select(0, cat_idx) * vf", "w_m = vf", "K6:flat_ce")
+        if n_extra_zero_cats > 0:
+            flat_vals = ", ".join(["1.0"] * base_cats + ["0.0"] * n_extra_zero_cats)
+            tsrc = _must_replace(
+                tsrc,
+                "        def run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False):\n",
+                f"        w_flat_lut = torch.tensor([{flat_vals}], dtype=torch.float32, device=device)\n\n"
+                "        def run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False):\n",
+                "K6:flat_lut_def",
+            )
+            tsrc = _must_replace(
+                tsrc,
+                "w_m = w_lut_cur.index_select(0, cat_idx) * vf",
+                "w_m = w_flat_lut.index_select(0, cat_idx) * vf",
+                "K6:flat_ce_masked",
+            )
+        else:
+            tsrc = _must_replace(tsrc, "w_m = w_lut_cur.index_select(0, cat_idx) * vf", "w_m = vf", "K6:flat_ce")
 
     if "gutter_indent" in enabled:
         tsrc = _must_replace(
@@ -1944,6 +2024,231 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
             "            data_dir=args.data, seed=int(args.seed), use_ddp=use_ddp,\n"
             "            device=device, t_proc0=t_proc0, hard_wall_s=hard_wall_s",
             "piecetau:save_call",
+        )
+
+    if "G7" in enabled:
+        tsrc = _must_replace(
+            tsrc,
+            "import inkling_static_sconv\n",
+            "import inkling_static_sconv\nimport inkling_step_fused as ISF\n",
+            "G7:train_import",
+        )
+        tsrc = _must_replace(
+            tsrc,
+            "    def __init__(self, stream: DP.FracInklingStream, B: int, rank: int, world: int, data_seed: int, start_step: int, pin: bool = True):\n",
+            "    def __init__(self, stream: DP.FracInklingStream, B: int, rank: int, world: int, data_seed: int, start_step: int, pin: bool = True, micro: int = 0, eos_id: int = -1):\n",
+            "G7:loader_sig",
+        )
+        tsrc = _must_replace(
+            tsrc,
+            "        self.pin = bool(pin)\n",
+            "        self.pin = bool(pin)\n        self.micro = int(micro)\n        self.eos_id = int(eos_id)\n",
+            "G7:loader_attrs",
+        )
+        tsrc = _must_replace(
+            tsrc,
+            "    def _run(self, start_s: int):\n"
+            "        s = start_s\n"
+            "        while not self._stop.is_set():\n"
+            "            pairs = [self.st.window(self.wid(s * self.B + j)) for j in range(self.lo, self.lo + self.bl)]\n"
+            "            ids = torch.from_numpy(np.stack([p[0] for p in pairs]))\n"
+            "            cats = torch.from_numpy(np.stack([p[1] for p in pairs]))\n"
+            "            if self.pin:\n"
+            "                ids = ids.pin_memory()\n"
+            "                cats = cats.pin_memory()\n"
+            "            while not self._stop.is_set():\n"
+            "                try:\n"
+            "                    self.q.put((ids, cats), timeout=0.2)\n",
+            "    def _run(self, start_s: int):\n"
+            "        s = start_s\n"
+            "        do_cu = (self.micro > 0 and self.eos_id >= 0)\n"
+            "        n_m = (self.bl // self.micro) if do_cu else 0\n"
+            "        while not self._stop.is_set():\n"
+            "            pairs = [self.st.window(self.wid(s * self.B + j)) for j in range(self.lo, self.lo + self.bl)]\n"
+            "            ids_np = np.stack([p[0] for p in pairs])\n"
+            "            cats_np = np.stack([p[1] for p in pairs])\n"
+            "            ids = torch.from_numpy(ids_np)\n"
+            "            cats = torch.from_numpy(cats_np)\n"
+            "            cu_items = None\n"
+            "            if do_cu:\n"
+            "                cu_items = []\n"
+            "                for m_i in range(n_m):\n"
+            "                    cu_np, mx = ISF.cu_seqlens_and_max_np(ids_np[m_i * self.micro : (m_i + 1) * self.micro], self.eos_id)\n"
+            "                    cu_t = torch.from_numpy(cu_np)\n"
+            "                    if self.pin:\n"
+            "                        cu_t = cu_t.pin_memory()\n"
+            "                    cu_items.append((cu_t, mx))\n"
+            "            if self.pin:\n"
+            "                ids = ids.pin_memory()\n"
+            "                cats = cats.pin_memory()\n"
+            "            while not self._stop.is_set():\n"
+            "                try:\n"
+            "                    self.q.put((ids, cats, cu_items), timeout=0.2)\n",
+            "G7:loader_run",
+        )
+        tsrc = _must_replace(
+            tsrc,
+            "    def next(self, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:\n"
+            "        ids, cats = self.q.get()\n"
+            "        return ids.to(device, non_blocking=self.pin), cats.to(device, non_blocking=self.pin)\n",
+            "    def next(self, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:\n"
+            "        ids, cats, _ = self.q.get()\n"
+            "        return ids.to(device, non_blocking=self.pin), cats.to(device, non_blocking=self.pin)\n\n"
+            "    def next_with_cu(self, device: torch.device):\n"
+            "        ids, cats, cu_items = self.q.get()\n"
+            "        cu_gpu = ([(cu_t.to(device, non_blocking=self.pin), mx) for cu_t, mx in cu_items] if cu_items is not None else None)\n"
+            "        return ids.to(device, non_blocking=self.pin), cats.to(device, non_blocking=self.pin), cu_gpu\n",
+            "G7:loader_next",
+        )
+        tsrc = _must_replace(
+            tsrc,
+            "    def forward(self, h_sel: torch.Tensor, *e_toks: torch.Tensor) -> torch.Tensor:\n"
+            "        dt = h_sel.dtype\n",
+            "    def forward(self, h_sel: torch.Tensor, *e_toks: torch.Tensor) -> torch.Tensor:\n"
+            "        if torch.is_grad_enabled() and h_sel.is_cuda:\n"
+            "            if len(e_toks) == 1:\n"
+            "                return ISF.run_mtp_head2(self, h_sel, e_toks[0])\n"
+            "            if len(e_toks) == 2:\n"
+            "                return ISF.run_mtp_head3(self, h_sel, e_toks[0], e_toks[1])\n"
+            "        dt = h_sel.dtype\n",
+            "G7:mtp_fwd",
+        )
+        tsrc = _must_replace(
+            tsrc,
+            "        inkling_ckpt.patch(M)\n",
+            "        inkling_ckpt.patch(M)\n        ISF.patch(M)\n",
+            "G7:isf_patch",
+        )
+        tsrc = _must_replace(
+            tsrc,
+            "            OZ.compile_optim_helpers()\n",
+            "            OZ.compile_optim_helpers()\n            ISF.compile_step_helpers()\n",
+            "G7:isf_compile",
+        )
+        tsrc = _must_replace(
+            tsrc,
+            "        def run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False):\n",
+            "        def run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False, cu_list=None):\n",
+            "G7:run_step_sig",
+        )
+        use_ws_g7 = not ("forge_rareid" in enabled or "w_res0" in enabled or "gutter_indent" in enabled)
+        if use_ws_g7:
+            hyg_kw = "w_hyg_lut" if has_d9 else "None"
+            if "K6" in enabled:
+                flat_vals_g7 = ", ".join(["1.0"] * base_cats + ["0.0"] * n_extra_zero_cats)
+                flat_setup_g7 = f"        _g7_flat_lut = torch.tensor([{flat_vals_g7}], dtype=torch.float32, device=device)\n"
+                flat_kw = "_g7_flat_lut"
+            else:
+                flat_setup_g7 = ""
+                flat_kw = "None"
+            ws_init_g7 = (
+                f"{flat_setup_g7}"
+                "        step_prep_ws = ISF.StepPrepWorkspace(\n"
+                "            n_micro, micro, T, device,\n"
+                "            w_dead_lut, w_ctx_lut, w_src_lut, w_synth_lut, w_copy_lut,\n"
+                f"            mtp_cat_lut, conj_cat_lut, phi_lut_gpu, w_hyg_lut={hyg_kw}, w_flat_lut={flat_kw},\n"
+                "        )\n\n"
+            )
+            tsrc = _must_replace(
+                tsrc,
+                "        def run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False, cu_list=None):\n",
+                ws_init_g7 + "        def run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False, cu_list=None):\n",
+                "G7:ws_init",
+            )
+            pad_cat_g7 = cat_pad_val if "doc_pack" in enabled else -1
+            flat_bool_g7 = "True" if "K6" in enabled else "False"
+            hyg_expr_g7 = "min(1.0, max(0.0, (t_frac - 0.75) / 0.10))" if has_d9 else "0.0"
+            m0 = tsrc.index("            mtp_active = (lam2_cur > 0.0 or lam3_cur > 0.0)\n")
+            w0 = tsrc.rfind("            hyg_unmask =", 0, m0) if has_d9 else tsrc.rfind("            w_lut_cur = (\n", 0, m0)
+            m1_anchor = "                        w3_tot_sum = w3_tot_sum + w3_sel.sum()\n"
+            m1 = tsrc.index(m1_anchor, m0) + len(m1_anchor)
+            g7_micro_loop = (
+                f"            step_prep_ws.update_w_lut(af_dead, af_cur, af_src, w6_cur, w7_cur, hyg_unmask={hyg_expr_g7}, flat_ce={flat_bool_g7})\n\n"
+                "            mtp_active = (lam2_cur > 0.0 or lam3_cur > 0.0)\n"
+                "            micro_inputs = []\n"
+                "            w_tot_sum = torch.zeros((), dtype=torch.float32, device=device)\n"
+                "            w2_tot_sum = torch.zeros((), dtype=torch.float32, device=device)\n"
+                "            w3_tot_sum = torch.zeros((), dtype=torch.float32, device=device)\n\n"
+                "            for m_i in range(n_micro):\n"
+                "                ids_2d = ids_bl[m_i * micro : (m_i + 1) * micro]\n"
+                "                cats_2d = cats_bl[m_i * micro : (m_i + 1) * micro]\n"
+                "                cu, mx = cu_list[m_i] if cu_list is not None else M.doc_boundaries(ids_2d, eos_id=eos_id)\n"
+                "                ids_1d, tgt_1d, w_m, a_mask_m, conj_m, w2_cand, w3_cand = step_prep_ws.prep_micro(\n"
+                "                    m_i, ids_2d, cats_2d, eos_id=eos_id,\n"
+                "                    do_conj=(beta_conj_cur > 0.0),\n"
+                "                    do_mtp2=(mtp_active and lam2_cur > 0.0),\n"
+                "                    do_mtp3=(mtp_active and lam3_cur > 0.0),\n"
+                f"                    pad_cat={pad_cat_g7},\n"
+                "                )\n"
+                "                w_tot_sum = w_tot_sum + w_m.sum()\n"
+                "                idx2 = idx3 = w2_sel = w3_sel = None\n"
+                "                if mtp_active:\n"
+                "                    N_loc = ids_1d.shape[0]\n"
+                "                    if w2_cand is not None:\n"
+                "                        k2 = min(mtp_cap_micro, N_loc - 1)\n"
+                "                        jitter2 = torch.rand_like(w2_cand) * (1e-4 * (w2_cand > 0.0).to(torch.float32))\n"
+                "                        _, idx2 = torch.topk(w2_cand + jitter2, k=k2, largest=True, sorted=False)\n"
+                "                        w2_sel = w2_cand.index_select(0, idx2)\n"
+                "                        w2_tot_sum = w2_tot_sum + w2_sel.sum()\n"
+                "                    if w3_cand is not None:\n"
+                "                        k3 = min(mtp_cap_micro, N_loc - 2)\n"
+                "                        jitter3 = torch.rand_like(w3_cand) * (1e-4 * (w3_cand > 0.0).to(torch.float32))\n"
+                "                        _, idx3 = torch.topk(w3_cand + jitter3, k=k3, largest=True, sorted=False)\n"
+                "                        w3_sel = w3_cand.index_select(0, idx3)\n"
+                "                        w3_tot_sum = w3_tot_sum + w3_sel.sum()\n"
+            )
+            tsrc = tsrc[:w0] + g7_micro_loop + tsrc[m1:]
+        else:
+            tsrc = _must_replace(
+                tsrc,
+                "                cu, mx = M.doc_boundaries(ids_2d, eos_id=eos_id)\n",
+                "                cu, mx = cu_list[m_i] if cu_list is not None else M.doc_boundaries(ids_2d, eos_id=eos_id)\n",
+                "G7:cu_fallback",
+            )
+        tsrc = _must_replace(
+            tsrc,
+            "            args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())\n"
+            "            return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st\n",
+            "            args_nll_t = (args_nll_sum / args_cnt_sum.clamp(min=1.0)).detach()\n"
+            "            return loss_step, args_nll_t, lr_cur / max(1e-12, peak_lr), st\n",
+            "G7:defer_args_nll",
+        )
+        tsrc = _must_replace(
+            tsrc,
+            "            warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)\n"
+            "            b_ids, b_cats = warm_loader.next(device)\n"
+            "            warm_loader.stop()\n"
+            "            run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)\n",
+            "            warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True, micro=micro, eos_id=eos_id)\n"
+            "            b_ids, b_cats, b_cus = warm_loader.next_with_cu(device)\n"
+            "            warm_loader.stop()\n"
+            "            run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, cu_list=b_cus)\n",
+            "G7:warm_loader",
+        )
+        tsrc = _must_replace(
+            tsrc,
+            "        loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == \"cuda\"))\n",
+            "        loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == \"cuda\"), micro=micro, eos_id=eos_id)\n",
+            "G7:main_loader",
+        )
+        tsrc = _must_replace(
+            tsrc,
+            "            ids_bl, cats_bl = loader.next(device)\n"
+            "            clock.start()\n"
+            "            loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)\n",
+            "            ids_bl, cats_bl, cu_list = loader.next_with_cu(device)\n"
+            "            clock.start()\n"
+            "            loss, args_nll_t, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False, cu_list=cu_list)\n",
+            "G7:main_step",
+        )
+        tsrc = _must_replace(
+            tsrc,
+            "            if step % args.log_every == 0 or step <= 3 or step == total_steps or not go:\n"
+            "                ls = torch.stack(losses).float().mean().item()\n",
+            "            if step % args.log_every == 0 or step <= 3 or step == total_steps or not go:\n"
+            "                ls = torch.stack(losses).float().mean().item()\n"
+            "                args_nll = float(args_nll_t.item())\n",
+            "G7:log_args_nll",
         )
 
     with open(tr_path, "w", encoding="utf-8") as f:
