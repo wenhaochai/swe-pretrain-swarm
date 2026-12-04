@@ -101,6 +101,7 @@ def parse():
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)
     # Modular Group C [V2][130m] MERGE & LOO flags (all default to exact v1_130m semantics)
     ap.add_argument("--variant_name", type=str, default="v2_130m_base_fast")
+    ap.add_argument("--d1_res1", type=int, default=0, help="1=D1 resolved==1 extra filter at exact baseline tokens (#5347eed)")
     ap.add_argument("--stage12_hygiene", type=int, default=0)
     ap.add_argument("--win_copy_fix", type=int, default=0)
     ap.add_argument("--d4_wincats", type=int, default=0)
@@ -1162,6 +1163,7 @@ def main():
             snake_qfix=bool(args.snake_qfix),
             d8_sysmacro=bool(args.d8_sysmacro),
             homoconj_bpe=bool(args.homoconj_bpe),
+            d1_res1=bool(args.d1_res1),
         )
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)

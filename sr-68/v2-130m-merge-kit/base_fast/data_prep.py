@@ -1154,6 +1154,7 @@ def discover_all_sources(train_dir: str, include_extra: bool = True) -> list[dic
     offs_p = os.path.join(train_dir, "offsets.npy")
     toks_p = os.path.join(train_dir, "tokens.bin")
     offs = np.load(offs_p)
+    n_train = int(len(offs))
     sources = [{
         "sk": 0,
         "name": "train",
@@ -1161,7 +1162,9 @@ def discover_all_sources(train_dir: str, include_extra: bool = True) -> list[dic
         "tokens_bin": toks_p,
         "offsets_npy": offs_p,
         "gz_path": "",
-        "sessions": int(len(offs)),
+        "sessions": n_train,
+        "has_res1": True,
+        "resolved_est": n_train,
         "size_bytes": int(os.path.getsize(toks_p)) // 2 if os.path.isfile(toks_p) else 1,
     }]
     extra_dir = os.path.join(train_dir, "extra")
@@ -1179,9 +1182,21 @@ def discover_all_sources(train_dir: str, include_extra: bool = True) -> list[dic
             st_p = os.path.join(sd, "stats.json")
             if os.path.isfile(st_p):
                 with open(st_p, encoding="utf-8") as sf:
-                    n_s = int(json.load(sf)["sessions"])
+                    st_obj = json.load(sf)
+                n_s = int(st_obj["sessions"])
+                res_v = st_obj.get("resolved")
+                if isinstance(res_v, dict):
+                    res1_cnt = int(res_v.get("1", res_v.get(1, 0)) or 0)
+                elif isinstance(res_v, (int, float)):
+                    res1_cnt = int(res_v)
+                else:
+                    res1_cnt = 0
+                has_res1 = res1_cnt > 0
+                resolved_est = min(n_s, res1_cnt) if has_res1 else 0
             else:
                 n_s = _count_gz_lines_fallback(gz)
+                has_res1 = True
+                resolved_est = n_s
             sources.append({
                 "sk": len(sources),
                 "name": sub,
@@ -1190,6 +1205,8 @@ def discover_all_sources(train_dir: str, include_extra: bool = True) -> list[dic
                 "offsets_npy": "",
                 "gz_path": gz,
                 "sessions": n_s,
+                "has_res1": has_res1,
+                "resolved_est": resolved_est,
                 "size_bytes": int(os.path.getsize(gz)),
             })
     return sources
@@ -1214,7 +1231,7 @@ def _write_raw_chunk_atomic(chunks_dir: str, sk: int, cid: int, raw_docs: list[t
     os.replace(tmp_p, rdy_p)
 
 
-def _read_raw_chunk(path: str) -> list[tuple[str, bool, bool]]:
+def _read_raw_chunk(path: str) -> list[tuple[str, bool, bool, bool, bool]]:
     with open(path, "rb") as f:
         buf = f.read()
     m = int(np.frombuffer(buf, dtype=np.int32, count=1)[0])
@@ -1222,13 +1239,13 @@ def _read_raw_chunk(path: str) -> list[tuple[str, bool, bool]]:
     flags_off = 4 * (m + 1)
     flags = buf[flags_off : flags_off + m]
     pos = flags_off + m
-    out: list[tuple[str, bool, bool]] = []
+    out: list[tuple[str, bool, bool, bool, bool]] = []
     for i in range(m):
         ln = int(lens[i])
         s = buf[pos : pos + ln].decode("utf-8", "surrogatepass")
         pos += ln
         fl = flags[i]
-        out.append((s, bool(fl & 1), bool(fl & 2)))
+        out.append((s, bool(fl & 1), bool(fl & 2), bool(fl & 4), bool(fl & 8)))
     return out
 
 
@@ -1240,10 +1257,17 @@ def _extract_gz_chunks_task(task: dict) -> dict:
     name = str(task["name"])
     gz_path = str(task["gz_path"])
     chunks_dir = str(task["chunks_dir"])
+    tmp_dir = str(task["tmp_dir"])
     abort_flag = str(task["abort_flag"])
+    d1_res1 = bool(task.get("d1_res1", False))
+    k_sess_base = int(task.get("k_sess_base", 0))
     sorted_lines: np.ndarray = task["sorted_lines"]
+    perm_pos_sorted: np.ndarray | None = task.get("perm_pos_sorted")
     n_want = int(len(sorted_lines))
+    ppos_out_path = os.path.join(tmp_dir, f"src_{sk:02d}.ppos.npy")
     if n_want == 0:
+        if d1_res1:
+            np.save(ppos_out_path, np.zeros(0, dtype=np.int64))
         return {"sk": sk, "name": name, "docs": 0, "chunks": 0, "gz_s": 0.0}
 
     bos_len = len(BOS_LITERAL)
@@ -1252,18 +1276,47 @@ def _extract_gz_chunks_task(task: dict) -> dict:
     line_no = 0
     cid = 0
     cur_docs: list[tuple[bytes, int]] = []
+    kept_ppos_list: list[int] = []
     rem = bytearray()
 
     def _consume_line(raw_ln: bytes | bytearray):
         nonlocal ptr, next_want, cid
-        rec = json.loads(raw_ln)
-        t = rec["text"]
-        body = t[bos_len:] if t.startswith(BOS_LITERAL) else t
-        cur_docs.append((body.encode("utf-8", "surrogatepass"), 3))
-        if len(cur_docs) >= _CHUNK_DOCS:
-            _write_raw_chunk_atomic(chunks_dir, sk, cid, cur_docs)
-            cur_docs.clear()
-            cid += 1
+        if d1_res1:
+            assert perm_pos_sorted is not None
+            pp = int(perm_pos_sorted[ptr])
+            in_base = pp < k_sess_base
+            if not in_base:
+                hdr = raw_ln[:256]
+                tp = hdr.find(b'"text":')
+                if tp > 0:
+                    pre = hdr[:tp]
+                    if (b'"resolved": 0,' in pre) or (b'"resolved": -1,' in pre) or (b'"resolved": null,' in pre):
+                        ptr += 1
+                        if ptr < n_want:
+                            next_want = int(sorted_lines[ptr])
+                        return
+            rec = json.loads(raw_ln)
+            keep_d1 = rec.get("resolved") == 1
+            if keep_d1:
+                kept_ppos_list.append(pp)
+            if keep_d1 or in_base:
+                t = rec["text"]
+                body = t[bos_len:] if t.startswith(BOS_LITERAL) else t
+                flg = 3 | (4 if keep_d1 else 0) | (8 if in_base else 0)
+                cur_docs.append((body.encode("utf-8", "surrogatepass"), flg))
+                if len(cur_docs) >= _CHUNK_DOCS:
+                    _write_raw_chunk_atomic(chunks_dir, sk, cid, cur_docs)
+                    cur_docs.clear()
+                    cid += 1
+        else:
+            rec = json.loads(raw_ln)
+            t = rec["text"]
+            body = t[bos_len:] if t.startswith(BOS_LITERAL) else t
+            cur_docs.append((body.encode("utf-8", "surrogatepass"), 15))
+            if len(cur_docs) >= _CHUNK_DOCS:
+                _write_raw_chunk_atomic(chunks_dir, sk, cid, cur_docs)
+                cur_docs.clear()
+                cid += 1
         ptr += 1
         if ptr < n_want:
             next_want = int(sorted_lines[ptr])
@@ -1318,10 +1371,13 @@ def _extract_gz_chunks_task(task: dict) -> dict:
         cur_docs.clear()
         cid += 1
 
+    if d1_res1:
+        np.save(ppos_out_path, np.asarray(kept_ppos_list, dtype=np.int64))
+
     return {
         "sk": sk,
         "name": name,
-        "docs": n_want,
+        "docs": len(kept_ppos_list) if d1_res1 else n_want,
         "chunks": cid,
         "gz_s": round(time.perf_counter() - t0, 2),
     }
@@ -1397,6 +1453,9 @@ def _encode_worker_loop(cfg: dict) -> dict:
     src_offs: np.ndarray | None = None
     src_toks: np.ndarray | None = None
     bin_sorted_lines: np.ndarray | None = None
+    bin_ppos_sorted: np.ndarray | None = None
+    d1_res1_enc = bool(cfg.get("d1_res1", False))
+    k_sess_base_enc = int(cfg.get("k_sess_base", 0))
 
     chunks_done = 0
     docs_done = 0
@@ -1462,15 +1521,18 @@ def _encode_worker_loop(cfg: dict) -> dict:
                         else np.zeros(0, dtype=np.uint32)
                     )
                     bin_sorted_lines = np.load(bin_info["want_npy"])
+                    if d1_res1_enc and "ppos_npy" in bin_info:
+                        bin_ppos_sorted = np.load(bin_info["ppos_npy"])
                 with open(claimed_wrk, "rb") as bf:
                     lh = np.frombuffer(bf.read(), dtype=np.int32, count=2)
                 lo_k, hi_k = int(lh[0]), int(lh[1])
                 assert src_offs is not None and src_toks is not None and bin_sorted_lines is not None
                 docs = []
-                for idx in bin_sorted_lines[lo_k:hi_k]:
+                for k_rel, idx in enumerate(bin_sorted_lines[lo_k:hi_k]):
                     ii = int(idx)
                     body, hb, he = src_dec.decode_body(src_toks, int(src_offs[ii, 0]), int(src_offs[ii, 1]))
-                    docs.append((body, hb, he))
+                    in_b = (int(bin_ppos_sorted[lo_k + k_rel]) < k_sess_base_enc) if (d1_res1_enc and bin_ppos_sorted is not None) else True
+                    docs.append((body, hb, he, True, in_b))
             else:
                 docs = _read_raw_chunk(claimed_wrk)
 
@@ -1483,26 +1545,30 @@ def _encode_worker_loop(cfg: dict) -> dict:
             else:
                 enc_list = [np.asarray(ctok.encode(s), dtype=np.uint16) for s in bodies]
 
-            lens = np.empty(m, dtype=np.int64)
+            kept_lens: list[int] = []
+            base_tok_chunk = 0
             tok_parts: list[np.ndarray] = []
             cat_parts: list[np.ndarray] = []
-            for k_d, (ids, (_, hb, he)) in enumerate(zip(enc_list, docs)):
+            for ids, (_, hb, he, keep_d1, in_base) in zip(enc_list, docs):
                 n_ids = int(len(ids))
                 L = n_ids + int(hb) + int(he)
-                arr = np.empty(L, dtype=np.uint16)
-                pos = 0
-                if hb:
-                    arr[0] = bos_id
-                    pos = 1
-                if n_ids > 0:
-                    arr[pos : pos + n_ids] = ids
-                    pos += n_ids
-                if he:
-                    arr[pos] = eos_id
-                cats = tagger.tag_full_session(arr, he)
-                lens[k_d] = L
-                tok_parts.append(arr)
-                cat_parts.append(cats)
+                if in_base:
+                    base_tok_chunk += L
+                if keep_d1:
+                    arr = np.empty(L, dtype=np.uint16)
+                    pos = 0
+                    if hb:
+                        arr[0] = bos_id
+                        pos = 1
+                    if n_ids > 0:
+                        arr[pos : pos + n_ids] = ids
+                        pos += n_ids
+                    if he:
+                        arr[pos] = eos_id
+                    cats = tagger.tag_full_session(arr, he)
+                    kept_lens.append(L)
+                    tok_parts.append(arr)
+                    cat_parts.append(cats)
 
             u16_p = os.path.join(chunks_dir, f"enc_{sk:02d}_{cid:05d}.u16")
             u8_p = os.path.join(chunks_dir, f"enc_{sk:02d}_{cid:05d}.u8")
@@ -1515,7 +1581,8 @@ def _encode_worker_loop(cfg: dict) -> dict:
             with open(u8_p, "wb") as fc:
                 if cat_parts:
                     fc.write(np.concatenate(cat_parts).tobytes())
-            np.save(len_tmp, lens)
+            lens_payload = np.asarray([base_tok_chunk, *kept_lens], dtype=np.int64)
+            np.save(len_tmp, lens_payload)
             os.replace(len_tmp, len_p)
             try:
                 os.unlink(claimed_wrk)
@@ -1523,8 +1590,8 @@ def _encode_worker_loop(cfg: dict) -> dict:
                 pass
 
             chunks_done += 1
-            docs_done += m
-            toks_done += int(lens.sum())
+            docs_done += len(kept_lens)
+            toks_done += int(sum(kept_lens))
     finally:
         if pool is not None:
             pool.shutdown(wait=True)
@@ -1586,17 +1653,23 @@ def _encode_one_source_task(task: dict) -> dict:
     tok_json = str(task["tok_json"])
     tmp_dir = str(task["tmp_dir"])
     sorted_lines = np.load(task["lines_npy"]) if "lines_npy" in task else np.asarray(task["sorted_lines"], dtype=np.int64)
+    perm_pos_sorted = task.get("perm_pos_sorted")
+    d1_res1 = bool(task.get("d1_res1", False))
+    k_sess_base = int(task.get("k_sess_base", 0))
     n_want = int(len(sorted_lines))
 
     u16_path = os.path.join(tmp_dir, f"src_{sk:02d}.u16")
     u8_path = os.path.join(tmp_dir, f"src_{sk:02d}.u8")
     offs_out_path = os.path.join(tmp_dir, f"src_{sk:02d}.offs.npy")
+    ppos_out_path = os.path.join(tmp_dir, f"src_{sk:02d}.ppos.npy")
 
     if n_want == 0:
         open(u16_path, "wb").close()
         open(u8_path, "wb").close()
         np.save(offs_out_path, np.zeros((0, 2), dtype=np.int64))
-        return {"sk": sk, "name": name, "docs": 0, "tokens": 0, "elapsed_s": 0.0}
+        if d1_res1:
+            np.save(ppos_out_path, np.zeros(0, dtype=np.int64))
+        return {"sk": sk, "name": name, "docs": 0, "tokens": 0, "base_tokens": 0, "elapsed_s": 0.0}
 
     ctok = task.get("ctok_obj") or M.CopyTikTok.load(ctok_path)
     tagger = ToolArgsTokenTagger(
@@ -1607,15 +1680,17 @@ def _encode_one_source_task(task: dict) -> dict:
     bos_id = int(ctok.bos_id)
     eos_id = int(ctok.eos_id)
     use_enc_np = hasattr(getattr(ctok, "_enc", None), "encode_to_numpy")
-    lens = np.empty(n_want, dtype=np.int64)
+    kept_lens: list[int] = []
+    kept_ppos: list[int] = []
+    base_tokens = 0
     tok_parts: list[np.ndarray] = []
     cat_parts: list[np.ndarray] = []
     buf_toks = 0
-    batch_items: list[tuple[str, bool, bool, int]] = []
+    batch_items: list[tuple[str, bool, bool, bool, bool, int]] = []
     pool = ThreadPoolExecutor(max_workers=3) if (use_enc_np and n_want >= 16) else None
 
     def _flush_batch(ft, fc):
-        nonlocal buf_toks
+        nonlocal buf_toks, base_tokens
         if not batch_items:
             return
         bodies = [b[0] for b in batch_items]
@@ -1625,24 +1700,28 @@ def _encode_one_source_task(task: dict) -> dict:
             enc_list = [ctok.encode_to_numpy(s) for s in bodies]
         else:
             enc_list = [np.asarray(ctok.encode(s), dtype=np.uint16) for s in bodies]
-        for ids, (_, hb, he, out_k) in zip(enc_list, batch_items):
+        for ids, (_, hb, he, keep_d1, in_base, ppos) in zip(enc_list, batch_items):
             n_ids = int(len(ids))
             L = n_ids + int(hb) + int(he)
-            arr = np.empty(L, dtype=np.uint16)
-            pos = 0
-            if hb:
-                arr[0] = bos_id
-                pos = 1
-            if n_ids > 0:
-                arr[pos : pos + n_ids] = ids
-                pos += n_ids
-            if he:
-                arr[pos] = eos_id
-            cats = tagger.tag_full_session(arr, he)
-            lens[out_k] = L
-            tok_parts.append(arr)
-            cat_parts.append(cats)
-            buf_toks += L
+            if in_base:
+                base_tokens += L
+            if keep_d1:
+                arr = np.empty(L, dtype=np.uint16)
+                pos = 0
+                if hb:
+                    arr[0] = bos_id
+                    pos = 1
+                if n_ids > 0:
+                    arr[pos : pos + n_ids] = ids
+                    pos += n_ids
+                if he:
+                    arr[pos] = eos_id
+                cats = tagger.tag_full_session(arr, he)
+                kept_lens.append(L)
+                kept_ppos.append(ppos)
+                tok_parts.append(arr)
+                cat_parts.append(cats)
+                buf_toks += L
         batch_items.clear()
         if buf_toks >= (4 << 20):
             ft.write(np.concatenate(tok_parts).tobytes())
@@ -1664,8 +1743,10 @@ def _encode_one_source_task(task: dict) -> dict:
                 )
                 for k, idx in enumerate(sorted_lines):
                     ii = int(idx)
+                    pp = int(perm_pos_sorted[k]) if perm_pos_sorted is not None else k
+                    in_base = (pp < k_sess_base) if d1_res1 else True
                     body, hb, he = src_dec.decode_body(src_toks, int(src_offs[ii, 0]), int(src_offs[ii, 1]))
-                    batch_items.append((body, hb, he, k))
+                    batch_items.append((body, hb, he, True, in_base, pp))
                     if len(batch_items) >= 32:
                         _flush_batch(ft, fc)
                 _flush_batch(ft, fc)
@@ -1683,12 +1764,27 @@ def _encode_one_source_task(task: dict) -> dict:
                     for line_no, raw_ln in enumerate(io.BufferedReader(raw_in, buffer_size=4 << 20)):
                         if line_no < next_want:
                             continue
+                        pp = int(perm_pos_sorted[ptr]) if perm_pos_sorted is not None else ptr
+                        in_base = (pp < k_sess_base) if d1_res1 else True
+                        if d1_res1 and not in_base:
+                            hdr = raw_ln[:256]
+                            tp = hdr.find(b'"text":')
+                            if tp > 0:
+                                pre = hdr[:tp]
+                                if (b'"resolved": 0,' in pre) or (b'"resolved": -1,' in pre) or (b'"resolved": null,' in pre):
+                                    ptr += 1
+                                    if ptr >= n_want:
+                                        break
+                                    next_want = int(sorted_lines[ptr])
+                                    continue
                         rec = json.loads(raw_ln)
-                        t = rec["text"]
-                        body = t[bos_len:] if t.startswith(BOS_LITERAL) else t
-                        batch_items.append((body, True, True, ptr))
-                        if len(batch_items) >= 32:
-                            _flush_batch(ft, fc)
+                        keep_d1 = (rec.get("resolved") == 1) if d1_res1 else True
+                        if keep_d1 or in_base:
+                            t = rec["text"]
+                            body = t[bos_len:] if t.startswith(BOS_LITERAL) else t
+                            batch_items.append((body, True, True, keep_d1, in_base, pp))
+                            if len(batch_items) >= 32:
+                                _flush_batch(ft, fc)
                         ptr += 1
                         if ptr >= n_want:
                             break
@@ -1704,17 +1800,26 @@ def _encode_one_source_task(task: dict) -> dict:
         if pool is not None:
             pool.shutdown(wait=True)
 
-    ends = np.cumsum(lens, dtype=np.int64)
-    starts = np.empty_like(ends)
-    starts[0] = 0
-    if len(ends) > 1:
-        starts[1:] = ends[:-1]
-    np.save(offs_out_path, np.stack([starts, ends], axis=1))
+    if d1_res1:
+        np.save(ppos_out_path, np.asarray(kept_ppos, dtype=np.int64))
+    if len(kept_lens) == 0:
+        np.save(offs_out_path, np.zeros((0, 2), dtype=np.int64))
+        tok_sum = 0
+    else:
+        lens_arr = np.asarray(kept_lens, dtype=np.int64)
+        ends = np.cumsum(lens_arr, dtype=np.int64)
+        starts = np.empty_like(ends)
+        starts[0] = 0
+        if len(ends) > 1:
+            starts[1:] = ends[:-1]
+        np.save(offs_out_path, np.stack([starts, ends], axis=1))
+        tok_sum = int(ends[-1])
     return {
         "sk": sk,
         "name": name,
-        "docs": n_want,
-        "tokens": int(ends[-1]),
+        "docs": len(kept_lens),
+        "tokens": tok_sum,
+        "base_tokens": int(base_tokens),
         "elapsed_s": round(time.perf_counter() - t0, 2),
     }
 
@@ -2153,6 +2258,8 @@ def build_sandbox_frac_store(
     snake_qfix: bool = False,
     d8_sysmacro: bool = False,
     homoconj_bpe: bool = False,
+    d1_res1: bool = False,
+    force_include_extra: bool = False,
 ):
     """Fits `CopyTikTok` (`seed=0`) and builds the bit-exact `FRAC` mmap store across all DDP ranks."""
     import model as M
@@ -2168,33 +2275,43 @@ def build_sandbox_frac_store(
 
     is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
     eff_frac = min(frac, 0.02) if (is_smoke_lane and frac > 0.02) else frac
-    sources = discover_all_sources(train_dir, include_extra=(not is_cpu_only))
+    sources = discover_all_sources(train_dir, include_extra=(force_include_extra or not is_cpu_only))
     src_counts = [int(s["sessions"]) for s in sources]
     N_sess = int(sum(src_counts))
     perm = np.random.default_rng(int(seed)).permutation(N_sess)
-    if is_cpu_only:
+    if is_cpu_only and not force_include_extra:
         k_sess = min(N_sess, max(64, int(B) * 8))
+        k_cand = k_sess
     else:
         k_sess = max(1, min(N_sess, int(round(eff_frac * N_sess))))
-    sel = perm[:k_sess]
+        if d1_res1:
+            n_d1_est = max(1, sum(int(s["resolved_est"]) for s in sources))
+            f_d1 = n_d1_est / float(N_sess)
+            cand_frac = min(1.0, 1.35 * ((k_sess + 64.0) / float(N_sess)) / f_d1)
+            k_cand = max(k_sess, min(N_sess, int(round(cand_frac * N_sess))))
+        else:
+            k_cand = k_sess
+    sel_base = perm[:k_sess]
+    sel_cand = perm[:k_cand]
 
     g_bounds = np.concatenate([[0], np.cumsum(src_counts, dtype=np.int64)])
     per_source_plan: list[tuple[np.ndarray, np.ndarray]] = []
     for s in sources:
         sk = int(s["sk"])
         g0, g1 = int(g_bounds[sk]), int(g_bounds[sk + 1])
-        mask = (sel >= g0) & (sel < g1)
+        sel_src = (sel_cand if bool(s["has_res1"]) else sel_base) if d1_res1 else sel_base
+        mask = (sel_src >= g0) & (sel_src < g1)
         perm_pos = np.flatnonzero(mask)
-        local_idx = sel[perm_pos] - g0
+        local_idx = sel_src[perm_pos] - g0
         order = np.argsort(local_idx, kind="mergesort")
         sorted_lines = local_idx[order].astype(np.int64)
-        perm_pos_sorted = perm_pos[order]
+        perm_pos_sorted = perm_pos[order].astype(np.int64)
         per_source_plan.append((perm_pos_sorted, sorted_lines))
 
     tok_pat_str = ISO_SNAKE_QFIX_PAT if snake_qfix else None
 
     # Fast single-process path for CPU preflight (`preflight.py`, `include_extra=False`)
-    if is_cpu_only and not use_ddp:
+    if is_cpu_only and not use_ddp and not force_include_extra:
         os.makedirs(out_dir, exist_ok=True)
         tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
         canon_lut_path = os.path.join(tmp_dir, "canon_lut.npy")
@@ -2226,7 +2343,9 @@ def build_sandbox_frac_store(
         all_stats = []
         for s in sources:
             sk = int(s["sk"])
-            _, sorted_lines = per_source_plan[sk]
+            ppos_sk, sorted_lines = per_source_plan[sk]
+            if sk == 0 and len(sorted_lines) > 0:
+                np.save(os.path.join(tmp_dir, "want_00.npy"), sorted_lines)
             all_stats.append(_encode_one_source_task({
                 **s,
                 "ctok_path": ctok_out_path,
@@ -2234,6 +2353,9 @@ def build_sandbox_frac_store(
                 "tok_json": tok_json,
                 "tmp_dir": tmp_dir,
                 "sorted_lines": sorted_lines,
+                "perm_pos_sorted": ppos_sk,
+                "d1_res1": bool(d1_res1),
+                "k_sess_base": int(k_sess),
                 "stage12_hygiene": bool(stage12_hygiene),
                 "d4_wincats": bool(d4_wincats),
             }))
@@ -2274,8 +2396,12 @@ def build_sandbox_frac_store(
                 "name": s["name"],
                 "gz_path": s["gz_path"],
                 "chunks_dir": chunks_dir,
+                "tmp_dir": tmp_dir,
                 "abort_flag": abort_flag,
                 "sorted_lines": per_source_plan[sk][1],
+                "perm_pos_sorted": per_source_plan[sk][0],
+                "d1_res1": bool(d1_res1),
+                "k_sess_base": int(k_sess),
             })
             rank_loads[best_r] += int(s["size_bytes"])
 
@@ -2286,12 +2412,14 @@ def build_sandbox_frac_store(
             sk0 = int(bin_source["sk"])
             sl0 = per_source_plan[sk0][1]
             want0_npy = os.path.join(tmp_dir, f"want_{sk0:02d}.npy")
+            ppos0_npy = os.path.join(tmp_dir, f"ppos_{sk0:02d}.npy")
             if len(sl0) > 0:
                 has_bin_chunks = True
                 bin_info = {
                     "tokens_bin": bin_source["tokens_bin"],
                     "offsets_npy": bin_source["offsets_npy"],
                     "want_npy": want0_npy,
+                    "ppos_npy": ppos0_npy,
                 }
 
         prod_done_flags: list[str] = []
@@ -2325,8 +2453,10 @@ def build_sandbox_frac_store(
                 # Publish `sk=0` (`train/tokens.bin`) chunk metadata (< 5 ms), then fit `CopyTikTok`
                 if has_bin_chunks and bin_source is not None:
                     sk0 = int(bin_source["sk"])
-                    sl0 = per_source_plan[sk0][1]
+                    pp0, sl0 = per_source_plan[sk0]
                     np.save(os.path.join(tmp_dir, f"want_{sk0:02d}.npy"), sl0)
+                    if d1_res1:
+                        np.save(os.path.join(tmp_dir, f"ppos_{sk0:02d}.npy"), pp0)
                     n0 = len(sl0)
                     n_c0 = (n0 + _CHUNK_DOCS - 1) // _CHUNK_DOCS
                     for cid in range(n_c0):
@@ -2344,7 +2474,7 @@ def build_sandbox_frac_store(
                 n_tr_toks = int(src_offs[-1, 1]) if len(src_offs) > 0 else 0
                 src_toks = np.memmap(os.path.join(train_dir, "tokens.bin"), dtype=np.uint32, mode="r", shape=(n_tr_toks,))
                 src_dec = SourceDecoder(tok_json)
-                if is_cpu_only:
+                if is_cpu_only and not force_include_extra:
                     extra_gz_p = []
                 elif d8_sysmacro:
                     extra_gz_p = [str(s["gz_path"]) for s in sources if s.get("gz_path")]
@@ -2397,6 +2527,8 @@ def build_sandbox_frac_store(
                             "prod_done_flags": prod_done_flags,
                             "abort_flag": abort_flag,
                             "bin_info": bin_info,
+                            "d1_res1": bool(d1_res1),
+                            "k_sess_base": int(k_sess),
                             "stage12_hygiene": bool(stage12_hygiene),
                             "d4_wincats": bool(d4_wincats),
                         },
@@ -2418,6 +2550,8 @@ def build_sandbox_frac_store(
                             "prod_done_flags": prod_done_flags,
                             "abort_flag": abort_flag,
                             "bin_info": bin_info,
+                            "d1_res1": bool(d1_res1),
+                            "k_sess_base": int(k_sess),
                             "stage12_hygiene": bool(stage12_hygiene),
                             "d4_wincats": bool(d4_wincats),
                         },
@@ -2466,10 +2600,14 @@ def build_sandbox_frac_store(
             fit_s = float(fit_bcast[0])
             gathered_gz: list[list[dict]] = [[] for _ in range(world)]
             dist.all_gather_object(gathered_gz, my_gz_stats)
-            gz_stats_map = {int(x["sk"]): float(x["gz_s"]) for sub_l in gathered_gz for x in sub_l}
+            flat_gz = [x for sub_l in gathered_gz for x in sub_l]
             dist.barrier()
         else:
-            gz_stats_map = {int(x["sk"]): float(x["gz_s"]) for x in my_gz_stats}
+            flat_gz = list(my_gz_stats)
+
+        gz_stats_map = {int(x["sk"]): float(x["gz_s"]) for x in flat_gz}
+        gz_chunks_map = {int(x["sk"]): int(x["chunks"]) for x in flat_gz}
+        gz_docs_map = {int(x["sk"]): int(x["docs"]) for x in flat_gz}
 
         # Stage 3: Parallel `os.sendfile` assembly of `src_{sk:02d}.{u16,u8,offs.npy}` across all ranks
         my_sk_stats: list[dict] = []
@@ -2486,41 +2624,71 @@ def build_sandbox_frac_store(
                 open(u16_path, "wb").close()
                 open(u8_path, "wb").close()
                 np.save(offs_out_path, np.zeros((0, 2), dtype=np.int64))
-                my_sk_stats.append({"sk": sk, "name": s["name"], "docs": 0, "tokens": 0, "elapsed_s": 0.0})
+                if d1_res1 and s["kind"] == "gz":
+                    ppos_empty = os.path.join(tmp_dir, f"src_{sk:02d}.ppos.npy")
+                    if not os.path.isfile(ppos_empty):
+                        np.save(ppos_empty, np.zeros(0, dtype=np.int64))
+                my_sk_stats.append({"sk": sk, "name": s["name"], "docs": 0, "tokens": 0, "base_tokens": 0, "elapsed_s": 0.0})
                 continue
 
-            n_c = (n_want + _CHUNK_DOCS - 1) // _CHUNK_DOCS
+            if s["kind"] == "bin":
+                n_c = (n_want + _CHUNK_DOCS - 1) // _CHUNK_DOCS
+                expected_kept = n_want
+            else:
+                n_c = gz_chunks_map.get(sk, (n_want + _CHUNK_DOCS - 1) // _CHUNK_DOCS)
+                expected_kept = gz_docs_map.get(sk, n_want) if d1_res1 else n_want
+
+            if n_c == 0:
+                open(u16_path, "wb").close()
+                open(u8_path, "wb").close()
+                np.save(offs_out_path, np.zeros((0, 2), dtype=np.int64))
+                my_sk_stats.append({
+                    "sk": sk, "name": s["name"], "docs": 0, "tokens": 0, "base_tokens": 0,
+                    "elapsed_s": round(gz_stats_map.get(sk, 0.0) + (time.perf_counter() - t_asm), 2),
+                })
+                continue
+
             u16_parts = [os.path.join(chunks_dir, f"enc_{sk:02d}_{cid:05d}.u16") for cid in range(n_c)]
             u8_parts = [os.path.join(chunks_dir, f"enc_{sk:02d}_{cid:05d}.u8") for cid in range(n_c)]
             len_parts = [os.path.join(chunks_dir, f"enc_{sk:02d}_{cid:05d}.len.npy") for cid in range(n_c)]
 
             lens_list = []
+            base_tok_sk = 0
             for lp in len_parts:
                 if not os.path.isfile(lp):
                     raise RuntimeError(f"Missing encoded chunk length file: {lp}")
-                lens_list.append(np.load(lp))
+                arr_lp = np.load(lp)
+                base_tok_sk += int(arr_lp[0])
+                if len(arr_lp) > 1:
+                    lens_list.append(arr_lp[1:])
                 try:
                     os.unlink(lp)
                 except OSError:
                     pass
-            lens = np.concatenate(lens_list)
-            if len(lens) != n_want:
-                raise RuntimeError(f"Source {s['name']} doc count mismatch: expected {n_want}, got {len(lens)}")
+            lens = np.concatenate(lens_list) if lens_list else np.zeros(0, dtype=np.int64)
+            if len(lens) != expected_kept:
+                raise RuntimeError(f"Source {s['name']} doc count mismatch: expected {expected_kept}, got {len(lens)}")
 
             _concat_files_fast(u16_path, u16_parts, unlink_parts=True)
             _concat_files_fast(u8_path, u8_parts, unlink_parts=True)
 
-            ends = np.cumsum(lens, dtype=np.int64)
-            starts = np.empty_like(ends)
-            starts[0] = 0
-            if len(ends) > 1:
-                starts[1:] = ends[:-1]
-            np.save(offs_out_path, np.stack([starts, ends], axis=1))
+            if len(lens) == 0:
+                np.save(offs_out_path, np.zeros((0, 2), dtype=np.int64))
+                tok_sum_sk = 0
+            else:
+                ends = np.cumsum(lens, dtype=np.int64)
+                starts = np.empty_like(ends)
+                starts[0] = 0
+                if len(ends) > 1:
+                    starts[1:] = ends[:-1]
+                np.save(offs_out_path, np.stack([starts, ends], axis=1))
+                tok_sum_sk = int(ends[-1])
             my_sk_stats.append({
                 "sk": sk,
                 "name": s["name"],
-                "docs": n_want,
-                "tokens": int(ends[-1]),
+                "docs": int(len(lens)),
+                "tokens": tok_sum_sk,
+                "base_tokens": int(base_tok_sk),
                 "elapsed_s": round(gz_stats_map.get(sk, 0.0) + (time.perf_counter() - t_asm), 2),
             })
 
@@ -2540,24 +2708,96 @@ def build_sandbox_frac_store(
     all_stats.sort(key=lambda x: int(x["sk"]))
     tok_mmaps: list[np.ndarray] = []
     cat_mmaps: list[np.ndarray] = []
-    stream_start = np.empty(k_sess, dtype=np.int64)
-    stream_len = np.empty(k_sess, dtype=np.int64)
-    stream_src = np.empty(k_sess, dtype=np.int16)
 
-    for sk, (perm_pos_sorted, _) in enumerate(per_source_plan):
-        offs_sk = np.load(os.path.join(tmp_dir, f"src_{sk:02d}.offs.npy"))
-        u16_p = os.path.join(tmp_dir, f"src_{sk:02d}.u16")
-        u8_p = os.path.join(tmp_dir, f"src_{sk:02d}.u8")
-        if len(offs_sk) == 0:
-            tok_mmaps.append(np.zeros(0, dtype=np.uint16))
-            cat_mmaps.append(np.zeros(0, dtype=np.uint8))
-            continue
-        n_t = int(offs_sk[-1, 1])
-        tok_mmaps.append(np.memmap(u16_p, dtype=np.uint16, mode="r", shape=(n_t,)))
-        cat_mmaps.append(np.memmap(u8_p, dtype=np.uint8, mode="r", shape=(n_t,)))
-        stream_src[perm_pos_sorted] = sk
-        stream_start[perm_pos_sorted] = offs_sk[:, 0]
-        stream_len[perm_pos_sorted] = offs_sk[:, 1] - offs_sk[:, 0]
+    if d1_res1:
+        target_tokens = sum(int(x.get("base_tokens", 0)) for x in all_stats)
+        pool_ppos_parts: list[np.ndarray] = []
+        pool_src_parts: list[np.ndarray] = []
+        pool_start_parts: list[np.ndarray] = []
+        pool_len_parts: list[np.ndarray] = []
+        for sk, (perm_pos_sorted, _) in enumerate(per_source_plan):
+            offs_sk = np.load(os.path.join(tmp_dir, f"src_{sk:02d}.offs.npy"))
+            u16_p = os.path.join(tmp_dir, f"src_{sk:02d}.u16")
+            u8_p = os.path.join(tmp_dir, f"src_{sk:02d}.u8")
+            if len(offs_sk) == 0:
+                tok_mmaps.append(np.zeros(0, dtype=np.uint16))
+                cat_mmaps.append(np.zeros(0, dtype=np.uint8))
+                continue
+            n_t = int(offs_sk[-1, 1])
+            tok_mmaps.append(np.memmap(u16_p, dtype=np.uint16, mode="r", shape=(n_t,)))
+            cat_mmaps.append(np.memmap(u8_p, dtype=np.uint8, mode="r", shape=(n_t,)))
+            ppos_sk = (
+                perm_pos_sorted
+                if sources[sk]["kind"] == "bin"
+                else np.load(os.path.join(tmp_dir, f"src_{sk:02d}.ppos.npy"))
+            )
+            n_d = len(offs_sk)
+            pool_ppos_parts.append(ppos_sk)
+            pool_src_parts.append(np.full(n_d, sk, dtype=np.int16))
+            pool_start_parts.append(offs_sk[:, 0])
+            pool_len_parts.append(offs_sk[:, 1] - offs_sk[:, 0])
+
+        if not pool_ppos_parts:
+            raise RuntimeError("D1 filter produced zero eligible sessions across all sources")
+        pool_ppos = np.concatenate(pool_ppos_parts)
+        ord_pool = np.argsort(pool_ppos, kind="mergesort")
+        pool_src = np.concatenate(pool_src_parts)[ord_pool]
+        pool_start = np.concatenate(pool_start_parts)[ord_pool]
+        pool_len = np.concatenate(pool_len_parts)[ord_pool]
+        pool_tokens = int(pool_len.sum())
+        if pool_tokens <= 0:
+            raise RuntimeError("D1 filter produced zero tokens")
+
+        src_epochs = [pool_src]
+        start_epochs = [pool_start]
+        len_epochs = [pool_len]
+        acc_tokens = pool_tokens
+        ep = 1
+        n_pool = len(pool_len)
+        while acc_tokens < target_tokens:
+            ep_ord = np.random.default_rng(int(seed) + 10007 * ep).permutation(n_pool)
+            src_epochs.append(pool_src[ep_ord])
+            start_epochs.append(pool_start[ep_ord])
+            len_epochs.append(pool_len[ep_ord])
+            acc_tokens += pool_tokens
+            ep += 1
+
+        seq_src = np.concatenate(src_epochs) if len(src_epochs) > 1 else pool_src
+        seq_start = np.concatenate(start_epochs) if len(start_epochs) > 1 else pool_start
+        seq_len = np.concatenate(len_epochs) if len(len_epochs) > 1 else pool_len
+
+        if target_tokens > 0:
+            cum_seq = np.cumsum(seq_len, dtype=np.int64)
+            n_need = int(np.searchsorted(cum_seq, target_tokens, side="left")) + 1
+            stream_src = seq_src[:n_need].copy()
+            stream_start = seq_start[:n_need].copy()
+            stream_len = seq_len[:n_need].copy()
+            overshoot = int(cum_seq[n_need - 1]) - target_tokens
+            if overshoot > 0:
+                stream_len[-1] -= overshoot
+        else:
+            stream_src = seq_src
+            stream_start = seq_start
+            stream_len = seq_len
+    else:
+        stream_start = np.empty(k_sess, dtype=np.int64)
+        stream_len = np.empty(k_sess, dtype=np.int64)
+        stream_src = np.empty(k_sess, dtype=np.int16)
+
+        for sk, (perm_pos_sorted, _) in enumerate(per_source_plan):
+            offs_sk = np.load(os.path.join(tmp_dir, f"src_{sk:02d}.offs.npy"))
+            u16_p = os.path.join(tmp_dir, f"src_{sk:02d}.u16")
+            u8_p = os.path.join(tmp_dir, f"src_{sk:02d}.u8")
+            if len(offs_sk) == 0:
+                tok_mmaps.append(np.zeros(0, dtype=np.uint16))
+                cat_mmaps.append(np.zeros(0, dtype=np.uint8))
+                continue
+            n_t = int(offs_sk[-1, 1])
+            tok_mmaps.append(np.memmap(u16_p, dtype=np.uint16, mode="r", shape=(n_t,)))
+            cat_mmaps.append(np.memmap(u8_p, dtype=np.uint8, mode="r", shape=(n_t,)))
+            stream_src[perm_pos_sorted] = sk
+            stream_start[perm_pos_sorted] = offs_sk[:, 0]
+            stream_len[perm_pos_sorted] = offs_sk[:, 1] - offs_sk[:, 0]
 
     canon_lut_stream = np.load(canon_lut_path) if (d4_wincats or win_copy_fix) else None
     stream = FracInklingStream(
@@ -2584,6 +2824,7 @@ def build_sandbox_frac_store(
         "frac_requested": float(frac),
         "frac_effective": float(eff_frac),
         "smoke_lane": bool(is_smoke_lane),
+        "d1_res1": bool(d1_res1),
         "sources_count": len(sources),
         "source_names": [s["name"] for s in sources],
         "universe_sessions": N_sess,

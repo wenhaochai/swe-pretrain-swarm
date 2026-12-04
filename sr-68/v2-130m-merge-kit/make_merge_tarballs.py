@@ -21,6 +21,7 @@ STOCK_V1_DIR = "/opt/start/mainline/v1_130m"
 
 # Component -> CLI flag mapping (each accepted [V2][130m] winner is a clean orthogonal flag)
 COMPONENT_FLAGS = {
+    "D1": ["--d1_res1", "1"],
     "D9": ["--stage12_hygiene", "1"],
     "D4_wincopy": ["--win_copy_fix", "1"],
     "D4_wincats": ["--d4_wincats", "1"],
@@ -194,7 +195,7 @@ if __name__ == "__main__":
             test_dir,
             variant_name="v2_130m_selftest_all_axes",
             components=[
-                "D9", "D4_wincats", "D5b", "doc_pack", "snake_qfix", "D8", "homoconj_bpe",
+                "D1", "D9", "D4_wincats", "D5b", "doc_pack", "snake_qfix", "D8", "homoconj_bpe",
                 "lex_idcore", "lex_punct", "forge_rare", "piecetau",
                 "O1b", "O2", "emb_slice_adamh", "O4", "O5", "wsd_decay045", "G2", "G5", "G6",
             ],
