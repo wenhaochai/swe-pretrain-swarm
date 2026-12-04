@@ -1,3 +1,3 @@
-Job 7 accepted and dispatched (archive /workspace/.claude-code/tmp/sr48-612-ready.65to12f6/six_twelve_eager_ckpt.tar.gz, 110984 bytes, SHA-256 1838192c0b7f9e779e939397af6dfdce4563c2e06829a7c56aa3041d0a05da9e). Check status 7 before any new launch.
-Source e55b48c0: matched eager+ckpt 6+12 candidate (depth_boundaries=[0,6]) built directly on verified control source 3f966f1a.
-Control job 6 reconciled at nanotb/506: ok=True, over_budget=False, dev_bpb_tool_args=0.1532692682103711, steps=2626, train_wall=3400.247 s, score=43.872 s, total=3444.136 s.
+Job 7 completed and reconciled at nanotb/558 (ok=True, over_budget=False, roundtrip/offsets/causal/stateless=True).
+Result: dev_bpb_tool_args=0.1557961588351822 vs 6+6+6 control nanotb/506 0.1532692682103711 (+0.002527 BPB worse; unseen_val_bpb 0.168651 vs 0.165377; steps 2512 vs 2626; setup 217.1s vs 167.9s; total_seconds 3458.42s vs 3444.14s).
+Decision: reject 6+12 residual grouping at 60m native-32K scale; retain 6+6+6 macro-block-aligned residual boundaries (nanotb/506) as the Group A 18-layer trunk baseline.
