@@ -188,12 +188,20 @@ def parse():
     ap.add_argument("--adaptive_multi_win", type=int, default=0)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--win_qmc", type=int, default=1,
-                    help="1=target-aligned Synthesis+Copy+Antecedent Weyl QMC >T window selection with 20% Turn-0 guard")
-    ap.add_argument("--ctx_warmup", type=int, default=2048)
+    ap.add_argument("--arg_qmc_win", type=int, default=1,
+                    help="1=weight >T eval-aligned windows by (<tool_args>+32)^0.75 via Weyl QMC")
+    ap.add_argument("--ctx_warmup", type=int, default=8192)
     ap.add_argument("--copysafe_ramp", type=int, default=1,
-                    help="1=CopySafe linear prefix ramp over [min(512,sf//2), sf) on non-copy targets (cat!=7)")
-    ap.add_argument("--win_scoped_copy", type=int, default=1)
+                    help="1=CopySafe linear prefix ramp over [min(max(8,T>>4),sf), sf) masking cat=7")
+    ap.add_argument("--win_local_cats", type=int, default=1,
+                    help="1=exact window-local O(L) span_ref recalibration of cat=7 and cat=8 on >T slices")
+    ap.add_argument("--horizon_wide64", type=int, default=1,
+                    help="1=partial-epoch wide-breadth Tier-A=0.64, repo_alpha=0.48, res0=0.22, dup=0.25")
+    ap.add_argument("--lrint_pure_cool", type=int, default=1,
+                    help="1=LR-integral WSD aux decay ending at t=0.76 + stage2_end=0.45")
+    ap.add_argument("--anneal_end", type=float, default=1.0)
+    ap.add_argument("--anneal_lr_integral", type=int, default=0)
+    ap.add_argument("--anneal_min_src", type=float, default=-1.0)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
@@ -230,19 +238,19 @@ def parse():
     ap.add_argument("--tok_fit_docs", type=int, default=2800)
     ap.add_argument("--tok_fit_slice_toks", type=int, default=4096)
     ap.add_argument("--tok_fit_max_mb", type=float, default=48.0)
-    ap.add_argument("--tok_fit_tc_frac", type=float, default=0.14)
+    ap.add_argument("--tok_fit_tc_frac", type=float, default=0.10)
     ap.add_argument("--retok_max_s", type=float, default=135.0)
     # 9-Category Transducer-Canonicalized Copy/Hindsight Weights + HomoConj-CE + Sync-Free TF-MTP-{2,3}
     ap.add_argument("--w_args", type=float, default=1.00)
     ap.add_argument("--w_args_synth", type=float, default=1.24)
     ap.add_argument("--w_args_copy", type=float, default=0.96)
-    ap.add_argument("--w_copy_src", type=float, default=0.50)
+    ap.add_argument("--w_copy_src", type=float, default=0.42)
     ap.add_argument("--w_tc_shell", type=float, default=0.36)
     ap.add_argument("--w_reply", type=float, default=0.28)
-    ap.add_argument("--w_think", type=float, default=0.08)
+    ap.add_argument("--w_think", type=float, default=0.20)
     ap.add_argument("--w_user", type=float, default=0.28)
     ap.add_argument("--w_sys", type=float, default=0.04)
-    ap.add_argument("--w_tool", type=float, default=0.04)
+    ap.add_argument("--w_tool", type=float, default=0.11)
     ap.add_argument("--anneal_start", type=float, default=0.60)
     ap.add_argument("--anneal_min", type=float, default=0.15)
     ap.add_argument("--beta_conj_max", type=float, default=0.10)
@@ -323,6 +331,15 @@ def parse():
     ap.add_argument("--log_every", type=int, default=50)
     args = ap.parse_args()
     args.seed = int(args.seed) + int(args.seed_offset)
+    if bool(args.lrint_pure_cool):
+        args.stage1_end = 0.10
+        args.stage2_end = 0.45
+        args.anneal_start = 0.35
+        args.anneal_end = 0.76
+        args.anneal_lr_integral = 1
+        args.anneal_min = 0.03
+        args.anneal_min_dead = 0.01
+        args.anneal_min_src = 0.06
     return args
 
 
@@ -677,13 +694,13 @@ def fit_copy_tokenizer(
     target_vocab: int,
     fit_docs: int,
     seed: int,
-    pat_str: str = CARTESIA_CAMEL_COPY_BPE_PAT,
+    pat_str: str = M.ISO_HOMO_COPY_BPE_PAT,
     exclude_src_set=None,
     slice_toks: int = 4096,
     max_mb: float = 76.0,
-    tc_frac: float = 0.14,
+    tc_frac: float = 0.10,
     extra_gz_paths=None,
-    clean_tc_spans: bool = True,
+    clean_tc_spans: bool = False,
 ) -> M.CopyTikTok:
     """Fits a lossless IsoHomoCopy-Aligned byte-level BPE tokenizer across full repo breadth on `--data/train` ONLY.
 
@@ -1135,6 +1152,8 @@ class ToolArgsTokenTagger:
         self.phi_arr = phi_train
         self.bij_lut = bij_lut
         self.canon_lut = canon_lut
+        self.canon_u32_lut = np.asarray(canon_lut, dtype=np.uint32)
+        self.canon_pb_lens = self.pb_lens[self.canon_lut]
         self.conj_stats = conj_stats
         self.enabled = (
             self.sh_id is not None
@@ -1156,35 +1175,39 @@ class ToolArgsTokenTagger:
                     return False
         return True
 
-    def tag_session_slice(self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int) -> np.ndarray:
-        out_len = max(0, c_hi - c_lo)
+    def tag_session_with_span_ref(
+        self, ids_no_eos: np.ndarray, out_len: int, need_span_ref: bool = True
+    ):
+        out_len = max(0, int(out_len))
         if out_len == 0:
-            return np.zeros(0, dtype=np.uint8)
+            return np.zeros(0, dtype=np.uint8), (np.empty(0, dtype=np.int32) if need_span_ref else None)
         n_ids = len(ids_no_eos)
+        span_ref = np.full(out_len, -1, dtype=np.int32) if need_span_ref else None
         if not self.enabled or n_ids == 0:
-            return np.full(out_len, 6, dtype=np.uint8)
+            return np.full(out_len, 6, dtype=np.uint8), span_ref
 
         sh_positions = np.flatnonzero(ids_no_eos == self.sh_id)
-        eots = np.flatnonzero(ids_no_eos == self.eot_id)
         if len(sh_positions) == 0:
-            return np.full(out_len, 6, dtype=np.uint8)
+            return np.full(out_len, 6, dtype=np.uint8), span_ref
+        eots = np.flatnonzero(ids_no_eos == self.eot_id)
 
-        full_len = max(n_ids, c_hi)
+        full_len = max(n_ids, out_len)
         full_cat = np.zeros(full_len, dtype=np.uint8)
         pb = self.pb
         pb_lens = self.pb_lens
         eh = self.eh_id
+        n_eots = len(eots)
         eot_ptr = 0
+        asst_turns = []
 
-        for p in sh_positions:
-            p = int(p)
+        for p in sh_positions.tolist():
             if p >= n_ids:
                 break
             if self._match_role(ids_no_eos, p, self.asst_ids, eh):
                 c_start = p + 2 + len(self.asst_ids)
-                while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
+                while eot_ptr < n_eots and int(eots[eot_ptr]) < c_start:
                     eot_ptr += 1
-                if eot_ptr < len(eots):
+                if eot_ptr < n_eots:
                     q = int(eots[eot_ptr])
                     has_eot = True
                 else:
@@ -1192,147 +1215,266 @@ class ToolArgsTokenTagger:
                     has_eot = False
                 if c_start > q:
                     continue
-
                 body_end = q if has_eot else (q + 1)
-                turn_len = q - c_start + 1
-                loc_cat = np.full(turn_len, 4, dtype=np.uint8)
-
+                full_cat[c_start : q + 1] = 4
                 if body_end > c_start:
-                    body_ids = ids_no_eos[c_start:body_end]
-                    if self._pa_pb is not None and len(body_ids) >= 32:
-                        _idx_u32 = np.ascontiguousarray(body_ids, dtype=np.uint32)
-                        _keys_pa = SB.pa.Array.from_buffers(SB.pa.uint32(), len(_idx_u32), [None, SB.pa.py_buffer(_idx_u32)])
-                        _vals_pa = SB.pc.take(self._pa_pb, _keys_pa, boundscheck=True)
-                        _, _boffs, _bdata = _vals_pa.buffers()
-                        _bend = int(np.frombuffer(_boffs, dtype=np.int64, count=len(_idx_u32) + 1)[-1])
-                        b_raw = bytes(memoryview(_bdata)[:_bend])
-                    else:
-                        b_raw = b"".join(pb[int(t)] for t in body_ids)
-                    lens = pb_lens[body_ids]
-                    ends = np.cumsum(lens, dtype=np.int64)
-                    last_b = ends - 1
-                    valid_tok = lens > 0
-
-                    pos = 0
-                    if b_raw.startswith(b"\n"):
-                        pos = 1
-                    if b_raw.startswith(b"<think>", pos):
-                        mt = THINK_B.match(b_raw, pos)
-                        pos = mt.end() if mt else len(b_raw)
-
-                    body_cat = loc_cat[:len(body_ids)]
-                    is_think = valid_tok & (last_b < pos)
-                    body_cat[is_think] = 3
-
-                    tc_spans = [(m.start(), m.end()) for m in TOOL_B.finditer(b_raw, pos)]
-                    arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]
-                    is_sc = valid_tok & (last_b >= pos)
-                    if tc_spans:
-                        ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
-                        te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
-                        jt = np.searchsorted(ts_arr, last_b, side="right") - 1
-                        is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
-                        body_cat[is_tc] = 5
-                    if arg_spans:
-                        s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
-                        e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
-                        j = np.searchsorted(s_arr, last_b, side="right") - 1
-                        is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
-                        body_cat[is_arg] = 6
-
-                full_cat[c_start:q + 1] = loc_cat
-
+                    asst_turns.append((c_start, body_end))
             elif self._match_role(ids_no_eos, p, self.user_ids, eh):
                 c_start = p + 2 + len(self.user_ids)
-                while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
+                while eot_ptr < n_eots and int(eots[eot_ptr]) < c_start:
                     eot_ptr += 1
-                q = int(eots[eot_ptr]) if eot_ptr < len(eots) else (n_ids - 1)
+                q = int(eots[eot_ptr]) if eot_ptr < n_eots else (n_ids - 1)
                 if q >= c_start:
-                    full_cat[c_start:q + 1] = 2
-
+                    full_cat[c_start : q + 1] = 2
             elif self._match_role(ids_no_eos, p, self.sys_ids, eh):
                 c_start = p + 2 + len(self.sys_ids)
-                while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
+                while eot_ptr < n_eots and int(eots[eot_ptr]) < c_start:
                     eot_ptr += 1
-                q = int(eots[eot_ptr]) if eot_ptr < len(eots) else (n_ids - 1)
+                q = int(eots[eot_ptr]) if eot_ptr < n_eots else (n_ids - 1)
                 if q >= c_start:
-                    full_cat[c_start:q + 1] = 1
+                    full_cat[c_start : q + 1] = 1
+
+        if asst_turns:
+            total_asst_toks = sum(be - cs for cs, be in asst_turns)
+            use_batch_pa = self._pa_pb is not None and total_asst_toks >= 32
+            if use_batch_pa:
+                if len(asst_turns) == 1:
+                    cs0, be0 = asst_turns[0]
+                    all_asst_u32 = np.ascontiguousarray(ids_no_eos[cs0:be0], dtype=np.uint32)
+                else:
+                    all_asst_u32 = np.empty(total_asst_toks, dtype=np.uint32)
+                    off_t = 0
+                    for cs, be in asst_turns:
+                        ln_t = be - cs
+                        all_asst_u32[off_t : off_t + ln_t] = ids_no_eos[cs:be]
+                        off_t += ln_t
+                _keys_pa = SB.pa.Array.from_buffers(
+                    SB.pa.uint32(), total_asst_toks, [None, SB.pa.py_buffer(all_asst_u32)]
+                )
+                _vals_pa = SB.pc.take(self._pa_pb, _keys_pa, boundscheck=True)
+                _, _boffs, _bdata = _vals_pa.buffers()
+                boffs_np = np.frombuffer(_boffs, dtype=np.int64, count=total_asst_toks + 1)
+                bdata_mv = memoryview(_bdata)
+            else:
+                boffs_np = None
+                bdata_mv = None
+
+            tok_cur = 0
+            for c_start, body_end in asst_turns:
+                n_bt = body_end - c_start
+                body_ids = ids_no_eos[c_start:body_end]
+                if use_batch_pa:
+                    b0 = int(boffs_np[tok_cur])
+                    b1 = int(boffs_np[tok_cur + n_bt])
+                    b_raw = bytes(bdata_mv[b0:b1])
+                    ends = boffs_np[tok_cur + 1 : tok_cur + n_bt + 1] - b0
+                    lens = ends - (boffs_np[tok_cur : tok_cur + n_bt] - b0)
+                    tok_cur += n_bt
+                else:
+                    b_raw = b"".join(pb[int(t)] for t in body_ids)
+                    lens = pb_lens[body_ids]
+                    ends = np.cumsum(lens, dtype=np.int64)
+
+                last_b = ends - 1
+                valid_tok = lens > 0
+                blen = len(b_raw)
+
+                pos = 1 if (blen > 0 and b_raw[0] == 10) else 0
+                if b_raw.startswith(b"<think>", pos):
+                    end_th = b_raw.find(b"</think>", pos + 7)
+                    pos = (end_th + 8) if end_th >= 0 else blen
+
+                body_cat = full_cat[c_start:body_end]
+                if pos > 0:
+                    t_cut = int(np.searchsorted(last_b, pos, side="left"))
+                    if t_cut > 0:
+                        if np.all(valid_tok[:t_cut]):
+                            body_cat[:t_cut] = 3
+                        else:
+                            body_cat[:t_cut][valid_tok[:t_cut]] = 3
+
+                if pos < blen and b_raw.find(b"<tool_call>", pos) >= 0:
+                    tc_spans = []
+                    arg_spans = []
+                    sc_p = pos
+                    while True:
+                        ts0 = b_raw.find(b"<tool_call>", sc_p)
+                        if ts0 < 0:
+                            break
+                        te0 = b_raw.find(b"</tool_call>", ts0 + 11)
+                        if te0 < 0:
+                            break
+                        tc_end = te0 + 12
+                        tc_spans.append((ts0, tc_end))
+                        ma = ARGS_B.match(b_raw, ts0, tc_end)
+                        if ma is not None:
+                            arg_spans.append((ma.start(1), ma.end(1)))
+                        else:
+                            for ma2 in ARGS_B.finditer(b_raw, ts0, tc_end):
+                                arg_spans.append((ma2.start(1), ma2.end(1)))
+                        sc_p = tc_end
+
+                    if tc_spans:
+                        if len(tc_spans) == 1 and len(arg_spans) <= 1:
+                            ts0, te0 = tc_spans[0]
+                            i_ts = max(int(np.searchsorted(last_b, max(pos, ts0), side="left")), 0)
+                            i_te = int(np.searchsorted(last_b, te0, side="left"))
+                            if i_te > i_ts:
+                                if np.all(valid_tok[i_ts:i_te]):
+                                    body_cat[i_ts:i_te] = 5
+                                else:
+                                    body_cat[i_ts:i_te][valid_tok[i_ts:i_te]] = 5
+                            if arg_spans:
+                                as0, ae0 = arg_spans[0]
+                                if ae0 > as0:
+                                    i_as = max(int(np.searchsorted(last_b, max(pos, as0), side="left")), 0)
+                                    i_ae = int(np.searchsorted(last_b, ae0, side="left"))
+                                    if i_ae > i_as:
+                                        if np.all(valid_tok[i_as:i_ae]):
+                                            body_cat[i_as:i_ae] = 6
+                                        else:
+                                            body_cat[i_as:i_ae][valid_tok[i_as:i_ae]] = 6
+                        else:
+                            is_sc = valid_tok & (last_b >= pos)
+                            ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)
+                            te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)
+                            jt = np.searchsorted(ts_arr, last_b, side="right") - 1
+                            is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])
+                            body_cat[is_tc] = 5
+                            if arg_spans:
+                                s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)
+                                e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)
+                                j = np.searchsorted(s_arr, last_b, side="right") - 1
+                                is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])
+                                body_cat[is_arg] = 6
 
         # Collision-free transducer-canonicalized prequential split (6 vs 7) + hindsight copy-source tag (8):
         # `canon_lut` maps single/double-escaped JSON tokens -> raw AND `cat -n` gutters (`\n    43\t`) -> `\n`,
         # matching `<tool_args>` lines copied from `cat -n` `<tool_response>` outputs in ONE exact `searchsorted` pass.
-        arg_pos = np.flatnonzero(full_cat[:n_ids] == 6)
-        arg_pos = arg_pos[arg_pos >= 1]
+        cat_slice = full_cat[:n_ids]
+        arg_pos = np.flatnonzero(cat_slice == 6)
+        if len(arg_pos) > 0 and arg_pos[0] == 0:
+            arg_pos = arg_pos[1:]
         if len(arg_pos) > 0 and n_ids >= 2:
-            ids64 = np.asarray(ids_no_eos, dtype=np.int64)
-            canon_ids = self.canon_lut[ids64]
             i_arg = arg_pos - 1
+            if len(self.canon_u32_lut) <= 65536:
+                c32 = self.canon_u32_lut[ids_no_eos]
+                arg_keys = (c32[i_arg] << np.uint32(16)) | c32[i_arg + 1]
+                uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
+                U = len(uniq_keys)
+                last_i_arg = np.full(U, -1, dtype=np.int64)
+                np.maximum.at(last_i_arg, inv_arg, i_arg)
 
-            arg_keys = (canon_ids[i_arg] << 16) | canon_ids[i_arg + 1]
-            uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
-            U = len(uniq_keys)
-
-            pres2 = np.zeros(65536, dtype=np.bool_)
-            pres2[uniq_keys & 0xFFFF] = True
-            cand_q = np.flatnonzero(pres2[canon_ids[1:] & 0xFFFF])
-
-            first_q = np.full(U, n_ids + 1, dtype=np.int64)
-            if len(cand_q) > 0:
-                cand_bg = (canon_ids[cand_q] << 16) | canon_ids[cand_q + 1]
+                pres2 = np.zeros(len(self.canon_u32_lut), dtype=np.bool_)
+                pres2[uniq_keys & np.uint32(0xFFFF)] = True
+                cand_q = np.flatnonzero(pres2[c32[1:]])
+                if len(cand_q) > 0:
+                    cand_bg = (c32[cand_q] << np.uint32(16)) | c32[cand_q + 1]
+                    idx_c = np.searchsorted(uniq_keys, cand_bg)
+                    hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == cand_bg)
+                    q_c = cand_q[hit_c]
+                    u_c = idx_c[hit_c]
+                else:
+                    q_c = np.empty(0, dtype=np.int64)
+                    u_c = np.empty(0, dtype=np.int64)
+            else:
+                ids64 = np.asarray(ids_no_eos, dtype=np.int64)
+                canon_ids = self.canon_lut[ids64]
+                arg_keys = (canon_ids[i_arg] << 20) | canon_ids[i_arg + 1]
+                uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
+                U = len(uniq_keys)
+                last_i_arg = np.full(U, -1, dtype=np.int64)
+                np.maximum.at(last_i_arg, inv_arg, i_arg)
+                cand_bg = (canon_ids[:-1] << 20) | canon_ids[1:]
                 idx_c = np.searchsorted(uniq_keys, cand_bg)
                 hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == cand_bg)
-                if np.any(hit_c):
-                    np.minimum.at(first_q, idx_c[hit_c], cand_q[hit_c])
+                q_c = np.flatnonzero(hit_c)
+                u_c = idx_c[q_c]
 
-            is_copy = first_q[inv_arg] < i_arg
-            full_cat[arg_pos[is_copy]] = 7
+            if len(q_c) > 0:
+                if need_span_ref:
+                    uq_s = np.sort((u_c.astype(np.int64) << 32) | (q_c.astype(np.int64) & 0xFFFFFFFF))
+                    key_arg = (inv_arg.astype(np.int64) << 32) | (i_arg.astype(np.int64) & 0xFFFFFFFF)
+                    idx_self = np.searchsorted(uq_s, key_arg, side="left")
+                    has_prev = idx_self > 0
+                    prev_idx = np.maximum(0, idx_self - 1)
+                    same_u = has_prev & ((uq_s[prev_idx] >> 32) == inv_arg)
+                    if np.any(same_u):
+                        prev_q = (uq_s[prev_idx[same_u]] & 0xFFFFFFFF).astype(np.int64)
+                        ap_cpy = arg_pos[same_u]
+                        cat_slice[ap_cpy] = 7
+                        valid_ap = ap_cpy < out_len
+                        if np.any(valid_ap):
+                            span_ref[ap_cpy[valid_ap]] = np.minimum(
+                                0x3FFFFFFF, (ap_cpy[valid_ap] - prev_q[valid_ap])
+                            ).astype(np.int32)
+                else:
+                    first_q = np.full(U, n_ids + 1, dtype=np.int64)
+                    np.minimum.at(first_q, u_c, q_c)
+                    cat_slice[arg_pos[first_q[inv_arg] < i_arg]] = 7
 
-            # Purified 3-gram `copy_src (8)` span tagging: requires rare canonical 3-gram (`occ <= 8`)
-            # appearing later inside `<tool_args>` AND contiguous span `>= 4 tokens` OR `>= 14` canonical bytes
-            # (cuts false boilerplate bigram collisions `14.2% -> 3.9%` while preserving real identifier/code copies).
-            cat_slice = full_cat[:n_ids]
-            is_arg_any = (cat_slice == 6) | (cat_slice == 7)
-            arg3_end = np.flatnonzero(is_arg_any[2:] & is_arg_any[1:-1]) + 2 if n_ids >= 3 else np.empty(0, dtype=np.int64)
-            if len(arg3_end) > 0:
-                i3_arg = arg3_end - 2
-                arg3_keys = (canon_ids[i3_arg] << 32) | (canon_ids[i3_arg + 1] << 16) | canon_ids[i3_arg + 2]
-                u3_keys, inv3_arg = np.unique(arg3_keys, return_inverse=True)
-                U3 = len(u3_keys)
-                last3_arg = np.full(U3, -1, dtype=np.int64)
-                np.maximum.at(last3_arg, inv3_arg, i3_arg)
-                pres3_2 = np.zeros(65536, dtype=np.bool_)
-                pres3_1 = np.zeros(65536, dtype=np.bool_)
-                pres3_2[u3_keys & 0xFFFF] = True
-                pres3_1[(u3_keys >> 16) & 0xFFFF] = True
-                cand3 = np.flatnonzero(pres3_2[canon_ids[2:] & 0xFFFF] & pres3_1[canon_ids[1:-1] & 0xFFFF])
-                if len(cand3) > 0:
-                    cand_tg = (canon_ids[cand3] << 32) | (canon_ids[cand3 + 1] << 16) | canon_ids[cand3 + 2]
-                    idx3 = np.searchsorted(u3_keys, cand_tg)
-                    hit3 = (idx3 < U3) & (u3_keys[np.minimum(idx3, U3 - 1)] == cand_tg)
-                    q3 = cand3[hit3]
-                    if len(q3) > 0:
-                        uu3 = idx3[hit3]
-                        rare3 = np.bincount(uu3, minlength=U3) <= 8
-                        vq3 = q3[(q3 < last3_arg[uu3]) & rare3[uu3]]
-                        if len(vq3) > 0:
-                            src_raw = np.zeros(n_ids, dtype=bool)
-                            src_raw[vq3] = True
-                            src_raw[vq3 + 1] = True
-                            src_raw[vq3 + 2] = True
-                            pad8 = np.empty(n_ids + 2, dtype=np.int8)
-                            pad8[0] = 0
-                            pad8[1:-1] = src_raw.view(np.int8)
-                            pad8[-1] = 0
-                            df8 = np.diff(pad8)
-                            rs8 = np.flatnonzero(df8 == 1)
-                            re8 = np.flatnonzero(df8 == -1)
-                            src_tok_mask = np.zeros(n_ids, dtype=bool)
-                            for a8, b8 in zip(rs8.tolist(), re8.tolist()):
-                                if (b8 - a8) >= 4 or int(pb_lens[canon_ids[a8:b8]].sum()) >= 14:
-                                    src_tok_mask[a8:b8] = True
-                            cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
+                occ_u = np.bincount(u_c, minlength=U)
+                rare_u = occ_u <= 24
+                m_v = (q_c < last_i_arg[u_c]) & rare_u[u_c]
+                if np.any(m_v):
+                    q_v = q_c[m_v]
+                    if need_span_ref:
+                        u_v = u_c[m_v]
+                        arg_uq = np.sort((inv_arg.astype(np.int64) << 32) | (i_arg.astype(np.int64) & 0xFFFFFFFF))
+                        key_src = (u_v.astype(np.int64) << 32) | ((q_v.astype(np.int64) + 1) & 0xFFFFFFFF)
+                        idx_cons = np.minimum(len(arg_uq) - 1, np.searchsorted(arg_uq, key_src, side="left"))
+                        min_arg_pos = ((arg_uq[idx_cons] & 0xFFFFFFFF).astype(np.int64)) + 1
 
-        return full_cat[c_lo:c_hi].copy()
+                        earliest_ap = np.full(n_ids, n_ids + 1, dtype=np.int64)
+                        np.minimum.at(earliest_ap, q_v, min_arg_pos)
+                        np.minimum.at(earliest_ap, q_v + 1, min_arg_pos)
+
+                        orig_elig = (cat_slice == 0) | (cat_slice == 3)
+                        is_src = (earliest_ap <= n_ids) & orig_elig
+                        if np.any(is_src):
+                            s_pos = np.flatnonzero(is_src)
+                            orig_3 = (cat_slice[s_pos] == 3).astype(np.int32)
+                            cat_slice[s_pos] = 8
+                            vs = s_pos < out_len
+                            if np.any(vs):
+                                sp_v = s_pos[vs]
+                                lead = np.minimum(0x1FFFFFFF, earliest_ap[sp_v] - sp_v).astype(np.int32)
+                                span_ref[sp_v] = (lead << 1) | orig_3[vs]
+                    else:
+                        src_tok_mask = np.zeros(n_ids, dtype=bool)
+                        src_tok_mask[q_v] = True
+                        src_tok_mask[q_v + 1] = True
+                        cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
+
+        return full_cat[:out_len].copy(), span_ref
+
+    def tag_session_slice(self, ids_no_eos: np.ndarray, c_lo: int, c_hi: int) -> np.ndarray:
+        out_len = max(0, int(c_hi) - int(c_lo))
+        if out_len == 0:
+            return np.zeros(0, dtype=np.uint8)
+        cats, _ = self.tag_session_with_span_ref(ids_no_eos, int(c_hi), need_span_ref=False)
+        return cats[int(c_lo) : int(c_hi)].copy()
+
+
+def recalibrate_window_cats(
+    c_sub: np.ndarray, ref_sub: np.ndarray, sf: int = 0, L: int = None
+) -> np.ndarray:
+    """O(L) exact window-local recalibration of `cat=7` (`args_copy -> args_synth`) and `cat=8` (`copy_src -> 0/3`)."""
+    out = np.asarray(c_sub, dtype=np.uint8).copy()
+    if len(out) == 0:
+        return out
+    if L is None:
+        L = int(sf) + len(out)
+    k_arr = np.arange(int(sf), int(sf) + len(out), dtype=np.int32)
+    m7 = (out == 7) & (ref_sub > k_arr)
+    if np.any(m7):
+        out[m7] = 6
+    m8 = (out == 8) & (ref_sub >= 0)
+    if np.any(m8):
+        drop8 = m8 & ((k_arr + (ref_sub >> 1)) >= int(L))
+        if np.any(drop8):
+            out[drop8] = np.where((ref_sub[drop8] & 1) != 0, 3, 0).astype(np.uint8)
+    return out
 
 
 def pretag_corpus_parallel(
@@ -1345,17 +1487,22 @@ def pretag_corpus_parallel(
     world: int,
     use_ddp: bool,
     tok_json_path: str = "",
+    need_span_ref: bool = True,
 ):
     """Tags all sessions in `toks` ONCE across all `world` ranks in parallel before `clock.init()`,
-    writing `merged_cats.u8` (`1 byte/tok`, bit-exact to per-step `tag_session_slice`).
+    writing `merged_cats.u8` (`1 byte/tok`) and optional `merged_span_ref.i32` (`4 bytes/tok`).
     """
     t0 = time.perf_counter()
     total_toks = int(len(toks))
     n_docs = len(offs)
     cats_path = os.path.join(tmp_dir, "merged_cats.u8")
+    span_ref_path = os.path.join(tmp_dir, "merged_span_ref.i32") if need_span_ref else ""
     if rank == 0:
         with open(cats_path, "wb") as f_c:
             f_c.truncate(total_toks)
+        if need_span_ref:
+            with open(span_ref_path, "wb") as f_r:
+                f_r.truncate(total_toks * 4)
     if use_ddp:
         dist.barrier()
 
@@ -1363,12 +1510,12 @@ def pretag_corpus_parallel(
     d0, d1 = int(bounds[rank]), int(bounds[rank + 1])
     if d1 > d0 and total_toks > 0:
         n_cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
-        k_sub = min(4, max(1, (n_cpu // max(1, world)) // 2))
+        k_sub = min(12, max(1, n_cpu // max(1, world)))
         merged_path = os.path.join(tmp_dir, "merged.u16")
         did_subproc = False
         if (
             k_sub >= 2
-            and (d1 - d0) >= 256
+            and (d1 - d0) >= 128
             and ES is not None
             and tok_json_path
             and os.path.isfile(tok_json_path)
@@ -1405,6 +1552,7 @@ def pretag_corpus_parallel(
                                 "merged_path": merged_path,
                                 "offs_path": offs_p,
                                 "cats_path": cats_path,
+                                "span_ref_path": span_ref_path,
                                 "d0": sd0,
                                 "d1": sd1,
                             },
@@ -1440,36 +1588,52 @@ def pretag_corpus_parallel(
 
         if not did_subproc:
             fd_out = os.open(cats_path, os.O_WRONLY)
+            fd_ref = os.open(span_ref_path, os.O_WRONLY) if need_span_ref else -1
             try:
                 buf_parts = []
+                ref_parts = []
                 buf_start = int(offs[d0, 0])
-                buf_bytes = 0
+                buf_toks = 0
                 for s_idx in range(d0, d1):
                     slo, shi = int(offs[s_idx, 0]), int(offs[s_idx, 1])
                     L = shi - slo
                     if L <= 0:
                         continue
                     has_eos = int(toks[shi - 1]) == eos_id
-                    ids_no_eos = np.asarray(toks[slo:shi - int(has_eos)], dtype=np.int64)
-                    c_arr = tagger.tag_session_slice(ids_no_eos, 0, L)
+                    ids_no_eos = toks[slo : shi - int(has_eos)]
+                    c_arr, r_arr = tagger.tag_session_with_span_ref(ids_no_eos, L, need_span_ref=need_span_ref)
                     buf_parts.append(c_arr)
-                    buf_bytes += L
-                    if buf_bytes >= (8 << 20):
+                    if need_span_ref:
+                        ref_parts.append(r_arr)
+                    buf_toks += L
+                    if buf_toks >= (4 << 20):
                         raw_b = np.concatenate(buf_parts).tobytes()
                         os.pwrite(fd_out, raw_b, buf_start)
+                        if need_span_ref:
+                            os.pwrite(fd_ref, np.concatenate(ref_parts).tobytes(), buf_start * 4)
+                            ref_parts.clear()
                         buf_start += len(raw_b)
                         buf_parts.clear()
-                        buf_bytes = 0
+                        buf_toks = 0
                 if buf_parts:
                     raw_b = np.concatenate(buf_parts).tobytes()
                     os.pwrite(fd_out, raw_b, buf_start)
+                    if need_span_ref:
+                        os.pwrite(fd_ref, np.concatenate(ref_parts).tobytes(), buf_start * 4)
             finally:
                 os.close(fd_out)
+                if fd_ref >= 0:
+                    os.close(fd_ref)
 
     if use_ddp:
         dist.barrier()
     cats_mmap = np.memmap(cats_path, dtype=np.uint8, mode="r", shape=(total_toks,))
-    return cats_mmap, round(time.perf_counter() - t0, 2)
+    span_ref_mmap = (
+        np.memmap(span_ref_path, dtype=np.int32, mode="r", shape=(total_toks,))
+        if need_span_ref
+        else None
+    )
+    return cats_mmap, span_ref_mmap, round(time.perf_counter() - t0, 2)
 
 
 def load_source_tokens(split_dir: str):
@@ -1667,6 +1831,7 @@ def compute_selection_plan(
     adaptive_multi_win: bool = False,
     ctx_warmup: int = 8192,
     uninvert_sampler: bool = True,
+    wide64_prim_toks: float = 0.0,
 ):
     """Within-Repo PPS (`sr37`) or Target-Matched Stratified Anti-Repetition Sampling (`tmsars`), excluding `holdout_set`."""
     N = len(offs)
@@ -1686,6 +1851,12 @@ def compute_selection_plan(
     eff_L = np.maximum(eff_L, 1.0)
     is_hold = np.array([i in holdout_set for i in range(N)], dtype=bool)
     eff_L_train = np.where(is_hold, 0.0, eff_L)
+    tot_eff_pre = float(eff_L_train.sum())
+    if wide64_prim_toks > 0.0 and tot_eff_pre > 0.0 and wide64_prim_toks < 0.62 * tot_eff_pre:
+        tier_a_frac = 0.64
+        repo_alpha = 0.48
+        res0_rel = 0.22
+        dup_rel = 0.25
 
     if meta is not None:
         res_arr, repos, insts = meta[0], meta[1], meta[2]
@@ -1973,30 +2144,27 @@ class GoldenEpochResampler:
         return keep
 
 
-def build_qmc_utility_cs64(cats_mmap: np.ndarray) -> np.ndarray:
-    """Builds exact 64-token-block cumulative utility prefix sum (`int64`, ~18 MB for 150M tokens)."""
-    n = int(len(cats_mmap))
-    n_blk = (n + 63) >> 6
-    cs = np.zeros(n_blk + 1, dtype=np.int64)
-    if n <= 0:
-        return cs
-    u_lut = np.array([0, 0, 0, 0, 0, 0, 250, 60, 20], dtype=np.int32)
-    blk_sz = 1 << 20
-    b_pos = 0
-    acc = 0
-    for i0 in range(0, n, blk_sz):
-        sl = np.asarray(cats_mmap[i0 : min(n, i0 + blk_sz)], dtype=np.uint8)
-        u_sl = u_lut[np.minimum(sl, 8)]
-        rem = len(u_sl) & 63
+def build_arg_blk_pref(cats_mmap: np.ndarray) -> np.ndarray:
+    """Builds exact 64-token-block `<tool_args>` (`cat in {6, 7}`) prefix sum (`int64`, ~9 MB for 75M tokens)."""
+    total = int(len(cats_mmap))
+    n_blk = (total + 63) >> 6
+    pref = np.zeros(n_blk + 1, dtype=np.int64)
+    if total <= 0:
+        return pref
+    chunk = 8 << 20
+    b_idx = 0
+    for i0 in range(0, total, chunk):
+        i1 = min(total, i0 + chunk)
+        sl = np.asarray(cats_mmap[i0:i1], dtype=np.uint8)
+        is_a = ((sl == 6) | (sl == 7)).astype(np.uint8)
+        rem = len(is_a) & 63
         if rem:
-            u_sl = np.pad(u_sl, (0, 64 - rem))
-        bsums = u_sl.reshape(-1, 64).sum(axis=1, dtype=np.int64)
-        nb = len(bsums)
-        c_part = np.cumsum(bsums, dtype=np.int64) + acc
-        cs[b_pos + 1 : b_pos + 1 + nb] = c_part
-        acc = int(c_part[-1])
-        b_pos += nb
-    return cs
+            is_a = np.pad(is_a, (0, 64 - rem))
+        blk_cnt = is_a.reshape(-1, 64).sum(axis=1, dtype=np.int64)
+        nb = len(blk_cnt)
+        pref[b_idx + 1 : b_idx + 1 + nb] = pref[b_idx] + np.cumsum(blk_cnt, dtype=np.int64)
+        b_idx += nb
+    return pref
 
 
 def build_eval_aligned_bins(
@@ -2009,20 +2177,17 @@ def build_eval_aligned_bins(
     epoch: int = 0,
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
-    win_qmc: bool = False,
-    qmc_cs64: np.ndarray = None,
+    arg_qmc_win: bool = True,
+    arg_blk_pref: np.ndarray = None,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`).
-    When `win_qmc=True`, selects `>T` windows via Target-Aligned Synthesis+Copy+Antecedent Golden-Ratio Weyl QMC
-    with a 20% Turn-0 (`lo=0`) anchor floor.
+    When `arg_qmc_win=True`, weights `n_win` eval-aligned candidates by `(<tool_args> + 32.0)**0.75` via Weyl QMC.
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
     warm = min(max(0, int(ctx_warmup)), T // 4)
-    q_step = max(256, T // 8)
-    floor_u = max(50, (T >> 10) * 50)
-    n_cs = len(qmc_cs64) - 1 if qmc_cs64 is not None else 0
+    n_pref = (len(arg_blk_pref) - 1) if arg_blk_pref is not None else 0
     full_bins = []
     short_segs = []
     ep_i = int(epoch)
@@ -2041,31 +2206,34 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            if win_qmc and qmc_cs64 is not None and n_cs > 0:
-                z0 = (((hv + 1) * 0x9E3779B97F4A7C15) ^ ((ep_i + 1) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
-                z0 = ((z0 ^ (z0 >> 30)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
-                if (z0 % 1000) < 200:
-                    lo = 0
-                else:
-                    cands = np.arange(0, n - T, q_step, dtype=np.int64)
-                    if len(cands) == 0 or int(cands[-1]) != (n - T):
-                        cands = np.append(cands, np.int64(n - T))
-                    sf_c = np.where(cands == 0, 0, np.minimum(warm, cands))
-                    b0 = np.clip((slo + cands) >> 6, 0, n_cs)
-                    bm = np.clip((slo + cands + sf_c) >> 6, 0, n_cs)
-                    b1 = np.clip((slo + cands + T) >> 6, 0, n_cs)
-                    sup_u = qmc_cs64[b1] - qmc_cs64[bm]
-                    warm_u = (qmc_cs64[bm] - qmc_cs64[b0]) >> 2
-                    wts = np.maximum(floor_u, floor_u + sup_u + warm_u)
-                    cdf = np.cumsum(wts, dtype=np.int64)
-                    u0 = ((hv * 2654435761) & 0xFFFFFFFF) / 4294967296.0
-                    u_qmc = (u0 + (ep_i + 1) * 0.6180339887498949) % 1.0
-                    ki = min(len(cands) - 1, int(np.searchsorted(cdf, int(u_qmc * float(cdf[-1])), side="right")))
-                    lo = int(cands[ki])
-                    if ep_i >= 1 and lo > 0 and (n - T) > 8:
-                        jit_r = max(1, min(q_step // 4, 1024))
-                        dj = int((z0 >> 16) % (2 * jit_r + 1)) - jit_r
-                        lo = max(1, min(n - T, lo + dj))
+            if arg_qmc_win and arg_blk_pref is not None and n_pref > 0:
+                cand_los = []
+                cand_wts = []
+                tot_wt = 0.0
+                for w_i in range(n_win):
+                    if w_i == 0:
+                        lo_c = 0
+                    elif w_i == n_win - 1:
+                        lo_c = max(1, n - T)
+                    else:
+                        lo_c = min(max(1, n - T), w_i * S)
+                    sf_c = 0 if lo_c == 0 else min(warm, lo_c)
+                    b0 = min(n_pref, (slo + lo_c + sf_c) >> 6)
+                    b1 = min(n_pref, (slo + lo_c + T + 63) >> 6)
+                    arg_toks = max(0, int(arg_blk_pref[b1]) - int(arg_blk_pref[b0]))
+                    wt_c = (float(arg_toks) + 32.0) ** 0.75
+                    tot_wt += wt_c
+                    cand_los.append(lo_c)
+                    cand_wts.append(tot_wt)
+                u0 = (((hv * 2654435761) & 0xFFFFFFFF) + 0.5) / 4294967296.0
+                u_ep = (u0 + float(ep_i) * 0.6180339887498949) % 1.0
+                target_w = u_ep * tot_wt
+                pick_i = n_win - 1
+                for w_i, cw_v in enumerate(cand_wts):
+                    if cw_v >= target_w:
+                        pick_i = w_i
+                        break
+                lo = cand_los[pick_i]
                 sf = 0 if lo == 0 else min(warm, lo)
                 full_bins.append([(s_idx, slo + lo, slo + lo + T, sf)])
             elif win_jitter and ep_i >= 1 and (n - T) > 1:
@@ -2212,8 +2380,8 @@ def pack_epoch_sharded_bins(
     layer_windows=None,
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
-    win_qmc: bool = False,
-    qmc_cs64: np.ndarray = None,
+    arg_qmc_win: bool = True,
+    arg_blk_pref: np.ndarray = None,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -2225,7 +2393,7 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
-                win_qmc=win_qmc, qmc_cs64=qmc_cs64,
+                arg_qmc_win=arg_qmc_win, arg_blk_pref=arg_blk_pref,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -2237,7 +2405,7 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
-                        win_qmc=win_qmc, qmc_cs64=qmc_cs64,
+                        arg_qmc_win=arg_qmc_win, arg_blk_pref=arg_blk_pref,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2309,70 +2477,6 @@ def _pad_tail_64(ids: np.ndarray, pos: int, T: int, eos_id: int):
             ids[first_63:T:64] = eos_id
 
 
-def retag_window_copy_fast(ids_seg: np.ndarray, cats_seg: np.ndarray, eos_id: int, canon_lut: np.ndarray) -> np.ndarray:
-    """Recomputes `args_synth (6)`, `args_copy (7)`, and `copy_src (8)` strictly within `[0..L)`,
-    eliminating out-of-window false `args_copy` discounts and phantom `copy_src` antecedents on `>T` slices.
-    """
-    L = len(ids_seg)
-    n_eff = L - 1 if (L > 0 and int(ids_seg[L - 1]) == eos_id) else L
-    seam_hi = cats_seg[:n_eff] & 0x80
-    out = cats_seg.copy()
-    out[:n_eff] &= 0x0F
-    is_7 = out[:n_eff] == 7
-    is_8 = out[:n_eff] == 8
-    if not np.any(is_7) and not np.any(is_8):
-        out[:n_eff] |= seam_hi
-        return out
-    out[:n_eff][is_7] = 6
-    arg_pos = np.flatnonzero(out[:n_eff] == 6)
-    arg_pos = arg_pos[arg_pos >= 1]
-    if len(arg_pos) == 0 or n_eff < 2:
-        if np.any(is_8):
-            out[:n_eff][is_8] = 0
-        out[:n_eff] |= seam_hi
-        return out
-    canon_ids = canon_lut[ids_seg[:n_eff]]
-    bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
-    i_arg = arg_pos - 1
-    arg_keys = bg_canon[i_arg]
-    uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
-    U = len(uniq_keys)
-    idx_c = np.searchsorted(uniq_keys, bg_canon)
-    hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
-    q_c = np.flatnonzero(hit_c)
-    u_c = idx_c[q_c]
-    first_q = np.full(U, n_eff + 1, dtype=np.int64)
-    if len(q_c) > 0:
-        np.minimum.at(first_q, u_c, q_c)
-    out[arg_pos[first_q[inv_arg] < i_arg]] = 7
-    if np.any(is_8):
-        src_win = np.zeros(n_eff, dtype=bool)
-        if n_eff >= 3:
-            is_arg_w = (out[:n_eff] == 6) | (out[:n_eff] == 7)
-            arg3_end = np.flatnonzero(is_arg_w[2:] & is_arg_w[1:-1]) + 2
-            if len(arg3_end) > 0:
-                tg_canon = (canon_ids[:-2] << 32) | (canon_ids[1:-1] << 16) | canon_ids[2:]
-                i3_arg = arg3_end - 2
-                u3_keys, inv3_arg = np.unique(tg_canon[i3_arg], return_inverse=True)
-                U3 = len(u3_keys)
-                last3_arg = np.full(U3, -1, dtype=np.int64)
-                np.maximum.at(last3_arg, inv3_arg, i3_arg)
-                idx3 = np.searchsorted(u3_keys, tg_canon)
-                hit3 = (idx3 < U3) & (u3_keys[np.minimum(idx3, U3 - 1)] == tg_canon)
-                q3 = np.flatnonzero(hit3)
-                if len(q3) > 0:
-                    uu3 = idx3[q3]
-                    rare3 = np.bincount(uu3, minlength=U3) <= 8
-                    vq3 = q3[(q3 < last3_arg[uu3]) & rare3[uu3]]
-                    if len(vq3) > 0:
-                        src_win[vq3] = True
-                        src_win[vq3 + 1] = True
-                        src_win[vq3 + 2] = True
-        out[:n_eff][is_8 & (~src_win)] = 0
-    out[:n_eff] |= seam_hi
-    return out
-
-
 def assemble_and_tag_bin_fast(
     toks: np.ndarray,
     cats_mmap: np.ndarray,
@@ -2381,46 +2485,68 @@ def assemble_and_tag_bin_fast(
     bos_id: int,
     eos_id: int,
     offs: np.ndarray = None,
-    canon_lut: np.ndarray = None,
+    span_ref_mmap: np.ndarray = None,
     copysafe_ramp: bool = True,
 ):
-    """Zero-regex O(memcpy) bin assembly with exact window-scoped `6/7/8` retagging and CopySafe prefix ramp."""
+    """Zero-regex O(memcpy) bin assembly with O(L) exact window-local `cat 6/7/8` recalibration,
+    CopySafe `[min_warm, sf)` prefix supervision ramp (`q=4..15`), and `BN=64` tile-aligned tail padding.
+    """
     ids = np.full(T, bos_id, dtype=np.int64)
     cats = np.zeros(T, dtype=np.uint8)
     elig_tgt = np.zeros(T, dtype=bool)
     pos = 0
     for s_idx, a_lo, a_hi, sf in segs:
         L = a_hi - a_lo
-        ids[pos:pos + L] = toks[a_lo:a_hi]
-        if s_idx >= 0:
-            if offs is not None and canon_lut is not None and (
-                a_lo > int(offs[s_idx, 0]) or a_hi < int(offs[s_idx, 1])
+        if L <= 0 or pos >= T:
+            continue
+        is_left_crop = bool(s_idx >= 0 and offs is not None and a_lo > int(offs[s_idx, 0]))
+        L_fit = min(L, T - pos)
+        ids[pos : pos + L_fit] = toks[a_lo : a_lo + L_fit]
+        if copysafe_ramp and s_idx >= 0 and sf > 0:
+            min_warm = min(max(8, T >> 4), sf, L_fit)
+            if min_warm < L_fit:
+                if (
+                    span_ref_mmap is not None
+                    and offs is not None
+                    and (is_left_crop or (a_lo + L_fit) < int(offs[s_idx, 1]))
+                ):
+                    seg_cats = recalibrate_window_cats(
+                        cats_mmap[a_lo + min_warm : a_lo + L_fit],
+                        span_ref_mmap[a_lo + min_warm : a_lo + L_fit],
+                        sf=min_warm,
+                        L=L_fit,
+                    )
+                else:
+                    seg_cats = np.array(cats_mmap[a_lo + min_warm : a_lo + L_fit], dtype=np.uint8, copy=True)
+                p_end = min(sf, L_fit) - min_warm
+                if p_end > 0:
+                    p_span = max(1, sf - min_warm)
+                    q = np.clip((4 + (12 * np.arange(p_end, dtype=np.int32)) // p_span), 4, 15).astype(np.uint8)
+                    m_non7 = seg_cats[:p_end] != 7
+                    elig_tgt[pos + min_warm : pos + min_warm + p_end] = m_non7
+                    seg_cats[:p_end] = np.where(m_non7, (q << 4) | seg_cats[:p_end], 0).astype(np.uint8)
+                if sf < L_fit:
+                    elig_tgt[pos + sf : pos + L_fit] = True
+                cats[pos + min_warm : pos + L_fit] = seg_cats
+        elif sf < L_fit and s_idx >= 0:
+            elig_tgt[pos + sf : pos + L_fit] = True
+            if (
+                span_ref_mmap is not None
+                and offs is not None
+                and (is_left_crop or (a_lo + L_fit) < int(offs[s_idx, 1]))
             ):
-                c_full = retag_window_copy_fast(ids[pos:pos + L], cats_mmap[a_lo:a_hi], eos_id, canon_lut)
+                cats[pos + sf : pos + L_fit] = recalibrate_window_cats(
+                    cats_mmap[a_lo + sf : a_lo + L_fit],
+                    span_ref_mmap[a_lo + sf : a_lo + L_fit],
+                    sf=sf,
+                    L=L_fit,
+                )
             else:
-                c_full = cats_mmap[a_lo:a_hi]
-            if copysafe_ramp and sf > 0:
-                min_warm = min(sf, max(2, min(512, sf >> 1)))
-                if min_warm < L:
-                    sub_c = c_full[min_warm:L]
-                    el_slice = (sub_c & 0x80) == 0
-                    base_c = sub_c & 0x0F
-                    out_c = base_c.copy()
-                    r_len = min(L, sf) - min_warm
-                    if r_len > 0:
-                        el_slice[:r_len] &= (base_c[:r_len] != 7)
-                        q3_r = np.linspace(2, 7, r_len, dtype=np.uint8)
-                        out_c[:r_len] = (q3_r << 4) | base_c[:r_len]
-                    elig_tgt[pos + min_warm:pos + L] = el_slice
-                    cats[pos + min_warm:pos + L] = out_c
-            elif sf < L:
-                sub_c = c_full[sf:L]
-                elig_tgt[pos + sf:pos + L] = (sub_c & 0x80) == 0
-                cats[pos + sf:pos + L] = sub_c & 0x0F
-        elif sf < L:
-            elig_tgt[pos + sf:pos + L] = True
-            cats[pos + sf:pos + L] = 6
-        pos += L
+                cats[pos + sf : pos + L_fit] = cats_mmap[a_lo + sf : a_lo + L_fit]
+        elif sf < L_fit:
+            elig_tgt[pos + sf : pos + L_fit] = True
+            cats[pos + sf : pos + L_fit] = 6
+        pos += L_fit
     _pad_tail_64(ids, pos, T, eos_id)
     return ids, cats, elig_tgt
 
@@ -2459,8 +2585,9 @@ class StageLoader:
         autostart: bool = True,
         extra_stream=None,
         offs: np.ndarray = None,
-        canon_lut: np.ndarray = None,
+        span_ref_mmap: np.ndarray = None,
         copysafe_ramp: bool = True,
+        start_step: int = 1,
     ):
         self.toks, self.cats_mmap = toks, cats_mmap
         self.T, self.B = int(T), int(B)
@@ -2476,8 +2603,9 @@ class StageLoader:
         self.pack_fn = pack_fn
         self.extra_stream = extra_stream
         self.offs = offs
-        self.canon_lut = canon_lut
+        self.span_ref_mmap = span_ref_mmap
         self.copysafe_ramp = bool(copysafe_ramp)
+        self.start_step = int(start_step)
         self._perm_cache = {}
         self.consumed_prim_bins = 0
 
@@ -2596,6 +2724,7 @@ class StageLoader:
         lane_ep = [self._cur_ep] * self.bl
         lane_pos = [self.ep_step] * self.bl
         mb_seq = (self._cur_ep * 1000003 + self.ep_step) * self.bl
+        loader_step = self.start_step
         prim_bins_scheduled = 0
         T = self.T
         ids_2d = np.empty((self.bl, T), dtype=np.int64)
@@ -2613,11 +2742,15 @@ class StageLoader:
                 if slot_idx is None:
                     break
 
+                cur_loader_step = loader_step
+                loader_step += 1
                 for j in range(self.bl):
                     cur_mb_seq = mb_seq
                     mb_seq += 1
                     w_extra = None
-                    if self.extra_stream is not None and self.extra_stream.should_use_extra(cur_mb_seq):
+                    if self.extra_stream is not None and self.extra_stream.should_use_extra(
+                        cur_mb_seq, step_idx=cur_loader_step
+                    ):
                         w_extra = self.extra_stream.try_pop_window(T)
                     if w_extra is not None:
                         ids_1d, cats_1d, elig_1d = w_extra
@@ -2632,7 +2765,7 @@ class StageLoader:
                         b_idx = int(perm_j[pos_j * self.B + self.lo + j])
                         ids_1d, cats_1d, elig_1d = assemble_and_tag_bin_fast(
                             self.toks, self.cats_mmap, bins_j[b_idx], T, self.bos_id, self.eos_id,
-                            offs=self.offs, canon_lut=self.canon_lut, copysafe_ramp=self.copysafe_ramp,
+                            offs=self.offs, span_ref_mmap=self.span_ref_mmap, copysafe_ramp=self.copysafe_ramp,
                         )
                         lane_ep[j] = ep_j
                         lane_pos[j] = pos_j + 1
@@ -2768,6 +2901,56 @@ class ToolCallMTPAdapter(torch.nn.Module):
         self.head3.init_weights(gen)
 
 
+def wsd_lr_integral_frac(
+    t_frac: float,
+    wsd_shape: str = "linear",
+    wsd_decay: float = 0.78,
+    min_lr_frac: float = 0.015,
+) -> float:
+    """Normalized cumulative WSD LR integral `s(t) = F(t) / F(1)` in `[0, 1]` (`F(t) = int_0^t eta(u) du`)."""
+    t = min(1.0, max(0.0, float(t_frac)))
+    d = min(1.0, max(0.0, float(wsd_decay)))
+    s = max(0.0, 1.0 - d)
+    m = min(1.0, max(0.0, float(min_lr_frac)))
+
+    def _decay_int(u: float) -> float:
+        if wsd_shape == "1msqrt":
+            return m * u + (1.0 - m) * (u - (2.0 / 3.0) * (u ** 1.5))
+        return m * u + (1.0 - m) * (u - 0.5 * u * u)
+
+    f1 = s + d * _decay_int(1.0)
+    if f1 <= 1e-12:
+        return t
+    if t <= s or d <= 1e-12:
+        ft = t
+    else:
+        u = min(1.0, max(0.0, (t - s) / d))
+        ft = s + d * _decay_int(u)
+    return min(1.0, max(0.0, ft / f1))
+
+
+def anneal_progress_frac(
+    t_frac: float,
+    t_start: float,
+    t_end: float,
+    use_lr_integral: bool = False,
+    wsd_shape: str = "linear",
+    wsd_decay: float = 0.78,
+    min_lr_frac: float = 0.015,
+) -> float:
+    if t_frac <= t_start:
+        return 0.0
+    if t_frac >= t_end or t_end <= t_start + 1e-6:
+        return 1.0
+    if use_lr_integral:
+        s_t = wsd_lr_integral_frac(t_frac, wsd_shape, wsd_decay, min_lr_frac)
+        s_0 = wsd_lr_integral_frac(t_start, wsd_shape, wsd_decay, min_lr_frac)
+        s_1 = wsd_lr_integral_frac(t_end, wsd_shape, wsd_decay, min_lr_frac)
+        if s_1 > s_0 + 1e-8:
+            return min(1.0, max(0.0, (s_t - s_0) / (s_1 - s_0)))
+    return min(1.0, max(0.0, (t_frac - t_start) / max(1e-6, t_end - t_start)))
+
+
 # --------------------- Clock-Fraction WSD + SDE Critical-Batch Scaling
 def clock_wsd_schedule(
     step: int,
@@ -2784,6 +2967,8 @@ def clock_wsd_schedule(
     crit_batch_exp: float = 0.35,
     sde_ramp_steps: int = 32,
     wsd_shape: str = "linear",
+    anneal_end: float = 1.0,
+    anneal_lr_integral: bool = False,
 ):
     """Continuous clock-fraction WSD (`stable_end = 1 - wsd_decay`) + smooth SDE critical-batch compensation
     (`R_B ** crit_batch_exp` across the `262K -> 524K` Stage-3 batch-token doubling) + target annealing + MomCooldown.
@@ -2808,7 +2993,18 @@ def clock_wsd_schedule(
 
     lr = peak_lr * min(warm, wsd_f)
 
-    if t_frac <= anneal_start:
+    if anneal_lr_integral or anneal_end < 0.999999:
+        a_prog = anneal_progress_frac(
+            t_frac=t_frac,
+            t_start=anneal_start,
+            t_end=anneal_end,
+            use_lr_integral=bool(anneal_lr_integral),
+            wsd_shape=wsd_shape,
+            wsd_decay=wsd_decay,
+            min_lr_frac=min_lr_frac,
+        )
+        af = 1.0 - (1.0 - anneal_min) * a_prog
+    elif t_frac <= anneal_start:
         af = 1.0
     else:
         a_prog = min(1.0, max(0.0, (t_frac - anneal_start) / max(1e-6, 1.0 - anneal_start)))
@@ -2934,7 +3130,7 @@ def _extract_sub10_fast_parallel(src_toks, src_offs, src_dec, rank: int, world: 
 
 
 def _prep_eval_window(ids_np: np.ndarray, eval_len: int, bos_id: int, eos_id: int, device: torch.device):
-    """Pads `ids_np` (length `L <= eval_len`) to constant `eval_len` with `<eos>`-isolated 2048-tok segments.
+    """Pads `ids_np` (length `L <= eval_len`) to constant `eval_len` with `BN=64` tile-aligned `<eos>` segments.
     Because `cu_orig` ends at `L`, `build_doc_meta(cu_np, eval_len)` is 100% bit-identical on `[:L]` to unpadded `L`
     while keeping a constant `N == eval_len` tensor shape (`0` Inductor dynamic-shape recompilations!).
     """
@@ -2943,10 +3139,10 @@ def _prep_eval_window(ids_np: np.ndarray, eval_len: int, bos_id: int, eos_id: in
     if L < eval_len:
         ids_buf = np.full(eval_len, bos_id, dtype=np.int64)
         ids_buf[:L] = ids_np
-        pad_ends = list(range(L + 2048, eval_len, 2048))
+        pad_ends = list(range(L + 64, eval_len, 64))
         pad_ends.append(eval_len)
         cu_np = np.concatenate([cu_orig, np.asarray(pad_ends, dtype=np.int32)])
-        mx = max(int(mx_orig), min(2048, eval_len - L))
+        mx = max(int(mx_orig), min(64, eval_len - L))
     else:
         ids_buf = ids_np
         cu_np = cu_orig
@@ -3069,6 +3265,8 @@ def _run_main():
 
     retok_tmp_dir = None
     loader = None
+    fit_tok_proc = None
+    fit_tok_cfg_p = None
     _run_ok = False
     try:
         torch.manual_seed(args.seed)
@@ -3087,8 +3285,72 @@ def _run_main():
             M.compile_blocks()
             OZ.compile_optim_helpers()
 
+        _has_direct_toks = os.path.isfile(os.path.join(args.data, "tokens.bin"))
+        train_dir = args.data if _has_direct_toks else os.path.join(args.data, "train")
+        _data_root = os.path.dirname(os.path.abspath(train_dir)) if _has_direct_toks else args.data
+        tok_src_path = M.resolve_tokenizer_path(
+            os.path.join(_data_root, "tokenizer", "tokenizer.json"),
+            os.path.join(_data_root, "tokenizer.json"),
+        )
+        src_toks, src_offs = load_source_tokens(train_dir)
+        src_dec = SourceDecoder(tok_src_path)
+
+        meta_scanner = None
+        extra_disc_pre = None
         smoke_early = 0 < int(args.max_steps) <= 16
         if device.type == "cuda" and int(args.preflight) and not smoke_early:
+            if rank == 0 and not int(args.sub10_proxy):
+                meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
+                try:
+                    os.makedirs(args.out, exist_ok=True)
+                    if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+                        try:
+                            extra_disc_pre = ES.auto_discover_subsets(train_dir)
+                        except Exception:
+                            traceback.print_exc()
+                            extra_disc_pre = None
+                    extra_gz_p0 = list((extra_disc_pre or {}).get("paths", {}).values())
+                    tok_out_p0 = os.path.join(args.out, "custom_tok.json")
+                    fit_tok_cfg_p = os.path.join(args.out, f".fit_tok_cfg_{os.getpid()}.json")
+                    with open(fit_tok_cfg_p, "w", encoding="utf-8") as f_cfg:
+                        json.dump(
+                            {
+                                "train_dir": train_dir,
+                                "tok_src_path": tok_src_path,
+                                "out_tok_path": tok_out_p0,
+                                "target_vocab": int(args.target_vocab),
+                                "tok_fit_docs": int(args.tok_fit_docs),
+                                "seed": int(args.seed),
+                                "tok_fit_slice_toks": int(args.tok_fit_slice_toks),
+                                "tok_fit_max_mb": float(args.tok_fit_max_mb),
+                                "tok_fit_tc_frac": float(args.tok_fit_tc_frac),
+                                "extra_gz_paths": extra_gz_p0,
+                            },
+                            f_cfg,
+                        )
+                    f_env = dict(os.environ)
+                    f_env["CUDA_VISIBLE_DEVICES"] = ""
+                    f_env["PYTHONDONTWRITEBYTECODE"] = "1"
+                    f_env["TOKENIZERS_PARALLELISM"] = "false"
+                    f_env["OMP_NUM_THREADS"] = "1"
+                    f_env["MKL_NUM_THREADS"] = "1"
+                    f_env["OPENBLAS_NUM_THREADS"] = "1"
+                    f_env["LOCAL_RANK"] = "fit0"
+                    f_env.pop("RANK", None)
+                    f_env.pop("WORLD_SIZE", None)
+                    fit_tok_proc = subprocess.Popen(
+                        [sys.executable, "-u", os.path.abspath(__file__), "--fit-tok-json", fit_tok_cfg_p],
+                        env=f_env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        close_fds=True,
+                    )
+                except Exception:
+                    traceback.print_exc()
+                    fit_tok_proc = None
+
             T_pf = int(args.seq_len)
             B_pf = max(world, (int(args.batch) // world) * world)
             mult_pf = 2 if int(args.stage3_double_batch) > 0 else 1
@@ -3131,18 +3393,7 @@ def _run_main():
                 )
             torch.manual_seed(args.seed)
 
-        _has_direct_toks = os.path.isfile(os.path.join(args.data, "tokens.bin"))
-        train_dir = args.data if _has_direct_toks else os.path.join(args.data, "train")
-        _data_root = os.path.dirname(os.path.abspath(train_dir)) if _has_direct_toks else args.data
-        tok_src_path = M.resolve_tokenizer_path(
-            os.path.join(_data_root, "tokenizer", "tokenizer.json"),
-            os.path.join(_data_root, "tokenizer.json"),
-        )
-        src_toks, src_offs = load_source_tokens(train_dir)
-        src_dec = SourceDecoder(tok_src_path)
-
         # 1. Canonical [B][15m-sub10] fast ~2s tokens.bin filter OR async streaming metadata scan on rank 0
-        meta_scanner = None
         raw_meta_pre = None
         meta_s_pre = 0.0
         meta_err_pre = None
@@ -3209,38 +3460,56 @@ def _run_main():
                     dist.broadcast_object_list(sub_idx_bcast, src=0)
                 if sub_idx_bcast[0] is not None:
                     src_offs = src_offs[sub_idx_bcast[0]]
-        else:
-            meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s) if rank == 0 else None
+        elif meta_scanner is None and rank == 0:
+            meta_scanner = AsyncMetadataScanner(train_dir, len(src_offs), timeout_s=args.meta_timeout_s)
 
         pre_hold_src = set()
 
         # 2. Fit IsoHomoCopyTikTok BPE (`V=32,768`, `4200 x 4K` + `10% <tool_call>`) strictly on `--data/train`
         t_tok0 = time.perf_counter()
-        extra_disc_pre = None
         tok_err_bcast = [None]
         if rank == 0:
             try:
                 os.makedirs(args.out, exist_ok=True)
-                if int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
-                    try:
-                        extra_disc_pre = ES.auto_discover_subsets(train_dir)
-                    except Exception:
-                        traceback.print_exc()
-                        extra_disc_pre = None
-                extra_gz_p = list((extra_disc_pre or {}).get("paths", {}).values())
                 tok_out_tmp = os.path.join(args.out, "custom_tok.json")
-                ctok = fit_copy_tokenizer(
-                    src_toks, src_offs, src_dec,
-                    target_vocab=args.target_vocab,
-                    fit_docs=args.tok_fit_docs,
-                    seed=args.seed,
-                    exclude_src_set=pre_hold_src,
-                    slice_toks=args.tok_fit_slice_toks,
-                    max_mb=args.tok_fit_max_mb,
-                    tc_frac=args.tok_fit_tc_frac,
-                    extra_gz_paths=extra_gz_p,
-                )
-                ctok.save(tok_out_tmp)
+                fit_tok_done = False
+                if fit_tok_proc is not None:
+                    out_ft, _ = fit_tok_proc.communicate()
+                    rc_ft = fit_tok_proc.returncode
+                    fit_tok_proc = None
+                    if fit_tok_cfg_p is not None:
+                        try:
+                            os.unlink(fit_tok_cfg_p)
+                        except OSError:
+                            pass
+                        fit_tok_cfg_p = None
+                    if out_ft:
+                        print(out_ft, end="" if out_ft.endswith("\n") else "\n", flush=True)
+                    if rc_ft == 0 and os.path.isfile(tok_out_tmp):
+                        ctok = M.CopyTikTok.load(tok_out_tmp)
+                        fit_tok_done = True
+                    else:
+                        print(f"[fit_tok_overlap] worker rc={rc_ft}; falling back inline", flush=True)
+                if not fit_tok_done:
+                    if extra_disc_pre is None and int(args.extra_enable) and float(args.extra_p_max) > 0.0 and ES is not None:
+                        try:
+                            extra_disc_pre = ES.auto_discover_subsets(train_dir)
+                        except Exception:
+                            traceback.print_exc()
+                            extra_disc_pre = None
+                    extra_gz_p = list((extra_disc_pre or {}).get("paths", {}).values())
+                    ctok = fit_copy_tokenizer(
+                        src_toks, src_offs, src_dec,
+                        target_vocab=args.target_vocab,
+                        fit_docs=args.tok_fit_docs,
+                        seed=args.seed,
+                        exclude_src_set=pre_hold_src,
+                        slice_toks=args.tok_fit_slice_toks,
+                        max_mb=args.tok_fit_max_mb,
+                        tc_frac=args.tok_fit_tc_frac,
+                        extra_gz_paths=extra_gz_p,
+                    )
+                    ctok.save(tok_out_tmp)
             except BaseException as exc:
                 traceback.print_exc()
                 tok_err_bcast = [repr(exc)]
@@ -3257,11 +3526,12 @@ def _run_main():
             src_toks, src_offs, src_dec, ctok, args, rank, world, use_ddp
         )
         tagger = ToolArgsTokenTagger(ctok)
-        cats_mmap, pretag_s = pretag_corpus_parallel(
+        cats_mmap, span_ref_mmap, pretag_s = pretag_corpus_parallel(
             toks, offs, tagger, ctok.eos_id, retok_tmp_dir, rank, world, use_ddp,
             tok_json_path=os.path.join(args.out, "custom_tok.json"),
+            need_span_ref=bool(args.win_local_cats),
         )
-        qmc_cs64 = build_qmc_utility_cs64(cats_mmap) if int(args.win_qmc) else None
+        arg_blk_pref = build_arg_blk_pref(cats_mmap) if bool(args.arg_qmc_win) else None
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
         # 4. Join overlapped metadata scan + Within-Repo PPS (pure fraction) + Unseen Holdout Split
@@ -3310,6 +3580,24 @@ def _run_main():
                     prefer_res1=bool(args.val_res1_only),
                 )
                 holdout_set = set(holdout_docs)
+                est_wide64_prim = 0.0
+                if bool(args.horizon_wide64):
+                    prim_sh = (
+                        max(0.50, 1.0 - 0.39 * float(args.extra_p_max))
+                        if (int(args.extra_enable) and float(args.extra_p_max) > 0.0)
+                        else 1.0
+                    )
+                    if int(args.max_steps) > 0:
+                        b_eff_h = max(world, (int(args.batch) // max(1, world)) * max(1, world))
+                        est_wide64_prim = float(args.max_steps) * float(b_eff_h) * float(args.seq_len) * prim_sh
+                    else:
+                        raw_b_env = float(os.environ.get("SPEEDRUN_BUDGET_SECONDS", "0") or 0.0)
+                        hw_cap = max(60.0, raw_b_env - (180.0 if raw_b_env >= 7200.0 else 65.0)) if raw_b_env > 0.0 else 0.0
+                        tw_est = float(args.target_train_wall) if float(args.target_train_wall) > 0.0 else hw_cap
+                        if hw_cap > 0.0 and tw_est > 0.0:
+                            tw_est = min(tw_est, hw_cap)
+                        train_s_est = max(60.0, tw_est - 102.0 - float(args.post_reserve_s))
+                        est_wide64_prim = train_s_est * 600000.0 * prim_sh
                 p_inc, repo_ids, sel_stats = compute_selection_plan(
                     offs, meta, prompt_hashes, holdout_set,
                     T=args.seq_len,
@@ -3326,6 +3614,7 @@ def _run_main():
                     adaptive_multi_win=bool(args.adaptive_multi_win),
                     ctx_warmup=int(args.ctx_warmup),
                     uninvert_sampler=bool(args.uninvert_sampler),
+                    wide64_prim_toks=est_wide64_prim,
                 )
                 if args.phase2_frac > 0.0:
                     p_inc_p1, _, sel_stats_p1 = compute_selection_plan(
@@ -3514,7 +3803,11 @@ def _run_main():
             if float(args.anneal_min_dead) >= 0.0
             else (1.0 if anneal_min >= 0.999 else 0.25)
         )
-        anneal_min_src = 1.0 if anneal_min >= 0.999 else max(0.50, float(anneal_min))
+        anneal_min_src = (
+            float(args.anneal_min_src)
+            if float(args.anneal_min_src) >= 0.0
+            else (1.0 if anneal_min >= 0.999 else max(0.50, float(anneal_min)))
+        )
 
         ctok_save_err = [None]
         if rank == 0:
@@ -3878,8 +4171,8 @@ def _run_main():
                     layer_windows=m_layer_windows,
                     win_jitter=bool(args.win_jitter),
                     adaptive_multi_win=bool(args.adaptive_multi_win),
-                    win_qmc=bool(args.win_qmc),
-                    qmc_cs64=qmc_cs64,
+                    arg_qmc_win=bool(args.arg_qmc_win),
+                    arg_blk_pref=arg_blk_pref,
                 )
 
             epoch_cache = {}
@@ -4014,12 +4307,26 @@ def _run_main():
 
             head_works = []
 
+            use_lrint_anneal = bool(args.anneal_lr_integral)
+            anneal_end_eff = float(args.anneal_end)
+
             def compute_aux_schedules(t_frac: float, af_cur: float):
                 if t_frac <= args.anneal_start:
                     af_dead = 1.0
                     af_src = 1.0
                 else:
-                    a_prog = min(1.0, max(0.0, (t_frac - args.anneal_start) / max(1e-6, 1.0 - args.anneal_start)))
+                    if use_lrint_anneal or anneal_end_eff < 0.999999:
+                        a_prog = anneal_progress_frac(
+                            t_frac=t_frac,
+                            t_start=float(args.anneal_start),
+                            t_end=anneal_end_eff,
+                            use_lr_integral=use_lrint_anneal,
+                            wsd_shape=str(args.wsd_shape),
+                            wsd_decay=float(args.wsd_decay),
+                            min_lr_frac=float(args.min_lr_frac),
+                        )
+                    else:
+                        a_prog = min(1.0, max(0.0, (t_frac - args.anneal_start) / max(1e-6, 1.0 - args.anneal_start)))
                     af_dead = 1.0 - (1.0 - anneal_min_dead) * a_prog
                     af_src = 1.0 - (1.0 - anneal_min_src) * a_prog
 
@@ -4063,8 +4370,8 @@ def _run_main():
                 vf = valid.to(torch.float32)
                 cat_raw = cat_tgt.long()
                 cat_idx = (cat_raw & 0x0F).clamp_max(8)
-                q3 = (cat_raw >> 4) & 0x07
-                vf_ramp = torch.where(q3 == 0, vf, vf * (q3.to(torch.float32) * 0.125))
+                q4 = (cat_raw >> 4) & 0x0F
+                vf_ramp = torch.where(q4 == 0, vf, vf * (q4.to(torch.float32) * (1.0 / 16.0)))
                 af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur = compute_aux_schedules(t_frac_cur, af_cur)
                 rs_reg = _reg_scale(t_frac_cur)
                 model.set_reg_rates(
@@ -4083,7 +4390,7 @@ def _run_main():
                     + w7_cur * w_copy_lut
                 )
                 w_tot = w_lut_cur.index_select(0, cat_idx) * vf_ramp
-                a_mask = (((cat_idx == 6) | (cat_idx == 7)) & (q3 == 0)).to(torch.float32) * vf
+                a_mask = (((cat_idx == 6) | (cat_idx == 7)) & (q4 == 0)).to(torch.float32) * vf
 
                 if beta_conj_cur > 0.0:
                     raw_phi = phi_lut_gpu.index_select(0, tgt)
@@ -4226,6 +4533,7 @@ def _run_main():
             # active when `extra_start_frac` begins (avoiding Stage-1 -> Stage-2 queue wipe).
             extra_stream = None
             extra_stopped = False
+            extra_stop_step = -1
             max_extra_T = max(int(s[0]) for s in stages)
             init_extra_T = int(stages[0][0])
             ex_st_f = float(args.extra_start_frac)
@@ -4254,7 +4562,7 @@ def _run_main():
                 )
                 if _es.start():
                     ex_p0 = 0.0 if ex_st_f > 0.0 else float(args.extra_p_max)
-                    _es.set_prob(ex_p0)
+                    _es.set_prob(ex_p0, effective_step=0)
                     extra_stream = _es
                     if rank == 0:
                         print(
@@ -4268,8 +4576,8 @@ def _run_main():
             # Unclocked kernel/allocator warmup across distinct per-rank token shapes (`N_s = (B_s // world) * T_s`)
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()} if use_mtp else None
-            win_offs = offs if int(args.win_scoped_copy) else None
-            win_canon = tagger.canon_lut if int(args.win_scoped_copy) else None
+            win_offs = offs if int(args.win_local_cats) else None
+            win_span_ref = span_ref_mmap if int(args.win_local_cats) else None
             use_cs_ramp = bool(args.copysafe_ramp)
             seen_N_warm = set()
             for s_i, (T_s, B_s, _) in enumerate(stages):
@@ -4284,7 +4592,7 @@ def _run_main():
                 warm_loader = StageLoader(
                     toks, cats_mmap, T_s, B_s, rank, world, m_seed + 1000,
                     ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
-                    offs=win_offs, canon_lut=win_canon, copysafe_ramp=use_cs_ramp,
+                    offs=win_offs, span_ref_mmap=win_span_ref, copysafe_ramp=use_cs_ramp,
                 )
                 for _ in range(n_warm):
                     b_warm = warm_loader.next(device)
@@ -4310,7 +4618,8 @@ def _run_main():
                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                 start_ep=0, start_frac=0.0,
                 extra_stream=extra_stream,
-                offs=win_offs, canon_lut=win_canon, copysafe_ramp=use_cs_ramp,
+                offs=win_offs, span_ref_mmap=win_span_ref, copysafe_ramp=use_cs_ramp,
+                start_step=1,
             )
             first_batch = loader.next(device)
 
@@ -4425,6 +4734,8 @@ def _run_main():
                     crit_batch_exp=args.crit_batch_exp,
                     sde_ramp_steps=args.sde_ramp_steps,
                     wsd_shape=str(args.wsd_shape),
+                    anneal_end=anneal_end_eff,
+                    anneal_lr_integral=use_lrint_anneal,
                 )
                 ratio = lr_cur / max(1e-12, peak_lr)
                 adam_lr_cur = peak_adam_lr * ratio
@@ -4475,27 +4786,31 @@ def _run_main():
                         ex_sr = max(0.0, float(args.extra_ramp_frac))
                         ex_a0 = float(args.extra_anneal_start)
                         ex_a1 = max(ex_a0 + 1e-4, float(args.extra_anneal_end))
-                        if t_sync_frac >= ex_a1:
-                            extra_stream.set_prob(0.0)
-                            extra_stream.stop()
-                            extra_stopped = True
+                        eff_ex_step = step + 6
+                        if extra_stop_step >= 0:
+                            if step >= extra_stop_step:
+                                extra_stream.stop()
+                                extra_stopped = True
+                        elif t_sync_frac >= ex_a1:
+                            extra_stream.set_prob(0.0, effective_step=eff_ex_step)
+                            extra_stop_step = eff_ex_step + 2
                             if rank == 0:
                                 print(
-                                    f"[extra {arm_name}] cooldown reached t={t_sync_frac:.3f} step={step} -> "
+                                    f"[extra {arm_name}] cooldown reached t={t_sync_frac:.3f} step={step} (eff={eff_ex_step}) -> "
                                     f"100% /data/train ({extra_stream.stats_str()})",
                                     flush=True,
                                 )
                         elif t_sync_frac < ex_s0:
-                            extra_stream.set_prob(0.0)
+                            extra_stream.set_prob(0.0, effective_step=eff_ex_step)
                         elif ex_sr > 1e-6 and t_sync_frac < ex_s0 + ex_sr:
                             u_r = min(1.0, max(0.0, (t_sync_frac - ex_s0) / ex_sr))
-                            extra_stream.set_prob(float(args.extra_p_max) * u_r)
+                            extra_stream.set_prob(float(args.extra_p_max) * u_r, effective_step=eff_ex_step)
                         elif t_sync_frac > ex_a0:
                             u_ex = min(1.0, max(0.0, (t_sync_frac - ex_a0) / (ex_a1 - ex_a0)))
                             p_ex = float(args.extra_p_max) * 0.5 * (1.0 + math.cos(math.pi * u_ex))
-                            extra_stream.set_prob(p_ex)
+                            extra_stream.set_prob(p_ex, effective_step=eff_ex_step)
                         else:
-                            extra_stream.set_prob(float(args.extra_p_max))
+                            extra_stream.set_prob(float(args.extra_p_max), effective_step=eff_ex_step)
                     if swa_every > 0 and (step % swa_every == 0) and t_sync_frac >= swa_start:
                         opt.update_swa(include_late=(t_sync_frac >= swa_late_start))
                     if ema_every > 0 and (step % ema_every == 0) and t_sync_frac >= ema_start:
@@ -4583,7 +4898,8 @@ def _run_main():
                             ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                             start_ep=0, start_frac=0.0,
                             extra_stream=extra_stream,
-                            offs=win_offs, canon_lut=win_canon, copysafe_ramp=use_cs_ramp,
+                            offs=win_offs, span_ref_mmap=win_span_ref, copysafe_ramp=use_cs_ramp,
+                            start_step=step + 1,
                         )
                         if rank == 0:
                             print(
@@ -4644,7 +4960,8 @@ def _run_main():
                                 ctok.bos_id, ctok.eos_id, args.work_match_block, epoch_cache, pack_fn,
                                 start_ep=ep_next, start_frac=frac_next,
                                 extra_stream=extra_stream,
-                                offs=win_offs, canon_lut=win_canon, copysafe_ramp=use_cs_ramp,
+                                offs=win_offs, span_ref_mmap=win_span_ref, copysafe_ramp=use_cs_ramp,
+                                start_step=step + 1,
                             )
                             if rank == 0:
                                 print(
@@ -4706,20 +5023,13 @@ def _run_main():
                 if swa_n_tot >= 1:
                     cand_names.append("swa")
                     cand_names.append("swa_sph")
-                    cand_names.append("swa_sph07")
-                    cand_names.append("swa_sph05")
-                    cand_names.append("blend_swa_final")
                 if swa_late_n_tot >= 1:
                     cand_names.append("swa_late")
-                    cand_names.append("swa_late_sph")
                 if ema_n_tot >= 1:
                     cand_names.append("ema_fast")
                     cand_names.append("ema_slow")
-                    cand_names.append("ema_slow_sph")
-                    cand_names.append("ema_slow_sph075")
                     if swa_n_tot >= 1:
                         cand_names.append("blend_swa_ema")
-                        cand_names.append("blend_swa_ema_sph")
 
                 cand_scores = {"final": bpb_final}
                 cand_syn = {"final": syn_final}
@@ -4998,6 +5308,17 @@ def _run_main():
             raise RuntimeError(f"Rank-0 finalization failed: {fin_err[0]}")
         _run_ok = True
     finally:
+        if fit_tok_proc is not None and fit_tok_proc.poll() is None:
+            try:
+                fit_tok_proc.kill()
+                fit_tok_proc.wait(timeout=1.0)
+            except Exception:
+                pass
+        if fit_tok_cfg_p is not None:
+            try:
+                os.unlink(fit_tok_cfg_p)
+            except OSError:
+                pass
         if loader is not None:
             loader.stop()
         if device.type == "cuda":
@@ -5018,7 +5339,34 @@ def _run_main():
                 pass
 
 
+def _run_fit_tok_worker(cfg_path: str):
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    src_toks, src_offs = load_source_tokens(cfg["train_dir"])
+    src_dec = SourceDecoder(cfg["tok_src_path"])
+    ctok = fit_copy_tokenizer(
+        src_toks,
+        src_offs,
+        src_dec,
+        target_vocab=int(cfg["target_vocab"]),
+        fit_docs=int(cfg["tok_fit_docs"]),
+        seed=int(cfg["seed"]),
+        exclude_src_set=set(),
+        slice_toks=int(cfg["tok_fit_slice_toks"]),
+        max_mb=float(cfg["tok_fit_max_mb"]),
+        tc_frac=float(cfg["tok_fit_tc_frac"]),
+        extra_gz_paths=list(cfg.get("extra_gz_paths") or []),
+    )
+    out_p = cfg["out_tok_path"]
+    tmp_p = out_p + f".tmp.{os.getpid()}"
+    ctok.save(tmp_p)
+    os.replace(tmp_p, out_p)
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--fit-tok-json":
+        _run_fit_tok_worker(sys.argv[2])
+        return
     _run_main()
 
 
