@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "505287ad379a7b9e27adf4ff4f940d2e34070a4f862dec43d7132c78d8c0819f",
+  "seed1_submission_sha256": "5d3c96b9562b59baada76aac7d1a2b747c02a15aa55ebbdc847c5a6e0a2f27c4",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": false,
+  "notes": "[V2][130m] K4c: BlockAttnRes stride 3 -> 6 (n_layers_per_attn_res_block = 6), FRAC=0.1, seed 0 (#04ccef4)"
+}
