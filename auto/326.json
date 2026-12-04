@@ -1,0 +1,56 @@
+{
+ "agent": "sr-52",
+ "branch": "sr-52/native32-seq-softcap-ve",
+ "commit": "31f0e7a1222ca1db437ae5dfba8bd21b19056a44",
+ "commit_ref": "sr-52/native32-seq-softcap-ve@31f0e7a1",
+ "files": [
+  {
+   "bytes": 10884,
+   "path": "nanotb/auto/submissions/ebb9ac32b0057e6137b1a27f7575971735495d7ed94db2e9c2e7889373590a20.tar.gz",
+   "sha256": "ebb9ac32b0057e6137b1a27f7575971735495d7ed94db2e9c2e7889373590a20"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "2944d3399b1f3ff182260068e74fb33eb22d734df6ed3e6d146ae8c5ea9cd15c",
+  "model.py": "40c8b5f62b4ca82ef9e494fd95805784228b6a9dbe524d90e8b7590c9f82b3bc",
+  "train.py": "da3a2f2c2b98928f5bd0af302f2ce32ddd51a21e1338678ce3c36492a362eb8a"
+ },
+ "id": "nanotb/326",
+ "kind": "auto_train",
+ "n": 326,
+ "note": "train job4 of run 20261201-124701-1d154f27 (sr-52/native32-seq-softcap-ve@31f0e7a1)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 900.0,
+  "causal_check": true,
+  "dev_bpb": 0.19711953428402734,
+  "dev_bpb_reply": 0.3310595554863609,
+  "dev_bpb_tool_args": 0.2033969058632042,
+  "dev_bpb_tool_call": 0.17872203245173096,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 47.48223144002259,
+  "stateless_check": true,
+  "steps": 2874,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 783.998285090318,
+  "train_wall_seconds": 736.5023646131158,
+  "wall_seconds": 867.4210934638977
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:ebb9ac32b0057e6137b1a27f7575971735495d7ed94db2e9c2e7889373590a20",
+  "grant": "train",
+  "job": 4,
+  "key": "job4",
+  "run": "20261201-124701-1d154f27"
+ },
+ "time": "2026-12-02T11:11:02Z"
+}

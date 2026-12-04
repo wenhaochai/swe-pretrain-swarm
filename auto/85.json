@@ -1,0 +1,59 @@
+{
+ "agent": "sr-05",
+ "branch": "sr-05/exp02-hybrid-linehomo-pointer-rendercopy-3ts",
+ "commit": "7bba0a24e84841762f8998649edaca142e46742c",
+ "commit_ref": "sr-05/exp02-hybrid-linehomo-pointer-rendercopy-3ts@7bba0a24",
+ "files": [
+  {
+   "bytes": 99962,
+   "path": "nanotb/auto/submissions/6aa9dbbcde9ca6229a095f8353b816831536a18c9c701a73166b6f34a3578c91.tar.gz",
+   "sha256": "6aa9dbbcde9ca6229a095f8353b816831536a18c9c701a73166b6f34a3578c91"
+  }
+ ],
+ "files_sha256": {
+  "calibrate.py": "219880b28bf01428c1249ea541c244fe52eb125640e2e100bcb284d6c10d3aad",
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "model.py": "c8d4b4e29310a97710663fd9942e88167f71de5857a4a31ca502ab00fd503363",
+  "optim_zero1.py": "c93c3bb4b9fbf75c52ebe6e04b661499ab6860a6591152228f8ecb04b061e8aa",
+  "pointer.py": "52c8d8ad42d1d6dca4abf6d53847cf5cfad9f47f06c880d3d2a8f08aaf9eca8b",
+  "rendercopy.py": "7295e49e0e597f10945bbabd321b04cd2e93e4551e4d3681cdbcc5e3da618599",
+  "train.py": "b7824a8359f6efb6b00965a150e06eecc4280356498a3a3523b658d6a2d1485a",
+  "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2"
+ },
+ "id": "nanotb/85",
+ "kind": "auto_train",
+ "n": 85,
+ "note": "train job1 of run 20261201-012522-7f3cb556 (sr-05/exp02-hybrid-linehomo-pointer-rendercopy-3ts@7bba0a24)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.16265921272029812,
+  "dev_bpb_reply": 0.2988523363575584,
+  "dev_bpb_tool_args": 0.16232230166228423,
+  "dev_bpb_tool_call": 0.14395223313965722,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 153.3122115971055,
+  "steps": 2812,
+  "target": 0.1,
+  "total_seconds": 1008.1834963229485,
+  "train_wall_seconds": 854.8657217188738,
+  "wall_seconds": 1008.1928381919861
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:6aa9dbbcde9ca6229a095f8353b816831536a18c9c701a73166b6f34a3578c91",
+  "grant": "train",
+  "job": 1,
+  "key": "job1",
+  "run": "20261201-012522-7f3cb556"
+ },
+ "time": "2026-12-01T06:29:40Z"
+}

@@ -1,0 +1,64 @@
+{
+ "agent": "sr-60",
+ "branch": "sr-60/exp15-k3-crossfamily-inkling2-hydra-mhgau-6h",
+ "commit": "3881a87a3abf41d6fcab1431390b78f9f39d3444",
+ "commit_ref": "sr-60/exp15-k3-crossfamily-inkling2-hydra-mhgau-6h@3881a87a",
+ "files": [
+  {
+   "bytes": 153704,
+   "path": "nanotb/auto/submissions/5a8eac8ae017e9ba2a21abb12e0e74b7febf23e66e3b629cda3154d4ea8df6c6.tar.gz",
+   "sha256": "5a8eac8ae017e9ba2a21abb12e0e74b7febf23e66e3b629cda3154d4ea8df6c6"
+  }
+ ],
+ "files_sha256": {
+  "atomic_tagger.py": "d474c9a423792c007593fde80a4a6796e6296a5a5d8f2acba7c178aafa2eb432",
+  "bpe_buffer.py": "4b28ad94298919147b1854cc197261764359d918cb3f2be3fe10111d0753016b",
+  "budget.json": "d67d4e0cca105a6599b84f0aa8bf43a820d856c7a8b91ca655aa771b0f41cd40",
+  "cuda_kernels.py": "f725cbd399679645fb66a333ed320b2e70ff120cb5428f4aae3ca2c4159fff2c",
+  "extra_stream.py": "1d28ebfe030fb8fd0ca36be19e464962a2109ac51939462cd968aa3efaec5356",
+  "inkling_attn_fused.py": "a2b4dfac45228ee62056b6f47f08f31e273bce0ac56dc58c1b60b86233abefa8",
+  "inkling_attnres.py": "908c911290d834f50a4073ad863399a99016db450b365e3aa6b1d8d4df6f6d0e",
+  "inkling_ckpt.py": "7f475f3946dfc081653066711e66e6b1c42c0d5740978b72052ac24982c9bd8d",
+  "inkling_sconv.py": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+  "inkling_split_band_attn.py": "968863625dc95e7c6f9cc6333f10835307a3b1a08545696d31bba35893fb6f88",
+  "inkling_static_sconv.py": "0b218160f74a0f4b5c0647eecf9fb7e31eb8bf8113340d92e83000b0c6d50896",
+  "lexical.py": "c1c6bc1b3c5ac2bb6d320ed951feefff3c1e8fd1dd091a0eb6359f80177d993c",
+  "model.py": "b2fe7449d640c42c4c36beb38772031fb3f0fa0308cfb190094160740cddcb8f",
+  "optim_zero1.py": "6c77c775df257ff432aa5c380a85b8ce379b4d38dfc14302480e1c37f80db383",
+  "short_decode.py": "cb748534a77b0cb3f42dc1040b93db3b70059dba88297198a110619138e52908",
+  "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+  "train.py": "f88cfaeffbfc77e13ace52a281d7dce1b5704bf45bbb4dd6d2ae35dce15401f6",
+  "triton_kernels.py": "3f2daba5f1bd95db19bab3831d6226003ad520f0fafd0354dd566fbaa6868552",
+  "work_split.py": "5c8c927e9d39cd0cb2cd347541846c4c52e0d4647648151774a51d5aee1a1def"
+ },
+ "id": "nanotb/472",
+ "kind": "auto_train",
+ "n": 472,
+ "note": "train job4 of run 20261201-031651-d98cee01 (sr-60/exp15-k3-crossfamily-inkling2-hydra-mhgau-6h@3881a87a)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 21600.0,
+  "error": "RuntimeError: train.py exited with code 1 after 14727.66 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "steps": 14778,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": 14727.655500086024,
+  "wall_seconds": 14731.834913730621
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:5a8eac8ae017e9ba2a21abb12e0e74b7febf23e66e3b629cda3154d4ea8df6c6",
+  "grant": "train",
+  "job": 4,
+  "key": "job4",
+  "run": "20261201-031651-d98cee01"
+ },
+ "time": "2026-12-03T15:11:04Z"
+}

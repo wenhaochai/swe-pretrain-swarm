@@ -1,0 +1,57 @@
+{
+ "agent": "sr-48",
+ "branch": "sr-48/qwen15-control",
+ "commit": "6dcaaceb0cf65f7d0d2046e9e32d9c9f253c7e24",
+ "commit_ref": "sr-48/qwen15-control@6dcaaceb",
+ "files": [
+  {
+   "bytes": 10917,
+   "path": "nanotb/auto/submissions/1d808b3593e0d52949a69a6a0b61ca220aac0605adaf3f2d30dbbf4b109a69a0.tar.gz",
+   "sha256": "1d808b3593e0d52949a69a6a0b61ca220aac0605adaf3f2d30dbbf4b109a69a0"
+  }
+ ],
+ "files_sha256": {
+  "codec.py": "9a6b276861b3f0bf1ac604c73c43212a732c6259eca0f2aaf066697f49c648e3",
+  "data.py": "45012471e01c7e565c4bc67d55089a41fef53e53538186af64d6a91f4321aee6",
+  "model.py": "1cbcd985b06e8bfedab3af3bfdb36f915e1a99461a0936251615bca320fbffca",
+  "train.py": "7c367de19e9adc757502f763bbf9723257e96f549e34e9281553c09cd3236314"
+ },
+ "id": "nanotb/233",
+ "kind": "auto_train",
+ "n": 233,
+ "note": "train job0 of run 20261201-230239-6b87595d (sr-48/qwen15-control@6dcaaceb)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.9545345890227697,
+  "dev_bpb_reply": 0.9908522826512793,
+  "dev_bpb_tool_args": 1.066848237736859,
+  "dev_bpb_tool_call": 0.9495461260594411,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 23.5209459180478,
+  "stateless_check": true,
+  "steps": 21271,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 630.48101592483,
+  "train_wall_seconds": 606.9152056628373,
+  "wall_seconds": 630.5027456283569
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:1d808b3593e0d52949a69a6a0b61ca220aac0605adaf3f2d30dbbf4b109a69a0",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-230239-6b87595d"
+ },
+ "time": "2026-12-02T01:25:09Z"
+}

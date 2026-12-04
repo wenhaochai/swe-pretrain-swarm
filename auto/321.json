@@ -1,0 +1,69 @@
+{
+ "agent": "sr-66",
+ "branch": "sr-66/exp07b-c60m-heterok2-softcap-pema-extra-vramguard",
+ "commit": "ea1f729a4e65c42a2720e46d808d11710f3c5ab3",
+ "commit_ref": "sr-66/exp07b-c60m-heterok2-softcap-pema-extra-vramguard@ea1f729a",
+ "files": [
+  {
+   "bytes": 130583,
+   "path": "nanotb/auto/submissions/90b62a474af55a17439842e999f94ee4f7adbcaa1fc2fe8f6bd77c4a23a65b1f.tar.gz",
+   "sha256": "90b62a474af55a17439842e999f94ee4f7adbcaa1fc2fe8f6bd77c4a23a65b1f"
+  }
+ ],
+ "files_sha256": {
+  "atomic_tagger.py": "d474c9a423792c007593fde80a4a6796e6296a5a5d8f2acba7c178aafa2eb432",
+  "bpe_buffer.py": "4b28ad94298919147b1854cc197261764359d918cb3f2be3fe10111d0753016b",
+  "budget.json": "ba9a471e4271088fe1cf972e654cc08a794b152c68dfc9b9b77a8649f04804f4",
+  "cuda_kernels.py": "41d4964452a15649a6e1b8ecb3392633fdee91019a4fec044a87515d97934618",
+  "extra_stream.py": "7424fbbf0b5b250b245c5cb59b60d2eb75ebcbe9f123e727bf75dcaa5bc8d26c",
+  "lexical.py": "c1c6bc1b3c5ac2bb6d320ed951feefff3c1e8fd1dd091a0eb6359f80177d993c",
+  "model.py": "1850e1d497b0f50d1418f0f2156c5f705f7e1ff267e98092f3d7331472e5dec6",
+  "optim_muonh.py": "c24740da04550a8f14996c1a245195a26862bfac5cbd23491e6fe67176d5e81a",
+  "optim_zero1.py": "457f8aa446ab42290b8e50e2e01cac473b4a6d5056b27945f1ce154101713a7a",
+  "qwen3_trainer.py": "47f7c6353371f7198d353ab660524c62326bccf6c6e9c7fe6e4d22eda0f57363",
+  "qwen3_ve.py": "1ad59c600d854d1130b95ac3eb4ad73cc1a2b737c863a95f96543514cf7bf4a6",
+  "short_decode.py": "cb748534a77b0cb3f42dc1040b93db3b70059dba88297198a110619138e52908",
+  "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+  "train.py": "264cd3cb6cbc11e1a5884920e864c3186e1c128c89e7681fb3ee218e7b64405b",
+  "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2",
+  "work_split.py": "5c8c927e9d39cd0cb2cd347541846c4c52e0d4647648151774a51d5aee1a1def"
+ },
+ "id": "nanotb/321",
+ "kind": "auto_train",
+ "n": 321,
+ "note": "train job6 of run 20261201-031709-623ac38b (sr-66/exp07b-c60m-heterok2-softcap-pema-extra-vramguard@ea1f729a)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.1325331865730476,
+  "dev_bpb_reply": 0.2500366888709295,
+  "dev_bpb_tool_args": 0.12940659503902308,
+  "dev_bpb_tool_call": 0.11639334368351355,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 70.32215027161874,
+  "stateless_check": true,
+  "steps": 9467,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 3409.6862375116907,
+  "train_wall_seconds": 3339.3354161609896,
+  "wall_seconds": 3488.61541557312
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:90b62a474af55a17439842e999f94ee4f7adbcaa1fc2fe8f6bd77c4a23a65b1f",
+  "grant": "train",
+  "job": 6,
+  "key": "job6",
+  "run": "20261201-031709-623ac38b"
+ },
+ "time": "2026-12-02T10:40:37Z"
+}

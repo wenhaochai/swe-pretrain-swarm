@@ -1,0 +1,53 @@
+{
+ "agent": "sr-51",
+ "branch": "sr-51/inkling2-prebias-fused",
+ "commit": "86818b0949c9ab1e9e6b500245e7ce002fc8afb7",
+ "commit_ref": "sr-51/inkling2-prebias-fused@86818b09",
+ "files": [
+  {
+   "bytes": 31098,
+   "path": "nanotb/auto/submissions/ad64c3a89e6234fd6713aeeac863b4186b0f26003521ae95511482890795ece6.tar.gz",
+   "sha256": "ad64c3a89e6234fd6713aeeac863b4186b0f26003521ae95511482890795ece6"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+  "inkling_attn_fused.py": "0c05ba791db81cee8c277a38d144f82ab31177a519163e8ac89bbdb2737177fe",
+  "inkling_attnres.py": "2581f81d12399684c85afdd7fd9ecba0b5df318b49b953c6e33e1bb35cc8a7a8",
+  "inkling_ckpt.py": "b17c9ff871e8ede15b4b5bc28ba3a4ff5a8842eb9188668980e0b0631006a8c9",
+  "inkling_sconv.py": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+  "marginal.py": "72d3fc0030f60ea8f38c0199dbe5797f882173eca25b576450e80a7541b2f915",
+  "model.py": "c194b2928bce9aa6d18a20509ab0d1614f96c1325c70b0e287ce084020e95a8c",
+  "train.py": "3e36dade7dd389e35d596107ecd2820d2e8b6e71da584a2f2e263190106f64d9"
+ },
+ "id": "nanotb/359",
+ "kind": "auto_train",
+ "n": 359,
+ "note": "train job3 of run 20261201-124658-e699d049 (sr-51/inkling2-prebias-fused@86818b09)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: score workers failed with exit codes [1, 1, 1, 1, 1, 1, 1, 1]",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": 7.908958041807637,
+  "steps": 4959,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 6620.742957773153,
+  "train_wall_seconds": 6612.812729022,
+  "wall_seconds": 6621.857476472855
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:ad64c3a89e6234fd6713aeeac863b4186b0f26003521ae95511482890795ece6",
+  "grant": "train",
+  "job": 3,
+  "key": "job3",
+  "run": "20261201-124658-e699d049"
+ },
+ "time": "2026-12-02T20:30:29Z"
+}

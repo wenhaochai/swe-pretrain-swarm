@@ -1,0 +1,47 @@
+{
+ "agent": "sr-07",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
+ "files": [
+  {
+   "bytes": 48745,
+   "path": "nanotb/auto/submissions/4fbc404421380fe966485f120fd7a94e919188a0464fe939946123890656ca7a.tar.gz",
+   "sha256": "4fbc404421380fe966485f120fd7a94e919188a0464fe939946123890656ca7a"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "ef0ee32aabaddc0a318be93b5019481f19289eff512cdc0e9482767c7858916f",
+  "model.py": "2710c28ef6c0dfecd5a90242c9936811ae3559e15f17c263a60675ef0082190a",
+  "optim_zero1.py": "cd3f505c010e541ae4314fa2f3175c3d3e9a95fd16600d24fd68e4334aaf999c",
+  "ppm_kernels.py": "cecef2a25d9e1b07cbd873fd07ce736ee5cd42bd180e7e56160b37e39a893b2a",
+  "train.py": "a615ed2f95835722183a0a1c68773c971b93fadc97a488bbad6d3a9707980229"
+ },
+ "id": "nanotb/21",
+ "kind": "auto_train",
+ "n": 21,
+ "note": "train job0 of run 20261201-012528-ddc84cb4",
+ "numbers": {
+  "budget_seconds": 21600.0,
+  "error": "RuntimeError: train.py exited with code 1 after 125.51 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "total_seconds": null,
+  "train_wall_seconds": 125.5142917400226,
+  "wall_seconds": 125.52506446838379
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:4fbc404421380fe966485f120fd7a94e919188a0464fe939946123890656ca7a",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-012528-ddc84cb4"
+ },
+ "time": "2026-12-01T03:06:10Z"
+}

@@ -1,0 +1,62 @@
+{
+ "agent": "sr-48",
+ "branch": "sr-48/ink18-control-eager",
+ "commit": "4914246b0c06111ce8cf44c1cf2e2bf963626f0d",
+ "commit_ref": "sr-48/ink18-control-eager@4914246b",
+ "files": [
+  {
+   "bytes": 110961,
+   "path": "nanotb/auto/submissions/bd2eee9b2c9a158931b15ad1c19d77beb9b28b5446d5793dd70b9b7ca1f13d36.tar.gz",
+   "sha256": "bd2eee9b2c9a158931b15ad1c19d77beb9b28b5446d5793dd70b9b7ca1f13d36"
+  }
+ ],
+ "files_sha256": {
+  "atomic_tagger.py": "9565e0464d979738dced604cbf3027bfec0e822eb2ec790a8204652c4c2e971a",
+  "bpe_buffer.py": "b87b06095a35c58f229f6d17c253ddfa49644cce63738445cb432c94625d969e",
+  "budget.json": "146a74ff610807a268ded8286a1df4cba2be8dd0a4cb1377f8044af600e455cc",
+  "bulk_rotate.py": "f2673633ba7af9e4ffe6584d84fe13da69e6ab531ef667381c09b2ee5dea353f",
+  "cuda_kernels.py": "b935391ed9a244167ceab4486a6d1ed32cae8d0b2eeb0f1d71319b5750c9bbc9",
+  "dsir_extra.py": "3c23c47ed6ec8214539e57f245cda63d09930e6bc8632fd4af0bbd3e06b5243a",
+  "grouped_sampler.py": "1460823980f1ff5c6a7519d06f08007d5800de6fbcbcbe44112c3158e2cfb1e7",
+  "inkling_attnres.py": "f7cb5d7e12a8f30ccb6e15dbe93081d3c1dc31be4d3876e0beb8580fa36c25e5",
+  "inkling_dyn_sconv.py": "19da02d3dc4d48246bb6df99d3c808b2a050c0b68b8c31888eeddd852dea2253",
+  "inkling_split_band_attn.py": "490de31dd1d83fe4d60864e0c7fa2e99313c30f540cd23e99b0c2170091533af",
+  "inkling_static_sconv.py": "0b218160f74a0f4b5c0647eecf9fb7e31eb8bf8113340d92e83000b0c6d50896",
+  "lexical.py": "0f7d94bbdb4a5b8d90fd8209322ea73eb97fa806643a99d4690fe6a5fced54c3",
+  "model.py": "994ec9e4651d6c1aed36bc6e99d4c881bf0e4a2abf0a7a4477c5d7832f078d4e",
+  "optim_zero1.py": "4eb084f4c7decf691270c7cc643044ddfa8436a5fb4c50866b3cb7f55cc0e501",
+  "short_decode.py": "ccbe26c6974de91e6db855396882795410564bc4d1ef52e1c80e007b00c59632",
+  "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+  "train.py": "e84debde7dc73a4c9e560bf3076bfe3a29cba7308d8580eeb15528b347da86e5",
+  "work_split.py": "5c8c927e9d39cd0cb2cd347541846c4c52e0d4647648151774a51d5aee1a1def"
+ },
+ "id": "nanotb/458",
+ "kind": "auto_train",
+ "n": 458,
+ "note": "train job5 of run 20261201-230239-6b87595d (sr-48/ink18-control-eager@4914246b)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 3600.0,
+  "error": "RuntimeError: train.py exited with code 1 after 171.06 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": 171.05995389609598,
+  "wall_seconds": 171.1301028728485
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:bd2eee9b2c9a158931b15ad1c19d77beb9b28b5446d5793dd70b9b7ca1f13d36",
+  "grant": "train",
+  "job": 5,
+  "key": "job5",
+  "run": "20261201-230239-6b87595d"
+ },
+ "time": "2026-12-03T11:26:36Z"
+}

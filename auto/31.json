@@ -1,0 +1,50 @@
+{
+ "agent": "sr-22",
+ "branch": "sr-22/exp01-engram-fp8-copygau-swiglu-32k",
+ "commit": "c12dc40b7ff62fe942bf3516fb129831c2b19ad2",
+ "commit_ref": "sr-22/exp01-engram-fp8-copygau-swiglu-32k@c12dc40b",
+ "files": [
+  {
+   "bytes": 95529,
+   "path": "nanotb/auto/submissions/c1b287d9128aabeb7b8874e9d7cd6658bd9469c42cc392f20a4845daa1849cec.tar.gz",
+   "sha256": "c1b287d9128aabeb7b8874e9d7cd6658bd9469c42cc392f20a4845daa1849cec"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "1b0dea557b1f2b77fbd8d8ad704fb9b74b4b376eb9ecdb8daa675a53fc1ea138",
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "fp8_kernels.py": "63b1270e4d36d0dd8cf09549207188eedc3a110c8f534d22352707736994c0c5",
+  "model.py": "e54fa872acbad1f535b14c24d544ead12f99f0cd4e873a317e0ba410bdd3a8c3",
+  "optim_zero1.py": "38b618260f73d3565ff336ff10481d53e99bcc4d2e892eb0386ee029168a9bb0",
+  "train.py": "39a62db1c9b535ee4c6b525f8f432760af159f9bed2ae4ec572b327ce4c25652",
+  "triton_kernels.py": "9a08979b4225aeca3914189a1038711df131cde1463b89dcc4e2b2c4ace7ccff"
+ },
+ "id": "nanotb/31",
+ "kind": "auto_train",
+ "n": 31,
+ "note": "train job0 of run 20261201-012613-12334012 (sr-22/exp01-engram-fp8-copygau-swiglu-32k@c12dc40b)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 1800.0,
+  "error": "RuntimeError: train.py exited with code 1 after 1167.69 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "total_seconds": null,
+  "train_wall_seconds": 1167.6922238920815,
+  "wall_seconds": 1167.7047290802002
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:c1b287d9128aabeb7b8874e9d7cd6658bd9469c42cc392f20a4845daa1849cec",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-012613-12334012"
+ },
+ "time": "2026-12-01T03:56:04Z"
+}

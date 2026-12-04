@@ -1,0 +1,60 @@
+{
+ "agent": "sr-44",
+ "branch": "sr-44/exp18-b60m-inkling1p-16l-fa3nope-epochgate-ust15",
+ "commit": "8dce96d608749dbae5a3d9b932192216647661ca",
+ "commit_ref": "sr-44/exp18-b60m-inkling1p-16l-fa3nope-epochgate-ust15@8dce96d6",
+ "files": [
+  {
+   "bytes": 141166,
+   "path": "nanotb/auto/submissions/103872f4a23f9108fbee9bc5feca05f9551d99a22cdfee7f0c48c897062a850f.tar.gz",
+   "sha256": "103872f4a23f9108fbee9bc5feca05f9551d99a22cdfee7f0c48c897062a850f"
+  }
+ ],
+ "files_sha256": {
+  "atomic_tagger.py": "ddc8fc72fe11d64d2454972dba833401e6fc3487d406b35b45c74d0cbcbc4ab3",
+  "bpe_buffer.py": "4b28ad94298919147b1854cc197261764359d918cb3f2be3fe10111d0753016b",
+  "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+  "cuda_kernels.py": "fa7d7f7240d2dd826f2668439087b76c0284745000d413687d2d62842876a948",
+  "extra_engine.py": "32a7c48c204b217d1b0cbfe8b06d043d94a1b698aa131a1ccebfa28137bffef3",
+  "inkling_attn_fused.py": "e4e659b3901787752d3e227f0efcf2ec8cfe588b963e9687cbf03e4f3b09175c",
+  "inkling_attnres.py": "c54c3a76c30cc173a2bfd7ad266c1d45a523090d9384ab2e36efd0f13809e3e8",
+  "inkling_ckpt.py": "0f868e541ae9953b72179c4ab7d885b99bb8c3abdd20ce85cfb74b47f6c530d1",
+  "inkling_sconv.py": "fc0e4e288fd3fa6e932154ca7f948fac19aa5e3210b9a81445a6533175fcc5dd",
+  "lexical.py": "c1c6bc1b3c5ac2bb6d320ed951feefff3c1e8fd1dd091a0eb6359f80177d993c",
+  "model.py": "651adbb52b475adb461655dcb0ee0d21948f74d8e59dca0c8abd73c38b780767",
+  "optim_zero1.py": "7e31cad24f7f69b21afddcd3d4b5847e920196369b258105ec351663043cb9e2",
+  "short_decode.py": "80171ed0a9255d6cf1cf4925218a31da40b10a10ace1a80bbd2fc50330d10f7a",
+  "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+  "train.py": "a6f2c52fcda89a6c8baf02e7a7d51cc14077018335f82e3fa9a1afa4bceeb459",
+  "work_split.py": "5c8c927e9d39cd0cb2cd347541846c4c52e0d4647648151774a51d5aee1a1def"
+ },
+ "id": "nanotb/454",
+ "kind": "auto_train",
+ "n": 454,
+ "note": "train job5 of run 20261201-012758-adbcd7ae (sr-44/exp18-b60m-inkling1p-16l-fa3nope-epochgate-ust15@8dce96d6)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: train.py exited with code 1 after 87.55 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": 87.5451759181451,
+  "wall_seconds": 87.57969522476196
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:103872f4a23f9108fbee9bc5feca05f9551d99a22cdfee7f0c48c897062a850f",
+  "grant": "train",
+  "job": 5,
+  "key": "job5",
+  "run": "20261201-012758-adbcd7ae"
+ },
+ "time": "2026-12-03T11:30:54Z"
+}

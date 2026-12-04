@@ -1,0 +1,58 @@
+{
+ "agent": "sr-35",
+ "branch": "sr-35/exp15-b60m-inkling2-linear-nockpt-reposqrt",
+ "commit": "2b1cfd94fc658e75ba9e9cde12293238a87bb7e7",
+ "commit_ref": "sr-35/exp15-b60m-inkling2-linear-nockpt-reposqrt@2b1cfd94",
+ "files": [
+  {
+   "bytes": 114586,
+   "path": "nanotb/auto/submissions/c3a42832cc4c07ff627cef94442b98b38cdc0d8e5cd3a49ba4804f64a0cba313.tar.gz",
+   "sha256": "c3a42832cc4c07ff627cef94442b98b38cdc0d8e5cd3a49ba4804f64a0cba313"
+  }
+ ],
+ "files_sha256": {
+  "HANDOFF.md": "dee531eac4fb50a8fae92755479513629f968e260831cdb4660488a8e422cb11",
+  "atomic_tagger.py": "cecff6f31f1f6ad567bf2e863640a43e84346353bb3af85fc201ebb9829da382",
+  "budget.json": "ba9a471e4271088fe1cf972e654cc08a794b152c68dfc9b9b77a8649f04804f4",
+  "cuda_kernels.py": "5b2046ce873bda1ca282207e94fabdbb5e7406015eba1f4090092ab305b595e2",
+  "data_utils.py": "eb8a32246b2ebdce247edc8dabdfbd755565ed3c9dcd1813c8dc70f35d02262d",
+  "extra_bash_norm.py": "7fce7d74be53f7819329d41de0ad67727191ff7db9f843956ada4505b0277783",
+  "inkling_attn_fused.py": "3d712762597643f515f172ee723bcce2917f9a768b724722779e7211439fd10f",
+  "inkling_attnres.py": "294c93dd5e434b596b3ac79cce347da3e6297443ec4ed036d2cbcaaed03fe578",
+  "inkling_ckpt.py": "e4605da39e1ecafc11df8d55d8493facc07bad2cbc591b809a0c7d7295bee47c",
+  "inkling_sconv.py": "ea287805827d8b47447d8f420ee5482921ee583b8c43a8017a8a72fce9f3ee9d",
+  "inkling_static_sconv.py": "4731b5f35b39c68f92322002be3d15adb5e977122fbfeb7ea0da6a0f03b54f7e",
+  "model.py": "ac038ab119f4c8c084b2752f4bb3abd1b8cfee2cea86eceeb4e84f0b6ad1688c",
+  "optim_zero1.py": "ce13e5fabac423803762df1d3e9f163a977489b747331959c6d7efb5a7a30c89",
+  "train.py": "99fe923c24c1400be89032b81e9195acfb354334781fa8847429e7f2832d7130"
+ },
+ "id": "nanotb/450",
+ "kind": "auto_train",
+ "n": 450,
+ "note": "train job11 of run 20261201-012731-82cbabd6 (sr-35/exp15-b60m-inkling2-linear-nockpt-reposqrt@2b1cfd94)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: train.py exited with code 1 after 151.03 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": 151.0301094718743,
+  "wall_seconds": 152.0057065486908
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:c3a42832cc4c07ff627cef94442b98b38cdc0d8e5cd3a49ba4804f64a0cba313",
+  "grant": "train",
+  "job": 11,
+  "key": "job11",
+  "run": "20261201-012731-82cbabd6"
+ },
+ "time": "2026-12-03T10:46:08Z"
+}

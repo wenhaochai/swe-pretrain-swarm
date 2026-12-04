@@ -1,0 +1,56 @@
+{
+ "agent": "sr-48",
+ "branch": "sr-48/native-group-rms",
+ "commit": "1a6f0dcf1d6db0b515cd73db8a1a61445390a7c5",
+ "commit_ref": "sr-48/native-group-rms@1a6f0dcf",
+ "files": [
+  {
+   "bytes": 11583,
+   "path": "nanotb/auto/submissions/00e74cecac28977ac07a08ac0b6694547234f525ec313c6ff90b5e97c7311d14.tar.gz",
+   "sha256": "00e74cecac28977ac07a08ac0b6694547234f525ec313c6ff90b5e97c7311d14"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+  "model.py": "e42118c2250c931a0b3f09f5bdb875cc036a9b2f7318a334d7dc7d1f20b34839",
+  "train.py": "09d6385fe87054caa94f3db6c2413c0d130ca11987a1c7b34b36e499d3e7cb40"
+ },
+ "id": "nanotb/267",
+ "kind": "auto_train",
+ "n": 267,
+ "note": "train job1 of run 20261201-230239-6b87595d (sr-48/native-group-rms@1a6f0dcf)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.2138670044805802,
+  "dev_bpb_reply": 0.3556009291583506,
+  "dev_bpb_tool_args": 0.22139881515197926,
+  "dev_bpb_tool_call": 0.19439896113139482,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 37.81668181694113,
+  "stateless_check": true,
+  "steps": 3081,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 770.4531495298725,
+  "train_wall_seconds": 732.6239851829596,
+  "wall_seconds": 770.817462682724
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:00e74cecac28977ac07a08ac0b6694547234f525ec313c6ff90b5e97c7311d14",
+  "grant": "train",
+  "job": 1,
+  "key": "job1",
+  "run": "20261201-230239-6b87595d"
+ },
+ "time": "2026-12-02T03:26:46Z"
+}

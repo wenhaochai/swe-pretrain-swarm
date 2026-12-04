@@ -1,0 +1,56 @@
+{
+ "agent": "sr-50",
+ "branch": "sr-50/native32-reserve90",
+ "commit": "4a75d84766ff14f84c95fd12904cd06e5646fa89",
+ "commit_ref": "sr-50/native32-reserve90@4a75d847",
+ "files": [
+  {
+   "bytes": 11376,
+   "path": "nanotb/auto/submissions/5ec9f133d20d1105c993f7113a866a21b48b63c09db49eb3a662d9e60cc2f172.tar.gz",
+   "sha256": "5ec9f133d20d1105c993f7113a866a21b48b63c09db49eb3a662d9e60cc2f172"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "2944d3399b1f3ff182260068e74fb33eb22d734df6ed3e6d146ae8c5ea9cd15c",
+  "model.py": "b1936656128622f30e3c5f39b85a7e19b2a0904073d94b484fa15a9417b998f2",
+  "train.py": "d5f73beceefaec09f41710c999ca18c0cc0e16616b6ddf14bfb176e4fe0af78f"
+ },
+ "id": "nanotb/315",
+ "kind": "auto_train",
+ "n": 315,
+ "note": "train job4 of run 20261201-124655-9388eee8 (sr-50/native32-reserve90@4a75d847)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 900.0,
+  "causal_check": true,
+  "dev_bpb": 0.20731371580300612,
+  "dev_bpb_reply": 0.34553353419399424,
+  "dev_bpb_tool_args": 0.21443817101787055,
+  "dev_bpb_tool_call": 0.18832835698880598,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 39.63217761693522,
+  "stateless_check": true,
+  "steps": 3631,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 862.6958581728395,
+  "train_wall_seconds": 823.0500678890385,
+  "wall_seconds": 946.6565551757812
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:5ec9f133d20d1105c993f7113a866a21b48b63c09db49eb3a662d9e60cc2f172",
+  "grant": "train",
+  "job": 4,
+  "key": "job4",
+  "run": "20261201-124655-9388eee8"
+ },
+ "time": "2026-12-02T09:57:09Z"
+}

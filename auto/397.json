@@ -1,0 +1,62 @@
+{
+ "agent": "sr-57",
+ "branch": "sr-57/exp09-inkling2-unloop24-supermerge-60m",
+ "commit": "3fc14150614ce181b80829ff00f7ba15aaceeecd",
+ "commit_ref": "sr-57/exp09-inkling2-unloop24-supermerge-60m@3fc14150",
+ "files": [
+  {
+   "bytes": 147689,
+   "path": "nanotb/auto/submissions/a23fc4de3a0e7306d9b42b4c9ef021a345ea01cd2dff9b6cb38e15e5f53157be.tar.gz",
+   "sha256": "a23fc4de3a0e7306d9b42b4c9ef021a345ea01cd2dff9b6cb38e15e5f53157be"
+  }
+ ],
+ "files_sha256": {
+  "atomic_tagger.py": "d474c9a423792c007593fde80a4a6796e6296a5a5d8f2acba7c178aafa2eb432",
+  "bpe_buffer.py": "4b28ad94298919147b1854cc197261764359d918cb3f2be3fe10111d0753016b",
+  "cuda_kernels.py": "46972ce330bf00e9278be67974009daebeca6de63733672838c01b78cd04ebe4",
+  "extra_stream.py": "dc8a6e84840e6830b8239993548425cebe45328771b77de3c9e92c23fe518c46",
+  "inkling_attnres.py": "f7cb5d7e12a8f30ccb6e15dbe93081d3c1dc31be4d3876e0beb8580fa36c25e5",
+  "inkling_ckpt.py": "033d29dd7a090814c83d8a41ba03007509d510098ae9e236bfa38cfdc7e98db1",
+  "inkling_dyn_sconv.py": "6d32566e9e85f431fadc2b498e75455bff2cfe172036b0380487c9f887be5a1e",
+  "inkling_split_band_attn.py": "6c740073f0a33893c13ba95b4ddcc363d5191d36911e5c2a5c1a0521e3d97934",
+  "inkling_static_sconv.py": "0b218160f74a0f4b5c0647eecf9fb7e31eb8bf8113340d92e83000b0c6d50896",
+  "lexical.py": "c1c6bc1b3c5ac2bb6d320ed951feefff3c1e8fd1dd091a0eb6359f80177d993c",
+  "model.py": "de0d3d4b91b4b12027b50effd8534fce7662e23d9722f47f238a8952220b70ca",
+  "optim_zero1.py": "92ca610c434db2bfb5b59a8a384350b432b3775fa20e834866bffb9f908bd5ff",
+  "short_decode.py": "cb748534a77b0cb3f42dc1040b93db3b70059dba88297198a110619138e52908",
+  "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+  "train.py": "b71a46f2c2cab356855a6d1d649f20adcd520fdab5120a9cc8d61ce6f48196f3",
+  "triton_kernels.py": "3f2daba5f1bd95db19bab3831d6226003ad520f0fafd0354dd566fbaa6868552",
+  "work_split.py": "5c8c927e9d39cd0cb2cd347541846c4c52e0d4647648151774a51d5aee1a1def"
+ },
+ "id": "nanotb/397",
+ "kind": "auto_train",
+ "n": 397,
+ "note": "train job3 of run 20261201-031555-9bb966d9 (sr-57/exp09-inkling2-unloop24-supermerge-60m@3fc14150)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: train.py exited with code 1 after 107.37 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "steps": 0,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": 107.37152337213047,
+  "wall_seconds": 108.15882587432861
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:a23fc4de3a0e7306d9b42b4c9ef021a345ea01cd2dff9b6cb38e15e5f53157be",
+  "grant": "train",
+  "job": 3,
+  "key": "job3",
+  "run": "20261201-031555-9bb966d9"
+ },
+ "time": "2026-12-03T04:50:30Z"
+}
