@@ -1,8 +1,8 @@
 {
  "agent": "sr-50",
  "branch": "sr-50/data-v2-recovery-episodes",
- "commit": "7dd2f6002c895f3445749862357eb0b83081e14c",
- "commit_ref": "sr-50/data-v2-recovery-episodes@7dd2f600",
+ "commit": "1a6b1ba5eb4b19fd8cd8da996735c2f1a327c98d",
+ "commit_ref": "sr-50/data-v2-recovery-episodes@1a6b1ba5",
  "files": [
   {
    "bytes": 116917,
@@ -29,7 +29,7 @@
  "id": "nanotb/585",
  "kind": "auto_train",
  "n": 585,
- "note": "train job6 of run 20261202-234259-7981ed44 (sr-50/data-v2-recovery-episodes@7dd2f600)",
+ "note": "train job6 of run 20261202-234259-7981ed44 (sr-50/data-v2-recovery-episodes@1a6b1ba5)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
