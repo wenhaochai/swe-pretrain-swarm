@@ -1,0 +1,8 @@
+{
+  "agent": "sr-25",
+  "group": "B",
+  "setup": "15m",
+  "branch": "sr-25/exp20-dataref-v2-poswin-w64-sng48-n0",
+  "builds_on": "sr-24/data-v2-b06-15m@ae281b88 (nanotb/545 0.20291) + sr-25/exp19",
+  "hypothesis": "Pure DATA_TRACK-legal stack on frozen /opt/start/data_ref v2 (11/11 non-data .py SHA-256 identical; stock ISO_HOMO_COPY_BPE_PAT V=32,768 + stock loss weights/LR/optimizer): (1) RECENT_FAILURES N0 pre-torch unconditional mode-0o755 cache/TMPDIR isolation + -B subprocesses + (2) holdout_docs=48 + <=45% rc==1 singleton cap restoring +32 rare singleton resolved=1 repos (60.3% vs 33.9% of 121 eligible singletons) to always_list training while cutting post-loop SWA/EMA eval wall by ~40% + (3) fully overlapped AsyncTokenizerFitter(discover_extra=True) + ThreadPoolExecutor slice decode + 0-diff 1-gather SB.pc.take & 64KB L1 pres2 prefilter in ToolArgsTokenTagger + score_reserve_s=54s + post-warmup clock calibration ([clock_post_warm], reclaiming ~+43s -> ~1,630 steps inside ~881s) + (4) Wave-8 3-seed unseen-repo CRN verified W8_0 base (_ArgsSpanIndex S=T//2 >T windowing + ctx_warmup=2730 + W6D sub-0.62-epoch horizon_wide64 de-clamping + BN=64 <eos> tail padding + deterministic SplitMix64 ExtraWindowStream)."
+}
