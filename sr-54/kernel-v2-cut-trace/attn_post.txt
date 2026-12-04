@@ -1,0 +1,7 @@
+ATTN_POST N=32768 budget=1.0: saved_MiB=388.3945 fw_mm=2 bw_mm=4 wo_input_saved=True
+ATTN_POST N=32768 budget=0.75: saved_MiB=324.3945 fw_mm=2 bw_mm=4 wo_input_saved=False
+ATTN_POST N=65536 budget=1.0: saved_MiB=772.7695 fw_mm=2 bw_mm=4 wo_input_saved=True
+ATTN_POST N=65536 budget=0.75: saved_MiB=644.7695 fw_mm=2 bw_mm=4 wo_input_saved=False
+CPU_BOXED_PARITY N=97 D=128 budget=1.0: saved_bytes=[218228] rel_l2_vs_eager=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+CPU_BOXED_PARITY N=97 D=128 budget=0.75: saved_bytes=[193396] rel_l2_vs_eager=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+CPU_BOXED_PARITY 0.75_vs_1.0 (fwd, d_ao, d_qi, d_wog, d_wo, d_sconv, d_scale, inf): [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
