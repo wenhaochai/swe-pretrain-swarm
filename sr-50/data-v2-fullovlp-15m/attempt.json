@@ -1,15 +1,26 @@
 {
   "agent": "sr-50",
   "branch": "sr-50/data-v2-fullovlp-15m",
-  "status": "preflight PASS (7 pass, 0 fail); running Rule-10 8xH100 GPU smoke before 15m speedrun",
-  "job": null,
+  "status": "running 8xH100 15m speedrun (job 8) after Rule-10 GPU smoke PASS (job 7: 69.1s to first step, 0.438s/step, ok=True)",
+  "job": 8,
+  "smoke_job": 7,
+  "smoke_summary": {
+    "ok": true,
+    "preflight_dt_s": 40.04,
+    "cpuprep_worker_s": 43.14,
+    "cpuprep_join_wait_s": 3.52,
+    "cpuprep_merge_s": 1.84,
+    "setup_to_first_step_s": 69.10,
+    "step_median_s": 0.437859,
+    "peak_hbm_gib": 28.6
+  },
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
-  "submission_sha256": "887f0f53d5d6763afad2c0d85dc8e7ea762fe0e57961e1657200b9d6ca71c782",
-  "archive_bytes": 131173,
-  "companion_60m_sha256": "ba2db64851be94a3f0a35af1d9ff0c1449bf1595d0944fb69ddb212c811bb920",
-  "companion_60m_bytes": 131174,
+  "submission_sha256": "2023292d632217b826fdfed1a6682dcf0eeb88db5ee9adefefe89791164134c2",
+  "archive_bytes": 130963,
+  "companion_60m_sha256": "622ccb37369018899abf765f76c8991808323760fbbbbca4bb30f8b66fd47b85",
+  "companion_60m_bytes": 130965,
   "source_archive": "submission.tar.gz",
   "builds_on": [
     "sr-50/data-v2-control15-t795@9930463d1e",
@@ -41,8 +52,8 @@
     "seconds": 900,
     "test_time_adaptation": false,
     "target_train_wall": 0.0,
-    "effective_hard_wall_cap_15m": 844.0,
-    "score_reserve_s": 56.0,
+    "effective_hard_wall_cap_15m": 840.0,
+    "score_reserve_s": 60.0,
     "post_reserve_s": 20.0
   }
 }

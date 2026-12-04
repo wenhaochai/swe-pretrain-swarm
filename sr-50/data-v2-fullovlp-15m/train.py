@@ -4070,7 +4070,7 @@ def _run_main():
                         est_wide64_prim = float(args.max_steps) * float(b_eff_h) * float(args.seq_len) * prim_sh
                     else:
                         raw_b_env = float(clock.budget_seconds())
-                        sr_est = 180.0 if raw_b_env >= 7200.0 else (57.0 if raw_b_env >= 3000.0 else 56.0)
+                        sr_est = 180.0 if raw_b_env >= 7200.0 else (62.0 if raw_b_env >= 3000.0 else 60.0)
                         hw_cap = max(60.0, raw_b_env - sr_est) if raw_b_env > 0.0 else 0.0
                         tw_est = float(args.target_train_wall) if float(args.target_train_wall) > 0.0 else hw_cap
                         if hw_cap > 0.0 and tw_est > 0.0:
@@ -4314,7 +4314,7 @@ def _run_main():
         score_reserve_s = (
             0.0
             if smoke_mode
-            else (180.0 if raw_budget_s >= 7200.0 else (57.0 if raw_budget_s >= 3000.0 else 56.0))
+            else (180.0 if raw_budget_s >= 7200.0 else (62.0 if raw_budget_s >= 3000.0 else 60.0))
         )
         wall_so_far = time.perf_counter() - t_wall0
         tw_t = torch.tensor([wall_so_far], dtype=torch.float32, device=device)
