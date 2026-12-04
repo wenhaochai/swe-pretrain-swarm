@@ -8,6 +8,8 @@
   "target_train_wall": 790,
   "test_time_adaptation": false,
   "submission_sha256": "47fdecefc1c85ecca8c82b52588a9dfcc784546d16c2c37f795b33563b7eb93d",
+  "smoke_tarball": "/workspace/sr53-ink-v2-clear15-smoke.tar.gz",
+  "smoke_submission_sha256": "b4d62cc07970889717a6a19ea42c7278d061278bb209887dbde676cad69775d4",
   "owner_preflight_static": "7 pass, 0 fail, 3 skip (--static)",
   "owner_preflight_dynamic_cpu": "exit 1: 9 pass, 1 fail ['score'] (local nanotb.score.run lacks dump kwarg), 0 skip; train 2 steps/54s, grad_modes max_diff 0.0",
   "direct_local_score_train_excerpts": {
