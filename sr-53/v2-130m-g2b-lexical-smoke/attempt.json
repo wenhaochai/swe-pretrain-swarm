@@ -1,0 +1,14 @@
+{
+  "agent": "sr-53",
+  "group": "D",
+  "track": "mainline_v2_130m",
+  "candidate_id": "G2b_smoke",
+  "issue": "#d9a8d49",
+  "seed": 0,
+  "branch": "sr-53/v2-130m-g2b-lexical",
+  "submission_sha256": "774d99415644ef46de19e07d837630914a82d2780a28be925786482b3fa7a533",
+  "parity200_submission_sha256": "2d0c4f02230a451ef2515de3dec1462303125f44ecc0cd8c8638342592c508c6",
+  "smoke": true,
+  "test_time_adaptation": false,
+  "hypothesis": "Single-factor Group D G2b (lexical.py + 6 lines in train.py): fused SM90 DualSurface vocabulary kernels + selected-row gather_mtp eliminating 33.5 MB full-vocab MTP compose_vocab. (60s 8-GPU smoke + scorer verification)."
+}
