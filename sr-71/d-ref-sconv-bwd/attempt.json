@@ -1,8 +1,30 @@
 {
   "submission_sha256": "6f88f05fe02fd97b5656b27f1988dc9e8108bdd6145c0513389b3ebd171439e9",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb_tool_args": 0.2403824349812824,
+  "total_seconds": 992.11,
   "budget_seconds": 9000.0,
   "reached": false,
-  "notes": "Builds-on: /opt/start/data_ref v1 (sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2, nanotb/381), sr-71/d-sconv-bwd@ce7b0e1e. Exact-same-math speed work (14:45 UTC directive): static_sconv bwd variant pick + in-run ABBA vs sr54 (40-step blocks), kprof per-stage kernel profile + S2 aten-glue attribution. target_train_wall 900 s profile run; no model/optimizer/data change."
+  "notes": "Builds-on: /opt/start/data_ref v1 (sr-16/exp08-a60m-inkling2-boundfull-unloop@759889d2, nanotb/381), sr-71/d-sconv-bwd@ce7b0e1e. Exact-same-math speed work (14:45 UTC directive): static_sconv bwd variant pick + in-run ABBA vs sr54 (40-step blocks), kprof per-stage kernel profile + S2 aten-glue attribution. target_train_wall 900 s profile run; no model/optimizer/data change.",
+  "job": 4,
+  "result": {
+    "ms_per_step_gpu_median": {
+      "S1": {
+        "sb1": 655.3,
+        "sb0": 672.2
+      },
+      "S2": {
+        "sb1": 681.9,
+        "sb0": 698.7
+      },
+      "S3": {
+        "sb1": 677.4,
+        "sb0": 693.6
+      }
+    },
+    "pick": {
+      "256": "scan_r32_c256w2 0.066ms vs sr54 0.191ms",
+      "1024": "acc2d_8x128w4 0.137ms vs sr54 0.487ms"
+    },
+    "checks": "causal/stateless/roundtrip True; 975 steps 900 s profile run (dev 0.2404 is a 15-min number, not comparable to 1 h)"
+  }
 }
