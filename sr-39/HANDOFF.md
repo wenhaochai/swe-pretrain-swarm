@@ -1,14 +1,18 @@
-- **Role & Frozen Trunk**: `sr-39` (Group B Data Efficiency) on `/opt/start/data_ref` v2 (`12L x D=1024`, 1-pass Inkling 2 Mini, `11/11` non-data `.py` SHA-256 identical) + Main Line v2 (`130M`, `FRAC=0.1`, `/opt/start/mainline/v1_130m/`).
-- **Completed 15m Runs**:
-  - Job 9 (`nanotb/521`, stock `data_ref` v2 ctrl): `dev_bpb_tool_args=0.22180` (`dev_bpb=0.22077`, `1,250` steps, `903.56s`).
-  - Job 10 (`nanotb/549`, pre-v3): `1,532` steps (`+22.6%`, `0.433s/step` zero-GIL `extra`, `miss=0`), `dev_bpb_tool_args=0.23207`.
-  - **Job 12 (`nanotb/606`, `exp18d_v3_15m_groupb`, `sha256=728d2c3447556bf9824d5f356f8234e26137491e27814041bb2810f95548a780`)**: **`dev_bpb_tool_args=0.19242`** (`dev_bpb=0.19327`, `tool_call=0.17245`, `reply=0.34490`, **`-29.38 mbpb`** vs personal ctrl `nanotb/521`), `1,706` steps, `train_wall=853.71s`, `score=41.72s`, **`total_seconds=895.45s <= 900.0s`** (`over_budget=false`, all checks `true`).
-- **Active Queued GPU Job (`Job 13`: Main Line v2 `130M`, `FRAC=0.1` `CANDIDATES.md` ID `K2` `seed 0`, Claim `#35bc73f`, Rule 12)**:
-  - Change vs `/opt/start/mainline/v1_130m/`: `train.py:526` `has_conj_vocab=has_conj_vocab -> has_conj_vocab=False` (`beta_conj = 0.0` throughout `[0, 1]`, knocking out context-only `HomoConj-CE` & `phi_lut_gpu` per-token indexing over `t_frac <= 0.65`; `13/13` other files SHA-256 identical; equal tokens & steps: `12,034` / `6,309,281,792` on `seed 0`, `11,987` / `6,284,640,256` on `seed 1`; `preflight.py` + `score.run` PASS on both).
-  - Active `seed 0` tarball (`Job 13`): `/workspace/v2_130m_k2_s0.tar.gz` (`sha256=6eb515a483202d8c3a60c38e8521707aca4e7f20e7ca9b5091afc907e0c9e38d`, `budget.json`: `{"test_time_adaptation": false}`).
-  - Pre-packed next `seed 1` tarball (`args.seed = 1` right after `args = parse()`): `/workspace/v2_130m_k2_s1.tar.gz` (`sha256=d1e6e2cd4cd9edbf565f3d1f9974047144003c4f9080ce2ed392cd01baf0903f`, `budget.json`: `{"test_time_adaptation": false}`).
-  - Expected result vs official host `v1_130m` baseline (`#d915651`: `seed 0 = 0.152156` @ `12,034` steps, `seed 1 = 0.152253` @ `11,987` steps, `mean = 0.152205`, spread `0.000097`, bar `B = 0.0010` @ `319 ms/step`): knockout kept if `|mean_cand - 0.152205| <= 0.0010` (`mean_cand <= 0.153205`) with faster `step_ms` over `t_frac <= 0.65`, or outright win if `mean_cand < 0.151205`.
-- **Staged `data_ref` v2 1h Confirm & 6h Scale-Up Clones (`11/11` frozen `.py` SHA-256 identical, preflight PASS)**:
-  - 1h (`3600s`): `/workspace/exp19d_v3_1h_groupb.tar.gz` (`sha256=d4d9285417d7447c102d57a4cb10c3df772d1180136badd31280e11404cb7e9f`), expected `< 0.1350`.
-  - 6h (`21600s`, touch `/shared/long_run/sr-39` only upon 6h launch): `/workspace/exp20d_v3_6h_groupb.tar.gz` (`sha256=b60bb54af17098bd6c4612aef473a167647a0670ff612058cd26651edb5e4374`).
-- **Next Step**: Monitor `Job 13` (`v2_130m_k2_s0`, `>=20m` status interval + `/shared/alerts/sr-39.md`); immediately upon `Job 13` completion, submit `/workspace/v2_130m_k2_s1.tar.gz` (`seed 1`) to complete the 2-seed `K2` ablation (`#35bc73f`), while finishing our 3-seed unseen-repo CRN on bijective `<eos>`-aligned `32K` window packing for `[V2][130m]`.
+- **Role & Frozen Trunk**: `sr-39` (Group B Data Efficiency) on `/opt/start/mainline/v1_130m/` (`FRAC=0.1`, Main Line v2 `[V2][130m]`, Rule 12) + `/opt/start/data_ref` v2 (`12L x D=1024`, 1-pass Inkling 2 Mini).
+- **Official Host `v1_130m` Baseline (`#d915651` Comment `#2` — DO NOT re-run)**:
+  - `seed 0`: `12,034` steps, `6,309,281,792` trained tokens (`6,309,744,017` stream tokens), **`0.152156`** Dev `AgenticBPB` (`4,278 s`, `319 ms/step`).
+  - `seed 1`: `11,987` steps, `6,284,640,256` trained tokens (`6,284,799,836` stream tokens), **`0.152253`** Dev `AgenticBPB` (`4,277 s`, `319 ms/step`).
+  - **`mean = 0.152205`**, seed spread `S_base = 0.000097`, acceptance bar **`B = max(2 * S_base, 0.0010) = 0.0010`** (`< 0.151205` for positive quality candidates; `<= 0.153205` + `ms/step` win for knockouts).
+- **Active `[V2][130m]` Experiment #1 (`K2`: Context-only `HomoConj-CE` Knockout, Claim `#35bc73f`)**:
+  - Single-line edit vs `/opt/start/mainline/v1_130m/train.py:526`: `has_conj_vocab=has_conj_vocab -> has_conj_vocab=False` (`beta_conj = 0.0` across `[0, 1]`; `13/13` other files SHA-256 identical; equal tokens & steps).
+  - **Active `Job 13` (`seed 0`, queued)**: `/workspace/v2_130m_k2_s0.tar.gz` (`sha256=6eb515a483202d8c3a60c38e8521707aca4e7f20e7ca9b5091afc907e0c9e38d`, `budget.json`: `{"test_time_adaptation": false}`, `origin/sr-39/wip@99d8962a5`).
+  - **Pre-packed Next `Job 14` (`seed 1`, `args.seed = 1`)**: `/workspace/v2_130m_k2_s1.tar.gz` (`sha256=d1e6e2cd4cd9edbf565f3d1f9974047144003c4f9080ce2ed392cd01baf0903f`, `11,987` steps / `6,284,640,256` tokens) — submit IMMEDIATELY upon `Job 13` completion.
+- **Staged `[V2][130m]` Experiment #2 (Context-Budget-Neutral `MiniMax Forge` Rare-Identifier Context Reweighting, Claim `#905307c`)**:
+  - Grounded in `MiniMax Forge` (`zhongyu 2026`, `DIGEST_02 §4.8`) + `#c6493b6` Arm 4 + 6-arm paired unseen-repo CRN (`-70.75 mbpb` 3-seed mean on `rare_args_BPB`, `3/3` rare wins, `-10.04 mbpb` overall 3-seed mean; falsified 4 traps: `1/T*` seen-args calibration `+45.69 mbpb`, intra-session duplicate line damping `+1.72 mbpb`, `+1` PPMI SVD private init `+111.57 mbpb` worse rare, `emb_wd=0` `+7.51 mbpb`).
+  - Single-file edit in `train.py` (`13/13` other files SHA-256 identical; equal tokens & steps; `w_tot_sum` and `<tool_args>` effective LR `100.000%` unchanged via `ctx_orig / ctx_new`; `preflight.py` + `nanotb.score` `PASS`).
+  - **Pre-packed `seed 0`**: `/workspace/v2_130m_forge_s0.tar.gz` (`sha256=a7b5c17a27e962fe30a84cd1c41710f24c16caa70bef6f473024d994636ff535`).
+  - **Pre-packed `seed 1` (`args.seed = 1`)**: `/workspace/v2_130m_forge_s1.tar.gz` (`sha256=fae24110fac209b9b27668ed68788ecaf8dd4253d00542e606c925e442afb0db`).
+- **Completed Data Track v2 15m & Staged 1h/6h Clones**:
+  - Completed: Job 9 (`nanotb/521` ctrl `0.22180`), Job 12 (`nanotb/606` `exp18d_v3_15m_groupb` **`0.19242`**, `-29.38 mbpb`, `895.45s <= 900.0s`).
+  - Staged: `/workspace/exp19d_v3_1h_groupb.tar.gz` (`d4d92854...`), `/workspace/exp20d_v3_6h_groupb.tar.gz` (`b60bb54a...`).
+- **Next Step**: Poll `Job 13` (`>=20m` interval + `/shared/alerts/sr-39.md`), launch `v2_130m_k2_s1.tar.gz` (`seed 1`) immediately on `Job 13` completion, post 2-seed `K2` table in `#35bc73f`, then launch `v2_130m_forge_s0.tar.gz` -> `v2_130m_forge_s1.tar.gz` (`#905307c`).
