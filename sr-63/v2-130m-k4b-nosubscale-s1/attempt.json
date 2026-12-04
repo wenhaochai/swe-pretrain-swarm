@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "d50a750d1235b13105c6899e074c25855d62fe5cb54738164f32cc80260bc091",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": false,
+  "notes": "[V2][130m] K4b seed 1 (#8a309c5): single-factor SublayerScale(2.0, 0.5) knockout (sublayer_scale=False at train.py:137 + args.seed=1 after parse()) on /opt/start/mainline/v1_130m, 11,987 steps, 6,284,640,256 tokens."
+}
