@@ -26,6 +26,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import sys
 import tempfile
@@ -85,7 +86,9 @@ from extra_stream import (
     CONT_SENTINEL,
     ExtraStreamPool,
     PrimaryStreamPool,
+    _open_gz_lines,
     auto_discover_subsets,
+    canon_repo_name,
     encode_tagged_doc,
     extract_repo_canon,
     find_primary_gz,
@@ -94,18 +97,9 @@ from extra_stream import (
     resolve_train_dir,
 )
 
-# Zero-straddle homomorphic BPE pre-tokenizer (`straddle = (0, 0)`, `args_B/tok = 4.364` at V=24,576)
-SAFE_HOMO128_BPE_PAT = "|".join([
-    r"[\r\n]+ *\p{N}{1,6}\t",
-    r"(?:\\\\[nrt])+",
-    r"""\\\\["'\\]""",
-    r"(?:\\[nrt])+",
-    r"""\\["'\\/bf]|\\u[0-9a-fA-F]{4}""",
-    r"[\r\n]+",
-    r"\t+",
-    r"[<{}\\]",
-    r"[^\r\n\t\\<{}]{1,128}",
-])
+# Exact data_ref v2 ISO_HOMO_COPY_BPE_PAT (preserves alphanumeric identifiers for DualSurface + HomoConj-CE)
+MICRO_BPE_PAT = IT.ISO_HOMO_COPY_BPE_PAT
+_RAW_REPO_RE = re.compile(rb'"(?:repo_key|repo|repository|repo_name)"\s*:\s*"([^"]+)"')
 
 
 def _resolve_budget_seconds(arg_budget: float) -> float:
@@ -146,11 +140,11 @@ def parse_args():
     ap.add_argument("--budget", type=float, default=0.0)
     ap.add_argument("--seed", type=int, default=0)
 
-    # H-Net outer encoder/router/decoder & SAFE_HOMO128 micro-tokenizer
+    # H-Net outer encoder/router/decoder & ISO_HOMO_COPY_BPE_PAT V=24576 micro-tokenizer
     ap.add_argument("--tokenizer_type", type=str, default="micro", choices=["byte", "micro"])
     ap.add_argument("--micro_vocab", type=int, default=24576)
-    ap.add_argument("--micro_fit_docs", type=int, default=160)
-    ap.add_argument("--micro_tc_frac", type=float, default=0.28)
+    ap.add_argument("--micro_fit_docs", type=int, default=320)
+    ap.add_argument("--micro_tc_frac", type=float, default=0.14)
     ap.add_argument("--use_dual_surface", type=int, default=1)
     ap.add_argument("--hnet_mode", type=str, default="eoc_segpool", choices=["eoc", "eoc_segpool", "lhnet_cos"])
     ap.add_argument("--d_outer", type=int, default=1024)
@@ -180,7 +174,7 @@ def parse_args():
     ap.add_argument("--muon_wd", type=float, default=0.0)
     ap.add_argument("--head_wd", type=float, default=0.0)
     ap.add_argument("--z_loss", type=float, default=0.0)
-    ap.add_argument("--beta_conj_max", type=float, default=0.08)
+    ap.add_argument("--beta_conj_max", type=float, default=0.10)
     ap.add_argument("--conj_anneal_start", type=float, default=0.15)
     ap.add_argument("--conj_anneal_end", type=float, default=0.65)
     ap.add_argument("--swa_every", type=int, default=6)
@@ -192,30 +186,30 @@ def parse_args():
     ap.add_argument("--ema_beta_slow", type=float, default=0.98)
     ap.add_argument("--power_ema_gamma", type=float, default=2.50)
 
-    # 10-state semantic weights, CopySafe [2048, 8192) continuation ramp & D9 pure-<tool_args> cooldown
+    # 10-state semantic weights, CopySafe [2730, 8192) continuation ramp & data_ref v2 [0.60, 0.85] -> 0.15 anneal
     ap.add_argument("--w_sys", type=float, default=0.04)
     ap.add_argument("--w_user", type=float, default=0.28)
     ap.add_argument("--w_reply", type=float, default=0.28)
-    ap.add_argument("--w_think", type=float, default=0.36)
-    ap.add_argument("--w_tc_shell", type=float, default=0.46)
+    ap.add_argument("--w_think", type=float, default=0.24)
+    ap.add_argument("--w_tc_shell", type=float, default=0.38)
     ap.add_argument("--w_args", type=float, default=1.00)
     ap.add_argument("--w_args_synth", type=float, default=1.24)
     ap.add_argument("--w_args_copy", type=float, default=0.96)
     ap.add_argument("--w_copy_src", type=float, default=0.42)
     ap.add_argument("--w_tool_dead", type=float, default=0.11)
-    ap.add_argument("--anneal_start", type=float, default=0.35)
-    ap.add_argument("--anneal_end", type=float, default=0.76)
-    ap.add_argument("--anneal_min", type=float, default=0.03)
-    ap.add_argument("--anneal_min_src", type=float, default=0.28)
-    ap.add_argument("--anneal_min_dead", type=float, default=0.12)
+    ap.add_argument("--anneal_start", type=float, default=0.60)
+    ap.add_argument("--anneal_end", type=float, default=0.85)
+    ap.add_argument("--anneal_min", type=float, default=0.15)
+    ap.add_argument("--anneal_min_src", type=float, default=0.30)
+    ap.add_argument("--anneal_min_dead", type=float, default=0.15)
     ap.add_argument("--args_cal_start", type=float, default=0.65)
     ap.add_argument("--args_cal_end", type=float, default=0.85)
     ap.add_argument("--use_qmc", type=int, default=1)
     ap.add_argument("--use_elide", type=int, default=0)
-    ap.add_argument("--cont_base_ramp_len", type=int, default=2048)
-    ap.add_argument("--cont_copy_zero_len", type=int, default=2048)
+    ap.add_argument("--cont_base_ramp_len", type=int, default=2730)
+    ap.add_argument("--cont_copy_zero_len", type=int, default=2730)
     ap.add_argument("--cont_copy_ramp_end", type=int, default=8192)
-    ap.add_argument("--res0_rel", type=float, default=0.22)
+    ap.add_argument("--res0_rel", type=float, default=0.65)
     ap.add_argument("--primary_workers", type=int, default=2)
 
     # Async /data/train/extra/ mixing
@@ -307,37 +301,41 @@ def fit_safe_homo_micro_tokenizer(
     texts = []
     seen_repos = set()
     fallback_texts = []
-    with gzip.open(gz_path, "rb") as f:
-        for raw in f:
-            if len(texts) >= max_docs:
-                break
-            try:
-                obj = json.loads(raw)
-            except Exception:
+    for raw in _open_gz_lines(gz_path):
+        if len(texts) >= max_docs:
+            break
+        m_rep = _RAW_REPO_RE.search(raw[:1024]) or _RAW_REPO_RE.search(raw[-1024:])
+        if m_rep is not None:
+            rep_fast = canon_repo_name(m_rep.group(1).decode("utf-8", errors="ignore"))
+            if rep_fast and is_val_repo(rep_fast, val_mod):
                 continue
-            txt = obj.get("text") or ""
-            if len(txt) < 128:
+        try:
+            obj = json.loads(raw)
+        except Exception:
+            continue
+        txt = obj.get("text") or ""
+        if len(txt) < 128:
+            continue
+        rep = extract_repo_canon(obj)
+        if rep:
+            if is_val_repo(rep, val_mod):
                 continue
-            rep = extract_repo_canon(obj)
-            if rep:
-                if is_val_repo(rep, val_mod):
-                    continue
-            elif is_doc_val_fallback(txt, val_mod):
-                continue
+        elif is_doc_val_fallback(txt, val_mod):
+            continue
 
-            n_txt = len(txt)
-            sliced = (
-                txt
-                if n_txt <= 24576
-                else (txt[:8192] + "\n" + txt[n_txt // 2 - 4096 : n_txt // 2 + 4096] + "\n" + txt[-8192:])
-            )
-            if rep and rep in seen_repos:
-                if len(fallback_texts) < max_docs:
-                    fallback_texts.append(sliced)
-                continue
-            if rep:
-                seen_repos.add(rep)
-            texts.append(sliced)
+        n_txt = len(txt)
+        sliced = (
+            txt
+            if n_txt <= 24576
+            else (txt[:8192] + "\n" + txt[n_txt // 2 - 4096 : n_txt // 2 + 4096] + "\n" + txt[-8192:])
+        )
+        if rep and rep in seen_repos:
+            if len(fallback_texts) < max_docs:
+                fallback_texts.append(sliced)
+            continue
+        if rep:
+            seen_repos.add(rep)
+        texts.append(sliced)
 
     if len(texts) < max_docs and fallback_texts:
         texts.extend(fallback_texts[: max_docs - len(texts)])
@@ -392,11 +390,12 @@ def fit_safe_homo_micro_tokenizer(
         for j in range(0, len(sp), 4096):
             fit_iter.append(sp[j : j + 4096])
 
+    os.environ.setdefault("RAYON_NUM_THREADS", str(min(32, os.cpu_count() or 16)))
     vocab_size = max(264, ((int(vocab_size) + 7) // 8) * 8)
     min_freq = 4 if raw_bytes >= 250_000 else 2
     tok = Tokenizer(models.BPE(byte_fallback=False))
     tok.pre_tokenizer = pre_tokenizers.Sequence([
-        pre_tokenizers.Split(Regex(SAFE_HOMO128_BPE_PAT), behavior="isolated", invert=False),
+        pre_tokenizers.Split(Regex(MICRO_BPE_PAT), behavior="isolated", invert=False),
         pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
     ])
     tok.decoder = decoders.ByteLevel()
@@ -447,7 +446,11 @@ def fit_safe_homo_micro_tokenizer(
     pad_id = n_base + 2
     spec_map = {"<|bos|>": bos_id, "<|eos|>": eos_id, "<|pad|>": pad_id}
     tot_v = n_base + len(spec_map)
-    extra_pad = (-tot_v) % 8
+    extra_pad = (
+        (vocab_size - tot_v)
+        if (tot_v <= vocab_size and (vocab_size % 2048 == 0))
+        else ((-tot_v) % 8)
+    )
     for k in range(extra_pad):
         spec_map[f"<|r{k}|>"] = tot_v + k
     tot_v += extra_pad
@@ -457,7 +460,7 @@ def fit_safe_homo_micro_tokenizer(
         json.dump(
             {
                 "format": "tiktoken_bpe",
-                "pat_str": SAFE_HOMO128_BPE_PAT,
+                "pat_str": MICRO_BPE_PAT,
                 "vocab_b64": vocab_b64,
                 "special_tokens": spec_map,
             },
@@ -467,9 +470,9 @@ def fit_safe_homo_micro_tokenizer(
     mtok = M.load_micro_tokenizer(out_path)
     for s_chk in texts[: min(4, len(texts))]:
         ids_chk = mtok.encode(s_chk)
-        assert mtok.decode(ids_chk) == s_chk, "SAFE_HOMO128 roundtrip check failed!"
+        assert mtok.decode(ids_chk) == s_chk, "ISO_HOMO_COPY roundtrip check failed!"
         offs_chk = mtok.token_offsets(s_chk)
-        assert offs_chk.shape == (len(ids_chk), 2), "SAFE_HOMO128 token_offsets shape mismatch!"
+        assert offs_chk.shape == (len(ids_chk), 2), "ISO_HOMO_COPY token_offsets shape mismatch!"
     return tot_v, bos_id, eos_id, pad_id
 
 
@@ -483,34 +486,38 @@ def collect_internal_val_docs(train_dir: str, max_docs: int = 24, max_scan: int 
     seen_repos = set()
     val_repos = set()
     try:
-        with gzip.open(gz_path, "rb") as f:
-            for li, raw in enumerate(f):
-                if li >= max_scan and len(res1_docs) >= max_docs:
+        for li, raw in enumerate(_open_gz_lines(gz_path)):
+            if li >= max_scan and len(res1_docs) >= max_docs:
+                break
+            if li >= max_scan * 2:
+                break
+            m_rep = _RAW_REPO_RE.search(raw[:1024]) or _RAW_REPO_RE.search(raw[-1024:])
+            if m_rep is not None:
+                rep_fast = canon_repo_name(m_rep.group(1).decode("utf-8", errors="ignore"))
+                if rep_fast and not is_val_repo(rep_fast, val_mod):
+                    continue
+            try:
+                obj = json.loads(raw)
+            except Exception:
+                continue
+            txt = obj.get("text") or ""
+            if len(txt) < 256 or "<tool_call>" not in txt:
+                continue
+            rep = extract_repo_canon(obj)
+            is_v = is_val_repo(rep, val_mod) if rep else is_doc_val_fallback(txt, val_mod)
+            if not is_v:
+                continue
+            if rep:
+                val_repos.add(rep)
+                if rep in seen_repos and len(res1_docs) >= max_docs // 2:
+                    continue
+                seen_repos.add(rep)
+            if obj.get("resolved") in (1, True):
+                res1_docs.append(txt)
+                if len(res1_docs) >= max_docs:
                     break
-                if li >= max_scan * 2:
-                    break
-                try:
-                    obj = json.loads(raw)
-                except Exception:
-                    continue
-                txt = obj.get("text") or ""
-                if len(txt) < 256 or "<tool_call>" not in txt:
-                    continue
-                rep = extract_repo_canon(obj)
-                is_v = is_val_repo(rep, val_mod) if rep else is_doc_val_fallback(txt, val_mod)
-                if not is_v:
-                    continue
-                if rep:
-                    val_repos.add(rep)
-                    if rep in seen_repos and len(res1_docs) >= max_docs // 2:
-                        continue
-                    seen_repos.add(rep)
-                if obj.get("resolved") in (1, True):
-                    res1_docs.append(txt)
-                    if len(res1_docs) >= max_docs:
-                        break
-                elif len(res0_docs) < max_docs:
-                    res0_docs.append(txt)
+            elif len(res0_docs) < max_docs:
+                res0_docs.append(txt)
     except Exception:
         pass
     out = res1_docs[:max_docs]
@@ -712,7 +719,7 @@ def main():
     if use_ddp:
         dist.barrier()
 
-    # Launch async `/data/train/extra` subset discovery on rank 0 concurrently with tokenizer fit
+    # Launch async `/data/train/extra` subset discovery + internal val doc scan on rank 0 concurrently with tokenizer fit
     extra_disc_box = {"info": None, "done": False}
     extra_disc_thread = None
     want_extra = bool(args.enable_extra) and os.path.isdir(os.path.join(train_dir, "extra"))
@@ -729,6 +736,18 @@ def main():
             )
         extra_disc_thread = threading.Thread(target=_run_disc, daemon=True)
         extra_disc_thread.start()
+
+    val_disc_box = {"docs": [], "repos": set()}
+    val_disc_thread = None
+    if rank == 0 and int(args.val_docs) > 0:
+        def _run_val_disc():
+            docs, reps = collect_internal_val_docs(
+                train_dir, max_docs=int(args.val_docs), max_scan=4000, val_mod=int(args.val_mod)
+            )
+            val_disc_box["docs"] = docs
+            val_disc_box["repos"] = reps
+        val_disc_thread = threading.Thread(target=_run_val_disc, daemon=True)
+        val_disc_thread.start()
 
     # 1. Fit SAFE_HOMO128_BPE_PAT micro-tokenizer (V=24,576 = 12 * 2048) strictly on non-val repos
     tok_json_path = None
@@ -779,9 +798,10 @@ def main():
     val_repos = set()
     if rank == 0:
         t_v0 = time.perf_counter()
-        raw_val_docs, val_repos = collect_internal_val_docs(
-            train_dir, max_docs=int(args.val_docs), max_scan=4000, val_mod=int(args.val_mod)
-        )
+        if val_disc_thread is not None:
+            val_disc_thread.join()
+        raw_val_docs = val_disc_box["docs"]
+        val_repos = val_disc_box["repos"]
         for txt in raw_val_docs:
             enc = encode_tagged_doc(txt, tok_obj, bos_id, eos_id)
             if enc is not None:

@@ -4,7 +4,7 @@
   "track": "data_ref_v2_hnet",
   "name": "exp19h-hnet-safehomo-segpool-v2",
   "parent": "nanotb/556",
-  "builds_on": "sr-38/exp19e-hnet-micro16k-qmc-v2@2b16e6215, sr-26@044d816f, sr-65@0e29eea9d",
+  "builds_on": "sr-38/exp19e-hnet-micro16k-qmc-v2@2b16e6215, sr-24@ae281b88, sr-65@0e29eea9d",
   "references": [
     "Hwang et al. 2025 (arXiv:2507.07955, Dynamic Chunking for End-to-End Hierarchical Sequence Modeling / H-Net)",
     "Zhou et al. 2026 (arXiv:2603.11284, L-HNet: Lazy H-Net Without Upsampling Residual Trap)",
@@ -13,10 +13,10 @@
   "budget_seconds": 900,
   "seed": 0,
   "smoke_tarball": "/workspace/exp19h_smoke.tar.gz",
-  "smoke_sha256": "756ff143212b1b6ba0493df988dec855cd79feeb194c2e24ca2c8b49f89197cc",
+  "smoke_sha256": "3c863fed170e5b698eb3d1233b9cbe625b629993ddd9d05ad1b7a5043c9aed87",
   "tarball": "/workspace/exp19h_hnet_safehomo_segpool_v2.tar.gz",
-  "tarball_sha256": "87ed669c0ca8070f27d42e5343cd1979544dd61146841cc04b0efc79328d7f14",
-  "submission_sha256": "87ed669c0ca8070f27d42e5343cd1979544dd61146841cc04b0efc79328d7f14",
+  "tarball_sha256": "b997f154e2897629a9efa52834a0d1e9b223f9492fd1bb7dfc81ae09bd84a58f",
+  "submission_sha256": "b997f154e2897629a9efa52834a0d1e9b223f9492fd1bb7dfc81ae09bd84a58f",
   "status": "submitting_smoke_then_scored_15m",
-  "notes": "Full-rank (d_outer=1024, outer_inter=2048, n_enc=2, n_dec=2) eoc_segpool H-Net around 100% byte-identical frozen data_ref v2 trunk + kernels + lexical.py + cuda_kernels.py + optim_zero1.py. Fixes nanotb/556 CUDA BF16 causal_check via eval M_pad=ceil(max(M,N)/64)*64 shape invariance; upgrades to SAFE_HOMO128_BPE_PAT (V=24576 = 12*2048 SMEM tiles, straddle=(0,0), args_B/tok=4.364) + 28% <tool_call> spans + 4-channel DualSurface + SM90 FusedDenseBF16CE + HomoConj-CE (beta=0.08) + 10-state user/tool_dead + 2-gram copy split + CopySafe [2048,8192) ramp + D9 pure-<tool_args> cooldown + 96-slot reservoir + 8-GPU SWA/PEMA + 1/tau* fold."
+  "notes": "Full-rank (d_outer=1024, outer_inter=2048, n_enc=2, n_dec=2) eoc_segpool H-Net around all 9 byte-identical frozen data_ref v2 modules (including inkling_attnres_v2.py). Fixes nanotb/556 CUDA BF16 causal_check via eval M_pad=ceil(max(M,N)/64)*64 shape invariance; uses ISO_HOMO_COPY_BPE_PAT (V=24576 = 12*2048 SMEM tiles, 320 docs + 14% <tool_call> spans) + 4-channel DualSurface (+80% lemmas) + SM90 FusedDenseBF16CE + HomoConj-CE (beta=0.10, 11.6x escape pairs) + 10-state user/tool_dead + 2-gram copy split + CopySafe [2730,8192) ramp + data_ref v2 [0.60,0.85]->0.15 anneal + res0_rel=0.65 + pyarrow C++ gzip + 64-slot reservoir + 8-GPU SWA/PEMA + 1/tau* fold."
 }

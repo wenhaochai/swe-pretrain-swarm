@@ -14,6 +14,7 @@ from __future__ import annotations
 import glob
 import gzip
 import hashlib
+import io
 import json
 import multiprocessing as mp
 from multiprocessing import shared_memory
@@ -24,7 +25,29 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
+try:
+    import pyarrow as _pa
+    _HAS_PA = True
+except Exception:
+    _pa = None
+    _HAS_PA = False
+
 from byte_tagger import tag_utf8_bytes, tag_window_copy_2grams
+
+
+def _open_gz_lines(path: str):
+    if _HAS_PA:
+        try:
+            with _pa.input_stream(path, compression="gzip") as raw:
+                buf = io.BufferedReader(raw, buffer_size=4 * 1024 * 1024)
+                for line in buf:
+                    yield line
+            return
+        except Exception:
+            pass
+    with gzip.open(path, "rb") as f:
+        for line in f:
+            yield line
 
 CONT_SENTINEL = 15  # uint8 sentinel at cats[0] marking s > 0 continuation window
 _PHI_WEYL = 0.6180339887498949
@@ -184,6 +207,18 @@ def _strip_trailing_empty_args_turn(text: str) -> str:
 
 def _sample_gz_lines(path: str, max_lines: int = 80):
     out = []
+    if _HAS_PA:
+        try:
+            with _pa.input_stream(path, compression="gzip") as raw:
+                buf = io.BufferedReader(raw, buffer_size=64 * 1024)
+                for _ in range(max_lines):
+                    ln = buf.readline()
+                    if not ln:
+                        break
+                    out.append(ln)
+            return out
+        except Exception:
+            out.clear()
     try:
         with gzip.open(path, "rb") as f:
             for raw in f:
@@ -616,41 +651,40 @@ def _extra_worker_main(cfg: dict, free_q, ready_q, stop_evt):
             else:
                 target_rem = rank
             try:
-                with gzip.open(gz_path, "rb") as f:
-                    for li, raw in enumerate(f):
-                        if stop_evt.is_set():
-                            return
-                        if (li % stride) != target_rem:
+                for li, raw in enumerate(_open_gz_lines(gz_path)):
+                    if stop_evt.is_set():
+                        return
+                    if (li % stride) != target_rem:
+                        continue
+                    if not _fast_accept_raw_line(raw, req_res1, req_think, req_tc):
+                        continue
+                    try:
+                        obj = json.loads(raw)
+                    except Exception:
+                        continue
+                    if req_res1 and obj.get("resolved") not in (1, True):
+                        continue
+                    rep = extract_repo_canon(obj)
+                    if rep:
+                        if is_val_repo(rep, val_mod) or (rep in exclude_repos):
                             continue
-                        if not _fast_accept_raw_line(raw, req_res1, req_think, req_tc):
-                            continue
-                        try:
-                            obj = json.loads(raw)
-                        except Exception:
-                            continue
-                        if req_res1 and obj.get("resolved") not in (1, True):
-                            continue
-                        rep = extract_repo_canon(obj)
-                        if rep:
-                            if is_val_repo(rep, val_mod) or (rep in exclude_repos):
-                                continue
-                        txt = obj.get("text") or ""
+                    txt = obj.get("text") or ""
+                    if len(txt) < 128:
+                        continue
+                    if not rep and is_doc_val_fallback(txt, val_mod):
+                        continue
+                    if do_strip:
+                        txt = _strip_trailing_empty_args_turn(txt)
                         if len(txt) < 128:
                             continue
-                        if not rep and is_doc_val_fallback(txt, val_mod):
-                            continue
-                        if do_strip:
-                            txt = _strip_trailing_empty_args_turn(txt)
-                            if len(txt) < 128:
-                                continue
-                        if req_think and "<think>" not in txt:
-                            continue
-                        if req_tc and "<tool_call>" not in txt:
-                            continue
-                        enc = encode_tagged_doc(txt, tok_obj, bos_id, eos_id)
-                        if enc is None:
-                            continue
-                        yield enc
+                    if req_think and "<think>" not in txt:
+                        continue
+                    if req_tc and "<tool_call>" not in txt:
+                        continue
+                    enc = encode_tagged_doc(txt, tok_obj, bos_id, eos_id)
+                    if enc is None:
+                        continue
+                    yield enc
             except Exception:
                 return
             epoch += 1
@@ -660,8 +694,7 @@ def _extra_worker_main(cfg: dict, free_q, ready_q, stop_evt):
     pack_cats = np.empty(target_T, dtype=np.uint8)
     fill = 0
 
-    RES_CAP = 96
-    RES_WARM = 48
+    RES_CAP = 64 if n_slots >= 16 else 2
     res_buf = []
 
     def _emit_doc_pair(d_ids, d_cats) -> bool:
@@ -710,14 +743,10 @@ def _extra_worker_main(cfg: dict, free_q, ready_q, stop_evt):
 
             if len(res_buf) < RES_CAP:
                 res_buf.append(nxt_doc)
-                if len(res_buf) < RES_WARM:
-                    continue
-                j_idx = rng.randrange(len(res_buf))
-                d_ids, d_cats = res_buf.pop(j_idx)
-            else:
-                j_idx = rng.randrange(RES_CAP)
-                d_ids, d_cats = res_buf[j_idx]
-                res_buf[j_idx] = nxt_doc
+                continue
+            j_idx = rng.randrange(RES_CAP)
+            d_ids, d_cats = res_buf[j_idx]
+            res_buf[j_idx] = nxt_doc
 
             if not _emit_doc_pair(d_ids, d_cats):
                 return
@@ -767,8 +796,7 @@ def _primary_worker_main(cfg: dict, free_q, ready_q, stop_evt):
     fill = 0
     epoch = 0
 
-    RES_CAP = 96
-    RES_WARM = 32
+    RES_CAP = 64 if n_slots >= 16 else 2
     res_buf = []
 
     def _emit_doc_pair(d_ids, d_cats) -> bool:
@@ -800,54 +828,49 @@ def _primary_worker_main(cfg: dict, free_q, ready_q, stop_evt):
     try:
         while not stop_evt.is_set():
             try:
-                with gzip.open(gz_path, "rb") as f:
-                    for li, raw in enumerate(f):
-                        if stop_evt.is_set():
-                            return
-                        if (li % worker_stride) != worker_rem:
-                            continue
-                        is_res1 = (
-                            b'"resolved": 1' in raw
-                            or b'"resolved":1' in raw
-                            or b'"resolved": true' in raw
-                            or b'"resolved":true' in raw
-                        )
-                        if (not is_res1) and rng.random() >= res0_keep_prob:
-                            continue
-                        try:
-                            obj = json.loads(raw)
-                        except Exception:
-                            continue
-                        rep = extract_repo_canon(obj)
-                        if rep and is_val_repo(rep, val_mod):
-                            continue
-                        txt = obj.get("text") or ""
+                for li, raw in enumerate(_open_gz_lines(gz_path)):
+                    if stop_evt.is_set():
+                        return
+                    if (li % worker_stride) != worker_rem:
+                        continue
+                    is_res0 = (
+                        b'"resolved": 0' in raw
+                        or b'"resolved":0' in raw
+                        or b'"resolved": false' in raw
+                        or b'"resolved":false' in raw
+                    )
+                    if is_res0 and rng.random() >= res0_keep_prob:
+                        continue
+                    try:
+                        obj = json.loads(raw)
+                    except Exception:
+                        continue
+                    rep = extract_repo_canon(obj)
+                    if rep and is_val_repo(rep, val_mod):
+                        continue
+                    txt = obj.get("text") or ""
+                    if len(txt) < 64:
+                        continue
+                    if not rep and is_doc_val_fallback(txt, val_mod):
+                        continue
+                    res_flag = obj.get("resolved")
+                    if res_flag is not None and res_flag not in (1, True):
+                        txt = _strip_trailing_empty_args_turn(txt)
                         if len(txt) < 64:
                             continue
-                        if not rep and is_doc_val_fallback(txt, val_mod):
-                            continue
-                        res_flag = obj.get("resolved")
-                        if res_flag is not None and res_flag not in (1, True):
-                            txt = _strip_trailing_empty_args_turn(txt)
-                            if len(txt) < 64:
-                                continue
-                        enc = encode_tagged_doc(txt, tok_obj, bos_id, eos_id)
-                        if enc is None:
-                            continue
+                    enc = encode_tagged_doc(txt, tok_obj, bos_id, eos_id)
+                    if enc is None:
+                        continue
 
-                        if len(res_buf) < RES_CAP:
-                            res_buf.append(enc)
-                            if len(res_buf) < RES_WARM:
-                                continue
-                            j_idx = rng.randrange(len(res_buf))
-                            d_ids, d_cats = res_buf.pop(j_idx)
-                        else:
-                            j_idx = rng.randrange(RES_CAP)
-                            d_ids, d_cats = res_buf[j_idx]
-                            res_buf[j_idx] = enc
+                    if len(res_buf) < RES_CAP:
+                        res_buf.append(enc)
+                        continue
+                    j_idx = rng.randrange(RES_CAP)
+                    d_ids, d_cats = res_buf[j_idx]
+                    res_buf[j_idx] = enc
 
-                        if not _emit_doc_pair(d_ids, d_cats):
-                            return
+                    if not _emit_doc_pair(d_ids, d_cats):
+                        return
             except Exception:
                 return
             epoch += 1
