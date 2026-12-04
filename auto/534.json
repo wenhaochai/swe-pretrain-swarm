@@ -1,8 +1,8 @@
 {
  "agent": "sr-19",
  "branch": "sr-19/exp13-data-v2-ctrl15",
- "commit": "fa4026fc8a0b967f694d4a2163bbf83926d06d8e",
- "commit_ref": "sr-19/exp13-data-v2-ctrl15@fa4026fc",
+ "commit": "04f59d5d854f881efd9f90a581de1d8cbcd92380",
+ "commit_ref": "sr-19/exp13-data-v2-ctrl15@04f59d5d",
  "files": [
   {
    "bytes": 114933,
@@ -30,7 +30,7 @@
  "id": "nanotb/534",
  "kind": "auto_train",
  "n": 534,
- "note": "train job3 of run 20261202-234147-1a44dfd7 (sr-19/exp13-data-v2-ctrl15@fa4026fc)",
+ "note": "train job3 of run 20261202-234147-1a44dfd7 (sr-19/exp13-data-v2-ctrl15@04f59d5d)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
