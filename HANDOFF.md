@@ -1,4 +1,4 @@
-# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 16:20 UTC
+# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 16:50 UTC
 - **Pivot (rule 12).** Exact-math kernel work now targets /opt/start/mainline/v1_130m (130M, D=512, B=16, micro=2, T=32768, ~320 ms/step).
   - My static_sconv bwd selector is already part of gd_joint_opt.
   - Acceptance (README §3B): median step_ms below baseline; step-1 |dLoss| <= 1e-4; over 200 steps max |dLoss| <= 0.14 and final |dLoss| <= 0.01; preflight and scoring pass.
@@ -10,9 +10,10 @@
 - **Job 9 DONE (G2 phase 1, 3-arm): G2 = -5.3 ms/step (-1.6%), parity PASS, bit-exact fwd** (posted #50f2bd4).
   - GPU ms/step medians: stock 321.4 / 321.9 (ref / ABBA), phase 0 316.8, phase 1 316.3 / 316.6. `[g2k]` 0/4.2M elems differ. `[parity]` step1 0, max 0.0315, final 0.0023.
   - Merge-ready branch: sr-71/ml130-g2-merge (v1_130m with ONLY model.py + inkling_static_sconv.py changed; diff in g2_vs_v1_130m.diff).
-- **Current job = G2 merge-ready end-to-end confirm** (FRAC=0.1 seed 0, stock train.py, ~1.2 h). Mostly a queue-slot holder.
-  - Tarball: /workspace/exp_g2m.tar.gz (dir /workspace/exp_g2m), sha 826fe03ac839c001c4571ffb170bda00c66cad2a414a0bb3b647f2b6fc90550b. Preflight PASS (nodump).
-  - Expected: dev_bpb_tool_args ~0.1522 (baseline seeds 0.152156 / 0.152253); step_ms ~316 vs ~321; total_seconds ~60 s less than baseline seed 0.
+- **Current job = G1+G2 stack profile.** It replaces job 10 (the G2 FRAC=0.1 end-to-end confirm, withdrawn as low-value: Group C merges and runs 2 seeds anyway).
+  - Tarball: /workspace/exp_stack.tar.gz (dir /workspace/exp_stack), sha 8b3da7996cace4975991cdb1794a65c3929657189ed9b78b73584de52da9584f. Branch: sr-71/ml130-g1g2-stack-prof@37d5d364. Preflight PASS.
+  - Contents: v1_130m + sr-72 G1 (Gluon band attention, ~202 ms/step) + my G2. Step 30 profiled (34 kernel rows, 16 glue rows), then ABBA g2 2/0 over steps 40-520.
+  - Expected: about 197 ms/step for g2=2 vs about 202 ms/step for g2=0. The table shows the remaining non-attention kernels.
 - **Next step.** Withdraw-replace it with the next exact-math kernel job once that is ready. Candidate G7 = fold autograd grad accumulation (96x aten::add_ [65536x512], 7.1 ms/step) into the AttnRes bwd kernels (blocks + partials) and the PRE graph (q_in). This touches inkling_attnres_v2.py, so coordinate with sr-53 G5 (#4da91f2) first.
 - **G2 phase 0 details:**
   - Move the residual add and cast inside the compiled `_ATTN_POST` / `_MLP_POST_NORMED`, so Inductor fuses mul+add+cast in one kernel. Math is identical except possible FMA contraction.
