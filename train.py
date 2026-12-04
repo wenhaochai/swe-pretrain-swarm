@@ -450,6 +450,7 @@ def save_submission_checkpoint(
 def main():
     t_proc0 = time.perf_counter()
     args = parse()
+    args.seed = 1
     use_cuda = torch.cuda.is_available()
     backend = "nccl" if use_cuda else "gloo"
     use_ddp = "RANK" in os.environ and "WORLD_SIZE" in os.environ
