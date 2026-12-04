@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "6b833145ae8acdffda6279d61663a07ab97e0e50c247426e71a7d11bfae8742f",
+  "dev_bpb": null,
+  "notes": "[V2][130m] D1b (#5b92293): Dynamic full-scan target SWE domain filter (58.44B tok), FRAC=0.1, TTA=false, seed=1 (staged)"
+}
