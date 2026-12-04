@@ -10,5 +10,7 @@
   "target_budget_seconds": 900,
   "target_train_wall_seconds": 790.0,
   "test_time_adaptation": false,
-  "status": "staged_ready_for_job_10_completion"
+  "job_id": 11,
+  "baseline_job_10_dev_bpb_tool_args": 0.23535066608650004,
+  "status": "queued_job_11"
 }
