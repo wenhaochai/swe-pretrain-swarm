@@ -217,7 +217,7 @@ def parse():
                     help="RowEq-AdamH radial restoring strength on token-private lm_head slice (0=off)")
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`) + single-factor `--tok_mode` variants
     ap.add_argument("--tok_mode", type=str, default="ref_iso",
-                    choices=["ref_iso", "bpe_np", "iso_cross_line", "iso_cross_args", "iso_cross_lbrace", "jframe_lbrace", "superbpe_iso", "superbpe_lbrace", "superbpe_jframe", "superbpe_camel_lbrace", "code_camel_d1", "cl100k"],
+                    choices=["ref_iso", "bpe_np", "iso_cross_line", "iso_cross_args", "iso_cross_lbrace", "jframe_lbrace", "superbpe_iso", "superbpe_lbrace", "superbpe_jframe", "superbpe_camel_lbrace", "code_camel_d1", "snake_qfix", "cl100k"],
                     help="Single-factor tokenizer mode on fixed data_ref trunk")
     ap.add_argument("--tok_superbpe_s1_frac", type=float, default=0.75,
                     help="Stage-1 ISO_HOMO_COPY merge fraction for --tok_mode superbpe_iso")
@@ -699,6 +699,14 @@ CODE_CAMEL_D1_BPE_PAT = (
     r'\p{N}|'
     r' ?[^\s\\\p{L}\p{N}]+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
 )
+ISO_SNAKE_QFIX_PAT = (
+    r'[\r\n]+ *\p{N}{1,6}\t|'
+    r'(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*|'
+    r' ?(?:\\\\["\'\\])+[^\s\\\p{L}\p{N}"_]*| ?(?:\\["\'\\])+[^\s\\\p{L}\p{N}"_]*|\\u[0-9a-fA-F]{4}|'
+    r'(?:\'s|\'t|\'re|\'ve|\'m|\'ll|\'d)|'
+    r'[^\r\n\t"\p{L}\p{N}\\_]?_{0,4}[\p{L}][\p{L}\p{N}_]{0,31}|\p{N}{1,3}|'
+    r' ?[^\s\\\p{L}\p{N}_]+|_+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
+)
 CL100K_BPE_PAT = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|"
     r"[^\r\n\p{L}\p{N}]?\p{L}+|"
@@ -1036,6 +1044,9 @@ def fit_copy_tokenizer(
         elif mode == "code_camel_d1":
             split_pat = CODE_CAMEL_D1_BPE_PAT
             eff_pat_str = CODE_CAMEL_D1_BPE_PAT
+        elif mode == "snake_qfix":
+            split_pat = ISO_SNAKE_QFIX_PAT
+            eff_pat_str = ISO_SNAKE_QFIX_PAT
         elif mode == "cl100k":
             split_pat = CL100K_BPE_PAT
             eff_pat_str = CL100K_BPE_PAT

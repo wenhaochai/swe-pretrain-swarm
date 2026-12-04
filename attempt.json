@@ -7,32 +7,44 @@
   "setup": "15m_screen_data_ref_v2",
   "budget_seconds": 900,
   "target_train_wall": 790.0,
+  "active_submission_sha256": "a46fb1e93f7f6a2faa7656f8ce1db3591a2d800a0b74525fc0ebf5665af98529",
   "builds_on": [
     "/opt/start/data_ref@v2_2026-12-03T16:25Z",
-    "sr-16/nanotb-381",
-    "sr-30/nanotb-463"
+    "sr-35/data-ref-v2-15m-tok@1e617946e"
   ],
-  "literature": [
-    "Hwang, Wang, Gu, Dao (2025, Cartesia AI, From Tokens to Bytes Parts I & II)",
-    "Liu et al. (2025, SuperBPE: Space Travel for Language Models)",
-    "Dagan et al. (2024, ICML, Getting the Most Out of Your Tokenizer)"
-  ],
+  "completed_runs": {
+    "job13_ctrl_ref_iso_32k_15m": {
+      "auto": "nanotb/531",
+      "sha256": "f1e9616047c93f0324433d7f535e2b33296cae7682c62cb84db7303addd6b211",
+      "dev_bpb_tool_args": 0.231877,
+      "dev_bpb_reply": 0.397231,
+      "dev_bpb_tool_call": 0.207178,
+      "steps": 1082,
+      "total_seconds": 870.56
+    },
+    "job14_superbpe_lbr_80_32k_15m": {
+      "auto": "nanotb/548",
+      "sha256": "1488af1e3b04ea9239e95f88f7ed7a270ef9685ad6b5324f6a9255e8e2576b5d",
+      "dev_bpb_tool_args": 0.228567,
+      "dev_bpb_reply": 0.419979,
+      "dev_bpb_tool_call": 0.199563,
+      "steps": 1234,
+      "total_seconds": 843.78
+    }
+  },
   "staged_tarballs": {
-    "exp20_v2_ctrl_ref_iso_32k_15m.tar.gz": "f1e9616047c93f0324433d7f535e2b33296cae7682c62cb84db7303addd6b211",
-    "exp20_v2_code_camel_d1_32k_15m.tar.gz": "c436bf074d281e73789d9191bca93d5a6ef181ff966ea788bcb2d2d225c65238",
-    "exp20_v2_iso_cross_args_32k_15m.tar.gz": "f9a9dc66c34ad354297bcb0897915d5e314b759d3b96d27b94e8279f2b9951b8",
-    "exp20_v2_bpe_np_32k_15m.tar.gz": "8630b9bf7fb65ed771cb507247ed565d6b2ef655ff44024033e88b20fb4f8ca3",
-    "exp20_v2_iso_cross_line_32k_15m.tar.gz": "701c17d1c4490081949e3ebeff0917a2578038038b91ddc29a2358b2e5018262",
-    "exp20_v2_superbpe_s875_32k_15m.tar.gz": "915c91b0b6bc70d50859b4499251c51555774b60bfabc63b78071ba4cf7d82ba",
-    "exp20_v2_ref_iso_16k_15m.tar.gz": "39c8846ed8cd69b9fbed4dbab664b04685556ed211d5148760e19cf272f2cb11",
-    "exp20_v2_code_camel_d1_49k_15m.tar.gz": "23b052312e78c0bb4e1418142a71c185a0bbb1644300b69ba134669b13fbced3"
+    "exp20_v2_ref_iso_49k_15m.tar.gz": "a46fb1e93f7f6a2faa7656f8ce1db3591a2d800a0b74525fc0ebf5665af98529",
+    "exp20_v2_snake_qfix_32k_15m.tar.gz": "27b19fcb6941220d7924e3ce976f037437e8af1b0219b4d930232a94cfcd1735",
+    "exp20_v2_snake_qfix_49k_15m.tar.gz": "a2054c2cf2be5deab36b7c6dac839f0b11bd612a41202efe5eb4bd4fd2a70291",
+    "exp20_v2_ref_iso_24k_15m.tar.gz": "becf688f6c3a35914218d45b6d70aa146dae04f60fe604114d4ae63d618e822f",
+    "exp20_v2_snake_qfix_32k_1h.tar.gz": "a7831af6d58e214c071e6084eaa97cb9bc80158e4fb9f1678ccfb2185bc1a3bb",
+    "exp20_v2_ref_iso_49k_1h.tar.gz": "cc934a95e0e4c4f5a42a1a9b690d6f1ae80cfde1e0c3aec8c6ac07a8d673e43e"
   },
   "verification": {
     "non_train_py_files_identical_to_data_ref_v2": "12/12",
-    "judge_check_submission": true,
-    "official_nanotb_score_run_cpu": true,
-    "ddp_2rank_gloo": true,
-    "minified_39kb_line_ms": 1.6,
+    "preflight_static": "7/7_PASS",
+    "dynamic_model_import_causal_stateless_roundtrip": true,
+    "adversarial_170kb_regex_ms": 187.0,
     "dev_reads": 0
   }
 }
