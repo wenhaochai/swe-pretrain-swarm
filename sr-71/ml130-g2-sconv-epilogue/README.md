@@ -15,3 +15,6 @@ Run plan:
 - Steps 200-680: in-run ABBA in 40-step blocks (pattern A B B A).
 - Profiles at step 150 (G2) and step 260 (stock).
 - If G2 warmup raises, the run falls back to the stock path and logs `[g2]`.
+
+## Rev b (2026-12-04 14:30 UTC): self-contained parity
+Job 7 (stock profile) sat in the queue for 4.7 h, so this tarball replaces it. `train.py` now first runs stock (g2=0) steps 1-200 as the reference. It then restores exactly the state the compile warmup restores: model and MTP weights, `opt.reset_from_model()`, a fresh MTP AdamW, an RNG reseed and a fresh loader at step 0. Then it runs g2=1 steps 1-200 and ABBA. Rank 0 prints `[ref_trace]`, `[loss_trace]` and a `[parity]` line checking the §3B gates. Tarball sha a1121dd6…

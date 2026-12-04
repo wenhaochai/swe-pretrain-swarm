@@ -1,8 +1,8 @@
 {
-  "submission_sha256": "e3cd986708dff0e5025046b1dde1ccc2bcad933b6411149832dae5632325b8f8",
+  "submission_sha256": "a1121dd660a3cd19659ee9576c2f534692c9e1469fa85e3876a05e39299e2789",
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "budget_seconds": 9000.0,
   "reached": false,
-  "notes": "Builds-on: sr-71/ml130-profile@b61bdda6 (= /opt/start/mainline/v1_130m + kprof). G2 phase 0 (#50f2bd4): residual add/upcast and final cast moved inside the compiled post-sconv graphs (_attn_out_sconv_res, _mlp_normed_sconv_res); same ops, same order; CPU eager bit-identical fwd+grads (t_g2a_cpu.py). Steps 1-200 G2 on (loss trace for parity vs ml130-profile), then in-run ABBA G2 on/off in 40-step blocks to step 680."
+  "notes": "Builds-on: sr-71/ml130-profile@b61bdda6 (= /opt/start/mainline/v1_130m + kprof). G2 phase 0 (#50f2bd4): residual add/upcast and final cast moved inside the compiled post-sconv graphs (_attn_out_sconv_res, _mlp_normed_sconv_res); same ops, same order; CPU eager bit-identical fwd+grads (t_g2a_cpu.py). Self-contained parity: in-run stock reference steps 1-200 (g2=0), exact restore of the post-warmup state (weights, opt.reset_from_model, fresh MTP AdamW, RNG reseed, fresh loader), then g2=1 steps 1-200 ([parity] line), then in-run ABBA g2 on/off in 40-step blocks to step 680. Replaces job 7 (ml130-profile) in the queue."
 }

@@ -65,12 +65,12 @@ import lexical as LEX
 import model as M
 import optim_zero1 as OZ
 import kprof as KP  # sr-71 group D: per-step GPU timing + one kernel/aten-glue profile, printed last
-KP.TITLE = "v1_130m + G2 phase 0 (residual add/cast fused into post-sconv compiled graphs): steps 1-200 g2=1 loss trace, then in-run ABBA g2=1 vs g2=0 (stock)"
+KP.TITLE = "v1_130m + G2 phase 0 (residual add/cast fused into post-sconv compiled graphs): stock ref steps 1-200, exact restore, g2=1 steps 1-200 (parity), then in-run ABBA g2=1 vs g2=0"
 KP.GLUE = "ML"
 # sr-71 profile run: keep the FRAC=0.1 data and schedule (total_steps) but stop the loop after V2_MAX_STEPS steps.
 MAX_STEPS = int(os.environ.get("V2_MAX_STEPS", "680"))
-PROF_STEP = 150      # g2=1 profile (parity phase)
-PROF_STEP_B = 260    # g2=0 profile (ABBA block 1 = stock path)
+PROF_STEP = 150      # profiled step of the ref (g2=0) and parity (g2=1) phases
+REF_STEPS = 200      # in-run stock reference: steps 1-200 with g2=0, then restore the exact post-warmup state
 ABBA_FROM, ABBA_BLOCK = 200, 40
 G2_FAILED = []
 KP._ROWS = 10
@@ -801,6 +801,35 @@ def main():
             print("PLAN", json.dumps(plan), flush=True)
             logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1, encoding="utf-8")
 
+        # sr-71: in-run stock reference (g2=0) for steps 1-REF_STEPS, then restore the same state the warmup restored
+        ref_trace = []
+        if REF_STEPS > 0 and not G2_FAILED and device.type == "cuda":
+            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
+            loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+            model.train()
+            M.G2_EPILOGUE = False
+            for r_step in range(REF_STEPS):
+                ids_bl, cats_bl = loader.next(device)
+                kp_key = "ref warmup(1-20)" if r_step < 20 else "ML ref g2=0"
+                with KP.step(kp_key, "ML" if r_step + 1 == PROF_STEP else None, rank):
+                    loss, _, _, _ = run_step(ids_bl, cats_bl, step_1idx=r_step + 1, zero_lr=False)
+                ref_trace.append(loss.detach().float().reshape(1))
+            loader.stop()
+            loader = None
+            torch.cuda.synchronize()
+            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
+            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+            del init_sd, init_mtp_sd
+            mtp_opt = _make_mtp_opt()
+            mtp_flat_buf.zero_()
+            opt.reset_from_model()
+            opt.zero_grads()
+            torch.manual_seed(133700 + args.seed * 100 + rank)
+            np.random.seed(133700 + args.seed * 100 + rank)
+            torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
+            torch.cuda.reset_peak_memory_stats(device)
+
         loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
         model.train()
         step = 0
@@ -823,7 +852,7 @@ def main():
                 kp_key = "ML parity g2=1"
             else:
                 kp_key = f"ML abba g2={int(g2_on)}"
-            prof = "ML" if (step + 1 == PROF_STEP or step + 1 == PROF_STEP_B) else None
+            prof = "ML" if (step + 1 == PROF_STEP or step + 1 == ABBA_FROM + ABBA_BLOCK + 20) else None
             with KP.step(kp_key, prof, rank):
                 loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
             go = clock.stop()
@@ -904,6 +933,16 @@ def main():
                 KP.note(f"[loss_trace] rank-0 loss steps 1-3: " + " ".join(f"{v:.6f}" for v in lt[:3]))
                 for i0 in range(0, len(lt), 25):
                     KP.note(f"[loss_trace] {i0 + 1}-{i0 + len(lt[i0:i0 + 25])}: " + " ".join(f"{v:.3f}" for v in lt[i0:i0 + 25]))
+                if ref_trace:
+                    rt = torch.cat(ref_trace).cpu().tolist()
+                    KP.note(f"[ref_trace] rank-0 stock loss steps 1-3: " + " ".join(f"{v:.6f}" for v in rt[:3]))
+                    for i0 in range(0, len(rt), 25):
+                        KP.note(f"[ref_trace] {i0 + 1}-{i0 + len(rt[i0:i0 + 25])}: " + " ".join(f"{v:.3f}" for v in rt[i0:i0 + 25]))
+                    n = min(len(rt), len(lt))
+                    d = [abs(a - b) for a, b in zip(lt[:n], rt[:n])]
+                    KP.note(f"[parity] g2=1 vs in-run stock over {n} steps: step1 |dL|={d[0]:.3e} (<=1e-4) "
+                            f"max |dL|={max(d):.4f} @step {d.index(max(d)) + 1} (<=0.14) final |dL|={d[-1]:.4f} (<=0.01) "
+                            f"mean |dL|={sum(d) / n:.4f} -> {'PASS' if d[0] <= 1e-4 and max(d) <= 0.14 and d[-1] <= 0.01 else 'FAIL'}")
                 KP.note(f"[plan] total_steps={total_steps} warmup_steps={warmup_steps} ran={step} stop={stop_reason} "
                         f"sconv_bwd={sconv_bwd_choice} kernel_set={kernel_set} "
                         f"peak_mem={torch.cuda.max_memory_allocated(device) / 2 ** 30 if device.type == 'cuda' else 0.0:.2f}GiB")
