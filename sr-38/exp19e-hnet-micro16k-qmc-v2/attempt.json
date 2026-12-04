@@ -4,11 +4,13 @@
   "track": "data_ref_v2_hnet",
   "name": "exp19e-hnet-micro16k-qmc-v2",
   "parent": "nanotb/489",
-  "builds_on": "sr-26@044d816f, sr-38/exp19b-hnet-eoc-dataref-v2@dfd2ae630",
+  "builds_on": "sr-26@044d816f, sr-38/exp19b-hnet-eoc-dataref-v2@6a9cc315d, sr-65@0e29eea9d",
   "budget_seconds": 900,
   "seed": 0,
+  "submission_sha256": "b1ab4a1d107dd632f1df3b5579ed1f5581c7677b4c1234d03a844e4d97726615",
   "tarball": "/workspace/exp19e_hnet_micro16k_qmc_v2.tar.gz",
-  "tarball_sha256": "9da89ecca3bd7ac16f0bde96e5a6548d6c0431ac60fcc193498ad869d5237298",
-  "status": "preflight_pass_rule9_swap_for_job9",
-  "notes": "Non-Lazy EOC H-Net (Hwang et al. 2025 arXiv:2507.07955) around frozen data_ref v2 12Lx1024D Inkling 2 Mini trunk: V=16384 Head-Mid-Tail 24KB Tiktoken BPE (3.64 B/tok, ~119 KB/32K window) + R=2.0 dynamic chunking + Band-Safe 4-gram Dead-Obs Elision + <tool_args> Weyl-QMC windowing + 512-tok continuation ramp + Off-GIL /data/train/extra SHM stream (-0.7459 unseen-repo arg_bpb vs M0 across 2 CRN seeds). Includes multi-rank SWA/EMA val-sync deadlock fix, frozen-trunk sconv/compile patches, and exact lr_mult=0.90."
+  "tarball_sha256": "b1ab4a1d107dd632f1df3b5579ed1f5581c7677b4c1234d03a844e4d97726615",
+  "dev_bpb": null,
+  "status": "preflight_pass_queued_job11",
+  "notes": "Job 11 (fixes Job 10 109.36s & sr-36 Job 12 nanotb/525 Step-1 header_CxxBuild PermissionError inside judge TMPDIR=/workspace/out/judge/seed0/tmp/jobtmp): unconditional per-PID/per-rank /tmp TMPDIR/TEMP/TMP/tempfile.tempdir/TORCHINDUCTOR_CACHE_DIR/TRITON_CACHE_DIR override BEFORE import torch + cpp_cache_precompile_headers=False + TORCHINDUCTOR_COMPILE_THREADS=4 + fixed-shape IT.compile_blocks() (dynamic=False, trunk_bucket=4096, eager hooks restored before post-loop val scoring) + 115s reserve. Non-Lazy EOC H-Net (Hwang et al. 2025 arXiv:2507.07955) on 100% SHA-identical frozen data_ref v2 12Lx1024D Inkling 2 Mini trunk + V=16384 Head-Mid-Tail 24KB Tiktoken BPE + R=2.0 + Band-Safe 4-gram Dead-Obs Elision + <tool_args> Weyl-QMC windowing + Off-GIL /data/train/extra SHM stream."
 }

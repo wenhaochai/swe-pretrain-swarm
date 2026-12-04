@@ -14,20 +14,44 @@ single-pass Inkling 2 Mini trunk (`inkling_trunk.py`):
   - Chunk-space causal EMA smoothing + STE confidence-gated upsampling + boundary refresh
   - 100% `torch.inference_mode()`-safe, strictly causal (`causal_check == 0.0`), stateless
 """
+import atexit
 import json
 import math
 import os
+import shutil
 import sys
+import tempfile
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
+
+# Ensure per-PID writable /tmp JIT & tmp dirs when imported directly by nanotb.score workers
+if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp/"):
+    _M_JIT = f"/tmp/nanotb_hnet_m_{os.getuid()}_p{os.getpid()}"
+    for _m_sub in ("triton", "inductor", "torch_ext", "tmp"):
+        os.makedirs(f"{_M_JIT}/{_m_sub}", mode=0o755, exist_ok=True)
+    os.environ["TRITON_CACHE_DIR"] = f"{_M_JIT}/triton"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_M_JIT}/inductor"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_M_JIT}/torch_ext"
+    os.environ["TMPDIR"] = f"{_M_JIT}/tmp"
+    os.environ["TEMP"] = f"{_M_JIT}/tmp"
+    os.environ["TMP"] = f"{_M_JIT}/tmp"
+    os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "4")
+    tempfile.tempdir = f"{_M_JIT}/tmp"
+    atexit.register(shutil.rmtree, _M_JIT, True)
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt
+
+try:
+    import torch._inductor.config as _m_ind_cfg
+    _m_ind_cfg.cpp_cache_precompile_headers = False
+except Exception:
+    pass
 
 import inkling_trunk as IT
 from hnet_scan import causal_linear_scan
@@ -293,9 +317,9 @@ _OUTER_SWIGLU_CUDA = None
 def _get_outer_cuda_fns():
     global _OUTER_DWCONV_CUDA, _OUTER_MIX_CUDA, _OUTER_SWIGLU_CUDA
     if _OUTER_DWCONV_CUDA is None:
-        _OUTER_DWCONV_CUDA = torch.compile(_outer_dwconv_prep_eager, dynamic=True)
-        _OUTER_MIX_CUDA = torch.compile(_outer_mix_gate_eager, dynamic=True)
-        _OUTER_SWIGLU_CUDA = torch.compile(_outer_swiglu_act_eager, dynamic=True)
+        _OUTER_DWCONV_CUDA = torch.compile(_outer_dwconv_prep_eager)
+        _OUTER_MIX_CUDA = torch.compile(_outer_mix_gate_eager)
+        _OUTER_SWIGLU_CUDA = torch.compile(_outer_swiglu_act_eager)
     return _OUTER_DWCONV_CUDA, _OUTER_MIX_CUDA, _OUTER_SWIGLU_CUDA
 
 

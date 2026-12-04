@@ -11,12 +11,14 @@ Follows the 2026-12-03 Owner Data + Tokenizer Track Mandate (`DATA_TRACK.md`):
   - Strictly reads ONLY `--data_dir`.
 """
 import argparse
+import atexit
 import gc
 import gzip
 import json
 import math
 import os
 import random
+import shutil
 import sys
 import tempfile
 import threading
@@ -29,23 +31,34 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
     if _p and os.path.isdir(os.path.join(_p, "nanotb")) and _p not in sys.path:
         sys.path.append(_p)
 
-# Per-rank isolated /tmp & Triton/Inductor JIT cache dirs BEFORE importing torch/triton/inkling_trunk
+# Per-PID, per-rank isolated /tmp JIT & tmp dirs BEFORE importing torch/triton/inkling_trunk.
+# Unconditionally overrides judge TMPDIR/TORCHINDUCTOR_CACHE_DIR to prevent GPFS lock races and
+# sandbox PermissionError on header_CxxBuild (nanotb/394).
 _EARLY_RANK = int(os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0")))
-_JIT_ROOT = os.environ.get("TMPDIR") or f"/tmp/nanotb_hnet_{os.getuid()}"
-os.makedirs(_JIT_ROOT, mode=0o755, exist_ok=True)
-os.environ.setdefault("TMPDIR", _JIT_ROOT)
-tempfile.tempdir = os.environ["TMPDIR"]
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_JIT_ROOT}/triton_r{_EARLY_RANK}")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_JIT_ROOT}/inductor_r{_EARLY_RANK}")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_JIT_ROOT}/torch_ext_r{_EARLY_RANK}")
+_JIT_ROOT = f"/tmp/nanotb_hnet_{os.getuid()}_p{os.getpid()}_r{_EARLY_RANK}"
+for _jit_sub in ("triton", "inductor", "torch_ext", "tmp"):
+    os.makedirs(f"{_JIT_ROOT}/{_jit_sub}", mode=0o755, exist_ok=True)
+os.environ["TRITON_CACHE_DIR"] = f"{_JIT_ROOT}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_JIT_ROOT}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_JIT_ROOT}/torch_ext"
+os.environ["TMPDIR"] = f"{_JIT_ROOT}/tmp"
+os.environ["TEMP"] = f"{_JIT_ROOT}/tmp"
+os.environ["TMP"] = f"{_JIT_ROOT}/tmp"
+os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "4")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-os.makedirs(os.environ["TRITON_CACHE_DIR"], exist_ok=True)
-os.makedirs(os.environ["TORCHINDUCTOR_CACHE_DIR"], exist_ok=True)
+tempfile.tempdir = f"{_JIT_ROOT}/tmp"
+atexit.register(shutil.rmtree, _JIT_ROOT, True)
 
 import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
+
+try:
+    import torch._inductor.config as _ind_cfg
+    _ind_cfg.cpp_cache_precompile_headers = False
+except Exception:
+    pass
 
 try:
     from nanotb import clock as _ntb_clock
@@ -118,7 +131,7 @@ def parse_args():
     ap.add_argument("--ema_groups", type=int, default=4)
     ap.add_argument("--target_ratio", type=float, default=2.0)
     ap.add_argument("--ratio_loss_weight", type=float, default=0.03)
-    ap.add_argument("--trunk_bucket", type=int, default=2048)
+    ap.add_argument("--trunk_bucket", type=int, default=4096)
     ap.add_argument("--checkpoint_outer", type=int, default=1)
     ap.add_argument("--train_seq_len", type=int, default=32768)
     ap.add_argument("--grad_accum", type=int, default=1)
@@ -172,7 +185,7 @@ def parse_args():
     # Runtime / preflight controls
     ap.add_argument("--target_train_wall", type=float, default=0.0)
     ap.add_argument("--ce_chunk", type=int, default=4096)
-    ap.add_argument("--val_docs", type=int, default=20)
+    ap.add_argument("--val_docs", type=int, default=16)
     ap.add_argument("--val_mod", type=int, default=33)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
@@ -653,7 +666,7 @@ def main():
     if trunk_cfg.get("checkpoint_loop", False):
         inkling_ckpt.patch(IT)
     if args.compile and device.type == "cuda" and not int(args.tiny_smoke):
-        IT.compile_blocks(dynamic=True)
+        IT.compile_blocks()
         OZ.compile_optim_helpers()
 
     model = M.HNetInkling2Mini(mcfg).to(device)
@@ -773,8 +786,14 @@ def main():
     if float(args.target_train_wall) > 0.0:
         train_budget_s = max(15.0, float(args.target_train_wall) - startup_so_far)
     else:
-        reserve_s = min(110.0, max(12.0, 0.12 * float(args.budget)))
-        train_budget_s = max(15.0, float(args.budget) - reserve_s - startup_so_far)
+        b_tot = float(args.budget)
+        if b_tot < 240.0:
+            reserve_s = max(8.0, 0.12 * b_tot)
+        elif b_tot <= 1200.0:
+            reserve_s = 115.0
+        else:
+            reserve_s = 125.0
+        train_budget_s = max(15.0, b_tot - reserve_s - startup_so_far)
 
     if rank == 0:
         print(
@@ -1061,15 +1080,23 @@ def main():
                     break
 
         # 6. Post-training SWA / Power-EMA candidate evaluation + scalar temperature calibration
+        # Restore eager trunk block hooks before variable-length val-doc scoring to avoid post-loop recompiles
+        IT._SLIDE_PRE = IT._sliding_attn_pre
+        IT._FULL_PRE = IT._full_attn_pre
+        IT._ATTN_POST = IT._attn_out_and_sconv
+        IT._MLP_POST = IT._mlp_and_sconv
+        IT._MLP_POST_NORMED = IT._mlp_normed_and_sconv
+        IT._MSG_GATE = IT._msg_gate_fn
+
         opt.sync_fp32_to_model()
         opt._final_adam_backup = [p.detach().clone() for p in opt.adam_params]
         candidates = ["final"]
         if opt.swa_n >= 1:
-            candidates.extend(["swa", "swa_sph", "swa_sph07"])
+            candidates.extend(["swa", "swa_sph"])
         if opt.swa_late_n >= 1:
             candidates.append("swa_late")
         if opt.ema_n >= 1:
-            candidates.extend(["ema_slow", "ema_slow_sph"])
+            candidates.append("ema_slow")
         if opt.swa_n >= 1 and opt.ema_n >= 1:
             candidates.append("blend_swa_ema")
 
