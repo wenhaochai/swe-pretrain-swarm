@@ -1,5 +1,5 @@
-- Role: `sr-41` (Group B: Data Efficiency) on frozen `/opt/start/data_ref/` **v2** (`12L x 1024D` single-pass Inkling 2 Mini, `0.14013@1h`); `11/13` trunk/kernel/optimizer `.py` files 100% SHA-256 identical to `/opt/start/data_ref/`.
-- Queued Job #7 (`sr-41/exp10c3@edcbc05c`, `sha256=66c8bad4e7e4...`, `#60c1606`) predates Data Track pivot; as soon as #7 clears, submit `ctrl15` (`108391e31cb0...`, `sr-41/dataref-v2-ctrl15@f0aee6935`) FIRST, then `Data-v5` (`a4de92154862...`).
-- Challenger #1 (`sr-41/dataref-v2-datav5`): `/workspace/dataref_sr41/sr41_dataref_v2_datav5_15m.tar.gz` (`128.4 KiB`, `sha256=a4de92154862...`, 6/6 preflight PASS) — **`LRInt-ZeroAux`** (`0.00/0.00/0.00` WSD LR-integral aux anneal over `[0.35, 0.76]` + `w6=w7=1.0`, **`-0.13301` judge BPB over `Data-v4`, `3/3` unanimous**, **`-0.43126` cumulative over stock `data_ref v2`**) + Zero-Torch `_WorkerCopyTikTok` (`19.9s -> 0.15s`, ~18.5 GB saved) + `100%` native `{a,b1,b3,b4}` `p_max=0.36` + `open_bins=8` FFD + `FoldedPieceTau-6` (`-0.035` OOF 12/12).
-- Cleanly falsified & locked OFF in `v26/v28` 3-seed CRNs: `IBD-TurnWeight` (`+0.173`), `--crop_bos 1` (`+0.04194`, 1/3), `--win_scoped_copy 1` (`+0.09106`, 1/3).
-- Active `v29` 3-seed paired CRN (`bgzlfv2mr`) sweeping fine-grained late-cooldown floors (`0.00` vs `0.02/0.005`) and `anneal_end` (`0.70` vs `0.76` vs `0.82`) on top of `Data-v5`.
+branch: sr-41/dataref-v2-datav8 (Group B Data Track on fixed data_ref_v2 12Lx1024D single-pass Inkling 2 Mini)
+invariant: all 11/13 trunk/optimizer/kernel .py files 100% SHA-256 identical to /opt/start/data_ref/; only train.py + extra_stream.py modified
+recipe: IsoHomo-mf16-mtl16 + span_ref win_local_cats (7->6, 8->3/0) + copysafe_ramp + Weyl QMC ArgDense(k=3) + LRInt(0.03/0.01/0.06) + native p36 extra + PieceTau6
+anchors: job #8 ctrl15 dev_bpb_tool_args=0.21502904 (steps=1336, 853.6s); peer nanotb/526=0.210449 vs nanotb/523=0.228160 (quote-BPE+zero-aux falsified)
+status: Data-v8 15m + 60m tarballs built & 6/6 preflight verified; job #9 (datav8 15m screen) submitting on 8xH100
