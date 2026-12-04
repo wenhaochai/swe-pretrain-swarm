@@ -42,6 +42,7 @@ os.environ["RAYON_NUM_THREADS"] = str(max(4, min(12, _n_aff_boot // 4)))
 
 import argparse
 import atexit as _atexit
+import bisect
 import importlib
 import collections
 import gc
@@ -412,6 +413,10 @@ def parse():
                     help="1=purified canonical 3-gram occ<=8 & (>=4 toks or >=14B) cat 8/13 copy_src tagging")
     ap.add_argument("--right_crop_cat8", type=int, default=0,
                     help="1=demote orphan cat 8->0 and 13->3 on right-cropped windows with no in-window consumer")
+    ap.add_argument("--punct_surface_rows", type=int, default=1,
+                    help="1=rescue delimiter-glued CopyTikTok identifier stems (>=2 alnum, >=1 alpha) in DualSurface (#542ba2b)")
+    ap.add_argument("--qmc_argdense_pow", type=float, default=1.0,
+                    help="PropArgsQMC window selection exponent on min(count_args, T//8) for >T sessions (#5425c6c; 0=uniform)")
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -2918,6 +2923,26 @@ class _ArgsSpanIndex:
                 return True
         return False
 
+    def count_args(self, a: int, b: int) -> int:
+        if a >= b:
+            return 0
+        ba = (a + 63) >> 6
+        bb = b >> 6
+        cats = self.cats
+        if ba >= bb:
+            sl = cats[a:b]
+            return int(np.count_nonzero((sl == 6) | (sl == 7) | (sl == 9) | (sl == 10)))
+        cnt = int(self.blk_csum[bb]) - int(self.blk_csum[ba])
+        la = ba << 6
+        if a < la:
+            sl = cats[a:la]
+            cnt += int(np.count_nonzero((sl == 6) | (sl == 7) | (sl == 9) | (sl == 10)))
+        rb = bb << 6
+        if rb < b:
+            sl = cats[rb:b]
+            cnt += int(np.count_nonzero((sl == 6) | (sl == 7) | (sl == 9) | (sl == 10)))
+        return cnt
+
 
 def build_eval_aligned_bins(
     offs: np.ndarray,
@@ -2930,9 +2955,10 @@ def build_eval_aligned_bins(
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
     args_idx: _ArgsSpanIndex = None,
+    qmc_argdense_pow: float = 1.0,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`),
-    filtering `>T` candidate windows to `<tool_args>`-positive spans when `args_idx` is supplied.
+    filtering `>T` candidate windows to `<tool_args>`-positive spans and weighting by `min(count_args, T//8)^p` Weyl QMC.
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
@@ -2942,6 +2968,9 @@ def build_eval_aligned_bins(
     short_segs = []
     ep_i = int(epoch)
     has_args_fn = args_idx.has_args if args_idx is not None else None
+    count_args_fn = args_idx.count_args if args_idx is not None else None
+    qmc_pow = float(qmc_argdense_pow)
+    cap_a = max(16, T // 8)
     for s_idx in sess_indices:
         s_idx = int(s_idx)
         slo = int(offs[s_idx, 0])
@@ -2969,6 +2998,7 @@ def build_eval_aligned_bins(
             elif has_args_fn is not None and n_win > 1:
                 cands = []
                 pos_cands = []
+                pos_wts = []
                 for w in range(n_win):
                     if w == 0:
                         lo_w, hi_w, sf_w = slo, slo + T, 0
@@ -2982,10 +3012,27 @@ def build_eval_aligned_bins(
                         continue
                     c = (lo_w, hi_w, sf_w)
                     cands.append(c)
-                    if has_args_fn(lo_w + sf_w, hi_w):
+                    if qmc_pow > 0.0 and count_args_fn is not None:
+                        cnt_w = count_args_fn(lo_w + sf_w, hi_w)
+                        if cnt_w > 0:
+                            pos_cands.append(c)
+                            pos_wts.append(float(min(cnt_w, cap_a)) ** qmc_pow)
+                    elif has_args_fn(lo_w + sf_w, hi_w):
                         pos_cands.append(c)
                 pool_c = pos_cands if pos_cands else cands
-                pick = pool_c[(ep_i + hv) % len(pool_c)]
+                if qmc_pow > 0.0 and len(pos_wts) >= 2:
+                    tot_w = 0.0
+                    cw_arr = []
+                    for wt_i in pos_wts:
+                        tot_w += wt_i
+                        cw_arr.append(tot_w)
+                    u_qmc = ((hv * 0.6180339887498949) + (ep_i * 0.7548776662466927)) % 1.0
+                    k_pick = bisect.bisect_right(cw_arr, u_qmc * tot_w)
+                    if k_pick >= len(pos_cands):
+                        k_pick = len(pos_cands) - 1
+                    pick = pos_cands[k_pick]
+                else:
+                    pick = pool_c[(ep_i + hv) % len(pool_c)]
                 if ep_i >= max(2, len(pool_c)) and (n - T) > 1:
                     for try_k in range(8):
                         z = (((hv + 1) * 0x9E3779B97F4A7C15) ^ ((ep_i * 17 + try_k + 1) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
@@ -3134,6 +3181,7 @@ def pack_epoch_sharded_bins(
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
     args_idx: _ArgsSpanIndex = None,
+    qmc_argdense_pow: float = 1.0,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -3145,7 +3193,7 @@ def pack_epoch_sharded_bins(
                 offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
-                args_idx=args_idx,
+                args_idx=args_idx, qmc_argdense_pow=qmc_argdense_pow,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -3157,7 +3205,7 @@ def pack_epoch_sharded_bins(
                         offs, T, s_idx, one_win_per_sess=one_win_per_sess,
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
-                        args_idx=args_idx,
+                        args_idx=args_idx, qmc_argdense_pow=qmc_argdense_pow,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -3927,6 +3975,46 @@ def _extract_sub10_fast_parallel(src_toks, src_offs, src_dec, rank: int, world: 
     return idx_k, repos_k, total_matched, dt
 
 
+_PUNCTLEX_ALNUM_RE = re.compile(rb"[a-z0-9_]+")
+_PUNCTLEX_DIGIT_RE = re.compile(rb"[0-9]")
+_PUNCTLEX_HAS_ALPHA_RE = re.compile(rb"[a-z]")
+_PUNCTLEX_LEAD_DELIM_GE2_RE = re.compile(rb"^([!#$%&'()*+,\-./:;<=>?@\[\]^`{|}~])([a-z0-9_]{2,})$")
+
+
+def _punctlex_surface_rows(pieces, canonical, specials=()) -> torch.Tensor:
+    """Punctuation-stem-aware DualSurface owner index table (`L4_stem_spunct25`, #542ba2b).
+    Rescues delimiter-glued CopyTikTok identifier stems (`+6,422` tokens -> `87.1%` shared vocab) while preserving
+    exact `P^2 == P` idempotence and `0.0e+00` fold equivalence via `d.setdefault(k, i)`.
+    """
+    V = len(pieces)
+    out = np.repeat(np.arange(V, dtype=np.int64)[:, None], 3, axis=1)
+    dictionaries = [{}, {}, {}]
+    special = set(int(s) for s in specials)
+    n_can = len(canonical) if canonical is not None else 0
+    for i, raw in enumerate(pieces):
+        if not raw or i in special:
+            continue
+        c_idx = int(canonical[i]) if (canonical is not None and i < n_can) else i
+        c = pieces[c_idx] if 0 <= c_idx < V else raw
+        norm = c.strip(b" ").lower()
+        if norm and _PUNCTLEX_ALNUM_RE.fullmatch(norm):
+            numerical = _PUNCTLEX_DIGIT_RE.sub(b"#", norm)
+            keys = ((0, norm), (1, numerical[:3]), (2, numerical[-3:]))
+        else:
+            m = _PUNCTLEX_LEAD_DELIM_GE2_RE.match(norm) if norm else None
+            if m is not None and _PUNCTLEX_HAS_ALPHA_RE.search(m.group(2)):
+                stem = m.group(2)
+                numerical = _PUNCTLEX_DIGIT_RE.sub(b"#", stem)
+                keys = ((0, stem), (1, numerical[:3]), (2, numerical[-3:]))
+            elif norm and (b"\n" not in c and b"\r" not in c and b"\t" not in c):
+                keys = ((0, norm), (1, c), (2, c))
+            else:
+                keys = ((0, c), (1, c), (2, c))
+        for j, (k, d) in enumerate(zip(keys, dictionaries)):
+            out[i, j] = d.setdefault(k, i)
+    return torch.from_numpy(out)
+
+
 def _prep_eval_window(ids_np: np.ndarray, eval_len: int, bos_id: int, eos_id: int, device: torch.device):
     """Pads `ids_np` (length `L <= eval_len`) to constant `eval_len` with `<eos>`-isolated 64-tok tile segments.
     Because `cu_orig` ends at `L`, `build_doc_meta(cu_np, eval_len)` is 100% bit-identical on `[:L]` to unpadded `L`
@@ -3991,7 +4079,7 @@ def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, 
     mdl_pf = M.Inkling2Mini(mcfg_pf).to(device)
     mdl_pf.init_weights(int(args.seed))
     if int(args.use_in_surface) or int(args.use_surf_head):
-        surf_pf = torch.arange(V_pf, device=device, dtype=torch.long).unsqueeze(1).repeat(1, 4)
+        surf_pf = torch.arange(V_pf, device=device, dtype=torch.long).unsqueeze(1).repeat(1, 3)
         if int(args.use_in_surface):
             mdl_pf.surface_rows = surf_pf
         if int(args.use_surf_head):
@@ -4533,7 +4621,7 @@ def _run_main():
                     if meta is not None and bool(args.val_res1_only) and np.any(meta[0] == 1):
                         res_arr_h = meta[0]
                         h_shuf = [x for x in h_shuf if res_arr_h[x] == 1] + [x for x in h_shuf if res_arr_h[x] != 1]
-                    val_doc_ids = sorted(int(x) for x in h_shuf)
+                    val_doc_ids = [int(x) for x in h_shuf]
                     fit_doc_ids = list(val_doc_ids)
                     if not fit_doc_ids:
                         fit_doc_ids = list(val_doc_ids)
@@ -5184,6 +5272,7 @@ def _run_main():
                     win_jitter=bool(args.win_jitter),
                     adaptive_multi_win=bool(args.adaptive_multi_win),
                     args_idx=args_span_idx,
+                    qmc_argdense_pow=float(args.qmc_argdense_pow),
                 )
 
             epoch_cache = {}
@@ -5234,7 +5323,8 @@ def _run_main():
                     ctok.bos_id,
                     ctok.eos_id,
                 )
-                surf_rows_all = LEX.surface_rows(
+                surf_fn = _punctlex_surface_rows if int(args.punct_surface_rows) else LEX.surface_rows
+                surf_rows_all = surf_fn(
                     ctok.pb, tagger.canon_lut, specials=surf_specials
                 ).to(device=device, dtype=torch.long)
             if int(args.use_in_surface) and surf_rows_all is not None:
@@ -5603,6 +5693,7 @@ def _run_main():
                     right_crop_cat8=bool(args.right_crop_cat8),
                     rec_think=use_rec_think,
                     rec_fail_tool=use_rec_fail_tool,
+                    qmc_argdense_pow=float(args.qmc_argdense_pow),
                 )
                 if _es.start():
                     ex_p0 = 0.0 if float(args.extra_start_frac) > 0.0 else float(args.extra_p_max)

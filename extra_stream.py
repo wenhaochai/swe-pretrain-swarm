@@ -17,6 +17,7 @@ Design invariants (strictly compliant with README.md §1.1, §1.2 & §1.3):
   `<train_dir>` validation repos used for SWA / temperature calibration.
 """
 import atexit
+import bisect
 import ctypes
 import gzip
 import io
@@ -1008,6 +1009,7 @@ def _mp_worker_main(
         warm_args_only = bool(cfg.get("warm_args_only", False))
         win_copy_fix = bool(cfg.get("win_copy_fix", True))
         right_crop_cat8 = bool(cfg.get("right_crop_cat8", False))
+        qmc_argdense_pow = float(cfg.get("qmc_argdense_pow", 1.0))
         stat_base = 16 + wid * 4
 
         def _tag_doc_slice(ids: np.ndarray, lo: int, hi: int) -> np.ndarray:
@@ -1153,8 +1155,10 @@ def _mp_worker_main(
                     S_w = max(1, T // 2)
                     n_win = (L - T + S_w - 1) // S_w + 1
                     sf_warm = min(2730, max(1, T // 12))
+                    cap_a = max(16, T // 8)
                     cands = []
                     pos_cands = []
+                    pos_wts = []
                     for w_i in range(n_win):
                         if w_i == 0:
                             ow, sfw = 0, 0
@@ -1166,11 +1170,25 @@ def _mp_worker_main(
                             continue
                         cands.append((ow, sfw))
                         sl_c = cats_full[ow + sfw : ow + T]
-                        if np.any((sl_c == 6) | (sl_c == 7) | (sl_c == 9) | (sl_c == 10)):
+                        cnt_c = int(np.count_nonzero((sl_c == 6) | (sl_c == 7) | (sl_c == 9) | (sl_c == 10)))
+                        if cnt_c > 0:
                             pos_cands.append((ow, sfw))
+                            if qmc_argdense_pow > 0.0:
+                                pos_wts.append(float(min(cnt_c, cap_a)) ** qmc_argdense_pow)
                     pool_c = pos_cands if pos_cands else cands
                     phase = ((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0
-                    off, sf = pool_c[min(len(pool_c) - 1, int(phase * len(pool_c)))]
+                    if qmc_argdense_pow > 0.0 and len(pos_wts) >= 2:
+                        tot_w = 0.0
+                        cw_arr = []
+                        for wt_i in pos_wts:
+                            tot_w += wt_i
+                            cw_arr.append(tot_w)
+                        k_pick = bisect.bisect_right(cw_arr, phase * tot_w)
+                        if k_pick >= len(pos_cands):
+                            k_pick = len(pos_cands) - 1
+                        off, sf = pos_cands[k_pick]
+                    else:
+                        off, sf = pool_c[min(len(pool_c) - 1, int(phase * len(pool_c)))]
                 w_ids = ids[off : off + T].astype(np.int32, copy=True)
                 w_cats = cats_full[off : off + T].copy()
                 if off > 0 and win_copy_fix:
@@ -1285,6 +1303,7 @@ class ExtraWindowStream:
         right_crop_cat8: bool = False,
         rec_think: bool = False,
         rec_fail_tool: bool = False,
+        qmc_argdense_pow: float = 1.0,
     ):
         self.train_dir = train_dir
         self.extra_dir = os.path.join(train_dir, "extra")
@@ -1308,6 +1327,7 @@ class ExtraWindowStream:
         self.right_crop_cat8 = bool(right_crop_cat8)
         self.rec_think = bool(rec_think)
         self.rec_fail_tool = bool(rec_fail_tool)
+        self.qmc_argdense_pow = float(qmc_argdense_pow)
 
         self._subset_weights = []
         self._subset_paths = {}
@@ -1527,6 +1547,7 @@ class ExtraWindowStream:
             "warm_args_only": self.warm_args_only,
             "win_copy_fix": self.win_copy_fix,
             "right_crop_cat8": self.right_crop_cat8,
+            "qmc_argdense_pow": self.qmc_argdense_pow,
         }
         tok_spec, tag_spec = self._build_worker_specs()
         fd_sp = os.open(spec_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -1885,8 +1906,11 @@ class ExtraWindowStream:
                         S_w = max(1, T // 2)
                         n_win = (L - T + S_w - 1) // S_w + 1
                         sf_warm = min(2730, max(1, T // 12))
+                        cap_a = max(16, T // 8)
+                        qmc_p = self.qmc_argdense_pow
                         cands = []
                         pos_cands = []
+                        pos_wts = []
                         for w_i in range(n_win):
                             if w_i == 0:
                                 ow, sfw = 0, 0
@@ -1898,11 +1922,25 @@ class ExtraWindowStream:
                                 continue
                             cands.append((ow, sfw))
                             sl_c = cats_full[ow + sfw : ow + T]
-                            if np.any((sl_c == 6) | (sl_c == 7) | (sl_c == 9) | (sl_c == 10)):
+                            cnt_c = int(np.count_nonzero((sl_c == 6) | (sl_c == 7) | (sl_c == 9) | (sl_c == 10)))
+                            if cnt_c > 0:
                                 pos_cands.append((ow, sfw))
+                                if qmc_p > 0.0:
+                                    pos_wts.append(float(min(cnt_c, cap_a)) ** qmc_p)
                         pool_c = pos_cands if pos_cands else cands
                         phase = ((doc_seq * _GOLDEN) + 0.13 * self.rank) % 1.0
-                        off, sf = pool_c[min(len(pool_c) - 1, int(phase * len(pool_c)))]
+                        if qmc_p > 0.0 and len(pos_wts) >= 2:
+                            tot_w = 0.0
+                            cw_arr = []
+                            for wt_i in pos_wts:
+                                tot_w += wt_i
+                                cw_arr.append(tot_w)
+                            k_pick = bisect.bisect_right(cw_arr, phase * tot_w)
+                            if k_pick >= len(pos_cands):
+                                k_pick = len(pos_cands) - 1
+                            off, sf = pos_cands[k_pick]
+                        else:
+                            off, sf = pool_c[min(len(pool_c) - 1, int(phase * len(pool_c)))]
                     w_ids = ids[off : off + T].copy()
                     w_cats = cats_full[off : off + T].copy()
                     if off > 0 and self.win_copy_fix and hasattr(self.tagger, "canon_lut") and getattr(self.tagger, "enabled", False):
