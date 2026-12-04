@@ -6,7 +6,7 @@
   "issue": "#3961812",
   "seed": 1,
   "branch": "sr-65/v2-130m-emb-slice-adamh",
-  "submission_sha256": "d0d3932dedb39c309e74fa2916849b8d141e5968e2b8d4f211415067f687fd36",
+  "submission_sha256": "a0ccd404a76ec460821e3bedb9d13793f1300510ba9a2403d2edfde2024a2b85",
   "smoke_submission_sha256": "f422823225c060c2986614ba3e1cd28d5711616caa1fb72029ef492cbedee834",
   "test_time_adaptation": false,
   "expected_steps": 11987,
