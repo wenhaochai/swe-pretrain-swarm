@@ -3,6 +3,20 @@
   "group": "B",
   "setup": "1h",
   "branch": "sr-25/exp23-dataref-v2-cw12-offgil-pipepa-1h",
-  "builds_on": "sr-25/exp21 (nanotb/575 #1 <=15m 0.18987) + sr-24/data-v2-b07-60m (nanotb/580 #1 1h v2 0.13567)",
-  "hypothesis": "Pure DATA_TRACK-legal 1h confirm stack on frozen /opt/start/data_ref v2 (11/11 non-data .py SHA-256 identical; stock ISO_HOMO_COPY_BPE_PAT V=32,768 + stock loss weights/LR/optimizer): adds Wave-13 multi-epoch (~6 ep) 3-seed unseen-repo CRN Horizon-Gated Cropped Warmup (`dual_cw = bool(sel_stats.get('wide64', False))`: enables Dual `[T//12, T//4)` `<tool_args>`-only masking ONLY in sub-epoch `horizon_rho < 0.62` 15m runs where it won `#1 <=15m 0.18987`, while restoring pure `cw = T // 12` full `[T//12, T)` supervision in multi-epoch `horizon_rho >= 0.62` 1h/6h runs where Wave-13 showed pure `cw=T//12` beats `dual_t4` by `-16.9 mbpb` `<tool_args>` and `-24.1 mbpb` `assistant` `3/3` seeds) + Zero-GIL out-of-process `spawn` `/dev/shm` `mmap` SPSC `ExtraWindowStream` (`K=8` Best-Fit Open Bins, `max_queue=48`, fast `<tool_call>` skip) + single-pass pipelined `pyarrow.input_stream` `AsyncMetadataScanner` + `AsyncTokenizerFitter` (`4200` docs, `holdout_docs=48`, `eff_target_wall=3543s`, `post_reserve_s=15s` -> ~7,950-8,000 steps)."
+  "builds_on": "sr-25/exp20-dataref-v2-poswin-w64-sng48-n0@0a67376d (nanotb/575, 0.18987 @ 15m)",
+  "submission_sha256": "af98d7c18eeb94fb486956a7709bb1f203fbc5a3ad46b75ed4da7bf41bf0a3fb",
+  "job": 14,
+  "run_n": 613,
+  "dev_bpb_tool_args": 0.13597704901030122,
+  "dev_bpb": 0.1383114779466314,
+  "dev_bpb_tool_call": 0.12197068902258533,
+  "dev_bpb_reply": 0.25727793518091774,
+  "steps": 7941,
+  "tokens": 2081718272,
+  "train_wall_seconds": 3556.565554037923,
+  "score_seconds": 42.63394855731167,
+  "total_seconds": 3599.223268913338,
+  "over_budget": false,
+  "ok": true,
+  "notes": "nanotb/613 1h confirm on frozen /opt/start/data_ref v2 (11/11 non-data .py SHA-256 identical): dev_bpb_tool_args=0.13598 (-4.12 mbpb vs data_ref v2 0.14010), 7941 steps (0.4349 s/step, 2.082B tok, extra miss=0), total_seconds=3599.22s <= 3600.00s (#1 strictly within <=3600s budget), swa_sph05 +0.42 mbpb, T*=1.02 +0.06 mbpb, roundtrip=True, offsets=True, causal=True, stateless=True, dev_access=[]."
 }
