@@ -6,5 +6,6 @@
   "target_train_wall": 3510.0,
   "test_time_adaptation": false,
   "dev_bpb": null,
-  "notes": "1h (3600s) Data Track v2 confirmation fixing nanotb/557 (0.14624 @ 7724 steps) multi-epoch lrint_pure_cool=1 collapse (--lrint_pure_cool 0 restores stage2_end=0.65, anneal_start=0.60, anneal_end=1.0, anneal_min=0.15, anneal_min_dead=0.15, anneal_min_src=0.50) + Wave-7 CRN-240 0.000000 bit-identical stack (pad_bn64=1, reuse_same_stage_loader=1, fast_setup_io=1, extra_off_gil=1) + sync_extra_nonskip=1 + extra_arg_qmc=1 + ctx_warmup=2730 (T//12, credits sr-24 #545) + copysafe_ramp=1 + win_local_cats=1 + arg_qmc_win=1 + holdout_docs=80 + gap_probe_docs=32 + 7-cand SWA sweep. 11/11 non-data .py SHA-256 identical to /opt/start/data_ref."
+  "notes": "1h (3600s) Data Track v2 confirmation fixing nanotb/557 (0.14624 @ 7724 steps) multi-epoch lrint_pure_cool=1 collapse (--lrint_pure_cool 0 restores stage2_end=0.65, anneal_start=0.60, anneal_end=1.0, anneal_min=0.15, anneal_min_dead=0.15, anneal_min_src=0.50) + Wave-7 CRN-240 0.000000 bit-identical stack (pad_bn64=1, reuse_same_stage_loader=1, fast_setup_io=1, extra_off_gil=1) + sync_extra_nonskip=1 + extra_arg_qmc=1 + ctx_warmup=2730 (T//12, credits sr-24 #545) + copysafe_ramp=1 + win_local_cats=1 + arg_qmc_win=1 + holdout_docs=80 + gap_probe_docs=32 + 7-cand SWA sweep. 11/11 non-data .py SHA-256 identical to /opt/start/data_ref.",
+  "status": "withdrawn_in_queue_replaced_by_job14_exp17"
 }

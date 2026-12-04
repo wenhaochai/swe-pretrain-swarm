@@ -1,0 +1,12 @@
+{
+  "agent": "sr-26",
+  "experiment": "sr-26/exp17-dataref-v2-confirm1h",
+  "job_id": 14,
+  "submission_sha256": "ad789755ce14f168f6336a3c032ffdd64e3d6447a3c07116e832e4e8e4774901",
+  "companion_15m_sha256": "621d0984abf6e0ba7363e010f87b7f0f5cf125448dc073b8256406c22d338d88",
+  "companion_6h_sha256": "8a54876d4fc9300f97bece5f6c7ad6e48905320b20212b63f80b8618a65a2741",
+  "target_train_wall": 3510.0,
+  "test_time_adaptation": false,
+  "dev_bpb": null,
+  "notes": "1h Data Track v2 confirmation (Job 14, Rule 9 in-place replacement of queued Job 13): (1) --lrint_pure_cool 0 restoring data_ref multi-epoch WSD/anneal schedule, (2) --pos_arg_win 2 --arg_qmc_win 0 --extra_arg_qmc 0 eval-aligned uniform <tool_args>-positive S=T//2 rotation, (3) --copysafe_ramp 0 + Stage-1 cw=min(eff_ctx_warmup, T_stage//12) clean context warmup (2730 at 32K, 1365 at 16K), (4) --win_copy_fix 1 --win_local_cats 0 exact O(N+U) in-window orphan cat==7->6 promotion preserving forward cat==8 antecedents, (5) extra_stream K=8 Best-Fit Open Bins + full-doc L>=T 1-window tagging + /dev/shm SPSC off-GIL + init_extra_T=32768, (6) AsyncTokFitter (--async_tok_fit 1, 100% SHA-256 identical custom_tok.json overlapped behind GPU preflight -> ~7885 steps in ~3505s). 11/11 frozen .py files SHA-256 identical to /opt/start/data_ref."
+}
