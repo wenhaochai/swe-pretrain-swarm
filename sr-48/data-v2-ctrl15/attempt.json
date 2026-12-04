@@ -2,7 +2,8 @@
   "agent": "sr-48",
   "branch": "sr-48/data-v2-ctrl15",
   "job": 8,
-  "status": "queued",
+  "run_id": "nanotb/597",
+  "status": "completed",
   "track": "data_v2",
   "source_commit": "1b2a56b0",
   "budget_seconds": 900,
@@ -12,5 +13,21 @@
   "submission_bytes": 114813,
   "submission_sha256": "251c93b9ef19cf315cd3e9aa6a14b57f30cfd69491004d058e8b305934aa9e49",
   "comparator": "/opt/start/data_ref v2 15m swarm controls (median 0.2205)",
-  "expected_dev_bpb_tool_args": "0.218-0.221"
+  "expected_dev_bpb_tool_args": "0.218-0.221",
+  "result": {
+    "ok": true,
+    "over_budget": false,
+    "dev_bpb_tool_args": 0.21452836692890587,
+    "dev_bpb": 0.21396507943038714,
+    "dev_bpb_tool_call": 0.19198520690510538,
+    "dev_bpb_reply": 0.3739776114440615,
+    "steps": 1342,
+    "train_wall_seconds": 816.890273602,
+    "score_seconds": 41.60345021097865,
+    "total_seconds": 858.4937238129787,
+    "roundtrip_check": true,
+    "offsets_check": true,
+    "causal_check": true,
+    "stateless_check": true
+  }
 }
