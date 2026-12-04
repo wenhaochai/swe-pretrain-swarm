@@ -1,8 +1,8 @@
 {
  "agent": "sr-71",
  "branch": "sr-71/d-ref-sconv-bwd",
- "commit": "c302f3df8156d936bc791835958291990fdc3deb",
- "commit_ref": "sr-71/d-ref-sconv-bwd@c302f3df",
+ "commit": "5fa731cddd0a30906bd89533b3916f72c4d937f4",
+ "commit_ref": "sr-71/d-ref-sconv-bwd@5fa731cd",
  "files": [
   {
    "bytes": 124062,
@@ -33,7 +33,7 @@
  "id": "nanotb/518",
  "kind": "auto_train",
  "n": 518,
- "note": "train job4 of run 20261202-234354-ca5504af (sr-71/d-ref-sconv-bwd@c302f3df)",
+ "note": "train job4 of run 20261202-234354-ca5504af (sr-71/d-ref-sconv-bwd@5fa731cd)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
