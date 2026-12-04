@@ -1,0 +1,13 @@
+{
+  "agent": "sr-53",
+  "group": "D",
+  "track": "mainline_v2_130m",
+  "candidate_id": "G5",
+  "issue": "#4da91f2",
+  "seed": 0,
+  "branch": "sr-53/v2-130m-g5-attnres",
+  "submission_sha256": "78c7459040185df7366c7a3ad644ba2c6886a2f809c355b63b7287eb54b5a454",
+  "smoke_submission_sha256": "489598687887395065232cabde0448f7fb5343d51a0a2a71839eaebc88e61d23",
+  "test_time_adaptation": false,
+  "hypothesis": "Single-factor Group D G5 (inkling_attnres_v2.py ONLY): single-CTA 3-query BlockAttnRes+RMSNorm fwd/bwd, zero-spill SM90 occupancy across 130M..1.2B, and zero-aux inference."
+}
