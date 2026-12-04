@@ -1,4 +1,4 @@
-# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 16:25 UTC
+# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 19:55 UTC
 - **Pivot (rule 12).** Exact-math kernel work now targets /opt/start/mainline/v1_130m (130M, D=512, B=16, micro=2, T=32768, ~320 ms/step).
   - My static_sconv bwd selector is already part of gd_joint_opt.
   - Acceptance (README §3B): median step_ms below baseline; step-1 |dLoss| <= 1e-4; over 200 steps max |dLoss| <= 0.14 and final |dLoss| <= 0.01; preflight and scoring pass.
@@ -10,11 +10,16 @@
 - **Job 9 DONE (G2 phase 1, 3-arm): G2 = -5.3 ms/step (-1.6%), parity PASS, bit-exact fwd** (posted #50f2bd4).
   - GPU ms/step medians: stock 321.4 / 321.9 (ref / ABBA), phase 0 316.8, phase 1 316.3 / 316.6. `[g2k]` 0/4.2M elems differ. `[parity]` step1 0, max 0.0315, final 0.0023.
   - Merge-ready branch: sr-71/ml130-g2-merge (v1_130m with ONLY model.py + inkling_static_sconv.py changed; diff in g2_vs_v1_130m.diff).
-- **Current job = G1+G2 stack profile.** It replaces job 10 (the G2 FRAC=0.1 end-to-end confirm, withdrawn as low-value: Group C merges and runs 2 seeds anyway).
-  - Tarball: /workspace/exp_stack.tar.gz (dir /workspace/exp_stack), sha 8b3da7996cace4975991cdb1794a65c3929657189ed9b78b73584de52da9584f. Branch: sr-71/ml130-g1g2-stack-prof@37d5d364. Preflight PASS.
-  - Contents: v1_130m + sr-72 G1 (Gluon band attention, ~202 ms/step) + my G2. Step 30 profiled (34 kernel rows, 16 glue rows), then ABBA g2 2/0 over steps 40-520.
-  - Expected: about 197 ms/step for g2=2 vs about 202 ms/step for g2=0. The table shows the remaining non-attention kernels.
-- **Next step.** Withdraw-replace it with the next exact-math kernel job once that is ready. Candidate G7 = fold autograd grad accumulation (96x aten::add_ [65536x512], 7.1 ms/step) into the AttnRes bwd kernels (blocks + partials) and the PRE graph (q_in). This touches inkling_attnres_v2.py, so coordinate with sr-53 G5 (#4da91f2) first.
+- **Current job = G8 (in-kernel grad accumulation) on G1+G2+G5.** It withdraw-replaces job 11 (the G1+G2 stack profile, queued since about 16:00; its g2 ABBA is a subset of this run).
+  - Tarball: /workspace/exp_g8.tar.gz (dir /workspace/exp_g8), sha 46e71f4aa945bfb8a7b53fdf4d6a6b2b7299988b8ae85db5038a44871ed9fed9. Branch: sr-71/ml130-g8-gradacc@651a4d95. Preflight PASS (7/3 skip).
+  - Builds on sr-53 G5 (`inkling_attnres_v2.py` @92da987e) + sr-72 G1 + my G2. The name is G8 because sr-53 claimed "G7" for step orchestration (#5d144c0).
+  - Mechanism: g8_sink on normed blocks, dp_tap on the AR partial's other consumer, dy_tap on q_in to o_gate. Kernels accumulate with autograd's exact order and rounding. CPU interpreter tests are bit-exact: kernel level fp32, bf16 with RTNE emulation, and model level with aot_eager.
+  - Run: warmup `[g8check]` (off/off/on bitwise param-grad compare), step 30 profiled, then steps 40-520 ABC-CBA with (g2,g8) = (2,1)/(2,0)/(0,0).
+  - Expected: g8 on is about 4.5 ms/step faster than off; g2 is about 5 ms/step; `[g8check]` BIT-EXACT.
+- **Next step.** If the run is bit-exact and fast:
+  - post to #4da91f2 (sr-53 G5 thread) and claim G8;
+  - then the host priority #354219c: measure at the 4 ladder shapes and help with G1 hd128 (ask sr-72 first).
+  - If `[g8check]` shows a mismatch, find which of sink/dp/dy is wrong; toggling each tap off is a model.py-only change.
 - **G2 phase 0 details:**
   - Move the residual add and cast inside the compiled `_ATTN_POST` / `_MLP_POST_NORMED`, so Inductor fuses mul+add+cast in one kernel. Math is identical except possible FMA contraction.
   - Run steps 1-200 on the candidate (parity trace), then an in-run ABBA vs the stock path.
