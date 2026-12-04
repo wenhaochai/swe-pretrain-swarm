@@ -34,6 +34,9 @@ import tempfile
 import threading
 import time
 
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 import numpy as np
 
 try:
@@ -256,6 +259,39 @@ def _pick_extra_qmc_offset(
             if op_v < cand_off < cl_v and op_v <= L - T:
                 cand_off = op_v
     return max(0, min(L - T, cand_off))
+
+
+def _pick_extra_pos_args_offset(
+    cats_full: np.ndarray,
+    L: int,
+    T: int,
+    sf_warm: int,
+    doc_seq: int,
+    rank: int,
+) -> int:
+    """Eval-grid (`S = T // 2`) `<tool_args>`-positive uniform window selector (`pos_cands`) for `L > T` extra sessions."""
+    if L <= T:
+        return 0
+    S_w = max(1, T >> 1)
+    n_win = (L - T + S_w - 1) // S_w + 1
+    cands = []
+    pos_cands = []
+    for w_i in range(n_win):
+        if w_i == 0:
+            ow, sfw = 0, 0
+        elif w_i == n_win - 1:
+            ow, sfw = L - T, sf_warm
+        else:
+            ow, sfw = w_i * S_w, sf_warm
+        if cands and ow == cands[-1]:
+            continue
+        cands.append(ow)
+        sl_c = cats_full[ow + sfw : ow + T]
+        if np.any((sl_c == 6) | (sl_c == 7)):
+            pos_cands.append(ow)
+    pool_c = pos_cands if pos_cands else cands
+    phase = ((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0
+    return int(pool_c[min(len(pool_c) - 1, int(phase * len(pool_c)))])
 
 
 def _open_gz_lines(path: str):
@@ -978,11 +1014,12 @@ def run_pretag_workers(
         child_env["OMP_NUM_THREADS"] = "1"
         child_env["MKL_NUM_THREADS"] = "1"
         child_env["OPENBLAS_NUM_THREADS"] = "1"
+        child_env["PYTHONDONTWRITEBYTECODE"] = "1"
         prev_pp = child_env.get("PYTHONPATH", "")
         child_env["PYTHONPATH"] = f"{mod_dir}:{prev_pp}" if prev_pp else mod_dir
         for wid in range(len(slices)):
             p = subprocess.Popen(
-                [sys.executable, "-s", script_path, "--pretag-worker", spec_path, str(wid)],
+                [sys.executable, "-B", "-s", script_path, "--pretag-worker", spec_path, str(wid)],
                 env=child_env,
             )
             procs.append(p)
@@ -1079,6 +1116,7 @@ def _mp_worker_entry(
         ctx_warmup = int(cfg.get("ctx_warmup", 8192))
         seq_len_ref = max(1, int(cfg.get("seq_len_ref", 32768)))
         win_local_cats = bool(cfg.get("win_local_cats", False))
+        pos_args_win = bool(cfg.get("pos_args_win", False))
         syn_qmc_win = bool(cfg.get("syn_qmc_win", False))
         qmc_turn0_floor = float(cfg.get("qmc_turn0_floor", 0.20))
         tc_open_id = int(cfg.get("tc_open_id", -1))
@@ -1263,8 +1301,14 @@ def _mp_worker_entry(
                 _reset_all_bins(T, gen)
 
             if L >= T:
+                cw_cap = max(1, T // 12) if ctx_warmup <= 2732 else (T >> 2)
+                cw_T = min(ctx_warmup, max(0, int(round(T * (float(ctx_warmup) / float(seq_len_ref))))), cw_cap)
+                cats_full_tmp = None
                 if L == T:
                     off = 0
+                elif pos_args_win:
+                    cats_full_tmp = _tag_doc_slice(ids, 0, L, window_causal=False)
+                    off = _pick_extra_pos_args_offset(cats_full_tmp, L, T, cw_T, doc_seq, rank)
                 elif syn_qmc_win:
                     off = _pick_extra_qmc_offset(
                         ids,
@@ -1281,12 +1325,13 @@ def _mp_worker_entry(
                     phase = ((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0
                     off = int(phase * (L - T))
                 w_ids = ids[off : off + T].copy()
-                w_cats = _tag_doc_slice(ids, off, off + T, window_causal=(win_local_cats and off > 0))
+                if cats_full_tmp is not None and not (win_local_cats and off > 0):
+                    w_cats = cats_full_tmp[off : off + T].copy()
+                else:
+                    w_cats = _tag_doc_slice(ids, off, off + T, window_causal=(win_local_cats and off > 0))
                 w_elig = np.ones(T, dtype=bool)
                 if off > 0:
                     n_body_ids = L - 1 if (L > 0 and int(ids[-1]) == eos_id) else L
-                    cw_cap = max(1, T // 12) if ctx_warmup <= 2732 else (T >> 2)
-                    cw_T = min(ctx_warmup, max(0, int(round(T * (float(ctx_warmup) / float(seq_len_ref))))), cw_cap)
                     _apply_copysafe_crop_ramp(
                         w_cats,
                         w_elig,
@@ -1369,6 +1414,7 @@ class ExtraWindowStream:
         ctx_warmup: int = 8192,
         seq_len_ref: int = 32768,
         win_local_cats: bool = False,
+        pos_args_win: bool = False,
         syn_qmc_win: bool = False,
         qmc_turn0_floor: float = 0.20,
         sync_lockstep: bool = True,
@@ -1391,6 +1437,7 @@ class ExtraWindowStream:
         self.ctx_warmup = int(ctx_warmup)
         self.seq_len_ref = max(1, int(seq_len_ref))
         self.win_local_cats = bool(win_local_cats)
+        self.pos_args_win = bool(pos_args_win)
         self.syn_qmc_win = bool(syn_qmc_win)
         self.qmc_turn0_floor = float(qmc_turn0_floor)
         self.sync_lockstep = bool(sync_lockstep)
@@ -1554,6 +1601,7 @@ class ExtraWindowStream:
                 "ctx_warmup": self.ctx_warmup,
                 "seq_len_ref": self.seq_len_ref,
                 "win_local_cats": self.win_local_cats,
+                "pos_args_win": self.pos_args_win,
                 "syn_qmc_win": self.syn_qmc_win,
                 "qmc_turn0_floor": self.qmc_turn0_floor,
                 "tc_open_id": self.tc_open_id,
@@ -1951,8 +1999,14 @@ class ExtraWindowStream:
                 doc_seq += 1
 
                 if L >= T:
+                    cw_cap = max(1, T // 12) if self.ctx_warmup <= 2732 else (T >> 2)
+                    cw_T = min(self.ctx_warmup, max(0, int(round(T * (float(self.ctx_warmup) / float(self.seq_len_ref))))), cw_cap)
+                    cats_full_tmp = None
                     if L == T:
                         off = 0
+                    elif self.pos_args_win:
+                        cats_full_tmp = self._tag_doc_slice(ids, 0, L, window_causal=False)
+                        off = _pick_extra_pos_args_offset(cats_full_tmp, L, T, cw_T, doc_seq, self.rank)
                     elif self.syn_qmc_win:
                         off = _pick_extra_qmc_offset(
                             ids,
@@ -1969,14 +2023,15 @@ class ExtraWindowStream:
                         phase = ((doc_seq * _GOLDEN) + 0.13 * self.rank) % 1.0
                         off = int(phase * (L - T))
                     w_ids = ids[off : off + T].copy()
-                    w_cats = self._tag_doc_slice(
-                        ids, off, off + T, window_causal=(self.win_local_cats and off > 0)
-                    )
+                    if cats_full_tmp is not None and not (self.win_local_cats and off > 0):
+                        w_cats = cats_full_tmp[off : off + T].copy()
+                    else:
+                        w_cats = self._tag_doc_slice(
+                            ids, off, off + T, window_causal=(self.win_local_cats and off > 0)
+                        )
                     w_elig = np.ones(T, dtype=bool)
                     if off > 0:
                         n_body_ids = L - 1 if (L > 0 and int(ids[-1]) == self.eos_id) else L
-                        cw_cap = max(1, T // 12) if self.ctx_warmup <= 2732 else (T >> 2)
-                        cw_T = min(self.ctx_warmup, max(0, int(round(T * (float(self.ctx_warmup) / float(self.seq_len_ref))))), cw_cap)
                         _apply_copysafe_crop_ramp(
                             w_cats,
                             w_elig,
