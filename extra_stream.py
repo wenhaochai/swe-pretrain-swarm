@@ -1028,22 +1028,16 @@ def _run_outproc_worker(cfg_path: str) -> None:
                 else:
                     n_body = L - 1 if (L > 0 and int(ids[-1]) == eos_id) else L
                     if n_body > 0:
-                        full_cats, full_ref = tagger.tag_session_with_span_ref(ids[:n_body], n_body, need_span_ref=True)
+                        full_cats, _ = tagger.tag_session_with_span_ref(ids[:n_body], n_body, need_span_ref=False)
                     else:
                         full_cats = np.zeros(0, dtype=np.uint8)
-                        full_ref = np.empty(0, dtype=np.int32)
                     off, sf = _select_pos_window(full_cats, L, T, doc_seq, rank, wid)
                     w_ids = ids[off : off + T].astype(np.int32, copy=True)
                     w_cats = np.zeros(T, dtype=np.uint8)
                     c_hi = min(off + T, n_body)
                     if c_hi > off:
                         L_sl = c_hi - off
-                        if off > 0 or c_hi < n_body:
-                            w_cats[:L_sl] = recalibrate_window_cats(
-                                full_cats[off:c_hi], full_ref[off:c_hi], sf=0, L=L_sl
-                            )
-                        else:
-                            w_cats[:L_sl] = full_cats[off:c_hi]
+                        w_cats[:L_sl] = full_cats[off:c_hi]
                 w_elig = np.ones(T, dtype=np.uint8)
                 if sf > 0:
                     w_elig[:sf] = 0

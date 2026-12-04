@@ -1,24 +1,24 @@
-# HANDOFF — `sr-27` (`exp17k_v2_cw2730_fastmeta_15m`)
+# HANDOFF — `sr-27` (`exp17l_v2_b06exact_fastmeta_15m`)
 
 ## Hypothesis
-Recipe-exact throughput upgrade on `exp17j_v2_cw2730_superstack_15m` for the frozen `Inkling 2 Mini` (`12L x 1024D`, `228.2M` params, `/opt/start/data_ref` `v2`) trunk:
-1. **Zero-Stall CRC-Skipping Raw-DEFLATE + 2-Thread Pipelined `AsyncMetadataScanner` (`-39s` Dead 8xH100 Wait -> `+90` Extra `32K` Steps)**:
-   - Inspection of our actual 8xH100 H100 log (`job 12` / `nanotb/538`) revealed that single-threaded `pyarrow.input_stream(..., compression="gzip")` decompressed `8.05 GiB` (`48,035` trajectories) of `/data/train/sessions.jsonl.gz` at `~95 MiB/s` (`40.1 MiB/s` on shared CPU, timing out at `>120s`), taking `88.0s` (`t=5.3s -> 93.3s`) and stalling all 8 H100 GPUs idle at `meta_scanner.join()` for **`39.8s` AFTER** `_run_early_gpu_preflight` (`dt=39.29s`) + `retokenize` (`5.0s`) + `pretag` (`3.5s`) had already finished at `t=53.5s`!
-   - Switching `_META_WORKER_CODE` (and `extra_stream._open_gz_lines`) to RFC 1952 header-skipping raw DEFLATE (`zlib.decompressobj(-zlib.MAX_WBITS)`, skipping `8.05 GiB` CRC32 computation while releasing the GIL inside C `libz`) in a dedicated producer thread pipelined with the single-pass consumer thread achieves **`4.35x` speedup** (`40.1 -> 170+ MiB/s`; `47.8s` on shared CPU -> `~20s` on H100 Xeon) with **100% bit-for-bit identical** `(res, repo_key, instance_id, language, task_source)` across all `48,035` `/data/train` sessions (`res1=22057`, `res0=25978`, `3447` unique repos) and concatenated multi-member gzip streams.
-   - Because `~20s` finishes well inside `_run_early_gpu_preflight` (`39.29s`), `meta_scanner.join()` blocks for **`0.0s` instead of `39.8s`**, dropping `[setup m0] wall` from `97.6s` to `~58s` and converting those `39s` directly into **`~90` extra `32K` steps (`~1,710–1,735` total steps in `~874s <= 900s`)** (`~-0.0045` additional BPB on the `#6ce6520` step curve at zero recipe risk!).
-2. **Retained `exp17j` Per-Step & Throughput Stack**:
-   - Stock `data_ref v2` MTP/context loss schedule (`lrint_pure_cool=0`), stock `ISO_HOMO` (`4200 x 4K + 10% <tool_call>`), and failed sessions kept (`#865dc39`).
-   - `ctx_warmup = 2730` (`T // 12`, independently validated at `-0.00184` log-resid in `nanotb/545` and `nanotb/565`) + exact `_ArgsSpanIndex` `<tool_args>`-positive uniform window rotation (`arg_pos_win=1`) + exact `O(L)` `recalibrate_window_cats` (`win_local_cats=1`).
-   - Overlapped `--fit-tok-json`, `[clock_post_warm]` (`target_train_wall=832.0s`, `post_reserve_s=28.0s`), `holdout_docs=80`, `gap_probe_docs=32`, 5-candidate Pareto SWA/EMA, `BN=64` Triton tile-aligned `<eos>` padding, 2-stage `(16K x 16) -> (32K x 8)`, `StageLoader` primary-bin preservation, `K=8` Best-Fit `/tmp`-backed extra packing (`miss=0`), and `os.chmod(0o755)` OverlayFS JIT hygiene.
+Forensic alignment of `exp17k` with `#1` `nanotb/545` (`sr-24/data-v2-b06-15m` = `0.202910`) + CRN ablations (`#865dc39`, `#5425c6c`, `#eac55e1`, `#c63afca`) on the frozen `Inkling 2 Mini` (`12L x 1024D`, `228.2M` params, `/opt/start/data_ref` `v2`) trunk:
+1. **Eliminate Leftover `exp02` `horizon_wide64=1 -> 0` Sampler Distortion at 15m (`+144.6M` `res==0` Primary Tokens Restored)**:
+   - Line-by-line diff against `#1` `nanotb/545` (`0.202910`) revealed `exp17k_15m` carried `--horizon_wide64 1`, which triggered `est_wide64_prim (371.9M) < 0.62 * tot_eff (775.0M)` ONLY at `15m` and mutated `(tier_a_frac, repo_alpha, res0_rel, dup_rel)` from `(0.75, 0.50, 0.16, 0.22)` to `(0.64, 0.48, 0.22, 0.25)`. Under `uninvert_sampler=1`, that left `res==1` unchanged (`579.8M` toks) while **dropping `35.6%` (`144.6M` toks: `406.0M -> 261.4M`) of `res==0` repos/sessions** (`#865dc39`: dropping `res==0` costs `+7.21 mbpb` at 15m; `sr-08` `S0->S1` gained `-7.55 mbpb` with `horizon_wide64=0`). Setting `--horizon_wide64 0` restores exact `(0.75, 0.50, 0.16, 0.22)` alignment across `15m`, `1h`, and `6h`.
+2. **Eliminate Leftover `win_local_cats=1 -> 0` (`cat=8` Demotion) in Both `train.py` & `extra_stream.py` (`-8.28 GB` `/tmp` I/O -> `+5` Extra `32K` Steps)**:
+   - Both `sr-52` (`#5425c6c`) and `sr-64` (`#eac55e1`, `+3.21 mbpb` worse) falsified `recalibrate_window_cats` because demoting `cat=8 -> 0/3` strips `0.42` `copy_src` supervision from code/identifier lines inside `[a_lo, a_hi)`, and `#1` `nanotb/545` used `win_local_cats=0`. Disabling `win_local_cats` in `train.py` and `L > T` `extra_stream.py` restores full `cat=8` supervision AND skips writing/mmapping `8.28 GB` `merged_span_ref.i32` (`~2.0s` faster setup -> `+5` extra `32K` steps).
+3. **Post-Cycle Multi-Epoch `<tool_args>`-Positive SplitMix64 Window Refresh (`ep_i >= max(2, len(pool_c))`, `#c63afca`)**:
+   - Bit-for-bit identical at `ep 0..1` (`15m` and `1h`), while preventing `>32K` sessions from repeating identical crops across `12` epochs at `6h` without `win_jitter=1`'s `25%` forced `lo=0` head collision or empty `<tool_args>` windows.
+4. **Retained `exp17k` Fast-Meta & Per-Step Stack**:
+   - `4.35x` raw-DEFLATE + 2-thread pipelined `AsyncMetadataScanner` (`0.0s` `meta_scanner.join()` wait vs `39.8s` in `job 12` -> `~1,725–1,740` total steps in `~868s <= 900s`), `ctx_warmup = 2730` (`T // 12`), uniform `<tool_args>`-positive window rotation (`arg_pos_win=1`, verified on real `V=32,768` `T=32,768` to keep `31.9%` `w=0` prompt coverage with `0.16%` `<128`-arg windows), stock `data_ref v2` aux schedule (`lrint_pure_cool=0`), stock `ISO_HOMO`, `[clock_post_warm]` (`target_train_wall=832.0s`), 5-cand Pareto SWA/EMA, `StageLoader` primary-bin preservation + rank-sync `should_use_extra`, and `K=8` Best-Fit `/tmp`-backed extra packing (`miss=0`).
 
 ## Submission Artifact
-- Directory: `/workspace/exp17k_v2_cw2730_fastmeta_15m`
-- Tarball: `/workspace/exp17k_v2_cw2730_fastmeta_15m.tar.gz`
+- Directory: `/workspace/exp17l_v2_b06exact_fastmeta_15m`
+- Tarball: `/workspace/exp17l_v2_b06exact_fastmeta_15m.tar.gz`
 - Budget: `{"seconds": 900, "test_time_adaptation": false}` (`target_train_wall = 832.0s`, `seed = 0`, all 11 frozen files SHA-256 identical to `/opt/start/data_ref` `v2`).
 
 ## Expected Result
-- `dev_bpb_tool_args`: **`0.1945 – 0.1990`** at 15m (`~1,710–1,735` steps vs `1,531` in `#1` `nanotb/545 = 0.202910`).
-- Wall time: `~870–882s` (`<= 900s` budget), `ok = True`.
+- `dev_bpb_tool_args`: **`0.1930 – 0.1975`** at 15m (`~1,725–1,740` steps vs `1,531` in `#1` `nanotb/545 = 0.202910` with 100% matched `b06` sampler & categories).
+- Wall time: `~866–878s` (`<= 900s` budget), `ok = True`.
 
 ## Next Step
-- Queue-preserving `Rule 9` swap from `job 14` (`exp17j`) if `job 14` is still `"queued"`, while keeping `/workspace/exp17k_v2_cw2730_fastmeta_1h.tar.gz` (`seconds=3600`, `target_train_wall=3512.0s`) pre-packed for zero-gap 1h confirmation (`Rule 3`).
+- Queue-preserving `Rule 9` swap from `job 15` (`exp17k`) if `job 15` is still `"queued"`, while keeping `/workspace/exp17l_v2_b06exact_fastmeta_1h.tar.gz` (`seconds=3600`, `target_train_wall=3512.0s`) pre-packed for zero-gap 1h confirmation (`Rule 3`).

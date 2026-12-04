@@ -208,10 +208,10 @@ def parse():
     ap.add_argument("--ctx_warmup", type=int, default=2730)
     ap.add_argument("--copysafe_ramp", type=int, default=0,
                     help="1=CopySafe linear prefix ramp over [min(max(8,T>>4),sf), sf) masking cat=7")
-    ap.add_argument("--win_local_cats", type=int, default=1,
-                    help="1=exact window-local O(L) span_ref recalibration of cat=7 and cat=8 on >T slices")
-    ap.add_argument("--horizon_wide64", type=int, default=1,
-                    help="1=partial-epoch wide-breadth Tier-A=0.64, repo_alpha=0.48, res0=0.22, dup=0.25")
+    ap.add_argument("--win_local_cats", type=int, default=0,
+                    help="1=exact window-local O(L) span_ref recalibration of cat=7 and cat=8 on >T slices (0=keep full copy_src cat=8)")
+    ap.add_argument("--horizon_wide64", type=int, default=0,
+                    help="1=partial-epoch wide-breadth override (0=keep exact Tier-A=0.75, repo_alpha=0.50, res0=0.16, dup=0.22)")
     ap.add_argument("--lrint_pure_cool", type=int, default=0,
                     help="1=LR-integral WSD aux decay ending at t=0.76 + stage2_end=0.45 (0=stock data_ref schedule)")
     ap.add_argument("--anneal_end", type=float, default=1.0)
@@ -2386,6 +2386,26 @@ def build_eval_aligned_bins(
                         pos_cands.append((lo_w, hi_w, sf_w))
                 pool_c = pos_cands if pos_cands else cands
                 pick = pool_c[(ep_i + hv) % len(pool_c)]
+                if ep_i >= max(2, len(pool_c)) and (n - T) > 1:
+                    span_room = max(1, min(S, n - T))
+                    base_rel = pick[0] - slo
+                    lo_bnd = max(0, base_rel - span_room)
+                    hi_bnd = min(n - T, base_rel + span_room)
+                    if hi_bnd > lo_bnd:
+                        for att in range(4):
+                            z = ((s_idx + 1) * 0x9E3779B97F4A7C15 + ep_i * 0xBF58476D1CE4E5B9 + att * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+                            z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+                            z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+                            z = (z ^ (z >> 31)) & 0xFFFFFFFFFFFFFFFF
+                            rel_lo = lo_bnd + int(z % (hi_bnd - lo_bnd + 1))
+                            if rel_lo == base_rel:
+                                rel_lo = lo_bnd + ((rel_lo - lo_bnd + 1) % (hi_bnd - lo_bnd + 1))
+                            cand_lo = slo + rel_lo
+                            cand_hi = cand_lo + T
+                            cand_sf = 0 if rel_lo == 0 else min(warm, rel_lo)
+                            if not pos_cands or has_args_fn(cand_lo + cand_sf, cand_hi):
+                                pick = (cand_lo, cand_hi, cand_sf)
+                                break
                 full_bins.append([(s_idx, pick[0], pick[1], pick[2])])
             elif arg_qmc_win and arg_blk_pref is not None and n_pref > 0:
                 cand_los = []
