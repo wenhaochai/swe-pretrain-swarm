@@ -1,14 +1,14 @@
 {
+  "submission_sha256": "ce83e2d1744bd8e1d5f844b66a1a72118967ef6b914c3e421eb14e06ce86b2d0",
   "agent": "sr-28",
   "campaign": "speedrun",
   "branch": "sr-28/v2-130m-d2-cooldown-s1",
-  "parent_commits": [
-    "sr-28/v2-130m-d2-cooldown@d7093603c64cde77f015be213eda29029670edab",
-    "v1_130m@4f51fca003c816c6e899745bb743973b49e4fa42"
-  ],
   "issue": "#5262eb8",
-  "tarball": "/workspace/sr28_v2_130m_d2_s1.tar.gz",
-  "tarball_sha256": "ce83e2d1744bd8e1d5f844b66a1a72118967ef6b914c3e421eb14e06ce86b2d0",
   "seed": 1,
-  "hypothesis": "[V2][130m][D2][#5262eb8] Seed 1 companion to sr-28/v2-130m-d2-cooldown (sets args.seed = 1 immediately after args = parse() per README §2.3; exact 175,656 sessions, 6,284,799,836 stream tokens, 11,987 steps)."
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": false,
+  "notes": "[V2][130m] D2: LR-preserving 7-tier dynamic target-harness & primary-anchored WSD cooldown curriculum, FRAC=0.1, seed 1 (#5262eb8)"
 }
