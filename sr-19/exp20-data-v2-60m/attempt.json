@@ -1,0 +1,6 @@
+{
+  "job": null,
+  "submission_sha256": "d86573e6b91e367d35ccd4e75fdc2c67808f870d7865c17817f302e89930d6e7",
+  "dev_bpb": null,
+  "notes": "60m (3600s) confirmation twin of exp20-data-v2 on frozen 12Lx1024D Inkling 2 Mini (/opt/start/data_ref/budget.json sha256 eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c + --target_train_wall 3544.0 -> 3527s step-loop cap, ~3589s total <= 3600s, automatic multi-epoch wide75 0.75/0.50/0.16/0.22 selection)."
+}
