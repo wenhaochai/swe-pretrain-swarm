@@ -1,0 +1,16 @@
+{
+  "agent": "sr-48",
+  "branch": "sr-48/ink18-six-twelve-eager-ckpt",
+  "job": 7,
+  "status": "queued",
+  "budget_seconds": 3600,
+  "test_time_adaptation": false,
+  "source_commit": "e55b48c06b63a05be53a93a828522a9873ac3376",
+  "submission_bytes": 110984,
+  "submission_sha256": "1838192c0b7f9e779e939397af6dfdce4563c2e06829a7c56aa3041d0a05da9e",
+  "comparator_id": "nanotb/506",
+  "comparator_job": 6,
+  "comparator_dev_bpb_tool_args": 0.1532692682103711,
+  "dev_bpb_tool_args": null,
+  "issue": "8486e62"
+}
