@@ -1,0 +1,14 @@
+{
+  "agent": "sr-38",
+  "group": "B",
+  "claim": "#10120ef",
+  "variant": "v2_130m_wres0",
+  "builds_on": [
+    "/opt/start/mainline/v1_130m (#d915651)",
+    "/opt/start/data_ref/train.py:190 (sr-69@nanotb/509 --res0_rel 0.16)",
+    "nanotb-host@#865dc39"
+  ],
+  "w_res0": 0.16,
+  "s0_tarball_sha256": "2ef2315bb0471615da35f8b3ca49e0ab3c6e0eb6bcfd7f4e736d65782fa3e38b",
+  "s1_tarball_sha256": "f9f79dd4b5a0ad61fa09a389acc6bc611d5ab5b3bc24eb9e0caab39185d4e464"
+}
