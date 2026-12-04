@@ -1,0 +1,5 @@
+- Branch: sr-43/v2-exp07-extra-recal-unclamp-fast (data_ref v2 15m Data Track, 11/11 frozen .py SHA256 identical)
+- Recipe: v2_exp06 SuperBPE + exact extra_recal + unclamp_077 (0.03/0.02/0.05 @[0.60,0.77]) + qmc035_nodump + Band-Safe 4-gram dead-obs elision (primary only, keep_side=1028 > rel_extent=1024, 0x80 seam mask, holdout/probe 100% raw) + 7.28x bit-exact tagger speedup
+- CRN ablation (4-seed Inkling-faithful on raw unseen-repo sessions): -0.05029 (extra_recal+unclamp_077) + -0.01895 (qmc035+elide_prim, 4/4 unanimous wins) ≈ -0.0692 BPB over v2_exp06
+- Verification: 30/30 bit-exact tagger vs exp06, 8-rank Gloo DDP smoke PASS (elide + extra_stream), scorer importlib+inference_mode causal=0.0 stateless=0.0, judge.check_submission PASS
+- Tarball: /workspace/v2_exp07_extra_recal_unclamp_fast.tar.gz (SHA256 608bdb046750e50c0ca5400dbdbf446a0d822064fb5d52301e459920a43aeb85); awaiting job 9 completion to submit v2_exp00_ref15m control then v2_exp07
