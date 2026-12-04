@@ -1,5 +1,5 @@
 {
   "submission_sha256": "211709c4ba1ca76cabb066abd8fe44a35835a2397c1d83058edeeea2ab67e42e",
   "dev_bpb": null,
-  "notes": "Exp 1 (15m screen vs sr-37/dref-v2-ctrl15m job 8): Pure 1-Byte Cartesia-26 H-Net (V=320, R=4.5, B=32, T=32768, hybrid Triton scan + W=256 outer D=512 enc=2/dec=2 + calibrated EOC router + Mean+End pool) wrapping the untouched 12L x 1024D single-pass Inkling 2 Mini trunk + 100% bit-exact zero-GIL fast-setup & extra_stream stack."
+  "notes": "Exp 1 (15m screen vs sr-37/dref-v2-ctrl15m job 8): Pure 1-Byte Cartesia-26 H-Net (V=320, R=4.5, B=32, T=32768, hybrid Triton scan + W=256 outer D=512 enc=2/dec=2 + calibrated EOC router + Mean+End pool) wrapping the untouched 12L x 1024D single-pass Inkling 2 Mini trunk + 100% bit-exact zero-GIL fast-setup & extra_stream stack. [auto/512 FAILED at 74.48s: PyTorch 2.10 Inductor cpp_pybinding header_CxxBuild EPERM from os.environ.setdefault(TMPDIR) + compile_blocks(dynamic=True) SymFloat qk_clip; fixed in sr-37/dref-v2-hnet-exp3-15m job 10]"
 }
