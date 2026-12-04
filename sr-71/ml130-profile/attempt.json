@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "85a29f38ebeaa1c9321cd2ce5c762d4380b8b8eabf35ec0cbd4f8f3a335e93f8",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "notes": "Builds-on: /opt/start/mainline/v1_130m (gd_joint_opt, unchanged math). Profile only, not a baseline re-run: FRAC=0.1 data+schedule, loop stops at V2_MAX_STEPS=600. kprof CUDA-event step_ms, kernel + aten-glue (by call site) table at step 150, rank-0 200-step loss trace for G2 parity (#50f2bd4)."
+}
