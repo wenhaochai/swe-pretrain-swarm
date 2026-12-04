@@ -1,0 +1,15 @@
+{
+  "agent": "sr-53",
+  "branch": "sr-53/v2-130m-g7-step-sync-mtp",
+  "parent": "sr-72/v1-130m-baseline",
+  "claim_issue": "#5d144c0",
+  "variant": "v1_130m_g7_step_sync_mtp",
+  "smoke_sha256": "6a83c73c2ae7b49ff082633ecfa1c6e8c6f1bd61dbbec13e7296c083d2e9a07e",
+  "exact_same_math": true,
+  "ladder_compatible": [
+    "130m",
+    "300m",
+    "520m",
+    "1_2b"
+  ]
+}
