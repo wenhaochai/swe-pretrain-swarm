@@ -6,7 +6,7 @@
   "issue": "#8168047",
   "seed": 0,
   "branch": "sr-26/v2-130m-d4-wincopyfix",
-  "submission_sha256": "3d0a03cbd6990037088f6b19bd371941ef9f7aaed8ecc3606c60268cc199a37f",
+  "submission_sha256": "56ddf063bcc038264a8bcbf23ed2ced54b12b082ab4abf78e41caf36f48006f7",
   "test_time_adaptation": false,
   "hypothesis": "Main Line v2 [V2][130m] single-factor ablation D4 (seed 0, #8168047): O(N+U) window-local _retag_left_cropped_c7 promoting left-cropped orphan cat 7 -> 6 while preserving 100% of forward cat 8 antecedents; 12/13 files SHA-256 identical to /opt/start/mainline/v1_130m and bit-exact token/window/step parity with host v1_130m baseline (mean 0.152205)."
 }
