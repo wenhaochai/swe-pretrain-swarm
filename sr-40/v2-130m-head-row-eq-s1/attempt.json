@@ -1,4 +1,4 @@
 {
-  "submission_sha256": "218828e3547fa7f72618ee84b0b52443a0632c7bf77932e20805bcfa429b54db",
+  "submission_sha256": "8ff77e195e95e1031fe9872697f84d6fad6ea5bbb75081cf8239379429f58e58",
   "notes": "[V2][130m] O-HeadRowEq: DualSurface lm_head private-slice RowEq-AdamH radial tether stiffening (head_row_eq 0.15 -> 0.50), FRAC=0.1, seed=1 (#bee1c43, staged)"
 }
