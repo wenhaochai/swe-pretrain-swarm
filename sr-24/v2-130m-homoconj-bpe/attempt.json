@@ -1,0 +1,9 @@
+{
+  "agent": "sr-24",
+  "group": "B",
+  "base": "/opt/start/mainline/v1_130m",
+  "variant": "v2_130m_homoconj_bpe",
+  "modified_files": ["data_prep.py"],
+  "s0_sha256": "98423ee1426c1b31834c246d343de4633094ac6de540c629b1842bf8506a7a4c",
+  "s1_sha256": "f14b82443d97bb00772bbdc674045d1e011a06dcccb8381892ffbbf34897037c"
+}
