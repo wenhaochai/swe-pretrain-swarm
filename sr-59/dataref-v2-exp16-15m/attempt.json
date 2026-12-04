@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "812a8e41d3895fde96794caec79547663436ed442999c5426c2c7195e5eb8775",
+  "tarball": "/workspace/sr59_dataref_v2_exp16_15m.tar.gz",
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "control_job7_bpb_tool_args": 0.22022522665990737,
+  "control_job7_bpb": 0.21921243749489683,
+  "status": "submitting_job8_15m_screen",
+  "notes": "DATA_TRACK v2 15m treatment exp16 (11/11 frozen .py SHA-256 identical to /opt/start/data_ref v2): 1-stage zero-straddle pure-DFA PAT_HOMO_LBRACE128 CopyBPE at Hopper SMEM-resident V=49,152 (0/57 left-straddles vs ctrl15 57/57, 4.36 vs 2.69 args B/tok), bi-dir span_ref window-local cat recalibration + CopySafe [min_warm, sf) supervision ramp, post-elision selection plan + band-safe rare 4-gram dead-obs elision, LR-integral pure-eval cooldown, singleton-preserving holdout (rc1_cap=0.25), and scalar OOF temp calibration. Paired unseen-repo CRN: -0.1178 bpb_args vs ctrl15 (Seed 101) and -0.3033 2-seed mean (2/2 seeds) vs exp15."
+}
