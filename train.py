@@ -360,7 +360,7 @@ def parse():
 
 # ----------------------------------------------- async streaming metadata scanner (overlapped with BPE fit/retok)
 _META_WORKER_CODE = r"""
-import json, re, sys, time, zlib
+import json, queue, re, sys, threading, time, zlib
 
 path, out_path, timeout_s = sys.argv[1], sys.argv[2], float(sys.argv[3])
 t0 = time.perf_counter()
@@ -371,40 +371,110 @@ re_inst = re.compile(rb'"instance_id"\s*:\s*"([^"]*)"')
 re_lang = re.compile(rb'"language"\s*:\s*"([^"]*)"')
 re_src = re.compile(rb'"task_source"\s*:\s*"([^"]*)"')
 
-def iter_chunks(file_path):
-    try:
-        import pyarrow as pa
-        with pa.input_stream(file_path, compression="gzip", buffer_size=8<<20) as s:
-            while True:
-                buf = s.read(8<<20)
-                if not buf:
-                    break
-                yield buf
-        return
-    except Exception:
-        pass
-    with open(file_path, "rb") as fp:
-        dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
-        while True:
-            buf = fp.read(4194304)
-            if not buf:
-                tail = dec.flush()
-                if tail:
-                    yield tail
-                break
-            while buf:
-                out = dec.decompress(buf)
-                if out:
-                    yield out
-                if dec.eof:
-                    rem = dec.unused_data
-                    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                    buf = rem
-                else:
-                    buf = b""
+def _skip_gz_hdr(buf, pos=0):
+    n = len(buf)
+    if pos + 10 > n or buf[pos] != 0x1f or buf[pos + 1] != 0x8b or buf[pos + 2] != 8:
+        return -1
+    flg = buf[pos + 3]
+    if flg & 0xe0:
+        return -1
+    p = pos + 10
+    if flg & 4:
+        if p + 2 > n:
+            return -1
+        p += 2 + (buf[p] | (buf[p + 1] << 8))
+    if flg & 8:
+        z = buf.find(0, p)
+        if z < 0:
+            return -1
+        p = z + 1
+    if flg & 16:
+        z = buf.find(0, p)
+        if z < 0:
+            return -1
+        p = z + 1
+    if flg & 2:
+        p += 2
+    return p if p <= n else -1
 
+def _open_pipelined_chunks(file_path):
+    q = queue.Queue(maxsize=8)
+    prod_err = [None]
+
+    def _producer():
+        try:
+            with open(file_path, "rb") as fp:
+                cbuf = fp.read(65536)
+                if not cbuf:
+                    return
+                off = _skip_gz_hdr(cbuf, 0)
+                if off >= 0:
+                    raw_mode = True
+                    dec = zlib.decompressobj(-zlib.MAX_WBITS)
+                    rem = cbuf[off:]
+                else:
+                    raw_mode = False
+                    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    rem = cbuf
+                while True:
+                    while rem:
+                        ubuf = dec.decompress(rem)
+                        if ubuf:
+                            q.put(ubuf)
+                        if dec.eof:
+                            if raw_mode:
+                                tail = dec.unused_data
+                                while len(tail) < 18:
+                                    more = fp.read(65536)
+                                    if not more:
+                                        break
+                                    tail += more
+                                if len(tail) <= 8:
+                                    rem = b""
+                                    break
+                                nxt = _skip_gz_hdr(tail, 8)
+                                if nxt >= 0:
+                                    dec = zlib.decompressobj(-zlib.MAX_WBITS)
+                                    rem = tail[nxt:]
+                                else:
+                                    raw_mode = False
+                                    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                                    rem = tail[8:]
+                            else:
+                                rem = dec.unused_data
+                                if not rem:
+                                    rem = fp.read(65536)
+                                    if not rem:
+                                        break
+                                dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                        else:
+                            rem = b""
+                    nxt_buf = fp.read(8388608)
+                    if not nxt_buf:
+                        tail_u = dec.flush()
+                        if tail_u:
+                            q.put(tail_u)
+                        break
+                    rem = nxt_buf
+        except BaseException as exc:
+            prod_err[0] = exc
+        finally:
+            q.put(None)
+
+    th = threading.Thread(target=_producer, daemon=True)
+    th.start()
+    return q, prod_err, th
+
+q_in, prod_err, prod_th = _open_pipelined_chunks(path)
+pending_chunks = []
 first_line = bytearray()
-for u in iter_chunks(path):
+eof_seen = False
+while True:
+    u = q_in.get()
+    if u is None:
+        eof_seen = True
+        break
+    pending_chunks.append(u)
     nl = u.find(b"\n")
     if nl >= 0:
         first_line.extend(u[:nl])
@@ -413,8 +483,23 @@ for u in iter_chunks(path):
     if len(first_line) > 262144:
         break
 
+if prod_err[0] is not None:
+    sys.exit(4)
 if not first_line:
     sys.exit(2)
+
+def iter_stream():
+    for c in pending_chunks:
+        yield c
+    if not eof_seen:
+        while True:
+            c = q_in.get()
+            if c is None:
+                break
+            yield c
+    prod_th.join(timeout=2.0)
+    if prod_err[0] is not None:
+        sys.exit(4)
 
 t_idx = first_line.find(b'"text":')
 if t_idx < 0:
@@ -449,7 +534,7 @@ def emit_hdr(hdr):
 if fast_ok:
     need_hdr = True
     hdr_buf = bytearray()
-    for chunk in iter_chunks(path):
+    for chunk in iter_stream():
         if time.perf_counter() - t0 > timeout_s:
             sys.exit(3)
         pos = 0
@@ -487,7 +572,7 @@ if fast_ok:
         emit_hdr(bytes(hdr_buf))
 else:
     line_buf = bytearray()
-    for chunk in iter_chunks(path):
+    for chunk in iter_stream():
         if time.perf_counter() - t0 > timeout_s:
             sys.exit(3)
         pos = 0

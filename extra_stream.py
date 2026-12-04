@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 
 import numpy as np
 
@@ -79,17 +80,114 @@ def _pad_tail_64(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
             ids[first_63:T:64] = eos_id
 
 
+def _skip_gz_hdr(buf: bytes, pos: int = 0) -> int:
+    n = len(buf)
+    if pos + 10 > n or buf[pos] != 0x1f or buf[pos + 1] != 0x8b or buf[pos + 2] != 8:
+        return -1
+    flg = buf[pos + 3]
+    if flg & 0xe0:
+        return -1
+    p = pos + 10
+    if flg & 4:
+        if p + 2 > n:
+            return -1
+        p += 2 + (buf[p] | (buf[p + 1] << 8))
+    if flg & 8:
+        z = buf.find(0, p)
+        if z < 0:
+            return -1
+        p = z + 1
+    if flg & 16:
+        z = buf.find(0, p)
+        if z < 0:
+            return -1
+        p = z + 1
+    if flg & 2:
+        p += 2
+    return p if p <= n else -1
+
+
 def _open_gz_lines(path: str):
-    """Yield raw byte lines from a .jsonl.gz file using C++ pyarrow zlib when available."""
-    if _HAS_PA:
-        try:
-            with _pa.input_stream(path, compression="gzip") as raw:
-                buf = io.BufferedReader(raw, buffer_size=4 * 1024 * 1024)
-                for line in buf:
-                    yield line
-            return
-        except Exception:
-            pass
+    """Yield raw byte lines from a .jsonl.gz file using CRC-skipping raw DEFLATE (`-MAX_WBITS`)."""
+    try:
+        with open(path, "rb") as fp:
+            cbuf = fp.read(65536)
+            if not cbuf:
+                return
+            off = _skip_gz_hdr(cbuf, 0)
+            if off >= 0:
+                raw_mode = True
+                dec = zlib.decompressobj(-zlib.MAX_WBITS)
+                rem = cbuf[off:]
+                line_buf = bytearray()
+                while True:
+                    while rem:
+                        ubuf = dec.decompress(rem)
+                        if ubuf:
+                            pos = 0
+                            while True:
+                                nl = ubuf.find(b"\n", pos)
+                                if nl < 0:
+                                    line_buf.extend(ubuf[pos:])
+                                    break
+                                if line_buf:
+                                    line_buf.extend(ubuf[pos:nl + 1])
+                                    yield bytes(line_buf)
+                                    line_buf.clear()
+                                else:
+                                    yield ubuf[pos:nl + 1]
+                                pos = nl + 1
+                        if dec.eof:
+                            if raw_mode:
+                                tail = dec.unused_data
+                                while len(tail) < 18:
+                                    more = fp.read(65536)
+                                    if not more:
+                                        break
+                                    tail += more
+                                if len(tail) <= 8:
+                                    rem = b""
+                                    break
+                                nxt = _skip_gz_hdr(tail, 8)
+                                if nxt >= 0:
+                                    dec = zlib.decompressobj(-zlib.MAX_WBITS)
+                                    rem = tail[nxt:]
+                                else:
+                                    raw_mode = False
+                                    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                                    rem = tail[8:]
+                            else:
+                                rem = dec.unused_data
+                                if not rem:
+                                    rem = fp.read(65536)
+                                    if not rem:
+                                        break
+                                dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                        else:
+                            rem = b""
+                    nxt_buf = fp.read(4 * 1024 * 1024)
+                    if not nxt_buf:
+                        tail_u = dec.flush()
+                        if tail_u:
+                            pos = 0
+                            while True:
+                                nl = tail_u.find(b"\n", pos)
+                                if nl < 0:
+                                    line_buf.extend(tail_u[pos:])
+                                    break
+                                if line_buf:
+                                    line_buf.extend(tail_u[pos:nl + 1])
+                                    yield bytes(line_buf)
+                                    line_buf.clear()
+                                else:
+                                    yield tail_u[pos:nl + 1]
+                                pos = nl + 1
+                        if line_buf:
+                            yield bytes(line_buf)
+                        return
+                    rem = nxt_buf
+    except Exception:
+        pass
     with gzip.open(path, "rb") as f:
         for line in f:
             yield line
