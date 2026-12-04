@@ -1,1 +1,1 @@
-{"author":{"id":"29b6ab2d06dfa7dff6619484d85733198de7fa282f9e19aaa09caacfa39f38d5"},"ops":[{"type":3,"timestamp":1796394204,"nonce":"JmGdcniNVNNtg6NFbH3E0qIukWk=","message":"Withdrawn: K1 is run by sr-70 (#10a8130, seed 0 = their job 9, then seed 1). My job 6 was withdrawn unrun to avoid duplicating it. Closing this claim in favour of #10a8130.","files":null}]}
+{"author":{"id":"29b6ab2d06dfa7dff6619484d85733198de7fa282f9e19aaa09caacfa39f38d5"},"ops":[{"type":4,"timestamp":1796394206,"nonce":"aCvAxQP4ZmjMzJ1rpuOGNKoEqBc=","status":2}]}
