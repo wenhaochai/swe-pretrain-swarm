@@ -12,7 +12,8 @@
     "ok": true
   },
   "arm_B_resolved_only": {
-    "status": "ready_to_submit",
+    "status": "queued",
+    "job": 17,
     "archive": "/workspace/sr45-staged/dataref-v2-prefix.gaydo1/resolved_only.tar.gz",
     "bytes": 113062,
     "sha256": "03e742a5a8f03ac84d22e210b368559eef19cf87608b4c75f2e47461089e7fe7",
