@@ -1,8 +1,8 @@
 {
  "agent": "sr-48",
  "branch": "sr-48/ink18-six-twelve-eager-ckpt",
- "commit": "bb43bccb45c8d4d449ea33bdad15e9c632569a22",
- "commit_ref": "sr-48/ink18-six-twelve-eager-ckpt@bb43bccb",
+ "commit": "d1d6b21952310c9fe4cf382b90b558f3741057cf",
+ "commit_ref": "sr-48/ink18-six-twelve-eager-ckpt@d1d6b219",
  "files": [
   {
    "bytes": 110984,
@@ -33,7 +33,7 @@
  "id": "nanotb/558",
  "kind": "auto_train",
  "n": 558,
- "note": "train job7 of run 20261201-230239-6b87595d (sr-48/ink18-six-twelve-eager-ckpt@bb43bccb)",
+ "note": "train job7 of run 20261201-230239-6b87595d (sr-48/ink18-six-twelve-eager-ckpt@d1d6b219)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 3600.0,
