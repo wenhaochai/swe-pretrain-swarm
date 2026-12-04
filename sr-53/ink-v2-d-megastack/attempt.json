@@ -2,8 +2,8 @@
   "agent": "sr-53",
   "reference": "sr-53/ink-v2-control15 (job 5 / nanotb/546: 0.221347 in 847.47s, 1232 steps) + sr-53/ink-v2-lex15 (job 9 / nanotb/586: 0.220110 in 847.46s, 1248 steps)",
   "parent_submission_sha256": "aa6fb69157dad2730dbb4937cd861c8e8cda9c6cca43ea2933494d6a8f7b6a19",
-  "status": "submitting-15m",
-  "job": null,
+  "status": "queued_job_11",
+  "job": 11,
   "smoke_job": 10,
   "smoke_result": {
     "ok": true,
@@ -39,5 +39,6 @@
     "train.py": "71522187c3e2066015938c1adbef7aead5a08d431f1d25a6361b12012eaa4ca9"
   },
   "dev_bpb_tool_args": null,
-  "total_seconds": null
+  "total_seconds": null,
+  "submission_sha256": "d7f6d95fc7489a7dbe7def18c0a14190baee84f084882a6b8692700cc989f2fe"
 }
