@@ -80,13 +80,13 @@ def main():
         dtypes, HD = (torch.float32,), 16
     knobs = list(itertools.product(["tile", "hyb"],
                                    [(64, 64, 8, 2), (32, 32, 4, 2)],                      # FWD_TILE
-                                   [(64, 64, 8, 2, 1), (32, 32, 4, 2, 1), (32, 64, 8, 2, 0)],   # DQ_TILE + DP_MODE
+                                   [(32, 32, 4, 2, 0), (32, 32, 4, 2, 1), (32, 64, 8, 2, 0)],   # DQ_TILE + DP_MODE (64x64: no sm_90 compile)
                                    [(32, 64, 8, 2), (64, 32, 4, 2)],                      # DKV_TILE
                                    [1, 0]))                                               # MASK_SPLIT
     if os.environ.get("TEST_V3_QUICK") == "1":
         shapes, knobs = shapes[:2], knobs[:1] + knobs[-1:]
     elif interp:   # the interpreter is slow: a diagonal of the knob grid
-        knobs = [knobs[0], knobs[7], knobs[13], knobs[18], knobs[26], knobs[-1]]
+        knobs = [knobs[5], knobs[7], knobs[13], knobs[18], knobs[26], knobs[-1]]   # [5] = production defaults
     tol = {torch.float32: 2e-3, torch.bfloat16: 3e-2}
     for dtype in dtypes:
         for (N, lens, sl, win, REL) in shapes:
@@ -110,7 +110,7 @@ def main():
                       " ".join(f"{k}={v:.0e}" for k, v in e2.items()), flush=True)
             # scorer path: forward under inference_mode through both entry points, no autograd state kept
             A.BIAS_MODE, A.FWD_TILE, A.DQ_TILE, A.DP_MODE, A.DKV_TILE, A.MASK_SPLIT = \
-                "tile", (64, 64, 8, 2), (32, 32, 4, 2), 1, (32, 64, 8, 2), 1
+                "tile", (64, 64, 8, 2), (32, 32, 4, 2), 1, (32, 64, 8, 2), 0
             with torch.inference_mode():
                 x = [t.to(dtype if t.dim() == 3 else torch.float32) for t in ins]
                 o1 = V3.inkling_attn_fused(*x, ds, de, sl, win, REL).float()

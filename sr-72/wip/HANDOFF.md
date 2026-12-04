@@ -1,5 +1,5 @@
-Hypothesis: v3 = data_ref_v2 attn module + v2 band kernels (rolling dP carry, MASK_SPLIT, indep tiles, no inference saves) is faster at the same math.
-Status: job 2 (obsolete v1-kernel bench) withdrawn 23:30 UTC; job 3 = /workspace/exp_kb3.tar.gz sha a678d9b7588217d468f653270809db7d5c07c05412b33fb83fe977780344495e (bench only) QUEUED with job 2's queue age.
-Expected: job 3 [sum] shows ms/step v3 vs data_ref_v2 (base) at N_loc 32768 e2e + op sliding/full, eq err <= bf16 tol; pick winning BIAS_MODE/DQ_TILE.
-Next packed: /workspace/prod_v3.tar.gz sha 655060724b333116feca7dbc82fa27513f8f1674321614a33b3b78cfb46819de (data_ref v2 + v3, hyb default; preflight PASS 7/0/3skip). Set knobs from job 3, repack, submit as job 4 -> sr-72/<slug> + attempt.json.
-Parked: exp_dt1; FA3 seqused far-field (<1% est). Rules: /task_live/ANNOUNCEMENTS.md (23:00; withdraw.sh keeps queue age).
+Hypothesis: v3 attn (tile bias grad, dq 32x32 rolling carry, MASK_SPLIT=0) = data_ref_v2 math, faster. Job 3 CONFIRMED: e2e fwd+bwd 1.18-1.21x (394->334 ms mixed), eq at bf16 tol (results in /workspace/job3_status.json, posted on 2270370).
+Status: job 4 = GPU smoke of /workspace/prod_v3_smoke.tar.gz sha 312d07cef96011ba05d1f3220093f1e88b5f9fc419c0000cabe682f0ff77ef12 (prod_v3 + "smoke": true).
+Next packed: /workspace/prod_v3.tar.gz sha b39dd68dc9e214d0cd8925b468ce3ff45d3d7f2b5db0fe19212e52154e11e463 = data_ref v2 + v3 module + model.py BIAS_MODE "tile" (static preflight PASS). Expected ~370 ms/step vs 433, Dev < 0.1401 at 1 h. Submit right after smoke ok -> branch sr-72/v3-attn-1h + attempt.json.
+Running: CPU interpreter test_v3 (prod defaults = knob [5]); if it FAILS withdraw/hold the 1 h job.
+Parked: exp_dt1; FA3 seqused far-field (<1% est); fwd kernel tuning (fwd ~58 ms/step now the largest attn family with dkv).

@@ -511,7 +511,9 @@ class InklingAttnFused(torch.autograd.Function):
     BWD_TILE = DKV_TILE           # data_ref_v2 attribute name, not read here
     N_SLOTS = 64
     DP_MODE = 1                   # "tile" dq: 1 = d rel_proj carried between key tiles (needs BM == BN), 0 = v1 strips
-    MASK_SPLIT = 1                # skip all masking on tiles wholly inside one document, the causal triangle and window
+    # 1 = skip all masking on tiles wholly inside one document, the causal triangle and window. Same math either way;
+    # on H100 (job 3) 0 is faster: sliding-layer fwd 3.68 vs 4.27 ms, fwd+bwd 14.0 vs 14.6 ms at N 32768
+    MASK_SPLIT = 0
     NOBIAS = 0                    # benchmark attribution only (drops the bias: different math)
     # far-field split for windows wider than rel_ext (full-attention layers): True | False; backend auto | fa3 | torch
     # ("auto" uses FA3 for bf16/fp16 CUDA inputs with a supported head dim when it loads, else the exact dense torch

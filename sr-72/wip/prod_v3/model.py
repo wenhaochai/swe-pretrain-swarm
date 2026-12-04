@@ -39,9 +39,10 @@ except ImportError:
 
 # data_ref_v2 kernels (nanotb/463, sr-30@3a44b744): full-attention layers split exactly at lag rel_ext into the
 # Triton band (relative-lag bias + sinks) and an FA3 varlen far field (bias 0 there), merged by log-sum-exp;
-# band bias computed in the tile, its gradient written densely ("hyb", no atomics).
+# band bias computed in the tile. sr-72 v3 kernels: its gradient stays in registers ("tile": d rel_states per tile,
+# d rel_proj carried between key tiles), 1.18x fwd+bwd vs data_ref_v2 at the same math (job 3).
 inkling_attn_fused.InklingAttnFused.SPLIT_FAR = True
-inkling_attn_fused.InklingAttnFused.BIAS_MODE = "hyb"
+inkling_attn_fused.InklingAttnFused.BIAS_MODE = "tile"
 
 try:
     import inkling_static_sconv
