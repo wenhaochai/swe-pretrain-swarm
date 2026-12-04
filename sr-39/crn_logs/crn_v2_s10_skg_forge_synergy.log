@@ -1,0 +1,34 @@
+
+
+
+[split] prim_tok_cnt=3,837 | val_docs=42 | val_repos=30
+  seed=0 | K2_no_conj       | steps=132 | args=1.61654 | synth=0.73656 | copy=2.98894 | rare=2.28871 | tc=1.06867 (29.5s)
+  seed=0 | F1_Forge_only    | steps=132 | args=1.64299 | synth=0.74561 | copy=3.04253 | rare=2.19344 | tc=1.08399 (20.5s)
+  seed=0 | F2_DSKG_Forge    | steps=132 | args=1.57883 | synth=0.70130 | copy=2.94740 | rare=2.21649 | tc=1.04756 (20.2s)
+  seed=0 | F3_K1_DSKG_Forge | steps=132 | args=1.63026 | synth=0.74371 | copy=3.01290 | rare=2.20172 | tc=1.07482 (23.7s)
+  seed=1 | K2_no_conj       | steps=132 | args=1.65218 | synth=0.78002 | copy=3.01238 | rare=2.33438 | tc=1.08837 (29.8s)
+  seed=1 | F1_Forge_only    | steps=132 | args=1.65054 | synth=0.80056 | copy=2.97614 | rare=2.26198 | tc=1.08493 (31.4s)
+  seed=1 | F2_DSKG_Forge    | steps=132 | args=1.63162 | synth=0.77768 | copy=2.96340 | rare=2.25849 | tc=1.08046 (30.5s)
+  seed=1 | F3_K1_DSKG_Forge | steps=132 | args=1.63507 | synth=0.76295 | copy=2.99521 | rare=2.24611 | tc=1.07886 (41.2s)
+  seed=2 | K2_no_conj       | steps=132 | args=1.74638 | synth=0.87287 | copy=3.10868 | rare=2.62795 | tc=1.14456 (50.7s)
+  seed=2 | F1_Forge_only    | steps=132 | args=1.76435 | synth=0.90172 | copy=3.10970 | rare=2.54721 | tc=1.15678 (60.1s)
+  seed=2 | F2_DSKG_Forge    | steps=132 | args=1.72937 | synth=0.86913 | copy=3.07097 | rare=2.46849 | tc=1.12931 (67.4s)
+  seed=2 | F3_K1_DSKG_Forge | steps=132 | args=1.70514 | synth=0.83825 | copy=3.05712 | rare=2.42918 | tc=1.12157 (62.8s)
+
+=== 3-SEED NATURAL-PROPORTION CRN SUMMARY (K2, D-SKG, FORGE & 2x2 SYNERGY) ===
+C0_v1_ctrl       | args=1.67007 | d_args= +0.00 mbpb [0.0, 0.0, 0.0] (wins=0/3) | d_synth= +0.00 | d_copy= +0.00 | d_rare= +0.00 (rwins=0/3) | d_tc= +0.00
+K2_no_conj       | args=1.67170 | d_args= +1.63 mbpb [-6.43, 30.43, -19.12] (wins=2/3) | d_synth= -6.64 | d_copy=+14.52 | d_rare=+14.56 (rwins=1/3) | d_tc= +0.44
+A1_K1_no_mtp     | args=1.67252 | d_args= +2.45 mbpb [6.28, 25.28, -24.21] (wins=1/3) | d_synth= -1.74 | d_copy= +8.99 | d_rare= +5.97 (rwins=1/3) | d_tc= +1.23
+A2_DSKG_only     | args=1.65238 | d_args=-17.69 mbpb [-11.08, -10.85, -31.14] (wins=3/3) | d_synth=-28.13 | d_copy= -1.41 | d_rare=-26.18 (rwins=2/3) | d_tc=-14.18
+F1_Forge_only    | args=1.68596 | d_args=+15.89 mbpb [20.02, 28.79, -1.15] (wins=1/3) | d_synth=+12.84 | d_copy=+20.65 | d_rare=-68.24 (rwins=3/3) | d_tc= +8.48
+F2_DSKG_Forge    | args=1.64661 | d_args=-23.47 mbpb [-44.14, 9.87, -36.13] (wins=2/3) | d_synth=-20.42 | d_copy=-28.22 | d_rare=-87.96 (rwins=3/3) | d_tc=-14.32
+A3_K1_plus_DSKG  | args=1.64342 | d_args=-26.65 mbpb [-28.23, 22.64, -74.37] (wins=2/3) | d_synth=-45.52 | d_copy= +2.77 | d_rare=-14.23 (rwins=2/3) | d_tc=-15.24
+F3_K1_DSKG_Forge | args=1.65682 | d_args=-13.25 mbpb [7.29, 13.32, -60.36] (wins=1/3) | d_synth=-21.49 | d_copy= -0.40 | d_rare=-110.11 (rwins=3/3) | d_tc= -8.34
+
+=== MARGINAL EFFECTS / LOO CHECKS (3 SEEDS) ===
+  K2 knockout (v1 -> K2_no_conj)            : mean= +1.63 mbpb [-6.43, 30.43, -19.12] (wins=2/3)
+  Forge standalone (v1 -> Forge)            : mean=+15.89 mbpb [20.02, 28.79, -1.15] (wins=1/3)
+  DSKG standalone  (v1 -> DSKG)             : mean=-17.69 mbpb [-11.08, -10.85, -31.14] (wins=3/3)
+  Forge on DSKG    (DSKG -> DSKG+Forge)     : mean= -5.78 mbpb [-33.06, 20.72, -4.99] (wins=2/3)
+  DSKG on Forge    (Forge -> DSKG+Forge)    : mean=-39.36 mbpb [-64.16, -18.92, -34.99] (wins=3/3)
+  Forge on K1+DSKG (K1+DSKG -> K1+DSKG+Forge): mean=+13.40 mbpb [35.52, -9.32, 14.01] (wins=1/3)
