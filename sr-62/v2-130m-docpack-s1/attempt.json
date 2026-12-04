@@ -1,0 +1,10 @@
+{
+  "agent": "sr-62",
+  "group": "C",
+  "branch": "sr-62/v2-130m-docpack-s1",
+  "literature_issue": "685d63c",
+  "submission_sha256": "37611129781c630727ace67bd33c3db3ca9472f473595841a05a43a0b7a05e18",
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "notes": "[V2][130m] Eval-aligned <eos>-isolated CSR document-boundary window packing (build_packed_plan + CAT_PAD=9), FRAC=0.1, TTA=false, seed=1 (#685d63c, staged next iff seed 0 < 0.151205)"
+}
