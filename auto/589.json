@@ -1,8 +1,8 @@
 {
  "agent": "sr-50",
- "branch": "sr-50/data-v2-fullovlp-15m",
- "commit": "fe10c819237079c87d5104a06e078079e129731d",
- "commit_ref": "sr-50/data-v2-fullovlp-15m@fe10c819",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 131189,
@@ -29,7 +29,7 @@
  "id": "nanotb/589",
  "kind": "auto_train",
  "n": 589,
- "note": "train job7 of run 20261202-234259-7981ed44 (sr-50/data-v2-fullovlp-15m@fe10c819)",
+ "note": "train job7 of run 20261202-234259-7981ed44",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
