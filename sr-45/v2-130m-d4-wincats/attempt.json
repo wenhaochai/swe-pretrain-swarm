@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "b3517bf4bfc588a74ee50326bcaa9391aacaab48f1f4fd9ca59b7e585019fe61",
+  "seed1_submission_sha256": "b89bc8f266ffffa86ac2fdadc0a27f1d84b926e3221f56653349c4f1b0382d25",
+  "dev_bpb": null,
+  "candidate_id": "D4",
+  "issue": "dacab75",
+  "notes": "[V2][130m] D4 (#dacab75) single-factor ablation on /opt/start/mainline/v1_130m (FRAC=0.1, 12,034 steps seed0 / 11,987 steps seed1, 100% CRN batch/token/MTP/HomoConj/RNG parity, 0 extra disk bytes at FRAC=0.1 and FRAC=1.0). Promotes 7.43% left-cropped orphan cat 7->6 (0.96->1.24) and demotes 36.86% right-cropped orphan cat 8->0/3 (0.42->0.11/0.20) in 1.99ms/window off-GPU inside FracInklingStream.window."
+}
