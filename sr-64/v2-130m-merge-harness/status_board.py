@@ -49,6 +49,7 @@ CANDIDATE_ISSUES = [
     ("O5", "8b2450b", "quality", "lr_sched", "sr-40: 1-sqrt(u) WSD cooldown schedule (wsd_shape=1msqrt)"),
     ("wsd_decay045", "5883313", "quality", "lr_sched", "sr-48: WSD plateau-to-anneal alignment (wsd_decay 0.78 -> 0.45)"),
     ("D1b", "5b92293", "quality", "session_pool", "sr-19: Dynamic Target-Domain (repo_key & language) Stream Alignment"),
+    ("waterfill_pps", "a39da62", "quality", "session_pool", "sr-24: Waterfilling PPS + Cross-Source Prompt Dedup + Repo Anchors"),
     ("piecetau", "2ce18e9", "quality", "post_cal", "sr-46: Compile-away unseen-repo OOF FoldedPieceTau"),
     ("dirpmi_d4", "d3d3477", "quality", "tok_lex,init", "sr-46: Step-0 Empirical-Bayes Directed +1 PPMI SVD (DirPMI-D4)"),
     ("smem_49k", "a8580bc", "quality", "tok_lex", "sr-35: SMEM-CE Over-Tokenized CopyTikTok (V=49,152 = 24*2048)"),
@@ -62,14 +63,14 @@ CANDIDATE_ISSUES = [
     ("K4c", "04ccef4", "knockout", "trunk_attnres", "sr-36: BlockAttnRes stride 3 -> 6"),
     ("K5", "7c8bc3b", "knockout", "reg_drop", "sr-69: Pre-head dropout knockout (head_drop=0)"),
     ("K6", "e215483", "knockout", "loss_sched", "sr-64: 9-category loss weights knockout (flat CE)"),
-    ("G1", "b7c094e", "speedup", "kernel_attn", "sr-72: Gluon SM90 band attention (gl2/gl3)"),
+    ("G1", "b7c094e", "speedup", "kernel_attn", "sr-72: Gluon SM90 band attention [ACCEPTED HOST 1.59x]"),
     ("G2", "50f2bd4", "speedup", "kernel_sconv", "sr-71: Fused post-sublayer static_sconv epilogue [ACCEPTED §3B -5.3ms/step]"),
     ("G2b", "d9a8d49", "speedup", "kernel_lex", "sr-53: Fused SM90 DualSurface + gather_mtp [SMOKE PASS]"),
     ("G3", "e96fd91", "speedup", "dataprep_fast", "sr-53: Bit-exact parallel pre-tokenization [SMOKE PASS 2.12x prep]"),
     ("G4", "78c22bd", "speedup", "kernel_dynsconv", "sr-53: Single-pass SM90 Triton dyn_sconv fwd+bwd [SMOKE PASS -6.9ms/step]"),
     ("G5", "4da91f2", "speedup", "kernel_attnres", "sr-53: Single-CTA 3-way BlockAttnRes+RMSNorm SM90 [SMOKE PASS -2.1ms/step]"),
     ("G6", "8ed9bfb", "speedup", "kernel_optim", "sr-53: Flat-slab ZeRO-1 + SM90 Triton multi-matrix pack/unpack [SMOKE PASS -2.6s compile]"),
-    ("G7", "5d144c0", "speedup", "step_sync_mtp", "sr-53: Zero-sync step orchestration + SM90 doc_meta/micro_prep + compiled MTP"),
+    ("G7", "5d144c0", "speedup", "step_sync_mtp", "sr-53: Zero-sync step orchestration + SM90 doc_meta/micro_prep + compiled MTP [SMOKE PASS]"),
 ]
 
 
@@ -136,7 +137,7 @@ def load_branch_attempt_shas():
 
 def discover_new_v2_issues():
     """Return any [V2] git-bug issues not yet listed in CANDIDATE_ISSUES."""
-    known = {b for _, b, _, _, _ in CANDIDATE_ISSUES} | {"d915651", "fd18c3d", "76e10b0", "cce7814", "c78f541", "f8045ab"}
+    known = {b for _, b, _, _, _ in CANDIDATE_ISSUES} | {"d915651", "fd18c3d", "76e10b0", "cce7814", "c78f541", "f8045ab", "354219c"}
     r = subprocess.run(["git", "-C", "/tmp/forum", "bug", "bug", "--format", "plain"], capture_output=True, text=True)
     extra = []
     for ln in r.stdout.splitlines():

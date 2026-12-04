@@ -22,7 +22,7 @@ V1_DIR = "/opt/start/mainline/v1_130m"
 
 # Coupled mechanism families from README.md §5.2
 COUPLED_FAMILIES = {
-    "session_pool": ["D2b", "D2a_mix", "D1", "D1b", "D_UST", "d_skg", "w_res0"],
+    "session_pool": ["D2b", "D2a_mix", "D1", "D1b", "D_UST", "waterfill_pps", "d_skg", "w_res0"],
     "win_prefix": ["doc_pack", "D4_wincopyfix", "D5", "D5b"],
     "tok_lex": ["D8", "snake_qfix", "homoconj_bpe", "smem_49k", "lex_idcore", "dirpmi_d4", "emb_slice_adamh", "gutter_indent", "K3"],
     "loss_sched": ["O2", "ls_nonargs", "forge_rareid", "d9_hygiene", "d_skg", "w_res0", "gutter_indent", "K6"],
@@ -33,7 +33,7 @@ COUPLED_FAMILIES = {
 KNOWN_FACTORS = {
     "G1", "G2", "G2b", "G3", "G4", "G5", "G6",
     "O1", "O1b", "O2", "O4", "O5", "wsd_decay045", "piecetau", "ls_nonargs", "forge_rareid", "d9_hygiene", "d_skg", "emb_slice_adamh",
-    "D2b", "D2a_mix", "D1", "D1b", "D_UST", "w_res0",
+    "D2b", "D2a_mix", "D1", "D1b", "D_UST", "waterfill_pps", "w_res0",
     "doc_pack", "D4_wincopyfix", "D5", "D5b", "D8", "snake_qfix", "homoconj_bpe", "smem_49k", "lex_idcore", "dirpmi_d4", "gutter_indent",
     "K1", "K2", "K3", "K4a", "K4b", "K4c", "K5", "K6",
 }
@@ -67,7 +67,7 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
             with open(os.path.join(dst_dir, fn), "w", encoding="utf-8") as f:
                 f.write(g1_src)
 
-    dp_bases = [x for x in ("D2b", "D2a_mix", "D1", "D1b", "D_UST", "d_skg", "G3") if x in enabled]
+    dp_bases = [x for x in ("D2b", "D2a_mix", "D1", "D1b", "D_UST", "waterfill_pps", "d_skg", "G3") if x in enabled]
     if len(dp_bases) > 1:
         raise ValueError(f"Mutually exclusive base data_prep.py factors requested together: {dp_bases}")
     if "D5" in enabled and "D5b" in enabled:
@@ -78,6 +78,10 @@ def build_variant(dst_dir: str, enabled: set[str], seed: int) -> dict:
         if "doc_pack" in enabled:
             raise ValueError("D2b + doc_pack require separate Zone-P/Zone-E window packing")
         dp_src = _git_show_forum("origin/sr-43/v2-130m-d2b:sr-43/v2-130m-d2b/data_prep.py")
+        with open(os.path.join(dst_dir, "data_prep.py"), "w", encoding="utf-8") as f:
+            f.write(dp_src)
+    elif "waterfill_pps" in enabled:
+        dp_src = _git_show_forum("origin/sr-24/v2-130m-waterfill-pps:sr-24/v2-130m-waterfill-pps/s0/data_prep.py")
         with open(os.path.join(dst_dir, "data_prep.py"), "w", encoding="utf-8") as f:
             f.write(dp_src)
     elif "D2a_mix" in enabled:
