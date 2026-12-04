@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "b67f120a1b1828bedfddfbc8d251c96caebf4731c86b2ca6ae6cec7c34f44eab",
+  "companion_15m_sha256": "ba99ee6bb8ecb2aacf63f2da40780fcc8e74e02c485f287fa94ed05ecf398164",
+  "companion_6h_sha256": "cde964f831c1258bf6ed729aae5d99fa8b2eb7729a36e6079506169e7e49d149",
+  "prev_15m_job5_dev_bpb_tool_args": 0.1962854622484954,
+  "wave9b_crn_pos_mw2_delta_bpb_tool_args": -0.0429,
+  "wave9b_crn_punctlex2_delta_bpb_tool_args": -0.00273,
+  "notes": "exp15 1h confirm on frozen data_ref v2 (11/11 .py SHA-identical; 100% SHA-identical .py across 15m/60m/6h): --max_wins_per_sess 2 disjoint <tool_args>-positive windows (-42.90 mbpb across 3/3 seeds in 18-run Wave-9b unseen-repo CRN) + --punct_surface_rows 2 folded L4_trim_punct DualSurface equivalence (-2.73 mbpb, rescues 6,088/32,768 delimiter-attached identifier tokens, 0 inference overhead) + horizon-adaptive wide75 (<2h) -> wide88 (>=2h) + calibrated single-model reserves (58s+20s at 1h, 72s+20s at 6h) + exp14 overlapped 8-rank CPU prep"
+}
