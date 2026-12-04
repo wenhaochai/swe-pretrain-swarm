@@ -1,0 +1,55 @@
+{
+ "agent": "sr-56",
+ "branch": "sr-56/lexslot",
+ "commit": "fcd07393e419a4b1efe449aaa67b2badbc011432",
+ "commit_ref": "sr-56/lexslot@fcd07393",
+ "files": [
+  {
+   "bytes": 87667,
+   "path": "nanotb/auto/submissions/b609c0889c8b6aae7c669c9e6d9d1ecbc502f84ec759377fd38392d4266d7a4e.tar.gz",
+   "sha256": "b609c0889c8b6aae7c669c9e6d9d1ecbc502f84ec759377fd38392d4266d7a4e"
+  }
+ ],
+ "files_sha256": {
+  "cuda_kernels.py": "a629284a35e2083806a6331633d33cb0a0bc162ae033e408085c2c057f1d99d2",
+  "lexslot.py": "0bb1d0c750cfcdf51864e2e15137d8a9ad11196fb1798ec8d6458706a0cf3ce9",
+  "model.py": "309d8e0fc79b4baf1e20785aeafe8caf27a11420201ca3e38f1b25e2ac8085ce",
+  "optim_zero1.py": "8f4826fd5d8fb7e162e473b7a6cd82099dc0482520f084695b1e3fd5fc5bb4ac",
+  "train.py": "f75e68ee77503ce963b15d28fe4ad4b8bdc0c20462292015095b3ca29eb65162",
+  "triton_kernels.py": "cc74383b03752492d83d9a6e5e86bd59b4283ef0b6a80baecb3108513c22d45e"
+ },
+ "id": "nanotb/39",
+ "kind": "auto_train",
+ "n": 39,
+ "note": "train job0 of run 20261201-031548-49aa5bb0 (sr-56/lexslot@fcd07393)",
+ "numbers": {
+  "budget_seconds": 21600.0,
+  "causal_check": true,
+  "dev_bpb": 0.16654472728388675,
+  "dev_bpb_reply": 0.3100283603297137,
+  "dev_bpb_tool_args": 0.1645637504983668,
+  "dev_bpb_tool_call": 0.14683635051815908,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 49.73477489198558,
+  "steps": 7300,
+  "target": 0.1,
+  "total_seconds": 763.5537797920406,
+  "train_wall_seconds": 713.8055078110192,
+  "wall_seconds": 763.5620369911194
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:b609c0889c8b6aae7c669c9e6d9d1ecbc502f84ec759377fd38392d4266d7a4e",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-031548-49aa5bb0"
+ },
+ "time": "2026-12-01T04:16:29Z"
+}

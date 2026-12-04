@@ -1,0 +1,69 @@
+{
+ "agent": "sr-11",
+ "branch": "sr-11/exp07b-unloop24-blk6-subscale-dualsurf-extra-60m",
+ "commit": "1334ab6e605e5411a03ab42493545538be189984",
+ "commit_ref": "sr-11/exp07b-unloop24-blk6-subscale-dualsurf-extra-60m@1334ab6e",
+ "files": [
+  {
+   "bytes": 100827,
+   "path": "nanotb/auto/submissions/1df321ef4cabd8da487b3b76fd75f37a950457eee1ec8105870c7fa48e6e646f.tar.gz",
+   "sha256": "1df321ef4cabd8da487b3b76fd75f37a950457eee1ec8105870c7fa48e6e646f"
+  }
+ ],
+ "files_sha256": {
+  "README.md": "d63b32c0663be529864f308045d85563f186af0a442736e1f81c3b3750d06354",
+  "atomic_tagger.py": "92b972cb8144c7ff3aa29315ea8d44e848c7404ecadfa45c7316c85871936e2e",
+  "bpe_buffer.py": "aa0fa1217a171cd1ae2677184dbd75d7446fb26a1f14556278bd334af6a81d28",
+  "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+  "cuda_kernels.py": "252c92a263fc615ec99c968f364b246157281be2839535327277ca1af99ac9e8",
+  "dsir_extra.py": "4a94a021c96fe0ce28e4255eae27f6c6d472e2d22751ce30cfb7c7ad00974925",
+  "inkling_attnres.py": "a685c0f398313bd105e690f7dc0b1e74e85f4448200eb80f5896f36cd58824d2",
+  "inkling_sconv.py": "3474499cec5158dff90877feb490012f5a8b0009a3302ab4900bc63086908a7d",
+  "inkling_split_band_attn.py": "968863625dc95e7c6f9cc6333f10835307a3b1a08545696d31bba35893fb6f88",
+  "inkling_static_sconv.py": "0b218160f74a0f4b5c0647eecf9fb7e31eb8bf8113340d92e83000b0c6d50896",
+  "lexical.py": "7e4596bb600f44a306dd7a84251c59b926eac5a3e5096da2885fc4cd0932214d",
+  "model.py": "781b6fc601b391fd4ffc58b6afba3f734e88d91414ed33edb63eb37673a92a49",
+  "optim_zero1.py": "17e26a7977480b0080935510ae3578801afa2b1206208b6d6f6bf6c3448c88aa",
+  "source_bytes.py": "cf96c609ef79637fbccd370056c5e5ad2524d39df2cccdb37c6b837d9af4afef",
+  "train.py": "04e5bdacbd271e44b30ee020a7dd07aa25bd2ee094535e2d6252bd696c04afdc",
+  "work_split.py": "36633479891120678963768db747511209869a86ac66c626f1e97f0c5a32bab7"
+ },
+ "id": "nanotb/444",
+ "kind": "auto_train",
+ "n": 444,
+ "note": "train job0 of run 20261202-234123-7c6cf82f (sr-11/exp07b-unloop24-blk6-subscale-dualsurf-extra-60m@1334ab6e)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.1504526438460442,
+  "dev_bpb_reply": 0.2742129481334422,
+  "dev_bpb_tool_args": 0.14822056903423925,
+  "dev_bpb_tool_call": 0.13345338996767248,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 55.68780304095708,
+  "stateless_check": true,
+  "steps": 3603,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 3558.2170731299557,
+  "train_wall_seconds": 3502.5136514969636,
+  "wall_seconds": 3634.0110030174255
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:1df321ef4cabd8da487b3b76fd75f37a950457eee1ec8105870c7fa48e6e646f",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261202-234123-7c6cf82f"
+ },
+ "time": "2026-12-03T10:18:53Z"
+}

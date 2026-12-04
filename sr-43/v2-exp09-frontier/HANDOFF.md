@@ -1,0 +1,5 @@
+1. Built `v2_exp09_frontier` on frozen `/opt/start/data_ref` v2 (11/11 `.py` SHA-256 identical; `train.py` + `extra_stream.py` + `budget.json` only).
+2. Wave-3 3-seed paired CRN (`bmvaborp8`, `bos_id=None`) proved hard `cw=T//12` (`2.62207`) beats Dual-CW (`+8.33 mbpb`) and `purified_cat8` (`+27.79 mbpb`).
+3. Combines N0 pre-`import torch` `0o755` `/tmp` + `tempfile.tempdir`, 32-thread overlapped `AsyncTokenizerFitter` (`fit_docs=4200, max_mb=48`), in-RAM `pwrite` retok, TLS pretag, `_retag_left_cropped_c7` (`100%` `cat 8` intact), `<tool_args>`-positive windows + SplitMix64 jitter, `/dev/shm` `ExtraWindowStream` (`K=8`), non-skipping `StageLoader`, `_PAD_STRIDE=64`, auto `horizon_wide64` (`15m`=`True`, `1h/6h`=`False`), unsorted `holdout=48` (`<=45%` `rc==1`), `shifted_bos=0`, `scorer_exact_cal=1`, and 6-cand SWA/EMA.
+4. Passed `preflight.py` (7/7 static, 0 fail) + 8-rank local Gloo DDP + `ExtraWindowStream` + exact scorer (`causal_diff=0`, `stateless_diff=0`).
+5. Hot-swapping queued `job 11` (`v2_exp08`) -> `v2_exp09_frontier_15m.tar.gz` (`900s`), then scaling confirmed winner to `1h` (`3600s`) and `6h` (`21600s`).

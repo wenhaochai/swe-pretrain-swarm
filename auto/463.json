@@ -1,0 +1,64 @@
+{
+ "agent": "sr-30",
+ "branch": "sr-30/exp07-b60m-inkling2-unloop12-groupb",
+ "commit": "55f62da6e336807898e2ce3c40bde3ad8f4d28d7",
+ "commit_ref": "sr-30/exp07-b60m-inkling2-unloop12-groupb@55f62da6",
+ "files": [
+  {
+   "bytes": 107297,
+   "path": "nanotb/auto/submissions/bee71aa3c68f3fdacddcfd8e119f3d26f63dc38460c59f407db54c5708949f07.tar.gz",
+   "sha256": "bee71aa3c68f3fdacddcfd8e119f3d26f63dc38460c59f407db54c5708949f07"
+  }
+ ],
+ "files_sha256": {
+  "README.md": "27f0bbd03a7ae56df8b700339f07b89881d4953fe0ce904ccd41338176b0938b",
+  "atomic_tagger.py": "f8c697d06894d637b05a70140d9644184296cc4e5e6a543760c9cdf113c9fce0",
+  "attempt.json": "d7495236d3217d88830a203c5cd2f5778fc764bd62d99b3c2ca83025724b5199",
+  "bpe_buffer.py": "19efcdcacb7b8b5d01cf845ef288fa4bf9dcbe25479c22cdec9eff7fddd082c1",
+  "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+  "cuda_kernels.py": "02319b020a5e5ad96d1e5fa694c935c136979ad7d417ac85735651552890c2ba",
+  "data_pipeline.py": "8a5dff991ee6a73edcd1b0503aabd83cbd52eadcc20646d023b473a320ee9058",
+  "extra_stream.py": "d4d5229c74b117027b93f0d0002d228ca2f005d34f1606a88d2af02cbb70ad10",
+  "inkling_attn_fused.py": "fe85f611974876d1b8778979e4134ad042c49ad73b3f87fa76fb35e8af03cd52",
+  "inkling_attnres_v2.py": "ee6c0c45801e07b1ca6df878ad72e8f4d16815fa8465684938cd48d340ca1533",
+  "inkling_sconv.py": "85aae8ad15d032961ed3e50b52974ebe1cbe623331fd202e332c217d6d8d6c13",
+  "inkling_static_sconv.py": "9d285fcace7abe0c6215734629b484f6e783a0f6be9d60def038137debd69eb3",
+  "lexical.py": "c1c6bc1b3c5ac2bb6d320ed951feefff3c1e8fd1dd091a0eb6359f80177d993c",
+  "model.py": "1d4f77b9648fde8a6dc7cc62555bdcc96814cefa0156abd9e2a0ed9ffc8dd756",
+  "optim_zero1.py": "169344fdb9838fd9417b09c549015b0c28b9a2d83f1fa4ff8913190269561d03",
+  "short_decode.py": "7bf76b0f362588943f44a05113b7a62501407a1b64a9f3296a77a3f119e34098",
+  "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+  "train.py": "44a02d2761ee00460c408bf27e51e22cf064eaf7a48310d278442f8d9214e00b",
+  "work_split.py": "5c8c927e9d39cd0cb2cd347541846c4c52e0d4647648151774a51d5aee1a1def"
+ },
+ "id": "nanotb/463",
+ "kind": "auto_train",
+ "n": 463,
+ "note": "train job6 of run 20261201-031934-cfd04dad (sr-30/exp07-b60m-inkling2-unloop12-groupb@55f62da6)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: score workers failed with exit codes [1, 1, 1, 1, 1, 1, 1, 1]",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": 23.202627236954868,
+  "steps": 6526,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 3471.978074334096,
+  "train_wall_seconds": 3448.747358702123,
+  "wall_seconds": 3477.3798303604126
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:bee71aa3c68f3fdacddcfd8e119f3d26f63dc38460c59f407db54c5708949f07",
+  "grant": "train",
+  "job": 6,
+  "key": "job6",
+  "run": "20261201-031934-cfd04dad"
+ },
+ "time": "2026-12-03T12:24:48Z"
+}

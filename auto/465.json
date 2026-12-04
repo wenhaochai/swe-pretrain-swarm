@@ -1,0 +1,69 @@
+{
+ "agent": "sr-13",
+ "branch": "sr-13/exp08-a60m-inkling2-18l-fourier-subscale-idtau",
+ "commit": "e05432e00d50c0a2837241cd7ac449b38b168af9",
+ "commit_ref": "sr-13/exp08-a60m-inkling2-18l-fourier-subscale-idtau@e05432e0",
+ "files": [
+  {
+   "bytes": 132251,
+   "path": "nanotb/auto/submissions/2ef0456f904bbc639644f20741daef1e8d120ba1e666c270c2732c4be719fde3.tar.gz",
+   "sha256": "2ef0456f904bbc639644f20741daef1e8d120ba1e666c270c2732c4be719fde3"
+  }
+ ],
+ "files_sha256": {
+  "README.md": "1bceec0f086b704417c72dcc02783cae8f8a96e5b3d5e447807abfbe694028e9",
+  "attempt.json": "a7c8acde11c0cdc7d04446a93783813af16b811a4ab69e17cce36efac6d2e8c4",
+  "budget.json": "ba9a471e4271088fe1cf972e654cc08a794b152c68dfc9b9b77a8649f04804f4",
+  "cuda_kernels.py": "11970e37dadcb59fdfd17f3e1a8457cd125db7ab250c1950237e872ebf9441cf",
+  "data_pipeline.py": "331218e513aff75c41a2da97cdb5dd5638b8c754c7f28999d0cf5dd5a3de263f",
+  "extra_curated.py": "418ecef040d2d4dcfe6eb02ab18aa32132ce89d8bbb04bf75c68a96054a0a3ba",
+  "inkling_attn_fourier.py": "f39e29991646998e81a890ab07da9d7de0907a86785b2ad5b99ee33aadfc0cab",
+  "inkling_attn_fused.py": "2d9159113622e9cee5288df463474a96e2d6ff1bfe567d8cecc087728d8c1244",
+  "inkling_attnres.py": "55e6b499860ce116667634fc67abe5324b79d02dd1788b1252b29594abce6d32",
+  "inkling_canon_swiglu.py": "dc35ebb4c4525ba3a55b02b3f6bb9726971845a27ded83a53894230ffcd8f160",
+  "inkling_sconv.py": "d4bba4ebd04a10a39cc1c5448354b7567f9460e896d30cae4d0b77767b816d02",
+  "inkling_static_sconv.py": "d8a8bb6d5dc9c0bb8c06bf1f61f92efa3b6926cfb1feb49a475921175844351b",
+  "lexical.py": "8460f697b0627ebd30c7d8114aba636a6b9cc92ee8fe016d70f58dbc234be1a8",
+  "model.py": "1a2b756b4ca00d9b35602bfcde97991e0e41203cdf750574766a2056d1ed615e",
+  "optim_zero1.py": "ba93d80f576c640ad00f143404f0545c48380e8dd3ce9f526dc9b45ce471b06e",
+  "train.py": "ca33c5564ebe4fc74c997a19ef225abb3df0b98da5706f6ffa6fd47fc0950ef4"
+ },
+ "id": "nanotb/465",
+ "kind": "auto_train",
+ "n": 465,
+ "note": "train job1 of run 20261202-234129-f8e2fbc3 (sr-13/exp08-a60m-inkling2-18l-fourier-subscale-idtau@e05432e0)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.14583134009339066,
+  "dev_bpb_reply": 0.26787696225048757,
+  "dev_bpb_tool_args": 0.14315374227045718,
+  "dev_bpb_tool_call": 0.12906760855816063,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 61.94742231606506,
+  "stateless_check": true,
+  "steps": 6512,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 3488.536307676928,
+  "train_wall_seconds": 3426.5635243239813,
+  "wall_seconds": 3567.5028867721558
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:2ef0456f904bbc639644f20741daef1e8d120ba1e666c270c2732c4be719fde3",
+  "grant": "train",
+  "job": 1,
+  "key": "job1",
+  "run": "20261202-234129-f8e2fbc3"
+ },
+ "time": "2026-12-03T13:14:13Z"
+}

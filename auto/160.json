@@ -1,0 +1,58 @@
+{
+ "agent": "sr-26",
+ "branch": "sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5",
+ "commit": "04205bb2a57046452952f2da6ba518d6f161dd98",
+ "commit_ref": "sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@04205bb2",
+ "files": [
+  {
+   "bytes": 122564,
+   "path": "nanotb/auto/submissions/5096ef954810b10e09f8539f7c0b9bb08508a134547e744a5dc499bab3c3a11a.tar.gz",
+   "sha256": "5096ef954810b10e09f8539f7c0b9bb08508a134547e744a5dc499bab3c3a11a"
+  }
+ ],
+ "files_sha256": {
+  "copy_mixture.py": "8deee09489a8b37a8a56ea82f82153755d3354eede6205b30cf431402a793f77",
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "model.py": "cfc17419ab73f6dabb84e1e60158088d3b4ea00d4eaff97272a7c3aeab3f09dd",
+  "optim_zero1.py": "568cffdcd26ccc9371a5543d858e02c5635c52af1b80e019238d2d82ba5dece4",
+  "pointer.py": "b07369e45c5088ba98d9898baf28f94de17507d777aaaa1ff1a2375fea4a709b",
+  "train.py": "9701b3d2ca23ad62680944f0cb2826ec341e79898b6c49b05b71c998510482a4",
+  "triton_kernels.py": "151d69eb227cffbde38f56a445a1421a254765d25804c08914425fba471632d2"
+ },
+ "id": "nanotb/160",
+ "kind": "auto_train",
+ "n": 160,
+ "note": "train job1 of run 20261201-031925-57900c47 (sr-26/exp02-scaled-482m-dyneval-ptrv2-2h5@04205bb2)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.11859027889344165,
+  "dev_bpb_reply": 0.21379928364850967,
+  "dev_bpb_tool_args": 0.11703266327944499,
+  "dev_bpb_tool_call": 0.10551272504725813,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 131.20740873808973,
+  "steps": 1,
+  "target": 0.1,
+  "total_seconds": 8649.643640289083,
+  "train_wall_seconds": 8518.435747863026,
+  "wall_seconds": 8649.653167963028
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:5096ef954810b10e09f8539f7c0b9bb08508a134547e744a5dc499bab3c3a11a",
+  "grant": "train",
+  "job": 1,
+  "key": "job1",
+  "run": "20261201-031925-57900c47"
+ },
+ "time": "2026-12-01T17:47:10Z"
+}

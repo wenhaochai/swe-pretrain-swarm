@@ -1,0 +1,61 @@
+{
+ "agent": "sr-40",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
+ "files": [
+  {
+   "bytes": 131895,
+   "path": "nanotb/auto/submissions/541c7dbe005f31944b79576f64bed5aebc4f80c744ae03b7c9d81dae1e766ad5.tar.gz",
+   "sha256": "541c7dbe005f31944b79576f64bed5aebc4f80c744ae03b7c9d81dae1e766ad5"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+  "cuda_kernels.py": "c3b77347f8a1f89c1f6be6adcf53a1d45fc5e35597820d7c3f325caf739efb51",
+  "extra_stream.py": "75f06296be4dffd6a5016be4df1849b4e098a512c73a4e99aa4adb4e20b48362",
+  "lexical.py": "c1c6bc1b3c5ac2bb6d320ed951feefff3c1e8fd1dd091a0eb6359f80177d993c",
+  "model.py": "69adc41eb9ebb30531a27cb2e5c07712cdbd47df5921bf987341006efd2afd35",
+  "optim_zero1.py": "6c4199bc06338f359bbfb90959c027654a8ece0b1c8f33b1b9839baa2f8192c9",
+  "train.py": "307dff942813193513e79c762e5b796c6010e37df14f8b2cd4d5e646a986d33b",
+  "triton_kernels.py": "3f2daba5f1bd95db19bab3831d6226003ad520f0fafd0354dd566fbaa6868552"
+ },
+ "id": "nanotb/466",
+ "kind": "auto_train",
+ "n": 466,
+ "note": "train job8 of run 20261201-012746-0b97342d",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.12289406575613677,
+  "dev_bpb_reply": 0.23064803495741928,
+  "dev_bpb_tool_args": 0.11977985285827268,
+  "dev_bpb_tool_call": 0.10809338237545306,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 33.89305781992152,
+  "stateless_check": true,
+  "steps": 9253,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 3497.9496770957485,
+  "train_wall_seconds": 3464.0331953249406,
+  "wall_seconds": 3571.810082912445
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:541c7dbe005f31944b79576f64bed5aebc4f80c744ae03b7c9d81dae1e766ad5",
+  "grant": "train",
+  "job": 8,
+  "key": "job8",
+  "run": "20261201-012746-0b97342d"
+ },
+ "time": "2026-12-03T13:30:29Z"
+}

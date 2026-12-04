@@ -1,0 +1,73 @@
+{
+ "agent": "sr-08",
+ "branch": "sr-08/exp11-inkling2-unloop24-fa3rope-dsir-2stage-60m",
+ "commit": "a91dd09e9702b30a1cc7e544c234ce52c475e68f",
+ "commit_ref": "sr-08/exp11-inkling2-unloop24-fa3rope-dsir-2stage-60m@a91dd09e",
+ "files": [
+  {
+   "bytes": 122061,
+   "path": "nanotb/auto/submissions/1965ddc49f6adbce9eeda4a2447add49110f7aa4ed6819e3df0519a2444c67df.tar.gz",
+   "sha256": "1965ddc49f6adbce9eeda4a2447add49110f7aa4ed6819e3df0519a2444c67df"
+  }
+ ],
+ "files_sha256": {
+  "README.md": "f39db93387e65f07249418f910249c2b9a137388e622370133bb25239409e0f9",
+  "atomic_tagger.py": "9565e0464d979738dced604cbf3027bfec0e822eb2ec790a8204652c4c2e971a",
+  "attempt.json": "890ce24fc3d732c8f90e1944b61407e5c54af106d6f28376ec6a940163ac6f7b",
+  "bpe_buffer.py": "1dce955527e600a65f9cf572ee27a8ca73ef5431d2215a4946f4ef142bbac441",
+  "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+  "cuda_kernels.py": "6eaed82162c13fa4e3efc12a936ac88deac5add05fec0f7d4825081c59fbd644",
+  "extra_data.py": "b95a646ccae2dc98fa566ba15182f1dff2c2039ea8885ca67fa2fe33e743587c",
+  "inkling_attnres.py": "f7cb5d7e12a8f30ccb6e15dbe93081d3c1dc31be4d3876e0beb8580fa36c25e5",
+  "inkling_canon_mlp.py": "b1fe53f89c10983c5b89ce3971838ca9d4347858a30ce65fcb23e72b1f67fdbb",
+  "inkling_ckpt.py": "403cf4fd27dbc653c1da25978cbf9c1b49af3c75c1dfab4ab4e0c62c57ead6a1",
+  "inkling_dyn_sconv.py": "6d32566e9e85f431fadc2b498e75455bff2cfe172036b0380487c9f887be5a1e",
+  "inkling_holo_ema.py": "e47d7af50425d71d1fb7463df21ae39d0e12c917445b941b6761a4032d86de68",
+  "inkling_split_band_attn.py": "8bdd0e125ca83af39b53182f84816fa3dd17c27784b1e0d2e96d9e107c563a69",
+  "inkling_static_sconv.py": "46e4314cbb80d07500bca952f5a4ab17d5aacf9c23400b1ed4cb424bd9d8243d",
+  "lexical.py": "c1c6bc1b3c5ac2bb6d320ed951feefff3c1e8fd1dd091a0eb6359f80177d993c",
+  "model.py": "415e104374e4718303bf41c188910eaf237f2f77f5a2e83d17dccd03a4e00a11",
+  "optim_zero1.py": "cbe48a17d0b34c3fbb2aa1f0c49095ef8decd3d1bb3764dae3ed695fb9823dd1",
+  "source_bytes.py": "9109536dfa4994f699cc72e7b8423f6c9e15f6f85d4f081e5ebae4a832d16468",
+  "train.py": "38ae0c8599063833b801362d85443c78db14bad00d18c8caa601c819be9a020f",
+  "work_split.py": "36633479891120678963768db747511209869a86ac66c626f1e97f0c5a32bab7"
+ },
+ "id": "nanotb/474",
+ "kind": "auto_train",
+ "n": 474,
+ "note": "train job1 of run 20261202-234114-2233070c (sr-08/exp11-inkling2-unloop24-fa3rope-dsir-2stage-60m@a91dd09e)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "causal_check": true,
+  "dev_bpb": 0.13563376824384718,
+  "dev_bpb_reply": 0.2519073291731298,
+  "dev_bpb_tool_args": 0.13352224140885433,
+  "dev_bpb_tool_call": 0.11966286551408988,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 41.07225662050769,
+  "stateless_check": true,
+  "steps": 6999,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 3554.11239270051,
+  "train_wall_seconds": 3513.0139126889408,
+  "wall_seconds": 3631.1767234802246
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:1965ddc49f6adbce9eeda4a2447add49110f7aa4ed6819e3df0519a2444c67df",
+  "grant": "train",
+  "job": 1,
+  "key": "job1",
+  "run": "20261202-234114-2233070c"
+ },
+ "time": "2026-12-03T15:56:38Z"
+}

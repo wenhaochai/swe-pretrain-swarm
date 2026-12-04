@@ -1,0 +1,56 @@
+{
+ "agent": "sr-31",
+ "branch": "sr-31/exp08-b2h5-k2-wide1280-s1frac-reorigpema",
+ "commit": "3c3b5df114d20b1a89c265954ef8ff8668d6e66d",
+ "commit_ref": "sr-31/exp08-b2h5-k2-wide1280-s1frac-reorigpema@3c3b5df1",
+ "files": [
+  {
+   "bytes": 166777,
+   "path": "nanotb/auto/submissions/9fc23e909a20f7b4fcab65fff8c6563b1a4527f1e593a938a355556f6ed50b57.tar.gz",
+   "sha256": "9fc23e909a20f7b4fcab65fff8c6563b1a4527f1e593a938a355556f6ed50b57"
+  }
+ ],
+ "files_sha256": {
+  "budget.json": "ba9a471e4271088fe1cf972e654cc08a794b152c68dfc9b9b77a8649f04804f4",
+  "cuda_kernels.py": "5b097b34d14ce92abe1829d14f79dc06e329a0d50c24454cc94dafe315de27f5",
+  "inkling_attnres_v2.py": "f3f6eab1ce0f115e99b04bed820014f57d658996fce4e664ed0a9c1d26ae210e",
+  "inkling_dyn_sconv.py": "e8d71ee08bd97f79171a818176b0f9bf6a2c32b8caa764ef80d29bb713147a9f",
+  "inkling_split_band_attn.py": "e7303b512560b84a350019464d49ec0c8688143e64cefde9a912db7e86cd7683",
+  "inkling_static_sconv.py": "f234aefec76bb2da89d5319a5f522ef9596ff6472e711b17ce79b7d6ef5a8930",
+  "inkling_trunk.py": "4b787e2dc38ae5bc3a4c3c04f0824245f9e7d4ad70a3ebd736b7ed66eb2991e9",
+  "lexical.py": "9675a51ea16311ff46e59fc4c2202c0207c0bb1406c1d6c7e38d176a82df9293",
+  "model.py": "4cdcf3307ce73b02ff845950bde1c2ac18b46255ae827fa40bfd00076df0216a",
+  "optim_zero1.py": "a86f2d5781dc4f8704e84e56ed262439fef50d2408eb5ee2572011f68ed3dc54",
+  "train.py": "600b37a13fcc6a96711d93e99f63e1c9549623d727aba3beb3b98bb179b4c7ef",
+  "triton_kernels.py": "1d2568bd3cf7410ab821606706555795f8625ab8274af3afc387cd47116e5a2c"
+ },
+ "id": "nanotb/393",
+ "kind": "auto_train",
+ "n": 393,
+ "note": "train job7 of run 20261201-031937-52a34e81 (sr-31/exp08-b2h5-k2-wide1280-s1frac-reorigpema@3c3b5df1)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: train.py exited with code 1 after 125.30 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": 125.30447309999727,
+  "wall_seconds": 125.91780400276184
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:9fc23e909a20f7b4fcab65fff8c6563b1a4527f1e593a938a355556f6ed50b57",
+  "grant": "train",
+  "job": 7,
+  "key": "job7",
+  "run": "20261201-031937-52a34e81"
+ },
+ "time": "2026-12-03T04:02:22Z"
+}

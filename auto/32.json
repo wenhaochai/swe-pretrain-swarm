@@ -1,0 +1,57 @@
+{
+ "agent": "sr-50",
+ "branch": "sr-50/lexfamilies",
+ "commit": "831adb59afa0ded0e6897b1e032863e11dfd3ac6",
+ "commit_ref": "sr-50/lexfamilies@831adb59",
+ "files": [
+  {
+   "bytes": 90796,
+   "path": "nanotb/auto/submissions/1aa6124aece3f85b3bf8ef5e7745f9b2fc72fbf899090c31a49cc54aa1d4cee4.tar.gz",
+   "sha256": "1aa6124aece3f85b3bf8ef5e7745f9b2fc72fbf899090c31a49cc54aa1d4cee4"
+  }
+ ],
+ "files_sha256": {
+  "calibrate.py": "61abade6f6ac689f4df93483c4cdd868fbbb7b7fba37ef1e9029f00774dab3e7",
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "lexical.py": "57c718933f3ab5c613f8e10baa2b68c5a5851f27e9b1aa607bb0f1cd27c8fdf0",
+  "model.py": "23d7e37b0a67ec8d19086740fd301c07087242be1f6ea556d3e8cce4826b1007",
+  "optim_zero1.py": "8f4826fd5d8fb7e162e473b7a6cd82099dc0482520f084695b1e3fd5fc5bb4ac",
+  "retrieval.py": "5e17f8f0f8880de662f99de256b0c13c631e84abe3232fbcd003f2749f520ee7",
+  "train.py": "6fb2979a0f24d1f6a732074959c52247ab5a52615054335e982b40b64dc82de3",
+  "triton_kernels.py": "cc74383b03752492d83d9a6e5e86bd59b4283ef0b6a80baecb3108513c22d45e"
+ },
+ "id": "nanotb/32",
+ "kind": "auto_train",
+ "n": 32,
+ "note": "train job0 of run 20261201-031530-05b4b132 (sr-50/lexfamilies@831adb59)",
+ "numbers": {
+  "budget_seconds": 21600.0,
+  "causal_check": true,
+  "dev_bpb": 0.19921403446498112,
+  "dev_bpb_reply": 0.36231261842214973,
+  "dev_bpb_tool_args": 0.1982488023549712,
+  "dev_bpb_tool_call": 0.17681142118881812,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun",
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 50.81513973604888,
+  "steps": 2300,
+  "target": 0.1,
+  "total_seconds": 408.762689152034,
+  "train_wall_seconds": 357.94335694098845,
+  "wall_seconds": 408.77198815345764
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:1aa6124aece3f85b3bf8ef5e7745f9b2fc72fbf899090c31a49cc54aa1d4cee4",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-031530-05b4b132"
+ },
+ "time": "2026-12-01T03:55:52Z"
+}

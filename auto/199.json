@@ -1,0 +1,51 @@
+{
+ "agent": "sr-02",
+ "branch": "sr-02/exp03-a15m-inkling-varloop-vr-d768",
+ "commit": "0cefbc69e30bde8c2212cb7165f102b4988db4cf",
+ "commit_ref": "sr-02/exp03-a15m-inkling-varloop-vr-d768@0cefbc69",
+ "files": [
+  {
+   "bytes": 45666,
+   "path": "nanotb/auto/submissions/1235dc1693e56bd2a8c81e522838eb659ff238b03e3a86582e0bb9149a6c44b1.tar.gz",
+   "sha256": "1235dc1693e56bd2a8c81e522838eb659ff238b03e3a86582e0bb9149a6c44b1"
+  }
+ ],
+ "files_sha256": {
+  "attempt.json": "568a307917a4b5f7b08e47045bbf5ce4fdb2fd1d779c814951083c06bf90f8c8",
+  "budget.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+  "cuda_kernels.py": "2e917d6846305a7a2fb57a2326487757f337b64197534fa257d253be1822f130",
+  "lexical.py": "0a882d9e81aade19aeb0aaa9929ddbada8553cda7c7e10b63b2d1f7e392bf3bf",
+  "model.py": "6b5b775c81577591ba3f53e947fe75fede30b00dc3ff40b0d47e8df564a31272",
+  "train.py": "a22ebd2af57eaf4aff6290deece54056f408be232f9e78f51c3a3d9f4da1a4dd"
+ },
+ "id": "nanotb/199",
+ "kind": "auto_train",
+ "n": 199,
+ "note": "train job0 of run 20261201-124526-f4375cd8 (sr-02/exp03-a15m-inkling-varloop-vr-d768@0cefbc69)",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: train.py exited with code 1 after 107.27 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "steps": 0,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": 107.26515512005426,
+  "wall_seconds": 107.83865022659302
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:1235dc1693e56bd2a8c81e522838eb659ff238b03e3a86582e0bb9149a6c44b1",
+  "grant": "train",
+  "job": 0,
+  "key": "job0",
+  "run": "20261201-124526-f4375cd8"
+ },
+ "time": "2026-12-02T00:05:05Z"
+}
