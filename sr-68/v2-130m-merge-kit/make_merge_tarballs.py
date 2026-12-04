@@ -16,14 +16,20 @@ import sys
 import tarfile
 
 BASE_DIR = "/workspace/v2_130m_merge_kit/base_fast"
+OPT_KERNELS_DIR = "/workspace/v2_130m_merge_kit/opt_kernels"
+STOCK_V1_DIR = "/opt/start/mainline/v1_130m"
 
 # Component -> CLI flag mapping (each accepted [V2][130m] winner is a clean orthogonal flag)
 COMPONENT_FLAGS = {
     "D9": ["--stage12_hygiene", "1"],
     "D4_wincopy": ["--win_copy_fix", "1"],
     "D4_wincats": ["--d4_wincats", "1"],
-    "D5": ["--crop_warm_div", "8"],
+    "D5": ["--crop_warm_div", "8", "--crop_warm_args_only", "1"],
+    "D5b": ["--crop_warm_div", "12", "--crop_warm_args_only", "0"],
     "doc_pack": ["--doc_pack", "1"],
+    "snake_qfix": ["--snake_qfix", "1"],
+    "D8": ["--d8_sysmacro", "1"],
+    "lex_idcore": ["--lex_idcore", "1"],
     "O2": ["--o2_late_cal", "1"],
     "O1": ["--avg_kind", "swa_sph05"],
     "O1b": ["--avg_kind", "ema_slow_sph075"],
@@ -35,6 +41,10 @@ COMPONENT_FLAGS = {
     "K4c": ["--attn_res_stride", "6"],
     "K5": ["--head_drop_peak", "0.0"],
     "K6": ["--flat_ce", "1"],
+    # Group D single-file kernel swaps / fallbacks
+    "G5": [],
+    "no_G1": [],
+    "no_G4": [],
 }
 
 
@@ -49,6 +59,17 @@ def build_variant_dir(
     if os.path.exists(dst_dir):
         shutil.rmtree(dst_dir)
     shutil.copytree(BASE_DIR, dst_dir)
+
+    if "G5" in components:
+        shutil.copy2(os.path.join(OPT_KERNELS_DIR, "g5_inkling_attnres_v2.py"), os.path.join(dst_dir, "inkling_attnres_v2.py"))
+    if "no_G1" in components:
+        shutil.copy2(os.path.join(STOCK_V1_DIR, "inkling_attn_fused.py"), os.path.join(dst_dir, "inkling_attn_fused.py"))
+        for extra_gl in ("sr72_attn_gl.py", "sr72_attn_gl2.py"):
+            p_gl = os.path.join(dst_dir, extra_gl)
+            if os.path.exists(p_gl):
+                os.unlink(p_gl)
+    if "no_G4" in components:
+        shutil.copy2(os.path.join(STOCK_V1_DIR, "inkling_sconv.py"), os.path.join(dst_dir, "inkling_sconv.py"))
 
     extra_args = ["--variant_name", variant_name]
     for comp in components:
@@ -157,7 +178,7 @@ if __name__ == "__main__":
         build_variant_dir(
             test_dir,
             variant_name="v2_130m_selftest_all_axes",
-            components=["D9", "D4_wincats", "D5", "doc_pack", "O1b", "O2"],
+            components=["D9", "D4_wincats", "D5b", "doc_pack", "snake_qfix", "D8", "lex_idcore", "O1b", "O2", "G5"],
             seed=0,
             smoke=False,
             seconds=5400,

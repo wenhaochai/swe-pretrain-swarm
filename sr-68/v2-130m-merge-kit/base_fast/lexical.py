@@ -32,6 +32,7 @@ except Exception:
 
 _ALNUM_RE = re.compile(rb"[a-z0-9_]+")
 _DIGIT_RE = re.compile(rb"[0-9]")
+_TRIM_PUNCT = b".,/:;!?()[]{}<>='\"+-*&|^~@$#`\r\n\t\\"
 _CHUNK_M = 64
 _MAX_ROWS_CACHE = 16
 _ROWS_META_CACHE = {}
@@ -472,7 +473,7 @@ def _get_rows_meta(r: torch.Tensor, v: int) -> _RowsMeta:
     return meta
 
 
-def surface_rows(pieces, canonical, specials=()) -> torch.Tensor:
+def surface_rows(pieces, canonical, specials=(), idcore: bool = False) -> torch.Tensor:
     """Build `[V, 3]` int64 lookup rows `(lemma_id, prefix3_id, suffix3_id)` from `pieces`."""
     V = len(pieces)
     out = np.repeat(np.arange(V, dtype=np.int64)[:, None], 3, axis=1)
@@ -488,6 +489,13 @@ def surface_rows(pieces, canonical, specials=()) -> torch.Tensor:
         if norm and _ALNUM_RE.fullmatch(norm):
             numerical = _DIGIT_RE.sub(b"#", norm)
             keys = ((0, norm), (1, numerical[:3]), (2, numerical[-3:]))
+        elif idcore:
+            core = norm.strip(_TRIM_PUNCT)
+            if len(core) >= 2 and _ALNUM_RE.fullmatch(core) and len(core.strip(b"_")) >= 2:
+                numerical = _DIGIT_RE.sub(b"#", core)
+                keys = ((0, core), (1, numerical[:3]), (2, numerical[-3:]))
+            else:
+                keys = ((0, c), (1, c), (2, c))
         else:
             keys = ((0, c), (1, c), (2, c))
         for j, (k, d) in enumerate(zip(keys, dictionaries)):

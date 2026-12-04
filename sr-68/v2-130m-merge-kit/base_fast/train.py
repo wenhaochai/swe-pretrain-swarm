@@ -97,8 +97,12 @@ def parse():
     ap.add_argument("--stage12_hygiene", type=int, default=0)
     ap.add_argument("--win_copy_fix", type=int, default=0)
     ap.add_argument("--d4_wincats", type=int, default=0)
-    ap.add_argument("--crop_warm_div", type=int, default=0, help="0=off, 8=T//8 cropped-prefix masking (D5)")
+    ap.add_argument("--crop_warm_div", type=int, default=0, help="0=off, 8=T//8 (D5), 12=T//12 (D5b)")
+    ap.add_argument("--crop_warm_args_only", type=int, default=1, help="1=D5 (#fa45473), 0=D5b (#6465da3 all cats)")
     ap.add_argument("--doc_pack", type=int, default=0)
+    ap.add_argument("--snake_qfix", type=int, default=0, help="1=ISO_SNAKE_QFIX_PAT (#f11bb0c)")
+    ap.add_argument("--d8_sysmacro", type=int, default=0, help="1=encode-only SystemBodyMacro across 21 sources (#d6ac16e)")
+    ap.add_argument("--lex_idcore", type=int, default=0, help="1=delimiter-stripped DualSurface (#265e367)")
     ap.add_argument("--o2_late_cal", type=int, default=0)
     ap.add_argument("--avg_kind", type=str, default="final", choices=["final", "swa_sph05", "ema_slow_sph075"])
     ap.add_argument("--swa_every", type=int, default=6)
@@ -448,7 +452,10 @@ def main():
             win_copy_fix=bool(args.win_copy_fix),
             d4_wincats=bool(args.d4_wincats),
             crop_warm=crop_warm_toks,
+            crop_warm_args_only=bool(args.crop_warm_args_only),
             doc_pack=bool(args.doc_pack),
+            snake_qfix=bool(args.snake_qfix),
+            d8_sysmacro=bool(args.d8_sysmacro),
         )
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
@@ -494,7 +501,9 @@ def main():
                 ctok.bos_id,
                 ctok.eos_id,
             )
-            surf_rows_all = LEX.surface_rows(ctok.pb, canon_lut, specials=surf_specials).to(device=device, dtype=torch.long)
+            surf_rows_all = LEX.surface_rows(
+                ctok.pb, canon_lut, specials=surf_specials, idcore=bool(args.lex_idcore)
+            ).to(device=device, dtype=torch.long)
             model.surface_rows = surf_rows_all
             LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
             model.head_surface_rows = surf_rows_all

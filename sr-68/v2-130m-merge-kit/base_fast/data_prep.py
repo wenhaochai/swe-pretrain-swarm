@@ -407,6 +407,16 @@ def _extract_repo_hash_str(s: str, user_start: int = 0) -> int:
     return _hash64_nonzero(c.most_common(1)[0][0].encode("utf-8"))
 
 
+ISO_SNAKE_QFIX_PAT = (
+    r'[\r\n]+ *\p{N}{1,6}\t|'
+    r'(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*|'
+    r' ?(?:\\\\["\'\\])+[^\s\\\p{L}\p{N}"_]*| ?(?:\\["\'\\])+[^\s\\\p{L}\p{N}"_]*|\\u[0-9a-fA-F]{4}|'
+    r'(?:\'s|\'t|\'re|\'ve|\'m|\'ll|\'d)|'
+    r'[^\r\n\t"\p{L}\p{N}\\_]?_{0,4}[\p{L}][\p{L}\p{N}_]{0,31}|\p{N}{1,3}|'
+    r' ?[^\s\\\p{L}\p{N}_]+|_+|\\+|[\r\n]+[\t ]*|\t+| +|\s+'
+)
+
+
 def fit_copy_tokenizer(
     src_toks,
     src_offs: np.ndarray,
@@ -419,6 +429,7 @@ def fit_copy_tokenizer(
     max_mb: float = 48.0,
     tc_frac: float = 0.10,
     extra_gz_paths: list[str] | None = None,
+    d8_sysmacro: bool = False,
 ) -> M.CopyTikTok:
     """Fits deterministic `SystemBodyMacro + IsoHomoCopyTikTok` (`V=32,768`, `seed=0`), bit-exact to `build_store.py`."""
     import model as M
@@ -518,7 +529,8 @@ def fit_copy_tokenizer(
 
     sys_counts: collections.Counter[str] = collections.Counter()
     sys_sample_texts: list[str] = []
-    for idx in cand_idxs[:128]:
+    prim_scan_n = 256 if d8_sysmacro else 128
+    for idx in cand_idxs[:prim_scan_n]:
         lo, hi = int(src_offs[idx, 0]), int(src_offs[idx, 1])
         if src_dec.eot_id is None:
             continue
@@ -534,8 +546,10 @@ def fit_copy_tokenizer(
     if extra_gz_paths:
         eot_s = "<|eot_id|>"
         hdr_s = M.SYSTEM_HEADER
+        gz_scan_lines = 32 if d8_sysmacro else 16
+        gz_sample_cap = 8 if d8_sysmacro else 6
         for gz_p in extra_gz_paths:
-            for raw_ln in _sample_gz_lines(gz_p, max_lines=16):
+            for raw_ln in _sample_gz_lines(gz_p, max_lines=gz_scan_lines):
                 try:
                     rec = json.loads(raw_ln)
                 except Exception:
@@ -553,16 +567,22 @@ def fit_copy_tokenizer(
                 body = txt[b0:b1]
                 if 128 <= len(body) <= 32768 and all(st not in body for st in specials):
                     sys_counts[body] += 1
-                    if len(sys_sample_texts) < 6:
+                    if len(sys_sample_texts) < gz_sample_cap:
                         sys_sample_texts.append(hdr_s + body + eot_s + "\nhello")
-    bodies = [body for body, n in sys_counts.most_common(4) if n >= 4]
+    max_macros = 16 if d8_sysmacro else 4
+    bodies = [body for body, n in sys_counts.most_common(max_macros) if n >= 4]
+    if d8_sysmacro:
+        for bd in bodies:
+            sys_sample_texts.append(M.SYSTEM_HEADER + bd + "<|eot_id|>\nhello")
 
     chunks: list[str] = []
+    strip_bd = not bool(d8_sysmacro)
     for s in texts:
         sc = s
-        for bd in bodies:
-            if bd in sc:
-                sc = sc.replace(bd, "\n")
+        if strip_bd:
+            for bd in bodies:
+                if bd in sc:
+                    sc = sc.replace(bd, "\n")
         for st in specials:
             if st in sc:
                 sc = sc.replace(st, "\n")
@@ -1501,7 +1521,11 @@ def _encode_one_source_task(task: dict) -> dict:
         return {"sk": sk, "name": name, "docs": 0, "tokens": 0, "elapsed_s": 0.0}
 
     ctok = task.get("ctok_obj") or M.CopyTikTok.load(ctok_path)
-    tagger = ToolArgsTokenTagger(ctok)
+    tagger = ToolArgsTokenTagger(
+        ctok,
+        stage12_hygiene=bool(task.get("stage12_hygiene", False)),
+        encode_think_src_disk=bool(task.get("d4_wincats", False)),
+    )
     bos_id = int(ctok.bos_id)
     eos_id = int(ctok.eos_id)
     use_enc_np = hasattr(getattr(ctok, "_enc", None), "encode_to_numpy")
@@ -1809,6 +1833,7 @@ class FracInklingStream:
         win_copy_fix: bool = False,
         d4_wincats: bool = False,
         crop_warm: int = 0,
+        crop_warm_args_only: bool = True,
         tc_open_id: int | None = None,
         tc_close_id: int | None = None,
         doc_pack: bool = False,
@@ -1829,6 +1854,7 @@ class FracInklingStream:
         self.win_copy_fix = bool(win_copy_fix)
         self.d4_wincats = bool(d4_wincats)
         self.crop_warm = max(0, int(crop_warm))
+        self.crop_warm_args_only = bool(crop_warm_args_only)
         self.tc_open_id = None if tc_open_id is None else int(tc_open_id)
         self.tc_close_id = None if tc_close_id is None else int(tc_close_id)
         self.doc_pack = bool(doc_pack)
@@ -1948,7 +1974,11 @@ class FracInklingStream:
                 sub_tail[(sub_tail == DISK_THINK_SRC) | (sub_tail == DISK_HYG_THINK_SRC)] = 8
 
     def _apply_crop_warm(self, seg_t: np.ndarray, seg_c: np.ndarray, a: int, take: int) -> None:
-        if a <= 0 or self.crop_warm <= 0:
+        if a <= 0 or self.crop_warm <= 0 or take <= 1:
+            return
+        if not self.crop_warm_args_only:
+            # D5b (`#6465da3`): all-category cold-start mask `seg_c[1 : 1 + min(take - 1, crop_warm)] = CAT_MASKED`
+            seg_c[1 : 1 + min(take - 1, self.crop_warm)] = CAT_MASKED
             return
         warm_hi = min(take, self.crop_warm)
         if warm_hi <= 1:
@@ -2040,7 +2070,10 @@ def build_sandbox_frac_store(
     win_copy_fix: bool = False,
     d4_wincats: bool = False,
     crop_warm: int = 0,
+    crop_warm_args_only: bool = True,
     doc_pack: bool = False,
+    snake_qfix: bool = False,
+    d8_sysmacro: bool = False,
 ):
     """Fits `CopyTikTok` (`seed=0`) and builds the bit-exact `FRAC` mmap store across all DDP ranks."""
     import model as M
@@ -2079,10 +2112,13 @@ def build_sandbox_frac_store(
         perm_pos_sorted = perm_pos[order]
         per_source_plan.append((perm_pos_sorted, sorted_lines))
 
+    tok_pat_str = ISO_SNAKE_QFIX_PAT if snake_qfix else None
+
     # Fast single-process path for CPU preflight (`preflight.py`, `include_extra=False`)
     if is_cpu_only and not use_ddp:
         os.makedirs(out_dir, exist_ok=True)
         tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
+        canon_lut_path = os.path.join(tmp_dir, "canon_lut.npy")
         t_fit = time.perf_counter()
         src_offs = np.load(os.path.join(train_dir, "offsets.npy"))
         n_tr_toks = int(src_offs[-1, 1]) if len(src_offs) > 0 else 0
@@ -2095,11 +2131,15 @@ def build_sandbox_frac_store(
             target_vocab=32768,
             fit_docs=256,
             seed=0,
+            pat_str=tok_pat_str,
             slice_toks=4096,
             max_mb=48.0,
             tc_frac=0.10,
             extra_gz_paths=[],
+            d8_sysmacro=bool(d8_sysmacro),
         )
+        _, _, canon_lut_r0, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
+        np.save(canon_lut_path, canon_lut_r0)
         ctok.save(ctok_out_path)
         fit_s = round(time.perf_counter() - t_fit, 2)
         all_stats = []
@@ -2113,6 +2153,8 @@ def build_sandbox_frac_store(
                 "tok_json": tok_json,
                 "tmp_dir": tmp_dir,
                 "sorted_lines": sorted_lines,
+                "stage12_hygiene": bool(stage12_hygiene),
+                "d4_wincats": bool(d4_wincats),
             }))
     else:
         # Broadcast `tmp_dir` immediately (`t ~ 0.02s`) so Ranks 1..world-1 start streaming `.jsonl.gz`
@@ -2221,7 +2263,12 @@ def build_sandbox_frac_store(
                 n_tr_toks = int(src_offs[-1, 1]) if len(src_offs) > 0 else 0
                 src_toks = np.memmap(os.path.join(train_dir, "tokens.bin"), dtype=np.uint32, mode="r", shape=(n_tr_toks,))
                 src_dec = SourceDecoder(tok_json)
-                extra_gz_p = [] if is_cpu_only else discover_schema_matched_extra_gz(train_dir)
+                if is_cpu_only:
+                    extra_gz_p = []
+                elif d8_sysmacro:
+                    extra_gz_p = [str(s["gz_path"]) for s in sources if s.get("gz_path")]
+                else:
+                    extra_gz_p = discover_schema_matched_extra_gz(train_dir)
                 fit_docs = 256 if is_cpu_only else 2800
                 ctok_r0 = fit_copy_tokenizer(
                     src_toks,
@@ -2230,10 +2277,12 @@ def build_sandbox_frac_store(
                     target_vocab=32768,
                     fit_docs=fit_docs,
                     seed=0,
+                    pat_str=tok_pat_str,
                     slice_toks=4096,
                     max_mb=48.0,
                     tc_frac=0.10,
                     extra_gz_paths=extra_gz_p,
+                    d8_sysmacro=bool(d8_sysmacro),
                 )
                 _, _, canon_lut_r0, _ = M.build_transducer_conjugate_tables(ctok_r0, ctok_r0.vocab_size)
                 canon_tmp_p = os.path.join(tmp_dir, "canon_lut.tmp.npy")
@@ -2442,6 +2491,7 @@ def build_sandbox_frac_store(
         win_copy_fix=bool(win_copy_fix),
         d4_wincats=bool(d4_wincats),
         crop_warm=int(crop_warm),
+        crop_warm_args_only=bool(crop_warm_args_only),
         tc_open_id=ctok.token_to_id("<tool_call>"),
         tc_close_id=ctok.token_to_id("</tool_call>"),
         doc_pack=bool(doc_pack),
