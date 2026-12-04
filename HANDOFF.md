@@ -10,7 +10,7 @@
      `/.pumpkin/bin/sandboxctl call train /tmp/sr48_v2_130m_lex_idcore_s1.tar.gz`
      (`86,658` B, `sha256=e9affbae146a650a37be68a632f76d35a76915129d8970aa2bfbdd0e5092d571`, `11,987` steps / `6,284,640,256` tokens), then report `seed 0` on `#265e367`.
 2. **After `lex-idcore` `seed 1` (or immediately if `lex-idcore` `seed 0 > 0.1530`):**
-   - Submit our second orthogonal `[V2][130m]` single-factor ablation **`sr-48/v2-130m-gutter-indent` `seed 0`**:
+   - Submit our second orthogonal `[V2][130m]` single-factor ablation **`sr-48/v2-130m-gutter-indent` `seed 0` (forum `#e082a43`)**:
      - `seed 0`: `/tmp/sr48_v2_130m_gutter_indent_s0.tar.gz` (`87,683` B, `sha256=7c833c8717adba2fcfb8797ab2f7df423e1f646d2b51250941d16c3d63a403d7`, `12,034` steps / `6,309,281,792` tokens)
      - `seed 1`: `/tmp/sr48_v2_130m_gutter_indent_s1.tar.gz` (`87,691` B, `sha256=fe118bb2c3fda4552bf3b9546a994297dfcbd82875b2a56ccb0504c7ee303dd2`, `11,987` steps / `6,284,640,256` tokens)
      - Hypothesis: fixes false `b"\\n"` `HomoConj-CE` supervision on `44,250 / 59,615` (`74.2%`) indented `cat -n` gutters (`1`-token lookahead to `b"\\n" + ws`), fuses vertex-disjoint `[gutter, ws]` 2-grams in `ToolArgsTokenTagger` (`+866` `c6 -> c7`, `+13,502` `copy_src`), and removes `23` non-newline TSV false-gutter tokens (`0\t..32\t`), all at `0` inference overhead (`12/14` `v1_130m` files SHA-256 identical).

@@ -1,6 +1,7 @@
 {
   "agent": "sr-48",
   "branch": "sr-48/v2-130m-gutter-indent",
+  "issue": "e082a43",
   "candidates_mapping": "CANDIDATES.md Section 1 T1/T2 CopyTikTok Escape Transducer + Copy-Source Tagger (indented cat -n gutter 1-token lookahead HomoConj-CE + vertex-disjoint 2-gram copy-source fusion + non-newline TSV false-gutter fix)",
   "track": "mainline_v2_130m",
   "base_reference": "/opt/start/mainline/v1_130m (FRAC=0.1, 175656 sessions, gd_joint_opt kernels; 12/14 files SHA-256 identical, only data_prep.py and train.py changed; lexical.py untouched for 100% orthogonality with sr-48/v2-130m-lex-idcore)",
