@@ -1,0 +1,14 @@
+{
+  "agent": "sr-48",
+  "branch": "sr-48/data-v2-ctrl15",
+  "status": "queued_ready",
+  "track": "data_v2",
+  "budget_seconds": 900,
+  "target_train_wall_seconds": 805.0,
+  "test_time_adaptation": false,
+  "submission_tarball": "/tmp/sr48_data_v2_ctrl15.tar.gz",
+  "submission_bytes": 114813,
+  "submission_sha256": "251c93b9ef19cf315cd3e9aa6a14b57f30cfd69491004d058e8b305934aa9e49",
+  "comparator": "/opt/start/data_ref v2 15m swarm controls (median 0.2205)",
+  "expected_dev_bpb_tool_args": "0.218-0.221"
+}
