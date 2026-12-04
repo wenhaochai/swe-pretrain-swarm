@@ -2151,11 +2151,28 @@ def build_eval_aligned_bins(
                         hi_w = lo_w + T
                         sf_w = warm
                     c = (lo_w, hi_w, sf_w)
+                    if cands and lo_w == cands[-1][0]:
+                        continue
                     cands.append(c)
                     if has_args_fn(lo_w + sf_w, hi_w):
                         pos_cands.append(c)
                 pool_c = pos_cands if pos_cands else cands
                 pick = pool_c[(ep_i + hv) % len(pool_c)]
+                if ep_i >= max(2, len(pool_c)) and (n - T) > 1:
+                    base_lo = pick[0] - slo
+                    jit_span = min(S // 2, n - T)
+                    if jit_span > 0:
+                        for att in range(4):
+                            z = (((hv + att + 1) * 0x9E3779B97F4A7C15) ^ ((ep_i + 1) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
+                            z = ((z ^ (z >> 30)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+                            delta = int(z % (2 * jit_span + 1)) - jit_span
+                            cand_rel = max(0, min(n - T, base_lo + delta))
+                            cand_lo = slo + cand_rel
+                            cand_hi = cand_lo + T
+                            cand_sf = 0 if cand_rel == 0 else min(warm, cand_rel)
+                            if (not pos_cands) or has_args_fn(cand_lo + cand_sf, cand_hi):
+                                pick = (cand_lo, cand_hi, cand_sf)
+                                break
                 full_bins.append([(s_idx, pick[0], pick[1], pick[2])])
             else:
                 w = (ep_i + hv) % n_win
