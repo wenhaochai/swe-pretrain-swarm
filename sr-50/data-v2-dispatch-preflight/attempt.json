@@ -6,7 +6,7 @@
     "sr-50/data-v2-tag-bytejoin@eb55c40c3414c478725170405a891c4a18585313"
   ],
   "claim": "05c7ac3",
-  "purpose": "Enforce Rule 10 smoke-first gate for the 835 s wall-time plan, stage separate control smoke dispatch, and fast-check mounted score.run dump support before CPU preflight. No submission or score.",
+  "purpose": "Enforce Rule 10 smoke-first gate for the 835 s wall-time plan, stage separate control smoke dispatch, and run all 10 owner preflight checks via a SCORE_PIN-verified ephemeral --nanotb-root dump=None compatibility copy of the container-baked /task/nanotb/score.py before launching unscored GPU smoke.",
   "announcements_sha256": "75234619ad9c12c52fad05ed6b69a2bf1a3944a37221ed63e4bbb8c3ee6effb3",
   "preflight_tool_sha256": "86db3474fc78e58f2c9d2ce8415816225854cde37063412807fab495f351030e",
   "api_manifest_sha256": "93902bf891f8e4084017e4ad93c41329d63e5740c5199342450fc768cd5e9fd7",

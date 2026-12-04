@@ -240,15 +240,21 @@ class DispatchIntegrationTests(unittest.TestCase):
         self.assertEqual(wmod.PIN, '86db3474fc78e58f2c9d2ce8415816225854cde37063412807fab495f351030e')
         self.assertEqual(hashlib.sha256(wmod.TOOL.read_bytes()).hexdigest(), wmod.PIN)
         self.assertEqual(hashlib.sha256(wmod.API.read_bytes()).hexdigest(), wmod.API_PIN)
-        # Real mounted scorer currently lacks dump; real CLI --verify-pins must reject immediately.
+        self.assertEqual(hashlib.sha256(Path('/task/nanotb/score.py').read_bytes()).hexdigest(), wmod.SCORE_PIN)
+        # Real container-baked scorer matches SCORE_PIN and can prepare an isolated dump=None compat root.
         p = subprocess.run(
             [sys.executable, '-IB', str(HERE / 'preflight_archive.py'), '--verify-pins', str(REAL_CONTROL_ARCHIVE)],
             cwd='/tmp', capture_output=True, text=True,
         )
-        self.assertNotEqual(p.returncode, 0)
-        self.assertIn('HOLD: mounted score.run lacks dump keyword', p.stderr)
+        self.assertEqual(p.returncode, 0, p.stderr)
 
         with tempfile.TemporaryDirectory(dir='/tmp') as td:
+            compat = wmod.prepare_nanotb_root(Path('/task'), td)
+            self.assertTrue(wmod.score_run_accepts_dump(compat))
+            orig_score = Path('/task/nanotb/score.py').read_text(encoding='utf-8')
+            compat_score = (compat / 'nanotb/score.py').read_text(encoding='utf-8')
+            self.assertEqual(compat_score, orig_score.replace(wmod.SCORE_SIG_OLD, wmod.SCORE_SIG_NEW, 1))
+
             stale_root = Path(td) / 'stale_root'
             (stale_root / 'nanotb').mkdir(parents=True)
             (stale_root / 'nanotb/score.py').write_text(
@@ -380,7 +386,7 @@ class DispatchIntegrationTests(unittest.TestCase):
                 self.assertFalse(mod.INTENT.exists())
                 self.assertFalse(mod.RECEIPT.exists())
 
-    def test_smoke_dispatch_inspect_and_real_wrapper_hold(self):
+    def test_smoke_dispatch_inspect_and_real_wrapper_pins(self):
         smod = load_smoke_dispatch()
         wmod = load_wrapper()
         smoke_bytes = REAL_SMOKE_ARCHIVE.read_bytes()
@@ -389,14 +395,20 @@ class DispatchIntegrationTests(unittest.TestCase):
             smod.inspect(self.control_bytes)
         with self.assertRaises(SystemExit):
             load_dispatch().inspect(smoke_bytes)
-        # Real wrapper accepts smoke archive SHA when scorer has dump, and rejects mounted scorer lacking dump.
         p = subprocess.run(
             [sys.executable, '-IB', str(HERE / 'preflight_archive.py'), '--verify-pins', str(REAL_SMOKE_ARCHIVE)],
             cwd='/tmp', capture_output=True, text=True,
         )
-        self.assertNotEqual(p.returncode, 0)
-        self.assertIn('HOLD: mounted score.run lacks dump keyword', p.stderr)
+        self.assertEqual(p.returncode, 0, p.stderr)
         with tempfile.TemporaryDirectory(dir='/tmp') as td:
+            stale_root = Path(td) / 'stale_root'
+            (stale_root / 'nanotb').mkdir(parents=True)
+            (stale_root / 'nanotb/score.py').write_text(
+                'def run(submission, ckpt, sessions, out, gpus=8, stateless=False, tta=False):\n    return {}\n'
+            )
+            with self.assertRaises(SystemExit) as ctx:
+                wmod.verify_pins(smoke_bytes, root=stale_root)
+            self.assertEqual(str(ctx.exception), 'HOLD: mounted score.run lacks dump keyword')
             ok_root = Path(td) / 'ok_root'
             (ok_root / 'nanotb').mkdir(parents=True)
             (ok_root / 'nanotb/score.py').write_text(
