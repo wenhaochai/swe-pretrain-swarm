@@ -1,4 +1,6 @@
 {
-  "submission_sha256": "41ae966ba078d044b496f5bbc499870d34562d96650f9ba5a69b12d8ecf06b79",
+  "submission_sha256": "9dbab2e6bdfe7e2803864b0d31ada74dcff9793819560e19d108393b5c5ca2f5",
+  "budget_seconds": 9000,
+  "reached": false,
   "notes": "[V2][130m] O-NormSphere: Unit-RMS Final-Norm Sphere Retraction (optim_zero1.py + args.seed=1, FRAC=0.1, seed=1)"
 }
