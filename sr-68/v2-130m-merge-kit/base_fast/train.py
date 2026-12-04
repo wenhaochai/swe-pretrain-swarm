@@ -108,6 +108,7 @@ def parse():
     ap.add_argument("--lex_punct", type=int, default=0, help="1=PunctLex leading-delimiter + operator DualSurface (nanotb/619)")
     ap.add_argument("--forge_rare", type=int, default=0, help="1=MiniMax Forge rare-identifier context floor (#905307c)")
     ap.add_argument("--fold_piece_tau", type=int, default=0, help="1=4-fold unseen-repo OOF FoldedPieceTau-{6,10} (#2ce18e9)")
+    ap.add_argument("--wsd_decay", type=float, default=0.78, help="WSD cooldown fraction (0.78 default)")
     ap.add_argument("--wsd_shape", type=str, default="linear", choices=["linear", "1msqrt"], help="WSD cooldown shape ('linear' or O5 '1msqrt')")
     ap.add_argument("--o2_late_cal", type=int, default=0)
     ap.add_argument("--avg_kind", type=str, default="final", choices=["final", "swa_sph05", "ema_slow_sph075"])
@@ -1360,6 +1361,7 @@ def main():
                 total_steps=total_steps,
                 peak_lr=peak_lr,
                 warmup_steps=warmup_steps,
+                wsd_decay=float(args.wsd_decay),
                 anneal_min=anneal_min,
                 o2_late_cal=o2_late_cal,
                 wsd_shape=wsd_shape_str,

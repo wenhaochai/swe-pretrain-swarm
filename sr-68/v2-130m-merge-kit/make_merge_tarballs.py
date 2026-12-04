@@ -37,6 +37,7 @@ COMPONENT_FLAGS = {
     "O2": ["--o2_late_cal", "1"],
     "O4": ["--lr_mult", "0.72"],
     "O5": ["--wsd_shape", "1msqrt"],
+    "wsd_decay045": ["--wsd_decay", "0.45"],
     "O1": ["--avg_kind", "swa_sph05"],
     "O1b": ["--avg_kind", "ema_slow_sph075"],
     "K1": ["--use_mtp", "0"],
@@ -70,6 +71,7 @@ def build_variant_dir(
 
     if "G2" in components:
         shutil.copy2(os.path.join(OPT_KERNELS_DIR, "g2_model.py"), os.path.join(dst_dir, "model.py"))
+        shutil.copy2(os.path.join(OPT_KERNELS_DIR, "g2_inkling_static_sconv.py"), os.path.join(dst_dir, "inkling_static_sconv.py"))
     if "G5" in components:
         shutil.copy2(os.path.join(OPT_KERNELS_DIR, "g5_inkling_attnres_v2.py"), os.path.join(dst_dir, "inkling_attnres_v2.py"))
     if "G6" in components:
@@ -105,7 +107,7 @@ def build_variant_dir(
         v = extra_args[i + 1]
         if k in ("variant_name", "avg_kind", "wsd_shape"):
             overrides[k] = str(v)
-        elif k in ("beta_conj_peak", "head_drop_peak", "lr_mult"):
+        elif k in ("beta_conj_peak", "head_drop_peak", "lr_mult", "wsd_decay"):
             overrides[k] = float(v)
         else:
             overrides[k] = int(v)
