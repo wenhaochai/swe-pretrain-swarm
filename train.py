@@ -340,7 +340,7 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=832.0)
+    ap.add_argument("--target_train_wall", type=float, default=3512.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -2748,6 +2748,8 @@ class StageLoader:
             bins, shard_bounds, bin_costs = self.epoch_cache[key]
         else:
             bins, shard_bounds, bin_costs = self.pack_fn(self.T, ep)
+            if len(self.epoch_cache) >= 6:
+                self.epoch_cache.pop(next(iter(self.epoch_cache)))
             self.epoch_cache[key] = (bins, shard_bounds, bin_costs)
         perm = build_serpentine_workmatched_perm(
             shard_bounds, bin_costs, self.B, self.bl, self.work_match_block, self.data_seed, ep
