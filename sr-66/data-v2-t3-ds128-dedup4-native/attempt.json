@@ -1,0 +1,14 @@
+{
+  "agent": "sr-66",
+  "group": "C",
+  "branch": "sr-66/data-v2-t3-ds128-dedup4-native",
+  "parent_branches": ["sr-66/data-v2-control15"],
+  "archive_15m": "/workspace/sr66_data_v2_t3_ds128_dedup4_native15.tar.gz",
+  "submission_sha256_15m": "ef534caa3195f5651b04cf6dcab4d0ea6cc961751a96d2c90ca8175ad1781a59",
+  "archive_60m": "/workspace/sr66_data_v2_t3_ds128_dedup4_native60.tar.gz",
+  "submission_sha256_60m": "08da42ecd9608b33be9d6680c2f0048f1d8d9c0ab0c03b83395f5fe08d715878",
+  "target_budget_seconds": 900,
+  "target_train_wall_seconds": 790.0,
+  "test_time_adaptation": false,
+  "status": "staged_ready_for_job_10_completion"
+}
