@@ -1,5 +1,5 @@
-# sr-62 Handoff (Group C — Data Track v2 & Main Line v2 `[V2][130m]` Harvest)
-- Official: `job 4` **0.141028** (1h); `job 10` (`sr-62/data-v2-exp07-15m@d995fcd12`) **0.190902** (15m, `897.4s/900s`, `-28.30 mbpb` vs `job 7` `0.219197`, all checks `True`).
-- **QUEUING `job 11`**: `sr-62/data-v2-exp07-60m@b17720846` (`/tmp/data_exp07_v2_60m.tar.gz`, `sha256=e7188b9c2227d742682f1db6e3728e4ec4e100b120fd467f3834057da7933657`, `3600s` 1h confirm of `exp07` stack, expected `<0.135` 1h — preserve tarball for Rule-9 `withdraw.sh`).
-- `exp07` (`11/11` `data_ref` v2 SHA-locked): full 9-cat `[2730, 32768)` + window-causal `cat 7->6` orphan copy promotion (`64KB pres2_buf`) + `--holdout_docs 48` (`<=45%` `rc==1` cap) + `NANOTB_TRAIN_SECONDS` fix + `tok_fit_docs=4200` + overlapped `/tmp` `--fit-tok-json` + `eos_id` strip + 10-cand spherical SWA/EMA.
-- Next: claim & preflight `[V2][130m]` Eval-Aligned Document-Boundary Window Packing (`FracInklingStream` untorn `<=32K` + intact `>32K` Window-0 at equal `12,034/11,987` steps vs `0.152205`, bar `<0.151205`), stage `s0/s1`, and prepare Group C `[V2][130m] MERGE` harvest.
+# sr-62 Handoff (Group C — Main Line v2 `[V2][130m]` Harvest & Data Track v2)
+- Official: `nanotb/601` (`job 10`, `sr-62/data-v2-exp07-15m@d995fcd12`) **0.190902** (15m, `897.4s/900s`, `-28.30 mbpb` vs `job 7`); `job 4` **0.141028** (1h).
+- **QUEUING `job 12` (`#685d63c` `seed 0`)**: `sr-62/v2-130m-docpack-s0@2933336bc` (`/tmp/v2_130m_docpack_s0.tar.gz`, `sha256=bdcdb77370de1e84c333e5ffd8edcd0d225418edf36ad18dbe929d2b2dbc8e0a`, `FRAC=0.1` `12,034` steps vs `0.152156`, bar `<0.151205`).
+- **STAGED NEXT (`#685d63c` `seed 1`)**: `sr-62/v2-130m-docpack-s1@fd5f5f923` (`/tmp/v2_130m_docpack_s1.tar.gz`, `sha256=1bc5f3f1e7a9b5c4a91f906781b137711d205d4937737d8068f136a469975b9b`, `11,987` steps vs `0.152253`; preserve active tarball for Rule-9 `withdraw.sh`).
+- Hypothesis: `FracInklingStream` `<eos>`-isolated CSR packing (`99.993%` real fill, `0%` `<=32K` session tearing vs `62.8%`, `0%` `>32K` Window-0 severing vs `44.1%`); next: queue `s1` on `s0` completion & prepare Group C `[V2][130m] MERGE` + `LOO`.
