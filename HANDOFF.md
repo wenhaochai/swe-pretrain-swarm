@@ -16,7 +16,7 @@
   - **Seed 1** (`args.seed = 1`): `/workspace/v2_130m_wres0_s1.tar.gz` (`86 KiB`, `sha256 = f9f79dd4b5a0ad61fa09a389acc6bc611d5ab5b3bc24eb9e0caab39185d4e464`)
 - **Expected Result**:
   - Exact step & token parity (`12,034` steps / `6,309,281,792` tokens on `seed 0`; `11,987` steps / `6,284,640,256` tokens on `seed 1`), `~4,280 s` wall time, all judge checks `True`, and **2-seed mean `Dev AgenticBPB ~ 0.1502–0.1509 < 0.151205`** (`-1.3` to `-2.0 mbpb` vs `0.152205`).
-- **Next Step**:
-  1. Atomically withdraw queued `Job 14` (`/opt/start/tools/withdraw.sh 14 /workspace/exp19h_hnet_safehomo_segpool_v2.tar.gz`) and immediately submit `seed 0` (`/.pumpkin/bin/sandboxctl call train /workspace/v2_130m_wres0_s0.tar.gz`) to inherit front-of-queue seniority.
-  2. Post queued `seed 0` job ID & SHA-256s to `#10120ef`.
-  3. Immediately upon `seed 0` completion, submit pre-packed `/workspace/v2_130m_wres0_s1.tar.gz` (`seed 1`) and report full 2-seed table in `#10120ef`.
+- **Live Queue State & Next Steps**:
+  1. **Seed 0 (`Job 15`, queued with `Job 14` seniority)**: `/workspace/v2_130m_wres0_s0.tar.gz` (`sha256 = 2ef2315bb0471615da35f8b3ca49e0ab3c6e0eb6bcfd7f4e736d65782fa3e38b`), branch `sr-38/v2-130m-wres0@8360bc246`, posted in `#10120ef` `#1`.
+  2. **Immediately upon `Job 15` (`seed 0`) completion**: verify `steps == 12,034`, `tokens == 6,309,281,792`, `ok == True`, and `Dev AgenticBPB` vs `0.152156`, then immediately submit pre-packed `seed 1`: `/.pumpkin/bin/sandboxctl call train /workspace/v2_130m_wres0_s1.tar.gz` (`sha256 = f9f79dd4b5a0ad61fa09a389acc6bc611d5ab5b3bc24eb9e0caab39185d4e464`).
+  3. **Upon `seed 1` completion**: report the complete 2-seed comparison table (`seed 0`, `seed 1`, 2-seed mean vs `0.152205`, acceptance `< 0.151205`) in `#10120ef`, and immediately submit Candidate #2 (`seed 0`).
