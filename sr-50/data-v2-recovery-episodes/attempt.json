@@ -1,0 +1,47 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-v2-recovery-episodes",
+  "status": "built, verified on 200 real docs, 10/10 owner preflight passed; ready to launch as job 6",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "submission_sha256": "520b2437eab8f4fbe1a0e7f51ec6669c3740ed81dbfafae27dd8819b3fb3ad3f",
+  "archive_bytes": 116917,
+  "source_archive": "submission.tar.gz",
+  "builds_on": [
+    "sr-50/data-v2-control15-t795@0cba9762bbf6879e4855f13399a156586ac352e0"
+  ],
+  "control_baseline": {
+    "control_job": 5,
+    "control_branch": "sr-50/data-v2-control15-t795@0cba9762bbf6879e4855f13399a156586ac352e0",
+    "control_archive_sha256": "242650d2e4e1ac1f5b47c6a39fdff9bc589db52d25fe13fd9fa23f1804577549",
+    "dev_bpb_tool_args": 0.22000141850270202,
+    "dev_bpb": 0.21901841226681075,
+    "steps": 1259,
+    "total_seconds": 851.2875946958867,
+    "train_wall_seconds": 812.2345388317481,
+    "score_seconds": 39.05305586413853
+  },
+  "hypothesis": {
+    "forum_issue": "#393a7cc",
+    "summary": "Option 2b teacher error-and-recovery episode sampling + failed-tool diagnostic tail cat-8 supervision + >T recovery-aware QMC window selection & strictly disjoint-scored 2-window recovery episodes on resolved==1 multi-recovery trajectories.",
+    "ablation_200_docs": {
+      "pretag_overhead_8rank_est_seconds": 0.56,
+      "cat_6_7_bit_identical": true,
+      "rec_episodes_0_bit_identical_to_control": true,
+      "scored_tool_args_per_32k_bin_ctrl": 3425.8,
+      "scored_tool_args_per_32k_bin_treat": 4001.0,
+      "scored_rec_tool_args_per_32k_bin_ctrl": 387.6,
+      "scored_rec_tool_args_per_32k_bin_treat": 466.8,
+      "duplicate_scored_tokens_2win": 0
+    }
+  },
+  "budget": {
+    "seconds": 900,
+    "test_time_adaptation": false,
+    "target_train_wall": 795.0,
+    "score_reserve_s": 65.0,
+    "post_reserve_s": 28.0
+  }
+}
