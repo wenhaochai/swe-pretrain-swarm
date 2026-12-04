@@ -1,0 +1,4 @@
+{
+  "submission_sha256": "f8e52f257a6bf13d1adb1ecda8c71d2c2b03e05efefe51d38451182e9f46f6a0",
+  "notes": "[V2][130m] D9 Stage 1-2 in-place dead-span loss hygiene, FRAC=0.1, seed=1 (#ea5f55d, staged)"
+}
