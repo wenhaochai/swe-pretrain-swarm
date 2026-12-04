@@ -299,11 +299,6 @@ def _bwd_dq_kernel_gl(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
     carry = gl.zeros([BN, DR], gl.float32, mma_r)
     slot = (pid_m * gl.num_programs(1) + pid_h) % n_slots
     dps_base = DPS + slot * (REL * DR)
-    # index tensors of dT (rows a, lag columns j) and dT^T halves (rows j, columns a) in their wgmma operand layouts
-    ta = gl.arange(0, BM, layout=gl.SliceLayout(1, a_r))
-    tj = gl.arange(0, BN, layout=gl.SliceLayout(0, a_r))
-    hj = gl.arange(0, BN, layout=gl.SliceLayout(1, a_r))
-    ha = gl.arange(0, BM, layout=gl.SliceLayout(0, a_r))
     cj = gl.arange(0, BN, layout=gl.SliceLayout(1, mma_r))
     cc = gl.arange(0, DR, layout=gl.SliceLayout(0, mma_r))
     lo = gl.load(KVLO + pid_m)
@@ -326,7 +321,11 @@ def _bwd_dq_kernel_gl(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
         qk = qk * sm_scale
         if band:
             t = warpgroup_mma(r_smem, pw_smem.permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False)
-            t_smem.store(t)
+            # zero the cells outside the band j - BN + a in [0, BN): ds overwrites exactly the band below, so dT
+            # needs no mask (lags outside [0, REL) meet zero Pwin rows in dr and are masked at the dP flush)
+            tb = gl.arange(0, LAGW, layout=gl.SliceLayout(0, mma_t))[None, :] - BN + \
+                gl.arange(0, BM, layout=gl.SliceLayout(1, mma_t))[:, None]
+            t_smem.store(gl.where((tb >= 0) & (tb < BN), t, 0.0))
             gl.thread_barrier()
             view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
             qk = qk + gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
@@ -345,24 +344,11 @@ def _bwd_dq_kernel_gl(Q, K, V, R, P, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
             view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
             view.store(gl.convert_layout(ds, acc_unpaired(BM, BN, NW), assert_trivial=True))
             gl.thread_barrier()
-            # cells of t_smem that ds did not overwrite hold this tile's T: keep only b = j - BN + a in [0, BN)
-            # and lags in [0, REL) (as v3's inv_ok & pm)
-            for half in gl.static_range(2):        # dr += dT @ Pwin in two BN-column halves (registers)
-                j = half * BN + tj
-                lag_t = m0 - n0 + BN - j
-                bb = j[None, :] - BN + ta[:, None]
-                dt = t_smem.slice(half * BN, BN, dim=1).load(a_r)
-                dt = gl.where((bb >= 0) & (bb < BN) & ((lag_t >= 0) & (lag_t < REL))[None, :], dt, 0.0)
-                dr = warpgroup_mma(dt.to(gl.bfloat16), pw_smem.slice(half * BN, BN, dim=0), dr)
+            dr = warpgroup_mma(t_smem.load(a_r).to(gl.bfloat16), pw_smem, dr)     # dr += dT @ Pwin
             tt = t_smem._reinterpret(gl.float32, [LAGW, BM], tt_l)
             for half in gl.static_range(2):
-                j = half * BN + hj
-                lag_h = m0 - n0 + BN - j
-                bh = j[:, None] - BN + ha[None, :]
-                dth = tt.slice(half * BN, BN, dim=0).load(a_r)
-                dth = gl.where((bh >= 0) & (bh < BN) & ((lag_h >= 0) & (lag_h < REL))[:, None], dth, 0.0)
-                dph = warpgroup_mma(dth.to(gl.bfloat16), r_smem, gl.zeros([BN, DR], gl.float32, mma_r),
-                                    use_acc=False)
+                dph = warpgroup_mma(tt.slice(half * BN, BN, dim=0).load(a_r).to(gl.bfloat16), r_smem,
+                                    gl.zeros([BN, DR], gl.float32, mma_r), use_acc=False)
                 if half == 0:
                     lag_c = m0 - n0 + BN - cj
                     gl.atomic_add(dps_base + lag_c[:, None] * DR + cc[None, :], dph + carry,
