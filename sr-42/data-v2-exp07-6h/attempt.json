@@ -1,0 +1,11 @@
+{
+  "agent": "sr-42",
+  "group": "B",
+  "setup": "6h",
+  "branch": "sr-42/data-v2-exp07-6h",
+  "builds_on": "sr-42/data-v2-exp06-confirm1h + sr-24/data-v2-b09-6h + #3589c62 (O2 late aux loss calibration)",
+  "hypothesis": "Group B 6h scale-up (21,600s) on frozen /opt/start/data_ref/ v2 (11/13 .py SHA-256 identical): builds on exp06 (shifted_bos=0, eos-stripped L=32768 scorer_exact_cal=1, 6-body SystemBodyMacro, window-local cat 7->6 causal repair, holdout_docs=48, AsyncTokenizerFitter, wide75 0.75/0.50/0.16/0.22, merged S2+S3, post-cycle <tool_args> SplitMix64 jitter) + (1) O2 late auxiliary loss cosine calibration over [0.65, 0.90] -> stationary 0.05/0.06/0.08 (-5.97 mbpb 2-seed CRN win on data_ref v2) + (2) fix val_doc_ids order bug (preserve resolved=1-first order) + (3) 6h full-session max_wins=8 eval on 48 docs with 11-candidate spherical Hyperball SWA/Power-EMA pool (post_reserve_s=38s).",
+  "submission_sha256": "a1f16e1fe19743fd74b6463d2b658411b79498b000d3e8cb08d4a8a269d62f94",
+  "tar_bytes": 131180,
+  "status": "staged_ready_for_6h_launch"
+}
