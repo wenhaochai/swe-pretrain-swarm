@@ -1058,6 +1058,8 @@ def _g2k_disable(e):
 
 G2_EPILOGUE = True   # sr-71 G2 (#50f2bd4): residual add + cast inside the compiled post-sublayer graphs
 G2_KERNEL = True     # sr-71 G2 phase 1: ... and inside the static_sconv Triton kernel (needs G2_EPILOGUE)
+G8_ACCUM = True      # sr-71 G8: multi-consumer gradient sums inside the AttnRes backward kernels (needs G2_EPILOGUE)
+_G8_LIVE = False     # set per forward by Inkling2Mini.hidden: grad enabled, no checkpointing, single pass
 _SLIDE_PRE = _sliding_attn_pre
 _FULL_PRE = _full_attn_pre
 _ATTN_POST = _attn_out_and_sconv
@@ -1166,10 +1168,14 @@ class Block(nn.Module):
         dtype = hidden_states.dtype
         block_residual = hidden_states
 
+        g8 = _G8_LIVE and G2_EPILOGUE and messages is None and _fused_ar(hidden_states)
+        tap_h = _IAR2.G8Tap() if g8 else None
+        tap_q = _IAR2.G8Tap() if g8 else None
         if self.is_sliding:
             if messages is None and _fused_ar(hidden_states):
                 q_in = k_in = v_in = _IAR2.block_attn_res_rms_norm(
-                    normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype
+                    normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype,
+                    dp_tap=tap_h, dy_tap=tap_q,
                 )
             elif messages is None:
                 h_in = hidden_states if self.attn_res_query is None else _BLOCK_AR(
@@ -1198,6 +1204,7 @@ class Block(nn.Module):
                 q_in, k_in, v_in = _IAR2.block_attn_res_rms_norm_3way(
                     normed_blocks, hidden_states, self.attn_res_query,
                     self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm, self.eps, dtype,
+                    dp_tap=tap_h, dy_tap=tap_q,
                 )
             else:
                 if self.attn_res_query is None:
@@ -1230,38 +1237,46 @@ class Block(nn.Module):
                 and self.post_attn_scale is not None and self.post_mlp_scale is not None
             )
             # sr-71 G2: same math as the path below, with the residual add / cast fused into the post-sconv graphs.
+            # sr-71 G8: the taps hand the residual-side and o_gate gradients to the AttnRes backward (no-ops unless armed)
+            q_g = _IAR2.g8_tap(q_in, tap_q)
+            br_g = _IAR2.g8_tap(block_residual, tap_h)
             if self.is_block_boundary:
                 residual = _ATTN_POST(
-                    attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
+                    attn_out, q_g, self.o_gate_proj.weight, self.o_proj.weight,
                     self.post_attn_sconv, same1, same2, same3, self.post_attn_scale,
                 )
-                normed_br = _IAR2.unweighted_rms_norm_bf16(block_residual, self.eps, dtype)
+                normed_br = _IAR2.unweighted_rms_norm_bf16(br_g, self.eps, dtype)
+                if g8:
+                    normed_br = _IAR2.g8_sink(normed_br)
                 mlp_blocks = [*normed_blocks, normed_br]
             elif g2k:
                 try:
                     residual = _ATTN_POST_RES_K(
-                        attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
-                        self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, block_residual,
+                        attn_out, q_g, self.o_gate_proj.weight, self.o_proj.weight,
+                        self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, br_g,
                     )
                 except Exception as e:   # e.g. the Triton kernel fails to build on this device: same math, phase 0 path
                     _g2k_disable(e)
                     residual = _ATTN_POST_RES(
-                        attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
-                        self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, block_residual,
+                        attn_out, q_g, self.o_gate_proj.weight, self.o_proj.weight,
+                        self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, br_g,
                     )
                     g2k = False
                 normed_br = None
                 mlp_blocks = normed_blocks
             else:
                 residual = _ATTN_POST_RES(
-                    attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
-                    self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, block_residual,
+                    attn_out, q_g, self.o_gate_proj.weight, self.o_proj.weight,
+                    self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, br_g,
                 )
                 normed_br = None
                 mlp_blocks = normed_blocks
+            tap_r = _IAR2.G8Tap() if g8 else None
             m_h = _IAR2.block_attn_res_rms_norm(
-                mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, torch.bfloat16
+                mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, torch.bfloat16,
+                dp_tap=tap_r,
             )
+            residual = _IAR2.g8_tap(residual, tap_r)
             if g2k:
                 out = _MLP_POST_RES_K(
                     m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
@@ -1476,6 +1491,12 @@ class Inkling2Mini(nn.Module):
         normed_blocks: list = []
 
         use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
+        global _G8_LIVE
+        # compiled PRE graphs return one q_in grad (eager PRE would sum its q/k/v grads in a different order)
+        _G8_LIVE = bool(
+            G8_ACCUM and torch.is_grad_enabled() and not use_ckpt and n_passes == 1 and _IAR2 is not None
+            and _SLIDE_PRE is not _sliding_attn_pre
+        )
         if n_passes == 1:
             for blk in self.layers:
                 if use_ckpt:

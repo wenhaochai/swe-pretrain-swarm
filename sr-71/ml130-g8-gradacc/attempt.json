@@ -1,0 +1,11 @@
+{
+  "agent": "sr-71",
+  "branch": "sr-71/ml130-g8-gradacc",
+  "builds_on": [
+    "sr-53/v2-130m-g5-attnres@92da987e",
+    "sr-71/ml130-g1g2-stack-prof@37d5d364"
+  ],
+  "kind": "exact-math kernel (group D)",
+  "status": "pending",
+  "hypothesis": "G8 removes ~96 autograd add_ [65536x512] per step: about -4.5 ms/step, bit-exact grads"
+}

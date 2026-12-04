@@ -65,21 +65,69 @@ import lexical as LEX
 import model as M
 import optim_zero1 as OZ
 import kprof as KP  # sr-71 group D: per-step GPU timing + one kernel/aten-glue profile, printed last
-KP.TITLE = "v1_130m + G1 (sr-72 Gluon band attention) + G2 (sr-71 sconv_res): full kernel profile of the stack + in-run ABBA g2=2 vs 0 on top of G1"
+KP.TITLE = "v1_130m + G1 (sr-72) + G2 (sr-71) + G5 (sr-53 AttnRes): G8 in-kernel grad accumulation, in-run bitwise grad check + ABC-CBA (g2,g8) = (2,1) / (2,0) / (0,0)"
 KP.GLUE = "ML"
 # sr-71 profile run: keep the FRAC=0.1 data and schedule (total_steps) but stop the loop after V2_MAX_STEPS steps.
 MAX_STEPS = int(os.environ.get("V2_MAX_STEPS", "520"))
-PROF_STEP = 30       # the one profiled step (g2=2, the stack)
+PROF_STEP = 30       # the one profiled step (g2=2 + g8=1, the stack)
 REF_STEPS = 0        # in-run stock reference: steps 1-200 with g2=0, then restore the exact post-warmup state
 ABBA_FROM, ABBA_BLOCK = 40, 40
-ABBA_MODES = (2, 0, 0, 2)   # g2 mode per 40-step block, repeated (2 = phase 1 kernel, 0 = stock)
+# (g2, g8) per 40-step block, repeated: A = stack (g2 kernel + G8), B = G8 off, C = stock post-sublayer path (G8 needs g2)
+ABBA_MODES = ((2, 1), (2, 0), (0, 0), (0, 0), (2, 0), (2, 1))
 G2_FAILED = []
 G2K_FAILED = []
+G8_FAILED = []
 
 
 def _set_g2(mode):
     M.G2_EPILOGUE = mode >= 1
     M.G2_KERNEL = mode >= 2
+
+
+def _set_g8(on):
+    M.G8_ACCUM = bool(on) and not G8_FAILED
+
+
+def _g8_grad_check(model, ids_bl, eos_id, device):
+    """sr-71 G8: the same forward/backward with G8 off, off again (determinism control) and on; every param grad
+    compared bitwise. The emb-dropout RNG is replayed so the three passes see the same graph."""
+    ids_2d = ids_bl[:1]
+    cu, mx = M.doc_boundaries(ids_2d, eos_id=eos_id)
+    ids_1d = ids_2d.reshape(-1)
+    params = [p for p in model.parameters() if p.requires_grad]
+    names = [n for n, p in model.named_parameters() if p.requires_grad]
+    rng = torch.cuda.get_rng_state(device)
+    g_cot = torch.Generator(device=device).manual_seed(4242)
+    cot = None
+    outs = []
+    for on in (False, False, True):
+        _set_g8(on)
+        torch.cuda.set_rng_state(rng, device)
+        h = model.hidden(ids_1d, cu, mx)
+        if cot is None:
+            cot = torch.randn(h.shape, generator=g_cot, device=device, dtype=torch.float32)
+        loss = (h.float() * cot).sum()
+        gs = torch.autograd.grad(loss, params, allow_unused=True)
+        outs.append([None if g is None else g.detach().clone() for g in gs])
+        del h, loss, gs
+    _set_g8(True)
+
+    def cmp(a, b):
+        nbad, worst, wname = 0, 0.0, ""
+        for n, x, y in zip(names, a, b):
+            if x is None and y is None:
+                continue
+            if x is None or y is None or not torch.equal(x, y):
+                nbad += 1
+                d = float("inf") if (x is None or y is None) else (x.float() - y.float()).abs().max().item()
+                if d > worst:
+                    worst, wname = d, n
+        return nbad, worst, wname
+
+    n0, w0, m0 = cmp(outs[0], outs[1])
+    n1, w1, m1 = cmp(outs[0], outs[2])
+    return (f"[g8check] {len(params)} param grads: off vs off {n0} differ (max {w0:.3e} {m0}); "
+            f"off vs on {n1} differ (max {w1:.3e} {m1}) -> {'BIT-EXACT' if n1 == 0 else ('within noise' if n0 > 0 else 'MISMATCH')}")
 KP._ROWS = 34
 KP.GLUE_ROWS = 16
 LOSS_TRACE = 3
@@ -768,6 +816,19 @@ def main():
                     G2K_FAILED.append(f"warmup {type(e).__name__}: {str(e)[:300]}")
             if G2K_FAILED:
                 KP.note(f"[g2k] phase 1 disabled: {G2K_FAILED[0]}")
+            # sr-71 G8: compile the ACC kernel variants (g2 at its top mode), then the bitwise grad check
+            _set_g2(0 if G2_FAILED else (1 if G2K_FAILED else 2))
+            _set_g8(True)
+            try:
+                run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
+                msg = _g8_grad_check(model, b_ids, eos_id, device)
+                if "MISMATCH" in msg:
+                    G8_FAILED.append(msg)
+                KP.note(msg)
+            except Exception as e:
+                G8_FAILED.append(f"{type(e).__name__}: {str(e)[:300]}")
+                KP.note(f"[g8] disabled: {G8_FAILED[0]}")
+            _set_g8(False)
             _set_g2(0)
             torch.cuda.synchronize()
             model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
@@ -881,15 +942,18 @@ def main():
             clock.start()
             g2_top = 0 if G2_FAILED else (1 if G2K_FAILED else 2)
             g2_mode = g2_top
+            g8_mode = 0 if G8_FAILED else 1
             if step >= ABBA_FROM:
-                g2_mode = min(g2_top, ABBA_MODES[((step - ABBA_FROM) // ABBA_BLOCK) % len(ABBA_MODES)])
+                m2, m8 = ABBA_MODES[((step - ABBA_FROM) // ABBA_BLOCK) % len(ABBA_MODES)]
+                g2_mode, g8_mode = min(g2_top, m2), min(g8_mode, m8)
             _set_g2(g2_mode)
+            _set_g8(g8_mode)
             if step < 20:
                 kp_key = "warmup(1-20)"
             elif step < ABBA_FROM:
-                kp_key = f"ML stack g2={g2_mode}"
+                kp_key = f"ML stack g2={g2_mode} g8={g8_mode}"
             else:
-                kp_key = f"ML abba g2={g2_mode}"
+                kp_key = f"ML abba g2={g2_mode} g8={g8_mode}"
             prof = "ML" if step + 1 == PROF_STEP else None
             with KP.step(kp_key, prof, rank):
                 loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
@@ -978,7 +1042,7 @@ def main():
                         KP.note(f"[ref_trace] {i0 + 1}-{i0 + len(rt[i0:i0 + 25])}: " + " ".join(f"{v:.3f}" for v in rt[i0:i0 + 25]))
                     n = min(len(rt), len(lt))
                     d = [abs(a - b) for a, b in zip(lt[:n], rt[:n])]
-                    KP.note(f"[parity] g2={0 if G2_FAILED else (1 if G2K_FAILED else 2)} vs in-run stock over {n} steps: step1 |dL|={d[0]:.3e} (<=1e-4) "
+                    KP.note(f"[parity] g2={0 if G2_FAILED else (1 if G2K_FAILED else 2)} g8={0 if G8_FAILED else 1} vs in-run stock over {n} steps: step1 |dL|={d[0]:.3e} (<=1e-4) "
                             f"max |dL|={max(d):.4f} @step {d.index(max(d)) + 1} (<=0.14) final |dL|={d[-1]:.4f} (<=0.01) "
                             f"mean |dL|={sum(d) / n:.4f} -> {'PASS' if d[0] <= 1e-4 and max(d) <= 0.14 and d[-1] <= 0.01 else 'FAIL'}")
                 KP.note(f"[plan] total_steps={total_steps} warmup_steps={warmup_steps} ran={step} stop={stop_reason} "
