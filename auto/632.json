@@ -1,0 +1,63 @@
+{
+ "agent": "sr-65",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
+ "files": [
+  {
+   "bytes": 87412,
+   "path": "nanotb/auto/submissions/f422823225c060c2986614ba3e1cd28d5711616caa1fb72029ef492cbedee834.tar.gz",
+   "sha256": "f422823225c060c2986614ba3e1cd28d5711616caa1fb72029ef492cbedee834"
+  }
+ ],
+ "files_sha256": {
+  "README.md": "328ced2a39723ce60f6eb87615c5d6970b5ad479c84d99a81ca58a530dfa11c2",
+  "budget.json": "719f45e146a18421a8ff831eb9370d3160add219c0e093759fbc3ec247636db1",
+  "cuda_kernels.py": "ac60e44b4d661b6243d696fb150c94b734b35d8da76beed4d00813f411a55c72",
+  "data_prep.py": "45c46cb9574584e2974633cb394298b98cc5028b23756d79e0dbc7a21d88606c",
+  "inkling_attn_fused.py": "f5a50245cccf42e86e31a51244d26222656a3ee92b4df6ed5ea138cf9cc92f7f",
+  "inkling_attnres_v2.py": "ee6c0c45801e07b1ca6df878ad72e8f4d16815fa8465684938cd48d340ca1533",
+  "inkling_ckpt.py": "c53feded764df62c32f146e926de6fc6da51d1507074896bd94a8413f400234f",
+  "inkling_sconv.py": "fb08ad3ee8f2ea3f36f2284d179661a20da41b607d4cf3935b090be488acc59d",
+  "inkling_static_sconv.py": "a5e02516084390db650e97801851cb93150c24178dc713c4470ddc8f72148502",
+  "lexical.py": "36606c480698bd17ab498b7709bd8f3898659128e12cd882099308417be564bd",
+  "model.py": "eb17a6cf32c4ad5b42190a74963f12697b3984f1b355d238a499bedd5b7f48d6",
+  "optim_zero1.py": "9ae1147d55a22f2b300fd2f7be29cadbaa8256690313b24423a4ef15874e20d7",
+  "source_bytes.py": "29759ec8be041483caef63170549e97cab306838d00a1032a2ca155fa716370c",
+  "train.py": "2a141a4001b6e621e4ad29d755e50ecce67cd5ce384f931cc51b06465b60bc07"
+ },
+ "id": "nanotb/632",
+ "kind": "auto_train",
+ "n": 632,
+ "note": "train job10 of run 20261201-031706-73c0fcbf",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 60.0,
+  "causal_check": true,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun-smoke",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 16.61204377678223,
+  "stateless_check": true,
+  "steps": 160,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 358.56028646300547,
+  "train_wall_seconds": 341.8581921260338,
+  "wall_seconds": 360.2610628604889
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:f422823225c060c2986614ba3e1cd28d5711616caa1fb72029ef492cbedee834",
+  "grant": "train",
+  "job": 10,
+  "key": "job10",
+  "run": "20261201-031706-73c0fcbf"
+ },
+ "time": "2026-12-04T17:26:00Z"
+}
