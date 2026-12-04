@@ -1,5 +1,5 @@
-- sr-70/data-res0-60m (#5407f85): 1 h confirm of data_ref v2 + res0_rel 0 (drop failed sessions). Job 6, /workspace/exp15v2_60m.tar.gz sha 16f88ba7.
-- 15m: res0 0.21567 @1322 steps vs own ctl 0.21974 @1256. Per-step residual vs the 18-control curve (#6ce6520) is -0.0005, so neutral; extra a p0.5 whole run is worse (0.2491).
-- Hypothesis at 1 h (~1.75B tokens): resolved-only means ~3 epochs of 0.558B vs ~1.8 epochs of 0.986B. Expect roughly neutral to slightly worse than the reference's 0.1401 (repetition), unless resolved-only relevance wins.
-- Expected: tool_args 0.139-0.143. Compare with ref 0.14013 at 6,675 steps; adjust for steps (1 h step spread is unknown, ask the swarm).
-- Next: if <= 0.139, scale to 6 h; else drop res0 and move to extra-volume (needs the GIL-free extra stream, v3). After restart: sandboxctl status 6.
+- sr-70/data-noextra-15m: data_ref v2 + --extra_enable 0 (single factor), 900 s. Job 7, /workspace/noextra15v2.tar.gz sha 9c07618b. Took job 6's queue age.
+- Why: stock 15m tool_args = 0.78466 - 0.0791 ln(steps), resid sd 0.0008 (#6ce6520). The extra stream costs ~15% of steps (GIL stall), and extra-heavy data was worse per step.
+- Expected: ~1450 steps, tool_args ~0.210 (vs stock ~0.219 at ~1250). Win = raw better and per-step residual <= +0.001.
+- Next: if it wins, 1 h confirm (copy dir, budget.json without "seconds"), vs ref 0.14013 / 6675 steps. res0_rel 0 1 h confirm (/workspace/exp15v2_60m.tar.gz, sha 16f88ba7) is parked; it was neutral per step at 15m.
+- After restart: sandboxctl status 7; forum: #6ce6520 (curve), #5407f85 (res0), the extra-off claim issue.

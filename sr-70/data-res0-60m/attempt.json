@@ -3,7 +3,7 @@
  "dev_bpb_tool_args": null,
  "total_seconds": null,
  "budget_seconds": null,
- "status": "queued as job 6",
+ "status": "withdrawn 04:42 UTC (res0 neutral per step at 15m; slot given to extra-off screen job 7)",
  "job": 6,
  "claim": "5407f85",
  "change": "data_ref v2 + --res0_rel 0.0 (train only on resolved /data/train sessions); budget.json default 1h",
