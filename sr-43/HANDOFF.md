@@ -1,0 +1,5 @@
+1. Completed `data_ref` v2 `#1 15m` (`job 12`, `nanotb/605`, `dev_bpb_tool_args = 0.189793` in `897.10s`, reported on `#244dbc6`).
+2. Claimed & implemented `[V2][130m] D2b` (`#f7c00f2`, `CANDIDATES.md` ID `D2`): `69.85%` primary `--data/train` + `30.15%` dynamic Tier-2 `<think>+<tool_call>` `res==1` `extra` (`p_extra: 0.45 -> 0.0` on `[0.58, 0.76]`) + `100.0%` unrepeated primary `--data/train` across WSD cooldown `[0.76, 1.00]` (`<=3.0` pass cap at `FRAC -> 1.0`).
+3. Preserves `12/14` `v1_130m` files SHA-256 identical, bit-exact `custom_tok.json`, and exact token/window/step parity (`12,034` steps on `seed 0`, `11,987` steps on `seed 1` vs host `0.152205` mean, accept `< 0.151205`).
+4. Added 0-diff `pyarrow` `8 MiB` gzip reader, pre-`json.loads` `resolved!=1` header fast-skip, `map(pb.__getitem__, ...)` tagger, and multi-shard splitting; verified CPU `preflight.py`, `nanotb.score.run(causal=True)` (`max_diff = 0.0`), and bit-exact parity.
+5. Running 60s 8-GPU `v2_130m_d2b_smoke.tar.gz` (`619fa3a1...`), then `v2_130m_d2b_s0.tar.gz` (`0fa79d68...`) and `v2_130m_d2b_s1.tar.gz` (`e8370a2d...`).
