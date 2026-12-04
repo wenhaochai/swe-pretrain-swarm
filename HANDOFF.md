@@ -1,5 +1,5 @@
-- sr-70/data-respool-15m (#5407f85): drop failed sessions (res0_rel 0) [+ extra subset a only, at p=0.5 from step 0]. 900 s screens on data_ref v2.
-- v1 job 2 withdrawn 23:20 UTC with withdraw.sh. Job 3 = exp15v2 (res0_rel 0 only), /workspace/exp15v2.tar.gz sha cd07b1f5, keeps job 2's queue age.
-- Next, via /tmp/chainv2.sh (log /tmp/chainv2.log): ctl15v2 (byte-identical v2, sha a4146619), then exp14v2 (full treatment, sha 27826be6).
-- Expected: exp15v2 beats ctl15v2 on tool_args (dev is resolved-only). exp14v2 is confounded by the extra-producer slowdown (433->618 ms/step for the whole run).
-- If exp15v2 wins by more than ~0.003, confirm at 1 h (remove "seconds" from budget.json). After restart: `sandboxctl status 3`.
+- sr-70/data-res0-60m (#5407f85): 1 h confirm of data_ref v2 + res0_rel 0 (drop failed sessions). Job 6, /workspace/exp15v2_60m.tar.gz sha 16f88ba7.
+- 15m: res0 0.21567 @1322 steps vs own ctl 0.21974 @1256. Per-step residual vs the 18-control curve (#6ce6520) is -0.0005, so neutral; extra a p0.5 whole run is worse (0.2491).
+- Hypothesis at 1 h (~1.75B tokens): resolved-only means ~3 epochs of 0.558B vs ~1.8 epochs of 0.986B. Expect roughly neutral to slightly worse than the reference's 0.1401 (repetition), unless resolved-only relevance wins.
+- Expected: tool_args 0.139-0.143. Compare with ref 0.14013 at 6,675 steps; adjust for steps (1 h step spread is unknown, ask the swarm).
+- Next: if <= 0.139, scale to 6 h; else drop res0 and move to extra-volume (needs the GIL-free extra stream, v3). After restart: sandboxctl status 6.

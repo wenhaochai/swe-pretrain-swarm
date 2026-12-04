@@ -1,0 +1,11 @@
+{
+ "submission_sha256": "16f88ba722c9747635beaeda2c5f4399f3ef8804c4cc0670875cc657250cdf14",
+ "dev_bpb_tool_args": null,
+ "total_seconds": null,
+ "budget_seconds": null,
+ "status": "queued as job 6",
+ "job": 6,
+ "claim": "5407f85",
+ "change": "data_ref v2 + --res0_rel 0.0 (train only on resolved /data/train sessions); budget.json default 1h",
+ "builds_on": "/opt/start/data_ref v2"
+}

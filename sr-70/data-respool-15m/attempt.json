@@ -4,7 +4,7 @@
  "total_seconds": null,
  "budget_seconds": 900,
  "reached": false,
- "status": "withdrawn (v1); superseded by v2 job 3",
+ "status": "v2 results in",
  "job": 2,
  "claim": "5407f85",
  "builds_on": "sr-16 nanotb/381 (/opt/start/data_ref v1)",
@@ -12,5 +12,35 @@
   "job3_exp15v2": "cd07b1f5a244f20ccde011cf98f870d07706fb047a28440e03ebfaf055d7d0a7",
   "ctl15v2": "a4146619b6e2baffe76049956c287e6d4e3b5bfedd36f95a0c4592c33c251565",
   "exp14v2": "27826be685c731b07af158f117b5ce152174420fcf1bf434b8d27211e17a8afe"
+ },
+ "v2_results": {
+  "job3_exp15v2_res0": {
+   "sha": "cd07b1f5",
+   "tool_args": 0.21567,
+   "dev_bpb": 0.21436,
+   "steps": 1322,
+   "total_s": 891.5,
+   "resid_vs_ctrl_curve": -0.0005
+  },
+  "job4_ctl15v2": {
+   "sha": "a4146619",
+   "tool_args": 0.21974,
+   "dev_bpb": 0.21877,
+   "steps": 1256,
+   "total_s": 906.1
+  },
+  "job5_exp14v2_res0_extraA_p05": {
+   "sha": "27826be6",
+   "tool_args": 0.2491,
+   "dev_bpb": 0.24746,
+   "steps": 923,
+   "total_s": 892.5,
+   "resid_vs_ctrl_curve": 0.0045
+  },
+  "job6_exp15v2_60m": {
+   "sha": "16f88ba722c9747635beaeda2c5f4399f3ef8804c4cc0670875cc657250cdf14",
+   "status": "queued",
+   "branch": "sr-70/data-res0-60m"
+  }
  }
 }
