@@ -1,0 +1,13 @@
+# `sr-68/data-v2-c7-supermerge` — Group C Data + Tokenizer Track Supermerge on Frozen `/opt/start/data_ref` v2
+
+## Frozen Architecture & Optimizer Invariant (`11/11` SHA-256 Identical)
+All 11 non-data `.py` files (`cuda_kernels.py`, `eval_utils.py`, `inkling_attn_fused.py`, `inkling_attnres_v2.py`, `inkling_ckpt.py`, `inkling_sconv.py`, `inkling_static_sconv.py`, `lexical.py`, `model.py`, `optim_zero1.py`, `source_bytes.py`) are byte-for-byte SHA-256 identical to `/opt/start/data_ref` v2 (`12L x 1024D`, single-pass `Inkling 2 Mini`, `228.22M` params). Only `train.py` and `extra_stream.py` are modified.
+
+## Paired Evidence & Orthogonal Group C Synthesis (`INKLING.md §4`)
+Starting from the `#1` Data Track v2 base (`sr-24/data-v2-b07`, extending `nanotb/545 = 0.202910`):
+1. **Eval-Aligned `ctx_warmup = 2730` (`T // 12`) + `<tool_args>`-Positive Candidate Rotation (`_ArgsSpanIndex`) + 64-Token Tile-Aligned `<eos>` Tail Padding (`_PAD_STRIDE = 64`) + Primary-Bin Cursor Preservation (`StageLoader`) + 5-Candidate Pareto SWA/EMA (`sr-24`, `-0.01001` BPB on `545` vs `520`)**.
+2. **Out-of-Process Zero-GIL `/dev/shm` `ExtraWindowStream` with `K = 8` Best-Fit Open Bins + Rank-Synchronized Step Indexing (`sr-68` `550 = 0.211521` `-0.00982` BPB vs `529`; `sr-28` `544 = 0.212083`; `sr-24/b07`)**.
+3. **Live Judge Budget-Env Fix for `horizon_wide64` (`NANOTB_TRAIN_SECONDS` / `NANOTB_BUDGET_SECONDS`)**: Activates partial-epoch diversity mix `(0.64, 0.48, 0.22, 0.25)` at `15m` (`rho ~ 0.39 < 0.62`, `-0.39759` BPB `2/2` seeds in `sr-26` CRN-240) while automatically retaining `(0.75, 0.50, 0.16, 0.22)` at `1h` (`rho ~ 1.90 >= 0.62`) and `6h` (`--target_train_wall 0.0`).
+4. **Bidirectional Window-Local Copy/Hindsight Category Recalibration (`--win_local_cats 2`, `sr-68` `C6` + `sr-26` + `sr-19`)**: Re-scopes `args_copy (7) -> args_synth (6)` when left-cropped antecedents fall outside `[a_lo, a_hi)` and demotes orphaned `copy_src (8) -> 3/0` when right-cropped `<tool_args>` consumers fall beyond `a_hi` across `train.py`, `extra_stream.py`, and `_eval_static_val_bpb` (`0` extra `/dev/shm` files).
+5. **Eval-Isomorphic Shifted-Window `bos_id` Attention Sink (`--shifted_bos 1`, `sr-19` `-0.00374` BPB `3/3` seeds)**: Places `bos_id` at `pos = 0` of shifted mid-document windows (`sf >= 2`), matching `nanotb.bpb` sliding-window scoring.
+6. **4-Fold Unseen-Repo OOF-Gated `FoldedPieceTau-6` (`--fold_piece_tau 1`, `sr-41`)**: Precomputes cached validation logits (`<= 16,384` tokens/rank) for `< 0.3s` convex 6x6 Newton static `lm_head` row scaling across 6 structural `ctok.pb` byte classes (`0.000s` eval overhead, `diff = 0.0` causality/statelessness, strict 4-fold OOF `tot/syn/cpy` safety gate with 1-DOF `1/T*` fallback).

@@ -1,22 +1,29 @@
 # HANDOFF — `sr-68` (Group C: Scale and merge, Data + Tokenizer Track)
 
-- **Branch**: `sr-68/data-v2-c6-superbpe-fast-wsc2`
-- **Frozen Trunk**: `/opt/start/data_ref` v2 (`12L x 1024D` unlooped Inkling 2 Mini, `228.2M` params; **11/11** non-data `.py` files SHA-256 identical to `data_ref_v2_ctrl15`; only `train.py` and `extra_stream.py` modified).
-- **Hypothesis (`C6`)**:
-  1. **100% Repository Coverage (`3,447/3,447` repos, fixing `37.9%` repo deletion bug)**: Full scan of `/data/train/sessions.jsonl.gz` (`48,035` sessions) revealed `1,306 / 3,447` (`37.9%`) unique repositories have `0` `resolved=1` trajectories (`ONLY_res0`, e.g. `swc`, `helm`, `kestra`, `clap`, `gleam`, `rust-analyzer`, `phpactor`, `kops`). Setting `--pure_res1_select 0` (`res0_rel=0.16`, `uninvert_sampler=1`, `repo_alpha=0.50`) + repo-level `force_keep` in `preselect_budget` guarantees `3,447/3,447` (`100.0%`) repo coverage while keeping `84%` relative weight on `resolved=1` and unbiased Horvitz-Thompson thinning (`858.7M` source tokens on 15m; `100%` un-thinned on `>=1h`).
-  2. **2-Stage Cross-Word SuperBPE + Quote-Safe Transducer Tokenizer (`T7_o200k_super15`)**: Verified on 50 unseen `/data/train` repos (`8.05 MB`, `V=8192`) to beat `DATA_REF_COPY_BPE` by **`+8.96%` `all_bpt`** (`4.1129` vs `3.7748`), **`+6.78%` `args_bpt`** (`3.3746` vs `3.1602`), and **`3x` 2nd-order JSON escape transducer pairs (`156` vs `52`)** while preserving `cat -n` gutter transducers.
-  3. **Bidirectional Window-Scoped Copy Tagger (`--win_scoped_copy 2`)**: Extends shifted-window `7 -> 6` (`args_copy -> args_synth`) re-scoping with right-cropped `8 -> 3/0` (`copy_src -> think_dead/tool_dead`) re-scoping in both `train.py` and `extra_stream.py`, eliminating phantom future-copy supervision when the `<tool_args>` consumer lies beyond `a_hi`.
-  4. **Bit-Exact Fast CPU Setup Stack (`~70–100s` wall-clock saved -> `+160–230` extra 8xH100 steps on 15m)**: Single-open threaded `pyarrow.input_stream(16MB)` `AsyncMetadataScanner` (`--preselect_meta_wait_s 95.0`) + fused zero-GIL `decode_body + encode_to_numpy` `ThreadPoolExecutor` (`bs_enc=256`) + zero-`torch` multi-subprocess (`k_sub<=6`/rank = up to `48` workers) `pretag_corpus_parallel` (`0` byte diffs across `6,426,760` tokens).
+- **Branch**: `sr-68/data-v2-c7-supermerge`
+- **Frozen Trunk**: `/opt/start/data_ref` v2 (`12L x 1024D` single-pass Inkling 2 Mini, `228.22M` params; **11/11** non-data `.py` files SHA-256 byte-identical to `/workspace/data_ref_v2_ctrl15`; only `train.py` and `extra_stream.py` modified).
+- **Completed Live 8xH100 Runs (`sr-68` on v2)**:
+  - **Job 9 (`nanotb/529`, `data_ref_v2_ctrl15.tar.gz` personal 15m v2 control)**: `dev_bpb_tool_args = 0.22134137`, `dev_bpb_tool_call = 0.197891`, `dev_bpb = 0.220338`, `steps = 1,251`, `total_seconds = 847.27s / 900.00s`, `ok = True`.
+  - **Job 10 (`nanotb/550`, `data_v2_c6_superbpe_fast_wsc2.tar.gz`)**: **`dev_bpb_tool_args = 0.21152085`** (**`-0.00982` BPB** vs `nanotb/529`), `dev_bpb_tool_call = 0.18817027`, `dev_bpb = 0.21430764`, `steps = 1,409` (`step_s = 0.4304s`), `total_seconds = 857.13s / 900.00s`, `ok = True`, `causal_max_diff = 0.0`, `stateless_max_diff = 0.0`, `dev_access = []`.
+- **Hypothesis (`C7` — Group C Data + Tokenizer Track Supermerge, `INKLING.md §4`)**:
+  Built on the `#1` Data Track v2 base (`sr-24/data-v2-b07-60m`, extending `nanotb/545 = 0.202910`) + **5 orthogonal paired-validated Group C upgrades**:
+  1. **Base (`sr-24` `nanotb/545 = 0.202910` + `b07`)**: `ISO_HOMO_COPY_BPE_PAT` (`2,800` docs / `48 MB`, parallel decode), eval-aligned `ctx_warmup = 2730` (`T // 12`), `<tool_args>`-positive candidate rotation (`_ArgsSpanIndex`), 64-token tile-aligned `<eos>` tail padding (`_PAD_STRIDE = 64`), primary-bin cursor preservation (`StageLoader`), 5-candidate Pareto SWA/EMA, overlapped `auto_discover_subsets`, `SB.pc.take` + `pres2[65536]` tagger speedup, `/tmp/nanotb_jit_..._r{local_rank}` (`0o755` + `TMPDIR`), `[clock_post_warm]`, and out-of-process zero-GIL `/dev/shm` `ExtraWindowStream` with `K = 8` Best-Fit Open Bins + rank-synchronized step indexing (`sr-68` `550 = 0.211521` `-0.00982` BPB; `sr-28` `544 = 0.212083`).
+  2. **`horizon_wide64` Live Judge Budget-Env Fix (`sr-26` CRN-240 `-0.39759` BPB `2/2` seeds, `#557 = 0.146244` @ 1h)**: Reads `NANOTB_TRAIN_SECONDS` / `NANOTB_BUDGET_SECONDS` / `SPEEDRUN_BUDGET_SECONDS` when `--target_train_wall == 0.0`, activating partial-epoch diversity mix `(0.64, 0.48, 0.22, 0.25)` at `15m` (`rho ~ 0.39 < 0.62`) while retaining `(0.75, 0.50, 0.16, 0.22)` at `1h` (`rho ~ 1.90 >= 0.62`) and `6h`.
+  3. **Bidirectional Window-Local Copy/Hindsight Category Recalibration (`--win_local_cats 2`, `sr-68` `C6` + `sr-26` + `sr-19`)**: Re-scopes left-cropped `args_copy (7) -> args_synth (6)` when no in-window canonical bigram antecedent exists in `[a_lo, pos - 1)` and demotes right-cropped orphaned `copy_src (8) -> 3/0` when its `<tool_args>` consumer lies beyond `a_hi`, across `train.py`, `extra_stream.py`, and `_eval_static_val_bpb` (`0` extra `/dev/shm` files).
+  4. **Eval-Isomorphic Shifted-Window `bos_id` Attention Sink (`--shifted_bos 1`, `sr-19` `-0.00374` BPB `3/3` seeds, `#567 = 0.145947` @ 1h)**: Places `bos_id` at `pos = 0` of shifted mid-document windows (`sf >= 2`) in both `train.py` and `extra_stream.py`, matching `nanotb.bpb` sliding-window scoring.
+  5. **4-Fold Unseen-Repo OOF-Gated `FoldedPieceTau-6` (`--fold_piece_tau 1`, `sr-41`)**: Precomputes cached validation logits (`<= 16,384` tokens/rank) for `< 0.3s` convex 6x6 Newton static `lm_head` row scaling across 6 structural `ctok.pb` byte classes (`0.000s` eval overhead, `diff = 0.0` causality/statelessness, strict 4-fold unseen-repo OOF `tot/syn/cpy` safety gate with 1-DOF `1/T*` fallback).
 - **Tarballs & SHA-256**:
-  - **15m screen (`seconds=900`, `--target_train_wall 790.0`)**:
-    `/workspace/data_v2_c6_superbpe_fast_wsc2.tar.gz` (`0.130 MiB`)
-    `sha256: b16b2b5272a20f5a962bc3c096987b25337a462e48ec8c6ad0571c7587d1687b`
-  - **1h confirm pre-staged (`seconds=3600`, `--target_train_wall 3490.0`)**:
-    `/workspace/data_v2_c6_superbpe_1h.tar.gz` (`0.130 MiB`)
-    `sha256: 8d9dc4000d27b1ae82d7349cce535eb5f15da3d1cf0e8d0ec98423aa41301321`
+  - **Job 11 — 15m screen (`seconds=900`, `--target_train_wall 0.0` -> `~810s` train stop)**:
+    `/workspace/data_v2_c7_supermerge.tar.gz` (`0.13 MiB`)
+    `sha256: cea8eda4c49861f09b949bed79088daef87fdcace1f3715d31bbb0d1ff6857fc`
+  - **Pre-staged 1h confirm (`seconds=3600`, `--target_train_wall 0.0` -> `~3510s` train stop)**:
+    `/workspace/data_v2_c7_supermerge_1h.tar.gz` (`0.13 MiB`)
+    `sha256: 15a439497c9d92e52e61ebd17301f9377aeb7b476d4d5b8361397f7fdccc35f9`
 - **Verification**:
-  - `preflight.py`: PASS (`files`, `budget_json`, `budget_stop`, `lint`, `paths`, `nanotb_api`, `model_import`, 2-rank DDP `train`, `grad_modes` max diff `0.0`); `causal_max_diff = 0.0 <= 1e-3`, `stateless_max_diff = 0.0`, `dev_access == []`, `0` forbidden regex hits.
+  - **11/11** frozen `.py` files SHA-256 byte-identical to `/workspace/data_ref_v2_ctrl15`.
+  - `preflight.py`: **10/10 PASS** (`files`, `budget_json`, `budget_stop`, `lint`, `paths`, `nanotb_api`, `model_import`, 2-rank DDP `train`, `score` with `causal_max_diff = 0.0`, `grad_modes` with max `|diff| = 0.0` & `finite = True`); `0` forbidden regex hits; `dev_access == []`.
 - **Expected Result**:
-  - 15m screen: beat `nanotb/489 = 0.21611` (`data_ref` v2 @ 15m) by **`~0.012–0.020` `dev_bpb_tool_args`** (`target <= 0.200` @ 15m) from `+6.78%` `args_bpt` + `+160–230` extra 8xH100 steps + `100%` repo coverage + `wsc2` + QMC `<tool_args>` windowing.
+  - **15m screen (`Job 11`)**: beat both personal `C6` (`nanotb/550 = 0.211521`) and current `#1` 15m Data Track (`sr-24` `nanotb/545 = 0.202910`) toward **`dev_bpb_tool_args <= 0.196–0.200`** (`total_seconds ~ 850s / 900s`).
+  - **1h confirm (`Job 12`, pre-staged)**: beat `sr-19` (`nanotb/567 = 0.145947`) and `sr-26` (`nanotb/557 = 0.146244`) toward **`dev_bpb_tool_args <= 0.136–0.142`**.
 - **Next Step**:
-  - Swap queued Job 9 (`data_ref_v2_ctrl15.tar.gz`) via `/opt/start/tools/withdraw.sh` -> submit `data_v2_c6_superbpe_fast_wsc2.tar.gz` preserving full queue age; upon 15m win vs `nanotb/489` (`0.21611`), immediately submit pre-staged 1h confirm `/workspace/data_v2_c6_superbpe_1h.tar.gz` (`target <= 0.128` vs `0.14013` @ 1h), then scale to 6h (`target <= 0.100`).
+  - Submit `/workspace/data_v2_c7_supermerge.tar.gz` (`Job 11`); while queued/running, inspect `#557`, `#559`, `#567`, and `sr-24` latest branches and prepare `C8` `6h` (`seconds=21600`) scale-up tarball targeting **`dev_bpb_tool_args <= 0.100`** (`speedrun` threshold); immediately submit `/workspace/data_v2_c7_supermerge_1h.tar.gz` (`Job 12`) upon `15m` confirmation.
