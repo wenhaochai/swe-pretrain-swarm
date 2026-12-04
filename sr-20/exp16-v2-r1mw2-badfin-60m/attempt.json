@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "22cd4d5223fe7d378416edee8da763e9035f3f9c733aa3fb135982897763809e",
+  "companion_15m_sha256": "b09df69c0dc4ef3a2a56385c77cb67060d098b8dd5d0fc066c811fc5dec5071f",
+  "companion_6h_sha256": "70a174e1521d15d85034d4cba8d2a48188362ae9811c6daa19aaed1fa272a08f",
+  "dev_bpb": null,
+  "notes": "exp16 (1h confirm on frozen data_ref v2, 11/11 .py SHA-256 identical): res==1-selective non-overlapping 2-window packing (--max_wins_per_sess 2 --res1_mw_only 1 --mw_dedup_sf 1) + zero-GPU-wait overlapped resolved==0 loop/stagnation/bad-finish truncation (--res0_loop_trunc 2, mode=badfin) + --fix_val_order 1 + --tok_fit_docs 4200. Validated in 36-run 3-seed unseen-repo nanotb.score CRN (Wave-10 + Wave-10b): -14.992 +/- 2.023 mbpb (t = -7.41, 3/3 seeds [-14.76, -11.61, -18.61] mbpb) vs exp15."
+}
