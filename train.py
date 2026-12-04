@@ -6,16 +6,29 @@ kernels (`inkling_attn_fused` SPLIT_FAR, `inkling_attnres_v2`, `inkling_sconv`, 
 """
 import os
 
-# Compliance Fix #5 + N5: Per-rank isolated /tmp TMPDIR & JIT caches BEFORE `import tempfile, torch`
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+# Compliance Fix #5 + RECENT_FAILURES N0/N5: Per-rank isolated /tmp TMPDIR & JIT caches with explicit chmod 0755
+# BEFORE `import tempfile, torch, triton, tokenizers` (Apptainer fuse-overlayfs 1.16 leaves ovl_ino->mode=0 without chmod).
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getppid()}_r{_local_rank_env}"
+os.makedirs(_jit_root, mode=0o755, exist_ok=True)
+try:
+    os.chmod(_jit_root, 0o755)
+except OSError:
+    pass
 for _sub in ("tmp", "triton", "inductor", "torch_ext"):
-    os.makedirs(f"{_jit_root}/{_sub}", mode=0o755, exist_ok=True)
+    _sub_p = f"{_jit_root}/{_sub}"
+    os.makedirs(_sub_p, mode=0o755, exist_ok=True)
+    try:
+        os.chmod(_sub_p, 0o755)
+    except OSError:
+        pass
 os.environ["TMPDIR"] = f"{_jit_root}/tmp"
 os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
 os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+_n_aff_boot = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 16)
+os.environ["RAYON_NUM_THREADS"] = str(max(4, min(12, _n_aff_boot // 4)))
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
 import argparse
@@ -188,17 +201,19 @@ def parse():
     ap.add_argument("--adaptive_multi_win", type=int, default=0)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--arg_qmc_win", type=int, default=1,
-                    help="1=weight >T eval-aligned windows by (<tool_args>+32)^0.75 via Weyl QMC")
-    ap.add_argument("--ctx_warmup", type=int, default=8192)
-    ap.add_argument("--copysafe_ramp", type=int, default=1,
+    ap.add_argument("--arg_pos_win", type=int, default=1,
+                    help="1=filter >T eval-aligned windows to <tool_args>-positive spans with uniform derangement rotation")
+    ap.add_argument("--arg_qmc_win", type=int, default=0,
+                    help="1=weight >T eval-aligned windows by (<tool_args>+32)^0.75 via Weyl QMC (superseded by arg_pos_win)")
+    ap.add_argument("--ctx_warmup", type=int, default=2730)
+    ap.add_argument("--copysafe_ramp", type=int, default=0,
                     help="1=CopySafe linear prefix ramp over [min(max(8,T>>4),sf), sf) masking cat=7")
     ap.add_argument("--win_local_cats", type=int, default=1,
                     help="1=exact window-local O(L) span_ref recalibration of cat=7 and cat=8 on >T slices")
     ap.add_argument("--horizon_wide64", type=int, default=1,
                     help="1=partial-epoch wide-breadth Tier-A=0.64, repo_alpha=0.48, res0=0.22, dup=0.25")
-    ap.add_argument("--lrint_pure_cool", type=int, default=1,
-                    help="1=LR-integral WSD aux decay ending at t=0.76 + stage2_end=0.45")
+    ap.add_argument("--lrint_pure_cool", type=int, default=0,
+                    help="1=LR-integral WSD aux decay ending at t=0.76 + stage2_end=0.45 (0=stock data_ref schedule)")
     ap.add_argument("--anneal_end", type=float, default=1.0)
     ap.add_argument("--anneal_lr_integral", type=int, default=0)
     ap.add_argument("--anneal_min_src", type=float, default=-1.0)
@@ -296,7 +311,7 @@ def parse():
     ap.add_argument("--ema_beta_slow", type=float, default=0.98)
     ap.add_argument("--power_ema_gamma", type=float, default=2.50,
                     help="If >0, exact finite-sample EDM2 Power-EMA weight m^gamma over post-extra cooldown snapshots")
-    ap.add_argument("--gap_probe_docs", type=int, default=48)
+    ap.add_argument("--gap_probe_docs", type=int, default=32)
     ap.add_argument("--eval_curve", type=int, default=0,
                     help="1=enable mid-training [0.25,0.50,0.75] gap_probe curve; 0=skip mid-run evals in speedrun")
     ap.add_argument("--fold_val_temp", type=int, default=1)
@@ -312,7 +327,7 @@ def parse():
     ap.add_argument("--b1_arm_train_s", type=float, default=490.0)
     ap.add_argument("--b1_post_reserve_s", type=float, default=150.0)
     ap.add_argument("--b1_arm_ids", type=str, default="")
-    ap.add_argument("--holdout_docs", type=int, default=160)
+    ap.add_argument("--holdout_docs", type=int, default=80)
     ap.add_argument("--post_reserve_s", type=float, default=28.0)
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m1_layers", type=int, default=16)
@@ -325,7 +340,7 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=790.0)
+    ap.add_argument("--target_train_wall", type=float, default=832.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -949,15 +964,25 @@ def fit_copy_tokenizer(
 
 
 def _pick_retok_dir(est_bytes: int, fallback_parent: str) -> str:
-    need = int(est_bytes * 2.6) + (4 << 30)  # room for merged.u16 + merged_cats.u8 + temporary shards
+    need = int(est_bytes * 2.6) + (4 << 30)  # room for merged.u16 + merged_cats.u8 + merged_span_ref.i32 + shards
     for base in ("/tmp", tempfile.gettempdir(), fallback_parent):
         try:
             if os.path.isdir(base) and os.access(base, os.W_OK):
                 if shutil.disk_usage(base).free > need:
-                    return tempfile.mkdtemp(prefix="nanotb_retok_", dir=base)
+                    d = tempfile.mkdtemp(prefix="nanotb_retok_", dir=base)
+                    try:
+                        os.chmod(d, 0o755)
+                    except OSError:
+                        pass
+                    return d
         except OSError:
             continue
-    return tempfile.mkdtemp(prefix="nanotb_retok_")
+    d = tempfile.mkdtemp(prefix="nanotb_retok_")
+    try:
+        os.chmod(d, 0o755)
+    except OSError:
+        pass
+    return d
 
 
 def retokenize_corpus_parallel(
@@ -1842,7 +1867,7 @@ def compute_selection_plan(
     if one_win_per_sess:
         eff_L = np.minimum(lens, T).astype(np.float64)
     elif adaptive_multi_win:
-        warm = min(max(0, int(ctx_warmup)), T // 4)
+        warm = min(max(0, int(ctx_warmup)), max(1, T // 12))
         stride_eff = max(1, T - warm)
         k_win = np.where(lens <= T, 1, np.maximum(1, np.rint(lens / float(stride_eff)).astype(np.int64)))
         eff_L = np.where(lens <= T, lens.astype(np.float64), (k_win * T).astype(np.float64))
@@ -2144,6 +2169,57 @@ class GoldenEpochResampler:
         return keep
 
 
+class _ArgsSpanIndex:
+    """Exact token-level `<tool_args>` (`cat in {6, 7}`) positivity index using a 64-token block prefix sum."""
+    __slots__ = ("cats", "n", "blk_csum")
+
+    def __init__(self, cats_mmap: np.ndarray):
+        self.cats = cats_mmap
+        n = int(len(cats_mmap))
+        self.n = n
+        n_blk = (n + 63) >> 6
+        blk_csum = np.zeros(n_blk + 1, dtype=np.int32)
+        chunk_blks = 65536
+        acc = 0
+        for b0 in range(0, n_blk, chunk_blks):
+            b1 = min(n_blk, b0 + chunk_blks)
+            i0 = b0 << 6
+            i1 = min(n, b1 << 6)
+            sl = np.asarray(cats_mmap[i0:i1], dtype=np.uint8)
+            m = ((sl == 6) | (sl == 7)).astype(np.uint8)
+            rem = len(m) & 63
+            if rem:
+                m = np.pad(m, (0, 64 - rem))
+            bc = m.reshape(-1, 64).sum(axis=1, dtype=np.int32)
+            cs = np.cumsum(bc, dtype=np.int32) + acc
+            blk_csum[b0 + 1 : b1 + 1] = cs
+            acc = int(cs[-1])
+        self.blk_csum = blk_csum
+
+    def has_args(self, a: int, b: int) -> bool:
+        if a >= b:
+            return False
+        ba = (a + 63) >> 6
+        bb = b >> 6
+        cats = self.cats
+        if ba >= bb:
+            sl = cats[a:b]
+            return bool(np.any((sl == 6) | (sl == 7)))
+        if int(self.blk_csum[bb]) > int(self.blk_csum[ba]):
+            return True
+        la = ba << 6
+        if a < la:
+            sl = cats[a:la]
+            if np.any((sl == 6) | (sl == 7)):
+                return True
+        rb = bb << 6
+        if rb < b:
+            sl = cats[rb:b]
+            if np.any((sl == 6) | (sl == 7)):
+                return True
+        return False
+
+
 def build_arg_blk_pref(cats_mmap: np.ndarray) -> np.ndarray:
     """Builds exact 64-token-block `<tool_args>` (`cat in {6, 7}`) prefix sum (`int64`, ~9 MB for 75M tokens)."""
     total = int(len(cats_mmap))
@@ -2173,20 +2249,21 @@ def build_eval_aligned_bins(
     sess_indices=None,
     one_win_per_sess: bool = True,
     sess_hashes: np.ndarray = None,
-    ctx_warmup: int = 8192,
+    ctx_warmup: int = 2730,
     epoch: int = 0,
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
-    arg_qmc_win: bool = True,
+    arg_qmc_win: bool = False,
     arg_blk_pref: np.ndarray = None,
+    has_args_fn=None,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`).
-    When `arg_qmc_win=True`, weights `n_win` eval-aligned candidates by `(<tool_args> + 32.0)**0.75` via Weyl QMC.
+    When `has_args_fn` is provided, filters candidate windows to `<tool_args>`-positive spans with uniform derangement rotation.
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
     S = max(1, T // 2)
-    warm = min(max(0, int(ctx_warmup)), T // 4)
+    warm = min(max(0, int(ctx_warmup)), max(1, T // 12))
     n_pref = (len(arg_blk_pref) - 1) if arg_blk_pref is not None else 0
     full_bins = []
     short_segs = []
@@ -2206,7 +2283,26 @@ def build_eval_aligned_bins(
         elif one_win_per_sess:
             n_win = (n - T + S - 1) // S + 1
             hv = (int(sess_hashes[s_idx]) & 0x7FFFFFFF) if sess_hashes is not None else s_idx
-            if arg_qmc_win and arg_blk_pref is not None and n_pref > 0:
+            if has_args_fn is not None and n_win > 1:
+                cands = []
+                pos_cands = []
+                for w_i in range(n_win):
+                    if w_i == 0:
+                        lo_w, hi_w, sf_w = slo, slo + T, 0
+                    elif w_i == n_win - 1:
+                        lo_w, hi_w, sf_w = shi - T, shi, warm
+                    else:
+                        lo_c = w_i * S
+                        lo_w, hi_w, sf_w = slo + lo_c, slo + lo_c + T, warm
+                    if cands and lo_w == cands[-1][0]:
+                        continue
+                    cands.append((lo_w, hi_w, sf_w))
+                    if has_args_fn(lo_w + sf_w, hi_w):
+                        pos_cands.append((lo_w, hi_w, sf_w))
+                pool_c = pos_cands if pos_cands else cands
+                pick = pool_c[(ep_i + hv) % len(pool_c)]
+                full_bins.append([(s_idx, pick[0], pick[1], pick[2])])
+            elif arg_qmc_win and arg_blk_pref is not None and n_pref > 0:
                 cand_los = []
                 cand_wts = []
                 tot_wt = 0.0
@@ -2380,8 +2476,9 @@ def pack_epoch_sharded_bins(
     layer_windows=None,
     win_jitter: bool = False,
     adaptive_multi_win: bool = False,
-    arg_qmc_win: bool = True,
+    arg_qmc_win: bool = False,
     arg_blk_pref: np.ndarray = None,
+    has_args_fn=None,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -2394,6 +2491,7 @@ def pack_epoch_sharded_bins(
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
                 arg_qmc_win=arg_qmc_win, arg_blk_pref=arg_blk_pref,
+                has_args_fn=has_args_fn,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -2406,6 +2504,7 @@ def pack_epoch_sharded_bins(
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
                         arg_qmc_win=arg_qmc_win, arg_blk_pref=arg_blk_pref,
+                        has_args_fn=has_args_fn,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -2723,7 +2822,7 @@ class StageLoader:
     def _run(self):
         lane_ep = [self._cur_ep] * self.bl
         lane_pos = [self.ep_step] * self.bl
-        mb_seq = (self._cur_ep * 1000003 + self.ep_step) * self.bl
+        mb_seq = 0
         loader_step = self.start_step
         prim_bins_scheduled = 0
         T = self.T
@@ -3531,6 +3630,8 @@ def _run_main():
             tok_json_path=os.path.join(args.out, "custom_tok.json"),
             need_span_ref=bool(args.win_local_cats),
         )
+        args_span_idx = _ArgsSpanIndex(cats_mmap) if bool(args.arg_pos_win) else None
+        has_args_fn = args_span_idx.has_args if args_span_idx is not None else None
         arg_blk_pref = build_arg_blk_pref(cats_mmap) if bool(args.arg_qmc_win) else None
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
@@ -3592,7 +3693,7 @@ def _run_main():
                         est_wide64_prim = float(args.max_steps) * float(b_eff_h) * float(args.seq_len) * prim_sh
                     else:
                         raw_b_env = float(os.environ.get("SPEEDRUN_BUDGET_SECONDS", "0") or 0.0)
-                        hw_cap = max(60.0, raw_b_env - (180.0 if raw_b_env >= 7200.0 else 65.0)) if raw_b_env > 0.0 else 0.0
+                        hw_cap = max(60.0, raw_b_env - (180.0 if raw_b_env >= 7200.0 else 60.0)) if raw_b_env > 0.0 else 0.0
                         tw_est = float(args.target_train_wall) if float(args.target_train_wall) > 0.0 else hw_cap
                         if hw_cap > 0.0 and tw_est > 0.0:
                             tw_est = min(tw_est, hw_cap)
@@ -3748,11 +3849,17 @@ def _run_main():
                 B2 = B_final
                 T3 = T_final
                 B3 = B_final
-            stages = [
-                (T1, B1, float(args.stage1_end)),
-                (T2, B2, float(args.stage2_end)),
-                (T3, B3, 2.0),
-            ]
+            if (T2, B2) == (T3, B3):
+                stages = [
+                    (T1, B1, float(args.stage1_end)),
+                    (T2, B2, 2.0),
+                ]
+            else:
+                stages = [
+                    (T1, B1, float(args.stage1_end)),
+                    (T2, B2, float(args.stage2_end)),
+                    (T3, B3, 2.0),
+                ]
         else:
             stages = [(T_final, B_final, 2.0)]
 
@@ -3829,7 +3936,7 @@ def _run_main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         reserve_s = 0.0 if smoke_mode else float(args.post_reserve_s)
-        score_reserve_s = 0.0 if smoke_mode else (180.0 if raw_budget_s >= 7200.0 else 65.0)
+        score_reserve_s = 0.0 if smoke_mode else (180.0 if raw_budget_s >= 7200.0 else 60.0)
         wall_so_far = time.perf_counter() - t_wall0
         tw_t = torch.tensor([wall_so_far], dtype=torch.float32, device=device)
         if use_ddp:
@@ -4159,7 +4266,7 @@ def _run_main():
             phase_box = {"p2": (not use_two_phase)}
 
             def pack_fn(T_stage: int, ep: int):
-                cw = min(int(args.ctx_warmup), T_stage // 4)
+                cw = min(int(args.ctx_warmup), max(1, T_stage // 12))
                 use_p2 = phase_box["p2"]
                 res_cur = m_resampler_p2 if use_p2 else m_resampler_p1
                 ow_cur = bool(args.one_win_per_sess) if use_p2 else bool(args.p1_one_win)
@@ -4173,6 +4280,7 @@ def _run_main():
                     adaptive_multi_win=bool(args.adaptive_multi_win),
                     arg_qmc_win=bool(args.arg_qmc_win),
                     arg_blk_pref=arg_blk_pref,
+                    has_args_fn=has_args_fn,
                 )
 
             epoch_cache = {}
@@ -4651,6 +4759,20 @@ def _run_main():
                 dist.broadcast(ctrl_t, src=0)
             member_clock0 = float(ctrl_t.item())
 
+            if len(member_specs) == 1 and m_max_steps == 0 and raw_budget_s >= 300.0:
+                if rank == 0:
+                    ctrl_t[0] = float(time.perf_counter() - t_wall0)
+                if use_ddp:
+                    dist.broadcast(ctrl_t, src=0)
+                wall_after_warm = float(ctrl_t.item())
+                m_budget_s = max(30.0, eff_target_wall - wall_after_warm - reserve_s)
+                if rank == 0:
+                    print(
+                        f"[clock_post_warm] wall_after_warm={wall_after_warm:.1f}s "
+                        f"m_budget_s={m_budget_s:.1f}s target_wall={eff_target_wall:.1f}s reserve={reserve_s:.1f}s",
+                        flush=True,
+                    )
+
             step = 0
             stage_steps = 0
             stage_start_s = 0.0
@@ -5022,14 +5144,12 @@ def _run_main():
                 cand_names = []
                 if swa_n_tot >= 1:
                     cand_names.append("swa")
-                    cand_names.append("swa_sph")
+                    cand_names.append("swa_sph05")
                 if swa_late_n_tot >= 1:
                     cand_names.append("swa_late")
                 if ema_n_tot >= 1:
                     cand_names.append("ema_fast")
-                    cand_names.append("ema_slow")
-                    if swa_n_tot >= 1:
-                        cand_names.append("blend_swa_ema")
+                    cand_names.append("ema_slow_sph075")
 
                 cand_scores = {"final": bpb_final}
                 cand_syn = {"final": syn_final}

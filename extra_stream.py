@@ -748,50 +748,35 @@ def _tag_doc_slice(tagger, ids: np.ndarray, lo: int, hi: int, eos_id: int) -> np
     return out
 
 
-def _select_qmc_offset(full_cats: np.ndarray, L: int, T: int, doc_seq: int, rank: int, wid: int) -> int:
-    """`<tool_args>`-density Weyl QMC offset (`(arg_toks + 32.0)**0.75`) over eval-aligned candidate grid."""
+def _select_pos_window(full_cats: np.ndarray, L: int, T: int, doc_seq: int, rank: int, wid: int):
+    """Exact `<tool_args>`-positive window filter (`cat in {6, 7}`) + uniform Weyl rotation (`sf_warm = min(2730, T//12)`)."""
     if L <= T:
-        return 0
-    S = max(1, T // 2)
-    warm = min(8192, T // 4)
-    n_win = (L - T + S - 1) // S + 1
+        return 0, 0
+    S_w = max(1, T // 2)
+    n_win = (L - T + S_w - 1) // S_w + 1
+    sf_warm = min(2730, max(1, T // 12))
+    cands = []
+    pos_cands = []
     n_b = len(full_cats)
-    if n_b < 64:
-        return int(((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0 * (L - T))
-    is_a = ((full_cats == 6) | (full_cats == 7)).astype(np.uint8)
-    rem = n_b & 63
-    if rem:
-        is_a = np.pad(is_a, (0, 64 - rem))
-    cs64 = np.empty((len(is_a) >> 6) + 1, dtype=np.int64)
-    cs64[0] = 0
-    np.cumsum(is_a.reshape(-1, 64).sum(axis=1, dtype=np.int64), out=cs64[1:])
-    n_cs = len(cs64) - 1
-    cand_los = []
-    cand_wts = []
-    tot_wt = 0.0
     for w_i in range(n_win):
         if w_i == 0:
-            lo_c = 0
+            ow, sfw = 0, 0
         elif w_i == n_win - 1:
-            lo_c = max(1, L - T)
+            ow, sfw = L - T, sf_warm
         else:
-            lo_c = min(max(1, L - T), w_i * S)
-        sf_c = 0 if lo_c == 0 else min(warm, lo_c)
-        b0 = min(n_cs, (lo_c + sf_c) >> 6)
-        b1 = min(n_cs, (lo_c + T + 63) >> 6)
-        arg_toks = max(0, int(cs64[b1]) - int(cs64[b0]))
-        wt_c = (float(arg_toks) + 32.0) ** 0.75
-        tot_wt += wt_c
-        cand_los.append(lo_c)
-        cand_wts.append(tot_wt)
-    u_qmc = ((doc_seq * _GOLDEN) + 0.13 * rank + 0.07 * wid) % 1.0
-    target_w = u_qmc * tot_wt
-    pick_i = n_win - 1
-    for w_i, cw_v in enumerate(cand_wts):
-        if cw_v >= target_w:
-            pick_i = w_i
-            break
-    return int(cand_los[pick_i])
+            ow, sfw = w_i * S_w, sf_warm
+        if cands and ow == cands[-1][0]:
+            continue
+        cands.append((ow, sfw))
+        lo_chk = min(n_b, ow + sfw)
+        hi_chk = min(n_b, ow + T)
+        if hi_chk > lo_chk:
+            sl_c = full_cats[lo_chk:hi_chk]
+            if np.any((sl_c == 6) | (sl_c == 7)):
+                pos_cands.append((ow, sfw))
+    pool_c = pos_cands if pos_cands else cands
+    phase = ((doc_seq * _GOLDEN) + 0.13 * rank + 0.07 * wid) % 1.0
+    return pool_c[min(len(pool_c) - 1, int(phase * len(pool_c)))]
 
 
 def _run_outproc_worker(cfg_path: str) -> None:
@@ -939,7 +924,7 @@ def _run_outproc_worker(cfg_path: str) -> None:
 
             if L >= T:
                 if L == T:
-                    off = 0
+                    off, sf = 0, 0
                     w_ids = ids[:T].astype(np.int32, copy=True)
                     w_cats = _tag_doc_slice(tagger, ids, 0, T, eos_id)
                 else:
@@ -949,7 +934,7 @@ def _run_outproc_worker(cfg_path: str) -> None:
                     else:
                         full_cats = np.zeros(0, dtype=np.uint8)
                         full_ref = np.empty(0, dtype=np.int32)
-                    off = _select_qmc_offset(full_cats, L, T, doc_seq, rank, wid)
+                    off, sf = _select_pos_window(full_cats, L, T, doc_seq, rank, wid)
                     w_ids = ids[off : off + T].astype(np.int32, copy=True)
                     w_cats = np.zeros(T, dtype=np.uint8)
                     c_hi = min(off + T, n_body)
@@ -962,17 +947,8 @@ def _run_outproc_worker(cfg_path: str) -> None:
                         else:
                             w_cats[:L_sl] = full_cats[off:c_hi]
                 w_elig = np.ones(T, dtype=np.uint8)
-                if off > 0:
-                    sf = min(8192, T // 4, off)
-                    min_warm = min(max(8, T >> 4), sf)
-                    w_elig[:min_warm] = 0
-                    r_len = sf - min_warm
-                    if r_len > 0:
-                        base_c = w_cats[min_warm:sf] & 0x0F
-                        m_non7 = base_c != 7
-                        w_elig[min_warm:sf] = m_non7.astype(np.uint8)
-                        q = np.clip((4 + (12 * np.arange(r_len, dtype=np.int32)) // max(1, r_len)), 4, 15).astype(np.uint8)
-                        w_cats[min_warm:sf] = np.where(m_non7, (q << 4) | base_c, 0).astype(np.uint8)
+                if sf > 0:
+                    w_elig[:sf] = 0
                 _emit_window(w_ids, w_cats, w_elig)
             else:
                 cats = _tag_doc_slice(tagger, ids, 0, L, eos_id)
@@ -1156,6 +1132,10 @@ class ExtraWindowStream:
             f"{int(time.time() * 1000) % 10000000}"
         )
         os.makedirs(ring_dir, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(ring_dir, 0o700)
+        except OSError:
+            pass
         self._ring_dir = ring_dir
 
         tok_json_path = os.path.join(ring_dir, "tok.json")
