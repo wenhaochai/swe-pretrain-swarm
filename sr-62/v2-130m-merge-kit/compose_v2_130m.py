@@ -58,7 +58,7 @@ GROUP_D_BLOBS = {
         ("95453f530", "sr-53/v2-130m-g5-attnres/inkling_attnres_v2.py", "inkling_attnres_v2.py"),
     ],
     "g6_optim": [
-        ("ca49de5b5", "sr-53/v2-130m-g6-optim/optim_zero1.py", "optim_zero1.py"),
+        ("c15a32abb", "sr-68/v2-130m-merge-kit/opt_kernels/g6_optim_zero1.py", "optim_zero1.py"),
     ],
 }
 
@@ -66,6 +66,7 @@ ALL_FLAGS = (
     # Quality & Data candidates
     "doc_pack",        # #685d63c (sr-62): <eos>-isolated CSR document-boundary window packing
     "d1_res1",         # #1b89425 (sr-52): 100% primary --data/train + extra/* resolved == 1 filtering
+    "d1b_target_domain", # #5b92293 (sr-19): dynamic repo_key & language target-domain filtering on extra/*
     "d2_cooldown",     # #5262eb8 (sr-28): 5-tier dynamic source discovery + WSD domain-annealed window curriculum
     "d2a_schemamix",   # #77ab855 (sr-19): 100% primary + schema-matched Tier 2 -> Tier 1 resolved == 1 pool
     "d2b_upsample",    # #d99c742 (sr-43): 100% primary <=3x Zone P + schema-matched Zone E + [0.58,0.76] primary cooldown
@@ -75,6 +76,8 @@ ALL_FLAGS = (
     "d5b_cw12",        # #6465da3 (sr-38): all-category cropped-prefix cold-start mask (crop_warm = T // 12, ao = 0)
     "d8_sysmacro",     # #d6ac16e (sr-66): encode-only SystemBodyMacro (max 16 bodies, keep in BPE)
     "d9_hygiene",      # #ea5f55d (sr-68): Stage 1-2 in-place dead-span target hygiene (cat 10/11 + [0.75,0.85] ramp)
+    "d_skg",           # #d-skg (sr-39): empirical target-schema tool & key gating in ToolArgsTokenTagger
+    "smem_49k",        # #a8580bc (sr-35): SM90 2048-aligned CopyTikTok target_vocab 32768 -> 49152
     "snake_qfix",      # #f11bb0c (sr-35): bounded snake_case + RFC-8259 quote-escape-safe pre-tokenizer
     "homoconj_bpe",    # #ef00f06 (sr-24): round-robin 60% <tool_call> + 30% RFC-8259 conjugate BPE corpus
     "gutter_indent",   # #e082a43 (sr-48): indented cat -n gutter escape conjugate + 2-gram copy-source fusion
@@ -82,6 +85,8 @@ ALL_FLAGS = (
     "repo_pwl",        # #6a6496a-clean (sr-59): JSON-metadata-only alpha=0.50 inverse-sqrt SWE repo power-law loss weights
     "w_res0",          # #10120ef (sr-38): assistant-category w_res0=0.16 downweighting on resolved <= 0 trajectories
     "lex_idcore",      # #265e367 (sr-48): delimiter-trimmed identifier core DualSurface
+    "dirpmi_d4",       # #d3d3477 (sr-46): Empirical-Bayes Directed +1 PPMI SVD init on [0 : D//4]
+    "emb_slice_adamh", # #3961812 (sr-65): 4-channel DualSurface SliceRowEq-AdamH=0.015 (emb_wd=0.0)
     "ls_nonargs",      # #cbc4645 (sr-40): O(N*D) exact FP32 uniform label smoothing=0.10 strictly on non-tool_args
     "o1_swa_sph05",    # #99a2ea7 (sr-27): spherical tail SWA over t_frac in [0.80, 1.00]
     "o1b_pema_sph075", # #0564b38 (sr-20): spherical EDM2 Power-EMA gamma=2.50 over [0.78, 1.00]
@@ -106,6 +111,7 @@ ALL_FLAGS = (
     "g4_dynsconv",     # #78c22bd (sr-53): single-pass SM90 Triton dyn_sconv + dyn_sconv_bwd
     "g5_attnres",      # #4da91f2 (sr-53): single-CTA 3-way BlockAttnRes+RMSNorm & zero-spill SM90 occupancy
     "g6_optim",        # #8ed9bfb (sr-53): flat-slab ZeRO-1 reduce_scatter/all_gather + sq_muon + Triton pack/unpack
+    "g7_stepsync",     # #5d144c0 (sr-53): zero-sync step orchestration, Triton doc_meta & micro-prep, compiled MTP
 )
 
 
@@ -126,19 +132,19 @@ def build_variant(out_dir: str, active: set[str], seed: int, variant_name: str, 
     unknown = active - set(ALL_FLAGS)
     if unknown:
         raise ValueError(f"Unknown flags: {sorted(unknown)}")
-    pool_flags = active & {"d1_res1", "d2_cooldown", "d2a_schemamix", "d2b_upsample"}
+    pool_flags = active & {"d1_res1", "d1b_target_domain", "d2_cooldown", "d2a_schemamix", "d2b_upsample"}
     if len(pool_flags) > 1:
         raise ValueError(f"Choose at most one source pool/curriculum builder, got {sorted(pool_flags)}")
-    if "w_res0" in active and (active & {"d1_res1", "d2a_schemamix", "d2b_upsample"}):
-        raise ValueError("w_res0 is incompatible with res1-filtered pool builders (d1_res1, d2a_schemamix, d2b_upsample)")
+    if "w_res0" in active and (active & {"d1_res1", "d1b_target_domain", "d2a_schemamix", "d2b_upsample"}):
+        raise ValueError("w_res0 is incompatible with pool builders (d1_res1, d1b_target_domain, d2a_schemamix, d2b_upsample)")
     if "o1_swa_sph05" in active and "o1b_pema_sph075" in active:
         raise ValueError("Choose at most one checkpoint averaging export: o1_swa_sph05 or o1b_pema_sph075")
     if "d4_wincopyfix" in active and "d4_wincats" in active:
         raise ValueError("Choose at most one D4 variant: d4_wincopyfix or d4_wincats")
     if "d5_cropwarm" in active and "d5b_cw12" in active:
         raise ValueError("Choose at most one D5 variant: d5_cropwarm or d5b_cw12")
-    if "k3_no_dualsurf" in active and "lex_idcore" in active:
-        raise ValueError("k3_no_dualsurf and lex_idcore are mutually exclusive")
+    if "k3_no_dualsurf" in active and ("lex_idcore" in active or "emb_slice_adamh" in active):
+        raise ValueError("k3_no_dualsurf is mutually exclusive with lex_idcore and emb_slice_adamh")
 
     if os.path.exists(out_dir):
         shutil.rmtree(out_dir)
@@ -151,6 +157,108 @@ def build_variant(out_dir: str, active: set[str], seed: int, variant_name: str, 
                 content = _git_blob(rev, repo_path)
                 with open(os.path.join(out_dir, dst_name), "w", encoding="utf-8") as f:
                     f.write(content)
+
+    if "emb_slice_adamh" in active and "g6_optim" not in active:
+        oz_emb = _git_blob("c15a32abb", "sr-68/v2-130m-merge-kit/base_fast/optim_zero1.py")
+        with open(os.path.join(out_dir, "optim_zero1.py"), "w", encoding="utf-8") as f:
+            f.write(oz_emb)
+
+    if "g7_stepsync" in active:
+        isf_src = _git_blob("bd9c1cf71", "sr-53/v2-130m-d-joint/inkling_step_fused.py")
+        isf_src = _replace_once(
+            isf_src,
+            "        W_LUT_PTR,\n        PHI_LUT_PTR,",
+            "        W_LUT_PTR,\n        AMASK_LUT_PTR,\n        PHI_LUT_PTR,",
+            "g7_isf_amask_arg",
+        )
+        isf_src = _replace_once(
+            isf_src,
+            "        is_args0 = (cat0 == 6) | (cat0 == 7)\n"
+            "        a0 = tl.where(valid0 & is_args0, 1.0, 0.0)",
+            "        am0_raw = tl.load(AMASK_LUT_PTR + cat0, mask=m0, other=0.0)\n"
+            "        a0 = tl.where(valid0, am0_raw, 0.0)",
+            "g7_isf_amask_kernel",
+        )
+        isf_src = _replace_once(
+            isf_src,
+            "        phi_lut_gpu: torch.Tensor,\n    ):",
+            "        phi_lut_gpu: torch.Tensor,\n        args_mask_lut: torch.Tensor,\n    ):",
+            "g7_isf_ws_init_sig",
+        )
+        isf_src = _replace_once(
+            isf_src,
+            "        self.phi_lut_gpu = phi_lut_gpu.contiguous()\n",
+            "        self.phi_lut_gpu = phi_lut_gpu.contiguous()\n"
+            "        self.args_mask_lut = args_mask_lut.to(device=device, dtype=torch.float32).contiguous()\n",
+            "g7_isf_ws_init_attr",
+        )
+        isf_src = _replace_once(
+            isf_src,
+            "                w_lut_use,\n                self.phi_lut_gpu,",
+            "                w_lut_use,\n                self.args_mask_lut,\n                self.phi_lut_gpu,",
+            "g7_isf_ws_call_arg",
+        )
+        isf_src = _replace_once(
+            isf_src,
+            "        a_mask_m.copy_(((cat_idx == 6) | (cat_idx == 7)).to(torch.float32) * vf)",
+            "        a_mask_m.copy_(self.args_mask_lut.index_select(0, cat_idx) * vf)",
+            "g7_isf_ws_fallback",
+        )
+        with open(os.path.join(out_dir, "inkling_step_fused.py"), "w", encoding="utf-8") as f:
+            f.write(isf_src)
+
+        with open(os.path.join(out_dir, "model.py"), "r", encoding="utf-8") as f:
+            m_src = f.read()
+        m_src = _replace_once(
+            m_src,
+            "try:\n    import inkling_static_sconv\nexcept ImportError:\n    inkling_static_sconv = None\n",
+            "try:\n    import inkling_static_sconv\nexcept ImportError:\n    inkling_static_sconv = None\n\n"
+            "try:\n    import inkling_step_fused as _ISF\nexcept ImportError:\n    _ISF = None\n",
+            "g7_model_import_isf",
+        )
+        m_src = _replace_once(
+            m_src,
+            "def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float):\n"
+            "    \"\"\"Precompute per-token document bounds, log-position scale, and 3-lag same-document masks without host sync.\"\"\"\n"
+            "    device = cu_seqlens.device",
+            "def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float):\n"
+            "    \"\"\"Precompute per-token document bounds, log-position scale, and 3-lag same-document masks without host sync.\"\"\"\n"
+            "    if _ISF is not None and _ISF._use_triton(cu_seqlens) and 0 < int(n_tokens) and int(cu_seqlens.numel()) - 1 < (1 << 20):\n"
+            "        return _ISF.build_doc_meta_triton(cu_seqlens, n_tokens, n_floor, alpha)\n"
+            "    device = cu_seqlens.device",
+            "g7_model_doc_meta",
+        )
+        m_src = _replace_once(
+            m_src,
+            "        hidden_states = rms_norm(x_emb, self.embed_norm, eps).to(act_dt)\n"
+            "        if self.smear_proj is not None:\n"
+            "            g_sm = 0.20 * torch.sigmoid(\n"
+            "                F.linear(hidden_states, self.smear_proj.unsqueeze(0).to(act_dt)).float() + self.smear_bias.float()\n"
+            "            )\n"
+            "            if hidden_states.shape[0] > 1:\n"
+            "                prev_h = F.pad(hidden_states[:-1].float() * same1, (0, 0, 1, 0))\n"
+            "            else:\n"
+            "                prev_h = torch.zeros_like(hidden_states, dtype=torch.float32)\n"
+            "            hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(act_dt)",
+            "        if self.smear_proj is not None and _ISF is not None:\n"
+            "            hidden_states = _ISF.run_embed_norm_and_smear(\n"
+            "                x_emb, self.embed_norm, self.smear_proj, self.smear_bias, same1, eps, act_dt\n"
+            "            )\n"
+            "        else:\n"
+            "            hidden_states = rms_norm(x_emb, self.embed_norm, eps).to(act_dt)\n"
+            "            if self.smear_proj is not None:\n"
+            "                g_sm = 0.20 * torch.sigmoid(\n"
+            "                    F.linear(hidden_states, self.smear_proj.unsqueeze(0).to(act_dt)).float() + self.smear_bias.float()\n"
+            "                )\n"
+            "                if hidden_states.shape[0] > 1:\n"
+            "                    prev_h = F.pad(hidden_states[:-1].float() * same1, (0, 0, 1, 0))\n"
+            "                else:\n"
+            "                    prev_h = torch.zeros_like(hidden_states, dtype=torch.float32)\n"
+            "                hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(act_dt)",
+            "g7_model_embed_smear",
+        )
+        with open(os.path.join(out_dir, "model.py"), "w", encoding="utf-8") as f:
+            f.write(m_src)
 
     # --- 1. data_prep.py ---
     if "doc_pack" in active:
@@ -1643,9 +1751,19 @@ def _mask_cropped_prefix_nonargs_inplace(
 
     pool_mode = (
         "d1" if "d1_res1" in active
-        else ("d2a" if "d2a_schemamix" in active else ("d2b" if "d2b_upsample" in active else None))
+        else (
+            "d1b" if "d1b_target_domain" in active
+            else ("d2a" if "d2a_schemamix" in active else ("d2b" if "d2b_upsample" in active else None))
+        )
     )
     if pool_mode is not None:
+        if pool_mode == "d1b":
+            _d1b_blob = _git_blob("2ed315dab", "sr-19/v2_130m_d1b_s0/data_prep.py")
+            d1b_extra_helpers = _d1b_blob[
+                _d1b_blob.index("_RE_HDR_REPO = ") : _d1b_blob.index("def _encode_one_source_task(")
+            ]
+        else:
+            d1b_extra_helpers = ""
         pool_tag_call = (
             "tagger.tag_session_slice(ids_no_eos, 0, L, encode_think_src_as_9=True)"
             if "d4_wincats" in active
@@ -1662,7 +1780,7 @@ def _mask_cropped_prefix_nonargs_inplace(
             else "            tc_frac=0.10,\n"
         )
         pool_docpack = "True" if "doc_pack" in active else "False"
-        pool_helpers_and_store = f'''
+        pool_helpers_and_store = d1b_extra_helpers + f'''
 _RE_FAST_RES = re.compile(rb'"resolved"\\s*:\\s*(-?\\d+|true|false|null)')
 
 
@@ -1812,13 +1930,16 @@ def _encode_pool_shard_task(task: dict) -> dict:
     hi_idx = int(task["hi_idx"])
     cand_mode = str(task["cand_mode"])
     cand_hi = int(task["cand_hi"])
+    require_repo = bool(task.get("require_repo", False))
+    target_langs_set = set(task.get("target_langs", ()))
+    target_langs_bytes = {{s.encode("utf-8") for s in target_langs_set}}
     tmp_dir = str(task["tmp_dir"])
     u16_out_path = os.path.join(tmp_dir, f"shard_{{tid:03d}}.u16")
     u8_out_path = os.path.join(tmp_dir, f"shard_{{tid:03d}}.u8")
     meta_out_path = os.path.join(tmp_dir, f"shard_{{tid:03d}}.meta.npy")
 
     scan_tbl = np.load(str(task["scan_npy"]))  # shape (M, 3): [loc_idx, in_base, ppos]
-    if len(scan_tbl) == 0 and cand_mode not in ("all", "res1"):
+    if len(scan_tbl) == 0 and cand_mode not in ("all", "res1", "dom_filter"):
         open(u16_out_path, "wb").close()
         open(u8_out_path, "wb").close()
         np.save(meta_out_path, np.zeros((0, 4), dtype=np.int64))
@@ -1940,6 +2061,18 @@ def _encode_pool_shard_task(task: dict) -> dict:
                         elif cand_mode == "all":
                             rec = json.loads(raw_ln)
                             keep_c = True
+                        elif cand_mode == "dom_filter":
+                            fast_m = _fast_header_domain(raw_ln, require_repo, target_langs_bytes)
+                            if fast_m is False and not in_b:
+                                continue
+                            rec = json.loads(raw_ln)
+                            keep_c = (
+                                fast_m
+                                if fast_m is not None
+                                else _record_matches_domain(rec, require_repo, target_langs_set)
+                            )
+                            if not in_b and not keep_c:
+                                continue
                         else:  # cand_mode == "res1"
                             if not in_b:
                                 known, is_r1 = _fast_header_resolved(raw_ln)
@@ -2185,16 +2318,22 @@ def _append_pool_passes(
         ctok_r0.save(ctok_out_path)
         fit_s = round(time.perf_counter() - t_fit, 2)
         tier_map_r0 = _probe_pool_source_tiers(train_dir, tok_json, sources)
+        dom_plan_r0 = (
+            _infer_target_domain_plan(train_dir, sources)
+            if ("{pool_mode}" == "d1b" and not is_cpu_only)
+            else {{"active": False, "require_repo": False, "target_langs": [], "est_tok_share": 1.0, "src_modes": {{}}, "src_shares": {{}}}}
+        )
         tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
-        meta_bcast = [tmp_dir, fit_s, tier_map_r0]
+        meta_bcast = [tmp_dir, fit_s, tier_map_r0, dom_plan_r0]
     else:
-        meta_bcast = [None, 0.0, None]
+        meta_bcast = [None, 0.0, None, None]
 
     if use_ddp:
         dist.broadcast_object_list(meta_bcast, src=0)
     tmp_dir = str(meta_bcast[0])
     fit_s = float(meta_bcast[1])
     tier_map: dict[int, dict] = {{int(k): v for k, v in dict(meta_bcast[2]).items()}}
+    dom_plan: dict = dict(meta_bcast[3])
     ctok = M.CopyTikTok.load(ctok_out_path)
 
     src_counts = [int(s["sessions"]) for s in sources]
@@ -2208,6 +2347,10 @@ def _append_pool_passes(
         k_sess = max(1, min(N_sess, int(round(eff_frac * N_sess))))
 
     pool_mode_cur = "{pool_mode}"
+    dom_active_d1b = bool(dom_plan.get("active", False)) and (pool_mode_cur == "d1b") and (not is_cpu_only)
+    require_repo_d1b = bool(dom_plan.get("require_repo", False))
+    target_langs_d1b = list(dom_plan.get("target_langs", []))
+    src_modes_d1b: dict[int, str] = {{int(k): str(v) for k, v in dict(dom_plan.get("src_modes", {{}})).items()}}
     n_oh_est = sum(int(tier_map[int(s["sk"])]["res1_est"]) for s in sources if int(tier_map[int(s["sk"])]["tier"]) in (1, 2))
     n_r1_all_est = sum(int(tier_map[int(s["sk"])]["res1_est"]) for s in sources)
     f_d1_est = max(0.05, float(n_r1_all_est) / float(max(1, N_sess)))
@@ -2215,6 +2358,9 @@ def _append_pool_passes(
     if pool_mode_cur == "d1":
         cand_frac_d1 = 1.0 if is_cpu_only else min(1.0, 1.35 * ((float(k_sess) + 64.0) / float(max(1, N_sess))) / f_d1_est)
         k_cand_d1 = max(k_sess, min(N_sess, int(round(cand_frac_d1 * N_sess))))
+    elif pool_mode_cur == "d1b":
+        est_share_d1b = max(0.15, float(dom_plan.get("est_tok_share", 1.0)))
+        k_cand_d1b = min(N_sess, max(k_sess + 512, int(math.ceil((k_sess / est_share_d1b) * 1.28)))) if dom_active_d1b else k_sess
     elif pool_mode_cur == "d2a":
         if is_cpu_only:
             cand_prefix_d2a = 1.0
@@ -2267,6 +2413,23 @@ def _append_pool_passes(
                 cand_cap = n_sk if has_res1 else 0
                 n_sh = 2 if (int(s["size_bytes"]) >= (1700 << 20) and n_sk >= 4096) else 1
                 active_src = in_base_src | ((ppos_src < k_cand_d1) if has_res1 else False)
+        elif pool_mode_cur == "d1b":
+            c_m_d1b = src_modes_d1b.get(sk, "all") if dom_active_d1b else "all"
+            if c_m_d1b == "skip":
+                cand_mode = "none"
+                cand_cap = 0
+                n_sh = 1
+                active_src = in_base_src
+            elif c_m_d1b == "all":
+                cand_mode = "all"
+                cand_cap = n_sk
+                n_sh = 4 if (sk == 0 and n_sk >= 4096) else (2 if (str(s["kind"]) == "gz" and int(s["size_bytes"]) >= (3 << 30) and n_sk >= 64) else 1)
+                active_src = in_base_src | (ppos_src < k_cand_d1b)
+            else:
+                cand_mode = "dom_filter"
+                cand_cap = n_sk
+                n_sh = 2 if (str(s["kind"]) == "gz" and int(s["size_bytes"]) >= (3 << 30) and n_sk >= 64) else 1
+                active_src = in_base_src | (ppos_src < k_cand_d1b)
         elif pool_mode_cur == "d2a":
             if tier == 3:
                 cand_mode = "all"
@@ -2320,7 +2483,7 @@ def _append_pool_passes(
             sh_m = (act_locs >= lo_i) & (act_locs < hi_i)
             sh_locs = act_locs[sh_m]
             sh_scan = np.stack([sh_locs, act_in_b[sh_m], act_ppos[sh_m]], axis=1) if len(sh_locs) > 0 else np.zeros((0, 3), dtype=np.int64)
-            cand_hi = min(hi_i, cand_cap) if cand_mode in ("all", "res1") else (hi_i if cand_mode == "base_only" else lo_i)
+            cand_hi = min(hi_i, cand_cap) if cand_mode in ("all", "res1", "dom_filter") else (hi_i if cand_mode == "base_only" else lo_i)
             scan_npy = os.path.join(tmp_dir, f"scan_{{tid_counter:03d}}.npy")
             if rank == 0:
                 np.save(scan_npy, sh_scan)
@@ -2340,6 +2503,8 @@ def _append_pool_passes(
                 "hi_idx": hi_i,
                 "cand_mode": cand_mode,
                 "cand_hi": cand_hi,
+                "require_repo": require_repo_d1b,
+                "target_langs": target_langs_d1b,
                 "ctok_path": ctok_out_path,
                 "tok_json": tok_json,
                 "tmp_dir": tmp_dir,
@@ -2438,7 +2603,7 @@ def _append_pool_passes(
             total_win_cpu = max(1, int(np.sum(stream_len) // T))
             custom_win_order = np.random.default_rng(int(seed) + 42).permutation(total_win_cpu).astype(np.int64)
             d2b_zone_bounds = (total_win_cpu, total_win_cpu, total_win_cpu)
-    elif pool_mode_cur == "d1":
+    elif pool_mode_cur in ("d1", "d1b"):
         cand_rows = []
         for tid, meta_arr in enumerate(shard_metas):
             sk = shard_sk_map[tid]
@@ -3030,38 +3195,192 @@ def _attach_stream_repo_powerlaw(
             "repo_pwl_attach_call",
         )
 
+    if "d_skg" in active:
+        _skg_blob = _git_blob("4126794e1", "sr-39/v2_130m_skg_s0/data_prep.py")
+        _skg_consts = _skg_blob[
+            _skg_blob.index("_TOOL_JSON_RE = ") : _skg_blob.index("_EMPTY_ARGS_TC_RE = ")
+        ]
+        _skg_helpers = _skg_blob[
+            _skg_blob.index("def _skip_json_value(") : _skg_blob.index("class ToolArgsTokenTagger:")
+        ]
+        _skg_tag_block = _skg_blob[
+            _skg_blob.index("                    is_sc = valid_tok & (last_b >= pos)")
+            : _skg_blob.index("\n\n                full_cat[c_start : q + 1] = loc_cat")
+        ]
+        dp_src = _replace_once(
+            dp_src,
+            "_EMPTY_ARGS_TC_RE = re.compile(\n",
+            _skg_consts + "_EMPTY_ARGS_TC_RE = re.compile(\n",
+            "d_skg_consts",
+        )
+        dp_src = _replace_once(
+            dp_src,
+            "class ToolArgsTokenTagger:\n",
+            _skg_helpers + "class ToolArgsTokenTagger:\n",
+            "d_skg_helpers",
+        )
+        dp_src = _replace_once(
+            dp_src,
+            "    def __init__(self, tok: M.CopyTikTok):\n",
+            "    def __init__(\n"
+            "        self,\n"
+            "        tok: M.CopyTikTok,\n"
+            "        *,\n"
+            "        use_skg: bool = False,\n"
+            "        is_swe_source: bool = True,\n"
+            "        valid_tools_b: frozenset[bytes] | None = None,\n"
+            "        valid_keys_b: frozenset[bytes] | None = None,\n"
+            "    ):\n",
+            "d_skg_tagger_sig",
+        )
+        dp_src = _replace_once(
+            dp_src,
+            "        self.conj_stats = conj_stats\n",
+            "        self.conj_stats = conj_stats\n"
+            "        self.is_swe_source = bool(is_swe_source)\n"
+            "        self.valid_tools_b = valid_tools_b if valid_tools_b is not None else frozenset()\n"
+            "        self.valid_keys_b = valid_keys_b if valid_keys_b is not None else frozenset()\n"
+            "        self.use_skg = bool(use_skg) and (\n"
+            "            (not self.is_swe_source) or (bool(self.valid_tools_b) and bool(self.valid_keys_b))\n"
+            "        )\n",
+            "d_skg_tagger_attrs",
+        )
+        dp_src = _replace_once(
+            dp_src,
+            "                    tc_spans = [(m.start(), m.end()) for m in TOOL_B.finditer(b_raw, pos)]\n"
+            "                    arg_spans = [(m.start(1), m.end(1)) for m in ARGS_B.finditer(b_raw, pos)]\n"
+            "                    is_sc = valid_tok & (last_b >= pos)\n"
+            "                    if tc_spans:\n"
+            "                        ts_arr = np.array([x[0] for x in tc_spans], dtype=np.int64)\n"
+            "                        te_arr = np.array([x[1] for x in tc_spans], dtype=np.int64)\n"
+            "                        jt = np.searchsorted(ts_arr, last_b, side=\"right\") - 1\n"
+            "                        is_tc = is_sc & (jt >= 0) & (last_b < te_arr[np.clip(jt, 0, None)])\n"
+            "                        body_cat[is_tc] = 5\n"
+            "                    if arg_spans:\n"
+            "                        s_arr = np.array([x[0] for x in arg_spans], dtype=np.int64)\n"
+            "                        e_arr = np.array([x[1] for x in arg_spans], dtype=np.int64)\n"
+            "                        j = np.searchsorted(s_arr, last_b, side=\"right\") - 1\n"
+            "                        is_arg = is_sc & (j >= 0) & (last_b < e_arr[np.clip(j, 0, None)])\n"
+            "                        body_cat[is_arg] = 6",
+            _skg_tag_block,
+            "d_skg_tag_block",
+        )
+        dp_src = _replace_once(
+            dp_src,
+            "        ctok_r0.save(ctok_out_path)\n",
+            "        ctok_r0.save(ctok_out_path)\n"
+            "        _skg_r0 = (\n"
+            "            list(discover_target_schema(src_toks, src_offs, src_dec, sample_sessions=(128 if is_cpu_only else 512)))\n"
+            "            if len(src_offs) > 0\n"
+            "            else [[], []]\n"
+            "        )\n",
+            "d_skg_r0_discover",
+        )
+        dp_src = _replace_once(
+            dp_src,
+            "    ctok = M.CopyTikTok.load(ctok_out_path)\n",
+            "    ctok = M.CopyTikTok.load(ctok_out_path)\n"
+            "    skg_bcast = _skg_r0 if rank == 0 else [None, None]\n"
+            "    if use_ddp:\n"
+            "        dist.broadcast_object_list(skg_bcast, src=0)\n"
+            "    valid_tools_s = list(skg_bcast[0] or [])\n"
+            "    valid_keys_s = list(skg_bcast[1] or [])\n",
+            "d_skg_bcast",
+        )
+        _cnt_td = dp_src.count("\"ctok_path\": ctok_out_path,")
+        if _cnt_td not in (1, 2):
+            raise RuntimeError(f"[d_skg_task_dict] expected 1 or 2 matches, found {_cnt_td}")
+        dp_src = dp_src.replace(
+            "\"ctok_path\": ctok_out_path,",
+            "\"ctok_path\": ctok_out_path, \"use_skg\": True, \"valid_tools_s\": valid_tools_s, \"valid_keys_s\": valid_keys_s,",
+        )
+        _cnt_tg = dp_src.count("    tagger = ToolArgsTokenTagger(ctok)\n")
+        if _cnt_tg not in (1, 2):
+            raise RuntimeError(f"[d_skg_worker_tagger] expected 1 or 2 matches, found {_cnt_tg}")
+        dp_src = dp_src.replace(
+            "    tagger = ToolArgsTokenTagger(ctok)\n",
+            "    _vt_s = list(task.get(\"valid_tools_s\", ()))\n"
+            "    _vk_s = frozenset(task.get(\"valid_keys_s\", ()))\n"
+            "    _is_swe = True if (sk == 0 or kind == \"bin\" or not _vk_s) else bool(measure_gz_target_key_rate(str(task[\"gz_path\"]), _vk_s, sample_lines=64) >= 0.15)\n"
+            "    tagger = ToolArgsTokenTagger(\n"
+            "        ctok,\n"
+            "        use_skg=bool(task.get(\"use_skg\", False)),\n"
+            "        is_swe_source=_is_swe,\n"
+            "        valid_tools_b=frozenset(s.encode(\"utf-8\") for s in _vt_s),\n"
+            "        valid_keys_b=frozenset(s.encode(\"utf-8\") for s in _vk_s),\n"
+            "    )\n",
+        )
+
+    if "smem_49k" in active:
+        dp_src = _replace_once(
+            dp_src,
+            "    target_vocab: int = 32768,",
+            "    target_vocab: int = 49152,",
+            "smem_49k_def_vocab",
+        )
+        dp_src = _replace_once(
+            dp_src,
+            "        vocab_size = min(int(target_vocab), ((nxt + 127) // 128) * 128)",
+            "        vocab_size = min(int(target_vocab), ((nxt + 2047) // 2048) * 2048)",
+            "smem_49k_align_2048",
+        )
+        dp_src = _replace_once(
+            dp_src,
+            "            target_vocab=32768,",
+            "            target_vocab=49152,",
+            "smem_49k_call_vocab",
+        )
+
     with open(os.path.join(out_dir, "data_prep.py"), "w", encoding="utf-8") as f:
         f.write(dp_src)
 
-    # --- 2. lexical.py (exact sr-48 #265e367 _TRIM_PUNCT, composes on stock OR G2b lexical.py) ---
-    if "lex_idcore" in active:
+    # --- 2. lexical.py (exact sr-48 #265e367 _TRIM_PUNCT + sr-46 #d3d3477 dirpmi_d4, composes on stock OR G2b lexical.py) ---
+    if "lex_idcore" in active or "dirpmi_d4" in active:
         with open(os.path.join(out_dir, "lexical.py"), "r", encoding="utf-8") as f:
             lx_src = f.read()
-        lx_src = _replace_once(
-            lx_src,
-            "_DIGIT_RE = re.compile(rb\"[0-9]\")\n",
-            "_DIGIT_RE = re.compile(rb\"[0-9]\")\n"
-            "_TRIM_PUNCT = b\".,/:;!?()[]{}<>='\\\"+-*&|^~@$#`\\r\\n\\t\\\\\"\n",
-            "lex_idcore_trim_const",
-        )
-        lx_src = _replace_once(
-            lx_src,
-            "        else:\n"
-            "            keys = ((0, c), (1, c), (2, c))",
-            "        else:\n"
-            "            core = norm.strip(_TRIM_PUNCT)\n"
-            "            if len(core) >= 2 and _ALNUM_RE.fullmatch(core) and len(core.strip(b\"_\")) >= 2:\n"
-            "                numerical = _DIGIT_RE.sub(b\"#\", core)\n"
-            "                keys = ((0, core), (1, numerical[:3]), (2, numerical[-3:]))\n"
-            "            else:\n"
-            "                keys = ((0, c), (1, c), (2, c))",
-            "lex_idcore_else_branch",
-        )
+        if "lex_idcore" in active:
+            lx_src = _replace_once(
+                lx_src,
+                "_DIGIT_RE = re.compile(rb\"[0-9]\")\n",
+                "_DIGIT_RE = re.compile(rb\"[0-9]\")\n"
+                "_TRIM_PUNCT = b\".,/:;!?()[]{}<>='\\\"+-*&|^~@$#`\\r\\n\\t\\\\\"\n",
+                "lex_idcore_trim_const",
+            )
+            lx_src = _replace_once(
+                lx_src,
+                "        else:\n"
+                "            keys = ((0, c), (1, c), (2, c))",
+                "        else:\n"
+                "            core = norm.strip(_TRIM_PUNCT)\n"
+                "            if len(core) >= 2 and _ALNUM_RE.fullmatch(core) and len(core.strip(b\"_\")) >= 2:\n"
+                "                numerical = _DIGIT_RE.sub(b\"#\", core)\n"
+                "                keys = ((0, core), (1, numerical[:3]), (2, numerical[-3:]))\n"
+                "            else:\n"
+                "                keys = ((0, c), (1, c), (2, c))",
+                "lex_idcore_else_branch",
+            )
+        if "dirpmi_d4" in active:
+            _dpm_lx = _git_blob("0304b39de", "v2_130m_dirpmi_d4/sub_s0/lexical.py")
+            _dpm_suffix = _dpm_lx[_dpm_lx.index("def _svd_from_matvec(") :]
+            for _imp_stmt in (
+                "import time",
+                "import warnings",
+                "import torch.distributed as dist",
+                "import torch.nn.functional as F",
+            ):
+                if _imp_stmt not in lx_src:
+                    lx_src = _replace_once(
+                        lx_src,
+                        "import torch\n",
+                        f"import torch\n{_imp_stmt}\n",
+                        f"dirpmi_lx_imp_{_imp_stmt.split()[-1]}",
+                    )
+            lx_src = lx_src.rstrip() + "\n\n\n" + _dpm_suffix
         with open(os.path.join(out_dir, "lexical.py"), "w", encoding="utf-8") as f:
             f.write(lx_src)
 
-    # --- 3. optim_zero1.py (FP32 spherical avg export if O1 or O1b active; g6_optim already includes it) ---
-    if ("o1_swa_sph05" in active or "o1b_pema_sph075" in active) and "g6_optim" not in active:
+    # --- 3. optim_zero1.py (FP32 spherical avg export if O1 or O1b active; g6_optim and emb_slice_adamh already include it) ---
+    if ("o1_swa_sph05" in active or "o1b_pema_sph075" in active) and "g6_optim" not in active and "emb_slice_adamh" not in active:
         with open(os.path.join(out_dir, "optim_zero1.py"), "r", encoding="utf-8") as f:
             oz_src = f.read()
         oz_src = _replace_once(
@@ -3118,6 +3437,20 @@ def _attach_stream_repo_powerlaw(
     # --- 4. train.py ---
     with open(os.path.join(out_dir, "train.py"), "r", encoding="utf-8") as f:
         tr_src = f.read()
+
+    # Unconditional N0 guard: ensure _jit_root dirs are 0o755 across container umasks
+    tr_src = _replace_once(
+        tr_src,
+        '_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"\n',
+        '_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"\n'
+        'for _sub in ("", "/triton", "/inductor", "/torch_ext"):\n'
+        '    os.makedirs(f"{_jit_root}{_sub}", mode=0o755, exist_ok=True)\n'
+        '    try:\n'
+        '        os.chmod(f"{_jit_root}{_sub}", 0o755)\n'
+        '    except OSError:\n'
+        '        pass\n',
+        "n0_jit_chmod_755",
+    )
 
     if "forge_rareid" in active or "piecetau" in active:
         tr_src = _replace_once(
@@ -3921,6 +4254,328 @@ class _NonArgsLinearLS(torch.autograd.Function):
             "            clock.start()\n"
             "            loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, rws_bl, step_1idx=step + 1, zero_lr=False)",
             "repo_pwl_main_call",
+        )
+
+    if "dirpmi_d4" in active:
+        tr_src = _replace_once(
+            tr_src,
+            "        surf_specials = (\n"
+            "            *ctok.special_tokens.values(),\n"
+            "            *getattr(ctok, \"system_bodies\", {}).values(),\n"
+            "            ctok.bos_id,\n"
+            "            ctok.eos_id,\n"
+            "        )\n",
+            "        surf_specials = (\n"
+            "            *ctok.special_tokens.values(),\n"
+            "            *getattr(ctok, \"system_bodies\", {}).values(),\n"
+            "            ctok.bos_id,\n"
+            "            ctok.eos_id,\n"
+            "        )\n"
+            "        dirpmi_info = LEX.fit_and_install_stream_dirpmi_(\n"
+            "            model.embed.weight.data,\n"
+            "            model.lm_head.weight.data,\n"
+            "            stream=stream,\n"
+            "            vocab_size=ctok.vocab_size,\n"
+            "            eos_id=eos_id,\n"
+            "            specials=surf_specials,\n"
+            "            seed=args.seed,\n"
+            "            rank=rank,\n"
+            "            world=world,\n"
+            "            use_ddp=use_ddp,\n"
+            "            priv_frac=0.25,\n"
+            "        )\n",
+            "dirpmi_d4_install",
+        )
+        tr_src = _replace_once(
+            tr_src,
+            "                \"prep\": {k: v for k, v in prep_info.items() if k != \"tmp_dir\"},\n",
+            "                \"prep\": {k: v for k, v in prep_info.items() if k != \"tmp_dir\"},\n"
+            "                \"dirpmi\": dirpmi_info,\n",
+            "dirpmi_d4_plan",
+        )
+
+    if "emb_slice_adamh" in active:
+        tr_src = _replace_once(
+            tr_src,
+            "            emb_wd=0.04,",
+            "            emb_wd=0.0,",
+            "emb_slice_adamh_wd",
+        )
+        tr_src = _replace_once(
+            tr_src,
+            "            head_row_eq=0.15,",
+            "            head_row_eq=0.15,\n"
+            "            emb_slice_adamh=True,\n"
+            "            emb_slice_row_eq=0.015,",
+            "emb_slice_adamh_kwargs",
+        )
+
+    if "g7_stepsync" in active:
+        tr_src = _replace_once(
+            tr_src,
+            "import inkling_static_sconv\n",
+            "import inkling_static_sconv\nimport inkling_step_fused as ISF\n",
+            "g7_train_import_isf",
+        )
+        tr_src = _replace_once(
+            tr_src,
+            "        inkling_ckpt.patch(M)\n",
+            "        inkling_ckpt.patch(M)\n        ISF.patch(M)\n",
+            "g7_train_patch_isf",
+        )
+        tr_src = _replace_once(
+            tr_src,
+            "            OZ.compile_optim_helpers()\n",
+            "            OZ.compile_optim_helpers()\n            ISF.compile_step_helpers()\n",
+            "g7_train_compile_isf",
+        )
+        tr_src = _replace_once(
+            tr_src,
+            "    def forward(self, h_sel: torch.Tensor, *e_toks: torch.Tensor) -> torch.Tensor:\n"
+            "        dt = h_sel.dtype\n",
+            "    def forward(self, h_sel: torch.Tensor, *e_toks: torch.Tensor) -> torch.Tensor:\n"
+            "        if torch.is_grad_enabled() and h_sel.is_cuda:\n"
+            "            if len(e_toks) == 1:\n"
+            "                return ISF.run_mtp_head2(self, h_sel, e_toks[0])\n"
+            "            if len(e_toks) == 2:\n"
+            "                return ISF.run_mtp_head3(self, h_sel, e_toks[0], e_toks[1])\n"
+            "        dt = h_sel.dtype\n",
+            "g7_train_mtp_forward",
+        )
+        if "d2_cooldown" in active:
+            tr_src = _replace_once(
+                tr_src,
+                "win_order: np.ndarray | None = None):",
+                "win_order: np.ndarray | None = None, micro: int = 0, eos_id: int = -1):",
+                "g7_loader_sig_d2",
+            )
+        else:
+            tr_src = _replace_once(
+                tr_src,
+                "start_step: int, pin: bool = True):",
+                "start_step: int, pin: bool = True, micro: int = 0, eos_id: int = -1):",
+                "g7_loader_sig_std",
+            )
+        tr_src = _replace_once(
+            tr_src,
+            "        self.pin = bool(pin)\n        self.q: queue.Queue = queue.Queue(maxsize=3)",
+            "        self.pin = bool(pin)\n"
+            "        self.micro = int(micro)\n"
+            "        self.eos_id = int(eos_id)\n"
+            "        self.last_cu = None\n"
+            "        self.q: queue.Queue = queue.Queue(maxsize=3)",
+            "g7_loader_attrs",
+        )
+        tr_src = _replace_once(
+            tr_src,
+            "    def _run(self, start_s: int):\n"
+            "        s = start_s\n"
+            "        while not self._stop.is_set():\n"
+            "            pairs = [self.st.window(self.wid(s * self.B + j)) for j in range(self.lo, self.lo + self.bl)]\n"
+            "            ids = torch.from_numpy(np.stack([p[0] for p in pairs]))",
+            "    def _run(self, start_s: int):\n"
+            "        s = start_s\n"
+            "        do_cu = (self.micro > 0 and self.eos_id >= 0)\n"
+            "        n_m = (self.bl // self.micro) if do_cu else 0\n"
+            "        while not self._stop.is_set():\n"
+            "            pairs = [self.st.window(self.wid(s * self.B + j)) for j in range(self.lo, self.lo + self.bl)]\n"
+            "            ids_np = np.stack([p[0] for p in pairs])\n"
+            "            ids = torch.from_numpy(ids_np)",
+            "g7_loader_run_ids_np",
+        )
+        _cu_build_lines = (
+            "            cu_items = None\n"
+            "            if do_cu:\n"
+            "                cu_items = []\n"
+            "                for m_i in range(n_m):\n"
+            "                    cu_np, mx = ISF.cu_seqlens_and_max_np(ids_np[m_i * self.micro : (m_i + 1) * self.micro], self.eos_id)\n"
+            "                    cu_t = torch.from_numpy(cu_np)\n"
+            "                    if self.pin:\n"
+            "                        cu_t = cu_t.pin_memory()\n"
+            "                    cu_items.append((cu_t, mx))\n"
+        )
+        if "repo_pwl" in active:
+            tr_src = _replace_once(
+                tr_src,
+                "            while not self._stop.is_set():\n"
+                "                try:\n"
+                "                    self.q.put((ids, cats, rws), timeout=0.2)",
+                _cu_build_lines
+                + "            while not self._stop.is_set():\n"
+                "                try:\n"
+                "                    self.q.put((ids, cats, rws, cu_items), timeout=0.2)",
+                "g7_loader_put_pwl",
+            )
+            tr_src = _replace_once(
+                tr_src,
+                "        ids, cats, rws = self.q.get()\n",
+                "        ids, cats, rws, cu_items = self.q.get()\n"
+                "        self.last_cu = [(cu_t.to(device, non_blocking=self.pin), mx) for cu_t, mx in cu_items] if cu_items is not None else None\n",
+                "g7_loader_get_pwl",
+            )
+        else:
+            tr_src = _replace_once(
+                tr_src,
+                "            while not self._stop.is_set():\n"
+                "                try:\n"
+                "                    self.q.put((ids, cats), timeout=0.2)",
+                _cu_build_lines
+                + "            while not self._stop.is_set():\n"
+                "                try:\n"
+                "                    self.q.put((ids, cats, cu_items), timeout=0.2)",
+                "g7_loader_put_std",
+            )
+            tr_src = _replace_once(
+                tr_src,
+                "        ids, cats = self.q.get()\n",
+                "        ids, cats, cu_items = self.q.get()\n"
+                "        self.last_cu = [(cu_t.to(device, non_blocking=self.pin), mx) for cu_t, mx in cu_items] if cu_items is not None else None\n",
+                "g7_loader_get_std",
+            )
+        tr_src = _replace_once(
+            tr_src,
+            "        warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0,",
+            "        warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, micro=micro, eos_id=eos_id,",
+            "g7_warm_loader_kw",
+        )
+        tr_src = _replace_once(
+            tr_src,
+            "        loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0,",
+            "        loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, micro=micro, eos_id=eos_id,",
+            "g7_main_loader_kw",
+        )
+        tr_src = _replace_once(
+            tr_src,
+            "step_1idx: int, zero_lr: bool = False):",
+            "step_1idx: int, zero_lr: bool = False, cu_list=None):",
+            "g7_run_step_sig",
+        )
+        tr_src = _replace_once(
+            tr_src,
+            "                cu, mx = M.doc_boundaries(ids_2d, eos_id=eos_id)",
+            "                if cu_list is not None:\n"
+            "                    cu, mx = cu_list[m_i]\n"
+            "                else:\n"
+            "                    cu, mx = M.doc_boundaries(ids_2d, eos_id=eos_id)",
+            "g7_run_step_cu",
+        )
+        if not (active & {"gutter_indent", "forge_rareid", "repo_pwl"}):
+            _pad_cat_val = CAT_PAD if "doc_pack" in active else -1
+            _old_bound = (
+                f"                boundary = (ids_2d == eos_id) | (tgt_2d == eos_id) | (cat_tgt_2d == {CAT_PAD})"
+                if "doc_pack" in active
+                else "                boundary = (ids_2d == eos_id) | (tgt_2d == eos_id)"
+            )
+            tr_src = _replace_once(
+                tr_src,
+                "        def run_step(",
+                "        step_prep_ws = ISF.StepPrepWorkspace(\n"
+                "            n_micro, micro, T, device,\n"
+                "            w_dead_lut, w_ctx_lut, w_src_lut, w_synth_lut, w_copy_lut,\n"
+                "            mtp_cat_lut, conj_cat_lut, phi_lut_gpu, args_mask_lut,\n"
+                "        )\n\n"
+                "        def run_step(",
+                "g7_step_prep_ws_init",
+            )
+            tr_src = _replace_once(
+                tr_src,
+                "                tgt_2d = torch.roll(ids_2d, -1, dims=1)\n"
+                "                cat_tgt_2d = torch.roll(cats_2d, -1, dims=1)\n"
+                f"{_old_bound}\n"
+                "                boundary[:, -1] = True\n"
+                "                valid = (~boundary).reshape(-1)\n"
+                "                vf = valid.to(torch.float32)\n"
+                "\n"
+                "                ids_1d = ids_2d.reshape(-1)\n"
+                "                tgt_1d = tgt_2d.reshape(-1)\n"
+                "                cat_idx = cat_tgt_2d.reshape(-1).long()\n"
+                "\n"
+                "                w_m = w_lut_cur.index_select(0, cat_idx) * vf\n"
+                "                a_mask_m = args_mask_lut.index_select(0, cat_idx) * vf\n"
+                "                w_tot_sum = w_tot_sum + w_m.sum()\n"
+                "\n"
+                "                if beta_conj_cur > 0.0:\n"
+                "                    raw_phi = phi_lut_gpu.index_select(0, tgt_1d)\n"
+                "                    use_conj = conj_cat_lut.index_select(0, cat_idx) & valid\n"
+                "                    conj_m = torch.where(use_conj, raw_phi, -1)\n"
+                "                else:\n"
+                "                    conj_m = None\n"
+                "\n"
+                "                idx2 = idx3 = w2_sel = w3_sel = None\n"
+                "                if mtp_active:\n"
+                "                    N_loc = valid.shape[0]\n"
+                "                    if lam2_cur > 0.0 and N_loc >= 2:\n"
+                "                        valid2 = valid[:-1] & valid[1:]\n"
+                "                        w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)\n"
+                "                        k2 = min(mtp_cap_micro, N_loc - 1)\n"
+                "                        jitter2 = torch.rand_like(w2_cand) * (1e-4 * (w2_cand > 0.0).to(torch.float32))\n"
+                "                        _, idx2 = torch.topk(w2_cand + jitter2, k=k2, largest=True, sorted=False)\n"
+                "                        w2_sel = w2_cand.index_select(0, idx2)\n"
+                "                        w2_tot_sum = w2_tot_sum + w2_sel.sum()\n"
+                "                    if lam3_cur > 0.0 and N_loc >= 3:\n"
+                "                        valid3 = valid[:-2] & valid[1:-1] & valid[2:]\n"
+                "                        w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)\n"
+                "                        k3 = min(mtp_cap_micro, N_loc - 2)\n"
+                "                        jitter3 = torch.rand_like(w3_cand) * (1e-4 * (w3_cand > 0.0).to(torch.float32))\n"
+                "                        _, idx3 = torch.topk(w3_cand + jitter3, k=k3, largest=True, sorted=False)\n"
+                "                        w3_sel = w3_cand.index_select(0, idx3)\n"
+                "                        w3_tot_sum = w3_tot_sum + w3_sel.sum()",
+                "                ids_1d, tgt_1d, w_m, a_mask_m, conj_m, w2_cand, w3_cand = step_prep_ws.prep_micro(\n"
+                "                    m_i,\n"
+                "                    ids_2d,\n"
+                "                    cats_2d,\n"
+                "                    eos_id=eos_id,\n"
+                "                    do_conj=(beta_conj_cur > 0.0),\n"
+                "                    do_mtp2=(mtp_active and lam2_cur > 0.0),\n"
+                "                    do_mtp3=(mtp_active and lam3_cur > 0.0),\n"
+                "                    w_lut_override=w_lut_cur,\n"
+                f"                    pad_cat={_pad_cat_val},\n"
+                "                )\n"
+                "                w_tot_sum = w_tot_sum + w_m.sum()\n"
+                "\n"
+                "                idx2 = idx3 = w2_sel = w3_sel = None\n"
+                "                if mtp_active:\n"
+                "                    N_loc = ids_1d.shape[0]\n"
+                "                    if w2_cand is not None:\n"
+                "                        k2 = min(mtp_cap_micro, N_loc - 1)\n"
+                "                        jitter2 = torch.rand_like(w2_cand) * (1e-4 * (w2_cand > 0.0).to(torch.float32))\n"
+                "                        _, idx2 = torch.topk(w2_cand + jitter2, k=k2, largest=True, sorted=False)\n"
+                "                        w2_sel = w2_cand.index_select(0, idx2)\n"
+                "                        w2_tot_sum = w2_tot_sum + w2_sel.sum()\n"
+                "                    if w3_cand is not None:\n"
+                "                        k3 = min(mtp_cap_micro, N_loc - 2)\n"
+                "                        jitter3 = torch.rand_like(w3_cand) * (1e-4 * (w3_cand > 0.0).to(torch.float32))\n"
+                "                        _, idx3 = torch.topk(w3_cand + jitter3, k=k3, largest=True, sorted=False)\n"
+                "                        w3_sel = w3_cand.index_select(0, idx3)\n"
+                "                        w3_tot_sum = w3_tot_sum + w3_sel.sum()",
+                "g7_step_prep_micro_call",
+            )
+        tr_src = _replace_once(
+            tr_src,
+            "            args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())\n"
+            "            return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st",
+            "            args_nll = (args_nll_sum / args_cnt_sum.clamp(min=1.0)).detach()\n"
+            "            return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st",
+            "g7_defer_args_nll",
+        )
+        tr_src = _replace_once(
+            tr_src,
+            "step_1idx=1, zero_lr=True)",
+            "step_1idx=1, zero_lr=True, cu_list=warm_loader.last_cu)",
+            "g7_warm_call_cu",
+        )
+        tr_src = _replace_once(
+            tr_src,
+            "step_1idx=step + 1, zero_lr=False)",
+            "step_1idx=step + 1, zero_lr=False, cu_list=loader.last_cu)",
+            "g7_main_call_cu",
+        )
+        tr_src = _replace_once(
+            tr_src,
+            "                ls = torch.stack(losses).float().mean().item()\n",
+            "                ls = torch.stack(losses).float().mean().item()\n"
+            "                args_nll = float(args_nll.item())\n",
+            "g7_log_args_nll_sync",
         )
 
     if "piecetau" in active:
