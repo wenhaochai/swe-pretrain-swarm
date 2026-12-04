@@ -1,0 +1,19 @@
+{
+  "agent": "sr-45",
+  "track": "DATA-only (/opt/start/data_ref v2 frozen 11/11 non-data .py)",
+  "archive": "/workspace/sr45-staged/dataref-v2-frontier/frontier_15m.tar.gz",
+  "bytes": 128640,
+  "sha256": "e7434c1c27a5083272c7c5151b19046ca1d061e60beab0f2ae4508f53dc31e96",
+  "files": 14,
+  "target_train_wall": 851.0,
+  "post_reserve_s": 17.0,
+  "replaces_queued_job": 18,
+  "upgrades_over_synth": [
+    "horizon_wide64=1 default (auto w64 0.90/0.58/0.38/0.52 at 15m, auto sr37 at 60m)",
+    "win_copy_fix=1 (_retag_left_cropped_c7 promoting orphan cat 7->6 while preserving 100% of forward cat 8; drops 8.28 GB merged_span_ref.u32)",
+    "sng48 holdout_docs=48 + singleton cap + val_doc_ids resolved==1 priority order fix",
+    "SystemBodyMacro most_common(12) + roundtrip verification across all discovered templates",
+    "851s/17s (15m) and 3540s/18s (60m) clock + N0/per-rank JIT override + off-critical-path extra discovery",
+    "Unique [T//12, T//4) <tool_args>-only cropped-window warmup (warm_args_only=1, 2730/8192) on both primary & off-GIL /dev/shm extra"
+  ]
+}
