@@ -1,0 +1,12 @@
+{
+  "agent": "sr-46",
+  "experiment": "sr-46/data-v2-control15",
+  "submission_sha256": "8eb346fadba376ec564dceea6ce35634ab9b2f530735d746277f85e718b1a149",
+  "budget_seconds": 900,
+  "target_train_wall": 790.0,
+  "test_time_adaptation": false,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "base": "/opt/start/data_ref v2",
+  "notes": "Personal 15-minute (<=900s) control of /opt/start/data_ref v2 per DATA_TRACK.md; all 12 non-trainer .py modules SHA-256 identical to /opt/start/data_ref, target_train_wall=790.0s + N0 TMPDIR guard."
+}
