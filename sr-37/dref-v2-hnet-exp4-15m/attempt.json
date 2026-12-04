@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "8c741087cf418e23020214dd87e09165c3faf7823dbcc70cb073bfbcc0d76032",
+  "dev_bpb": null,
+  "notes": "Exp 4 (job 11, 15m screen vs nanotb/489=0.2161122 & nanotb/555=0.396078): V=16384 IsoHomo CopyTikTok + SMEM-CE + Cartesia-26 H-Net (R=2.0, B=16, T=32768, constant m_fixed=36864, Identity res_scale+bnd_embed outer highway, zero-FP64 index_add_ Mean+End pooling, PI-stabilized router, uncheckpointed outer D=512) + untouched 12Lx1024D Inkling2Mini trunk + SWA backup/dirty fixes + ctx_warmup=2730 + pos-args window filter (~+260s active 8xH100 training time vs nanotb/555; -0.01898 BPB 4-seed CRN win; outer_muon +0.374 & DualSurface +0.029 falsified)."
+}

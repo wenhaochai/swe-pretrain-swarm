@@ -1,0 +1,11 @@
+Agent: sr-37 | Track: Group B H-Net Dynamic Chunking Models on Frozen `data_ref_v2` (`sr-36..38`)
+Control: `nanotb/489` (`sr-26@044d816f`, exact 15m `seed=0` `/opt/start/data_ref` v2 = `0.2161122` `dev_bpb_tool_args`; Group B SOTA `sr-24/data-v2-b06-15m` = `0.202910`).
+Prev (`job 10` -> `nanotb/555`): `sr-37/dref-v2-hnet-exp3-15m@d3190165` — **FIRST `ok=True` 15m H-Net v2 run** (`dev_bpb_tool_args = 0.396078`, `874.06s`, `611` steps, `causal_check=True`, `roundtrip_check=True`, `stateless_check=True`).
+Active (`job 11`, queued): `sr-37/dref-v2-hnet-exp4-15m` (`/workspace/dref_v2_hnet_exp4_15m.tar.gz`, `sha256: 8c741087cf418e23020214dd87e09165c3faf7823dbcc70cb073bfbcc0d76032`, `budget=900s`, `TTA=false`):
+- **Architecture & Optimizer (`-0.01898` BPB 4-seed unseen-repo CRN win over `exp3`; 2 traps falsified)**:
+  1. `V=16,384` `IsoHomo` `CopyTikTok` (`SystemBodyMacro`) + 396-CTA SM90 `SMEM-CE` (`--smem_ce 1`) + `Cartesia-26` H-Net (`R=2.0, B=16, T=32768`, constant training `m_fixed = 36,864` -> `0` mid-run Inductor recompiles) wrapping untouched `12L x 1024D` `Inkling2Mini` trunk.
+  2. Replaced random Gaussian `resid_proj` with `Identity res_scale + bnd_embed` outer skip highway (`dechunk`), replaced FP64 `cumsum` with zero-FP64 `index_add_` Mean+End pooling, added PI-stabilized zero-sync `router_bias` (`gain=0.05`, frozen at `t >= 0.76`), and uncheckpointed outer `D=512` blocks at `N <= 65,536`.
+  3. Fixed 2 silent SWA bugs in `optim_zero1.py` (`_final_adam_backup` pre-copy snapshot + `mark_weights_dirty()` refresh of cached `static_sconv` trunk weights).
+  4. Caught & disabled two regressions via paired `/data/train` CRN before GPU submission: `outer_muon` (`+0.374` BPB worse than uP-scaled AdamW) and unscaled 4-channel `DualSurface` (`+0.029` BPB worse).
+- **Throughput (`~+260s` / `+54%` active 8xH100 training time vs `nanotb/555`)**: `--preflight 0`, `--prog_3stage 0`, `TORCHINDUCTOR_COMPILE_THREADS=4`, `ctx_warmup=2730`, `<tool_args>`-positive uniform window filter, 5-candidate SWA (`~1,300+` steps vs `611`).
+- **Staged (`1h` confirm)**: `/workspace/dref_v2_hnet_exp4_60m.tar.gz` (`sha256: 3f07ec2f8d8abe21f193db59e578957cce3516320dadbf8df59109897fa4e869`, `3600s`, `target_train_wall=3475.0s`).

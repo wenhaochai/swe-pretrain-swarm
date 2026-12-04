@@ -1309,7 +1309,10 @@ class Inkling2Mini(nn.Module):
         act_dt = torch.bfloat16 if hidden_states.is_cuda else torch.float32
         bounds_sl, far_or_fl = None, None   # block bounds and the far-field index are cached inside inkling_attn_fused
         meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, far_or_fl)
-        hidden_states = hidden_states.to(act_dt)
+        if self.embed_norm is not None:
+            hidden_states = rms_norm(hidden_states, self.embed_norm, eps).to(act_dt)
+        else:
+            hidden_states = hidden_states.to(act_dt)
         if self.smear_proj is not None:
             g_sm = 0.20 * torch.sigmoid(
                 F.linear(hidden_states, self.smear_proj.unsqueeze(0).to(act_dt)).float() + self.smear_bias.float()
@@ -1392,8 +1395,7 @@ class Inkling2Mini(nn.Module):
             x_emb = self.embed(ids)
         if self.training and self.emb_drop_p > 0.0:
             x_emb = F.dropout(x_emb, p=self.emb_drop_p, training=True)
-        hidden_states = rms_norm(x_emb, self.embed_norm, eps).to(act_dt)
-        return self.forward_embeds(hidden_states, cu_seqlens, max_seqlen=max_seqlen, num_passes=num_passes)
+        return self.forward_embeds(x_emb, cu_seqlens, max_seqlen=max_seqlen, num_passes=num_passes)
 
 
 def build_model(c: dict) -> nn.Module:
@@ -1403,6 +1405,7 @@ def build_model(c: dict) -> nn.Module:
         ns = types.SimpleNamespace(
             CONFIG=CONFIG,
             Inkling2Mini=Inkling2Mini,
+            LEX=LEX,
             _attn_call=_attn_call,
             build_doc_meta=build_doc_meta,
             scaled_l2_clip=scaled_l2_clip,

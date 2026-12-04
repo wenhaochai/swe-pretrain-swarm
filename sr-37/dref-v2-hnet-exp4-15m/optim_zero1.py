@@ -236,8 +236,10 @@ class ShardedInklingMuonH:
             else torch.float32
         )
 
-        # Collect all 2D matrices inside `model.layers` in deterministic module order; transpose tall `r > c` into `(c, r)`
+        # Collect all 2D matrices inside `model.layers` (+ outer H-Net Linear matrices) in deterministic order
         self.muon_params = [p for blk in model.layers for _, p in blk.named_parameters() if p.ndim == 2]
+        if hasattr(model, "outer_muon_params"):
+            self.muon_params.extend(model.outer_muon_params())
         self.is_transposed = [bool(p.shape[0] > p.shape[1]) for p in self.muon_params]
 
         self.groups = {}
@@ -357,9 +359,10 @@ class ShardedInklingMuonH:
         self.emb = model.embed.weight
         self.emb_pn_init = max(1e-10, float(self.emb.detach().double().norm().item()))
         self.non_2d = [p for p in model.parameters() if p.ndim != 2]
+        muon_ids = {id(p) for p in self.muon_params}
         if hasattr(model, "outer_adam_params"):
             outer_2d, _ = model.outer_adam_params()
-            self.outer_2d = [p for p in outer_2d if p.ndim == 2]
+            self.outer_2d = [p for p in outer_2d if p.ndim == 2 and id(p) not in muon_ids]
             d_main = float(getattr(model, "D_main", model.c.get("hidden", 1024)))
             d_byte = float(getattr(model, "D_byte", d_main))
             outer_lr_scale = math.sqrt(max(1.0, d_main) / max(1.0, d_byte))
@@ -627,9 +630,13 @@ class ShardedInklingMuonH:
             self.head.copy_(full_head[:V])
         else:
             self.head.copy_(h_sh[:V])
+        if self._final_adam_backup is None:
+            self._final_adam_backup = [p.detach().clone() for p in self.adam_params]
         for p, acc in zip(self.adam_params, adam_src):
             p.copy_(acc.to(p.dtype))
         self.model._ws_dirty = True
+        if hasattr(self.model, "mark_weights_dirty"):
+            self.model.mark_weights_dirty()
         return True
 
     @torch.no_grad()
@@ -764,6 +771,8 @@ class ShardedInklingMuonH:
             self.head.copy_(self.head_sh[:V])
             row_nu = self.h_nu_sh[:V].mean(dim=-1).clone()
         self.model._ws_dirty = True
+        if hasattr(self.model, "mark_weights_dirty"):
+            self.model.mark_weights_dirty()
         return row_nu
 
     @torch.no_grad()

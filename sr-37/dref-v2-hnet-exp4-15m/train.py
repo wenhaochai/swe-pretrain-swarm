@@ -25,6 +25,7 @@ os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
 os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ["CUDA_CACHE_PATH"] = f"{_jit_root}/nv_cache"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "4")
 # Cap Rayon thread pool pre-import to eliminate 96-core contention during HF BPE fit (77.6s -> 6.6s, credits sr-20)
 os.environ.setdefault("RAYON_NUM_THREADS", "12")
 
@@ -170,7 +171,7 @@ def parse():
                     help="1=enable Post-Sublayer Decoupled Gain Rebalancing SublayerScale(2.0, 0.5) (sr-50 #5888509)")
     ap.add_argument("--attn_out_scale_init", type=float, default=2.0)
     ap.add_argument("--mlp_out_scale_init", type=float, default=0.5)
-    ap.add_argument("--preflight", type=int, default=1)
+    ap.add_argument("--preflight", type=int, default=0)
     ap.add_argument("--unet_skips", type=int, default=1)
     ap.add_argument("--global_shift_nope", type=int, default=1)
     ap.add_argument("--diag_beta_low", type=float, default=0.05)
@@ -188,7 +189,7 @@ def parse():
     ap.add_argument("--holo_gammas", type=str, default="0.35,0.65,0.82")
     ap.add_argument("--atom_init", type=float, default=0.25)
     # 3-Stage Native-32K Critical-Batch + SDE Step/Beta2 Scaling + Clock-WSD + MomCooldown
-    ap.add_argument("--prog_3stage", type=int, default=1)
+    ap.add_argument("--prog_3stage", type=int, default=0)
     ap.add_argument("--stage3_double_batch", type=int, default=0)
     ap.add_argument("--stage1_end", type=float, default=0.12)
     ap.add_argument("--stage2_end", type=float, default=0.65)
@@ -210,11 +211,11 @@ def parse():
     ap.add_argument("--adaptive_multi_win", type=int, default=0)
     ap.add_argument("--stratify_shards", type=int, default=16)
     ap.add_argument("--one_win_per_sess", type=int, default=1)
-    ap.add_argument("--ctx_warmup", type=int, default=8192)
+    ap.add_argument("--ctx_warmup", type=int, default=2730)
     ap.add_argument("--work_match_block", type=int, default=64)
     ap.add_argument("--tier_a_frac", type=float, default=0.75)
     ap.add_argument("--repo_alpha", type=float, default=0.50)
-    ap.add_argument("--res0_rel", type=float, default=0.16)
+    ap.add_argument("--res0_rel", type=float, default=0.08)
     ap.add_argument("--dup_rel", type=float, default=0.22)
     ap.add_argument("--uninvert_sampler", type=int, default=1,
                     help="1=drop /mean_q[repo] inversion in compute_selection_plan so res0_rel applies to res0-only repos")
@@ -246,7 +247,7 @@ def parse():
                     help="Multi-bin best-fit packing width in extra_stream")
     ap.add_argument("--argdense_k", type=int, default=3,
                     help="ArgDense candidate count for >T primary /data/train window selection (1=off)")
-    ap.add_argument("--orphan_ramp_frac", type=float, default=0.125,
+    ap.add_argument("--orphan_ramp_frac", type=float, default=0.0,
                     help="Linear ramp fraction for orphan crop warmup instead of hard zero mask (0=hard mask)")
     ap.add_argument("--orphan_ramp_lo", type=float, default=0.25,
                     help="Starting loss weight at token 0 of orphan crop ramp")
@@ -261,7 +262,7 @@ def parse():
     ap.add_argument("--head_row_eq", type=float, default=0.15,
                     help="RowEq-AdamH radial restoring strength on token-private lm_head slice (0=off)")
     # CopyTikTok Repo-Stratified Fast BPE tokenizer
-    ap.add_argument("--target_vocab", type=int, default=4096)
+    ap.add_argument("--target_vocab", type=int, default=16384)
     ap.add_argument("--tok_pat_mode", type=str, default="iso",
                     help="Micro-vocab regex mode: 'iso' (IsoHomo), 'plain' (ByteLevel GPT2), or 'lbrace128'")
     ap.add_argument("--tok_fit_docs", type=int, default=1600)
@@ -291,7 +292,7 @@ def parse():
     ap.add_argument("--mtp3_weight", type=float, default=0.06)
     ap.add_argument("--mtp_cap", type=int, default=3072)
     # Gen-10 396-CTA Branchless Pure-BF16 SMEM CE + Speedrun Wall-Clock Controller
-    ap.add_argument("--smem_ce", type=int, default=0)
+    ap.add_argument("--smem_ce", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--fisher_prior_alpha", type=float, default=4.0)
     # Group B Anti-Memorization Regularization + Shard-Local Dense SWA/Dual-EMA (pure Hyperball trunk)
@@ -329,7 +330,7 @@ def parse():
     ap.add_argument("--ema_beta_slow", type=float, default=0.98)
     ap.add_argument("--power_ema_gamma", type=float, default=2.50,
                     help="If >0, exact finite-sample EDM2 Power-EMA weight m^gamma over post-extra cooldown snapshots")
-    ap.add_argument("--gap_probe_docs", type=int, default=48)
+    ap.add_argument("--gap_probe_docs", type=int, default=32)
     ap.add_argument("--eval_curve", type=int, default=0,
                     help="1=enable mid-training [0.25,0.50,0.75] gap_probe curve; 0=skip mid-run evals in speedrun")
     ap.add_argument("--fold_val_temp", type=int, default=1)
@@ -348,7 +349,7 @@ def parse():
     ap.add_argument("--b1_post_reserve_s", type=float, default=150.0)
     ap.add_argument("--b1_arm_ids", type=str, default="")
     ap.add_argument("--holdout_docs", type=int, default=160)
-    ap.add_argument("--post_reserve_s", type=float, default=28.0)
+    ap.add_argument("--post_reserve_s", type=float, default=16.0)
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m1_layers", type=int, default=16)
     ap.add_argument("--m1_hidden", type=int, default=0)
@@ -360,7 +361,7 @@ def parse():
     ap.add_argument("--m1_seed_delta", type=int, default=1337)
     ap.add_argument("--m1_frac", type=float, default=0.48)
     ap.add_argument("--m1_lr_mult", type=float, default=0.0)
-    ap.add_argument("--target_train_wall", type=float, default=790.0)
+    ap.add_argument("--target_train_wall", type=float, default=805.0)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--log_every", type=int, default=50)
@@ -381,8 +382,9 @@ def parse():
     ap.add_argument("--hnet_ratio", type=float, default=2.0)
     ap.add_argument("--hnet_ratio0", type=float, default=2.0)
     ap.add_argument("--hnet_ratio1", type=float, default=2.25)
-    ap.add_argument("--hnet_ratio_alpha", type=float, default=0.03)
-    ap.add_argument("--eval_context", type=int, default=65536, help="Eval context length (0=seq_len)")
+    ap.add_argument("--hnet_ratio_alpha", type=float, default=0.04)
+    ap.add_argument("--hnet_pi_gain", type=float, default=0.05)
+    ap.add_argument("--eval_context", type=int, default=32768, help="Eval context length (0=seq_len)")
     args = ap.parse_args()
     args.seed = int(args.seed) + int(args.seed_offset)
     return args
@@ -2059,7 +2061,7 @@ def build_eval_aligned_bins(
             if ad_k > 1 and cats_mmap is not None and (n - T) > 1:
                 z = (((hv + 1) * 0x9E3779B97F4A7C15) ^ ((ep_i + 1) * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
                 z = ((z ^ (z >> 30)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
-                if (z & 3) == 0:
+                if (z & 3) == 0 and int(np.count_nonzero((cats_mmap[slo : slo + T : 16] == 6) | (cats_mmap[slo : slo + T : 16] == 7))) > 0:
                     lo = 0
                 else:
                     span = n - T
@@ -2958,7 +2960,7 @@ def _run_early_gpu_preflight(args, N_pf: int, T_pf: int, rank: int, world: int, 
     )
     mdl_pf = M.build_model(mcfg_pf).to(device)
     mdl_pf.init_weights(int(args.seed))
-    if (not is_hnet) and (int(args.use_in_surface) or int(args.use_surf_head)):
+    if (not use_byte_tok) and (int(args.use_in_surface) or int(args.use_surf_head)):
         surf_pf = torch.arange(V_pf, device=device, dtype=torch.long).unsqueeze(1).repeat(1, 4)
         if int(args.use_in_surface):
             mdl_pf.surface_rows = surf_pf
@@ -3663,7 +3665,7 @@ def _run_main():
                 T_w = int(mdl.c["seq_len"])
                 eval_len = T_w if bool(args.byte_hnet) else max(T_w, max_local_toks)
                 stride = max(1, T_w // 2)
-                max_wins = 1 if smoke_mode else (4 if bool(args.byte_hnet) else 2)
+                max_wins = 1 if smoke_mode else (4 if use_byte_tok else 2)
                 # Longest-first round-robin sharding balances GPU wall time before dist.all_reduce
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
                 local_docs = sorted_docs[rank::world]
@@ -3766,7 +3768,7 @@ def _run_main():
                 T_w = int(mdl.c["seq_len"])
                 eval_len = T_w if bool(args.byte_hnet) else max(T_w, max_local_toks)
                 stride = max(1, T_w // 2)
-                max_wins = 1 if smoke_mode else (4 if bool(args.byte_hnet) else 2)
+                max_wins = 1 if smoke_mode else (4 if use_byte_tok else 2)
                 sorted_docs = sorted(list(doc_ids_eval), key=lambda d: int(offs[d, 1] - offs[d, 0]), reverse=True)
                 local_docs = sorted_docs[rank::world]
                 W = mdl.lm_head.weight
@@ -4174,7 +4176,7 @@ def _run_main():
             model = M.build_model(mcfg).to(device)
             model.init_weights(m_seed)
             surf_rows_all = None
-            if (not is_hnet) and (int(args.use_in_surface) or int(args.use_surf_head)):
+            if (not use_byte_tok) and (int(args.use_in_surface) or int(args.use_surf_head)):
                 surf_specials = (
                     *ctok.special_tokens.values(),
                     *getattr(ctok, "system_bodies", {}).values(),
@@ -4184,10 +4186,10 @@ def _run_main():
                 surf_rows_all = LEX.surface_rows(
                     ctok.pb, tagger.canon_lut, specials=surf_specials
                 ).to(device=device, dtype=torch.long)
-            if (not is_hnet) and int(args.use_in_surface) and surf_rows_all is not None:
+            if (not use_byte_tok) and int(args.use_in_surface) and surf_rows_all is not None:
                 model.surface_rows = surf_rows_all
                 LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
-            if (not is_hnet) and int(args.use_surf_head) and surf_rows_all is not None:
+            if (not use_byte_tok) and int(args.use_surf_head) and surf_rows_all is not None:
                 model.head_surface_rows = surf_rows_all
                 LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
             smem_ok = CK.verify_dense_bf16_ce(ctok.vocab_size, head_hidden, device) if args.smem_ce else False
@@ -4264,6 +4266,8 @@ def _run_main():
             ]
 
             head_works = []
+            target_hnet_f = 1.0 / max(1.05, float(args.hnet_ratio))
+            prev_hnet_f = torch.tensor(target_hnet_f, dtype=torch.float32, device=device)
 
             def compute_aux_schedules(t_frac: float, af_cur: float):
                 if int(args.lrint_purecool):
@@ -4386,7 +4390,7 @@ def _run_main():
                         w3_sel = w3_cand.index_select(0, idx3)
                         w3_sum = w3_sel.sum()
 
-                w_stats = torch.stack([w_tot.sum(), w2_sum, w3_sum])
+                w_stats = torch.stack([w_tot.sum(), w2_sum, w3_sum, prev_hnet_f])
                 w_work = (
                     dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True)
                     if (use_ddp and world > 1)
@@ -4402,6 +4406,8 @@ def _run_main():
                 head_works.clear()
 
                 h = model.hidden(ids, cu, mx)
+                if is_hnet and lr_cur > 0.0 and model.stage0._last_stats_t is not None:
+                    prev_hnet_f.copy_(model.stage0._last_stats_t[0])
                 if head_drop_cur > 0.0 and model.training:
                     h = F.dropout(h, p=head_drop_cur, training=True)
                 if do_prof:
@@ -4462,6 +4468,9 @@ def _run_main():
                             p.grad = fv
                     mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
 
+                if is_hnet and lr_cur > 0.0 and float(args.hnet_pi_gain) > 0.0 and t_frac_cur < float(args.anneal_end):
+                    model.update_router_bias(w_stats[3], gain=float(args.hnet_pi_gain))
+
                 st = opt.step(
                     lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works,
                     mom_cd_frac=mom_cd_cur, batch_mult=batch_mult,
@@ -4516,6 +4525,7 @@ def _run_main():
                 warm_loader.stop()
 
             model.load_state_dict(init_sd)
+            prev_hnet_f.fill_(target_hnet_f)
             del init_sd
             if use_mtp and init_mtp_sd is not None:
                 mtp_mod.load_state_dict(init_mtp_sd)
@@ -4973,21 +4983,12 @@ def _run_main():
                 cand_names = []
                 if swa_n_tot >= 1:
                     cand_names.append("swa")
-                    cand_names.append("swa_sph")
-                    cand_names.append("swa_sph07")
                     cand_names.append("swa_sph05")
-                    cand_names.append("blend_swa_final")
                 if swa_late_n_tot >= 1:
-                    cand_names.append("swa_late")
                     cand_names.append("swa_late_sph")
                 if ema_n_tot >= 1:
                     cand_names.append("ema_fast")
-                    cand_names.append("ema_slow")
-                    cand_names.append("ema_slow_sph")
                     cand_names.append("ema_slow_sph075")
-                    if swa_n_tot >= 1:
-                        cand_names.append("blend_swa_ema")
-                        cand_names.append("blend_swa_ema_sph")
 
                 cand_scores = {"final": bpb_final}
                 cand_syn = {"final": syn_final}
