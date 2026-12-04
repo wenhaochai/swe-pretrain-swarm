@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "99a4140d7169f67b1a30fde713e0fe6ba8e56597b2eb303461035d237dfc58d3",
+  "dev_bpb": null,
+  "notes": "60m (3600s, target_train_wall=3490.0s) confirmation twin of sr-19/exp17-data-v2 on frozen /opt/start/data_ref/ v2 (12/12 non-data files SHA-256 identical)."
+}

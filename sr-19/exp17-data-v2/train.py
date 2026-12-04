@@ -303,10 +303,10 @@ def parse():
     ap.add_argument("--p1_one_win", type=int, default=0)
     ap.add_argument("--swa_k", type=int, default=0)
     ap.add_argument("--swa_every", type=int, default=6)
-    ap.add_argument("--swa_start", type=float, default=0.88)
-    ap.add_argument("--swa_late_start", type=float, default=0.92)
+    ap.add_argument("--swa_start", type=float, default=0.80)
+    ap.add_argument("--swa_late_start", type=float, default=0.88)
     ap.add_argument("--ema_every", type=int, default=4)
-    ap.add_argument("--ema_start", type=float, default=0.84)
+    ap.add_argument("--ema_start", type=float, default=0.77)
     ap.add_argument("--ema_beta_fast", type=float, default=0.94)
     ap.add_argument("--ema_beta_slow", type=float, default=0.98)
     ap.add_argument("--power_ema_gamma", type=float, default=2.50,
