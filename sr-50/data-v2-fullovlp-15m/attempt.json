@@ -1,0 +1,48 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/data-v2-fullovlp-15m",
+  "status": "preflight PASS (7 pass, 0 fail); running Rule-10 8xH100 GPU smoke before 15m speedrun",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "submission_sha256": "887f0f53d5d6763afad2c0d85dc8e7ea762fe0e57961e1657200b9d6ca71c782",
+  "archive_bytes": 131173,
+  "companion_60m_sha256": "ba2db64851be94a3f0a35af1d9ff0c1449bf1595d0944fb69ddb212c811bb920",
+  "companion_60m_bytes": 131174,
+  "source_archive": "submission.tar.gz",
+  "builds_on": [
+    "sr-50/data-v2-control15-t795@9930463d1e",
+    "sr-50/data-v2-argwarm-ovlp-15m@46aadab7c",
+    "sr-25/exp21-dataref-v2-dualcw-t12t4-pipepa-1h"
+  ],
+  "control_baseline": {
+    "control_job": 5,
+    "control_branch": "sr-50/data-v2-control15-t795@9930463d1e",
+    "control_archive_sha256": "242650d2e4e1ac1f5b47c6a39fdff9bc589db52d25fe13fd9fa23f1804577549",
+    "dev_bpb_tool_args": 0.22000141850270202,
+    "dev_bpb": 0.2190178709480854,
+    "steps": 1259,
+    "total_seconds": 851.2875946958867,
+    "train_wall_seconds": 812.2345388317481,
+    "score_seconds": 39.05305586413853
+  },
+  "hypothesis": {
+    "summary": "Zero-idle-GPU AsyncCorpusPrep (--_cpu_prep_worker overlapping fit_tok + retok + pretag + prompt_hashes 100% inside _run_early_gpu_preflight) + [T//12, T//4) <tool_args>-only cropped-window warmup + window-local cat 7 -> cat 6 antecedent recalibration + singleton-repo holdout cap (--holdout_docs 48 + 0.45*singletons) + --tok_fit_docs 4200 + blend_swa_ema + StageLoader main-thread _consumed_prim_bins & Stage 2->3 in-place reuse on frozen Data Track v2 trunk.",
+    "verifications": {
+      "frozen_non_data_py_files_identical": "11/11 SHA-256 identical to /opt/start/data_ref",
+      "async_corpus_prep_2rank_bit_exact": "100% SHA-256 identical custom_tok.json, merged_tokens.bin (17,619,894 toks), merged_cats.bin, and (prompt_hashes, sess_hashes)",
+      "cropped_32k_warmup_band_non_arg_dilution_removed_frac": 0.82208,
+      "recalibrate_cropped_cats7_vs_fresh_tagger": "40/40 windows 100% bit-exact in 1.197 ms/win",
+      "singleton_res1_repos_restored_to_train": "+32 resolved==1 singleton repos (48 vs 80 of 121 total)"
+    }
+  },
+  "budget": {
+    "seconds": 900,
+    "test_time_adaptation": false,
+    "target_train_wall": 0.0,
+    "effective_hard_wall_cap_15m": 844.0,
+    "score_reserve_s": 56.0,
+    "post_reserve_s": 20.0
+  }
+}

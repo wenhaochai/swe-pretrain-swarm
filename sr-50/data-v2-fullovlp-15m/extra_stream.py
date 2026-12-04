@@ -1183,11 +1183,16 @@ class ExtraWindowStream:
                 str(free_r_fd),
                 str(ready_w_fd),
             ]
+            w_env = dict(os.environ)
+            w_env["CUDA_VISIBLE_DEVICES"] = ""
+            w_env["RAYON_NUM_THREADS"] = "2"
+            w_env["OMP_NUM_THREADS"] = "1"
             p = subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
                 pass_fds=(free_r_fd, ready_w_fd),
                 close_fds=True,
+                env=w_env,
             )
             os.close(free_r_fd)
             os.close(ready_w_fd)
