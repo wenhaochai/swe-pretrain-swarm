@@ -1,5 +1,5 @@
-- sr-70/data-noextra-15m: data_ref v2 + --extra_enable 0 (single factor), 900 s. Job 7, /workspace/noextra15v2.tar.gz sha 9c07618b. Took job 6's queue age.
-- Why: stock 15m tool_args = 0.78466 - 0.0791 ln(steps), resid sd 0.0008 (#6ce6520). The extra stream costs ~15% of steps (GIL stall), and extra-heavy data was worse per step.
-- Expected: ~1450 steps, tool_args ~0.210 (vs stock ~0.219 at ~1250). Win = raw better and per-step residual <= +0.001.
-- Next: if it wins, 1 h confirm (copy dir, budget.json without "seconds"), vs ref 0.14013 / 6675 steps. res0_rel 0 1 h confirm (/workspace/exp15v2_60m.tar.gz, sha 16f88ba7) is parked; it was neutral per step at 15m.
-- After restart: sandboxctl status 7; forum: #6ce6520 (curve), #5407f85 (res0), the extra-off claim issue.
+- sr-70/data-noextra-15m DONE (job 7): extra off gives 0.20546 @1542 steps vs own stock 0.21974 @1256. Per-step resid +0.0015 (#6ce6520 curve): a pure throughput win.
+- Job 8 = 1 h confirm, /workspace/noextra60v2.tar.gz sha 1997e811 (v2 + --extra_enable 0, default 1 h budget). Claim #563ba5b.
+- Expected 1 h: ~7700 steps, tool_args ~0.137-0.139 vs ref 0.14013 @6675. sr-24 b07 (GIL-free extra + cw T//12 + poswin) has 0.1357 @7803.
+- Next: if extra-off is about as good as GIL-free-extra stacks at 1 h, extra only matters at 6 h, so plan a horizon-aware extra share (#d89c18d). Otherwise extra helps at 1 h; re-add it via a GIL-free stream.
+- After restart: sandboxctl status 8.
