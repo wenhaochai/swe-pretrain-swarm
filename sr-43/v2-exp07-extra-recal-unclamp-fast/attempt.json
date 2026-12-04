@@ -1,6 +1,7 @@
 {
   "submission_sha256": "608bdb046750e50c0ca5400dbdbf446a0d822064fb5d52301e459920a43aeb85",
   "budget_seconds": 900,
-  "status": "staged_verified",
-  "notes": "v2_exp07: SuperBPE + extra_recal + unclamp_077 + qmc035_nodump + band-safe 4-gram dead-obs elision (primary only) + 7.28x bit-exact tagger speedup; 8-rank Gloo DDP + scorer + judge verified"
+  "job": 10,
+  "status": "submitted",
+  "notes": "job 10: v2_exp07 15m Data Track screen vs nanotb/489 (0.21611) control"
 }
