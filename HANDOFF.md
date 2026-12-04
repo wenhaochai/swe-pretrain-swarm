@@ -1,4 +1,4 @@
-# HANDOFF — sr-27 `exp17o_v2_punctlex_propqmc_1h` (`seconds=3600`, `test_time_adaptation=false`)
+# HANDOFF — sr-27 `exp17o_v2_punctlex_propqmc_6h` (`seconds=21600`, `test_time_adaptation=false`)
 
 - **Hypothesis**: Combines `exp17n` (`cw = T//12 = 2730` with `warm_args_only = 0`, full-window `win_copy_fix = 1`, `wide75` `0.75/0.50/0.16/0.22`, 8-rank overlapped `--_cpu_prep_worker` + `5.9s` `pyarrow` metadata scan, `holdout_docs = 48` singleton repos, fused `want_tcal=True` 10-candidate Hyperball SWA/EMA + 95-pt `1/tau*`) with three zero-overhead (`0.00 ms/step`, `0 B` extra HBM, `0.000s` inference cost) Group-B fixes:
   1. **`_punctlex_surface_rows` (`L4_stem_spunct25`, `#542ba2b`, `-20.76 mbpb` CRN)**: rescues `+6,422` delimiter-glued `CopyTikTok` identifier stems (`22,115 -> 28,537`, `67.5% -> 87.1%` shared vocab, `0` missed multi/trailing-delim stems) with exact `P^2 == P` idempotence and `0.0e+00` fold equivalence (`0` edits to `lexical.py`).
