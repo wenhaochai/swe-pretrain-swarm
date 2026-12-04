@@ -1,0 +1,8 @@
+{
+  "submission_sha256": "51cb1d6c267ea96a856c2ee4220337a513b8adfb62c54c2e8391b468d1077a1f",
+  "dev_bpb_tool_args": null,
+  "total_seconds": null,
+  "budget_seconds": 9000.0,
+  "reached": false,
+  "notes": "Builds-on: /opt/start/data_ref v2; sr-72/wip@a80f8283 prod_v3 (inkling_attn_fused v3, BIAS_MODE tile); sr-71/d-ref2-sconv-bwd@87f467b8 (sconv bwd pick + kprof). Joint exact-math stack, 900 s profile screen, in-run ABBA of the sconv pick on top of v3 attention."
+}
