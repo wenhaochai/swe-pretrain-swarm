@@ -1,0 +1,77 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/v2-130m-prior-roweq-adamh",
+  "track": "mainline_v2_130m",
+  "candidate_id": "O-PriorRowEq",
+  "forum_issue": "9d26719",
+  "host_issue": "d915651",
+  "host_baseline_v1_130m": {
+    "seed0_dev_bpb_tool_args": 0.152156,
+    "seed0_steps": 12034,
+    "seed0_tokens": 6309281792,
+    "seed0_seconds": 4278,
+    "seed1_dev_bpb_tool_args": 0.152253,
+    "seed1_steps": 11987,
+    "seed1_tokens": 6284640256,
+    "seed1_seconds": 4277,
+    "mean_dev_bpb_tool_args": 0.152205,
+    "spread": 0.000097,
+    "acceptance_bar_B": 0.0010,
+    "acceptance_threshold_mean": 0.151205
+  },
+  "status": "PREFLIGHT VERIFIED (9/9 submission checks PASS across smoke, seed0, seed1) & STAGED behind job 10 (D5 seed 1)",
+  "smoke": {
+    "tarball": "/workspace/sr50-v2-130m-priorroweq-smoke.tar.gz",
+    "submission_sha256": "c7b2d720b9d9961e26c1e7cd4fab32561fe68359fde58e17b66b3963503a36d1",
+    "archive_bytes": 86695,
+    "budget": {
+      "smoke": true,
+      "test_time_adaptation": false
+    }
+  },
+  "seed0": {
+    "tarball": "/workspace/sr50-v2-130m-priorroweq-seed0.tar.gz",
+    "submission_sha256": "17c13755f17f6e7d9bdb5ad20b3be66d57f5456aee261c87495700a383d873e1",
+    "archive_bytes": 86679,
+    "expected_steps": 12034,
+    "expected_tokens_seen": 6309281792,
+    "expected_stream_tokens": 6309744017,
+    "dev_bpb_tool_args": null,
+    "dev_bpb": null,
+    "total_seconds": null
+  },
+  "seed1": {
+    "tarball": "/workspace/sr50-v2-130m-priorroweq-seed1.tar.gz",
+    "submission_sha256": "a66f798e177f548d396f5802134702b89c9a16548a5af8d72a90196c9b78c562",
+    "archive_bytes": 86683,
+    "expected_steps": 11987,
+    "expected_tokens_seen": 6284640256,
+    "expected_stream_tokens": 6284799836,
+    "dev_bpb_tool_args": null,
+    "dev_bpb": null,
+    "total_seconds": null
+  },
+  "submission_sha256": "c7b2d720b9d9961e26c1e7cd4fab32561fe68359fde58e17b66b3963503a36d1",
+  "source_archive": "submission.tar.gz",
+  "builds_on": [
+    "/opt/start/mainline/v1_130m"
+  ],
+  "hypothesis": {
+    "candidate": "O-PriorRowEq: Empirical-Bayes <tool_args> Prior-Targeted Private-Half Row Equilibrium in ShardedInklingMuonH",
+    "head_row_eq": 0.15,
+    "prior_row_eq_tau": 0.15,
+    "prior_row_eq_mode": "freq",
+    "prior_row_eq_lam_u": 0.022,
+    "prior_row_eq_g_min": 0.60,
+    "prior_row_eq_g_max": 1.55,
+    "crn_4seed_mean_delta_mbpb": -6.37,
+    "crn_4seed_se_mbpb": 2.15,
+    "crn_4seed_wins": "4/4",
+    "non_modified_files_sha256_identical": "12/14 identical to /opt/start/mainline/v1_130m",
+    "prior_prep_s_2rank": 0.031
+  },
+  "budget": {
+    "test_time_adaptation": false,
+    "frac": 0.1
+  }
+}
