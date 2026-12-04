@@ -217,7 +217,7 @@ def parse():
                     help="RowEq-AdamH radial restoring strength on token-private lm_head slice (0=off)")
     # IsoHomoCopyTikTok Repo-Stratified Fast BPE tokenizer (`V=32,768`) + single-factor `--tok_mode` variants
     ap.add_argument("--tok_mode", type=str, default="ref_iso",
-                    choices=["ref_iso", "bpe_np", "iso_cross_line", "iso_cross_args", "iso_cross_lbrace", "superbpe_iso", "superbpe_lbrace", "superbpe_camel_lbrace", "code_camel_d1", "cl100k"],
+                    choices=["ref_iso", "bpe_np", "iso_cross_line", "iso_cross_args", "iso_cross_lbrace", "jframe_lbrace", "superbpe_iso", "superbpe_lbrace", "superbpe_jframe", "superbpe_camel_lbrace", "code_camel_d1", "cl100k"],
                     help="Single-factor tokenizer mode on fixed data_ref trunk")
     ap.add_argument("--tok_superbpe_s1_frac", type=float, default=0.75,
                     help="Stage-1 ISO_HOMO_COPY merge fraction for --tok_mode superbpe_iso")
@@ -677,6 +677,16 @@ ISO_CROSS_LBRACE_BPE_PAT = (
     r'[^\r\n\t"\\\{]{1,128}|'
     r'\\+|"|[\r\n]+[\t ]*|\t+|\s+'
 )
+ISO_JFRAME_LBRACE_PAT = (
+    r'[\r\n]+ *\p{N}{1,6}\t|'
+    r'(?:\\\\[nrt])+|(?:\\[nrt])+|'
+    r' ?(?:\\\\["\'\\])+[^\s\\\p{L}\p{N}"]*| ?(?:\\["\'\\])+[^\s\\\p{L}\p{N}"]*|\\u[0-9a-fA-F]{4}|'
+    r'\{|'
+    r'"[A-Za-z_][A-Za-z0-9_]{0,31}": ?"?|'
+    r'"[}\].,:;)]+ ?|'
+    r'[^\r\n\t"\\\{]{1,128}|'
+    r'\\+|"+|[\r\n]+|\t+|\s+'
+)
 CODE_CAMEL_D1_BPE_PAT = (
     r'[\r\n]+ *\p{N}{1,6}\t|'
     r'(?:\\\\[nrt])+[\t ]*|(?:\\[nrt])+[\t ]*|'
@@ -727,7 +737,7 @@ def fit_copy_tokenizer(
 
     mode = str(tok_mode or "ref_iso").strip().lower()
     eff_max_mb = float(max_mb)
-    if mode in ("iso_cross_line", "iso_cross_args", "iso_cross_lbrace", "superbpe_iso", "superbpe_lbrace", "superbpe_camel_lbrace"):
+    if mode in ("iso_cross_line", "iso_cross_args", "iso_cross_lbrace", "jframe_lbrace", "superbpe_iso", "superbpe_lbrace", "superbpe_jframe", "superbpe_camel_lbrace"):
         eff_max_mb = min(eff_max_mb, max(16.0 if mode.startswith("superbpe") else 4.0, float(np_max_mb)))
     elif mode == "bpe_np":
         eff_max_mb = min(eff_max_mb, max(3.0, 0.5 * float(np_max_mb)))
@@ -906,7 +916,7 @@ def fit_copy_tokenizer(
                 pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
             ])
         tok_local.decoder = decoders.ByteLevel()
-        min_freq = 4 if mode in ("bpe_np", "iso_cross_line", "iso_cross_args", "iso_cross_lbrace") else 2
+        min_freq = 4 if mode in ("bpe_np", "iso_cross_line", "iso_cross_args", "iso_cross_lbrace", "jframe_lbrace") else 2
         tr_kw = dict(
             vocab_size=int(v_size),
             min_frequency=min_freq,
@@ -921,13 +931,18 @@ def fit_copy_tokenizer(
 
     mergeable_ranks = {bytes([b]): b for b in range(256)}
     nxt = 256
-    if mode in ("superbpe_iso", "superbpe_lbrace", "superbpe_camel_lbrace"):
+    if mode in ("superbpe_iso", "superbpe_lbrace", "superbpe_jframe", "superbpe_camel_lbrace"):
         # True two-stage SuperBPE (Liu et al. 2025) via Rust-native Unicode Plane-15 PUA (U+F0000..U+FFFFD):
         # Stage 1 learns v1 single-word ISO_HOMO_COPY / CODE_CAMEL_D1 merges; Stage 2 resumes strictly from
         # Stage-1 token sequences within s2_pat pieces so every Stage-2 super-merge is 100% reachable & monotonic.
         import tiktoken
         s1_pat = CODE_CAMEL_D1_BPE_PAT if mode == "superbpe_camel_lbrace" else M.ISO_HOMO_COPY_BPE_PAT
-        s2_pat = ISO_CROSS_LINE_BPE_PAT if mode == "superbpe_iso" else ISO_CROSS_LBRACE_BPE_PAT
+        if mode == "superbpe_iso":
+            s2_pat = ISO_CROSS_LINE_BPE_PAT
+        elif mode == "superbpe_jframe":
+            s2_pat = ISO_JFRAME_LBRACE_PAT
+        else:
+            s2_pat = ISO_CROSS_LBRACE_BPE_PAT
         s1_frac = max(0.25, min(0.95, float(superbpe_s1_frac)))
         v1 = max(256, min(n_bpe - 1, int(round(n_bpe * s1_frac))))
         merges_s1 = _train_bpe_merges(s1_pat, min(n_bpe, v1 + 1024))
@@ -1015,6 +1030,9 @@ def fit_copy_tokenizer(
         elif mode == "iso_cross_lbrace":
             split_pat = ISO_CROSS_LBRACE_BPE_PAT
             eff_pat_str = ISO_CROSS_LBRACE_BPE_PAT
+        elif mode == "jframe_lbrace":
+            split_pat = ISO_JFRAME_LBRACE_PAT
+            eff_pat_str = ISO_JFRAME_LBRACE_PAT
         elif mode == "code_camel_d1":
             split_pat = CODE_CAMEL_D1_BPE_PAT
             eff_pat_str = CODE_CAMEL_D1_BPE_PAT
