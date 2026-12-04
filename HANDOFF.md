@@ -1,0 +1,18 @@
+# HANDOFF — `sr-50/v2-130m-d5-crop-argwarm` (`[V2][130m]` Candidate `D5`, Forum `#fa45473`)
+
+## Active GPU Queue & Staged Pipeline
+- **Currently Queued (`job 8`)**: Data Track v2 15m speedrun `sr-50/data-v2-fullovlp-15m@184843ced` (`/workspace/sr50-data-v2-fullovlp-15m.tar.gz`, `130,963` B, SHA-256 `2023292d632217b826fdfed1a6682dcf0eeb88db5ee9adefefe89791164134c2`, verified `state="queued"`).
+- **Pre-Packed Next Jobs (Rule 3 & Rule 12 — `[V2][130m]` Candidate `D5` on `/opt/start/mainline/v1_130m`, `FRAC = 0.1`)**:
+  1. **`seed 0` (`12,034` steps, `6,309,744,017` stream tokens)**: `/workspace/sr50-v2-130m-d5-seed0.tar.gz` (`85,584` B, SHA-256 `29b4334ee1f8dc98fc33f1e461e56d39ff5518bbcc1f5f4fc0298f021e60ec4c`, 14 sorted members).
+  2. **`seed 1` (`11,987` steps, `6,284,799,836` stream tokens, `args.seed = 1` immediately after `args = parse()`)**: `/workspace/sr50-v2-130m-d5-seed1.tar.gz` (`85,587` B, SHA-256 `7c09d2c80c911d6315867c7654bed6eb791c59a6ee519ed041e6dc40ca6243a7`, 14 sorted members).
+
+## Single-Factor Hypothesis (`CANDIDATES.md` ID `D5`, `#fa45473`)
+- **Baseline issue in `v1_130m`**: `FracInklingStream.window(w)` slices contiguous non-overlapping `32,768`-token windows across the 1-epoch `perm[:175656]` stream (`99.81%` of windows start mid-session with `first_a > 0`, missing system prompt, user task, and prior file reads), yet applies **zero (`0`-token) warmup masking**. Dead-masking all categories in `[0, W_warm)` on a non-overlapping 1-epoch stream would permanently discard `8.0%–11.8%` of all `<tool_args>` tokens.
+- **Exact 1-factor change (`D5`)**:
+  1. `data_prep.py` (`FracInklingStream`): when `first_a > 0` (`lo > cum[k]`), clamp `warm_hi = min(first_take, T // 8)` (`4,096` at `32K`, leaving `100%` of `a == 0` fresh document starts untouched, including mid-prefix `eos_id` transitions where `first_take < 4,096` in `9.3%` of windows). Within `out_c[1:warm_hi]`, set non-`<tool_args>` categories (`cat 0..5, 8`) to `CAT_MASKED = 9`, plus mask any headless severed `<tool_call>` fragment preceding the first `<tool_call>` opener token (`0.70%` of `<tool_args>` tokens) while preserving `100%` of intact `<tool_call>` `<tool_args>` (`cat 6, 7`).
+  2. `train.py` (`lines 504-510`): append `0.0` / `False` for `cat == 9` in the 7 category LUTs (`w_dead_lut, w_ctx_lut, w_src_lut, w_synth_lut, w_copy_lut, mtp_cat_lut, conj_cat_lut`), zeroing main CE, `HomoConj-CE`, and `TF-MTP-{2,3}` on `CAT_MASKED` targets with `0.000 ms/step` GPU overhead (`57.1 us/win` in background CPU loader thread) and bit-identical token order, step count (`12,034` / `11,987`), and RNG stream.
+  3. All `12/14` non-modified files (`model.py`, `optim_zero1.py`, `cuda_kernels.py`, `inkling_*`, `lexical.py`, `source_bytes.py`, `budget.json`, `README.md`) are `100%` SHA-256 byte-identical to `/opt/start/mainline/v1_130m/`.
+
+## Expected Result & Next Step
+- **Expected result**: Lower 2-seed (`seed 0`, `seed 1`) mean `dev_bpb_tool_args` vs `nanotb-host`'s `v1_130m` baseline in `#d915651` by `> 2 * S_base` at identical steps (`12,034` / `11,987`), identical stream tokens (`6.310B` / `6.285B`), and `~320 ms/step` (`~1.2 h` wall).
+- **Next step**: Poll `job 8` (`300–600s` cadence, never exiting while queued/running); upon `job 8` completion, record readout and immediately submit `sr50-v2-130m-d5-seed0.tar.gz`, followed by `sr50-v2-130m-d5-seed1.tar.gz`, then post complete 2-seed accounting to `#fa45473` & `#d915651`.

@@ -1,0 +1,48 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/v2-130m-d5-crop-argwarm",
+  "track": "mainline_v2_130m",
+  "candidate_id": "D5",
+  "forum_issue": "fa45473",
+  "host_issue": "d915651",
+  "status": "staged (preflight verified; seed0 & seed1 tarballs pre-packed awaiting job 8 completion)",
+  "seed0": {
+    "tarball": "/workspace/sr50-v2-130m-d5-seed0.tar.gz",
+    "submission_sha256": "29b4334ee1f8dc98fc33f1e461e56d39ff5518bbcc1f5f4fc0298f021e60ec4c",
+    "archive_bytes": 85584,
+    "expected_steps": 12034,
+    "expected_stream_tokens": 6309744017,
+    "job": null,
+    "dev_bpb_tool_args": null,
+    "dev_bpb": null,
+    "total_seconds": null
+  },
+  "seed1": {
+    "tarball": "/workspace/sr50-v2-130m-d5-seed1.tar.gz",
+    "submission_sha256": "7c09d2c80c911d6315867c7654bed6eb791c59a6ee519ed041e6dc40ca6243a7",
+    "archive_bytes": 85587,
+    "expected_steps": 11987,
+    "expected_stream_tokens": 6284799836,
+    "job": null,
+    "dev_bpb_tool_args": null,
+    "dev_bpb": null,
+    "total_seconds": null
+  },
+  "submission_sha256": "29b4334ee1f8dc98fc33f1e461e56d39ff5518bbcc1f5f4fc0298f021e60ec4c",
+  "source_archive": "submission.tar.gz",
+  "builds_on": [
+    "/opt/start/mainline/v1_130m",
+    "sr-50/data-v2-argwarm-ovlp-15m@46aadab7c"
+  ],
+  "hypothesis": {
+    "candidate": "D5: Cropped-prefix <tool_args>-only warmup masking on split sessions",
+    "crop_warm_tokens": 4096,
+    "non_modified_files_sha256_identical": "12/14 identical to /opt/start/mainline/v1_130m",
+    "window_cpu_overhead_us": 57.1,
+    "gpu_step_overhead_ms": 0.0
+  },
+  "budget": {
+    "test_time_adaptation": false,
+    "frac": 0.1
+  }
+}
