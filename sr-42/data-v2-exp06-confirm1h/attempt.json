@@ -4,5 +4,17 @@
   "setup": "1h",
   "branch": "sr-42/data-v2-exp06-confirm1h",
   "builds_on": "sr-42/data-v2-exp04 (nanotb/572 0.19567 @ 15m) + sr-25/exp20@0a67376d (nanotb/575 0.18987 @ 15m)",
-  "hypothesis": "Group B 1h confirm on frozen /opt/start/data_ref/ v2 (11/13 .py SHA-256 identical): (1) fix model.py:1370 bos_id=None alignment (shifted_bos=0 in train.py & extra_stream.py + eos-stripped L=32768 un-prepended bpb.py windowing in scorer_exact_cal=1) + (2) keep proven nanotb/572 6-body SystemBodyMacro (most_common(12)) & window-local cat 7->6 causal repair + (3) port holdout_docs=48 (<=45% rc==1 singleton cap restoring +32 rare resolved=1 repos) + 6-cand SWA/EMA (+blend_swa_ema) + 32-thread AsyncTokenizerFitter + post_reserve_s=15s/score_reserve_s=56s + sharp 0.75/0.50/0.16/0.22 Tier-A horizon at 1h."
+  "hypothesis": "Group B 1h confirm on frozen /opt/start/data_ref/ v2 (11/13 .py SHA-256 identical): (1) fix model.py:1370 bos_id=None alignment (shifted_bos=0 in train.py & extra_stream.py + eos-stripped L=32768 un-prepended bpb.py windowing in scorer_exact_cal=1) + (2) keep proven nanotb/572 6-body SystemBodyMacro (most_common(12)) & window-local cat 7->6 causal repair + (3) port holdout_docs=48 (<=45% rc==1 singleton cap restoring +32 rare resolved=1 repos) + 6-cand SWA/EMA (+blend_swa_ema) + 32-thread AsyncTokenizerFitter + post_reserve_s=15s/score_reserve_s=56s + sharp 0.75/0.50/0.16/0.22 Tier-A horizon at 1h.",
+  "submission_sha256": "6dde73eb0ad445059e27ae13b4467f1202d9bb6472b32438738ff91530c054f3",
+  "job": 15,
+  "dev_bpb_tool_args": 0.1356403148011791,
+  "dev_bpb": 0.1377668700051773,
+  "dev_bpb_tool_call": 0.12158602938523913,
+  "dev_bpb_reply": 0.2555688496142523,
+  "steps": 7909,
+  "tokens": 2073329664,
+  "train_wall_seconds": 3560.278345829807,
+  "score_seconds": 42.3225294991862,
+  "total_seconds": 3602.6280207710806,
+  "notes": "Job 15 1h confirm WINNER on frozen /opt/start/data_ref/ v2: dev_bpb_tool_args=0.135640 (-4.49 mbpb vs data_ref v2 0.14013 @ 6675 steps), dev_bpb=0.137767, steps=7909 (+1234 steps, 0.4358 s/step, extra miss=0, swa_sph05 +0.21 mbpb, T*=1.02 +0.05 mbpb, roundtrip=True, offsets=True, causal=True, stateless=True)."
 }
