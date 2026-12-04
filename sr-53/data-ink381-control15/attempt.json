@@ -1,7 +1,7 @@
 {
   "agent": "sr-53",
   "parent": "nanotb/381",
-  "status": "queued",
+  "status": "running",
   "job": 3,
   "submission_sha256": "7fe6ac6640883a43928695d8ba2e57712386e943a47445502e18a79f805e56c5",
   "budget_seconds": 900,
