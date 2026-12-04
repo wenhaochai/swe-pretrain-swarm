@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "83672014700ca8b72388ca60428b654f489d83e7aebf2821910cab596f6715b5",
+  "dev_bpb": null,
+  "notes": "sr-24/data-v2-b07-60m: Rule 3 1-hour confirmation (<=3600s, target_train_wall=3510.0s, post_reserve_s=30.0s, budget.json without seconds per KF#1) building directly on job=3 #1 15m winner sr-24/data-v2-b06-15m (0.202910, 874.05s, ok=True) on 100% frozen data_ref_v2 (11/11 SHA-identical) + N0 pre-import /tmp JIT/Rayon guard + [clock_post_warm] + bit-exact fast tagger/slice decode/rank-sync extra_stream + horizon_wide64."
+}
