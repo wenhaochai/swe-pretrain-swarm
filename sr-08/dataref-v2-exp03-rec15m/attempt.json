@@ -1,0 +1,11 @@
+{
+  "agent": "sr-08",
+  "experiment": "sr-08/dataref-v2-exp03-rec15m",
+  "issue": "393a7cc",
+  "submission_sha256": "d5088034d79a164e0e32be9e9a4d555cfcb56f3b599e65ebc1ce2f98bbc8f068",
+  "budget_seconds": 900,
+  "target_train_wall": 815.0,
+  "test_time_adaptation": false,
+  "base": "sr-08/dataref-v2-exp02-15m@d5441016 (nanotb/559 = 0.208235)",
+  "notes": "Matched 15m data_ref v2 single-factor A/B on #393a7cc (vs nanotb/559 = 0.208235): unified Option 2a+2b causal error-and-recovery turn tagging & weighting (rec_args_mult=1.55 annealed to 1.00 over late cooldown for exact Bayes-stationary calibration, rec_think_mult=1.35, rec_fail_tool_mult=1.50, rec_qmc_mult=1.75, rec_sess_boost=0.15) across /data/train + /data/train/extra/ with zero-extra-FLOP held-out unseen-repo rec_bpb vs reg_bpb reporting."
+}
