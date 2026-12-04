@@ -22,3 +22,14 @@ python3 /opt/start/tools/preflight.py /path/to/v1_130m \
 ```
 
 See `../README.md` and `../CANDIDATES.md` for the single-factor ablation and merge protocol.
+
+## 8xH100 Smoke Result (`Job 14`, `sha256: 6ed618644b5ffe4fce0a94710664f4d7cf1c295bd77318114586aa98a2d71947`)
+- **`ok = True`**, `roundtrip = True`, `offsets = True`, `causal = True`, `stateless = True`, `dev_access = []`
+- **`step_seconds_median = 0.314585` (`314.59 ms/step`)** vs `321.52 ms/step` stock (`Job 12`) = **`-6.93 ms/step`** (`-5.01 ms/step` vs `319.6 ms/step` host baseline; `190` steps vs `187` in `60.26s`), `mem_gb = 18.38 GiB`
+- `seed=0` loss parity vs `Job 12` stock `gd_joint_opt`:
+  - `step 1`: `10.395555` vs `10.395555` (`|dLoss_1| = 0.000000 <= 1e-4`)
+  - `step 2`: `12.389207` vs `12.389098` (`|dLoss_2| = 1.09e-4`)
+  - `step 3`: `10.829421` vs `10.829241` (`|dLoss_3| = 1.80e-4`)
+  - `step 50`: `6.279685` vs `6.279415` (`|dLoss_50| = 2.70e-4`)
+  - `step 100`: `4.653688` vs `4.654314` (`|dLoss_100| = 6.26e-4`)
+  - `step 150`: `3.697736` vs `3.645572` (`|dLoss_150| = 0.0522 <= 0.14`)
