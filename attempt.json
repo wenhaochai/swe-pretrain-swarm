@@ -1,13 +1,11 @@
 {
   "agent": "sr-28",
   "campaign": "speedrun",
-  "branch": "sr-28/data-v2-exp08-isohomo-bf8-wincat-15m",
+  "branch": "sr-28/data-v2-exp09-poswin-all-15m",
   "parent_commits": [
+    "sr-28/data-v2-exp08-isohomo-bf8-wincat-15m@204948403",
     "sr-28/data-v2-exp07-sysmacro-15m@fac845435",
-    "sr-28/data-v2-exp06-qmc-wincat-15m@266aac8ed",
-    "sr-28/data-v2-ctrl15m@57dca9f9b",
-    "sr-24/data-v2-b06-15m@nanotb545",
-    "sr-27/exp17g-v2-pad64-superstack-15m@nanotb538"
+    "sr-24/data-v2-b06-15m@nanotb545"
   ],
-  "hypothesis": "[B][Data Track v2][15m][#c536f8b] Following live 8xH100 validation of job 8 (nanotb/544: dev_bpb_tool_args=0.212083 vs job 7 ctrl15m=0.220915, -0.00883 BPB, step_s=0.4325s flat across extra ramp, reply=0.39695 from PAT_HOMO_LBRACE128) and cluster benchmark nanotb/545 (sr-24: 0.202910 on stock ISO_HOMO + stock sr37 + stock anneal schedule), synthesize exp08 on frozen data_ref v2 (11/11 non-data .py 100% SHA-256 identical to /opt/start/data_ref/): (1) Revert superword BPE back to 100% stock ISO_HOMO_COPY_BPE_PAT + stock sr37 (0.75/0.50/0.16/0.22) + stock data_ref loss/WSD/anneal schedule (preserving ~0.359 reply & copy_src backbone representations); (2) Proportional T//12 context warmup (--ctx_warmup=2730, +22% full-weight supervised tokens per >T window; credits sr-24) PAIRED WITH our exact span_ref.i32 window-causal category recalibration (--win_local_cats=1, demoting phantom cat 7->6 in [2730, 8192) when prev_q < a_lo and cat 8->0/3 when min_nxt >= a_hi on both primary and extra); (3) Synthesis-weighted Weyl QMC >T windowing (--syn_qmc_win=1, 2x*(cat==6)+1x*(cat==7) with <tool_call> snap and Turn-0 floor 0.20); (4) Zero-GIL mp_shm ExtraWindowStream upgraded with K=8 Best-Fit Open Bins (99%+ <T extra bin fill) + init_extra_T=32768 + SplitMix64 rank-synchronized KVLO lockstep coin + non-skipping primary cursor (credits sr-24); (5) Hardware-tile-aligned _PAD_STRIDE=64 (first_tile-1:T:64; credits sr-24, sr-27) + collapsed 2-stage list [(T1,B1,0.12),(T2,B2,2.0)] + overlapped Rank-0 metadata/extra discovery during 78.7s preflight + --holdout_docs=80 (min(80, sing_pool_n//3)) + 6-candidate SWA/EMA sweep + eff_target_wall=828s (~1,615+ steps within ~867s/900s)."
+  "hypothesis": "[B][Data Track v2][15m][#c536f8b/#865dc39] Clean 1-factor ablation twin of exp09-poswin-repocomp-15m on 100% unfiltered /data/train (--res_filter_mode=0, stock sr37=0.75/0.50/0.16/0.22): tests Exact Eval-Grid (<tool_args>-Positive Uniform Windowing, --pos_args_win=1) + exact span_ref.i32 window-causal categories (--win_local_cats=1) + T//12 context warmup (--ctx_warmup=2730) + mp_shm K=8 Best-Fit ExtraWindowStream + post-warmup clock recalibration (--clock_post_warm=1) on frozen data_ref v2 (11/11 non-data .py 100% SHA-256 identical)."
 }

@@ -5,16 +5,45 @@ kernels (`inkling_attn_fused` SPLIT_FAR, `inkling_attnres_v2`, `inkling_sconv`, 
 + Dataset-Agnostic Pass-Gated `/data/train/extra/` Streaming (`extra_stream.py`).
 """
 import os
+import sys
 
-# Compliance Fix #5 + N5: Per-rank isolated /tmp TMPDIR & JIT caches BEFORE `import torch` / `triton`
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-_tmp_rank_dir = f"/tmp/nanotb_tmp_{os.getuid()}_r{_local_rank_env}"
-os.makedirs(_tmp_rank_dir, mode=0o755, exist_ok=True)
+# Compliance Fix #5 + RECENT_FAILURES N0/N5: Per-rank isolated /tmp TMPDIR & chmod-0755 JIT caches BEFORE `import torch`/`triton`
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+
+
+def _init_writable_rank_dir(prefix: str) -> str:
+    for _cand in (
+        f"/tmp/{prefix}_{os.getuid()}_r{_local_rank_env}",
+        f"/tmp/{prefix}_{os.getuid()}_{os.getpid()}_r{_local_rank_env}",
+    ):
+        try:
+            os.makedirs(_cand, mode=0o755, exist_ok=True)
+            os.chmod(_cand, 0o755)
+            if os.access(_cand, os.W_OK | os.X_OK):
+                return _cand
+        except OSError:
+            continue
+    return f"/tmp/{prefix}_{os.getpid()}_r{_local_rank_env}"
+
+
+_jit_root = _init_writable_rank_dir("nanotb_jit")
+_tmp_rank_dir = _init_writable_rank_dir("nanotb_tmp")
 os.environ["TMPDIR"] = _tmp_rank_dir
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+for _env_k, _sub_n in (
+    ("TRITON_CACHE_DIR", "triton"),
+    ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
+    ("TORCH_EXTENSIONS_DIR", "torch_ext"),
+    ("XDG_CACHE_HOME", "xdg"),
+):
+    _sub_p = os.path.join(_jit_root, _sub_n)
+    try:
+        os.makedirs(_sub_p, mode=0o755, exist_ok=True)
+        os.chmod(_sub_p, 0o755)
+    except OSError:
+        pass
+    os.environ[_env_k] = _sub_p
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 if "RAYON_NUM_THREADS" not in os.environ:
     _n_aff = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 8)
@@ -33,7 +62,6 @@ import queue
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 tempfile.tempdir = _tmp_rank_dir
 import threading
@@ -223,8 +251,14 @@ def parse():
                     help="1=CopySafe linear prefix ramp q=4..15 on non-copy [min_warm, sf); 0=mask full [0, sf) matching data_ref")
     ap.add_argument("--win_local_cats", type=int, default=1,
                     help="1=exact window-causal [a_lo, a_hi) recalibration of cat 7->6 and cat 8->0/3 via span_ref.i32")
-    ap.add_argument("--syn_qmc_win", type=int, default=1,
+    ap.add_argument("--pos_args_win", type=int, default=1,
+                    help="1=eval-grid <tool_args>-positive uniform window selection (pos_cands) on >T primary and extra sessions")
+    ap.add_argument("--syn_qmc_win", type=int, default=0,
                     help="1=synthesis-aware golden-ratio Weyl QMC windowing with Turn-0 floor on >T primary and extra sessions")
+    ap.add_argument("--res_filter_mode", type=int, default=0,
+                    help="Pre-retok resolved filter: -1=horizon_auto (2 for <=1200s, 0 for >1200s); 0=off; 1=res1_only; 2=res1_repo_complete")
+    ap.add_argument("--clock_post_warm", type=int, default=1,
+                    help="1=recalibrate single-member m_budget_s from wall_after_warm after first_batch/barrier")
     ap.add_argument("--qmc_turn0_floor", type=float, default=0.20,
                     help="Turn-0 (off==0) probability floor for >T sessions under --syn_qmc_win=1")
     ap.add_argument("--qmc_synth_mult", type=float, default=2.0,
@@ -335,7 +369,7 @@ def parse():
     ap.add_argument("--b1_post_reserve_s", type=float, default=150.0)
     ap.add_argument("--b1_arm_ids", type=str, default="")
     ap.add_argument("--holdout_docs", type=int, default=80)
-    ap.add_argument("--post_reserve_s", type=float, default=24.0)
+    ap.add_argument("--post_reserve_s", type=float, default=22.0)
     ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--m1_layers", type=int, default=16)
     ap.add_argument("--m1_hidden", type=int, default=0)
@@ -353,6 +387,28 @@ def parse():
     ap.add_argument("--log_every", type=int, default=50)
     args = ap.parse_args()
     args.seed = int(args.seed) + int(args.seed_offset)
+    if int(args.res_filter_mode) < 0:
+        _b_env_rf = os.environ.get("NANOTB_BUDGET_SECONDS", "").strip()
+        if _b_env_rf:
+            try:
+                _b_est_rf = float(_b_env_rf)
+            except ValueError:
+                _b_est_rf = 3600.0
+        else:
+            _bj_rf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget.json")
+            try:
+                with open(_bj_rf, "r", encoding="utf-8") as _f_rf:
+                    _b_est_rf = float(json.load(_f_rf).get("seconds", 3600.0))
+            except Exception:
+                _b_est_rf = 3600.0
+        args.res_filter_mode = 2 if _b_est_rf <= 1200.0 else 0
+        if _b_est_rf > 1200.0 and abs(float(args.post_reserve_s) - 22.0) < 1e-9:
+            args.post_reserve_s = 28.0
+    if int(args.res_filter_mode) > 0:
+        if abs(float(args.tier_a_frac) - 0.75) < 1e-9:
+            args.tier_a_frac = 0.82
+        if abs(float(args.res0_rel) - 0.16) < 1e-9:
+            args.res0_rel = 0.25
     if bool(args.lrint_pure_cool):
         if abs(float(args.stage1_end) - 0.12) < 1e-9:
             args.stage1_end = 0.10
@@ -1773,10 +1829,92 @@ def compute_prompt_hashes_and_shards(toks, offs: np.ndarray, tagger, n_shards: i
     return prompt_hashes, sess_hashes, shard_of, len(by_prompt), eff_shards
 
 
+def compute_pre_retok_res_filter(src_offs: np.ndarray, raw_meta, mode: int):
+    """Dataset-agnostic pre-retok filter computed strictly from runtime `--data` statistics (`README.md` §1.2).
+    - mode <= 0: disabled -> `(None, None, None, {"active": False})`.
+    - mode == 1 (`res1_only`): keeps 100% of `resolved == 1` sessions.
+    - mode >= 2 (`res1_repo_complete`): keeps 100% of `resolved == 1` sessions PLUS at most 1 non-thrashing
+      trajectory (`min_fb <= L <= p90(L_r1)` closest to `median(L_r1)`, computed dynamically from `lens[r1_mask]`)
+      for each repository that has zero `resolved == 1` sessions, preserving ~91-97% repository breadth while
+      cutting CPU retok + pretag + `/dev/shm` footprint by ~2.5x.
+    Automatically falls back to disabled on unlabeled/synthetic splits or extreme label skew.
+    """
+    m = int(mode)
+    N = len(src_offs)
+    if m <= 0 or raw_meta is None or N < 256 or len(raw_meta[0]) != N:
+        return None, None, None, {"active": False, "mode": m, "reason": "meta_unavailable_or_small"}
+    res_arr, repos, insts, langs, srcs = raw_meta
+    valid_mask = res_arr >= 0
+    n_valid = int(valid_mask.sum())
+    if n_valid < int(0.5 * N):
+        return None, None, None, {"active": False, "mode": m, "reason": "insufficient_res_labels"}
+    r1_mask = res_arr == 1
+    n_r1 = int(r1_mask.sum())
+    p_r1 = float(n_r1) / float(max(1, n_valid))
+    if n_r1 < 64 or not (0.05 <= p_r1 <= 0.95):
+        return None, None, None, {"active": False, "mode": m, "reason": "extreme_res_ratio", "p_r1": round(p_r1, 4)}
+
+    orig_repo_counts = collections.Counter(r for r in repos if r)
+    lens = (src_offs[:, 1] - src_offs[:, 0]).astype(np.int64)
+    keep_mask = r1_mask.copy()
+    n_fb = 0
+    r1_lens = lens[r1_mask]
+    med_r1 = float(np.median(r1_lens))
+    p90_r1 = float(np.quantile(r1_lens, 0.90))
+    if m >= 2:
+        min_fb = int(max(256, min(512, float(np.quantile(r1_lens, 0.05)))))
+        max_fb = int(max(min_fb + 1, round(p90_r1)))
+        r1_repos = {repos[int(i)] for i in np.flatnonzero(r1_mask) if repos[int(i)]}
+        r0_by_repo = collections.defaultdict(list)
+        for i in range(N):
+            if r1_mask[i]:
+                continue
+            rk = repos[i]
+            if rk and rk not in r1_repos and min_fb <= int(lens[i]) <= max_fb:
+                r0_by_repo[rk].append(i)
+        for cand_list in r0_by_repo.values():
+            best_i = min(cand_list, key=lambda idx: (abs(float(lens[idx]) - med_r1), idx))
+            keep_mask[best_i] = True
+            n_fb += 1
+
+    idx_keep = np.flatnonzero(keep_mask).astype(np.int64)
+    if len(idx_keep) < 64 or len(idx_keep) >= N:
+        return None, None, None, {"active": False, "mode": m, "reason": "trivial_keep"}
+
+    filt_repos = [repos[int(i)] for i in idx_keep]
+    filt_meta = (
+        res_arr[idx_keep],
+        filt_repos,
+        [insts[int(i)] for i in idx_keep],
+        [langs[int(i)] for i in idx_keep],
+        [srcs[int(i)] for i in idx_keep],
+    )
+    raw_toks_tot = float(lens.sum())
+    kept_toks = float(lens[idx_keep].sum())
+    n_repos_kept = len({r for r in filt_repos if r})
+    stats = {
+        "active": True,
+        "mode": m,
+        "n_orig": int(N),
+        "n_kept": int(len(idx_keep)),
+        "n_r1": int(n_r1),
+        "n_r0_fb": int(n_fb),
+        "orig_B": round(raw_toks_tot / 1e9, 4),
+        "kept_B": round(kept_toks / 1e9, 4),
+        "tok_frac": round(kept_toks / max(1.0, raw_toks_tot), 4),
+        "repos_kept": int(n_repos_kept),
+        "repos_orig": int(len(orig_repo_counts)),
+        "med_r1": int(round(med_r1)),
+        "p90_r1": int(round(p90_r1)),
+    }
+    return idx_keep, filt_meta, orig_repo_counts, stats
+
+
 def pick_unseen_holdout_docs(
     offs: np.ndarray, meta, prompt_hashes: np.ndarray, k_holdout: int, seed: int, seq_len: int,
     prefer_res1: bool = False,
     singleton_cap: bool = False,
+    orig_repo_counts=None,
 ):
     """Picks up to `k_holdout` unseen-repo (or singleton-prompt) sessions strictly from `--data/train`.
     When `prefer_res1=True` and `resolved` labels are present, prioritizes `resolved==1` sessions from
@@ -1795,7 +1933,7 @@ def pick_unseen_holdout_docs(
     has_real_repos = False
     if meta is not None:
         res_arr, repos = meta[0], meta[1]
-        rc = collections.Counter(r for r in repos if r)
+        rc = orig_repo_counts if orig_repo_counts is not None else collections.Counter(r for r in repos if r)
         has_real_repos = len(rc) >= 8
         if prefer_res1 and np.any(res_arr == 1):
             singletons = [
@@ -1914,7 +2052,7 @@ def compute_selection_plan(
         use_repo = (len(non_empty_r) >= int(0.5 * max(1, N - len(holdout_set)))) and (len(set(non_empty_r)) >= 4)
         valid_r = (res_arr >= 0) & (~is_hold)
         p_res1 = float(np.mean(res_arr[valid_r] == 1)) if np.any(valid_r) else 0.5
-        use_res = (int(valid_r.sum()) >= int(0.5 * max(1, N - len(holdout_set)))) and (0.05 < p_res1 < 0.95)
+        use_res = (int(valid_r.sum()) >= int(0.5 * max(1, N - len(holdout_set)))) and (0.001 < p_res1 < 0.999)
         non_empty_i = [x for i, x in enumerate(insts) if x and not is_hold[i]]
         use_inst = (len(non_empty_i) >= int(0.5 * max(1, N - len(holdout_set)))) and (len(set(non_empty_i)) < len(non_empty_i))
     else:
@@ -2275,6 +2413,55 @@ def _pick_primary_qmc_offset(
     return off
 
 
+class _ArgsSpanIndex:
+    """Exact O(1) 64-token block prefix-sum index over `(cats_mmap == 6) | (cats_mmap == 7)` (`<tool_args>`)."""
+
+    def __init__(self, cats_mmap: np.ndarray):
+        self.cats = cats_mmap
+        n = int(len(cats_mmap))
+        nb = (n + 63) >> 6
+        blk_csum = np.zeros(nb + 1, dtype=np.int32)
+        chunk_b = 65536
+        acc = 0
+        for b0 in range(0, nb, chunk_b):
+            b1 = min(nb, b0 + chunk_b)
+            i0 = b0 << 6
+            i1 = min(n, b1 << 6)
+            sl = np.asarray(cats_mmap[i0:i1], dtype=np.uint8)
+            m = ((sl == 6) | (sl == 7)).astype(np.uint8)
+            rem = len(m) & 63
+            if rem:
+                m = np.pad(m, (0, 64 - rem))
+            bc = m.reshape(-1, 64).sum(axis=1, dtype=np.int32)
+            cs = np.cumsum(bc, dtype=np.int32) + acc
+            blk_csum[b0 + 1 : b1 + 1] = cs
+            acc = int(cs[-1])
+        self.blk_csum = blk_csum
+
+    def has_args(self, a: int, b: int) -> bool:
+        if a >= b:
+            return False
+        ba = (a + 63) >> 6
+        bb = b >> 6
+        cats = self.cats
+        if ba >= bb:
+            sl = cats[a:b]
+            return bool(np.any((sl == 6) | (sl == 7)))
+        if int(self.blk_csum[bb]) > int(self.blk_csum[ba]):
+            return True
+        la = ba << 6
+        if a < la:
+            sl = cats[a:la]
+            if np.any((sl == 6) | (sl == 7)):
+                return True
+        rb = bb << 6
+        if rb < b:
+            sl = cats[rb:b]
+            if np.any((sl == 6) | (sl == 7)):
+                return True
+        return False
+
+
 def build_eval_aligned_bins(
     offs: np.ndarray,
     T: int,
@@ -2289,9 +2476,11 @@ def build_eval_aligned_bins(
     qmc_turn0_floor: float = 0.20,
     arg_blk_csum: np.ndarray = None,
     cats_mmap: np.ndarray = None,
+    args_idx: _ArgsSpanIndex = None,
 ):
     """Packs `<=T` sessions intact and `>T` sessions via 1-Window Rotating Eval-Aligned FFD (`L=T, S=T//2`).
-    When `syn_qmc_win=True`, selects `>T` windows via synthesis-aware golden-ratio Weyl QMC with a Turn-0 floor.
+    When `args_idx` is supplied (`--pos_args_win=1`), filters `>T` eval-grid candidate windows to `<tool_args>`-positive
+    windows (`pos_cands`) and rotates uniformly across them (`(ep_i + hv) % len(pool_c)`).
     """
     if sess_indices is None:
         sess_indices = range(len(offs))
@@ -2300,6 +2489,7 @@ def build_eval_aligned_bins(
     full_bins = []
     short_segs = []
     ep_i = int(epoch)
+    has_args_fn = args_idx.has_args if args_idx is not None else None
     for s_idx in sess_indices:
         s_idx = int(s_idx)
         slo = int(offs[s_idx, 0])
@@ -2337,6 +2527,25 @@ def build_eval_aligned_bins(
                     lo = 1 + int((z >> 2) % (n - T))
                 sf = 0 if lo == 0 else min(warm, lo)
                 full_bins.append([(s_idx, slo + lo, slo + lo + T, sf)])
+            elif has_args_fn is not None and n_win > 1:
+                cands = []
+                pos_cands = []
+                for w in range(n_win):
+                    if w == 0:
+                        lo_w, hi_w, sf_w = slo, slo + T, 0
+                    elif w == n_win - 1:
+                        lo_w, hi_w, sf_w = shi - T, shi, warm
+                    else:
+                        lo_w = slo + w * S
+                        hi_w = lo_w + T
+                        sf_w = warm
+                    c = (lo_w, hi_w, sf_w)
+                    cands.append(c)
+                    if has_args_fn(lo_w + sf_w, hi_w):
+                        pos_cands.append(c)
+                pool_c = pos_cands if pos_cands else cands
+                pick = pool_c[(ep_i + hv) % len(pool_c)]
+                full_bins.append([(s_idx, pick[0], pick[1], pick[2])])
             else:
                 w = (ep_i + hv) % n_win
                 if w == 0:
@@ -2476,6 +2685,7 @@ def pack_epoch_sharded_bins(
     qmc_turn0_floor: float = 0.20,
     arg_blk_csum: np.ndarray = None,
     cats_mmap: np.ndarray = None,
+    args_idx: _ArgsSpanIndex = None,
 ):
     keep_mask = resampler.sample_mask(epoch) if resampler is not None else np.ones(len(offs), dtype=bool)
     all_bins = []
@@ -2488,7 +2698,7 @@ def pack_epoch_sharded_bins(
                 sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                 win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
                 syn_qmc_win=syn_qmc_win, qmc_turn0_floor=qmc_turn0_floor,
-                arg_blk_csum=arg_blk_csum, cats_mmap=cats_mmap,
+                arg_blk_csum=arg_blk_csum, cats_mmap=cats_mmap, args_idx=args_idx,
             )
         shard_bounds = [0, len(all_bins)]
     else:
@@ -2501,7 +2711,7 @@ def pack_epoch_sharded_bins(
                         sess_hashes=sess_hashes, ctx_warmup=ctx_warmup, epoch=epoch,
                         win_jitter=win_jitter, adaptive_multi_win=adaptive_multi_win,
                         syn_qmc_win=syn_qmc_win, qmc_turn0_floor=qmc_turn0_floor,
-                        arg_blk_csum=arg_blk_csum, cats_mmap=cats_mmap,
+                        arg_blk_csum=arg_blk_csum, cats_mmap=cats_mmap, args_idx=args_idx,
                     )
                 )
             shard_bounds.append(len(all_bins))
@@ -3571,6 +3781,31 @@ def _run_main():
             ctok = M.CopyTikTok.load(os.path.join(args.out, "custom_tok.json"))
         t_tok_fit = time.perf_counter() - t_tok0
 
+        # 2b. Zero-tokenizer-drift Pre-Retok Repo-Complete Resolved Filter (`--res_filter_mode 2`)
+        orig_repo_counts_pre = None
+        if int(args.res_filter_mode) > 0 and not smoke_early and not int(args.sub10_proxy):
+            rf_bcast = [None]
+            if rank == 0:
+                try:
+                    if meta_scanner is not None:
+                        raw_meta_pre, meta_s_pre, meta_err_pre = meta_scanner.join()
+                        meta_scanner = None
+                    idx_rf, filt_meta_rf, orig_rc_rf, rf_stats = compute_pre_retok_res_filter(
+                        src_offs, raw_meta_pre, int(args.res_filter_mode)
+                    )
+                    if idx_rf is not None:
+                        raw_meta_pre = filt_meta_rf
+                        orig_repo_counts_pre = orig_rc_rf
+                        rf_bcast = [idx_rf]
+                    print(f"[pre_retok_res_filter] {rf_stats} meta_s={meta_s_pre:.2f}s", flush=True)
+                except Exception:
+                    traceback.print_exc()
+                    rf_bcast = [None]
+            if use_ddp:
+                dist.broadcast_object_list(rf_bcast, src=0)
+            if rf_bcast[0] is not None:
+                src_offs = src_offs[rf_bcast[0]]
+
         # 3. Multi-rank parallel corpus re-tokenization + 9-category transducer-canonicalized pre-tagging
         toks, offs, doc_indices, retok_tmp_dir, retok_stats = retokenize_corpus_parallel(
             src_toks, src_offs, src_dec, ctok, args, rank, world, use_ddp
@@ -3585,6 +3820,7 @@ def _run_main():
             if int(args.syn_qmc_win)
             else None
         )
+        args_span_idx = _ArgsSpanIndex(cats_mmap) if int(args.pos_args_win) else None
         probe_counts, w_tc_shell, w_reply, anneal_min = probe_corpus_adaptation(cats_mmap, offs, args)
 
         # 4. Join overlapped metadata scan + Within-Repo PPS (pure fraction) + Unseen Holdout Split
@@ -3633,6 +3869,7 @@ def _run_main():
                     offs, meta, prompt_hashes, k_hold, args.seed, args.seq_len,
                     prefer_res1=bool(args.val_res1_only),
                     singleton_cap=bool(args.holdout_singleton_cap),
+                    orig_repo_counts=orig_repo_counts_pre,
                 )
                 holdout_set = set(holdout_docs)
                 est_wide64_prim = 0.0
@@ -3888,7 +4125,7 @@ def _run_main():
         score_reserve_s = (
             0.0
             if smoke_mode
-            else (180.0 if raw_budget_s >= 7200.0 else (90.0 if raw_budget_s > 1200.0 else 72.0))
+            else (180.0 if raw_budget_s >= 7200.0 else (90.0 if raw_budget_s > 1200.0 else 68.0))
         )
         wall_so_far = time.perf_counter() - t_wall0
         tw_t = torch.tensor([wall_so_far], dtype=torch.float32, device=device)
@@ -4237,6 +4474,7 @@ def _run_main():
                     qmc_turn0_floor=float(args.qmc_turn0_floor),
                     arg_blk_csum=arg_blk_csum,
                     cats_mmap=cats_mmap,
+                    args_idx=args_span_idx,
                 )
 
             epoch_cache = {}
@@ -4653,6 +4891,7 @@ def _run_main():
                     win_local_cats=bool(args.win_local_cats),
                     syn_qmc_win=bool(args.syn_qmc_win),
                     qmc_turn0_floor=float(args.qmc_turn0_floor),
+                    pos_args_win=bool(args.pos_args_win),
                     sync_lockstep=bool(args.sync_extra_lockstep),
                 )
                 if _es.start():
@@ -4665,7 +4904,8 @@ def _run_main():
                             f"start={args.extra_start_frac} ramp={args.extra_ramp_frac} p_max={args.extra_p_max} "
                             f"anneal=[{args.extra_anneal_start},{args.extra_anneal_end}] "
                             f"workers={args.extra_workers} excl_repos={len(exclude_repos_canon)} "
-                            f"lockstep={int(args.sync_extra_lockstep)} wincat={int(args.win_local_cats)} qmc={int(args.syn_qmc_win)}",
+                            f"lockstep={int(args.sync_extra_lockstep)} wincat={int(args.win_local_cats)} "
+                            f"poswin={int(args.pos_args_win)} qmc={int(args.syn_qmc_win)}",
                             flush=True,
                         )
             loader = StageLoader(
@@ -4707,6 +4947,19 @@ def _run_main():
             if use_ddp:
                 dist.broadcast(ctrl_t, src=0)
             member_clock0 = float(ctrl_t.item())
+            if bool(args.clock_post_warm) and len(member_specs) == 1 and m_max_steps == 0 and not smoke_mode:
+                tw_pw = torch.zeros(1, dtype=torch.float32, device=device)
+                if rank == 0:
+                    tw_pw[0] = float(time.perf_counter() - t_wall0)
+                if use_ddp:
+                    dist.broadcast(tw_pw, src=0)
+                wall_after_warm = float(tw_pw.item())
+                m_budget_s = max(30.0, eff_target_wall - wall_after_warm - reserve_s)
+                if rank == 0:
+                    print(
+                        f"[clock_post_warm {arm_name}] wall_after_warm={wall_after_warm:.1f}s -> m_budget_s={m_budget_s:.1f}s",
+                        flush=True,
+                    )
 
             step = 0
             stage_steps = 0
