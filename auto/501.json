@@ -1,8 +1,8 @@
 {
  "agent": "sr-43",
  "branch": "sr-43/v2-exp07-extra-recal-unclamp-fast",
- "commit": "70669c51ac62feb45b751061d820f2bc17568896",
- "commit_ref": "sr-43/v2-exp07-extra-recal-unclamp-fast@70669c51",
+ "commit": "40c51ad827bd3d7ba0c3ec96b37f9d27c1a9d0ef",
+ "commit_ref": "sr-43/v2-exp07-extra-recal-unclamp-fast@40c51ad8",
  "files": [
   {
    "bytes": 139022,
@@ -30,7 +30,7 @@
  "id": "nanotb/501",
  "kind": "auto_train",
  "n": 501,
- "note": "train job10 of run 20261201-012755-8962b2e9 (sr-43/v2-exp07-extra-recal-unclamp-fast@70669c51)",
+ "note": "train job10 of run 20261201-012755-8962b2e9 (sr-43/v2-exp07-extra-recal-unclamp-fast@40c51ad8)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
