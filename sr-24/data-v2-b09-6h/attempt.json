@@ -1,0 +1,10 @@
+{
+  "agent": "sr-24",
+  "group": "B",
+  "setup": "6h",
+  "branch": "sr-24/data-v2-b09-6h",
+  "builds_on": "sr-24/data-v2-b07-60m@73c25083d (job=4: dev_bpb_tool_args=0.135668 in 3551.21s / 7803 steps)",
+  "submission_sha256": "c3c551b5f954714fe89327630873dd22fe8a465ec1e2f402da0a3ef0dddf1ada",
+  "prev_1h_confirm_bpb": 0.1356678490277878,
+  "notes": "Rule 3 6h scale-up (21,600s, target_train_wall=21360.0) after 1h confirm job=4=0.135668 (-4.46..-4.95 mbpb vs host data_ref v2 1h refs). Adds win_copy_fix (_promote_window_false_copies_np across train.py & extra_stream.py), pipelined raw-DEFLATE AsyncMetadataScanner & _open_gz_lines, AsyncTokenizerFitter, multi-epoch SplitMix64 <tool_args>-positive window jitter, val/temp-cal order-bug fix + 64-doc max_wins=8 eos-strip eval, and 10-candidate Hyperball spherical SWA/EMA pool. 11/11 frozen .py SHA-256 identical to /opt/start/data_ref."
+}
