@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "3e9178042fa571c53ffbe53c2147354e78886e5283c02f175e474fff73fa6cf9",
+  "tarball": "/workspace/sr59_dataref_v2_exp17_15m.tar.gz",
+  "budget_seconds": 900,
+  "test_time_adaptation": false,
+  "control_job7_bpb_tool_args": 0.22022522665990737,
+  "control_job7_bpb": 0.21921243749489683,
+  "status": "swapping_queued_job8_to_job9_15m_screen",
+  "notes": "DATA_TRACK v2 15m cleanstack treatment exp17 (11/11 frozen .py SHA-256 identical to /opt/start/data_ref v2, exact stock V=65,536 CopyTikTok + 2-stage 16k->32k curriculum preserved): (1) AsyncMetadataScanner (pipelined PyArrow SIMD zlib-ng + raw-DEFLATE fallback, single-pass reuse, 210s timeout) + AsyncTokenizerFitter overlapped behind 73.7s GPU preflight; (2) off-GIL /dev/shm subprocess SPSC ring ExtraWindowStream eliminating Job 7's +26% (+114 ms/step) GIL stall during extra_p=0.30; (3) --target_train_wall 812.0s (--post_reserve_s 30.0s, calibrated to Job 7's 40.08s score_seconds for ~869s <= 900s safety); (4) surgical causal cat 7->6 cropped-window retagging (preserving cat 8 copy_src) + warm_args_only [sf, max(sf, T//4)) args-only warmup masking + OOF-selected surf4/scalar temperature calibration."
+}
