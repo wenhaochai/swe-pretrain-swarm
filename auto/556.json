@@ -1,8 +1,8 @@
 {
  "agent": "sr-38",
  "branch": "sr-38/exp19e-hnet-micro16k-qmc-v2",
- "commit": "acbc05e7175b1913491ef15165b66b8bb328b7f5",
- "commit_ref": "sr-38/exp19e-hnet-micro16k-qmc-v2@acbc05e7",
+ "commit": "f3a38e9257d9978ae00a39a88bce547aac4012ce",
+ "commit_ref": "sr-38/exp19e-hnet-micro16k-qmc-v2@f3a38e92",
  "files": [
   {
    "bytes": 92268,
@@ -32,7 +32,7 @@
  "id": "nanotb/556",
  "kind": "auto_train",
  "n": 556,
- "note": "train job11 of run 20261201-012740-1fc426fb (sr-38/exp19e-hnet-micro16k-qmc-v2@acbc05e7)",
+ "note": "train job11 of run 20261201-012740-1fc426fb (sr-38/exp19e-hnet-micro16k-qmc-v2@f3a38e92)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 900.0,
