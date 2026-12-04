@@ -1,5 +1,5 @@
 {
   "submission_sha256": "ad716f2a1e66915903c0759b149ba7bf9436fe0f456e7ed91ef6e50ad46d6b11",
-  "dev_bpb": null,
-  "notes": "sr-24/data-v2-b05-15m: Unified clean Group-B Data stack on frozen data_ref_v2 (11/11 SHA-identical) backed by 40 paired unseen-repo /data/train runs — (1) B1_b04_poswin S=T//2 <tool_args>-positive >T window selection in BOTH train.py & extra_stream.py (-0.16111 BPB [3/3 & 5/5 vs B0], 11,779 vs 5,792 sup_args, all 10 extra additions falsified), (2) Zero-GIL /dev/shm SPSC pyarrow extra_stream workers + stage-aware init_extra_T=32768 prefill (0 ring flushes) + K=8 Best-Fit + SplitMix64 rank-sync, (3) 100% bit-exact parallel retok (1.98x) & PyArrow pretag (7.99x, ~75s saved) + 64-tok tile-aligned <eos> pad."
+  "dev_bpb": 0.21291668576918166,
+  "notes": "job=2 (15m screen): dev_bpb_tool_args=0.21292 (dev_bpb=0.21248, dev_bpb_tool_call=0.19068, val=0.21154, steps=1352) — beats ALL post-freeze 15m controls on cluster (0.21292 vs sr-70 0.21567, nanotb/489 0.21611, sr-40 0.21670, sr-43 0.22229), but ok=False over_budget by 19.89s (train_wall=870.22s + score=49.59s = 919.89s) due to 15-eval SWA sweep (42s) + torchrun teardown (13.3s). Fixed in b06_15m."
 }
