@@ -32,6 +32,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zlib
 from collections import deque
 
 import numpy as np
@@ -65,6 +66,29 @@ _FALLBACK_ARGS_B = re.compile(
     rb'<tool_call>\s*\{[^}]*"arguments"\s*:\s*(\{.*?\})\s*\}\s*</tool_call>',
     re.DOTALL,
 )
+_EXIT_CODE_B = re.compile(rb"exit code\s+(-?\d+)", re.I)
+_NUM_LINE_B = re.compile(rb"\n\s*\d+\t")
+
+
+def _detect_tool_turn_failure(head_b: bytes, tail_b: bytes) -> bool:
+    ex_m = list(_EXIT_CODE_B.finditer(tail_b))
+    if ex_m:
+        try:
+            if int(ex_m[-1].group(1)) != 0:
+                return True
+        except ValueError:
+            pass
+    if head_b.startswith((b"<tool_response>ERROR:", b"<tool_response>\nERROR:", b"ERROR:", b"\nERROR:")):
+        return True
+    if (
+        b"=== FAILURES ===" in tail_b
+        or b"\nFAILED " in tail_b
+        or b"Traceback (most recent call last):" in tail_b
+    ):
+        tail_end = tail_b[-320:].lower()
+        if (b"passed" not in tail_end or b"failed" in tail_end) and not _NUM_LINE_B.search(head_b):
+            return True
+    return False
 
 
 def canon_repo_key(s: str) -> str:
@@ -88,17 +112,114 @@ def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
                 ids[first_tile - 1 : T : _PAD_STRIDE] = eos_id
 
 
+def _skip_gz_hdr(buf: bytes, pos: int = 0) -> int:
+    n = len(buf)
+    if pos + 10 > n or buf[pos] != 0x1f or buf[pos + 1] != 0x8b or buf[pos + 2] != 8:
+        return -1
+    flg = buf[pos + 3]
+    if flg & 0xe0:
+        return -1
+    p = pos + 10
+    if flg & 4:
+        if p + 2 > n:
+            return -1
+        p += 2 + (buf[p] | (buf[p + 1] << 8))
+    if flg & 8:
+        z = buf.find(0, p)
+        if z < 0:
+            return -1
+        p = z + 1
+    if flg & 16:
+        z = buf.find(0, p)
+        if z < 0:
+            return -1
+        p = z + 1
+    if flg & 2:
+        p += 2
+    return p if p <= n else -1
+
+
 def _open_gz_lines(path: str):
-    """Yield raw byte lines from a .jsonl.gz file using C++ pyarrow zlib when available."""
-    if _HAS_PA:
-        try:
-            with _pa.input_stream(path, compression="gzip") as raw:
-                buf = io.BufferedReader(raw, buffer_size=4 * 1024 * 1024)
-                for line in buf:
-                    yield line
-            return
-        except Exception:
-            pass
+    """Yield raw byte lines from a .jsonl.gz file using CRC-skipping raw DEFLATE (`-MAX_WBITS`)."""
+    try:
+        with open(path, "rb") as fp:
+            cbuf = fp.read(65536)
+            if not cbuf:
+                return
+            off = _skip_gz_hdr(cbuf, 0)
+            if off >= 0:
+                raw_mode = True
+                dec = zlib.decompressobj(-zlib.MAX_WBITS)
+                rem = cbuf[off:]
+                line_buf = bytearray()
+                while True:
+                    while rem:
+                        ubuf = dec.decompress(rem)
+                        if ubuf:
+                            pos = 0
+                            while True:
+                                nl = ubuf.find(b"\n", pos)
+                                if nl < 0:
+                                    line_buf.extend(ubuf[pos:])
+                                    break
+                                if line_buf:
+                                    line_buf.extend(ubuf[pos:nl + 1])
+                                    yield bytes(line_buf)
+                                    line_buf.clear()
+                                else:
+                                    yield ubuf[pos:nl + 1]
+                                pos = nl + 1
+                        if dec.eof:
+                            if raw_mode:
+                                tail = dec.unused_data
+                                while len(tail) < 18:
+                                    more = fp.read(65536)
+                                    if not more:
+                                        break
+                                    tail += more
+                                if len(tail) <= 8:
+                                    rem = b""
+                                    break
+                                nxt = _skip_gz_hdr(tail, 8)
+                                if nxt >= 0:
+                                    dec = zlib.decompressobj(-zlib.MAX_WBITS)
+                                    rem = tail[nxt:]
+                                else:
+                                    raw_mode = False
+                                    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                                    rem = tail[8:]
+                            else:
+                                rem = dec.unused_data
+                                if not rem:
+                                    rem = fp.read(65536)
+                                    if not rem:
+                                        break
+                                dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                        else:
+                            rem = b""
+                    nxt_buf = fp.read(4 * 1024 * 1024)
+                    if not nxt_buf:
+                        tail_u = dec.flush()
+                        if tail_u:
+                            pos = 0
+                            while True:
+                                nl = tail_u.find(b"\n", pos)
+                                if nl < 0:
+                                    line_buf.extend(tail_u[pos:])
+                                    break
+                                if line_buf:
+                                    line_buf.extend(tail_u[pos:nl + 1])
+                                    yield bytes(line_buf)
+                                    line_buf.clear()
+                                else:
+                                    yield tail_u[pos:nl + 1]
+                                pos = nl + 1
+                        if line_buf:
+                            yield bytes(line_buf)
+                        return
+                    rem = nxt_buf
+    except Exception:
+        pass
     with gzip.open(path, "rb") as f:
         for line in f:
             yield line
@@ -342,34 +463,6 @@ def _fast_accept_raw_line(raw: bytes, require_res1: bool, require_think: bool, r
     return True
 
 
-def _retag_left_cropped_c7(seg_ids: np.ndarray, seg_cats: np.ndarray, sf: int, canon_lut: np.ndarray) -> None:
-    """Upgrade session-level cat-7 tokens to cat-6 (synthesis) when their canonical bigram antecedent was left-cropped."""
-    c7_rel = np.flatnonzero(seg_cats == 7)
-    if len(c7_rel) == 0 or sf < 1:
-        return
-    L = len(seg_ids)
-    c7_pos = c7_rel + sf
-    valid_m = (c7_pos >= 1) & (c7_pos < L)
-    if not np.all(valid_m):
-        c7_rel = c7_rel[valid_m]
-        c7_pos = c7_pos[valid_m]
-        if len(c7_rel) == 0:
-            return
-    c_ids = np.asarray(canon_lut[seg_ids], dtype=np.int64)
-    bg = (c_ids[:-1] << 16) | c_ids[1:]
-    i_arg = c7_pos - 1
-    arg_keys = bg[i_arg]
-    u_keys, inv = np.unique(arg_keys, return_inverse=True)
-    U = len(u_keys)
-    idx_c = np.searchsorted(u_keys, bg)
-    hit = (idx_c < U) & (u_keys[np.minimum(idx_c, U - 1)] == bg)
-    q_c = np.flatnonzero(hit)
-    first_q = np.full(U, L + 1, dtype=np.int64)
-    if len(q_c) > 0:
-        np.minimum.at(first_q, idx_c[q_c], q_c)
-    seg_cats[c7_rel[first_q[inv] >= i_arg]] = 6
-
-
 def _shm_ring_views(mm: mmap.mmap, n_slots: int, slot_cap_T: int):
     hdr = np.ndarray((512,), dtype=np.int64, buffer=mm, offset=0)
     off = _HEADER_BYTES
@@ -464,6 +557,13 @@ class _WorkerTagger:
         self.think_re = spec["think_re"]
         self.tool_re = spec["tool_re"]
         self.args_re = spec["args_re"]
+        self.tool_role_ids = list(spec.get("tool_role_ids", ()))
+        self.rec_tail8 = int(spec.get("rec_tail8", 0))
+        self.split_rec_args = bool(spec.get("split_rec_args", False))
+        self.purified_cat8 = bool(spec.get("purified_cat8", False))
+        self.rec_think = bool(spec.get("rec_think", False))
+        self.rec_fail_tool = bool(spec.get("rec_fail_tool", False))
+        self._pres2 = np.zeros(65536, dtype=bool)
 
     @staticmethod
     def _match_role(ids, p: int, role_ids, eh_id: int) -> bool:
@@ -500,12 +600,18 @@ class _WorkerTagger:
         tool_re = self.tool_re
         args_re = self.args_re
         eot_ptr = 0
+        prev_tool_failed = False
+        rec_spans = []
+        fail_tool_spans = []
+        track_rec = (self.rec_tail8 > 0) or self.split_rec_args or self.rec_think or self.rec_fail_tool
 
         for p in sh_positions:
             p = int(p)
             if p >= n_ids:
                 break
             if self._match_role(ids_no_eos, p, self.asst_ids, eh):
+                is_rec_turn = prev_tool_failed
+                prev_tool_failed = False
                 c_start = p + 2 + len(self.asst_ids)
                 while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
                     eot_ptr += 1
@@ -558,8 +664,11 @@ class _WorkerTagger:
                         body_cat[is_arg] = 6
 
                 full_cat[c_start : q + 1] = loc_cat
+                if is_rec_turn and (self.split_rec_args or self.rec_think):
+                    rec_spans.append((c_start, q + 1))
 
             elif self._match_role(ids_no_eos, p, self.user_ids, eh):
+                prev_tool_failed = False
                 c_start = p + 2 + len(self.user_ids)
                 while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
                     eot_ptr += 1
@@ -568,6 +677,7 @@ class _WorkerTagger:
                     full_cat[c_start : q + 1] = 2
 
             elif self._match_role(ids_no_eos, p, self.sys_ids, eh):
+                prev_tool_failed = False
                 c_start = p + 2 + len(self.sys_ids)
                 while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
                     eot_ptr += 1
@@ -575,25 +685,58 @@ class _WorkerTagger:
                 if q >= c_start:
                     full_cat[c_start : q + 1] = 1
 
+            elif track_rec and self.tool_role_ids and self._match_role(ids_no_eos, p, self.tool_role_ids, eh):
+                c_start = p + 2 + len(self.tool_role_ids)
+                while eot_ptr < len(eots) and eots[eot_ptr] < c_start:
+                    eot_ptr += 1
+                if eot_ptr < len(eots):
+                    q = int(eots[eot_ptr])
+                    body_end = q
+                else:
+                    q = n_ids - 1
+                    body_end = q + 1
+                prev_tool_failed = False
+                if body_end > c_start:
+                    h_ids = ids_no_eos[c_start : min(body_end, c_start + 64)]
+                    t_ids = ids_no_eos[max(c_start, body_end - 384) : body_end]
+                    head_b = b"".join(pb[int(t)] for t in h_ids)[:256]
+                    tail_b = b"".join(pb[int(t)] for t in t_ids)[-1536:]
+                    if _detect_tool_turn_failure(head_b, tail_b):
+                        prev_tool_failed = True
+                        if self.rec_fail_tool:
+                            fail_tool_spans.append((c_start, body_end))
+                        if self.rec_tail8 > 0:
+                            full_cat[max(c_start, body_end - self.rec_tail8) : body_end] = 8
+
         arg_pos = np.flatnonzero(full_cat[:n_ids] == 6)
         arg_pos = arg_pos[arg_pos >= 1]
         if len(arg_pos) > 0 and n_ids >= 2:
             ids64 = np.asarray(ids_no_eos, dtype=np.int64)
             canon_ids = self.canon_lut[ids64]
-            bg_canon = (canon_ids[:-1] << 16) | canon_ids[1:]
             i_arg = arg_pos - 1
-
-            arg_keys = bg_canon[i_arg]
+            arg_keys = (canon_ids[i_arg] << 16) | canon_ids[i_arg + 1]
             uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
             U = len(uniq_keys)
 
             last_i_arg = np.full(U, -1, dtype=np.int64)
             np.maximum.at(last_i_arg, inv_arg, i_arg)
 
-            idx_c = np.searchsorted(uniq_keys, bg_canon)
-            hit_c = (idx_c < U) & (uniq_keys[np.minimum(idx_c, U - 1)] == bg_canon)
-            q_c = np.flatnonzero(hit_c)
-            u_c = idx_c[q_c]
+            pres2 = self._pres2
+            u_low = uniq_keys & 0xFFFF
+            pres2[u_low] = True
+            c1_low = canon_ids[1:] if len(self.canon_lut) <= 65536 else (canon_ids[1:] & 0xFFFF)
+            cand_q = np.flatnonzero(pres2[c1_low])
+            pres2[u_low] = False
+
+            if len(cand_q) > 0:
+                bg_sub = (canon_ids[cand_q] << 16) | canon_ids[cand_q + 1]
+                idx_sub = np.searchsorted(uniq_keys, bg_sub)
+                hit_sub = (idx_sub < U) & (uniq_keys[np.minimum(idx_sub, U - 1)] == bg_sub)
+                q_c = cand_q[hit_sub]
+                u_c = idx_sub[hit_sub]
+            else:
+                q_c = np.zeros(0, dtype=np.int64)
+                u_c = np.zeros(0, dtype=np.int64)
 
             first_q = np.full(U, n_ids + 1, dtype=np.int64)
             if len(q_c) > 0:
@@ -602,17 +745,204 @@ class _WorkerTagger:
             is_copy = first_q[inv_arg] < i_arg
             full_cat[arg_pos[is_copy]] = 7
 
-            occ_u = np.bincount(u_c, minlength=U)
-            rare_u = occ_u <= 24
-            src_tok_mask = np.zeros(n_ids, dtype=bool)
-            if len(q_c) > 0:
-                valid_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
-                src_tok_mask[valid_qc] = True
-                src_tok_mask[valid_qc + 1] = True
-            cat_slice = full_cat[:n_ids]
-            cat_slice[src_tok_mask & ((cat_slice == 0) | (cat_slice == 3))] = 8
+            if self.purified_cat8:
+                if n_ids >= 3:
+                    cat_slice = full_cat[:n_ids]
+                    is_arg_m = (cat_slice == 6) | (cat_slice == 7)
+                    arg3_end = np.flatnonzero(is_arg_m[2:] & is_arg_m[1:-1]) + 2
+                    if len(arg3_end) > 0:
+                        i3_arg = arg3_end - 2
+                        arg3_keys = (canon_ids[i3_arg] << 32) | ((canon_ids[i3_arg + 1] & 0xFFFF) << 16) | (canon_ids[i3_arg + 2] & 0xFFFF)
+                        u3_keys, inv3 = np.unique(arg3_keys, return_inverse=True)
+                        U3 = len(u3_keys)
+                        last3_arg = np.full(U3, -1, dtype=np.int64)
+                        np.maximum.at(last3_arg, inv3, i3_arg)
+                        u3_low = u3_keys & 0xFFFF
+                        pres2[u3_low] = True
+                        c2_low = canon_ids[2:] if len(self.canon_lut) <= 65536 else (canon_ids[2:] & 0xFFFF)
+                        cand3_q = np.flatnonzero(pres2[c2_low])
+                        pres2[u3_low] = False
+                        if len(cand3_q) > 0:
+                            q3_keys = (canon_ids[cand3_q] << 32) | ((canon_ids[cand3_q + 1] & 0xFFFF) << 16) | (canon_ids[cand3_q + 2] & 0xFFFF)
+                            idx3 = np.searchsorted(u3_keys, q3_keys)
+                            hit3 = (idx3 < U3) & (u3_keys[np.minimum(idx3, U3 - 1)] == q3_keys)
+                            if np.any(hit3):
+                                q3_c = cand3_q[hit3]
+                                u3_c = idx3[hit3]
+                                occ3 = np.bincount(u3_c, minlength=U3)
+                                rare3 = occ3 <= 8
+                                vq3 = q3_c[(q3_c < last3_arg[u3_c]) & rare3[u3_c]]
+                                if len(vq3) > 0:
+                                    src_raw = np.zeros(n_ids, dtype=bool)
+                                    src_raw[vq3] = True
+                                    src_raw[vq3 + 1] = True
+                                    src_raw[vq3 + 2] = True
+                                    src_raw &= (cat_slice == 0) | (cat_slice == 3)
+                                    if np.any(src_raw):
+                                        p_b = np.empty(n_ids + 2, dtype=np.uint8)
+                                        p_b[0] = 0
+                                        p_b[1:-1] = src_raw.view(np.uint8)
+                                        p_b[-1] = 0
+                                        d_b = np.diff(p_b.astype(np.int8))
+                                        rs = np.flatnonzero(d_b == 1)
+                                        re_ = np.flatnonzero(d_b == -1)
+                                        rl = re_ - rs
+                                        pref_b = np.empty(n_ids + 1, dtype=np.int64)
+                                        pref_b[0] = 0
+                                        np.cumsum(pb_lens[ids64], out=pref_b[1:])
+                                        keep_r = (rl >= 4) | ((pref_b[re_] - pref_b[rs]) >= 14)
+                                        if np.any(keep_r):
+                                            src_keep = np.zeros(n_ids, dtype=bool)
+                                            for s0, e0 in zip(rs[keep_r], re_[keep_r]):
+                                                src_keep[s0:e0] = True
+                                            cat_slice[src_keep & (cat_slice == 0)] = 8
+                                            cat_slice[src_keep & (cat_slice == 3)] = 13
+            else:
+                occ_u = np.bincount(u_c, minlength=U)
+                rare_u = occ_u <= 24
+                src_tok_mask = np.zeros(n_ids, dtype=bool)
+                if len(q_c) > 0:
+                    valid_qc = q_c[(q_c < last_i_arg[u_c]) & rare_u[u_c]]
+                    src_tok_mask[valid_qc] = True
+                    src_tok_mask[valid_qc + 1] = True
+                cat_slice = full_cat[:n_ids]
+                cat_slice[src_tok_mask & (cat_slice == 0)] = 8
+                cat_slice[src_tok_mask & (cat_slice == 3)] = 13
+
+        if self.rec_fail_tool and fail_tool_spans:
+            for f0, f1 in fail_tool_spans:
+                sl_f = full_cat[f0:f1]
+                m_f = sl_f == 0
+                if np.any(m_f):
+                    sl_f[m_f] = 12
+
+        if (self.split_rec_args or self.rec_think) and rec_spans:
+            for r0, r1 in rec_spans:
+                sl_r = full_cat[r0:r1]
+                if self.split_rec_args:
+                    m_r = (sl_r == 6) | (sl_r == 7)
+                    if np.any(m_r):
+                        sl_r[m_r] = sl_r[m_r] + 3
+                if self.rec_think:
+                    m_th = sl_r == 3
+                    if np.any(m_th):
+                        sl_r[m_th] = 11
 
         return full_cat[c_lo:c_hi].copy()
+
+    def promote_window_false_copies(self, w_ids: np.ndarray, w_cats: np.ndarray, eos_id: int) -> None:
+        """Promotes orphan `cat == 7 -> 6` (`10 -> 9`) on cropped windows whose 2-gram antecedent was cropped out."""
+        L = len(w_ids)
+        if not self.enabled or L == 0:
+            return
+        n_b = L - 1 if int(w_ids[-1]) == eos_id else L
+        if n_b == 0:
+            return
+        rel = np.flatnonzero((w_cats[:n_b] == 7) | (w_cats[:n_b] == 10))
+        if len(rel) == 0:
+            return
+        if rel[0] == 0:
+            w_cats[0] -= 1
+            rel = rel[1:]
+        if len(rel) == 0 or n_b < 2:
+            return
+        canon_ids = self.canon_lut[np.asarray(w_ids[:n_b], dtype=np.int64)]
+        i_arg = rel - 1
+        arg_keys = (canon_ids[i_arg] << 16) | canon_ids[i_arg + 1]
+        uniq_keys, inv_arg = np.unique(arg_keys, return_inverse=True)
+        U = len(uniq_keys)
+        pres2 = self._pres2
+        u_low = uniq_keys & 0xFFFF
+        pres2[u_low] = True
+        c1_low = canon_ids[1:] if len(self.canon_lut) <= 65536 else (canon_ids[1:] & 0xFFFF)
+        cand_q = np.flatnonzero(pres2[c1_low])
+        pres2[u_low] = False
+        first_q = np.full(U, n_b + 1, dtype=np.int64)
+        if len(cand_q) > 0:
+            bg_sub = (canon_ids[cand_q] << 16) | canon_ids[cand_q + 1]
+            idx_sub = np.searchsorted(uniq_keys, bg_sub)
+            hit_sub = (idx_sub < U) & (uniq_keys[np.minimum(idx_sub, U - 1)] == bg_sub)
+            if np.any(hit_sub):
+                np.minimum.at(first_q, idx_sub[hit_sub], cand_q[hit_sub])
+        orphan = ~(first_q[inv_arg] < i_arg)
+        if np.any(orphan):
+            w_cats[rel[orphan]] -= 1
+
+    def demote_right_crop_cat8(self, w_ids: np.ndarray, w_cats: np.ndarray, eos_id: int) -> None:
+        """Demotes orphan `cat == 8 -> 0` and `cat == 13 -> 3` on right-cropped windows."""
+        L = len(w_ids)
+        if not self.enabled or L == 0 or int(w_ids[-1]) == eos_id:
+            return
+        src_pos = np.flatnonzero((w_cats == 8) | (w_cats == 13))
+        if len(src_pos) == 0:
+            return
+        is_arg = (w_cats == 6) | (w_cats == 7) | (w_cats == 9) | (w_cats == 10)
+        c64 = self.canon_lut[np.asarray(w_ids, dtype=np.int64)]
+        if self.purified_cat8:
+            arg3_end = (np.flatnonzero(is_arg[2:] & is_arg[1:-1]) + 2) if L >= 3 else np.empty(0, dtype=np.int64)
+            if len(arg3_end) == 0:
+                w_cats[src_pos] = np.where(w_cats[src_pos] == 8, 0, 3)
+                return
+            i3_arg = arg3_end - 2
+            arg3_keys = (c64[i3_arg] << 32) | ((c64[i3_arg + 1] & 0xFFFF) << 16) | (c64[i3_arg + 2] & 0xFFFF)
+            u3_keys, inv3 = np.unique(arg3_keys, return_inverse=True)
+            U3 = len(u3_keys)
+            last3 = np.full(U3, -1, dtype=np.int64)
+            np.maximum.at(last3, inv3, i3_arg)
+            q_mask = np.zeros(L - 2, dtype=bool)
+            for d in (0, 1, 2):
+                qp = src_pos - d
+                qp = qp[(qp >= 0) & (qp <= L - 3)]
+                q_mask[qp] = True
+            q_cand = np.flatnonzero(q_mask)
+            keep_mask = np.zeros(L, dtype=bool)
+            if len(q_cand) > 0:
+                q_keys = (c64[q_cand] << 32) | ((c64[q_cand + 1] & 0xFFFF) << 16) | (c64[q_cand + 2] & 0xFFFF)
+                idx3 = np.searchsorted(u3_keys, q_keys)
+                hit3 = (idx3 < U3) & (u3_keys[np.minimum(idx3, U3 - 1)] == q_keys)
+                if np.any(hit3):
+                    vq3 = q_cand[hit3]
+                    uv3 = idx3[hit3]
+                    vq3 = vq3[vq3 < last3[uv3]]
+                    if len(vq3) > 0:
+                        keep_mask[vq3] = True
+                        keep_mask[vq3 + 1] = True
+                        keep_mask[vq3 + 2] = True
+            drop_pos = src_pos[~keep_mask[src_pos]]
+            if len(drop_pos) > 0:
+                w_cats[drop_pos] = np.where(w_cats[drop_pos] == 8, 0, 3)
+        else:
+            arg2_pos = (np.flatnonzero(is_arg[1:]) + 1) if L >= 2 else np.empty(0, dtype=np.int64)
+            if len(arg2_pos) == 0:
+                w_cats[src_pos] = np.where(w_cats[src_pos] == 8, 0, 3)
+                return
+            i2_arg = arg2_pos - 1
+            arg2_keys = (c64[i2_arg] << 16) | (c64[i2_arg + 1] & 0xFFFF)
+            u2_keys, inv2 = np.unique(arg2_keys, return_inverse=True)
+            U2 = len(u2_keys)
+            last2 = np.full(U2, -1, dtype=np.int64)
+            np.maximum.at(last2, inv2, i2_arg)
+            q_mask = np.zeros(L - 1, dtype=bool)
+            for d in (0, 1):
+                qp = src_pos - d
+                qp = qp[(qp >= 0) & (qp <= L - 2)]
+                q_mask[qp] = True
+            q_cand = np.flatnonzero(q_mask)
+            keep_mask = np.zeros(L, dtype=bool)
+            if len(q_cand) > 0:
+                q_keys = (c64[q_cand] << 16) | (c64[q_cand + 1] & 0xFFFF)
+                idx2 = np.searchsorted(u2_keys, q_keys)
+                hit2 = (idx2 < U2) & (u2_keys[np.minimum(idx2, U2 - 1)] == q_keys)
+                if np.any(hit2):
+                    vq2 = q_cand[hit2]
+                    uv2 = idx2[hit2]
+                    vq2 = vq2[vq2 < last2[uv2]]
+                    if len(vq2) > 0:
+                        keep_mask[vq2] = True
+                        keep_mask[vq2 + 1] = True
+            drop_pos = src_pos[~keep_mask[src_pos]]
+            if len(drop_pos) > 0:
+                w_cats[drop_pos] = np.where(w_cats[drop_pos] == 8, 0, 3)
 
 
 def _set_pdeathsig_kill() -> None:
@@ -673,6 +1003,11 @@ def _mp_worker_main(
         require_tc = bool(cfg["require_tool_call"])
         lang_sorted_stride = int(cfg["lang_sorted_stride"])
         exclude_repos = set(cfg["exclude_repos"])
+        shifted_bos = bool(cfg.get("shifted_bos", False))
+        warm_args_from_frac = float(cfg.get("warm_args_from_frac", 0.0))
+        warm_args_only = bool(cfg.get("warm_args_only", False))
+        win_copy_fix = bool(cfg.get("win_copy_fix", True))
+        right_crop_cat8 = bool(cfg.get("right_crop_cat8", False))
         stat_base = 16 + wid * 4
 
         def _tag_doc_slice(ids: np.ndarray, lo: int, hi: int) -> np.ndarray:
@@ -831,22 +1166,32 @@ def _mp_worker_main(
                             continue
                         cands.append((ow, sfw))
                         sl_c = cats_full[ow + sfw : ow + T]
-                        if np.any((sl_c == 6) | (sl_c == 7)):
+                        if np.any((sl_c == 6) | (sl_c == 7) | (sl_c == 9) | (sl_c == 10)):
                             pos_cands.append((ow, sfw))
                     pool_c = pos_cands if pos_cands else cands
                     phase = ((doc_seq * _GOLDEN) + 0.13 * rank) % 1.0
                     off, sf = pool_c[min(len(pool_c) - 1, int(phase * len(pool_c)))]
                 w_ids = ids[off : off + T].astype(np.int32, copy=True)
                 w_cats = cats_full[off : off + T].copy()
+                if off > 0 and win_copy_fix:
+                    wtag.promote_window_false_copies(w_ids, w_cats, eos_id)
+                if right_crop_cat8 and int(w_ids[-1]) != eos_id:
+                    wtag.demote_right_crop_cat8(w_ids, w_cats, eos_id)
                 w_elig = np.ones(T, dtype=np.uint8)
                 if sf > 0:
                     w_elig[:sf] = 0
-                    if sf < T:
-                        _retag_left_cropped_c7(w_ids, w_cats[sf:], sf, wtag.canon_lut)
-                    sf_full = min(T, max(sf, T >> 2))
-                    if sf_full > sf:
-                        c_mid = w_cats[sf:sf_full]
-                        w_elig[sf:sf_full] = ((c_mid == 6) | (c_mid == 7)).astype(np.uint8)
+                    if warm_args_only:
+                        sf_all = min(T, max(sf, T // 4))
+                        if sf < sf_all:
+                            w_sl2 = w_cats[sf:sf_all]
+                            w_elig[sf:sf_all] = ((w_sl2 == 6) | (w_sl2 == 7) | (w_sl2 == 9) | (w_sl2 == 10)).astype(np.uint8)
+                    if 0.0 < warm_args_from_frac < 1.0 and sf >= 2:
+                        wa_lo = max(1, min(sf, int(round(sf * warm_args_from_frac))))
+                        if wa_lo < sf:
+                            w_sl = w_cats[wa_lo:sf]
+                            w_elig[wa_lo:sf][(w_sl == 6) | (w_sl == 7) | (w_sl == 9) | (w_sl == 10)] = 1
+                    if shifted_bos and T >= 2:
+                        w_ids[0] = bos_id
                 if not _emit_to_ring(w_ids, w_cats, w_elig, T, gen):
                     break
             else:
@@ -932,6 +1277,14 @@ class ExtraWindowStream:
         require_think: bool = True,
         lang_sorted_stride: int = 2,
         n_workers: int = 2,
+        shifted_bos: bool = False,
+        warm_args_from_frac: float = 0.0,
+        warm_args_only: bool = False,
+        win_copy_fix: bool = True,
+        purified_cat8: bool = False,
+        right_crop_cat8: bool = False,
+        rec_think: bool = False,
+        rec_fail_tool: bool = False,
     ):
         self.train_dir = train_dir
         self.extra_dir = os.path.join(train_dir, "extra")
@@ -947,6 +1300,14 @@ class ExtraWindowStream:
         self.require_tool_call = True
         self.lang_sorted_stride = max(1, int(lang_sorted_stride))
         self.exclude_repos = set(exclude_repos_canon or ())
+        self.shifted_bos = bool(shifted_bos)
+        self.warm_args_from_frac = float(warm_args_from_frac)
+        self.warm_args_only = bool(warm_args_only)
+        self.win_copy_fix = bool(win_copy_fix)
+        self.purified_cat8 = bool(purified_cat8)
+        self.right_crop_cat8 = bool(right_crop_cat8)
+        self.rec_think = bool(rec_think)
+        self.rec_fail_tool = bool(rec_fail_tool)
 
         self._subset_weights = []
         self._subset_paths = {}
@@ -1084,6 +1445,12 @@ class ExtraWindowStream:
             "think_re": getattr(tag_mod, "THINK_B", _FALLBACK_THINK_B),
             "tool_re": getattr(tag_mod, "TOOL_B", _FALLBACK_TOOL_B),
             "args_re": getattr(tag_mod, "ARGS_B", _FALLBACK_ARGS_B),
+            "tool_role_ids": list(getattr(tagger, "tool_role_ids", ())),
+            "rec_tail8": int(getattr(tagger, "rec_tail8", 0)),
+            "split_rec_args": bool(getattr(tagger, "split_rec_args", False)),
+            "purified_cat8": bool(getattr(tagger, "purified_cat8", self.purified_cat8)),
+            "rec_think": bool(getattr(tagger, "rec_think", self.rec_think)),
+            "rec_fail_tool": bool(getattr(tagger, "rec_fail_tool", self.rec_fail_tool)),
         }
         return tok_spec, tag_spec
 
@@ -1155,6 +1522,11 @@ class ExtraWindowStream:
             "require_tool_call": self.require_tool_call,
             "lang_sorted_stride": self.lang_sorted_stride,
             "exclude_repos": list(self.exclude_repos),
+            "shifted_bos": self.shifted_bos,
+            "warm_args_from_frac": self.warm_args_from_frac,
+            "warm_args_only": self.warm_args_only,
+            "win_copy_fix": self.win_copy_fix,
+            "right_crop_cat8": self.right_crop_cat8,
         }
         tok_spec, tag_spec = self._build_worker_specs()
         fd_sp = os.open(spec_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -1526,22 +1898,119 @@ class ExtraWindowStream:
                                 continue
                             cands.append((ow, sfw))
                             sl_c = cats_full[ow + sfw : ow + T]
-                            if np.any((sl_c == 6) | (sl_c == 7)):
+                            if np.any((sl_c == 6) | (sl_c == 7) | (sl_c == 9) | (sl_c == 10)):
                                 pos_cands.append((ow, sfw))
                         pool_c = pos_cands if pos_cands else cands
                         phase = ((doc_seq * _GOLDEN) + 0.13 * self.rank) % 1.0
                         off, sf = pool_c[min(len(pool_c) - 1, int(phase * len(pool_c)))]
                     w_ids = ids[off : off + T].copy()
                     w_cats = cats_full[off : off + T].copy()
+                    if off > 0 and self.win_copy_fix and hasattr(self.tagger, "canon_lut") and getattr(self.tagger, "enabled", False):
+                        n_b = T - 1 if int(w_ids[-1]) == self.eos_id else T
+                        rel = np.flatnonzero((w_cats[:n_b] == 7) | (w_cats[:n_b] == 10))
+                        if len(rel) > 0:
+                            if rel[0] == 0:
+                                w_cats[0] -= 1
+                                rel = rel[1:]
+                            if len(rel) > 0 and n_b >= 2:
+                                c_lut = np.asarray(self.tagger.canon_lut, dtype=np.int64)
+                                c_ids = c_lut[np.asarray(w_ids[:n_b], dtype=np.int64)]
+                                i_a = rel - 1
+                                a_k = (c_ids[i_a] << 16) | c_ids[i_a + 1]
+                                u_k, inv_a = np.unique(a_k, return_inverse=True)
+                                bg_all = (c_ids[:-1] << 16) | c_ids[1:]
+                                idx_s = np.searchsorted(u_k, bg_all)
+                                U_k = len(u_k)
+                                hit_s = (idx_s < U_k) & (u_k[np.minimum(idx_s, U_k - 1)] == bg_all)
+                                fq = np.full(U_k, n_b + 1, dtype=np.int64)
+                                qs = np.flatnonzero(hit_s)
+                                if len(qs) > 0:
+                                    np.minimum.at(fq, idx_s[qs], qs)
+                                orph = ~(fq[inv_a] < i_a)
+                                if np.any(orph):
+                                    w_cats[rel[orph]] -= 1
+                    if self.right_crop_cat8 and int(w_ids[-1]) != self.eos_id and hasattr(self.tagger, "canon_lut") and getattr(self.tagger, "enabled", False):
+                        src_p = np.flatnonzero((w_cats == 8) | (w_cats == 13))
+                        if len(src_p) > 0:
+                            is_a = (w_cats == 6) | (w_cats == 7) | (w_cats == 9) | (w_cats == 10)
+                            c_lut = np.asarray(self.tagger.canon_lut, dtype=np.int64)
+                            c64 = c_lut[np.asarray(w_ids, dtype=np.int64)]
+                            if self.purified_cat8:
+                                a3_e = (np.flatnonzero(is_a[2:] & is_a[1:-1]) + 2) if T >= 3 else np.empty(0, dtype=np.int64)
+                                if len(a3_e) == 0:
+                                    w_cats[src_p] = np.where(w_cats[src_p] == 8, 0, 3)
+                                else:
+                                    i3_a = a3_e - 2
+                                    a3_k = (c64[i3_a] << 32) | ((c64[i3_a + 1] & 0xFFFF) << 16) | (c64[i3_a + 2] & 0xFFFF)
+                                    u3_k, inv3 = np.unique(a3_k, return_inverse=True)
+                                    U3 = len(u3_k)
+                                    l3 = np.full(U3, -1, dtype=np.int64)
+                                    np.maximum.at(l3, inv3, i3_a)
+                                    qm = np.zeros(T - 2, dtype=bool)
+                                    for d_k in (0, 1, 2):
+                                        qp = src_p - d_k
+                                        qp = qp[(qp >= 0) & (qp <= T - 3)]
+                                        qm[qp] = True
+                                    qc = np.flatnonzero(qm)
+                                    km = np.zeros(T, dtype=bool)
+                                    if len(qc) > 0:
+                                        qk = (c64[qc] << 32) | ((c64[qc + 1] & 0xFFFF) << 16) | (c64[qc + 2] & 0xFFFF)
+                                        ix3 = np.searchsorted(u3_k, qk)
+                                        h3 = (ix3 < U3) & (u3_k[np.minimum(ix3, U3 - 1)] == qk)
+                                        if np.any(h3):
+                                            vq3 = qc[h3][qc[h3] < l3[ix3[h3]]]
+                                            if len(vq3) > 0:
+                                                km[vq3] = True
+                                                km[vq3 + 1] = True
+                                                km[vq3 + 2] = True
+                                    dp = src_p[~km[src_p]]
+                                    if len(dp) > 0:
+                                        w_cats[dp] = np.where(w_cats[dp] == 8, 0, 3)
+                            else:
+                                a2_p = (np.flatnonzero(is_a[1:]) + 1) if T >= 2 else np.empty(0, dtype=np.int64)
+                                if len(a2_p) == 0:
+                                    w_cats[src_p] = np.where(w_cats[src_p] == 8, 0, 3)
+                                else:
+                                    i2_a = a2_p - 1
+                                    a2_k = (c64[i2_a] << 16) | (c64[i2_a + 1] & 0xFFFF)
+                                    u2_k, inv2 = np.unique(a2_k, return_inverse=True)
+                                    U2 = len(u2_k)
+                                    l2 = np.full(U2, -1, dtype=np.int64)
+                                    np.maximum.at(l2, inv2, i2_a)
+                                    qm = np.zeros(T - 1, dtype=bool)
+                                    for d_k in (0, 1):
+                                        qp = src_p - d_k
+                                        qp = qp[(qp >= 0) & (qp <= T - 2)]
+                                        qm[qp] = True
+                                    qc = np.flatnonzero(qm)
+                                    km = np.zeros(T, dtype=bool)
+                                    if len(qc) > 0:
+                                        qk = (c64[qc] << 16) | (c64[qc + 1] & 0xFFFF)
+                                        ix2 = np.searchsorted(u2_k, qk)
+                                        h2 = (ix2 < U2) & (u2_k[np.minimum(ix2, U2 - 1)] == qk)
+                                        if np.any(h2):
+                                            vq2 = qc[h2][qc[h2] < l2[ix2[h2]]]
+                                            if len(vq2) > 0:
+                                                km[vq2] = True
+                                                km[vq2 + 1] = True
+                                    dp = src_p[~km[src_p]]
+                                    if len(dp) > 0:
+                                        w_cats[dp] = np.where(w_cats[dp] == 8, 0, 3)
                     w_elig = np.ones(T, dtype=bool)
                     if sf > 0:
                         w_elig[:sf] = False
-                        if sf < T and hasattr(self.tagger, "canon_lut") and self.tagger.canon_lut is not None:
-                            _retag_left_cropped_c7(w_ids, w_cats[sf:], sf, self.tagger.canon_lut)
-                        sf_full = min(T, max(sf, T >> 2))
-                        if sf_full > sf:
-                            c_mid = w_cats[sf:sf_full]
-                            w_elig[sf:sf_full] = (c_mid == 6) | (c_mid == 7)
+                        if self.warm_args_only:
+                            sf_all = min(T, max(sf, T // 4))
+                            if sf < sf_all:
+                                w_sl2 = w_cats[sf:sf_all]
+                                w_elig[sf:sf_all] = (w_sl2 == 6) | (w_sl2 == 7) | (w_sl2 == 9) | (w_sl2 == 10)
+                        if 0.0 < self.warm_args_from_frac < 1.0 and sf >= 2:
+                            wa_lo = max(1, min(sf, int(round(sf * self.warm_args_from_frac))))
+                            if wa_lo < sf:
+                                w_sl = w_cats[wa_lo:sf]
+                                w_elig[wa_lo:sf][(w_sl == 6) | (w_sl == 7) | (w_sl == 9) | (w_sl == 10)] = True
+                        if self.shifted_bos and T >= 2:
+                            w_ids[0] = self.bos_id
                     _emit_window(w_ids, w_cats, w_elig)
                 else:
                     cats = self._tag_doc_slice(ids, 0, L)
