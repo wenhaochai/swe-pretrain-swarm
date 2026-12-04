@@ -1,4 +1,7 @@
 {
-  "submission_sha256": "d48495e757fa6a05b470194b114fe94070112b5bcc694d1dcd3f4f38caacdb2a",
-  "notes": "[V2][130m] FoldedPieceTau: Weight-Folded Power-Law Piece-Frequency Logit Scaling (#2ce18e9, FRAC=0.1, seed=0, Job 12)"
+  "submission_sha256": "0d37efe210d14f45bee0d80fc306e7dc84252c33d2ae9f56ab8ad1f50778e3a5",
+  "seed1_submission_sha256": "b09562c79e290e65a07aa87b3a96012841bce2a45f6c7faa9a06fe8988bf485d",
+  "budget_seconds": 9000,
+  "reached": false,
+  "notes": "[V2][130m] FoldedPieceTau: Weight-Folded Unseen-Repo OOF Piece-Class Logit Calibration (#2ce18e9, FRAC=0.1, seed=0)"
 }
