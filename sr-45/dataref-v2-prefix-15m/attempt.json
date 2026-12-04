@@ -1,7 +1,9 @@
 {
+  "withdrawn_v1_control_job": 13,
   "control": {
-    "status": "staged",
-    "job": null,
+    "status": "submitted",
+    "initial_state": "queued",
+    "job": 14,
     "bytes": 113308,
     "sha256": "d257f6cda729ce03b5468a924078c328fa7790453baa14ecac67301821dbedef"
   },
