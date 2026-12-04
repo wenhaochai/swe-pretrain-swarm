@@ -23,6 +23,7 @@ CONTROL='696c7d609f1d8292a704d2a80a4a42bbc610d6f3d4940016bac22b8d35bf1498'
 CONTROL_T795='242650d2e4e1ac1f5b47c6a39fdff9bc589db52d25fe13fd9fa23f1804577549'
 SMOKE='c2b9c0c13968828d9e8f44d9787151aa3aa6d860874bdfdb7319a43da26650ce'
 BYTEJOIN='06ef7da39856eab3229b9c35bed160d2aabd9509f519913d507410628ec49bdb'
+REC_EPISODES='520b2437eab8f4fbe1a0e7f51ec6669c3740ed81dbfafae27dd8819b3fb3ad3f'
 
 # CPU model shapes only; leave corpus selection, retention timing and tokenizer fitting native.
 TRAIN_ARGS='--batch 2 --seq_len 1024 --short_window 256 --sliding_window 256 --rel_extent 256 --layers 4 --hidden 128 --mlp_dim 256 --heads 4 --kv_heads 2 --head_dim 32 --d_rel 8'
@@ -64,7 +65,7 @@ def prepare_nanotb_root(nanotb_root,tmp):
 def verify_pins(blob,root=None):
     digest=hashlib.sha256(blob).hexdigest()
     if (
-        digest not in (CONTROL,CONTROL_T795,BYTEJOIN,SMOKE)
+        digest not in (CONTROL,CONTROL_T795,BYTEJOIN,SMOKE,REC_EPISODES)
         or hashlib.sha256(TOOL.read_bytes()).hexdigest()!=PIN
         or hashlib.sha256(API.read_bytes()).hexdigest()!=API_PIN
     ):
