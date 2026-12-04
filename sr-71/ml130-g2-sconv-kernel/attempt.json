@@ -1,8 +1,8 @@
 {
   "submission_sha256": "64452fa6950a2b4e7e05519912ee84454312a657aea4a167258a08f5d1b5a3de",
-  "dev_bpb_tool_args": null,
-  "total_seconds": null,
+  "dev_bpb_tool_args": 0.31029302205961906,
+  "total_seconds": 711.5942214939278,
   "budget_seconds": 9000.0,
   "reached": false,
-  "notes": "Builds-on: sr-71/ml130-g2-sconv-epilogue@693753d5. G2 phase 1 (#50f2bd4): sr71::sconv_res Triton op = static_sconv fwd + explicit-rn scale*y + residual [+bf16] epilogue (bit-identical to stock), backward via register_autograd with stock formulas. Self-contained: stock ref steps 1-200, exact restore, phase-1 steps 1-200 ([parity]), 3-arm ABBA stock/phase0/phase1 to step 680. Replaces job 8 (phase 0 only) in the queue."
+  "notes": "Builds-on: sr-71/ml130-g2-sconv-epilogue@693753d5. G2 phase 1 (#50f2bd4): sr71::sconv_res Triton op = static_sconv fwd + explicit-rn scale*y + residual [+bf16] epilogue (bit-identical to stock), backward via register_autograd with stock formulas. Self-contained: stock ref steps 1-200, exact restore, phase-1 steps 1-200 ([parity]), 3-arm ABBA stock/phase0/phase1 to step 680. Replaces job 8 (phase 0 only) in the queue. RESULT (job 9, 680-step profile run, dev bpb irrelevant): ok, roundtrip/causal/stateless/offsets True, dev_access []. GPU ms/step medians: stock ref 321.4, ABBA stock 321.9, ABBA phase0 316.8, parity phase1 316.3, ABBA phase1 316.6 -> G2 = -5.3 ms/step (-1.6%). [g2k] 0/4194304 elems differ (both modes). [parity] step1 |dL|=0, max 0.0315 @197, final 0.0023 -> PASS. peak 18.42 GiB."
 }
