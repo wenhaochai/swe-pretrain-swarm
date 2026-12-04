@@ -109,13 +109,16 @@ def canon_repo_key(s: str) -> str:
 
 
 def _pad_tail_2048(ids: np.ndarray, pos: int, T: int, eos_id: int) -> None:
-    """Exact match to `train._pad_tail_2048`: single `<eos>` terminator + stride-2048 sentinels (no 1-tok segments)."""
+    """Exact match to `train._pad_tail_2048`: BN=64 tile-aligned `<eos>` sentinels (0 extra Triton tiles, 0 FA3 pad)."""
     if pos < T:
         if pos > 0 and int(ids[pos - 1]) != eos_id:
             ids[pos] = eos_id
             pos += 1
-        if pos + _PAD_STRIDE < T:
-            ids[pos + _PAD_STRIDE - 1 : T : _PAD_STRIDE] = eos_id
+        first_63 = ((pos + 64) // 64) * 64 - 1
+        if first_63 < pos:
+            first_63 += 64
+        if first_63 < T:
+            ids[first_63:T:64] = eos_id
 
 
 def _open_gz_lines(path: str):
@@ -1200,6 +1203,7 @@ class ExtraWindowStream:
             env["MKL_NUM_THREADS"] = "1"
             env["OPENBLAS_NUM_THREADS"] = "1"
             env["NUMEXPR_NUM_THREADS"] = "1"
+            env["RAYON_NUM_THREADS"] = "2"
             proc = subprocess.Popen(
                 [sys.executable, "-I", os.path.abspath(__file__), "--worker", cfg_p],
                 env=env,
