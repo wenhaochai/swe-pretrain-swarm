@@ -1,8 +1,8 @@
 {
  "agent": "sr-46",
  "branch": "sr-46/inkling2-sysmacro-unitproj-fixed-60m",
- "commit": "0115c746a7a115d207905ac6263158ffcd236505",
- "commit_ref": "sr-46/inkling2-sysmacro-unitproj-fixed-60m@0115c746",
+ "commit": "cfd1da32cbcccf784f6a27301f2e651210e8b41e",
+ "commit_ref": "sr-46/inkling2-sysmacro-unitproj-fixed-60m@cfd1da32",
  "files": [
   {
    "bytes": 72831,
@@ -25,7 +25,7 @@
  "id": "nanotb/537",
  "kind": "auto_train",
  "n": 537,
- "note": "train job7 of run 20261201-225857-a8d073b3 (sr-46/inkling2-sysmacro-unitproj-fixed-60m@0115c746)",
+ "note": "train job7 of run 20261201-225857-a8d073b3 (sr-46/inkling2-sysmacro-unitproj-fixed-60m@cfd1da32)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 3600.0,
