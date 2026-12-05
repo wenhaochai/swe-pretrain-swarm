@@ -514,23 +514,26 @@ def estimate_plan_peak_bytes(
     hd: int,
     N: int,
 ) -> int:
-    """Calibrated peak `max_memory_allocated` estimate from AOTAutograd saved-tensor byte measurements.
-    At `1.2B` (`18L, D=2048, I=5696, H=16/4, hd=128, N=32,768`):
-      - `fused_split` (`18/18`): `~33.95 GiB`
-      - `mlp_only` (`18/18`):    `~51.5 GiB`
-      - `sac10_post8`:           `~66.5 GiB`
-      - `sac_mm` (`18/18`):      `~72.9 GiB`
+    """Calibrated peak `max_memory_allocated` estimate anchored to live 8xH100 `1.2B` `legacy_split`
+    (`33.67 GiB`) and AOTAutograd min-cut saved-tensor byte measurements (`N=32,768`):
+      - `fused_split` (`18/18`): `~33.7 GiB`
+      - `mlp_only` (`18/18`):    `~49.2 GiB`
+      - `sac_post` (`18/18`):    `~59.4 GiB`
+      - `sac15_post3`:           `~65.3 GiB`
+      - `sac_mm` (`18/18`):      `~66.1 GiB`
     """
     L = len(plan)
     p_approx = L * (D * (2 * H * hd + 2 * KV * hd + 3 * I)) + 2 * 32768 * D
-    static_and_ws = int(17.3 * p_approx) + (4 << 30)
+    static_and_ws = int(17.3 * p_approx) + int(5.0 * (2 ** 30))
     split_bounds = L * N * (6 * D + 2 * H * hd + 4 * KV * hd + 32 * H + 16)
-    bwd_transient = max(4 << 30, int(1.6 * N * (3 * I + 4 * D) * 2))
-    base = static_and_ws + split_bounds + bwd_transient
+    ce_transient = max(2 << 30, int(1.2 * N * 4 * D))
+    base = static_and_ws + split_bounds + ce_transient
 
-    # Net extra bytes per token beyond `fused_split` boundary tensors:
-    bpt_pre_sl = 8 * D + 12 * KV * hd + 2 * H * hd + 64
-    bpt_pre_fl = bpt_pre_sl + 4 * D + 12 * KV * hd
+    # Net extra bytes per token beyond `fused_split` boundary tensors (AOTAutograd min-cut measured):
+    #   `_sliding_attn_pre` net over `q_in`: +281.6 MiB/layer (~4*D + 2*KV*hd)
+    #   `_full_attn_pre` net over `q_in`:    +956.0 MiB/layer (~10*D + 20*KV*hd)
+    bpt_pre_sl = 4 * D + 2 * KV * hd + 128
+    bpt_pre_fl = 10 * D + 20 * KV * hd + 128
     bpt_sac_attn_and_res = 6 * D  # gate_raw_dt (2D) + proj (2D) + residual_f32 (4D) - attn_out overlap (2D)
     bpt_mlp_only = 2 * D          # m_h (2D)
     bpt_sac_mm_mlp = 2 * D + 4 * I + 4 * D  # m_h (2D) + gate_dt (2I) + up_dt (2I) + mlp_out (2D) + sconv_out (2D)
@@ -542,15 +545,15 @@ def estimate_plan_peak_bytes(
         if m in ("fused_split", "legacy_split"):
             continue
         elif m == "sac_post":
-            extra += int(1.04 * N * (bpt_sac_attn_and_res + bpt_sac_mm_mlp))
+            extra += int(1.03 * N * (bpt_sac_attn_and_res + bpt_sac_mm_mlp))
         elif m == "mlp_only":
-            extra += int(1.04 * N * (b_pre + bpt_sac_attn_and_res + bpt_mlp_only))
+            extra += int(1.03 * N * (b_pre + bpt_sac_attn_and_res + bpt_mlp_only))
         elif m in ("sac_mm", "sac_ctx"):
-            extra += int(1.04 * N * (b_pre + bpt_sac_attn_and_res + bpt_sac_mm_mlp))
+            extra += int(1.03 * N * (b_pre + bpt_sac_attn_and_res + bpt_sac_mm_mlp))
         elif m == "direct":
-            extra += int(1.06 * N * (b_pre + 10 * D + bpt_direct_mlp))
-    if L > 0 and plan[-1] in ("fused_split", "legacy_split"):
-        extra += int(1.06 * N * (4 * D + 12 * I))
+            extra += int(1.05 * N * (b_pre + 10 * D + bpt_direct_mlp))
+    if L > 0 and plan[-1] in ("fused_split", "legacy_split", "mlp_only"):
+        extra += int(1.04 * N * (4 * D + 12 * I))
     return base + extra
 
 

@@ -102,6 +102,20 @@ def run_unit_tests(device: torch.device) -> dict:
     prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if device.type == "cuda" else False
     if device.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = False
+    saved_block_fns = (
+        M._SLIDE_PRE,
+        M._FULL_PRE,
+        M._ATTN_POST,
+        M._MLP_POST,
+        M._MLP_POST_NORMED,
+        M._MSG_GATE,
+    )
+    M._SLIDE_PRE = M._sliding_attn_pre
+    M._FULL_PRE = M._full_attn_pre
+    M._ATTN_POST = M._attn_out_and_sconv
+    M._MLP_POST = M._mlp_and_sconv
+    M._MLP_POST_NORMED = M._mlp_normed_and_sconv
+    M._MSG_GATE = M._msg_gate_fn
     inkling_sconv.patch(M)
     inkling_static_sconv.patch(M)
     inkling_ckpt.patch(M)
@@ -461,6 +475,14 @@ def run_unit_tests(device: torch.device) -> dict:
         inkling_ckpt.set_mode("auto")
         return results
     finally:
+        (
+            M._SLIDE_PRE,
+            M._FULL_PRE,
+            M._ATTN_POST,
+            M._MLP_POST,
+            M._MLP_POST_NORMED,
+            M._MSG_GATE,
+        ) = saved_block_fns
         if device.type == "cuda":
             torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 

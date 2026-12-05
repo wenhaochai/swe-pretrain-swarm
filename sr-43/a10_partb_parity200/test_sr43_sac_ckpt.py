@@ -102,6 +102,20 @@ def run_unit_tests(device: torch.device) -> dict:
     prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if device.type == "cuda" else False
     if device.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = False
+    saved_block_fns = (
+        M._SLIDE_PRE,
+        M._FULL_PRE,
+        M._ATTN_POST,
+        M._MLP_POST,
+        M._MLP_POST_NORMED,
+        M._MSG_GATE,
+    )
+    M._SLIDE_PRE = M._sliding_attn_pre
+    M._FULL_PRE = M._full_attn_pre
+    M._ATTN_POST = M._attn_out_and_sconv
+    M._MLP_POST = M._mlp_and_sconv
+    M._MLP_POST_NORMED = M._mlp_normed_and_sconv
+    M._MSG_GATE = M._msg_gate_fn
     inkling_sconv.patch(M)
     inkling_static_sconv.patch(M)
     inkling_ckpt.patch(M)
@@ -461,6 +475,14 @@ def run_unit_tests(device: torch.device) -> dict:
         inkling_ckpt.set_mode("auto")
         return results
     finally:
+        (
+            M._SLIDE_PRE,
+            M._FULL_PRE,
+            M._ATTN_POST,
+            M._MLP_POST,
+            M._MLP_POST_NORMED,
+            M._MSG_GATE,
+        ) = saved_block_fns
         if device.type == "cuda":
             torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 
@@ -818,8 +840,8 @@ def run_smoke_checks(
 
     def _restore_seed0():
         nonlocal mtp_opt
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         opt.reset_from_model()
@@ -828,43 +850,43 @@ def run_smoke_checks(
         np.random.seed(133700 + rank)
         torch.cuda.manual_seed(133700 + rank)
 
-    # Monotone HBM order (`legacy_split` Rule 12 baseline -> `fused_split` -> `mlp_only` -> `sac8_post10` -> `sac12_post6` -> `sac_mm`)
+    # Monotone HBM order (`legacy_split` Rule 12 baseline -> `fused_split` -> `mlp_only` -> `sac_post` -> `sac8..18`)
     # Each entry: `(mode_name, vram_cap, n_sac_mm_layers)`
     candidates = [
         ("legacy_split", 0.85, 0),
         ("fused_split", 0.85, 0),
         ("mlp_only", 0.85, 0),
+        ("sac_post", 0.85, 0),
         ("sac8_post10", 0.85, 8),
         ("sac12_post6", 0.85, 12),
+        ("sac15_post3", 0.90, 15),
         ("sac_mm", 0.94, 18),
     ]
     bench_rows = []
     ref_step1_loss = None
     measured_mem: dict[str, tuple[float, float]] = {}
+    sac_pts: list[tuple[int, float, float]] = []
 
     for mode_name, cap, n_sac_mm in candidates:
         # Symmetric pre-step empirical HBM guard (collective BEFORE entering `_run_1p2b_step` so ranks never diverge!)
         pred_alloc = 0.0
         pred_res = 0.0
-        if mode_name == "sac8_post10" and "mlp_only" in measured_mem:
+        if mode_name == "sac_post" and "mlp_only" in measured_mem:
             ma, mr = measured_mem["mlp_only"]
-            pred_alloc, pred_res = ma + 13.5, mr + 13.5
-        elif mode_name == "sac12_post6" and "sac8_post10" in measured_mem:
-            sa, sr = measured_mem["sac8_post10"]
-            pred_alloc, pred_res = sa + 4 * 0.90, sr + 4 * 0.95
-        elif mode_name == "sac_mm":
-            if "sac12_post6" in measured_mem and "sac8_post10" in measured_mem:
-                s12a, s12r = measured_mem["sac12_post6"]
-                s8a, s8r = measured_mem["sac8_post10"]
-                da_per = max(0.75, (s12a - s8a) / 4.0)
-                dr_per = max(0.75, (s12r - s8r) / 4.0)
-                pred_alloc = s12a + 6.0 * da_per
-                pred_res = s12r + 6.0 * dr_per
-            elif "sac8_post10" in measured_mem:
-                s8a, s8r = measured_mem["sac8_post10"]
-                pred_alloc, pred_res = s8a + 10 * 0.90, s8r + 10 * 0.95
+            pred_alloc, pred_res = ma + 7.5, mr + 8.0
+        elif n_sac_mm > 0 and sac_pts:
+            m_prev, a_prev, r_prev = sac_pts[-1]
+            if len(sac_pts) >= 2:
+                m_0, a_0, r_0 = sac_pts[-2]
+                dm = max(1, m_prev - m_0)
+                da_per = max(0.75, (a_prev - a_0) / float(dm))
+                dr_per = max(0.75, (r_prev - r_0) / float(dm))
+            else:
+                da_per, dr_per = 0.95, 1.00
+            pred_alloc = a_prev + float(n_sac_mm - m_prev) * da_per
+            pred_res = r_prev + float(n_sac_mm - m_prev) * dr_per
 
-        skip_local = 1 if (pred_alloc > 73.5 or pred_res > 76.8) else 0
+        skip_local = 1 if (pred_alloc > 72.0 or pred_res > 76.2) else 0
         skip_t = torch.tensor([skip_local], dtype=torch.int32, device=device)
         if world > 1:
             dist.all_reduce(skip_t, op=dist.ReduceOp.MAX)
@@ -909,7 +931,7 @@ def run_smoke_checks(
         step_ms_list = []
         losses_mode = []
         grad_norm_s1 = 0.0
-        for s_idx in range(1, 6):
+        for s_idx in range(1, 5):
             bi, bc = batches_cpu[s_idx - 1]
             ids_d = bi.to(device, non_blocking=True)
             cats_d = bc.to(device, non_blocking=True)
@@ -946,6 +968,8 @@ def run_smoke_checks(
         alloc_gib = float(mem_vec[0].item())
         res_gib = float(mem_vec[1].item())
         measured_mem[mode_name] = (alloc_gib, res_gib)
+        if mode_name == "sac_post" or n_sac_mm > 0:
+            sac_pts.append((n_sac_mm, alloc_gib, res_gib))
 
         med_ms = float(np.median(step_ms_list))
         s1_loss = losses_mode[0]

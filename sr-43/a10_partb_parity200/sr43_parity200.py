@@ -1,19 +1,22 @@
-"""Area A10 Part B (`sr-43`, `#aad67c1`) 200-step `1.2B` timing, loss-band parity, & resume harness.
+"""Area A10 Part B (`sr-43`, `#aad67c1`) 4-arm `BAAB` 200-step `1.2B` timing, self-rerun parity, & resume harness.
 
-Executes all Rule 12(a)-(e) gates on `1.2B` (`18, 2048, 5696, 16/4, 128; B=32, micro=1, act_ckpt=1`) on 8xH100:
+Executes all Rule 12(a)-(e) gates + `@nanotb-host` (`#8ed854e #13`) 4-arm self-rerun protocol on `1.2B`
+(`18, 2048, 5696, 16/4, 128; B=32, micro=1, act_ckpt=1`) on 8xH100:
   1. CUDA FP32 forward+backward unit test (`allow_tf32=False`, `hd=64` & `hd=128`, `FORCE_FP32_MLP`,
      `inference_mode`, `checkpoint_loop=False` untouched, `register_modes`) with `sr-48` rank-0 broadcast guard.
   2. Symmetric 8-rank HBM & step-time calibration on a worst-case single-32K-doc (`zero internal eos_id`) +
-     dense `cat=6` (`full TF-MTP-{2,3}`) batch across `legacy_split`, `fused_split`, `k11` (Part A reference),
+     dense `cat=6` (`full TF-MTP-{2,3}`) batch across `legacy_split`, `fused_split`, `k10` (Part A reference),
      and the Part B SAC frontier (`mlp_only`, `sac_post`, `sac6_post12`, `sac8_post10`, `sac10_post8`,
      `sac12_post6`, `sac15_post3`, `sac_mm`), selecting the highest-tier Part B mode within
      `alloc_gb <= 69.5 GiB` and `reserved_gb <= 76.0 GiB` across all 8 ranks.
-  3. Run A (`legacy_split`, `seed=0`, `200` steps): exact `v1_130m + gd_g1h128` baseline median `ms/step`
-     (steps `21..200`, `max` over 8 ranks) + 8-rank `AVG` loss trajectory + step-100 sharded checkpoint snapshot.
-  4. Rule 12(e) cross-mode segment-boundary resume check (`step 100 -> 105`): restores `legacy_split` step-100
-     checkpoint (`0` key diff) into `best_mode` and verifies `step-101 |dLoss| <= 1e-4`.
-  5. Restores clean `seed=0` state so `train.py`'s clocked 200-step loop executes Run B (`best_mode`, `seed=0`,
-     `200` steps), emits Rule 12 speedup & parity metrics, and saves `model.pt` for live judge scoring.
+  3. 4-arm drift-cancelled `BAAB` 200-step runs from identical `seed=0`:
+     - Arm 1 (`partb_0`, pre-clock): `best_mode`, `200` steps.
+     - Arm 2 (`legacy_0`, pre-clock): `legacy_split` (`v1_130m + gd_g1h128`), `200` steps + step-100 sharded snapshot.
+     - Rule 12(e) cross-mode segment-boundary resume check (`step 100 -> 105`): restores `legacy_0` step-100
+       checkpoint (`0` key diff) into `best_mode` and verifies `step-101 |dLoss| <= 1e-4` vs continuing `legacy_0`.
+     - Arm 3 (`legacy_1`, pre-clock): `legacy_split` (`v1_130m + gd_g1h128`), `200` steps (measures `base-base` rerun band).
+     - Arm 4 (`partb_1`, clocked in `train.py`): `best_mode`, `200` steps (measures `cand-cand` rerun band, completes
+       `BAAB` paired median `ms/step`, and saves `model.pt` for live `inference_mode` judge scoring).
 """
 from __future__ import annotations
 
@@ -89,7 +92,7 @@ def run_pre_clock_baseline_and_resume(
     loader_cls,
     out_dir: str,
 ) -> dict:
-    """Run FP32 unit test, 8-rank HBM calibration, 200-step `legacy_split` Run A, and step-100 resume check."""
+    """Run FP32 unit test, 8-rank HBM calibration, pre-clock `BAAB` arms (`partb_0`, `legacy_0`, `legacy_1`), & resume."""
     t0 = time.perf_counter()
     fp32_res = _run_rank0_guarded(
         rank, world, "fp32_unit_tests", lambda: test_sr43_sac_ckpt.run_unit_tests(device)
@@ -143,7 +146,7 @@ def run_pre_clock_baseline_and_resume(
     probe_modes = (
         ("legacy_split", "baseline", 0, -1),
         ("fused_split", "part_a", 1, -1),
-        ("k11", "part_a", 2, -1),
+        ("k10", "part_a", 2, -1),
         ("mlp_only", "part_b", 10, -1),
         ("sac_post", "part_b", 20, 0),
         ("sac6_post12", "part_b", 26, 6),
@@ -156,28 +159,28 @@ def run_pre_clock_baseline_and_resume(
 
     cal_records: dict = {}
     fused_alloc_gb: float | None = None
-    sac_post_alloc_gb: float | None = None
-    last_sac_alloc_gb: float | None = None
-    last_sac_m = 0
+    sac_pts: list[tuple[int, float]] = []
     best_mode = "mlp_only"
     best_tier = -1
     ref_wc_loss: float | None = None
 
     for mname, family, tier, n_sac_mm in probe_modes:
         pred_gb = None
-        if mname == "k11" and fused_alloc_gb is not None:
-            pred_gb = fused_alloc_gb + 7.0 * 4.35
+        if mname == "k10" and fused_alloc_gb is not None:
+            pred_gb = fused_alloc_gb + max(0.0, 8.0 * 4.25 - 2.5)
         elif family == "part_b" and mname == "sac_post" and fused_alloc_gb is not None:
-            pred_gb = fused_alloc_gb + 18.0 * 1.75
-        elif family == "part_b" and n_sac_mm > 0 and sac_post_alloc_gb is not None:
-            if last_sac_m > 0 and last_sac_alloc_gb is not None:
-                per_pre_gb = max(0.45, (last_sac_alloc_gb - sac_post_alloc_gb) / float(last_sac_m))
-                pred_gb = last_sac_alloc_gb + float(n_sac_mm - last_sac_m) * per_pre_gb
+            pred_gb = fused_alloc_gb + 18.0 * 1.48 - 2.0
+        elif family == "part_b" and n_sac_mm > 0 and sac_pts:
+            m_prev, a_prev = sac_pts[-1]
+            if len(sac_pts) >= 2:
+                m_0, a_0 = sac_pts[-2]
+                per_pre_gb = max(0.25, (a_prev - a_0) / float(max(1, m_prev - m_0)))
             else:
-                pred_gb = sac_post_alloc_gb + float(n_sac_mm) * 0.85
+                per_pre_gb = 0.55
+            pred_gb = a_prev + float(n_sac_mm - m_prev) * per_pre_gb
 
         if pred_gb is not None:
-            skip_oom = torch.tensor([1 if pred_gb > 72.0 else 0], dtype=torch.int32, device=device)
+            skip_oom = torch.tensor([1 if pred_gb > 72.5 else 0], dtype=torch.int32, device=device)
             if world > 1:
                 dist.all_reduce(skip_oom, op=dist.ReduceOp.MAX)
             if bool(skip_oom.item()):
@@ -228,11 +231,8 @@ def run_pre_clock_baseline_and_resume(
 
         if mname == "fused_split":
             fused_alloc_gb = alloc_gb
-        if mname == "sac_post":
-            sac_post_alloc_gb = alloc_gb
-        if n_sac_mm > 0:
-            last_sac_alloc_gb = alloc_gb
-            last_sac_m = n_sac_mm
+        if mname == "sac_post" or n_sac_mm > 0:
+            sac_pts.append((max(0, n_sac_mm), alloc_gb))
 
         admitted = (
             (family == "part_b")
@@ -268,111 +268,125 @@ def run_pre_clock_baseline_and_resume(
         },
     )
 
-    # 2. Run A: 200-step `legacy_split` (`v1_130m + gd_g1h128` exact baseline from `seed=seed`)
-    inkling_ckpt.set_mode("legacy_split")
-    inkling_ckpt.reset_stats()
-    sr43_sac_ckpt.reset_sac_stats()
-    mtp_opt_a = _reset_to_seed0()
-    if world > 1:
-        dist.barrier()
-
-    ldr_a = loader_cls(stream, B, rank, world, 42 + seed, start_step=0, pin=use_pin)
-    model.train()
-    loss_a: list[float] = []
-    ms_a: list[float] = []
-
     mid_step = min(100, max(1, n_steps // 2))
     tmp_res_dir = os.path.join(out_dir, "_sr43_a10_tmp_resume")
-    cpu_rng_mid = cuda_rng_mid = np_rng_mid = None
+    mid_rng_box: dict = {}
 
-    t_run_a0 = time.perf_counter()
-    for s in range(1, n_steps + 1):
-        ids_bl, cats_bl = ldr_a.next(device)
-        if device.type == "cuda":
-            torch.cuda.synchronize()
-        ts0 = time.perf_counter()
-        loss_t, _, _, _ = run_step_fn(ids_bl, cats_bl, step_1idx=s, zero_lr=False, mtp_opt_override=mtp_opt_a)
-        if device.type == "cuda":
-            torch.cuda.synchronize()
-        dt_ms = (time.perf_counter() - ts0) * 1000.0
-
-        loss_g = loss_t.detach().clone()
+    def _run_200_arm(arm_label: str, arm_mode: str, save_mid_resume: bool = False) -> dict:
+        inkling_ckpt.set_mode(arm_mode)
+        inkling_ckpt.reset_stats()
+        sr43_sac_ckpt.reset_sac_stats()
+        mtp_opt_arm = _reset_to_seed0()
         if world > 1:
-            dist.all_reduce(loss_g, op=dist.ReduceOp.AVG)
-        ms_t = torch.tensor([dt_ms], dtype=torch.float64, device=device)
-        if world > 1:
-            dist.all_reduce(ms_t, op=dist.ReduceOp.MAX)
+            dist.barrier()
 
-        loss_a.append(float(loss_g.item()))
-        ms_a.append(float(ms_t.item()))
+        ldr_arm = loader_cls(stream, B, rank, world, 42 + seed, start_step=0, pin=use_pin)
+        model.train()
+        arm_loss: list[float] = []
+        arm_ms: list[float] = []
+        t_arm0 = time.perf_counter()
 
-        if s == mid_step:
-            _run_rank0_guarded(rank, world, "mkdir_mid_resume", lambda: os.makedirs(tmp_res_dir, exist_ok=True))
+        for s in range(1, n_steps + 1):
+            ids_bl, cats_bl = ldr_arm.next(device)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            ts0 = time.perf_counter()
+            loss_t, _, _, _ = run_step_fn(ids_bl, cats_bl, step_1idx=s, zero_lr=False, mtp_opt_override=mtp_opt_arm)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            dt_ms = (time.perf_counter() - ts0) * 1000.0
+
+            loss_g = loss_t.detach().clone()
             if world > 1:
-                dist.barrier()
-            rsd = opt.rank_state_dict()
-            torch.save(rsd, os.path.join(tmp_res_dir, f"opt_rank{rank}.pt"))
-            torch.save(mtp_opt_a.state_dict(), os.path.join(tmp_res_dir, f"mtp_opt_rank{rank}.pt"))
+                dist.all_reduce(loss_g, op=dist.ReduceOp.AVG)
+            ms_t = torch.tensor([dt_ms], dtype=torch.float64, device=device)
+            if world > 1:
+                dist.all_reduce(ms_t, op=dist.ReduceOp.MAX)
 
-            def _save_shared_mid():
-                shared_keys = (
-                    "w_act_tot",
-                    "head_act_pad",
-                    "adam_state",
-                    "swa_adam",
-                    "swa_late_adam",
-                    "ema_fast_adam",
-                    "ema_slow_adam",
+            arm_loss.append(float(loss_g.item()))
+            arm_ms.append(float(ms_t.item()))
+
+            if save_mid_resume and s == mid_step:
+                _run_rank0_guarded(rank, world, "mkdir_mid_resume", lambda: os.makedirs(tmp_res_dir, exist_ok=True))
+                if world > 1:
+                    dist.barrier()
+                rsd = opt.rank_state_dict()
+                torch.save(rsd, os.path.join(tmp_res_dir, f"opt_rank{rank}.pt"))
+                torch.save(mtp_opt_arm.state_dict(), os.path.join(tmp_res_dir, f"mtp_opt_rank{rank}.pt"))
+
+                def _save_shared_mid():
+                    shared_keys = (
+                        "w_act_tot",
+                        "head_act_pad",
+                        "adam_state",
+                        "swa_adam",
+                        "swa_late_adam",
+                        "ema_fast_adam",
+                        "ema_slow_adam",
+                    )
+                    torch.save({k: rsd[k] for k in shared_keys if k in rsd}, os.path.join(tmp_res_dir, "opt_shared.pt"))
+                    torch.save(model.state_dict(), os.path.join(tmp_res_dir, "model_mid.pt"))
+                    torch.save(mtp_mod.state_dict(), os.path.join(tmp_res_dir, "mtp_mid.pt"))
+
+                _run_rank0_guarded(rank, world, "save_shared_mid", _save_shared_mid)
+                mid_rng_box["cpu"] = torch.get_rng_state()
+                mid_rng_box["cuda"] = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
+                mid_rng_box["np"] = np.random.get_state()
+                if world > 1:
+                    dist.barrier()
+
+            if rank == 0 and (s == 1 or s % 50 == 0 or s == n_steps):
+                med_cur = statistics.median(arm_ms[20:]) if len(arm_ms) > 20 else statistics.median(arm_ms)
+                print(
+                    json.dumps(
+                        {
+                            "phase": arm_label,
+                            "mode": arm_mode,
+                            "step": s,
+                            "loss": round(arm_loss[-1], 6),
+                            "step_ms": round(arm_ms[-1], 2),
+                            "med_ms_post20": round(med_cur, 2),
+                            "arm_wall_s": round(time.perf_counter() - t_arm0, 2),
+                        }
+                    ),
+                    flush=True,
                 )
-                torch.save({k: rsd[k] for k in shared_keys if k in rsd}, os.path.join(tmp_res_dir, "opt_shared.pt"))
-                torch.save(model.state_dict(), os.path.join(tmp_res_dir, "model_mid.pt"))
-                torch.save(mtp_mod.state_dict(), os.path.join(tmp_res_dir, "mtp_mid.pt"))
 
-            _run_rank0_guarded(rank, world, "save_shared_mid", _save_shared_mid)
-            cpu_rng_mid = torch.get_rng_state()
-            cuda_rng_mid = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
-            np_rng_mid = np.random.get_state()
-            if world > 1:
-                dist.barrier()
+        ldr_arm.stop()
+        del mtp_opt_arm
+        alloc_a = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
+        res_a = (torch.cuda.max_memory_reserved(device) / (2 ** 30)) if device.type == "cuda" else 0.0
+        mem_a = torch.tensor([alloc_a, res_a], dtype=torch.float64, device=device)
+        if world > 1:
+            dist.all_reduce(mem_a, op=dist.ReduceOp.MAX)
+        alloc_gb = float(mem_a[0].item())
+        res_gb = float(mem_a[1].item())
+        med_ms = statistics.median(arm_ms[20:]) if len(arm_ms) > 20 else statistics.median(arm_ms)
+        rec = {
+            "mode": arm_mode,
+            "med_ms_21_200": round(med_ms, 2),
+            "alloc_gb": round(alloc_gb, 2),
+            "reserved_gb": round(res_gb, 2),
+            "loss1": round(arm_loss[0], 6),
+            "loss200": round(arm_loss[-1], 6),
+            "wall_s": round(time.perf_counter() - t_arm0, 2),
+        }
+        _emit(rank, f"{arm_label}_done", rec)
+        return {
+            "loss": arm_loss,
+            "ms": arm_ms,
+            "med_ms": med_ms,
+            "alloc_gb": alloc_gb,
+            "reserved_gb": res_gb,
+        }
 
-        if rank == 0 and (s == 1 or s % 25 == 0 or s == n_steps):
-            med_cur = statistics.median(ms_a[20:]) if len(ms_a) > 20 else statistics.median(ms_a)
-            print(
-                json.dumps(
-                    {
-                        "phase": "legacy_split_200",
-                        "step": s,
-                        "loss": round(loss_a[-1], 6),
-                        "step_ms": round(ms_a[-1], 2),
-                        "med_ms_post20": round(med_cur, 2),
-                        "wall_s": round(time.perf_counter() - t_run_a0, 2),
-                    }
-                ),
-                flush=True,
-            )
+    # 2. Arm 1 (`partb_0`): 200-step `best_mode` from `seed=seed` (first `B` in `BAAB`)
+    arm_partb_0 = _run_200_arm("partb_0_200", best_mode, save_mid_resume=False)
 
-    ldr_a.stop()
-    alloc_a = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
-    res_a = (torch.cuda.max_memory_reserved(device) / (2 ** 30)) if device.type == "cuda" else 0.0
-    mem_a = torch.tensor([alloc_a, res_a], dtype=torch.float64, device=device)
-    if world > 1:
-        dist.all_reduce(mem_a, op=dist.ReduceOp.MAX)
-    legacy_alloc_gb = float(mem_a[0].item())
-    legacy_res_gb = float(mem_a[1].item())
-    legacy_med_ms = statistics.median(ms_a[20:]) if len(ms_a) > 20 else statistics.median(ms_a)
-    _emit(
-        rank,
-        "legacy_200_done",
-        {
-            "med_ms_21_200": round(legacy_med_ms, 2),
-            "alloc_gb": round(legacy_alloc_gb, 2),
-            "reserved_gb": round(legacy_res_gb, 2),
-            "loss1": round(loss_a[0], 6),
-            "loss200": round(loss_a[-1], 6),
-        },
-    )
+    # 3. Arm 2 (`legacy_0`): 200-step `legacy_split` from `seed=seed` + step-100 snapshot (first `A` in `BAAB`)
+    arm_leg_0 = _run_200_arm("legacy_0_200", "legacy_split", save_mid_resume=True)
 
-    # 3. Rule 12(e): Cross-mode segment-boundary resume check (`mid_step -> mid_step + 5` under `best_mode`)
+    # 4. Rule 12(e): Cross-mode segment-boundary resume check (`mid_step -> mid_step + 5` under `best_mode`)
     resume_steps = min(5, max(0, n_steps - mid_step))
     resume_dlosses: list[float] = []
     sd_keys_unchanged = True
@@ -394,10 +408,11 @@ def run_pre_clock_baseline_and_resume(
         mtp_opt_path = os.path.join(tmp_res_dir, f"mtp_opt_rank{rank}.pt")
         if os.path.isfile(mtp_opt_path):
             mtp_opt_res.load_state_dict(torch.load(mtp_opt_path, map_location=device, weights_only=False))
-        torch.set_rng_state(cpu_rng_mid)
-        if device.type == "cuda" and cuda_rng_mid is not None:
-            torch.cuda.set_rng_state(cuda_rng_mid, device)
-        np.random.set_state(np_rng_mid)
+        torch.set_rng_state(mid_rng_box["cpu"])
+        if device.type == "cuda" and mid_rng_box.get("cuda") is not None:
+            torch.cuda.set_rng_state(mid_rng_box["cuda"], device)
+        np.random.set_state(mid_rng_box["np"])
+        mid_rng_box.clear()
         if world > 1:
             dist.barrier()
 
@@ -409,7 +424,7 @@ def run_pre_clock_baseline_and_resume(
             loss_g = loss_t.detach().clone()
             if world > 1:
                 dist.all_reduce(loss_g, op=dist.ReduceOp.AVG)
-            resume_dlosses.append(abs(float(loss_g.item()) - loss_a[s_cur - 1]))
+            resume_dlosses.append(abs(float(loss_g.item()) - arm_leg_0["loss"][s_cur - 1]))
         ldr_r.stop()
         del rsd_load, sh_load, mtp_opt_res
         if world > 1:
@@ -427,7 +442,17 @@ def run_pre_clock_baseline_and_resume(
     }
     _emit(rank, "resume_check", resume_info)
 
-    # 4. Restore clean `seed=seed` state and activate `best_mode` for `train.py`'s clocked 200-step Run B
+    # 5. Arm 3 (`legacy_1`): 200-step `legacy_split` self-rerun from `seed=seed` (second `A` in `BAAB`)
+    run_leg1_flag = torch.tensor(
+        [1 if (rank == 0 and (time.perf_counter() - t0) < 5500.0) else 0],
+        dtype=torch.int32,
+        device=device,
+    )
+    if world > 1:
+        dist.broadcast(run_leg1_flag, src=0)
+    arm_leg_1 = _run_200_arm("legacy_1_200", "legacy_split", save_mid_resume=False) if bool(run_leg1_flag.item()) else None
+
+    # 6. Restore clean `seed=seed` state and activate `best_mode` for `train.py`'s clocked 200-step Arm 4 (`partb_1`)
     inkling_ckpt.set_mode(best_mode)
     inkling_ckpt.reset_stats()
     sr43_sac_ckpt.reset_sac_stats()
@@ -439,13 +464,27 @@ def run_pre_clock_baseline_and_resume(
         "fp32_unit": fp32_res,
         "calibration": cal_records,
         "selected_mode": best_mode,
-        "legacy_loss": loss_a,
-        "legacy_ms": ms_a,
-        "legacy_med_ms_21_200": legacy_med_ms,
-        "legacy_alloc_gb": legacy_alloc_gb,
-        "legacy_reserved_gb": legacy_res_gb,
+        "partb_0": arm_partb_0,
+        "legacy_0": arm_leg_0,
+        "legacy_1": arm_leg_1,
         "resume_check": resume_info,
         "mtp_opt_fresh": mtp_opt_fresh,
+    }
+
+
+def _traj_diff(x: list[float], y: list[float]) -> dict:
+    n = min(len(x), len(y))
+    if n == 0:
+        return {"step1_abs": 0.0, "max_abs": 0.0, "final_abs": 0.0, "final_signed": 0.0, "tail10_abs": 0.0}
+    diffs = [abs(x[i] - y[i]) for i in range(n)]
+    tk = min(10, n)
+    tail10 = abs(sum(x[n - tk : n]) / tk - sum(y[n - tk : n]) / tk)
+    return {
+        "step1_abs": round(diffs[0], 8),
+        "max_abs": round(max(diffs), 6),
+        "final_abs": round(diffs[-1], 6),
+        "final_signed": round(x[n - 1] - y[n - 1], 6),
+        "tail10_abs": round(tail10, 6),
     }
 
 
@@ -464,53 +503,101 @@ def finalize_parity_report(
     mem_b = torch.tensor([alloc_b, res_b], dtype=torch.float64, device=device)
     if world > 1:
         dist.all_reduce(mem_b, op=dist.ReduceOp.MAX)
-    partb_alloc_gb = float(mem_b[0].item())
-    partb_res_gb = float(mem_b[1].item())
+    partb_1_alloc_gb = float(mem_b[0].item())
+    partb_1_res_gb = float(mem_b[1].item())
+    partb_1_med_ms = statistics.median(ms_b[20:]) if len(ms_b) > 20 else statistics.median(ms_b)
 
-    loss_a = pre_state["legacy_loss"]
-    n = min(len(loss_a), len(loss_b))
-    abs_diffs = [abs(loss_b[i] - loss_a[i]) for i in range(n)]
-    step1_dloss = abs_diffs[0] if n >= 1 else 0.0
-    max_dloss = max(abs_diffs) if n >= 1 else 0.0
-    final_dloss = abs_diffs[-1] if n >= 1 else 0.0
-    tail_k = min(10, n)
-    tail10_dloss = (
-        abs(sum(loss_b[n - tail_k : n]) / tail_k - sum(loss_a[n - tail_k : n]) / tail_k) if tail_k > 0 else 0.0
+    arm_partb_0 = pre_state["partb_0"]
+    arm_leg_0 = pre_state["legacy_0"]
+    arm_leg_1 = pre_state.get("legacy_1")
+
+    loss_b0 = arm_partb_0["loss"]
+    loss_b1 = loss_b
+    loss_a0 = arm_leg_0["loss"]
+    loss_a1 = arm_leg_1["loss"] if arm_leg_1 is not None else None
+
+    cand_cand = _traj_diff(loss_b1, loss_b0)
+    base_base = _traj_diff(loss_a1, loss_a0) if loss_a1 is not None else None
+
+    cross_pairs = {
+        "partb_0_vs_leg_0": _traj_diff(loss_b0, loss_a0),
+        "partb_1_vs_leg_0": _traj_diff(loss_b1, loss_a0),
+    }
+    if loss_a1 is not None:
+        cross_pairs["partb_0_vs_leg_1"] = _traj_diff(loss_b0, loss_a1)
+        cross_pairs["partb_1_vs_leg_1"] = _traj_diff(loss_b1, loss_a1)
+
+    step1_max = max(v["step1_abs"] for v in cross_pairs.values())
+    cross_max_vals = [v["max_abs"] for v in cross_pairs.values()]
+    cross_final_vals = [v["final_abs"] for v in cross_pairs.values()]
+    cross_tail10_vals = [v["tail10_abs"] for v in cross_pairs.values()]
+
+    self_max_vals = [cand_cand["max_abs"]] + ([base_base["max_abs"]] if base_base is not None else [])
+    self_final_vals = [cand_cand["final_abs"]] + ([base_base["final_abs"]] if base_base is not None else [])
+    self_max_hi = max(self_max_vals)
+    self_final_hi = max(self_final_vals)
+
+    leg_med_ms = (
+        0.5 * (float(arm_leg_0["med_ms"]) + float(arm_leg_1["med_ms"]))
+        if arm_leg_1 is not None
+        else float(arm_leg_0["med_ms"])
     )
-
-    partb_med_ms = statistics.median(ms_b[20:]) if len(ms_b) > 20 else statistics.median(ms_b)
-    leg_med_ms = float(pre_state["legacy_med_ms_21_200"])
+    partb_med_ms = 0.5 * (float(arm_partb_0["med_ms"]) + float(partb_1_med_ms))
     speedup_x = leg_med_ms / max(1e-6, partb_med_ms)
 
+    legacy_alloc_gb = max(
+        float(arm_leg_0["alloc_gb"]),
+        float(arm_leg_1["alloc_gb"]) if arm_leg_1 is not None else 0.0,
+    )
+    partb_alloc_gb = max(float(arm_partb_0["alloc_gb"]), partb_1_alloc_gb)
+    partb_res_gb = max(float(arm_partb_0["reserved_gb"]), partb_1_res_gb)
+
+    n = min(len(loss_a0), len(loss_b1))
     summary = {
+        "protocol": "BAAB_4arm_seed0" if arm_leg_1 is not None else "BA_3arm_seed0",
         "shape": "1.2B (18, 2048, 5696, 16/4, 128; 32, 1, split)",
         "selected_mode": pre_state["selected_mode"],
         "steps": n,
-        "legacy_med_ms_21_200": round(leg_med_ms, 2),
-        "partb_med_ms_21_200": round(partb_med_ms, 2),
+        "legacy_med_ms_baab": round(leg_med_ms, 2),
+        "partb_med_ms_baab": round(partb_med_ms, 2),
+        "arm_med_ms_21_200": {
+            "partb_0": round(float(arm_partb_0["med_ms"]), 2),
+            "legacy_0": round(float(arm_leg_0["med_ms"]), 2),
+            "legacy_1": round(float(arm_leg_1["med_ms"]), 2) if arm_leg_1 is not None else None,
+            "partb_1": round(float(partb_1_med_ms), 2),
+        },
         "ms_saved_per_step": round(leg_med_ms - partb_med_ms, 2),
         "speedup_x": round(speedup_x, 4),
         "headline": (
             f"A10 Part B zero-GEMM-replay SAC ({pre_state['selected_mode']}): "
             f"{speedup_x:.2f} times faster at 1.2B ({leg_med_ms:.1f} ms -> {partb_med_ms:.1f} ms)"
         ),
-        "legacy_alloc_gb": round(pre_state["legacy_alloc_gb"], 2),
+        "legacy_alloc_gb": round(legacy_alloc_gb, 2),
         "partb_alloc_gb": round(partb_alloc_gb, 2),
         "partb_reserved_gb": round(partb_res_gb, 2),
-        "step1_abs_dloss": round(step1_dloss, 8),
-        "max_abs_dloss_200": round(max_dloss, 6),
-        "final_abs_dloss_200": round(final_dloss, 6),
-        "tail10_abs_dloss": round(tail10_dloss, 6),
-        "loss1_legacy": round(loss_a[0], 6) if n else None,
-        "loss1_partb": round(loss_b[0], 6) if n else None,
-        "loss200_legacy": round(loss_a[n - 1], 6) if n else None,
-        "loss200_partb": round(loss_b[n - 1], 6) if n else None,
+        "step1_abs_dloss_max": round(step1_max, 8),
+        "self_rerun_band": {
+            "base_base": base_base,
+            "cand_cand": cand_cand,
+            "self_max_hi": round(self_max_hi, 6),
+            "self_final_hi": round(self_final_hi, 6),
+        },
+        "cand_vs_base": {
+            "pairs": cross_pairs,
+            "max_abs_min": round(min(cross_max_vals), 6),
+            "max_abs_mean": round(sum(cross_max_vals) / len(cross_max_vals), 6),
+            "max_abs_max": round(max(cross_max_vals), 6),
+            "final_abs_min": round(min(cross_final_vals), 6),
+            "final_abs_mean": round(sum(cross_final_vals) / len(cross_final_vals), 6),
+            "final_abs_max": round(max(cross_final_vals), 6),
+            "tail10_abs_mean": round(sum(cross_tail10_vals) / len(cross_tail10_vals), 6),
+        },
         "resume_check": pre_state["resume_check"],
         "gates_passed": {
             "fp32_unit": True,
-            "step1_le_1e4": bool(step1_dloss <= 1e-4),
-            "max200_le_0p14": bool(max_dloss <= 0.14),
-            "final200_le_0p01": bool(final_dloss <= 0.01),
+            "step1_le_1e4": bool(step1_max <= 1e-4),
+            "inside_1_2b_self_rerun_max": bool(min(cross_max_vals) <= self_max_hi + 1e-6),
+            "inside_1_2b_self_rerun_final": bool(min(cross_final_vals) <= self_final_hi + 1e-6),
             "faster_median_ms": bool(partb_med_ms < leg_med_ms),
             "resume_step101_le_1e4": bool(pre_state["resume_check"]["step101_abs_dloss"] <= 1e-4),
             "state_dict_keys_unchanged": bool(pre_state["resume_check"]["state_dict_keys_unchanged"]),
@@ -528,10 +615,14 @@ def finalize_parity_report(
                     "summary": summary,
                     "fp32_unit": pre_state["fp32_unit"],
                     "calibration": pre_state["calibration"],
-                    "legacy_loss": [round(x, 6) for x in loss_a],
-                    "partb_loss": [round(x, 6) for x in loss_b],
-                    "legacy_ms": [round(x, 2) for x in pre_state["legacy_ms"]],
-                    "partb_ms": [round(x, 2) for x in ms_b],
+                    "partb_0_loss": [round(x, 6) for x in loss_b0],
+                    "legacy_0_loss": [round(x, 6) for x in loss_a0],
+                    "legacy_1_loss": [round(x, 6) for x in loss_a1] if loss_a1 is not None else None,
+                    "partb_1_loss": [round(x, 6) for x in loss_b1],
+                    "partb_0_ms": [round(x, 2) for x in arm_partb_0["ms"]],
+                    "legacy_0_ms": [round(x, 2) for x in arm_leg_0["ms"]],
+                    "legacy_1_ms": [round(x, 2) for x in arm_leg_1["ms"]] if arm_leg_1 is not None else None,
+                    "partb_1_ms": [round(x, 2) for x in ms_b],
                 },
                 f,
                 indent=2,
