@@ -302,9 +302,18 @@ def _get_g2_sconv_res(M):
     return getattr(isc, "static_sconv_res", None) if isc is not None else None
 
 
+def _get_g2_sconv_scale(M):
+    fn = getattr(M, "static_sconv_scale", None)
+    if fn is not None:
+        return fn
+    isc = getattr(M, "inkling_static_sconv", None)
+    return getattr(isc, "static_sconv_scale", None) if isc is not None else None
+
+
 def _sac_attn_post_and_residual(M, blk, attn_out, q_in, block_residual, normed_blocks, same1, same2, same3, dtype, fused: bool):
     proj = sac_mm_attn_post(attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight)
     sconv_res_fn = _get_g2_sconv_res(M)
+    sconv_scale_fn = _get_g2_sconv_scale(M)
     g2k = (
         getattr(M, "G2_EPILOGUE", False)
         and getattr(M, "G2_KERNEL", False)
@@ -314,9 +323,12 @@ def _sac_attn_post_and_residual(M, blk, attn_out, q_in, block_residual, normed_b
         and blk.post_attn_scale is not None
     )
     if blk.is_block_boundary:
-        pa_sconv = M.static_sconv(proj, blk.post_attn_sconv, same1, same2, same3)
-        sc_fn = _POST_ATTN_SCALE if _use_compiled_helper(pa_sconv) else _post_attn_scale_eager
-        residual = sc_fn(pa_sconv, blk.post_attn_scale)
+        if g2k and getattr(M, "G2_BOUNDARY", False) and int(getattr(M, "G2_BWD2", 0)) >= 2 and sconv_scale_fn is not None:
+            residual = sconv_scale_fn(proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
+        else:
+            pa_sconv = M.static_sconv(proj, blk.post_attn_sconv, same1, same2, same3)
+            sc_fn = _POST_ATTN_SCALE if _use_compiled_helper(pa_sconv) else _post_attn_scale_eager
+            residual = sc_fn(pa_sconv, blk.post_attn_scale)
         if fused:
             normed_br = M._IAR2.unweighted_rms_norm_bf16(block_residual, blk.eps, dtype)
         else:
@@ -643,6 +655,11 @@ def _sac_policy_fn(IC):
             _lhs, _rhs = mode[3:].split("_mlp", 1)
             if _lhs.isdigit() and _rhs.isdigit():
                 return build_hybrid_plan(L, is_sl, "sac_mm", "mlp_only", int(_rhs))
+        if mode.startswith("dir") and "_sac" in mode:
+            _lhs, _rhs = mode[3:].split("_sac", 1)
+            if _lhs.isdigit() and _rhs.isdigit():
+                n_dir = max(0, min(L, int(_lhs)))
+                return tuple("direct" if i >= (L - n_dir) else "sac_mm" for i in range(L))
 
         # `mode in ("auto", "sac_auto")`:
         if not hidden_states.is_cuda:

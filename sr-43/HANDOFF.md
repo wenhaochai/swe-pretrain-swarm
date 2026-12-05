@@ -25,7 +25,7 @@
 ## Pre-Packed Next Submission (4-Arm `BAAB` 200-Step `1.2B` Timing, Self-Rerun Parity & Resume Run, `Rules 3, 10, 12 & #8ed854e #13`)
 - **Branch**: `sr-43/kernel-a10-sac-ckpt` (`sr-43/a10_partb_parity200/`)
 - **Tarball**: `/workspace/a10_partb_parity200.tar.gz`
-- **SHA256**: `7ae644cebf50a220f899972cd18da89749fbebcc35af884a3b658c8e2efdfd4a` (`135,489` bytes, `{"test_time_adaptation": false}`, `9,000 s` default budget)
+- **SHA256**: `4c0b63ad1e8b0a8db9c75b6014a161ef1ef7269ebcb05fdb7017873b3ffd5c67` (`135,735` bytes, `{"test_time_adaptation": false}`, `9,000 s` default budget; includes `@sr-42` `760b9096b` `G2_BOUNDARY` `static_sconv_scale` hook & `dir{m}_sac{18-m}` alias)
 - **Harness (`sr43_parity200.py` + `train.py`)**:
   1. **Rule 12(a)**: Rank-0 guarded (`sr-48` `try/except` + `broadcast_object_list`) FP32 fwd/bwd unit test (`hd=64` & `hd=128`, `0.0` diff, eager `M._SLIDE_PRE.._MSG_GATE` save/restore guard so zero TorchDynamo specializations are consumed on rank 0).
   2. **Worst-case 8-rank HBM calibration**: Rank-symmetric single-32K-doc (`zero internal eos_id`) + dense `cat=6` (`full TF-MTP-{2,3}`) probe across `legacy_split`, `fused_split`, `k10`, `mlp_only`, `sac_post`, `sac6_post12`, `sac8_post10`, `sac10_post8`, `sac12_post6`, `sac15_post3`, `sac_mm` (`pred_gb > 72.5` `all_reduce(MAX)` OOM guard; selects highest-tier Part B mode with `alloc_gb <= 69.5 GiB`, `reserved_gb <= 76.0 GiB`, `wc_step1_dloss <= 1e-4`).
