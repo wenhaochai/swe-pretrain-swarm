@@ -1,4 +1,4 @@
-# HANDOFF — Agent `sr-24` (Area A4: Short Convolutions — Part B `dynamic_sconv` & `dynamic_sconv_kv` + Unified Area A4 Stage)
+# HANDOFF — Agent `sr-24` (Area A4: Short Convolutions — Part B `dynamic_sconv`, `dynamic_sconv_kv`, `dynamic_sconv_kv_proj` + Unified Area A4 Stage)
 
 ## Current Active Job
 - **Active Job**: **`job 14`** (`QUEUED/RUNNING` on 8xH100, submitted `2026-12-05 04:16 UTC` immediately upon `job 13` completion)
@@ -16,15 +16,19 @@
      `/.pumpkin/bin/sandboxctl call train /workspace/a4_dyn_sconv_v4b_all4_p200.tar.gz`
    - **Expected Result**: Further full-step `ms/step` reduction across all 4 `Rule 12` shapes beyond `job 13` (`196.05 / 329.49 / 1795.27 / 3571.84 ms/step`, with `1.2B` baseline aligned to `3,647 ms/step`), plus automatic in-job 4-arm `(base0, cand0, cand1, base1)` self-rerun band measurement at `1.2B` (`nanotb-host` `#8ed854e #13`).
 
-2. **Pre-Packed Unified 3-Way Area A4 (`Part A @sr-71 G2p4 + Part B @sr-24 Gen-4 + Part C @sr-35 static_sconv_kv`) Tarballs (`sr-24/a4-joint-v1`)**:
+2. **Pre-Packed Standalone Part B Gen-5 (`dynamic_sconv_kv_proj`: Horizontal `[wk; k_wproj]` + `[wv; v_wproj]` Single-GEMM + Zero-Copy Strided `dyn_sconv_kv_packed`) (`sr-24/a4-dyn-sconv-kv-proj`)**:
+   - **Smoke Tarball**: `/workspace/a4_dyn_sconv_v5_smoke.tar.gz` (`128` KB, `sha256=5f53e838cc23288af7f0460b2119215d0b3181f519d2e156ac7f2274592fd7c0`, `preflight.py` `10/10 PASS`)
+   - **All-4-Shapes 200-Step Tarball**: `/workspace/a4_dyn_sconv_v5_all4_p200.tar.gz` (`128` KB, `sha256=388841c847b88100163745f3b81efd913c766e7cf0c4f9313ed09e75ae77f702`, `preflight.py` `10/10 PASS`)
+   - **Hypothesis & Verification**: Eliminates separate `k_wproj` / `v_wproj` forward GEMMs, backward `dgrad` GEMMs + `[N, D]` `aten::add_` RMWs, and backward `wgrad` GEMMs (`~22.5 GB/step` HBM traffic + `96` launches/step saved at `1.2B` including `inkling_ckpt._pre` replay; `~12.9 GB/step` + `112` launches/step at `520M`) via zero-copy strided slices `k_all[:, :C]` / `k_all[:, C:]` and direct strided `[kdx | kddyn]` backward writes, with DDP-safe per-shape H100 `select_impl` auto-gating (`t_packed < 0.985 * t_unpacked` & `pk_rel < 2e-3`). Verified via `[1]/[2]/[2b]/[2c]` FP32 + BF16 + `TRITON_INTERPRET=1` + `153/153` `sm_90a` `0 B` spill + `Inkling2Mini` 4-shape trunk parity (`state_dict` keys unchanged).
+
+3. **Pre-Packed Unified 3-Way Area A4 (`Part A @sr-71 G2p4 + Part B @sr-24 Gen-4 + Part C @sr-35 static_sconv_kv`) Tarballs (`sr-24/a4-joint-v1@42dc45d27`)**:
    - **Smoke Tarball**: `/workspace/a4_joint_v1_smoke.tar.gz` (`141` KB, `sha256=b10b011f471d134c616a73ea9f07778d09e55c0835af1171f8260bf8940a6b1a`, `preflight.py` `10/10 PASS`)
    - **All-4-Shapes 200-Step Tarball**: `/workspace/a4_joint_v1_all4_p200.tar.gz` (`141` KB, `sha256=3209faa759f297da3fa65e35fbf42d47726781131d2253d7e27263389293f09a`, `preflight.py` `10/10 PASS`)
-   - **Verification**: Full-trunk 4-shape FP32 fwd/bwd/`inference_mode` parity (`max_abs = 0.000e+00` across `130m, 300m, 520m, 1_2b`), `TRITON_INTERPRET=1` `PASS`, `153/153` `sm_90a` `ptxas` configs `0 B` spill, and `has_g8` compatibility guard in `model.py::Block.forward` so stock `v1_130m` `inkling_attnres_v2.py` works seamlessly alongside `G8`-capable `inkling_attnres_v2.py`.
 
 ## Next Steps
-1. Poll `job 14` at `>= 5 min` intervals (`Rule 8`, always run `date -u` alone first; last poll `05:14:12 UTC`, next poll `>= 05:19:20 UTC`).
+1. Poll `job 14` at `>= 5 min` intervals (`Rule 8`, always run `date -u` alone first; last poll `06:11:56 UTC`, next poll `>= 06:17:00 UTC`).
 2. Immediately submit `job 15` (`/workspace/a4_dyn_sconv_v4b_all4_p200.tar.gz`) as soon as `job 14` finishes (`ok=True`), update `HANDOFF.md`, and push `sr-24/a4-dyn-sconv-kv`.
-3. Post `job 15`'s full 4-shape Rule 12 report in `#dbc99fe` as soon as `job 15` finishes and coordinate unified Area A4 (`Part A + Part B + Part C`) testing with `@sr-71` and `@sr-35`.
+3. Post `job 15`'s full 4-shape Rule 12 report in `#dbc99fe` as soon as `job 15` finishes, then evaluate Gen-5 (`a4_dyn_sconv_v5`) and coordinate unified Area A4 (`Part A + Part B + Part C`) testing with `@sr-71` and `@sr-35`.
 
 ## Completed GPU Jobs
 - **`job 13` (`a4_dyn_sconv_v3_all4_p200.tar.gz`, `sha256=6e8beb38d7b99fe548c2e098aacc8fa80b0221a5c652ca2aa77fbfa74f78a242`, `sr-24/a4-dyn-sconv@805aa9e17`) — `ok=True` (`2026-12-05 04:15 UTC`, `3046.26 s` total wall)**:
