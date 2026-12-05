@@ -328,7 +328,7 @@ if _HAS_TRITON:
             dw_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
         row = pid
         while row < N:
-            row_i64 = row.to(tl.int64)
+            row_i64 = tl.cast(row, tl.int64)
             off = row_i64 * D + offs_d
             x = _ld1d(X_ptr, off, mask_d, EVEN_D).to(tl.float32)
             dy = _g8_ld_dy(DY_ptr, DYG_ptr, off, mask_d, ACC_DY, EVEN_D)
@@ -344,7 +344,7 @@ if _HAS_TRITON:
             _g8_st_dp(DX_ptr, DPG_ptr, off, dx, mask_d, ACC_DP, EVEN_D)
             row += num_ctas
         if HAS_WEIGHT:
-            _st1d(DW_PART_ptr, pid.to(tl.int64) * D + offs_d, dw_acc, mask_d, EVEN_D)
+            _st1d(DW_PART_ptr, tl.cast(pid, tl.int64) * D + offs_d, dw_acc, mask_d, EVEN_D)
 
     @triton.jit
     def _rms_norm_3way_bwd_kernel(
@@ -369,7 +369,7 @@ if _HAS_TRITON:
         dw2_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
         row = pid
         while row < N:
-            row_i64 = row.to(tl.int64)
+            row_i64 = tl.cast(row, tl.int64)
             off = row_i64 * D + offs_d
             x = _ld1d(X_ptr, off, mask_d, EVEN_D).to(tl.float32)
             rstd = tl.load(RSTD_ptr + row_i64).to(tl.float32)
@@ -387,7 +387,7 @@ if _HAS_TRITON:
             dx = rstd * (du - c1 * x_hat)
             _g8_st_dp(DX_ptr, DPG_ptr, off, dx, mask_d, ACC_DP, EVEN_D)
             row += num_ctas
-        base = pid.to(tl.int64) * 3
+        base = tl.cast(pid, tl.int64) * 3
         _st1d(DW_PART_ptr, (base + 0) * D + offs_d, dw0_acc, mask_d, EVEN_D)
         _st1d(DW_PART_ptr, (base + 1) * D + offs_d, dw1_acc, mask_d, EVEN_D)
         _st1d(DW_PART_ptr, (base + 2) * D + offs_d, dw2_acc, mask_d, EVEN_D)
@@ -649,11 +649,11 @@ if _HAS_TRITON:
         mask_d = offs_d < D
         inv_d = 1.0 / D
         z_f = tl.zeros([BLOCK_D], dtype=tl.float32)
-        s_probn = stride_probn.to(tl.int64)
+        s_probn = tl.cast(stride_probn, tl.int64)
         if STATIC_ROWS == 1:
             if pid >= N:
                 return
-            row_i64 = pid.to(tl.int64)
+            row_i64 = tl.cast(pid, tl.int64)
             off = row_i64 * D + offs_d
             p_raw = _ld1d(P_ptr, off, mask_d, EVEN_D).to(tl.float32)
             if NB > 0: b0 = _ld1d(B0_ptr, off, mask_d, EVEN_D)
@@ -799,7 +799,7 @@ if _HAS_TRITON:
                 dw_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
             row = pid
             while row < N:
-                row_i64 = row.to(tl.int64)
+                row_i64 = tl.cast(row, tl.int64)
                 off = row_i64 * D + offs_d
                 p_raw = _ld1d(P_ptr, off, mask_d, EVEN_D).to(tl.float32)
                 if NB > 0: b0 = _ld1d(B0_ptr, off, mask_d, EVEN_D)
@@ -935,7 +935,7 @@ if _HAS_TRITON:
                 c_p = tl.sum(dvp * vp, axis=0) * inv_d
                 _g8_st_dp(DP_ptr, DPG_ptr, off, rstd_p * (dvp - c_p * vp), mask_d, ACC_DP, EVEN_D)
                 row += num_ctas
-            pid_i64 = pid.to(tl.int64)
+            pid_i64 = tl.cast(pid, tl.int64)
             if FUSE_LN:
                 _st1d(DQW_PART_ptr, (pid_i64 * 2 + 0) * D + offs_d, dq_acc * scale, mask_d, EVEN_D)
                 _st1d(DQW_PART_ptr, (pid_i64 * 2 + 1) * D + offs_d, dw_acc, mask_d, EVEN_D)
@@ -1226,13 +1226,13 @@ if _HAS_TRITON:
         mask_d = offs_d < D
         inv_d = 1.0 / D
         z_f = tl.zeros([BLOCK_D], dtype=tl.float32)
-        s_probn = stride_probn.to(tl.int64)
+        s_probn = tl.cast(stride_probn, tl.int64)
         n_red: tl.constexpr = 6 if FUSE_LN else 3
         nb1: tl.constexpr = NB + 1
         if STATIC_ROWS == 1:
             if pid >= N:
                 return
-            row_i64 = pid.to(tl.int64)
+            row_i64 = tl.cast(pid, tl.int64)
             off = row_i64 * D + offs_d
             base_out = row_i64 * n_red * D + offs_d
             p_raw = _ld1d(P_ptr, off, mask_d, EVEN_D).to(tl.float32)
@@ -1465,7 +1465,7 @@ if _HAS_TRITON:
                 dw2_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
             row = pid
             while row < N:
-                row_i64 = row.to(tl.int64)
+                row_i64 = tl.cast(row, tl.int64)
                 off = row_i64 * D + offs_d
                 p_raw = _ld1d(P_ptr, off, mask_d, EVEN_D).to(tl.float32)
                 if NB > 0: b0 = _ld1d(B0_ptr, off, mask_d, EVEN_D)
@@ -1684,7 +1684,7 @@ if _HAS_TRITON:
                 c_p = tl.sum(dvp * vp, axis=0) * inv_d
                 _g8_st_dp(DP_ptr, DPG_ptr, off, rstd_p * (dvp - c_p * vp), mask_d, ACC_DP, EVEN_D)
                 row += num_ctas
-            base = pid.to(tl.int64) * n_red * D + offs_d
+            base = tl.cast(pid, tl.int64) * n_red * D + offs_d
             _st1d(DQW_PART_ptr, base + 0 * D, dq0_acc * scale, mask_d, EVEN_D)
             _st1d(DQW_PART_ptr, base + 1 * D, dq1_acc * scale, mask_d, EVEN_D)
             _st1d(DQW_PART_ptr, base + 2 * D, dq2_acc * scale, mask_d, EVEN_D)
@@ -1707,7 +1707,7 @@ if _HAS_TRITON:
         BLOCK_D: tl.constexpr,
     ):
         pid_r = tl.program_id(0)
-        pid_q = tl.program_id(1).to(tl.int64)
+        pid_q = tl.cast(tl.program_id(1), tl.int64)
         offs_d = tl.arange(0, BLOCK_D)
         mask_d = offs_d < D
         inv_d = 1.0 / D
@@ -1847,7 +1847,7 @@ if _HAS_TRITON:
         BLOCK_D: tl.constexpr,
     ):
         pid_r = tl.program_id(0)
-        pid_q = tl.program_id(1).to(tl.int64)
+        pid_q = tl.cast(tl.program_id(1), tl.int64)
         offs_d = tl.arange(0, BLOCK_D)
         mask_d = offs_d < D
         inv_d = 1.0 / D

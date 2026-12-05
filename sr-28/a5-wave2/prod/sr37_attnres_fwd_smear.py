@@ -269,7 +269,7 @@ if _HAS_TRITON:
 
         row = pid
         while row < N:
-            row_i64 = row.to(tl.int64)
+            row_i64 = tl.cast(row, tl.int64)
             off = row_i64 * D + offs_d
             if D == BLOCK_D:
                 x = tl.load(X_ptr + off).to(tl.float32)
@@ -304,7 +304,7 @@ if _HAS_TRITON:
 
         row = pid
         while row < N:
-            row_i64 = row.to(tl.int64)
+            row_i64 = tl.cast(row, tl.int64)
             off = row_i64 * D + offs_d
             if D == BLOCK_D:
                 x = tl.load(X_ptr + off).to(tl.float32)
@@ -354,7 +354,7 @@ if _HAS_TRITON:
 
         row = pid
         while row < N:
-            row_i64 = row.to(tl.int64)
+            row_i64 = tl.cast(row, tl.int64)
             off = row_i64 * D + offs_d
             if D == BLOCK_D:
                 p_raw = tl.load(P_ptr + off).to(tl.float32)
@@ -588,14 +588,14 @@ if _HAS_TRITON:
             offs_d = tl.arange(0, BLOCK_D)
             mask_d = offs_d < D
 
-        s_pq = stride_probq.to(tl.int64)
-        s_pn = stride_probn.to(tl.int64)
-        s_rq = stride_rmq.to(tl.int64)
-        s_rn = stride_rmn.to(tl.int64)
+        s_pq = tl.cast(stride_probq, tl.int64)
+        s_pn = tl.cast(stride_probn, tl.int64)
+        s_rq = tl.cast(stride_rmq, tl.int64)
+        s_rn = tl.cast(stride_rmn, tl.int64)
 
         row = pid
         while row < N:
-            row_i64 = row.to(tl.int64)
+            row_i64 = tl.cast(row, tl.int64)
             off = row_i64 * D + offs_d
             if D == BLOCK_D:
                 p_raw = tl.load(P_ptr + off).to(tl.float32)
@@ -905,7 +905,7 @@ if _HAS_TRITON:
     ):
         """Persistent multi-query (`nq >= 3`) BlockAttnRes forward (`MLP = NB + 1`, single batched dot reduction)."""
         pid_r = tl.program_id(0)
-        pid_q = tl.program_id(1).to(tl.int64)
+        pid_q = tl.cast(tl.program_id(1), tl.int64)
         inv_d = 1.0 / D
         z_f = tl.zeros([BLOCK_D], dtype=tl.float32)
         if D == BLOCK_D:
@@ -914,15 +914,15 @@ if _HAS_TRITON:
             offs_d = tl.arange(0, BLOCK_D)
             mask_d = offs_d < D
 
-        s_yq = stride_yq.to(tl.int64)
-        s_pq = stride_probq.to(tl.int64)
-        s_pn = stride_probn.to(tl.int64)
-        s_rq = stride_rmq.to(tl.int64)
-        s_rn = stride_rmn.to(tl.int64)
+        s_yq = tl.cast(stride_yq, tl.int64)
+        s_pq = tl.cast(stride_probq, tl.int64)
+        s_pn = tl.cast(stride_probn, tl.int64)
+        s_rq = tl.cast(stride_rmq, tl.int64)
+        s_rn = tl.cast(stride_rmn, tl.int64)
 
         row = pid_r
         while row < N:
-            row_i64 = row.to(tl.int64)
+            row_i64 = tl.cast(row, tl.int64)
             off = row_i64 * D + offs_d
             if D == BLOCK_D:
                 p_raw = tl.load(P_ptr + off).to(tl.float32)
@@ -1164,7 +1164,7 @@ if _HAS_TRITON:
             if row0 > 0:
                 s_m1 = tl.load(SAME1_ptr + (row0 - 1)).to(tl.float32)
                 if s_m1 != 0.0:
-                    off_m1 = (row0 - 1).to(tl.int64) * D + offs_d
+                    off_m1 = tl.cast(row0 - 1, tl.int64) * D + offs_d
                     xm1 = (
                         tl.load(X_ptr + off_m1).to(tl.float32)
                         if D == BLOCK_D
@@ -1178,7 +1178,7 @@ if _HAS_TRITON:
 
             row = row0
             while row < row_end:
-                row_i64 = row.to(tl.int64)
+                row_i64 = tl.cast(row, tl.int64)
                 off = row_i64 * D + offs_d
                 x = (
                     tl.load(X_ptr + off).to(tl.float32)
@@ -1244,7 +1244,7 @@ if _HAS_TRITON:
             if row0 > 0:
                 s_m1 = tl.load(SAME1_ptr + (row0 - 1)).to(tl.float32)
                 if s_m1 != 0.0:
-                    off_m1 = (row0 - 1).to(tl.int64) * D + offs_d
+                    off_m1 = tl.cast(row0 - 1, tl.int64) * D + offs_d
                     xm1 = (
                         tl.load(X_ptr + off_m1).to(tl.float32)
                         if D == BLOCK_D
@@ -1256,7 +1256,7 @@ if _HAS_TRITON:
                         hm1 = hm1.to(tl.bfloat16).to(tl.float32)
                     prev_hf = s_m1 * hm1
 
-            off0 = row0.to(tl.int64) * D + offs_d
+            off0 = tl.cast(row0, tl.int64) * D + offs_d
             if D == BLOCK_D:
                 x_cur = tl.load(X_ptr + off0).to(tl.float32)
                 dy_cur = tl.load(DY_ptr + off0).to(tl.float32)
@@ -1268,7 +1268,7 @@ if _HAS_TRITON:
 
             row = row0
             while row < row_end:
-                row_i64 = row.to(tl.int64)
+                row_i64 = tl.cast(row, tl.int64)
                 x_hat = x_cur * rstd_cur
                 hf = x_hat * w_en
                 if ROUND_BF16:
@@ -1337,7 +1337,7 @@ if _HAS_TRITON:
                 dy_cur = dy_nxt
                 row += 1
 
-        part_base = PART_ptr + pid.to(tl.int64) * stride_part
+        part_base = PART_ptr + tl.cast(pid, tl.int64) * tl.cast(stride_part, tl.int64)
         if D == BLOCK_D:
             tl.store(part_base + offs_d, den_acc)
             tl.store(part_base + D + offs_d, dwp_acc)

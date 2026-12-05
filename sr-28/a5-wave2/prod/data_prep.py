@@ -1011,7 +1011,15 @@ def build_sandbox_frac_store(
     ctok = M.CopyTikTok.load(ctok_out_path)
 
     is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
-    eff_frac = min(frac, 0.02) if (is_smoke_lane and frac > 0.02) else frac
+    if not is_smoke_lane:
+        _bp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget.json")
+        if os.path.isfile(_bp):
+            try:
+                with open(_bp, "r", encoding="utf-8") as _bf:
+                    is_smoke_lane = bool(json.load(_bf).get("smoke", False))
+            except Exception:
+                is_smoke_lane = False
+    eff_frac = min(frac, 0.04) if (is_smoke_lane and frac > 0.04) else frac
     sources = discover_all_sources(train_dir, include_extra=(not is_cpu_only))
     src_counts = [int(s["sessions"]) for s in sources]
     N_sess = int(sum(src_counts))
