@@ -457,12 +457,19 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [None, [], None]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln, None]
+                    except Exception:
+                        import traceback
+                        traceback.print_exc()
+                        obj = [None, [], traceback.format_exc()]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
+                if obj[2] is not None:
+                    raise RuntimeError(f"select_bwd_impl failed on rank 0:\n{obj[2]}")
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
@@ -473,7 +480,7 @@ def main():
                 torch.cuda.reset_peak_memory_stats(device)
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
-        if os.environ.get("NANOTB_SMOKE") == "1" and device.type == "cuda":
+        if (os.environ.get("NANOTB_SMOKE") == "1" or a2_mode) and device.type == "cuda":
             smoke_err = [None]
             if rank == 0:
                 try:
@@ -1008,16 +1015,26 @@ def main():
                 "step_ms": sr19_step_ms,
                 "peak_mem_gb": sr19_mem_gb,
             }
+            rep_err = [None]
             if rank == 0:
-                parity_report = AP.build_final_report(
-                    base=base_parity,
-                    sr19=sr19_parity,
-                    gl_locks=gl_locks,
-                    mcfg=mcfg,
-                    batch=B,
-                    micro=micro,
-                    out_dir=args.out,
-                )
+                try:
+                    parity_report = AP.build_final_report(
+                        base=base_parity,
+                        sr19=sr19_parity,
+                        gl_locks=gl_locks,
+                        mcfg=mcfg,
+                        batch=B,
+                        micro=micro,
+                        out_dir=args.out,
+                    )
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+                    rep_err = [traceback.format_exc()]
+            if world > 1:
+                dist.broadcast_object_list(rep_err, src=0)
+            if rep_err[0] is not None:
+                raise RuntimeError(f"build_final_report failed on rank 0:\n{rep_err[0]}")
 
         meta_end = {
             "variant": variant_name,
