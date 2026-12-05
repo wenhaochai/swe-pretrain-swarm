@@ -610,11 +610,6 @@ _static_sconv_ref = static_sconv
 if inkling_static_sconv is not None:
     static_sconv = inkling_static_sconv.static_sconv
 
-try:
-    import inkling_sconv
-except ImportError:
-    inkling_sconv = None
-
 
 def dynamic_sconv(
     x: torch.Tensor,
@@ -642,6 +637,12 @@ def dynamic_sconv(
     if N > 3:
         y = y + F.pad(xf[:-3] * same3, (0, 0, 3, 0)) * w[3]
     return ((y + xf) * (1.0 / 3.0)).to(x.dtype)
+
+
+try:
+    import inkling_sconv
+except ImportError:
+    inkling_sconv = None
 
 
 def _dynamic_sconv_kv_fallback(
