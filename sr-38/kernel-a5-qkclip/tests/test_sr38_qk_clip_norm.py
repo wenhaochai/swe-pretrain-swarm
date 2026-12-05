@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +67,15 @@ def _max_diff(a: torch.Tensor, b: torch.Tensor) -> float:
     return float((a.float() - b.float()).abs().max().item())
 
 
+def _max_rel_diff(a: torch.Tensor, b: torch.Tensor) -> float:
+    denom = max(float(b.float().abs().max().item()), 1.0)
+    return _max_diff(a, b) / denom
+
+
+def _det_seed(*parts: object) -> int:
+    return zlib.crc32("|".join(str(p) for p in parts).encode("utf-8")) & 0x7FFFFFFF
+
+
 def _assert_bf16_close(got: torch.Tensor, ref: torch.Tensor, max_ulps: int = 2) -> None:
     assert got.dtype == ref.dtype == torch.bfloat16 and got.shape == ref.shape
     # Compute 1 BF16 ULP at each reference magnitude (7 mantissa bits -> spacing <= 2^-7 * 2^floor(log2(|x|)))
@@ -89,7 +99,7 @@ def test_fp32_and_bf16_kernels() -> None:
         for N in n_list:
             for dtype in (torch.float32, torch.bfloat16):
                 for has_ls in (False, True):
-                    g = torch.Generator().manual_seed(hash((name, N, str(dtype), has_ls)) & 0x7FFFFFFF)
+                    g = torch.Generator().manual_seed(_det_seed(name, N, str(dtype), has_ls))
                     # Mix unclipped, clipped, and exact-zero rows to exercise all branches.
                     q0 = torch.randn((N, H, HD), generator=g, dtype=torch.float32) * 3.5
                     r0 = torch.randn((N, H, DR), generator=g, dtype=torch.float32) * 4.0
@@ -140,11 +150,11 @@ def test_fp32_and_bf16_kernels() -> None:
                             assert _max_diff(r_in.grad, r_ref_in.grad) <= 5e-6, (
                                 name, N, has_ls, _max_diff(r_in.grad, r_ref_in.grad)
                             )
-                            assert _max_diff(qs_in.grad, qs_ref_in.grad) <= 2e-5, (
-                                name, N, has_ls, _max_diff(qs_in.grad, qs_ref_in.grad)
+                            assert _max_rel_diff(qs_in.grad, qs_ref_in.grad) <= 2e-6, (
+                                name, N, has_ls, _max_rel_diff(qs_in.grad, qs_ref_in.grad)
                             )
-                            assert _max_diff(rs_in.grad, rs_ref_in.grad) <= 2e-5, (
-                                name, N, has_ls, _max_diff(rs_in.grad, rs_ref_in.grad)
+                            assert _max_rel_diff(rs_in.grad, rs_ref_in.grad) <= 2e-6, (
+                                name, N, has_ls, _max_rel_diff(rs_in.grad, rs_ref_in.grad)
                             )
                         elif not interp:
                             _assert_bf16_close(q_got.detach(), q_ref.detach(), max_ulps=0)
@@ -152,8 +162,8 @@ def test_fp32_and_bf16_kernels() -> None:
                             _assert_bf16_close(q_in.grad, q_ref_in.grad, max_ulps=2)
                             _assert_bf16_close(r_in.grad, r_ref_in.grad, max_ulps=2)
                             if sc_dt == torch.float32:
-                                assert _max_diff(qs_in.grad, qs_ref_in.grad) <= 2e-5
-                                assert _max_diff(rs_in.grad, rs_ref_in.grad) <= 2e-5
+                                assert _max_rel_diff(qs_in.grad, qs_ref_in.grad) <= 2e-6
+                                assert _max_rel_diff(rs_in.grad, rs_ref_in.grad) <= 2e-6
                             else:
                                 _assert_bf16_close(qs_in.grad, qs_ref_in.grad, max_ulps=2)
                                 _assert_bf16_close(rs_in.grad, rs_ref_in.grad, max_ulps=2)
@@ -169,7 +179,7 @@ def test_fp32_and_bf16_kernels() -> None:
                             torch.testing.assert_close(rs_in.grad, rs_ref_in.grad, rtol=2.5e-2, atol=ds_atol)
 
                 # Test fused_kv_clip_norm
-                g2 = torch.Generator().manual_seed(hash((name, N, str(dtype), "kv")) & 0x7FFFFFFF)
+                g2 = torch.Generator().manual_seed(_det_seed(name, N, str(dtype), "kv"))
                 k0 = (torch.randn((N, KV, HD), generator=g2, dtype=torch.float32) * 3.5).to(dtype)
                 v0 = (torch.randn((N, KV, HD), generator=g2, dtype=torch.float32) * 2.0).to(dtype)
                 if N >= 2:
