@@ -19,7 +19,9 @@ import copy
 import gc
 import json
 import statistics
+import sys
 import time
+import traceback
 
 import numpy as np
 import torch
@@ -266,10 +268,14 @@ def _bench_single_shape(
 
     if hasattr(inkling_static_sconv, "select_bwd_impl"):
         cs_list = sorted({int(D), int(KV) * int(hd)})
-        obj = [None]
+        obj = [{c: "triton" for c in cs_list}]
         if rank == 0:
-            ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=15)
-            obj = [ch]
+            try:
+                ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=15)
+                obj = [ch]
+            except Exception:
+                traceback.print_exc()
+                sys.stderr.flush()
         if world > 1:
             dist.broadcast_object_list(obj, src=0)
         inkling_static_sconv.BWD_IMPL.clear()

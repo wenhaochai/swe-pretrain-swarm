@@ -27,7 +27,7 @@
   - Tarball: `/workspace/sr27_a9_abc_v3_smoke.tar.gz` (`SHA-256: e530e7984ab14102064e1eccac0a77603e3b2c85cb924247fd96c69e07541b64`, `"smoke": true`).
   - **Hypothesis**: Validates unified `Part A v2 + Part B v3 + Part C` (`part_abc_v3`, pure `(True, True, True)` mode with `PYTORCH_ALLOC_CONF=expandable_segments:True` and `opt.pg_ctrl` routing) end-to-end on 8xH100 SM90 + NCCL (`compile_s`, `step_ms`, `mem_gb`, checkpoint save, `roundtrip/offsets/causal/stateless` under `inference_mode`) in 60s before spending a full benchmark slot (`Rule 10`).
 - **Pre-Packed On Deck (Immediate Submit on `job 6` `ok=True`)**:
-  - Tarball: `/workspace/sr27_a9_abc_v3_bench200.tar.gz` (`SHA-256: c429b73cf2148852ace528428035062bf70e5872514ba8f3d9beffd0919904e4`, `"smoke": false`).
+  - Tarball: `/workspace/sr27_a9_abc_v3_bench200.tar.gz` (`SHA-256: 636069df0f648a62e5293c3c9519535eab8f53ce0ba047a4d293ff4314f87a3f`, `"smoke": false`; hardened per `2026-12-05 01:48 UTC` announcement so zero collectives appear in `finally:` and every rank-0-only block wraps in `try/except` with collective error/fallback sync).
   - **Hypothesis**: Full Rule-12 acceptance evidence for `Part B v3` + Unified 3-way `Part A v2 + Part B v3 + Part C`:
     1. 200-step `seed=0` `130M` parity (`part_abc_v3` vs `stock`, global + 50-step logged `Loss(t)` inside `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`, `step 1 |dLoss| <= 1e-4`).
     2. 4-shape (`130M`, `300M`, `520M`, `1.2B` on `gd_g1h128`) **4-way paired-batch `ABCD-DCBA`** (`stock`, `part_b_v3`, `part_ab_v3`, `part_abc_v3`) `ms/step` (`max over 8 ranks` after `20` warmup steps) + `peak_gb_by_mode` (HBM-safe mutual-exclusion `set_a9_mode`).
