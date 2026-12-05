@@ -36,17 +36,36 @@
 
 ---
 
-## 3. Verified Phase-2 Cross-Area Composability (`A1–A12`)
+## 3. Verified Phase-2 Cross-Area Composability (`A1–A12` Full 12-of-12 Stack)
 
-- **`A1` / `A2` / `A3` / `A4` / `A6` / `A8` / `A10`**: Zero overlapping files or functions.
-- **`A5` (`sr37_attnres_fwd_smear.embed_norm_and_smear`)**: Sequential composition — `x_emb = LEX.embed(ids, self.embed.weight, self.surface_rows)` feeds `embed_norm_and_smear(x_emb, ...)` and receives `dx` directly in `_LexEmbedFn.backward`.
-- **`A7 Part 1` (`@sr-47` `cuda_kernels.py`) & `A7 Part 3` (`@sr-25` `mtp_kernels.py` `v14`)**: `cuda_kernels.py` calls `LEX.scatter_surface_grad_` on `lm_head` FP32 `gW_fp32_pad` (accelerated by zero-split `BLOCK_D=512` `ALIGN16` CSR); `train.py` calls `LEX.embed` (`want_pack=False` `no_grad` fast path) on `mtp_flat_ids` for 1-shot detached MTP target embeddings.
-- **`A9` (`Unified A9 v9.3`: `sr54_comm_rs` + `sr27_comm_ag` + `sr36_zero1_adam`) & `A11` (`Unified A11 v6`: `sr62_a11_pipeline` + `sr63_cuda_graphs` + `sr64_startup_compile`)**:
-  - **Simultaneous 3-way 2-rank `Inkling2Mini` + `ShardedInklingMuonH` + `GraphedTrunkEngine` parity verified (`n_micro=2`, 2 full steps)**:
-    - `A7-P2` (`2`-line hook) + `Unified A9 v9.3`: `max |dLoss| = 4.77e-7` (`1 FP32 ULP`), `max |dg| = 1.25e-6`, `max |dw| = 9.13e-8`.
-    - `A7-P2` + `Unified A9 v9.3` + `Unified A11 v6` (`GraphedTrunkEngine`): `max |dLoss| = 4.77e-7` (`1 FP32 ULP`), `max |dg| = 7.53e-7`, `max |dw| = 7.50e-8`.
+- **`A1` / `A2` (`sr-53/a2-joint@5bb143043` `gd_a2`) / `A3` (`sr-20/a3_v3_prod`) / `A4` / `A6` / `A8` (`sr-50/kernel-a8-unified` Mode 2 `v4`) / `A10` (`sr-59/a10_prod` `v11` `sac_mm/split`)**: Zero overlapping files or functions (`ENV_DIFF = {}` on `import model` per `#8ed854e #32` item 5).
+- **`A5` (`sr37_attnres_fwd_smear.embed_norm_and_smear`) + `A12` (`a12_infer_trunk.infer_embed_smear` & `Ensemble._get_head_weight`) + `A7 Part 2` (`LEX.embed` & `LEX.compose_vocab`)**:
+  - During training, `x_emb = LEX.embed(ids, self.embed.weight, self.surface_rows)` feeds `_SR37.embed_norm_and_smear(x_emb, ...)` and receives `dx` directly in `_LexEmbedFn.backward`.
+  - During `torch.inference_mode()` scoring (`nanotb.score` / `GRAD_PY`), both `a12_infer_trunk.infer_embed_smear` (`L1139`, when `surface_rows` is live) and `Ensemble._get_head_weight` (`L1555`, `LEX.compose_vocab(W, hsr)`) hit SM90 Gen-5's `want_pack=False` `InferenceTensor`-safe Triton fast paths (`ROWS_PER_CTA in {1, 4, 8}`, `0` dynamic-`T` recompiles).
+  - **Phase-2 Merge Guard (`Inkling2Mini.hidden` `A12 + A5 + A7` `else:` nesting)**: both `A12` and `A5` indent `Inkling2Mini.hidden`'s embed+smear block under `if ...: ... else:`. Naive `git merge-file` aligns the two `else:` lines and drops `LEX.embed(...)`. Keep `LEX.embed` + `_SR37.embed_norm_and_smear` nested inside `A12`'s `else:` branch:
+    ```python
+    if _A12T is not None and _A12T.infer_embed_enabled(ids, self.training, self.emb_drop_p):
+        hidden_states = _A12T.infer_embed_smear(self, ids, doc_start, eps)
+    else:
+        if self.surface_rows is not None and self.surface_rows.numel() > 0:
+            x_emb = LEX.embed(ids, self.embed.weight, self.surface_rows)
+        else:
+            x_emb = self.embed(ids)
+        if self.training and self.emb_drop_p > 0.0:
+            x_emb = F.dropout(x_emb, p=self.emb_drop_p, training=True)
+        if _SR37 is not None and _SR37.use_triton(x_emb, 0):
+            hidden_states = _SR37.embed_norm_and_smear(
+                x_emb, self.embed_norm, self.smear_proj, self.smear_bias, same1, eps, act_dt
+            )
+        else:
+            hidden_states = rms_norm(x_emb, self.embed_norm, eps).to(act_dt)
+            ...
+    ```
+- **`A7 Part 1` (`@sr-47` `cuda_kernels.py` Gen-13) & `A7 Part 3` (`@sr-25` `mtp_kernels.py` `v14`)**: `cuda_kernels.py` calls `LEX.scatter_surface_grad_` on `lm_head` FP32 `gW_fp32_pad` (accelerated by zero-split `BLOCK_D=512` `ALIGN16` CSR); `train.py` calls `LEX.embed` (`want_pack=False` `no_grad` fast path) on `mtp_flat_ids` for 1-shot detached MTP target embeddings.
+- **`A9` (`Unified A9 v10.2`: `sr54_comm_rs` + `sr27_comm_ag` + `sr36_zero1_adam`) & `A11` (`Unified A11 v7`: `sr62_a11_pipeline` + `sr63_cuda_graphs` + `sr64_startup_compile`)**:
+  - **Simultaneous 2-rank DDP parity verified across 3-way (`A7-P2 + A9 + A11`), 4-way (`A7 + A8 + A9 + A11`), and Full 12-of-12 (`A1..A12`, `42 .py` files, `preflight.py` `6/6 PASS`, `ENV_DIFF = {}`)**:
+    - `A7-P2` (`2`-line hook) + `Unified A9` + `Unified A11` (`GraphedTrunkEngine`, `n_micro=2`): `max |dLoss| = 4.77e-7` (`1 FP32 ULP`), `max |dg| = 7.53e-7`, `max |dw| = 7.50e-8`.
+    - Full `12-of-12` (`A1..A12` with canonical `v14_r3` A7 triplet `71daaf66 + ca2a2fcc + 7d33f631`): `d_losses = [0.0, 0.0, 4.77e-7, 9.54e-7]` (`0–2` FP32 ULPs over 4 multi-microbatch steps), `grad_modes_diff = 0.0`, `causal_diff = 0.0`.
   - **Exact `emb_g_view` async RS ordering in both modes**:
     - Without CUDA graphs (`A7-P2` + `A9`): `_LexEmbedFn.backward` accumulates directly into `sr36_zero1_adam.emb_g_view` (`0 B` scratch) and returns `None` so `_on_emb_grad_ready` never fires before `scatter_surface_grad_`; `LEX.finish_step_embed_grad()` finalizes `emb_g_view` once after `tot_m.backward()`, and `opt.step()` -> `zero1_adam.launch_remaining_rs()` launches coalesced async `reduce_scatter_tensor` on `pg_adam`.
     - With `GraphedTrunkEngine` (`A7-P2` + `A9` + `A11`): `seg_first.bwd_graph` captures `torch.msort` + `_lex_sorted_scatter_bwd_kernel` + cached-plan `scatter_surface_grad_` + `torch._foreach_add_` into `emb_g_view` (`0` host syncs) before `seg_first.backward` invokes `final_params` `_on_emb_grad_ready`, while `st.bwd_calls == 0` during replay makes `finish_step_embed_grad()` an automatic no-op (`0` race with in-flight RS, `0` double-scatter).
-  - `model.py` `ST_NOEXEC`-aware top-of-file JIT guard preserves `/tmp/`, `/dev/shm/` (`sr64_startup_compile`), and executable `A12` `<sd>/tmp/triton`.
-- **`A12` (`sr-65/kernel-a12-merged` / `sr-68`)**: Accelerates GPU `LEX.compose_vocab(W, hsr)` in `Ensemble._get_head` under `torch.inference_mode(False), torch.no_grad()`, while `ROWS_PER_CTA in {1, 4, 8}` avoids dynamic-`T` Triton scoring recompiles.
