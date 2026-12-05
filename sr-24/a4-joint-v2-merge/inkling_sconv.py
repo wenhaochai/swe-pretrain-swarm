@@ -182,7 +182,9 @@ def _default_fwd_cfg(N: int, num_heads: int, hd: int, paired: bool = False) -> t
         nm = FWD_IMPL.get((int(N), int(num_heads), int(hd))) or FWD_IMPL.get((int(num_heads), int(hd)))
     if nm in FWD_VARIANTS:
         return FWD_VARIANTS[nm]
-    return FWD_VARIANTS["scan_r32_u4_w1" if hd <= 64 else "scan_r32_u4_w2"]
+    if paired:
+        return FWD_VARIANTS["scan_r32_u8_w1" if hd <= 64 else "scan_r16_u4_w1"]
+    return FWD_VARIANTS["scan_r16_u4_w1"]
 
 
 def _default_bwd_cfg(N: int, num_heads: int, hd: int, paired: bool = False) -> tuple:
@@ -197,7 +199,13 @@ def _default_bwd_cfg(N: int, num_heads: int, hd: int, paired: bool = False) -> t
         nm = BWD_IMPL.get((int(N), int(num_heads), int(hd))) or BWD_IMPL.get((int(num_heads), int(hd)))
     if nm in BWD_VARIANTS:
         return BWD_VARIANTS[nm]
-    return BWD_VARIANTS["pipe_r32_w1_at" if hd <= 64 else "pipe_r64_w2_at"]
+    if paired:
+        if hd > 64:
+            return BWD_VARIANTS["scan_r64_w1_at"]
+        return BWD_VARIANTS["scan_r64_u1_w1" if int(N) * int(num_heads) >= 200000 else "scan_r32_u1_w1"]
+    if hd > 64 or int(N) * int(num_heads) >= 200000:
+        return BWD_VARIANTS["pipe_r64_w1_at"]
+    return BWD_VARIANTS["pipe_r32_u1_w1" if int(N) >= 65536 else "pipe_r32_w1_at"]
 
 
 if _HAS_TRITON:
