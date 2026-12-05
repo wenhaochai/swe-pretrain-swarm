@@ -14,8 +14,8 @@
   - End-to-end `130M` step time from `fwd` alone: **`197.84 ms` vs `201.59 ms` (`1.0190x`, `-3.75 ms/step`, `dloss_step1 = 5.72e-5`)**.
 
 ## Wave-11 (`v11`) Continuous-Tensor-Core Pipeline (`cpipe`) + Fused 1-Pass `_prep_pb_rev_bf16` (`sr-08/a1-fwd64-v11` & `sr-08/a1-fwd64-all3-ab-v11`)
-- **Smoke archive**: `/workspace/a1_fwd64_v11.tar.gz` (`sha256=a21ff643c40a8e0eb96f8a025f43749465852e696a1bbdef2e491711167a1c2c`, `148,060 B` / `145 KiB`, `"smoke": true`, `"test_time_adaptation": false`).
-- **200-step All-3-Shape (`130M` + `300M` + `520M`) 4-Arm ABBA archive**: `/workspace/a1_fwd64_all3_ab_v11.tar.gz` (`sha256=411d289b4d5e6f65178cd83479eaa5014519f90d8058c34183659cb65ceca822`, `151,317 B` / `148 KiB`, `"test_time_adaptation": false`).
+- **Smoke archive**: `/workspace/a1_fwd64_v11.tar.gz` (`sha256=839552b60b7c8918592a25a4952ff5eb87ce7bf3cdc2654a42db1704d5364194`, `146,410 B` / `143 KiB`, `"smoke": true`, `"test_time_adaptation": false`).
+- **200-step All-3-Shape (`130M` + `300M` + `520M`) 4-Arm ABBA archive**: `/workspace/a1_fwd64_all3_ab_v11.tar.gz` (`sha256=7ee61108789e573a2e47b642d9eaf57be96282c75c45121d62f7d5de4407a4ba`, `149,551 B` / `146 KiB`, `"test_time_adaptation": false`).
 - **Clean zero-bench Unified `A1` merge dir**: `sr-08/a1-fwd64-v11-merge` (pure `/workspace/ref_g1` + `sr08_attn_fwd64.py` + `inkling_attn_fused.py`, 1-file drop-in compatible with `sr-72/dq-ws-tma` and `sr-45/a1-dkv64-gen7-merge`).
 - **Strict Zero-Regression Superset of `v10` (`690129a53`)**:
   1. **`sr08_ws_gqa_bm64_tma_lag80_cpipe` (`_ws_fwd_gqa_bm64_tma_lag80_cpipe`, universal `GQA in {4, 3}`)**:
@@ -31,6 +31,6 @@
   - **`preflight_live10.py` + `nanotb.judge.check_submission`**: **10/10 PASS** & `check_submission == None` on both `a1_fwd64_v11` and `a1_fwd64_all3_ab_v11` (`causal max diff 0.0, stateless max diff 0.0, grad_modes 0.0`).
 
 ## Live Queue Status — Hot-Swapping `Job 17` (`v10`) -> `v11` (`a1_fwd64_v11.tar.gz`)
-- Hot-swapping queued `Job 17` (`a1_fwd64_v10.tar.gz`) -> `/workspace/a1_fwd64_v11.tar.gz` (`sha256=a21ff643c40a8e0eb96f8a025f43749465852e696a1bbdef2e491711167a1c2c`) via Rule 9 (`withdraw.sh 17`), preserving `Job 14`'s `14:41:18 UTC` (`205+ min`) smoke-queue position.
+- Hot-swapping queued `Job 17` (`a1_fwd64_v10.tar.gz`) -> `/workspace/a1_fwd64_v11.tar.gz` (`sha256=839552b60b7c8918592a25a4952ff5eb87ce7bf3cdc2654a42db1704d5364194`) via Rule 9 (`withdraw.sh 17`), preserving `Job 14`'s `14:41:18 UTC` (`210+ min`) smoke-queue position.
 - **Pre-packed & preflighted (`10/10 PASS`) next submission (`0 s` idle queue gap on smoke completion)**:
-  - `/workspace/a1_fwd64_all3_ab_v11.tar.gz` (`sha256=411d289b4d5e6f65178cd83479eaa5014519f90d8058c34183659cb65ceca822`, `148 KiB`, 200-step 4-arm ABBA across `130M`, `300M`, and `520M`).
+  - `/workspace/a1_fwd64_all3_ab_v11.tar.gz` (`sha256=7ee61108789e573a2e47b642d9eaf57be96282c75c45121d62f7d5de4407a4ba`, `146 KiB`, 200-step 4-arm ABBA across `130M`, `300M`, and `520M`).
