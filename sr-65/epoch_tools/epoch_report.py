@@ -2,7 +2,35 @@
 """Format an `[EPOCH] <arm> s<seed>` issue comment per `/opt/start/mainline/EPOCH.md`."""
 import argparse
 import json
+import math
 import sys
+import numpy as np
+
+
+def _draw_ab(rng, n: int):
+    if n <= 1:
+        return (1, 0)
+    while True:
+        a = int(rng.integers(1, n))
+        if math.gcd(a, n) == 1:
+            break
+    return (a, int(rng.integers(0, n)))
+
+
+def _wsd_lr_factor(step_1idx: int, pass_steps: int, ep_passes: int, ep_mode: str) -> float:
+    ep_cont = (ep_mode == "continue" and ep_passes > 1)
+    sched_tot = pass_steps if ep_cont else (ep_passes * pass_steps)
+    e_idx = min((step_1idx - 1) // max(1, pass_steps), max(0, ep_passes - 1))
+    s_eff = step_1idx - (e_idx * pass_steps if ep_cont else 0)
+    warm_steps = min(200, max(1, sched_tot // 100))
+    t_frac = min(1.0, max(0.0, (float(s_eff) - 0.5) / float(max(1, sched_tot))))
+    warm = min(1.0, float(s_eff) / float(max(1, warm_steps)))
+    if t_frac <= 0.22:
+        wsd_f = 1.0
+    else:
+        cd_prog = min(1.0, max(0.0, (t_frac - 0.22) / 0.78))
+        wsd_f = max(0.015, 1.0 - 0.985 * cd_prog)
+    return round(min(warm, wsd_f), 6)
 
 
 def main():
@@ -229,7 +257,26 @@ def main():
             lines.append(f"  - `{cl}`")
 
     p_steps = train_done.get("pass_steps")
-    if isinstance(p_steps, int) and p_steps > 0 and step_recs and int(train_done.get("ep_passes", 1)) > 1:
+    ep_passes_n = int(train_done.get("ep_passes", 1) or 1)
+    ep_mode_s = str(train_done.get("ep_mode", "scratch"))
+    stream_toks = train_done.get("stream_tokens")
+    if pass_starts:
+        lines.append("- **Pass window permutations (`EP_PASS_START`)**:")
+        for ps_raw in pass_starts:
+            lines.append(f"  - `{ps_raw}`")
+    elif isinstance(stream_toks, int) and stream_toks >= 32768:
+        n_win = stream_toks // 32768
+        sd_val = int(train_done.get("seed", args.seed))
+        ab_list = [_draw_ab(np.random.default_rng(42 + sd_val + 1000 * e), n_win) for e in range(ep_passes_n)]
+        ab_desc = ", ".join(
+            f"Pass `{e}` (`step {e * int(p_steps or 0)}`): `(a, b) = ({a_e}, {b_e})`, `first_window = {b_e}`"
+            for e, (a_e, b_e) in enumerate(ab_list)
+        )
+        lines.append(
+            f"- **Pass window permutations (`n = {n_win}` windows, `stream_sessions = {train_done.get('stream_sessions')}`)**: {ab_desc}"
+        )
+
+    if isinstance(p_steps, int) and p_steps > 0 and ep_passes_n > 1:
         by_step = {}
         for r in step_recs:
             s_val = int(r.get("step", -1))
@@ -238,13 +285,22 @@ def main():
         ramp = [by_step[k] for k in sorted(by_step.keys())]
         if ramp:
             lines.append(
-                f"- **Pass boundary `lr_factor` check (`train.log` around `pass 0 -> 1`, `ep_mode = {train_done.get('ep_mode', 'n/a')}`)**:"
+                f"- **Pass boundary `lr_factor` check (`train.log` around `pass 0 -> 1`, `ep_mode = {ep_mode_s}`)**:"
             )
             for rr in ramp:
                 lines.append(
                     f"  - `step {rr.get('step')}` (`pass {rr.get('pass')}`): "
                     f"`lr_factor = {rr.get('lr_factor')}`, `loss = {rr.get('loss')}`, `args_nll = {rr.get('args_nll')}`"
                 )
+        else:
+            b_steps = [p_steps - 1, p_steps, p_steps + 1, p_steps + 2]
+            b_str = ", ".join(
+                f"`s{bs} (p{min((bs - 1) // p_steps, ep_passes_n - 1)}) = {_wsd_lr_factor(bs, p_steps, ep_passes_n, ep_mode_s):.6f}`"
+                for bs in b_steps
+            )
+            lines.append(
+                f"- **Pass boundary `lr_factor` schedule (`pass 0 -> 1` at `step {p_steps} -> {p_steps + 1}`, `ep_mode = {ep_mode_s}`)**: {b_str}"
+            )
 
     lines.extend([
         f"- **`train_wall_seconds`**: `{fmt_f(nums.get('train_wall_seconds'), 3)}` (`clock_seconds = {train_done.get('clock_seconds', 'n/a')}`, `score_seconds = {fmt_f(nums.get('score_seconds'), 3)}`)",
