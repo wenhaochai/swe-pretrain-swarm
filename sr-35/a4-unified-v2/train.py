@@ -250,10 +250,10 @@ LADDER_CONFIGS = {
     "1_2b": dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=1),
 }
 LADDER_DYN_SHAPES = [
-    (65536, 2, 64),   # 130M
-    (65536, 4, 64),   # 300M
-    (32768, 4, 64),   # 520M
-    (32768, 4, 128),  # 1.2B
+    (65536, 2, 64, 512),   # 130M
+    (65536, 4, 64, 768),   # 300M
+    (32768, 4, 64, 1024),  # 520M
+    (32768, 4, 128, 2048), # 1.2B
 ]
 
 
@@ -722,7 +722,7 @@ def main():
                 inkling_static_sconv.BWD_IMPL.clear()
                 g2_level_main = 0
             if hasattr(inkling_sconv, "select_impl"):
-                cur_dyn_shape = (int(N_micro), int(args.kv_heads), int(args.head_dim))
+                cur_dyn_shape = (int(N_micro), int(args.kv_heads), int(args.head_dim), int(args.hidden))
                 if args.bench_all_shapes and os.environ.get("NANOTB_SMOKE") != "1":
                     dyn_shapes = list(LADDER_DYN_SHAPES)
                     if cur_dyn_shape not in dyn_shapes:
@@ -1515,8 +1515,9 @@ def main():
                     inkling_static_sconv.BWD_IMPL.clear()
                 _set_a4_joint_mode(1, g2_level_s)
 
-                cur_dyn_s = (int(N_micro_s), int(scfg["kv_heads"]), int(scfg["head_dim"]))
-                if hasattr(inkling_sconv, "select_impl") and cur_dyn_s not in inkling_sconv.FWD_IMPL:
+                cur_dyn_s = (int(N_micro_s), int(scfg["kv_heads"]), int(scfg["head_dim"]), int(scfg["hidden"]))
+                cur_dyn_key_s = (int(N_micro_s), int(scfg["kv_heads"]), int(scfg["head_dim"]))
+                if hasattr(inkling_sconv, "select_impl") and cur_dyn_key_s not in inkling_sconv.FWD_IMPL:
                     d_obj_s = [{}, {}, []]
                     if rank == 0:
                         try:

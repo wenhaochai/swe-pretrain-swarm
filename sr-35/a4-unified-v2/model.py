@@ -699,12 +699,30 @@ def _dynamic_sconv_kv_fallback(
     )
 
 
+def _dynamic_sconv_kv_proj_fallback(
+    k_in, wk, k_static_w, k_wproj,
+    v_in, wv, v_static_w, v_wproj,
+    same1, same2, same3, num_heads,
+):
+    dt = k_in.dtype
+    k_raw = F.linear(k_in, wk.to(dt))
+    v_raw = F.linear(v_in, wv.to(dt))
+    return dynamic_sconv_kv(
+        k_raw, k_in, k_static_w, k_wproj,
+        v_raw, v_in, v_static_w, v_wproj,
+        same1, same2, same3, num_heads,
+    )
+
+
 _dynamic_sconv_ref = dynamic_sconv
 dynamic_sconv_kv = _dynamic_sconv_kv_fallback
+dynamic_sconv_kv_proj = _dynamic_sconv_kv_proj_fallback
 if inkling_sconv is not None:
     dynamic_sconv = inkling_sconv.dynamic_sconv
     if hasattr(inkling_sconv, "dynamic_sconv_kv"):
         dynamic_sconv_kv = inkling_sconv.dynamic_sconv_kv
+    if hasattr(inkling_sconv, "dynamic_sconv_kv_proj"):
+        dynamic_sconv_kv_proj = inkling_sconv.dynamic_sconv_kv_proj
 
 
 def inkling_attn_ref(
@@ -1003,13 +1021,20 @@ def _full_attn_pre(
     q = (scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip).float() * ls).to(dt)
 
     if inkling_sconv is not None and getattr(inkling_sconv, "MODE", 1) != 0 and getattr(inkling_sconv, "USE_PAIRED_KV", True):
-        k_raw = F.linear(k_in, wk.to(dt))
-        v_raw = F.linear(v_in, wv.to(dt))
-        k_conv, v_conv = dynamic_sconv_kv(
-            k_raw, k_in, k_static_w, k_wproj,
-            v_raw, v_in, v_static_w, v_wproj,
-            same1, same2, same3, KV,
-        )
+        if hasattr(inkling_sconv, "use_packed_kv_proj") and inkling_sconv.use_packed_kv_proj(N, KV, hd):
+            k_conv, v_conv = dynamic_sconv_kv_proj(
+                k_in, wk, k_static_w, k_wproj,
+                v_in, wv, v_static_w, v_wproj,
+                same1, same2, same3, KV,
+            )
+        else:
+            k_raw = F.linear(k_in, wk.to(dt))
+            v_raw = F.linear(v_in, wv.to(dt))
+            k_conv, v_conv = dynamic_sconv_kv(
+                k_raw, k_in, k_static_w, k_wproj,
+                v_raw, v_in, v_static_w, v_wproj,
+                same1, same2, same3, KV,
+            )
         k = l2_clip(k_conv.view(N, KV, hd), qk_clip)
         v = unweighted_rms_norm_f32(v_conv.view(N, KV, hd), eps).to(dt)
     else:

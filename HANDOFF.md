@@ -24,6 +24,7 @@
    - `/workspace/tarballs/a4_kv_bench200.tar.gz` (`134 KB`, `sha256=8531ea6079dbf014ee9b587a580208e622edc576b945fe40f9705f9251749fee`).
    - `{"test_time_adaptation": false}`, `A4_KV_BENCH_SUITE = True`: runs full 8xH100 DDP 4-arm `ABBA` x 200-step (`seed=0`) parity & timing benchmarks across all four shapes (`130M`, `300M`, `520M`, `1.2B` `act_ckpt=1` `gd_g1h128`), full-trunk `0-ULP` `model.hidden` checks, `#8ed854e #13` same-job self-rerun bands, and official judge Dev scoring under `torch.inference_mode()`.
    - Submit immediately with `/.pumpkin/bin/sandboxctl call train /workspace/tarballs/a4_kv_bench200.tar.gz` as soon as smoke v3 completes (`ok=true`), then post all 4-shape Rule-12 numbers in `#dbc99fe`.
-3. **Staged Unified 3-Way Area A4 v2 (`Part A Phase 5 @sr-71 + Part B Gen-4 @sr-24 + Part C sr-35`, `/workspace/a4_unified`)**:
-   - `/workspace/tarballs/a4_unified_v2_smoke.tar.gz` (`145 KB`, `sha256=9110bd4289c10d49d67dc2ba4359e020d75f129de2f31af3e9c36142a829ba57`).
-   - `/workspace/tarballs/a4_unified_v2_p200.tar.gz` (`145 KB`, `sha256=1b0b93f49cdaa1af7f14fb55937df88ad758fcaac6aa9eb5adc3391b5372c70c`).
+3. **Staged Unified 3-Way Area A4 v2 (`Part A Phase 5 @sr-71 + Part B Gen-5 @sr-24 + Part C sr-35`, `/workspace/a4_unified`)**:
+   - Integrates `@sr-71` Phase 5 (`origin/sr-71/ml130-g2p5-merge@1b6a96161`), `@sr-24` Gen-5 auto-gated `dynamic_sconv_kv_proj` (`origin/sr-24/a4-joint-v2@bab63b299`), and `sr-35` Part C (`sr35_static_sconv_kv.py` with `acc2d`/`scan`-aligned backward FMA reduction + zero-RAM `init_weights` resets + `420s` smoke guard); verified `TRITON_INTERPRET=1` `h_err=0.0`, `inf_err=0.0`, `max_grad_rel=1.175e-6` across `act_ckpt=0,1` and `packed_kv_proj=False,True`.
+   - `/workspace/tarballs/a4_unified_v2_smoke.tar.gz` (`145 KB`, `sha256=e37b69cb4d624a481ec3f7df196b187060f6e9d96ca761f7351ad448173d9ecb`).
+   - `/workspace/tarballs/a4_unified_v2_p200.tar.gz` (`145 KB`, `sha256=bf699d5e60f81cfd19c8c6f15b107bf4f0cd278710df843efb6af85b1c33e0fd`).
