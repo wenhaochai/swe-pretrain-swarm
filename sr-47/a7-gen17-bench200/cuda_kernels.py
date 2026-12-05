@@ -924,8 +924,14 @@ def build_ce_aux_source() -> str:
     return _DENSE_CE_AUX_SOURCE
 
 
+def _ce_kernel_env_mode() -> str:
+    return os.environ.get("INK_A7_CE_KERNEL", "").strip()
+
+
 def _init_aux_kernels_for_device():
     if not torch.cuda.is_available():
+        return None
+    if _ce_kernel_env_mode().lower() in ("0", "off", "none", "eager"):
         return None
     major, _ = torch.cuda.get_device_capability()
     if major < 8:
@@ -933,6 +939,7 @@ def _init_aux_kernels_for_device():
     dev_idx = torch.cuda.current_device()
     if dev_idx in _AUX_KERNEL_CACHE:
         return _AUX_KERNEL_CACHE[dev_idx]
+    device = torch.device("cuda", dev_idx)
     inc_dirs = _ensure_cuda_include_dirs()
     cc = "90" if major >= 9 else f"{major}0"
     k_scale = None
@@ -959,6 +966,34 @@ def _init_aux_kernels_for_device():
     except Exception as exc:
         if int(os.environ.get("RANK", "0")) == 0:
             print(f"[warn] finalize_and_zero_ce_stats_kernel compile fallback: {exc}", flush=True)
+
+    with torch.inference_mode(False), torch.no_grad():
+        if k_scale is not None:
+            x_ref = torch.linspace(-2.0, 2.0, 32, device=device, dtype=torch.bfloat16)
+            x_run = x_ref.clone()
+            s0 = _round_to_bf16_float(0.125)
+            s1 = _round_to_bf16_float(0.375)
+            k_scale((1, 1, 1), (256, 1, 1), (x_run, 16, 30, float(s0), float(s1)))
+            x_exp = torch.cat((x_ref[:16] * s0, x_ref[16:30] * s1, x_ref[30:]))
+            d_sc = float((x_run.float() - x_exp.float()).abs().max().item())
+            if d_sc > 8e-3:
+                raise RuntimeError(f"scale_2span_bf16_inplace_kernel parity check failed: max_diff={d_sc}")
+            del x_ref, x_run, x_exp
+        if k_stats is not None:
+            acc_chk = torch.arange(1, 129, device=device, dtype=torch.float32).view(32, 4) * 0.03125
+            s4_exp = acc_chk.sum(dim=0)
+            out_chk = torch.zeros((2,), device=device, dtype=torch.float32)
+            k_stats((1, 1, 1), (32, 1, 1), (acc_chk, out_chk))
+            exp_0 = float(s4_exp[0].item())
+            exp_1 = float((s4_exp[2] / s4_exp[3].clamp(min=1.0)).item())
+            d_st = max(abs(float(out_chk[0].item()) - exp_0), abs(float(out_chk[1].item()) - exp_1))
+            z_rem = float(acc_chk.abs().max().item())
+            if d_st > 1e-4 or z_rem != 0.0:
+                raise RuntimeError(
+                    f"finalize_and_zero_ce_stats_kernel parity check failed: diff={d_st}, rem={z_rem}"
+                )
+            del acc_chk, s4_exp, out_chk
+
     _AUX_KERNEL_CACHE[dev_idx] = (k_scale, k_stats)
     return _AUX_KERNEL_CACHE[dev_idx]
 
@@ -969,6 +1004,7 @@ def _bench_ce_entry(
     kern, blk, shmem = entry
     if (
         scratch_buf is not None
+        and not scratch_buf.is_inference()
         and scratch_buf.device == device
         and scratch_buf.dtype == torch.bfloat16
         and scratch_buf.shape[0] >= m_rows
@@ -1087,13 +1123,8 @@ def _init_ce_kernels_for_device(vocab_size: int, scratch_buf: torch.Tensor | Non
     if not candidates:
         _CE_KERNEL_CACHE[key] = None
         return None
-    if len(candidates) == 1:
-        c0 = candidates[0][:3]
-        _CE_KERNEL_CACHE[key] = (c0, c0)
-        return _CE_KERNEL_CACHE[key]
 
-    ref_entry = candidates[0]
-    try:
+    with torch.inference_mode(False), torch.no_grad():
         gen = torch.Generator(device=device).manual_seed(9876)
         m_chk = 256
         z_ref = torch.randn((m_chk, vocab_size), generator=gen, device=device, dtype=torch.bfloat16)
@@ -1108,16 +1139,38 @@ def _init_ce_kernels_for_device(vocab_size: int, scratch_buf: torch.Tensor | Non
         am = (torch.rand((m_chk,), generator=gen, device=device, dtype=torch.float32) > 0.5).float()
         ws_chk = torch.tensor([float(w0[:128].sum().item()), float(w1[:128].sum().item())], device=device)
 
-        z_0 = z_ref.clone()
-        acc_0 = torch.zeros((32, 4), dtype=torch.float32, device=device)
-        ref_entry[0](
-            (m_chk, 1, 1), (ref_entry[1], 1, 1),
-            (z_0, t0, t1, cj, w0, w1, am, ws_chk, acc_0, 128, 0, 1, 1, 1, 1, 1, 1.0, 8.0, 0.10, 2e-4),
-            shared_mem=ref_entry[2],
+        z_gt = z_ref.clone()
+        ls0_gt, an0_gt, acnt0_gt = _eager_span_ce_inplace(
+            z_gt[:128],
+            t0[:128],
+            w0[:128],
+            am[:128],
+            1.0 / ws_chk[0].clamp(min=1.0),
+            vocab_size,
+            ct_c=cj[:128],
+            b_conj_val=0.10,
+            z_c_val=2e-4,
+            need_grad=True,
         )
-        valid = [ref_entry]
+        ls1_gt, _, _ = _eager_span_ce_inplace(
+            z_gt[128:],
+            t1[:128],
+            w1[:128],
+            None,
+            1.0 / ws_chk[1].clamp(min=8.0),
+            vocab_size,
+            ct_c=None,
+            b_conj_val=0.0,
+            z_c_val=0.0,
+            need_grad=True,
+        )
+        acc_gt = torch.stack((ls0_gt, ls1_gt, an0_gt, acnt0_gt))
+
+        valid = []
+        z_0 = None
         max_dz = 0.0
-        for cand in candidates[1:]:
+        max_gt_dz = 0.0
+        for cand in candidates:
             z_c = z_ref.clone()
             acc_c = torch.zeros((32, 4), dtype=torch.float32, device=device)
             cand[0](
@@ -1125,16 +1178,40 @@ def _init_ce_kernels_for_device(vocab_size: int, scratch_buf: torch.Tensor | Non
                 (z_c, t0, t1, cj, w0, w1, am, ws_chk, acc_c, 128, 0, 1, 1, 1, 1, 1, 1.0, 8.0, 0.10, 2e-4),
                 shared_mem=cand[2],
             )
-            dz_d = float((z_0.float() - z_c.float()).abs().max().item())
-            ls_d = float((acc_0.sum(dim=0) - acc_c.sum(dim=0)).abs().max().item())
-            del z_c, acc_c
-            if dz_d <= 1e-3 and ls_d <= 1e-2:
+            gt_dz = float((z_gt.float() - z_c.float()).abs().max().item())
+            gt_ls = float((acc_gt - acc_c.sum(dim=0)).abs().max().item())
+            if gt_dz <= 8e-3 and gt_ls <= 1e-2:
+                if z_0 is None:
+                    z_0 = z_c
+                else:
+                    dz_d = float((z_0.float() - z_c.float()).abs().max().item())
+                    if dz_d > max_dz:
+                        max_dz = dz_d
+                    del z_c
+                if gt_dz > max_gt_dz:
+                    max_gt_dz = gt_dz
                 valid.append(cand)
-                if dz_d > max_dz:
-                    max_dz = dz_d
-            elif int(os.environ.get("RANK", "0")) == 0:
-                print(f"[warn] {cand[3]} parity mismatch dz={dz_d} ls={ls_d}; skipping", flush=True)
-        del z_ref, z_0, acc_0
+            else:
+                del z_c
+                if int(os.environ.get("RANK", "0")) == 0:
+                    print(
+                        f"[warn] {cand[3]} FP32 ground-truth mismatch dz={gt_dz} ls={gt_ls}; skipping",
+                        flush=True,
+                    )
+            del acc_c
+        del z_ref, z_gt, acc_gt
+        if z_0 is not None:
+            del z_0
+
+        if not valid:
+            _CE_KERNEL_CACHE[key] = None
+            return None
+
+        tag_map = {c[3]: c[:3] for c in valid}
+        if len(valid) == 1:
+            c0 = valid[0][:3]
+            _CE_KERNEL_CACHE[key] = (c0, c0, tag_map)
+            return _CE_KERNEL_CACHE[key]
 
         m_big = 32768 if (scratch_buf is not None and scratch_buf.shape[0] >= 32768) else 8192
         big_scores = [(_bench_ce_entry(c[:3], m_big, vocab_size, device, scratch_buf=scratch_buf), c) for c in valid]
@@ -1146,25 +1223,31 @@ def _init_ce_kernels_for_device(vocab_size: int, scratch_buf: torch.Tensor | Non
             big_s = " ".join(f"{c[3]}={t:.3f}ms" for t, c in big_scores)
             mtp_s = " ".join(f"{c[3]}={t:.3f}ms" for t, c in mtp_scores)
             print(
-                f"[a7_ce_pick] V={vocab_size} dz_max={max_dz:.2e} "
+                f"[a7_ce_pick] V={vocab_size} dz_max={max_dz:.2e} gt_dz={max_gt_dz:.2e} "
                 f"main(M={m_big}): {big_s}->{best_big[3]} | "
                 f"mtp(M=1536): {mtp_s}->{best_mtp[3]}",
                 flush=True,
             )
-        _CE_KERNEL_CACHE[key] = (best_big[:3], best_mtp[:3])
-    except Exception as exc:
-        if int(os.environ.get("RANK", "0")) == 0:
-            print(f"[warn] _init_ce_kernels_for_device auto-pick fallback: {exc}", flush=True)
-        _CE_KERNEL_CACHE[key] = (ref_entry[:3], ref_entry[:3])
+        _CE_KERNEL_CACHE[key] = (best_big[:3], best_mtp[:3], tag_map)
     return _CE_KERNEL_CACHE[key]
 
 
 def get_dense_bf16_ce_kernel(vocab_size: int, n_rows: int = 32768, scratch_buf: torch.Tensor | None = None):
-    """Returns `(kern, block_size, shmem_bytes)` auto-selected for `(vocab_size, n_rows)`."""
-    pair = _init_ce_kernels_for_device(vocab_size, scratch_buf=scratch_buf)
-    if pair is None:
+    """Returns `(kern, block_size, shmem_bytes)` auto-selected or pinned via `INK_A7_CE_KERNEL`."""
+    req = _ce_kernel_env_mode()
+    req_lo = req.lower()
+    if req_lo in ("0", "off", "none", "eager"):
         return None
-    best_big, best_mtp = pair
+    entry = _init_ce_kernels_for_device(vocab_size, scratch_buf=scratch_buf)
+    if entry is None:
+        if req and req_lo != "auto":
+            raise ValueError(f"Requested INK_A7_CE_KERNEL={req!r} unavailable for vocab_size={vocab_size}")
+        return None
+    best_big, best_mtp, tag_map = entry
+    if req and req_lo != "auto":
+        if req not in tag_map:
+            raise ValueError(f"Unknown or unverified INK_A7_CE_KERNEL={req!r}; valid={sorted(tag_map)}")
+        return tag_map[req]
     return best_big if n_rows >= 4096 else best_mtp
 
 
@@ -1220,9 +1303,20 @@ class DenseBF16CEWorkspace:
         if alloc_wgrad:
             self.gW_fp32_pad = torch.zeros((self.vocab_pad, self.hidden), dtype=torch.float32, device=device)
             self.gW_fp32 = self.gW_fp32_pad[: self.vocab]
+            need_surf_tmp = (
+                self.surf_rows is not None
+                and not (
+                    device.type == "cuda"
+                    and (self.hidden % 8) == 0
+                    and 0 < self.hidden <= 65535
+                    and getattr(LEX, "_HAS_TRITON", False)
+                    and not getattr(LEX, "_FORCE_EAGER", False)
+                    and hasattr(LEX, "_lex_csr_scatter_grad_unified_kernel")
+                )
+            )
             self.surf_tmp = (
                 torch.empty((self.vocab, max(1, self.hidden // 4)), dtype=torch.float32, device=device)
-                if self.surf_rows is not None
+                if need_surf_tmp
                 else None
             )
         else:
@@ -1254,10 +1348,10 @@ class DenseBF16CEWorkspace:
         else:
             self.gW_chunk = None
 
-        if device.type == "cuda":
+        if device.type == "cuda" and not torch.is_inference_mode_enabled():
             _init_aux_kernels_for_device()
-            if self.vocab >= 4096 and self.chunk >= 1536 and not torch.is_inference_mode_enabled():
-                _init_ce_kernels_for_device(self.vocab, scratch_buf=self.buf_bf16)
+            if self.vocab >= 4096 and self.chunk >= 1536:
+                get_dense_bf16_ce_kernel(self.vocab, self.chunk, scratch_buf=self.buf_bf16)
 
     def release_step_buffers(self):
         self._gz_busy = False
