@@ -494,8 +494,8 @@ def run_shape_pair(
         n_segments = 0
         if use_cuda_graphs:
             # Pre-warm Part A SM90 `_build_doc_meta_kernel` + `_build_far_idx_kernel` before graph capture
-            sample_pre_cu = A11.build_preseed_cu_gpu(
-                sample_ids_2d, eos_id=eos_id, window=mcfg["sliding_window_size"], rel_ext=mcfg["rel_extent"]
+            sample_pre_cu, _ = A11.build_preseed_cu_gpu(
+                sample_ids_2d, eos_id=eos_id, window=int(mcfg["sliding_window_size"]), rel_ext=int(mcfg["rel_extent"])
             )
             t_cap0 = time.perf_counter()
             eng = CG.install_graphed_trunk(
@@ -659,8 +659,8 @@ def run_shape_pair(
         opt.reset_from_model()
         opt.zero_grads()
         model.train()
-        sample_pre_cu = A11.build_preseed_cu_gpu(
-            sample_ids_2d, eos_id=eos_id, window=mcfg["sliding_window_size"], rel_ext=mcfg["rel_extent"]
+        sample_pre_cu, _ = A11.build_preseed_cu_gpu(
+            sample_ids_2d, eos_id=eos_id, window=int(mcfg["sliding_window_size"]), rel_ext=int(mcfg["rel_extent"])
         )
         CG.install_graphed_trunk(
             M, model, opt, N_micro=N_micro, eos_id=eos_id, sample_ids_1d=sample_ids_1d, sample_cu=sample_pre_cu

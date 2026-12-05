@@ -23,6 +23,7 @@ import tempfile
 import time
 from typing import Callable
 
+ORIG_JUDGE_TMP: str = os.environ.get("TMPDIR") or ""
 _ORIG_TRITON_CACHE_DIR: str = ""
 
 # Exact Rule-12 main-line ladder shapes (`ANNOUNCEMENTS.md` Rule 12 & `KERNEL_NEXT.md`)
@@ -177,7 +178,8 @@ def seed_back_to_harness_cache() -> tuple[int, int]:
     if os.path.abspath(_ORIG_TRITON_CACHE_DIR) == os.path.abspath(cur_tc):
         return 0, 0
     try:
-        os.makedirs(_ORIG_TRITON_CACHE_DIR, exist_ok=True)
+        _makedirs_chmod(_ORIG_TRITON_CACHE_DIR, 0o755)
+        # Never copy `.so` (`cuda_utils.so`) onto judge's `noexec` FUSE/GPFS `_ORIG_TRITON_CACHE_DIR`.
         return _hardlink_seed_tree(
             cur_tc,
             _ORIG_TRITON_CACHE_DIR,
@@ -204,6 +206,31 @@ def apply_shape_preset(args, raw_argv: list[str] | None = None) -> None:
     for field, val in preset.items():
         if field not in explicit:
             setattr(args, field, val)
+
+
+def _makedirs_chmod(path: str, mode: int = 0o755) -> str:
+    """Create `path` and `chmod` each newly created directory (`fuse-overlayfs` 1.16 `ovl_mkdir` `EPERM` fix)."""
+    p = os.path.abspath(path)
+    missing: list[str] = []
+    cur = p
+    while cur and not os.path.exists(cur):
+        missing.append(cur)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    os.makedirs(p, mode=mode, exist_ok=True)
+    for d in reversed(missing):
+        try:
+            os.chmod(d, mode)
+        except OSError:
+            pass
+    if not missing:
+        try:
+            os.chmod(p, mode)
+        except OSError:
+            pass
+    return p
 
 
 def _hardlink_seed_tree(
@@ -246,7 +273,7 @@ def _hardlink_seed_tree(
             ]
         rel = os.path.relpath(root, src_dir)
         target_root = dst_dir if rel == "." else os.path.join(dst_dir, rel)
-        os.makedirs(target_root, mode=0o755, exist_ok=True)
+        _makedirs_chmod(target_root, 0o755)
         for fn in cand_files:
             dp = os.path.join(target_root, fn)
             if os.path.exists(dp):

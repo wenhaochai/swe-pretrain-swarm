@@ -919,11 +919,11 @@ def main():
         if args.cuda_graphs and device.type == "cuda" and sample_ids_2d is not None:
             t_cg0 = time.perf_counter()
             if A11.ENABLED:
-                sample_cu = A11.build_preseed_cu_gpu(
+                sample_cu, _ = A11.build_preseed_cu_gpu(
                     sample_ids_2d,
                     eos_id=eos_id,
-                    window=mcfg["sliding_window_size"],
-                    rel_ext=mcfg["rel_extent"],
+                    window=int(mcfg["sliding_window_size"]),
+                    rel_ext=int(mcfg["rel_extent"]),
                 )
             else:
                 sample_cu, _ = M.doc_boundaries(sample_ids_2d, eos_id=eos_id)

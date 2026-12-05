@@ -485,6 +485,126 @@ def verify_gpu_quick(device: torch.device) -> dict:
     return results
 
 
+def test_post_accumulate_hooks_and_a10_dispatch_cpu() -> None:
+    """Verify Area A8/A9 `register_post_accumulate_grad_hook` (including `p.grad = None` release) & Area A10 `dispatch_block`."""
+    inkling_sconv.patch(M)
+    inkling_static_sconv.patch(M)
+    inkling_ckpt.patch(M)
+    device = torch.device("cpu")
+
+    cfg = _make_test_cfg(layers=12, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=64, act_ckpt=True, seq_len=128)
+    N_micro = 2 * 128
+    m_ref = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_ref.init_weights(seed=77)
+    _attach_test_surface_rows(m_ref, device)
+
+    m_cg = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_cg.load_state_dict({k: v.clone() for k, v in m_ref.state_dict().items()})
+    m_cg.surface_rows = m_ref.surface_rows.clone()
+    m_cg.head_surface_rows = m_ref.head_surface_rows.clone()
+
+    opt_ref = OZ.ShardedInklingMuonH(m_ref, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+    opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+    # Install mock Area A10 per-layer selective checkpoint plan (`layers 0..7 = split`, `layers 8..11 = direct`)
+    for li, blk in enumerate(m_ref.layers):
+        blk.layer_idx = li
+    for li, blk in enumerate(m_cg.layers):
+        blk.layer_idx = li
+
+    def _mock_plan(_M, _blk, _h, _msg):
+        return tuple("fused_split" if i < 8 else "direct" for i in range(12))
+
+    def _mock_dispatch(M_mod, blk, h, nbs, msg, meta):
+        plan = _mock_plan(M_mod, blk, h, msg)
+        if plan[blk.layer_idx] == "direct":
+            inkling_ckpt.STATS["direct_visits"] = inkling_ckpt.STATS.get("direct_visits", 0) + 1
+            return blk(h, nbs, msg, meta)
+        return inkling_ckpt.split_block(M_mod, blk, h, nbs, msg, meta)
+
+    orig_grad_ckpt = M.grad_ckpt
+    inkling_ckpt._resolve_plan = _mock_plan
+    inkling_ckpt.dispatch_block = _mock_dispatch
+    inkling_ckpt.STATS["direct_visits"] = 0
+    M.grad_ckpt = lambda fn, *a, **kw: _mock_dispatch(M, fn, *a) if isinstance(fn, M.Block) and not kw else orig_grad_ckpt(fn, *a, **kw)
+
+    handles = []
+    try:
+        s_ids, s_cu, _ = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=301, device=device)
+        CG.install_graphed_trunk(
+            M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+            sample_ids_1d=s_ids, sample_cu=s_cu, warmup_iters=1, _dryrun_cpu_capture=True,
+        )
+
+        # Register A8/A9-style hooks on all requires_grad parameters (firing on final microbatch and setting `p.grad = None`)
+        armed = [False]
+        hit_counts: dict[str, int] = {}
+        captured_grads: dict[str, torch.Tensor] = {}
+        fire_order: list[str] = []
+        for name, p in m_cg.named_parameters():
+            if p.requires_grad and not name.startswith("lm_head."):
+                hit_counts[name] = 0
+
+                def _mk_hook(nm: str):
+                    def _hk(param: torch.Tensor):
+                        hit_counts[nm] += 1
+                        if armed[0]:
+                            fire_order.append(nm)
+                            assert param.grad is not None, f"param.grad was None when hook fired for {nm}"
+                            captured_grads[nm] = param.grad.detach().clone()
+                            param.grad = None  # Simulate Area A8 immediate HBM release
+
+                    return _hk
+
+                handles.append(p.register_post_accumulate_grad_hook(_mk_hook(name)))
+
+        for step_idx in range(2):
+            opt_ref.zero_grads()
+            opt_cg.zero_grads()
+            for k in hit_counts:
+                hit_counts[k] = 0
+            captured_grads.clear()
+            fire_order.clear()
+
+            for m_i in range(2):
+                armed[0] = (m_i == 1)
+                ids_1d, cu, mx = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=400 + 10 * step_idx + m_i, device=device)
+                g_up = torch.Generator(device="cpu").manual_seed(500 + 10 * step_idx + m_i)
+                up = torch.randn((N_micro, cfg["hidden"]), generator=g_up, dtype=torch.float32) * 0.05
+
+                h_ref = m_ref.hidden(ids_1d, cu, mx)
+                h_cg = m_cg.hidden(ids_1d, cu, mx)
+                assert float((h_ref - h_cg).abs().max().item()) <= 1e-5
+
+                (h_ref * up).sum().backward()
+                (h_cg * up).sum().backward()
+
+            for nm, cnt in hit_counts.items():
+                assert cnt == 2, f"Expected 2 hook fires across 2 microbatches for {nm}, got {cnt}"
+            # Verify top layer (`layers.11`) fired strictly before bottom layer (`layers.0`) and `embed`
+            idx_l11 = next(i for i, nm in enumerate(fire_order) if nm.startswith("layers.11."))
+            idx_l0 = next(i for i, nm in enumerate(fire_order) if nm.startswith("layers.0."))
+            idx_emb = next(i for i, nm in enumerate(fire_order) if nm.startswith("embed."))
+            assert idx_l11 < idx_l0 < idx_emb, f"Unexpected reverse-layer hook order: l11={idx_l11}, l0={idx_l0}, emb={idx_emb}"
+
+            for nm, p_ref in m_ref.named_parameters():
+                if p_ref.requires_grad and p_ref.grad is not None:
+                    g_cap = captured_grads[nm]
+                    denom = max(1.0, float(p_ref.grad.abs().max().item()))
+                    assert float((p_ref.grad - g_cap).abs().max().item()) / denom <= 5e-5, f"Hook grad mismatch on {nm} at step {step_idx}"
+
+        assert inkling_ckpt.STATS.get("direct_visits", 0) > 0
+        CG.uninstall_graphed_trunk(m_cg, opt_cg)
+    finally:
+        for h in handles:
+            h.remove()
+        M.grad_ckpt = orig_grad_ckpt
+        for attr in ("_resolve_plan", "dispatch_block"):
+            if hasattr(inkling_ckpt, attr):
+                delattr(inkling_ckpt, attr)
+        inkling_ckpt.STATS.pop("direct_visits", None)
+
+
 if __name__ == "__main__":
     test_static_trunk_meta_bit_exact(torch.device("cpu"))
     print("[PASS] test_static_trunk_meta_bit_exact (CPU, 0.0 ULP)")
@@ -492,6 +612,8 @@ if __name__ == "__main__":
     print("[PASS] test_fp32_super_segments_fwd_bwd_and_ckpt_resume (K=0..4, hd=64/128, ckpt=0/1, n_micro=1/2, inference_mode, ckpt keys & resume)")
     test_compiled_donated_buffers_cpu()
     print("[PASS] test_compiled_donated_buffers_cpu (AOTAutograd donated_buffer=True, act_ckpt=0/1)")
+    test_post_accumulate_hooks_and_a10_dispatch_cpu()
+    print("[PASS] test_post_accumulate_hooks_and_a10_dispatch_cpu (Area A8/A9 post_accumulate_grad_hooks + Area A10 dispatch_block)")
     if torch.cuda.is_available():
         res = verify_gpu_quick(torch.device("cuda", 0))
         print("[PASS] verify_gpu_quick:", res)
