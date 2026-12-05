@@ -35,6 +35,7 @@ for _jit_sub in ("triton", "inductor", "torch_ext"):
 os.environ["TRITON_CACHE_DIR"] = f"{_JIT_ROOT}/triton"
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_JIT_ROOT}/inductor"
 os.environ["TORCH_EXTENSIONS_DIR"] = f"{_JIT_ROOT}/torch_ext"
+os.environ["_NANOTB_A4_JIT_INIT"] = "1"
 os.environ["TMPDIR"] = _SHARED_TMP
 os.environ["TEMP"] = _SHARED_TMP
 os.environ["TMP"] = _SHARED_TMP
@@ -344,6 +345,13 @@ class InklingLoader:
 
     def stop(self):
         self._stop.set()
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+        if self._thr.is_alive():
+            self._thr.join(timeout=5.0)
 
 
 class _MTPHorizonHead(torch.nn.Module):
