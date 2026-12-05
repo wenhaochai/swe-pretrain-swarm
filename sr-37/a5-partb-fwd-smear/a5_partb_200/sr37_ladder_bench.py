@@ -81,14 +81,23 @@ def summarize_ms(vals: list[float]) -> dict:
 
 
 def run_gpu_sm90_unit_tests(device: torch.device) -> dict:
-    """Gate 12(a)/(d) SM90 FP32/BF16/`inference_mode` unit tests + 4-shape op microbenchmarks."""
+    """Gate 12(a)/(d) SM90 IEEE-754 FP32/BF16/`inference_mode` unit tests + 4-shape op microbenchmarks.
+
+    Temporarily disables CUDA TF32 matmuls so PyTorch FP32 reference `F.linear` in `_block_attn_res_impl`
+    computes true 23-bit IEEE-754 FP32 rather than 10-bit TF32.
+    """
+    is_cuda = device.type == "cuda"
     rng_cpu = torch.get_rng_state()
-    rng_cuda = torch.cuda.get_rng_state(device)
+    rng_cuda = torch.cuda.get_rng_state(device) if is_cuda else None
     prev_enabled = SR37.ENABLED
+    prev_matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
+    prev_cudnn_tf32 = torch.backends.cudnn.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
     try:
         g = torch.Generator(device=device).manual_seed(20261205)
         eps = 1e-6
-        N_u = 517  # non-multiple of CTA tile/wave to exercise tail & halo boundary rows
+        N_u = 517 if is_cuda else 9  # non-multiple of CTA tile/wave to exercise tail & halo boundary rows
 
         max_fp32_fwd = 0.0
         max_fp32_bwd = 0.0
@@ -289,9 +298,10 @@ def run_gpu_sm90_unit_tests(device: torch.device) -> dict:
                 f"SM90 Gate 12(a)/(d) unit test failed: fp32_fwd={max_fp32_fwd:.3e}, fp32_bwd={max_fp32_bwd:.3e}, inf_diff={max_inf_diff:.3e}"
             )
 
-        op_bench_lines = SR37.gpu_self_check_and_bench(device, shapes=LADDER_OP_SHAPES, iters=25)
-        torch.cuda.synchronize(device)
-        torch.cuda.empty_cache()
+        op_bench_lines = SR37.gpu_self_check_and_bench(device, shapes=LADDER_OP_SHAPES, iters=25) if is_cuda else []
+        if is_cuda:
+            torch.cuda.synchronize(device)
+            torch.cuda.empty_cache()
         return {
             "status": "PASS",
             "fp32_cases": fp32_cases,
@@ -301,9 +311,12 @@ def run_gpu_sm90_unit_tests(device: torch.device) -> dict:
             "op_microbench_lines": op_bench_lines,
         }
     finally:
+        torch.backends.cuda.matmul.allow_tf32 = prev_matmul_tf32
+        torch.backends.cudnn.allow_tf32 = prev_cudnn_tf32
         set_sr37_mode(prev_enabled)
         torch.set_rng_state(rng_cpu)
-        torch.cuda.set_rng_state(rng_cuda, device)
+        if is_cuda and rng_cuda is not None:
+            torch.cuda.set_rng_state(rng_cuda, device)
 
 
 def run_rank0_unit_tests_ddp_safe(device: torch.device, rank: int, world: int) -> dict | None:

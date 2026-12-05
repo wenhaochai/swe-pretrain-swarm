@@ -23,9 +23,9 @@
    - Expected result: `ok=True` after 60 clocked seconds on 8xH100 + `load()` / `inference_mode` scorer checks + `[sr37_check]` / `[sr37_bench]` in `train.log`.
 2. **Pre-Packed & Preflighted (`Rule 3 & 4`) — Full 200-step Parity + Paired-Batch 4-Ladder-Shape ABBA Timing (`Job 1`)**:
    - Tarball: `/workspace/a5_partb_200.tar.gz`
-   - SHA256: `e40306de6a503b535b14b850f0ba7bb57cdcb87defb5cf00a79a29e28430b500` (`129,817` bytes, 20 files, `budget.json`: `{"test_time_adaptation": false}`)
+   - SHA256: `06d04bca42ca0b927465f36f9599fd9810a6d0b2922008bdeb90092ffeda22f8` (`130,028` bytes, 20 files, `budget.json`: `{"test_time_adaptation": false}`)
    - Expected result (~10 min 8xH100 run):
-     - Gate (a): SM90 FP32 & BF16 unit tests + isolated op microbenchmarks across `130M`, `300M`, `520M`, `1.2B`;
+     - Gate (a): Startup (`< 3s`) SM90 IEEE-754 FP32 (`allow_tf32=False` in reference) & BF16 unit tests + isolated op microbenchmarks across `130M`, `300M`, `520M`, `1.2B`;
      - Gate (b): 200-step `seed=0` 8-rank global `STOCK` vs `SR37` on `130M` (`step-1 |dLoss| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`) + 3-step exact global parity on `300M`, `520M`, `1.2B` (`ckpt=1`, `qk_l2_clip=16.0`);
      - Gate (c): Post-20-warmup paired-batch (`paired_cpu`, `0 GiB` extra GPU HBM + direct CPU `load_state_dict` + `PYTORCH_ALLOC_CONF=expandable_segments:True`) `max-over-8-ranks` `ABBA` (`STOCK -> SR37 -> SR37 -> STOCK`) `ms/step` + `paired_delta_med_ms` + `torch.inference_mode()` 32K forward `ABBA` across `130M`, `300M`, `520M`, `1.2B`;
      - Gate (d)/(e): Live judge 8-GPU `inference_mode` scoring on real step-200 `130M` checkpoint + `rank_state_dict` round-trip `0.0` diff.

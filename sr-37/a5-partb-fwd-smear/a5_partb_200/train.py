@@ -378,7 +378,14 @@ def main():
     loader = None
     logf = None
     _clean_exit = False
+    is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+    unit_report = None
     try:
+        if device.type == "cuda" and not is_smoke_lane:
+            unit_report = SR37B.run_rank0_unit_tests_ddp_safe(device, rank, world)
+            if world > 1:
+                dist.barrier()
+
         ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
             data_dir=args.data,
             out_dir=args.out,
@@ -740,13 +747,9 @@ def main():
             opt.zero_grads()
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
-        unit_report = None
         ref_losses_gpu: list[torch.Tensor] = []
         ref_max_ms: list[float] = []
         if device.type == "cuda" and not is_smoke_lane:
-            unit_report = SR37B.run_rank0_unit_tests_ddp_safe(device, rank, world)
-
             # 200-step `seed=0` stock `gd_g1` reference (`set_sr37_mode(False)`), then restore exact initial state
             ref_init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             ref_init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
