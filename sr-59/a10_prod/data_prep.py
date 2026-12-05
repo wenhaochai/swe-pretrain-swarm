@@ -953,6 +953,25 @@ class FracInklingStream:
         return out_t, out_c
 
 
+def _detect_smoke_lane(out_dir: str = "") -> bool:
+    if os.environ.get("NANOTB_SMOKE") == "1":
+        return True
+    here_dir = os.path.dirname(os.path.abspath(__file__))
+    for cand_dir in (here_dir, out_dir):
+        if not cand_dir:
+            continue
+        bpath = os.path.join(cand_dir, "budget.json")
+        if os.path.isfile(bpath):
+            try:
+                with open(bpath, "r", encoding="utf-8") as f:
+                    bobj = json.load(f)
+                if isinstance(bobj, dict) and bool(bobj.get("smoke")):
+                    return True
+            except Exception:
+                pass
+    return False
+
+
 def build_sandbox_frac_store(
     data_dir: str,
     out_dir: str,
@@ -966,6 +985,7 @@ def build_sandbox_frac_store(
     is_cpu_only: bool = False,
 ):
     """Fits `CopyTikTok` (`seed=0`) and builds the `FRAC` mmap store across all DDP ranks."""
+    import traceback
     import torch.distributed as dist
 
     if not (0.0 < frac <= 1.0):
@@ -975,38 +995,43 @@ def build_sandbox_frac_store(
     train_dir = os.path.join(data_dir, "train")
     tok_json = resolve_tokenizer_json(data_dir)
     ctok_out_path = os.path.join(out_dir, "custom_tok.json")
-    is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+    is_smoke_lane = _detect_smoke_lane(out_dir)
 
+    meta_bcast = [None, 0.0, ""]
     if rank == 0:
-        os.makedirs(out_dir, exist_ok=True)
-        t_fit = time.perf_counter()
-        src_offs = np.load(os.path.join(train_dir, "offsets.npy"))
-        n_tr_toks = int(src_offs[-1, 1]) if len(src_offs) > 0 else 0
-        src_toks = np.memmap(os.path.join(train_dir, "tokens.bin"), dtype=np.uint32, mode="r", shape=(n_tr_toks,))
-        src_dec = SourceDecoder(tok_json)
-        extra_gz_p = [] if (is_cpu_only or is_smoke_lane) else discover_schema_matched_extra_gz(train_dir)
-        fit_docs = 256 if is_cpu_only else (512 if is_smoke_lane else 2800)
-        ctok_r0 = fit_copy_tokenizer(
-            src_toks,
-            src_offs,
-            src_dec,
-            target_vocab=32768,
-            fit_docs=fit_docs,
-            seed=0,
-            slice_toks=4096,
-            max_mb=48.0,
-            tc_frac=0.10,
-            extra_gz_paths=extra_gz_p,
-        )
-        ctok_r0.save(ctok_out_path)
-        fit_s = round(time.perf_counter() - t_fit, 2)
-        tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
-        meta_bcast = [tmp_dir, fit_s]
-    else:
-        meta_bcast = [None, 0.0]
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            t_fit = time.perf_counter()
+            src_offs = np.load(os.path.join(train_dir, "offsets.npy"))
+            n_tr_toks = int(src_offs[-1, 1]) if len(src_offs) > 0 else 0
+            src_toks = np.memmap(os.path.join(train_dir, "tokens.bin"), dtype=np.uint32, mode="r", shape=(n_tr_toks,))
+            src_dec = SourceDecoder(tok_json)
+            extra_gz_p = [] if (is_cpu_only or is_smoke_lane) else discover_schema_matched_extra_gz(train_dir)
+            fit_docs = 256 if is_cpu_only else (512 if is_smoke_lane else 2800)
+            ctok_r0 = fit_copy_tokenizer(
+                src_toks,
+                src_offs,
+                src_dec,
+                target_vocab=32768,
+                fit_docs=fit_docs,
+                seed=0,
+                slice_toks=4096,
+                max_mb=48.0,
+                tc_frac=0.10,
+                extra_gz_paths=extra_gz_p,
+            )
+            ctok_r0.save(ctok_out_path)
+            fit_s = round(time.perf_counter() - t_fit, 2)
+            tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
+            meta_bcast = [tmp_dir, fit_s, ""]
+        except BaseException as exc:
+            traceback.print_exc()
+            meta_bcast = ["", 0.0, f"{type(exc).__name__}: {exc}"]
 
     if use_ddp:
         dist.broadcast_object_list(meta_bcast, src=0)
+    if meta_bcast[2]:
+        raise RuntimeError(f"rank 0 tokenizer fit failed: {meta_bcast[2]}")
     tmp_dir = str(meta_bcast[0])
     fit_s = float(meta_bcast[1])
     ctok = M.CopyTikTok.load(ctok_out_path)

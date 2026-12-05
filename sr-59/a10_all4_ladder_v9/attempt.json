@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "202efc148b3e3ab17e40c69026f0680723f82bbb71ee5eef4797068cad7a3027",
+  "dev_bpb": null,
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-42/kernel-a10-selective-ckpt@5999b0277",
+    "sr-43/kernel-a10-sac-ckpt@f23e74d79"
+  ],
+  "notes": "[KERNEL][A10] Part C v9 all-4-ladder verification (sr-59, #aad67c1, Job 10): zero-hooks _SacSconvScaleFn + _SacSconvTailFn + sac_mm_ns (exact fused _POST_ATTN_SCALE_ADD / _POST_MLP_TAIL rounding, -4.50 GiB HBM), mtp_opt post-step-1 +0.85 GiB probe margin (<= 68.0 GiB across all 200 steps), live H100 a10_unit_suite (hd=64 & hd=128), and 4-arm BAAB across ALL 4 Rule 12 ladder shapes (130M, 300M, 520M stock vs A10 + 1.2B 200-step seed=0 parity & segment resume)."
+}

@@ -128,6 +128,17 @@ def parse():
     return ap.parse_args()
 
 
+def _infer_shape_key(args) -> str:
+    h = int(args.hidden)
+    if h >= 2048 or int(args.head_dim) >= 128:
+        return "1_2b"
+    if h >= 1024:
+        return "520m"
+    if h >= 768:
+        return "300m"
+    return "130m"
+
+
 def build_model_config(args, ctok: M.CopyTikTok) -> dict:
     eot_tok = ctok.token_to_id("<|eot_id|>")
     eot_id = -1 if eot_tok is None else int(eot_tok)
@@ -452,7 +463,8 @@ def main():
         )
         surf_rows_cpu = LEX.surface_rows(ctok.pb, canon_lut, specials=surf_specials)
 
-        kernel_set = M.configure_kernel_set(args.kernel_set, size="130m")
+        shape_key = _infer_shape_key(args)
+        kernel_set = M.configure_kernel_set(args.kernel_set, size=shape_key)
         OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
@@ -803,7 +815,7 @@ def main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        is_smoke_lane = DP._detect_smoke_lane(args.out)
         if is_smoke_lane:
             hard_wall_s = 395.0
         elif declared_budget:

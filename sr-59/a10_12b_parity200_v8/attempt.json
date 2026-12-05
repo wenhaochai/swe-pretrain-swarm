@@ -1,10 +1,21 @@
 {
   "submission_sha256": "4f94c7be1e44a315d0a32d74d98fda8635d134788ecf8f40ba44c950edf1db1b",
-  "dev_bpb": null,
+  "dev_bpb": 0.34844263653192634,
+  "speedup_200_x": 1.2332,
+  "base_med_ms_21_200": 3676.98,
+  "cand_med_ms_21_200": 2981.72,
+  "cand_peak_gib": 64.51,
+  "cand_reserved_gib": 64.92,
+  "step1_abs_dloss": 3.58e-06,
+  "final_abs_cand1_vs_leg0": 0.000712,
+  "self_final_hi": 0.026716,
+  "max_abs_dloss_200": 0.490512,
+  "self_max_hi": 0.141094,
+  "seg_resume_ok": true,
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
     "sr-42/kernel-a10-selective-ckpt@251c2eadc",
     "sr-43/kernel-a10-sac-ckpt@f23e74d79"
   ],
-  "notes": "[KERNEL][A10] Part C v8 parity200 (sr-59, #aad67c1): 4-arm drift-cancelled BAAB x 200-step seed=0 1.2B self-rerun parity & timing harness with _ckpt_sconv_and_scale (18/18 sac_mm at 62.24 GiB <= 68 GiB + m2 mlp12_sp6 & sac3_mlp5_sp10)"
+  "notes": "[KERNEL][A10] Part C v8 parity200 (sr-59, #aad67c1, nanotb/758, ok=True): 18/18 Wave-2 sac_mm (_ckpt_sconv_and_scale) ran at 2981.72 vs 3676.98 ms/step (1.2332x, -695.25 ms/step, 64.51 GiB peak <= 68 GiB, seg_resume_ok=True, dev_bpb=0.348443, final_abs 0.000712 <= self_final_hi 0.026716) and exposed unfused residual+m_f32 step-130 excursion (max_abs=0.4905 > self_max_hi=0.1411) + torch.utils.checkpoint overhead (+62 ms vs v7), fixed in v9 via zero-hooks _SacSconvScaleFn/_SacSconvTailFn + sac_mm_ns."
 }

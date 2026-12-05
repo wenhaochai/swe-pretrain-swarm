@@ -123,6 +123,8 @@ def try_autoload_part_b_modes(model_mod=None, compile_cuda: bool = True) -> tupl
                 _sac.register_modes(register_ckpt_mode)
         if m_mod is not None:
             for m_name, attr in (
+                ("sac_full", "sac_mm_ns_block"),
+                ("sac_mm_ns", "sac_mm_ns_block"),
                 ("sac_mm", "sac_mm_block"),
                 ("sac_post", "sac_post_block"),
                 ("mlp_only", "mlp_only_block"),
@@ -141,6 +143,14 @@ def try_autoload_part_b_modes(model_mod=None, compile_cuda: bool = True) -> tupl
         if k not in base:
             base.append(k)
     return tuple(base)
+
+
+def uninstall(model_mod) -> None:
+    """Restore stock `v1_130m` `M.grad_ckpt` and `M.Inkling2Mini.__init__` for unpatched baseline comparisons."""
+    if hasattr(model_mod, "_a10_orig_grad_ckpt"):
+        model_mod.grad_ckpt = model_mod._a10_orig_grad_ckpt
+    if hasattr(model_mod.Inkling2Mini, "_a10_orig_init"):
+        model_mod.Inkling2Mini.__init__ = model_mod.Inkling2Mini._a10_orig_init
 
 
 def layer_unckpt_priority(mcfg: dict) -> list[int]:
@@ -279,6 +289,9 @@ def estimate_peak_hbm_gib(
         elif mode == "mlp_only":
             sav = split_b + 1.03 * N * (b_pre + bpt_sac_attn_res + bpt_mlp_only)
             spk = N * (8.0 * I + 6.0 * D)
+        elif mode in ("sac_mm_ns", "sac_full"):
+            sav = split_b + 1.03 * N * (b_pre + bpt_sac_attn_res + bpt_sac_mm_mlp + 4.0 * D)
+            spk = N * (3.0 * I + 5.0 * D)
         elif mode in ("sac_mm", "sac_ctx"):
             sav = split_b + 1.03 * N * (b_pre + bpt_sac_attn_res + bpt_sac_mm_mlp)
             spk = N * (3.0 * I + 5.0 * D)
@@ -289,10 +302,12 @@ def estimate_peak_hbm_gib(
         layer_spike.append(spk)
 
     # Simulate forward/CE peak and reverse-mode autodiff (`L-1 -> 0`) freeing top-layer activations before lower-layer replay
+    any_unckpt = any(m not in ("split", "fused_split", "legacy_split") for m in modes)
+    live_cal = (2.65 * gib if N_micro >= 65536 else 2.45 * gib) if any_unckpt else 0.0
     cur_act = sum(layer_saved)
-    peak = base_floor + cur_act + N * 6.0 * D
+    peak = base_floor + live_cal + cur_act + N * 6.0 * D
     for li in range(L - 1, -1, -1):
-        peak = max(peak, base_floor + cur_act + layer_spike[li])
+        peak = max(peak, base_floor + live_cal + cur_act + layer_spike[li])
         cur_act -= 0.90 * layer_saved[li]
     return peak / gib
 
@@ -320,8 +335,10 @@ def plan_layer_modes(
         cap = min(cap, float(device_total_gib) - 11.0)
 
     avail = set(available_modes)
-    # 1. Zero-GEMM-replay knapsack (`sac_mm` -> `sac_post` -> `mlp_only` -> `split`) when Part B is loaded
+    # 1. Zero-GEMM-replay knapsack (`sac_mm_ns` -> `sac_mm` -> `sac_post` -> `mlp_only` -> `split`) when Part B is loaded
     tier_pairs: list[tuple[str, str]] = []
+    if "sac_mm_ns" in avail and "sac_mm" in avail:
+        tier_pairs.append(("sac_mm_ns", "sac_mm"))
     if "sac_mm" in avail and "sac_post" in avail:
         tier_pairs.append(("sac_mm", "sac_post"))
     if "sac_mm" in avail and "mlp_only" in avail:
@@ -346,15 +363,27 @@ def plan_layer_modes(
 _AUTO_POLICY_CACHE: dict[tuple, tuple[str, ...]] = {}
 
 
-def install(model_mod, inkling_ckpt_mod, mem_cap_gib: float = 68.0, compile_helpers: bool = True) -> tuple[str, ...]:
+def install(
+    model_mod,
+    inkling_ckpt_mod,
+    mem_cap_gib: float = 68.0,
+    compile_helpers: bool = True,
+    compile_cuda: bool | None = None,
+) -> tuple[str, ...]:
     """One-line integration for `v1_130m/train.py` or `train_ot_ink.py` (`sr59_ckpt_policy.install(M, inkling_ckpt)`).
 
     Binds Part A (`inkling_ckpt`) + auto-discovers Part B (`sr43_sac_ckpt`) + installs a cached dynamic `POLICY_FN`
     backed by `plan_layer_modes` so `M.grad_ckpt(blk, ...)` automatically selects the calibrated `<= mem_cap_gib`
     per-layer schedule at `1.2B` while leaving `130M`/`300M`/`520M` (`checkpoint_loop=False`) 100% untouched.
     """
+    eff_compile = bool(compile_helpers if compile_cuda is None else compile_cuda)
+    if not hasattr(model_mod, "_a10_orig_grad_ckpt"):
+        model_mod._a10_orig_grad_ckpt = model_mod.grad_ckpt
+    if not hasattr(model_mod.Inkling2Mini, "_a10_orig_init"):
+        model_mod.Inkling2Mini._a10_orig_init = model_mod.Inkling2Mini.__init__
+    inkling_ckpt_mod.patch(model_mod)
     bind_inkling_ckpt(model_mod, inkling_ckpt_mod)
-    avail = try_autoload_part_b_modes(model_mod, compile_cuda=compile_helpers)
+    avail = try_autoload_part_b_modes(model_mod, compile_cuda=eff_compile)
 
     def _dynamic_policy(_M, blk, hidden_states: torch.Tensor, messages, L: int, is_sl: tuple[bool, ...]) -> tuple[str, ...]:
         explicit = getattr(blk, "_a10_explicit_plan", None)
