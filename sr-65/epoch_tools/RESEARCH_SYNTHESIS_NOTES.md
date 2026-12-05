@@ -65,10 +65,13 @@
 - **Sampling Variance of `args_nll_last200` (`train.py:180,653,733,862`)**:
   - `args_stats_out` is **rank-0 local** (`bl = 16 // 8 = 2` windows/step, no `all_reduce`), so `args_nll_last200` averages only **`400` windows (`13.1M` tokens)** on rank 0 (`loss_last200` averages `3,200` windows via `w_stats` global denominator, still rank-0 numerator unless reduced).
   - Across independent 400-window draws (`A4_s0 = 0.500739` vs `A4_s1 = 0.471479`), the empirical 1-draw SD is `|0.471479 - 0.500739| / sqrt(2) = 0.0207` nats (`~0.0060 BPB` equiv) — `~10x` noisier than full `/data/dev` scoring! Fixed-seed Pass-0 pairs (`A1_s` vs `A3_s` Pass 0) share identical `loader.ab[0]` (zero window noise), whereas Pass-1 vs Pass-0 (`loader.ab[1]` vs `loader.ab[0]`) and cross-arm `args_nll_last200` differences carry `SE ~ 0.029` nats (`~0.0084 BPB` equiv) unless pooled across seeds/arms.
-- **Schedule Physics of `A2` (`scratch`) vs `A3` (`continue`) (`train.py:275-331`)**:
-  - `step_wsd_schedule` uses `wsd_decay = 0.78` (`stable_end = 0.22`), while `compute_aux_schedules` uses `anneal_start = 0.60` and `stage2_end = 0.65`.
-  - Under `A2` (`scratch`, `sched_total = 2 * pass_steps`), Pass `0` ends at `t_frac = 0.50` (`lr_factor = 0.6464`, `af = 1.0` un-annealed), and Pass `1` continues smoothly from `0.6464 -> 0.015` with a single late-stage category/MTP/conjugate calibration (`t_frac > 0.60..0.65`).
-  - Under `A3` (`continue`, `sched_total = pass_steps` replayed), Pass `1` replays `t_frac: 0 -> 1`, re-injecting `1.0` peak LR (`22%` of Pass `1`), un-annealed prose/thinking weights (`60%` of Pass `1`), and full Stage-1/2 MTP + conjugate losses (`lam2=0.12, lam3=0.06, beta_conj=0.10`) on an already-cooled checkpoint.
+- **Schedule Physics & Exact Lebesgue Dilation Invariance of `A2` (`scratch`) vs `A3` (`continue`) (`train.py:275-331`, `epoch_schedule_anatomy.py`)**:
+  - By exact dilation invariance $2\int_0^1 f(u)\,du = \int_0^2 f(u/2)\,du$ (differing only by `warmup_steps = min(200, sched_total // 100)` being `200` once vs `120` twice), **`A2` and `A3` have `99.8%` identical total integrated budgets** across all 24,068 steps: $\sum \eta_t$ (`14,722.8` vs `14,703.3`, `99.87%`), $\sum \eta_t^2$ (`11,515.1` vs `11,488.9`, `99.77%`), $\sum \eta_t \cdot \text{af}_t$ prose/thinking exposure (`13,972.5` vs `13,953.0`, `99.86%`), and $\sum \eta_t (\lambda_2 + \lambda_3)$ MTP exposure (`1,513.2` vs `1,509.7`, `99.77%`).
+  - Thus `A3 - A2` isolates **pure temporal non-commutativity** — how that identical budget is partitioned between fresh Pass `0` and repeated Pass `1`:
+    - `sum_lr`: `A2` `73.0% / 27.0%` vs `A3` `50.0% / 50.0%` (`1.85x` higher Pass-1 LR integral in `continue`)
+    - `sum_lr^2` (gradient noise variance): `A2` `85.1% / 14.9%` vs `A3` `50.0% / 50.0%` (**`3.35x`** higher Pass-1 $\sum \eta_t^2$ in `continue`)
+    - `sum_lr * af` (prose/thinking weight): `A2` `76.9% / 23.1%` vs `A3` `50.0% / 50.0%` (**`2.16x`** higher in Pass `1` of `continue`)
+    - `sum_lr * (lam2 + lam3)` (MTP + conjugate CE, `stage2_end = 0.65`): `A2` **`96.5% / 3.5%`** (`53.6` in Pass `1`) vs `A3` **`50.0% / 50.0%`** (`754.9` in Pass `1` — **`14.1x`** higher Pass-1 MTP exposure in `continue`!).
 
 ## 7. Additive Chinchilla (`Theory H`) vs `D/N` Bottleneck (`Theory R`) & SWE-Bench Verified `subset91` GLM (`#10011f2 #40-#44`)
 - **Host 71-Checkpoint Binomial GLM (`#10011f2 #40-#44`)**:
