@@ -9,7 +9,8 @@ One kernel, compile-time options:
   TB     timing ablation only: 0 = no rel bias at all (no t, no dr, no dP)
   DSB    ds goes to its own bf16 lag-skewed buffer (zero off the band once, at the start) instead of over t in the fp32
          one: half the shared-memory bytes for the ds store and the dr / dP operand loads, and no barrier between the
-         bias reads of t and the ds store. The dr / dP operands are the same bf16 values (ds rounded once).
+         bias reads of t and the ds store. The dr / dP operands are the same bf16 values (ds rounded once). t is
+         stored unmasked: only its band is read.
 Only LIM / ASYNC / DSB with DPH=1, TB=1 are exact; the others exist to measure where the time goes.
 """
 from triton.experimental import gluon
@@ -115,9 +116,12 @@ def _bwd_dq_kernel_a1(Q, K, V, R, PB, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
             band = False
         if band:                        # T before the scores: its 64 registers / thread are free again for qk
             t = warpgroup_mma(r_smem, pwb.permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False)
-            tb = gl.arange(0, LAGW, layout=gl.SliceLayout(0, mma_t))[None, :] - BN + \
-                gl.arange(0, BM, layout=gl.SliceLayout(1, mma_t))[:, None]
-            t_smem.store(gl.where((tb >= 0) & (tb < BN), t, 0.0))
+            if DSB:     # only the band of t is read (ds has its own lag buffer): no mask
+                t_smem.store(t)
+            else:
+                tb = gl.arange(0, LAGW, layout=gl.SliceLayout(0, mma_t))[None, :] - BN + \
+                    gl.arange(0, BM, layout=gl.SliceLayout(1, mma_t))[:, None]
+                t_smem.store(gl.where((tb >= 0) & (tb < BN), t, 0.0))
             gl.thread_barrier()
         if ASYNC:
             qk_tok = warpgroup_mma(q_smem, kb.permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False,
