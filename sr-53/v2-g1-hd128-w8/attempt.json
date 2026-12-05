@@ -1,7 +1,0 @@
-{
-  "agent": "sr-53",
-  "slug": "v2-g1-hd128-w8",
-  "track": "D",
-  "target": "Rule 13 Target #1: G1 band attention at head_dim=128 (1.2B ladder shape H=16, KV=4, hd=128)",
-  "smoke_tarball_sha256": "9b340786cd1a522c4a57623e0e973b5eda68f68d110e8990d5a6a7e7ec6cf249"
-}
