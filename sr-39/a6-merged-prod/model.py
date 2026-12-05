@@ -9,41 +9,15 @@ SPLIT_FAR (exact Triton relative-lag band + FA3 far field, "hyb" bias gradient) 
 
 Spec 8.2 interface: load(out_dir, device) -> M with tokenize / detokenize / token_offsets / bos_id / context / logits.
 """
-import atexit
 import base64
 import json
 import math
 import os
 import re
-import shutil
 import sys
-import tempfile
-
-# Guard standalone model.py import during judge scoring against noexec TMPDIR (preserving /tmp and /dev/shm)
-if os.path.isdir("/tmp") and not os.environ.get("TMPDIR", "").startswith(("/tmp", "/dev/shm")):
-    _orig_mdl_tmp = os.environ.get("TMPDIR", "")
-    if _orig_mdl_tmp and os.path.isdir(_orig_mdl_tmp):
-        os.environ.setdefault("NANOTB_DATA_TMPDIR", _orig_mdl_tmp)
-    _mdl_jit = f"/tmp/nanotb_mdl_{os.getuid()}_{os.getpid()}_r{os.environ.get('LOCAL_RANK', '0')}"
-    os.makedirs(f"{_mdl_jit}/tmp", mode=0o755, exist_ok=True)
-    os.makedirs(f"{_mdl_jit}/triton", mode=0o755, exist_ok=True)
-    os.makedirs(f"{_mdl_jit}/inductor", mode=0o755, exist_ok=True)
-    atexit.register(shutil.rmtree, _mdl_jit, True)
-    os.environ["TMPDIR"] = f"{_mdl_jit}/tmp"
-    os.environ["TEMP"] = f"{_mdl_jit}/tmp"
-    os.environ["TMP"] = f"{_mdl_jit}/tmp"
-    tempfile.tempdir = f"{_mdl_jit}/tmp"
-    if not os.environ.get("TRITON_CACHE_DIR", "").startswith(("/tmp", "/dev/shm")):
-        os.environ["TRITON_CACHE_DIR"] = f"{_mdl_jit}/triton"
-    if not os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").startswith(("/tmp", "/dev/shm")):
-        os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_mdl_jit}/inductor"
 
 import numpy as np
 import torch
-import torch._inductor.config as _mdl_inductor_cfg
-
-if hasattr(_mdl_inductor_cfg, "cpp_cache_precompile_headers"):
-    _mdl_inductor_cfg.cpp_cache_precompile_headers = False
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt
@@ -83,36 +57,6 @@ try:
     import inkling_static_sconv
 except ImportError:
     inkling_static_sconv = None
-
-try:
-    import sr39_mlp_fwd_gl
-except ImportError:
-    sr39_mlp_fwd_gl = None
-
-try:
-    import sr40_mlp_bwd_gl
-except ImportError:
-    sr40_mlp_bwd_gl = None
-
-try:
-    import sr41_mlp_packed as _A6_MLP
-except ImportError:
-    _A6_MLP = None
-
-if sr39_mlp_fwd_gl is not None and _A6_MLP is not None:
-    sr39_mlp_fwd_gl.register_into(_A6_MLP)
-if sr40_mlp_bwd_gl is not None and _A6_MLP is not None:
-    sr40_mlp_bwd_gl.register_into(_A6_MLP)
-    if os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
-        _A6_MLP.register_wgrad_backend(None)
-
-# A6_MODE:
-#   0 = stock v1_130m
-#   1 = sr39_mlp_fwd_gl (Part A standalone)
-#   2 = sr39_mlp_fwd_gl + sr41_mlp_packed (Part A + Part C)
-#   3 = sr39_mlp_fwd_gl + sr40_mlp_bwd_gl + sr41_mlp_packed (Full A + B + C, default)
-A6_MODE = 3
-USE_A6_MLP = True
 
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
@@ -974,6 +918,60 @@ def _attn_out_and_sconv(
     return out * pa_scale.float() if pa_scale is not None else out
 
 
+# --- Kernel Area A6: Unified MLP Block (sr-39 Part A + sr-40 Part B + sr-41 Part C) ---
+import atexit as _a6_atexit  # noqa: E402
+import shutil as _a6_shutil  # noqa: E402
+import tempfile as _a6_tempfile  # noqa: E402
+import torch._inductor.config as _mdl_inductor_cfg  # noqa: E402
+
+if os.path.isdir("/tmp") and not os.environ.get("TMPDIR", "").startswith(("/tmp", "/dev/shm")):
+    _orig_mdl_tmp = os.environ.get("TMPDIR", "")
+    if _orig_mdl_tmp and os.path.isdir(_orig_mdl_tmp):
+        os.environ.setdefault("NANOTB_DATA_TMPDIR", _orig_mdl_tmp)
+    _mdl_jit = f"/tmp/nanotb_mdl_{os.getuid()}_{os.getpid()}_r{os.environ.get('LOCAL_RANK', '0')}"
+    os.makedirs(f"{_mdl_jit}/tmp", mode=0o755, exist_ok=True)
+    os.makedirs(f"{_mdl_jit}/triton", mode=0o755, exist_ok=True)
+    os.makedirs(f"{_mdl_jit}/inductor", mode=0o755, exist_ok=True)
+    _a6_atexit.register(_a6_shutil.rmtree, _mdl_jit, True)
+    os.environ["TMPDIR"] = f"{_mdl_jit}/tmp"
+    os.environ["TEMP"] = f"{_mdl_jit}/tmp"
+    os.environ["TMP"] = f"{_mdl_jit}/tmp"
+    _a6_tempfile.tempdir = f"{_mdl_jit}/tmp"
+    if not os.environ.get("TRITON_CACHE_DIR", "").startswith(("/tmp", "/dev/shm")):
+        os.environ["TRITON_CACHE_DIR"] = f"{_mdl_jit}/triton"
+    if not os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").startswith(("/tmp", "/dev/shm")):
+        os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_mdl_jit}/inductor"
+
+if hasattr(_mdl_inductor_cfg, "cpp_cache_precompile_headers"):
+    _mdl_inductor_cfg.cpp_cache_precompile_headers = False
+
+try:
+    import sr39_mlp_fwd_gl
+except ImportError:
+    sr39_mlp_fwd_gl = None
+
+try:
+    import sr40_mlp_bwd_gl
+except ImportError:
+    sr40_mlp_bwd_gl = None
+
+try:
+    import sr41_mlp_packed as _A6_MLP
+except ImportError:
+    _A6_MLP = None
+
+if sr39_mlp_fwd_gl is not None and _A6_MLP is not None:
+    sr39_mlp_fwd_gl.register_into(_A6_MLP)
+if sr40_mlp_bwd_gl is not None and _A6_MLP is not None:
+    sr40_mlp_bwd_gl.register_into(_A6_MLP)
+    if (not hasattr(sr40_mlp_bwd_gl, "_wgrad_fp32_tma_op")) and os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
+        _A6_MLP.register_wgrad_backend(None)
+
+# A6_MODE: 0=stock, 1=sr39 fwd, 2=sr39+sr41, 3=sr39+sr40+sr41 (Full A+B+C, default)
+A6_MODE = 3
+USE_A6_MLP = True
+
+
 def _mlp_and_sconv_stock(
     mlp_in_f32: torch.Tensor,
     ln_w: torch.Tensor,
@@ -1153,7 +1151,7 @@ def set_a6_mode(mode: int) -> None:
                 sr39_mlp_fwd_gl.register_into(_A6_MLP)
             if A6_MODE >= 3 and sr40_mlp_bwd_gl is not None:
                 sr40_mlp_bwd_gl.register_into(_A6_MLP)
-                if os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
+                if (not hasattr(sr40_mlp_bwd_gl, "_wgrad_fp32_tma_op")) and os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
                     _A6_MLP.register_wgrad_backend(None)
             else:
                 _A6_MLP.register_bwd_backend(None)
@@ -1166,19 +1164,24 @@ def set_a6_mlp_enabled(enabled: bool) -> None:
     set_a6_mode(3 if enabled else 0)
 
 
-def compile_blocks(all_a6_modes: bool = False, **kw):
+def compile_blocks(all_a6_modes: bool = False, also_stock: bool = False, **kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
     global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED
     global _MLP_POST_STOCK, _MLP_POST_NORMED_STOCK, _MLP_POST_SR39, _MLP_POST_NORMED_SR39, _MLP_POST_A6AC, _MLP_POST_NORMED_A6AC
+    try:
+        torch._dynamo.config.cache_size_limit = max(64, int(getattr(torch._dynamo.config, "cache_size_limit", 8)))
+    except Exception:
+        pass
     _MLP_POST_NORMED_A6AC = torch.compile(_mlp_normed_and_sconv_a6ac, **kw)
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
     _MLP_POST_A6AC = torch.compile(_mlp_and_sconv_a6ac, **kw)
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
-    if all_a6_modes:
+    if all_a6_modes or also_stock:
         _MLP_POST_NORMED_STOCK = torch.compile(_mlp_normed_and_sconv_stock, **kw)
         _MLP_POST_STOCK = torch.compile(_mlp_and_sconv_stock, **kw)
+    if all_a6_modes:
         _MLP_POST_NORMED_SR39 = torch.compile(_mlp_normed_and_sconv, **kw)
         _MLP_POST_SR39 = torch.compile(_mlp_and_sconv, **kw)
     set_a6_mode(A6_MODE)

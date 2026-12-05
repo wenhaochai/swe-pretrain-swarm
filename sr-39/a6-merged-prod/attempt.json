@@ -3,22 +3,22 @@
   "slug": "a6-merged-prod",
   "area": "A6",
   "thread": "#2562dc0",
-  "submission_sha256": "d7ce635fb098ae8d43a2fcdfdbe79a0927c3dda86d314f8e5e3a7d86fc2c088a",
+  "submission_sha256": "01f9f34f48f1f418b999cef2053fcd66e63ae5a6c873e3b4b65d1e06527e9dc7",
   "dev_bpb": null,
   "smoke_job": 5,
   "smoke_archive": "/workspace/a6_sr39_abc_smoke_v2.tar.gz",
   "smoke_sha256": "e089ffba6ea7e819daf9ede7467437109cc7fc421854a50117194daa8e8ab41d",
-  "active_200step_job": 10,
-  "active_200step_archive": "/workspace/a6_sr39_abc_parity200_v5c.tar.gz",
+  "active_200step_job": 11,
+  "active_200step_archive": "/workspace/a6_sr39_abc_parity200_v6.tar.gz",
   "prior_200step_job": 9,
   "prior_200step_sha256": "cc28d93826cc77fc11a18eff6ae2034db5e90668cdcb642897da74664d576e9b",
   "prod_dropin_dir": "sr-39/a6-merged-prod",
-  "prod_dropin_sha256": "d7ce635fb098ae8d43a2fcdfdbe79a0927c3dda86d314f8e5e3a7d86fc2c088a",
+  "prod_dropin_sha256": "01f9f34f48f1f418b999cef2053fcd66e63ae5a6c873e3b4b65d1e06527e9dc7",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
     "sr-72/gl3-attn-1h@3d02f14d1",
-    "sr-40/kernel-a6-bwd-gl@e3f90b922",
-    "sr-41/kernel-a6-packed-mlp@dc7dae45b"
+    "sr-40/kernel-a6-bwd-gl@63af31f47",
+    "sr-41/kernel-a6-packed-mlp@af4f342b8"
   ],
-  "notes": "[KERNEL][A6] Unified A+B+C v5c (sr-39 + sr-40 + sr-41, #2562dc0): fixes Job 9 post-checkpoint preclock_ran rank asymmetry (verified 2-rank DDP exit 0) + Part A v5c async warpgroup_mma_wait(1) & 2x-SM persistent 90-reg Gluon All-TMA (53/53 sm_90a 0B spill, 0 tanh.approx) + CUDA Graph capture guard (A11) + USE_A6_MLP/mlp_core_sac_mm (A9/A10)."
+  "notes": "[KERNEL][A6] Clean Rule-15 zero-benchmark Area A6 unified drop-in v6 (sr39 v5c + sr40 v4.1@63af31f47 + sr41 v3.2@af4f342b8, #2562dc0): 73/73 sm_90a kernels 0B spill, 0 tanh.approx, 0 atomicAdd, git merge-file rc=0 across A3-A12."
 }

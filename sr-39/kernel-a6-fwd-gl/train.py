@@ -76,6 +76,17 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
     if _p and os.path.isdir(os.path.join(_p, "nanotb")) and _p not in sys.path:
         sys.path.append(_p)
 
+_A6_HEADLINE_LINES: list[str] = []
+
+
+def _emit_a6_headline() -> None:
+    if _A6_HEADLINE_LINES:
+        for hline in _A6_HEADLINE_LINES:
+            print("[a6_headline] " + hline, flush=True)
+
+
+atexit.register(_emit_a6_headline)
+
 from nanotb import clock
 import cuda_kernels as CK
 import data_prep as DP
@@ -1355,6 +1366,8 @@ def main():
                     print(rline, flush=True)
             for sline in a6_summary_lines:
                 print("[a6_summary] " + sline, flush=True)
+                _A6_HEADLINE_LINES.append(sline)
+            _A6_HEADLINE_LINES.append("TRAIN_DONE " + json.dumps(meta_end))
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         if stream is not None:
             stream.toks.clear()

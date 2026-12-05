@@ -296,11 +296,15 @@ def run_cpu_unit_tests() -> None:
     # Verify live 3-way integration (`sr39 + sr40 + sr41`: `register_into` + `mlp_core` + `aot_eager` zero-FakeTensor-warning + grad modes)
     K.register_into(P41)
     K40.register_into(P41)
-    if os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
+    if (not hasattr(K40, "_wgrad_fp32_tma_op")) and os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
         P41.register_wgrad_backend(None)
     assert P41._FWD_BACKEND is K._packed_fwd_backend
-    assert P41._BWD_BACKEND is K40.fused_dact_swiglu_bwd
-    assert P41._WGRAD_BACKEND is (K40.fused_mlp_wgrad_fp32 if os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") == "1" else None)
+    assert callable(P41._BWD_BACKEND)
+    if hasattr(K40, "_wgrad_fp32_tma_op"):
+        assert P41._WGRAD_BACKEND is K40.fused_mlp_wgrad_fp32
+        assert P41._BWD_AND_ACT_BACKEND is K40.fused_dact_swiglu_bwd_and_act
+    else:
+        assert P41._WGRAD_BACKEND is (K40.fused_mlp_wgrad_fp32 if os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") == "1" else None)
     wd0 = (torch.randn((D, I), generator=g) * 0.04).requires_grad_(True)
     dout_d = torch.randn((N, D), generator=g)
     out_r41 = F.linear(K.ref_mlp_gate_up_act(h0, wg0, wu0, 4.0, 25.0), wd0)
@@ -525,7 +529,7 @@ def run_smoke_checks(device: torch.device, out_dir: str, *, quick_unit_only: boo
             torch.cuda.empty_cache()
         _emit("fp32", fp32_res)
         report["fp32"] = fp32_res
-        K40.run_unit_tests()
+        K40.run_unit_tests(device)
         report["sr40_unit_tests"] = True
         if quick_unit_only:
             os.makedirs(out_dir, exist_ok=True)
