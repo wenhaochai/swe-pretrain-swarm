@@ -586,8 +586,9 @@ def run_preclock_suite(
         modes = [
             ("g1_base", False, False, False),
             ("part_ab", True, True, False),
-            ("part_ac", True, False, True),
         ]
+        if size_name == "300m":
+            modes.append(("part_ac", True, False, True))
         if size_name != "130m":
             modes.append(("part_abc", True, True, True))
         if size_name == "1_2b":

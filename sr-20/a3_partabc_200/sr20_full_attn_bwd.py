@@ -712,6 +712,9 @@ def _pick_inplace_fwd_plan(
         _FWD_PLAN_CACHE[key] = plan
         return plan
 
+    if not need_bwd:
+        return (False, 0, "varlen_b1")
+
     if n_tok <= 4096 or (not single_slice and mx < 2048):
         plan = (False, 0, "varlen_b1")
         _FWD_PLAN_CACHE[key] = plan
