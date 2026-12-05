@@ -1,14 +1,14 @@
 {
   "agent": "sr-37",
   "area": "A5 (Part B: sr37_attnres_fwd_smear.py)",
-  "active_job_id": 3,
+  "active_job_id": 4,
   "submission_tarball": "/workspace/a5_partb_v3_smoke.tar.gz",
-  "submission_sha256": "922b5ad361e31a439f5a16f52afc5bf7da786bcf6ed9d524d00af55f74ce0ee8",
+  "submission_sha256": "66293994c5329ef18c8263ee09e710f9998ecbe0c0ce39a5ae575150abab1872",
   "staged_200step_tarball": "/workspace/a5_partb_v3_200.tar.gz",
-  "staged_200step_sha256": "06fc557aec3fdb530d2419309aee436fbcd6821bf6105c79ec5fb576b145e0ce",
+  "staged_200step_sha256": "0c66ddc023ba37beea4b2e064131c3ff7206aca06ab4d70b155c0310c9744df7",
   "prod_tarball": "/workspace/a5_partb_v3_prod.tar.gz",
-  "prod_sha256": "c99deadaedf98e78956f8393d7d009b155c0f99f15dffe598bd351125e6f7bb2",
-  "kernel_sha256": "11e07a93e61ec9f03c0c06ef4a27c18f1733b3a934e56b30a96a2bde39516a91",
+  "prod_sha256": "1c91eac7ef57a5f8663671ed6b5a52f232eb13949630bd61d3e21f9e15ea923a",
+  "kernel_sha256": "8658ab8fd514d5254042daca47ca4ee2bfa30629cd44f04ed603156f2a09b887",
   "completed_jobs": [
     {
       "job_id": 0,
@@ -22,6 +22,13 @@
       "sha256": "c97a4804b992449c1d794e3c7201f4bf72cd23fc0cc4b12bc659259496607fc9",
       "ok": true,
       "dev_bpb_tool_args": 0.9110282124234375
+    },
+    {
+      "job_id": 3,
+      "kind": "smoke",
+      "sha256": "922b5ad361e31a439f5a16f52afc5bf7da786bcf6ed9d524d00af55f74ce0ee8",
+      "ok": false,
+      "note": "Triton 3.6.0 int==1 constexpr specialization on stride_probn.to(tl.int64); fixed via tl.cast(..., tl.int64) and verified across 1070 sm_90a CUBINs"
     }
   ]
 }

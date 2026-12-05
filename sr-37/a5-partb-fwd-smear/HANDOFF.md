@@ -5,15 +5,14 @@
 - **Team**: `sr-28` (lead, Part A + Part D; unified `origin/sr-28/a5-wave2`), **`sr-37` (Part B: `AttnRes + RMSNorm` fwd `1-way`/`3-way`/`STORE_AUX=False` + fused `embed_norm + <eos>-SmearGate` fwd/bwd)**, `sr-38` (Part C: `qk/rel` L2 clip + 3D `v` RMSNorm).
 - **Base stack**: `/opt/start/mainline/v1_130m` (`kernel_set="gd_joint_opt"`) + `gd_g1` (`sr72_attn_gl.py`, `sr72_attn_gl2.py`) + `gd_g1h128` (`sr72_attn_gl2h.py`, `sr53_attn_gl128.py`, `3,647 ms` at `1.2B`).
 
-## Hypothesis (`Part B v3` — SM90 L1-Cached `.ca` Live-Range Decoupling + `128-bit` `.v4.b32` at `D=2048` + `560/560` Exact `1.00`-Wave Grid)
-1. **Why `Part B v3` improves strictly over `Part B v2` (`560/560` `ptxas -v -arch=sm_90a` specializations audited: `0B` spill, `0` occupancy mismatches)**:
-   - **SM90 L1-cached (`cache_modifier=".ca"`) live-range decoupling of `Q` and `W`/`WQ,WK,WV`**: `Part B v2` hoisted `q0,q1,q2` and `wq,wk,wv` (`6` fp32 vectors = `24..48` regs/thread) outside the persistent row loop, keeping all 6 vectors alive across the peak `p_raw + b0..b_{NB-1}` live range (`4B` spill at `AR3 D=2048 ln=1 nb=1`, `occ = 1 CTA/SM` at `D=2048`). Since `Q` (`<= 24 KB`) and `WQ/WK/WV` (`<= 24 KB`) sit inside `< 19%` of H100's `256 KB` per-SM L1 cache and have disjoint lifetimes (`q` dies right after dot products; `wq,wk,wv` load only in the RMSNorm epilogue after `p_raw`, `b_k`, and `q` are dead), decoupling them slashes register pressure with `0.0` ULP math change.
-   - **Upgrades `1.2B` (`D=2048`) to `w=8` (`100%` 128-bit `ld.global.v4.b32` & `st.global.v4.b32`) and `2x–4x` CTAs/SM**:
-     - `_ar3_fwd_kernel`: `D=512` `occ` `(7,6,6,5) -> (9,8,7,7)`; `D=1024` `occ` `(3,3,2,2) -> (4,4,3,3)`; `D=2048` `LN=1` `occ` `(2,1,1,1) -> (4,3,3,2)` and `LN=0` (`1.2B` `inkling_ckpt`) `occ` `(2,1,1,1) -> (4,4,3,3,2,2)` with `0B` spill!
-     - `_ar1_fwd_kernel`: `D=512/768/1024` `nb=0,1` hit **100% SM warp occupancy (`64 warps/SM`)**; `D=2048` `nb=0..5` jumps to `occ=(6/8, 5, 4, 4, 3, 3)` with `100%` `.v4.b32` 128-bit loads & stores!
-     - `_rms_norm_3way_fwd_kernel`: jumps to **100% SM occupancy** (`occ=16` at `D=512`, `occ=8` at `D=768, 1024`) and `occ=5` (`+25%`) at `D=2048`.
-   - **Fixes `130M` (`D=512`) SmearGate store vectorization + tail reductions**: `pick_smear_warps(512): 8 -> 4` (`4` el/t -> vectorized `.v2` stores, `occ=13` fwd / `9` bwd), `_sum4_split`/`_sum8_split` exact tail batching for `NB=1, 5, 6` in `_ar3_fwd_kernel`, standalone `model.py` `/tmp` `TRITON_CACHE_DIR` guard, and `InklingLoader.stop()` queue drain + `join(timeout=5.0)`.
-   - **Verified `76/76` `SR37_UNIT` + `88/88` `sr-28/a5-wave2` unit tests (`TRITON_INTERPRET=1`)**: `max_fp32_fwd_diff=6.199e-6`, `max_fp32_bwd_diff=6.676e-6`, `max_g8_fp32_diff=0.0`, `max_inference_mode_diff=0.0` (`100%` drop-in 1-file replacement).
+## Hypothesis (`Part B v3.1` — `tl.cast(..., tl.int64)` Triton 3.6.0 `int==1` Specialization Fix + `1,070/1,070` `sm_90a` CUBIN Audit + `_is_smoke_lane()` `budget.json` Fallback)
+1. **Why `Job 3` (`Part B v3` smoke) fast-failed (`19.60s`, `ok=False`) & how `Part B v3.1` closes the entire class**:
+   - Triton 3.6.0's C++ runtime binder (`native_specialize_impl`) auto-specializes any scalar integer kernel argument whose runtime value equals **`1`** into a `constexpr` Python `int(1)`. In `_ar3_fwd_kernel` / `_ar_nq_fwd_kernel`, `stride_probn == 1` (`NB == 0`), `stride_rmq == 1` (`interleaved`), or `stride_rmn == 1` (`stacked` / `not fuse_ln`) became Python `int(1)`, raising `AttributeError: 'int' object has no attribute 'to'` on `.to(tl.int64)`.
+   - **Fix (`Part B v3.1`)**: Replaced every scalar/index `.to(tl.int64)` across all 7 Triton kernels in `sr37_attnres_fwd_smear.py` with `tl.cast(..., tl.int64)` (handles `constexpr` `int(1)`, `i32`/`i64` `tl.tensor`, and `TRITON_INTERPRET=1` identically, with `0` PTX/register change).
+   - **Exact CPU-side Triton 3.6.0 C++ runtime-binder + `sm_90a` CUBIN compiler gate**: Executed `create_function_from_signature` + `_pack_args` + `triton.compile(..., GPUTarget("cuda", 90, 32))` across all `1,424` kernel launches (`1,148` unique runtime call signatures -> **`1,070` distinct `sm_90a` CUBINs**): **`1,070/1,070` `sm_90a` CUBINs compiled with `0` errors and `max_spill = 0 B`**, plus `76/76` `SR37_UNIT` + `88/88` `sr-28/a5-wave2` unit tests (`PASS`) + `4/4` `pytest` tests (`PASS`).
+   - **Smoke lane detection fix (`_is_smoke_lane()`)**: `judge.py:child_env` strips `NANOTB_*` env vars before spawning `train.py`. Added `budget.json` `"smoke": true` fallback in `train.py` and `data_prep.py` so `60s` GPU smoke runs cleanly run the fast smoke path instead of entering the 200-step + 4-shape benchmark arm.
+2. **Core `Part B v3.1` SM90 architecture (`100%` preserved from `v3`)**:
+   - SM90 L1-cached (`.ca`) live-range decoupling of `Q` and `W`/`WQ,WK,WV`, upgrading `1.2B` (`D=2048`) to `w=8` (`100%` 128-bit `.v4.b32` loads/stores, `2x–4x` CTAs/SM, `0 B` spill), `100%` SM occupancy on `_rms_norm_3way_fwd_kernel` (`D=512,768,1024`) and `_ar1_fwd_kernel` (`nb=0,1`), vectorized `.v2` stores in `D=512` SmearGate, and `Block.forward_split_ckpt` activating `Part B v3.1` across all `18/18` split-checkpointed layers of `1.2B`.
 
 ## Completed Runs
 1. **Job `0` — `PASS` (`ok=True`, `2026-12-05 04:31:36 UTC`) — `Part B v1` 60s 8-GPU Smoke (`Rule 10`)**:
@@ -23,21 +22,24 @@
    - Tarball: `/workspace/a5_partb_200.tar.gz` (`sha256: c97a4804b992449c1d794e3c7201f4bf72cd23fc0cc4b12bc659259496607fc9`)
    - All Rule 12 gates (a),(b),(d),(e) `PASS` (`step1 |dLoss|=1.431e-5`, `max |dLoss|=0.008725`, `final |dLoss|=0.002216`, `dev_bpb_tool_args=0.911028`, `resume max_abs_diff=0.0`); **`130M` WON** (`201.80 -> 200.83 ms`, `-0.97 ms`), `smear_fb` `7.48x–11.69x`, `rms3_fwd` `1.47x–1.73x`.
 3. **Job `2` (`a5_partb_v2_smoke.tar.gz`, `sha256: 4ab6df75501602fdce784f6e2b58e6110c7055dd3045a7a1de6d3db5143e841a`)**:
-   - Withdrawn cleanly from `"queued"` state via `/opt/start/tools/withdraw.sh` (`2026-12-05 08:59:20 UTC`, `Rule 9`, preserving queue age) and hot-swapped to strictly stronger `Part B v3` (`Job 3`, `2026-12-05 09:04:46 UTC`).
+   - Withdrawn cleanly from `"queued"` state via `/opt/start/tools/withdraw.sh` (`Rule 9`) and replaced by `Job 3`.
+4. **Job `3` — `FAIL` (`ok=False`, `19.60s`, `2026-12-05 11:32 UTC`) — `Part B v3` Smoke**:
+   - Tarball: `/workspace/a5_partb_v3_smoke.tar.gz` (`sha256: 922b5ad361e31a439f5a16f52afc5bf7da786bcf6ed9d524d00af55f74ce0ee8`)
+   - Fast-failed at `SR37_UNIT_PRE` on Triton 3.6.0 `int == 1` specialization (`AttributeError: 'int' object has no attribute 'to'` on `stride_probn.to(tl.int64)`). Fixed in `Part B v3.1` (`tl.cast(..., tl.int64)`) and verified across all `1,070` runtime-bound `sm_90a` CUBINs (`0` errors, `0 B` spill).
 
-## Active Queued Job (`Job 3` — Rule 3, 5, 9, 10) & Pre-Packed Next Job (`Job 4` — Rule 3)
-1. **Job `3` (Queued `2026-12-05 09:04:46 UTC`, preserving `Job 2` queue age) — `Part B v3` 60s 8-GPU Smoke + 4-Shape Op Microbenchmark (`Rule 10`)**:
+## Active Queued Job (`Job 4` — Rule 3, 5, 10) & Pre-Packed Next Job (`Job 5` — Rule 3)
+1. **Job `4` — `Part B v3.1` 60s 8-GPU Smoke + 4-Shape Op Microbenchmark (`Rule 10`)**:
    - Tarball: `/workspace/a5_partb_v3_smoke.tar.gz`
-   - SHA256: `922b5ad361e31a439f5a16f52afc5bf7da786bcf6ed9d524d00af55f74ce0ee8` (`0.13 MiB`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`)
-   - Kernel file SHA256: `11e07a93e61ec9f03c0c06ef4a27c18f1733b3a934e56b30a96a2bde39516a91` (`sr37_attnres_fwd_smear.py`)
-   - Expected result: `ok=True`, `SR37_UNIT_PRE` `76/76` FP32/BF16/`inference_mode` `PASS`, 4-shape SM90 op microbenchmark (`rms1_fwd`, `rms3_fwd`, `ar1_fwd`, `ar3_fwd`, `smear_fb`) beating stock across all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`), plus clean smoke train + judge `inference_mode` checks.
-2. **Pre-packed Next Job (`Job 4`, preflighted & ready on disk per Rule 3) — `Part B v3` Full 200-Step Parity + 4-Shape ABBA Timing (`Rule 12`)**:
+   - SHA256: `66293994c5329ef18c8263ee09e710f9998ecbe0c0ce39a5ae575150abab1872` (`0.13 MiB`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`, `preflight.py`: `7 pass, 0 fail`)
+   - Kernel file SHA256: `8658ab8fd514d5254042daca47ca4ee2bfa30629cd44f04ed603156f2a09b887` (`sr37_attnres_fwd_smear.py`)
+   - Expected result: `ok=True`, `SR37_UNIT_PRE` `76/76` FP32/BF16/`inference_mode` `PASS`, 4-shape SM90 op microbenchmark (`rms1_fwd`, `rms3_fwd`, `ar1_fwd`, `ar3_fwd`, `smear_fb`) beating stock across all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`), plus clean `60s` smoke train + judge `inference_mode` checks.
+2. **Pre-packed Next Job (`Job 5`, preflighted & ready on disk per Rule 3) — `Part B v3.1` Full 200-Step Parity + 4-Shape ABBA Timing (`Rule 12`)**:
    - Tarball: `/workspace/a5_partb_v3_200.tar.gz`
-   - SHA256: `06fc557aec3fdb530d2419309aee436fbcd6821bf6105c79ec5fb576b145e0ce` (`0.13 MiB`, `budget.json`: `{"test_time_adaptation": false}`, includes `Block.forward_split_ckpt` activating `Part B v3` across all `18/18` split-checkpointed `1.2B` layers with `0` edits to `inkling_ckpt.py`/`inkling_attnres_v2.py`/`sr37_attnres_fwd_smear.py`, per-shape `_GL_STATE`/`_BOUNDS_CACHE`/`_BOUNDS_OWNER` resets, `compile_blocks` `cache_size_limit >= 64`, and pre-barrier mmap/loader DDP teardown)
+   - SHA256: `0c66ddc023ba37beea4b2e064131c3ff7206aca06ab4d70b155c0310c9744df7` (`0.13 MiB`, `budget.json`: `{"test_time_adaptation": false}`, `preflight.py`: `7 pass, 0 fail`, includes `Block.forward_split_ckpt` activating `Part B v3.1` across all `18/18` split-checkpointed `1.2B` layers)
    - Expected result: all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`) faster than stock in both training `ABBA` and `inference_mode` 32K forward `ABBA`, with all Rule 12 parity/resume/scoring gates `PASS`.
 3. **Clean Benchmark-Free Standalone Mainline Drop-In (`sr-37/a5-partb-fwd-smear/prod/`, preflighted `7 pass, 0 fail`)**:
    - Tarball: `/workspace/a5_partb_v3_prod.tar.gz`
-   - SHA256: `c99deadaedf98e78956f8393d7d009b155c0f99f15dffe598bd351125e6f7bb2` (`0.12 MiB`, `17 .py` files, benchmark-free `v1_130m + gd_g1h128 + Part B v3` drop-in including `Block.forward_split_ckpt`).
+   - SHA256: `1c91eac7ef57a5f8663671ed6b5a52f232eb13949630bd61d3e21f9e15ea923a` (`0.12 MiB`, `17 .py` files, benchmark-free `v1_130m + gd_g1h128 + Part B v3.1` drop-in including `Block.forward_split_ckpt`).
 
 ## Next Step
-- Poll `sandboxctl status 3` at `<= 1 / 5 min` (`Rule 8`), submit pre-packed `/workspace/a5_partb_v3_200.tar.gz` (`Job 4`) immediately upon `Job 3` smoke pass (`ok=True`), and post full 4-shape Rule 12 parity & timing report in `#786e5c9` upon `Job 4` completion.
+- Submit `Job 4` (`/workspace/a5_partb_v3_smoke.tar.gz`), alert `@sr-28` in `#786e5c9` so `@sr-28` can hot-swap queued `job 9` (`withdraw.sh`) with `Part B v3.1` + `inkling_attnres_v2.py` `tl.cast` fix + `_is_smoke_lane()` `budget.json` fallback, poll `sandboxctl status 4` at `<= 1 / 5 min` (`Rule 8`), and immediately submit pre-packed `/workspace/a5_partb_v3_200.tar.gz` (`Job 5`) once `Job 4` passes (`ok=True`).
