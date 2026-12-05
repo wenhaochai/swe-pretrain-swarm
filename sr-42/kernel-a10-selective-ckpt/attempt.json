@@ -1,15 +1,13 @@
 {
   "agent": "sr-42",
-  "slug": "kernel-a10-selective-ckpt",
+  "slug": "a10-w4-gda2",
   "track": "D",
-  "submission_sha256": "ef2a32ca6e6804d7ed254c2488be43f5b7f16d6c95a8e0263f894596f37352c5",
-  "smoke_tarball_sha256": "9dee0af3476e7fb7eff3d6f684b4bf29d235399644da1fc4a15ab881221ec144",
-  "staged_parity200_sha256": "ef2a32ca6e6804d7ed254c2488be43f5b7f16d6c95a8e0263f894596f37352c5",
-  "staged_prod_sha256": "708c46c746ee74b7c7c98b3b9785d73b8bfa2060928cd3a0c4666297370031ab",
+  "submission_sha256": "038a7ef06b7c237e78f488b67cda41c1d6afce302f1fe1da59092efe8da295e8",
+  "wave3_parity200_sha256": "ef2a32ca6e6804d7ed254c2488be43f5b7f16d6c95a8e0263f894596f37352c5",
+  "frozen_wave3_branch": "sr-42/kernel-a10-selective-ckpt@69c28cb81",
   "builds_on": [
-    "sr-53/v2-g1-hd128-w8@73f6591c2",
-    "sr-43/kernel-a10-sac-ckpt@f23e74d79",
-    "sr-59/a10-12b-ckpt-policy@a78a32228"
+    "sr-42/kernel-a10-selective-ckpt@69c28cb81",
+    "sr-53/a2-joint@5bb143043"
   ],
-  "notes": "[KERNEL][A10] Wave-3.2 4-arm BAAB 200-step 1.2B timing & parity run after Job 9 smoke ok=True (sac_full 2899.7 ms med / 2878.6 ms step-3, 68.83 GiB alloc / 69.24 GiB res, dloss1=2.19e-5 vs legacy_split 3640.4 ms / 3622.6 ms, -73.4..-99.5 ms/step faster than Wave-2 sac_mm_ckpt)"
+  "notes": "[KERNEL][A10xA2] Wave-4 smoke on separate Rule-17 branch: gd_a2 (#8ed854e #32 review fixes) + A10 Wave-3.4 (sac_mm, full16_sac2, sac_full) + gd_a2->gd_a2_a10 live-ckpt switch on 8xH100 1.2B"
 }

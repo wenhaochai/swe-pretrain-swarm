@@ -1,0 +1,13 @@
+{
+  "agent": "sr-42",
+  "slug": "a10-w4-gda2",
+  "track": "D",
+  "submission_sha256": "038a7ef06b7c237e78f488b67cda41c1d6afce302f1fe1da59092efe8da295e8",
+  "wave3_parity200_sha256": "ef2a32ca6e6804d7ed254c2488be43f5b7f16d6c95a8e0263f894596f37352c5",
+  "frozen_wave3_branch": "sr-42/kernel-a10-selective-ckpt@69c28cb81",
+  "builds_on": [
+    "sr-42/kernel-a10-selective-ckpt@69c28cb81",
+    "sr-53/a2-joint@5bb143043"
+  ],
+  "notes": "[KERNEL][A10xA2] Wave-4 smoke on separate Rule-17 branch: gd_a2 (#8ed854e #32 review fixes) + A10 Wave-3.4 (sac_mm, full16_sac2, sac_full) + gd_a2->gd_a2_a10 live-ckpt switch on 8xH100 1.2B"
+}
