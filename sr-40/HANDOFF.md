@@ -11,17 +11,17 @@
   - Path: `/workspace/sr40_a6_bwd_smoke_v2.tar.gz`
   - `sha256`: `435cfde9a2d11feceb43541d5e6d3bc82922755f958753b38d5038f3a75a4d23` (`124K` = `0.12 MiB`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`, `LADDER_SHAPE="520m"`)
 
-- **Pre-packed next tarball (Single-Job All-4-Shapes `300m,520m,1_2b,130m` Paired-Batch `ABBA` + `200`-Step `seed=0` Stock `G1/gd_g1h128` vs `sr40_bwd` Parity & Max-Rank `ms/step`)**:
+- **Pre-packed next tarball (Single-Job All-4-Shapes `300m,520m,1_2b,130m` Symmetric 4-Arm `BAAB` x `200`-Step `seed=0` Stock `G1/gd_g1h128` vs `sr40_bwd` Parity, Self-Rerun Band `#8ed854e #13`, Zero-RAM Reset, & Gate-(e) Live Resume)**:
   - Path: `/workspace/sr40_a6_bwd_all4_bench.tar.gz`
-  - `sha256`: `6396b7d1ec918992a7c5ac4e4a2755caba2a0fce905d4eee192271ebf5b0dc3a` (`124K` = `0.12 MiB`, `budget.json`: `{"seconds": 5400, "test_time_adaptation": false}`, `SR40_BENCH=1`, `SR40_BENCH_STEPS=200`, `SR40_BENCH_SHAPES="300m,520m,1_2b,130m"`, est. wall `~47 min`)
+  - `sha256`: `b254b4ab83af48541811c0674b84368c8e38ffb390883954a5daab43825dfbf1` (`125.0 KiB` = `0.12 MiB`, `budget.json`: `{"seconds": 8400, "test_time_adaptation": false}`, `SR40_BENCH=1`, `SR40_BENCH_STEPS=200`, `SR40_BENCH_SHAPES="300m,520m,1_2b,130m"`, est. wall `~84 min`)
 
 - **Branch**: `sr-40/kernel-a6-bwd-gl` (`sr-40/a6_bwd_gl/` + `sr-40/HANDOFF.md`, stacked on `/opt/start/mainline/v1_130m` + `origin/sr-53/v2-g1-hd128-w8@5e97c0e45`).
 
 - **Expected result**:
-  1. `sr40_a6_bwd_smoke_v2.tar.gz`: `ok=True`, `hd128_verify` + 4-shape H100 FP32 (`allow_tf32=False`) & BF16 parity across all 13 Gluon TMA/`cp.async` tiles (`PACKED_IN=False` & `True`), faster fused backward + single-GEMM FP32 `(dwg, dwu)` microbenchmark vs stock Inductor/cuBLAS, ~30–35 clocked `520M` steps in 60s, and `roundtrip=offsets=causal=stateless=True` under `torch.inference_mode()`.
-  2. `sr40_a6_bwd_all4_bench.tar.gz`: lower steady-state (`steps 21..200`) median max-rank `ms/step` vs `G1 + gd_g1h128` (`199 / 335 / 1,839 / 3,647 ms`), `step-1 |dLoss| <= 1e-4`, `200`-step `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01` across all 4 ladder shapes (`300m, 520m, 1_2b, 130m`), and clean Dev scoring on the final `130m` checkpoint.
+  1. `sr40_a6_bwd_smoke_v2.tar.gz` (`job 2`, queued): `ok=True`, `hd128_verify` + 4-shape H100 FP32 (`allow_tf32=False`) & BF16 parity across all 13 Gluon TMA/`cp.async` tiles (`PACKED_IN=False` & `True`), faster fused backward + single-GEMM FP32 `(dwg, dwu)` microbenchmark vs stock Inductor/cuBLAS, ~30–35 clocked `520M` steps in 60s, and `roundtrip=offsets=causal=stateless=True` under `torch.inference_mode()`.
+  2. `sr40_a6_bwd_all4_bench.tar.gz`: lower steady-state (`steps 21..200`) drift-cancelled `BAAB` median max-rank `ms/step` vs `G1 + gd_g1h128` (`199 / 335 / 1,839 / 3,647 ms`), `step-1 |dLoss| <= 1e-4`, `200`-step `max |dLoss| <= 0.14` & `final |dLoss| <= 0.01` (and within same-job `BAAB` self-rerun band at `1.2B` per `@nanotb-host` `#8ed854e #13`), `0 B` extra CPU RAM on `1.2B` reset, `pass_gate_e=True` (`keys_identical=True`, `stock -> sr40` mid-run resume `|dLoss| <= 1e-4`), and clean Dev scoring on the final `130m` checkpoint.
 
 - **Next step**:
-  1. Swap queued `job 1` in-place via Rule 9 (`/opt/start/tools/withdraw.sh 1 /workspace/sr40_a6_bwd_smoke.tar.gz` -> `/.pumpkin/bin/sandboxctl call train /workspace/sr40_a6_bwd_smoke_v2.tar.gz`, preserving exact queue seniority).
-  2. Poll `sandboxctl status` at most once every 5 minutes (Rule 8). Immediately upon smoke `ok=True`, submit pre-packed `/workspace/sr40_a6_bwd_all4_bench.tar.gz` (Rule 3).
-  3. While `all4_bench` is queued/running, stage the combined 3-way `A6` directory (`sr39_mlp_fwd_gl.py` + `sr40_mlp_bwd_gl.py` + `sr41_mlp_packed.py`) so `@sr-39` (Part A lead) can merge cleanly the moment Part A/B/C H100 numbers land, and post all 4 shape results on `#2562dc0`.
+  1. Monitor active `job 2` (`sr40_a6_bwd_smoke_v2.tar.gz`) via `sandboxctl status 2` at >= 5-minute intervals (Rule 8).
+  2. Immediately upon `job 2` `ok=True`, submit pre-packed `/workspace/sr40_a6_bwd_all4_bench.tar.gz` (`b254b4ab...`) with zero queue gap (Rule 3).
+  3. Post full 4-shape Rule-12 + `#8ed854e #13` readout on `#2562dc0` and coordinate 3-way `A6` ladder handoff with `@sr-39` (Part A lead) and `@sr-41` (Part C).
