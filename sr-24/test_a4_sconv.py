@@ -769,6 +769,51 @@ def audit_sm90_ptx(ss_mod, sc_mod, kv_mod=None):
         for nm, (mode, rows, bc, nw) in kv_mod.BWD_KV_VARIANTS.items():
             check_kernel(f"sr35_bwd_{nm}", fn_bwd[mode], kv_ptrs, {"ROWS": rows, "BLOCK_C": bc}, nw, 2)
 
+    # [3b] Verify zero Triton SM90 SSA divisibility taint hazards & exact packed-stride vectorization (div=8 & div=16)
+    import inspect
+    import re
+    for mod_obj in (ss_mod, sc_mod, kv_mod):
+        if mod_obj is None:
+            continue
+        src_txt = inspect.getsource(mod_obj)
+        assert "multiple_of" not in src_txt and "max_contiguous" not in src_txt, (
+            f"Unisolated multiple_of/max_contiguous hazard in {mod_obj.__name__}"
+        )
+
+    if hasattr(sc_mod, "_dyn_sconv_kv_fwd_scan_kernel") and hasattr(sc_mod, "_dyn_sconv_kv_bwd_pipe_kernel"):
+        def compile_kv_ptx(fn, cexpr: dict, div_xd: int) -> str:
+            sig = {}
+            attrs = {}
+            for idx, a in enumerate(fn.arg_names):
+                if a in cexpr:
+                    continue
+                sig[a] = base_ptrs.get(a, "*fp32" if a.endswith("_ptr") else "i32")
+                if a.endswith("_ptr"):
+                    attrs[(idx,)] = [["tt.divisibility", 16]]
+                elif a in ("stride_kxn", "stride_vxn", "stride_kdn", "stride_vdn", "stride_kdxn", "stride_vdxn", "stride_kddn", "stride_vddn"):
+                    attrs[(idx,)] = [["tt.divisibility", div_xd]]
+                elif a.startswith("stride_s"):
+                    attrs[(idx,)] = [["tt.divisibility", 1]]
+                elif a.startswith("stride_") or a in ("N", "C"):
+                    attrs[(idx,)] = [["tt.divisibility", 16]]
+            src_a = triton.compiler.ASTSource(fn=fn, signature=sig, constexprs=cexpr, attrs=attrs)
+            cc_a = triton.compile(src_a, target=GPUTarget("cuda", 90, 64), options={"num_warps": 1, "num_stages": 2, "enable_fp_fusion": False})
+            ptx_s = cc_a.asm["ptx"]
+            assert not re.findall(r"\.local[^\n]*", ptx_s), f"Local spill in packed PTX check for {fn.__name__}"
+            return ptx_s
+
+        ptx_130u_f = compile_kv_ptx(sc_mod._dyn_sconv_kv_fwd_scan_kernel, {"ROWS": 64, "TILE_N": 4, "HD": 64}, 16)
+        ptx_130p_f = compile_kv_ptx(sc_mod._dyn_sconv_kv_fwd_scan_kernel, {"ROWS": 64, "TILE_N": 4, "HD": 64}, 8)
+        ptx_12bp_f = compile_kv_ptx(sc_mod._dyn_sconv_kv_fwd_scan_kernel, {"ROWS": 64, "TILE_N": 4, "HD": 128}, 16)
+        ptx_130p_b = compile_kv_ptx(sc_mod._dyn_sconv_kv_bwd_pipe_kernel, {"ROWS": 64, "HD": 64, "JOIN_SUM": 0, "ATOMIC_DSW": 1}, 8)
+        ptx_12bp_b = compile_kv_ptx(sc_mod._dyn_sconv_kv_bwd_pipe_kernel, {"ROWS": 64, "HD": 128, "JOIN_SUM": 0, "ATOMIC_DSW": 1}, 16)
+        assert "ld.global.v2.b32" in ptx_130p_f and "st.global.b32" in ptx_130p_f
+        assert ptx_130p_f.count("ld.global.v2.b32") == ptx_130u_f.count("ld.global.v2.b32")
+        assert "ld.global.v4.b32" in ptx_12bp_f and "st.global.v2.b32" in ptx_12bp_f
+        assert "atom.global.gpu.relaxed.add.v2.f32" in ptx_130p_b
+        assert "atom.global.gpu.relaxed.add.v4.f32" in ptx_12bp_b
+        print("  PASS [3b] sm_90a packed-stride (div=8/16) vectorization (v2/v4.b32 + atom.add.v2/v4.f32) & 0 SSA hazards")
+
 
 def test_rule12e_ckpt_and_resume(sub_dir: str, quick: bool = False):
     stock_dir = "/opt/start/mainline/v1_130m"
