@@ -316,15 +316,25 @@ def _audit_four_ladder_shapes_bijection():
                         oi = idx[s0 + local_k]
                         expected_ptrs[oi] = (key, local_k)
 
-            # Check partition logic directly:
+            # Check partition logic directly (including tail-single-`L0` bucket):
             total_fp32_bytes = sum(p.numel() * 4 for p in muon_params)
-            lpb = 2 if total_fp32_bytes >= 2_000_000_000 else (3 if L >= 16 else max(1, min(3, (L + 3) // 4)))
-            seen_owned = {}
+            lpb = (
+                3
+                if total_fp32_bytes >= 2_000_000_000
+                else (4 if total_fp32_bytes >= 200_000_000 else max(1, min(6, (L + 1) // 2)))
+            )
+            layer_ranges = []
+            floor_layer = 1 if L > 1 else 0
             hi = L - 1
-            n_buckets = 0
-            while hi >= 0:
-                lo = max(0, hi - lpb + 1)
-                n_buckets += 1
+            while hi >= floor_layer:
+                lo = max(floor_layer, hi - lpb + 1)
+                layer_ranges.append((lo, hi))
+                hi = lo - 1
+            if floor_layer == 1 and L >= 1:
+                layer_ranges.append((0, 0))
+            seen_owned = {}
+            n_buckets = len(layer_ranges)
+            for lo, hi in layer_ranges:
                 # Count mats in `[lo..hi]`
                 b_ois = []
                 for li in range(lo, hi + 1):
@@ -339,9 +349,8 @@ def _audit_four_ladder_shapes_bijection():
                     if pos // per == rank:
                         assert oi not in seen_owned
                         seen_owned[oi] = (key, pos % per)
-                hi = lo - 1
             assert seen_owned == expected_ptrs, f"{name} rank {rank}: slot routing mismatch!"
-        print(f"[shape-audit] {name}: L={L}, mats={len(muon_params)}, lpb={lpb}, buckets={n_buckets} -> EXACT BIJECTION")
+        print(f"[shape-audit] {name}: L={L}, mats={len(muon_params)}, lpb={lpb}, buckets={n_buckets}, ranges={layer_ranges} -> EXACT BIJECTION")
 
 
 def main():

@@ -41,6 +41,7 @@ import shutil
 import sys
 import threading
 import time
+import types
 import warnings
 
 import numpy as np
@@ -56,6 +57,7 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
         sys.path.append(_p)
 
 from nanotb import clock
+import a9_bench_parity
 import cuda_kernels as CK
 import data_prep as DP
 import inkling_ckpt
@@ -372,6 +374,11 @@ def main():
         torch.backends.cuda.matmul.allow_tf32 = True
     else:
         device = torch.device("cpu")
+        args.seq_len = min(int(args.seq_len), 256)
+        args.batch = min(int(args.batch), max(1, world))
+        args.micro = 1
+        if int(args.max_steps) <= 0:
+            args.max_steps = 2
 
     T = int(args.seq_len)
     B = max(world, int(args.batch))
@@ -409,29 +416,57 @@ def main():
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
+        a9_suite_active = (
+            device.type == "cuda"
+            and world == 8
+            and int(args.seq_len) == 32768
+            and os.environ.get("NANOTB_SMOKE") != "1"
+            and os.environ.get("OTINK_A9_BENCH", "1") != "0"
+        )
+        a9_pre = None
         sconv_bwd_choice = {}
-        if device.type == "cuda":
-            if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
-                cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
-                if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
-                if world > 1:
-                    dist.broadcast_object_list(obj, src=0)
-                sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
-                inkling_static_sconv.BWD_IMPL.clear()
-                inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
-                if rank == 0:
-                    for line in sconv_bwd_lines:
-                        print(line, flush=True)
-                torch.cuda.empty_cache()
-                torch.cuda.reset_peak_memory_stats(device)
-            else:
-                inkling_static_sconv.BWD_IMPL.clear()
-        if args.compile and device.type == "cuda":
-            M.compile_blocks()
-            OZ.compile_optim_helpers()
+        if a9_suite_active:
+            train_helpers = types.SimpleNamespace(
+                InklingLoader=InklingLoader,
+                ToolCallMTPAdapter=ToolCallMTPAdapter,
+                step_wsd_schedule=step_wsd_schedule,
+                compute_aux_schedules=compute_aux_schedules,
+            )
+            a9_pre = a9_bench_parity.run_pre_clock_suite(
+                args=args,
+                ctok=ctok,
+                phi_arr=phi_arr,
+                canon_lut=canon_lut,
+                stream=stream,
+                device=device,
+                rank=rank,
+                world=world,
+                train_mod=train_helpers,
+            )
+            sconv_bwd_choice = dict(inkling_static_sconv.BWD_IMPL)
+        else:
+            if device.type == "cuda":
+                if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
+                    cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
+                    obj = [None, []]
+                    if rank == 0:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln]
+                    if world > 1:
+                        dist.broadcast_object_list(obj, src=0)
+                    sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
+                    inkling_static_sconv.BWD_IMPL.clear()
+                    inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
+                    if rank == 0:
+                        for line in sconv_bwd_lines:
+                            print(line, flush=True)
+                    torch.cuda.empty_cache()
+                    torch.cuda.reset_peak_memory_stats(device)
+                else:
+                    inkling_static_sconv.BWD_IMPL.clear()
+            if args.compile and device.type == "cuda":
+                M.compile_blocks()
+                OZ.compile_optim_helpers()
 
         total_steps = max(1, stream.n // B)
         mcfg = build_model_config(args, ctok)
@@ -528,7 +563,13 @@ def main():
         phi_lut_gpu = torch.from_numpy(phi_arr).to(device=device, dtype=torch.long)
         has_conj_vocab = bool(np.sum(phi_arr >= 0) > 0)
 
-        def run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False):
+        ev_fwd = torch.cuda.Event(enable_timing=True) if device.type == "cuda" else None
+        ev_opt = torch.cuda.Event(enable_timing=True) if device.type == "cuda" else None
+        ev_end = torch.cuda.Event(enable_timing=True) if device.type == "cuda" else None
+
+        def run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False, rec_ev: bool = False):
+            if rec_ev and ev_fwd is not None:
+                ev_fwd.record()
             t_frac, lr_cur, af_cur, mom_cd_cur = step_wsd_schedule(
                 step_1idx=step_1idx,
                 total_steps=total_steps,
@@ -693,6 +734,8 @@ def main():
                     opt.begin_backward_comm()
                 tot_m.backward()
 
+            if rec_ev and ev_opt is not None:
+                ev_opt.record()
             mtp_work = None
             aux_ar_buf = None
             if mtp_active and world > 1:
@@ -724,6 +767,8 @@ def main():
                         grp["lr"] = mtp_lr
                     mtp_opt.step()
 
+            if rec_ev and ev_end is not None:
+                ev_end.record()
             args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
@@ -813,13 +858,39 @@ def main():
         t_log = time.perf_counter()
         n_log = 0
 
-        run_target_steps = min(total_steps, int(args.max_steps)) if int(args.max_steps) > 0 else total_steps
+        if int(args.max_steps) > 0:
+            run_target_steps = min(total_steps, int(args.max_steps))
+        elif a9_suite_active:
+            run_target_steps = min(total_steps, 200)
+        else:
+            run_target_steps = total_steps
+
+        a9_step_ms: list[float] = []
+        a9_fwd_ms: list[float] = []
+        a9_bwd_ms: list[float] = []
+        a9_opt_ms: list[float] = []
+        a9_loss_gpu = torch.zeros(run_target_steps, dtype=torch.float32, device=device) if a9_suite_active else None
+        if a9_suite_active and device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(device)
+
         while step < run_target_steps:
             ids_bl, cats_bl = loader.next(device)
+            rec_ev = bool(a9_suite_active and (step + 1) > 20)
             clock.start()
-            loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
+            t0_step = time.perf_counter()
+            loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False, rec_ev=rec_ev)
+            if a9_suite_active and device.type == "cuda":
+                torch.cuda.synchronize()
+            dt_step_ms = (time.perf_counter() - t0_step) * 1000.0
             go = clock.stop()
             step += 1
+            if a9_loss_gpu is not None:
+                a9_loss_gpu[step - 1] = loss.detach()
+            if rec_ev and ev_fwd is not None and ev_opt is not None and ev_end is not None:
+                a9_step_ms.append(dt_step_ms)
+                a9_fwd_ms.append(0.0)
+                a9_bwd_ms.append(float(ev_fwd.elapsed_time(ev_opt)))
+                a9_opt_ms.append(float(ev_opt.elapsed_time(ev_end)))
             losses.append(loss)
             n_log += 1
 
@@ -869,6 +940,42 @@ def main():
 
         loader.stop()
         loader = None
+
+        if a9_suite_active and a9_pre is not None and a9_loss_gpu is not None and len(a9_step_ms) > 0:
+            opt_130m = a9_bench_parity.summarize_timed_arrays(
+                a9_step_ms, a9_fwd_ms, a9_bwd_ms, a9_opt_ms, a9_loss_gpu[:step], device, world
+            )
+            opt_130m["shape"] = "130m"
+            opt_130m["rs_overlap"] = bool(opt.use_rs_overlap)
+            opt_130m["num_buckets"] = int(opt._rs_mgr.num_buckets) if opt._rs_mgr is not None else 0
+            opt_130m["layers_per_bucket"] = int(opt._rs_mgr.layers_per_bucket) if opt._rs_mgr is not None else 0
+            comp_130m = a9_bench_parity.compare_pair("130m", a9_pre["base_130m"], opt_130m)
+            a9_bench_parity.emit_a9("shape_130m", comp_130m, rank=rank)
+            all_pairs = {"130m": comp_130m, **a9_pre["pairs"]}
+            table_summary = {
+                sh: {
+                    "before_ms": all_pairs[sh]["before_ms"],
+                    "after_ms": all_pairs[sh]["after_ms"],
+                    "saved_ms": all_pairs[sh]["saved_ms"],
+                    "speedup_x": all_pairs[sh]["speedup_x"],
+                    "step1_dloss": all_pairs[sh]["step1_dloss"],
+                    "max_dloss": all_pairs[sh]["max_dloss"],
+                    "final_dloss": all_pairs[sh]["final_dloss"],
+                    "before_mem_gb": all_pairs[sh]["before_mem_gb"],
+                    "after_mem_gb": all_pairs[sh]["after_mem_gb"],
+                }
+                for sh in ("130m", "300m", "520m", "1.2b")
+                if sh in all_pairs
+            }
+            a9_bench_parity.emit_a9("summary_table", table_summary, rank=rank)
+            if rank == 0:
+                full_rep = {
+                    "unit_nccl_fp32": a9_pre["unit_nccl_fp32"],
+                    "shapes": all_pairs,
+                    "pre_clock_wall_s": a9_pre["pre_clock_wall_s"],
+                }
+                with open(os.path.join(args.out, "a9_report.json"), "w", encoding="utf-8") as f:
+                    json.dump(full_rep, f, indent=2)
 
         meta_end = {
             "variant": "v1_130m",

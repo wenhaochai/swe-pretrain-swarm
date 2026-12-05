@@ -12,6 +12,12 @@ import torch.distributed as dist
 import lexical as LEX
 import sr54_comm_rs
 
+try:
+    torch._dynamo.config.cache_size_limit = max(128, int(torch._dynamo.config.cache_size_limit))
+    torch._dynamo.config.accumulated_cache_size_limit = max(256, int(torch._dynamo.config.accumulated_cache_size_limit))
+except Exception:
+    pass
+
 PE_COEFFS = (
     (8.156554524902461, -22.48329292557795, 15.878769915207462),
     (4.042929935166739, -2.808917465908714, 0.5000178451051316),
@@ -849,16 +855,10 @@ class ShardedInklingMuonH:
             elif not use_dist and gW_full_or_pad is not None and gW_full_or_pad.data_ptr() != self.g_head_sh.data_ptr():
                 self.g_head_sh[:self.head_vocab].copy_(gW_full_or_pad[:self.head_vocab])
 
-            self._rs_mgr.finish_and_scatter_to_g_sh(use_dist=use_dist, is_gloo=is_gloo)
+            sq_muon = self._rs_mgr.finish_and_scatter_to_g_sh(use_dist=use_dist, is_gloo=is_gloo)
 
             # Single fused 8-byte global norm reduction (`[sq_head, sq_muon]`) with zero bulk collectives ahead of it
             sq_head = self.g_head_sh.float().square().sum()
-            sq_muon = torch.zeros((), dtype=torch.float32, device=dev)
-            for key in self.groups:
-                gm = self.g_sh_buf[key].float()
-                if self.has_padding[key]:
-                    gm = gm * self.valid_mask_sh[key]
-                sq_muon = sq_muon + gm.square().sum()
             sq_both = torch.stack((sq_head, sq_muon))
             if use_dist:
                 dist.all_reduce(sq_both, op=dist.ReduceOp.SUM)
