@@ -40,6 +40,34 @@ import inkling_attn_fused as IAF
 import model as M
 import sr62_a11_pipeline as A11
 
+A11.install_into_model(M)
+
+if not hasattr(IAF, "CACHE_STATS"):
+    IAF.CACHE_STATS = {"bounds_hits": 0, "bounds_misses": 0, "far_hits": 0, "far_misses": 0}
+    _orig_iaf_block_bounds = IAF._block_bounds
+    _orig_iaf_far_index = IAF._far_index
+
+    def _spy_block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
+        IAF._ensure_bounds_owner(doc_start, doc_end)
+        key = (int(N), bool(is_sliding), int(window), int(BM), int(BN))
+        if key in IAF._BOUNDS_CACHE:
+            IAF.CACHE_STATS["bounds_hits"] += 1
+        else:
+            IAF.CACHE_STATS["bounds_misses"] += 1
+        return _orig_iaf_block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+
+    def _spy_far_index(doc_start, doc_end, rel_ext):
+        IAF._ensure_bounds_owner(doc_start, doc_end)
+        key = ("far", int(rel_ext))
+        if key in IAF._BOUNDS_CACHE:
+            IAF.CACHE_STATS["far_hits"] += 1
+        else:
+            IAF.CACHE_STATS["far_misses"] += 1
+        return _orig_iaf_far_index(doc_start, doc_end, rel_ext)
+
+    IAF._block_bounds = _spy_block_bounds
+    IAF._far_index = _spy_far_index
+
 
 class _MockStream:
     def __init__(self, n_win: int = 37, T: int = 256, eos_id: int = 7, seed: int = 123):

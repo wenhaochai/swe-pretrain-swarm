@@ -2,13 +2,13 @@
   "submission_sha256": "a855c5ef0629dbc4c4045cbf9fcc152da0ae5e5caf0e428fce47fd6d0dec97bb",
   "prev_unified_smoke_v6_sha256": "f1a0f4b7e619ae69276e8127c6ad9fac8fe435c87e848ad481296eae9c983c5a",
   "prev_part_a_bench200_sha256": "8d5c45746e0722a20b930b91ec6ac8e7b026b604ae96f050cab7097a007fb",
-  "staged_unified_abc_merge_v8_sha256": "00e67997eb923b143d3caddc03216d7257442dc6420a2ce128c3f4705999b3f0",
+  "staged_unified_abc_merge_v8_sha256": "af39244e5e6dbe5c3eeae0c07c25c647f24c69819e15b2d9ffa6d6b4cb0723af",
   "staged_unified_abc_merge_v7_sha256": "f042ba27f8248b232db5da6147be0284b3c8f4a8eb340454188badb3bdaf3802",
   "staged_unified_abc_smoke_v7_sha256": "2403d7ce4a868df63b1b3768652123ca34ff69e468572b65c928c5a44a49c2f4",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
-    "sr-63/kernel-a11-cudagraphs@376e24a44",
-    "sr-64/kernel-a11-startup-compile@ad08fce79"
+    "sr-63/kernel-a11-cudagraphs@4a2232a14",
+    "sr-64/kernel-a11-startup-compile@b1f928f1a"
   ],
-  "notes": "[KERNEL][A11] Unified A+B+C v8 3-way convergence (0-model.py/0-iaf-edit install_into_model + Part B v2.3 stripped sac_full zero-replay + byte-identical Part C v8, inference_mode _version=-2 safe); Job 8 ABBA bench200 queued"
+  "notes": "[KERNEL][A11] Unified A+B+C v8.1 3-way convergence (14/14 0-byte-diff baseline .py files incl. model.py & inkling_attn_fused.py + Part B v2.3 _live_ickpt/sac_full + byte-identical Part C v8.1 + inference_mode _version=-2 safe); Job 8 ABBA bench200 queued"
 }

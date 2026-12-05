@@ -24,6 +24,8 @@ from torch.utils.checkpoint import checkpoint as _torch_ckpt
 import inkling_attn_fused as _IAF
 import inkling_ckpt as _ICKPT
 
+_ORIG_ICKPT = _ICKPT
+
 try:
     import triton as _triton
 except Exception:
@@ -590,15 +592,22 @@ def _use_a5_split(M_mod, blk, hidden_states: torch.Tensor) -> bool:
 
 
 _SAC_FULL_MODES = frozenset(("sac_full", "sac_fa", "sac_mm_ns", "sac_mm", "sac_post", "mlp_only"))
+_SAC_MODE_ATTRS = ("MODE", "CKPT_MODE", "ckpt_mode", "_CKPT_MODE", "_ckpt_mode")
 
 
-def _bump_ickpt_stat(key: str, fallback: Optional[str] = None) -> None:
-    stats = getattr(_ICKPT, "STATS", None)
+def _live_ickpt():
+    if _ICKPT is not _ORIG_ICKPT:
+        return _ICKPT
+    return sys.modules.get("inkling_ckpt", _ICKPT)
+
+
+def _inc_ickpt_stat(ic_mod, *keys: str) -> None:
+    stats = getattr(ic_mod, "STATS", None)
     if isinstance(stats, dict):
-        if key in stats:
-            stats[key] += 1
-        elif fallback is not None and fallback in stats:
-            stats[fallback] += 1
+        for k in keys:
+            if k in stats:
+                stats[k] += 1
+                return
 
 
 def _get_sac_mod():
@@ -607,14 +616,44 @@ def _get_sac_mod():
 
 def _stripped_sac_mod(M_mod):
     """Return stripped fixed-mode `sac_full` module (`sr43_sac_ckpt` or `inkling_ckpt`) when
-    `_ICKPT` omits `_resolve_plan` / `dispatch_block` (`#aad67c1 #33` item 5), else `None`."""
-    if hasattr(_ICKPT, "_resolve_plan") or hasattr(_ICKPT, "dispatch_block"):
+    `inkling_ckpt` omits `_resolve_plan` / `dispatch_block` (`#aad67c1 #33` item 5), else `None`."""
+    ic_mod = _live_ickpt()
+    if hasattr(ic_mod, "_resolve_plan") or hasattr(ic_mod, "dispatch_block"):
         return None
-    if getattr(M_mod, "grad_ckpt", None) is torch.utils.checkpoint.checkpoint:
+    gckpt = getattr(M_mod, "grad_ckpt", None)
+    if gckpt is None or gckpt is _torch_ckpt:
         return None
-    if getattr(_ICKPT, "CKPT_MODE", "sac_full") not in _SAC_FULL_MODES:
-        return None
-    for mod in (_get_sac_mod(), _ICKPT):
+    sac_mod = _get_sac_mod()
+    for holder in (ic_mod, M_mod, sac_mod):
+        if holder is None:
+            continue
+        for attr in _SAC_MODE_ATTRS:
+            val = getattr(holder, attr, None)
+            if isinstance(val, str) and val not in _SAC_FULL_MODES:
+                return None
+    gcode = getattr(gckpt, "__code__", None)
+    if gcode is not None:
+        freevars = getattr(gcode, "co_freevars", ())
+        closure = getattr(gckpt, "__closure__", None) or ()
+        for fname, cell in zip(freevars, closure):
+            if fname in (*_SAC_MODE_ATTRS, "mode"):
+                try:
+                    cval = cell.cell_contents
+                except ValueError:
+                    continue
+                if isinstance(cval, str) and cval not in _SAC_FULL_MODES:
+                    return None
+        g_globals = getattr(gckpt, "__globals__", None)
+        co_names = getattr(gcode, "co_names", ())
+        if isinstance(g_globals, dict):
+            for gname in co_names:
+                if gname in (*_SAC_MODE_ATTRS, "mode") and gname in g_globals:
+                    gval = g_globals[gname]
+                    if isinstance(gval, str) and gval not in _SAC_FULL_MODES:
+                        return None
+        if "split_block" in co_names and "sac_full_block" not in co_names and "sac_mm_ns_block" not in co_names:
+            return None
+    for mod in (sac_mod, ic_mod):
         if mod is not None and hasattr(mod, "sac_full_block"):
             return mod
     return None
@@ -629,10 +668,11 @@ def _set_cg_active_flags(M_mod, active: bool) -> None:
 def _ckpt_supports_split_capture(M_mod, model: nn.Module) -> bool:
     """Return True iff `checkpoint_loop=True` exposes full-attention pre/post split hooks for Super-Segment capture.
     Supports standard `inkling_ckpt`, `sr43_sac_ckpt`, stripped fixed-mode `sac_full` (`#aad67c1 #33` item 5), and `A5`."""
-    if hasattr(_ICKPT, "_pre") and hasattr(_ICKPT, "_post"):
+    ic_mod = _live_ickpt()
+    if hasattr(ic_mod, "_pre") and hasattr(ic_mod, "_post"):
         return True
     stripped_sac = _stripped_sac_mod(M_mod)
-    if stripped_sac is not None and (hasattr(_ICKPT, "_pre") or hasattr(stripped_sac, "sac_full_attn_pre")):
+    if stripped_sac is not None and (hasattr(ic_mod, "_pre") or hasattr(stripped_sac, "sac_full_attn_pre")):
         if hasattr(stripped_sac, "sac_full_attn_post") or (
             hasattr(stripped_sac, "_sac_attn_post_and_residual")
             and hasattr(stripped_sac, "_sac_mlp_norm")
@@ -661,21 +701,22 @@ def _sliding_block_step(
     use_ckpt: bool,
 ) -> tuple[torch.Tensor, list[torch.Tensor]]:
     """Run one sliding `Block` identically to `Inkling2Mini.hidden` (`use_ckpt=False`, `A5`, or `A10` `dispatch_block`/`sac_full`)."""
+    ic_mod = _live_ickpt()
     eff_ckpt = use_ckpt
-    if use_ckpt and hasattr(_ICKPT, "_resolve_plan"):
-        plan = _ICKPT._resolve_plan(M_mod, blk, hidden_states, None)
+    if use_ckpt and hasattr(ic_mod, "_resolve_plan"):
+        plan = ic_mod._resolve_plan(M_mod, blk, hidden_states, None)
         idx = int(getattr(blk, "layer_idx", -1))
         if 0 <= idx < len(plan) and plan[idx] == "direct":
             eff_ckpt = False
-            _bump_ickpt_stat("direct_visits")
+            _inc_ickpt_stat(ic_mod, "direct_visits")
     if eff_ckpt:
-        if hasattr(_ICKPT, "dispatch_block"):
-            new_h, nbr = _ICKPT.dispatch_block(M_mod, blk, hidden_states, normed_blocks, None, meta)
+        if hasattr(ic_mod, "dispatch_block"):
+            new_h, nbr = ic_mod.dispatch_block(M_mod, blk, hidden_states, normed_blocks, None, meta)
         elif (_stripped_sac := _stripped_sac_mod(M_mod)) is not None:
-            _bump_ickpt_stat("custom_visits", fallback="split_visits")
+            _inc_ickpt_stat(ic_mod, "custom_visits", "split_visits")
             new_h, nbr = _stripped_sac.sac_full_block(M_mod, blk, hidden_states, normed_blocks, None, meta)
         elif _use_a5_split(M_mod, blk, hidden_states):
-            _bump_ickpt_stat("split_visits")
+            _inc_ickpt_stat(ic_mod, "split_visits")
             iar2 = getattr(M_mod, "_IAR2", None)
             use_g8 = bool(
                 getattr(M_mod, "G8_ACCUM", False)
@@ -696,14 +737,14 @@ def _sliding_block_step(
                 use_reentrant=False, preserve_rng_state=False,
             )
         else:
-            _bump_ickpt_stat("split_visits")
+            _inc_ickpt_stat(ic_mod, "split_visits")
             q, k, v, rel_states, sinks, q_in = _torch_ckpt(
-                _ICKPT._pre, M_mod, blk, hidden_states, normed_blocks, None, meta,
+                ic_mod._pre, M_mod, blk, hidden_states, normed_blocks, None, meta,
                 use_reentrant=False, preserve_rng_state=False,
             )
-            attn_out = _ICKPT._attn(M_mod, blk, q, k, v, rel_states, sinks, meta)
+            attn_out = ic_mod._attn(M_mod, blk, q, k, v, rel_states, sinks, meta)
             new_h, nbr = _torch_ckpt(
-                _ICKPT._post, M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
+                ic_mod._post, M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
                 use_reentrant=False, preserve_rng_state=False,
             )
     else:
@@ -713,9 +754,9 @@ def _sliding_block_step(
     return new_h, normed_blocks
 
 
-def _resolve_ckpt_layer_mode(M_mod, blk, hidden_states: torch.Tensor) -> str:
-    if hasattr(_ICKPT, "_resolve_plan"):
-        plan = _ICKPT._resolve_plan(M_mod, blk, hidden_states, None)
+def _resolve_ckpt_layer_mode(ic_mod, M_mod, blk, hidden_states: torch.Tensor) -> str:
+    if hasattr(ic_mod, "_resolve_plan"):
+        plan = ic_mod._resolve_plan(M_mod, blk, hidden_states, None)
         idx = int(getattr(blk, "layer_idx", -1))
         if 0 <= idx < len(plan):
             return str(plan[idx])
@@ -731,35 +772,39 @@ def _full_block_pre(
     use_ckpt: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Exact pre-attention half of a full-attention `Block` (`model.py:1094-1120`, `A5`, `A10` SAC, or `inkling_ckpt._pre`)."""
+    ic_mod = _live_ickpt()
     eff_ckpt = use_ckpt
     lmode = "fused_split"
     if use_ckpt:
-        lmode = _resolve_ckpt_layer_mode(M_mod, blk, hidden_states)
+        lmode = _resolve_ckpt_layer_mode(ic_mod, M_mod, blk, hidden_states)
         if lmode == "direct":
             eff_ckpt = False
-            _bump_ickpt_stat("direct_visits")
+            _inc_ickpt_stat(ic_mod, "direct_visits")
     if eff_ckpt:
         if (lmode in _SAC_FULL_MODES or lmode not in ("fused_split", "legacy_split")) and not _use_a5_split(
             M_mod, blk, hidden_states
         ):
-            for _sac_mod in (sys.modules.get("sr43_sac_ckpt"), _SR43_SAC, _ICKPT):
+            for _sac_mod in (sys.modules.get("sr43_sac_ckpt"), _SR43_SAC, ic_mod):
                 if _sac_mod is not None and hasattr(_sac_mod, "sac_full_attn_pre"):
-                    _bump_ickpt_stat("custom_visits")
+                    _inc_ickpt_stat(ic_mod, "custom_visits")
                     return _sac_mod.sac_full_attn_pre(M_mod, blk, hidden_states, normed_blocks, None, meta, mode=lmode)
         if (_stripped_sac := _stripped_sac_mod(M_mod)) is not None:
-            _bump_ickpt_stat("custom_visits", fallback="split_visits")
+            _inc_ickpt_stat(ic_mod, "custom_visits", "split_visits")
+            sac_stats = getattr(_stripped_sac, "SAC_STATS", None)
+            if isinstance(sac_stats, dict) and "sac_full_visits" in sac_stats:
+                sac_stats["sac_full_visits"] += 1
             if hasattr(_stripped_sac, "sac_full_attn_pre"):
                 return _stripped_sac.sac_full_attn_pre(
                     M_mod, blk, hidden_states, normed_blocks, None, meta, mode="sac_full"
                 )
-            return _ICKPT._pre(M_mod, blk, hidden_states, normed_blocks, None, meta)
-        _bump_ickpt_stat("split_visits")
+            return ic_mod._pre(M_mod, blk, hidden_states, normed_blocks, None, meta)
+        _inc_ickpt_stat(ic_mod, "split_visits")
         if _use_a5_split(M_mod, blk, hidden_states):
             return _torch_ckpt(
                 blk._a5_split_pre, hidden_states, normed_blocks, meta, None, None,
                 use_reentrant=False, preserve_rng_state=False,
             )
-        pre_fn = _ICKPT._pre_legacy if (lmode == "legacy_split" and hasattr(_ICKPT, "_pre_legacy")) else _ICKPT._pre
+        pre_fn = ic_mod._pre_legacy if (lmode == "legacy_split" and hasattr(ic_mod, "_pre_legacy")) else ic_mod._pre
         return _torch_ckpt(
             pre_fn, M_mod, blk, hidden_states, normed_blocks, None, meta,
             use_reentrant=False, preserve_rng_state=False,
@@ -802,10 +847,11 @@ def _full_block_post(
     use_ckpt: bool,
 ) -> tuple[torch.Tensor, list[torch.Tensor]]:
     """Exact post-attention half of a full-attention `Block` (`model.py:1124-1159`, `A5`, `A10` SAC, or `inkling_ckpt._post`)."""
+    ic_mod = _live_ickpt()
     eff_ckpt = use_ckpt
     lmode = "fused_split"
     if use_ckpt:
-        lmode = _resolve_ckpt_layer_mode(M_mod, blk, hidden_states)
+        lmode = _resolve_ckpt_layer_mode(ic_mod, M_mod, blk, hidden_states)
         if lmode == "direct":
             eff_ckpt = False
     if eff_ckpt:
@@ -813,7 +859,7 @@ def _full_block_post(
         if (lmode in _SAC_FULL_MODES or lmode not in ("fused_split", "legacy_split")) and not _use_a5_split(
             M_mod, blk, hidden_states
         ):
-            for _cand in (sys.modules.get("sr43_sac_ckpt"), _SR43_SAC, _ICKPT):
+            for _cand in (sys.modules.get("sr43_sac_ckpt"), _SR43_SAC, ic_mod):
                 if _cand is not None and hasattr(_cand, "sac_full_attn_post"):
                     _sac_mod = _cand
                     break
@@ -851,7 +897,7 @@ def _full_block_post(
                 use_reentrant=False, preserve_rng_state=False,
             )
         else:
-            post_fn = _ICKPT._post_legacy if (lmode == "legacy_split" and hasattr(_ICKPT, "_post_legacy")) else _ICKPT._post
+            post_fn = ic_mod._post_legacy if (lmode == "legacy_split" and hasattr(ic_mod, "_post_legacy")) else ic_mod._post
             new_h, nbr = _torch_ckpt(
                 post_fn, M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
                 use_reentrant=False, preserve_rng_state=False,
@@ -1203,10 +1249,11 @@ class GraphedTrunkEngine:
         self.in_flight = False
 
     def _sync_a5_g8_flag(self) -> None:
+        ic_mod = _live_ickpt()
         if hasattr(self.M, "install_a10_g8_bridge") and callable(self.M.install_a10_g8_bridge):
             self.M.install_a10_g8_bridge()
-        if self.use_ckpt and hasattr(_ICKPT, "install_a10_g8_bridge") and callable(_ICKPT.install_a10_g8_bridge):
-            _ICKPT.install_a10_g8_bridge()
+        if self.use_ckpt and hasattr(ic_mod, "install_a10_g8_bridge") and callable(ic_mod.install_a10_g8_bridge):
+            ic_mod.install_a10_g8_bridge()
         if hasattr(self.M, "_G8_LIVE"):
             self.M._G8_LIVE = bool(
                 getattr(self.M, "G8_ACCUM", False)
@@ -1644,8 +1691,9 @@ class GraphedTrunkEngine:
 
 
 def _clear_a10_plan_caches() -> None:
-    if hasattr(_ICKPT, "_PLAN_CACHE") and isinstance(_ICKPT._PLAN_CACHE, dict):
-        _ICKPT._PLAN_CACHE.clear()
+    ic_mod = _live_ickpt()
+    if hasattr(ic_mod, "_PLAN_CACHE") and isinstance(ic_mod._PLAN_CACHE, dict):
+        ic_mod._PLAN_CACHE.clear()
     sac_mod = _get_sac_mod()
     if sac_mod is not None and hasattr(sac_mod, "_SAC_PLAN_CACHE") and isinstance(sac_mod._SAC_PLAN_CACHE, dict):
         sac_mod._SAC_PLAN_CACHE.clear()
@@ -1669,16 +1717,17 @@ def install_graphed_trunk(
         return None
     prepare_compile_cache(64)
     _set_cg_active_flags(M_mod, True)
-    if hasattr(_ICKPT, "_torch_ckpt") and not getattr(_ICKPT, "_sr63_patched_torch_ckpt", False):
-        orig_ckpt = _ICKPT._torch_ckpt
+    ic_mod = _live_ickpt()
+    if hasattr(ic_mod, "_torch_ckpt") and not getattr(ic_mod, "_sr63_patched_torch_ckpt", False):
+        orig_ckpt = ic_mod._torch_ckpt
 
         def _graphsafe_ckpt(fn, *args, **kw):
             kw.setdefault("preserve_rng_state", False)
             return orig_ckpt(fn, *args, **kw)
 
-        _ICKPT._sr63_orig_torch_ckpt = orig_ckpt
-        _ICKPT._torch_ckpt = _graphsafe_ckpt
-        _ICKPT._sr63_patched_torch_ckpt = True
+        ic_mod._sr63_orig_torch_ckpt = orig_ckpt
+        ic_mod._torch_ckpt = _graphsafe_ckpt
+        ic_mod._sr63_patched_torch_ckpt = True
     try:
         engine = GraphedTrunkEngine(M_mod, model, opt, N_micro=N_micro, eos_id=eos_id)
         engine.capture(
@@ -1749,10 +1798,11 @@ def uninstall_graphed_trunk(model: nn.Module, opt=None) -> None:
         delattr(eff_opt, "_orig_zero_grads")
         delattr(eff_opt, "_sr63_patched_zero_grads")
         eff_opt.zero_grads()
-    if getattr(_ICKPT, "_sr63_patched_torch_ckpt", False):
-        _ICKPT._torch_ckpt = _ICKPT._sr63_orig_torch_ckpt
-        delattr(_ICKPT, "_sr63_orig_torch_ckpt")
-        delattr(_ICKPT, "_sr63_patched_torch_ckpt")
+    for _ic_cand in (_live_ickpt(), _ICKPT):
+        if _ic_cand is not None and getattr(_ic_cand, "_sr63_patched_torch_ckpt", False):
+            _ic_cand._torch_ckpt = _ic_cand._sr63_orig_torch_ckpt
+            delattr(_ic_cand, "_sr63_orig_torch_ckpt")
+            delattr(_ic_cand, "_sr63_patched_torch_ckpt")
     if engine is not None:
         was_cuda = engine.device.type == "cuda"
         if hasattr(engine, "M") and engine.M is not None:
