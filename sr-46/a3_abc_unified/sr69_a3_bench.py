@@ -248,7 +248,7 @@ def _one(shape, layout: str, device: torch.device) -> dict:
     A.A3_PARTC_BWD = True
     A.A3_BWD_EMPTY = True
     _SR20.ENABLE_SR20_A3 = True
-    _SR20.ENABLE_FULL_QSR_FUSE = True
+    _SR20.ENABLE_FULL_QSR_FUSE = False
     F._BOUNDS_CACHE.clear()
     F._BOUNDS_OWNER = (None, None, -1, -1)
     F._GL_STATE.clear()

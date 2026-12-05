@@ -47,7 +47,7 @@ _SCONV_CACHE: dict[tuple[int, tuple[int, ...]], dict] = {}
 SUITE_MODES = [
     # (mode_name, far_inplace, partb_fused, partc_on, reset_compile)
     ("g1_base", False, False, False, True),
-    ("part_abc", True, True, True, True),
+    ("part_abc", True, True, True, False),
 ]
 
 
@@ -59,7 +59,7 @@ def set_a3_mode(far_inplace: bool, partb_fused: bool, partc_on: bool = True) -> 
     A.A3_BWD_EMPTY = True
     A.FAR_PACK_GQA = None
     _SR20.ENABLE_SR20_A3 = bool(partc_on)
-    _SR20.ENABLE_FULL_QSR_FUSE = bool(partc_on)
+    _SR20.ENABLE_FULL_QSR_FUSE = False
     F_attn._BOUNDS_CACHE.clear()
     F_attn._BOUNDS_OWNER = (None, None, -1, -1)
 
