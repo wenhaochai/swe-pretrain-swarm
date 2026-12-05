@@ -1116,6 +1116,8 @@ class ShardedInklingMuonH:
                 sq_muon = self._rs_mgr.finish_and_scatter_to_g_sh(use_dist=use_dist, is_gloo=is_gloo)
                 if use_dist:
                     dist.all_reduce(sq_muon, op=dist.ReduceOp.SUM, group=self.pg_ctrl)
+                    if aux_ar_buf is not None:
+                        aux_ar_work = dist.all_reduce(aux_ar_buf, op=dist.ReduceOp.AVG, group=self.pg_ctrl, async_op=True)
                 gnorm_muon = sq_muon.sqrt()
                 stats["gnorm_muon"] = gnorm_muon
                 clip_muon = torch.clamp(self.mgn / gnorm_muon.clamp(min=1e-12), max=1.0)
@@ -1146,20 +1148,23 @@ class ShardedInklingMuonH:
                         adam_lr=adam_lr, b1=self.b1, b2_eff=b2_head_eff, stats=stats
                     )
                     zero1_adam_stepped = True
+                    if use_dist and aux_ar_buf is not None:
+                        aux_ar_work = dist.all_reduce(aux_ar_buf, op=dist.ReduceOp.AVG, group=self.pg_ctrl, async_op=True)
                 elif use_dist:
                     adam_work = dist.all_reduce(self.adam_flat_buf, op=dist.ReduceOp.AVG, group=self.pg_adam, async_op=True)
                     if aux_ar_buf is not None:
-                        aux_ar_work = dist.all_reduce(aux_ar_buf, op=dist.ReduceOp.AVG, async_op=True)
+                        aux_ar_work = dist.all_reduce(aux_ar_buf, op=dist.ReduceOp.AVG, group=self.pg_ctrl, async_op=True)
         else:
             for key in self.groups:
                 if key not in self.g_tot_buf:
                     tot = len(self.padded_idx[key])
                     self.g_tot_buf[key] = torch.zeros((tot, key[0], key[1]), dtype=torch.float32, device=dev)
 
-            if use_dist and not use_z1:
+            if use_dist:
                 if aux_ar_buf is not None:
-                    aux_ar_work = dist.all_reduce(aux_ar_buf, op=dist.ReduceOp.AVG, async_op=True)
-                adam_work = dist.all_reduce(self.adam_flat_buf, op=dist.ReduceOp.AVG, group=self.pg_adam, async_op=True)
+                    aux_ar_work = dist.all_reduce(aux_ar_buf, op=dist.ReduceOp.AVG, group=self.pg_ctrl, async_op=True)
+                if not use_z1:
+                    adam_work = dist.all_reduce(self.adam_flat_buf, op=dist.ReduceOp.AVG, group=self.pg_adam, async_op=True)
 
             # 2. Pack FP32 trunk grads into canonical `(min(r, c), max(r, c))` `reduce_scatter` buffers
             for key, idx in self.groups.items():

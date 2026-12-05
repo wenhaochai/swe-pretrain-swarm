@@ -707,10 +707,14 @@ def main():
                         if p.grad is not None:
                             fv.copy_(p.grad)
                         p.grad = fv
-                if getattr(opt, "use_rs_overlap", False):
+                if getattr(opt, "pg_ctrl", None) is not None:
+                    mtp_work = dist.all_reduce(
+                        mtp_flat_buf, op=dist.ReduceOp.AVG, group=opt.pg_ctrl, async_op=True
+                    )
+                elif getattr(opt, "use_rs_overlap", False):
                     aux_ar_buf = mtp_flat_buf
                 else:
-                    mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, group=opt.pg_ctrl, async_op=True)
+                    mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
 
             gW_src_for_gloo = gW_acc if (n_micro > 1) else ce_ws.gW_fp32_pad
             st = opt.step(

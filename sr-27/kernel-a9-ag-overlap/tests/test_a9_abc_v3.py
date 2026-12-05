@@ -131,7 +131,7 @@ def _worker(rank: int, world: int, init_file: str):
             hw1 = [dist.all_reduce(gW1, op=dist.ReduceOp.AVG, async_op=True)]
             st1 = opt_v1.step(0.015, 0.006, gW1, hw1, mom_cd_frac=0.1 * step, batch_mult=1.0)
 
-            # Unified ABC step (with backward hooks armed!)
+            # Unified ABC step (with backward hooks armed + `aux_ar_buf` MTP reduction check!)
             opt_abc.zero_grads()
             opt_abc.begin_backward_comm()
             h2 = m_abc.hidden(ids)
@@ -141,7 +141,14 @@ def _worker(rank: int, world: int, init_file: str):
             gW2 = torch.zeros_like(opt_abc.head_act_pad, dtype=torch.float32)
             gW2[:76] = (2.0 * logits2.detach().t() @ h2.detach().float()) / float(logits2.numel())
             hw2 = [dist.all_reduce(gW2, op=dist.ReduceOp.AVG, async_op=True)]
-            st2 = opt_abc.step(0.015, 0.006, gW2, hw2, mom_cd_frac=0.1 * step, batch_mult=1.0)
+            aux_buf = torch.full((16,), float(rank + step), dtype=torch.float32)
+            st2 = opt_abc.step(
+                0.015, 0.006, gW2, hw2, mom_cd_frac=0.1 * step, batch_mult=1.0, aux_ar_buf=aux_buf
+            )
+            expected_aux = sum(float(r + step) for r in range(world)) / float(world)
+            assert float((aux_buf - expected_aux).abs().max().item()) <= 1e-6, (
+                f"Step {step} aux_ar_buf was not all-reduced: got {aux_buf[0].item()} vs {expected_aux}"
+            )
 
             opt_v1.update_swa(include_late=(step >= 2))
             opt_abc.update_swa(include_late=(step >= 2))
