@@ -484,6 +484,13 @@ def main():
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
         if args.compile and device.type == "cuda":
+            torch._dynamo.config.cache_size_limit = max(
+                128, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
+            )
+            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+                torch._dynamo.config.accumulated_cache_size_limit = max(
+                    512, int(torch._dynamo.config.accumulated_cache_size_limit)
+                )
             M.compile_blocks()
             OZ.compile_optim_helpers()
 
