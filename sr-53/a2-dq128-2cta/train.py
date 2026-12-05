@@ -121,7 +121,12 @@ def parse():
     ap.add_argument(
         "--a2_mode",
         default=os.environ.get("INK_A2_MODE", "a2"),
-        choices=["a2", "gd_g1h128", "gd_joint_opt", "dq_2cta_hp1", "dq_2cta_hp2", "dq_2cta_hp4"],
+        choices=[
+            "a2", "gd_g1h128", "gd_joint_opt",
+            "dq_2cta_hp1", "dq_2cta_hp2", "dq_2cta_hp4",
+            "dq_pipe_hp1", "dq_pipe_hp2", "dq_pipe_hp4",
+            "dq_tma_hp1", "dq_tma_hp2", "dq_tma_hp4",
+        ],
         help="HD=128 band-attention candidate set ('a2' enables Area A2 candidates; 'gd_g1h128' is Rule 12 baseline).",
     )
     ap.add_argument(
@@ -134,7 +139,13 @@ def parse():
         "--a2_parity_200",
         type=int,
         default=int(os.environ.get("INK_A2_PARITY_200", "0")),
-        help="1 = run back-to-back gd_g1h128 and a2 from seed 0 for max_steps on the same node and compare.",
+        help="1 = run 4-arm (gd_g1h128, a2, a2, gd_g1h128) x parity_steps ABBA from seed 0 on the same node.",
+    )
+    ap.add_argument(
+        "--parity_steps",
+        type=int,
+        default=int(os.environ.get("INK_PARITY_STEPS", "200")),
+        help="Steps per arm in --a2_parity_200 4-arm ABBA harness (default 200).",
     )
     ap.add_argument(
         "--kernel_set",
@@ -424,6 +435,31 @@ def _median_steady_ms(ms_list: list[float], warmup_skip: int = 20) -> float:
     return float(statistics.median(tail))
 
 
+def _resolve_iaf_fn(op: str, fn_name: str):
+    if hasattr(IAF, fn_name):
+        return getattr(IAF, fn_name)
+    for impl in IAF._GL_IMPLS.get(op, ()):
+        if impl is not None and impl.__name__ == fn_name:
+            return impl
+    for _, ef in IAF._A2_EXTRA_CANDS.get(op, ()):
+        if ef.__name__ == fn_name:
+            return ef
+    raise KeyError(f"Cannot resolve IAF function {fn_name!r} for op={op!r}")
+
+
+def _sync_gl_picks_from_rank0(rank: int, world: int) -> dict:
+    """Broadcast rank 0's picked `_GL_STATE` callables so all 8 ranks execute identical kernel binaries."""
+    ser = [None]
+    if rank == 0:
+        ser[0] = [(k, fn.__name__) for k, fn in IAF._GL_STATE.items()]
+    if world > 1:
+        dist.broadcast_object_list(ser, src=0)
+    synced = {k: _resolve_iaf_fn(k[0], fname) for k, fname in (ser[0] or [])}
+    IAF._GL_STATE.clear()
+    IAF._GL_STATE.update(synced)
+    return dict(synced)
+
+
 def main():
     t_proc0 = time.perf_counter()
     args = parse()
@@ -469,6 +505,7 @@ def main():
     stream = None
     loader = None
     logf = None
+    clean_exit = False
     end_of_log_lines: list[str] = []
     try:
         ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
@@ -500,20 +537,26 @@ def main():
         )
         a2_verify_metrics = None
         if run_verify:
-            ok_flag = [True]
+            ok_flag = [True, None]
             if rank == 0:
-                v_ok, v_lines, a2_verify_metrics = A2V.run_a2_verify(device)
-                ok_flag[0] = bool(v_ok)
-                for ln in v_lines:
-                    print(ln, flush=True)
-                    end_of_log_lines.append(ln)
-                os.makedirs(args.out, exist_ok=True)
-                with open(os.path.join(args.out, "a2_verify.json"), "w", encoding="utf-8") as vf:
-                    json.dump(a2_verify_metrics, vf, indent=2)
+                try:
+                    v_ok, v_lines, a2_verify_metrics = A2V.run_a2_verify(device)
+                    ok_flag[0] = bool(v_ok)
+                    for ln in v_lines:
+                        print(ln, flush=True)
+                        end_of_log_lines.append(ln)
+                    os.makedirs(args.out, exist_ok=True)
+                    with open(os.path.join(args.out, "a2_verify.json"), "w", encoding="utf-8") as vf:
+                        json.dump(a2_verify_metrics, vf, indent=2)
+                except Exception:
+                    import traceback
+                    ok_flag = [False, traceback.format_exc()]
             if world > 1:
                 dist.broadcast_object_list(ok_flag, src=0)
             if not ok_flag[0]:
-                raise RuntimeError("Area A2 fp32 unit verification failed; see [A2 UNIT] / [A2 LADDER] lines above.")
+                raise RuntimeError(
+                    f"Area A2 fp32 unit verification failed; err={ok_flag[1] or 'see [A2 UNIT] / [A2 LADDER] lines above'}"
+                )
             gc.collect()
             torch.cuda.empty_cache()
 
@@ -851,6 +894,7 @@ def main():
                 IAF.set_a2_attn_mode("gd_g1h128")
                 run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
                 torch.cuda.synchronize()
+                _sync_gl_picks_from_rank0(rank, world)
                 _set_rank_rng(args.seed, rank, True)
                 l_g1, _, _, _ = run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
                 t_a1 = []
@@ -867,6 +911,7 @@ def main():
                 IAF.set_a2_attn_mode(args.a2_mode)
                 run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
                 torch.cuda.synchronize()
+                _sync_gl_picks_from_rank0(rank, world)
                 _set_rank_rng(args.seed, rank, True)
                 l_a2, _, _, _ = run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
                 t_b = []
@@ -883,6 +928,7 @@ def main():
                 IAF.set_a2_attn_mode("gd_g1h128")
                 run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
                 torch.cuda.synchronize()
+                _sync_gl_picks_from_rank0(rank, world)
                 t_a2 = []
                 for _ in range(3):
                     torch.cuda.synchronize()
@@ -895,6 +941,7 @@ def main():
                 IAF.set_a2_attn_mode(args.a2_mode)
                 run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
                 torch.cuda.synchronize()
+                _sync_gl_picks_from_rank0(rank, world)
 
                 loss_pair = torch.stack([l_g1.float(), l_a2.float()])
                 if world > 1:
@@ -923,6 +970,8 @@ def main():
             else:
                 run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
                 torch.cuda.synchronize()
+                if kernel_set == "gd_joint_opt":
+                    _sync_gl_picks_from_rank0(rank, world)
 
             model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
             mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
@@ -938,113 +987,228 @@ def main():
             torch.cuda.reset_peak_memory_stats(device)
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
-        # Optional Arm 1 (pre-clock gd_g1h128 baseline) when --a2_parity_200 1
-        base_arm = None
+        # Optional 4-arm (gd_g1h128, a2, a2, gd_g1h128) x parity_steps ABBA harness when --a2_parity_200 1
+        ab4_parity = None
         if int(args.a2_parity_200) > 0 and device.type == "cuda" and init_sd is not None:
-            assert int(args.max_steps) > 0, "--a2_parity_200 1 requires --max_steps > 0 (e.g. --max_steps 200)"
-            IAF.set_a2_attn_mode("gd_g1h128")
+            p_steps = min(total_steps, max(1, int(args.parity_steps)))
             warm_l0 = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             wb_ids, wb_cats = warm_l0.next(device)
             warm_l0.stop()
-            run_step(wb_ids, wb_cats, step_1idx=1, zero_lr=True)
-            torch.cuda.synchronize()
-            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
-            opt = _make_main_opt()
-            mtp_opt = _make_mtp_opt()
-            mtp_flat_buf.zero_()
-            for fv, p in zip(mtp_flat_views, mtp_params):
-                p.grad = fv
-            if gW_acc is not None:
-                gW_acc.zero_()
-            head_works.clear()
-            gc.collect()
-            torch.cuda.empty_cache()
-            torch.cuda.reset_peak_memory_stats(device)
-            if world > 1:
-                dist.barrier()
-            _set_rank_rng(args.seed, rank, True)
 
-            arm1_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
-            model.train()
-            arm1_losses_local: list[torch.Tensor] = []
-            arm1_ms_local: list[float] = []
+            picks_by_mode: dict[str, dict] = {}
+            for m_warm in ("gd_g1h128", args.a2_mode):
+                if m_warm in picks_by_mode:
+                    continue
+                IAF.set_a2_attn_mode(m_warm)
+                run_step(wb_ids, wb_cats, step_1idx=1, zero_lr=True)
+                torch.cuda.synchronize()
+                picks_by_mode[m_warm] = _sync_gl_picks_from_rank0(rank, world)
+            del wb_ids, wb_cats
+
+            def _reset_for_arm(mode_name: str):
+                nonlocal opt, mtp_opt
+                IAF.set_a2_attn_mode(mode_name)
+                IAF._GL_STATE.update(picks_by_mode[mode_name])
+                model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
+                mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+                opt = _make_main_opt()
+                mtp_opt = _make_mtp_opt()
+                mtp_flat_buf.zero_()
+                for fv, p in zip(mtp_flat_views, mtp_params):
+                    p.grad = fv
+                if gW_acc is not None:
+                    gW_acc.zero_()
+                head_works.clear()
+                gc.collect()
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats(device)
+                if world > 1:
+                    dist.barrier()
+                _set_rank_rng(args.seed, rank, True)
+
+            arm_seq = ("gd_g1h128", args.a2_mode, args.a2_mode, "gd_g1h128")
+            arm_records: list[dict] = []
             seg_switch_dloss = None
-            folded_keys_arm1 = None
+            folded_keys_base = None
+            folded_keys_cand = None
 
-            for s_idx in range(1, stop_steps + 1):
-                t_it0 = time.perf_counter()
-                ids_bl, cats_bl = arm1_loader.next(device)
-                loss_b, _, _, _ = run_step(ids_bl, cats_bl, step_1idx=s_idx, zero_lr=False)
-                dt_ms_b = (time.perf_counter() - t_it0) * 1000.0
-                arm1_losses_local.append(loss_b.detach().float())
-                arm1_ms_local.append(dt_ms_b)
-                if rank == 0 and (s_idx <= 3 or s_idx % args.log_every == 0 or s_idx == stop_steps):
+            for arm_idx, arm_mode in enumerate(arm_seq):
+                _reset_for_arm(arm_mode)
+                arm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+                model.train()
+                arm_losses_local: list[torch.Tensor] = []
+                arm_ms_local: list[float] = []
+
+                for s_idx in range(1, p_steps + 1):
+                    ids_bl, cats_bl = arm_loader.next(device)
+                    torch.cuda.synchronize()
+                    t_it0 = time.perf_counter()
+                    loss_b, _, _, _ = run_step(ids_bl, cats_bl, step_1idx=s_idx, zero_lr=False)
+                    torch.cuda.synchronize()
+                    dt_ms_b = (time.perf_counter() - t_it0) * 1000.0
+                    arm_losses_local.append(loss_b.detach().float())
+                    arm_ms_local.append(dt_ms_b)
+                    if rank == 0 and (s_idx <= 3 or s_idx % args.log_every == 0 or s_idx == p_steps):
+                        print(
+                            json.dumps(
+                                {
+                                    "arm_idx": arm_idx,
+                                    "arm": arm_mode,
+                                    "step": s_idx,
+                                    "loss_r0": round(float(loss_b.item()), 6),
+                                    "dt_ms_r0": round(dt_ms_b, 2),
+                                }
+                            ),
+                            flush=True,
+                        )
+                    if s_idx == min(20, p_steps) and arm_idx in (0, 1):
+                        sd20 = opt.export_folded_eval_state_dict(use_ema_slow=False)
+                        if rank == 0 and sd20 is not None:
+                            if arm_idx == 0:
+                                folded_keys_base = sorted(sd20.keys())
+                            else:
+                                folded_keys_cand = sorted(sd20.keys())
+                        del sd20
+
+                if arm_idx == 0:
+                    # Live segment-boundary switch check (gd_g1h128 -> a2) on next batch with zero_lr
+                    sw_ids, sw_cats = arm_loader.next(device)
+                    rng_cpu_st = torch.get_rng_state()
+                    rng_gpu_st = torch.cuda.get_rng_state(device)
+                    sw_l_g1, _, _, _ = run_step(sw_ids, sw_cats, step_1idx=p_steps + 1, zero_lr=True)
+                    IAF.set_a2_attn_mode(args.a2_mode)
+                    IAF._GL_STATE.update(picks_by_mode[args.a2_mode])
+                    torch.set_rng_state(rng_cpu_st)
+                    torch.cuda.set_rng_state(rng_gpu_st, device)
+                    sw_l_a2, _, _, _ = run_step(sw_ids, sw_cats, step_1idx=p_steps + 1, zero_lr=True)
+                    sw_pair = torch.stack([sw_l_g1.float(), sw_l_a2.float()])
+                    if world > 1:
+                        dist.all_reduce(sw_pair, op=dist.ReduceOp.AVG)
+                    seg_switch_dloss = abs(float(sw_pair[1].item()) - float(sw_pair[0].item()))
+                    del sw_ids, sw_cats
+
+                arm_loader.stop()
+                t_loss_b = torch.stack(arm_losses_local)
+                t_ms_b = torch.tensor(arm_ms_local, dtype=torch.float32, device=device)
+                t_mem_b = torch.tensor(
+                    [torch.cuda.max_memory_allocated(device) / (2 ** 30)], dtype=torch.float32, device=device
+                )
+                if world > 1:
+                    dist.all_reduce(t_loss_b, op=dist.ReduceOp.AVG)
+                    dist.all_reduce(t_ms_b, op=dist.ReduceOp.MAX)
+                    dist.all_reduce(t_mem_b, op=dist.ReduceOp.MAX)
+                ls_list = [float(x) for x in t_loss_b.cpu().tolist()]
+                ms_list = [float(x) for x in t_ms_b.cpu().tolist()]
+                med_ms = _median_steady_ms(ms_list, warmup_skip=20)
+                pk_mem = round(float(t_mem_b[0].item()), 2)
+                arm_records.append(
+                    {
+                        "arm_idx": arm_idx,
+                        "mode": arm_mode,
+                        "losses": ls_list,
+                        "ms_rank_max": ms_list,
+                        "median_ms": med_ms,
+                        "peak_mem_gb": pk_mem,
+                    }
+                )
+                if rank == 0:
+                    picks_str = sorted(f"{k[0]}{k[1:3]}:{fn.__name__}" for k, fn in picks_by_mode[arm_mode].items())
                     print(
-                        json.dumps({"arm": "gd_g1h128", "step": s_idx, "dt_ms_r0": round(dt_ms_b, 2)}),
+                        f"[A2 ABBA ARM {arm_idx} {arm_mode}] median_ms={med_ms:.2f} "
+                        f"loss@1={ls_list[0]:.6f} loss@{p_steps}={ls_list[-1]:.6f} mem={pk_mem:.2f}GiB picks={picks_str}",
                         flush=True,
                     )
-                if s_idx == min(20, stop_steps):
-                    # Verify checkpoint keys & live segment-boundary kernel switch at step 20
-                    sd20 = opt.export_folded_eval_state_dict(use_ema_slow=False)
-                    if rank == 0 and sd20 is not None:
-                        folded_keys_arm1 = sorted(sd20.keys())
-                    del sd20
 
-            # Test live segment-boundary switch from gd_g1h128 -> a2 on next batch with zero_lr
-            sw_ids, sw_cats = arm1_loader.next(device)
-            arm1_loader.stop()
-            rng_cpu_st = torch.get_rng_state()
-            rng_gpu_st = torch.cuda.get_rng_state(device)
-            sw_l_g1, _, _, _ = run_step(sw_ids, sw_cats, step_1idx=stop_steps + 1, zero_lr=True)
-            IAF.set_a2_attn_mode(args.a2_mode)
-            run_step(sw_ids, sw_cats, step_1idx=stop_steps + 1, zero_lr=True)
-            torch.set_rng_state(rng_cpu_st)
-            torch.cuda.set_rng_state(rng_gpu_st, device)
-            sw_l_a2, _, _, _ = run_step(sw_ids, sw_cats, step_1idx=stop_steps + 1, zero_lr=True)
-            sw_pair = torch.stack([sw_l_g1.float(), sw_l_a2.float()])
-            if world > 1:
-                dist.all_reduce(sw_pair, op=dist.ReduceOp.AVG)
-            seg_switch_dloss = abs(float(sw_pair[1].item()) - float(sw_pair[0].item()))
-
-            t_loss_b = torch.stack(arm1_losses_local)
-            t_ms_b = torch.tensor(arm1_ms_local, dtype=torch.float32, device=device)
-            t_mem_b = torch.tensor([torch.cuda.max_memory_allocated(device) / (2 ** 30)], dtype=torch.float32, device=device)
-            if world > 1:
-                dist.all_reduce(t_loss_b, op=dist.ReduceOp.AVG)
-                dist.all_reduce(t_ms_b, op=dist.ReduceOp.MAX)
-                dist.all_reduce(t_mem_b, op=dist.ReduceOp.MAX)
-            base_arm = {
-                "losses": [float(x) for x in t_loss_b.cpu().tolist()],
-                "ms_rank_max": [float(x) for x in t_ms_b.cpu().tolist()],
-                "median_ms": _median_steady_ms([float(x) for x in t_ms_b.cpu().tolist()], warmup_skip=20),
-                "peak_mem_gb": round(float(t_mem_b[0].item()), 2),
+            b0, c0, c1, b1 = arm_records[0], arm_records[1], arm_records[2], arm_records[3]
+            ms_before = 0.5 * (b0["median_ms"] + b1["median_ms"])
+            ms_after = 0.5 * (c0["median_ms"] + c1["median_ms"])
+            sp_abba = ms_before / max(1e-6, ms_after)
+            rerun_base_diffs = [abs(b0["losses"][i] - b1["losses"][i]) for i in range(p_steps)]
+            rerun_cand_diffs = [abs(c0["losses"][i] - c1["losses"][i]) for i in range(p_steps)]
+            c0b0_diffs = [c0["losses"][i] - b0["losses"][i] for i in range(p_steps)]
+            c1b1_diffs = [c1["losses"][i] - b1["losses"][i] for i in range(p_steps)]
+            all4_pairs = [
+                [ci["losses"][i] - bj["losses"][i] for i in range(p_steps)]
+                for ci in (c0, c1)
+                for bj in (b0, b1)
+            ]
+            step1_max4 = max(abs(p[0]) for p in all4_pairs)
+            max_abs_c0b0 = max(abs(x) for x in c0b0_diffs)
+            max_abs_c1b1 = max(abs(x) for x in c1b1_diffs)
+            max_abs_all4 = max(max(abs(x) for x in p) for p in all4_pairs)
+            min_abs_pair_max = min(max(abs(x) for x in p) for p in all4_pairs)
+            keys_ok_ab = (folded_keys_base is not None and folded_keys_base == folded_keys_cand)
+            ab4_parity = {
+                "protocol": "(gd_g1h128, cand, cand, gd_g1h128)",
+                "baseline_mode": "gd_g1h128",
+                "candidate_mode": args.a2_mode,
+                "steps_per_arm": p_steps,
+                "median_ms_base_arms": [round(b0["median_ms"], 2), round(b1["median_ms"], 2)],
+                "median_ms_cand_arms": [round(c0["median_ms"], 2), round(c1["median_ms"], 2)],
+                "ms_step_before": round(ms_before, 2),
+                "ms_step_after": round(ms_after, 2),
+                "speedup_x": round(sp_abba, 4),
+                "delta_ms_step": round(ms_after - ms_before, 2),
+                "step1_abs_dloss": step1_max4,
+                "max_abs_dloss_c0b0": round(max_abs_c0b0, 6),
+                "max_abs_dloss_c1b1": round(max_abs_c1b1, 6),
+                "min_pair_max_abs_dloss": round(min_abs_pair_max, 6),
+                "max_abs_dloss_all4": round(max_abs_all4, 6),
+                "rerun_base_max_dloss": round(max(rerun_base_diffs), 6),
+                "rerun_cand_max_dloss": round(max(rerun_cand_diffs), 6),
+                "final_dloss_c0b0": round(c0b0_diffs[-1], 6),
+                "final_dloss_c1b1": round(c1b1_diffs[-1], 6),
+                "rerun_base_final_dloss": round(b1["losses"][-1] - b0["losses"][-1], 6),
+                "rerun_cand_final_dloss": round(c1["losses"][-1] - c0["losses"][-1], 6),
+                "final_losses_base": [round(b0["losses"][-1], 6), round(b1["losses"][-1], 6)],
+                "final_losses_cand": [round(c0["losses"][-1], 6), round(c1["losses"][-1], 6)],
+                "peak_mem_gb_base": max(b0["peak_mem_gb"], b1["peak_mem_gb"]),
+                "peak_mem_gb_cand": max(c0["peak_mem_gb"], c1["peak_mem_gb"]),
                 "seg_switch_abs_dloss": seg_switch_dloss,
-                "folded_keys": folded_keys_arm1,
+                "ckpt_keys_identical": keys_ok_ab,
+                "picks_base": {str(k): fn.__name__ for k, fn in picks_by_mode["gd_g1h128"].items()},
+                "picks_cand": {str(k): fn.__name__ for k, fn in picks_by_mode[args.a2_mode].items()},
             }
+            if rank == 0:
+                p_line = (
+                    f"[A2 PARITY200 ABBA {shape_used}] gd_g1h128={ab4_parity['ms_step_before']:.2f}ms "
+                    f"{ab4_parity['median_ms_base_arms']} -> {args.a2_mode}={ab4_parity['ms_step_after']:.2f}ms "
+                    f"{ab4_parity['median_ms_cand_arms']} ({ab4_parity['speedup_x']:.3f}x, {ab4_parity['delta_ms_step']:+.2f}ms) | "
+                    f"step1_|dL|={ab4_parity['step1_abs_dloss']:.2e} "
+                    f"cand_vs_base_max_|dL|=[{ab4_parity['min_pair_max_abs_dloss']:.4f}..{ab4_parity['max_abs_dloss_all4']:.4f}] "
+                    f"rerun_band=[base:{ab4_parity['rerun_base_max_dloss']:.4f}, cand:{ab4_parity['rerun_cand_max_dloss']:.4f}] | "
+                    f"final_dL=({ab4_parity['final_dloss_c0b0']:+.4f}, {ab4_parity['final_dloss_c1b1']:+.4f}) "
+                    f"rerun_final=({ab4_parity['rerun_base_final_dloss']:+.4f}, {ab4_parity['rerun_cand_final_dloss']:+.4f}) | "
+                    f"mem={ab4_parity['peak_mem_gb_base']:.2f}->{ab4_parity['peak_mem_gb_cand']:.2f}GiB "
+                    f"seg_sw_|dL|={ab4_parity['seg_switch_abs_dloss']:.2e} ckpt_keys_ok={keys_ok_ab}"
+                )
+                print(p_line, flush=True)
+                end_of_log_lines.append(p_line)
+                os.makedirs(args.out, exist_ok=True)
+                with open(os.path.join(args.out, "ab_parity200.json"), "w", encoding="utf-8") as af:
+                    json.dump(
+                        {
+                            "summary": ab4_parity,
+                            "arms": [
+                                {
+                                    "arm_idx": r["arm_idx"],
+                                    "mode": r["mode"],
+                                    "median_ms": round(r["median_ms"], 2),
+                                    "peak_mem_gb": r["peak_mem_gb"],
+                                    "losses": [round(x, 6) for x in r["losses"]],
+                                    "ms_rank_max": [round(x, 2) for x in r["ms_rank_max"]],
+                                }
+                                for r in arm_records
+                            ],
+                        },
+                        af,
+                        indent=2,
+                    )
 
-            # Reset completely for Arm 2 (candidate a2_mode) from exact seed
-            IAF.set_a2_attn_mode(args.a2_mode)
-            run_step(wb_ids, wb_cats, step_1idx=1, zero_lr=True)
-            torch.cuda.synchronize()
-            del wb_ids, wb_cats, sw_ids, sw_cats
-            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+            # Reset cleanly to candidate a2_mode for the clocked checkpoint + judge scoring loop
+            _reset_for_arm(args.a2_mode)
             del init_sd, init_mtp_sd
             init_sd = init_mtp_sd = None
-            opt = _make_main_opt()
-            mtp_opt = _make_mtp_opt()
-            mtp_flat_buf.zero_()
-            for fv, p in zip(mtp_flat_views, mtp_params):
-                p.grad = fv
-            if gW_acc is not None:
-                gW_acc.zero_()
-            head_works.clear()
-            gc.collect()
-            torch.cuda.empty_cache()
-            torch.cuda.reset_peak_memory_stats(device)
-            if world > 1:
-                dist.barrier()
 
         # Deterministic per-rank training RNG (`train_ot_ink.py` exact seed formula)
         _set_rank_rng(args.seed, rank, device.type == "cuda")
@@ -1226,45 +1390,13 @@ def main():
                     "losses": [round(x, 6) for x in cand_losses],
                     "ms_rank_max": [round(x, 2) for x in cand_ms_rank_max],
                 }
-                if base_arm is not None:
-                    n_cmp = min(len(base_arm["losses"]), len(cand_losses))
-                    diffs = [cand_losses[i] - base_arm["losses"][i] for i in range(n_cmp)]
-                    abs_diffs = [abs(x) for x in diffs]
-                    keys_ok = (
+                if ab4_parity is not None:
+                    keys_ok_final = (
                         folded_final is not None
-                        and base_arm["folded_keys"] == sorted(folded_final.keys())
+                        and ab4_parity["ckpt_keys_identical"]
                     )
-                    sp200 = base_arm["median_ms"] / max(1e-6, steady_median_ms)
-                    parity_summary = {
-                        "baseline_mode": "gd_g1h128",
-                        "candidate_mode": args.a2_mode,
-                        "steps_compared": n_cmp,
-                        "ms_step_before": round(base_arm["median_ms"], 2),
-                        "ms_step_after": steady_median_ms,
-                        "speedup_x": round(sp200, 4),
-                        "delta_ms_step": round(steady_median_ms - base_arm["median_ms"], 2),
-                        "step1_abs_dloss": abs_diffs[0] if abs_diffs else 0.0,
-                        "max_abs_dloss": max(abs_diffs) if abs_diffs else 0.0,
-                        "final_dloss": diffs[-1] if diffs else 0.0,
-                        "final_loss_before": round(base_arm["losses"][n_cmp - 1], 6),
-                        "final_loss_after": round(cand_losses[n_cmp - 1], 6),
-                        "peak_mem_gb_before": base_arm["peak_mem_gb"],
-                        "peak_mem_gb_after": peak_mem_gb_all,
-                        "seg_switch_abs_dloss": base_arm["seg_switch_abs_dloss"],
-                        "ckpt_keys_identical": keys_ok,
-                    }
-                    trace_out["parity_200"] = parity_summary
-                    end_of_log_lines.append(
-                        f"[A2 PARITY200 {shape_used}] gd_g1h128={parity_summary['ms_step_before']:.2f}ms -> "
-                        f"{args.a2_mode}={parity_summary['ms_step_after']:.2f}ms "
-                        f"({parity_summary['speedup_x']:.3f}x, {parity_summary['delta_ms_step']:+.2f}ms) | "
-                        f"step1_|dL|={parity_summary['step1_abs_dloss']:.2e} "
-                        f"max_|dL|={parity_summary['max_abs_dloss']:.4f} "
-                        f"final_dL={parity_summary['final_dloss']:+.4f} "
-                        f"({parity_summary['final_loss_before']:.4f}->{parity_summary['final_loss_after']:.4f}) | "
-                        f"mem={parity_summary['peak_mem_gb_before']:.2f}->{parity_summary['peak_mem_gb_after']:.2f}GiB "
-                        f"seg_sw_|dL|={parity_summary['seg_switch_abs_dloss']:.2e} ckpt_keys_ok={keys_ok}"
-                    )
+                    ab4_parity["ckpt_keys_identical_final"] = keys_ok_final
+                    trace_out["parity_200"] = ab4_parity
                 else:
                     end_of_log_lines.append(
                         f"[A2 RUN {shape_used} {args.a2_mode}] steps={step} steady_median_ms={steady_median_ms:.2f} "
@@ -1276,11 +1408,7 @@ def main():
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
             for ln in end_of_log_lines:
                 print(ln, flush=True)
-    finally:
-        if loader is not None:
-            loader.stop()
-        if logf is not None:
-            logf.close()
+
         if stream is not None:
             stream.toks.clear()
             stream.cats.clear()
@@ -1291,6 +1419,19 @@ def main():
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
         if use_ddp and dist.is_initialized():
             dist.barrier()
+        clean_exit = True
+    finally:
+        if loader is not None:
+            loader.stop()
+        if logf is not None:
+            logf.close()
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if clean_exit and use_ddp and dist.is_initialized():
             dist.destroy_process_group()
 
 

@@ -106,7 +106,16 @@ def _bench_ms(fn, warmup: int = 5, reps: int = 25) -> float:
 
 def run_a2_verify(device: torch.device, bench_reps: int = 25) -> tuple[bool, list[str], dict]:
     lines: list[str] = []
-    metrics: dict = {"unit_ok": True, "dq_cands": {}, "ladder_shapes": {}, "bench_32k": {}, "bench_65k": {}, "e2e_32k": {}}
+    metrics: dict = {
+        "unit_ok": True,
+        "dq_cands": {},
+        "fwd_cands": {},
+        "dkv_cands": {},
+        "ladder_shapes": {},
+        "bench_32k": {},
+        "bench_65k": {},
+        "e2e_32k": {},
+    }
     all_ok = True
 
     # 1. Direct per-candidate fp32-reference & v3-reference unit tests at HD=128 across GQA in (4, 2, 1)
@@ -127,10 +136,11 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25) -> tuple[bool, lis
 
         for sl_u in (True, False):
             win_u = 1024
-            _, dq_ref, _, _, dr_ref, dP_ref, _ = ref_attn_fp32(
+            out_ref_u, dq_ref, dk_ref, dv_ref, dr_ref, dP_ref, _ = ref_attn_fp32(
                 q_u, k_u, v_u, r_u, P_u, sinks_neg, ds_u, is_sliding=sl_u, window=win_u, rel_ext=1024, dout=do_u
             )
-            out_v3, lse_v3 = IAF._band_fwd_v3(q_u, k_u, v_u, r_u, P_u, sinks_neg, ds_u, de_u, sl_u, win_u, 1024)
+            fwd_args_u = (q_u, k_u, v_u, r_u, P_u, sinks_neg, ds_u, de_u, sl_u, win_u, 1024)
+            out_v3, lse_v3 = IAF._band_fwd_v3(*fwd_args_u)
             dl_v3 = (do_u.float() * out_v3.float()).sum(-1).contiguous()
             bwd_args = (do_u, q_u, k_u, v_u, r_u, P_u, lse_v3, dl_v3, ds_u, de_u, sl_u, win_u, 1024)
 
@@ -139,13 +149,16 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25) -> tuple[bool, lis
                 ("dq_w8", IAF._dq_w8),
                 ("dq_2cta_hp1", IAF._dq_2cta_hp1),
                 ("dq_pipe_hp1", IAF._dq_pipe_hp1),
+                ("dq_tma_hp1", IAF._dq_tma_hp1),
             ]
             if gqa_u % 2 == 0:
                 dq_list.append(("dq_2cta_hp2", IAF._dq_2cta_hp2))
                 dq_list.append(("dq_pipe_hp2", IAF._dq_pipe_hp2))
+                dq_list.append(("dq_tma_hp2", IAF._dq_tma_hp2))
             if gqa_u % 4 == 0:
                 dq_list.append(("dq_2cta_hp4", IAF._dq_2cta_hp4))
                 dq_list.append(("dq_pipe_hp4", IAF._dq_pipe_hp4))
+                dq_list.append(("dq_tma_hp4", IAF._dq_tma_hp4))
             for en, ef in IAF._A2_EXTRA_CANDS.get("dq", ()):
                 dq_list.append((en, ef))
 
@@ -171,6 +184,50 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25) -> tuple[bool, lis
                     lines.append(
                         f"[A2 UNIT dq gqa=4 sl=1] {cname:<12s} {'PASS' if cand_ok else 'FAIL'} "
                         f"vs_fp32 dq={e_dq[0]:.2e}/{e_dq[1]:.2e} dr={e_dr[0]:.2e}/{e_dr[1]:.2e} dP={e_dp[0]:.2e}/{e_dp[1]:.2e}"
+                    )
+
+            for fname, ffn in IAF._A2_EXTRA_CANDS.get("fwd", ()):
+                try:
+                    out_fc, lse_fc = ffn(*fwd_args_u)
+                except ValueError:
+                    if gqa_u != 4:
+                        continue
+                    raise
+                e_out = _rel_errs(out_fc, out_ref_u)
+                e_lse = _rel_errs(lse_fc, lse_v3)
+                f_ok = (e_out[0] < 1.5e-2 and e_out[1] < 8e-2 and e_lse[0] < 1.5e-2 and e_lse[1] < 8e-2)
+                all_ok = all_ok and f_ok
+                metrics["fwd_cands"][f"gqa{gqa_u}_sl{int(sl_u)}_{fname}"] = {
+                    "ok": f_ok,
+                    "out": [round(e_out[0], 6), round(e_out[1], 6)],
+                    "lse": [round(e_lse[0], 6), round(e_lse[1], 6)],
+                }
+                if gqa_u == 4 and sl_u:
+                    lines.append(
+                        f"[A2 UNIT fwd gqa=4 sl=1] {fname:<22s} {'PASS' if f_ok else 'FAIL'} "
+                        f"vs_fp32 out={e_out[0]:.2e}/{e_out[1]:.2e} lse_vs_v3={e_lse[0]:.2e}/{e_lse[1]:.2e}"
+                    )
+
+            for kname, kfn in IAF._A2_EXTRA_CANDS.get("dkv", ()):
+                try:
+                    dk_c, dv_c = kfn(*bwd_args)
+                except ValueError:
+                    if gqa_u != 4:
+                        continue
+                    raise
+                e_dk = _rel_errs(dk_c, dk_ref)
+                e_dv = _rel_errs(dv_c, dv_ref)
+                k_ok = (e_dk[0] < 1.5e-2 and e_dk[1] < 8e-2 and e_dv[0] < 1.5e-2 and e_dv[1] < 8e-2)
+                all_ok = all_ok and k_ok
+                metrics["dkv_cands"][f"gqa{gqa_u}_sl{int(sl_u)}_{kname}"] = {
+                    "ok": k_ok,
+                    "dk": [round(e_dk[0], 6), round(e_dk[1], 6)],
+                    "dv": [round(e_dv[0], 6), round(e_dv[1], 6)],
+                }
+                if gqa_u == 4 and sl_u:
+                    lines.append(
+                        f"[A2 UNIT dkv gqa=4 sl=1] {kname:<16s} {'PASS' if k_ok else 'FAIL'} "
+                        f"vs_fp32 dk={e_dk[0]:.2e}/{e_dk[1]:.2e} dv={e_dv[0]:.2e}/{e_dv[1]:.2e}"
                     )
 
     # 2. All 4 Rule 12 ladder shapes e2e InklingAttnFused fwd + 6-grad bwd + inference_mode vs fp32 ref
@@ -261,6 +318,9 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25) -> tuple[bool, lis
             ("dq_pipe_hp1", IAF._dq_pipe_hp1),
             ("dq_pipe_hp2", IAF._dq_pipe_hp2),
             ("dq_pipe_hp4", IAF._dq_pipe_hp4),
+            ("dq_tma_hp1", IAF._dq_tma_hp1),
+            ("dq_tma_hp2", IAF._dq_tma_hp2),
+            ("dq_tma_hp4", IAF._dq_tma_hp4),
         ]
         for en, ef in IAF._A2_EXTRA_CANDS.get("dq", ()):
             dq_ops.append((en, ef))

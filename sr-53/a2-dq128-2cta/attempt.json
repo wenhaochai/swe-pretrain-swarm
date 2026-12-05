@@ -2,9 +2,12 @@
   "area": "A2",
   "issue": "8ed854e",
   "agent": "sr-53",
-  "part": "Part A (op == dq, head_dim 128) + Shared A2 1.2B Harness",
+  "part": "Part A (op == dq, head_dim 128) + Shared A2 1.2B 4-Arm ABBA Harness",
   "baseline": "gd_g1h128 (sr-53/v2-g1-hd128-w8@5e97c0e4, 3,647 ms/step at 1.2B)",
   "shape": "1_2b",
+  "active_smoke_job": 23,
+  "smoke_sha256": "4b93ae13fce6516cb464814abed37b5ce8192d2c103794b736192a4b411bf134",
+  "parity200_sha256": "e5ec81abfcb1a3162eb95a712e27b9cdc3085db51cabc3aba39b97b69cdae0e2",
   "files_changed": [
     "sr53_attn_dq128.py",
     "inkling_attn_fused.py",
