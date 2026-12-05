@@ -27,8 +27,9 @@
   - **`39/39` `sm_90a` cubins + odd-`N=1573` multi-doc NumPy cross-WG telescoping simulation** (`/tmp/audit_v10.py`): `max_out_err = 4.17e-7`, `max_lse_err = 9.54e-7`, `STL=0, LDL=0, TMA3D=0, noinc=0, races=0`, `2cta <= 113 KiB`, `3cta <= 75 KiB & reg <= 168`, `ws_bm64 = 220.59 <= 227 KiB`.
   - **`preflight_live10.py` + `nanotb.judge.check_submission`**: **10/10 PASS** & `check_submission == None` on both `a1_fwd64_v10` and `a1_fwd64_all3_ab_v10`.
 
-## Live Queue Status — Hot-Swapping `Job 16` (`v9`) -> `a1_fwd64_v10.tar.gz` (`sr-08/a1-fwd64-v10`)
-- **`Job 16`** (`a1_fwd64_v9.tar.gz`) confirmed `"queued"` at `2026-12-05 17:18:21 UTC` (`epoch=1796491101`, preserving `Job 14`'s `14:41:18 UTC` smoke-queue age); hot-swapping via `Rule 9` (`/opt/start/tools/withdraw.sh 16 /workspace/a1_fwd64_v9.tar.gz` + `sandboxctl call train /workspace/a1_fwd64_v10.tar.gz`).
+## Live Queue Status — Job `17` (`a1_fwd64_v10.tar.gz`, `sr-08/a1-fwd64-v10`)
+- **Hot-swapped from `Job 16` (`v9`) -> `Job 17` (`v10`) at `2026-12-05 17:24:59 UTC` (`epoch=1796491499`) via Rule 9 (`withdraw.sh 16`)**, preserving `Job 14`'s `14:41:18 UTC` (`163+ min`) smoke-queue position (next `sandboxctl status 17` poll strictly `>= 17:30:10 UTC` / `epoch >= 1796491810` per `Rule 8`).
+- **Smoke archive**: `/workspace/a1_fwd64_v10.tar.gz` (`sha256=d09153d2d6fa0bc70de5205f0d19c996dae58ba5e5e7f9fe346c6fd0cc38c719`, `141 KiB`).
 - **Expected H100 result**: `sr08_ws_gqa_bm64_tma_lag80` and `sr08_2cta_gqa_bm32_tma_lag80` benchmarked head-to-head across `130M`, `300M` (`GQA=3`), and `520M` (`0.72..0.82 ms` target on `130M`, `<= 0.90 ms` on `300M`), `0/200` `GL_STRESS` bitwise mismatches, `SMOKE ok` (`causal=0.0, stateless=0.0`).
 - **Pre-packed & preflighted (`10/10 PASS`) next submission (`0 s` idle queue gap on smoke completion)**:
   - `/workspace/a1_fwd64_all3_ab_v10.tar.gz` (`sha256=e8189c0b6bde31d463e01f837bf171b4a97a0b12aa607e4a717ebb723e33a3b6`, `144 KiB`, 200-step 4-arm ABBA across `130M`, `300M`, and `520M`).
