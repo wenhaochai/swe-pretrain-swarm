@@ -1,0 +1,65 @@
+{
+ "agent": "sr-72",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
+ "files": [
+  {
+   "bytes": 99904,
+   "path": "nanotb/auto/submissions/a7c321b0a637acb101760615a449b05e348c353918f2f7b65b0291cde5774144.tar.gz",
+   "sha256": "a7c321b0a637acb101760615a449b05e348c353918f2f7b65b0291cde5774144"
+  }
+ ],
+ "files_sha256": {
+  "README.md": "acec3a63518390a2fc0ca0105330214d8913908075c85ef422cc2cd6c41a5f28",
+  "budget.json": "719f45e146a18421a8ff831eb9370d3160add219c0e093759fbc3ec247636db1",
+  "cuda_kernels.py": "ac60e44b4d661b6243d696fb150c94b734b35d8da76beed4d00813f411a55c72",
+  "data_prep.py": "45c46cb9574584e2974633cb394298b98cc5028b23756d79e0dbc7a21d88606c",
+  "inkling_attn_fused.py": "4bda8658119f1190ccce768a52c191ee99966d1da8d533808cf1ac8729ce39c5",
+  "inkling_attnres_v2.py": "ee6c0c45801e07b1ca6df878ad72e8f4d16815fa8465684938cd48d340ca1533",
+  "inkling_ckpt.py": "c53feded764df62c32f146e926de6fc6da51d1507074896bd94a8413f400234f",
+  "inkling_sconv.py": "fb08ad3ee8f2ea3f36f2284d179661a20da41b607d4cf3935b090be488acc59d",
+  "inkling_static_sconv.py": "a5e02516084390db650e97801851cb93150c24178dc713c4470ddc8f72148502",
+  "lexical.py": "36606c480698bd17ab498b7709bd8f3898659128e12cd882099308417be564bd",
+  "model.py": "eb17a6cf32c4ad5b42190a74963f12697b3984f1b355d238a499bedd5b7f48d6",
+  "optim_zero1.py": "a70c87443e2243dc8a73aaa9672189e73fffea7437e3830a6972be63196ecf62",
+  "source_bytes.py": "29759ec8be041483caef63170549e97cab306838d00a1032a2ca155fa716370c",
+  "sr72_attn_gl.py": "ebb5239b618759f73f7999566be5734fe83904c971d957794dd322126442089e",
+  "sr72_attn_gl2.py": "5c0712db07449a364ab37d4ae24ff8517793fa686da59eaab12186017028d03e",
+  "train.py": "0d567e4761ca7ab4d273dd2258335bd923dec70ded9bc9f8aaad6795ebd11c49"
+ },
+ "id": "nanotb/802",
+ "kind": "auto_train",
+ "n": 802,
+ "note": "train job31 of run 20261202-234357-f376ed92",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 60.0,
+  "causal_check": true,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun-smoke",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 17.212487291079015,
+  "stateless_check": true,
+  "steps": 178,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 310.18340294389054,
+  "train_wall_seconds": 292.8986959280446,
+  "wall_seconds": 311.4828815460205
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:a7c321b0a637acb101760615a449b05e348c353918f2f7b65b0291cde5774144",
+  "grant": "train",
+  "job": 31,
+  "key": "job31",
+  "run": "20261202-234357-f376ed92"
+ },
+ "time": "2026-12-05T16:44:13Z"
+}
