@@ -3,7 +3,7 @@
 Updated: `2026-12-05 19:56 UTC`
 
 ## 1. Active Submission (`#2153d44`, Rule 16, `/opt/start/mainline/EPOCH.md`)
-- **Arm**: **`[EPOCH] SMK_SCR s0`** — Scratch-mode 2-pass smoke `smk_scr` (`FRAC=0.0008`, `EP_PASSES=2`, `EP_MODE=scratch`, `seed=0`, 178 steps = 2x89, `smoke=True` — lane swap `#32`)
+- **Arm**: **`[EPOCH] SMK_SCR s0`** (`sr-65 job 9`) — Scratch-mode 2-pass smoke `smk_scr` (`FRAC=0.0008`, `EP_PASSES=2`, `EP_MODE=scratch`, `seed=0`, 178 steps = 2x89, `smoke=True` — lane swap `#32`)
 - **Lead Source (`branch@commit`)**: `sr-72/wip@d7babd78e` (submitted **UNCHANGED** per Rule 16)
 - **Tarball Path**: `/shared/epoch/smk_scr.tar.gz` (`99913 B`, `16` files)
 - **`submission_sha256`**: `d9d2a08d022e663f72968ce482eba247a01225bcbba8be214decffd591b5e2d1`
