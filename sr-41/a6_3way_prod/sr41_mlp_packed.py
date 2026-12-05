@@ -71,12 +71,22 @@ ALLOW_ATOMIC_FP32_WGRAD = (
     or os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") == "1"
 )
 SAVES_ACT: bool = os.environ.get("SR41_SAVE_ACT", "1") != "0"
+USE_SLAB: bool = os.environ.get("NANOTB_A6_USE_SLAB", "1") != "0"
 
 
 def set_saves_act(enabled: bool) -> None:
     """Toggle default ``save_act`` for ``mlp_core`` (``False`` saves `-6.26 GiB` across 18 layers at `1.2B`)."""
     global SAVES_ACT
     SAVES_ACT = bool(enabled)
+
+
+def set_use_slab(enabled: bool, model=None) -> None:
+    """Toggle persistent step-cached `[2*I, D] + [D, I]` BF16 weight slab (`1.17 GiB` at `1.2B`).
+    Setting ``False`` drops persistent slab HBM to `+0.00 GiB` (transient per-layer `66.8 MiB` BF16 pack)."""
+    global USE_SLAB
+    USE_SLAB = bool(enabled)
+    if not USE_SLAB and model is not None:
+        clear_model_mlp_cache(model)
 
 try:
     import triton
@@ -200,6 +210,10 @@ def refresh_model_mlp_cache(model) -> None:
     layers = getattr(model, "layers", None)
     if not layers or len(layers) == 0:
         return
+    if not USE_SLAB:
+        if getattr(model, "_a6_mlp_cache", None) is not None:
+            clear_model_mlp_cache(model)
+        return
     w0 = layers[0].gate_proj.weight
     if not w0.is_cuda:
         return
@@ -318,7 +332,7 @@ def clear_model_mlp_cache(model) -> None:
 def _get_packed_weights(
     wg: torch.Tensor, wu: torch.Tensor, wd: torch.Tensor, dt: torch.dtype
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    if dt == torch.bfloat16 and not _is_fake_or_compiling(wg):
+    if USE_SLAB and dt == torch.bfloat16 and not _is_fake_or_compiling(wg):
         dev_idx = int(wg.device.index or 0) if wg.is_cuda else -1
         pk = (int(wg.data_ptr()), int(wu.data_ptr()), int(wd.data_ptr()), dev_idx)
         ent = _PTR_TO_PACKED.get(pk)
@@ -326,7 +340,10 @@ def _get_packed_weights(
             w_gu_b, wd_b, wg_v, wu_v, wd_v = ent
             if _safe_ver(wg) == wg_v and _safe_ver(wu) == wu_v and _safe_ver(wd) == wd_v:
                 return w_gu_b, wd_b
-    w_gu = torch.cat([wg.detach().to(dt), wu.detach().to(dt)], dim=0).contiguous()
+    I, D = int(wg.shape[0]), int(wg.shape[1])
+    w_gu = torch.empty((2 * I, D), dtype=dt, device=wg.device)
+    w_gu[:I].copy_(wg.detach())
+    w_gu[I:].copy_(wu.detach())
     wd_dt = wd.detach().to(dt).contiguous()
     return w_gu, wd_dt
 

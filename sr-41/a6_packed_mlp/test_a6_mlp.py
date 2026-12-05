@@ -352,6 +352,36 @@ def check_compile_and_trunk_invariants() -> dict:
     A6.register_wgrad_backend(None)
     assert A6._FWD_BACKEND is None and A6._BWD_BACKEND is None and A6._BWD_AND_ACT_BACKEND is None and A6._WGRAD_BACKEND is None
 
+    # 5. Zero-slab (`set_use_slab(False)`, `+0.00 GiB` persistent HBM) bit-for-bit parity & cache eviction
+    prev_slab = A6.USE_SLAB
+    try:
+        hs1 = torch.randn((32, 64), dtype=torch.bfloat16, requires_grad=True)
+        wgs1 = torch.randn((128, 64), dtype=torch.float32, requires_grad=True)
+        wus1 = torch.randn((128, 64), dtype=torch.float32, requires_grad=True)
+        wds1 = torch.randn((64, 128), dtype=torch.float32, requires_grad=True)
+        dys1 = torch.randn((32, 64), dtype=torch.bfloat16)
+        A6.set_use_slab(True)
+        ys1 = A6.mlp_core_sac_mm(hs1, wgs1, wus1, wds1)
+        ys1.backward(dys1)
+
+        hs2 = hs1.detach().clone().requires_grad_(True)
+        wgs2 = wgs1.detach().clone().requires_grad_(True)
+        wus2 = wus1.detach().clone().requires_grad_(True)
+        wds2 = wds1.detach().clone().requires_grad_(True)
+        A6.set_use_slab(False, model=m_opt)
+        assert getattr(m_opt, "_a6_mlp_cache", None) is None
+        A6.refresh_model_mlp_cache(m_opt)
+        assert getattr(m_opt, "_a6_mlp_cache", None) is None
+        ys2 = A6.mlp_core_sac_mm(hs2, wgs2, wus2, wds2)
+        ys2.backward(dys1)
+        assert torch.equal(ys1, ys2)
+        assert torch.equal(hs1.grad, hs2.grad)
+        assert torch.equal(wgs1.grad, wgs2.grad)
+        assert torch.equal(wus1.grad, wus2.grad)
+        assert torch.equal(wds1.grad, wds2.grad)
+    finally:
+        A6.set_use_slab(prev_slab)
+
     return {"aot_eager_err": compile_err, "aot_eager_grad_err": compile_gerr, "norm_ver_delta": ver_norm_2 - ver_norm_0}
 
 

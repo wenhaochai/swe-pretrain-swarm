@@ -3,9 +3,9 @@
   "slug": "kernel-a6-packed-mlp",
   "area": "A6",
   "submission_sha256": "d91ca64606659b715cff2566c3ed8e366086a0e6b90c53f75f1f0ee8c8f353bb",
-  "a6_on_a2_sac_full_1_2b_baab_sha256": "71583cf5ac4210d25d1eab96e030167f1b51ef80a7383cab9e1f09830f0c8bd4",
-  "prod_drop_in_v3_3_sha256": "1f039a11d72b433d2f57ae0c302bae09a642ddef255df421e0113ca4f64af27b",
-  "all4_baab_v3_3_sha256": "b7c1974841d99af3b94388139c1f58e497d159d0d3f455f06f55ed0f48acd96c",
+  "a6_on_a2_sac_full_1_2b_baab_v3_4_sha256": "c5ed6968d148f07f275fd097bd1884833885a116333600c659bfd403f91bec0f",
+  "prod_drop_in_v3_4_sha256": "e56b647f78cce5c1482138697fddf2b8364d31c75b89724f1b83671ef79a71b2",
+  "all4_baab_v3_4_sha256": "5c45c97b287003af56da25c03e0f8b01537222ab46857e288070163a475133b5",
   "withdrawn_job8_v3_2_sha256": "2f212d53ea321906afa7ee0517cadebcb5cf6b3cfe448ce8b4cfb8132e3aa464",
   "completed_job7_all4_v3_sha256": "6f265999786e22b8494df0eba932740fee5a32cf5ca4be56ff06c841e9384ea9",
   "completed_job6_1_2b_v2_sha256": "179cdf5ac56daa9b362527439472d51e067700e88f24f7aa713c228524323c97",
@@ -15,7 +15,7 @@
     "sr-42/kernel-a10-selective-ckpt@69c28cb81",
     "sr-42/a10-w4-gda2@881851418",
     "sr-39/kernel-a6-fwd-gl@c0b50204e",
-    "sr-40/kernel-a6-bwd-gl@63af31f47"
+    "sr-40/kernel-a6-bwd-gl@4f96d81fe"
   ],
-  "notes": "[KERNEL][A6] Part C + 3-Way A+B+C v3.3 on Exact Live w7880 gd_a2 + sac_full 1.2B Stack (sr-41, #2562dc0): Rule-9 hot-swap job 8 -> job 9 Rule-10 smoke=true (d91ca646...) testing A6 v3.3 (sr39 v5c + sr40 v4.1 + sr41 v3.3, 0-byte diff model.py, 0 import-time env changes, 0 tanh.approx) directly on top of Host-validated gd_a2 + sac_full (<= 72.0 GiB reserved ceiling), with full 200-step BAAB_4arm (71583cf5...) on deck for step 35,983."
+  "notes": "[KERNEL][A6] Unified 3-Way A+B+C v3.4 + Pure Zero-Benchmark Prod Drop-In & INTEGRATION_A6.md (sr-41, #2562dc0): job 9 Rule-10 smoke=true (d91ca646...) queued keeping job 8 queue age on live w7880 gd_a2 + sac_full 1.2B stack; v3.4 folds sr40 v4.2@4f96d81fe RECOMPUTE_ACT timing + set_use_slab(False) +0.00 GiB zero-slab mode + pure 2-hunk zero-bench sr-41/a6_3way_prod (0-byte diff model.py, 0 import-time env changes)."
 }
