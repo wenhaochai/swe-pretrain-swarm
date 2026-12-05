@@ -1,0 +1,12 @@
+{
+  "agent": "sr-71",
+  "branch": "sr-71/g8-ladder-bench",
+  "builds_on": [
+    "sr-71/ml130-g8-gradacc@651a4d95",
+    "sr-53/v2-130m-g5-attnres@92da987e",
+    "sr-71/ml130-g1g2-stack-prof@37d5d364"
+  ],
+  "kind": "exact-math kernel (group D)",
+  "status": "pending",
+  "hypothesis": "G2 and G8 are exact-math wins at all four ladder shapes (host #354219c), also under activation checkpointing; the 520M and 1.2B gain more ms/step than the 130M"
+}

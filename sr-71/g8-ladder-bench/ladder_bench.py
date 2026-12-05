@@ -1,0 +1,205 @@
+# sr-71 group D: per-GPU ladder-shape bench of the exact-math kernel modes, run after the 130M profile loop.
+# Each rank builds one ladder shape (rank % 4) with or without activation checkpointing (rank // 4), and times
+# model.hidden fwd+bwd on its own real batch rows under (g2, g8) = (0,0) / (2,0) / (2,1), ABC-CBA order.
+# Before timing, a bitwise grad check per shape: (0,0) twice (determinism control), then (2,0) and (2,1).
+# No NCCL: results are gathered to rank 0 over a gloo group and printed as KP notes.
+import argparse
+import datetime
+import os
+import statistics
+import time
+import traceback
+
+import torch
+import torch.distributed as dist
+
+# (name, layers, hidden, inter, heads, kv_heads, head_dim). Layers/heads/hd from host #354219c; inter = 1.125 x hidden
+# as in v1_130m (576 @ 512) is a guess for the larger sizes. Override with SR71_LADDER="name:L:D:I:H:KV:hd,..."
+LADDER = (
+    ("130M", 12, 512, 576, 8, 2, 64),
+    ("300M", 16, 768, 864, 12, 4, 64),
+    ("520M", 24, 1024, 1152, 16, 4, 64),
+    ("1.2B", 18, 2048, 2304, 16, 4, 128),
+)
+MODES = ((0, 0), (2, 0), (2, 1))
+ORDER = (0, 1, 2, 2, 1, 0)
+BUDGET_S = float(os.environ.get("SR71_BENCH_S", "1200"))
+ITERS = 2          # timed fwd+bwd per slot
+ROWS = (65536, 32768)
+
+
+def _ladder():
+    env = os.environ.get("SR71_LADDER", "").strip()
+    if not env:
+        return LADDER
+    out = []
+    for item in env.split(","):
+        f = item.split(":")
+        out.append((f[0], *(int(x) for x in f[1:7])))
+    return tuple(out)
+
+
+def _bench_one(M, args, ctok, build_model_config, surf_rows, ids_all, eos_id, device, shape, ckpt, set_mode):
+    name, L, D, I, H, KV, hd = shape
+    t0 = time.perf_counter()
+    ns = argparse.Namespace(**vars(args))
+    ns.layers, ns.hidden, ns.inter, ns.heads, ns.kv_heads, ns.head_dim, ns.act_ckpt = L, D, I, H, KV, hd, int(ckpt)
+    cfg = build_model_config(ns, ctok)
+    tag = f"{name} L{L} D{D} I{I} H{H}/{KV} hd{hd} ckpt={int(ckpt)}"
+    T = int(args.seq_len)
+    res = {"tag": tag}
+    model = None
+    try:
+        import inkling_static_sconv as SS
+        if hasattr(SS, "select_bwd_impl"):
+            ch, _ = SS.select_bwd_impl(device, sorted({D, KV * hd}), N=ROWS[0], iters=10)
+            SS.BWD_IMPL.update(ch)
+            res["sconv"] = ch
+    except Exception as e:
+        res["sconv"] = f"err {type(e).__name__}"
+    model = M.Inkling2Mini(cfg).to(device)
+    model.init_weights(1234)
+    model.surface_rows = surf_rows
+    model.train()
+    params = [p for p in model.parameters() if p.requires_grad]
+    names = [n for n, p in model.named_parameters() if p.requires_grad]
+    res["params_m"] = round(sum(p.numel() for p in params) / 1e6, 1)
+
+    rows = None
+    for r in ROWS:
+        nseq = max(1, min(r // T, ids_all.shape[0]))
+        ids_2d = ids_all[:nseq]
+        cu, mx = M.doc_boundaries(ids_2d, eos_id=eos_id)
+        ids_1d = ids_2d.reshape(-1)
+        try:
+            set_mode(*MODES[0])
+            h = model.hidden(ids_1d, cu, mx)
+            cot = torch.randn(h.shape, generator=torch.Generator(device=device).manual_seed(7), device=device,
+                              dtype=torch.float32)
+            (h.float() * cot).sum().backward()
+            del h
+            torch.cuda.synchronize(device)
+            rows = ids_1d.numel()
+            break
+        except torch.cuda.OutOfMemoryError:
+            model.zero_grad(set_to_none=True)
+            h = cot = None
+            torch.cuda.empty_cache()
+    if rows is None:
+        res["err"] = "OOM at every row count"
+        return res
+    res["rows"] = rows
+
+    def fwd_bwd(grad=False):
+        h = model.hidden(ids_1d, cu, mx)
+        loss = (h.float() * cot).sum()
+        if grad:
+            return torch.autograd.grad(loss, params, allow_unused=True)
+        loss.backward()
+        return None
+
+    # bitwise grad check: (0,0) ref, (0,0) again, (2,0), (2,1)
+    try:
+        chk = []
+        ref = None
+        rng = torch.cuda.get_rng_state(device)
+        for mi in (0, 0, 1, 2):
+            set_mode(*MODES[mi])
+            torch.cuda.set_rng_state(rng, device)
+            gs = fwd_bwd(grad=True)
+            if ref is None:
+                ref = [None if g is None else g.detach().clone() for g in gs]
+                continue
+            nbad, worst, wn = 0, 0.0, ""
+            for n, a, b in zip(names, ref, gs):
+                if a is None and b is None:
+                    continue
+                if a is None or b is None or not torch.equal(a, b):
+                    nbad += 1
+                    d = float("inf") if (a is None or b is None) else (
+                        (a.float() - b.float()).abs().max() / a.float().abs().max().clamp_min(1e-30)).item()
+                    if d > worst:
+                        worst, wn = d, n
+            chk.append(f"{MODES[mi]}:{nbad}" + (f"(max rel {worst:.1e} {wn})" if nbad else ""))
+            del gs
+        del ref
+        res["check"] = " ".join(chk)
+    except Exception as e:
+        res["check"] = f"err {type(e).__name__}: {str(e)[:120]}"
+    torch.cuda.empty_cache()
+
+    # warm every mode, then ABC-CBA rounds until the budget
+    try:
+        for mi in range(len(MODES)):
+            set_mode(*MODES[mi])
+            fwd_bwd()
+        torch.cuda.synchronize(device)
+        times = {m: [] for m in range(len(MODES))}
+        t_start = time.perf_counter()
+        rounds = 0
+        while rounds < 12 and (time.perf_counter() - t_start) < BUDGET_S * 0.6:
+            for mi in ORDER:
+                set_mode(*MODES[mi])
+                for _ in range(ITERS):
+                    e0, e1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                    e0.record()
+                    fwd_bwd()
+                    e1.record()
+                    e1.synchronize()
+                    times[mi].append(e0.elapsed_time(e1))
+            rounds += 1
+        med = {m: statistics.median(v) for m, v in times.items() if v}
+        res["rounds"] = rounds
+        res["ms"] = {f"{MODES[m][0]}{MODES[m][1]}": round(v, 2) for m, v in med.items()}
+        if len(med) == 3:
+            res["g2"] = round(med[1] - med[0], 2)
+            res["g8"] = round(med[2] - med[1], 2)
+        res["peak_gb"] = round(torch.cuda.max_memory_allocated(device) / 2 ** 30, 1)
+    except torch.cuda.OutOfMemoryError:
+        res["err"] = "OOM while timing"
+    except Exception as e:
+        res["err"] = f"{type(e).__name__}: {str(e)[:160]}"
+    res["wall_s"] = round(time.perf_counter() - t0, 1)
+    return res
+
+
+def run(M, args, ctok, build_model_config, surf_rows, ids_all, eos_id, device, rank, world, set_mode, note):
+    """Every rank calls this (it creates a gloo group, then gathers). Never raises."""
+    res = {"rank": rank}
+    try:
+        torch._dynamo.reset()
+        torch._dynamo.config.automatic_dynamic_shapes = False
+        for k in ("cache_size_limit", "recompile_limit", "accumulated_cache_size_limit", "accumulated_recompile_limit"):
+            if hasattr(torch._dynamo.config, k):
+                setattr(torch._dynamo.config, k, 256)
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
+        lad = _ladder()
+        shape = lad[rank % len(lad)]
+        ckpt = (rank // len(lad)) % 2 == 1
+        res.update(_bench_one(M, args, ctok, build_model_config, surf_rows, ids_all, eos_id, device, shape, ckpt,
+                              set_mode))
+    except Exception as e:
+        fr = traceback.extract_tb(e.__traceback__)[-1]
+        res["err"] = f"{type(e).__name__}: {str(e)[:200]} @ {os.path.basename(fr.filename)}:{fr.lineno}"
+    try:
+        set_mode(0, 0)
+        torch.cuda.empty_cache()
+    except Exception:
+        pass
+    outs = [res]
+    if world > 1 and dist.is_initialized():
+        try:
+            g = dist.new_group(backend="gloo", timeout=datetime.timedelta(minutes=90))
+            outs = [None] * world if rank == 0 else None
+            dist.gather_object(res, outs, dst=0, group=g)
+        except Exception as e:
+            outs = [res, {"err": f"gather {type(e).__name__}: {str(e)[:120]}"}]
+    if rank == 0:
+        note(f"[ladder] hidden fwd+bwd ms (median of ABC-CBA x{ITERS}) per (g2,g8); g2 = (2,0)-(0,0), g8 = (2,1)-(2,0); "
+             f"check = grads vs a first (0,0) pass: differing params (max |d|/max|g|); the (0,0) repeat is the noise floor")
+        for r in sorted((o for o in outs if o), key=lambda o: o.get("rank", 99)):
+            note(f"[ladder] r{r.get('rank')} {r.get('tag', '?')} rows={r.get('rows')} params={r.get('params_m')}M "
+                 f"ms={r.get('ms')} g2={r.get('g2')} g8={r.get('g8')} check[{r.get('check')}] "
+                 f"peak={r.get('peak_gb')}GiB rounds={r.get('rounds')} wall={r.get('wall_s')}s"
+                 + (f" ERR {r['err']}" if r.get("err") else ""))
