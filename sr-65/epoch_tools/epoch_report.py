@@ -23,6 +23,19 @@ def main():
     if args.auto_json:
         with open(args.auto_json, "r", encoding="utf-8") as f:
             auto = json.load(f)
+    else:
+        job_num = st.get("job")
+        try:
+            with open("/shared/nanotb/index.jsonl", "r", encoding="utf-8") as idxf:
+                for ln in idxf:
+                    ln = ln.strip()
+                    if not ln or args.sha256[:16] not in ln:
+                        continue
+                    r = json.loads(ln)
+                    if r.get("agent") == "sr-65" and (r.get("source") or {}).get("job") == job_num:
+                        auto = r
+        except Exception:
+            pass
 
     res = st.get("returned") or st.get("result") or {}
     s0 = (res.get("seeds") or {}).get("0") or {}
@@ -224,7 +237,9 @@ def main():
                 by_step[s_val] = r
         ramp = [by_step[k] for k in sorted(by_step.keys())]
         if ramp:
-            lines.append("- **Pass boundary & re-warm `lr_factor` check (`train.log` around `pass 0 -> 1`)**:")
+            lines.append(
+                f"- **Pass boundary `lr_factor` check (`train.log` around `pass 0 -> 1`, `ep_mode = {train_done.get('ep_mode', 'n/a')}`)**:"
+            )
             for rr in ramp:
                 lines.append(
                     f"  - `step {rr.get('step')}` (`pass {rr.get('pass')}`): "
