@@ -1,8 +1,8 @@
 {
  "agent": "sr-63",
- "branch": "sr-63/kernel-a11-cudagraphs",
- "commit": "48a9f61d208ee876ed17fd0f33d6586b7b8de4b2",
- "commit_ref": "sr-63/kernel-a11-cudagraphs@48a9f61d",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 146881,
@@ -36,7 +36,7 @@
  "id": "nanotb/781",
  "kind": "auto_train",
  "n": 781,
- "note": "train job5 of run 20261204-213531-27c7f038 (sr-63/kernel-a11-cudagraphs@48a9f61d)",
+ "note": "train job5 of run 20261204-213531-27c7f038",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
