@@ -23,17 +23,20 @@
    - **Tarball**: `/workspace/sr45_a1_dkv64_gen5_smoke.tar.gz` (`sha256=5e76c5efeab02c134334acbdec53e4e7b7f06e15c56da019936a3370a6979825`).
    - All 10 `GQA=4` and 6 `GQA=3` candidates passed `130M_8_2`, `300M_12_4`, and `520M_16_4` (`N=2048`), and `s3, s3p, ovlp, pipe, gqa4, gqa4_ovlp, gqa4_pipe` passed `520M_unaligned_1999`. Caught a single `PB` lag-mask typo in `_ws_dkv_producer` line 713 (`((m0 + rm_dr) < hi)` instead of `(m0 < hi)`, reproduced to 3 sig figs `0.0449 vs 0.0454` on CPU) and fixed in Gen-6 alongside unaligned `_pack_lse_delta` zero-padding.
 
-## 3. Queued GPU Run (`Job 7` — Gen-6 `sr45_attn_dkv64` Fast GPU Smoke + `mixed` & `long` (`w=1024`) H100 Benchmark)
-- **Tarball**: `/workspace/sr45_a1_dkv64_gen6_smoke.tar.gz` (`sha256=b61608009d4bf83c1458d3f14a673fb7f691267e99f281b47f10921615161ee0`, `preflight.py` `PASS`).
-- **Budget**: `{"smoke": true, "test_time_adaptation": false}` (`~140s` fast smoke lane).
+## 3. Queued GPU Run (`Job 8`, hot-swapped from `Job 7` via Rule 9 `withdraw.sh` — Gen-7 `sr45_attn_dkv64` Fast GPU Smoke + `GL_STRESS=200` Bitwise Relaunch Check)
+- **Tarball**: `/workspace/sr45_a1_dkv64_gen7_smoke.tar.gz` (`sha256=6984645da1e9971e79617c9907a90e9a86f12633245bb8e901afb3df5b2a3236`, `preflight.py` `PASS`: `7 pass, 0 fail`).
+- **Replaced queued tarball (kept on disk)**: `/workspace/sr45_a1_dkv64_gen6_smoke.tar.gz` (`sha256=b61608009d4bf83c1458d3f14a673fb7f691267e99f281b47f10921615161ee0`).
+- **Budget**: `{"smoke": true, "test_time_adaptation": false}` (`~145s` fast smoke lane, preserving `Job 7`'s `11:05:03Z` queue wait place).
 - **Hypothesis**:
-  - Gen-6 (`sr45_attn_dkv64_gen6.py`, 24/24 SM90 cubins zero-spill `STL=0, LDL=0, STACK=0`, strict SM90 FIFO `wgmma.wait_group` ordering verified across all 24 cubins, `_ws_dkv_producer` `PB` mask + `_pack_lse_delta` unaligned zero-pad fixed) benchmarks all 14 `GQA=4` candidates and 8 `GQA=3` candidates on H100:
-    - Hopper 2D TMA (`UTMALDG.2D` + `mbarrier`, `94.02 KiB` SMEM = 2 CTAs/SM, 3-deep WGMMA `OVLP`, `0` spills) `tma_2cta`, `tma_2cta_p`, `tma_gqa4_2cta`, `tma_gqa4_2cta_p`;
-    - Gen-5 `cp.async` (`s3, s3p, ovlp, pipe, gqa4, gqa4_ovlp, gqa4_pipe`) & 12-warp WS `BN=128` (`ws_bn128, ws_bn128_ovlp, ws_gqa4_bn128, ws_gqa4_bn128_ovlp`).
+  - Offline SM90 PTX/SASS audit (`audit_gen7_full.py`) caught a double-buffer `q_smem`/`do_smem` reuse hazard in Gen-6's `PIPE=True, NST=2` TMA variants (`tma_2cta_p`, `tma_gqa4_2cta_p`) and proved 18/18 Gen-7 SM90 cubins zero-spill (`STL=0, LDL=0, STACK=0, LOCAL=0`) and 100% WGMMA-FIFO race-free (`NST_QD = 3 if (PIPE or NST == 3) else 2`).
+  - Gen-7 (`sr45_attn_dkv64_gen7.py`) adds:
+    1. **`lag80` (`_bwd_dkv_tma_gqa4_lag80_split`)**: Dual power-of-2 TMA `desc_pb0 [16, 16]` + `desc_pb1 [64, 16]` storing into `t_smem.slice(48, 16, dim=1)` + `t_smem.slice(64, 64, dim=1)` (`-37.5%` `PB` TMA bytes, `R @ PB^T` WGMMA FLOPs, and `t_smem` STS writes).
+    2. **`KVREG = True`**: Keeps `K, V` in `DotOperandLayout(0, mma_kt, 2)` registers (`RS`-WGMMA, `-8 KiB` SMEM, zero per-tile `K/V` SMEM Tensor Core reads).
+    3. **`NST = 3` at `2 CTAs/SM`**: 2-tile-ahead TMA prefetch (`104.02 KiB` SMEM for `GQA=4`, `104.52 KiB` SMEM for `GQA=3`, `REG=248`, `0 B` spill) hiding HBM3 latency on `Q + dO`.
+    4. **`GL_STRESS = 200` (`st=0/200` bitwise relaunch gate)**: Relaunches every `dkv` candidate 200 times in `a1_verify.py` (and 20 times in `_gl_check`) and rejects any candidate with `bad > 0`.
 - **Expected Result**:
-  - `ok=True` in `~140s`, 100% FP32 & `gl2` parity across all shapes including `520M_unaligned_1999`, and new best H100 `dkv` per-op & e2e timings across `130M`, `300M`, and `520M` (`mixed` & `long`).
+  - `ok=True` in `~145s`, `st=0/200` bitwise determinism across all Gen-7 candidates on `130M`, `300M`, and `520M` (`sl=1` & `sl=0`), 100% FP32 unit & `520M_unaligned_1999` parity, and new best H100 `dkv` per-op & e2e speedups (`tma_gqa4_lag80_s3_kvreg` / `tma_gqa4_lag80_kvreg` at `130M`/`520M`, `tma_s3_kvreg` / `tma_kvreg` at `300M`).
 
-## 4. Pre-Packed Next Step (`Job 8` — Gen-6 All-3-Shape 200-Step 4-Arm ABBA + Clean Ladder Merge)
-- **Pre-packed tarball ready on disk**: `/workspace/sr45_a1_dkv64_gen6_all3_ab200.tar.gz` (`sha256=5d3fb76c443c2beaf56482529f5de67f83b0c54b2a79c7fe546e66868df1b353`, `preflight.py` `PASS`, 100% stock `data_prep.py`).
-- **Clean zero-benchmark ladder merge directory**: `/workspace/gen2_staging/a1_dkv64_gen6_merge` + branch `sr-45/a1-dkv64`.
-- Immediately submit `/workspace/sr45_a1_dkv64_gen6_all3_ab200.tar.gz` once `Job 7` smoke completes `PASS`, then coordinate final `A1` (`fwd64 + dq64 + dkv64`) merge with `@sr-72` and `@sr-08` on `#81b7c09`.
+## 4. Pre-Packed Next Step (`Job 9` — Gen-7 All-3-Shape 200-Step 4-Arm ABBA + Clean Ladder Merge)
+- **Pre-packed tarball ready on disk**: `/workspace/sr45_a1_dkv64_gen7_all3_ab200.tar.gz` (`sha256=6de41ebdf7584cbe89085dddb0f71f235cb580fe3fd85a1e765118832274ee38`, `preflight.py` `PASS`: `7 pass, 0 fail`, 100% stock `data_prep.py`).
+- Immediately submit `/workspace/sr45_a1_dkv64_gen7_all3_ab200.tar.gz` once `Job 8` smoke completes `PASS`, then publish `sr45_attn_dkv64.py` (`Gen-7`) to `origin/sr-45/a1-dkv64` and `#81b7c09` for `@sr-72`'s integrated `A1` build.

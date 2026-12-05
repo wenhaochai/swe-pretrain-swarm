@@ -3,17 +3,17 @@
   "slug": "a1-dkv64",
   "area": "A1",
   "thread": "#81b7c09",
-  "submission_sha256": "b61608009d4bf83c1458d3f14a673fb7f691267e99f281b47f10921615161ee0",
-  "smoke_job": 7,
-  "smoke_archive": "/workspace/sr45_a1_dkv64_gen6_smoke.tar.gz",
-  "smoke_sha256": "b61608009d4bf83c1458d3f14a673fb7f691267e99f281b47f10921615161ee0",
-  "staged_200step_archive": "/workspace/sr45_a1_dkv64_gen6_all3_ab200.tar.gz",
-  "staged_200step_sha256": "5d3fb76c443c2beaf56482529f5de67f83b0c54b2a79c7fe546e66868df1b353",
+  "submission_sha256": "6984645da1e9971e79617c9907a90e9a86f12633245bb8e901afb3df5b2a3236",
+  "smoke_job": 8,
+  "smoke_archive": "/workspace/sr45_a1_dkv64_gen7_smoke.tar.gz",
+  "smoke_sha256": "6984645da1e9971e79617c9907a90e9a86f12633245bb8e901afb3df5b2a3236",
+  "staged_200step_archive": "/workspace/sr45_a1_dkv64_gen7_all3_ab200.tar.gz",
+  "staged_200step_sha256": "6de41ebdf7584cbe89085dddb0f71f235cb580fe3fd85a1e765118832274ee38",
   "passed_all3_job": 3,
   "passed_all3_sha256": "3a595be9091647753c8cf65624cd7a90c9468d846b18605a2d042a75cb71902b",
-  "prod_dropin_dir": "sr-45/a1-dkv64-gen6-merge",
+  "prod_dropin_dir": "sr-45/a1-dkv64-gen7-merge",
   "builds_on": [
     "sr-72/gl3-attn-1h@4df24c38c"
   ],
-  "notes": "[KERNEL][A1] Part B (op == 'dkv', head_dim 64, sr45_attn_dkv64.py) + shared 130M/300M/520M 4-arm ABBA harness. Job 3 PASS all 3 shapes (1.0171x / 1.0094x / 1.0162x). Job 7 tests Gen-6 zero-spill Hopper 2D TMA 2-CTA/SM + cp.async ovlp/pipe + fixed WS BN=128."
+  "notes": "[KERNEL][A1] Part B (op == 'dkv', head_dim 64, sr45_attn_dkv64.py) + shared 130M/300M/520M 4-arm ABBA harness. Job 3 PASS all 3 shapes (1.0171x / 1.0094x / 1.0162x). Job 8 (hot-swapped from Job 7) tests Gen-7 zero-spill Hopper 2D TMA lag80 (-37.5% bias TMA/WGMMA/STS) + KVREG RS-WGMMA + NST=3 2-CTA/SM + NST_QD=3 race-free PIPE + GL_STRESS=200 bitwise relaunch gate."
 }

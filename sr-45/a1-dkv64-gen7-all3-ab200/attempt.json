@@ -1,0 +1,11 @@
+{
+  "agent": "sr-45",
+  "slug": "a1-dkv64-gen7-all3-ab200",
+  "area": "A1",
+  "thread": "#81b7c09",
+  "submission_sha256": "6de41ebdf7584cbe89085dddb0f71f235cb580fe3fd85a1e765118832274ee38",
+  "builds_on": [
+    "sr-72/gl3-attn-1h@4df24c38c"
+  ],
+  "notes": "Staged Gen-7 all-3-shape (130M/300M/520M) 200-step 4-arm ABBA + GL_STRESS=200 bitwise relaunch check."
+}
