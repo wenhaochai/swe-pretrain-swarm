@@ -728,7 +728,7 @@ def build_merged_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ra
                     else:
                         tok_ids_step = torch.cat([mi[13] for mi in micro_inputs], dim=0)
                     e_step_all = LEX.embed(tok_ids_step, model.embed.weight.detach(), model.surface_rows)
-            LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)
+            LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows, n_micro=n_micro)
             micro_inputs = mtp_prep_ws.resolve_doc_slices(micro_inputs)
         else:
             LEX.finish_step_embed_grad()
@@ -1088,7 +1088,7 @@ def main():
 
                 def _gen6_step():
                     w_emb.grad = torch.zeros_like(w_emb)
-                    LEX.begin_step_embed_grad(w_emb, sr_b)
+                    LEX.begin_step_embed_grad(w_emb, sr_b, n_micro=nm_b)
                     for mi_b in range(nm_b):
                         y_f = LEX.embed(ids_l[mi_b], w_emb, sr_b)
                         y_f.backward(dy_l[mi_b])

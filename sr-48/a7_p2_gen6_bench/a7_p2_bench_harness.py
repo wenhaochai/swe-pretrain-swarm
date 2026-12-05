@@ -781,7 +781,7 @@ def run_remaining_ladder_shapes(
 
             opt.zero_grads()
             if use_fast_lex:
-                fast_lexical.begin_step_embed_grad(model.embed.weight, model.surface_rows)
+                fast_lexical.begin_step_embed_grad(model.embed.weight, model.surface_rows, n_micro=n_micro)
             mtp_flat_buf.zero_()
             for fv, p in zip(mtp_flat_views, mtp_params):
                 if p.grad is not fv:

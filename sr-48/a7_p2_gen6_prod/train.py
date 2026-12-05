@@ -628,7 +628,7 @@ def main():
             w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
 
             opt.zero_grads()
-            LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)
+            LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows, n_micro=n_micro)
             mtp_flat_buf.zero_()
             for fv, p in zip(mtp_flat_views, mtp_params):
                 if p.grad is not fv:

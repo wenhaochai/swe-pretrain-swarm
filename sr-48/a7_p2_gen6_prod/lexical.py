@@ -1166,21 +1166,39 @@ def _embed_fwd_triton(
 class _DirectEmbedGradState:
     """Step-scoped state for zero-alloc in-place `embed.weight.grad` accumulation across `n_micro`."""
 
-    __slots__ = ("weight", "grad_buf", "rows_dev", "bwd_calls")
+    __slots__ = ("weight", "grad_buf", "rows_dev", "bwd_calls", "target_bwd_calls", "finalize_next_bwd")
 
-    def __init__(self, weight: torch.Tensor, grad_buf: torch.Tensor, rows_dev: torch.Tensor):
+    def __init__(
+        self,
+        weight: torch.Tensor,
+        grad_buf: torch.Tensor,
+        rows_dev: torch.Tensor,
+        target_bwd_calls: int = 0,
+    ):
         self.weight = weight
         self.grad_buf = grad_buf
         self.rows_dev = rows_dev
         self.bwd_calls = 0
+        self.target_bwd_calls = int(target_bwd_calls) if target_bwd_calls is not None and int(target_bwd_calls) > 0 else 0
+        self.finalize_next_bwd = False
 
 
 _DIRECT_EMBED_STATE: _DirectEmbedGradState | None = None
 
 
 @torch.compiler.disable
-def begin_step_embed_grad(weight: torch.Tensor | None, rows: torch.Tensor | None) -> bool:
-    """Enable direct scatter into pre-zeroed FP32 `weight.grad` + deferred single-pass `scatter_surface_grad_`."""
+def begin_step_embed_grad(
+    weight: torch.Tensor | None,
+    rows: torch.Tensor | None,
+    n_micro: int | None = None,
+) -> bool:
+    """Enable direct scatter into pre-zeroed FP32 `weight.grad` + single-pass `scatter_surface_grad_`.
+
+    When `n_micro` is provided (or `arm_last_micro_embed_grad()` is called on `is_last`),
+    `_LexEmbedFn.backward` finalizes `scatter_surface_grad_` in-place on the final microbatch
+    *before* PyTorch C++ `AccumulateGrad::apply` fires `register_post_accumulate_grad_hook`
+    (e.g. `Unified A9` `zero1_adam._on_emb_grad_ready` or `A8 Mode 1` `_on_emb_param` on NCCL).
+    """
     global _DIRECT_EMBED_STATE
     _DIRECT_EMBED_STATE = None
     if weight is None or rows is None or rows.numel() == 0 or not weight.requires_grad:
@@ -1198,7 +1216,22 @@ def begin_step_embed_grad(weight: torch.Tensor | None, rows: torch.Tensor | None
     ):
         return False
     rows_dev = rows if rows.device == weight.device else rows.to(device=weight.device)
-    _DIRECT_EMBED_STATE = _DirectEmbedGradState(weight, wg, rows_dev)
+    _DIRECT_EMBED_STATE = _DirectEmbedGradState(
+        weight,
+        wg,
+        rows_dev,
+        target_bwd_calls=(int(n_micro) if n_micro is not None else 0),
+    )
+    return True
+
+
+@torch.compiler.disable
+def arm_last_micro_embed_grad() -> bool:
+    """Mark the next `_LexEmbedFn.backward` call to finalize `scatter_surface_grad_` before `AccumulateGrad` hooks."""
+    st = _DIRECT_EMBED_STATE
+    if st is None:
+        return False
+    st.finalize_next_bwd = True
     return True
 
 
@@ -1236,6 +1269,7 @@ class _LexEmbedFn(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):
+        global _DIRECT_EMBED_STATE
         if not ctx.need_wgrad:
             return None, None, None
         pack_buf, rows_dev = ctx.saved_tensors
@@ -1273,6 +1307,10 @@ class _LexEmbedFn(torch.autograd.Function):
                     num_warps=num_warps,
                 )
                 st.bwd_calls += 1
+            if st.finalize_next_bwd or (st.target_bwd_calls > 0 and st.bwd_calls >= st.target_bwd_calls):
+                _DIRECT_EMBED_STATE = None
+                if st.bwd_calls > 0 and st.weight.grad is st.grad_buf:
+                    scatter_surface_grad_(st.grad_buf, st.rows_dev)
             return None, None, None
 
         dweight = torch.zeros((v, d), dtype=torch.float32, device=dout.device)

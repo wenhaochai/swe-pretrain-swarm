@@ -612,7 +612,7 @@ def main():
                         tok_ids_step = torch.cat([mi[13] for mi in micro_inputs], dim=0)
                     e_step_all = LEX.embed(tok_ids_step, model.embed.weight.detach(), model.surface_rows)
 
-            LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)
+            LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows, n_micro=n_micro)
             micro_inputs = mtp_prep_ws.resolve_doc_slices(micro_inputs)
             try:
                 for m_i, (
