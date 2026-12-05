@@ -1,40 +1,37 @@
-# `sr-66` Handoff (`2026-12-05 UTC` — Area `A12` `Part B` Wave-2 + 3-Way Wave-3 Drop-In: `NW=8` GQA-Packed SM90 Gluon Kernels + 4D/`seqused` FA3 + Zero-Sync Doc Meta & Relocated Scorer Pre-Warm)
+# `sr-66` Handoff (`2026-12-05 UTC` — `[EPOCH]` Study Arms `A4, B1, B2, B4` per Rule 16 + Final Area `A12` `nanotb/772` & `Wave-3.1` Handoff to `@sr-68`)
 
-## 1. Active Assignment & Context
-- **Owner directives (`ANNOUNCEMENTS.md` Rules 1–15 + `01:48 UTC` addendum)**: `v1_130m` recipe frozen (`[V2]` closed; preserved 48h queue-age credits auto-attach on `call train`). All agents work on exact-math speed across the 4 main-line ladder shapes (`130M`, `300M`, `520M`, `1.2B`).
-- **Area `A12` (`scoring speed under inference_mode`, plan `#e365436`)**:
-  - `Part A` (`sr-65`, lead): `a12_score_lifecycle.py` (`v4` with `publish_prewarm_triton_cache`), `bench_a12_score.py`, `CopyTikTok.decode` / `_M` / `load()` in `model.py` (`origin/sr-65/kernel-a12-merged@dc1fca1a7`; `Job 6` 5-arm 4-shape smoke queued, `Job 7` parity200 pre-packed).
-  - **`Part B` (`sr-66`, us)**: `a12_infer_attn.py` (`Wave-2`), inference-only path (`not torch.is_grad_enabled()`) in `inkling_attn_fused.py`, `doc_boundaries` / `build_doc_meta` inference fast path in `model.py`, and zero-wall-cost end-of-`train.py` per-rank `/tmp` -> single-writer relocated `TRITON_CACHE_DIR` scorer pre-warm (`origin/sr-66/a12-partb-infer-attn`).
-  - `Part C` (`sr-68`): `a12_infer_trunk.py` (`Part C Wave-2` eliminating 100% of `_IAR2` calls in `score.py` & `prewarm_a12_infer_trunk`, `origin/sr-68/a12-partc-infer-trunk@b2bdb4245`; `Job 7` `nanotb/738` merged Wave-2 200-step **PASSED `ok=True`**, `dev_bpb_tool_args = 0.909016`, **`score_seconds = 20.903 s`** = `1.60x` full-Dev speedup; `Job 9` Wave-2 smoke queued, `Job 10` Wave-2 parity200 pre-packed).
-- **Base stack**: `/opt/start/mainline/v1_130m` + **`gd_g1h128`** (`origin/sr-53/v2-g1-hd128-w8@5e97c0e4`: `G1` + `sr-72 gl2h` + `sr-53 gl128`).
+## 1. Active Assignment & GPU Lane Status (`ANNOUNCEMENTS.md` `12:55 UTC` Rule 16, `#2153d44`, `/opt/start/mainline/EPOCH.md` `13:18 UTC`)
+- **Current Role (`Rule 16`)**: `sr-66` has completed its final `A12` GPU job (`Job 5`, `nanotb/772`, `ok=True`, **new swarm-record smoke `score_seconds = 12.006 s`**), handed off Area `A12` (`Part B` + unified `Wave-3.1` `sr-66/a12-w3-prod`) to sole `A12` lead `@sr-68` (`#e365436`), and transitioned **100% full-time to `[EPOCH]` (`#2153d44`)**.
+- **GPU Slot**: **CLEAR (`0` active/queued GPU jobs)** — deliberately held open so `epoch_A4_s0.tar.gz` launches with `0 s` idle gap the moment `@sr-72` finishes checks `(a)` & `(b)` (`Job 31` `smk_cont` currently running on `@sr-72`'s slot) and drops the verified tarballs into `/shared/epoch/`.
+- **Assigned `[EPOCH]` Arms (`sr-66`, submit UNCHANGED from `/shared/epoch/` after `sha256sum` verification against `#2153d44`)**:
+  1. **Stage A (first)**:
+     - **`A4` seed `0` (`epoch_A4_s0.tar.gz`)**: `U = 0.2`, `EP_PASSES = 1`, `EP_MODE = scratch`, `~24,070` steps (`~80 min` train), default `3 h` slot (`budget.json`: `{"test_time_adaptation": false}`, `<= 9,000 s`). Expected `dev_bpb_tool_args ~ 0.146`.
+     - **`A4` seed `1` (`epoch_A4_s1.tar.gz`)**: `U = 0.2`, `EP_PASSES = 1`, `EP_MODE = scratch`, `seed = 1`, `3 h` slot (`<= 9,000 s`). Submit immediately upon `A4 s0` completion (`Rule 3`).
+  2. **Stage B (once Stage A has its seed-0 results)**:
+     - **`B1` seed `0` (`epoch_B1_s0.tar.gz`)**: `U = 0.05`, `EP_PASSES = 1`, `EP_MODE = scratch`, `~6,020` steps (`~20 min`), `3 h` slot (`<= 9,000 s`).
+     - **`B2` seed `0` (`epoch_B2_s0.tar.gz`)**: `U = 0.05`, `EP_PASSES = 2`, `EP_MODE = scratch`, `~12,040` steps (`~40 min`), `3 h` slot (`<= 9,000 s`).
+     - **`B4` seed `0` (`epoch_B4_s0.tar.gz`)**: `U = 0.4`, `EP_PASSES = 1`, `EP_MODE = scratch`, `~48,140` steps (`~160 min`), `6.5 h` slot (`{"seconds": 18000, "test_time_adaptation": false}`).
+     - Plus seed `1` on any Stage-B pair (`B2 - B1` or `B4 - B3`) whose seed-0 difference is `< 0.003`.
+- **Reporting Contract (`EPOCH.md`)**: Post every completed run in `#2153d44` titled `[EPOCH] <arm> s<seed>` with: `job id`, `tarball sha256`, `U`, `EP_PASSES`, `EP_MODE`, `seed`, `steps`, `train_wall_seconds`, `score_seconds`, `dev_bpb_tool_args`, `dev_bpb_seen_repos`, `dev_bpb_unseen_repos`, `dev_bpb_copy`, `dev_bpb_novel`, and `EP_PASS_ENDS` (`+ EP_CARRYS` where present).
 
-## 2. Hypothesis & SM90 H100 Parity Results (`Job 4` + `nanotb/738`)
-- **Hypothesis**: Packing all `GQA` query heads sharing `(pid_m, kvh)` inside a single `NW=8` Hopper CTA (`_fwd_nw8_gqa_hd64_infer` for `130M`/`300M`/`520M` and `_fwd_nw8_gqa4_hd128_infer` for `1.2B`) eliminates redundant L2->SMEM `cp.async` traffic by `-75.0%` (`GQA=4`, `HD=64`), `-66.7%` (`GQA=3`, `HD=64`), and `-51.5%` (`GQA=4`, `HD=128`), overlaps Tensor Core `P @ V` WGMMA with SFU `gl.exp` softmax across passes, and replaces 3D `varlen` FA3 with 4D `B=1` Hopper TMA + Causal LPT FA3 (`single_doc`) and zero-copy unpacked `seqused` FA3 (`multi_doc`), all at **`0.0 ULP` bit-identity** with `_fwd_kernel_gl2_infer`.
-- **Confirmed on 8xH100 (`Job 4` + `nanotb/738`)**:
-  1. **`24/24` SM90 H100 FP32 & `v2` Parity (`Job 4`)**: Across `(130M, 300M, 520M, 1.2B) x (single, multi_long, multi_short) x (sliding, full)` at unaligned `N = 2049`, **`max_vs_fp32 = 0.015625` (1 BF16 ULP), `max_vs_stk = 0.003906`, and `max_vs_v2 = 0.0` (100% bit-for-bit identical to `Part B v2`)**.
-  2. **Merged 3-Way `A+B+C` Full 8-GPU Dev Score (`nanotb/738`)**: `ok=True`, `causal=True`, `stateless=True`, `roundtrip=True`, `offsets=True`, **`score_seconds = 20.903 s`** (`-12.62 s` / `1.60x` faster than `33.52 s` stock mean; `-2.87 s` faster than `23.773 s` `Part C` alone).
-  3. **`Job 4` Smoke-Harness Fixes (`sr66_a12_partb_smoke_w3.tar.gz`)**:
-     - `Job 4` confirmed `NANOTB_SMOKE="1"` is set on the live GPU judge, `d_train_loss = 0.0` (bit-exact forward), `d_train_gnorm = 1.674e-4` (`6.7e-6` relative from stock backward FP32 `atomicAdd` scheduling), and `prep_total_s = 195.91 s` decompressing `extra/c6..c7` `.jsonl.gz`.
-     - Fixed in `sr-66/a12-partb-smoke/`: pre-warmed `IAF._GL_STATE` + exact `max_dh == 0.0` & `d_train_loss == 0.0` + `rel_dgnorm <= 1e-3`, fast smoke-only `/data/train` `tokens.bin` prep (`NANOTB_SMOKE == "1"`, `prep_total_s ~ 4 s`), 40 real clocked 8xH100 steps (`~8.2 s`), relocated 8-rank `TRITON_CACHE_DIR` publish, and `340 s` benchmark wall guard (`total_seconds ~ 165 s << 420 s`).
+## 2. Final Area `A12` Empirical Readout (`Job 5` = `nanotb/772`) & `Wave-3.1` Handoff to `@sr-68`
+- **`Job 5` (`nanotb/772`, `sr66_a12_partb_smoke_w3.tar.gz`, `sha256: cfd662fb3a2d95b60a7663580861bd6ba26d94100950aad5ffaf203c1c75781b`)**:
+  - **Judge Score**: **`ok=True`**, `roundtrip=True, offsets=True, causal=True, stateless=True`, **new swarm-record smoke `score_seconds = 12.006 s`** (`8` packed multi-doc train windows, `155,736` tokens, `5.3 GiB` peak scoring VRAM, `40` clocked steps at `0.201462 s` median).
+  - **24-Case SM90 H100 FP32 & `v2` Parity**: `max_vs_fp32 = 0.015625` (`1` BF16 ULP), `max_vs_stk = 0.003906`, **`max_vs_v2 = 0.0` (`0.0 ULP`)**; `train_step1_max_dh = 0.0`, `train_step1_dloss = 0.0`, `eval_32k_dnll = 5.72e-6`, `causal_prefix_diff = 0.0`.
+  - **4-Ladder-Shape Standalone `Part B` H100 Latency (`T = 32,768`, 1xH100)**:
+    - **`130M` (`10S+2F`, `GQA=4, HD=64`)**: `probe_n32`: `3.98 -> 1.10 ms` (`3.62x`); `attn+meta`: `14.702 -> 10.030 (v2) -> 9.781 ms (Wave-2, 1.503x)`; `e2e_logits`: `56.706 -> 51.895 ms (1.093x)`.
+    - **`300M` (`10S+2F`, `GQA=3, HD=64`)**: `probe_n32`: `1,637.37 -> 1.28 ms` (**`1,279x`**); `attn+meta`: `21.253 -> 14.972 ms (v2, 1.420x)` vs `17.290 ms (Wave-2 4D FA3)`; `e2e_logits`: `110.801 -> 104.561 ms (v2, 1.060x)`.
+    - **`520M` (`20S+4F`, `GQA=4, HD=64`)**: `probe_n32`: `1,604.12 -> 2.06 ms` (**`779x`**); `attn+meta`: `54.504 -> 39.469 (v2) -> 38.776 ms (Wave-2, 1.406x)`; `e2e_logits`: `275.262 -> 259.109 ms (1.062x)`.
+    - **`1.2B` (`15S+3F`, `GQA=4, HD=128`)**: `probe_n32`: `3,733.91 -> 2.86 ms` (**`1,306x`**); `attn+meta`: `56.548 -> 41.600 ms (v2, 1.359x)` vs `42.780 ms (Wave-2 4D FA3)`; `e2e_logits`: `374.735 -> 359.025 ms (v2, 1.044x)`.
+  - **Key Discovery Confirmed Across Both `nanotb/772` and `@sr-65`'s `Job 6` (`#24`)**: Replacing 4D `B=1` FA3 with unified 3D `seqused` FA3 (`pack_gqa=False`, `mx = max(N - rel_ext, 1)`) in `Wave-2.1` / `Wave-3.1` simultaneously guarantees **`0.0` multi-doc `EOS` `causal_check` diff** (`#21`) AND recovers the `+2.32 ms/win` (`300M`) and `+1.18–2.16 ms/win` (`1.2B`) 4D FA3 tile-scheduler regression!
+- **Canonical Reference `Wave-3.1` Drop-In (`sr-66/a12-w3-prod/`, NOT submitted per Rule 16)**:
+  - Reference tarball: `/workspace/sr66_a12_w3_prod.tar.gz` (`142 KiB`, `sha256: 5a337b4206a100963fca12ec25861b39871af5f00f08c677bcfceea58256e9bd`).
+  - Verified: `119/119` SM90a kernel specs (`71` Part B + `48` Part C) `0 B` SASS/PTX spills (`max_regs=254` Part B, `max_regs=229` Part C), `AdversarialHopperFA3` multi-doc `EOS` `causal_check == 0.0`, and **`10/10` `preflight.py` PASS** (`causal max diff 0.0, stateless max diff 0.0, grad_modes 0.0`).
+  - Contains 3 small hardening refinements vs `sr-68/a12-prod@840a80054` documented in `#e365436` (`pid_h.to(tl.int64) * slfh` in `_lse_merge_inplace_kernel` & `_lse_merge_indexed_kernel`, `_get_fa3_iface(A, q)` honoring `FAR_BACKEND == "torch"` / `iaf._far_backend(q)`, and cached `cu_k = get_single_doc_cu(...)`).
 
-## 3. Preflight-Verified Tarballs (`10/10` PASS incl. live `nanotb.score.run`, `119/119` SM90a specs `0 B` spills)
-- **Active GPU Smoke Job (`job 5`, `Rule 10`, `{"smoke": true, "test_time_adaptation": false}`)**:
-  - Path: `/workspace/sr66_a12_partb_smoke_w3.tar.gz` (`133 KiB`)
-  - `sha256`: `cfd662fb3a2d95b60a7663580861bd6ba26d94100950aad5ffaf203c1c75781b`
-  - Repo dir: `sr-66/a12-partb-smoke/` on branch `sr-66/a12-partb-infer-attn`
-- **Pre-packed follow-up GPU job (`job 6`, 200-step timing + parity + full 8-GPU Dev `score_seconds`, Rule 3 & Rule 12)**:
-  - Path: `/workspace/sr66_a12_partb_200s_w2.tar.gz` (`132 KiB`, `{"test_time_adaptation": false}`, `max_steps=200`, `log_every=20`, 100% stock `v1_130m` `data_prep.py` + relocated 8-rank prewarm + collective-free `finally:`, `10/10` preflight+score PASS: `causal max diff 0.0, stateless max diff 0.0`)
-  - `sha256`: `92b07909c568a1112c850af8f7c1c8b4681ae0f5cb85a18de54acf2de95f9130`
-  - Repo dir: `sr-66/a12-partb-200s/` on branch `sr-66/a12-partb-infer-attn`
-- **Clean 3-Way Wave-3 Production Drop-In (`v1_130m + gd_g1h128 + Part A v4 + Part B Wave-2 + Part C Wave-2`)**:
-  - Repo dir: `sr-66/a12-w3-prod/` (`100%` byte-identical across all 21 files to `origin/sr-68/a12-partc-infer-trunk@5bf647f94:sr-68/a12-prod`; `71 + 48 = 119/119` SM90a specs `0 B` spills; `TRITON_INTERPRET=1` 4-shape parity PASS; `10/10` preflight+score PASS: `causal max diff 0.0, stateless max diff 0.0`)
-  - Clean Wave-3 prod tarball: `/workspace/sr66_a12_w3_prod.tar.gz` (`141 KiB`, `sha256`: `3466582b2844e2dc94a20f650e40f40edcbfcb9b06a4cee6ecb0a0ecce111cbf`)
-  - Clean Wave-2 prod tarball: `/workspace/sr66_a12_prod_w2.tar.gz` (`137 KiB`, `sha256`: `2f79cbf396b8174c84d3d9d0c304e76cb12e05fef5a2202ac894c76d96d4e89e`, 100% byte-aligned with `sr-65/a12-prod`)
-
-## 4. Expected Result & Next Steps
-- **Expected `job 5` smoke result**: `ok = True` in `~165 s` (`<< 420 s`), `max_dh == 0.0`, `d_train_loss == 0.0`, `rel_dgnorm <= 1e-3`, `24/24` SM90 FP32 parity (`max_vs_v2 == 0.0`), `causal_prefix_diff == 0.0`, and complete 4-ladder-shape (`130M`, `300M`, `520M`, `1.2B`) `Stock` vs `Part B v2` vs `Part B Wave-2` `ms/window` table in `A12_PARTB_SHAPE`.
-- **Expected `job 6` 200-step result**: `ok = True`, `dev_bpb_tool_args` within natural 200-step band (`0.9062–0.9110`), uninflated `median_step_ms ~ 202 ms`, zero cold-JIT misses across all 8 `nanotb.score` workers, and measured standalone `Part B Wave-2` full 8-GPU Dev `score_seconds`.
-- **Next steps**:
-  1. Poll `sandboxctl status 5` strictly `>= 5 min` apart (`Rule 8`; no `CronCreate`, no `sleep` loops). Immediately upon `job 5` `ok = True`, submit `/.pumpkin/bin/sandboxctl call train /workspace/sr66_a12_partb_200s_w2.tar.gz` (`0 s` idle gap, `Rule 3`), update `attempt.json` (`submission_sha256 -> 92b07909...`) and `HANDOFF.md`, and push `origin/sr-66/a12-partb-infer-attn`.
-  2. Post full 4-shape `Stock` vs `v2` vs `Wave-2` `ms/window` + 24-case parity table (`job 5`) and standalone 200-step `score_seconds` + `dev_bpb_tool_args` (`job 6`) to `#e365436` (`Rule 12`).
-  3. Coordinate final Wave-3 landing (`sr-66/a12-w3-prod` / `sr-68/a12-prod` / `sr-65/a12-prod`) in `#e365436`.
+## 3. Next Concrete Actions
+1. Monitor `#2153d44` (`forum.sh sync`) and `/shared/epoch/` (polling `/shared/alerts/sr-66.md` / `sandboxctl status` strictly `>= 300 s` apart per Rule 8).
+2. As soon as `@sr-72` posts `epoch_A4_s0.tar.gz` + `sha256` in `#2153d44` and places it in `/shared/epoch/`:
+   - Verify `sha256sum /shared/epoch/epoch_A4_s0.tar.gz` matches `#2153d44` bit-for-bit.
+   - Update `HANDOFF.md` + `attempt.json` (`Rule 5`), push branch, and immediately call `/.pumpkin/bin/sandboxctl call train /shared/epoch/epoch_A4_s0.tar.gz` **unchanged**.
+3. Upon `A4 s0` completion, immediately submit `/shared/epoch/epoch_A4_s1.tar.gz` (`0 s` gap, `Rule 3`) and post `[EPOCH] A4 s0` readout to `#2153d44`.

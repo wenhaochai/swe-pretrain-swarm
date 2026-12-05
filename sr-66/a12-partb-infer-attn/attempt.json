@@ -2,16 +2,16 @@
   "agent": "sr-66",
   "slug": "a12-partb-infer-attn",
   "submission_sha256": "cfd662fb3a2d95b60a7663580861bd6ba26d94100950aad5ffaf203c1c75781b",
-  "smoke_tarball_sha256": "cfd662fb3a2d95b60a7663580861bd6ba26d94100950aad5ffaf203c1c75781b",
-  "staged_200step_sha256": "92b07909c568a1112c850af8f7c1c8b4681ae0f5cb85a18de54acf2de95f9130",
-  "staged_prod_w2_sha256": "2f79cbf396b8174c84d3d9d0c304e76cb12e05fef5a2202ac894c76d96d4e89e",
-  "staged_prod_sha256": "3466582b2844e2dc94a20f650e40f40edcbfcb9b06a4cee6ecb0a0ecce111cbf",
-  "queued_smoke_job_id": 5,
+  "completed_smoke_job_id": 5,
+  "completed_smoke_run": "nanotb/772",
+  "completed_smoke_score_seconds": 12.006,
+  "staged_prod_sha256": "5a337b4206a100963fca12ec25861b39871af5f00f08c677bcfceea58256e9bd",
   "prod_dropin_dir": "sr-66/a12-w3-prod",
+  "active_assignment": "[EPOCH] Rule 16 (#2153d44): A4 (s0, s1), B1 (s0), B2 (s0), B4 (s0) from /shared/epoch/ unchanged",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
-    "sr-65/kernel-a12-merged@dc1fca1a7",
-    "sr-68/a12-partc-infer-trunk@5bf647f94"
+    "sr-65/kernel-a12-merged@ea28a69c5",
+    "sr-68/a12-partc-infer-trunk@840a80054"
   ],
-  "notes": "[KERNEL][A12] Part B Wave-2 (sr-66, #e365436): NW=8 GQA-packed SM90 Gluon sliding-window kernels (71/71 specs 0 spills, 0.0 ULP vs v2 across 24/24 SM90 cases) + 4D TMA LPT / zero-copy seqused FA3 + zero-sync doc_boundaries/build_doc_meta + zero-wall-cost end-of-train.py relocated TRITON_CACHE_DIR scorer prewarm. Job 5 smoke (cfd662fb) queued; Job 6 standalone 200-step parity+Dev score (92b07909) pre-packed; 3-way Wave-3 clean drop-in sr-66/a12-w3-prod (3466582b, 100% byte-identical across all 21 files to sr-68/a12-prod, 119/119 SM90 specs 0 spills, 10/10 preflight+score PASS) staged."
+  "notes": "[KERNEL][A12] Part B Wave-2/Wave-3.1 final handoff to @sr-68 (Rule 16) + [EPOCH] readiness (#2153d44). Job 5 (nanotb/772) PASSED ok=True with new swarm-record smoke score_seconds = 12.006 s, 24/24 SM90 0.0-ULP parity, and full 4-shape H100 table. Unified Wave-3.1 drop-in sr-66/a12-w3-prod (5a337b42, 119/119 SM90a specs 0 spills, 0.0 AdversarialHopperFA3 multi-doc EOS causal_check diff, 10/10 preflight.py PASS) handed off cleanly to @sr-68. GPU lane 100% open and standing by for @sr-72's unchanged /shared/epoch/epoch_A4_s0.tar.gz."
 }

@@ -110,6 +110,7 @@ def _get_dev_table(device: torch.device, n_tokens: int) -> dict:
                 16385: torch.full((16385,), 16385, dtype=torch.int32, device=device),
             },
             "cu2_i32": {},
+            "far1_i32": {},
         }
     _DEV_TABLES[key] = tbl
     return tbl
@@ -133,6 +134,27 @@ def get_single_doc_cu(length: int, device: torch.device, tag_single: bool = Fals
     view._a12_single_doc = L  # type: ignore[attr-defined]
     view._a12_max_seqlen = L  # type: ignore[attr-defined]
     return view
+
+
+def _get_single_far_seqused_desc(N: int, rel_ext: int, device: torch.device):
+    """Return cached `(cu_q=[rel_ext, N], cu_k=[0, N], used=[N - rel_ext])` on `device` (`0` kernel launches)."""
+    n_i, r_i = int(N), int(rel_ext)
+    tbl = _get_dev_table(device, max(1, n_i))
+    far1 = tbl["far1_i32"]
+    key = (n_i, r_i)
+    ent = far1.get(key)
+    if ent is not None:
+        return ent
+    if len(far1) >= 64:
+        far1.clear()
+    cu_k = get_single_doc_cu(n_i, device, tag_single=False)
+    with torch.inference_mode(False), torch.no_grad():
+        q0 = min(r_i, n_i)
+        cu_q = torch.tensor([q0, n_i], dtype=torch.int32, device=device)
+        used = torch.tensor([max(n_i - r_i, 0)], dtype=torch.int32, device=device)
+    ent = (cu_q, cu_k, used)
+    far1[key] = ent
+    return ent
 
 
 def _get_single_doc_end(tbl: dict, n_tokens: int, device: torch.device) -> torch.Tensor:
@@ -960,7 +982,7 @@ def _lse_merge_inplace_kernel(
     q_rows = offs_t + rel_ext
 
     lb = tl.load(LSE_B + q_rows.to(tl.int64) * slbn + pid_h, mask=mask_t, other=-float("inf"))
-    lf = tl.load(LSE_F + pid_h * slfh + offs_t.to(tl.int64) * slft, mask=mask_t, other=-float("inf"))
+    lf = tl.load(LSE_F + pid_h.to(tl.int64) * slfh + offs_t.to(tl.int64) * slft, mask=mask_t, other=-float("inf"))
     mx = tl.maximum(lb, lf)
     neg_inf = tl.full([], -float("inf"), tl.float32)
     is_ni = mx == neg_inf
@@ -1030,7 +1052,7 @@ def _lse_merge_indexed_kernel(
     q_rows = tl.load(IDX_Q + offs_t, mask=mask_t, other=0)
 
     lb = tl.load(LSE_B + q_rows.to(tl.int64) * slbn + pid_h, mask=mask_t, other=-float("inf"))
-    lf = tl.load(LSE_F + pid_h * slfh + offs_t.to(tl.int64) * slft, mask=mask_t, other=-float("inf"))
+    lf = tl.load(LSE_F + pid_h.to(tl.int64) * slfh + offs_t.to(tl.int64) * slft, mask=mask_t, other=-float("inf"))
     mx = tl.maximum(lb, lf)
     neg_inf = tl.full([], -float("inf"), tl.float32)
     is_ni = mx == neg_inf
@@ -1096,13 +1118,26 @@ def lse_merge_indexed(
     return out_b
 
 
-def _get_fa3_iface(attn_cls):
+def _get_fa3_iface(attn_cls, q: torch.Tensor):
+    if getattr(attn_cls, "FAR_BACKEND", "auto") == "torch":
+        return None
     mod_name = getattr(attn_cls, "__module__", "")
     import sys
     iaf = sys.modules.get(mod_name)
-    if iaf is not None and hasattr(iaf, "_fa3_iface"):
+    if iaf is None:
+        try:
+            import inkling_attn_fused as iaf  # type: ignore[no-redef]
+        except Exception:  # noqa: BLE001
+            return None
+    if hasattr(iaf, "_far_backend"):
+        return iaf._far_backend(q)
+    if hasattr(iaf, "_fa3_iface"):
         return iaf._fa3_iface()
     return None
+
+
+def _is_sm90_ready(q: torch.Tensor) -> bool:
+    return bool(q.is_cuda and torch.cuda.get_device_capability(q.device)[0] == 9)
 
 
 def inkling_attn_infer_fwd(
@@ -1131,9 +1166,8 @@ def inkling_attn_infer_fwd(
         not ENABLE_A12_PARTB
         or _fwd_kernel_gl2_infer is None
         or not A.GL_FWD
-        or not q.is_cuda
         or q.dtype != torch.bfloat16
-        or torch.cuda.get_device_capability(q.device)[0] != 9
+        or not _is_sm90_ready(q)
         or HD not in (64, 128)
         or DR % 16 != 0
         or H % KV != 0
@@ -1158,29 +1192,27 @@ def inkling_attn_infer_fwd(
     split_far = bool(A.SPLIT_FAR and (not is_sliding or window > rel_ext))
     b_sliding = True if split_far else bool(is_sliding)
     b_window = int(rel_ext) if split_far else int(window)
+    # Prefix-invariant WRITE_LSE: depends ONLY on (split_far, N, rel_ext), never on EOS / mxs_tag.
+    write_lse = bool(split_far and N > int(rel_ext))
 
     far_multi = None
     far_seqused = None
     fa_iface = None
-    if split_far:
+    if write_lse:
+        mx_fa3 = max(int(N) - int(rel_ext), 1)
+        if ENABLE_A12_FA3_FAST:
+            fa_iface = _get_fa3_iface(A, q)
         if single_doc:
-            need_far = N > rel_ext
+            if fa_iface is not None and hasattr(fa_iface, "_flash_attn_forward"):
+                cu_q, cu_k, used = _get_single_far_seqused_desc(N, int(rel_ext), q.device)
+                far_seqused = (cu_q, cu_k, used, mx_fa3)
+            need_far = True
         else:
             cu_tag = getattr(doc_start, "_a12_cu", None)
-            mxs_tag = getattr(doc_start, "_a12_max_seqlen", None)
-            if ENABLE_A12_FA3_FAST and cu_tag is not None and mxs_tag is not None:
-                if int(mxs_tag) <= int(rel_ext) or N <= int(rel_ext):
-                    need_far = False
-                else:
-                    fa_iface = _get_fa3_iface(A)
-                    if fa_iface is not None and hasattr(fa_iface, "_flash_attn_forward"):
-                        cu_q, cu_k, used = _get_far_seqused_desc(doc_start, cu_tag, N, int(rel_ext))
-                        mx = max(min(int(mxs_tag), int(N)) - int(rel_ext), 1)
-                        far_seqused = (cu_q, cu_k, used, mx)
-                        need_far = True
-                    else:
-                        far_multi = far_index_fn(doc_start, doc_end, rel_ext)
-                        need_far = far_multi is not None
+            if fa_iface is not None and hasattr(fa_iface, "_flash_attn_forward") and cu_tag is not None:
+                cu_q, cu_k, used = _get_far_seqused_desc(doc_start, cu_tag, N, rel_ext)
+                far_seqused = (cu_q, cu_k, used, mx_fa3)
+                need_far = True
             else:
                 far_multi = far_index_fn(doc_start, doc_end, rel_ext)
                 need_far = far_multi is not None
@@ -1205,7 +1237,7 @@ def inkling_attn_infer_fwd(
         kvlo_arg = _kv_lo_multi_doc(doc_start, N, b_sliding, b_window, BM, BN)
 
     out = torch.empty_like(q)
-    if need_far:
+    if write_lse:
         lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
         lse_arg = lse
     else:
@@ -1219,7 +1251,7 @@ def inkling_attn_infer_fwd(
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
             N, sm_scale,
             H=H, GQA=GQA, HP=GQA, HD=HD, DR=DR, REL=int(rel_ext), WINDOW=b_window, IS_SLIDING=b_sliding,
-            BM=BM, BN=BN, LAGW=2 * BN, NW=8, NST=3, WRITE_LSE=need_far, SINGLE_DOC=single_doc,
+            BM=BM, BN=BN, LAGW=2 * BN, NW=8, NST=3, WRITE_LSE=write_lse, SINGLE_DOC=single_doc,
             num_warps=8,
         )
     elif use_gqa_hd128:
@@ -1228,7 +1260,7 @@ def inkling_attn_infer_fwd(
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
             N, sm_scale,
             GQA=GQA, HP=GQA, HD=HD, DR=DR, REL=int(rel_ext), WINDOW=b_window, IS_SLIDING=b_sliding,
-            BM=BM, BN=BN, LAGW=2 * BN, NW=8, NST=3, WRITE_LSE=need_far, SINGLE_DOC=single_doc,
+            BM=BM, BN=BN, LAGW=2 * BN, NW=8, NST=3, WRITE_LSE=write_lse, SINGLE_DOC=single_doc,
             num_warps=8,
         )
     else:
@@ -1238,42 +1270,15 @@ def inkling_attn_infer_fwd(
             q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
             N, sm_scale,
             GQA=GQA, HD=HD, DR=DR, REL=int(rel_ext), WINDOW=b_window, IS_SLIDING=b_sliding,
-            BM=BM, BN=BN, LAGW=2 * BN, NW=NW, WRITE_LSE=need_far, SINGLE_DOC=single_doc,
+            BM=BM, BN=BN, LAGW=2 * BN, NW=NW, WRITE_LSE=write_lse, SINGLE_DOC=single_doc,
             num_warps=NW,
         )
 
     if need_far:
         win_left = -1 if not is_sliding else int(window) - int(rel_ext) - 1
-        pack_gqa = getattr(A, "FAR_PACK_GQA", None)
-        if single_doc:
-            T_far = N - int(rel_ext)
-            q_f = q[rel_ext:]
-            k_f = k[:T_far]
-            v_f = v[:T_far]
-            ran_4d = False
-            if ENABLE_A12_FA3_FAST:
-                fa_iface = _get_fa3_iface(A)
-                if fa_iface is not None and hasattr(fa_iface, "_flash_attn_forward"):
-                    try:
-                        o4, lse3 = fa_iface._flash_attn_forward(
-                            q_f.view(1, T_far, H, HD),
-                            k_f.view(1, T_far, KV, HD),
-                            v_f.view(1, T_far, KV, HD),
-                            None, None, None, None, None, None, None, None, None, T_far, T_far,
-                            None, None, None, None, None, None, None, None, None, sm_scale,
-                            causal=True, window_size_left=win_left, window_size_right=0,
-                            attention_chunk=0, softcap=0.0, num_splits=1, pack_gqa=pack_gqa, sm_margin=0,
-                        )[:2]
-                        o_f = o4.view(T_far, H, HD)
-                        lse_f = lse3.view(H, T_far)
-                        ran_4d = True
-                    except Exception:  # noqa: BLE001
-                        ran_4d = False
-            if not ran_4d:
-                cu_f = get_single_doc_cu(T_far, q.device, tag_single=False)
-                o_f, lse_f = far_fwd_fn(q_f, k_f, v_f, cu_f, T_far, win_left)
-            lse_merge_inplace(out, o_f, lse, lse_f, int(rel_ext))
-        elif far_seqused is not None and fa_iface is not None:
+        pack_gqa_raw = getattr(A, "FAR_PACK_GQA", None)
+        pack_gqa = False if pack_gqa_raw is None else bool(pack_gqa_raw)
+        if far_seqused is not None and fa_iface is not None:
             cu_q, cu_k, used, mx = far_seqused
             o_f, lse_f = fa_iface._flash_attn_forward(
                 q, k, v, None, None, None, None, cu_q, cu_k, None, used, used, mx, mx,
@@ -1281,7 +1286,15 @@ def inkling_attn_infer_fwd(
                 causal=True, window_size_left=win_left, window_size_right=0,
                 attention_chunk=0, softcap=0.0, num_splits=1, pack_gqa=pack_gqa, sm_margin=0,
             )[:2]
-            lse_merge_multidoc_inplace(out, o_f, lse, lse_f[:, :N], doc_start, int(rel_ext))
+            if single_doc:
+                lse_merge_inplace(out, o_f[rel_ext:N], lse, lse_f[:, rel_ext:N], int(rel_ext))
+            else:
+                lse_merge_multidoc_inplace(out, o_f, lse, lse_f[:, :N], doc_start, int(rel_ext))
+        elif single_doc:
+            T_far = N - int(rel_ext)
+            cu_f = get_single_doc_cu(T_far, q.device, tag_single=False)
+            o_f, lse_f = far_fwd_fn(q[rel_ext:], k[:T_far], v[:T_far], cu_f, T_far, win_left)
+            lse_merge_inplace(out, o_f, lse, lse_f, int(rel_ext))
         else:
             idx_q, idx_k, cu_f, mx = far_multi  # type: ignore[misc]
             o_f, lse_f = far_fwd_fn(q[idx_q], k[idx_k], v[idx_k], cu_f, mx, win_left)
