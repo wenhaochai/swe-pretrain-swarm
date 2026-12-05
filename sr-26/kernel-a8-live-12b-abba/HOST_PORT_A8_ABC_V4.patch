@@ -1,0 +1,53 @@
+--- a/optim_zero1.py
++++ b/optim_zero1.py
+@@ -391,6 +391,8 @@
+         )
+         self._init_adam()
+         self.clear_avgs()
++        import a8_bwd_overlap as A8O
++        self._a8_overlap = A8O.A8BackwardOverlapEngine(self, model)
+
+     def _init_adam(self):
+         opt_cls = torch.optim.AdamW if self.emb_wd > 0.0 else torch.optim.Adam
+@@ -485,6 +487,8 @@
+         self.cum_b2_muon = 1.0
+         self._init_adam()
+         self.clear_avgs()
++        if getattr(self, "_a8_overlap", None) is not None:
++            self._a8_overlap.reset_state()
+
+     @torch.no_grad()
+     def clear_avgs(self):
+@@ -746,6 +750,12 @@
+         return row_nu
+
+     @torch.no_grad()
++    def begin_backward_overlap(self, **kwargs) -> bool:
++        if getattr(self, "_a8_overlap", None) is None:
++            return False
++        return self._a8_overlap.begin_backward_overlap(**kwargs)
++
++    @torch.no_grad()
+     def step(
+         self,
+         lr: float,
+@@ -756,6 +766,19 @@
+         batch_mult: float = 1.0,
+         fball_radius_scale: float = 1.0,
+     ):
++        if getattr(self, "_a8_overlap", None) is not None and self._a8_overlap.enabled:
++            if self._a8_overlap._armed:
++                return self._a8_overlap.finish_step()
++            return self._a8_overlap.step_from_post_backward(
++                lr,
++                adam_lr,
++                gW_full_or_pad,
++                head_works_list,
++                mom_cd_frac=mom_cd_frac,
++                batch_mult=batch_mult,
++                fball_radius_scale=fball_radius_scale,
++            )
++
+         self.t += 1
+         self._final_adam_backup = None
+         stats = {}
