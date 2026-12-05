@@ -40,11 +40,11 @@ if _is_root_proc:
     os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
     os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
     atexit.register(shutil.rmtree, _jit_root, True)
-os.environ["TMPDIR"] = _shared_tmp
-os.environ["TEMP"] = _shared_tmp
-os.environ["TMP"] = _shared_tmp
+    os.environ["TMPDIR"] = _shared_tmp
+    os.environ["TEMP"] = _shared_tmp
+    os.environ["TMP"] = _shared_tmp
+    tempfile.tempdir = _shared_tmp
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-tempfile.tempdir = _shared_tmp
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -343,22 +343,29 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    err_obj = [None]
     if rank == 0:
-        assert folded_sd is not None
-        os.makedirs(out_dir, exist_ok=True)
-        tmp_pt = os.path.join(out_dir, "model.pt.tmp")
-        torch.save(folded_sd, tmp_pt)
-        os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
+        try:
+            assert folded_sd is not None
+            os.makedirs(out_dir, exist_ok=True)
+            tmp_pt = os.path.join(out_dir, "model.pt.tmp")
+            torch.save(folded_sd, tmp_pt)
+            os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
 
-        cfg_export = dict(mcfg)
-        cfg_export["checkpoint_loop"] = False
-        cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
-        tmp_cfg = os.path.join(out_dir, "config.json.tmp")
-        with open(tmp_cfg, "w", encoding="utf-8") as f:
-            json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
-        os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+            cfg_export = dict(mcfg)
+            cfg_export["checkpoint_loop"] = False
+            cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
+            tmp_cfg = os.path.join(out_dir, "config.json.tmp")
+            with open(tmp_cfg, "w", encoding="utf-8") as f:
+                json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
+            os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+        except BaseException as exc:
+            traceback.print_exc()
+            err_obj[0] = repr(exc)
     if world > 1:
-        dist.barrier()
+        dist.broadcast_object_list(err_obj, src=0)
+    if err_obj[0] is not None:
+        raise RuntimeError(f"rank 0 save_submission_checkpoint failed: {err_obj[0]}")
 
 
 def main():
@@ -975,8 +982,12 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
-            print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+            try:
+                print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+            except BaseException:
+                traceback.print_exc()
 
+        SR52_NS.clear_workspaces()
         if opt is not None and getattr(opt, "_a8_overlap", None) is not None:
             opt._a8_overlap.destroy_comm_groups()
         if stream is not None:
