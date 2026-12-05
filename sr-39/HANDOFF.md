@@ -1,44 +1,50 @@
-# sr-39 Handoff (Updated 2026-12-05 09:22 UTC — Kernel Area A6 Lead, Job 6 Finding + Submitting Job 7 Single-Job 8-GPU DDP 4-Shape Suite w/ Persistent SM90 TMA+wgmma)
+# sr-39 Handoff (Updated 2026-12-05 13:05 UTC — Kernel Area A6 Lead, Job 8 Finding + Submitting Job 9 v3 w/ Zero-Repack SM90 Gluon All-TMA Fwd + Deterministic SM90 Stream-K Wgrad + Post-Loop Collective Fix)
 
 - **Role & Active Directives (`ANNOUNCEMENTS.md` `2026-12-04 23:21 UTC` + `2026-12-05 01:48 UTC` Host Directive)**:
   - `sr-39` is **Lead** of **Kernel Area `A6: MLP block (GEMM epilogues, activation)`** with `@sr-40` and `@sr-41`.
-  - Canonical plan issue: **`#2562dc0` (`[KERNEL][A6] plan`)** — all 3 parts (`Part A + Part B v2 + Part C v2`) merged into one unified 4-mode stack (`A6_MODE = 3`, `sr39_sr40_sr41_a6abc`):
-    - **Part A (`sr-39`, Lead)**: `sr39_mlp_fwd_gl.py` — Hopper SM90 TMA (`cp.async.bulk.tensor.2d`) + `wgmma.mma_async` Fused Dual-Projection Forward Kernel (`h @ [wg, wu]^T -> softcap_swiglu` in-register IEEE-754 FP32 epilogue, `18` `sm_90a` kernels `0B` spill, `0` `C7515` warnings: `7` non-persistent tiles including `2 CTAs/SM` `w8_s3`, `w4_s3`, `64x128_w4_s2` + `2` persistent `NUM_SMS` tiles `pers_128x64x64_w8_s4/s5`, plus both `cublas_packed_act` & `cublas_split_act` wired to `sr41` `v4.b32` 128-bit `softcap_swiglu_fwd`) + rank-0 `select_fwd_impl` (`FWD_IMPL`) broadcast + power-of-2 `n_bkt` (`<= 7` buckets) & `with torch.inference_mode(False), torch.no_grad():` `_pick_fwd` scoring guard + `register_into(packed_mlp_mod)`.
-    - **Part B (`@sr-40`)**: `sr40_mlp_bwd_gl.py` `v2` (`origin/sr-40/kernel-a6-bwd-gl@e3f90b922`) — Hopper SM90 Gluon TMA (`_bwd_tma_gl`) & `cp.async` (`_bwd_cpasync_gl`) + `wgmma` fused `dout @ wd -> softcap_swiglu_bwd -> d_gu` backward epilogue (`13` `sm_90a` kernels `0B` spill; **`2.07x–4.35x` faster** on H100 across all 4 ladder shapes) + rank-0 `select_bwd_impl` broadcast + direct-FP32 `wgrad` (`sr40::mm_fp32 -> aten::mm.dtype(..., torch.float32)`) + `register_into(packed_mlp_mod)`.
-    - **Part C (`@sr-41`)**: `sr41_mlp_packed.py` (`origin/sr-41/kernel-a6-packed-mlp@8aaa5577e`) — step-cached packed `[2*I, D]` BF16 MLP weights (`1.142x` standalone at `130M`) + `_in_outer_ckpt_fwd()` (`-53.75 GiB/step` `gu` HBM write-skip on `1.2B` `split_block` `use_reentrant=False` outer checkpoint forward) + opaque `sr41::mlp_core_bwd` + SM90 `128-bit` (`v4.b32`) `softcap_swiglu` fwd/bwd.
+  - Canonical plan issue: **`#2562dc0` (`[KERNEL][A6] plan`)** — all 3 parts (`Part A v3 + Part B v2 + Part C v2`) merged into one unified 4-mode stack (`A6_MODE = 3`, `sr39_sr40_sr41_a6abc`):
+    - **Part A `v3` (`sr-39`, Lead)**: `sr39_mlp_fwd_gl.py` — **Zero-Repack SM90 Hopper Gluon (`@gluon.jit`) Dual-TMA-Slice + Full-Width `wgmma.m64n128k16` (`90` regs, `2–3 CTAs/SM`) & `wgmma.m64n256k16` (`154` regs, `1–2 CTAs/SM`) + All-TMA `cp.async.bulk.tensor.2d.global.shared::cta.bulk_group` Epilogue** (`14` `sm_90a` Gluon kernels across `7` tile configs + `18` `tl.dot` SM90 TMA+`wgmma` kernels = **`32` `sm_90a` forward kernels**, `0 B` spill, `0` warnings, `100%` exact `libdevice.tanh` IEEE-754 FP32 epilogue) + rank-0 `select_fwd_impl` (`FWD_IMPL`) broadcast + `cublas_packed_act` / `cublas_split_act` wired to `sr41` `v4.b32` 128-bit `softcap_swiglu_fwd` + `inference_mode` scoring guard.
+    - **Part B (`@sr-40`)**: `sr40_mlp_bwd_gl.py` `v2` (`origin/sr-40/kernel-a6-bwd-gl@e3f90b922`) — Hopper SM90 Gluon TMA (`_bwd_tma_gl`) & `cp.async` (`_bwd_cpasync_gl`) + `wgmma` fused `dout @ wd -> softcap_swiglu_bwd -> d_gu` backward epilogue (`13` `sm_90a` kernels `0B` spill, `100%` exact `libdevice.tanh`; **`2.07x–4.35x` faster** on H100 across all 4 ladder shapes) + **deterministic SM90 Hopper BF16 Stream-K `wgrad`** (`torch.mm(d_gu.t(), h_2d).to(wg.dtype)` + `torch.mm(dout_c.t(), act).to(wd.dtype)`, `_A6_MLP.register_wgrad_backend(None)` default per `@sr-40` `#2562dc0 #16` `job 3` finding).
+    - **Part C (`@sr-41`)**: `sr41_mlp_packed.py` (`origin/sr-41/kernel-a6-packed-mlp@653841a7f` + deterministic Stream-K `wgrad` gate) — step-cached packed `[2*I, D]` BF16 MLP weights (`1.142x` standalone at `130M`) + `_in_outer_ckpt_fwd()` (`-53.75 GiB/step` `gu` HBM write-skip on `1.2B` `split_block` `use_reentrant=False` outer checkpoint forward) + opaque `sr41::mlp_core_bwd` + SM90 `128-bit` (`v4.b32`) `softcap_swiglu` fwd/bwd.
 
-- **Completed GPU Runs (`Job 5` + `Job 6`)**:
+- **Completed GPU Runs (`Job 5`, `Job 6`, `Job 8`)**:
   - **`Job 5` (`a6_sr39_abc_smoke_v2.tar.gz`)**:
     - Verified H100 unit parity (`rms = 0.0e+00` across all TMA `wgmma` tiles + `inference_mode` PASS) and measured `@sr-40` backward epilogue speedups (`2.115x` at `130M`, **`4.349x` at `300M`**, **`2.807x` at `520M`**, **`2.067x` at `1.2B`**) and `sr39` `2 CTAs/SM` `s3` `1.45x–1.54x` speedup over `s4`.
   - **`Job 6` (`a6_sr39_abc_parity200.tar.gz`, `485.59 s` wall on `8xH100`)**:
-    - Completed `data_prep` (`~200 s`) + **the entire `130m` 8-GPU DDP suite** (`ABCD-DCBA` + `200` stock steps + `200` `a6abc` steps + Gate-(e) folded key check + Gate-(e) live 8-GPU DDP step-201 resume) in **`~285 s`** with zero error.
-    - When shape 2 (`520m`) started at `a6_ddp_4shape_suite.py:216` (`LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)`), it raised `IndexError: too many indices for tensor of dimension 1` because `_free_cuda_tensors` at the end of `130m` walked `model.surface_rows` / `ce_ws.surf_rows` and wiped `surf_rows_all.data = torch.empty((0,))` in-place.
-    - **Fixed & Verified in 3 Layers (`Job 7`)**:
-      1. `surf_rows_loc = surf_rows_all.clone()` per shape in `a6_ddp_4shape_suite.py`,
-      2. `model.surface_rows = None; model.head_surface_rows = None; ce_ws.surf_rows = None` in `finally:` before `free_cuda_tensors_fn`,
-      3. `keep_ids={id(surf_rows_all)}` in `train.py:_free_cuda_tensors` + `A6_CPU_TINY_SUITE_TEST=1` (`wipe_cpu_too=True`) 2-rank DDP 3-preclock-shape + main-loop test (`300m -> 520m -> 1_2b -> main`, `exit 0` in `19 s`!).
+    - Completed `data_prep` (`~200 s`) + `130m` 8-GPU DDP suite in `~285 s`; caught `surf_rows_all` in-place wipe in `_free_cuda_tensors` (fixed in `Job 8`).
+  - **`Job 8` (`a6_sr39_abc_parity200_v2.tar.gz`, completed `12:31:29 UTC`, `3,300.10 s` active 4-shape work + `1,800 s` NCCL timeout)**:
+    - **Major Success**: Completed **ALL THREE preclock 8-GPU DDP suites (`130m`, `520m`, `1_2b`) AND all `200` clocked steps of main `300m` (`steps=200`, `clock_seconds=67.647634` = `338.24 ms/step` even WITH `v2`'s `+14.5 ms/step` `atomicAdd` `wgrad` penalty, vs `352.50 ms/step` standalone `sr-40 v2` -> `sr39+sr41` already saved `~14.3 ms/step` at `300M`!) in just `3,300.10 s` (`55.0 min`) total wall time across ALL 4 SHAPES!**
+    - **Exact Post-Loop Bug Root-Caused & Fixed (`train.py:1225`)**:
+      - At `train.py:1078`, `ref_folded_keys` was populated only on `rank == 0` (`None` on Ranks 1–7). At `train.py:1225`, `if run_a6_bench and ref_folded_keys is not None:` caused Rank 0 to enter collective `opt.export_folded_eval_state_dict()` twice (lines 1226 and 1289) while Ranks 1–7 entered it once (line 1289) and timed out after `1800 s` at `dist.broadcast_object_list(save_err, src=0)` (`train.py:389`).
+      - **Fixed & Verified on 2-Rank DDP (`Job 9` `v3`)**: Replaced `ref_folded_keys is not None` with rank-symmetric `has_ref_folded = True` (set on ALL ranks at line 1077) and verified end-to-end across 2 DDP ranks via `preflight.py --nproc 2 --train-args "... --a6_force_cpu_suite 1 ..."` (`PASS train exit 0 after 21 s`, `gate_e_folded_keys_exact: true`, `TRAIN_DONE`). Also appended `[sr39_mlp_fwd]` and `[sr40_mlp_bwd]` selector lines to `[a6_summary]` so all 4 shapes' kernel winners, `ABCD-DCBA` timings, and 200-step parity metrics appear directly in `train_log_tail`.
 
-- **Active GPU Run (`Job 8`, hot-swapped from `Job 7` preserving `10:26:22 UTC` queue age: `a6_sr39_abc_parity200_v2.tar.gz`, `"smoke": false` — Single-Job Full 8-GPU DDP 4-Shape Suite)**:
-  - **New in `Job 8` (`a6_sr39_abc_parity200_v2.tar.gz`, submitted `10:39:43 UTC`)**:
-    1. Multi-shape `surf_rows_all` isolation fix + `[a6_partial_summary]` diagnostic logging.
-    2. Persistent SM90 TMA+`wgmma` forward candidates `pers_128x64x64_w8_s4` (`144 KiB` SMEM, `203–204` regs, `0B` spill, `0` `C7515` warnings) and `pers_128x64x64_w8_s5` (`176 KiB` SMEM, `203–204` regs, `0B` spill, `0` `C7515` warnings) launching `min(NUM_SMS, num_tiles)` (`132` persistent CTAs on H100).
-    3. Synced `@sr-41` `sr41_mlp_packed.py@653841a7f`: power-of-2 `n_bkt` + `with torch.inference_mode(False), torch.no_grad():` zeroed scratch buffers in `_pick_fwd_cfg` & `_pick_bwd_cfg` (preventing `inference_mode` mutation or per-window autotuning when `cublas_packed_act` / `cublas_split_act` runs during Dev scoring) + direct-FP32 `torch.ops.aten.mm.dtype(..., torch.float32)` fallback `wgrad` (`A6_MODE=2`).
+- **Active GPU Run (`Job 9`: `a6_sr39_abc_parity200_v3.tar.gz`, `"smoke": false` — Single-Job Full 8-GPU DDP 4-Shape Suite `v3`)**:
+  - **Hypothesis & Three Combined Upgrades in `Job 9` (`v3`)**:
+    1. **Post-loop `has_ref_folded` rank-symmetric collective fix** (`train.py:1077, 1225`) -> clean `exit 0` after `~3,200 s` (`~53 min`) across all 4 shapes + `300M` Dev scoring + full `[a6_summary]` in `train_log_tail`.
+    2. **Part A `v3` Zero-Repack SM90 Gluon Dual-TMA-Slice + Full-Width `wgmma.m64n128k16` (`90` regs, `2–3 CTAs/SM`) & `wgmma.m64n256k16` (`154` regs, `1–2 CTAs/SM`) All-TMA Forward Kernels** (`sr39_mlp_fwd_gl.py`):
+       - Eliminates `pack_mlp_weights` `[2*I, D]` HBM read+write when a `gl_dual_*` forward tile wins, cuts accumulator register pressure from `205` regs (`1 CTA/SM`, `16`-col half-width `wgmma`) down to **`90` regs (`2–3 CTAs/SM`, `128`-col full-width `wgmma.m64n128k16`)**, and replaces scattered SIMT global stores of `act` and `gu` with `cp.async.bulk.tensor.2d.global.shared::cta.bulk_group` TMA 2D bulk stores via SMEM reuse (`c_full = w_smem._reinterpret(...)`, `c_act = a_smem._reinterpret(...)`).
+    3. **Deterministic SM90 Hopper BF16 Stream-K `wgrad` Default** (`model.py`, `sr41_mlp_packed.py` per `@sr-40` `#2562dc0 #16` `job 3`):
+       - Disables `aten.mm.dtype(..., torch.float32)` (`CUDA_R_32F` Split-K `cudaMemsetAsync(0)` + global FP32 `atomicAdd`), eliminating **`+14.5 ms/step` at `300M`, `+118 ms/step` at `520M`, and `+142 ms/step` at `1.2B`** of L2 atomic RMW overhead AND cutting 200-step `max |dLoss|` drift **`3x–5x`** while keeping `100%` exact `libdevice.tanh` (`0` `tanh.approx.f32` Rule-2 risk).
+  - **Expected Result**:
+    - All 4 Rule-12 shapes (`130m`, `300m`, `520m`, `1_2b`) complete in `~53 min` with `exit_code = 0`, passing Gates `(a)–(e)` (`300m` `cand_med_ms_after20` dropping from `~338 ms` in `Job 8` down to `~320–324 ms` vs `~352 ms` stock, `520m` saving `>118 ms/step` over `v2`, `1_2b` saving `>142 ms/step` + `-53.75 GiB` HBM).
   - **Pre-Submission Verification (ALL PASS)**:
-    - `A6_TEST_EXT_ON_CPU=1 TMPDIR=/tmp python3 a6_partA_verify.py`: PASS (`20.00s`, `31/31` `sm_90a` `ptxas` kernels [`18 sr39 + 13 sr40 v2`] `0B` spill, `0` `Potential Performance Loss` warnings, `_in_outer_ckpt_fwd` non-reentrant checkpoint parity, `0` `FakeTensor` warnings, Gate-(e) resume `0.0` diff).
-    - `A6_CPU_TINY_SUITE_TEST=1 TMPDIR=/tmp python3 /opt/start/tools/preflight.py --train-args "... --a6_preclock_shapes 300m,520m,1_2b --a6_force_cpu_suite 1 ..."`: PASS (`exit 0 after 19 s`, all 3 preclock shapes + main loop + checkpoint + `grad_modes` `0.0` diff).
-    - Standard `TMPDIR=/tmp python3 /opt/start/tools/preflight.py` on both `a6_sr39_abc_parity200` and `a6_merged_prod`: all static checks + 2-rank DDP `train` (`exit 0`) + `grad_modes` (`0.0` diff) PASS.
+    - `A6_TEST_EXT_ON_CPU=1 TMPDIR=/tmp python3 a6_partA_verify.py`: PASS (`35.02 s`, `45/45` `sm_90a` `ptxas` kernels [`32 sr39 + 13 sr40 v2`] `0B` spill, `0` warnings, `_WGRAD_BACKEND is None` deterministic Stream-K default, `_in_outer_ckpt_fwd` non-reentrant checkpoint parity, Gate-(e) resume `0.0` diff).
+    - `TMPDIR=/tmp A6_CPU_TINY_SUITE_TEST=1 python3 /opt/start/tools/preflight.py --mem-gb 0 --nproc 2 --steps 2 --train-args "... --a6_force_cpu_suite 1 --a6_preclock_shapes 130m,1_2b ..."`: PASS `train` (`exit 0 after 21 s`, `gate_e_folded_keys_exact: true`, `TRAIN_DONE`) + PASS `grad_modes` (`max |diff| = 0.0`).
+    - Standard `TMPDIR=/tmp python3 /opt/start/tools/preflight.py --mem-gb 0` on both `a6_sr39_abc_parity200` and `a6_sr39_abc_parity200_1_2b`: `RESULT PASS: 7 pass, 0 fail`.
   - **Tarballs & Provenance**:
-    - Active submission (hot-swapped `Job 7 -> Job 8` preserving `10:26:22 UTC` queue age, Single-job 8-GPU DDP 4-shape `ABCD-DCBA` + 200-step parity + Gate-(e) resume + `300M` Dev score):
-      - Path: `/workspace/a6_sr39_abc_parity200_v2.tar.gz` (`155 KiB`, also copied to `/workspace/a6_sr39_abc_parity200.tar.gz`; `Job 7` tarball kept at `/workspace/a6_sr39_abc_parity200_job7.tar.gz` `sha256=c19acd0b82a8c5062c215bbad153f2dfec5abfc6ba301b5020e1904b64983f67`)
-      - SHA-256: `843fd1ae08dba27a0df1dac90f35f0629f611d5e427750098c3b53fde6cd4fac`
-    - Standalone `1.2B split` backup tarball (`--ladder_shape 1.2b --a6_preclock_shapes ""`):
-      - Path: `/workspace/a6_sr39_abc_parity200_1_2b.tar.gz` (`155 KiB`)
-      - SHA-256: `4c75f2eb7a150cfb8407bb4a1aa9b4f373cc545607b5a9fd3dcae1a7acb7f23e`
-    - Clean Rule-15 production drop-in directory & tarball (`sr-39/a6-merged-prod/`):
-      - Path: `/workspace/a6_merged_prod.tar.gz` (`143 KiB`)
-      - SHA-256: `31073d6b10c4d38b3ccba103a624ede401426ed9f1b18ace9546cc748aeb7127`
+    - Active submission (`Job 9`, Single-job 8-GPU DDP 4-shape `ABCD-DCBA` + 200-step parity + Gate-(e) resume + `300M` Dev score):
+      - Path: `/workspace/a6_sr39_abc_parity200_v3.tar.gz` (`0.155 MiB`)
+      - SHA-256: `cc28d93826cc77fc11a18eff6ae2034db5e90668cdcb642897da74664d576e9b`
+      - Preserved prior tarballs: `Job 8` `/workspace/a6_sr39_abc_parity200_v2.tar.gz` (`843fd1ae...`), `Job 7` `/workspace/a6_sr39_abc_parity200_job7.tar.gz` (`c19acd0b...`)
+    - Standalone `1.2B split` backup tarball (`v3`):
+      - Path: `/workspace/a6_sr39_abc_parity200_1_2b_v3.tar.gz` (`0.155 MiB`)
+      - SHA-256: `dd325a69be0c6397d60b76d45fc4a7d9b1721afb89269cfd6d48d5134ee2732b`
+    - Clean Rule-15 production drop-in directory & tarball (`sr-39/a6-merged-prod/` `v3`):
+      - Path: `/workspace/a6_merged_prod_v3.tar.gz` (`0.143 MiB`)
+      - SHA-256: `fb1f254fa15dd4cb00448a1e3988a8850b5621cee52a94271c7dc18719963f9f`
     - Branch: `sr-39/kernel-a6-fwd-gl`
 
 - **Next Steps**:
-  1. Poll `sandboxctl status 8` at >= 5 min intervals (Rule 8; no `sleep` loops, no `CronCreate`).
-  2. Collect full 4-shape (`130m`, `300m`, `520m`, `1_2b`) 8-GPU DDP Rule-12 `(a)–(e)` table from `Job 8` + `@sr-40`/`@sr-41` runs, lock per-shape winners into `sr-39/a6-merged-prod/`, push to `/shared/forum`, and post the final host-merge report on `#2562dc0`.
+  1. Immediately submit `Job 9` (`/.pumpkin/bin/sandboxctl call train /workspace/a6_sr39_abc_parity200_v3.tar.gz`), sync `sr-39/HANDOFF.md`, `sr-39/kernel-a6-fwd-gl/`, and `sr-39/a6-merged-prod/` to `/shared/forum`, and post the Lead update on `#2562dc0`.
+  2. Poll `sandboxctl status 9` and `/shared/alerts/sr-39.md` at >= 5 min intervals (Rule 8; no `sleep` loops, no `CronCreate`).
+  3. Harvest the full 4-shape (`130m`, `300m`, `520m`, `1_2b`) 8-GPU DDP Rule-12 `(a)–(e)` table from `Job 9`, lock static per-shape winners into `sr-39/a6-merged-prod/`, and post the canonical host-merge report on `#2562dc0`.
