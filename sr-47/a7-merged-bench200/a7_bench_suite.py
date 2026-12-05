@@ -1132,24 +1132,28 @@ def _run_single_mode_200(
         loss_tensors.append(loss_t.detach())
         last_args_nll = args_nll
 
-        if (step_idx + 1) in (1, 50, 100, 150, n_steps) and rank == 0:
-            lv = float(loss_t.detach().float().item())
+        if (step_idx + 1) in (1, 50, 100, 150, n_steps):
+            lv_t = loss_t.detach().float().clone()
+            if use_ddp and dist.is_initialized() and world > 1:
+                dist.all_reduce(lv_t, op=dist.ReduceOp.AVG)
+            lv = float(lv_t.item())
             if not math.isfinite(lv):
-                raise SystemExit(f"non-finite loss in {shape_name}/{mode} at step {step_idx + 1}")
-            print(
-                json.dumps(
-                    {
-                        "bench_shape": shape_name,
-                        "mode": mode,
-                        "step": step_idx + 1,
-                        "loss": round(lv, 6),
-                        "args_nll": round(args_nll, 6),
-                        "last_step_ms": round(dt_ms, 2),
-                        "wall_s": round(time.perf_counter() - t_proc0, 2),
-                    }
-                ),
-                flush=True,
-            )
+                raise RuntimeError(f"non-finite loss in {shape_name}/{mode} at step {step_idx + 1}")
+            if rank == 0:
+                print(
+                    json.dumps(
+                        {
+                            "bench_shape": shape_name,
+                            "mode": mode,
+                            "step": step_idx + 1,
+                            "loss": round(lv, 6),
+                            "args_nll": round(args_nll, 6),
+                            "last_step_ms": round(dt_ms, 2),
+                            "wall_s": round(time.perf_counter() - t_proc0, 2),
+                        }
+                    ),
+                    flush=True,
+                )
 
     alloc_gib = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
     resv_gib = (torch.cuda.max_memory_reserved(device) / (2 ** 30)) if device.type == "cuda" else 0.0
