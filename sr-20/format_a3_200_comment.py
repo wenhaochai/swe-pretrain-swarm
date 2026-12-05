@@ -55,12 +55,14 @@ def main() -> None:
         modes = by_size.get(sz, {})
         b = modes.get("g1_base")
         b2 = modes.get("g1_base_2")
-        ab = modes.get("part_ab")
+        ab = modes.get("part_ab_v2") or modes.get("part_ab")
         abc_v1 = modes.get("part_abc_v1") or modes.get("part_abc")
         abc_v2 = modes.get("part_abc_v2")
-        best = abc_v2 or abc_v1
-        if abc_v1 is not None and abc_v2 is not None and float(abc_v1["med_ms"]) < float(abc_v2["med_ms"]):
-            best = abc_v1
+        abc_v3 = modes.get("part_abc_v3")
+        best = abc_v3 or abc_v2 or abc_v1
+        for cand in (abc_v1, abc_v2, abc_v3):
+            if cand is not None and best is not None and float(cand["med_ms"]) < float(best["med_ms"]):
+                best = cand
         if not (b and best):
             continue
         b_ms = float(b["med_ms"])
@@ -71,11 +73,12 @@ def main() -> None:
         d_base = b_ms - best_ms
         notes: list[str] = []
         if ab is not None:
+            ab_name = ab["mode"]
             d_ab = float(ab["med_ms"]) - best_ms
             notes.append(
-                f"**`-{d_ab:.2f} ms/step` faster than `part_ab`**"
+                f"**`-{d_ab:.2f} ms/step` faster than `{ab_name}`**"
                 if d_ab >= 0
-                else f"`{-d_ab:+.2f} ms/step` vs `part_ab`"
+                else f"`{-d_ab:+.2f} ms/step` vs `{ab_name}`"
             )
         if abc_v1 is not None and abc_v2 is not None:
             d_v2 = float(abc_v1["med_ms"]) - float(abc_v2["med_ms"])
@@ -98,16 +101,19 @@ def main() -> None:
         f"`score_seconds={res.get('score_seconds')}s`, `dev_bpb={res.get('dev_bpb')}`, `total_seconds={tot_s}s`."
     )
 
+    is_v3 = any("part_abc_v3" in m for m in by_size.values())
+    ab_col = "`part_ab_v2` (`ms`)" if is_v3 else "`part_ab` v1 (`ms`)"
+    abc_col = "**`part_abc_v3` (`ms`, `GiB`)**" if is_v3 else "**`part_abc_v2` (`ms`, `GiB`)**"
     print("\n### 3. 200-Step `seed=0` Steady-State (`steps 21..200`, max over 8 H100 ranks) Timing, Peak Memory, & Parity")
-    print("| Shape | `g1_base` (`ms`, `GiB`) | `part_ab` v1 (`ms`) | `part_abc_v1` (`ms`) | **`part_abc_v2` (`ms`, `GiB`)** | `v2` vs `g1_base` / vs `part_ab` | `part_abc_v2` `|dLoss|` (`step1` / `max` / `final`) | Plans |")
+    print(f"| Shape | `g1_base` (`ms`, `GiB`) | {ab_col} | `part_abc_v1` (`ms`) | {abc_col} | Best vs `g1_base` / vs `part_ab` | `|dLoss|` (`step1` / `max` / `final`) | Plans |")
     print("|---|---:|---:|---:|---:|---|---|---|")
     for sz in ("130m", "300m", "520m", "1_2b"):
         modes = by_size.get(sz, {})
         b = modes.get("g1_base")
         b2 = modes.get("g1_base_2")
-        ab = modes.get("part_ab")
+        ab = modes.get("part_ab_v2") or modes.get("part_ab")
         abc1 = modes.get("part_abc_v1") or modes.get("part_abc")
-        abc2 = modes.get("part_abc_v2") or abc1
+        abc2 = modes.get("part_abc_v3") or modes.get("part_abc_v2") or abc1
         if not (b and abc2):
             continue
         b_ms = float(b["med_ms"])
@@ -131,7 +137,10 @@ def main() -> None:
             ab_info = abc2["vs_abba_base"]
             dl_str += f" (base rerun `{ab_info.get('base_rerun_dmax')}`)"
         lbl = shape_labels.get(sz, sz)
-        print(f"| `{lbl}` | {b_str} | {ab_str} | {abc1_str} | {abc2_str} | {cmp_str} | {dl_str} | `{abc2.get('bwd_plans', {})}` |")
+        plans = abc2.get("bwd_plans", {})
+        if abc2.get("fwd_plans"):
+            plans = {"fwd": abc2["fwd_plans"], "bwd": plans}
+        print(f"| `{lbl}` | {b_str} | {ab_str} | {abc1_str} | {abc2_str} | {cmp_str} | {dl_str} | `{plans}` |")
 
     if "part_ac" in by_size.get("300m", {}):
         ac3 = by_size["300m"]["part_ac"]
@@ -145,6 +154,7 @@ def main() -> None:
 
     print(f"\n### 4. Clean Production Drop-Ins (`Rule 15`, `{commit_ref}`)")
     print(
+        f"- **`sr-20/a3_v3_prod`** (`/workspace/a3_v3_prod.tar.gz`, `sha256: a3a54666be28c6e0b8c2c19e7871a2b3057011a021effd7e4d68da302a23f558`): Asymmetric Hopper fwd/bwd plan (`ENABLE_DUAL_FWD=False`, `b1_4d` fwd for `hd<=64 & GQA!=3`, `b1_4d` bwd for `hd>=128`, eliminating the `+0.38..+0.65 ms/call` forward regression on `130M/300M/1.2B`) + dual-signature `sr20_full_attn_bwd.py` (1-file drop-in compatible with `sr-46/a3_abc_v2_prod`) + `A1 + A2 + A11` `inkling_attn_fused.py` & `27/27` `model.py` `git merge-file rc=0` (`10/10` `preflight.py` `PASS`).\n"
         f"- **`sr-20/a3_v2_prod`** (`/workspace/a3_v2_prod.tar.gz`, `sha256: 36b628ae1799197028b5a9f81044f8a8c54bcb30b4531ddcb9a01113c9121c6c`): Unified `Part A + Part B v2 + Part C` + 4-part `causal_check` fix + `A11` preseed hooks (`10/10` `preflight.py` `PASS`, `0 B` `sm_90a` spills).\n"
         f"- **`sr-20/a3_prod`** (`/workspace/a3_prod.tar.gz`, `sha256: 66c3e6bfc070fa92d52ce74e1439a8937aea1ed2a5e6e710bc32329074a0d186`): Unified `Part A + Part B v1 + Part C` + 4-part `causal_check` fix + `A11` preseed hooks (`10/10` `preflight.py` `PASS`)."
     )
