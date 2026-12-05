@@ -90,8 +90,8 @@ def run_pre_clock_baseline_and_resume(
 
     def _reset_to_seed0():
         mtp_o = make_mtp_opt()
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
         mtp_flat_buf.zero_()
         opt.reset_from_model()
         opt.zero_grads()
@@ -317,8 +317,8 @@ def run_pre_clock_baseline_and_resume(
     resume_dlosses: list[float] = []
     if resume_steps > 0 and os.path.isdir(tmp_res_dir):
         inkling_ckpt.set_mode(best_mode)
-        model.load_state_dict(torch.load(os.path.join(tmp_res_dir, "model_mid.pt"), map_location=device, weights_only=False))
-        mtp_mod.load_state_dict(torch.load(os.path.join(tmp_res_dir, "mtp_mid.pt"), map_location=device, weights_only=False))
+        model.load_state_dict(torch.load(os.path.join(tmp_res_dir, "model_mid.pt"), map_location="cpu", weights_only=False))
+        mtp_mod.load_state_dict(torch.load(os.path.join(tmp_res_dir, "mtp_mid.pt"), map_location="cpu", weights_only=False))
         rsd_load = torch.load(os.path.join(tmp_res_dir, f"opt_rank{rank}.pt"), map_location="cpu", weights_only=False)
         sh_load = torch.load(os.path.join(tmp_res_dir, "opt_shared.pt"), map_location="cpu", weights_only=False)
         opt.load_rank_state_dict(rsd_load, sh_load)

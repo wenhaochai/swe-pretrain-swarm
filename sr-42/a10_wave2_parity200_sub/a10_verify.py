@@ -93,7 +93,22 @@ def run_fp32_unit_tests(device: torch.device, rank: int = 0) -> dict:
     if device.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = False
     prev_mode = inkling_ckpt.MODE
-    inkling_ckpt.patch(M)
+    if not hasattr(M.Inkling2Mini, "_a10_orig_init"):
+        inkling_ckpt.patch(M)
+    saved_fns = (
+        M._SLIDE_PRE,
+        M._FULL_PRE,
+        M._ATTN_POST,
+        M._MLP_POST,
+        M._MLP_POST_NORMED,
+        M._MSG_GATE,
+    )
+    M._SLIDE_PRE = M._sliding_attn_pre
+    M._FULL_PRE = M._full_attn_pre
+    M._ATTN_POST = M._attn_out_and_sconv
+    M._MLP_POST = M._mlp_and_sconv
+    M._MLP_POST_NORMED = M._mlp_normed_and_sconv
+    M._MSG_GATE = M._msg_gate_fn
 
     results: dict = {}
     try:
@@ -340,6 +355,14 @@ def run_fp32_unit_tests(device: torch.device, rank: int = 0) -> dict:
         _emit(rank, "fp32_unit", results)
         return results
     finally:
+        (
+            M._SLIDE_PRE,
+            M._FULL_PRE,
+            M._ATTN_POST,
+            M._MLP_POST,
+            M._MLP_POST_NORMED,
+            M._MSG_GATE,
+        ) = saved_fns
         inkling_ckpt.set_mode(prev_mode)
         if device.type == "cuda":
             torch.backends.cuda.matmul.allow_tf32 = prev_tf32
@@ -429,6 +452,8 @@ def run_1_2b_ddp_frontier(
 
     M.compile_blocks()
     OZ.compile_optim_helpers()
+    import sr43_sac_ckpt
+    sr43_sac_ckpt.install(inkling_ckpt, compile_helpers=True)
 
     model = M.Inkling2Mini(mcfg).to(device)
     model.init_weights(0)
@@ -708,8 +733,8 @@ def run_1_2b_ddp_frontier(
     model.train()
     frontier: dict = {}
     try:
-        # Compile warmup (`legacy_split` + `k14` (`~51 GiB`) so both `_MLP_POST` and `_MLP_POST_NORMED` / direct & ckpt graphs compile)
-        for wmode in ("legacy_split", "k14"):
+        # Compile warmup across `legacy_split`, `k14`, and `sac_mm` so Part A + Part B graphs compile before timing
+        for wmode in ("legacy_split", "k14", "sac_mm"):
             inkling_ckpt.set_mode(wmode)
             _step_1_2b(batches_cpu[0][0], batches_cpu[0][1], step_1idx=1, zero_lr=True)
             torch.cuda.synchronize()
@@ -717,19 +742,19 @@ def run_1_2b_ddp_frontier(
         _emit(rank, "1_2b_compile", {"compile_s": compile_1_2b_s})
 
         loss1_legacy = None
-        fused_alloc_gb = None
-        prev_alloc_gb = None
-        prev_unckpt = 0
+        measured_alloc: dict[str, float] = {}
 
-        for mname, k_ckpt in (
-            ("legacy_split", 18),
-            ("fused_split", 18),
-            ("k14", 14),
-            ("k12", 12),
-            ("k10", 10),
-            ("k9", 9),
-            ("k8", 8),
-            ("k6", 6),
+        for mname, guard_parent, guard_delta_gb in (
+            ("legacy_split", None, 0.0),
+            ("fused_split", None, 0.0),
+            ("k10", "fused_split", 32.5),
+            ("mlp_only", "fused_split", 11.5),
+            ("sac_post", "fused_split", 26.5),
+            ("sac12_post6", "sac_post", 3.6),
+            ("sac15_post3", "sac12_post6", 1.5),
+            ("sac_mm", "sac15_post3", 3.2),
+            ("dir1_sac17", "sac_mm", 2.2),
+            ("dir2_sac16", "dir1_sac17", 2.2),
         ):
             elapsed_flag = torch.tensor(
                 [1 if (rank == 0 and (time.perf_counter() - t0) > max_wall_s) else 0],
@@ -741,19 +766,17 @@ def run_1_2b_ddp_frontier(
                 frontier[mname] = {"skipped": "wall_cap"}
                 continue
 
-            n_unckpt = 18 - k_ckpt
-            if n_unckpt > 0 and fused_alloc_gb is not None:
-                if prev_unckpt > 0 and prev_alloc_gb is not None:
-                    per_layer_gb = max(3.6, (prev_alloc_gb - fused_alloc_gb + 2.5) / float(prev_unckpt))
-                    pred_gb = prev_alloc_gb + float(n_unckpt - prev_unckpt) * per_layer_gb
-                else:
-                    pred_gb = fused_alloc_gb + max(0.0, float(n_unckpt) * 4.35 - 2.5)
+            if guard_parent is not None and guard_parent in measured_alloc:
+                pred_gb = measured_alloc[guard_parent] + guard_delta_gb
                 skip_oom = torch.tensor([1 if pred_gb > 72.0 else 0], dtype=torch.int32, device=device)
                 if world > 1:
                     dist.all_reduce(skip_oom, op=dist.ReduceOp.MAX)
                 if bool(skip_oom.item()):
                     frontier[mname] = {"skipped": "hbm_guard", "pred_alloc_gb": round(pred_gb, 2)}
                     continue
+            elif guard_parent is not None and guard_parent not in measured_alloc:
+                frontier[mname] = {"skipped": f"parent_{guard_parent}_skipped"}
+                continue
 
             inkling_ckpt.set_mode(mname)
             inkling_ckpt.reset_stats()
@@ -788,19 +811,14 @@ def run_1_2b_ddp_frontier(
                 dist.all_reduce(mem_t, op=dist.ReduceOp.MAX)
             alloc_gb = float(mem_t[0].item())
             res_gb = float(mem_t[1].item())
+            measured_alloc[mname] = alloc_gb
 
             if mname == "legacy_split":
                 loss1_legacy = step_losses[0]
-            if mname == "fused_split":
-                fused_alloc_gb = alloc_gb
-            if n_unckpt > 0:
-                prev_alloc_gb = alloc_gb
-                prev_unckpt = n_unckpt
 
             med_ms = statistics.median(step_ms_list)
             dloss1 = abs(step_losses[0] - loss1_legacy) if loss1_legacy is not None else 0.0
             rec = {
-                "k_ckpt": k_ckpt,
                 "step_ms_med": round(med_ms, 2),
                 "step_ms_all": [round(x, 2) for x in step_ms_list],
                 "alloc_gb": round(alloc_gb, 2),
@@ -839,7 +857,12 @@ def run_smoke_checks(
     fp32_box = [{}, ""]
     if rank == 0:
         try:
-            fp32_box = [run_fp32_unit_tests(device, rank=0), ""]
+            import sr43_sac_ckpt
+            import test_sr43_sac_ckpt
+            ut_a = run_fp32_unit_tests(device, rank=0)
+            ut_b = test_sr43_sac_ckpt.run_unit_tests(device)
+            sr43_sac_ckpt.install(inkling_ckpt, compile_helpers=False)
+            fp32_box = [{"part_a": ut_a, "part_b": ut_b}, ""]
         except Exception:
             traceback.print_exc()
             sys.stderr.flush()

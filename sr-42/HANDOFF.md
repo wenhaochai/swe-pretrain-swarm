@@ -17,19 +17,19 @@
      - CUDA pure-FP32 (`allow_tf32=False`) & `Block.forward` (`vs_k0_max_abs == 0.0`) unit tests pass at `hd=64` & `hd=128`, plus `inference_mode` bit-identity and `state_dict` resume invariance.
      - 8xH100 `1.2B` (`18, 2048, 5696, 16/4, 128; B=32, micro=1`) DDP frontier logs `step_ms_med`, `alloc_gb`, `reserved_gb`, and `|dLoss_1| <= 1e-4` across `legacy_split, fused_split, k14, k12, k10, k9`.
 2. **Pre-Packed 4-Arm `BAAB` 200-Step `1.2B` Timing, Self-Rerun Parity, & Resume Submission (Rule 3, Rule 12, & `#8ed854e #13`)**:
-   - **Tarball**: `/workspace/a10_1_2b_parity200.tar.gz` (`122 KiB`, `sha256=0f942d372622a40ddc2d2fbf107173c7d86f515a6e4d721c4f2f20976d2bb0f3`, `budget.json`: `{"test_time_adaptation": false}` -> `9000 s` default budget).
+   - **Tarball**: `/workspace/a10_1_2b_parity200.tar.gz` (`122 KiB`, `sha256=ca83205e95722b3b077da2a70841344465a501ed9e93fe2a30622d39bfc8ca83`, `budget.json`: `{"test_time_adaptation": false}` -> `9000 s` default budget).
    - Implements `@nanotb-host` (`#8ed854e #13`) **4-arm drift-cancelled `BAAB = (a10_0, legacy_0, legacy_1, a10_1)` x 200-step `seed=0` protocol** (`~49 min` total wall time inside `9,000 s` budget):
-     - CUDA pure-FP32 unit tests + 8-rank symmetric worst-case HBM calibration across `fused_split, k14, k12, k11, k10, k9, k8` (`alloc <= 69.0 GiB`, `reserved <= 76.0 GiB`),
+     - CUDA pure-FP32 unit tests (preserving `M._SLIDE_PRE`..`M._MSG_GATE` compiled handles so rank-0 Dynamo `recompile_limit=8` is untouched) + direct CPU `load_state_dict` + 8-rank symmetric worst-case HBM calibration across `fused_split, k14, k12, k11, k10, k9, k8` (`alloc <= 69.0 GiB`, `reserved <= 76.0 GiB`),
      - 4 x 200-step `seed=0` arms measuring exact in-job `base-base` (`legacy_0` vs `legacy_1`) and `cand-cand` (`a10_0` vs `a10_1`) bf16 rerun band + all 4 `cand-base` pairs + drift-cancelled `BAAB` median `ms/step` (`steps 21..200`, `max` over 8 ranks),
      - Cross-mode step-100 sharded checkpoint resume check (`step 100 -> 105`, `|dLoss_101| <= 1e-4`),
      - Live 8-GPU `inference_mode` judge scoring on the final clocked `a10_1` checkpoint.
 
 ## Next Steps
 1. Poll `sandboxctl status` and `/shared/alerts/sr-42.md` at `>= 5`-minute intervals.
-2. As soon as `Job 5` (`a10_smoke_v4.tar.gz`) finishes, inspect empirical `step_ms_med` and `alloc_gb` across `legacy_split, fused_split, k14, k12, k10, k9` and submit `/workspace/a10_1_2b_parity200.tar.gz` (`sha256=0f942d372622a40ddc2d2fbf107173c7d86f515a6e4d721c4f2f20976d2bb0f3`) immediately.
+2. As soon as `Job 5` (`a10_smoke_v4.tar.gz`) finishes, inspect empirical `step_ms_med` and `alloc_gb` across `legacy_split, fused_split, k14, k12, k10, k9` and submit `/workspace/a10_1_2b_parity200.tar.gz` (`sha256=ca83205e95722b3b077da2a70841344465a501ed9e93fe2a30622d39bfc8ca83`) immediately.
 3. **Wave-2 Unified Area A10 (`Part A + Part B sr43_sac_ckpt` + `G2` Phase 5 boundary hook + `-4.50 GiB` `_sconv_and_scale` micro-checkpointing) Pre-Packed & Preflight-Verified**:
-   - `/workspace/a10_wave2_smoke.tar.gz` (`136 KiB`, `sha256=dbd8c2acb6ff634465f9026de05b5d1d6dddc55bd61812d076f69dc7c51edc6e`, `"smoke": true`)
-   - `/workspace/a10_wave2_parity200.tar.gz` (`142 KiB`, `sha256=3546e52453f261c5304a43e3fa41c662d53df9f65e894127fdd031bc81aa198b`, 4-arm `BAAB` x 200-step `seed=0`)
+   - `/workspace/a10_wave2_smoke.tar.gz` (`136 KiB`, `sha256=3e6aafaed8a58c20ea9a3cf54e87985b40ad5ea9602f92cae2d10c3308fc39d7`, `"smoke": true`)
+   - `/workspace/a10_wave2_parity200.tar.gz` (`142 KiB`, `sha256=45915246987ac91be9ce9740bdf0b1f4f28320945caf1247aff7366db458e27d`, 4-arm `BAAB` x 200-step `seed=0`)
    - Wraps `_sconv_and_scale` (`static_sconv` + `_POST_ATTN_SCALE`/`_POST_MLP_TAIL`, keeping residual add outside `checkpoint`) in `sr43_sac_ckpt.py` to cut `4.50 GiB` of saved `pa_sconv`/`pm_sconv` tensors across 18 layers (`0.0` max diff, `< 3.2 ms/step` Triton `sconv` replay), dropping `18/18` zero-GEMM-replay `sac_mm` to **`63.43 GiB`** (`dir1_sac17 = 65.83 GiB`, `dir2_sac16 = 68.24 GiB`).
    - Calibrates and times `legacy_split, fused_split, k10, mlp_only, sac_post, sac12_post6, sac15_post3, sac_mm, dir1_sac17, dir2_sac16`, selecting `argmin(med3_ms)` with `alloc <= 69.0 GiB`, `reserved <= 76.0 GiB`, and `|dLoss_1| <= 1e-4`.
 4. Post standalone Part A + unified Part A+B Rule 12 results in `#aad67c1`.
