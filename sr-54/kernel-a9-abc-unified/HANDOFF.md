@@ -20,7 +20,7 @@
 - **Job `0` (60s 8xH100 Smoke Run, `Part A` v1)**: `ok: true` (`220` clocked steps, `loss: 10.39549 -> 2.443426`, `mem_gb: 18.71`, all scorer checks green).
 - **Job `1` (`Part A` v2 standalone benchmark)**: exited `1` at `a9_bench_parity.py:115` (`ShardedInklingMuonH.__init__()` missing optional `act_dtype` kwarg) — fixed in `optim_zero1.py`.
 - **`test_a9_abc.py` (`Part A v3 + Part B v6 + Part C v2.1` 5-Stage Suite)**: **ALL PASS** across `TRITON_INTERPRET=1`, offline Hopper SM90 (`cuda:90`) PTX compilation (`0` `.local` spills, `v4.b32` + `L1::evict_first` verified across all 6 kernels + `16x64` tail), 4-shape invariants, `0.0` bit-exact in-place `init_weights` reset, and `world = 1, 4, 8` Gloo FP32 parity (`part_a` `0.0` diff, `part_abc` `max_P_sh_diff = 4.21e-7`, `max_3way_resume_diff = 7.96e-7`).
-- **`preflight.py` (`Rule 4`)**: **10/10 PASS** on BOTH `/workspace/sub_a9_abc_smoke` and `/workspace/sub_a9_abc_bench` (`0.15 MiB`, 20 `.py` files, `causal max diff 0.0`, `stateless max diff 0.0`, `grad_modes 0.0`).
+- **`preflight.py` (`Rule 4`)**: **10/10 PASS** on `/workspace/sub_a9_abc_smoke` (`0.15 MiB`), `/workspace/sub_a9_abc_bench` (`0.15 MiB`), and clean zero-benchmark ladder-merge directory `/workspace/forum/sr-54/kernel-a9-abc-unified/a9_ladder_dropin` (`0.14 MiB`, 19 `.py` files, `causal max diff 0.0`, `stateless max diff 0.0`, `grad_modes 0.0`).
 
 ## Active / Queued Submission (`Rule 9` + `Rule 10`)
 1. **Unified Area A9 (`Part A v3 + Part B v6 + Part C v2.1`) 60s 8xH100 Smoke Check (`Rule 10`, `Job 5`)**:
