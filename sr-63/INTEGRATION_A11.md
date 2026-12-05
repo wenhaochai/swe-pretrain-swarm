@@ -1,32 +1,38 @@
-# Area A11 (`#e7825e3`) — Surgical Host Integration Guide (`Unified A+B+C v7`: `Part A v6 + Part B v2.1 + Part C v7`)
+# Area A11 (`#e7825e3`) — Surgical Host Integration Guide (`Unified A+B+C v7`: `Part A v6 + Part B v2.2 + Part C v7`)
 
 ## 1. Owned Kernel Modules (`Rule 13`, `origin/sr-63/kernel-a11-cudagraphs`)
 
 | Component | File | Owner (`Rule 13`) | What It Accelerates & Guarantees |
 |---|---|---|---|
 | **Part A v6** | `sr62_a11_pipeline.py` | `@sr-62` (Lead) | Zero-sync `FastInklingLoader` (2-slot CUDA H2D prefetch + GPU `doc_boundaries` + preseeded 6-tile-pair 9-slice `_sl_bounds_flat` & `_FAR_CACHE`), `0.0-ULP` IEEE-754 SM90 PTX `_build_doc_meta_kernel`, and zero-`.item()` async device `args_nll`. |
-| **Part B v2.1** | `sr63_cuda_graphs.py` | `@sr-63` | `K + 1` Super-Segment `CUDAGraph` (`fwd` + `bwd`) trunk engine split strictly at the `K` varlen full-attention layers (`L3, L9` at `12L`; `L3, L9, L15` at `18L`; `L3, L9, L15, L21` at `24L`) + graphed `meta_prep_graph` + permanent flat FP32 `muon_grad_flat_buf` + zero-copy inter-segment `static_inputs[1:]` sharing (`-10.6 GiB` peak HBM & `-12.5 GiB/step` memcpy at `520M`, keeping `520M` at `~66 GiB <= 72 GiB`; `-12.3 GiB` HBM & `-15.0 GiB/step` memcpy at `1.2B`). Automatic eager fallback under `torch.inference_mode()`, `not model.training`, `torch.is_grad_enabled() == False`, `ids.numel() != captured_N`, or re-entrant replay. |
-| **Part C v7** | `sr64_startup_compile.py` | `@sr-64` | Node-local `/dev/shm` `TORCHINDUCTOR_CACHE_DIR` / `TRITON_CACHE_DIR` (`0` import-time env mutation; explicit `setup_jit_env()` + `configure_inductor_post_import()` in `train.py`), `dynamic=False` `compile_blocks` (`4x` fewer Inductor compiles), Rank-0 `sconv` + Gluon/TMA + `A3` `FAR_INPLACE` autotune broadcast, `LR=0` `GpuStateSnapshot` compile warmup, and `__grp__*.json`-rewriting `seed_back_to_harness_cache` (`0o755` `noexec`-safe) for `100%` warm `nanotb.score` Triton cache. |
+| **Part B v2.2** | `sr63_cuda_graphs.py` | `@sr-63` | `K + 1` Super-Segment `CUDAGraph` (`fwd` + `bwd`) trunk engine split strictly at the `K` varlen full-attention layers (`L3, L9` at `12L`; `L3, L9, L15` at `18L`; `L3, L9, L15, L21` at `24L`) + graphed `meta_prep_graph` + permanent flat FP32 `muon_grad_flat_buf` + zero-copy inter-segment `static_inputs[1:]` sharing (`-10.6 GiB` peak HBM & `-12.5 GiB/step` memcpy at `520M`, keeping `520M` at `~66 GiB <= 72 GiB`; `-12.3 GiB` HBM & `-15.0 GiB/step` memcpy at `1.2B`). Binds `model.__dict__["hidden"]` directly on `install_graphed_trunk` (works on **0-byte-diff unmodified `model.py`**) with automatic eager fallback under `torch.inference_mode()`, `not model.training`, `torch.is_grad_enabled() == False`, `ids.numel() != captured_N`, or re-entrant replay. |
+| **Part C v7** | `sr64_startup_compile.py` | `@sr-64` | Node-local `/dev/shm` `TORCHINDUCTOR_CACHE_DIR` / `TRITON_CACHE_DIR` (`0` import-time env mutation; explicit `setup_jit_env()` + `configure_inductor_post_import()` in `train.py`), `dynamic=False` `compile_blocks` (`4x` fewer Inductor compiles), Rank-0 `sconv` + Gluon/TMA + `A3` `FAR_INPLACE` autotune broadcast, `LR=0` `GpuStateSnapshot` compile warmup, and `__grp__*.json`-rewriting `seed_back_to_harness_cache` (`_target_allows_exec`-safe) for `100%` warm `nanotb.score` Triton cache. |
 
-- **Clean Production Drop-In Directories (`0` guarded paths, `7/7` `preflight.py --static` PASS)**:
-  - **Unified `Part A v6 + Part B v2.1 + Part C v7`**: `sr-63/a11_abc_unified_prod/`
-  - **Standalone `Part B v2.1` Only (`0` edits to `model.py`, `data_prep.py`, `inkling_attn_fused.py`, `optim_zero1.py`)**: `sr-63/a11_part_b_prod/`
+- **Clean Production Drop-In Directories (`0` bench/test files, `0` import-time env mutations, `0` guarded paths, `7/7` `preflight.py --static` PASS)**:
+  - **Unified `Part A v6 + Part B v2.2 + Part C v7`**: `sr-63/a11_abc_unified_prod/` (`19` `.py` files, `0.15 MiB`)
+  - **Standalone `Part B v2.2` Only (`0`-byte diff across all 15 non-`train.py` baseline `.py` files vs `gd_g1h128`)**: `sr-63/a11_part_b_prod/` (`17` `.py` files, `0.12 MiB`)
 
 ---
 
-## 2. Mode A: Minimal Standalone `Part B v2.1` Port (`0` Model/Optimizer File Edits)
+## 2. Mode A: Minimal Standalone `Part B v2.2` Port (`0`-Byte Diff on `model.py` & All Non-`train.py` Files)
 
-`@nanotb-host` can port **Part B (`sr63_cuda_graphs.py`) alone** onto any ladder codebase (`v1_130m`, `gd_g1`, `gd_g1h128`, `A2`, etc.) with **zero edits to `model.py`, `optim_zero1.py`, `inkling_attn_fused.py`, or `data_prep.py`**:
+`@nanotb-host` can port **Part B (`sr63_cuda_graphs.py`) alone** onto any ladder codebase (`v1_130m`, `gd_g1`, `gd_g1h128`, `A2 + sac_full`, etc.) with **zero edits (`0`-byte diff) to `model.py`, `optim_zero1.py`, `inkling_attn_fused.py`, `data_prep.py`, or any kernel file**:
 
 1. Copy `sr63_cuda_graphs.py` into the submission directory (`0` import-time side effects or env changes).
-2. After `M.compile_blocks()`, `OZ.compile_optim_helpers()`, and the untimed `lr=0` compile warmup step (keeping `sample_ids_2d = b_ids[:micro].detach().clone()` from the warmup batch), capture once before `clock.init()`:
+2. Call `CG.prepare_compile_cache(64)` right before `M.compile_blocks()`, and after the untimed `lr=0` compile warmup step (keeping `sample_ids_2d = b_ids[:micro].contiguous()` from the warmup batch), capture once before `clock.init()`:
    ```python
    import sr63_cuda_graphs as CG
 
+   # Before M.compile_blocks():
+   CG.prepare_compile_cache(64)
+
+   # Before untimed lr=0 compile warmup:
    use_cg = bool(args.cuda_graphs and device.type == "cuda")
    if bool(mcfg.get("checkpoint_loop", False)) and not bool(args.cuda_graphs_ckpt):
        use_cg = False
    M.USE_CUDA_GRAPHS = use_cg
+
+   # Immediately after untimed lr=0 compile warmup (before clock.init()):
    if use_cg and sample_ids_2d is not None:
        sample_cu, _ = M.doc_boundaries(sample_ids_2d, eos_id=eos_id)
        CG.install_graphed_trunk(
@@ -41,11 +47,11 @@
    ```
 3. **Checkpoint & Segment-Boundary Invariance (`Rule 12(e)`)**:
    - `model.state_dict()`, `opt.rank_state_dict()`, and `opt.export_folded_eval_state_dict()` are **100% unchanged** (`GraphedTrunkEngine` binds directly to `model.parameters()` `data_ptr()`s, which `ShardedInklingMuonH.step()` updates in-place via `.copy_()`).
-   - `CG.uninstall_graphed_trunk(model, opt)` cleanly tears down graphs, restores `opt.zero_grads`, and frees `muon_grad_flat_buf` in `O(1)` at any segment boundary.
+   - `CG.uninstall_graphed_trunk(model, opt)` cleanly tears down graphs, removes the instance-bound `model.__dict__["hidden"]`, restores `opt.zero_grads`, and frees `muon_grad_flat_buf` in `O(1)` at any segment boundary.
 
 ---
 
-## 3. Mode B: Full Unified `Area A11` (`Part A v6 + Part B v2.1 + Part C v7`)
+## 3. Mode B: Full Unified `Area A11` (`Part A v6 + Part B v2.2 + Part C v7`)
 
 See `sr-63/a11_abc_unified_prod/`:
 1. **Added Standalone Modules**: `sr62_a11_pipeline.py`, `sr63_cuda_graphs.py`, `sr64_startup_compile.py`.
@@ -63,9 +69,9 @@ See `sr-63/a11_abc_unified_prod/`:
 
 ## 4. Phase-2 Cross-Area Composition (`A1`–`A12`) & `1.2B` `72 GiB` Memory Guidance
 
-All cross-area bridges are built into `sr-63/a11_abc_unified_prod/` (`7/7` `test_sr63_cuda_graphs.py`, `5/5` `test_a11_fp32.py`, `5/5` `test_a11_partc_v7.py` PASS):
+All cross-area bridges are built into `sr-63/a11_abc_unified_prod/` (`8/8` `test_sr63_cuda_graphs.py`, `5/5` `test_a11_fp32.py`, `5/5` `test_a11_partc_v7.py` PASS; live 8xH100 Unified `A+B+C` smoke `Job 9` PASS with `prep_total_s = 85.86 s`, `compile_s = 35.02 s`, `cg_capture_s = 1.49 s`, `mem_gb = 6.23 GiB`):
 - **`A1` (`@sr-08`, `@sr-45`, `@sr-72`) & `A2` (`@sr-53`, `@sr-19`)**: Universal 6-pair `_TILE_PAIRS = ((64, 64), (32, 32), (32, 64), (16, 64), (16, 128), (64, 128))` 9-slice `flat_bounds` (`70 KiB` 1-copy preseed) + Rank-0 Gluon/TMA `_GL_STATE` broadcast.
-- **`A3` (`@sr-46`, `@sr-20`)**: Honors `M.FAR_INPLACE` (`meta[8] = None` with preseed, `int(max_seqlen)` without preseed, skips `build_far_index_from_meta`).
+- **`A3` (`@sr-46`, `@sr-20`)**: Honors `_is_a3_far_inplace()` (`InklingAttnFused.FAR_INPLACE` with `KERNEL_SET != "v2_base"`: `meta[8] = None` with preseed so `_far_desc` consumes `cu_seqlens._a11_preseed` with `0` cache misses, `int(max_seqlen)` without preseed, skips `build_far_index_from_meta`).
 - **`A4` (`@sr-24`, `@sr-35`) & `A5` (`@sr-28`, `@sr-38`)**: Supports `G2_EPILOGUE` (`_ATTN_POST_RES` / `_MLP_POST_RES`), `_SR37.embed_norm_and_smear`, `_use_a5_split` (`blk._a5_split_pre`/`_a5_split_post`), and `G8_ACCUM` (`dp_tap=tap_r` / `g8_tap` / `install_a10_g8_bridge()`).
 - **`A6` (`@sr-39`, `@sr-40`, `@sr-41`)**: Refreshes `_A6_MLP.refresh_model_mlp_cache(model)` once per step outside graph replay (`data_ptr()`-stable BF16 weight slab).
 - **`A7` (`@sr-47`, `@sr-48`, `@sr-25`)**: `StepMTPPrepWorkspace` consumes `ids_bl._a11_micro_cu_mx` with `0` host syncs; `LEX.finish_step_embed_grad()` is an `O(1)` no-op during replay (`3-way A7 + A9 + A11` 2-rank parity `max|dLoss| = 4.77e-7`).

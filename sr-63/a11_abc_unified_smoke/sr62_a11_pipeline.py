@@ -174,6 +174,13 @@ def far_meta_from_cu_np(cu_np: np.ndarray, rel_ext: int = 1024) -> tuple[np.ndar
     return cu_u, cu_f, tot, mx
 
 
+def _is_a3_far_inplace() -> bool:
+    return bool(
+        getattr(getattr(_IAF, "InklingAttnFused", None), "FAR_INPLACE", False)
+        and getattr(_IAF, "KERNEL_SET", "gd_joint_opt") != "v2_base"
+    )
+
+
 def _pack_bounds_slab_np(
     cu_np: np.ndarray,
     n_tokens: int,
@@ -468,6 +475,7 @@ def attach_preseed_from_cu_np(
     n_tokens: int,
     window: int = 1024,
     rel_ext: int = 1024,
+    mx: int | None = None,
 ) -> torch.Tensor:
     """Standalone helper (for tests or external callers with CPU `cu_np`): attaches 9-slice preseed metadata to `cu_gpu`."""
     n_tokens = int(n_tokens)
@@ -479,6 +487,8 @@ def attach_preseed_from_cu_np(
     cu_u, cu_f, tot, far_mx = far_meta_from_cu_np(cu_np, rel_ext=rel_ext)
     t_cu_u = cu_gpu if np.array_equal(cu_u, cu_np) else torch.from_numpy(cu_u).to(device=dev, non_blocking=False)
     t_cu_f = torch.from_numpy(cu_f).to(device=dev, non_blocking=False)
+    if mx is None:
+        mx = int(np.diff(cu_np).max()) if cu_np.size > 1 else 0
 
     cu_gpu._a11_preseed = {
         "N": n_tokens,
@@ -490,6 +500,7 @@ def attach_preseed_from_cu_np(
         "cu_f": t_cu_f,
         "tot": int(tot),
         "far_mx": int(far_mx),
+        "mx": int(mx),
     }
     return cu_gpu
 
@@ -508,7 +519,7 @@ def build_preseed_cu_gpu(
     cu_gpu = torch.from_numpy(cu_np).to(device=dev, non_blocking=False)
     if n_tokens <= 0:
         return cu_gpu, mx
-    attach_preseed_from_cu_np(cu_np, cu_gpu, n_tokens, window=int(window), rel_ext=int(rel_ext))
+    attach_preseed_from_cu_np(cu_np, cu_gpu, n_tokens, window=int(window), rel_ext=int(rel_ext), mx=int(mx))
     return cu_gpu, mx
 
 
@@ -525,7 +536,7 @@ def maybe_preseed_attn_bounds(
     if pre is None or int(pre.get("N", -1)) != int(n_tokens):
         return False
     entries = dict(pre["bounds"])
-    if not getattr(getattr(_IAF, "InklingAttnFused", None), "FAR_INPLACE", False):
+    if not _is_a3_far_inplace():
         rel_ext = int(pre["rel_ext"])
         far_val = build_far_index_from_meta(
             pre["cu_u"],
@@ -809,6 +820,7 @@ class FastInklingLoader:
                 "cu_f": cu_f_gpu,
                 "tot": m["tot"],
                 "far_mx": m["far_mx"],
+                "mx": int(m["mx"]),
             }
             micro_cu_mx.append((cu_gpu, m["mx"]))
 

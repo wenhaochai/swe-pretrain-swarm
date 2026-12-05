@@ -348,9 +348,10 @@ def test_compiled_donated_buffers_cpu() -> None:
             max_g_diff = 0.0
             for (n1, p1), (_, p2) in zip(m_ref.named_parameters(), m_cg.named_parameters()):
                 if p1.grad is not None and p2.grad is not None:
-                    max_g_diff = max(max_g_diff, float((p1.grad - p2.grad).abs().max().item()))
-            assert max_h_diff <= 1e-5, f"CPU full capture {layers}L hidden diff {max_h_diff}"
-            assert max_g_diff <= 5e-5, f"CPU full capture {layers}L grad diff {max_g_diff}"
+                    denom = max(1.0, float(p1.grad.float().abs().max().item()))
+                    max_g_diff = max(max_g_diff, float((p1.grad - p2.grad).abs().max().item()) / denom)
+            assert max_h_diff <= 1e-6, f"CPU full capture {layers}L hidden diff {max_h_diff}"
+            assert max_g_diff <= 1e-5, f"CPU full capture {layers}L rel grad diff {max_g_diff}"
             CG.uninstall_graphed_trunk(m_cg, opt_cg)
     finally:
         (
@@ -939,8 +940,11 @@ def test_phase2_a3_a5_a10_a11v6_compat_cpu() -> None:
     _, cu, mx = _sample_varlen_batch(2, 128, 128, 3, seed=901, device=device)
     had_fi = hasattr(_iaf.InklingAttnFused, "FAR_INPLACE")
     old_fi = getattr(_iaf.InklingAttnFused, "FAR_INPLACE", False)
+    had_ks = hasattr(_iaf, "KERNEL_SET")
+    old_ks = getattr(_iaf, "KERNEL_SET", "gd_joint_opt")
     old_pipe = CG._A11_PIPE
     _iaf.InklingAttnFused.FAR_INPLACE = True
+    _iaf.KERNEL_SET = "gd_joint_opt"
     far_idx_calls = [0]
 
     class _MockPipe:
@@ -984,12 +988,22 @@ def test_phase2_a3_a5_a10_a11v6_compat_cpu() -> None:
         assert far_idx_calls[0] == 0 and ("far", 64) not in _iaf._BOUNDS_CACHE
         kv64_128, qh128 = _iaf._BOUNDS_CACHE[(256, True, 64, 64, 128)]
         assert int(kv64_128[0].item()) == 65 and int(qh128[0].item()) == 69
+
+        # Under KERNEL_SET == "v2_base", `_is_a3_far_inplace()` must return False even if `FAR_INPLACE = True`
+        _iaf.KERNEL_SET = "v2_base"
+        assert CG._is_a3_far_inplace() is False
+        m_v2_base = meta_eng.refresh(cu, max_seqlen=mx)
+        assert m_v2_base[8] is None
     finally:
         CG._A11_PIPE = old_pipe
         if had_fi:
             _iaf.InklingAttnFused.FAR_INPLACE = old_fi
         else:
             delattr(_iaf.InklingAttnFused, "FAR_INPLACE")
+        if had_ks:
+            _iaf.KERNEL_SET = old_ks
+        elif hasattr(_iaf, "KERNEL_SET"):
+            delattr(_iaf, "KERNEL_SET")
         _iaf._BOUNDS_CACHE.clear()
 
     # 2. Verify `Area A10` (`sr43_sac_ckpt.sac_full_attn_pre` / `sac_full_attn_post`) + `Area A5` (`install_a10_g8_bridge`)
@@ -1069,6 +1083,82 @@ def test_phase2_a3_a5_a10_a11v6_compat_cpu() -> None:
                 delattr(inkling_ckpt, attr)
 
 
+def test_zero_edit_stock_model_dispatch_cpu() -> None:
+    """Verify Mode A zero-`model.py`-edit contract: `install_graphed_trunk` binds `model.hidden`
+    directly on an unmodified stock `Inkling2Mini` (whose `hidden` method has NO `_cuda_graph_engine`
+    lookup and NO `prebuilt_meta` kwarg), routes training `N == N_micro` calls through `engine.run_hidden`,
+    falls back cleanly for `inference_mode()`, `eval()`, `num_passes != 1`, or `N != N_micro`, and
+    restores `"hidden" not in model.__dict__` on `uninstall_graphed_trunk`.
+    """
+    device = torch.device("cpu")
+    cfg = _make_test_cfg(layers=6, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=64, act_ckpt=False, seq_len=128)
+    N_micro = 2 * 128
+
+    class _ZeroEditStockInkling(M.Inkling2Mini):
+        # Exact signature & body of stock `v1_130m/model.py:Inkling2Mini.hidden` (no `_cuda_graph_engine`, no `prebuilt_meta`)
+        def hidden(self, ids: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int = 0, num_passes=None):
+            if isinstance(cu_seqlens, tuple):
+                cu_seqlens, max_seqlen = cu_seqlens
+            return super().hidden(ids, cu_seqlens, max_seqlen, num_passes=num_passes)
+
+    m_ref = _ZeroEditStockInkling(cfg).to(device=device, dtype=torch.float32)
+    m_ref.init_weights(seed=101)
+    m_cg = _ZeroEditStockInkling(cfg).to(device=device, dtype=torch.float32)
+    m_cg.init_weights(seed=101)
+    opt_ref = OZ.ShardedInklingMuonH(m_ref, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+    opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+    assert "hidden" not in m_cg.__dict__
+    s_ids, s_cu, _ = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=1001, device=device)
+    eng = CG.install_graphed_trunk(
+        M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+        sample_ids_1d=s_ids, sample_cu=(s_cu, 128), warmup_iters=1, _dryrun_cpu_capture=True,
+    )
+    assert "hidden" in m_cg.__dict__
+
+    run_calls = [0]
+    orig_run_hidden = eng.run_hidden
+
+    def _counted_run_hidden(*a, **kw):
+        run_calls[0] += 1
+        return orig_run_hidden(*a, **kw)
+
+    eng.run_hidden = _counted_run_hidden
+
+    # 1. Calling `m_cg.hidden(ids, (cu, mx))` on unmodified stock model class MUST dispatch to `eng.run_hidden`!
+    ids_1, cu_1, mx_1 = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=1002, device=device)
+    g_out = torch.randn(N_micro, cfg["hidden"], dtype=torch.float32, device=device)
+    opt_ref.zero_grads()
+    opt_cg.zero_grads()
+    h_ref = m_ref.hidden(ids_1, (cu_1, mx_1))
+    h_cg = m_cg.hidden(ids_1, (cu_1, mx_1))
+    assert run_calls[0] == 1, f"Expected 1 graphed dispatch via bound m_cg.hidden, got {run_calls[0]}"
+    assert torch.equal(h_ref, h_cg), f"Zero-edit stock model h mismatch: {(h_ref - h_cg).abs().max().item()}"
+    (h_ref * g_out).sum().backward()
+    (h_cg * g_out).sum().backward()
+    for p_r, p_c in zip(m_ref.parameters(), m_cg.parameters()):
+        if p_r.grad is not None:
+            assert torch.allclose(p_r.grad, p_c.grad, atol=1e-6, rtol=1e-6)
+
+    # 2. `eval()` + `torch.inference_mode()` with a different N MUST bypass graph cleanly without TypeError on `prebuilt_meta`
+    m_ref.eval()
+    m_cg.eval()
+    ids_ev, cu_ev, mx_ev = _sample_varlen_batch(1, 64, cfg["vocab"], cfg["eos_id"], seed=1003, device=device)
+    with torch.inference_mode():
+        h_ev_ref = m_ref.hidden(ids_ev, cu_ev, mx_ev)
+        h_ev_cg = m_cg.hidden(ids_ev, cu_ev, mx_ev)
+        l_ref = M._M(m_ref, None, device, cfg["seq_len"]).logits(ids_ev.view(1, 64))
+        l_cg = M._M(m_cg, None, device, cfg["seq_len"]).logits(ids_ev.view(1, 64))
+    assert run_calls[0] == 1, "Expected inference_mode() eval call to bypass graphed trunk"
+    assert torch.equal(h_ev_ref, h_ev_cg) and torch.equal(l_ref, l_cg)
+    m_cg.train()
+
+    # 3. `uninstall_graphed_trunk` MUST remove instance-bound `"hidden"` from `m_cg.__dict__` cleanly
+    CG.uninstall_graphed_trunk(m_cg, opt_cg)
+    assert "hidden" not in m_cg.__dict__, "Expected instance 'hidden' removed on uninstall_graphed_trunk"
+    assert getattr(m_cg, "_cuda_graph_engine", None) is None
+
+
 if __name__ == "__main__":
     test_static_trunk_meta_bit_exact(torch.device("cpu"))
     print("[PASS] test_static_trunk_meta_bit_exact (CPU, 0.0 ULP)")
@@ -1084,6 +1174,8 @@ if __name__ == "__main__":
     print("[PASS] test_a9_zero1_adam_and_ag_engine_compat_cpu (Area A9 ZeRO1AdamController + SR27AsyncAllGatherEngine Head-Last)")
     test_phase2_a3_a5_a10_a11v6_compat_cpu()
     print("[PASS] test_phase2_a3_a5_a10_a11v6_compat_cpu (Area A3 FAR_INPLACE + A5 G8 bridge + A10 SAC full_attn + A11v6 6-tile flat_bounds)")
+    test_zero_edit_stock_model_dispatch_cpu()
+    print("[PASS] test_zero_edit_stock_model_dispatch_cpu (0-byte-diff stock model.py instance binding + inference_mode + clean uninstall)")
     if torch.cuda.is_available():
         res = verify_gpu_quick(torch.device("cuda", 0))
         print("[PASS] verify_gpu_quick:", res)

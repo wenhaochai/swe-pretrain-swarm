@@ -67,6 +67,23 @@ _TILE_PAIRS: tuple[tuple[int, int], ...] = (
 )
 
 
+def _is_a3_far_inplace() -> bool:
+    return bool(
+        getattr(getattr(_IAF, "InklingAttnFused", None), "FAR_INPLACE", False)
+        and getattr(_IAF, "KERNEL_SET", "gd_joint_opt") != "v2_base"
+    )
+
+
+def prepare_compile_cache(min_limit: int = 64) -> None:
+    """Ensure Dynamo's per-fn cache limit fits all `24L`/`18L` compiled sublayer instances (`0` import-time mutation)."""
+    try:
+        import torch._dynamo as _dyn
+
+        _dyn.config.cache_size_limit = max(int(min_limit), int(_dyn.config.cache_size_limit))
+    except Exception:
+        pass
+
+
 def apply_shape_preset(args) -> None:
     """Apply canonical Rule 12 ladder geometry when `--shape` is specified."""
     shape = getattr(args, "shape", "") or ""
@@ -265,6 +282,8 @@ class StaticTrunkMeta:
     ) -> tuple:
         """Refresh static metadata buffers and return `meta_full` for eager full-attention calls."""
         if isinstance(cu_seqlens, tuple):
+            if not max_seqlen and len(cu_seqlens) > 1 and isinstance(cu_seqlens[1], int):
+                max_seqlen = int(cu_seqlens[1])
             cu_seqlens = cu_seqlens[0]
         if prebuilt_meta is not None:
             p_ds, p_de, p_ls, p_s1, p_s2, p_s3 = prebuilt_meta[:6]
@@ -276,7 +295,7 @@ class StaticTrunkMeta:
             ):
                 return prebuilt_meta
 
-        far_inplace = bool(getattr(getattr(_IAF, "InklingAttnFused", None), "FAR_INPLACE", False))
+        far_inplace = _is_a3_far_inplace()
 
         # Zero-sync Area A11 Part A (`sr62_a11_pipeline.py`) fast-path: writes `doc_meta` directly into
         # fixed `self.doc_start..self.same3` in 1 SM90 Triton launch (`0.0 ULP`), copies CPU-precomputed
@@ -1480,8 +1499,9 @@ def install_graphed_trunk(
     warmup_iters: int = 2,
     _dryrun_cpu_capture: bool = False,
 ) -> GraphedTrunkEngine:
-    """Create, capture, and attach `GraphedTrunkEngine` to `model._cuda_graph_engine`."""
+    """Create, capture, and attach `GraphedTrunkEngine` to `model` (works on unmodified `model.py`)."""
     uninstall_graphed_trunk(model, opt)
+    prepare_compile_cache(64)
     M_mod.USE_CUDA_GRAPHS = True
     try:
         engine = GraphedTrunkEngine(M_mod, model, opt, N_micro=N_micro, eos_id=eos_id)
@@ -1492,6 +1512,38 @@ def install_graphed_trunk(
             _dryrun_cpu_capture=_dryrun_cpu_capture,
         )
         model._cuda_graph_engine = engine
+        had_instance_hidden = "hidden" in model.__dict__
+        orig_bound_hidden = model.hidden
+        model._sr63_had_instance_hidden = had_instance_hidden
+        model._sr63_orig_hidden = orig_bound_hidden
+
+        def _sr63_hidden(
+            ids: torch.Tensor,
+            cu_seqlens: torch.Tensor,
+            max_seqlen: int = 0,
+            num_passes=None,
+            prebuilt_meta=None,
+        ):
+            n_passes = model.c["loop_num_passes"] if num_passes is None else int(num_passes)
+            if (
+                engine.ready
+                and (not engine.in_flight)
+                and n_passes == 1
+                and model.training
+                and torch.is_grad_enabled()
+                and (not torch.is_inference_mode_enabled())
+                and (ids.is_cuda or _dryrun_cpu_capture)
+                and ids.ndim == 1
+                and ids.numel() == engine.captured_N
+            ):
+                return engine.run_hidden(ids, cu_seqlens, max_seqlen, prebuilt_meta=prebuilt_meta)
+            if prebuilt_meta is not None:
+                return orig_bound_hidden(
+                    ids, cu_seqlens, max_seqlen, num_passes=num_passes, prebuilt_meta=prebuilt_meta
+                )
+            return orig_bound_hidden(ids, cu_seqlens, max_seqlen, num_passes=num_passes)
+
+        model.__dict__["hidden"] = _sr63_hidden
         return engine
     except Exception:
         M_mod.USE_CUDA_GRAPHS = False
@@ -1499,7 +1551,14 @@ def install_graphed_trunk(
 
 
 def uninstall_graphed_trunk(model: nn.Module, opt=None) -> None:
-    """Detach any active `GraphedTrunkEngine`, restore `opt.zero_grads`, and release graph pools."""
+    """Detach any active `GraphedTrunkEngine`, restore `model.hidden` & `opt.zero_grads`, and release graph pools."""
+    if hasattr(model, "_sr63_orig_hidden"):
+        if getattr(model, "_sr63_had_instance_hidden", False):
+            model.__dict__["hidden"] = model._sr63_orig_hidden
+        else:
+            model.__dict__.pop("hidden", None)
+        model.__dict__.pop("_sr63_orig_hidden", None)
+        model.__dict__.pop("_sr63_had_instance_hidden", None)
     engine = getattr(model, "_cuda_graph_engine", None)
     eff_opt = opt if opt is not None else (getattr(engine, "opt", None) if engine is not None else None)
     was_cuda = False

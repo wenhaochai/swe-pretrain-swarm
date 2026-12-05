@@ -19,57 +19,14 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
-import atexit
 import os
-import shutil
-import tempfile
 
-def _pick_fast_exec_tmp() -> str:
-    try:
-        if os.path.isdir("/dev/shm") and shutil.disk_usage("/dev/shm").free >= (64 << 30):
-            shm_noexec = False
-            if os.path.isfile("/proc/mounts"):
-                with open("/proc/mounts", "r", encoding="utf-8") as mf:
-                    for line in mf:
-                        parts = line.split()
-                        if len(parts) >= 4 and parts[1] == "/dev/shm" and "noexec" in parts[3].split(","):
-                            shm_noexec = True
-                            break
-            if not shm_noexec and os.access("/dev/shm", os.W_OK | os.X_OK):
-                return "/dev/shm"
-    except OSError:
-        pass
-    return "/tmp"
-
-
-_orig_judge_tmp = os.environ.get("TMPDIR") or ""
-_orig_judge_triton = os.environ.get("TRITON_CACHE_DIR") or ""
-_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
-_world_env = max(1, int(os.environ.get("WORLD_SIZE", "1") or "1"))
-_exec_base = _pick_fast_exec_tmp()
-_jit_root = f"{_exec_base}/nanotb_sr63_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
-for _jit_sub in ("triton", "inductor", "torch_ext"):
-    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
-# Unconditionally place Inductor/Triton caches on executable `/dev/shm` (fallback `/tmp`)
-os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
-os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
-os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
-_shared_tmp = f"{_exec_base}/nanotb_sr63_tmp_{os.getuid()}"
-try:
-    os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
-    os.environ["TMPDIR"] = _shared_tmp
-    os.environ["TEMP"] = _shared_tmp
-    os.environ["TMP"] = _shared_tmp
-    tempfile.tempdir = _shared_tmp
-except OSError:
-    _shared_tmp = ""
-try:
-    _avail_cpus = len(os.sched_getaffinity(0))
-except Exception:
-    _avail_cpus = os.cpu_count() or 32
-os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = str(max(4, min(12, _avail_cpus // _world_env)))
+_local_rank_env = os.environ.get("LOCAL_RANK", "0")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
+os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-atexit.register(shutil.rmtree, _jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -80,6 +37,7 @@ import datetime
 import json
 import math
 import queue
+import shutil
 import sys
 import threading
 import time
@@ -89,12 +47,6 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
-
-try:
-    import torch._inductor.config as _ind_cfg
-    _ind_cfg.cpp_cache_precompile_headers = False
-except Exception:
-    pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -112,14 +64,7 @@ import inkling_static_sconv
 import lexical as LEX
 import model as M
 import optim_zero1 as OZ
-import sr63_a11_bench
 import sr63_cuda_graphs as CG
-import test_sr63_cuda_graphs
-
-SR63_MAX_STEPS_DEFAULT = int(os.environ.get("NANOTB_MAX_STEPS", "0"))
-SR63_BENCH_SHAPES_DEFAULT = os.environ.get("NANOTB_A11_BENCH_SHAPES", "")
-SR63_BENCH_STEPS_DEFAULT = int(os.environ.get("NANOTB_A11_BENCH_STEPS", "200"))
-SR63_VERIFY_DEFAULT = int(os.environ.get("NANOTB_A11_VERIFY", "0"))
 
 LADDER_SHAPES = {
     "130m": dict(layers=12, hidden=512, inter=576, heads=8, kv_heads=2, head_dim=64, batch=16, micro=2, act_ckpt=0, qk_l2_clip=16.0),
@@ -132,12 +77,14 @@ warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
 
 
-def apply_shape_preset(args, shape_name: str):
-    if not shape_name:
+def _apply_shape_preset(args, raw_argv: list[str]):
+    sh = getattr(args, "shape", "")
+    if not sh:
         return args
-    spec = LADDER_SHAPES[shape_name]
-    for k, v in spec.items():
-        setattr(args, k, v)
+    explicit = {tok.split("=", 1)[0].lstrip("-").replace("-", "_") for tok in raw_argv if tok.startswith("--")}
+    for k, v in LADDER_SHAPES[sh].items():
+        if k not in explicit:
+            setattr(args, k, v)
     return args
 
 
@@ -173,10 +120,7 @@ def parse():
         help="Kernel set switch: 'auto' uses M.SIZE_KERNEL_SET['130m'] (default 'gd_joint_opt'); 'v2_base' selects legacy set.",
     )
     ap.add_argument("--shape", default="", choices=["", "130m", "300m", "520m", "1_2b"])
-    ap.add_argument("--max_steps", type=int, default=SR63_MAX_STEPS_DEFAULT)
-    ap.add_argument("--a11_bench_shapes", default=SR63_BENCH_SHAPES_DEFAULT)
-    ap.add_argument("--a11_bench_steps", type=int, default=SR63_BENCH_STEPS_DEFAULT)
-    ap.add_argument("--a11_verify", type=int, default=SR63_VERIFY_DEFAULT)
+    ap.add_argument("--max_steps", type=int, default=int(os.environ.get("NANOTB_MAX_STEPS", "0")))
     return ap.parse_args()
 
 
@@ -427,8 +371,7 @@ def save_submission_checkpoint(
 
 def main():
     t_proc0 = time.perf_counter()
-    args = parse()
-    apply_shape_preset(args, args.shape)
+    args = _apply_shape_preset(parse(), sys.argv[1:])
     use_cuda = torch.cuda.is_available()
     backend = "nccl" if use_cuda else "gloo"
     use_ddp = "RANK" in os.environ and "WORLD_SIZE" in os.environ
@@ -462,143 +405,21 @@ def main():
     logf = None
     model = None
     opt = None
-    bench_records = []
-    clean_exit = False
     try:
-        _prev_tmp = tempfile.tempdir
-        _prev_env_tmp = os.environ.get("TMPDIR")
-        _store_tmp = ""
-        try:
-            if os.path.isdir("/dev/shm") and shutil.disk_usage("/dev/shm").free >= (64 << 30):
-                _store_tmp = "/dev/shm"
-        except OSError:
-            _store_tmp = ""
-        if not _store_tmp and _orig_judge_tmp and os.path.isdir(_orig_judge_tmp):
-            _store_tmp = _orig_judge_tmp
-        if _store_tmp:
-            tempfile.tempdir = _store_tmp
-            os.environ["TMPDIR"] = _store_tmp
-        try:
-            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-                data_dir=args.data,
-                out_dir=args.out,
-                seed=args.seed,
-                frac=float(args.frac),
-                T=T,
-                B=B,
-                rank=rank,
-                world=world,
-                use_ddp=use_ddp,
-                is_cpu_only=(device.type == "cpu"),
-            )
-        finally:
-            tempfile.tempdir = _prev_tmp
-            if _prev_env_tmp is not None:
-                os.environ["TMPDIR"] = _prev_env_tmp
+        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+            data_dir=args.data,
+            out_dir=args.out,
+            seed=args.seed,
+            frac=float(args.frac),
+            T=T,
+            B=B,
+            rank=rank,
+            world=world,
+            use_ddp=use_ddp,
+            is_cpu_only=(device.type == "cpu"),
+        )
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
-
-        clock.init(args.out)
-        raw_budget_s = float(clock.budget_seconds())
-        declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
-        _budget_smoke = False
-        try:
-            _bp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget.json")
-            if os.path.isfile(_bp):
-                with open(_bp, "r", encoding="utf-8") as _bf:
-                    _budget_smoke = bool(json.load(_bf).get("smoke", False))
-        except Exception:
-            _budget_smoke = False
-        is_smoke_lane = (os.environ.get("NANOTB_SMOKE") == "1") or _budget_smoke
-        if is_smoke_lane:
-            hard_wall_s = 405.0
-            wall_stop_s = 355.0
-        else:
-            if declared_budget:
-                hard_wall_s = raw_budget_s
-            else:
-                job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
-                hard_wall_s = max(raw_budget_s, job_s - 600.0)
-            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
-
-        inkling_sconv.patch(M)
-        inkling_static_sconv.patch(M)
-        inkling_ckpt.patch(M)
-
-        if device.type == "cuda" and T == 32768 and bool(args.a11_verify):
-            import traceback
-
-            ver_err = 0
-            if rank == 0:
-                t_ver0 = time.perf_counter()
-                try:
-                    ver_res = test_sr63_cuda_graphs.verify_gpu_quick(device)
-                    print(
-                        f"[sr63_verify] PASS SM90 CUDAGraph fwd+bwd+ckpt+inference_mode ({time.perf_counter() - t_ver0:.2f}s) {json.dumps(ver_res)}",
-                        flush=True,
-                    )
-                except Exception:
-                    traceback.print_exc(file=sys.stdout)
-                    sys.stdout.flush()
-                    ver_err = 1
-            ver_err_t = torch.tensor([ver_err], dtype=torch.int32, device=device)
-            if world > 1:
-                dist.all_reduce(ver_err_t, op=dist.ReduceOp.MAX)
-            if int(ver_err_t.item()) != 0:
-                raise RuntimeError("test_sr63_cuda_graphs.verify_gpu_quick failed on rank 0")
-
-        bench_list = [s.strip() for s in str(args.a11_bench_shapes).split(",") if s.strip()]
-        if bench_list and device.type == "cuda" and (not is_smoke_lane) and T == 32768:
-            import types
-
-            t_hooks = types.SimpleNamespace(
-                apply_shape_preset=apply_shape_preset,
-                LADDER_SHAPES=LADDER_SHAPES,
-                build_model_config=build_model_config,
-                ToolCallMTPAdapter=ToolCallMTPAdapter,
-                InklingLoader=InklingLoader,
-                step_wsd_schedule=step_wsd_schedule,
-                compute_aux_schedules=compute_aux_schedules,
-            )
-            for sh_name in bench_list:
-                go_flag = torch.tensor(
-                    [1 if (rank == 0 and (time.perf_counter() - t_proc0) < (wall_stop_s - 240.0)) else 0],
-                    dtype=torch.int32,
-                    device=device,
-                )
-                if world > 1:
-                    dist.broadcast(go_flag, src=0)
-                if int(go_flag.item()) == 0:
-                    break
-                rec_b = sr63_a11_bench.run_shape_pair(
-                    t_hooks,
-                    sh_name,
-                    args,
-                    ctok,
-                    stream,
-                    phi_arr,
-                    canon_lut,
-                    device,
-                    rank,
-                    world,
-                    n_steps=int(args.a11_bench_steps),
-                    warmup_timed=20,
-                    t_proc0=t_proc0,
-                    wall_stop_s=wall_stop_s - 120.0,
-                )
-                bench_records.append(rec_b)
-            if rank == 0 and bench_records:
-                os.makedirs(args.out, exist_ok=True)
-                with open(os.path.join(args.out, "sr63_a11_bench.json"), "w", encoding="utf-8") as f:
-                    json.dump(bench_records, f, indent=2)
-            torch._dynamo.reset()
-            try:
-                import inkling_attn_fused as _iaf_clean
-                _iaf_clean._GL_STATE.clear()
-                _iaf_clean._BOUNDS_CACHE.clear()
-                _iaf_clean._BOUNDS_DOC = None
-            except Exception:
-                pass
 
         size_key = args.shape if args.shape else "130m"
         kernel_set = M.configure_kernel_set(args.kernel_set, size=size_key)
@@ -636,6 +457,7 @@ def main():
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
         if args.compile and device.type == "cuda":
+            CG.prepare_compile_cache(64)
             M.compile_blocks()
             OZ.compile_optim_helpers()
 
@@ -926,7 +748,8 @@ def main():
             args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
-        # Untimed Triton/Inductor compile warmup + Super-Segment CUDAGraph capture (`lr=0`), restoring exact initial weights
+        # Untimed Triton/Inductor compile warmup + Part B Super-Segment CUDAGraph capture (`lr=0`),
+        # restoring exact initial weights & RNG before `clock.init()`.
         use_cg_here = bool(args.cuda_graphs and device.type == "cuda")
         if bool(mcfg.get("checkpoint_loop", False)) and (
             not bool(args.cuda_graphs_ckpt)
@@ -937,23 +760,22 @@ def main():
         t_comp0 = time.perf_counter()
         sample_ids_2d = None
         if (args.compile or use_cg_here) and device.type == "cuda":
+            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
-            sample_ids_2d = b_ids[:micro].detach().clone()
-            if args.compile:
-                init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-                init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
-                run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
-                torch.cuda.synchronize()
-                model.load_state_dict(init_sd)
-                mtp_mod.load_state_dict(init_mtp_sd)
-                del init_sd, init_mtp_sd
-                mtp_opt = _make_mtp_opt()
-                mtp_flat_buf.zero_()
-                opt.reset_from_model()
-                opt.zero_grads()
+            sample_ids_2d = b_ids[:micro].contiguous()
+            run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             del b_ids, b_cats
+            torch.cuda.synchronize()
+            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
+            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+            del init_sd, init_mtp_sd
+            mtp_opt = _make_mtp_opt()
+            mtp_flat_buf.zero_()
+            opt.reset_from_model()
+            opt.zero_grads()
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
         cg_capture_s = 0.0
@@ -972,6 +794,7 @@ def main():
             )
             cg_segments = len(cg_eng.segments)
             opt.zero_grads()
+            del sample_cu
             torch.cuda.reset_peak_memory_stats(device)
             cg_capture_s = round(time.perf_counter() - t_cg0, 2)
         del sample_ids_2d
@@ -982,6 +805,19 @@ def main():
         if device.type == "cuda":
             torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
 
+        clock.init(args.out)
+        raw_budget_s = float(clock.budget_seconds())
+        declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
+        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        if is_smoke_lane:
+            hard_wall_s = 420.0
+        elif declared_budget:
+            hard_wall_s = raw_budget_s
+        else:
+            job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
+            hard_wall_s = max(raw_budget_s, job_s - 600.0)
+        wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+
         pc = model.param_counts()
         tok_step = B * T
         if rank == 0:
@@ -991,7 +827,7 @@ def main():
                 "frac": float(args.frac),
                 "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},
                 "compile_s": compile_s,
-                "cuda_graphs": int(bool(args.cuda_graphs and device.type == "cuda")),
+                "cuda_graphs": int(use_cg_here),
                 "cg_capture_s": cg_capture_s,
                 "cg_segments": cg_segments,
                 "params": {
@@ -1032,13 +868,8 @@ def main():
         losses = []
         t_log = time.perf_counter()
         n_log = 0
-        step_cap = min(total_steps, int(args.max_steps)) if int(args.max_steps) > 0 else total_steps
 
-        max_ev_steps = min(step_cap, 4096) if device.type == "cuda" else 0
-        evs_main = [torch.cuda.Event(enable_timing=True) for _ in range(max_ev_steps + 1)] if max_ev_steps > 0 else []
-        cur_stream_main = torch.cuda.current_stream(device) if device.type == "cuda" else None
-        if max_ev_steps > 0:
-            evs_main[0].record(cur_stream_main)
+        step_cap = min(total_steps, int(args.max_steps)) if int(args.max_steps) > 0 else total_steps
 
         while step < step_cap:
             ids_bl, cats_bl = loader.next(device)
@@ -1046,8 +877,6 @@ def main():
             loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
             go = clock.stop()
             step += 1
-            if max_ev_steps > 0 and step <= max_ev_steps:
-                evs_main[step].record(cur_stream_main)
             losses.append(loss)
             n_log += 1
 
@@ -1097,21 +926,6 @@ def main():
 
         loader.stop()
         loader = None
-
-        median_ms_after_20 = None
-        ev_recorded = min(step, max_ev_steps)
-        if device.type == "cuda" and ev_recorded > 20:
-            torch.cuda.synchronize(device)
-            n_t = ev_recorded - 20
-            ms_loc = torch.tensor(
-                [evs_main[20 + i].elapsed_time(evs_main[21 + i]) for i in range(n_t)],
-                dtype=torch.float32,
-                device=device,
-            )
-            if world > 1:
-                dist.all_reduce(ms_loc, op=dist.ReduceOp.MAX)
-            median_ms_after_20 = round(float(np.median(ms_loc.cpu().numpy())), 2)
-
         CG.uninstall_graphed_trunk(model, opt)
 
         meta_end = {
@@ -1127,58 +941,14 @@ def main():
             "wall_seconds": round(time.perf_counter() - t_proc0, 3),
             "stop_reason": stop_reason,
             "kernel_set": kernel_set,
-            "cuda_graphs": int(bool(args.cuda_graphs and device.type == "cuda")),
+            "cuda_graphs": int(use_cg_here),
             "cg_capture_s": cg_capture_s,
             "cg_segments": cg_segments,
-            "median_ms_after_20_max_ranks": median_ms_after_20,
             "ctok_path": os.path.basename(ctok_path),
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
-            if (
-                _orig_judge_triton
-                and os.path.abspath(_orig_judge_triton) != os.path.abspath(f"{_jit_root}/triton")
-                and os.path.isdir(f"{_jit_root}/triton")
-            ):
-                try:
-                    os.makedirs(_orig_judge_triton, exist_ok=True)
-                    shutil.copytree(
-                        f"{_jit_root}/triton",
-                        _orig_judge_triton,
-                        dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns("*.so", "*.lock", ".*"),
-                    )
-                except OSError:
-                    pass
-            if bench_records:
-                print("SR63_A11_BENCH_FINAL " + json.dumps(bench_records), flush=True)
-                compact_rows = [
-                    {
-                        "sh": r["shape"],
-                        "st_ms": r["stock_median_ms"],
-                        "ca_ms": r["cand_median_ms"],
-                        "st_arms": r["stock_arm_medians_ms"],
-                        "ca_arms": r["cand_arm_medians_ms"],
-                        "sp_x": r["speedup_x"],
-                        "cap_s": r["cand_capture_s"],
-                        "d1": round(r["step1_abs_dloss"], 7),
-                        "dmax": round(r["max_abs_dloss"], 6),
-                        "dfin": round(r["final_abs_dloss"], 6),
-                        "bs_max": (round(r["base_self_max_dloss"], 6) if r["base_self_max_dloss"] is not None else None),
-                        "cs_max": (round(r["cand_self_max_dloss"], 6) if r["cand_self_max_dloss"] is not None else None),
-                        "x_min": round(r["cross_min_max_dloss"], 6),
-                        "x_max": round(r["cross_max_max_dloss"], 6),
-                        "res_d": round(r["resume_switch_abs_dloss"], 7),
-                        "keys_ok": r["ckpt_keys_unchanged"],
-                        "mem": [r["stock_peak_mem_gb"], r["cand_peak_mem_gb"]],
-                    }
-                    for r in bench_records
-                ]
-                print("SR63_A11_SUMMARY " + json.dumps(compact_rows), flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-        if loader is not None:
-            loader.stop()
-            loader = None
         if stream is not None:
             stream.toks.clear()
             stream.cats.clear()
@@ -1190,7 +960,7 @@ def main():
             tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
-        clean_exit = True
+            dist.destroy_process_group()
     finally:
         if model is not None:
             CG.uninstall_graphed_trunk(model, opt)
@@ -1202,10 +972,8 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+        if not use_ddp and rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if clean_exit and use_ddp and dist.is_initialized():
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

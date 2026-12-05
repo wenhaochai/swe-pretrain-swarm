@@ -67,15 +67,9 @@ import lexical as LEX
 import model as M
 import optim_zero1 as OZ
 import sr62_a11_pipeline as A11
-import sr63_a11_bench
 import sr63_cuda_graphs as CG
-import test_a11_fp32
-import test_sr63_cuda_graphs
 
 SR63_MAX_STEPS_DEFAULT = int(os.environ.get("NANOTB_MAX_STEPS", "0"))
-SR63_BENCH_SHAPES_DEFAULT = os.environ.get("NANOTB_A11_BENCH_SHAPES", "")
-SR63_BENCH_STEPS_DEFAULT = int(os.environ.get("NANOTB_A11_BENCH_STEPS", "200"))
-SR63_VERIFY_DEFAULT = int(os.environ.get("NANOTB_A11_VERIFY", "0"))
 
 LADDER_SHAPES = {
     "130m": dict(layers=12, hidden=512, inter=576, heads=8, kv_heads=2, head_dim=64, batch=16, micro=2, act_ckpt=0, qk_l2_clip=16.0),
@@ -131,9 +125,6 @@ def parse():
     )
     ap.add_argument("--shape", default="", choices=["", "130m", "300m", "520m", "1_2b"])
     ap.add_argument("--max_steps", type=int, default=SR63_MAX_STEPS_DEFAULT)
-    ap.add_argument("--a11_bench_shapes", default=SR63_BENCH_SHAPES_DEFAULT)
-    ap.add_argument("--a11_bench_steps", type=int, default=SR63_BENCH_STEPS_DEFAULT)
-    ap.add_argument("--a11_verify", type=int, default=SR63_VERIFY_DEFAULT)
     return ap.parse_args()
 
 
@@ -422,8 +413,6 @@ def main():
     logf = None
     model = None
     opt = None
-    bench_records = []
-    clean_exit = False
     try:
         _prev_tmp = tempfile.tempdir
         if SC.ORIG_JUDGE_TMP and os.path.isdir(SC.ORIG_JUDGE_TMP):
@@ -468,90 +457,6 @@ def main():
             job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
             hard_wall_s = max(raw_budget_s, job_s - 600.0)
             wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
-
-        inkling_sconv.patch(M)
-        inkling_static_sconv.patch(M)
-        inkling_ckpt.patch(M)
-
-        if device.type == "cuda" and T == 32768 and bool(args.a11_verify):
-            import traceback
-
-            ver_err = 0
-            if rank == 0:
-                t_ver0 = time.perf_counter()
-                try:
-                    ver_a = test_a11_fp32.verify_gpu_quick(device)
-                    ver_b = test_sr63_cuda_graphs.verify_gpu_quick(device)
-                    print(
-                        f"[a11_abc_verify] PASS SM90 PartA+PartB fp32+ckpt+inference_mode ({time.perf_counter() - t_ver0:.2f}s) "
-                        + json.dumps({"part_a": ver_a, "part_b": ver_b}),
-                        flush=True,
-                    )
-                except Exception:
-                    traceback.print_exc(file=sys.stdout)
-                    sys.stdout.flush()
-                    ver_err = 1
-            ver_err_t = torch.tensor([ver_err], dtype=torch.int32, device=device)
-            if world > 1:
-                dist.all_reduce(ver_err_t, op=dist.ReduceOp.MAX)
-            if int(ver_err_t.item()) != 0:
-                raise RuntimeError("A11 SM90 unit verification failed on rank 0")
-
-        bench_list = [s.strip() for s in str(args.a11_bench_shapes).split(",") if s.strip()]
-        if bench_list and device.type == "cuda" and (not is_smoke_lane) and T == 32768:
-            import types
-
-            t_hooks = types.SimpleNamespace(
-                apply_shape_preset=apply_shape_preset,
-                LADDER_SHAPES=LADDER_SHAPES,
-                build_model_config=build_model_config,
-                ToolCallMTPAdapter=ToolCallMTPAdapter,
-                InklingLoader=InklingLoader,
-                step_wsd_schedule=step_wsd_schedule,
-                compute_aux_schedules=compute_aux_schedules,
-                cpu_pg=cpu_pg,
-                w_flag_cpu=w_flag_cpu,
-            )
-            for sh_name in bench_list:
-                go_flag = torch.tensor(
-                    [1 if (rank == 0 and (time.perf_counter() - t_proc0) < (wall_stop_s - 240.0)) else 0],
-                    dtype=torch.int32,
-                    device=device,
-                )
-                if world > 1:
-                    dist.broadcast(go_flag, src=0)
-                if int(go_flag.item()) == 0:
-                    break
-                rec_b = sr63_a11_bench.run_shape_pair(
-                    t_hooks,
-                    sh_name,
-                    args,
-                    ctok,
-                    stream,
-                    phi_arr,
-                    canon_lut,
-                    device,
-                    rank,
-                    world,
-                    n_steps=int(args.a11_bench_steps),
-                    warmup_timed=20,
-                    t_proc0=t_proc0,
-                    wall_stop_s=wall_stop_s - 120.0,
-                )
-                bench_records.append(rec_b)
-            if rank == 0 and bench_records:
-                os.makedirs(args.out, exist_ok=True)
-                with open(os.path.join(args.out, "sr63_a11_bench.json"), "w", encoding="utf-8") as f:
-                    json.dump(bench_records, f, indent=2)
-            torch._dynamo.reset()
-            try:
-                import inkling_attn_fused as _iaf_clean
-                _iaf_clean._GL_STATE.clear()
-                _iaf_clean._BOUNDS_CACHE.clear()
-                _iaf_clean._BOUNDS_OWNER = (None, None, -1, -1)
-                _iaf_clean._BOUNDS_DOC = None
-            except Exception:
-                pass
 
         A11.ENABLED = bool(args.a11_pipeline and device.type == "cuda")
         size_key = args.shape if args.shape else "130m"
@@ -1136,31 +1041,6 @@ def main():
             elif os.environ.get("NANOTB_A12_PREWARM_DIR"):
                 _extra_tc = [os.environ["NANOTB_A12_PREWARM_DIR"]]
             SC.seed_back_to_harness_cache(extra_src_dirs=_extra_tc or None)
-            if bench_records:
-                print("SR63_A11_BENCH_FINAL " + json.dumps(bench_records), flush=True)
-                compact_rows = [
-                    {
-                        "sh": r["shape"],
-                        "st_ms": r["stock_median_ms"],
-                        "ca_ms": r["cand_median_ms"],
-                        "st_arms": r["stock_arm_medians_ms"],
-                        "ca_arms": r["cand_arm_medians_ms"],
-                        "sp_x": r["speedup_x"],
-                        "cap_s": r["cand_capture_s"],
-                        "d1": round(r["step1_abs_dloss"], 7),
-                        "dmax": round(r["max_abs_dloss"], 6),
-                        "dfin": round(r["final_abs_dloss"], 6),
-                        "bs_max": (round(r["base_self_max_dloss"], 6) if r["base_self_max_dloss"] is not None else None),
-                        "cs_max": (round(r["cand_self_max_dloss"], 6) if r["cand_self_max_dloss"] is not None else None),
-                        "x_min": round(r["cross_min_max_dloss"], 6),
-                        "x_max": round(r["cross_max_max_dloss"], 6),
-                        "res_d": round(r["resume_switch_abs_dloss"], 7),
-                        "keys_ok": r["ckpt_keys_unchanged"],
-                        "mem": [r["stock_peak_mem_gb"], r["cand_peak_mem_gb"]],
-                    }
-                    for r in bench_records
-                ]
-                print("SR63_A11_SUMMARY " + json.dumps(compact_rows), flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         if loader is not None:
             loader.stop()
@@ -1176,7 +1056,7 @@ def main():
             tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
-        clean_exit = True
+            dist.destroy_process_group()
     finally:
         if model is not None:
             CG.uninstall_graphed_trunk(model, opt)
@@ -1190,8 +1070,6 @@ def main():
             stream = None
         if not use_ddp and rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if clean_exit and use_ddp and dist.is_initialized():
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":
