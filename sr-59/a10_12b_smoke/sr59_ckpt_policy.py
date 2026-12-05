@@ -72,6 +72,12 @@ def bind_inkling_ckpt(model_mod, inkling_ckpt_mod) -> None:
     global _BOUND_INKLING_CKPT, _BOUND_MODEL_MOD
     _BOUND_MODEL_MOD = model_mod
     _BOUND_INKLING_CKPT = inkling_ckpt_mod
+    try:
+        torch._dynamo.config.recompile_limit = max(int(torch._dynamo.config.recompile_limit), 64)
+        if hasattr(torch._dynamo.config, "accumulated_recompile_limit"):
+            torch._dynamo.config.accumulated_recompile_limit = max(int(torch._dynamo.config.accumulated_recompile_limit), 256)
+    except Exception:
+        pass
     for k, fn in list(MODE_DISPATCH.items()):
         _sync_layer_fn_to_ckpt(k, fn)
 
@@ -575,11 +581,11 @@ def restore_and_check_segment_snapshot(
     seg_opt = snap["opt"]
     seg_shared = snap["shared_opt"]
 
-    model.load_state_dict({k: v.to(device) for k, v in snap["m"].items()}, strict=True)
+    model.load_state_dict(snap["m"], strict=True)
     opt.load_rank_state_dict(_clone_nested(seg_opt), _clone_nested(seg_shared))
     if hasattr(opt, "zero_grads"):
         opt.zero_grads()
-    mtp_mod.load_state_dict({k: v.to(device) for k, v in snap["mtp"].items()}, strict=True)
+    mtp_mod.load_state_dict(snap["mtp"], strict=True)
     mtp_mod.zero_grad(set_to_none=False)
     mtp_opt.load_state_dict(_clone_to_device(snap["mtp_opt"], device))
     model.set_layer_ckpt_modes(cand_modes)
@@ -656,8 +662,8 @@ def verify_segment_resume(
     dloss_resume = abs(loss2_cand_val - loss2_base_val)
 
     # Restore initial clean model & optimizer state
-    model.load_state_dict({k: v.to(device) for k, v in init_m.items()}, strict=True)
-    mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp.items()}, strict=True)
+    model.load_state_dict(init_m, strict=True)
+    mtp_mod.load_state_dict(init_mtp, strict=True)
     opt.reset_from_model()
     opt.zero_grads()
     mtp_opt.state.clear()

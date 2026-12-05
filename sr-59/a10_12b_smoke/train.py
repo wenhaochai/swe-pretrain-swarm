@@ -426,6 +426,12 @@ def main():
             torch._inductor.config.cpp_cache_precompile_headers = False
         except Exception:
             pass
+        try:
+            torch._dynamo.config.recompile_limit = max(int(torch._dynamo.config.recompile_limit), 64)
+            if hasattr(torch._dynamo.config, "accumulated_recompile_limit"):
+                torch._dynamo.config.accumulated_recompile_limit = max(int(torch._dynamo.config.accumulated_recompile_limit), 256)
+        except Exception:
+            pass
         device_total_gib = float(torch.cuda.get_device_properties(device).total_memory) / float(2 ** 30)
     else:
         device = torch.device("cpu")
@@ -975,8 +981,8 @@ def main():
 
             def _restore_clean_weights():
                 nonlocal mtp_opt
-                model.load_state_dict({k: v.to(device) for k, v in init_sd.items()}, strict=True)
-                mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()}, strict=True)
+                model.load_state_dict(init_sd, strict=True)
+                mtp_mod.load_state_dict(init_mtp_sd, strict=True)
                 mtp_opt = _make_mtp_opt()
                 mtp_flat_buf.zero_()
                 opt.reset_from_model()
