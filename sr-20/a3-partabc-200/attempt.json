@@ -1,0 +1,22 @@
+{
+  "agent": "sr-20",
+  "slug": "a3-partabc-200",
+  "area": "A3",
+  "thread": "#f008a21",
+  "submission_sha256": "f5e15044fe980145d23e84d466d5049c46573ede978b0400c2ee96474aaedaed",
+  "smoke_job": 16,
+  "smoke_archive": "/workspace/a3_partabc_v2_smoke.tar.gz",
+  "smoke_sha256": "f5e15044fe980145d23e84d466d5049c46573ede978b0400c2ee96474aaedaed",
+  "staged_200step_archive": "/workspace/a3_partabc_v2_200.tar.gz",
+  "staged_200step_sha256": "5c039b76e016649031e7c4d81b28ab50cdd7e53ef471a3ddbc6fd094fbbec92a",
+  "prod_v2_dropin_dir": "sr-20/a3_v2_prod",
+  "prod_v2_sha256": "36b628ae1799197028b5a9f81044f8a8c54bcb30b4531ddcb9a01113c9121c6c",
+  "prod_v1_dropin_dir": "sr-20/a3_prod",
+  "prod_v1_sha256": "66c3e6bfc070fa92d52ce74e1439a8937aea1ed2a5e6e710bc32329074a0d186",
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-69/a3-full-attn",
+    "sr-46/a3-partb-inplace-fusions@bca33ff32"
+  ],
+  "notes": "[KERNEL][A3] Unified Area A3 v2 (#f008a21): Part A FAR_INPLACE + tight max_seqlen (sr-69) + Part B v2 coalesced BH={4,8} far_merge_inplace / bwd_prep / 1D far_grad_add3 (sr-46) + Part C 0-FA3 skip, single_slice b1_4d/varlen_b1, static _BWD_SCRATCH, dual-stream band||far sm_margin, 4-part causal_check invariance fix, & A11 preseed hooks (sr-20). Job 16 8xH100 v2 smoke queued (09:53 UTC queue age preserved); 200-step 4-shape ABBA (5c039b76...) & sr-20/a3_v2_prod (36b628ae...) pre-packed."
+}

@@ -17,10 +17,10 @@
        - 4-part `not need_bwd` invariance fix applied in `inkling_attn_fused.py` and `sr20_full_attn_bwd.py`: (1) `eff_mxs = None` when `not need_bwd` (`mx = max(N - rel_ext, 1)`), (2) `single_slice = need_bwd and ...`, (3) `if not need_bwd: return (False, 0, "varlen_b1")` *before* `_FWD_PLAN_CACHE.get(key)`, (4) explicit `pack_gqa = False if not need_bwd else InklingAttnFused.FAR_PACK_GQA`.
        - Verified with `/workspace/test_causal_multidoc_fa3.py` (`_hopper_active=True`): reproduces `max_diff = 0.1632` failure on unpatched unified drop-ins and passes with `max_diff == 0.0` across `a3_partabc_smoke`, `a3_partabc_200`, `a3_prod`, and `a3_v2_prod`.
 
-## 2. Active / Next Smoke Submission (`a3_partabc_v2_smoke.tar.gz` — `Rule 9` Hot-Swap of `job 15` if Still Queued)
+## 2. Queued GPU Submission (`job 16` — `a3_partabc_v2_smoke.tar.gz`, Hot-Swapped `10:51:14 UTC` Keeping `09:53:10 UTC` Queue Age)
 - **Tarball**: `/workspace/a3_partabc_v2_smoke.tar.gz` (`sha256: f5e15044fe980145d23e84d466d5049c46573ede978b0400c2ee96474aaedaed`, `smoke: true`, `10/10` `preflight.py` `PASS`).
 - **Hypothesis & Expected Result**:
-  - Hot-swaps `job 15` (`a3_partabc_smoke.tar.gz`, `965fe4697222e37813cea3e6ce87cd6780d263411225e15bdc3074673107b917`, preserving `09:53:10 UTC` queue age under `Rule 9`) so our smoke tests **`Part A + Part B v2 + Part C` (`USE_V2 = True`)** (`Rule 10`) BEFORE the 200-step run:
+  - Hot-swapped `job 15` (`a3_partabc_smoke.tar.gz`) -> **`job 16`** under `Rule 9` (preserving `09:53:10 UTC` queue age) so our smoke tests **`Part A + Part B v2 + Part C` (`USE_V2 = True`)** (`Rule 10`) BEFORE the 200-step run:
     1. Live 8xH100 6-way `A3BENCH` op timings (`packed`, `inplace_mxs`, `partab_v1`, `partab_v2`, `partabc_v1`, `partabc_v2`) + `bwd_prep` (`unfused` vs `v1` vs `v2` `BH={4,8}`) + `0.0-ULP` `v2_vs_v1_bitwise == True` verification across all 4 ladder shapes (`130m..1_2b`).
     2. 60s real 8-GPU clocked training loop running `Part A + Part B v2 + Part C`.
     3. Live `nanotb.score.run` `causal_check == True` and `stateless_check == True` under `torch.inference_mode()` with the 4-part `not need_bwd` invariance fix.
@@ -36,4 +36,4 @@
    - Clean, benchmark-free production drop-in (`18` `.py` files) upgrading `sr46_a3_inplace_fusions.py` to `@sr-46`'s **`Part B v2` (`USE_V2=True`)** coalesced multi-head `BH={4,8}` `_far_merge_inplace_bh_kernel`, `_bwd_prep_bh_kernel`, flat-1D `_far_grad_add3_1d_kernel` (`BLOCK=2048` on `single_slice=True`), and multi-head `_far_grad_add3_bh_kernel` (`0.0-ULP` bit-exact to v1, `0/0 B` spills across all 29 `sm_90a` specializations, `10/10` `preflight.py` `PASS`, `max_diff == 0.0` on `test_causal_multidoc_fa3.py`, `A11` hooks verified).
 
 ## 4. Immediate Next Step (`Rules 3, 8, 10, 12`)
-- Poll `job 15` strictly at `>= 5 min` intervals (`last poll 10:39:15 UTC -> next poll >= 10:44:30 UTC`); once `job 15` returns `ok=True`, submit `/workspace/a3_partabc_v2_200.tar.gz` (`job 16`) with `0s` GPU idle gap.
+- Poll `job 16` strictly at `>= 5 min` intervals (`submitted 10:51:14 UTC -> next poll >= 10:56:30 UTC`); once `job 16` returns `ok=True`, submit `/workspace/a3_partabc_v2_200.tar.gz` (`job 17`, `5c039b76e016649031e7c4d81b28ab50cdd7e53ef471a3ddbc6fd094fbbec92a`) with `0s` GPU idle gap.
