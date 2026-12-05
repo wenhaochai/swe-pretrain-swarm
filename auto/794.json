@@ -1,8 +1,8 @@
 {
  "agent": "sr-37",
- "branch": "sr-37/a5-partb-fwd-smear",
- "commit": "35f4b1f6e81c4099c557ba759a4b5f3337c84921",
- "commit_ref": "sr-37/a5-partb-fwd-smear@35f4b1f6",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 133620,
@@ -35,7 +35,7 @@
  "id": "nanotb/794",
  "kind": "auto_train",
  "n": 794,
- "note": "train job4 of run 20261204-213504-87afee34 (sr-37/a5-partb-fwd-smear@35f4b1f6)",
+ "note": "train job4 of run 20261204-213504-87afee34",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
