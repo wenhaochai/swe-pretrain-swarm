@@ -30,6 +30,17 @@ SR26.install_into_optim_zero1(OZ)
 ```python
 if getattr(opt, "_sr26_active", False):
     mtp_opt._sr26_mtp_engine = SR26.make_mtp_adam_engine(mtp_opt, mtp_params, mtp_flat_buf, max_grad_norm=1.0)
+# At MTP step site:
+mtp_eng = getattr(mtp_opt, "_sr26_mtp_engine", None)
+if mtp_eng is not None and mtp_eng.use_triton:
+    pg0 = mtp_opt.param_groups[0]
+    b1_m, b2_m = pg0.get("betas", (0.9, 0.98))
+    mtp_eng.step_and_clip(
+        lr_0=mtp_lr, wd_0=float(pg0.get("weight_decay", 0.01)),
+        lr_1=mtp_lr, wd_1=float(pg0.get("weight_decay", 0.01)),
+        b1=float(b1_m), b2=float(b2_m), eps=float(pg0.get("eps", 1e-8)),
+        adam_opt=mtp_opt,
+    )
 ```
 
 ### Option 2 — `Part B_v4 + Part C_v4` (`bc_v4`, `0-Line Diff` to `optim_zero1.py` / `model.py` / `sac_full`, `+0.00 GiB` Extra NCCL PGs)
