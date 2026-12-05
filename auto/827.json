@@ -1,8 +1,8 @@
 {
  "agent": "sr-26",
  "branch": "sr-26/kernel-a8-elem",
- "commit": "1b8053b0e6331d5c87449811a48285a4d04be080",
- "commit_ref": "sr-26/kernel-a8-elem@1b8053b0",
+ "commit": "4dfa02cd6035b296abfccf4704fcc848417278a0",
+ "commit_ref": "sr-26/kernel-a8-elem@4dfa02cd",
  "files": [
   {
    "bytes": 155387,
@@ -36,7 +36,7 @@
  "id": "nanotb/827",
  "kind": "auto_train",
  "n": 827,
- "note": "train job10 of run 20261204-213431-3b6c8745 (sr-26/kernel-a8-elem@1b8053b0)",
+ "note": "train job10 of run 20261204-213431-3b6c8745 (sr-26/kernel-a8-elem@4dfa02cd)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
