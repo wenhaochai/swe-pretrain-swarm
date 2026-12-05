@@ -1451,7 +1451,7 @@ def install_into_optim_zero1(oz_module) -> None:
 
     def _init_sr26_state(self) -> None:
         dev = self.dev
-        if not _use_triton_for_device(dev):
+        if os.environ.get("NANOTB_DISABLE_SR26", "0") == "1" or not _use_triton_for_device(dev):
             self._sr26_active = False
             return
 
@@ -2082,7 +2082,9 @@ def install_into_a8_overlap(a8_module) -> None:
     orig_begin = cls.begin_backward_overlap
     orig_launch_mtp = cls._launch_mtp_on_head_stream
     orig_on_muon = cls._on_muon_layer_param
-    orig_on_emb = cls._on_emb_param
+    has_joined_adam = hasattr(cls, "_run_adam_step_on_adam_stream")
+    orig_run_adam = getattr(cls, "_run_adam_step_on_adam_stream", None)
+    orig_on_emb = getattr(cls, "_on_emb_param", None)
     orig_finish = cls.finish_step
 
     def _init_sr26_overlap(self) -> None:
@@ -2183,6 +2185,9 @@ def install_into_a8_overlap(a8_module) -> None:
 
         self._cur_adam_lr = float(adam_lr)
         self._cur_b2_head_eff = float(b2_head_eff)
+        for grp in opt.adam.param_groups:
+            grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))
+            grp["betas"] = (opt.b1, b2_head_eff)
         self._cur_parity = int(opt.t & 1)
         self._sr26_muon_plan.prepare_step(self._cur_parity)
 
@@ -2193,7 +2198,11 @@ def install_into_a8_overlap(a8_module) -> None:
         self._next_band = self.max_active_band
         self._my_band_work = None
         self._non2d_rem = len(opt.non_2d)
-        self._wk_non2d = None
+        if has_joined_adam:
+            self._emb_done = (opt.emb is None or not opt.emb.requires_grad)
+            self._adam_launched = False
+        else:
+            self._wk_non2d = None
         self._clip_muon_buf = None
 
         self._mtp_active = bool(mtp_active and self._mtp_params is not None)
@@ -2208,7 +2217,13 @@ def install_into_a8_overlap(a8_module) -> None:
             self._mtp_rem = 0
 
         cur_stream = self._cur_stream()
+        self._bwd_stream = cur_stream
         self._ev_bwd_start.record(cur_stream)
+        if has_joined_adam:
+            if self._non2d_rem == 0:
+                self._ev_non2d.record(cur_stream)
+            if self._emb_done:
+                self._ev_emb.record(cur_stream)
 
         with self._stream_ctx(self.pack_stream):
             self.pack_stream.wait_event(self._ev_bwd_start)
@@ -2270,6 +2285,8 @@ def install_into_a8_overlap(a8_module) -> None:
                 self._launch_mtp_on_head_stream()
 
         self._armed = True
+        if has_joined_adam and self._emb_done and self._non2d_rem == 0:
+            self._maybe_launch_adam()
         return True
 
     def patched_a8_launch_mtp(self):
@@ -2367,6 +2384,37 @@ def install_into_a8_overlap(a8_module) -> None:
                 self._ev_muon_ready.record(self.pack_stream)
 
     @torch.no_grad()
+    def patched_a8_run_adam(self):
+        opt = self.opt
+        adam_eng = getattr(opt, "_sr26_adam_engine", None)
+        if (
+            adam_eng is None
+            or not adam_eng.use_triton
+            or not getattr(self, "_sr26_overlap_active", False)
+            or not getattr(opt, "_sr26_active", False)
+        ):
+            return orig_run_adam(self)
+
+        lr_0 = self._cur_adam_lr * float(opt.adam.param_groups[0].get("lr_scale", 1.0))
+        lr_1 = (
+            self._cur_adam_lr * float(opt.adam.param_groups[1].get("lr_scale", 1.0))
+            if len(opt.adam.param_groups) >= 2
+            else lr_0
+        )
+        gns = adam_eng.step_and_clip(
+            lr_0=lr_0,
+            wd_0=opt.emb_wd,
+            lr_1=lr_1,
+            wd_1=0.0,
+            b1=opt.b1,
+            b2=self._cur_b2_head_eff,
+            eps=1e-8,
+            adam_opt=opt.adam,
+        )
+        self._step_stats["gnorm_emb"] = gns[0]
+        self._step_stats["gnorm_adam"] = gns[1]
+
+    @torch.no_grad()
     def patched_a8_on_emb(self, param: torch.nn.Parameter, flat_v: torch.Tensor):
         if not self._armed:
             return
@@ -2413,12 +2461,14 @@ def install_into_a8_overlap(a8_module) -> None:
             return orig_finish(self)
 
         assert self._armed, "finish_step() called without begin_backward_overlap()!"
+        cur_stream = self._cur_stream()
+        if hasattr(self, "_drain_unlaunched_hooks_before_finish"):
+            self._drain_unlaunched_hooks_before_finish(cur_stream)
         self._armed = False
 
         import optim_zero1 as OZ
 
         opt = self.opt
-        cur_stream = self._cur_stream()
         cur_stream.wait_event(self._ev_muon_ready)
 
         lr_t = opt._sched_gpu[0]
@@ -2488,7 +2538,10 @@ def install_into_a8_overlap(a8_module) -> None:
     cls.begin_backward_overlap = patched_a8_begin
     cls._launch_mtp_on_head_stream = patched_a8_launch_mtp
     cls._on_muon_layer_param = patched_a8_on_muon
-    cls._on_emb_param = patched_a8_on_emb
+    if has_joined_adam:
+        cls._run_adam_step_on_adam_stream = patched_a8_run_adam
+    else:
+        cls._on_emb_param = patched_a8_on_emb
     cls.finish_step = patched_a8_finish
     cls._SR26_A8_INSTALLED = True
 
@@ -2522,4 +2575,10 @@ def set_a8_abc_mode(
         if a8_eng is not None:
             a8_eng._armed = False
             a8_eng.enabled = False
+        if len(opt.groups) > 0 and len(opt.g_tot_buf) == 0:
+            for key in opt.groups:
+                d_out, d_in = key
+                opt.g_tot_buf[key] = torch.zeros(
+                    (len(opt.padded_idx[key]), d_out, d_in), dtype=torch.float32, device=opt.dev
+                )
 

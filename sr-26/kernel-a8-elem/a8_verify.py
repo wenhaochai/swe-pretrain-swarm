@@ -429,10 +429,12 @@ def verify_end_to_end_4shapes(
             max_p_diff = 0.0
             for (k1, p1), (k2, p2) in zip(m_ref.named_parameters(), m_tst.named_parameters()):
                 assert k1 == k2
-                max_p_diff = max(max_p_diff, float((p1.float() - p2.float()).abs().max().item()))
+                d_p = float((p1.float() - p2.float()).abs().max().item())
+                p_tol = 2e-2 if p1.dtype == torch.bfloat16 else 1e-5
+                assert d_p <= p_tol, f"{shape_name} wd={wd} {k1} ({p1.dtype}) diff={d_p}"
+                max_p_diff = max(max_p_diff, d_p)
             max_hact_diff = float((opt_ref.head_act.float() - opt_tst.head_act.float()).abs().max().item())
             tol = 2e-2 if opt_ref.act_dtype == torch.bfloat16 else 1e-5
-            assert max_p_diff <= tol, f"{shape_name} wd={wd} param diff={max_p_diff}"
             assert max_hact_diff <= tol, f"{shape_name} wd={wd} head_act diff={max_hact_diff}"
 
             opt_ref.update_ema()
