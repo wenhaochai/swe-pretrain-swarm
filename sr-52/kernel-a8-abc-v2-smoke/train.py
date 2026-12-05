@@ -500,7 +500,7 @@ def main():
                             _m_meta = M.Inkling2Mini(build_model_config(args, ctok))
                         _ns_shapes = list(SR52.bucket_shapes_for_model(_m_meta, world))
                         del _m_meta
-                        if _is_smoke_env:
+                        if _is_smoke_env or int(args.a8_bench_ladder) > 0:
                             import a8_ladder_bench as _A8LB_SMK
                             for _sk_s, _sp_s in _A8LB_SMK.LADDER_SPECS.items():
                                 _ns_s = argparse.Namespace(
@@ -541,6 +541,27 @@ def main():
             and device.type == "cuda"
         ):
             A8O.run_smoke_verification_8gpu(device, args.out)
+            if _is_smoke_env or int(args.a8_bench_ladder) > 0:
+                import a8_verify as _A8V_SMK
+                _smk_opt_bench = _A8V_SMK.run_gpu_4shape_optim_bench(
+                    device=device,
+                    rank=rank,
+                    world=world,
+                    n_warmup=(3 if _is_smoke_env else 6),
+                    n_rounds=(5 if _is_smoke_env else 8),
+                    iters_per_slot=(2 if _is_smoke_env else 3),
+                    shapes=("130M", "300M", "520M", "1.2B"),
+                )
+                if rank == 0:
+                    try:
+                        print("A8_SMOKE_4SHAPE_OPT_BENCH", json.dumps(_smk_opt_bench), flush=True)
+                        os.makedirs(args.out, exist_ok=True)
+                        with open(os.path.join(args.out, "a8_4shape_opt_bench.json"), "w", encoding="utf-8") as _fb:
+                            json.dump(_smk_opt_bench, _fb, indent=2)
+                    except Exception:
+                        traceback.print_exc()
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats(device)
             if world > 1:
                 dist.barrier()
 
@@ -576,8 +597,8 @@ def main():
                 mtp_cap=int(args.mtp_cap),
                 kernel_set=kernel_set,
                 saved_sconv_bwd_choice=sconv_bwd_choice,
-                warmup_steps=20,
-                measure_steps=20,
+                warmup_steps=int(os.environ.get("NANOTB_A8_LADDER_WARMUP_STEPS", "20")),
+                measure_steps=int(os.environ.get("NANOTB_A8_LADDER_MEASURE_STEPS", "180")),
                 out_dir=args.out,
                 build_model_config_fn=build_model_config,
                 loader_cls=InklingLoader,
@@ -628,6 +649,14 @@ def main():
             )
 
         opt = _make_opt()
+        if device.type == "cuda" and hasattr(SR52, "ensure_ns_tuned"):
+            SR52.ensure_ns_tuned(
+                device,
+                [tuple(int(x) for x in v.shape) for v in opt.P_sh.values()],
+                rank=rank,
+                world=world,
+                iters=20,
+            )
         if args.compile and device.type == "cuda":
             opt.warmup_compiled_helpers()
 
@@ -1107,13 +1136,15 @@ def main():
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         is_smoke_lane = _is_smoke_env or (raw_budget_s <= 180.0)
         if is_smoke_lane:
-            hard_wall_s = 460.0
+            hard_wall_s = 395.0
+            wall_stop_s = 370.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
+            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
         else:
             job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
             hard_wall_s = max(raw_budget_s, job_s - 600.0)
-        wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
 
         pc = model.param_counts()
         tok_step = B * T
@@ -1388,15 +1419,19 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
-            print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-            if ab_rep is not None:
-                print("A8_200STEP_PARITY", json.dumps(ab_rep), flush=True)
-            if full_4shape is not None:
-                print("A8_4SHAPE_SUMMARY", json.dumps(full_4shape), flush=True)
+            try:
+                print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+                if ab_rep is not None:
+                    print("A8_200STEP_PARITY", json.dumps(ab_rep), flush=True)
+                if full_4shape is not None:
+                    print("A8_4SHAPE_SUMMARY", json.dumps(full_4shape), flush=True)
+            except BaseException:
+                traceback.print_exc()
 
         # Clean distributed teardown ONLY on normal completion (never inside finally, per ANNOUNCEMENTS 01:48 UTC)
         if opt is not None and getattr(opt, "_a8_overlap", None) is not None:
             opt._a8_overlap.destroy_comm_groups()
+        SR52.clear_workspaces()
         if loader is not None:
             loader.stop()
             loader = None

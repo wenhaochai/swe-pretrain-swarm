@@ -106,6 +106,14 @@ def _run_one_shape(
         inkling_static_sconv.BWD_IMPL.update(obj[0])
         torch.cuda.empty_cache()
 
+    if getattr(M, "_FA", None) is not None:
+        if hasattr(M._FA, "_GL_STATE"):
+            M._FA._GL_STATE.clear()
+        if hasattr(M._FA, "_BOUNDS_CACHE"):
+            M._FA._BOUNDS_CACHE.clear()
+        if hasattr(M._FA, "_BOUNDS_OWNER"):
+            M._FA._BOUNDS_OWNER = (None, None, -1, -1)
+
     shape_ns = types.SimpleNamespace(
         layers=spec["layers"],
         hidden=spec["hidden"],
@@ -228,7 +236,7 @@ def _run_one_shape(
             SR52.clear_workspaces()
         torch.cuda.empty_cache()
 
-    def _run_arm(disable_a8: bool) -> dict:
+    def _run_arm(disable_a8: bool, arm_name: str = "arm") -> dict:
         model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
         mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
         mtp_flat_buf.zero_()
@@ -545,6 +553,23 @@ def _run_one_shape(
             ms_loc.append((time.perf_counter() - t0) * 1000.0)
             opt_ms_loc.append(float(ev_bwd_end.elapsed_time(ev_step_end)) if ev_bwd_end is not None else opt_cpu_ms)
             ls_gpu.append(ls_v.detach())
+            if rank == 0 and ((s_i + 1) == 1 or (s_i + 1) % 25 == 0 or (s_i + 1) == n_run):
+                try:
+                    print(
+                        "A8_ARM_HEARTBEAT "
+                        + json.dumps({
+                            "shape": spec["label"],
+                            "arm": arm_name,
+                            "step": s_i + 1,
+                            "n_run": n_run,
+                            "ms_r0": round(ms_loc[-1], 2),
+                            "opt_ms_r0": round(opt_ms_loc[-1], 2),
+                            "loss_r0": round(float(ls_gpu[-1].item()), 6),
+                        }),
+                        flush=True,
+                    )
+                except Exception:
+                    traceback.print_exc()
         ld.stop()
 
         peak_gb_loc = float(torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
@@ -570,6 +595,24 @@ def _run_one_shape(
             opt._a8_overlap.destroy_comm_groups()
         if SR52 is not None and hasattr(SR52, "clear_workspaces"):
             SR52.clear_workspaces()
+        if rank == 0:
+            try:
+                _w_hb = min(int(warmup_steps), max(0, len(out["ms_max"]) - 1))
+                print(
+                    "A8_ARM_DONE "
+                    + json.dumps({
+                        "shape": spec["label"],
+                        "arm": arm_name,
+                        "median_ms_after_warm_max_rank": round(float(np.median(out["ms_max"][_w_hb:])), 3),
+                        "opt_ms_after_warm_max_rank": round(float(np.median(out["opt_ms_max"][_w_hb:])), 3),
+                        "step1_loss_mean": round(float(out["ls_mean"][0]), 6),
+                        "final_loss_mean": round(float(out["ls_mean"][-1]), 6),
+                        "peak_gb": round(float(out["peak_gb"]), 2),
+                    }),
+                    flush=True,
+                )
+            except Exception:
+                traceback.print_exc()
         del mtp_opt, opt
         gc.collect()
         _empty_dev()
@@ -579,16 +622,23 @@ def _run_one_shape(
     ref2 = None
     cand2 = None
     try:
-        ref = _run_arm(disable_a8=True)
-        cand = _run_arm(disable_a8=False)
+        ref = _run_arm(disable_a8=True, arm_name="ref1")
+        cand = _run_arm(disable_a8=False, arm_name="cand1")
         if is_4arm_baab:
-            cand2 = _run_arm(disable_a8=False)
-            ref2 = _run_arm(disable_a8=True)
+            cand2 = _run_arm(disable_a8=False, arm_name="cand2")
+            ref2 = _run_arm(disable_a8=True, arm_name="ref2")
     finally:
         if SR52 is not None and hasattr(SR52, "set_sr52_enabled"):
             SR52.set_sr52_enabled(OZ, True)
         if SR52 is not None and hasattr(SR52, "clear_workspaces"):
             SR52.clear_workspaces()
+        if getattr(M, "_FA", None) is not None:
+            if hasattr(M._FA, "_GL_STATE"):
+                M._FA._GL_STATE.clear()
+            if hasattr(M._FA, "_BOUNDS_CACHE"):
+                M._FA._BOUNDS_CACHE.clear()
+            if hasattr(M._FA, "_BOUNDS_OWNER"):
+                M._FA._BOUNDS_OWNER = (None, None, -1, -1)
         del init_sd, init_mtp_sd, gW_acc, ce_ws, mtp_ws, mtp_zero_amask, mtp_mod, model
         if device.type == "cuda" and hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "reset"):
             torch._dynamo.reset()
@@ -651,9 +701,15 @@ def _run_one_shape(
         d_base_self = [abs(ref2["ls_mean"][i] - ref["ls_mean"][i]) for i in range(n_run)]
         d_cand_self = [abs(cand2["ls_mean"][i] - cand["ls_mean"][i]) for i in range(n_run)]
         d_cross2 = [abs(cand2["ls_mean"][i] - ref2["ls_mean"][i]) for i in range(n_run)]
+        d_cross12 = [abs(cand["ls_mean"][i] - ref2["ls_mean"][i]) for i in range(n_run)]
+        d_cross21 = [abs(cand2["ls_mean"][i] - ref["ls_mean"][i]) for i in range(n_run)]
         self_max_band = max(max(d_base_self), max(d_cand_self))
         self_fin_band = max(d_base_self[-1], d_cand_self[-1])
         res_dict.update({
+            "cross12_max_abs_dloss": round(max(d_cross12), 6),
+            "cross12_final_abs_dloss": round(d_cross12[-1], 6),
+            "cross21_max_abs_dloss": round(max(d_cross21), 6),
+            "cross21_final_abs_dloss": round(d_cross21[-1], 6),
             "ref1_median_ms": round(ref1_med, 3),
             "cand1_median_ms": round(cand1_med, 3),
             "cand2_median_ms": round(cand2_med, 3),
