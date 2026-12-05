@@ -540,8 +540,12 @@ def main():
             (_is_smoke_env or int(args.a8_ab_steps) > 0 or int(args.a8_bench_ladder) > 0)
             and device.type == "cuda"
         ):
+            if rank == 0:
+                print("A8_STAGE start=run_smoke_verification_8gpu", flush=True)
             A8O.run_smoke_verification_8gpu(device, args.out)
             if _is_smoke_env or int(args.a8_bench_ladder) > 0:
+                if rank == 0:
+                    print("A8_STAGE start=run_gpu_4shape_optim_bench", flush=True)
                 import a8_verify as _A8V_SMK
                 _smk_opt_bench = _A8V_SMK.run_gpu_4shape_optim_bench(
                     device=device,
@@ -1436,8 +1440,10 @@ def main():
             loader.stop()
             loader = None
         if stream is not None:
-            stream.toks.clear()
-            stream.cats.clear()
+            if hasattr(stream, "toks"):
+                stream.toks.clear()
+            if hasattr(stream, "cats"):
+                stream.cats.clear()
             stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
@@ -1461,8 +1467,10 @@ def main():
         if logf is not None:
             logf.close()
         if stream is not None:
-            stream.toks.clear()
-            stream.cats.clear()
+            if hasattr(stream, "toks"):
+                stream.toks.clear()
+            if hasattr(stream, "cats"):
+                stream.cats.clear()
             stream = None
         if rank == 0 and not use_ddp:
             if tmp_store_dir and os.path.isdir(tmp_store_dir):
