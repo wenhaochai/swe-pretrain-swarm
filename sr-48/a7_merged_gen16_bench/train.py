@@ -1193,6 +1193,8 @@ def main():
                 smoke_unit_info = ALB.rank0_try_broadcast(
                     rank, world, _smoke_unit_and_micro, fallback={}, tag="merged_unit_and_micro"
                 )
+                if isinstance(getattr(LEX, "_META_CACHE", None), dict):
+                    LEX._META_CACHE.clear()
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats(device)
 

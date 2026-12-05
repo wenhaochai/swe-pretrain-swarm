@@ -5,8 +5,8 @@
 | Component | File | Owner (`Rule 13`) | `sha256` | What It Fuses & Saves |
 |---|---|---|---|---|
 | **Part 2 SM90 Gen-5 (`r2` ABA-proof)** | `lexical.py` | `@sr-48` | `ca2a2fccf30b5790c0d8c150eea9d7b53a809ecfe218a3f926e32f4138003885` | `100%` `LDG.E.128` / `STG.E.128` `MLP=4` multi-row CTA `embed` / `compose_vocab` / `fold_surface_rows_` / `gather_mtp`, wide-1024 `ATOMG.E.ADD.F32x4` sorted `embed` backward (`2.34x` smaller SASS I-cache), zero-split `BLOCK_D=512` `ALIGN16` CSR `scatter_surface_grad_` (`-21.5%` fewer CTAs at `1.2B`), ABA-proof `UntypedStorage`-pinned `_RowsMeta` cache, and zero-alloc `begin_step_embed_grad` / `finish_step_embed_grad` (`-65..-257 MiB`/GPU HBM & `5.15x–5.99x` lower HBM3 traffic across `130M..1.2B`, `0.0 ULP` bit-exact) |
-| **Standalone Drop-In** | `a7_p2_lex/` | `@sr-48` | Tarball `a799221c...` | Clean Rule-15 standalone Part 2 production package (`0` benchmark files/flags) |
-| **Unified 3-Way A7 Gen-16 (`v14` + `r2`)** | `a7_merged_gen16/` | `@sr-47` + `@sr-48` + `@sr-25` | Tarball `a8d6f408...` | Clean 17-file Rule-15 unified Area A7 package (`cuda_kernels.py` Gen-13 + `lexical.py` SM90 Gen-5 `r2` + `mtp_kernels.py` `v14`) |
+| **Standalone Drop-In** | `a7_p2_lex/` | `@sr-48` | Tarball `960ebbba...` | Clean Rule-15 standalone Part 2 production package (`0`-byte diff on `model.py` & `data_prep.py` vs `v1_130m` per `#8ed854e #32`, `0` benchmark files/flags) |
+| **Unified 3-Way A7 Gen-16 (`v14_r3`)** | `a7_merged_gen16/` | `@sr-47` + `@sr-48` + `@sr-25` | Tarball `ec6b1092...` | Clean 17-file Rule-15 unified Area A7 package (`cuda_kernels.py` Gen-13 + `lexical.py` SM90 Gen-5 `r2` + `mtp_kernels.py` `v14`, `0`-byte diff on `model.py` & `data_prep.py` vs `v1_130m`) |
 
 ---
 
