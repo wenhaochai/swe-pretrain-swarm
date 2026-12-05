@@ -21,6 +21,7 @@ import triton
 import triton.language as tl
 
 USE_V2: bool = True
+USE_V3: bool = True
 
 
 def _can_triton(x: torch.Tensor) -> bool:
@@ -256,9 +257,9 @@ def far_merge_inplace(
     lse_hn = torch.empty((H, N), dtype=torch.float32, device=out.device) if save_lse_t else lse
     ds_arg = out if single_slice else doc_start
     sds = 1 if single_slice else doc_start.stride(0)
-    if USE_V2 and HD <= 128 and H >= 4 and (H % 4 == 0):
-        BH = 8 if (H % 8 == 0) else 4
-        BM = 4 if HD >= 128 else 8
+    if USE_V2 and HD <= 128 and H >= 2 and (H % 2 == 0) and (USE_V3 or H >= 4 and H % 4 == 0):
+        BH = 8 if (H % 8 == 0) else (4 if (H % 4 == 0) else 2)
+        BM = max(4, min(16, 4096 // (BH * HD))) if USE_V3 else 8
         _far_merge_inplace_bh_kernel[(triton.cdiv(N, BM), triton.cdiv(H, BH))](
             out, lse, o_f, lse_f, ds_arg, lse_hn,
             out.stride(0), out.stride(1), lse.stride(0), lse.stride(1),
@@ -422,9 +423,9 @@ def bwd_prep_do_delta_dsinks(
     do = torch.empty((N, H, HD), dtype=q_dtype, device=out.device) if need_copy else dout
     delta = torch.empty((N, H), dtype=torch.float32, device=out.device)
     dsinks = torch.empty((N, H), dtype=s_dtype, device=out.device)
-    if USE_V2 and HD <= 128 and H >= 4 and (H % 4 == 0):
-        BH = 8 if (H % 8 == 0) else 4
-        BM = 4 if HD >= 128 else 8
+    if USE_V2 and HD <= 128 and H >= 2 and (H % 2 == 0) and (USE_V3 or H >= 4 and H % 4 == 0):
+        BH = 8 if (H % 8 == 0) else (4 if (H % 4 == 0) else 2)
+        BM = max(4, min(16, 4096 // (BH * HD))) if USE_V3 else 8
         _bwd_prep_bh_kernel[(triton.cdiv(N, BM), triton.cdiv(H, BH))](
             dout, out, sinks_f, lse, do, delta, dsinks,
             dout.stride(0), dout.stride(1), dout.stride(2),
@@ -646,9 +647,9 @@ def far_inplace_grad_add_3(
             and dq.stride(1) == HD and dk.stride(1) == HD
             and dq_f.stride(1) == HD and dk_f.stride(1) == HD
         ):
-            bh_g = 4 if (H % 4 == 0 and KV % 4 == 0) else 2
+            bh_g = 4 if (USE_V3 and H % 4 == 0 and KV % 4 == 0) else 2
             bhd = bh_g * HD
-            bm_g = 16 if bhd <= 128 else 8
+            bm_g = max(8, min(32, 4096 // bhd)) if USE_V3 else (8 if HD >= 128 else 16)
             _far_grad_add3_bh_kernel[(triton.cdiv(N, bm_g), (H // bh_g) + 2 * (KV // bh_g))](
                 dq, dk, dv, dq_f, dk_f, dv_f, doc_start, doc_end,
                 dq.stride(0), dk.stride(0), dq_f.stride(0), dk_f.stride(0),
