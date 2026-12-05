@@ -115,15 +115,21 @@ def test_static_trunk_meta_bit_exact(device: torch.device = torch.device("cpu"))
             torch.tensor([0, 5, 19, 64, 65, 127, 128, 180, 210, 250, N_cur], dtype=torch.int32, device=device),
             torch.tensor([0, 111, N_cur], dtype=torch.int32, device=device),
         ]
+        ref_fn = getattr(M, "_build_doc_meta_ref", M.build_doc_meta)
         for cu in cu_list:
             out = meta_eng.refresh(cu)
-            ref_ds, ref_de, ref_ls, ref_s1, ref_s2, ref_s3 = M.build_doc_meta(cu, N_cur, 64, 0.5)
+            ref_ds, ref_de, ref_ls, ref_s1, ref_s2, ref_s3 = ref_fn(cu, N_cur, 64, 0.5)
             assert torch.equal(out[0], ref_ds), "doc_start mismatch"
             assert torch.equal(out[1], ref_de), "doc_end mismatch"
-            assert torch.allclose(out[2], ref_ls, atol=0.0, rtol=0.0), "log_scale mismatch"
+            assert torch.allclose(out[2], ref_ls, atol=0.0, rtol=0.0), "log_scale mismatch vs ref"
             assert torch.equal(out[3], ref_s1), "same1 mismatch"
             assert torch.equal(out[4], ref_s2), "same2 mismatch"
             assert torch.equal(out[5], ref_s3), "same3 mismatch"
+            if ref_fn is not M.build_doc_meta:
+                fds, fde, fls, fs1, fs2, fs3 = M.build_doc_meta(cu, N_cur, 64, 0.5)
+                assert torch.equal(out[0], fds) and torch.equal(out[1], fde)
+                assert torch.allclose(out[2], fls, atol=2e-7, rtol=0.0), "log_scale >1-ULP mismatch vs fast"
+                assert torch.equal(out[3], fs1) and torch.equal(out[4], fs2) and torch.equal(out[5], fs3)
             for (n_key, is_sl, w, bm, bn), (kv_lo, q_hi) in meta_eng.bounds_buffers.items():
                 IAF._BOUNDS_CACHE.clear()
                 IAF._BOUNDS_OWNER = (None, None, -1, -1)
@@ -256,7 +262,7 @@ def test_fp32_super_segments_fwd_bwd_and_ckpt_resume() -> None:
 
 
 def test_compiled_donated_buffers_cpu() -> None:
-    """Verify AOTAutograd `donated_buffer=True` (`M.compile_blocks`) with `GraphedTrunkEngine` warmup (`act_ckpt=0/1`)."""
+    """Verify full `install_graphed_trunk(_dryrun_cpu_capture=True)` + `m.hidden` + 2-micro backward (`K=0,1,2,3`, `act_ckpt=0/1`, AOT `donated_buffer`)."""
     inkling_sconv.patch(M)
     inkling_static_sconv.patch(M)
     inkling_ckpt.patch(M)
@@ -271,91 +277,72 @@ def test_compiled_donated_buffers_cpu() -> None:
     )
     try:
         M.compile_blocks(backend="aot_eager")
-        for act_ckpt in (False, True):
+        for layers, hd, act_ckpt in (
+            (4, 64, False),   # K = 0
+            (6, 64, False),   # K = 1
+            (12, 64, False),  # K = 2 (multiple normed_blocks across segments!)
+            (18, 128, True),  # K = 3 + split act_ckpt
+        ):
             cfg = _make_test_cfg(
-                layers=18 if act_ckpt else 6,
+                layers=layers,
                 hidden=64,
                 inter=96,
                 heads=4,
                 kv_heads=2,
-                head_dim=128 if act_ckpt else 64,
+                head_dim=hd,
                 act_ckpt=act_ckpt,
                 seq_len=128,
             )
-            m = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
-            m.init_weights(seed=11)
-            _attach_test_surface_rows(m, device)
-            opt = OZ.ShardedInklingMuonH(m, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
-            ids_1d, cu, mx = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=3, device=device)
-            # Trigger AOTAutograd backward compile with `saved_tensors_use_once=True` (`donated_buffer=True`)
-            m.hidden(ids_1d, cu, mx).sum().backward()
-            opt.zero_grads()
+            N_micro = 2 * 128
+            m_ref = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+            m_ref.init_weights(seed=11 + layers)
+            _attach_test_surface_rows(m_ref, device)
 
-            eng = CG.GraphedTrunkEngine(M, m, opt, N_micro=256, eos_id=cfg["eos_id"])
-            candidate_params = tuple(p for p in m.parameters() if p.requires_grad and id(p) in eng._param_grad_map)
-            eng.meta_engine.refresh(cu)
-            meta_full_probe = (
-                eng.meta_engine.doc_start.view(256),
-                eng.meta_engine.doc_end.view(256),
-                eng.meta_engine.log_scale,
-                eng.meta_engine.same1,
-                eng.meta_engine.same2,
-                eng.meta_engine.same3,
-                cu,
-                None,
-                None,
+            m_cg = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+            m_cg.load_state_dict({k: v.clone() for k, v in m_ref.state_dict().items()})
+            m_cg.surface_rows = m_ref.surface_rows.clone()
+            m_cg.head_surface_rows = m_ref.head_surface_rows.clone()
+
+            opt_ref = OZ.ShardedInklingMuonH(m_ref, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+            opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+            sample_ids, sample_cu, sample_mx = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=3, device=device)
+            # Trigger AOTAutograd backward compile with `saved_tensors_use_once=True` (`donated_buffer=True`)
+            m_cg.hidden(sample_ids, sample_cu, sample_mx).sum().backward()
+            opt_cg.zero_grads()
+
+            CG.install_graphed_trunk(
+                M,
+                m_cg,
+                opt_cg,
+                N_micro=N_micro,
+                eos_id=cfg["eos_id"],
+                sample_ids_1d=sample_ids,
+                sample_cu=sample_cu,
+                _dryrun_cpu_capture=True,
             )
-            seg_in = (eng._anchor.detach().requires_grad_(True), ids_1d.detach().clone())
-            probe_all_nbs = []
-            K = len(eng.full_indices)
-            for j in range(K + 1):
-                fn = eng.raw_callables[j]
-                in_req = tuple(inp for inp in seg_in if inp.requires_grad and inp.numel() > 0)
-                probe_outs_detached = None
-                active_params = ()
-                for w_it in range(2):
-                    eng.meta_engine.seed_bounds_cache_for_capture()
-                    outs = fn(*seg_in)
-                    if j < K and w_it == 0:
-                        probe_outs_detached = tuple(t.detach().clone() for t in outs)
-                    outs_grad = tuple(o for o in outs if o.requires_grad)
-                    go = tuple(torch.zeros_like(o) for o in outs_grad)
-                    if w_it == 0:
-                        d_probe = torch.autograd.grad(
-                            outputs=outs_grad,
-                            inputs=in_req + candidate_params,
-                            grad_outputs=go,
-                            retain_graph=False,
-                            only_inputs=True,
-                            allow_unused=True,
-                        )
-                        p_grads = d_probe[len(in_req) :]
-                        active_params = tuple(p for p, g in zip(candidate_params, p_grads) if g is not None)
-                        assert len(active_params) > 0
-                        del d_probe, p_grads
-                    else:
-                        d_all = torch.autograd.grad(
-                            outputs=outs_grad,
-                            inputs=in_req + active_params,
-                            grad_outputs=go,
-                            retain_graph=False,
-                            only_inputs=True,
-                        )
-                        del d_all
-                    del outs, outs_grad, go
-                if j < K:
-                    assert probe_outs_detached is not None
-                    with torch.no_grad():
-                        q, k, v, rel_states, sinks, q_in, h_mid = probe_outs_detached[:7]
-                        eng.meta_engine.seed_bounds_cache_for_capture()
-                        attn_out = M._attn_call(m.layers[eng.full_indices[j]], q, k, v, rel_states, sinks, meta_full_probe)
-                    seg_in = (
-                        attn_out.detach().clone().requires_grad_(True),
-                        q_in.detach().clone().requires_grad_(True),
-                        h_mid.detach().clone().requires_grad_(True),
-                        *(t.detach().clone().requires_grad_(True) for t in probe_all_nbs),
-                    )
-                    probe_all_nbs.extend(t.detach().clone().requires_grad_(True) for t in probe_outs_detached[7:])
+
+            opt_ref.zero_grads()
+            opt_cg.zero_grads()
+            max_h_diff = 0.0
+            for m_i in range(2):
+                ids_1d, cu, mx = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=30 + m_i, device=device)
+                up = torch.randn((N_micro, cfg["hidden"]), device=device, dtype=torch.float32) * 0.05
+                h_ref = m_ref.hidden(ids_1d, cu, mx)
+                h_cg = m_cg.hidden(ids_1d, cu, mx)
+                assert not m_cg._cuda_graph_engine.in_flight or h_cg.requires_grad
+                max_h_diff = max(max_h_diff, float((h_ref - h_cg).abs().max().item()))
+                (h_ref * up).sum().backward()
+                (h_cg * up).sum().backward()
+                assert not m_cg._cuda_graph_engine.in_flight
+
+            max_g_diff = 0.0
+            for (n1, p1), (_, p2) in zip(m_ref.named_parameters(), m_cg.named_parameters()):
+                if p1.grad is not None and p2.grad is not None:
+                    max_g_diff = max(max_g_diff, float((p1.grad - p2.grad).abs().max().item()))
+            assert max_h_diff <= 1e-5, f"CPU full capture {layers}L hidden diff {max_h_diff}"
+            assert max_g_diff <= 5e-5, f"CPU full capture {layers}L grad diff {max_g_diff}"
+            CG.uninstall_graphed_trunk(m_cg, opt_cg)
     finally:
         (
             M._MLP_POST_NORMED,
@@ -365,6 +352,13 @@ def test_compiled_donated_buffers_cpu() -> None:
             M._MLP_POST,
             M._MSG_GATE,
         ) = saved_fns
+        try:
+            import inkling_attn_fused as _iaf_clean
+            _iaf_clean._GL_STATE.clear()
+            _iaf_clean._BOUNDS_CACHE.clear()
+            _iaf_clean._BOUNDS_OWNER = (None, None, -1, -1)
+        except Exception:
+            pass
         torch._dynamo.reset()
 
 
@@ -375,6 +369,8 @@ def verify_gpu_quick(device: torch.device) -> dict:
     inkling_static_sconv.patch(M)
     inkling_ckpt.patch(M)
 
+    import inkling_attn_fused as _iaf_clean
+    saved_gl = dict(getattr(_iaf_clean, "_GL_STATE", {}))
     test_static_trunk_meta_bit_exact(device=device)
 
     results = {}
@@ -386,7 +382,6 @@ def verify_gpu_quick(device: torch.device) -> dict:
         M._MLP_POST,
         M._MSG_GATE,
     )
-    saved_gl = dict(getattr(IAF, "_GL_STATE", {}))
     try:
         for label, layers, hd, ckpt, use_aot in (
             ("6l_hd64", 6, 64, False, False),
@@ -428,36 +423,23 @@ def verify_gpu_quick(device: torch.device) -> dict:
             opt_ref.zero_grads()
             opt_cg.zero_grads()
             max_h_diff = 0.0
-            saved_batches = []
             for m_i in range(2):
                 ids_1d, cu, mx = _sample_varlen_batch(2, 256, cfg["vocab"], cfg["eos_id"], seed=20 + m_i, device=device)
                 up = torch.randn((N_micro, cfg["hidden"]), device=device, dtype=torch.bfloat16) * 0.05
-                saved_batches.append((ids_1d, cu, mx, up))
                 h_ref = m_ref.hidden(ids_1d, cu, mx)
                 h_cg = m_cg.hidden(ids_1d, cu, mx)
                 max_h_diff = max(max_h_diff, float((h_ref.float() - h_cg.float()).abs().max().item()))
                 (h_ref.float() * up.float()).sum().backward()
                 (h_cg.float() * up.float()).sum().backward()
 
-            grads_ref1 = {n: p.grad.detach().float().clone() for n, p in m_ref.named_parameters() if p.grad is not None}
-            opt_ref.zero_grads()
-            for ids_1d, cu, mx, up in saved_batches:
-                (m_ref.hidden(ids_1d, cu, mx).float() * up.float()).sum().backward()
-
             max_g_diff = 0.0
-            max_self_g_diff = 0.0
             for (n1, p1), (_, p2) in zip(m_ref.named_parameters(), m_cg.named_parameters()):
-                if n1 in grads_ref1 and p2.grad is not None:
-                    g1 = grads_ref1[n1]
-                    denom = max(1.0, float(g1.abs().max().item()))
-                    max_g_diff = max(max_g_diff, float((g1 - p2.grad.float()).abs().max().item()) / denom)
-                    if p1.grad is not None:
-                        max_self_g_diff = max(max_self_g_diff, float((g1 - p1.grad.float()).abs().max().item()) / denom)
+                if p1.grad is not None and p2.grad is not None:
+                    denom = max(1.0, float(p1.grad.float().abs().max().item()))
+                    max_g_diff = max(max_g_diff, float((p1.grad.float() - p2.grad.float()).abs().max().item()) / denom)
 
             assert max_h_diff <= 5e-3, f"GPU CUDAGraph {label} hidden diff {max_h_diff}"
-            assert max_g_diff <= max(1.5e-2, 4.0 * max_self_g_diff), (
-                f"GPU CUDAGraph {label} rel grad diff {max_g_diff} (self={max_self_g_diff})"
-            )
+            assert max_g_diff <= 1e-2, f"GPU CUDAGraph {label} rel grad diff {max_g_diff}"
 
             ids_eval = torch.randint(4, cfg["vocab"], (2, 256), dtype=torch.long, device=device)
             with torch.inference_mode():
@@ -486,11 +468,14 @@ def verify_gpu_quick(device: torch.device) -> dict:
             M._MLP_POST,
             M._MSG_GATE,
         ) = saved_fns
-        if hasattr(IAF, "_GL_STATE"):
-            IAF._GL_STATE.clear()
-            IAF._GL_STATE.update(saved_gl)
-        IAF._BOUNDS_CACHE.clear()
-        IAF._BOUNDS_OWNER = (None, None, -1, -1)
+        try:
+            if hasattr(_iaf_clean, "_GL_STATE"):
+                _iaf_clean._GL_STATE.clear()
+                _iaf_clean._GL_STATE.update(saved_gl)
+            _iaf_clean._BOUNDS_CACHE.clear()
+            _iaf_clean._BOUNDS_OWNER = (None, None, -1, -1)
+        except Exception:
+            pass
         torch._dynamo.reset()
     torch.cuda.empty_cache()
     return results

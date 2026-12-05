@@ -470,8 +470,8 @@ def main():
             _b_smoke = False
         is_smoke_lane = (os.environ.get("NANOTB_SMOKE") == "1") or _b_smoke
         if is_smoke_lane:
-            hard_wall_s = 900.0
-            wall_stop_s = 810.0
+            hard_wall_s = 395.0
+            wall_stop_s = 355.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
             wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
@@ -548,6 +548,7 @@ def main():
         if hasattr(M.inkling_attn_fused, "_GL_STATE"):
             M.inkling_attn_fused._GL_STATE.clear()
         M.inkling_attn_fused._BOUNDS_CACHE.clear()
+        M.inkling_attn_fused._BOUNDS_OWNER = (None, None, -1, -1)
         OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
         sconv_bwd_choice = {}
         if device.type == "cuda":
@@ -925,7 +926,15 @@ def main():
                     del b_ids_tmp
                 finally:
                     tmp_ld.stop()
-            sample_cu, _ = M.doc_boundaries(sample_ids_2d, eos_id=eos_id)
+            if A11.ENABLED:
+                sample_cu, _ = A11.build_preseed_cu_gpu(
+                    sample_ids_2d,
+                    eos_id=eos_id,
+                    window=int(mcfg["sliding_window_size"]),
+                    rel_ext=int(mcfg["rel_extent"]),
+                )
+            else:
+                sample_cu, _ = M.doc_boundaries(sample_ids_2d, eos_id=eos_id)
             cg_eng = CG.install_graphed_trunk(
                 M,
                 model,
@@ -1057,7 +1066,7 @@ def main():
                 if step >= step_cap:
                     stop_reason = "max_steps" if step < total_steps else "completed_frac"
                     break
-                if step % 10 == 0:
+                if step % (2 if is_smoke_lane else 10) == 0:
                     over = 1 if (rank == 0 and (time.perf_counter() - t_proc0) >= wall_stop_s) else 0
                     if A11.ENABLED and cpu_pg is not None:
                         w_flag_cpu[0] = over
@@ -1144,6 +1153,9 @@ def main():
                     flush=True,
                 )
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if loader is not None:
+            loader.stop()
+            loader = None
         if stream is not None:
             stream.toks.clear()
             stream.cats.clear()

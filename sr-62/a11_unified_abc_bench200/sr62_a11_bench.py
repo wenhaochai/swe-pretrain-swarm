@@ -446,7 +446,12 @@ def run_shape_pair(
         cg_segments = 0
         if use_a11 and bool(getattr(args, "cuda_graphs", 1)):
             t_cg = time.perf_counter()
-            s_cu, _ = M.doc_boundaries(sample_ids_2d_warm, eos_id=eos_id)
+            s_cu, _ = A11.build_preseed_cu_gpu(
+                sample_ids_2d_warm,
+                eos_id=eos_id,
+                window=int(mcfg["sliding_window_size"]),
+                rel_ext=int(mcfg["rel_extent"]),
+            )
             cg_eng = CG.install_graphed_trunk(
                 M,
                 model,

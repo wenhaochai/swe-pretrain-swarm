@@ -382,6 +382,55 @@ def attach_preseed_from_cu_np(
     return cu_gpu
 
 
+def build_preseed_cu_gpu(
+    ids_2d: torch.Tensor,
+    eos_id: int,
+    window: int,
+    rel_ext: int,
+) -> tuple[torch.Tensor, int]:
+    """Build `cu_gpu` with a contiguous 5-slice `_a11_preseed` slab so `StaticTrunkMeta.refresh` warms its exact runtime path."""
+    dev = ids_2d.device
+    ids_np = ids_2d.detach().cpu().numpy()
+    n_tokens = int(ids_np.size)
+    cu_np, mx = cu_seqlens_and_max_np(ids_np, int(eos_id))
+    cu_gpu = torch.from_numpy(cu_np).to(device=dev, non_blocking=False)
+    if n_tokens <= 0:
+        return cu_gpu, mx
+
+    nb64 = (n_tokens + 63) // 64
+    nb32 = (n_tokens + 31) // 32
+    kv64, qh64 = block_bounds_from_cu_np(cu_np, n_tokens, True, window, 64, 64)
+    kv32, qh32 = block_bounds_from_cu_np(cu_np, n_tokens, True, window, 32, 32)
+    kv32_64 = np.bitwise_and(kv32, np.int32(-64))
+    flat_np = np.concatenate([kv64, qh64, kv32, qh32, kv32_64], axis=0).astype(np.int32, copy=False)
+    flat_gpu = torch.from_numpy(flat_np).to(device=dev, non_blocking=False)
+    t_kv64 = flat_gpu[0:nb64]
+    t_qh64 = flat_gpu[nb64 : 2 * nb64]
+    t_kv32 = flat_gpu[2 * nb64 : 2 * nb64 + nb32]
+    t_qh32 = flat_gpu[2 * nb64 + nb32 : 2 * nb64 + 2 * nb32]
+    t_kv32_64 = flat_gpu[2 * nb64 + 2 * nb32 : 2 * nb64 + 3 * nb32]
+
+    cu_u, cu_f, tot, far_mx = far_meta_from_cu_np(cu_np, rel_ext=rel_ext)
+    t_cu_u = cu_gpu if np.array_equal(cu_u, cu_np) else torch.from_numpy(cu_u).to(device=dev, non_blocking=False)
+    t_cu_f = torch.from_numpy(cu_f).to(device=dev, non_blocking=False)
+
+    cu_gpu._a11_preseed = {
+        "N": n_tokens,
+        "window": int(window),
+        "rel_ext": int(rel_ext),
+        "bounds": {
+            (n_tokens, True, int(window), 64, 64): (t_kv64, t_qh64),
+            (n_tokens, True, int(window), 32, 32): (t_kv32, t_qh32),
+            (n_tokens, True, int(window), 32, 64): (t_kv32_64, t_qh64),
+        },
+        "cu_u": t_cu_u,
+        "cu_f": t_cu_f,
+        "tot": int(tot),
+        "far_mx": int(far_mx),
+    }
+    return cu_gpu, mx
+
+
 def maybe_preseed_attn_bounds(
     cu_seqlens: torch.Tensor,
     doc_start: torch.Tensor,
