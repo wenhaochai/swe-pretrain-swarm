@@ -115,7 +115,7 @@ def load_copy_tiktok_cached(cls, path: str):
 
 
 def fast_copy_tiktok_decode(ps: list, pb: list, ids) -> str:
-    """Bit-identical fast path for `CopyTikTok.decode`."""
+    """Bit-identical zero-cell fast path for `CopyTikTok.decode`."""
     if not isinstance(ids, (list, tuple)):
         ids = [int(i) for i in ids]
     n = len(ids)
@@ -141,11 +141,14 @@ def fast_copy_tiktok_decode(ps: list, pb: list, ids) -> str:
     try:
         return "".join(map(ps.__getitem__, ids))
     except TypeError:
-        return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
+        try:
+            return b"".join(map(pb.__getitem__, ids)).decode("utf-8", errors="replace")
+        except TypeError:
+            return b"".join([pb[int(i)] for i in ids]).decode("utf-8", errors="replace")
 
 
 def make_fast_detokenize(ps: list, pb: list):
-    """Return a specialized closure bound to `(ps1, ps, pb)` for `M.detokenize` in `nanotb.appl.decode_offsets`."""
+    """Return a zero-cell specialized closure bound to `(ps1, ps, pb)` for `M.detokenize` in `nanotb.appl.decode_offsets`."""
     ps1 = tuple(s if s is not None else b.decode("utf-8", "replace") for s, b in zip(ps, pb))
     ps_t = tuple(ps)
     pb_t = tuple(pb)
@@ -154,7 +157,13 @@ def make_fast_detokenize(ps: list, pb: list):
     join_s = "".join
     join_b = b"".join
 
-    def _detok(ids, _len=len, _ps1=ps1, _ps=ps_t, _pb=pb_t, _ps_get=ps_get, _pb_get=pb_get, _js=join_s, _jb=join_b) -> str:
+    def _fallback(ids):
+        try:
+            return join_b(map(pb_get, ids)).decode("utf-8", "replace")
+        except TypeError:
+            return join_b([pb_t[int(i)] for i in ids]).decode("utf-8", "replace")
+
+    def _detok(ids, _len=len, _ps1=ps1, _ps=ps_t, _ps_get=ps_get, _js=join_s, _fb=_fallback) -> str:
         try:
             n = _len(ids)
             if n == 2:
@@ -163,10 +172,7 @@ def make_fast_detokenize(ps: list, pb: list):
                 return _ps1[ids[0]]
             return _js(map(_ps_get, ids))
         except TypeError:
-            try:
-                return _jb(map(_pb_get, ids)).decode("utf-8", "replace")
-            except TypeError:
-                return _jb(_pb[int(i)] for i in ids).decode("utf-8", "replace")
+            return _fb(ids)
 
     return _detok
 
