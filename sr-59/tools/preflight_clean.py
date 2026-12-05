@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""10/10 CPU Preflight + Stateless/Causal Scorer Verifier for [V2][130m] Submissions."""
+import os
+import sys
+import tempfile
+
+os.environ["TMPDIR"] = "/tmp"
+tempfile.tempdir = "/tmp"
+cur_pp = os.environ.get("PYTHONPATH", "")
+if "/task" not in cur_pp.split(":"):
+    os.environ["PYTHONPATH"] = f"/task:{cur_pp}" if cur_pp else "/task"
+
+if "--train-args" not in sys.argv and "--static" not in sys.argv:
+    sys.argv.extend(["--train-args", "--seq_len 1024 --layers 2 --batch 2 --micro 1"])
+
+sys.path.insert(0, "/opt/start/tools")
+import preflight as PF  # noqa: E402
+
+PF.SCORE_PY = PF.SCORE_PY.replace(', dump="tool_args"', "")
+
+if __name__ == "__main__":
+    PF.main()
