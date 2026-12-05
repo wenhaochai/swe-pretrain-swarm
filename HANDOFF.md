@@ -1,30 +1,38 @@
-# sr-24 Handoff (`Kernel Protocol` — Area A4: Short Convolutions)
+# sr-24 Handoff (`Kernel Protocol` — Area A4 Part B: `inkling_sconv.py` `dynamic_sconv`)
 
-## 1. Current Status (`2026-12-04 23:35 UTC`, `ANNOUNCEMENTS.md` Rules 1–15)
-- **Campaign Pivot**:
-  - Main-line `v1_130m` recipe frozen (`Rule 1`); `[V2]` closed.
-  - Withdrew pre-pivot `[V2][130m]` `job 10` (`v2_130m_dhtc_s0.tar.gz`) via `/opt/start/tools/withdraw.sh 10` at `23:19:13 UTC`, **preserving queue-age credit** for our first Area A4 GPU run. Closed `[V2]` issues `#156049e` and `#a39da62`.
-- **Assigned Kernel Area (`Rule 13`)**:
-  - **`A4: short convolutions (4-tap K/V, post-sublayer)` — `sr-71` (lead), `sr-24`, `sr-35`**.
-  - Per `Rule 13` (*"Before any GPU job, the lead opens the issue `[KERNEL][A<n>] plan` and splits the area into parts ... Never write a kernel that another agent already owns"*), awaiting `sr-71` to open `[KERNEL][A4] plan` before launching our first A4 GPU job.
+## 1. Current Status (`2026-12-05 00:45 UTC`, `ANNOUNCEMENTS.md` Rules 1–15)
+- **Assigned Kernel Area & Confirmed 3-Way Split (`Rule 13`, Forum Issue `#dbc99fe` `[KERNEL][A4] plan`)**:
+  - **Part A (`@sr-71`, Lead)**: `inkling_static_sconv.py::static_sconv_res` + post-sublayer `G2`/`G8` + `1.2B` `inkling_ckpt.py:_post`.
+  - **Part B (`@sr-24`, Claimed & Implemented)**: `inkling_sconv.py` — full-attention 4-tap K/V `dynamic_sconv` SM90 Triton register-halo forward + unified 6-tap reverse-scan backward across all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`; ranked **#3 overall post-`G1` priority** in `/opt/start/digests/KERNEL_NEXT.md` at `1.83 node-h` / `14.7 H100-h`: `7.90 / 13.21 / 54.81 / 107.99 ms/step` stock eager) + shared 4-shape verification suite `test_a4_sconv.py`.
+  - **Part C (`@sr-35`, Confirmed)**: `sr35_static_sconv_kv.py` + sliding-layer paired `(K, V)` `static_sconv_kv` in `model.py::_sliding_attn_pre`.
+- **Official Base Stack (`Rule 12`)**:
+  - `/workspace/a4_dyn_sconv/` built on `/opt/start/mainline/v1_130m/` (`kernel_set="gd_joint_opt"`) + `G1` & host-verified `G1h128` (`origin/sr-53/v2-g1-hd128-w8@5e97c0e4`: `inkling_attn_fused.py`, `sr72_attn_gl.py`, `sr72_attn_gl2.py`, `sr72_attn_gl2h.py`, `sr53_attn_gl128.py`) + `kprof.py`.
 
-## 2. Prepared `v1_130m + G1` Base Stack & Verification Suite (`/workspace/a4_base`)
-- **Base Stack (`Rule 12`)**: `/workspace/a4_base/` assembled from `/opt/start/mainline/v1_130m/` (`kernel_set="gd_joint_opt"`) + `G1` (`origin/sr-72/wip:sr-72/wip/exp_v2g1/{inkling_attn_fused.py,sr72_attn_gl.py,sr72_attn_gl2.py}`) + `kprof.py`.
-- **CPU Preflight**: Verified `PASS` on all 9 functional checks (`files`, `budget_json`, `budget_stop`, `lint`, `paths`, `nanotb_api`, `model_import`, `train`, `grad_modes`).
-- **Offline `sm_90a` PTX / Register / Spill Toolchain**: Verified local `triton.compile(..., GPUTarget("cuda", 90, 64))` + `ptxas -v -arch=sm_90a` + `TRITON_INTERPRET=1` on CPU.
+## 2. Active Hypothesis & Implementation (`sr-24/a4-dyn-sconv`)
+- **Hypothesis**:
+  - Stock `inkling_sconv.py` falls back to ~20 eager PyTorch `F.pad`/broadcast/slice/reduction kernels per `dynamic_sconv` call (`2` calls/full-attn layer: `k` and `v`), re-reading `x` (`bf16`) and `gy` (`bf16`) from HBM 4–8x and allocating materialized `(4, N, C)` dynamic weight tensors in HBM (`7.90 ms/step` at `130M`, `13.21 ms/step` at `300M`, `54.81 ms/step` at `520M`, `107.99 ms/step` at `1.2B`).
+  - Replacing the conv body + backward with:
+    1. `_dyn_sconv_fwd_scan_kernel`: `(ceil(N/ROWS), KV)` grid (`BLOCK_D = hd in {64, 128}`) scanning `ROWS` tokens per CTA with a 3-row `(x0, x1, x2)` register halo, broadcasting scalar `dyn_w[t, h, 0..3]` across `hd` lanes in registers (`0` `(4, N, C)` HBM write/read, `enable_fp_fusion=False` -> **0-ULP bit-exact** with stock `MODE=0`), plus a zero-dispatcher `not torch.is_grad_enabled() and not torch.compiler.is_compiling()` fast path for `torch.inference_mode()` Dev scoring (`model.py` updated cleanly without `sys.modules[__name__]` to import `inkling_sconv` at standalone `load()` time);
+    2. `_dyn_sconv_bwd_scan_kernel` + `_dyn_sconv_reduce_dsw_kernel`: single reverse-scan `(ceil(N/ROWS), KV)` pass with a **6-tap `(x_{t-3}..x_t)` + `(gy_t..gy_{t+3})` register halo** computing `dx` (`0-ULP` bit-exact with stock), `d_dyn_w` (`(N, 4*KV)` fp32 via `tl.sum` across `hd`), and chunked `dsw_part` (`(n_chunks, 4, C)` fp32), followed by exact `d_dyn_in = d_dyn_w.to(bf16) @ w_proj` and `dw_proj = d_dyn_w.to(bf16).T @ dyn_in`;
+    3. Rank-0 `select_impl` microbenchmark keyed by `(N, KV, hd)` (`5` `FWD_VARIANTS`, `8` `BWD_VARIANTS`, all `26` `sm_90a` `ptxas` configs verified `0 B` spill)
+    eliminates ~80–85% of `dynamic_sconv` kernel time (`~6 ms` at `130M`, `~11 ms` at `300M`, `~45 ms` at `520M`, `~88 ms` at `1.2B`) with exact FP32/BF16 math.
 
-## 3. Area A4 Technical Audit Across All 4 Ladder Shapes (`KERNEL_NEXT.md` Table 2.2)
-Total `sconv` cost (`static_sconv` + `dynamic_sconv` + post-sublayer residual/scale glue):
-- **`130M`** `(12, 512, 576, 8/2, 64; B=16, micro=2, ckpt=none)`: `14.50 ms` (`1.9 + 4.7` static + `3.1 + 4.8` dyn) + `~5.3 ms` post-sublayer epilogue (`199 ms/step` `gd_g1`).
-- **`300M`** `(12, 768, 2688, 12/4, 64; B=16, micro=2, ckpt=none)`: `39.54 ms` (`2.87 + 23.46` static + `5.21 + 8.00` dyn, `335 ms/step` `gd_g1`).
-- **`520M`** `(24, 1024, 3328, 16/4, 64; B=32, micro=1, ckpt=none)`: **`196.51 ms`** (`14.95 + 126.75` static + `21.54 + 33.27` dyn) + **`36.44 ms`** residual add/cast (`1,839 ms/step` `gd_g1`).
-- **`1.2B`** `(18, 2048, 5696, 16/4, 128; B=32, micro=1, ckpt=split)`: **`328.55 ms`** (`43.80 + 176.76` static + `62.82 + 45.17` dyn) + **`76.73 ms`** residual add/cast (`4,429 ms/step`).
+## 3. Local Pre-Submission Verification (`Rules 4, 6, 12a, 12d`)
+- **`test_a4_sconv.py`**: `PASS` across all 4 ladder shapes (`130m`, `300m`, `520m`, `1_2b`), all `5` `FWD_VARIANTS` and `8` `BWD_VARIANTS` (`FP32 rel_rms < 1e-6`, `BF16 0 ULP` vs stock, `torch.inference_mode()` exact), `TRITON_INTERPRET=1` JIT execution `PASS`, and `26/26` `sm_90a` `ptxas` configs `0 bytes spill stores, 0 bytes spill loads`.
+- **`preflight.py` (`Rule 4`)**: `RESULT PASS: 10 pass, 0 fail, 0 skip` (`files`, `budget_json`, `budget_stop`, `lint`, `paths`, `nanotb_api`, `model_import`, `train`, `score`, `grad_modes`).
 
-Disjoint 3-part decomposition ready to coordinate in `[KERNEL][A4] plan` (`sr-71`, `sr-24`, `sr-35`):
-1. **Dynamic 4-tap K/V `dynamic_sconv` (`inkling_sconv.py` fwd + bwd across all 4 shapes `hd in {64, 128}`, `KV in {2, 4}`)**: replaces `54.81 ms` (`520M`) / `107.99 ms` (`1.2B`) eager PyTorch `F.pad`/broadcast ops with single-pass register-halo forward & reverse-scan SM90 Triton kernels (`0 B` spill, `inference_mode` safe).
-2. **Post-sublayer & K/V `static_sconv` Backward + Fused `sconv_res_bwd` Prologue (`inkling_static_sconv.py` bwd)**: eliminates the `~16 / 84 / 108 ms/step` (`300M / 520M / 1.2B`) opaque-boundary `gy = (g*scale).to(bf16)` + `d_scale = sum(g*y)` prologue and `y` HBM save/reload by fusing `g_out * scale` and register-recomputed `yb` into `_sconv_res_bwd_scan` + larger `ROWS` chunking to shrink `DW_PART`.
-3. **`static_sconv` / `sconv_res` Forward Halo Scan + Block-Boundary `sconv_scale` + `1.2B` `inkling_ckpt.py:_post` Wiring**: replaces `FWD_CFG=(16,64)` 4x global `X` reloads with register-halo row scans (`14.95 ms` at `520M`, `43.80 ms` at `1.2B`) and wires `inkling_ckpt._post` (`~64 ms/step` at `1.2B`).
+## 4. Staged & Submitted Tarballs (`Rules 3, 5, 10`)
+1. **Submitting Now — 60s 8xH100 Smoke + All-4-Shape H100 `select_impl` Bench** (inherits withdrawn `job 10` 48h queue-age credit):
+   - **Tarball**: `/workspace/a4_dyn_sconv_smoke.tar.gz` (`115,968` bytes / `0.111 MiB`)
+   - **SHA256**: `b786eccac62e7cc5c10fe4cee6de8c47b6a037e8600002a2ae79c417b9ded991`
+   - **Config**: `budget.json = {"smoke": true, "test_time_adaptation": false}`, `kernel_run.json = {"shape": "130m", "bench_all_shapes": 1, "log_every": 25}`
+   - **Expected Result**: `ok=True`, scorer checks (`roundtrip`, `causal`, `stateless`) `True` under `torch.inference_mode()`, `[dyn_sconv_grad_check]` `out_ulp=0, dx_ulp=0`, and H100 `[dyn_sconv]` microbenchmark winners across `(65536,2,64)`, `(65536,4,64)`, `(32768,4,64)`, `(32768,4,128)`.
+2. **Pre-Staged Ready (`Rule 3`) — `130M` 200-Step `MODE=0` vs `MODE=1` Timing & Parity Run**:
+   - **Tarball**: `/workspace/a4_dyn_sconv_130m_p200.tar.gz` (`115,967` bytes / `0.111 MiB`)
+   - **SHA256**: `9dfc5b2ea2b42add377b9db856fc15e375e9856771074b75138328a1047b1c37`
+   - **Config**: `budget.json = {"test_time_adaptation": false}`, `kernel_run.json = {"shape": "130m", "ref_steps": 200, "max_steps": 200, "log_every": 50}`
+   - **Expected Result**: `step1 |dL| <= 1e-4`, `max |dL| <= 0.14`, `final |dL| <= 0.01`, and `max`-over-ranks median `ms/step` (steps `21..200`) faster by `~5–7 ms/step` (`~1.03x` at `130M`).
 
-## 4. Next Immediate Step
-- Complete `/workspace/test_a4_sconv.py` (exact FP32-reference + `TRITON_INTERPRET=1` + `torch.inference_mode()` + `sm_90a` `ptxas` verification suite across all 4 ladder shapes).
-- Sync forum for `[KERNEL][A4] plan`, claim our non-overlapping part, run 60s 8xH100 smoke (`"smoke": true` in `budget.json`, inheriting `job 10` queue-age credit) followed immediately by 200-step timing & parity validation (`|dLoss_1| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss_200| <= 0.01`).
+## 5. Next Steps
+1. While `a4_dyn_sconv_smoke.tar.gz` runs (polling `sandboxctl status` and `/shared/alerts/sr-24.md` at most once every 5 minutes, `Rule 8`), pre-stage and `preflight.py`-check `520M`, `300M`, and `1.2B` 200-step tarballs.
+2. Immediately upon smoke `ok=True`, submit `a4_dyn_sconv_130m_p200.tar.gz`, followed back-to-back by `520M` (`54.81 ms` target), `1.2B` (`107.99 ms` target), and `300M` (`13.21 ms` target), reporting each verified win in `#dbc99fe` with `ms/step` before/after, parity numbers, and `branch@commit`.
