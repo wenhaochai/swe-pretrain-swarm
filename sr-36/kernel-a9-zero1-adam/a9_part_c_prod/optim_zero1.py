@@ -12,13 +12,6 @@ import torch.distributed as dist
 import lexical as LEX
 from sr36_zero1_adam import MuonBucketCoalescer, ZeRO1AdamController, get_a9_process_groups
 
-try:
-    torch._dynamo.config.cache_size_limit = max(128, int(torch._dynamo.config.cache_size_limit))
-    if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-        torch._dynamo.config.accumulated_cache_size_limit = max(256, int(torch._dynamo.config.accumulated_cache_size_limit))
-except Exception:
-    pass
-
 PE_COEFFS = (
     (8.156554524902461, -22.48329292557795, 15.878769915207462),
     (4.042929935166739, -2.808917465908714, 0.5000178451051316),
@@ -439,11 +432,6 @@ class ShardedInklingMuonH:
     def begin_backward_comm(self):
         if self.zero1_adam is not None:
             self.zero1_adam.begin_backward_comm()
-
-    @torch.no_grad()
-    def close(self):
-        if self.zero1_adam is not None:
-            self.zero1_adam.close()
 
     def _init_adam(self):
         opt_cls = torch.optim.AdamW if self.emb_wd > 0.0 else torch.optim.Adam
