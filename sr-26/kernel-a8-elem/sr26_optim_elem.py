@@ -1271,8 +1271,19 @@ class FusedFlatAdamEngine:
         self.adam_opt = adam_opt
         self._ext_step_dirty = False
 
-    def mark_external_step(self) -> None:
-        self._ext_step_dirty = True
+    def mark_external_step(self, n_steps: int = 1) -> None:
+        if not self.use_triton or not self.params:
+            return
+        p0 = self.params[0]
+        first_st = self.adam_opt.state.get(p0)
+        if (
+            first_st is not None
+            and not getattr(self, "_ext_step_dirty", False)
+            and int(first_st["exp_avg"].data_ptr()) == int(self._exp_avg_slab.data_ptr())
+        ):
+            self._step_count += int(n_steps)
+        else:
+            self._ext_step_dirty = True
 
     def _refresh_param_meta(self) -> None:
         ptrs = tuple(int(p.data_ptr()) for p in self.params)

@@ -31,8 +31,8 @@ import sr26_optim_elem as SR26
 # Rule 12 shapes: (name, layers, hidden, inter, heads, kv_heads, head_dim, batch_seqs, micro, act_ckpt, n_rounds)
 LADDER_E2E_SHAPES = (
     ("300M", 12, 768, 2688, 12, 4, 64, 16, 2, 0, 5),
-    ("520M", 24, 1024, 3328, 16, 4, 64, 32, 1, 0, 4),
-    ("1.2B", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 4),
+    ("520M", 24, 1024, 3328, 16, 4, 64, 32, 1, 0, 5),
+    ("1.2B", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 5),
 )
 
 
@@ -139,33 +139,6 @@ def run_ladder_e2e_bench(
         total_steps = max(200, stream.n // B)
         warmup_steps = min(200, max(1, total_steps // 100))
 
-        opt = OZ.ShardedInklingMuonH(
-            model,
-            rank=rank,
-            world=world,
-            horizon_b2=True,
-            mom_warm_steps=min(200, max(2, total_steps // 20)),
-            emb_wd=0.04,
-            muon_wd=0.0,
-            head_wd=0.0,
-            head_row_eq=0.15,
-        )
-        opt.warmup_compiled_helpers()
-        # Warm up stock Inductor AdamH helpers so `use_sr26=False` slots have 0 compile jitter
-        h_tmp = opt.head_sh.clone()
-        gh_tmp = torch.zeros_like(opt.g_head_sh)
-        hm_tmp = torch.zeros_like(opt.h_mu_sh)
-        hn_tmp = torch.zeros_like(opt.h_nu_sh)
-        one = torch.ones((), dtype=torch.float32, device=device)
-        zero = torch.zeros((), dtype=torch.float32, device=device)
-        omb2 = torch.tensor(1.0 - opt.b2, dtype=torch.float32, device=device)
-        u_t, sc_t = OZ._adamh_sh1_c(
-            h_tmp, gh_tmp, hm_tmp, hn_tmp, one, opt.b1, omb2, one, one, opt.eps,
-            opt.head_row_eq_scale, opt.head_r0_priv, opt.head_priv_dim, opt.head_valid_mask,
-        )
-        OZ._adamh_sh2_c(h_tmp, u_t, sc_t, zero, opt.act_dtype)
-        del h_tmp, gh_tmp, hm_tmp, hn_tmp, u_t, sc_t
-
         mtp_cap_micro = max(16, min(int(mtp_cap) // n_micro, N_micro))
         mtp_mod = mtp_adapter_cls(D, eps=mcfg["eps"]).to(device)
         mtp_mod.init_weights(0)
@@ -179,10 +152,43 @@ def run_ladder_e2e_bench(
             mtp_flat_views.append(fv)
             p.grad = fv
             off_m += nm
-        mtp_opt = torch.optim.AdamW(
-            mtp_params, lr=0.0, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01, fused=True
-        )
-        mtp_eng = SR26.make_mtp_adam_engine(mtp_opt, mtp_params, mtp_flat_buf, max_grad_norm=1.0)
+
+        def _make_opts(do_warmup: bool = False):
+            o = OZ.ShardedInklingMuonH(
+                model,
+                rank=rank,
+                world=world,
+                horizon_b2=True,
+                mom_warm_steps=min(200, max(2, total_steps // 20)),
+                emb_wd=0.04,
+                muon_wd=0.0,
+                head_wd=0.0,
+                head_row_eq=0.15,
+            )
+            if do_warmup:
+                o.warmup_compiled_helpers()
+                h_tmp = o.head_sh.clone()
+                gh_tmp = torch.zeros_like(o.g_head_sh)
+                hm_tmp = torch.zeros_like(o.h_mu_sh)
+                hn_tmp = torch.zeros_like(o.h_nu_sh)
+                one = torch.ones((), dtype=torch.float32, device=device)
+                zero = torch.zeros((), dtype=torch.float32, device=device)
+                omb2 = torch.tensor(1.0 - o.b2, dtype=torch.float32, device=device)
+                u_t, sc_t = OZ._adamh_sh1_c(
+                    h_tmp, gh_tmp, hm_tmp, hn_tmp, one, o.b1, omb2, one, one, o.eps,
+                    o.head_row_eq_scale, o.head_r0_priv, o.head_priv_dim, o.head_valid_mask,
+                )
+                OZ._adamh_sh2_c(h_tmp, u_t, sc_t, zero, o.act_dtype)
+                del h_tmp, gh_tmp, hm_tmp, hn_tmp, u_t, sc_t
+            m_opt = torch.optim.AdamW(
+                mtp_params, lr=0.0, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01, fused=True
+            )
+            m_eng = SR26.make_mtp_adam_engine(m_opt, mtp_params, mtp_flat_buf, max_grad_norm=1.0)
+            return o, m_opt, m_eng
+
+        init_model_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
+        opt, mtp_opt, mtp_eng = _make_opts(do_warmup=True)
         mtp_ws = CK.DenseBF16CEWorkspace(
             chunk=mtp_cap_micro, vocab=ctok.vocab_size, hidden=D, device=device, world=1, alloc_wgrad=False
         )
@@ -210,7 +216,9 @@ def run_ladder_e2e_bench(
             cats_b = torch.from_numpy(np.stack([p[1] for p in pairs])).to(device)
             gpu_batches.append((ids_b, cats_b))
 
-        def _timed_full_step(batch_idx: int, step_1idx: int, use_sr26: bool, zero_lr: bool = False) -> float:
+        def _timed_full_step(
+            batch_idx: int, step_1idx: int, use_sr26: bool, zero_lr: bool = False, return_loss: bool = False
+        ):
             ids_bl, cats_bl = gpu_batches[batch_idx % n_batches]
             opt._sr26_active = use_sr26
             if world > 1:
@@ -310,6 +318,7 @@ def run_ladder_e2e_bench(
                 if model.surface_rows is not None and model.surface_rows.numel() > 0:
                     emb_det = LEX.compose_vocab(emb_det, model.surface_rows)
 
+            loss_acc = torch.zeros((), dtype=torch.float32, device=device) if return_loss else None
             for m_i, (ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel) in enumerate(micro_inputs):
                 is_last = (m_i == n_micro - 1)
                 h = model.hidden(ids_1d, cu, mx)
@@ -339,6 +348,8 @@ def run_ladder_e2e_bench(
                         else:
                             opt.g_head_sh.copy_(gW_acc[: opt.g_head_sh.shape[0]])
 
+                if loss_acc is not None:
+                    loss_acc = loss_acc + loss_m.detach().float()
                 tot_m = loss_m
                 if mtp_active:
                     if lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0:
@@ -409,18 +420,47 @@ def run_ladder_e2e_bench(
                 dt_t = torch.tensor([dt_ms], dtype=torch.float64, device=device)
                 dist.all_reduce(dt_t, op=dist.ReduceOp.MAX)
                 dt_ms = float(dt_t.item())
+            if loss_acc is not None:
+                if world > 1:
+                    dist.all_reduce(loss_acc, op=dist.ReduceOp.AVG)
+                return dt_ms, float(loss_acc.item())
             return dt_ms
 
-        # Warmup both modes (`zero_lr=True` so weights don't diverge during ABBA timing!)
+        # 1. Exact full-32K 8xH100 `step-1 |dLoss|` check (`Rule 12(b)`) from identical `seed=0` initial weights + RNG
+        def _run_2step_losses(flag: bool) -> list[float]:
+            nonlocal opt, mtp_opt, mtp_eng
+            model.load_state_dict(init_model_sd)
+            mtp_mod.load_state_dict(init_mtp_sd)
+            del opt, mtp_eng, mtp_opt
+            opt, mtp_opt, mtp_eng = _make_opts(do_warmup=False)
+            torch.manual_seed(777 + rank)
+            torch.cuda.manual_seed_all(777 + rank)
+            _, l0 = _timed_full_step(0, step_1idx=1, use_sr26=flag, zero_lr=False, return_loss=True)
+            _, l1 = _timed_full_step(1, step_1idx=2, use_sr26=flag, zero_lr=False, return_loss=True)
+            return [l0, l1]
+
+        ref_2s = _run_2step_losses(False)
+        cand_2s = _run_2step_losses(True)
+        step0_dloss = abs(cand_2s[0] - ref_2s[0])
+        step1_dloss = abs(cand_2s[1] - ref_2s[1])
+
+        # Restore fresh weights + opts before warmup & timing
+        model.load_state_dict(init_model_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
+        del opt, mtp_eng, mtp_opt
+        opt, mtp_opt, mtp_eng = _make_opts(do_warmup=False)
+        del init_model_sd, init_mtp_sd
+
+        # 2. Rule 12(c): >= 20 warmup steps (`10 + 10` zero-LR + `1 + 1` non-zero-LR = 22 warmup steps total)
         for flag in (False, True):
-            for wi in range(3):
+            for wi in range(10):
                 _timed_full_step(wi, step_1idx=10, use_sr26=flag, zero_lr=True)
-        # Also 1 real non-zero-LR step per mode so `mtp_opt` / `mtp_eng` lazy Adam state is initialized!
+        # Also 1 real non-zero-LR step per mode so `mtp_opt` / `mtp_eng` lazy Adam state is initialized & bound!
         _timed_full_step(0, step_1idx=10, use_sr26=False, zero_lr=False)
         _timed_full_step(1, step_1idx=11, use_sr26=True, zero_lr=False)
 
         dts: dict[bool, list[float]] = {False: [], True: []}
-        step_ctr = 20
+        step_ctr = 22
         for r_i in range(n_rounds):
             for flag in (False, True, True, False):
                 for s_i in range(2):
@@ -438,26 +478,32 @@ def run_ladder_e2e_bench(
             "sr26_elem_median_ms": cand_med,
             "saved_ms": saved_ms,
             "speedup_x": sp_x,
+            "warmup_steps_total": 22,
             "n_steps_per_mode": len(dts[False]),
+            "step0_ref_loss": round(ref_2s[0], 6),
+            "step0_cand_loss": round(cand_2s[0], 6),
+            "step0_abs_dloss": round(step0_dloss, 8),
+            "step1_ref_loss": round(ref_2s[1], 6),
+            "step1_cand_loss": round(cand_2s[1], 6),
+            "step1_abs_dloss": round(step1_dloss, 8),
             "peak_mem_gb": mem_gb,
             "elapsed_s": round(time.perf_counter() - t_shape0, 2),
         }
         results[shape_name] = rec
         if rank == 0:
             print(f"A8_LADDER_E2E {shape_name} {json.dumps(rec)}", flush=True)
+            try:
+                os.makedirs(out_dir, exist_ok=True)
+                with open(os.path.join(out_dir, "a8_ladder_e2e.json"), "w", encoding="utf-8") as f:
+                    json.dump(results, f, indent=2)
+            except Exception:
+                import traceback
+                traceback.print_exc()
 
         del gpu_batches, gW_acc, ce_ws, mtp_ws, mtp_zero_amask, mtp_eng, mtp_opt, mtp_flat_buf, mtp_params, mtp_mod, opt, model
         gc.collect()
         torch.cuda.empty_cache()
 
-    if rank == 0:
-        try:
-            os.makedirs(out_dir, exist_ok=True)
-            with open(os.path.join(out_dir, "a8_ladder_e2e.json"), "w", encoding="utf-8") as f:
-                json.dump(results, f, indent=2)
-        except Exception:
-            import traceback
-            traceback.print_exc()
     if world > 1:
         dist.barrier()
     return results
