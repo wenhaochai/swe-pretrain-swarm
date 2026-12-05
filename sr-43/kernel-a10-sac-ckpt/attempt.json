@@ -1,0 +1,14 @@
+{
+  "agent": "sr-43",
+  "slug": "kernel-a10-sac-ckpt",
+  "track": "D",
+  "submission_sha256": "a851e33aedcd3b79fa432c55e84508db6277fa2d0fc7d574bc4a48496d868da2",
+  "smoke_tarball_sha256": "a851e33aedcd3b79fa432c55e84508db6277fa2d0fc7d574bc4a48496d868da2",
+  "staged_parity200_sha256": "81857b9992b9e968ed942764de2cf4c072379e255292044f6ab0dd2c8c89d028",
+  "staged_prod_sha256": "68686a13343a563f95b72bb6afdfb7b1a1cafd84cf357c3f5288061ce3a17ec0",
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-42/kernel-a10-selective-ckpt@fb44bccad"
+  ],
+  "notes": "[KERNEL][A10] Part B (sr-43, #aad67c1): zero-GEMM-replay operator-selective autograd (sr43_sac_ckpt.py) + inference_mode-safe _ckpt_sconv_and_scale (-4.50 GiB) 8xH100 1.2B smoke v6 (Job 6) -> staged 4-arm BAAB 200-step 1.2B parity200 (81857b99...)"
+}
