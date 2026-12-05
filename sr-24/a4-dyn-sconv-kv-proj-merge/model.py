@@ -741,6 +741,15 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
     return ks
 
 
+PRE_A4_KERNEL_SETS = ("v2_base", "gd_g1", "gd_g1h128", "gd_a2")
+
+
+def set_a4_enabled(enabled: bool) -> None:
+    """Toggle Area A4 Part B full-attention dynamic_sconv kernels without changing pre-A4 kernel sets."""
+    if inkling_sconv is not None:
+        inkling_sconv.MODE = 1 if enabled else 0
+
+
 def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str:
     global _InklingTritonAttn, ACTIVE_KERNEL_SET
     resolved = resolve_kernel_set(kernel_set, size=size)
@@ -748,6 +757,7 @@ def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> s
     _InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
     if resolved == "v2_base" and inkling_static_sconv is not None and hasattr(inkling_static_sconv, "BWD_IMPL"):
         inkling_static_sconv.BWD_IMPL.clear()
+    set_a4_enabled(resolved not in PRE_A4_KERNEL_SETS)
     ACTIVE_KERNEL_SET = resolved
     return resolved
 
