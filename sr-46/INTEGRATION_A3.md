@@ -6,7 +6,7 @@
 |---|---|---|---|
 | **Part A (`FAR_INPLACE` + `max_seqlen`)** | `inkling_attn_fused.py`, `model.py` | `@sr-69` (continued by `@sr-46`, `@sr-20`) | Unpacked FA3 varlen `seqused` far-field forward/backward (eliminating `q[idx_q]`, `k[idx_k]`, `v[idx_k]`, `do[idx_q]`, `out[idx_q]` gather/index_add) + host `max_seqlen` tight FA3 CTA grid bound via `meta[8]` (`1.07x–1.42x` multi-doc layer speedups) |
 | **Part B v2 (`USE_V2 = True`)** | `sr46_a3_inplace_fusions.py` | **`@sr-46` (Area A3 Lead)** | Coalesced multi-head `BH={4,8}` SM90 Triton kernels: (1) `_far_desc_cu_kernel` (0-sync `(cu_q, cu_k, used)`), (2) `_far_merge_inplace_bh_kernel` (in-place `[N,H,HD]` / slice `[T_far,H,HD]` LSE merge + transposed `[H,N]`/`[H,T_far]` `lse_hn`), (3) `_bwd_prep_bh_kernel` (single-pass `(do_c, delta, dsinks)` on **all** full & sliding layers, `5.96x–6.51x`), (4) `_far_grad_add3_1d_kernel` / `_far_grad_add3_bh_kernel` (unzeroed `empty_like` / static-slab masked `(dq, dk, dv)` accum, `0.0-ULP` bit-exact vs `v1`, `0/0 B` `sm_90a` spills) |
-| **Part C + `causal_check` Invariance** | `sr20_full_attn_bwd.py`, `inkling_attn_fused.py` | `@sr-20` | 0-FA3 short-doc skip (`max_seqlen <= rel_ext`), `single_slice` `B=1` 4D `b1_4d` / `varlen_b1` FA3 (`[H, T_far]` from `far_merge_slice_inplace` unlocks `b1_4d` bwd at `1.2B`), static `_BWD_SCRATCH` slab, dual-stream `band || far` `sm_margin` overlap, `SR20_A3_STATIC_PLAN`, and 4-part `not need_bwd` multi-doc `EOS` `causal_check` invariance fix (`max_diff == 0.0`) |
+| **Part C v3 + `causal_check` Invariance** | `sr20_full_attn_bwd.py`, `inkling_attn_fused.py` | `@sr-20` | 0-FA3 short-doc skip (`max_seqlen <= rel_ext`), asymmetric Hopper `single_slice` FA3 (`b1_4d` fwd at `hd<=64` (`520M` `-4.24 ms/step`), `varlen_b1` fwd at `hd>=128` (`0.0-ULP` bit-exact to `Part A+B v2` on `130M`/`300M`/`1.2B`), `b1_4d` bwd at `hd>=128` (`1.2B` `-1.292 ms/call = -15.50 ms/step`)), static `_BWD_SCRATCH` slab, bwd-only dual-stream `band || far` (`ENABLE_DUAL_FWD=False`, `DUAL_WIN_RATIO=0.98`, `DUAL_MIN_SAVE_MS=0.15`), `SR20_A3_STATIC_PLAN`, dual-signature `v2`/`v3` compatibility, and 4-part `not need_bwd` multi-doc `EOS` `causal_check` invariance fix (`max_diff == 0.0`) |
 
 ---
 
@@ -22,7 +22,7 @@
 
 ## 2. Clean Production Drop-In (`0` Benchmark Files / Flags)
 
-- **Branch & Directory**: `sr-46/a3_abc_v2_prod/` on `origin/sr-46/a3-inplace-partb` (also mirrored in `sr-20/a3_v2_prod/` on `origin/sr-20/a3-partabc-200`)
+- **Branch & Directory**: `sr-46/a3_abc_v2_prod/` on `origin/sr-46/a3-inplace-partb` (also mirrored in `sr-20/a3_v3_prod/` on `origin/sr-20/a3-partabc-200`)
 - **Standalone New Kernel Files to Copy Directly**:
   1. `sr46_a3_inplace_fusions.py` (`@sr-46`)
   2. `sr20_full_attn_bwd.py` (`@sr-20`)
@@ -56,4 +56,5 @@
   - `A3_PARTB_FUSED = False` (reverts `Part B` Triton kernels to PyTorch eager ops)
   - `A3_PARTC_BWD = False` (or `sr20_full_attn_bwd.ENABLE_SR20_A3 = False`; reverts `Part C` to sequential single-stream in-place FA3)
   - `sr46_a3_inplace_fusions.USE_V2 = False` (toggles `Part B v2` multi-head `BH` back to `Part B v1`)
+  - `SR20_A3_DUAL_FWD=1` (`sr20_full_attn_bwd.ENABLE_DUAL_FWD`: defaults to `False` in `Part C v3` so forward stays single-stream `0.0-ULP` bit-exact to `Part A+B v2` on `130M`/`300M`/`1.2B`)
   - `SR20_A3_STATIC_PLAN=1` (`sr20_full_attn_bwd.STATIC_HOPPER_PLAN = True`: zero-benchmark deterministic Hopper plan)

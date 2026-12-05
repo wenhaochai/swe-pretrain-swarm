@@ -1,20 +1,22 @@
-"""Area A3 Unified Part C (`sr-20`) + Part B (`sr-46`) + Part A (`sr-69` `FAR_INPLACE`) integration.
+"""Area A3 Part C (sr-20) + Part A (`FAR_INPLACE`, sr-69) + Part B (`sr46_a3_inplace_fusions`, sr-46):
+Hopper FA3 backward/forward fast dispatch, zero-memset static scratch slab, dual-stream band||far overlap,
+single-doc `single_slice` fused Triton merge/grad-add, and 16-row-aligned `_FULL_PRE` Q/Sink/Rel single-GEMM fusion.
 
-Combines:
-  - Part A (`sr-69`): unpacked `FAR_INPLACE` FA3 `seqused` calling convention + host `max_seqlen` bound.
-  - Part B (`sr-46`, `sr46_a3_inplace_fusions`):
-      1. `far_desc_cu` 1-CTA `(cu_q, cu_k, used)` descriptor (`0` `far_rows` allocation).
-      2. `far_merge_inplace` 1-pass `(out, lse)` merge + simultaneous `[H, N]` / `[H, T_far]` `lse_hn` output
-         on both `multi_doc` and `single_slice` (`0` `[N,H,HD]` temporaries, NaN-safe on inactive rows).
-      3. `bwd_prep_do_delta_dsinks` 1-pass `(do, delta, dsinks)` across all sliding + full layers.
-      4. `far_inplace_grad_add_3` 1-launch 3-tensor `(dq, dk, dv)` masked/sliced in-place grad add (`0.0 ULP`
-         vs `add_`), eliminating all 3 `.zero_()` memsets AND `lse.t().contiguous()` on `far_st`.
-  - Part C (`sr-20`):
-      1. Host-int `max_seqlen <= rel_ext` (`m_far == 0`) zero-cost skip of FA3 fwd, merge, & bwd.
-      2. Single-doc `[0, N]` (`cu_k.numel() == 2`) `[rel_ext:]` / `[:-rel_ext]` slice + `b1_4d` vs `varlen_b1` picker.
-      3. Static `inference_mode(False)` `(dq_f, dk_f, dv_f)` scratch slab + dual-stream `_band || _far` `sm_margin`
-         auto-picker (`DUAL_WIN_RATIO = 0.985`).
-      4. 16-row-aligned `_FULL_PRE` `full_q_sink_rel_proj` `[wq; wsink_pad; wrel]` single-GEMM fusion.
+Scope (ANNOUNCEMENTS.md Rules 2, 12, 13; [KERNEL][A3] plan #f008a21 Part A + Part B + Part C):
+  1. Zero-cost all-short-doc skip (`max_seqlen <= rel_ext` => `_far_desc` returns `None`, skipping FA3 fwd, merge, & bwd).
+  2. Single-doc `[0, N]` (`cu_seqlens.numel() == 2`) zero-memset contiguous-slice `[rel_ext:]` / `[:-rel_ext]` path:
+     - Auto-picks between 4D fixed-batch `b1_4d` (`cu_seqlens=None`, hardware 4D TMA clamping + causal LPT scheduler)
+       and `varlen_b1` (`[0, T_far]`), plus optional dual-stream `_band || _far` `sm_margin` overlap.
+     - With `A3_PARTB_FUSED=True`: fuses single-doc LSE merge + `[H, T_far]` backward `lse_f_hn` transpose into
+       1 zero-spill Triton launch (`far_merge_slice_inplace`) and fuses `(dq, dk, dv)` accumulation into 1 zero-spill
+       Triton launch (`far_slice_grad_add_3`) using static `_BWD_SCRATCH` (`0` `empty_like`, `0` `zero_()`, `0` `lse.t()`).
+  3. Multi-doc `FAR_INPLACE` (`cu_k.numel() > 2`):
+     - With `A3_PARTB_FUSED=True`: pairs reusable `inference_mode(False)` static `_BWD_SCRATCH` with `A3_BWD_EMPTY=True`
+       + `far_inplace_grad_add_3` (`0` `empty_like` allocations, `0` `.zero_()` memsets, `0` `lse.t().contiguous()`,
+       and `1` masked kernel instead of `3` `zero_()` + `3` `add_()`), plus dual-stream `sm_margin` auto-picker.
+  4. Full-layer-only `_FULL_PRE` horizontal `[wq; wsink_pad; wrel]` 16-row-aligned single-GEMM projection
+     (`full_q_sink_rel_proj`, `is_sliding == False` only), preserving exact `state_dict` keys, checkpoint resume,
+     `act_ckpt=1` (`1_2b`) recompute, `torch.inference_mode()` compatibility, and zero overlap with A1/A2/A4/A5/A10/A11.
 """
 from __future__ import annotations
 
@@ -23,16 +25,17 @@ import os
 import torch
 import torch.nn.functional as F
 
-import sr46_a3_inplace_fusions as _PBF
+import sr46_a3_inplace_fusions as _SR46
 
 ENABLE_SR20_A3 = os.environ.get("SR20_A3_BWD", "1") != "0"
 ENABLE_FULL_QSR_FUSE = os.environ.get("SR20_A3_QSR", "0") != "0"
 ENABLE_DUAL_BWD = os.environ.get("SR20_A3_DUAL_BWD", "1") != "0"
-ENABLE_DUAL_FWD = os.environ.get("SR20_A3_DUAL_FWD", "1") != "0"
+ENABLE_DUAL_FWD = os.environ.get("SR20_A3_DUAL_FWD", "0") != "0"
 ENABLE_SINGLE_SLICE = os.environ.get("SR20_A3_SINGLE_SLICE", "1") != "0"
 STATIC_HOPPER_PLAN = os.environ.get("SR20_A3_STATIC_PLAN", "0") != "0"
 _FORCE_EXEC_FOR_TEST = False
 
+_IS_HOPPER_DEV: dict[int, bool] = {}
 _FAR_STREAMS: dict[int, torch.cuda.Stream] = {}
 _CU_SINGLE_CACHE: dict[tuple[int, int], torch.Tensor] = {}
 _BWD_SCRATCH: dict[tuple[int, torch.dtype, int, int, int], tuple[int, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
@@ -43,8 +46,8 @@ _SR20_REPORT: list[str] = []
 
 BWD_TOL = (2e-3, 2e-2)
 FWD_TOL = (2e-3, 2e-2)
-DUAL_WIN_RATIO = 0.98
-DUAL_MIN_SAVE_MS = 0.10
+DUAL_WIN_RATIO = 0.98  # require >= 2.0% and >= 0.15 ms speedup to enable dual-stream overlap
+DUAL_MIN_SAVE_MS = 0.15
 
 
 def _say(msg: str) -> None:
@@ -62,6 +65,21 @@ def _sr20_atexit() -> None:
 atexit.register(_sr20_atexit)
 
 
+def _can_use_partb_triton(q: torch.Tensor) -> bool:
+    return bool(q.is_cuda or os.environ.get("TRITON_INTERPRET") == "1")
+
+
+def _is_hopper_dev(dev: torch.device) -> bool:
+    if dev.type != "cuda":
+        return False
+    idx = dev.index if dev.index is not None else torch.cuda.current_device()
+    ok = _IS_HOPPER_DEV.get(idx)
+    if ok is None:
+        ok = torch.cuda.get_device_capability(dev)[0] >= 9
+        _IS_HOPPER_DEV[idx] = ok
+    return ok
+
+
 def _tok_bucket(n_tok: int) -> int:
     """Power-of-2 bucket >= 2048 so training shapes (32768, 65536) map 1-to-1 while unpadded nanotb.score sessions hit <= 5 keys."""
     return 1 << max(11, (int(n_tok) - 1).bit_length())
@@ -73,15 +91,13 @@ def _uninf(x):
     return x.detach().clone() if x.is_inference() else x.detach()
 
 
-def _hopper_active(q: torch.Tensor, fa) -> bool:
-    if not ENABLE_SR20_A3 or fa is None:
-        return False
-    if _FORCE_EXEC_FOR_TEST:
-        return True
-    return (
-        q.is_cuda
-        and q.dtype in (torch.bfloat16, torch.float16)
-        and torch.cuda.get_device_capability(q.device)[0] >= 9
+def _can_use_single_slice(q: torch.Tensor, cu_k: torch.Tensor, rel_ext: int, need_bwd: bool = True) -> bool:
+    return bool(
+        need_bwd
+        and ENABLE_SINGLE_SLICE
+        and cu_k.numel() == 2
+        and q.shape[0] > rel_ext
+        and (q.is_cuda or os.environ.get("SR20_FORCE_CPU_SLICE") == "1")
     )
 
 
@@ -173,7 +189,8 @@ def far_fwd_fast(
                 causal=True, window_size_left=win_left, window_size_right=0, attention_chunk=0, softcap=0.0,
                 num_splits=1, pack_gqa=pack_gqa, sm_margin=sm_margin,
             )[:2]
-            return o4.view(t_far, h, hd), lse3.view(h, t_far)
+            lse2 = lse3[0, :, :t_far]
+            return o4.view(t_far, h, hd), (lse2 if lse2.is_contiguous() else lse2.contiguous())
         if b1_mode == "varlen_b1" and cu_f.numel() != 2:
             cu_f = get_cu_single(qf.device, t_far)
     o, lse = fa._flash_attn_forward(
@@ -235,6 +252,8 @@ def far_bwd_fast(
     return dq, dk, dv
 
 
+# ------------------------------------------------------- Part A (`FAR_INPLACE`) + Part B (`sr-46`) + Part C (`sr-20`)
+
 def _fp32_masked_grad_add(
     dq: torch.Tensor,
     dk: torch.Tensor,
@@ -245,7 +264,7 @@ def _fp32_masked_grad_add(
     doc_start: torch.Tensor,
     doc_end: torch.Tensor,
     rel_ext: int,
-):
+) -> None:
     n_tok = dq.shape[0]
     idx = torch.arange(n_tok, device=doc_start.device, dtype=torch.int32)
     q_m = (idx - doc_start.to(torch.int32)) >= int(rel_ext)
@@ -255,7 +274,6 @@ def _fp32_masked_grad_add(
     if bool(kv_m.any()):
         dk[kv_m] = (dk[kv_m].float() + dk_f[kv_m].float()).to(dk.dtype)
         dv[kv_m] = (dv[kv_m].float() + dv_f[kv_m].float()).to(dv.dtype)
-    return dq, dk, dv
 
 
 def _exec_inplace_bwd(
@@ -279,30 +297,31 @@ def _exec_inplace_bwd(
     sm_margin: int,
     b1_mode: str,
     use_scratch: bool = True,
-    part_b: bool = False,
-    empty_alloc: bool = False,
-    far_add_fp32: bool = False,
-    lse_hn: torch.Tensor | None = None,
+    *,
+    lse_for_bwd: torch.Tensor | None = None,
     doc_start: torch.Tensor | None = None,
     doc_end: torch.Tensor | None = None,
+    partb_fused: bool = False,
+    bwd_empty: bool = True,
+    far_add_fp32: bool = False,
 ):
     n_tok, _, hd = q.shape
     scale = hd ** -0.5
+    use_pb = bool(partb_fused and _can_use_partb_triton(q))
 
     if single_slice:
         t_far = n_tok - rel_ext
         cu_1 = get_cu_single(q.device, t_far)
-        ready_lse_f = lse_hn if (part_b and lse_hn is not None and lse_hn.shape[1] == t_far) else None
         if dual_stream and q.is_cuda:
             main_st = torch.cuda.current_stream(q.device)
             far_st = get_far_stream(q.device)
             far_st.wait_stream(main_st)
             for t in (do, q, k, v, out, lse, cu_1):
                 t.record_stream(far_st)
-            if ready_lse_f is not None:
-                ready_lse_f.record_stream(far_st)
+            if lse_for_bwd is not None:
+                lse_for_bwd.record_stream(far_st)
             with torch.cuda.stream(far_st):
-                lse_f = ready_lse_f if ready_lse_f is not None else lse[rel_ext:].t().contiguous()
+                lse_f = lse_for_bwd if lse_for_bwd is not None else lse[rel_ext:].t().contiguous()
                 dq_f, dk_f, dv_f = far_bwd_fast(
                     fa, do[rel_ext:], q[rel_ext:], k[:-rel_ext], v[:-rel_ext], out[rel_ext:],
                     lse_f, cu_1, t_far, win_left, sm_margin=sm_margin, b1_mode=b1_mode, use_scratch=use_scratch,
@@ -314,7 +333,7 @@ def _exec_inplace_bwd(
             dv_f.record_stream(main_st)
         else:
             dq, dk, dv, dr, dP = band_bwd_fn(*band_args)
-            lse_f = ready_lse_f if ready_lse_f is not None else lse[rel_ext:].t().contiguous()
+            lse_f = lse_for_bwd if lse_for_bwd is not None else lse[rel_ext:].t().contiguous()
             dq_f, dk_f, dv_f = far_bwd_fast(
                 fa, do[rel_ext:], q[rel_ext:], k[:-rel_ext], v[:-rel_ext], out[rel_ext:],
                 lse_f, cu_1, t_far, win_left, sm_margin=sm_margin, b1_mode=b1_mode, use_scratch=use_scratch,
@@ -323,40 +342,38 @@ def _exec_inplace_bwd(
             dq[rel_ext:] = (dq[rel_ext:].float() + dq_f.float()).to(dq.dtype)
             dk[:-rel_ext] = (dk[:-rel_ext].float() + dk_f.float()).to(dk.dtype)
             dv[:-rel_ext] = (dv[:-rel_ext].float() + dv_f.float()).to(dv.dtype)
-        elif part_b:
-            _PBF.far_inplace_grad_add_3(
-                dq[rel_ext:], dk[:-rel_ext], dv[:-rel_ext], dq_f, dk_f, dv_f,
-                None, None, 0, single_slice=True,
-            )
+        elif use_pb:
+            _SR46.far_slice_grad_add_3(dq, dk, dv, dq_f, dk_f, dv_f, rel_ext)
         else:
             dq[rel_ext:].add_(dq_f)
             dk[:-rel_ext].add_(dk_f)
             dv[:-rel_ext].add_(dv_f)
         return dq, dk, dv, dr, dP
 
-    # Multi-doc FAR_INPLACE (`cu_k.numel() > 2`): Part B skips `.zero_()` + `lse.t()` on `far_st` + 1-launch grad add
-    no_zero = bool(part_b and empty_alloc and not far_add_fp32)
-    ready_lse_t = lse_hn if (part_b and lse_hn is not None and lse_hn.shape[1] == n_tok) else None
+    # Multi-doc FAR_INPLACE (`cu_k.numel() > 2`):
+    # With `partb_fused=True` + `bwd_empty=True`, `_get_bwd_scratch` skips all 3 `.zero_()` memsets because
+    # `far_inplace_grad_add_3` masks non-far rows via `doc_start`/`doc_end` (`0` empty_like, `0` zero_, `1` add kernel).
+    use_masked_add = bool(use_pb and bwd_empty and not far_add_fp32)
     if dual_stream and q.is_cuda:
         main_st = torch.cuda.current_stream(q.device)
         far_st = get_far_stream(q.device)
         far_st.wait_stream(main_st)
         for t in (do, q, k, v, out, lse, cu_q, cu_k, used):
             t.record_stream(far_st)
-        if ready_lse_t is not None:
-            ready_lse_t.record_stream(far_st)
+        if lse_for_bwd is not None:
+            lse_for_bwd.record_stream(far_st)
         with torch.cuda.stream(far_st):
             if use_scratch:
                 dq_f, dk_f, dv_f = _get_bwd_scratch(n_tok, q, k)
-                if not no_zero:
+                if not use_masked_add:
                     dq_f.zero_()
                     dk_f.zero_()
                     dv_f.zero_()
-            elif no_zero:
+            elif use_masked_add:
                 dq_f, dk_f, dv_f = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
             else:
                 dq_f, dk_f, dv_f = torch.zeros_like(q), torch.zeros_like(k), torch.zeros_like(v)
-            lse_t = ready_lse_t if ready_lse_t is not None else lse.t().contiguous()
+            lse_t = lse_for_bwd if lse_for_bwd is not None else lse.t().contiguous()
             fa._flash_attn_backward(
                 do, q, k, v, out, lse_t, cu_q, cu_k, used, used, mx, mx,
                 dq_f, dk_f, dv_f, scale, True, win_left, 0, 0.0, False, sm_margin,
@@ -370,24 +387,28 @@ def _exec_inplace_bwd(
         dq, dk, dv, dr, dP = band_bwd_fn(*band_args)
         if use_scratch and q.is_cuda:
             dq_f, dk_f, dv_f = _get_bwd_scratch(n_tok, q, k)
-            if not no_zero:
+            if not use_masked_add:
                 dq_f.zero_()
                 dk_f.zero_()
                 dv_f.zero_()
-        elif no_zero:
+        elif use_masked_add:
             dq_f, dk_f, dv_f = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
         else:
             dq_f, dk_f, dv_f = torch.zeros_like(q), torch.zeros_like(k), torch.zeros_like(v)
-        lse_t = ready_lse_t if ready_lse_t is not None else lse.t().contiguous()
+        lse_t = lse_for_bwd if lse_for_bwd is not None else lse.t().contiguous()
         fa._flash_attn_backward(
             do, q, k, v, out, lse_t, cu_q, cu_k, used, used, mx, mx,
             dq_f, dk_f, dv_f, scale, True, win_left, 0, 0.0, False, sm_margin,
         )
+
     if far_add_fp32 or dq_f.dtype != dq.dtype:
-        assert doc_start is not None and doc_end is not None
-        _fp32_masked_grad_add(dq, dk, dv, dq_f, dk_f, dv_f, doc_start, doc_end, rel_ext)
-    elif part_b:
-        _PBF.far_inplace_grad_add_3(dq, dk, dv, dq_f, dk_f, dv_f, doc_start, doc_end, rel_ext, single_slice=False)
+        ds = doc_start if doc_start is not None else band_args[8]
+        de = doc_end if doc_end is not None else band_args[9]
+        _fp32_masked_grad_add(dq, dk, dv, dq_f, dk_f, dv_f, ds, de, rel_ext)
+    elif use_pb:
+        ds = doc_start if doc_start is not None else band_args[8]
+        de = doc_end if doc_end is not None else band_args[9]
+        _SR46.far_inplace_grad_add_3(dq, dk, dv, dq_f, dk_f, dv_f, ds, de, rel_ext)
     else:
         dq.add_(dq_f)
         dk.add_(dk_f)
@@ -412,28 +433,35 @@ def _pick_inplace_bwd_plan(
     win_left: int,
     rel_ext: int,
     single_slice: bool,
-    part_b: bool,
-    empty_alloc: bool,
-    far_add_fp32: bool,
-    lse_hn: torch.Tensor | None,
-    doc_start: torch.Tensor | None,
-    doc_end: torch.Tensor | None,
+    *,
+    lse_for_bwd: torch.Tensor | None = None,
+    doc_start: torch.Tensor | None = None,
+    doc_end: torch.Tensor | None = None,
+    partb_fused: bool = False,
+    bwd_empty: bool = True,
+    far_add_fp32: bool = False,
 ) -> tuple[bool, int, str]:
     n_tok, h, hd = q.shape
     kv = k.shape[1]
     n_bkt = _tok_bucket(n_tok)
     mx_bucket = 0 if single_slice else (2 if mx >= 16384 else (1 if mx >= 4096 else 0))
-    use_v2 = bool(getattr(_PBF, "USE_V2", False)) if part_b else False
+    use_v2 = bool(getattr(_SR46, "USE_V2", False)) if partb_fused else False
     key = (
-        "inplace_bwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice),
-        mx_bucket, bool(part_b), bool(empty_alloc), use_v2, bool(STATIC_HOPPER_PLAN),
+        "inplace_bwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice), mx_bucket,
+        bool(partb_fused), use_v2, bool(ENABLE_DUAL_BWD), bool(STATIC_HOPPER_PLAN),
     )
     cached = _BWD_PLAN_CACHE.get(key)
     if cached is not None:
         return cached
 
-    if not q.is_cuda or q.dtype not in (torch.bfloat16, torch.float16) or torch.cuda.get_device_capability(q.device)[0] < 9:
-        plan = (False, 0, "b1_4d" if (single_slice and _FORCE_EXEC_FOR_TEST) else "varlen_b1")
+    if (
+        not ENABLE_SR20_A3
+        or fa is None
+        or not q.is_cuda
+        or q.dtype not in (torch.bfloat16, torch.float16)
+        or not _is_hopper_dev(q.device)
+    ):
+        plan = (False, 0, "stock")
         _BWD_PLAN_CACHE[key] = plan
         return plan
 
@@ -447,11 +475,6 @@ def _pick_inplace_bwd_plan(
         _BWD_PLAN_CACHE[key] = plan
         return plan
 
-    if not single_slice and not ENABLE_DUAL_BWD:
-        plan = (False, 0, "varlen_b1")
-        _BWD_PLAN_CACHE[key] = plan
-        return plan
-
     try:
         with torch.inference_mode(False), torch.no_grad():
             _ = band_bwd_fn(*band_args)
@@ -460,11 +483,7 @@ def _pick_inplace_bwd_plan(
             if single_slice:
                 t_far = n_tok - rel_ext
                 cu_1 = get_cu_single(q.device, t_far)
-                lse_f = (
-                    lse_hn
-                    if (part_b and lse_hn is not None and lse_hn.shape[1] == t_far)
-                    else lse[rel_ext:].t().contiguous()
-                )
+                lse_f = lse_for_bwd if lse_for_bwd is not None else lse[rel_ext:].t().contiguous()
                 dq_ref, dk_ref, dv_ref = far_bwd_fast(
                     fa, do[rel_ext:], q[rel_ext:], k[:-rel_ext], v[:-rel_ext], out[rel_ext:],
                     lse_f, cu_1, t_far, win_left, 0, "stock", False,
@@ -497,26 +516,32 @@ def _pick_inplace_bwd_plan(
                 except Exception as exc:  # noqa: BLE001
                     b1_msg += f" b1_4d={type(exc).__name__}"
 
-            def _run_cand(dual: bool, margin: int, scratch: bool = True):
+            def _run_cand(dual: bool, margin: int):
                 return _exec_inplace_bwd(
                     fa, band_bwd_fn, band_args, do, q, k, v, out, lse, cu_q, cu_k, used,
-                    mx, win_left, rel_ext, single_slice, dual, margin, best_b1, scratch,
-                    part_b=part_b, empty_alloc=empty_alloc, far_add_fp32=far_add_fp32,
-                    lse_hn=lse_hn, doc_start=doc_start, doc_end=doc_end,
+                    mx, win_left, rel_ext, single_slice, dual, margin, best_b1, True,
+                    lse_for_bwd=lse_for_bwd, doc_start=doc_start, doc_end=doc_end,
+                    partb_fused=partb_fused, bwd_empty=bwd_empty, far_add_fp32=far_add_fp32,
                 )
 
-            seq_ms = _time_cuda_ms(lambda: _run_cand(False, 0, True), reps=7)
-            best_dual, best_margin, best_ms = False, 0, seq_ms
-            dual_msg = f"seq={seq_ms:.2f}ms"
-
+            best_dual, best_margin = False, 0
+            dual_msg = "dual_bwd=off"
             if ENABLE_DUAL_BWD:
-                ref_outs = _run_cand(False, 0, False)
+                seq_ms = _time_cuda_ms(lambda: _run_cand(False, 0), reps=7)
+                best_ms = seq_ms
+                dual_msg = f"seq={seq_ms:.2f}ms"
+                ref_outs = _exec_inplace_bwd(
+                    fa, band_bwd_fn, band_args, do, q, k, v, out, lse, cu_q, cu_k, used,
+                    mx, win_left, rel_ext, single_slice, False, 0, best_b1, False,
+                    lse_for_bwd=lse_for_bwd, doc_start=doc_start, doc_end=doc_end,
+                    partb_fused=partb_fused, bwd_empty=bwd_empty, far_add_fp32=far_add_fp32,
+                )
                 for margin in (0, 8, 16, 24, 32):
                     try:
-                        cand_outs = _run_cand(True, margin, True)
+                        cand_outs = _run_cand(True, margin)
                         errs = [_rel_cmp(c, r) for c, r in zip(cand_outs[:3], ref_outs[:3])]
                         ok_m = all(r < BWD_TOL[0] and m < BWD_TOL[1] for r, m in errs)
-                        t_m = _time_cuda_ms(lambda m=margin: _run_cand(True, m, True), reps=7)
+                        t_m = _time_cuda_ms(lambda m=margin: _run_cand(True, m), reps=7)
                         dual_msg += f" | m{margin}={'OK' if ok_m else 'ERR'}({t_m:.2f}ms)"
                         thresh = min(seq_ms * DUAL_WIN_RATIO, seq_ms - DUAL_MIN_SAVE_MS) if not best_dual else best_ms * 0.995
                         if ok_m and t_m < thresh:
@@ -525,7 +550,10 @@ def _pick_inplace_bwd_plan(
                         dual_msg += f" | m{margin}={type(exc).__name__}"
 
             plan = (best_dual, best_margin, best_b1)
-            _say(f"[a3_ibwd] N={n_tok} H={h}/{kv} hd={hd} s1={int(single_slice)} pb={int(part_b)} {b1_msg} | {dual_msg} -> dual={int(best_dual)} m={best_margin} {best_b1}")
+            _say(
+                f"[a3_ibwd] N={n_tok} H={h}/{kv} hd={hd} s1={int(single_slice)} pb={int(partb_fused)} "
+                f"{b1_msg} | {dual_msg} -> dual={int(best_dual)} m={best_margin} {best_b1}"
+            )
     except Exception as exc:  # noqa: BLE001
         _say(f"[a3_ibwd] fallback N={n_tok} H={h}/{kv} hd={hd}: {type(exc).__name__}: {str(exc)[:200]}")
         plan = (False, 0, "varlen_b1")
@@ -550,52 +578,68 @@ def run_inplace_band_and_far_bwd(
     mx: int,
     win_left: int,
     rel_ext: int,
-    part_b: bool = False,
-    empty_alloc: bool = False,
-    far_add_fp32: bool = False,
+    *,
+    lse_for_bwd: torch.Tensor | None = None,
     lse_hn: torch.Tensor | None = None,
-    single_slice_fwd: bool | None = None,
     doc_start: torch.Tensor | None = None,
     doc_end: torch.Tensor | None = None,
+    partb_fused: bool = False,
+    part_b: bool | None = None,
+    bwd_empty: bool = True,
+    empty_alloc: bool | None = None,
+    far_add_fp32: bool = False,
+    single_slice_fwd: bool | None = None,
+    partc_enabled: bool | None = None,
 ):
-    if not _hopper_active(q, fa):
-        dq, dk, dv, dr, dP = band_bwd_fn(*band_args)
-        no_zero = bool(part_b and empty_alloc and not far_add_fp32)
-        if no_zero:
-            dq_f, dk_f, dv_f = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
-        else:
-            dq_f, dk_f, dv_f = torch.zeros_like(q), torch.zeros_like(k), torch.zeros_like(v)
-        lse_t = lse_hn if (part_b and lse_hn is not None) else lse.t().contiguous()
-        fa._flash_attn_backward(
-            do, q, k, v, out, lse_t, cu_q, cu_k, used, used, mx, mx,
-            dq_f, dk_f, dv_f, q.shape[-1] ** -0.5, True, win_left, 0, 0.0, False, 0,
+    if part_b is not None:
+        partb_fused = bool(part_b)
+    if empty_alloc is not None:
+        bwd_empty = bool(empty_alloc)
+    if lse_for_bwd is None and lse_hn is not None:
+        lse_for_bwd = lse_hn
+    use_pc = bool(ENABLE_SR20_A3) if partc_enabled is None else bool(partc_enabled and ENABLE_SR20_A3)
+    if single_slice_fwd is not None:
+        single_slice = bool(use_pc and single_slice_fwd)
+    elif lse_for_bwd is not None:
+        single_slice = bool(use_pc and lse_for_bwd.shape[1] == (q.shape[0] - rel_ext))
+    else:
+        single_slice = bool(use_pc and _can_use_single_slice(q, cu_k, rel_ext))
+    if not _FORCE_EXEC_FOR_TEST and (
+        not use_pc
+        or fa is None
+        or not q.is_cuda
+        or q.dtype not in (torch.bfloat16, torch.float16)
+        or not _is_hopper_dev(q.device)
+    ):
+        if use_pc and fa is not None and single_slice:
+            return _exec_inplace_bwd(
+                fa, band_bwd_fn, band_args, do, q, k, v, out, lse, cu_q, cu_k, used,
+                mx, win_left, rel_ext, True, False, 0, "varlen_b1", False,
+                lse_for_bwd=lse_for_bwd, doc_start=doc_start, doc_end=doc_end,
+                partb_fused=partb_fused, bwd_empty=bwd_empty, far_add_fp32=far_add_fp32,
+            )
+        return _exec_inplace_bwd(
+            fa, band_bwd_fn, band_args, do, q, k, v, out, lse, cu_q, cu_k, used,
+            mx, win_left, rel_ext, False, False, 0, "stock", False,
+            lse_for_bwd=lse_for_bwd, doc_start=doc_start, doc_end=doc_end,
+            partb_fused=partb_fused, bwd_empty=bwd_empty, far_add_fp32=far_add_fp32,
         )
-        if far_add_fp32 or dq_f.dtype != dq.dtype:
-            assert doc_start is not None and doc_end is not None
-            _fp32_masked_grad_add(dq, dk, dv, dq_f, dk_f, dv_f, doc_start, doc_end, rel_ext)
-        elif part_b:
-            _PBF.far_inplace_grad_add_3(dq, dk, dv, dq_f, dk_f, dv_f, doc_start, doc_end, rel_ext, single_slice=False)
-        else:
-            dq.add_(dq_f)
-            dk.add_(dk_f)
-            dv.add_(dv_f)
-        return dq, dk, dv, dr, dP
 
-    single_slice = (
-        bool(single_slice_fwd)
-        if single_slice_fwd is not None
-        else bool(ENABLE_SINGLE_SLICE and cu_k.numel() == 2 and q.shape[0] > rel_ext)
-    )
-    dual_stream, sm_margin, b1_mode = _pick_inplace_bwd_plan(
-        fa, band_bwd_fn, band_args, do, q, k, v, out, lse, cu_q, cu_k, used, mx, win_left, rel_ext, single_slice,
-        part_b=part_b, empty_alloc=empty_alloc, far_add_fp32=far_add_fp32,
-        lse_hn=lse_hn, doc_start=doc_start, doc_end=doc_end,
-    )
+    if _FORCE_EXEC_FOR_TEST and not q.is_cuda:
+        dual_stream, sm_margin, b1_mode = False, 0, ("b1_4d" if (single_slice and q.shape[2] >= 128) else "varlen_b1")
+        use_scratch = False
+    else:
+        dual_stream, sm_margin, b1_mode = _pick_inplace_bwd_plan(
+            fa, band_bwd_fn, band_args, do, q, k, v, out, lse, cu_q, cu_k, used, mx, win_left, rel_ext, single_slice,
+            lse_for_bwd=lse_for_bwd, doc_start=doc_start, doc_end=doc_end,
+            partb_fused=partb_fused, bwd_empty=bwd_empty, far_add_fp32=far_add_fp32,
+        )
+        use_scratch = True
     return _exec_inplace_bwd(
         fa, band_bwd_fn, band_args, do, q, k, v, out, lse, cu_q, cu_k, used,
-        mx, win_left, rel_ext, single_slice, dual_stream, sm_margin, b1_mode, True,
-        part_b=part_b, empty_alloc=empty_alloc, far_add_fp32=far_add_fp32,
-        lse_hn=lse_hn, doc_start=doc_start, doc_end=doc_end,
+        mx, win_left, rel_ext, single_slice, dual_stream, sm_margin, b1_mode, use_scratch,
+        lse_for_bwd=lse_for_bwd, doc_start=doc_start, doc_end=doc_end,
+        partb_fused=partb_fused, bwd_empty=bwd_empty, far_add_fp32=far_add_fp32,
     )
 
 
@@ -618,12 +662,14 @@ def _exec_inplace_fwd(
     dual_stream: bool,
     sm_margin: int,
     b1_mode: str,
-    part_b: bool = False,
+    *,
     doc_start: torch.Tensor | None = None,
+    partb_fused: bool = False,
     need_bwd: bool = True,
 ):
     n_tok, _, hd = q.shape
     scale = hd ** -0.5
+    use_pb = bool(partb_fused and _can_use_partb_triton(q))
     # Pin pack_gqa=False when not need_bwd so FA3's heuristic never depends on batch_size = cu_q.numel() - 1
     pack_gqa_use = False if (pack_gqa is None and not need_bwd) else pack_gqa
 
@@ -651,12 +697,9 @@ def _exec_inplace_fwd(
                 fa, q[rel_ext:], k[:-rel_ext], v[:-rel_ext], cu_1, t_far, win_left,
                 sm_margin=sm_margin, b1_mode=b1_mode, pack_gqa=pack_gqa_use,
             )
-        if part_b:
-            _, _, lse_hn = _PBF.far_merge_inplace(
-                out[rel_ext:], lse[rel_ext:], o_f, lse_f, None, 0,
-                save_lse_t=bool(need_bwd), single_slice=True,
-            )
-            return out, lse, lse_hn
+        if use_pb:
+            out, lse, lse_for_bwd = _SR46.far_merge_slice_inplace(out, lse, o_f, lse_f, rel_ext, save_lse_t=need_bwd)
+            return out, lse, lse_for_bwd
         lse_b = lse[rel_ext:]
         lse_ft = lse_f.t()
         lse_t = torch.logaddexp(lse_b, lse_ft)
@@ -694,12 +737,15 @@ def _exec_inplace_fwd(
         )[:2]
         lse_f = lse_f[:, :n_tok]
 
-    if part_b:
-        return _PBF.far_merge_inplace(
-            out, lse, o_f, lse_f, doc_start, rel_ext,
-            save_lse_t=bool(need_bwd), single_slice=False,
-        )
-    assert far_rows is not None
+    if use_pb:
+        ds = doc_start if doc_start is not None else band_args[6]
+        out, lse, lse_for_bwd = _SR46.far_merge_inplace(out, lse, o_f, lse_f, ds, rel_ext, save_lse_t=need_bwd)
+        return out, lse, lse_for_bwd
+
+    if far_rows is None:
+        ds = doc_start if doc_start is not None else band_args[6]
+        idx = torch.arange(n_tok, device=ds.device, dtype=torch.int32)
+        far_rows = (idx - ds.to(torch.int32)) >= rel_ext
     lse_ft = lse_f.t()
     lse_t = torch.logaddexp(lse, lse_ft)
     o_m = out.float() * torch.exp(lse - lse_t)[..., None] + o_f.float() * torch.exp(lse_ft - lse_t)[..., None]
@@ -724,9 +770,10 @@ def _pick_inplace_fwd_plan(
     rel_ext: int,
     pack_gqa,
     single_slice: bool,
-    part_b: bool,
-    doc_start: torch.Tensor | None,
-    need_bwd: bool,
+    *,
+    doc_start: torch.Tensor | None = None,
+    partb_fused: bool = False,
+    need_bwd: bool = True,
 ) -> tuple[bool, int, str]:
     if not need_bwd:
         return (False, 0, "varlen_b1")
@@ -734,17 +781,23 @@ def _pick_inplace_fwd_plan(
     kv = k.shape[1]
     n_bkt = _tok_bucket(n_tok)
     mx_bucket = 0 if single_slice else (2 if mx >= 16384 else (1 if mx >= 4096 else 0))
-    use_v2 = bool(getattr(_PBF, "USE_V2", False)) if part_b else False
+    use_v2 = bool(getattr(_SR46, "USE_V2", False)) if partb_fused else False
     key = (
-        "inplace_fwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice),
-        pack_gqa, mx_bucket, bool(part_b), use_v2, bool(STATIC_HOPPER_PLAN),
+        "inplace_fwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice), pack_gqa, mx_bucket,
+        bool(partb_fused), use_v2, bool(ENABLE_DUAL_FWD), bool(STATIC_HOPPER_PLAN),
     )
     cached = _FWD_PLAN_CACHE.get(key)
     if cached is not None:
         return cached
 
-    if not q.is_cuda or q.dtype not in (torch.bfloat16, torch.float16) or torch.cuda.get_device_capability(q.device)[0] < 9:
-        plan = (False, 0, "b1_4d" if (single_slice and _FORCE_EXEC_FOR_TEST) else "varlen_b1")
+    if (
+        not ENABLE_SR20_A3
+        or fa is None
+        or not q.is_cuda
+        or q.dtype not in (torch.bfloat16, torch.float16)
+        or not _is_hopper_dev(q.device)
+    ):
+        plan = (False, 0, "stock")
         _FWD_PLAN_CACHE[key] = plan
         return plan
 
@@ -754,11 +807,14 @@ def _pick_inplace_fwd_plan(
         return plan
 
     if STATIC_HOPPER_PLAN:
-        plan = (False, 0, "b1_4d" if single_slice else "varlen_b1")
+        plan = (False, 0, "b1_4d" if (single_slice and hd <= 64) else "varlen_b1")
         _FWD_PLAN_CACHE[key] = plan
         return plan
 
-    if not single_slice and not ENABLE_DUAL_FWD:
+    # Without dual-stream forward, multi-doc varlen and hd>=128 single_slice always use (False, 0, "varlen_b1"),
+    # keeping 130M/300M/1.2B forward 0.0-ULP identical to Part A+B while avoiding 42+ startup autotune launches;
+    # hd<=64 single_slice (e.g. 520M N=32768) still compares b1_4d vs varlen_b1 (-4.24 ms/step win on 520M).
+    if not ENABLE_DUAL_FWD and (not single_slice or hd >= 128):
         plan = (False, 0, "varlen_b1")
         _FWD_PLAN_CACHE[key] = plan
         return plan
@@ -794,22 +850,23 @@ def _pick_inplace_fwd_plan(
                 except Exception as exc:  # noqa: BLE001
                     b1_msg += f" b1_4d={type(exc).__name__}"
 
-            cu_qc, cu_kc, used_c = _uninf(cu_q), _uninf(cu_k), _uninf(used)
-            fr_c = _uninf(far_rows) if far_rows is not None else None
-            ds_c = _uninf(doc_start) if doc_start is not None else None
-
-            def _run_f(dual: bool, margin: int):
-                return _exec_inplace_fwd(
-                    fa, band_fwd_fn, b_args_c, qc, kc, vc, cu_qc, cu_kc, used_c, fr_c,
-                    mx, win_left, rel_ext, pack_gqa, single_slice, dual, margin, best_b1,
-                    part_b=part_b, doc_start=ds_c, need_bwd=need_bwd,
-                )
-
-            seq_ms = _time_cuda_ms(lambda: _run_f(False, 0), reps=7)
-            best_dual, best_margin, best_ms = False, 0, seq_ms
-            dual_msg = f"seq={seq_ms:.2f}ms"
-
+            best_dual, best_margin = False, 0
+            dual_msg = "dual_fwd=off"
             if ENABLE_DUAL_FWD:
+                cu_qc, cu_kc, used_c = _uninf(cu_q), _uninf(cu_k), _uninf(used)
+                fr_c = _uninf(far_rows) if far_rows is not None else None
+                ds_c = _uninf(doc_start) if doc_start is not None else b_args_c[6]
+
+                def _run_f(dual: bool, margin: int):
+                    return _exec_inplace_fwd(
+                        fa, band_fwd_fn, b_args_c, qc, kc, vc, cu_qc, cu_kc, used_c, fr_c,
+                        mx, win_left, rel_ext, pack_gqa, single_slice, dual, margin, best_b1,
+                        doc_start=ds_c, partb_fused=partb_fused, need_bwd=need_bwd,
+                    )
+
+                seq_ms = _time_cuda_ms(lambda: _run_f(False, 0), reps=7)
+                best_ms = seq_ms
+                dual_msg = f"seq={seq_ms:.2f}ms"
                 ref_o, ref_l, _ = _run_f(False, 0)
                 for margin in (0, 8, 16, 24, 32):
                     try:
@@ -825,7 +882,10 @@ def _pick_inplace_fwd_plan(
                         dual_msg += f" | m{margin}={type(exc).__name__}"
 
             plan = (best_dual, best_margin, best_b1)
-            _say(f"[a3_ifwd] N={n_tok} H={h}/{kv} hd={hd} s1={int(single_slice)} pb={int(part_b)} {b1_msg} | {dual_msg} -> dual={int(best_dual)} m={best_margin} {best_b1}")
+            _say(
+                f"[a3_ifwd] N={n_tok} H={h}/{kv} hd={hd} s1={int(single_slice)} pb={int(partb_fused)} "
+                f"{b1_msg} | {dual_msg} -> dual={int(best_dual)} m={best_margin} {best_b1}"
+            )
     except Exception as exc:  # noqa: BLE001
         _say(f"[a3_ifwd] fallback N={n_tok} H={h}/{kv} hd={hd}: {type(exc).__name__}: {str(exc)[:200]}")
         plan = (False, 0, "varlen_b1")
@@ -849,45 +909,59 @@ def run_inplace_band_and_far_fwd(
     win_left: int,
     rel_ext: int,
     pack_gqa=None,
-    part_b: bool = False,
+    *,
     doc_start: torch.Tensor | None = None,
+    partb_fused: bool = False,
+    part_b: bool | None = None,
     need_bwd: bool = True,
+    return_lse_bwd: bool = False,
+    partc_enabled: bool | None = None,
 ):
-    if not _hopper_active(q, fa):
-        pack_gqa_use = False if (pack_gqa is None and not need_bwd) else pack_gqa
-        out, lse = band_fwd_fn(*band_args)
-        o_f, lse_f = fa._flash_attn_forward(
-            q, k, v, None, None, None, None, cu_q, cu_k, None, used, used, mx, mx,
-            None, None, None, None, None, None, None, None, None, q.shape[-1] ** -0.5,
-            causal=True, window_size_left=win_left, window_size_right=0, attention_chunk=0, softcap=0.0,
-            num_splits=1, pack_gqa=pack_gqa_use, sm_margin=0,
-        )[:2]
-        lse_f = lse_f[:, :q.shape[0]]
-        if part_b:
-            out, lse, lse_hn = _PBF.far_merge_inplace(
-                out, lse, o_f, lse_f, doc_start, rel_ext,
-                save_lse_t=bool(need_bwd), single_slice=False,
+    return_4tuple = part_b is not None and not return_lse_bwd
+    if part_b is not None:
+        partb_fused = bool(part_b)
+    use_pc = bool(ENABLE_SR20_A3) if partc_enabled is None else bool(partc_enabled and ENABLE_SR20_A3)
+    single_slice = bool(use_pc and _can_use_single_slice(q, cu_k, rel_ext, need_bwd=need_bwd))
+    if not _FORCE_EXEC_FOR_TEST and (
+        not use_pc
+        or fa is None
+        or not q.is_cuda
+        or q.dtype not in (torch.bfloat16, torch.float16)
+        or not _is_hopper_dev(q.device)
+    ):
+        if use_pc and fa is not None and single_slice:
+            out, lse, lse_bwd = _exec_inplace_fwd(
+                fa, band_fwd_fn, band_args, q, k, v, cu_q, cu_k, used, far_rows,
+                mx, win_left, rel_ext, pack_gqa, True, False, 0, "varlen_b1",
+                doc_start=doc_start, partb_fused=partb_fused, need_bwd=need_bwd,
             )
-            return out, lse, lse_hn, False
-        assert far_rows is not None
-        lse_ft = lse_f.t()
-        lse_t = torch.logaddexp(lse, lse_ft)
-        o_m = out.float() * torch.exp(lse - lse_t)[..., None] + o_f.float() * torch.exp(lse_ft - lse_t)[..., None]
-        out = torch.where(far_rows[:, None, None], o_m.to(q.dtype), out)
-        lse = torch.where(far_rows[:, None], lse_t, lse)
-        return out, lse, None, False
+            s1_ret = True
+        else:
+            out, lse, lse_bwd = _exec_inplace_fwd(
+                fa, band_fwd_fn, band_args, q, k, v, cu_q, cu_k, used, far_rows,
+                mx, win_left, rel_ext, pack_gqa, False, False, 0, "stock",
+                doc_start=doc_start, partb_fused=partb_fused, need_bwd=need_bwd,
+            )
+            s1_ret = False
+        if return_4tuple:
+            return out, lse, lse_bwd, s1_ret
+        return (out, lse, lse_bwd) if return_lse_bwd else (out, lse)
 
-    single_slice = bool(need_bwd and ENABLE_SINGLE_SLICE and cu_k.numel() == 2 and q.shape[0] > rel_ext)
-    dual_stream, sm_margin, b1_mode = _pick_inplace_fwd_plan(
-        fa, band_fwd_fn, band_args, q, k, v, cu_q, cu_k, used, far_rows, mx, win_left, rel_ext, pack_gqa, single_slice,
-        part_b=part_b, doc_start=doc_start, need_bwd=need_bwd,
-    )
-    out, lse, lse_hn = _exec_inplace_fwd(
+    if _FORCE_EXEC_FOR_TEST and not q.is_cuda:
+        dual_stream, sm_margin, b1_mode = False, 0, ("b1_4d" if (single_slice and q.shape[2] <= 64 and need_bwd) else "varlen_b1")
+    else:
+        dual_stream, sm_margin, b1_mode = _pick_inplace_fwd_plan(
+            fa, band_fwd_fn, band_args, q, k, v, cu_q, cu_k, used, far_rows, mx, win_left, rel_ext, pack_gqa, single_slice,
+            doc_start=doc_start, partb_fused=partb_fused, need_bwd=need_bwd,
+        )
+    out, lse, lse_bwd = _exec_inplace_fwd(
         fa, band_fwd_fn, band_args, q, k, v, cu_q, cu_k, used, far_rows,
         mx, win_left, rel_ext, pack_gqa, single_slice, dual_stream, sm_margin, b1_mode,
-        part_b=part_b, doc_start=doc_start, need_bwd=need_bwd,
+        doc_start=doc_start, partb_fused=partb_fused, need_bwd=need_bwd,
     )
-    return out, lse, lse_hn, single_slice
+    if return_4tuple:
+        return out, lse, lse_bwd, single_slice
+    return (out, lse, lse_bwd) if return_lse_bwd else (out, lse)
 
 
 def full_q_sink_rel_proj(
