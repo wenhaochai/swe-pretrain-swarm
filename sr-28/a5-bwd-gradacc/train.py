@@ -863,6 +863,14 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            tmp_store_dir = None
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+            dist.destroy_process_group()
     finally:
         if loader is not None:
             loader.stop()
@@ -872,13 +880,8 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

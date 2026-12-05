@@ -42,6 +42,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -738,9 +739,19 @@ def main():
         ref_losses_gpu: list[torch.Tensor] = []
         ref_max_ms: list[float] = []
         if device.type == "cuda" and not is_smoke_lane:
+            u_err = torch.zeros(1, dtype=torch.int32, device=device)
             if rank == 0:
-                unit_report = SR28B.run_gpu_sm90_unit_tests(device)
-                print("SR28_UNIT_PRE", json.dumps(unit_report), flush=True)
+                try:
+                    unit_report = SR28B.run_gpu_sm90_unit_tests(device)
+                    print("SR28_UNIT_PRE", json.dumps(unit_report), flush=True)
+                except Exception:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+                    u_err.fill_(1)
+            if world > 1:
+                dist.broadcast(u_err, src=0)
+            if int(u_err.item()) != 0:
+                raise RuntimeError("rank-0 run_gpu_sm90_unit_tests failed; see traceback above")
             if world > 1:
                 dist.barrier()
 
@@ -1027,6 +1038,15 @@ def main():
                 for lr_item in final_report["ladder_abba_8gpu"]:
                     print("SR28_LADDER", json.dumps(lr_item), flush=True)
                 print("===== END sr-28 A5-Part-A FINAL REPORT =====", flush=True)
+
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            tmp_store_dir = None
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+            dist.destroy_process_group()
     finally:
         if loader is not None:
             loader.stop()
@@ -1036,13 +1056,8 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

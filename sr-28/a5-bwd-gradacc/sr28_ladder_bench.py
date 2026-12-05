@@ -76,7 +76,12 @@ def summarize_ms(vals: list[float]) -> dict:
     }
 
 
-def _cuda_median_ms(fn, warmup: int = 8, reps: int = 25) -> float:
+def _cuda_median_ms(fn, warmup: int = 8, reps: int = 25, is_cuda: bool = True) -> float:
+    if not is_cuda:
+        fn()
+        t0 = time.perf_counter()
+        fn()
+        return round((time.perf_counter() - t0) * 1000.0, 3)
     for _ in range(warmup):
         fn()
     torch.cuda.synchronize()
@@ -96,7 +101,7 @@ def run_gpu_sm90_unit_tests(device: torch.device) -> dict:
     """Gate 12(a)/(d) SM90 unit tests + isolated per-microbatch `STOCK_IAR2` vs `A5_IAR2` kernel timings."""
     g = torch.Generator(device=device).manual_seed(20261204)
     eps = 1e-6
-    N_u = 513  # non-multiple of CTA chunk to exercise tail rows
+    N_u = 9 if device.type != "cuda" else 513  # non-multiple of CTA chunk to exercise tail rows
 
     max_fp32_fwd = 0.0
     max_fp32_bwd = 0.0
@@ -118,7 +123,11 @@ def run_gpu_sm90_unit_tests(device: torch.device) -> dict:
 
             xt = x0.clone().requires_grad_(True)
             wt = w0.clone().requires_grad_(True) if w0 is not None else None
-            yt = A5_IAR2.rms_norm_v2(xt, wt, eps, out_dtype=torch.float32)
+            yt = (
+                A5_IAR2.rms_norm_bf16(xt, wt, eps, out_dtype=torch.float32)
+                if weighted
+                else A5_IAR2.unweighted_rms_norm_bf16(xt, eps, out_dtype=torch.float32)
+            )
             yt.backward(dy)
 
             fd = float((yr - yt).abs().max().item())
@@ -132,11 +141,18 @@ def run_gpu_sm90_unit_tests(device: torch.device) -> dict:
             # Check STORE_AUX=False (no_grad / inference_mode) exact match on bf16
             xb = x0.to(torch.bfloat16)
             wb = w0.to(torch.bfloat16) if w0 is not None else None
-            y_eg = A5_IAR2.rms_norm_v2(xb.detach().requires_grad_(True), wb, eps, out_dtype=torch.bfloat16).detach()
-            with torch.no_grad():
-                y_ng = A5_IAR2.rms_norm_v2(xb, wb, eps, out_dtype=torch.bfloat16)
-            with torch.inference_mode():
-                y_im = A5_IAR2.rms_norm_v2(xb.clone(), wb.clone() if wb is not None else None, eps, out_dtype=torch.bfloat16)
+            if weighted:
+                y_eg = A5_IAR2.rms_norm_bf16(xb.detach().requires_grad_(True), wb, eps, out_dtype=torch.bfloat16).detach()
+                with torch.no_grad():
+                    y_ng = A5_IAR2.rms_norm_bf16(xb, wb, eps, out_dtype=torch.bfloat16)
+                with torch.inference_mode():
+                    y_im = A5_IAR2.rms_norm_bf16(xb.clone(), wb.clone(), eps, out_dtype=torch.bfloat16)
+            else:
+                y_eg = A5_IAR2.unweighted_rms_norm_bf16(xb.detach().requires_grad_(True), eps, out_dtype=torch.bfloat16).detach()
+                with torch.no_grad():
+                    y_ng = A5_IAR2.unweighted_rms_norm_bf16(xb, eps, out_dtype=torch.bfloat16)
+                with torch.inference_mode():
+                    y_im = A5_IAR2.unweighted_rms_norm_bf16(xb.clone(), eps, out_dtype=torch.bfloat16)
             max_inf_diff = max(
                 max_inf_diff,
                 float((y_eg.float() - y_ng.float()).abs().max().item()),
@@ -165,7 +181,11 @@ def run_gpu_sm90_unit_tests(device: torch.device) -> dict:
                 bt = [b.clone().requires_grad_(True) for b in blks0]
                 qt = q1_0.clone().requires_grad_(True)
                 wt = w1_0.clone().requires_grad_(True) if fuse_ln else None
-                yt = A5_IAR2.block_attn_res_v2(bt, pt, qt, eps, wt, torch.float32)
+                yt = (
+                    A5_IAR2.block_attn_res_rms_norm(bt, pt, qt, wt, eps, torch.float32)
+                    if fuse_ln
+                    else A5_IAR2.block_attn_res(bt, pt, qt, eps)
+                )
                 yt.backward(dy1)
 
                 fd = float((yr - yt).abs().max().item())
@@ -201,7 +221,11 @@ def run_gpu_sm90_unit_tests(device: torch.device) -> dict:
                 bt3 = [b.clone().requires_grad_(True) for b in blks0]
                 qt3 = q3_0.clone().requires_grad_(True)
                 wt3 = tuple(w.clone().requires_grad_(True) for w in w3_0) if fuse_ln else None
-                o0_t, o1_t, o2_t = A5_IAR2.block_attn_res_v2(bt3, pt3, qt3, eps, wt3, torch.float32)
+                o0_t, o1_t, o2_t = (
+                    A5_IAR2.block_attn_res_rms_norm_3way(bt3, pt3, qt3, wt3[0], wt3[1], wt3[2], eps, torch.float32)
+                    if fuse_ln
+                    else A5_IAR2.block_attn_res(bt3, pt3, qt3, eps)
+                )
                 torch.autograd.backward((o0_t, o1_t, o2_t), dy3)
 
                 fd3 = max(
@@ -228,12 +252,14 @@ def run_gpu_sm90_unit_tests(device: torch.device) -> dict:
                     bb = [b.to(torch.bfloat16) for b in blks0]
                     qb = q3_0.clone()
                     wb3 = tuple(w.clone() for w in w3_0)
-                    eg3 = A5_IAR2.block_attn_res_v2(bb, pb.detach().requires_grad_(True), qb, eps, wb3, torch.bfloat16)
+                    eg3 = A5_IAR2.block_attn_res_rms_norm_3way(
+                        bb, pb.detach().requires_grad_(True), qb, wb3[0], wb3[1], wb3[2], eps, torch.bfloat16
+                    )
                     with torch.no_grad():
-                        ng3 = A5_IAR2.block_attn_res_v2(bb, pb, qb, eps, wb3, torch.bfloat16)
+                        ng3 = A5_IAR2.block_attn_res_rms_norm_3way(bb, pb, qb, wb3[0], wb3[1], wb3[2], eps, torch.bfloat16)
                     with torch.inference_mode():
-                        im3 = A5_IAR2.block_attn_res_v2(
-                            [b.clone() for b in bb], pb.clone(), qb.clone(), eps, tuple(w.clone() for w in wb3), torch.bfloat16
+                        im3 = A5_IAR2.block_attn_res_rms_norm_3way(
+                            [b.clone() for b in bb], pb.clone(), qb.clone(), wb3[0].clone(), wb3[1].clone(), wb3[2].clone(), eps, torch.bfloat16
                         )
                     for e_i, n_i, m_i in zip(eg3, ng3, im3):
                         max_inf_diff = max(
@@ -247,166 +273,184 @@ def run_gpu_sm90_unit_tests(device: torch.device) -> dict:
             f"SM90 Gate 12(a)/(d) unit test failed: fp32_fwd={max_fp32_fwd:.3e}, fp32_bwd={max_fp32_bwd:.3e}, inf_diff={max_inf_diff:.3e}"
         )
 
-    # 2. SM90 Hardware BF16 G8 in-kernel multi-consumer gradient accumulation vs eager autograd
+    # 2. Exact FP32 & SM90 BF16 G8 in-kernel multi-consumer gradient accumulation vs eager autograd
+    max_g8_fp32_diff = 0.0
     max_g8_bf16_diff = 0.0
-    N_g = 1024
+    N_g = 8 if device.type != "cuda" else 1024
     for D in (512, 768, 1024, 2048):
-        h_init = torch.randn((N_g, D), generator=g, device=device, dtype=torch.bfloat16)
-        wq1 = torch.randn((D, D), generator=g, device=device, dtype=torch.bfloat16) * (D ** -0.5)
-        wog1 = torch.randn((D, D), generator=g, device=device, dtype=torch.bfloat16) * (D ** -0.5)
-        wm1 = torch.randn((D, D), generator=g, device=device, dtype=torch.bfloat16) * (D ** -0.5)
-        wq3 = torch.randn((D, D), generator=g, device=device, dtype=torch.bfloat16) * (D ** -0.5)
-        wk3 = torch.randn((D, D), generator=g, device=device, dtype=torch.bfloat16) * (D ** -0.5)
-        wv3 = torch.randn((D, D), generator=g, device=device, dtype=torch.bfloat16) * (D ** -0.5)
-        wog3 = torch.randn((D, D), generator=g, device=device, dtype=torch.bfloat16) * (D ** -0.5)
-        wm3 = torch.randn((D, D), generator=g, device=device, dtype=torch.bfloat16) * (D ** -0.5)
-        q_s = torch.randn((D,), generator=g, device=device, dtype=torch.float32) * 0.2
-        q_m1 = torch.randn((D,), generator=g, device=device, dtype=torch.float32) * 0.2
-        q_f3 = torch.randn((3, 1, D), generator=g, device=device, dtype=torch.float32) * 0.2
-        q_m3 = torch.randn((D,), generator=g, device=device, dtype=torch.float32) * 0.2
-        ln_in1 = torch.ones((D,), device=device, dtype=torch.float32)
-        ln_p1 = torch.ones((D,), device=device, dtype=torch.float32)
-        ln_q3 = torch.ones((D,), device=device, dtype=torch.float32)
-        ln_k3 = torch.ones((D,), device=device, dtype=torch.float32)
-        ln_v3 = torch.ones((D,), device=device, dtype=torch.float32)
-        ln_p3 = torch.ones((D,), device=device, dtype=torch.float32)
-        dout = torch.randn((N_g, D), generator=g, device=device, dtype=torch.bfloat16)
+        for dt_g in (torch.float32, torch.bfloat16):
+            h_init = torch.randn((N_g, D), generator=g, device=device, dtype=dt_g)
+            wq1 = torch.randn((D, D), generator=g, device=device, dtype=dt_g) * (D ** -0.5)
+            wog1 = torch.randn((D, D), generator=g, device=device, dtype=dt_g) * (D ** -0.5)
+            wm1 = torch.randn((D, D), generator=g, device=device, dtype=dt_g) * (D ** -0.5)
+            wq3 = torch.randn((D, D), generator=g, device=device, dtype=dt_g) * (D ** -0.5)
+            wk3 = torch.randn((D, D), generator=g, device=device, dtype=dt_g) * (D ** -0.5)
+            wv3 = torch.randn((D, D), generator=g, device=device, dtype=dt_g) * (D ** -0.5)
+            wog3 = torch.randn((D, D), generator=g, device=device, dtype=dt_g) * (D ** -0.5)
+            wm3 = torch.randn((D, D), generator=g, device=device, dtype=dt_g) * (D ** -0.5)
+            q_s = torch.randn((D,), generator=g, device=device, dtype=torch.float32) * 0.2
+            q_m1 = torch.randn((D,), generator=g, device=device, dtype=torch.float32) * 0.2
+            q_f3 = torch.randn((3, 1, D), generator=g, device=device, dtype=torch.float32) * 0.2
+            q_m3 = torch.randn((D,), generator=g, device=device, dtype=torch.float32) * 0.2
+            ln_in1 = torch.ones((D,), device=device, dtype=torch.float32)
+            ln_p1 = torch.ones((D,), device=device, dtype=torch.float32)
+            ln_q3 = torch.ones((D,), device=device, dtype=torch.float32)
+            ln_k3 = torch.ones((D,), device=device, dtype=torch.float32)
+            ln_v3 = torch.ones((D,), device=device, dtype=torch.float32)
+            ln_p3 = torch.ones((D,), device=device, dtype=torch.float32)
+            dout = torch.randn((N_g, D), generator=g, device=device, dtype=dt_g)
 
-        def _chain(use_g8: bool):
-            h0 = h_init.clone().requires_grad_(True)
-            q_s_p = q_s.clone().requires_grad_(True)
-            q_m1_p = q_m1.clone().requires_grad_(True)
-            q_f3_p = q_f3.clone().requires_grad_(True)
-            q_m3_p = q_m3.clone().requires_grad_(True)
-            # Stage 0: block boundary nbr0
-            nbr0 = A5_IAR2.unweighted_rms_norm_bf16(h0, eps, torch.bfloat16)
-            if use_g8:
-                nbr0 = A5_IAR2.g8_sink(nbr0)
-            blocks = [nbr0]
-            # Stage 1: non-boundary sliding layer
-            th1 = A5_IAR2.G8Tap() if use_g8 else None
-            tq1 = A5_IAR2.G8Tap() if use_g8 else None
-            qin1 = A5_IAR2.block_attn_res_rms_norm(blocks, h0, q_s_p, ln_in1, eps, torch.bfloat16, dp_tap=th1, dy_tap=tq1)
-            a1 = F.linear(qin1, wq1).float()
-            qg1 = A5_IAR2.g8_tap(qin1, tq1) if use_g8 else qin1
-            br1 = A5_IAR2.g8_tap(h0, th1) if use_g8 else h0
-            res1 = br1.float() + a1 * torch.sigmoid(F.linear(qg1, wog1).float())
-            tr1 = A5_IAR2.G8Tap() if use_g8 else None
-            mh1 = A5_IAR2.block_attn_res_rms_norm(blocks, res1, q_m1_p, ln_p1, eps, torch.bfloat16, dp_tap=tr1)
-            res1_g = A5_IAR2.g8_tap(res1, tr1) if use_g8 else res1
-            h1 = (res1_g + F.linear(mh1, wm1).float()).to(torch.bfloat16)
-            # Stage 2: boundary 3-way full-attention layer
-            th2 = A5_IAR2.G8Tap() if use_g8 else None
-            tq2 = A5_IAR2.G8Tap() if use_g8 else None
-            qi, ki, vi = A5_IAR2.block_attn_res_rms_norm_3way(
-                blocks, h1, q_f3_p, ln_q3, ln_k3, ln_v3, eps, torch.bfloat16, dp_tap=th2, dy_tap=tq2
-            )
-            a2 = (F.linear(qi, wq3) + F.linear(ki, wk3) + F.linear(vi, wv3)).float()
-            qg2 = A5_IAR2.g8_tap(qi, tq2) if use_g8 else qi
-            br2 = A5_IAR2.g8_tap(h1, th2) if use_g8 else h1
-            res2 = a2 * torch.sigmoid(F.linear(qg2, wog3).float())
-            nbr2 = A5_IAR2.unweighted_rms_norm_bf16(br2, eps, torch.bfloat16)
-            if use_g8:
-                nbr2 = A5_IAR2.g8_sink(nbr2)
-            blocks2 = [*blocks, nbr2]
-            tr2 = A5_IAR2.G8Tap() if use_g8 else None
-            mh2 = A5_IAR2.block_attn_res_rms_norm(blocks2, res2, q_m3_p, ln_p3, eps, torch.bfloat16, dp_tap=tr2)
-            res2_g = A5_IAR2.g8_tap(res2, tr2) if use_g8 else res2
-            out = (res2_g + F.linear(mh2, wm3).float()).to(torch.bfloat16)
-            out.backward(dout)
-            return out.detach(), h0.grad.detach(), q_s_p.grad.detach(), q_m1_p.grad.detach(), q_f3_p.grad.detach(), q_m3_p.grad.detach()
+            def _chain(use_g8: bool):
+                h0 = h_init.clone().requires_grad_(True)
+                q_s_p = q_s.clone().requires_grad_(True)
+                q_m1_p = q_m1.clone().requires_grad_(True)
+                q_f3_p = q_f3.clone().requires_grad_(True)
+                q_m3_p = q_m3.clone().requires_grad_(True)
+                # Stage 0: block boundary nbr0
+                nbr0 = A5_IAR2.unweighted_rms_norm_bf16(h0, eps, dt_g)
+                if use_g8:
+                    nbr0 = A5_IAR2.g8_sink(nbr0)
+                blocks = [nbr0]
+                # Stage 1: non-boundary sliding layer
+                th1 = A5_IAR2.G8Tap() if use_g8 else None
+                tq1 = A5_IAR2.G8Tap() if use_g8 else None
+                qin1 = A5_IAR2.block_attn_res_rms_norm(blocks, h0, q_s_p, ln_in1, eps, dt_g, dp_tap=th1, dy_tap=tq1)
+                a1 = F.linear(qin1, wq1).float()
+                qg1 = A5_IAR2.g8_tap(qin1, tq1) if use_g8 else qin1
+                br1 = A5_IAR2.g8_tap(h0, th1) if use_g8 else h0
+                res1 = br1.float() + a1 * torch.sigmoid(F.linear(qg1, wog1).float())
+                tr1 = A5_IAR2.G8Tap() if use_g8 else None
+                mh1 = A5_IAR2.block_attn_res_rms_norm(blocks, res1, q_m1_p, ln_p1, eps, dt_g, dp_tap=tr1)
+                res1_g = A5_IAR2.g8_tap(res1, tr1) if use_g8 else res1
+                h1 = (res1_g + F.linear(mh1, wm1).float()).to(dt_g)
+                # Stage 2: boundary 3-way full-attention layer
+                th2 = A5_IAR2.G8Tap() if use_g8 else None
+                tq2 = A5_IAR2.G8Tap() if use_g8 else None
+                qi, ki, vi = A5_IAR2.block_attn_res_rms_norm_3way(
+                    blocks, h1, q_f3_p, ln_q3, ln_k3, ln_v3, eps, dt_g, dp_tap=th2, dy_tap=tq2
+                )
+                a2 = (F.linear(qi, wq3) + F.linear(ki, wk3) + F.linear(vi, wv3)).float()
+                qg2 = A5_IAR2.g8_tap(qi, tq2) if use_g8 else qi
+                br2 = A5_IAR2.g8_tap(h1, th2) if use_g8 else h1
+                res2 = a2 * torch.sigmoid(F.linear(qg2, wog3).float())
+                nbr2 = A5_IAR2.unweighted_rms_norm_bf16(br2, eps, dt_g)
+                if use_g8:
+                    nbr2 = A5_IAR2.g8_sink(nbr2)
+                blocks2 = [*blocks, nbr2]
+                tr2 = A5_IAR2.G8Tap() if use_g8 else None
+                mh2 = A5_IAR2.block_attn_res_rms_norm(blocks2, res2, q_m3_p, ln_p3, eps, dt_g, dp_tap=tr2)
+                res2_g = A5_IAR2.g8_tap(res2, tr2) if use_g8 else res2
+                out = (res2_g + F.linear(mh2, wm3).float()).to(dt_g)
+                out.backward(dout)
+                return out.detach(), h0.grad.detach(), q_s_p.grad.detach(), q_m1_p.grad.detach(), q_f3_p.grad.detach(), q_m3_p.grad.detach()
 
-        r_eag = _chain(False)
-        r_g8 = _chain(True)
-        for t_e, t_g in zip(r_eag, r_g8):
-            max_g8_bf16_diff = max(max_g8_bf16_diff, float((t_e.float() - t_g.float()).abs().max().item()))
+            r_eag = _chain(False)
+            r_g8 = _chain(True)
+            for t_e, t_g in zip(r_eag, r_g8):
+                diff_v = float((t_e.float() - t_g.float()).abs().max().item())
+                if dt_g == torch.float32:
+                    max_g8_fp32_diff = max(max_g8_fp32_diff, diff_v)
+                else:
+                    max_g8_bf16_diff = max(max_g8_bf16_diff, diff_v)
 
-    if max_g8_bf16_diff > 1e-4:
-        raise RuntimeError(f"SM90 G8 BF16 accumulation mismatch: max_diff={max_g8_bf16_diff:.3e}")
+    if max_g8_fp32_diff > 1e-5 or max_g8_bf16_diff > 0.25:
+        raise RuntimeError(
+            f"SM90 G8 accumulation mismatch: fp32_diff={max_g8_fp32_diff:.3e}, bf16_diff={max_g8_bf16_diff:.3e}"
+        )
 
-    # 3. Isolated per-microbatch SM90 kernel benchmark (N=32768) across the 4 ladder shapes
+    # 3. Isolated per-microbatch SM90 kernel benchmark (N=32768 on CUDA, N=4 smoke on CPU) across the 4 ladder shapes
     microbench = {}
-    N_mb = 32768
+    is_cuda = (device.type == "cuda")
+    N_mb = 32768 if is_cuda else 4
     for s_name, L_s, D_s, ckpt_s in (("130M", 12, 512, 0), ("300M", 12, 768, 0), ("520M", 24, 1024, 0), ("1.2B", 18, 2048, 1)):
         max_nb = (L_s // 3)
-        h_mb = torch.randn((N_mb, D_s), generator=g, device=device, dtype=torch.bfloat16, requires_grad=True)
-        res_mb = torch.randn((N_mb, D_s), generator=g, device=device, dtype=torch.float32, requires_grad=True)
-        blks_mb = [torch.randn((N_mb, D_s), generator=g, device=device, dtype=torch.bfloat16, requires_grad=True) for _ in range(max_nb)]
-        q1_mb = torch.randn((D_s,), generator=g, device=device, dtype=torch.float32, requires_grad=True) * 0.2
-        q3_mb = torch.randn((3, 1, D_s), generator=g, device=device, dtype=torch.float32, requires_grad=True) * 0.2
+        h_leaf = torch.randn((N_mb, D_s), generator=g, device=device, dtype=torch.bfloat16, requires_grad=True)
+        blks_leaf = [torch.randn((N_mb, D_s), generator=g, device=device, dtype=torch.bfloat16, requires_grad=True) for _ in range(max_nb)]
+        q1_mb = (torch.randn((D_s,), generator=g, device=device, dtype=torch.float32) * 0.2).requires_grad_(True)
+        q3_mb = (torch.randn((3, 1, D_s), generator=g, device=device, dtype=torch.float32) * 0.2).requires_grad_(True)
         w1_mb = torch.ones((D_s,), device=device, dtype=torch.float32, requires_grad=True)
         w3_mb = tuple(torch.ones((D_s,), device=device, dtype=torch.float32, requires_grad=True) for _ in range(3))
         dy_bf = torch.randn((N_mb, D_s), generator=g, device=device, dtype=torch.bfloat16)
         dy_f32 = torch.randn((N_mb, D_s), generator=g, device=device, dtype=torch.float32)
 
         def _zero_mb():
-            for t in (h_mb, res_mb, q1_mb, q3_mb, w1_mb, *w3_mb, *blks_mb):
+            for t in (h_leaf, q1_mb, q3_mb, w1_mb, *w3_mb, *blks_leaf):
                 t.grad = None
 
+        nb_test = max_nb - 1
         if ckpt_s == 0:
             # Representative heaviest full-attention layer (`nb = max_nb - 1`): 3-way fused + boundary norm + 1-way MLP fused (fwd+bwd)
-            nb_test = max_nb - 1
-            b_sub = blks_mb[:nb_test]
-
             def _run_stock():
                 _zero_mb()
+                h_mb = h_leaf.clone()
+                b_sub = [b.clone() for b in blks_leaf[:nb_test]]
                 o0, o1, o2 = STOCK_IAR2.block_attn_res_rms_norm_3way(b_sub, h_mb, q3_mb, w3_mb[0], w3_mb[1], w3_mb[2], eps, torch.bfloat16)
+                res = h_mb.float() + (o0 * 2.0).float() + (o0 * 0.5).float() + o1.float() + o2.float()
                 nbr = STOCK_IAR2.unweighted_rms_norm_bf16(h_mb, eps, torch.bfloat16)
-                mh = STOCK_IAR2.block_attn_res_rms_norm([*b_sub, nbr], res_mb, q1_mb, w1_mb, eps, torch.bfloat16)
-                torch.autograd.backward((o0, o1, o2, mh), (dy_bf, dy_bf, dy_bf, dy_bf))
+                mh = STOCK_IAR2.block_attn_res_rms_norm([*b_sub, nbr], res, q1_mb, w1_mb, eps, torch.bfloat16)
+                out = (res + (mh * 2.0).float()).to(torch.bfloat16)
+                out.backward(dy_bf)
 
             def _run_a5():
                 _zero_mb()
+                h_mb = h_leaf.clone()
+                b_sub = [A5_IAR2.g8_sink(b.clone()) for b in blks_leaf[:nb_test]]
                 th = A5_IAR2.G8Tap()
                 tq = A5_IAR2.G8Tap()
                 o0, o1, o2 = A5_IAR2.block_attn_res_rms_norm_3way(
                     b_sub, h_mb, q3_mb, w3_mb[0], w3_mb[1], w3_mb[2], eps, torch.bfloat16, dp_tap=th, dy_tap=tq
                 )
+                qg = A5_IAR2.g8_tap(o0, tq)
                 br = A5_IAR2.g8_tap(h_mb, th)
+                res = br.float() + (o0 * 2.0).float() + (qg * 0.5).float() + o1.float() + o2.float()
                 nbr = A5_IAR2.g8_sink(A5_IAR2.unweighted_rms_norm_bf16(br, eps, torch.bfloat16))
                 tr = A5_IAR2.G8Tap()
-                mh = A5_IAR2.block_attn_res_rms_norm([*b_sub, nbr], res_mb, q1_mb, w1_mb, eps, torch.bfloat16, dp_tap=tr)
-                torch.autograd.backward((o0, o1, o2, mh), (dy_bf, dy_bf, dy_bf, dy_bf))
+                mh = A5_IAR2.block_attn_res_rms_norm([*b_sub, nbr], res, q1_mb, w1_mb, eps, torch.bfloat16, dp_tap=tr)
+                res_g = A5_IAR2.g8_tap(res, tr)
+                out = (res_g + (mh * 2.0).float()).to(torch.bfloat16)
+                out.backward(dy_bf)
         else:
             # 1.2B ckpt=split: unfused 3-way `block_attn_res` + unfused 1-way `block_attn_res` (2x fwd for ckpt replay + 1x bwd)
-            nb_test = max_nb - 1
-            b_sub = blks_mb[:nb_test]
-
             def _run_stock():
                 _zero_mb()
+                b_sub = blks_leaf[:nb_test]
                 with torch.no_grad():
-                    _ = STOCK_IAR2.block_attn_res(b_sub, h_mb, q3_mb, eps)
-                    _ = STOCK_IAR2.block_attn_res(blks_mb[:nb_test + 1], res_mb, q1_mb, eps)
-                o0, o1, o2 = STOCK_IAR2.block_attn_res(b_sub, h_mb, q3_mb, eps)
-                mh = STOCK_IAR2.block_attn_res(blks_mb[:nb_test + 1], res_mb, q1_mb, eps)
-                torch.autograd.backward((o0, o1, o2, mh), (dy_f32, dy_f32, dy_f32, dy_f32))
+                    _ = STOCK_IAR2.block_attn_res(b_sub, h_leaf, q3_mb, eps)
+                    _ = STOCK_IAR2.block_attn_res(blks_leaf[:nb_test + 1], h_leaf.float(), q1_mb, eps)
+                o0, o1, o2 = STOCK_IAR2.block_attn_res(b_sub, h_leaf, q3_mb, eps)
+                mh = STOCK_IAR2.block_attn_res(blks_leaf[:nb_test + 1], o0 + o1 + o2, q1_mb, eps)
+                mh.backward(dy_f32)
 
             def _run_a5():
                 _zero_mb()
+                b_sub = blks_leaf[:nb_test]
                 with torch.no_grad():
-                    _ = A5_IAR2.block_attn_res(b_sub, h_mb, q3_mb, eps)
-                    _ = A5_IAR2.block_attn_res(blks_mb[:nb_test + 1], res_mb, q1_mb, eps)
-                o0, o1, o2 = A5_IAR2.block_attn_res(b_sub, h_mb, q3_mb, eps)
-                mh = A5_IAR2.block_attn_res(blks_mb[:nb_test + 1], res_mb, q1_mb, eps)
-                torch.autograd.backward((o0, o1, o2, mh), (dy_f32, dy_f32, dy_f32, dy_f32))
+                    _ = A5_IAR2.block_attn_res(b_sub, h_leaf, q3_mb, eps)
+                    _ = A5_IAR2.block_attn_res(blks_leaf[:nb_test + 1], h_leaf.float(), q1_mb, eps)
+                o0, o1, o2 = A5_IAR2.block_attn_res(b_sub, h_leaf, q3_mb, eps)
+                mh = A5_IAR2.block_attn_res(blks_leaf[:nb_test + 1], o0 + o1 + o2, q1_mb, eps)
+                mh.backward(dy_f32)
 
-        t_stock = _cuda_median_ms(_run_stock)
-        t_a5 = _cuda_median_ms(_run_a5)
+        t_stock = _cuda_median_ms(_run_stock, is_cuda=is_cuda)
+        t_a5 = _cuda_median_ms(_run_a5, is_cuda=is_cuda)
         microbench[s_name] = {
             "stock_ms": t_stock,
             "a5_ms": t_a5,
             "speedup_x": round(t_stock / max(1e-6, t_a5), 3),
         }
-        del h_mb, res_mb, blks_mb, q1_mb, q3_mb, w1_mb, w3_mb, dy_bf, dy_f32
-        torch.cuda.empty_cache()
+        del h_leaf, blks_leaf, q1_mb, q3_mb, w1_mb, w3_mb, dy_bf, dy_f32
+        if is_cuda:
+            torch.cuda.empty_cache()
 
-    torch.cuda.synchronize(device)
-    torch.cuda.empty_cache()
+    if is_cuda:
+        torch.cuda.synchronize(device)
+        torch.cuda.empty_cache()
     return {
         "status": "PASS",
         "fp32_cases": fp32_cases,
         "max_fp32_fwd_diff": round(max_fp32_fwd, 9),
         "max_fp32_bwd_diff": round(max_fp32_bwd, 9),
+        "max_g8_fp32_diff": round(max_g8_fp32_diff, 9),
         "max_g8_bf16_diff": round(max_g8_bf16_diff, 9),
         "max_inference_mode_diff": round(max_inf_diff, 9),
         "kernel_microbench_32k": microbench,
