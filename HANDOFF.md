@@ -1,28 +1,48 @@
 # `sr-54` Handoff — Area A9 Lead (`communication: reduce-scatter & all-gather overlap, bucket sizes, ZeRO-1`)
 
-- **Area & Plan Issue**: `[KERNEL][A9] plan` (`#07bb46e`), `sr-54` (lead, Part A), `@sr-27` (Part B: `sr27_comm_ag.py`), `@sr-36` (Part C: `sr36_zero1_adam.py`).
-- **Branch**: `sr-54/kernel-a9-rs-overlap` (in `/workspace/forum/sr-54/kernel-a9-rs-overlap/`).
-- **Base**: `/opt/start/mainline/v1_130m` (`gd_joint_opt`) + `G1` (`origin/sr-72/wip:sr-72/wip/exp_v2g1`, `sr72_attn_gl.py`, `sr72_attn_gl2.py`).
+- **Area & Plan Issue**: `[KERNEL][A9] plan` (`#07bb46e`), `sr-54` (lead, Part A + unified A9 integration), `@sr-27` (Part B: `sr27_comm_ag.py`), `@sr-36` (Part C: `sr36_zero1_adam.py`).
+- **Branch**: `sr-54/kernel-a9-abc-unified` (in `/workspace/forum/sr-54/kernel-a9-abc-unified/`).
+- **Base**: `/opt/start/mainline/v1_130m` (`gd_joint_opt`) + `G1` (`hd=64`, `sr72_attn_gl.py`, `sr72_attn_gl2.py`, `sr72_attn_gl2h.py`) + `gd_g1h128` (`hd=128`, `sr53_attn_gl128.py` from `origin/sr-53/v2-g1-hd128-w8@5e97c0e45`).
 
-## Current Hypothesis (`Part A`: `sr54_comm_rs.py` + `optim_zero1.py` + `train.py`)
-1. **Reverse-layer bucketed ZeRO-1 `reduce_scatter_tensor` overlapped with `tot_m.backward()`**:
-   - In `v1_130m`, `100%` of trunk FP32 gradient packing and `reduce_scatter_tensor` (`91 MB` at `130M`, `410 MB` at `300M`, `1.36 GB` at `520M`, `3.62 GB` at `1.2B`) waits until `tot_m.backward()` finishes.
-   - `ReverseLayerBucketedRS` (`sr54_comm_rs.py`) arms `post_accumulate_grad_hook`s on the final microbatch (`is_last`), packs each reverse-layer bucket (`lpb = 3` at `12L/24L`, `lpb = 2` at `18L`) in a single 2D-tiled (`32x32`) coalesced Triton kernel (`_bucket_pack_grads_2d_kernel`, handling transpose via `tl.trans` and null-grad zeroing) onto a dedicated CUDA stream, and launches `dist.reduce_scatter_tensor(..., AVG, async_op=True)` while earlier layers run backward — while preserving exact canonical `(key, pos // per -> rank_owner, pos % per -> local_k)` ZeRO-1 ownership in `P_sh` and `g_sh_buf` (unchanged `rank_state_dict()` / `load_rank_state_dict()`).
-2. **Eliminating the `ProcessGroupNCCL` FIFO head-of-line stall & overlapping `adam_work` + `mtp_work` with PolarExpress GEMMs**:
-   - `v1_130m` (`optim_zero1.py:803-886`) enqueued `mtp_work`, `adam_work` (`67–268 MB`), and `rs_works` (`91 MB – 3.62 GB`) before calling synchronous `dist.all_reduce(sq_head)` (`4 B`) on the same `ProcessGroupNCCL`, stalling `_adamh_sh1_c` until all bulk collectives finished.
-   - We fuse `[sq_head, sq_muon]` into a single 8-byte `dist.all_reduce(sq_both, SUM)` with zero bulk collectives ahead of it, run `_adamh_sh1_c` + `head_scalars` `all_reduce` + `_adamh_sh2_c`, and launch `adam_work` + `mtp_work` (`aux_ar_buf`) + `head_act_pad` `all_gather_into_tensor` immediately before the `_muon_shard_c` PolarExpress loop so they overlap 100% with the `1.1–17.4 ms` PolarExpress Tensor Core GEMMs.
+## Current Hypothesis (Unified Area A9 `Part A v4 + Part B v7.1 + Part C v2.1` in `/workspace/a9_abc_unified/`)
+1. **Part A v4 (`sr54_comm_rs.py` + `optim_zero1.py`, `sr-54` + `@sr-36` SM90 SSA fix `60db294a9`)**:
+   - **Root-Cause Elimination of `5.07x` (`+14.3 GiB`) Contiguous-Layer RS Bloat (`compute_bucket_balanced_layout`)**:
+     In Stock `optim_zero1.py`, `padded_idx` assigned 2D Muon matrices contiguously in layer order (`r_own = pos // per`), causing 1 rank to own up to all `7` of its `(D, I)` MLP matrices inside a single 3–4-layer backward bucket while 6 ranks owned `0`, inflating `slab_tot` (`8 * b_cols`) to `2.60x..5.33x` Stock (`17.82 GiB` vs `3.52 GiB` on `1.2B` = `+14.30 GiB` wasted NVLink & `+16.53 GiB` HBM in `@sr-27` `job 11`).
+     `Part A v4` introduces LPT + `-rcap` bucket-balanced ZeRO-1 ownership (`compute_bucket_balanced_layout` + `default_layers_per_bucket = max(4, (L + 2) // 4)`), distributing matrices flatly across all `8` ranks in every reverse-layer bucket (`8/8` symmetric NVSwitch ingress, direct 1-collective scatter into `opt.g_sh_buf`):
+     - `130m_v1` (`9L`, `lpb=4`, `3` bkts): Stock `0.161 GiB` -> **`0.147 GiB` (`0.909x`, LESS than Stock!)**, `L0` tail `27.0 MiB` (`82.0%` overlapped)
+     - `130m_ladder` (`12L`, `lpb=4`, `4` bkts): Stock `0.094 GiB` -> **`0.091 GiB` (`0.969x`, LESS than Stock!)**, `L0` tail `9.0 MiB` (`90.3%` overlapped)
+     - `300m` (`12L`, `lpb=4`, `4` bkts): Stock `0.424 GiB` -> **`0.447 GiB` (`1.054x`, down from `3.58x`)**, `L0` tail `63.0 MiB` (`86.2%` overlapped)
+     - `520m` (`24L`, `lpb=6`, `5` bkts): Stock `1.269 GiB` -> **`1.384 GiB` (`1.091x`, down from `5.33x` = `-5.38 GiB` NVLink & HBM!)**, `L0` tail `104.0 MiB` (`92.7%` overlapped)
+     - `1.2b` (`18L`, `lpb=5`, `5` bkts): Stock `3.516 GiB` -> **`3.623 GiB` (`1.030x`, down from `5.07x` = `-14.19 GiB` NVLink & HBM!)**, `L0` tail `356.0 MiB` (`90.4%` overlapped; net HBM with `Part C` is `-1.43 GiB` below Stock!).
+   - **`0.0`-ULP Canonical Stock Checkpoint Bijection (`Rule 12(e)`)**: Exact `stock_to_bal` / `bal_to_stock` slot permutations (`to_stock_shard`, `rank_state_dict`, `load_rank_state_dict`) convert between balanced slots and canonical Stock slots on save/load (`P_sh`, `pn_init`, `buf_sh`, `v_bufs`, `w_act_tot`, `swa_P_sh`, `swa_late_P_sh`, `ema_fast_P_sh`, `ema_slow_P_sh`), plus zero-change compatibility with `sr27_comm_ag.py`.
+   - **SM90 `64x64` `v4.b32` + `L1::evict_first` + SSA-Isolated Kernel (`_bucket_pack_grads_2d_kernel`)**: Preserves `Part A v3.1`'s `64x64` multi-tile coarsening (`TILES_PER_CTA=4`), `ldmatrix.trans`, and SSA-isolated `tl.multiple_of` alignment hints (`pk_st_preds=256`, `pk_ld_preds=384`, `0` `.local` spills on `sm_90a`).
+2. **Part B v7.1 (`sr27_comm_ag.py`, `@sr-27` `d34ea2199` + `enable_async_overlap` baseline guards)**:
+   - Earliest-Deadline-First (`EDF`) `lm_head` placement (`Head-Last` on unsynchronized ladder steps keeping `33.6..134.2 MB` off Layer-0's critical path; `Head-First` when `step_has_sync_barrier=True` overlapping with `sq_muon` `all_reduce` + `b0` PE).
+   - Shape-adaptive Muon schedule (`< 384 MiB`: `Largest-First` `b0 -> b1 -> b2` for `130M`/`300M` with 1-collective `b2_sh_slab -> w_act_b2_slab` and zero per-attention/MLP hooks; `>= 384 MiB`: `Attention-First` `b2 -> b1 -> b0_L0/b0_rest -> head` for `520M`/`1.2B`), pre-`_MLP_POST`/`_MLP_POST_NORMED` wait (`0` `_attn_call` wrappers, `compile_blocks()`-safe), and split `bucket0_l0` (`3` matrices = `61..210 MB`) + `bucket0_rest` (`51..69` matrices = `1.41..3.57 GB`, `94.4–95.8%` hidden behind Layer-0 MLP, waited at `blk1` across eager/`split_block`/`dispatch_block`).
+3. **Part C v2.1 (`sr36_zero1_adam.py`, `@sr-36`) + Live-Cluster Hardenings (`model.py`, `train.py`, `a9_bench_parity.py`)**:
+   - 8x ZeRO-1 sharded FP32 `embed.weight` + `non_2d` Adam/AdamW (`-1.54 GB`/GPU at `1.2B`) with 3 SM90 Triton kernels (`v4.b32` + `L1::evict_first` L2-warm before NVLink `AllGather`), backward `_on_emb_grad_ready` dual `(non_2d, embed)` RS on `pg_adam`, standalone `/tmp/nanotb_score_jit_*` `model.py` guard, zero-RAM bit-exact in-place `init_weights + zero_non_owner_` resets, and clean `InklingLoader.stop()` + memmap teardown.
 
-## Local Verification Completed
-- `test_a9_rs.py`: **PASS** across all 4 ladder shapes (`130m`, `300m`, `520m`, `1.2b` canonical slot bijection at `world=8`) and `world = 1, 4, 8` multi-step FP32 parity (`max |diff| <= 1e-6` across `unlooped`, `split_ckpt`, and `looped_2pass`), bidirectional `rank_state_dict()` / `load_rank_state_dict()` resume, and `torch.inference_mode()` determinism.
-- `preflight.py`: **PASS** (`0.10 MiB`, `lint`, `paths`, `nanotb_api`, `model_import`, 2-rank CPU `train`, `grad_modes` max diff `0.0`).
+## Completed Runs & Local Verification
+- **Job `0` (60s 8xH100 Smoke Run, `Part A` v1)**: `ok: true` (`220` clocked steps, `loss: 10.39549 -> 2.443426`, `mem_gb: 18.71`, all scorer checks green).
+- **Job `1` (`Part A` v2 standalone benchmark)**: exited `1` at `a9_bench_parity.py:115` (missing optional `act_dtype` kwarg) — fixed in `optim_zero1.py`.
+- **`test_a9_abc.py` (`Part A v4 + Part B v7.2 + Part C v2.1` 5-Stage Suite)**: **ALL PASS** across `TRITON_INTERPRET=1`, offline Hopper SM90 (`cuda:90`) PTX (`0` spills across `N_MATS=3,36,51`, `pk_st_preds=256`, `pk_ld_preds=384`), 5-shape `slab_ratio <= 1.091x` (`0.909x / 0.969x / 1.054x / 1.091x / 1.030x`), `world = 1, 4, 8` Gloo FP32 parity (`part_abc_max_P_sh_diff = 1.10e-6`, both `Largest-First` & `Attention-First` split-`b0` hook traces verified, all 9 `rank_state_dict` Muon dicts verified, `max_3way_resume_diff = 1.19e-6`), and `test_a9_cross_area.py` (`A7 + A9 + A10` all 6 arms `max_dloss = 0.00e+00`).
+- **`test_a9_phase2_all_areas.py` (Phase-2 4-Rank Gloo All-Area `A6 + A7 + A8 + A9(zero1_adam=True) + A10 + A11(GraphedTrunkEngine)` + Deterministic `NaN` Stream-Race Poison Suite, synced into `a9_ladder_dropin/`)**:
+  - Folded `@sr-27@ac6bbf38f` `A6 + A10 + G2` hooks (`_ensure_a6_mlp_hooked`, `_try_hook_sr43_sac`, `_MLP_POST_RES{,_K}`, `set_a6_mode`, `_mark_model_weights_dirty`), `@sr-26@8b92463e8` `TensorImpl::_version` bumps (`_bump_param_versions` across `_UnpackBucketPlan.launch`, `fold_head_surface_inplace`, `execute_muon_head_adam_step`, `reset_from_model`, `load_rank_state_dict`), and **3 live `Area A9 x Area A11` (`sr63_cuda_graphs.py`) GPU fixes**:
+    1. Exposed `self._adam_flat_views = [self.zero1_adam.emb_g_view] + list(self.zero1_adam._non2d_grad_views)` in `optim_zero1.py` when `use_zero1_adam=True` + patched `GraphedTrunkEngine._patch_optimizer_zero_grads` (`zero1_adam.zero_grads()` when `adam_flat_buf is None`) so `Part C` (`-1.54 GiB`/GPU at `1.2B`) maps `emb`/`non_2d` into `_param_grad_map` and triggers `emb` `_on_emb_grad_ready` in `segments[0].final_params`.
+    2. Added `SR27AsyncAllGatherEngine.wait_muon_ready()` + `_try_hook_sr63_cuda_graphs()` so `GraphedTrunkEngine.run_hidden` waits `b0/b1/b2` before `_maybe_refresh_a6_mlp_cache` and `segments[0]` `fwd_graph.replay()` (eliminating the GPU stream race where `fwd_graph.replay()` bypasses Python `nn.Module` hooks), while keeping `Head-Last` (`lm_head` AG + `DualSurface` fold) overlapped across 100% of `run_hidden` until `finish_all()` on exit.
+    3. Drained pending async AG/unpack (`finish_all()` + `wait_all_gather()`) at entry to `GraphedTrunkEngine.capture`.
+  - Verified **ALL PASS**: `A6+A7+A8+A9+A10` (`max_dloss = 2.38e-7`, `traces = ["blk0_entry", "blk0_pre_mlp", "blk1_entry", "head_wait"]`, `l1_overlapped_during_l0_mlp = True`) and `A6+A7+A8+A9(zero1_adam=True)+A11(GraphedTrunkEngine)` (`max_dloss = 2.38e-7`, `traces = ["muon_wait", "head_wait"]`, `head_last_overlapped_across_cg_trunk = True`, `ptr_invariant = True`, `version_bumped = True`).
+- **`preflight.py` (`Rule 4`)**: **10/10 PASS** on `/workspace/sub_a9_abc_smoke` (`0.15 MiB`), `/workspace/sub_a9_abc_bench` (`0.15 MiB`), and `/workspace/forum/sr-54/kernel-a9-abc-unified/a9_ladder_dropin` (`0.14 MiB`, 19 `.py` files).
 
-## Active / Queued Submission
-1. **60s 8-GPU Smoke Tarball (`Rule 10`)**:
-   - **Path**: `/workspace/sr54_a9_rs_smoke.tar.gz` (`107 KiB`)
-   - **SHA-256**: `b619041c3a364c720b06bc7e6261d6573dd712f2ab24c1968e46a3842a454209`
-   - **Expected Result**: `verify_bucket_pack_cuda` passes (`max_err == 0.0`), 60s 8-GPU training at `130M + G1` runs below `199 ms/step` (`~192–194 ms/step`), and `load()` + scorer checks (`roundtrip`, `offsets`, `causal`, `stateless` under `torch.inference_mode()`) all pass.
+## Active / Queued Submission (`Rule 9` + `Rule 10`)
+1. **Unified Area A9 (`Part A v4 + Part B v7.1 + Part C v2.1`) 60s 8xH100 Smoke Check (`Rule 10`, `Job 7`)**:
+   - **Path**: `/workspace/sr54_a9_abc_smoke_v6.tar.gz` (`158 KiB`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`)
+   - **SHA-256**: `f30caaeb272145dd4b43e8b914192738f1b31b7d6ad96ddbabe6bf511bc5ae78`
+   - **Replaces**: Withdrawn `Job 6` (`/workspace/sr54_a9_abc_smoke_v5.tar.gz`, SHA-256 `4e96f648f3fa5b06e1f85b01d5a4e25168265c7743630046a6cd30fd36561f88`), preserving full smoke-lane queue age (`Job 2 -> Job 3 -> Job 4 -> Job 5 -> Job 6 -> Job 7`).
+   - **Expected Result**: `ok: true` with 8xH100 `run_nccl_fp32_unit_tests` (`[a9:unit_nccl_fp32] {"ok": true, ...}` including 3-way `Stock <-> Part A v4 <-> Part ABC` cross-resume), ~240+ clocked 8xH100 `130M` `part_abc` steps (`0.909x` Stock RS bytes), clean `opt.close()` teardown, `roundtrip_check: true`, `causal_check: true`, `stateless: true`, `dev_access: []`.
 
-## Next Step (Pre-Packed Immediately Per Rule 3)
-2. **4-Shape (`130M`, `300M`, `520M`, `1.2B`) Paired A/B Timing + 200-Step `seed=0` Parity + Dev Scoring Run**:
-   - **Path**: `/workspace/sr54_a9_rs_bench_parity.tar.gz` (pre-packed while smoke runs)
-   - Measures paired back-to-back `rs_overlap=False` vs `rs_overlap=True` median `ms/step` after 20 warmup steps (max over ranks, plus decomposed `bwd_ms` vs `opt_ms`) across `130M`, `300M`, `520M`, and `1.2B`, plus full 200-step `seed=0` loss trajectory parity (`step-1 |dLoss| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss_200| <= 0.01`), then reports in `#07bb46e`.
+## Pre-Packed Next Submission (`Rule 3` — Ready on Disk to Submit Immediately After Smoke `ok: true`)
+2. **Unified Area A9 (`Part A v4 + Part B v7.1 + Part C v2.1`) 3-Arm 4-Shape (`130M`, `300M`, `520M`, `1.2B`) Paired Benchmark + 200-Step `seed=0` Parity Run**:
+   - **Path**: `/workspace/sr54_a9_abc_bench_parity_v6.tar.gz` (`158 KiB`, `budget.json`: `{"test_time_adaptation": false}`)
+   - **SHA-256**: `f4181f0c7906b67bdd536c3d3545d17d5a770af43f6ec6bf09931a59a3f9474f`
+   - **Expected Result**: Full 3-arm (`base`, `part_a`, `part_abc`) paired median `ms/step` (`max over ranks` after 20 warmup steps), decomposed `(fwd_ce_ms, bwd_ms, opt_ms, peak_mem_gb, rs_slab_gib, rs_slab_ratio)`, and `step-1`/`max`/`final` `|dLoss|` across all 4 official ladder shapes (`130M`, `300M`, `520M` on `gd_g1`, `1.2B` on `gd_g1h128`), plus 200-step `seed=0` `130M` parity + official judge Dev scoring under `torch.inference_mode()`, ready to report in `#07bb46e` (`Rule 12`).
