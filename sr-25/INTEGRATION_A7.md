@@ -24,7 +24,8 @@ if device.type == "cuda":
 fused_mtp_opt = MK.FusedMTPAdamW(mtp_mod, mtp_params, mtp_flat_buf, mtp_opt)  # pre-allocates states pre-step-1
 _mtp_buf_dirty = [False]
 mtp_works: list = []
-# (On checkpoint resume: after mtp_mod.load_state_dict & mtp_opt.load_state_dict -> fused_mtp_opt.sync_from_torch_opt())
+# (After zero_lr=True compile warmup reset: mtp_mod.head2._bf16_ver = mtp_mod.head3._bf16_ver = None; fused_mtp_opt = MK.FusedMTPAdamW(...); mtp_flat_buf.zero_(); _mtp_buf_dirty[0] = False)
+# (On checkpoint resume: after mtp_mod.load_state_dict & mtp_opt.load_state_dict -> fused_mtp_opt.sync_from_torch_opt(); mtp_flat_buf.zero_(); _mtp_buf_dirty[0] = False)
 # (On checkpoint save: before mtp_opt.state_dict() -> fused_mtp_opt.sync_to_torch_opt())
 mtp_ws = CK.DenseBF16CEWorkspace(
     chunk=2 * mtp_cap_micro, vocab=ctok.vocab_size, hidden=mcfg["hidden"],
@@ -62,7 +63,11 @@ e_step_all = None
 emb_stride_step = 0
 if mtp_active and micro_inputs and micro_inputs[0][13] is not None and micro_inputs[0][13].numel() > 0:
     emb_stride_step = int(micro_inputs[0][13].numel())
-    tok_ids_step = mtp_prep_ws.tok_emb_ids_all.view(-1)[: n_micro * emb_stride_step]
+    tok_ids_step = (
+        mtp_prep_ws.tok_emb_ids_all.view(-1)[: n_micro * emb_stride_step]
+        if (mtp_prep_ws.tok_emb_ids_all is not None and micro_inputs[0][13].data_ptr() == mtp_prep_ws.tok_emb_ids_all.data_ptr())
+        else torch.cat([mi[13] for mi in micro_inputs], dim=0)
+    )
     e_step_all = LEX.embed(tok_ids_step, model.embed.weight.detach(), model.surface_rows)  # -256 MiB vs compose_vocab
 
 W_det = None
@@ -114,7 +119,8 @@ if mtp_active:
 - **6-Way, 8-Way, & Full 12-of-12 Campaign Areas (`A1..A12`) Phase-2 Super-Stack Execution-Verified**:
   - **6-Way (`A5 + A6 + A7 + A8 + A9 + A11`, `checkpoint_loop=False`)**: 4 multi-microbatch 2-rank DDP training steps (`n_micro = 2`) + Spec 8.2 `torch.inference_mode()` `export_folded_eval_state_dict`: **`d_losses = [0.0, 4.77e-7, 4.77e-7, 4.77e-7]`**, `d_head = 7.97e-7`, `d_trunk = 8.09e-6`, `d_emb = 1.97e-5`, `d_eval_logits = 5.07e-5`, `grad_modes_diff = 0.0`.
   - **8-Way (`A4 + A5 + A6 + A7 + A8 + A9 + A10 [sac_mm/split] + A11`, `checkpoint_loop=True`)**: 4 multi-microbatch 2-rank DDP training steps (`n_micro = 2`) + Spec 8.2 `torch.inference_mode()`: **`d_losses = [0.0, 0.0, 0.0, 9.54e-7]`** (`0.0` exact on steps 1–3, `2` FP32 ULPs on step 4!), `d_head = 4.32e-7`, `d_trunk = 6.90e-6`, `d_emb = 1.67e-5`, `grad_modes_diff = 0.0`.
-  - **Full 12-of-12 (`A1 + A2 [sr-53/a2-joint] + A3 v3 [sr-20/a3_v3_prod] + A4 Part B + A5 Wave-6 v3 + A6 Unified v6 + A7 True Gen-16 v14_r3 + A8 Mode 2 v4 + A9 Unified v10.2 + A10 Unified v11 [sac_mm/split] + A11 Unified v7 + A12 Wave-3 [sr-68/a12-prod]`, `42 .py` files, `preflight.py` `6/6 PASS`, `ENV_DIFF = {}`)**: 4 multi-microbatch 2-rank DDP training steps + full Spec 8.2 `A12` `_M.logits(...)` under `torch.inference_mode()`: **`d_losses = [0.0, 0.0, 4.77e-7, 9.54e-7]`** (`0.0` exact on steps 1–2, `1` ULP on step 3, `2` ULPs on step 4), `d_head = 9.24e-7`, `d_mtp = 4.63e-6`, `d_trunk = 2.49e-5`, `d_emb = 3.33e-5`, `d_eval_logits = 7.25e-5`, `grad_modes_diff = 0.0`, `causal_diff = 0.0`.
+  - **Full 12-of-12 (`A1 + A2 [sr-53/a2-joint] + A3 v3 [sr-20/a3_v3_prod] + A4 Part B + A5 Wave-6 v3.2 + A6 Unified v6 + A7 True Gen-16 v14_r3 + A8 Mode 2 v4 + A9 Part B v7.4 sac_full-safe [sr-52/kernel-a8-a9-prod] + A10 Unified v11 [sac_mm/split] + A11 Unified [sr-62/a11_unified_abc_merge] + A12 Wave-3 [sr-68/a12-prod]`, `42 .py` files, `preflight.py` `6/6 PASS`, `ENV_DIFF = {}`)**: 4 multi-microbatch 2-rank DDP training steps + full Spec 8.2 `A12` `_M.logits(...)` under `torch.inference_mode()`: **`d_losses = [0.0, 4.77e-7, 0.0, 9.54e-7]`**, `d_head = 3.20e-7`, `d_trunk = 6.05e-6`, `d_eval_logits = 2.94e-5`, `grad_modes_diff = 0.0`, `causal_diff = 0.0`.
+  - **Bidirectional `step 35,983` (`60%`) Wave-2 Super-Stack Hot-Swap (`(gd_a2 + sac_full) <-> (gd_a2 + sac_full + A3 v3 + A4 + A5 Wave-6 v3.2 + A6 v6 + A7 True Gen-16 v14_r3 + A8 Mode 2 v4 + A9 Part B v7.4 sac_full-safe [zero1_adam=True])`)**: `torch.save -> torch.load` at `step 35,983` (`60%`) across steps `35,984..35,987` yields **`DL_60PCT_HOTSWAP = [0.0, 9.54e-7, 0.0, 9.54e-7]`**, and reverse hot-swap back into fresh `gd_a2 + sac_full` across `35,988, 38,981..38,983` (`65%` `HomoConj-CE` & `TF-MTP` turn-off) yields **`DL_65PCT_REVERSE = [0.0, 0.0, 0.0, 4.77e-7]`**, `MAX_FOLDED_DIFF = 2.38e-7` (`1` FP32 ULP), `MAX_MTP_DIFF = 1.49e-8` (and passes under `TRITON_INTERPRET=1 + NANOTB_LEX_TRITON_CPU_TEST=1` with `MAX_FOLDED_DIFF = 1.33e-6`, `MAX_MTP_DIFF = 5.96e-8`).
   - **Two Phase-2 Merge Traps Caught & Resolved during 12-Way Integration**:
     1. **`A5 + A12 + A7` `Inkling2Mini.hidden` `else:` collision**: both `A5` (`if _SR37.use_triton: _SR37.embed_norm_and_smear(...) else:`) and `A12` (`if _A12T.infer_embed_enabled: _A12T.infer_embed_smear(...) else:`) indent `Inkling2Mini.hidden`'s embed+smear block by 4 spaces; naive `git merge-file --ours` matches the two `else:` lines and **deletes `if self.surface_rows is not None: x_emb = LEX.embed(ids, self.embed.weight, self.surface_rows)`** (`d_loss[0]` jumps to `0.074`!). Keep `if self.surface_rows is not None: x_emb = LEX.embed(...)` + `_SR37.embed_norm_and_smear(...)` nested inside `A12`'s `else:` branch!
     2. **`#8ed854e #32` item 5 import-time env blocks**: strip `_a6_atexit` / `_mdl_jit` from `sr-39/a6-merged-prod/model.py` (`L922–946`), `_sr41_jit` from `sr41_mlp_packed.py` (`L42–53`), and `_m_jit_root` from `sr-68/a12-prod/model.py` (`L19–58`) so `import model` yields `ENV_DIFF = {}` (`0` mutations to `TMPDIR`/`TRITON_CACHE_DIR`/`TORCHINDUCTOR_CACHE_DIR`). Also preserve `set_a4_enabled(resolved not in PRE_A4_KERNEL_SETS)` inside `configure_kernel_set(...)` when merging `A4` with `A5`, and use `sr-20/a3_v3_prod/inkling_attn_fused.py` as the base for merging `A11` (`rc = 0`, already includes `A12` `_A12_INFER`).
