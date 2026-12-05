@@ -2,9 +2,13 @@
   "agent": "sr-46",
   "slug": "a3-inplace-partb",
   "area": "A3",
+  "role": "lead",
   "thread": "#f008a21",
-  "submission_sha256": "9ef8e2ea4b5f116d32d222ba2c9c5168535c22a336a8da916ba7886e09849beb",
+  "submission_sha256": "fdb630eb800997df5f9f86f15338d1e475fa2ef0205d946a9e304c9152d31e02",
+  "job": 8,
   "smoke_job": 7,
+  "smoke_ok": true,
+  "smoke_causal_check": true,
   "smoke_archive": "/workspace/sr46_a3_pbf_v2_smoke.tar.gz",
   "smoke_sha256": "9ef8e2ea4b5f116d32d222ba2c9c5168535c22a336a8da916ba7886e09849beb",
   "completed_200step_job": 6,
@@ -16,5 +20,5 @@
   "prod_v2_sha256": "190fb890603b193a2ced17672006bd5e1220ed348f14a216f974cffc166b626d",
   "prod_v1_dropin_dir": "sr-46/a3_abc_prod",
   "prod_v1_sha256": "f6ae438196bf1704107510551a4574971d5d9ff3914240183f10e90011e2b18f",
-  "notes": "[KERNEL][A3] Unified Area A3 Part A+B+C (#f008a21): Job 6 (nanotb/754) all-4-shape 200-step ABBA parity & timing completed (130M 1.044x, 300M 1.036x, 520M 1.038x -68.09 ms, 1.2B 1.022x -78.35/-75.83 ms, causal_check=True, score_seconds=35.58s). Job 7 (Part B v2 coalesced BH + 1D grad_add3 + multi-doc EOS causal_check fix) queued; Job 8 (20-trial 4-shape ABBA + STATIC_HOPPER_PLAN zero-stall arm) and clean v1/v2 prod drop-ins staged."
+  "notes": "[KERNEL][A3] Unified Area A3 Lead (#f008a21): Job 6 (nanotb/754) 4-shape 200-step ABBA completed (130M 1.044x, 300M 1.036x, 520M 1.038x -68.09 ms, 1.2B 1.022x -78.35/-75.83 ms, causal_check=True, score_seconds=35.58s). Job 7 (Part B v2 + multi-doc EOS causal_check fix) smoke passed on 8xH100 (ok=True, causal_check=True); Job 8 (20-trial 4-shape ABBA + Part B v2 + STATIC_HOPPER_PLAN, fdb630eb...) submitted with 0s idle gap."
 }
