@@ -1104,6 +1104,8 @@ def main():
             "kernel_set": kernel_set,
             "a11_pipeline": int(bool(A11.ENABLED)),
             "cuda_graphs": int(bool(args.cuda_graphs and device.type == "cuda")),
+            "prep_s": prep_info.get("prep_total_s"),
+            "compile_s": compile_s,
             "cg_capture_s": cg_capture_s,
             "cg_segments": cg_segments,
             "median_ms_after_20_max_ranks": median_ms_after_20,

@@ -41,6 +41,11 @@ def _seed_all(seed: int, rank: int, device: torch.device) -> None:
         torch.cuda.manual_seed(s)
 
 
+def _clear_ia_bounds() -> None:
+    _clear_ia_bounds()
+    IA._BOUNDS_OWNER = (None, None, -1, -1)
+
+
 def run_shape_pair(
     train_hooks,
     shape_name: str,
@@ -76,7 +81,7 @@ def run_shape_pair(
 
     torch._dynamo.reset()
     IA._GL_STATE.clear()
-    IA._BOUNDS_CACHE.clear()
+    _clear_ia_bounds()
     torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
     try:
         import torch._inductor.config as _ind_cfg
@@ -471,7 +476,7 @@ def run_shape_pair(
         nonlocal mtp_opt
         CG.uninstall_graphed_trunk(model, opt)
         A11.ENABLED = bool(use_cuda_graphs)
-        IA._BOUNDS_CACHE.clear()
+        _clear_ia_bounds()
         model.load_state_dict(init_sd)
         mtp_mod.load_state_dict(init_mtp_sd)
         mtp_opt = _make_mtp_opt()
@@ -586,7 +591,7 @@ def run_shape_pair(
             if use_cuda_graphs:
                 CG.uninstall_graphed_trunk(model, opt)
             A11.ENABLED = False
-            IA._BOUNDS_CACHE.clear()
+            _clear_ia_bounds()
 
         loss_vec_r0 = torch.stack(losses_t).float()
         loss_vec_avg = loss_vec_r0.clone()
@@ -646,7 +651,7 @@ def run_shape_pair(
         nonlocal mtp_opt
         CG.uninstall_graphed_trunk(model, opt)
         A11.ENABLED = True
-        IA._BOUNDS_CACHE.clear()
+        _clear_ia_bounds()
         model.load_state_dict(init_sd)
         mtp_mod.load_state_dict(init_mtp_sd)
         mtp_opt = _make_mtp_opt()
@@ -707,7 +712,7 @@ def run_shape_pair(
         for resume_graphed in (False, True):
             CG.uninstall_graphed_trunk(model, opt)
             A11.ENABLED = bool(resume_graphed)
-            IA._BOUNDS_CACHE.clear()
+            _clear_ia_bounds()
             model.load_state_dict(saved_model_sd)
             mtp_mod.load_state_dict(saved_mtp_sd)
             mtp_opt = _make_mtp_opt()
@@ -741,7 +746,7 @@ def run_shape_pair(
             if resume_graphed:
                 CG.uninstall_graphed_trunk(model, opt)
         A11.ENABLED = False
-        IA._BOUNDS_CACHE.clear()
+        _clear_ia_bounds()
         del saved_model_sd, saved_mtp_sd, saved_mtp_opt_sd, saved_rank_sd, saved_shared_sd, shared_obj
         del ids_21_plain, cats_21_plain, sample_pre_cu
         gc.collect()
