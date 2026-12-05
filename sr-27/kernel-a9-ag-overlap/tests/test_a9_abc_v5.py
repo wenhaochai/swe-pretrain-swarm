@@ -530,7 +530,24 @@ cc_pack = triton.compile(
     target=target, options={"num_warps": 4},
 )
 ptx_pack = cc_pack.asm["ptx"]
+pk_st_preds = set(ln.strip().split()[0] for ln in ptx_pack.splitlines() if "@%p" in ln and "st.global.b32" in ln)
 assert "st.global.v4.b32" in ptx_pack and "L1::evict_first" in ptx_pack and ".local" not in ptx_pack
+assert len(pk_st_preds) >= 256, f"Part A v3 unaligned mask predicate collapse detected: {len(pk_st_preds)}"
+
+cc_b2_unaligned = triton.compile(
+    ASTSource(
+        fn=sr27._bucket_unpack_multitile_kernel,
+        signature=sig,
+        constexprs={
+            "N_MATS": 8, "LOG2_STEPS": 3, "SRC_BF16": False, "ALL_DST_FP32": True,
+            "BLOCK_M": 16, "BLOCK_N": 64, "TILES_PER_CTA": 4, "ALL_ALIGNED_64": False, "ANY_TRANS": True,
+        },
+    ),
+    target=target, options={"num_warps": 4},
+)
+ptx_b2_unaligned = cc_b2_unaligned.asm["ptx"]
+b2u_preds = set(ln.strip().split()[0] for ln in ptx_b2_unaligned.splitlines() if "@%p" in ln and "st.global" in ln)
+assert ".local" not in ptx_b2_unaligned and len(b2u_preds) >= 32, f"Part B v6 unaligned tail check failed: {len(b2u_preds)}"
 
 cc_sq = triton.compile(
     ASTSource(

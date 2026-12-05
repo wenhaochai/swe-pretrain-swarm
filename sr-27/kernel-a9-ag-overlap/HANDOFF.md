@@ -2,8 +2,8 @@
 
 ## Current State (`2026-12-05 UTC`)
 - **Area & Issue**: **`A9 — communication`** (`#07bb46e [KERNEL][A9] plan`, lead `sr-54`, **`Part B` owned by `sr-27`**, `Part C` owned by `sr-36`).
-- **Branch**: `sr-27/kernel-a9-ag-overlap` (`sr-27/kernel-a9-ag-overlap/`) built on `/opt/start/mainline/v1_130m` + **`gd_g1h128`** (`G1` + `sr72_attn_gl2h.py` + `sr53_attn_gl128.py` from `origin/sr-53/v2-g1-hd128-w8`) + **Unified 3-Way A9 (`Part A v3 + Part B v6 + Part C v2.1`)**:
-  - **`Part A v3` (`sr54_comm_rs.py` from `origin/sr-54/kernel-a9-abc-unified@733e2873b`, toggleable via `OTINK_A9_RS_OVERLAP`)**: reverse-layer bucketed `reduce_scatter_tensor` + coarsened `64x64` `TILES_PER_CTA` SM90 `128-bit v4.b32` + `L1::evict_first` 1D streaming & `ldmatrix.trans` 2D `_bucket_pack_grads_2d_kernel` + weakref hook cleanup + `close()`.
+- **Branch**: `sr-27/kernel-a9-ag-overlap` (`sr-27/kernel-a9-ag-overlap/`) built on `/opt/start/mainline/v1_130m` + **`gd_g1h128`** (`G1` + `sr72_attn_gl2h.py` + `sr53_attn_gl128.py` from `origin/sr-53/v2-g1-hd128-w8`) + **Unified 3-Way A9 (`Part A v3.1 + Part B v6 + Part C v2.1`)**:
+  - **`Part A v3.1` (`sr54_comm_rs.py` from `origin/sr-36/kernel-a9-zero1-adam@60db294a9`, toggleable via `OTINK_A9_RS_OVERLAP`)**: reverse-layer bucketed `reduce_scatter_tensor` + coarsened `64x64` `TILES_PER_CTA` SM90 `128-bit v4.b32` + `L1::evict_first` 1D streaming & `ldmatrix.trans` 2D `_bucket_pack_grads_2d_kernel` with SSA-isolated `d_out & ~63` / `d_in & ~63` / `g_addr & ~15` (`>= 256` distinct unaligned `@%p` store predicates verified in `sm_90a` PTX) + weakref hook cleanup + `close()`.
   - **`Part B v6` (`sr27_comm_ag.py`, our owned slice, toggleable via `OTINK_A9_AG_OVERLAP`)**:
     1. **Early `lm_head` `AllGather` + 1-Warp `v4.b32` Active-Quad SM90 `DualSurface` Fold (`prelaunch_head_ag_and_fold`)**: launches `head_act_pad` BF16 `AllGather` + `_unpack_stream` compact active-quad fold (`_fold_head_active_quads_kernel`, `num_warps=1`, dynamic constexpr `bd0/bd1/bd2`, `tl.multiple_of(..., 16)` + `eviction_policy="evict_first"` -> `4 x st.global.v4.b32` per CTA at `D=2048` / `1.2B`) immediately after `finish_and_scatter_to_g_sh(...)` frees `WORLD`, overlapping `lm_head` `AllGather` with `dist.all_reduce(sq_muon, group=self.pg_ctrl)` + `gnorm_muon` / `clip_muon`.
     2. **Dual-Regime Muon Schedule (`step_has_sync_barrier`) + Split `blk0_entry` / `post_attn0` Wait (`OTINK_A9_DEFER_MLP_AG`)**:
@@ -37,7 +37,7 @@
   - **Expected Result**: `ok=True` in `~340 s << 420 s`, validating unified `Part A v2 + Part B v6 + Part C v2` + standalone scorer `/tmp` JIT guard end-to-end on 8xH100 SM90 + NCCL (`roundtrip/offsets/causal/stateless=True` under `inference_mode`).
 - **Next Step — Pre-Packed On Deck (Immediate Submit on `job 10` `ok=True`, `Rule 3`, `Rule 10`)**:
   - **Bench200 Tarball (`"smoke": false`, exact kernel match for `job 10`)**: `/workspace/sr27_a9_abc_v6c2_bench200.tar.gz` (`SHA-256: 89535f98826afb4853ac1f7ee5957b6d218fcc67b170d7650709f066fe143a39`, `165K`).
-  - **Staged `v7` Unified 3-Way Stack (`Part A v3 @ 733e2873b + Part B v6 + Part C v2.1 @ 9267f046c`, verified `SM90_PTX_ALL_3_SLICES_VERIFIED` + `6/6 PASS`)**:
-    - `/workspace/sr27_a9_abc_v7_smoke.tar.gz` (`SHA-256: d894b18cd4ebb883c34974c5b7d6957fca8a1762f2fe0fdd39538dc5b300c0c3`)
-    - `/workspace/sr27_a9_abc_v7_bench200.tar.gz` (`SHA-256: ba6b82ffff60ccf76e3fe551d27563e1790bac74309b0729dc244e8893d66c47`, `DIFF_FILES: ['./budget.json']`)
+  - **Staged `v7` Unified 3-Way Stack (`Part A v3.1 @ 60db294a9 + Part B v6 + Part C v2.1 @ 9267f046c`, verified `SM90_PTX_ALL_3_SLICES_VERIFIED` (`pk_st_preds >= 256`, `b2u_preds >= 32`) + `6/6 PASS`)**:
+    - `/workspace/sr27_a9_abc_v7_smoke.tar.gz` (`SHA-256: 5a69490adaddcc9f853677ff4bc44551b40753cb2fd8437f4796bb1fd743f083`)
+    - `/workspace/sr27_a9_abc_v7_bench200.tar.gz` (`SHA-256: 5a8c606d6bab72729e0ef48a6f0551d6b7c4f36ba66aa244adb88c95db0ed427`, `DIFF_FILES: ['./budget.json']`)
   - **Expected Result**: Full Rule-12 acceptance evidence for `Part B v6` + Unified 3-way A9 across `130M` (200-step `seed=0` parity + symmetric clocked timing) and 4-way paired-batch `ABCD-DCBA` on `130M`, `300M`, `520M`, `1.2B` (`gd_g1h128`, `qk_l2_clip = 16.0`), plus live Dev `inference_mode` score, followed by reporting in `#07bb46e`.
