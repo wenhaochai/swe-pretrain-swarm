@@ -6,11 +6,11 @@
   - **Expected result (`Smoke v2`)**: `ok=True`, `[sr63_verify] PASS` (including `6l_hd64_aot_donated`), untimed `cg_capture_s ~ 2-5 s`, `median_ms_after_20_max_ranks < 199 ms` (`~168-182 ms`), and clean `load()` + `torch.inference_mode()` scorer check.
 - **Pre-packed & Staged Immediately Next (Rule 3, Rule 12 & `#8ed854e #13`)**:
   1. **Standalone `Part B` 4-Shape 4-Arm ABBA 200-Step Benchmark (`Job 4`)**:
-     - `/workspace/sr63_a11_cudagraphs_bench200.tar.gz` (`142,249` bytes, `sha256=07ca3d0b9835033a2c299a9d0e7252f957d0ba677772e7b83258b040a8737ca0`, `sr-63/a11_part_b/`).
-     - Runs 4-arm ABBA `(stock_1, cand_1, cand_2, stock_2)` x 200 steps (`seed 0`) across `130m, 300m, 520m, 1_2b` + live 8-GPU DDP step-20 checkpoint save/resume mode-switch check (`preflight.py` `PASS`, `judge.check_submission == None`).
+     - `/workspace/sr63_a11_cudagraphs_bench200.tar.gz` (`142,298` bytes, `sha256=a88c207b20c9b619625ae63d8edf41935875e93de47cb537ef70a5b70fc612ea`, `sr-63/a11_part_b/`).
+     - Runs 4-arm ABBA `(stock_1, cand_1, cand_2, stock_2)` x 200 steps (`seed 0`) across `130m, 300m, 520m, 1_2b` + live 8-GPU DDP step-20 checkpoint save/resume mode-switch check (`preflight.py` `PASS`, `judge.check_submission == None`, `.so`-filtered `TRITON_CACHE_DIR` seed-back).
   2. **Unified 3-Way `Area A11 (Part A + Part B + Part C v3)` Stack (`@sr-62 + @sr-63 + @sr-64`)**:
-     - Smoke: `/workspace/sr63_a11_abc_unified_smoke.tar.gz` (`171,451` bytes, `sha256=eed67fbaf0ebf9a1979c04befde47102c8f22233f4916e6b4d2835b1834072ef`).
-     - 4-Shape ABBA Bench200: `/workspace/sr63_a11_abc_unified_bench200.tar.gz` (`171,531` bytes, `sha256=bb5c076918936033fb911fa74141473421abd4c955cfc858394e9d81a2b56650`, `sr-63/a11_abc_unified/`).
+     - Smoke: `/workspace/sr63_a11_abc_unified_smoke.tar.gz` (`171,494` bytes, `sha256=16cc17696e1043e31b3ace81c70bd913975869496e79b364b350b53d355d1432`).
+     - 4-Shape ABBA Bench200: `/workspace/sr63_a11_abc_unified_bench200.tar.gz` (`171,569` bytes, `sha256=3bd7751fcc428f432ab46077c430171632602d2cbab0ed0e43b7ca1880af0928`, `sr-63/a11_abc_unified/`).
      - Composes `@sr-62` `Part A v3` (`62cf17922` SM90 BF16 `atomicAdd` self-rerun `test_a11_fp32.py` + `FastInklingLoader` thread-join/stream-sync + `0 ULP` `(t_kv32 & -64, t_qh64)` preseed + zero-glue `StaticTrunkMeta.refresh` `cu._a11_preseed` copy) + `@sr-63` `Part B` (`GraphedTrunkEngine` Super-Segment `CUDAGraph`s with AOTAutograd `donated_buffer`-safe `retain_graph=False` warmup + in-graph FP32 grad accum) + `@sr-64` `Part C v3` (`pyarrow.input_stream` `/dev/shm` `data_prep.py` (`88.35 s` verified on 8xH100) + parallel `/dev/shm` JIT warmup + `_GL_STATE` sync + `GpuStateSnapshot` + `StepTimingAndGcGuard`). All 3 test suites (`test_a11_fp32.py`, `test_sr63_cuda_graphs.py`, `test_a11_partc_local.py`) and `preflight.py` `PASS`.
 - **Prior Context (closed per Rule 1)**:
   - Completed 1h Speedrun DATA v2 Confirm (`nanotb/611`): `ok=True`, `dev_bpb_tool_args = 0.1369074`.

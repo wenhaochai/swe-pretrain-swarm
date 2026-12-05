@@ -1105,7 +1105,12 @@ def main():
             ):
                 try:
                     os.makedirs(_orig_judge_triton, exist_ok=True)
-                    shutil.copytree(f"{_jit_root}/triton", _orig_judge_triton, dirs_exist_ok=True)
+                    shutil.copytree(
+                        f"{_jit_root}/triton",
+                        _orig_judge_triton,
+                        dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("*.so", "*.lock", ".*"),
+                    )
                 except OSError:
                     pass
             if bench_records:
