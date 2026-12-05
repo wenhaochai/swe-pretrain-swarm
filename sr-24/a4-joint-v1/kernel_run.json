@@ -1,0 +1,8 @@
+{
+  "shape": "130m",
+  "extra_shapes": ["300m", "520m", "1_2b"],
+  "ref_steps": 200,
+  "max_steps": 200,
+  "bench_all_shapes": 1,
+  "log_every": 25
+}

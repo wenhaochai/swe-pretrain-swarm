@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "3209faa759f297da3fa65e35fbf42d47726781131d2253d7e27263389293f09a",
+  "smoke_sha256": "b10b011f471d134c616a73ea9f07778d09e55c0835af1171f8260bf8940a6b1a",
+  "dev_bpb": null,
+  "notes": "Unified Area A4 stage merging Part A (@sr-71 G2p4 static_sconv_res + Block.forward has_g8 compatibility guard) + Part B (@sr-24 Gen-4 dynamic_sconv & paired dynamic_sconv_kv) + Part C (@sr-35 static_sconv_kv) on v1_130m + G1 + G1h128; preflight 10/10 PASS, TRITON_INTERPRET=1 PASS, 153/153 sm_90a ptxas 0B spill"
+}
