@@ -1,16 +1,16 @@
-"""sr-08 [KERNEL][A1] Part C (v2): Hopper (sm_90a) Gluon band-attention forward kernels for HD == 64.
+"""sr-08 [KERNEL][A1] Part C (v3): Hopper (sm_90a) Gluon band-attention forward kernels for HD == 64.
 
 Exact same math and precision as `_band_fwd_gl2` / `_band_fwd_v3`:
 - Same `BM = 64, BN = 64, LAGW = 128` tile geometry and online-softmax accumulation order as `_fwd_kernel_gl2`.
 - Shares `K`, `V`, and `PB` (`rel_proj` lag window) across query heads in the same GQA group (`-75.0%` KV/PB HBM &
   `cp.async` traffic at `130M`/`520M` `GQA=4`; `-66.7%` to `-82%` at `300M` `GQA=3`).
-- Adds two Hopper architectural upgrades on top of `v1`:
+- Hopper architectural upgrades:
   1. `USE_EXP2`: replaces `gl.exp(qk - m_ij[:, None])` (`ex2.approx.f32` without `.ftz`, which causes `ptxas` to emit
-     `102` subnormal-synthesis `FSETP + 2xFMUL` instructions/head) with `gl.exp2(gl.fma(qk, LOG2E, (-LOG2E)*m_ij))`
-     (`ex2.approx.ftz.f32` + `FFMA`, cutting `-120` SASS instructions/head at 1-ULP FP32 precision).
-  2. `12`-warp Hopper Warp-Specialized Ping-Pong kernels (`_ws_fwd_gqa4` for `GQA=4`, `NST=4`, `0 B` spill, `-42%`
-     SASS loop instructions/head vs `gl2`; and `_ws_fwd_gqa3_pair` for `GQA=3`, `NST=3`, `0` loop spills, `6x` KV
-     reuse across `(tile 2p, tile 2p+1)` x `3` GQA heads).
+     `102` subnormal-synthesis `FSETP + 2xFMUL` instructions/head) with `gl.exp2((qk - m_ij[:, None]) * LOG2E)`
+     (`ex2.approx.ftz.f32` with identical `(qk - m_ij) * LOG2E` order as `gl2`, cutting `-102` SASS instructions/head).
+  2. `12`-warp Hopper Warp-Specialized Ping-Pong kernels (`_ws_fwd_gqa4_sp0` `NST=5` `206.36 KiB` SMEM `0 B` spill for
+     `130M`/`520M` `GQA=4`; `_ws_fwd_gqa3_pair_s192` `NST=4` `222.34 KiB` SMEM `0 B` spill for `300M` `GQA=3`) using
+     `cp.mbarrier_arrive(..., increment_count=False)` (`cp.async.mbarrier.arrive.noinc.shared.b64`).
 - Supports `need_lse=False` (`WRITE_LSE=False`) under `torch.inference_mode()` when `far is None`.
 """
 import os
@@ -95,13 +95,11 @@ def _softmax_prep(qk, acc, m_i, l_i, HD: gl.constexpr, NW: gl.constexpr, USE_EXP
     m_ij = gl.maximum(m_i, gl.max(qk, 1))
     if USE_EXP2:
         alpha = gl.exp2((m_i - m_ij) * LOG2E)
-        neg_m_log2 = (-LOG2E) * m_ij
-        p = gl.exp2(gl.fma(qk, LOG2E, neg_m_log2[:, None]))
-        l_i = gl.fma(l_i, alpha, gl.sum(p, 1))
+        p = gl.exp2((qk - m_ij[:, None]) * LOG2E)
     else:
         alpha = gl.exp(m_i - m_ij)
         p = gl.exp(qk - m_ij[:, None])
-        l_i = l_i * alpha + gl.sum(p, 1)
+    l_i = l_i * alpha + gl.sum(p, 1)
     acc = acc * gl.convert_layout(alpha, gl.SliceLayout(1, mma_o))[:, None]
     p_bf16 = gl.convert_layout(p.to(gl.bfloat16), a_o)
     return p_bf16, acc, m_ij, l_i
@@ -460,13 +458,11 @@ def _head_pass_lowreg(
     m_ij = gl.maximum(m_i, gl.max(qk, 1))
     if USE_EXP2:
         alpha = gl.exp2((m_i - m_ij) * LOG2E)
-        neg_m_log2 = (-LOG2E) * m_ij
-        p = gl.exp2(gl.fma(qk, LOG2E, neg_m_log2[:, None]))
-        l_i = gl.fma(l_i, alpha, gl.sum(p, 1))
+        p = gl.exp2((qk - m_ij[:, None]) * LOG2E)
     else:
         alpha = gl.exp(m_i - m_ij)
         p = gl.exp(qk - m_ij[:, None])
-        l_i = l_i * alpha + gl.sum(p, 1)
+    l_i = l_i * alpha + gl.sum(p, 1)
     acc = acc * gl.convert_layout(alpha, gl.SliceLayout(1, mma_o))[:, None]
     p_bf16 = gl.convert_layout(p.to(gl.bfloat16), a_o)
     acc = warpgroup_mma(p_bf16, vb, acc)
@@ -651,7 +647,7 @@ def _ws_producer_gqa4(
             pw_smem.index(buf), PB + (lag[:, None] * DR + pc[None, :]),
             mask=((lag >= 0) & (lag < REL) & (n0 < hi))[:, None],
         )
-        cp.mbarrier_arrive(full_bars.index(buf), increment_count=True)
+        cp.mbarrier_arrive(full_bars.index(buf), increment_count=False)
 
 
 @gluon.jit
@@ -821,6 +817,7 @@ def _ws_consumer_gqa4_pipe(
     FLAGS: gl.constexpr = cfg_flags.shape[0]
     WRITE_LSE: gl.constexpr = (FLAGS & 1) != 0
     USE_EXP2: gl.constexpr = (FLAGS & 2) != 0
+    PV0_EARLY: gl.constexpr = (FLAGS & 4) != 0
     IS_SLIDING: gl.constexpr = (FLAGS & 8) != 0
     REL: gl.constexpr = cfg_rel.shape[0] * 64
     WINDOW: gl.constexpr = cfg_win.shape[0] * 64
@@ -829,6 +826,7 @@ def _ws_consumer_gqa4_pipe(
     SM_SCALE: gl.constexpr = 0.125
     INV_SCALE: gl.constexpr = 8.0
 
+    mma_t: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, LAGW, 16])
     mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
     mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
     row_s: gl.constexpr = gl.SliceLayout(1, mma_s)
@@ -864,19 +862,17 @@ def _ws_consumer_gqa4_pipe(
         need_mask = (n0 < lo_max) | (n0 > hi_lim)
 
         if ALL_BAND:
-            t0a = warpgroup_mma(r_wg.index(0), pwb.slice(0, BN, dim=0).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False)
-            t_wg.slice(0, BN, dim=1).store(t0a)
-            t0b = warpgroup_mma(r_wg.index(0), pwb.slice(BN, BN, dim=0).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False)
-            t_wg.slice(BN, BN, dim=1).store(t0b)
+            t0 = warpgroup_mma(r_wg.index(0), pwb.permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False)
+            t_wg.store(t0)
             gl.thread_barrier()
             view0 = t_wg._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
             acc_s0 = gl.convert_layout(view0.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True) * INV_SCALE
-            qk0 = warpgroup_mma(q_wg.index(0), kb.permute([1, 0]), acc_s0, use_acc=True) * SM_SCALE
             gl.thread_barrier()
-            t1a = warpgroup_mma(r_wg.index(1), pwb.slice(0, BN, dim=0).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False)
-            t_wg.slice(0, BN, dim=1).store(t1a)
-            t1b = warpgroup_mma(r_wg.index(1), pwb.slice(BN, BN, dim=0).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False)
-            t_wg.slice(BN, BN, dim=1).store(t1b)
+            qk0_tok = warpgroup_mma(q_wg.index(0), kb.permute([1, 0]), acc_s0, use_acc=True, is_async=True)
+            t1_tok = warpgroup_mma(r_wg.index(1), pwb.permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False, is_async=True)
+            qk0_raw, t1 = warpgroup_mma_wait(num_outstanding=0, deps=(qk0_tok, t1_tok))
+            qk0 = qk0_raw * SM_SCALE
+            t_wg.store(t1)
             gl.thread_barrier()
             view1 = t_wg._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
             acc_s1 = gl.convert_layout(view1.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True) * INV_SCALE
@@ -912,7 +908,11 @@ def _ws_consumer_gqa4_pipe(
         use_acc1 = True if ALL_BAND else (n0 + BN > m0 - REL + 1)
         qk1_tok = warpgroup_mma(q_wg.index(1), kb.permute([1, 0]), acc_s1, use_acc=use_acc1, is_async=True)
         p0_bf16, acc0, m0_i, l0_i = _softmax_prep(qk0, acc0, m0_i, l0_i, HD, NW, USE_EXP2)
-        qk1 = warpgroup_mma_wait(num_outstanding=0, deps=(qk1_tok,)) * SM_SCALE
+        if PV0_EARLY:
+            acc0_tok = warpgroup_mma(p0_bf16, vb, acc0, is_async=True)
+            qk1 = warpgroup_mma_wait(num_outstanding=1, deps=(qk1_tok,)) * SM_SCALE
+        else:
+            qk1 = warpgroup_mma_wait(num_outstanding=0, deps=(qk1_tok,)) * SM_SCALE
 
         if need_mask:
             om_m1 = m0 + gl.arange(0, BM, layout=row_s)
@@ -920,7 +920,8 @@ def _ws_consumer_gqa4_pipe(
             offs_n1 = n0 + gl.arange(0, BN, layout=col_s)
             qk1 = gl.where((offs_n1[None, :] >= lo_m[:, None]) & (offs_n1[None, :] <= hi_m1[:, None]), qk1, -float("inf"))
 
-        acc0_tok = warpgroup_mma(p0_bf16, vb, acc0, is_async=True)
+        if not PV0_EARLY:
+            acc0_tok = warpgroup_mma(p0_bf16, vb, acc0, is_async=True)
         p1_bf16, acc1, m1_i, l1_i = _softmax_prep(qk1, acc1, m1_i, l1_i, HD, NW, USE_EXP2)
         acc1_tok = warpgroup_mma(p1_bf16, vb, acc1, is_async=True)
         acc0, _, acc1, _ = warpgroup_mma_wait(num_outstanding=0, deps=(acc0_tok, p0_bf16, acc1_tok, p1_bf16))
@@ -947,12 +948,18 @@ def _ws_fwd_gqa4_pipe(
     H: gl.constexpr, GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr,
     REL: gl.constexpr, WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr,
     BM: gl.constexpr, BN: gl.constexpr, LAGW: gl.constexpr, NST: gl.constexpr,
-    WRITE_LSE: gl.constexpr, USE_EXP2: gl.constexpr,
+    WRITE_LSE: gl.constexpr, USE_EXP2: gl.constexpr, PV0_EARLY: gl.constexpr,
 ):
     gl.static_assert(GQA == 4 and HD == 64)
     gl.static_assert(BM == 64 and BN == 64)
     st_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 2], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
-    FLAGS: gl.constexpr = 16 + (1 if WRITE_LSE else 0) + (2 if USE_EXP2 else 0) + (8 if IS_SLIDING else 0)
+    FLAGS: gl.constexpr = (
+        16
+        + (1 if WRITE_LSE else 0)
+        + (2 if USE_EXP2 else 0)
+        + (4 if PV0_EARLY else 0)
+        + (8 if IS_SLIDING else 0)
+    )
     WIN_TAG: gl.constexpr = (WINDOW // 64) if WINDOW > 0 else 1
 
     pid_m = gl.program_id(0)
@@ -1049,13 +1056,11 @@ def _ws_head_pass_lowreg(
     m_ij = gl.maximum(m_i, gl.max(qk, 1))
     if USE_EXP2:
         alpha = gl.exp2((m_i - m_ij) * LOG2E)
-        neg_m_log2 = (-LOG2E) * m_ij
-        p = gl.exp2(gl.fma(qk, LOG2E, neg_m_log2[:, None]))
-        l_i = gl.fma(l_i, alpha, gl.sum(p, 1))
+        p = gl.exp2((qk - m_ij[:, None]) * LOG2E)
     else:
         alpha = gl.exp(m_i - m_ij)
         p = gl.exp(qk - m_ij[:, None])
-        l_i = l_i * alpha + gl.sum(p, 1)
+    l_i = l_i * alpha + gl.sum(p, 1)
     acc = acc * gl.convert_layout(alpha, gl.SliceLayout(1, mma_o))[:, None]
     p_bf16 = gl.convert_layout(p.to(gl.bfloat16), a_o)
     acc = warpgroup_mma(p_bf16, vb, acc)
@@ -1102,7 +1107,7 @@ def _ws_producer_pair_gqa3(
         lag1 = lag0 + BN
         pm1 = (lag1 >= 0) & (lag1 < REL) & (n0 < hi)
         cp.async_copy_global_to_shared(pw1_smem.index(buf), PB + (lag1[:, None] * DR + pc[None, :]), mask=pm1[:, None])
-        cp.mbarrier_arrive(full_bars.index(buf), increment_count=True)
+        cp.mbarrier_arrive(full_bars.index(buf), increment_count=False)
 
 
 @gluon.jit
@@ -1333,13 +1338,11 @@ def _ws_head_pass_s192_1ptr(
     m_ij = gl.maximum(m_i, gl.max(qk, 1))
     if USE_EXP2:
         alpha = gl.exp2((m_i - m_ij) * LOG2E)
-        neg_m_log2 = (-LOG2E) * m_ij
-        p = gl.exp2(gl.fma(qk, LOG2E, neg_m_log2[:, None]))
-        l_i = gl.fma(l_i, alpha, gl.sum(p, 1))
+        p = gl.exp2((qk - m_ij[:, None]) * LOG2E)
     else:
         alpha = gl.exp(m_i - m_ij)
         p = gl.exp(qk - m_ij[:, None])
-        l_i = l_i * alpha + gl.sum(p, 1)
+    l_i = l_i * alpha + gl.sum(p, 1)
     acc = acc * gl.convert_layout(alpha, gl.SliceLayout(1, mma_o))[:, None]
     p_bf16 = gl.convert_layout(p.to(gl.bfloat16), a_o)
     acc = warpgroup_mma(p_bf16, vb, acc)
@@ -1388,7 +1391,7 @@ def _ws_producer_pair_gqa3_s192(
         cp.async_copy_global_to_shared(pwb.slice(BN, BN, dim=0), pb_ptr2 + (BN * DR), mask=pm1[:, None])
         pm2 = (lag2 >= 0) & (lag2 < REL) & (n0 < hi)
         cp.async_copy_global_to_shared(pwb.slice(2 * BN, BN, dim=0), pb_ptr2, mask=pm2[:, None])
-        cp.mbarrier_arrive(full_bars.index(buf), increment_count=True)
+        cp.mbarrier_arrive(full_bars.index(buf), increment_count=False)
 
 
 @gluon.jit
@@ -1699,9 +1702,8 @@ def _fwd_nw4_3cta_168_ab(
 
         m_ij = gl.maximum(m_i, gl.max(qk, 1))
         alpha = gl.exp2((m_i - m_ij) * LOG2E)
-        neg_m = (-LOG2E) * m_ij
-        p = gl.exp2(gl.fma(qk, LOG2E, neg_m[:, None]))
-        l_i = gl.fma(l_i, alpha, gl.sum(p, 1))
+        p = gl.exp2((qk - m_ij[:, None]) * LOG2E)
+        l_i = l_i * alpha + gl.sum(p, 1)
         m_i = m_ij
         acc = acc * gl.convert_layout(alpha, gl.SliceLayout(1, mma_o))[:, None]
         p_bf16 = gl.convert_layout(p.to(gl.bfloat16), a_o)
@@ -2041,13 +2043,13 @@ def launch_ws_gqa4(
 
 def launch_ws_gqa4_pipe(
     q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
-    need_lse: bool = True, use_exp2: bool = True,
+    need_lse: bool = True, use_exp2: bool = True, pv0_early: bool = True, nst: int = 5,
 ):
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
     if HD != 64 or rel_ext < 64 or rel_ext % 64 != 0 or (is_sliding and (window < 64 or window % 64 != 0)):
         return launch_nw8_2pass_pipe_v3(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, hp=4, need_lse=need_lse, use_exp2=use_exp2)
-    BM, BN, NST = 64, 64, 4
+    BM, BN, NST = 64, 64, nst
     out = torch.empty_like(q)
     lse = torch.empty((N, H), dtype=torch.float32, device=q.device) if need_lse else None
     lse_arg = lse if need_lse else sinks_f
@@ -2056,7 +2058,7 @@ def launch_ws_gqa4_pipe(
         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
         N, HD ** -0.5,
         H=H, GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding,
-        BM=BM, BN=BN, LAGW=2 * BN, NST=NST, WRITE_LSE=need_lse, USE_EXP2=use_exp2, num_warps=4,
+        BM=BM, BN=BN, LAGW=2 * BN, NST=NST, WRITE_LSE=need_lse, USE_EXP2=use_exp2, PV0_EARLY=pv0_early, num_warps=4,
     )
     return out, lse
 
@@ -2180,61 +2182,75 @@ def _rel_err(a: torch.Tensor, b: torch.Tensor):
     return rms, mx
 
 
-def get_variant_runners(gqa: int, include_ws: bool | None = None, include_exp2: bool | None = None):
+def get_variant_runners(
+    gqa: int,
+    include_ws: bool | None = None,
+    include_exp2: bool | None = None,
+    bench_all: bool = False,
+):
     """Return ordered `(name, runner)` list valid for `gqa = H // KV`."""
     if include_ws is None:
-        include_ws = os.environ.get("SR08_WS", "0") == "1"
+        include_ws = os.environ.get("SR08_WS", "1") == "1"
     if include_exp2 is None:
         include_exp2 = os.environ.get("SR08_EXP2", "1") == "1"
 
     cands = []
     if gqa == 4:
         if include_ws and include_exp2:
-            cands.append(("sr08_ws_gqa4_pipe_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_ws_gqa4_pipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
-            cands.append(("sr08_ws_gqa4_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_ws_gqa4(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
-        if include_ws:
+            cands.append(("sr08_ws_gqa4_sp0_pv1", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                          launch_ws_gqa4_pipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=True, nst=5)))
+            cands.append(("sr08_ws_gqa4_sp0_pv0", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                          launch_ws_gqa4_pipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=False, nst=5)))
+            if bench_all:
+                cands.append(("sr08_ws_gqa4_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                              launch_ws_gqa4(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
+        if include_ws and (bench_all or not include_exp2):
             cands.append(("sr08_ws_gqa4", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_ws_gqa4(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=False)))
         if include_exp2:
             cands.append(("sr08_w8_gqa4_pipe_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_nw8_2pass_pipe_v3(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=4, need_lse=nl, use_exp2=True)))
-            cands.append(("sr08_w8_gqa4_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_nw8_2pass(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=4, need_lse=nl, use_exp2=True)))
-        cands.append(("sr08_w8_gqa4", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                      launch_nw8_2pass(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=4, need_lse=nl, use_exp2=False)))
-    if gqa % 2 == 0:
+            if bench_all:
+                cands.append(("sr08_w8_gqa4_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                              launch_nw8_2pass(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=4, need_lse=nl, use_exp2=True)))
+        if bench_all or not include_exp2:
+            cands.append(("sr08_w8_gqa4", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                          launch_nw8_2pass(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=4, need_lse=nl, use_exp2=False)))
+    if gqa % 2 == 0 and (bench_all or gqa != 4):
         if include_exp2:
             cands.append(("sr08_w4_hp2_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_nw4_hp2(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
-        cands.append(("sr08_w4_hp2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                      launch_nw4_hp2(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=False)))
+        if bench_all or not include_exp2:
+            cands.append(("sr08_w4_hp2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                          launch_nw4_hp2(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=False)))
     if gqa == 3:
         if include_ws and include_exp2:
             cands.append(("sr08_ws_gqa3p_s192_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_ws_gqa3_pair_s192(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
             cands.append(("sr08_ws_gqa3p_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_ws_gqa3_pair(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
-        if include_ws:
+        if include_ws and (bench_all or not include_exp2):
             cands.append(("sr08_ws_gqa3p", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_ws_gqa3_pair(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=False)))
         if include_exp2:
             cands.append(("sr08_w8_gqa3_pipe_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_nw8_2pass_pipe_v3(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, need_lse=nl, use_exp2=True)))
-            cands.append(("sr08_w8_gqa3_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_nw8_2pass(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, need_lse=nl, use_exp2=True)))
-            cands.append(("sr08_w4_gqa3_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_nw4_multi(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, nst=2, fuse_scale=True, need_lse=nl, use_exp2=True)))
-        cands.append(("sr08_w8_gqa3", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                      launch_nw8_2pass(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, need_lse=nl, use_exp2=False)))
-        cands.append(("sr08_w4_gqa3", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                      launch_nw4_multi(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, nst=2, fuse_scale=True, need_lse=nl, use_exp2=False)))
+            if bench_all:
+                cands.append(("sr08_w8_gqa3_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                              launch_nw8_2pass(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, need_lse=nl, use_exp2=True)))
+                cands.append(("sr08_w4_gqa3_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                              launch_nw4_multi(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, nst=2, fuse_scale=True, need_lse=nl, use_exp2=True)))
+        if bench_all or not include_exp2:
+            cands.append(("sr08_w8_gqa3", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                          launch_nw8_2pass(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, need_lse=nl, use_exp2=False)))
+            cands.append(("sr08_w4_gqa3", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                          launch_nw4_multi(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, nst=2, fuse_scale=True, need_lse=nl, use_exp2=False)))
     if include_exp2:
         cands.append(("sr08_w4_3cta_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                       launch_nw4_3cta(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
-        cands.append(("sr08_w4_hp1_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                      launch_nw4_multi(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=1, nst=3, fuse_scale=False, need_lse=nl, use_exp2=True)))
+        if bench_all:
+            cands.append(("sr08_w4_hp1_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                          launch_nw4_multi(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=1, nst=3, fuse_scale=False, need_lse=nl, use_exp2=True)))
     cands.append(("sr08_w4_hp1", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                   launch_nw4_multi(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=1, nst=3, fuse_scale=False, need_lse=nl, use_exp2=False)))
     return cands

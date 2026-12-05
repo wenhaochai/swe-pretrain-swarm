@@ -19,14 +19,25 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
 
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_ORIG_JUDGE_TMPDIR = os.environ.get("TMPDIR")
+_pid_jit_root = f"/tmp/nanotb_a1_{os.getuid()}_p{os.getpid()}"
+for _sub in ("tmp", "triton", "inductor", "torch_ext", "nv_cache"):
+    os.makedirs(os.path.join(_pid_jit_root, _sub), mode=0o755, exist_ok=True)
+os.environ["TMPDIR"] = f"{_pid_jit_root}/tmp"
+os.environ["TEMP"] = f"{_pid_jit_root}/tmp"
+os.environ["TMP"] = f"{_pid_jit_root}/tmp"
+tempfile.tempdir = f"{_pid_jit_root}/tmp"
+os.environ["TRITON_CACHE_DIR"] = f"{_pid_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_pid_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_pid_jit_root}/torch_ext"
+os.environ["CUDA_CACHE_PATH"] = f"{_pid_jit_root}/nv_cache"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+atexit.register(shutil.rmtree, _pid_jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -37,7 +48,6 @@ import datetime
 import json
 import math
 import queue
-import shutil
 import sys
 import threading
 import time
@@ -95,8 +105,8 @@ def parse():
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)
     ap.add_argument("--a1_bench", type=int, default=-1,
                     help="[KERNEL][A1] pre-clock standalone 130M/300M/520M op bench + FP32 ref test (-1 = on in smoke)")
-    ap.add_argument("--ab_steps", type=int, default=25,
-                    help="[KERNEL][A1] pre-clock ABBA steps per arm (a1, g1, g1, a1) from seed, 0 = off")
+    ap.add_argument("--ab_steps", type=int, default=-1,
+                    help="[KERNEL][A1] pre-clock ABBA steps per arm (a1, g1, g1, a1) from seed (-1 = 5 in smoke else 25, 0 = off)")
     ap.add_argument("--max_steps", type=int, default=0, help="stop clocked loop after this many steps (0 = off)")
     ap.add_argument(
         "--kernel_set",
@@ -392,18 +402,23 @@ def main():
     logf = None
     train_completed_ok = False
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        if _ORIG_JUDGE_TMPDIR and os.path.isdir(_ORIG_JUDGE_TMPDIR):
+            tempfile.tempdir = _ORIG_JUDGE_TMPDIR
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            tempfile.tempdir = f"{_pid_jit_root}/tmp"
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -746,7 +761,8 @@ def main():
             opt.zero_grads()
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
-        if args.ab_steps > 0 and device.type == "cuda":
+        eff_ab_steps = (5 if os.environ.get("NANOTB_SMOKE") == "1" else 25) if args.ab_steps < 0 else int(args.ab_steps)
+        if eff_ab_steps > 0 and device.type == "cuda":
             import inkling_attn_fused as IAF
             import sr08_attn_fwd64 as A1F
             ab_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
@@ -773,7 +789,7 @@ def main():
                 mtp_opt = _ab_reset(arm == "a1")
                 ab_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
                 ls, ts = [], []
-                for s_ab in range(args.ab_steps):
+                for s_ab in range(eff_ab_steps):
                     ids_bl, cats_bl = ab_loader.next(device)
                     torch.cuda.synchronize()
                     t_ab = time.perf_counter()
@@ -789,7 +805,7 @@ def main():
                 ab.setdefault(arm, []).append((ls, ms_list))
                 if rank == 0:
                     picks = sorted(f"{k[0]}_{int(k[1])}:{f.__name__}" for k, f in IAF._GL_STATE.items())
-                    tail_ms = ms_list[20:] if len(ms_list) > 20 else ms_list
+                    tail_ms = ms_list[20:] if len(ms_list) > 20 else (ms_list[1:] if len(ms_list) > 1 else ms_list)
                     print(
                         f"[ab] arm {arm} done: median ms {float(np.median(tail_ms)):.2f} "
                         f"loss@1 {ls[0]:.6f} loss@end {ls[-1]:.6f} picks {picks}",
@@ -799,10 +815,10 @@ def main():
             del ab_sd, ab_mtp_sd
             torch.cuda.empty_cache()
             if rank == 0:
-                n = args.ab_steps
+                n = eff_ab_steps
                 la, lg = np.array([r[0] for r in ab["a1"]]), np.array([r[0] for r in ab["g1"]])
-                ma = [float(np.median(r[1][20:] if len(r[1]) > 20 else r[1])) for r in ab["a1"]]
-                mg = [float(np.median(r[1][20:] if len(r[1]) > 20 else r[1])) for r in ab["g1"]]
+                ma = [float(np.median(r[1][20:] if len(r[1]) > 20 else (r[1][1:] if len(r[1]) > 1 else r[1]))) for r in ab["a1"]]
+                mg = [float(np.median(r[1][20:] if len(r[1]) > 20 else (r[1][1:] if len(r[1]) > 1 else r[1]))) for r in ab["g1"]]
                 d = np.abs(la[0] - lg[0])
                 rep_ = {
                     "steps": n,
