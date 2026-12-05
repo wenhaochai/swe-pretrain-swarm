@@ -418,13 +418,18 @@ def main():
                 pair_vars.append(0.5 * (diff ** 2))
         sigma_emp = math.sqrt(sum(pair_vars) / len(pair_vars)) if pair_vars else None
 
+        sigma_for_slice = (
+            sigma_emp
+            if (sigma_emp is not None and (k != "dev_bpb_tool_args" or len(pair_vars) >= 2))
+            else 0.0007
+        )
         res = extrapolate_slice(
             one_ep,
             two_ep,
             cont_u01=cont_01,
             n_seeds_1ep=ns_1ep,
             n_seeds_2ep=ns_2ep,
-            sigma_single_seed=0.0007,
+            sigma_single_seed=sigma_for_slice,
             matched_triples_override=matched_triples,
             matched_cont_cost_u01=matched_cont_cost,
             require_matched_cont_seeds=True,
@@ -435,6 +440,7 @@ def main():
             "n_two_seed_arms": len(pair_vars),
             "s1_minus_s0_by_arm": pair_diffs,
             "pooled_single_seed_sd": None if sigma_emp is None else round(sigma_emp, 6),
+            "sigma_used_for_mc_se": round(sigma_for_slice, 6),
             "prior_single_seed_sd": 0.0007,
         }
         return res
