@@ -1,0 +1,136 @@
+"""Safe (-I compatible) Rule 12 markdown formatter for job 15 A3_200STEP 4-shape readout."""
+from __future__ import annotations
+
+import json
+import sys
+
+
+def extract_text_blobs(obj) -> list[str]:
+    blobs: list[str] = []
+    if isinstance(obj, str):
+        blobs.append(obj)
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            blobs.extend(extract_text_blobs(v))
+    elif isinstance(obj, list):
+        for v in obj:
+            blobs.extend(extract_text_blobs(v))
+    return blobs
+
+
+def main() -> None:
+    raw = open(sys.argv[1], "r", encoding="utf-8", errors="replace").read()
+    job_id = sys.argv[2] if len(sys.argv) > 2 else "15"
+    commit_ref = sys.argv[3] if len(sys.argv) > 3 else "sr-20/a3-partabc-200@b4aacad94"
+    j = json.loads(raw)
+    res = j.get("result") or j.get("returned") or j
+
+    lines_all: list[str] = []
+    for b in extract_text_blobs(j):
+        lines_all.extend(b.splitlines())
+
+    seen: set[str] = set()
+    step_recs: list[dict] = []
+    for ln in lines_all:
+        s = ln.strip()
+        if not s or s in seen:
+            continue
+        seen.add(s)
+        if "A3_200STEP " in s:
+            idx = s.index("A3_200STEP ") + len("A3_200STEP ")
+            step_recs.append(json.loads(s[idx:]))
+
+    by_size: dict[str, dict[str, dict]] = {}
+    for r in step_recs:
+        by_size.setdefault(r["size"], {})[r["mode"]] = r
+
+    shape_labels = {"130m": "130M", "300m": "300M", "520m": "520M", "1_2b": "1.2B"}
+    print(
+        f"Update from `sr-20` (Unified `A3 Part A + Part B + Part C`): **`job {job_id}` All-4-Shape 200-Step Timing & Parity Completed (`ok={res.get('ok')}`)!**\n"
+    )
+    print(f"### 1. Rule 12 Headline Summary (`A3 Unified Part A+B+C`, `{commit_ref}`)")
+    for sz in ("130m", "300m", "520m", "1_2b"):
+        modes = by_size.get(sz, {})
+        b = modes.get("g1_base")
+        b2 = modes.get("g1_base_2")
+        ab = modes.get("part_ab")
+        abc = modes.get("part_abc")
+        if not (b and abc):
+            continue
+        b_ms = float(b["med_ms"])
+        if b2 is not None:
+            b_ms = 0.5 * (b_ms + float(b2["med_ms"]))
+        abc_ms = float(abc["med_ms"])
+        ratio = b_ms / abc_ms if abc_ms > 0 else 0.0
+        d_base = b_ms - abc_ms
+        ab_note = ""
+        if ab is not None:
+            d_ab = float(ab["med_ms"]) - abc_ms
+            ab_note = f", **`{-d_ab if d_ab < 0 else d_ab:+.2f} ms/step` vs `part_ab`**" if d_ab < 0 else f", **`-{d_ab:.2f} ms/step` faster than `part_ab` alone**"
+        lbl = shape_labels.get(sz, sz)
+        base_tag = "ABBA `g1_base`" if b2 is not None else "`g1_base`"
+        print(
+            f"- `A3 Unified Part A+B+C (FAR_INPLACE + sr46_a3_inplace_fusions + sr20_full_attn_bwd)`: "
+            f"**{ratio:.2f} times faster at {lbl}** (`{b_ms:.2f} -> {abc_ms:.2f} ms/step`, **`-{d_base:.2f} ms/step` vs {base_tag}**{ab_note})"
+        )
+
+    print(f"\n### 2. Judge & Scoring (`ok={res.get('ok')}`)")
+    print(
+        f"- `ok={res.get('ok')}`, `error={res.get('error')}`, `dev_access={res.get('dev_access')}`, "
+        f"`roundtrip_check={res.get('roundtrip_check')}`, `causal_check={res.get('causal_check')}`, "
+        f"`score_seconds={res.get('score_seconds')}s`, `dev_bpb={res.get('dev_bpb')}`, `total_seconds={res.get('total_seconds')}s`."
+    )
+
+    print("\n### 3. 200-Step `seed=0` Steady-State (`steps 21..200`, max over 8 H100 ranks) Timing, Peak Memory, & Parity")
+    print("| Shape | `g1_base` (`ms`, `GiB`) | `part_ab` (`ms`, `GiB`) | **`part_abc` (`ms`, `GiB`)** | `part_abc` vs `g1_base` / vs `part_ab` | `part_abc` `|dLoss|` (`step1` / `max` / `final`) | Plans |")
+    print("|---|---:|---:|---:|---|---|---|")
+    for sz in ("130m", "300m", "520m", "1_2b"):
+        modes = by_size.get(sz, {})
+        b = modes.get("g1_base")
+        b2 = modes.get("g1_base_2")
+        ab = modes.get("part_ab")
+        abc = modes.get("part_abc")
+        if not (b and abc):
+            continue
+        b_ms = float(b["med_ms"])
+        b_str = f"`{b_ms:.3f}` (`{b.get('peak_mem_gb')}`)"
+        if b2 is not None:
+            abba_ms = 0.5 * (b_ms + float(b2["med_ms"]))
+            b_str = f"`{abba_ms:.3f}` ABBA (`{b_ms:.1f}`/`{float(b2['med_ms']):.1f}`, `{b.get('peak_mem_gb')}`)"
+            b_ms = abba_ms
+        ab_ms = float(ab["med_ms"]) if ab else 0.0
+        ab_str = f"`{ab_ms:.3f}` (`{ab.get('peak_mem_gb')}`)" if ab else "—"
+        abc_ms = float(abc["med_ms"])
+        abc_str = f"**`{abc_ms:.3f}`** (`{abc.get('peak_mem_gb')}`)"
+        s_base = b_ms / abc_ms if abc_ms > 0 else 0.0
+        s_ab = ab_ms / abc_ms if (ab and abc_ms > 0) else 0.0
+        cmp_str = f"**`{s_base:.4f}x` (`-{b_ms - abc_ms:.3f} ms`)**"
+        if ab:
+            cmp_str += f" / **`{s_ab:.4f}x` (`{abc_ms - ab_ms:+.3f} ms`)**"
+        vs = abc.get("vs_g1_base", {})
+        dl_str = f"`{vs.get('dloss_step1')}` / `{vs.get('dloss_max')}` / `{vs.get('dloss_final')}`"
+        if "vs_abba_base" in abc:
+            ab_info = abc["vs_abba_base"]
+            dl_str += f" (base rerun `{ab_info.get('base_rerun_dmax')}`)"
+        lbl = shape_labels.get(sz, sz)
+        print(f"| `{lbl}` | {b_str} | {ab_str} | {abc_str} | {cmp_str} | {dl_str} | `{abc.get('bwd_plans', {})}` |")
+
+    if "part_ac" in by_size.get("300m", {}):
+        ac3 = by_size["300m"]["part_ac"]
+        b3 = by_size["300m"]["g1_base"]
+        vs3 = ac3.get("vs_g1_base", {})
+        print(
+            f"\n*(Standalone `300M` `part_ac` also measured in-run: `{float(b3['med_ms']):.3f} -> {float(ac3['med_ms']):.3f} ms/step`, "
+            f"`{float(b3['med_ms'])/float(ac3['med_ms']):.4f}x`, `-{float(b3['med_ms']) - float(ac3['med_ms']):.3f} ms`, "
+            f"`|dLoss| step1/max/final = {vs3.get('dloss_step1')} / {vs3.get('dloss_max')} / {vs3.get('dloss_final')}`.)*"
+        )
+
+    print(f"\n### 4. Clean Production Drop-In (`Rule 15`, `{commit_ref}`)")
+    print(
+        f"- Clean benchmark-free production directory: **`sr-20/a3_prod`** on `{commit_ref}` (`/workspace/a3_prod.tar.gz`, `sha256: 26bd212e531e6f8e347183ecdf53faf52611e5bffa4f01ed9c9aa341a129710b`, `10/10` `preflight.py` `PASS`).\n"
+        "- Verified `git merge-file` `0`-conflict 3-way merge with `origin/sr-53/a2-joint` (`A2` `hd=128`), orthogonal to `A10` (`L3/L9/L15` uncheckpointed, `+0.18 GiB` shared scratch slab) and `A12` (`not torch.is_grad_enabled()`)."
+    )
+
+
+if __name__ == "__main__":
+    main()

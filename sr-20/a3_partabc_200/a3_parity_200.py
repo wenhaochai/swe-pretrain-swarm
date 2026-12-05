@@ -515,8 +515,15 @@ def run_trial(
     bwd_plans_cur = (
         {
             f"s{int(k[6])}m{k[7]}": [int(v[0]), int(v[1]), str(v[2])]
-            for k, v in _SR20._BWD_PLAN_CACHE.items()
-            if len(k) >= 8 and int(k[2]) == h_cur and int(k[4]) == hd_cur
+            for k, v in sorted(
+                (
+                    kv
+                    for kv in _SR20._BWD_PLAN_CACHE.items()
+                    if len(kv[0]) >= 8 and int(kv[0][2]) == h_cur and int(kv[0][4]) == hd_cur
+                ),
+                key=lambda kv: (int(kv[0][6]), int(kv[0][7])),
+                reverse=True,
+            )[:4]
         }
         if enable_sr20
         else {}
@@ -591,7 +598,7 @@ def run_preclock_suite(
             modes.append(("part_ac", True, False, True))
         if size_name != "130m":
             modes.append(("part_abc", True, True, True))
-        if size_name == "1_2b":
+        if size_name in ("300m", "520m", "1_2b"):
             modes.append(("g1_base_2", False, False, False))
 
         base_losses: list[float] | None = None
@@ -652,6 +659,7 @@ def run_preclock_suite(
                             "delta_med_ms": round(abba_ms - c_ms, 3),
                             "speedup_pct": round(100.0 * (abba_ms - c_ms) / max(1e-6, abba_ms), 3),
                             "base_rerun_dmax": b_band["dloss_max"],
+                            "base_rerun_dfinal": b_band["dloss_final"],
                             "vs_base2_dmax": vs_b2["dloss_max"],
                             "vs_base2_dfinal": vs_b2["dloss_final"],
                             "host_rule13_pass": bool(c_d1 <= 1e-4 and c_dmax <= max(0.14, float(b_band["dloss_max"]) * 1.35)),
@@ -681,5 +689,33 @@ def run_preclock_suite(
     return records, ref_130m_base, ref_130m_modes
 
 
+def _compact_cmp(c: dict | None) -> dict | None:
+    if not isinstance(c, dict):
+        return c
+    return {k: v for k, v in c.items() if k != "speedup_pct"}
+
+
+def _compact_rec(r: dict) -> dict:
+    drop = {
+        "steps",
+        "warmup_steps_skipped",
+        "far_inplace",
+        "partb_fused",
+        "enable_sr20",
+        "loss_step50",
+        "loss_step100",
+    }
+    out = {}
+    for k, v in r.items():
+        if k in drop:
+            continue
+        if k == "bwd_plans" and not v:
+            continue
+        if k in ("vs_g1_base", "vs_part_ab", "vs_part_ac", "vs_abba_base"):
+            v = _compact_cmp(v)
+        out[k] = v
+    return out
+
+
 def lines(records: list[dict]) -> list[str]:
-    return ["A3_200STEP " + json.dumps(r, separators=(",", ":")) for r in records]
+    return ["A3_200STEP " + json.dumps(_compact_rec(r), separators=(",", ":")) for r in records]

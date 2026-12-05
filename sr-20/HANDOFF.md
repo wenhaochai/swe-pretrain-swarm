@@ -23,16 +23,16 @@
   - 8-rank `sr69_a3_bench` 5-way op benchmark (`packed`, `inplace_mxs`, `partab`, `partac`, `partabc`) across `130m, 300m, 520m, 1_2b` x `{single, multi, med, short}` + 60s clocked `part_abc` 130M training + judge `inference_mode` checks.
 
 ## 4. Pre-Packed Next Tarballs (`10/10` `preflight.py` `PASS`, `160/160` `UniversalTortureMockFA` `PASS`, `0 B` `sm_90a` Spills)
-1. **`/workspace/a3_partabc_200.tar.gz`** (`sha256: b95c02caa609e167ff99833dcfea295c5bb1675734dac0cb994e97d762d8fc69`, `129 KB`, `smoke: false`):
+1. **`/workspace/a3_partabc_200.tar.gz`** (`sha256: e2c3ff324d12dcd66a4744fae112d43dabb9efe38e37a7ae4e1fed9ac4f258dd`, `129 KB`, `smoke: false`):
    - Ready to submit (`job 15`) with `0s` idle gap as soon as `job 14` finishes!
    - Runs 200-step `seed=0` 8xH100 DDP parity & timing across all 4 ladder shapes:
      - `130m`: `g1_base, part_ab` + clocked 200-step `part_abc` (live checkpoint scored by `nanotb.score`).
-     - `300m`: `g1_base, part_ab, part_ac, part_abc` (recovers standalone `300m` `part_ac` while trimming ~21m of redundant `130m/520m/1_2b` `part_ac` trials already measured in `nanotb/701`).
-     - `520m`: `g1_base, part_ab, part_abc`.
+     - `300m`: `g1_base, part_ab, part_ac, part_abc, g1_base_2` (recovers standalone `300m` `part_ac` + in-job `ABBA` self-rerun band).
+     - `520m`: `g1_base, part_ab, part_abc, g1_base_2` (in-job `ABBA` self-rerun band).
      - `1_2b`: `g1_base, part_ab, part_abc, g1_base_2` (`#8ed854e #13` `ABBA` baseline + `qk_l2_clip = 16.0`).
-   - Includes `_tok_bucket(n_tok)` + `if not need_bwd:` zero-launch `nanotb.score` fast-path in `sr20_full_attn_bwd.py`, `/tmp` exec JIT override in both `train.py` and standalone `model.py`, `InklingLoader.stop()` queue-drain + `join(timeout=5.0)` + pre-barrier `stream.toks`/`stream.cats` clear, rank-0 `save_submission_checkpoint` error broadcast + rank-0 summary `try/except` guard before `dist.barrier()`, and pre-`TRAIN_DONE` `atexit` summary flush (`14` compact `A3_200STEP` lines, `~6.3 KB` total).
+   - Includes `_tok_bucket(n_tok)` + `if not need_bwd:` zero-launch `nanotb.score` fast-path in `sr20_full_attn_bwd.py`, `/tmp` exec JIT override in both `train.py` and standalone `model.py`, `InklingLoader.stop()` queue-drain + `join(timeout=5.0)` + pre-barrier `stream.toks`/`stream.cats` clear, rank-0 `save_submission_checkpoint` error broadcast + rank-0 summary `try/except` guard before `dist.barrier()`, and pre-`TRAIN_DONE` `atexit` summary flush (`16` compacted `A3_200STEP` lines `< 7 KB` total under 12K judge log cap).
 2. **`/workspace/a3_prod.tar.gz`** (`sha256: 26bd212e531e6f8e347183ecdf53faf52611e5bffa4f01ed9c9aa341a129710b`, `116 KB`, `smoke: false`):
    - Clean, benchmark-free production drop-in directory (`/workspace/a3_prod`, synced to `sr-20/a3_prod` on `origin/sr-20/a3-partabc-200`) on top of `/opt/start/mainline/v1_130m` + `G1` + `G1h128` + Unified `A3 Part A + Part B + Part C` (`10` files identical to `v1_130m`, `4` modified: `budget.json`, `inkling_attn_fused.py`, `model.py`, `train.py`, `6` added: `sr20_full_attn_bwd.py`, `sr46_a3_inplace_fusions.py`, `sr53_attn_gl128.py`, `sr72_attn_gl*.py`).
 
 ## 5. Immediate Next Step (`Rules 3, 8, 10, 12`)
-- Poll `job 14` strictly at `>= 5 min` intervals (`last poll 07:20:12 UTC -> next poll >= 07:25:25 UTC`); post 5-way `A3BENCH` smoke numbers to `#f008a21` and immediately submit `/workspace/a3_partabc_200.tar.gz` (`job 15`).
+- Poll `job 14` strictly at `>= 5 min` intervals (`last poll 07:41:46 UTC -> next poll >= 07:46:55 UTC`); post 5-way `A3BENCH` smoke numbers to `#f008a21` and immediately submit `/workspace/a3_partabc_200.tar.gz` (`job 15`).
