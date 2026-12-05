@@ -1478,6 +1478,9 @@ def set_sr52_enabled(oz_module, enabled: bool) -> None:
 def install_into_optim_zero1(oz_module, enabled: bool = True) -> None:
     """Wires `sr52_muon_ns` into `optim_zero1` cleanly without altering checkpoint keys or AdamH helpers."""
     def _compile_optim_helpers_sr52(**kw):
+        if not kw and getattr(oz_module, "_sr52_stock_compiled", None) is not None:
+            set_sr52_enabled(oz_module, ENABLED)
+            return
         # Compile stock `ref_muon_shard_step_*` once so `set_sr52_enabled(oz, False)` runs genuine stock `torch.compile`.
         oz_module._sr52_stock_compiled = (
             torch.compile(ref_muon_shard_step_row, **kw),

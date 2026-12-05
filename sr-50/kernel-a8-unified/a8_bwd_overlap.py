@@ -72,6 +72,8 @@ class A8BackwardOverlapEngine:
         self.muon_rs_pg = None
         self.adam_pg = None
         self._hook_handles: list = []
+        self._mtp_hook_handles: list = []
+        self._mtp_fired_ids: set[int] = set()
         self._armed = False
 
         if not self.enabled:
@@ -272,6 +274,9 @@ class A8BackwardOverlapEngine:
         for h in self._hook_handles:
             h.remove()
         self._hook_handles.clear()
+        for h in self._mtp_hook_handles:
+            h.remove()
+        self._mtp_hook_handles.clear()
         for pg in (self.head_pg, self.muon_rs_pg, self.adam_pg):
             if pg is not None:
                 dist.destroy_process_group(pg)
@@ -302,7 +307,10 @@ class A8BackwardOverlapEngine:
             self._hook_handles.append(h_emb)
 
     def bind_mtp_module(self, mtp_params: list[torch.nn.Parameter], mtp_flat_views: list[torch.Tensor], mtp_flat_buf: torch.Tensor):
-        """Registers `post_accumulate_grad_hook`s once on `mtp_mod` parameters."""
+        """Registers `post_accumulate_grad_hook`s idempotently on `mtp_mod` parameters."""
+        for h in self._mtp_hook_handles:
+            h.remove()
+        self._mtp_hook_handles.clear()
         self._mtp_params = mtp_params
         self._mtp_flat_views = mtp_flat_views
         self._mtp_flat_buf = mtp_flat_buf
@@ -312,7 +320,7 @@ class A8BackwardOverlapEngine:
             h = p.register_post_accumulate_grad_hook(
                 lambda param, flat_v=fv: self._on_mtp_param(param, flat_v)
             )
-            self._hook_handles.append(h)
+            self._mtp_hook_handles.append(h)
 
     @torch.no_grad()
     def reset_state(self):
@@ -396,6 +404,7 @@ class A8BackwardOverlapEngine:
         self._mtp_active = bool(mtp_active and self._mtp_params is not None)
         self._mtp_opt = mtp_opt
         self._mtp_lr = float(mtp_lr)
+        self._mtp_fired_ids = set()
         if self._mtp_active:
             used = mtp_used_params if mtp_used_params is not None else []
             self._mtp_hook_ids = {id(p) for p in used}
@@ -488,8 +497,10 @@ class A8BackwardOverlapEngine:
     def _on_mtp_param(self, param: torch.nn.Parameter, flat_v: torch.Tensor):
         if not self._armed or not self._mtp_active:
             return
-        if id(param) not in self._mtp_hook_ids:
+        pid = id(param)
+        if pid not in self._mtp_hook_ids or pid in self._mtp_fired_ids:
             return
+        self._mtp_fired_ids.add(pid)
         if param.grad is not flat_v:
             if param.grad is not None:
                 flat_v.copy_(param.grad)

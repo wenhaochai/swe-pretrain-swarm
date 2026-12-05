@@ -541,6 +541,21 @@ def main():
             and device.type == "cuda"
         ):
             A8O.run_smoke_verification_8gpu(device, args.out)
+            if _is_smoke_env:
+                import a8_verify as _A8V_SMK
+                _smk_opt_bench = _A8V_SMK.run_gpu_4shape_optim_bench(
+                    device=device,
+                    rank=rank,
+                    world=world,
+                    n_warmup=3,
+                    n_rounds=5,
+                    iters_per_slot=2,
+                    shapes=("130M", "300M", "520M", "1.2B"),
+                )
+                if rank == 0:
+                    print("A8_SMOKE_4SHAPE_OPT_BENCH", json.dumps(_smk_opt_bench), flush=True)
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats(device)
             if world > 1:
                 dist.barrier()
 
@@ -1020,8 +1035,6 @@ def main():
                     mtp_flat_buf.zero_()
                     for fv, p in zip(mtp_flat_views, mtp_params):
                         p.grad = fv
-                    if getattr(opt, "_a8_overlap", None) is not None:
-                        opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
                     opt.reset_from_model()
                     opt.zero_grads()
 
@@ -1101,8 +1114,6 @@ def main():
                 mtp_flat_buf.zero_()
                 for fv, p in zip(mtp_flat_views, mtp_params):
                     p.grad = fv
-                if getattr(opt, "_a8_overlap", None) is not None:
-                    opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
             del init_sd_ab, init_mtp_ab
             gc.collect()
             torch.cuda.empty_cache()
