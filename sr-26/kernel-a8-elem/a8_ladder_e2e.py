@@ -443,9 +443,13 @@ def run_ladder_e2e_bench(
         torch.cuda.empty_cache()
 
     if rank == 0:
-        os.makedirs(out_dir, exist_ok=True)
-        with open(os.path.join(out_dir, "a8_ladder_e2e.json"), "w", encoding="utf-8") as f:
-            json.dump(results, f, indent=2)
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            with open(os.path.join(out_dir, "a8_ladder_e2e.json"), "w", encoding="utf-8") as f:
+                json.dump(results, f, indent=2)
+        except Exception:
+            import traceback
+            traceback.print_exc()
     if world > 1:
         dist.barrier()
     return results

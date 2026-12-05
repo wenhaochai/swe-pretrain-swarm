@@ -9,7 +9,7 @@
     "part_b_muon_ns": "sr-52",
     "part_c_optim_elem": "sr-26"
   },
-  "status": "submitting 60s 8xH100 smoke (sub_a8_elem_smoke.tar.gz, inheriting cancelled Job 1 queue-age credit); 200-step seed=0 parity + 4-shape ABBA timing tarball (sub_a8_elem_parity200.tar.gz) pre-packed & ready",
+  "status": "Job 2 (60s 8xH100 smoke, sub_a8_elem_smoke.tar.gz) running on 8xH100; Job 3 (200-step seed=0 parity + 4-shape ABBA timing, sub_a8_elem_parity200.tar.gz) hardened (collective-free finally + rank-0 try/except) & pre-packed; sr26_optim_elem.py upgraded with install_into_a8_overlap(A8O) + 4-rank Gloo Part A+B+C parity verified",
   "base_stack": {
     "recipe": "/opt/start/mainline/v1_130m",
     "attention_stack": "gd_g1h128 (origin/sr-53/v2-g1-hd128-w8@5e97c0e45)",
@@ -24,8 +24,8 @@
   "smoke_archive_bytes": 135414,
   "smoke_submission_sha256": "3b36ed988bfbb7d8c606574d54e97090a6b962b3c6362b22bba65fb3b4ec1990",
   "parity200_archive": "/workspace/sub_a8_elem_parity200.tar.gz",
-  "parity200_archive_bytes": 135280,
-  "submission_sha256": "cd29d87600776aa46c87c71f065acb2f5b39630837e498d971024bb5d04ffe0c",
+  "parity200_archive_bytes": 140768,
+  "submission_sha256": "9b76524afa1852b1af039ad3a253662e69a21381410bd04843e8e46d13e3b2e0",
   "job": 2,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,

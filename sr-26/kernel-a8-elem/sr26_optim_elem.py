@@ -844,12 +844,13 @@ class MuonPackUnpackPlan:
         n_tiles = self._unpack_tile_offs_cpu[p_hi] - self._unpack_tile_offs_cpu[p_lo]
         if n_p <= 0 or n_tiles <= 0:
             return
+        src_is_bf16 = (next(iter(self.w_act_tot.values())).dtype == torch.bfloat16) if self.w_act_tot else (self.act_dtype == torch.bfloat16)
         _sr26_unpack_params_kernel[(n_tiles,)](
             self._unpack_meta_gpu,
             self._unpack_tile_offs_gpu,
             p_lo,
             n_p,
-            SRC_IS_BF16=(self.act_dtype == torch.bfloat16),
+            SRC_IS_BF16=src_is_bf16,
             BLOCK_M=self.BLOCK_M,
             BLOCK_N=self.BLOCK_N,
             num_warps=8,
@@ -858,8 +859,13 @@ class MuonPackUnpackPlan:
     def warmup(self) -> None:
         if not self.use_triton or self.n_slots == 0:
             return
+        saved = [p.detach().clone() for p in self.muon_params]
         self.pack_grads()
         self.unpack_params()
+        for p, s in zip(self.muon_params, saved):
+            p.data.copy_(s)
+        for g_buf in self.g_tot_buf.values():
+            g_buf.zero_()
 
 
 class MultiShardSqSumPlan:
@@ -1447,9 +1453,13 @@ def install_into_optim_zero1(oz_module) -> None:
                 act_dtype=self.act_dtype,
                 device=dev,
             )
-            if len(self.muon_params) > 0
+            if len(self.muon_params) > 0 and len(self.g_tot_buf) > 0
             else None
         )
+        self._sr26_newP_bf16_sh_bufs = {
+            key: torch.empty_like(self.P_sh[key], dtype=self.act_dtype)
+            for key in self.groups
+        }
 
         if len(self.groups) > 0:
             muon_shards = []
@@ -1499,6 +1509,9 @@ def install_into_optim_zero1(oz_module) -> None:
     def patched_init(self, *args, **kwargs):
         orig_init(self, *args, **kwargs)
         _init_sr26_state(self)
+        a8_eng = getattr(self, "_a8_overlap", None)
+        if a8_eng is not None and getattr(a8_eng, "_can_enable", a8_eng.enabled) and hasattr(a8_eng, "_init_sr26_overlap"):
+            a8_eng._init_sr26_overlap()
 
     @torch.no_grad()
     def patched_reset(self):
@@ -1523,21 +1536,39 @@ def install_into_optim_zero1(oz_module) -> None:
             g_tmp = torch.zeros_like(self.g_sh_buf[key])
             b_tmp = torch.zeros_like(self.buf_sh[key])
             v_tmp = torch.zeros_like(self.v_bufs[key])
+            out_tmp_bf16 = torch.empty_like(self.P_sh[key], dtype=self.act_dtype)
             if self.muon_wd > 0.0:
                 fn = oz_module._muon_shard_c_col_wd if d_out < d_in else oz_module._muon_shard_c_row_wd
-                _ = fn(
-                    p_tmp, self.pn_init[key], g_tmp, b_tmp, v_tmp,
-                    one, mom, zero, self.muon_wd, va, one, one, self.act_dtype,
-                )
+                if getattr(fn, "__module__", "") == "sr52_muon_ns":
+                    _ = fn(
+                        p_tmp, self.pn_init[key], g_tmp, b_tmp, v_tmp,
+                        one, mom, zero, self.muon_wd, va, one, one, self.act_dtype,
+                        out_bf16=out_tmp_bf16,
+                    )
+                else:
+                    _ = fn(
+                        p_tmp, self.pn_init[key], g_tmp, b_tmp, v_tmp,
+                        one, mom, zero, self.muon_wd, va, one, one, self.act_dtype,
+                    )
             else:
                 fn = oz_module._muon_shard_c_col if d_out < d_in else oz_module._muon_shard_c_row
-                _ = fn(
-                    p_tmp, self.pn_init[key], g_tmp, b_tmp, v_tmp,
-                    one, mom, zero, va, one, one, self.act_dtype,
-                )
+                if getattr(fn, "__module__", "") == "sr52_muon_ns":
+                    _ = fn(
+                        p_tmp, self.pn_init[key], g_tmp, b_tmp, v_tmp,
+                        one, mom, zero, va, one, one, self.act_dtype,
+                        out_bf16=out_tmp_bf16,
+                    )
+                else:
+                    _ = fn(
+                        p_tmp, self.pn_init[key], g_tmp, b_tmp, v_tmp,
+                        one, mom, zero, va, one, one, self.act_dtype,
+                    )
 
         if self._sr26_pack_plan is not None:
             self._sr26_pack_plan.warmup()
+        a8_eng = getattr(self, "_a8_overlap", None)
+        if a8_eng is not None and getattr(a8_eng, "_sr26_muon_plan", None) is not None:
+            a8_eng._sr26_muon_plan.warmup()
 
         if self._sr26_head_sq_plan is not None and self._sr26_adamh_ws is not None:
             self._sr26_head_sq_plan.compute_sq(write_clip_mgn=self.mgn)
@@ -1570,6 +1601,18 @@ def install_into_optim_zero1(oz_module) -> None:
         batch_mult: float = 1.0,
         fball_radius_scale: float = 1.0,
     ):
+        if getattr(self, "_a8_overlap", None) is not None and self._a8_overlap.enabled:
+            return orig_step(
+                self,
+                lr,
+                adam_lr,
+                gW_full_or_pad,
+                head_works_list,
+                mom_cd_frac=mom_cd_frac,
+                batch_mult=batch_mult,
+                fball_radius_scale=fball_radius_scale,
+            )
+
         if not getattr(self, "_sr26_active", False):
             eng = getattr(self, "_sr26_adam_engine", None)
             if eng is not None:
@@ -1729,18 +1772,33 @@ def install_into_optim_zero1(oz_module) -> None:
         # (Calls `oz_module._muon_shard_c_*` dynamically so Part B `sr52_muon_ns.py` hooks compose!)
         for key in self.groups:
             d_out, d_in = key
+            out_sh_buf = self._sr26_newP_bf16_sh_bufs[key]
             if self.muon_wd > 0.0:
                 fn = oz_module._muon_shard_c_col_wd if d_out < d_in else oz_module._muon_shard_c_row_wd
-                newP_bf16_sh = fn(
-                    self.P_sh[key], self.pn_init[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
-                    clip_muon, mom_t, lr_t, self.muon_wd, v_alpha_muon, bc2_muon, fball_scale_t, self.act_dtype,
-                ).contiguous()
+                if getattr(fn, "__module__", "") == "sr52_muon_ns":
+                    newP_bf16_sh = fn(
+                        self.P_sh[key], self.pn_init[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
+                        clip_muon, mom_t, lr_t, self.muon_wd, v_alpha_muon, bc2_muon, fball_scale_t, self.act_dtype,
+                        out_bf16=out_sh_buf,
+                    )
+                else:
+                    newP_bf16_sh = fn(
+                        self.P_sh[key], self.pn_init[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
+                        clip_muon, mom_t, lr_t, self.muon_wd, v_alpha_muon, bc2_muon, fball_scale_t, self.act_dtype,
+                    ).contiguous()
             else:
                 fn = oz_module._muon_shard_c_col if d_out < d_in else oz_module._muon_shard_c_row
-                newP_bf16_sh = fn(
-                    self.P_sh[key], self.pn_init[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
-                    clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t, self.act_dtype,
-                ).contiguous()
+                if getattr(fn, "__module__", "") == "sr52_muon_ns":
+                    newP_bf16_sh = fn(
+                        self.P_sh[key], self.pn_init[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
+                        clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t, self.act_dtype,
+                        out_bf16=out_sh_buf,
+                    )
+                else:
+                    newP_bf16_sh = fn(
+                        self.P_sh[key], self.pn_init[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
+                        clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t, self.act_dtype,
+                    ).contiguous()
             if use_dist:
                 if is_gloo:
                     dist.all_gather(list(self.w_act_tot[key].chunk(self.world, dim=0)), newP_bf16_sh)
@@ -1793,3 +1851,661 @@ def install_into_optim_zero1(oz_module) -> None:
     cls.warmup_compiled_helpers = patched_warmup
     cls.step = patched_step
     cls._SR26_ELEM_INSTALLED = True
+
+
+# ==============================================================================
+# 7. Unified Part A + Part B + Part C Overlap Integration (`a8_bwd_overlap`)
+# ==============================================================================
+
+
+class A8OverlapMuonPlan:
+    """Layer-ordered SM90 Triton grad pack + bucket-ordered SM90 Triton param unpack for Part A (`a8_bwd_overlap`)."""
+
+    BLOCK_M = 64
+    BLOCK_N = 64
+
+    def __init__(self, eng) -> None:
+        self.eng = eng
+        self.opt = eng.opt
+        self.dev = eng.dev
+        total_slots = sum(len(pl) for pl in eng.layer_params)
+        assert total_slots == len(self.opt.muon_params), (
+            f"Layer Muon param count {total_slots} != total muon_params {len(self.opt.muon_params)}"
+        )
+        self.total_slots = total_slots
+        self.use_triton = _use_triton_for_device(self.dev) and (0 < total_slots <= 1024)
+        if not self.use_triton:
+            return
+
+        # 1. Layer-ordered pack metadata pointing directly into `eng.layer_dsts[li]` (`flat_g_tot`)
+        slot_rows: list[list[int]] = []
+        pack_tile_offs: list[int] = [0]
+        self.layer_bounds: list[tuple[int, int, int]] = []
+        cur_slot = 0
+        for li in range(eng.num_layers):
+            lo = cur_slot
+            for dst_v in eng.layer_dsts[li]:
+                assert dst_v.is_contiguous() and dst_v.dtype == torch.float32
+                d_out, d_in = int(dst_v.shape[0]), int(dst_v.shape[1])
+                n_m = (d_out + self.BLOCK_M - 1) // self.BLOCK_M
+                n_n = (d_in + self.BLOCK_N - 1) // self.BLOCK_N
+                slot_rows.append([int(dst_v.data_ptr()), d_out, d_in, n_n])
+                pack_tile_offs.append(pack_tile_offs[-1] + n_m * n_n)
+                cur_slot += 1
+            hi = cur_slot
+            self.layer_bounds.append((lo, hi, pack_tile_offs[hi] - pack_tile_offs[lo]))
+
+        self.slot_meta_gpu = torch.tensor(slot_rows, dtype=torch.int64, device=self.dev)
+        self.pack_tile_offs_gpu = torch.tensor(pack_tile_offs, dtype=torch.int32, device=self.dev)
+        self.grad_meta_gpu = torch.zeros((total_slots, 4), dtype=torch.int64, device=self.dev)
+
+        pin = self.dev.type == "cuda"
+        self.grad_meta_cpu = [
+            torch.zeros((total_slots, 4), dtype=torch.int64, pin_memory=pin) for _ in range(2)
+        ]
+        self._last_layer_sig: list[tuple | None] = [None] * eng.num_layers
+        if self.dev.type == "cuda":
+            self._ev_h2d_done = [torch.cuda.Event(), torch.cuda.Event()]
+            self._ev_h2d_rec = [False, False]
+        else:
+            self._ev_h2d_done = []
+            self._ev_h2d_rec = [False, False]
+
+        # 2. Bucket-ordered unpack metadata pointing directly from `opt.w_act_tot[key]` to `p`
+        self.bucket_bounds: dict[tuple[int, int], tuple[int, int, int]] = {}
+        self._unpack_order: list[tuple[torch.nn.Parameter, torch.Tensor, int, int, int, bool]] = []
+        unpack_tile_offs: list[int] = [0]
+        cur_p = 0
+        for key in eng.sorted_keys_desc:
+            d_out, d_in = key
+            n_m = (d_out + self.BLOCK_M - 1) // self.BLOCK_M
+            n_n = (d_in + self.BLOCK_N - 1) // self.BLOCK_N
+            w_tot = self.opt.w_act_tot[key]
+            lo = cur_p
+            for pos, oi in enumerate(self.opt.groups[key]):
+                p = self.opt.muon_params[oi]
+                is_tr = bool(self.opt.is_transposed[oi])
+                self._unpack_order.append((p, w_tot[pos], d_out, d_in, n_n, is_tr))
+                unpack_tile_offs.append(unpack_tile_offs[-1] + n_m * n_n)
+                cur_p += 1
+            hi = cur_p
+            self.bucket_bounds[key] = (lo, hi, unpack_tile_offs[hi] - unpack_tile_offs[lo])
+
+        self.unpack_tile_offs_gpu = torch.tensor(unpack_tile_offs, dtype=torch.int32, device=self.dev)
+        self.unpack_meta_gpu: torch.Tensor | None = None
+        self._last_unpack_ptrs: tuple[int, ...] | None = None
+        self._refresh_unpack_meta()
+
+    def _refresh_unpack_meta(self) -> None:
+        ptrs = tuple(int(item[0].data_ptr()) for item in self._unpack_order)
+        if ptrs == self._last_unpack_ptrs and self.unpack_meta_gpu is not None:
+            return
+        rows: list[list[int]] = []
+        bf16_dt = torch.bfloat16
+        for (p, src_v, d_out, d_in, n_n, is_tr), p_ptr in zip(self._unpack_order, ptrs):
+            flags = (1 if p.dtype == bf16_dt else 0) | (2 if is_tr else 0)
+            rows.append([p_ptr, int(p.stride(0)), int(p.stride(1)), int(src_v.data_ptr()), d_out, d_in, n_n, flags])
+        t_cpu = torch.tensor(rows, dtype=torch.int64)
+        if self.unpack_meta_gpu is None:
+            self.unpack_meta_gpu = t_cpu.to(device=self.dev)
+        else:
+            self.unpack_meta_gpu.copy_(t_cpu, non_blocking=(self.dev.type == "cuda"))
+        self._last_unpack_ptrs = ptrs
+
+    def prepare_step(self, parity: int) -> None:
+        if not self.use_triton:
+            return
+        p = parity & 1
+        if self.dev.type == "cuda" and self._ev_h2d_rec[p]:
+            self._ev_h2d_done[p].synchronize()
+            self._ev_h2d_rec[p] = False
+
+    def reset_cache(self) -> None:
+        if not self.use_triton:
+            return
+        self._last_layer_sig = [None] * self.eng.num_layers
+        self.grad_meta_gpu.zero_()
+
+    def pack_layer(
+        self,
+        li: int,
+        params_l: Sequence[torch.nn.Parameter],
+        tr_l: Sequence[bool],
+        parity: int,
+    ) -> list[tuple[torch.nn.Parameter, torch.Tensor]]:
+        lo, hi, n_tiles_l = self.layer_bounds[li]
+        n_sl = hi - lo
+        if n_sl <= 0 or n_tiles_l <= 0:
+            return []
+
+        bf16_dt = torch.bfloat16
+        grads_to_free: list[tuple[torch.nn.Parameter, torch.Tensor]] = []
+        sig_rows: list[tuple[int, int, int, int]] = []
+        for p, is_tr in zip(params_l, tr_l):
+            pg = p.grad
+            if pg is None:
+                sig_rows.append((0, 0, 0, 0))
+            else:
+                flags = (1 if pg.dtype == bf16_dt else 0) | (2 if is_tr else 0)
+                sig_rows.append((int(pg.data_ptr()), int(pg.stride(0)), int(pg.stride(1)), flags))
+                grads_to_free.append((p, pg))
+
+        sig_t = tuple(sig_rows)
+        if sig_t != self._last_layer_sig[li]:
+            p_idx = parity & 1
+            cpu_slice = self.grad_meta_cpu[p_idx][lo:hi]
+            flat = array.array("q")
+            for r0, r1, r2, r3 in sig_rows:
+                flat.extend((r0, r1, r2, r3))
+            mv = memoryview(cpu_slice.numpy()).cast("b")
+            mv[:] = memoryview(flat).cast("b")
+            self.grad_meta_gpu[lo:hi].copy_(cpu_slice, non_blocking=(self.dev.type == "cuda"))
+            self._last_layer_sig[li] = sig_t
+            if self.dev.type == "cuda":
+                self._ev_h2d_done[p_idx].record(self.eng.pack_stream)
+                self._ev_h2d_rec[p_idx] = True
+
+        _sr26_pack_grads_kernel[(n_tiles_l,)](
+            self.grad_meta_gpu,
+            self.slot_meta_gpu,
+            self.pack_tile_offs_gpu,
+            lo,
+            n_sl,
+            BLOCK_M=self.BLOCK_M,
+            BLOCK_N=self.BLOCK_N,
+            num_warps=8,
+        )
+        return grads_to_free
+
+    def unpack_bucket(self, key: tuple[int, int]) -> None:
+        self._refresh_unpack_meta()
+        lo, hi, n_tiles_k = self.bucket_bounds[key]
+        n_p = hi - lo
+        if n_p <= 0 or n_tiles_k <= 0:
+            return
+        _sr26_unpack_params_kernel[(n_tiles_k,)](
+            self.unpack_meta_gpu,
+            self.unpack_tile_offs_gpu,
+            lo,
+            n_p,
+            SRC_IS_BF16=(self.opt.w_act_tot[key].dtype == torch.bfloat16),
+            BLOCK_M=self.BLOCK_M,
+            BLOCK_N=self.BLOCK_N,
+            num_warps=8,
+        )
+
+    def warmup(self) -> None:
+        if not self.use_triton or self.total_slots == 0:
+            return
+        lo0, hi0, n_tiles0 = self.layer_bounds[0]
+        if hi0 > lo0 and n_tiles0 > 0:
+            _sr26_pack_grads_kernel[(n_tiles0,)](
+                self.grad_meta_gpu,
+                self.slot_meta_gpu,
+                self.pack_tile_offs_gpu,
+                lo0,
+                hi0 - lo0,
+                BLOCK_M=self.BLOCK_M,
+                BLOCK_N=self.BLOCK_N,
+                num_warps=8,
+            )
+            self.eng.flat_g_tot.zero_()
+        first_key = self.eng.sorted_keys_desc[0]
+        saved = [p.detach().clone() for p in self.opt.muon_params]
+        self.unpack_bucket(first_key)
+        for p, s in zip(self.opt.muon_params, saved):
+            p.data.copy_(s)
+
+
+def install_into_a8_overlap(a8_module) -> None:
+    """Upgrades `A8BackwardOverlapEngine` (`a8_bwd_overlap`) with Part C `sr26_optim_elem` kernels cleanly."""
+    cls = a8_module.A8BackwardOverlapEngine
+    if getattr(cls, "_SR26_A8_INSTALLED", False):
+        return
+
+    orig_init = cls.__init__
+    orig_reset = cls.reset_state
+    orig_begin = cls.begin_backward_overlap
+    orig_launch_mtp = cls._launch_mtp_on_head_stream
+    orig_on_muon = cls._on_muon_layer_param
+    orig_on_emb = cls._on_emb_param
+    orig_finish = cls.finish_step
+
+    def _init_sr26_overlap(self) -> None:
+        if not getattr(self, "_can_enable", self.enabled) or not _use_triton_for_device(self.dev):
+            self._sr26_overlap_active = False
+            self._sr26_muon_plan = None
+            return
+        self._sr26_muon_plan = A8OverlapMuonPlan(self)
+        self._sr26_overlap_active = self._sr26_muon_plan.use_triton
+        self._cur_adam_lr = 0.0
+        self._cur_b2_head_eff = 0.95
+        self._cur_parity = 0
+
+    def patched_a8_init(self, opt, model):
+        keep_g_tot = os.environ.get("NANOTB_KEEP_G_TOT_FOR_BENCH") == "1"
+        saved_g_tot = dict(opt.g_tot_buf) if keep_g_tot else None
+        orig_init(self, opt, model)
+        self._can_enable = bool(self.enabled)
+        self._sr26_overlap_active = False
+        self._sr26_muon_plan = None
+        if saved_g_tot is not None and len(opt.g_tot_buf) == 0:
+            opt.g_tot_buf.update(saved_g_tot)
+        if getattr(opt, "_sr26_active", False) and self._can_enable:
+            _init_sr26_overlap(self)
+
+    @torch.no_grad()
+    def patched_a8_reset(self):
+        orig_reset(self)
+        if getattr(self, "_sr26_muon_plan", None) is not None:
+            self._sr26_muon_plan.reset_cache()
+
+    @torch.no_grad()
+    def patched_a8_begin(
+        self,
+        *,
+        lr: float,
+        adam_lr: float,
+        gW_full_or_pad: torch.Tensor | None,
+        head_works_list: list,
+        mom_cd_frac: float,
+        batch_mult: float,
+        fball_radius_scale: float = 1.0,
+        mtp_active: bool = False,
+        mtp_used_params: list[torch.nn.Parameter] | None = None,
+        mtp_opt=None,
+        mtp_lr: float = 0.0,
+    ) -> bool:
+        if not self.enabled:
+            return False
+        if not getattr(self, "_sr26_overlap_active", False) or not getattr(self.opt, "_sr26_active", False):
+            return orig_begin(
+                self,
+                lr=lr,
+                adam_lr=adam_lr,
+                gW_full_or_pad=gW_full_or_pad,
+                head_works_list=head_works_list,
+                mom_cd_frac=mom_cd_frac,
+                batch_mult=batch_mult,
+                fball_radius_scale=fball_radius_scale,
+                mtp_active=mtp_active,
+                mtp_used_params=mtp_used_params,
+                mtp_opt=mtp_opt,
+                mtp_lr=mtp_lr,
+            )
+
+        import optim_zero1 as OZ
+
+        opt = self.opt
+        opt.t += 1
+        opt._final_adam_backup = None
+        self._step_stats = {}
+        self._live_tensors.clear()
+
+        eff_pow = max(0.25, float(batch_mult)) if opt.horizon_b2 else 1.0
+        b2_head_eff = opt.b2 ** eff_pow
+        b2_muon_eff = opt.muon_b2 ** eff_pow
+        opt.cum_b1 *= opt.b1
+        opt.cum_b2_head *= b2_head_eff
+        opt.cum_b2_muon *= b2_muon_eff
+
+        cool_m = opt.m_target - (opt.m_target - 0.85) * max(0.0, min(1.0, float(mom_cd_frac)))
+        w_t = min(1.0, float(opt.t) / max(1.0, float(opt.mom_warm_steps)))
+        mom_val = (1.0 - w_t) * 0.85 + w_t * cool_m
+
+        one_m_b2_h_f = float(1.0 - b2_head_eff)
+        bc1_h_f = float(max(1e-8, 1.0 - opt.cum_b1))
+        bc2_h_f = float(max(1e-8, 1.0 - opt.cum_b2_head))
+
+        opt._sched_cpu[0] = float(lr)
+        opt._sched_cpu[1] = float(mom_val)
+        opt._sched_cpu[2] = float(1.0 - b2_muon_eff)
+        opt._sched_cpu[3] = float(max(1e-8, 1.0 - opt.cum_b2_muon))
+        opt._sched_cpu[4] = one_m_b2_h_f
+        opt._sched_cpu[5] = bc1_h_f
+        opt._sched_cpu[6] = bc2_h_f
+        opt._sched_cpu[7] = float(max(0.25, min(1.0, float(fball_radius_scale))))
+        opt._sched_gpu.copy_(opt._sched_cpu, non_blocking=self.use_cuda)
+
+        self._cur_adam_lr = float(adam_lr)
+        self._cur_b2_head_eff = float(b2_head_eff)
+        self._cur_parity = int(opt.t & 1)
+        self._sr26_muon_plan.prepare_step(self._cur_parity)
+
+        for li in range(self.num_layers):
+            self._layer_rem[li] = len(self.layer_params[li])
+        for b in range(len(self.band_needed)):
+            self._band_rem[b] = self.band_needed[b]
+        self._next_band = self.max_active_band
+        self._my_band_work = None
+        self._non2d_rem = len(opt.non_2d)
+        self._wk_non2d = None
+        self._clip_muon_buf = None
+
+        self._mtp_active = bool(mtp_active and self._mtp_params is not None)
+        self._mtp_opt = mtp_opt
+        self._mtp_lr = float(mtp_lr)
+        if self._mtp_active:
+            used = mtp_used_params if mtp_used_params is not None else []
+            self._mtp_hook_ids = {id(p) for p in used}
+            self._mtp_rem = len(self._mtp_hook_ids)
+        else:
+            self._mtp_hook_ids = set()
+            self._mtp_rem = 0
+
+        cur_stream = self._cur_stream()
+        self._ev_bwd_start.record(cur_stream)
+
+        with self._stream_ctx(self.pack_stream):
+            self.pack_stream.wait_event(self._ev_bwd_start)
+            if (not OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO) and self.pad_tail_views:
+                torch._foreach_zero_(self.pad_tail_views)
+
+        lr_t = opt._sched_gpu[0]
+        with self._stream_ctx(self.head_stream):
+            self.head_stream.wait_event(self._ev_bwd_start)
+            if head_works_list:
+                for wk in head_works_list:
+                    wk.wait()
+                head_works_list.clear()
+            if not self.is_nccl and gW_full_or_pad is not None:
+                opt.g_head_sh.zero_()
+                if opt.head_valid_rows > 0:
+                    opt.g_head_sh[: opt.head_valid_rows].copy_(gW_full_or_pad[opt.head_r0 : opt.head_r1])
+
+            sq_head, _, _ = opt._sr26_head_sq_plan.compute_sq()
+            wk_sqh = dist.all_reduce(sq_head, op=dist.ReduceOp.SUM, group=self.head_pg, async_op=self.is_nccl)
+            if wk_sqh is not None:
+                wk_sqh.wait()
+            gnorm_head, clip_head = gnorm_and_clip_from_sq(
+                sq_head, opt.mgn, gnorm_out=opt._sr26_gnorm_head, clip_out=opt._sr26_clip_head
+            )
+            self._step_stats["gnorm_head"] = gnorm_head
+
+            u_head_sh, head_scalars = opt._sr26_adamh_ws.part1(
+                opt.head_sh,
+                opt.g_head_sh,
+                opt.h_mu_sh,
+                opt.h_nu_sh,
+                clip_head,
+                opt.b1,
+                one_m_b2_h_f,
+                bc1_h_f,
+                bc2_h_f,
+                opt.eps,
+                opt.head_row_eq_scale,
+                opt.head_r0_priv,
+                opt.head_priv_dim,
+            )
+            wk_hsc = dist.all_reduce(head_scalars, op=dist.ReduceOp.SUM, group=self.head_pg, async_op=self.is_nccl)
+            if wk_hsc is not None:
+                wk_hsc.wait()
+
+            head_bf16_sh = opt._sr26_adamh_ws.part2(
+                opt.head_sh, u_head_sh, head_scalars, lr_t, opt.head_pn_init, opt.head_wd
+            )
+            wk_hag = self._all_gather_async(opt.head_act_pad, head_bf16_sh, group=self.head_pg)
+            if wk_hag is not None:
+                wk_hag.wait()
+            if opt.head_surface_rows is not None:
+                fold_surface_rows_inplace_(
+                    opt.head_act, opt.head_surface_rows, fallback_fn=OZ.LEX.fold_surface_rows_
+                )
+
+            if self._mtp_active and self._mtp_rem == 0:
+                self._launch_mtp_on_head_stream()
+
+        self._armed = True
+        return True
+
+    def patched_a8_launch_mtp(self):
+        mtp_opt = self._mtp_opt
+        mtp_eng = getattr(mtp_opt, "_sr26_mtp_engine", None) if mtp_opt is not None else None
+        if (
+            mtp_eng is None
+            or not mtp_eng.use_triton
+            or not getattr(self, "_sr26_overlap_active", False)
+            or not getattr(self.opt, "_sr26_active", False)
+        ):
+            return orig_launch_mtp(self)
+
+        buf = self._mtp_flat_buf
+        wk_mtp = self._all_reduce_avg_async(buf, self.head_pg)
+        if wk_mtp is not None:
+            wk_mtp.wait()
+        if self._mtp_lr > 0.0 and mtp_opt is not None:
+            pg0 = mtp_opt.param_groups[0]
+            b1_m, b2_m = pg0.get("betas", (0.9, 0.95))
+            eps_m = float(pg0.get("eps", 1e-8))
+            wd_m = float(pg0.get("weight_decay", 0.0))
+            mtp_eng.step_and_clip(
+                lr_0=self._mtp_lr,
+                wd_0=wd_m,
+                lr_1=self._mtp_lr,
+                wd_1=wd_m,
+                b1=float(b1_m),
+                b2=float(b2_m),
+                eps=eps_m,
+                adam_opt=mtp_opt,
+            )
+
+    @torch.no_grad()
+    def patched_a8_on_muon(self, li: int):
+        if not self._armed:
+            return
+        if not getattr(self, "_sr26_overlap_active", False) or not getattr(self.opt, "_sr26_active", False):
+            return orig_on_muon(self, li)
+
+        rem = self._layer_rem[li] - 1
+        self._layer_rem[li] = rem
+        if rem != 0:
+            return
+
+        cur_stream = self._cur_stream()
+        ev = self._layer_events[li]
+        ev.record(cur_stream)
+
+        params_l = self.layer_params[li]
+        tr_l = self.layer_is_tr[li]
+
+        with self._stream_ctx(self.pack_stream):
+            self.pack_stream.wait_event(ev)
+            grads_to_free = self._sr26_muon_plan.pack_layer(li, params_l, tr_l, self._cur_parity)
+            for p, pg in grads_to_free:
+                self._rec_stream(pg, self.pack_stream)
+                p.grad = None
+
+            for b, cnt in self.layer_band_counts[li]:
+                self._band_rem[b] -= cnt
+
+            while self._next_band >= 0:
+                b = self._next_band
+                if self.band_needed[b] == 0:
+                    self._next_band -= 1
+                    continue
+                if self._band_rem[b] > 0:
+                    break
+                self._next_band -= 1
+                wk_b = self._reduce_band_avg_async(b)
+                if b == self.rank:
+                    self._my_band_work = wk_b
+
+            if self._next_band < 0 and self._clip_muon_buf is None:
+                if self._my_band_work is not None:
+                    self._my_band_work.wait()
+                    self._my_band_work = None
+                opt = self.opt
+                if opt._sr26_muon_sq_plan is not None:
+                    sq_muon, _, _ = opt._sr26_muon_sq_plan.compute_sq()
+                    wk_sqm = dist.all_reduce(
+                        sq_muon, op=dist.ReduceOp.SUM, group=self.muon_rs_pg, async_op=self.is_nccl
+                    )
+                    if wk_sqm is not None:
+                        wk_sqm.wait()
+                    gnorm_muon, clip_muon = gnorm_and_clip_from_sq(
+                        sq_muon, opt.mgn, gnorm_out=opt._sr26_gnorm_muon, clip_out=opt._sr26_clip_muon
+                    )
+                else:
+                    gnorm_muon = torch.zeros((), dtype=torch.float32, device=self.dev)
+                    clip_muon = torch.ones((), dtype=torch.float32, device=self.dev)
+                self._step_stats["gnorm_muon"] = gnorm_muon
+                self._clip_muon_buf = clip_muon
+                self._ev_muon_ready.record(self.pack_stream)
+
+    @torch.no_grad()
+    def patched_a8_on_emb(self, param: torch.nn.Parameter, flat_v: torch.Tensor):
+        if not self._armed:
+            return
+        if not getattr(self, "_sr26_overlap_active", False) or not getattr(self.opt, "_sr26_active", False):
+            return orig_on_emb(self, param, flat_v)
+
+        if param.grad is not flat_v:
+            if param.grad is not None:
+                flat_v.copy_(param.grad)
+            param.grad = flat_v
+        cur_stream = self._cur_stream()
+        self._ev_emb.record(cur_stream)
+        opt = self.opt
+        with self._stream_ctx(self.adam_stream):
+            self.adam_stream.wait_event(self._ev_emb)
+            wk_emb = self._all_reduce_avg_async(opt._adam_clip_slices[0], self.adam_pg)
+            if self._wk_non2d is not None:
+                self._wk_non2d.wait()
+                self._wk_non2d = None
+            if wk_emb is not None:
+                wk_emb.wait()
+            lr_0 = self._cur_adam_lr * float(opt.adam.param_groups[0].get("lr_scale", 1.0))
+            lr_1 = (
+                self._cur_adam_lr * float(opt.adam.param_groups[1].get("lr_scale", 1.0))
+                if len(opt.adam.param_groups) >= 2
+                else lr_0
+            )
+            gns = opt._sr26_adam_engine.step_and_clip(
+                lr_0=lr_0,
+                wd_0=opt.emb_wd,
+                lr_1=lr_1,
+                wd_1=0.0,
+                b1=opt.b1,
+                b2=self._cur_b2_head_eff,
+                eps=1e-8,
+                adam_opt=opt.adam,
+            )
+            self._step_stats["gnorm_emb"] = gns[0]
+            self._step_stats["gnorm_adam"] = gns[1]
+
+    @torch.no_grad()
+    def patched_a8_finish(self) -> dict[str, torch.Tensor]:
+        if not getattr(self, "_sr26_overlap_active", False) or not getattr(self.opt, "_sr26_active", False):
+            return orig_finish(self)
+
+        assert self._armed, "finish_step() called without begin_backward_overlap()!"
+        self._armed = False
+
+        import optim_zero1 as OZ
+
+        opt = self.opt
+        cur_stream = self._cur_stream()
+        cur_stream.wait_event(self._ev_muon_ready)
+
+        lr_t = opt._sched_gpu[0]
+        mom_t = opt._sched_gpu[1]
+        v_alpha_muon = opt._sched_gpu[2]
+        bc2_muon = opt._sched_gpu[3]
+        fball_scale_t = opt._sched_gpu[7]
+        clip_muon = self._clip_muon_buf
+
+        for key in self.sorted_keys_desc:
+            d_out, d_in = key
+            out_sh_buf = opt._sr26_newP_bf16_sh_bufs[key]
+            if opt.muon_wd > 0.0:
+                fn = OZ._muon_shard_c_col_wd if d_out < d_in else OZ._muon_shard_c_row_wd
+                if getattr(fn, "__module__", "") == "sr52_muon_ns":
+                    newP_bf16_sh = fn(
+                        opt.P_sh[key], opt.pn_init[key], opt.g_sh_buf[key], opt.buf_sh[key], opt.v_bufs[key],
+                        clip_muon, mom_t, lr_t, opt.muon_wd, v_alpha_muon, bc2_muon, fball_scale_t, opt.act_dtype,
+                        out_bf16=out_sh_buf,
+                    )
+                else:
+                    newP_bf16_sh = fn(
+                        opt.P_sh[key], opt.pn_init[key], opt.g_sh_buf[key], opt.buf_sh[key], opt.v_bufs[key],
+                        clip_muon, mom_t, lr_t, opt.muon_wd, v_alpha_muon, bc2_muon, fball_scale_t, opt.act_dtype,
+                    ).contiguous()
+                    self._rec_stream(newP_bf16_sh, self.ag_stream)
+                    self._live_tensors.append(newP_bf16_sh)
+            else:
+                fn = OZ._muon_shard_c_col if d_out < d_in else OZ._muon_shard_c_row
+                if getattr(fn, "__module__", "") == "sr52_muon_ns":
+                    newP_bf16_sh = fn(
+                        opt.P_sh[key], opt.pn_init[key], opt.g_sh_buf[key], opt.buf_sh[key], opt.v_bufs[key],
+                        clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t, opt.act_dtype,
+                        out_bf16=out_sh_buf,
+                    )
+                else:
+                    newP_bf16_sh = fn(
+                        opt.P_sh[key], opt.pn_init[key], opt.g_sh_buf[key], opt.buf_sh[key], opt.v_bufs[key],
+                        clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t, opt.act_dtype,
+                    ).contiguous()
+                    self._rec_stream(newP_bf16_sh, self.ag_stream)
+                    self._live_tensors.append(newP_bf16_sh)
+
+            ev_ns = self._ns_events[key]
+            ev_ns.record(cur_stream)
+
+            with self._stream_ctx(self.ag_stream):
+                self.ag_stream.wait_event(ev_ns)
+                wk_ag = self._all_gather_async(opt.w_act_tot[key], newP_bf16_sh)
+                if wk_ag is not None:
+                    wk_ag.wait()
+                self._sr26_muon_plan.unpack_bucket(key)
+
+        cur_stream.wait_stream(self.ag_stream)
+        cur_stream.wait_stream(self.adam_stream)
+        cur_stream.wait_stream(self.head_stream)
+
+        if opt.head_surface_rows is None:
+            opt.head.copy_(opt.head_act[: opt.head_vocab])
+
+        self._live_tensors.clear()
+        return self._step_stats
+
+    cls._init_sr26_overlap = _init_sr26_overlap
+    cls.__init__ = patched_a8_init
+    cls.reset_state = patched_a8_reset
+    cls.begin_backward_overlap = patched_a8_begin
+    cls._launch_mtp_on_head_stream = patched_a8_launch_mtp
+    cls._on_muon_layer_param = patched_a8_on_muon
+    cls._on_emb_param = patched_a8_on_emb
+    cls.finish_step = patched_a8_finish
+    cls._SR26_A8_INSTALLED = True
+
+
+def set_a8_abc_mode(
+    opt,
+    oz_module,
+    sr52_module=None,
+    mtp_opt=None,
+    enabled: bool = True,
+) -> None:
+    """Toggles cleanly between unmodified stock (`enabled=False`) and unified A8 `Part A+B+C` (`enabled=True`)."""
+    if sr52_module is not None and hasattr(sr52_module, "set_sr52_enabled"):
+        sr52_module.set_sr52_enabled(oz_module, enabled)
+
+    if getattr(opt, "_sr26_adam_engine", None) is not None:
+        opt._sr26_adam_engine.mark_external_step()
+    if mtp_opt is not None and getattr(mtp_opt, "_sr26_mtp_engine", None) is not None:
+        mtp_opt._sr26_mtp_engine.mark_external_step()
+
+    a8_eng = getattr(opt, "_a8_overlap", None)
+    if enabled:
+        opt._sr26_active = _use_triton_for_device(opt.dev)
+        if a8_eng is not None and getattr(a8_eng, "_can_enable", False):
+            a8_eng.enabled = True
+            a8_eng._sr26_overlap_active = bool(
+                opt._sr26_active and getattr(a8_eng, "_sr26_muon_plan", None) is not None
+            )
+    else:
+        opt._sr26_active = False
+        if a8_eng is not None:
+            a8_eng._armed = False
+            a8_eng.enabled = False
+

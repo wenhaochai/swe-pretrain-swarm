@@ -1038,42 +1038,55 @@ def main():
                 mtp_cap=int(args.mtp_cap),
             )
             if rank == 0:
-                n_cmp = min(len(ref_losses_200), len(cand_losses_200))
-                dlosses = [abs(cand_losses_200[i] - ref_losses_200[i]) for i in range(n_cmp)]
-                ref_seq_med = round(statistics.median(ref_step_ms_180), 2) if ref_step_ms_180 else None
-                cand_seq_med = round(statistics.median(cand_step_ms_180), 2) if cand_step_ms_180 else None
-                abba_base_med = round(statistics.median(abba_130m_ms[False]), 2) if abba_130m_ms[False] else ref_seq_med
-                abba_cand_med = round(statistics.median(abba_130m_ms[True]), 2) if abba_130m_ms[True] else cand_seq_med
-                sp_130m = round(abba_base_med / max(1e-6, abba_cand_med), 4) if (abba_base_med and abba_cand_med) else None
-                parity_report = {
-                    "parity_200_seed0": {
-                        "n_steps": n_cmp,
-                        "step1_ref_loss": round(ref_losses_200[0], 6) if n_cmp >= 1 else None,
-                        "step1_cand_loss": round(cand_losses_200[0], 6) if n_cmp >= 1 else None,
-                        "step1_abs_dloss": round(dlosses[0], 8) if n_cmp >= 1 else None,
-                        "max_abs_dloss_1_200": round(max(dlosses), 6) if n_cmp >= 1 else None,
-                        "final_step200_abs_dloss": round(dlosses[-1], 6) if n_cmp >= 1 else None,
-                        "step200_ref_loss": round(ref_losses_200[-1], 6) if n_cmp >= 1 else None,
-                        "step200_cand_loss": round(cand_losses_200[-1], 6) if n_cmp >= 1 else None,
-                    },
-                    "e2e_130M": {
-                        "seq21_200_base_ms": ref_seq_med,
-                        "seq21_200_sr26_ms": cand_seq_med,
-                        "abba_base_median_ms": abba_base_med,
-                        "abba_sr26_median_ms": abba_cand_med,
-                        "saved_ms": round(abba_base_med - abba_cand_med, 2) if (abba_base_med and abba_cand_med) else None,
-                        "speedup_x": sp_130m,
-                        "peak_mem_gb": peak_130m_gb,
-                    },
-                    "e2e_300M_520M_1_2B": ladder_e2e,
-                    "optim_only_4shape_abba_ms": a8_preclock_res["optim_abba_ms"] if a8_preclock_res else None,
-                }
-                with open(os.path.join(args.out, "a8_parity200_report.json"), "w", encoding="utf-8") as f:
-                    json.dump(parity_report, f, indent=2)
-                print("A8_PARITY200_REPORT", json.dumps(parity_report), flush=True)
+                try:
+                    n_cmp = min(len(ref_losses_200), len(cand_losses_200))
+                    dlosses = [abs(cand_losses_200[i] - ref_losses_200[i]) for i in range(n_cmp)]
+                    ref_seq_med = round(statistics.median(ref_step_ms_180), 2) if ref_step_ms_180 else None
+                    cand_seq_med = round(statistics.median(cand_step_ms_180), 2) if cand_step_ms_180 else None
+                    abba_base_med = round(statistics.median(abba_130m_ms[False]), 2) if abba_130m_ms[False] else ref_seq_med
+                    abba_cand_med = round(statistics.median(abba_130m_ms[True]), 2) if abba_130m_ms[True] else cand_seq_med
+                    sp_130m = round(abba_base_med / max(1e-6, abba_cand_med), 4) if (abba_base_med and abba_cand_med) else None
+                    parity_report = {
+                        "parity_200_seed0": {
+                            "n_steps": n_cmp,
+                            "step1_ref_loss": round(ref_losses_200[0], 6) if n_cmp >= 1 else None,
+                            "step1_cand_loss": round(cand_losses_200[0], 6) if n_cmp >= 1 else None,
+                            "step1_abs_dloss": round(dlosses[0], 8) if n_cmp >= 1 else None,
+                            "max_abs_dloss_1_200": round(max(dlosses), 6) if n_cmp >= 1 else None,
+                            "final_step200_abs_dloss": round(dlosses[-1], 6) if n_cmp >= 1 else None,
+                            "step200_ref_loss": round(ref_losses_200[-1], 6) if n_cmp >= 1 else None,
+                            "step200_cand_loss": round(cand_losses_200[-1], 6) if n_cmp >= 1 else None,
+                        },
+                        "e2e_130M": {
+                            "seq21_200_base_ms": ref_seq_med,
+                            "seq21_200_sr26_ms": cand_seq_med,
+                            "abba_base_median_ms": abba_base_med,
+                            "abba_sr26_median_ms": abba_cand_med,
+                            "saved_ms": round(abba_base_med - abba_cand_med, 2) if (abba_base_med and abba_cand_med) else None,
+                            "speedup_x": sp_130m,
+                            "peak_mem_gb": peak_130m_gb,
+                        },
+                        "e2e_300M_520M_1_2B": ladder_e2e,
+                        "optim_only_4shape_abba_ms": a8_preclock_res["optim_abba_ms"] if a8_preclock_res else None,
+                    }
+                    with open(os.path.join(args.out, "a8_parity200_report.json"), "w", encoding="utf-8") as f:
+                        json.dump(parity_report, f, indent=2)
+                    print("A8_PARITY200_REPORT", json.dumps(parity_report), flush=True)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
 
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+
+        # Keep all collectives OUT of `finally:` so any rank exception surfaces immediately without hanging NCCL!
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+            dist.destroy_process_group()
     finally:
         if loader is not None:
             loader.stop()
@@ -1083,13 +1096,8 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

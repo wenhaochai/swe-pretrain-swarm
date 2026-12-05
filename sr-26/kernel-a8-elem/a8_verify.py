@@ -607,10 +607,14 @@ def run_gpu_preclock_suite(
         "optim_abba_ms": bench_m,
     }
     if rank == 0:
-        os.makedirs(out_dir, exist_ok=True)
-        with open(os.path.join(out_dir, "a8_verify_preclock.json"), "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2)
-        print("A8_PRECLOCK_VERIFY", json.dumps({"elapsed_s": payload["elapsed_s"], "unit": unit_m, "optim_abba_ms": bench_m}), flush=True)
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            with open(os.path.join(out_dir, "a8_verify_preclock.json"), "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2)
+            print("A8_PRECLOCK_VERIFY", json.dumps({"elapsed_s": payload["elapsed_s"], "unit": unit_m, "optim_abba_ms": bench_m}), flush=True)
+        except Exception:
+            import traceback
+            traceback.print_exc()
     if world > 1:
         dist.barrier()
     return payload
@@ -628,8 +632,8 @@ def _gloo_worker(rank: int, world: int, port: int, ret_q) -> None:
             ret_q.put(("ok", res))
     except Exception as exc:
         ret_q.put(("err", f"rank {rank}: {exc!r}"))
-    finally:
-        dist.destroy_process_group()
+        raise
+    dist.destroy_process_group()
 
 
 def main() -> None:
