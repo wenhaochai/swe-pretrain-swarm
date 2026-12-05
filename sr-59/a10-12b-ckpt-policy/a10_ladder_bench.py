@@ -37,6 +37,14 @@ def reset_all_compiled_and_shape_caches(
     """Reset TorchDynamo, model/optimizer/SAC compiled globals, attention bounds caches, and `static_sconv` bwd selection."""
     try:
         torch._dynamo.reset()
+        if hasattr(torch._dynamo.config, "cache_size_limit"):
+            torch._dynamo.config.cache_size_limit = max(int(torch._dynamo.config.cache_size_limit), 128)
+        if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+            torch._dynamo.config.accumulated_cache_size_limit = max(int(torch._dynamo.config.accumulated_cache_size_limit), 1024)
+        if hasattr(torch._dynamo.config, "recompile_limit"):
+            torch._dynamo.config.recompile_limit = max(int(torch._dynamo.config.recompile_limit), 128)
+        if hasattr(torch._dynamo.config, "accumulated_recompile_limit"):
+            torch._dynamo.config.accumulated_recompile_limit = max(int(torch._dynamo.config.accumulated_recompile_limit), 1024)
     except Exception:
         pass
 
@@ -69,10 +77,13 @@ def reset_all_compiled_and_shape_caches(
     try:
         import inkling_attn_fused as _iaf
 
-        for cname in ("_BOUNDS_CACHE", "_BOUNDS_OWNER"):
+        for cname in ("_BOUNDS_CACHE", "_BOUNDS_OWNER", "_GL_STATE"):
             cobj = getattr(_iaf, cname, None)
             if isinstance(cobj, dict):
                 cobj.clear()
+        gl_rep = getattr(_iaf, "_GL_REPORT", None)
+        if isinstance(gl_rep, list):
+            gl_rep.clear()
     except ImportError:
         pass
 

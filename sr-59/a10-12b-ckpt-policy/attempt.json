@@ -1,9 +1,9 @@
 {
   "submission_sha256": "6288b9002927bb1b3ebf2d86520ff5d3e8d7de273f5817bb6298f2e8170e0211",
   "v8_parity200_sha256": "4f94c7be1e44a315d0a32d74d98fda8635d134788ecf8f40ba44c950edf1db1b",
-  "active_v10_smoke_sha256": "3e0104c5cf59c395a0898e25d00e699b1212034c8222630d4be8f8cdb2a75ca4",
-  "staged_v10_all4_ladder_sha256": "2a832cdda17f49e80e15dc982816340444a6abfd2663cbfb37978fe369ba48c8",
-  "staged_prod_v10_sha256": "f0ce2dc903ae876fd1d5af4840f02a9761fa93fcd41596ba328075d2abcb5208",
+  "active_v11_smoke_sha256": "da6a703cd766f0415d4607f8b273aba2dd2fb0fae1559b69220f22f5165c1b4d",
+  "staged_v11_all4_ladder_sha256": "692697a9ad24b58ef826b8bc1b0c481e0e43012394b0140b66f04562db2e6bf7",
+  "staged_prod_v11_sha256": "6606a7118211668e7760957fe524fc3885365ecf5277e399b99d09330b967165",
   "dev_bpb": 0.34461289705151826,
   "speedup_200_x": 1.2581,
   "base_med_ms_21_200": 3672.83,
@@ -14,8 +14,8 @@
   "seg_resume_ok": true,
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
-    "sr-42/kernel-a10-selective-ckpt@47a808f2f",
-    "sr-43/kernel-a10-sac-ckpt@9780e3469"
+    "sr-42/kernel-a10-selective-ckpt@928e5d955",
+    "sr-43/kernel-a10-sac-ckpt@fc073f9ac"
   ],
-  "notes": "[KERNEL][A10] Unified Part A+B+C (sr-59, #aad67c1): Job 8 (nanotb/747) 1.2581x at 1.2B (3672.83 -> 2919.26 ms/step, 67.18 GiB, BAAB 200-step parity_ok=True, dev_bpb=0.344613); Job 9 (nanotb/758) 18/18 Wave-2 sac_mm 1.2332x at 64.51 GiB (dev_bpb=0.348443); v10 (active Job 11 smoke + pre-packed Job 12 all-4-ladder + prod v10) adopts Wave-3 zero-hooks sr43_sac_ckpt + Phase-2 A5/A6/A9/A11 bridges + pure-FP32 (0.0 ULP) & BF16 H100 unit suite."
+  "notes": "[KERNEL][A10] Unified Part A+B+C v11 (sr-59, #aad67c1): Job 8 (nanotb/747) 1.2581x at 1.2B (3672.83 -> 2919.26 ms/step, 67.18 GiB, BAAB 200-step parity_ok=True, dev_bpb=0.344613); Job 9 (nanotb/758) 18/18 Wave-2 sac_mm 1.2332x at 64.51 GiB; v11 (active Job 12 smoke + pre-packed Job 13 all-4-ladder + prod v11) fixes CUDA pure-FP32 isolation + _GL_STATE reset + Dynamo cache_size_limit=128 + A4/A5/A6/A9/A11 bridges."
 }

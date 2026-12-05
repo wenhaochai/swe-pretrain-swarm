@@ -329,6 +329,8 @@ def estimate_peak_hbm_gib(
     a6_active = bool(
         a6_mod is not None
         and getattr(_BOUND_MODEL_MOD, "USE_A6_MLP", True)
+        and int(getattr(_BOUND_MODEL_MOD, "A6_MODE", 3)) >= 2
+        and bool(getattr(a6_mod, "ENABLED", True))
         and getattr(_BOUND_MODEL_MOD, "ACTIVE_KERNEL_SET", "") != "v2_base"
     )
     # `refresh_model_mlp_cache` allocates `L * 3 * I * D * 2` bytes (`+1.17 GiB` at `1.2B`) of packed BF16 weights
@@ -547,6 +549,17 @@ def install(
     per-layer schedule at `1.2B` while leaving `130M`/`300M`/`520M` (`checkpoint_loop=False`) 100% untouched.
     """
     eff_compile = bool(compile_helpers if compile_cuda is None else compile_cuda)
+    try:
+        if hasattr(torch._dynamo.config, "cache_size_limit"):
+            torch._dynamo.config.cache_size_limit = max(int(torch._dynamo.config.cache_size_limit), 128)
+        if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+            torch._dynamo.config.accumulated_cache_size_limit = max(int(torch._dynamo.config.accumulated_cache_size_limit), 1024)
+        if hasattr(torch._dynamo.config, "recompile_limit"):
+            torch._dynamo.config.recompile_limit = max(int(torch._dynamo.config.recompile_limit), 128)
+        if hasattr(torch._dynamo.config, "accumulated_recompile_limit"):
+            torch._dynamo.config.accumulated_recompile_limit = max(int(torch._dynamo.config.accumulated_recompile_limit), 1024)
+    except Exception:
+        pass
     if not hasattr(model_mod, "_a10_orig_grad_ckpt"):
         model_mod._a10_orig_grad_ckpt = model_mod.grad_ckpt
     if not hasattr(model_mod.Inkling2Mini, "_a10_orig_init"):
@@ -574,6 +587,8 @@ def install(
         a6_on = bool(
             a6_m is not None
             and getattr(_M, "USE_A6_MLP", True)
+            and int(getattr(_M, "A6_MODE", 3)) >= 2
+            and bool(getattr(a6_m, "ENABLED", True))
             and getattr(_M, "ACTIVE_KERNEL_SET", "") != "v2_base"
         )
         a6_saves = bool(

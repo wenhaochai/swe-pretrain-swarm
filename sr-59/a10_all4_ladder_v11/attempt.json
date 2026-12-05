@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "692697a9ad24b58ef826b8bc1b0c481e0e43012394b0140b66f04562db2e6bf7",
+  "dev_bpb": null,
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-42/kernel-a10-selective-ckpt@928e5d955",
+    "sr-43/kernel-a10-sac-ckpt@fc073f9ac"
+  ],
+  "notes": "[KERNEL][A10] Part C v11 all-4-ladder verification (sr-59, #aad67c1, pre-packed for Job 13): CUDA pure-FP32 (0.0 ULP) & BF16 H100 unit suite + _GL_STATE reset + Dynamo cache_size_limit=128 + 4-arm BAAB across ALL 4 Rule 12 ladder shapes + 1.2B 200-step parity & segment resume."
+}

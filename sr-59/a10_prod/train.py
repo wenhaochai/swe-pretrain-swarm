@@ -396,20 +396,42 @@ def main():
     t_proc0 = time.perf_counter()
     args = parse()
     use_cuda = torch.cuda.is_available()
-    backend = "nccl" if use_cuda else "gloo"
-    use_ddp = "RANK" in os.environ and "WORLD_SIZE" in os.environ
-    if use_ddp:
-        dist.init_process_group(backend, timeout=datetime.timedelta(minutes=30))
-        rank, world = dist.get_rank(), dist.get_world_size()
-    else:
-        rank, world = 0, 1
     local = int(os.environ.get("LOCAL_RANK", 0))
     if use_cuda:
         torch.cuda.set_device(local)
         device = torch.device("cuda", local)
         torch.backends.cuda.matmul.allow_tf32 = True
+        try:
+            torch._inductor.config.cpp_cache_precompile_headers = False
+        except Exception:
+            pass
+        try:
+            if hasattr(torch._dynamo.config, "cache_size_limit"):
+                torch._dynamo.config.cache_size_limit = max(int(torch._dynamo.config.cache_size_limit), 128)
+            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+                torch._dynamo.config.accumulated_cache_size_limit = max(int(torch._dynamo.config.accumulated_cache_size_limit), 1024)
+            if hasattr(torch._dynamo.config, "recompile_limit"):
+                torch._dynamo.config.recompile_limit = max(int(torch._dynamo.config.recompile_limit), 128)
+            if hasattr(torch._dynamo.config, "accumulated_recompile_limit"):
+                torch._dynamo.config.accumulated_recompile_limit = max(int(torch._dynamo.config.accumulated_recompile_limit), 1024)
+        except Exception:
+            pass
     else:
         device = torch.device("cpu")
+
+    backend = "nccl" if use_cuda else "gloo"
+    use_ddp = "RANK" in os.environ and "WORLD_SIZE" in os.environ
+    if use_ddp:
+        dist.init_process_group(
+            backend,
+            timeout=datetime.timedelta(minutes=30),
+            device_id=(device if use_cuda else None),
+        )
+        rank, world = dist.get_rank(), dist.get_world_size()
+    else:
+        rank, world = 0, 1
+
+    if not use_cuda:
         args.layers = min(int(args.layers), 4)
         args.hidden = min(int(args.hidden), 128)
         args.inter = min(int(args.inter), 256)

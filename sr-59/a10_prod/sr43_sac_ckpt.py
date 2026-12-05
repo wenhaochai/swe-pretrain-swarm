@@ -344,6 +344,12 @@ def sac_mm_attn_post(attn_out: torch.Tensor, q_in: torch.Tensor, wo_gate: torch.
     return _SacMmAttnPostFn.apply(attn_out, q_in, wo_gate, wo)
 
 
+def _fire_a9_pre_mlp_cb(wg: torch.Tensor) -> None:
+    cb = getattr(wg, "_sr27_pre_mlp_cb", None)
+    if cb is not None:
+        cb()
+
+
 def sac_mm_linear_swiglu(
     h: torch.Tensor,
     wg: torch.Tensor,
@@ -353,15 +359,15 @@ def sac_mm_linear_swiglu(
     up_cap: float,
     model_mod=None,
 ) -> torch.Tensor:
-    # Phase-2 A9 (`sr27_comm_ag`) pre-MLP async all-gather wait hook
-    cb = getattr(wg, "_sr27_pre_mlp_cb", None)
-    if cb is not None:
-        cb()
-    # Phase-2 A6 (`sr41_mlp_packed` / `sr-39`) custom fused MLP dispatch hook (prefers zero-extra-HBM `mlp_core_sac_mm`)
+    # Phase-2 A9 (`sr27_comm_ag` / `sr54`) pre-MLP async all-gather wait hook
+    _fire_a9_pre_mlp_cb(wg)
+    # Phase-2 A6 (`sr41_mlp_packed` / `sr40_mlp_silu`) custom fused MLP dispatch hook (prefers zero-extra-HBM `mlp_core_sac_mm`)
     a6 = getattr(model_mod, "_A6_MLP", None) if model_mod is not None else None
     if (
         a6 is not None
         and bool(getattr(model_mod, "USE_A6_MLP", True))
+        and int(getattr(model_mod, "A6_MODE", 3)) >= 2
+        and bool(getattr(a6, "ENABLED", True))
         and getattr(model_mod, "ACTIVE_KERNEL_SET", "") != "v2_base"
     ):
         if hasattr(a6, "mlp_core_sac_mm"):
@@ -860,6 +866,7 @@ def sac_full_attn_post(
     )
     m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
     if mode == "mlp_only":
+        _fire_a9_pre_mlp_cb(blk.gate_proj.weight)
         m_f32 = _torch_ckpt(
             M._MLP_POST_NORMED,
             m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
@@ -992,6 +999,7 @@ def mlp_only_block(M, blk, hidden_states, normed_blocks, messages, meta):
         M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, save_sc=False
     )
     m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
+    _fire_a9_pre_mlp_cb(blk.gate_proj.weight)
     m_f32 = _torch_ckpt(
         M._MLP_POST_NORMED,
         m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
@@ -1045,6 +1053,7 @@ def sac_ctx_block(M, blk, hidden_states, normed_blocks, messages, meta):
         M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, save_sc=False
     )
     m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
+    _fire_a9_pre_mlp_cb(blk.gate_proj.weight)
     m_f32 = _torch_ckpt(
         _eager_mlp_normed_for_sac_ctx,
         M, m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,

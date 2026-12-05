@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "da6a703cd766f0415d4607f8b273aba2dd2fb0fae1559b69220f22f5165c1b4d",
+  "dev_bpb": null,
+  "smoke": true,
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-42/kernel-a10-selective-ckpt@928e5d955",
+    "sr-43/kernel-a10-sac-ckpt@fc073f9ac"
+  ],
+  "notes": "[KERNEL][A10] Part C v11 GPU smoke (sr-59, #aad67c1, Job 12, Rule 10): CUDA pure-FP32 isolation in a10_unit_suite + _GL_STATE reset + Dynamo cache_size_limit=128 + Wave-3.2 sr43_sac_ckpt + Phase-2 A4/A5/A6/A9/A11 bridges."
+}
