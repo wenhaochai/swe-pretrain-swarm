@@ -127,7 +127,7 @@ print("OK")
         assert res.returncode == 0 and res.stdout.strip() == "OK", (
             f"Import hygiene failed for {sub_dir}:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
         )
-    print("[PASS 1/4] ZERO_IMPORT_ENV_DIFF + external-cwd spec_from_file_location('model.py') verified.")
+    print("[PASS 1/5] ZERO_IMPORT_ENV_DIFF + external-cwd spec_from_file_location('model.py') verified.")
 
 
 def test_2_stripped_sac_full_18l_ckpt_parity() -> None:
@@ -252,7 +252,7 @@ with tempfile.TemporaryDirectory() as td:
     assert res.returncode == 0 and res.stdout.strip() == "OK", (
         f"Stripped sac_full 18L check failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     )
-    print("[PASS 2/4] Stripped host `sac_full` (no dispatch_block/_resolve_plan) 18L `1.2B` 0.0-ULP parity verified.")
+    print("[PASS 2/5] Stripped host `sac_full` (no dispatch_block/_resolve_plan) 18L `1.2B` 0.0-ULP parity verified.")
 
 
 def _ddp_hotswap_worker(rank: int, world: int, port: int, tmp_dir: str) -> None:
@@ -539,7 +539,7 @@ def test_3_bidirectional_ddp_hotswap_and_scorer_invariance() -> None:
         port = _free_port()
         mp.spawn(_ddp_hotswap_worker, args=(2, port, td), nprocs=2, join=True)
     print(
-        "[PASS 3/4] 2-rank DDP bidirectional `step 35,983` hot-swap "
+        "[PASS 3/5] 2-rank DDP bidirectional `step 35,983` hot-swap "
         "(`stock -> Unified A11 v8 -> Part C v8 -> stock`) + DualSurface/SWA/EMA/pEMA + scorer invariance verified."
     )
 
@@ -636,7 +636,297 @@ with tempfile.TemporaryDirectory() as td:
         assert res.returncode == 0 and res.stdout.strip() == "OK", (
             f"Triton grp rewrite failed for {sub_dir}:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
         )
-    print("[PASS 4/4] Part C v8 + A12 `__grp__*.json` child_paths rewrite & `.so` exec-mode seeding verified.")
+    print("[PASS 4/5] Part C v8 + A12 `__grp__*.json` child_paths rewrite & `.so` exec-mode seeding verified.")
+
+
+def _ddp_sconv_rank0_worker(rank: int, world: int, port: int) -> None:
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    dist.init_process_group(backend="gloo", rank=rank, world_size=world)
+    try:
+        sp = importlib.util.spec_from_file_location("sr64_sc5", os.path.join(UNIFIED_PROD, "sr64_startup_compile.py"))
+        SC = importlib.util.module_from_spec(sp)
+        sp.loader.exec_module(SC)
+
+        r0_calls = {"n": 0}
+
+        class FakeStaticSconv:
+            BWD_IMPL: dict = {}
+            RES_FWD_IMPL: dict = {}
+            RES_BWD_IMPL: dict = {}
+            RES3_BWD_IMPL: dict = {}
+
+            @staticmethod
+            def select_bwd_impl(device, cs_list, N=64, iters=20):
+                assert rank == 0, "selector ran on follower rank!"
+                r0_calls["n"] += 1
+                return {c: "2p" for c in cs_list}, []
+
+            @staticmethod
+            def select_res_fwd_impl(device, cs_list, N=64, iters=20):
+                assert rank == 0
+                r0_calls["n"] += 1
+                return {c: "u4" for c in cs_list}, []
+
+            @staticmethod
+            def select_res_bwd_impl(device, cs_list, N=64, iters=20):
+                assert rank == 0
+                r0_calls["n"] += 1
+                return {c: "res2" for c in cs_list}, []
+
+            @staticmethod
+            def select_res3_bwd_impl(device, cs_list, N=64, iters=20):
+                assert rank == 0
+                r0_calls["n"] += 1
+                return {c: "res3" for c in cs_list}, []
+
+            @staticmethod
+            def check_res4_bwd(device, cs_list, N=64):
+                assert rank == 0
+                r0_calls["n"] += 1
+                return list(cs_list), []
+
+            @staticmethod
+            def check_scale3(device, cs_list, N=64):
+                assert rank == 0
+                r0_calls["n"] += 1
+                return list(cs_list), []
+
+        class FakeKvMod:
+            FWD_KV_IMPL = "ref"
+            BWD_KV_IMPL = "ref"
+            FWD_KV_BY_C: dict = {}
+            BWD_KV_BY_C: dict = {}
+            FWD_KV_BY_NC: dict = {}
+            BWD_KV_BY_NC: dict = {}
+            PACKED_KV_BY_CD: dict = {}
+            PACKED_KV_BY_C: dict = {}
+
+            @staticmethod
+            def select_kv_impl(N, kv_c, device=None, warmup=6, iters=25, D=64):
+                assert rank == 0
+                r0_calls["n"] += 1
+                return "kv_f", "kv_b", {"fwd": {"kv_f": 10.0}, "bwd": {"kv_b": 12.0}, "e2e": {"packed": 1.0}}
+
+        class FakeDynSconv:
+            MODE = 0
+            FWD_IMPL: dict = {}
+            BWD_IMPL: dict = {}
+
+            @classmethod
+            def set_mode(cls, m):
+                cls.MODE = m
+
+            @staticmethod
+            def select_impl(device, shapes, N=64, iters=25):
+                assert rank == 0
+                r0_calls["n"] += 1
+                return {shapes[0]: "dyn_f"}, {shapes[0]: "dyn_b"}, []
+
+        class FakeModelMod:
+            PRE_A4_KERNEL_SETS = ("v2_base", "gd_g1", "gd_g1h128", "gd_a2")
+            G2_EPILOGUE = True
+            G2_KERNEL = True
+            G2_BWD2 = 0
+            G2_BOUNDARY = False
+            kv_on = False
+            sr35_static_sconv_kv = FakeKvMod
+
+            @classmethod
+            def set_a4_enabled(cls, on: bool):
+                cls.G2_EPILOGUE = bool(on)
+                cls.G2_KERNEL = bool(on)
+                cls.G2_BOUNDARY = bool(on)
+
+            @classmethod
+            def set_kv_sconv_mode(cls, on: bool):
+                cls.kv_on = bool(on)
+
+        # 1. Pre-A4 kernel set `gd_a2` runs ONLY `select_bwd_impl` and disables A4
+        FakeModelMod.set_a4_enabled(False)
+        ch_a2 = SC.configure_sconv_rank0(
+            FakeModelMod, FakeStaticSconv, FakeDynSconv,
+            kernel_set="gd_a2", hidden=64, kv_heads=2, head_dim=16, N_micro=64,
+            device=torch.device("cpu"), rank=rank, world=world, _force_cpu_dryrun=True,
+        )
+        assert ch_a2 == {32: "2p", 64: "2p"}
+        assert FakeModelMod.G2_KERNEL is False and FakeModelMod.G2_BWD2 == 0
+        if rank == 0:
+            assert r0_calls["n"] == 1
+        else:
+            assert r0_calls["n"] == 0
+
+        # 2. A4 kernel set `gd_a4` runs all 8 Rank-0 selectors in ONE DDP broadcast
+        r0_calls["n"] = 0
+        FakeModelMod.set_a4_enabled(True)
+        ch_a4 = SC.configure_sconv_rank0(
+            FakeModelMod, FakeStaticSconv, FakeDynSconv,
+            kernel_set="gd_a4", hidden=64, kv_heads=2, head_dim=16, N_micro=64,
+            device=torch.device("cpu"), rank=rank, world=world, _force_cpu_dryrun=True,
+        )
+        assert ch_a4 == {32: "2p", 64: "2p"}
+        assert FakeModelMod.G2_KERNEL is True and FakeModelMod.G2_BWD2 == 3 and FakeModelMod.G2_BOUNDARY is True
+        assert FakeModelMod.kv_on is True and FakeKvMod.FWD_KV_BY_C[32] == "kv_f" and FakeKvMod.PACKED_KV_BY_CD[(32, 64)] is True
+        assert FakeDynSconv.MODE == 1 and FakeDynSconv.FWD_IMPL[(64, 2, 16, 64)] == "dyn_f"
+        assert FakeStaticSconv.RES_FWD_IMPL[64] == "u4" and FakeStaticSconv.RES3_BWD_IMPL[64] == "res3"
+        if rank == 0:
+            assert r0_calls["n"] == 8
+        else:
+            assert r0_calls["n"] == 0
+    finally:
+        dist.destroy_process_group()
+
+
+def test_5_phase2_a4_g2kernel_a10_sacv2_and_snapshot_ver() -> None:
+    # A. Verify GpuStateSnapshot.restore increments `_version`, preserves `data_ptr()`, resets MTP `_bf16_ver`, and clears `sr43_sac_ckpt` weight cache
+    p_orig = list(sys.path)
+    sys.path.insert(0, UNIFIED_PROD)
+    try:
+        for mname in ("sr64_startup_compile", "sr63_cuda_graphs", "model", "inkling_ckpt"):
+            sys.modules.pop(mname, None)
+        import sr64_startup_compile as SC
+        import sr63_cuda_graphs as CG
+        import model as M
+
+        assert {"sac_v2_exact", "sac_v2", "sac_v2_pre", "sac_mm_ckpt", "sac_ctx"}.issubset(CG._SAC_FULL_MODES)
+
+        class FakeMtpHead(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.w = torch.nn.Parameter(torch.randn(8, 8))
+                self._bf16_ver = 99
+
+        class FakeMtpMod(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.head2 = FakeMtpHead()
+                self.head3 = FakeMtpHead()
+
+        sac_cleared = {"n": 0}
+        fake_sac = type(sys)("sr43_sac_ckpt")
+        fake_sac.clear_sac_weight_cache = lambda: sac_cleared.__setitem__("n", sac_cleared["n"] + 1)
+        sys.modules["sr43_sac_ckpt"] = fake_sac
+        def _mk_cfg(layers: int = 6) -> dict:
+            c = dict(M.CONFIG)
+            c.update(
+                vocab=256,
+                hidden=64,
+                inter=160,
+                layers=layers,
+                heads=4,
+                kv_heads=2,
+                head_dim=16,
+                d_rel=8,
+                seq_len=64,
+                sliding_window_size=16,
+                rel_extent=16,
+                qk_l2_clip_threshold=16.0,
+                loop_num_passes=1,
+                loop_start=0,
+                loop_end=layers,
+                checkpoint_loop=False,
+            )
+            return c
+
+        try:
+            cfg = _mk_cfg(layers=6)
+            m = M.Inkling2Mini(cfg)
+            m.init_weights(seed=77)
+            mtp = FakeMtpMod()
+            ptrs_before = [p.data_ptr() for p in m.parameters()] + [p.data_ptr() for p in mtp.parameters()]
+            snap = SC.GpuStateSnapshot.capture(m, mtp, torch.device("cpu"))
+            with torch.no_grad():
+                for p in m.parameters():
+                    p.add_(1.0)
+                for p in mtp.parameters():
+                    p.add_(1.0)
+            vers_mid = [p._version for p in m.parameters()] + [p._version for p in mtp.parameters()]
+            snap.restore(m)
+            ptrs_after = [p.data_ptr() for p in m.parameters()] + [p.data_ptr() for p in mtp.parameters()]
+            vers_after = [p._version for p in m.parameters()] + [p._version for p in mtp.parameters()]
+            assert ptrs_before == ptrs_after, "data_ptr changed on GpuStateSnapshot.restore!"
+            assert all(va > vm for va, vm in zip(vers_after, vers_mid)), "_version not incremented on restore!"
+            assert mtp.head2._bf16_ver is None and mtp.head3._bf16_ver is None, "MTP _bf16_ver not cleared!"
+            assert sac_cleared["n"] == 1
+        finally:
+            sys.modules.pop("sr43_sac_ckpt", None)
+
+        # B. Verify `sr63_cuda_graphs._full_block_post` dispatches `_ATTN_POST_SCALE_K`, `_ATTN_POST_RES_K`, and `_MLP_POST_RES_K` when `G2_KERNEL=True`
+        cfg6 = _mk_cfg(layers=8)
+        m_blk = M.Inkling2Mini(cfg6)
+        m_blk.init_weights(seed=91)
+        g2_hits = {"scale_k": 0, "res_k": 0, "mlp_k": 0}
+
+        class FakeIAR2:
+            @staticmethod
+            def unweighted_rms_norm_bf16(x, eps, dt):
+                return M.unweighted_rms_norm_f32(x, eps).to(dt)
+
+            @staticmethod
+            def block_attn_res_rms_norm_3way(blocks, h_in, q_res, wq, wk, wv, eps, dt):
+                if q_res is None:
+                    qh = kh = vh = h_in
+                else:
+                    qh, kh, vh = M._BLOCK_AR(blocks, h_in, q_res, eps)
+                return (
+                    M.rms_norm_f32(qh, wq, eps).to(dt),
+                    M.rms_norm_f32(kh, wk, eps).to(dt),
+                    M.rms_norm_f32(vh, wv, eps).to(dt),
+                )
+
+            @staticmethod
+            def block_attn_res_rms_norm(blocks, res, q, ln_w, eps, dt, dp_tap=None):
+                m_in = res.to(dt) if q is None else M._BLOCK_AR(blocks, res, q, eps)
+                return M.rms_norm_f32(m_in, ln_w, eps).to(dt)
+
+        M._IAR2 = FakeIAR2
+        orig_fused_ar = M._fused_ar
+        M._fused_ar = lambda _x: True
+        M.G2_EPILOGUE = True
+        M.G2_KERNEL = True
+        M.G2_BOUNDARY = True
+        M.G2_BWD2 = 3
+        M.static_sconv_res = object()
+        M.static_sconv_scale = object()
+        M._ATTN_POST_RES = object()
+        M._MLP_POST_RES = object()
+        M._ATTN_POST_SCALE_K = lambda *a: (g2_hits.__setitem__("scale_k", g2_hits["scale_k"] + 1) or M._ATTN_POST(*a))
+        M._ATTN_POST_RES_K = lambda *a: (
+            g2_hits.__setitem__("res_k", g2_hits["res_k"] + 1) or (a[9].float() + M._ATTN_POST(*a[:9]))
+        )
+        M._MLP_POST_RES_K = lambda m_h, wg, wu, wd, sw, s1, s2, s3, gc, uc, ps, res, dt, _bwd2: (
+            g2_hits.__setitem__("mlp_k", g2_hits["mlp_k"] + 1)
+            or (res + M._MLP_POST_NORMED(m_h, wg, wu, wd, sw, s1, s2, s3, gc, uc, ps)).to(dt)
+        )
+        try:
+            ids = torch.randint(4, 120, (64,), dtype=torch.long)
+            ids[25] = 3
+            cu, mx = M.doc_boundaries(ids.view(1, 64), eos_id=3)
+            meta = (*M.build_doc_meta(cu, 64, cfg6["log_scaling_n_floor"], cfg6["log_scaling_alpha"]), cu, int(mx), None)
+            h = torch.randn(64, cfg6["hidden"], dtype=torch.float32, requires_grad=True)
+            nbs = [torch.randn(64, cfg6["hidden"], dtype=torch.float32)]
+            # Test both a boundary full-attn block (`is_block_boundary=True`) and non-boundary (`is_block_boundary=False`)
+            blk = next(b for b in m_blk.layers if hasattr(b, "q_input_layernorm"))
+            for is_bnd in (True, False):
+                blk.is_block_boundary = is_bnd
+                q, k, v, rel, sk, q_in = CG._full_block_pre(M, blk, h, nbs, meta, use_ckpt=False)
+                ao = M._attn_call(blk, q, k, v, rel, sk, meta)
+                out_h, _ = CG._full_block_post(M, blk, ao, q_in, h, nbs, meta, use_ckpt=False)
+                out_h.sum().backward(retain_graph=True)
+            assert g2_hits == {"scale_k": 1, "res_k": 1, "mlp_k": 2}, f"unexpected G2 hits: {g2_hits}"
+        finally:
+            M._fused_ar = orig_fused_ar
+            M.G2_KERNEL = False
+    finally:
+        sys.path[:] = p_orig
+
+    # C. 2-rank DDP single-broadcast `SC.configure_sconv_rank0` verification
+    port = _free_port()
+    mp.spawn(_ddp_sconv_rank0_worker, args=(2, port), nprocs=2, join=True)
+    print(
+        "[PASS 5/5] Phase-2 `A4 G2_KERNEL` (`_full_block_post`), `A10 Wave-5` `sac_v2` modes, "
+        "`SC.configure_sconv_rank0` 1-collective broadcast, & `GpuStateSnapshot` `_version`/`_bf16_ver` verified."
+    )
 
 
 if __name__ == "__main__":
@@ -644,4 +934,5 @@ if __name__ == "__main__":
     test_2_stripped_sac_full_18l_ckpt_parity()
     test_3_bidirectional_ddp_hotswap_and_scorer_invariance()
     test_4_triton_grp_rewrite_and_a12_extra_src_seeding()
+    test_5_phase2_a4_g2kernel_a10_sacv2_and_snapshot_ver()
     print("ALL_A11_LIVE_1_2B_HOTSWAP_TESTS_PASSED")

@@ -429,36 +429,23 @@ def main():
 
         size_key = (args.shape or "130m").lower().replace(".", "_")
         kernel_set = M.configure_kernel_set(args.kernel_set, size=size_key)
-        OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
+        OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set != "v2_base")
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
-        sconv_bwd_choice = {}
-        if device.type == "cuda":
-            if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
-                cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, [], None]
-                if rank == 0:
-                    try:
-                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                        obj = [ch, ln, None]
-                    except BaseException as exc:  # noqa: BLE001
-                        traceback.print_exc()
-                        obj = [{}, [], f"select_bwd_impl error on rank 0: {exc!r}"]
-                if world > 1:
-                    dist.broadcast_object_list(obj, src=0)
-                if obj[2]:
-                    raise RuntimeError(obj[2])
-                sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
-                inkling_static_sconv.BWD_IMPL.clear()
-                inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
-                if rank == 0:
-                    for line in sconv_bwd_lines:
-                        print(line, flush=True)
-                torch.cuda.empty_cache()
-                torch.cuda.reset_peak_memory_stats(device)
-            else:
-                inkling_static_sconv.BWD_IMPL.clear()
+        sconv_bwd_choice = SC.configure_sconv_rank0(
+            M,
+            inkling_static_sconv,
+            inkling_sconv,
+            kernel_set=kernel_set,
+            hidden=int(args.hidden),
+            kv_heads=int(args.kv_heads),
+            head_dim=int(args.head_dim),
+            N_micro=N_micro,
+            device=device,
+            rank=rank,
+            world=world,
+        )
         if args.compile and device.type == "cuda":
             M.compile_blocks()
             OZ.compile_optim_helpers()

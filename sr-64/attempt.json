@@ -1,7 +1,7 @@
 {
   "submission_sha256": "2d7ebfcf424e35dc4831b786f2ec961cb5bf9f6d70674a1155b6df0d15ff681a",
-  "prod_dropin_sha256": "e1946d55f48f0fb2e7b4994951774a2b4786dd07477bebdcb500f67525428c8a",
-  "partc_prod_dropin_sha256": "dca2e50a9106f8a32344821e2a6eb2387e3ef0d881b6cc8a87f582143bc46ef9",
+  "prod_dropin_sha256": "e9517c480a00bc73f9e243a50f0c6f68ac2a9d63248a68ca5f0a767d2de66d3c",
+  "partc_prod_dropin_sha256": "1d66a23f5dca09720894c001466375078bbc7b61eecc123d2f12ecf630ae3572",
   "previous_queued_job11_sha256": "f05a22e34d3ab99638b2585a30fa47739b0bb4f6e5f0e59f8478cd01990ae39d",
   "completed_unified_smoke_job9_sha256": "266e3a840821674b1e79bdb10d96e4a64035cb84d5aa8c101c1659102e833ab9",
   "staged_partc_200step_sha256": "e7ce2b8d9fafb8eb366502461d0eeaad85ea3763684fdfaf0586a7be9ac94c73",
@@ -9,7 +9,7 @@
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e4",
     "sr-62/kernel-a11-input-sync@6d60abbb5",
-    "sr-63/kernel-a11-cudagraphs@b1f8ed532"
+    "sr-63/kernel-a11-cudagraphs@c69747402"
   ],
-  "notes": "[KERNEL][A11] Converged Unified 3-Way A+B+C v8.1 (sr-62@6d60abbb5 0.0-ULP SM90 PTX log_scale + 6-tile 9-slice slab + A5/A12 bridges; sr-63@b1f8ed532 Part B v2.2 zero-model-edit instance binding + zero-copy static I/O -10.6..12.3 GiB HBM + A9 Head-Last + A3 FAR_INPLACE; sr-64 Part C v8.1 0-byte-diff standalone port + 85.86s /dev/shm data_prep + 35.02s parallel compile + __grp__*.json rewrite + ST_NOEXEC .so seeding + live 1.2B step-35983 hot-swap test suite)"
+  "notes": "[KERNEL][A11] Converged Unified 3-Way A+B+C v8.2 (sr-62@6d60abbb5 0.0-ULP SM90 PTX log_scale + 6-tile 9-slice slab + A5/A12 bridges; sr-63@c69747402 Part B v2.3 stripped sac_full zero-replay + A4 G2_KERNEL full-attn post + A10 Wave-5 sac_v2 modes + zero-copy static I/O -10.6..12.3 GiB HBM + A9 Head-Last + A3 FAR_INPLACE; sr-64 Part C v8.2 0-byte-diff standalone port + SC.configure_sconv_rank0 1-collective A4 broadcast + GpuStateSnapshot _version/_bf16_ver/SAC cache invalidation + 5/5 live 1.2B step-35983 hot-swap & Phase-2 test suite)"
 }

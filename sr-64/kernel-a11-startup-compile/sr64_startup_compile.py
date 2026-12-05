@@ -692,6 +692,7 @@ class GpuStateSnapshot:
         cpu_rng_state=None,
         cuda_rng_state=None,
         device=None,
+        mtp_mod=None,
     ):
         self._model_tensors = model_tensors
         self._mtp_tensors = mtp_tensors
@@ -699,6 +700,7 @@ class GpuStateSnapshot:
         self._cpu_rng_state = cpu_rng_state
         self._cuda_rng_state = cuda_rng_state
         self._device = device
+        self._mtp_mod = mtp_mod
 
     @classmethod
     def capture(cls, model, mtp_mod, device, min_free_hbm_bytes: int = 20 << 30) -> "GpuStateSnapshot":
@@ -747,6 +749,7 @@ class GpuStateSnapshot:
             cpu_rng_state=cpu_rng,
             cuda_rng_state=cuda_rng,
             device=device,
+            mtp_mod=mtp_mod,
         )
 
     def restore(self, model) -> None:
@@ -754,9 +757,9 @@ class GpuStateSnapshot:
 
         with torch.no_grad():
             for dst, src in self._model_tensors:
-                dst.data.copy_(src, non_blocking=False)
+                dst.copy_(src, non_blocking=False)
             for dst, src in self._mtp_tensors:
-                dst.data.copy_(src, non_blocking=False)
+                dst.copy_(src, non_blocking=False)
         if self._cpu_rng_state is not None:
             torch.set_rng_state(self._cpu_rng_state)
         if self._cuda_rng_state is not None and self._device is not None and self._device.type == "cuda":
@@ -764,10 +767,198 @@ class GpuStateSnapshot:
         model._ws_dirty = True
         if hasattr(model, "mark_weights_dirty") and callable(model.mark_weights_dirty):
             model.mark_weights_dirty()
+        if self._mtp_mod is not None and hasattr(self._mtp_mod, "modules"):
+            for sub in self._mtp_mod.modules():
+                if hasattr(sub, "_bf16_ver"):
+                    sub._bf16_ver = None
+        sac_mod = sys.modules.get("sr43_sac_ckpt")
+        if sac_mod is not None and hasattr(sac_mod, "clear_sac_weight_cache"):
+            sac_mod.clear_sac_weight_cache()
         self._model_tensors.clear()
         self._mtp_tensors.clear()
         self._cpu_rng_state = None
         self._cuda_rng_state = None
+        self._mtp_mod = None
+
+
+def configure_sconv_rank0(
+    model_mod,
+    static_sconv_mod,
+    dyn_sconv_mod=None,
+    *,
+    kernel_set: str,
+    hidden: int,
+    kv_heads: int,
+    head_dim: int,
+    N_micro: int,
+    device,
+    rank: int,
+    world: int,
+    iters_static: int = 20,
+    iters_a4: int = 25,
+    _force_cpu_dryrun: bool = False,
+) -> dict:
+    """Select `static_sconv` (and optional Area A4 Part A/B/C) kernels on Rank 0 in a single DDP broadcast."""
+    import torch
+    import torch.distributed as dist
+
+    if static_sconv_mod is None or (device.type != "cuda" and not _force_cpu_dryrun):
+        if static_sconv_mod is not None and hasattr(static_sconv_mod, "BWD_IMPL"):
+            static_sconv_mod.BWD_IMPL.clear()
+        return {}
+
+    if kernel_set == "v2_base":
+        if hasattr(static_sconv_mod, "BWD_IMPL"):
+            static_sconv_mod.BWD_IMPL.clear()
+        if hasattr(model_mod, "set_a4_enabled"):
+            model_mod.set_a4_enabled(False)
+        if hasattr(model_mod, "G2_BWD2"):
+            model_mod.G2_BWD2 = 0
+        return {}
+
+    pre_a4 = getattr(model_mod, "PRE_A4_KERNEL_SETS", ("v2_base",))
+    a4_active = bool(getattr(model_mod, "G2_KERNEL", False)) and (kernel_set not in pre_a4)
+    if not a4_active and hasattr(model_mod, "set_a4_enabled"):
+        model_mod.set_a4_enabled(False)
+        if hasattr(model_mod, "G2_BWD2"):
+            model_mod.G2_BWD2 = 0
+
+    hid_c = int(hidden)
+    kv_c = int(kv_heads) * int(head_dim)
+    kv_mod = getattr(model_mod, "sr35_static_sconv_kv", None) or sys.modules.get("sr35_static_sconv_kv")
+
+    bcast = [{}, [], None]
+    if rank == 0:
+        payload: dict = {}
+        lines: list[str] = []
+        try:
+            if hasattr(static_sconv_mod, "select_bwd_impl"):
+                cs_list = sorted({hid_c, kv_c})
+                ch, ln = static_sconv_mod.select_bwd_impl(device, cs_list, N=int(N_micro), iters=iters_static)
+                payload["bwd_impl"] = dict(ch or {})
+                lines.extend(ln or [])
+            if a4_active:
+                if hasattr(static_sconv_mod, "select_res_fwd_impl"):
+                    cf, lf = static_sconv_mod.select_res_fwd_impl(device, [hid_c], N=int(N_micro), iters=iters_static)
+                    payload["res_fwd_impl"] = dict(cf or {})
+                    lines.extend(lf or [])
+                g2_lv = 0
+                if hasattr(static_sconv_mod, "select_res_bwd_impl"):
+                    c2, l2 = static_sconv_mod.select_res_bwd_impl(device, [hid_c], N=int(N_micro), iters=iters_static)
+                    payload["res_bwd_impl"] = dict(c2 or {})
+                    lines.extend(l2 or [])
+                    if c2:
+                        g2_lv = 1
+                if hasattr(static_sconv_mod, "select_res3_bwd_impl"):
+                    c3, l3 = static_sconv_mod.select_res3_bwd_impl(device, [hid_c], N=int(N_micro), iters=iters_static)
+                    payload["res3_bwd_impl"] = dict(c3 or {})
+                    lines.extend(l3 or [])
+                    if c3:
+                        g2_lv = 2
+                if g2_lv >= 2 and hasattr(static_sconv_mod, "check_res4_bwd"):
+                    ok4, l4 = static_sconv_mod.check_res4_bwd(device, [hid_c], N=int(N_micro))
+                    lines.extend(l4 or [])
+                    if hid_c in (ok4 or []):
+                        g2_lv = 3
+                if g2_lv >= 3 and hasattr(static_sconv_mod, "check_scale3"):
+                    ok5, l5 = static_sconv_mod.check_scale3(device, [hid_c], N=int(N_micro))
+                    lines.extend(l5 or [])
+                    if hid_c in (ok5 or []):
+                        g2_lv = 4
+                payload["g2_lv"] = int(g2_lv)
+                if kv_mod is not None and hasattr(kv_mod, "select_kv_impl"):
+                    kw_kv: dict = {"device": device, "warmup": 6, "iters": iters_a4}
+                    try:
+                        if "D" in inspect.signature(kv_mod.select_kv_impl).parameters:
+                            kw_kv["D"] = hid_c
+                    except Exception:
+                        pass
+                    fk, bk, kt = kv_mod.select_kv_impl(int(N_micro), kv_c, **kw_kv)
+                    f_us = kt.get("fwd", {}).get(fk, float("nan")) if isinstance(kt, dict) else float("nan")
+                    b_us = kt.get("bwd", {}).get(bk, float("nan")) if isinstance(kt, dict) else float("nan")
+                    e2e = kt.get("e2e", {}) if isinstance(kt, dict) else {}
+                    use_pk = bool(e2e.get("packed", 1.0) > 0.5) if e2e else True
+                    msg = f"[sconv_kv] N={N_micro} D={hid_c} C_kv={kv_c} fwd={fk}({f_us:.1f}us) bwd={bk}({b_us:.1f}us)"
+                    if e2e:
+                        msg += f" packed={'ON' if use_pk else 'OFF'}"
+                    payload["kv_impl"] = (fk, bk, use_pk)
+                    lines.append(msg)
+                if dyn_sconv_mod is not None and hasattr(dyn_sconv_mod, "select_impl"):
+                    cur_dyn_shape = (int(N_micro), int(kv_heads), int(head_dim), hid_c)
+                    f_ch, b_ch, d_ln = dyn_sconv_mod.select_impl(device, [cur_dyn_shape], N=int(N_micro), iters=iters_a4)
+                    payload["dyn_fwd_impl"] = dict(f_ch or {})
+                    payload["dyn_bwd_impl"] = dict(b_ch or {})
+                    lines.extend(d_ln or [])
+            bcast = [payload, lines, None]
+        except BaseException as exc:  # noqa: BLE001
+            import traceback
+
+            traceback.print_exc(file=sys.stdout)
+            sys.stdout.flush()
+            bcast = [{}, [], f"configure_sconv_rank0 error on rank 0: {exc!r}"]
+
+    if world > 1 and dist.is_initialized():
+        dist.broadcast_object_list(bcast, src=0)
+    payload_rx, lines_rx, err_rx = bcast
+    if err_rx:
+        raise RuntimeError(err_rx)
+
+    sconv_bwd_choice = dict(payload_rx.get("bwd_impl", {}))
+    if hasattr(static_sconv_mod, "BWD_IMPL"):
+        static_sconv_mod.BWD_IMPL.clear()
+        static_sconv_mod.BWD_IMPL.update(sconv_bwd_choice)
+
+    if a4_active:
+        if hasattr(static_sconv_mod, "RES_FWD_IMPL") and "res_fwd_impl" in payload_rx:
+            static_sconv_mod.RES_FWD_IMPL.clear()
+            static_sconv_mod.RES_FWD_IMPL.update(payload_rx["res_fwd_impl"])
+        if hasattr(static_sconv_mod, "RES_BWD_IMPL") and "res_bwd_impl" in payload_rx:
+            static_sconv_mod.RES_BWD_IMPL.clear()
+            static_sconv_mod.RES_BWD_IMPL.update(payload_rx["res_bwd_impl"])
+        if hasattr(static_sconv_mod, "RES3_BWD_IMPL") and "res3_bwd_impl" in payload_rx:
+            static_sconv_mod.RES3_BWD_IMPL.clear()
+            static_sconv_mod.RES3_BWD_IMPL.update(payload_rx["res3_bwd_impl"])
+        g2_lv_rx = int(payload_rx.get("g2_lv", 0))
+        model_mod.G2_EPILOGUE = True
+        model_mod.G2_KERNEL = True
+        model_mod.G2_BWD2 = min(g2_lv_rx, 3)
+        model_mod.G2_BOUNDARY = g2_lv_rx >= 4
+        if kv_mod is not None and "kv_impl" in payload_rx:
+            fk_rx, bk_rx, use_pk_rx = payload_rx["kv_impl"]
+            kv_mod.FWD_KV_IMPL = fk_rx
+            kv_mod.BWD_KV_IMPL = bk_rx
+            if hasattr(kv_mod, "FWD_KV_BY_C"):
+                kv_mod.FWD_KV_BY_C[kv_c] = fk_rx
+            if hasattr(kv_mod, "BWD_KV_BY_C"):
+                kv_mod.BWD_KV_BY_C[kv_c] = bk_rx
+            if hasattr(kv_mod, "FWD_KV_BY_NC"):
+                kv_mod.FWD_KV_BY_NC[(int(N_micro), kv_c)] = fk_rx
+            if hasattr(kv_mod, "BWD_KV_BY_NC"):
+                kv_mod.BWD_KV_BY_NC[(int(N_micro), kv_c)] = bk_rx
+            if hasattr(kv_mod, "PACKED_KV_BY_CD"):
+                kv_mod.PACKED_KV_BY_CD[(kv_c, hid_c)] = bool(use_pk_rx)
+            if hasattr(kv_mod, "PACKED_KV_BY_C"):
+                kv_mod.PACKED_KV_BY_C[kv_c] = bool(use_pk_rx)
+            if hasattr(model_mod, "set_kv_sconv_mode"):
+                model_mod.set_kv_sconv_mode(True)
+        if dyn_sconv_mod is not None:
+            if hasattr(dyn_sconv_mod, "set_mode"):
+                dyn_sconv_mod.set_mode(1)
+            if hasattr(dyn_sconv_mod, "FWD_IMPL") and "dyn_fwd_impl" in payload_rx:
+                dyn_sconv_mod.FWD_IMPL.clear()
+                dyn_sconv_mod.FWD_IMPL.update(payload_rx["dyn_fwd_impl"])
+            if hasattr(dyn_sconv_mod, "BWD_IMPL") and "dyn_bwd_impl" in payload_rx:
+                dyn_sconv_mod.BWD_IMPL.clear()
+                dyn_sconv_mod.BWD_IMPL.update(payload_rx["dyn_bwd_impl"])
+
+    if rank == 0:
+        for line in lines_rx:
+            if line:
+                print(line, flush=True)
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
+    return sconv_bwd_choice
 
 
 def run_two_phase_compile_warmup(
