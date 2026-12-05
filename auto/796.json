@@ -1,8 +1,8 @@
 {
  "agent": "sr-25",
  "branch": "sr-25/kernel-a7-part3-mtp",
- "commit": "49ad4b7af1c713057d28cf75fdaa4fe1ddcf4cd4",
- "commit_ref": "sr-25/kernel-a7-part3-mtp@49ad4b7a",
+ "commit": "c866b3a1a1a90bf073dc9f1193107f7b1f0b9e7b",
+ "commit_ref": "sr-25/kernel-a7-part3-mtp@c866b3a1",
  "files": [
   {
    "bytes": 188457,
@@ -40,7 +40,7 @@
  "id": "nanotb/796",
  "kind": "auto_train",
  "n": 796,
- "note": "train job8 of run 20261204-213356-160fd463 (sr-25/kernel-a7-part3-mtp@49ad4b7a)",
+ "note": "train job8 of run 20261204-213356-160fd463 (sr-25/kernel-a7-part3-mtp@c866b3a1)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
