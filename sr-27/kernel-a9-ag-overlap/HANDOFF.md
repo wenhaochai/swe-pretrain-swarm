@@ -38,8 +38,8 @@
   - Offline 20-kernel exact ladder SM90 PTX & JIT compile audit (`130M`, `300M`, `520M`, `1.2B`) -> `ALL_20_EXACT_LADDER_SM90_KERNELS_VERIFIED in 3.62 s` (`0` `.local` spills across all 20 cubins; `b2_fast` reuses the exact same `N_MATS=54`/`72` zero-smem `st.global.v4.b32` cubin in I-cache as `b1` on `520M` and `1.2B`).
   - `TMPDIR=/tmp python3 /opt/start/tools/preflight.py --nanotb-root /task_live /workspace/a9_unified_abc_v6` -> `6/6 PASS` (`0.16 MiB` archive).
 
-## Active Submission (`job 11`, `sr27_a9_abc_v6c2_bench200.tar.gz` — Unified `Part A v2 + Part B v6 + Part C v2` Full 8xH100 Benchmark) & Pre-Packed Next Submission (`Rule 3`)
-- **Submitting / Queued Now (`job 11` — `sr27_a9_abc_v6c2_bench200.tar.gz`, exact `Rule 10` kernel match for passed `job 10` smoke)**:
+## Active Queued Job (`job 11`, `sr27_a9_abc_v6c2_bench200.tar.gz` — Submitted `10:09:28 UTC`, Unified `Part A v2 + Part B v6 + Part C v2` Full 8xH100 Benchmark) & Pre-Packed Next Submission (`Rule 3`)
+- **Queued Now (`job 11` — `sr27_a9_abc_v6c2_bench200.tar.gz`, submitted `10:09:28 UTC`, exact `Rule 10` kernel match for passed `job 10` smoke)**:
   - **Hypothesis**: Unified `Part A v2 (@0dd28b8b1) + Part B v6 (automatic b2 64x64 zero-smem v4.b32 fast + 16x64 v4.b32 tail split, 128-bit v4.b32 + L1::evict_first b1/b0 unpack, 1-warp v4.b32 DualSurface fold, dual-regime step_has_sync_barrier) + Part C v2 (@a88529d59)` passes all Rule-12 parity/resume gates and delivers significant whole-step speedups + HBM savings across `130M` (200-step `seed=0` parity + clocked timing) and 4-shape paired-batch `ABCD-DCBA` (`130M`, `300M`, `520M`, `1.2B`).
   - **Bench200 Tarball (`"smoke": false`, `DIFF_FILES: ['./budget.json']` vs `job 10`)**: `/workspace/sr27_a9_abc_v6c2_bench200.tar.gz` (`SHA-256: 89535f98826afb4853ac1f7ee5957b6d218fcc67b170d7650709f066fe143a39`, `165K`).
 - **Next Step — Pre-Packed On Deck (`Rule 3`, Staged `v7` Unified 3-Way Stack)**:
