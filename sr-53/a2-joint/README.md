@@ -19,7 +19,23 @@ Target: Host Note `#13` item 3 combined `1.2B` ladder segment-boundary integrati
    - Winner: **`sr19_tma_ss_pipe_lag80_gqa4_w4`** (`GQA in {4, 8}`) + **`sr19_tma_ss_pipe_thalf_w4`** (`GQA in {1, 2}`):
      - `N = 32,768`: `1.21 ms -> 0.94–0.95 ms` (**`1.232x–1.287x`**), `N = 65,536`: `2.28 ms -> 1.83 ms` (**`1.246x`**), Rule 12 200-step 4-arm ABBA PASS (`job 18`, **`-19.71 ms/step`**, `step-1 |dLoss| = 9.54e-6`, `inference_mode` `1.272x`).
 
-## 2. Host Note `#13` 4-Arm `(gd_g1h128, a2, a2, gd_g1h128)` x 200-Step ABBA Harness
+## 2. 8xH100 Smoke Verification (`Job 26` — `ok=True`, `sha256: 0d2ff0436f5551ac...`)
+
+- **Judge Smoke**: `SMOKE result: ok=True`, `roundtrip True, offsets True, causal True, stateless True`, `score_seconds = 35.44 s`, peak train mem `35.8 GiB/GPU`, peak score mem `17.7 GiB/GPU`.
+- **All 8 Ladder Shapes (`130M/300M/520M/1.2B`, slide + full)**: `PASS` (`inf_max_diff = 0.0e+00`).
+- **Standalone Op Bench (`N = 32,768`)**:
+  - `fwd`: `gl2h = 1.226 ms`, `gl2h_tf = 1.182 ms` -> `sr19_tma_ss_pipe_lag80_gqa4_w4 = 0.962 ms` (`0.95 ms` @ `w=1024`, `1.04 ms` @ `w=2048`);
+  - `dq`: `gl2h = 2.757 ms` -> `dq_tmap_hp4 = 1.567 ms` (`1.57 ms` @ `w=1024`, `1.76 ms` @ `w=2048`, **`1.760x`** vs `gl2h`);
+  - `dkv`: `gl2h = 3.629 ms`, `dkv_w8 = 2.543 ms` -> `s70_n4m32 = 1.955 ms` (`1.94 ms` @ `w=1024`, `2.16 ms` @ `w=2048`, **`1.301x`** vs `dkv_w8` / **`1.856x`** vs `gl2h`).
+- **`18L` Attention E2E (`N = 32,768`, `fwd+bwd`)**:
+  - `gd_joint_opt`: `slide = 16.642 ms`, `full = 21.465 ms`, `18L = 314.02 ms`;
+  - `gd_g1h128`: `slide = 7.290 ms`, `full = 11.987 ms`, `18L = 145.31 ms`;
+  - **`a2` (`dq_tmap_hp4 + s70_n4m32 + sr19_tma_ss_pipe_lag80_gqa4_w4`)**: **`slide = 5.381 ms`, `full = 9.945 ms`, `18L = 110.55 ms`** (**`1.314x`** vs `gd_g1h128` (`-34.76 ms` per 32K seq), **`2.841x`** vs `gd_joint_opt`).
+- **`1.2B` Step-1 Parity & Steady Step Timing**:
+  - `step1_loss_g1h128 = 10.891831`, `step1_loss_a2 = 10.891828` -> **`abs_dLoss1 = 3.814697e-06 <= 1e-4`** (`PASS`);
+  - Smoke 3-step steady median: **`3,499.54 ms/step`** (`judge.log`: `3.499 s/step`, vs `3,647 ms` Rule 12 `gd_g1h128`).
+
+## 3. Host Note `#13` 4-Arm `(gd_g1h128, a2, a2, gd_g1h128)` x 200-Step ABBA Harness (`Job 27` Active)
 
 - Exact Rule 12 `1.2B` shape (`18, 2048, 5696, 16/4, 128, qk_l2_clip=16.0; B=32, micro=1, split, act_ckpt=1`), never calls `torch._dynamo.reset()`.
 - Standalone `model.py` sets exec-enabled `/tmp` Inductor/Triton cache fallback (`TMPDIR`/`TEMP`/`TMP`/`tempfile.tempdir`) + `cpp_cache_precompile_headers = False` and auto-imports `sr70_a2_dkv` + `sr19_a2_fwd`.

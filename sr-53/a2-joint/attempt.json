@@ -5,6 +5,11 @@
   "part": "Combined Area A2 (Part A sr-53 dq + Part B sr-70 dkv + Part C sr-19 fwd) + Shared A2 1.2B 4-Arm ABBA",
   "baseline": "gd_g1h128 (sr-53/v2-g1-hd128-w8@5e97c0e4, 3,647 ms/step at 1.2B)",
   "shape": "1_2b",
+  "smoke_job": 26,
+  "smoke_ok": true,
+  "smoke_submission_sha256": "0d2ff0436f5551ac8f8d298100bb6ec36ee29e78178591d3bb74873f2739618f",
+  "parity200_job": 27,
+  "submission_sha256": "49bb4cceae4ff54968ebdd936dd63162028748301bafb44a8ad5aeeb04010391",
   "files_changed": [
     "sr53_attn_dq128.py",
     "sr70_a2_dkv.py",
