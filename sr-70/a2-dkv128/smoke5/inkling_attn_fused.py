@@ -574,7 +574,7 @@ def _dkv_w8(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, windo
 
 
 def _dkv_s70(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, BM=32, NW=8,
-             KVREG=False, PWH=True, TRIM=True, STG=2, PIPE=False):
+             KVREG=False, PWH=True, TRIM=True, STG=2, PIPE=False, TW=4):
     # sr-70 A2 Part B: warps_per_cta=[NW, 1], BN = 16 * NW keys / CTA, BM-query tiles, KVREG: K / V as register
     # A operands of the S^T / dP^T wgmmas, PWH: one Pwin fetch per query block, TRIM: bias rows
     # [64, 256) only at BN = 128, STG: query-tile buffers, PIPE: dV / dK wgmmas overlap the next tile (sr70_attn_dkv128)
@@ -588,7 +588,7 @@ def _dkv_s70(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, wind
         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
         N, HD ** -0.5,
         GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
-        NW=NW, TW=4, SKEWP=8, KVREG=KVREG, PWH=PWH,
+        NW=NW, TW=TW, SKEWP=8, KVREG=KVREG, PWH=PWH,
         TLO=64 if (TRIM and BN == 128) else 0, STG=STG, PIPE=PIPE, num_warps=NW)
     return dk, dv
 
@@ -619,6 +619,14 @@ def _dkv_s70_n4m16kp(*args):
 
 def _dkv_s70_n8m32p(*args):
     return _dkv_s70(*args, BM=32, NW=8, STG=3, PIPE=True)
+
+
+def _dkv_s70_n4m32t2(*args):    # bias t^T tile on [2, 2] warps: 4 B spill instead of 16 B (ptxas sm_90a)
+    return _dkv_s70(*args, BM=32, NW=4, TW=2)
+
+
+def _dkv_s70_n4m32pt2(*args):
+    return _dkv_s70(*args, BM=32, NW=4, STG=3, PIPE=True, TW=2)
 
 
 def _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
@@ -702,7 +710,7 @@ _GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, 
              "dq": (_dq_v3, _dq_gl, _dq_gl2, _dq_gl2p, _dq_gl2h, _dq_w8),
              "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2, None, _dkv_gl2h, _dkv_gl2s, _dkv_w8,
                      _dkv_s70_n4m32, _dkv_s70_n4m16k, _dkv_s70_n4m32s3, _dkv_s70_n4m32p, _dkv_s70_n4m16p,
-                     _dkv_s70_n4m16kp, _dkv_s70_n8m32p)}
+                     _dkv_s70_n4m16kp, _dkv_s70_n8m32p, _dkv_s70_n4m32t2, _dkv_s70_n4m32pt2)}
 
 
 def _gl_pick(op, args):
@@ -763,6 +771,8 @@ def _gl_check(op, args):
                     ("s70_n4m16p", impls[11], _S70, is128 and A.S70_DKV and DR == 16),
                     ("s70_n4m16kp", impls[12], _S70, is128 and A.S70_DKV and DR == 16),
                     ("s70_n8m32p", impls[13], _S70, is128 and A.S70_DKV and DR == 16),
+                    ("s70_n4m32t2", impls[14], _S70, is128 and A.S70_DKV and DR == 16),
+                    ("s70_n4m32pt2", impls[15], _S70, is128 and A.S70_DKV and DR == 16),
                 ]
             cands = [(name, f) for name, f, mod, on in cand_specs if mod is not None and on and f is not None]
             if not cands:

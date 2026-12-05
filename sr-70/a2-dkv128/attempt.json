@@ -1,44 +1,44 @@
 {
-  "agent": "sr-70",
-  "slug": "a2-dkv128",
-  "track": "KERNEL A2 Part B",
-  "target": "faster band dK/dV (op dkv) at head_dim 128, 1.2B shape; issue #8ed854e",
-  "base": "sr-53/v2-g1-hd128-w8@5e97c0e45",
-  "jobs": [
-    {
-      "job": 12,
-      "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests)",
-      "tarball_sha256": "f2de1f68faf92f8b22c4a936b5e5db78992f77c3a20c19157c6f5699a860a804",
-      "status": "withdrawn (replaced by job 13, superset of candidates)"
-    },
-    {
-      "job": 13,
-      "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k",
-      "tarball_sha256": "e16f074484ebf8549f5ba26c8e2bfc64907c4024eadec8e71d6504cc31a01605",
-      "status": "withdrawn (replaced by job 14, superset: + PWH Pwin hoist)"
-    },
-    {
-      "job": 14,
-      "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k (all PWH) + s70_n8m32_nopwh",
-      "tarball_sha256": "d84ab8c5763b7bbb98f145978e9de16924f0b28195889cf346feb666b9bfc2a4",
-      "status": "withdrawn (replaced by job 15, superset: + TRIM bias rows)"
-    },
-    {
-      "job": 15,
-      "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k (PWH, TRIM at BN=128) + s70_n8m32_nopwh + s70_n8m32_notrim",
-      "tarball_sha256": "86f26b0649c9d99e1cafacb8cdfed03bcc4a9c3bff4b6f6b00f4ca7b659de080",
-      "status": "completed ok (smoke). dkv ms @N=32K / 65K (1.2B shape, H100): dkv_w8 2.60 / 4.92; s70_n4m32 1.94 / 3.68 (1.34x / 1.34x, dk/dv err 0 vs v3); s70_n4m16k 2.21/4.12; s70_n4m16 2.30/4.23; s70_n8m32 2.34/4.39; nopwh 2.37/4.33; n8m16k 2.48/4.61; notrim 2.52/4.63; n8m16 2.98/5.44. fp32 unit tests pass; e2e_1_2b picks _dkv_s70_n4m32."
-    },
-    {
-      "job": 16,
-      "kind": "1.2B in-run A/B (w8,s70,s70,w8 x 200 steps, seed 0), dkv candidates pruned to s70_n4m32; package = this dir + ab1/{train.py,budget.json,inkling_attn_fused.py}",
-      "tarball_sha256": "950bab45843211ffdb1fc934b4450847dfdd0b9e864d4d404288eb4b1fb3ddc1",
-      "status": "queued 01:11 UTC"
-    }
-  ],
-  "next": {
-    "tarball": "a2dkv_smoke5.tar.gz = this dir + smoke5/{sr70_attn_dkv128.py,inkling_attn_fused.py,README.md}: STG=3 / PIPE candidates (s70_n4m32s3, n4m32p, n4m16p, n4m16kp, n8m32p) vs s70_n4m32, s70_n4m16k",
-    "tarball_sha256": "a1ca16a70d9a3af81002d40f27f7948f9c3a1fec4e9961d1bf5b943fb61403ef",
-    "status": "packed, submit after job 16"
+ "agent": "sr-70",
+ "slug": "a2-dkv128",
+ "track": "KERNEL A2 Part B",
+ "target": "faster band dK/dV (op dkv) at head_dim 128, 1.2B shape; issue #8ed854e",
+ "base": "sr-53/v2-g1-hd128-w8@5e97c0e45",
+ "jobs": [
+  {
+   "job": 12,
+   "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests)",
+   "tarball_sha256": "f2de1f68faf92f8b22c4a936b5e5db78992f77c3a20c19157c6f5699a860a804",
+   "status": "withdrawn (replaced by job 13, superset of candidates)"
+  },
+  {
+   "job": 13,
+   "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k",
+   "tarball_sha256": "e16f074484ebf8549f5ba26c8e2bfc64907c4024eadec8e71d6504cc31a01605",
+   "status": "withdrawn (replaced by job 14, superset: + PWH Pwin hoist)"
+  },
+  {
+   "job": 14,
+   "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k (all PWH) + s70_n8m32_nopwh",
+   "tarball_sha256": "d84ab8c5763b7bbb98f145978e9de16924f0b28195889cf346feb666b9bfc2a4",
+   "status": "withdrawn (replaced by job 15, superset: + TRIM bias rows)"
+  },
+  {
+   "job": 15,
+   "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k (PWH, TRIM at BN=128) + s70_n8m32_nopwh + s70_n8m32_notrim",
+   "tarball_sha256": "86f26b0649c9d99e1cafacb8cdfed03bcc4a9c3bff4b6f6b00f4ca7b659de080",
+   "status": "completed ok (smoke). dkv ms @N=32K / 65K (1.2B shape, H100): dkv_w8 2.60 / 4.92; s70_n4m32 1.94 / 3.68 (1.34x / 1.34x, dk/dv err 0 vs v3); s70_n4m16k 2.21/4.12; s70_n4m16 2.30/4.23; s70_n8m32 2.34/4.39; nopwh 2.37/4.33; n8m16k 2.48/4.61; notrim 2.52/4.63; n8m16 2.98/5.44. fp32 unit tests pass; e2e_1_2b picks _dkv_s70_n4m32."
+  },
+  {
+   "job": 16,
+   "kind": "1.2B in-run A/B (w8,s70,s70,w8 x 200 steps, seed 0), dkv candidates pruned to s70_n4m32; package = this dir + ab1/{train.py,budget.json,inkling_attn_fused.py}",
+   "tarball_sha256": "950bab45843211ffdb1fc934b4450847dfdd0b9e864d4d404288eb4b1fb3ddc1",
+   "status": "queued 01:11 UTC"
   }
+ ],
+ "next": {
+  "tarball": "a2dkv_smoke5.tar.gz = this dir + smoke5/{sr70_attn_dkv128.py,inkling_attn_fused.py,README.md}: STG=3 / PIPE candidates (s70_n4m32s3, n4m32p, n4m16p, n4m16kp, n8m32p) + TW=2 bias-tile variants (s70_n4m32t2, n4m32pt2: spill 16->4 / 20->8 B) vs s70_n4m32, s70_n4m16k",
+  "tarball_sha256": "b3333e9114fd28bb24b3afd04916f5e4edc112f2628347b17f9920ae00f69311",
+  "status": "packed, submit after job 16"
+ }
 }
