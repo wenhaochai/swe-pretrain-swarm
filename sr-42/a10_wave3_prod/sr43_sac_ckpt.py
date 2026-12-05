@@ -886,6 +886,75 @@ def full_block_post_sac(
     )
 
 
+def sr63_full_block_post_sac(
+    M,
+    blk,
+    attn_out,
+    q_in,
+    hidden_states,
+    normed_blocks: list,
+    meta: tuple,
+    save_sc: bool = False,
+    mode: str | None = None,
+):
+    """Drop-in replacement for `sr63_cuda_graphs._full_block_post` returning `(out, updated_normed_blocks)`."""
+    eff_mode = mode if mode is not None else ("sac_full" if save_sc else "sac_mm")
+    out, normed_br = sac_full_attn_post(
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta, mode=eff_mode
+    )
+    if normed_br is not None:
+        normed_blocks = [*normed_blocks, normed_br]
+    return out, normed_blocks
+
+
+def install_a11_sr63_bridge(cg_mod=None) -> bool:
+    """Zero-peer-edit bridge into `sr63_cuda_graphs`: routes `L3, L9, L15` (`_full_block_pre` / `_full_block_post`)
+    through `sac_full_attn_pre` and `sr63_full_block_post_sac` whenever `inkling_ckpt` selects an A10 SAC mode."""
+    if cg_mod is None:
+        cg_mod = sys.modules.get("sr63_cuda_graphs")
+    if cg_mod is None:
+        return False
+    if getattr(cg_mod, "_a10_sr63_bridged", False):
+        return True
+    orig_pre = getattr(cg_mod, "_full_block_pre", None)
+    orig_post = getattr(cg_mod, "_full_block_post", None)
+    if not (callable(orig_pre) and callable(orig_post)):
+        return False
+
+    _SAC_MODES = ("sac_full", "sac_mm_ns", "sac_mm", "sac_mm_ckpt", "sac_post", "mlp_only", "sac_ctx")
+
+    def _bridged_full_block_pre(M_mod, blk, hidden_states, normed_blocks, meta, use_ckpt):
+        if use_ckpt and torch.is_grad_enabled():
+            import inkling_ckpt as IC
+            plan = IC._resolve_plan(M_mod, blk, hidden_states, None)
+            idx = int(getattr(blk, "layer_idx", -1))
+            lmode = plan[idx] if 0 <= idx < len(plan) else "fused_split"
+            if lmode in _SAC_MODES:
+                IC.STATS["custom_visits"] += 1
+                return sac_full_attn_pre(M_mod, blk, hidden_states, normed_blocks, None, meta, mode=lmode)
+        return orig_pre(M_mod, blk, hidden_states, normed_blocks, meta, use_ckpt)
+
+    def _bridged_full_block_post(M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, meta, use_ckpt):
+        if use_ckpt and torch.is_grad_enabled():
+            import inkling_ckpt as IC
+            plan = IC._resolve_plan(M_mod, blk, hidden_states, None)
+            idx = int(getattr(blk, "layer_idx", -1))
+            lmode = plan[idx] if 0 <= idx < len(plan) else "fused_split"
+            if lmode in _SAC_MODES:
+                return sr63_full_block_post_sac(
+                    M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, meta,
+                    save_sc=(lmode in ("sac_full", "sac_mm_ns")), mode=lmode,
+                )
+        return orig_post(M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, meta, use_ckpt)
+
+    cg_mod._a10_orig_full_block_pre = orig_pre
+    cg_mod._a10_orig_full_block_post = orig_post
+    cg_mod._full_block_pre = _bridged_full_block_pre
+    cg_mod._full_block_post = _bridged_full_block_post
+    cg_mod._a10_sr63_bridged = True
+    return True
+
+
 def sac_mm_block(M, blk, hidden_states, normed_blocks, messages, meta):
     """Zero-GEMM-replay layer with fused epilogue tails (`save_sc=False`, `0` `_torch_ckpt` overhead)."""
     if not torch.is_grad_enabled():
@@ -1047,16 +1116,34 @@ def sac_ctx_block(M, blk, hidden_states, normed_blocks, messages, meta):
 # Calibrated Knapsack Planner (`sac_full` -> `sac_mm` -> `sac_post` -> `mlp_only` -> `fused_split`)
 # ------------------------------------------------------------------------------
 def _is_cudagraph_active(M) -> bool:
-    """Detect active `sr63_cuda_graphs` (`GraphedTrunkEngine`) so `sac_auto` accounts for the non-shared
-    `torch.cuda.graph_pool_handle()` + static segment I/O surfaces (`~12.1 GiB` at `1.2B`)."""
+    """Detect active `sr63_cuda_graphs` (`GraphedTrunkEngine`) on checkpointed shapes (`1.2B`) so `sac_auto`
+    accounts for the non-shared `torch.cuda.graph_pool_handle()` + static segment I/O surfaces (`~10.25–12.13 GiB`)."""
+    ckpt_flag = getattr(M, "USE_CUDA_GRAPHS_CKPT", None)
+    if ckpt_flag is not None and not bool(ckpt_flag):
+        return False
     flag = getattr(M, "USE_CUDA_GRAPHS", None)
     if flag is not None:
-        return bool(flag)
-    if "sr63_cuda_graphs" not in sys.modules:
+        if not bool(flag):
+            return False
+    elif "sr63_cuda_graphs" not in sys.modules:
         return False
+    cg_mod = sys.modules.get("sr63_cuda_graphs")
     if os.environ.get("NANOTB_CUDA_GRAPHS", "1") in ("0", "false", "False"):
         return False
+    ckpt_default = "1" if getattr(cg_mod, "CUDA_GRAPHS_CKPT_DEFAULT", True) else "0"
+    if os.environ.get("NANOTB_CUDA_GRAPHS_CKPT", ckpt_default) in ("0", "false", "False"):
+        return False
     argv = sys.argv
+    for idx in range(len(argv) - 1, -1, -1):
+        arg = argv[idx]
+        if arg == "--cuda_graphs_ckpt" and idx + 1 < len(argv):
+            if argv[idx + 1] in ("0", "false", "False"):
+                return False
+            break
+        if arg.startswith("--cuda_graphs_ckpt="):
+            if arg.split("=", 1)[1] in ("0", "false", "False"):
+                return False
+            break
     for idx in range(len(argv) - 1, -1, -1):
         arg = argv[idx]
         if arg == "--cuda_graphs" and idx + 1 < len(argv):
@@ -1066,15 +1153,30 @@ def _is_cudagraph_active(M) -> bool:
     return True
 
 
+def _has_sr63_zero_copy_inputs() -> bool:
+    cg_mod = sys.modules.get("sr63_cuda_graphs")
+    if cg_mod is None:
+        return False
+    if bool(getattr(cg_mod, "ZERO_COPY_SEG_INPUTS", False)):
+        return True
+    eng_cls = getattr(cg_mod, "GraphedTrunkEngine", None)
+    inst_fn = getattr(eng_cls, "install", None)
+    code = getattr(inst_fn, "__code__", None)
+    return bool(code is not None and "next_seg_in" in getattr(code, "co_varnames", ()))
+
+
 def _estimate_cudagraph_overhead_bytes(
-    is_sliding: tuple[bool, ...], D: int, H: int, KV: int, hd: int, N: int
+    is_sliding: tuple[bool, ...], D: int, H: int, KV: int, hd: int, N: int, zero_copy_inputs: bool | None = None
 ) -> int:
     """Non-shared pool overhead when `sr63_cuda_graphs` captures `K + 1` Super-Segments into a private
-    `graph_pool_handle()` alongside the default PyTorch caching allocator (`~12.13 GiB` at `1.2B`)."""
+    `graph_pool_handle()` alongside the default PyTorch caching allocator (`~10.25 GiB` on `v2`, `~12.13 GiB` on `v1`)."""
+    if zero_copy_inputs is None:
+        zero_copy_inputs = _has_sr63_zero_copy_inputs()
     K = sum(1 for sl in is_sliding if not sl)
-    static_in_default = K * (3 + K) * N * D * 2
+    full_static_in = K * (3 + K) * N * D * 2
+    static_in_default = (K * N * H * hd * 2) if zero_copy_inputs else full_static_in
     static_go_default = (K * (H * hd + 2 * KV * hd + 4 * D) + D) * N * 2
-    mempool_io_pin = static_in_default + static_go_default
+    mempool_io_pin = full_static_in + static_go_default
     pool_isolation_ws = 26 * N * D * 2
     return static_in_default + static_go_default + mempool_io_pin + pool_isolation_ws
 
@@ -1091,18 +1193,19 @@ def estimate_plan_peak_bytes(
     a6_saves_act: bool = False,
     a6_slab_bytes: int = 0,
     cg_overhead_bytes: int = 0,
+    g2_no_y: bool = False,
 ) -> int:
-    """Calibrated peak `max_memory_allocated` estimate anchored to live 8xH100 `1.2B` 200-step measurements
-    (`nanotb/747` & `nanotb/758`: `legacy_split = 33.70 GiB`, `fused_split = 33.49 GiB`, `sac_mm = 64.51 GiB`,
-    `12x sac_full + 6x sac_post_full = 67.18 GiB`):
+    """Calibrated peak `max_memory_allocated` estimate anchored to live 8xH100 `1.2B` measurements
+    (`nanotb/747`, `nanotb/758`, & Wave-3 `Job 9`: `legacy_split = 33.66 GiB`, `fused_split = 34.16 GiB`,
+    `sac_mm = 64.46 GiB`, `full12_sac6 = 67.33 GiB`, `full16_sac2 = 68.33 GiB`, `sac_full = 68.83 GiB`):
       - `fused_split` (`18/18`): `~35.2 GiB`
       - `mlp_only` (`18/18`):    `~49.5 GiB`
       - `sac_post` (`18/18`):    `~57.0 GiB`
       - `sac12_post6`:           `~62.6 GiB`
-      - `sac_mm` (`18/18`):      `~64.3 GiB`
+      - `sac_mm` (`18/18`):      `~64.4 GiB`
       - `full12_sac6`:           `~67.4 GiB`
-      - `full14_sac4`:           `~67.9 GiB`
-      - `sac_full` (`18/18`):    `~69.0 GiB`
+      - `full16_sac2`:           `~68.4 GiB`
+      - `sac_full` (`18/18`):    `~68.95 GiB` (`~64.4 GiB` when `A4 G2_BWD2>=3` `store_y=False` is active!)
     """
     L = len(plan)
     p_approx = L * (D * (2 * H * hd + 2 * KV * hd + 3 * I)) + 2 * 32768 * D
@@ -1120,8 +1223,8 @@ def estimate_plan_peak_bytes(
     bpt_mlp_only = 2 * D          # m_h (2D)
     bpt_a6_act = (2 * I) if a6_saves_act else 0
     bpt_sac_mm_mlp = 2 * D + 4 * I + 2 * D + bpt_a6_act  # m_h (2D) + gate_dt (2I) + up_dt (2I) + mlp_out (2D) [+ act (2I)]
-    bpt_save_sc = 4 * D                     # pa_sc_out (2D) + pm_sc_out (2D) = +256 MiB/layer at N=32,768, D=2048
-    bpt_direct_mlp = 6 * D + 14 * I         # 3x FP32 [N, I] (12I) + act (2I) + m_h/out/sconv (6D)
+    bpt_save_sc = 0 if g2_no_y else (4 * D)  # pa_sc_out (2D) + pm_sc_out (2D) = +256 MiB/layer (0 B under A4 G2_BWD2>=3!)
+    bpt_direct_mlp = 6 * D + 14 * I          # 3x FP32 [N, I] (12I) + act (2I) + m_h/out/sconv (6D)
 
     extra = 0
     for i, m in enumerate(plan):
@@ -1183,6 +1286,7 @@ def auto_select_sac_plan(
     a6_saves_act: bool = False,
     a6_slab_bytes: int = 0,
     cg_overhead_bytes: int = 0,
+    g2_no_y: bool = False,
 ) -> tuple[str, ...]:
     """Knapsack-ordered selector maximizing saved GEMM & `sconv` replay within `budget_bytes`:
     1. Try `0..L` early sliding layers on `sac_mm` and remaining top/full layers on `sac_full` (`save_sc=True`).
@@ -1191,19 +1295,19 @@ def auto_select_sac_plan(
     """
     for k_sac in range(0, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_full", "sac_mm", k_sac)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes, g2_no_y) <= budget_bytes:
             return cand
     for k_post in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_mm", "sac_post", k_post)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes, g2_no_y) <= budget_bytes:
             return cand
     for k_mlp in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_post", "mlp_only", k_mlp)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes, g2_no_y) <= budget_bytes:
             return cand
     for k_sp in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "mlp_only", "fused_split", k_sp)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes, g2_no_y) <= budget_bytes:
             return cand
     return ("fused_split",) * L
 
@@ -1217,7 +1321,7 @@ def _sac_policy_fn(IC):
         n_passes = int(getattr(blk, "_a10_num_passes", 1))
         I, D = blk.gate_proj.weight.shape
 
-        if mode == "legacy_split":
+        if mode == "legacy_split" or (mode in ("auto", "sac_auto") and getattr(M, "ACTIVE_KERNEL_SET", "") == "v2_base"):
             return ("legacy_split",) * L
         if mode == "fused_split":
             return ("fused_split",) * L
@@ -1266,6 +1370,12 @@ def _sac_policy_fn(IC):
         )
         a6_saves_act = bool(a6_active and not hasattr(a6, "mlp_core_sac_mm") and getattr(a6, "SAVES_ACT", True))
         a6_slab_bytes = (L * 3 * I * D * 2) if (a6_active and hasattr(a6, "refresh_model_mlp_cache")) else 0
+        g2_no_y = bool(
+            getattr(M, "G2_EPILOGUE", False)
+            and getattr(M, "G2_KERNEL", False)
+            and int(getattr(M, "G2_BWD2", 0)) >= 3
+            and _get_g2_sconv_res(M) is not None
+        )
         N = int(hidden_states.shape[0])
         H_blk, KV_blk, hd_blk = int(blk.H), int(blk.KV), int(blk.hd)
         cg_overhead_bytes = (
@@ -1276,14 +1386,14 @@ def _sac_policy_fn(IC):
         total_vram = IC._device_total_vram(hidden_states.device)
         key = (
             mode, IC.VRAM_UTIL_CAP, L, is_sl, D, I, H_blk, KV_blk, hd_blk,
-            N, total_vram, a6_saves_act, a6_slab_bytes, cg_overhead_bytes,
+            N, total_vram, a6_saves_act, a6_slab_bytes, cg_overhead_bytes, g2_no_y,
         )
         cached = _SAC_PLAN_CACHE.get(key)
         if cached is None:
             budget_bytes = int(IC.VRAM_UTIL_CAP * total_vram)
             cached = auto_select_sac_plan(
                 L, is_sl, D, I, H_blk, KV_blk, hd_blk, N, budget_bytes,
-                a6_saves_act, a6_slab_bytes, cg_overhead_bytes,
+                a6_saves_act, a6_slab_bytes, cg_overhead_bytes, g2_no_y,
             )
             _SAC_PLAN_CACHE[key] = cached
         return cached
@@ -1306,6 +1416,7 @@ def register_modes(register_fn, model_mod=None) -> None:
         pass
     if torch.cuda.is_available():
         compile_sac_helpers()
+    install_a11_sr63_bridge()
     register_fn("sac_full", lambda blk, h, nb, msg, meta, _M=model_mod: sac_full_block(_M, blk, h, nb, msg, meta))
     register_fn("sac_mm_ns", lambda blk, h, nb, msg, meta, _M=model_mod: sac_full_block(_M, blk, h, nb, msg, meta))
     register_fn("sac_mm", lambda blk, h, nb, msg, meta, _M=model_mod: sac_mm_block(_M, blk, h, nb, msg, meta))
@@ -1330,6 +1441,7 @@ def install(inkling_ckpt_mod, compile_helpers: bool = True) -> None:
         pass
     if compile_helpers and torch.cuda.is_available():
         compile_sac_helpers()
+    install_a11_sr63_bridge()
     inkling_ckpt_mod.register_layer_fn("sac_full", sac_full_block)
     inkling_ckpt_mod.register_layer_fn("sac_mm_ns", sac_full_block)
     inkling_ckpt_mod.register_layer_fn("sac_mm", sac_mm_block)
