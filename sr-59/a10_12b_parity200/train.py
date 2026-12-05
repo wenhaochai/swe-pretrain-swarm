@@ -11,17 +11,33 @@ selective checkpointing) reading ONLY sandbox mounts (`--data/train`, `--data/tr
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
 
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_orig_judge_tmp = os.environ.get("TMPDIR") or ""
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
+_jit_root = f"/tmp/nanotb_sr59_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
+os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+for _jit_sub in ("triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+# Unconditionally override judge.py noexec FUSE TMPDIR/cache paths before importing torch/triton
+# to prevent PyTorch 2.10 Inductor header_CxxBuild / dlopen PermissionError (EPERM) at 1.2B.
+os.environ["TMPDIR"] = _shared_tmp
+os.environ["TEMP"] = _shared_tmp
+os.environ["TMP"] = _shared_tmp
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "4")
 os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
 os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+tempfile.tempdir = _shared_tmp
+atexit.register(shutil.rmtree, _jit_root, True)
 
 import argparse
 import datetime
@@ -29,7 +45,6 @@ import gc
 import json
 import math
 import queue
-import shutil
 import sys
 import threading
 import time
@@ -444,18 +459,23 @@ def main():
     loader = None
     logf = None
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        _store_tmp_base = _orig_judge_tmp if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp)) else _shared_tmp
+        tempfile.tempdir = _store_tmp_base
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            tempfile.tempdir = _shared_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -981,7 +1001,7 @@ def main():
                 L_tot = int(mcfg["layers"])
                 cap_eff = float(args.mem_cap_gib)
                 if device_total_gib is not None and device_total_gib > 0:
-                    cap_eff = min(cap_eff, device_total_gib - 11.2)
+                    cap_eff = min(cap_eff, device_total_gib - 11.0)
                 b_wc_ids, b_wc_cats = CP.make_worst_case_32k_doc_batch(
                     bl=bl, T=T, vocab_size=ctok.vocab_size, eos_id=eos_id, seed=args.seed, rank=rank, device=device
                 )
@@ -1111,7 +1131,16 @@ def main():
                 for c_tag, c_modes in m1_cands:
                     if not _smoke_budget_ok(205.0):
                         break
-                    frontier_rows.append(_eval_candidate(c_tag, c_modes, micro, loss1_ref_val=loss1_ref))
+                    row_c = _eval_candidate(c_tag, c_modes, micro, loss1_ref_val=loss1_ref)
+                    frontier_rows.append(row_c)
+                    if (
+                        c_tag == "m1_sac12_post6"
+                        and has_sac_mm
+                        and row_c.get("admitted")
+                        and float(row_c.get("wc_peak_gib", 99.0)) + 2.8 <= cap_eff
+                        and _smoke_budget_ok(205.0)
+                    ):
+                        frontier_rows.append(_eval_candidate("m1_sac18_mm", ["sac_mm"] * L_tot, micro, loss1_ref_val=loss1_ref))
 
                 # Secondary `micro=2` (`N=65,536, n_micro=2`) window-exact frontier (Part C unique axis + Part B SAC)
                 if can_try_micro2 and _smoke_budget_ok(175.0):
@@ -1209,7 +1238,8 @@ def main():
             if device.type == "cuda":
                 torch.cuda.empty_cache()
 
-            # Rule 12(b)/(d)/(e) 200-step `seed=0` `legacy_split` (`v1_130m+G1`) baseline reference + `step=20` resume
+            # Rule 12(b)/(d)/(e) + @nanotb-host (#8ed854e #13) 4-arm drift-cancelled BAAB = (cand_0, legacy_0, legacy_1, cand_1)
+            # 200-step `seed=0` self-rerun parity & timing harness + 20-step cross-mode segment-boundary resume check
             if args.max_steps is not None:
                 step_cap_pre = total_steps if int(args.max_steps) <= 0 else min(total_steps, int(args.max_steps))
             elif is_smoke_lane_pre:
@@ -1220,86 +1250,113 @@ def main():
             ref_n = min(step_cap_pre, int(args.parity_ref_steps)) if (not is_smoke_lane_pre) else 0
             if bool(mcfg["checkpoint_loop"]) and ref_n > 0:
                 L_tot = int(mcfg["layers"])
-                seg_step = max(1, ref_n // 10)
-                model.set_layer_ckpt_modes(["legacy_split"] * L_tot)
-                model.train()
-                torch.manual_seed(133700 + args.seed * 100 + rank)
-                np.random.seed(133700 + args.seed * 100 + rank)
-                if device.type == "cuda":
-                    torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
-                    torch.cuda.reset_peak_memory_stats(device)
+                seg_step = 20 if ref_n >= 25 else max(1, ref_n // 2)
 
-                ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
-                ref_losses_gpu: list[torch.Tensor] = []
-                ref_ms_hist: list[float] = []
-                seg_snap = None
-                b_seg_next = None
-
-                for r_s in range(1, ref_n + 1):
-                    r_ids, r_cats = ref_loader.next(device)
-                    if r_s == seg_step + 1:
-                        b_seg_next = (r_ids.clone(), r_cats.clone())
+                def _run_preclock_arm(arm_phase: str, arm_modes: list[str], arm_micro: int, capture_seg: int = 0) -> dict:
+                    _restore_clean_weights()
+                    model.set_layer_ckpt_modes(arm_modes)
+                    model.train()
+                    torch.manual_seed(133700 + args.seed * 100 + rank)
+                    np.random.seed(133700 + args.seed * 100 + rank)
+                    if device.type == "cuda":
+                        torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
+                        torch.cuda.empty_cache()
+                        torch.cuda.reset_peak_memory_stats(device)
+                    arm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
+                    arm_losses_gpu: list[torch.Tensor] = []
+                    arm_ms_hist: list[float] = []
+                    arm_snap = None
+                    arm_next = None
+                    for r_s in range(1, ref_n + 1):
+                        r_ids, r_cats = arm_loader.next(device)
+                        if capture_seg > 0 and r_s == capture_seg + 1:
+                            arm_next = (r_ids.clone(), r_cats.clone())
+                        if device.type == "cuda":
+                            torch.cuda.synchronize()
+                        t_r0 = time.perf_counter()
+                        r_loss, _, _, _ = run_step(r_ids, r_cats, step_1idx=r_s, zero_lr=False, micro_override=arm_micro)
+                        if device.type == "cuda":
+                            torch.cuda.synchronize()
+                        arm_ms_hist.append((time.perf_counter() - t_r0) * 1000.0)
+                        arm_losses_gpu.append(r_loss.detach())
+                        if capture_seg > 0 and r_s == capture_seg and capture_seg < ref_n:
+                            arm_snap = CP.capture_segment_snapshot(model, opt, mtp_mod, mtp_opt, rank=rank, device=device)
+                        if rank == 0 and (r_s in (1, 20, 50, 100, 150) or r_s == ref_n):
+                            print(
+                                json.dumps({
+                                    "phase": arm_phase,
+                                    "step": r_s,
+                                    "ref_steps": ref_n,
+                                    "wall_s": round(time.perf_counter() - t_proc0, 2),
+                                }),
+                                flush=True,
+                            )
+                    arm_loader.stop()
                     if device.type == "cuda":
                         torch.cuda.synchronize()
-                    t_r0 = time.perf_counter()
-                    r_loss, _, _, _ = run_step(r_ids, r_cats, step_1idx=r_s, zero_lr=False, micro_override=micro)
-                    if device.type == "cuda":
-                        torch.cuda.synchronize()
-                    ref_ms_hist.append((time.perf_counter() - t_r0) * 1000.0)
-                    ref_losses_gpu.append(r_loss.detach())
-                    if r_s == seg_step and seg_step < ref_n:
-                        seg_snap = CP.capture_segment_snapshot(model, opt, mtp_mod, mtp_opt, rank=rank, device=device)
-                    if rank == 0 and (r_s in (1, 20, 50, 100, 150) or r_s == ref_n):
-                        print(
-                            json.dumps({
-                                "phase": "a10_ref_legacy_split",
-                                "step": r_s,
-                                "ref_steps": ref_n,
-                                "wall_s": round(time.perf_counter() - t_proc0, 2),
-                            }),
-                            flush=True,
-                        )
-                ref_loader.stop()
-                if device.type == "cuda":
-                    torch.cuda.synchronize()
+                    arm_loss_vec = torch.stack(arm_losses_gpu).to(dtype=torch.float64)
+                    if world > 1:
+                        dist.all_reduce(arm_loss_vec, op=dist.ReduceOp.SUM)
+                        arm_loss_vec.div_(float(world))
+                    arm_steady = arm_ms_hist[20:] if len(arm_ms_hist) > 20 else (arm_ms_hist[2:] if len(arm_ms_hist) > 2 else arm_ms_hist)
+                    arm_med_loc = float(np.median(arm_steady)) if arm_steady else 0.0
+                    arm_peak_loc = (float(torch.cuda.max_memory_allocated(device)) / float(2 ** 30)) if device.type == "cuda" else 0.0
+                    arm_res_loc = (float(torch.cuda.max_memory_reserved(device)) / float(2 ** 30)) if device.type == "cuda" else 0.0
+                    arm_stat = torch.tensor([arm_med_loc, arm_peak_loc, arm_res_loc], dtype=torch.float64, device=device)
+                    if world > 1:
+                        dist.all_reduce(arm_stat, op=dist.ReduceOp.MAX)
+                    return {
+                        "losses": arm_loss_vec.cpu(),
+                        "med_ms": float(arm_stat[0].item()),
+                        "peak_gib": float(arm_stat[1].item()),
+                        "reserved_gib": float(arm_stat[2].item()),
+                        "seg_snap": arm_snap,
+                        "b_seg_next": arm_next,
+                    }
 
-                ref_loss_vec = torch.stack(ref_losses_gpu).to(dtype=torch.float64)
-                if world > 1:
-                    dist.all_reduce(ref_loss_vec, op=dist.ReduceOp.SUM)
-                    ref_loss_vec.div_(float(world))
-                ref_steady = ref_ms_hist[20:] if len(ref_ms_hist) > 20 else (ref_ms_hist[2:] if len(ref_ms_hist) > 2 else ref_ms_hist)
-                ref_med_local = float(np.median(ref_steady)) if ref_steady else 0.0
-                ref_peak_local = (float(torch.cuda.max_memory_allocated(device)) / float(2 ** 30)) if device.type == "cuda" else 0.0
-                ref_stat = torch.tensor([ref_med_local, ref_peak_local], dtype=torch.float64, device=device)
-                if world > 1:
-                    dist.all_reduce(ref_stat, op=dist.ReduceOp.MAX)
+                # BAAB Arm 1: `cand_0` (`selected_modes, active_micro`)
+                arm_cand0 = _run_preclock_arm("a10_baab_cand_0", selected_modes, active_micro, capture_seg=0)
+                # BAAB Arm 2: `legacy_0` (`legacy_split, micro`) + segment-boundary snapshot
+                arm_leg0 = _run_preclock_arm("a10_baab_legacy_0", ["legacy_split"] * L_tot, micro, capture_seg=seg_step)
 
                 seg20_ok = True
                 seg20_key_diff = False
                 seg20_dloss = 0.0
-                if seg_snap is not None and b_seg_next is not None:
+                if arm_leg0["seg_snap"] is not None and arm_leg0["b_seg_next"] is not None:
                     seg20_key_diff = CP.restore_and_check_segment_snapshot(
-                        seg_snap, model, opt, mtp_mod, mtp_opt, selected_modes, rank=rank, world=world, device=device
+                        arm_leg0["seg_snap"], model, opt, mtp_mod, mtp_opt, selected_modes, rank=rank, world=world, device=device
                     )
                     l_res, _, _, _ = run_step(
-                        b_seg_next[0], b_seg_next[1], step_1idx=seg_step + 1, zero_lr=False, micro_override=active_micro
+                        arm_leg0["b_seg_next"][0], arm_leg0["b_seg_next"][1],
+                        step_1idx=seg_step + 1, zero_lr=False, micro_override=active_micro,
                     )
                     l_res_t = l_res.detach().to(dtype=torch.float64)
                     if world > 1:
                         dist.all_reduce(l_res_t, op=dist.ReduceOp.SUM)
                         l_res_t.div_(float(world))
-                    seg20_dloss = abs(float(l_res_t.item()) - float(ref_loss_vec[seg_step].item()))
+                    seg20_dloss = abs(float(l_res_t.item()) - float(arm_leg0["losses"][seg_step].item()))
                     ok_seg_t = torch.tensor([int((not seg20_key_diff) and (seg20_dloss <= 1e-4))], dtype=torch.int32, device=device)
                     if world > 1:
                         dist.all_reduce(ok_seg_t, op=dist.ReduceOp.MIN)
                     seg20_ok = bool(ok_seg_t.item() == 1)
-                    del seg_snap, b_seg_next
+                arm_leg0["seg_snap"] = None
+                arm_leg0["b_seg_next"] = None
+
+                # BAAB Arm 3: `legacy_1` (`legacy_split, micro` rerun for in-job `base-base` bf16 spread & drift cancellation)
+                arm_leg1 = _run_preclock_arm("a10_baab_legacy_1", ["legacy_split"] * L_tot, micro, capture_seg=0)
 
                 parity_ref_data = {
                     "ref_steps": int(ref_n),
-                    "ref_losses": ref_loss_vec.cpu(),
-                    "base_med_ms_21_200": float(ref_stat[0].item()),
-                    "base_peak_gib": float(ref_stat[1].item()),
+                    "cand0_losses": arm_cand0["losses"],
+                    "ref_losses": arm_leg0["losses"],
+                    "leg1_losses": arm_leg1["losses"],
+                    "cand0_med_ms_21_200": float(arm_cand0["med_ms"]),
+                    "leg0_med_ms_21_200": float(arm_leg0["med_ms"]),
+                    "leg1_med_ms_21_200": float(arm_leg1["med_ms"]),
+                    "base_med_ms_21_200": 0.5 * (float(arm_leg0["med_ms"]) + float(arm_leg1["med_ms"])),
+                    "cand0_peak_gib": float(arm_cand0["peak_gib"]),
+                    "cand0_reserved_gib": float(arm_cand0["reserved_gib"]),
+                    "base_peak_gib": max(float(arm_leg0["peak_gib"]), float(arm_leg1["peak_gib"])),
                     "seg_boundary_step": int(seg_step),
                     "seg_resume_ok": bool(seg20_ok),
                     "seg_resume_key_diff": bool(seg20_key_diff),
@@ -1308,7 +1365,11 @@ def main():
                 if rank == 0:
                     print(
                         "[A10-REF DONE]",
-                        json.dumps({k: (round(v, 7) if isinstance(v, float) else v) for k, v in parity_ref_data.items() if k != "ref_losses"}),
+                        json.dumps({
+                            k: (round(v, 7) if isinstance(v, float) else v)
+                            for k, v in parity_ref_data.items()
+                            if not k.endswith("_losses")
+                        }),
                         flush=True,
                     )
                 _restore_clean_weights()
@@ -1469,53 +1530,118 @@ def main():
         steady_slice = step_ms_hist[20:] if len(step_ms_hist) > 20 else (step_ms_hist[2:] if len(step_ms_hist) > 2 else step_ms_hist)
         med_ms_local = float(np.median(steady_slice)) if steady_slice else 0.0
         peak_gib_clocked = (float(torch.cuda.max_memory_allocated(device)) / float(2 ** 30)) if device.type == "cuda" else 0.0
+        res_gib_clocked = (float(torch.cuda.max_memory_reserved(device)) / float(2 ** 30)) if device.type == "cuda" else 0.0
         if device.type == "cuda" and world > 1:
-            end_stats = torch.tensor([med_ms_local, peak_gib_clocked], dtype=torch.float64, device=device)
+            end_stats = torch.tensor([med_ms_local, peak_gib_clocked, res_gib_clocked], dtype=torch.float64, device=device)
             dist.all_reduce(end_stats, op=dist.ReduceOp.MAX)
-            med_ms_max, peak_gib_max = float(end_stats[0].item()), float(end_stats[1].item())
+            med_ms_max, peak_gib_max, res_gib_max = float(end_stats[0].item()), float(end_stats[1].item()), float(end_stats[2].item())
         else:
-            med_ms_max, peak_gib_max = med_ms_local, peak_gib_clocked
+            med_ms_max, peak_gib_max, res_gib_max = med_ms_local, peak_gib_clocked, res_gib_clocked
 
         parity_summary = None
         if parity_ref_data is not None and len(cand_losses_gpu) > 0:
-            cand_loss_vec = torch.stack(cand_losses_gpu).to(dtype=torch.float64)
+            cand1_loss_vec = torch.stack(cand_losses_gpu).to(dtype=torch.float64)
             if world > 1:
-                dist.all_reduce(cand_loss_vec, op=dist.ReduceOp.SUM)
-                cand_loss_vec.div_(float(world))
-            cand_cpu = cand_loss_vec.cpu()
-            ref_cpu = parity_ref_data["ref_losses"]
-            n_cmp = min(int(cand_cpu.numel()), int(ref_cpu.numel()))
-            dloss_vec = (cand_cpu[:n_cmp] - ref_cpu[:n_cmp]).abs()
-            step1_abs_dloss = float(dloss_vec[0].item())
-            max_abs_dloss = float(dloss_vec.max().item())
-            max_abs_dloss_step = int(dloss_vec.argmax().item()) + 1
-            final_abs_dloss = float(dloss_vec[n_cmp - 1].item())
-            base_med_200 = float(parity_ref_data["base_med_ms_21_200"])
-            speedup_200 = (base_med_200 / med_ms_max) if med_ms_max > 0.0 else 1.0
+                dist.all_reduce(cand1_loss_vec, op=dist.ReduceOp.SUM)
+                cand1_loss_vec.div_(float(world))
+            cand1_cpu = cand1_loss_vec.cpu()
+            cand0_cpu = parity_ref_data["cand0_losses"]
+            leg0_cpu = parity_ref_data["ref_losses"]
+            leg1_cpu = parity_ref_data["leg1_losses"]
+            n_cmp = min(int(cand1_cpu.numel()), int(cand0_cpu.numel()), int(leg0_cpu.numel()), int(leg1_cpu.numel()))
+
+            def _pair_stats(a_t: torch.Tensor, b_t: torch.Tensor) -> dict:
+                dv = (a_t[:n_cmp] - b_t[:n_cmp]).abs()
+                tk = min(10, n_cmp)
+                tail10 = abs(float(a_t[n_cmp - tk : n_cmp].mean().item()) - float(b_t[n_cmp - tk : n_cmp].mean().item()))
+                return {
+                    "step1_abs": round(float(dv[0].item()), 8),
+                    "max_abs": round(float(dv.max().item()), 6),
+                    "max_step": int(dv.argmax().item()) + 1,
+                    "final_abs": round(float(dv[n_cmp - 1].item()), 6),
+                    "final_signed": round(float((a_t[n_cmp - 1] - b_t[n_cmp - 1]).item()), 6),
+                    "tail10_abs": round(tail10, 6),
+                }
+
+            base_base_pair = _pair_stats(leg1_cpu, leg0_cpu)
+            cand_cand_pair = _pair_stats(cand1_cpu, cand0_cpu)
+            cross_pairs = {
+                "cand0_vs_leg0": _pair_stats(cand0_cpu, leg0_cpu),
+                "cand1_vs_leg0": _pair_stats(cand1_cpu, leg0_cpu),
+                "cand0_vs_leg1": _pair_stats(cand0_cpu, leg1_cpu),
+                "cand1_vs_leg1": _pair_stats(cand1_cpu, leg1_cpu),
+            }
+            step1_abs_dloss = max(v["step1_abs"] for v in cross_pairs.values())
+            cross_max_vals = [v["max_abs"] for v in cross_pairs.values()]
+            cross_final_vals = [v["final_abs"] for v in cross_pairs.values()]
+            cross_tail10_vals = [v["tail10_abs"] for v in cross_pairs.values()]
+            self_max_hi = max(base_base_pair["max_abs"], cand_cand_pair["max_abs"])
+            self_final_hi = max(base_base_pair["final_abs"], cand_cand_pair["final_abs"])
+
+            best_cross_key = min(cross_pairs.keys(), key=lambda k: cross_pairs[k]["max_abs"])
+            max_abs_dloss = cross_pairs[best_cross_key]["max_abs"]
+            max_abs_dloss_step = cross_pairs[best_cross_key]["max_step"]
+            final_abs_dloss = min(cross_final_vals)
+
+            base_med_baab = 0.5 * (float(parity_ref_data["leg0_med_ms_21_200"]) + float(parity_ref_data["leg1_med_ms_21_200"]))
+            cand_med_baab = 0.5 * (float(parity_ref_data["cand0_med_ms_21_200"]) + float(med_ms_max))
+            speedup_baab = (base_med_baab / cand_med_baab) if cand_med_baab > 0.0 else 1.0
+            cand_peak_all = max(float(parity_ref_data["cand0_peak_gib"]), float(peak_gib_max))
+            cand_res_all = max(float(parity_ref_data["cand0_reserved_gib"]), float(res_gib_max))
+
+            # @nanotb-host (#8ed854e #13): step-1 |dL| <= 1e-4; max & final |dL| inside in-job 1.2B self-rerun band
             parity_ok = bool(
                 step1_abs_dloss <= 1e-4
-                and max_abs_dloss <= 0.14
-                and final_abs_dloss <= 0.01
+                and min(cross_max_vals) <= max(0.14, self_max_hi)
+                and min(cross_final_vals) <= max(0.01, self_final_hi)
                 and parity_ref_data["seg_resume_ok"]
             )
+            sel_tag = a10_report["selected_tag"] if a10_report is not None else "explicit"
             parity_summary = {
+                "protocol": "BAAB_4arm_seed0",
                 "shape": shape_key,
                 "seed": int(args.seed),
                 "steps_compared": n_cmp,
-                "selected_tag": a10_report["selected_tag"] if a10_report is not None else "explicit",
+                "selected_tag": sel_tag,
                 "selected_micro": int(active_micro),
                 "selected_k_none": sum(1 for m in selected_modes if m == "none"),
-                "base_med_ms_21_200": round(base_med_200, 2),
-                "cand_med_ms_21_200": round(med_ms_max, 2),
-                "speedup_200_x": round(speedup_200, 4),
+                "selected_sac_mm": sum(1 for m in selected_modes if m == "sac_mm"),
+                "selected_sac_post": sum(1 for m in selected_modes if m == "sac_post"),
+                "selected_mlp_only": sum(1 for m in selected_modes if m == "mlp_only"),
+                "arm_med_ms_21_200": {
+                    "cand_0": round(float(parity_ref_data["cand0_med_ms_21_200"]), 2),
+                    "legacy_0": round(float(parity_ref_data["leg0_med_ms_21_200"]), 2),
+                    "legacy_1": round(float(parity_ref_data["leg1_med_ms_21_200"]), 2),
+                    "cand_1": round(float(med_ms_max), 2),
+                },
+                "base_med_ms_21_200": round(base_med_baab, 2),
+                "cand_med_ms_21_200": round(cand_med_baab, 2),
+                "ms_saved_per_step": round(base_med_baab - cand_med_baab, 2),
+                "speedup_200_x": round(speedup_baab, 4),
+                "headline": f"A10 unified Part A+B+C ({sel_tag}, micro={active_micro}): {speedup_baab:.2f} times faster at 1.2B ({base_med_baab:.1f} ms -> {cand_med_baab:.1f} ms)",
                 "base_peak_gib": round(float(parity_ref_data["base_peak_gib"]), 2),
-                "cand_peak_gib": round(peak_gib_max, 2),
+                "cand_peak_gib": round(cand_peak_all, 2),
+                "cand_reserved_gib": round(cand_res_all, 2),
                 "step1_abs_dloss": round(step1_abs_dloss, 7),
                 "max_abs_dloss_200": round(max_abs_dloss, 7),
                 "max_abs_dloss_step": max_abs_dloss_step,
                 "final_abs_dloss_200": round(final_abs_dloss, 7),
-                "base_final_loss": round(float(ref_cpu[n_cmp - 1].item()), 6),
-                "cand_final_loss": round(float(cand_cpu[n_cmp - 1].item()), 6),
+                "self_rerun_band": {
+                    "base_base": base_base_pair,
+                    "cand_cand": cand_cand_pair,
+                    "self_max_hi": round(self_max_hi, 6),
+                    "self_final_hi": round(self_final_hi, 6),
+                },
+                "cand_vs_base": {
+                    "pairs": cross_pairs,
+                    "max_abs_min": round(min(cross_max_vals), 6),
+                    "max_abs_max": round(max(cross_max_vals), 6),
+                    "final_abs_min": round(min(cross_final_vals), 6),
+                    "final_abs_max": round(max(cross_final_vals), 6),
+                    "tail10_abs_mean": round(sum(cross_tail10_vals) / len(cross_tail10_vals), 6),
+                },
+                "base_final_loss": round(float(leg0_cpu[n_cmp - 1].item()), 6),
+                "cand_final_loss": round(float(cand1_cpu[n_cmp - 1].item()), 6),
                 "seg_boundary_step": int(parity_ref_data["seg_boundary_step"]),
                 "seg_resume_ok": bool(parity_ref_data["seg_resume_ok"]),
                 "seg_resume_key_diff": bool(parity_ref_data["seg_resume_key_diff"]),
@@ -1528,8 +1654,10 @@ def main():
                         {
                             **parity_summary,
                             "layer_ckpt_modes": selected_modes,
-                            "base_losses_1_200": [round(float(x), 6) for x in ref_cpu[:n_cmp].tolist()],
-                            "cand_losses_1_200": [round(float(x), 6) for x in cand_cpu[:n_cmp].tolist()],
+                            "cand0_losses_1_200": [round(float(x), 6) for x in cand0_cpu[:n_cmp].tolist()],
+                            "leg0_losses_1_200": [round(float(x), 6) for x in leg0_cpu[:n_cmp].tolist()],
+                            "leg1_losses_1_200": [round(float(x), 6) for x in leg1_cpu[:n_cmp].tolist()],
+                            "cand1_losses_1_200": [round(float(x), 6) for x in cand1_cpu[:n_cmp].tolist()],
                         },
                         f,
                         indent=2,

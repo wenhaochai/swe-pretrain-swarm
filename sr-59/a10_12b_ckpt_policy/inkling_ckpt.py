@@ -13,8 +13,8 @@ and `torch.inference_mode()` behavior:
    At `1.2B` (`18L, D=2048, I=5696, H=16/4, hd=128; B=32, micro=1 -> N=32,768`), full 18-layer
    `split_block` peaks at `33.95 GiB` out of `79.2 GiB` HBM while paying `~627 ms/step` of `_pre`
    and `_post` backward replay. `MODE="auto"` checkpoints only the earliest `K` sliding layers
-   needed to keep peak allocated HBM within `VRAM_UTIL_CAP * total_vram` (`K=4` on 80GB H100 ->
-   `~64 GiB` peak, keeping all full-attention layers `L3, L9, L15` and top layers `L5..L17`
+   needed to keep peak allocated HBM within `VRAM_UTIL_CAP * total_vram` (`K=10..11` on 80GB H100 ->
+   `~63–67 GiB` peak, keeping all full-attention layers `L3, L9, L15` and top layers `L12..L17`
    completely uncheckpointed via compiled `Block.forward`).
 """
 from __future__ import annotations
@@ -24,7 +24,8 @@ import torch
 from torch.utils.checkpoint import checkpoint as _torch_ckpt
 
 MODE: str = os.environ.get("INKLING_CKPT_MODE", "auto")
-VRAM_UTIL_CAP: float = float(os.environ.get("INKLING_CKPT_VRAM_CAP", "0.82"))
+VRAM_UTIL_CAP: float = float(os.environ.get("INKLING_CKPT_VRAM_CAP", "0.865"))
+FORCE_FP32_MLP: bool = False
 
 STATS = {"split_visits": 0, "direct_visits": 0, "custom_visits": 0}
 LAYER_FNS: dict = {}
@@ -226,6 +227,7 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
     """Block.forward after attention, routing through `M._IAR2` + `M._MLP_POST_NORMED` (and `G2` when present)."""
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, _far_or_fl = meta
     dtype = hidden_states.dtype
+    mlp_dt = dtype if (FORCE_FP32_MLP or not hidden_states.is_cuda) else torch.bfloat16
     block_residual = hidden_states
     fused = M._fused_ar(hidden_states)
 
@@ -245,10 +247,11 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
             normed_br = M._IAR2.unweighted_rms_norm_bf16(block_residual, blk.eps, dtype)
             mlp_blocks = [*normed_blocks, normed_br]
         elif g2k:
+            g2_extra = (M.G2_BWD2,) if hasattr(M, "G2_BWD2") else ()
             try:
                 residual = M._ATTN_POST_RES_K(
                     attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
-                    blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale, block_residual,
+                    blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale, block_residual, *g2_extra,
                 )
             except Exception as e:
                 M._g2k_disable(e)
@@ -267,13 +270,14 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
             normed_br = None
             mlp_blocks = normed_blocks
         m_h = M._IAR2.block_attn_res_rms_norm(
-            mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, dtype
+            mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, mlp_dt
         )
         if g2k:
+            g2_extra = (M.G2_BWD2,) if hasattr(M, "G2_BWD2") else ()
             out = M._MLP_POST_RES_K(
                 m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
                 blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
-                residual, dtype,
+                residual, dtype, *g2_extra,
             )
             return out, normed_br
         out = M._MLP_POST_RES(
@@ -301,7 +305,7 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
 
     if messages is None and fused:
         m_h = M._IAR2.block_attn_res_rms_norm(
-            mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, dtype
+            mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, mlp_dt
         )
         m_f32 = M._MLP_POST_NORMED(
             m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
@@ -340,11 +344,21 @@ def split_block(M, blk, hidden_states, normed_blocks, messages, meta):
 # ------------------------------------------------------------------------------
 # Layer-Selective Checkpointing Policy (`1.2B` HBM-aware planner)
 # ------------------------------------------------------------------------------
-def select_ckpt_layers(L: int, is_sliding: tuple[bool, ...], k_ckpt: int) -> frozenset[int]:
+def select_ckpt_layers(
+    L: int,
+    is_sliding: tuple[bool, ...],
+    k_ckpt: int,
+    is_boundary: tuple[bool, ...] | None = None,
+) -> frozenset[int]:
     """Select `k_ckpt` layers in `0..L-1` to checkpoint:
-    1. Prefer early sliding layers (`0 .. L-2` with `is_sliding=True`) so:
-       - Top layer `L-1` stays uncheckpointed (eliminating the `+1.5 GiB` replay spike at backward entry), and
-       - All full-attention layers (`L3, L9, L15`) stay uncheckpointed (eliminating `dyn_sconv` & 3-way AttnRes replay).
+    1. Order early sliding layers (`0 .. L-2` with `is_sliding=True`) block-by-block in ascending
+       `BlockAttnRes` depth (`NB = i // 3 + 1`), placing non-boundary layers before the block's
+       boundary layer within each 3-layer group so:
+       - Top layers (`L12..L17` at `k_ckpt=10`) stay uncheckpointed, freeing their activations at the
+         very start of backward before any checkpointed layer replays `_post` AND avoiding replay on
+         the deepest `NB=5..6` `BlockAttnRes` blocks,
+       - All full-attention layers (`L3, L9, L15`) stay uncheckpointed (`k_ckpt <= 14`), eliminating
+         100% of eager `dyn_sconv` and 3-way `BlockAttnRes` replay.
     2. If `k_ckpt` exceeds early sliding count, fill from early full layers (`0 .. L-2`), then `L-1` last.
     """
     k = max(0, min(int(L), int(k_ckpt)))
@@ -352,9 +366,14 @@ def select_ckpt_layers(L: int, is_sliding: tuple[bool, ...], k_ckpt: int) -> fro
         return frozenset()
     if k >= L:
         return frozenset(range(L))
-    early_sliding = [i for i in range(L - 1) if is_sliding[i]]
+    if is_boundary is None or len(is_boundary) != L:
+        is_boundary = tuple((((i + 1) % 3 == 0) and (i < L - 1)) for i in range(L))
+    early_sl = sorted(
+        [i for i in range(L - 1) if is_sliding[i]],
+        key=lambda i: (i // 3, 1 if is_boundary[i] else 0, i),
+    )
     early_full = [i for i in range(L - 1) if not is_sliding[i]]
-    order = early_sliding + early_full + [L - 1]
+    order = early_sl + early_full + [L - 1]
     return frozenset(order[:k])
 
 
@@ -369,24 +388,29 @@ def estimate_peak_bytes(
     N: int,
     ckpt_set: frozenset[int],
 ) -> int:
-    """Analytical peak `max_memory_allocated` estimate (calibrated against `w8040` / `prof_w7894` `33.95 GiB`)."""
+    """Analytical peak `max_memory_allocated` estimate calibrated to AOTAutograd min-cut saved tensors
+    (`_MLP_POST_NORMED` saves `14*I + 6*D` bytes/tok, `_ATTN_POST` `8*D`, `_pre+res` `10*D + 8*KV*hd`)
+    and `prof_w7894` (`33.95 GiB` at `18/18` `split_block`).
+    """
     p_approx = L * (D * (2 * H * hd + 2 * KV * hd + 3 * I)) + 2 * 32768 * D
-    static_and_ws = int(17.3 * p_approx) + (4 << 30)
+    static_and_ws = int(17.3 * p_approx) + int(5.1 * (2 ** 30))
     split_bounds = L * N * (6 * D + 2 * H * hd + 4 * KV * hd + 32 * H + 16)
-    bwd_transient = max(4 << 30, int(2.6 * N * (3 * I + 4 * D) * 2))
-    base_split_all = static_and_ws + split_bounds + bwd_transient
+    ce_transient = max(2 << 30, int(1.2 * N * 4 * D))
 
-    delta_sl = int(1.06 * N * (10 * D + 2 * H * hd + 8 * KV * hd + 32 * H + 6 * I))
-    delta_full = delta_sl + int(1.06 * N * (4 * D + 12 * KV * hd))
+    delta_sl = int(1.04 * N * (24 * D + 8 * KV * hd + 14 * I))
+    delta_full = delta_sl + int(1.04 * N * (4 * D + 12 * KV * hd))
+    replay_spike = int(1.04 * N * (8 * D + 14 * I))
 
-    extra = 0
-    for i in range(L):
-        if i not in ckpt_set:
-            extra += delta_sl if is_sliding[i] else delta_full
-    # If top layer `L - 1` is checkpointed, backward entry replays its `_post` before any layer frees activations.
-    if L > 0 and (L - 1) in ckpt_set:
-        extra += int(1.06 * N * (3 * D + 6 * I))
-    return base_split_all + extra
+    live_unckpt = sum((delta_sl if is_sliding[i] else delta_full) for i in range(L) if i not in ckpt_set)
+    peak = static_and_ws + split_bounds + ce_transient + live_unckpt
+    cur = static_and_ws + split_bounds + live_unckpt
+    for i in range(L - 1, -1, -1):
+        if i in ckpt_set:
+            peak = max(peak, cur + replay_spike)
+        else:
+            peak = max(peak, cur + int(0.35 * replay_spike))
+            cur -= delta_sl if is_sliding[i] else delta_full
+    return peak
 
 
 def _device_total_vram(dev: torch.device) -> int:
@@ -406,18 +430,18 @@ def _resolve_plan(M, blk, hidden_states: torch.Tensor, messages) -> tuple[str, .
     is_sl = getattr(blk, "_a10_sliding_mask", None)
     if is_sl is None or len(is_sl) != L:
         is_sl = tuple(((i % 6) != 3) for i in range(L))
+    is_bd = getattr(blk, "_a10_boundary_mask", None)
+    if is_bd is None or len(is_bd) != L:
+        is_bd = tuple((((i + 1) % 3 == 0) and (i < L - 1)) for i in range(L))
     n_passes = int(getattr(blk, "_a10_num_passes", 1))
 
     if POLICY_FN is not None:
         return tuple(POLICY_FN(M, blk, hidden_states, messages, L, is_sl))
 
     mode = MODE
-    if not hidden_states.is_cuda:
-        return ("legacy_split",) * L if mode == "legacy_split" else ("fused_split",) * L
-
     N = int(hidden_states.shape[0])
-    total_vram = _device_total_vram(hidden_states.device)
-    key = (mode, VRAM_UTIL_CAP, L, is_sl, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, n_passes, messages is not None, total_vram)
+    total_vram = _device_total_vram(hidden_states.device) if hidden_states.is_cuda else 0
+    key = (mode, VRAM_UTIL_CAP, L, is_sl, is_bd, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, n_passes, messages is not None, total_vram)
     cached = _PLAN_CACHE.get(key)
     if cached is not None:
         return cached
@@ -432,8 +456,10 @@ def _resolve_plan(M, blk, hidden_states: torch.Tensor, messages) -> tuple[str, .
         plan = (mode,) * L
     elif mode.startswith("k") and mode[1:].isdigit():
         k = int(mode[1:])
-        cset = select_ckpt_layers(L, is_sl, k)
+        cset = select_ckpt_layers(L, is_sl, k, is_bd)
         plan = tuple("fused_split" if i in cset else "direct" for i in range(L))
+    elif not hidden_states.is_cuda:
+        plan = ("fused_split",) * L
     else:
         # `mode == "auto"`: keep looped / message-gated passes checkpointed; for 1-pass CUDA training,
         # pick minimum `k` checkpointed layers keeping estimated peak <= `VRAM_UTIL_CAP * total_vram`.
@@ -443,7 +469,7 @@ def _resolve_plan(M, blk, hidden_states: torch.Tensor, messages) -> tuple[str, .
             budget_bytes = int(VRAM_UTIL_CAP * total_vram)
             chosen_cset = frozenset(range(L))
             for k in range(0, L + 1):
-                cand = select_ckpt_layers(L, is_sl, k)
+                cand = select_ckpt_layers(L, is_sl, k, is_bd)
                 if estimate_peak_bytes(L, is_sl, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, cand) <= budget_bytes:
                     chosen_cset = cand
                     break
@@ -481,10 +507,12 @@ def patch(M):
         orig_init(self, c)
         L = len(self.layers)
         is_sl = tuple(bool(b.is_sliding) for b in self.layers)
+        is_bd = tuple(bool(b.is_block_boundary) for b in self.layers)
         n_passes = int(self.c.get("loop_num_passes", 1))
         for b in self.layers:
             b._a10_num_layers = L
             b._a10_sliding_mask = is_sl
+            b._a10_boundary_mask = is_bd
             b._a10_num_passes = n_passes
 
     M.Inkling2Mini._a10_orig_init = orig_init

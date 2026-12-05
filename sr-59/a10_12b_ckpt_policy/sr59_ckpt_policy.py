@@ -37,7 +37,7 @@ LADDER_SHAPES: dict[str, dict] = {
     ),
     "1_2b": dict(
         layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128,
-        qk_l2_clip=2.0 * math.sqrt(128.0), batch=32, micro=1, act_ckpt=1,
+        qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=1,
     ),
 }
 LADDER_SHAPES["1.2b"] = LADDER_SHAPES["1_2b"]
@@ -82,52 +82,52 @@ def bind_inkling_ckpt(model_mod, inkling_ckpt_mod) -> None:
 
 
 def apply_ckpt_modes(model, modes: list[str] | tuple[str, ...], inkling_ckpt_mod=None) -> list[str]:
-    """Activate per-layer modes `modes[0..L-1]` on `model` via `inkling_ckpt.set_policy_fn`."""
+    """Activate per-layer modes `modes[0..L-1]` on `model` via per-model `blk._a10_explicit_plan` + `set_policy_fn`."""
     L = len(model.layers)
     if len(modes) != L:
         raise ValueError(f"Expected {L} layer ckpt modes, got {len(modes)}")
     norm_modes = [str(m) for m in modes]
     model._a10_layer_ckpt_modes = list(norm_modes)
+    mapped = tuple(
+        "direct" if m in ("none", "off", "direct")
+        else ("fused_split" if m == "split" else m)
+        for m in norm_modes
+    )
+    for b in model.layers:
+        b._a10_explicit_plan = mapped
     ic = inkling_ckpt_mod if inkling_ckpt_mod is not None else _BOUND_INKLING_CKPT
     if ic is not None and hasattr(ic, "set_policy_fn"):
         for k, fn in list(MODE_DISPATCH.items()):
             _sync_layer_fn_to_ckpt(k, fn)
-        mapped = tuple(
-            "direct" if m in ("none", "off", "direct")
-            else ("fused_split" if m == "split" else m)
-            for m in norm_modes
-        )
-        ic.set_policy_fn(lambda _M, _blk, _h, _msgs, _L, _is_sl, _p=mapped: _p)
+        ic.set_policy_fn(lambda _M, blk, _h, _msgs, _L, _is_sl, _def=mapped: getattr(blk, "_a10_explicit_plan", _def))
     return norm_modes
 
 
-def try_autoload_part_b_modes(model_mod=None) -> tuple[str, ...]:
-    """Auto-discover optional Part B (`sr43_sac_ckpt`) modes if present in the tree.
-
-    Supports both `register_modes(...)` and `@sr-43`'s direct `mlp_only_block(M, blk, ...)` /
-    `sac_mm_block(M, blk, ...)` entrypoints (`#aad67c1`).
-    """
+def try_autoload_part_b_modes(model_mod=None, compile_cuda: bool = True) -> tuple[str, ...]:
+    """Auto-discover optional Part B (`sr43_sac_ckpt`) modes (`sac_mm`, `sac_post`, `mlp_only`, `sac_ctx`)."""
     m_mod = model_mod if model_mod is not None else _BOUND_MODEL_MOD
     try:
         import sr43_sac_ckpt as _sac  # type: ignore
-        if hasattr(_sac, "register") and _BOUND_INKLING_CKPT is not None:
-            _sac.register(_BOUND_INKLING_CKPT)
+        if compile_cuda and torch.cuda.is_available() and hasattr(_sac, "compile_sac_helpers"):
+            _sac.compile_sac_helpers()
         if hasattr(_sac, "register_modes"):
             try:
                 _sac.register_modes(register_ckpt_mode, m_mod)
             except TypeError:
                 _sac.register_modes(register_ckpt_mode)
         if m_mod is not None:
-            if "mlp_only" not in MODE_DISPATCH and hasattr(_sac, "mlp_only_block"):
-                register_ckpt_mode(
-                    "mlp_only",
-                    lambda blk, h, nb, msg, mt, _m=m_mod, _fn=_sac.mlp_only_block: _fn(_m, blk, h, nb, msg, mt),
-                )
-            if "sac_mm" not in MODE_DISPATCH and hasattr(_sac, "sac_mm_block"):
-                register_ckpt_mode(
-                    "sac_mm",
-                    lambda blk, h, nb, msg, mt, _m=m_mod, _fn=_sac.sac_mm_block: _fn(_m, blk, h, nb, msg, mt),
-                )
+            for m_name, attr in (
+                ("sac_mm", "sac_mm_block"),
+                ("sac_post", "sac_post_block"),
+                ("mlp_only", "mlp_only_block"),
+                ("sac_ctx", "sac_ctx_block"),
+            ):
+                if m_name not in MODE_DISPATCH and hasattr(_sac, attr):
+                    fn_raw = getattr(_sac, attr)
+                    register_ckpt_mode(
+                        m_name,
+                        lambda blk, h, nb, msg, mt, _m=m_mod, _fn=fn_raw: _fn(_m, blk, h, nb, msg, mt),
+                    )
     except ImportError:
         pass
     base = ["none", "split"]
@@ -166,14 +166,37 @@ def layer_unckpt_priority(mcfg: dict) -> list[int]:
     return full_layers + top_layer + other_sliding
 
 
+def build_hybrid_sac_modes(
+    mcfg: dict,
+    k_primary: int,
+    primary_mode: str = "sac_mm",
+    secondary_mode: str = "split",
+    k_secondary: int | None = None,
+    tertiary_mode: str | None = None,
+) -> list[str]:
+    """Assign `primary_mode` to top `k_primary` priority layers, optional `secondary_mode` to next `k_secondary`
+    layers, and `tertiary_mode` (or `secondary_mode`) to the remaining early sliding layers.
+    """
+    L = int(mcfg["layers"])
+    prio = layer_unckpt_priority(mcfg)
+    kp = max(0, min(L, int(k_primary)))
+    if k_secondary is None or tertiary_mode is None:
+        modes = [secondary_mode] * L
+        for li in prio[:kp]:
+            modes[li] = primary_mode
+        return modes
+    ks = max(0, min(L - kp, int(k_secondary)))
+    modes = [tertiary_mode] * L
+    for li in prio[:kp]:
+        modes[li] = primary_mode
+    for li in prio[kp : kp + ks]:
+        modes[li] = secondary_mode
+    return modes
+
+
 def build_k_unckpt_modes(mcfg: dict, k_none: int, fallback_mode: str = "split") -> list[str]:
     """Return `modes[0..L-1]` with the top `k_none` priority layers set to `'none'` and the rest `fallback_mode`."""
-    L = int(mcfg["layers"])
-    k_clamped = max(0, min(L, int(k_none)))
-    modes = [fallback_mode] * L
-    for li in layer_unckpt_priority(mcfg)[:k_clamped]:
-        modes[li] = "none"
-    return modes
+    return build_hybrid_sac_modes(mcfg, k_primary=k_none, primary_mode="none", secondary_mode=fallback_mode)
 
 
 def estimate_peak_hbm_gib(
@@ -186,14 +209,12 @@ def estimate_peak_hbm_gib(
     mtp_cap_micro: int = 768,
     mtp_active: bool = True,
 ) -> float:
-    """Calibrated analytical peak HBM estimator (in GiB) anchored to `1.2B` H100 profiler trace (`33.95 GiB`).
+    """Calibrated analytical peak HBM estimator (in GiB) anchored to `1.2B` H100 profiler & AOTAutograd byte traces.
 
-    Accounts for:
-      - Replicated bf16 model weights + FP32 gradients + ZeRO-1 `ShardedInklingMuonH` shards + `head_act`
-      - `ce_ws` (`chunk=ce_chunk`) + `gW_acc` (when `n_micro > 1`) + `mtp_mod` / `mtp_ws` (when `mtp_active`)
-      - Per-layer saved tensors under `"split"`, `"mlp_only"`, `"sac_mm"`, and `"none"`
-      - Peak backward transient workspace (1 simultaneous layer backward + worst-case single-32K-doc `FA3` scratch
-        + `expandable_segments` allocator slack).
+    At `1.2B` (`18L, D=2048, I=5696, H=16/4, hd=128`):
+      - `micro=1` (`N=32,768`): `split` `~33.95 GiB`, `mlp_only` `~51.4 GiB`, `sac10_post8` `~65.4 GiB`,
+        `sac_mm` `~72.8 GiB`, `none` (`direct`, 3x FP32 `[N, I]` saved by AOTAutograd) `~114 GiB` (`k=6 -> ~60.6 GiB`).
+      - `micro=2` (`N=65,536`): `split` `~46.8 GiB`, `m2_mlp9_sp9` `~64.3 GiB`, `m2_sac3_mlp4_sp11` `~67.5 GiB`.
     """
     L = int(mcfg["layers"])
     D = int(mcfg["hidden"])
@@ -209,57 +230,63 @@ def estimate_peak_hbm_gib(
     N = float(N_micro)
     gib = float(2 ** 30)
 
-    # Approximate parameter count (embed + lm_head + L blocks)
     q_dim = H * hd
     kv_dim = KV * hd
     rel_dim = H * d_rel
     per_layer_params = (
-        D * (q_dim + 2 * kv_dim + H + rel_dim)  # pre projections
-        + D * (q_dim + q_dim)                   # wo_gate + wo
-        + D * (2 * I + I)                       # wg + wu + wd
-        + 16 * D                                # norms, convs, queries
+        D * (q_dim + 2 * kv_dim + H + rel_dim)
+        + D * (q_dim + q_dim)
+        + D * (2 * I + I)
+        + 16 * D
     )
     total_params = 2.0 * V * D + L * per_layer_params
-    # bf16 params (2B) + fp32 grads (4B) + ZeRO-1 fp32 master/m1/m2/v shards (~16B / world) + head_act bf16
     static_bytes = total_params * (2.0 + 4.0 + 16.0 / max(1, int(world))) + V * D * 2.0
 
-    # CE & MTP workspaces
     ce_eff = min(int(ce_chunk), int(N_micro))
     ce_bytes = ce_eff * V * 2.0 + V * D * 4.0 * (2.0 if n_micro > 1 else 1.0)
     mtp_bytes = (int(mtp_cap_micro) * V * 2.0 + 24.0 * D * D * 4.0) if mtp_active else 0.0
+    base_floor = static_bytes + ce_bytes + mtp_bytes + 11.08 * gib
 
-    # Per-layer saved activations across L layers
-    act_bytes = 0.0
+    bpt_pre_sl = 8.0 * D + 12.0 * kv_dim + 2.0 * q_dim + 64.0
+    bpt_pre_fl = bpt_pre_sl + 4.0 * D + 12.0 * kv_dim
+    bpt_sac_attn_res = 6.0 * D
+    bpt_mlp_only = 2.0 * D
+    bpt_sac_mm_mlp = 6.0 * D + 4.0 * I
+    # AOTAutograd `_MLP_POST_NORMED` saves 3x FP32 `[N, I]` (`12*I`) + BF16 `act` (`2*I`) + `m_h/out/sconv` (`6*D`)
+    bpt_direct_mlp = 10.0 * D + 14.0 * I
+
+    layer_saved: list[float] = []
+    layer_spike: list[float] = []
     for li, mode in enumerate(modes):
         is_full = full_every > 0 and ((li - full_off) % full_every == 0)
         is_boundary = ar_stride > 0 and ((li + 1) % ar_stride == 0) and (li < L - 1)
-        # Base `"split"` saved tensors: input `h` (2B), `q_in` (2B), `q,k,v,attn_out` (2*(2*q_dim + 2*kv_dim)),
-        # `lse` (4*H), `rel_states` (2*rel_dim), plus `nbr` (2*D) on boundary layers.
+        b_pre = bpt_pre_fl if is_full else bpt_pre_sl
         split_b = N * (4.0 * D + 4.0 * q_dim + 4.0 * kv_dim + 4.0 * H + 2.0 * rel_dim + (2.0 * D if is_boundary else 0.0))
-        if mode == "split":
-            act_bytes += split_b
-        elif mode == "sac_mm":
-            # Adds `_pre` + `_attn_post` + MLP linear outputs (`wg`, `wu`), without SwiGLU pointwise intermediates
-            extra_pre = N * ((6.0 * D + 4.0 * kv_dim + 2.0 * q_dim) if is_full else (3.5 * D + 4.0 * kv_dim))
-            extra_post_attn = N * (2.0 * D + 4.0 * q_dim)
-            extra_sac = N * (4.0 * I + 2.0 * D)
-            act_bytes += split_b + extra_pre + extra_post_attn + extra_sac
+        if mode in ("split", "fused_split", "legacy_split"):
+            sav = split_b
+            spk = N * (8.0 * I + 10.0 * D)
+        elif mode == "sac_post":
+            sav = split_b + 1.04 * N * (bpt_sac_attn_res + bpt_sac_mm_mlp)
+            spk = N * (3.0 * I + 8.0 * D)
         elif mode == "mlp_only":
-            extra_pre = N * ((6.0 * D + 4.0 * kv_dim + 2.0 * q_dim) if is_full else (3.5 * D + 4.0 * kv_dim))
-            extra_post_attn = N * (2.0 * D + 4.0 * q_dim)
-            act_bytes += split_b + extra_pre + extra_post_attn
-        else:  # `"none"` (full uncheckpointed Block.forward)
-            extra_pre = N * ((6.0 * D + 4.0 * kv_dim + 2.0 * q_dim) if is_full else (3.5 * D + 4.0 * kv_dim))
-            extra_post_attn = N * (2.0 * D + 4.0 * q_dim)
-            # Inductor `_MLP_POST_NORMED` saves normed `m_h` (2*D), `gate` (2*I), `up` (2*I), gated intermediate (2*I),
-            # and `post_mlp_sconv` input (2*D) -> ~6*I + 4*D bytes/token (calibrated to H100 Inductor trace).
-            extra_mlp = N * (6.5 * I + 4.0 * D)
-            act_bytes += split_b + extra_pre + extra_post_attn + extra_mlp
+            sav = split_b + 1.04 * N * (b_pre + bpt_sac_attn_res + bpt_mlp_only)
+            spk = N * (8.0 * I + 6.0 * D)
+        elif mode in ("sac_mm", "sac_ctx"):
+            sav = split_b + 1.04 * N * (b_pre + bpt_sac_attn_res + bpt_sac_mm_mlp)
+            spk = N * (3.0 * I + 5.0 * D)
+        else:  # `"none"` / `"direct"`
+            sav = split_b + 1.06 * N * (b_pre + bpt_direct_mlp)
+            spk = N * (4.0 * I + 6.0 * D)
+        layer_saved.append(sav)
+        layer_spike.append(spk)
 
-    # Backward peak transient (1 layer backward + w_act_tot + NCCL/cuBLASLt/FA3 32K doc scratch + allocator slack;
-    # calibrated so 1.2B L=18, D=2048, I=5696, N=32768, 18/18 split -> 33.95 GiB matching H100 profiler trace).
-    bwd_transient = N * (8.0 * I + 10.0 * D) + 11.08 * gib
-    return (static_bytes + ce_bytes + mtp_bytes + act_bytes + bwd_transient) / gib
+    # Simulate forward/CE peak and reverse-mode autodiff (`L-1 -> 0`) freeing top-layer activations before lower-layer replay
+    cur_act = sum(layer_saved)
+    peak = base_floor + cur_act + N * 6.0 * D
+    for li in range(L - 1, -1, -1):
+        peak = max(peak, base_floor + cur_act + layer_spike[li])
+        cur_act -= 0.90 * layer_saved[li]
+    return peak / gib
 
 
 def plan_layer_modes(
@@ -284,21 +311,84 @@ def plan_layer_modes(
     if device_total_gib is not None and device_total_gib > 0:
         cap = min(cap, float(device_total_gib) - 11.0)
 
-    # Prefer lightest fallback mode registered (`sac_mm` -> `mlp_only` -> `split`)
-    fallback_candidates = [m for m in ("sac_mm", "mlp_only", "split") if m in available_modes]
-    if not fallback_candidates:
-        return ["none"] * L
+    avail = set(available_modes)
+    # 1. Zero-GEMM-replay knapsack (`sac_mm` -> `sac_post` -> `mlp_only` -> `split`) when Part B is loaded
+    tier_pairs: list[tuple[str, str]] = []
+    if "sac_mm" in avail and "sac_post" in avail:
+        tier_pairs.append(("sac_mm", "sac_post"))
+    if "sac_mm" in avail and "mlp_only" in avail:
+        tier_pairs.append(("sac_mm", "mlp_only"))
+    if "sac_post" in avail and "mlp_only" in avail:
+        tier_pairs.append(("sac_post", "mlp_only"))
+    if "mlp_only" in avail:
+        tier_pairs.append(("mlp_only", "split"))
+    tier_pairs.append(("none", "split"))
 
-    best_modes = ["split"] * L
-    for fb in fallback_candidates:
-        for k_none in range(L, -1, -1):
-            cand = build_k_unckpt_modes(mcfg, k_none=k_none, fallback_mode=fb)
+    for top_m, fb_m in tier_pairs:
+        for k_top in range(L, -1, -1):
+            cand = build_hybrid_sac_modes(mcfg, k_primary=k_top, primary_mode=top_m, secondary_mode=fb_m)
             est = estimate_peak_hbm_gib(
                 mcfg, N_micro=N_micro, modes=cand, world=world, n_micro=n_micro, mtp_active=mtp_active
             )
             if est <= cap:
                 return cand
-    return best_modes
+    return ["split"] * L
+
+
+_AUTO_POLICY_CACHE: dict[tuple, tuple[str, ...]] = {}
+
+
+def install(model_mod, inkling_ckpt_mod, mem_cap_gib: float = 68.0) -> tuple[str, ...]:
+    """One-line integration for `v1_130m/train.py` or `train_ot_ink.py` (`sr59_ckpt_policy.install(M, inkling_ckpt)`).
+
+    Binds Part A (`inkling_ckpt`) + auto-discovers Part B (`sr43_sac_ckpt`) + installs a cached dynamic `POLICY_FN`
+    backed by `plan_layer_modes` so `M.grad_ckpt(blk, ...)` automatically selects the calibrated `<= mem_cap_gib`
+    per-layer schedule at `1.2B` while leaving `130M`/`300M`/`520M` (`checkpoint_loop=False`) 100% untouched.
+    """
+    bind_inkling_ckpt(model_mod, inkling_ckpt_mod)
+    avail = try_autoload_part_b_modes(model_mod)
+
+    def _dynamic_policy(_M, blk, hidden_states: torch.Tensor, messages, L: int, is_sl: tuple[bool, ...]) -> tuple[str, ...]:
+        explicit = getattr(blk, "_a10_explicit_plan", None)
+        if explicit is not None and len(explicit) == L:
+            return explicit
+        n_passes = int(getattr(blk, "_a10_num_passes", 1))
+        if n_passes > 1 or messages is not None or not hidden_states.is_cuda:
+            return ("fused_split",) * L
+        I, D = blk.gate_proj.weight.shape
+        H, KV, hd = int(blk.H), int(blk.KV), int(blk.hd)
+        N = int(hidden_states.shape[0])
+        world = dist.get_world_size() if (dist.is_available() and dist.is_initialized()) else 8
+        idx = 0 if hidden_states.device.index is None else int(hidden_states.device.index)
+        total_gib = round(float(torch.cuda.get_device_properties(idx).total_memory) / float(2 ** 30), 2)
+        key = (L, is_sl, D, I, H, KV, hd, N, world, total_gib, round(float(mem_cap_gib), 2), avail)
+        cached = _AUTO_POLICY_CACHE.get(key)
+        if cached is not None:
+            return cached
+        full_indices = [i for i, s in enumerate(is_sl) if not s]
+        full_off = full_indices[0] if full_indices else 3
+        full_every = (full_indices[1] - full_indices[0]) if len(full_indices) >= 2 else 6
+        mcfg_inferred = {
+            "layers": L, "hidden": D, "inter": I, "heads": H, "kv_heads": KV, "head_dim": hd,
+            "vocab_size": 32768, "checkpoint_loop": True, "loop_num_passes": n_passes,
+            "full_attn_every": full_every, "full_attn_offset": full_off,
+        }
+        n_micro_est = max(1, (4 * 32768) // max(32768, N))
+        modes = plan_layer_modes(
+            mcfg_inferred, N_micro=N, world=world, n_micro=n_micro_est,
+            mtp_active=True, available_modes=avail, mem_cap_gib=mem_cap_gib, device_total_gib=total_gib,
+        )
+        mapped = tuple(
+            "direct" if m in ("none", "off", "direct")
+            else ("fused_split" if m == "split" else m)
+            for m in modes
+        )
+        _AUTO_POLICY_CACHE[key] = mapped
+        return mapped
+
+    if hasattr(inkling_ckpt_mod, "set_policy_fn"):
+        inkling_ckpt_mod.set_policy_fn(_dynamic_policy)
+    return avail
 
 
 def prepare_window_exact_micro_inputs(
@@ -487,7 +577,10 @@ def restore_and_check_segment_snapshot(
 
     model.load_state_dict({k: v.to(device) for k, v in snap["m"].items()}, strict=True)
     opt.load_rank_state_dict(_clone_nested(seg_opt), _clone_nested(seg_shared))
+    if hasattr(opt, "zero_grads"):
+        opt.zero_grads()
     mtp_mod.load_state_dict({k: v.to(device) for k, v in snap["mtp"].items()}, strict=True)
+    mtp_mod.zero_grad(set_to_none=False)
     mtp_opt.load_state_dict(_clone_to_device(snap["mtp_opt"], device))
     model.set_layer_ckpt_modes(cand_modes)
 

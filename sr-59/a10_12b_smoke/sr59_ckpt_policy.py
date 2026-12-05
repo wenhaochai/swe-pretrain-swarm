@@ -82,22 +82,24 @@ def bind_inkling_ckpt(model_mod, inkling_ckpt_mod) -> None:
 
 
 def apply_ckpt_modes(model, modes: list[str] | tuple[str, ...], inkling_ckpt_mod=None) -> list[str]:
-    """Activate per-layer modes `modes[0..L-1]` on `model` via `inkling_ckpt.set_policy_fn`."""
+    """Activate per-layer modes `modes[0..L-1]` on `model` via per-model `blk._a10_explicit_plan` + `set_policy_fn`."""
     L = len(model.layers)
     if len(modes) != L:
         raise ValueError(f"Expected {L} layer ckpt modes, got {len(modes)}")
     norm_modes = [str(m) for m in modes]
     model._a10_layer_ckpt_modes = list(norm_modes)
+    mapped = tuple(
+        "direct" if m in ("none", "off", "direct")
+        else ("fused_split" if m == "split" else m)
+        for m in norm_modes
+    )
+    for b in model.layers:
+        b._a10_explicit_plan = mapped
     ic = inkling_ckpt_mod if inkling_ckpt_mod is not None else _BOUND_INKLING_CKPT
     if ic is not None and hasattr(ic, "set_policy_fn"):
         for k, fn in list(MODE_DISPATCH.items()):
             _sync_layer_fn_to_ckpt(k, fn)
-        mapped = tuple(
-            "direct" if m in ("none", "off", "direct")
-            else ("fused_split" if m == "split" else m)
-            for m in norm_modes
-        )
-        ic.set_policy_fn(lambda _M, _blk, _h, _msgs, _L, _is_sl, _p=mapped: _p)
+        ic.set_policy_fn(lambda _M, blk, _h, _msgs, _L, _is_sl, _def=mapped: getattr(blk, "_a10_explicit_plan", _def))
     return norm_modes
 
 
@@ -333,6 +335,62 @@ def plan_layer_modes(
     return ["split"] * L
 
 
+_AUTO_POLICY_CACHE: dict[tuple, tuple[str, ...]] = {}
+
+
+def install(model_mod, inkling_ckpt_mod, mem_cap_gib: float = 68.0) -> tuple[str, ...]:
+    """One-line integration for `v1_130m/train.py` or `train_ot_ink.py` (`sr59_ckpt_policy.install(M, inkling_ckpt)`).
+
+    Binds Part A (`inkling_ckpt`) + auto-discovers Part B (`sr43_sac_ckpt`) + installs a cached dynamic `POLICY_FN`
+    backed by `plan_layer_modes` so `M.grad_ckpt(blk, ...)` automatically selects the calibrated `<= mem_cap_gib`
+    per-layer schedule at `1.2B` while leaving `130M`/`300M`/`520M` (`checkpoint_loop=False`) 100% untouched.
+    """
+    bind_inkling_ckpt(model_mod, inkling_ckpt_mod)
+    avail = try_autoload_part_b_modes(model_mod)
+
+    def _dynamic_policy(_M, blk, hidden_states: torch.Tensor, messages, L: int, is_sl: tuple[bool, ...]) -> tuple[str, ...]:
+        explicit = getattr(blk, "_a10_explicit_plan", None)
+        if explicit is not None and len(explicit) == L:
+            return explicit
+        n_passes = int(getattr(blk, "_a10_num_passes", 1))
+        if n_passes > 1 or messages is not None or not hidden_states.is_cuda:
+            return ("fused_split",) * L
+        I, D = blk.gate_proj.weight.shape
+        H, KV, hd = int(blk.H), int(blk.KV), int(blk.hd)
+        N = int(hidden_states.shape[0])
+        world = dist.get_world_size() if (dist.is_available() and dist.is_initialized()) else 8
+        idx = 0 if hidden_states.device.index is None else int(hidden_states.device.index)
+        total_gib = round(float(torch.cuda.get_device_properties(idx).total_memory) / float(2 ** 30), 2)
+        key = (L, is_sl, D, I, H, KV, hd, N, world, total_gib, round(float(mem_cap_gib), 2), avail)
+        cached = _AUTO_POLICY_CACHE.get(key)
+        if cached is not None:
+            return cached
+        full_indices = [i for i, s in enumerate(is_sl) if not s]
+        full_off = full_indices[0] if full_indices else 3
+        full_every = (full_indices[1] - full_indices[0]) if len(full_indices) >= 2 else 6
+        mcfg_inferred = {
+            "layers": L, "hidden": D, "inter": I, "heads": H, "kv_heads": KV, "head_dim": hd,
+            "vocab_size": 32768, "checkpoint_loop": True, "loop_num_passes": n_passes,
+            "full_attn_every": full_every, "full_attn_offset": full_off,
+        }
+        n_micro_est = max(1, (4 * 32768) // max(32768, N))
+        modes = plan_layer_modes(
+            mcfg_inferred, N_micro=N, world=world, n_micro=n_micro_est,
+            mtp_active=True, available_modes=avail, mem_cap_gib=mem_cap_gib, device_total_gib=total_gib,
+        )
+        mapped = tuple(
+            "direct" if m in ("none", "off", "direct")
+            else ("fused_split" if m == "split" else m)
+            for m in modes
+        )
+        _AUTO_POLICY_CACHE[key] = mapped
+        return mapped
+
+    if hasattr(inkling_ckpt_mod, "set_policy_fn"):
+        inkling_ckpt_mod.set_policy_fn(_dynamic_policy)
+    return avail
+
+
 def prepare_window_exact_micro_inputs(
     ids_bl: torch.Tensor,
     cats_bl: torch.Tensor,
@@ -519,7 +577,10 @@ def restore_and_check_segment_snapshot(
 
     model.load_state_dict({k: v.to(device) for k, v in snap["m"].items()}, strict=True)
     opt.load_rank_state_dict(_clone_nested(seg_opt), _clone_nested(seg_shared))
+    if hasattr(opt, "zero_grads"):
+        opt.zero_grads()
     mtp_mod.load_state_dict({k: v.to(device) for k, v in snap["mtp"].items()}, strict=True)
+    mtp_mod.zero_grad(set_to_none=False)
     mtp_opt.load_state_dict(_clone_to_device(snap["mtp_opt"], device))
     model.set_layer_ckpt_modes(cand_modes)
 

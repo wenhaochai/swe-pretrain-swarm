@@ -24,7 +24,7 @@ import torch
 from torch.utils.checkpoint import checkpoint as _torch_ckpt
 
 MODE: str = os.environ.get("INKLING_CKPT_MODE", "auto")
-VRAM_UTIL_CAP: float = float(os.environ.get("INKLING_CKPT_VRAM_CAP", "0.82"))
+VRAM_UTIL_CAP: float = float(os.environ.get("INKLING_CKPT_VRAM_CAP", "0.865"))
 FORCE_FP32_MLP: bool = False
 
 STATS = {"split_visits": 0, "direct_visits": 0, "custom_visits": 0}

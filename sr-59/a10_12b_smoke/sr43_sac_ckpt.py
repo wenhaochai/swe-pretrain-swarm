@@ -561,15 +561,19 @@ def build_hybrid_plan(
     early_mode: str,
     k_early: int,
 ) -> tuple[str, ...]:
-    """Assign `early_mode` to `k_early` earliest non-boundary sliding layers, then boundary sliding layers (`0..L-2`),
-    keeping all full-attention layers `L3, L9, L15` and top layer `L-1` on `base_mode`.
+    """Assign `early_mode` to `k_early` earliest sliding layers ordered block-by-block in ascending
+    `BlockAttnRes` depth (`NB = i // 3 + 1`, non-boundary before boundary within each 3-layer group),
+    keeping top layers (`L12..L17`) and all full-attention layers (`L3, L9, L15`) on `base_mode` so top
+    activations free immediately at backward entry and early `NB=1..3` sliding layers pay minimal replay traffic.
     """
     k = max(0, min(L, int(k_early)))
     is_bd = tuple((((i + 1) % 3 == 0) and (i < L - 1)) for i in range(L))
-    early_sl_nb = [i for i in range(max(0, L - 1)) if is_sliding[i] and not is_bd[i]]
-    early_sl_bd = [i for i in range(max(0, L - 1)) if is_sliding[i] and is_bd[i]]
+    early_sl = sorted(
+        [i for i in range(max(0, L - 1)) if is_sliding[i]],
+        key=lambda i: (i // 3, 1 if is_bd[i] else 0, i),
+    )
     early_full = [i for i in range(max(0, L - 1)) if not is_sliding[i]]
-    order = early_sl_nb + early_sl_bd + early_full + ([L - 1] if L > 0 else [])
+    order = early_sl + early_full + ([L - 1] if L > 0 else [])
     early_set = frozenset(order[:k])
     return tuple(early_mode if i in early_set else base_mode for i in range(L))
 
@@ -628,14 +632,14 @@ def _sac_policy_fn(IC):
             return build_hybrid_plan(L, is_sl, "sac_mm", "sac_post", int(mode[8:]))
         if mode.startswith("sac_mlp") and mode[7:].isdigit():
             return build_hybrid_plan(L, is_sl, "sac_mm", "mlp_only", int(mode[7:]))
-        if mode == "sac12_post6":
-            return build_hybrid_plan(L, is_sl, "sac_mm", "sac_post", 6)
-        if mode == "sac10_post8":
-            return build_hybrid_plan(L, is_sl, "sac_mm", "sac_post", 8)
-        if mode == "sac8_post10":
-            return build_hybrid_plan(L, is_sl, "sac_mm", "sac_post", 10)
-        if mode == "sac12_mlp6":
-            return build_hybrid_plan(L, is_sl, "sac_mm", "mlp_only", 6)
+        if mode.startswith("sac") and "_post" in mode:
+            _lhs, _rhs = mode[3:].split("_post", 1)
+            if _lhs.isdigit() and _rhs.isdigit():
+                return build_hybrid_plan(L, is_sl, "sac_mm", "sac_post", int(_rhs))
+        if mode.startswith("sac") and "_mlp" in mode:
+            _lhs, _rhs = mode[3:].split("_mlp", 1)
+            if _lhs.isdigit() and _rhs.isdigit():
+                return build_hybrid_plan(L, is_sl, "sac_mm", "mlp_only", int(_rhs))
 
         # `mode in ("auto", "sac_auto")`:
         if not hidden_states.is_cuda:

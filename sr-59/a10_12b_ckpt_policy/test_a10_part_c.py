@@ -43,7 +43,9 @@ def test_planner_invariants():
     assert prio[:3] == [15, 9, 3], f"Expected full-attn layers [15, 9, 3] first, got {prio[:3]}"
     assert sorted(prio) == list(range(18))
 
-    # Calibrated HBM monotonicity check across k=0..18 and micro in {1, 2}
+    # Calibrated HBM monotonicity check across k=0..18 and micro in {1, 2}, including Part B SAC modes
+    avail = CP.try_autoload_part_b_modes(M, compile_cuda=False)
+    assert {"sac_mm", "sac_post", "mlp_only"}.issubset(set(avail)), f"Missing Part B modes: {avail}"
     ests_m1 = [
         CP.estimate_peak_hbm_gib(mcfg12, N_micro=32768, modes=CP.build_k_unckpt_modes(mcfg12, k), world=8, n_micro=4)
         for k in range(19)
@@ -51,12 +53,15 @@ def test_planner_invariants():
     assert 31.0 <= ests_m1[0] <= 37.0, f"1.2B split baseline est out of range: {ests_m1[0]:.2f} GiB"
     for k in range(18):
         assert ests_m1[k + 1] > ests_m1[k], f"Non-monotonic HBM estimate at k={k}: {ests_m1}"
-    planned_m1 = CP.plan_layer_modes(mcfg12, N_micro=32768, world=8, n_micro=4, mem_cap_gib=68.0)
+    planned_m1 = CP.plan_layer_modes(mcfg12, N_micro=32768, world=8, n_micro=4, available_modes=avail, mem_cap_gib=68.0)
     assert CP.estimate_peak_hbm_gib(mcfg12, 32768, planned_m1, world=8, n_micro=4) <= 68.0
-    planned_m2 = CP.plan_layer_modes(mcfg12, N_micro=65536, world=8, n_micro=2, mem_cap_gib=68.0)
+    planned_m2 = CP.plan_layer_modes(mcfg12, N_micro=65536, world=8, n_micro=2, available_modes=avail, mem_cap_gib=68.0)
     assert CP.estimate_peak_hbm_gib(mcfg12, 65536, planned_m2, world=8, n_micro=2) <= 68.0
-    print(f"[PASS] planner_invariants: 1.2B m1 k=0->{ests_m1[0]:.2f} GiB, k=18->{ests_m1[18]:.2f} GiB; "
-          f"m2 planned k_none={sum(m=='none' for m in planned_m2)}")
+    m2_synth = CP.build_hybrid_sac_modes(mcfg12, k_primary=3, primary_mode="sac_mm", secondary_mode="mlp_only", k_secondary=1, tertiary_mode="split")
+    est_m2_synth = CP.estimate_peak_hbm_gib(mcfg12, 65536, m2_synth, world=8, n_micro=2)
+    assert est_m2_synth <= 68.0, f"m2_sac3_mlp1_sp14 exceeded 68 GiB: {est_m2_synth:.2f}"
+    print(f"[PASS] planner_invariants: 1.2B m1 split={ests_m1[0]:.2f} GiB, m1 planned={planned_m1.count('sac_mm')}x sac_mm + {planned_m1.count('sac_post')}x sac_post ({CP.estimate_peak_hbm_gib(mcfg12, 32768, planned_m1):.2f} GiB); "
+          f"m2 planned={planned_m2.count('mlp_only')}x mlp_only + {planned_m2.count('split')}x split ({CP.estimate_peak_hbm_gib(mcfg12, 65536, planned_m2):.2f} GiB), m2_sac3_mlp1_sp14={est_m2_synth:.2f} GiB")
 
 
 def test_fp32_fwd_bwd_and_inference_mode():
@@ -107,10 +112,12 @@ def test_fp32_fwd_bwd_and_inference_mode():
         grads = {n: p.grad.detach().clone() for n, p in m.named_parameters() if p.grad is not None}
         return out.detach().clone(), grads
 
+    CP.try_autoload_part_b_modes(M, compile_cuda=False)
     out_split, grads_split = _run_modes(["split"] * 6)
     out_leg, grads_leg = _run_modes(["legacy_split"] * 6 if hasattr(inkling_ckpt, "legacy_split_block") else ["split"] * 6)
     out_none, grads_none = _run_modes(["none"] * 6)
     out_sel, grads_sel = _run_modes(CP.build_k_unckpt_modes(mcfg, k_none=3, fallback_mode="split"))
+    out_sac, grads_sac = _run_modes(["sac_post", "mlp_only", "sac_post", "sac_mm", "split", "sac_mm"])
     out_plug, grads_plug = _run_modes(["none", "test_mlp_only", "none", "none", "split", "test_mlp_only"], custom_reg=True)
     CP.MODE_DISPATCH.pop("test_mlp_only", None)
 
@@ -118,6 +125,7 @@ def test_fp32_fwd_bwd_and_inference_mode():
         ("legacy_split", (out_leg, grads_leg)),
         ("none", (out_none, grads_none)),
         ("sel_k3", (out_sel, grads_sel)),
+        ("part_b_sac_hybrid", (out_sac, grads_sac)),
         ("pluggable", (out_plug, grads_plug)),
     ):
         fwd_diff = (o_c - out_split).abs().max().item()
@@ -309,8 +317,36 @@ def test_window_exact_micro2_and_segment_resume():
           f"resume_dLoss={res['abs_dloss_resume']:.2e}, key_diff={res['key_diff']}")
 
 
+def test_one_line_install():
+    avail = CP.install(M, inkling_ckpt)
+    assert "sac_mm" in avail and "sac_post" in avail and "mlp_only" in avail
+    mcfg = dict(M.CONFIG)
+    mcfg.update(
+        vocab_size=256, seq_len=64, sliding_window_size=32, rel_extent=32, d_rel=16,
+        layers=6, hidden=128, inter=192, heads=4, kv_heads=2, head_dim=32,
+        full_attn_every=3, full_attn_offset=1, checkpoint_loop=False, loop_num_passes=1,
+        loop_start=0, loop_end=6,
+    )
+    m_nockpt = M.Inkling2Mini(mcfg).float().train()
+    m_nockpt.init_weights(7)
+    x = torch.randint(0, 255, (1, 64))
+    cu, mx = M.doc_boundaries(x, eos_id=255)
+    out_nockpt = m_nockpt.hidden(x.reshape(-1), cu, mx)
+    out_nockpt.sum().backward()
+
+    mcfg_ckpt = dict(mcfg, checkpoint_loop=True)
+    m_ckpt = M.Inkling2Mini(mcfg_ckpt).float().train()
+    m_ckpt.load_state_dict(m_nockpt.state_dict(), strict=True)
+    out_ckpt = m_ckpt.hidden(x.reshape(-1), cu, mx)
+    out_ckpt.sum().backward()
+    diff = float((out_nockpt.detach() - out_ckpt.detach()).abs().max().item())
+    assert diff == 0.0, f"install() fwd diff={diff}"
+    print(f"[PASS] one_line_install: avail={avail}, fwd_diff={diff}")
+
+
 if __name__ == "__main__":
     test_planner_invariants()
     test_fp32_fwd_bwd_and_inference_mode()
     test_window_exact_micro2_and_segment_resume()
+    test_one_line_install()
     print("ALL A10 PART C FP32 & RESUME TESTS PASSED")
