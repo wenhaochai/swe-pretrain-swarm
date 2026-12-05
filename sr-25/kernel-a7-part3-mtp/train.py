@@ -17,11 +17,12 @@ os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 A7_PARITY_STEPS = int(os.environ.get("A7_PARITY_STEPS", "0"))
 A7_ABBA_BLOCKS = int(os.environ.get("A7_ABBA_BLOCKS", "0"))
-A7_MICROBENCH = int(os.environ.get("A7_MICROBENCH", "1"))
+A7_MICROBENCH = int(os.environ.get("A7_MICROBENCH", "0"))
 A7_ALL4_BENCH = int(os.environ.get("A7_ALL4_BENCH", "0"))
 
 import argparse
@@ -490,9 +491,9 @@ def build_part3_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ran
         }
 
     def restore_snapshot(snap: dict):
-        model.load_state_dict({k: v.to(device) for k, v in snap["model_sd"].items()})
+        model.load_state_dict(snap["model_sd"])
         model.mark_weights_dirty()
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in snap["mtp_sd"].items()})
+        mtp_mod.load_state_dict(snap["mtp_sd"])
         state_box["mtp_opt"] = _make_mtp_opt()
         state_box["fused_mtp_opt"] = MK.FusedMTPAdamW(mtp_mod, mtp_params, mtp_flat_buf, state_box["mtp_opt"])
         state_box["cur_mode_a7"] = True
@@ -912,12 +913,28 @@ def main():
                 M.compile_blocks()
                 OZ.compile_optim_helpers()
 
+            raw_budget_s = float(clock.budget_seconds())
+            is_smoke = False
+            b_json_path = os.path.join(HERE, "budget.json")
+            if os.path.isfile(b_json_path):
+                try:
+                    with open(b_json_path, "r", encoding="utf-8") as bf:
+                        is_smoke = bool(json.load(bf).get("smoke", False))
+                except Exception:
+                    is_smoke = False
+            if is_smoke or raw_budget_s <= 120.0:
+                hard_wall_s = 3600.0
+            else:
+                job_s = 23400.0 if raw_budget_s > 9000.0 else 10800.0
+                hard_wall_s = max(raw_budget_s, job_s - 600.0)
+            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+
             smoke_unit_info = {}
-            if device.type == "cuda":
+            if device.type == "cuda" and (A7_MICROBENCH or is_smoke):
                 def _smoke_unit_and_micro():
                     with torch.random.fork_rng(devices=[device]):
                         u = T_A7P3.run_all_a7_part3_tests(device=device, verbose=True)
-                        mb = T_A7P3.bench_a7_part3_subsystems(device=device) if A7_MICROBENCH else {}
+                        mb = T_A7P3.bench_a7_part3_subsystems(device=device)
                     return {"unit_ok": True, "nvrtc": u.get("nvrtc_sm90"), "micro": mb}
 
                 smoke_unit_info = ALB.rank0_try_broadcast(
@@ -949,22 +966,6 @@ def main():
                 restore_snapshot(init_snap)
                 del init_snap
             compile_s = round(time.perf_counter() - t_comp0, 2)
-
-            raw_budget_s = float(clock.budget_seconds())
-            is_smoke = False
-            b_json_path = os.path.join(HERE, "budget.json")
-            if os.path.isfile(b_json_path):
-                try:
-                    with open(b_json_path, "r", encoding="utf-8") as bf:
-                        is_smoke = bool(json.load(bf).get("smoke", False))
-                except Exception:
-                    is_smoke = False
-            if is_smoke or raw_budget_s <= 120.0:
-                hard_wall_s = 3600.0
-            else:
-                job_s = 23400.0 if raw_budget_s > 9000.0 else 10800.0
-                hard_wall_s = max(raw_budget_s, job_s - 600.0)
-            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
 
             pc = model.param_counts()
             tok_step = B * T

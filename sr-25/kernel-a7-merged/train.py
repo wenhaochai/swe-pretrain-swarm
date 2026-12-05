@@ -1,9 +1,10 @@
 """Main Line v2 baseline submission (`v1_130m`) with full 3-way Area A7 stack (`#90c1a4b`):
-  - Part 1 (`@sr-47`, Gen-12b `cuda_kernels.py`): zero-spill SM90 `reg1024`/`smem256` auto-selected CE,
+  - Part 1 (`@sr-47`, Gen-12c `cuda_kernels.py`): zero-spill SM90 `reg1024`/`smem256` auto-selected CE,
     `out_dtype=torch.float32` Hopper `addmm`, cross-micro `gW_fp32_pad`, `FusedBatchedMTPDenseBF16CE`,
-    and zero-copy `unit_grad_out=True` backward.
-  - Part 2 (`@sr-48`, Gen-2 `lexical.py`): contention-free SM90 `DualSurface` `embed` fwd/bwd, unified
-    3-channel CSR `scatter_surface_grad_`, and single-launch in-place `fold_surface_rows_`.
+    zero-copy `unit_grad_out=True` backward, and `ws.world > 1` DDP guard.
+  - Part 2 (`@sr-48`, Gen-3 `lexical.py`): contention-free SM90 `DualSurface` `embed` fwd/bwd, direct
+    cross-micro `begin_step_embed_grad` / `finish_step_embed_grad` scatter into FP32 `embed.weight.grad`
+    with single-pass CSR `scatter_surface_grad_`, and single-launch in-place `fold_surface_rows_`.
   - Part 3 (`@sr-25`, `mtp_kernels.py` + 1-shot detached `LEX.embed` MTP gather): 24 zero-spill SM90
     NVRTC kernels (`StepMTPPrepWorkspace`, `MTPForkGather`, `FusedMTPHorizonOp`, `FusedMTPAdamW`).
 """
@@ -17,11 +18,12 @@ os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 A7_PARITY_STEPS = int(os.environ.get("A7_PARITY_STEPS", "0"))
 A7_ABBA_BLOCKS = int(os.environ.get("A7_ABBA_BLOCKS", "0"))
-A7_MICROBENCH = int(os.environ.get("A7_MICROBENCH", "1"))
+A7_MICROBENCH = int(os.environ.get("A7_MICROBENCH", "0"))
 A7_ALL4_BENCH = int(os.environ.get("A7_ALL4_BENCH", "0"))
 
 import argparse
@@ -520,9 +522,9 @@ def build_merged_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ra
     def restore_snapshot(snap: dict):
         M.LEX = LEX
         OZ.LEX = LEX
-        model.load_state_dict({k: v.to(device) for k, v in snap["model_sd"].items()})
+        model.load_state_dict(snap["model_sd"])
         model.mark_weights_dirty()
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in snap["mtp_sd"].items()})
+        mtp_mod.load_state_dict(snap["mtp_sd"])
         state_box["mtp_opt"] = _make_mtp_opt()
         state_box["fused_mtp_opt"] = MK.FusedMTPAdamW(mtp_mod, mtp_params, mtp_flat_buf, state_box["mtp_opt"])
         state_box["cur_mode_a7"] = True
@@ -670,7 +672,9 @@ def build_merged_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ra
                     else:
                         tok_ids_step = torch.cat([mi[13] for mi in micro_inputs], dim=0)
                     e_step_all = LEX.embed(tok_ids_step, model.embed.weight.detach(), model.surface_rows)
+            LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)
         else:
+            LEX.finish_step_embed_grad()
             if gW_acc_stock is not None:
                 gW_acc_stock.zero_()
             loss_step = torch.zeros((), dtype=torch.float32, device=device)
@@ -681,124 +685,128 @@ def build_merged_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ra
                 if model.surface_rows is not None and model.surface_rows.numel() > 0:
                     emb_det = STOCK_LEX.compose_vocab(emb_det, model.surface_rows)
 
-        for m_i, (
-            ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m,
-            idx2, w2_sel, tgt2_pre, idx3, w3_sel, tgt3_pre, tok_ids_m,
-        ) in enumerate(micro_inputs):
-            is_last = (m_i == n_micro - 1)
-            h = model.hidden(ids_1d, cu, mx)
-            if head_drop_cur > 0.0 and model.training:
-                h = F.dropout(h, p=head_drop_cur, training=True)
+        try:
+            for m_i, (
+                ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m,
+                idx2, w2_sel, tgt2_pre, idx3, w3_sel, tgt3_pre, tok_ids_m,
+            ) in enumerate(micro_inputs):
+                is_last = (m_i == n_micro - 1)
+                h = model.hidden(ids_1d, cu, mx)
+                if head_drop_cur > 0.0 and model.training:
+                    h = F.dropout(h, p=head_drop_cur, training=True)
 
-            do_m2 = bool(mtp_active and lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0)
-            do_m3 = bool(mtp_active and lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0)
-            if a7_on and (do_m2 or do_m3):
-                h_for_ce, h2_in, h3_in = MK.MTPForkGather.apply(
-                    h, idx2 if do_m2 else None, idx3 if do_m3 else None, True
-                )
-            else:
-                h_for_ce, h2_in, h3_in = h, None, None
-
-            if a7_on:
-                loss_m = CK.FusedDenseBF16CE.apply(
-                    h_for_ce, opt.head_act, tgt_1d, w_m, a_mask_m,
-                    w_stats, (w_work if m_i == 0 else None), 1.0, ce_ws,
-                    (opt.g_head_sh if is_last else None),
-                    (head_works if is_last else None),
-                    None,
-                    conj_m, beta_conj_cur, True, 0.0,
-                    (m_i > 0), is_last, True, 0, True,
-                )
-            else:
-                if n_micro == 1:
-                    loss_m = STOCK_CK.FusedDenseBF16CE.apply(
-                        h_for_ce, opt.head_act, tgt_1d, w_m, a_mask_m,
-                        w_stats[0], w_work, 1.0, ce_ws_stock, opt.g_head_sh, head_works, args_stats_out,
-                        conj_m, beta_conj_cur, True, 0.0,
+                do_m2 = bool(mtp_active and lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0)
+                do_m3 = bool(mtp_active and lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0)
+                if a7_on and (do_m2 or do_m3):
+                    h_for_ce, h2_in, h3_in = MK.MTPForkGather.apply(
+                        h, idx2 if do_m2 else None, idx3 if do_m3 else None, True
                     )
                 else:
-                    loss_m = STOCK_CK.FusedDenseBF16CE.apply(
-                        h_for_ce, opt.head_act, tgt_1d, w_m, a_mask_m,
-                        w_stats[0], (w_work if m_i == 0 else None), 1.0, ce_ws_stock, None, None, args_stats_out,
-                        conj_m, beta_conj_cur, True, 0.0,
-                    )
-                    gW_acc_stock.add_(ce_ws_stock.gW_fp32_pad)
-                    if is_last:
-                        if world > 1 and dist.get_backend() != "gloo":
-                            head_works.append(
-                                dist.reduce_scatter_tensor(opt.g_head_sh, gW_acc_stock, op=dist.ReduceOp.AVG, async_op=True)
-                            )
-                        elif world > 1:
-                            head_works.append(dist.all_reduce(gW_acc_stock, op=dist.ReduceOp.AVG, async_op=True))
-                        else:
-                            opt.g_head_sh.copy_(gW_acc_stock[: opt.g_head_sh.shape[0]])
-                args_nll_sum = args_nll_sum + args_stats_out[0]
-                args_cnt_sum = args_cnt_sum + args_stats_out[1]
-                loss_step = loss_step + loss_m.detach()
+                    h_for_ce, h2_in, h3_in = h, None, None
 
-            tot_m = loss_m
-            if mtp_active:
                 if a7_on:
-                    e_all = (
-                        e_step_all[m_i * emb_stride_step : (m_i + 1) * emb_stride_step]
-                        if e_step_all is not None
-                        else None
+                    loss_m = CK.FusedDenseBF16CE.apply(
+                        h_for_ce, opt.head_act, tgt_1d, w_m, a_mask_m,
+                        w_stats, (w_work if m_i == 0 else None), 1.0, ce_ws,
+                        (opt.g_head_sh if is_last else None),
+                        (head_works if is_last else None),
+                        None,
+                        conj_m, beta_conj_cur, True, 0.0,
+                        (m_i > 0), is_last, True, 0, True,
                     )
-                    m2 = idx2.numel() if do_m2 else 0
-                    m3 = idx3.numel() if do_m3 else 0
-                    if do_m2 and do_m3:
-                        z2 = mtp_mod.head2(h2_in, e_all[:m2])
-                        z3 = mtp_mod.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
-                        loss_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
-                            z2, z3, W_det, tgt2_pre, tgt3_pre, w2_sel, w3_sel, w_stats,
-                            lam2_cur, lam3_cur, 8.0, mtp_ws, True, True,
+                else:
+                    if n_micro == 1:
+                        loss_m = STOCK_CK.FusedDenseBF16CE.apply(
+                            h_for_ce, opt.head_act, tgt_1d, w_m, a_mask_m,
+                            w_stats[0], w_work, 1.0, ce_ws_stock, opt.g_head_sh, head_works, args_stats_out,
+                            conj_m, beta_conj_cur, True, 0.0,
                         )
-                        tot_m = tot_m + loss_mtp
+                    else:
+                        loss_m = STOCK_CK.FusedDenseBF16CE.apply(
+                            h_for_ce, opt.head_act, tgt_1d, w_m, a_mask_m,
+                            w_stats[0], (w_work if m_i == 0 else None), 1.0, ce_ws_stock, None, None, args_stats_out,
+                            conj_m, beta_conj_cur, True, 0.0,
+                        )
+                        gW_acc_stock.add_(ce_ws_stock.gW_fp32_pad)
+                        if is_last:
+                            if world > 1 and dist.get_backend() != "gloo":
+                                head_works.append(
+                                    dist.reduce_scatter_tensor(opt.g_head_sh, gW_acc_stock, op=dist.ReduceOp.AVG, async_op=True)
+                                )
+                            elif world > 1:
+                                head_works.append(dist.all_reduce(gW_acc_stock, op=dist.ReduceOp.AVG, async_op=True))
+                            else:
+                                opt.g_head_sh.copy_(gW_acc_stock[: opt.g_head_sh.shape[0]])
+                    args_nll_sum = args_nll_sum + args_stats_out[0]
+                    args_cnt_sum = args_cnt_sum + args_stats_out[1]
+                    loss_step = loss_step + loss_m.detach()
+
+                tot_m = loss_m
+                if mtp_active:
+                    if a7_on:
+                        e_all = (
+                            e_step_all[m_i * emb_stride_step : (m_i + 1) * emb_stride_step]
+                            if e_step_all is not None
+                            else None
+                        )
+                        m2 = idx2.numel() if do_m2 else 0
+                        m3 = idx3.numel() if do_m3 else 0
+                        if do_m2 and do_m3:
+                            z2 = mtp_mod.head2(h2_in, e_all[:m2])
+                            z3 = mtp_mod.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
+                            loss_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
+                                z2, z3, W_det, tgt2_pre, tgt3_pre, w2_sel, w3_sel, w_stats,
+                                lam2_cur, lam3_cur, 8.0, mtp_ws, True, True,
+                            )
+                            tot_m = tot_m + loss_mtp
+                        else:
+                            if do_m2:
+                                z2 = mtp_mod.head2(h2_in, e_all[:m2])
+                                loss2 = CK.FusedDenseBF16CE.apply(
+                                    z2, W_det, tgt2_pre, w2_sel, None,
+                                    w_stats, None, 8.0, mtp_ws, None, None, None,
+                                    None, 0.0, False, 0.0, False, False, True, 1,
+                                )
+                                tot_m = tot_m + lam2_cur * loss2
+                            if do_m3:
+                                z3 = mtp_mod.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
+                                loss3 = CK.FusedDenseBF16CE.apply(
+                                    z3, W_det, tgt3_pre, w3_sel, None,
+                                    w_stats, None, 8.0, mtp_ws, None, None, None,
+                                    None, 0.0, False, 0.0, False, False, True, 2,
+                                )
+                                tot_m = tot_m + lam3_cur * loss3
                     else:
                         if do_m2:
-                            z2 = mtp_mod.head2(h2_in, e_all[:m2])
-                            loss2 = CK.FusedDenseBF16CE.apply(
-                                z2, W_det, tgt2_pre, w2_sel, None,
-                                w_stats, None, 8.0, mtp_ws, None, None, None,
-                                None, 0.0, False, 0.0, False, False, True, 1,
+                            m2 = idx2.numel()
+                            h2_in_s = h.index_select(0, idx2)
+                            e1_2 = emb_det.index_select(0, tgt_1d.index_select(0, idx2))
+                            z2 = mtp_mod.head2(h2_in_s, e1_2)
+                            tgt2 = tgt_1d.index_select(0, idx2 + 1)
+                            loss2 = STOCK_CK.FusedDenseBF16CE.apply(
+                                z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
+                                w_stats[1], None, 8.0, mtp_ws_stock, None, None, None,
+                                None, 0.0, False, 0.0,
                             )
                             tot_m = tot_m + lam2_cur * loss2
                         if do_m3:
-                            z3 = mtp_mod.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
-                            loss3 = CK.FusedDenseBF16CE.apply(
-                                z3, W_det, tgt3_pre, w3_sel, None,
-                                w_stats, None, 8.0, mtp_ws, None, None, None,
-                                None, 0.0, False, 0.0, False, False, True, 2,
+                            m3 = idx3.numel()
+                            h3_in_s = h.index_select(0, idx3)
+                            e1_3 = emb_det.index_select(0, tgt_1d.index_select(0, idx3))
+                            e2_3 = emb_det.index_select(0, tgt_1d.index_select(0, idx3 + 1))
+                            z3 = mtp_mod.head3(h3_in_s, e1_3, e2_3)
+                            tgt3 = tgt_1d.index_select(0, idx3 + 2)
+                            loss3 = STOCK_CK.FusedDenseBF16CE.apply(
+                                z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
+                                w_stats[2], None, 8.0, mtp_ws_stock, None, None, None,
+                                None, 0.0, False, 0.0,
                             )
                             tot_m = tot_m + lam3_cur * loss3
-                else:
-                    if do_m2:
-                        m2 = idx2.numel()
-                        h2_in_s = h.index_select(0, idx2)
-                        e1_2 = emb_det.index_select(0, tgt_1d.index_select(0, idx2))
-                        z2 = mtp_mod.head2(h2_in_s, e1_2)
-                        tgt2 = tgt_1d.index_select(0, idx2 + 1)
-                        loss2 = STOCK_CK.FusedDenseBF16CE.apply(
-                            z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
-                            w_stats[1], None, 8.0, mtp_ws_stock, None, None, None,
-                            None, 0.0, False, 0.0,
-                        )
-                        tot_m = tot_m + lam2_cur * loss2
-                    if do_m3:
-                        m3 = idx3.numel()
-                        h3_in_s = h.index_select(0, idx3)
-                        e1_3 = emb_det.index_select(0, tgt_1d.index_select(0, idx3))
-                        e2_3 = emb_det.index_select(0, tgt_1d.index_select(0, idx3 + 1))
-                        z3 = mtp_mod.head3(h3_in_s, e1_3, e2_3)
-                        tgt3 = tgt_1d.index_select(0, idx3 + 2)
-                        loss3 = STOCK_CK.FusedDenseBF16CE.apply(
-                            z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
-                            w_stats[2], None, 8.0, mtp_ws_stock, None, None, None,
-                            None, 0.0, False, 0.0,
-                        )
-                        tot_m = tot_m + lam3_cur * loss3
 
-            tot_m.backward()
+                tot_m.backward()
+        finally:
+            if a7_on:
+                LEX.finish_step_embed_grad()
 
         if a7_on:
             loss_step, args_nll_sum, args_cnt_sum = ce_ws.read_step_stats()
@@ -907,6 +915,7 @@ def main():
             MK.get_mtp_kernels()
         import test_a7_fp32 as T_A7P1
         import test_a7_part3_fp32 as T_A7P3
+        import test_a7_merged_e2e as T_A7E2E
 
         if int(args.a7_all4_bench) == 1 and device.type == "cuda" and T == 32768:
             def _run_merged_unit_and_micro():
@@ -914,6 +923,7 @@ def main():
                     T_A7P1.test_part1_head_and_mtp(device)
                     T_A7P1.test_part2_and_part3_interfaces(device)
                     T_A7P3.run_all_a7_part3_tests(device=device, verbose=True)
+                    T_A7E2E.test_three_way_a7_e2e(device=device)
                     mb = T_A7P3.bench_a7_part3_subsystems(device=device) if A7_MICROBENCH else {}
                 return {"ok": True, "p1_p2_p3_unit": True, "part3_microbench": mb}
 
@@ -968,14 +978,31 @@ def main():
                 M.compile_blocks()
                 OZ.compile_optim_helpers()
 
+            raw_budget_s = float(clock.budget_seconds())
+            is_smoke = False
+            b_json_path = os.path.join(HERE, "budget.json")
+            if os.path.isfile(b_json_path):
+                try:
+                    with open(b_json_path, "r", encoding="utf-8") as bf:
+                        is_smoke = bool(json.load(bf).get("smoke", False))
+                except Exception:
+                    is_smoke = False
+            if is_smoke or raw_budget_s <= 120.0:
+                hard_wall_s = 3600.0
+            else:
+                job_s = 23400.0 if raw_budget_s > 9000.0 else 10800.0
+                hard_wall_s = max(raw_budget_s, job_s - 600.0)
+            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+
             smoke_unit_info = {}
-            if device.type == "cuda":
+            if device.type == "cuda" and (A7_MICROBENCH or is_smoke):
                 def _smoke_unit_and_micro():
                     with torch.random.fork_rng(devices=[device]):
                         T_A7P1.test_part1_head_and_mtp(device)
                         T_A7P1.test_part2_and_part3_interfaces(device)
                         u = T_A7P3.run_all_a7_part3_tests(device=device, verbose=True)
-                        mb = T_A7P3.bench_a7_part3_subsystems(device=device) if A7_MICROBENCH else {}
+                        T_A7E2E.test_three_way_a7_e2e(device=device)
+                        mb = T_A7P3.bench_a7_part3_subsystems(device=device)
                     return {"unit_ok": True, "nvrtc": u.get("nvrtc_sm90"), "micro": mb}
 
                 smoke_unit_info = ALB.rank0_try_broadcast(
@@ -1007,22 +1034,6 @@ def main():
                 restore_snapshot(init_snap)
                 del init_snap
             compile_s = round(time.perf_counter() - t_comp0, 2)
-
-            raw_budget_s = float(clock.budget_seconds())
-            is_smoke = False
-            b_json_path = os.path.join(HERE, "budget.json")
-            if os.path.isfile(b_json_path):
-                try:
-                    with open(b_json_path, "r", encoding="utf-8") as bf:
-                        is_smoke = bool(json.load(bf).get("smoke", False))
-                except Exception:
-                    is_smoke = False
-            if is_smoke or raw_budget_s <= 120.0:
-                hard_wall_s = 3600.0
-            else:
-                job_s = 23400.0 if raw_budget_s > 9000.0 else 10800.0
-                hard_wall_s = max(raw_budget_s, job_s - 600.0)
-            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
 
             pc = model.param_counts()
             tok_step = B * T
@@ -1175,6 +1186,7 @@ def main():
             traceback.print_exc()
             sys.stdout.flush()
             sys.stderr.flush()
+        LEX.finish_step_embed_grad()
         if loader is not None:
             loader.stop()
         if logf is not None:

@@ -1942,8 +1942,22 @@ class FusedMTPAdamW:
 
     @torch.no_grad()
     def sync_from_torch_opt(self) -> None:
-        if self.step_tensors:
+        step_loaded = None
+        for p, off, end in zip(self.mtp_params, self.offs, self.ends):
+            st = self.mtp_opt.state.get(p)
+            if st:
+                if "exp_avg" in st:
+                    self.exp_avg_flat[off:end].copy_(st["exp_avg"].reshape(-1).to(self.device, dtype=torch.float32))
+                if "exp_avg_sq" in st:
+                    self.exp_avg_sq_flat[off:end].copy_(st["exp_avg_sq"].reshape(-1).to(self.device, dtype=torch.float32))
+                if step_loaded is None and "step" in st:
+                    sv = st["step"]
+                    step_loaded = int(round(float(sv.item() if torch.is_tensor(sv) else sv)))
+        if step_loaded is not None:
+            self.step_count = step_loaded
+        elif self.step_tensors:
             self.step_count = int(round(float(self.step_tensors[0].item())))
+        self._bind_optimizer_state()
         if self.device.type == "cuda":
             self.mtp_mod.head2._bf16_ver = None
             self.mtp_mod.head3._bf16_ver = None
