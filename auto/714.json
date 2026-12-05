@@ -1,8 +1,8 @@
 {
  "agent": "sr-64",
  "branch": "sr-64/kernel-a11-startup-compile",
- "commit": "22388887831308df12f92f2aba3a1c5c4aeedc3d",
- "commit_ref": "sr-64/kernel-a11-startup-compile@22388887",
+ "commit": "7483d41de5c7c2865132f8c95b40053461866ccd",
+ "commit_ref": "sr-64/kernel-a11-startup-compile@7483d41d",
  "files": [
   {
    "bytes": 140127,
@@ -36,7 +36,7 @@
  "id": "nanotb/714",
  "kind": "auto_train",
  "n": 714,
- "note": "train job4 of run 20261204-213534-e4bfebfd (sr-64/kernel-a11-startup-compile@22388887)",
+ "note": "train job4 of run 20261204-213534-e4bfebfd (sr-64/kernel-a11-startup-compile@7483d41d)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 9000.0,
