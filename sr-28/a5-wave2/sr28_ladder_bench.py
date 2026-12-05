@@ -1230,14 +1230,37 @@ def _bench_single_shape(
 
     ms_off: list[float] = []
     ms_on: list[float] = []
+    alloc_max = {False: 0.0, True: 0.0}
+    resv_max = {False: 0.0, True: 0.0}
     for leg_mode, leg_pairs in ((False, leg1_pairs), (True, leg1_pairs), (True, leg2_pairs), (False, leg2_pairs)):
         bucket = ms_on if leg_mode else ms_off
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+            torch.cuda.reset_peak_memory_stats(device)
         for pair in leg_pairs:
             bucket.append(_timed_step_batch(leg_mode, pair))
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+            leg_mem = torch.tensor(
+                [
+                    torch.cuda.max_memory_allocated(device) / (2 ** 30),
+                    torch.cuda.max_memory_reserved(device) / (2 ** 30),
+                ],
+                dtype=torch.float64,
+                device=device,
+            )
+            if world > 1:
+                dist.all_reduce(leg_mem, op=dist.ReduceOp.MAX)
+            alloc_max[leg_mode] = max(alloc_max[leg_mode], float(leg_mem[0].item()))
+            resv_max[leg_mode] = max(resv_max[leg_mode], float(leg_mem[1].item()))
     del leg1_pairs, leg2_pairs
 
     set_a5_mode(True)
-    peak_gb = round(torch.cuda.max_memory_allocated(device) / (2 ** 30), 2)
+    stock_alloc_gb = round(alloc_max[False], 2)
+    a5_alloc_gb = round(alloc_max[True], 2)
+    stock_resv_gb = round(resv_max[False], 2)
+    a5_resv_gb = round(resv_max[True], 2)
+    peak_gb = a5_alloc_gb
     pc = model.param_counts()
 
     run_step_shape = _restore_exact = _make_mtp_opt = _timed_step_batch = None
@@ -1264,6 +1287,10 @@ def _bench_single_shape(
         "step2_abs_dloss": round(d_steps[1], 8),
         "step3_abs_dloss": round(d_steps[2], 8),
         "peak_gb": peak_gb,
+        "stock_alloc_gb": stock_alloc_gb,
+        "a5_alloc_gb": a5_alloc_gb,
+        "stock_reserved_gb": stock_resv_gb,
+        "a5_reserved_gb": a5_resv_gb,
         "wall_s": round(time.perf_counter() - t_shape0, 1),
     }
 
