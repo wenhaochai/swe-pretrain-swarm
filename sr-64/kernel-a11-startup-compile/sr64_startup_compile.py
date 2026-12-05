@@ -110,7 +110,7 @@ def _pick_fast_exec_tmp_root(min_free_bytes: int = 8 << 30) -> str:
     return "/tmp"
 
 
-def setup_jit_env() -> str:
+def setup_jit_env(prefer_shm: bool = True, parallel_ranks: bool = True) -> str:
     """Configure isolated per-rank `0o755` executable `/dev/shm` (or `/tmp`) JIT dirs BEFORE `import torch`.
 
     `nanotb.judge` pre-sets `TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR`, and `TORCH_EXTENSIONS_DIR`
@@ -124,8 +124,8 @@ def setup_jit_env() -> str:
         _ORIG_TRITON_CACHE_DIR = existing_tc
 
     local_rank = os.environ.get("LOCAL_RANK", "0")
-    world_size = int(os.environ.get("WORLD_SIZE", "1") or "1")
-    base_root = _pick_fast_exec_tmp_root()
+    world_size = int(os.environ.get("WORLD_SIZE", "1") or "1") if parallel_ranks else 1
+    base_root = _pick_fast_exec_tmp_root() if prefer_shm else "/tmp"
     jit_root = f"{base_root}/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{local_rank}"
     triton_dir = f"{jit_root}/triton"
     inductor_dir = f"{jit_root}/inductor"
@@ -170,7 +170,11 @@ def seed_back_to_harness_cache() -> tuple[int, int]:
         return 0, 0
     try:
         os.makedirs(_ORIG_TRITON_CACHE_DIR, exist_ok=True)
-        return _hardlink_seed_tree(cur_tc, _ORIG_TRITON_CACHE_DIR)
+        return _hardlink_seed_tree(
+            cur_tc,
+            _ORIG_TRITON_CACHE_DIR,
+            allowed_exts=(".cubin", ".json", ".ptx", ".ttgir", ".ttir", ".llir"),
+        )
     except Exception:
         return 0, 0
 
@@ -591,6 +595,144 @@ def run_two_phase_compile_warmup(
         "snapshot_on_gpu": bool(snap_on_gpu),
     }
     return mtp_opt, stats
+
+
+def run_parallel_compile_warmup(
+    *,
+    model,
+    mtp_mod,
+    mtp_flat_buf,
+    make_mtp_opt_fn: Callable,
+    opt,
+    stream,
+    make_loader_fn: Callable,
+    run_step_fn: Callable,
+    mcfg: dict,
+    micro: int,
+    rank: int,
+    world: int,
+    device,
+    compile_enabled: bool = True,
+    model_mod=None,
+) -> tuple[object, object, dict]:
+    """Unified `Part C v3` overlapped Rank-0 `_GL_STATE` pre-selection + `/dev/shm` cubin hardlinking
+    + single-pass parallel 8-rank warmup + HBM `GpuStateSnapshot` restore, returning `sample_ids_2d` for `Part B`.
+    """
+    import torch
+    import torch.distributed as dist
+
+    t0 = time.perf_counter()
+    if model_mod is None:
+        import model as model_mod  # type: ignore[no-redef]
+    try:
+        import inkling_attn_fused as ia_mod
+    except Exception:
+        ia_mod = None
+
+    warm_loader = make_loader_fn(start_step=0, pin=(device.type == "cuda"))
+    b_ids, b_cats = warm_loader.next(device)
+    sample_ids_2d = b_ids[:micro].detach().clone()
+    warm_loader.stop()
+
+    jit_root = os.path.dirname(os.environ.get("TRITON_CACHE_DIR", ""))
+    stage1_s = 0.0
+    stage2_s = 0.0
+    seed_link_ms = 0.0
+    seeded_files = 0
+    seeded_bytes = 0
+    gl_bcast_keys = 0
+    snap_on_gpu = False
+    opt_threads = _optimal_compile_threads(world)
+
+    if compile_enabled and device.type == "cuda":
+        inductor_cfg = getattr(getattr(torch, "_inductor", None), "config", None)
+        orig_threads = getattr(inductor_cfg, "compile_threads", None) if inductor_cfg is not None else None
+        if inductor_cfg is not None and orig_threads is not None:
+            inductor_cfg.compile_threads = opt_threads
+
+        snap = GpuStateSnapshot.capture(model, mtp_mod, device)
+        snap_on_gpu = snap.on_gpu
+        try:
+            t_s1 = time.perf_counter()
+            if world > 1 and dist.is_initialized():
+                if rank == 0:
+                    try:
+                        gl_names = preselect_gl_state_rank0(
+                            ia_mod, model, model_mod, sample_ids_2d.contiguous(), mcfg, device
+                        )
+                        opt.warmup_compiled_helpers()
+                        payload = [gl_names, os.environ.get("TRITON_CACHE_DIR", ""), None]
+                    except BaseException as exc:  # noqa: BLE001
+                        import traceback
+
+                        traceback.print_exc()
+                        payload = [{}, "", f"Stage-1 rank-0 preselect/warmup error: {exc!r}"]
+                else:
+                    opt.warmup_compiled_helpers()
+                    payload = [None, "", None]
+
+                dist.broadcast_object_list(payload, src=0)
+                stage1_s = time.perf_counter() - t_s1
+                gl_names_rx, r0_triton_dir, r0_err = payload
+                if r0_err:
+                    raise RuntimeError(r0_err)
+                gl_bcast_keys = len(gl_names_rx) if isinstance(gl_names_rx, dict) else 0
+                if rank != 0:
+                    t_seed = time.perf_counter()
+                    if ia_mod is not None and isinstance(gl_names_rx, dict):
+                        import_gl_state_names(ia_mod, gl_names_rx)
+                    my_triton_dir = os.environ.get("TRITON_CACHE_DIR", f"{jit_root}/triton")
+                    nf, nb = _hardlink_seed_tree(r0_triton_dir, my_triton_dir)
+                    seeded_files += nf
+                    seeded_bytes += nb
+                    seed_link_ms = (time.perf_counter() - t_seed) * 1000.0
+                seed_stat = torch.tensor(
+                    [float(seed_link_ms), float(seeded_files), float(seeded_bytes)],
+                    dtype=torch.float64,
+                    device=device,
+                )
+                dist.all_reduce(seed_stat, op=dist.ReduceOp.MAX)
+                seed_link_ms = float(seed_stat[0].item())
+                seeded_files = int(round(float(seed_stat[1].item())))
+                seeded_bytes = int(round(float(seed_stat[2].item())))
+            else:
+                opt.warmup_compiled_helpers()
+                stage1_s = time.perf_counter() - t_s1
+
+            t_s2 = time.perf_counter()
+            run_step_fn(b_ids, b_cats, step_1idx=1, zero_lr=True)
+            torch.cuda.synchronize()
+            stage2_s = time.perf_counter() - t_s2
+        finally:
+            if inductor_cfg is not None and orig_threads is not None:
+                inductor_cfg.compile_threads = orig_threads
+
+        snap.restore(model)
+        del snap
+        mtp_opt = make_mtp_opt_fn()
+        mtp_flat_buf.zero_()
+        opt.reset_from_model()
+        opt.zero_grads()
+        if model.lm_head.weight.grad is not None:
+            model.lm_head.weight.grad = None
+        torch.cuda.synchronize()
+    else:
+        mtp_opt = make_mtp_opt_fn()
+
+    del b_ids, b_cats
+    stats = {
+        "compile_s": round(time.perf_counter() - t0, 2),
+        "stage1_overlap_s": round(stage1_s, 2),
+        "stage2_parallel_s": round(stage2_s, 2),
+        "compile_threads_per_rank": int(opt_threads),
+        "jit_on_shm": bool(str(jit_root).startswith("/dev/shm")),
+        "seed_link_ms": round(seed_link_ms, 2),
+        "seeded_files": int(seeded_files),
+        "seeded_mb": round(seeded_bytes / (1024.0 * 1024.0), 2),
+        "gl_broadcast_keys": int(gl_bcast_keys),
+        "snapshot_on_gpu": bool(snap_on_gpu),
+    }
+    return mtp_opt, sample_ids_2d, stats
 
 
 class StepTimingAndGcGuard:

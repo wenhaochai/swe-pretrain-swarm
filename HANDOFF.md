@@ -25,8 +25,8 @@
 4. **Pre-Packed Next Submissions (Rule 3 + Rule 10 — Unified 3-Way `Area A11: Part A + Part B + Part C v3`)**:
    - **Directories**: `/workspace/a11_unified_abc_smoke` (`smoke=true`) and `/workspace/a11_unified_abc` (4-shape 4-arm ABBA `bench200` + `130M` train).
    - **Pre-Packed Tarballs**:
-     1. `/workspace/a11_unified_abc_smoke.tar.gz` (`177 KiB`, `sha256 = c60cc458aa9183c0c3a8fc30aec1546fa6b0547ab529dd2873250daf4f0b13a7`).
-     2. `/workspace/a11_unified_abc_all4.tar.gz` (`177 KiB`, `sha256 = 9603c2f2af866b57b3e72cb9ff724c1ed03d198b9a14dc4f2d859aa5d91b6d6b`).
+     1. `/workspace/a11_unified_abc_smoke.tar.gz` (`177 KiB`, `sha256 = 27f157bf7ce6d900ff41832ae8d2c7a493cd7dbaab73992b664a34d9e042516e`).
+     2. `/workspace/a11_unified_abc_all4.tar.gz` (`177 KiB`, `sha256 = 9b65ec51a3c915ee5c9017139b2bc9e621afb88706017a87d7efee80200589fa`).
    - **Five Cross-Branch Fixes Integrated & Verified (100% PASS on all 3 unit suites + full CPU `preflight.py` + `nanotb.score.run` `roundtrip`/`offsets`/`causal`/`stateless` + `grad_modes == 0.0`)**:
      1. `sr63_cuda_graphs.py`: `@sr-63@9c97af07e` AOTAutograd `donated_buffer=True` fix (`retain_graph=False` single fused `autograd.grad` over `in_req + candidate_params`).
      2. `sr62_a11_pipeline.py`: combines `@sr-63@9c97af07e` `1.2B` `(BM=32, BN=64)` `torch.bitwise_and(t_kv32, -64)` `0-ULP` bounds alignment with `@sr-62@62cf17922` `out_bufs` copy fallback and `FastInklingLoader.stop()` thread join + stream sync.

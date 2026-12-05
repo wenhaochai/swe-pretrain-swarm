@@ -170,7 +170,11 @@ def seed_back_to_harness_cache() -> tuple[int, int]:
         return 0, 0
     try:
         os.makedirs(_ORIG_TRITON_CACHE_DIR, exist_ok=True)
-        return _hardlink_seed_tree(cur_tc, _ORIG_TRITON_CACHE_DIR)
+        return _hardlink_seed_tree(
+            cur_tc,
+            _ORIG_TRITON_CACHE_DIR,
+            allowed_exts=(".cubin", ".json", ".ptx", ".ttgir", ".ttir", ".llir"),
+        )
     except Exception:
         return 0, 0
 
