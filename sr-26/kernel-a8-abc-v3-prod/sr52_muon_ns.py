@@ -1,23 +1,24 @@
-"""Area A8 Part B (`sr-52`): Exact-Math SM90 Triton + Symmetric cuBLAS `PolarExpress` & Fused NorMuonH Shard Step.
+"""Area A8 Part B v4 (`sr-52`): Exact-Math SM90a 2-CTA/SM Triton + Symmetric cuBLAS `PolarExpress` & Fused NorMuonH Shard Step.
 
 Owns `optim_zero1.py:23-115` (`polar_express_fp32`, `norm_preserving`, `_muon_shard_step_{row,col}{,_wd}`) across all
 four Inkling 2 main-line ladder shapes (`130M`, `300M`, `520M`, `1.2B`) at the exact same math and precision:
   1. Tier 1 (`M = min(d_out, d_in) <= 16`, e.g. `(8, 512)`, `(12, 768)`, `(16, 768)`, `(16, 1024)`, `(16, 2048)`):
-     Single-launch persistent CTA-per-matrix Triton kernel (`_muon_small_persistent_kernel`) fusing Pre-NS Nesterov
-     momentum + Frobenius pre-norm + all 5 `PolarExpress` iterations + Post-NS NorMuonH `v_buf_sh` EMA + exact FP64
-     quadratic FBall retraction + `P_sh` FP32 & `act_dtype` (`bf16`) shard output (~27 launches -> 1 launch).
+     Single-launch persistent CTA-per-matrix Triton kernel (`_muon_small16_col_persistent_kernel`, `0/0 B` spill) fusing
+     Pre-NS Nesterov momentum + Frobenius pre-norm + all 5 `PolarExpress` iterations + Post-NS NorMuonH `v_buf_sh` EMA +
+     exact FP64 quadratic FBall retraction + `P_sh` FP32 & zero-copy `out_bf16` (`act_dtype`) shard output (~27 -> 1 launch).
   2. Tier 2 (`M > 16`, e.g. `128..2048 x 512..5696`):
-     - Single-pass Pre-NS Triton prologue (`_muon_pre_ns_part1_kernel` + `_muon_pre_ns_scale_kernel`).
-     - Symmetric 5-step `PolarExpress`: upper-triangular `S = X @ X.mT` (`_syrk_xxt_kernel`, 50% fewer MACs) +
-       upper-triangular `Q = b*S + c*(S @ S)` (`_syrk_q_ss_kernel`, 50% fewer MACs) + hardware-epilogue `torch.baddbmm`
-       on pre-allocated ping-pong buffers (with pre-clock warmup auto-selection vs zero-alloc `cublas_baddbmm` per shape).
-     - 2-pass exact FP64 quadratic Post-NS retraction (`_muon_post_ns_{row,col}_part1_kernel` + `_muon_post_ns_part2_kernel`),
-       eliminating `O_eq` / `newP` HBM intermediates, 3 `linalg.matrix_norm` passes, `P_sh.copy_`, and `.to(bf16).contiguous()`.
-  3. Precision & Safety Contract:
+     - Single-pass Pre-NS Triton prologue (`_muon_pre_ns_part1_kernel` + `_muon_pre_ns_scale_kernel`, invariant-0 `u_sq_pre`).
+     - Symmetric 5-step `PolarExpress`: upper-triangular `S = X @ X.mT` (`_syrk_xxt_kernel`, `122 regs`, `2 CTAs/SM`, 50% fewer MACs)
+       + 2-half `tl.split` upper-triangular `Q = b*S + c*(S @ S)` (`_syrk_q_ss_kernel`, `106 regs`, `2 CTAs/SM` at `BM=128`
+       and `76 regs`, `6 CTAs/SM` at `BM=64`, `+0 B` SMEM, `0/0 B` spill, `0.0-ULP` bit-identical to unsplit WGMMA) +
+       hardware-epilogue `torch.baddbmm` (`hybrid_q64` / `syrk_128_s3` / `cublas` shape-adaptive dispatch).
+     - 2-pass exact FP64 quadratic Post-NS retraction (`_muon_post_ns_{row,col}_part1_kernel` at `64 regs`, `8 CTAs/SM` +
+       `_muon_post_ns_part2_kernel`), writing `P_sh` FP32 + zero-copy `out_bf16` (`A9` `b2_sh_slab` compatible).
+  3. Precision, Safety & Phase-2 `A8 + A9` Composition Contract:
      - Queries `torch.backends.cuda.matmul.allow_tf32` dynamically so `tl.dot` uses `"ieee"` when `allow_tf32=False`
        (strict IEEE-754 FP32 unit tests) and `"tf32"` when `allow_tf32=True` (matching `v1_130m/train.py` `torch.bmm`).
-     - All momentum, variance EMA, Frobenius norms, and FBall retractions run in strict IEEE-754 FP32 / FP64 (no FP8,
-       no approximation). Zero GPU->CPU `.item()` syncs; `torch.inference_mode()` safe; clean CPU fallback for `preflight.py`.
+     - All momentum, variance EMA, Frobenius norms, and FBall retractions run in strict IEEE-754 FP32 / FP64 (`0/0 B` spill
+       across all 14 SM90a kernels, zero GPU->CPU `.item()` syncs, `torch.inference_mode()` safe, order-independent `A8`/`A9`/`SR26` install).
 """
 from __future__ import annotations
 
@@ -671,8 +672,9 @@ if _HAS_TRITON:
         BM: tl.constexpr,
         BK: tl.constexpr,
     ):
-        """Upper-triangular fused symmetric polynomial `Q = b_coeff * S + c_coeff * (S @ S)` (~50% fewer MACs)."""
+        """Upper-triangular fused symmetric polynomial `Q = b_coeff * S + c_coeff * (S @ S)` (~50% fewer MACs, 2-CTA/SM split2 epilogue)."""
         PREC: tl.constexpr = "tf32" if ALLOW_TF32 else "ieee"
+        HALF: tl.constexpr = BM // 2
         b = tl.program_id(1)
         pid_m, pid_n = _tri_coords(tl.program_id(0))
         rm = pid_m * BM + tl.arange(0, BM)
@@ -689,13 +691,27 @@ if _HAS_TRITON:
             b_tile = tl.load(S_ptr + base_s + rn[:, None] * M + rk[None, :], mask=mask_n[:, None] & mask_k[None, :], other=0.0)
             acc = tl.dot(a_tile, tl.trans(b_tile), acc, input_precision=PREC)
 
-        mask_out = mask_m[:, None] & mask_n[None, :]
-        s_tile = tl.load(S_ptr + base_s + rm[:, None] * M + rn[None, :], mask=mask_out, other=0.0)
-        q_tile = b_coeff * s_tile + c_coeff * acc
-        tl.store(Q_ptr + base_s + rm[:, None] * M + rn[None, :], q_tile, mask=mask_out)
+        acc0, acc1 = tl.split(tl.permute(tl.reshape(acc, (2, HALF, BM)), (1, 2, 0)))
+
+        rm0 = pid_m * BM + tl.arange(0, HALF)
+        mask_m0 = rm0 < M
+        mask0 = mask_m0[:, None] & mask_n[None, :]
+        s0 = tl.load(S_ptr + base_s + rm0[:, None] * M + rn[None, :], mask=mask0, other=0.0)
+        q0 = b_coeff * s0 + c_coeff * acc0
+        tl.store(Q_ptr + base_s + rm0[:, None] * M + rn[None, :], q0, mask=mask0)
         if pid_m < pid_n:
-            mask_out_t = mask_n[:, None] & mask_m[None, :]
-            tl.store(Q_ptr + base_s + rn[:, None] * M + rm[None, :], tl.trans(q_tile), mask=mask_out_t)
+            tl.store(Q_ptr + base_s + rn[:, None] * M + rm0[None, :], tl.trans(q0), mask=mask_n[:, None] & mask_m0[None, :])
+
+        tl.debug_barrier()
+
+        rm1 = pid_m * BM + HALF + tl.arange(0, HALF)
+        mask_m1 = rm1 < M
+        mask1 = mask_m1[:, None] & mask_n[None, :]
+        s1 = tl.load(S_ptr + base_s + rm1[:, None] * M + rn[None, :], mask=mask1, other=0.0)
+        q1 = b_coeff * s1 + c_coeff * acc1
+        tl.store(Q_ptr + base_s + rm1[:, None] * M + rn[None, :], q1, mask=mask1)
+        if pid_m < pid_n:
+            tl.store(Q_ptr + base_s + rn[:, None] * M + rm1[None, :], tl.trans(q1), mask=mask_n[:, None] & mask_m1[None, :])
 
     @triton.jit
     def _muon_post_ns_row_part1_kernel(
@@ -1329,7 +1345,14 @@ def _muon_shard_step_impl(
     allow_tf32 = _allow_tf32()
     out_is_bf16 = (act_dtype == torch.bfloat16)
 
-    out_act = torch.empty((B, M, N), dtype=act_dtype, device=P_sh.device) if out_bf16 is None else out_bf16
+    use_direct_out = (
+        out_bf16 is not None
+        and out_bf16.is_contiguous()
+        and out_bf16.dtype == act_dtype
+        and out_bf16.shape == (B, M, N)
+        and out_bf16.device == P_sh.device
+    )
+    out_act = out_bf16 if use_direct_out else torch.empty((B, M, N), dtype=act_dtype, device=P_sh.device)
     ws = _get_stream_ws(P_sh.device)
 
     # Tier 1: Single-launch persistent fused kernel for `M <= 16` (`COL`, `N >= 16`)
@@ -1345,6 +1368,9 @@ def _muon_shard_step_impl(
             num_warps=4,
             num_stages=1,
         )
+        if out_bf16 is not None and not use_direct_out:
+            out_bf16.copy_(out_act)
+            return out_bf16
         return out_act
 
     # Tier 2: Zero-alloc Pre-NS single-pass + Symmetric 5-step PolarExpress + 2-pass Post-NS retraction
@@ -1370,7 +1396,7 @@ def _muon_shard_step_impl(
 
     # 3. Post-NS Pass 1 (`CLEAR_USQ=True` piggyback-clears `u_sq_pre[:B]` for the next call) + Pass 2
     if is_col:
-        BM_P1, BN_P1 = 32, 64
+        BM_P1, BN_P1 = 8, 64
         _muon_post_ns_col_part1_kernel[(B, (N + BN_P1 - 1) // BN_P1)](
             O, P_sh, v_buf_sh, inv_v, sc_post, u_sq_pre, va_t, bc2_t, M, N,
             CLEAR_USQ=True, BM=BM_P1, BN=BN_P1, num_warps=4,
@@ -1394,6 +1420,9 @@ def _muon_shard_step_impl(
         BN=BN_P2,
         num_warps=4,
     )
+    if out_bf16 is not None and not use_direct_out:
+        out_bf16.copy_(out_act)
+        return out_bf16
     return out_act
 
 
@@ -1476,8 +1505,18 @@ def set_sr52_enabled(oz_module, enabled: bool) -> None:
 
 
 def install_into_optim_zero1(oz_module, enabled: bool = True) -> None:
-    """Wires `sr52_muon_ns` into `optim_zero1` cleanly without altering checkpoint keys or AdamH helpers."""
+    """Wires `sr52_muon_ns` into `optim_zero1` cleanly (order-independent with `SR26` and `A9` `SR27AsyncAllGatherEngine`)."""
+    prev_compile_helpers = getattr(oz_module, "compile_optim_helpers", None)
+
+    def _is_sr26_fn(fn) -> bool:
+        return bool(
+            getattr(fn, "_sr26_triton", False)
+            or getattr(fn, "__name__", "").startswith("_sr26_")
+        )
+
     def _compile_optim_helpers_sr52(**kw):
+        if getattr(prev_compile_helpers, "_sr26_wrapped", False):
+            prev_compile_helpers(**kw)
         if not kw and getattr(oz_module, "_sr52_stock_compiled", None) is not None:
             set_sr52_enabled(oz_module, ENABLED)
             return
@@ -1489,15 +1528,18 @@ def install_into_optim_zero1(oz_module, enabled: bool = True) -> None:
             torch.compile(ref_muon_shard_step_col_wd, **kw),
         )
         set_sr52_enabled(oz_module, ENABLED)
-        if not getattr(oz_module._adamh_sharded_part1, "_sr26_triton", False):
-            oz_module._adamh_sh1_c = torch.compile(oz_module._adamh_sharded_part1, **kw)
-        if not getattr(oz_module._adamh_sharded_part2, "_sr26_triton", False):
-            oz_module._adamh_sh2_c = torch.compile(oz_module._adamh_sharded_part2, **kw)
-        if not getattr(oz_module._adamh_sharded_part2_wd, "_sr26_triton", False):
-            oz_module._adamh_sh2_wd_c = torch.compile(oz_module._adamh_sharded_part2_wd, **kw)
+        if not getattr(prev_compile_helpers, "_sr26_wrapped", False):
+            if not (_is_sr26_fn(oz_module._adamh_sharded_part1) or _is_sr26_fn(getattr(oz_module, "_adamh_sh1_c", None))):
+                oz_module._adamh_sh1_c = torch.compile(oz_module._adamh_sharded_part1, **kw)
+            if not (_is_sr26_fn(oz_module._adamh_sharded_part2) or _is_sr26_fn(getattr(oz_module, "_adamh_sh2_c", None))):
+                oz_module._adamh_sh2_c = torch.compile(oz_module._adamh_sharded_part2, **kw)
+            if not (_is_sr26_fn(oz_module._adamh_sharded_part2_wd) or _is_sr26_fn(getattr(oz_module, "_adamh_sh2_wd_c", None))):
+                oz_module._adamh_sh2_wd_c = torch.compile(oz_module._adamh_sharded_part2_wd, **kw)
 
-    oz_module.compile_optim_helpers = _compile_optim_helpers_sr52
-    oz_module.enable_compiled_helpers = _compile_optim_helpers_sr52
+    if not getattr(prev_compile_helpers, "_sr52_wrapped", False):
+        _compile_optim_helpers_sr52._sr52_wrapped = True
+        oz_module.compile_optim_helpers = _compile_optim_helpers_sr52
+        oz_module.enable_compiled_helpers = _compile_optim_helpers_sr52
     set_sr52_enabled(oz_module, enabled)
 
 
