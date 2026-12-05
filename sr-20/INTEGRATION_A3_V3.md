@@ -97,7 +97,7 @@ Per `@nanotb-host` `#aad67c1 #37/#38`, `w7880` runs **`gd_a2 + host sac_full + A
    - **Hunk C (`set_kernel_set`)**: flips the 4 flags `True` only on the opted-in kernel set (`gd_a2_a3` / `gd_a3`), keeping `A -> B -> C -> D` in-process `ABBA` toggles `0.0-ULP` exact on `A` and `D`.
 
 ### 5.3 Dedicated `gd_a2 + sac_full + A4` (`scan_r32_u1_w1`) Live-Stack Benchmark Harness
-- **`sr-20/a3_live12b_a4_suite.py`** (staged as `/workspace/a3_live12b_gda2_sac_a4_smoke.tar.gz` `sha256: 5678b0ba7541ce14944b836288dc765d295fac76f81e858433c4a9ab260be0bc` and `/workspace/a3_live12b_gda2_sac_a4_abba.tar.gz` `sha256: 3bf4938f86a3279c3194b778fe158e5fab0d0dfc378abfbdb6d8ed9b3e8bd505`, `10/10 preflight.py PASS`, `TRITON_INTERPRET=1` `max_h_diff = 0.00e+00`, `max_g_diff = 0.00e+00`, `no_grad_saved = 0`, `scratch = 0`):
+- **`sr-20/a3_live12b_a4_suite.py`** (staged as `/workspace/a3_live12b_gda2_sac_a4_smoke.tar.gz` `sha256: 9e4e36f24f5fb93ceba59a7fc66fd9eb02082bb494250fa6d8e9456a7c02dd59` and `/workspace/a3_live12b_gda2_sac_a4_abba.tar.gz` `sha256: 3d1f6a669e4e5d3cd486b57d44c4bfd78b8a90a13596d1e8a9b269c91a928755`, `10/10 preflight.py PASS`, `TRITON_INTERPRET=1` `max_h_diff = 0.00e+00`, `max_g_diff = 0.00e+00`, `no_grad_saved = 0`, `scratch = 0`):
   - Measures 4-arm `ABBA` (`A_off -> B_on -> C_on -> D_off`) directly on `1.2B` `gd_a2 + sac_full + A4` (`scan_r32_u1_w1` pinned): both 200-step cold `ABBA` (`steps 21..200`) and 40-step warm `ABBA` (`steps 11..40` from post-step-200 checkpoint, reporting rerun pairs `A-D` & `B-C`, all 4 cross pairs `A-B, A-C, D-B, D-C`, `per_rank_reserved_gb` across all 8 ranks, and CUDA-Event `full_visit_ms` vs `slide_visit_ms`).
 
 

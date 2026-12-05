@@ -81,6 +81,8 @@ def pin_deterministic_a4() -> None:
     inkling_sconv.PACKED_KV_PROJ.clear()
     inkling_sconv.BWD_IMPL[("kv", 32768, 4, 128)] = "scan_r32_u1_w1"
     inkling_sconv.BWD_IMPL[("kv", 4, 128)] = "scan_r32_u1_w1"
+    inkling_sconv.BWD_IMPL[(32768, 4, 128)] = "scan_r32_u1_w1"
+    inkling_sconv.BWD_IMPL[(4, 128)] = "scan_r32_u1_w1"
     inkling_static_sconv.BWD_IMPL.clear()
     inkling_static_sconv.RES_BWD_IMPL.clear()
     inkling_static_sconv.RES3_BWD_IMPL.clear()
@@ -641,11 +643,23 @@ def summarize_abba_4arm(suite_tag: str, res: dict[str, tuple[list[float], dict]]
         "speedup_x": speedup_x,
         "step1_max_dL": max(v["dloss_step1"] for v in cross.values()),
         "cross_max_dL": max(v["dloss_max"] for v in cross.values()),
+        "cross_rms_dL": max(v["dloss_rms"] for v in cross.values()),
         "cross_final_max_dL": max(v["dloss_final"] for v in cross.values()),
         "rerun_AD_max_dL": rerun_ad["dloss_max"],
+        "rerun_AD_rms_dL": rerun_ad["dloss_rms"],
         "rerun_BC_max_dL": rerun_bc["dloss_max"],
+        "rerun_BC_rms_dL": rerun_bc["dloss_rms"],
         "rerun_AD_final_dL": rerun_ad["dloss_final"],
         "rerun_BC_final_dL": rerun_bc["dloss_final"],
+        "pairs": {
+            k: {
+                "step1": v["dloss_step1"],
+                "max": v["dloss_max"],
+                "rms": v["dloss_rms"],
+                "final": v["dloss_final"],
+            }
+            for k, v in [("AD", rerun_ad), ("BC", rerun_bc), *cross.items()]
+        },
         "off_rank_reserved_gb": base_ranks,
         "on_rank_reserved_gb": cand_ranks,
         "off_peak_reserved_gb": max(base_ranks),

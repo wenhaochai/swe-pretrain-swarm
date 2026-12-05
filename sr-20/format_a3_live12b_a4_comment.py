@@ -61,11 +61,30 @@ def main() -> None:
             )
             out.append(
                 f"- **Parity**: `step-1 |dL| <= {r['step1_max_dL']:.2e}`, largest cross-pair `|dL| = {r['cross_max_dL']:.2e}` "
-                f"(`final <= {r['cross_final_max_dL']:.2e}`); rerun pairs: `A-D max |dL| = {r['rerun_AD_max_dL']:.2e}` "
-                f"(`final = {r['rerun_AD_final_dL']:.2e}`), `B-C max |dL| = {r['rerun_BC_max_dL']:.2e}` "
-                f"(`final = {r['rerun_BC_final_dL']:.2e}`); `sd_l1_match = {r['sd_l1_match']}`, "
-                f"`scratch_entries = {r['scratch_entries']}`."
+                f"(`RMS <= {r.get('cross_rms_dL', 0.0):.2e}`, `final <= {r['cross_final_max_dL']:.2e}`); "
+                f"rerun pairs: `A-D max |dL| = {r['rerun_AD_max_dL']:.2e}` (`RMS = {r.get('rerun_AD_rms_dL', 0.0):.2e}`, "
+                f"`final = {r['rerun_AD_final_dL']:.2e}`), `B-C max |dL| = {r['rerun_BC_max_dL']:.2e}` "
+                f"(`RMS = {r.get('rerun_BC_rms_dL', 0.0):.2e}`, `final = {r['rerun_BC_final_dL']:.2e}`); "
+                f"`sd_l1_match = {r['sd_l1_match']}`, `scratch_entries = {r['scratch_entries']}`."
             )
+            if "pairs" in r:
+                out.append("")
+                out.append("| Pair | Kind | `step-1 \\|dL\\|` | `max \\|dL\\|` | `RMS \\|dL\\|` | `final \\|dL\\|` |")
+                out.append("|---|---|---:|---:|---:|---:|")
+                for pk, kind in (
+                    ("AD", "rerun (`off` vs `off`)"),
+                    ("BC", "rerun (`on` vs `on`)"),
+                    ("AB", "cross (`A_off` vs `B_on`)"),
+                    ("AC", "cross (`A_off` vs `C_on`)"),
+                    ("DB", "cross (`D_off` vs `B_on`)"),
+                    ("DC", "cross (`D_off` vs `C_on`)"),
+                ):
+                    if pk in r["pairs"]:
+                        pv = r["pairs"][pk]
+                        out.append(
+                            f"| `{pk}` | {kind} | `{pv['step1']:.2e}` | `{pv['max']:.2e}` | "
+                            f"`{pv['rms']:.2e}` | `{pv['final']:.2e}` |"
+                        )
 
     for tag in ("A3_SMOKE_VISIT_A4", "A3_12B_BLOCK_VISIT_A4"):
         for v in recs.get(tag, []):
