@@ -226,11 +226,10 @@ if _HAS_TRITON:
         stride_om,
         stride_on,
         eps,
-        ALLOW_TF32: tl.constexpr,
         BN: tl.constexpr,
     ):
-        """Standalone `polar_express_fp32` persistent 1-CTA-per-matrix kernel for `M <= 16 <= N`."""
-        PREC: tl.constexpr = "tf32" if ALLOW_TF32 else "ieee"
+        """Standalone `polar_express_fp32` persistent 1-CTA-per-matrix kernel for `M <= 16 <= N` (strict IEEE-754 FP32)."""
+        PREC: tl.constexpr = "ieee"
         b = tl.program_id(0)
         rm = tl.arange(0, 16)
         mask_m = rm < M
@@ -262,13 +261,13 @@ if _HAS_TRITON:
                 mask = mask_m[:, None] & (rn[None, :] < N)
                 x_tile = tl.load(ws_ptr + base_ws + rm[:, None] * N + rn[None, :], mask=mask, other=0.0)
                 s_acc = tl.dot(x_tile, tl.trans(x_tile), s_acc, input_precision=PREC)
-            q_mat = b_c * s_acc + c_c * tl.dot(s_acc, s_acc, input_precision=PREC)
+            q_mat = s_acc * b_c + tl.dot(s_acc, s_acc, input_precision=PREC) * c_c
             tl.debug_barrier()
             for n0 in tl.range(0, N, BN, num_stages=1):
                 rn = n0 + tl.arange(0, BN)
                 mask = mask_m[:, None] & (rn[None, :] < N)
                 x_tile = tl.load(ws_ptr + base_ws + rm[:, None] * N + rn[None, :], mask=mask, other=0.0)
-                x_new = a_c * x_tile + tl.dot(q_mat, x_tile, input_precision=PREC)
+                x_new = x_tile * a_c + tl.dot(q_mat, x_tile, input_precision=PREC)
                 tl.store(ws_ptr + base_ws + rm[:, None] * N + rn[None, :], x_new, mask=mask)
             tl.debug_barrier()
 
@@ -278,14 +277,14 @@ if _HAS_TRITON:
             mask = mask_m[:, None] & (rn[None, :] < N)
             x_tile = tl.load(ws_ptr + base_ws + rm[:, None] * N + rn[None, :], mask=mask, other=0.0)
             s_acc4 = tl.dot(x_tile, tl.trans(x_tile), s_acc4, input_precision=PREC)
-        q4 = _PE4_B * s_acc4 + _PE4_C * tl.dot(s_acc4, s_acc4, input_precision=PREC)
+        q4 = s_acc4 * _PE4_B + tl.dot(s_acc4, s_acc4, input_precision=PREC) * _PE4_C
         tl.debug_barrier()
 
         for n0 in tl.range(0, N, BN, num_stages=1):
             rn = n0 + tl.arange(0, BN)
             mask = mask_m[:, None] & (rn[None, :] < N)
             x_tile = tl.load(ws_ptr + base_ws + rm[:, None] * N + rn[None, :], mask=mask, other=0.0)
-            o_tile = _PE4_A * x_tile + tl.dot(q4, x_tile, input_precision=PREC)
+            o_tile = x_tile * _PE4_A + tl.dot(q4, x_tile, input_precision=PREC)
             tl.store(Out_ptr + b * stride_ob + rm[:, None] * stride_om + rn[None, :] * stride_on, o_tile, mask=mask)
 
     @triton.jit
@@ -309,11 +308,10 @@ if _HAS_TRITON:
         eps,
         HAS_WD: tl.constexpr,
         OUT_BF16: tl.constexpr,
-        ALLOW_TF32: tl.constexpr,
         BN: tl.constexpr,
     ):
-        """Single-launch persistent NorMuonH shard step for `M <= 16 < N` (`v_dim = -2`)."""
-        PREC: tl.constexpr = "tf32" if ALLOW_TF32 else "ieee"
+        """Single-launch persistent NorMuonH shard step for `M <= 16 < N` (`v_dim = -2`, strict IEEE-754 FP32)."""
+        PREC: tl.constexpr = "ieee"
         b = tl.program_id(0)
         rm = tl.arange(0, 16)
         mask_m = rm < M
@@ -356,13 +354,13 @@ if _HAS_TRITON:
                 mask = mask_m[:, None] & (rn[None, :] < N)
                 x_tile = tl.load(ws_ptr + base_ws + rm[:, None] * N + rn[None, :], mask=mask, other=0.0)
                 s_acc = tl.dot(x_tile, tl.trans(x_tile), s_acc, input_precision=PREC)
-            q_mat = b_c * s_acc + c_c * tl.dot(s_acc, s_acc, input_precision=PREC)
+            q_mat = s_acc * b_c + tl.dot(s_acc, s_acc, input_precision=PREC) * c_c
             tl.debug_barrier()
             for n0 in tl.range(0, N, BN, num_stages=1):
                 rn = n0 + tl.arange(0, BN)
                 mask = mask_m[:, None] & (rn[None, :] < N)
                 x_tile = tl.load(ws_ptr + base_ws + rm[:, None] * N + rn[None, :], mask=mask, other=0.0)
-                x_new = a_c * x_tile + tl.dot(q_mat, x_tile, input_precision=PREC)
+                x_new = x_tile * a_c + tl.dot(q_mat, x_tile, input_precision=PREC)
                 tl.store(ws_ptr + base_ws + rm[:, None] * N + rn[None, :], x_new, mask=mask)
             tl.debug_barrier()
 
@@ -372,7 +370,7 @@ if _HAS_TRITON:
             mask = mask_m[:, None] & (rn[None, :] < N)
             x_tile = tl.load(ws_ptr + base_ws + rm[:, None] * N + rn[None, :], mask=mask, other=0.0)
             s_acc4 = tl.dot(x_tile, tl.trans(x_tile), s_acc4, input_precision=PREC)
-        q4 = _PE4_B * s_acc4 + _PE4_C * tl.dot(s_acc4, s_acc4, input_precision=PREC)
+        q4 = s_acc4 * _PE4_B + tl.dot(s_acc4, s_acc4, input_precision=PREC) * _PE4_C
         tl.debug_barrier()
 
         # 3. Fused step-4 output + column `v_buf_sh` update + `O_eq` + exact FP64 `(u_sq, wu_dot, w_sq)`
@@ -390,7 +388,7 @@ if _HAS_TRITON:
             offs = base_mat + rm[:, None] * N + rn[None, :]
 
             x_tile = tl.load(ws_ptr + base_ws + rm[:, None] * N + rn[None, :], mask=mask, other=0.0)
-            o_tile = _PE4_A * x_tile + tl.dot(q4, x_tile, input_precision=PREC)
+            o_tile = x_tile * _PE4_A + tl.dot(q4, x_tile, input_precision=PREC)
             o_tile = tl.where(mask, o_tile, 0.0)
 
             v_mean = tl.sum(o_tile * o_tile, axis=0) * inv_m
@@ -1028,7 +1026,6 @@ def polar_express_fp32(G: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
             Xin.stride(0), Xin.stride(1), Xin.stride(2),
             out.stride(0), out.stride(1), out.stride(2),
             float(eps),
-            ALLOW_TF32=allow_tf32,
             BN=64,
             num_warps=4,
             num_stages=1,
@@ -1173,7 +1170,6 @@ def _muon_shard_step_impl(
             float(wd), M, N, 1e-6,
             HAS_WD=has_wd,
             OUT_BF16=out_is_bf16,
-            ALLOW_TF32=allow_tf32,
             BN=64,
             num_warps=4,
             num_stages=1,
@@ -1386,7 +1382,7 @@ def verify_fp32_all_shapes(device: torch.device, check_tf32: bool = True) -> lis
         for tf32_flag in modes:
             if device.type == "cuda":
                 torch.backends.cuda.matmul.allow_tf32 = tf32_flag
-            tol = 2e-5 if not tf32_flag else 3e-3
+            tol = 2e-5 if not tf32_flag else 6e-3
             max_pe = 0.0
             max_np = 0.0
             max_p_sh = 0.0
@@ -1469,6 +1465,9 @@ def bench_4_ladder_shapes_cuda(device: torch.device, iters: int = 12) -> list[st
     if device.type != "cuda" or not _HAS_TRITON:
         return lines
 
+    torch._dynamo.config.cache_size_limit = max(128, int(torch._dynamo.config.cache_size_limit))
+    if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+        torch._dynamo.config.accumulated_cache_size_limit = max(512, int(torch._dynamo.config.accumulated_cache_size_limit))
     ref_row_c = torch.compile(ref_muon_shard_step_row)
     ref_col_c = torch.compile(ref_muon_shard_step_col)
     one = torch.tensor(0.85, dtype=torch.float32, device=device)

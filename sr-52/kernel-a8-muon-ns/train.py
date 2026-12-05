@@ -70,7 +70,7 @@ import sr52_muon_ns
 import a8_ladder_bench
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
-warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
+warnings.filterwarnings("ignore", message=".*barrier\\(\\):? .*using the device under current context.*")
 
 
 def parse():
@@ -375,6 +375,7 @@ def main():
     stream = None
     loader = None
     logf = None
+    normal_done = False
     try:
         ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
             data_dir=args.data,
@@ -401,12 +402,20 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [{}, [], None]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln, None]
+                    except BaseException as exc:
+                        import traceback
+                        traceback.print_exc()
+                        sys.stderr.flush()
+                        obj = [{}, [], repr(exc)]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
+                if obj[2] is not None:
+                    raise RuntimeError(f"rank-0 select_bwd_impl failed: {obj[2]}")
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
@@ -466,12 +475,20 @@ def main():
         muon_ns_lines: list[str] = []
         if device.type == "cuda" and kernel_set == "gd_joint_opt":
             ns_shapes = sorted({tuple(int(d) for d in v.shape) for v in opt.P_sh.values()})
-            ns_obj = [None, []]
+            ns_obj = [{}, [], None]
             if rank == 0:
-                ns_ch, ns_ln = sr52_muon_ns.select_ns_impl(device, ns_shapes, iters=20)
-                ns_obj = [ns_ch, ns_ln]
+                try:
+                    ns_ch, ns_ln = sr52_muon_ns.select_ns_impl(device, ns_shapes, iters=20)
+                    ns_obj = [ns_ch, ns_ln, None]
+                except BaseException as exc:
+                    import traceback
+                    traceback.print_exc()
+                    sys.stderr.flush()
+                    ns_obj = [{}, [], repr(exc)]
             if world > 1:
                 dist.broadcast_object_list(ns_obj, src=0)
+            if ns_obj[2] is not None:
+                raise RuntimeError(f"rank-0 select_ns_impl failed: {ns_obj[2]}")
             sr52_muon_ns.NS_IMPL.update(ns_obj[0])
             muon_ns_lines = list(ns_obj[1])
             if rank == 0:
@@ -479,8 +496,19 @@ def main():
                     print(line, flush=True)
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
+        a8_eval_mode = (
+            device.type == "cuda"
+            and kernel_set == "gd_joint_opt"
+            and os.environ.get("NANOTB_SMOKE") != "1"
+            and int(args.seq_len) == 32768
+            and int(args.layers) == 12
+            and os.environ.get("NANOTB_A8_EVAL", "1") == "1"
+        )
         if args.compile and device.type == "cuda":
-            sr52_muon_ns.warmup_both_muon_modes(opt, OZ)
+            if a8_eval_mode:
+                sr52_muon_ns.warmup_both_muon_modes(opt, OZ)
+            else:
+                opt.warmup_compiled_helpers()
 
         mtp_cap_micro = max(16, min(int(args.mtp_cap) // n_micro, N_micro))
         mtp_mod = ToolCallMTPAdapter(mcfg["hidden"], eps=mcfg["eps"]).to(device)
@@ -734,15 +762,6 @@ def main():
             args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
-        a8_eval_mode = (
-            device.type == "cuda"
-            and kernel_set == "gd_joint_opt"
-            and os.environ.get("NANOTB_SMOKE") != "1"
-            and int(args.seq_len) == 32768
-            and int(args.layers) == 12
-            and os.environ.get("NANOTB_A8_EVAL", "1") == "1"
-        )
-
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
         init_sd = None
@@ -776,17 +795,32 @@ def main():
 
         a8_smoke_lines: list[str] = list(muon_ns_lines)
         if device.type == "cuda" and (a8_eval_mode or os.environ.get("NANOTB_SMOKE") == "1" or os.environ.get("NANOTB_A8_BENCH") == "1"):
+            r0_unit_err = 0
             if rank == 0:
-                v_lines = sr52_muon_ns.verify_fp32_all_shapes(device, check_tf32=True)
-                b_lines = sr52_muon_ns.bench_4_ladder_shapes_cuda(device, iters=20)
-                for line in v_lines + b_lines:
-                    print(line, flush=True)
-                a8_smoke_lines.extend(v_lines)
-                a8_smoke_lines.extend(b_lines)
+                try:
+                    v_lines = sr52_muon_ns.verify_fp32_all_shapes(device, check_tf32=True)
+                    b_lines = (
+                        sr52_muon_ns.bench_4_ladder_shapes_cuda(device, iters=20)
+                        if os.environ.get("NANOTB_SMOKE") != "1"
+                        else []
+                    )
+                    for line in v_lines + b_lines:
+                        print(line, flush=True)
+                    a8_smoke_lines.extend(v_lines)
+                    a8_smoke_lines.extend(b_lines)
+                except BaseException:
+                    import traceback
+                    traceback.print_exc()
+                    sys.stderr.flush()
+                    r0_unit_err = 1
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
             if world > 1:
-                dist.barrier()
+                err_t = torch.tensor([r0_unit_err], dtype=torch.int32, device=device)
+                dist.broadcast(err_t, src=0)
+                r0_unit_err = int(err_t.item())
+            if r0_unit_err:
+                raise RuntimeError("rank-0 pre-clock sr52_muon_ns unit/bench failed (see traceback above)")
 
         # Pre-clock 200-step `seed=0` stock `torch.compile` reference trace for Rule-12 Gate (b) & (c)
         ref_losses_200: list[float] = []
@@ -1120,6 +1154,13 @@ def main():
             for line in a8_smoke_lines:
                 print(line, flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        normal_done = True
     finally:
         if loader is not None:
             loader.stop()
@@ -1129,12 +1170,9 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+        if not normal_done and rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
+        if normal_done and use_ddp and dist.is_initialized():
             dist.destroy_process_group()
 
 

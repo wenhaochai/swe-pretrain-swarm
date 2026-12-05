@@ -10,10 +10,13 @@ Runs post-checkpoint (unclocked, before `TRAIN_DONE`) across all 8 H100 GPUs usi
 from __future__ import annotations
 
 import argparse
+import copy
 import gc
 import math
 import statistics
+import sys
 import time
+import traceback
 
 import numpy as np
 import torch
@@ -38,23 +41,65 @@ RULE12_LADDER_SHAPES = (
 )
 
 
+def _clone_local_shared_sd(opt) -> dict:
+    """Builds the rank-shared optimizer state dict (`w_act_tot`, `head_act_pad`, `adam_state`, EMA/SWA Adam) locally."""
+    def _cd(d):
+        return None if d is None else {k: v.detach().cpu().clone() for k, v in d.items()}
+
+    def _cl(lst):
+        return None if lst is None else [x.detach().cpu().clone() for x in lst]
+
+    return {
+        "w_act_tot": _cd(opt.w_act_tot),
+        "head_act_pad": opt.head_act_pad.detach().cpu().clone(),
+        "adam_state": copy.deepcopy(opt.adam.state_dict()),
+        "swa_adam": _cl(opt.swa_adam),
+        "swa_late_adam": _cl(opt.swa_late_adam),
+        "ema_fast_adam": _cl(opt.ema_fast_adam),
+        "ema_slow_adam": _cl(opt.ema_slow_adam),
+    }
+
+
 @torch.no_grad()
 def verify_checkpoint_resume_gpu(model, opt, mcfg: dict, rank: int, world: int, device: torch.device) -> str:
-    """Gate (e): verifies `rank_state_dict`, `load_rank_state_dict`, and `export_folded_eval_state_dict` on 8 GPUs."""
+    """Gate (e): verifies `rank_state_dict`, `load_rank_state_dict`, and `export_folded_eval_state_dict` on all ranks."""
     cpu_rng = torch.get_rng_state()
     cuda_rng = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
     try:
         rsd = opt.rank_state_dict()
-        expected_keys = {
+        expected_shard_keys = {
             "rank", "world", "t", "cum_b1", "cum_b2_head", "cum_b2_muon",
             "P_sh", "pn_init", "buf_sh", "v_bufs",
             "head_sh", "h_mu_sh", "h_nu_sh", "head_pn_init", "emb_pn_init",
-            "adam_state",
         }
+        expected_r0_keys = {"w_act_tot", "head_act_pad", "adam_state"}
         got_keys = set(rsd.keys())
-        assert expected_keys.issubset(got_keys), f"Missing rank_state_dict keys: {expected_keys - got_keys}"
+        assert expected_shard_keys.issubset(got_keys), f"Missing shard rank_state_dict keys on rank {rank}: {expected_shard_keys - got_keys}"
+        if rank == 0:
+            assert expected_r0_keys.issubset(got_keys), f"Missing rank-0 shared keys: {expected_r0_keys - got_keys}"
+
+        # Mirror real disk resume: broadcast rank-0 shared optimizer state + rank-0 model state dict across ranks
+        bcast_payload = [None, None, None]
+        if rank == 0:
+            try:
+                shared_sd_r0 = {
+                    k: rsd[k]
+                    for k in ("w_act_tot", "head_act_pad", "adam_state", "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam")
+                }
+                model_sd_r0 = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                bcast_payload = [shared_sd_r0, model_sd_r0, None]
+            except BaseException as exc:
+                traceback.print_exc()
+                sys.stderr.flush()
+                bcast_payload = [None, None, repr(exc)]
+        if world > 1:
+            dist.broadcast_object_list(bcast_payload, src=0)
+        if bcast_payload[2] is not None:
+            raise RuntimeError(f"rank-0 verify_checkpoint_resume_gpu payload failed: {bcast_payload[2]}")
+        shared_sd, model_sd_cpu = bcast_payload[0], bcast_payload[1]
 
         m2 = M.Inkling2Mini(mcfg).to(device)
+        m2.load_state_dict({k: v.to(device) for k, v in model_sd_cpu.items()})
         m2.surface_rows = model.surface_rows
         m2.head_surface_rows = model.head_surface_rows
         opt2 = OZ.ShardedInklingMuonH(
@@ -68,7 +113,7 @@ def verify_checkpoint_resume_gpu(model, opt, mcfg: dict, rank: int, world: int, 
             head_wd=opt.head_wd,
             head_row_eq=opt.head_row_eq,
         )
-        opt2.load_rank_state_dict(rsd, {k: v.detach().cpu() for k, v in model.state_dict().items()})
+        opt2.load_rank_state_dict(rsd, shared_sd)
         max_p_diff = max(float((opt.P_sh[k] - opt2.P_sh[k]).abs().max().item()) for k in opt.P_sh)
         max_b_diff = max(float((opt.buf_sh[k] - opt2.buf_sh[k]).abs().max().item()) for k in opt.buf_sh)
         max_v_diff = max(float((opt.v_bufs[k] - opt2.v_bufs[k]).abs().max().item()) for k in opt.v_bufs)
@@ -76,18 +121,34 @@ def verify_checkpoint_resume_gpu(model, opt, mcfg: dict, rank: int, world: int, 
 
         ev1 = opt.export_folded_eval_state_dict()
         ev2 = opt2.export_folded_eval_state_dict()
-        assert set(ev1.keys()) == set(ev2.keys()), "export_folded_eval_state_dict keys mismatch"
         max_ev_diff = 0.0
+        ev_err = 0
         if rank == 0:
-            max_ev_diff = max(float((ev1[k].float() - ev2[k].float()).abs().max().item()) for k in ev1)
+            if ev1 is None or ev2 is None or set(ev1.keys()) != set(ev2.keys()):
+                ev_err = 1
+            else:
+                max_ev_diff = max(float((ev1[k].float() - ev2[k].float()).abs().max().item()) for k in ev1)
+        else:
+            if ev1 is not None or ev2 is not None:
+                ev_err = 1
 
-        del m2, opt2, rsd, ev1, ev2
+        diff_vec = torch.tensor(
+            [max_p_diff, max_b_diff, max_v_diff, max_h_diff, max_ev_diff, float(ev_err)],
+            dtype=torch.float64,
+            device=device,
+        )
+        if world > 1:
+            dist.all_reduce(diff_vec, op=dist.ReduceOp.MAX)
+        max_p_diff, max_b_diff, max_v_diff, max_h_diff, max_ev_diff, ev_err_max = [float(x) for x in diff_vec.tolist()]
+
+        del m2, opt2, rsd, shared_sd, model_sd_cpu, ev1, ev2
+        assert ev_err_max == 0.0, "export_folded_eval_state_dict contract mismatch across ranks"
         assert max(max_p_diff, max_b_diff, max_v_diff, max_h_diff, max_ev_diff) == 0.0, (
             f"Checkpoint resume mismatch: dP={max_p_diff} dB={max_b_diff} dV={max_v_diff} dH={max_h_diff} dEv={max_ev_diff}"
         )
         return (
-            f"[sr52_muon_ns gate-e] 8-GPU checkpoint/resume PASS: "
-            f"keys={len(got_keys)} dP={max_p_diff:.1e} dB={max_b_diff:.1e} dV={max_v_diff:.1e} dEval={max_ev_diff:.1e}"
+            f"[sr52_muon_ns gate-e] {world}-rank checkpoint/resume PASS: "
+            f"r0_keys={len(got_keys)} dP={max_p_diff:.1e} dB={max_b_diff:.1e} dV={max_v_diff:.1e} dEval={max_ev_diff:.1e}"
         )
     finally:
         torch.set_rng_state(cpu_rng)
@@ -98,50 +159,62 @@ def verify_checkpoint_resume_gpu(model, opt, mcfg: dict, rank: int, world: int, 
 @torch.no_grad()
 def bench_opt_step_abba_8gpu(opt, world: int, device: torch.device, lr_val: float, adam_lr_val: float, batch_mult: float, slots: int = 10) -> tuple[float, float]:
     """Isolated 8-GPU `ShardedInklingMuonH.step()` ABBA (`NCCL RS + AdamH + PolarExpress-NorMuonH + NCCL AG + AdamW`)."""
-    saved_rsd = opt.rank_state_dict()
-    saved_msd = {k: v.detach().clone() for k, v in opt.model.state_dict().items()}
+    cpu_rng = torch.get_rng_state()
+    cuda_rng = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
+    try:
+        saved_rsd = opt.rank_state_dict()
+        saved_ssd = _clone_local_shared_sd(opt)
+        saved_msd = {k: v.detach().clone() for k, v in opt.model.state_dict().items()}
 
-    # Seed realistic non-zero BF16/FP32 grads across all trunk, head, and Adam parameters
-    g_gen = torch.Generator(device=device)
-    g_gen.manual_seed(9001 + int(opt.rank))
-    for p in opt.muon_params:
-        p.grad = (torch.randn(p.shape, generator=g_gen, dtype=torch.float32, device=device) * 0.01).to(p.dtype)
-    opt.adam_flat_buf.copy_(torch.randn(opt.adam_flat_buf.shape, generator=g_gen, dtype=torch.float32, device=device) * 0.01)
-    for fv, p in zip(opt._adam_flat_views, opt.adam_params):
-        p.grad = fv
-    opt.g_head_sh.copy_(torch.randn(opt.g_head_sh.shape, generator=g_gen, dtype=torch.float32, device=device) * 0.01)
+        # Seed realistic non-zero BF16/FP32 grads across all trunk, head, and Adam parameters
+        g_gen = torch.Generator(device=device)
+        g_gen.manual_seed(9001 + int(opt.rank))
+        for p in opt.muon_params:
+            p.grad = (torch.randn(p.shape, generator=g_gen, dtype=torch.float32, device=device) * 0.01).to(p.dtype)
+        opt.adam_flat_buf.copy_(torch.randn(opt.adam_flat_buf.shape, generator=g_gen, dtype=torch.float32, device=device) * 0.01)
+        for fv, p in zip(opt._adam_flat_views, opt.adam_params):
+            p.grad = fv
+        opt.g_head_sh.copy_(torch.randn(opt.g_head_sh.shape, generator=g_gen, dtype=torch.float32, device=device) * 0.01)
 
-    off_times: list[float] = []
-    on_times: list[float] = []
-    hw: list = []
+        off_times: list[float] = []
+        on_times: list[float] = []
+        hw: list = []
 
-    for mode_on in (False, True):
-        sr52_muon_ns.set_sr52_enabled(OZ, mode_on)
-        for _ in range(2):
-            opt.step(lr_val, adam_lr_val, None, hw, mom_cd_frac=0.0, batch_mult=batch_mult, fball_radius_scale=1.0)
-    torch.cuda.synchronize(device)
-
-    for mode_on in (False, True, True, False):
-        sr52_muon_ns.set_sr52_enabled(OZ, mode_on)
-        for s_i in range(slots):
-            if world > 1:
-                dist.barrier()
+        for mode_on in (False, True):
+            sr52_muon_ns.set_sr52_enabled(OZ, mode_on)
+            for _ in range(2):
+                opt.step(lr_val, adam_lr_val, None, hw, mom_cd_frac=0.0, batch_mult=batch_mult, fball_radius_scale=1.0)
+        if device.type == "cuda":
             torch.cuda.synchronize(device)
-            t0 = time.perf_counter()
-            opt.step(lr_val, adam_lr_val, None, hw, mom_cd_frac=0.0, batch_mult=batch_mult, fball_radius_scale=1.0)
-            torch.cuda.synchronize(device)
-            dt_ms = (time.perf_counter() - t0) * 1000.0
-            t_buf = torch.tensor([dt_ms], dtype=torch.float64, device=device)
-            if world > 1:
-                dist.all_reduce(t_buf, op=dist.ReduceOp.MAX)
-            if s_i >= 1:
-                (on_times if mode_on else off_times).append(float(t_buf.item()))
 
-    sr52_muon_ns.set_sr52_enabled(OZ, True)
-    opt.load_rank_state_dict(saved_rsd, {k: v.cpu() for k, v in saved_msd.items()})
-    opt.zero_grads()
-    del saved_rsd, saved_msd
-    return statistics.median(off_times), statistics.median(on_times)
+        for mode_on in (False, True, True, False):
+            sr52_muon_ns.set_sr52_enabled(OZ, mode_on)
+            for s_i in range(slots):
+                if world > 1:
+                    dist.barrier()
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
+                t0 = time.perf_counter()
+                opt.step(lr_val, adam_lr_val, None, hw, mom_cd_frac=0.0, batch_mult=batch_mult, fball_radius_scale=1.0)
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                t_buf = torch.tensor([dt_ms], dtype=torch.float64, device=device)
+                if world > 1:
+                    dist.all_reduce(t_buf, op=dist.ReduceOp.MAX)
+                if s_i >= 1:
+                    (on_times if mode_on else off_times).append(float(t_buf.item()))
+
+        sr52_muon_ns.set_sr52_enabled(OZ, True)
+        opt.model.load_state_dict(saved_msd)
+        opt.load_rank_state_dict(saved_rsd, saved_ssd)
+        opt.zero_grads()
+        del saved_rsd, saved_ssd, saved_msd
+        return statistics.median(off_times), statistics.median(on_times)
+    finally:
+        torch.set_rng_state(cpu_rng)
+        if cuda_rng is not None:
+            torch.cuda.set_rng_state(cuda_rng, device)
 
 
 def run_ladder_benchmarks_8gpu(
@@ -238,12 +311,19 @@ def run_ladder_benchmarks_8gpu(
 
         if hasattr(inkling_static_sconv, "select_bwd_impl"):
             cs_list = sorted({int(D), int(KV) * int(hd)})
-            sc_obj = [None]
+            sc_obj = [{}, None]
             if rank == 0:
-                ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=12)
-                sc_obj = [ch]
+                try:
+                    ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=12)
+                    sc_obj = [ch, None]
+                except BaseException as exc:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+                    sc_obj = [{}, repr(exc)]
             if world > 1:
                 dist.broadcast_object_list(sc_obj, src=0)
+            if sc_obj[1] is not None:
+                raise RuntimeError(f"rank-0 select_bwd_impl failed on {label}: {sc_obj[1]}")
             inkling_static_sconv.BWD_IMPL.clear()
             inkling_static_sconv.BWD_IMPL.update(sc_obj[0])
 
@@ -280,12 +360,19 @@ def run_ladder_benchmarks_8gpu(
         )
 
         ns_shapes = sorted({tuple(int(d) for d in v.shape) for v in opt.P_sh.values()})
-        ns_obj = [None, []]
+        ns_obj = [{}, [], None]
         if rank == 0:
-            ns_ch, ns_ln = sr52_muon_ns.select_ns_impl(device, ns_shapes, iters=16)
-            ns_obj = [ns_ch, ns_ln]
+            try:
+                ns_ch, ns_ln = sr52_muon_ns.select_ns_impl(device, ns_shapes, iters=16)
+                ns_obj = [ns_ch, ns_ln, None]
+            except BaseException as exc:
+                traceback.print_exc()
+                sys.stderr.flush()
+                ns_obj = [{}, [], repr(exc)]
         if world > 1:
             dist.broadcast_object_list(ns_obj, src=0)
+        if ns_obj[2] is not None:
+            raise RuntimeError(f"rank-0 select_ns_impl failed on {label}: {ns_obj[2]}")
         sr52_muon_ns.NS_IMPL.update(ns_obj[0])
         if rank == 0:
             for ln in ns_obj[1]:

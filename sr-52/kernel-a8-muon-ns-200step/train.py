@@ -70,7 +70,7 @@ import sr52_muon_ns
 import a8_ladder_bench
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
-warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
+warnings.filterwarnings("ignore", message=".*barrier\\(\\):? .*using the device under current context.*")
 
 
 def parse():
@@ -496,8 +496,19 @@ def main():
                     print(line, flush=True)
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
+        a8_eval_mode = (
+            device.type == "cuda"
+            and kernel_set == "gd_joint_opt"
+            and os.environ.get("NANOTB_SMOKE") != "1"
+            and int(args.seq_len) == 32768
+            and int(args.layers) == 12
+            and os.environ.get("NANOTB_A8_EVAL", "1") == "1"
+        )
         if args.compile and device.type == "cuda":
-            sr52_muon_ns.warmup_both_muon_modes(opt, OZ)
+            if a8_eval_mode:
+                sr52_muon_ns.warmup_both_muon_modes(opt, OZ)
+            else:
+                opt.warmup_compiled_helpers()
 
         mtp_cap_micro = max(16, min(int(args.mtp_cap) // n_micro, N_micro))
         mtp_mod = ToolCallMTPAdapter(mcfg["hidden"], eps=mcfg["eps"]).to(device)
@@ -751,15 +762,6 @@ def main():
             args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
-        a8_eval_mode = (
-            device.type == "cuda"
-            and kernel_set == "gd_joint_opt"
-            and os.environ.get("NANOTB_SMOKE") != "1"
-            and int(args.seq_len) == 32768
-            and int(args.layers) == 12
-            and os.environ.get("NANOTB_A8_EVAL", "1") == "1"
-        )
-
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
         init_sd = None
@@ -797,7 +799,11 @@ def main():
             if rank == 0:
                 try:
                     v_lines = sr52_muon_ns.verify_fp32_all_shapes(device, check_tf32=True)
-                    b_lines = sr52_muon_ns.bench_4_ladder_shapes_cuda(device, iters=20)
+                    b_lines = (
+                        sr52_muon_ns.bench_4_ladder_shapes_cuda(device, iters=20)
+                        if os.environ.get("NANOTB_SMOKE") != "1"
+                        else []
+                    )
                     for line in v_lines + b_lines:
                         print(line, flush=True)
                     a8_smoke_lines.extend(v_lines)
