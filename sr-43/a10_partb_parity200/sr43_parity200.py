@@ -245,7 +245,7 @@ def run_pre_clock_baseline_and_resume(
         admitted = (
             (family == "part_b")
             and (alloc_gb <= 70.5)
-            and (res_gb <= 76.2)
+            and (res_gb <= 72.0)
             and (wc_dloss <= 1e-4)
         )
         cal_records[mname] = {
@@ -483,17 +483,35 @@ def run_pre_clock_baseline_and_resume(
 def _traj_diff(x: list[float], y: list[float]) -> dict:
     n = min(len(x), len(y))
     if n == 0:
-        return {"step1_abs": 0.0, "max_abs": 0.0, "final_abs": 0.0, "final_signed": 0.0, "tail10_abs": 0.0}
+        return {
+            "step1_abs": 0.0,
+            "max_abs": 0.0,
+            "argmax_step_1idx": 0,
+            "rms": 0.0,
+            "final_abs": 0.0,
+            "final_signed": 0.0,
+            "tail10_abs": 0.0,
+        }
     diffs = [abs(x[i] - y[i]) for i in range(n)]
+    max_val = max(diffs)
+    argmax_1idx = diffs.index(max_val) + 1
+    rms = (sum(d * d for d in diffs) / float(n)) ** 0.5
     tk = min(10, n)
     tail10 = abs(sum(x[n - tk : n]) / tk - sum(y[n - tk : n]) / tk)
     return {
         "step1_abs": round(diffs[0], 8),
-        "max_abs": round(max(diffs), 6),
+        "max_abs": round(max_val, 6),
+        "argmax_step_1idx": int(argmax_1idx),
+        "rms": round(rms, 6),
         "final_abs": round(diffs[-1], 6),
         "final_signed": round(x[n - 1] - y[n - 1], 6),
         "tail10_abs": round(tail10, 6),
     }
+
+
+def _per_step_abs_diff(x: list[float], y: list[float]) -> list[float]:
+    n = min(len(x), len(y))
+    return [round(abs(x[i] - y[i]), 6) for i in range(n)]
 
 
 def finalize_parity_report(
@@ -604,9 +622,19 @@ def finalize_parity_report(
         "gates_passed": {
             "fp32_unit": True,
             "step1_le_1e4": bool(step1_max <= 1e-4),
+            "step1_le_1e3_host": bool(step1_max <= 1e-3),
+            "host_cross_max_pass": bool(max(cross_max_vals) <= max(1.5 * self_max_hi, 5e-3) + 1e-6),
             "inside_1_2b_self_rerun_max": bool(min(cross_max_vals) <= self_max_hi + 1e-6),
             "inside_1_2b_self_rerun_final": bool(min(cross_final_vals) <= self_final_hi + 1e-6),
             "faster_median_ms": bool(partb_med_ms < leg_med_ms),
+            "faster_both_arms_host": bool(
+                max(float(arm_partb_0["med_ms"]), float(partb_1_med_ms))
+                < min(
+                    float(arm_leg_0["med_ms"]),
+                    float(arm_leg_1["med_ms"]) if arm_leg_1 is not None else float(arm_leg_0["med_ms"]),
+                )
+            ),
+            "reserved_le_72gb_host": bool(partb_res_gb <= 72.0),
             "resume_step101_le_1e4": bool(pre_state["resume_check"]["step101_abs_dloss"] <= 1e-4),
             "state_dict_keys_unchanged": bool(pre_state["resume_check"]["state_dict_keys_unchanged"]),
         },
@@ -614,6 +642,32 @@ def finalize_parity_report(
         "sac_stats": dict(sr43_sac_ckpt.SAC_STATS),
     }
     _emit(rank, "parity200", summary)
+
+    per_step_baab = {
+        "rerun_dloss": {
+            "base_base": _per_step_abs_diff(loss_a1, loss_a0) if loss_a1 is not None else None,
+            "cand_cand": _per_step_abs_diff(loss_b1, loss_b0),
+        },
+        "cross_dloss": {
+            "partb_0_vs_leg_0": _per_step_abs_diff(loss_b0, loss_a0),
+            "partb_1_vs_leg_0": _per_step_abs_diff(loss_b1, loss_a0),
+            "partb_0_vs_leg_1": _per_step_abs_diff(loss_b0, loss_a1) if loss_a1 is not None else None,
+            "partb_1_vs_leg_1": _per_step_abs_diff(loss_b1, loss_a1) if loss_a1 is not None else None,
+        },
+        "arm_loss": {
+            "partb_0": [round(x, 6) for x in loss_b0],
+            "legacy_0": [round(x, 6) for x in loss_a0],
+            "legacy_1": [round(x, 6) for x in loss_a1] if loss_a1 is not None else None,
+            "partb_1": [round(x, 6) for x in loss_b1],
+        },
+        "arm_ms": {
+            "partb_0": [round(x, 2) for x in arm_partb_0["ms"]],
+            "legacy_0": [round(x, 2) for x in arm_leg_0["ms"]],
+            "legacy_1": [round(x, 2) for x in arm_leg_1["ms"]] if arm_leg_1 is not None else None,
+            "partb_1": [round(x, 2) for x in ms_b],
+        },
+    }
+    _emit(rank, "per_step_baab", per_step_baab)
 
     def _write_report():
         os.makedirs(out_dir, exist_ok=True)

@@ -24,7 +24,7 @@ import torch
 from torch.utils.checkpoint import checkpoint as _torch_ckpt
 
 MODE: str = os.environ.get("INKLING_CKPT_MODE", "auto")
-VRAM_UTIL_CAP: float = float(os.environ.get("INKLING_CKPT_VRAM_CAP", "0.865"))
+VRAM_UTIL_CAP: float = float(os.environ.get("INKLING_CKPT_VRAM_CAP", "0.875"))
 FORCE_FP32_MLP: bool = False
 
 STATS = {"split_visits": 0, "direct_visits": 0, "custom_visits": 0}
@@ -461,14 +461,15 @@ def _resolve_plan(M, blk, hidden_states: torch.Tensor, messages) -> tuple[str, .
         return tuple(POLICY_FN(M, blk, hidden_states, messages, L, is_sl))
 
     mode = MODE
+    is_v2_base = (getattr(M, "ACTIVE_KERNEL_SET", "") == "v2_base")
     N = int(hidden_states.shape[0])
     total_vram = _device_total_vram(hidden_states.device) if hidden_states.is_cuda else 0
-    key = (mode, VRAM_UTIL_CAP, L, is_sl, is_bd, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, n_passes, messages is not None, total_vram)
+    key = (mode, is_v2_base, VRAM_UTIL_CAP, L, is_sl, is_bd, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, n_passes, messages is not None, total_vram)
     cached = _PLAN_CACHE.get(key)
     if cached is not None:
         return cached
 
-    if mode == "legacy_split":
+    if mode == "legacy_split" or (mode in ("auto", "sac_auto") and is_v2_base):
         plan = ("legacy_split",) * L
     elif mode == "fused_split":
         plan = ("fused_split",) * L
@@ -504,6 +505,9 @@ def _resolve_plan(M, blk, hidden_states: torch.Tensor, messages) -> tuple[str, .
 def dispatch_block(M, blk, hidden_states, normed_blocks, messages, meta):
     if not torch.is_grad_enabled():
         return blk(hidden_states, normed_blocks, messages, meta)
+    cb = getattr(blk, "_sr27_ag_cb", None)
+    if cb is not None:
+        cb()
     plan = _resolve_plan(M, blk, hidden_states, messages)
     idx = int(blk.layer_idx)
     lmode = plan[idx] if 0 <= idx < len(plan) else "fused_split"

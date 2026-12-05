@@ -886,6 +886,44 @@ def check_phase2_a6_a9_integration(device: torch.device) -> dict:
             assert float((out_sr63.detach() - out_ref_f.detach()).abs().max().item()) == 0.0
             assert float((h_f.grad - dh_ref_f).abs().max().item()) == 0.0
 
+        # 3f. Verify `0.875` calibrated H100 cap (`18/18 sac_full` standalone), `g2_no_y=True` (`18/18 sac_full` w/ A6+A9),
+        # `v2_base -> legacy_split` fallback, and `install_a11_sr63_bridge` (v2 wrap vs v2.1 native no-double-wrap).
+        h100_cap_875 = int(0.875 * int(79.15 * (2 ** 30)))
+        assert SAC.auto_select_sac_plan(L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap_875) == ("sac_full",) * L18
+        assert (
+            SAC.auto_select_sac_plan(
+                L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap_875,
+                g2_no_y=True, a6_slab=True, a6_saves_act=False, a9_comm=True,
+            )
+            == ("sac_full",) * L18
+        )
+        saved_ks = getattr(M, "ACTIVE_KERNEL_SET", "gd_joint_opt")
+        try:
+            M.ACTIVE_KERNEL_SET = "v2_base"
+            inkling_ckpt.set_mode("auto")
+            assert inkling_ckpt._resolve_plan(M, m_test.layers[0], h0_bf16, None) == ("legacy_split",) * len(m_test.layers)
+        finally:
+            M.ACTIVE_KERNEL_SET = saved_ks
+
+        mock_cg_v2 = types.SimpleNamespace(
+            _full_block_pre=lambda *a, **k: a,
+            _full_block_post=lambda *a, **k: a,
+        )
+        assert SAC.install_a11_sr63_bridge(mock_cg_v2) is True
+        assert hasattr(mock_cg_v2, "_a10_orig_full_block_pre")
+
+        def _native_v21_pre(*a, **k):
+            _ = "sr43_sac_ckpt"
+            return a
+
+        def _native_v21_post(*a, **k):
+            _ = "sr43_sac_ckpt"
+            return a
+
+        mock_cg_v21 = types.SimpleNamespace(_full_block_pre=_native_v21_pre, _full_block_post=_native_v21_post)
+        assert SAC.install_a11_sr63_bridge(mock_cg_v21) is True
+        assert mock_cg_v21._full_block_pre is _native_v21_pre and not hasattr(mock_cg_v21, "_a10_orig_full_block_pre")
+
         return {
             "a9_cb_modes": cb_counts,
             "a6_zero_ulp": True,

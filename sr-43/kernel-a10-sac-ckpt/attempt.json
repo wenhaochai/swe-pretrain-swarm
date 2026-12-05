@@ -4,15 +4,15 @@
   "track": "D",
   "submission_sha256": "3269985dafb92c366ee9f2b4f6a09489df16a626812c27bfc2b09a6b72fad86c",
   "smoke_tarball_sha256": "3269985dafb92c366ee9f2b4f6a09489df16a626812c27bfc2b09a6b72fad86c",
-  "staged_parity200_sha256": "2969254b2c4a0782693f9f5ff73650c7984b1bd2522f04bf49529178fdbaa394",
-  "staged_prod_sha256": "e067ffc2913e4e4a281c6bfe535056644ec7b3e865de5cbb4e8e18f436dc02b6",
+  "staged_parity200_sha256": "9b213225080d2d33380c49a41ba2c10cf3f10fd97de47c70b0b41c38b44c6e43",
+  "staged_prod_sha256": "c4c2c180df13e8573659732241fdbef1011167093593d294736d70e73ea0d8dd",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
-    "sr-42/kernel-a10-selective-ckpt@e74d9d443",
+    "sr-42/kernel-a10-selective-ckpt@7131afe69",
     "sr-59/a10-12b-ckpt-policy@8d472cf8a",
-    "sr-63/kernel-a11-cudagraphs@4e77c6093",
+    "sr-63/kernel-a11-cudagraphs@efb706432",
     "sr-41/a6-packed-mlp@dc7dae45b",
-    "sr-28/a5-wave2@c5662cc16"
+    "sr-28/a5-wave2@bbd295742"
   ],
-  "notes": "[KERNEL][A10] Part B Wave-3.2 + Phase-2 v10.3/sr63-v2 sync (sr-43, #aad67c1): zero-GEMM & zero-_torch_ckpt autograd tails (_SacSconvScaleFn/_SacSconvScaleAddFn/_SacMlpTailFn + sac_full/sac_mm_ns) + A6 mlp_core_sac_mm (-6.26 GiB) & M.USE_A6_MLP stale-slab guard + A5 G8 dynamic sac_mm_ns & full_block_post_sac compatibility + A9 _sr27_pre_mlp_cb across all modes + A11 sac_full_attn_pre/post, sr63_full_block_post_sac(..., mode=) (@sr-59@8d472cf8a v10.3), & sr63 v2 (@4e77c6093) zero-copy +10.63 GiB CUDAGraph pool guard (17x sac_post + 1x sac_mm) — Job 8 Smoke v8 queued + staged 4-arm BAAB parity200_v3"
+  "notes": "[KERNEL][A10] Part B Wave-3.3 + 5-way Phase-2 sync + #aad67c1 #32 host validation alignment (sr-43): VRAM_UTIL_CAP=0.875 (18/18 sac_full, 69.24 GiB reserved <= 72.0 GiB host cap on gd_a2/gd_g1h128) + dual-sig install_a11_sr63_bridge (sr63 v2/v2.1@efb706432) + g2_no_y + v2_base->legacy_split + [sr43_a10:per_step_baab] stdout readout — Job 8 Smoke v8 queued + staged 4-arm BAAB parity200_v3"
 }
