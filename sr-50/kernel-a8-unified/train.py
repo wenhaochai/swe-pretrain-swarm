@@ -574,7 +574,7 @@ def main():
                 if hasattr(torch._inductor.config, "cpp_cache_precompile_headers"):
                     torch._inductor.config.cpp_cache_precompile_headers = False
             torch._dynamo.config.cache_size_limit = max(
-                128, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
+                256, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
             )
             if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
                 torch._dynamo.config.accumulated_cache_size_limit = max(

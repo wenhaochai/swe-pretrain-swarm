@@ -15,7 +15,7 @@
   "smoke_archive": "/workspace/sr50-kernel-a8-unified-smoke-v8.tar.gz",
   "smoke_sha256": "efbd84020ce2b75633f3130280a0d8be40ab025abce61fa190be92fb55dff2e3",
   "staged_200step_archive": "/workspace/sr50-kernel-a8-unified-200step-v8.tar.gz",
-  "staged_200step_sha256": "ef988ffd227201a4c87aae55dc733e38582665d8f42f9285706e75f38a84c22b",
+  "staged_200step_sha256": "866a18699fd2ab0766af31eb63421d75713507c128f6d3d4137d8746963a05d8",
   "prod_dropin_dir": "sr-50/kernel-a8-unified/prod",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
