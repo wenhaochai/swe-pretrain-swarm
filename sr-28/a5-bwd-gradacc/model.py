@@ -475,14 +475,20 @@ def resolve_tokenizer_path(*extra_candidates) -> str:
 # Norms, Activations & Document Indexing (Inkling 2 Mini)
 # ==============================================================================
 def rms_norm(x: torch.Tensor, w: torch.Tensor, eps: float) -> torch.Tensor:
+    if A5_EAGER_RMS and _IAR2 is not None and x.ndim == 2 and not torch.compiler.is_compiling():
+        return _IAR2.rms_norm_bf16(x, w, eps, x.dtype)
     return F.rms_norm(x.float(), (x.shape[-1],), weight=w.float(), eps=eps).to(x.dtype)
 
 
 def rms_norm_f32(x: torch.Tensor, w: torch.Tensor, eps: float) -> torch.Tensor:
+    if A5_EAGER_RMS and _IAR2 is not None and x.ndim == 2 and not torch.compiler.is_compiling():
+        return _IAR2.rms_norm_bf16(x, w, eps, torch.float32)
     return F.rms_norm(x.float(), (x.shape[-1],), weight=w.float(), eps=eps)
 
 
 def unweighted_rms_norm_f32(x: torch.Tensor, eps: float) -> torch.Tensor:
+    if A5_EAGER_RMS and _IAR2 is not None and x.ndim == 2 and not torch.compiler.is_compiling():
+        return _IAR2.unweighted_rms_norm_bf16(x, eps, torch.float32)
     return F.rms_norm(x.float(), (x.shape[-1],), eps=eps)
 
 
@@ -716,7 +722,7 @@ configure_kernel_set("auto")
 # Block Attention Residuals, Cross-Pass Message Gates & Inkling2Mini Trunk
 # ==============================================================================
 def _block_attn_res_impl(normed_blocks: list, partial: torch.Tensor, query: torch.Tensor, eps: float):
-    p_norm = unweighted_rms_norm_f32(partial, eps)
+    p_norm = F.rms_norm(partial.float(), (partial.shape[-1],), eps=eps)
     D = p_norm.shape[-1]
     scale = D ** -0.5
     states = [*normed_blocks, p_norm]
@@ -1001,6 +1007,7 @@ def _mlp_normed_sconv_res(
     )).to(out_dtype)
 
 
+A5_EAGER_RMS = True
 G2_EPILOGUE = True
 G8_ACCUM = True
 _G8_LIVE = False

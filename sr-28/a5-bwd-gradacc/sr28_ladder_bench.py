@@ -48,10 +48,11 @@ OFFICIAL_LADDER = (
 
 
 def set_a5_mode(enabled: bool) -> None:
-    """Switches `model.py` (`_IAR2`, `_BLOCK_AR`, `G2_EPILOGUE`, `G8_ACCUM`) between stock `gd_g1` and `A5 Part A`."""
+    """Switches `model.py` (`_IAR2`, `_BLOCK_AR`, `A5_EAGER_RMS`, `G2_EPILOGUE`, `G8_ACCUM`) between stock `gd_g1` and `A5 Part A`."""
     iar = A5_IAR2 if enabled else STOCK_IAR2
     M._IAR2 = iar
     M._BLOCK_AR = iar.block_attn_res if iar is not None else M._block_attn_res_impl
+    M.A5_EAGER_RMS = bool(enabled)
     M.G2_EPILOGUE = bool(enabled)
     M.G8_ACCUM = bool(enabled)
 
@@ -98,7 +99,23 @@ def _cuda_median_ms(fn, warmup: int = 8, reps: int = 25, is_cuda: bool = True) -
 
 
 def run_gpu_sm90_unit_tests(device: torch.device) -> dict:
-    """Gate 12(a)/(d) SM90 unit tests + isolated per-microbatch `STOCK_IAR2` vs `A5_IAR2` kernel timings."""
+    """Gate 12(a)/(d) SM90 unit tests + isolated per-microbatch `STOCK_IAR2` vs `A5_IAR2` kernel timings.
+
+    Temporarily disables CUDA TF32 matmuls so PyTorch FP32 reference `F.linear` in `_block_attn_res_impl`
+    computes true IEEE-754 FP32 rather than 10-bit-mantissa TF32.
+    """
+    prev_matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
+    prev_cudnn_tf32 = torch.backends.cudnn.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    try:
+        return _run_gpu_sm90_unit_tests_inner(device)
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = prev_matmul_tf32
+        torch.backends.cudnn.allow_tf32 = prev_cudnn_tf32
+
+
+def _run_gpu_sm90_unit_tests_inner(device: torch.device) -> dict:
     g = torch.Generator(device=device).manual_seed(20261204)
     eps = 1e-6
     N_u = 9 if device.type != "cuda" else 513  # non-multiple of CTA chunk to exercise tail rows
