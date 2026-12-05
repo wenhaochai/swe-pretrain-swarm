@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "9ab4fcbf654ce96efbc4de3c45cc50b235c04a679126c2c72727101ca038302c",
+  "builds_on": [
+    "sr-72/wip@d7babd78e"
+  ],
+  "notes": "[EPOCH] A1 s0 unchanged from /shared/epoch/epoch_A1_s0.tar.gz (sr-72/wip@d7babd78e): Stage A Arm A1 seed 0 (`FRAC=0.1`, `EP_PASSES=1`, `seed=0`, ~12,034 steps, 3h slot \u2014 host-confirmed lane swap `#19`)"
+}
