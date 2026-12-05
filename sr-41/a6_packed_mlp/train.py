@@ -516,6 +516,7 @@ def main():
                             _is_smoke_env = bool(json.load(_bf).get("smoke", False))
                     except Exception:
                         pass
+            _bench_all4 = _is_smoke_env or (bool(args.a6_bench) and os.environ.get("NANOTB_PREFLIGHT_STEPS") is None)
             sr39_mod = getattr(M, "_SR39_FWD", None)
             if sr39_mod is not None and _is_smoke_env:
                 sr39_mod.PICK_REPS = 6
@@ -525,7 +526,7 @@ def main():
                     try:
                         fwd39_shapes = (
                             [(65536, 512, 576), (65536, 768, 2688), (32768, 1024, 3328), (32768, 2048, 5696)]
-                            if _is_smoke_env
+                            if _bench_all4
                             else [(N_micro, int(args.hidden), int(args.inter))]
                         )
                         ch39, ln39 = sr39_mod.select_fwd_impl(
@@ -557,7 +558,7 @@ def main():
                     try:
                         bwd40_shapes = (
                             [(65536, 512, 576), (65536, 768, 2688), (32768, 1024, 3328), (32768, 2048, 5696)]
-                            if _is_smoke_env
+                            if _bench_all4
                             else [(N_micro, int(args.hidden), int(args.inter))]
                         )
                         ch40, ln40 = sr40_mod.select_bwd_impl(
@@ -587,7 +588,8 @@ def main():
                         _is_smoke_run = bool(json.load(_bf).get("smoke", False))
                 except Exception:
                     pass
-        if _is_smoke_run and device.type == "cuda":
+        _run_cuda_unit_suite = _is_smoke_run or (bool(args.a6_bench) and os.environ.get("NANOTB_PREFLIGHT_STEPS") is None)
+        if _run_cuda_unit_suite and device.type == "cuda":
             smoke_err = [None]
             if rank == 0:
                 try:
@@ -603,6 +605,10 @@ def main():
                 dist.broadcast_object_list(smoke_err, src=0)
             if smoke_err[0] is not None:
                 raise RuntimeError(f"run_cuda_smoke_suite failed on rank 0:\n{smoke_err[0]}")
+            torch._dynamo.reset()
+            if hasattr(M, "_A6_MLP") and M._A6_MLP is not None and hasattr(M._A6_MLP, "_PTR_TO_PACKED"):
+                M._A6_MLP._PTR_TO_PACKED.clear()
+            gc.collect()
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
         if args.compile and device.type == "cuda":
