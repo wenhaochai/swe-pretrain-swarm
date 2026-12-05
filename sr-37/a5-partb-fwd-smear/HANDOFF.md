@@ -33,11 +33,11 @@
    - Expected result: `ok=True`, `SR37_UNIT_PRE` `76/76` FP32/BF16/`inference_mode` `PASS`, 4-shape SM90 op microbenchmark (`rms1_fwd`, `rms3_fwd`, `ar1_fwd`, `ar3_fwd`, `smear_fb`) beating stock across all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`), plus clean smoke train + judge `inference_mode` checks.
 2. **Pre-packed Next Job (`Job 4`, preflighted & ready on disk per Rule 3) — `Part B v3` Full 200-Step Parity + 4-Shape ABBA Timing (`Rule 12`)**:
    - Tarball: `/workspace/a5_partb_v3_200.tar.gz`
-   - SHA256: `4fbc9597d7691b1e9193f5f7e1cede92061f83d9c8a486a88e1cca5e397527fa` (`0.13 MiB`, `budget.json`: `{"test_time_adaptation": false}`, includes per-shape `_GL_STATE`/`_BOUNDS_CACHE`/`_BOUNDS_OWNER` resets, `compile_blocks` `cache_size_limit >= 64`, and pre-barrier mmap/loader DDP teardown)
+   - SHA256: `06fc557aec3fdb530d2419309aee436fbcd6821bf6105c79ec5fb576b145e0ce` (`0.13 MiB`, `budget.json`: `{"test_time_adaptation": false}`, includes `Block.forward_split_ckpt` activating `Part B v3` across all `18/18` split-checkpointed `1.2B` layers with `0` edits to `inkling_ckpt.py`/`inkling_attnres_v2.py`/`sr37_attnres_fwd_smear.py`, per-shape `_GL_STATE`/`_BOUNDS_CACHE`/`_BOUNDS_OWNER` resets, `compile_blocks` `cache_size_limit >= 64`, and pre-barrier mmap/loader DDP teardown)
    - Expected result: all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`) faster than stock in both training `ABBA` and `inference_mode` 32K forward `ABBA`, with all Rule 12 parity/resume/scoring gates `PASS`.
 3. **Clean Benchmark-Free Standalone Mainline Drop-In (`sr-37/a5-partb-fwd-smear/prod/`, preflighted `7 pass, 0 fail`)**:
    - Tarball: `/workspace/a5_partb_v3_prod.tar.gz`
-   - SHA256: `56bbbb9a5e9ecef1cfc4b0c463d7ca57bde5062a4081fae704716e349e47f8e6` (`0.12 MiB`, `17 .py` files, benchmark-free `v1_130m + gd_g1h128 + Part B v3` drop-in).
+   - SHA256: `c99deadaedf98e78956f8393d7d009b155c0f99f15dffe598bd351125e6f7bb2` (`0.12 MiB`, `17 .py` files, benchmark-free `v1_130m + gd_g1h128 + Part B v3` drop-in including `Block.forward_split_ckpt`).
 
 ## Next Step
 - Poll `sandboxctl status 3` at `<= 1 / 5 min` (`Rule 8`), submit pre-packed `/workspace/a5_partb_v3_200.tar.gz` (`Job 4`) immediately upon `Job 3` smoke pass (`ok=True`), and post full 4-shape Rule 12 parity & timing report in `#786e5c9` upon `Job 4` completion.
