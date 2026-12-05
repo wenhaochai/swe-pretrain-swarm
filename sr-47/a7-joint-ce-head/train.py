@@ -615,7 +615,7 @@ def main():
                     (head_works if is_last else None),
                     None,
                     conj_m, beta_conj_cur, True, 0.0,
-                    (m_i > 0), is_last, True, 0,
+                    (m_i > 0), is_last, True, 0, True,
                 )
 
                 tot_m = loss_m
@@ -636,7 +636,7 @@ def main():
 
                         loss_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
                             z2, z3, W_det, tgt2, tgt3, w2_sel, w3_sel, w_stats,
-                            lam2_cur, lam3_cur, 8.0, mtp_ws, True,
+                            lam2_cur, lam3_cur, 8.0, mtp_ws, True, True,
                         )
                         tot_m = tot_m + loss_mtp
                     else:

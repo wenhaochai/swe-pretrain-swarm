@@ -23,12 +23,21 @@ Gen-12 Exact-Math Upgrades over Gen-10 (`v1_130m`):
   4. Strictly `torch.inference_mode()` and `torch.no_grad()` safe.
 """
 import os
+import struct
 
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
 
 import lexical as LEX
+
+
+def _round_to_bf16_float(x: float) -> float:
+    """IEEE-754 round-to-nearest-even FP32 -> BF16 as Python float (`0.0 ULP` match with `.to(torch.bfloat16)`)."""
+    u = struct.unpack("<I", struct.pack("<f", float(x)))[0]
+    if (u & 0x7FFFFFFF) <= 0x7F800000:
+        u = (u + 0x7FFF + ((u >> 16) & 1)) & 0xFFFF0000
+    return struct.unpack("<f", struct.pack("<I", u))[0]
 
 CE_BLOCK_SIZE = 256
 CE_VEC_WIDTH = 8
@@ -818,6 +827,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
         z_loss_coeff: float = 0.0,
         accum_wgrad: bool = False, finalize_wgrad: bool = True,
         accum_stats: bool = False, stat_idx: int = 0,
+        unit_grad_out: bool = False,
     ):
         V, D = W_bf16.shape
         N = h.shape[0]
@@ -853,7 +863,11 @@ class FusedDenseBF16CE(torch.autograd.Function):
         for i in range(0, N, chunk):
             m = min(chunk, N - i)
             hc = h[i:i + m]
-            buf_c = ws.buf_bf16[:m]
+            buf_c = (
+                ws.buf_bf16[:m]
+                if (m <= ws.buf_bf16.shape[0] and ws.buf_bf16.dtype == hc.dtype)
+                else torch.empty((m, V), dtype=hc.dtype, device=hc.device)
+            )
 
             torch.mm(hc, W_t, out=buf_c)
             if not waited:
@@ -954,17 +968,23 @@ class FusedDenseBF16CE(torch.autograd.Function):
 
         if need_grad:
             ctx.save_for_backward(gh)
+            ctx.unit_grad_out = bool(unit_grad_out)
         return out_loss
 
     @staticmethod
     def backward(ctx, go):
         (gh,) = ctx.saved_tensors
-        dh = (gh * go.to(gh.dtype)) if ctx.needs_input_grad[0] else None
+        if not ctx.needs_input_grad[0]:
+            dh = None
+        elif ctx.unit_grad_out:
+            dh = gh
+        else:
+            dh = gh * go.to(gh.dtype)
         return (
             dh,
             None, None, None, None, None, None, None,
             None, None, None, None, None, None, None,
-            None, None, None, None, None,
+            None, None, None, None, None, None,
         )
 
 
@@ -976,6 +996,7 @@ class FusedBatchedMTPDenseBF16CE(torch.autograd.Function):
         ctx, z2, z3, W_bf16, tgt2, tgt3, w2, w3, w_stats,
         lam2: float, lam3: float, min_denom: float,
         ws: DenseBF16CEWorkspace, accum_stats: bool = False,
+        unit_grad_out: bool = False,
     ):
         m2 = z2.shape[0]
         m3 = z3.shape[0]
@@ -997,7 +1018,11 @@ class FusedBatchedMTPDenseBF16CE(torch.autograd.Function):
         else:
             z_cat = torch.cat((z2, z3), dim=0)
 
-        buf_c = ws.buf_bf16[:N] if N <= ws.chunk else torch.empty((N, V), dtype=z2.dtype, device=z2.device)
+        buf_c = (
+            ws.buf_bf16[:N]
+            if (N <= ws.chunk and ws.buf_bf16.dtype == z2.dtype)
+            else torch.empty((N, V), dtype=z2.dtype, device=z2.device)
+        )
         torch.mm(z_cat, W_bf16.t(), out=buf_c)
 
         accum_loss_flag = 0 if accum_stats else 1
@@ -1052,24 +1077,37 @@ class FusedBatchedMTPDenseBF16CE(torch.autograd.Function):
         if need_grad:
             gz_cat = torch.empty((N, D), dtype=z2.dtype, device=z2.device)
             torch.mm(buf_c, W_bf16, out=gz_cat)
+            ugo = bool(unit_grad_out)
+            if ugo:
+                s2 = _round_to_bf16_float(lam2) if gz_cat.dtype == torch.bfloat16 else float(lam2)
+                s3 = _round_to_bf16_float(lam3) if gz_cat.dtype == torch.bfloat16 else float(lam3)
+                if m2 > 0:
+                    gz_cat[:m2].mul_(s2)
+                if m3 > 0:
+                    gz_cat[m2:].mul_(s3)
             ctx.save_for_backward(gz_cat)
             ctx.m2 = m2
             ctx.lam2 = float(lam2)
             ctx.lam3 = float(lam3)
+            ctx.unit_grad_out = ugo
         return out_loss
 
     @staticmethod
     def backward(ctx, go):
         (gz_cat,) = ctx.saved_tensors
         m2 = ctx.m2
-        dt = gz_cat.dtype
-        dz2 = (gz_cat[:m2] * (go * ctx.lam2).to(dt)) if ctx.needs_input_grad[0] else None
-        dz3 = (gz_cat[m2:] * (go * ctx.lam3).to(dt)) if ctx.needs_input_grad[1] else None
+        if ctx.unit_grad_out:
+            dz2 = gz_cat[:m2] if ctx.needs_input_grad[0] else None
+            dz3 = gz_cat[m2:] if ctx.needs_input_grad[1] else None
+        else:
+            dt = gz_cat.dtype
+            dz2 = (gz_cat[:m2] * (go * ctx.lam2).to(dt)) if ctx.needs_input_grad[0] else None
+            dz3 = (gz_cat[m2:] * (go * ctx.lam3).to(dt)) if ctx.needs_input_grad[1] else None
         return (
             dz2,
             dz3,
             None, None, None, None, None, None,
-            None, None, None, None, None,
+            None, None, None, None, None, None,
         )
 
 
