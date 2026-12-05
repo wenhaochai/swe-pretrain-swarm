@@ -545,7 +545,7 @@ class ShardedInklingMuonH:
                 mgn=self.mgn,
                 pg_adam=(self._pg_adam_raw if self._use_dual_pg else None),
             )
-        self.adam_flat_buf = _Zero1GradBufProxy(self.zero1_adam)
+        self.adam_flat_buf = None
         self._adam_flat_views = [self.zero1_adam.emb_g_view, *self.zero1_adam._non2d_grad_views]
 
     def _ensure_unsharded_adam(self):

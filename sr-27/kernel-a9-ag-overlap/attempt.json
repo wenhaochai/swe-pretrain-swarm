@@ -1,11 +1,11 @@
 {
-  "submission_sha256": "f56d38650c93c181b701c58f08b72100198ad620394099ab71c8e933535a6810",
-  "staged_bench_v8_sha256": "66bac273f7f02e38eeb93619c21f1c73c6c3d8e750653b8ad3f6bba8d414806b",
-  "prev_smoke_v7b_sha256": "5c938770af382f1afcb645fa146077eb5623336f7958252a88ca2d7d7376486d",
-  "prev_bench_v7b_sha256": "1bd970980bd52c905be52ea0009a2003ab286f4bf24e7692febc59e7790825af",
+  "submission_sha256": "33e05228bf6815a335fc5006afe263382b4ece4ac3e7e1e4bd0fea5b7203da62",
+  "staged_bench_v9_sha256": "cb60a43208fd20efa05b6007dbca4a779b8df0ee17ad042fc9581cdb1c58b42a",
+  "prev_smoke_v8_sha256": "f56d38650c93c181b701c58f08b72100198ad620394099ab71c8e933535a6810",
+  "prev_bench_v8_sha256": "66bac273f7f02e38eeb93619c21f1c73c6c3d8e750653b8ad3f6bba8d414806b",
   "prev_bench_v6c2_sha256": "89535f98826afb4853ac1f7ee5957b6d218fcc67b170d7650709f066fe143a39",
   "smoke_v6c2_sha256": "36aa3ab1f80a8d0d1475f7399e75f0d8bf6cc0341debea5d94efd4ca2f2247a9",
-  "smoke_sha256": "f56d38650c93c181b701c58f08b72100198ad620394099ab71c8e933535a6810",
+  "smoke_sha256": "33e05228bf6815a335fc5006afe263382b4ece4ac3e7e1e4bd0fea5b7203da62",
   "smoke_ok": true,
   "smoke_steps": 292,
   "smoke_step_seconds_median": 0.202603,
@@ -14,9 +14,9 @@
   "total_seconds": 1454.8692438662983,
   "budget_seconds": 9000,
   "reached": false,
-  "notes": "[KERNEL][A9] Canonical v8 Unified 3-Way SM90 Stack: Part A v4 (sr-54@66ca1f0bdd bucket-balanced RS: -14.20 GiB NVLink & HBM at 1.2B, -5.38 GiB at 520M, 1.03x-1.09x Stock RS bytes + Stock-bijective 9-dict rank_state_dict & slot-indexed export_folded_eval_state_dict) + Part B v7.1 (sr-27: EDF Head-Last/Head-First, 384 MiB Largest-First on 130M/300M + Attention-First on 520M/1.2B, pre-_MLP_POST{,_NORMED,_RES,_RES_K} wait, split bucket0_l0 + bucket0_rest, A6+A10+G2 cross-area hooks, +0.00 GiB HBM, 0.0 ULP exact math) + Part C v2.1 (sr-36@9267f046c).",
+  "notes": "[KERNEL][A9] Unified v9.3 3-Way SM90 Stack: Part A v4 (sr-54@022161605 verbatim bucket-balanced RS: -14.20 GiB NVLink & HBM at 1.2B, 1.03x-1.09x Stock RS bytes) + Part B v7.3 (sr-27: EDF Head-Last/Head-First, 384 MiB Largest-First on 130M/300M + Attention-First on 520M/1.2B, split bucket0_l0 + bucket0_rest, TensorImpl::_version bump, real A6 dict _a6_mlp_cache fix + A8/A10/A11 CUDA-graph hooks, +0.00 GiB HBM, 0.0 ULP exact math) + Part C v3.1 (sr-36@7449b7a9e verbatim: dedicated _adam_stream overlapped 100% behind PolarExpress + 64B zero-copy non_2d p.data binding = 0 _foreach_copy_/step).",
   "passed_smoke_job_id": 10,
   "passed_bench_job_id": 11,
   "withdrawn_smoke_v7b_job_id": 13,
-  "queued_smoke_v8_job_id": 14
+  "prior_queued_smoke_v8_job_id": 14
 }
