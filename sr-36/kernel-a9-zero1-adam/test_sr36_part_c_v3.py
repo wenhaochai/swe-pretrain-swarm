@@ -249,6 +249,8 @@ def _worker(rank: int, world: int, store_path: str):
             rs_overlap=True, ag_overlap=True, zero1_adam=True, rs_layers_per_bucket=2, rs_bucket_balance=True,
         )
         opt_abc.warmup_compiled_helpers()
+        ver_emb_0 = int(m_abc.embed.weight._version)
+        ver_n2d_0 = [int(p._version) for p in opt_abc.zero1_adam.non_2d]
 
         step1_fp32_diff = 0.0
         max_adam_fp32_diff = 0.0
@@ -277,6 +279,9 @@ def _worker(rank: int, world: int, store_path: str):
         assert max_adam_fp32_diff <= 5e-6, f"max_adam_fp32_diff={max_adam_fp32_diff}"
         assert max_muon_fp32_diff <= 5e-6, f"max_muon_fp32_diff={max_muon_fp32_diff}"
         assert max_stat_diff <= 5e-6, f"max_stat_diff={max_stat_diff}"
+        assert int(m_abc.embed.weight._version) >= ver_emb_0 + 4, f"emb ver {m_abc.embed.weight._version} vs {ver_emb_0}"
+        for p_n2d, v0 in zip(opt_abc.zero1_adam.non_2d, ver_n2d_0):
+            assert int(p_n2d._version) >= v0 + 4, f"non_2d ver {p_n2d._version} vs {v0}"
 
         # 2. 3-way `rank_state_dict() <-> load_rank_state_dict()` cross-compatibility (`v1->abc`, `abc->v1`, `abc->abc`)
         rsd_ref = opt_ref.rank_state_dict()
