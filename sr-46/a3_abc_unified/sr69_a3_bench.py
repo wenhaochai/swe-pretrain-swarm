@@ -276,7 +276,7 @@ def run_bench(rank: int, world: int, device: torch.device) -> list[dict]:
         F.InklingAttnFused.A3_PARTC_BWD = True
         F.InklingAttnFused.A3_BWD_EMPTY = True
         _SR20.ENABLE_SR20_A3 = True
-        _SR20.ENABLE_FULL_QSR_FUSE = True
+        _SR20.ENABLE_FULL_QSR_FUSE = False
         F._BOUNDS_CACHE.clear()
         F._BOUNDS_OWNER = (None, None, -1, -1)
         F._GL_STATE.clear()

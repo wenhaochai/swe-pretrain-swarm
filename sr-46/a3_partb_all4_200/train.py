@@ -27,6 +27,7 @@ os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -423,7 +424,7 @@ def main():
             and os.environ.get("NANOTB_SMOKE") != "1"
             and int(args.seq_len) >= 32768
         ):
-            preclock_max_wall_s = max(600.0, float(os.environ.get("NANOTB_JOB_SECONDS") or 10800.0) - 1200.0)
+            preclock_max_wall_s = max(600.0, float(os.environ.get("NANOTB_JOB_SECONDS") or 9000.0) - 1200.0)
             parity_200_recs = a3_parity_200.run_preclock_suite(
                 steps=int(A3_PARITY_STEPS),
                 t_proc0=t_proc0,
@@ -453,13 +454,17 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [{}, []]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln]
+                    except Exception:
+                        traceback.print_exc()
+                        obj = [{}, []]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
-                sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
+                sconv_bwd_choice, sconv_bwd_lines = obj[0] or {}, obj[1] or []
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
                 if rank == 0:

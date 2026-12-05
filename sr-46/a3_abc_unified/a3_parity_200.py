@@ -47,6 +47,7 @@ _SCONV_CACHE: dict[tuple[int, tuple[int, ...]], dict] = {}
 SUITE_MODES = [
     # (mode_name, far_inplace, partb_fused, partc_on, reset_compile)
     ("g1_base", False, False, False, True),
+    ("part_ab", True, True, False, False),
     ("part_abc", True, True, True, False),
 ]
 
@@ -62,6 +63,9 @@ def set_a3_mode(far_inplace: bool, partb_fused: bool, partc_on: bool = True) -> 
     _SR20.ENABLE_FULL_QSR_FUSE = False
     F_attn._BOUNDS_CACHE.clear()
     F_attn._BOUNDS_OWNER = (None, None, -1, -1)
+    _SR20._FWD_PLAN_CACHE.clear()
+    _SR20._BWD_PLAN_CACHE.clear()
+    _SR20._BWD_SCRATCH.clear()
 
 
 def ensure_sconv_impl(hidden: int, kv_heads: int, head_dim: int, N_micro: int, rank: int, world: int, device: torch.device) -> dict:
@@ -71,13 +75,17 @@ def ensure_sconv_impl(hidden: int, kv_heads: int, head_dim: int, N_micro: int, r
     cs_list = tuple(sorted({int(hidden), int(kv_heads) * int(head_dim)}))
     key = (int(N_micro), cs_list)
     if key not in _SCONV_CACHE:
-        obj = [None]
+        obj = [{}]
         if rank == 0:
-            ch, _ = inkling_static_sconv.select_bwd_impl(device, list(cs_list), N=N_micro, iters=20)
-            obj = [ch]
+            try:
+                ch, _ = inkling_static_sconv.select_bwd_impl(device, list(cs_list), N=N_micro, iters=20)
+                obj = [ch]
+            except Exception:
+                traceback.print_exc()
+                obj = [{}]
         if world > 1:
             dist.broadcast_object_list(obj, src=0)
-        _SCONV_CACHE[key] = obj[0]
+        _SCONV_CACHE[key] = obj[0] or {}
         torch.cuda.empty_cache()
     inkling_static_sconv.BWD_IMPL.clear()
     inkling_static_sconv.BWD_IMPL.update(_SCONV_CACHE[key])
@@ -471,8 +479,8 @@ def run_trial(
         warm_loader.stop()
         run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
         torch.cuda.synchronize()
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
         del init_sd, init_mtp_sd, b_ids, b_cats
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
@@ -536,6 +544,7 @@ def run_trial(
     del losses_gpu, losses_vec, ms_vec, mem_vec
     del ce_ws, mtp_ws, gW_acc, mtp_opt, mtp_mod, mtp_params, mtp_flat_buf, mtp_flat_views
     del opt, model, surf_rows_all, phi_lut_gpu
+    _SR20._BWD_SCRATCH.clear()
     gc.collect()
     if is_cuda:
         torch.cuda.empty_cache()
@@ -581,8 +590,19 @@ def run_preclock_suite(
         base_summary: dict | None = None
         parta_losses: list[float] | None = None
         parta_summary: dict | None = None
+        partab_losses: list[float] | None = None
+        partab_summary: dict | None = None
 
         for mode_name, far_ip, pb_on, pc_on, reset_c in SUITE_MODES:
+            w_flag = torch.tensor(
+                [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= max_wall_s) else 0],
+                dtype=torch.int32,
+                device=device,
+            )
+            if world > 1:
+                dist.broadcast(w_flag, src=0)
+            if bool(w_flag.item()):
+                break
             losses_avg, _ms_max, summ = run_trial(
                 size_name=size_name,
                 spec=spec,
@@ -613,8 +633,15 @@ def run_preclock_suite(
                 summ["vs_g1_base"] = compare_against_ref(base_losses, base_summary, losses_avg, summ)
                 if mode_name == "part_a":
                     parta_losses, parta_summary = losses_avg, summ
-                elif parta_losses is not None and parta_summary is not None:
-                    summ["vs_part_a"] = compare_against_ref(parta_losses, parta_summary, losses_avg, summ)
+                elif mode_name == "part_ab":
+                    partab_losses, partab_summary = losses_avg, summ
+                    if parta_losses is not None and parta_summary is not None:
+                        summ["vs_part_a"] = compare_against_ref(parta_losses, parta_summary, losses_avg, summ)
+                else:
+                    if parta_losses is not None and parta_summary is not None:
+                        summ["vs_part_a"] = compare_against_ref(parta_losses, parta_summary, losses_avg, summ)
+                    if partab_losses is not None and partab_summary is not None:
+                        summ["vs_part_ab"] = compare_against_ref(partab_losses, partab_summary, losses_avg, summ)
 
             records.append(summ)
             if rank == 0:

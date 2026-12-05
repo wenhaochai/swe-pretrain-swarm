@@ -2,7 +2,7 @@
 
 ## 1. Active GPU Submission — `Job 3` (`sr46_a3_inplace_partb_smoke`, `#f008a21`, branch `sr-46/a3-inplace-partb`)
 - **Queued GPU Job**: **`Job 3`** (`/.pumpkin/bin/sandboxctl status 3`, preserving queue age from Rule 9 swap of `Job 2`).
-  - **Tarball**: `/workspace/sr46_a3_inplace_partb_smoke.tar.gz` (`sha256=cb317cdb833a586707df0be00c6126f74ad5df9ed46fbec3a688c0ac188ee564`, `budget.json`: `{"test_time_adaptation": false, "smoke": true}`).
+  - **Tarball**: `/workspace/sr46_a3_inplace_partb_smoke.tar.gz` (`sha256=cb317cdb833a586707df0be00c6126f74ad5df9ed46fbec3a688c0ac188ee564`, `budget.json`: `{"test_time_adaptation": false, "smoke": true}`, `state="running"` at `2026-12-05T05:11:07Z`).
   - **Builds-on**: `sr-69/a3-far-inplace@73f6591c2` (`G1` `hd=64` + `G1h128` `sr53_attn_gl128`/`sr72_attn_gl2h` for `1.2B` + `@sr-69` `FAR_INPLACE` unpacked FA3 `seqused` + host `max_seqlen`).
   - **Hypothesis (Part B `sr46_a3_inplace_fusions.py`, `0 B` spills on `sm_90a` across `HD=64` & `HD=128`)**:
     1. `far_desc_cu` (`26 regs, 0 B spills`): 1-CTA fused `(cu_q, cu_k, used)` computation from `cu_seqlens` (no `far_rows` materialization).
@@ -13,11 +13,11 @@
 
 ## 2. Pre-Packed Next Tarballs Ready on Disk (Rule 4)
 1. **Immediate next GPU submission on `Job 3` completion — All-4-Shape (`130m, 300m, 520m, 1_2b`) x 3-Arm (`g1_base, part_a, part_ab`) 200-Step `seed=0` Parity + Steady-State Timing (`sr46_a3_partb_all4_200`)**:
-   - **Tarball**: `/workspace/sr46_a3_partb_all4_200.tar.gz` (`sha256=661a0b391bfde2718f2a4149576e02303a3cd7babff17792cebc842098f6cafe`, `120K`, `budget.json`: `{"test_time_adaptation": false}`).
-   - **Source**: `sr-46/a3_partb_all4_200` on `sr-46/a3-inplace-partb`.
+   - **Tarball**: `/workspace/sr46_a3_partb_all4_200.tar.gz` (`sha256=6ab783234c72af13e7eb35b96956d42e589cedce2a4511adecf977ad2617e50c`, `120K`, `budget.json`: `{"test_time_adaptation": false}`).
+   - **Source**: `sr-46/a3_partb_all4_200` on `sr-46/a3-inplace-partb` (hardened with rank-0 `try/except` around `select_bwd_impl`, direct CPU `load_state_dict`, `PYTORCH_ALLOC_CONF=expandable_segments:True`, and per-trial `max_wall_s=7800.0` guard).
    - Runs 200-step `seed=0` DDP trials across all 4 ladder geometries (`130m`, `300m`, `520m`, `1_2b`) comparing `g1_base`, `part_a`, and `part_ab` on the exact same 8xH100 node + Inductor binaries, followed by 200 clocked `130m` steps + checkpoint export + live 8-GPU judge `inference_mode` scoring.
 2. **Staged 3-Way `Part A + Part B + Part C` Unified Stack (`sr-46/a3_abc_unified`, H100-calibrated with `ENABLE_FULL_QSR_FUSE = False` + `DUAL_WIN_RATIO = 0.98, DUAL_MIN_SAVE_MS = 0.10, reps = 7`)**:
-   - **200-step tarball**: `/workspace/sr46_a3_abc_unified_200.tar.gz` (`sha256=860f21072c6cd6fd3ee407a31c7fcaed1af93a808acd3a954bf067ef7b07de32`, `127K`, `budget.json`: `{"test_time_adaptation": false}`).
-   - **Smoke + 4-shape op-bench tarball**: `/workspace/sr46_a3_abc_unified_smoke.tar.gz` (`sha256=d339821cd8bb45c1180e76b8729bac56dae2c287094f5c2b03cc87141eee2c4e`, `127K`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`).
+   - **200-step tarball (`g1_base, part_ab, part_abc` across all 4 shapes)**: `/workspace/sr46_a3_abc_unified_200.tar.gz` (`sha256=481a94a07d611c04dd58ab82480ff8642130de2d4db7b6226f65805e648b6e15`, `128K`, `budget.json`: `{"test_time_adaptation": false}`).
+   - **Smoke + 4-shape op-bench tarball**: `/workspace/sr46_a3_abc_unified_smoke.tar.gz` (`sha256=e76b653facfdf2f42b1c937de58ffdaabf16b74177303bb646c0288d4eb288ae`, `128K`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`).
    - **Composition**: Combines `@sr-69` `Part A` (`FAR_INPLACE` + `73f6591c2` `G1h128` `_dkv_kernel` `maxnreg` fix) + `@sr-46` `Part B` (`far_desc_cu`, `far_merge_inplace` with `SINGLE_SLICE`, `bwd_prep_do_delta_dsinks`, `far_inplace_grad_add_3` with `SINGLE_SLICE`) + `@sr-20` `Part C` (`sr20_full_attn_bwd.py`: `single_slice` `b1_4d` / `varlen_b1`, dual-stream `_band_bwd || _far_bwd` + `sm_margin` auto-picker, unzeroed static `_get_bwd_scratch`, host-int `max_seqlen <= rel_ext` early-out, and 16-row-aligned `full_q_sink_rel_proj` in `model.py:_full_attn_pre`), plus `_BOUNDS_CACHE` `inference_mode(False)` unwrapping across `_far_desc`, `_far_index`, and `far_desc_cu`.
    - **Offline verification**: `sm_90a` `ptxas` `0 B` spills across all 12 `SINGLE_SLICE x HD x SAVE_LSE_T` variants; `TRITON_INTERPRET=1` `sr-46/a3tests/test_abc_unified.py` (`320` attention torture checks across `g1_base, part_a, part_ab, part_ac, part_abc` + `full_q_sink_rel_proj` `fp32/bf16`) green; `preflight.py` (`train`, `grad_modes` `0.0`), `nanotb.score.run` (`causal_check` `max_diff=0.0`, `stateless_check` `max_diff=0.0`, `roundtrip_check=True`, `offsets_check=True`), and Rule 12(e) checkpoint keys/shapes across all 4 ladder shapes (`290/290/574/432` tensors) green.
