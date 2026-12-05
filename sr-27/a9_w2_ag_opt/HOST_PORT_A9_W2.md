@@ -1,0 +1,77 @@
+# Surgical Host Port Guide — Wave-2 Unified `Area A9` (`Part A v5 + Part B v8.0 + Part C v3.1`)
+
+Targeting `@nanotb-host` `#aad67c1 #37/#38` next `1.2B` switch window (`step 41,980`, `70%` segment start) on top of `gd_a2 + host sac_full + A4`.
+
+## 1. Files Touched & Checksums (`0` Edits to `model.py`, `inkling_ckpt.py`, or `A4`)
+
+| File | Action | SHA-256 (`sr-27/a9_w2_ag_opt/a9_ladder_dropin/`) | Owner |
+|---|---|---|---|
+| `sr54_comm_rs.py` | Add standalone module | `23259517180352bdf8bed09780d216de0d6d3b979d49e1bff269915f64add2a9` | `sr-54` (`Part A v5`: bucket-balanced `-14.20 GiB` RS + fused scatter-norm) |
+| `sr27_comm_ag.py` | Add standalone module | `cfd42b4f877ee3ad1d482511d647593f5baaa19349e500f547184080d201c985` | `sr-27` (`Part B v8.0`: 2-stage zero-alloc `split_b0_ag` + EDF `Head-Last` + `0`-edit host `sac_full` hooks) |
+| `sr36_zero1_adam.py` | Add standalone module | `b8c483000411a12cbbd7f0c554430f9daaf2cb91fc4e49455f1c9133c51fcc47` | `sr-36` (`Part C v3.1`: `_adam_stream` ZeRO-1 AdamW overlapped behind Stage-0 `PolarExpress`) |
+| `optim_zero1.py` | Update existing module | `7116bd62e641b01b4a5a635d7f20b5505f8d64cb7275730ccfe50dd0ab148a94` | `sr-54` (`ShardedInklingMuonH` A9 integration + `pg_ctrl` async AR + `LEX._DIRECT_EMBED_STATE` guard) |
+| `model.py` | **`0` lines changed** | Untouched | — |
+| `inkling_ckpt.py` / host `sac_full` | **`0` lines changed** | Untouched | — |
+| `A4` (`inkling_static_sconv.py`, `inkling_sconv.py`, `sr35_static_sconv_kv.py`) | **`0` lines changed** | Untouched | — |
+
+## 2. Host Review Invariants (`#8ed854e #32`, `#dbc99fe #25`, `#aad67c1 #37/#38`)
+
+1. **Zero Import-Time Side Effects**: Importing `sr54_comm_rs`, `sr27_comm_ag`, `sr36_zero1_adam`, and `optim_zero1` mutates `0` `os.environ` keys, `0` `torch._dynamo.config` attributes, `0` `torch.library` custom ops, and `0` global kernel-set flags (`python3 -I` `ENV_DIFF == {}`).
+2. **100% Deterministic Collectives & Kernels (`0` Atomics)**: Zero `tl.atomic_*` or CUDA atomic instructions anywhere in `sr54_comm_rs.py`, `sr27_comm_ag.py`, `sr36_zero1_adam.py`, or `optim_zero1.py`. Does not widen the live FA3 rerun spread.
+3. **Bijective Live Checkpoint Hot-Swap at `step 41,980`**: `opt.rank_state_dict()` and `opt.load_rank_state_dict()` permute all 9 Muon state dicts (`P_sh`, `pn_init`, `buf_sh`, `v_bufs`, `w_act_tot`, `swa_P_sh`, `swa_late_P_sh`, `ema_fast_P_sh`, `ema_slow_P_sh`) bijectively between canonical Stock slots and bucket-balanced A9 slots (`_canonicalize_b0_w_act_if_needed()` lazily restores `w_act_tot[key0]` in-place before any checkpoint read), and scatter/gather Adam FP32 shards cleanly.
+4. **Why `Part B v8.0` Works With Host's Own `sac_full` Port Without Touching Host `sac_full`**:
+   - Layer-0 entry (`blk0_entry`) is hooked on `M.grad_ckpt` (`getattr(fn, "_sr27_ag_cb", None)`), so any `M.grad_ckpt(blk, ...)` dispatch to host `sac_full` triggers `blk0_entry` (`b2 + b1` wait/unpack + `b0_L0` 1/7 `AllGather` wait & 3-matrix Layer-0 MLP unpack + `b0_rest` 6/7 `AllGather` launch).
+   - Layer-0 pre-MLP (`blk0_pre_mlp`) is post-hooked on `M._IAR2.block_attn_res_rms_norm` and `M._BLOCK_AR` keyed by `query is blk0.mlp_res_query` (the exact norm immediately preceding Layer-0's `gate_proj`/`up_proj` GEMMs in `sac_full`), joining `_ev_b0_l0_ready` right before Layer-0's MLP GEMMs while `b0_rest` (`6/7`) overlaps with Layer-0 MLP.
+   - *(Optional 2-line explicit hook if host `sac_full` bypasses both `M._IAR2.block_attn_res_rms_norm` and `M._BLOCK_AR`)*: right before Layer-0's `gate_proj` GEMM, call `cb = getattr(blk.gate_proj.weight, "_sr27_pre_mlp_cb", None); cb and cb()`.
+
+## 3. Minimal 4-Site Diff in `train_ot_ink.py` / `train.py`
+
+1. **Startup CUDA kernel self-check** (once after `torch.cuda.set_device`, before training):
+   ```python
+   sr54_comm_rs.verify_bucket_pack_cuda(device)
+   sr27_comm_ag.verify_sr27_cuda(device)
+   ```
+   *(Note: on unsynchronized `train_ot_ink.py` steps without per-step `nanotb.clock.stop()`, leave `opt._ag_engine.step_has_sync_barrier = False` (default) so `1.2B` & `520M` automatically run **`Attention-First` + `split_b0_ag` (`7.00x` smaller `b0_L0` `AllGather`) + `Head-Last`**.)*
+
+2. **Control-plane `w_stats` async AllReduce on `opt.pg_ctrl`** (avoids queuing behind Muon `WORLD` collectives):
+   ```python
+   w_work = (
+       dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, group=getattr(opt, "pg_ctrl", None), async_op=True)
+       if world > 1 else None
+   )
+   ```
+
+3. **Sample `W_det = opt.head_act.detach()` after microbatch-0 `model.hidden(...)`** (so `Head-Last` `_ev_head_ready` is already joined by `model.hidden`'s exit hook; or call `opt.wait_head_ready()` if sampling earlier) and **arm backward RS on `is_last`**:
+   ```python
+   W_det = None
+   for m in range(n_micro):
+       is_last = (m == n_micro - 1)
+       ...
+       h = model.hidden(ids_1d, cu, mx)
+       if mtp_active and W_det is None:
+           W_det = opt.head_act.detach()
+       ...
+       if is_last:
+           opt.begin_backward_comm()
+       tot_m.backward()
+   ```
+
+4. **Route `mtp_flat_buf` AllReduce through `opt.step(..., aux_ar_buf=...)` (`pg_ctrl`) & call `opt.close()` at teardown**:
+   ```python
+   aux_ar_buf = None
+   mtp_work = None
+   if mtp_active and world > 1:
+       ...
+       if getattr(opt, "use_rs_overlap", False) or getattr(opt, "use_dual_pg", False):
+           aux_ar_buf = mtp_flat_buf
+       else:
+           mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
+   st = opt.step(..., aux_ar_buf=aux_ar_buf)
+   ```
+   And before `dist.destroy_process_group()` (outside `finally:`): `opt.close()`.
+
+## 4. In-Process `ABBA` Toggle (`set_a9_all`)
+
+`ShardedInklingMuonH` supports live zero-restart toggling on a live model/optimizer (`sr-27/a9_w2_ag_opt/live12b_a4_bench/sr27_live12b_a4_bench.py::set_a9_all`):
+- **A9 OFF (`Stock`)**: `opt.set_a9_mode(rs_overlap=False, ag_overlap=False); opt.set_zero1_adam_mode(False)`
+- **A9 Wave-2 ON (`Part A v5 + Part B v8.0 + Part C v3.1`)**: `opt.set_a9_mode(rs_overlap=True, ag_overlap=True, w2_fused_scatter=True); opt.set_zero1_adam_mode(True)`
