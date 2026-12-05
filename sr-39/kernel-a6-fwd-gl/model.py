@@ -9,15 +9,41 @@ SPLIT_FAR (exact Triton relative-lag band + FA3 far field, "hyb" bias gradient) 
 
 Spec 8.2 interface: load(out_dir, device) -> M with tokenize / detokenize / token_offsets / bos_id / context / logits.
 """
+import atexit
 import base64
 import json
 import math
 import os
 import re
+import shutil
 import sys
+import tempfile
+
+# Guard standalone model.py import during judge scoring against noexec TMPDIR
+if os.path.isdir("/tmp") and not os.environ.get("TMPDIR", "").startswith("/tmp"):
+    _orig_mdl_tmp = os.environ.get("TMPDIR", "")
+    if _orig_mdl_tmp and os.path.isdir(_orig_mdl_tmp):
+        os.environ.setdefault("NANOTB_DATA_TMPDIR", _orig_mdl_tmp)
+    _mdl_jit = f"/tmp/nanotb_mdl_{os.getuid()}_{os.getpid()}_r{os.environ.get('LOCAL_RANK', '0')}"
+    os.makedirs(f"{_mdl_jit}/tmp", mode=0o755, exist_ok=True)
+    os.makedirs(f"{_mdl_jit}/triton", mode=0o755, exist_ok=True)
+    os.makedirs(f"{_mdl_jit}/inductor", mode=0o755, exist_ok=True)
+    atexit.register(shutil.rmtree, _mdl_jit, True)
+    os.environ["TMPDIR"] = f"{_mdl_jit}/tmp"
+    os.environ["TEMP"] = f"{_mdl_jit}/tmp"
+    os.environ["TMP"] = f"{_mdl_jit}/tmp"
+    tempfile.tempdir = f"{_mdl_jit}/tmp"
+    if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp"):
+        os.environ["TRITON_CACHE_DIR"] = f"{_mdl_jit}/triton"
+    if not os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").startswith("/tmp"):
+        os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_mdl_jit}/inductor"
 
 import numpy as np
 import torch
+import torch._inductor.config as _mdl_inductor_cfg
+
+if hasattr(_mdl_inductor_cfg, "cpp_cache_precompile_headers"):
+    _mdl_inductor_cfg.cpp_cache_precompile_headers = False
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt

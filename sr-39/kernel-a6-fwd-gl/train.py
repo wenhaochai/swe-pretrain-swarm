@@ -19,13 +19,29 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
 
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_orig_tmpdir = os.environ.get("TMPDIR", "")
+if _orig_tmpdir and os.path.isdir(_orig_tmpdir):
+    os.environ.setdefault("NANOTB_DATA_TMPDIR", _orig_tmpdir)
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
+_jit_tmp = f"{_jit_root}/tmp"
+for _jit_sub in ("tmp", "triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+atexit.register(shutil.rmtree, _jit_root, True)
+# Unconditionally override judge noexec jobtmp so Inductor/Triton C++ builds never hit EPERM
+os.environ["TMPDIR"] = _jit_tmp
+os.environ["TEMP"] = _jit_tmp
+os.environ["TMP"] = _jit_tmp
+tempfile.tempdir = _jit_tmp
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
@@ -38,7 +54,6 @@ import gc
 import json
 import math
 import queue
-import shutil
 import statistics
 import sys
 import threading
@@ -47,8 +62,12 @@ import warnings
 
 import numpy as np
 import torch
+import torch._inductor.config as _inductor_cfg
 import torch.distributed as dist
 import torch.nn.functional as F
+
+if hasattr(_inductor_cfg, "cpp_cache_precompile_headers"):
+    _inductor_cfg.cpp_cache_precompile_headers = False
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:

@@ -28,6 +28,7 @@ Exact-math Hopper SM90 acceleration of the Inkling 2 Mini gated-softcap MLP back
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import json
 import os
@@ -775,11 +776,13 @@ def select_bwd_impl(
 # ==============================================================================
 @torch.library.custom_op("sr40::mm_fp32", mutates_args=())
 def _mm_fp32_op(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
-    if a.shape[1] == 0 or a.shape[0] == 0 or b.shape[1] == 0:
-        return torch.zeros((a.shape[0], b.shape[1]), dtype=torch.float32, device=a.device)
-    if a.is_cuda and a.dtype == torch.bfloat16 and b.dtype == torch.bfloat16:
-        return torch.ops.aten.mm.dtype(a, b, torch.float32)
-    return torch.mm(a.float(), b.float())
+    dev_ctx = torch.cuda.device(a.device) if a.is_cuda else contextlib.nullcontext()
+    with dev_ctx:
+        if a.shape[1] == 0 or a.shape[0] == 0 or b.shape[1] == 0:
+            return torch.zeros((a.shape[0], b.shape[1]), dtype=torch.float32, device=a.device)
+        if a.is_cuda and a.dtype == torch.bfloat16 and b.dtype == torch.bfloat16:
+            return torch.ops.aten.mm.dtype(a, b, torch.float32)
+        return torch.mm(a.float(), b.float())
 
 
 @_mm_fp32_op.register_fake
@@ -795,31 +798,33 @@ def _dact_swiglu_bwd_packed_op(
     gate_cap: float,
     up_cap: float,
 ) -> torch.Tensor:
-    N = dout_2d.shape[0]
-    I = wd_dt.shape[1]
-    if N == 0 or I == 0:
-        return torch.empty((N, 2 * I), dtype=dout_2d.dtype, device=dout_2d.device)
-    dout_c = dout_2d.contiguous()
-    wd_c = wd_dt.contiguous()
-    gu_c = gu.contiguous()
-    if _can_run_gluon(dout_c, wd_c):
-        D = dout_c.shape[1]
-        impl = BWD_IMPL.get((D, I, True))
-        if impl is None:
-            impl = _default_cand(D, I)
-        if impl != "cublas_inductor":
-            out_dgu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=dout_c.device)
-            _launch_gluon_candidate(
-                impl, dout_c, wd_c, gu_c, gu_c, out_dgu, out_dgu, gate_cap, up_cap, True
-            )
-            return out_dgu
-    if dout_c.dtype == torch.float32:
+    dev_ctx = torch.cuda.device(dout_2d.device) if dout_2d.is_cuda else contextlib.nullcontext()
+    with dev_ctx:
+        N = dout_2d.shape[0]
+        I = wd_dt.shape[1]
+        if N == 0 or I == 0:
+            return torch.empty((N, 2 * I), dtype=dout_2d.dtype, device=dout_2d.device)
+        dout_c = dout_2d.contiguous()
+        wd_c = wd_dt.contiguous()
+        gu_c = gu.contiguous()
+        if _can_run_gluon(dout_c, wd_c):
+            D = dout_c.shape[1]
+            impl = BWD_IMPL.get((D, I, True))
+            if impl is None:
+                impl = _default_cand(D, I)
+            if impl != "cublas_inductor":
+                out_dgu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=dout_c.device)
+                _launch_gluon_candidate(
+                    impl, dout_c, wd_c, gu_c, gu_c, out_dgu, out_dgu, gate_cap, up_cap, True
+                )
+                return out_dgu
+        if dout_c.dtype == torch.float32:
+            dact = torch.mm(dout_c, wd_c)
+            return _ref_swiglu_bwd_packed(dact, gu_c, gate_cap, up_cap)
         dact = torch.mm(dout_c, wd_c)
+        if dout_c.is_cuda:
+            return _get_compiled_swiglu_packed()(dact, gu_c, gate_cap, up_cap)
         return _ref_swiglu_bwd_packed(dact, gu_c, gate_cap, up_cap)
-    dact = torch.mm(dout_c, wd_c)
-    if dout_c.is_cuda:
-        return _get_compiled_swiglu_packed()(dact, gu_c, gate_cap, up_cap)
-    return _ref_swiglu_bwd_packed(dact, gu_c, gate_cap, up_cap)
 
 
 @_dact_swiglu_bwd_packed_op.register_fake

@@ -18,6 +18,7 @@ SM90 TMA (`cp.async.bulk.tensor.2d`) + `wgmma.mma_async` kernel with in-register
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import torch
 import torch.nn.functional as F
@@ -507,8 +508,10 @@ def fused_gate_up_swiglu_fwd(
     if not wu_bf16.is_contiguous():
         wu_bf16 = wu_bf16.contiguous()
 
-    _, fn = _pick_fwd(h_2d, wg_bf16, wu_bf16, gate_cap, up_cap, save_gu, w_gu_bf16)
-    act_2d, gu_2d = fn(h_2d, wg_bf16, wu_bf16, gate_cap, up_cap, save_gu, w_gu_bf16)
+    dev_ctx = torch.cuda.device(h_2d.device) if h_2d.is_cuda else contextlib.nullcontext()
+    with dev_ctx:
+        _, fn = _pick_fwd(h_2d, wg_bf16, wu_bf16, gate_cap, up_cap, save_gu, w_gu_bf16)
+        act_2d, gu_2d = fn(h_2d, wg_bf16, wu_bf16, gate_cap, up_cap, save_gu, w_gu_bf16)
     if len(orig_shape) != 2:
         act_2d = act_2d.view(*orig_shape[:-1], wg_bf16.shape[0])
     return act_2d, gu_2d
@@ -580,36 +583,38 @@ def _setup_ctx_train(ctx, inputs, output):
 
 def _backward_train(ctx, d_act: torch.Tensor, _d_gu: torch.Tensor):
     h, wg, wu, gu = ctx.saved_tensors
-    dt = h.dtype
-    orig_shape = h.shape
-    D = orig_shape[-1]
-    I = wg.shape[0]
-    h_2d = h.reshape(-1, D)
-    da_2d = d_act.reshape(-1, I).float()
+    dev_ctx = torch.cuda.device(h.device) if h.is_cuda else contextlib.nullcontext()
+    with dev_ctx:
+        dt = h.dtype
+        orig_shape = h.shape
+        D = orig_shape[-1]
+        I = wg.shape[0]
+        h_2d = h.reshape(-1, D)
+        da_2d = d_act.reshape(-1, I).float()
 
-    g = gu[:, :I].float()
-    u = gu[:, I:].float()
-    inv_gc = 1.0 / ctx.gate_cap
-    inv_uc = 1.0 / ctx.up_cap
-    tg = torch.tanh(g * inv_gc)
-    tu = torch.tanh(u * inv_uc)
-    sg = ctx.gate_cap * tg
-    su = ctx.up_cap * tu
-    sig = torch.sigmoid(g)
+        g = gu[:, :I].float()
+        u = gu[:, I:].float()
+        inv_gc = 1.0 / ctx.gate_cap
+        inv_uc = 1.0 / ctx.up_cap
+        tg = torch.tanh(g * inv_gc)
+        tu = torch.tanh(u * inv_uc)
+        sg = ctx.gate_cap * tg
+        su = ctx.up_cap * tu
+        sig = torch.sigmoid(g)
 
-    d_sg_sig = da_2d * su
-    dg_f32 = (d_sg_sig * sig) * (1.0 - tg * tg) * ctx.gate_cap * inv_gc + (d_sg_sig * sg) * sig * (1.0 - sig)
-    du_f32 = (da_2d * (sg * sig)) * (1.0 - tu * tu) * ctx.up_cap * inv_uc
-    dg = dg_f32.to(dt)
-    du = du_f32.to(dt)
+        d_sg_sig = da_2d * su
+        dg_f32 = (d_sg_sig * sig) * (1.0 - tg * tg) * ctx.gate_cap * inv_gc + (d_sg_sig * sg) * sig * (1.0 - sig)
+        du_f32 = (da_2d * (sg * sig)) * (1.0 - tu * tu) * ctx.up_cap * inv_uc
+        dg = dg_f32.to(dt)
+        du = du_f32.to(dt)
 
-    dh = None
-    if ctx.needs_input_grad[0]:
-        dh_2d = dg @ wg + du @ wu
-        dh = dh_2d.view(orig_shape) if len(orig_shape) != 2 else dh_2d
-    dwg = (dg.t() @ h_2d) if ctx.needs_input_grad[1] else None
-    dwu = (du.t() @ h_2d) if ctx.needs_input_grad[2] else None
-    return dh, dwg, dwu, None, None
+        dh = None
+        if ctx.needs_input_grad[0]:
+            dh_2d = dg @ wg + du @ wu
+            dh = dh_2d.view(orig_shape) if len(orig_shape) != 2 else dh_2d
+        dwg = (dg.t() @ h_2d) if ctx.needs_input_grad[1] else None
+        dwu = (du.t() @ h_2d) if ctx.needs_input_grad[2] else None
+        return dh, dwg, dwu, None, None
 
 
 _op_mlp_gate_up_act_train.register_autograd(_backward_train, setup_context=_setup_ctx_train)

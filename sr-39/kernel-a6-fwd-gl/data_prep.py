@@ -999,7 +999,11 @@ def build_sandbox_frac_store(
         )
         ctok_r0.save(ctok_out_path)
         fit_s = round(time.perf_counter() - t_fit, 2)
-        tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
+        _store_parent = os.environ.get("NANOTB_DATA_TMPDIR", "")
+        tmp_dir = tempfile.mkdtemp(
+            prefix="nanotb_v2_store_",
+            dir=(_store_parent if (_store_parent and os.path.isdir(_store_parent)) else None),
+        )
         meta_bcast = [tmp_dir, fit_s]
     else:
         meta_bcast = [None, 0.0]
