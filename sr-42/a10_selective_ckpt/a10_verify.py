@@ -19,7 +19,9 @@ import gc
 import json
 import os
 import statistics
+import sys
 import time
+import traceback
 
 import numpy as np
 import torch
@@ -409,12 +411,19 @@ def run_1_2b_ddp_frontier(
 
     saved_bwd_impl = dict(inkling_static_sconv.BWD_IMPL)
     if hasattr(inkling_static_sconv, "select_bwd_impl"):
-        obj = [None]
+        obj = [{}, ""]
         if rank == 0:
-            ch, _ = inkling_static_sconv.select_bwd_impl(device, [512, 2048], N=N_micro, iters=12)
-            obj = [ch]
+            try:
+                ch, _ = inkling_static_sconv.select_bwd_impl(device, [512, 2048], N=N_micro, iters=12)
+                obj = [ch, ""]
+            except Exception:
+                traceback.print_exc()
+                sys.stderr.flush()
+                obj = [{}, traceback.format_exc()]
         if world > 1:
             dist.broadcast_object_list(obj, src=0)
+        if obj[1]:
+            raise RuntimeError(f"rank 0 select_bwd_impl failed:\n{obj[1]}")
         inkling_static_sconv.BWD_IMPL.clear()
         inkling_static_sconv.BWD_IMPL.update(obj[0])
 
@@ -699,8 +708,8 @@ def run_1_2b_ddp_frontier(
     model.train()
     frontier: dict = {}
     try:
-        # Compile warmup (`legacy_split` + `k6` so both `_MLP_POST` and `_MLP_POST_NORMED` / direct & ckpt graphs compile)
-        for wmode in ("legacy_split", "k6"):
+        # Compile warmup (`legacy_split` + `k14` (`~51 GiB`) so both `_MLP_POST` and `_MLP_POST_NORMED` / direct & ckpt graphs compile)
+        for wmode in ("legacy_split", "k14"):
             inkling_ckpt.set_mode(wmode)
             _step_1_2b(batches_cpu[0][0], batches_cpu[0][1], step_1idx=1, zero_lr=True)
             torch.cuda.synchronize()
@@ -709,16 +718,18 @@ def run_1_2b_ddp_frontier(
 
         loss1_legacy = None
         fused_alloc_gb = None
-        last_alloc_gb = None
-        last_unckpt = 0
+        prev_alloc_gb = None
+        prev_unckpt = 0
 
         for mname, k_ckpt in (
             ("legacy_split", 18),
             ("fused_split", 18),
+            ("k14", 14),
+            ("k12", 12),
+            ("k10", 10),
+            ("k9", 9),
+            ("k8", 8),
             ("k6", 6),
-            ("k4", 4),
-            ("k2", 2),
-            ("k0", 0),
         ):
             elapsed_flag = torch.tensor(
                 [1 if (rank == 0 and (time.perf_counter() - t0) > max_wall_s) else 0],
@@ -732,12 +743,12 @@ def run_1_2b_ddp_frontier(
 
             n_unckpt = 18 - k_ckpt
             if n_unckpt > 0 and fused_alloc_gb is not None:
-                if last_unckpt > 0 and last_alloc_gb is not None:
-                    per_layer_gb = max(1.8, (last_alloc_gb - fused_alloc_gb) / float(last_unckpt))
-                    pred_gb = last_alloc_gb + float(n_unckpt - last_unckpt) * per_layer_gb
+                if prev_unckpt > 0 and prev_alloc_gb is not None:
+                    per_layer_gb = max(3.6, (prev_alloc_gb - fused_alloc_gb + 2.5) / float(prev_unckpt))
+                    pred_gb = prev_alloc_gb + float(n_unckpt - prev_unckpt) * per_layer_gb
                 else:
-                    pred_gb = fused_alloc_gb + float(n_unckpt) * 2.15
-                skip_oom = torch.tensor([1 if pred_gb > 74.0 else 0], dtype=torch.int32, device=device)
+                    pred_gb = fused_alloc_gb + max(0.0, float(n_unckpt) * 4.35 - 2.5)
+                skip_oom = torch.tensor([1 if pred_gb > 72.0 else 0], dtype=torch.int32, device=device)
                 if world > 1:
                     dist.all_reduce(skip_oom, op=dist.ReduceOp.MAX)
                 if bool(skip_oom.item()):
@@ -783,8 +794,8 @@ def run_1_2b_ddp_frontier(
             if mname == "fused_split":
                 fused_alloc_gb = alloc_gb
             if n_unckpt > 0:
-                last_alloc_gb = alloc_gb
-                last_unckpt = n_unckpt
+                prev_alloc_gb = alloc_gb
+                prev_unckpt = n_unckpt
 
             med_ms = statistics.median(step_ms_list)
             dloss1 = abs(step_losses[0] - loss1_legacy) if loss1_legacy is not None else 0.0
@@ -825,11 +836,19 @@ def run_smoke_checks(
     out_dir: str,
 ) -> None:
     t0 = time.perf_counter()
-    fp32_res = {}
+    fp32_box = [{}, ""]
     if rank == 0:
-        fp32_res = run_fp32_unit_tests(device, rank=0)
+        try:
+            fp32_box = [run_fp32_unit_tests(device, rank=0), ""]
+        except Exception:
+            traceback.print_exc()
+            sys.stderr.flush()
+            fp32_box = [{}, traceback.format_exc()]
     if world > 1:
-        dist.barrier()
+        dist.broadcast_object_list(fp32_box, src=0)
+    if fp32_box[1]:
+        raise RuntimeError(f"rank 0 run_fp32_unit_tests failed:\n{fp32_box[1]}")
+    fp32_res = fp32_box[0]
     frontier = run_1_2b_ddp_frontier(
         device=device,
         rank=rank,
@@ -839,19 +858,27 @@ def run_smoke_checks(
         surf_rows_all=surf_rows_all,
         phi_arr=phi_arr,
         train_mod=train_mod,
-        max_wall_s=105.0,
+        max_wall_s=135.0,
     )
+    io_err = [""]
     if rank == 0:
-        os.makedirs(out_dir, exist_ok=True)
-        with open(os.path.join(out_dir, "a10_smoke_report.json"), "w", encoding="utf-8") as f:
-            json.dump(
-                {
-                    "fp32_unit": fp32_res,
-                    "frontier_1_2b": frontier,
-                    "elapsed_s": round(time.perf_counter() - t0, 2),
-                },
-                f,
-                indent=2,
-            )
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            with open(os.path.join(out_dir, "a10_smoke_report.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "fp32_unit": fp32_res,
+                        "frontier_1_2b": frontier,
+                        "elapsed_s": round(time.perf_counter() - t0, 2),
+                    },
+                    f,
+                    indent=2,
+                )
+        except Exception:
+            traceback.print_exc()
+            sys.stderr.flush()
+            io_err = [traceback.format_exc()]
     if world > 1:
-        dist.barrier()
+        dist.broadcast_object_list(io_err, src=0)
+    if io_err[0]:
+        raise RuntimeError(f"rank 0 smoke report write failed:\n{io_err[0]}")

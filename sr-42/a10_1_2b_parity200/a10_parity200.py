@@ -2,8 +2,9 @@
 
 Executes all Rule 12(a)-(e) gates on `1.2B` (`18, 2048, 5696, 16/4, 128; B=32, micro=1, act_ckpt=1`) on 8xH100:
   1. CUDA FP32 forward+backward unit test (`allow_tf32=False`, `hd=64` & `hd=128`, `inference_mode`, `state_dict`).
-  2. Symmetric 8-rank HBM auto-calibration across `fused_split`, `k6`, `k4`, `k2`, `k0` (`alloc <= 69.5 GiB`,
-     `reserved <= 75.5 GiB` across all 8 ranks) selecting the fastest safe `A10` checkpoint mode `best_mode`.
+  2. Symmetric 8-rank HBM auto-calibration across `fused_split`, `k14`, `k12`, `k11`, `k10`, `k9`, `k8`
+     (`alloc <= 69.0 GiB`, `reserved <= 76.0 GiB` across all 8 ranks) selecting the fastest safe `A10`
+     checkpoint mode `best_mode`.
   3. Run A (`legacy_split`, `seed=0`, `200` steps): exact `v1_130m + G1` baseline median `ms/step` (steps `21..200`,
      `max` over 8 ranks) + per-step loss trajectory + step-100 full sharded checkpoint snapshot.
   4. Cross-mode segment-boundary resume check (`step 100 -> 105`): restores `legacy_split` step-100 checkpoint
@@ -19,7 +20,9 @@ import json
 import os
 import shutil
 import statistics
+import sys
 import time
+import traceback
 
 import numpy as np
 import torch
@@ -66,11 +69,19 @@ def run_pre_clock_baseline_and_resume(
 ) -> dict:
     """Run FP32 unit test, 8-rank HBM calibration, 200-step `legacy_split` Run A, and step-100 resume check."""
     t0 = time.perf_counter()
-    fp32_res = {}
+    fp32_box = [{}, ""]
     if rank == 0:
-        fp32_res = a10_verify.run_fp32_unit_tests(device, rank=0)
+        try:
+            fp32_box = [a10_verify.run_fp32_unit_tests(device, rank=0), ""]
+        except Exception:
+            traceback.print_exc()
+            sys.stderr.flush()
+            fp32_box = [{}, traceback.format_exc()]
     if world > 1:
-        dist.barrier()
+        dist.broadcast_object_list(fp32_box, src=0)
+    if fp32_box[1]:
+        raise RuntimeError(f"rank 0 run_fp32_unit_tests failed:\n{fp32_box[1]}")
+    fp32_res = fp32_box[0]
 
     init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
@@ -109,27 +120,29 @@ def run_pre_clock_baseline_and_resume(
 
     cal_records: dict = {}
     fused_alloc_gb = None
-    last_alloc_gb = None
-    last_unckpt = 0
+    prev_alloc_gb = None
+    prev_unckpt = 0
     best_mode = "fused_split"
     best_k = 18
 
     for mname, k_ckpt in (
         ("legacy_split", 18),
         ("fused_split", 18),
-        ("k6", 6),
-        ("k4", 4),
-        ("k2", 2),
-        ("k0", 0),
+        ("k14", 14),
+        ("k12", 12),
+        ("k11", 11),
+        ("k10", 10),
+        ("k9", 9),
+        ("k8", 8),
     ):
         n_unckpt = 18 - k_ckpt
         if n_unckpt > 0 and fused_alloc_gb is not None:
-            if last_unckpt > 0 and last_alloc_gb is not None:
-                per_layer_gb = max(1.8, (last_alloc_gb - fused_alloc_gb) / float(last_unckpt))
-                pred_gb = last_alloc_gb + float(n_unckpt - last_unckpt) * per_layer_gb
+            if prev_unckpt > 0 and prev_alloc_gb is not None:
+                per_layer_gb = max(3.6, (prev_alloc_gb - fused_alloc_gb + 2.5) / float(prev_unckpt))
+                pred_gb = prev_alloc_gb + float(n_unckpt - prev_unckpt) * per_layer_gb
             else:
-                pred_gb = fused_alloc_gb + float(n_unckpt) * 2.15
-            skip_oom = torch.tensor([1 if pred_gb > 71.5 else 0], dtype=torch.int32, device=device)
+                pred_gb = fused_alloc_gb + max(0.0, float(n_unckpt) * 4.35 - 2.5)
+            skip_oom = torch.tensor([1 if pred_gb > 71.0 else 0], dtype=torch.int32, device=device)
             if world > 1:
                 dist.all_reduce(skip_oom, op=dist.ReduceOp.MAX)
             if bool(skip_oom.item()):
@@ -166,10 +179,10 @@ def run_pre_clock_baseline_and_resume(
         if mname == "fused_split":
             fused_alloc_gb = alloc_gb
         if n_unckpt > 0:
-            last_alloc_gb = alloc_gb
-            last_unckpt = n_unckpt
+            prev_alloc_gb = alloc_gb
+            prev_unckpt = n_unckpt
 
-        admitted = (mname != "legacy_split") and (alloc_gb <= 69.5) and (res_gb <= 76.5)
+        admitted = (mname != "legacy_split") and (alloc_gb <= 69.0) and (res_gb <= 76.0)
         cal_records[mname] = {
             "k_ckpt": k_ckpt,
             "probe_ms": round(ms1, 2),

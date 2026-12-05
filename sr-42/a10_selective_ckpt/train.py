@@ -41,6 +41,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 import types
 import warnings
 
@@ -356,6 +357,15 @@ def main():
         torch.backends.cuda.matmul.allow_tf32 = True
     else:
         device = torch.device("cpu")
+        args.layers = min(int(args.layers), 4)
+        args.hidden = min(int(args.hidden), 128)
+        args.inter = min(int(args.inter), 256)
+        args.heads = min(int(args.heads), 2)
+        args.kv_heads = min(int(args.kv_heads), 1)
+        args.seq_len = min(int(args.seq_len), 512)
+        args.batch = min(int(args.batch), max(2, world))
+        args.ce_chunk = min(int(args.ce_chunk), 512)
+        args.mtp_cap = min(int(args.mtp_cap), 128)
 
     T = int(args.seq_len)
     B = max(world, int(args.batch))
@@ -372,6 +382,7 @@ def main():
     stream = None
     loader = None
     logf = None
+    main_ok = False
     try:
         ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
             data_dir=args.data,
@@ -422,12 +433,19 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [{}, [], ""]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln, ""]
+                    except Exception:
+                        traceback.print_exc()
+                        sys.stderr.flush()
+                        obj = [{}, [], traceback.format_exc()]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
+                if obj[2]:
+                    raise RuntimeError(f"rank 0 select_bwd_impl failed:\n{obj[2]}")
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
@@ -847,6 +865,9 @@ def main():
             if not go:
                 stop_reason = "clock_budget"
                 break
+            if not use_cuda and step >= 2:
+                stop_reason = "cpu_preflight_done"
+                break
             if step >= total_steps:
                 stop_reason = "completed_frac"
                 break
@@ -883,6 +904,18 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            tmp_store_dir = None
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        main_ok = True
+    except BaseException:
+        traceback.print_exc()
+        sys.stderr.flush()
+        raise
     finally:
         if loader is not None:
             loader.stop()
@@ -892,12 +925,9 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
+        if main_ok and use_ddp and dist.is_initialized():
             dist.destroy_process_group()
 
 
