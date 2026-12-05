@@ -18,6 +18,7 @@ Changes against data_ref_v2, all exact up to fp32 summation order:
     d rel_proj atomics). Each is checked against the v3 kernel on its first call's inputs and timed; v3 runs instead on a
     mismatch, an error, or if it is faster (_gl_pick). Same math as gd_joint_opt up to fp32 summation order.
 """
+import contextlib
 import torch
 import triton
 import triton.language as tl
@@ -1021,35 +1022,37 @@ class InklingAttnFused(torch.autograd.Function):
     @staticmethod
     def backward(ctx, dout):
         q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, *saved_far = ctx.saved_tensors
-        is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype = ctx.cfg
-        do = dout.to(q.dtype).contiguous()
-        delta = (do.float() * out.float()).sum(-1).contiguous()
-        dsinks = -torch.exp(sinks_f - lse) * delta
-        if ctx.far is not None and ctx.far[-1] == "inplace":
-            cu_q, cu_k, used = saved_far
-            mx, win_left, _ = ctx.far
-            dq, dk, dv, dr, dP = _SR20.run_inplace_band_and_far_bwd(
-                _far_backend(q), _band_bwd,
-                (do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext),
-                do, q, k, v, out, lse, cu_q, cu_k, used, mx, win_left, rel_ext,
-            )
-        else:
-            dq, dk, dv, dr, dP = _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window,
-                                           rel_ext)
-            if ctx.far is not None:
-                idx_q, idx_k, cu_f = saved_far
-                mx, win_left = ctx.far
-                dq_f, dk_f, dv_f = _far_bwd(do[idx_q], q[idx_q], k[idx_k], v[idx_k], out[idx_q],
-                                            lse[idx_q].t().contiguous(), cu_f, mx, win_left)
-                if InklingAttnFused.FAR_ADD_FP32 or dq_f.dtype != dq.dtype:
-                    dq = dq.float().index_add_(0, idx_q, dq_f.float()).to(q.dtype)
-                    dk = dk.float().index_add_(0, idx_k, dk_f.float()).to(k.dtype)
-                    dv = dv.float().index_add_(0, idx_k, dv_f.float()).to(v.dtype)
-                else:   # idx_q / idx_k rows are unique, so each sum is rounded once either way
-                    dq.index_add_(0, idx_q, dq_f.to(dq.dtype))
-                    dk.index_add_(0, idx_k, dk_f.to(dk.dtype))
-                    dv.index_add_(0, idx_k, dv_f.to(dv.dtype))
-        return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks.to(s_dtype), None, None, None, None, None, None, None
+        dev_ctx = torch.cuda.device(q.device) if q.is_cuda else contextlib.nullcontext()
+        with dev_ctx:
+            is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype = ctx.cfg
+            do = dout.to(q.dtype).contiguous()
+            delta = (do.float() * out.float()).sum(-1).contiguous()
+            dsinks = -torch.exp(sinks_f - lse) * delta
+            if ctx.far is not None and ctx.far[-1] == "inplace":
+                cu_q, cu_k, used = saved_far
+                mx, win_left, _ = ctx.far
+                dq, dk, dv, dr, dP = _SR20.run_inplace_band_and_far_bwd(
+                    _far_backend(q), _band_bwd,
+                    (do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext),
+                    do, q, k, v, out, lse, cu_q, cu_k, used, mx, win_left, rel_ext,
+                )
+            else:
+                dq, dk, dv, dr, dP = _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window,
+                                               rel_ext)
+                if ctx.far is not None:
+                    idx_q, idx_k, cu_f = saved_far
+                    mx, win_left = ctx.far
+                    dq_f, dk_f, dv_f = _far_bwd(do[idx_q], q[idx_q], k[idx_k], v[idx_k], out[idx_q],
+                                                lse[idx_q].t().contiguous(), cu_f, mx, win_left)
+                    if InklingAttnFused.FAR_ADD_FP32 or dq_f.dtype != dq.dtype:
+                        dq = dq.float().index_add_(0, idx_q, dq_f.float()).to(q.dtype)
+                        dk = dk.float().index_add_(0, idx_k, dk_f.float()).to(k.dtype)
+                        dv = dv.float().index_add_(0, idx_k, dv_f.float()).to(v.dtype)
+                    else:   # idx_q / idx_k rows are unique, so each sum is rounded once either way
+                        dq.index_add_(0, idx_q, dq_f.to(dq.dtype))
+                        dk.index_add_(0, idx_k, dk_f.to(dk.dtype))
+                        dv.index_add_(0, idx_k, dv_f.to(dv.dtype))
+            return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks.to(s_dtype), None, None, None, None, None, None, None
 
 # ------------------------------------------------------------------ selectable legacy v2_base (nanotb/463) attention
 

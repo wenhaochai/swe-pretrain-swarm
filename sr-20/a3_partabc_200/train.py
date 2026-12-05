@@ -220,6 +220,13 @@ class InklingLoader:
 
     def stop(self):
         self._stop.set()
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+        if self._thr.is_alive():
+            self._thr.join(timeout=2.0)
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -954,6 +961,11 @@ def main():
             mem_vec = torch.tensor([torch.cuda.max_memory_allocated(device) / (2 ** 30)], dtype=torch.float64, device=device)
             if world > 1:
                 dist.all_reduce(mem_vec, op=dist.ReduceOp.MAX)
+            bwd_plans_130 = {
+                f"s{int(k[6])}m{k[7]}": [int(v[0]), int(v[1]), str(v[2])]
+                for k, v in a3_parity_200._SR20._BWD_PLAN_CACHE.items()
+                if len(k) >= 8 and int(k[2]) == int(args.heads) and int(k[4]) == int(args.head_dim)
+            }
             summ_130 = a3_parity_200.summarize_steps(losses_130_avg, ms_130_max, warmup=20)
             summ_130.update({
                 "size": "130m",
@@ -963,7 +975,7 @@ def main():
                 "enable_sr20": True,
                 "peak_mem_gb": round(float(mem_vec.item()), 2),
                 "wall_s": round(float(clock.total()), 2),
-                "bwd_plans": {str(k): v for k, v in a3_parity_200._SR20._BWD_PLAN_CACHE.items()},
+                "bwd_plans": bwd_plans_130,
             })
             if ref_130m_base is not None:
                 summ_130["vs_g1_base"] = a3_parity_200.compare_against_base(
@@ -996,6 +1008,8 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
+            M.inkling_attn_fused._gl_atexit()
+            a3_parity_200._SR20._sr20_atexit()
             for line in sr69_a3_bench.lines(a3_bench):
                 print(line, flush=True)
             for line in a3_parity_200.lines(a3_200_records):

@@ -65,6 +65,17 @@ def get_far_stream(device: torch.device) -> torch.cuda.Stream:
     return st
 
 
+def _tok_bucket(n_tok: int) -> int:
+    """Power-of-2 bucket >= 2048 so training shapes (32768, 65536) map 1-to-1 while unpadded nanotb.score sessions hit <= 5 keys."""
+    return 1 << max(11, (int(n_tok) - 1).bit_length())
+
+
+def _uninf(x):
+    if not isinstance(x, torch.Tensor):
+        return x
+    return x.detach().clone() if x.is_inference() else x.detach()
+
+
 def get_cu_single(device: torch.device, t_far: int) -> torch.Tensor:
     idx = device.index if device.type == "cuda" and device.index is not None else (-1 if device.type != "cuda" else torch.cuda.current_device())
     key = (idx, int(t_far))
@@ -327,8 +338,9 @@ def _pick_inplace_bwd_plan(
 ) -> tuple[bool, int, str]:
     n_tok, h, hd = q.shape
     kv = k.shape[1]
+    n_bkt = _tok_bucket(n_tok)
     mx_bucket = 0 if single_slice else (2 if mx >= 16384 else (1 if mx >= 4096 else 0))
-    key = ("inplace_bwd", n_tok, h, kv, hd, int(win_left), bool(single_slice), mx_bucket)
+    key = ("inplace_bwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice), mx_bucket)
     cached = _BWD_PLAN_CACHE.get(key)
     if cached is not None:
         return cached
@@ -344,7 +356,7 @@ def _pick_inplace_bwd_plan(
         _BWD_PLAN_CACHE[key] = plan
         return plan
 
-    if not single_slice and mx < 2048:
+    if n_tok <= 4096 or (not single_slice and mx < 2048):
         plan = (False, 0, "varlen_b1")
         _BWD_PLAN_CACHE[key] = plan
         return plan
@@ -584,8 +596,9 @@ def _pick_inplace_fwd_plan(
 ) -> tuple[bool, int, str]:
     n_tok, h, hd = q.shape
     kv = k.shape[1]
+    n_bkt = _tok_bucket(n_tok)
     mx_bucket = 0 if single_slice else (2 if mx >= 16384 else (1 if mx >= 4096 else 0))
-    key = ("inplace_fwd", n_tok, h, kv, hd, int(win_left), bool(single_slice), pack_gqa, mx_bucket)
+    key = ("inplace_fwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice), pack_gqa, mx_bucket)
     cached = _FWD_PLAN_CACHE.get(key)
     if cached is not None:
         return cached
@@ -601,15 +614,15 @@ def _pick_inplace_fwd_plan(
         _FWD_PLAN_CACHE[key] = plan
         return plan
 
-    if not single_slice and mx < 2048:
+    if n_tok <= 4096 or (not single_slice and mx < 2048):
         plan = (False, 0, "varlen_b1")
         _FWD_PLAN_CACHE[key] = plan
         return plan
 
     try:
         with torch.inference_mode(False), torch.no_grad():
-            qc, kc, vc = q.detach(), k.detach(), v.detach()
-            b_args_c = (qc, kc, vc) + tuple(x.detach() if isinstance(x, torch.Tensor) else x for x in band_args[3:])
+            qc, kc, vc = _uninf(q), _uninf(k), _uninf(v)
+            b_args_c = (qc, kc, vc) + tuple(_uninf(x) for x in band_args[3:])
             _ = band_fwd_fn(*b_args_c)
 
             best_b1 = "varlen_b1"
@@ -637,8 +650,8 @@ def _pick_inplace_fwd_plan(
                 except Exception as exc:  # noqa: BLE001
                     b1_msg += f" b1_4d={type(exc).__name__}"
 
-            cu_qc, cu_kc, used_c = cu_q.detach(), cu_k.detach(), used.detach()
-            fr_c = far_rows.detach() if far_rows is not None else None
+            cu_qc, cu_kc, used_c = _uninf(cu_q), _uninf(cu_k), _uninf(used)
+            fr_c = _uninf(far_rows) if far_rows is not None else None
 
             def _run_f(dual: bool, margin: int):
                 return _exec_inplace_fwd(

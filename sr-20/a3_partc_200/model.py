@@ -9,18 +9,42 @@ SPLIT_FAR (exact Triton relative-lag band + FA3 far field, "hyb" bias gradient) 
 
 Spec 8.2 interface: load(out_dir, device) -> M with tokenize / detokenize / token_offsets / bos_id / context / logits.
 """
+import atexit
 import base64
 import json
 import math
 import os
 import re
+import shutil
 import sys
+import tempfile
+
+if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp/"):
+    _m_rank = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+    _m_jit = f"/tmp/nanotb_mjit_{os.getuid()}_p{os.getpid()}_r{_m_rank}"
+    for _sub in ("triton", "inductor", "torch_ext", "tmp"):
+        os.makedirs(f"{_m_jit}/{_sub}", mode=0o755, exist_ok=True)
+    os.environ["TRITON_CACHE_DIR"] = f"{_m_jit}/triton"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_m_jit}/inductor"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_m_jit}/torch_ext"
+    os.environ["TMPDIR"] = f"{_m_jit}/tmp"
+    os.environ["TEMP"] = f"{_m_jit}/tmp"
+    os.environ["TMP"] = f"{_m_jit}/tmp"
+    tempfile.tempdir = f"{_m_jit}/tmp"
+    atexit.register(shutil.rmtree, _m_jit, True)
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt
+
+try:
+    import torch._inductor.config as _m_ind_cfg
+    if hasattr(_m_ind_cfg, "cpp_cache_precompile_headers"):
+        _m_ind_cfg.cpp_cache_precompile_headers = False
+except Exception:
+    pass
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
