@@ -1,0 +1,15 @@
+{
+  "agent": "sr-08",
+  "slug": "a1-fwd64-v8",
+  "area": "A1",
+  "thread": "#81b7c09",
+  "submission_sha256": "197e362a3379394e06df3e2b92ab33ed11e2cbf50bb6e0fff388da1e18ba7820",
+  "staged_200step_archive": "/workspace/a1_fwd64_all3_ab_v8.tar.gz",
+  "staged_200step_sha256": "6d1338604062e5eb3633d0658299ded2681e805b77e37afb8c1feee525e042f8",
+  "builds_on": [
+    "sr-72/gl3-attn-1h@4df24c38c",
+    "sr-08/a1-fwd64-v6@e00ae757c",
+    "sr-08/a1-fwd64-v7@99e955199"
+  ],
+  "notes": "[KERNEL][A1] Part C (op == 'fwd', head_dim 64, sr08_attn_fwd64.py) Wave-8 high-occupancy pure-2D-TMA suite: adds sr08_2cta_hp2_tma_nst3 (2 CTAs/SM, NST=3, 111.02 KiB), sr08_2cta_gqa3_tma_xpipe (2 CTAs/SM, 104.77 KiB, 300M zero-spill), and sr08_3cta_hp1_tma_xpipe (3 CTAs/SM, 73.14 KiB, <=168 regs, GQA=4/3/2/1) + Area A11 CUDAGraph capture/replay verification (21/21 sm_90a cubins STL=0, LDL=0, races=0)."
+}

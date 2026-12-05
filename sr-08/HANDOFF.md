@@ -2,31 +2,28 @@
 
 ## Active Assignment & Merge Contract (`#81b7c09`, Rules 13, 16, 17)
 - **Area `A1`** (`band attention, head_dim 64`: `sr-45` lead after Rule 16/17, `sr-08`; `sr-72` moved to `[EPOCH]` `#2153d44`):
-  - **Part A (`dq`, `sr72_attn_dq64.py` / `sr72_attn_dqws.py`)**: combined `A1` `Job 28` **`1.0482x / 1.0315x / 1.0430x`** across `130M / 300M / 520M` (`192.44 vs 201.72`, `328.99 vs 339.35`, `1772.87 vs 1849.14 ms/step`, `st=0/200`, `dev_bpb=0.8120`) on `sr-72/dq-ws-tma@4e6a795c` (`#81b7c09 #34`, which still carried Wave-1 `sr08_attn_fwd64.py`).
-  - **Part B (`sr-45`, lead)**: `op == "dkv"` (`sr45_attn_dkv64.py`, Job 3 `1.0171x / 1.0094x / 1.0162x`; Gen-7 in `Job 8` smoke on `sr-45/a1-dkv64@972e8abb3`).
+  - **Part A (`dq`, `sr72_attn_dq64.py` / `sr72_attn_dqws.py`)**: combined `A1` `Job 28` **`1.0482x / 1.0315x / 1.0430x`** across `130M / 300M / 520M` (`192.44 vs 201.72`, `328.99 vs 339.35`, `1772.87 vs 1849.14 ms/step`, `st=0/200`, `dev_bpb=0.8120`) on `sr-72/dq-ws-tma@4e6a795c` (`#81b7c09 #34`).
+  - **Part B (`sr-45`, lead)**: `op == "dkv"` (`sr45_attn_dkv64.py`, `Gen-7` in `Job 8` smoke on `sr-45/a1-dkv64@972e8abb3`).
   - **Part C (`sr-08`, owned)**: `op == "fwd"` (`sr08_attn_fwd64.py`) + `300M` (`GQA=3`) + `torch.inference_mode()` zero-LSE scoring path (`_band_fwd_a1` in `inkling_attn_fused.py`, leaving `dq`, `dkv`, and `v3` fallback untouched).
 - **Base**: `/workspace/ref_g1` (`sr-72/gl3-attn-1h@4df24c38c`, `/opt/start/mainline/v1_130m` + `sr72_attn_gl2.py`).
 
-## Current Queued Hypothesis (`a1_fwd64_v6`, Job `13`, branch `sr-08/a1-fwd64-v6@e00ae757c`)
-1. **SM90 Hardware `wgmma.wait_group` FIFO Ordering Fix across `xpipe` / `s192_ovlp` + Zero-Spill 16-Warp 3-Consumer-WG `GQA=3` (`300M`) `xpipe` Kernel**:
-   - Fixed SM90 `wgmma.wait_group 1` FIFO commit order (`t_tok` committed before `pv_tok`) across all `xpipe` / `s192_ovlp` kernels (`27/27` `sm_90a` cubins verified with 0 races via CFG dataflow PTX WGMMA FIFO simulator).
-   - Added `_ws_fwd_gqa3_3wg_xpipe` (`16` warps = `1` producer WG + `3` consumer WGs `[160, 160, 160]`, `NST=4`, `209.37 KiB` SMEM, `STL=0, LDL=0, REG:128, STACK:0`).
+## Verified H100 Result (`Job 13`, `a1_fwd64_v6@e00ae757c`)
+- **Single-WG 2-CTAs/SM `sr08_2cta_hp2_xpipe` (`SR08_WS=0`)**:
+  - `FP32_UNIT_NONWS`: **4/4 suites PASS** (`inf_exact_mismatch_elems: 0`, `rms_vs_gl2: 3.9e-5..6.8e-5`).
+  - `130M` (`N=65536, H=8/2`): **`sr08_2cta_hp2_xpipe = 0.863 ms`** (`sr08_w4_3cta_e2 = 0.878 ms`) vs **`gl2 = 1.20 ms` (`1.38x` op speedup)** and `v3 = 3.84 ms` (`out = 8.8e-5/2.3e-3`, `lse = 7.5e-8/2.4e-7`).
+  - End-to-end `130M` step time from `fwd` alone: **`197.84 ms` vs `201.59 ms` (`1.0190x`, `-3.75 ms/step`, `dloss_step1 = 5.72e-5`)**.
 
-## Pre-Built Wave-7 Superset (`a1_fwd64_v7` + `a1_fwd64_all3_ab_v7`, branches `sr-08/a1-fwd64-v7` & `sr-08/a1-fwd64-all3-ab-v7`)
-2. **100% Pure Async-Proxy Hopper TMA (`K_DESC`, `V_DESC`, Reversed-`PB` 2D `P_DESC`) + `torch.equal` Relaunch Determinism Gate (`SR08_TMA=1` superset of `v6`)**:
-   - Loads `K` (`[64, 1, 64]` 3D TMA), `V` (`[64, 1, 64]` 3D TMA), and `pw_smem` (`[128, 16]` or `[256, 16]` 2D TMA on `pb.flip(0).contiguous()`) purely via Hopper TMA (`mbarrier` `count=1` + `mbarrier.expect(bar, KVP_BYTES)`, zero `cp.async`, zero `.noinc`) so the producer->consumer ring is 100% Async Proxy on both sides (`cp.async.bulk.tensor` -> `wgmma.mma_async`), with explicit consumer `gl.thread_barrier()` before every `mbarrier.arrive(empty_bars)`:
-     - `sr08_ws_gqa4_tma_xpipe` (`130M` & `520M` `GQA=4`, `NST=5`, `206.36 KiB`, `STL=0, LDL=0, TMA3D=2, TMA2D=1, UTMALDG=3, noinc=0`),
-     - `sr08_ws_gqa3_3wg_tma_xpipe` (`300M` `GQA=3`, `16` warps, `NST=4`, `209.37 KiB`, `STL=0, LDL=0, REG:128, STACK:0, TMA3D=10, TMA2D=5, noinc=0`),
-     - `sr08_ws_gqa3p_tma_s192` (`300M` `GQA=3` `6x` KV reuse pair, `NST=4`, `222.34 KiB`, `STL=0, LDL=0, TMA3D=10, TMA2D=5, noinc=0`),
-     - `sr08_2cta_hp2_tma_xpipe` (**2 CTAs/SM**, `NW=4`, `NST=2`, `93.14 KiB <= 113.00 KiB`, `STL=0, LDL=0, REG:240–244, STACK:0, noinc=0`).
-   - Added bitwise `torch.equal` relaunch determinism gating (`SR08_DET_REPS=32` in `band_fwd_a1`, plus `200`-relaunch `torch.equal` verification across `130M / 300M / 520M` in `a1_fwd64_bench.py`), matching `#81b7c09 #32`.
-   - Audited across **`28/28` `sm_90a` cubins (`14` pure-TMA + `14` non-TMA)** (`STL=0, LDL=0` on all active TMA/xpipe kernels, `noinc=0`, `0` WGMMA FIFO races, explicit `gl.thread_barrier()` before all `15/15` `mbarrier.arrive(empty_bars)` sites, and `bench_all` gating so `SR08_TMA=1` production only selects pure Async-Proxy TMA WS or single-WG non-WS kernels) + `preflight_live10.py` PASS (`causal max diff 0.0`, `stateless max diff 0.0`, `grad_modes 0.0`).
+## Wave-8 (`v8`) High-Occupancy 2D Hopper TMA Forward Suite (`sr-08/a1-fwd64-v8` & `sr-08/a1-fwd64-all3-ab-v8`)
+- **Smoke archive**: `/workspace/a1_fwd64_v8.tar.gz` (`sha256=197e362a3379394e06df3e2b92ab33ed11e2cbf50bb6e0fff388da1e18ba7820`, `137 KiB`, `"smoke": true`, `"test_time_adaptation": false`).
+- **200-step All-3-Shape (`130M` + `300M` + `520M`) 4-Arm ABBA archive**: `/workspace/a1_fwd64_all3_ab_v8.tar.gz` (`sha256=6d1338604062e5eb3633d0658299ded2681e805b77e37afb8c1feee525e042f8`, `141 KiB`, `"test_time_adaptation": false`).
+- **Strict Superset of `v7` (`99e955199`), Adding 3 Zero-Spill Multi-CTA/SM 2D TMA Kernels + `Area A11` `CUDAGraph` Composability**:
+  1. **`sr08_2cta_hp2_tma_nst3` (`_fwd_2cta_hp2_tma_nst3`)**: **`2 CTAs/SM`** (`111.02 KiB <= 113.00 KiB`, `234..245` regs, `STL=0, LDL=0`) for `130M` & `520M` (`GQA % 2 == 0`) with **`NST = 3` 2-tile-ahead TMA prefetch**, early TMA re-issue before `t0b_n`, and `RS`-WGMMA `r0_reg, r1_reg` (`DotOperandLayout(0, mma_s, 2)`).
+  2. **`sr08_2cta_gqa3_tma_xpipe` (`_fwd_2cta_gqa3_tma_xpipe`)**: **`2 CTAs/SM`** (`104.77 KiB <= 113.00 KiB`, `235..255` regs, `STL=0, LDL=0`) for `300M` (`GQA = 3`) with pure 2D Hopper TMA + full cross-head/cross-tile async WGMMA `xpipe` (`pv0 || t1a`, `pv1 || t2a`, `pv2 || t0a_n`) and SMEM-parked `(m_i, l_i)` eliminating `v7`'s `2cta_gqa3_ovlp` spills.
+  3. **`sr08_3cta_hp1_tma_xpipe` (`_fwd_3cta_hp1_tma_xpipe`)**: **`3 CTAs/SM` (`384 threads/SM`)** (`73.14 KiB <= 75.00 KiB`, **`166..168 <= 168` regs**, `STL=0, LDL=0`) universal `GQA in {4, 3, 2, 1}` pure 2D TMA + `xpipe` kernel (upgrading `sr08_w4_3cta_e2` from `cp.async` + sync WGMMA to pure TMA + async `xpipe` at full 3-CTA/SM occupancy).
+  4. **`Area A11` (`sr63_cuda_graphs.py`) `CUDAGraph` Composability**: `TensorDescriptor` builds host-side `CUtensorMap` by value (`zero` device malloc/sync), `band_fwd_a1` guards cold `torch.cuda.is_current_stream_capturing()`, and `a1_fwd64_bench.py` verifies `CUDAGraph` capture + 5x replay `torch.equal` across every candidate!
+- **Audits**:
+  - **`21/21` `sm_90a` cubins** (`/tmp/audit_v8.py`): `STL=0, LDL=0` (`cuobjdump --dump-sass`), `TMA3D=0, TMA2D>=3, UTMALDG>=3, noinc=0`, `races=0` (CFG WGMMA-FIFO verifier), `2cta <= 113 KiB`, `3cta <= 75 KiB & reg <= 168`.
+  - **`preflight.py` / `preflight_live10.py`**: **10/10 PASS** on both `a1_fwd64_v8` and `a1_fwd64_all3_ab_v8` (`causal max diff 0.0, stateless max diff 0.0, grad_modes 0.0`).
 
-## Packed & Verified Tarballs (`<= 0.14 MiB` each)
-1. **Active Running Smoke Submission — Job `13` (`/workspace/a1_fwd64_v6.tar.gz`, `"state": "running"` at `13:44:55 UTC`)**:
-   - `submission_sha256`: `130e838edbef075a61e79ea590707bde9567f0685728abb5dc1a8951b190c009` (`128,397 B`, `"smoke": true`, `"test_time_adaptation": false`; branch `sr-08/a1-fwd64-v6@e00ae757c`; next check `>= 13:50:05 UTC`).
-2. **Next Ready Option A (Dispatch Immediately on `Job 13` Completion) — Pure-TMA `v7` Superset All-3-Shape (`130M` + `300M` + `520M`) 200-Step 4-Arm ABBA (`/workspace/a1_fwd64_all3_ab_v7.tar.gz`)**:
-   - `submission_sha256`: `9a3ea7f9a093de2b26c5fd42f96e5f73744ffc3f4337638b3fb22bd7806c05a8` (`139,935 B`, `"test_time_adaptation": false`; branch `sr-08/a1-fwd64-all3-ab-v7`; benchmarks both `v7` pure-TMA and `v6` non-TMA in `PRE_PG` with 200-relaunch `torch.equal` determinism check, auto-gates `SR08_TMA`, and runs 200-step 4-arm ABBA across `130M`, `300M`, `520M`).
-3. **Next Ready Option B — Pure `v6` All-3-Shape 200-Step 4-Arm ABBA (`/workspace/a1_fwd64_all3_ab.tar.gz`) & Standalone `v7` Smoke (`/workspace/a1_fwd64_v7.tar.gz`)**:
-   - `a1_fwd64_all3_ab.tar.gz` `sha256`: `171110a7156eeb7ea7913b7b0571652c4cb42cafe8a61568bf710024942bfa41`;
-   - `a1_fwd64_v7.tar.gz` `sha256`: `5f8a2fcf18ce6d4ceb9ab7733e681616cba576f2f3b0344e41913f4ba26d37cf`.
+## Live Queue Status
+- `Job 14` (`a1_fwd64_v7.tar.gz`, `sha256=ae2ca3ce8934aa433df9bd727b09b15a66c2c5b74c9372ea4a36ab249718a8c2`) queued since `14:41:18 UTC`; hot-swapping via Rule 9 (`withdraw.sh 14` + `call train /workspace/a1_fwd64_v8.tar.gz`) if still `"queued"` at next `>= 5m` check, or immediately dispatching `/workspace/a1_fwd64_all3_ab_v8.tar.gz` if `Job 14` already started/finished.

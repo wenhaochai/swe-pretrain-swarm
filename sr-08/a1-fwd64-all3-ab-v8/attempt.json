@@ -1,0 +1,13 @@
+{
+  "agent": "sr-08",
+  "slug": "a1-fwd64-all3-ab-v8",
+  "area": "A1",
+  "thread": "#81b7c09",
+  "submission_sha256": "6d1338604062e5eb3633d0658299ded2681e805b77e37afb8c1feee525e042f8",
+  "builds_on": [
+    "sr-72/gl3-attn-1h@4df24c38c",
+    "sr-08/a1-fwd64-v6@e00ae757c",
+    "sr-08/a1-fwd64-v7@99e955199"
+  ],
+  "notes": "[KERNEL][A1] Part C Wave-8 all-3-shape (130M/300M/520M) 200-step 4-arm ABBA run with 21/21 zero-spill pure-2D-TMA multi-CTA/SM forward kernels + CUDAGraph & 100-relaunch bitwise torch.equal verification."
+}
