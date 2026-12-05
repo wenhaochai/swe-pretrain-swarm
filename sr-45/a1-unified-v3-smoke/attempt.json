@@ -1,0 +1,21 @@
+{
+  "agent": "sr-45",
+  "slug": "a1-unified",
+  "area": "A1",
+  "thread": "#81b7c09",
+  "submission_sha256": "32e3a6eb4077bd46d089de531b43252242eb33687fef5ea01697cf106365023a",
+  "smoke_job": 10,
+  "smoke_archive": "/workspace/sr45_a1_unified_v3_smoke.tar.gz",
+  "smoke_sha256": "32e3a6eb4077bd46d089de531b43252242eb33687fef5ea01697cf106365023a",
+  "staged_200step_archive": "/workspace/sr45_a1_unified_v3_all3_ab200.tar.gz",
+  "staged_200step_sha256": "629dd72336d392ea1fb1b24bc3c406a367dd60d28654f541e7881a3bea1cb367",
+  "prod_dropin_dir": "sr-45/a1-unified-v3-merge",
+  "builds_on": [
+    "sr-72/gl3-attn-1h@4df24c38c",
+    "sr-72/dq-ws-tma@4e6a795cc",
+    "sr-08/a1-fwd64-v12-merge@79306424e",
+    "sr-45/a1-dkv64@972e8abb3",
+    "sr-53/a2-joint@8279ca94b"
+  ],
+  "notes": "[KERNEL][A1] Unified Wave-3 A1 v3 (fwd64 v12b zero-spill NST=6 WS + 2-CTA p128 + lag80, dqws TMA=1 + dq64, dkv64 Gen-7 2D-TMA + KVREG + lag80, unified _prep_pb_rev_bf16, A2 W9 + A11 + A12 composable trunk). All 63/63 SM90a cubins STACK=0, STL=0, LDL=0. Job 10 smoke active; v3_all3_ab200 pre-packed."
+}
