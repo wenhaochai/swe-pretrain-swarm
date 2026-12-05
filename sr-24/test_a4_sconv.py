@@ -109,7 +109,7 @@ def max_bf16_ulp_diff(a_bf16: torch.Tensor, b_bf16: torch.Tensor) -> int:
     return int((am - bm).abs().max().item()) if a_bf16.numel() > 0 else 0
 
 
-def test_static_sconv_suite(ss_mod, device: torch.device, quick: bool = False):
+def test_static_sconv_suite(ss_mod, device: torch.device, quick: bool = False, kv_mod=None):
     is_interp = os.environ.get("TRITON_INTERPRET") == "1" and not device.type == "cuda"
     print("=== [1] Testing static_sconv (FP32 unit test + BF16 parity + inference_mode + all BWD_VARIANTS) ===")
     gen = torch.Generator(device="cpu").manual_seed(20261204)
@@ -263,6 +263,70 @@ def test_static_sconv_suite(ss_mod, device: torch.device, quick: bool = False):
                     oi = ss_mod.static_sconv_scale(x_bf16, w_f32, same1, same2, same3, sc_f32)
                 assert torch.equal(oi, out_cand.detach()), "static_sconv_scale inference_mode mismatch"
         print(f"  PASS static_sconv_scale across D={d_cs}, Ns={r_ns} [0-ULP fwd vs static_sconv + bwd + inference_mode]")
+
+    if kv_mod is not None and hasattr(kv_mod, "static_sconv_kv"):
+        print("=== [1d] Testing sr35_static_sconv_kv Part C (FP32 + BF16 + inference_mode across all 3 modes) ===")
+        kv_cs = [128, 512] if quick else sorted({cfg["KV"] * cfg["hd"] for cfg in LADDER_SHAPES.values()})
+        kv_ns = (3, 35) if quick else (1, 3, 17, 131)
+        modes = ("split_s1_r64_bc64_w4", "split_u4_r64_bc64_w4", "dual_u4_r128_bc128_w4")
+        for C in kv_cs:
+            for N in kv_ns:
+                same1, same2, same3 = make_doc_masks(N, avg_doc=13.0, gen=gen, device=device)
+                k_f32 = torch.randn(N, C, generator=gen).to(device=device, dtype=torch.float32)
+                v_f32 = torch.randn(N, C, generator=gen).to(device=device, dtype=torch.float32)
+                wk_f32 = (torch.randn(4, 1, C, generator=gen) * 0.25).to(device=device, dtype=torch.float32)
+                wv_f32 = (torch.randn(4, 1, C, generator=gen) * 0.25).to(device=device, dtype=torch.float32)
+                gk_f32 = torch.randn(N, C, generator=gen).to(device=device, dtype=torch.float32)
+                gv_f32 = torch.randn(N, C, generator=gen).to(device=device, dtype=torch.float32)
+
+                kr = k_f32.detach().clone().requires_grad_(True)
+                vr = v_f32.detach().clone().requires_grad_(True)
+                wkr = wk_f32.detach().clone().requires_grad_(True)
+                wvr = wv_f32.detach().clone().requires_grad_(True)
+                okr = ref_static_sconv_fp32(kr, wkr, same1, same2, same3)
+                ovr = ref_static_sconv_fp32(vr, wvr, same1, same2, same3)
+                torch.autograd.backward((okr, ovr), (gk_f32, gv_f32))
+
+                k_b, v_b = k_f32.to(torch.bfloat16), v_f32.to(torch.bfloat16)
+                gk_b, gv_b = gk_f32.to(torch.bfloat16), gv_f32.to(torch.bfloat16)
+                ks = k_b.detach().clone().requires_grad_(True)
+                vs = v_b.detach().clone().requires_grad_(True)
+                wks = wk_f32.detach().clone().requires_grad_(True)
+                wvs = wv_f32.detach().clone().requires_grad_(True)
+                oks = ss_mod.static_sconv(ks, wks, same1, same2, same3)
+                ovs = ss_mod.static_sconv(vs, wvs, same1, same2, same3)
+                torch.autograd.backward((oks, ovs), (gk_b, gv_b))
+
+                for impl in modes:
+                    kv_mod.FWD_KV_BY_C[C] = impl
+                    kv_mod.BWD_KV_BY_C[C] = impl
+                    kc_f = k_f32.detach().clone().requires_grad_(True)
+                    vc_f = v_f32.detach().clone().requires_grad_(True)
+                    wkc_f = wk_f32.detach().clone().requires_grad_(True)
+                    wvc_f = wv_f32.detach().clone().requires_grad_(True)
+                    okc_f, ovc_f = kv_mod.static_sconv_kv(kc_f, vc_f, wkc_f, wvc_f, same1, same2, same3)
+                    torch.autograd.backward((okc_f, ovc_f), (gk_f32, gv_f32))
+                    assert rel_rms(okc_f, okr) < 1e-6 and rel_rms(ovc_f, ovr) < 1e-6
+                    assert rel_rms(kc_f.grad, kr.grad) < 1e-6 and rel_rms(vc_f.grad, vr.grad) < 1e-6
+                    assert rel_rms(wkc_f.grad, wkr.grad) < 1e-6 and rel_rms(wvc_f.grad, wvr.grad) < 1e-6
+
+                    kc = k_b.detach().clone().requires_grad_(True)
+                    vc = v_b.detach().clone().requires_grad_(True)
+                    wkc = wk_f32.detach().clone().requires_grad_(True)
+                    wvc = wv_f32.detach().clone().requires_grad_(True)
+                    okc, ovc = kv_mod.static_sconv_kv(kc, vc, wkc, wvc, same1, same2, same3)
+                    torch.autograd.backward((okc, ovc), (gk_b, gv_b))
+                    assert torch.equal(okc.detach(), oks.detach()) and torch.equal(ovc.detach(), ovs.detach())
+                    assert torch.allclose(kc.grad.float(), ks.grad.float(), rtol=2.0 ** -7, atol=1e-5)
+                    assert torch.allclose(vc.grad.float(), vs.grad.float(), rtol=2.0 ** -7, atol=1e-5)
+                    assert rel_rms(kc.grad, ks.grad) < 5e-4 and rel_rms(vc.grad, vs.grad) < 5e-4
+                    assert rel_rms(wkc.grad, wks.grad) < 1e-6 and rel_rms(wvc.grad, wvs.grad) < 1e-6
+                    with torch.inference_mode():
+                        oki, ovi = kv_mod.static_sconv_kv(k_b, v_b, wk_f32, wv_f32, same1, same2, same3)
+                    assert torch.equal(oki, okc.detach()) and torch.equal(ovi, ovc.detach())
+                kv_mod.FWD_KV_BY_C.pop(C, None)
+                kv_mod.BWD_KV_BY_C.pop(C, None)
+        print(f"  PASS sr35_static_sconv_kv across C={kv_cs}, Ns={kv_ns}, 3 modes [FP32 <1e-6, BF16 0-ULP fwd / 1-ULP bwd + inference_mode]")
 
 
 def test_dynamic_sconv_suite(sc_mod, device: torch.device, quick: bool = False):
@@ -610,7 +674,7 @@ def test_dynamic_sconv_suite(sc_mod, device: torch.device, quick: bool = False):
             print("  PASS select_impl 4-tuple shape guard & stateless FWD_IMPL packed auto-gating")
 
 
-def audit_sm90_ptx(ss_mod, sc_mod):
+def audit_sm90_ptx(ss_mod, sc_mod, kv_mod=None):
     if os.environ.get("TRITON_INTERPRET") == "1":
         print("=== [3] Skipping offline sm_90a PTX compilation under TRITON_INTERPRET=1 (InterpretedFunction mode) ===")
         return
@@ -683,6 +747,28 @@ def audit_sm90_ptx(ss_mod, sc_mod):
             if label.startswith("dyn_fwd_") or label.startswith("dyn_kv_fwd_"):
                 check_kernel(f"{label}_bf16sw", fn, bf16_sw_ptrs, cexpr, nw_c, ns_c)
 
+    if kv_mod is not None and hasattr(kv_mod, "FWD_KV_VARIANTS") and hasattr(kv_mod, "BWD_KV_VARIANTS"):
+        kv_ptrs = dict(
+            base_ptrs,
+            K_ptr="*bf16", V_ptr="*bf16", OK_ptr="*bf16", OV_ptr="*bf16",
+            DKY_ptr="*bf16", DVY_ptr="*bf16", DK_ptr="*bf16", DV_ptr="*bf16",
+            WK_ptr="*fp32", WV_ptr="*fp32", DW_KV_PART_ptr="*fp32",
+        )
+        fn_fwd = {
+            "split_s1": kv_mod._sconv_kv_fwd_split_s1_kernel,
+            "split_u4": kv_mod._sconv_kv_fwd_split_u4_kernel,
+            "dual_u4": kv_mod._sconv_kv_fwd_dual_u4_kernel,
+        }
+        fn_bwd = {
+            "split_s1": kv_mod._sconv_kv_bwd_split_s1_kernel,
+            "split_u4": kv_mod._sconv_kv_bwd_split_u4_kernel,
+            "dual_u4": kv_mod._sconv_kv_bwd_dual_u4_kernel,
+        }
+        for nm, (mode, rows, bc, nw) in kv_mod.FWD_KV_VARIANTS.items():
+            check_kernel(f"sr35_fwd_{nm}", fn_fwd[mode], kv_ptrs, {"ROWS": rows, "BLOCK_C": bc}, nw, 2)
+        for nm, (mode, rows, bc, nw) in kv_mod.BWD_KV_VARIANTS.items():
+            check_kernel(f"sr35_bwd_{nm}", fn_bwd[mode], kv_ptrs, {"ROWS": rows, "BLOCK_C": bc}, nw, 2)
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -698,13 +784,16 @@ def main():
             assert "sys.modules[__name__]" not in f.read(), "Rule 6 violation: sys.modules[__name__] in model.py"
     import inkling_static_sconv as ss_mod
     import inkling_sconv as sc_mod
+    kv_mod = None
+    if os.path.isfile(os.path.join(args.dir, "sr35_static_sconv_kv.py")):
+        import sr35_static_sconv_kv as kv_mod
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Running Area A4 verification on {args.dir} (device={device}, TRITON_INTERPRET={os.environ.get('TRITON_INTERPRET')})")
-    test_static_sconv_suite(ss_mod, device, quick=args.quick)
+    test_static_sconv_suite(ss_mod, device, quick=args.quick, kv_mod=kv_mod)
     test_dynamic_sconv_suite(sc_mod, device, quick=args.quick)
     if not args.skip_ptx:
-        audit_sm90_ptx(ss_mod, sc_mod)
+        audit_sm90_ptx(ss_mod, sc_mod, kv_mod=kv_mod)
     print("ALL AREA A4 CHECKS PASSED.")
 
 

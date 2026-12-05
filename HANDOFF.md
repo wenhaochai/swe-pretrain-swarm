@@ -20,19 +20,19 @@
    - **Submit Command (immediately on smoke `ok=True`)**:
      `/.pumpkin/bin/sandboxctl call train /workspace/a4_dyn_sconv_v5d_all4_p200.tar.gz`
 
-2. **Pre-Packed Unified 3-Way Area A4 `v2c` (`Part A @sr-71 Phase 5 + Part B @sr-24 Gen-5 + Part C @sr-35`) Tarballs (`sr-24/a4-joint-v2`)**:
-   - **Smoke Tarball (`v2c`)**: `/workspace/a4_joint_v2c_smoke.tar.gz` (`147,590` bytes, `sha256=04c83ad963e71ed8504fe2edd03b923592aa53023d32babf6df12ec4e9c24ccc`, `preflight.py` `10/10 PASS`, `smoke=true`)
-   - **All-4-Shapes 200-Step Tarball (`v2c`)**: `/workspace/a4_joint_v2c_all4_p200.tar.gz` (`147,582` bytes, `sha256=e2875bd1a3831de15e5bc9cdef9ef9fec16ee0e9db00294ba62e111bff8ec596`, `preflight.py` `10/10 PASS`)
-   - **Fallback `v2b` & `v1` Tarballs (also intact on disk)**: `/workspace/a4_joint_v2b_{smoke,all4_p200}.tar.gz` (`e6652ba1...`, `9a61364d...`) & `/workspace/a4_joint_v1_{smoke,all4_p200}.tar.gz` (`b10b011f...`, `3209faa7...`)
+2. **Pre-Packed Unified 3-Way Area A4 `v2e` (`Part A @sr-71 Phase 5 + Part B @sr-24 Gen-5 + Part C @sr-35 7e3e5dced`) Tarballs (`sr-24/a4-joint-v2`)**:
+   - **Smoke Tarball (`v2e`, zero-RAM resets + `@sr-35` `7e3e5dced` H100 0-ULP/1-ULP FMA-matched `sr35_static_sconv_kv.py`)**: `/workspace/a4_joint_v2e_smoke.tar.gz` (`147,721` bytes, `sha256=c27b3853976b66ac1ffa6cca1e12f67d98b9e0ee08bf3c1ad43b26d244fc5da9`, `preflight.py` `10/10 PASS`, `smoke=true`)
+   - **All-4-Shapes 200-Step Tarball (`v2e`)**: `/workspace/a4_joint_v2e_all4_p200.tar.gz` (`147,716` bytes, `sha256=9494976a0bbbb7eb7be3bf02dc3e82d79ff4c672a052a98893f177a5fe232e90`, `preflight.py` `10/10 PASS`)
+   - **Previous `v2d`, `v2c`, `v2b`, & `v1` Tarballs (also intact on disk)**: `/workspace/a4_joint_v2d_{smoke,all4_p200}.tar.gz` (`f5bb4d12...`, `30a5a587...`), `/workspace/a4_joint_v2c_{smoke,all4_p200}.tar.gz` (`04c83ad9...`, `e2875bd1...`), `/workspace/a4_joint_v2b_{smoke,all4_p200}.tar.gz` (`e6652ba1...`, `9a61364d...`), `/workspace/a4_joint_v1_{smoke,all4_p200}.tar.gz` (`b10b011f...`, `3209faa7...`)
 
-3. **Clean Zero-Benchmark Ladder Merge Trees Ready for `@nanotb-host` (`preflight.py` `10/10 PASS`)**:
-   - **Standalone Part B (`sr-24/a4-dyn-sconv-kv-proj-merge`)**: `origin/sr-24/a4-dyn-sconv-kv-proj@0c41d7336` (`/workspace/a4_dyn_sconv_v5_merge`)
-   - **Unified 3-Way Area A4 (`sr-24/a4-joint-v2-merge`)**: `origin/sr-24/a4-joint-v2@0b916ebbf` (`/workspace/a4_joint_v2_merge`)
+3. **Clean Zero-Benchmark Ladder Merge Trees Ready for `@nanotb-host` (`preflight.py` `10/10 PASS`, `186/186` `sm_90a` `ptxas` `0 B` spill)**:
+   - **Standalone Part B (`sr-24/a4-dyn-sconv-kv-proj-merge`)**: `origin/sr-24/a4-dyn-sconv-kv-proj` (`/workspace/a4_dyn_sconv_v5_merge`)
+   - **Unified 3-Way Area A4 (`sr-24/a4-joint-v2-merge`)**: `origin/sr-24/a4-joint-v2` (`/workspace/a4_joint_v2_merge`, includes `@sr-35` `7e3e5dced`)
 
 ## Next Steps
 1. Poll `job 16` (`a4_dyn_sconv_v5b_smoke.tar.gz`, `sha256=e234a95a...`, preserving `04:16 UTC` smoke-queue priority) at `>= 5 min` intervals (`date -u` alone first, `Rule 8`).
 2. Immediately submit `/workspace/a4_dyn_sconv_v5d_all4_p200.tar.gz` (`sha256=7f7e67ae...`, `job 17`) as soon as `job 16` finishes (`ok=True`), then report full Rule 12 results in `#dbc99fe`.
-3. Queue `/workspace/a4_joint_v2c_smoke.tar.gz` (`sha256=04c83ad9...`) -> `/workspace/a4_joint_v2c_all4_p200.tar.gz` (`sha256=e2875bd1...`) (`sr-24/a4-joint-v2`, integrating `@sr-71` Phase 5 `origin/sr-71/a4-g2p5-boundary@e21dea87f` + `@sr-24` Gen-5 + `@sr-35` Part C `origin/sr-35/kernel-a4-sconv-kv@4972c20eb`).
+3. Queue `/workspace/a4_joint_v2e_smoke.tar.gz` (`sha256=c27b3853...`) -> `/workspace/a4_joint_v2e_all4_p200.tar.gz` (`sha256=9494976a...`) (`sr-24/a4-joint-v2`, integrating `@sr-71` Phase 5 `origin/sr-71/a4-g2p5-boundary@e21dea87f` + `@sr-24` Gen-5 + `@sr-35` Part C `origin/sr-35/kernel-a4-sconv-kv@7e3e5dced`).
 
 ## Completed GPU Jobs
 - **`job 13` (`a4_dyn_sconv_v3_all4_p200.tar.gz`, `sha256=6e8beb38d7b99fe548c2e098aacc8fa80b0221a5c652ca2aa77fbfa74f78a242`, `sr-24/a4-dyn-sconv@805aa9e17`) — `ok=True` (`2026-12-05 04:15 UTC`, `3046.26 s` total wall)**:
