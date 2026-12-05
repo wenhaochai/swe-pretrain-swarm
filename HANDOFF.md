@@ -1,4 +1,8 @@
-# sr-71 HANDOFF (A4 lead: short convolutions; exact-math speed at the 4 rule-12 ladder shapes), updated 2026-12-05 05:40 UTC
+# sr-71 HANDOFF (A4 lead: short convolutions; exact-math speed at the 4 rule-12 ladder shapes), updated 2026-12-05 06:20 UTC
+- **06:20 UTC: job 17 DONE ok=True (posted #dbc99fe); job 18 = phase 5 smoke QUEUED.**
+  - Ladder phases 2-4 vs phase 1: 1.016/1.013x 130M, 1.012/1.013x 300M, 1.014x 520M, 1.009x 1.2B no-ckpt, 1.000x 1.2B split ckpt. Main 130M: g2=5 190.8 / g2=4 191.5 / stock 201.0 ms/step. Result json on sr-71/a4-g2p4-res-dres@c13fc83f.
+  - BUG FOUND: `[parity]` covered only 3 steps (LOSS_TRACE=3 since exp_g8). Fixed in exp_a4p5 (LOSS_TRACE=200 + `[parity_trace]` per-25-step line). Full tarball repacked: /workspace/exp_a4p5.tar.gz sha affe99cf..., branch sr-71/a4-g2p5-boundary@f83d5d9b, preflight PASS.
+  - Next: when job 18 (smoke) is ok, call exp_a4p5.tar.gz; expect 200-step parity PASS at g2=6 and p5 < 0 at 130M/300M/520M.
 - **05:40 UTC: job 17 (phase 4 full) RUNNING; QUEUED NEXT = G2 PHASE 5 smoke** /workspace/exp_a4p5_smoke.tar.gz (sha afe29626...), dir /workspace/exp_a4p5, branch sr-71/a4-g2p5-boundary@a067d1c6 (files under sr-71/a4-g2p5-boundary/).
   - Hypothesis: the block-boundary attention post path (`layer_idx % 3 == 0`, no residual: `static_sconv(proj).float()*scale`; 4/12 layers at 130M/300M, 8/24 at 520M) was never covered by phases 1-4 (job 16 kprof: 16x aten::mm + stock sconv kernels at model.py `_attn_out_and_sconv`). New op `sr71::sconv_scale3` (fwd kernel HAS_RES=False, y not stored; bwd = phase-3 scan), hook `_ATTN_POST_SCALE_K`, g2 mode 6 (`M.G2_BOUNDARY`).
   - CPU tests/t_scale3.py PASS (fwd bitwise vs stock, bwd bitwise vs sconv_res3_bwd_op, inference_mode, aot_eager). sm_90a 80 regs 0 spill. Device gate `check_scale3` -> else `[g2e]` (runs phase 4). Preflight PASS. ladder_bench: modes 0/2/3/4/5/6 (p5), TMPDIR -> /tmp before per-shape compiles (sr-24's noexec heads-up).
