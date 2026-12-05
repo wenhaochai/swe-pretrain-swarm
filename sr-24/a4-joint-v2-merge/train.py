@@ -19,29 +19,15 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
-import atexit
 import os
-import shutil
-import tempfile
 import traceback
 
-_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
-_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
-_jit_root = f"/tmp/nanotb_a4_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
-os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
-for _sub in ("triton", "inductor", "torch_ext"):
-    os.makedirs(f"{_jit_root}/{_sub}", mode=0o755, exist_ok=True)
-os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
-os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
-os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
-os.environ["_NANOTB_A4_JIT_PID"] = str(os.getpid())
-os.environ["TMPDIR"] = _shared_tmp
-os.environ["TEMP"] = _shared_tmp
-os.environ["TMP"] = _shared_tmp
-os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "4")
+_local_rank_env = os.environ.get("LOCAL_RANK", "0")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
+os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-tempfile.tempdir = _shared_tmp
-atexit.register(shutil.rmtree, _jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -454,6 +440,9 @@ def main():
                 if rank == 0:
                     for line in obj[1]:
                         print(line, flush=True)
+            else:
+                inkling_static_sconv.BWD_IMPL.clear()
+            if kernel_set not in getattr(M, "PRE_A4_KERNEL_SETS", ("v2_base",)):
                 g2_lv = 0
                 if hasattr(inkling_static_sconv, "select_res_bwd_impl"):
                     o2 = [{}, []]
@@ -562,14 +551,8 @@ def main():
                         for line in d_obj[2]:
                             print(line, flush=True)
             else:
-                inkling_static_sconv.BWD_IMPL.clear()
-                M.G2_EPILOGUE = False
-                M.G2_KERNEL = False
+                M.set_a4_enabled(False)
                 M.G2_BWD2 = 0
-                M.G2_BOUNDARY = False
-                if hasattr(M, "set_kv_sconv_mode"):
-                    M.set_kv_sconv_mode(False)
-                inkling_sconv.set_mode(0)
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
         if args.compile and device.type == "cuda":

@@ -1,11 +1,18 @@
 {
-  "submission_sha256": "80c3abca31967daf609ad6d43c5c96a2bc421841ac14b2b489114d1ade39c3f2",
-  "staged_all4_p200_sha256": "bb71d7de29fb775b9dae9e200a6895feb64e7de902da052fcac5ca73e6e72eef",
+  "submission_sha256": "bb71d7de29fb775b9dae9e200a6895feb64e7de902da052fcac5ca73e6e72eef",
   "dev_bpb": null,
-  "notes": "[KERNEL][A4] Unified 3-Way Area A4 v3 (Part A @sr-71 Phase 5 + 1.2B split-ckpt static_sconv_scale in _attn_out_and_sconv/_mlp_and_sconv/_mlp_normed_and_sconv with 0 inkling_ckpt.py edits + Part B @sr-24 Gen-5 dynamic_sconv_kv_proj v5g + Part C @sr-35 static_sconv_kv, #dbc99fe): active smoke v3a + staged all-4-shape x 200-step + 4-pair ABBA v3a",
+  "notes": "[KERNEL][A4] Unified 3-Way Area A4 v3a (Part A @sr-71 Phase 5 + 1.2B split-ckpt static_sconv_scale + Part B @sr-24 Gen-5 dynamic_sconv_kv_proj packed=ON + Part C @sr-35 static_sconv_kv, #dbc99fe): job 19 smoke ok=True (186.13 ms/step = 1.088x at 130M, mem=16.91 GiB, packed=ON 1.38x-1.56x all 4 shapes, scale3 0/33554432 bitwise OK); active job 20 all-4-shape x 200-step + 4-arm ABBA",
   "agent": "sr-24",
   "branch": "sr-24/a4-joint-v2",
-  "active_job_id": 19,
+  "active_job_id": 20,
+  "job19_smoke_ref": {
+    "sha256": "80c3abca31967daf609ad6d43c5c96a2bc421841ac14b2b489114d1ade39c3f2",
+    "ok": true,
+    "total_seconds": 275.34371795505285,
+    "step_ms_130m": 186.13,
+    "mem_gb_130m": 16.91,
+    "packed_kv_proj_on_all4": true
+  },
   "part_b_job17_ref": {
     "sha256": "b5735e8bcae42c3de3fb7f6b616851a1c77bbc22f2d504372d6316b08cca171b",
     "dev_bpb": 0.8119572492316973,

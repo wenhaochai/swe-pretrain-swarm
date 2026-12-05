@@ -763,18 +763,43 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
     return ks
 
 
+# Pre-A4 kernel sets preserve stock short-conv paths unchanged if `model.py` is taken whole into the ladder repo.
+PRE_A4_KERNEL_SETS = ("v2_base", "gd_g1", "gd_g1h128", "gd_a2")
 USE_KV_SCONV = sr35_static_sconv_kv is not None
+G2_EPILOGUE = True
+G2_KERNEL = True
+G2_BWD2 = 3
+G2_BOUNDARY = True
+G8_ACCUM = True
+_G8_LIVE = False
 _COMPILE_KW = None
 
 
+def set_a4_enabled(enabled: bool) -> None:
+    """Toggle all three Area A4 short-conv paths (Part A post-sublayer, Part B full-attn, Part C sliding-attn)."""
+    global G2_EPILOGUE, G2_KERNEL, G2_BOUNDARY, G8_ACCUM, USE_KV_SCONV
+    on = bool(enabled)
+    G2_EPILOGUE = on
+    G2_KERNEL = on
+    G2_BOUNDARY = on
+    G8_ACCUM = on
+    if inkling_sconv is not None:
+        inkling_sconv.MODE = 1 if on else 0
+    kv_fn = globals().get("set_kv_sconv_mode")
+    if kv_fn is not None:
+        kv_fn(on)
+    else:
+        USE_KV_SCONV = on and (sr35_static_sconv_kv is not None)
+
+
 def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str:
-    global _InklingTritonAttn, ACTIVE_KERNEL_SET, USE_KV_SCONV
+    global _InklingTritonAttn, ACTIVE_KERNEL_SET
     resolved = resolve_kernel_set(kernel_set, size=size)
     inkling_attn_fused.set_kernel_set(resolved)
     _InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
     if resolved == "v2_base" and inkling_static_sconv is not None and hasattr(inkling_static_sconv, "BWD_IMPL"):
         inkling_static_sconv.BWD_IMPL.clear()
-    USE_KV_SCONV = (resolved != "v2_base") and (sr35_static_sconv_kv is not None)
+    set_a4_enabled(resolved not in PRE_A4_KERNEL_SETS)
     ACTIVE_KERNEL_SET = resolved
     return resolved
 
@@ -1242,12 +1267,6 @@ def _g2k_disable(e):
     print(f"[g2k] phase 1 kernel disabled, phase 0 fallback: {type(e).__name__}: {str(e)[:200]}", flush=True)
 
 
-G2_EPILOGUE = True
-G2_KERNEL = True
-G2_BWD2 = 3
-G2_BOUNDARY = True
-G8_ACCUM = True
-_G8_LIVE = False
 _SLIDE_PRE = _sliding_attn_pre
 _SLIDE_PRE_STOCK_COMP = None
 _SLIDE_PRE_KV_COMP = None
@@ -1275,6 +1294,9 @@ def set_kv_sconv_mode(enabled: bool) -> None:
             return
     fn = _sliding_attn_pre_kv if USE_KV_SCONV else _sliding_attn_pre_stock
     _SLIDE_PRE = torch.compile(fn, **_COMPILE_KW) if _COMPILE_KW is not None else _sliding_attn_pre
+
+
+set_a4_enabled(ACTIVE_KERNEL_SET not in PRE_A4_KERNEL_SETS)
 
 
 def compile_blocks(**kw):

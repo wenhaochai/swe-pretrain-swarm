@@ -633,7 +633,11 @@ BWD_IMPL: dict[int, str] = {}   # C -> variant name; missing C -> "sr54"
 
 def _bwd_launch(g2, x2, w_c, s1_p, s2_p, s3_p, ds, st1, st2, st3, N, C, scale, use_ds, variant=None):
     """Launch the chosen backward kernel; returns (dx, dw[4, C] fp32)."""
+    if C <= 0:
+        raise ValueError(f"Unsupported static_sconv channel count C={C}")
     name = variant if variant is not None else BWD_IMPL.get(C, "sr54")
+    if name not in BWD_VARIANTS:
+        raise ValueError(f"Unknown static_sconv BWD_VARIANT {name!r}; expected one of {tuple(BWD_VARIANTS)}")
     impl, rows, bn, bc, nw, ns = BWD_VARIANTS[name]
     dx = torch.empty((N, C), dtype=x2.dtype, device=x2.device)
     if impl == "sr54":
@@ -1000,7 +1004,10 @@ def _res_bwd_launch(g_out, y, x, w3, same1, same2, same3, scale, variant=None):
     s1_p, st1 = _safe_mask_ptr(same1, x2)
     s2_p, st2 = _safe_mask_ptr(same2, x2)
     s3_p, st3 = _safe_mask_ptr(same3, x2)
-    rows, bc, nw, ns = RES_BWD_VARIANTS[variant or RES_BWD_IMPL.get(C, RES_BWD_DEFAULT)]
+    vname = variant if variant is not None else RES_BWD_IMPL.get(C, RES_BWD_DEFAULT)
+    if vname not in RES_BWD_VARIANTS:
+        raise ValueError(f"Unknown sconv_res backward variant {vname!r}; expected one of {tuple(RES_BWD_VARIANTS)}")
+    rows, bc, nw, ns = RES_BWD_VARIANTS[vname]
     grid_n = triton.cdiv(N, rows)
     dx = torch.empty((N, C), dtype=x2.dtype, device=x2.device)
     dw_part = torch.empty((grid_n, 4, C), dtype=torch.float32, device=x2.device)
@@ -1142,7 +1149,10 @@ def _res3_bwd_launch(g_out, x, w3, same1, same2, same3, scale, variant=None, dre
     s1_p, st1 = _safe_mask_ptr(same1, x2)
     s2_p, st2 = _safe_mask_ptr(same2, x2)
     s3_p, st3 = _safe_mask_ptr(same3, x2)
-    rows, bc, nw, ns = RES_BWD_VARIANTS[variant or RES3_BWD_IMPL.get(C, RES_BWD_DEFAULT)]
+    vname = variant if variant is not None else RES3_BWD_IMPL.get(C, RES_BWD_DEFAULT)
+    if vname not in RES_BWD_VARIANTS:
+        raise ValueError(f"Unknown sconv_res3 backward variant {vname!r}; expected one of {tuple(RES_BWD_VARIANTS)}")
+    rows, bc, nw, ns = RES_BWD_VARIANTS[vname]
     grid_n = triton.cdiv(N, rows)
     dx = torch.empty((N, C), dtype=x2.dtype, device=x2.device)
     dw_part = torch.empty((grid_n, 4, C), dtype=torch.float32, device=x2.device)
