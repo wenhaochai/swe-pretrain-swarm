@@ -1,0 +1,12 @@
+# `sr-45/a1-dkv64`: SM90 Hopper Gluon `op == "dkv"` Kernels & Shared A1 Harness (`head_dim = 64`)
+
+Exact-math SM90 Hopper Gluon backward `dK + dV` (`op == "dkv"`, `sr45_attn_dkv64.py`) speedup over `v1_130m` + `G1` (`sr72_attn_gl2.py`) across all three `head_dim = 64` ladder shapes (`130M`, `300M`, `520M`), with zero changes to `op == "fwd"` (Part C, `sr-08`), `op == "dq"` (Part A, `sr-72`), or `head_dim == 128` (A2, `sr-53`).
+
+## Components
+
+- **`sr45_attn_dkv64.py`** (all 12 SM90 `ptxas -arch=sm_90a` specializations verified `0 B` spill):
+  - `_dkv64_s3`: `BM=64, BN=64, LAGW=128, NW=4, maxnreg=240` (`239..240 regs, 111.0 KiB SMEM -> 2 CTAs/SM`), 3-stage `cp.async` ring buffer (2 barriers/tile), `GQA`-hoisted `pw_smem`, coalesced `[H, 2, N]` `[LSE, DELTA]` loads, 2-predicate `lim_n` mask, and async `warpgroup_mma` overlap (`GQA=3` and `GQA=4`).
+  - `_dkv64_bn128`: `BM=64, BN=128, LAGW=256, NW=8, maxnreg=240` (`237..239 regs, 167.0 KiB SMEM`), dual-warpgroup `[8, 1]` shared-query `dkv` + collaborative `[4, 2]` `t = r @ P^T` (`-47%` `Q/DO/R/LSE/DELTA` L2->SM traffic, `-25%` `r @ P^T` FLOPs, bit-identical output to `s3`, `GQA=3` and `GQA=4`).
+  - `_dkv64_gqa4` & `_dkv64_bn128_gqa4`: zero-wrapper-launch head-interleaved `BM_TOK=16 x GQA=4 -> RM=64` variants (`NW=4` `94.0 KiB SMEM -> 2 CTAs/SM` and `NW=8` `BN=128`) with exact `PaddedSharedLayout` skew (`130M` and `520M`).
+- **`a1_verify.py`**: pre-clock rank-0 smoke verification (Gate (a) FP32 reference unit tests across `130M`, `300M`, `520M` + unaligned `N=1999`, `torch.inference_mode()` safety, `GL_REPS=25` per-op `dkv` benchmarks, and end-to-end `InklingAttnFused` `fwd+bwd` timings).
+- **`train.py`**: `--shape {130m,300m,520m,1.2b}`, async CUDA-event rank-max `ms/step` (median after 20 warmup steps), and `--ab_g1_ref 1 --step_cap 200` head-to-head `gd_g1` vs `gd_g1 + sr45_dkv64` 200-step timing & loss parity harness.
