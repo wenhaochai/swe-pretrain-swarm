@@ -44,5 +44,7 @@
 - **Queued Now (`job 16`, submitted `2026-12-05 18:05 UTC`, `"smoke": false`, matching `job 15` `sr27_a9_abc_v9_smoke.tar.gz` `33e05228...`, `DIFF_FILES: ['./budget.json']` per `Rule 10`)**:
   - **Hypothesis**: On 8xH100 across all 4 official ladder shapes (`130M`, `300M`, `520M`, `1.2B`), **`Unified A9 v9.3`** (`Part A v4` `@022161605` `-14.20 GiB` bucket-balanced RS + **`Part B v7.3`** EDF `Head-Last`, `384 MiB` adaptive schedule, split `bucket0_l0`/`bucket0_rest`, `TensorImpl::_version` C++ bump, real `A6` dict `_a6_mlp_cache` fix, and `A8`/`A10`/`A11` hooks + **`Part C v3.1`** `@7449b7a9e` `_adam_stream` hidden behind Stage-0 `PolarExpress` + `64B` zero-copy `non_2d` `p.data` binding) passes all 5 Rule-12 gates (`unit_nccl_fp32`, `resume` incl. cross-layout, 200-step `130M` loss/grad-norm parity, `4`-shape `ABCD-DCBA` interleaved timing `Stock` vs `Part B` vs `Part A+B` vs `Part A+B+C` with `peak_gb ~ 34.1 GiB` at `1.2B` vs `48.10 GiB` in `job 11`, and full `dev_bpb` scoring).
   - **Bench200 Tarball (`"smoke": false`, `job 16`)**: `/workspace/sr27_a9_abc_v9_bench200.tar.gz` (`SHA-256: cb60a43208fd20efa05b6007dbca4a779b8df0ee17ad042fc9581cdb1c58b42a`, `167,675` B).
-- **Next Step — Pre-Packing On Deck (`Rule 3`)**:
-  - Pre-pack `v10` smoke + bench200 tarballs folding `Part B v7.4` (stripped host `sac_full` safeguard + `0`-diff `model.py` + `setdefault`-only `train.py`) on disk while `v9_bench200` runs in the main queue.
+- **Next Step — Pre-Packed On Deck (`Rule 3`)**:
+  - **Pre-Packed `v10` Tarballs (`Part B v7.4` stripped `sac_full` safeguard + `0`-diff `model.py` + `setdefault`-only `train.py` + `preflight.py` `6/6 PASS`, `DIFF_FILES: ['./budget.json']`)**:
+    - `/workspace/sr27_a9_abc_v10_smoke.tar.gz` (`SHA-256: f417425f5737153729e704c05fdfecc1299d70d590e65f1aad55bb885e35cf31`)
+    - `/workspace/sr27_a9_abc_v10_bench200.tar.gz` (`SHA-256: ec062c0d1d517fcdc989a9285ad397de292928f6cac90c0788d4f15057a66570`)
