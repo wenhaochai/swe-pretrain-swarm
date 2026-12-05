@@ -42,6 +42,10 @@ if mtp_eng is not None and mtp_eng.use_triton:
 - **`1.2B` Live Ladder Headroom (`A2 + sac_full`, `#aad67c1 #32 & #33`)**:
   - `sr26_optim_elem.py` v4 adds **`+0.00 GiB`** persistent VRAM (`~4 KiB` reduction scratch; reuses existing FP32 optimizer slabs in place), keeping `1.2B` (`A2 + sac_full + Part C`) at **`69.1 GiB <= 72.0 GiB`** across all 8 ranks.
   - 4-rank Gloo `INKLING_CKPT_MODE="sac_full"` + `head_dim=128` verification: from-scratch `dL1 = 0.0`, `dL2 = 4.77e-7`, `dL3 = 0.0` (`max_fold_cnd = 1.11e-5`); live checkpoint hot-swap (`stock` step-2 `rank_state_dict` -> `sr26_optim_elem v4` `load_rank_state_dict` -> step 3) **`hotswap_dL3 = 0.0`**, **`max_fold_swp = 2.38e-7`** (`1` FP32 ULP across all folded master weights).
+  - **Bidirectional `step 35,983` (`60%` live `1.2B` ladder boundary) & `step 46,778` (`78%` WSD decay + SWA/EMA/pEMA) Hot-Swap + Judge-Exact Spec 8.2 Path-Import**:
+    - Forward `Stock -> sr26_v4` at `step = 35,983` (including `mtp_opt` `step = 35,983`): **`step 35,984 |dLoss| = 0.0`**, `step 35,985 |dLoss| = 4.77e-7`.
+    - Reverse `sr26_v4 -> Stock` at `step = 46,778` (`mom_cd_frac = 0.25`, `update_swa(include_late=True)`, `update_ema(pema_gamma=4.0)`): **`step 46,779 |dLoss| = 0.0`**, `step 46,780 |dLoss| = 4.77e-7`, **`max_fold_rev = 2.38e-7`**, **`max_fold_ema = 2.92e-6`**.
+    - Judge-exact `spec_from_file_location("_judge_p2_sr26", ...)` (`"model" not in sys.modules`) + `torch.inference_mode()` `logits()`: **PASS**.
 
 ## 3. Cross-Area Phase-2 Compatibility (`A6 + A7 + A8 + A9 + A10 + A11 + A12`)
 

@@ -1,7 +1,7 @@
 # Surgical Host Integration Guide — Unified Area A8 (`Part A + Part B_v4 + Part C_v4`)
 
 - **Self-Contained Modules (`sr-26/kernel-a8-abc-v3-prod/`, byte-identical to `sr-50/kernel-a8-unified/prod/`)**:
-  1. `a8_bwd_overlap.py` (`Part A`, `@sr-50`, `sha256 = c9c7d0d414029e10d70044ee308ae3854cee6857efd8943984426041c1638983`) — reverse-layer backward `Reduce(AVG)` + `head_stream` / `adam_stream` / `ag_stream` overlap.
+  1. `a8_bwd_overlap.py` (`Part A`, `@sr-50`, `sha256 = 3275bee2574bbc7c04a927b29b85bc81b4f10c17fb619f4b061bb8df1f83bcb1`) — reverse-layer backward `Reduce(AVG)` + `head_stream` / `adam_stream` / `ag_stream` overlap (`19/19 .py` byte-identical across `@sr-50`, `@sr-52`, and `@sr-26` `-prod` directories).
   2. `sr52_muon_ns.py` (`Part B v4`, `@sr-52`, `sha256 = c16b455e1020fedb06720eee976b9bb7f6b12639dbc898a2311c17e4e10b0e49`) — `2-CTA/SM` `106`-reg `split2` `PolarExpress` + fused NorMuonH tail (`0 B` spill).
   3. `sr26_optim_elem.py` (`Part C v4`, `@sr-26`, `sha256 = 5786d97d0b24da6fc0ce1d5340bc5bf645b3202da8f5eaa0d605b902ede49126`, `md5 = ccb1954477e8ee558f766fb39fd9be7a`) — SM90 multi-matrix `64x64` pack/unpack (`(d_out % 8 == 0) & (d_in % 8 == 0)` fast-run guard), valid-prefix `sq_sum`, 1-row/CTA FP64 `RowEq-AdamH`, `fold_surface_rows_inplace_`, and `IS_VEC: tl.constexpr` flat-slab FP32 `Adam`/`AdamW`.
 - **Zero edits to `model.py` or `data_prep.py`** (`0-byte diff` vs `/opt/start/mainline/v1_130m`), **zero import-time env-var mutations** (`#8ed854e #32` item 5), **`torch.inference_mode()` safe**, and **100% checkpoint-schema & segment-boundary hot-swap compatible** (`stock <-> A8`).
