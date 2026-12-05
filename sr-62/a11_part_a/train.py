@@ -386,6 +386,10 @@ def main():
         torch.backends.cuda.matmul.allow_tf32 = True
     else:
         device = torch.device("cpu")
+        args.seq_len = min(int(args.seq_len), 1024)
+        args.batch = min(int(args.batch), max(2, 2 * world))
+        args.micro = 1
+        args.max_steps = min(int(args.max_steps) if int(args.max_steps) > 0 else 2, 2)
 
     T = int(args.seq_len)
     B = max(world, int(args.batch))
