@@ -26,9 +26,9 @@
 2. **Next Queued Ready — Single-Job All-3-Shape (`130M` + `300M` + `520M`) 200-Step 4-Arm ABBA (`/workspace/a1_fwd64_all3_ab.tar.gz`)**:
    - `submission_sha256`: `f72fade714e889dbc03137d93d626924e1ad497ad24c6bc159c593ff722120c7` (`115 KB`, `budget.json`: `{"test_time_adaptation": false}`, `9,000 s` default, ~`38 min` total wall; `10/10 preflight.py` PASS + 2-rank DDP Gloo multi-shape ABBA PASS + CUDA `device` / `select_bwd_impl` `try/except` audited).
    - Also pre-packed individual-shape tarballs if needed: `520M` (`7496bf34...`), `300M` (`78ae0216...`), `130M` (`d07571c5...`).
-3. **Wave-3b + Wave-3c Staged (`/workspace/a1_fwd64_v3/sr08_attn_fwd64.py`, `48/48` `sm_90a` Specializations Audited `0` Loop Spills, `v4=0`, `odd_v2=0`, `10/10 preflight.py` PASS, tarball `e22834eed35f754ac7a0a4bef37f29698bd3f13d245947885df073d79cfcb397`)**:
+3. **Wave-3b + Wave-3c Staged (`/workspace/a1_fwd64_v3/sr08_attn_fwd64.py`, `sm_90a` SASS Audited `0` Inner-Loop `STL`/`LDL`, `v4=0`, `odd_v2=0`, `10/10 preflight.py` PASS, `pack.py` tarball `a06395b65377b6c852a3c4fe50a75ee724023a364d36e9ea5aba1684e2c3270a`)**:
    - `sr08_ws_gqa4_pipe_e2`: 12-warp Warp-Specialized Producer + `2 x 4`-warp Consumer WGs with intra-WG async WGMMA + MUFU overlap (`186.34 KiB` SMEM, `232` worker regs, `0 B` stack, `0 B` spill).
-   - `sr08_ws_gqa3p_s192_e2`: `300M` (`GQA=3`) shared-lag-strip `192`-row (`-25%` `PB` `cp.async` traffic, `11` `cp.async`/step) + **4-stage (`NST=4`) KV+PW ring** (`222.34 KiB <= 227 KiB` SMEM, `240` worker regs, `0` `STL`/`LDL` in Producer and both Consumer inner loops).
+   - `sr08_ws_gqa3p_s192_e2`: `300M` (`GQA=3`) shared-lag-strip `192`-row (`-25%` `PB` `cp.async` traffic, `11` `cp.async`/step) + **4-stage (`NST=4`) KV+PW ring** (`222.34 KiB <= 227 KiB` SMEM, `240` worker regs, `557` SASS inner-loop insns/head, `99` Producer SASS loop insns, `0` `STL`/`LDL` in Producer and both Consumer inner loops).
    - `sr08_w4_3cta_e2` (`3 CTAs/SM` = `12` Warps/SM, `71.02 KiB` SMEM, `156–161` regs, `650` SASS loop insns, `_swizzle_gqa` + `ALL_BAND`) and `sr08_w8_gqa{4,3}_pipe_e2` (FA3 WGMMA-MUFU overlapped dual-pass GQA, `252` regs, `0 B` spill, `266` insns/head on `GQA=4`).
 
 ## Immediate Next Step

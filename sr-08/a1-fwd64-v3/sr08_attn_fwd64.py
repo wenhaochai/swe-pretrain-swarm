@@ -1333,17 +1333,14 @@ def _ws_head_pass_s192_1ptr(
     m_ij = gl.maximum(m_i, gl.max(qk, 1))
     if USE_EXP2:
         alpha = gl.exp2((m_i - m_ij) * LOG2E)
-        acc = acc * gl.convert_layout(alpha, gl.SliceLayout(1, mma_o))[:, None]
-        l_scaled = l_i * alpha
         neg_m_log2 = (-LOG2E) * m_ij
         p = gl.exp2(gl.fma(qk, LOG2E, neg_m_log2[:, None]))
-        l_i = l_scaled + gl.sum(p, 1)
+        l_i = gl.fma(l_i, alpha, gl.sum(p, 1))
     else:
         alpha = gl.exp(m_i - m_ij)
-        acc = acc * gl.convert_layout(alpha, gl.SliceLayout(1, mma_o))[:, None]
-        l_scaled = l_i * alpha
         p = gl.exp(qk - m_ij[:, None])
-        l_i = l_scaled + gl.sum(p, 1)
+        l_i = l_i * alpha + gl.sum(p, 1)
+    acc = acc * gl.convert_layout(alpha, gl.SliceLayout(1, mma_o))[:, None]
     p_bf16 = gl.convert_layout(p.to(gl.bfloat16), a_o)
     acc = warpgroup_mma(p_bf16, vb, acc)
     return acc, m_ij, l_i
