@@ -233,24 +233,46 @@ def test_shapes_and_hardlink_and_gl_broadcast():
     SC.apply_shape_preset(ns, ["--shape", "1_2b", "--layers", "2", "--seq_len", "1024"])
     assert ns.layers == 2 and ns.seq_len == 1024  # explicit CLI wins
     assert ns.hidden == 2048 and ns.inter == 5696 and ns.head_dim == 128 and ns.act_ckpt == 1
-    assert abs(ns.qk_l2_clip - 2.0 * math.sqrt(128.0)) < 1e-12
+    assert ns.qk_l2_clip == 16.0  # Rule 12 (`sr-53/v2-g1-hd128-w8@5e97c0e45`)
 
     td = tempfile.mkdtemp(prefix="test_a11_hl_")
     try:
         r0 = os.path.join(td, "r0")
         r1 = os.path.join(td, "r1")
+        hb = os.path.join(td, "harness_noexec")
         os.makedirs(os.path.join(r0, "sub"), exist_ok=True)
         p_ok = os.path.join(r0, "sub", "kern.cubin")
+        p_so = os.path.join(r0, "sub", "cuda_utils.so")
         p_lck = os.path.join(r0, "sub", "kern.lock")
         with open(p_ok, "wb") as f:
             f.write(b"CUBIN_BYTES_1234")
+        with open(p_so, "wb") as f:
+            f.write(b"ELF_SO_BYTES")
         with open(p_lck, "wb") as f:
             f.write(b"LOCK")
         nf, nb = SC._hardlink_seed_tree(r0, r1)
-        assert nf == 1 and nb == 16
+        assert nf == 2 and nb == 28
         assert os.path.isfile(os.path.join(r1, "sub", "kern.cubin"))
+        assert os.path.isfile(os.path.join(r1, "sub", "cuda_utils.so"))
         assert not os.path.exists(os.path.join(r1, "sub", "kern.lock"))
         assert os.stat(p_ok).st_ino == os.stat(os.path.join(r1, "sub", "kern.cubin")).st_ino
+
+        # Verify `seed_back_to_harness_cache()` excludes `.so` (`noexec` judge GPFS safety)
+        old_orig_tc = SC._ORIG_TRITON_CACHE_DIR
+        old_cur_tc = os.environ.get("TRITON_CACHE_DIR")
+        try:
+            SC._ORIG_TRITON_CACHE_DIR = hb
+            os.environ["TRITON_CACHE_DIR"] = r0
+            nf_hb, _ = SC.seed_back_to_harness_cache()
+            assert nf_hb == 1
+            assert os.path.isfile(os.path.join(hb, "sub", "kern.cubin"))
+            assert not os.path.exists(os.path.join(hb, "sub", "cuda_utils.so"))
+        finally:
+            SC._ORIG_TRITON_CACHE_DIR = old_orig_tc
+            if old_cur_tc is None:
+                os.environ.pop("TRITON_CACHE_DIR", None)
+            else:
+                os.environ["TRITON_CACHE_DIR"] = old_cur_tc
     finally:
         shutil.rmtree(td, ignore_errors=True)
 
@@ -343,9 +365,58 @@ def test_gc_guard():
     print("  StepTimingAndGcGuard + compare_parity200: PASS")
 
 
+def test_preselect_wiring_on_real_model():
+    print("[5/5] Testing preselect_gl_state_rank0 model_mod.build_doc_meta + model.layers wiring...")
+    assert hasattr(SC, "ORIG_JUDGE_TMP")
+    cfg = dict(
+        M.CONFIG,
+        vocab=512,
+        bos_id=1,
+        eos_id=2,
+        eot_id=3,
+        layers=6,
+        hidden=128,
+        inter=192,
+        heads=4,
+        kv_heads=2,
+        head_dim=64,
+        seq_len=128,
+        sliding_window_size=64,
+        d_rel=16,
+        rel_extent=64,
+        loop_start=1,
+        loop_end=6,
+        full_attn_every=3,
+        full_attn_offset=2,
+    )
+    model = M.Inkling2Mini(cfg).float()
+    model.init_weights(0)
+    mb_ids = torch.randint(4, 500, (2, 128), dtype=torch.long)
+    mb_ids[0, 33] = 2
+    cu_w, _ = M.doc_boundaries(mb_ids, eos_id=int(cfg["eos_id"]))
+    meta_w = M.build_doc_meta(
+        cu_w,
+        int(mb_ids.numel()),
+        int(cfg["log_scaling_n_floor"]),
+        float(cfg["log_scaling_alpha"]),
+    )
+    assert meta_w[0].shape == (256,) and meta_w[1].shape == (256,)
+    assert hasattr(model, "layers") and len(model.layers) == 6
+    assert hasattr(model.layers[0], "rel_proj")
+    # CPU no-op guard returns `{}` cleanly; inspect source to ensure `model.layers` + `build_doc_meta`
+    import inspect
+
+    assert SC.preselect_gl_state_rank0(IA, model, M, mb_ids, cfg, torch.device("cpu")) == {}
+    fn_src = inspect.getsource(SC.preselect_gl_state_rank0)
+    assert 'getattr(model, "layers"' in fn_src
+    assert "model_mod.build_doc_meta" in fn_src
+    print("  preselect_gl_state_rank0 wiring + ORIG_JUDGE_TMP: PASS")
+
+
 if __name__ == "__main__":
     test_dataprep_bit_exact_seeds()
     test_shapes_and_hardlink_and_gl_broadcast()
     test_gpu_snapshot_fp32_fwd_bwd_and_inference_mode()
     test_gc_guard()
+    test_preselect_wiring_on_real_model()
     print("ALL A11 PART C TESTS PASSED.")

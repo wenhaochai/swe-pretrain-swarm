@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import gc
 import json
+import os
 import sys
 import time
 import traceback
@@ -80,6 +81,10 @@ def run_shape_pair(
     torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
 
     kernel_set = M.configure_kernel_set(args.kernel_set, size=shape_name)
+    if hasattr(IAF, "_GL_STATE"):
+        IAF._GL_STATE.clear()
+    IAF._BOUNDS_CACHE.clear()
+    IAF._BOUNDS_OWNER = (None, None, -1, -1)
     OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
 
     if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
@@ -143,8 +148,6 @@ def run_shape_pair(
         head_wd=0.0,
         head_row_eq=0.15,
     )
-    if args.compile:
-        opt.warmup_compiled_helpers()
 
     mtp_cap_micro = max(16, min(int(args.mtp_cap) // n_micro, N_micro))
     mtp_mod = train_mod.ToolCallMTPAdapter(mcfg["hidden"], eps=mcfg["eps"]).to(device)
@@ -379,8 +382,8 @@ def run_shape_pair(
         CG.uninstall_graphed_trunk(model, opt)
         gc.collect()
         torch.cuda.synchronize()
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         for fv, p in zip(mtp_flat_views, mtp_params):
@@ -392,26 +395,45 @@ def run_shape_pair(
         if world > 1:
             dist.barrier()
 
-    # Warm up Triton/Inductor/Gluon caches once for BOTH arms (`zero_lr=True`) so neither arm pays JIT compile cost.
-    sample_ids_2d_warm = None
-    for warm_enabled in (False, True):
-        A11.ENABLED = warm_enabled
-        _restore()
-        w_ld = (
-            A11.FastInklingLoader(
-                stream, B, rank, world, 42 + args.seed, start_step=0, pin=True,
-                micro=micro, eos_id=eos_id, window=mcfg["sliding_window_size"], rel_ext=mcfg["rel_extent"], device=device,
-            )
-            if warm_enabled
-            else train_mod.InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
-        )
-        b_ids, b_cats = w_ld.next(device)
-        if sample_ids_2d_warm is None:
-            sample_ids_2d_warm = b_ids[:micro].detach().clone()
-        run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
-        torch.cuda.synchronize()
-        w_ld.stop()
-        del b_ids, b_cats, w_ld
+    # Warm up Triton/Inductor/Gluon caches once via Part C v3 overlapped Rank-0 `_GL_STATE` preselect + `/dev/shm`
+    # cubin hardlink broadcast (`A11.ENABLED=True`), plus 1 stock `A11.ENABLED=False` step (`zero_lr=True`).
+    A11.ENABLED = True
+    _restore()
+    jit_root_cur = os.path.dirname(os.environ.get("TRITON_CACHE_DIR", "/tmp/triton"))
+    mtp_opt, partc_compile_stats = SC.run_two_phase_compile_warmup(
+        model=model,
+        mtp_mod=mtp_mod,
+        mtp_flat_buf=mtp_flat_buf,
+        make_mtp_opt_fn=_make_mtp_opt,
+        opt=opt,
+        stream=stream,
+        loader_cls=lambda _st, _B, _rk, _wd, _sd, start_step=0, pin=True: A11.FastInklingLoader(
+            stream, B, rank, world, 42 + int(args.seed), start_step=start_step, pin=pin,
+            micro=micro, eos_id=eos_id, window=mcfg["sliding_window_size"], rel_ext=mcfg["rel_extent"], device=device,
+        ),
+        run_step_fn=run_step,
+        mcfg=mcfg,
+        B=B,
+        micro=micro,
+        rank=rank,
+        world=world,
+        seed=args.seed,
+        device=device,
+        jit_root=jit_root_cur,
+        model_mod=M,
+    )
+    sample_ids_2d_warm = partc_compile_stats.pop("sample_ids_2d", None)
+
+    A11.ENABLED = False
+    _restore()
+    w_ld = train_mod.InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+    b_ids, b_cats = w_ld.next(device)
+    if sample_ids_2d_warm is None:
+        sample_ids_2d_warm = b_ids[:micro].detach().clone()
+    run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
+    torch.cuda.synchronize()
+    w_ld.stop()
+    del b_ids, b_cats, w_ld
 
     def _run_arm(use_a11: bool) -> dict:
         A11.ENABLED = use_a11
@@ -745,6 +767,7 @@ def run_shape_pair(
             for i in sorted({0, min(49, k_common - 1), min(99, k_common - 1), k_common - 1})
         ],
         "cand_cache_stats": cand_res["cache_stats"],
+        "partc_compile_stats": partc_compile_stats,
         "cg_capture_s": cand_res["cg_capture_s"],
         "cg_segments": cand_res["cg_segments"],
         "ckpt_keys_match": ckpt_keys_match,

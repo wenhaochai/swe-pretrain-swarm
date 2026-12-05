@@ -78,6 +78,10 @@ def run_shape_pair(
     torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
 
     kernel_set = M.configure_kernel_set(args.kernel_set, size=shape_name)
+    if hasattr(IAF, "_GL_STATE"):
+        IAF._GL_STATE.clear()
+    IAF._BOUNDS_CACHE.clear()
+    IAF._BOUNDS_OWNER = (None, None, -1, -1)
     OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
 
     if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
@@ -376,8 +380,8 @@ def run_shape_pair(
         nonlocal mtp_opt
         gc.collect()
         torch.cuda.synchronize()
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         for fv, p in zip(mtp_flat_views, mtp_params):

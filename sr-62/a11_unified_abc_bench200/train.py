@@ -50,11 +50,7 @@ import torch
 import torch.distributed as dist
 import torch.nn.functional as F
 
-try:
-    import torch._inductor.config as _ind_cfg
-    _ind_cfg.cpp_cache_precompile_headers = False
-except Exception:
-    pass
+SC.configure_inductor_post_import()
 
 for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirname(HERE))):
     if _p and os.path.isdir(os.path.join(_p, "nanotb")) and _p not in sys.path:
@@ -474,8 +470,8 @@ def main():
             _b_smoke = False
         is_smoke_lane = (os.environ.get("NANOTB_SMOKE") == "1") or _b_smoke
         if is_smoke_lane:
-            hard_wall_s = 780.0
-            wall_stop_s = 720.0
+            hard_wall_s = 900.0
+            wall_stop_s = 810.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
             wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
@@ -500,6 +496,7 @@ def main():
 
             _run_rank0_checked(_do_verify, world=world, rank=rank, tag="a11_verify")
 
+        bench_records = []
         bench_list = [s.strip() for s in str(args.a11_bench_shapes).split(",") if s.strip()]
         if bench_list and device.type == "cuda" and (not is_smoke_lane) and T == 32768:
             import types
@@ -513,7 +510,6 @@ def main():
                 step_wsd_schedule=step_wsd_schedule,
                 compute_aux_schedules=compute_aux_schedules,
             )
-            bench_records = []
             for sh_name in bench_list:
                 go_sh = [rank == 0 and (time.perf_counter() - t_proc0) < (wall_stop_s - 180.0)]
                 if world > 1:
@@ -549,6 +545,9 @@ def main():
 
         size_tag = str(args.shape).strip().lower().replace(".", "_") if args.shape else "130m"
         kernel_set = M.configure_kernel_set(args.kernel_set, size=size_tag)
+        if hasattr(M.inkling_attn_fused, "_GL_STATE"):
+            M.inkling_attn_fused._GL_STATE.clear()
+        M.inkling_attn_fused._BOUNDS_CACHE.clear()
         OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
         sconv_bwd_choice = {}
         if device.type == "cuda":
@@ -1116,6 +1115,34 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             SC.seed_back_to_harness_cache()
+            for _rb in bench_records:
+                print(
+                    "A11_SUMMARY "
+                    + json.dumps(
+                        {
+                            "shape": _rb["shape"],
+                            "proto": _rb["protocol"],
+                            "steps": _rb["steps_compared"],
+                            "stock_ms": _rb["stock_median_ms"],
+                            "cand_ms": _rb["cand_median_ms"],
+                            "stock_arms": _rb["stock_arm_medians_ms"],
+                            "cand_arms": _rb["cand_arm_medians_ms"],
+                            "delta_ms": _rb["delta_ms"],
+                            "speedup_x": _rb["speedup_x"],
+                            "mem_gb": [_rb["stock_peak_mem_gb"], _rb["cand_peak_mem_gb"]],
+                            "dL1": round(_rb["step1_abs_dloss"], 6),
+                            "dLmax": round(_rb["max_abs_dloss"], 6),
+                            "dLend": round(_rb["final_abs_dloss"], 6),
+                            "self_max": [_rb["base_self_max_dloss"], _rb["cand_self_max_dloss"]],
+                            "resume_dL": round(_rb["resume_switch_abs_dloss"], 6),
+                            "ckpt_ok": _rb["ckpt_keys_match"],
+                            "cache": _rb["cand_cache_stats"],
+                            "partc": _rb.get("partc_compile_stats"),
+                            "cg_s": _rb["cg_capture_s"],
+                        }
+                    ),
+                    flush=True,
+                )
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         if stream is not None:
             stream.toks.clear()

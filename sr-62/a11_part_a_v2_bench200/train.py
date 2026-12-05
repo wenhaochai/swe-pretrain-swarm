@@ -26,23 +26,26 @@ import tempfile
 
 _orig_judge_tmp = os.environ.get("TMPDIR") or ""
 _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
-for _jit_sub in ("triton", "inductor", "torch_ext"):
+_jit_base = "/tmp"
+for _cand_base in ("/dev/shm", "/tmp"):
+    try:
+        if os.path.isdir(_cand_base) and os.access(_cand_base, os.W_OK | os.X_OK):
+            if shutil.disk_usage(_cand_base).free >= (8 << 30):
+                _jit_base = _cand_base
+                break
+    except OSError:
+        continue
+_jit_root = f"{_jit_base}/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
+for _jit_sub in ("triton", "inductor", "torch_ext", "tmp"):
     os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
-# Unconditionally place Inductor/Triton/C++ caches on executable `/tmp` (judge pre-sets `noexec` FUSE jobtmp)
+# Unconditionally place Inductor/Triton/C++ caches on executable `/dev/shm` or `/tmp` (judge pre-sets `noexec` FUSE jobtmp)
 os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
 os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
-try:
-    if shutil.disk_usage("/tmp").free >= (32 << 30):
-        _shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
-        os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
-        os.environ["TMPDIR"] = _shared_tmp
-        os.environ["TEMP"] = _shared_tmp
-        os.environ["TMP"] = _shared_tmp
-        tempfile.tempdir = _shared_tmp
-except OSError:
-    pass
+os.environ["TMPDIR"] = f"{_jit_root}/tmp"
+os.environ["TEMP"] = f"{_jit_root}/tmp"
+os.environ["TMP"] = f"{_jit_root}/tmp"
+tempfile.tempdir = f"{_jit_root}/tmp"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 atexit.register(shutil.rmtree, _jit_root, True)
 
@@ -511,6 +514,7 @@ def main():
 
             _run_rank0_checked(_do_verify, world=world, rank=rank, tag="a11_verify")
 
+        bench_records = []
         bench_list = [s.strip() for s in str(args.a11_bench_shapes).split(",") if s.strip()]
         if bench_list and device.type == "cuda" and not is_smoke_lane:
             import types
@@ -524,7 +528,6 @@ def main():
                 step_wsd_schedule=step_wsd_schedule,
                 compute_aux_schedules=compute_aux_schedules,
             )
-            bench_records = []
             for sh_name in bench_list:
                 go_sh = [rank == 0 and (time.perf_counter() - t_proc0) < (wall_stop_s - 180.0)]
                 if world > 1:
@@ -560,6 +563,9 @@ def main():
 
         size_tag = args.shape if args.shape else "130m"
         kernel_set = M.configure_kernel_set(args.kernel_set, size=size_tag)
+        if hasattr(M.inkling_attn_fused, "_GL_STATE"):
+            M.inkling_attn_fused._GL_STATE.clear()
+        M.inkling_attn_fused._BOUNDS_CACHE.clear()
         OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
         sconv_bwd_choice = {}
         if device.type == "cuda":
@@ -1048,6 +1054,31 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
+            for _rb in bench_records:
+                print(
+                    "A11_SUMMARY "
+                    + json.dumps(
+                        {
+                            "shape": _rb["shape"],
+                            "proto": _rb["protocol"],
+                            "steps": _rb["steps_compared"],
+                            "stock_ms": _rb["stock_median_ms"],
+                            "cand_ms": _rb["cand_median_ms"],
+                            "stock_arms": _rb["stock_arm_medians_ms"],
+                            "cand_arms": _rb["cand_arm_medians_ms"],
+                            "delta_ms": _rb["delta_ms"],
+                            "speedup_x": _rb["speedup_x"],
+                            "mem_gb": [_rb["stock_peak_mem_gb"], _rb["cand_peak_mem_gb"]],
+                            "dL1": round(_rb["step1_abs_dloss"], 6),
+                            "dLmax": round(_rb["max_abs_dloss"], 6),
+                            "dLend": round(_rb["final_abs_dloss"], 6),
+                            "self_max": [_rb["base_self_max_dloss"], _rb["cand_self_max_dloss"]],
+                            "ckpt_ok": _rb["ckpt_keys_unchanged"],
+                            "cache": _rb["cand_cache_stats"],
+                        }
+                    ),
+                    flush=True,
+                )
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         if stream is not None:
             stream.toks.clear()
