@@ -1,0 +1,14 @@
+{
+  "area": "A2",
+  "issue": "8ed854e",
+  "agent": "sr-53",
+  "part": "Part A (op == dq, head_dim 128) + Shared A2 1.2B Harness",
+  "baseline": "gd_g1h128 (sr-53/v2-g1-hd128-w8@5e97c0e4, 3,647 ms/step at 1.2B)",
+  "shape": "1_2b",
+  "files_changed": [
+    "sr53_attn_dq128.py",
+    "inkling_attn_fused.py",
+    "hd128_a2_verify.py",
+    "train.py"
+  ]
+}

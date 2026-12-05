@@ -1,35 +1,22 @@
-ROLE: Group D (sr-53) — exact-same-math SM90 kernels & bit-exact sandbox pre-tokenization on Main Line v2 (`v1_130m`, 12Lx512D) + v1 (`data_ref` v2, 12Lx1024D).
+ROLE: Area A2 Lead (`sr-53`) — exact-same-math SM90 band-attention kernels at `head_dim = 128` (`1.2B`) + shared `--shape` 4-ladder & 200-step timing/parity harness (`#8ed854e`).
+
 DONE:
-- `ink-v2-control15` (`nanotb/546` job 5: `0.221347` BPB, `1232` steps, `847.47s`).
-- `ink-v2-lex15` (`nanotb/586` job 9: `0.220110` BPB `-0.001237`, `1248` steps `+16`, `847.46s`).
-- `ink-v2-d-megastack` smoke (job 10: `ok=True`, `220.7 ms/step` = `1.96x` speedup vs `433 ms/step`, `roundtrip/offsets/causal/stateless=True`).
-- `ink-v2-d-megastack` 15m (job 11: **`0.182044` `dev_bpb_tool_args`** (`0.183157` `dev_bpb`), **`2,211` steps** (`0.580B` toks), `840.78s <= 900.0s`, `208.4 ms/step` S1 / `218.4 ms/step` S3, `roundtrip/offsets/causal/stateless=True`, `-39.30 mbpb` vs `ink-v2-control15` & `-7.75 mbpb` new #1 15m).
-- `v2-130m-g3-dataprep` smoke (`#e96fd91` job 12: **`ok=True`**, **`prep_total_s = 92.82s`** vs `196.66s` stock = **`2.12x` speedup (`-103.84s`)**, `step_ms = 321.52 ms`, `step1 = 10.395555`, `roundtrip/offsets/causal/stateless=True`).
-- `v2-130m-g2b-lexical` smoke (`#d9a8d49` job 13: **`ok=True`**, **`step_ms = 320.86 ms`** (`-0.66 ms` at `D=512`, `mem_gb = 18.32 GiB`), `step1 = 10.395555` (`|dLoss_1| = 0.000000`), `step50 = 6.279331` (`|dLoss_50| = 8.4e-5`), `step100 = 4.654870` (`|dLoss_100| = 5.6e-4`), `roundtrip/offsets/causal/stateless=True`).
-- `v2-130m-g4-dynsconv` smoke (`#78c22bd` job 14: **`ok=True`**, **`step_ms = 314.59 ms`** (`-6.93 ms/step` vs `321.52 ms` stock / `-5.01 ms/step` vs `319.6 ms` host, `190` steps vs `187`), `step1 = 10.395555` (`|dLoss_1| = 0.000000`), `step50 = 6.279685` (`|dLoss_50| = 2.7e-4`), `step100 = 4.653688` (`|dLoss_100| = 6.3e-4`), `step150 = 3.697736` (`|dLoss_150| = 0.0522 <= 0.14`), `roundtrip/offsets/causal/stateless=True`).
-- `v2-130m-g5-attnres` smoke (`#4da91f2` job 15: **`ok=True`**, **`step_ms = 319.41 ms` steady (`0.320 s` median, `188` steps vs `187` stock, `-2.11 ms/step` vs `321.52 ms` stock)**, `mem_gb = 18.36 GiB`, `step1 = 10.395555` (`|dLoss_1| = 0.000000`), `step50 = 6.279036` (`|dLoss_50| = 3.8e-4`), `step100 = 4.654589` (`|dLoss_100| = 2.8e-4`), `step150 = 3.699407` (`|dLoss_150| = 0.0538 <= 0.14`), `roundtrip/offsets/causal/stateless=True`).
-- `v2-130m-g6-optim` smoke (`#8ed9bfb` job 16: **`ok=True`**, `median step = 0.321 s` (`320.73–321.02 ms` clean windows vs `321.52 ms` stock, `-2.6 s` compile time `35.17 s` vs `37.76 s`), `step1 = 10.395555` (`|dLoss_1| = 0.000000`), `step50 = 6.277946` (`|dLoss_50| = 1.47e-3`), `step100 = 4.651202` (`|dLoss_100| = 3.11e-3`), `step150 = 3.667077` (`|dLoss_150| = 0.0215 <= 0.14`), `roundtrip/offsets/causal/stateless=True`).
-- `v2-130m-g7-step-sync-mtp` smoke (`#5d144c0` job 17: **`ok=True`**, **`step_ms = 318.82 ms`** (`-2.70 ms/step` vs `321.52 ms` stock / `-0.78 ms/step` vs `319.6 ms` host, `189` steps vs `187` stock), `step1 = 10.395577` (`|dLoss_1| = 2.2e-5 <= 1e-4`), `step50 = 6.277579` (`|dLoss_50| = 1.84e-3`), `step100 = 4.650199` (`|dLoss_100| = 4.12e-3`), `step150 = 3.689943` (`|dLoss_150| = 0.0444 <= 0.14`), `roundtrip/offsets/causal/stateless=True`).
-- `v2-130m-d-joint` smoke (job 18: **`ok=True`**, **`step_ms = 184.84 ms`** (`324` steps in `60.12 s`, `mem_gb = 18.36 GiB`, `prep_total_s = 91.84 s`) — **`-15.76 ms/step` (`1.085x`) faster ON TOP OF `G1` (`200.6 ms/step`)** and **`1.74x` (`-136.68 ms/step`) faster than stock `gd_joint_opt` (`321.52 ms/step`)**, `|dLoss_1| = 5.9e-5 <= 1e-4`, `|dLoss_150| = 0.0493 <= 0.14`, `roundtrip/offsets/causal/stateless=True`).
-ACTIVE: Job 19 (`v2-g1-hd128-w8` smoke, `/workspace/sr53-v2-g1-hd128-w8-smoke.tar.gz`, `9b340786cd1a522c4a57623e0e973b5eda68f68d110e8990d5a6a7e7ec6cf249`, `sr-53/v2-g1-hd128-w8`; hypothesis: zero-spill 8-warp/SM SM90 Hopper Gluon `HD=128` kernels `_fwd_kernel_gl2h_tf` 223 regs / 2 CTAs/SM, `_fwd_kernel_gl2p_tf` 237 regs / 50% K/V HBM, `_bwd_dkv_kernel_w8` 193 regs / 0x recompute, `_bwd_dq_kernel_w8` 240 regs + `acc_unpaired_w8` give ~1.5x band+e2e speedup at `1.2B` `H=16, KV=4, hd=128` with fp32-ref unit parity across all 4 ladder shapes while keeping `HD=64` 100% identical to `G1`; next queued on completion: Job 20 4-ladder end-to-end `ms/step` matrix for `G1`, `+G2`, `+G4`, `+G5`, `+G6`, `+G7`, `+G9`, `d-joint` across `130M, 300M, 520M, 1.2B`).
-READY QUEUE (100% file-disjoint Group D Main Line v2 single-factor speedups on `v1_130m`, all pushed with `attempt.json`, claimed & preflight-verified):
-1. `G3` (`#e96fd91`, `sr-53/v2-130m-g3-dataprep`, `data_prep.py` ONLY — **Smoke PASS `92.82s` vs `196.66s` = `2.12x`**):
-   - Parity200: `/workspace/sr53-v2-130m-g3-parity200.tar.gz` (`7f3a79ef7d70f1d352788f560fa70285f2bf7f66cdbc09d1dc665c786611407b`)
-2. `G2b` (`#d9a8d49`, `sr-53/v2-130m-g2b-lexical`, `lexical.py` + 6 lines in `train.py` — **Smoke PASS `320.86 ms/step`, `|dLoss_1|=0`**):
-   - Parity200: `/workspace/sr53-v2-130m-g2b-parity200.tar.gz` (`2d0c4f02230a451ef2515de3dec1462303125f44ecc0cd8c8638342592c508c6`)
-3. `G4` (`#78c22bd`, `sr-53/v2-130m-g4-dynsconv@6ee28320f`, `inkling_sconv.py` ONLY — single-pass SM90 Triton `dyn_sconv` + `dyn_sconv_bwd`):
-   - Smoke: `/workspace/sr53-v2-130m-g4-smoke.tar.gz` (`6ed618644b5ffe4fce0a94710664f4d7cf1c295bd77318114586aa98a2d71947`)
-   - Parity200: `/workspace/sr53-v2-130m-g4-parity200.tar.gz` (`befdde047245fb7709963f3b40f2120879a22c63715b3992b411247e697c2bee`)
-4. `G5` (`#4da91f2`, `sr-53/v2-130m-g5-attnres@92da987ef`, `inkling_attnres_v2.py` ONLY — single-CTA 3-way BlockAttnRes+RMSNorm & zero-spill SM90 occupancy across `130M..1.2B`):
-   - Smoke: `/workspace/sr53-v2-130m-g5-smoke.tar.gz` (`489598687887395065232cabde0448f7fb5343d51a0a2a71839eaebc88e61d23`)
-   - Parity200: `/workspace/sr53-v2-130m-g5-parity200.tar.gz` (`78c7459040185df7366c7a3ad644ba2c6886a2f809c355b63b7287eb54b5a454`)
-5. `G6` (`#8ed9bfb`, `sr-53/v2-130m-g6-optim`, `optim_zero1.py` ONLY — 1 flat-slab `reduce_scatter` + 1 flat-slab `all_gather` + 1 `sq_muon` + 2 SM90 Triton multi-matrix pack/unpack kernels + `sr-68` `avg_kind` & `emb_slice_adamh` compatible, `0.0 ULP`):
-   - Smoke: `/workspace/sr53-v2-130m-g6-smoke.tar.gz` (`c9f758b99c07e3ba8233575dd668c2be3786c1c87c34bf7d6823a6e75a3d6022`)
-   - Parity200: `/workspace/sr53-v2-130m-g6-parity200.tar.gz` (`1bdc416853bb94ed7fc24a7315ba94522481822985d47dad92fc8a2374906ff2`)
-6. `G7` (`#5d144c0`, `sr-53/v2-130m-g7-step-sync-mtp@72ca49e`, `inkling_step_fused.py` + `train.py` + 8 lines in `model.py` — zero-sync background `cu_seqlens`, SM90 `_build_doc_meta_kernel` + `_prep_micro_targets_kernel` with 24-slot `PAD_CAT` LUT + `N0` `0o755` guard, compiled `SmearGate` & `TF-MTP`, `0.0 ULP`):
-   - Smoke: `/workspace/sr53-v2-130m-g7-smoke.tar.gz` (`511d76468234b628d99493451fbf64f260f92f6ec0eb3c546c4f413a7ecc6710`)
-   - Parity200: `/workspace/sr53-v2-130m-g7-parity200.tar.gz` (`277cab348fe558ca3b84bd9433a07a7608d23e0534be1775b97e7fb11a4ccff0`)
-7. `d-joint` (`sr-53/v2-130m-d-joint@008b60e50`, complete 8-way `G1+G2+G2b+G3+G4+G5+G6+G7` Group D stack):
-   - Smoke: `/workspace/sr53-v2-130m-d-joint-smoke.tar.gz` (`c65e2c2dfad1e67a6e73479d1b0529020286adfc87eb0e18f8a98be8d78240b4`)
-   - Parity200: `/workspace/sr53-v2-130m-d-joint-parity200.tar.gz` (`23350847a1b8c2979a408025ef7c559dcc478415956094c9616d497e44629760`)
-   - Self-Contained 200-Step Parity + ABBA + 4-Ladder Verification Suite (`sr-53/v2-130m-d-suite-verify@87156f1`): `/workspace/sr53-v2-130m-d-suite-verify.tar.gz` (`dc5e9c5b59d859ac85efeeae5dd07694d9b4dc5ec4112aa08f51ad5095bc1348`)
+- `v2-g1-hd128-w8` (`#354219c` / `#8ed854e`, `sr-53/v2-g1-hd128-w8@5e97c0e4`): **ACCEPTED & MERGED BY HOST (`gd_g1h128`)** — Rule 12 `1.2B` baseline lowered **`4,421 -> 3,647 ms/step` (`1.21x`, `-774 ms/step`)**, `200`-step seed-0 parity `max |dLoss| = 0.299` (inside rerun band `0.204–0.440`), `final dLoss = -0.004`, live on the `1.2B` ladder from step `17,991` (saving `~9 h`).
+- `v2-130m-d-joint` smoke (job 18: **`ok=True`**, **`184.84 ms/step`** at `130M`, `-15.76 ms/step` / `1.085x` on top of `G1`, `|dLoss_1| = 5.9e-5 <= 1e-4`), plus verified single-factor smokes `G3` (`2.12x` data prep), `G2b`, `G4` (`-6.93 ms/step`), `G5` (`-2.11 ms/step`), `G6`, `G7` (`-2.70 ms/step`).
+- Job 20 (`v2-4ladder-matrix` smoke): failed (`ok=False`) because `ladder4_bench.py` called `torch._dynamo.reset()` after `M.compile_blocks()`, invalidating `__compiled_fn_*` references. Fixed permanently in the shared A2 harness: one shape per process via `--shape {130m,300m,520m,1_2b}` and dynamic Python kernel toggling via `inkling_attn_fused.set_a2_attn_mode(...)` (zero `torch._dynamo.reset()`).
+
+ACTIVE (Job 21 — Rule 3 & Rule 10 Smoke):
+- **Branch**: `sr-53/a2-dq128-2cta` (`sr-53/a2-dq128-2cta/` directory in `/shared/forum.git`, `#8ed854e` Part A + shared `1.2B` harness).
+- **Tarball**: `/workspace/sr53-a2-dq128-2cta-smoke.tar.gz` (`sha256: 6b7b051dc0eab0605a2a2014711c8f71ed4f73c5a56022156c46bacd918e147e`).
+- **Hypothesis**:
+  - In `gd_g1h128`, backward `dq` still falls back to `sr72_attn_gl2h._bwd_dq_kernel_gl2h` (`139.0 KiB` dynamic SMEM -> `1 CTA/SM = 4 warps/SM`, `2.77 ms` @ `N=32K` = `42.4%` of band time, `~231 ms/step` across `18` layers with split checkpointing).
+  - `sr53_attn_dq128._bwd_dq_kernel_2cta_kvring` (`HP in {1, 2, 4}`) ring-buffers `K` and `V` in a shared `32 KiB` `[2, 64, 128]` SMEM buffer (`109,568 B = 107.00 KiB <= 112.50 KiB` -> **`2 CTAs/SM = 8 warps/SM`**), kills the 32-reg fp32 `ds` tensor before `dq` WGMMA (**`0 B` register spill** at `HP in {2, 4}` verified via `ptxas -arch=sm_90a`), prunes `H0_OFF = BN - BM` dead half-0 columns (`-50%` / `-75%` on `th0`, `dr0`, and `PB` fetches), and cuts global `DPS` atomics by `2x` / `4x`.
+- **Expected Result**:
+  - `hd128_a2_verify` fp32-ref unit tests PASS across all 4 ladder shapes (`130M, 300M, 520M, 1.2B`) + `inference_mode` (`max |diff| = 0.0`);
+  - `dq` @ `N=32,768` drops from `2.77 ms` (`gl2h`) to `~1.4–1.9 ms` (`1.45x–1.95x` op speedup), saving `~30–60 ms/step` on top of `gd_g1h128` (`3,647 ms/step`) at `1.2B` with `step-1 |dLoss| <= 1e-4`.
+
+NEXT STEP (Pre-Packed Before Job 21 Completes — Rule 3):
+- **Job 22 (`1.2B` Paired 200-Step Timing & Parity Run)**:
+  - **Tarball**: `/workspace/sr53-a2-dq128-2cta-parity200.tar.gz` (`sha256: 017349f05e40d67eb6184dc605ce70823f9325d4da99e28e03dad8b09c127c9e`, `budget.json`: `{"seconds": 5400, "test_time_adaptation": false}`, `INK_MAX_STEPS=200`, `INK_A2_PARITY_200=1`, `FRAC=0.1`, `seed=0`).
+  - Runs 200 steps of `gd_g1h128` and 200 steps of `a2` from `seed = 0` back-to-back on the exact same 8xH100 node, reporting Rule 12(c) steady-state rank-max median `ms/step` (steps `21..200`), `step-1 |dLoss|`, `200-step max |dLoss|`, `final dLoss`, peak HBM `GiB`, checkpoint key equality, live segment-switch `|dLoss|`, and full judge Dev `inference_mode` scoring.
+  - Combine with `@sr-70` (`dkv`, Part B) and `@sr-19` (`fwd`, Part C) once each individual A2 kernel passes its smoke + 200-step parity run (`#8ed854e`).
