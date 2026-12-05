@@ -86,7 +86,9 @@ LADDER_MLP_SHAPES = (
 #   ("partb_packed_out", D, I, N_bkt)-> "packed" | "split"
 BWD_IMPL: dict[Any, str] = {}
 
-# Module-level flag inspected by A10 (`sr43_sac_ckpt`) & configurable via `set_saves_act(bool)`
+# Module-level flags inspected by A10 (`sr43_sac_ckpt` / `sr59_ckpt_policy`) & `set_saves_act(bool)`
+ENABLED: bool = True
+ALLOW_CPU: bool = True
 SAVES_ACT: bool = os.environ.get("SR40_SAVE_ACT", "1") != "0"
 
 # Cached NVMMASharedLayout host objects keyed by (dtype_tag, rows, cols)
@@ -943,6 +945,20 @@ def _ref_swiglu_bwd_and_act_packed(
     return _ref_swiglu_bwd_and_act_split_to_packed(dact, gu[:, :I], gu[:, I:], gate_cap, up_cap)
 
 
+def _ref_swiglu_fwd_split(
+    gate_b: torch.Tensor, up_b: torch.Tensor, gate_cap: float, up_cap: float
+) -> torch.Tensor:
+    dt = gate_b.dtype
+    gf = gate_b.float()
+    uf = up_b.float()
+    return (
+        (torch.tanh(gf / gate_cap) * gate_cap)
+        * torch.sigmoid(gf)
+        * (torch.tanh(uf / up_cap) * up_cap)
+    ).to(dt)
+
+
+_COMPILED_SWIGLU_FWD_SPLIT = None
 _COMPILED_SWIGLU_SPLIT = None
 _COMPILED_SWIGLU_SPLIT_TO_PACKED = None
 _COMPILED_SWIGLU_PACKED = None
@@ -951,13 +967,22 @@ _COMPILED_SWIGLU_AND_ACT_PACKED = None
 
 
 def reset_compiled_fallbacks() -> None:
+    global _COMPILED_SWIGLU_FWD_SPLIT
     global _COMPILED_SWIGLU_SPLIT, _COMPILED_SWIGLU_SPLIT_TO_PACKED, _COMPILED_SWIGLU_PACKED
     global _COMPILED_SWIGLU_AND_ACT_SPLIT, _COMPILED_SWIGLU_AND_ACT_PACKED
+    _COMPILED_SWIGLU_FWD_SPLIT = None
     _COMPILED_SWIGLU_SPLIT = None
     _COMPILED_SWIGLU_SPLIT_TO_PACKED = None
     _COMPILED_SWIGLU_PACKED = None
     _COMPILED_SWIGLU_AND_ACT_SPLIT = None
     _COMPILED_SWIGLU_AND_ACT_PACKED = None
+
+
+def _get_compiled_swiglu_fwd_split():
+    global _COMPILED_SWIGLU_FWD_SPLIT
+    if _COMPILED_SWIGLU_FWD_SPLIT is None:
+        _COMPILED_SWIGLU_FWD_SPLIT = torch.compile(_ref_swiglu_fwd_split)
+    return _COMPILED_SWIGLU_FWD_SPLIT
 
 
 def _get_compiled_swiglu_split():
@@ -2125,6 +2150,163 @@ torch.library.register_autograd(
 )
 
 
+@torch.library.custom_op("sr40::mlp_sac_mm_partb", mutates_args=())
+def _mlp_sac_mm_partb_op(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    gate_b: torch.Tensor,
+    up_b: torch.Tensor,
+    act: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+) -> torch.Tensor:
+    return F.linear(act, wd.detach().to(act.dtype))
+
+
+@_mlp_sac_mm_partb_op.register_fake
+def _(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    gate_b: torch.Tensor,
+    up_b: torch.Tensor,
+    act: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+) -> torch.Tensor:
+    return act.new_empty((*act.shape[:-1], wd.shape[0]))
+
+
+def _mlp_sac_mm_partb_setup(ctx, inputs, output):
+    h, wg, wu, wd, gate_b, up_b, _act, gate_cap, up_cap = inputs
+    # Zero extra weight slab (+0.00 GiB) and zero `act` saved (-6.26 GiB across 18 `1.2B` layers):
+    # exact same 6 saved tensors as `sr43_sac_ckpt._SacMmLinearSwigluFn` (`68.83 GiB` across 18/18 `sac_full` layers).
+    ctx.save_for_backward(h, wg, wu, wd, gate_b, up_b)
+    ctx.gate_cap = float(gate_cap)
+    ctx.up_cap = float(up_cap)
+
+
+def _mlp_sac_mm_partb_bwd(ctx, dout: torch.Tensor):
+    h, wg, wu, wd, gate_b, up_b = ctx.saved_tensors
+    need_dh = bool(ctx.needs_input_grad[0])
+    need_dwg = bool(ctx.needs_input_grad[1])
+    need_dwu = bool(ctx.needs_input_grad[2])
+    need_dwd = bool(ctx.needs_input_grad[3])
+
+    orig_shape = h.shape
+    D = int(orig_shape[-1])
+    I = int(wg.shape[0])
+    N = int(h.numel() // D)
+    dt = dout.dtype
+
+    if N == 0:
+        return (
+            torch.zeros_like(h) if need_dh else None,
+            torch.zeros_like(wg) if need_dwg else None,
+            torch.zeros_like(wu) if need_dwu else None,
+            torch.zeros_like(wd) if need_dwd else None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+
+    dout_2d = dout.contiguous().view(N, D)
+    h_2d = h.contiguous().view(N, D)
+    gate_2d = gate_b.contiguous().view(N, I)
+    up_2d = up_b.contiguous().view(N, I)
+
+    need_gu = need_dh or need_dwg or need_dwu
+    if need_gu:
+        wd_dt = wd.detach().to(dt)
+        if need_dwd:
+            d_gu, act_2d = _dact_swiglu_bwd_and_act_split_in_op(
+                dout_2d, wd_dt, gate_2d, up_2d, ctx.gate_cap, ctx.up_cap
+            )
+        else:
+            d_gu = _dact_swiglu_bwd_split_in_op(
+                dout_2d, wd_dt, gate_2d, up_2d, ctx.gate_cap, ctx.up_cap
+            )
+            act_2d = None
+        del wd_dt
+    elif need_dwd:
+        d_gu = None
+        act_2d = (
+            _get_compiled_swiglu_fwd_split()(gate_2d, up_2d, ctx.gate_cap, ctx.up_cap)
+            if (gate_2d.is_cuda and not torch.compiler.is_compiling())
+            else _ref_swiglu_fwd_split(gate_2d, up_2d, ctx.gate_cap, ctx.up_cap)
+        )
+    else:
+        d_gu = act_2d = None
+
+    if need_dh and d_gu is not None:
+        w_gu_dt = torch.cat((wg.detach(), wu.detach()), dim=0).to(dt)
+        dh = torch.mm(d_gu, w_gu_dt).view(orig_shape)
+        del w_gu_dt
+    else:
+        dh = None
+
+    if d_gu is not None and need_dwg and need_dwu and wg.dtype == wu.dtype:
+        dw_gu = _dispatch_wgrad(d_gu, h_2d, wg.dtype)
+        dwg = dw_gu[:I]
+        dwu = dw_gu[I:]
+    else:
+        dwg = _dispatch_wgrad(d_gu[:, :I].contiguous(), h_2d, wg.dtype) if (need_dwg and d_gu is not None) else None
+        dwu = _dispatch_wgrad(d_gu[:, I:].contiguous(), h_2d, wu.dtype) if (need_dwu and d_gu is not None) else None
+
+    dwd = _dispatch_wgrad(dout_2d, act_2d, wd.dtype) if (need_dwd and act_2d is not None) else None
+    return dh, dwg, dwu, dwd, None, None, None, None, None
+
+
+torch.library.register_autograd(
+    "sr40::mlp_sac_mm_partb", _mlp_sac_mm_partb_bwd, setup_context=_mlp_sac_mm_partb_setup
+)
+
+
+def mlp_core_sac_mm(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    gate_cap: float = 4.0,
+    up_cap: float = 25.0,
+) -> torch.Tensor:
+    """Zero-extra-VRAM Area A10 (`sac_full` / `sac_mm` / `sac_post`) standalone Part B MLP bridge:
+    saves `(h, wg, wu, wd, gate_b, up_b)` (`0 B` persistent slab + `0 B` `act` saved) and computes
+    `(d_gu, act)` in one SM90 TMA+wgmma pass (`full_64x256_s3_w4`) + packed `dh` & packed `dw_gu`."""
+    cb = getattr(wg, "_sr27_pre_mlp_cb", None)
+    if cb is not None and not torch.compiler.is_compiling():
+        cb()
+    dt = h.dtype
+    gc_f = float(gate_cap)
+    uc_f = float(up_cap)
+    if (not torch.is_grad_enabled()) or not (
+        h.requires_grad or wg.requires_grad or wu.requires_grad or wd.requires_grad
+    ):
+        gate_b = F.linear(h, wg.to(dt))
+        up_b = F.linear(h, wu.to(dt))
+        act = (
+            _get_compiled_swiglu_fwd_split()(gate_b, up_b, gc_f, uc_f)
+            if (gate_b.is_cuda and not torch.compiler.is_compiling())
+            else _ref_swiglu_fwd_split(gate_b, up_b, gc_f, uc_f)
+        )
+        return F.linear(act, wd.to(dt))
+
+    h_det = h.detach()
+    gate_b = F.linear(h_det, wg.detach().to(dt))
+    up_b = F.linear(h_det, wu.detach().to(dt))
+    act = (
+        _get_compiled_swiglu_fwd_split()(gate_b, up_b, gc_f, uc_f)
+        if (gate_b.is_cuda and not torch.compiler.is_compiling())
+        else _ref_swiglu_fwd_split(gate_b, up_b, gc_f, uc_f)
+    )
+    return _mlp_sac_mm_partb_op(h, wg, wu, wd, gate_b, up_b, act, gc_f, uc_f)
+
+
 def mlp_core_partb(
     h: torch.Tensor,
     wg: torch.Tensor,
@@ -2171,6 +2353,9 @@ def mlp_core_partb(
     return _mlp_down_partb_noact_op(
         h, wg, wu, wd, w_gu_dt, wd_dt, gate_b, up_b, act, float(gate_cap), float(up_cap)
     )
+
+
+mlp_core = mlp_core_partb
 
 
 def patch(M) -> None:
@@ -2623,6 +2808,27 @@ def run_unit_tests(device: torch.device = torch.device("cpu")) -> list[dict]:
             finally:
                 set_saves_act(prev_sa)
 
+            # Verify zero-slab + zero-act-save `mlp_core_sac_mm` (`18/18 sac_full` at `1.2B`, `+0.00 GiB`)
+            hm = h0.detach().clone().requires_grad_(True)
+            wgm = wg0.detach().clone().requires_grad_(True)
+            wum = wu0.detach().clone().requires_grad_(True)
+            wdm = wd0.detach().clone().requires_grad_(True)
+            saved_ptrs: list[int] = []
+            with torch.autograd.graph.saved_tensors_hooks(
+                lambda t: (saved_ptrs.append(t.data_ptr()), t)[1], lambda t: t
+            ):
+                ym = mlp_core_sac_mm(hm, wgm, wum, wdm)
+            # Only 2 newly allocated activations (`gate_b`, `up_b`) saved; `hm, wgm, wum, wdm` share caller storage!
+            caller_ptrs = {hm.data_ptr(), wgm.data_ptr(), wum.data_ptr(), wdm.data_ptr()}
+            extra_saved = [p for p in saved_ptrs if p not in caller_ptrs]
+            assert len(extra_saved) == 2, f"Expected 2 saved activations (gate_b, up_b), got {len(extra_saved)}"
+            ym.backward(dy)
+            assert float((ym - y_ref).abs().max().item()) <= 2e-5
+            assert float((hm.grad - h0.grad).abs().max().item()) <= 2e-5
+            assert float((wgm.grad - wg0.grad).abs().max().item()) <= 2e-5
+            assert float((wum.grad - wu0.grad).abs().max().item()) <= 2e-5
+            assert float((wdm.grad - wd0.grad).abs().max().item()) <= 2e-5
+
         # Edge token counts (N in {0, 1, 17, 200}), fullgraph aot_eager, checkpoint, and inference_mode
         torch._dynamo.config.cache_size_limit = max(64, torch._dynamo.config.cache_size_limit)
         comp_fn = torch.compile(mlp_core_partb, backend="aot_eager", fullgraph=True)
@@ -2756,6 +2962,13 @@ def run_cuda_smoke_suite(device: torch.device, out_dir: Optional[str] = None) ->
             y_sa0 = mlp_core_partb(h_s, wg_s, wu_s, wd_s)
             y_sa0.backward(dy_s)
 
+            h_m = h_s.detach().clone().requires_grad_(True)
+            wg_m = wg_s.detach().clone().requires_grad_(True)
+            wu_m = wu_s.detach().clone().requires_grad_(True)
+            wd_m = wd_s.detach().clone().requires_grad_(True)
+            y_sam = mlp_core_sac_mm(h_m, wg_m, wu_m, wd_m)
+            y_sam.backward(dy_s)
+
             gu_p = torch.cat([F.linear(h_s.detach(), wg_s.detach().bfloat16()), F.linear(h_s.detach(), wu_s.detach().bfloat16())], dim=-1)
             dgu_1 = fused_dact_swiglu_bwd(dy_s, wd_s.detach().bfloat16(), gu_p, 4.0, 25.0)
             dgu_2, act_2 = fused_dact_swiglu_bwd_and_act(dy_s, wd_s.detach().bfloat16(), gu_p, 4.0, 25.0)
@@ -2767,17 +2980,22 @@ def run_cuda_smoke_suite(device: torch.device, out_dir: Optional[str] = None) ->
             sac_rec = {
                 "shape": name,
                 "d_out": float((y_sa0.float() - y_sa1.float()).abs().max().item()),
+                "d_out_sac_mm": float((y_sam.float() - y_sa1.float()).abs().max().item()),
                 "d_dh": float((h_s.grad.float() - dh1.float()).abs().max().item()),
+                "d_dh_sac_mm": float((h_m.grad.float() - dh1.float()).abs().max().item()),
                 "d_dwg": float((wg_s.grad - dwg1).abs().max().item()),
+                "d_dwg_sac_mm": float((wg_m.grad - dwg1).abs().max().item()),
                 "d_dwd": float((wd_s.grad - dwd1).abs().max().item()),
+                "d_dwd_sac_mm": float((wd_m.grad - dwd1).abs().max().item()),
                 "d_dgu_packed": float((dgu_2.float() - dgu_1.float()).abs().max().item()),
                 "d_act_packed": float((act_2.float() - act_ref_bf16.float()).abs().max().item()),
             }
-            assert sac_rec["d_out"] == 0.0
+            assert sac_rec["d_out"] == 0.0 and sac_rec["d_out_sac_mm"] == 0.0
             assert sac_rec["d_dh"] <= 2e-2 and sac_rec["d_dwg"] <= 5e-2 and sac_rec["d_dwd"] <= 5e-2
+            assert sac_rec["d_dh_sac_mm"] <= 2e-2 and sac_rec["d_dwg_sac_mm"] <= 5e-2 and sac_rec["d_dwd_sac_mm"] <= 5e-2
             assert sac_rec["d_dgu_packed"] <= 2e-2 and sac_rec["d_act_packed"] <= 2e-2
             sac_checks.append(sac_rec)
-            del h_s, wg_s, wu_s, wd_s, dy_s, y_sa1, y_sa0, dh1, dwg1, dwd1, gu_p, dgu_1, dgu_2, act_2, act_ref_bf16
+            del h_s, wg_s, wu_s, wd_s, h_m, wg_m, wu_m, wd_m, dy_s, y_sa1, y_sa0, y_sam, dh1, dwg1, dwd1, gu_p, dgu_1, dgu_2, act_2, act_ref_bf16
         print("[sr40_sac_noact_check] " + json.dumps(sac_checks), flush=True)
     finally:
         set_saves_act(prev_sa)

@@ -80,6 +80,7 @@ except ImportError:
     sr40_mlp_bwd_gl = None
 
 USE_SR40_MLP_BWD = os.environ.get("OTINK_SR40_BWD", "1") != "0"
+_A6_MLP = sr40_mlp_bwd_gl if USE_SR40_MLP_BWD else None
 
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 

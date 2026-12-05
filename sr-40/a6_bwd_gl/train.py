@@ -45,9 +45,9 @@ os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 LADDER_SHAPE = os.environ.get("SR40_LADDER_SHAPE", "130m")
-SR40_BENCH = int(os.environ.get("SR40_BENCH", "0"))
+SR40_BENCH = int(os.environ.get("SR40_BENCH", "1"))
 SR40_BENCH_STEPS = int(os.environ.get("SR40_BENCH_STEPS", "200"))
-SR40_BENCH_SHAPES = os.environ.get("SR40_BENCH_SHAPES", "")
+SR40_BENCH_SHAPES = os.environ.get("SR40_BENCH_SHAPES", "300m,520m,1_2b,130m")
 
 import argparse
 import copy

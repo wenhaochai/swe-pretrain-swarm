@@ -11,7 +11,12 @@
 
 ## Mode 1: Standalone Part B Port (on `v1_130m` + `G1` / `gd_a2`)
 1. Copy `sr40_mlp_bwd_gl.py`.
-2. In `model.py`, inside `_mlp_and_sconv` and `_mlp_normed_and_sconv`:
+2. In `model.py`:
+   ```python
+   import sr40_mlp_bwd_gl
+   _A6_MLP = sr40_mlp_bwd_gl  # also auto-discovered by Area A10 (`sr43_sac_ckpt` / `inkling_ckpt`)
+   ```
+   and inside `_mlp_and_sconv` and `_mlp_normed_and_sconv`:
    ```python
    out = sr40_mlp_bwd_gl.mlp_core_partb(h, wg, wu, wd, gate_cap, up_cap)
    ```
@@ -37,7 +42,7 @@
 
 ---
 
-## Mode 3: `1.2B` Fixed `sac_full` (`A10`) + `A6` (`-6.26 GiB` Zero-`act`-Save Bridge)
-At `1.2B` (`18L, D=2048, I=5696, N=32,768`), saving `act [N, I]` across 18 uncheckpointed `sac_full` layers costs **`6.26 GiB`** (`69.24 GiB` `reserved_gb` standalone). Part B's `RECOMPUTE_ACT=True` emits `(d_gu [N, 2*I], act [N, I])` in **one** SM90 TMA+wgmma backward pass (`0` extra GEMMs, `0` extra `gu` HBM reads), dropping `sac_full + A6` peak reserved memory by **`-6.26 GiB`** (`~64.1 GiB <= 72 GiB`):
-- **With Unified 3-Way A6 (`sr41_mlp_packed`)**: call `sr41_mlp_packed.mlp_core_sac_mm(h, wg, wu, wd, gate_cap, up_cap)` inside `sac_full`'s MLP block (automatically invokes `sr40_mlp_bwd_gl.fused_dact_swiglu_bwd_and_act`).
-- **With Standalone Part B (`sr40_mlp_bwd_gl`)**: call `sr40_mlp_bwd_gl.set_saves_act(False)` once at startup on `1.2B` (`mlp_core_partb` routes to `sr40::mlp_down_partb_noact`, saving `(gate_b, up_b)` only and computing `(d_gu, act)` in one pass).
+## Mode 3: `1.2B` Fixed `sac_full` (`A10`) + `A6` (`+0.00 GiB` Zero-Slab / Zero-`act`-Save Bridge)
+At `1.2B` (`18L, D=2048, I=5696, N=32,768`), saving `act [N, I]` across 18 uncheckpointed `sac_full` layers would cost `+6.26 GiB`, and a persistent BF16 weight slab would cost `+1.173 GiB`. Part B's `RECOMPUTE_ACT=True` emits `(d_gu [N, 2*I], act [N, I])` in **one** SM90 TMA+wgmma backward pass (`full_64x256_s3_w4`, `0` extra GEMMs, `0` extra `gu`/`d_act` HBM roundtrips):
+- **Standalone Part B + `A10` (`M._A6_MLP = sr40_mlp_bwd_gl`)**: `sr43_sac_ckpt` (`sr-42` `a10_wave3_prod` / `sr-43` `a10_phase2_prod`) automatically calls `sr40_mlp_bwd_gl.mlp_core_sac_mm(h, wg, wu, wd, gate_cap, up_cap)`, which saves **only** `(h, wg, wu, wd, gate_b, up_b)` (`+0.000 GiB` persistent slab and `0 B` `act` saved — keeping all `18/18` layers in `sac_full` at `68.83 GiB alloc / 69.24 GiB reserved <= 72 GiB` while fusing `d_act + swiglu_bwd + act`, packing `dh = mm(d_gu, w_gu_dt)`, and packing `dw_gu`).
+- **Unified 3-Way A6 (`M._A6_MLP = sr41_mlp_packed`)**: `sr43_sac_ckpt` calls `sr41_mlp_packed.mlp_core_sac_mm(...)`, which routes backward through `sr40_mlp_bwd_gl.fused_dact_swiglu_bwd_and_act` (`0 B` `act` saved).

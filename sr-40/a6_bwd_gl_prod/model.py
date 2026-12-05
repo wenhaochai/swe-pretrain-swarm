@@ -62,6 +62,7 @@ try:
     import sr40_mlp_bwd_gl
 except ImportError:
     sr40_mlp_bwd_gl = None
+_A6_MLP = sr40_mlp_bwd_gl
 
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
