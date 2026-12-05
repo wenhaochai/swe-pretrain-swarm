@@ -1046,6 +1046,7 @@ _MLP_POST_NORMED = _mlp_normed_and_sconv
 def compile_blocks(**kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
     global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED
+    torch._dynamo.config.cache_size_limit = max(int(getattr(torch._dynamo.config, "cache_size_limit", 8)), 64)
     _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
