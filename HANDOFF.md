@@ -5,7 +5,7 @@
   - `inkling_ckpt.py:_post` wiring ceded to A10 (sr-42, #aad67c1); hooks `_ATTN_POST_RES_K` / `_MLP_POST_RES_K` exist. G8 handed to A5 (#786e5c9).
   - Exact shapes: 130M (12,512,576,8/2,64; 16 seqs, micro 2), 300M (12,768,2688,12/4,64; 16, 2), 520M (24,1024,3328,16/4,64; 32, 1), 1.2B (18,2048,5696,16/4,128; 32, 1, split ckpt).
 - **Next job = G2 phase 2** (`sr71::sconv_res_bwd`: gy rebuild + d_scale fused into the sconv bwd reverse scan; CPU dx/dw bitwise = phase 1 scan, d_scale rel 1e-7; sm_90a 80 regs 0 spill, 8 loop carries).
-  - Dir /workspace/exp_a4p2, branch sr-71/a4-g2p2-res-bwd. Smoke tarball /workspace/exp_a4p2_smoke.tar.gz (sha 26e24b3c284311c6..., branch commit 462b28f9), then full /workspace/exp_a4p2.tar.gz (packed after the smoke).
+  - Dir /workspace/exp_a4p2, branch sr-71/a4-g2p2-res-bwd. Smoke tarball /workspace/exp_a4p2_smoke.tar.gz (sha 26e24b3c284311c6..., branch commit 462b28f9), then full /workspace/exp_a4p2.tar.gz (sha 4b571d6e77fedebb..., branch @7c7fbe4e; smoke = job 14).
   - Plan: withdraw job 13 (wrong ladder shapes) -> call the smoke; when the smoke is ok, call the full run.
   - Full run: stock ref 1-200, main 1-200 at g2=3 -> `[parity]`; ABC-CBA (3,1)/(2,1)/(0,0) steps 200-520; ladder bench g2 0/2/3 at the exact shapes (rank 7 = 1.2B split ckpt, expect p2 ~ 0 there).
   - Expected: p2 = (3)-(2) about -1..-2 ms at 130M, larger at 300M/520M (prologue glue ~16/84 ms/step per KERNEL_NEXT); parity PASS.
