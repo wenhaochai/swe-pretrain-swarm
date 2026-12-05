@@ -519,7 +519,10 @@ def restore_and_check_segment_snapshot(
 
     model.load_state_dict({k: v.to(device) for k, v in snap["m"].items()}, strict=True)
     opt.load_rank_state_dict(_clone_nested(seg_opt), _clone_nested(seg_shared))
+    if hasattr(opt, "zero_grads"):
+        opt.zero_grads()
     mtp_mod.load_state_dict({k: v.to(device) for k, v in snap["mtp"].items()}, strict=True)
+    mtp_mod.zero_grad(set_to_none=True)
     mtp_opt.load_state_dict(_clone_to_device(snap["mtp_opt"], device))
     model.set_layer_ckpt_modes(cand_modes)
 

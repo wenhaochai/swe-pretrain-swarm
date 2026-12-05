@@ -407,6 +407,10 @@ def main():
         torch.cuda.set_device(local)
         device = torch.device("cuda", local)
         torch.backends.cuda.matmul.allow_tf32 = True
+        try:
+            torch._inductor.config.cpp_cache_precompile_headers = False
+        except Exception:
+            pass
         device_total_gib = float(torch.cuda.get_device_properties(device).total_memory) / float(2 ** 30)
     else:
         device = torch.device("cpu")
@@ -1235,8 +1239,12 @@ def main():
                     r_ids, r_cats = ref_loader.next(device)
                     if r_s == seg_step + 1:
                         b_seg_next = (r_ids.clone(), r_cats.clone())
+                    if device.type == "cuda":
+                        torch.cuda.synchronize()
                     t_r0 = time.perf_counter()
                     r_loss, _, _, _ = run_step(r_ids, r_cats, step_1idx=r_s, zero_lr=False, micro_override=micro)
+                    if device.type == "cuda":
+                        torch.cuda.synchronize()
                     ref_ms_hist.append((time.perf_counter() - t_r0) * 1000.0)
                     ref_losses_gpu.append(r_loss.detach())
                     if r_s == seg_step and seg_step < ref_n:
@@ -1397,11 +1405,14 @@ def main():
 
         while step < step_cap:
             ids_bl, cats_bl = loader.next(device)
-            t_st0 = time.perf_counter()
             clock.start()
+            t_st0 = time.perf_counter()
             loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            step_ms_cur = (time.perf_counter() - t_st0) * 1000.0
             go = clock.stop()
-            step_ms_hist.append((time.perf_counter() - t_st0) * 1000.0)
+            step_ms_hist.append(step_ms_cur)
             step += 1
             losses.append(loss)
             if parity_ref_data is not None:
