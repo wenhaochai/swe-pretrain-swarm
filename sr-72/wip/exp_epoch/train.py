@@ -826,6 +826,7 @@ def main():
         ep_tail = collections.deque(maxlen=200)
         ep_first200 = []
         ep_pass_end = []
+        ep_carry = []
 
         while step < total_steps:
             if step % pass_steps == 0:
@@ -876,6 +877,7 @@ def main():
                     st0 = opt.adam.state.get(opt.adam_params[0], {})
                     if "exp_avg_sq" in st0:
                         carry["emb_adam_v_norm"] = float(st0["exp_avg_sq"].float().norm().item())
+                    ep_carry.append(carry)
                     print("EP_CARRY " + json.dumps(carry), flush=True)
                 except Exception:
                     traceback.print_exc()
@@ -962,6 +964,8 @@ def main():
                 if ep_first200:
                     print("EP_LOSS200 " + json.dumps([float(x) for x in torch.stack(ep_first200).float().cpu().tolist()]), flush=True)
                 print("EP_PASS_ENDS " + json.dumps(ep_pass_end), flush=True)
+                if ep_carry:
+                    print("EP_CARRYS " + json.dumps(ep_carry), flush=True)
             except Exception:
                 traceback.print_exc()
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
