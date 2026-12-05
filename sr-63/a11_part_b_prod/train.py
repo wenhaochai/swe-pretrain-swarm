@@ -119,6 +119,7 @@ import test_sr63_cuda_graphs
 SR63_MAX_STEPS_DEFAULT = int(os.environ.get("NANOTB_MAX_STEPS", "0"))
 SR63_BENCH_SHAPES_DEFAULT = os.environ.get("NANOTB_A11_BENCH_SHAPES", "")
 SR63_BENCH_STEPS_DEFAULT = int(os.environ.get("NANOTB_A11_BENCH_STEPS", "200"))
+SR63_VERIFY_DEFAULT = int(os.environ.get("NANOTB_A11_VERIFY", "0"))
 
 LADDER_SHAPES = {
     "130m": dict(layers=12, hidden=512, inter=576, heads=8, kv_heads=2, head_dim=64, batch=16, micro=2, act_ckpt=0, qk_l2_clip=16.0),
@@ -174,6 +175,7 @@ def parse():
     ap.add_argument("--max_steps", type=int, default=SR63_MAX_STEPS_DEFAULT)
     ap.add_argument("--a11_bench_shapes", default=SR63_BENCH_SHAPES_DEFAULT)
     ap.add_argument("--a11_bench_steps", type=int, default=SR63_BENCH_STEPS_DEFAULT)
+    ap.add_argument("--a11_verify", type=int, default=SR63_VERIFY_DEFAULT)
     return ap.parse_args()
 
 
@@ -522,7 +524,7 @@ def main():
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
 
-        if device.type == "cuda" and T == 32768 and os.environ.get("NANOTB_A11_VERIFY", "0") == "1":
+        if device.type == "cuda" and T == 32768 and bool(args.a11_verify):
             import traceback
 
             ver_err = 0
@@ -1142,6 +1144,29 @@ def main():
                     pass
             if bench_records:
                 print("SR63_A11_BENCH_FINAL " + json.dumps(bench_records), flush=True)
+                compact_rows = [
+                    {
+                        "sh": r["shape"],
+                        "st_ms": r["stock_median_ms"],
+                        "ca_ms": r["cand_median_ms"],
+                        "st_arms": r["stock_arm_medians_ms"],
+                        "ca_arms": r["cand_arm_medians_ms"],
+                        "sp_x": r["speedup_x"],
+                        "cap_s": r["cand_capture_s"],
+                        "d1": round(r["step1_abs_dloss"], 7),
+                        "dmax": round(r["max_abs_dloss"], 6),
+                        "dfin": round(r["final_abs_dloss"], 6),
+                        "bs_max": (round(r["base_self_max_dloss"], 6) if r["base_self_max_dloss"] is not None else None),
+                        "cs_max": (round(r["cand_self_max_dloss"], 6) if r["cand_self_max_dloss"] is not None else None),
+                        "x_min": round(r["cross_min_max_dloss"], 6),
+                        "x_max": round(r["cross_max_max_dloss"], 6),
+                        "res_d": round(r["resume_switch_abs_dloss"], 7),
+                        "keys_ok": r["ckpt_keys_unchanged"],
+                        "mem": [r["stock_peak_mem_gb"], r["cand_peak_mem_gb"]],
+                    }
+                    for r in bench_records
+                ]
+                print("SR63_A11_SUMMARY " + json.dumps(compact_rows), flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         if loader is not None:
             loader.stop()

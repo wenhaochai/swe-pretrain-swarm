@@ -12,6 +12,7 @@ any `ids.numel() != captured_N`, preserving 100% exact Dev/smoke scorer behavior
 from __future__ import annotations
 
 import contextlib
+import gc
 from typing import Callable, Optional
 import torch
 import torch.nn as nn
@@ -402,6 +403,41 @@ def _sync_a5_g8_live(M_mod, use_ckpt: bool) -> None:
             and getattr(M_mod, "_IAR2", None) is not None
             and getattr(M_mod, "_SLIDE_PRE", None) is not getattr(M_mod, "_sliding_attn_pre", None)
         )
+
+
+def _maybe_wait_a9_trunk_ag(opt) -> None:
+    """Ensure any async Area A9 (`sr27_comm_ag` / `sr36_zero1_adam`) trunk parameter AllGather/unpack
+    on side CUDA streams is visible on the current stream before `CUDAGraph` trunk replay, while keeping
+    `Head-Last` (`_pending_head`, `head_act_pad`) in flight to overlap 100% with trunk replay."""
+    if opt is None:
+        return
+    if getattr(opt, "use_zero1_adam", False):
+        z1 = getattr(opt, "zero1_adam", None)
+        if z1 is not None and hasattr(z1, "wait_all_gather"):
+            z1.wait_all_gather()
+    ag_eng = getattr(opt, "_ag_engine", None)
+    if ag_eng is None:
+        return
+    if hasattr(ag_eng, "wait_muon_ready"):
+        ag_eng.wait_muon_ready()
+        return
+    if getattr(ag_eng, "_pre_mlp_armed", False):
+        ag_eng._disarm_pre_mlp_hook()
+    if (
+        getattr(ag_eng, "_pending_b0", False)
+        or getattr(ag_eng, "_pending_b0_l0", False)
+        or getattr(ag_eng, "_pending_b0_rest", False)
+        or getattr(ag_eng, "_pending_b1", False)
+        or getattr(ag_eng, "_pending_b2", False)
+    ):
+        ag_eng.wait_b2()
+        ag_eng.wait_b1()
+        ag_eng.wait_b0()
+        ag_eng.wait_b0_l0()
+        ag_eng.wait_b0_rest()
+    if getattr(ag_eng, "_deferred_a6_refresh", None) is not None:
+        ag_eng._flush_deferred_a6_refresh()
+    ag_eng._active_attn_first = False
 
 
 def _stem_forward(M_mod, model, ids: torch.Tensor, same1: torch.Tensor) -> torch.Tensor:
@@ -829,8 +865,18 @@ class GraphedTrunkEngine:
         self._param_grad_map: dict[int, torch.Tensor] = {}
         for p, gv in zip(self.muon_params, self.muon_grad_views):
             self._param_grad_map[id(p)] = gv
-        for p, fv in zip(opt.adam_params, opt._adam_flat_views):
-            self._param_grad_map[id(p)] = fv
+        z1 = getattr(opt, "zero1_adam", None) if getattr(opt, "use_zero1_adam", False) else None
+        if z1 is not None:
+            self._param_grad_map[id(opt.emb)] = z1.emb_g_view
+            opt.emb.grad = z1.emb_g_view
+            for p, fv in zip(opt.non_2d, z1._non2d_grad_views):
+                self._param_grad_map[id(p)] = fv
+                p.grad = fv
+        else:
+            for p, fv in zip(opt.adam_params, opt._adam_flat_views):
+                self._param_grad_map[id(p)] = fv
+                p.grad = fv
+        self._saved_ag_defer_mlp: Optional[bool] = None
 
         self._patch_optimizer_zero_grads(opt)
 
@@ -863,10 +909,13 @@ class GraphedTrunkEngine:
             for gv, p in zip(muon_views, muon_params):
                 if p.grad is not gv:
                     p.grad = gv
-            opt.adam_flat_buf.zero_()
-            for fv, p in zip(opt._adam_flat_views, opt.adam_params):
-                if p.grad is not fv:
-                    p.grad = fv
+            if getattr(opt, "use_zero1_adam", False) and getattr(opt, "zero1_adam", None) is not None:
+                opt.zero1_adam.zero_grads()
+            else:
+                opt.adam_flat_buf.zero_()
+                for fv, p in zip(opt._adam_flat_views, opt.adam_params):
+                    if p.grad is not fv:
+                        p.grad = fv
 
         opt._orig_zero_grads = opt.zero_grads
         opt.zero_grads = _zero_grads_graphed
@@ -883,6 +932,7 @@ class GraphedTrunkEngine:
         prebuilt_meta: Optional[tuple] = None,
     ) -> torch.Tensor:
         """Execute the exact Super-Segment decomposition eagerly (used by CPU `fp32` unit tests & verification)."""
+        _maybe_wait_a9_trunk_ag(self.opt)
         _maybe_refresh_a6_mlp_cache(self.M, self.model, ids.is_cuda)
         _sync_a5_g8_live(self.M, self.use_ckpt)
         meta_full = self.meta_engine.refresh(cu_seqlens, prebuilt_meta=prebuilt_meta)
@@ -925,10 +975,20 @@ class GraphedTrunkEngine:
         self.model.train()
 
         try:
+            if hasattr(self.opt, "finish_async_ag"):
+                self.opt.finish_async_ag()
+            else:
+                _maybe_wait_a9_trunk_ag(self.opt)
+            ag_eng = getattr(self.opt, "_ag_engine", None)
+            if ag_eng is not None and hasattr(ag_eng, "_defer_mlp_ag"):
+                self._saved_ag_defer_mlp = bool(ag_eng._defer_mlp_ag)
+                ag_eng._defer_mlp_ag = False
             _maybe_refresh_a6_mlp_cache(self.M, self.model, is_cuda or _dryrun_cpu_capture)
             _sync_a5_g8_live(self.M, self.use_ckpt)
             if is_cuda:
                 torch.cuda.synchronize(self.device)
+                gc.collect()
+                torch.cuda.empty_cache()
             capture_stream = torch.cuda.Stream(device=self.device) if is_cuda else None
 
             if sample_cu is None:
@@ -942,7 +1002,8 @@ class GraphedTrunkEngine:
             _ = self.meta_engine.refresh(sample_cu)
             self.meta_engine.seed_bounds_cache_for_capture()
 
-            # 2. Construct static input buffers & warmup Super-Segments (`0 .. K`) on `capture_stream`
+            # 2. Warmup Super-Segments (`0 .. K`) on `capture_stream` and discover active parameter sets,
+            #    then release ALL temporary warmup tensors & default-pool cached blocks before graph-pool capture.
             #    Uses a single `retain_graph=False` `torch.autograd.grad` per forward pass so AOTAutograd
             #    `donated_buffer=True` backward graphs (`M.compile_blocks()`) never see `retain_graph=True`,
             #    and avoids triggering redundant `no_grad` Dynamo compilations during training capture.
@@ -965,24 +1026,27 @@ class GraphedTrunkEngine:
                 None,
             )
 
+            active_params_per_seg: list[tuple[nn.Parameter, ...]] = []
+            active_grad_views_per_seg: list[list[torch.Tensor]] = []
             if is_cuda:
                 torch.cuda.synchronize(self.device)
             stream_ctx = torch.cuda.stream(capture_stream) if is_cuda else contextlib.nullcontext()
             with stream_ctx:
-                seg_in: tuple[torch.Tensor, ...] = (
+                warm_in: tuple[torch.Tensor, ...] = (
                     self._anchor.detach().requires_grad_(True),
                     static_ids,
                 )
                 probe_all_nbs: list[torch.Tensor] = []
                 n_warm = max(1, int(warmup_iters))
                 for j in range(K + 1):
-                    seg = _CapturedSegment(self.raw_callables[j], seg_in, use_cuda_graph=is_cuda)
-                    self.segments.append(seg)
-                    in_req = tuple(inp for inp in seg.static_inputs if inp.requires_grad and inp.numel() > 0)
+                    raw_fn = self.raw_callables[j]
+                    in_req = tuple(inp for inp in warm_in if inp.requires_grad and inp.numel() > 0)
                     probe_outs_detached: Optional[tuple[torch.Tensor, ...]] = None
+                    seg_ap: tuple[nn.Parameter, ...] = ()
+                    seg_gv: list[torch.Tensor] = []
                     for w_it in range(n_warm):
                         self.meta_engine.seed_bounds_cache_for_capture()
-                        outs = seg.fn(*seg.static_inputs)
+                        outs = raw_fn(*warm_in)
                         if j < K and w_it == 0:
                             probe_outs_detached = tuple(t.detach().clone() for t in outs)
                         outs_grad = tuple(o for o in outs if o.requires_grad)
@@ -997,27 +1061,31 @@ class GraphedTrunkEngine:
                                 allow_unused=True,
                             )
                             p_grads = d_probe[len(in_req) :]
-                            seg.active_params = tuple(
+                            seg_ap = tuple(
                                 p for p, g in zip(candidate_params, p_grads) if g is not None
                             )
-                            seg.active_grad_views = [self._param_grad_map[id(p)] for p in seg.active_params]
+                            seg_gv = [self._param_grad_map[id(p)] for p in seg_ap]
                             d_params = tuple(g for g in p_grads if g is not None)
                             if d_params:
-                                torch._foreach_add_(seg.active_grad_views, d_params)
+                                torch._foreach_add_(seg_gv, d_params)
                             del d_probe, p_grads, d_params
                         else:
                             d_all = torch.autograd.grad(
                                 outputs=outs_grad,
-                                inputs=in_req + seg.active_params,
+                                inputs=in_req + seg_ap,
                                 grad_outputs=go,
                                 retain_graph=False,
                                 only_inputs=True,
                             )
                             d_params = d_all[len(in_req) :]
                             if d_params:
-                                torch._foreach_add_(seg.active_grad_views, d_params)
+                                torch._foreach_add_(seg_gv, d_params)
                             del d_all, d_params
                         del outs, outs_grad, go
+
+                    active_params_per_seg.append(seg_ap)
+                    active_grad_views_per_seg.append(seg_gv)
+                    del in_req
 
                     if j < K:
                         assert probe_outs_detached is not None
@@ -1036,19 +1104,34 @@ class GraphedTrunkEngine:
                                 sinks,
                                 meta_full_probe,
                             )
-                        seg_in = (
+                        warm_in = (
                             attn_out.detach().clone().requires_grad_(True),
                             q_in.detach().clone().requires_grad_(True),
                             h_mid.detach().clone().requires_grad_(True),
                             *(t.detach().clone().requires_grad_(True) for t in probe_all_nbs),
                         )
-                        del probe_outs_detached
+                        del probe_outs_detached, q, k, v, rel_states, sinks, q_in, h_mid, attn_out
+
+                del warm_in, probe_all_nbs
 
             if is_cuda:
                 torch.cuda.synchronize(self.device)
+                gc.collect()
+                torch.cuda.empty_cache()
 
-            # 4. Capture forward graphs in execution order (`0 .. K`) sharing `self.mempool`
-            for seg in self.segments:
+            # 4. Capture forward graphs in execution order (`0 .. K`) sharing `self.mempool`.
+            #    Inter-segment `q_in`, `h`, and `*all_nbs` inputs share `seg[0..j].static_outputs` zero-copy
+            #    (`static_inputs[i].data_ptr() == inputs[i].data_ptr()`), saving 6+ GiB HBM and 12+ GiB/step memcpy.
+            captured_all_nbs: list[torch.Tensor] = []
+            next_seg_in: tuple[torch.Tensor, ...] = (
+                self._anchor.detach().requires_grad_(True),
+                static_ids,
+            )
+            for j in range(K + 1):
+                seg = _CapturedSegment(self.raw_callables[j], next_seg_in, use_cuda_graph=is_cuda)
+                seg.active_params = active_params_per_seg[j]
+                seg.active_grad_views = active_grad_views_per_seg[j]
+                self.segments.append(seg)
                 self.meta_engine.seed_bounds_cache_for_capture()
                 if is_cuda:
                     with torch.cuda.graph(
@@ -1073,6 +1156,36 @@ class GraphedTrunkEngine:
                         return _fwd_replay
 
                     seg.fwd_graph._fn = _make_cpu_fwd(seg)
+
+                if j < K:
+                    with stream_ctx, torch.no_grad():
+                        q_s, k_s, v_s, rel_s, sinks_s, q_in_s, h_s = seg.static_outputs[:7]
+                        self.meta_engine.seed_bounds_cache_for_capture()
+                        attn_sample = self.M._attn_call(
+                            self.model.layers[self.full_indices[j]],
+                            q_s,
+                            k_s,
+                            v_s,
+                            rel_s,
+                            sinks_s,
+                            meta_full_probe,
+                        )
+                        attn_static_in = attn_sample.detach().clone().requires_grad_(True)
+                        del attn_sample, q_s, k_s, v_s, rel_s, sinks_s
+                    if is_cuda:
+                        torch.cuda.synchronize(self.device)
+                    captured_all_nbs.extend(
+                        t.detach().requires_grad_(t.requires_grad) for t in seg.static_outputs[7:]
+                    )
+                    next_seg_in = (
+                        attn_static_in,
+                        q_in_s.detach().requires_grad_(q_in_s.requires_grad),
+                        h_s.detach().requires_grad_(h_s.requires_grad),
+                        *(t.detach().requires_grad_(t.requires_grad) for t in captured_all_nbs),
+                    )
+                    del q_in_s, h_s, attn_static_in
+
+            del captured_all_nbs, next_seg_in, meta_full_probe, active_params_per_seg, active_grad_views_per_seg
 
             # 5. Capture backward graphs in exact reverse execution order (`K .. 0`) sharing `self.mempool`
             for seg in reversed(self.segments):
@@ -1185,6 +1298,9 @@ class GraphedTrunkEngine:
             torch.set_rng_state(cpu_rng)
             if is_cuda and cuda_rng is not None:
                 torch.cuda.set_rng_state(cuda_rng, self.device)
+            if is_cuda:
+                gc.collect()
+                torch.cuda.empty_cache()
 
     def run_hidden(
         self,
@@ -1196,6 +1312,7 @@ class GraphedTrunkEngine:
         """Replay captured trunk Super-Segments separated only by eager varlen full-attention calls."""
         self.in_flight = True
         try:
+            _maybe_wait_a9_trunk_ag(self.opt)
             _maybe_refresh_a6_mlp_cache(self.M, self.model, ids.is_cuda or (self.device.type == "cpu"))
             meta_full = self.meta_engine.refresh(cu_seqlens, prebuilt_meta=prebuilt_meta)
             K = len(self.full_indices)
@@ -1244,7 +1361,19 @@ def install_graphed_trunk(
 def uninstall_graphed_trunk(model: nn.Module, opt=None) -> None:
     """Detach any active `GraphedTrunkEngine`, restore `opt.zero_grads`, and release graph pools."""
     engine = getattr(model, "_cuda_graph_engine", None)
+    eff_opt = opt if opt is not None else (getattr(engine, "opt", None) if engine is not None else None)
+    was_cuda = False
+    if eff_opt is not None and getattr(eff_opt, "_sr63_patched_zero_grads", False):
+        eff_opt.zero_grads = eff_opt._orig_zero_grads
+        delattr(eff_opt, "_orig_zero_grads")
+        delattr(eff_opt, "_sr63_patched_zero_grads")
+        eff_opt.zero_grads()
     if engine is not None:
+        was_cuda = engine.device.type == "cuda"
+        ag_eng = getattr(eff_opt, "_ag_engine", None) if eff_opt is not None else None
+        if ag_eng is not None and engine._saved_ag_defer_mlp is not None:
+            ag_eng._defer_mlp_ag = engine._saved_ag_defer_mlp
+            engine._saved_ag_defer_mlp = None
         engine.ready = False
         engine.in_flight = False
         for seg in engine.segments:
@@ -1255,22 +1384,23 @@ def uninstall_graphed_trunk(model: nn.Module, opt=None) -> None:
             seg.static_inputs = ()
             seg.active_params = ()
             seg.active_grad_views.clear()
-            if engine.device.type == "cuda":
+            if was_cuda:
                 seg.fwd_graph.reset()
                 seg.bwd_graph.reset()
         engine.segments.clear()
         if engine.meta_engine._meta_graph is not None:
-            if engine.device.type == "cuda":
+            if was_cuda:
                 engine.meta_engine._meta_graph.reset()
             engine.meta_engine._meta_graph = None
+        engine.muon_grad_views.clear()
+        engine._param_grad_map.clear()
+        engine.muon_grad_flat_buf = None
         engine.mempool = None
         model._cuda_graph_engine = None
-    if opt is not None and getattr(opt, "_sr63_patched_zero_grads", False):
-        opt.zero_grads = opt._orig_zero_grads
-        delattr(opt, "_orig_zero_grads")
-        delattr(opt, "_sr63_patched_zero_grads")
-        opt.zero_grads()
     _IAF._BOUNDS_CACHE.clear()
     _IAF._BOUNDS_OWNER = (None, None, -1, -1)
     if hasattr(_IAF, "_BOUNDS_DOC"):
         _IAF._BOUNDS_DOC = None
+    if was_cuda:
+        gc.collect()
+        torch.cuda.empty_cache()

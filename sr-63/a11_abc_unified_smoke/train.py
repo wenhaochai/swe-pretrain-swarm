@@ -75,6 +75,7 @@ import test_sr63_cuda_graphs
 SR63_MAX_STEPS_DEFAULT = int(os.environ.get("NANOTB_MAX_STEPS", "200"))
 SR63_BENCH_SHAPES_DEFAULT = os.environ.get("NANOTB_A11_BENCH_SHAPES", "130m,300m,520m,1_2b")
 SR63_BENCH_STEPS_DEFAULT = int(os.environ.get("NANOTB_A11_BENCH_STEPS", "200"))
+SR63_VERIFY_DEFAULT = int(os.environ.get("NANOTB_A11_VERIFY", "1"))
 
 LADDER_SHAPES = {
     "130m": dict(layers=12, hidden=512, inter=576, heads=8, kv_heads=2, head_dim=64, batch=16, micro=2, act_ckpt=0, qk_l2_clip=16.0),
@@ -131,6 +132,7 @@ def parse():
     ap.add_argument("--max_steps", type=int, default=SR63_MAX_STEPS_DEFAULT)
     ap.add_argument("--a11_bench_shapes", default=SR63_BENCH_SHAPES_DEFAULT)
     ap.add_argument("--a11_bench_steps", type=int, default=SR63_BENCH_STEPS_DEFAULT)
+    ap.add_argument("--a11_verify", type=int, default=SR63_VERIFY_DEFAULT)
     return ap.parse_args()
 
 
@@ -450,21 +452,21 @@ def main():
             _budget_smoke = False
         is_smoke_lane = (os.environ.get("NANOTB_SMOKE") == "1") or _budget_smoke
         if is_smoke_lane:
-            hard_wall_s = 405.0
-            wall_stop_s = 355.0
+            hard_wall_s = 395.0
+            wall_stop_s = 365.0
+        elif declared_budget:
+            hard_wall_s = raw_budget_s
+            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
         else:
-            if declared_budget:
-                hard_wall_s = raw_budget_s
-            else:
-                job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
-                hard_wall_s = max(raw_budget_s, job_s - 600.0)
+            job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
+            hard_wall_s = max(raw_budget_s, job_s - 600.0)
             wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
 
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
 
-        if device.type == "cuda" and T == 32768:
+        if device.type == "cuda" and T == 32768 and bool(args.a11_verify):
             import traceback
 
             ver_err = 0
@@ -539,6 +541,7 @@ def main():
                 import inkling_attn_fused as _iaf_clean
                 _iaf_clean._GL_STATE.clear()
                 _iaf_clean._BOUNDS_CACHE.clear()
+                _iaf_clean._BOUNDS_OWNER = (None, None, -1, -1)
                 _iaf_clean._BOUNDS_DOC = None
             except Exception:
                 pass
@@ -921,8 +924,8 @@ def main():
                 sample_cu, _ = A11.build_preseed_cu_gpu(
                     sample_ids_2d,
                     eos_id=eos_id,
-                    window=mcfg["sliding_window_size"],
-                    rel_ext=mcfg["rel_extent"],
+                    window=int(mcfg["sliding_window_size"]),
+                    rel_ext=int(mcfg["rel_extent"]),
                 )
             else:
                 sample_cu, _ = M.doc_boundaries(sample_ids_2d, eos_id=eos_id)
@@ -1053,7 +1056,7 @@ def main():
                 if step >= step_cap:
                     stop_reason = "max_steps" if step < total_steps else "completed_frac"
                     break
-                if step % 10 == 0:
+                if step % (2 if is_smoke_lane else 10) == 0:
                     over = 1 if (rank == 0 and (time.perf_counter() - t_proc0) >= wall_stop_s) else 0
                     if A11.ENABLED and cpu_pg is not None:
                         w_flag_cpu[0] = over
@@ -1115,6 +1118,29 @@ def main():
             SC.seed_back_to_harness_cache()
             if bench_records:
                 print("SR63_A11_BENCH_FINAL " + json.dumps(bench_records), flush=True)
+                compact_rows = [
+                    {
+                        "sh": r["shape"],
+                        "st_ms": r["stock_median_ms"],
+                        "ca_ms": r["cand_median_ms"],
+                        "st_arms": r["stock_arm_medians_ms"],
+                        "ca_arms": r["cand_arm_medians_ms"],
+                        "sp_x": r["speedup_x"],
+                        "cap_s": r["cand_capture_s"],
+                        "d1": round(r["step1_abs_dloss"], 7),
+                        "dmax": round(r["max_abs_dloss"], 6),
+                        "dfin": round(r["final_abs_dloss"], 6),
+                        "bs_max": (round(r["base_self_max_dloss"], 6) if r["base_self_max_dloss"] is not None else None),
+                        "cs_max": (round(r["cand_self_max_dloss"], 6) if r["cand_self_max_dloss"] is not None else None),
+                        "x_min": round(r["cross_min_max_dloss"], 6),
+                        "x_max": round(r["cross_max_max_dloss"], 6),
+                        "res_d": round(r["resume_switch_abs_dloss"], 7),
+                        "keys_ok": r["ckpt_keys_unchanged"],
+                        "mem": [r["stock_peak_mem_gb"], r["cand_peak_mem_gb"]],
+                    }
+                    for r in bench_records
+                ]
+                print("SR63_A11_SUMMARY " + json.dumps(compact_rows), flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         if loader is not None:
             loader.stop()

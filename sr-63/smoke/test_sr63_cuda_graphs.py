@@ -282,6 +282,7 @@ def test_compiled_donated_buffers_cpu() -> None:
             (6, 64, False),   # K = 1
             (12, 64, False),  # K = 2 (multiple normed_blocks across segments!)
             (18, 128, True),  # K = 3 + split act_ckpt
+            (24, 64, False),  # K = 4 (520M 24L uncheckpointed topology!)
         ):
             cfg = _make_test_cfg(
                 layers=layers,
@@ -311,7 +312,7 @@ def test_compiled_donated_buffers_cpu() -> None:
             m_cg.hidden(sample_ids, sample_cu, sample_mx).sum().backward()
             opt_cg.zero_grads()
 
-            CG.install_graphed_trunk(
+            eng_cg = CG.install_graphed_trunk(
                 M,
                 m_cg,
                 opt_cg,
@@ -321,6 +322,14 @@ def test_compiled_donated_buffers_cpu() -> None:
                 sample_cu=sample_cu,
                 _dryrun_cpu_capture=True,
             )
+            acc_nb_ptrs: list[int] = []
+            for j_seg in range(len(eng_cg.full_indices)):
+                so_j = eng_cg.segments[j_seg].static_outputs
+                si_next = eng_cg.segments[j_seg + 1].static_inputs
+                acc_nb_ptrs.extend(t.data_ptr() for t in so_j[7:])
+                assert si_next[1].data_ptr() == so_j[5].data_ptr(), "q_in must share static_outputs zero-copy"
+                assert si_next[2].data_ptr() == so_j[6].data_ptr(), "h must share static_outputs zero-copy"
+                assert [t.data_ptr() for t in si_next[3:]] == acc_nb_ptrs, "all_nbs must share static_outputs zero-copy"
 
             opt_ref.zero_grads()
             opt_cg.zero_grads()
@@ -604,6 +613,286 @@ def test_post_accumulate_hooks_and_a10_dispatch_cpu() -> None:
         inkling_ckpt.STATS.pop("direct_visits", None)
 
 
+def test_a5_a6_and_tuple_cu_compat_cpu() -> None:
+    """Verify Area A5 (`_SR37` / `_G8_LIVE`), Area A6 (`_A6_MLP.refresh_model_mlp_cache`), and `(cu, mx)` tuple `sample_cu`."""
+    device = torch.device("cpu")
+    cfg = _make_test_cfg(layers=6, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=64, act_ckpt=False, seq_len=128)
+    N_micro = 2 * 128
+    m_cg = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_cg.init_weights(seed=88)
+    opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+    refresh_calls = [0]
+    sr37_calls = [0]
+
+    class _MockA6:
+        @staticmethod
+        def refresh_model_mlp_cache(mdl):
+            assert mdl is m_cg
+            refresh_calls[0] += 1
+
+    class _MockSR37:
+        @staticmethod
+        def use_triton(_x, _flag):
+            return True
+
+        @staticmethod
+        def embed_norm_and_smear(x_emb, embed_norm, smear_proj, smear_bias, same1, eps, act_dt):
+            sr37_calls[0] += 1
+            hs = M.rms_norm(x_emb, embed_norm, eps).to(act_dt)
+            if smear_proj is not None:
+                g_sm = 0.20 * torch.sigmoid(
+                    torch.nn.functional.linear(hs, smear_proj.unsqueeze(0).to(act_dt)).float() + smear_bias.float()
+                )
+                prev_h = torch.nn.functional.pad(hs[:-1].float() * same1, (0, 0, 1, 0))
+                hs = ((1.0 - g_sm) * hs.float() + g_sm * prev_h).to(act_dt)
+            return hs
+
+    had_a6 = hasattr(M, "_A6_MLP")
+    old_a6 = getattr(M, "_A6_MLP", None)
+    had_mode = hasattr(M, "A6_MODE")
+    old_mode = getattr(M, "A6_MODE", 0)
+    had_sr37 = hasattr(M, "_SR37")
+    old_sr37 = getattr(M, "_SR37", None)
+    had_g8 = hasattr(M, "_G8_LIVE")
+    old_g8 = getattr(M, "_G8_LIVE", False)
+    had_g8_acc = hasattr(M, "G8_ACCUM")
+    old_g8_acc = getattr(M, "G8_ACCUM", False)
+
+    M._A6_MLP = _MockA6
+    M.A6_MODE = 3
+    M._SR37 = _MockSR37
+    M.G8_ACCUM = True
+    M._G8_LIVE = False
+    try:
+        s_ids, s_cu, s_mx = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=601, device=device)
+        # Pass `(s_cu, s_mx)` 2-tuple directly to verify belt-and-suspenders tuple unwrapping
+        eng = CG.install_graphed_trunk(
+            M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+            sample_ids_1d=s_ids, sample_cu=(s_cu, s_mx), warmup_iters=1, _dryrun_cpu_capture=True,
+        )
+        assert refresh_calls[0] == 1, f"Expected 1 A6 cache refresh during capture, got {refresh_calls[0]}"
+        assert sr37_calls[0] >= 1, f"Expected _SR37.embed_norm_and_smear calls during capture, got {sr37_calls[0]}"
+        _ = eng.meta_engine.refresh((s_cu, s_mx))
+
+        opt_cg.zero_grads()
+        h = eng.run_hidden(s_ids, s_cu, s_mx)
+        assert refresh_calls[0] == 2, f"Expected A6 cache refresh on run_hidden, got {refresh_calls[0]}"
+        h.sum().backward()
+        CG.uninstall_graphed_trunk(m_cg, opt_cg)
+    finally:
+        if had_a6:
+            M._A6_MLP = old_a6
+        else:
+            delattr(M, "_A6_MLP")
+        if had_mode:
+            M.A6_MODE = old_mode
+        else:
+            delattr(M, "A6_MODE")
+        if had_sr37:
+            M._SR37 = old_sr37
+        else:
+            delattr(M, "_SR37")
+        if had_g8:
+            M._G8_LIVE = old_g8
+        else:
+            delattr(M, "_G8_LIVE")
+        if had_g8_acc:
+            M.G8_ACCUM = old_g8_acc
+        else:
+            delattr(M, "G8_ACCUM")
+
+
+def test_a9_zero1_adam_and_ag_engine_compat_cpu() -> None:
+    """Verify Area A9 (`use_zero1_adam=True` `ZeRO1AdamController` + `SR27AsyncAllGatherEngine` Head-Last overlap)
+    composes bit-for-bit with `GraphedTrunkEngine` capture, replay, backward hooks, and uninstall."""
+    device = torch.device("cpu")
+    cfg = _make_test_cfg(layers=6, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=64, act_ckpt=False, seq_len=128)
+    N_micro = 2 * 128
+    m_ref = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_ref.init_weights(seed=77)
+    opt_ref = OZ.ShardedInklingMuonH(m_ref, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+    m_cg = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_cg.init_weights(seed=77)
+    opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+    # Simulate `Area A9` (`use_zero1_adam=True` + `ZeRO1AdamController` + `SR27AsyncAllGatherEngine`)
+    emb = opt_cg.emb
+    non_2d = list(opt_cg.non_2d)
+    V, D = emb.shape
+
+    class _MockZeRO1Adam:
+        def __init__(self) -> None:
+            self.emb_g_pad = torch.zeros((V + 8, D), dtype=torch.float32, device=device)
+            self.emb_g_view = self.emb_g_pad[:V]
+            emb.grad = self.emb_g_view
+            self.non2d_numels = [int(p.numel()) for p in non_2d]
+            tot = sum(self.non2d_numels)
+            self.non2d_g_pad = torch.zeros(max(1, tot + 8), dtype=torch.float32, device=device)
+            self._non2d_grad_views: list[torch.Tensor] = []
+            off = 0
+            for p, n in zip(non_2d, self.non2d_numels):
+                fv = self.non2d_g_pad[off : off + n].view_as(p)
+                self._non2d_grad_views.append(fv)
+                p.grad = fv
+                off += n
+            self.non2d_numel = tot
+            self.wait_ag_calls = 0
+            self.emb_rs_snapshot: torch.Tensor | None = None
+            self.non2d_rs_snapshot: torch.Tensor | None = None
+
+        def wait_all_gather(self) -> None:
+            self.wait_ag_calls += 1
+
+        def zero_grads(self) -> None:
+            self.wait_all_gather()
+            self.emb_g_pad.zero_()
+            emb.grad = self.emb_g_view
+            self.non2d_g_pad.zero_()
+            for fv, p in zip(self._non2d_grad_views, non_2d):
+                p.grad = fv
+
+        def on_emb_grad_ready(self, _param: torch.Tensor) -> None:
+            # Must fire AFTER all `non_2d` and `emb` grads are accumulated in `segments[0]` backward
+            self.emb_rs_snapshot = self.emb_g_view.detach().clone()
+            self.non2d_rs_snapshot = self.non2d_g_pad[: self.non2d_numel].detach().clone()
+
+    class _MockAGEngine:
+        def __init__(self) -> None:
+            self._defer_mlp_ag = True
+            self._pre_mlp_armed = True
+            self._active_attn_first = True
+            self._pending_b0 = True
+            self._pending_b0_l0 = True
+            self._pending_b0_rest = True
+            self._pending_b1 = True
+            self._pending_b2 = True
+            self._pending_head = True
+            self._deferred_a6_refresh = object()
+            self.events: list[str] = []
+
+        def _disarm_pre_mlp_hook(self) -> None:
+            self._pre_mlp_armed = False
+            self.events.append("disarm_pre_mlp")
+
+        def wait_b0(self) -> None:
+            if self._pending_b0:
+                self._pending_b0 = False
+                self.events.append("wait_b0")
+
+        def wait_b0_l0(self) -> None:
+            if self._pending_b0_l0:
+                self._pending_b0_l0 = False
+                self.events.append("wait_b0_l0")
+
+        def wait_b0_rest(self) -> None:
+            if self._pending_b0_rest:
+                self._pending_b0_rest = False
+                self.events.append("wait_b0_rest")
+
+        def wait_b1(self) -> None:
+            if self._pending_b1:
+                self._pending_b1 = False
+                self.events.append("wait_b1")
+
+        def wait_b2(self) -> None:
+            if self._pending_b2:
+                self._pending_b2 = False
+                self.events.append("wait_b2")
+
+        def wait_head(self) -> None:
+            if self._pending_head:
+                self._pending_head = False
+                self.events.append("wait_head")
+
+        def _flush_deferred_a6_refresh(self) -> None:
+            self._deferred_a6_refresh = None
+            self.events.append("flush_a6")
+
+        def finish_all(self) -> None:
+            if self._pre_mlp_armed:
+                self._disarm_pre_mlp_hook()
+            self.wait_head()
+            self.wait_b0()
+            self.wait_b0_l0()
+            self.wait_b0_rest()
+            self.wait_b1()
+            self.wait_b2()
+            if self._deferred_a6_refresh is not None:
+                self._flush_deferred_a6_refresh()
+            self._active_attn_first = False
+
+    z1 = _MockZeRO1Adam()
+    ag = _MockAGEngine()
+    opt_cg.use_zero1_adam = True
+    opt_cg.zero1_adam = z1
+    opt_cg.adam_flat_buf = None
+    opt_cg._adam_flat_views = []
+    opt_cg._ag_engine = ag
+    opt_cg.finish_async_ag = lambda: (ag.finish_all(), z1.wait_all_gather())
+
+    def _a9_zero_grads() -> None:
+        for p in opt_cg.muon_params:
+            p.grad = None
+        z1.zero_grads()
+
+    opt_cg.zero_grads = _a9_zero_grads
+    emb_hook = emb.register_post_accumulate_grad_hook(z1.on_emb_grad_ready)
+    try:
+        s_ids, s_cu, _ = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=701, device=device)
+        eng = CG.install_graphed_trunk(
+            M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+            sample_ids_1d=s_ids, sample_cu=s_cu, warmup_iters=1, _dryrun_cpu_capture=True,
+        )
+        assert ag._defer_mlp_ag is False, "Expected capture to force Largest-First + Head-Last (_defer_mlp_ag=False)"
+        assert eng._saved_ag_defer_mlp is True
+
+        ids_1, cu_1, mx_1 = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=702, device=device)
+        g_out = torch.randn(N_micro, cfg["hidden"], dtype=torch.float32, device=device)
+
+        # Reference eager step
+        opt_ref.zero_grads()
+        h_ref = m_ref.hidden(ids_1, cu_1, mx_1)
+        (h_ref * g_out).sum().backward()
+
+        # Simulate post-`opt.step()` async AllGather pending on side stream (`b0, b1, b2` + `head`)
+        opt_cg.zero_grads()
+        ag.events.clear()
+        ag._pending_b0 = True
+        ag._pending_b1 = True
+        ag._pending_b2 = True
+        ag._pending_head = True
+        ag._deferred_a6_refresh = object()
+        z1.emb_rs_snapshot = None
+        z1.non2d_rs_snapshot = None
+
+        h_cg = eng.run_hidden(ids_1, cu_1, mx_1)
+        # Trunk buckets + deferred A6 refresh waited BEFORE trunk replay, while `_pending_head` stays overlapped!
+        assert not (ag._pending_b0 or ag._pending_b1 or ag._pending_b2), "Expected trunk AG buckets waited before replay"
+        assert ag._deferred_a6_refresh is None, "Expected deferred A6 refresh flushed before replay"
+        assert ag._pending_head is True, "Expected Head-Last (`_pending_head`) kept in flight across trunk replay"
+        assert torch.equal(h_ref, h_cg), f"h mismatch: {(h_ref - h_cg).abs().max().item()}"
+
+        (h_cg * g_out).sum().backward()
+        assert z1.emb_rs_snapshot is not None and z1.non2d_rs_snapshot is not None, "Expected _on_emb_grad_ready hook"
+        ref_non2d_flat = torch.cat([p.grad.detach().reshape(-1) for p in opt_ref.non_2d])
+        assert torch.allclose(z1.emb_rs_snapshot, opt_ref.emb.grad, atol=1e-6, rtol=1e-6), (
+            f"emb grad mismatch at RS launch: {(z1.emb_rs_snapshot - opt_ref.emb.grad).abs().max().item()}"
+        )
+        assert torch.allclose(z1.non2d_rs_snapshot, ref_non2d_flat, atol=1e-6, rtol=1e-6), (
+            f"non_2d grad mismatch at RS launch: {(z1.non2d_rs_snapshot - ref_non2d_flat).abs().max().item()}"
+        )
+        for p_r, p_c in zip(opt_ref.muon_params, opt_cg.muon_params):
+            assert torch.allclose(p_r.grad, p_c.grad, atol=1e-6, rtol=1e-6)
+
+        # Uninstall without passing `opt` explicitly — must still restore `_defer_mlp_ag` and `opt.zero_grads`
+        CG.uninstall_graphed_trunk(m_cg)
+        assert ag._defer_mlp_ag is True, "Expected uninstall_graphed_trunk to restore ag._defer_mlp_ag"
+        assert not getattr(opt_cg, "_sr63_patched_zero_grads", False)
+    finally:
+        emb_hook.remove()
+
+
 if __name__ == "__main__":
     test_static_trunk_meta_bit_exact(torch.device("cpu"))
     print("[PASS] test_static_trunk_meta_bit_exact (CPU, 0.0 ULP)")
@@ -613,6 +902,10 @@ if __name__ == "__main__":
     print("[PASS] test_compiled_donated_buffers_cpu (AOTAutograd donated_buffer=True, act_ckpt=0/1)")
     test_post_accumulate_hooks_and_a10_dispatch_cpu()
     print("[PASS] test_post_accumulate_hooks_and_a10_dispatch_cpu (Area A8/A9 post_accumulate_grad_hooks + Area A10 dispatch_block)")
+    test_a5_a6_and_tuple_cu_compat_cpu()
+    print("[PASS] test_a5_a6_and_tuple_cu_compat_cpu (Area A5 _SR37/_G8_LIVE + Area A6 _A6_MLP cache refresh + tuple sample_cu)")
+    test_a9_zero1_adam_and_ag_engine_compat_cpu()
+    print("[PASS] test_a9_zero1_adam_and_ag_engine_compat_cpu (Area A9 ZeRO1AdamController + SR27AsyncAllGatherEngine Head-Last)")
     if torch.cuda.is_available():
         res = verify_gpu_quick(torch.device("cuda", 0))
         print("[PASS] verify_gpu_quick:", res)
