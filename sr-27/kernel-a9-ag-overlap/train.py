@@ -19,31 +19,16 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
-import atexit
 import os
-import shutil
-import tempfile
 
-_orig_judge_tmp = os.environ.get("TMPDIR") or ""
-_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
-_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
-_jit_root = f"/tmp/nanotb_sr27_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
-os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
-for _jit_sub in ("triton", "inductor", "torch_ext"):
-    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
-# Unconditionally override judge noexec TMPDIR/TORCHINDUCTOR_CACHE_DIR before importing torch/triton
-# to prevent PyTorch 2.10 Inductor header_CxxBuild PermissionError (EPERM) on /workspace/out/judge/*/tmp.
-os.environ["TMPDIR"] = _shared_tmp
-os.environ["TEMP"] = _shared_tmp
-os.environ["TMP"] = _shared_tmp
-os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
-os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
-os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+_local_rank_env = os.environ.get("LOCAL_RANK", "0")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
+os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "4")
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-tempfile.tempdir = _shared_tmp
-atexit.register(shutil.rmtree, _jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -55,6 +40,7 @@ import gc
 import json
 import math
 import queue
+import shutil
 import sys
 import threading
 import time
@@ -65,12 +51,6 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
-
-try:
-    import torch._inductor.config as _ind_cfg
-    _ind_cfg.cpp_cache_precompile_headers = False
-except Exception:
-    pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -122,7 +102,7 @@ def parse():
     ap.add_argument(
         "--kernel_set",
         default="auto",
-        choices=["auto", "gd_joint_opt", "v2_base"],
+        choices=["auto", *M.KERNEL_SETS],
         help="Kernel set switch: 'auto' uses M.SIZE_KERNEL_SET['130m'] (default 'gd_joint_opt'); 'v2_base' selects legacy set.",
     )
     return ap.parse_args()
@@ -414,23 +394,18 @@ def main():
     loader = None
     logf = None
     try:
-        _store_tmp_base = _orig_judge_tmp if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp)) else _shared_tmp
-        tempfile.tempdir = _store_tmp_base
-        try:
-            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-                data_dir=args.data,
-                out_dir=args.out,
-                seed=args.seed,
-                frac=float(args.frac),
-                T=T,
-                B=B,
-                rank=rank,
-                world=world,
-                use_ddp=use_ddp,
-                is_cpu_only=(device.type == "cpu"),
-            )
-        finally:
-            tempfile.tempdir = _shared_tmp
+        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+            data_dir=args.data,
+            out_dir=args.out,
+            seed=args.seed,
+            frac=float(args.frac),
+            T=T,
+            B=B,
+            rank=rank,
+            world=world,
+            use_ddp=use_ddp,
+            is_cpu_only=(device.type == "cpu"),
+        )
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -1073,61 +1048,57 @@ def main():
             parity_200 = None
             timing_200 = None
             if rank == 0 and ref_losses_r0 and cand_losses_r0:
-                try:
-                    def _logged_series(seq: list[float], log_ev: int) -> list[tuple[int, float]]:
-                        out = []
-                        buf = []
-                        n_s = len(seq)
-                        for idx_0, v in enumerate(seq):
-                            s1 = idx_0 + 1
-                            buf.append(v)
-                            if s1 % log_ev == 0 or s1 <= 3 or s1 == n_s:
-                                out.append((s1, sum(buf) / len(buf)))
-                                buf = []
-                        return out
+                def _logged_series(seq: list[float], log_ev: int) -> list[tuple[int, float]]:
+                    out = []
+                    buf = []
+                    n_s = len(seq)
+                    for idx_0, v in enumerate(seq):
+                        s1 = idx_0 + 1
+                        buf.append(v)
+                        if s1 % log_ev == 0 or s1 <= 3 or s1 == n_s:
+                            out.append((s1, sum(buf) / len(buf)))
+                            buf = []
+                    return out
 
-                    rt_r0 = torch.cat(ref_losses_r0).cpu().tolist()
-                    ct_r0 = torch.cat(cand_losses_r0).cpu().tolist()
-                    rt_gl = torch.cat(ref_losses_glob).cpu().tolist()
-                    ct_gl = torch.cat(cand_losses_glob).cpu().tolist()
-                    n_cmp = min(len(rt_gl), len(ct_gl))
-                    log_ref_r0 = _logged_series(rt_r0[:n_cmp], int(args.log_every))
-                    log_cand_r0 = _logged_series(ct_r0[:n_cmp], int(args.log_every))
-                    log_ref_gl = _logged_series(rt_gl[:n_cmp], int(args.log_every))
-                    log_cand_gl = _logged_series(ct_gl[:n_cmp], int(args.log_every))
-                    log_diffs_r0 = [abs(c - r) for (_, c), (_, r) in zip(log_cand_r0, log_ref_r0)]
-                    log_diffs_gl = [abs(c - r) for (_, c), (_, r) in zip(log_cand_gl, log_ref_gl)]
-                    step_diffs_gl = [abs(a - b) for a, b in zip(ct_gl[:n_cmp], rt_gl[:n_cmp])]
-                    parity_200 = {
-                        "steps": n_cmp,
-                        "step1_abs_dloss_r0": round(abs(ct_r0[0] - rt_r0[0]), 8),
-                        "step1_abs_dloss_global": round(step_diffs_gl[0], 8),
-                        "logged_max_abs_dloss_r0": round(max(log_diffs_r0), 6),
-                        "logged_final_abs_dloss_r0": round(log_diffs_r0[-1], 6),
-                        "logged_max_abs_dloss_global": round(max(log_diffs_gl), 6),
-                        "logged_final_abs_dloss_global": round(log_diffs_gl[-1], 6),
-                        "step_max_abs_dloss_global": round(max(step_diffs_gl), 6),
-                        "step_mean_abs_dloss_global": round(sum(step_diffs_gl) / max(1, n_cmp), 6),
-                        "ref_logged_r0": {str(k): round(v, 6) for k, v in log_ref_r0},
-                        "cand_logged_r0": {str(k): round(v, 6) for k, v in log_cand_r0},
-                        "ref_logged_global": {str(k): round(v, 6) for k, v in log_ref_gl},
-                        "cand_logged_global": {str(k): round(v, 6) for k, v in log_cand_gl},
-                        "pass_logged_r0": bool(abs(ct_r0[0] - rt_r0[0]) <= 1e-4 and max(log_diffs_r0) <= 0.14 and log_diffs_r0[-1] <= 0.01),
-                        "pass_logged_global": bool(step_diffs_gl[0] <= 1e-4 and max(log_diffs_gl) <= 0.14 and log_diffs_gl[-1] <= 0.01),
-                    }
-                    ref_post = ref_max_ms[20:] if len(ref_max_ms) > 20 else ref_max_ms
-                    cand_post = cand_max_ms[20:] if len(cand_max_ms) > 20 else cand_max_ms
-                    s_ref = SR27B.summarize_ms(ref_post)
-                    s_cand = SR27B.summarize_ms(cand_post)
-                    timing_200 = {
-                        "ref_stock_ms": s_ref,
-                        "cand_abc_v5_ms": s_cand,
-                        "delta_ms": round(s_cand["median"] - s_ref["median"], 2),
-                        "speedup_x": round(s_ref["median"] / max(1e-6, s_cand["median"]), 4),
-                    }
-                except Exception:
-                    traceback.print_exc()
-                    sys.stderr.flush()
+                rt_r0 = torch.cat(ref_losses_r0).cpu().tolist()
+                ct_r0 = torch.cat(cand_losses_r0).cpu().tolist()
+                rt_gl = torch.cat(ref_losses_glob).cpu().tolist()
+                ct_gl = torch.cat(cand_losses_glob).cpu().tolist()
+                n_cmp = min(len(rt_gl), len(ct_gl))
+                log_ref_r0 = _logged_series(rt_r0[:n_cmp], int(args.log_every))
+                log_cand_r0 = _logged_series(ct_r0[:n_cmp], int(args.log_every))
+                log_ref_gl = _logged_series(rt_gl[:n_cmp], int(args.log_every))
+                log_cand_gl = _logged_series(ct_gl[:n_cmp], int(args.log_every))
+                log_diffs_r0 = [abs(c - r) for (_, c), (_, r) in zip(log_cand_r0, log_ref_r0)]
+                log_diffs_gl = [abs(c - r) for (_, c), (_, r) in zip(log_cand_gl, log_ref_gl)]
+                step_diffs_gl = [abs(a - b) for a, b in zip(ct_gl[:n_cmp], rt_gl[:n_cmp])]
+                parity_200 = {
+                    "steps": n_cmp,
+                    "step1_abs_dloss_r0": round(abs(ct_r0[0] - rt_r0[0]), 8),
+                    "step1_abs_dloss_global": round(step_diffs_gl[0], 8),
+                    "logged_max_abs_dloss_r0": round(max(log_diffs_r0), 6),
+                    "logged_final_abs_dloss_r0": round(log_diffs_r0[-1], 6),
+                    "logged_max_abs_dloss_global": round(max(log_diffs_gl), 6),
+                    "logged_final_abs_dloss_global": round(log_diffs_gl[-1], 6),
+                    "step_max_abs_dloss_global": round(max(step_diffs_gl), 6),
+                    "step_mean_abs_dloss_global": round(sum(step_diffs_gl) / max(1, n_cmp), 6),
+                    "ref_logged_r0": {str(k): round(v, 6) for k, v in log_ref_r0},
+                    "cand_logged_r0": {str(k): round(v, 6) for k, v in log_cand_r0},
+                    "ref_logged_global": {str(k): round(v, 6) for k, v in log_ref_gl},
+                    "cand_logged_global": {str(k): round(v, 6) for k, v in log_cand_gl},
+                    "pass_logged_r0": bool(abs(ct_r0[0] - rt_r0[0]) <= 1e-4 and max(log_diffs_r0) <= 0.14 and log_diffs_r0[-1] <= 0.01),
+                    "pass_logged_global": bool(step_diffs_gl[0] <= 1e-4 and max(log_diffs_gl) <= 0.14 and log_diffs_gl[-1] <= 0.01),
+                }
+                ref_post = ref_max_ms[20:] if len(ref_max_ms) > 20 else ref_max_ms
+                cand_post = cand_max_ms[20:] if len(cand_max_ms) > 20 else cand_max_ms
+                s_ref = SR27B.summarize_ms(ref_post)
+                s_cand = SR27B.summarize_ms(cand_post)
+                timing_200 = {
+                    "ref_stock_ms": s_ref,
+                    "cand_abc_v5_ms": s_cand,
+                    "delta_ms": round(s_cand["median"] - s_ref["median"], 2),
+                    "speedup_x": round(s_ref["median"] / max(1e-6, s_cand["median"]), 4),
+                }
 
             # Free 130M state (including local closures & autograd hook cycles) before 4-shape DDP benchmark (up to 1.2B)
             opt.close()
@@ -1156,35 +1127,27 @@ def main():
                 aux_sched_fn=compute_aux_schedules,
             )
             if rank == 0:
-                try:
-                    final_report = {
-                        "unit_sm90": unit_report,
-                        "resume_roundtrip": resume_report,
-                        "parity_130m_200step": parity_200,
-                        "timing_130m_200step": timing_200,
-                        "ladder_abba_8gpu": ladder_results,
-                    }
-                    with open(os.path.join(args.out, "sr27_bench_report.json"), "w", encoding="utf-8") as rf:
-                        json.dump(final_report, rf, indent=2)
-                except Exception:
-                    traceback.print_exc()
-                    sys.stderr.flush()
+                final_report = {
+                    "unit_sm90": unit_report,
+                    "resume_roundtrip": resume_report,
+                    "parity_130m_200step": parity_200,
+                    "timing_130m_200step": timing_200,
+                    "ladder_abba_8gpu": ladder_results,
+                }
+                with open(os.path.join(args.out, "sr27_bench_report.json"), "w", encoding="utf-8") as rf:
+                    json.dump(final_report, rf, indent=2)
 
         if rank == 0:
-            try:
-                print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-                if final_report is not None:
-                    print("===== sr-27 A9-Part-B FINAL REPORT =====", flush=True)
-                    print("SR27_UNIT", json.dumps(final_report["unit_sm90"]), flush=True)
-                    print("SR27_RESUME", json.dumps(final_report["resume_roundtrip"]), flush=True)
-                    print("SR27_PARITY_200", json.dumps(final_report["parity_130m_200step"]), flush=True)
-                    print("SR27_TIMING_200", json.dumps(final_report["timing_130m_200step"]), flush=True)
-                    for lr_item in final_report["ladder_abba_8gpu"]:
-                        print("SR27_LADDER", json.dumps(lr_item), flush=True)
-                    print("===== END sr-27 A9-Part-B FINAL REPORT =====", flush=True)
-            except Exception:
-                traceback.print_exc()
-                sys.stderr.flush()
+            print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+            if final_report is not None:
+                print("===== sr-27 A9-Part-B FINAL REPORT =====", flush=True)
+                print("SR27_UNIT", json.dumps(final_report["unit_sm90"]), flush=True)
+                print("SR27_RESUME", json.dumps(final_report["resume_roundtrip"]), flush=True)
+                print("SR27_PARITY_200", json.dumps(final_report["parity_130m_200step"]), flush=True)
+                print("SR27_TIMING_200", json.dumps(final_report["timing_130m_200step"]), flush=True)
+                for lr_item in final_report["ladder_abba_8gpu"]:
+                    print("SR27_LADDER", json.dumps(lr_item), flush=True)
+                print("===== END sr-27 A9-Part-B FINAL REPORT =====", flush=True)
         # Stop background loader and close memmaps across all ranks before rank 0 deletes tmp_store_dir
         if loader is not None:
             loader.stop()

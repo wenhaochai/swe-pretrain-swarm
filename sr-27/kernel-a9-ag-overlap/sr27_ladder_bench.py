@@ -788,6 +788,7 @@ def _bench_single_shape(
 
     ms_by_mode: dict[str, list[float]] = {m_name: [] for m_name in mode_names}
     peak_gb_by_mode: dict[str, float] = {m_name: 0.0 for m_name in mode_names}
+    peak_reserved_gb_by_mode: dict[str, float] = {m_name: 0.0 for m_name in mode_names}
 
     def _run_timed_leg(
         leg_mode: str,
@@ -818,13 +819,16 @@ def _bench_single_shape(
             del b_ids, b_cats
 
         torch.cuda.synchronize(device)
-        pk = torch.cuda.max_memory_allocated(device) / (2 ** 30)
-        peak_gb_by_mode[leg_mode] = max(peak_gb_by_mode[leg_mode], round(pk, 2))
+        pk_alloc = torch.cuda.max_memory_allocated(device) / (2 ** 30)
+        pk_resv = torch.cuda.max_memory_reserved(device) / (2 ** 30)
         step_ms_local = [ev_marks[j_i].elapsed_time(ev_marks[j_i + 1]) for j_i in range(len(leg_batches))]
-        dt_vec = torch.tensor(step_ms_local, dtype=torch.float64, device=device)
+        dt_vec = torch.tensor(step_ms_local + [pk_alloc, pk_resv], dtype=torch.float64, device=device)
         if world > 1:
             dist.all_reduce(dt_vec, op=dist.ReduceOp.MAX)
-        ms_by_mode[leg_mode].extend(float(x) for x in dt_vec.cpu().tolist())
+        dt_cpu = dt_vec.cpu().tolist()
+        peak_gb_by_mode[leg_mode] = max(peak_gb_by_mode[leg_mode], round(float(dt_cpu[-2]), 2))
+        peak_reserved_gb_by_mode[leg_mode] = max(peak_reserved_gb_by_mode[leg_mode], round(float(dt_cpu[-1]), 2))
+        ms_by_mode[leg_mode].extend(float(x) for x in dt_cpu[:-2])
 
     for leg_mode in ("stock", "part_b_v5", "part_ab_v5", "part_abc_v5"):
         _run_timed_leg(leg_mode, lead_fwd_batch, fwd_batches, warm_n + 1)
@@ -866,6 +870,7 @@ def _bench_single_shape(
         "part_ab_v5_dloss_123": [round(x, 8) for x in d_steps_ab],
         "part_abc_v5_dloss_123": [round(x, 8) for x in d_steps_abc],
         "peak_gb_by_mode": peak_gb_by_mode,
+        "peak_reserved_gb_by_mode": peak_reserved_gb_by_mode,
         "rs_slab_gib": rs_slab_gib,
         "rs_slab_ratio": rs_slab_ratio,
         "wall_s": round(time.perf_counter() - t_shape0, 1),
