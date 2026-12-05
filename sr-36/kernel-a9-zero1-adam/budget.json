@@ -1,5 +1,4 @@
 {
-  "seconds": 900,
-  "smoke": true,
+  "seconds": 5400,
   "test_time_adaptation": false
 }

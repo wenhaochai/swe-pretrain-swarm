@@ -20,12 +20,20 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 from __future__ import annotations
 
 import os
+import tempfile
 
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
+_orig_judge_tmp = os.environ.get("TMPDIR") or ""
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+os.makedirs(f"{_jit_root}/tmp", exist_ok=True)
+# Force /tmp across all compiler scratch dirs (`out_dir/tmp` on judge is mounted `noexec`, breaking Inductor CxxBuild)
+os.environ["TMPDIR"] = f"{_jit_root}/tmp"
+os.environ["TEMP"] = f"{_jit_root}/tmp"
+os.environ["TMP"] = f"{_jit_root}/tmp"
+tempfile.tempdir = f"{_jit_root}/tmp"
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
@@ -35,6 +43,7 @@ FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 
 import argparse
 import datetime
+import gc
 import json
 import math
 import queue
@@ -49,6 +58,12 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
+
+try:
+    import torch._inductor.config as _ind_cfg
+    _ind_cfg.cpp_cache_precompile_headers = False
+except Exception:
+    pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -66,6 +81,7 @@ import inkling_static_sconv
 import lexical as LEX
 import model as M
 import optim_zero1 as OZ
+import sr36_ladder_bench as SLB
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
@@ -383,18 +399,33 @@ def main():
     loader = None
     logf = None
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        # Validate 8-rank NCCL SM90 pure-FP32 forward+backward+step+SWA/EMA + 3-way checkpoint resume
+        # immediately at startup (< 3 s) BEFORE the ~360 s full-corpus BPE + tokenization stage!
+        unit_ckpt_res = None
+        if device.type == "cuda" and world >= 8:
+            unit_ckpt_res = SLB.run_gpu_sm90_unit_and_ckpt_tests(rank=rank, world=world, device=device)
+            if rank == 0:
+                print("SR36_UNIT_CKPT_EARLY", json.dumps(unit_ckpt_res), flush=True)
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
+
+        try:
+            if _orig_judge_tmp and os.path.isdir(_orig_judge_tmp):
+                tempfile.tempdir = _orig_judge_tmp
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            tempfile.tempdir = f"{_jit_root}/tmp"
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -692,18 +723,25 @@ def main():
                 tot_m.backward()
 
             mtp_work = None
+            aux_ar_buf = None
             if mtp_active and world > 1:
                 for fv, p in zip(mtp_flat_views, mtp_params):
                     if p.grad is not fv:
                         if p.grad is not None:
                             fv.copy_(p.grad)
                         p.grad = fv
-                mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, group=opt.pg_ctrl, async_op=True)
+                if getattr(opt, "pg_ctrl", None) is not None:
+                    mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, group=opt.pg_ctrl, async_op=True)
+                elif getattr(opt, "use_rs_overlap", False):
+                    aux_ar_buf = mtp_flat_buf
+                else:
+                    mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
 
             gW_src_for_gloo = gW_acc if (n_micro > 1) else ce_ws.gW_fp32_pad
             st = opt.step(
                 lr_cur, adam_lr_cur, gW_src_for_gloo, head_works,
                 mom_cd_frac=mom_cd_cur, batch_mult=batch_mult, fball_radius_scale=1.0,
+                aux_ar_buf=aux_ar_buf,
             )
 
             if mtp_active:
@@ -717,11 +755,28 @@ def main():
                         grp["lr"] = mtp_lr
                     mtp_opt.step()
 
-            args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
-            return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
+            args_nll_t = (args_nll_sum / args_cnt_sum.clamp(min=1.0)).detach()
+            return loss_step, args_nll_t, lr_cur / max(1e-12, peak_lr), st
+
+        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        run_full_a9_bench = (
+            (device.type == "cuda" and world >= 8 and not is_smoke_lane and total_steps >= 200)
+            or (os.environ.get("SR36_FORCE_BENCH") == "1")
+        )
+        bench_200_steps = min(200, total_steps)
+        if unit_ckpt_res is None and run_full_a9_bench and device.type == "cuda":
+            unit_ckpt_res = SLB.run_gpu_sm90_unit_and_ckpt_tests(rank=rank, world=world, device=device)
+            if rank == 0:
+                print("SR36_UNIT_CKPT_EARLY", json.dumps(unit_ckpt_res), flush=True)
 
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
+        ref_losses_glob_200: list[float] = []
+        ref_losses_r0_200: list[float] = []
+        ref_step_max_ms: list[float] = []
+        c2_losses_glob_200: list[float] = []
+        c2_losses_r0_200: list[float] = []
+        c2_step_max_ms: list[float] = []
         if args.compile and device.type == "cuda":
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
@@ -732,11 +787,87 @@ def main():
             torch.cuda.synchronize()
             model.load_state_dict(init_sd)
             mtp_mod.load_state_dict(init_mtp_sd)
-            del init_sd, init_mtp_sd
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
-            opt.reset_from_model()
-            opt.zero_grads()
+
+            if run_full_a9_bench:
+                def _run_preclock_200_arm(*, rs_on: bool, ag_on: bool, z1_on: bool):
+                    nonlocal mtp_opt
+                    torch.cuda.synchronize(device)
+                    model.load_state_dict(init_sd)
+                    mtp_mod.load_state_dict(init_mtp_sd)
+                    mtp_opt = _make_mtp_opt()
+                    mtp_flat_buf.zero_()
+                    opt.set_a9_mode(rs_overlap=rs_on, ag_overlap=ag_on, zero1_adam=z1_on, part_c_v2=True)
+                    run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
+                    torch.cuda.synchronize(device)
+
+                    model.load_state_dict(init_sd)
+                    mtp_mod.load_state_dict(init_mtp_sd)
+                    mtp_opt = _make_mtp_opt()
+                    mtp_flat_buf.zero_()
+                    opt.set_a9_mode(rs_overlap=rs_on, ag_overlap=ag_on, zero1_adam=z1_on, part_c_v2=True)
+
+                    torch.manual_seed(133700 + args.seed * 100 + rank)
+                    np.random.seed(133700 + args.seed * 100 + rank)
+                    torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
+                    arm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+                    model.train()
+                    losses_t: list[torch.Tensor] = []
+                    n_timed_200 = max(0, bench_200_steps - 20)
+                    ev_arm = [torch.cuda.Event(enable_timing=True) for _ in range(n_timed_200 + 1)] if n_timed_200 > 0 else []
+                    main_stream = torch.cuda.current_stream(device)
+                    for r_s in range(1, bench_200_steps + 1):
+                        r_ids, r_cats = arm_loader.next(device)
+                        if r_s == 21 and n_timed_200 > 0:
+                            ev_arm[0].record(main_stream)
+                        r_loss, _, _, _ = run_step(r_ids, r_cats, step_1idx=r_s, zero_lr=False)
+                        if r_s >= 21 and n_timed_200 > 0:
+                            ev_arm[r_s - 20].record(main_stream)
+                        losses_t.append(r_loss.detach().float())
+                    torch.cuda.synchronize(device)
+                    losses_r0_vec = torch.stack(losses_t)
+                    losses_g_vec = losses_r0_vec.clone()
+                    if world > 1:
+                        dist.all_reduce(losses_g_vec, op=dist.ReduceOp.AVG)
+                    losses_g = [float(x) for x in losses_g_vec.cpu().tolist()]
+                    losses_r0 = [float(x) for x in losses_r0_vec.cpu().tolist()]
+                    if n_timed_200 > 0:
+                        dt_arm_vec = torch.tensor(
+                            [float(ev_arm[j].elapsed_time(ev_arm[j + 1])) for j in range(n_timed_200)],
+                            dtype=torch.float64,
+                            device=device,
+                        )
+                        if world > 1:
+                            dist.all_reduce(dt_arm_vec, op=dist.ReduceOp.MAX)
+                        step_ms = [float(x) for x in dt_arm_vec.cpu().tolist()]
+                    else:
+                        step_ms = []
+                    arm_loader.stop()
+                    del arm_loader
+                    return losses_g, losses_r0, step_ms
+
+                # 1. 200-step `seed=0` Stock `gd_g1h128` reference (`OFF`)
+                ref_losses_glob_200, ref_losses_r0_200, ref_step_max_ms = _run_preclock_200_arm(
+                    rs_on=False, ag_on=False, z1_on=False
+                )
+                # 2. 200-step `seed=0` Standalone Part C v2 (`PART_C_V2`)
+                c2_losses_glob_200, c2_losses_r0_200, c2_step_max_ms = _run_preclock_200_arm(
+                    rs_on=False, ag_on=False, z1_on=True
+                )
+                # 3. Restore `init_sd` and set Unified A9 (`Part A v2 + Part B v4 + Part C v2`) for clocked training
+                model.load_state_dict(init_sd)
+                mtp_mod.load_state_dict(init_mtp_sd)
+                mtp_opt = _make_mtp_opt()
+                mtp_flat_buf.zero_()
+                opt.set_a9_mode(rs_overlap=True, ag_overlap=True, zero1_adam=True, part_c_v2=True)
+            else:
+                opt.reset_from_model()
+                opt.zero_grads()
+            del init_sd, init_mtp_sd, b_ids, b_cats
+            gc.collect()
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
         # Deterministic per-rank training RNG (`train_ot_ink.py` exact seed formula)
@@ -748,7 +879,6 @@ def main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
         if is_smoke_lane:
             hard_wall_s = 420.0
         elif declared_budget:
@@ -803,20 +933,39 @@ def main():
         step = 0
         stop_reason = "completed_frac"
         losses = []
+        cand_losses_t_200: list[torch.Tensor] = []
+        cand_losses_glob_200: list[float] = []
+        cand_losses_r0_200: list[float] = []
+        cand_step_max_ms: list[float] = []
+        n_cand_timed_max = max(0, bench_200_steps - 20) if (run_full_a9_bench and device.type == "cuda") else 0
+        ev_cand = [torch.cuda.Event(enable_timing=True) for _ in range(n_cand_timed_max + 1)] if n_cand_timed_max > 0 else []
+        cand_timed_done = 0
+        main_stream_train = torch.cuda.current_stream(device) if device.type == "cuda" else None
+        train_cap_steps = bench_200_steps if run_full_a9_bench else total_steps
+        if device.type == "cpu":
+            train_cap_steps = min(train_cap_steps, 2)
         t_log = time.perf_counter()
         n_log = 0
 
-        while step < total_steps:
+        while step < train_cap_steps:
             ids_bl, cats_bl = loader.next(device)
             clock.start()
-            loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
+            if n_cand_timed_max > 0 and (step + 1) == 21:
+                ev_cand[0].record(main_stream_train)
+            loss, args_nll_t, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
+            if n_cand_timed_max > 0 and 21 <= (step + 1) <= bench_200_steps:
+                cand_timed_done += 1
+                ev_cand[cand_timed_done].record(main_stream_train)
             go = clock.stop()
             step += 1
+            if run_full_a9_bench:
+                cand_losses_t_200.append(loss.detach().float())
             losses.append(loss)
             n_log += 1
 
-            if step % args.log_every == 0 or step <= 3 or step == total_steps or not go:
+            if step % args.log_every == 0 or step <= 3 or step == train_cap_steps or not go:
                 ls = torch.stack(losses).float().mean().item()
+                args_nll = float(args_nll_t.item())
                 dt = (time.perf_counter() - t_log) / max(1, n_log)
                 if rank == 0:
                     mem_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
@@ -844,8 +993,8 @@ def main():
             if not go:
                 stop_reason = "clock_budget"
                 break
-            if step >= total_steps:
-                stop_reason = "completed_frac"
+            if step >= train_cap_steps:
+                stop_reason = "bench_200_steps" if run_full_a9_bench else "completed_frac"
                 break
             if step % 10 == 0:
                 w_flag = torch.tensor(
@@ -861,6 +1010,25 @@ def main():
 
         loader.stop()
         loader = None
+
+        if run_full_a9_bench and cand_losses_t_200:
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            c_r0_vec = torch.stack(cand_losses_t_200)
+            c_g_vec = c_r0_vec.clone()
+            if world > 1:
+                dist.all_reduce(c_g_vec, op=dist.ReduceOp.AVG)
+            cand_losses_glob_200 = [float(x) for x in c_g_vec.cpu().tolist()]
+            cand_losses_r0_200 = [float(x) for x in c_r0_vec.cpu().tolist()]
+            if cand_timed_done > 0 and device.type == "cuda":
+                dt_cand_vec = torch.tensor(
+                    [float(ev_cand[j].elapsed_time(ev_cand[j + 1])) for j in range(cand_timed_done)],
+                    dtype=torch.float64,
+                    device=device,
+                )
+                if world > 1:
+                    dist.all_reduce(dt_cand_vec, op=dist.ReduceOp.MAX)
+                cand_step_max_ms = [float(x) for x in dt_cand_vec.cpu().tolist()]
 
         meta_end = {
             "variant": "v1_130m",
@@ -878,6 +1046,144 @@ def main():
             "ctok_path": os.path.basename(ctok_path),
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
+
+        if run_full_a9_bench and device.type == "cuda":
+            def _summarize_200_parity(cand_g, cand_r0, cand_ms, ref_g, ref_r0, ref_ms):
+                if not ref_g or len(cand_g) != len(ref_g):
+                    return None
+                diffs_glob = [abs(a - b) for a, b in zip(cand_g, ref_g)]
+                diffs_r0 = [abs(a - b) for a, b in zip(cand_r0, ref_r0)]
+                win_sz = max(1, int(args.log_every))
+                n_w = len(cand_g) // win_sz
+                win_diffs_glob = [
+                    abs(
+                        sum(cand_g[w * win_sz : (w + 1) * win_sz]) / win_sz
+                        - sum(ref_g[w * win_sz : (w + 1) * win_sz]) / win_sz
+                    )
+                    for w in range(n_w)
+                ]
+                win_diffs_r0 = [
+                    abs(
+                        sum(cand_r0[w * win_sz : (w + 1) * win_sz]) / win_sz
+                        - sum(ref_r0[w * win_sz : (w + 1) * win_sz]) / win_sz
+                    )
+                    for w in range(n_w)
+                ]
+                s_r = SLB.summarize_ms(ref_ms)
+                s_c = SLB.summarize_ms(cand_ms)
+                return {
+                    "steps": len(cand_g),
+                    "step1_ref_loss_glob": round(ref_g[0], 6),
+                    "step1_cand_loss_glob": round(cand_g[0], 6),
+                    "step1_abs_dloss_glob": round(diffs_glob[0], 8),
+                    "step1_abs_dloss_r0": round(diffs_r0[0], 8),
+                    "max_abs_dloss_glob_200": round(max(diffs_glob), 6),
+                    "final_abs_dloss_glob_200": round(diffs_glob[-1], 6),
+                    "mean_abs_dloss_glob_200": round(sum(diffs_glob) / len(diffs_glob), 6),
+                    "logged50_max_dloss_glob": round(max(win_diffs_glob), 6) if win_diffs_glob else 0.0,
+                    "logged50_final_dloss_glob": round(win_diffs_glob[-1], 6) if win_diffs_glob else 0.0,
+                    "logged50_final_dloss_r0": round(win_diffs_r0[-1], 6) if win_diffs_r0 else 0.0,
+                    "final_ref_loss_glob": round(ref_g[-1], 6),
+                    "final_cand_loss_glob": round(cand_g[-1], 6),
+                    "gates_pass_glob_step": bool(
+                        diffs_glob[0] <= 1e-4 and max(diffs_glob) <= 0.14 and diffs_glob[-1] <= 0.01
+                    ),
+                    "gates_pass_logged50": bool(
+                        diffs_glob[0] <= 1e-4
+                        and (not win_diffs_glob or (max(win_diffs_glob) <= 0.14 and win_diffs_glob[-1] <= 0.01))
+                    ),
+                    "ref_21_200_ms": s_r,
+                    "cand_21_200_ms": s_c,
+                    "speedup_200_x": round(s_r["median"] / max(1e-6, s_c["median"]), 4),
+                }
+
+            parity_200_part_c_v2 = _summarize_200_parity(
+                c2_losses_glob_200, c2_losses_r0_200, c2_step_max_ms,
+                ref_losses_glob_200, ref_losses_r0_200, ref_step_max_ms,
+            )
+            parity_200_unified_abc = _summarize_200_parity(
+                cand_losses_glob_200, cand_losses_r0_200, cand_step_max_ms,
+                ref_losses_glob_200, ref_losses_r0_200, ref_step_max_ms,
+            )
+            parity_200_summary = {
+                "part_c_v2_vs_off": parity_200_part_c_v2,
+                "unified_abc_v2_vs_off": parity_200_unified_abc,
+            }
+            if rank == 0:
+                print("SR36_PARITY_200_EARLY", json.dumps(parity_200_summary), flush=True)
+
+            # Release 130M state before 4-shape ladder (`130M`, `300M`, `520M`, `1.2B`) benchmark
+            opt.close()
+            run_step = _make_mtp_opt = None
+            del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, mtp_flat_buf, mtp_flat_views
+            gc.collect()
+            torch.cuda.empty_cache()
+
+            ladder_results = SLB.run_all_ladder_shapes(
+                base_args=args,
+                ctok=ctok,
+                stream=stream,
+                surf_rows_all=surf_rows_all,
+                phi_lut_gpu=phi_lut_gpu,
+                has_conj_vocab=has_conj_vocab,
+                eos_id=eos_id,
+                device=device,
+                rank=rank,
+                world=world,
+                build_model_config_fn=build_model_config,
+                loader_cls=InklingLoader,
+                mtp_cls=ToolCallMTPAdapter,
+                step_wsd_fn=step_wsd_schedule,
+                aux_sched_fn=compute_aux_schedules,
+            )
+            if rank == 0:
+                full_report = {
+                    "unit_ckpt": unit_ckpt_res,
+                    "parity_200_130m": parity_200_summary,
+                    "ladder": ladder_results,
+                }
+                with open(os.path.join(args.out, "sr36_a9_report.json"), "w", encoding="utf-8") as rf:
+                    json.dump(full_report, rf, indent=2)
+                # Print compact tail summary right before `TRAIN_DONE` so `log_tail` captures every metric
+                print("SR36_UNIT_CKPT", json.dumps(unit_ckpt_res), flush=True)
+                print("SR36_PARITY_200", json.dumps(parity_200_summary), flush=True)
+                for lr_row in ladder_results:
+                    ms_d = lr_row["ms_per_step_post20"]
+                    sp_d = lr_row["deltas_and_speedups"]
+                    pk_d = lr_row["peak_hbm_gb"]
+                    p3_d = lr_row["parity_first3"]
+                    bkt_map = {
+                        f"lpb{b['lpb']}_t{int(b['tail_l0'])}": b["summary"]["median"]
+                        for b in lr_row["rs_bucket_sweep"]
+                    }
+                    compact_row = {
+                        "shape": lr_row["shape"],
+                        "off_ms": ms_d["off_gd_g1h128"]["median"],
+                        "c_v1_ms": ms_d["part_c_v1"]["median"],
+                        "c_v2_ms": ms_d["part_c_v2"]["median"],
+                        "abc_v1_ms": ms_d["unified_abc_v1"]["median"],
+                        "abc_v2_ms": ms_d["unified_abc_v2_auto"]["median"],
+                        "abc_best_ms": ms_d["unified_abc_v2_best_bucket"]["median"],
+                        "c_v2_d_ms": sp_d["part_c_v2_vs_off_ms"],
+                        "c_v2_x": sp_d["part_c_v2_vs_off_x"],
+                        "c_v2_vs_v1_ms": sp_d["part_c_v2_vs_c_v1_ms"],
+                        "abc_v2_vs_v1_ms": sp_d["unified_c_v2_vs_c_v1_ms"],
+                        "abc_auto_x": sp_d["unified_abc_v2_auto_vs_off_x"],
+                        "abc_best_x": sp_d["unified_abc_v2_best_vs_off_x"],
+                        "best_bkt": sp_d["best_bucket_cfg"],
+                        "bkt_ms": bkt_map,
+                        "pk_off": pk_d["off_gd_g1h128"],
+                        "pk_c2": pk_d["part_c_v2"],
+                        "pk_abc2": pk_d["unified_abc_v2"],
+                        "d_gb_c2": pk_d["part_c_v2_delta_gb"],
+                        "d_gb_abc2": pk_d["unified_abc_v2_delta_gb"],
+                        "dL1_c2": p3_d["part_c_v2_step1_abs_dloss"],
+                        "dL1_abc2": p3_d["unified_abc_v2_step1_abs_dloss"],
+                        "dL3_abc2": p3_d["unified_abc_v2_max3_abs_dloss"],
+                        "wall_s": lr_row["wall_s"],
+                    }
+                    print(f"SR36_SUMMARY_{lr_row['shape']}", json.dumps(compact_row), flush=True)
+
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         # Synchronized DDP teardown ONLY on clean completion (never put collectives in finally!)
