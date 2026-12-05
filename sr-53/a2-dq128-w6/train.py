@@ -144,14 +144,21 @@ def parse():
         "--a2_mode",
         default=os.environ.get("INK_A2_MODE", "a2"),
         choices=[
-            "a2", "gd_g1h128", "gd_joint_opt",
+            "a2", "gd_a2", "gd_g1h128", "gd_joint_opt",
             "dq_2cta_hp1", "dq_2cta_hp2", "dq_2cta_hp4",
             "dq_pipe_hp1", "dq_pipe_hp2", "dq_pipe_hp4",
             "dq_tma_hp1", "dq_tma_hp2", "dq_tma_hp4",
             "dq_tmap_hp2", "dq_tmap_hp4",
             "dq_w8_tmap_hp2", "dq_w8_tmap_hp4",
+            "dq_w6_qshfl_k2v1", "dq_w8_qshfl_ss_k2v2", "dq_w9_qshfl_ss_fdp",
         ],
-        help="HD=128 band-attention candidate set ('a2' enables Area A2 candidates; 'gd_g1h128' is Rule 12 baseline).",
+        help="HD=128 band-attention candidate set ('a2' enables Area A2 candidates; 'gd_a2' is live #32 baseline).",
+    )
+    ap.add_argument(
+        "--a2_base_mode",
+        default=os.environ.get("INK_A2_BASE_MODE", "gd_a2"),
+        choices=["gd_a2", "gd_g1h128"],
+        help="Baseline mode for Smoke ABBA and --a2_parity_200 4-arm ABBA (default 'gd_a2' per Host #32).",
     )
     ap.add_argument(
         "--a2_verify",
@@ -938,9 +945,10 @@ def main():
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
 
-            if is_smoke_lane and kernel_set == "gd_joint_opt" and int(mcfg["head_dim"]) == 128 and args.a2_mode != "gd_g1h128":
-                # 1) Compile & pick gd_g1h128, measure exact step-1 loss + 3-step A1 timing
-                IAF.set_a2_attn_mode("gd_g1h128")
+            base_mode = str(args.a2_base_mode)
+            if is_smoke_lane and kernel_set == "gd_joint_opt" and int(mcfg["head_dim"]) == 128 and args.a2_mode != base_mode:
+                # 1) Compile & pick base_mode (gd_a2 by default), measure exact step-1 loss + 2-step A1 timing
+                IAF.set_a2_attn_mode(base_mode)
                 run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
                 torch.cuda.synchronize()
                 _sync_gl_picks_from_rank0(rank, world)
@@ -973,8 +981,8 @@ def main():
                     torch.cuda.synchronize()
                     t_b.append((time.perf_counter() - ts0) * 1000.0)
 
-                # 3) Switch back to gd_g1h128 for 2-step A2 timing, then restore candidate a2_mode
-                IAF.set_a2_attn_mode("gd_g1h128")
+                # 3) Switch back to base_mode for 2-step A2 timing, then restore candidate a2_mode
+                IAF.set_a2_attn_mode(base_mode)
                 run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
                 torch.cuda.synchronize()
                 _sync_gl_picks_from_rank0(rank, world)
@@ -1007,9 +1015,9 @@ def main():
                     ms_a2 = statistics.median(tl[2:6])
                     sp = ms_g1 / max(1e-6, ms_a2)
                     s1_line = (
-                        f"[A2 SMOKE ABBA 1.2B] gd_g1h128={ms_g1:.2f}ms -> {args.a2_mode}={ms_a2:.2f}ms "
+                        f"[A2 SMOKE ABBA 1.2B] {base_mode}={ms_g1:.2f}ms -> {args.a2_mode}={ms_a2:.2f}ms "
                         f"({sp:.3f}x, {ms_a2 - ms_g1:+.2f}ms) | "
-                        f"step1_loss_g1h128={lg1_v:.6f} step1_loss_a2={la2_v:.6f} abs_dLoss1={dloss1:.6e}"
+                        f"step1_loss_{base_mode}={lg1_v:.6f} step1_loss_a2={la2_v:.6f} abs_dLoss1={dloss1:.6e}"
                     )
                     print(s1_line, flush=True)
                     end_of_log_lines.append(s1_line)
@@ -1036,16 +1044,17 @@ def main():
             torch.cuda.reset_peak_memory_stats(device)
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
-        # Optional 4-arm (gd_g1h128, a2, a2, gd_g1h128) x parity_steps ABBA harness when --a2_parity_200 1
+        # Optional 4-arm (base_mode, a2, a2, base_mode) x parity_steps ABBA harness when --a2_parity_200 1
         ab4_parity = None
         if int(args.a2_parity_200) > 0 and device.type == "cuda" and init_sd is not None:
+            base_mode = str(args.a2_base_mode)
             p_steps = min(total_steps, max(1, int(args.parity_steps)))
             warm_l0 = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             wb_ids, wb_cats = warm_l0.next(device)
             warm_l0.stop()
 
             picks_by_mode: dict[str, dict] = {}
-            for m_warm in ("gd_g1h128", args.a2_mode):
+            for m_warm in (base_mode, args.a2_mode):
                 if m_warm in picks_by_mode:
                     continue
                 IAF.set_a2_attn_mode(m_warm)
@@ -1079,7 +1088,7 @@ def main():
                     dist.barrier()
                 _set_rank_rng(args.seed, rank, True)
 
-            arm_seq = ("gd_g1h128", args.a2_mode, args.a2_mode, "gd_g1h128")
+            arm_seq = (base_mode, args.a2_mode, args.a2_mode, base_mode)
             arm_records: list[dict] = []
             seg_switch_dloss = None
             folded_keys_base = None
@@ -1192,8 +1201,8 @@ def main():
             min_abs_pair_max = min(max(abs(x) for x in p) for p in all4_pairs)
             keys_ok_ab = (folded_keys_base is not None and folded_keys_base == folded_keys_cand)
             ab4_parity = {
-                "protocol": "(gd_g1h128, cand, cand, gd_g1h128)",
-                "baseline_mode": "gd_g1h128",
+                "protocol": f"({base_mode}, cand, cand, {base_mode})",
+                "baseline_mode": base_mode,
                 "candidate_mode": args.a2_mode,
                 "steps_per_arm": p_steps,
                 "median_ms_base_arms": [round(b0["median_ms"], 2), round(b1["median_ms"], 2)],
@@ -1219,14 +1228,14 @@ def main():
                 "peak_mem_gb_cand": max(c0["peak_mem_gb"], c1["peak_mem_gb"]),
                 "seg_switch_abs_dloss": seg_switch_dloss,
                 "ckpt_keys_identical": keys_ok_ab,
-                "picks_base": {str(k): fn.__name__ for k, fn in picks_by_mode["gd_g1h128"].items()},
+                "picks_base": {str(k): fn.__name__ for k, fn in picks_by_mode[base_mode].items()},
                 "picks_cand": {str(k): fn.__name__ for k, fn in picks_by_mode[args.a2_mode].items()},
             }
             ab_io_err = None
             if rank == 0:
                 try:
                     p_line = (
-                        f"[A2 PARITY200 ABBA {shape_used}] gd_g1h128={ab4_parity['ms_step_before']:.2f}ms "
+                        f"[A2 PARITY200 ABBA {shape_used}] {base_mode}={ab4_parity['ms_step_before']:.2f}ms "
                         f"{ab4_parity['median_ms_base_arms']} -> {args.a2_mode}={ab4_parity['ms_step_after']:.2f}ms "
                         f"{ab4_parity['median_ms_cand_arms']} ({ab4_parity['speedup_x']:.3f}x, {ab4_parity['delta_ms_step']:+.2f}ms) | "
                         f"step1_|dL|={ab4_parity['step1_abs_dloss']:.2e} "

@@ -778,14 +778,31 @@ def set_a2_attn_mode(mode: str):
     """Switch HD=128 band-attention candidate set dynamically without recompiling model blocks."""
     A = InklingAttnFused
     A.A2_FORCE_DQ = None
+    A.A2_FORCE_FWD = None
+    A.A2_FORCE_DKV = None
+    A.A2_EXTRAS_DQ = True
+    extra_dq_names = {n for n, _ in _A2_EXTRA_CANDS.get("dq", ())}
     if mode == "gd_joint_opt":
         A.GL_FWD = False
         A.GL_DQ = False
         A.GL_DKV = False
+    elif mode == "gd_g1":
+        A.GL_FWD = True
+        A.GL_DQ = True
+        A.GL_DKV = True
+        A.GL_HD128 = False
+        A.GL2 = True
+        A.GL2H = False
+        A.GL2S = False
+        A.GL128 = False
+        A.GL_DQ128 = False
+        A.GL_DKV_A2 = False
+        A.GL_FWD_A2 = False
     elif mode == "gd_g1h128":
         A.GL_FWD = True
         A.GL_DQ = True
         A.GL_DKV = True
+        A.GL_HD128 = True
         A.GL2 = True
         A.GL2H = True
         A.GL2S = True
@@ -793,10 +810,26 @@ def set_a2_attn_mode(mode: str):
         A.GL_DQ128 = False
         A.GL_DKV_A2 = False
         A.GL_FWD_A2 = False
+    elif mode == "gd_a2":
+        A.GL_FWD = True
+        A.GL_DQ = True
+        A.GL_DKV = True
+        A.GL_HD128 = True
+        A.GL2 = True
+        A.GL2H = True
+        A.GL2S = True
+        A.GL128 = True
+        A.GL_DQ128 = True
+        A.A2_EXTRAS_DQ = False
+        A.GL_DKV_A2 = True
+        A.A2_FORCE_DKV = ("s70_n4m32",)
+        A.GL_FWD_A2 = True
+        A.A2_FORCE_FWD = ("sr19_tma_ss_pipe_lag80_gqa4_w4", "sr19_tma_ss_pipe_thalf_w4")
     elif mode == "a2":
         A.GL_FWD = True
         A.GL_DQ = True
         A.GL_DKV = True
+        A.GL_HD128 = True
         A.GL2 = True
         A.GL2H = True
         A.GL2S = True
@@ -810,10 +843,11 @@ def set_a2_attn_mode(mode: str):
         "dq_tma_hp1", "dq_tma_hp2", "dq_tma_hp4",
         "dq_tmap_hp2", "dq_tmap_hp4",
         "dq_w8_tmap_hp2", "dq_w8_tmap_hp4",
-    ):
+    ) or mode in extra_dq_names:
         A.GL_FWD = True
         A.GL_DQ = True
         A.GL_DKV = True
+        A.GL_HD128 = True
         A.GL2 = True
         A.GL2H = True
         A.GL2S = True
@@ -901,7 +935,7 @@ def _gl_check(op, args):
                 do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext = args
             N, H, HD = q.shape
             DR = r.shape[-1]
-            if HD not in (64, 128) or DR % 16 or H % k.shape[1] or (H // k.shape[1]) % A.GL_HP:
+            if (HD != 64 and not (HD == 128 and A.GL_HD128)) or DR % 16 or H % k.shape[1] or (H // k.shape[1]) % A.GL_HP:
                 return impls[0]
             is128 = (HD == 128)
             gqa_even = ((H // k.shape[1]) % 2 == 0)
@@ -912,13 +946,14 @@ def _gl_check(op, args):
                 ("gl2h", impls[4], _GL2H, is128 and A.GL2H),
             ]
             if op == "fwd":
+                force_fwd = getattr(A, "A2_FORCE_FWD", None)
                 cand_specs += [
-                    ("gl2h_tf", impls[5], _GL128, is128 and A.GL128 and DR == 16),
-                    ("gl2p_tf", impls[6], _GL128, is128 and A.GL128 and DR == 16 and gqa_even),
+                    ("gl2h_tf", impls[5], _GL128, is128 and A.GL128 and DR == 16 and force_fwd is None),
+                    ("gl2p_tf", impls[6], _GL128, is128 and A.GL128 and DR == 16 and gqa_even and force_fwd is None),
                 ]
                 if is128 and A.GL_FWD_A2:
                     for _en, _ef in _A2_EXTRA_CANDS["fwd"]:
-                        cand_specs.append((_en, _ef, True, True))
+                        cand_specs.append((_en, _ef, True, force_fwd is None or _en in force_fwd))
             elif op == "dq":
                 gqa = H // k.shape[1]
                 force_dq = getattr(A, "A2_FORCE_DQ", None)
@@ -960,17 +995,18 @@ def _gl_check(op, args):
                         ("dq_w8_tmap_hp2", impls[17], _GLDQ128, _dq_on("dq_w8_tmap_hp2", gqa % 2 == 0)),
                         ("dq_w8_tmap_hp4", impls[18], _GLDQ128, _dq_on("dq_w8_tmap_hp4", gqa % 4 == 0)),
                     ]
-                    if is128 and A.GL_DQ128:
+                    if is128 and A.GL_DQ128 and getattr(A, "A2_EXTRAS_DQ", True):
                         for _en, _ef in _A2_EXTRA_CANDS["dq"]:
                             cand_specs.append((_en, _ef, True, True))
             else:
+                force_dkv = getattr(A, "A2_FORCE_DKV", None)
                 cand_specs += [
-                    ("gl2s", impls[5], _GL2H, is128 and A.GL2S),
-                    ("dkv_w8", impls[6], _GL128, is128 and A.GL128 and DR == 16),
+                    ("gl2s", impls[5], _GL2H, is128 and A.GL2S and force_dkv is None),
+                    ("dkv_w8", impls[6], _GL128, is128 and A.GL128 and DR == 16 and force_dkv is None),
                 ]
                 if is128 and A.GL_DKV_A2:
                     for _en, _ef in _A2_EXTRA_CANDS["dkv"]:
-                        cand_specs.append((_en, _ef, True, True))
+                        cand_specs.append((_en, _ef, True, force_dkv is None or _en in force_dkv))
             cands = [(name, f) for name, f, mod, on in cand_specs if mod is not None and on and f is not None]
             if not cands:
                 return impls[0]
@@ -1208,6 +1244,7 @@ class InklingAttnFused(torch.autograd.Function):
     GL_FWD = True
     GL_DQ = True
     GL_DKV = True
+    GL_HD128 = True
     GL2 = True
     GL_HP = 1       # gl2p (query heads of one KV group per CTA): off, slower than gl2 on H100 (job 9)
     GL_TILE = (64, 64, 4)
@@ -1219,6 +1256,9 @@ class InklingAttnFused(torch.autograd.Function):
     GL_DKV_A2 = True  # Area A2 Part B (sr-70): plug-in HD=128 dkv candidates via register_a2_candidate("dkv", ...)
     GL_FWD_A2 = True  # Area A2 Part C (sr-19): plug-in HD=128 fwd candidates via register_a2_candidate("fwd", ...)
     A2_FORCE_DQ = None
+    A2_FORCE_FWD = None
+    A2_FORCE_DKV = None
+    A2_EXTRAS_DQ = True
     A2_LOCKED_DQ_BY_GQA = {8: 'dq_tmap_hp4', 4: 'dq_tmap_hp4', 2: 'dq_tmap_hp2', 1: 'dq_tma_hp1'}
     GL_DQ_STRESS = 32   # verify strict bitwise determinism of (dq, dr) across 32 relaunches in _gl_check
     GL_REPS = 5     # timed calls per candidate in _gl_check

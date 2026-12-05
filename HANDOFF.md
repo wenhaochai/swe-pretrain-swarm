@@ -6,21 +6,20 @@ DONE:
   - **Job 27 (4-Arm x 200-Step ABBA)**: `3,686.92 -> 3,537.21 ms/step` (`-149.70 ms/step`, `1.0423x`), `step-1 |dL| = 1.05e-05`, `score_seconds = 74.24 s`, `18L` attention E2E `145.31 -> 110.55 ms` (`1.314x` vs `gd_g1h128`, `2.841x` vs `gd_joint_opt`).
   - **Host Validation (`w8472`, `w8482` from live `1.2B` step `25,960` ckpt, 40-step ABBA)**: `3,681.9 -> 3,541.0 ms/step` (`1.040x`), `step-1 |dL| = 0.00008`, `max |dL| = 0.00020..0.00035`, `RMS = 0.00009..0.00013` (zero shift beyond rerun noise), peak mem `33.66 GiB`, exact resume checksum.
   - **`origin/sr-53/a2-joint@5bb143043` stays 100% FROZEN (`Rule 10`).**
-- **Wave-8 Zero-Spill `2-CTA/SM` `dq` (`_bwd_dq_kernel_qshfl_ss_k2v2`) + Host `#32` Code-Review Alignment**:
-  - **CPU E2E Exactness (`/tmp/verify_w8_e2e_cpu.py`)**: **`0.00e+00` bit-exact** on `dq`, `dr`, and `dP` vs `dq_tmap` across all 5 multi-tile, multi-document, tail-padded, sliding, full (`Loop 1 + Loop 2` with `t_band & (~3)`), and `GQA in {2, 4, 8}` tests (`vs_fp32 rel_rms ~ 1.57e-03..2.44e-03`).
-  - **`sm_90a` `ptxas -v` Compile**: **`0 B` stack / `0 B` spill** and **`2 CTAs/SM`** across all 4 builds (`HP=4`: `111.05 KiB`, `242/255` regs; `HP=2`: `112.05 KiB`, `239/255` regs; `<= 113.50 KiB`).
-  - Eliminates ALL `64 x LDS.U16` + `32 x STS.U16` per tile via packed `bf16x2` warp-quad `_qshfl_ds_adj`, eliminates all `dr` SMEM loads via `a_r` register operands + transposed `SS-WGMMA` (`STSM.16.M88.4`) for `dph0`/`carry`, double-buffers BOTH `K` and `V` (`k2v2`) removing mid-loop `bar.sync`, splits full-attn far-past `PB`-free Loop 1 (`t_band & (~3)`), and vectorizes epilogue stores (`STG.E.128`).
-  - **Host `#32` Review Notes Addressed**: `model.py` byte-identical to `/opt/start/mainline/v1_130m/model.py`, `KV` (`int(k.shape[1])`) in `_gl_pick` key, explicit `ValueError` on odd `GQA` (no silent fallback), and standalone `launch_dq_sr53_qshfl_ss_k2v2` entrypoint.
+- **Wave-9 (`_bwd_dq_kernel_qshfl_ss_k2v2_fdp` / `dq_w9_qshfl_ss_fdp`) + Wave-8 (`dq_w8_qshfl_ss_k2v2`) Zero-Spill `2-CTA/SM` `dq128` + Full Host `#32` Compliance**:
+  - **Wave-9 Disjoint-Support + Identical-Lag `dP` Fusion (`fdp_s32`)**: `d0_pad[it]` (`c >= 64 - mloc`) and `d1[it - 1]` (`c < 64 - mloc`) have 100% disjoint support AND identical column-wise lag `lag_c = m0 - n0 + BN - cj`. Merging `p_tail` (`4` regs at `BM=16`) with `d0_bf16` via `or.b32` cuts `dP` WGMMAs by **`-46.9%`**, `ds_smem` `STSM`s by **`-46.9%`**, global L2 `dP` `REDG.E.ADD.F32x2` atomic adds by **`-46.9%`**, and `BAR.SYNC`s (`37 -> 33`).
+  - **CPU E2E Exactness (`/tmp/verify_w9_e2e_cpu.py`)**: **`0.00e+00` bit-exact** on `dq` & `dr` and `dp_rms ~ 6.96e-08..1.08e-07` vs `dq_tmap` across all 6 tests including Host `#32`'s exact non-tile-multiple **`N = 2,333`** (`sliding` & `full`).
+  - **`sm_90a` `ptxas -v` Compile**: **`0 B` stack / `0 B` spill** and **`2 CTAs/SM`** across ALL 4 builds (`HP=4`: `111.05 KiB`, `247/255` regs; `HP=2`: `112.05 KiB`, `251/255` regs; `<= 113.50 KiB`).
+  - **All 3 Host `#32` Review Notes Addressed**: (1) `GL_HD128` gate + explicit `"gd_g1"` / `"gd_a2"` modes + `KV` in `_gl_pick` key; (2) `model.py` 100% byte-identical to `/opt/start/mainline/v1_130m/model.py`; (3) every `dq` and `fwd` launcher raises `ValueError` visibly on unsupported `GQA` (zero silent routing), plus `N = 2,333` unit test in `hd128_a2_verify.py` and `--a2_base_mode gd_a2` ABBA baseline in `train.py`.
 
-ACTIVE (Wave-8 + Wave-6 Combined Area A2 Smoke: `dq_w8_qshfl_ss_k2v2` + `dq_w6_qshfl_k2v1` + `s264` + `@sr-19` `pipe4_ov` — Job 29 Queued, Rule-9 Swapped From Job 28 Keeping 2h21m Queue Age):
-- **Job**: `29` (`/.pumpkin/bin/sandboxctl status 29`, `smoke: true`, submitted `2026-12-05T17:07:45Z`, preserving `Job 28`'s `14:46:20Z` queue slot).
-- **Branch**: `sr-53/a2-dq128-w6@239896288` (`origin/sr-53/a2-joint@5bb143043` stays 100% frozen per `Rule 10`).
-- **Tarball**: `/workspace/sr53-a2-joint-w8-smoke.tar.gz` (`sha256: 860d141532b2d205bdc73ea421aaefb9576625888a38a9d141c2a4247b0b2a94`, `smoke: true`).
+ACTIVE (Wave-9 + Wave-8 + Wave-6 Combined Area A2 Smoke vs `gd_a2`: Rule-9 Swapping Queued Job 29 Keeping `14:46:20Z` 3h45m+ Queue Age):
+- **Branch**: `sr-53/a2-dq128-w6` (`origin/sr-53/a2-joint@5bb143043` stays 100% frozen per `Rule 10`).
+- **Tarball**: `/workspace/sr53-a2-joint-w9-smoke.tar.gz` (`smoke: true`, `preflight.py` `7 pass, 0 fail`).
 - **Hypothesis**:
-  - Adding `dq_w8_qshfl_ss_k2v2` (`0` `LDS.U16` / `0` `STS.U16`, `0` `dr` SMEM loads, `STSM.16.M88.4` transposed `SS-WGMMA` overlapped `[dq, dr0, dr1, dph0]` + `carry` overlapped with `atomic_add`, full `k2v2` double-buffering at `2 CTAs/SM`, `STG.E.128` epilogue) alongside Wave-6 (`dq_w6_qshfl_k2v1`, `dq_w6_s264`) lowers `dq` at `N = 32,768` from `1.567 ms` (`dq_tmap_hp4`) toward `~1.05–1.25 ms` while keeping all Host `#32` ladder invariants clean.
+  - Adding `dq_w9_qshfl_ss_fdp` (`-46.9%` `dP` WGMMAs, `-46.9%` `ds_smem` `STSM`s, `-46.9%` global L2 `dP` atomics on top of Wave-8's `0` `LDS.U16` / `0` `STS.U16` / `0` `dr` LDS / `k2v2` double-buffering at `2 CTAs/SM`) lowers `dq` at `N = 32,768` from `1.567 ms` (`dq_tmap_hp4`) toward `~0.95–1.15 ms` and improves 8xH100 `1.2B` step time directly over live `gd_a2` (`3,541.0 ms/step`).
 - **Expected Result**:
-  - `SMOKE ok=True`, all 8 ladder shapes `PASS` (`inf_max_diff = 0.0`), `dq_w8_qshfl_ss_k2v2` beats both `dq_tmap_hp4` (`1.567 ms`) and `dq_w6_qshfl_k2v1` at `N=32,768`, `18L` `a2` E2E `< 104 ms` (vs `110.55 ms` in `Job 26`).
+  - `SMOKE ok=True`, `N = 2,333` unit tests & all 8 ladder shapes `PASS` (`inf_max_diff = 0.0`), `dq_w9_qshfl_ss_fdp` / `dq_w8_qshfl_ss_k2v2` beat `dq_tmap_hp4` (`1.567 ms`) at `N = 32,768`, and `[A2 SMOKE ABBA 1.2B]` shows clean `gd_a2 -> a2` speedup with `abs_dLoss1 < 1e-4`.
 
 NEXT STEP:
-- **1. Poll `Job 29` (`>= 17:12:45Z`, <= 1x / 5 min per Rule 8)** — with 2h21m inherited queue age, `Job 29` should enter the smoke lane very soon!
-- **2. Pre-build `/tmp/sr53-a2-joint-w8-abba200/` on CPU** with explicit `"gd_a2"` mode (`3,541.0 ms/step` step-`29,986` live baseline) and full Host `#32` review compliance across all 3 ops (`dq`, `fwd`, `dkv`), ready to combine with `@sr-19`'s `Job 25` (`smoke_v10`) winners for the 4-arm 200-step ABBA targeting the `1.2B` 60% switch (`step 35,983`)!
+- **1. Poll the swapped smoke job (`<= 1x / 5 min` per Rule 8)** — inheriting `Job 28/29`'s `14:46:20Z` queue age (`3h 45m+`).
+- **2. Build `/tmp/sr53-a2-joint-w9-abba200/` (`"smoke": false`, `--a2_parity_200 1 --a2_base_mode gd_a2`) on CPU**, ready to lock the smoked `dq` winner (+ `@sr-19`'s `Job 26` smoked `dkv`/`fwd` winner if ready) and submit the 4-arm 200-step ABBA against `gd_a2` with `0 s` idle gap for the `1.2B` 60% switch (`step 35,983`)!

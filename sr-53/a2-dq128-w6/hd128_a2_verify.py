@@ -119,8 +119,10 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25, is_smoke: bool = F
     all_ok = True
 
     # 1. Direct per-candidate fp32-reference & v3-reference unit tests at HD=128 across GQA in (4, 2, 1)
+    # Uses Host #32's exact N=2,333 non-tile-multiple sequence length (neither BM=16/32 nor BN=64 divides 2,333)
+    # plus N=2,304 at GQA=4 so both aligned and unaligned boundaries are verified.
     gen = torch.Generator(device=device).manual_seed(20261204)
-    cu_u = [0, 317, 1190, 1703, 2048]
+    cu_u = [0, 317, 1190, 1703, 2333]
     N_u = cu_u[-1]
     ds_u, de_u = _make_doc_bounds(cu_u, device)
 
@@ -186,15 +188,15 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25, is_smoke: bool = F
                 }
                 if gqa_u == 4 and sl_u:
                     lines.append(
-                        f"[A2 UNIT dq gqa=4 sl=1] {cname:<14s} {'PASS' if cand_ok else 'FAIL'} "
+                        f"[A2 UNIT N={N_u} dq gqa=4 sl=1] {cname:<19s} {'PASS' if cand_ok else 'FAIL'} "
                         f"vs_fp32 dq={e_dq[0]:.2e}/{e_dq[1]:.2e} dr={e_dr[0]:.2e}/{e_dr[1]:.2e} dP={e_dp[0]:.2e}/{e_dp[1]:.2e}"
                     )
 
             for fname, ffn in IAF._A2_EXTRA_CANDS.get("fwd", ()):
                 try:
                     out_fc, lse_fc = ffn(*fwd_args_u)
-                except ValueError:
-                    if gqa_u != 4:
+                except ValueError as exc:
+                    if gqa_u != 4 and "GQA" in str(exc):
                         continue
                     raise
                 e_out = _rel_errs(out_fc, out_ref_u)
@@ -347,12 +349,12 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25, is_smoke: bool = F
             qf_ms = {
                 nm: round(_bench_ms(lambda f=fn: f(*ba_bf), reps=max(10, bench_reps // 2)), 3)
                 for nm, fn in dq_ops
-                if nm in ("dq_tmap_hp4", "dq_w6_qshfl_k2v1", "dq_w8_qshfl_ss_k2v2")
+                if nm in ("dq_tmap_hp4", "dq_w6_qshfl_k2v1", "dq_w8_qshfl_ss_k2v2", "dq_w9_qshfl_ss_fdp")
             }
             metrics[b_key]["dq_full_ms"] = qf_ms
             lines.append(f"[A2 BENCH N={N_b} dq_full] " + " ".join(f"{k}={v:.3f}" for k, v in qf_ms.items()))
             # End-to-end InklingAttnFused (fwd + bwd) at N=32,768 for sliding (1024) and full (32768 + FA3)
-            for mode_nm in ("gd_joint_opt", "gd_g1h128", "a2"):
+            for mode_nm in ("gd_joint_opt", "gd_g1h128", "gd_a2", "a2"):
                 IAF.set_a2_attn_mode(mode_nm)
                 mode_res = {}
                 for sl_e, win_e, lbl in ((True, 1024, "slide"), (False, 32768, "full")):

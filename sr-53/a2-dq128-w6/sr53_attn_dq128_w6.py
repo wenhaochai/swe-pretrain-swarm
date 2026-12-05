@@ -1991,3 +1991,562 @@ def launch_dq_sr53_qshfl_ss_k2v2(
     return dq, dr, dps.sum(0)
 
 
+# ==============================================================================
+# Wave-9 (`sr-53`): Disjoint-Support + Identical-Lag `dP` Fusion (`fdp_s32`)
+#   - Algebraic identity: `d0_pad[it][r, c]` (`c >= 64 - mloc`) at tile `n0` and `d1[it - 1][r, c]`
+#     (`c < 64 - mloc`) at tile `n0 - 64` have 100% disjoint support AND identical column-wise lag
+#     `lag_c = m0 - n0 + BN - cj` (`[64]` lags).
+#   - Merges `p_tail` (`d1[it - 1][:, 64 - BM : 64]`, 4 regs at `BM=16`) with `d0_bf16[it]` via bitwise `or.b32`
+#     (`0x0000` on inactive entries), cutting `dP` WGMMAs by `-46.9%`, `ds_smem` `STSM`s by `-46.9%`, AND global
+#     L2 `dP` atomic adds (`REDG.E.ADD.F32x2`) by `-46.9%` over a 16-tile window at `2 CTAs/SM` and `0 B` spill.
+# ==============================================================================
+
+
+@gluon.jit
+def _bf16_bitwise_or(x, y):
+    return gl.inline_asm_elementwise(
+        asm="""
+        {
+            or.b32 $0, $2, $4;
+            or.b32 $1, $3, $5;
+        }
+        """,
+        constraints="=r,=r,r,r,r,r",
+        args=[x, y],
+        dtype=gl.bfloat16,
+        is_pure=True,
+        pack=4,
+    )
+
+
+@gluon.jit
+def _qshfl_ds_adj_s32(dsh_in, p_tail, RM: gl.constexpr, BM: gl.constexpr, mma_s: gl.constexpr, mma_s0: gl.constexpr):
+    dsh = gl.convert_layout(dsh_in, mma_s, assert_trivial=True)
+    d0, d1, d2, d3, d4, d5, d6, d7 = _qshfl_split_64_to_8s(dsh, RM)
+    L8: gl.constexpr = d0.type.layout
+    z = gl.zeros([RM, 8], gl.bfloat16, L8)
+    if BM == 16:
+        z0 = _qshfl_join_2_to_16(z, z, RM, mma_s0)
+        b_d0 = _qshfl_join_2_to_16(z, d0, RM, mma_s0)
+        c_d0 = _qshfl_join_2_to_16(d0, d1, RM, mma_s0)
+        out0 = _qshfl_adj_bm16(z0, b_d0, c_d0)
+
+        b_d1 = _qshfl_join_8s_to_64(d1, d2, d3, d4, d5, d6, d7, z, RM, mma_s)
+        c_d1 = _qshfl_join_8s_to_64(d2, d3, d4, d5, d6, d7, z, z, RM, mma_s)
+        out1 = _qshfl_adj_bm16(dsh, b_d1, c_d1)
+
+        m_tail = _bf16_bitwise_or(p_tail, out0)
+        o0, o1, o2, o3, o4, o5, o6, o7 = _qshfl_split_64_to_8s(out1, RM)
+        next_tail = _qshfl_join_2_to_16(o6, o7, RM, mma_s0)
+        return out0, out1, m_tail, next_tail
+    else:
+        z0_32 = _qshfl_join_4_to_32(z, z, z, z, RM, mma_s0)
+        b0_d0 = _qshfl_join_4_to_32(z, z, z, d0, RM, mma_s0)
+        c0_d0 = _qshfl_join_4_to_32(z, z, d0, d1, RM, mma_s0)
+        a1_d0 = c0_d0
+        b1_d0 = _qshfl_join_4_to_32(z, d0, d1, d2, RM, mma_s0)
+        c1_d0 = _qshfl_join_4_to_32(d0, d1, d2, d3, RM, mma_s0)
+        out0 = _qshfl_adj_bm32(z0_32, b0_d0, c0_d0, a1_d0, b1_d0, c1_d0)
+
+        b0_d1 = _qshfl_join_8s_to_64(d1, d2, d3, d4, d5, d6, d7, z, RM, mma_s)
+        c0_d1 = _qshfl_join_8s_to_64(d2, d3, d4, d5, d6, d7, z, z, RM, mma_s)
+        a1_d1 = c0_d1
+        b1_d1 = _qshfl_join_8s_to_64(d3, d4, d5, d6, d7, z, z, z, RM, mma_s)
+        c1_d1 = _qshfl_join_8s_to_64(d4, d5, d6, d7, z, z, z, z, RM, mma_s)
+        out1 = _qshfl_adj_bm32(dsh, b0_d1, c0_d1, a1_d1, b1_d1, c1_d1)
+
+        m_tail = _bf16_bitwise_or(p_tail, out0)
+        o0, o1, o2, o3, o4, o5, o6, o7 = _qshfl_split_64_to_8s(out1, RM)
+        next_tail = _qshfl_join_4_to_32(o4, o5, o6, o7, RM, mma_s0)
+        return out0, out1, m_tail, next_tail
+
+
+@gluon.jit
+def _store_d1_prefix_s32(ds_smem, d1_in, RM: gl.constexpr, BM: gl.constexpr, mma_s: gl.constexpr, mma_s0: gl.constexpr):
+    d1_mma = gl.convert_layout(d1_in, mma_s, assert_trivial=True)
+    o0, o1, o2, o3, o4, o5, o6, o7 = _qshfl_split_64_to_8s(d1_mma, RM)
+    if BM == 16:
+        ds_smem.slice(0, 16, dim=1).store(_qshfl_join_2_to_16(o0, o1, RM, mma_s0))
+        ds_smem.slice(16, 16, dim=1).store(_qshfl_join_2_to_16(o2, o3, RM, mma_s0))
+        ds_smem.slice(32, 16, dim=1).store(_qshfl_join_2_to_16(o4, o5, RM, mma_s0))
+    else:
+        ds_smem.slice(0, 32, dim=1).store(_qshfl_join_4_to_32(o0, o1, o2, o3, RM, mma_s0))
+
+
+@gluon.jit
+def _bwd_dq_kernel_qshfl_ss_k2v2_fdp(
+    Q, desc_k, desc_v, R, desc_pb0, desc_pb1, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
+    sqn, sqh, srn, srh, ssn, N, sm_scale, n_slots,
+    GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr,
+    WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr, BM: gl.constexpr, BN: gl.constexpr,
+    HP: gl.constexpr, NW: gl.constexpr,
+):
+    RM: gl.constexpr = HP * BM
+    PW_ROWS: gl.constexpr = BM + BN
+    G_PACK: gl.constexpr = GQA // HP
+    ALL_BAND: gl.constexpr = IS_SLIDING and (WINDOW <= REL)
+    USE_FDP: gl.constexpr = (HP == 4) or ALL_BAND
+    TX_K: gl.constexpr = BN * HD * 2
+    TX_V: gl.constexpr = BN * HD * 2
+    TX_P: gl.constexpr = PW_ROWS * DR * 2
+    gl.static_assert(NW == 4 and RM == 64 and BN == 64 and GQA % HP == 0 and (HP == 2 or HP == 4))
+
+    mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
+    mma_s0: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BM, 16])
+    mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
+    mma_r: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, DR, 16])
+    a_o: gl.constexpr = gl.DotOperandLayout(0, mma_o, 2)
+    a_r: gl.constexpr = gl.DotOperandLayout(0, mma_r, 2)
+    kv_l: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // HD, HD // 8], [NW, 1], [1, 0])
+    rl_l: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // DR, DR // 8], [NW, 1], [1, 0])
+    row_s: gl.constexpr = gl.SliceLayout(1, mma_s)
+    col_s: gl.constexpr = gl.SliceLayout(0, mma_s)
+
+    pid0 = gl.program_id(0)
+    kvh = gl.program_id(1)
+    pid_m = pid0 // G_PACK
+    pid_h = kvh * G_PACK + (pid0 % G_PACK)
+    m0 = pid_m * BM
+    kv_col = kvh * HD
+
+    k_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BN, HD], gl.NVMMASharedLayout(128, 16))
+    v_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BN, HD], gl.NVMMASharedLayout(128, 16))
+    pw0_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BM, DR], gl.NVMMASharedLayout(32, 16))
+    pw1_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BN, DR], gl.NVMMASharedLayout(32, 16))
+    if USE_FDP:
+        ds_smem = gl.allocate_shared_memory(
+            gl.bfloat16, [RM, BN], gl.NVMMASharedLayout(32, 16), gl.zeros([RM, BN], gl.bfloat16, mma_s)
+        )
+    else:
+        ds_smem = gl.allocate_shared_memory(gl.bfloat16, [RM, BN], gl.NVMMASharedLayout(128 if BM == 32 else 32, 16))
+
+    bars_k = gl.allocate_shared_memory(gl.int64, [2, 1], mbarrier.MBarrierLayout())
+    bars_v = gl.allocate_shared_memory(gl.int64, [2, 1], mbarrier.MBarrierLayout())
+    bars_p = gl.allocate_shared_memory(gl.int64, [2, 1], mbarrier.MBarrierLayout())
+    mbarrier.init(bars_k.index(0), count=1)
+    mbarrier.init(bars_k.index(1), count=1)
+    mbarrier.init(bars_v.index(0), count=1)
+    mbarrier.init(bars_v.index(1), count=1)
+    mbarrier.init(bars_p.index(0), count=1)
+    mbarrier.init(bars_p.index(1), count=1)
+
+    ra = gl.arange(0, RM, layout=row_s)
+    offs_m = m0 + ra % BM
+    head_m = pid_h * HP + ra // BM
+    mask_m = offs_m < N
+    ds_m = gl.load(DS + offs_m, mask=mask_m, other=N)
+    lo_m = gl.maximum(ds_m, offs_m - (WINDOW - 1)) if IS_SLIDING else ds_m
+    hi_m = gl.where(mask_m, offs_m, -1)
+    lo_max = gl.max(lo_m, 0)
+    hi_lim = gl.where(m0 + BM <= N, m0 - BN, -BN - 1)
+
+    qa = gl.arange(0, RM, layout=gl.SliceLayout(1, kv_l))
+    qm = m0 + qa % BM
+    qh = pid_h * HP + qa // BM
+    qd = gl.arange(0, HD, layout=gl.SliceLayout(0, kv_l))
+    q_off = qm[:, None].to(gl.int64) * sqn + qh[:, None] * sqh + qd[None, :]
+    q_smem = gl.allocate_shared_memory(
+        gl.bfloat16, [RM, HD], gl.NVMMASharedLayout(128, 16), gl.load(Q + q_off, mask=(qm < N)[:, None], other=0.0)
+    )
+    do_smem = gl.allocate_shared_memory(
+        gl.bfloat16, [RM, HD], gl.NVMMASharedLayout(128, 16), gl.load(DO + q_off, mask=(qm < N)[:, None], other=0.0)
+    )
+
+    ra_r = gl.arange(0, RM, layout=gl.SliceLayout(1, rl_l))
+    rm = m0 + ra_r % BM
+    rh = pid_h * HP + ra_r // BM
+    rc = gl.arange(0, DR, layout=gl.SliceLayout(0, rl_l))
+    r_off = rm[:, None].to(gl.int64) * srn + rh[:, None] * srh + rc[None, :]
+    r_smem = gl.allocate_shared_memory(
+        gl.bfloat16, [RM, DR], gl.NVMMASharedLayout(32, 16), gl.load(R + r_off, mask=(rm < N)[:, None], other=0.0)
+    )
+
+    stat_off = offs_m.to(gl.int64) * ssn + head_m
+    lse = gl.load(LSE + stat_off, mask=mask_m, other=0.0)
+    delta = gl.load(DELTA + stat_off, mask=mask_m, other=0.0)
+
+    dq = gl.zeros([RM, HD], gl.float32, mma_o)
+    dr = gl.zeros([RM, DR], gl.float32, mma_r)
+    slot = (kvh * gl.num_programs(0) + pid0) % n_slots
+    dps_base = DPS + slot * (REL * DR)
+    cj = gl.arange(0, BN, layout=gl.SliceLayout(1, mma_r))
+    cc = gl.arange(0, DR, layout=gl.SliceLayout(0, mma_r))
+    lo = gl.load(KVLO + pid_m)
+    hi = gl.minimum(N, m0 + BM)
+
+    gl.thread_barrier()
+    fence_async_shared()
+    has_first = lo < hi
+    has_second = (lo + BN) < hi
+    mbarrier.expect(bars_k.index(0), TX_K, pred=has_first)
+    tma.async_copy_global_to_shared(desc_k, [lo, kv_col], bars_k.index(0), k_smem.index(0), pred=has_first)
+    mbarrier.expect(bars_k.index(1), TX_K, pred=has_second)
+    tma.async_copy_global_to_shared(desc_k, [lo + BN, kv_col], bars_k.index(1), k_smem.index(1), pred=has_second)
+    mbarrier.expect(bars_v.index(0), TX_V, pred=has_first)
+    tma.async_copy_global_to_shared(desc_v, [lo, kv_col], bars_v.index(0), v_smem.index(0), pred=has_first)
+    mbarrier.expect(bars_v.index(1), TX_V, pred=has_second)
+    tma.async_copy_global_to_shared(desc_v, [lo + BN, kv_col], bars_v.index(1), v_smem.index(1), pred=has_second)
+
+    if ALL_BAND:
+        n_band_start = lo
+        p_tail = gl.zeros([RM, BM], gl.bfloat16, mma_s0)
+        mbarrier.expect(bars_p.index(0), TX_P, pred=has_first)
+        tma.async_copy_global_to_shared(desc_pb0, [REL - 1 - m0 + lo - BM, 0], bars_p.index(0), pw0_smem.index(0), pred=has_first)
+        tma.async_copy_global_to_shared(desc_pb1, [REL - 1 - m0 + lo, 0], bars_p.index(0), pw1_smem.index(0), pred=has_first)
+        mbarrier.expect(bars_p.index(1), TX_P, pred=has_second)
+        tma.async_copy_global_to_shared(desc_pb0, [REL - 1 - m0 + lo + BN - BM, 0], bars_p.index(1), pw0_smem.index(1), pred=has_second)
+        tma.async_copy_global_to_shared(desc_pb1, [REL - 1 - m0 + lo + BN, 0], bars_p.index(1), pw1_smem.index(1), pred=has_second)
+
+        for n0 in range(lo, hi, BN):
+            it = (n0 - lo) // BN
+            buf = it & 1
+            phase = (it >> 1) & 1
+            n2 = n0 + 2 * BN
+            has_2 = n2 < hi
+
+            mbarrier.wait(bars_p.index(buf), phase=phase)
+            pwb0 = pw0_smem.index(buf)
+            pwb1 = pw1_smem.index(buf)
+            kb_cur = k_smem.index(buf)
+            vb_cur = v_smem.index(buf)
+
+            th0_tok = warpgroup_mma(r_smem, pwb0.permute([1, 0]), gl.zeros([RM, BM], gl.float32, mma_s0), use_acc=False, is_async=True)
+            th1_tok = warpgroup_mma(r_smem, pwb1.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+            mbarrier.wait(bars_k.index(buf), phase=phase)
+            qk_tok = warpgroup_mma(q_smem, kb_cur.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+            th0 = warpgroup_mma_wait(2, deps=[th0_tok])
+            th1 = warpgroup_mma_wait(1, deps=[th1_tok])
+            bias = _qshfl_bias_clean(th1, th0, RM, BM, mma_s)
+            qk = warpgroup_mma_wait(0, deps=[qk_tok]) * sm_scale + bias
+
+            if (n0 < lo_max) | (n0 > hi_lim):
+                offs_n = n0 + gl.arange(0, BN, layout=col_s)
+                qk = gl.where((offs_n[None, :] >= lo_m[:, None]) & (offs_n[None, :] <= hi_m[:, None]), qk, -float("inf"))
+            qk = qk - lse[:, None]
+
+            mbarrier.wait(bars_v.index(buf), phase=phase)
+            dp_tok = warpgroup_mma(do_smem, vb_cur.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+            p = gl.exp(qk)
+            dp = warpgroup_mma_wait(0, deps=[dp_tok])
+
+            dsh = (p * (dp - delta[:, None])).to(gl.bfloat16)
+            d0_bf16, d1_bf16, m_tail, p_tail = _qshfl_ds_adj_s32(dsh, p_tail, RM, BM, mma_s, mma_s0)
+
+            ds_bf16 = gl.convert_layout(dsh, a_o)
+            d0_op = gl.convert_layout(d0_bf16, a_r)
+            d1_op = gl.convert_layout(d1_bf16, a_r)
+
+            ds_smem.slice(BN - BM, BM, dim=1).store(m_tail)
+            gl.thread_barrier()
+            fence_async_shared()
+
+            dq_tok = warpgroup_mma(ds_bf16, kb_cur, dq, is_async=True)
+            dr0_tok = warpgroup_mma(d0_op, pwb0, dr, is_async=True)
+            dr1_tok = warpgroup_mma(d1_op, pwb1, dr0_tok, is_async=True)
+            dpc_tok = warpgroup_mma(ds_smem.permute([1, 0]), r_smem, gl.zeros([BN, DR], gl.float32, mma_r), use_acc=False, is_async=True)
+
+            dq, _ = warpgroup_mma_wait(2, deps=[dq_tok, ds_bf16])
+            dr, _, d1_after = warpgroup_mma_wait(1, deps=[dr1_tok, d0_op, d1_op])
+            dpc = warpgroup_mma_wait(0, deps=[dpc_tok])
+            gl.thread_barrier()
+
+            _store_d1_prefix_s32(ds_smem, d1_after, RM, BM, mma_s, mma_s0)
+
+            mbarrier.expect(bars_k.index(buf), TX_K, pred=has_2)
+            tma.async_copy_global_to_shared(desc_k, [n2, kv_col], bars_k.index(buf), kb_cur, pred=has_2)
+            mbarrier.expect(bars_v.index(buf), TX_V, pred=has_2)
+            tma.async_copy_global_to_shared(desc_v, [n2, kv_col], bars_v.index(buf), vb_cur, pred=has_2)
+            mbarrier.expect(bars_p.index(buf), TX_P, pred=has_2)
+            tma.async_copy_global_to_shared(desc_pb0, [REL - 1 - m0 + n2 - BM, 0], bars_p.index(buf), pwb0, pred=has_2)
+            tma.async_copy_global_to_shared(desc_pb1, [REL - 1 - m0 + n2, 0], bars_p.index(buf), pwb1, pred=has_2)
+
+            lag_c = m0 - n0 + BN - cj
+            gl.atomic_add(
+                dps_base + lag_c[:, None] * DR + cc[None, :],
+                dpc,
+                mask=((m0 < N) & (lag_c >= 0) & (lag_c < REL))[:, None],
+                sem="relaxed",
+            )
+    else:
+        t_tot = gl.maximum(0, (hi - lo + BN - 1) // BN)
+        need = gl.maximum(0, m0 - REL + 2 - BN - lo)
+        t_band = gl.minimum(t_tot, (need + BN - 1) // BN) & (~3)
+        n_band_start = lo + t_band * BN
+
+        for n0 in range(lo, n_band_start, BN):
+            it = (n0 - lo) // BN
+            buf = it & 1
+            phase = (it >> 1) & 1
+            n2 = n0 + 2 * BN
+            has_2 = n2 < hi
+            kb_cur = k_smem.index(buf)
+            vb_cur = v_smem.index(buf)
+
+            mbarrier.wait(bars_k.index(buf), phase=phase)
+            qk_tok = warpgroup_mma(q_smem, kb_cur.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+            mbarrier.wait(bars_v.index(buf), phase=phase)
+            dp_tok = warpgroup_mma(do_smem, vb_cur.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+
+            qk = warpgroup_mma_wait(1, deps=[qk_tok]) * sm_scale
+            if n0 < lo_max:
+                offs_n = n0 + gl.arange(0, BN, layout=col_s)
+                qk = gl.where((offs_n[None, :] >= lo_m[:, None]) & (offs_n[None, :] <= hi_m[:, None]), qk, -float("inf"))
+            p = gl.exp(qk - lse[:, None])
+            dp = warpgroup_mma_wait(0, deps=[dp_tok])
+
+            dsh = (p * (dp - delta[:, None])).to(gl.bfloat16)
+            ds_bf16 = gl.convert_layout(dsh, a_o)
+            dq_tok = warpgroup_mma(ds_bf16, kb_cur, dq, is_async=True)
+            dq, _ = warpgroup_mma_wait(0, deps=[dq_tok, ds_bf16])
+            gl.thread_barrier()
+
+            mbarrier.expect(bars_k.index(buf), TX_K, pred=has_2)
+            tma.async_copy_global_to_shared(desc_k, [n2, kv_col], bars_k.index(buf), kb_cur, pred=has_2)
+            mbarrier.expect(bars_v.index(buf), TX_V, pred=has_2)
+            tma.async_copy_global_to_shared(desc_v, [n2, kv_col], bars_v.index(buf), vb_cur, pred=has_2)
+
+        has_b0 = n_band_start < hi
+        has_b1 = (n_band_start + BN) < hi
+        mbarrier.expect(bars_p.index(0), TX_P, pred=has_b0)
+        tma.async_copy_global_to_shared(desc_pb0, [REL - 1 - m0 + n_band_start - BM, 0], bars_p.index(0), pw0_smem.index(0), pred=has_b0)
+        tma.async_copy_global_to_shared(desc_pb1, [REL - 1 - m0 + n_band_start, 0], bars_p.index(0), pw1_smem.index(0), pred=has_b0)
+        mbarrier.expect(bars_p.index(1), TX_P, pred=has_b1)
+        tma.async_copy_global_to_shared(desc_pb0, [REL - 1 - m0 + n_band_start + BN - BM, 0], bars_p.index(1), pw0_smem.index(1), pred=has_b1)
+        tma.async_copy_global_to_shared(desc_pb1, [REL - 1 - m0 + n_band_start + BN, 0], bars_p.index(1), pw1_smem.index(1), pred=has_b1)
+
+        if USE_FDP:
+            p_tail = gl.zeros([RM, BM], gl.bfloat16, mma_s0)
+            for n0 in range(n_band_start, hi, BN):
+                it = (n0 - lo) // BN
+                buf = it & 1
+                phase = (it >> 1) & 1
+                n2 = n0 + 2 * BN
+                has_2 = n2 < hi
+
+                mbarrier.wait(bars_p.index(buf), phase=phase)
+                pwb0 = pw0_smem.index(buf)
+                pwb1 = pw1_smem.index(buf)
+                kb_cur = k_smem.index(buf)
+                vb_cur = v_smem.index(buf)
+
+                th0_tok = warpgroup_mma(r_smem, pwb0.permute([1, 0]), gl.zeros([RM, BM], gl.float32, mma_s0), use_acc=False, is_async=True)
+                th1_tok = warpgroup_mma(r_smem, pwb1.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+                mbarrier.wait(bars_k.index(buf), phase=phase)
+                qk_tok = warpgroup_mma(q_smem, kb_cur.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+                th0 = warpgroup_mma_wait(2, deps=[th0_tok])
+                th1 = warpgroup_mma_wait(1, deps=[th1_tok])
+                bias = _qshfl_bias_clean(th1, th0, RM, BM, mma_s)
+                qk = warpgroup_mma_wait(0, deps=[qk_tok]) * sm_scale + bias
+
+                if (n0 < lo_max) | (n0 > hi_lim):
+                    offs_n = n0 + gl.arange(0, BN, layout=col_s)
+                    qk = gl.where((offs_n[None, :] >= lo_m[:, None]) & (offs_n[None, :] <= hi_m[:, None]), qk, -float("inf"))
+                qk = qk - lse[:, None]
+
+                mbarrier.wait(bars_v.index(buf), phase=phase)
+                dp_tok = warpgroup_mma(do_smem, vb_cur.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+                p = gl.exp(qk)
+                dp = warpgroup_mma_wait(0, deps=[dp_tok])
+
+                dsh = (p * (dp - delta[:, None])).to(gl.bfloat16)
+                d0_bf16, d1_bf16, m_tail, p_tail = _qshfl_ds_adj_s32(dsh, p_tail, RM, BM, mma_s, mma_s0)
+
+                ds_bf16 = gl.convert_layout(dsh, a_o)
+                d0_op = gl.convert_layout(d0_bf16, a_r)
+                d1_op = gl.convert_layout(d1_bf16, a_r)
+
+                ds_smem.slice(BN - BM, BM, dim=1).store(m_tail)
+                gl.thread_barrier()
+                fence_async_shared()
+
+                dq_tok = warpgroup_mma(ds_bf16, kb_cur, dq, is_async=True)
+                dr0_tok = warpgroup_mma(d0_op, pwb0, dr, is_async=True)
+                dr1_tok = warpgroup_mma(d1_op, pwb1, dr0_tok, is_async=True)
+                dpc_tok = warpgroup_mma(ds_smem.permute([1, 0]), r_smem, gl.zeros([BN, DR], gl.float32, mma_r), use_acc=False, is_async=True)
+
+                dq, _ = warpgroup_mma_wait(2, deps=[dq_tok, ds_bf16])
+                dr, _, d1_after = warpgroup_mma_wait(1, deps=[dr1_tok, d0_op, d1_op])
+                dpc = warpgroup_mma_wait(0, deps=[dpc_tok])
+                gl.thread_barrier()
+
+                _store_d1_prefix_s32(ds_smem, d1_after, RM, BM, mma_s, mma_s0)
+
+                mbarrier.expect(bars_k.index(buf), TX_K, pred=has_2)
+                tma.async_copy_global_to_shared(desc_k, [n2, kv_col], bars_k.index(buf), kb_cur, pred=has_2)
+                mbarrier.expect(bars_v.index(buf), TX_V, pred=has_2)
+                tma.async_copy_global_to_shared(desc_v, [n2, kv_col], bars_v.index(buf), vb_cur, pred=has_2)
+                mbarrier.expect(bars_p.index(buf), TX_P, pred=has_2)
+                tma.async_copy_global_to_shared(desc_pb0, [REL - 1 - m0 + n2 - BM, 0], bars_p.index(buf), pwb0, pred=has_2)
+                tma.async_copy_global_to_shared(desc_pb1, [REL - 1 - m0 + n2, 0], bars_p.index(buf), pwb1, pred=has_2)
+
+                lag_c = m0 - n0 + BN - cj
+                gl.atomic_add(
+                    dps_base + lag_c[:, None] * DR + cc[None, :],
+                    dpc,
+                    mask=((m0 < N) & (lag_c >= 0) & (lag_c < REL))[:, None],
+                    sem="relaxed",
+                )
+        else:
+            carry = gl.zeros([BN, DR], gl.float32, mma_r)
+            for n0 in range(n_band_start, hi, BN):
+                it = (n0 - lo) // BN
+                buf = it & 1
+                phase = (it >> 1) & 1
+                n2 = n0 + 2 * BN
+                has_2 = n2 < hi
+
+                mbarrier.wait(bars_p.index(buf), phase=phase)
+                pwb0 = pw0_smem.index(buf)
+                pwb1 = pw1_smem.index(buf)
+                kb_cur = k_smem.index(buf)
+                vb_cur = v_smem.index(buf)
+
+                th0_tok = warpgroup_mma(r_smem, pwb0.permute([1, 0]), gl.zeros([RM, BM], gl.float32, mma_s0), use_acc=False, is_async=True)
+                th1_tok = warpgroup_mma(r_smem, pwb1.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+                mbarrier.wait(bars_k.index(buf), phase=phase)
+                qk_tok = warpgroup_mma(q_smem, kb_cur.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+                th0 = warpgroup_mma_wait(2, deps=[th0_tok])
+                th1 = warpgroup_mma_wait(1, deps=[th1_tok])
+                bias = _qshfl_bias_clean(th1, th0, RM, BM, mma_s)
+                qk = warpgroup_mma_wait(0, deps=[qk_tok]) * sm_scale + bias
+
+                if (n0 < lo_max) | (n0 > hi_lim):
+                    offs_n = n0 + gl.arange(0, BN, layout=col_s)
+                    qk = gl.where((offs_n[None, :] >= lo_m[:, None]) & (offs_n[None, :] <= hi_m[:, None]), qk, -float("inf"))
+                qk = qk - lse[:, None]
+
+                mbarrier.wait(bars_v.index(buf), phase=phase)
+                dp_tok = warpgroup_mma(do_smem, vb_cur.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+                p = gl.exp(qk)
+                dp = warpgroup_mma_wait(0, deps=[dp_tok])
+
+                dsh = (p * (dp - delta[:, None])).to(gl.bfloat16)
+                d0_bf16, d1_bf16, d0_pad_bf16 = _qshfl_ds_adj(dsh, RM, BM, mma_s, mma_s0)
+
+                ds_bf16 = gl.convert_layout(dsh, a_o)
+                d0_op = gl.convert_layout(d0_bf16, a_r)
+                d1_op = gl.convert_layout(d1_bf16, a_r)
+
+                ds_smem.store(d0_pad_bf16)
+                gl.thread_barrier()
+                fence_async_shared()
+
+                dq_tok = warpgroup_mma(ds_bf16, kb_cur, dq, is_async=True)
+                dr0_tok = warpgroup_mma(d0_op, pwb0, dr, is_async=True)
+                dr1_tok = warpgroup_mma(d1_op, pwb1, dr0_tok, is_async=True)
+                dph0_tok = warpgroup_mma(ds_smem.permute([1, 0]), r_smem, gl.zeros([BN, DR], gl.float32, mma_r), use_acc=False, is_async=True)
+
+                dq, _ = warpgroup_mma_wait(2, deps=[dq_tok, ds_bf16])
+                dr, _, _ = warpgroup_mma_wait(1, deps=[dr1_tok, d0_op, d1_op])
+                dph0 = warpgroup_mma_wait(0, deps=[dph0_tok])
+                gl.thread_barrier()
+
+                mbarrier.expect(bars_k.index(buf), TX_K, pred=has_2)
+                tma.async_copy_global_to_shared(desc_k, [n2, kv_col], bars_k.index(buf), kb_cur, pred=has_2)
+                mbarrier.expect(bars_v.index(buf), TX_V, pred=has_2)
+                tma.async_copy_global_to_shared(desc_v, [n2, kv_col], bars_v.index(buf), vb_cur, pred=has_2)
+                mbarrier.expect(bars_p.index(buf), TX_P, pred=has_2)
+                tma.async_copy_global_to_shared(desc_pb0, [REL - 1 - m0 + n2 - BM, 0], bars_p.index(buf), pwb0, pred=has_2)
+                tma.async_copy_global_to_shared(desc_pb1, [REL - 1 - m0 + n2, 0], bars_p.index(buf), pwb1, pred=has_2)
+
+                ds_smem.store(d1_bf16)
+                gl.thread_barrier()
+                fence_async_shared()
+                carry_tok = warpgroup_mma(ds_smem.permute([1, 0]), r_smem, gl.zeros([BN, DR], gl.float32, mma_r), use_acc=False, is_async=True)
+
+                lag_c = m0 - n0 + BN - cj
+                gl.atomic_add(
+                    dps_base + lag_c[:, None] * DR + cc[None, :],
+                    dph0 + carry,
+                    mask=((m0 < N) & (lag_c >= 0) & (lag_c < REL))[:, None],
+                    sem="relaxed",
+                )
+                carry = warpgroup_mma_wait(0, deps=[carry_tok])
+                gl.thread_barrier()
+
+    mbarrier.invalidate(bars_k.index(0))
+    mbarrier.invalidate(bars_k.index(1))
+    mbarrier.invalidate(bars_v.index(0))
+    mbarrier.invalidate(bars_v.index(1))
+    mbarrier.invalidate(bars_p.index(0))
+    mbarrier.invalidate(bars_p.index(1))
+
+    if USE_FDP:
+        if hi > n_band_start:
+            ds_smem.slice(BN - BM, BM, dim=1).store(p_tail)
+            gl.thread_barrier()
+            fence_async_shared()
+            carry_tok = warpgroup_mma(ds_smem.permute([1, 0]), r_smem, gl.zeros([BN, DR], gl.float32, mma_r), use_acc=False, is_async=True)
+            carry = warpgroup_mma_wait(0, deps=[carry_tok])
+            gl.thread_barrier()
+            lag_f = m0 - (hi - 1) // BN * BN - cj
+            gl.atomic_add(
+                dps_base + lag_f[:, None] * DR + cc[None, :],
+                carry,
+                mask=((m0 < N) & (lag_f >= 0) & (lag_f < REL))[:, None],
+                sem="relaxed",
+            )
+    else:
+        if hi > n_band_start:
+            lag_f = m0 - (hi - 1) // BN * BN - cj
+            gl.atomic_add(
+                dps_base + lag_f[:, None] * DR + cc[None, :],
+                carry,
+                mask=((m0 < N) & (lag_f >= 0) & (lag_f < REL))[:, None],
+                sem="relaxed",
+            )
+
+    q_smem.store((dq * sm_scale).to(gl.bfloat16))
+    r_smem.store(dr.to(gl.bfloat16))
+    gl.thread_barrier()
+    n_h_tot = gl.num_programs(1) * GQA
+    qa2 = gl.arange(0, RM, layout=gl.SliceLayout(1, kv_l))
+    qm2 = m0 + qa2 % BM
+    qh2 = pid_h * HP + qa2 // BM
+    qd2 = gl.arange(0, HD, layout=gl.SliceLayout(0, kv_l))
+    gl.store(DQ + qm2[:, None].to(gl.int64) * (n_h_tot * HD) + qh2[:, None] * HD + qd2[None, :], q_smem.load(kv_l), mask=(qm2 < N)[:, None])
+
+    ra2 = gl.arange(0, RM, layout=gl.SliceLayout(1, rl_l))
+    rm2 = m0 + ra2 % BM
+    rh2 = pid_h * HP + ra2 // BM
+    rc2 = gl.arange(0, DR, layout=gl.SliceLayout(0, rl_l))
+    gl.store(DR_OUT + rm2[:, None].to(gl.int64) * (n_h_tot * DR) + rh2[:, None] * DR + rc2[None, :], r_smem.load(rl_l), mask=(rm2 < N)[:, None])
+
+
+def launch_dq_sr53_qshfl_ss_fdp(
+    do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn
+):
+    """Standalone host-ready Wave-9 `dq` launcher (`fdp_s32`): raises `ValueError` visibly on unsupported shapes (`#8ed854e` `#32`)."""
+    import torch
+    import triton
+    import sr53_attn_dq128 as _GLDQ128
+
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    if HD != 128 or DR != 16 or H % KV != 0 or (H // KV) % 2 != 0:
+        raise ValueError(
+            f"launch_dq_sr53_qshfl_ss_fdp requires HD==128, DR==16, H%KV==0, and even GQA (got H={H}, KV={KV}, HD={HD}, DR={DR})"
+        )
+    gqa = H // KV
+    hp = 4 if (gqa % 4 == 0) else 2
+    BM, BN, NW = 64 // hp, 64, 4
+    g_pack = gqa // hp
+    n_slots = opt_n_slots(rel_ext)
+    if do.stride() != q.stride():
+        do = do.contiguous()
+    kv_lo, _ = block_bounds_fn(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    desc_k, desc_v, desc_pb0, desc_pb1 = _GLDQ128._make_dq_tmap_descs(k, v, P, BM, BN, rel_ext)
+    dq = torch.empty(q.shape, dtype=q.dtype, device=q.device)
+    dr = torch.empty(r.shape, dtype=r.dtype, device=r.device)
+    dps = torch.zeros((n_slots, rel_ext, DR), dtype=torch.float32, device=q.device)
+    _bwd_dq_kernel_qshfl_ss_k2v2_fdp[(triton.cdiv(N, BM) * g_pack, KV)](
+        q, desc_k, desc_v, r, desc_pb0, desc_pb1, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+        q.stride(0), q.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+        N, HD ** -0.5, n_slots,
+        GQA=gqa, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding,
+        BM=BM, BN=BN, HP=hp, NW=NW, num_warps=NW,
+    )
+    return dq, dr, dps.sum(0)
+
+
+

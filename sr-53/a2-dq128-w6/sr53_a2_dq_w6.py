@@ -96,6 +96,12 @@ def _dq_w8_qshfl_ss_k2v2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_s
     )
 
 
+def _dq_w9_qshfl_ss_fdp(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    return _W6.launch_dq_sr53_qshfl_ss_fdp(
+        do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, IAF._block_bounds
+    )
+
+
 def _make_tmap_cand(name: str, ev: int, ov: int, im: int, dpv: int):
     def run(*args):
         return _dq_w6_tmap_run(*args, ev=ev, ov=ov, im=im, dpv=dpv, name=name)
@@ -105,6 +111,7 @@ def _make_tmap_cand(name: str, ev: int, ov: int, im: int, dpv: int):
 
 _dq_w6_qshfl_k2v1.__name__ = _dq_w6_qshfl_k2v1.__qualname__ = "_dq_w6_qshfl_k2v1"
 _dq_w8_qshfl_ss_k2v2.__name__ = _dq_w8_qshfl_ss_k2v2.__qualname__ = "_dq_w8_qshfl_ss_k2v2"
+_dq_w9_qshfl_ss_fdp.__name__ = _dq_w9_qshfl_ss_fdp.__qualname__ = "_dq_w9_qshfl_ss_fdp"
 
 CANDIDATES = [
     ("dq_w6_s264", _make_tmap_cand("dq_w6_s264", ev=0, ov=0, im=1, dpv=0)),
@@ -112,6 +119,7 @@ CANDIDATES = [
     ("dq_w6_ev_im_s264", _make_tmap_cand("dq_w6_ev_im_s264", ev=1, ov=1, im=1, dpv=0)),
     ("dq_w6_qshfl_k2v1", _dq_w6_qshfl_k2v1),
     ("dq_w8_qshfl_ss_k2v2", _dq_w8_qshfl_ss_k2v2),
+    ("dq_w9_qshfl_ss_fdp", _dq_w9_qshfl_ss_fdp),
 ]
 
 if hasattr(IAF, "register_a2_candidate"):

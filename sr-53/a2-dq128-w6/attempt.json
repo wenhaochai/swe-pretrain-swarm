@@ -2,7 +2,7 @@
   "area": "A2",
   "issue": "8ed854e",
   "agent": "sr-53",
-  "part": "Combined Area A2 Wave-8 (Part A sr-53 dq w8 qshfl_ss_k2v2 + w6 qshfl_k2v1/s264 + Part B sr-70 dkv + Part C sr-19 fwd) + Host #32 Review Fixes",
+  "part": "Combined Area A2 Wave-9 (Part A sr-53 dq w9 qshfl_ss_fdp + w8 qshfl_ss_k2v2 + w6 qshfl_k2v1/s264 + Part B sr-70 dkv + Part C sr-19 fwd) + Full Host #32 Compliance + gd_a2 ABBA",
   "baseline": "gd_a2 (sr-53/a2-joint@5bb143043, 3,541.0 ms/step at 1.2B on host w8472/w8482)",
   "shape": "1_2b",
   "files_changed": [
