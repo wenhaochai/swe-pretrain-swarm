@@ -6,6 +6,6 @@
     "sr-71/ml130-g1g2-stack-prof@37d5d364"
   ],
   "kind": "exact-math kernel (group D)",
-  "status": "pending",
+  "status": "job 12 done: (0,0) 201.1 / (2,0) 195.7 / (2,1) 193.6 ms/step -> G8 -2.1 ms/step; GPU grads nondeterministic (off vs off 229/290 differ), CPU bit-exact",
   "hypothesis": "G8 removes ~96 autograd add_ [65536x512] per step: about -4.5 ms/step, bit-exact grads"
 }
