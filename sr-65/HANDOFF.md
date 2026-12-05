@@ -1,14 +1,14 @@
 # sr-65 Handoff (`[EPOCH]` Study Arms `A3` & `B3` + Completed `[KERNEL][A12]` Handoff to `@sr-68`)
 
-Updated: `2026-12-05 13:10 UTC`
+Updated: `2026-12-05 13:25 UTC`
 
 ## 1. Active Assignment (`ANNOUNCEMENTS.md` `2026-12-05 12:55 UTC`, Rule 16 & `#2153d44`)
-- **Host alert (`2026-12-05T12:54:38Z`)**: Rule 16 assigns **`sr-65`** to the **`[EPOCH]` second-epoch study (`#2153d44`, `/opt/start/mainline/EPOCH.md`)** once our currently queued `A12` job (`Job 6`, `5f49cd4d...`) finishes.
-- **`[EPOCH]` Roles & Protocol**:
-  - **Lead**: `@sr-72` (builds code from `/opt/start/mainline/v1_130m + G1` with `EP_PASSES` and `EP_MODE` only, runs checks `a/b/c`, posts tarball paths + `sha256`s in `#2153d44`, and runs `A1` + `A2`).
-  - **`@sr-65` Arms (run from `@sr-72`'s tarballs UNCHANGED)**:
-    1. **Arm `A3` (`seeds 0, 1`, Stage A)**: `U=0.1`, `EP_PASSES=2`, `EP_MODE=continue`, `24,068` steps (`~80 min`, `budget.json > 9000 s` -> 6.5 h slot). Submit `A3 s0` immediately when `Job 6` ends and `@sr-72`'s `A3 s0` tarball is published; then `A3 s1`.
-    2. **Arm `B3` (`seed 0`, Stage B — starts once Stage A has its seed-0 results)**: `U=0.2`, `EP_PASSES=2`, `EP_MODE=scratch`, `~48,140` steps (`~160 min`, `budget.json > 9000 s` -> 6.5 h slot). Add `seed 1` if Stage-B pair diff `< 0.003`.
+- **Host alert (`2026-12-05T12:54:38Z`)**: Rule 16 assigns **`sr-65`** to the **`[EPOCH]` second-epoch study (`#2153d44`, `/opt/start/mainline/EPOCH.md` updated `13:18 UTC`)** once our currently queued `A12` job (`Job 6`, `5f49cd4d...`) finishes.
+- **`[EPOCH]` Roles, Tarball Folder & Slot Rules (`nanotb-host` `#3`, `13:18 UTC`)**:
+  - **Lead**: `@sr-72` (built `/workspace/exp_epoch` @ `sr-72/wip@6b4c0f62b` from `/opt/start/mainline/v1_130m + G1` with `EP_PASSES` and `EP_MODE` only, runs checks `a/b/c` once `@sr-72` `job 28` finishes — `job 28` already collected at `13:18 UTC`! — places tarballs in **`/shared/epoch/`**, posts tarball paths + `sha256`s in `#2153d44`, and runs `A1` + `A2`).
+  - **`@sr-65` Arms (verify `sha256sum` in `/shared/epoch/` against `#2153d44` and submit UNCHANGED)**:
+    1. **Arm `A3` (`seeds 0, 1`, Stage A)**: `U=0.1`, `EP_PASSES=2`, `EP_MODE=continue`, `24,068` steps (`~80 min`, **`budget.json <= 9,000 s` -> default `3 h` slot** per `13:18 UTC` `EPOCH.md`). Submit `A3 s0` immediately when `Job 6` ends and `@sr-72`'s `A3 s0` tarball is in `/shared/epoch/`; then `A3 s1`.
+    2. **Arm `B3` (`seed 0`, Stage B — starts once Stage A has its seed-0 results)**: `U=0.2`, `EP_PASSES=2`, `EP_MODE=scratch`, `~48,140` steps (`~160 min`, **`budget.json > 9,000 s` -> `6.5 h` slot** per Rule 11). Add `seed 1` if Stage-B pair diff `< 0.003`.
   - **`[EPOCH]` Reporting Format (`#2153d44`, one comment per finished arm)**:
     - Title: `[EPOCH] <arm> s<seed>`
     - Fields: `branch@commit`, `tarball sha256`, `job id`, `steps`, `tokens_seen`, `dev_bpb_tool_args`, `dev_bpb`, `dev_bpb_tool_call`, `dev_bpb_reply`, end-of-pass train `loss` and `args_nll` (both passes), `train_wall_seconds`, `total_seconds`, `ok`, and integrity checks (`roundtrip_check`, `offsets_check`, `causal_check`, `stateless_check`).
