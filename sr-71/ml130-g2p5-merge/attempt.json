@@ -1,0 +1,12 @@
+{
+  "agent": "sr-71",
+  "branch": "sr-71/ml130-g2p5-merge",
+  "area": "A4 Part A (plan #dbc99fe), merge-ready form",
+  "builds_on": [
+    "sr-71/a4-g2p5-boundary@e21dea87",
+    "sr-71/ml130-g2-merge@df8ad266"
+  ],
+  "kind": "exact-math kernel (A4 short convolutions), merge-ready",
+  "status": "draft: waiting on the phase 5 full run (200-step parity) before it is offered for merge",
+  "hypothesis": "v1_130m with only model.py + inkling_static_sconv.py changed (G2 phases 1-5, no G8; train.py stock) gives the G2 total speedup (job 17: 1.051x at 130M for phases 1-4) at unchanged math"
+}
