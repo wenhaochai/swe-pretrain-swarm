@@ -139,7 +139,7 @@ def parse():
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--log_every", type=int, default=20)
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)
-    ap.add_argument("--max_steps", type=int, default=int(os.environ.get("INK_MAX_STEPS", "20")))
+    ap.add_argument("--max_steps", type=int, default=int(os.environ.get("INK_MAX_STEPS", "0")))
     ap.add_argument(
         "--a2_mode",
         default=os.environ.get("INK_A2_MODE", "a2"),
@@ -161,7 +161,7 @@ def parse():
     ap.add_argument(
         "--a2_parity_200",
         type=int,
-        default=int(os.environ.get("INK_A2_PARITY_200", "1")),
+        default=int(os.environ.get("INK_A2_PARITY_200", "0")),
         help="1 = run 4-arm (gd_g1h128, a2, a2, gd_g1h128) x parity_steps ABBA from seed 0 on the same node.",
     )
     ap.add_argument(

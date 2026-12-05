@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 
 _score_jit_root = f"/tmp/nanotb_score_jit_{os.getuid()}_p{os.getpid()}"
 for _ek, _sub in (
@@ -27,6 +28,12 @@ for _ek, _sub in (
     if not (os.environ.get(_ek) or "").startswith("/tmp/"):
         os.makedirs(f"{_score_jit_root}/{_sub}", mode=0o755, exist_ok=True)
         os.environ[_ek] = f"{_score_jit_root}/{_sub}"
+if not (os.environ.get("TMPDIR") or "").startswith("/tmp/"):
+    os.makedirs(f"{_score_jit_root}/tmp", mode=0o755, exist_ok=True)
+    os.environ["TMPDIR"] = f"{_score_jit_root}/tmp"
+    os.environ["TEMP"] = f"{_score_jit_root}/tmp"
+    os.environ["TMP"] = f"{_score_jit_root}/tmp"
+    tempfile.tempdir = f"{_score_jit_root}/tmp"
 if os.path.isdir(_score_jit_root):
     atexit.register(shutil.rmtree, _score_jit_root, True)
 
@@ -35,6 +42,11 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_ckpt
+
+try:
+    torch._inductor.config.cpp_cache_precompile_headers = False
+except Exception:
+    pass
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:

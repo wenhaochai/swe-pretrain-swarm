@@ -156,11 +156,13 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25) -> tuple[bool, lis
                 dq_list.append(("dq_pipe_hp2", IAF._dq_pipe_hp2))
                 dq_list.append(("dq_tma_hp2", IAF._dq_tma_hp2))
                 dq_list.append(("dq_tmap_hp2", IAF._dq_tmap_hp2))
+                dq_list.append(("dq_w8_tmap_hp2", IAF._dq_w8_tmap_hp2))
             if gqa_u % 4 == 0:
                 dq_list.append(("dq_2cta_hp4", IAF._dq_2cta_hp4))
                 dq_list.append(("dq_pipe_hp4", IAF._dq_pipe_hp4))
                 dq_list.append(("dq_tma_hp4", IAF._dq_tma_hp4))
                 dq_list.append(("dq_tmap_hp4", IAF._dq_tmap_hp4))
+                dq_list.append(("dq_w8_tmap_hp4", IAF._dq_w8_tmap_hp4))
             for en, ef in IAF._A2_EXTRA_CANDS.get("dq", ()):
                 dq_list.append((en, ef))
 
@@ -184,7 +186,7 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25) -> tuple[bool, lis
                 }
                 if gqa_u == 4 and sl_u:
                     lines.append(
-                        f"[A2 UNIT dq gqa=4 sl=1] {cname:<12s} {'PASS' if cand_ok else 'FAIL'} "
+                        f"[A2 UNIT dq gqa=4 sl=1] {cname:<14s} {'PASS' if cand_ok else 'FAIL'} "
                         f"vs_fp32 dq={e_dq[0]:.2e}/{e_dq[1]:.2e} dr={e_dr[0]:.2e}/{e_dr[1]:.2e} dP={e_dp[0]:.2e}/{e_dp[1]:.2e}"
                     )
 
@@ -325,6 +327,8 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25) -> tuple[bool, lis
             ("dq_tma_hp4", IAF._dq_tma_hp4),
             ("dq_tmap_hp2", IAF._dq_tmap_hp2),
             ("dq_tmap_hp4", IAF._dq_tmap_hp4),
+            ("dq_w8_tmap_hp2", IAF._dq_w8_tmap_hp2),
+            ("dq_w8_tmap_hp4", IAF._dq_w8_tmap_hp4),
         ]
         for en, ef in IAF._A2_EXTRA_CANDS.get("dq", ()):
             dq_ops.append((en, ef))

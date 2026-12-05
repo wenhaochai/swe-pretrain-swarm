@@ -24,7 +24,7 @@ def _make_fwd_cand(name: str, fn_name: str):
     return _run
 
 
-CANDIDATES = {
+ALL_CANDIDATES = {
     "sr19_tf_fast": "launch_fwd_sr19_tf_fast",
     "sr19_tma_fast": "launch_fwd_sr19_tma_fast",
     "sr19_gqa4_bm16_w4": "launch_fwd_sr19_gqa4_bm16_w4",
@@ -36,6 +36,17 @@ CANDIDATES = {
     "sr19_tma_ss_pipe_thalf_w4": "launch_fwd_sr19_tma_ss_pipe_thalf_w4",
     "sr19_tma_ss_pipe_lag80_gqa4_w4": "launch_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4",
     "sr19_tma_ss_pipe_lag_gqa_w8": "launch_fwd_sr19_tma_ss_pipe_lag_gqa_w8",
+}
+
+# Locked from 8xH100 smoke job 17 (`f7147b9f...`, ok=True):
+# - `sr19_tma_ss_pipe_lag80_gqa4_w4`: #1 across all GQA in {4, 8} shapes (0.94 ms @ N=32K mixed vs gl2h_tf 1.21 ms
+#   [-22.3%, 1.287x], 1.82 ms @ N=65K mixed vs 2.26 ms [-19.5%, 1.242x], 1.05 ms @ N=32K 1-doc vs 1.28 ms, 0.970 ms
+#   inference_mode vs 1.230 ms, 0.46 ms @ N=16K GQA=8 vs 0.58 ms; auto-delegates GQA not in {4, 8} to thalf_w4).
+# - `sr19_tma_ss_pipe_thalf_w4`: #1 across GQA in {1, 2} (0.51 ms @ GQA=2 vs 0.57 ms, 0.53 ms @ MHA vs 0.59 ms) and
+#   #2 universal zero-spill 2-CTA/SM fallback (1.06 ms @ N=32K, 1.99 ms @ N=65K).
+CANDIDATES = {
+    "sr19_tma_ss_pipe_lag80_gqa4_w4": "launch_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4",
+    "sr19_tma_ss_pipe_thalf_w4": "launch_fwd_sr19_tma_ss_pipe_thalf_w4",
 }
 
 if hasattr(IAF, "register_a2_candidate"):
