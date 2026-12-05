@@ -17,8 +17,8 @@
   "staged_200step_archive": "/workspace/sr46_a3_pbf_v2_200.tar.gz",
   "staged_200step_sha256": "fdb630eb800997df5f9f86f15338d1e475fa2ef0205d946a9e304c9152d31e02",
   "prod_v2_dropin_dir": "sr-46/a3_abc_v2_prod",
-  "prod_v2_sha256": "3ccc9c9883cf355e3f2b4de67d7cd050a4f563829ff09318e9aaaef091ff5821",
+  "prod_v2_sha256": "e30741a069b893d3d1f00def1461eeeb27608758b2613a28cbd98e38b3bdfa4f",
   "prod_v1_dropin_dir": "sr-46/a3_abc_prod",
-  "prod_v1_sha256": "f8d3189c1fff9596be82e15eab8cc6b7b4422e2c9132f950f8ca3ce9ae040891",
-  "notes": "[KERNEL][A3] Unified Area A3 Lead (#f008a21): Job 6 (nanotb/754) 4-shape 200-step ABBA completed (130M 1.044x, 300M 1.036x, 520M 1.038x -68.09 ms, 1.2B 1.022x -78.35/-75.83 ms, causal_check=True, score_seconds=35.58s). Job 7 (Part B v2 + multi-doc EOS causal_check fix) smoke passed on 8xH100 (ok=True, roundtrip=True, offsets=True, causal=True, stateless=True, 1_2b single 34.053->31.421 ms +1.292 ms/call vs v1+C, Sliding-1024 8/8 pb2 wins 1.092x-1.116x); upgraded a3_abc_v2_prod & a3_abc_prod to Part C v3 (96afe89f1: ENABLE_DUAL_FWD=False, asymmetric b1_4d fwd hd<=64 & b1_4d bwd hd>=128, 224/224 torture + rc=0 cross-area A1-A12); Job 8 (20-trial 4-shape ABBA + Part B v2 + STATIC_HOPPER_PLAN, fdb630eb...) queued."
+  "prod_v1_sha256": "eaaedb6974eed6a36ff0735d4aa31cc17f68b252407b43a7f8a2988ad1455e5e",
+  "notes": "[KERNEL][A3] Unified Area A3 Lead (#f008a21): Job 6 (nanotb/754) 4-shape 200-step ABBA completed (130M 1.044x, 300M 1.036x, 520M 1.038x -68.09 ms, 1.2B 1.022x -78.35/-75.83 ms, causal_check=True, score_seconds=35.58s). Job 7 (Part B v2 + multi-doc EOS causal_check fix) smoke passed on 8xH100 (ok=True, roundtrip=True, offsets=True, causal=True, stateless=True, 1_2b single 34.053->31.421 ms +1.292 ms/call vs v1+C, Sliding-1024 8/8 pb2 wins 1.092x-1.116x); upgraded a3_abc_v2_prod & a3_abc_prod to Part C v3 (75a1ffc42: ENABLE_DUAL_FWD=False, asymmetric b1_4d fwd hd<=64 & GQA!=3, b1_4d bwd hd>=128, 224/224 torture + rc=0 cross-area A1-A12); Job 8 (20-trial 4-shape ABBA + Part B v2 + STATIC_HOPPER_PLAN, fdb630eb...) RUNNING on 8xH100."
 }
