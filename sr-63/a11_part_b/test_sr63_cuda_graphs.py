@@ -115,15 +115,21 @@ def test_static_trunk_meta_bit_exact(device: torch.device = torch.device("cpu"))
             torch.tensor([0, 5, 19, 64, 65, 127, 128, 180, 210, 250, N_cur], dtype=torch.int32, device=device),
             torch.tensor([0, 111, N_cur], dtype=torch.int32, device=device),
         ]
+        ref_fn = getattr(M, "_build_doc_meta_ref", M.build_doc_meta)
         for cu in cu_list:
             out = meta_eng.refresh(cu)
-            ref_ds, ref_de, ref_ls, ref_s1, ref_s2, ref_s3 = M.build_doc_meta(cu, N_cur, 64, 0.5)
+            ref_ds, ref_de, ref_ls, ref_s1, ref_s2, ref_s3 = ref_fn(cu, N_cur, 64, 0.5)
             assert torch.equal(out[0], ref_ds), "doc_start mismatch"
             assert torch.equal(out[1], ref_de), "doc_end mismatch"
-            assert torch.allclose(out[2], ref_ls, atol=0.0, rtol=0.0), "log_scale mismatch"
+            assert torch.allclose(out[2], ref_ls, atol=0.0, rtol=0.0), "log_scale mismatch vs ref"
             assert torch.equal(out[3], ref_s1), "same1 mismatch"
             assert torch.equal(out[4], ref_s2), "same2 mismatch"
             assert torch.equal(out[5], ref_s3), "same3 mismatch"
+            if ref_fn is not M.build_doc_meta:
+                fds, fde, fls, fs1, fs2, fs3 = M.build_doc_meta(cu, N_cur, 64, 0.5)
+                assert torch.equal(out[0], fds) and torch.equal(out[1], fde)
+                assert torch.allclose(out[2], fls, atol=2e-7, rtol=0.0), "log_scale >1-ULP mismatch vs fast"
+                assert torch.equal(out[3], fs1) and torch.equal(out[4], fs2) and torch.equal(out[5], fs3)
             for (n_key, is_sl, w, bm, bn), (kv_lo, q_hi) in meta_eng.bounds_buffers.items():
                 IAF._BOUNDS_CACHE.clear()
                 IAF._BOUNDS_OWNER = (None, None, -1, -1)
@@ -350,7 +356,7 @@ def test_compiled_donated_buffers_cpu() -> None:
             import inkling_attn_fused as _iaf_clean
             _iaf_clean._GL_STATE.clear()
             _iaf_clean._BOUNDS_CACHE.clear()
-            _iaf_clean._BOUNDS_DOC = None
+            _iaf_clean._BOUNDS_OWNER = (None, None, -1, -1)
         except Exception:
             pass
         torch._dynamo.reset()
@@ -464,7 +470,7 @@ def verify_gpu_quick(device: torch.device) -> dict:
             import inkling_attn_fused as _iaf_clean
             _iaf_clean._GL_STATE.clear()
             _iaf_clean._BOUNDS_CACHE.clear()
-            _iaf_clean._BOUNDS_DOC = None
+            _iaf_clean._BOUNDS_OWNER = (None, None, -1, -1)
         except Exception:
             pass
         torch._dynamo.reset()

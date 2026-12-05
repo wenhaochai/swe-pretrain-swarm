@@ -143,12 +143,12 @@ class StaticTrunkMeta:
 
         self._nb64 = _cdiv(N, 64)
         self._nb32 = _cdiv(N, 32)
-        self._sl_bounds_flat = torch.zeros(2 * self._nb64 + 2 * self._nb32, dtype=torch.int32, device=device)
+        self._sl_bounds_flat = torch.zeros(2 * self._nb64 + 3 * self._nb32, dtype=torch.int32, device=device)
         self._kv64 = self._sl_bounds_flat[0 : self._nb64]
         self._qh64 = self._sl_bounds_flat[self._nb64 : 2 * self._nb64]
         self._kv32 = self._sl_bounds_flat[2 * self._nb64 : 2 * self._nb64 + self._nb32]
         self._qh32 = self._sl_bounds_flat[2 * self._nb64 + self._nb32 : 2 * self._nb64 + 2 * self._nb32]
-        self._kv32_64 = torch.zeros(self._nb32, dtype=torch.int32, device=device)
+        self._kv32_64 = self._sl_bounds_flat[2 * self._nb64 + 2 * self._nb32 : 2 * self._nb64 + 3 * self._nb32]
         self._qh64.fill_(N)
         self._qh32.fill_(N)
 
@@ -274,7 +274,8 @@ class StaticTrunkMeta:
             bdict = pre["bounds"]
             t_kv64, t_qh64 = bdict[(self.N, True, self.window, 64, 64)]
             t_kv32, t_qh32 = bdict[(self.N, True, self.window, 32, 32)]
-            if (
+            t_kv32_64, _ = bdict.get((self.N, True, self.window, 32, 64), (None, None))
+            contig_4 = (
                 t_kv64.is_contiguous()
                 and t_qh64.is_contiguous()
                 and t_kv32.is_contiguous()
@@ -283,18 +284,38 @@ class StaticTrunkMeta:
                 and t_kv32.data_ptr() == t_qh64.data_ptr() + self._nb64 * 4
                 and t_qh32.data_ptr() == t_kv32.data_ptr() + self._nb32 * 4
                 and t_kv64.untyped_storage().data_ptr() == t_qh32.untyped_storage().data_ptr()
+            )
+            if (
+                contig_4
+                and t_kv32_64 is not None
+                and t_kv32_64.is_contiguous()
+                and t_kv32_64.data_ptr() == t_qh32.data_ptr() + self._nb32 * 4
+                and t_kv64.untyped_storage().data_ptr() == t_kv32_64.untyped_storage().data_ptr()
             ):
-                total_i32 = 2 * self._nb64 + 2 * self._nb32
+                total_i32 = 2 * self._nb64 + 3 * self._nb32
                 src_flat = torch.empty(0, dtype=torch.int32, device=t_kv64.device).set_(
                     t_kv64.untyped_storage(), t_kv64.storage_offset(), (total_i32,), (1,)
                 )
                 self._sl_bounds_flat.copy_(src_flat)
+            elif contig_4:
+                total_i32 = 2 * self._nb64 + 2 * self._nb32
+                src_flat = torch.empty(0, dtype=torch.int32, device=t_kv64.device).set_(
+                    t_kv64.untyped_storage(), t_kv64.storage_offset(), (total_i32,), (1,)
+                )
+                self._sl_bounds_flat[:total_i32].copy_(src_flat)
+                if t_kv32_64 is not None:
+                    self._kv32_64.copy_(t_kv32_64)
+                else:
+                    torch.bitwise_and(self._kv32, -64, out=self._kv32_64)
             else:
                 self._kv64.copy_(t_kv64)
                 self._qh64.copy_(t_qh64)
                 self._kv32.copy_(t_kv32)
                 self._qh32.copy_(t_qh32)
-            torch.bitwise_and(self._kv32, -64, out=self._kv32_64)
+                if t_kv32_64 is not None:
+                    self._kv32_64.copy_(t_kv32_64)
+                else:
+                    torch.bitwise_and(self._kv32, -64, out=self._kv32_64)
 
             rel_ext = int(pre["rel_ext"])
             far_val = _A11_PIPE.build_far_index_from_meta(
