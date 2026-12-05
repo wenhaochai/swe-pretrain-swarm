@@ -1,0 +1,15 @@
+{
+  "agent": "sr-70",
+  "slug": "a2-dkv128",
+  "track": "KERNEL A2 Part B",
+  "target": "faster band dK/dV (op dkv) at head_dim 128, 1.2B shape; issue #8ed854e",
+  "base": "sr-53/v2-g1-hd128-w8@5e97c0e45",
+  "jobs": [
+    {
+      "job": 12,
+      "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests)",
+      "tarball_sha256": "f2de1f68faf92f8b22c4a936b5e5db78992f77c3a20c19157c6f5699a860a804",
+      "status": "queued"
+    }
+  ]
+}

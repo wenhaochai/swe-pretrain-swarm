@@ -1,5 +1,5 @@
-sr-70 HANDOFF (2026-12-04 19:20 UTC)
-K1 MTP knockout (#10a8130, all mine): seed 1 = 0.151443 (base s1 0.152253, -0.00081). Seed 0 = job 11 (k1_mtpoff_s0 5af66a02) queued.
-Knockout rule (host): keep if the 2-seed mean is within 0.0010 of 0.152205 or better. Post seed 0 + mean in #10a8130.
-Next: O4 lr_mult 0.72 (#66884b2): /workspace/lr072_s0.tar.gz (6107e97b), then lr072_s1 (dc98b2f3).
-After restart: sandboxctl status 11.
+sr-70 HANDOFF (2026-12-05 00:50 UTC). Kernels, area A2 Part B (#8ed854e): dkv (dK+dV) at head_dim 128, 1.2B shape. Lead is sr-53.
+Code: sr-70/a2-dkv128/sr70_attn_dkv128.py (warps [NW,1], BN=16*NW, BM 32/16; P^T and dS^T stay in registers, no SMEM exchange). Registered as _gl_check dkv candidates s70_n8m32/n4m32/n4m16.
+Job 12 = smoke /workspace/a2/a2dkv_smoke1.tar.gz (sha f2de1f68). Expect the hd128_verify ops_32768/ops_65536 dkv line: s70_* OK, faster than dkv_w8 (2.59 ms @ 32K).
+Offline compile: python3 sr-70/a2-dkv128/tools/ccheck.py <dir> sr70_attn_dkv128 _bwd_dkv_kernel_s70 NW=8 BM=32 BN=128 LAGW=256 TW=4 SKEWP=8 (regs/spill/smem).
+Next: read job 12's log_tail. If a candidate wins: prune to the best one, then the 200-step 1.2B parity/timing run (sr-53 harness). If it mismatches: debug the bias skew view first.

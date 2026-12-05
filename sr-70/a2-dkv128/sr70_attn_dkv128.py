@@ -1,0 +1,168 @@
+"""sr-70 A2 Part B: band attention dK/dV backward for head_dim 128 (1.2B ladder shape), SM90 Gluon.
+
+Why `_bwd_dkv_kernel_w8` (sr-53, NW=8, warps_per_cta=[4, 2], BM=BN=64) leaves time on the table:
+  1. Its two warpgroups split the score tile's query columns (st / dpt are [64 keys, 2 x 32 queries]) but the dV / dK
+     wgmmas need the full 64-query reduction axis of P^T / dS^T in each warpgroup's A-operand registers, so every tile
+     pays two `convert_layout(.., a_o)` round trips through shared memory plus their barriers.
+  2. 64 keys per CTA: every 64 keys re-read the whole query band (q, do, r, Pwin for all GQA heads) from L2.
+Fix (`_bwd_dkv_kernel_s70`, warps_per_cta=[NW, 1], BN = 16 * NW keys, BM query rows per tile):
+  - each warp owns 16 key rows and the full BM-query reduction axis, so P^T / dS^T go from the wgmma accumulator to
+    the A operand of the next wgmma inside registers (no shared-memory exchange, no extra barrier);
+  - BM = 32 keeps dk + dv (2 x 64) + st + dpt (2 x 16) = 160 fp32 accumulator registers / thread (no spill), and with
+    NW = 8 one CTA covers 128 keys, halving the L2 traffic of the query band per key;
+  - the 32-row bias tile is computed transposed (t^T = Pwin @ r^T, M = LAGW rows on the wgmma M axis), stored with a
+    one-word skew per query column, and read back as the [keys, queries] bias through an unskewed view;
+  - the dO V^T wgmma is issued asynchronously and runs while the bias add / mask / exp of S^T are computed.
+Same math as `_bwd_dkv_kernel_gl2` / `_w8`: same products, fp32 accumulation, bf16 operands, same masks; only the
+query-axis tiling of the dK / dV accumulation (fp32 summation order) differs. Checked against v3 by `_gl_check`.
+"""
+from triton.experimental import gluon
+from triton.experimental.gluon import language as gl
+from triton.experimental.gluon.language.nvidia.ampere import async_copy as cp
+from triton.experimental.gluon.language.nvidia.hopper import fence_async_shared, warpgroup_mma, warpgroup_mma_wait
+
+
+@gluon.constexpr_function
+def _ld_layout(rows, cols, NW):
+    # bijective cp.async layout for a [rows, cols] bf16 tile: the widest vector (16B .. 4B) whose CTA wave tiles the
+    # rows exactly (no two threads copy the same element)
+    for vec in (8, 4, 2):
+        tpr = cols // vec
+        if 0 < tpr <= 32 and 32 % tpr == 0:
+            wave = (32 // tpr) * NW
+            if wave <= rows and rows % wave == 0:
+                return gl.BlockedLayout([1, vec], [32 // tpr, tpr], [NW, 1], [1, 0])
+    raise ValueError(f"no bijective cp.async layout for [{rows}, {cols}] at NW={NW}")
+
+
+@gluon.jit
+def _bwd_dkv_kernel_s70(Q, K, V, R, PB, DO, LSE, DELTA, DE, QHI, DK, DV,
+                        sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale,
+                        GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr,
+                        WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr, BM: gl.constexpr, BN: gl.constexpr,
+                        LAGW: gl.constexpr, NW: gl.constexpr, TW: gl.constexpr, SKEWP: gl.constexpr):
+    gl.static_assert(BN == 16 * NW)
+    gl.static_assert(LAGW >= 2 * BN)
+    gl.static_assert(LAGW % (16 * TW) == 0)
+    mma_kt: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BM, 16])
+    mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
+    # t^T [LAGW, BM]: TW warps along LAGW, NW // TW along the BM query columns
+    mma_t: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[TW, NW // TW],
+                                                    instr_shape=[16, BM // (NW // TW), 16])
+    a_o: gl.constexpr = gl.DotOperandLayout(0, mma_o, 2)
+    ld_l: gl.constexpr = _ld_layout(BM, HD, NW)
+    kv_l: gl.constexpr = _ld_layout(BN, HD, NW)
+    rl_l: gl.constexpr = _ld_layout(BM, DR, NW)
+    pw_l: gl.constexpr = _ld_layout(LAGW, DR, NW)
+    row_k: gl.constexpr = gl.SliceLayout(1, mma_kt)
+    col_q: gl.constexpr = gl.SliceLayout(0, mma_kt)
+
+    pid_n = gl.program_id(0)
+    pid_kv = gl.program_id(1)
+    n0 = pid_n * BN
+
+    q_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BM, HD], gl.NVMMASharedLayout(128, 16))
+    do_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BM, HD], gl.NVMMASharedLayout(128, 16))
+    r_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BM, DR], gl.NVMMASharedLayout(32, 16))
+    pw_smem = gl.allocate_shared_memory(gl.bfloat16, [2, LAGW, DR], gl.NVMMASharedLayout(32, 16))
+    # t^T[j, m] at j + m * (LAGW + 1) + SKEWP * (m // 2); the view u[a, m] at a + m * LAGW + SKEWP * (m // 2) then
+    # holds u[BN + n, m] = t^T[BN + n - m, m] = r[m] . Pwin[lag(n, m)]. SKEWP = 8 puts the 4 column pairs that a warp
+    # reads in one instruction on disjoint 8-bank groups.
+    t_smem = gl.allocate_shared_memory(gl.float32, [LAGW, BM], gl.PaddedSharedLayout.with_identity_for(
+        [[LAGW, 1], [2 * LAGW, SKEWP]], [LAGW, BM], [0, 1]))
+    u_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[2 * LAGW, SKEWP]], [LAGW, BM], [0, 1])
+
+    offs_n = n0 + gl.arange(0, BN, layout=row_k)
+    mask_n = offs_n < N
+    de_n = gl.load(DE + offs_n, mask=mask_n, other=0)
+    lim_n = de_n - 1 - offs_n
+    if IS_SLIDING:
+        lim_n = gl.minimum(lim_n, WINDOW - 1)
+    lim_n = gl.where(mask_n, lim_n, -1)
+
+    kn = n0 + gl.arange(0, BN, layout=gl.SliceLayout(1, kv_l))
+    kd = gl.arange(0, HD, layout=gl.SliceLayout(0, kv_l))
+    kv_ptr = kn[:, None].to(gl.int64) * skn + pid_kv * skh + kd[None, :]
+    k_smem = gl.allocate_shared_memory(gl.bfloat16, [BN, HD], gl.NVMMASharedLayout(128, 16),
+                                       gl.load(K + kv_ptr, mask=(kn < N)[:, None], other=0.0))
+    v_smem = gl.allocate_shared_memory(gl.bfloat16, [BN, HD], gl.NVMMASharedLayout(128, 16),
+                                       gl.load(V + kv_ptr, mask=(kn < N)[:, None], other=0.0))
+    dk = gl.zeros([BN, HD], gl.float32, mma_o)
+    dv = gl.zeros([BN, HD], gl.float32, mma_o)
+    lo = (n0 // BM) * BM
+    hi = gl.load(QHI + pid_n)
+    lm = gl.arange(0, BM, layout=gl.SliceLayout(1, ld_l))
+    ld_d = gl.arange(0, HD, layout=gl.SliceLayout(0, ld_l))
+    rm = gl.arange(0, BM, layout=gl.SliceLayout(1, rl_l))
+    rc = gl.arange(0, DR, layout=gl.SliceLayout(0, rl_l))
+    pj = gl.arange(0, LAGW, layout=gl.SliceLayout(1, pw_l))
+    pc = gl.arange(0, DR, layout=gl.SliceLayout(0, pw_l))
+    n_it = gl.cdiv(hi - lo, BM) * GQA
+    _fetch(Q, DO, R, PB, q_smem.index(0), do_smem.index(0), r_smem.index(0), pw_smem.index(0), lo, pid_kv * GQA,
+           n0, hi, sqn, sqh, srn, srh, lm, ld_d, rm, rc, pj, pc, BN, DR, REL)
+    for it in range(0, n_it):
+        buf = it % 2
+        m0 = lo + (it // GQA) * BM
+        h = pid_kv * GQA + it % GQA
+        # next tile into the other buffer (an it + 1 == n_it fetch is fully masked: qm >= hi)
+        _fetch(Q, DO, R, PB, q_smem.index(1 - buf), do_smem.index(1 - buf), r_smem.index(1 - buf),
+               pw_smem.index(1 - buf), lo + ((it + 1) // GQA) * BM, pid_kv * GQA + (it + 1) % GQA,
+               n0, hi, sqn, sqh, srn, srh, lm, ld_d, rm, rc, pj, pc, BN, DR, REL)
+        cp.wait_group(1)
+        fence_async_shared()
+        gl.thread_barrier()
+        qb = q_smem.index(buf)
+        dob = do_smem.index(buf)
+        offs_m = m0 + gl.arange(0, BM, layout=col_q)
+        mask_m = offs_m < hi
+        lse = gl.load(LSE + offs_m.to(gl.int64) * ssn + h, mask=mask_m, other=0.0)
+        delta = gl.load(DELTA + offs_m.to(gl.int64) * ssn + h, mask=mask_m, other=0.0)
+        band = n0 + BN > m0 - REL + 1
+        if band:
+            tt = warpgroup_mma(pw_smem.index(buf), r_smem.index(buf).permute([1, 0]),
+                               gl.zeros([LAGW, BM], gl.float32, mma_t), use_acc=False)
+            t_smem.store(tt)
+            gl.thread_barrier()
+        # S^T and dP^T in flight together; the bias / mask / exp of S^T overlap dP^T
+        st_tok = warpgroup_mma(k_smem, qb.permute([1, 0]), gl.zeros([BN, BM], gl.float32, mma_kt),
+                               use_acc=False, is_async=True)
+        dpt_tok = warpgroup_mma(v_smem, dob.permute([1, 0]), gl.zeros([BN, BM], gl.float32, mma_kt),
+                                use_acc=False, is_async=True)
+        st = warpgroup_mma_wait(1, deps=[st_tok])
+        st = st * sm_scale
+        if band:
+            st = st + t_smem._reinterpret(gl.float32, [LAGW, BM], u_l).slice(BN, BN, dim=0).load(mma_kt)
+        dist = offs_m[None, :] - offs_n[:, None]
+        valid = mask_m[None, :] & (dist >= 0) & (dist <= lim_n[:, None])
+        st = gl.where(valid, st, -float("inf"))
+        pt = gl.exp(st - lse[None, :])
+        dpt = warpgroup_mma_wait(0, deps=[dpt_tok])
+        p16 = gl.convert_layout(pt.to(gl.bfloat16), a_o)
+        dv_tok = warpgroup_mma(p16, dob, dv, is_async=True)
+        ds16 = gl.convert_layout((pt * (dpt - delta[None, :])).to(gl.bfloat16), a_o)
+        dk_tok = warpgroup_mma(ds16, qb, dk, is_async=True)
+        dv, dk, p16, ds16 = warpgroup_mma_wait(0, deps=[dv_tok, dk_tok, p16, ds16])
+        gl.thread_barrier()
+    cp.wait_group(0)
+    on = n0 + gl.arange(0, BN, layout=gl.SliceLayout(1, mma_o))
+    od = gl.arange(0, HD, layout=gl.SliceLayout(0, mma_o))
+    o_ptr = on[:, None].to(gl.int64) * skn + pid_kv * skh + od[None, :]
+    gl.store(DK + o_ptr, (dk * sm_scale).to(gl.bfloat16), mask=(on < N)[:, None])
+    gl.store(DV + o_ptr, dv.to(gl.bfloat16), mask=(on < N)[:, None])
+
+
+@gluon.jit
+def _fetch(Q, DO, R, PB, q_dst, do_dst, r_dst, pw_dst, m0, h, n0, hi, sqn, sqh, srn, srh, lm, ld_d, rm, rc, pj, pc,
+           BN: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr):
+    # Pwin row j holds the lag m0 - n0 + BN - j, so t^T[BN + n - m, m] is the bias of key n0 + n, query m0 + m
+    qm = m0 + lm
+    q_off = qm[:, None].to(gl.int64) * sqn + h * sqh + ld_d[None, :]
+    cp.async_copy_global_to_shared(q_dst, Q + q_off, mask=(qm < hi)[:, None])
+    cp.async_copy_global_to_shared(do_dst, DO + q_off, mask=(qm < hi)[:, None])
+    rq = m0 + rm
+    cp.async_copy_global_to_shared(r_dst, R + rq[:, None].to(gl.int64) * srn + h * srh + rc[None, :],
+                                   mask=(rq < hi)[:, None])
+    lag = m0 - n0 + BN - pj
+    cp.async_copy_global_to_shared(pw_dst, PB + lag[:, None] * DR + pc[None, :],
+                                   mask=((lag >= 0) & (lag < REL) & (m0 < hi))[:, None])
+    cp.commit_group()
