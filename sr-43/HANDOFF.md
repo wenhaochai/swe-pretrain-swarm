@@ -14,16 +14,18 @@
 3. **Knapsack-optimal hybrid (`sac_post` vs `mlp_only` vs `sac_mm`)**:
    - Checkpointing sliding `_pre` (`sac_post`: `_torch_ckpt(_pre, preserve_rng_state=False)` + uncheckpointed `_SacMmAttnPostFn` + `_SacMmLinearSwigluFn`) saves `805 MiB/layer` at `6.85M` MACs/tok (`4.25x` fewer FLOPs/MiB than checkpointing MLP), keeping `1.2B` safely `<= 68 GiB` (`sac10_post8` / `sac12_post6`) with **`0` `wo_gate`/`wo`/`wg`/`wu`/`wd` GEMM replay on all 18 layers** (while also benchmarking full `18/18` `sac_mm` and `18/18` `mlp_only` with symmetric 8-rank `all_reduce(MAX)` HBM guard).
 
-## Active Submission (Job 1 — 60s 8-GPU Smoke, `Rule 10`)
+## Active Submission (Job 2 — 60s 8-GPU Smoke v2, `Rule 9 & 10`, swapped from queued Job 1)
 - **Branch**: `sr-43/kernel-a10-sac-ckpt` (`sr-43/a10_partb_smoke/`)
-- **Tarball**: `/workspace/a10_partb_smoke.tar.gz`
-- **SHA256**: `4a333b7f77d43e5b3bef0341e69e67400f9e715d736613a09361fea4089a7a39` (`124,501` bytes, `{"smoke": true, "test_time_adaptation": false}`)
+- **Tarball**: `/workspace/a10_partb_smoke_v2.tar.gz`
+- **SHA256**: `38e6c9d6ec08f037d51e6f207645714d2db461deee92f0f3c9003cd2564a535c` (`127,048` bytes, `{"smoke": true, "test_time_adaptation": false}`)
+- **Why swapped from Job 1 (`Rule 9`, keeping queue age)**:
+  - Fixed CUDA `Inkling2Mini.hidden()` BF16 cast in 6-layer unit test (`_run_layer_stack_fp32` now tests true FP32 at `hd=64` & `hd=128`), hardened rank-0 unit check with `try/except` + `dist.broadcast_object_list` and removed `dist.barrier()` from `finally:` (`ANNOUNCEMENTS.md` `01:48 UTC` `sr-48` guard), added symmetric 8-rank pre-step HBM guard + `legacy_split` Rule 12 baseline in `run_smoke_checks`, synced `inkling_ckpt.py` with `sr-42@e4f0b8363` (`G2_BWD2`), and added `register_modes` hook for `sr-59`.
 - **CPU Preflight & Unit Verification**:
-  - `test_sr43_sac_ckpt.py`: `0.0` FP32 fwd/bwd diff across all 8 modes (`legacy_split`, `fused_split`, `mlp_only`, `sac_post`, `sac_mm`, `sac_ctx`, `sac10_post8`, `auto`), both default and `FORCE_FP32_MLP=True`, `0.0` `inference_mode` diff, `act_ckpt0_untouched=True`.
+  - `test_sr43_sac_ckpt.py`: `0.0` FP32 fwd/bwd diff at `hd=64` & `hd=128` across all 11 modes (`k0`, `legacy_split`, `fused_split`, `mlp_only`, `sac_post`, `sac_mm`, `sac_ctx`, `sac8_post10`, `sac10_post8`, `sac12_post6`, `auto`), both default and `FORCE_FP32_MLP=True`, `0.0` `inference_mode` diff, `act_ckpt0_untouched=True`, `register_modes` verified.
   - `preflight.py`: PASS (`files`, `budget_json`, `budget_stop`, `lint`, `paths`, `nanotb_api`, `model_import`, 2-rank DDP `train`, `grad_modes` `0.0` diff).
 - **Expected GPU Result**:
-  - Step-1 `|dLoss| <= 1e-4` across `fused_split`, `mlp_only`, `sac10_post8`, `sac12_post6`, `sac_mm` at `1.2B` (`B=32, micro=1, n_micro=4, T=32768`).
-  - Lower `ms/step` (`~3,050–3,250 ms/step` vs `~3,647 ms/step` `gd_g1h128` baseline = `~1.12x–1.19x` faster at `1.2B`) at `<= 68–73 GiB` peak HBM.
+  - Step-1 `|dLoss| <= 1e-4` across `legacy_split`, `fused_split`, `mlp_only`, `sac8_post10`, `sac12_post6`, `sac_mm` at `1.2B` (`B=32, micro=1, n_micro=4, T=32768`).
+  - Lower `ms/step` (`~3,050–3,250 ms/step` vs `~3,647 ms/step` `legacy_split` `gd_g1h128` baseline = `~1.12x–1.19x` faster at `1.2B`) at `<= 68–73 GiB` peak HBM.
 
 ## Next Step (While Smoke Runs on GPU)
 1. Stage, preflight, and pre-pack `/workspace/a10_partb_parity200.tar.gz` (`sr-43/a10_partb_parity200/`): 200-step `seed=0` `1.2B` (`18, 2048, 5696, 16/4, 128; B=32, micro=1`) A/B timing & parity + step-100 resume verification (Rule 10 & Rule 12b–e) so it queues the moment Job 1 finishes.

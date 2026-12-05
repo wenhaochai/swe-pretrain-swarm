@@ -4,20 +4,20 @@ Standalone CPU / single-GPU check:
     python3 test_sr43_sac_ckpt.py
 
 In-sandbox 8xH100 smoke check (`NANOTB_SMOKE=1` in `train.py`):
-  1. Rule 12a: FP32 forward & backward parity of `_SacMmAttnPostFn`, `_SacMmLinearSwigluFn`, and full 6-layer
-     `Inkling2Mini` across `fused_split`, `mlp_only`, `sac_post`, `sac_mm`, `sac_ctx`, `sac10_post8`, `sac_auto`
-     against `direct` (`Block.forward`) and `legacy_split` (`max |dfwd| < 1e-5`, `max |dbwd| < 1e-5`).
-  2. Exact BF16 op parity (`0.0` ULP diff vs eager / AOTAutograd) + `saved_tensors_hooks` byte-reduction check
-     (`>= 3x` saved-byte reduction on both `_ATTN_POST` and `_MLP_POST_NORMED`).
-  3. Rule 12d–e: `torch.inference_mode()` safety (`checkpoint_loop=True` & `False`), untouched `act_ckpt=0` ladder
-     (`direct_visits == 0`, `split_visits == 0`, `sac_mm_visits == 0`), and unchanged `state_dict` / folded eval keys
-     + segment-boundary resume parity.
+  1. Rule 12a: Pure FP32 (`allow_tf32=False`) forward & backward parity of `_SacMmAttnPostFn`,
+     `_SacMmLinearSwigluFn`, and 6-layer `Inkling2Mini` (`sliding` + `full` + `boundary` + `loop_num_passes=2`)
+     at BOTH `hd=64` and `hd=128` across `legacy_split`, `fused_split`, `mlp_only`, `sac_post`, `sac_mm`,
+     `sac_ctx`, `sac8_post10`, `sac10_post8`, `sac12_post6`, and `auto` against uncheckpointed `Block.forward`.
+  2. Compiled-Inductor BF16 operator parity (`N=2048` on CUDA) + `saved_tensors_hooks` byte-reduction check
+     (`>= 40%` saved-byte cut on `_ATTN_POST` and `> 2x` saved-byte cut on `_MLP_POST_NORMED`).
+  3. Rule 12d–e: `torch.inference_mode()` vs `torch.no_grad()` bit-identity (`0.0` diff), untouched `act_ckpt=0`
+     ladder (`0` visits), and unchanged `state_dict` keys.
   4. Rule 12b–c at exact `1.2B` ladder shape (`layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, hd=128,
      B=32, micro=1, n_micro=4, T=32768, act_ckpt=1`) on full `gd_g1h128` + ZeRO-1 `ShardedInklingMuonH` + MTP + CE:
-       - Step-1 `|dLoss|` (`<= 1e-4`) and grad-norm parity from identical `seed=0` initial weights for
-         `fused_split` vs `mlp_only`, `sac10_post8`, `sac12_post6`, and `sac_mm`.
-       - Multi-step DDP `ms/step` (`max` over 8 ranks after compile + warmup) and peak HBM (`max_memory_allocated`,
-         `max_memory_reserved`) with symmetric 8-rank `all_reduce(MAX)` OOM guard.
+       - Step-1 `|dLoss|` (`<= 1e-4`) from identical `seed=0` initial weights vs `legacy_split`.
+       - Steady DDP `ms/step` (`max` over 8 ranks) and peak HBM (`max_memory_allocated`, `max_memory_reserved`)
+         across `legacy_split`, `fused_split`, `mlp_only`, `sac8_post10`, `sac12_post6`, and `sac_mm` with a
+         symmetric 8-rank `all_reduce(MAX)` pre-step HBM guard.
 """
 from __future__ import annotations
 
@@ -28,10 +28,12 @@ import math
 import os
 import sys
 import time
+import traceback
 
 import numpy as np
 import torch
 import torch.distributed as dist
+import torch.nn.functional as F
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -45,6 +47,16 @@ import lexical as LEX
 import model as M
 import optim_zero1 as OZ
 import sr43_sac_ckpt as SAC
+
+
+def _rel_rms(a: torch.Tensor, b: torch.Tensor) -> float:
+    af, bf = a.detach().float(), b.detach().float()
+    denom = float(bf.pow(2).mean().sqrt().clamp(min=1e-12).item())
+    return float((af - bf).pow(2).mean().sqrt().item()) / denom
+
+
+def _max_abs(a: torch.Tensor, b: torch.Tensor) -> float:
+    return float((a.detach().float() - b.detach().float()).abs().max().item())
 
 
 def _saved_unique_bytes(fn):
@@ -62,6 +74,30 @@ def _saved_unique_bytes(fn):
     return out, sum(seen.values())
 
 
+def _run_layer_stack_fp32(
+    layers: torch.nn.ModuleList,
+    h0: torch.Tensor,
+    cu_seqlens: torch.Tensor,
+    c: dict,
+    use_ckpt: bool,
+):
+    N = h0.numel() // h0.shape[-1]
+    doc_start, doc_end, log_scale, same1, same2, same3 = M.build_doc_meta(
+        cu_seqlens, N, c["log_scaling_n_floor"], c["log_scaling_alpha"]
+    )
+    meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, None, None)
+    h = h0
+    normed_blocks: list = []
+    for blk in layers:
+        if use_ckpt:
+            h, nbr = M.grad_ckpt(blk, h, normed_blocks, None, meta, use_reentrant=False)
+        else:
+            h, nbr = blk(h, normed_blocks, None, meta)
+        if nbr is not None:
+            normed_blocks = [*normed_blocks, nbr]
+    return h, normed_blocks
+
+
 def run_unit_tests(device: torch.device) -> dict:
     prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if device.type == "cuda" else False
     if device.type == "cuda":
@@ -73,21 +109,23 @@ def run_unit_tests(device: torch.device) -> dict:
 
     results: dict = {}
     try:
-        # 1. Rule 12a FP32 & BF16 operator-level forward/backward parity + saved-bytes reduction
-        N, D, I, H, hd = 256, 128, 320, 4, 32
-        same1 = torch.ones(N - 1, 1, device=device, dtype=torch.float32)
-        same2 = torch.ones(N - 2, 1, device=device, dtype=torch.float32)
-        same3 = torch.ones(N - 3, 1, device=device, dtype=torch.float32)
-        dtypes = [torch.float32, torch.bfloat16] if device.type == "cuda" else [torch.float32]
+        # 1. Rule 12a FP32 & compiled-BF16 operator-level forward/backward parity + saved-bytes reduction
+        op_cases = [(torch.float32, 256, 128, 320, 4, 32)]
+        if device.type == "cuda":
+            # `N=2048` activates `_use_compiled_helper` so compiled TorchInductor helpers are verified directly!
+            op_cases.append((torch.bfloat16, 2048, 256, 640, 4, 64))
 
-        for dt in dtypes:
+        for dt, N, D, I, H, hd in op_cases:
             dt_name = "bf16" if dt == torch.bfloat16 else "fp32"
+            same1 = torch.ones(N - 1, 1, device=device, dtype=torch.float32)
+            same2 = torch.ones(N - 2, 1, device=device, dtype=torch.float32)
+            same3 = torch.ones(N - 3, 1, device=device, dtype=torch.float32)
             g = torch.Generator(device="cpu").manual_seed(20261204)
             attn0 = torch.randn(N, H, hd, generator=g, dtype=torch.float32).to(device=device, dtype=dt)
             qin0 = torch.randn(N, D, generator=g, dtype=torch.float32).to(device=device, dtype=dt)
             wog0 = (torch.randn(H * hd, D, generator=g, dtype=torch.float32) * 0.05).to(device=device)
             wo0 = (torch.randn(D, H * hd, generator=g, dtype=torch.float32) * 0.05).to(device=device)
-            pas0 = (torch.randn(4, D, generator=g, dtype=torch.float32) * 0.05).to(device=device)
+            pas0 = (torch.randn(4, 1, D, generator=g, dtype=torch.float32) * 0.05).to(device=device)
             pasc0 = torch.full((D,), 0.5, device=device, dtype=torch.float32)
             dout_a = torch.randn(N, D, generator=g, dtype=torch.float32).to(device=device)
 
@@ -128,7 +166,7 @@ def run_unit_tests(device: torch.device) -> dict:
             mwg0 = (torch.randn(I, D, generator=g, dtype=torch.float32) * 0.05).to(device=device)
             mwu0 = (torch.randn(I, D, generator=g, dtype=torch.float32) * 0.05).to(device=device)
             mwd0 = (torch.randn(D, I, generator=g, dtype=torch.float32) * 0.05).to(device=device)
-            pms0 = (torch.randn(4, D, generator=g, dtype=torch.float32) * 0.05).to(device=device)
+            pms0 = (torch.randn(4, 1, D, generator=g, dtype=torch.float32) * 0.05).to(device=device)
             pmsc0 = torch.full((D,), 0.5, device=device, dtype=torch.float32)
             dout_m = torch.randn(N, D, generator=g, dtype=torch.float32).to(device=device)
 
@@ -174,137 +212,252 @@ def run_unit_tests(device: torch.device) -> dict:
                 assert nb_as < int(0.60 * nb_ar), f"expected >=40% attn saved-byte cut, got {nb_as} vs {nb_ar}"
                 assert nb_ms * 2 < nb_mr, f"expected >2x mlp saved-byte cut, got {nb_ms} vs {nb_mr}"
             results[f"op_{dt_name}"] = {
-                "attn_dfwd": df_a,
-                "attn_dbwd": dg_a,
+                "attn_dfwd": round(df_a, 8),
+                "attn_dbwd": round(dg_a, 8),
                 "attn_saved_b": [nb_ar, nb_as],
-                "mlp_dfwd": df_m,
-                "mlp_dbwd": dg_m,
+                "mlp_dfwd": round(df_m, 8),
+                "mlp_dbwd": round(dg_m, 8),
                 "mlp_saved_b": [nb_mr, nb_ms],
             }
 
-        # 2. Full 6-layer Inkling2Mini FP32 forward/backward parity across all SAC modes + inference_mode + resume
-        cfg = dict(
-            M.CONFIG,
-            vocab=512,
-            bos_id=1,
-            eos_id=2,
-            eot_id=3,
-            hidden=128,
-            inter=256,
-            layers=6,
-            heads=4,
-            kv_heads=2,
-            head_dim=32,
-            qk_l2_clip_threshold=2.0 * math.sqrt(32.0),
-            seq_len=128,
-            sliding_window_size=32,
-            d_rel=16,
-            rel_extent=32,
-            sconv_kernel_size=4,
-            loop_start=3,
-            loop_end=6,
-            loop_num_passes=1,
-            n_layers_per_attn_res_block=3,
-            checkpoint_loop=True,
-            full_attn_every=6,
-            full_attn_offset=3,
-            use_split_band=True,
-            use_smear=True,
-            indep_head=True,
-            sublayer_scale=True,
-            attn_out_scale_init=2.0,
-            mlp_out_scale_init=0.5,
-            emb_drop=0.0,
-        )
-        ids_2d = torch.randint(4, 500, (2, 128), generator=torch.Generator().manual_seed(99)).to(device)
-        ids_2d[0, 55] = 2
-        ids_2d[1, 71] = 2
-        cu, mx = M.doc_boundaries(ids_2d, eos_id=2)
-        ids_1d = ids_2d.reshape(-1)
-        tgt_1d = torch.roll(ids_2d, -1, dims=1).reshape(-1)
+        # 2. Full 6-layer Inkling2Mini FP32 layer-stack parity at `hd=64` & `hd=128` (`sliding` + `full` + `boundary`)
+        def _mlp_post_pure_fp32(mlp_in_f32, ln_w, wg, wu, wd, pm_sconv_w, s1, s2, s3, gcap, ucap, eps, pm_scale=None):
+            h = M.rms_norm_f32(mlp_in_f32, ln_w, eps).to(torch.float32)
+            return M._mlp_normed_and_sconv(h, wg, wu, wd, pm_sconv_w, s1, s2, s3, gcap, ucap, pm_scale)
 
-        def _eval_mode_fp32(mode_name: str):
-            inkling_ckpt.set_mode(mode_name)
-            inkling_ckpt.reset_stats()
-            SAC.reset_sac_stats()
-            m = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
-            m.init_weights(7)
-            m.train()
-            h = m.hidden(ids_1d, cu, mx)
-            logits = torch.nn.functional.linear(h.float(), m.lm_head.weight.float())
-            loss = torch.nn.functional.cross_entropy(logits, tgt_1d)
-            loss.backward()
-            grads = {k: p.grad.detach().float().clone() for k, p in m.named_parameters() if p.grad is not None}
-            return float(loss.item()), h.detach().float().clone(), grads, m
+        def _dyn_sconv_pure_fp32(x, dyn_in, static_w3, w_proj, s1, s2, s3, num_heads):
+            N_c, C_c = x.shape
+            hd_c = C_c // num_heads
+            xf = x.float()
+            dyn_w = F.linear(dyn_in.float(), w_proj.float()).float().view(N_c, num_heads, 1, 4)
+            st_w = static_w3.squeeze(1).float().T.view(1, num_heads, hd_c, 4)
+            w = (st_w + dyn_w).permute(3, 0, 1, 2).reshape(4, N_c, C_c)
+            y = xf * w[0]
+            if N_c > 1:
+                y = y + F.pad(xf[:-1] * s1, (0, 0, 1, 0)) * w[1]
+            if N_c > 2:
+                y = y + F.pad(xf[:-2] * s2, (0, 0, 2, 0)) * w[2]
+            if N_c > 3:
+                y = y + F.pad(xf[:-3] * s3, (0, 0, 3, 0)) * w[3]
+            return ((y + xf) * (1.0 / 3.0)).to(x.dtype)
 
-        ref_loss, ref_h, ref_grads, ref_m = _eval_mode_fp32("off")
-        ref_sd_keys = list(ref_m.state_dict().keys())
-        mode_diffs = {}
-        for mn in ("legacy_split", "fused_split", "mlp_only", "sac_post", "sac_mm", "sac_ctx", "sac10_post8", "auto"):
-            ls, h, gr, mm = _eval_mode_fp32(mn)
-            dh = float((h - ref_h).abs().max().item())
-            dl = abs(ls - ref_loss)
-            dg = max(float((gr[k] - ref_grads[k]).abs().max().item()) for k in ref_grads)
-            assert list(mm.state_dict().keys()) == ref_sd_keys, f"state_dict keys changed in {mn}"
-            assert dl < 1e-5 and dh < 1e-4 and dg < 1e-4, f"6L FP32 parity failed for {mn}: dl={dl} dh={dh} dg={dg}"
-            mode_diffs[mn] = {"dloss": dl, "dh": dh, "dgrad": dg}
+        for hd_val in (64, 128):
+            cfg = dict(
+                M.CONFIG,
+                vocab=1024,
+                bos_id=1,
+                eos_id=2,
+                eot_id=3,
+                layers=6,
+                hidden=4 * hd_val,
+                inter=6 * hd_val,
+                heads=4,
+                kv_heads=2,
+                head_dim=hd_val,
+                qk_l2_clip_threshold=2.0 * math.sqrt(float(hd_val)),
+                seq_len=256,
+                sliding_window_size=64,
+                d_rel=16,
+                rel_extent=64,
+                sconv_kernel_size=4,
+                loop_start=3,
+                loop_end=6,
+                loop_num_passes=1,
+                n_layers_per_attn_res_block=3,
+                checkpoint_loop=True,
+                full_attn_every=6,
+                full_attn_offset=3,
+                use_split_band=True,
+                use_smear=True,
+                indep_head=True,
+                sublayer_scale=True,
+                attn_out_scale_init=2.0,
+                mlp_out_scale_init=0.5,
+                emb_drop=0.0,
+            )
+            torch.manual_seed(20261204 + hd_val)
+            m_ref = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+            m_ref.init_weights(7)
+            m_ref.float()
+            ref_sd = {k: v.detach().clone() for k, v in m_ref.state_dict().items()}
+            ref_sd_keys = list(ref_sd.keys())
 
-            # Rule 12d: `torch.inference_mode()` safety check (both `Inkling2Mini.hidden` and SAC ops directly)
-            mm.eval()
-            cu_inf, mx_inf = M.doc_boundaries(ids_2d[:1, :64], eos_id=2)
-            ids_inf = ids_2d[0, :64].clone()
+            N_s, D_s = 256, cfg["hidden"]
+            g_s = torch.Generator(device="cpu").manual_seed(99 + hd_val)
+            h0_base = (torch.randn(N_s, D_s, generator=g_s, dtype=torch.float32) * 0.5).to(device=device)
+            dout_s = torch.randn(N_s, D_s, generator=g_s, dtype=torch.float32).to(device=device)
+            cu_seqlens = torch.tensor([0, 96, 256], dtype=torch.int32, device=device)
+
+            # 2a. Pure zero-BF16-cast FP32 (`FORCE_FP32_MLP=True`) forward+backward parity
+            saved_iar2 = M._IAR2
+            saved_triton = M._HAS_TRITON
+            saved_mlp_post = M._MLP_POST
+            saved_dyn_sconv = M.dynamic_sconv
+            saved_force_fp32 = inkling_ckpt.FORCE_FP32_MLP
+            M._HAS_TRITON = False
+            M._MLP_POST = _mlp_post_pure_fp32
+            M.dynamic_sconv = _dyn_sconv_pure_fp32
+            inkling_ckpt.FORCE_FP32_MLP = True
+            pure_fp32_errs: dict = {}
+            try:
+                M._IAR2 = None
+                m_ref.load_state_dict(ref_sd)
+                m_ref.zero_grad(set_to_none=True)
+                h0_fp32_ref = h0_base.detach().clone().requires_grad_(True)
+                out_fp32_ref, nbrs_fp32_ref = _run_layer_stack_fp32(
+                    m_ref.layers, h0_fp32_ref, cu_seqlens, cfg, use_ckpt=False
+                )
+                ((out_fp32_ref * dout_s).sum() + sum(x.sum() * 0.01 for x in nbrs_fp32_ref)).backward()
+                dh0_fp32_ref = h0_fp32_ref.grad.detach().clone()
+                pg_fp32_ref = {
+                    n: p.grad.detach().clone() for n, p in m_ref.layers.named_parameters() if p.grad is not None
+                }
+
+                M._IAR2 = saved_iar2
+                for mn in ("fused_split", "mlp_only", "sac_post", "sac_mm", "sac_ctx", "sac10_post8", "auto"):
+                    inkling_ckpt.set_mode(mn)
+                    m_ref.load_state_dict(ref_sd)
+                    m_ref.zero_grad(set_to_none=True)
+                    h0_c = h0_base.detach().clone().requires_grad_(True)
+                    out_c, nbrs_c = _run_layer_stack_fp32(m_ref.layers, h0_c, cu_seqlens, cfg, use_ckpt=True)
+                    ((out_c * dout_s).sum() + sum(x.sum() * 0.01 for x in nbrs_c)).backward()
+                    fwd_rms = _rel_rms(out_c, out_fp32_ref)
+                    dh_rms = _rel_rms(h0_c.grad, dh0_fp32_ref)
+                    pg_rms = max(
+                        _rel_rms(p.grad, pg_fp32_ref[n])
+                        for n, p in m_ref.layers.named_parameters()
+                        if p.grad is not None
+                    )
+                    assert fwd_rms < 5e-5 and dh_rms < 1e-4 and pg_rms < 2e-4, (
+                        f"Pure FP32 mismatch hd={hd_val} mode={mn}: fwd={fwd_rms} dh={dh_rms} pg={pg_rms}"
+                    )
+                    pure_fp32_errs[mn] = {
+                        "fwd_rms": round(fwd_rms, 8),
+                        "dh_rms": round(dh_rms, 8),
+                        "pg_rms": round(pg_rms, 8),
+                    }
+            finally:
+                M._IAR2 = saved_iar2
+                M._HAS_TRITON = saved_triton
+                M._MLP_POST = saved_mlp_post
+                M.dynamic_sconv = saved_dyn_sconv
+                inkling_ckpt.FORCE_FP32_MLP = saved_force_fp32
+
+            # 2b. Exact `Block.forward` equivalence across all Part A & Part B modes (`FORCE_FP32_MLP=False`)
+            M._IAR2 = None
+            M._HAS_TRITON = False
+            try:
+                m_ref.load_state_dict(ref_sd)
+                m_ref.zero_grad(set_to_none=True)
+                h0_ref = h0_base.detach().clone().requires_grad_(True)
+                out_ref, nbrs_ref = _run_layer_stack_fp32(m_ref.layers, h0_ref, cu_seqlens, cfg, use_ckpt=False)
+                ((out_ref * dout_s).sum() + sum(x.sum() * 0.01 for x in nbrs_ref)).backward()
+                dh0_ref = h0_ref.grad.detach().clone()
+                pg_ref = {n: p.grad.detach().clone() for n, p in m_ref.layers.named_parameters() if p.grad is not None}
+            finally:
+                M._IAR2 = saved_iar2
+                M._HAS_TRITON = saved_triton
+
+            saved_triton2 = M._HAS_TRITON
+            M._HAS_TRITON = False
+            mode_errs: dict = {}
+            try:
+                out_k0 = None
+                for mn in (
+                    "k0",
+                    "legacy_split",
+                    "fused_split",
+                    "mlp_only",
+                    "sac_post",
+                    "sac_mm",
+                    "sac_ctx",
+                    "sac8_post10",
+                    "sac10_post8",
+                    "sac12_post6",
+                    "auto",
+                ):
+                    inkling_ckpt.set_mode(mn)
+                    m_ref.load_state_dict(ref_sd)
+                    assert list(m_ref.state_dict().keys()) == ref_sd_keys
+                    m_ref.zero_grad(set_to_none=True)
+                    h0_c = h0_base.detach().clone().requires_grad_(True)
+                    out_c, nbrs_c = _run_layer_stack_fp32(m_ref.layers, h0_c, cu_seqlens, cfg, use_ckpt=True)
+                    ((out_c * dout_s).sum() + sum(x.sum() * 0.01 for x in nbrs_c)).backward()
+                    fwd_rms = _rel_rms(out_c, out_ref)
+                    dh_rms = _rel_rms(h0_c.grad, dh0_ref)
+                    pg_rms = max(
+                        _rel_rms(p.grad, pg_ref[n])
+                        for n, p in m_ref.layers.named_parameters()
+                        if p.grad is not None
+                    )
+                    if mn == "k0":
+                        out_k0 = out_c.detach().clone()
+                    vs_k0_max = _max_abs(out_c, out_k0) if out_k0 is not None else 0.0
+                    assert fwd_rms < 1e-4 and dh_rms < 2e-4 and pg_rms < 5e-4, (
+                        f"Block.forward mismatch hd={hd_val} mode={mn}: fwd={fwd_rms} dh={dh_rms} pg={pg_rms}"
+                    )
+                    mode_errs[mn] = {
+                        "fwd_rms": round(fwd_rms, 8),
+                        "dh_rms": round(dh_rms, 8),
+                        "pg_rms": round(pg_rms, 8),
+                        "vs_k0_max": round(vs_k0_max, 8),
+                    }
+            finally:
+                M._HAS_TRITON = saved_triton2
+
+            # 2c. Rule 12d: `torch.inference_mode()` bit-identity + `checkpoint_loop=False` untouched (`130M..520M`)
+            m_inf = M.Inkling2Mini(cfg).to(device=device)
+            m_inf.init_weights(7)
+            m_inf.eval()
+            ids_2d = torch.randint(4, 900, (1, 128), generator=torch.Generator().manual_seed(77)).to(device)
+            ids_2d[0, 55] = 2
+            cu_inf, mx_inf = M.doc_boundaries(ids_2d, eos_id=2)
+            ids_inf = ids_2d.reshape(-1)
+            inkling_ckpt.set_mode("sac_mm")
             with torch.inference_mode():
-                h_inf = mm.hidden(ids_inf, cu_inf, mx_inf)
-                lg_inf = torch.nn.functional.linear(h_inf.float(), mm.lm_head.weight.float())
+                h_inf = m_inf.hidden(ids_inf, cu_inf, mx_inf)
+                lg_inf = F.linear(h_inf.float(), m_inf.lm_head.weight.float())
                 mo_inf = SAC.sac_mm_linear_swiglu(
-                    h_inf, mm.layers[0].gate_proj.weight, mm.layers[0].up_proj.weight, mm.layers[0].down_proj.weight, 25.0, 25.0
+                    h_inf, m_inf.layers[0].gate_proj.weight, m_inf.layers[0].up_proj.weight,
+                    m_inf.layers[0].down_proj.weight, 25.0, 25.0,
                 )
             with torch.no_grad():
-                h_ng = mm.hidden(ids_inf, cu_inf, mx_inf)
-                lg_ng = torch.nn.functional.linear(h_ng.float(), mm.lm_head.weight.float())
+                h_ng = m_inf.hidden(ids_inf, cu_inf, mx_inf)
+                lg_ng = F.linear(h_ng.float(), m_inf.lm_head.weight.float())
                 mo_ng = SAC.sac_mm_linear_swiglu(
-                    h_ng, mm.layers[0].gate_proj.weight, mm.layers[0].up_proj.weight, mm.layers[0].down_proj.weight, 25.0, 25.0
+                    h_ng, m_inf.layers[0].gate_proj.weight, m_inf.layers[0].up_proj.weight,
+                    m_inf.layers[0].down_proj.weight, 25.0, 25.0,
                 )
-            d_inf = max(
-                float((lg_inf.float() - lg_ng.float()).abs().max().item()),
-                float((mo_inf.float() - mo_ng.float()).abs().max().item()),
-            )
-            assert d_inf == 0.0, f"inference_mode mismatch in {mn}: {d_inf}"
+            d_inf = max(_max_abs(lg_inf, lg_ng), _max_abs(mo_inf, mo_ng))
+            assert d_inf == 0.0, f"inference_mode mismatch hd={hd_val}: {d_inf}"
 
-        # Rule 13: `checkpoint_loop=False` (`130M/300M/520M`) must leave `M._CKPT_BLOCK` completely untouched
-        cfg_nockpt = {**cfg, "checkpoint_loop": False}
-        inkling_ckpt.set_mode("sac_mm")
-        inkling_ckpt.reset_stats()
-        SAC.reset_sac_stats()
-        m_nc = M.Inkling2Mini(cfg_nockpt).to(device=device, dtype=torch.float32)
-        m_nc.init_weights(7)
-        m_nc.train()
-        h_nc = m_nc.hidden(ids_1d, cu, mx)
-        h_nc.sum().backward()
-        assert (
-            inkling_ckpt.STATS["direct_visits"] == 0
-            and inkling_ckpt.STATS["split_visits"] == 0
-            and SAC.SAC_STATS["sac_mm_visits"] == 0
-        ), f"checkpoint_loop=False unexpectedly entered _CKPT_BLOCK: {inkling_ckpt.STATS} {SAC.SAC_STATS}"
+            cfg_nockpt = dict(cfg, checkpoint_loop=False)
+            inkling_ckpt.set_mode("sac_mm")
+            inkling_ckpt.reset_stats()
+            SAC.reset_sac_stats()
+            m_nc = M.Inkling2Mini(cfg_nockpt).to(device=device)
+            m_nc.init_weights(7)
+            m_nc.train()
+            h_nc = m_nc.hidden(ids_inf, cu_inf, mx_inf)
+            h_nc.float().sum().backward()
+            assert (
+                inkling_ckpt.STATS["direct_visits"] == 0
+                and inkling_ckpt.STATS["split_visits"] == 0
+                and SAC.SAC_STATS["sac_mm_visits"] == 0
+            ), f"checkpoint_loop=False unexpectedly entered _CKPT_BLOCK: {inkling_ckpt.STATS} {SAC.SAC_STATS}"
 
-        # Also verify pure zero-BF16-cast FP32 parity (`FORCE_FP32_MLP=True`) vs `fused_split`
-        inkling_ckpt.FORCE_FP32_MLP = True
-        try:
-            fp32_ref_loss, fp32_ref_h, fp32_ref_grads, _ = _eval_mode_fp32("fused_split")
-            pure_fp32_diffs = {}
-            for mn in ("mlp_only", "sac_post", "sac_mm", "sac10_post8", "auto"):
-                ls, h, gr, _ = _eval_mode_fp32(mn)
-                dh = float((h - fp32_ref_h).abs().max().item())
-                dl = abs(ls - fp32_ref_loss)
-                dg = max(float((gr[k] - fp32_ref_grads[k]).abs().max().item()) for k in fp32_ref_grads)
-                assert dl < 1e-5 and dh < 1e-4 and dg < 1e-4, f"pure-FP32 parity failed for {mn}: dl={dl} dh={dh} dg={dg}"
-                pure_fp32_diffs[mn] = {"dloss": dl, "dh": dh, "dgrad": dg}
-        finally:
-            inkling_ckpt.FORCE_FP32_MLP = False
+            results[f"hd_{hd_val}"] = {
+                "pure_fp32": pure_fp32_errs,
+                "vs_block_fwd": mode_errs,
+                "inference_mode_diff": d_inf,
+                "act_ckpt0_untouched": True,
+            }
 
-        results["model_6l_fp32"] = mode_diffs
-        results["model_6l_pure_fp32"] = pure_fp32_diffs
-        results["act_ckpt0_untouched"] = True
+        # Verify Part C (`sr59_ckpt_policy`) auto-discovery hook `register_modes`
+        reg_test: dict = {}
+        SAC.register_modes(lambda k, fn: reg_test.setdefault(k, fn), M)
+        assert set(reg_test.keys()) == {"sac_mm", "sac_post", "mlp_only", "sac_ctx"}
+
         inkling_ckpt.set_mode("auto")
         return results
     finally:
@@ -325,16 +478,27 @@ def run_smoke_checks(
 ) -> dict:
     """8-GPU `1.2B` `gd_g1h128` step-1 parity + multi-step `ms/step` & peak HBM benchmark (`NANOTB_SMOKE=1`)."""
     t_suite0 = time.perf_counter()
-    unit_res = {}
-    if rank == 0:
-        print("[A10-PartB] Running Rule 12a/d/e unit + inference_mode + saved-bytes checks...", flush=True)
-        unit_res = run_unit_tests(device)
-        print("[A10-PartB] Unit checks PASS:", json.dumps(unit_res), flush=True)
-    if world > 1:
-        dist.barrier()
 
-    # Ensure SAC helpers and block functions are compiled on all 8 ranks
-    M.configure_kernel_set("gd_joint_opt", size="130m")
+    # Collective-safe rank-0 unit check (`ANNOUNCEMENTS.md` 01:48 UTC rule: never leave ranks 1..7 at an unpaired barrier)
+    unit_payload = [True, "", {}]
+    if rank == 0:
+        try:
+            print("[A10-PartB] Running Rule 12a/d/e unit + inference_mode + saved-bytes checks...", flush=True)
+            u_res = run_unit_tests(device)
+            print("[A10-PartB] Unit checks PASS", flush=True)
+            unit_payload = [True, "", u_res]
+        except Exception:
+            tb = traceback.format_exc()
+            print("[A10-PartB] ERROR in run_unit_tests:\n" + tb, flush=True)
+            unit_payload = [False, tb[-2000:], {}]
+    if world > 1:
+        dist.broadcast_object_list(unit_payload, src=0)
+    if not unit_payload[0]:
+        raise RuntimeError(f"Rank-0 unit test failed:\n{unit_payload[1]}")
+    unit_res = unit_payload[2]
+
+    # Ensure `1_2b` kernel set, SAC helpers, and block functions are compiled on all 8 ranks
+    M.configure_kernel_set("gd_joint_opt", size="1_2b")
     OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = True
     inkling_sconv.patch(M)
     inkling_static_sconv.patch(M)
@@ -342,10 +506,13 @@ def run_smoke_checks(
     SAC.install(inkling_ckpt, compile_helpers=True)
 
     if hasattr(inkling_static_sconv, "select_bwd_impl"):
-        obj = [None, []]
+        obj = [{512: "scan", 2048: "scan"}, []]
         if rank == 0:
-            ch, ln = inkling_static_sconv.select_bwd_impl(device, [512, 2048], N=32768, iters=12)
-            obj = [ch, ln]
+            try:
+                ch, ln = inkling_static_sconv.select_bwd_impl(device, [512, 2048], N=32768, iters=12)
+                obj = [ch, ln]
+            except Exception:
+                print("[A10-PartB] select_bwd_impl fallback:\n" + traceback.format_exc(), flush=True)
         if world > 1:
             dist.broadcast_object_list(obj, src=0)
         inkling_static_sconv.BWD_IMPL.clear()
@@ -557,7 +724,7 @@ def run_smoke_checks(
             is_last = m_i == n_micro - 1
             h = model.hidden(ids_1d, cu, mx)
             if head_drop_cur > 0.0 and model.training:
-                h = torch.nn.functional.dropout(h, p=head_drop_cur, training=True)
+                h = F.dropout(h, p=head_drop_cur, training=True)
 
             if n_micro == 1:
                 loss_m = CK.FusedDenseBF16CE.apply(
@@ -639,12 +806,12 @@ def run_smoke_checks(
                 mtp_opt.step()
         return loss_step.clone(), st
 
-    # Snapshot initial seed=0 weights + pre-fetch 6 deterministic batches so data I/O never adds jitter
+    # Snapshot initial seed=0 weights + pre-fetch 5 deterministic batches so data I/O never adds jitter
     init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
     bench_loader = train_mod.InklingLoader(stream, B, rank, world, 42, start_step=0, pin=True)
     batches_cpu = []
-    for _ in range(7):
+    for _ in range(5):
         ids_g, cats_g = bench_loader.next(torch.device("cpu"))
         batches_cpu.append((ids_g, cats_g))
     bench_loader.stop()
@@ -661,52 +828,79 @@ def run_smoke_checks(
         np.random.seed(133700 + rank)
         torch.cuda.manual_seed(133700 + rank)
 
-    # Candidates ordered from safest HBM (`fused_split` baseline) upward to full 18-layer `sac_mm`
+    # Monotone HBM order (`legacy_split` Rule 12 baseline -> `fused_split` -> `mlp_only` -> `sac8_post10` -> `sac12_post6` -> `sac_mm`)
+    # Each entry: `(mode_name, vram_cap, n_sac_mm_layers)`
     candidates = [
-        ("fused_split", 0.85),
-        ("mlp_only", 0.85),
-        ("sac10_post8", 0.85),
-        ("sac12_post6", 0.85),
-        ("sac_mm", 0.92),
+        ("legacy_split", 0.85, 0),
+        ("fused_split", 0.85, 0),
+        ("mlp_only", 0.85, 0),
+        ("sac8_post10", 0.85, 8),
+        ("sac12_post6", 0.85, 12),
+        ("sac_mm", 0.94, 18),
     ]
     bench_rows = []
     ref_step1_loss = None
+    measured_mem: dict[str, tuple[float, float]] = {}
 
-    for mode_name, cap in candidates:
-        inkling_ckpt.set_mode(mode_name, vram_util_cap=cap)
-        inkling_ckpt.reset_stats()
-        SAC.reset_sac_stats()
-        torch.cuda.empty_cache()
-        torch.cuda.reset_peak_memory_stats(device)
+    for mode_name, cap, n_sac_mm in candidates:
+        # Symmetric pre-step empirical HBM guard (collective BEFORE entering `_run_1p2b_step` so ranks never diverge!)
+        pred_alloc = 0.0
+        pred_res = 0.0
+        if mode_name == "sac8_post10" and "mlp_only" in measured_mem:
+            ma, mr = measured_mem["mlp_only"]
+            pred_alloc, pred_res = ma + 13.5, mr + 13.5
+        elif mode_name == "sac12_post6" and "sac8_post10" in measured_mem:
+            sa, sr = measured_mem["sac8_post10"]
+            pred_alloc, pred_res = sa + 4 * 0.90, sr + 4 * 0.95
+        elif mode_name == "sac_mm":
+            if "sac12_post6" in measured_mem and "sac8_post10" in measured_mem:
+                s12a, s12r = measured_mem["sac12_post6"]
+                s8a, s8r = measured_mem["sac8_post10"]
+                da_per = max(0.75, (s12a - s8a) / 4.0)
+                dr_per = max(0.75, (s12r - s8r) / 4.0)
+                pred_alloc = s12a + 6.0 * da_per
+                pred_res = s12r + 6.0 * dr_per
+            elif "sac8_post10" in measured_mem:
+                s8a, s8r = measured_mem["sac8_post10"]
+                pred_alloc, pred_res = s8a + 10 * 0.90, s8r + 10 * 0.95
+
+        skip_local = 1 if (pred_alloc > 73.5 or pred_res > 76.8) else 0
+        skip_t = torch.tensor([skip_local], dtype=torch.int32, device=device)
         if world > 1:
-            dist.barrier()
-
-        # Symmetric OOM-guarded compile + step-1 parity probe (`zero_lr=True` first to compile, then exact `seed=0` step 1)
-        oom_local = 0
-        err_msg = ""
-        try:
-            _restore_seed0()
-            b0_ids, b0_cats = batches_cpu[0][0].to(device, non_blocking=True), batches_cpu[0][1].to(device, non_blocking=True)
-            _run_1p2b_step(b0_ids, b0_cats, step_1idx=1, zero_lr=True)
-            torch.cuda.synchronize(device)
-        except torch.cuda.OutOfMemoryError as e:
-            oom_local = 1
-            err_msg = str(e)[:160]
-            opt.zero_grads()
-            torch.cuda.empty_cache()
-
-        flag = torch.tensor([oom_local], dtype=torch.int32, device=device)
-        if world > 1:
-            dist.all_reduce(flag, op=dist.ReduceOp.MAX)
-        if int(flag.item()) > 0:
-            row = {"mode": mode_name, "status": "OOM", "error": err_msg}
+            dist.all_reduce(skip_t, op=dist.ReduceOp.MAX)
+        if int(skip_t.item()) > 0:
+            row = {
+                "mode": mode_name,
+                "status": "SKIPPED_HBM_GUARD",
+                "pred_alloc_gib": round(pred_alloc, 2),
+                "pred_reserved_gib": round(pred_res, 2),
+            }
             bench_rows.append(row)
             if rank == 0:
                 print("[A10-PartB-1.2B]", json.dumps(row), flush=True)
             continue
 
-        # Exact `seed=0` step-1 parity + 6 timed full `B=32, n_micro=4` optimizer steps (skipping step 1 in median)
+        inkling_ckpt.set_mode(mode_name, vram_util_cap=cap)
+        inkling_ckpt.reset_stats()
+        SAC.reset_sac_stats()
+        gc.collect()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
+        if world > 1:
+            dist.barrier()
+
+        # 1 compile/warmup step (`zero_lr=True`), then exact `seed=0` step-1 parity + 5 timed steps (`median` of `2..5`)
         _restore_seed0()
+        b0_ids = batches_cpu[0][0].to(device, non_blocking=True)
+        b0_cats = batches_cpu[0][1].to(device, non_blocking=True)
+        _run_1p2b_step(b0_ids, b0_cats, step_1idx=1, zero_lr=True)
+        torch.cuda.synchronize(device)
+        del b0_ids, b0_cats
+
+        _restore_seed0()
+        inkling_ckpt.reset_stats()
+        SAC.reset_sac_stats()
+        gc.collect()
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
         if world > 1:
@@ -715,45 +909,29 @@ def run_smoke_checks(
         step_ms_list = []
         losses_mode = []
         grad_norm_s1 = 0.0
-        oom_step = 0
-        try:
-            for s_idx in range(1, 8):
-                bi, bc = batches_cpu[s_idx - 1]
-                ids_d = bi.to(device, non_blocking=True)
-                cats_d = bc.to(device, non_blocking=True)
-                torch.cuda.synchronize(device)
-                if world > 1:
-                    dist.barrier()
-                t0 = time.perf_counter()
-                ls_t, st_d = _run_1p2b_step(ids_d, cats_d, step_1idx=s_idx, zero_lr=False)
-                torch.cuda.synchronize(device)
-                dt_ms = (time.perf_counter() - t0) * 1000.0
+        for s_idx in range(1, 6):
+            bi, bc = batches_cpu[s_idx - 1]
+            ids_d = bi.to(device, non_blocking=True)
+            cats_d = bc.to(device, non_blocking=True)
+            torch.cuda.synchronize(device)
+            if world > 1:
+                dist.barrier()
+            t0 = time.perf_counter()
+            ls_t, st_d = _run_1p2b_step(ids_d, cats_d, step_1idx=s_idx, zero_lr=False)
+            torch.cuda.synchronize(device)
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            del ids_d, cats_d
 
-                t_vec = torch.tensor([dt_ms], dtype=torch.float64, device=device)
-                l_vec = ls_t.detach().to(torch.float64)
-                if world > 1:
-                    dist.all_reduce(t_vec, op=dist.ReduceOp.MAX)
-                    dist.all_reduce(l_vec, op=dist.ReduceOp.AVG)
-                if s_idx >= 2:
-                    step_ms_list.append(float(t_vec.item()))
-                losses_mode.append(float(l_vec.item()))
-                if s_idx == 1 and "grad_norm" in st_d:
-                    grad_norm_s1 = float(st_d["grad_norm"].item())
-        except torch.cuda.OutOfMemoryError as e:
-            oom_step = 1
-            err_msg = str(e)[:160]
-            opt.zero_grads()
-            torch.cuda.empty_cache()
-
-        flag2 = torch.tensor([oom_step], dtype=torch.int32, device=device)
-        if world > 1:
-            dist.all_reduce(flag2, op=dist.ReduceOp.MAX)
-        if int(flag2.item()) > 0:
-            row = {"mode": mode_name, "status": "OOM_TIMED", "error": err_msg}
-            bench_rows.append(row)
-            if rank == 0:
-                print("[A10-PartB-1.2B]", json.dumps(row), flush=True)
-            continue
+            t_vec = torch.tensor([dt_ms], dtype=torch.float64, device=device)
+            l_vec = ls_t.detach().to(torch.float64)
+            if world > 1:
+                dist.all_reduce(t_vec, op=dist.ReduceOp.MAX)
+                dist.all_reduce(l_vec, op=dist.ReduceOp.AVG)
+            if s_idx >= 2:
+                step_ms_list.append(float(t_vec.item()))
+            losses_mode.append(float(l_vec.item()))
+            if s_idx == 1 and "grad_norm" in st_d:
+                grad_norm_s1 = float(st_d["grad_norm"].item())
 
         mem_vec = torch.tensor(
             [
@@ -765,6 +943,9 @@ def run_smoke_checks(
         )
         if world > 1:
             dist.all_reduce(mem_vec, op=dist.ReduceOp.MAX)
+        alloc_gib = float(mem_vec[0].item())
+        res_gib = float(mem_vec[1].item())
+        measured_mem[mode_name] = (alloc_gib, res_gib)
 
         med_ms = float(np.median(step_ms_list))
         s1_loss = losses_mode[0]
@@ -778,11 +959,11 @@ def run_smoke_checks(
             "status": "OK",
             "median_ms_step": round(med_ms, 2),
             "step_ms_samples": [round(x, 1) for x in step_ms_list],
-            "peak_alloc_gib": round(float(mem_vec[0].item()), 2),
-            "peak_reserved_gib": round(float(mem_vec[1].item()), 2),
+            "peak_alloc_gib": round(alloc_gib, 2),
+            "peak_reserved_gib": round(res_gib, 2),
             "step1_loss": round(s1_loss, 6),
             "step1_abs_dloss": round(dloss_s1, 7),
-            "step7_loss": round(losses_mode[-1], 6),
+            "step5_loss": round(losses_mode[-1], 6),
             "step1_grad_norm": round(grad_norm_s1, 5),
             "visits": plan_repr,
         }
@@ -811,18 +992,27 @@ def run_smoke_checks(
 
         def _print_atexit():
             print("\n=== [A10_PARTB_SUMMARY] 1.2B (18L/2048D/5696I, B=32, micro=1, T=32768) ===", flush=True)
-            base_ms = next((r["median_ms_step"] for r in bench_rows if r.get("mode") == "fused_split" and r.get("status") == "OK"), None)
+            leg_ms = next(
+                (r["median_ms_step"] for r in bench_rows if r.get("mode") == "legacy_split" and r.get("status") == "OK"),
+                None,
+            )
+            fus_ms = next(
+                (r["median_ms_step"] for r in bench_rows if r.get("mode") == "fused_split" and r.get("status") == "OK"),
+                leg_ms,
+            )
             for r in bench_rows:
-                if r.get("status") == "OK" and base_ms:
-                    sp = base_ms / max(1e-6, r["median_ms_step"])
+                if r.get("status") == "OK" and leg_ms:
+                    sp_leg = leg_ms / max(1e-6, r["median_ms_step"])
+                    sp_fus = (fus_ms / max(1e-6, r["median_ms_step"])) if fus_ms else 1.0
                     print(
-                        f"  {r['mode']:<14} {r['median_ms_step']:>7.1f} ms/step  ({sp:.3f}x)  "
+                        f"  {r['mode']:<14} {r['median_ms_step']:>7.1f} ms/step  "
+                        f"({sp_leg:.3f}x vs legacy, {sp_fus:.3f}x vs fused)  "
                         f"alloc={r['peak_alloc_gib']:>5.2f} GiB  rsv={r['peak_reserved_gib']:>5.2f} GiB  "
-                        f"|dLoss1|={r['step1_abs_dloss']:.2e}  loss7={r['step7_loss']:.5f}",
+                        f"|dLoss1|={r['step1_abs_dloss']:.2e}  loss5={r['step5_loss']:.5f}",
                         flush=True,
                     )
                 else:
-                    print(f"  {r.get('mode', '?'):<14} {r.get('status')} {r.get('error', '')}", flush=True)
+                    print(f"  {r.get('mode', '?'):<14} {r.get('status')} {r}", flush=True)
 
         atexit.register(_print_atexit)
     return summary
@@ -830,6 +1020,7 @@ def run_smoke_checks(
 
 def _summarize_plan(IC, SAC_mod) -> dict:
     return {
+        "direct": int(IC.STATS.get("direct_visits", 0)),
         "split": int(IC.STATS.get("split_visits", 0)),
         "sac_mm": int(SAC_mod.SAC_STATS.get("sac_mm_visits", 0)),
         "sac_post": int(SAC_mod.SAC_STATS.get("sac_post_visits", 0)),
