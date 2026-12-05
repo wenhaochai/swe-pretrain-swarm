@@ -248,17 +248,14 @@ def test_wave2_multidoc_far_desc_and_lse_merge():
     cu = torch.tensor([0, 40, 190, 254, 349], dtype=torch.int32)
     N = 349
     n_docs = cu.numel() - 1
-    cu_q = torch.empty(n_docs + 1, dtype=torch.int32)
-    cu_k = torch.empty(n_docs + 1, dtype=torch.int32)
-    used = torch.empty(n_docs, dtype=torch.int32)
-    A12._far_desc_cu_kernel[(1,)](cu, cu_q, cu_k, used, n_docs, rel_ext, BD=64, num_warps=1)
-    assert cu_q.tolist() == [40, 104, 254, 318, 349], f"bad cu_q: {cu_q.tolist()}"
-    assert cu_k.tolist() == [0, 40, 190, 254, 349], f"bad cu_k: {cu_k.tolist()}"
-    assert used.tolist() == [0, 86, 0, 31], f"bad used: {used.tolist()}"
-
     ds = torch.empty(N, dtype=torch.int32)
     for d in range(n_docs):
         ds[int(cu[d]) : int(cu[d + 1])] = int(cu[d])
+    with torch.inference_mode():
+        cu_q, cu_k, used = A12._get_far_seqused_desc(ds.clone(), cu.clone(), N, rel_ext)
+    assert cu_q.tolist() == [64, 104, 254, 318, 349], f"bad cu_q: {cu_q.tolist()}"
+    assert cu_k.tolist() == [0, 40, 190, 254, 349], f"bad cu_k: {cu_k.tolist()}"
+    assert used.tolist() == [0, 86, 0, 31], f"bad used: {used.tolist()}"
 
     for HD in (64, 128):
         for H in (8, 12, 16):
