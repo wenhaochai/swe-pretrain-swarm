@@ -474,6 +474,16 @@ def run_shape_pair(
             if world > 1:
                 dist.barrier()
             t_end = time.perf_counter()
+
+            mem_t = torch.tensor([torch.cuda.max_memory_allocated(device) / float(2 ** 30)], dtype=torch.float32, device=device)
+            if world > 1:
+                dist.all_reduce(mem_t, op=dist.ReduceOp.MAX)
+            peak_mem_gb = float(mem_t.item())
+
+            sd_folded = opt.export_folded_eval_state_dict(use_ema_slow=False)
+            folded_keys = list(sd_folded.keys()) if (rank == 0 and sd_folded is not None) else []
+            del sd_folded
+            rank_state_keys = list(opt.rank_state_dict().keys())
         finally:
             ld.stop()
 
@@ -505,40 +515,112 @@ def run_shape_pair(
             "p10_ms": float(np.percentile(ms_np, 10)),
             "p90_ms": float(np.percentile(ms_np, 90)),
             "wall_mean_ms": float(wall_dt.item()),
+            "peak_mem_gb": peak_mem_gb,
             "loss_r0": loss_vec_r0.cpu().numpy(),
             "loss_avg": loss_vec_avg.cpu().numpy(),
+            "folded_keys": folded_keys,
+            "rank_state_keys": rank_state_keys,
             "cache_stats": dict(IAF.CACHE_STATS),
         }
 
+    cand_res2 = None
+    stock_res2 = None
     try:
         stock_res = _run_arm(use_a11=False)
         cand_res = _run_arm(use_a11=True)
+        run_abba_flag = torch.tensor(
+            [1 if (rank == 0 and (time.perf_counter() - t_proc0) < (wall_stop_s - 1800.0)) else 0],
+            dtype=torch.int32,
+            device=device,
+        )
+        if world > 1:
+            dist.broadcast(run_abba_flag, src=0)
+        if int(run_abba_flag.item()) == 1:
+            cand_res2 = _run_arm(use_a11=True)
+            stock_res2 = _run_arm(use_a11=False)
     finally:
         A11.ENABLED = True
 
-    k_common = min(int(stock_res["steps_ran"]), int(cand_res["steps_ran"]))
+    arms_all = [stock_res, cand_res] + ([cand_res2, stock_res2] if (cand_res2 is not None and stock_res2 is not None) else [])
+    k_common = min(int(r["steps_ran"]) for r in arms_all)
     diff_avg = np.abs(stock_res["loss_avg"][:k_common] - cand_res["loss_avg"][:k_common])
     diff_r0 = np.abs(stock_res["loss_r0"][:k_common] - cand_res["loss_r0"][:k_common])
 
+    if cand_res2 is not None and stock_res2 is not None:
+        base_self_diff = np.abs(stock_res["loss_avg"][:k_common] - stock_res2["loss_avg"][:k_common])
+        cand_self_diff = np.abs(cand_res["loss_avg"][:k_common] - cand_res2["loss_avg"][:k_common])
+        cross_maxes = [
+            float(np.abs(s_r["loss_avg"][:k_common] - c_r["loss_avg"][:k_common]).max())
+            for s_r in (stock_res, stock_res2)
+            for c_r in (cand_res, cand_res2)
+        ]
+        stock_med_eff = 0.5 * (float(stock_res["median_ms"]) + float(stock_res2["median_ms"]))
+        cand_med_eff = 0.5 * (float(cand_res["median_ms"]) + float(cand_res2["median_ms"]))
+        stock_wall_eff = 0.5 * (float(stock_res["wall_mean_ms"]) + float(stock_res2["wall_mean_ms"]))
+        cand_wall_eff = 0.5 * (float(cand_res["wall_mean_ms"]) + float(cand_res2["wall_mean_ms"]))
+        stock_arm_medians = [round(stock_res["median_ms"], 2), round(stock_res2["median_ms"], 2)]
+        cand_arm_medians = [round(cand_res["median_ms"], 2), round(cand_res2["median_ms"], 2)]
+        base_self_max = float(base_self_diff.max())
+        base_self_final = float(base_self_diff[-1])
+        cand_self_max = float(cand_self_diff.max())
+        cand_self_final = float(cand_self_diff[-1])
+        cross_min_max = float(min(cross_maxes))
+        cross_max_max = float(max(cross_maxes))
+    else:
+        stock_med_eff = float(stock_res["median_ms"])
+        cand_med_eff = float(cand_res["median_ms"])
+        stock_wall_eff = float(stock_res["wall_mean_ms"])
+        cand_wall_eff = float(cand_res["wall_mean_ms"])
+        stock_arm_medians = [round(stock_res["median_ms"], 2)]
+        cand_arm_medians = [round(cand_res["median_ms"], 2)]
+        base_self_max = None
+        base_self_final = None
+        cand_self_max = None
+        cand_self_final = None
+        cross_min_max = float(diff_avg.max())
+        cross_max_max = float(diff_avg.max())
+
+    keys_ok_local = 1 if (
+        stock_res["rank_state_keys"] == cand_res["rank_state_keys"]
+        and (rank != 0 or stock_res["folded_keys"] == cand_res["folded_keys"])
+    ) else 0
+    keys_t = torch.tensor([keys_ok_local], dtype=torch.int32, device=device)
+    if world > 1:
+        dist.all_reduce(keys_t, op=dist.ReduceOp.MIN)
+    ckpt_keys_unchanged = bool(int(keys_t.item()) == 1)
+
     rec = {
         "shape": shape_name,
+        "base_stack": "gd_g1h128" if int(args.head_dim) == 128 else "gd_g1",
+        "protocol": "4arm_ABBA" if (cand_res2 is not None and stock_res2 is not None) else "2arm_AB",
         "spec": dict(train_mod.LADDER_SHAPES[shape_name]),
         "steps_compared": k_common,
         "warmup_steps": warmup_timed,
-        "stock_median_ms": round(stock_res["median_ms"], 2),
-        "cand_median_ms": round(cand_res["median_ms"], 2),
-        "delta_ms": round(stock_res["median_ms"] - cand_res["median_ms"], 2),
-        "speedup_x": round(stock_res["median_ms"] / max(1e-6, cand_res["median_ms"]), 4),
+        "stock_median_ms": round(stock_med_eff, 2),
+        "cand_median_ms": round(cand_med_eff, 2),
+        "stock_arm_medians_ms": stock_arm_medians,
+        "cand_arm_medians_ms": cand_arm_medians,
+        "delta_ms": round(stock_med_eff - cand_med_eff, 2),
+        "speedup_x": round(stock_med_eff / max(1e-6, cand_med_eff), 4),
         "stock_p10_p90_ms": [round(stock_res["p10_ms"], 2), round(stock_res["p90_ms"], 2)],
         "cand_p10_p90_ms": [round(cand_res["p10_ms"], 2), round(cand_res["p90_ms"], 2)],
-        "stock_wall_mean_ms": round(stock_res["wall_mean_ms"], 2),
-        "cand_wall_mean_ms": round(cand_res["wall_mean_ms"], 2),
+        "stock_wall_mean_ms": round(stock_wall_eff, 2),
+        "cand_wall_mean_ms": round(cand_wall_eff, 2),
+        "stock_peak_mem_gb": round(stock_res["peak_mem_gb"], 2),
+        "cand_peak_mem_gb": round(cand_res["peak_mem_gb"], 2),
         "step1_abs_dloss": float(diff_avg[0]),
         "max_abs_dloss": float(diff_avg.max()),
         "final_abs_dloss": float(diff_avg[-1]),
+        "base_self_max_dloss": base_self_max,
+        "base_self_final_dloss": base_self_final,
+        "cand_self_max_dloss": cand_self_max,
+        "cand_self_final_dloss": cand_self_final,
+        "cross_min_max_dloss": cross_min_max,
+        "cross_max_max_dloss": cross_max_max,
         "step1_abs_dloss_r0": float(diff_r0[0]),
         "max_abs_dloss_r0": float(diff_r0.max()),
         "final_abs_dloss_r0": float(diff_r0[-1]),
+        "ckpt_keys_unchanged": ckpt_keys_unchanged,
         "stock_loss_1_50_100_end": [
             round(float(stock_res["loss_avg"][i]), 6)
             for i in sorted({0, min(49, k_common - 1), min(99, k_common - 1), k_common - 1})
