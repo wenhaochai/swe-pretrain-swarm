@@ -12,6 +12,7 @@
   - `dev_bpb_tool_args = 0.131600` (`3 / 91` SWE-bench Verified subset91)
 - **Exact 3-point Fixed-`N` Chinchilla Fit** across `U in {0.10, 0.20 (2-seed mean), 1.00}`:
   - `L_1(U) = 0.121416 + 0.010184 * U^(-0.4885)` (textbook `~U^(-1/2)` data exponent!)
+  - **Contrast vs `EPOCH.md` Log-Linear Prior (`lines 88-91`)**: `EPOCH.md` anticipated `~0.006 BPB/doubling` (`0.0206 / 3.32`), putting `A4` near `0.146`. Empirically `A4` landed at **`0.142779` (`s0`) / `0.144760` (`s1`, mean `0.143769`)** — **`1.45x` steeper** at `U: 0.10 -> 0.20` (`-0.0090 BPB`), which by `U^(-0.4885)` curvature simultaneously compresses the **ladder fresh-doubling ceiling** at `U: 1.0 -> 2.0` to **`+0.002925 BPB` (`< 0.5x` of `0.006`)**!
   - Implied `B1` (`U = 0.05, E = 1`): **`0.16540`** (`B1 - A1 = +0.01262`)
   - Implied `B4` (`U = 0.40, E = 1`): **`0.13736`** (`A4_mean - B4 = +0.00641`)
   - Implied **fresh-data ceiling** at `130M` from `U = 1.0 -> 2.0`: `L_1(1.0) - L_1(2.0) = +0.002925 BPB` (`0.13160 -> 0.12868`)
