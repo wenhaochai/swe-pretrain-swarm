@@ -9,12 +9,42 @@ SPLIT_FAR (exact Triton relative-lag band + FA3 far field, "hyb" bias gradient) 
 
 Spec 8.2 interface: load(out_dir, device) -> M with tokenize / detokenize / token_offsets / bos_id / context / logits.
 """
+import atexit
 import base64
 import json
 import math
 import os
 import re
+import shutil
 import sys
+import tempfile
+
+# Ensure `TMPDIR`/`TORCHINDUCTOR_CACHE_DIR`/`TORCH_EXTENSIONS_DIR` point to executable `/tmp` in
+# standalone `nanotb.score` workers, while strictly preserving `TRITON_CACHE_DIR` so all 8 workers
+# consume `train.py`'s prewarmed `.cubin` + launcher `.so` cache with zero cold JIT compiles.
+_m_jit_root = f"/tmp/nanotb_mjit_{os.getuid()}_p{os.getpid()}"
+_m_created = False
+if not (os.environ.get("TMPDIR") or "").startswith("/tmp/"):
+    os.makedirs(f"{_m_jit_root}/tmp", mode=0o755, exist_ok=True)
+    os.environ["TMPDIR"] = f"{_m_jit_root}/tmp"
+    os.environ["TEMP"] = f"{_m_jit_root}/tmp"
+    os.environ["TMP"] = f"{_m_jit_root}/tmp"
+    tempfile.tempdir = f"{_m_jit_root}/tmp"
+    _m_created = True
+if not (os.environ.get("TORCHINDUCTOR_CACHE_DIR") or "").startswith("/tmp/"):
+    os.makedirs(f"{_m_jit_root}/inductor", mode=0o755, exist_ok=True)
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_m_jit_root}/inductor"
+    _m_created = True
+if not (os.environ.get("TORCH_EXTENSIONS_DIR") or "").startswith("/tmp/"):
+    os.makedirs(f"{_m_jit_root}/torch_ext", mode=0o755, exist_ok=True)
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_m_jit_root}/torch_ext"
+    _m_created = True
+if not os.environ.get("TRITON_CACHE_DIR"):
+    os.makedirs(f"{_m_jit_root}/triton", mode=0o755, exist_ok=True)
+    os.environ["TRITON_CACHE_DIR"] = f"{_m_jit_root}/triton"
+    _m_created = True
+if _m_created:
+    atexit.register(shutil.rmtree, _m_jit_root, True)
 
 import numpy as np
 import torch

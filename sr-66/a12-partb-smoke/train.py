@@ -20,23 +20,25 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 from __future__ import annotations
 
 import atexit
+import hashlib
 import os
 import shutil
 import tempfile
 
+_orig_judge_triton_cache = os.environ.get("TRITON_CACHE_DIR") or ""
 _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
 _shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
 os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
 for _jit_sub in ("triton", "inductor", "torch_ext"):
     os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
-# Force TMPDIR / TORCHINDUCTOR_CACHE_DIR / TORCH_EXTENSIONS_DIR onto /tmp (exec-enabled)
-# so 1.2B TorchInductor CxxBuild never hits EPERM on noexec judge mounts, while keeping
-# judge TRITON_CACHE_DIR via setdefault so prewarmed .cubins are shared with nanotb.score.
+# Force TMPDIR / TORCHINDUCTOR_CACHE_DIR / TORCH_EXTENSIONS_DIR / per-rank TRITON_CACHE_DIR onto
+# local /tmp during training (0 8-rank fuse-overlayfs races), then single-writer publish prewarmed
+# .cubins + launcher .so entries into _orig_judge_triton_cache in save_submission_checkpoint.
 os.environ["TMPDIR"] = _shared_tmp
 os.environ["TEMP"] = _shared_tmp
 os.environ["TMP"] = _shared_tmp
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
 os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -105,7 +107,7 @@ def parse():
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--mtp_cap", type=int, default=3072)
-    ap.add_argument("--log_every", type=int, default=50)
+    ap.add_argument("--log_every", type=int, default=25)
     ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)
     ap.add_argument(
@@ -207,6 +209,13 @@ class InklingLoader:
 
     def stop(self):
         self._stop.set()
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+        if self._thr.is_alive():
+            self._thr.join(timeout=2.0)
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -325,6 +334,66 @@ def compute_aux_schedules(t_frac: float, has_conj_vocab: bool, use_mtp: bool, an
     return af_dead, af_src, w6_cur, w7_cur, beta_conj, lam2, lam3, head_drop
 
 
+def _publish_prewarm_triton_cache(src_dirs: list[str], dst_dir: str) -> int:
+    if not dst_dir:
+        return 0
+    dst_abs = os.path.abspath(dst_dir)
+    if any(os.path.abspath(s) == dst_abs for s in src_dirs if s):
+        return 0
+    os.makedirs(dst_abs, mode=0o755, exist_ok=True)
+    pid = os.getpid()
+    published = 0
+    for sdir in src_dirs:
+        if not sdir or not os.path.isdir(sdir) or os.path.abspath(sdir) == dst_abs:
+            continue
+        for key in os.listdir(sdir):
+            src_kdir = os.path.join(sdir, key)
+            if not os.path.isdir(src_kdir):
+                continue
+            try:
+                entries = os.listdir(src_kdir)
+            except OSError:
+                continue
+            dst_kdir = os.path.join(dst_abs, key)
+            os.makedirs(dst_kdir, mode=0o755, exist_ok=True)
+            grp_files = []
+            copied_any = False
+            for fn in entries:
+                if fn == "lock" or fn.startswith("tmp.pid_"):
+                    continue
+                if fn.startswith("__grp__"):
+                    grp_files.append(fn)
+                    continue
+                src_f = os.path.join(src_kdir, fn)
+                dst_f = os.path.join(dst_kdir, fn)
+                if os.path.isfile(src_f) and not os.path.exists(dst_f):
+                    tmp_f = f"{dst_f}.pw_{pid}"
+                    shutil.copyfile(src_f, tmp_f)
+                    os.replace(tmp_f, dst_f)
+                    copied_any = True
+            for fn in grp_files:
+                src_f = os.path.join(src_kdir, fn)
+                dst_f = os.path.join(dst_kdir, fn)
+                if not os.path.isfile(src_f) or os.path.exists(dst_f):
+                    continue
+                with open(src_f, "r", encoding="utf-8") as f:
+                    grp = json.load(f)
+                cpaths = grp.get("child_paths")
+                if isinstance(cpaths, dict):
+                    grp["child_paths"] = {
+                        c: os.path.join(dst_kdir, os.path.basename(p))
+                        for c, p in cpaths.items()
+                    }
+                tmp_f = f"{dst_f}.pw_{pid}"
+                with open(tmp_f, "w", encoding="utf-8") as f:
+                    json.dump(grp, f)
+                os.replace(tmp_f, dst_f)
+                copied_any = True
+            if copied_any:
+                published += 1
+    return published
+
+
 def save_submission_checkpoint(
     out_dir: str,
     rank: int,
@@ -332,9 +401,14 @@ def save_submission_checkpoint(
     opt: OZ.ShardedInklingMuonH,
     mcfg: dict,
     meta_dict: dict,
+    model: M.Inkling2Mini | None = None,
+    device: torch.device | None = None,
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    pw_tag = hashlib.sha256(os.path.abspath(out_dir).encode("utf-8")).hexdigest()[:12]
+    pw_root = f"/tmp/nanotb_a12b_pw_{os.getuid()}_{pw_tag}"
+    pw_rank_dir = f"{pw_root}/r{rank}"
     local_err = 0
     if rank == 0:
         try:
@@ -351,32 +425,89 @@ def save_submission_checkpoint(
             with open(tmp_cfg, "w", encoding="utf-8") as f:
                 json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
             os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
-            if world == 1 and torch.cuda.is_available():
-                import a12_infer_attn
-                a12_infer_attn.prewarm_scorer_attn_kernels(
-                    cfg_export, rank, world, torch.device("cuda", int(os.environ.get("LOCAL_RANK", 0)))
-                )
+            if device is not None and device.type == "cuda":
+                os.makedirs(pw_rank_dir, mode=0o755, exist_ok=True)
+                prev_tcd = os.environ.get("TRITON_CACHE_DIR", "")
+                os.environ["TRITON_CACHE_DIR"] = pw_rank_dir
+                try:
+                    import a12_infer_attn
+                    if world == 1:
+                        a12_infer_attn.prewarm_scorer_attn_kernels(cfg_export, rank, world, device)
+                    else:
+                        _tail = 1 if (model is not None and world >= 4) else 0
+                        a12_infer_attn.prewarm_scorer_attn_kernels(
+                            cfg_export, rank, world, device, reserve_tail_ranks=_tail, include_rank0=True
+                        )
+                finally:
+                    os.environ["TRITON_CACHE_DIR"] = prev_tcd
         except Exception:  # noqa: BLE001
             import traceback
             traceback.print_exc()
             local_err = 1
-    elif torch.cuda.is_available():
+    elif device is not None and device.type == "cuda":
+        os.makedirs(pw_rank_dir, mode=0o755, exist_ok=True)
+        prev_tcd = os.environ.get("TRITON_CACHE_DIR", "")
+        os.environ["TRITON_CACHE_DIR"] = pw_rank_dir
         try:
             import a12_infer_attn
+            _tail = 1 if (model is not None and world >= 4) else 0
             a12_infer_attn.prewarm_scorer_attn_kernels(
-                mcfg, rank, world, torch.device("cuda", int(os.environ.get("LOCAL_RANK", 0)))
+                mcfg, rank, world, device, reserve_tail_ranks=_tail, include_rank0=True
             )
+            if model is not None and ((world >= 4 and rank == world - 1) or (world < 4 and rank == 1)):
+                was_tr = model.training
+                saved_sr = getattr(model, "surface_rows", None)
+                model.eval()
+                try:
+                    model.surface_rows = None
+                    eos_id = int(mcfg.get("eos_id", 32758))
+                    with torch.inference_mode():
+                        for _tw in (32, 33, 512, 513):
+                            _ids = torch.ones((1, _tw), dtype=torch.long, device=device)
+                            _ids[0, 7] = eos_id
+                            _cu = torch.tensor([0, 8, _tw], dtype=torch.int32, device=device)
+                            _ = model.hidden(_ids.reshape(-1), _cu, _tw)
+                    torch.cuda.synchronize(device)
+                finally:
+                    model.surface_rows = saved_sr
+                    if was_tr:
+                        model.train()
         except Exception:  # noqa: BLE001
             import traceback
             traceback.print_exc()
             local_err = 1
+        finally:
+            os.environ["TRITON_CACHE_DIR"] = prev_tcd
     if world > 1:
-        err_dev = torch.device("cuda", int(os.environ.get("LOCAL_RANK", 0))) if torch.cuda.is_available() else torch.device("cpu")
+        err_dev = device if (device is not None and device.type == "cuda") else torch.device("cpu")
         err_t = torch.tensor([local_err], dtype=torch.int32, device=err_dev)
         dist.all_reduce(err_t, op=dist.ReduceOp.MAX)
         local_err = int(err_t.item())
     if local_err != 0:
+        if rank == 0:
+            shutil.rmtree(pw_root, ignore_errors=True)
         raise RuntimeError("save_submission_checkpoint / prewarm_scorer_attn_kernels failed")
+    pub_err = 0
+    if rank == 0:
+        try:
+            if _orig_judge_triton_cache:
+                _publish_prewarm_triton_cache(
+                    [f"{pw_root}/r{r}" for r in range(world)] + [f"{_jit_root}/triton"],
+                    _orig_judge_triton_cache,
+                )
+        except Exception:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            pub_err = 1
+        finally:
+            shutil.rmtree(pw_root, ignore_errors=True)
+    if world > 1:
+        err_dev = device if (device is not None and device.type == "cuda") else torch.device("cpu")
+        pe_t = torch.tensor([pub_err], dtype=torch.int32, device=err_dev)
+        dist.all_reduce(pe_t, op=dist.ReduceOp.MAX)
+        pub_err = int(pe_t.item())
+    if pub_err != 0:
+        raise RuntimeError("_publish_prewarm_triton_cache failed")
 
 
 def main():
@@ -783,7 +914,7 @@ def main():
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
         if is_smoke_lane:
-            hard_wall_s = 460.0
+            hard_wall_s = 395.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
         else:
@@ -840,6 +971,8 @@ def main():
         n_log = 0
 
         run_limit = min(total_steps, int(args.max_steps)) if int(args.max_steps) > 0 else total_steps
+        if is_smoke_lane:
+            run_limit = min(run_limit, 40)
         while step < run_limit:
             ids_bl, cats_bl = loader.next(device)
             clock.start()
@@ -914,12 +1047,16 @@ def main():
             "kernel_set": kernel_set,
             "ctok_path": os.path.basename(ctok_path),
         }
-        save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
+        save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end, model=model, device=device)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         if loader is not None:
             loader.stop()
             loader = None
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
