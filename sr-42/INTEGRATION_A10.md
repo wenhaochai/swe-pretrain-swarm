@@ -5,14 +5,16 @@ From `origin/sr-42/kernel-a10-selective-ckpt` (`sr-42/a10_wave3_prod/`):
 - **`inkling_ckpt.py`** — replaces stock `inkling_ckpt.py` (100% backwards-compatible `patch(M)`, `split_block`, `legacy_split_block`, `dispatch_block`; leaves `130M`, `300M`, `520M` (`checkpoint_loop=False`) completely untouched; automatically falls back to `legacy_split` when `M.ACTIVE_KERNEL_SET == "v2_base"`).
 - **`sr43_sac_ckpt.py`** — Wave-3.3 operator-selective activation checkpointing (`sac_full`, `sac_mm`, `sac_post`, `mlp_only`) with zero `_torch_ckpt` overhead (`_SacSconvScaleFn`, `_SacSconvScaleAddFn`, `_SacMlpTailFn`) and calibrated cross-area HBM knapsack planner (`auto_select_sac_plan`).
 
-## 2. One-Line Wiring in `train.py`
+## 2. One-Line Wiring in `train.py` (Preserving All Prior Ladder Kernel Sets)
 Right after `inkling_ckpt.patch(M)` (and optional `inkling_static_sconv.select_bwd_impl(...)`):
 ```python
 import sr43_sac_ckpt
 sr43_sac_ckpt.install(inkling_ckpt, compile_helpers=bool(args.compile and device.type == "cuda"))
 ```
 - **Default mode**: `INKLING_CKPT_MODE="auto"` (`VRAM_UTIL_CAP=0.875` -> `<= 69.26 GiB` on `79.15 GiB` H100, leaving **`> 10.3 GiB` free VRAM**).
-- **Segment-boundary / `v2_base` switch**: Calling `M.configure_kernel_set("v2_base")` (or `inkling_ckpt.set_mode("legacy_split")`) switches instantaneously to `legacy_split` with **zero checkpoint / `state_dict` / optimizer state changes**.
+- **Zero changes to old ladder kernel sets (`v2_base`, `gd_joint_opt`, `gd_g1h128`, `gd_a2`)**:
+  - `inkling_ckpt.set_kernel_set(resolved, legacy_sets={"v2_base", "gd_joint_opt", "gd_g1h128", "gd_a2"})` mirrors `inkling_attn_fused.set_kernel_set(resolved)`: any kernel set in `LEGACY_KERNEL_SETS` executes **100% untouched stock `legacy_split_block`** (`_pre_legacy` + `_attn` + `_post_legacy`), while any newer kernel set (e.g. `gd_a10` / `gd_a2_a10`) runs `18/18 sac_full` with **zero checkpoint / `state_dict` / optimizer state changes** across segment boundaries or in-process ABBA switches.
+  - Zero environment / `TMPDIR` / `TRITON_CACHE_DIR` mutations at import in either `inkling_ckpt.py` or `sr43_sac_ckpt.py`, and `0` diff to `model.py`.
 
 ## 3. Live 8xH100 `1.2B` (`18L, 2048, 5696, 16/4, hd=128; B=32, micro=1`) Speed & HBM (`Job 9`, `ok=True`)
 | Mode | `step_ms_med` | Steady Step-3 `ms` | Speedup vs `legacy_split` | `alloc_gb` | `reserved_gb` | `|dLoss_1|` |

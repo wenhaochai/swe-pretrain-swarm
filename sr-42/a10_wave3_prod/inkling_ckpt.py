@@ -26,18 +26,23 @@ from torch.utils.checkpoint import checkpoint as _torch_ckpt
 MODE: str = os.environ.get("INKLING_CKPT_MODE", "auto")
 VRAM_UTIL_CAP: float = float(os.environ.get("INKLING_CKPT_VRAM_CAP", "0.875"))
 FORCE_FP32_MLP: bool = False
+LEGACY_KERNEL_SETS: set[str] = {"v2_base"}
+ACTIVE_KERNEL_SET: str | None = None
 
 STATS = {"split_visits": 0, "direct_visits": 0, "custom_visits": 0}
 LAYER_FNS: dict = {}
 POLICY_FN = None
 _PLAN_CACHE: dict = {}
 _VRAM_CACHE: dict = {}
+_CACHE_RESET_CBS: list = []
 
 
 def register_layer_fn(name: str, fn) -> None:
     """Register a pluggable per-block checkpoint backend `fn(M, blk, hidden_states, normed_blocks, messages, meta)`."""
     LAYER_FNS[str(name)] = fn
     _PLAN_CACHE.clear()
+    for cb in _CACHE_RESET_CBS:
+        cb()
 
 
 def set_policy_fn(fn) -> None:
@@ -45,6 +50,8 @@ def set_policy_fn(fn) -> None:
     global POLICY_FN
     POLICY_FN = fn
     _PLAN_CACHE.clear()
+    for cb in _CACHE_RESET_CBS:
+        cb()
 
 
 def set_mode(mode: str, vram_util_cap: float | None = None) -> None:
@@ -54,6 +61,21 @@ def set_mode(mode: str, vram_util_cap: float | None = None) -> None:
     if vram_util_cap is not None:
         VRAM_UTIL_CAP = float(vram_util_cap)
     _PLAN_CACHE.clear()
+    for cb in _CACHE_RESET_CBS:
+        cb()
+
+
+def set_kernel_set(kernel_set: str | None, *, legacy_sets: set[str] | tuple[str, ...] | None = None) -> str | None:
+    """Mirror `inkling_attn_fused.set_kernel_set`: any kernel set in `LEGACY_KERNEL_SETS` runs
+    untouched stock `legacy_split_block`, while newer kernel sets run `MODE` (`'auto'` -> `sac_full`)."""
+    global ACTIVE_KERNEL_SET, LEGACY_KERNEL_SETS
+    ACTIVE_KERNEL_SET = None if kernel_set is None else str(kernel_set)
+    if legacy_sets is not None:
+        LEGACY_KERNEL_SETS = set(legacy_sets)
+    _PLAN_CACHE.clear()
+    for cb in _CACHE_RESET_CBS:
+        cb()
+    return ACTIVE_KERNEL_SET
 
 
 def reset_stats() -> None:
@@ -461,15 +483,16 @@ def _resolve_plan(M, blk, hidden_states: torch.Tensor, messages) -> tuple[str, .
         return tuple(POLICY_FN(M, blk, hidden_states, messages, L, is_sl))
 
     mode = MODE
-    is_v2_base = (getattr(M, "ACTIVE_KERNEL_SET", "") == "v2_base")
+    ks_cur = ACTIVE_KERNEL_SET if ACTIVE_KERNEL_SET is not None else str(getattr(M, "ACTIVE_KERNEL_SET", ""))
+    is_legacy_ks = ks_cur in LEGACY_KERNEL_SETS
     N = int(hidden_states.shape[0])
     total_vram = _device_total_vram(hidden_states.device) if hidden_states.is_cuda else 0
-    key = (mode, is_v2_base, VRAM_UTIL_CAP, L, is_sl, is_bd, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, n_passes, messages is not None, total_vram)
+    key = (mode, is_legacy_ks, VRAM_UTIL_CAP, L, is_sl, is_bd, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, n_passes, messages is not None, total_vram)
     cached = _PLAN_CACHE.get(key)
     if cached is not None:
         return cached
 
-    if mode == "legacy_split" or (mode in ("auto", "sac_auto") and is_v2_base):
+    if mode == "legacy_split" or (mode in ("auto", "sac_auto") and is_legacy_ks):
         plan = ("legacy_split",) * L
     elif mode == "fused_split":
         plan = ("fused_split",) * L

@@ -346,6 +346,12 @@ def sac_mm_attn_post(attn_out: torch.Tensor, q_in: torch.Tensor, wo_gate: torch.
     return _SacMmAttnPostFn.apply(attn_out, q_in, wo_gate, wo)
 
 
+def _fire_a9_pre_mlp_cb(wg: torch.Tensor) -> None:
+    cb = getattr(wg, "_sr27_pre_mlp_cb", None)
+    if cb is not None:
+        cb()
+
+
 def sac_mm_linear_swiglu(
     h: torch.Tensor,
     wg: torch.Tensor,
@@ -354,9 +360,7 @@ def sac_mm_linear_swiglu(
     gate_cap: float,
     up_cap: float,
 ) -> torch.Tensor:
-    cb = getattr(wg, "_sr27_pre_mlp_cb", None)
-    if cb is not None:
-        cb()
+    _fire_a9_pre_mlp_cb(wg)
     if not torch.is_grad_enabled():
         dt = h.dtype
         gate_dt = F.linear(h, wg.to(dt))
@@ -765,16 +769,19 @@ def _sac_mlp_sac_mm_exec(
     save_sc: bool = False,
     use_ckpt_epilogue: bool = False,
 ) -> torch.Tensor:
+    import inkling_ckpt as IC
+    ks_cur = getattr(IC, "ACTIVE_KERNEL_SET", None)
+    if ks_cur is None:
+        ks_cur = str(getattr(M, "ACTIVE_KERNEL_SET", ""))
+    is_legacy_ks = ks_cur in getattr(IC, "LEGACY_KERNEL_SETS", {"v2_base"})
     a6 = getattr(M, "_A6_MLP", None)
     fn_a6 = (
         (getattr(a6, "mlp_core_sac_mm", None) or getattr(a6, "mlp_core", None))
-        if (a6 is not None and getattr(M, "USE_A6_MLP", True) and getattr(M, "ACTIVE_KERNEL_SET", "") != "v2_base")
+        if (a6 is not None and getattr(M, "USE_A6_MLP", True) and not is_legacy_ks)
         else None
     )
     if fn_a6 is not None:
-        cb = getattr(blk.gate_proj.weight, "_sr27_pre_mlp_cb", None)
-        if cb is not None:
-            cb()
+        _fire_a9_pre_mlp_cb(blk.gate_proj.weight)
         mlp_out = fn_a6(
             m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap
         )
@@ -831,9 +838,15 @@ sac_mm_ns_block = sac_full_block
 def sac_full_attn_pre(M, blk, hidden_states, normed_blocks, messages, meta, mode: str = "sac_mm"):
     """Phase-2 A11 (`sr63_cuda_graphs._full_block_pre`) helper for full-attention layers (`L3, L9, L15`):
     runs uncheckpointed `IC._pre` under `sac_full`/`sac_mm_ns`/`sac_mm`/`mlp_only`/`direct` (zero QKV GEMM replay)
-    and `_torch_ckpt(IC._pre)` under `sac_post`/`fused_split`/`legacy_split`."""
+    and `_torch_ckpt` under `sac_post`/`fused_split`/`legacy_split`."""
     import inkling_ckpt as IC
-    if torch.is_grad_enabled() and mode in ("sac_post", "fused_split", "legacy_split"):
+    if mode == "legacy_split":
+        if torch.is_grad_enabled():
+            return _torch_ckpt(
+                IC._pre_legacy, M, blk, hidden_states, normed_blocks, messages, meta, use_reentrant=False
+            )
+        return IC._pre_legacy(M, blk, hidden_states, normed_blocks, messages, meta)
+    if torch.is_grad_enabled() and mode in ("sac_post", "fused_split"):
         return _torch_ckpt(
             IC._pre, M, blk, hidden_states, normed_blocks, messages, meta,
             use_reentrant=False, preserve_rng_state=False,
@@ -847,8 +860,14 @@ def sac_full_attn_post(
     """Phase-2 A11 (`sr63_cuda_graphs._full_block_post`) helper for full-attention layers (`L3, L9, L15`)
     after dynamic varlen FA3 `_attn` ran between CUDAGraph Super-Segments."""
     import inkling_ckpt as IC
-    if not torch.is_grad_enabled() or mode in ("fused_split", "legacy_split"):
-        if torch.is_grad_enabled() and mode in ("fused_split", "legacy_split"):
+    if mode == "legacy_split":
+        if torch.is_grad_enabled():
+            return _torch_ckpt(
+                IC._post_legacy, M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta, use_reentrant=False
+            )
+        return IC._post_legacy(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta)
+    if not torch.is_grad_enabled() or mode == "fused_split":
+        if torch.is_grad_enabled() and mode == "fused_split":
             return _torch_ckpt(
                 IC._post, M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta,
                 use_reentrant=False, preserve_rng_state=False,
@@ -863,6 +882,7 @@ def sac_full_attn_post(
     )
     m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
     if mode == "mlp_only":
+        _fire_a9_pre_mlp_cb(blk.gate_proj.weight)
         m_f32 = _torch_ckpt(
             M._MLP_POST_NORMED,
             m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
@@ -1048,6 +1068,7 @@ def mlp_only_block(M, blk, hidden_states, normed_blocks, messages, meta):
         M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, save_sc=False
     )
     m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
+    _fire_a9_pre_mlp_cb(blk.gate_proj.weight)
     m_f32 = _torch_ckpt(
         M._MLP_POST_NORMED,
         m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
@@ -1118,6 +1139,9 @@ def sac_ctx_block(M, blk, hidden_states, normed_blocks, messages, meta):
 def _is_cudagraph_active(M) -> bool:
     """Detect active `sr63_cuda_graphs` (`GraphedTrunkEngine`) on checkpointed shapes (`1.2B`) so `sac_auto`
     accounts for the non-shared `torch.cuda.graph_pool_handle()` + static segment I/O surfaces (`~10.25–12.13 GiB`)."""
+    sr63_active = getattr(M, "_SR63_GRAPHED_ACTIVE", None)
+    if sr63_active is not None and not bool(sr63_active):
+        return False
     ckpt_flag = getattr(M, "USE_CUDA_GRAPHS_CKPT", None)
     if ckpt_flag is not None and not bool(ckpt_flag):
         return False
@@ -1320,8 +1344,12 @@ def _sac_policy_fn(IC):
         mode = IC.MODE
         n_passes = int(getattr(blk, "_a10_num_passes", 1))
         I, D = blk.gate_proj.weight.shape
+        ks_cur = getattr(IC, "ACTIVE_KERNEL_SET", None)
+        if ks_cur is None:
+            ks_cur = str(getattr(M, "ACTIVE_KERNEL_SET", ""))
+        is_legacy_ks = ks_cur in getattr(IC, "LEGACY_KERNEL_SETS", {"v2_base"})
 
-        if mode == "legacy_split" or (mode in ("auto", "sac_auto") and getattr(M, "ACTIVE_KERNEL_SET", "") == "v2_base"):
+        if mode == "legacy_split" or (mode in ("auto", "sac_auto") and is_legacy_ks):
             return ("legacy_split",) * L
         if mode == "fused_split":
             return ("fused_split",) * L
@@ -1366,7 +1394,7 @@ def _sac_policy_fn(IC):
             a6 is not None
             and (hasattr(a6, "mlp_core_sac_mm") or hasattr(a6, "mlp_core"))
             and getattr(M, "USE_A6_MLP", True)
-            and getattr(M, "ACTIVE_KERNEL_SET", "") != "v2_base"
+            and not is_legacy_ks
         )
         a6_saves_act = bool(a6_active and not hasattr(a6, "mlp_core_sac_mm") and getattr(a6, "SAVES_ACT", True))
         a6_slab_bytes = (L * 3 * I * D * 2) if (a6_active and hasattr(a6, "refresh_model_mlp_cache")) else 0
@@ -1450,4 +1478,7 @@ def install(inkling_ckpt_mod, compile_helpers: bool = True) -> None:
     inkling_ckpt_mod.register_layer_fn("mlp_only", mlp_only_block)
     inkling_ckpt_mod.register_layer_fn("sac_ctx", sac_ctx_block)
     inkling_ckpt_mod.set_policy_fn(_sac_policy_fn(inkling_ckpt_mod))
+    cbs = getattr(inkling_ckpt_mod, "_CACHE_RESET_CBS", None)
+    if isinstance(cbs, list) and _SAC_PLAN_CACHE.clear not in cbs:
+        cbs.append(_SAC_PLAN_CACHE.clear)
     _SAC_PLAN_CACHE.clear()
