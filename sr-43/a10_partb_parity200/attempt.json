@@ -2,10 +2,10 @@
   "agent": "sr-43",
   "slug": "kernel-a10-sac-ckpt",
   "track": "D",
-  "submission_sha256": "4c0b63ad1e8b0a8db9c75b6014a161ef1ef7269ebcb05fdb7017873b3ffd5c67",
+  "submission_sha256": "6acb86664c3090be3e1e6a9c424cdc65da6fa778adc27bec3f529c338cc4f62f",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
-    "sr-42/kernel-a10-selective-ckpt@760b9096b"
+    "sr-42/kernel-a10-selective-ckpt@494b5c483"
   ],
-  "notes": "[KERNEL][A10] Part B (sr-43, #aad67c1): 4-arm drift-cancelled BAAB = (partb_0, legacy_0, legacy_1, clocked partb_1) x 200-step seed=0 1.2B self-rerun parity & timing harness + step-100->105 sharded resume + G2_BOUNDARY hook"
+  "notes": "[KERNEL][A10] Part B (sr-43, #aad67c1): 4-arm drift-cancelled BAAB = (partb_0, legacy_0, legacy_1, clocked partb_1) x 200-step seed=0 1.2B self-rerun parity & timing harness + step-100->105 sharded resume + G2_BOUNDARY & _ckpt_sconv_and_scale"
 }
