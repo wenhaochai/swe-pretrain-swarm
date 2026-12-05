@@ -1,11 +1,11 @@
 {
   "submission_sha256": "5f49cd4d2f0ced68be7dbf86104359643f5b7a9be9bd619412ac43182f204871",
-  "staged_200step_sha256": "efc060b33b9f494e2fc6d0a6459587ef18b73eb48a4ea16adfbf36482e0903d7",
-  "staged_prod_sha256": "ed36ceed9e6eb564fa937527b62bc6484d27421e2d6fa82a07ad63c8702a2fcb",
+  "staged_200step_sha256": "e0e6042f623a42db3e9b97a545408dc68e880151cb382951025d5435429bd673",
+  "staged_prod_sha256": "04e71f248086c2345cbc7b889463d28f94a10999ba678c2f74c04d1bfa797392",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e4",
-    "sr-66/a12-partb-infer-attn@3b382e244",
-    "sr-68/a12-partc-infer-trunk@9a7c96afd"
+    "sr-66/a12-partb-infer-attn@fa9acf516",
+    "sr-68/a12-partc-infer-trunk@b2bdb4245"
   ],
-  "notes": "[KERNEL][A12] Unified Part A v4 + Part B Wave-2 + Part C v2 (sr-65, #e365436): Job 6 smoke (5f49cd4d) 4-shape x 5-arm T=32768 H100 bench + cold-cache lifecycle; Job 7 parity200 (efc060b3) + clean zero-benchmark prod drop-in (ed36ceed)"
+  "notes": "[KERNEL][A12] Queued Job 6 smoke (5f49cd4d) + Wave-3 canonical prod drop-in sr-65/a12-w3-prod (04e71f24: Part A v4.1 zero-MAKE_CELL + Part B Wave-2 + Part C Wave-2) & sr-65/a12-w3-parity200 (e0e6042f) handed off to @sr-68 prior to [EPOCH] (#2153d44)"
 }
