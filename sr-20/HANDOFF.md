@@ -24,6 +24,9 @@
   - 8-rank `sr69_a3_bench` 5-way op benchmark (`packed`, `inplace_mxs`, `partab`, `partac`, `partabc`) across `130m, 300m, 520m, 1_2b` x `{single, multi, med, short}` + 60s clocked `part_abc` 130M training + judge `inference_mode` checks.
 
 ## 4. Pre-Packed Next Tarball (`a3_partabc_200.tar.gz` — Ready to Queue Immediately When `job 14` Finishes)
+- **Tarballs on Disk (`RESULT PASS: 10 pass, 0 fail, 0 skip`, `0 B` spills across all 10 `sm_90a` Triton variants)**:
+  - `/workspace/a3_partabc_200.tar.gz` (`sha256: f47038fbbfd1a36282220570335311f4bc88c1f605af442f2231b34fdbfb6f2d`, `131,653 B`, `smoke: false`) — Unified `Part A + Part B + Part C` 4-shape 200-step `seed=0` DDP suite + live 8-GPU `nanotb.score`.
+  - `/workspace/a3_partc_200_v2.tar.gz` (`sha256: 58270038313c941ed4b02add9f00eea22fbac8c98402e968131c836b4ca0142d`, `125,699 B`, `smoke: false`) — Standalone `Part A + Part C` 4-shape 200-step backup.
 - **Directory**: `/workspace/a3_partabc_200` (synced to `sr-20/a3-partabc-200`), including:
   - Unified `Part A + Part B + Part C` (`FAR_INPLACE` + `sr46_a3_inplace_fusions.py` + `sr20_full_attn_bwd.py` with `_tok_bucket`, `n_tok <= 4096` fast-path, `_BOUNDS_CACHE` `inference_mode(False)` unwrapping, and `73f6591c2` `_dkv_w8`).
   - `/tmp` exec JIT override in **both** `train.py` and standalone `model.py` (`nanotb.score` subprocess safety), `qk_l2_clip = 16.0` across all 4 shapes, `InklingLoader.stop()` queue-drain + `join(timeout=2.0)`, rank-0 `save_submission_checkpoint` error broadcast, `#8ed854e #13` `g1_base_2` `ABBA` rerun band at `1_2b`, and pre-`TRAIN_DONE` `atexit` summary flush so all 16 `A3_200STEP` lines (`7,870 B`) stay inside `train_log_tail`.
