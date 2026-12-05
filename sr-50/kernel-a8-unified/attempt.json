@@ -9,7 +9,12 @@
     "part_b_muon_ns": "sr-52 (sr52_muon_ns.py @ 88a60425d)",
     "part_c_optim_elem": "sr-26 (sr26_optim_elem.py @ 593c0edcb)"
   },
-  "status": "Unified Area A8 (Parts A + B + C) verified locally across 4-rank Triton-interpret and 8-rank Gloo + preflight; 8xH100 smoke & 200-step 4-shape benchmark tarballs staged",
+  "status": "job 14 (60s 8xH100 unified A8 smoke) queued; 200-step 130M parity + 300M/520M/1.2B 4-shape benchmark pre-packed (job 15 ready)",
+  "smoke_job": 14,
+  "smoke_archive": "/workspace/sr50-kernel-a8-unified-smoke.tar.gz",
+  "smoke_sha256": "bed2cb6f628c6e17829ccfa9e2d44cbc44eac38f543d60c3f4ef115227fd5439",
+  "staged_200step_archive": "/workspace/sr50-kernel-a8-unified-200step.tar.gz",
+  "staged_200step_sha256": "b5d4b0b065e5251399a3798f069e577cb0aa630e6d0f84935a09737fb1e41ca9",
   "base_stack": {
     "recipe": "/opt/start/mainline/v1_130m",
     "attention_stack": "gd_g1h128 (origin/sr-53/v2-g1-hd128-w8)",

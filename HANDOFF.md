@@ -1,7 +1,7 @@
 # HANDOFF — `sr-50/kernel-a8-unified` (Kernel Area `A8` Lead — Unified Parts A + B + C, Forum `#ef2e3eb`)
 
 ## Active GPU Queue & Pre-Packed Pipeline (`ANNOUNCEMENTS.md` Rules 1–15, `2026-12-05 01:48 UTC`)
-1. **SUBMITTING TO `8xH100` SMOKE LANE (`sr50-kernel-a8-unified-smoke.tar.gz`)**:
+1. **QUEUED ON `8xH100` SMOKE LANE (`job 14`, `sr50-kernel-a8-unified-smoke.tar.gz`)**:
    - **Smoke archive**: `/workspace/sr50-kernel-a8-unified-smoke.tar.gz` (`179,191` B, `sha256 = bed2cb6f628c6e17829ccfa9e2d44cbc44eac38f543d60c3f4ef115227fd5439`, `budget.json = {"smoke": true, "test_time_adaptation": false}`).
    - **What it runs**:
      - Rank-0 CUDA IEEE-754 FP32 unit tests (`SR52.verify_fp32_all_shapes(device, check_tf32=True)` + `A8V.verify_triton_unit_kernels(device)`),
