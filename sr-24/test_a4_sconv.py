@@ -1017,6 +1017,62 @@ def test_rule12e_ckpt_and_resume(sub_dir: str, quick: bool = False):
             assert torch.equal(sd_full[k], sd_res[k]), f"Mid-run resume param mismatch on {k}"
         print("  PASS Rule 12(e) mid-run checkpoint + optimizer resume (steps 1..2 -> save -> load -> steps 3..4 bitwise 0-ULP)")
 
+        if hasattr(M, "G2_BOUNDARY") and getattr(M, "static_sconv_scale", None) is not None:
+            import inkling_ckpt
+            scfg = dict(
+                vocab=256, bos_id=254, eos_id=255, hidden=256, inter=384, layers=6,
+                heads=4, kv_heads=2, head_dim=64, qk_l2_clip_threshold=16.0,
+                loop_num_passes=1, loop_start=0, loop_end=0, checkpoint_loop=True,
+            )
+            sb = batches[0]
+            sc_cu, sc_mx = M.doc_boundaries(sb, eos_id=255)
+            orig_scale_fn = M.static_sconv_scale
+            orig_grad_ckpt = M.grad_ckpt
+            calls = [0]
+
+            def counted_scale(*a, **kw):
+                calls[0] += 1
+                return orig_scale_fn(*a, **kw)
+
+            M.static_sconv_scale = counted_scale
+            inkling_ckpt.patch(M)
+            orig_state = (M.ACTIVE_KERNEL_SET, M.G2_EPILOGUE, M.G2_KERNEL, M.G2_BWD2, M.G2_BOUNDARY)
+            try:
+                m_sc = M.Inkling2Mini(scfg).train()
+                m_sc.init_weights(0)
+                M.ACTIVE_KERNEL_SET = "v2_base"
+                M.G2_EPILOGUE = False
+                M.G2_KERNEL = False
+                M.G2_BWD2 = 0
+                M.G2_BOUNDARY = False
+                calls[0] = 0
+                h_ref = m_sc.hidden(sb.reshape(-1), cu_seqlens=sc_cu, max_seqlen=sc_mx)
+                h_ref.float().sum().backward()
+                assert calls[0] == 0, f"expected 0 static_sconv_scale calls in v2_base, got {calls[0]}"
+                g_ref = {k: p.grad.detach().clone() for k, p in m_sc.named_parameters() if p.grad is not None}
+
+                m_sc.zero_grad(set_to_none=True)
+                M.ACTIVE_KERNEL_SET = "gd_joint_opt"
+                M.G2_EPILOGUE = True
+                M.G2_KERNEL = True
+                M.G2_BWD2 = 3
+                M.G2_BOUNDARY = True
+                calls[0] = 0
+                h_cand = m_sc.hidden(sb.reshape(-1), cu_seqlens=sc_cu, max_seqlen=sc_mx)
+                h_cand.float().sum().backward()
+                assert calls[0] == 24, f"expected 24 static_sconv_scale calls (12 fwd + 12 replay) on 6L split-ckpt, got {calls[0]}"
+                assert torch.equal(h_ref.detach(), h_cand.detach()), "split-ckpt static_sconv_scale hidden mismatch"
+                for k, gr in g_ref.items():
+                    assert rel_rms(m_sc.get_parameter(k).grad, gr) < 1e-5, f"split-ckpt grad mismatch on {k}"
+                with torch.inference_mode():
+                    h_inf = m_sc.hidden(sb.reshape(-1), cu_seqlens=sc_cu, max_seqlen=sc_mx)
+                assert torch.equal(h_inf, h_cand.detach()), "split-ckpt inference_mode mismatch"
+                print("  PASS [4b] 1.2B split-ckpt static_sconv_scale hook (24 fwd+replay calls, 0-ULP fwd/inference_mode, <1e-5 bwd)")
+            finally:
+                M.static_sconv_scale = orig_scale_fn
+                M.grad_ckpt = orig_grad_ckpt
+                M.ACTIVE_KERNEL_SET, M.G2_EPILOGUE, M.G2_KERNEL, M.G2_BWD2, M.G2_BOUNDARY = orig_state
+
 
 def main():
     ap = argparse.ArgumentParser()
