@@ -704,7 +704,7 @@ def _try_hook_sr63_cuda_graphs() -> bool:
                     if p.grad is not gv:
                         p.grad = gv
                 z1 = getattr(opt, "zero1_adam", None)
-                if z1 is not None:
+                if getattr(opt, "use_zero1_adam", True) and z1 is not None:
                     z1.zero_grads()
                 elif getattr(opt, "adam_flat_buf", None) is not None:
                     opt.adam_flat_buf.zero_()
@@ -1962,7 +1962,7 @@ class SR27AsyncAllGatherEngine:
 
         if aux_ar_work is not None:
             aux_ar_work.wait()
-        if zero1_adam_stepped or (opt.zero1_adam is not None):
+        if zero1_adam_stepped:
             opt.zero1_adam.wait_all_gather()
             _bump_param_versions(opt.adam_params)
         else:
