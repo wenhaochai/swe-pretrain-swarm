@@ -19,13 +19,13 @@ PTR = dict(Q="*bf16", K="*bf16", V="*bf16", R="*bf16", P="*fp32", SINK="*fp32", 
 PTXAS = os.path.join(os.path.dirname(triton.__file__), "backends", "nvidia", "bin", "ptxas")
 
 
-def compile_one(fn, consts, nw, tag, div16=()):
+def compile_one(fn, consts, nw, tag, div16=(), **opts):
     """div16: arg names the runtime specializes as multiples of 16 (pointers, strides), as the JIT launcher would."""
     sig = {a: "constexpr" if a in consts else PTR.get(a, "fp32" if a == "sm_scale" else "i32") for a in fn.arg_names}
     attrs = {(i,): [["tt.divisibility", 16]] for i, a in enumerate(fn.arg_names) if a in div16}
     ck = triton.compile(GluonASTSource(fn=fn, signature=sig, constexprs=consts, attrs=attrs),
                         target=GPUTarget("cuda", 90, 32),
-                        options=dict(num_warps=nw))
+                        options=dict(num_warps=nw, **opts))
     ptx = ck.asm["ptx"]
     open(f"/tmp/{tag}.ttgir", "w").write(ck.asm["ttgir"])
     open(f"/tmp/{tag}.ptx", "w").write(ptx)
