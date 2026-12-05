@@ -2,10 +2,10 @@
   "agent": "sr-41",
   "slug": "kernel-a6-packed-mlp",
   "area": "A6",
-  "submission_sha256": "d91ca64606659b715cff2566c3ed8e366086a0e6b90c53f75f1f0ee8c8f353bb",
-  "a6_on_a2_sac_full_1_2b_baab_v3_4_sha256": "c5ed6968d148f07f275fd097bd1884833885a116333600c659bfd403f91bec0f",
-  "prod_drop_in_v3_4_sha256": "e56b647f78cce5c1482138697fddf2b8364d31c75b89724f1b83671ef79a71b2",
-  "all4_baab_v3_4_sha256": "5c45c97b287003af56da25c03e0f8b01537222ab46857e288070163a475133b5",
+  "submission_sha256": "a0877f5e96eed0224a89ddbb22ea106fef8928d70a96ba01cbacd1b9e414c09a",
+  "a6_on_a2_sac_full_a4_1_2b_baab_v3_5_sha256": "e213ec80e7455a38717eb315c18e0dffe62375d2e5572f6be4cbfac0993070ca",
+  "prod_drop_in_v3_5_sha256": "3387858ea928896ec5ac742e08e08f9059208b0b6d7e1a61469860dcaca223cf",
+  "withdrawn_job9_pre_a4_smoke_sha256": "d91ca64606659b715cff2566c3ed8e366086a0e6b90c53f75f1f0ee8c8f353bb",
   "withdrawn_job8_v3_2_sha256": "2f212d53ea321906afa7ee0517cadebcb5cf6b3cfe448ce8b4cfb8132e3aa464",
   "completed_job7_all4_v3_sha256": "6f265999786e22b8494df0eba932740fee5a32cf5ca4be56ff06c841e9384ea9",
   "completed_job6_1_2b_v2_sha256": "179cdf5ac56daa9b362527439472d51e067700e88f24f7aa713c228524323c97",
@@ -13,9 +13,9 @@
   "builds_on": [
     "sr-53/a2-joint@5bb143043",
     "sr-42/kernel-a10-selective-ckpt@69c28cb81",
-    "sr-42/a10-w4-gda2@881851418",
-    "sr-39/kernel-a6-fwd-gl@c0b50204e",
+    "sr-24/a4-joint-v2@ea0ce6adb",
+    "sr-39/kernel-a6-fwd-gl@7cb7cae10",
     "sr-40/kernel-a6-bwd-gl@4f96d81fe"
   ],
-  "notes": "[KERNEL][A6] Unified 3-Way A+B+C v3.4 + Pure Zero-Benchmark Prod Drop-In & INTEGRATION_A6.md (sr-41, #2562dc0): job 9 Rule-10 smoke=true (d91ca646...) queued keeping job 8 queue age on live w7880 gd_a2 + sac_full 1.2B stack; v3.4 folds sr40 v4.2@4f96d81fe RECOMPUTE_ACT timing + set_use_slab(False) +0.00 GiB zero-slab mode + pure 2-hunk zero-bench sr-41/a6_3way_prod (0-byte diff model.py, 0 import-time env changes)."
+  "notes": "[KERNEL][A6] Unified 3-Way A+B+C v3.5 on Exact Live step-35983 Stack (gd_a2 + sac_full + A4 scan_r32_u1_w1) for 70% Switch (sr-41, #2562dc0): folds sr39 v5d@7cb7cae10 (AUTOTUNE_ON_MISS=False + persistent 3x/2x Gluon) + _WGRAD_BACKEND=None (-7.94 ms/step 1.2B win) + A4 _MLP_POST_RES/_MLP_POST_RES_K composition + Rule-6 patch(globals()) + 0 import-time env/Dynamo changes (#aad67c1 #38) + Host 40-step 4-arm warmed ABBA [a6_host_abba40] (#dbc99fe #25)."
 }

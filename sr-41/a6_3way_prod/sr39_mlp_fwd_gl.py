@@ -74,6 +74,17 @@ FORCE_BACKEND: str = ""  # optional override for unit testing ("", "cublas_act",
 _FWD_STATE: dict[tuple, tuple[str, object]] = {}
 _FWD_REPORT: list[str] = []
 FWD_IMPL: dict[tuple[int, int, int, bool, bool], str] = {}
+AUTOTUNE_ON_MISS: bool = False
+DEFAULT_FWD_IMPL: dict[tuple[int, int, bool, bool], str] = {
+    (512, 576, True, True): "cublas_packed_act",
+    (512, 576, False, True): "cublas_packed_act",
+    (768, 2688, True, True): "cublas_packed_act",
+    (768, 2688, False, True): "cublas_packed_act",
+    (1024, 3328, True, True): "cublas_packed_act",
+    (1024, 3328, False, True): "cublas_packed_act",
+    (2048, 5696, True, True): "cublas_packed_act",
+    (2048, 5696, False, True): "cublas_packed_act",
+}
 _EXT_SWICAP_PACKED_FWD = None  # optional `sr41_mlp_packed.softcap_swiglu_fwd` (`v4.b32` 128-bit PTX)
 _GL_LAYOUT_CACHE: dict[tuple[int, int], object] = {}
 
@@ -95,12 +106,15 @@ _GL_CANDIDATES: tuple[tuple[str, int, int, int, int, int, int, int], ...] = (
 )
 
 # Persistent SM90 Hopper Gluon Dual-TMA-Slice + Full-Width Async `wgmma` + All-TMA Epilogue candidates:
-# `gl_pers2x_128x64_s3_w8` uses `97` regs & `96.02 KiB` SMEM (`0 B` spill) -> `2 * NUM_SMS = 264` co-resident
-# persistent CTAs (`2 CTAs/SM` = `16 warps/SM`), overlapping CTA A's `tanh`/`exp` + TMA store epilogue with
-# CTA B's Tensor Core `wgmma.m64n128k16` on the same SM while eliminating wave quantization!
+# - `gl_pers3x_64x64_s3_w4`: `90` regs & `72.02 KiB` SMEM (`0 B` spill) -> `3 * NUM_SMS = 396` co-resident CTAs (`3 CTAs/SM`)
+# - `gl_pers2x_128x64_s3_w8`: `97` regs & `96.02 KiB` SMEM (`0 B` spill) -> `2 * NUM_SMS = 264` co-resident CTAs (`2 CTAs/SM`)
+# - `gl_pers2x_64x128_s2_w4`: `154` regs & `80.02 KiB` SMEM (`0 B` spill) -> `2 * NUM_SMS = 264` CTAs with max-width `wgmma.m64n256k16`
 # Tuple layout: (name, BM, BN_HALF, BK, NW, STAGES, SUB, GROUP_M, occ_mult)
 _GL_PERS_CANDIDATES: tuple[tuple[str, int, int, int, int, int, int, int, int], ...] = (
+    ("gl_pers3x_64x64_s3_w4", 64, 64, 64, 4, 3, 2, 8, 3),
     ("gl_pers2x_128x64_s3_w8", 128, 64, 64, 8, 3, 2, 8, 2),
+    ("gl_pers2x_64x64_s4_w4", 64, 64, 64, 4, 4, 2, 8, 2),
+    ("gl_pers2x_64x128_s2_w4", 64, 128, 64, 4, 2, 4, 8, 2),
     ("gl_pers1x_128x64_s4_w8", 128, 64, 64, 8, 4, 2, 8, 1),
     ("gl_pers1x_128x128_s3_w8", 128, 128, 64, 8, 3, 4, 8, 1),
 )
@@ -1184,6 +1198,15 @@ def _pick_fwd(
 
     if not FORCE_BACKEND:
         pre_name = FWD_IMPL.get((n_bkt, int(D), int(I), bool(save_gu), bool(has_packed)))
+        if pre_name is None and not AUTOTUNE_ON_MISS:
+            pre_name = DEFAULT_FWD_IMPL.get((int(D), int(I), bool(save_gu), bool(has_packed)))
+            if pre_name is None:
+                if has_packed:
+                    pre_name = "cublas_packed_act"
+                elif _HAS_GLUON and D >= 192 and (D % 64) == 0 and n_bkt >= 512:
+                    pre_name = "gl_pers2x_128x64_s3_w8" if n_bkt >= 1024 else "gl_64x64_s3_w4"
+                else:
+                    pre_name = "cublas_act"
         if pre_name is not None:
             pre_fn = _make_cand_fn(pre_name)
             if pre_fn is not None:

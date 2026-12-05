@@ -30,37 +30,11 @@ polynomial approximation, unchanged ``state_dict()`` keys, ``inference_mode`` sa
 
 from __future__ import annotations
 
-import atexit
 import contextlib
 import os
-import shutil
 import sys
-import tempfile
 import weakref
 from typing import Callable, Optional
-
-# Guard standalone imports (e.g. judge scorer loading model.py directly) ONLY when TMPDIR is mounted noexec;
-# leaves /tmp, /dev/shm (A11 persistent cache), and host ladder environments 100% untouched at import.
-def _is_dir_noexec(d: str) -> bool:
-    if not d or not os.path.isdir(d):
-        return False
-    try:
-        return bool(os.statvfs(d).f_flag & getattr(os, "ST_NOEXEC", 0))
-    except OSError:
-        return False
-
-
-if os.path.isdir("/tmp") and _is_dir_noexec(os.environ.get("TMPDIR", "")):
-    _sr41_jit = f"/tmp/nanotb_sr41_{os.getuid()}_{os.getpid()}_r{os.environ.get('LOCAL_RANK', '0')}"
-    os.makedirs(f"{_sr41_jit}/tmp", mode=0o755, exist_ok=True)
-    os.makedirs(f"{_sr41_jit}/triton", mode=0o755, exist_ok=True)
-    atexit.register(shutil.rmtree, _sr41_jit, True)
-    os.environ["TMPDIR"] = f"{_sr41_jit}/tmp"
-    os.environ["TEMP"] = f"{_sr41_jit}/tmp"
-    os.environ["TMP"] = f"{_sr41_jit}/tmp"
-    tempfile.tempdir = f"{_sr41_jit}/tmp"
-    if _is_dir_noexec(os.environ.get("TRITON_CACHE_DIR", "")) or not os.environ.get("TRITON_CACHE_DIR", ""):
-        os.environ["TRITON_CACHE_DIR"] = f"{_sr41_jit}/triton"
 
 import torch
 import torch.nn.functional as F
@@ -985,6 +959,8 @@ def _(
 
 def _mlp_core_setup_context(ctx, inputs, output):
     h_2d, wg, wu, wd, gate_cap, up_cap, _need_saved, _save_act = inputs
+    if not _need_saved:
+        return
     _out, gu, act = output
     ctx.gate_cap = float(gate_cap)
     ctx.up_cap = float(up_cap)
@@ -1233,14 +1209,32 @@ def set_kernel_set(resolved: str, legacy_sets=None, model_mod=None) -> None:
             mod.set_a6_mlp_enabled(enable)
 
 
+class _DictModProxy:
+    """Attribute proxy over a module ``globals()`` dict so ``patch(globals())`` works without ``sys.modules[__name__]``."""
+
+    def __init__(self, g: dict):
+        object.__setattr__(self, "_g", g)
+
+    def __getattr__(self, name: str):
+        g = object.__getattribute__(self, "_g")
+        if name in g:
+            return g[name]
+        raise AttributeError(name)
+
+    def __setattr__(self, name: str, val) -> None:
+        object.__getattribute__(self, "_g")[name] = val
+
+
 def patch(
     M,
     enable_part_a: Optional[bool] = None,
     enable_part_b: Optional[bool] = None,
 ):
-    """Idempotently patch stock ``model.py`` (``M``) with the 3-way Area A6 MLP stack
+    """Idempotently patch stock ``model.py`` (``M`` or ``globals()``) with the 3-way Area A6 MLP stack
     (``sr39_mlp_fwd_gl`` + ``sr40_mlp_bwd_gl`` + ``sr41_mlp_packed``) without modifying ``model.py`` on disk.
     """
+    if isinstance(M, dict):
+        M = _DictModProxy(M)
     if getattr(M, "_sr41_a6_patched", False):
         return M
 
@@ -1265,7 +1259,7 @@ def patch(
         try:
             import sr40_mlp_bwd_gl as _sr40_mod
             _sr40_mod.register_into(_a6_mod)
-            if (
+            if os.environ.get("SR40_ENABLE_WGRAD_GL") != "1" or (
                 not hasattr(_sr40_mod, "_wgrad_fp32_tma_op")
                 and os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1"
             ):
@@ -1301,10 +1295,12 @@ def patch(
         _configure_kernel_set_a6._sr41_a6_wrapped = True
         M.configure_kernel_set = _configure_kernel_set_a6
 
-    # If model.py was NOT pre-patched on disk, install _MLP_POST / _MLP_POST_NORMED / compile_blocks / Inkling2Mini hooks
+    # If model.py was NOT pre-patched on disk, install _MLP_POST / _MLP_POST_NORMED (+ A4 _MLP_POST_RES*) / compile_blocks / Inkling2Mini hooks
     if not hasattr(M, "_MLP_POST_STOCK"):
         orig_mlp_post = M._mlp_and_sconv
         orig_mlp_post_normed = M._mlp_normed_and_sconv
+        orig_mlp_post_res = getattr(M, "_mlp_normed_sconv_res", None)
+        orig_mlp_post_res_k = getattr(M, "_mlp_normed_sconv_res_k", None)
         orig_compile_blocks = M.compile_blocks
 
         def _mlp_and_sconv_a6(
@@ -1322,13 +1318,23 @@ def patch(
             eps: float,
             pm_scale: torch.Tensor = None,
         ):
-            if M.ACTIVE_KERNEL_SET == "v2_base":
+            if M.ACTIVE_KERNEL_SET == "v2_base" or not getattr(M, "USE_A6_MLP", True):
                 return orig_mlp_post(
                     mlp_in_f32, ln_w, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, eps, pm_scale
                 )
             dt = torch.bfloat16 if mlp_in_f32.is_cuda else torch.float32
             h = M.rms_norm_f32(mlp_in_f32, ln_w, eps).to(dt)
             out = _a6_mod.mlp_core(h, wg, wu, wd, gate_cap, up_cap)
+            sconv_sc = getattr(M, "static_sconv_scale", None)
+            if (
+                pm_scale is not None
+                and getattr(M, "G2_KERNEL", False)
+                and getattr(M, "G2_BOUNDARY", False)
+                and int(getattr(M, "G2_BWD2", 0)) >= 2
+                and sconv_sc is not None
+                and out.dtype in (torch.bfloat16, torch.float32)
+            ):
+                return sconv_sc(out, pm_sconv_w, same1, same2, same3, pm_scale)
             res = M.static_sconv(out, pm_sconv_w, same1, same2, same3).float()
             return res * pm_scale.float() if pm_scale is not None else res
 
@@ -1345,11 +1351,21 @@ def patch(
             up_cap: float,
             pm_scale: torch.Tensor = None,
         ):
-            if M.ACTIVE_KERNEL_SET == "v2_base":
+            if M.ACTIVE_KERNEL_SET == "v2_base" or not getattr(M, "USE_A6_MLP", True):
                 return orig_mlp_post_normed(
                     h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, pm_scale
                 )
             out = _a6_mod.mlp_core(h, wg, wu, wd, gate_cap, up_cap)
+            sconv_sc = getattr(M, "static_sconv_scale", None)
+            if (
+                pm_scale is not None
+                and getattr(M, "G2_KERNEL", False)
+                and getattr(M, "G2_BOUNDARY", False)
+                and int(getattr(M, "G2_BWD2", 0)) >= 2
+                and sconv_sc is not None
+                and out.dtype in (torch.bfloat16, torch.float32)
+            ):
+                return sconv_sc(out, pm_sconv_w, same1, same2, same3, pm_scale)
             res = M.static_sconv(out, pm_sconv_w, same1, same2, same3).float()
             return res * pm_scale.float() if pm_scale is not None else res
 
@@ -1364,11 +1380,80 @@ def patch(
         M._MLP_POST = _mlp_and_sconv_a6
         M._MLP_POST_NORMED = _mlp_normed_and_sconv_a6
 
+        if orig_mlp_post_res is not None:
+            def _mlp_normed_sconv_res_a6(
+                h: torch.Tensor,
+                wg: torch.Tensor,
+                wu: torch.Tensor,
+                wd: torch.Tensor,
+                pm_sconv_w: torch.Tensor,
+                same1: torch.Tensor,
+                same2: torch.Tensor,
+                same3: torch.Tensor,
+                gate_cap: float,
+                up_cap: float,
+                pm_scale: torch.Tensor,
+                residual: torch.Tensor,
+                out_dtype: torch.dtype,
+            ):
+                if M.ACTIVE_KERNEL_SET == "v2_base" or not getattr(M, "USE_A6_MLP", True):
+                    return orig_mlp_post_res(
+                        h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, pm_scale, residual, out_dtype
+                    )
+                return (
+                    residual
+                    + _mlp_normed_and_sconv_a6(
+                        h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, pm_scale
+                    )
+                ).to(out_dtype)
+
+            M._mlp_normed_sconv_res_stock = orig_mlp_post_res
+            M._mlp_normed_sconv_res = _mlp_normed_sconv_res_a6
+            M._MLP_POST_RES_STOCK = orig_mlp_post_res
+            M._MLP_POST_RES_A6 = _mlp_normed_sconv_res_a6
+            M._MLP_POST_RES = _mlp_normed_sconv_res_a6
+
+        if orig_mlp_post_res_k is not None:
+            def _mlp_normed_sconv_res_k_a6(
+                h: torch.Tensor,
+                wg: torch.Tensor,
+                wu: torch.Tensor,
+                wd: torch.Tensor,
+                pm_sconv_w: torch.Tensor,
+                same1: torch.Tensor,
+                same2: torch.Tensor,
+                same3: torch.Tensor,
+                gate_cap: float,
+                up_cap: float,
+                pm_scale: torch.Tensor,
+                residual: torch.Tensor,
+                out_dtype: torch.dtype,
+                bwd2: int = 0,
+            ):
+                if M.ACTIVE_KERNEL_SET == "v2_base" or not getattr(M, "USE_A6_MLP", True):
+                    return orig_mlp_post_res_k(
+                        h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, pm_scale, residual, out_dtype, bwd2
+                    )
+                out = _a6_mod.mlp_core(h, wg, wu, wd, gate_cap, up_cap)
+                return M.static_sconv_res(
+                    out, pm_sconv_w, same1, same2, same3, pm_scale, residual, out_dtype == torch.bfloat16, bwd2
+                )
+
+            M._mlp_normed_sconv_res_k_stock = orig_mlp_post_res_k
+            M._mlp_normed_sconv_res_k = _mlp_normed_sconv_res_k_a6
+            M._MLP_POST_RES_K_STOCK = orig_mlp_post_res_k
+            M._MLP_POST_RES_K_A6 = _mlp_normed_sconv_res_k_a6
+            M._MLP_POST_RES_K = _mlp_normed_sconv_res_k_a6
+
         def _set_a6_mlp_enabled(enabled: bool) -> None:
             M.USE_A6_MLP = bool(enabled)
             M.A6_MODE = 3 if M.USE_A6_MLP else 0
             M._MLP_POST = M._MLP_POST_A6 if M.USE_A6_MLP else M._MLP_POST_STOCK
             M._MLP_POST_NORMED = M._MLP_POST_NORMED_A6 if M.USE_A6_MLP else M._MLP_POST_NORMED_STOCK
+            if hasattr(M, "_MLP_POST_RES_A6"):
+                M._MLP_POST_RES = M._MLP_POST_RES_A6 if M.USE_A6_MLP else M._MLP_POST_RES_STOCK
+            if hasattr(M, "_MLP_POST_RES_K_A6"):
+                M._MLP_POST_RES_K = M._MLP_POST_RES_K_A6 if M.USE_A6_MLP else M._MLP_POST_RES_K_STOCK
 
         def _set_a6_mode(mode: int) -> None:
             m = int(mode)
@@ -1383,7 +1468,7 @@ def patch(
                 sr39_m.register_into(_a6_mod)
             if m >= 3 and sr40_m is not None:
                 sr40_m.register_into(_a6_mod)
-                if (
+                if os.environ.get("SR40_ENABLE_WGRAD_GL") != "1" or (
                     not hasattr(sr40_m, "_wgrad_fp32_tma_op")
                     and os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1"
                 ):
@@ -1394,18 +1479,27 @@ def patch(
                 _a6_mod.register_wgrad_backend(None)
 
         def _compile_blocks_a6(also_stock: bool = False, **kw):
-            try:
-                torch._dynamo.config.cache_size_limit = max(
-                    64, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
-                )
-            except Exception:
-                pass
+            if also_stock:
+                try:
+                    torch._dynamo.config.cache_size_limit = max(
+                        64, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
+                    )
+                except Exception:
+                    pass
             orig_compile_blocks(**kw)
             M._MLP_POST_A6 = M._MLP_POST
             M._MLP_POST_NORMED_A6 = M._MLP_POST_NORMED
+            if hasattr(M, "_MLP_POST_RES_A6"):
+                M._MLP_POST_RES_A6 = M._MLP_POST_RES
+            if hasattr(M, "_MLP_POST_RES_K_A6"):
+                M._MLP_POST_RES_K_A6 = M._MLP_POST_RES_K
             if also_stock:
                 M._MLP_POST_NORMED_STOCK = torch.compile(orig_mlp_post_normed, **kw)
                 M._MLP_POST_STOCK = torch.compile(orig_mlp_post, **kw)
+                if orig_mlp_post_res is not None:
+                    M._MLP_POST_RES_STOCK = torch.compile(orig_mlp_post_res, **kw)
+                if orig_mlp_post_res_k is not None:
+                    M._MLP_POST_RES_K_STOCK = torch.compile(orig_mlp_post_res_k, **kw)
             _set_a6_mlp_enabled(M.USE_A6_MLP)
 
         M.set_a6_mlp_enabled = _set_a6_mlp_enabled
@@ -1464,6 +1558,7 @@ def autotune_and_broadcast(
     world: int = 1,
     is_smoke: bool = False,
     print_rank0: bool = True,
+    also_noslab: bool = False,
 ) -> list[str]:
     """Rank-0 SM90 autotune + ``dist.broadcast_object_list`` for Part A (``sr39``) & Part B (``sr40``).
     Safe on CPU / single-GPU / 8-GPU DDP (`sr-48` collective-safe error propagation).
@@ -1475,6 +1570,7 @@ def autotune_and_broadcast(
     if device.type != "cuda" or getattr(M, "ACTIVE_KERNEL_SET", "") == "v2_base":
         return all_lines
 
+    pk_modes = (True, False) if (also_noslab or not USE_SLAB) else (True,)
     sr39_mod = getattr(M, "_SR39_FWD", None)
     if sr39_mod is not None and hasattr(sr39_mod, "select_fwd_impl"):
         if is_smoke:
@@ -1486,7 +1582,7 @@ def autotune_and_broadcast(
                     device,
                     shapes,
                     save_gu_modes=(True, False),
-                    has_packed_modes=(True,),
+                    has_packed_modes=pk_modes,
                     reps=(6 if is_smoke else 24),
                 )
                 fwd_obj = [ch39, ln39, None]
@@ -1513,7 +1609,7 @@ def autotune_and_broadcast(
                 ch40, ln40 = sr40_mod.select_bwd_impl(
                     device,
                     shapes,
-                    packed_modes=(True,),
+                    packed_modes=pk_modes,
                     iters=(6 if is_smoke else 20),
                 )
                 bwd_obj = [ch40, ln40, None]
@@ -1533,4 +1629,112 @@ def autotune_and_broadcast(
         torch.cuda.reset_peak_memory_stats(device)
 
     return all_lines
+
+
+def check_mlp_determinism_and_parity(
+    device: torch.device,
+    N: int = 4096,
+    D: int = 2048,
+    I: int = 5696,
+    gate_cap: float = 4.0,
+    up_cap: float = 25.0,
+) -> dict:
+    """Block-level determinism (`0.0` rerun diff across fwd+bwd) and BF16-vs-FP64 parity check (#aad67c1 #37/#38)."""
+    dt = torch.bfloat16 if device.type == "cuda" else torch.float32
+    g = torch.Generator(device=device)
+    g.manual_seed(20261205)
+    h0 = torch.randn((N, D), device=device, dtype=dt, generator=g) * 0.5
+    wg0 = torch.randn((I, D), device=device, dtype=torch.float32, generator=g) * (D ** -0.5)
+    wu0 = torch.randn((I, D), device=device, dtype=torch.float32, generator=g) * (D ** -0.5)
+    wd0 = torch.randn((D, I), device=device, dtype=torch.float32, generator=g) * (I ** -0.5)
+    dout0 = torch.randn((N, D), device=device, dtype=dt, generator=g) * 0.25
+
+    def _run_stock():
+        h = h0.detach().clone().requires_grad_(True)
+        wg = wg0.detach().clone().requires_grad_(True)
+        wu = wu0.detach().clone().requires_grad_(True)
+        wd = wd0.detach().clone().requires_grad_(True)
+        gt = F.linear(h, wg.to(dt)).float()
+        up = F.linear(h, wu.to(dt)).float()
+        act = (torch.tanh(gt / gate_cap) * gate_cap * torch.sigmoid(gt) * (torch.tanh(up / up_cap) * up_cap)).to(dt)
+        out = F.linear(act, wd.to(dt))
+        out.backward(dout0)
+        return out.detach(), h.grad.detach(), wg.grad.detach(), wu.grad.detach(), wd.grad.detach()
+
+    def _run_fp64():
+        h = h0.detach().double().requires_grad_(True)
+        wg = wg0.detach().double().requires_grad_(True)
+        wu = wu0.detach().double().requires_grad_(True)
+        wd = wd0.detach().double().requires_grad_(True)
+        gt = F.linear(h, wg)
+        up = F.linear(h, wu)
+        act = torch.tanh(gt / gate_cap) * gate_cap * torch.sigmoid(gt) * (torch.tanh(up / up_cap) * up_cap)
+        out = F.linear(act, wd)
+        out.backward(dout0.double())
+        return out.detach(), h.grad.detach(), wg.grad.detach(), wu.grad.detach(), wd.grad.detach()
+
+    def _run_a6(use_sac: bool, use_slab_flag: bool):
+        prev = USE_SLAB
+        try:
+            set_use_slab(use_slab_flag)
+            h = h0.detach().clone().requires_grad_(True)
+            wg = wg0.detach().clone().requires_grad_(True)
+            wu = wu0.detach().clone().requires_grad_(True)
+            wd = wd0.detach().clone().requires_grad_(True)
+            if use_slab_flag and device.type == "cuda" and dt == torch.bfloat16:
+                w_gu_s = torch.cat([wg.detach().to(dt), wu.detach().to(dt)], dim=0).contiguous()
+                wd_s = wd.detach().to(dt).contiguous()
+                pk = (int(wg.data_ptr()), int(wu.data_ptr()), int(wd.data_ptr()), int(wg.device.index or 0))
+                _PTR_TO_PACKED[pk] = (w_gu_s, wd_s, _safe_ver(wg), _safe_ver(wu), _safe_ver(wd))
+            try:
+                fn = mlp_core_sac_mm if use_sac else mlp_core
+                out = fn(h, wg, wu, wd, gate_cap, up_cap)
+                out.backward(dout0)
+            finally:
+                _PTR_TO_PACKED.clear()
+            return out.detach(), h.grad.detach(), wg.grad.detach(), wu.grad.detach(), wd.grad.detach()
+        finally:
+            set_use_slab(prev)
+
+    def _rel(a: torch.Tensor, b: torch.Tensor) -> float:
+        diff = (a.double() - b.double()).norm().item()
+        denom = max(1e-12, b.double().norm().item())
+        return float(diff / denom)
+
+    s_out, s_dh, s_dwg, s_dwu, s_dwd = _run_stock()
+    r_out, r_dh, r_dwg, r_dwu, r_dwd = _run_fp64()
+    a1 = _run_a6(use_sac=True, use_slab_flag=True)
+    a2 = _run_a6(use_sac=True, use_slab_flag=True)
+    a_ns = _run_a6(use_sac=True, use_slab_flag=False)
+
+    with torch.inference_mode():
+        inf1 = mlp_core(h0, wg0, wu0, wd0, gate_cap, up_cap)
+        inf2 = mlp_core(h0, wg0, wu0, wd0, gate_cap, up_cap)
+        inf_rerun_diff = float((inf1.float() - inf2.float()).abs().max().item())
+
+    rerun_diffs = [float((t1.float() - t2.float()).abs().max().item()) for t1, t2 in zip(a1, a2)]
+    max_rerun_diff = max(rerun_diffs)
+    slab_vs_noslab_fwd = float((a1[0].float() - a_ns[0].float()).abs().max().item())
+    a6_vs_stock_fwd_max = float((a1[0].float() - s_out.float()).abs().max().item())
+    stock_vs_fp64 = [
+        _rel(s_out, r_out), _rel(s_dh, r_dh), _rel(s_dwg, r_dwg), _rel(s_dwu, r_dwu), _rel(s_dwd, r_dwd)
+    ]
+    a6_vs_fp64 = [
+        _rel(a1[0], r_out), _rel(a1[1], r_dh), _rel(a1[2], r_dwg), _rel(a1[3], r_dwu), _rel(a1[4], r_dwd)
+    ]
+    if max_rerun_diff != 0.0 or inf_rerun_diff != 0.0:
+        raise AssertionError(
+            f"A6 non-deterministic rerun diff: train={rerun_diffs}, inf={inf_rerun_diff}"
+        )
+    return {
+        "shape": [int(N), int(D), int(I)],
+        "max_rerun_diff_fwd_bwd": max_rerun_diff,
+        "inf_rerun_diff": inf_rerun_diff,
+        "slab_vs_noslab_fwd_max": slab_vs_noslab_fwd,
+        "a6_vs_stock_fwd_max": round(a6_vs_stock_fwd_max, 8),
+        "stock_rel_fp64_max": round(max(stock_vs_fp64), 6),
+        "a6_rel_fp64_max": round(max(a6_vs_fp64), 6),
+        "deterministic": True,
+    }
+
 
