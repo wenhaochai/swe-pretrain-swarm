@@ -885,7 +885,7 @@ class InklingAttnFused(torch.autograd.Function):
     GL2 = True
     GL_HP = 1       # gl2p (query heads of one KV group per CTA): off, slower than gl2 on H100 (job 9)
     # A1 dq candidates at head_dim 64, each (LIM, ASYNC, n_slots, DSB): _gl_pick checks and times them with the rest
-    A1_DQ = ((0, 1, 64, 0), (1, 1, 64, 0), (0, 0, 64, 0), (1, 0, 64, 0))  # None = off; DSB faulted on H100 (job 18)
+    A1_DQ = ((0, 1, 64, 0), (1, 1, 64, 0), (0, 0, 64, 0), (1, 0, 64, 0), (0, 0, 64, 1))  # None = off; DSB fixed (job 19: 1.05x op)
     A1_FWD = True   # sr-08 [KERNEL][A1] Part C: HD=64 multi-head KV-sharing + async wgmma forward kernels
     GL_TILE = (64, 64, 4)
     GL_TOL = (2e-2, 1e-1)
