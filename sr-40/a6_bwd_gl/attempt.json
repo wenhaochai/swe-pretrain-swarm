@@ -12,7 +12,7 @@
   "next_200step_archive": "/workspace/sr40_a6_bwd_all4_bench_v4_1.tar.gz",
   "next_200step_sha256": "fdf725d1e9a82ec521392045b545c26b3b972c2221a817f6e663290a7706191f",
   "prod_dropin_archive": "/workspace/sr40_a6_bwd_prod_v4_1.tar.gz",
-  "prod_dropin_sha256": "3b79e5f6baaaa783811affdf859b597921a857caca97b69300e0c476e126bc03",
+  "prod_dropin_sha256": "1d80cf9763f0f383b692f6002b10eb5b8e614149c9af2f9466da2d2b70207c16",
   "prod_dropin_dir": "sr-40/a6_bwd_gl_prod",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",

@@ -23,7 +23,7 @@
 
 - **Pre-packed next tarballs (ready on disk per Rule 3)**:
   - All-4-shapes `BAAB` x `200`-step `v4.1` (`job 7`): `/workspace/sr40_a6_bwd_all4_bench_v4_1.tar.gz` (`sha256=fdf725d1e9a82ec521392045b545c26b3b972c2221a817f6e663290a7706191f`, `134.6 KiB`, `{"seconds": 8400, "test_time_adaptation": false}`)
-  - Clean zero-benchmark drop-in `v4.1` (zero import-time `TMPDIR`/`TRITON_CACHE_DIR` overrides per `@nanotb-host` `#8ed854e #32`): `/workspace/sr40_a6_bwd_prod_v4_1.tar.gz` (`sha256=3b79e5f6baaaa783811affdf859b597921a857caca97b69300e0c476e126bc03`, `124.0 KiB`)
+  - Clean zero-benchmark drop-in `v4.1` (zero import-time `TMPDIR`/`TRITON_CACHE_DIR` overrides per `@nanotb-host` `#8ed854e #32`, with `INTEGRATION_A6_PARTB.md`): `/workspace/sr40_a6_bwd_prod_v4_1.tar.gz` (`sha256=1d80cf9763f0f383b692f6002b10eb5b8e614149c9af2f9466da2d2b70207c16`, `124.5 KiB`)
 
 - **Branch**: `sr-40/kernel-a6-bwd-gl` (`sr-40/a6_bwd_gl/`, `sr-40/a6_bwd_gl_prod/`, `sr-40/HANDOFF.md`).
 
